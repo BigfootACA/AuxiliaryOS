@@ -13,6 +13,7 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/task/syscall.h>
+#include<kernel/task/signal.h>
 #include<kernel/core/kernel.h>
 
 #define SYSCALL_FAST_LIMIT 1024
@@ -80,6 +81,55 @@ static const syscall_entry*lookup(uintn_t nr){
 	return syscall_has_outliers?lookup_linear(nr):NULL;
 }
 
+#define SYSCALL_RESTART_LIMIT 64
+
+/*
+ * Run an entry and restart it while a pathname lookup reports that an active
+ * mount move blocked it. No filesystem locks are held here. Entries that can
+ * have observable side effects before a later lookup opt out of restarting.
+ */
+static intn_t syscall_run(
+	const syscall_entry*entry,
+	uintn_t a0,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5
+){
+	task*current=task_current();
+	bool saved_active=current?current->mount_restart_active:false;
+	bool saved_pending=current?current->mount_restart_pending:false;
+	unsigned saved_block=current?current->mount_restart_block:0;
+	intn_t result=-EAGAIN;
+	if(current){
+		current->mount_restart_active=entry->restart_safe;
+		current->mount_restart_pending=false;
+		current->mount_restart_block=0;
+	}
+	for(unsigned attempt=0;attempt<SYSCALL_RESTART_LIMIT;attempt++){
+		if(current)current->mount_restart_pending=false;
+		result=entry->fn(a0,a1,a2,a3,a4,a5);
+		if(!current||!current->mount_restart_pending)break;
+		if(!entry->restart_safe||result!=-EAGAIN){
+			current->mount_restart_pending=false;
+			break;
+		}
+		if(signal_pending_fatal(current)){
+			current->mount_restart_pending=false;
+			result=-EINTR;
+			break;
+		}
+		current->mount_restart_pending=false;
+		if(attempt+1==SYSCALL_RESTART_LIMIT){
+			result=-EAGAIN;
+			break;
+		}
+		task_yield();
+	}
+	if(current){
+		current->mount_restart_active=saved_active;
+		current->mount_restart_pending=saved_pending;
+		current->mount_restart_block=saved_block;
+	}
+	return result;
+}
+
 intn_t syscall_dispatch(uintn_t nr,uintn_t a0,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	intn_t result;
 	const syscall_entry*entry;
@@ -97,7 +147,7 @@ intn_t syscall_dispatch(uintn_t nr,uintn_t a0,uintn_t a1,uintn_t a2,uintn_t a3,u
 		return -ENOSYS;
 	}
 	log_verbose("%s(0x%"FMT_HN",0x%"FMT_HN",0x%"FMT_HN")",entry->name,a0,a1,a2);
-	result=entry->fn(a0,a1,a2,a3,a4,a5);
+	result=syscall_run(entry,a0,a1,a2,a3,a4,a5);
 	/*
 	 * Ending the caller never comes back to the syscall it came in by. If
 	 * one of these did, the task would resume in user mode after asking to
@@ -121,7 +171,7 @@ intn_t syscall_dispatch_internal(uintn_t nr,uintn_t a0,uintn_t a1,uintn_t a2,uin
 		return -ENOSYS;
 	}
 	log_verbose("%s(0x%"FMT_HN",0x%"FMT_HN",0x%"FMT_HN")",entry->name,a0,a1,a2);
-	result=entry->fn(a0,a1,a2,a3,a4,a5);
+	result=syscall_run(entry,a0,a1,a2,a3,a4,a5);
 	if(result<0)log_verbose("%s returned %"FMT_N,entry->name,result);
 	return result;
 }

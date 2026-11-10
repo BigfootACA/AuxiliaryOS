@@ -10,6 +10,7 @@ efi_status efi_file_errno(int error){
 		case EROFS:return EFI_WRITE_PROTECTED;
 		case ENOENT:case ENOTDIR:return EFI_NOT_FOUND;
 		case EACCES:case EPERM:case EEXIST:case EBUSY:return EFI_ACCESS_DENIED;
+		case EAGAIN:return EFI_NOT_READY;
 		case ESTALE:return EFI_MEDIA_CHANGED;
 		case ENODEV:case ENOMEDIUM:return EFI_NO_MEDIA;
 		case ENOTSUP:return EFI_UNSUPPORTED;

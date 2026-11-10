@@ -87,7 +87,7 @@ extern efi_status efi_file_errno(int error);
 extern efi_status efi_file_publish(efi_domain*domain,efi_file_state*state,efi_file_volume*volume,file*root,file*f,uint64_t mode,uintn_t*interface);
 extern efi_file_object*efi_file_find(efi_file_state*state,uintn_t interface);
 extern void efi_file_close_object(efi_file_object*object);
-extern bool efi_file_volume_live(efi_file_volume*volume);
+extern int efi_file_volume_live(efi_file_volume*volume);
 extern int efi_file_volume_root(efi_file_volume*volume,file**root);
 extern int efi_file_open_block(fs_driver*driver,uint64_t disk_id,bool probe,file**root);
 extern int efi_file_refresh_block(efi_domain*domain,efi_file_state*state,efi_provider_refresh_kind kind);

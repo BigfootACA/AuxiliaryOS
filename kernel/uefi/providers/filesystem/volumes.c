@@ -25,23 +25,26 @@ static efi_file_volume*find_volume(efi_file_state*state,uint64_t mount_id){
 	return NULL;
 }
 
-bool efi_file_volume_live(efi_file_volume*volume){
+int efi_file_volume_live(efi_file_volume*volume){
+	int r;
 	if(volume->disk_id){
 		gendisk*disk=blk_disk_get_by_id(volume->disk_id);
 		blk_disk_record record;
 		bool live=disk&&!blk_disk_record_get(disk,&record)&&record.media_present&&record.generation==volume->media_generation;
 		blk_disk_put(disk);
-		if(!live)return false;
-		if(volume->kind==EFI_FILE_VOLUME_BLOCK)return volume->present;
+		if(!live)return ESTALE;
+		if(volume->kind==EFI_FILE_VOLUME_BLOCK)return volume->present?0:ESTALE;
 	}
-	filesystem*fs=filesystem_lookup_mount(volume->target);
+	filesystem*fs=NULL;
+	if((r=filesystem_lookup_mount_checked(volume->target,&fs))!=0)return r;
 	bool live=volume->present&&fs&&fs->mount_id==volume->mount_id;
-	filesystem_unref(fs);
-	return live;
+	if(fs)filesystem_unref(fs);
+	return live?0:ESTALE;
 }
 
 int efi_file_volume_root(efi_file_volume*volume,file**root){
-	if(!efi_file_volume_live(volume))return ESTALE;
+	int r=efi_file_volume_live(volume);
+	if(r)return r;
 	if(volume->kind==EFI_FILE_VOLUME_BLOCK){
 		if(volume->active_root){
 			*root=file_ref(volume->active_root);
@@ -49,7 +52,7 @@ int efi_file_volume_root(efi_file_volume*volume,file**root){
 		}
 		return efi_file_open_block(volume->driver,volume->disk_id,false,root);
 	}
-	int r=file_open(NULL,root,volume->target,FILE_READ);
+	r=file_open_retry(NULL,root,volume->target,FILE_READ);
 	if(r)return r;
 	if(!(*root)->fs||(*root)->fs->mount_id!=volume->mount_id){
 		file_unref(*root),*root=NULL;

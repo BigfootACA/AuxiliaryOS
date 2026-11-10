@@ -14,6 +14,9 @@ static int fs_self_test(void){
 	test_readdir();
 	test_open_link_errors();
 	test_map();
+#ifdef CONFIG_MODULE_SELFTEST
+	test_module_restart();
+#endif
 	test_mount();
 	test_umount_detach_race();
 	test_bind_isolation();

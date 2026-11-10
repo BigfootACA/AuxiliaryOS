@@ -347,7 +347,7 @@ int elf_load(file*f,mm_struct*mm,uintn_t*entry,elf_aux_info*aux){
 
 		if(unlikely((r=read_interp_path(f,iph,file_size,interp_path,sizeof(interp_path)))!=0))
 			goto done;
-		if(unlikely((r=file_open(NULL,&interp,interp_path,FILE_ROX))!=0)){
+		if(unlikely((r=file_open_retry(NULL,&interp,interp_path,FILE_ROX))!=0)){
 			log_warn("cannot open interpreter %s: %s",interp_path,strerror(r));
 			goto done;
 		}
@@ -562,7 +562,7 @@ int elf_load_path(const char*path,mm_struct*mm,uintn_t*entry,elf_aux_info*aux){
 	elf_aux_info*use=aux?aux:&local;
 	if(unlikely(!path||!mm||!entry))RET(EINVAL);
 	use->execfn=path;
-	if(unlikely((r=file_open(NULL,&f,path,FILE_ROX))!=0))RET(r);
+	if(unlikely((r=file_open_retry(NULL,&f,path,FILE_ROX))!=0))RET(r);
 	r=elf_load(f,mm,entry,use);
 	file_unref(f);
 	if(unlikely(r!=0))RET(r);

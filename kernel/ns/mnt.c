@@ -45,12 +45,18 @@ static int mnt_create(ns_common*parent,ns_common**out){
 	int r;
 	if(!ns)RET(ENOMEM);
 	mnt_track_initial();
+	if((r=filesystem_mount_path_begin())!=0){
+		free(ns);
+		return r;
+	}
 	if((r=filesystem_mount_namespace_clone(src,ns))!=0){
+		filesystem_mount_path_end();
 		free(ns);
 		return r;
 	}
 	if(src->root)ns->root=file_ref(src->root);
 	mnt_track(ns);
+	filesystem_mount_path_end();
 	*out=&ns->ns;
 	return 0;
 }

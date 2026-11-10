@@ -249,7 +249,7 @@ static intn_t sys_getdents64(uintn_t fd,uintn_t buf,uintn_t len,uintn_t a3,uintn
 		d->d_reclen=(uint16_t)reclen;
 		d->d_type=DT_UNKNOWN;
 		// the only way to learn the type is to open it, so do that
-		if(file_open(fo,&child,name,FILE_PATH|FILE_NOFOLLOW)==0){
+		if(file_open_retry(fo,&child,name,FILE_PATH|FILE_NOFOLLOW)==0){
 			d->d_type=file_dtype(child->type);
 			d->d_ino=child->ino;
 			file_unref(child),child=NULL;
@@ -321,5 +321,5 @@ REGISTER_SYSCALL(ftruncate,SYS_ftruncate,"ftruncate",sys_ftruncate);
 REGISTER_SYSCALL(dup,SYS_dup,"dup",sys_dup);
 REGISTER_SYSCALL(dup3,SYS_dup3,"dup3",sys_dup3);
 REGISTER_SYSCALL(fcntl,SYS_fcntl,"fcntl",sys_fcntl);
-REGISTER_SYSCALL(getdents64,SYS_getdents64,"getdents64",sys_getdents64);
+REGISTER_SYSCALL_NORESTART(getdents64,SYS_getdents64,"getdents64",sys_getdents64);
 REGISTER_SYSCALL(pipe2,SYS_pipe2,"pipe2",sys_pipe2);

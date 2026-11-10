@@ -68,7 +68,7 @@ static int module_symbol_provider(const char*name,char*provider,size_t capacity)
 	file*f;
 	char*text=NULL;
 	size_t size,used;
-	int r=file_open(NULL,&f,"/lib/modules/modules.symbols",FILE_READ);
+	int r=file_open_retry(NULL,&f,"/lib/modules/modules.symbols",FILE_READ);
 	if(r)return r;
 	if((r=file_get_size(f,&size)))goto done;
 	if(size>65536){r=E2BIG;goto done;}
@@ -219,7 +219,7 @@ static int module_load_file_locked(const char*path,const char*args,unsigned dept
 	if(length<4||strcmp(base+length-3,".ko")||length-3>=sizeof(name))return EINVAL;
 	memcpy(name,base,length-3),name[length-3]=0;
 	if(!module_name_valid(name))return EINVAL;
-	if((r=file_open(NULL,&f,path,FILE_READ)))return r;
+	if((r=file_open_retry(NULL,&f,path,FILE_READ)))return r;
 	if((r=file_get_size(f,&size)))goto done;
 	if(!size||size>MODULE_MAX_SIZE){r=E2BIG;goto done;}
 	if(!(image=malloc(size))){r=ENOMEM;goto done;}

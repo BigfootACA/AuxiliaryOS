@@ -14,6 +14,16 @@
 #include<kernel/task/perm.h>
 #include<kernel/task/task-api.h>
 
+static filesystem_mount_move_commit_test_hook mount_move_commit_test_hook;
+static void*mount_move_commit_test_context;
+
+void filesystem_set_mount_move_commit_test_hook(
+	filesystem_mount_move_commit_test_hook hook,void*context
+){
+	mount_move_commit_test_hook=hook;
+	mount_move_commit_test_context=context;
+}
+
 bool file_has_flag(file*fo,file_flag flag){
 	if(unlikely(!fo))return false;
 	return has_bit(fo->flags,flag);
@@ -120,8 +130,58 @@ static bool is_mount_root(file*fo){
 	return root&&fo!=filesystem_get_root()&&fo->fs==root->fs&&fo->ino==root->ino;
 }
 
+static int mount_move_paths(file*fo,file*folder,const char*name,char*paths){
+	char*folder_path=paths+FILE_PATH_MAX,*base=paths+2*FILE_PATH_MAX;
+	if(!file_get_path(fo,paths,FILE_PATH_MAX)||
+		!file_get_path(folder,folder_path,FILE_PATH_MAX))RET(ENAMETOOLONG);
+	if(!strcmp(folder_path,"/")){
+		if(strlen(folder_path)+strlen(name)+1>FILE_PATH_MAX)RET(ENAMETOOLONG);
+		snprintf(base,FILE_PATH_MAX,"/%s",name);
+	}else{
+		if(strlen(folder_path)+strlen(name)+2>FILE_PATH_MAX)RET(ENAMETOOLONG);
+		strlcpy(base,folder_path,FILE_PATH_MAX);
+		strlcat(base,"/",FILE_PATH_MAX);
+		strlcat(base,name,FILE_PATH_MAX);
+	}
+	return 0;
+}
+
+static int mount_move_check(
+	file*fo,file*folder,const char*from,const char*folder_path,
+	const char*to,const char*name,mount_move_plan**plan
+){
+	file*dest=NULL;
+	bool source_valid,folder_valid;
+	int r;
+	*plan=NULL;
+	source_valid=filesystem_mount_path_still_valid(fo,from,true)==0;
+	if(!source_valid){
+		if(fo->type==FILE_FOLDER)RET(EBUSY);
+		if(filesystem_mount_move_path_has_mounts(fo,from))RET(EBUSY);
+	}
+	folder_valid=filesystem_mount_path_still_valid(folder,folder_path,true)==0;
+	if(!folder_valid){
+		if(fo->type==FILE_FOLDER)RET(EBUSY);
+		if(source_valid&&filesystem_mount_move_path_has_mounts(fo,from))
+			RET(EBUSY);
+		r=file_open(folder,&dest,name,FILE_PATH|FILE_NOFOLLOW);
+		if(r==0){
+			file_unref(dest);
+			RET(EBUSY);
+		}
+		if(r!=ENOENT)return r;
+		return 0;
+	}
+	if(!source_valid)return 0;
+	if(fo->type==FILE_FOLDER&&filesystem_mount_path_is_ancestor(from,
+		folder_path))RET(EINVAL);
+	return filesystem_mount_move_prepare(from,to,plan);
+}
+
 int file_move(file*fo,file*folder){
 	fs_driver*drv;
+	char*paths=NULL,*from,*folder_path,*base;
+	mount_move_plan*plan=NULL;
 	int r;
 	if(unlikely(!fo||!folder))RET(EINVAL);
 	if(unlikely(folder->type!=FILE_FOLDER))RET(ENOTDIR);
@@ -133,13 +193,28 @@ int file_move(file*fo,file*folder){
 	if(unlikely(fo->fs!=folder->fs))RET(EXDEV);
 	if(unlikely(fo->fs->mount==fo))RET(EBUSY);
 	if(unlikely(fo->alias_of||is_mount_root(fo)||!fo->parent||fo->parent->fs!=fo->fs))RET(EBUSY);
-	if(unlikely(fo->type==FILE_FOLDER&&filesystem_has_mount_below(fo)))RET(EBUSY);
 	if((r=may_move(fo,folder,fo->name)))return r;
-	return drv->fs_move(fo,folder);
+	if((r=filesystem_mount_path_begin())!=0)return r;
+	if(unlikely(!(paths=malloc(3*FILE_PATH_MAX)))){r=ENOMEM;goto done;}
+	if((r=mount_move_paths(fo,folder,fo->name,paths))!=0)goto done;
+	from=paths,folder_path=paths+FILE_PATH_MAX,base=paths+2*FILE_PATH_MAX;
+	if((r=mount_move_check(fo,folder,from,folder_path,base,fo->name,
+		&plan))!=0)goto done;
+	r=drv->fs_move(fo,folder);
+	if(!r&&mount_move_commit_test_hook)
+		mount_move_commit_test_hook(mount_move_commit_test_context);
+	if(r)filesystem_mount_move_cancel(plan);
+	else filesystem_mount_move_commit(plan);
+done:
+	filesystem_mount_path_end();
+	free(paths);
+	return r;
 }
 
 int file_rename(file*fo,file*folder,const char*name){
 	fs_driver*drv;
+	char*paths=NULL,*from,*folder_path,*base;
+	mount_move_plan*plan=NULL;
 	int r;
 	if(unlikely(!fo||!folder||!name||!name[0]))RET(EINVAL);
 	if(unlikely(strlen(name)>=FILE_NAME_MAX||strchr(name,'/')))RET(EINVAL);
@@ -152,9 +227,22 @@ int file_rename(file*fo,file*folder,const char*name){
 	if(unlikely(fo->fs!=folder->fs))RET(EXDEV);
 	if(unlikely(fo->fs->mount==fo))RET(EBUSY);
 	if(unlikely(fo->alias_of||is_mount_root(fo)||!fo->parent||fo->parent->fs!=fo->fs))RET(EBUSY);
-	if(unlikely(fo->type==FILE_FOLDER&&filesystem_has_mount_below(fo)))RET(EBUSY);
 	if((r=may_move(fo,folder,name)))return r;
-	return drv->fs_rename(fo,folder,name);
+	if((r=filesystem_mount_path_begin())!=0)return r;
+	if(unlikely(!(paths=malloc(3*FILE_PATH_MAX)))){r=ENOMEM;goto done;}
+	if((r=mount_move_paths(fo,folder,name,paths))!=0)goto done;
+	from=paths,folder_path=paths+FILE_PATH_MAX,base=paths+2*FILE_PATH_MAX;
+	if((r=mount_move_check(fo,folder,from,folder_path,base,name,
+		&plan))!=0)goto done;
+	r=drv->fs_rename(fo,folder,name);
+	if(!r&&mount_move_commit_test_hook)
+		mount_move_commit_test_hook(mount_move_commit_test_context);
+	if(r)filesystem_mount_move_cancel(plan);
+	else filesystem_mount_move_commit(plan);
+done:
+	filesystem_mount_path_end();
+	free(paths);
+	return r;
 }
 
 int file_ioctl(

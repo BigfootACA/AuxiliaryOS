@@ -624,7 +624,7 @@ int fd_open_std(void){
 	for(i=0;i<3;i++){
 		f=NULL;
 		/* Use the devtmpfs console, retaining the early pseudo console as fallback. */
-		if(file_open(NULL,&f,"/dev/console",i==0?FILE_READ:FILE_WRITE)!=0){
+		if(file_open_retry(NULL,&f,"/dev/console",i==0?FILE_READ:FILE_WRITE)!=0){
 			if(unlikely(!(f=console_open(flags[i]))))RET(errno?:ENOMEM);
 		}
 		if(unlikely((r=fd_install_at(i,f,0))<0)){

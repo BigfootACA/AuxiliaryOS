@@ -6,7 +6,8 @@ int procfs_init(void){
 	file*proc=NULL;
 	filesystem*mounted=NULL;
 	int r;
-	if((mounted=filesystem_lookup_mount("/proc"))){
+	if((r=filesystem_lookup_mount_checked("/proc",&mounted))!=0)return r;
+	if(mounted){
 		r=mounted->drv==&proc_driver?0:EBUSY;
 		filesystem_unref(mounted);
 		return r;

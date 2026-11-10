@@ -206,7 +206,8 @@ efi_status efi_file_invoke(efi_domain*domain,void*data,unsigned method,const uin
 	if(method==EFI_FILE_DELETE){
 		int r=EACCES;
 		file_metadata metadata;
-		if(object->mode&EFI_FILE_MODE_WRITE&&efi_file_volume_live(object->volume)&&!object->deleted){
+		if(object->mode&EFI_FILE_MODE_WRITE&&
+			efi_file_volume_live(object->volume)==0&&!object->deleted){
 			r=file_get_metadata(object->file,&metadata);
 			if(!r){
 				if(metadata.attributes&FILE_ATTRIBUTE_READ_ONLY)r=EACCES;
@@ -220,7 +221,8 @@ efi_status efi_file_invoke(efi_domain*domain,void*data,unsigned method,const uin
 		efi_file_close_object(object);
 		return r?EFI_WARN_DELETE_FAILURE:EFI_SUCCESS;
 	}
-	if(!efi_file_volume_live(object->volume))return EFI_MEDIA_CHANGED;
+	int live=efi_file_volume_live(object->volume);
+	if(live)return efi_file_errno(live);
 	if(object->deleted)return EFI_DEVICE_ERROR;
 	switch((efi_file_method)method){
 		case EFI_FILE_OPEN:return open_file(domain,state,object,args);

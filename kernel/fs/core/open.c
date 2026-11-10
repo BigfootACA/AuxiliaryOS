@@ -12,6 +12,9 @@
 #include<kernel/task/perm.h>
 #include<kernel/task/task-api.h>
 
+static file_create_test_hook file_create_test;
+static void*file_create_test_context;
+
 /*
  * May the current task open fo as flag asks? A handle only for its path
  * reads and writes nothing. Running a file takes execute permission and
@@ -51,7 +54,11 @@ static int cross_mount(file*fo,file**out){
 	if(unlikely(!fo||!out))RET(EINVAL);
 	*out=file_ref(fo);
 	if(unlikely(!file_get_path(fo,path,sizeof(path))))return 0;
-	file*alias=filesystem_lookup_mount_alias(path);
+	file*alias=NULL;
+	if((r=filesystem_lookup_mount_alias_checked(path,&alias))!=0){
+		file_unref(*out);
+		return r;
+	}
 	if(alias){
 		file*source=alias->alias_of?:alias;
 		file*attached=file_new_alias(source,fo->parent,fo->name);
@@ -66,8 +73,11 @@ static int cross_mount(file*fo,file**out){
 	}
 	if(fo->fs&&fo->fs->anonymous)return 0;
 	if(fo->type!=FILE_FOLDER)return 0;
-	// this hands back a reference, which we either install or release
-	if(!(fs=filesystem_lookup_mount(path)))return 0;
+	if((r=filesystem_lookup_mount_checked(path,&fs))!=0){
+		file_unref(*out);
+		return r;
+	}
+	if(!fs)return 0;
 	// already inside that filesystem, nothing to cross
 	if(fo->fs==fs){
 		filesystem_unref(fs);
@@ -123,6 +133,7 @@ static int file_lookup_mode(
 	int r;
 	file*fo=NULL;
 	fs_driver*drv;
+	bool created_now=false;
 	if(created)*created=false;
 	if(unlikely(!parent||!out||!name))RET(EINVAL);
 	if(unlikely(strlen(name)>=FILE_NAME_MAX))RET(ENAMETOOLONG);
@@ -159,17 +170,31 @@ static int file_lookup_mode(
 		if(parent->url_view)RET(EROFS);
 		if(unlikely(parent->fs&&parent->fs->mount_flags&MS_RDONLY))RET(EROFS);
 		if(unlikely(!drv->fs_create))RET(ENOTSUP);
+		if((r=filesystem_mount_move_path_create_check(parent,name))!=0)return r;
+		if(file_create_test)file_create_test(file_create_test_context);
 		file_create_perm fn;
 		if((r=file_create_begin(parent,flag,mode,has_bit(flag,FILE_DIR),&fn)))return r;
 		r=drv->fs_create(parent,&fo,name,flag&~FILE_UMASK,fn.perm.mode);
 		file_create_end(r?NULL:fo,&fn);
 		if(unlikely(r!=0))RET(r);
 		if(created)*created=true;
+		created_now=true;
 	}else if(unlikely(has_bit(flag,FILE_EXCL)&&has_bit(flag,FILE_CREATE))){
 		file_unref(fo);
 		RET(EEXIST);
 	}
 	if(unlikely(!fo))RET(ENOENT);
+	/*
+	 * A file this call just created cannot be a mount point or alias:
+	 * its parent was already crossed and the name did not exist before.
+	 * Do not turn a rename that started after our gate check into a
+	 * restart that loses createdness (O_EXCL/EEXIST or EACCES).
+	 */
+	if(created_now){
+		fo->flags=flag&FILE_ACCESS;
+		*out=fo;
+		return 0;
+	}
 	file*crossed=NULL;
 	if(unlikely((r=cross_mount(fo,&crossed))!=0)){
 		file_unref(fo);
@@ -420,6 +445,59 @@ int file_open_mode(
 
 int file_open(file*parent,file**out,const char*name,file_flag flag){
 	return file_open_mode(parent,out,name,flag,default_create_mode(flag));
+}
+
+static file_open_retry_test_hook file_open_retry_test;
+static void*file_open_retry_test_context;
+
+void file_open_set_retry_test_hook(
+	file_open_retry_test_hook hook,void*context
+){
+	file_open_retry_test=hook;
+	file_open_retry_test_context=context;
+}
+
+void file_create_set_test_hook(file_create_test_hook hook,void*context){
+	file_create_test=hook;
+	file_create_test_context=context;
+}
+
+int file_open_retry(
+	file*parent,file**out,const char*name,file_flag flag
+){
+	int r=0;
+	filesystem_mount_restart_block_begin();
+	for(unsigned attempt=0;attempt<64;attempt++){
+		r=file_open(parent,out,name,flag);
+		if(r!=EAGAIN)break;
+		if(file_open_retry_test)
+			file_open_retry_test(file_open_retry_test_context);
+		task_yield();
+	}
+	filesystem_mount_restart_block_end();
+	return r;
+}
+
+/* Resolve a path from an explicit root, without the task's view of '/'. */
+int file_open_from_root(
+	file*root,file**out,const char*path,file_flag flag
+){
+	bool fresh=false,created=false;
+	file*base=NULL,*fo=NULL;
+	int r;
+	if(unlikely(!root||!out||!path))RET(EINVAL);
+	*out=NULL;
+	if(unlikely(!path[0]))RET(ENOENT);
+	base=file_ref(root);
+	r=resolve(root,base,&fo,path,flag,0,&fresh,&created,0);
+	file_unref(base);
+	if(r)return r;
+	if(unlikely(has_bit(flag,FILE_DIR)&&fo->type!=FILE_FOLDER)){
+		file_unref(fo);
+		RET(ENOTDIR);
+	}
+	*out=fo;
+	return 0;
 }
 
 int file_close(file*fo){

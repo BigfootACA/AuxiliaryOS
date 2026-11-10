@@ -186,6 +186,15 @@ struct task{
 	int errno_value;
 	/* Linux thread-group id. Process leaders have tgid == pid. */
 	pid_t tgid;
+	/*
+	 * Mount namespace path lookup asked the syscall dispatcher to restart
+	 * this call after an active mount move cleared. The dispatcher owns
+	 * active/pending; filesystem code only raises the pending bit while a
+	 * syscall is being executed and restarting is safe.
+	 */
+	bool mount_restart_active;
+	bool mount_restart_pending;
+	unsigned mount_restart_block;
 	/* Boot-relative start time, unique among tasks and never reused. */
 	uint64_t start_ns;
 	/* Object identity and state generation, neither reused within a boot. */

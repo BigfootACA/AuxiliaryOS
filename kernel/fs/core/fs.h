@@ -83,5 +83,43 @@ extern int file_url_open_mode(
 );
 /* Drop a filesystem kept mounted by URL access; EINVAL when fs is not one. */
 extern int file_url_umount(filesystem*fs);
+extern int file_open_from_root(
+	file*root,file**out,const char*path,file_flag flag
+);
+extern int filesystem_mount_path_still_valid(file*at,const char*path,bool nofollow);
+extern bool filesystem_mount_path_is_ancestor(const char*parent,const char*path);
+extern bool filesystem_mount_move_path_has_mounts(file*at,const char*from);
+extern int filesystem_mount_path_trybegin(void);
+typedef void(*filesystem_umount_sync_test_hook)(void*);
+extern void filesystem_set_umount_sync_test_hook(
+	filesystem_umount_sync_test_hook hook,void*context
+);
+typedef void(*filesystem_mount_move_commit_test_hook)(void*);
+extern void filesystem_set_mount_move_commit_test_hook(
+	filesystem_mount_move_commit_test_hook hook,void*context
+);
+typedef void(*file_open_retry_test_hook)(void*);
+extern void file_open_set_retry_test_hook(
+	file_open_retry_test_hook hook,void*context
+);
+extern void filesystem_mount_restart_mark(void);
+extern void filesystem_mount_restart_block_begin(void);
+extern void filesystem_mount_restart_block_end(void);
+extern int filesystem_mount_move_path_create_check(file*parent,const char*name);
+typedef void(*filesystem_mount_restart_test_hook)(void*);
+extern void filesystem_set_mount_restart_test_hook(
+	filesystem_mount_restart_test_hook hook,void*context
+);
+typedef void(*file_create_test_hook)(void*);
+extern void file_create_set_test_hook(file_create_test_hook hook,void*context);
+extern int filesystem_lookup_mount_checked(const char*path,filesystem**out);
+extern int filesystem_lookup_mount_alias_checked(const char*path,file**out);
+
+typedef struct mount_move_plan mount_move_plan;
+extern int filesystem_mount_move_prepare(
+	const char*from,const char*to,mount_move_plan**plan
+);
+extern void filesystem_mount_move_commit(mount_move_plan*plan);
+extern void filesystem_mount_move_cancel(mount_move_plan*plan);
 
 #endif

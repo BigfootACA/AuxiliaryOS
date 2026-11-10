@@ -200,7 +200,7 @@ static intn_t sys_renameat2(
 	if(r)return -r;
 	if((r=syscall_file_path_parent(newdir,newname,&parent,&leaf)))goto done;
 	if(flags&RENAME_NOREPLACE){
-		r=file_open(parent,&existing,leaf,FILE_PATH|FILE_NOFOLLOW);
+		r=syscall_file_open(parent,&existing,leaf,FILE_PATH|FILE_NOFOLLOW);
 		if(r==0){
 			file_unref(existing);
 			r=EEXIST;

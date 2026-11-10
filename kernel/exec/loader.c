@@ -83,7 +83,7 @@ int exec_loader_load_path(exec_loader*ld,const char*path){
 	file_flag flags;
 	if(unlikely(!ld||!path))RET(EINVAL);
 	CHKRET(exec_handler_file_flags(ld->hand,&flags));
-	CHKRET(file_open(NULL,&fin,path,flags));
+	CHKRET(file_open_retry(NULL,&fin,path,flags));
 	ret=exec_loader_load_file(ld,fin);
 	file_unref(fin);
 	return ret;
@@ -122,7 +122,7 @@ exec_loader*exec_loader_new_path(const char*path){
 	file*fin;
 	exec_loader*loader;
 	if(unlikely(!path))EPRET(EINVAL);
-	ret=file_open(NULL,&fin,path,FILE_ROX);
+	ret=file_open_retry(NULL,&fin,path,FILE_ROX);
 	if(unlikely(ret!=0))EPRET(ret);
 	loader=exec_loader_new_file(fin);
 	file_unref(fin);
@@ -220,8 +220,9 @@ int exec_image_prepare_request(const exec_request*request,exec_image*image){
 	flags|=(file_flag)request->file_flags;
 	task*current=task_current();
 	file*parent=request->path[0]!='/'&&current?task_get_cwd(current):NULL;
-	CHKRET(file_open(parent,&f,request->path,flags));
+	r=file_open_retry(parent,&f,request->path,flags);
 	if(parent)file_unref(parent);
+	if(r!=0)RET(r);
 	r=exec_image_prepare_file(f,request,image);
 	file_unref(f);
 	if(r!=0)RET(r);

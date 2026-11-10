@@ -345,7 +345,8 @@ int sysfs_init(void){
 	file*at=NULL;
 	filesystem*mounted;
 	int r;
-	if((mounted=filesystem_lookup_mount("/sys"))){
+	if((r=filesystem_lookup_mount_checked("/sys",&mounted))!=0)return r;
+	if(mounted){
 		r=mounted->drv==&sysfs_driver?0:EBUSY;
 		filesystem_unref(mounted);
 		return r;

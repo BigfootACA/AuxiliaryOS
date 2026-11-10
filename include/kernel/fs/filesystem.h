@@ -464,6 +464,9 @@ extern int filesystem_mount_ex(
 	file*at,const char*driver,const char*name,void*userdata,
 	uint64_t flags,const char*options,filesystem**out
 );
+/* Serialize path-keyed mount table changes with directory renames. */
+extern int filesystem_mount_path_begin(void);
+extern void filesystem_mount_path_end(void);
 
 // kernel/fs/core/driver.c: detach the filesystem mounted at a folder
 extern int filesystem_umount(file*at);
@@ -480,10 +483,8 @@ extern int filesystem_pivot_root(file*new_root,file*put_old);
 /* Boot-only root replacement; ordinary unmount deliberately refuses "/". */
 extern int filesystem_replace_root(file*root);
 
-// kernel/fs/core/driver.c: the filesystem mounted at a path, or NULL
-extern filesystem*filesystem_lookup_mount(const char*path);
-/* Referenced bind alias root at path, or NULL for an ordinary mount. */
-extern file*filesystem_lookup_mount_alias(const char*path);
+/* EAGAIN means a mount move is in flight; NULL means genuinely unmounted. */
+extern int filesystem_lookup_mount_checked(const char*path,filesystem**out);
 
 // kernel/fs/core/driver.c: log every mount
 extern void filesystem_dump_mounts(void);
@@ -553,12 +554,14 @@ extern char*file_append_path(file*file,char*out,size_t len);
  * "." and ".." are handled by the core, ".." at the root stays at the root.
  */
 extern int file_open(file*parent,file**out,const char*name,file_flag flag);
+extern int file_open_retry(
+	file*parent,file**out,const char*name,file_flag flag
+);
 
 /* As file_open(), with an explicit mode for a newly created final component. */
 extern int file_open_mode(
 	file*parent,file**out,const char*name,file_flag flag,mode_t mode
 );
-
 /* True when path starts with a valid filesystem URL scheme and ://. */
 extern bool file_path_is_url(const char*path);
 /* Decode and return the bracketed URL source; the caller frees it. */

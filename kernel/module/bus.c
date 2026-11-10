@@ -27,7 +27,8 @@ int module_request_alias_args(const char*alias,const char*args){
 	size_t size,used;
 	int r,result=ENOENT;
 	if(!alias||strlen(alias)>=256)return EINVAL;
-	if((r=file_open(NULL,&f,"/lib/modules/modules.alias",FILE_READ)))return r;
+	if((r=file_open_retry(NULL,&f,"/lib/modules/modules.alias",FILE_READ)))
+		return r;
 	if((r=file_get_size(f,&size)))goto done;
 	if(size>65536){r=E2BIG;goto done;}
 	if(!(text=malloc(size+1))){r=ENOMEM;goto done;}

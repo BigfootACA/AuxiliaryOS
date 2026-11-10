@@ -11,8 +11,28 @@
  */
 
 #include "fs-core-selftest-private.h"
+#include <kernel/ns/mnt.h>
+#include <kernel/ns/nsproxy.h>
+#include <kernel/task/task.h>
 #include <kernel/task/task-api.h>
 #include <kernel/task/signal.h>
+#include <kernel/task/sync.h>
+#include <kernel/task/exec.h>
+#include <kernel/task/syscall.h>
+#include <kernel/task/fd.h>
+#include <kernel/net/socket.h>
+#include <kernel/mm/vma.h>
+#include <elf.h>
+#include <elf-native.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <sys/stat.h>
+#include <sys/uio.h>
+#include <fcntl.h>
+#ifdef CONFIG_MODULES
+#include <kernel/core/module.h>
+#endif
+#include "../../../uefi/providers/filesystem/filesystem-private.h"
 
 size_t passed=0,failed=0;
 
@@ -469,14 +489,1840 @@ void test_refcount(void){
 	check(root->refcnt==before,"closing handles releases the root again");
 }
 
+static bool mount_snapshot_has(
+	mnt_namespace*ns,const char*target,const char*source
+){
+	filesystem_mount_record*records=NULL;
+	size_t written=0,total=0;
+	bool found=false;
+	if(filesystem_mount_snapshot_ns(ns,NULL,0,&written,&total)!=0||!total)
+		return false;
+	if(!(records=zalloc(total*sizeof(*records))))return false;
+	if(filesystem_mount_snapshot_ns(ns,records,total,&written,&total)==0)
+		for(size_t i=0;i<written;i++)if(!strcmp(records[i].target,target)&&
+			!strcmp(records[i].source,source)){
+			found=true;
+			break;
+		}
+	free(records);
+	return found;
+}
+
+static bool mount_uses_fs(const char*target,filesystem*fs){
+	filesystem*found=NULL;
+	int r=filesystem_lookup_mount_checked(target,&found);
+	bool same=r==0&&found==fs;
+	if(found)filesystem_unref(found);
+	return same;
+}
+
+static void test_mount_scope(file*d){
+	file*source=NULL,*target=NULL,*root_dir=NULL,*mountpoint=NULL;
+	file*bindpoint=NULL,*moved=NULL,*view=NULL,*old_root=NULL,*old_cwd=NULL;
+	task*tsk=task_current();
+	bool mounted=false;
+	if(file_create(d,&source,"bind-source",FILE_READ|FILE_WRITE,0644)==0&&
+		file_create(d,&target,"bind-target",FILE_READ|FILE_WRITE,0644)==0){
+		check(filesystem_bind(source,target,false)==0,
+			"bind a regular file onto a regular file");
+		if(file_open(NULL,&view,"/usr/lib/bind-target",FILE_PATH)==0){
+			check(view->fs==source->fs&&view->ino==source->ino,
+				"a file bind exposes the source inode");
+			file_unref(view),view=NULL;
+		}else check(false,"resolve a regular file bind target");
+		check(filesystem_umount(target)==0,"unmount a regular file bind");
+	}else check(false,"create regular files for a bind mount");
+	if(file_create(d,&root_dir,"scope-root",FILE_DIR|FILE_READ,0755)==0&&
+		file_create(root_dir,&mountpoint,"mountpoint",FILE_DIR|FILE_READ,0755)==0&&
+		file_create(root_dir,&bindpoint,"bindpoint",FILE_DIR|FILE_READ,0755)==0&&
+		file_create(root_dir,&moved,"moved",FILE_DIR|FILE_READ,0755)==0){
+		old_root=task_get_root(tsk),old_cwd=task_get_cwd(tsk);
+		check(task_set_root(tsk,root_dir)==0,"enter a new root for mount tests");
+		check(filesystem_bind(mountpoint,bindpoint,false)==0,
+			"bind a directory after chroot");
+		check(filesystem_umount(bindpoint)==0,
+			"unmount a directory bind after chroot");
+		if(filesystem_mount(mountpoint,"tmpfs","rooted",NULL,NULL)==0){
+			mounted=true;
+			check(filesystem_move(mountpoint,moved)==0,
+				"move a mount after chroot");
+			if(filesystem_umount(moved)==0)mounted=false;
+			else check(false,"unmount a moved mount after chroot");
+		}else check(false,"mount after chroot");
+		if(mounted)filesystem_umount(mountpoint);
+		if(old_root)check(task_set_root(tsk,old_root)==0,
+			"restore the original root");
+		if(old_cwd)check(task_set_cwd(tsk,old_cwd)==0,
+			"restore the original working directory");
+	}else check(false,"create the chroot mount fixture");
+	if(source)file_unref(source);
+	if(target)file_unref(target);
+	if(root_dir)file_unref(root_dir);
+	if(mountpoint)file_unref(mountpoint);
+	if(bindpoint)file_unref(bindpoint);
+	if(moved)file_unref(moved);
+	if(old_root)file_unref(old_root);
+	if(old_cwd)file_unref(old_cwd);
+}
+
+static void test_pivot_mount(file*d){
+	file*pivot_root=NULL,*put_old=NULL,*mountpoint=NULL;
+	file*old_root=NULL,*old_cwd=NULL;
+	task*tsk=task_current();
+	bool mounted=false,pivot_mounted=false,pivoted=false;
+	if(file_create(d,&pivot_root,"pivot-root",FILE_DIR|FILE_READ,0755)!=0||
+		filesystem_mount(pivot_root,"tmpfs","pivot",NULL,NULL)!=0){
+		check(false,"mount a filesystem for the pivot root test");
+		goto done;
+	}
+	pivot_mounted=true;
+	if(file_create(pivot_root,&put_old,"oldroot",FILE_DIR|FILE_READ,0755)!=0||
+		file_create(pivot_root,&mountpoint,"mountpoint",FILE_DIR|FILE_READ,0755)!=0){
+		check(false,"create directories below the pivot root");
+		goto done;
+	}
+	old_root=task_get_root(tsk),old_cwd=task_get_cwd(tsk);
+	if(filesystem_pivot_root(pivot_root,put_old)!=0){
+		check(false,"pivot to a mounted root");
+		goto done;
+	}
+	pivoted=true;
+	if(filesystem_mount(mountpoint,"tmpfs","pivoted",NULL,NULL)==0){
+		mounted=true;
+		check(filesystem_umount(mountpoint)==0,
+			"unmount a mount created after pivot_root");
+		mounted=false;
+	}else check(false,"mount after pivot_root");
+done:
+	if(mounted)filesystem_umount(mountpoint);
+	if(old_root)check(task_set_root(tsk,old_root)==0,
+		"restore the root after pivot_root");
+	if(old_cwd)check(task_set_cwd(tsk,old_cwd)==0,
+		"restore the working directory after pivot_root");
+	if(pivoted)check(filesystem_umount(put_old)==0,
+		"unmount the old root attached by pivot_root");
+	if(put_old)file_unref(put_old),put_old=NULL;
+	if(mountpoint)file_unref(mountpoint),mountpoint=NULL;
+	if(pivot_mounted)check(filesystem_umount(pivot_root)==0,
+		"unmount the pivot root filesystem");
+	if(pivot_root)file_unref(pivot_root);
+	if(old_root)file_unref(old_root);
+	if(old_cwd)file_unref(old_cwd);
+}
+
+static bool symlink_target_is(file*link,const char*expected){
+	char target[FILE_PATH_MAX];
+	size_t used=0;
+	return file_readlink(link,target,sizeof(target),&used)==0&&
+		used==strlen(expected)&&!memcmp(target,expected,used);
+}
+
+static void test_symlink_rename(file*d){
+	file*target=NULL,*link=NULL,*temp=NULL,*view=NULL,*move_dir=NULL;
+	file*moved_link=NULL;
+	if(file_create(d,&target,"symlink-target",FILE_READ|FILE_WRITE,0644)==0&&
+		file_symlink(d,&link,"symlink-live","symlink-target")==0&&
+		file_rename(link,d,"symlink-renamed")==0){
+		if(file_open(NULL,&view,"/usr/lib/symlink-renamed",
+			FILE_PATH|FILE_NOFOLLOW)==0){
+			check(view->type==FILE_SYMLINK&&
+				symlink_target_is(view,"symlink-target"),
+				"rename a symlink to an existing file");
+			check(filesystem_mount_path_still_valid(view,
+				"/usr/lib/symlink-renamed",true)==0,
+				"symlink validation uses FILE_NOFOLLOW");
+			check(filesystem_mount_path_still_valid(view,
+				"/usr/lib/symlink-renamed",false)==EBUSY,
+				"symlink validation follows without FILE_NOFOLLOW");
+			file_unref(view),view=NULL;
+		}else check(false,"open the renamed symlink");
+	}else check(false,"rename a symlink to an existing file");
+	if(file_symlink(d,&temp,"symlink-temp","missing-target")==0&&
+		file_rename(temp,d,"symlink-renamed")==0){
+		if(file_open(NULL,&view,"/usr/lib/symlink-renamed",
+			FILE_PATH|FILE_NOFOLLOW)==0){
+			check(view->type==FILE_SYMLINK&&
+				symlink_target_is(view,"missing-target"),
+				"replace a symlink with an ln -sfn style rename");
+			check(filesystem_mount_path_still_valid(view,
+				"/usr/lib/symlink-renamed",true)==0,
+				"dangling symlink validation uses FILE_NOFOLLOW");
+			check(file_rename(view,d,"symlink-dangling")==0,
+				"rename a dangling symlink");
+			file_unref(view),view=NULL;
+		}else check(false,"open the replaced symlink");
+	}else check(false,"replace a symlink with an ln -sfn style rename");
+	if(file_create(d,&move_dir,"symlink-move-dir",FILE_DIR|FILE_READ,0755)==0&&
+		file_open(NULL,&view,"/usr/lib/symlink-dangling",
+		FILE_PATH|FILE_NOFOLLOW)==0&&file_move(view,move_dir)==0){
+		check(file_open(NULL,&moved_link,"/usr/lib/symlink-move-dir/symlink-dangling",
+			FILE_PATH|FILE_NOFOLLOW)==0&&moved_link->type==FILE_SYMLINK&&
+			symlink_target_is(moved_link,"missing-target"),
+			"move a dangling symlink");
+	}else check(false,"move a dangling symlink");
+	if(target)file_unref(target);
+	if(moved_link)file_unref(moved_link);
+	if(link)file_unref(link);
+	if(temp)file_unref(temp);
+	if(view)file_unref(view);
+	if(move_dir)file_unref(move_dir);
+}
+
+static void test_stale_rename(file*d){
+	file*parent=NULL,*view=NULL,*file_handle=NULL,*renamed=NULL;
+	if(file_create(d,&parent,"stale-cwd",FILE_DIR|FILE_READ,0755)==0&&
+		file_create(parent,&file_handle,"old",FILE_READ|FILE_WRITE,0644)==0&&
+		file_open(NULL,&view,"/usr/lib/stale-cwd",FILE_PATH|FILE_DIR)==0){
+		check(file_rename(view,d,"stale-cwd-moved")==0,
+			"rename a directory before reusing its stale parent");
+		check(file_rename(file_handle,parent,"new")==0,
+			"rename an ordinary file through a stale parent without mounts");
+		if(file_open(NULL,&renamed,"/usr/lib/stale-cwd-moved/new",FILE_PATH)==0){
+			check(renamed->type==FILE_NORMAL,
+				"a stale-parent rename reaches the renamed directory");
+			file_unref(renamed),renamed=NULL;
+		}else check(false,"open a file renamed through a stale parent");
+	}else check(false,"set up a stale-parent rename");
+	if(parent)file_unref(parent);
+	if(view)file_unref(view);
+	if(file_handle)file_unref(file_handle);
+	if(renamed)file_unref(renamed);
+}
+
+static void test_stale_file_bind_decoy(file*d){
+	file*parent=NULL,*view=NULL,*target=NULL,*source=NULL;
+	file*decoy_parent=NULL,*decoy_file=NULL,*decoy_source=NULL;
+	file*moved_dir=NULL,*mounted=NULL;
+	filesystem*decoy_fs=NULL;
+	if(file_create(d,&parent,"stale-bind",FILE_DIR|FILE_READ,0755)==0&&
+		file_create(parent,&target,"file",FILE_READ|FILE_WRITE,0644)==0&&
+		file_create(parent,&source,"bind-source",FILE_READ|FILE_WRITE,0644)==0&&
+		filesystem_bind(source,target,false)==0&&
+		file_open(NULL,&view,"/usr/lib/stale-bind",FILE_PATH|FILE_DIR)==0){
+		check(file_rename(view,d,"stale-moved")==0,
+			"rename a parent with a file bind before reusing its target");
+		if(file_create(d,&decoy_parent,"stale-bind",FILE_DIR|FILE_READ,0755)==0&&
+			file_create(decoy_parent,&decoy_file,"file",FILE_READ|FILE_WRITE,0644)==0&&
+			file_create(d,&decoy_source,"decoy-source",FILE_READ|FILE_WRITE,0644)==0&&
+			filesystem_bind(decoy_source,decoy_file,false)==0&&
+			filesystem_lookup_mount_checked("/usr/lib/stale-bind/file",&decoy_fs)==0&&
+			decoy_fs&&
+			file_open(NULL,&moved_dir,"/usr/lib/stale-moved",FILE_PATH|FILE_DIR)==0){
+			check(file_rename(target,moved_dir,"file2")==EBUSY,
+				"a stale file handle cannot move a decoy file bind");
+			check(mount_uses_fs("/usr/lib/stale-bind/file",decoy_fs),
+				"a stale file rename leaves the decoy bind on its path");
+		}else check(false,"create a decoy file bind at the stale path");
+		if(decoy_file&&filesystem_umount(decoy_file)==0)
+			log_debug("unmounted the stale-path decoy file bind");
+		if(file_open(NULL,&mounted,"/usr/lib/stale-moved/file",FILE_PATH)==0){
+			check(filesystem_umount(mounted)==0,
+				"unmount the original file bind after the stale rename test");
+			file_unref(mounted),mounted=NULL;
+		}
+	}else check(false,"set up a stale file bind decoy");
+	if(parent)file_unref(parent);
+	if(view)file_unref(view);
+	if(target)file_unref(target);
+	if(source)file_unref(source);
+	if(decoy_parent)file_unref(decoy_parent);
+	if(decoy_file)file_unref(decoy_file);
+	if(decoy_source)file_unref(decoy_source);
+	if(moved_dir)file_unref(moved_dir);
+	if(decoy_fs)filesystem_unref(decoy_fs);
+}
+
+static void test_bind_rename(file*d){
+	file*src=NULL,*parent=NULL,*target=NULL,*parent_view=NULL;
+	file*src_file=NULL,*src_nested=NULL,*src_after=NULL,*bind_root=NULL;
+	file*nested_target=NULL,*nested_view=NULL,*inside=NULL,*renamed=NULL;
+	file*after_target=NULL;
+	filesystem*nested_fs=NULL,*after_fs=NULL;
+	bool bind_mounted=false,nested_mounted=false,after_mounted=false;
+	if(file_create(d,&src,"bind-src",FILE_DIR|FILE_READ,0755)==0&&
+		file_create(d,&parent,"bind-parent",FILE_DIR|FILE_READ,0755)==0&&
+		file_create(parent,&target,"mnt",FILE_DIR|FILE_READ,0755)==0&&
+		file_create(src,&src_file,"inside",FILE_READ|FILE_WRITE,0644)==0&&
+		file_create(src,&src_nested,"nested",FILE_DIR|FILE_READ,0755)==0&&
+		file_create(src,&src_after,"after",FILE_DIR|FILE_READ,0755)==0&&
+		filesystem_bind(src,target,false)==0){
+		bind_mounted=true;
+		if(file_open(NULL,&nested_target,"/usr/lib/bind-parent/mnt/nested",
+			FILE_PATH|FILE_DIR)==0&&
+			filesystem_mount(nested_target,"tmpfs","nested-bind",NULL,
+			&nested_fs)==0)nested_mounted=true;
+		else check(false,"mount a nested filesystem below a bind mount");
+		if(file_open(NULL,&parent_view,"/usr/lib/bind-parent",
+			FILE_PATH|FILE_DIR)==0)
+			check(file_rename(parent_view,d,"bind-moved")==0,
+				"rename a parent above a bind mount");
+		else check(false,"open the bind parent for rename");
+		if(file_open(NULL,&bind_root,"/usr/lib/bind-moved/mnt",
+			FILE_PATH|FILE_DIR)==0){
+			check(bind_root->fs==src->fs&&bind_root->ino==src->ino,
+				"a bind alias follows its renamed target");
+			if(file_open(NULL,&nested_view,"/usr/lib/bind-moved/mnt/nested",
+				FILE_PATH|FILE_DIR)==0)
+				check(nested_view->fs==nested_fs,
+					"a nested mount remains visible through a renamed bind");
+			else check(false,"open a nested mount through a renamed bind");
+			if(file_open(NULL,&inside,"/usr/lib/bind-moved/mnt/inside",
+				FILE_PATH)==0)
+				check(file_rename(inside,bind_root,"renamed")==0,
+					"rename a file inside a bind after its parent moved");
+			else check(false,"open a file inside a renamed bind");
+			if(file_open(NULL,&renamed,"/usr/lib/bind-moved/mnt/renamed",
+				FILE_PATH)==0)check(renamed->type==FILE_NORMAL,
+				"a rename inside a renamed bind reaches the source");
+			else check(false,"open the file renamed inside a bind");
+			if(file_open(NULL,&after_target,"/usr/lib/bind-moved/mnt/after",
+				FILE_PATH|FILE_DIR)==0&&
+				filesystem_mount(after_target,"tmpfs","after-bind",NULL,
+				&after_fs)==0)after_mounted=true;
+			else check(false,"mount a new filesystem inside a renamed bind");
+		}else check(false,"open a bind after its parent moved");
+	}else check(false,"set up a bind mount rename");
+	if(after_mounted)check(filesystem_umount(after_target)==0,
+		"unmount the mount created inside a renamed bind");
+	if(nested_mounted&&nested_view)
+		check(filesystem_umount(nested_view)==0,
+			"unmount the nested mount through the renamed bind");
+	if(bind_mounted&&bind_root)check(filesystem_umount(bind_root)==0,
+		"unmount the renamed bind");
+	if(src)file_unref(src);
+	if(parent)file_unref(parent);
+	if(target)file_unref(target);
+	if(parent_view)file_unref(parent_view);
+	if(src_file)file_unref(src_file);
+	if(src_nested)file_unref(src_nested);
+	if(src_after)file_unref(src_after);
+	if(bind_root)file_unref(bind_root);
+	if(nested_target)file_unref(nested_target);
+	if(nested_view)file_unref(nested_view);
+	if(inside)file_unref(inside);
+	if(renamed)file_unref(renamed);
+	if(after_target)file_unref(after_target);
+}
+
+static void test_rename_busy_targets(file*d){
+	file*parent=NULL,*mountpoint=NULL,*source=NULL,*mounted=NULL;
+	file*file_parent=NULL,*file_src=NULL,*file_dst=NULL,*file_new=NULL;
+	if(file_create(d,&parent,"busy-parent",FILE_DIR|FILE_READ,0755)==0&&
+		file_create(parent,&mountpoint,"mountpoint",FILE_DIR|FILE_READ,0755)==0&&
+		filesystem_mount(mountpoint,"tmpfs","busy-target",NULL,NULL)==0&&
+		file_create(parent,&source,"source",FILE_DIR|FILE_READ,0755)==0){
+		check(file_rename(source,parent,"mountpoint")==EBUSY,
+			"renaming over a mountpoint returns EBUSY");
+		if(file_open(NULL,&mounted,"/usr/lib/busy-parent/mountpoint",
+			FILE_PATH)==0){
+			check(filesystem_umount(mounted)==0,
+				"unmount the busy mountpoint target");
+			file_unref(mounted),mounted=NULL;
+		}
+	}else check(false,"set up a busy mountpoint rename");
+	if(file_create(d,&file_parent,"busy-files",FILE_DIR|FILE_READ,0755)==0&&
+		file_create(file_parent,&file_src,"source",FILE_READ|FILE_WRITE,0644)==0&&
+		file_create(file_parent,&file_dst,"target",FILE_READ|FILE_WRITE,0644)==0&&
+		filesystem_bind(file_src,file_dst,false)==0&&
+		file_create(file_parent,&file_new,"new",FILE_READ|FILE_WRITE,0644)==0){
+		check(file_rename(file_new,file_parent,"target")==EBUSY,
+			"renaming over a file-bind target returns EBUSY");
+		check(filesystem_umount(file_dst)==0,
+			"unmount the busy file-bind target");
+	}else check(false,"set up a busy file-bind rename");
+	if(parent)file_unref(parent);
+	if(mountpoint)file_unref(mountpoint);
+	if(source)file_unref(source);
+	if(file_parent)file_unref(file_parent);
+	if(file_src)file_unref(file_src);
+	if(file_dst)file_unref(file_dst);
+	if(file_new)file_unref(file_new);
+}
+
+static void test_rename_into_subtree(file*d){
+	file*dir=NULL,*sub=NULL,*mountpoint=NULL,*mounted=NULL;
+	filesystem*fs=NULL;
+	if(file_create(d,&dir,"subtree",FILE_DIR|FILE_READ,0755)==0&&
+		file_create(dir,&sub,"sub",FILE_DIR|FILE_READ,0755)==0&&
+		file_create(dir,&mountpoint,"mnt",FILE_DIR|FILE_READ,0755)==0&&
+		filesystem_mount(mountpoint,"tmpfs","subtree",NULL,&fs)==0){
+		check(file_rename(dir,sub,"moved")==EINVAL,
+			"renaming a directory into its own subtree returns EINVAL");
+		check(mount_uses_fs("/usr/lib/subtree/mnt",fs),
+			"a rejected subtree rename leaves its mount attached");
+		if(file_open(NULL,&mounted,"/usr/lib/subtree/mnt",FILE_PATH)==0){
+			check(filesystem_umount(mounted)==0,
+				"unmount the subtree test mount");
+			file_unref(mounted),mounted=NULL;
+		}else check(false,"resolve the subtree test mount for cleanup");
+	}else check(false,"set up a rename into a subtree");
+	if(dir)file_unref(dir);
+	if(sub)file_unref(sub);
+	if(mountpoint)file_unref(mountpoint);
+	if(mounted)file_unref(mounted);
+}
+
+static void test_stale_mount_rename(file*d){
+	file*base=NULL,*left=NULL,*view=NULL,*child=NULL,*mountpoint=NULL;
+	file*mounted=NULL;
+	filesystem*fs=NULL;
+	if(file_create(d,&base,"stale-mount-parent",FILE_DIR|FILE_READ,0755)==0&&
+		file_create(base,&left,"a",FILE_DIR|FILE_READ,0755)==0&&
+		file_create(left,&child,"b",FILE_DIR|FILE_READ,0755)==0&&
+		file_create(child,&mountpoint,"mnt",FILE_DIR|FILE_READ,0755)==0&&
+		filesystem_mount(mountpoint,"tmpfs","stale-mount",NULL,&fs)==0&&
+		file_open(NULL,&view,"/usr/lib/stale-mount-parent/a",
+		FILE_PATH|FILE_DIR)==0){
+		check(file_rename(view,base,"x")==0,
+			"rename a mounted parent before reusing its stale child");
+		check(file_rename(child,left,"c")!=0,
+			"a stale mounted child cannot rename without a decoy");
+		check(mount_uses_fs("/usr/lib/stale-mount-parent/x/b/mnt",fs),
+			"a rejected stale mounted child keeps its mount attached");
+		if(file_open(NULL,&mounted,"/usr/lib/stale-mount-parent/x/b/mnt",
+			FILE_PATH)==0){
+			check(filesystem_umount(mounted)==0,
+				"unmount the stale-parent mount after rejection");
+			file_unref(mounted),mounted=NULL;
+		}else check(false,"resolve the stale-parent mount for cleanup");
+	}else check(false,"set up a stale mounted child rename");
+	if(base)file_unref(base);
+	if(left)file_unref(left);
+	if(view)file_unref(view);
+	if(child)file_unref(child);
+	if(mountpoint)file_unref(mountpoint);
+	if(mounted)file_unref(mounted);
+}
+
+typedef struct umount_rename_race{
+	completion entered;
+	completion release;
+	completion umount_done;
+	completion rename_done;
+	file*at;
+	file*fo;
+	file*folder;
+	const char*name;
+	int umount_result;
+	int rename_result;
+}umount_rename_race;
+
+typedef struct move_lookup_race{
+	completion entered;
+	completion release;
+	file*fo;
+	file*folder;
+	const char*name;
+	int result;
+}move_lookup_race;
+
+static void umount_rename_hook(void*data){
+	umount_rename_race*race=data;
+	complete(&race->entered);
+	(void)wait_for_completion(&race->release);
+}
+
+static int umount_rename_worker(void*data){
+	umount_rename_race*race=data;
+	race->umount_result=filesystem_umount(race->at);
+	complete(&race->umount_done);
+	return 0;
+}
+
+static int rename_race_worker(void*data){
+	umount_rename_race*race=data;
+	race->rename_result=file_rename(race->fo,race->folder,race->name);
+	complete(&race->rename_done);
+	return 0;
+}
+
+static void move_lookup_hook(void*data){
+	move_lookup_race*race=data;
+	complete(&race->entered);
+	(void)wait_for_completion(&race->release);
+}
+
+static int move_lookup_worker(void*data){
+	move_lookup_race*race=data;
+	race->result=file_rename(race->fo,race->folder,race->name);
+	return 0;
+}
+
+static void test_umount_rename(file*d){
+	file*base=NULL,*parent=NULL,*child=NULL,*mountpoint=NULL;
+	umount_rename_race race={0};
+	task*umount_task=NULL,*rename_task=NULL;
+	filesystem*left=NULL;
+	int code,entered_r,wait_r;
+	bool umount_started=false,rename_started=false;
+	bool umount_joined=false,rename_joined=false;
+	if(file_create(d,&base,"umount-race",FILE_DIR|FILE_READ,0755)==0&&
+		file_create(base,&parent,"a",FILE_DIR|FILE_READ,0755)==0&&
+		file_create(parent,&child,"b",FILE_DIR|FILE_READ,0755)==0&&
+		file_create(child,&mountpoint,"mnt",FILE_DIR|FILE_READ,0755)==0&&
+		filesystem_mount(mountpoint,"tmpfs","umount-race",NULL,NULL)==0){
+		completion_init(&race.entered,"umount-entered");
+		completion_init(&race.release,"umount-release");
+		completion_init(&race.umount_done,"umount-done");
+		completion_init(&race.rename_done,"rename-done");
+		race.at=mountpoint,race.fo=parent,race.folder=base,race.name="x";
+		filesystem_set_umount_sync_test_hook(umount_rename_hook,&race);
+		umount_task=task_create_kernel_ex("umount-race",umount_rename_worker,
+			&race,TASK_PRIORITY_DEFAULT,false);
+		if(umount_task&&task_start(umount_task)==0){
+			umount_started=true;
+			entered_r=wait_for_completion_timeout(&race.entered,1000);
+			check(entered_r==0,"umount reaches the sync test barrier");
+			if(entered_r==0){
+				rename_task=task_create_kernel_ex("rename-race",
+					rename_race_worker,&race,TASK_PRIORITY_DEFAULT,false);
+				if(rename_task&&task_start(rename_task)==0){
+					rename_started=true;
+					wait_r=wait_for_completion_timeout(&race.rename_done,500);
+					check(wait_r==ETIMEDOUT,
+						"rename waits for an in-flight umount");
+				}else{
+					if(rename_task)task_free(rename_task),rename_task=NULL;
+					check(false,"start the racing rename task");
+				}
+			}
+			complete(&race.release);
+			if(task_join(umount_task,&code)==0&&code==0)
+				umount_joined=true;
+			else check(false,"join the racing umount task");
+			umount_task=NULL;
+			if(rename_started){
+				if(task_join(rename_task,&code)==0&&code==0)
+					rename_joined=true;
+				else check(false,"join the racing rename task");
+				rename_task=NULL;
+			}
+		}else{
+			if(umount_task)task_free(umount_task),umount_task=NULL;
+			complete(&race.release);
+			check(false,"start the racing umount task");
+		}
+		filesystem_set_umount_sync_test_hook(NULL,NULL);
+		if(umount_joined)check(race.umount_result==0,
+			"an in-flight umount completes while a parent rename waits");
+		if(rename_joined)check(race.rename_result==0,
+			"a parent rename completes after an in-flight umount");
+		if(umount_joined&&rename_joined){
+			check(filesystem_lookup_mount_checked(
+				"/usr/lib/umount-race/x/b/mnt",&left)==0&&left==NULL,
+				"an in-flight umount leaves no stale mount entry");
+			if(left)filesystem_unref(left);
+		}
+	}else check(false,"set up an umount and rename race");
+	filesystem_set_umount_sync_test_hook(NULL,NULL);
+	complete(&race.release);
+	if(rename_started&&!rename_joined&&rename_task)task_join(rename_task,NULL);
+	if(umount_started&&!umount_joined&&umount_task)task_join(umount_task,NULL);
+	if(base)file_unref(base);
+	if(parent)file_unref(parent);
+	if(child)file_unref(child);
+	if(mountpoint)file_unref(mountpoint);
+}
+
+static void test_move_lookup_race(file*d){
+	file*base=NULL,*parent=NULL,*child=NULL,*mountpoint=NULL,*view=NULL;
+	file*mounted=NULL;
+	filesystem*lookup=NULL;
+	move_lookup_race race={0};
+	efi_file_volume volume={0};
+	task*worker=NULL;
+	filesystem*fs=NULL;
+	int code,wait_r;
+	bool started=false,joined=false;
+	if(file_create(d,&base,"move-lookup",FILE_DIR|FILE_READ,0755)==0&&
+		file_create(base,&parent,"a",FILE_DIR|FILE_READ,0755)==0&&
+		file_create(parent,&child,"b",FILE_DIR|FILE_READ,0755)==0&&
+		file_create(child,&mountpoint,"mnt",FILE_DIR|FILE_READ,0755)==0&&
+		filesystem_mount(mountpoint,"tmpfs","move-lookup",NULL,&fs)==0){
+		completion_init(&race.entered,"move-entered");
+		completion_init(&race.release,"move-release");
+		race.fo=parent,race.folder=base,race.name="x";
+		filesystem_set_mount_move_commit_test_hook(move_lookup_hook,&race);
+		volume.mount_id=fs->mount_id;
+		volume.present=true;
+		strlcpy(volume.target,"/usr/lib/move-lookup/x/b/mnt",
+			sizeof(volume.target));
+		worker=task_create_kernel_ex("move-lookup",move_lookup_worker,&race,
+			TASK_PRIORITY_DEFAULT,false);
+		if(worker&&task_start(worker)==0){
+			started=true;
+			check(wait_for_completion_timeout(&race.entered,1000)==0,
+				"rename reaches the move commit test barrier");
+			wait_r=file_open(NULL,&view,"/usr/lib/move-lookup/x/b/mnt",
+				FILE_PATH|FILE_DIR);
+			check(wait_r==EAGAIN,
+				"an open during an active move does not get the underlying fs");
+			if(view)file_unref(view),view=NULL;
+			check(filesystem_lookup_mount_checked("/usr/lib/move-lookup/x/b/mnt",
+				&lookup)==EAGAIN&&!lookup,
+				"checked mount lookup reports an active move");
+			if(lookup)filesystem_unref(lookup);
+			check(efi_file_volume_live(&volume)==EAGAIN,
+				"EFI volume lookup reports an active mount move");
+			complete(&race.release);
+			if(task_join(worker,&code)==0&&code==0)joined=true;
+			if(joined)check(race.result==0,
+				"the active move completes after the lookup retry window");
+			check(efi_file_volume_live(&volume)==0,
+				"EFI volume lookup sees the mount after the move commits");
+			if(file_open(NULL,&mounted,"/usr/lib/move-lookup/x/b/mnt",
+				FILE_PATH|FILE_DIR)==0){
+				filesystem_umount(mounted);
+				file_unref(mounted),mounted=NULL;
+			}
+		}else{
+			if(worker)task_free(worker),worker=NULL;
+			check(false,"start the move lookup race");
+		}
+		filesystem_set_mount_move_commit_test_hook(NULL,NULL);
+		complete(&race.release);
+		if(started&&!joined&&worker)task_join(worker,NULL);
+	}else check(false,"set up a move lookup race");
+	if(base)file_unref(base);
+	if(parent)file_unref(parent);
+	if(child)file_unref(child);
+	if(mountpoint)file_unref(mountpoint);
+	if(view)file_unref(view);
+	if(mounted)file_unref(mounted);
+}
+
+#if __SIZEOF_POINTER__==4
+typedef Elf32_Ehdr exec_retry_ehdr;
+typedef Elf32_Phdr exec_retry_phdr;
+#define EXEC_RETRY_ELF_CLASS ELFCLASS32
+#elif __SIZEOF_POINTER__==8
+typedef Elf64_Ehdr exec_retry_ehdr;
+typedef Elf64_Phdr exec_retry_phdr;
+#define EXEC_RETRY_ELF_CLASS ELFCLASS64
+#else
+#error unsupported pointer size
+#endif
+
+typedef struct exec_retry_race{
+	completion rename_entered;
+	completion rename_release;
+	completion retry_seen;
+	completion exec_done;
+	file*parent;
+	file*folder;
+	const char*name;
+	const char*exec_path;
+	int rename_result;
+	int exec_result;
+	unsigned retry_count;
+	bool image_ok;
+}exec_retry_race;
+
+static int exec_retry_write(file*f,bool dynamic,const char*interp){
+	exec_retry_ehdr eh={0};
+	exec_retry_phdr ph[2]={0};
+	size_t interp_len=dynamic?strlen(interp)+1:0;
+	size_t image_size=2*PAGE_SIZE+interp_len;
+	memcpy(eh.e_ident,ELFMAG,SELFMAG);
+	eh.e_ident[EI_CLASS]=EXEC_RETRY_ELF_CLASS;
+	eh.e_ident[EI_DATA]=ELFDATA2LSB;
+	eh.e_ident[EI_VERSION]=EV_CURRENT;
+	eh.e_type=ET_EXEC;
+	eh.e_machine=ELF_NATIVE_MACHINE;
+	eh.e_version=EV_CURRENT;
+	eh.e_entry=0x400000;
+	eh.e_phoff=sizeof(eh);
+	eh.e_ehsize=sizeof(eh);
+	eh.e_phentsize=sizeof(ph[0]);
+	eh.e_phnum=dynamic?2:1;
+	ph[0].p_type=PT_LOAD;
+	ph[0].p_flags=PF_R|PF_X;
+	ph[0].p_offset=PAGE_SIZE;
+	ph[0].p_vaddr=0x400000;
+	ph[0].p_filesz=1;
+	ph[0].p_memsz=1;
+	ph[0].p_align=PAGE_SIZE;
+	if(dynamic){
+		ph[1].p_type=PT_INTERP;
+		ph[1].p_flags=PF_R;
+		ph[1].p_offset=2*PAGE_SIZE;
+		ph[1].p_filesz=interp_len;
+		ph[1].p_memsz=interp_len;
+		ph[1].p_align=1;
+	}
+	if(file_truncate(f,image_size))return EIO;
+	if(file_pwrite(f,0,&eh,sizeof(eh)))return EIO;
+	if(file_pwrite(f,sizeof(eh),ph,eh.e_phnum*sizeof(ph[0])))return EIO;
+	if(file_pwrite(f,PAGE_SIZE,"\x90",1))return EIO;
+	if(dynamic&&file_pwrite(f,2*PAGE_SIZE,interp,interp_len))return EIO;
+	return 0;
+}
+
+static bool exec_retry_dirs(
+	file*d,const char*tag,file**base,file**parent,file**child,
+	file**mountpoint
+){
+	file*b=NULL,*a=NULL,*c=NULL,*m=NULL;
+	if(file_create(d,&b,tag,FILE_DIR|FILE_READ,0755)!=0||
+		file_create(b,&a,"a",FILE_DIR|FILE_READ,0755)!=0||
+		file_create(a,&c,"b",FILE_DIR|FILE_READ,0755)!=0||
+		file_create(c,&m,"mnt",FILE_DIR|FILE_READ,0755)!=0){
+		if(m)file_unref(m);
+		if(c)file_unref(c);
+		if(a)file_unref(a);
+		if(b)file_unref(b);
+		return false;
+	}
+	*base=b,*parent=a,*child=c,*mountpoint=m;
+	return true;
+}
+
+static void exec_retry_pause(void*data){
+	exec_retry_race*race=data;
+	complete(&race->rename_entered);
+	(void)wait_for_completion(&race->rename_release);
+}
+
+static int exec_retry_rename_worker(void*data){
+	exec_retry_race*race=data;
+	race->rename_result=file_rename(race->parent,race->folder,race->name);
+	return 0;
+}
+
+static void exec_retry_observed(void*data){
+	exec_retry_race*race=data;
+	if(race->retry_count++==0)complete(&race->retry_seen);
+}
+
+static int exec_retry_exec_worker(void*data){
+	exec_retry_race*race=data;
+	exec_image image={0};
+	char*argv[]={(char*)race->exec_path,NULL};
+	char*envp[]={(char*)"PATH=/usr/bin",NULL};
+	race->exec_result=exec_image_prepare(race->exec_path,argv,envp,&image);
+	race->image_ok=race->exec_result==0&&image.mm&&image.entry;
+	exec_image_discard(&image);
+	complete(&race->exec_done);
+	return 0;
+}
+
+static void exec_retry_drop_mount(file*mountpoint,const char*new_path){
+	file*mounted=NULL;
+	if(mountpoint&&filesystem_umount(mountpoint)==0)return;
+	if(!new_path||file_open(NULL,&mounted,new_path,FILE_PATH|FILE_DIR)!=0)
+		return;
+	filesystem_umount(mounted);
+	file_unref(mounted);
+}
+
+static void exec_retry_case(
+	file*d,const char*tag,bool interpreter,bool persistent
+){
+	file*base=NULL,*parent=NULL,*child=NULL,*mountpoint=NULL,*fixture=NULL;
+	exec_retry_race race={0};
+	task*rename_task=NULL,*exec_task=NULL;
+	char mount_path[FILE_PATH_MAX],exec_path[FILE_PATH_MAX];
+	char interp_path[FILE_PATH_MAX];
+	bool entered=false,released=false,rename_joined=false,exec_joined=false;
+	bool retried=false,finished=false;
+	int code;
+	completion_init(&race.rename_entered,"exec-rename-entered");
+	completion_init(&race.rename_release,"exec-rename-release");
+	completion_init(&race.retry_seen,"exec-retry-seen");
+	completion_init(&race.exec_done,"exec-done");
+	snprintf(mount_path,sizeof(mount_path),"/usr/lib/%s/x/b/mnt",tag);
+	if(interpreter)
+		snprintf(exec_path,sizeof(exec_path),"/usr/lib/%s/main",tag);
+	else
+		snprintf(exec_path,sizeof(exec_path),"%s/prog",mount_path);
+	if(!exec_retry_dirs(d,tag,&base,&parent,&child,&mountpoint)){
+		check(false,"set up the exec retry mount fixture");
+		goto done;
+	}
+	if(filesystem_mount(mountpoint,"tmpfs",tag,NULL,NULL)!=0){
+		check(false,"mount the exec retry fixture");
+		goto done;
+	}
+	if(interpreter){
+		snprintf(interp_path,sizeof(interp_path),"%s/ld.so",mount_path);
+		if(file_open_mode(mountpoint,&fixture,"ld.so",
+			FILE_CREATE|FILE_RW|FILE_EXCL,0755)!=0||
+			exec_retry_write(fixture,false,NULL)!=0){
+			check(false,"create the exec retry interpreter");
+			goto done;
+		}
+		file_unref(fixture),fixture=NULL;
+		if(file_open_mode(base,&fixture,"main",
+			FILE_CREATE|FILE_RW|FILE_EXCL,0755)!=0||
+			exec_retry_write(fixture,true,interp_path)!=0){
+			check(false,"create the exec retry program");
+			goto done;
+		}
+	}else if(file_open_mode(mountpoint,&fixture,"prog",
+		FILE_CREATE|FILE_RW|FILE_EXCL,0755)!=0||
+		exec_retry_write(fixture,false,NULL)!=0){
+		check(false,"create the exec retry program");
+		goto done;
+	}
+	if(fixture)file_unref(fixture),fixture=NULL;
+	race.parent=parent,race.folder=base,race.name="x",race.exec_path=exec_path;
+	filesystem_set_mount_move_commit_test_hook(exec_retry_pause,&race);
+	rename_task=task_create_kernel_ex("exec-retry-rename",
+		exec_retry_rename_worker,&race,TASK_PRIORITY_DEFAULT,false);
+	if(!rename_task||task_start(rename_task)!=0){
+		if(rename_task)task_free(rename_task),rename_task=NULL;
+		check(false,"start the exec retry rename");
+		goto done;
+	}
+	entered=wait_for_completion_timeout(&race.rename_entered,1000)==0;
+	if(!entered){
+		check(false,"pause the exec retry rename");
+		goto done;
+	}
+	file_open_set_retry_test_hook(exec_retry_observed,&race);
+	exec_task=task_create_kernel_ex("exec-retry-lookup",
+		exec_retry_exec_worker,&race,TASK_PRIORITY_DEFAULT,false);
+	if(!exec_task||task_start(exec_task)!=0){
+		if(exec_task)task_free(exec_task),exec_task=NULL;
+		check(false,"start the exec retry lookup");
+		goto done;
+	}
+	if(!persistent){
+		retried=wait_for_completion_timeout(&race.retry_seen,2000)==0;
+		if(!released){complete(&race.rename_release);released=true;}
+		if(task_join(rename_task,&code)==0&&code==0)rename_joined=true;
+		if(task_join(exec_task,&code)==0&&code==0)exec_joined=true;
+		rename_task=NULL,exec_task=NULL;
+		check(retried,"exec lookup retries during an active mount move");
+		check(rename_joined&&race.rename_result==0,
+			"exec retry rename commits after the lookup");
+		check(exec_joined&&race.exec_result==0&&race.image_ok,
+			"exec opens the moved file after the retry");
+		check(race.retry_count>0,"exec retry count is observed");
+	}else{
+		finished=wait_for_completion_timeout(&race.exec_done,5000)==0;
+		check(finished,"a persistently blocked exec lookup finishes");
+		check(race.exec_result==EAGAIN,
+			"a persistently blocked exec lookup returns bounded EAGAIN");
+		check(race.retry_count==64,"exec retry budget is exhausted");
+		if(!released){complete(&race.rename_release);released=true;}
+		if(task_join(rename_task,&code)==0&&code==0)rename_joined=true;
+		if(task_join(exec_task,&code)==0&&code==0)exec_joined=true;
+		rename_task=NULL,exec_task=NULL;
+		check(rename_joined&&race.rename_result==0,
+			"the blocked exec rename commits after release");
+		check(exec_joined,"the blocked exec task joins");
+	}
+done:
+	file_open_set_retry_test_hook(NULL,NULL);
+	filesystem_set_mount_move_commit_test_hook(NULL,NULL);
+	if(!released){complete(&race.rename_release);released=true;}
+	if(rename_task)task_join(rename_task,NULL);
+	if(exec_task)task_join(exec_task,NULL);
+	if(fixture)file_unref(fixture);
+	exec_retry_drop_mount(mountpoint,mount_path);
+	if(mountpoint)file_unref(mountpoint);
+	if(child)file_unref(child);
+	if(parent)file_unref(parent);
+	if(base)file_unref(base);
+}
+
+static void test_exec_retry(file*d){
+	exec_retry_case(d,"exec-retry-main",false,false);
+	exec_retry_case(d,"exec-retry-interp",true,false);
+	exec_retry_case(d,"exec-retry-block",false,true);
+	exec_retry_case(d,"exec-retry-interp-block",true,true);
+}
+
+typedef struct unix_restart_race{
+	completion rename_entered;
+	completion rename_release;
+	completion retry_seen;
+	completion done;
+	file*parent;
+	file*folder;
+	const char*name;
+	mm_struct*mm;
+	fd_table*files;
+	uintn_t address;
+	int server_fd;
+	int client_fd;
+	int rename_result;
+	int connect_result;
+	unsigned retry_count;
+}unix_restart_race;
+
+static void unix_restart_pause(void*data){
+	unix_restart_race*race=data;
+	complete(&race->rename_entered);
+	(void)wait_for_completion(&race->rename_release);
+}
+
+static int unix_restart_rename_worker(void*data){
+	unix_restart_race*race=data;
+	race->rename_result=file_rename(race->parent,race->folder,race->name);
+	return 0;
+}
+
+static void unix_restart_observed(void*data){
+	unix_restart_race*race=data;
+	if(race->retry_count++==0)complete(&race->retry_seen);
+}
+
+static int unix_restart_connect_worker(void*data){
+	unix_restart_race*race=data;
+	task*current=task_current();
+	if(!current||!race->mm||!race->files)return EINVAL;
+	current->mm=mm_ref(race->mm);
+	current->files=fdtable_ref(race->files);
+	race->connect_result=syscall_dispatch(SYS_connect,race->client_fd,
+		race->address,sizeof(struct sockaddr_un),0,0,0);
+	current->mm=NULL;
+	current->files=NULL;
+	mm_unref(race->mm);
+	fdtable_unref(race->files);
+	complete(&race->done);
+	return 0;
+}
+
+static void unix_restart_case(file*d,bool persistent){
+	unix_restart_race race={0};
+	file*base=NULL,*parent=NULL,*child=NULL,*mountpoint=NULL;
+	file*sock=NULL;
+	task*current=NULL,*rename_task=NULL,*connect_task=NULL;
+	mm_struct*old_mm=NULL,*mm=NULL;
+	fd_table*old_files=NULL,*files=NULL;
+	struct sockaddr_un address={.sun_family=AF_UNIX};
+	char old_path[FILE_PATH_MAX],mount_path[FILE_PATH_MAX];
+	const char*tag=persistent?"unix-retry-block":"unix-retry-ok";
+	bool entered=false,released=false,rename_joined=false,connect_joined=false;
+	bool retried=false,finished=false;
+	int code;
+	race.server_fd=race.client_fd=-1;
+	completion_init(&race.rename_entered,"unix-rename-entered");
+	completion_init(&race.rename_release,"unix-rename-release");
+	completion_init(&race.retry_seen,"unix-retry-seen");
+	completion_init(&race.done,"unix-connect-done");
+	snprintf(old_path,sizeof(old_path),"/usr/lib/%s/a/b/mnt/sock",tag);
+	snprintf(mount_path,sizeof(mount_path),"/usr/lib/%s/x/b/mnt",tag);
+	if(!exec_retry_dirs(d,tag,&base,&parent,&child,&mountpoint)){
+		check(false,"set up the Unix socket mount fixture");
+		goto done;
+	}
+	if(filesystem_mount(mountpoint,"tmpfs",tag,NULL,NULL)!=0){
+		check(false,"mount the Unix socket fixture");
+		goto done;
+	}
+	current=task_current();
+	if(!current||!(mm=mm_new())||!(files=fdtable_new())){
+		check(false,"allocate Unix socket syscall state");
+		goto done;
+	}
+	old_mm=current->mm,old_files=current->files;
+	current->mm=mm,current->files=files;
+	if(mm_map_area(mm,0x3d000000,PAGE_SIZE,VM_READ|VM_WRITE,
+		VM_PRIVATE|VM_ANON,NULL,0)!=0||
+		strlcpy(address.sun_path,old_path,sizeof(address.sun_path))>=
+			sizeof(address.sun_path)||
+		mm_write_user(mm,0x3d000000,&address,sizeof(address))!=0||
+		socket_create_file(AF_UNIX,SOCK_STREAM,0,&sock)!=0){
+		check(false,"prepare the Unix socket syscall fixture");
+		goto done;
+	}
+	race.server_fd=fd_install(sock,0,0);
+	sock=NULL;
+	if(race.server_fd<0||
+		syscall_dispatch(SYS_bind,(uintn_t)race.server_fd,0x3d000000,
+			sizeof(address),0,0,0)!=0||
+		syscall_dispatch(SYS_listen,(uintn_t)race.server_fd,1,0,0,0,0)!=0){
+		check(false,"bind and listen on the Unix socket fixture");
+		goto done;
+	}
+	if(socket_create_file(AF_UNIX,SOCK_STREAM,0,&sock)!=0){
+		check(false,"create the Unix connect socket");
+		goto done;
+	}
+	race.client_fd=fd_install(sock,0,0);
+	sock=NULL;
+	if(race.client_fd<0){
+		check(false,"install the Unix connect socket");
+		goto done;
+	}
+	strlcpy(address.sun_path,mount_path,sizeof(address.sun_path));
+	/* bind/connect use a pathname under the mount that will move. */
+	snprintf(address.sun_path,sizeof(address.sun_path),"%s/sock",mount_path);
+	if(mm_write_user(mm,0x3d000000,&address,sizeof(address))!=0){
+		check(false,"prepare the moved Unix pathname");
+		goto done;
+	}
+	race.parent=parent,race.folder=base,race.name="x";
+	race.mm=mm,race.files=files,race.address=0x3d000000;
+	filesystem_set_mount_move_commit_test_hook(unix_restart_pause,&race);
+	rename_task=task_create_kernel_ex("unix-rename",unix_restart_rename_worker,
+		&race,TASK_PRIORITY_DEFAULT,false);
+	if(!rename_task||task_start(rename_task)!=0){
+		if(rename_task)task_free(rename_task),rename_task=NULL;
+		check(false,"start the Unix socket rename");
+		goto done;
+	}
+	entered=wait_for_completion_timeout(&race.rename_entered,1000)==0;
+	if(!entered){
+		check(false,"pause the Unix socket rename");
+		goto done;
+	}
+	filesystem_set_mount_restart_test_hook(unix_restart_observed,&race);
+	connect_task=task_create_kernel_ex("unix-connect",
+		unix_restart_connect_worker,&race,TASK_PRIORITY_DEFAULT,false);
+	if(!connect_task||task_start(connect_task)!=0){
+		if(connect_task)task_free(connect_task),connect_task=NULL;
+		check(false,"start the Unix socket connect");
+		goto done;
+	}
+	if(!persistent){
+		retried=wait_for_completion_timeout(&race.retry_seen,2000)==0;
+		if(!released){complete(&race.rename_release);released=true;}
+		if(task_join(rename_task,&code)==0&&code==0)rename_joined=true;
+		if(task_join(connect_task,&code)==0&&code==0)connect_joined=true;
+		rename_task=NULL,connect_task=NULL;
+		check(retried,"AF_UNIX connect restarts during an active move");
+		check(rename_joined&&race.rename_result==0,
+			"AF_UNIX rename commits after the connect starts");
+		check(connect_joined&&race.connect_result==0,
+			"AF_UNIX connect succeeds after the restart");
+		check(race.retry_count>0,"AF_UNIX connect observes the restart");
+	}else{
+		finished=wait_for_completion_timeout(&race.done,5000)==0;
+		check(finished,"a persistently blocked AF_UNIX connect finishes");
+		check(race.connect_result==-EAGAIN,
+			"a persistently blocked AF_UNIX connect returns EAGAIN");
+		check(race.retry_count==64,"AF_UNIX restart budget is exhausted");
+		if(!released){complete(&race.rename_release);released=true;}
+		if(task_join(rename_task,&code)==0&&code==0)rename_joined=true;
+		if(task_join(connect_task,&code)==0&&code==0)connect_joined=true;
+		rename_task=NULL,connect_task=NULL;
+		check(rename_joined&&race.rename_result==0,
+			"the blocked AF_UNIX rename commits after release");
+		check(connect_joined,"the blocked AF_UNIX connect joins");
+	}
+done:
+	filesystem_set_mount_restart_test_hook(NULL,NULL);
+	filesystem_set_mount_move_commit_test_hook(NULL,NULL);
+	if(!released){complete(&race.rename_release);released=true;}
+	if(rename_task)task_join(rename_task,NULL);
+	if(connect_task)task_join(connect_task,NULL);
+	if(current&&files){
+		if(race.client_fd>=0)fd_close(race.client_fd);
+		if(race.server_fd>=0)fd_close(race.server_fd);
+	}
+	if(current&&current->mm==mm)current->mm=old_mm;
+	if(current&&current->files==files)current->files=old_files;
+	if(sock)file_unref(sock);
+	if(files)fdtable_unref(files);
+	if(mm)mm_unref(mm);
+	exec_retry_drop_mount(mountpoint,mount_path);
+	if(mountpoint)file_unref(mountpoint);
+	if(child)file_unref(child);
+	if(parent)file_unref(parent);
+	if(base)file_unref(base);
+}
+
+static void test_unix_restart(file*d){
+	unix_restart_case(d,false);
+	unix_restart_case(d,true);
+}
+
+typedef struct syscall_path_race{
+	completion rename_entered;
+	completion rename_release;
+	completion retry_seen;
+	completion done;
+	completion create_entered;
+	completion create_release;
+	file*parent;
+	file*folder;
+	const char*name;
+	mm_struct*mm;
+	fd_table*files;
+	filesystem*fs;
+	uintn_t path_address;
+	uintn_t stat_address;
+	int mode;
+	int dir_fd;
+	int rename_result;
+	int result;
+	unsigned retry_count;
+	bool identity_ok;
+}syscall_path_race;
+
+static void syscall_path_pause(void*data){
+	syscall_path_race*race=data;
+	complete(&race->rename_entered);
+	(void)wait_for_completion(&race->rename_release);
+}
+
+static int syscall_path_rename_worker(void*data){
+	syscall_path_race*race=data;
+	race->rename_result=file_rename(race->parent,race->folder,race->name);
+	return 0;
+}
+
+static void syscall_path_observed(void*data){
+	syscall_path_race*race=data;
+	if(race->retry_count++==0)complete(&race->retry_seen);
+}
+
+static void syscall_path_create_hook(void*data){
+	syscall_path_race*race=data;
+	complete(&race->create_entered);
+	(void)wait_for_completion(&race->create_release);
+}
+
+static int syscall_path_worker(void*data){
+	syscall_path_race*race=data;
+	task*current=task_current();
+	file*opened=NULL;
+	if(!current||!race->mm||!race->files)return EINVAL;
+	current->mm=mm_ref(race->mm);
+	current->files=fdtable_ref(race->files);
+	if(race->mode==0)
+		race->result=syscall_dispatch(SYS_openat,(uintn_t)AT_FDCWD,
+			race->path_address,O_PATH|O_DIRECTORY,0,0,0);
+	else if(race->mode==1)
+		race->result=syscall_dispatch(SYS_newfstatat,(uintn_t)AT_FDCWD,
+			race->path_address,race->stat_address,0,0,0);
+	else race->result=syscall_dispatch(SYS_openat,(uintn_t)race->dir_fd,
+		race->path_address,O_CREAT|O_EXCL|O_WRONLY,0644,0,0);
+	if(race->result>=0&&race->mode!=1){
+		opened=fd_get((int)race->result);
+		race->identity_ok=opened&&opened->fs==race->fs;
+		if(opened)file_unref(opened);
+		fd_close((int)race->result);
+	}
+	current->mm=NULL;
+	current->files=NULL;
+	mm_unref(race->mm);
+	fdtable_unref(race->files);
+	complete(&race->done);
+	return 0;
+}
+
+static void syscall_path_case(file*d,const char*tag,int mode){
+	syscall_path_race race={0};
+	file*base=NULL,*parent=NULL,*child=NULL,*mountpoint=NULL;
+	file*mounted=NULL;
+	task*rename_task=NULL,*path_task=NULL;
+	task*current=NULL;
+	mm_struct*mm=NULL;
+	fd_table*files=NULL;
+	mm_struct*old_mm=NULL;
+	fd_table*old_files=NULL;
+	filesystem*fs=NULL;
+	char path[FILE_PATH_MAX],mount_path[FILE_PATH_MAX];
+	bool entered=false,released=false,rename_joined=false,path_joined=false,retried=false;
+	int code;
+	race.dir_fd=-1;
+	snprintf(mount_path,sizeof(mount_path),"/usr/lib/%s/x/b/mnt",tag);
+	snprintf(path,sizeof(path),"%s%s",mount_path,mode>=2?"/new":"");
+	completion_init(&race.rename_entered,"path-rename-entered");
+	completion_init(&race.rename_release,"path-rename-release");
+	completion_init(&race.retry_seen,"path-retry-seen");
+	completion_init(&race.done,"path-done");
+	completion_init(&race.create_entered,"path-create-entered");
+	completion_init(&race.create_release,"path-create-release");
+	if(!exec_retry_dirs(d,tag,&base,&parent,&child,&mountpoint)){
+		check(false,"set up the syscall path fixture");
+		goto done;
+	}
+	if(filesystem_mount(mountpoint,"tmpfs",tag,NULL,&fs)!=0){
+		check(false,"mount the syscall path fixture");
+		goto done;
+	}
+	if(!(mm=mm_new())||!(files=fdtable_new())||
+		mm_map_area(mm,0x3c000000,2*PAGE_SIZE,VM_READ|VM_WRITE,
+			VM_PRIVATE|VM_ANON,NULL,0)!=0||
+		mm_write_user(mm,0x3c000000,mode>=2?"new":path,
+			strlen(mode>=2?"new":path)+1)!=0){
+		check(false,"create syscall path user memory");
+		goto done;
+	}
+	current=task_current();
+	if(current){
+		old_mm=current->mm,old_files=current->files;
+		current->mm=mm,current->files=files;
+	}
+	if(mode>=2){
+		file*dir=NULL;
+		char old_path[FILE_PATH_MAX];
+		snprintf(old_path,sizeof(old_path),"/usr/lib/%s/a/b/mnt",tag);
+		if(!current||file_open(NULL,&dir,old_path,FILE_PATH|FILE_DIR)!=0){
+			check(false,"open the directory for relative openat");
+			goto done;
+		}
+		race.dir_fd=fd_install(dir,0,0);
+		if(race.dir_fd<0){
+			file_unref(dir);
+			check(false,"install the directory for relative openat");
+			goto done;
+		}
+	}
+	race.parent=parent,race.folder=base,race.name="x";
+	race.mm=mm,race.files=files,race.fs=fs;
+	race.path_address=0x3c000000,race.stat_address=0x3c000200,race.mode=mode;
+	if(mode==3){
+		file_create_set_test_hook(syscall_path_create_hook,&race);
+		path_task=task_create_kernel_ex("path-create",syscall_path_worker,
+			&race,TASK_PRIORITY_DEFAULT,false);
+		if(!path_task||task_start(path_task)!=0){
+			if(path_task)task_free(path_task),path_task=NULL;
+			check(false,"start the create race operation");
+			goto done;
+		}
+		if(wait_for_completion_timeout(&race.create_entered,1000)!=0){
+			check(false,"pause the create race after the gate check");
+			goto done;
+		}
+		filesystem_set_mount_move_commit_test_hook(syscall_path_pause,&race);
+		rename_task=task_create_kernel_ex("path-create-rename",
+			syscall_path_rename_worker,&race,TASK_PRIORITY_DEFAULT,false);
+		if(!rename_task||task_start(rename_task)!=0){
+			if(rename_task)task_free(rename_task),rename_task=NULL;
+			check(false,"start the create race rename");
+			goto done;
+		}
+		if(wait_for_completion_timeout(&race.rename_entered,1000)!=0){
+			check(false,"pause the create race rename");
+			goto done;
+		}
+		complete(&race.create_release);
+		if(task_join(path_task,&code)==0&&code==0)path_joined=true;
+		path_task=NULL;
+		if(!released){complete(&race.rename_release);released=true;}
+		if(task_join(rename_task,&code)==0&&code==0)rename_joined=true;
+		rename_task=NULL;
+		check(rename_joined&&race.rename_result==0,
+			"create race rename commits after the create");
+		check(path_joined&&race.result>=0,
+			"O_CREAT passes a rename that starts after its gate check");
+		check(race.identity_ok,"created file is on the moved mount");
+		check(race.retry_count==0,"created file does not request a restart");
+		if(file_open(NULL,&mounted,path,FILE_PATH|FILE_NOFOLLOW)==0){
+			check(true,"created race file is visible");
+			file_unref(mounted),mounted=NULL;
+		}else check(false,"created race file is visible");
+		goto done;
+	}
+	filesystem_set_mount_move_commit_test_hook(syscall_path_pause,&race);
+	rename_task=task_create_kernel_ex("path-rename",syscall_path_rename_worker,
+		&race,TASK_PRIORITY_DEFAULT,false);
+	if(!rename_task||task_start(rename_task)!=0){
+		if(rename_task)task_free(rename_task),rename_task=NULL;
+		check(false,"start the syscall path rename");
+		goto done;
+	}
+	entered=wait_for_completion_timeout(&race.rename_entered,1000)==0;
+	if(!entered){
+		check(false,"pause the syscall path rename");
+		goto done;
+	}
+	filesystem_set_mount_restart_test_hook(syscall_path_observed,&race);
+	path_task=task_create_kernel_ex("path-syscall",syscall_path_worker,&race,
+		TASK_PRIORITY_DEFAULT,false);
+	if(!path_task||task_start(path_task)!=0){
+		if(path_task)task_free(path_task),path_task=NULL;
+		check(false,"start the syscall path operation");
+		goto done;
+	}
+	retried=wait_for_completion_timeout(&race.retry_seen,2000)==0;
+	if(!released){complete(&race.rename_release);released=true;}
+	if(task_join(rename_task,&code)==0&&code==0)rename_joined=true;
+	if(task_join(path_task,&code)==0&&code==0)path_joined=true;
+	rename_task=NULL,path_task=NULL;
+	check(retried,"pathname syscall restarts during an active move");
+	check(rename_joined&&race.rename_result==0,
+		"pathname rename commits after the syscall starts");
+	check(path_joined&&race.result>=0,
+		"pathname syscall succeeds after the restart");
+	if(mode!=1)check(race.identity_ok,
+		"pathname syscall opens the moved mount");
+	if(mode==2){
+		if(file_open(NULL,&mounted,path,FILE_PATH|FILE_NOFOLLOW)==0){
+			check(true,"created pathname is visible after the restart");
+			file_unref(mounted),mounted=NULL;
+		}else check(false,"created pathname is visible after the restart");
+	}
+	check(race.retry_count>0,"pathname syscall restart is observed");
+done:
+	filesystem_set_mount_restart_test_hook(NULL,NULL);
+	filesystem_set_mount_move_commit_test_hook(NULL,NULL);
+	file_create_set_test_hook(NULL,NULL);
+	if(!released){complete(&race.rename_release);released=true;}
+	if(rename_task)task_join(rename_task,NULL);
+	if(path_task)task_join(path_task,NULL);
+	if(current&&current->files==files&&race.dir_fd>=0)fd_close(race.dir_fd);
+	if(mounted)file_unref(mounted);
+	exec_retry_drop_mount(mountpoint,mount_path);
+	if(mountpoint)file_unref(mountpoint);
+	if(child)file_unref(child);
+	if(parent)file_unref(parent);
+	if(base)file_unref(base);
+	if(current&&current->mm==mm)current->mm=old_mm;
+	if(current&&current->files==files)current->files=old_files;
+	if(files)fdtable_unref(files);
+	if(mm)mm_unref(mm);
+}
+
+static void test_syscall_path_restart(file*d){
+	syscall_path_case(d,"syscall-open-retry",0);
+	syscall_path_case(d,"syscall-stat-retry",1);
+	syscall_path_case(d,"syscall-create-retry",2);
+	syscall_path_case(d,"syscall-create-race",3);
+}
+
+static void test_deep_create(file*d){
+	file*dirs[5]={0};
+	file*parent=d,*created=NULL;
+	task*current=task_current();
+	mm_struct*old_mm=NULL,*mm=NULL;
+	fd_table*old_files=NULL,*files=NULL;
+	char name[FILE_NAME_MAX];
+	int dir_fd=-1,result=-1;
+	bool ok=false;
+	if(!current||!(mm=mm_new())||!(files=fdtable_new()))return;
+	old_mm=current->mm,old_files=current->files;
+	current->mm=mm,current->files=files;
+	if(mm_map_area(mm,0x3e000000,PAGE_SIZE,VM_READ|VM_WRITE,
+		VM_PRIVATE|VM_ANON,NULL,0)!=0||
+		mm_write_user(mm,0x3e000000,"x",2)!=0)goto done;
+	for(size_t i=0;i<ARRAY_SIZE(dirs);i++){
+		memset(name,'d',220);
+		name[220]=(char)('0'+i);
+		name[221]=0;
+		if(file_create(parent,&dirs[i],name,FILE_DIR|FILE_READ,0755)!=0)
+			goto done;
+		parent=dirs[i];
+	}
+	dir_fd=fd_install(file_ref(parent),0,0);
+	if(dir_fd<0)goto done;
+	result=syscall_dispatch(SYS_openat,(uintn_t)dir_fd,0x3e000000,
+		O_CREAT|O_EXCL|O_WRONLY,0644,0,0);
+	if(result<0)goto done;
+	ok=file_open(parent,&created,"x",FILE_PATH|FILE_NOFOLLOW)==0;
+done:
+	if(created)file_unref(created);
+	if(current&&current->files==files&&dir_fd>=0)fd_close(dir_fd);
+	if(current&&current->mm==mm)current->mm=old_mm;
+	if(current&&current->files==files)current->files=old_files;
+	for(size_t i=0;i<ARRAY_SIZE(dirs);i++)if(dirs[i])file_unref(dirs[i]);
+	if(files)fdtable_unref(files);
+	if(mm)mm_unref(mm);
+	check(ok,"openat O_CREAT succeeds in a path longer than FILE_PATH_MAX");
+}
+
+typedef struct sendmmsg_restart_race{
+	completion rename_entered;
+	completion rename_release;
+	completion retry_seen;
+	completion done;
+	file*parent;
+	file*folder;
+	const char*name;
+	mm_struct*mm;
+	fd_table*files;
+	int client_fd;
+	int server_fd;
+	int outside_fd;
+	unsigned count;
+	int rename_result;
+	int result;
+	unsigned retry_count;
+	bool first_outside;
+}sendmmsg_restart_race;
+
+static void sendmmsg_restart_pause(void*data){
+	sendmmsg_restart_race*race=data;
+	complete(&race->rename_entered);
+	(void)wait_for_completion(&race->rename_release);
+}
+
+static int sendmmsg_restart_rename_worker(void*data){
+	sendmmsg_restart_race*race=data;
+	race->rename_result=file_rename(race->parent,race->folder,race->name);
+	return 0;
+}
+
+static void sendmmsg_restart_observed(void*data){
+	sendmmsg_restart_race*race=data;
+	if(race->retry_count++==0)complete(&race->retry_seen);
+}
+
+static int sendmmsg_restart_worker(void*data){
+	sendmmsg_restart_race*race=data;
+	task*current=task_current();
+	if(!current||!race->mm||!race->files)return EINVAL;
+	current->mm=mm_ref(race->mm);
+	current->files=fdtable_ref(race->files);
+	race->result=syscall_dispatch(SYS_sendmmsg,(uintn_t)race->client_fd,
+		0x3b000000,race->count,0,0,0);
+	current->mm=NULL;
+	current->files=NULL;
+	mm_unref(race->mm);
+	fdtable_unref(race->files);
+	complete(&race->done);
+	return 0;
+}
+
+static bool sendmmsg_layout(mm_struct*mm,const char*first,const char*second,
+	const char*outside,const char*inside)
+{
+	enum{MMSG_COUNT=2,MMSG_IOV=0x100,MMSG_SUN=0x200,MMSG_DATA=0x400};
+	struct mmsghdr messages[MMSG_COUNT]={0};
+	struct iovec vectors[MMSG_COUNT]={0};
+	struct sockaddr_un names[MMSG_COUNT]={0};
+	char payload[32]={0};
+	const char*paths[MMSG_COUNT]={first,second};
+	const char*texts[MMSG_COUNT]={outside,inside};
+	for(unsigned i=0;i<MMSG_COUNT;i++){
+		if(!paths[i])continue;
+		names[i].sun_family=AF_UNIX;
+		if(strlcpy(names[i].sun_path,paths[i],sizeof(names[i].sun_path))>=
+			sizeof(names[i].sun_path))return false;
+		size_t length=strlen(texts[i])+1;
+		memcpy(payload+i*8,texts[i],MIN(length,sizeof(payload)-i*8));
+		vectors[i].iov_base=(void*)(uintptr_t)(0x3b000000+MMSG_DATA+i*8);
+		vectors[i].iov_len=length;
+		messages[i].msg_hdr.msg_name=(void*)(uintptr_t)(0x3b000000+MMSG_SUN+i*sizeof(names[i]));
+		messages[i].msg_hdr.msg_namelen=sizeof(names[i]);
+		messages[i].msg_hdr.msg_iov=(void*)(uintptr_t)(0x3b000000+MMSG_IOV+i*sizeof(vectors[i]));
+		messages[i].msg_hdr.msg_iovlen=1;
+	}
+	return mm_write_user(mm,0x3b000000,messages,sizeof(messages))==0&&
+		mm_write_user(mm,0x3b000000+MMSG_IOV,vectors,sizeof(vectors))==0&&
+		mm_write_user(mm,0x3b000000+MMSG_SUN,names,sizeof(names))==0&&
+		mm_write_user(mm,0x3b000000+MMSG_DATA,payload,sizeof(payload))==0;
+}
+
+static bool sendmmsg_bind(mm_struct*mm,const char*path,
+	int*server_fd)
+{
+	file*sock=NULL;
+	struct sockaddr_un name={.sun_family=AF_UNIX};
+	if(socket_create_file(AF_UNIX,SOCK_DGRAM,0,&sock)!=0)return false;
+	int fd=fd_install(sock,0,0);
+	if(fd<0){file_unref(sock);return false;}
+	if(strlcpy(name.sun_path,path,sizeof(name.sun_path))>=sizeof(name.sun_path)||
+		mm_write_user(mm,0x3a000000,&name,sizeof(name))!=0){
+		fd_close(fd);
+		return false;
+	}
+	if(syscall_dispatch(SYS_bind,(uintn_t)fd,0x3a000000,sizeof(name),0,0,0)!=0){
+		fd_close(fd);
+		return false;
+	}
+	*server_fd=fd;
+	return true;
+}
+
+static void sendmmsg_restart_case(file*d,const char*tag,bool first_outside,
+	bool persistent)
+{
+	sendmmsg_restart_race race={0};
+	file*base=NULL,*parent=NULL,*child=NULL,*mountpoint=NULL;
+	task*current=NULL,*rename_task=NULL,*send_task=NULL;
+	mm_struct*old_mm=NULL,*mm=NULL;
+	fd_table*old_files=NULL,*files=NULL;
+	char old_path[FILE_PATH_MAX],new_path[FILE_PATH_MAX],outside_path[FILE_PATH_MAX];
+	bool entered=false,released=false,rename_joined=false,send_joined=false;
+	bool retried=false;
+	int code;
+	race.client_fd=race.server_fd=race.outside_fd=-1;
+	completion_init(&race.rename_entered,"mmsg-rename-entered");
+	completion_init(&race.rename_release,"mmsg-rename-release");
+	completion_init(&race.retry_seen,"mmsg-retry-seen");
+	completion_init(&race.done,"mmsg-done");
+	snprintf(old_path,sizeof(old_path),"/usr/lib/%s/a/b/mnt/sock",tag);
+	snprintf(new_path,sizeof(new_path),"/usr/lib/%s/x/b/mnt/sock",tag);
+	snprintf(outside_path,sizeof(outside_path),"/usr/lib/%s-outside",tag);
+	if(!exec_retry_dirs(d,tag,&base,&parent,&child,&mountpoint)){
+		check(false,"set up the sendmmsg mount fixture");
+		goto done;
+	}
+	if(filesystem_mount(mountpoint,"tmpfs",tag,NULL,NULL)!=0){
+		check(false,"mount the sendmmsg fixture");
+		goto done;
+	}
+	current=task_current();
+	if(!current||!(mm=mm_new())||!(files=fdtable_new())){
+		check(false,"allocate sendmmsg syscall state");
+		goto done;
+	}
+	old_mm=current->mm,old_files=current->files;
+	current->mm=mm,current->files=files;
+	if(mm_map_area(mm,0x3a000000,2*PAGE_SIZE,VM_READ|VM_WRITE,
+		VM_PRIVATE|VM_ANON,NULL,0)!=0||
+		mm_map_area(mm,0x3b000000,2*PAGE_SIZE,VM_READ|VM_WRITE,
+			VM_PRIVATE|VM_ANON,NULL,0)!=0){
+		check(false,"map sendmmsg user memory");
+		goto done;
+	}
+	if(!sendmmsg_bind(mm,old_path,&race.server_fd)||
+		(first_outside&&!sendmmsg_bind(mm,outside_path,&race.outside_fd))){
+		check(false,"bind the sendmmsg servers");
+		goto done;
+	}
+	{
+		file*client=NULL;
+		if(socket_create_file(AF_UNIX,SOCK_DGRAM,0,&client)!=0){
+			check(false,"create the sendmmsg client");
+			goto done;
+		}
+		race.client_fd=fd_install(client,0,0);
+		if(race.client_fd<0){
+			file_unref(client);
+			check(false,"install the sendmmsg client");
+			goto done;
+		}
+	}
+	race.count=first_outside?2:1;
+	race.first_outside=first_outside;
+	if(!sendmmsg_layout(mm,first_outside?outside_path:new_path,
+		first_outside?new_path:NULL,"hello","world")){
+		check(false,"prepare the sendmmsg vector");
+		goto done;
+	}
+	race.parent=parent,race.folder=base,race.name="x",race.mm=mm,race.files=files;
+	filesystem_set_mount_move_commit_test_hook(sendmmsg_restart_pause,&race);
+	rename_task=task_create_kernel_ex("mmsg-rename",sendmmsg_restart_rename_worker,
+		&race,TASK_PRIORITY_DEFAULT,false);
+	if(!rename_task||task_start(rename_task)!=0){
+		if(rename_task)task_free(rename_task),rename_task=NULL;
+		check(false,"start the sendmmsg rename");
+		goto done;
+	}
+	entered=wait_for_completion_timeout(&race.rename_entered,1000)==0;
+	if(!entered){
+		check(false,"pause the sendmmsg rename");
+		goto done;
+	}
+	filesystem_set_mount_restart_test_hook(sendmmsg_restart_observed,&race);
+	send_task=task_create_kernel_ex("mmsg-send",sendmmsg_restart_worker,&race,
+		TASK_PRIORITY_DEFAULT,false);
+	if(!send_task||task_start(send_task)!=0){
+		if(send_task)task_free(send_task),send_task=NULL;
+		check(false,"start the sendmmsg call");
+		goto done;
+	}
+	if(!persistent){
+		retried=wait_for_completion_timeout(&race.retry_seen,2000)==0;
+		if(!released){complete(&race.rename_release);released=true;}
+		if(task_join(rename_task,&code)==0&&code==0)rename_joined=true;
+		if(task_join(send_task,&code)==0&&code==0)send_joined=true;
+		rename_task=NULL,send_task=NULL;
+		check(retried,"sendmmsg restarts before its first message");
+		check(rename_joined&&race.rename_result==0,
+			"sendmmsg rename commits after the call starts");
+		check(send_joined&&race.result==1,
+			first_outside?"sendmmsg stops at the first sent message":
+			"sendmmsg succeeds after the restart");
+		if(first_outside)check(race.retry_count==1,
+			"sendmmsg does not duplicate a sent message");
+		else check(race.retry_count>0,"sendmmsg retry is observed");
+	}else{
+		check(wait_for_completion_timeout(&race.done,5000)==0,
+			"a persistently blocked sendmmsg finishes");
+		check(race.result==-EAGAIN,
+			"a persistently blocked sendmmsg returns EAGAIN");
+		check(race.retry_count==64,"sendmmsg restart budget is exhausted");
+		if(!released){complete(&race.rename_release);released=true;}
+		if(task_join(rename_task,&code)==0&&code==0)rename_joined=true;
+		if(task_join(send_task,&code)==0&&code==0)send_joined=true;
+		rename_task=NULL,send_task=NULL;
+		check(rename_joined&&race.rename_result==0,
+			"the blocked sendmmsg rename commits after release");
+		check(send_joined,"the blocked sendmmsg call joins");
+	}
+done:
+	filesystem_set_mount_restart_test_hook(NULL,NULL);
+	filesystem_set_mount_move_commit_test_hook(NULL,NULL);
+	if(!released){complete(&race.rename_release);released=true;}
+	if(rename_task)task_join(rename_task,NULL);
+	if(send_task)task_join(send_task,NULL);
+	if(current&&current->files==files){
+		if(race.client_fd>=0)fd_close(race.client_fd);
+		if(race.server_fd>=0)fd_close(race.server_fd);
+		if(race.outside_fd>=0)fd_close(race.outside_fd);
+	}
+	if(current&&current->mm==mm)current->mm=old_mm;
+	if(current&&current->files==files)current->files=old_files;
+	if(files)fdtable_unref(files);
+	if(mm)mm_unref(mm);
+	exec_retry_drop_mount(mountpoint,new_path);
+	if(mountpoint)file_unref(mountpoint);
+	if(child)file_unref(child);
+	if(parent)file_unref(parent);
+	if(base)file_unref(base);
+}
+
+static void test_sendmmsg_restart(file*d){
+	sendmmsg_restart_case(d,"mmsg-retry",false,false);
+	sendmmsg_restart_case(d,"mmsg-partial",true,false);
+	sendmmsg_restart_case(d,"mmsg-block",false,true);
+}
+
+#ifdef CONFIG_MODULE_SELFTEST
+typedef struct module_restart_race{
+	completion rename_entered;
+	completion rename_release;
+	completion retry_seen;
+	completion done;
+	file*staging;
+	file*library;
+	const char*name;
+	const char*alias;
+	int rename_result;
+	int module_result;
+	unsigned retry_count;
+}module_restart_race;
+
+static void module_restart_pause(void*data){
+	module_restart_race*race=data;
+	complete(&race->rename_entered);
+	(void)wait_for_completion(&race->rename_release);
+}
+
+static int module_restart_rename_worker(void*data){
+	module_restart_race*race=data;
+	race->rename_result=file_rename(race->staging,race->library,race->name);
+	return 0;
+}
+
+static void module_restart_observed(void*data){
+	module_restart_race*race=data;
+	if(race->retry_count++==0)complete(&race->retry_seen);
+}
+
+static int module_restart_read_worker(void*data){
+	module_restart_race*race=data;
+	race->module_result=module_request_alias_args(race->alias,NULL);
+	complete(&race->done);
+	return 0;
+}
+
+static bool module_restart_alias_file(file*staging,const char*alias){
+	file*fo=NULL;
+	size_t used=0;
+	char text[FILE_NAME_MAX];
+	int written=snprintf(text,sizeof(text),"%s module-base\n",alias);
+	if(written<0||(size_t)written>=sizeof(text))return false;
+	if(file_open_mode(staging,&fo,"modules.alias",
+		FILE_CREATE|FILE_RW|FILE_EXCL,0644)!=0)return false;
+	bool ok=file_write(fo,text,(size_t)written,&used)==0&&used==(size_t)written;
+	file_unref(fo);
+	return ok;
+}
+
+static void module_restart_case(file*library,bool persistent){
+	module_restart_race race={0};
+	file*staging=NULL,*inside=NULL,*modules=NULL;
+	task*rename_task=NULL,*read_task=NULL;
+	char name[32],alias[64];
+	bool entered=false,released=false,rename_joined=false,read_joined=false;
+	bool retried=false,finished=false;
+	int code;
+	completion_init(&race.rename_entered,"module-rename-entered");
+	completion_init(&race.rename_release,"module-rename-release");
+	completion_init(&race.retry_seen,"module-retry-seen");
+	completion_init(&race.done,"module-read-done");
+	snprintf(name,sizeof(name),"module-staging-%s",persistent?"block":"retry");
+	snprintf(alias,sizeof(alias),"unix-test-%s",persistent?"block":"retry");
+	if(file_create(library,&staging,name,FILE_DIR|FILE_READ,0755)!=0||
+		!module_restart_alias_file(staging,alias)){
+		check(false,"create the module metadata fixture");
+		goto done;
+	}
+	if(file_create(staging,&inside,"keep",FILE_DIR|FILE_READ,0755)!=0||
+		filesystem_mount(inside,"tmpfs","module-keep",NULL,NULL)!=0){
+		check(false,"mount a child below the module metadata directory");
+		goto done;
+	}
+	race.staging=staging,race.library=library,race.name="modules",race.alias=alias;
+	filesystem_set_mount_move_commit_test_hook(module_restart_pause,&race);
+	rename_task=task_create_kernel_ex("module-rename",
+		module_restart_rename_worker,&race,TASK_PRIORITY_DEFAULT,false);
+	if(!rename_task||task_start(rename_task)!=0){
+		if(rename_task)task_free(rename_task),rename_task=NULL;
+		check(false,"start the module metadata rename");
+		goto done;
+	}
+	entered=wait_for_completion_timeout(&race.rename_entered,1000)==0;
+	if(!entered){
+		check(false,"pause the module metadata rename");
+		goto done;
+	}
+	file_open_set_retry_test_hook(module_restart_observed,&race);
+	read_task=task_create_kernel_ex("module-read",module_restart_read_worker,
+		&race,TASK_PRIORITY_DEFAULT,false);
+	if(!read_task||task_start(read_task)!=0){
+		if(read_task)task_free(read_task),read_task=NULL;
+		check(false,"start the module metadata read");
+		goto done;
+	}
+	if(!persistent){
+		retried=wait_for_completion_timeout(&race.retry_seen,1000)==0;
+		if(!released){complete(&race.rename_release);released=true;}
+		if(task_join(rename_task,&code)==0&&code==0)rename_joined=true;
+		if(task_join(read_task,&code)==0&&code==0)read_joined=true;
+		rename_task=NULL,read_task=NULL;
+		check(retried,"module metadata read retries during an active move");
+		check(rename_joined&&race.rename_result==0,
+			"module metadata rename commits after the read starts");
+		check(read_joined&&race.module_result==0,
+			"module metadata read succeeds after the retry");
+		check(race.retry_count>0,"module metadata retry is observed");
+	}else{
+		finished=wait_for_completion_timeout(&race.done,5000)==0;
+		check(finished,"a persistently blocked module read finishes");
+		check(race.module_result==EAGAIN,
+			"a persistently blocked module read returns EAGAIN");
+		check(race.retry_count==64,"module retry budget is exhausted");
+		if(!released){complete(&race.rename_release);released=true;}
+		if(task_join(rename_task,&code)==0&&code==0)rename_joined=true;
+		if(task_join(read_task,&code)==0&&code==0)read_joined=true;
+		rename_task=NULL,read_task=NULL;
+		check(rename_joined&&race.rename_result==0,
+			"the blocked module rename commits after release");
+		check(read_joined,"the blocked module read joins");
+	}
+done:
+	file_open_set_retry_test_hook(NULL,NULL);
+	filesystem_set_mount_move_commit_test_hook(NULL,NULL);
+	if(!released){complete(&race.rename_release);released=true;}
+	if(rename_task)task_join(rename_task,NULL);
+	if(read_task)task_join(read_task,NULL);
+	/* Put the directory back so the next case can use /lib/modules again. */
+	if(inside)filesystem_umount(inside);
+	if(file_open(library,&modules,"modules",FILE_PATH|FILE_DIR)==0){
+		file_rename(modules,library,name);
+		file_unref(modules);
+	}
+	if(inside)file_unref(inside);
+	if(staging)file_unref(staging);
+}
+
+void test_module_restart(void){
+	file*library=NULL,*old=NULL;
+	bool loaded=false;
+	bool removed_symlink=false;
+	if(file_open(NULL,&library,"/lib",FILE_PATH|FILE_DIR)!=0){
+		check(false,"open /lib for module metadata retry");
+		return;
+	}
+	loaded=module_load_file("/lib/modules/module-base.ko",NULL)==0;
+	check(loaded,"load the module dependency fixture");
+	if(!loaded)goto done;
+	if(file_open(library,&old,"modules",FILE_PATH|FILE_NOFOLLOW)==0){
+		if(old->type==FILE_SYMLINK){
+			check(file_remove(old)==0,
+				"remove the module alias symlink for the retry test");
+			removed_symlink=true;
+		}else check(file_rename(old,library,"modules-module-retry-old")==0,
+			"move the module directory aside for the retry test");
+		file_unref(old);
+	}
+	module_restart_case(library,false);
+	module_restart_case(library,true);
+	if(removed_symlink)
+		check(file_symlink(library,NULL,"modules","/kifs/lib/modules")==0,
+			"restore the module alias symlink after the retry test");
+	else if(file_open(library,&old,"modules-module-retry-old",FILE_PATH|FILE_DIR)==0){
+		file_rename(old,library,"modules");
+		file_unref(old);
+	}
+	module_unload("module-base");
+done:
+	if(library)file_unref(library);
+}
+#endif
+
+static void test_rename_mounts(file*d){
+	file*parent=NULL,*parent_view=NULL,*child=NULL,*child_view=NULL;
+	file*child_mount=NULL,*decoy_parent=NULL,*decoy_child=NULL;
+	file*decoy_mount=NULL,*mounted=NULL;
+	filesystem*race_fs=NULL,*decoy_fs=NULL;
+	if(file_create(d,&parent,"rename-a",FILE_DIR|FILE_READ,0755)!=0||
+		file_create(parent,&child,"b",FILE_DIR|FILE_READ,0755)!=0||
+		file_create(child,&child_mount,"mnt",FILE_DIR|FILE_READ,0755)!=0||
+		filesystem_mount(child_mount,"tmpfs","race",NULL,&race_fs)!=0||
+		file_open(NULL,&parent_view,"/usr/lib/rename-a",FILE_PATH|FILE_DIR)!=0){
+		check(false,"set up the rename mount race");
+		goto done;
+	}
+	check(file_rename(parent_view,d,"rename-x")==0,
+		"rename a parent before its child handle is reused");
+	check(mount_uses_fs("/usr/lib/rename-x/b/mnt",race_fs),
+		"the mount follows the first parent rename");
+	if(file_create(d,&decoy_parent,"rename-a",FILE_DIR|FILE_READ,0755)==0&&
+		file_create(decoy_parent,&decoy_child,"b",FILE_DIR|FILE_READ,0755)==0&&
+		file_create(decoy_child,&decoy_mount,"mnt",FILE_DIR|FILE_READ,0755)==0&&
+		filesystem_mount(decoy_mount,"tmpfs","decoy",NULL,&decoy_fs)==0){
+		check(file_rename(child,parent,"c")!=0,
+			"a stale child handle cannot rename after its parent moved");
+		check(mount_uses_fs("/usr/lib/rename-x/b/mnt",race_fs),
+			"a stale rename leaves the moved mount in place");
+		check(!mount_uses_fs("/usr/lib/rename-x/c/mnt",race_fs),
+			"a stale rename does not detach the mount at its new path");
+		check(mount_uses_fs("/usr/lib/rename-a/b/mnt",decoy_fs),
+			"a stale rename does not move an unrelated mount");
+		if(file_open(NULL,&mounted,"/usr/lib/rename-a/b/mnt",FILE_PATH)==0){
+			check(filesystem_umount(mounted)==0,
+				"unmount the unrelated stale-path mount");
+			file_unref(mounted),mounted=NULL;
+		}else if(file_open(NULL,&mounted,"/usr/lib/rename-a/c/mnt",
+			FILE_PATH)==0){
+			check(filesystem_umount(mounted)==0,
+				"unmount the incorrectly moved stale-path mount");
+			file_unref(mounted),mounted=NULL;
+		}else check(false,"resolve the stale-path mount for cleanup");
+	}else check(false,"create the stale-path mount decoy");
+	if(file_open(NULL,&child_view,"/usr/lib/rename-x/b",FILE_PATH|FILE_DIR)==0){
+		check(file_rename(child_view,parent_view,"c")==0,
+			"rename the child through a fresh handle");
+		check(mount_uses_fs("/usr/lib/rename-x/c/mnt",race_fs),
+			"the mount follows the child rename");
+		check(!mount_uses_fs("/usr/lib/rename-x/b/mnt",race_fs),
+			"the old child path no longer owns the mount");
+	}else check(false,"open the child after the parent rename");
+	check(file_rename(parent_view,d,"rename-y")==0,
+		"rename the parent after the child");
+	check(mount_uses_fs("/usr/lib/rename-y/c/mnt",race_fs),
+		"the mount follows the second parent rename");
+	if(file_open(NULL,&mounted,"/usr/lib/rename-y/c/mnt",FILE_PATH)==0){
+		check(filesystem_umount(mounted)==0,"unmount the renamed mount");
+		file_unref(mounted),mounted=NULL;
+	}else check(false,"resolve the renamed mount for cleanup");
+done:
+	if(parent_view)file_unref(parent_view);
+	if(parent)file_unref(parent);
+	if(child)file_unref(child);
+	if(child_view)file_unref(child_view);
+	if(child_mount)file_unref(child_mount);
+	if(decoy_parent)file_unref(decoy_parent);
+	if(decoy_child)file_unref(decoy_child);
+	if(decoy_mount)file_unref(decoy_mount);
+	if(mounted)file_unref(mounted);
+}
+
 void test_mount(void){
-	file*d=NULL,*f=NULL,*again=NULL,*child=NULL;
+	file*d=NULL,*f=NULL,*again=NULL,*child=NULL,*move_parent=NULL;
+	file*stale_target=NULL,*stale_rename=NULL;
 	struct statfs st;
+	filesystem*move_fs=NULL;
 	filesystem_mount_record*mounts=NULL;
+	nsproxy*base_ns=NULL,*other_proxy=NULL;
+	mnt_namespace*other_mnt=NULL;
 	size_t written=0,total=0,i;
 	dev_t old_dev,mounted_dev=0;
 	uint64_t old_ino;
-	bool found=false;
+	bool found=false,moved_mount=false,other_mounted=false;
 	/*
 	 * A mount is recorded against the resolved path, so mounting anywhere
 	 * is now visible to path resolution. This used to be refused because
@@ -533,6 +2379,81 @@ void test_mount(void){
 		check(filesystem_umount(child)==0,"unmount the child before its parent");
 		file_unref(child),child=NULL;
 	}else check(false,"create a nested mount point");
+	if(file_create(d,&stale_target,"stale-parent",FILE_DIR|FILE_READ,0755)==0&&
+		file_open(d,&stale_rename,"stale-parent",FILE_READ)==0){
+		filesystem*stale_fs=NULL;
+		check(file_rename(stale_rename,d,"stale-renamed")==0,
+			"rename a directory with another open handle");
+		check(filesystem_mount(stale_target,"tmpfs","stale",NULL,&stale_fs)!=0,
+			"a mount opened before rename rejects the stale path");
+		if(stale_fs)filesystem_umount(stale_target);
+	}else check(false,"create a stale mount target");
+	if(stale_rename)file_unref(stale_rename),stale_rename=NULL;
+	if(stale_target)file_unref(stale_target),stale_target=NULL;
+	if(file_create(d,&move_parent,"rename-parent",FILE_DIR|FILE_READ,0755)==0){
+		base_ns=task_nsproxy_get(task_current());
+		if(base_ns&&nsproxy_clone(base_ns,CLONE_NEWNS,&other_proxy)==0&&
+			task_nsproxy_install(task_current(),other_proxy)==0){
+			file*other_dir=NULL;
+			other_proxy=NULL;
+			other_mnt=mnt_ns_current();
+			if(other_mnt&&file_open(NULL,&other_dir,
+				"/usr/lib/rename-parent",FILE_READ)==0){
+				other_mounted=filesystem_mount(
+					other_dir,"tmpfs","other-ns",NULL,NULL)==0;
+				file_unref(other_dir);
+			}
+			if(task_nsproxy_install(task_current(),base_ns)==0)base_ns=NULL;
+		}
+		check(other_mounted,"mount an independent namespace on the renamed directory");
+	}
+	if(move_parent&&
+		file_create(move_parent,&child,"mountpoint",FILE_DIR|FILE_READ,0755)==0){
+		if(filesystem_mount(child,"tmpfs","renamed",NULL,&move_fs)==0){
+			int unmount_result;
+			moved_mount=true;
+			check(file_rename(move_parent,d,"renamed-parent")==0,
+				"rename a directory containing a mount point");
+			if(file_open(NULL,&f,"/usr/lib/renamed-parent/mountpoint",FILE_PATH)==0){
+				check(f->fs==move_fs,"a mount follows its parent directory rename");
+				unmount_result=filesystem_umount(f);
+				check(unmount_result==0,"unmount through the renamed path");
+				if(!unmount_result)moved_mount=false;
+				file_unref(f),f=NULL;
+			}else check(false,"resolve the mount point after its parent was renamed");
+			if(other_mnt){
+					check(mount_snapshot_has(other_mnt,
+						"/usr/lib/renamed-parent","other-ns"),
+						"a mount on the renamed directory follows it");
+					check(!mount_snapshot_has(other_mnt,
+						"/usr/lib/rename-parent","other-ns"),
+						"the old path no longer owns the namespace mount");
+			}else check(false,"keep the independent mount namespace alive");
+		}else check(false,"mount below a renameable directory");
+	}else check(false,"create a mount point below a renameable directory");
+	if(moved_mount)check(filesystem_umount(child)==0,"unmount the moved child after the test");
+	if(child)file_unref(child),child=NULL;
+	if(move_parent)file_unref(move_parent),move_parent=NULL;
+	if(other_mnt)ns_put(&other_mnt->ns);
+	if(other_proxy)nsproxy_put(other_proxy);
+	if(base_ns)nsproxy_put(base_ns);
+	test_mount_scope(d);
+	test_pivot_mount(d);
+	test_symlink_rename(d);
+	test_stale_rename(d);
+	test_stale_file_bind_decoy(d);
+	test_bind_rename(d);
+	test_rename_mounts(d);
+	test_rename_busy_targets(d);
+	test_rename_into_subtree(d);
+	test_stale_mount_rename(d);
+	test_umount_rename(d);
+	test_move_lookup_race(d);
+	test_exec_retry(d);
+	test_unix_restart(d);
+	test_syscall_path_restart(d);
+	test_sendmmsg_restart(d);
+	test_deep_create(d);
 	if(file_create(d,&f,"busy",FILE_READ|FILE_WRITE,0644)==0){
 		check(
 			filesystem_umount(d)==EBUSY,
@@ -626,8 +2547,9 @@ void test_bind_isolation(void){
 		file_unref(opened),opened=NULL;
 	}else check(false,"a non-directory bind alias is visible at its target");
 	r=file_rename(jail,mounted_root,"moved");
-	check(r==EBUSY,"a directory with mounted descendants cannot be renamed");
-	if(!r)file_rename(jail,mounted_root,"jail");
+	check(r==0,"a directory with mounted descendants follows a path rebase");
+	if(!r)check(file_rename(jail,mounted_root,"jail")==0,
+		"restore a rebased directory and its bind descendants");
 	saved_root=task_get_root(current);
 	if(!saved_root||task_set_root(current,jail)!=0){
 		check(false,"bind: enter the restricted path root");

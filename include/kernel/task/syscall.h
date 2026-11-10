@@ -345,6 +345,12 @@ struct syscall_entry{
 	uintn_t number;
 	const char*name;
 	syscall_fn fn;
+	/*
+	 * Safe to re-run the whole entry when a path lookup was blocked by an
+	 * active mount move. Entries that may have observable effects before a
+	 * later lookup must opt out with REGISTER_SYSCALL_NORESTART.
+	 */
+	bool restart_safe;
 };
 #define HAVE_syscall_entry
 
@@ -384,14 +390,24 @@ extern bool syscall_handle(cpu_context*ctx);
 	static const syscall_entry syscall_entry_##_key={\
 		.number=(_nr),\
 		.name=(_name),\
-		.fn=(_fn)\
+		.fn=(_fn),\
+		.restart_safe=true\
+	};\
+	INITDATA(syscall_##_key,INITDATA_SYSCALL,&syscall_entry_##_key)
+#define REGISTER_SYSCALL_NORESTART(_key,_nr,_name,_fn) \
+	static const syscall_entry syscall_entry_##_key={\
+		.number=(_nr),\
+		.name=(_name),\
+		.fn=(_fn),\
+		.restart_safe=false\
 	};\
 	INITDATA(syscall_##_key,INITDATA_SYSCALL,&syscall_entry_##_key)
 #define REGISTER_SYSCALL_INTERNAL(_key,_nr,_name,_fn) \
 	static const syscall_entry syscall_internal_entry_##_key={\
 		.number=(_nr),\
 		.name=(_name),\
-		.fn=(_fn)\
+		.fn=(_fn),\
+		.restart_safe=true\
 	};\
 	INITDATA(syscall_internal_##_key,INITDATA_SYSCALL_INTERNAL,\
 		&syscall_internal_entry_##_key)
