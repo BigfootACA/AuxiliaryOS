@@ -298,6 +298,28 @@ static bool match_exact_file_mapping(const file*fo,const void*data){
 	return fo==data;
 }
 
+static unsigned invalidation_starts,invalidation_ends;
+
+static int failing_invalidation_start(
+	mm_notifier*subscription,const mm_invalidation*range
+){
+	(void)subscription,(void)range;
+	invalidation_starts++;
+	return EAGAIN;
+}
+
+static void failing_invalidation_end(
+	mm_notifier*subscription,const mm_invalidation*range
+){
+	(void)subscription,(void)range;
+	invalidation_ends++;
+}
+
+static const mm_notifier_ops failing_invalidation_ops={
+	.start=failing_invalidation_start,
+	.end=failing_invalidation_end,
+};
+
 void test_file_mapping_invalidation(void){
 	mm_struct*mm=NULL;
 	file*fo=NULL;
@@ -306,6 +328,7 @@ void test_file_mapping_invalidation(void){
 	file*shared=NULL;
 	uintptr_t source=0;
 	uintptr_t shared_source=0;
+	mm_notifier notifier={0};
 	uintn_t base=0x3a200000;
 	unsigned char value=0x5a,readback=0;
 	bool matches=false;
@@ -326,6 +349,26 @@ void test_file_mapping_invalidation(void){
 	check(
 		mm_copy_from_user(mm,&readback,base,sizeof(readback))==0&&readback==value&&mm->mapped_pages==1,
 		"an invalidated shared mapping refaults from current storage"
+	);
+	notifier=(mm_notifier){
+		.ops=&failing_invalidation_ops,
+		.start=base,
+		.end=base+PAGE_SIZE,
+	};
+	invalidation_starts=invalidation_ends=0;
+	check(mm_notifier_register(mm,&notifier)==0,
+		"register a rejecting file invalidation observer");
+	check(
+		mm_invalidate_file_mappings(match_exact_file_mapping,fo)==1&&
+		mm->mapped_pages==0&&invalidation_starts==1&&invalidation_ends==0,
+		"a rejected observer notification cannot leave a stale file PTE"
+	);
+	mm_notifier_unregister(&notifier);
+	readback=0;
+	check(
+		mm_copy_from_user(mm,&readback,base,sizeof(readback))==0&&
+		readback==value&&mm->mapped_pages==1,
+		"a rejected observer invalidation permits a shared mapping to refault"
 	);
 	check(
 		mm_invalidate_file_mappings(match_exact_file_mapping,fo)==1&&mm->mapped_pages==0,

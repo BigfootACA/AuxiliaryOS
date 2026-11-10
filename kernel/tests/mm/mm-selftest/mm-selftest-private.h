@@ -28,6 +28,7 @@
 #include <kernel/fs/filesystem.h>
 #include <kernel/mm/vma.h>
 #include <kernel/mm/mempolicy.h>
+#include <kernel/mm/notifier.h>
 #include <kernel/task/fd.h>
 #include <kernel/task/syscall.h>
 #include <kernel/task/task.h>

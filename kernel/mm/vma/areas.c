@@ -1088,7 +1088,8 @@ static size_t invalidate_file_mappings(
 				}
 			}
 			mm_invalidation range={0};
-			if(mm_notify_begin_locked(mm,&range,start,a->end,MM_INVALIDATE_FILE))continue;
+			/* File storage cannot stay referenced by a stale PTE. */
+			(void)mm_notify_begin_locked(mm,&range,start,a->end,MM_INVALIDATE_FILE);
 			vm_area cut=*a;
 			cut.start=start;
 			unmap_area_pages(mm,&cut);
