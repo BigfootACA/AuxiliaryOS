@@ -30,12 +30,13 @@ int iso_name(optical_super*super,const iso_record*record,char*name,size_t capaci
 	name[0]=0;
 	if(volume->joliet){
 		if(record->name_length&1U)return EILSEQ;
-		for(size_t i=0;i<record->name_length;i+=2){
-			uint16_t unit=((uint16_t)record->name[i]<<8)|record->name[i+1];
-			if(unit=='/')return EIO;
-			int error=optical_utf8(unit,name,capacity,&length);
-			if(error)return error;
-		}
+		uint16_t units[ISO_RECORD_MAXIMUM/2];
+		size_t count=record->name_length/2;
+		for(size_t i=0;i<count;i++)
+			units[i]=((uint16_t)record->name[i*2]<<8)|record->name[i*2+1];
+		int error=optical_utf16_to_utf8(units,count,name,capacity,&length);
+		if(error)return error;
+		if(memchr(name,'/',length))return EIO;
 	}else{
 		if(record->name_length>=capacity)return ENAMETOOLONG;
 		for(size_t i=0;i<record->name_length;i++){
@@ -118,7 +119,9 @@ int iso_next(optical_node*directory,uint64_t*cursor,optical_entry*entry){
 				return 0;
 			}
 		}
-		return iso_name(directory->super,record,entry->name,sizeof(entry->name));
+		error=iso_name(directory->super,record,entry->name,sizeof(entry->name));
+		if(error)continue;
+		return 0;
 	}
 }
 
