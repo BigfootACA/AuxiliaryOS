@@ -449,6 +449,9 @@ httpd_config*httpd_config_load(int bus){
 		if(errno!=ENOENT){free(config);return NULL;}
 		return config;
 	}
+#ifdef HTTPD_SELFTEST_CONFIG
+	HTTPD_SELFTEST_CONFIG(value);
+#endif
 	if(ipcbus_value_type(value)!=IPCBUS_TYPE_MAP){errno=EINVAL;goto fail;}
 	config->max_connections=(size_t)map_uint(value,"max_connections",config->max_connections);
 	config->max_address_connections=(size_t)map_uint(value,"max_connections_per_address",
@@ -2047,6 +2050,9 @@ static bool server_reload(httpd_server*server){
 	if(!config){
 		server->dirty=false;
 		aux_log(AUX_LOG_WARN,"httpd","configuration reject: %s",strerror(errno));
+#ifdef HTTPD_SELFTEST_RELOADED
+		HTTPD_SELFTEST_RELOADED(false);
+#endif
 		return false;
 	}
 	httpd_config*old=server->config;
@@ -2062,6 +2068,9 @@ static bool server_reload(httpd_server*server){
 		aux_log(AUX_LOG_WARN,"httpd","no listeners started");
 	}
 	httpd_config_log(config,"configuration loaded");
+#ifdef HTTPD_SELFTEST_RELOADED
+	HTTPD_SELFTEST_RELOADED(true);
+#endif
 	return true;
 }
 

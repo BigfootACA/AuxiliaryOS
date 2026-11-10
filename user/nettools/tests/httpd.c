@@ -74,6 +74,33 @@ static bool confd_up,logd_up,secret_up;
 static bool log_probe_seen,log_query_leak;
 static test_response response_a,response_b;
 static test_reader exchange_reader;
+static int config_ack=-1,config_notify=-1;
+static uint64_t config_generation;
+
+extern int httpd_main(int argc,char**argv);
+extern void httpd_test_reloaded(uint64_t generation,bool accepted);
+void httpd_test_reloaded(uint64_t generation,bool accepted){
+	(void)accepted;
+	if(config_notify>=0)(void)write(config_notify,&generation,sizeof(generation));
+}
+
+static bool config_applied(uint64_t wanted){
+	if(config_ack<0)return true;
+	test_wait_loop_state("HTTP server acknowledges the published configuration",
+		"expected_generation=%llu acknowledged=0",(unsigned long long)wanted){
+		uint64_t generation=0;
+		size_t used=0;
+		test_wait_while(used<sizeof(generation)){
+			struct pollfd ready={.fd=config_ack,.events=POLLIN};
+			if(test_wait_poll(&ready,1,-1)<=0)return false;
+			ssize_t length=read(config_ack,(char*)&generation+used,sizeof(generation)-used);
+			if(length<0&&errno==EINTR)continue;
+			if(length<=0)return false;
+			used+=(size_t)length;
+		}
+		if(generation>=wanted)return generation==wanted;
+	}
+}
 
 static void check(bool ok,const char*name){
 	printf("httpd selftest: %s: %s\n",ok?"ok":"FAIL",name);
@@ -277,11 +304,14 @@ static ipcbus_value*config_value(bool extra){
 
 static bool config_publish(int bus,ipcbus_value*root){
 	if(!root)return false;
+	if(!map_integer(root,"selftest_generation",(int64_t)++config_generation)){
+		ipcbus_value_free(root);return false;
+	}
 	int result=conf_set_tree(bus,CONF_NAMESPACE_SYSTEM,HTTPD_CONFIG_PATH,root);
 	int error=errno;
 	if(result<0)ipcbus_value_free(root);
 	errno=error;
-	return result==0;
+	return result==0&&config_applied(config_generation);
 }
 
 static bool config_with_extra(int bus,bool extra){
@@ -501,12 +531,9 @@ static bool make_test_secret(int bus){
 
 static int reader_fill(test_reader*reader){
 	if(reader->offset<reader->length)return 1;
-	uint64_t deadline=now_ms()+5000;
 	for(;;){
-		uint64_t now=now_ms();
-		int wait=now>=deadline?0:(int)(deadline-now);
 		struct pollfd event={.fd=reader->fd,.events=POLLIN};
-		int ready=wait?poll(&event,1,wait):0;
+		int ready=test_wait_poll(&event,1,-1);
 		if(ready<0&&errno==EINTR)continue;
 		if(ready<=0){errno=ready<0?errno:ETIMEDOUT;return -1;}
 		ssize_t got=recv(reader->fd,reader->data,sizeof(reader->data),MSG_DONTWAIT);
@@ -550,13 +577,10 @@ static int reader_exact(test_reader*reader,void*data,size_t size){
 }
 
 static bool reader_closed(test_reader*reader){
-	uint64_t deadline=now_ms()+2000;
 	for(;;){
 		if(reader->offset<reader->length)return false;
-		uint64_t now=now_ms();
 		struct pollfd event={.fd=reader->fd,.events=POLLIN|POLLHUP};
-		int wait=now>=deadline?0:(int)(deadline-now);
-		int ready=wait?poll(&event,1,wait):0;
+		int ready=test_wait_poll(&event,1,-1);
 		if(ready<0&&errno==EINTR)continue;
 		if(ready<=0)return false;
 		ssize_t got=recv(reader->fd,reader->data,sizeof(reader->data),MSG_DONTWAIT);
@@ -686,11 +710,6 @@ static int connect_endpoint_from(const char*host,const char*port,const char*sour
 		close(fd);fd=-1;
 	}
 	freeaddrinfo(result);
-	if(fd>=0){
-		struct timeval timeout={.tv_sec=5};
-		setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout));
-		setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof(timeout));
-	}
 	return fd;
 }
 
@@ -767,24 +786,34 @@ static int raw_request_endpoint(const void*request,size_t length,bool head,
 }
 
 static bool wait_status(const char*request,int status,unsigned timeout_ms){
-	uint64_t end=now_ms()+timeout_ms;
-	do{
-		if(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,request,false,&response_a)==0&&
-			response_a.status==status)return true;
-		usleep(50000);
-	}while(now_ms()<end);
-	return false;
+	(void)timeout_ms;
+	int previous=-1;
+	{
+		test_wait _do_wait=test_wait_begin("loop exit when !result&&response_a.status==status",__FILE__,__LINE__);
+		do{
+			int result=request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,request,false,&response_a);
+			if(!result&&response_a.status==status)return true;
+			int current=result<0?-errno:response_a.status;
+			if(current!=previous){
+				printf("httpd selftest: awaiting status %d, received %d\n",status,current);
+				previous=current;
+			}
+			usleep(50000);
+		}while(((true) && (test_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 }
 
 static bool wait_listener(const char*host,const char*port,bool up,unsigned timeout_ms){
-	uint64_t end=now_ms()+timeout_ms;
-	do{
-		int fd=connect_endpoint(host,port);
-		if(fd>=0){close(fd);if(up)return true;}else
-		if(!up)return true;
-		usleep(50000);
-	}while(now_ms()<end);
-	return false;
+	(void)timeout_ms;
+	{
+		test_wait _do_wait=test_wait_begin("loop exit when up OR !up",__FILE__,__LINE__);
+		do{
+			int fd=connect_endpoint(host,port);
+			if(fd>=0){close(fd);if(up)return true;}else
+			if(!up)return true;
+			usleep(50000);
+		}while(((true) && (test_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 }
 
 static void on_confd_ready(int bus,int subscription,const ipcbus_message*message,void*data){
@@ -821,6 +850,36 @@ static pid_t spawn_program_limit(char*const argv[],rlim_t nofile,int inherited_f
 
 static pid_t spawn_program(char*const argv[]){
 	return spawn_program_limit(argv,0,0);
+}
+
+static pid_t spawn_httpd(void){
+	int acknowledgement[2];
+	if(pipe2(acknowledgement,O_CLOEXEC)<0)return -1;
+	fflush(stdout);
+	pid_t child=fork();
+	if(!child){
+		struct rlimit limit;
+		close(acknowledgement[0]);
+		config_notify=acknowledgement[1];
+		unsetenv("ESYSMGR_STARTUP_FD");
+		int fd=open("/dev/null",O_RDONLY);
+		if(fd<0||dup2(fd,HTTPD_TEST_INHERITED_FD)<0)_exit(126);
+		if(fd!=HTTPD_TEST_INHERITED_FD)close(fd);
+		if(getrlimit(RLIMIT_NOFILE,&limit)<0)_exit(126);
+		limit.rlim_cur=HTTPD_TEST_NOFILE;
+		if(setrlimit(RLIMIT_NOFILE,&limit)<0)_exit(126);
+		char descriptor[24];
+		snprintf(descriptor,sizeof(descriptor),"%d",config_notify);
+		if(fcntl(config_notify,F_SETFD,0)<0)_exit(126);
+		char*argv[]={"/bin/httpd-selftest","--server",descriptor,NULL};
+		execv(argv[0],argv);
+		_exit(127);
+	}
+	close(acknowledgement[1]);
+	if(child<0){close(acknowledgement[0]);return -1;}
+	config_ack=acknowledgement[0];
+	(void)config_applied(config_generation);
+	return child;
 }
 
 static bool run_quiet(char*const argv[]){
@@ -899,7 +958,7 @@ static pid_t start_confd(int bus){
 	int watch=ipcbus_watch_method(bus,CONF_BUS_PATH,"Get",on_confd_ready,NULL);
 	char*const argv[]={"/bin/confd",NULL};
 	pid_t child=spawn_program(argv);
-	for(unsigned i=0;watch>=0&&child>0&&!confd_up&&i<50;i++)ipcbus_poll(bus,100);
+	test_wait_while(watch>=0&&child>0&&!confd_up)ipcbus_poll(bus,100);
 	if(watch>=0)ipcbus_close(watch);
 	return child;
 }
@@ -908,7 +967,7 @@ static pid_t start_logd(int bus){
 	int watch=ipcbus_watch_method(bus,AUX_LOG_PATH,"Write",on_logd_ready,NULL);
 	char*const argv[]={"/bin/logd","--console-level","-1",NULL};
 	pid_t child=spawn_program(argv);
-	for(unsigned i=0;watch>=0&&child>0&&!logd_up&&i<50;i++)ipcbus_poll(bus,100);
+	test_wait_while(watch>=0&&child>0&&!logd_up)ipcbus_poll(bus,100);
 	if(watch>=0)ipcbus_close(watch);
 	return child;
 }
@@ -1340,7 +1399,7 @@ static void test_slowloris(void){
 	uint64_t start=now_ms();
 	bool closed=false;
 	size_t sent=0;
-	while(!closed&&sent<sizeof(partial)-1&&now_ms()-start<3000){
+	test_wait_while(!closed&&sent<sizeof(partial)-1){
 		ssize_t result=send(fd,partial+sent,1,MSG_NOSIGNAL);
 		if(result<=0){closed=true;break;}
 		sent++;
@@ -1603,7 +1662,6 @@ static void test_body_preflight(int bus){
 		&response_a)==0&&response_a.status==401,
 		"CORS preflight requires authentication");
 	check(config_with_extra(bus,false),"reset auth throttle state");
-	usleep(500000);
 	int fd=connect_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT);
 	static const char header[]="POST /basic HTTP/1.1\r\nHost: test\r\n"
 		"Authorization: Basic Z3Vlc3Q6Z3Vlc3Q=\r\nContent-Length: 5\r\n"
@@ -1660,7 +1718,6 @@ static void test_early_error_connections(void){
 
 static void test_connection_limits(int bus){
 	check(config_connection_limits(bus),"publish connection request limits");
-	usleep(500000);
 	int fd=connect_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT);
 	bool first=fd>=0&&exchange(fd,"GET /static/sample.txt HTTP/1.1\r\nHost: test\r\n\r\n",
 		false,&response_a)==0&&response_a.status==200;
@@ -1675,11 +1732,9 @@ static void test_connection_limits(int bus){
 	static const char request[]=
 		"GET /static/sample.txt HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n";
 	bool rejected=blocked>=0&&send_all(blocked,request,sizeof(request)-1);
-	uint64_t deadline=now_ms()+2000;
-	while(rejected){
-		uint64_t now=now_ms();
+	test_wait_while(rejected){
 		struct pollfd event={.fd=blocked,.events=POLLIN|POLLHUP};
-		int ready=poll(&event,1,now>=deadline?0:(int)(deadline-now));
+		int ready=test_wait_poll(&event,1,-1);
 		if(ready<0&&errno==EINTR)continue;
 		if(ready<=0){rejected=false;break;}
 		char byte;
@@ -1706,7 +1761,6 @@ static void test_connection_limits(int bus){
 	if(blocked>=0)close(blocked);
 	if(occupied>=0)close(occupied);
 	check(config_with_extra(bus,false),"restore connection policy");
-	usleep(500000);
 }
 
 static void test_accept_exhaustion(void){
@@ -1772,7 +1826,6 @@ static void test_accept_burst(pid_t httpd){
 
 static void test_security_defaults(int bus){
 	check(config_missing_auth(bus),"publish a route without authentication");
-	usleep(500000);
 	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
 		"GET /badpublic/sample.txt HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",
 		false,&response_a)==0&&response_a.status==404,
@@ -1781,7 +1834,6 @@ static void test_security_defaults(int bus){
 	check(wait_listener(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,true,5000),
 		"restored routes reopen the test listener");
 	check(config_default_listener(bus),"publish configuration without listeners");
-	usleep(500000);
 	check(wait_listener("127.0.0.1","8080",true,5000),
 		"unconfigured listener defaults to loopback");
 	if(!access("/usr/lib/script/libtcc1.a",R_OK)){
@@ -1805,7 +1857,6 @@ static void test_security_defaults(int bus){
 		check(isolated,"script workers do not inherit inline config secrets");
 	}else skip("script worker uid needs the TinyCC runtime");
 	check(config_with_extra(bus,false),"restore test listeners");
-	usleep(500000);
 }
 
 static size_t paced_large_transfer(bool*head){
@@ -1841,19 +1892,16 @@ static size_t paced_large_transfer(bool*head){
 static void test_write_progress(int bus){
 	bool head=false;
 	check(config_write_timeout(bus,2000,15000),"publish response write deadlines");
-	usleep(500000);
 	size_t received=paced_large_transfer(&head);
 	if(!(head&&received==4*1024*1024))
 		printf("httpd selftest: write progress: head %d received %zu\n",head,received);
 	check(head&&received==4*1024*1024,
 		"write progress refreshes the per-write deadline");
 	check(config_write_timeout(bus,2000,1000),"publish a short total response deadline");
-	usleep(500000);
 	received=paced_large_transfer(&head);
 	check(head&&received&&received<4*1024*1024,
 		"the absolute response deadline stops a progressing transfer");
 	check(config_with_extra(bus,false),"restore response write deadlines");
-	usleep(500000);
 }
 
 static void test_script_write_deadline(int bus){
@@ -1876,7 +1924,6 @@ static void test_script_write_deadline(int bus){
 	memcpy(request,header,(size_t)header_length);
 	memset(request+header_length,'x',BODY);request[header_length+BODY]=0;
 	check(config_blocked_script(bus,file),"publish a script route whose worker blocks");
-	usleep(500000);
 	int fd=connect_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT);
 	bool sent=fd>=0&&send_all(fd,request,(size_t)header_length+BODY);
 	exchange_reader=(test_reader){.fd=fd};
@@ -1887,7 +1934,6 @@ static void test_script_write_deadline(int bus){
 	free(request);
 	close(master);close(slave);
 	check(config_with_extra(bus,false),"restore script routes after the deadline test");
-	usleep(500000);
 }
 
 static void test_auth_throttle(int bus){
@@ -1900,7 +1946,6 @@ static void test_auth_throttle(int bus){
 	static const char public_route[]=
 		"GET /public/sample.txt HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n";
 	check(config_with_extra(bus,false),"publish policy for auth throttle tests");
-	usleep(500000);
 	bool interleaved=true;
 	for(unsigned i=0;i<HTTPD_AUTH_FAILURES;i++){
 		interleaved=interleaved&&request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
@@ -1912,7 +1957,6 @@ static void test_auth_throttle(int bus){
 		&response_a)==0&&response_a.status==401,
 		"public requests do not reset authentication failures");
 	check(config_with_extra(bus,false),"reset auth throttle state");
-	usleep(500000);
 	bool ipv6_failed=true;
 	for(unsigned i=0;i<HTTPD_AUTH_FAILURES;i++)
 		ipv6_failed=ipv6_failed&&request_endpoint(HTTPD_TEST_IPV6,HTTPD_TEST_PORT6,
@@ -1923,7 +1967,6 @@ static void test_auth_throttle(int bus){
 		good_token,false,&response_a)==0&&response_a.status==401,
 		"another client's success does not clear a throttled address");
 	check(config_with_extra(bus,false),"restore auth throttle state");
-	usleep(500000);
 }
 
 static void test_auth_budget(int bus){
@@ -2019,7 +2062,6 @@ static void test_auth_rotation(int bus){
 	check(conf_secret_delete(bus,HTTPD_TEST_SECRET_CACHE)==0,
 		"remove the rotated secret");
 	check(config_with_extra(bus,false),"restore auth policy after cache rotation");
-	usleep(500000);
 }
 
 static void test_auth_flood(int bus){
@@ -2137,7 +2179,6 @@ static void test_auth_table_takeover(int bus){
 	check(conf_secret_delete(bus,HTTPD_TEST_SECRET_CACHE)==0,
 		"remove the throttle-slot secret");
 	check(config_with_extra(bus,false),"restore auth policy after the slot test");
-	usleep(500000);
 }
 
 static void test_empty_secret(int bus){
@@ -2156,7 +2197,6 @@ static void test_empty_secret(int bus){
 	check(conf_secret_delete(bus,HTTPD_TEST_SECRET_EMPTY)==0,
 		"remove the empty token secret");
 	check(config_with_extra(bus,false),"restore unauthenticated policy");
-	usleep(500000);
 }
 
 static void test_auth_inheritance(int bus){
@@ -2178,12 +2218,10 @@ static void test_auth_inheritance(int bus){
 	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,static_creds,false,&response_a)==0&&
 		response_a.status==200,"inherited auth accepts configured credentials");
 	check(config_auth(bus,1),"publish config with boolean auth opt-out");
-	usleep(500000);
 	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,badcfg,false,&response_a)==0&&
 		response_a.status==404&&wait_status(static_auth,401,1000),
 		"boolean auth disable is rejected without replacing policy");
 	check(config_auth(bus,2),"publish config with missing auth secret");
-	usleep(500000);
 	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,badcfg,false,&response_a)==0&&
 		response_a.status==404&&wait_status(static_auth,401,1000),
 		"enabled auth without credentials is rejected");
@@ -2291,7 +2329,7 @@ static void test_log_query(int bus){
 		"Connection: close\r\n\r\n",false,&response_a)==0&&response_a.status==200,
 		"query-string probe succeeds");
 	log_probe_seen=log_query_leak=false;
-	for(unsigned i=0;i<20&&!log_probe_seen;i++){
+	test_wait_while(!log_probe_seen){
 		aux_log_query query={.level=AUX_LOG_VERBOSE,.pid=-1,.tag="httpd"};
 		uint64_t lost=0;
 		(void)aux_log_read(bus,&query,count_httpd_log,NULL,&lost);
@@ -2311,7 +2349,7 @@ static void test_log_and_reload(int bus){
 		&response_a)==0&&response_a.status==404,"new route is absent before reload");
 	check(config_with_extra(bus,true),"publish reloaded confd configuration");
 	bool live=false;
-	for(unsigned i=0;i<50&&!live;i++){
+	test_wait_while(!live){
 		live=request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
 			"GET /live HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
 			&response_a)==0&&response_a.status==200;
@@ -2367,10 +2405,16 @@ static void test_client_tools(void){
 	}
 }
 
-int main(void){
+int main(int argc,char**argv){
+	if(argc==3&&!strcmp(argv[1],"--server")){
+		config_notify=atoi(argv[2]);
+		char*arguments[]={"httpd",NULL};
+		return httpd_main(1,arguments);
+	}
 	int bus=ipcbus_create(),status=0;
 	pid_t confd=-1,logd=-1,httpd=-1;
 	if(bus<0){printf("httpd selftest: cannot create bus: %s\n",strerror(errno));return 1;}
+	ipcbus_set_timeout(bus,TEST_WAIT_MS);
 	check(fixture_files(),"write static and script fixtures");
 	confd=start_confd(bus);
 	check(confd>0&&confd_up,"confd starts for configuration tests");
@@ -2405,9 +2449,7 @@ int main(void){
 		char*const help[]={"/bin/httpd","--help",NULL};
 		check(run_quiet(help),"httpd applet executes");
 		test_secure_worker();
-		char*const argv[]={"/bin/httpd",NULL};
-		httpd=spawn_program_limit(argv,HTTPD_TEST_NOFILE,HTTPD_TEST_INHERITED_FD);
-		usleep(500000);
+		httpd=spawn_httpd();
 		if(httpd>0){
 			int status=0;
 			if(waitpid(httpd,&status,WNOHANG)==httpd){
@@ -2456,6 +2498,7 @@ int main(void){
 		}
 	}
 	if(httpd>0)stop_program(httpd);
+	if(config_ack>=0)close(config_ack);
 	status=failed?1:0;
 	if(failed&&bus>=0){
 		aux_log_query query={.level=AUX_LOG_VERBOSE,.pid=-1,.tag="httpd"};

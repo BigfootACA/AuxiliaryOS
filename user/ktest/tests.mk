@@ -260,7 +260,7 @@ $(O)/user/ktests/file-manager-selftest.o:  $(O)/user/ktests/obj/user/file-manage
 ktests-aggregates += $(O)/user/ktests/file-manager-selftest.o
 ktests-libs += $(O)/user/file-manager/builtin.a $(O)/user/app-launcher/builtin.a $(O)/user/libgui.so $(O)/user/liblvgl.so $(O)/user/libmime.so
 
-$(O)/user/ktests/logd-selftest.o:  $(O)/user/ktests/obj/user/logd/tests/selftest.c.o $(O)/user/ktests/obj/user/logd/tests/unix-stream.c.o $(O)/user/ktests/obj/user/logd/tests/fair-writers.c.o $(O)/user/ktests/obj/user/logd/tests/service-lines.c.o $(O)/user/ktests/obj/user/logd/tests/ipcbus-stream.c.o $(O)/user/ktests/obj/user/logd/store.c.o $(O)/user/ktests/obj/user/logd/format.c.o
+$(O)/user/ktests/logd-selftest.o:  $(O)/user/ktests/obj/user/logd/tests/selftest.c.o $(O)/user/ktests/obj/user/logd/tests/unix-stream.c.o $(O)/user/ktests/obj/user/logd/tests/fair-writers.c.o $(O)/user/ktests/obj/user/logd/tests/service-lines.c.o $(O)/user/ktests/obj/user/logd/tests/ipcbus-stream.c.o $(O)/user/ktests/obj/user/logd/tests/store.c.o $(O)/user/ktests/obj/user/logd/format.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
@@ -604,7 +604,7 @@ $(O)/user/ktests/confd-selftest.o:  $(O)/user/ktests/obj/user/confd/tests/selfte
 ktests-aggregates += $(O)/user/ktests/confd-selftest.o
 ktests-libs += $(O)/user/libcjson.so $(O)/user/libyaml.so $(O)/user/libconf.so
 
-$(O)/user/ktests/httpd-selftest.o: $(O)/user/ktests/obj/user/nettools/tests/httpd.c.o
+$(O)/user/ktests/httpd-selftest.o: $(O)/user/ktests/obj/user/nettools/tests/httpd.c.o $(O)/user/ktests/obj/user/nettools/tests/httpd-server.c.o $(O)/user/ktests/obj/user/nettools/httpd-script.c.o $(O)/user/ktests/obj/user/nettools/httpd-api-http.c.o $(O)/user/ktests/obj/user/nettools/httpd-api-bus.c.o $(O)/user/ktests/obj/user/nettools/httpd-api-conf.c.o $(O)/user/ktests/obj/user/nettools/httpd-api-log.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
