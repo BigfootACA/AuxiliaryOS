@@ -24,7 +24,7 @@ struct clockevent_device{
 	int(*set_next_event)(uint64_t cycles,clockevent_device*event);
 	void(*shutdown)(clockevent_device*event);
 	clockevent_handler event_handler;
-	/* Each CPU has its own timer, counting the clocksource's cycles. */
+	/* Each CPU programs its own timer in cycles at frequency. */
 	bool per_cpu;
 	bool registered;
 	bool started;

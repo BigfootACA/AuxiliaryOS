@@ -6,10 +6,14 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/time/clocksource.h>
 #include<kernel/time/timer.h>
+#include<kernel/time/clockevent.h>
+#include<kernel/core/irq.h>
 #include<kernel/core/log.h>
 #include<kernel/core/kernel.h>
 #include<kernel/task/task-api.h>
 #include"clocksource-checks.h"
+
+extern bool clockevent_test_snapshot(uint64_t*,uint64_t*,uint64_t*);
 
 static uint64_t fake_raw;
 static clocksource*source_before_fake;
@@ -86,6 +90,55 @@ static bool time_advances(void){
 	return true;
 }
 
+static uint64_t deadline_ns(uint64_t cycles,uint64_t frequency){
+	return cycles/frequency*1000000000+(cycles%frequency)*1000000000/frequency;
+}
+
+static uint64_t monotonic_ns(void){
+	timespec ts;
+	return timer_read_timespec(&ts)?(uint64_t)ts.tv_sec*1000000000+ts.tv_nsec:0;
+}
+
+static bool pending_period_test(void){
+	clockevent_device*event=clockevent_get_current();
+	uint64_t frequency,tick,armed,before=monotonic_ns();
+	if(!event||clockevent_start_current_cpu())return false;
+	uint64_t after=monotonic_ns(),period=deadline_ns(event->tick_cycles,event->frequency);
+	if(!clockevent_test_snapshot(&frequency,&tick,&armed))return false;
+	tick=deadline_ns(tick,frequency);
+	armed=deadline_ns(armed,frequency);
+	return tick+1>=before+period&&tick<=after+period+1&&armed==tick;
+}
+
+static bool pending_deadline_test(void){
+	clocksource source={
+		.name="clocksource-pending-deadline",.read=fake_read,
+		.frequency=1000000000,.rating=UINT32_MAX,.mask_bits=32,
+	};
+	uint64_t before_freq,before_tick,before_armed,after_freq,after_tick,after_armed;
+	uintn_t flags=irq_save();
+	bool success=true,registered=false;
+	if(!clockevent_test_snapshot(&before_freq,&before_tick,&before_armed))goto out;
+	success=pending_period_test();
+	if(!success)goto out;
+	clockevent_test_snapshot(&before_freq,&before_tick,&before_armed);
+	__atomic_store_n(&fake_raw,1,__ATOMIC_RELAXED);
+	registered=!clocksource_register(&source);
+	success=registered&&clockevent_test_snapshot(&after_freq,&after_tick,&after_armed);
+	if(success){
+		uint64_t tick=deadline_ns(before_tick,before_freq),armed=deadline_ns(before_armed,before_freq);
+		uint64_t next_tick=deadline_ns(after_tick,after_freq),next_armed=deadline_ns(after_armed,after_freq);
+		success=next_tick>=tick-1&&next_tick<=tick+1&&next_armed>=armed-1&&next_armed<=armed+1;
+	}
+	if(success)success=pending_period_test();
+	if(registered&&clocksource_unregister(&source))success=false;
+	if(registered)clockevent_start_current_cpu();
+out:
+	irq_restore(flags);
+	if(!success)log_error("FAIL: clocksource switch preserves pending tick and wake deadlines");
+	return success;
+}
+
 static int run(void){
 	if(clocksource_wrap_test(0xffffffff,1,0xffffffff)!=
 		0x100000001)return EIO;
@@ -115,6 +168,7 @@ static int run(void){
 			clocksource_get_current()!=source_before_fake||!time_advances())
 			return EIO;
 	}
+	if(!pending_deadline_test())return EIO;
 	{
 		clocksource source={
 		.name="clocksource-32-wrap",.read=fake_read,

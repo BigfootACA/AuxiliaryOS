@@ -301,7 +301,7 @@ bool timer_is_initialized(void){
 /*
  * A per-CPU clockevent ticks periodically, and fires early for a sleeper's
  * deadline when that comes first, so sleeps are not rounded up to a tick.
- * Times are clocksource cycles; zero means this CPU's timer is not running.
+ * Deadlines use nanoseconds across clocksource changes; zero is not running.
  */
 typedef struct clockevent_cpu{
 	uint64_t tick_at;
@@ -309,6 +309,7 @@ typedef struct clockevent_cpu{
 }clockevent_cpu;
 
 #define CLOCKEVENT_MAX_CPUS 512U
+#define CLOCKEVENT_TIME_HZ UINT64_C(1000000000)
 static clockevent_cpu clockevent_cpus[CLOCKEVENT_MAX_CPUS];
 
 static clockevent_cpu*clockevent_cpu_get(clockevent_device*event){
@@ -318,8 +319,30 @@ static clockevent_cpu*clockevent_cpu_get(clockevent_device*event){
 	return &clockevent_cpus[c->index];
 }
 
+#if CONFIG_FULL_SELFTEST
+bool clockevent_test_snapshot(uint64_t*frequency,uint64_t*tick,uint64_t*armed){
+	clockevent_device*event=clockevent_get_current();
+	clockevent_cpu*state=event?clockevent_cpu_get(event):NULL;
+	if(!state||!state->tick_at)return false;
+	*frequency=CLOCKEVENT_TIME_HZ;
+	*tick=state->tick_at;
+	*armed=state->armed_at;
+	return true;
+}
+#endif
+
+static uint64_t clockevent_now_ns(void){
+	uint64_t frequency,tick;
+	clocksource_read_snapshot(&frequency,&tick);
+	return frequency?clocksource_convert_cycles(tick,frequency,CLOCKEVENT_TIME_HZ):0;
+}
+
+static uint64_t clockevent_tick_ns(clockevent_device*event){
+	return clocksource_convert_cycles(event->tick_cycles,event->frequency,CLOCKEVENT_TIME_HZ);
+}
+
 static int clockevent_arm(clockevent_device*event,clockevent_cpu*state,uint64_t now,uint64_t at){
-	uint64_t cycles=at>now?at-now:0;
+	uint64_t cycles=clocksource_convert_cycles(at>now?at-now:0,CLOCKEVENT_TIME_HZ,event->frequency);
 	state->armed_at=at;
 	return event->set_next_event(MIN(MAX(cycles,event->min_delta),event->max_delta),event);
 }
@@ -333,13 +356,13 @@ static bool clockevent_irq(unsigned irq,void*arg){
 	/* Rearm before invoking the handler, as the timer PPI is level-triggered. */
 	if(!(state=clockevent_cpu_get(event))||!state->tick_at){
 		if(unlikely(event->set_next_event(event->tick_cycles,event)!=0))return false;
-	}else if((now=clocksource_elapsed())<state->tick_at){
+	}else if((now=clockevent_now_ns())<state->tick_at){
 		/* Early for a deadline: the tick stays where it was. */
 		if(unlikely(clockevent_arm(event,state,now,state->tick_at)!=0))return false;
 		sched_wake_expired();
 		return true;
 	}else{
-		state->tick_at=now+event->tick_cycles;
+		state->tick_at=timer_deadline(now,clockevent_tick_ns(event));
 		if(unlikely(clockevent_arm(event,state,now,state->tick_at)!=0))return false;
 	}
 	if(event->event_handler)event->event_handler(event);
@@ -363,14 +386,12 @@ bool clockevent_handle_irq(void){
 void clockevent_set_deadline(uint64_t ms){
 	clockevent_device*event=clockevent_get_current();
 	clockevent_cpu*state;
-	uint64_t frequency,tick,at,now;
+	uint64_t at,now;
 	uintn_t flags;
 	if(!ms||!event||!event->started)return;
 	flags=irq_save();
-	clocksource_read_snapshot(&frequency,&tick);
-	if(!frequency){irq_restore(flags);return;}
-	at=(ms/1000)*frequency+((ms%1000)*frequency+999)/1000;
-	now=tick;
+	at=ms>UINT64_MAX/1000000?UINT64_MAX:ms*1000000;
+	now=clockevent_now_ns();
 	if((state=clockevent_cpu_get(event))&&state->tick_at&&at<state->armed_at){
 		if(now<state->armed_at)clockevent_arm(event,state,now,at);
 		/*
@@ -438,8 +459,8 @@ int clockevent_start_current_cpu(void){
 	if(event->shutdown)event->shutdown(event);
 	flags=irq_save();
 	if((state=clockevent_cpu_get(event))){
-		uint64_t now=clocksource_elapsed();
-		state->tick_at=now+event->tick_cycles;
+		uint64_t now=clockevent_now_ns();
+		state->tick_at=timer_deadline(now,clockevent_tick_ns(event));
 		r=clockevent_arm(event,state,now,state->tick_at);
 	}else r=event->set_next_event(event->tick_cycles,event);
 	irq_restore(flags);
