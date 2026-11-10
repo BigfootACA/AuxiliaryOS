@@ -21,6 +21,8 @@ import paramiko
 
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "utils"))
+from test_wait import Wait
 OUT = Path(os.environ.get("O", ROOT / "build-codex")).resolve()
 if sys.argv[1:] not in ([], ["--service"], ["--large"], ["--standalone"]):
     raise SystemExit("usage: openssh.py [--service|--large|--standalone]")
@@ -212,16 +214,53 @@ def execute(client, command):
 
 
 def wait_listener():
-    deadline = time.monotonic() + 30
-    while time.monotonic() < deadline:
-        try:
-            with socket.create_connection(("127.0.0.1", port), timeout=.2) as probe:
-                if probe.recv(256).startswith(b"SSH-2.0-"):
-                    return
-        except OSError:
-            pass
-        time.sleep(.1)
-    raise TimeoutError("standalone SSH listener did not start")
+    deadline = time.monotonic() + 90
+    probe = None
+    banner = bytearray()
+    boot = bytearray()
+    wait = Wait("complete SSH listener banner")
+    try:
+        while True:
+            wait.check({"qemu_pid":qemu.pid,"returncode":qemu.poll(),
+                        "banner":bytes(banner),"console_tail":bytes(boot[-1024:])})
+            if qemu.poll() is not None:
+                raise RuntimeError("QEMU stopped before the SSH listener was ready")
+            if probe is None:
+                try:
+                    probe = socket.create_connection(("127.0.0.1", port), timeout=1)
+                    probe.setblocking(False)
+                except OSError:
+                    probe = None
+            readable = select.select([serial] + ([probe] if probe else []), [], [], .1)[0]
+            if serial in readable:
+                chunk = serial.recv(65536)
+                if not chunk:
+                    raise RuntimeError("console disconnected before SSH listener readiness")
+                boot.extend(chunk)
+                if b"PANIC" in boot or b"Unhandled CPU Exception" in boot:
+                    raise RuntimeError("kernel failed during SSH listener startup")
+                deadline = time.monotonic() + 90
+            if probe in readable:
+                try:
+                    chunk = probe.recv(256)
+                except ConnectionResetError:
+                    chunk = b""
+                if not chunk:
+                    probe.close()
+                    probe = None
+                    banner.clear()
+                else:
+                    banner.extend(chunk)
+                    deadline = time.monotonic() + 90
+                    if b"\n" in banner:
+                        if not banner.startswith(b"SSH-2.0-"):
+                            raise RuntimeError("unexpected SSH listener banner")
+                        return
+            if time.monotonic() >= deadline:
+                raise TimeoutError("SSH listener stopped making startup progress")
+    finally:
+        if probe is not None:
+            probe.close()
 
 
 def rejected(payload):
@@ -364,29 +403,17 @@ try:
         print(f"sshd standalone OpenSSH: {passed} checks, 0 failures", flush=True)
         raise SystemExit(0)
     if service_mode:
-        boot = bytearray()
-        for _ in range(300):
-            while select.select([serial], [], [], 0)[0]:
-                chunk = serial.recv(65536)
-                if not chunk:
-                    raise RuntimeError("service console disconnected")
-                boot.extend(chunk)
-            if b"PANIC" in boot or b"Unhandled CPU Exception" in boot:
-                raise RuntimeError("kernel failed during service startup")
-            try:
-                with socket.create_connection(("127.0.0.1", port), timeout=.2) as s:
-                    if s.recv(256).startswith(b"SSH-2.0-"):
-                        break
-            except OSError:
-                pass
-            time.sleep(.1)
-        else:
-            raise TimeoutError("esysmgr did not start the SSH listener")
+        wait_listener()
         check(ssh("echo SERVICE_OK").strip() == b"SERVICE_OK", "default esysmgr SSH login")
         cgroup = ssh("cat /proc/self/cgroup")
         check(b"/sessions/" in cgroup, "service SSH session has an esysmgr session scope")
-        state = ssh("sleep 1; /bin/busctl --json call /system/esysmgr Get '{\"name\":\"sshd\"}'")
-        check(json.loads(state)["value"]["status"] == "running", "service startup pipe reports ready")
+        status = None
+        for _ in Wait("SSH service state becomes running").poll(lambda:{"status":status,"qemu":qemu.poll()}):
+            state = ssh("/bin/busctl --json --timeout 300000 call /system/esysmgr Get '{\"name\":\"sshd\"}'")
+            status = json.loads(state)["value"]["status"]
+            if status != "starting":
+                break
+        check(status == "running", "service startup pipe reports ready")
         check(b"Sessions" in ssh("/bin/busctl props /system/sshd"), "default service bus properties")
         ssh("chown -R 1001:1001 /home/tester")
         check(ssh("/sshd-session-test credentials", user="tester").splitlines()[0]
