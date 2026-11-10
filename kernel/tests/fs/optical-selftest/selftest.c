@@ -207,17 +207,18 @@ static void iso_continuation_suite(void){
 }
 
 static void exfat_malformed_suite(void){
-	uint8_t*data=zalloc(EXFAT_ENTRY_SIZE*6U);
+	uint8_t*data=zalloc(EXFAT_ENTRY_SIZE*8U);
 	exfat_volume volume={.sector_size=512};
 	optical_super super={.private=&volume};
-	optical_node directory={.super=&super,.type=FILE_FOLDER,.inline_data=data,.inline_size=EXFAT_ENTRY_SIZE*6U};
+	optical_node directory={.super=&super,.type=FILE_FOLDER,.inline_data=data,.inline_size=EXFAT_ENTRY_SIZE*8U};
 	optical_entry entry={0};
 	uint64_t cursor=0;
 	if(!check(data,"allocate malformed exFAT directory entries"))return;
-	data[0]=0x85,data[1]=2;
-	exfat_test_entry(data+EXFAT_ENTRY_SIZE*3U,"ok",0,0);
+	data[0]=0x85,data[1]=4;
+	data[EXFAT_ENTRY_SIZE]=0xc0;
+	exfat_test_entry(data+EXFAT_ENTRY_SIZE*5U,"ok",0,0);
 	check(!exfat_next(&directory,&cursor,&entry)&&!strcmp(entry.name,"ok"),
-		"skip one corrupt exFAT entry set and continue the directory");
+		"skip a multi-extension corrupt exFAT entry set and continue the directory");
 	free(data);
 }
 
@@ -259,12 +260,16 @@ out:
 }
 
 static void udf_malformed_suite(void){
+	optical_fixture fixture={0};
 	uint8_t*data=zalloc(256);
 	optical_super super={.block_size=OPTICAL_TEST_BLOCK};
 	optical_node directory={.super=&super,.type=FILE_FOLDER,.inline_data=data,.inline_size=0};
 	optical_entry entry={0};
 	uint64_t cursor=0;
 	if(!check(data,"allocate malformed UDF directory entries"))return;
+	if(!check(!optical_fixture_init(&fixture,2048),"initialize a malformed UDF media fixture"))goto out;
+	super.disk=&fixture.disk;
+	super.bytes=fixture.size;
 	static const uint8_t invalid[]={7,'x'};
 	static const uint8_t dot[]={8,'.'};
 	static const uint8_t ok[]={8,'o','k'};
@@ -272,8 +277,11 @@ static void udf_malformed_suite(void){
 	offset+=udf_test_identifier(data+offset,dot,sizeof(dot));
 	offset+=udf_test_identifier(data+offset,ok,sizeof(ok));
 	directory.inline_size=offset;
+	directory.size=offset;
 	check(!udf_next(&directory,&cursor,&entry)&&!strcmp(entry.name,"ok"),
 		"skip malformed and reserved UDF names and continue the directory");
+out:
+	optical_fixture_destroy(&fixture);
 	free(data);
 }
 

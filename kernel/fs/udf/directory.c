@@ -45,8 +45,12 @@ int udf_next(optical_node*directory,uint64_t*cursor,optical_entry*entry){
 		if(!record)return ENOMEM;
 		error=optical_node_read(directory,*cursor,record,length,&done);
 		if(!error&&done!=length)error=EIO;
+		if(error){
+			free(record);
+			return error;
+		}
 		uint32_t block=0;
-		if(!error)error=identifier_location(directory,*cursor,&block);
+		error=identifier_location(directory,*cursor,&block);
 		if(!error)error=udf_tag_check(record,length,block,UDF_FILE_IDENTIFIER);
 		if(!error&&UDF_TAG_SIZE+optical_le16(((udf_tag*)record)->crc_length)<sizeof(header)+implementation+name_length)error=EIO;
 		bool skip=header[18]&(UDF_FID_PARENT|UDF_FID_DELETED);
@@ -61,8 +65,8 @@ int udf_next(optical_node*directory,uint64_t*cursor,optical_entry*entry){
 			}
 		}
 		free(record);
-		if(error)return error;
 		*cursor+=length;
+		if(error)continue;
 		if(!skip)return 0;
 	}
 	return ENOENT;

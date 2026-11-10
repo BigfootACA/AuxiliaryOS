@@ -124,12 +124,17 @@ static int64_t exfat_time(uint16_t date,uint16_t time,uint8_t centiseconds,uint8
 }
 
 int exfat_entry_set(optical_node*directory,uint64_t location,exfat_entry*entry){
-	exfat_volume*volume=exfat_volume_of(directory->super);
-	const uint8_t*data=directory->inline_data;
+	exfat_volume*volume;
+	const uint8_t*data;
 	uint16_t name[EXFAT_NAME_MAX];
 	uint16_t name_hash;
 	uint8_t count,name_units,name_entries;
 	size_t bytes;
+	if(!entry)return EINVAL;
+	memzero(entry,sizeof(*entry));
+	if(!directory)return EINVAL;
+	volume=exfat_volume_of(directory->super);
+	data=directory->inline_data;
 	if(!data||location>directory->inline_size||EXFAT_ENTRY_SIZE>directory->inline_size-location)return EIO;
 	if(data[location]!=0x85)return EINVAL;
 	count=data[location+1];
@@ -152,7 +157,6 @@ int exfat_entry_set(optical_node*directory,uint64_t location,exfat_entry*entry){
 		}
 	}
 	if(volume->upcase&&exfat_hash(name,name_units,volume)!=name_hash)return EIO;
-	memzero(entry,sizeof(*entry));
 	entry->attributes=optical_le16(data+location+4);
 	entry->type=(entry->attributes&EXFAT_ATTR_SUBDIR)?FILE_FOLDER:FILE_NORMAL;
 	entry->flags=data[location+EXFAT_ENTRY_SIZE+1];
@@ -235,7 +239,14 @@ int exfat_next(optical_node*directory,uint64_t*cursor,optical_entry*entry){
 		if(type==0x85){
 			exfat_entry parsed;
 			int r=exfat_entry_set(directory,location,&parsed);
-			if(r)return r;
+			if(r){
+				if(r==ENOMEM)return r;
+				if(location+1<directory->inline_size){
+					uint64_t span=((uint64_t)directory->inline_data[location+1]+1U)*EXFAT_ENTRY_SIZE;
+					*cursor=MIN(location+span,directory->inline_size);
+				}
+				continue;
+			}
 			strlcpy(entry->name,parsed.name,sizeof(entry->name));
 			entry->location=location;
 			return 0;
