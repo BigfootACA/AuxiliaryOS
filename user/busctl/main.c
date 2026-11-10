@@ -48,6 +48,7 @@ static char listing_where[2*IPCBUS_PATH_MAX+IPCBUS_NAME_MAX+96];
 
 static void usage(FILE*f){
 	fputs("usage: busctl [--json] [--timeout MS] COMMAND [ARGS]\n"
+		"  --timeout -1 waits without a call deadline\n"
 		"\n"
 		"  list [PREFIX]                 every name: kind, owner, ids, mode, description\n"
 		"  tree [PREFIX]                 the same, by path\n"
@@ -658,7 +659,7 @@ int busctl_main(int argc,char**argv){
 		}
 		if(!strcmp(argv[i],"--json"))json=true;
 		else if(!strcmp(argv[i],"--self-test"))self_test=true;
-		else if(!strcmp(argv[i],"--timeout")&&i+1<argc&&number(argv[i+1],&v)&&v>=0&&v<=0x7fffffff){
+		else if(!strcmp(argv[i],"--timeout")&&i+1<argc&&number(argv[i+1],&v)&&v>=-1&&v<=0x7fffffff){
 			timeout_ms=(int)v;
 			i++;
 		}

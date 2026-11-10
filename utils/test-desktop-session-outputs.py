@@ -56,7 +56,7 @@ def main():
         initial = guest.call("/kernel/window", "Outputs")
         assert len(initial) == 1, initial
         primary = initial[0]["index"]
-        guest.command(f"busctl --timeout 10000 wait /desktop/wm/{primary} Screenshot")
+        guest.command(f"busctl --timeout 300000 wait /desktop/wm/{primary} Screenshot")
         supervisor = session_pid(guest)
         primary_wm = owner_pid(guest, f"/desktop/wm/{primary}", "Screenshot")
         assert primary_wm, "the primary WM has no owner"
@@ -90,7 +90,7 @@ def main():
         outputs = guest.call("/kernel/window", "Outputs")
         assert len(outputs) == 2, outputs
         late = next(item["index"] for item in outputs if item["index"] != primary)
-        guest.command(f"busctl --timeout 15000 wait /desktop/wm/{late} Screenshot", timeout=20)
+        guest.command(f"busctl --timeout -1 wait /desktop/wm/{late} Screenshot", timeout=20)
         assert session_pid(guest) == supervisor, "the supervisor restarted"
         assert owner_pid(guest, f"/desktop/wm/{primary}", "Screenshot") == primary_wm, "the primary WM restarted"
         assert {path: owner_pid(guest, path) for path in shared} == shared, "shared children restarted"

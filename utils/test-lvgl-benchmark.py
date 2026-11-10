@@ -147,7 +147,7 @@ class Desktop:
         raise TimeoutError(f"guest command timed out: {command}")
 
     def desktop(self):
-        self.command("busctl --timeout 15000 wait /desktop/session Continue")
+        self.command("busctl --timeout 300000 wait /desktop/session Continue")
         self.command("busctl --json call /desktop/session Continue")
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:

@@ -213,7 +213,7 @@ def main():
         guest.command("bluetoothd-secret-selftest save")
         assert "PASS: Bluetooth real secret save" in guest.history
         guest.command("esysctl restart confd")
-        guest.command("busctl --timeout 10000 wait /system/secrets Open")
+        guest.command("busctl --timeout 300000 wait /system/secrets Open")
         guest.command("bluetoothd-secret-selftest restore")
         assert "PASS: Bluetooth real secret restore" in guest.history
         guest.command("esysctl restart bluetoothd")

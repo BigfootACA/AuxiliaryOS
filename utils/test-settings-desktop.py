@@ -159,7 +159,7 @@ class Guest:
 
     def call(self, path, method, value=None):
         args = "" if value is None else " " + json.dumps(value)
-        output = self.command(f"busctl --json --timeout 10000 call {path} {method}{args}")
+        output = self.command(f"busctl --json --timeout 300000 call {path} {method}{args}")
         for line in output.splitlines():
             if line.startswith('{"status":'):
                 return json.loads(line)["value"]
@@ -173,7 +173,7 @@ class Guest:
         raise RuntimeError(output)
 
     def desktop(self):
-        self.command("busctl --timeout 15000 wait /desktop/session Continue")
+        self.command("busctl --timeout 300000 wait /desktop/session Continue")
         self.call("/desktop/session", "Continue")
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:

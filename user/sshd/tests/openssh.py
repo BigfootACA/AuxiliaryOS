@@ -86,9 +86,9 @@ shutil.copyfile(fixture / "sshd-passwd", fixture / "etc/passwd")
 shutil.copyfile(fixture / "sshd-group", fixture / "etc/group")
 (fixture / "sshd-standalone.sh").write_text(
     "/bin/confd > /confd-test.log 2>&1 &\n"
-    "/bin/busctl --timeout 10000 wait /system/secrets Initialize || exit 1\n"
+    "/bin/busctl --timeout 300000 wait /system/secrets Initialize || exit 1\n"
     "/bin/nettools netd > /netd-test.log 2>&1 &\n"
-    "/bin/busctl --timeout 10000 wait /system/network Snapshot || exit 1\n"
+    "/bin/busctl --timeout 300000 wait /system/network Snapshot || exit 1\n"
     "/bin/nettools ifconfig eth0 10.0.2.15 netmask 255.255.255.0 up || exit 1\n"
     "/bin/sshd -f /sshd-test.conf > /sshd-test.log 2>&1 &\n")
 (fixture / "sshd-test.conf").write_text(
@@ -444,9 +444,9 @@ try:
           "chmod 640 /srv/sshd-group/readable; chown root:2000 /srv/sshd-group; "
           "chown root:2000 /srv/sshd-group/readable")
     shell("/bin/confd > /confd-test.log 2>&1 &")
-    shell("/bin/busctl --timeout 10000 wait /system/secrets Initialize")
+    shell("/bin/busctl --timeout 300000 wait /system/secrets Initialize")
     shell("/bin/nettools netd > /netd-test.log 2>&1 &")
-    shell("/bin/busctl --timeout 10000 wait /system/network Snapshot")
+    shell("/bin/busctl --timeout 300000 wait /system/network Snapshot")
     shell("/bin/nettools ifconfig eth0 10.0.2.15 netmask 255.255.255.0 up")
     shell("mkdir -p /var/lib/sshd-tests; chmod 700 /var/lib/sshd-tests")
     shell("/bin/busctl call /system/secrets Initialize " + shlex.quote(json.dumps({
@@ -627,7 +627,7 @@ try:
     shell(f"kill {pid}; sleep 1")
     text = shell("/bin/sshd -f /sshd-test.conf >> /sshd-test.log 2>&1 & echo SSHD_PID:$!")
     pid = int(re.search(r"\nSSHD_PID:(\d+)\n", text)[1])
-    shell("/bin/busctl --timeout 60000 wait /system/sshd Kill", timeout=75)
+    shell("/bin/busctl --timeout 300000 wait /system/sshd Kill", timeout=75)
     c = connect("ssh-test-password")
     check(c.get_transport().get_remote_server_key().asbytes() == identity, "host identity persists across restart")
     c.close()

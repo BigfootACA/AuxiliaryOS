@@ -1625,6 +1625,7 @@ static void test_gate(void){
 void test_esysmgr(void){
 	printf("ktest: esysmgr\n");
 	check((bus=ipcbus_create())>=0,"a bus to talk to the manager");
+	if(bus>=0)ipcbus_set_timeout(bus,TEST_WAIT_MS);
 	check(reaches("default","started",10000),"the system has started");
 	test_roles();
 	test_gate();

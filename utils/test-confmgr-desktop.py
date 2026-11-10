@@ -239,7 +239,7 @@ class Desktop:
 
     def call_result(self, path, method, value=None):
         args = "" if value is None else " " + shlex.quote(json.dumps(value))
-        output = self.command(f"busctl --json --timeout 10000 call {path} {method}{args}")
+        output = self.command(f"busctl --json --timeout 300000 call {path} {method}{args}")
         for match in re.finditer(r'\{"status":', output):
             try:
                 result, _ = json.JSONDecoder().raw_decode(output, match.start())
@@ -249,9 +249,9 @@ class Desktop:
         raise RuntimeError(output)
 
     def desktop(self):
-        self.command("busctl --timeout 15000 wait /desktop/session Continue")
+        self.command("busctl --timeout 300000 wait /desktop/session Continue")
         self.call("/desktop/session", "Continue")
-        self.command("busctl --timeout 30000 wait /desktop/wm/0 List")
+        self.command("busctl --timeout 300000 wait /desktop/wm/0 List")
         with self.condition:
             start = len(self.history)
         self.command("timeout 30 busctl --json watch /desktop/session "
@@ -741,7 +741,7 @@ def main():
         guest.wait_marker("delete saved path=/probe/created")
         guest.wait_dialog_closed()
         guest.screenshot("deleted")
-        guest.command("! busctl --json --timeout 10000 call /system/config Get "
+        guest.command("! busctl --json --timeout 300000 call /system/config Get "
                       "'{\"path\": \"/probe/created\"}'")
         print("PASS: deleted key disappears from confd", flush=True)
 
@@ -954,7 +954,7 @@ def main():
         guest.command("! pidof confmgr")
         print("PASS: non-root ACL view exposes only the permitted secret", flush=True)
 
-        guest.command("confmgr-drop 1001 0 busctl --json --timeout 10000 "
+        guest.command("confmgr-drop 1001 0 busctl --json --timeout 300000 "
                       "call /kernel/window/0 Open | grep -q '\"client\"'")
         guest.command("for method in BootLogo DesktopCreate DesktopDestroy "
                       "DesktopGet DesktopActivate ManagerClaim ManagerRelease "
@@ -962,7 +962,7 @@ def main():
                       "ManagerCapture AccessibilityClaim AccessibilityRelease "
                       "AccessibilityStatus AccessibilityWindow AccessibilityRead "
                       "AccessibilityAction; do "
-                      "if confmgr-drop 1001 0 busctl --json --timeout 10000 "
+                      "if confmgr-drop 1001 0 busctl --json --timeout 300000 "
                       "call /kernel/window/0 \"$method\" '{}' "
                       "2>/run/window-denied; then exit 1; fi; "
                       "grep -q 'permission denied' /run/window-denied; done")

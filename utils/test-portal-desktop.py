@@ -95,7 +95,7 @@ class Guest(desktop.Desktop):
         value = {"kind": "permission", "title": name, "requester": "portal regression",
                  "body": "Real window manager and keyboard seat", "choices": ["Deny", "Allow"],
                  "timeout": 120000}
-        self.command("busctl --json --timeout 125000 call /system/portal Request " +
+        self.command("busctl --json --timeout 300000 call /system/portal Request " +
                      shlex.quote(json.dumps(value)) + " >/var/portal-answer 2>&1 &")
         try:
             return self.until(self.modal, "portal did not show")

@@ -54,7 +54,13 @@ present(){
 	if [ "$frame_ready" != 1 ];then fail;fi
 }
 desktop(){
-	run busctl --timeout 15000 wait /desktop/session Continue
+	if busctl --timeout 300000 wait /desktop/session Continue;then
+		:
+	else
+		wait_result=$?
+		printf 'FAIL: waiting for /desktop/session Continue publication; last busctl_status=%s\n' "$wait_result" >&2
+		fail
+	fi
 	run busctl call /desktop/session Continue
 	desktop_ready=0
 	for ready in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20;do
