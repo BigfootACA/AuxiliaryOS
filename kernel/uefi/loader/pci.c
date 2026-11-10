@@ -58,7 +58,8 @@ void uefi_loader_stop_pci(efi_system_table*st){
 			proto,efi_pci_io_width_fifo_uint16,
 			0x0A/*PCI_CLASS_DEVICE*/,1,&ret
 		);
-		if(unlikely(efi_error(status)||ret==0x604/*PCI_CLASS_BRIDGE_PCI*/))continue;
+		/* Firmware can still flush endpoint I/O during ExitBootServices. */
+		if(unlikely(efi_error(status)||ret!=0x604/*PCI_CLASS_BRIDGE_PCI*/))continue;
 		status=proto->pci.read(
 			proto,efi_pci_io_width_fifo_uint16,
 			0x04/*PCI_COMMAND*/,1,&ret
