@@ -12,6 +12,8 @@ import socket
 import subprocess
 import threading
 import time
+from test_wait import GuestWaitMixin, Wait, wait_process, wait_thread
+from qemu_test_guard import guest_running, watch_guest
 
 
 PAGES = [
@@ -30,7 +32,40 @@ ACCESSIBILITY_LOG = "/accessibility.log"
 WINDOW_STATE_FOCUSED = 0x2
 
 
-class Guest:
+def complete_accessibility_snapshot(text, owner_pid):
+    claim = None
+    windows, nodes = {}, {}
+    for line in text.splitlines():
+        match = re.fullmatch(r"claimed accessibility owner windows (\d+) generation (\d+)", line)
+        if match:
+            if claim is not None:
+                return False, {"duplicate_claim": line}
+            claim = int(match[1])
+        match = re.fullmatch(r"window (\d+) pid (-?\d+) nodes (\d+) snapshot (\d+)", line)
+        if match:
+            window, pid, count, generation = map(int, match.groups())
+            if window in windows:
+                return False, {"duplicate_window": window}
+            windows[window] = {"pid": pid, "count": count, "generation": generation}
+        match = re.match(r"window (\d+) node (\d+) ", line)
+        if match:
+            window, node = map(int, match.groups())
+            nodes.setdefault(window, []).append(node)
+    state = {"claimed_windows": claim, "headers": windows,
+             "received_nodes": {window: len(ids) for window, ids in nodes.items()},
+             "expected_owner": owner_pid}
+    owned = [window for window, info in windows.items() if info["pid"] == owner_pid]
+    complete = claim is not None and claim == len(windows) and bool(owned)
+    complete = complete and set(nodes).issubset(windows)
+    complete = complete and all(info["count"] == len(nodes.get(window, [])) == len(set(nodes.get(window, [])))
+                                for window, info in windows.items())
+    complete = complete and all(windows[window]["count"] > 0 and windows[window]["generation"] > 0
+                                for window in owned)
+    return complete, state
+
+
+class Guest(GuestWaitMixin):
+    COMMAND_PREFIX = "SETTINGS"
     def __init__(self, build, output, width, height):
         self.build = build
         self.output = output
@@ -66,21 +101,20 @@ class Guest:
         subprocess.run(["dtc", "-I", "dtb", "-O", "dtb", "-o", str(dtb), str(dtb)],
                        check=True, stderr=subprocess.PIPE)
         try:
-            self.process = subprocess.Popen(common + [
+            self.process = watch_guest(subprocess.Popen(common + [
                 "-no-reboot", "-dtb", str(dtb), "-kernel", str(build / "kernel.kern"),
-                "-initrd", str(build / "test-initramfs.cpio"), "-append", "loglevel=6",
+                "-initrd", str(build / "test-initramfs.cpio"), "-append",
+                "loglevel=6 usb_gadget_functions=adb",
                 "-qmp", f"unix:{self.sockets}/qmp,server=on,wait=off",
                 "-chardev", f"socket,id=con,path={self.sockets}/con,server=on,wait=off,"
                 f"logfile={self.output}/qemu-serial.log", "-serial", "chardev:con",
-            ], stdout=subprocess.DEVNULL, stderr=self.transcript)
+            ], stdout=subprocess.DEVNULL, stderr=self.transcript))
             self.serial = self.connect("con")
             self.serial.settimeout(0.2)
             self.reader = threading.Thread(target=self.read_console, daemon=True)
             self.reader.start()
-            self.qmp = self.connect("qmp").makefile("rwb", buffering=0)
-            self.qmp.readline()
-            self.control("qmp_capabilities")
-            self.wait_log("login:", timeout=90)
+            self.open_qmp()
+            self.wait_log("login:")
             self.serial.sendall(b"root\n")
             self.wait_log(": / # ")
             self.command("true")
@@ -88,29 +122,8 @@ class Guest:
             self.close()
             raise
 
-    def connect(self, name):
-        deadline = time.monotonic() + 30
-        while time.monotonic() < deadline:
-            if self.process and self.process.poll() is not None:
-                self.transcript.flush()
-                raise RuntimeError(f"QEMU exited ({self.process.returncode}); see {self.output}/serial.log")
-            sock = socket.socket(socket.AF_UNIX)
-            try:
-                sock.connect(str(self.sockets / name))
-                sock.settimeout(30)
-                return sock
-            except (FileNotFoundError, ConnectionRefusedError):
-                sock.close()
-                time.sleep(0.05)
-        raise TimeoutError(f"QEMU did not open {name}")
 
-    def wait_log(self, text, start=0, timeout=30):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            if text in self.history[start:]:
-                return
-            time.sleep(0.05)
-        raise TimeoutError(f"guest did not report {text!r}")
+
 
     def read_console(self):
         while not self.stopping.is_set():
@@ -127,35 +140,7 @@ class Guest:
             except OSError:
                 return
 
-    def control(self, command, arguments=None):
-        request = {"execute": command}
-        if arguments is not None:
-            request["arguments"] = arguments
-        self.qmp.write(json.dumps(request).encode() + b"\n")
-        while True:
-            response = json.loads(self.qmp.readline())
-            if "error" in response:
-                raise RuntimeError(response)
-            if "return" in response:
-                return response["return"]
 
-    def command(self, command, timeout=30):
-        self.sequence += 1
-        marker = f"__SETTINGS_{self.sequence}__"
-        start = len(self.history)
-        separator = " " if command.endswith("&") else "; "
-        self.serial.sendall(f"{command}{separator}echo {marker}:$?\n".encode())
-        deadline = time.monotonic() + timeout
-        pattern = re.compile(marker + r":(\d+)(?=\D)")
-        while time.monotonic() < deadline:
-            result = self.history[start:]
-            match = pattern.search(result)
-            if match:
-                if int(match[1]):
-                    raise RuntimeError(result)
-                return result
-            time.sleep(0.02)
-        raise TimeoutError(f"guest command timed out: {command}")
 
     def call(self, path, method, value=None):
         args = "" if value is None else " " + json.dumps(value)
@@ -175,14 +160,12 @@ class Guest:
     def desktop(self):
         self.command("busctl --timeout 300000 wait /desktop/session Continue")
         self.call("/desktop/session", "Continue")
-        deadline = time.monotonic() + 30
-        while time.monotonic() < deadline:
+        for _ in Wait('Settings desktop shown').poll(self.wait_diagnostics):
             result = self.command("busctl --json get /desktop/session DesktopShown")
             if '"value":1' in result:
                 self.command("while pidof bootmenu >/dev/null; do sleep 1; done; true")
                 return
             time.sleep(0.2)
-        raise TimeoutError("desktop did not become visible")
 
     def key(self, name):
         code = KEYS.get(name, name.lower())
@@ -208,16 +191,14 @@ class Guest:
             return ""
         return re.search(r' focused(?: [a-z]+)* "([^"]*)"', lines[-1]).group(1)
 
-    def wait_focus(self, start, timeout=10):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
+    def wait_focus(self, start):
+        for _ in Wait('new accessibility focus announcement').poll(self.wait_diagnostics):
             lines = self.accessibility_lines()
             focused = [line for line in lines[start:]
                        if re.search(r' focused(?: [a-z]+)* "', line)]
             if focused:
                 return re.search(r' focused(?: [a-z]+)* "([^"]*)"', focused[-1]).group(1)
             time.sleep(0.05)
-        raise TimeoutError("no control received keyboard focus")
 
     def tab_to(self, wanted, limit=40):
         current = self.focus()
@@ -226,7 +207,7 @@ class Guest:
                 return current
             start = len(self.accessibility_lines())
             self.key("TAB")
-            current = self.wait_focus(start, timeout=3)
+            current = self.wait_focus(start)
         raise TimeoutError(f"focus never reached {wanted!r}")
 
     def enter(self):
@@ -246,27 +227,58 @@ class Guest:
 
     def accessibility(self):
         pid = self.session_pid()
-        self.command(f"kill -STOP {pid}; killall assistive 2>/dev/null || true; "
-                     f"sleep 1; rm -f {ACCESSIBILITY_LOG}")
+        self.supervisor_pid = pid
+        self.command(f"kill -STOP {pid}")
+        self.stop_accessibility()
+        self.command(f"rm -f {ACCESSIBILITY_LOG}")
         self.command(f"assistive --print >{ACCESSIBILITY_LOG} 2>&1 &")
-        deadline = time.monotonic() + 20
-        while time.monotonic() < deadline:
+        observed = ""
+        for _ in Wait("assistive consumer claims accessibility owner").poll(
+                lambda: {**self.wait_diagnostics(), "assistive_log": observed[-1024:]}):
             text = self.command(f"cat {ACCESSIBILITY_LOG} 2>/dev/null || true")
-            if "window " in text:
+            observed = text
+            if re.search(r"^claimed accessibility owner windows \d+ generation \d+\r?$", text, re.MULTILINE):
                 return
             time.sleep(0.2)
-        raise RuntimeError("assistive did not publish an accessibility tree")
+
+    def stop_accessibility(self):
+        output = self.command("pidof assistive || true")
+        pids = [pid for line in output.splitlines() if re.fullmatch(r"[0-9 ]+", line)
+                for pid in line.split()]
+        self.assistive_pids = pids
+        for pid in pids:
+            self.command(f"kill -KILL {pid} 2>/dev/null || true")
+            for _ in Wait(f'assistive PID {pid} exits').poll(self.wait_diagnostics):
+                try:
+                    output = self.command(f"cat /proc/{pid}/stat")
+                except RuntimeError as error:
+                    if any(f"/proc/{pid}/stat" in line and "No such file" in line
+                           for line in str(error).splitlines()):
+                        break
+                    raise
+                stat = next((line for line in output.splitlines()
+                             if line.startswith(pid + " (")), None)
+                if stat is not None and stat.rsplit(") ", 1)[1].split()[0] == "Z":
+                    break
 
     def dump(self):
+        self.stop_accessibility()
+        observed = {}
+        for _ in Wait("complete Settings accessibility snapshot").poll(
+                lambda: {**self.wait_diagnostics(), "snapshot": observed}):
+            try:
+                text = self.command("assistive --once --print")
+            except RuntimeError as error:
+                if "Resource temporarily unavailable" not in str(error) and "TryAgain" not in str(error):
+                    raise
+                observed = {"retry": str(error)[-512:]}
+                continue
+            complete, observed = complete_accessibility_snapshot(text, self.settings_pid)
+            if complete:
+                break
+            time.sleep(0.05)
         self.accessibility()
-        previous = None
-        for _ in range(20):
-            lines = self.accessibility_lines()
-            if lines and lines == previous:
-                return "\n".join(lines)
-            previous = lines
-            time.sleep(0.15)
-        return "\n".join(previous or [])
+        return "\n".join(line for line in text.splitlines() if line.startswith("window "))
 
     def session_pid(self):
         for line in reversed(self.command("pidof desktop-session").splitlines()):
@@ -278,34 +290,29 @@ class Guest:
     def stop_settings(self):
         pid = self.settings_pid
         self.command(f"kill -TERM {pid} 2>/dev/null || true")
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
+        for _ in Wait(f'Settings PID {pid} windows retire').poll(self.wait_diagnostics):
             if not self.settings_windows(pid):
                 self.settings_pid = None
                 return
             time.sleep(0.1)
-        raise RuntimeError("settings window remained after SIGTERM")
 
     def settings_windows(self, pid=None):
-        deadline = time.monotonic() + 2
-        while True:
+        for _ in Wait('window manager List succeeds').poll(self.wait_diagnostics):
             try:
                 windows = self.call("/desktop/wm/0", "List")
                 break
             except RuntimeError as error:
-                if "Error.TryAgain" not in str(error) or time.monotonic() >= deadline:
+                if "Error.TryAgain" not in str(error):
                     raise
             time.sleep(0.02)
         return [window for window in windows if pid is None or window.get("pid") == pid]
 
-    def wait_settings_focus(self, timeout=10):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
+    def wait_settings_focus(self):
+        for _ in Wait('Settings window focused').poll(self.wait_diagnostics):
             if any(window.get("flags", 0) & WINDOW_STATE_FOCUSED
                    for window in self.settings_windows(self.settings_pid)):
                 return
             time.sleep(0.05)
-        raise TimeoutError("Settings window did not take keyboard focus")
 
     def start_settings(self):
         start = len(self.accessibility_lines())
@@ -359,9 +366,11 @@ class Guest:
         if self.serial:
             self.serial.close()
         if self.reader:
-            self.reader.join(timeout=2)
+            wait_thread(self.reader, "Settings console reader stops", self.wait_diagnostics)
         if self.qmp:
             self.qmp.close()
+        if getattr(self, "qmp_connection", None):
+            self.qmp_connection.close()
         self.transcript.close()
         shutil.rmtree(self.sockets)
 
@@ -411,13 +420,11 @@ def run_actions(guest):
     guest.tab_to("Home network")
     guest.enter()
     guest.type("password1")
-    for _ in range(20):
+    for _ in Wait('Settings action reflected in published state').poll(guest.wait_diagnostics):
         lines = guest.accessibility_lines()
         if any(" protected " in line for line in lines):
             break
         time.sleep(0.05)
-    else:
-        raise AssertionError("password field is not marked protected")
     assert all("password1" not in line for line in lines), lines
     guest.key("ENTER")
     guest.wait_log("mock wifi: connect security=psk ssid=12 credential=9")
@@ -436,13 +443,11 @@ def run_actions(guest):
     guest.enter()
     guest.tab_to("schedutil")
     guest.enter()
-    for _ in range(20):
+    for _ in Wait('Settings action reflected in published state').poll(guest.wait_diagnostics):
         value = guest.get("/kernel/cpufreq/policy0", "Governor")
         if value == "schedutil":
             break
         time.sleep(0.1)
-    else:
-        raise AssertionError(value)
 
     guest.stop_settings()
     guest.settings("Logging")
@@ -450,23 +455,19 @@ def run_actions(guest):
     guest.enter()
     guest.tab_to("Emergency")
     guest.key("ENTER")
-    for _ in range(20):
+    for _ in Wait('Settings action reflected in published state').poll(guest.wait_diagnostics):
         if guest.get("/system/log", "Level") == 0:
             break
         time.sleep(0.1)
-    else:
-        raise AssertionError("log owner did not publish the new level")
 
     guest.stop_settings()
     guest.settings("Logging")
     guest.tab_to("Clear")
     guest.key("ENTER")
-    for _ in range(20):
+    for _ in Wait('Settings action reflected in published state').poll(guest.wait_diagnostics):
         if guest.get("/system/log", "Size") == 0:
             break
         time.sleep(0.1)
-    else:
-        raise AssertionError("log owner did not clear its buffer")
 
     guest.stop_settings()
     guest.settings("Boot entries")
