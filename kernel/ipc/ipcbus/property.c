@@ -513,7 +513,8 @@ int ipcbus_property_refresh(ipcbus_property*found,ipcbus_pvalue**value,const ipc
 		gen=found->read_gen;
 		found->read_waiters++;
 		spinlock_unlock(&found->read_state);
-		r=wait_for_completion_handoff_timeout(&found->read_done,1000);
+		uint64_t timeout=__atomic_load_n(&found->test_read_timeout_ms,__ATOMIC_ACQUIRE);
+		r=wait_for_completion_handoff_timeout(&found->read_done,timeout?:1000);
 		if(found->test_read_wait)found->test_read_wait(r,found->test_read_data);
 		spinlock_lock(&found->read_state);
 		if(!--found->read_waiters)wait_queue_wake_all(&found->read_idle);

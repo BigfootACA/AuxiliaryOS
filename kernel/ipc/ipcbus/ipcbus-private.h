@@ -591,6 +591,7 @@ struct ipcbus_property{
 	int read_result;
 	int read_error;
 	void(*test_read_wait)(int error,void*data);
+	uint64_t test_read_timeout_ms;
 	void*test_read_data;
 	ipcbus_kproperty_read_fn read;
 	ipcbus_kread read_ctx;

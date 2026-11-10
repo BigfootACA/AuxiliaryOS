@@ -259,7 +259,7 @@ static void test_events(void){
 	check(ipcbus_kchannel_send(ch,"bad value",9)==EINVAL,"an event that is not a value is refused");
 	for(int k=0;k<2;k++){
 		ipcbus_kconn*c=k?c2:c1;
-		r=ipcbus_kconn_recv(c,NULL,0,e,8,100,&n);
+		r=ipcbus_kconn_recv(c,NULL,0,e,8,0,&n);
 		good=!r&&n==3;
 		for(size_t i=0;good&&i<n;i++){
 			const struct ipcbus_msg_hdr*hdr=ipcbus_kconn_msg(c,e[i].off);
@@ -871,7 +871,7 @@ static void test_kfiles_out(void){
 	files[1]=mem;
 	check(ipcbus_kchannel_send_files(ch,0,data,len,files,1)==EINVAL,"a value must name every descriptor sent, no more");
 	check(!ipcbus_kchannel_send_files(ch,0,data,len,files,2),"kernel code sends an event with descriptors");
-	while(!ipcbus_kconn_recv(c,NULL,0,&ent,1,1000,&got)&&got&&ent.type!=IPCBUS_MSG_EVENT);
+	selftest_wait_while(!selftest_wait_recv(c,NULL,0,&ent,1,&got)&&got&&ent.type!=IPCBUS_MSG_EVENT);
 	if(check(got&&ent.type==IPCBUS_MSG_EVENT,"and a kernel connection receives it")){
 		root=ipcbus_kconn_value(c,&ent);
 		check((fo=ipcbus_kconn_file(c,&ent,ipcbus_view_at(root,0)))==other,"its FD is the file sent");
@@ -1279,7 +1279,7 @@ static bool root_pages(void){
 		if(next.at){ipcbus_write_key(&tw,"cursor");ipcbus_write_view(&tw,next);}
 		ipcbus_write_map_end(&tw);
 		if(ipcbus_writer_finish(&tw,&data,&len)||
-		   ipcbus_kconn_call(NULL,"/bus","ListPage",data,len,reply,sizeof(reply),&len,&status,1000)||status<0)return false;
+		   selftest_wait_call(NULL,"/bus","ListPage",data,len,reply,sizeof(reply),&len,&status,0)||status<0)return false;
 		ipcbus_view result=ipcbus_view_root(reply,len,NULL),rows=ipcbus_view_get(result,"entries");
 		if(ipcbus_view_type(rows)!=IPCBUS_TYPE_ARRAY||(size_t)status!=ipcbus_view_count(rows))return false;
 		total+=(unsigned)status;
@@ -1450,28 +1450,9 @@ static task*spawn(const char*name,runnable_t*fn,void*arg){
 	return thread;
 }
 
-/*
- * Wait for a task to finish and collect its exit code: false when it took
- * longer than it should have, or could not be joined. It is joined all the
- * same, however long that takes, as it works on the caller's stack, which
- * must outlive it; each one here ends on its own, a call by its timeout.
- */
+/* The caller's stack owns each fixture until its worker has been joined. */
 static bool reap(task*thread,int*code){
-	uint64_t deadline=timer_read_milliseconds()+5000;
-	bool late=false;
-	for(;;){
-		bool done;
-		sched_lock_acquire();
-		done=thread->state==TASK_ZOMBIE&&!thread->oncpu;
-		sched_lock_release();
-		if(done)break;
-		if(!late&&timer_read_milliseconds()>=deadline){
-			log_warn("%s has not ended in 5 s, still waiting for it",thread->name?:"task");
-			late=true;
-		}
-		task_msleep(1);
-	}
-	return !task_join(thread,code)&&!late;
+	return !selftest_task_join(thread,code);
 }
 
 struct caller{
@@ -1486,15 +1467,15 @@ static int caller_main(void*arg){
 	uint64_t reply[4];
 	size_t len;
 	int status;
-	c->result=ipcbus_kconn_call(NULL,PATH,"Queued",&request,sizeof(request),reply,sizeof(reply),&len,&status,5000);
+	c->result=selftest_wait_call(NULL,PATH,"Queued",&request,sizeof(request),reply,sizeof(reply),&len,&status,0);
 	c->done=true;
 	return 0;
 }
 
 static bool wait_call(struct server*s,uint64_t after){
-	uint64_t deadline=timer_read_milliseconds()+2000;
-	while(s->last_call==after){
-		if(timer_read_milliseconds()>=deadline)return false;
+	selftest_wait_while_state(s->last_call==after,
+		"last_call=%llu after=%llu stop=%u",(unsigned long long)s->last_call,
+		(unsigned long long)after,s->stop){
 		task_msleep(1);
 	}
 	return true;
@@ -1515,7 +1496,7 @@ static void test_queued(void){
 	if(!check(!ipcbus_method_create(s.conn,NULL,PATH,"Queued",99,0,IPCBUS_MODE_DEFAULT,0,NULL,NULL,&m),"serve a method from a queue"))goto out;
 	if(!check((s.thread=spawn("ipcbus-server",server_main,&s))!=NULL,"start the server task"))goto out;
 	data=value_string("ping",&len);
-	check(!ipcbus_kconn_call(NULL,PATH,"Queued",data,len,reply,sizeof(reply),&reply_len,&status,2000)&&
+	check(!selftest_wait_call(NULL,PATH,"Queued",data,len,reply,sizeof(reply),&reply_len,&status,0)&&
 		status==42&&is_string(ipcbus_view_root(reply,reply_len,NULL),"ping"),"a queued call is answered by another task");
 	// an answer that comes too late finds nobody
 	s.silent=true;
@@ -1601,7 +1582,7 @@ static void test_kcall_wait(void){
 			file_fd_ref(bus);file_fd_ref(bus);
 		}
 		thread=spawn("kcall-wait",call_wait_thread,&w);
-		if(!check(thread&&!wait_for_completion_timeout(&w.entered,2000),"kernel method enters its wait"))goto done;
+		if(!check(thread&&!selftest_wait_completion(&w.entered),"kernel method enters its wait"))goto done;
 		if(mode==0||mode==4){
 			__atomic_store_n(&w.ready,true,__ATOMIC_RELEASE);
 			wait_queue_wake_all(&w.finished);
@@ -1614,7 +1595,7 @@ static void test_kcall_wait(void){
 			file_fd_unref(bus);
 			check(w.conn->closed,"last bus descriptor shuts down despite an active operation");
 		}
-		check(!wait_for_completion_timeout(&w.done,2000),"completion, close or SIGKILL wakes the handoff waiter");
+		check(!selftest_wait_completion(&w.done),"completion, close or SIGKILL wakes the handoff waiter");
 		if(mode==0)check(!w.result&&!w.status,"normal completion returns successfully");
 		else if(mode==4)check(!w.result&&(!w.status||w.status==-ECANCELED),"completion racing disconnect has a terminal result");
 		else check(!w.result&&w.status==-ECANCELED,"a disconnected or killed caller cancels its wait");
@@ -1671,18 +1652,30 @@ static void test_read_completion(void){
 	if(!check(!ipcbus_kproperty_create_lazy(PATH,"SharedRead",IPCBUS_PROP_READONLY,0444,NULL,race_getter,&r,&property),
 		"create a shared getter completion race"))return;
 	property->test_read_wait=race_wait;property->test_read_data=&r;
+	property->test_read_timeout_ms=1;
 	first=spawn("shared-first",race_reader,&a);
-	if(!check(first&&!wait_for_completion_timeout(&r.getter,1000),"first reader enters the shared getter"))goto done;
-	task_msleep(500);
+	if(!check(first&&!selftest_wait_completion(&r.getter),"first reader enters the shared getter"))goto done;
+	if(!check(!selftest_wait_completion(&r.expired),"first deadline expires before the getter completes"))goto done;
+	__atomic_store_n(&property->test_read_timeout_ms,selftest_wait_budget(),__ATOMIC_RELEASE);
 	second=spawn("shared-second",race_reader,&b);
-	if(!check(second&&!wait_for_completion_timeout(&r.expired,1500),"first deadline expires before the getter completes"))goto done;
+	if(!check(second!=NULL,"start a second reader while the first result is held"))goto done;
+	selftest_wait shared_wait=selftest_wait_begin("both shared readers queued",__FILE__,__LINE__);
+	for(;;){
+		spinlock_lock(&property->read_state);
+		unsigned waiters=property->read_waiters;
+		bool joined=waiters==2;
+		spinlock_unlock(&property->read_state);
+		if(joined)break;
+		selftest_wait_check(&shared_wait,true,"read_waiters=%u expected=2",waiters);
+		task_yield();
+	}
 	complete_all(&r.finish);
-	if(!check(!wait_for_completion_timeout(&r.late,500),"getter succeeds before the second reader consumes its result"))goto done;
+	if(!check(!selftest_wait_completion(&r.late),"getter succeeds before the second reader consumes its result"))goto done;
 	complete_all(&r.release_expired);
-	check(!wait_for_completion_timeout(&a.done,500)&&a.result==ETIMEDOUT,
+	check(!selftest_wait_completion(&a.done)&&a.result==ETIMEDOUT,
 		"expired reader finishes before the successful reader consumes the shared result");
 	complete_all(&r.release_late);
-	check(!wait_for_completion_timeout(&b.done,500)&&!b.result&&b.value==42,
+	check(!selftest_wait_completion(&b.done)&&!b.result&&b.value==42,
 		"a timely reader keeps the successful result after another deadline expires");
 	check(!__atomic_load_n(&property->read_error,__ATOMIC_ACQUIRE),"expired waiter cannot mark a completed getter unavailable");
 done:
@@ -1752,7 +1745,7 @@ static void test_changed_getter_failure(void){
 	data=value_int(2,&len);
 	check(!ipcbus_kproperty_set(prop,data,len),"the owner writes a change");
 	n=0;
-	(void)ipcbus_kconn_recv(c,NULL,0,e,8,200,&n);
+	(void)selftest_wait_recv(c,NULL,0,e,8,&n);
 	check(n==1&&e[0].type==IPCBUS_MSG_LOST,
 		"a failing getter loses only its own subscriber's CHANGED");
 	release_all(c,e,n);
@@ -1796,12 +1789,15 @@ static int ipcbus_selftest(void){
 	test_changed_fill_bound();
 	test_changed_getter_failure();
 	ipcbus_writer_fini(&tw);
-	for(unsigned i=0;i<30000;i++){
+	selftest_wait names_wait=selftest_wait_begin("IPCBUS test names released",__FILE__,__LINE__);
+	for(;;){
 		int path=list_under(PATH,leftover,sizeof(leftover),&leftover_len);
 		int fragment=list_under(FRAGMENT_PATH,leftover,sizeof(leftover),&leftover_len);
 
 		leaked=path<0||fragment<0||path>0||fragment>0;
-		if(!leaked)break;
+		if(path<0||fragment<0||!leaked)break;
+		selftest_wait_check(&names_wait,true,"path_names=%d fragment_names=%d leaked=%u",
+			path,fragment,leaked);
 		task_msleep(1);
 	}
 	check(!leaked,"every name taken is released");
