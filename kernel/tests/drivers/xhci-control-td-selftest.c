@@ -148,6 +148,7 @@ static int selftest(void)
 	xhci_ring *ring = xdev ? &xdev->endpoints[1].ring : NULL;
 	struct xhci_control_td td;
 	usb_ctrlrequest request = { 0 };
+	dma_addr_t second;
 
 	passed = 0;
 	failed = 0;
@@ -158,6 +159,66 @@ static int selftest(void)
 		goto done;
 	for (unsigned int i = 0; i < ARRAY_SIZE(cases); i++)
 		control_case(xhci, xdev, &cases[i], saved);
+	xhci_reinitialize_ring(xhci, ring);
+	ring->enqueue = ring->count - 1U;
+	ring->cycle = 1;
+	check(xhci_ring_enqueue_staged(xhci, ring, 0, 0,
+				      XHCI_TRB_TYPE(XHCI_TRB_NORMAL) | XHCI_TRB_IOC,
+				      &td.setup) != NULL &&
+	      xhci_ring_trb_is_staged(ring, td.setup, 1),
+	      "a tail TRB starts in the opposite producer cycle");
+	check(xhci_ring_enqueue(xhci, ring, 0, 0,
+				XHCI_TRB_TYPE(XHCI_TRB_NORMAL), &second) != NULL &&
+	      ring->enqueue == 1 && ring->cycle == 0 &&
+	      xhci_ring_trb_is_staged(ring, td.setup, 1) &&
+	      !xhci_ring_trb_is_staged(ring, second, ring->cycle),
+	      "the second TRB crosses the Link TRB and advances the producer cycle");
+	check((ring->trbs[ring->count].control &
+	       (XHCI_TRB_TOGGLE | XHCI_TRB_CYCLE)) ==
+	      (XHCI_TRB_TOGGLE | XHCI_TRB_CYCLE),
+	      "the crossed Link TRB carries the producer cycle and toggle");
+	check(!xhci_ring_publish(xhci, ring, td.setup) &&
+	      !xhci_ring_trb_is_staged(ring, td.setup, 1) &&
+	      !xhci_ring_trb_is_staged(ring, second, ring->cycle),
+	      "publishing a cross-Link TD hands every staged and wrapped TRB to the HC");
+	xhci_reinitialize_ring(xhci, ring);
+	ring->enqueue = ring->count - 1U;
+	ring->cycle = 1;
+	check(xhci_ring_enqueue_staged(xhci, ring, 0, 0,
+				      XHCI_TRB_TYPE(XHCI_TRB_NORMAL) | XHCI_TRB_IOC,
+				      &td.setup) != NULL &&
+	      xhci_ring_enqueue(xhci, ring, 0, 0,
+				XHCI_TRB_TYPE(XHCI_TRB_NORMAL), NULL) != NULL &&
+	      ring->enqueue == 1 && ring->cycle == 0 &&
+	      xhci_ring_trb_is_staged(ring, td.setup, 1),
+	      "the first TRB remains staged after the producer crosses the Link");
+	xhci_ring_rollback(xhci, ring, ring->count - 1U, 1, td.setup, 2);
+	check(ring->enqueue == ring->count - 1U && ring->cycle == 1 &&
+	      xhci_ring_trb_is_staged(ring, td.setup, 1),
+	      "rollback rewinds the producer and keeps the first TRB software-owned");
+	check(!(ring->trbs[ring->count].control & XHCI_TRB_CYCLE) &&
+	      (ring->trbs[0].control & XHCI_TRB_CYCLE),
+	      "rollback also hides the wrapped tail and Link TRB from the HC");
+	check(xhci_ring_enqueue_staged(xhci, ring, 0, 0,
+				      XHCI_TRB_TYPE(XHCI_TRB_NORMAL) | XHCI_TRB_IOC,
+				      &td.first_data) != NULL &&
+	      td.first_data == td.setup &&
+	      xhci_ring_trb_is_staged(ring, td.first_data, 1) &&
+	      !xhci_ring_publish(xhci, ring, td.first_data) &&
+	      !xhci_ring_trb_is_staged(ring, td.first_data, 1),
+	      "the next transfer reuses the rolled-back slot before publish");
+	xhci_reinitialize_ring(xhci, ring);
+	ring->enqueue = ring->count;
+	ring->cycle = 1;
+	check(xhci_ring_enqueue_staged(xhci, ring, 0, 0,
+				      XHCI_TRB_TYPE(XHCI_TRB_NORMAL) | XHCI_TRB_IOC,
+				      &td.setup) != NULL &&
+	      ring->enqueue == 1 && ring->cycle == 0 &&
+	      xhci_ring_trb_is_staged(ring, td.setup, 0),
+	      "a first TRB after the Link uses the post-wrap producer cycle");
+	check(!xhci_ring_publish(xhci, ring, td.setup) &&
+	      !xhci_ring_trb_is_staged(ring, td.setup, 0),
+	      "publishing a post-Link first TRB clears its staged state");
 	xhci_reinitialize_ring(xhci, ring);
 	memcpy(saved, ring->trbs, PAGE_SIZE);
 	ring->count = 3;

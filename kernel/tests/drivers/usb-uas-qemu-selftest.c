@@ -1,0 +1,414 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+#define TAG "usb-uas-qemu-test"
+#include<errno.h>
+#include<stdbool.h>
+#include<stdint.h>
+#include<stdlib.h>
+#include<string.h>
+#include<kernel/core/cmdline.h>
+#include<kernel/core/log.h>
+#include<kernel/storage/block.h>
+#include<kernel/storage/block-registry.h>
+#include<kernel/task/task.h>
+#include<kernel/task/sync.h>
+#include<kernel/tests/selftest.h>
+#include<kernel/usb/usb.h>
+#include"../../drivers/storage/scsi/usb-uas/uas-test.h"
+
+#define UAS_TARGET_SERIAL "AUX-UAS-TARGET"
+#define UAS_TARGET_SECTORS (32U * 1024U * 1024U / BLOCK_SECTOR_SIZE)
+#define UAS_READ_BYTES (4U * 1024U)
+
+static char uas_fault_mode[16];
+
+REGISTER_CMDLINE(uas_qemu_fault){
+	.key="uas_qemu_fault=",.type=cmd_cb_str,
+	.target.ptr=uas_fault_mode,.val_len=sizeof(uas_fault_mode),
+};
+
+struct uas_io_state {
+	gendisk *disk;
+	bool stop;
+	unsigned int reads;
+	int error;
+	completion done;
+};
+
+static unsigned int passed, failed;
+
+static void check(bool ok, const char *what)
+{
+	if (ok)
+		passed++, log_debug("pass: %s", what);
+	else
+		failed++, log_error("FAIL: %s", what);
+}
+
+static bool uas_record(const blk_disk_record *record)
+{
+	return !strcmp(record->identity.bus, "scsi") &&
+		record->identity.scsi_valid && !record->identity.usb_vendor[0];
+}
+
+static unsigned int uas_count(void)
+{
+	blk_disk_record *records = malloc(64 * sizeof(*records));
+	size_t written = 0, total = 0, count = 0;
+
+	if (!records)
+		return 0;
+	if (blk_registry_snapshot(records, 64, &written, &total)) {
+		free(records);
+		return 0;
+	}
+	for (size_t i = 0; i < written; i++)
+		if (uas_record(&records[i]))
+			count++;
+	free(records);
+	return (unsigned int)count;
+}
+
+static bool wait_uas_count(unsigned int count, unsigned int milliseconds)
+{
+	for (unsigned int elapsed = 0; elapsed <= milliseconds; elapsed += 50) {
+		if (uas_count() == count)
+			return true;
+		task_msleep(50);
+	}
+	return false;
+}
+
+static bool uas_target_record(blk_disk_record *target)
+{
+	blk_disk_record *records = malloc(64 * sizeof(*records));
+	size_t written = 0, total = 0;
+	bool found = false;
+
+	if (!records)
+		return false;
+	if (blk_registry_snapshot(records, 64, &written, &total)) {
+		free(records);
+		return false;
+	}
+	for (size_t i = 0; i < written; i++)
+		if (uas_record(&records[i]) &&
+		    !strcmp(records[i].identity.serial, UAS_TARGET_SERIAL)) {
+			*target = records[i];
+			found = true;
+			break;
+		}
+	free(records);
+	return found;
+}
+
+static int uas_reader(void *data)
+{
+	struct uas_io_state *state = data;
+	uint8_t *buffer = malloc(UAS_READ_BYTES);
+
+	if (!buffer) {
+		__atomic_store_n(&state->error, ENOMEM, __ATOMIC_RELEASE);
+		blk_disk_put(state->disk);
+		complete(&state->done);
+		return 0;
+	}
+	while (!__atomic_load_n(&state->stop, __ATOMIC_ACQUIRE)) {
+		int r = blk_read(state->disk, 0, buffer, UAS_READ_BYTES);
+
+		if (!r)
+			__atomic_add_fetch(&state->reads, 1, __ATOMIC_RELEASE);
+		else {
+			__atomic_store_n(&state->error, r, __ATOMIC_RELEASE);
+			break;
+		}
+		task_msleep(1);
+	}
+	free(buffer);
+	blk_disk_put(state->disk);
+	complete(&state->done);
+	return 0;
+}
+
+static bool uas_wait_reader(task **thread, struct uas_io_state *state,
+			    int *code, uint64_t timeout)
+{
+	int joined;
+
+	if (!*thread)
+		return true;
+	if (wait_for_completion_timeout(&state->done, timeout))
+		return false;
+	joined = task_join(*thread, code);
+	*thread = NULL;
+	return !joined && !*code;
+}
+
+static sector_t uas_test_sector(gendisk *disk)
+{
+	return disk->capacity - disk->logical_block_size / BLOCK_SECTOR_SIZE;
+}
+
+static void uas_pattern(uint8_t *buffer, uint8_t seed)
+{
+	for (size_t i = 0; i < BLOCK_SECTOR_SIZE; i++)
+		buffer[i] = (uint8_t)(i ^ seed);
+}
+
+static bool uas_write_pattern(gendisk *disk, uint8_t seed)
+{
+	uint8_t write[BLOCK_SECTOR_SIZE];
+	sector_t sector = uas_test_sector(disk);
+
+	uas_pattern(write, seed);
+	int write_error = blk_write(disk, sector, write, sizeof(write));
+	int flush_error = write_error ? EIO : blk_flush(disk);
+
+	log_info("UAS write sector=%llu capacity=%llu block=%u write=%d"
+		" flush=%d", sector, disk->capacity, disk->logical_block_size,
+		write_error, flush_error);
+	return !write_error && !flush_error;
+}
+
+static bool uas_verify_pattern(gendisk *disk, uint8_t seed)
+{
+	uint8_t expected[BLOCK_SECTOR_SIZE], read[BLOCK_SECTOR_SIZE];
+	sector_t sector = uas_test_sector(disk);
+
+	uas_pattern(expected, seed);
+	int read_error = blk_read(disk, sector, read, sizeof(read));
+	int flush_error = read_error ? EIO : blk_flush(disk);
+	bool match = !read_error && !memcmp(expected, read, sizeof(read));
+
+	log_info("UAS verify sector=%llu capacity=%llu block=%u read=%d"
+		" flush=%d match=%d", sector, disk->capacity,
+		disk->logical_block_size, read_error, flush_error, match);
+	return !read_error && !flush_error && match;
+}
+
+static bool uas_io(gendisk *disk, uint8_t seed)
+{
+	return uas_write_pattern(disk, seed) && uas_verify_pattern(disk, seed);
+}
+
+static int usb_uas_qemu_selftest(void)
+{
+	struct uas_io_state state = {0};
+	blk_disk_record *before = NULL, *after = NULL;
+	const char *fault = uas_fault_mode;
+	bool fault_early = !strcmp(fault, "early");
+	bool fault_error = !strcmp(fault, "error");
+	bool fault_target = !strcmp(fault, "target");
+	bool fault_release = !strcmp(fault, "release");
+	bool fault_cancel = !strcmp(fault, "cancel");
+	bool fault_timeout = !strcmp(fault, "timeout");
+	bool announced = false, reader_started = false;
+	usb_device *target_device = NULL;
+	task *reader = NULL;
+	gendisk *disk = NULL;
+	uint8_t target_endpoint = 0;
+	uint64_t id = 0;
+	int reader_error = 0, gate_result = 0;
+	int reader_result = 0;
+	int worker_result = 0;
+	bool reader_finished;
+	unsigned int gate_timeout = fault_timeout ? 1000U : 120000U;
+
+	passed = failed = 0;
+	completion_init(&state.done, "uas-reader-done");
+	log_info("=== USB UAS QEMU lifecycle start ===");
+	if (*fault && !fault_early && !fault_error && !fault_target &&
+	    !fault_release && !fault_cancel && !fault_timeout) {
+		check(false, "recognize the requested UAS fault injection");
+		goto out;
+	}
+	if (*fault)
+		log_info("UAS fault injection: %s", fault);
+	before = calloc(1, sizeof(*before));
+	after = calloc(1, sizeof(*after));
+	check(before && after, "allocate UAS target records");
+	if (!before || !after)
+		goto out;
+	check(wait_uas_count(2, 30000), "QEMU enumerates two UAS SCSI LUNs");
+	if (uas_count() != 2)
+		goto out;
+	check(uas_target_record(before), "resolve the removable UAS target");
+	if (!before->id)
+		goto out;
+	check(before->capacity == UAS_TARGET_SECTORS &&
+	      before->logical_block_size == BLOCK_SECTOR_SIZE,
+	      "the removable UAS target has the expected geometry");
+	id = before->id;
+	check((disk = blk_disk_get_by_id(id)) != NULL,
+	      "pin the enumerated UAS target");
+	if (!disk)
+		goto out;
+	check(uas_io(disk, 0x5a), "UAS target read, write and flush preserve data");
+	state.disk = blk_disk_get_by_id(id);
+	check(state.disk != NULL, "pin the UAS target for in-flight I/O");
+	if (state.disk) {
+		reader = task_create_kernel_ex("uas-io", uas_reader, &state,
+			TASK_PRIORITY_DEFAULT, false);
+		check(reader != NULL, "create the in-flight UAS reader");
+		if (reader) {
+			check(!usb_uas_test_target(disk, &target_device,
+						   &target_endpoint),
+			      "resolve the target USB device and data endpoint");
+			if (!failed)
+				check(!usb_test_gate_arm(target_device,
+					fault_target ? task_current() : reader,
+					USB_TRANSFER_BULK, target_endpoint, true,
+						UAS_READ_BYTES, gate_timeout),
+				      "arm the HCD gate for the target reader");
+			if (!failed && !task_start(reader)) {
+				reader_started = true;
+				check(true, "start in-flight UAS target reads");
+			} else if (!failed) {
+				check(false, "start in-flight UAS target reads");
+			}
+		}
+	}
+	if (!reader_started)
+		goto out;
+	check(usb_test_gate_wait_entered(10000),
+	      "the target request is held before the TRB publish");
+	if (failed)
+		goto out;
+	check(usb_test_gate_staged(),
+	      "the gated TRB is still software-owned before publish");
+	if (failed)
+		goto out;
+	if (!fault_timeout)
+		check(usb_test_gate_arm(target_device, reader, USB_TRANSFER_BULK,
+					target_endpoint, true, UAS_READ_BYTES,
+					gate_timeout) == EBUSY,
+		      "a held gate refuses a second arm until its reader exits");
+	if (fault_timeout) {
+		__atomic_store_n(&state.stop, true, __ATOMIC_RELEASE);
+		reader_finished = uas_wait_reader(&reader, &state, &reader_result,
+						  15000);
+		check(reader_finished, "the timed-out target read finishes");
+		if (!reader_finished)
+			goto out;
+		check(__atomic_load_n(&state.error, __ATOMIC_ACQUIRE) == ETIMEDOUT,
+		      "the timeout path fails the target command");
+		check(usb_test_gate_result() == ETIMEDOUT,
+		      "the timeout path records ETIMEDOUT without publishing");
+		check(uas_io(disk, 0x5a),
+		      "the same endpoint ring remains usable after timeout rollback");
+		log_info("UAS timeout complete");
+		announced = true;
+		goto out;
+	}
+	if (fault_release) {
+		__atomic_store_n(&state.stop, true, __ATOMIC_RELEASE);
+		usb_test_gate_release(0);
+		reader_finished = uas_wait_reader(&reader, &state, &reader_result,
+						  3000);
+		check(reader_finished, "the released target read finishes");
+		if (!reader_finished)
+			goto out;
+		check(__atomic_load_n(&state.reads, __ATOMIC_ACQUIRE) > 0,
+		      "releasing the gate publishes and completes the target read");
+	}
+	if (fault_cancel) {
+		__atomic_store_n(&state.stop, true, __ATOMIC_RELEASE);
+		worker_result = usb_test_gate_cancel();
+		check(!worker_result,
+		      "cancel the gated target request before publish");
+		reader_finished = uas_wait_reader(&reader, &state, &reader_result,
+						  15000);
+		check(reader_finished, "the cancelled target read finishes");
+		if (!reader_finished)
+			goto out;
+		check(__atomic_load_n(&state.error, __ATOMIC_ACQUIRE) == ECANCELED ||
+		      __atomic_load_n(&state.error, __ATOMIC_ACQUIRE) == ETIMEDOUT,
+		      "the cancelled data request fails its command");
+		check((usb_test_gate_result() == ECANCELED ||
+		       usb_test_gate_result() == ETIMEDOUT),
+		      "a pre-publish cancel reports cancellation or timeout");
+		check(uas_io(disk, 0x5a),
+		      "the same endpoint ring remains usable after rollback");
+	}
+	if (fault_early) {
+		usb_test_gate_release(0);
+		task_msleep(10);
+	}
+	if (fault_error) {
+		usb_test_gate_release(EIO);
+		task_msleep(10);
+	}
+	log_info("UAS hotremove ready");
+	announced = true;
+	if (disk) {
+		blk_disk_put(disk);
+		disk = NULL;
+	}
+	check(wait_uas_count(1, 15000), "QEMU hot removal unpublishes one LUN");
+	check(!uas_target_record(after),
+	      "QEMU hot removal removes the selected target");
+	log_info("UAS hotremove complete");
+	check(wait_uas_count(2, 60000), "QEMU hot insertion restores the LUN");
+	if (reader) {
+		reader_finished = uas_wait_reader(&reader, &state, &reader_result,
+						  5000);
+		check(reader_finished,
+		      "join in-flight I/O after device restoration");
+	}
+	reader_error = __atomic_load_n(&state.error, __ATOMIC_ACQUIRE);
+	gate_result = usb_test_gate_result();
+	log_info("UAS held request result reader=%d gate=%d",
+		reader_error, gate_result);
+	if (fault_release) {
+		check(!reader_error && gate_result == 0,
+		      "the released gate completed through the normal publish path");
+	} else if (fault_cancel) {
+		check((reader_error == ECANCELED || reader_error == ETIMEDOUT) &&
+		      (gate_result == ECANCELED || gate_result == ETIMEDOUT),
+		      "the cancelled gate stayed unpublished and completed no data");
+	} else {
+		check(reader_error == ECANCELED || reader_error == ENODEV,
+		      "hot removal cancelled the held target request");
+		check(gate_result == ECANCELED,
+		      "the HCD gate observed cancellation, not a completed request");
+	}
+	check(uas_target_record(after), "resolve the reinserted UAS target");
+	if (after->id) {
+		check(!strcmp(after->identity.serial, before->identity.serial) &&
+		      after->capacity == before->capacity &&
+		      after->logical_block_size == before->logical_block_size,
+		      "the reinserted UAS target retains its identity and geometry");
+		id = after->id;
+		check((disk = blk_disk_get_by_id(id)) != NULL,
+		      "pin the reinserted UAS target");
+	}
+	check(disk && uas_verify_pattern(disk, 0x5a),
+	      "the reinserted UAS target preserves the pre-removal data");
+	check(disk && uas_io(disk, 0xa5),
+	      "the reinserted UAS target still reads, writes and flushes");
+	check(uas_count() == 2, "QEMU lifecycle returns to its baseline LUN count");
+out:
+	if (!announced)
+		log_info("UAS hotremove abort");
+	__atomic_store_n(&state.stop, true, __ATOMIC_RELEASE);
+	usb_test_gate_disarm();
+	if (reader) {
+		if (reader_started)
+			task_join(reader, &reader_result);
+		else
+			task_free(reader);
+		reader = NULL;
+	}
+	if (!reader_started && state.disk) {
+		blk_disk_put(state.disk);
+		state.disk = NULL;
+	}
+	if (disk)
+		blk_disk_put(disk);
+	free(after);
+	free(before);
+	log_info("USB UAS QEMU lifecycle: %u passed, %u failed", passed, failed);
+	return failed ? EIO : 0;
+}
+
+REGISTER_DRIVER_SELFTEST(usb_uas_qemu, "uas-qemu",
+	"USB UAS QEMU lifecycle self test", usb_uas_qemu_selftest, SELFTEST_EXPLICIT);

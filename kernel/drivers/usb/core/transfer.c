@@ -22,9 +22,36 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
+#include<kernel/time/timer.h>
 #include<kernel/core/driver.h>
 #include<kernel/usb/usb.h>
 #include"usb-internal.h"
+
+#ifdef CONFIG_FULL_SELFTEST
+static struct{
+	spinlock lock;
+	wait_queue wait;
+	usb_device*device;
+	task*reader;
+	usb_transfer_type type;
+	uint8_t endpoint_address;
+	bool in;
+	size_t length;
+	uint64_t deadline;
+	unsigned timeout_ms;
+	int result;
+	usb_urb*urb;
+	bool armed;
+	bool claimed;
+	bool staged;
+	bool staged_checked;
+	bool entered;
+	bool done;
+}usb_test_gate={
+	.lock=spinlock_initiator,
+	.wait=wait_queue_initiator("usb-test-gate"),
+};
+#endif
 
 void usb_init_urb(usb_urb*urb){
 	if(!urb)return;
@@ -377,6 +404,189 @@ void usb_cancel_device_urbs(usb_device*udev){
 bool usb_urb_cancelled(const usb_urb*urb){
 	return urb&&__atomic_load_n(&urb->cancel_requested,__ATOMIC_ACQUIRE);
 }
+
+#ifdef CONFIG_FULL_SELFTEST
+static uint64_t usb_test_gate_deadline(unsigned timeout_ms){
+	uint64_t now=timer_read_milliseconds();
+	return timeout_ms>UINT64_MAX-now?UINT64_MAX:now+timeout_ms;
+}
+
+int usb_test_gate_arm(
+	usb_device*device,task*reader,usb_transfer_type type,
+	uint8_t endpoint_address,bool in,size_t length,unsigned timeout_ms
+){
+	int r=0;
+	if(unlikely(!device||!reader||!endpoint_address||!length||!timeout_ms))RET(EINVAL);
+	spinlock_lock(&usb_test_gate.lock);
+	if(usb_test_gate.armed||usb_test_gate.claimed)r=EBUSY;
+	else{
+		usb_test_gate.device=device;
+		usb_test_gate.reader=reader;
+		usb_test_gate.type=type;
+		usb_test_gate.endpoint_address=endpoint_address;
+		usb_test_gate.in=in;
+		usb_test_gate.length=length;
+		usb_test_gate.timeout_ms=timeout_ms;
+		usb_test_gate.result=EINPROGRESS;
+		usb_test_gate.urb=NULL;
+		usb_test_gate.armed=true;
+		usb_test_gate.claimed=false;
+		usb_test_gate.staged=false;
+		usb_test_gate.staged_checked=false;
+		usb_test_gate.entered=false;
+		usb_test_gate.done=false;
+	}
+	spinlock_unlock(&usb_test_gate.lock);
+	if(!r)wait_queue_wake_all(&usb_test_gate.wait);
+	return r;
+}
+
+bool usb_test_gate_wait_entered(unsigned timeout_ms){
+	uint64_t deadline=usb_test_gate_deadline(timeout_ms);
+	while(true){
+		uint64_t now;
+		bool entered;
+		spinlock_lock(&usb_test_gate.lock);
+		entered=usb_test_gate.entered;
+		spinlock_unlock(&usb_test_gate.lock);
+		if(entered)return true;
+		now=timer_read_milliseconds();
+		if(now>=deadline)return false;
+		(void)wait_queue_wait_timeout(&usb_test_gate.wait,deadline-now);
+	}
+}
+
+bool usb_test_gate_staged(void){
+	bool staged;
+	spinlock_lock(&usb_test_gate.lock);
+	staged=usb_test_gate.staged_checked&&usb_test_gate.staged;
+	spinlock_unlock(&usb_test_gate.lock);
+	return staged;
+}
+
+int usb_test_gate_result(void){
+	int result;
+	spinlock_lock(&usb_test_gate.lock);
+	result=usb_test_gate.done?usb_test_gate.result:EINPROGRESS;
+	spinlock_unlock(&usb_test_gate.lock);
+	return result;
+}
+
+void usb_test_gate_release(int result){
+	spinlock_lock(&usb_test_gate.lock);
+	if(usb_test_gate.claimed&&!usb_test_gate.done&&usb_test_gate.result==EINPROGRESS)
+		usb_test_gate.result=result;
+	spinlock_unlock(&usb_test_gate.lock);
+	wait_queue_wake_all(&usb_test_gate.wait);
+}
+
+int usb_test_gate_cancel(void){
+	int r=ENOENT;
+	/* gate.lock -> urb.state_lock -> HCD wait-queue locks. The gate holder
+	 * publishes done only under gate.lock, so the URB cannot leave while
+	 * usb_cancel_urb() still holds this pointer. No path takes these locks
+	 * in the opposite order. */
+	spinlock_lock(&usb_test_gate.lock);
+	if(usb_test_gate.claimed&&!usb_test_gate.done&&usb_test_gate.urb)
+		r=usb_cancel_urb(usb_test_gate.urb);
+	spinlock_unlock(&usb_test_gate.lock);
+	return r;
+}
+
+void usb_test_gate_disarm(void){
+	spinlock_lock(&usb_test_gate.lock);
+	/* Keep claimed until the gated reader leaves usb_test_gate_wait(), so an
+	 * immediate rearm cannot reuse result/done while that reader is live. */
+	usb_test_gate.armed=false;
+	usb_test_gate.staged=false;
+	usb_test_gate.staged_checked=false;
+	usb_test_gate.result=0;
+	usb_test_gate.entered=false;
+	usb_test_gate.done=true;
+	usb_test_gate.urb=NULL;
+	spinlock_unlock(&usb_test_gate.lock);
+	wait_queue_wake_all(&usb_test_gate.wait);
+}
+
+static bool usb_test_gate_matches(usb_urb*urb,task*reader){
+	return usb_test_gate.armed&&!usb_test_gate.claimed&&
+		urb->dev==usb_test_gate.device&&
+		reader==usb_test_gate.reader&&
+		urb->endpoint_address==usb_test_gate.endpoint_address&&
+		!!(urb->endpoint_address&USB_DIR_IN)==usb_test_gate.in&&
+		urb->type==usb_test_gate.type&&
+		urb->transfer_buffer_length==usb_test_gate.length;
+}
+
+static int usb_test_gate_wait(usb_urb*urb){
+	int result=EINPROGRESS;
+	uint64_t deadline;
+	spinlock_lock(&usb_test_gate.lock);
+	deadline=usb_test_gate.deadline;
+	spinlock_unlock(&usb_test_gate.lock);
+	while(true){
+		uint64_t now;
+		bool armed;
+		now=timer_read_milliseconds();
+		if(now>=deadline){
+			result=ETIMEDOUT;
+			break;
+		}
+		/* Poll instead of blocking behind a concurrent usb_test_gate_cancel(). */
+		if(!spinlock_trylock(&usb_test_gate.lock)){
+			result=usb_test_gate.result;
+			armed=usb_test_gate.armed;
+			spinlock_unlock(&usb_test_gate.lock);
+			if(result!=EINPROGRESS)break;
+			if(!armed){
+				result=0;
+				break;
+			}
+			if(usb_urb_cancelled(urb)){
+				result=ECANCELED;
+				break;
+			}
+		}
+		now=timer_read_milliseconds();
+		if(now>=deadline)continue;
+		/* usb_cancel_device_urbs() wakes the HCD queue, not this private
+		 * test queue, so re-check the URB cancellation flag periodically. */
+		(void)wait_queue_wait_timeout(&usb_test_gate.wait,
+			MIN(deadline-now,10));
+	}
+	spinlock_lock(&usb_test_gate.lock);
+	if(usb_test_gate.result!=EINPROGRESS)result=usb_test_gate.result;
+	usb_test_gate.result=result;
+	usb_test_gate.done=true;
+	/* Publish the final result before releasing the gate for a later arm. */
+	usb_test_gate.claimed=false;
+	usb_test_gate.urb=NULL;
+	spinlock_unlock(&usb_test_gate.lock);
+	wait_queue_wake_all(&usb_test_gate.wait);
+	return result;
+}
+
+int usb_test_gate_enter(usb_urb*urb,bool staged){
+	bool claimed=false;
+	task*reader;
+	if(!urb)return 0;
+	reader=task_current();
+	spinlock_lock(&usb_test_gate.lock);
+	if(usb_test_gate_matches(urb,reader)){
+		usb_test_gate.urb=urb;
+		usb_test_gate.claimed=true;
+		usb_test_gate.staged=staged;
+		usb_test_gate.staged_checked=true;
+		usb_test_gate.entered=true;
+		usb_test_gate.deadline=usb_test_gate_deadline(usb_test_gate.timeout_ms);
+		claimed=true;
+	}
+	spinlock_unlock(&usb_test_gate.lock);
+	if(!claimed)return 0;
+	wait_queue_wake_all(&usb_test_gate.wait);
+	return usb_test_gate_wait(urb);
+}
+#endif
 
 int usb_control_msg(usb_device*udev,uint8_t request_type,uint8_t request,uint16_t value,uint16_t index,void*data,size_t len,size_t*actual){
 	usb_ctrlrequest setup;

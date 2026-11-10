@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LGPL-3.0-or-later
+import json
+import select
+import socket
+import sys
+import time
+from pathlib import Path
+
+
+QMP_TIMEOUT=10.0
+UAS_DEVICE='/machine/peripheral/uas0-usb'
+
+
+def deadline_after(timeout):
+    return time.monotonic()+timeout
+
+
+def remaining(deadline,label):
+    left=deadline-time.monotonic()
+    if left<=0:
+        raise TimeoutError(f'QMP deadline expired while waiting for {label}')
+    return left
+
+
+class QmpStream:
+    def __init__(self,sock):
+        self.sock=sock
+        self.buffer=bytearray()
+        self.next_id=1
+        self.closed=False
+
+    def close(self):
+        if self.closed:
+            return
+        self.closed=True
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+    def ensure_open(self,label):
+        if self.closed:
+            raise RuntimeError(f'QMP stream closed while waiting for {label}')
+
+    def readline(self,deadline,label):
+        while True:
+            self.ensure_open(label)
+            remaining(deadline,label)
+            newline=self.buffer.find(b'\n')
+            if newline>=0:
+                remaining(deadline,label)
+                line=bytes(self.buffer[:newline])
+                del self.buffer[:newline+1]
+                return line
+            readable,_,_=select.select(
+                [self.sock],[],[],remaining(deadline,label))
+            if not readable:
+                raise TimeoutError(
+                    f'QMP deadline expired while waiting for {label}')
+            try:
+                chunk=self.sock.recv(4096)
+            except BlockingIOError:
+                continue
+            if not chunk:
+                raise RuntimeError(f'QMP closed while waiting for {label}')
+            self.buffer.extend(chunk)
+
+    def write(self,data,deadline,label):
+        pending=memoryview(data)
+        while pending:
+            self.ensure_open(label)
+            _,writable,_=select.select(
+                [],[self.sock],[],remaining(deadline,label))
+            if not writable:
+                raise TimeoutError(
+                    f'QMP deadline expired while sending {label}')
+            try:
+                sent=self.sock.send(pending)
+            except BlockingIOError:
+                continue
+            if sent<=0:
+                raise RuntimeError(f'QMP closed while sending {label}')
+            pending=pending[sent:]
+
+
+def command(stream,name,arguments=None,deadline=None):
+    if deadline is None:
+        deadline=deadline_after(QMP_TIMEOUT)
+    request_id=stream.next_id
+    stream.next_id+=1
+    message={'execute':name,'arguments':arguments or {},'id':request_id}
+    try:
+        stream.write(json.dumps(message).encode()+b'\n',deadline,
+                     f'command {name}')
+        while True:
+            remaining(deadline,f'response to {name}')
+            response=json.loads(
+                stream.readline(deadline,f'response to {name}').decode())
+            remaining(deadline,f'processed response to {name}')
+            if 'event' not in response:
+                break
+        if response.get('id')!=request_id:
+            raise RuntimeError(
+                f'QMP response id {response.get("id")} != {request_id}')
+        remaining(deadline,f'return from {name}')
+        if 'return' not in response:
+            raise RuntimeError(response)
+        return response['return']
+    except Exception:
+        stream.close()
+        raise
+
+
+def inspect(stream,label,deadline=None):
+    if deadline is None:
+        deadline=deadline_after(QMP_TIMEOUT*2)
+    for name,arguments in (
+        ('human-monitor-command', {'command-line': 'info usb'}),
+        ('query-pci', {}),
+    ):
+        remaining(deadline,f'inspect {name}')
+        try:
+            result=command(stream,name,arguments,deadline)
+        except Exception as error:
+            sys.stderr.write(
+                f"qemu-uas-hotplug: {label} {name} failed: {error}\n")
+            raise
+        remaining(deadline,f'inspect {name} result')
+        sys.stderr.write(
+            f"qemu-uas-hotplug: {label} {name}={json.dumps(result)}\n")
+
+
+def wait_for_log(log,strings,deadline):
+    while True:
+        try:
+            text=Path(log).read_text(errors='ignore')
+        except OSError:
+            text=''
+        for string in strings:
+            if string in text:
+                return string
+        if time.monotonic()>=deadline:
+            raise TimeoutError(f'log marker timeout: {strings}')
+        time.sleep(min(0.1,remaining(deadline,'log marker')))
+
+
+def connect(path,deadline):
+    while True:
+        connection=socket.socket(socket.AF_UNIX)
+        try:
+            connection.settimeout(remaining(deadline,'QMP connect'))
+            connection.connect(path)
+            connection.setblocking(False)
+            return connection
+        except (ConnectionRefusedError,FileNotFoundError,socket.timeout,TimeoutError):
+            connection.close()
+            if time.monotonic()>=deadline:
+                raise
+            time.sleep(0.1)
+
+
+def main():
+    log,socket_path=sys.argv[1:3]
+    sys.stderr.write(f"qemu-uas-hotplug: socket={socket_path}\n")
+    connection=connect(socket_path,deadline_after(10))
+    sys.stderr.write("qemu-uas-hotplug: connected\n")
+    stream=QmpStream(connection)
+    try:
+        json.loads(stream.readline(
+            deadline_after(QMP_TIMEOUT),'greeting').decode())
+        sys.stderr.write(
+            f"qemu-uas-hotplug: {command(stream,'qmp_capabilities')}\n")
+        marker=wait_for_log(log,('UAS hotremove ready','UAS hotremove abort',
+                                 'UAS timeout complete'),
+                            deadline_after(30))
+        if marker=='UAS timeout complete':
+            return
+        if marker!='UAS hotremove ready':
+            raise RuntimeError('guest aborted before hot removal')
+        inspect(stream,'before-remove',deadline_after(QMP_TIMEOUT*2))
+        sys.stderr.write(
+            f"qemu-uas-hotplug: {command(stream,'stop')}\n")
+        sys.stderr.write(
+            f"qemu-uas-hotplug: {command(stream,'qom-set',{'path':UAS_DEVICE,'property':'attached','value':False})}\n")
+        sys.stderr.write(
+            f"qemu-uas-hotplug: {command(stream,'cont')}\n")
+        wait_for_log(log,('UAS hotremove complete',),deadline_after(20))
+        time.sleep(1)
+        sys.stderr.write(
+            f"qemu-uas-hotplug: {command(stream,'qom-set',{'path':UAS_DEVICE,'property':'attached','value':True})}\n")
+        inspect(stream,'after-usb-add',deadline_after(QMP_TIMEOUT*2))
+        inspect(stream,'after-scsi-add',deadline_after(QMP_TIMEOUT*2))
+    finally:
+        connection.close()
+
+
+if __name__=='__main__':
+    main()

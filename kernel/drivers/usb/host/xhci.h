@@ -273,6 +273,11 @@ extern xhci_trb*xhci_ring_enqueue(
 extern xhci_trb*xhci_ring_enqueue_staged(
 	xhci_controller*xhci,xhci_ring*ring,uint64_t parameter,uint32_t status,uint32_t control,dma_addr_t*trb_dma
 );
+extern bool xhci_ring_trb_is_staged(const xhci_ring*ring,dma_addr_t trb_dma,uint8_t producer_cycle);
+extern void xhci_ring_rollback(
+	xhci_controller*xhci,xhci_ring*ring,unsigned enqueue,uint8_t cycle,
+	dma_addr_t first,unsigned count
+);
 extern int xhci_ring_publish(xhci_controller*xhci,xhci_ring*ring,dma_addr_t trb_dma);
 extern void xhci_reinitialize_ring(xhci_controller*xhci,xhci_ring*ring);
 extern void xhci_free_stream_info(xhci_controller*xhci,xhci_stream_info*info);

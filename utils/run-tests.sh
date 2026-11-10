@@ -391,11 +391,18 @@ make_dtb(){
 # finished even if the runner was started with -no-shutdown and QEMU would
 # otherwise sit there until the deadline; stop it as soon as the line lands.
 boot_qemu(){
-	local log="$1" limit="$2" pid rc i
+	local log="$1" limit="$2" qmp="${3:-}" pid rc i
 	local started=$SECONDS
-	shift 2
+	local hook_pid="" hook_rc=0 hook_limit=120
+	shift 3
 	timeout --foreground -k 5 "$limit" "$@" >/dev/null 2>&1 &
 	pid=$!
+	if [ -n "$qmp" ];then
+		: >"$log"
+		[ -n "$qmp" ]&&timeout "$hook_limit" python3 "$TOPDIR/utils/qemu-uas-hotplug.py" "$log" "$qmp" \
+			>"$log.hotplug" 2>&1 &
+		hook_pid=$!
+	fi
 	while kill -0 "$pid" 2>/dev/null;do
 		if [ -s "$log" ]&&grep -aqE \
 			'(selftest wait (expired|failed)|selftest join failed|FAIL: test wait)' "$log";then
@@ -416,9 +423,17 @@ boot_qemu(){
 	done
 	wait "$pid"
 	rc=$?
+	if [ -n "$hook_pid" ];then
+		wait "$hook_pid"||hook_rc=1
+	fi
 	if [ "$rc" != 0 ]&&grep -aqE \
-		'(kernel-only )?tests finished, powering off' "$log";then rc=0;fi
+		'(kernel-only )?tests finished, powering off' "$log";then
+		case "$rc" in
+			124|143)rc=0;;
+		esac
+	fi
 	printf '%s\t%s\n' "${log##*/}" "$((SECONDS-started))" >>"$LOGDIR/profile-times.tsv"
+	[ "$hook_rc" = 0 ]||rc=1
 	return "$rc"
 }
 
@@ -512,7 +527,7 @@ run_case(){
 	local log="$LOGDIR/$name.log" dtb="$LOGDIR/dtb-$name-$cpus.dtb" extra="" limit=90 memory=""
 	local rofs_disk="$ROFS_DISK" ext_disk="$EXT_DISK"
 	local boot_args machine=("${MACHINE[@]}")
-	local cpu_override="" progress=0 boot_rc
+	local cpu_override="" progress=0 boot_rc qmp=""
 	# KVM guests inherit the host CPU, which may predate FEAT_PAN and make
 	# the policy test skip. Run it on a PAN-capable TCG model instead.
 	case "$name" in
@@ -605,9 +620,10 @@ run_case(){
 		extra="$extra -drive if=none,file=$disk2,format=raw,id=uas1"
 		extra="$extra -device qemu-xhci,id=xhci"
 		extra="$extra -device usb-uas,bus=xhci.0,id=uas0-usb"
-		extra="$extra -device scsi-hd,bus=uas0-usb.0,drive=uas0"
+		extra="$extra -device scsi-hd,bus=uas0-usb.0,drive=uas0,serial=AUX-UAS-TARGET"
 		extra="$extra -device usb-uas,bus=xhci.0,id=uas1-usb"
-		extra="$extra -device scsi-hd,bus=uas1-usb.0,drive=uas1"
+		extra="$extra -device scsi-hd,bus=uas1-usb.0,drive=uas1,serial=AUX-UAS-OTHER"
+		qmp="$LOGDIR/uas-qmp.sock"
 	elif [ "$storage" = net ];then
 		extra="-m 512 -initrd $NET_INITRAMFS -netdev user,id=efi_net -device virtio-net-pci,netdev=efi_net"
 	fi
@@ -619,6 +635,9 @@ run_case(){
 		FAILURES=$((FAILURES+1))
 		return 1
 	}
+	if [ "$storage" = uas ]&&[ -n "${UAS_FAULT:-}" ];then
+		boot_args="$boot_args uas_qemu_fault=$UAS_FAULT"
+	fi
 	BOOT_QEMU_REASON=
 	if [ "$progress" = 1 ];then
 		boot_qemu_progress "$log" "$limit" "$QEMU" "${machine[@]}" -smp "$cpus" \
@@ -626,9 +645,10 @@ run_case(){
 			-append "$boot_args" -serial "file:$log"
 		boot_rc=$?
 	else
-		boot_qemu "$log" "$limit" "$QEMU" "${machine[@]}" -smp "$cpus" \
+		boot_qemu "$log" "$limit" "$qmp" "$QEMU" "${machine[@]}" -smp "$cpus" \
 			-dtb "$dtb" -kernel "$BUILD_DIR/kernel.kern" $extra \
-			-append "$boot_args" -serial "file:$log"
+			-append "$boot_args" -serial "file:$log" \
+			${qmp:+-qmp unix:$qmp,server=on,wait=off}
 		boot_rc=$?
 	fi
 	if [ "$boot_rc" != 0 ];then
@@ -1604,10 +1624,10 @@ expect_in "video-memory" "$LOGDIR/video-memory.log" \
 	'DRM formats and media layouts validate'
 
 run_case "uas" 2 yes \
-	"loglevel=6 driver_selftest=usb,usb-storage,usb-composition kernel_only_test" uas
+	"loglevel=6 driver_selftest=usb,usb-storage,usb-composition,uas-qemu kernel_only_test" uas
 expect_in "uas" "$LOGDIR/uas.log" \
-	'USB storage self test: [1-9][0-9]* passed, 0 failed' \
-	'USB storage lifecycle tests complete'
+	'USB UAS QEMU lifecycle: [1-9][0-9]* passed, 0 failed' \
+	'USB UAS QEMU lifecycle tests complete'
 
 run_case "panic-before-timer" 1 yes "loglevel=6 driver_selftest=panic-reboot kernel_only_test"
 expect_in "panic-before-timer" "$LOGDIR/panic-before-timer.log" \

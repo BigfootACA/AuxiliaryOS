@@ -345,6 +345,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-glink-native-selft
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-glink-rpm-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/usb-storage-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/usb-composition-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/usb-uas-qemu-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/mfd-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-icc-legacy-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ath-wlfw-selftest.c.o

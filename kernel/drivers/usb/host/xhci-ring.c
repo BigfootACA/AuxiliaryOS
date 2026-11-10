@@ -179,6 +179,62 @@ xhci_trb*xhci_ring_enqueue_staged(
 	return ring_enqueue(xhci,ring,parameter,status,control,trb_dma,true);
 }
 
+bool xhci_ring_trb_is_staged(const xhci_ring*ring,dma_addr_t trb_dma,uint8_t producer_cycle){
+	const xhci_trb*trb;
+	dma_addr_t offset;
+	if(unlikely(!ring||!ring->trbs||trb_dma<ring->dma))return false;
+	offset=trb_dma-ring->dma;
+	if(offset%sizeof(*trb)||offset/sizeof(*trb)>=ring->count)return false;
+	trb=&ring->trbs[offset/sizeof(*trb)];
+	return !!(trb->control&XHCI_TRB_CYCLE)!=!!producer_cycle;
+}
+
+static void ring_set_unowned(
+	xhci_controller*xhci,xhci_ring*ring,xhci_trb*trb,bool hardware_cycle
+){
+	dma_addr_t dma=ring->dma+(dma_addr_t)(trb-ring->trbs)*sizeof(*trb);
+	uint32_t control=trb->control;
+	if(hardware_cycle)control&=~XHCI_TRB_CYCLE;
+	else control|=XHCI_TRB_CYCLE;
+	trb->control=control;
+	dma_sync_single_for_device(xhci->dev,dma,sizeof(*trb),DMA_TO_DEVICE);
+}
+
+void xhci_ring_rollback(
+	xhci_controller*xhci,xhci_ring*ring,unsigned enqueue,uint8_t cycle,
+	dma_addr_t first,unsigned count
+){
+	xhci_trb*link;
+	dma_addr_t offset;
+	unsigned index;
+	uint8_t slot_cycle;
+	bool link_written;
+	if(unlikely(!xhci||!ring||!ring->trbs||!count||first<ring->dma))return;
+	offset=first-ring->dma;
+	if(offset%sizeof(xhci_trb)||offset/sizeof(xhci_trb)>=ring->count)return;
+	index=(unsigned)(offset/sizeof(xhci_trb));
+	slot_cycle=cycle;
+	link_written=enqueue>=ring->count;
+	if(link_written)slot_cycle^=1;
+	/* Turn the canceled TD and any Link TRB back into software-owned slots.
+	 * The HC stops at the first unowned TRB, and a later transfer can only
+	 * expose the rest after it has overwritten them. */
+	for(unsigned i=0;i<count;i++){
+		ring_set_unowned(xhci,ring,&ring->trbs[index],!!slot_cycle);
+		if(++index>=ring->count){
+			link_written=true;
+			index=0;
+			slot_cycle^=1;
+		}
+	}
+	if(link_written){
+		link=&ring->trbs[ring->count];
+		ring_set_unowned(xhci,ring,link,!!cycle);
+	}
+	ring->enqueue=enqueue;
+	ring->cycle=cycle;
+}
+
 int xhci_ring_publish(xhci_controller*xhci,xhci_ring*ring,dma_addr_t trb_dma){
 	dma_addr_t offset;
 	xhci_trb*trb;

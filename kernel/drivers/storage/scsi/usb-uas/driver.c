@@ -21,6 +21,7 @@
 #include<kernel/usb/usb.h>
 #include<kernel/storage/scsi.h>
 #include"uas-protocol.h"
+#include"uas-test.h"
 
 #define UAS_SUBCLASS_SCSI       0x06U
 #define UAS_PROTOCOL            0x62U
@@ -198,6 +199,20 @@ static const scsi_host_template uas_template={
 	.name="usb-uas",
 	.queuecommand=uas_queuecommand,
 };
+
+#ifdef CONFIG_FULL_SELFTEST
+int usb_uas_test_target(gendisk*disk,usb_device**device,uint8_t*data_in){
+	scsi_device*d;
+	usb_uas*uas;
+	if(unlikely(!device||!data_in))RET(EINVAL);
+	if(!disk||!(d=disk->private)||!d->host||d->host->template!=&uas_template)RET(ENODEV);
+	uas=d->host->hostdata;
+	if(!uas||!uas->interface||!uas->interface->udev||!uas->data_in)RET(ENODEV);
+	*device=uas->interface->udev;
+	*data_in=uas->data_in->desc.bEndpointAddress;
+	return 0;
+}
+#endif
 
 static int uas_probe(usb_interface*interface,const usb_device_id*id){
 	usb_endpoint*stream_endpoints[3];

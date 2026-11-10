@@ -152,6 +152,9 @@ static int submit_normal(xhci_controller*xhci,xhci_device*xdev,usb_urb*urb){
 	bool completed=false;
 	bool zero_packet;
 	unsigned count;
+	unsigned ring_enqueue;
+	uint8_t ring_cycle;
+	uint8_t first_cycle=0;
 	size_t remaining;
 	size_t offset=0;
 	size_t actual=0;
@@ -165,6 +168,8 @@ static int submit_normal(xhci_controller*xhci,xhci_device*xdev,usb_urb*urb){
 		if(urb->stream_id)RET(EINVAL);
 		ring=&ep->ring;
 	}
+	ring_enqueue=ring->enqueue;
+	ring_cycle=ring->cycle;
 	if((r=xhci_bounce_map(xhci,urb,in,&bounce))!=0)return r;
 	count=xhci_trb_count(bounce.dma,bounce.length);
 	zero_packet=urb->type==USB_TRANSFER_BULK&&!in&&bounce.length&&
@@ -193,10 +198,17 @@ static int submit_normal(xhci_controller*xhci,xhci_device*xdev,usb_urb*urb){
 			r=ENOSPC;
 			goto done;
 		}
-		if(!i)first=last;
+		if(!i)first=last,first_cycle=ring->cycle;
 		offset+=chunk;
 		remaining-=chunk;
 	}
+#ifdef CONFIG_FULL_SELFTEST
+	/* The first TRB is still software-owned, so the device cannot execute it. */
+	if((r=usb_test_gate_enter(urb,xhci_ring_trb_is_staged(ring,first,first_cycle)))!=0){
+		xhci_ring_rollback(xhci,ring,ring_enqueue,ring_cycle,first,count);
+		goto done;
+	}
+#endif
 	if((r=xhci_ring_publish(xhci,ring,first))!=0)goto done;
 	mem_barrier();
 	mmio_write32(xhci->doorbells+xdev->slot_id*4U,ep->dci|(urb->stream_id<<16));
