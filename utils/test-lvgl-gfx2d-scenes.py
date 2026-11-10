@@ -64,7 +64,7 @@ def run(guest, failure, args=""):
     result = guest.command(
         f"SCENE_TEST_FAIL={failure} sh -c 'set -- {args}; . /scene-test/mock.sh; "
         ". /scene-test/driver.sh' >/scene-test/driver.log 2>&1; "
-        "echo SCENE_STATUS:$?; true", timeout=120,
+        "echo SCENE_STATUS:$?; true",
     )
     status = re.search(r"SCENE_STATUS:(\d+)", result)
     assert status, result

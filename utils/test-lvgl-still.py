@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import time
+from test_wait import Wait
 
 from PIL import Image, ImageChops, ImageFilter, ImageStat
 
@@ -40,29 +41,59 @@ def compare(reference, rendered, tolerance=4):
 
 
 def capture(guest, name, scene, backend):
+    previous = getattr(guest, "wait_details", {})
+    observed = {"scene": scene, "backend": backend, "still_log": "",
+                "still_pid": None, "window": None, "ppm_bytes": 0,
+                "diff_bbox": None, "content_bbox": None}
+    guest.wait_details = observed
+    try:
+        return capture_published(guest, name, scene, backend, observed)
+    finally:
+        guest.wait_details = previous
+
+
+def capture_published(guest, name, scene, backend, observed):
+    guest.command(": >/tmp/still.log")
     guest.command(
         f"AUX_LV_GFX2D={backend} AUX_LV_GFX2D_STATS=1 "
         f"lvgl-benchmark --scene {scene} --still >/tmp/still.log 2>&1 & still_pid=$!"
     )
-    deadline = time.monotonic() + 30
-    while time.monotonic() < deadline:
+    output = guest.command('echo "$still_pid"')
+    pids = [int(line) for line in output.splitlines() if line.isdigit()]
+    assert len(pids) == 1, f"still PID missing: {output!r}"
+    observed["still_pid"] = pids[0]
+    for _ in Wait(f"still {name} first present marker").poll(guest.wait_diagnostics):
         log = guest.command("cat /tmp/still.log")
+        observed["still_log"] = log[-2048:]
         if "lvgl-app: first present" in log:
             break
         guest.command('kill -0 "$still_pid"')
         time.sleep(0.1)
-    else:
-        raise TimeoutError(log)
+    for _ in Wait(f"compositor publishes still PID {pids[0]}").poll(guest.wait_diagnostics):
+        try:
+            windows = guest.call("/desktop/wm/0", "List")
+        except RuntimeError as error:
+            if "TryAgain" not in str(error):
+                raise
+            continue
+        window = next((item for item in windows if item.get("pid") == pids[0]), None)
+        observed["window"] = window
+        if window and window.get("flags", 0) & 1 and int(window.get("frame", 0)) > 0:
+            break
+        time.sleep(0.05)
     image = Image.open(guest.screenshot(name + ".ppm")).convert("RGB")
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
+    for _ in Wait(f"still {name} scene becomes nonblack and image settles").poll(guest.wait_diagnostics):
+        guest.check_running()
         time.sleep(0.3)
         second = Image.open(guest.screenshot(name + "-held.ppm")).convert("RGB")
-        if second.getbbox() and ImageChops.difference(image, second).getbbox() is None:
+        observed["ppm_bytes"] = (guest.output / (name + "-held.ppm")).stat().st_size
+        observed["diff_bbox"] = ImageChops.difference(image, second).getbbox()
+        # bench.c reserves48px above the scene for its statistics overlay.
+        content = second.crop((0, min(48, second.height // 2), second.width, second.height))
+        observed["content_bbox"] = content.getbbox()
+        if observed["content_bbox"] and observed["diff_bbox"] is None:
             break
         image = second
-    else:
-        raise AssertionError(f"{name} did not settle after publication")
     image.save(guest.output / (name + ".png"))
     guest.command('kill -TERM "$still_pid"; wait "$still_pid"; true')
     log = guest.command("cat /tmp/still.log")

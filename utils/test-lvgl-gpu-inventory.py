@@ -60,8 +60,8 @@ def scene(guest, output, name, command, animate=False):
     if not animate:
         guest.command('kill -TERM "$inventory_pid"; wait "$inventory_pid"')
     else:
-        guest.command('wait "$inventory_pid"', timeout=180)
-    text = guest.command(f"cat {path}", timeout=30)
+        guest.command('wait "$inventory_pid"')
+    text = guest.command(f"cat {path}")
     (output / (name + ".log")).write_text(text)
     result = inventory(text)
     if animate:
@@ -101,7 +101,7 @@ def main():
             command = f"/bin/lvgl-benchmark --scene {index} --json /tmp/{name}.json"
             results[name] = scene(guest, output, name, command, animate=True)
         guest.command('kill -TERM "$desktop_pid"; wait "$desktop_pid"')
-        text = guest.command("cat /tmp/gfx2d-desktop.log", timeout=30)
+        text = guest.command("cat /tmp/gfx2d-desktop.log")
         (output / "shell.log").write_text(text)
         results["shell"] = inventory(text)
         (output / "inventory.json").write_text(json.dumps(results, indent=2) + "\n")

@@ -12,6 +12,8 @@ import socket
 import subprocess
 import threading
 import time
+from test_wait import GuestWaitMixin, Wait, wait_process, wait_thread
+from qemu_test_guard import guest_running, watch_guest
 
 
 SCENE_COUNT = 16
@@ -21,7 +23,8 @@ SCENE_KEYS = {
 }
 
 
-class Desktop:
+class Desktop(GuestWaitMixin):
+    COMMAND_PREFIX = "LVBENCH"
     def __init__(self, build, output, *, size=(1024, 768), memory=512, smp=2,
                  extra_args=(), cmdline="", logs=None):
         self.output = output
@@ -57,46 +60,26 @@ class Desktop:
                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         subprocess.run(["dtc", "-I", "dtb", "-O", "dtb", "-o", str(dtb), str(dtb)],
                        check=True, stderr=subprocess.PIPE)
-        self.process = subprocess.Popen(common + [
+        self.process = watch_guest(subprocess.Popen(common + [
             "-no-reboot", "-dtb", str(dtb), "-kernel", str(build / "kernel.kern"),
             "-initrd", str(build / "test-initramfs.cpio"), "-append",
             ("loglevel=6 usb_gadget_functions=adb " + cmdline).strip(),
             "-qmp", f"unix:{self.sockets}/qmp,server=on,wait=off",
             "-chardev", f"socket,id=con,path={self.sockets}/con,server=on,wait=off,"
             f"logfile={logs}/serial.log", "-serial", "chardev:con",
-        ], stdout=subprocess.DEVNULL, stderr=self.transcript)
+        ], stdout=subprocess.DEVNULL, stderr=self.transcript))
         (logs / "qemu.pid").write_text(str(self.process.pid) + "\n")
         self.serial = self.connect("con")
         self.serial.settimeout(0.2)
         self.reader = threading.Thread(target=self.read_console, daemon=True)
         self.reader.start()
-        self.qmp = self.connect("qmp").makefile("rwb", buffering=0)
-        self.qmp.readline()
-        self.control("qmp_capabilities")
-        self.wait_log("login:", timeout=90)
+        self.open_qmp()
+        self.wait_log("login:")
         self.serial.sendall(b"root\n")
-        self.wait_log(": / # ", timeout=30)
+        self.wait_log(": / # ")
 
-    def connect(self, name):
-        deadline = time.monotonic() + 30
-        while time.monotonic() < deadline:
-            sock = socket.socket(socket.AF_UNIX)
-            try:
-                sock.connect(str(self.sockets / name))
-                sock.settimeout(30)
-                return sock
-            except (FileNotFoundError, ConnectionRefusedError):
-                sock.close()
-                time.sleep(0.05)
-        raise TimeoutError(f"QEMU did not open {name}")
 
-    def wait_log(self, text, start=0, timeout=30):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            if text in self.history[start:]:
-                return
-            time.sleep(0.05)
-        raise TimeoutError(f"guest did not report {text!r}")
+
 
     def record(self, data):
         text = data.decode(errors="replace")
@@ -116,57 +99,26 @@ class Desktop:
             except OSError:
                 return
 
-    def control(self, command, arguments=None):
-        request = {"execute": command}
-        if arguments is not None:
-            request["arguments"] = arguments
-        self.qmp.write(json.dumps(request).encode() + b"\n")
-        while True:
-            response = json.loads(self.qmp.readline())
-            if "error" in response:
-                raise RuntimeError(response)
-            if "return" in response:
-                return response["return"]
 
-    def command(self, command, timeout=30):
-        self.sequence += 1
-        marker = f"__LVBENCH_{self.sequence}__"
-        start = len(self.history)
-        separator = " " if command.endswith("&") else "; "
-        self.serial.sendall(f"{command}{separator}echo {marker}:$?\n".encode())
-        deadline = time.monotonic() + timeout
-        pattern = re.compile(marker + r":(\d+)(?=\D)")
-        while time.monotonic() < deadline:
-            result = self.history[start:]
-            match = pattern.search(result)
-            if match:
-                if int(match[1]):
-                    raise RuntimeError(result)
-                return result
-            time.sleep(0.02)
-        raise TimeoutError(f"guest command timed out: {command}")
 
     def desktop(self):
         self.command("busctl --timeout 300000 wait /desktop/session Continue")
         self.command("busctl --json call /desktop/session Continue")
-        deadline = time.monotonic() + 30
-        while time.monotonic() < deadline:
+        for _ in Wait('benchmark desktop shown').poll(self.wait_diagnostics):
             result = self.command("busctl --json get /desktop/session DesktopShown")
             if '"value":1' in result:
                 self.command("while pidof bootmenu >/dev/null; do sleep 1; done; true")
                 return
             time.sleep(0.2)
-        raise TimeoutError("desktop did not become visible")
 
     def screenshot(self, name):
         path = self.output / name
         self.control("screendump", {"filename": str(path)})
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
+        for _ in Wait(f'QEMU writes screenshot {path}').poll(self.wait_diagnostics):
             if path.exists() and path.stat().st_size:
                 return path
+            self.check_running()
             time.sleep(0.05)
-        raise TimeoutError(f"QEMU did not write {path}")
 
     def close(self):
         if self.process and self.process.poll() is None:
@@ -180,17 +132,21 @@ class Desktop:
         if self.serial:
             self.serial.close()
         if self.reader:
-            self.reader.join(timeout=2)
+            wait_thread(self.reader, "benchmark console reader stops", self.wait_diagnostics)
         if self.qmp:
             self.qmp.close()
+        if getattr(self, "qmp_connection", None):
+            self.qmp_connection.close()
         self.transcript.close()
         shutil.rmtree(self.sockets)
 
     def poweroff(self):
         self.serial.sendall(b"esysctl poweroff\n")
-        self.process.wait(timeout=30)
+        wait_process(self.process, "benchmark desktop shutdown completes")
+        assert not getattr(self.process, "test_guard_expired", False)
         assert self.process.returncode == 0
-        self.wait_log("Powering off", timeout=2)
+        wait_thread(self.reader, "benchmark console EOF", self.wait_diagnostics)
+        self.wait_log("reboot: console flush returned")
 
 
 def read_json(desktop, path):
@@ -261,7 +217,6 @@ def main():
             guest.command(
                 f"AUX_LV_GFX2D={value} /usr/bin/lvgl-benchmark --json {path} "
                 f">{log} 2>&1",
-                timeout=180,
             )
             result = read_json(guest, path)
             check_result(result, requested, size=(1024, 768))
@@ -277,7 +232,6 @@ def main():
         guest.command(
             f"AUX_LV_GFX2D=0 /usr/bin/lvgl-benchmark --window --scene 0 --repeat 2 "
             f"--json {path} >{log} 2>&1",
-            timeout=180,
         )
         result = read_json(guest, path)
         check_result(result, "software", count=1, repeats=2)

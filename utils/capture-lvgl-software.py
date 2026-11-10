@@ -39,7 +39,7 @@ def presented(guest, path):
 
 def capture(args, guest, adb, name):
     remote = "/tmp/reference-" + name + ".png"
-    guest.command("screenshot " + remote, timeout=60)
+    guest.command("screenshot " + remote)
     local = args.output / (name + ".png")
     subprocess.run(adb + ["pull", remote, str(local)], check=True, timeout=60)
     header = local.read_bytes()[:24]
@@ -142,8 +142,7 @@ def instance(args, index, images, reports):
                               f">{log} 2>&1 & reference_app=$!")
                 presented(guest, log)
                 images.append(capture(args, guest, adb, scene))
-                waited = guest.command('wait "$reference_app"; echo REFERENCE_WAIT:$?; true',
-                                       timeout=120)
+                waited = guest.command('wait "$reference_app"; echo REFERENCE_WAIT:$?; true')
                 assert "REFERENCE_WAIT:0" in waited or "REFERENCE_WAIT:127" in waited, waited
                 result = benchmark.read_json(guest, report)
                 benchmark.check_result(result, "software", count=1, repeats=2,
