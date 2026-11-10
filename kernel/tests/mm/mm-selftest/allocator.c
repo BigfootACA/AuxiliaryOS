@@ -150,7 +150,7 @@ static bool test_free_count_consistent(void)
 }
 
 /* Keep the owned test block unavailable to unrelated allocations after free. */
-static bool test_block_isolate(page *block, unsigned int order)
+bool test_block_isolate(page *block, unsigned int order)
 {
 	uintn_t flags = spinlock_lock_irqsave(&page_lock);
 	bool isolated = !compact_active && block->flags == PAGE_FLAG_HEAD &&
@@ -166,7 +166,7 @@ static bool test_block_isolate(page *block, unsigned int order)
 	return isolated;
 }
 
-static bool test_block_returned(page *block, unsigned int order)
+bool test_block_returned(page *block, unsigned int order)
 {
 	uintn_t first = page_to_pfn(block), end = first + (UL(1) << order);
 	uintn_t flags = spinlock_lock_irqsave(&page_lock);
@@ -195,7 +195,7 @@ static bool test_block_returned(page *block, unsigned int order)
 	return returned;
 }
 
-static bool test_block_release(page *block, unsigned int order)
+bool test_block_release(page *block, unsigned int order)
 {
 	uintn_t first = page_to_pfn(block), end = first + (UL(1) << order);
 	uintn_t flags = spinlock_lock_irqsave(&page_lock);

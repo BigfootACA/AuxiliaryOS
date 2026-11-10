@@ -77,13 +77,11 @@ bool user_context_is_valid(const cpu_context*ctx){
 
 void user_context_validate(task*t,cpu_context*ctx){
 #if defined(HAVE_cpu_context_riscv)
-	(void)t;
 	PANIC_IF(ctx->arch!=ARCH_RISCV32&&ctx->arch!=ARCH_RISCV64,
 		"invalid riscv child context");
 	if(!user_context_is_valid(ctx))
 		task_exit_signal(SIGSEGV);
 #elif defined(HAVE_cpu_context_x86_64)
-	(void)t;
 	PANIC_IF(ctx->arch!=ARCH_X86_64||ctx->x86_64.cs!=0x23||ctx->x86_64.ss!=0x1b,
 		"invalid x86 child context");
 	if(!user_context_is_valid(ctx))

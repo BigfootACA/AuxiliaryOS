@@ -7666,38 +7666,6 @@ static void test_ktools(void){
 	);
 }
 
-static void ktest_listing_row(ipcbus_writer*w,const char*path,const char*name){
-	ipcbus_write_map_begin(w);
-	ipcbus_write_key(w,"path");ipcbus_write_string(w,path);
-	ipcbus_write_key(w,"name");ipcbus_write_string(w,name);
-	ipcbus_write_map_end(w);
-}
-
-static void test_ktool_ipcbus_listing(void){
-	ipcbus_writer w;
-	const void*data=NULL;
-	ipcbus_view listing;
-	char**paths=NULL;
-	size_t count=0,len=0;
-	ipcbus_writer_init(&w,NULL,0);
-	ipcbus_write_array_begin(&w);
-	ktest_listing_row(&w,"/kernel/cpufreq/policy0/CurFreq","CurFreq");
-	ktest_listing_row(&w,"/kernel/cpufreq/policy0/Governor","Governor");
-	ktest_listing_row(&w,"/kernel/cpufreq/policy1/MinFreq","MinFreq");
-	ktest_listing_row(&w,"/kernel/cpufreq/other/CurFreq","CurFreq");
-	ipcbus_write_array_end(&w);
-	check(!ipcbus_writer_finish(&w,&data,&len),"build current ipcbus listing rows");
-	if(data){
-		listing=ipcbus_view_root(data,len,NULL);
-		check(!ktool_ipcbus_listing_paths(listing,"/kernel/cpufreq/policy",&paths,&count)&&
-			count==2&&!strcmp(paths[0],"/kernel/cpufreq/policy0")&&
-			!strcmp(paths[1],"/kernel/cpufreq/policy1"),
-		      "derive object paths from current ipcbus listing rows");
-	}
-	ktool_ipcbus_free_paths(paths,count);
-	ipcbus_writer_fini(&w);
-}
-
 static void test_ktools_block_applets(void){
 	static const char script[]=
 		"rm -rf /tmp/ktools-block; mkdir -p /tmp/ktools-block/dev || exit 1; "
@@ -12121,7 +12089,6 @@ int main(int argc,char**argv){
 	test_i2c_dev();
 	test_gpio_dev();
 	test_ktools_block_applets();
-	test_ktool_ipcbus_listing();
 	test_ktools_sysfs_status();
 	test_ktools_sysfs_errors();
 	test_ktools_sysfs_write_permission();

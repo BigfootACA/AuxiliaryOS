@@ -68,58 +68,43 @@ static int compare_paths(const void*a,const void*b){
 	return strcmp(*(const char*const*)a,*(const char*const*)b);
 }
 
-int ktool_ipcbus_listing_paths(ipcbus_view listing,const char*prefix,char***paths,size_t*count){
+int ktool_ipcbus_paths(int bus,const char*prefix,char***paths,size_t*count){
+	ipcbus_result result={0};
 	char**list=NULL;
-	size_t used=0,capacity=0,length;
-	if(!prefix||!paths||!count)return errno=EINVAL,-1;
+	size_t used=0,capacity=0,length=strlen(prefix);
+	int r;
+	if(!paths||!count)return errno=EINVAL,-1;
 	*paths=NULL,*count=0;
-	length=strlen(prefix);
-	for(size_t i=0;i<ipcbus_view_count(listing);i++){
-		ipcbus_view entry=ipcbus_view_at(listing,i);
+	if((r=ipcbus_list(bus,prefix,&result))<0)return -1;
+	for(size_t i=0;i<ipcbus_view_count(result.value);i++){
+		ipcbus_view entry=ipcbus_view_at(result.value,i);
 		const char*path=ipcbus_view_string(ipcbus_view_get(entry,"path"),NULL);
-		const char*name=ipcbus_view_string(ipcbus_view_get(entry,"name"),NULL);
-		size_t path_len,name_len,dir_len,j;
 		char*copy;
-		if(!path||!name)continue;
-		path_len=strlen(path),name_len=strlen(name);
-		if(path_len<=name_len||path[path_len-name_len-1]!='/'||
-		   strcmp(path+path_len-name_len,name))continue;
-		dir_len=path_len-name_len-1;
-		if(dir_len<=length||strncmp(path,prefix,length))continue;
-		for(j=0;j<used;j++)if(strlen(list[j])==dir_len&&!memcmp(list[j],path,dir_len))break;
+		if(!path||strncmp(path,prefix,length))continue;
+		size_t j;
+		for(j=0;j<used;j++)if(!strcmp(list[j],path))break;
 		if(j<used)continue;
 		if(used==capacity){
 			char**next;
 			capacity=capacity?capacity*2:16;
-			next=realloc(list,capacity*sizeof(*list));
-			if(!next)goto fail;
+			if(!(next=realloc(list,capacity*sizeof(*list))))goto fail;
 			list=next;
 		}
-		copy=strndup(path,dir_len);
-		if(!copy)goto fail;
+		if(!(copy=strdup(path)))goto fail;
 		list[used++]=copy;
 	}
+	ipcbus_result_release(bus,&result);
 	qsort(list,used,sizeof(*list),compare_paths);
 	*paths=list,*count=used;
 	return 0;
 fail:
 	{
 		int saved=errno;
+		ipcbus_result_release(bus,&result);
 		ktool_ipcbus_free_paths(list,used);
 		errno=saved;
 	}
 	return -1;
-}
-
-int ktool_ipcbus_paths(int bus,const char*prefix,char***paths,size_t*count){
-	ipcbus_result result={0};
-	int r,saved;
-	if(ipcbus_list(bus,prefix,&result)<0)return -1;
-	r=ktool_ipcbus_listing_paths(result.value,prefix,paths,count);
-	saved=errno;
-	ipcbus_result_release(bus,&result);
-	errno=saved;
-	return r;
 }
 
 void ktool_ipcbus_free_paths(char**paths,size_t count){

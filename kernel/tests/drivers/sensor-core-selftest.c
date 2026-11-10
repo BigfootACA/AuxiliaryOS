@@ -82,9 +82,9 @@ static void check_invalid_registration(struct sensor_sim*sim,const char*what){
 
 static void test_registration_validation(void){
 	struct sensor_ops missing_ops={0};
-	static struct sensor_sim sim = {0};
-	static struct sensor_sim_dt dt = {0};
-	static struct sensor_channel_spec channels[] = {
+	struct sensor_sim sim={0};
+	struct sensor_sim_dt dt={0};
+	struct sensor_channel_spec channels[]={
 		{.type=SENSOR_TYPE_VOLTAGE,.flags=SENSOR_CH_RAW,.scale={1,1}},
 	};
 	const struct sensor_ops*ops;
@@ -156,9 +156,9 @@ static void test_conversion_bounds(void){
 		{INT_MAX/10,-7,(INT_MAX/10)*10},
 		{INT_MIN/10,-7,(INT_MIN/10)*10},
 	};
-	static struct sensor_sim sim = {0};
-	static struct sensor_sim_dt dt = {0};
-	static struct sensor_channel_spec channels[] = {
+	struct sensor_sim sim={0};
+	struct sensor_sim_dt dt={0};
+	struct sensor_channel_spec channels[]={
 		{.type=SENSOR_TYPE_VOLTAGE,.flags=SENSOR_CH_RAW,.scale={1,1}},
 	};
 	struct sensor_channel*channel;
@@ -217,9 +217,9 @@ done:
 
 static void test_processed_rational_bounds(void)
 {
-	static struct sensor_sim sim = {0};
-	static struct sensor_sim_dt dt = {0};
-	static struct sensor_channel_spec channels[] = {
+	struct sensor_sim sim = {0};
+	struct sensor_sim_dt dt = {0};
+	struct sensor_channel_spec channels[] = {
 		{.type = SENSOR_TYPE_TEMPERATURE,
 		 .flags = SENSOR_CH_RAW | SENSOR_CH_PROCESSED,
 		 .scale = {1, 1}},
@@ -288,9 +288,9 @@ static void test_processed_rational_bounds(void)
 }
 
 static void test_combined_raw_processed(void){
-	static struct sensor_sim sim = {0};
-	static struct sensor_sim_dt dt = {0};
-	static struct sensor_channel_spec channels[] = {
+	struct sensor_sim sim={0};
+	struct sensor_sim_dt dt={0};
+	struct sensor_channel_spec channels[]={
 		{.type=SENSOR_TYPE_VOLTAGE,.flags=SENSOR_CH_RAW|SENSOR_CH_PROCESSED,.scale={3,2},.offset=-2},
 	};
 	struct sensor_channel*channel;
@@ -377,9 +377,9 @@ done:
 }
 
 static void test_failures(void){
-	static struct sensor_sim sim = {0};
-	static struct sensor_sim_dt dt = {0};
-	static struct sensor_channel_spec channels[] = {
+	struct sensor_sim sim={0};
+	struct sensor_sim_dt dt={0};
+	struct sensor_channel_spec channels[]={
 		{.type=SENSOR_TYPE_VOLTAGE,.flags=SENSOR_CH_RAW,.scale={1,1}},
 		{.type=SENSOR_TYPE_TEMPERATURE,.flags=SENSOR_CH_PROCESSED|SENSOR_CH_OUTPUT,.scale={1,1}},
 	};
@@ -429,9 +429,9 @@ done:
 }
 
 static void test_zero_cells(void){
-	static struct sensor_sim sim = {0};
-	static struct sensor_sim_dt dt = {0};
-	static struct sensor_channel_spec channels[] = {
+	struct sensor_sim sim={0};
+	struct sensor_sim_dt dt={0};
+	struct sensor_channel_spec channels[]={
 		{.type=SENSOR_TYPE_VOLTAGE,.flags=SENSOR_CH_RAW,.scale={1,1}},
 	};
 	struct sensor_channel*channel;
@@ -494,9 +494,9 @@ static void test_blocked_provider_operations(void){
 	unsigned int kind;
 
 	for(kind=0;kind<ARRAY_SIZE(kinds);kind++){
-		static struct sensor_sim sim = {0};
-		static struct sensor_sim_dt dt = {0};
-		static struct sensor_channel_spec channels[] = {
+		struct sensor_sim sim={0};
+		struct sensor_sim_dt dt={0};
+		struct sensor_channel_spec channels[]={
 			{.type=SENSOR_TYPE_VOLTAGE,.flags=SENSOR_CH_RAW|SENSOR_CH_PROCESSED,.scale={2,1}},
 			{.type=SENSOR_TYPE_VOLTAGE,.flags=SENSOR_CH_RAW|SENSOR_CH_OUTPUT,.scale={1,1}},
 		};
@@ -680,9 +680,9 @@ static void test_join_timeout(void){
 }
 
 static void test_concurrent_unregister(void){
-	static struct sensor_sim sim = {0};
-	static struct sensor_sim_dt dt = {0};
-	static struct sensor_channel_spec channels[] = {
+	struct sensor_sim sim={0};
+	struct sensor_sim_dt dt={0};
+	struct sensor_channel_spec channels[]={
 		{.type=SENSOR_TYPE_VOLTAGE,.flags=SENSOR_CH_RAW,.scale={1,1}},
 	};
 	struct concurrency_state state={
@@ -763,10 +763,10 @@ done:
 }
 
 static int sensor_core_selftest(void){
-	static struct sensor_sim sim = {0};
-	static struct sensor_sim_dt dt_storage = {0};
+	struct sensor_sim sim={0};
+	struct sensor_sim_dt dt_storage={0};
 	struct sensor_sim_dt*dt=&dt_storage;
-	static struct sensor_channel_spec channels[] = {
+	struct sensor_channel_spec channels[]={
 		{.type=SENSOR_TYPE_VOLTAGE,.flags=SENSOR_CH_RAW,.scale={3,2},.offset=-2},
 		{.type=SENSOR_TYPE_TEMPERATURE,.flags=SENSOR_CH_PROCESSED,.scale={1,1}},
 	};

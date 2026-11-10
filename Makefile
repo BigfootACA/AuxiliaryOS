@@ -2,7 +2,6 @@ O             ?= $(PWD)
 override O     := $(abspath $(O))
 override LINK_OUTPUT = @if [ -e "$@" ]||{ [ -L "$@" ]&&[ "$$(readlink "$@")" = "$(abspath $<)" ];};then :;else ln -sfn "$(abspath $<)" "$@";fi
 TOPDIR         = $(PWD)
-top-makefile   := $(lastword $(MAKEFILE_LIST))
 ARCH          ?= arm64
 OPTIMIZE      ?= 2
 ifeq ($(ARCH),arm)
@@ -32,6 +31,17 @@ OBJDUMP        = $(CROSS_COMPILE)objdump
 RANLIB         = $(CROSS_COMPILE)ranlib
 STRIP          = $(CROSS_COMPILE)strip
 LD             = $(CROSS_COMPILE)ld
+ifeq ($(ARCH),arm64)
+BINARY_OBJCOPY_FLAGS = -I binary -O elf64-littleaarch64 -B aarch64 --set-section-alignment .data=8
+else ifeq ($(ARCH),arm)
+BINARY_OBJCOPY_FLAGS = -I binary -O elf32-littlearm -B arm --set-section-alignment .data=8
+else ifeq ($(ARCH),x86_64)
+BINARY_OBJCOPY_FLAGS = -I binary -O elf64-x86-64 -B i386:x86-64 --set-section-alignment .data=8
+else ifeq ($(ARCH),riscv64)
+BINARY_OBJCOPY_FLAGS = -I binary -O elf64-littleriscv -B riscv --set-section-alignment .data=8
+else ifeq ($(ARCH),riscv32)
+BINARY_OBJCOPY_FLAGS = -I binary -O elf32-littleriscv -B riscv --set-section-alignment .data=8
+endif
 ifeq ($(ARCH),x86_64)
 CC             = clang --target=x86_64-linux-gnu -Wno-unused-command-line-argument
 CXX            = clang++ --target=x86_64-linux-gnu -Wno-unused-command-line-argument
@@ -318,22 +328,6 @@ $(O)/%.dtb: %.dts
 	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst;\
 	echo "  DTC     $${DST}";\
 	dtc -I dts -O dtb -o $@ $@.tmp
-
-$(O)/%.dtb.o: $(O)/%.dtb $(O)/include/config.h $(build-options-stamp) \
-		$(TOPDIR)/$(top-makefile)
-	@DIR=$$(dirname $@);mkdir -p $${DIR}
-	@DST=$$(realpath --relative-to=$(O) $@);\
-	NAME=_binary_$(subst -,_,$(notdir $*))_dtb;\
-	SRC=$@.S;\
-	{ printf '%s\n' '.section .rodata,"a"' '.balign 8';\
-	  printf '.global %s_start\n%s_start:\n' "$${NAME}" "$${NAME}";\
-	  printf '.incbin "%s"\n' "$<";\
-	  printf '.global %s_end\n%s_end:\n' "$${NAME}" "$${NAME}";\
-	} > "$${SRC}";\
-	CMD="$(CC) $(default-incs) $(default-ccflags) -D_ASM_FILE -c $${SRC} -o $@";\
-	echo "  CC      $${DST}";\
-	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst;\
-	R=$$?;rm -f "$${SRC}";exit $$R
 
 $(O)/include/config.h: $(TOPDIR)/utils/gen-config-h.sh \
 	$(O)/utils/print-folder $(build-options-stamp) $(build-version-stamp) \

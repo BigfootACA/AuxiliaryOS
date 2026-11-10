@@ -16,7 +16,6 @@ int ktool_ipcbus_read_int(int bus,const char*path,const char*name,int64_t*value)
 char*ktool_ipcbus_read_string(int bus,const char*path,const char*name);
 int ktool_ipcbus_write_int(int bus,const char*path,const char*name,int64_t value);
 int ktool_ipcbus_write_string(int bus,const char*path,const char*name,const char*value);
-int ktool_ipcbus_listing_paths(ipcbus_view listing,const char*prefix,char***paths,size_t*count);
 int ktool_ipcbus_paths(int bus,const char*prefix,char***paths,size_t*count);
 void ktool_ipcbus_free_paths(char**paths,size_t count);
 bool ktool_ipcbus_path_index(const char*path,const char*prefix,unsigned*index);

@@ -38,6 +38,9 @@
 extern size_t mm_passed;
 extern size_t mm_failed;
 extern void mm_check(bool ok,const char*what);
+extern bool test_block_isolate(page*block,unsigned int order);
+extern bool test_block_returned(page*block,unsigned int order);
+extern bool test_block_release(page*block,unsigned int order);
 #define passed mm_passed
 #define failed mm_failed
 #define check mm_check

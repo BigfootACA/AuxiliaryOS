@@ -110,9 +110,11 @@ static page*find_owned_page(mm_struct*mm,uintn_t va){
 
 void test_swap_reclaim(void){
 	mm_struct*parent=NULL,*child=NULL;
+	page*resident=NULL;
 	uintn_t base=0x39000000;
 	unsigned char in[32],out[32];
-	size_t i,swap_before=mm_swap_used(),free_before,free_after;
+	size_t i,swap_before=mm_swap_used();
+	bool isolated=false,returned;
 	for(i=0;i<sizeof(in);i++)in[i]=(unsigned char)(0x80+i);
 	if(!(parent=mm_new())||mm_map_area(
 		parent,base,2*PAGE_SIZE,VM_READ|VM_WRITE,
@@ -122,11 +124,18 @@ void test_swap_reclaim(void){
 		check(false,"create anonymous pages for swap reclaim");
 		goto out;
 	}
-	free_before=mm_page_free_count();
+	/* Keep the evicted PFN free until its allocator state is checked. */
+	if(!(resident=find_owned_page(parent,base))||
+		!(isolated=test_block_isolate(resident,0))){
+		check(false,"isolate the resident page for swap reclaim");
+		goto out;
+	}
 	check(mm_reclaim_address_space(parent,1,MM_RECLAIM_SWAP)==1,"anonymous reclaim swaps one resident page");
-	free_after=mm_page_free_count();
 	check(parent->mapped_pages==1&&parent->swapped_pages==1,"swap-out updates resident and swapped accounting");
-	check(free_after>=free_before+1,"swap-out returns a physical page");
+	returned=test_block_returned(resident,0);
+	if(!test_block_release(resident,0))returned=false;
+	isolated=false;
+	check(returned,"swap-out returns a physical page");
 	check(mm_swap_used()==swap_before+1,"the bounded swap backend accounts its slot");
 	if(!(child=mm_clone(parent))){
 		check(false,"clone an address space containing a swapped page");
@@ -138,6 +147,7 @@ void test_swap_reclaim(void){
 	check(mm_copy_from_user(parent,out,base,sizeof(out))==0&&!memcmp(in,out,sizeof(in)),"the original swapped page restores independently");
 	check(parent->swapped_pages==0&&child->swapped_pages==0,"swap-in clears per-mm accounting");
 	out:
+	if(isolated)(void)test_block_release(resident,0);
 	if(child)mm_unref(child);
 	if(parent)mm_unref(parent);
 	check(mm_swap_used()==swap_before,"address-space teardown releases swap slots");

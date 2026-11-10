@@ -17,11 +17,6 @@ extern uint8_t setupcode_start[],setupcode_end[];
 
 #define ARM64_REGISTER_POLICY_SAMPLE_COUNT (PAGE_SIZE/sizeof(cpu*))
 #define ARM64_REGISTER_POLICY_TEST_WAIT_MS 5000
-#define CPACR_EL1_FPEN (UINT64_C(3)<<20)
-#define CPACR_EL1_SMEN (UINT64_C(3)<<24)
-#define CPACR_EL1_ZEN (UINT64_C(3)<<16)
-#define MDSCR_EL1_TDCC (UINT64_C(1)<<12)
-#define MDSCR_EL1_TXfull (UINT64_C(1)<<29)
 typedef struct arm64_register_policy_sample{
 	uint64_t cpacr;
 	uint64_t cntkctl;
@@ -63,9 +58,8 @@ static bool policy_sample(arm64_register_policy_sample*sample){
 	sample->pmuserenr=0;
 	if(policy_has_pmu())__asm__ volatile("mrs %0,pmuserenr_el0":"=r"(sample->pmuserenr));
 	__asm__ volatile("mrs %0,mdscr_el1":"=r"(sample->mdscr));
-	return (sample->cpacr&~(CPACR_EL1_SMEN|CPACR_EL1_ZEN))==CPACR_EL1_FPEN&&
-		!sample->cntkctl&&!sample->pmuserenr&&
-		(sample->mdscr&~MDSCR_EL1_TXfull)==MDSCR_EL1_TDCC;
+	return sample->cpacr==UINT64_C(0x300000)&&
+		!sample->cntkctl&&!sample->pmuserenr&&sample->mdscr==(UINT64_C(1)<<12);
 }
 
 static bool policy_call_preserves_argument(void){
