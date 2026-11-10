@@ -113,6 +113,10 @@ typedef struct efi_block_state{
 	bool worker_present;
 	bool stopping;
 	wait_queue changed;
+#ifdef CONFIG_SELFTEST
+	void(*test_idle)(void*);
+	void*test_idle_data;
+#endif
 }efi_block_state;
 
 extern efi_status efi_block_errno(int error);

@@ -240,6 +240,34 @@ done:
 	}
 }
 
+typedef struct media_idle_gate{
+	completion entered,release;
+}media_idle_gate;
+
+static void hold_idle_worker(void*data){
+	media_idle_gate*gate=data;
+	complete(&gate->entered);
+	(void)selftest_wait_completion(&gate->release);
+}
+
+static void arm_idle_gate(efi_block_state*state,media_idle_gate*gate){
+	completion_init(&gate->entered,"efi-media-idle-entered");
+	completion_init(&gate->release,"efi-media-idle-release");
+	spinlock_lock(&state->queue_lock);
+	state->test_idle=hold_idle_worker;
+	state->test_idle_data=gate;
+	spinlock_unlock(&state->queue_lock);
+}
+
+static task*start_control(media_control_call*call){
+	task*thread=task_create_kernel_ex("efi-media-control",control_worker,call,TASK_PRIORITY_DEFAULT,false);
+	if(thread&&task_start(thread)){
+		task_free(thread);
+		thread=NULL;
+	}
+	return thread;
+}
+
 static void worker_reuse_test(efi_block_fixture*fixture){
 	enum{PRODUCERS=8,TOKEN_STRIDE=32};
 	efi_domain*domain=efi_domain_create(9,EFI_EXECUTION_EL0);
@@ -247,6 +275,10 @@ static void worker_reuse_test(efi_block_fixture*fixture){
 	uintn_t scratch=0,events[PRODUCERS]={0};
 	task*threads[PRODUCERS]={0};
 	media_control_call calls[PRODUCERS]={0};
+	efi_block_state*state=NULL;
+	media_idle_gate idle;
+	completion_init(&idle.entered,"efi-media-idle-entered");
+	completion_init(&idle.release,"efi-media-idle-release");
 	completion gate;
 	completion_init(&gate,"efi-media-producers");
 	if(!efi_block_test_check(domain&&!efi_execution_tables_create(domain),"create an independent worker-reuse Runtime"))goto done;
@@ -286,6 +318,9 @@ static void worker_reuse_test(efi_block_fixture*fixture){
 	efi_block_test_check(efi_block_test_wait_gate(fixture,BLOCK_PARENT_512),"one FIFO worker reaches the blocked first read");
 	(void)efi_block_fixture_counts(fixture,BLOCK_PARENT_512,&held);
 	efi_block_test_check(held.reads==before.reads,"later accepted reads cannot overtake the blocked FIFO head");
+	state=efi_provider_state(domain,EFI_PROVIDER_BLOCK);
+	if(!efi_block_test_check(state!=NULL,"find the FIFO worker before releasing its driver"))goto done;
+	arm_idle_gate(state,&idle);
 	efi_block_fixture_gate_release(fixture,BLOCK_PARENT_512);
 	for(unsigned i=0;i<PRODUCERS;i++)if(events[i]){
 		efi_block_test_check(efi_block_test_wait_status(domain,scratch+i*TOKEN_STRIDE,EFI_SUCCESS),"each parallel request publishes completion");
@@ -295,24 +330,54 @@ static void worker_reuse_test(efi_block_fixture*fixture){
 	efi_block_test_check(held.reads==before.reads+PRODUCERS,"every accepted FIFO read reaches the physical driver exactly once");
 	/* A completed burst retains a sleeping consumer, with no request or
 	 * disk pins, instead of creating another task for the next call. */
-	task_msleep(EFI_BLOCK_WORKER_IDLE_MS/4);
-	efi_block_state*state=efi_provider_state(domain,EFI_PROVIDER_BLOCK);
+	(void)selftest_wait_completion(&idle.entered);
 	spinlock_lock(&state->queue_lock);
 	bool warm=state->worker_present&&!state->request_count&&!state->queue;
 	spinlock_unlock(&state->queue_lock);
 	efi_block_test_check(warm,"a drained FIFO retains its bounded idle worker without pending requests");
 	uint64_t args[8]={interfaces.block,interfaces.media.media_id,8,512,scratch+PAGE_SIZE};
-	efi_block_test_check(!efi_block_test_invoke(domain,EFI_BLOCK_READ,args),"a new synchronous request wakes the retained worker");
+	calls[0]=(media_control_call){.domain=domain,.method=EFI_BLOCK_READ};
+	memcpy(calls[0].args,args,sizeof(args));
+	threads[0]=start_control(&calls[0]);
+	bool queued=false;
+	selftest_wait_while(threads[0]){
+		spinlock_lock(&state->queue_lock);
+		queued=state->worker_present&&state->queue!=NULL;
+		spinlock_unlock(&state->queue_lock);
+		if(queued||__atomic_load_n(&calls[0].finished,__ATOMIC_ACQUIRE))break;
+		task_msleep(1);
+	}
+	complete_all(&idle.release);
+	int code=-1;
+	bool reused=threads[0]&&!selftest_task_join(threads[0],&code)&&!code&&!calls[0].status;
+	threads[0]=NULL;
+	efi_block_test_check(queued&&reused,"a new synchronous request wakes the retained worker");
 	efi_block_test_check(efi_block_test_idle(domain),"idle expiry releases the worker and its private Runtime reference");
+	arm_idle_gate(state,&idle);
 	efi_block_test_check(!efi_block_test_invoke(domain,EFI_BLOCK_READ,args),"a later burst creates a new worker after idle expiry");
+	(void)selftest_wait_completion(&idle.entered);
+	calls[0]=(media_control_call){.domain=domain,.destroy=true};
+	threads[0]=start_control(&calls[0]);
+	bool stopping=false;
+	selftest_wait_while(threads[0]){
+		spinlock_lock(&state->queue_lock);
+		stopping=state->stopping;
+		spinlock_unlock(&state->queue_lock);
+		if(stopping||__atomic_load_n(&calls[0].finished,__ATOMIC_ACQUIRE))break;
+		task_msleep(1);
+	}
+	complete_all(&idle.release);
+	bool destroyed=threads[0]&&!selftest_task_join(threads[0],&code)&&!code&&!calls[0].destroy_status;
+	threads[0]=NULL;
 	efi_domain_info info={0};
-	efi_block_test_check(!efi_domain_destroy(domain),"destruction wakes and drains a warm idle worker");
+	efi_block_test_check(stopping&&destroyed,"destruction wakes and drains a warm idle worker");
 	efi_block_test_check(
 		!efi_domain_query(domain,&info)&&info.state==EFI_DOMAIN_DEAD&&info.free_pages==info.pages,
 		"warm-worker shutdown reclaims all Runtime protocol and token pages"
 	);
 done:
 	complete_all(&gate);
+	complete_all(&idle.release);
 	efi_block_fixture_gate_release(fixture,BLOCK_PARENT_512);
 	for(unsigned i=0;i<PRODUCERS;i++)if(threads[i])(void)task_join(threads[i],NULL);
 	if(domain){

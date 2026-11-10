@@ -63,6 +63,17 @@ static int request_worker(void*data){
 	efi_domain*domain=state->domain;
 	for(;;){
 		spinlock_lock(&state->queue_lock);
+#ifdef CONFIG_SELFTEST
+		if(!state->queue&&!state->stopping&&state->test_idle){
+			void(*idle)(void*)=state->test_idle;
+			void*data=state->test_idle_data;
+			state->test_idle=NULL;
+			state->test_idle_data=NULL;
+			spinlock_unlock(&state->queue_lock);
+			idle(data);
+			spinlock_lock(&state->queue_lock);
+		}
+#endif
 		/* Keep the FIFO worker across sequential calls without an unbounded
 		 * domain reference. The same guarded wait handles enqueue and stop;
 		 * cancellation/destruction need not wait for the idle deadline. */
