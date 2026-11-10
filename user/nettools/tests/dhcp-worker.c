@@ -100,11 +100,13 @@ static int wait_adopted(dhcp_client*client){
 	return client->packet?0:-1;
 }
 
+#ifdef CONFIG_SELFTEST
 static void renew_in_wait_window(void){
 	if(!race_hook_armed)return;
 	race_hook_armed=false;
 	(void)dhcp_client_renew(race_client);
 }
+#endif
 
 static int renew_root(void*arg){
 	static dhcpd owner;
