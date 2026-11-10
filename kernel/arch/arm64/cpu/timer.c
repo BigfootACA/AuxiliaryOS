@@ -137,14 +137,37 @@ static int arm_timer_set_next_event(uint64_t cycles,clockevent_device*event){
 	(void)event;
 	if(!cycles)cycles=1;
 	if(host_physical_timer){
-		arm_write_cntp_tval((uintn_t)MIN(cycles,(uint64_t)UINT32_MAX));
+		arm_write_cntp_tval((uintn_t)MIN(cycles,(uint64_t)INT32_MAX));
 		arm_write_cntp_ctl(1);
 	}else{
-		arm_write_cntv_tval((uintn_t)MIN(cycles,(uint64_t)UINT32_MAX));
+		arm_write_cntv_tval((uintn_t)MIN(cycles,(uint64_t)INT32_MAX));
 		arm_write_cntv_ctl(1);
 	}
 	return 0;
 }
+
+#if CONFIG_FULL_SELFTEST
+int arm_arch_timer_test_program(uint64_t cycles,uint64_t*before,uint64_t*programmed,uint64_t*after){
+	clockevent_device*event=clockevent_get_current();
+	if(!event||event->set_next_event!=arm_timer_set_next_event)return ENOTSUP;
+	uintn_t flags=irq_save();
+	uint64_t ctl=host_physical_timer?arm_read_cntp_ctl():arm_read_cntv_ctl();
+	uint64_t saved=host_physical_timer?arm_read_cntp_cval():arm_read_cntv_cval();
+	*before=host_physical_timer?arm_read_cntpct():arm_read_cntvct();
+	int result=arm_timer_set_next_event(cycles,event);
+	*programmed=host_physical_timer?arm_read_cntp_cval():arm_read_cntv_cval();
+	*after=host_physical_timer?arm_read_cntpct():arm_read_cntvct();
+	if(host_physical_timer){
+		arm_write_cntp_cval(saved);
+		arm_write_cntp_ctl(ctl);
+	}else{
+		arm_write_cntv_cval(saved);
+		arm_write_cntv_ctl(ctl);
+	}
+	irq_restore(flags);
+	return result;
+}
+#endif
 
 static void arm_timer_shutdown(clockevent_device*event){
 	(void)event;
@@ -192,7 +215,7 @@ static int arm_timer_probe(device*dev){
 		.frequency=clocksource_frequency(),
 		.tick_cycles=MAX(clocksource_frequency()/TIMER_HZ,1),
 		.min_delta=1,
-		.max_delta=UINT32_MAX,
+		.max_delta=INT32_MAX,
 		.set_next_event=arm_timer_set_next_event,
 		.shutdown=arm_timer_shutdown,
 		.per_cpu=true,

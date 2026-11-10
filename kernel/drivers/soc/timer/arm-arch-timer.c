@@ -95,7 +95,7 @@ void arm_timer_init(void){
 static int arm_timer_set_next_event(uint64_t cycles,clockevent_device*event){
 	(void)event;
 	if(!cycles)cycles=1;
-	arm_write_cntv_tval((uint32_t)MIN(cycles,(uint64_t)UINT32_MAX));
+	arm_write_cntv_tval((uint32_t)MIN(cycles,(uint64_t)INT32_MAX));
 	arm_write_cntv_ctl(1);
 	return 0;
 }
@@ -142,7 +142,7 @@ static int arm_timer_probe(device*dev){
 		.frequency=clocksource_frequency(),
 		.tick_cycles=MAX(clocksource_frequency()/TIMER_HZ,1),
 		.min_delta=1,
-		.max_delta=UINT32_MAX,
+		.max_delta=INT32_MAX,
 		.set_next_event=arm_timer_set_next_event,
 		.shutdown=arm_timer_shutdown,
 		.per_cpu=true,
