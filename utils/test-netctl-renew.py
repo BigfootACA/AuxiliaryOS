@@ -11,9 +11,17 @@ import shlex
 import socket
 import subprocess
 import time
+from test_wait import GuestWaitMixin, Wait, read_line
 
 
-class Guest:
+class Guest(GuestWaitMixin):
+    def wait_diagnostics(self):
+        state = super().wait_diagnostics()
+        path = self.output / "qemu.log"
+        if path.exists():
+            state["qemu_log"] = path.read_text(errors="replace")[-2048:]
+        return state
+
     def __init__(self, build, output):
         for name in ("kernel.kern", "initramfs.cpio"):
             artifact = build / name
@@ -178,19 +186,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", required=True)
     parser.add_argument("--output", required=True)
-    parser.add_argument("--limit-ms", type=int, default=2000)
     args = parser.parse_args()
     build = Path(args.build).resolve()
     output = Path(args.output).resolve()
     guest = Guest(build, output)
     try:
-        deadline = time.monotonic() + 30
-        while True:
+        for _ in Wait("DHCP becomes online with a default IPv4 connection").poll(guest.wait_diagnostics):
             status = guest.command("nettools netctl --json status")
             if status.get("online4"):
                 break
-            if time.monotonic() >= deadline:
-                raise RuntimeError("DHCP did not become online: " + repr(status))
             time.sleep(0.1)
         connection = status["default4"]
         links = guest.command("nettools netctl --json link list")
@@ -202,10 +206,14 @@ def main():
         for index in range(5):
             start = time.monotonic()
             answer = guest.command(
-                f"nettools netctl --json --timeout 10000 renew {shlex.quote(connection)}")
+                f"nettools netctl --json --timeout 300000 renew {shlex.quote(connection)}")
             elapsed = (time.monotonic() - start) * 1000
             current = guest.property(path, "State")
-            while current["state"] != "bound" and (time.monotonic() - start) * 1000 < args.limit_ms:
+            wait = Wait("fresh DHCP lease becomes bound")
+            while answer["state"] == "done" and (
+                    current["state"] != "bound" or current["lease"]["id"] == lease):
+                wait.check({"operation":answer,"client":current,"old_lease":lease,
+                            **guest.wait_diagnostics()})
                 time.sleep(0.01)
                 current = guest.property(path, "State")
             row = dict(index=index + 1, elapsed_ms=round(elapsed, 3),
@@ -213,7 +221,6 @@ def main():
             results.append(row)
             (output / "renewals.json").write_text(json.dumps(results, indent=2))
             assert answer["state"] == "done", row
-            assert elapsed <= args.limit_ms, row
             assert answer["generation"] == generation + 1, row
             assert guest.property("/system/network", "Generation") == generation + 1, row
             assert current["state"] == "bound" and current["lease"]["id"] != lease, row

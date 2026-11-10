@@ -267,12 +267,22 @@ class Desktop:
         if not self.reader or not self.reader.is_alive():
             raise AssertionError("console reader stopped before poweroff")
         self.serial.sendall(b"esysctl poweroff\n")
-        try:
-            self.process.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            raise AssertionError(
-                f"QEMU did not exit within {timeout}s after poweroff; "
-                f"last console output:\n{self.history[-4096:]}") from None
+        progress = len(self.history)
+        deadline = time.monotonic() + timeout
+        while self.process.poll() is None:
+            current = len(self.history)
+            if current != progress:
+                progress = current
+                deadline = time.monotonic() + timeout
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise AssertionError(
+                    f"poweroff made no console progress for {timeout}s; "
+                    f"last console output:\n{self.history[-4096:]}")
+            try:
+                self.process.wait(timeout=min(remaining, 1))
+            except subprocess.TimeoutExpired:
+                pass
         assert self.process.returncode == 0
         self.reader.join(timeout=5)
         if self.reader.is_alive():

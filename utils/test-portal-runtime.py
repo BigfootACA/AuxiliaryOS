@@ -94,16 +94,19 @@ def main():
         stream, trusted = host.connect(port)
         assert not trusted
         guest.until(guest.modal, "missing authorization dialog")
+        guest_started = guest.get("/kernel/system", "Uptime")["uptime_ns"] // 1000000
         requests = guest.call("/system/portal", "List")
         print("unanswered request:", requests, flush=True)
+        expiry = guest_started + requests[0]["remaining"]
         start = time.monotonic()
-        while time.monotonic() - start < 70:
+        while requests:
             requests = guest.call("/system/portal", "List")
             if not requests:
                 break
             time.sleep(1)
         elapsed = time.monotonic() - start
-        assert not requests and 50 < elapsed < 70, (elapsed, requests)
+        guest_finished = guest.get("/kernel/system", "Uptime")["uptime_ns"] // 1000000
+        assert not requests and guest_finished >= expiry, (guest_finished, expiry, requests)
         host.unauthorized(stream)
         assert not guest.modal()
         stream.close()

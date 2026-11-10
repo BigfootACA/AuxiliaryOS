@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LGPL-3.0-or-later
-"""Require a live desktop to power off and exit QEMU within a fixed bound."""
+"""Require a live desktop to finish shutdown without stalling."""
 
 import argparse
 from importlib.util import module_from_spec, spec_from_file_location
@@ -16,7 +16,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", required=True)
     parser.add_argument("--output", required=True)
-    parser.add_argument("--timeout", type=float, default=15)
+    parser.add_argument("--timeout", type=float, default=15,
+                        help="maximum seconds without shutdown progress")
     args = parser.parse_args()
     output = Path(args.output).resolve()
     output.mkdir(parents=True, exist_ok=True)

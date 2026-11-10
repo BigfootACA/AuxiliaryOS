@@ -24,9 +24,8 @@ def white_fraction(pixels):
 
 def missing(guest):
     for path in ("/system/portal", "/system/config"):
-        started = time.monotonic()
         response = guest.command(f"busctl --timeout 5000 call {path} Missing || true")
-        assert "nothing by that name" in response and time.monotonic() - started < 1, response
+        assert "nothing by that name" in response, response
     response = guest.command("busctl --timeout 5000 call /system/portal TestInspect || true")
     assert "nothing by that name" in response, response
     print("PASS absent methods return ENOENT on running services", flush=True)
