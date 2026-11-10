@@ -293,6 +293,7 @@ check_cmdline(){
 
 NETWORK_ECHO_PID=""
 cleanup(){
+	[ -z "${CASE_PENDING[*]:-}" ]||flush_cases
 	if [ -n "$NETWORK_ECHO_PID" ];then
 		kill "$NETWORK_ECHO_PID" 2>/dev/null||true
 		wait "$NETWORK_ECHO_PID" 2>/dev/null||true
@@ -357,9 +358,15 @@ boot_qemu(){
 	local log="$1" limit="$2" pid rc i
 	local started=$SECONDS
 	shift 2
-	timeout "$limit" "$@" >/dev/null 2>&1 &
+	timeout --foreground -k 5 "$limit" "$@" >/dev/null 2>&1 &
 	pid=$!
 	while kill -0 "$pid" 2>/dev/null;do
+		if [ -s "$log" ]&&grep -aqE \
+			'(selftest wait (expired|failed)|selftest join failed|FAIL: test wait)' "$log";then
+			kill -TERM "$pid" 2>/dev/null||true
+			wait "$pid" 2>/dev/null||true
+			return 1
+		fi
 		if [ -s "$log" ]&&grep -aqE \
 			'(kernel-only )?tests finished, powering off' "$log";then
 			for i in 1 2 3 4 5 6 7 8 9 10;do
@@ -491,6 +498,8 @@ run_case(){
 		*driver_selftest*)limit=240;;
 		*esysmgr_test*)limit=${RUN_TESTS_ESYSMGR_LIMIT:-300};;
 	esac
+	# A local userspace condition guard is300s; the guest cap is a backstop.
+	[ "$limit" -ge 600 ]||limit=600
 	case "$name" in
 		of-api-high-*)memory=2048;;
 		of-api-*|gunyah-*)memory=512;;
@@ -754,37 +763,88 @@ run_reboot_no_action_case(){
 	say "  ok   reboot-no-action (architecture fallback never returns)"
 }
 
-# Run direct boots in bounded batches. Each case owns its serial log and DTB;
-# batching avoids multiplying the roughly three-minute userspace suite by every
-# matrix row while keeping output deterministic and resource use bounded.
-CASE_PIDS=()
-CASE_RESULTS=()
-flush_cases(){
-	local i status
-	for i in "${!CASE_PIDS[@]}";do
-		TESTS=$((TESTS+1))
-		status=0
-		wait "${CASE_PIDS[$i]}"||status=$?
-		cat "${CASE_RESULTS[$i]}"
-		[ "$status" = 0 ]||FAILURES=$((FAILURES+1))
+# Each child publishes one atomic completion event. Bash reaps the child;
+# the event's sequence and status, not its wait cache, identify the result.
+CASE_PENDING=()
+CASE_ORDER=()
+CASE_SEQUENCE=0
+declare -A CASE_PIDS=() CASE_RESULTS=() CASE_STATUS=() CASE_NAMES=()
+CASE_PIPE="$LOGDIR/case-events-$$"
+mkfifo "$CASE_PIPE"||exit 2
+exec {CASE_EVENT_FD}<>"$CASE_PIPE"
+rm "$CASE_PIPE"
+abort_cases(){
+	local id pid live
+	live=$'\n'"$(jobs -pr;jobs -ps)"$'\n'
+	for id in "${CASE_PENDING[@]}";do
+		pid="${CASE_PIDS[$id]}"
+		echo "FAIL ${CASE_NAMES[$id]}: waiting for case completion event; last id=$id pid=$pid event=missing"
+		case "$live" in
+			*$'\n'"$pid"$'\n'*)kill -KILL -- "-$pid" 2>/dev/null||true;;
+		esac
 	done
+	CASE_PENDING=()
+	exit 1
+}
+reap_case(){
+	local id pid status pending remaining=()
+	# Longest measured boot was1002s. This is a missing-event guard.
+	if ! read -r -t "${RUN_TESTS_REAP_LIMIT:-1800}" -u "$CASE_EVENT_FD" id pid status;then
+		abort_cases
+	fi
+	if [[ ! "$id" =~ ^[0-9]+$ || ! "$pid" =~ ^[0-9]+$ || ! "$status" =~ ^[0-9]+$ ]]||
+		[ "${CASE_PIDS[$id]:-}" != "$pid" ]||[ -n "${CASE_STATUS[$id]+set}" ]||[ "$status" -gt 255 ];then
+		echo "FAIL case completion event: last id=$id pid=$pid status=$status (unknown or duplicate)"
+		abort_cases
+	fi
+	CASE_STATUS[$id]="$status"
+	for pending in "${CASE_PENDING[@]}";do
+		[ "$pending" = "$id" ]||remaining+=("$pending")
+	done
+	CASE_PENDING=("${remaining[@]}")
+}
+
+flush_cases(){
+	local id
+	while [ "${#CASE_PENDING[@]}" -gt 0 ];do reap_case;done
+	for id in "${CASE_ORDER[@]}";do
+		TESTS=$((TESTS+1))
+		cat "${CASE_RESULTS[$id]}"
+		[ "${CASE_STATUS[$id]}" = 0 ]||FAILURES=$((FAILURES+1))
+	done
+	CASE_ORDER=()
 	CASE_PIDS=()
 	CASE_RESULTS=()
+	CASE_STATUS=()
+	CASE_NAMES=()
 }
 
 queue_case(){
-	local name="$1" result
+	local name="$1" result pid id
 	register_case "$name"
 	group_runs_case "$name"||return 0
 	if [ "$JOBS" = 1 ];then
 		run_case "$@"
 		return
 	fi
-	result="$LOGDIR/result-$name"
-	run_case "$@" >"$result" 2>&1 &
-	CASE_PIDS+=("$!")
-	CASE_RESULTS+=("$result")
-	[ "${#CASE_PIDS[@]}" -lt "$JOBS" ]||flush_cases
+	CASE_SEQUENCE=$((CASE_SEQUENCE+1))
+	id="$CASE_SEQUENCE"
+	result="$LOGDIR/result-$id-$name"
+	# Each child owns a process group, including its timeout/QEMU descendants.
+	set -m
+	(
+		set +m
+		trap 'status=$?; printf "%s %s %s\n" "$id" "$BASHPID" "$status" >&"$CASE_EVENT_FD"' EXIT
+		run_case "$@" >"$result" 2>&1
+	)&
+	pid=$!
+	set +m
+	CASE_PIDS[$id]="$pid"
+	CASE_PENDING+=("$id")
+	CASE_ORDER+=("$id")
+	CASE_RESULTS[$id]="$result"
+	CASE_NAMES[$id]="$name"
+	[ "${#CASE_PENDING[@]}" -lt "$JOBS" ]||reap_case
 }
 
 # Assert that a specific line appears in a log, for behaviour that is not
