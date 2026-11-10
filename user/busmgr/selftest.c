@@ -213,18 +213,18 @@ static __attribute__((noinline)) void test_property_snapshots(
 	value=ipcbus_value_int(5);
 	check(value&&ipcbus_property_set(null_property,value)==0,"updates the null property");
 	ipcbus_value_free(value);
-	for(unsigned waited=0;waited<2000;waited+=10){
+	test_wait_loop_state("NullProperty becomes present with value 5","text=%s",text?:"null"){
 		if(busmgr_property_state(model,"NullProperty",&text)==BUSMGR_VALUE_PRESENT&&
 			text&&!strcmp(text,"5"))break;
-		(void)ipcbus_poll(bus,10);
+		if(ipcbus_poll(bus,100)<0)break;
 	}
 	check(text&&!strcmp(text,"5"),"updates a poisoned property slot in place");
 	value=ipcbus_value_null();
 	if(value)check(ipcbus_property_set(null_property,value)==0,"writes a live null value");
 	ipcbus_value_free(value);
-	for(unsigned waited=0;waited<2000;waited+=10){
+	test_wait_loop_state("NullProperty becomes none","text=%s",text?:"null"){
 		if(busmgr_property_state(model,"NullProperty",&text)==BUSMGR_VALUE_NONE&&!text)break;
-		(void)ipcbus_poll(bus,10);
+		if(ipcbus_poll(bus,100)<0)break;
 	}
 	check(text==NULL&&busmgr_property_state(model,"NullProperty",NULL)==BUSMGR_VALUE_NONE,
 		"keeps a live null update typed as none");
@@ -234,10 +234,10 @@ static __attribute__((noinline)) void test_property_snapshots(
 	value=ipcbus_value_int(7);
 	check(value&&ipcbus_property_set(null_property,value)==0,"writes after a live null value");
 	ipcbus_value_free(value);
-	for(unsigned waited=0;waited<2000;waited+=10){
+	test_wait_loop_state("NullProperty becomes present with value 7","text=%s",text?:"null"){
 		if(busmgr_property_state(model,"NullProperty",&text)==BUSMGR_VALUE_PRESENT&&
 			text&&!strcmp(text,"7"))break;
-		(void)ipcbus_poll(bus,10);
+		if(ipcbus_poll(bus,100)<0)break;
 	}
 	check(text&&!strcmp(text,"7"),"returns a null property to present");
 	check(busmgr_select_path(model,path)==0&&
@@ -246,7 +246,8 @@ static __attribute__((noinline)) void test_property_snapshots(
 	value=ipcbus_value_null();
 	if(value)check(ipcbus_property_set(null_property,value)==0,"restores the null property");
 	ipcbus_value_free(value);
-	for(unsigned waited=0;waited<2000;waited+=10)(void)ipcbus_poll(bus,10);
+	test_wait_while(busmgr_property_state(model,"NullProperty",NULL)!=BUSMGR_VALUE_NONE)
+		if(ipcbus_poll(bus,100)<0)break;
 	busmgr_model_destroy(model);
 	prepare_snapshot_model(model,bus,path,"MissingProperty");
 	check(busmgr_select_path(model,path)==0,"reads a missing property snapshot");
@@ -300,8 +301,7 @@ static bool has_entry(const busmgr_model*model,const char*path,const char*name,u
 }
 
 static bool wait_call(busmgr_model*model,const char*expected){
-	for(unsigned waited=0;waited<2500&&model->call_pending;waited+=10)
-		(void)ipcbus_poll(model->bus,10);
+	test_wait_while(model->call_pending)if(ipcbus_poll(model->bus,100)<0)break;
 	return !model->call_pending&&model->call_result&&!strcmp(model->call_result,expected);
 }
 
@@ -315,8 +315,27 @@ static bool refresh_ready(void*opaque){
 	return model->refresh_due;
 }
 
-static void poll_for(busmgr_model*model,bool(*done)(void*),void*opaque,unsigned timeout){
-	for(unsigned waited=0;waited<timeout&&!done(opaque);waited+=10)(void)ipcbus_poll(model->bus,10);
+static void poll_for_bound(busmgr_model*model,bool(*done)(void*),void*opaque,
+	const char*condition,const char*file,unsigned line){
+	test_wait wait=test_wait_begin(condition,file,line);
+	for(;;){
+		bool ready=done(opaque);
+		if(ready)return;
+		test_wait_check(&wait,true,"callback=%s observed=%u",condition,ready);
+		if(ipcbus_poll(model->bus,100)<0&&errno!=EINTR){
+			fprintf(stderr,"FAIL: test wait failed: %s at %s:%u; last callback=0 errno=%d\n",
+				condition,file,line,errno);
+			_exit(1);
+		}
+	}
+}
+#define poll_for(model,done,opaque) \
+	poll_for_bound((model),(done),(opaque),#done,__FILE__,__LINE__)
+
+static bool poll_barrier(busmgr_model*model,const char*path){
+	uint64_t request;
+	return !busmgr_call(model,path,"Echo",BUSMGR_ARGUMENT_NONE,"",&request)&&
+		wait_call(model,"null");
 }
 
 static void test_value_formatter(void){
@@ -366,7 +385,8 @@ static void test_value_formatter(void){
 }
 
 int busmgr_selftest(int bus){
-	char path[96],child[128],marker[64],pages[96];
+	ipcbus_set_timeout(bus,TEST_WAIT_MS);
+	char path[96],child[128],marker[160],pages[96];
 	busmgr_model*model=NULL;
 	int property=-1,child_property=-1,null_property=-1,method=-1,channel=-1,later=-1;
 	int count_method=-1;
@@ -418,7 +438,7 @@ int busmgr_selftest(int bus){
 	value=ipcbus_value_int(100);
 	check(value&&ipcbus_property_set(child_property,value)==0,"writes the child property");
 	ipcbus_value_free(value);
-	(void)ipcbus_poll(bus,50);
+	check(poll_barrier(model,path),"dispatches the descendant update before checking its isolation");
 	{
 		const char*text=NULL;
 		check(busmgr_property_state(model,"TestProperty",&text)==BUSMGR_VALUE_PRESENT&&text&&!strcmp(text,"7"),
@@ -427,7 +447,11 @@ int busmgr_selftest(int bus){
 	value=ipcbus_value_int(9);
 	check(value&&ipcbus_property_set(property,value)==0,"writes the test property");
 	ipcbus_value_free(value);
-	(void)ipcbus_poll(bus,50);
+	test_wait_loop("TestProperty becomes present with value 9"){
+		const char*text=NULL;
+		if(busmgr_property_state(model,"TestProperty",&text)==BUSMGR_VALUE_PRESENT&&text&&!strcmp(text,"9"))break;
+		if(ipcbus_poll(bus,100)<0)break;
+	}
 	{
 		const char*text=NULL;
 		check(busmgr_property_state(model,"TestProperty",&text)==BUSMGR_VALUE_PRESENT&&text&&!strcmp(text,"9"),
@@ -441,9 +465,9 @@ int busmgr_selftest(int bus){
 	value=ipcbus_value_int(42);
 	check(value&&ipcbus_send_channel(channel,value)==0,"sends a test event");
 	ipcbus_value_free(value);
-	for(unsigned waited=0;waited<2000&&!strstr(busmgr_log_text(model),"42");waited+=10)
-		(void)ipcbus_poll(bus,10);
-	check(strstr(busmgr_log_text(model),"42")!=NULL,"logs the channel event through the old watch");
+	snprintf(marker,sizeof(marker),"%s/TestChannel 42",path);
+	test_wait_while(!strstr(busmgr_log_text(model),marker))if(ipcbus_poll(bus,100)<0)break;
+	check(strstr(busmgr_log_text(model),marker)!=NULL,"logs the channel event through the old watch");
 	check(busmgr_call(model,path,"Echo",BUSMGR_ARGUMENT_JSON,"\"hello\"",&request)==0&&request!=0,
 		"calls the test method");
 	check(wait_call(model,"\"hello\"")&&model->call_result_request==request,
@@ -451,8 +475,7 @@ int busmgr_selftest(int bus){
 	fds_before=open_fds();
 	check(busmgr_call(model,path,"Echo",BUSMGR_ARGUMENT_JSON,
 		"{\"$fd\":\"/dev/zero\"}",&request)==0,"calls with an FD argument");
-	for(unsigned waited=0;waited<2000&&model->call_pending;waited+=10)
-		(void)ipcbus_poll(bus,10);
+	test_wait_while(model->call_pending)if(ipcbus_poll(bus,100)<0)break;
 	check(!model->call_pending&&model->call_result&&strstr(model->call_result,"\"$fd\""),
 		"receives the FD answer");
 	check(open_fds()==fds_before,"closes a submitted FD argument");
@@ -486,7 +509,7 @@ int busmgr_selftest(int bus){
 		long_text[sizeof(long_text)-1]=0;
 		check(busmgr_call(model,path,"Echo",BUSMGR_ARGUMENT_STRING,long_text,&request)==0,
 			"calls with a long string");
-		for(unsigned waited=0;waited<2500&&model->call_pending;waited+=10)(void)ipcbus_poll(bus,10);
+		test_wait_while(model->call_pending)if(ipcbus_poll(bus,100)<0)break;
 		check(!model->call_pending&&model->call_result&&
 			strlen(model->call_result)==sizeof(long_text)+1U&&model->call_result[0]=='\"'&&
 			model->call_result[strlen(model->call_result)-1]=='\"',
@@ -494,14 +517,14 @@ int busmgr_selftest(int bus){
 	}
 	check(busmgr_call(model,path,"Later",BUSMGR_ARGUMENT_NONE,"",&request_a)==0&&request_a!=0,
 		"starts a delayed call");
-	poll_for(model,deferred_ready,NULL,2000);
+	poll_for(model,deferred_ready,NULL);
 	request_b=request_a+1;
 	value=ipcbus_value_string("later");
 	check(deferred_call&&value&&ipcbus_reply(deferred_call,0,value)==0,
 		"completes the delayed call after its owner is gone");
 	ipcbus_value_free(value);
 	deferred_call=NULL;
-	for(unsigned waited=0;waited<2000&&model->call_pending;waited+=10)(void)ipcbus_poll(bus,10);
+	test_wait_while(model->call_pending)if(ipcbus_poll(bus,100)<0)break;
 	check(!model->call_pending&&busmgr_call_result_owned(model,request_a)&&
 		!busmgr_call_result_owned(model,request_b)&&model->call_result&&
 		!strcmp(model->call_result,"\"later\""),
@@ -518,11 +541,11 @@ int busmgr_selftest(int bus){
 		for(size_t i=0;i<sizeof(invalid)/sizeof(*invalid);i++)
 			if(busmgr_call(model,path,"Count",BUSMGR_ARGUMENT_JSON,invalid[i],&request)>=0||
 				model->call_kind!=BUSMGR_CALL_JSON_INVALID)rejected=false;
-		(void)ipcbus_poll(bus,50);
+		check(poll_barrier(model,path),"dispatches earlier submissions before checking rejected JSON");
 		check(rejected&&counted==0,"rejects incomplete, empty and trailing JSON before submission");
 		check(busmgr_call(model,path,"Count",BUSMGR_ARGUMENT_JSON," \n42\t ",&request)==0,
 			"submits one JSON value within whitespace");
-		for(unsigned waited=0;waited<2000&&model->call_pending;waited+=10)(void)ipcbus_poll(bus,10);
+		test_wait_while(model->call_pending)if(ipcbus_poll(bus,100)<0)break;
 		check(!model->call_pending&&counted==1,"runs a method once for valid JSON");
 	}
 	check(busmgr_select_path(model,"not/absolute")<0&&
@@ -540,7 +563,7 @@ int busmgr_selftest(int bus){
 	value=ipcbus_value_int(1);
 	for(unsigned i=0;i<300;i++)if(value&&ipcbus_property_set(property,value)<0)break;
 	ipcbus_value_free(value);
-	poll_for(model,refresh_ready,model,3000);
+	poll_for(model,refresh_ready,model);
 	check(model->refresh_due,"schedules a re-read after lost property events");
 	model->refresh_due=false;
 	for(unsigned i=0;i<BUSMGR_LOG_COUNT;i++){
@@ -551,22 +574,22 @@ int busmgr_selftest(int bus){
 		value=ipcbus_value_string(text);
 		if(value)check(ipcbus_send_channel(channel,value)==0,"sends a long log event");
 		ipcbus_value_free(value);
-		for(unsigned waited=0;waited<500&&!strstr(busmgr_log_text(model),text);waited+=10)
-			(void)ipcbus_poll(bus,10);
+		snprintf(marker,sizeof(marker),"marker-%02u",i);
+		test_wait_while(!strstr(busmgr_log_text(model),marker))if(ipcbus_poll(bus,100)<0)break;
 	}
 	snprintf(marker,sizeof(marker),"marker-%02u",BUSMGR_LOG_COUNT-1U);
 	check(strstr(busmgr_log_text(model),marker)!=NULL,"shows the newest long log event");
 	model->refresh_due=false;
 	discovered=ipcbus_create_method(bus,path,"Discovered",echo,NULL);
 	check(discovered>=0,"creates an object after model init");
-	poll_for(model,refresh_ready,model,3000);
+	poll_for(model,refresh_ready,model);
 	check(model->refresh_due,"schedules a refresh for a created object");
 	check(busmgr_refresh(model)==0&&has_entry(model,path,"Discovered",IPCBUS_OBJ_METHOD),
 		"adds a created object to the tree");
 	if(discovered>=0)(void)ipcbus_close(discovered);
 	discovered=-1;
 	model->refresh_due=false;
-	poll_for(model,refresh_ready,model,3000);
+	poll_for(model,refresh_ready,model);
 	check(model->refresh_due,"schedules a refresh for a removed object");
 	check(busmgr_refresh(model)==0&&!has_entry(model,path,"Discovered",IPCBUS_OBJ_METHOD),
 		"removes a closed object from the tree");
