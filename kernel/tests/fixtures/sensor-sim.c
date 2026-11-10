@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+#include<kernel/tests/selftest.h>
 #include<stdlib.h>
 #include<string.h>
 #include<errno.h>
@@ -20,8 +21,7 @@ static int sensor_sim_read(struct sensor_device*sensor,unsigned int channel,int6
 		return EINVAL;
 	if(sim->block_read&&sim->block_entered&&sim->block_release){
 		complete(sim->block_entered);
-		if(wait_for_completion_timeout(sim->block_release,2000))
-			return ETIMEDOUT;
+		if(selftest_wait_completion(sim->block_release))return EINTR;
 	}
 	sim->reads++;
 	if(sim->error)
@@ -46,8 +46,7 @@ static int sensor_sim_write(struct sensor_device*sensor,unsigned int channel,int
 		return EINVAL;
 	if(sim->block_write&&sim->block_entered&&sim->block_release){
 		complete(sim->block_entered);
-		if(wait_for_completion_timeout(sim->block_release,2000))
-			return ETIMEDOUT;
+		if(selftest_wait_completion(sim->block_release))return EINTR;
 	}
 	if(sim->write_error)
 		return sim->write_error;
@@ -62,8 +61,7 @@ static int sensor_sim_of_xlate(struct sensor_device*sensor,const of_phandle_args
 		return EINVAL;
 	if(sim->block_xlate&&sim->block_entered&&sim->block_release){
 		complete(sim->block_entered);
-		if(wait_for_completion_timeout(sim->block_release,2000))
-			return ETIMEDOUT;
+		if(selftest_wait_completion(sim->block_release))return EINTR;
 	}
 	if(sim->of_xlate_error)
 		return sim->of_xlate_error;

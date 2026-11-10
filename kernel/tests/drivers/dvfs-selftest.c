@@ -508,13 +508,15 @@ done:
 }
 
 static bool wait_device(uint64_t rate){
-	for(unsigned i=0;i<100;i++){
+	selftest_wait wait=selftest_wait_begin("device frequency reaches requested rate",__FILE__,__LINE__);
+	for(;;){
 		dvfs_status s;
 		devfreq_get_status(test.df,&s);
 		if(s.cur==rate)return true;
+		selftest_wait_check(&wait,true,"device=%llu expected=%llu",
+			(unsigned long long)s.cur,(unsigned long long)rate);
 		task_msleep(10);
 	}
-	return false;
 }
 
 static void device_tests(void){
@@ -541,13 +543,17 @@ static void device_tests(void){
 }
 
 static bool wait_cooling(uint64_t cpu_freq,uint64_t device_freq){
-	for(unsigned i=0;i<100;i++){
+	selftest_wait wait=selftest_wait_begin("CPU and device cooling rates reached",__FILE__,__LINE__);
+	for(;;){
 		dvfs_status s;
 		devfreq_get_status(test.df,&s);
-		if(cpu_rate()==cpu_freq&&s.cur==device_freq)return true;
+		uint64_t cpu=cpu_rate();
+		if(cpu==cpu_freq&&s.cur==device_freq)return true;
+		selftest_wait_check(&wait,true,"cpu=%llu/%llu device=%llu/%llu",
+			(unsigned long long)cpu,(unsigned long long)cpu_freq,
+			(unsigned long long)s.cur,(unsigned long long)device_freq);
 		task_msleep(10);
 	}
-	return false;
 }
 
 static void thermal_tests(void){
@@ -557,7 +563,10 @@ static void thermal_tests(void){
 	check(wait_cooling(LOW,LOW),"DT cooling maps throttle CPU and devfreq through thermal polling");
 	__atomic_store_n(&test.temp[0],78000,__ATOMIC_RELAXED);
 	__atomic_store_n(&test.temp[1],78000,__ATOMIC_RELAXED);
-	task_msleep(50);
+	mutex_lock_uninterruptible(&thermal_registry_lock);
+	for(thermal_zone*zone=thermal_zones;zone;zone=zone->next)
+		if(zone->sensor==&test.sensor)(void)thermal_update_zone(zone);
+	mutex_unlock(&thermal_registry_lock);
 	check(cpu_rate()==LOW&&wait_device(LOW),"thermal hysteresis retains cooling below trip temperature");
 	__atomic_store_n(&test.temp[0],20000,__ATOMIC_RELAXED);
 	__atomic_store_n(&test.temp[1],20000,__ATOMIC_RELAXED);
@@ -589,6 +598,7 @@ static struct{
 	thermal_cooling_device cooling[SLOW_ZONES];
 	char names[SLOW_ZONES][32],cooling_names[SLOW_ZONES][32];
 	unsigned reads[SLOW_ZONES],done,state[SLOW_ZONES];
+	completion entered,release;
 	bool fail;
 }slow;
 
@@ -596,7 +606,8 @@ static int slow_temperature(thermal_device*t,unsigned channel,int*temp){
 	(void)t;
 	__atomic_add_fetch(&slow.reads[channel],1U,__ATOMIC_RELEASE);
 	if(!channel&&__atomic_load_n(&slow.fail,__ATOMIC_ACQUIRE)){
-		task_msleep(500);
+		complete(&slow.entered);
+		selftest_wait_completion(&slow.release);
 		__atomic_add_fetch(&slow.done,1U,__ATOMIC_RELEASE);
 		return ETIMEDOUT;
 	}
@@ -632,6 +643,8 @@ static int slow_setup(bool downstream){
 	slow.trees[downstream]=slow.tree;
 	memset(slow.reads,0,sizeof(slow.reads));
 	slow.done=0;
+	completion_init(&slow.entered,"thermal-slow-entered");
+	completion_init(&slow.release,"thermal-slow-release");
 	if(fdt_create_empty_tree(slow.tree,sizeof(slow.storage[0])))return EINVAL;
 	for(unsigned i=0;i<SLOW_ZONES;i++){
 		snprintf(slow.names[i],sizeof(slow.names[i]),"thermal-slow-%u",i);
@@ -666,13 +679,12 @@ static int slow_setup(bool downstream){
 	return 0;
 }
 
-static bool wait_count(unsigned*value,unsigned count,unsigned timeout){
-	uint64_t until=timer_read_milliseconds()+timeout;
-	do{
-		if(__atomic_load_n(value,__ATOMIC_ACQUIRE)>=count)return true;
+static bool wait_count(unsigned*value,unsigned count){
+	selftest_wait_while_state(__atomic_load_n(value,__ATOMIC_ACQUIRE)<count,
+		"count=%u expected=%u",__atomic_load_n(value,__ATOMIC_ACQUIRE),count){
 		task_msleep(1);
-	}while(timer_read_milliseconds()<until);
-	return false;
+	}
+	return true;
 }
 
 static void thermal_slow_tests(bool downstream){
@@ -680,7 +692,7 @@ static void thermal_slow_tests(bool downstream){
 	if(!check(!slow_setup(downstream),"build slow sensor thermal zones"))return;
 	__atomic_store_n(&slow.fail,true,__ATOMIC_RELEASE);
 	if(!check(!thermal_device_register(&slow.sensor[0]),"register blocking thermal sensor"))return;
-	if(!check(wait_count(&slow.reads[0],1,2000),"fake sensor starts a 500 ms read"))goto out;
+	if(!check(!selftest_wait_completion(&slow.entered),"fake sensor starts a controlled blocked read"))goto out;
 	for(unsigned i=1;i<SLOW_ZONES;i++){
 		check(!thermal_device_register(&slow.sensor[i]),"register another zone during a blocked read");
 	}
@@ -690,21 +702,69 @@ static void thermal_slow_tests(bool downstream){
 	log_info("thermal registration: %u zones (%s)",SLOW_ZONES,downstream?"downstream":"mainline");
 	check(!__atomic_load_n(&slow.done,__ATOMIC_ACQUIRE),
 		"zone and cooling registration never wait for an active sensor read");
-	if(!check(wait_count(&slow.done,2,5000),"failing sensor retries after its initial backoff"))goto out;
+	__atomic_store_n(&slow.fail,false,__ATOMIC_RELEASE);
+	complete(&slow.release);
+	if(!check(wait_count(&slow.done,1),"released sensor returns its read error"))goto out;
 	healthy=__atomic_load_n(&slow.reads[1],__ATOMIC_ACQUIRE);
 	reads=__atomic_load_n(&slow.reads[0],__ATOMIC_ACQUIRE);
-	task_msleep(300);
-	check(__atomic_load_n(&slow.reads[0],__ATOMIC_ACQUIRE)==reads&&
-		__atomic_load_n(&slow.reads[1],__ATOMIC_ACQUIRE)>healthy,
-		"failed zone backs off while healthy zones continue polling");
-	__atomic_store_n(&slow.fail,false,__ATOMIC_RELEASE);
-	check(wait_count(&slow.reads[0],reads+2,4000),"recovered sensor clears backoff and resumes normal polling");
+	check(wait_count(&slow.reads[1],healthy+2),
+		"healthy zones continue polling after another zone fails");
+	mutex_lock_uninterruptible(&thermal_registry_lock);
+	for(thermal_zone*zone=thermal_zones;zone;zone=zone->next)
+		if(zone->sensor==&slow.sensor[0])zone->retry_at=0;
+	mutex_unlock(&thermal_registry_lock);
+	thermal_device_update(&slow.sensor[0]);
+	check(wait_count(&slow.reads[0],reads+2),"recovered sensor clears backoff and resumes normal polling");
 out:
 	__atomic_store_n(&slow.fail,false,__ATOMIC_RELEASE);
+	complete(&slow.release);
 	for(unsigned i=0;i<SLOW_ZONES;i++){
 		if(slow.cooling[i].registered)check(!thermal_cooling_device_unregister(&slow.cooling[i]),"remove slow-test cooling");
 		if(slow.sensor[i].registered)check(!thermal_device_unregister(&slow.sensor[i]),"remove slow-test sensor");
 	}
+}
+
+struct thermal_retry_fixture{unsigned reads;int error;};
+
+static int retry_temperature(thermal_device*sensor,unsigned channel,int*temp){
+	struct thermal_retry_fixture*retry=sensor->private;
+	(void)channel;
+	retry->reads++;
+	*temp=20000;
+	return retry->error;
+}
+
+static void thermal_retry_tests(void){
+	static const thermal_ops ops={.get_temp=retry_temperature};
+	struct thermal_retry_fixture retry={.error=ETIMEDOUT};
+	thermal_device sensor={.name="thermal-retry",.ops=&ops,.private=&retry,
+		.channels=1,.registered=true};
+	thermal_zone zone={.name="retry-test",.sensor=&sensor,.polling_delay_ms=10};
+	uint64_t start=timer_read_milliseconds();
+	unsigned delay;
+	mutex_init(&sensor.lock,"thermal-retry");
+	delay=thermal_update_zone(&zone);
+	check(delay==THERMAL_POLL_DEFAULT_MS&&retry.reads==1&&zone.read_error_reported,
+		"a failed read starts the full initial backoff");
+	check(zone.retry_at>=start+delay,"backoff starts after the failed read");
+	zone.retry_at=UINT64_MAX;
+	check(thermal_update_zone(&zone)>0&&retry.reads==1,
+		"a zone before its retry deadline does not read the sensor");
+	zone.retry_at=0;
+	check(thermal_update_zone(&zone)==2*THERMAL_POLL_DEFAULT_MS&&retry.reads==2,
+		"failing sensor retries after its initial backoff and doubles the delay");
+	zone.retry_at=0;
+	zone.retry_delay_ms=THERMAL_RETRY_MAX_MS;
+	check(thermal_update_zone(&zone)==THERMAL_RETRY_MAX_MS&&retry.reads==3,
+		"repeated failures cap their backoff");
+	retry.error=0;
+	zone.retry_at=0;
+	check(thermal_update_zone(&zone)==10&&retry.reads==4&&
+		!zone.read_error_reported&&!zone.retry_delay_ms,
+		"a recovered sensor clears the error and restores the polling delay");
+	retry.error=ETIMEDOUT;
+	check(thermal_update_zone(&zone)==THERMAL_POLL_DEFAULT_MS&&retry.reads==5,
+		"a later failure starts with the initial backoff again");
 }
 
 static void atomic_tests(void){
@@ -891,6 +951,7 @@ out:
 	if(test.domain)(void)cpufreq_domain_unregister(test.domain);
 	thermal_slow_tests(false);
 	thermal_slow_tests(true);
+	thermal_retry_tests();
 	log_info("DVFS self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }
