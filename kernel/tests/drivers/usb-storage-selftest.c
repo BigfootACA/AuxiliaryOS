@@ -6,9 +6,12 @@
 #include<string.h>
 #include<kernel/core/log.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/usb/usb.h>
+#include"../../drivers/storage/scsi/usb-uas/uas-protocol.h"
 #include"../../drivers/usb/gadget/storage/storage.h"
 
 static unsigned passed,failed;
+extern usb_driver uas_driver;
 
 static void check(bool ok,const char*what){
 	if(ok)passed++,log_debug("pass: %s",what);
@@ -642,6 +645,19 @@ out:
 	free(port);
 }
 
+static void test_uas_stream_unsupported(void){
+	static const usb_hcd_ops no_streams={};
+	const usb_device_id id={USB_INTERFACE_INFO(USB_CLASS_MASS_STORAGE,0x06,0x62)};
+	device dev={0};
+	usb_hcd hcd={.ops=&no_streams,.dev=&dev};
+	usb_device udev={.bus=&hcd.bus,.speed=USB_SPEED_SUPER};
+	usb_interface interface={.udev=&udev,.driver=&uas_driver};
+	hcd.bus.hcd=&hcd;
+	check(uas_driver.registered,"find the registered USB UAS driver");
+	if(uas_driver.registered)check(uas_driver.probe(&interface,&id)==ENOTSUP,
+		"UAS rejects a streamless HCD before endpoint discovery");
+}
+
 static void test_control(void){
 	ipcbus_kconn*conn=NULL;
 	ipcbus_writer w;
@@ -697,6 +713,7 @@ static int storage_selftest(void){
 	test_bot();
 	test_uas_decode();
 	test_uas();
+	test_uas_stream_unsupported();
 	test_block_claim();
 	test_control();
 	clear_attention(0);

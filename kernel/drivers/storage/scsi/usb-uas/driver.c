@@ -209,6 +209,7 @@ static int uas_probe(usb_interface*interface,const usb_device_id*id){
 	(void)id;
 	if(unlikely(!udev||udev->speed<USB_SPEED_SUPER))return ENOTSUP;
 	if(unlikely(!hcd||!hcd->dev))return ENODEV;
+	if(unlikely(!hcd->ops||!hcd->ops->alloc_streams))return ENOTSUP;
 	if(unlikely(!(host=scsi_host_alloc(&uas_template,sizeof(usb_uas)))))return errno?:ENOMEM;
 	uas=host->hostdata;
 	uas->interface=interface,uas->host=host,uas->next_tag=1;
@@ -275,7 +276,7 @@ static const usb_device_id uas_ids[]={
 	{},
 };
 
-static usb_driver uas_driver={
+usb_driver uas_driver={
 	.name="usb-uas",
 	.id_table=uas_ids,
 	.probe=uas_probe,
