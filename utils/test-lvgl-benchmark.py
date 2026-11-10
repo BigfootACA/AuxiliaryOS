@@ -17,7 +17,7 @@ import time
 SCENE_COUNT = 16
 SCENE_KEYS = {
     "index", "name", "valid", "samples", "cpu_percent", "fps",
-    "render_us", "flush_us", "total_us",
+    "render_us", "flush_us", "total_us", "cpu_us_per_frame",
 }
 
 
@@ -218,6 +218,7 @@ def check_result(result, requested, count=SCENE_COUNT, repeats=1, first=0, size=
         assert set(scene) == SCENE_KEYS
         assert scene["valid"] and scene["samples"] > 0
         assert scene["cpu_percent"] > 0
+        assert scene["cpu_us_per_frame"] > 0
         assert scene["fps"] > 0
         assert scene["render_us"] > 0
         assert scene["flush_us"] > 0
@@ -225,6 +226,7 @@ def check_result(result, requested, count=SCENE_COUNT, repeats=1, first=0, size=
     total = result["total"]
     assert total["elapsed_ms"] > 0
     assert total["cpu_percent"] > 0
+    assert total["cpu_us_per_frame"] > 0
     assert total["fps"] > 0
     assert total["render_us"] > 0
     assert total["flush_us"] > 0
