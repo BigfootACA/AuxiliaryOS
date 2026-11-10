@@ -6,7 +6,10 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/time/clocksource.h>
 #include<kernel/time/timer.h>
+#include<kernel/core/log.h>
+#include<kernel/core/kernel.h>
 #include<kernel/task/task-api.h>
+#include"clocksource-checks.h"
 
 static uint64_t fake_raw;
 static clocksource*source_before_fake;
@@ -23,19 +26,37 @@ static uint64_t fake_read(clocksource*source){
 	return __atomic_load_n(&fake_raw,__ATOMIC_RELAXED);
 }
 
+static uint64_t reference_milliseconds(uint64_t start,uint64_t end){
+	uint64_t ticks=(end-start)&source_before_fake->mask;
+	uint64_t frequency=source_before_fake->frequency;
+	return ticks/frequency*1000+(ticks%frequency)*1000/frequency;
+}
+
+static uint64_t observed_ns(void){
+	timespec ts;
+	if(!timer_read_timespec(&ts))
+		panic("selftest clocksource observation failed: last state=no timespec");
+	return (uint64_t)ts.tv_sec*1000000000+(uint64_t)ts.tv_nsec;
+}
+
 static int clocksource_read_worker(void*arg){
 	clocksource_read_race*race=arg;
+	uint64_t reference=source_before_fake->read(source_before_fake);
 	uint64_t previous=timer_read_milliseconds();
 	timespec previous_ts,now_ts;
 	bool have_ts=timer_read_timespec(&previous_ts);
+	selftest_wait wait=selftest_wait_begin("clocksource reader stop",__FILE__,__LINE__);
 	if(!have_ts)
 		__atomic_store_n(&race->failed,true,__ATOMIC_RELEASE);
 	__atomic_store_n(&race->started,true,__ATOMIC_RELEASE);
 	while(!__atomic_load_n(&race->stop,__ATOMIC_ACQUIRE)){
+		uint64_t reference_before=source_before_fake->read(source_before_fake);
 		uint64_t now=timer_read_milliseconds();
-		if(now<previous||now-previous>10000)
+		uint64_t reference_after=source_before_fake->read(source_before_fake);
+		if(now<previous||now-previous>reference_milliseconds(reference,reference_after)+4296)
 			__atomic_store_n(&race->failed,true,__ATOMIC_RELEASE);
 		previous=now;
+		reference=reference_before;
 		if(!timer_read_timespec(&now_ts))
 			__atomic_store_n(&race->failed,true,__ATOMIC_RELEASE);
 		else{
@@ -46,6 +67,8 @@ static int clocksource_read_worker(void*arg){
 			previous_ts=now_ts;
 			have_ts=true;
 		}
+		selftest_wait_check(&wait,true,"stop=%u failed=%u last_ms=%llu",
+			race->stop,race->failed,(unsigned long long)now);
 		task_yield();
 	}
 	return 0;
@@ -53,9 +76,14 @@ static int clocksource_read_worker(void*arg){
 
 static bool time_advances(void){
 	uint64_t before=timer_read_milliseconds();
-	for(uint64_t i=0;i<1000000;i++)
-		if(timer_read_milliseconds()>before)return true;
-	return false;
+	selftest_wait wait=selftest_wait_begin("clocksource milliseconds advance",__FILE__,__LINE__);
+	uint64_t now;
+	while((now=timer_read_milliseconds())<=before){
+		selftest_wait_check(&wait,true,"before_ms=%llu now_ms=%llu",
+			(unsigned long long)before,(unsigned long long)now);
+		task_yield();
+	}
+	return true;
 }
 
 static int run(void){
@@ -94,7 +122,7 @@ static int run(void){
 		};
 		clocksource_read_race race={0};
 		task*reader;
-		uint64_t before=timer_read_milliseconds(),base=0,fake_ms=0;
+		uint64_t base=0,fake_ms=0;
 		int failed=0,joined;
 		bool registered=false;
 		reader=task_create_kernel_ex("clocksource-read-race",
@@ -104,30 +132,49 @@ static int run(void){
 			task_free(reader);
 			return EIO;
 		}
-		while(!__atomic_load_n(&race.started,__ATOMIC_ACQUIRE))
+		selftest_wait_while_state(!__atomic_load_n(&race.started,__ATOMIC_ACQUIRE),
+			"reader_started=%u",__atomic_load_n(&race.started,__ATOMIC_ACQUIRE))
 			task_yield();
 		task_msleep(1);
 		__atomic_store_n(&fake_raw,1,__ATOMIC_RELAXED);
+		uint64_t reference=source_before_fake->read(source_before_fake);
+		uint64_t before_ns=observed_ns();
 		if(clocksource_register(&source))failed=1;
 		else{
 			registered=true;
 			if(clocksource_get_current()!=&source)failed=1;
 			base=clocksource_elapsed();
+			uint64_t frozen_ns=observed_ns();
+			uint64_t native=source_before_fake->read(source_before_fake);
+			uint64_t quantum=(1000000000+source_before_fake->frequency-1)/source_before_fake->frequency;
+			uint64_t ticks=(native-reference)&source_before_fake->mask;
+			if(frozen_ns!=base||!clocksource_test_bracket(before_ns,frozen_ns,
+				clocksource_test_nanoseconds(ticks,source_before_fake->frequency),quantum))failed=1;
 			__atomic_store_n(&fake_raw,0xffffffff,__ATOMIC_RELAXED);
 			if(clocksource_elapsed()!=base+0xfffffffe)failed=1;
 			__atomic_store_n(&fake_raw,1,__ATOMIC_RELAXED);
 			if(clocksource_elapsed()!=base+0x100000000)failed=1;
 			fake_ms=timer_read_milliseconds();
-			if(fake_ms<before||fake_ms-before>5000)failed=1;
+			uint64_t wrapped_ns=observed_ns();
+			if(!clocksource_test_wrap(base,wrapped_ns,fake_ms)){
+				log_error("FAIL: fake wrap elapsed: base=%llu ns=%llu ms=%llu expected_delta=%llu",
+					(unsigned long long)base,(unsigned long long)wrapped_ns,
+					(unsigned long long)fake_ms,(unsigned long long)UINT64_C(0x100000000));
+				failed=1;
+			}
+			reference=source_before_fake->read(source_before_fake);
 			if(clocksource_unregister(&source))failed=1;
 			else registered=false;
 			if(clocksource_get_current()!=source_before_fake)failed=1;
-			uint64_t restored=timer_read_milliseconds();
-			if(restored<fake_ms||restored-before>10000)failed=1;
+			uint64_t restored=observed_ns();
+			native=source_before_fake->read(source_before_fake);
+			ticks=(native-reference)&source_before_fake->mask;
+			if(!clocksource_test_bracket(wrapped_ns,restored,
+				clocksource_test_nanoseconds(ticks,source_before_fake->frequency),quantum))failed=1;
 		}
 		if(registered&&clocksource_unregister(&source))failed=1;
 		__atomic_store_n(&race.stop,true,__ATOMIC_RELEASE);
-		joined=task_join(reader,NULL);
+		joined=selftest_task_join(reader,NULL);
 		if(failed||joined||__atomic_load_n(&race.failed,__ATOMIC_ACQUIRE))
 			return EIO;
 	}
