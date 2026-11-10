@@ -21,6 +21,9 @@ typedef struct model{
 	unsigned fault_selects;
 	unsigned report_reads,report_writes;
 	unsigned whereamis,rptr_reads;
+	adreno_reg hwcg_writes[128];
+	unsigned hwcg_count;
+	bool trace_hwcg;
 	unsigned irq_mmio_after_latch;
 	bool reporting,latch_on_read,monitor_irq;
 	bool drop_snapshot,gx_off,secure_pending;
@@ -285,6 +288,12 @@ static void read_register(void*context,uint32_t reg,uint32_t value){
 }
 static void written(void*context,uint32_t reg,uint32_t value){
 	model*m=context;
+	if(m->trace_hwcg&&(reg==0xaeU||reg==0x1a880U||
+		(reg>=0xb0U&&reg<=0x12fU)||(reg>=0x23b09U&&reg<=0x23b0bU))){
+		if(m->hwcg_count<ARRAY_SIZE(m->hwcg_writes))
+			m->hwcg_writes[m->hwcg_count]=(adreno_reg){reg,value};
+		m->hwcg_count++;
+	}
 	if(m->monitor_irq&&m->exec.irq_error)m->irq_mmio_after_latch++;
 	if(m->reporting)m->report_writes++;
 	if(reg==0x908U){
@@ -316,6 +325,8 @@ static void written(void*context,uint32_t reg,uint32_t value){
 		m->regs[0x903U]=BIT(1);
 	}
 	if(reg==A6_CP_SQE_CNTL&&value==1U){
+		if(m->trace_hwcg&&m->cfg.hwcg&&
+			((m->hwcg_count!=111U&&m->hwcg_count!=3U)||m->regs[0xaeU]!=0x8aa8aa02U))m->bad++;
 		if(m->exec.has_whereami&&
 			(m->regs[AD_CP_RPTR_ADDR]!=(uint32_t)(m->cfg.memstore.iova+8U)||
 			m->regs[AD_CP_RPTR_ADDR+1U]!=(m->cfg.memstore.iova+8U)>>32||
@@ -529,6 +540,47 @@ static bool fault_capture(model*m){
 		valid=!adreno_exec_abort(&m->exec)&&valid;
 	}
 	free(large);
+	return valid;
+}
+static bool hwcg_control(model*m){
+	const adreno_info*original=m->cfg.info;
+	adreno_info invalid=*original;
+	adreno_hwcg_data short_data={.start=original->hwcg_data->start,.end=original->hwcg_data->start+4U};
+	invalid.hwcg_data=&short_data;
+	m->cfg.hwcg=true,m->cfg.info=&invalid;
+	bool valid=adreno_exec_init(&m->exec,&m->cfg)==EINVAL&&!m->power;
+	m->cfg.info=original;
+	if(!valid)goto out;
+	m->trace_hwcg=true,m->hwcg_count=0U,m->regs[0x1a880U]=0xa5U,m->regs[0xaeU]=0U;
+	valid=!adreno_exec_start(&m->exec)&&!m->bad&&m->hwcg_count==111U&&
+		m->hwcg_writes[0].reg==0x23b09U&&m->hwcg_writes[0].value==0x20202U&&
+		m->hwcg_writes[1].reg==0x23b0aU&&m->hwcg_writes[1].value==0x10111U&&
+		m->hwcg_writes[2].reg==0x23b0bU&&m->hwcg_writes[2].value==0x5555U&&
+		m->hwcg_writes[3].reg==0x1a880U&&m->hwcg_writes[3].value==0xa4U&&
+		m->hwcg_writes[109].reg==0x1a880U&&m->hwcg_writes[109].value==0xa5U&&
+		m->hwcg_writes[110].reg==0xaeU&&m->hwcg_writes[110].value==0x8aa8aa02U;
+	int length;
+	const fdt32_t*values=fdt_getprop(original->hwcg_data->start,0,"register-values",&length);
+	valid=valid&&values&&length==105*8;
+	for(unsigned i=0;i<105U&&valid;i++)
+		valid=m->hwcg_writes[i+4U].reg==fdt32_to_cpu(values[i*2U])&&
+			m->hwcg_writes[i+4U].value==fdt32_to_cpu(values[i*2U+1U]);
+	if(!valid)goto out;
+	m->hwcg_count=0U;
+	valid=!adreno_gen6_hwcg(&m->exec,true)&&m->hwcg_count==3U&&m->regs[0x1a880U]==0xa5U;
+	m->hwcg_count=0U;
+	valid=valid&&!adreno_gen6_hwcg(&m->exec,false)&&m->hwcg_count==111U&&
+		!m->regs[0xaeU]&&!m->regs[0x23b09U]&&!m->regs[0x23b0aU]&&!m->regs[0x23b0bU]&&
+		m->regs[0x1a880U]==0xa5U;
+	for(unsigned i=0;i<105U&&valid;i++)valid=!m->regs[fdt32_to_cpu(values[i*2U])];
+	m->trace_hwcg=false,m->collapse_gx=true;
+	valid=valid&&!adreno_exec_stop(&m->exec)&&!m->regs[0xaeU];
+	m->trace_hwcg=true,m->hwcg_count=0U;
+	valid=valid&&!adreno_exec_start(&m->exec)&&!m->bad&&m->hwcg_count==111U&&
+		m->regs[0xaeU]==0x8aa8aa02U&&m->regs[0x10bU]==0x22222222U;
+out:
+	m->trace_hwcg=false,m->cfg.hwcg=false,m->collapse_gx=false;
+	if(m->exec.power_on&&adreno_exec_abort(&m->exec))valid=false;
 	return valid;
 }
 static bool copy_restart(model*m){
@@ -877,6 +929,7 @@ static int adreno_a630_selftest(void){
 		m->time-before>=10U&&m->time-before<=30U,
 		"bound an acknowledged OOB with GX off before aperture or CP MMIO");
 	m->gx_off=false;
+	check(hwcg_control(m),"initialize CGC and HWCG in order, toggle it, and restore after GX collapse");
 	check(copy_restart(m),"copy paint restores GX state and pixels after zero through eight power cycles");
 	check(copy_stress(m),"randomized first and reused submissions survive GX retention and collapse");
 	check(sqe_protocol(m),"select old/new SQE RPTR protocols across version boundaries, wrapping and restart");

@@ -17,6 +17,7 @@ static int validate(const adreno_exec_config*cfg){
 	if(!adreno_memory_valid(&cfg->sqe,4U,4096U,legacy)||
 		!adreno_memory_valid(&cfg->ring,32768U,4096U,legacy)||
 		!adreno_memory_valid(&cfg->memstore,4096U,4096U,legacy))return ERANGE;
+	if(cfg->hwcg)return legacy?adreno_gen6_hwcg_validate(cfg->info->hwcg_data):ENOTSUP;
 	return legacy?0:adreno_block_memory_valid(cfg);
 }
 bool adreno_gen6_sqe_has_whereami(const void*data,size_t size){
@@ -70,8 +71,12 @@ static int cp_start(adreno_exec*exec){
 		log_info("Adreno SQE version %#x RPTR %s",version&0xfffU,exec->has_whereami?"shadow":"register");
 	}
 	if((error=adreno_poll(exec,A6_GMU_POWER,BIT(6),0U,10U)))return error;
-	for(unsigned i=0;i<cfg->info->init_count;i++)
-		if((error=adreno_write(exec,cfg->info->init[i].reg,cfg->info->init[i].value)))return error;
+	for(unsigned i=0;i<cfg->info->init_count;i++){
+		if(cfg->hwcg&&cfg->info->init[i].reg==0xaeU){
+			if((error=adreno_gen6_hwcg(exec,true)))return error;
+			log_info("Adreno HWCG enabled before CP startup");
+		}else if((error=adreno_write(exec,cfg->info->init[i].reg,cfg->info->init[i].value)))return error;
+	}
 	if((error=adreno_write64(exec,0xf800U,0U))||
 		(error=adreno_write(exec,0xf802U,0U))||
 		(error=adreno_write64(exec,0xe05U,UINT64_C(0x1fffffffff000)+0xfc0U))||

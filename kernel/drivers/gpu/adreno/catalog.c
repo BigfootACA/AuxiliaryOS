@@ -24,6 +24,7 @@ static const adreno_binding_info gen8_binding={
 static const adreno_info catalog[]={
 	{
 		.compatible="qcom,adreno-630.1",.chipid=0x06030001U,.gmu_chipid=0x06030100U,
+		.hwcg_data=&adreno_a630_hwcg_data,
 		.family=ADRENO_6XX_GEN1,.gmu=ADRENO_GMU_LEGACY,.hfi_version=1U,.zap_resume=true,
 		.gmem=0x100000U,.gmem_base=0x100000U,.highest_bank_bit=15U,.iova_reserved_low=0x1000000U,
 		.init=a630_init,.init_count=ARRAY_SIZE(a630_init),
@@ -37,6 +38,7 @@ static const adreno_info catalog[]={
 	},
 	{
 		.compatible="qcom,adreno-630.2",.chipid=0x06030002U,.gmu_chipid=0x06030200U,
+		.hwcg_data=&adreno_a630_hwcg_data,
 		.family=ADRENO_6XX_GEN1,.gmu=ADRENO_GMU_LEGACY,.hfi_version=1U,.zap_resume=true,
 		.gmem=0x100000U,.gmem_base=0x100000U,.highest_bank_bit=15U,.iova_reserved_low=0x1000000U,
 		.init=a630_init,.init_count=ARRAY_SIZE(a630_init),

@@ -114,6 +114,7 @@ int adreno_exec_init(adreno_exec*exec,const adreno_exec_config*cfg){
 		!cfg->ops->zap||!cfg->ops->reset||!cfg->ops->release||!cfg->firmware||
 		!cfg->firmware_size||!cfg->mmio_count||cfg->mmio_count>ARRAY_SIZE(cfg->mmio))return EINVAL;
 	if((error=backend->validate(cfg)))return error;
+	if(cfg->hwcg&&!cfg->info->hwcg_data)return ENOTSUP;
 	if(!adreno_memory_valid(&cfg->ring,32768U,4096U,false)||cfg->ring.size!=32768U||
 		!adreno_memory_valid(&cfg->memstore,4096U,4096U,false))return ERANGE;
 	memzero(exec,sizeof(*exec));

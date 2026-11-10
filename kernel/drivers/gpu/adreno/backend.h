@@ -15,6 +15,8 @@ typedef struct adreno_2d_op adreno_2d_op;
 typedef struct device device;
 typedef struct gfx2d_op gfx2d_op;
 typedef struct adreno_reg{uint32_t reg,value;}adreno_reg;
+typedef struct adreno_hwcg_data{const uint8_t*start,*end;}adreno_hwcg_data;
+extern const adreno_hwcg_data adreno_a630_hwcg_data;
 typedef struct adreno_gfx2d_ops{
 	int(*prepare_engine)(adreno_exec*exec,device*dev);
 	int(*test_batch)(adreno_exec*exec,const gfx2d_op*ops,size_t count);
@@ -95,6 +97,7 @@ typedef struct adreno_info{
 	unsigned protect_count;
 	unsigned protect_slots;
 	const adreno_reg*hwcg,*gbif;
+	const adreno_hwcg_data*hwcg_data;
 	unsigned hwcg_count,gbif_count;
 	uint32_t gmu_cgc;
 	const uint32_t*bw_table;
