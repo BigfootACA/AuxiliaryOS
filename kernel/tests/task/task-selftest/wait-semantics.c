@@ -11,7 +11,6 @@
 #include<kernel/task/signal.h>
 #include<kernel/task/handoff.h>
 #include<kernel/time/timer.h>
-#include<kernel/mm/notifier.h>
 #include<kernel/mm/vma.h>
 #include<kernel/task/task.h>
 #include<kernel/task/task-api.h>
@@ -52,22 +51,23 @@ typedef struct futex_remap_state{
 	mm_struct*mm;
 	file*backing;
 	uintn_t address;
-	mm_notifier notifier;
-	volatile bool stop;
-	bool mapped;
 	unsigned reads;
 	unsigned atomic_reads;
+	unsigned iterations,remaps;
+	bool remap_failed;
 }futex_remap_state;
 
 static bool wait_for_waiter(task*worker,wait_queue*queue){
-	uint64_t deadline=timer_read_milliseconds()+1000;
+	selftest_wait wait=selftest_wait_begin("worker enters expected wait queue",__FILE__,__LINE__);
 	for(;;){
 		bool sleeping;
 		sched_lock_acquire();
 		sleeping=worker&&worker->state==TASK_SLEEP&&worker->waiting==queue;
+		unsigned state=worker?(unsigned)worker->state:UINT_MAX;
+		void*waiting=worker?worker->waiting:NULL;
 		sched_lock_release();
 		if(sleeping)return true;
-		if(timer_read_milliseconds()>=deadline)return false;
+		selftest_wait_check(&wait,true,"task=%p state=%u waiting=%p expected=%p",worker,state,waiting,queue);
 		task_msleep(1);
 	}
 }
@@ -88,7 +88,6 @@ static int futex_remap_read(file*f,void*buffer,size_t length,size_t*reads,off_t*
 	futex_remap_state*state=f->private;
 	memset(buffer,0,length);
 	if(!sched_can_block())__atomic_add_fetch(&state->atomic_reads,1,__ATOMIC_RELAXED);
-	else task_msleep(1);
 	__atomic_add_fetch(&state->reads,1,__ATOMIC_RELAXED);
 	*reads=length;
 	if(pos)*pos+=length;
@@ -97,24 +96,19 @@ static int futex_remap_read(file*f,void*buffer,size_t length,size_t*reads,off_t*
 
 static const file_operations futex_remap_ops={.read=futex_remap_read};
 
-static int futex_remap_start(mm_notifier*subscription,const mm_invalidation*range){
-	(void)subscription;
-	(void)range;
-	return 0;
+static int futex_remap(futex_remap_state*state){
+	int r=mm_unmap_area(state->mm,state->address,PAGE_SIZE);
+	if(!r)r=mm_map_area(state->mm,state->address,PAGE_SIZE,VM_READ,
+		VM_PRIVATE,state->backing,0);
+	return r;
 }
 
-static void futex_remap_end(mm_notifier*subscription,const mm_invalidation*range){
-	uint64_t deadline;
-	(void)subscription;
-	if(range->event!=MM_INVALIDATE_POPULATE)return;
-	deadline=timer_read_milliseconds()+1;
-	while(timer_read_milliseconds()<deadline)cpu_relax();
+static void futex_remap_prefault(mm_struct*mm,uintn_t address,void*data){
+	futex_remap_state*state=data;
+	if(mm!=state->mm||address!=state->address||futex_remap(state))
+		state->remap_failed=true;
+	else state->remaps++;
 }
-
-static const mm_notifier_ops futex_remap_notifier_ops={
-	.start=futex_remap_start,
-	.end=futex_remap_end,
-};
 
 static int completion_race_waiter(void*argument){
 	completion_race_state*state=argument;
@@ -151,29 +145,14 @@ static int futex_remap_futex_worker(void*argument){
 	if(!current)return EINVAL;
 	current->mm=mm_ref(state->mm);
 	for(unsigned i=0;i<FUTEX_REMAP_ITERATIONS;i++){
+		if(futex_remap(state))break;
 		int r=(int)syscall_dispatch(SYS_futex,state->address,FUTEX_WAIT,1,0,0,0);
-		if(r!=-EAGAIN&&r!=-EFAULT)break;
-		if(!(i%32))task_yield();
+		if(r!=-EAGAIN)break;
+		state->iterations++;
 	}
 	current->mm=NULL;
 	mm_unref(state->mm);
-	return 0;
-}
-
-static int futex_remap_worker(void*argument){
-	futex_remap_state*state=argument;
-	while(!__atomic_load_n(&state->stop,__ATOMIC_ACQUIRE)){
-		if(state->mapped){
-			if(!mm_unmap_area(state->mm,state->address,PAGE_SIZE))
-				state->mapped=false;
-		}else{
-			if(!mm_map_area(state->mm,state->address,PAGE_SIZE,VM_READ,
-				VM_PRIVATE,state->backing,0))
-				state->mapped=true;
-		}
-		task_yield();
-	}
-	return 0;
+	return state->iterations==FUTEX_REMAP_ITERATIONS?0:EIO;
 }
 
 static int interruptible_waiter(void*argument){
@@ -332,9 +311,9 @@ static int futex_prefault_self_test(void){
 
 static int futex_remap_self_test(void){
 	futex_remap_state state={0};
-	task*futex_worker,*remap_worker;
-	int code=-1,joined,worker_code=-1;
-	bool futex_started=false,remap_started=false;
+	task*futex_worker;
+	int code=-1,joined;
+	bool futex_started=false;
 	if(!(state.mm=mm_new()))return ENOMEM;
 	if(!(state.backing=file_new())){
 		mm_unref(state.mm);
@@ -350,46 +329,26 @@ static int futex_remap_self_test(void){
 		mm_unref(state.mm);
 		return EIO;
 	}
-	state.mapped=true;
-	state.notifier=(mm_notifier){
-		.ops=&futex_remap_notifier_ops,
-		.private=&state,
-		.start=state.address,
-		.end=state.address+PAGE_SIZE,
-	};
-	if(mm_notifier_register(state.mm,&state.notifier)!=0){
-		file_unref(state.backing);
-		mm_unref(state.mm);
-		return EIO;
-	}
+	state.mm->futex_test_prefault=futex_remap_prefault;
+	state.mm->futex_test_data=&state;
 	futex_worker=task_create_kernel_ex("futex-remap-wait",futex_remap_futex_worker,
 		&state,TASK_PRIORITY_DEFAULT,false);
-	remap_worker=task_create_kernel_ex("futex-remap-map",futex_remap_worker,
-		&state,TASK_PRIORITY_DEFAULT,false);
-	if(!futex_worker||!remap_worker||task_start(futex_worker)!=0)goto fail;
+	if(!futex_worker||task_start(futex_worker)!=0)goto fail;
 	futex_started=true;
-	if(task_start(remap_worker)!=0)goto fail;
-	remap_started=true;
 	joined=task_join(futex_worker,&code);
-	__atomic_store_n(&state.stop,true,__ATOMIC_RELEASE);
-	(void)task_join(remap_worker,&worker_code);
-	mm_notifier_unregister(&state.notifier);
-	check(joined==0&&code==0,"futex remap stress completes");
-	check(state.reads>0,"the remapped futex mapping is faulted outside the bucket lock");
+	bool complete=joined==0&&code==0&&!state.remap_failed&&
+		state.remaps==FUTEX_REMAP_ITERATIONS;
+	check(complete,"all 2000 futex remap races complete after prefault and before bucket locking");
+	check(state.reads==2*FUTEX_REMAP_ITERATIONS,"every remapped futex word is faulted again outside the bucket lock");
 	check(state.atomic_reads==0,"no futex file read runs while the bucket lock is held");
 	file_unref(state.backing);
 	mm_unref(state.mm);
-	return joined==0&&code==0&&state.reads>0&&state.atomic_reads==0?0:EIO;
+	return complete&&state.reads==2*FUTEX_REMAP_ITERATIONS&&state.atomic_reads==0?0:EIO;
 fail:
-	if(remap_started){
-		__atomic_store_n(&state.stop,true,__ATOMIC_RELEASE);
-		(void)task_join(remap_worker,&worker_code);
-	}else if(remap_worker)task_free(remap_worker);
 	if(futex_started){
 		signal_send(futex_worker,SIGKILL,SI_KERNEL,0);
 		(void)task_join(futex_worker,&code);
 	}else if(futex_worker)task_free(futex_worker);
-	mm_notifier_unregister(&state.notifier);
 	file_unref(state.backing);
 	mm_unref(state.mm);
 	return EIO;

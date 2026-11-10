@@ -122,6 +122,9 @@ static int futex_wait_word(
 	wait_queue_entry entry[1];
 	futex_bucket*b;
 	futex_key key;
+#ifdef CONFIG_SCHED_SELFTEST
+	bool tested_prefault=false;
+#endif
 	futex_waiter waiter={
 		.node={NULL,NULL},
 		.wait=wait_queue_initiator("futex")
@@ -138,6 +141,12 @@ static int futex_wait_word(
 		if(unlikely(r==EAGAIN)){
 			spinlock_unlock(&b->lock);
 			if(unlikely(mm_populate_user(mm,addr)))return -EFAULT;
+#ifdef CONFIG_SCHED_SELFTEST
+			if(!tested_prefault&&mm->futex_test_prefault){
+				tested_prefault=true;
+				mm->futex_test_prefault(mm,addr,mm->futex_test_data);
+			}
+#endif
 			continue;
 		}
 		if(unlikely(r!=0)){

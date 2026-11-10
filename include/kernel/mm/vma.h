@@ -166,6 +166,10 @@ struct mm_struct{
 	size_t clone_walk_steps;
 	size_t lock_validation_steps;
 #endif
+#ifdef CONFIG_SCHED_SELFTEST
+	void(*futex_test_prefault)(struct mm_struct*,uintn_t,void*);
+	void*futex_test_data;
+#endif
 	/* Advances on every map, unmap and protection change. */
 	uint64_t map_generation;
 	// anonymous pages currently held in the bounded swap backend
