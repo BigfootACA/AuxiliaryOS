@@ -58,6 +58,9 @@ struct coherent_test {
 	bool scattered;
 	bool race;
 	bool windowed, mixed, truncated, payload_ownership;
+	bool pause_map, map_entered, release_map;
+	bool pause_translate, translate_entered, release_translate;
+	uint64_t pending_iova;
 };
 
 struct coherent_private {
@@ -163,6 +166,12 @@ static int coherent_map(iommu_domain *core, uint64_t iova, uint64_t physical,
 		return EIO;
 	if (!size || size % PAGE_SIZE || !(prot & IOMMU_READ))
 		return EINVAL;
+	if (test->pause_map) {
+		test->pending_iova = iova;
+		__atomic_store_n(&test->map_entered, true, __ATOMIC_RELEASE);
+		while (!__atomic_load_n(&test->release_map, __ATOMIC_ACQUIRE))
+			task_msleep(1);
+	}
 	for (unsigned int i = 0; i < COHERENT_TEST_PAGES; i++) {
 		if (!domain->pages[i].mapped)
 			free_slots++;
@@ -269,6 +278,13 @@ static size_t coherent_unmap(iommu_domain *core, uint64_t iova, size_t size)
 static uint64_t coherent_translate(iommu_domain *core, uint64_t iova)
 {
 	struct coherent_domain *domain = core->private;
+	struct coherent_test *test = domain->test;
+
+	if (test->pause_translate && iova == 0x65000) {
+		__atomic_store_n(&test->translate_entered, true, __ATOMIC_RELEASE);
+		while (!__atomic_load_n(&test->release_translate, __ATOMIC_ACQUIRE))
+			task_msleep(1);
+	}
 
 	for (unsigned int i = 0; i < COHERENT_TEST_PAGES; i++)
 		if (domain->pages[i].mapped && iova >= domain->pages[i].iova &&
@@ -730,6 +746,342 @@ out:
 	return r;
 }
 
+static int pending_mapper(void *arg)
+{
+	struct coherent_test *test = arg;
+
+	test->cpu = dma_alloc_noncontiguous(test->consumer_dev, test->size, &test->dma);
+	return test->cpu ? 0 : (errno ?: EIO);
+}
+
+struct detach_race {
+	struct coherent_test *test;
+	bool ready, go;
+};
+
+static int pending_detacher(void *arg)
+{
+	struct detach_race *race = arg;
+
+	__atomic_store_n(&race->ready, true, __ATOMIC_RELEASE);
+	while (!__atomic_load_n(&race->go, __ATOMIC_ACQUIRE))
+		task_yield();
+	return iommu_detach_device(race->test->consumer_dev);
+}
+
+static int pending_reservation_race(struct coherent_test *test)
+{
+	task *worker, *detacher = NULL;
+	struct detach_race race = { .test = test };
+	int r, joined, status, detach_status = 0;
+	bool entered = false, rejected = false, detach_started = false;
+
+	test->pause_map = true;
+	worker = task_create_kernel_ex("dma-pending-map", pending_mapper, test,
+				       TASK_PRIORITY_DEFAULT, false);
+	if (!worker)
+		return ENOMEM;
+	r = task_start(worker);
+	if (r) {
+		task_free(worker);
+		return r;
+	}
+	for (unsigned int i = 0; i < 2000; i++) {
+		if (__atomic_load_n(&test->map_entered, __ATOMIC_ACQUIRE)) {
+			entered = true;
+			break;
+		}
+		task_msleep(1);
+	}
+	if (entered) {
+		detacher = task_create_kernel_ex("dma-pending-detach", pending_detacher, &race,
+					       TASK_PRIORITY_DEFAULT, false);
+		if (detacher && !task_start(detacher)) {
+			detach_started = true;
+			for (unsigned int i = 0; i < 2000; i++) {
+				if (__atomic_load_n(&race.ready, __ATOMIC_ACQUIRE))
+					break;
+				task_msleep(1);
+			}
+			__atomic_store_n(&race.go, true, __ATOMIC_RELEASE);
+		} else if (detacher) task_free(detacher);
+		rejected = iommu_iova_to_phys_device(test->consumer_dev, test->pending_iova) ==
+			   UINT64_MAX && iommu_reserve_iova_device(test->consumer_dev,
+							     test->pending_iova, PAGE_SIZE) == EBUSY;
+		if (detach_started && task_join(detacher, &detach_status))
+			detach_status = EIO;
+	}
+	__atomic_store_n(&test->release_map, true, __ATOMIC_RELEASE);
+	joined = task_join(worker, &status);
+	test->pause_map = false;
+	if (joined)
+		return joined;
+	if (!coherent_check(test, entered && rejected && !status && detach_started &&
+			    detach_status == EBUSY,
+			    "pending DMA claim serializes reservation and detach"))
+		return EIO;
+	r = dma_free_coherent_checked(test->consumer_dev, test->size, test->cpu, test->dma);
+	if (!r)
+		test->cpu = NULL;
+	return r;
+}
+
+static int pending_direct_mapper(void *arg)
+{
+	struct coherent_test *test = arg;
+
+	return iommu_map_device(test->consumer_dev, 0x64000, 0x100000,
+				PAGE_SIZE, IOMMU_READ);
+}
+
+static int direct_reservation_race(struct coherent_test *test)
+{
+	task *worker;
+	int r, joined, status;
+	bool entered = false, rejected = false;
+
+	test->pause_map = true;
+	__atomic_store_n(&test->map_entered, false, __ATOMIC_RELEASE);
+	__atomic_store_n(&test->release_map, false, __ATOMIC_RELEASE);
+	worker = task_create_kernel_ex("iommu-pending-map", pending_direct_mapper, test,
+				       TASK_PRIORITY_DEFAULT, false);
+	if (!worker)
+		return ENOMEM;
+	r = task_start(worker);
+	if (r) {
+		task_free(worker);
+		return r;
+	}
+	for (unsigned int i = 0; i < 2000; i++) {
+		if (__atomic_load_n(&test->map_entered, __ATOMIC_ACQUIRE)) {
+			entered = true;
+			break;
+		}
+		task_msleep(1);
+	}
+	if (entered)
+		rejected = iommu_iova_to_phys_device(test->consumer_dev, 0x64000) ==
+			   UINT64_MAX && iommu_reserve_iova_device(test->consumer_dev,
+							     0x64000, PAGE_SIZE) == EBUSY;
+	__atomic_store_n(&test->release_map, true, __ATOMIC_RELEASE);
+	joined = task_join(worker, &status);
+	test->pause_map = false;
+	if (joined)
+		return joined;
+	if (!status && iommu_unmap_device(test->consumer_dev, 0x64000, PAGE_SIZE) != PAGE_SIZE)
+		return EIO;
+	return coherent_check(test, entered && rejected && !status,
+			      "pending direct map rejects an overlapping reservation") ? 0 : EIO;
+}
+
+static int pending_reserver(void *arg)
+{
+	struct coherent_test *test = arg;
+
+	return iommu_reserve_iova_device(test->consumer_dev, 0x65000, PAGE_SIZE);
+}
+
+static int reservation_first_race(struct coherent_test *test)
+{
+	task *worker;
+	int r, joined, status;
+	bool entered = false, rejected = false;
+
+	test->pause_translate = true;
+	worker = task_create_kernel_ex("iommu-pending-reserve", pending_reserver, test,
+				       TASK_PRIORITY_DEFAULT, false);
+	if (!worker)
+		return ENOMEM;
+	r = task_start(worker);
+	if (r) {
+		task_free(worker);
+		return r;
+	}
+	for (unsigned int i = 0; i < 2000; i++) {
+		if (__atomic_load_n(&test->translate_entered, __ATOMIC_ACQUIRE)) {
+			entered = true;
+			break;
+		}
+		task_msleep(1);
+	}
+	if (entered)
+		rejected = iommu_map_device(test->consumer_dev, 0x65000, 0x100000,
+					    PAGE_SIZE, IOMMU_READ) == EBUSY;
+	__atomic_store_n(&test->release_translate, true, __ATOMIC_RELEASE);
+	joined = task_join(worker, &status);
+	test->pause_translate = false;
+	if (joined)
+		return joined;
+	if (!coherent_check(test, entered && rejected && !status,
+			    "pending reservation rejects a concurrent direct map"))
+		return EIO;
+	if (iommu_map_device(test->consumer_dev, 0x65000, 0x100000, PAGE_SIZE, IOMMU_READ))
+		return EIO;
+	return iommu_unmap_device(test->consumer_dev, 0x65000, PAGE_SIZE) == PAGE_SIZE ? 0 : EIO;
+}
+
+static int reservation_detach_race(struct coherent_test *test)
+{
+	struct detach_race race = { .test = test };
+	iommu_domain *domain = &test->domain->core;
+	task *reserver, *detacher = NULL;
+	uint64_t next = 0;
+	int r, reserve_status = EIO, detach_status = EIO;
+	bool entered = false, detach_started = false, unpublished = false, visible = false;
+
+	test->pause_translate = true;
+	__atomic_store_n(&test->translate_entered, false, __ATOMIC_RELEASE);
+	__atomic_store_n(&test->release_translate, false, __ATOMIC_RELEASE);
+	reserver = task_create_kernel_ex("iommu-reserve-detach", pending_reserver, test,
+					 TASK_PRIORITY_DEFAULT, false);
+	if (!reserver)
+		return ENOMEM;
+	if ((r = task_start(reserver))) {
+		task_free(reserver);
+		return r;
+	}
+	for (unsigned int i = 0; i < 2000; i++) {
+		if (__atomic_load_n(&test->translate_entered, __ATOMIC_ACQUIRE)) {
+			entered = true;
+			break;
+		}
+		task_msleep(1);
+	}
+	if (entered) {
+		detacher = task_create_kernel_ex("iommu-drain-detach", pending_detacher, &race,
+					       TASK_PRIORITY_DEFAULT, false);
+		if (detacher && !task_start(detacher)) {
+			detach_started = true;
+			__atomic_store_n(&race.go, true, __ATOMIC_RELEASE);
+			for (unsigned int i = 0; i < 2000; i++) {
+				if (!iommu_device_is_attached(test->consumer_dev)) {
+					unpublished = true;
+					break;
+				}
+				task_msleep(1);
+			}
+			if (unpublished)
+				visible = !iommu_reserved_iova_next(domain, 0x65000, PAGE_SIZE, &next) &&
+					  next == 0x66000;
+		} else if (detacher) task_free(detacher);
+	}
+	__atomic_store_n(&test->release_translate, true, __ATOMIC_RELEASE);
+	if (task_join(reserver, &reserve_status)) reserve_status = EIO;
+	if (detach_started && task_join(detacher, &detach_status)) detach_status = EIO;
+	test->pause_translate = false;
+	if (!coherent_check(test, entered && unpublished && visible && !reserve_status &&
+			    detach_started && !detach_status,
+			    "reservation remains visible while detach drains its owner"))
+		return EIO;
+	return iommu_attach_device(test->consumer_dev);
+}
+
+static int reserved_iova_case(struct coherent_test *test)
+{
+	device *dev = test->consumer_dev;
+	uint64_t address;
+	dma_addr_t oversized_dma;
+	void *oversized;
+	bool fixed_mapped = false;
+	int r = EIO;
+
+	test->size = PAGE_SIZE;
+	require(test, !dma_set_mask_and_coherent(dev, 0x100ffff), "constrain low IOVA allocation");
+	test->domain->core.aperture_start = 0;
+	test->domain->core.aperture_end = 0x100ffff;
+	require(test, !iommu_reserve_iova_device(dev, 0, 0x1000000),
+		"reserve the low 16 MiB including the GMEM aperture");
+	require(test, iommu_find_iova_device(dev, 0, 0xffffff, PAGE_SIZE, &address) == ENOSPC &&
+		      !iommu_find_iova_device(dev, 0, 0x100ffff, PAGE_SIZE, &address) &&
+		      address == 0x1000000,
+		"IOVA search excludes all of the low 16 MiB");
+	require(test, !iommu_reserve_iova_device(dev, 0x1000000, PAGE_SIZE) &&
+		      !iommu_find_iova_device(dev, 0, 0x100ffff, PAGE_SIZE, &address) &&
+		      address == 0x1001000,
+		"ordinary IOVA search also skips the fixed firmware alias");
+	test->cpu = dma_alloc_coherent(dev, test->size, &test->dma);
+	require(test, test->cpu && test->dma >= 0x1001000,
+		"coherent fallback excludes the low 16 MiB and fixed alias");
+	require(test, !iommu_map_device(dev, 0x1000000,
+					iommu_iova_to_phys_device(dev, test->dma), PAGE_SIZE, IOMMU_READ),
+		"the owner can deliberately map its reserved fixed alias");
+	fixed_mapped = true;
+	require(test, iommu_reserve_iova_device(dev, 0x1000000, PAGE_SIZE) == EBUSY,
+		"a repeated reservation detects an already mapped owner alias");
+	require(test, iommu_unmap_device(dev, 0x1000000, PAGE_SIZE) == PAGE_SIZE,
+		"retire the fixed alias before its coherent backing");
+	fixed_mapped = false;
+	require(test, !dma_free_coherent_checked(dev, test->size, test->cpu, test->dma),
+		"retire the coherent allocation above the low reservation");
+	test->cpu = NULL;
+	test->cpu = dma_alloc_noncontiguous(dev, test->size, &test->dma);
+	require(test, test->cpu && test->dma >= 0x1001000,
+		"noncontiguous allocation excludes the low 16 MiB and fixed alias");
+	require(test, !dma_free_coherent_checked(dev, test->size, test->cpu, test->dma),
+		"retire the noncontiguous allocation above the low reservation");
+	test->cpu = NULL;
+	require(test, !iommu_detach_device(dev) && !iommu_attach_device(dev),
+		"detach releases the low reservation before the aperture test");
+	require(test, !dma_set_mask_and_coherent(dev, 0xfffff), "constrain reserved IOVA allocation");
+	test->domain->core.aperture_start = 0x61000;
+	test->domain->core.aperture_end = 0x65fff;
+	require(test, !pending_reservation_race(test),
+		"reservation and pending DMA map are serialized");
+	require(test, !direct_reservation_race(test),
+		"reservation and pending direct map are serialized");
+	require(test, !reservation_first_race(test),
+		"pending reservation blocks maps until the owner can use it");
+	require(test, !iommu_detach_device(dev) && !iommu_attach_device(dev),
+		"detach releases the reservation-first test range");
+	test->domain->core.aperture_start = 0x61000;
+	test->domain->core.aperture_end = 0x65fff;
+	require(test, !reservation_detach_race(test),
+		"reservation remains excluded throughout detach");
+	test->domain->core.aperture_start = 0x61000;
+	test->domain->core.aperture_end = 0x65fff;
+	require(test, iommu_reserve_iova_device(dev, 0x61001, PAGE_SIZE) == EINVAL &&
+		      iommu_reserve_iova_device(dev, 0x61000, 0) == EINVAL &&
+		      iommu_reserve_iova_device(dev, UINT64_MAX - PAGE_SIZE + 1, 2 * PAGE_SIZE) == EINVAL &&
+		      iommu_reserve_iova_device(dev, 0x60000, PAGE_SIZE) == ERANGE,
+		"reserved holes reject invalid alignment, size, overflow and aperture");
+	require(test, !iommu_reserve_iova_device(dev, 0x61000, 2 * PAGE_SIZE) &&
+		      !iommu_reserve_iova_device(dev, 0x61000, 2 * PAGE_SIZE) &&
+		      !iommu_reserve_iova_device(dev, 0x62000, PAGE_SIZE),
+		"device-local reservation is idempotent for repeated and contained holes");
+	require(test, !iommu_find_iova_device(dev, 0x61000, 0x65fff, PAGE_SIZE, &address) &&
+		      address == 0x63000 && iommu_iova_to_phys_device(dev, 0x61000) == UINT64_MAX,
+		"unmapped device-local memory is excluded from the ordinary IOVA search");
+	test->cpu = dma_alloc_coherent(dev, test->size, &test->dma);
+	require(test, test->cpu && test->dma >= 0x63000 && test->dma <= 0x65000 &&
+		      iommu_reserve_iova_device(dev, test->dma, PAGE_SIZE) == EBUSY,
+		"coherent fallback skips the hole and reservation refuses an occupied IOVA");
+	memset(test->cpu, 0x5a, test->size);
+	oversized = dma_alloc_noncontiguous(dev, 3 * PAGE_SIZE, &oversized_dma);
+	if (oversized)
+		(void)dma_free_coherent_checked(dev, 3 * PAGE_SIZE, oversized, oversized_dma);
+	require(test, !oversized && oversized_dma == UINT64_MAX &&
+		      *(volatile uint8_t *)test->cpu == 0x5a &&
+		      iommu_iova_to_phys_device(dev, test->dma) != UINT64_MAX,
+		"allocation cannot consume a reserved hole when ordinary space is exhausted");
+	require(test, !dma_free_coherent_checked(dev, test->size, test->cpu, test->dma),
+		"retire the allocation beside device-local memory");
+	test->cpu = NULL;
+	require(test, iommu_find_iova_device(dev, 0x61000, 0x62fff, PAGE_SIZE, &address) == ENOSPC,
+		"freeing an ordinary allocation keeps the device-local reservation");
+	require(test, !iommu_detach_device(dev) && !iommu_attach_device(dev),
+		"detach and recreate the consumer domain after all DMA retires");
+	test->domain->core.aperture_start = 0x61000;
+	test->domain->core.aperture_end = 0x65fff;
+	require(test, !iommu_find_iova_device(dev, 0x61000, 0x62fff, PAGE_SIZE, &address) &&
+		      address == 0x61000,
+		"consumer detach releases its device-local reservation");
+	r = 0;
+out:
+	if (fixed_mapped)
+		(void)iommu_unmap_device(dev, 0x1000000, PAGE_SIZE);
+	return r;
+}
+
 static int streaming_batch_case(struct coherent_test *test, bool failure)
 {
 	device *dev = test->consumer_dev;
@@ -851,6 +1203,10 @@ static int coherent_run(unsigned int mode)
 	}
 	if (test->payload_ownership) {
 		r = coherent_payload_ownership(test);
+		goto out;
+	}
+	if (mode == 15) {
+		r = reserved_iova_case(test);
 		goto out;
 	}
 	if (test->scattered) {
@@ -1053,7 +1409,7 @@ static int dma_coherent_free_selftest(void)
 	if (!__atomic_compare_exchange_n(&coherent_running, &expected, true, false,
 					 __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
 		return EBUSY;
-	for (unsigned int mode = 0; mode <= 14; mode++) {
+	for (unsigned int mode = 0; mode <= 15; mode++) {
 		r = coherent_run(mode);
 		if (r)
 			break;

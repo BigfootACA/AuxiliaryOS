@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include"a6xx.h"
 #include<kernel/core/kernel.h>
+#include<kernel/mm/page.h>
 #include<kernel/soc/qcom/icc-rpmh.h>
 
 static int cx_power(adreno_platform*gpu,bool on){
@@ -48,6 +49,8 @@ static int resources(adreno_platform*gpu){
 	const char*downstream[]={"gmu_clk","cxo_clk","axi_clk","memnoc_clk","ahb_clk","hub_clk","smmu_vote_clk"};
 	bool block=cfg->info->gmu==ADRENO_GMU_BLOCK;
 	adreno_dt_level gx[15],cx[3];
+	const iommu_domain*domain;
+	uint64_t low_start,low_end;
 	unsigned ng,nc;
 	int error;
 	if((error=map(gpu,gpu->dev,&b->gpu_regs,0U))||
@@ -106,6 +109,23 @@ static int resources(adreno_platform*gpu){
 	if((error=dma_set_mask_and_coherent(gpu->dev,block?UINT64_MAX:UINT32_MAX))||
 		(error=dma_set_mask_and_coherent(gmu,block?UINT64_MAX:UINT32_MAX)))
 		return adreno_resource_error(gpu->dev,"DMA","address mask",error);
+	if(cfg->info->gmem_base&&
+		(error=iommu_reserve_iova_device(gpu->dev,cfg->info->gmem_base,cfg->info->gmem)))
+		return adreno_resource_error(gpu->dev,"DMA","GMEM IOVA reservation",error);
+	if(cfg->info->iova_reserved_low){
+		domain=iommu_device_domain(gpu->dev);
+		if(!domain)return adreno_resource_error(gpu->dev,"DMA","IOVA domain",ENODEV);
+		if(domain->aperture_start<cfg->info->iova_reserved_low){
+			low_start=round_up(domain->aperture_start,PAGE_SIZE);
+			low_end=round_down(MIN(domain->aperture_end,(uint64_t)cfg->info->iova_reserved_low-1U)+1U,PAGE_SIZE);
+			if(low_end>low_start&&
+				(error=iommu_reserve_iova_device(gpu->dev,low_start,low_end-low_start)))
+				return adreno_resource_error(gpu->dev,"DMA","low IOVA reservation",error);
+		}
+		if((error=iommu_reserve_iova_device(gpu->dev,0x1000000U,
+			round_up(gpu->fw[1]->size-4U,4096U))))
+			return adreno_resource_error(gpu->dev,"DMA","SQE IOVA reservation",error);
+	}
 	#define ALLOC(d,m,n,f,p) do{if((error=adreno_allocate(gpu,d,&cfg->m,n,f,p)))\
 		return adreno_resource_error(d,"DMA",#m,error);}while(0)
 	if(block){

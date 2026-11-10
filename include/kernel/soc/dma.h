@@ -20,6 +20,7 @@ extern "C"{
 #endif
 
 typedef struct device device;
+typedef struct iommu_domain iommu_domain;
 typedef struct dma_device dma_device;
 typedef struct dma_chan dma_chan;
 typedef struct dma_async_tx_descriptor dma_async_tx_descriptor;
@@ -107,6 +108,8 @@ extern void dma_unmap_single(device*dev,dma_addr_t dma,size_t size,dma_direction
 extern void dma_sync_single_for_cpu(device*dev,dma_addr_t dma,size_t size,dma_direction dir);
 extern void dma_sync_single_for_device(device*dev,dma_addr_t dma,size_t size,dma_direction dir);
 extern bool dma_device_has_mappings(device*dev);
+extern int dma_iommu_reserve_range(iommu_domain*domain,uint64_t start,size_t size,
+	int(*commit)(void*),void*context);
 /* Hardware is already confirmed stopped; discard IOMMU translations while
  * retaining allocated buffers until the old image is no longer executing. */
 extern int dma_shutdown_unmap(device*dev);

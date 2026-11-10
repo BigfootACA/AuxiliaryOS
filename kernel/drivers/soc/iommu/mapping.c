@@ -83,11 +83,31 @@ int iommu_find_iova_device(
 	return r;
 }
 
+int iommu_reserve_iova_device(device*consumer,uint64_t start,size_t size){
+	iommu_attachment**items;
+	iommu_domain*domain;
+	size_t count;
+	uint64_t end;
+	int error;
+	if(!consumer||!size||(start|size)%PAGE_SIZE||start>UINT64_MAX-(size-1U))return EINVAL;
+	end=start+size-1U;
+	if((error=iommu_attachment_snapshot_get(consumer,&items,&count)))return error;
+	if(count!=1U){error=ENOTSUP;goto out;}
+	domain=items[0]->domain;
+	if(domain->dma_direct||!domain->provider->ops->iova_to_phys){error=ENOTSUP;goto out;}
+	if(start<domain->aperture_start||end>domain->aperture_end){error=ERANGE;goto out;}
+	error=iommu_attachment_reserve_iova(items[0],start,end);
+out:
+	iommu_attachment_snapshot_put(items,count);
+	return error;
+}
+
 int iommu_map_sg_device(
 	device*consumer,uint64_t iova,const struct dma_sg*sg,unsigned count,
 	unsigned prot,size_t*mapped,iommu_map_stats*stats
 ){
 	iommu_attachment**items;
+	iommu_iova_claim claim;
 	size_t n,total=0;
 	uint64_t start=stats?timer_read_tick():0,end,begin=start,frequency=stats?timer_read_freq():0;
 	int r;
@@ -111,6 +131,7 @@ int iommu_map_sg_device(
 	begin=end;
 	if(n!=1||items[0]->domain->dma_direct){r=ENOTSUP;goto out;}
 	if(!mapping_valid(items[0]->domain,iova,total)){r=ERANGE;goto out;}
+	if((r=iommu_mapping_claim(items[0]->domain,consumer,iova,total,true,&claim)))goto out;
 	start=stats?timer_read_tick():0;
 	if(stats&&frequency)stats->validate_us+=(start-begin)*1000000/frequency;
 	for(unsigned i=0;i<count;i++){
@@ -124,6 +145,7 @@ int iommu_map_sg_device(
 	if(stats&&frequency)stats->map_us=(end-start)*1000000/frequency;
 	if(*mapped&&items[0]->provider->ops->flush_all)
 		items[0]->provider->ops->flush_all(items[0]->domain);
+	iommu_mapping_release(&claim);
 	if(stats&&frequency)stats->flush_us=(timer_read_tick()-end)*1000000/frequency;
 out:
 	start=stats?timer_read_tick():0;
@@ -134,6 +156,7 @@ out:
 
 int iommu_map_device(device*consumer,uint64_t iova,uint64_t paddr,size_t size,unsigned prot){
 	iommu_attachment**attachments;
+	iommu_iova_claim claim;
 	size_t count=0,mapped=0;
 	const char*reason="provider";
 	int r=ENODEV;
@@ -158,6 +181,7 @@ int iommu_map_device(device*consumer,uint64_t iova,uint64_t paddr,size_t size,un
 			r=ERANGE;
 			goto rollback;
 		}
+		if((r=iommu_mapping_claim(attachment->domain,consumer,iova,size,true,&claim)))goto rollback;
 		/* Streaming aliases retire at page granularity. */
 		r=attachment->provider->ops->map(
 			attachment->domain,
@@ -166,6 +190,7 @@ int iommu_map_device(device*consumer,uint64_t iova,uint64_t paddr,size_t size,un
 			size,
 			prot|IOMMU_PAGE_ONLY
 		);
+		iommu_mapping_release(&claim);
 		if(r)goto rollback;
 		if(attachment->provider->ops->flush_all)
 			attachment->provider->ops->flush_all(attachment->domain);

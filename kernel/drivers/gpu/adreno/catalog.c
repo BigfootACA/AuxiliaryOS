@@ -25,7 +25,7 @@ static const adreno_info catalog[]={
 	{
 		.compatible="qcom,adreno-630.1",.chipid=0x06030001U,.gmu_chipid=0x06030100U,
 		.family=ADRENO_6XX_GEN1,.gmu=ADRENO_GMU_LEGACY,.hfi_version=1U,.zap_resume=true,
-		.gmem=0x100000U,.gmem_base=0x100000U,.highest_bank_bit=15U,
+		.gmem=0x100000U,.gmem_base=0x100000U,.highest_bank_bit=15U,.iova_reserved_low=0x1000000U,
 		.init=a630_init,.init_count=ARRAY_SIZE(a630_init),
 		.protect=a630_protect,.protect_count=ARRAY_SIZE(a630_protect),.protect_slots=32U,
 		.ccu_cntl=0x10000000U,.blit_eco=BIT(24),
@@ -38,7 +38,7 @@ static const adreno_info catalog[]={
 	{
 		.compatible="qcom,adreno-630.2",.chipid=0x06030002U,.gmu_chipid=0x06030200U,
 		.family=ADRENO_6XX_GEN1,.gmu=ADRENO_GMU_LEGACY,.hfi_version=1U,.zap_resume=true,
-		.gmem=0x100000U,.gmem_base=0x100000U,.highest_bank_bit=15U,
+		.gmem=0x100000U,.gmem_base=0x100000U,.highest_bank_bit=15U,.iova_reserved_low=0x1000000U,
 		.init=a630_init,.init_count=ARRAY_SIZE(a630_init),
 		.protect=a630_protect,.protect_count=ARRAY_SIZE(a630_protect),.protect_slots=32U,
 		.ccu_cntl=0x10000000U,.blit_eco=BIT(24),

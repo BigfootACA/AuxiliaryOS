@@ -172,6 +172,20 @@ static bool dma_ranges_overlap(uint64_t first, size_t first_size,
 	return first <= second ? second - first < first_size : first - second < second_size;
 }
 
+int dma_iommu_reserve_range(iommu_domain*domain,uint64_t start,size_t size,
+	int(*commit)(void*),void*context){
+	uintn_t flags=spinlock_lock_irqsave(&dma_iommu_lock);
+	int r=0;
+	for(dma_iommu_page*p=dma_iommu_pages;p;p=p->next)
+		if(p->domain==domain&&dma_ranges_overlap(start,size,p->iova,PAGE_SIZE)){
+			r=EBUSY;
+			break;
+		}
+	if(!r)r=commit(context);
+	spinlock_unlock_irqrestore(&dma_iommu_lock,flags);
+	return r;
+}
+
 static bool dma_backing_overlap(dma_coherent_mapping *mapping, void *cpu,
 				uint64_t physical, bool physical_valid, size_t size)
 {
@@ -476,6 +490,13 @@ static int dma_iommu_map_page(
 	int r;
 	for(;;){
 		flags=spinlock_lock_irqsave(&dma_iommu_lock);
+		uint64_t next;
+		r=iommu_reserved_iova_next(domain,iova,PAGE_SIZE,&next);
+		if(r||next!=iova){
+			spinlock_unlock_irqrestore(&dma_iommu_lock,flags);
+			free(allocated);
+			return r?:EBUSY;
+		}
 		for(page=*dma_iommu_bucket(iova);page;page=page->hash_next)
 			if(page->reserved&&page->domain==domain&&page->iova==iova)break;
 		if(page){
@@ -675,6 +696,14 @@ static int dma_iommu_map_batch(device*dev,uint64_t start,size_t size,unsigned pr
 	batch->iova=start;
 	batch->size=size;
 	flags=spinlock_lock_irqsave(&dma_iommu_lock);
+	uint64_t next;
+	r=iommu_reserved_iova_next(domain,start,size,&next);
+	if(r||next!=start){
+		spinlock_unlock_irqrestore(&dma_iommu_lock,flags);
+		free(batch);
+		*used=true;
+		return r?:EBUSY;
+	}
 	if(!dma_iommu_range_available_locked(dev,domain,start,count)){
 		spinlock_unlock_irqrestore(&dma_iommu_lock,flags);
 		free(batch);
@@ -1214,6 +1243,9 @@ static int dma_noncontiguous_reserve(dma_coherent_mapping *mapping, size_t requi
 		}
 		flags = spinlock_lock_irqsave(&dma_iommu_lock);
 		r = dma_noncontiguous_next(mapping, iova, &next);
+		if (!r && next == iova)
+			r = iommu_reserved_iova_next(mapping->domain, iova,
+						     mapping->size, &next);
 		if (!r && next == iova) {
 			batch->iova = iova;
 			batch->size = mapping->size;

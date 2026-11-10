@@ -108,6 +108,7 @@ static void catalog_packets(void){
 	check(!gen6_paint_packets(rejected,ARRAY_SIZE(rejected)),"reject the captured newer-generation thread-control packet");
 	for(unsigned revision=1;revision<=2U;revision++){
 		const adreno_info*info=adreno_info_lookup(0x06030000U|revision);
+		check(info&&info->iova_reserved_low==0x1000000U,"reserve the low 16 MiB for both A630 revisions");
 		if(check(info&&info->backend&&info->backend->paint&&info->backend->paint_isa==6U,
 			"A630 catalog revisions select Gen6 shader metadata"))
 			check(catalog_paint(info),"catalog-selected A630 paint libraries emit only Gen6 packets when cold or cached");

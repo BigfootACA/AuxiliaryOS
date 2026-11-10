@@ -85,7 +85,7 @@ typedef struct adreno_info{
 	enum adreno_gmu_mode gmu;
 	unsigned hfi_version;
 	bool zap_resume,apriv,has_lpac;
-	uint32_t gmem,gmem_base,highest_bank_bit,ubwc_version;
+	uint32_t gmem,gmem_base,highest_bank_bit,ubwc_version,iova_reserved_low;
 	const adreno_reg*init;
 	unsigned init_count;
 	const uint32_t*protect;

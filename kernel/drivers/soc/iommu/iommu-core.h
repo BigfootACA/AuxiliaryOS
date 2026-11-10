@@ -25,12 +25,26 @@
 #include<kernel/pci/pci.h>
 
 typedef struct iommu_attachment iommu_attachment;
+typedef struct iommu_iova_reservation{
+	uint64_t start,end;
+	bool pending;
+	iommu_attachment*owner;
+	struct iommu_iova_reservation*next;
+	struct iommu_iova_reservation*global_next;
+}iommu_iova_reservation;
+
+typedef struct iommu_iova_claim{
+	iommu_domain*domain;
+	uint64_t start,end;
+	struct iommu_iova_claim*next;
+}iommu_iova_claim;
 
 struct iommu_attachment{
 	device*consumer;
 	iommu_provider*provider;
 	iommu_domain*domain;
 	iommu_fwspec*specs;
+	iommu_iova_reservation*reserved;
 	unsigned spec_count;
 	unsigned active;
 	bool detaching;
@@ -46,6 +60,9 @@ extern int iommu_parse_pci_map(
 extern int iommu_find_iova_domain(
 	iommu_domain*domain,uint64_t minimum,uint64_t limit,size_t size,uint64_t*iova
 );
-extern int iommu_reserved_iova_next(iommu_domain*domain,uint64_t start,size_t size,uint64_t*next);
+extern int iommu_attachment_reserve_iova(iommu_attachment*attachment,uint64_t start,uint64_t end);
+extern int iommu_mapping_claim(iommu_domain*domain,device*consumer,uint64_t start,size_t size,
+	bool allow_owner,iommu_iova_claim*claim);
+extern void iommu_mapping_release(iommu_iova_claim*claim);
 
 #endif

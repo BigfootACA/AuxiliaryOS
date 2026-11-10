@@ -25,6 +25,18 @@ static mutex iommu_lifecycle_lock=mutex_initiator("iommu-lifecycle");
 static iommu_provider*iommu_providers;
 static iommu_attachment*iommu_attachments;
 static iommu_msi_page*iommu_msi_pages;
+static iommu_iova_claim*iommu_iova_claims;
+static iommu_iova_reservation*iommu_reservations;
+
+static int iommu_map_claimed(iommu_provider*provider,iommu_domain*domain,device*consumer,
+	uint64_t iova,uint64_t physical,size_t size,unsigned prot){
+	iommu_iova_claim claim;
+	int r=iommu_mapping_claim(domain,consumer,iova,size,false,&claim);
+	if(r)return r;
+	r=provider->ops->map(domain,iova,physical,size,prot);
+	iommu_mapping_release(&claim);
+	return r;
+}
 
 int iommu_map_msi(device*consumer,uint64_t physical,uint64_t mask,uint64_t*address){
 	iommu_attachment**items=NULL;
@@ -57,7 +69,8 @@ int iommu_map_msi(device*consumer,uint64_t physical,uint64_t mask,uint64_t*addre
 	for(;;){
 		r=iommu_find_iova_domain(domain,minimum,mask,PAGE_SIZE,&iova);
 		if(r)break;
-		r=items[0]->provider->ops->map(domain,iova,base,PAGE_SIZE,IOMMU_WRITE|IOMMU_NOEXEC|IOMMU_MMIO);
+		r=iommu_map_claimed(items[0]->provider,domain,consumer,iova,base,PAGE_SIZE,
+			IOMMU_WRITE|IOMMU_NOEXEC|IOMMU_MMIO);
 		if(r!=EBUSY&&r!=EEXIST)break;
 		if(iova>UINT64_MAX-PAGE_SIZE){r=ENOSPC;break;}
 		minimum=iova+PAGE_SIZE;
@@ -524,7 +537,7 @@ static int map_of_direct_regions(device*consumer,iommu_provider*provider,iommu_d
 				continue;
 			}
 			length=round_up(length,PAGE_SIZE);
-			r=provider->ops->map(domain,iova,iova,(size_t)length,IOMMU_READ|IOMMU_WRITE);
+			r=iommu_map_claimed(provider,domain,consumer,iova,iova,(size_t)length,IOMMU_READ|IOMMU_WRITE);
 			/* A shared domain may already hold the same direct range. */
 			if(r&&r!=EEXIST)return r;
 			dev_info(consumer,"IOMMU direct mapping %#"FMT_H64"+%#"FMT_H64,iova,length);
@@ -549,7 +562,7 @@ static int map_direct_regions(device*consumer,iommu_provider*provider,iommu_doma
 			r=EINVAL;
 			break;
 		}
-		r=provider->ops->map(domain,p->iova,p->physical,p->size,IOMMU_READ|IOMMU_WRITE);
+		r=iommu_map_claimed(provider,domain,consumer,p->iova,p->physical,p->size,IOMMU_READ|IOMMU_WRITE);
 		if(r==EEXIST&&provider->ops->iova_to_phys){
 			r=0;
 			for(size_t off=0;off<p->size;off+=PAGE_SIZE)
@@ -603,13 +616,115 @@ static int consumer_reserved_iova_next(device*consumer,uint64_t start,size_t siz
 	return 0;
 }
 
-int iommu_reserved_iova_next(iommu_domain*domain,uint64_t start,size_t size,uint64_t*next){
+typedef struct iommu_reservation_commit{
+	iommu_attachment*attachment;
+	iommu_iova_reservation*region;
+	bool inserted;
+}iommu_reservation_commit;
+
+static int iommu_reservation_insert(void*context){
+	iommu_reservation_commit*commit=context;
+	iommu_attachment*attachment=commit->attachment;
+	iommu_iova_reservation*region=commit->region;
+	uintn_t flags;
+	flags=spinlock_lock_irqsave(&iommu_lock);
+	for(iommu_iova_claim*c=iommu_iova_claims;c;c=c->next)
+		if(c->domain==attachment->domain&&c->start<=region->end&&region->start<=c->end){
+			spinlock_unlock_irqrestore(&iommu_lock,flags);
+			return EBUSY;
+		}
+	for(iommu_iova_reservation*r=iommu_reservations;r;r=r->global_next){
+		if(r->owner->domain!=attachment->domain||r->start>region->end||region->start>r->end)continue;
+		if(r->owner!=attachment||r->pending){
+			spinlock_unlock_irqrestore(&iommu_lock,flags);
+			return EBUSY;
+		}
+		if(region->start>=r->start&&region->end<=r->end){
+			spinlock_unlock_irqrestore(&iommu_lock,flags);
+			return 0;
+		}
+	}
+	region->owner=attachment;
+	region->next=attachment->reserved;
+	attachment->reserved=region;
+	region->global_next=iommu_reservations;
+	iommu_reservations=region;
+	commit->inserted=true;
+	spinlock_unlock_irqrestore(&iommu_lock,flags);
+	return 0;
+}
+
+int iommu_attachment_reserve_iova(iommu_attachment*attachment,uint64_t start,uint64_t end){
+	iommu_reservation_commit commit={.attachment=attachment};
+	iommu_iova_reservation**at;
+	uintn_t flags;
+	int r;
+	if(!(commit.region=malloc(sizeof(*commit.region))))return ENOMEM;
+	*commit.region=(iommu_iova_reservation){.start=start,.end=end,.pending=true};
+	r=dma_iommu_reserve_range(attachment->domain,start,end-start+1,
+		iommu_reservation_insert,&commit);
+	if(!r){
+		for(uint64_t address=start;;address+=PAGE_SIZE){
+			if(attachment->provider->ops->iova_to_phys(attachment->domain,address)!=UINT64_MAX){
+				r=EBUSY;break;
+			}
+			if(end-address<PAGE_SIZE)break;
+		}
+		if(commit.inserted){
+			flags=spinlock_lock_irqsave(&iommu_lock);
+			if(r){
+				for(at=&attachment->reserved;*at&&*at!=commit.region;at=&(*at)->next);
+				if(*at)*at=commit.region->next;
+				for(at=&iommu_reservations;*at&&*at!=commit.region;at=&(*at)->global_next);
+				if(*at)*at=commit.region->global_next;
+			}else commit.region->pending=false;
+			spinlock_unlock_irqrestore(&iommu_lock,flags);
+		}
+	}
+	if(!commit.inserted||r)free(commit.region);
+	return r;
+}
+
+int iommu_mapping_claim(iommu_domain*domain,device*consumer,uint64_t start,size_t size,
+	bool allow_owner,iommu_iova_claim*claim){
+	uintn_t flags;
+	uint64_t end;
+	if(!domain||!claim||!size||start>UINT64_MAX-(size-1U))return EINVAL;
+	end=start+size-1U;
+	flags=spinlock_lock_irqsave(&iommu_lock);
+	for(iommu_iova_reservation*r=iommu_reservations;r;r=r->global_next)
+		if(r->owner->domain==domain&&r->start<=end&&start<=r->end&&
+			(r->pending||!allow_owner||r->owner->consumer!=consumer)){
+			spinlock_unlock_irqrestore(&iommu_lock,flags);
+			return EBUSY;
+		}
+	*claim=(iommu_iova_claim){.domain=domain,.start=start,.end=end,.next=iommu_iova_claims};
+	iommu_iova_claims=claim;
+	spinlock_unlock_irqrestore(&iommu_lock,flags);
+	return 0;
+}
+
+void iommu_mapping_release(iommu_iova_claim*claim){
+	iommu_iova_claim**at;
+	uintn_t flags=spinlock_lock_irqsave(&iommu_lock);
+	for(at=&iommu_iova_claims;*at&&*at!=claim;at=&(*at)->next);
+	if(*at)*at=claim->next;
+	spinlock_unlock_irqrestore(&iommu_lock,flags);
+}
+
+int iommu_reserved_iova_next(const iommu_domain*domain,uint64_t start,size_t size,uint64_t*next){
 	uintn_t flags;
 	int r=0;
 
 	*next=start;
 	flags=spinlock_lock_irqsave(&iommu_lock);
+	for(iommu_iova_reservation*region=iommu_reservations;region;region=region->global_next){
+		if(region->owner->domain!=domain||region->start>start+size-1U||region->end<start)continue;
+		if(region->end==UINT64_MAX){r=ENOSPC;break;}
+		*next=MAX(*next,region->end+1U);
+	}
 	for(iommu_attachment*a=iommu_attachments;a;a=a->next){
+		if(r)break;
 		if(a->domain!=domain)continue;
 		r=consumer_reserved_iova_next(a->consumer,start,size,next);
 		if(r)break;
@@ -709,6 +824,8 @@ fail:
 }
 
 static int release_attachment(iommu_attachment*attachment){
+	iommu_iova_reservation*reserved,**at;
+	uintn_t flags;
 	int r;
 	if(unlikely(!attachment))return EINVAL;
 	r=attachment->provider->ops->detach_dev(
@@ -716,7 +833,20 @@ static int release_attachment(iommu_attachment*attachment){
 	);
 	if(r)return r;
 	release_msi_pages(attachment->domain);
+	flags=spinlock_lock_irqsave(&iommu_lock);
+	reserved=attachment->reserved;
+	for(iommu_iova_reservation*region=reserved;region;region=region->next){
+		for(at=&iommu_reservations;*at&&*at!=region;at=&(*at)->global_next);
+		if(*at)*at=region->global_next;
+	}
+	attachment->reserved=NULL;
+	spinlock_unlock_irqrestore(&iommu_lock,flags);
 	attachment->provider->ops->domain_free(attachment->domain);
+	while(reserved){
+		iommu_iova_reservation*region=reserved;
+		reserved=region->next;
+		free(region);
+	}
 	free(attachment->specs);
 	free(attachment);
 	return 0;
