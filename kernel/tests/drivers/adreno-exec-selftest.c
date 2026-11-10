@@ -30,7 +30,7 @@ typedef struct model{
 	bool drop_ack,drop_fence,reject_power,reject_secure,reject_ack,hold_ring,rscc_sleep,bus_halted,fault_on_progress;
 	bool dma_visibility;
 	unsigned ack_mode;
-	bool dirty_2d,dirty_depth,dirty_uche,prefetch;
+	bool dirty_2d,dirty_depth,dirty_uche,prefetch,stale_ib;
 	uint8_t source[2048],destination[2048],expected[2048];
 }model;
 static unsigned passed,failed;
@@ -178,6 +178,7 @@ static uint32_t packets(model*m,const volatile uint32_t*ring,uint32_t pointer,ui
 			for(unsigned i=0;i<count;i++)m->regs[reg+i]=ring[(pointer+i)%size];
 		}
 		if(type==7U&&op==0x3fU){
+			if(m->stale_ib)m->bad++;
 			uint64_t address=ring[pointer]|((uint64_t)ring[(pointer+1U)%size]<<32);
 			unsigned words=ring[(pointer+2U)%size];
 			uint64_t offset=address-m->indirect.iova;
@@ -192,6 +193,7 @@ static uint32_t packets(model*m,const volatile uint32_t*ring,uint32_t pointer,ui
 		if(type==7U&&op==AD_CP_EVENT){
 			unsigned event=ring[pointer]&255U;
 			bool gen6=m->cfg.info->backend->paint_isa==6U;
+			if(event==(gen6?0x31U:0x33U))m->stale_ib=false;
 			if(event==0x21U||event==0x1dU)m->dirty_2d=false;
 			if(event==0x20U||event==0x1cU)m->dirty_depth=false;
 			if(event==4U||(event==0x31U&&!gen6)){
@@ -226,6 +228,7 @@ static void command_processor(model*m,uint32_t target){
 }
 static void published(void*context,const adreno_mem*mem,size_t offset,size_t size,bool synced){
 	model*m=context;
+	if(mem!=&m->cfg.ring&&mem!=&m->cfg.memstore&&size)m->stale_ib=true;
 	if(mem!=m->watch)return;
 	unsigned i=m->publications++;
 	if(i>=ARRAY_SIZE(m->publish_sizes)||!synced||
@@ -414,7 +417,8 @@ static void cached_publication(model*m){
 	m->watch=&m->cfg.ring,m->publications=0,m->expected_publications=2U;
 	m->publish_offsets[0]=32760U,m->publish_sizes[0]=8U;
 	m->publish_offsets[1]=0U;
-	m->publish_sizes[1]=m->cfg.info->backend->fence(&m->exec,tail,m->exec.submitted+1U)*4U;
+	m->publish_sizes[1]=(m->cfg.info->backend->begin(&m->exec,tail)+
+		m->cfg.info->backend->fence(&m->exec,tail,m->exec.submitted+1U))*4U;
 	check(!m->cfg.ring.cpu_coherent&&!adreno_exec_nop(&m->exec,&fence)&&
 		!adreno_exec_wait(&m->exec,fence,10U)&&m->publications==2U&&!m->bad,
 		"clean both wrapped ring spans before updating the MMIO write pointer");
@@ -584,6 +588,32 @@ static void paint_commands(void){
 	free(words);
 }
 
+static int submission_caches(model*m){
+	const uint32_t chips[]={0x06030001U,0x06090000U,0x44050001U};
+	const adreno_info*saved=m->cfg.info;
+	adreno_mem indirect=m->indirect;
+	uint32_t nop[]={adreno_pkt7(AD_CP_NOP,1U),0U};
+	uint32_t words[ADRENO_BEGIN_WORDS+4U];
+	int error=0;
+	m->indirect=(adreno_mem){.cpu=nop,.iova=0x10000U,.size=sizeof(nop)};
+	for(unsigned i=0;i<ARRAY_SIZE(chips);i++){
+		m->cfg.info=adreno_info_lookup(chips[i]);
+		words[ADRENO_BEGIN_WORDS]=0xa5a5a5a5U;
+		unsigned count=m->cfg.info->backend->begin(&m->exec,words);
+		if(!count||count>ADRENO_BEGIN_WORDS||words[ADRENO_BEGIN_WORDS]!=0xa5a5a5a5U){error=E2BIG;break;}
+		words[count]=adreno_pkt7(0x3fU,3U);
+		words[count+1U]=0x10000U,words[count+2U]=0U,words[count+3U]=2U;
+		m->stale_ib=true;
+		unsigned bad=m->bad;
+		(void)packets(m,words,count,count+4U,count+5U,0U);
+		if(m->bad!=bad+1U){error=EPROTO;break;}
+		m->bad=bad;
+		(void)packets(m,words,0U,count+4U,count+5U,0U);
+		if(m->bad||m->stale_ib){error=EIO;break;}
+	}
+	m->cfg.info=saved,m->indirect=indirect;
+	return error;
+}
 static int retirement_caches(model*m){
 	const uint32_t chips[]={0x06030001U,0x06090000U,0x44050001U};
 	const adreno_info*saved=m->cfg.info;
@@ -720,6 +750,8 @@ static int adreno_exec_selftest(void){
 		"complete NOP only from the GPU-written memstore fence");
 	REQUIRE(!retirement_caches(m),
 		"drain caches and command prefetch before Gen6/Gen8 retirement fences");
+	REQUIRE(!submission_caches(m),
+		"invalidate stale IB data before fetching a reused indirect address");
 	m->regs[AD_GMU_BUSY]=BIT(23);
 	REQUIRE(adreno_exec_drain(&m->exec)==ETIMEDOUT&&m->exec.completed==fence&&m->exec.retired<fence,
 		"a signalled fence cannot retire mappings while asynchronous DMA remains busy");

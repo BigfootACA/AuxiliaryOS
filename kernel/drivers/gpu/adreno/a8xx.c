@@ -62,6 +62,12 @@ static int cp_start(adreno_exec*exec){
 	return adreno_a830_nonsecure(exec);
 }
 
+static unsigned begin(adreno_exec*exec,uint32_t*words){
+	(void)exec;
+	words[0]=adreno_pkt7(AD_CP_THREAD,1U),words[1]=BIT(27)|1U;
+	words[2]=adreno_pkt7(AD_CP_EVENT,1U),words[3]=0x33U;
+	return 4U;
+}
 static unsigned fence(adreno_exec*exec,uint32_t*words,uint32_t sequence){
 	unsigned used=0;
 	words[used++]=adreno_pkt7(AD_CP_THREAD,1U),words[used++]=BIT(27)|1U;
@@ -105,7 +111,7 @@ const adreno_backend adreno_gen8_backend={
 	.int_status=AD_RBBM_INT_STATUS,.int_clear=AD_RBBM_INT_CLEAR,.int_mask=AD_RBBM_INT_MASK,
 	.irq_fence=AD_IRQ_FENCE,.irq_fault=AD_IRQ_HANG|AD_IRQ_ERROR,
 	.packet=adreno_pkt7,.validate=validate,.cp_start=cp_start,.idle=idle,
-	.hwcg=adreno_a830_hwcg,.fence=fence,.gmu_start=adreno_gen8_gmu_start,
+	.hwcg=adreno_a830_hwcg,.begin=begin,.fence=fence,.gmu_start=adreno_gen8_gmu_start,
 	.gmu_stop=adreno_gen8_gmu_stop,.oob=adreno_gen8_oob,.active=adreno_gen8_active,
 	.gmu_irq=gmu_irq,.fault_state=adreno_a830_fault_state,
 };

@@ -217,7 +217,7 @@ fail:
 }
 static int submit(adreno_exec*exec,const uint32_t*words,unsigned count,uint32_t*fence,
 	const adreno_mem*ib,unsigned ib_words,unsigned ib_buffers){
-	uint32_t buffer[248U+ADRENO_FENCE_WORDS],next;
+	uint32_t buffer[ADRENO_BEGIN_WORDS+248U+ADRENO_FENCE_WORDS],next;
 	uintn_t flags;
 	int error;
 	if(!exec||!words||!count||count>248U||!fence)return EINVAL;
@@ -225,7 +225,11 @@ static int submit(adreno_exec*exec,const uint32_t*words,unsigned count,uint32_t*
 	if(exec->state!=ADRENO_EXEC_RUNNING||__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE)){error=EIO;goto out;}
 	if(exec->submitted==UINT32_MAX){error=EOVERFLOW;goto out;}
 	next=exec->submitted+1U;
-	memcpy(buffer,words,count*4U);
+	const adreno_backend*backend=exec->config->info->backend;
+	unsigned prefix=backend->begin?backend->begin(exec,buffer):0U;
+	if(prefix>ADRENO_BEGIN_WORDS){error=E2BIG;goto out;}
+	memcpy(buffer+prefix,words,count*4U);
+	count+=prefix;
 	count+=exec->config->info->backend->fence(exec,buffer+count,next);
 	{
 		uint32_t old_wptr=exec->wptr;

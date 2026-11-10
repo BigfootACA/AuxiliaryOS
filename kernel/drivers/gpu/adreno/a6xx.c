@@ -116,6 +116,10 @@ static unsigned event(uint32_t*words,unsigned value){
 	words[0]=adreno_pkt7(AD_CP_EVENT,1U),words[1]=value;
 	return 2U;
 }
+static unsigned begin(adreno_exec*exec,uint32_t*words){
+	(void)exec;
+	return event(words,0x31U);
+}
 static unsigned fence(adreno_exec*exec,uint32_t*words,uint32_t sequence){
 	uint64_t scratch=exec->config->memstore.iova+16U;
 	unsigned used=timestamp(words,0x1dU,scratch,0U);
@@ -169,7 +173,7 @@ const adreno_backend adreno_gen6_block_backend={
 	.rptr=AD_CP_RPTR,.wptr=AD_CP_WPTR,.int_status=0x201U,.int_clear=0x37U,.int_mask=A6_RBBM_INT_MASK,
 	.irq_fence=AD_IRQ_FENCE,.irq_fault=BIT(23)|BIT(1)|BIT(9)|BIT(24)|BIT(25),
 	.capture_fault=capture_fault,
-	.packet=adreno_pkt7,.validate=validate,.cp_start=cp_start,.idle=idle,.fence=fence,.hwcg=hwcg,
+	.packet=adreno_pkt7,.validate=validate,.cp_start=cp_start,.idle=idle,.begin=begin,.fence=fence,.hwcg=hwcg,
 	.gmu_start=adreno_gen6_block_gmu_start,.gmu_stop=adreno_gen6_block_gmu_stop,
 	.oob=adreno_block_oob,.active=adreno_block_active,.gmu_irq=adreno_gen6_gmu_irq,
 	.fault_state=adreno_gen6_fault_state,.emit_2d=adreno_gen6_2d_emit,
@@ -182,7 +186,7 @@ const adreno_backend adreno_gen6_backend={
 	.rptr=AD_CP_RPTR,.wptr=AD_CP_WPTR,.int_status=0x201U,.int_clear=0x37U,.int_mask=A6_RBBM_INT_MASK,
 	.irq_fence=AD_IRQ_FENCE,.irq_fault=BIT(23)|BIT(1)|BIT(9)|BIT(24)|BIT(25),
 	.capture_fault=capture_fault,
-	.packet=adreno_pkt7,.validate=validate,.cp_start=cp_start,.idle=idle,.fence=fence,
+	.packet=adreno_pkt7,.validate=validate,.cp_start=cp_start,.idle=idle,.begin=begin,.fence=fence,
 	.get_rptr=get_rptr,.flush=flush,
 	.gmu_start=adreno_gen6_gmu_start,.gmu_stop=adreno_gen6_gmu_stop,
 	.oob=adreno_gen6_oob,.active=adreno_gen6_active,.gmu_irq=adreno_gen6_gmu_irq,
