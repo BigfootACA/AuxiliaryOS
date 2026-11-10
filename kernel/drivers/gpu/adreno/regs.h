@@ -18,6 +18,7 @@
 #define AD_CP_RB_BASE 0x800U
 #define AD_CP_RB_CNTL 0x802U
 #define AD_CP_RPTR_ADDR 0x804U
+#define AD_CP_WHERE_AM_I 0x62U
 #define AD_CP_RPTR 0x806U
 #define AD_CP_WPTR 0x807U
 #define AD_CP_RPTR_BV 0x808U

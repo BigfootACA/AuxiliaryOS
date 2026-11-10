@@ -20,6 +20,7 @@ typedef struct model{
 	unsigned snapshots;
 	unsigned fault_selects;
 	unsigned report_reads,report_writes;
+	unsigned whereamis,rptr_reads;
 	unsigned irq_mmio_after_latch;
 	bool reporting,latch_on_read,monitor_irq;
 	bool drop_snapshot,gx_off,secure_pending;
@@ -246,6 +247,14 @@ static void ring(model*m,uint32_t target){
 			}
 		}
 		if(type==7U&&op==AD_CP_EVENT&&count==1U&&words[ptr]==0x31U)invalidated=true;
+		if(type==7U&&op==AD_CP_WHERE_AM_I){
+			uint64_t address=words[ptr]|((uint64_t)words[(ptr+1U)%size]<<32);
+			if(count!=2U||!m->exec.has_whereami||address!=m->cfg.memstore.iova+8U)m->bad++;
+			else{
+				*(uint32_t*)((uint8_t*)m->cfg.memstore.cpu+8U)=(ptr+count)%size;
+				m->whereamis++;
+			}
+		}
 		if(type==7U&&op==0x3fU&&m->copy){
 			uint64_t address=words[ptr]|((uint64_t)words[(ptr+1U)%size]<<32);
 			unsigned length=words[(ptr+2U)%size];
@@ -268,6 +277,7 @@ static void ring(model*m,uint32_t target){
 static void read_register(void*context,uint32_t reg,uint32_t value){
 	model*m=context;
 	(void)reg;(void)value;
+	if(reg==AD_CP_RPTR)m->rptr_reads++;
 	if(m->monitor_irq&&m->exec.irq_error)m->irq_mmio_after_latch++;
 	if(!m->reporting)return;
 	m->report_reads++;
@@ -305,7 +315,13 @@ static void written(void*context,uint32_t reg,uint32_t value){
 		}
 		m->regs[0x903U]=BIT(1);
 	}
-	if(reg==A6_CP_SQE_CNTL&&value==1U)m->cp_starts++;
+	if(reg==A6_CP_SQE_CNTL&&value==1U){
+		if(m->exec.has_whereami&&
+			(m->regs[AD_CP_RPTR_ADDR]!=(uint32_t)(m->cfg.memstore.iova+8U)||
+			m->regs[AD_CP_RPTR_ADDR+1U]!=(m->cfg.memstore.iova+8U)>>32||
+			*(uint32_t*)((uint8_t*)m->cfg.memstore.cpu+8U)))m->bad++;
+		m->cp_starts++;
+	}
 	if(reg==AD_GMU_RESET&&!value){
 		m->secure_pending=false,m->gmu_starts++;
 		if(m->regs[AD_GMU_ITCM]!=0x11223344U||m->regs[AD_GMU_ITCM+1U]!=0x55667788U)m->bad++;
@@ -704,6 +720,52 @@ out:
 	#undef C
 	#undef F
 }
+static bool sqe_protocol(model*m){
+	const struct{uint32_t version,patch;bool whereami;}cases[]={
+		{0x176U,0U,false},{0x180U,0U,false},{0x18fU,1U,false},
+		{0x190U,0U,true},{0x207U,0U,true},{0x18aU,0U,false},{0x18aU,1U,true},
+	};
+	uint32_t original[3],payload[3]={0x18aU,0U,1U};
+	memcpy(original,m->cfg.sqe.cpu,sizeof(original));
+	bool valid=!adreno_gen6_sqe_has_whereami(NULL,sizeof(payload))&&
+		!adreno_gen6_sqe_has_whereami(payload,0U)&&
+		!adreno_gen6_sqe_has_whereami(payload,4U)&&
+		!adreno_gen6_sqe_has_whereami(payload,11U)&&
+		adreno_gen6_sqe_has_whereami(payload,sizeof(payload));
+	for(unsigned c=0;c<ARRAY_SIZE(cases)&&valid;c++){
+		payload[0]=0x016ee000U|cases[c].version,payload[2]=cases[c].patch;
+		memcpy(m->cfg.sqe.cpu,payload,sizeof(payload));
+		unsigned packets=m->whereamis;
+		if(adreno_exec_start(&m->exec)){valid=false;break;}
+		valid=m->exec.has_whereami==cases[c].whereami&&
+			(m->whereamis!=packets)==cases[c].whereami&&
+			(m->regs[AD_CP_RB_CNTL]&BIT(27));
+		unsigned reads=m->rptr_reads,wrapped=0U;
+		for(unsigned n=0;n<300U&&valid;n++){
+			uint32_t fence,old=m->exec.wptr;
+			valid=!adreno_exec_nop(&m->exec,&fence)&&!adreno_exec_wait(&m->exec,fence,10U)&&
+				!adreno_exec_drain(&m->exec)&&m->exec.retired==fence;
+			wrapped+=m->exec.wptr<old;
+		}
+		valid=valid&&wrapped&&((m->rptr_reads==reads)==cases[c].whereami)&&!m->bad;
+		if(cases[c].whereami&&valid){
+			uint32_t words[]={adreno_pkt7(AD_CP_NOP,1U),0U},old=m->exec.wptr;
+			volatile uint32_t*shadow=(void*)((uint8_t*)m->cfg.memstore.cpu+8U);
+			unsigned size=m->cfg.ring.size/4U;
+			*shadow=(old+3U)%size;
+			valid=adreno_ring_publish(&m->exec,words,ARRAY_SIZE(words))==EBUSY&&m->exec.wptr==old;
+			*shadow=UINT32_MAX;
+			valid=valid&&adreno_ring_publish(&m->exec,words,ARRAY_SIZE(words))==EPROTO&&m->exec.wptr==old;
+			m->exec.wptr=m->regs[AD_CP_RPTR]=*shadow=size-4U;
+			valid=valid&&!adreno_ring_publish(&m->exec,words,ARRAY_SIZE(words))&&
+				m->exec.wptr==1U&&*shadow==1U;
+		}
+		valid=!adreno_exec_stop(&m->exec)&&valid;
+	}
+	memcpy(m->cfg.sqe.cpu,original,sizeof(original));
+	return valid;
+}
+
 static int adreno_a630_selftest(void){
 	static const uint32_t firmware[]={0x11223344U,0x55667788U},bw[160]={0};
 	model*m=zalloc(sizeof(*m));
@@ -817,6 +879,7 @@ static int adreno_a630_selftest(void){
 	m->gx_off=false;
 	check(copy_restart(m),"copy paint restores GX state and pixels after zero through eight power cycles");
 	check(copy_stress(m),"randomized first and reused submissions survive GX retention and collapse");
+	check(sqe_protocol(m),"select old/new SQE RPTR protocols across version boundaries, wrapping and restart");
 	check(snapshot_test(m),"snapshot shader blocks without CPU MMIO and bound stalled crashdump before restart");
 	check(fault_capture(m),"capture CP registers before mask and latch, then preserve them without another MMIO capture");
 out:

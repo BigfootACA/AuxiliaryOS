@@ -129,18 +129,23 @@ int adreno_ring_idle(adreno_exec*exec){
 }
 int adreno_ring_publish(adreno_exec*exec,const uint32_t*words,unsigned count){
 	uint32_t rptr,start=exec->wptr;
+	uint32_t tail[ADRENO_FLUSH_WORDS];
+	const adreno_backend*backend=exec->config->info->backend;
 	unsigned size=(unsigned)(exec->config->ring.size/4U);
-	int error=adreno_read(exec,exec->config->info->backend->rptr,&rptr);
+	unsigned extra=backend->flush?backend->flush(exec,tail):0U;
+	if(extra>ARRAY_SIZE(tail)||count>size-1U-extra)return EINVAL;
+	unsigned total=count+extra;
+	int error=backend->get_rptr?backend->get_rptr(exec,&rptr):adreno_read(exec,backend->rptr,&rptr);
 	if(error)return error;
 	if(rptr>=size)return EPROTO;
-	if(count>(rptr+size-exec->wptr-1U)%size)return EBUSY;
-	for(unsigned i=0;i<count;i++){
-		((volatile uint32_t*)exec->config->ring.cpu)[exec->wptr]=words[i];
+	if(total>(rptr+size-exec->wptr-1U)%size)return EBUSY;
+	for(unsigned i=0;i<total;i++){
+		((volatile uint32_t*)exec->config->ring.cpu)[exec->wptr]=i<count?words[i]:tail[i-count];
 		exec->wptr=(exec->wptr+1U)%size;
 	}
-	unsigned first=MIN(count,size-start);
+	unsigned first=MIN(total,size-start);
 	if((error=publish(exec,&exec->config->ring,start*4U,first*4U)))return error;
-	if(count>first&&(error=publish(exec,&exec->config->ring,0U,(count-first)*4U)))return error;
+	if(total>first&&(error=publish(exec,&exec->config->ring,0U,(total-first)*4U)))return error;
 	adreno_barrier();
 	error=adreno_write(exec,exec->config->info->backend->wptr,exec->wptr);
 	adreno_barrier();

@@ -68,6 +68,8 @@ typedef struct adreno_backend{
 	int(*validate)(const adreno_exec_config*cfg);
 	int(*cp_start)(adreno_exec*exec);
 	int(*idle)(adreno_exec*exec);
+	int(*get_rptr)(adreno_exec*exec,uint32_t*rptr);
+	unsigned(*flush)(adreno_exec*exec,uint32_t*words);
 	int(*hwcg)(adreno_exec*exec);
 	unsigned(*fence)(adreno_exec*exec,uint32_t*words,uint32_t sequence);
 	int(*gmu_start)(adreno_exec*exec);

@@ -19,8 +19,40 @@ static int validate(const adreno_exec_config*cfg){
 		!adreno_memory_valid(&cfg->memstore,4096U,4096U,legacy))return ERANGE;
 	return legacy?0:adreno_block_memory_valid(cfg);
 }
+bool adreno_gen6_sqe_has_whereami(const void*data,size_t size){
+	uint32_t version,patch;
+	if(!data||size<sizeof(version))return false;
+	memcpy(&version,data,sizeof(version));
+	if((version&0xfffU)>=0x190U)return true;
+	if((version&15U)!=10U||size<3U*sizeof(uint32_t))return false;
+	memcpy(&patch,(const uint8_t*)data+2U*sizeof(uint32_t),sizeof(patch));
+	return (patch&15U)>=1U;
+}
+static int get_rptr(adreno_exec*exec,uint32_t*rptr){
+	if(!exec->has_whereami)return adreno_read(exec,AD_CP_RPTR,rptr);
+	*rptr=*(volatile uint32_t*)((uint8_t*)exec->config->memstore.cpu+8U);
+	adreno_barrier();
+	return 0;
+}
+static unsigned flush(adreno_exec*exec,uint32_t*words){
+	if(!exec->has_whereami)return 0;
+	uint64_t shadow=exec->config->memstore.iova+8U;
+	words[0]=adreno_pkt7(AD_CP_WHERE_AM_I,2U),words[1]=shadow,words[2]=shadow>>32;
+	return 3U;
+}
 static int idle(adreno_exec*exec){
-	int error=adreno_poll(exec,AD_CP_RPTR,UINT32_MAX,exec->wptr,100U);
+	int error;
+	if(exec->has_whereami){
+		uint64_t start=adreno_now(exec);
+		uint32_t rptr;
+		do{
+			if((error=get_rptr(exec,&rptr)))return error;
+			if(rptr==exec->wptr)break;
+			if(adreno_now(exec)-start>=100U)return ETIMEDOUT;
+			adreno_progress(exec);
+		}while(true);
+		error=0;
+	}else error=adreno_poll(exec,AD_CP_RPTR,UINT32_MAX,exec->wptr,100U);
 	if(!error)error=adreno_poll(exec,AD_GMU_BUSY,BIT(23),0U,100U);
 	return error?:adreno_poll(exec,A6_RBBM_STATUS,UINT32_MAX&~BIT(0),0U,100U);
 }
@@ -30,6 +62,13 @@ static int cp_start(adreno_exec*exec){
 	uint32_t boot[]={adreno_pkt7(AD_CP_ME_INIT,8U),0x2fU,3U,0x20000000U,0U,0U,0U,0U,0U};
 	uint32_t secure[]={adreno_pkt7(AD_CP_SECURE_MODE,1U),0U};
 	int error;
+	exec->has_whereami=cfg->info->family==ADRENO_6XX_GEN1&&
+		adreno_gen6_sqe_has_whereami(cfg->sqe.cpu,cfg->sqe.size);
+	if(cfg->info->family==ADRENO_6XX_GEN1){
+		uint32_t version;
+		memcpy(&version,cfg->sqe.cpu,sizeof(version));
+		log_info("Adreno SQE version %#x RPTR %s",version&0xfffU,exec->has_whereami?"shadow":"register");
+	}
 	if((error=adreno_poll(exec,A6_GMU_POWER,BIT(6),0U,10U)))return error;
 	for(unsigned i=0;i<cfg->info->init_count;i++)
 		if((error=adreno_write(exec,cfg->info->init[i].reg,cfg->info->init[i].value)))return error;
@@ -52,7 +91,7 @@ static int cp_start(adreno_exec*exec){
 		unsigned slot=i+1U==cfg->info->protect_count?cfg->info->protect_slots-1U:i;
 		if((error=adreno_write(exec,0x850U+slot,cfg->info->protect[i])))return error;
 	}
-	if(cfg->info->apriv&&
+	if((cfg->info->apriv||exec->has_whereami)&&
 		(error=adreno_write64(exec,0x804U,cfg->memstore.iova+8U)))return error;
 	if((error=adreno_write64(exec,0x830U,cfg->sqe.iova))||
 		(error=adreno_write64(exec,AD_CP_RB_BASE,cfg->ring.iova))||
@@ -144,6 +183,7 @@ const adreno_backend adreno_gen6_backend={
 	.irq_fence=AD_IRQ_FENCE,.irq_fault=BIT(23)|BIT(1)|BIT(9)|BIT(24)|BIT(25),
 	.capture_fault=capture_fault,
 	.packet=adreno_pkt7,.validate=validate,.cp_start=cp_start,.idle=idle,.fence=fence,
+	.get_rptr=get_rptr,.flush=flush,
 	.gmu_start=adreno_gen6_gmu_start,.gmu_stop=adreno_gen6_gmu_stop,
 	.oob=adreno_gen6_oob,.active=adreno_gen6_active,.gmu_irq=adreno_gen6_gmu_irq,
 	.fault_state=adreno_gen6_fault_state,.emit_2d=adreno_gen6_2d_emit,
