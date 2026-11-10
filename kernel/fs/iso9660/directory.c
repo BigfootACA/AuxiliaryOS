@@ -10,6 +10,11 @@ static int record_valid(optical_super*super,const iso_record*record,uint64_t loc
 	return 0;
 }
 
+static int extent_valid(optical_super*super,uint64_t block,uint32_t size){
+	if(block>super->blocks||size>(super->blocks-block)*super->block_size)return EIO;
+	return 0;
+}
+
 int iso_record_read(optical_super*super,uint64_t location,uint8_t raw[ISO_RECORD_MAXIMUM]){
 	int error=optical_read(super,location,raw,1);
 	if(error)return error;
@@ -137,10 +142,7 @@ int iso_load(optical_super*super,uint64_t location,optical_node**output){
 		}
 		uint64_t block=(uint64_t)optical_le32(record->extent)+record->attributes;
 		uint64_t size=optical_le32(record->size);
-		if(block>super->blocks||size>(super->blocks-block)*super->block_size){
-			error=EIO;
-			goto fail;
-		}
+		if((error=extent_valid(super,block,(uint32_t)size)))goto fail;
 		if((error=optical_node_extent(node,block*super->block_size,size,false)))goto fail;
 		if(!(record->flags&ISO_RECORD_MULTI_EXTENT))break;
 		location+=record->length;
@@ -175,7 +177,9 @@ int iso_load(optical_super*super,uint64_t location,optical_node**output){
 			node->extent_count=node->extent_capacity=0;
 			node->size=node->allocated=0;
 			uint64_t block=(uint64_t)optical_le32(relocated->extent)+relocated->attributes;
-			if((error=optical_node_extent(node,block*super->block_size,optical_le32(relocated->size),false)))goto fail;
+			uint32_t size=optical_le32(relocated->size);
+			if((error=extent_valid(super,block,size)))goto fail;
+			if((error=optical_node_extent(node,block*super->block_size,size,false)))goto fail;
 		}
 		if(rock.mode_valid)node->mode=rock.mode;
 		if(rock.owner_valid){
