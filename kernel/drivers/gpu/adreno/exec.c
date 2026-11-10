@@ -115,6 +115,7 @@ int adreno_exec_init(adreno_exec*exec,const adreno_exec_config*cfg){
 		!cfg->firmware_size||!cfg->mmio_count||cfg->mmio_count>ARRAY_SIZE(cfg->mmio))return EINVAL;
 	if((error=backend->validate(cfg)))return error;
 	if(cfg->hwcg&&!cfg->info->hwcg_data)return ENOTSUP;
+	if(cfg->fixed_gx&&(cfg->info->gmu!=ADRENO_GMU_LEGACY||cfg->fixed_gx>=cfg->gx_count))return EINVAL;
 	if(!adreno_memory_valid(&cfg->ring,32768U,4096U,false)||cfg->ring.size!=32768U||
 		!adreno_memory_valid(&cfg->memstore,4096U,4096U,false))return ERANGE;
 	memzero(exec,sizeof(*exec));
@@ -190,6 +191,7 @@ static int start(adreno_exec*exec){
 	if(!backend->secure_after_oob&&(error=cfg->ops->secure_init(cfg->context))!=0){
 		stage="secure init";goto fail;
 	}
+	exec->active_gx=0U,exec->active_bw=0U;
 	if((error=adreno_gmu_start(exec))!=0){stage="gmu start";goto fail;}
 	exec->state=ADRENO_EXEC_GMU;
 	if((error=adreno_oob(exec,true))!=0){stage="oob";goto fail;}

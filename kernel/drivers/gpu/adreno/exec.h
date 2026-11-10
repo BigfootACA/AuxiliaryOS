@@ -61,6 +61,7 @@ typedef struct adreno_exec_config{
 	uint32_t rscc,pdc,pdc_seq;
 	const adreno_reg*gbif;
 	unsigned gbif_count;
+	unsigned fixed_gx;
 	bool emulated,zap,checkpoints,hwcg;
 }adreno_exec_config;
 typedef enum adreno_exec_state{

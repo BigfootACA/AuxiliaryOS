@@ -24,6 +24,7 @@ typedef struct model{
 	adreno_reg hwcg_writes[128];
 	unsigned hwcg_count;
 	unsigned drop_wptr;
+	unsigned dcvs_requests;
 	bool trace_hwcg;
 	unsigned irq_mmio_after_latch;
 	bool reporting,latch_on_read,monitor_irq;
@@ -349,7 +350,7 @@ static void written(void*context,uint32_t reg,uint32_t value){
 			else m->regs[A6_GMU_POWER]&=~BIT(6);
 		}
 		if(value==BIT(22))m->regs[AD_GMU_INTR_INFO]|=BIT(30);
-		if(value==BIT(23))m->regs[AD_GMU_INTR_INFO]|=BIT(31);
+		if(value==BIT(23)){m->dcvs_requests++;m->regs[AD_GMU_INTR_INFO]|=BIT(31);}
 	}
 	if(reg==0xf803U&&(!m->secure_pending||!m->exec.firmware_started||!m->exec.oob||
 		!m->gmu_starts||m->gmu_starts!=m->gpu_oobs||m->regs[A6_GMU_POWER]&BIT(6)))m->bad++;
@@ -614,6 +615,21 @@ out:
 	m->drop_wptr=0U;
 	if(m->exec.power_on)(void)adreno_exec_abort(&m->exec);
 	return !memory_free(&ib)&&valid;
+}
+static bool fixed_level(model*m){
+	m->cfg.fixed_gx=m->cfg.gx_count;
+	bool valid=adreno_exec_init(&m->exec,&m->cfg)==EINVAL&&!m->power;
+	m->cfg.fixed_gx=1U;
+	unsigned requests=m->dcvs_requests;
+	valid=valid&&!adreno_exec_start(&m->exec)&&
+		m->dcvs_requests==requests+1U;
+	valid=valid&&!adreno_gmu_active(&m->exec,false)&&!adreno_gmu_active(&m->exec,true)&&
+		m->dcvs_requests==requests+1U&&m->exec.active_gx==1U;
+	valid=valid&&!adreno_exec_stop(&m->exec)&&!adreno_exec_start(&m->exec)&&
+		m->dcvs_requests==requests+2U&&!m->bad;
+	if(m->exec.power_on&&adreno_exec_abort(&m->exec))valid=false;
+	m->cfg.fixed_gx=0U;
+	return valid;
 }
 static bool copy_restart(model*m){
 	adreno_mem ib={0};
@@ -963,6 +979,7 @@ static int adreno_a630_selftest(void){
 	m->gx_off=false;
 	check(hwcg_control(m),"initialize CGC and HWCG in order, toggle it, and restore after GX collapse");
 	check(fenced_doorbell(m),"retry an AHB-dropped doorbell and stop before releasing a permanently fenced IB");
+	check(fixed_level(m),"bound fixed OPP indices, skip redundant votes and restore them after GMU reset");
 	check(copy_restart(m),"copy paint restores GX state and pixels after zero through eight power cycles");
 	check(copy_stress(m),"randomized first and reused submissions survive GX retention and collapse");
 	check(sqe_protocol(m),"select old/new SQE RPTR protocols across version boundaries, wrapping and restart");

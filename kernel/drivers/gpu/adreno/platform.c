@@ -224,6 +224,14 @@ static int gpu_probe(device*dev){
 	gpu->config.ops=&native_ops,gpu->config.context=gpu,gpu->config.info=binding.info;
 	gpu->config.checkpoints=cmdline_lookup("adreno_checkpoints")>=0;
 	gpu->config.hwcg=binding.info->hwcg_data!=NULL;
+	char fixed[16],*end;
+	if(cmdline_get_value(fixed,sizeof(fixed),"adreno_opp")){
+		unsigned long value=strtoul(fixed,&end,10);
+		if(!fixed[0]||*end||!value||value>=ARRAY_SIZE(gpu->config.gx)){
+			error=EINVAL;goto fail_resources;
+		}
+		gpu->config.fixed_gx=value;
+	}
 	if((error=binding.info->backend->platform->resources(gpu)))goto fail_resources;
 	if((error=adreno_exec_init(&gpu->exec,&gpu->config)))goto fail_exec;
 	gpu->initialized=true;

@@ -16,9 +16,10 @@ int adreno_gen6_oob(adreno_exec*exec,bool on){
 }
 int adreno_gen6_active(adreno_exec*exec,bool active){
 	const adreno_exec_config*cfg=exec->config;
-	unsigned level=active?cfg->gx_count-1U:1U;
+	unsigned level=cfg->fixed_gx?:active?cfg->gx_count-1U:1U;
 	uint32_t result;
 	int error;
+	if(cfg->fixed_gx&&exec->active_gx==level&&exec->active_bw==0xffU)return 0;
 	if((error=adreno_write(exec,0x1cbfcU,0U))||
 		(error=adreno_write(exec,0x1cbfdU,(3U<<28)|level))||
 		(error=adreno_write(exec,0x1cbfeU,0xffU))||
