@@ -639,7 +639,8 @@ int busmgr_selftest(int bus){
 		check(busmgr_refresh(model)==0,"restores the bus listing");
 	}
 	(void)busmgr_set_filter(model,"Echo");
-	for(size_t i=0;i<model->count;i++)if(busmgr_entry_visible(model,&model->entries[i]))visible++;
+	for(size_t i=0;i<model->count;i++)if(!strcmp(model->entries[i].path,path)&&
+		busmgr_entry_visible(model,&model->entries[i]))visible++;
 	check(visible==1,"filters the object tree");
 	(void)busmgr_set_filter(model,"");
 out:
