@@ -34,12 +34,12 @@ static int read_validate(qcom_qtee_rpmb*rpmb,const uint8_t*p,size_t size,unsigne
 	if(frame16(f+510)!=RPMB_REQ_READ)r=EROFS;
 	else r=rpmb_readonly_validate(f,RPMB_FRAME_SIZE,(size_t)total*RPMB_FRAME_SIZE);
 	if((uint64_t)address+blocks>(uint64_t)rpmb->info.blocks_512*2U&&!r)r=ERANGE;
-	log_info("frame=0 type=%#x allowed=%u",frame16(f+510),!r);
+	log_debug("frame=0 type=%#x allowed=%u",frame16(f+510),!r);
 	for(unsigned i=1;i<total;i++){
 		bool empty=true;
 		f=p+offset+i*RPMB_FRAME_SIZE;
 		for(unsigned j=0;j<RPMB_FRAME_SIZE;j++)if(f[j]){empty=false;break;}
-		log_info("frame=%u type=%#x empty=%u allowed=%u",i,frame16(f+510),empty,empty);
+		log_debug("frame=%u type=%#x empty=%u allowed=%u",i,frame16(f+510),empty,empty);
 		if(!empty&&!r)r=EROFS;
 	}
 	*frames=total;
@@ -53,7 +53,7 @@ static void log_refused_frames(const uint8_t*p,size_t size){
 	for(unsigned i=0;i<count;i++){
 		const uint8_t*f=p+offset+i*RPMB_FRAME_SIZE;
 		uint32_t counter=(uint32_t)frame16(f+500)<<16|frame16(f+502);
-		log_warn("frame=%u type=%#x address=%u block_count=%u counter=%u allowed=0",
+		log_debug("frame=%u type=%#x address=%u block_count=%u counter=%u allowed=0",
 			i,frame16(f+510),frame16(f+504),frame16(f+506),counter);
 	}
 }
@@ -70,12 +70,13 @@ int qcom_qtee_rpmb_dispatch(qcom_qtee_rpmb*rpmb,void*buffer,size_t size){
 	out=p+size;
 	memcpy(p,buffer,size);
 	command=qcom_qtee_read32(p),version=qcom_qtee_read32(p+4);
-	log_info("request=%u command=%#x count_or_version=%u offset=%u bytes=%zu stopped=%u",
-		++rpmb->requests,command,version,qcom_qtee_read32(p+12),size,rpmb->stopped);
+	rpmb->requests++;
+	log_debug("request=%u command=%#x count_or_version=%u offset=%u bytes=%zu stopped=%u",
+		rpmb->requests,command,version,qcom_qtee_read32(p+12),size,rpmb->stopped);
 	if(command==0x103){
 		unsigned offset=qcom_qtee_read32(p+12);
 		bool valid=offset>=24&&offset<=size;
-		log_info("wrapper word8=%u word16=%u write_size_valid=%u write_size=%u",
+		log_debug("wrapper word8=%u word16=%u write_size_valid=%u write_size=%u",
 			qcom_qtee_read32(p+8),qcom_qtee_read32(p+16),valid,valid?qcom_qtee_read32(p+20):0);
 	}
 	memset(out,0,size);
@@ -88,11 +89,11 @@ int qcom_qtee_rpmb_dispatch(qcom_qtee_rpmb*rpmb,void*buffer,size_t size){
 			const uint8_t*f=p+qcom_qtee_read32(p+12);
 			unsigned address=frame16(f+504);
 			size_t bytes=(size_t)frames*RPMB_FRAME_SIZE;
-			log_info("read start=%u blocks=%u end=%u",address,frames,address+frames);
+			log_debug("read start=%u blocks=%u end=%u",address,frames,address+frames);
 			r=rpmb_readonly_route(&rpmb->device->reader,f,RPMB_FRAME_SIZE,out+used,bytes);
 			if(!r){
 				used+=bytes,rpmb->reads++;
-				log_info("read response_bytes=%zu data_bytes=%u MAC_logged=0",bytes,frames*256U);
+				log_debug("read response_bytes=%zu data_bytes=%u MAC_logged=0",bytes,frames*256U);
 			}
 		}
 	}else r=EROFS;

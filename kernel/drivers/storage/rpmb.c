@@ -145,7 +145,7 @@ int rpmb_readonly_route(rpmb_reader*reader,const void*request,size_t request_siz
 	r=rpmb_readonly_validate(p,request_size,response_size);
 	if(p&&request_size>=RPMB_FRAME_SIZE&&request_size/RPMB_FRAME_SIZE<=RPMB_MAX_FRAMES){
 		for(size_t i=0;i<request_size/RPMB_FRAME_SIZE;i++)
-			log_info("request frame=%zu type=%#x allowed=%u",i,read16(p+i*RPMB_FRAME_SIZE+510),!r);
+			log_debug("request frame=%zu type=%#x allowed=%u",i,read16(p+i*RPMB_FRAME_SIZE+510),!r);
 	}else log_warn("refused malformed request bytes=%zu",request_size);
 	memset(response,0,response_size);
 	if(r){memset(frame,0,sizeof(frame));return r;}
