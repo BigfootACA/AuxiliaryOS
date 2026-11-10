@@ -27,6 +27,254 @@ static bool payload(const uint8_t*data,uint64_t offset,size_t length,bool sparse
 	return true;
 }
 
+static void iso_test_both32(uint8_t*data,uint32_t value){
+	optical_test_le32(data,value);
+	for(unsigned i=0;i<4;i++)data[4+i]=(uint8_t)(value>>(24-i*8));
+}
+
+static void iso_test_both16(uint8_t*data,uint16_t value){
+	optical_test_le16(data,value);
+	data[2]=(uint8_t)(value>>8);
+	data[3]=(uint8_t)value;
+}
+
+static size_t iso_test_record(uint8_t*data,uint32_t block,uint32_t size,uint8_t flags,const uint8_t*name,size_t length){
+	size_t bytes=ISO_RECORD_HEADER+length+!(length&1U);
+	memzero(data,bytes);
+	data[0]=(uint8_t)bytes;
+	iso_test_both32(data+2,block);
+	iso_test_both32(data+10,size);
+	data[18]=124;
+	data[19]=2;
+	data[20]=29;
+	data[21]=12;
+	data[25]=flags;
+	iso_test_both16(data+28,1);
+	data[32]=(uint8_t)length;
+	memcpy(data+33,name,length);
+	return bytes;
+}
+
+static size_t iso_test_nm(uint8_t*data,const char*name){
+	size_t length=strlen(name);
+	data[0]='N',data[1]='M',data[2]=(uint8_t)(5U+length),data[3]=1,data[4]=0;
+	memcpy(data+5,name,length);
+	return 5U+length;
+}
+
+static size_t udf_test_identifier(uint8_t*data,const uint8_t*name,size_t length){
+	size_t size=(UDF_FID_HEADER+length+3U)&~(size_t)3;
+	memzero(data,size);
+	optical_test_le16(data+16,UDF_FILE_IDENTIFIER);
+	data[19]=(uint8_t)length;
+	optical_test_le32(data+20,OPTICAL_TEST_BLOCK);
+	optical_test_le32(data+24,3);
+	optical_test_le16(data+28,0);
+	memcpy(data+UDF_FID_HEADER,name,length);
+	optical_test_udf_tag(data,UDF_FILE_IDENTIFIER,0,size);
+	return size;
+}
+
+static uint16_t exfat_test_checksum(const uint8_t*data,size_t length){
+	uint16_t sum=0;
+	for(size_t i=0;i<length;i++){
+		if(i==2||i==3)continue;
+		sum=(uint16_t)((sum<<15)|(sum>>1));
+		sum=(uint16_t)(sum+data[i]);
+	}
+	return sum;
+}
+
+static void exfat_test_entry(uint8_t*data,const char*name,uint32_t cluster,uint64_t size){
+	size_t length=strlen(name);
+	memzero(data,EXFAT_ENTRY_SIZE*3U);
+	data[0]=0x85,data[1]=2;
+	data[EXFAT_ENTRY_SIZE]=0xc0,data[EXFAT_ENTRY_SIZE+3]=(uint8_t)length;
+	optical_test_le64(data+EXFAT_ENTRY_SIZE+8,size);
+	optical_test_le32(data+EXFAT_ENTRY_SIZE+20,cluster);
+	optical_test_le64(data+EXFAT_ENTRY_SIZE+24,size);
+	data[EXFAT_ENTRY_SIZE*2U]=0xc1;
+	for(size_t i=0;i<length;i++)optical_test_le16(data+EXFAT_ENTRY_SIZE*2U+2U+i*2U,name[i]);
+	optical_test_le16(data+2,exfat_test_checksum(data,EXFAT_ENTRY_SIZE*3U));
+}
+
+static void iso_extent_bound_suite(void){
+	optical_fixture fixture={0};
+	optical_node*node=NULL;
+	iso_volume volume={.rock_ridge=true};
+	optical_super super={0};
+	if(!check(!optical_fixture_init(&fixture,2048),"initialize an ISO relocation-bound fixture"))return;
+	uint8_t*record=fixture.data+300U*OPTICAL_TEST_BLOCK;
+	uint8_t*child=fixture.data+301U*OPTICAL_TEST_BLOCK;
+	size_t length=iso_test_record(record,310,OPTICAL_TEST_BLOCK,ISO_RECORD_DIRECTORY,(const uint8_t*)"X",1);
+	record[0]=(uint8_t)(length+12U);
+	uint8_t*cl=record+length;
+	cl[0]='C',cl[1]='L',cl[2]=12,cl[3]=1;
+	optical_test_le32(cl+4,301);
+	iso_test_record(child,399,4096,ISO_RECORD_DIRECTORY,(const uint8_t*)"Y",1);
+	super.disk=&fixture.disk;
+	super.bytes=fixture.size;
+	super.blocks=400;
+	super.block_size=2048;
+	super.private=&volume;
+	check(iso_load(&super,300U*OPTICAL_TEST_BLOCK,&node)==EIO,
+		"reject a Rock Ridge relocation outside the volume block range");
+out:
+	optical_node_put(node);
+	optical_fixture_destroy(&fixture);
+}
+
+static void iso_joliet_name_suite(void){
+	optical_fixture fixture={0};
+	iso_volume volume={.joliet=true};
+	optical_super super={0};
+	optical_extent extent={0};
+	optical_entry entry={0};
+	uint64_t cursor=0;
+	if(!check(!optical_fixture_init(&fixture,2048),"initialize a Joliet name fixture"))return;
+	uint8_t*data=fixture.data+300U*OPTICAL_TEST_BLOCK;
+	static const uint8_t invalid[]={0xd8,0x3d};
+	static const uint8_t emoji[]={0xd8,0x3d,0xde,0x00,0,0x3b,0,0x31};
+	static const uint8_t ok[]={0,0x4f,0,0x4b,0,0x3b,0,0x31};
+	size_t offset=iso_test_record(data,310,0,0,invalid,sizeof(invalid));
+	offset+=iso_test_record(data+offset,310,0,0,emoji,sizeof(emoji));
+	iso_test_record(data+offset,310,0,0,ok,sizeof(ok));
+	super.disk=&fixture.disk;
+	super.bytes=fixture.size;
+	super.blocks=OPTICAL_TEST_BLOCKS;
+	super.block_size=OPTICAL_TEST_BLOCK;
+	super.private=&volume;
+	optical_node directory={.super=&super,.type=FILE_FOLDER,.size=OPTICAL_TEST_BLOCK,.extents=&extent,.extent_count=1};
+	extent.offset=300U*OPTICAL_TEST_BLOCK;
+	extent.length=OPTICAL_TEST_BLOCK;
+	check(!iso_next(&directory,&cursor,&entry)&&!strcmp(entry.name,"\xf0\x9f\x98\x80"),
+		"decode a surrogate-pair Joliet name and skip an invalid predecessor");
+	check(!iso_next(&directory,&cursor,&entry)&&!strcmp(entry.name,"ok"),
+		"continue a Joliet directory after a malformed name");
+	optical_fixture_destroy(&fixture);
+}
+
+static void iso_rock_name_suite(void){
+	optical_fixture fixture={0};
+	iso_volume volume={.rock_ridge=true};
+	optical_super super={0};
+	optical_extent extent={0};
+	optical_entry entry={0};
+	uint64_t cursor=0;
+	if(!check(!optical_fixture_init(&fixture,2048),"initialize a Rock Ridge name fixture"))return;
+	uint8_t*data=fixture.data+300U*OPTICAL_TEST_BLOCK;
+	size_t length=iso_test_record(data,310,0,0,(const uint8_t*)"X",1);
+	size_t nm=iso_test_nm(data+length,".");
+	data[0]=(uint8_t)(length+nm);
+	iso_test_record(data+length+nm,310,0,0,(const uint8_t*)"OK;1",4);
+	super.disk=&fixture.disk;
+	super.bytes=fixture.size;
+	super.blocks=OPTICAL_TEST_BLOCKS;
+	super.block_size=OPTICAL_TEST_BLOCK;
+	super.private=&volume;
+	optical_node directory={.super=&super,.type=FILE_FOLDER,.size=OPTICAL_TEST_BLOCK,.extents=&extent,.extent_count=1};
+	extent.offset=300U*OPTICAL_TEST_BLOCK;
+	extent.length=OPTICAL_TEST_BLOCK;
+	check(!iso_next(&directory,&cursor,&entry)&&!strcmp(entry.name,"ok"),
+		"skip a Rock Ridge name that aliases dot");
+	optical_fixture_destroy(&fixture);
+}
+
+static void iso_continuation_suite(void){
+	optical_fixture fixture={0};
+	iso_volume volume={0};
+	optical_super super={0};
+	optical_extent extent={0};
+	optical_entry entry={0};
+	uint64_t cursor=0;
+	if(!check(!optical_fixture_init(&fixture,2048),"initialize an ISO multi-extent boundary fixture"))return;
+	uint8_t*record=fixture.data+300U*OPTICAL_TEST_BLOCK;
+	iso_test_record(record,310,0,ISO_RECORD_MULTI_EXTENT,(const uint8_t*)"M",1);
+	record[0]=60;
+	super.disk=&fixture.disk;
+	super.bytes=fixture.size;
+	super.blocks=OPTICAL_TEST_BLOCKS;
+	super.block_size=OPTICAL_TEST_BLOCK;
+	super.private=&volume;
+	optical_node directory={.super=&super,.type=FILE_FOLDER,.size=96,.extents=&extent,.extent_count=1};
+	extent.offset=300U*OPTICAL_TEST_BLOCK;
+	extent.length=96;
+	check(iso_next(&directory,&cursor,&entry)==EIO,
+		"reject a multi-extent continuation outside its directory extent");
+	optical_fixture_destroy(&fixture);
+}
+
+static void exfat_malformed_suite(void){
+	uint8_t*data=zalloc(EXFAT_ENTRY_SIZE*6U);
+	exfat_volume volume={.sector_size=512};
+	optical_super super={.private=&volume};
+	optical_node directory={.super=&super,.type=FILE_FOLDER,.inline_data=data,.inline_size=EXFAT_ENTRY_SIZE*6U};
+	optical_entry entry={0};
+	uint64_t cursor=0;
+	if(!check(data,"allocate malformed exFAT directory entries"))return;
+	data[0]=0x85,data[1]=2;
+	exfat_test_entry(data+EXFAT_ENTRY_SIZE*3U,"ok",0,0);
+	check(!exfat_next(&directory,&cursor,&entry)&&!strcmp(entry.name,"ok"),
+		"skip one corrupt exFAT entry set and continue the directory");
+	free(data);
+}
+
+static void exfat_dot_suite(void){
+	uint8_t*data=zalloc(EXFAT_ENTRY_SIZE*6U);
+	exfat_volume volume={.sector_size=512};
+	optical_super super={.private=&volume};
+	optical_node directory={.super=&super,.type=FILE_FOLDER,.inline_data=data,.inline_size=EXFAT_ENTRY_SIZE*6U};
+	optical_entry entry={0};
+	uint64_t cursor=0;
+	if(!check(data,"allocate exFAT dot-name directory entries"))return;
+	exfat_test_entry(data,".",0,0);
+	exfat_test_entry(data+EXFAT_ENTRY_SIZE*3U,"ok",0,0);
+	check(!exfat_next(&directory,&cursor,&entry)&&!strcmp(entry.name,"ok"),
+		"reject a stored exFAT dot name without stopping the directory");
+	free(data);
+}
+
+static void exfat_identity_suite(void){
+	uint8_t*data=zalloc(EXFAT_ENTRY_SIZE*6U);
+	exfat_volume volume={.sector_size=512};
+	optical_super super={.private=&volume};
+	optical_node directory={.super=&super,.type=FILE_FOLDER,.ino=EXFAT_ROOT_INO,.inline_data=data,.inline_size=EXFAT_ENTRY_SIZE*6U};
+	optical_node*first=NULL,*second=NULL,*again=NULL;
+	if(!check(data,"allocate exFAT empty-file identity entries"))goto out;
+	exfat_test_entry(data,"a",0,0);
+	exfat_test_entry(data+EXFAT_ENTRY_SIZE*3U,"b",0,0);
+	check(!exfat_load_entry(&directory,0,&first)&&first,"load the first empty exFAT file");
+	check(!exfat_load_entry(&directory,EXFAT_ENTRY_SIZE*3U,&second)&&second,"load the second empty exFAT file");
+	check(first&&second&&first->ino!=second->ino,
+		"derive distinct exFAT inode numbers from directory entry positions");
+	check(!exfat_load_entry(&directory,0,&again)&&again&&first&&again->ino==first->ino,
+		"keep an exFAT inode number stable across repeated lookups");
+out:
+	optical_node_put(again);
+	optical_node_put(second);
+	optical_node_put(first);
+	free(data);
+}
+
+static void udf_malformed_suite(void){
+	uint8_t*data=zalloc(256);
+	optical_super super={.block_size=OPTICAL_TEST_BLOCK};
+	optical_node directory={.super=&super,.type=FILE_FOLDER,.inline_data=data,.inline_size=0};
+	optical_entry entry={0};
+	uint64_t cursor=0;
+	if(!check(data,"allocate malformed UDF directory entries"))return;
+	static const uint8_t invalid[]={7,'x'};
+	static const uint8_t dot[]={8,'.'};
+	static const uint8_t ok[]={8,'o','k'};
+	size_t offset=udf_test_identifier(data,invalid,sizeof(invalid));
+	offset+=udf_test_identifier(data+offset,dot,sizeof(dot));
+	offset+=udf_test_identifier(data+offset,ok,sizeof(ok));
+	directory.inline_size=offset;
+	check(!udf_next(&directory,&cursor,&entry)&&!strcmp(entry.name,"ok"),
+		"skip malformed and reserved UDF names and continue the directory");
+	free(data);
+}
+
 static void mounted_suite(optical_fixture*fixture,optical_test_mount*mount,const char*name,size_t size,bool sparse,bool owned){
 	file*first=NULL,*second=NULL,*created=NULL;
 	uint8_t*data=malloc(4096);
@@ -194,7 +442,7 @@ out:
 	free(record);
 }
 
-static void exfat_malformed_suite(void){
+static void exfat_checksum_suite(void){
 	uint8_t*data=zalloc(EXFAT_ENTRY_SIZE*3U);
 	exfat_volume volume={.sector_size=512};
 	optical_super super={.private=&volume};
@@ -209,7 +457,7 @@ out:
 	free(data);
 }
 
-static void udf_malformed_suite(void){
+static void udf_name_encoding_suite(void){
 	uint8_t*record=zalloc(128);
 	optical_super super={.block_size=OPTICAL_TEST_BLOCK};
 	optical_node directory={.super=&super,.type=FILE_FOLDER,.inline_data=record,.inline_size=128};
@@ -479,12 +727,20 @@ static void erofs_dirent_suite(void){
 
 static int run(void){
 	passed=failed=0;
+	iso_extent_bound_suite();
+	iso_joliet_name_suite();
+	iso_rock_name_suite();
+	iso_continuation_suite();
+	exfat_malformed_suite();
+	exfat_dot_suite();
+	exfat_identity_suite();
+	udf_malformed_suite();
 	iso_suite(512,false);
 	iso_suite(2048,true);
 	iso_malformed_suite();
 	parser_malformed_suite();
-	exfat_malformed_suite();
-	udf_malformed_suite();
+	exfat_checksum_suite();
+	udf_name_encoding_suite();
 	erofs_malformed_suite();
 	optical_cycle_suite();
 	optical_budget_suite();
