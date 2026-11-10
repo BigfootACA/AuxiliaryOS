@@ -1,79 +1,326 @@
-//
-// Created by bigfoot on 2023/6/14.
-//
-
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
 #define TAG "uefi-pci"
 #include"uefi_loader.h"
-#include"efi/protocols/pci_io.h"
+#include<efi/protocols/pci_io.h>
+#include<efi/protocols/pci_root_bridge_io.h>
+#include<kernel/firmware/acpi.h>
+#include<kernel/pci/handoff.h>
+#include<libfdt.h>
 
-void uefi_loader_stop_pci(efi_system_table*st){
-	uint16_t ret=0;
-	efi_status status;
+#define PCI_COMMAND 0x04
+#define PCI_COMMAND_MASTER 0x04
+#define PCI_CLASS_DEVICE 0x0a
+#define PCI_CLASS_DISPLAY_VGA 0x0300
+#define PCI_HEADER_TYPE 0x0e
+#define PCI_SECONDARY_BUS 0x19
+#define PCI_ECAM_BUS_SIZE (1U<<20)
+
+static struct pci_window{
+	uintptr_t base;
+	uint32_t segment,first,last;
+}windows[32];
+static unsigned window_count;
+static unsigned stopped_count,stopped_active;
+static unsigned failures;
+static efi_boot_services*pci_bs;
+static efi_status quiesce(efi_system_table*st);
+static const efi_guid root_guid={0x2f707ebb,0x4a1a,0x11d4,{0x9a,0x38,0,0x90,0x27,0x3f,0xc1,0x4d}};
+
+static bool covered(uint32_t segment,uint64_t first,uint64_t last){
+	if(first>last||last>255)return false;
+	for(unsigned bus=first;bus<=last;bus++){
+		unsigned i;
+		for(i=0;i<window_count;i++)
+			if(windows[i].segment==segment&&bus>=windows[i].first&&bus<=windows[i].last)break;
+		if(i==window_count)return false;
+	}
+	return true;
+}
+
+static bool root_covered(efi_pci_root_bridge_io_protocol*root){
+	uint8_t*resources=NULL;
+	if(!root||!root->configuration||efi_error(root->configuration(root,(void**)&resources))||!resources)return false;
+	bool buses=false;
+	/* Configuration returns QWORD address descriptors followed by an end tag. */
+	for(unsigned i=0;i<256;i++){
+		if(resources[0]==0x79)return buses;
+		if(resources[0]!=0x8a||resources[1]!=43||resources[2])return false;
+		if(resources[3]==2){
+			uint64_t first,last,length,translation;
+			memcpy(&first,resources+14,8);memcpy(&last,resources+22,8);
+			memcpy(&translation,resources+30,8);memcpy(&length,resources+38,8);
+			if(translation||!covered(root->segment,first,last)||length!=last-first+1)return false;
+			buses=true;
+		}
+		resources+=46;
+	}
+	return false;
+}
+
+static efi_status check_roots(efi_system_table*st){
+	efi_boot_services*bs=st->boot_services;
+	efi_handle*roots=NULL;
+	uintn_t count=0;
+	efi_status status=bs->locate_handle_buffer(search_by_protocol,&root_guid,NULL,&count,&roots);
+	if(status==efi_not_found)return window_count?efi_unsupported:EFI_SUCCESS;
+	if(efi_error(status))return status;
+	if(!roots||!count)return efi_device_error;
+	for(uintn_t i=0;i<count;i++){
+		efi_pci_root_bridge_io_protocol*root=NULL;
+		status=bs->handle_proto(roots[i],&root_guid,(void**)&root);
+		if(efi_error(status)||!root_covered(root)){status=efi_unsupported;break;}
+	}
+	bs->free_pool(roots);
+	return status;
+}
+
+static bool add_window(uint64_t base,uint32_t segment,uint32_t first,uint32_t last){
+	if(!base||base>UINTPTR_MAX||base%PCI_ECAM_BUS_SIZE||last>255||first>last||
+		(last-first+1ULL)*PCI_ECAM_BUS_SIZE>UINTPTR_MAX-base||window_count>=ARRAYLEN(windows))return false;
+	for(unsigned i=0;i<window_count;i++){
+		const struct pci_window*w=&windows[i];
+		if(w->segment==segment&&w->first<=last&&first<=w->last)
+			return w->base==base&&w->first==first&&w->last==last;
+	}
+	windows[window_count++]=(struct pci_window){base,segment,first,last};
+	return true;
+}
+
+static bool checksum(const void*data,size_t size){
+	const uint8_t*bytes=data;
+	uint8_t sum=0;
+	while(size--)sum+=*bytes++;
+	return !sum;
+}
+
+static bool acpi_windows(efi_system_table*st){
+	static const efi_guid guid={0x8868e871,0xe4f1,0x11d3,{0xbc,0x22,0,0x80,0xc7,0x3c,0x88,0x81}};
+	const acpi_rsdp*rsdp=uefi_get_cfg_table(st,&guid);
+	if(!rsdp||rsdp->revision<2||!rsdp->xsdt)return true;
+	const acpi_header*xsdt=(void*)(uintptr_t)rsdp->xsdt;
+	if(memcmp(xsdt->signature,"XSDT",4)||xsdt->length<sizeof(*xsdt)||xsdt->length>65536||
+		!checksum(xsdt,xsdt->length))return false;
+	for(size_t offset=sizeof(*xsdt);offset+8<=xsdt->length;offset+=8){
+		uint64_t address;
+		memcpy(&address,(const uint8_t*)xsdt+offset,8);
+		const acpi_header*table=(void*)(uintptr_t)address;
+		if(!table||memcmp(table->signature,"MCFG",4))continue;
+		if(table->length<44||table->length>65536||(table->length-44)%16||
+			!checksum(table,table->length))return false;
+		for(size_t i=44;i<table->length;i+=16){
+			const uint8_t*entry=(const uint8_t*)table+i;
+			uint64_t base;
+			uint16_t segment;
+			memcpy(&base,entry,8);
+			memcpy(&segment,entry+8,2);
+			if(base>UINT64_MAX-(uint64_t)entry[10]*PCI_ECAM_BUS_SIZE||
+				!add_window(base+(uint64_t)entry[10]*PCI_ECAM_BUS_SIZE,segment,entry[10],entry[11]))return false;
+		}
+	}
+	return true;
+}
+
+static bool dt_windows(void){
+	fdt tree=fdt_phy_address;
+	if(!tree)return true;
+	for(int node=-1;(node=fdt_node_offset_by_compatible(tree,node,"pci-host-ecam-generic"))>=0;){
+		uint32_t first=0,last=255,segment=0;
+		uint64_t base,size;
+		const char*status=fdt_getprop(tree,node,"status",NULL);
+		if(status&&strcmp(status,"okay")&&strcmp(status,"ok"))continue;
+		(void)fdt_getprop_u32(tree,node,"linux,pci-domain",0,&segment);
+		(void)fdt_getprop_u32(tree,node,"bus-range",0,&first);
+		if(!fdt_get_reg(tree,node,0,&base,&size)||size<PCI_ECAM_BUS_SIZE||first>255)return false;
+		if(fdt_getprop_u32(tree,node,"bus-range",1,&last)<0)
+			last=first+MIN(255U-first,size/PCI_ECAM_BUS_SIZE-1);
+		if(first>last||(last-first+1ULL)*PCI_ECAM_BUS_SIZE>size||!add_window(base,segment,first,last))return false;
+	}
+	return true;
+}
+
+static uintptr_t config(const struct pci_window*w,unsigned bus,unsigned dev,unsigned fun){
+	return w->base+((bus-w->first)<<20)+(dev<<15)+(fun<<12);
+}
+
+static uint16_t read16(uintptr_t address){return *(volatile uint16_t*)address;}
+static uint8_t read8(uintptr_t address){return *(volatile uint8_t*)address;}
+
+static efi_status check_handles(efi_system_table*st){
+	efi_boot_services*bs=st->boot_services;
 	efi_handle*handles=NULL;
-	uintn_t cnt=0,i,seg_n=0,bus_n=0,dev_n=0,fun_n=0;
-	status=st->boot_services->locate_handle_buffer(
-		search_by_protocol,
-		&gEfiPciIoProtocolGuid,
-		NULL,&cnt,&handles
-	);
-	if(efi_error(status)||unlikely(!handles)){
-		log_warn("pci io protocol not found: %s",efi_strerr);
-		return;
-	}
-	for(i=0;i<cnt;i++){
+	uintn_t count=0;
+	efi_status status=bs->locate_handle_buffer(search_by_protocol,&gEfiPciIoProtocolGuid,NULL,&count,&handles);
+	if(status==efi_not_found)return EFI_SUCCESS;
+	if(efi_error(status))return status;
+	if(!handles)return efi_device_error;
+	for(uintn_t i=0;i<count;i++){
 		efi_pci_io_protocol*proto=NULL;
-		status=st->boot_services->handle_proto(
-			handles[i],&gEfiPciIoProtocolGuid,
-			(void**)&proto
-		);
-		if(unlikely(efi_error(status)||!proto))continue;
-		status=proto->get_location(
-			proto,&seg_n,&bus_n,&dev_n,&fun_n
-		);
-		if(unlikely(efi_error(status)||bus_n==0))continue;
-		status=proto->pci.read(
-			proto,efi_pci_io_width_fifo_uint16,
-			0x0A/*PCI_CLASS_DEVICE*/,1,&ret
-		);
-		if(unlikely(efi_error(status)||ret==0x300/*PCI_CLASS_DISPLAY_VGA*/))continue;
-		log_debug(
-			"disconnect %"FMT_HN".%"FMT_HN".%"FMT_HN".%"FMT_HN,
-			seg_n,bus_n,dev_n,fun_n
-		);
-		status=st->boot_services->disconnect_controller(handles[i],NULL,NULL);
-		if(unlikely(efi_error(status)))log_warn("disconnect failed: %s",efi_strerr);
+		uintn_t seg,bus,dev,fun;
+		status=bs->handle_proto(handles[i],&gEfiPciIoProtocolGuid,(void**)&proto);
+		if(efi_error(status)||!proto){status=efi_device_error;break;}
+		status=proto->get_location(proto,&seg,&bus,&dev,&fun);
+		if(efi_error(status))break;
+		unsigned j;
+		for(j=0;j<window_count;j++){
+			const struct pci_window*w=&windows[j];
+			if(seg!=w->segment||bus<w->first||bus>w->last||dev>=32||fun>=8)continue;
+			uint16_t vendor=0;
+			status=proto->pci.read(proto,efi_pci_io_width_uint16,0,1,&vendor);
+			if(efi_error(status)||vendor!=read16(config(w,bus,dev,fun)))status=efi_device_error;
+			break;
+		}
+		if(j==window_count){status=efi_unsupported;break;}
+		if(efi_error(status))break;
 	}
-	for(i=0;i<cnt;i++){
+	bs->free_pool(handles);
+	return status;
+}
+
+efi_status uefi_loader_prepare_pci(efi_system_table*st){
+	window_count=0;failures=0;
+	if(!acpi_windows(st)||!dt_windows())failures|=PCI_HANDOFF_COVERAGE;
+	int chosen=fdt_path_offset(fdt_phy_address,"/chosen");
+	if(chosen<0||fdt_setprop_u32(fdt_phy_address,chosen,"auxiliaryos,pci-dma-stopped",0)||
+		fdt_setprop_u32(fdt_phy_address,chosen,"auxiliaryos,pci-dma-functions",0)||
+		fdt_setprop_u32(fdt_phy_address,chosen,"auxiliaryos,pci-dma-disabled",0)||
+		fdt_setprop_u32(fdt_phy_address,chosen,"auxiliaryos,pci-dma-failures",0))return efi_out_of_resources;
+	efi_status status=check_roots(st);
+	if(efi_error(status))failures|=PCI_HANDOFF_COVERAGE;
+	status=check_handles(st);
+	if(efi_error(status))failures|=PCI_HANDOFF_COVERAGE;
+	if(efi_error(quiesce(st)))failures|=PCI_HANDOFF_DRIVER;
+	return EFI_SUCCESS;
+}
+
+static uint32_t config_read(void*context,unsigned bus,unsigned devfn,unsigned reg,unsigned size){
+	uintptr_t address=config(context,bus,devfn>>3,devfn&7)+reg;
+	return size==1?read8(address):size==2?read16(address):*(volatile uint32_t*)address;
+}
+
+static void config_write(void*context,unsigned bus,unsigned devfn,unsigned reg,uint16_t value){
+	uintptr_t address=config(context,bus,devfn>>3,devfn&7)+reg;
+	*(volatile uint16_t*)address=value;
+}
+
+static bool config_delay(void*context,unsigned microseconds){
+	(void)context;
+	if(pci_bs){pci_bs->stall(microseconds);return true;}
+#if defined(__aarch64__)
+	uint64_t frequency,start,now;
+	__asm__ volatile("mrs %0,cntfrq_el0":"=r"(frequency));
+	__asm__ volatile("mrs %0,cntvct_el0":"=r"(start));
+	if(!frequency)return false;
+	uint64_t ticks=(frequency/1000000)*microseconds+(frequency%1000000)*microseconds/1000000;
+	do{
+		__asm__ volatile("yield; mrs %0,cntvct_el0":"=r"(now));
+	}while(now-start<ticks);
+	return true;
+#else
+	/* No initialized clocksource or firmware calls after EBS. */
+	(void)microseconds;
+	return false;
+#endif
+}
+
+static void stop_functions(bool fence){
+	for(unsigned i=0;i<window_count;i++){
+		pci_handoff handoff={.context=&windows[i],.first=windows[i].first,.last=windows[i].last,
+			.read=config_read,.write=config_write,.delay=config_delay};
+		for(unsigned bus=handoff.first;bus<=handoff.last;bus++){
+			if(fence)pci_handoff_fence_bus(&handoff,bus);
+			else (void)pci_handoff_stop_bus(&handoff,bus);
+		}
+		failures|=handoff.failures;
+		if(!fence){stopped_count+=handoff.count;stopped_active+=handoff.active;}
+	}
+}
+
+static void stop_protocol_functions(efi_boot_services*bs,efi_handle*handles,uintn_t count){
+	for(uintn_t i=0;i<count;i++){
 		efi_pci_io_protocol*proto=NULL;
-		status=st->boot_services->handle_proto(
-			handles[i],&gEfiPciIoProtocolGuid,
-			(void**)&proto
-		);
-		if(unlikely(efi_error(status)||!proto))continue;
-		status=proto->get_location(
-			proto,&seg_n,&bus_n,&dev_n,&fun_n
-		);
-		if(unlikely(efi_error(status)))continue;
-		status=proto->pci.read(
-			proto,efi_pci_io_width_fifo_uint16,
-			0x0A/*PCI_CLASS_DEVICE*/,1,&ret
-		);
-		/* Firmware can still flush endpoint I/O during ExitBootServices. */
-		if(unlikely(efi_error(status)||ret!=0x604/*PCI_CLASS_BRIDGE_PCI*/))continue;
-		status=proto->pci.read(
-			proto,efi_pci_io_width_fifo_uint16,
-			0x04/*PCI_COMMAND*/,1,&ret
-		);
-		if(unlikely(efi_error(status)||!(ret&0x04/*PCI_COMMAND_MASTER*/)))continue;
-		log_debug(
-			"disable busmastering %"FMT_HN".%"FMT_HN".%"FMT_HN".%"FMT_HN,
-			seg_n,bus_n,dev_n,fun_n
-		);
-		ret&=~0x04/*PCI_COMMAND*/;
-		status=proto->pci.write(
-			proto,efi_pci_io_width_fifo_uint16,
-			0x04/*PCI_COMMAND*/,1,&ret
-		);
-		if(unlikely(efi_error(status)))log_warn("disable failed: %s",efi_strerr);
+		uint16_t command;
+		efi_status status=bs->handle_proto(handles[i],&gEfiPciIoProtocolGuid,(void**)&proto);
+		if(efi_error(status)||!proto){failures|=PCI_HANDOFF_DRIVER;continue;}
+		status=proto->pci.read(proto,efi_pci_io_width_uint16,PCI_COMMAND,1,&command);
+		if(efi_error(status)){failures|=PCI_HANDOFF_DRIVER;continue;}
+		if(!(command&PCI_COMMAND_MASTER))continue;
+		command&=~PCI_COMMAND_MASTER;
+		status=proto->pci.write(proto,efi_pci_io_width_uint16,PCI_COMMAND,1,&command);
+		if(efi_error(status)){failures|=PCI_HANDOFF_DRIVER;continue;}
+		status=proto->pci.read(proto,efi_pci_io_width_uint16,PCI_COMMAND,1,&command);
+		if(efi_error(status)||(command&PCI_COMMAND_MASTER))failures|=PCI_HANDOFF_DRIVER;
 	}
+}
+
+static void disconnect_functions(efi_boot_services*bs,efi_handle*handles,uintn_t count){
+	for(uintn_t i=0;i<count;i++){
+		efi_pci_io_protocol*proto=NULL;
+		uintn_t segment,bus,device,function;
+		uint16_t class;
+		efi_status status=bs->handle_proto(handles[i],&gEfiPciIoProtocolGuid,(void**)&proto);
+		if(efi_error(status)||!proto)continue;
+		status=proto->get_location(proto,&segment,&bus,&device,&function);
+		if(efi_error(status)||!bus)continue;
+		status=proto->pci.read(proto,efi_pci_io_width_uint16,PCI_CLASS_DEVICE,1,&class);
+		if(efi_error(status)||class==PCI_CLASS_DISPLAY_VGA)continue;
+		status=bs->disconnect_controller(handles[i],NULL,NULL);
+		if(efi_error(status)&&status!=efi_not_found)failures|=PCI_HANDOFF_DRIVER;
+	}
+}
+
+static efi_status quiesce(efi_system_table*st){
+	efi_boot_services*bs=st->boot_services;
+	efi_handle*handles=NULL;
+	uintn_t count=0;
+	efi_status status=bs->locate_handle_buffer(search_by_protocol,&gEfiPciIoProtocolGuid,NULL,&count,&handles);
+	if(efi_error(status)&&status!=efi_not_found)failures|=PCI_HANDOFF_DRIVER;
+	if(status==EFI_SUCCESS&&!handles)failures|=PCI_HANDOFF_DRIVER;
+	if(status==EFI_SUCCESS&&handles){
+		/* A driver Stop can remove child protocols or re-enable bus mastering. */
+		stop_protocol_functions(bs,handles,count);
+		disconnect_functions(bs,handles,count);
+		stop_protocol_functions(bs,handles,count);
+		bs->free_pool(handles);
+	}
+	pci_bs=bs;
+	stopped_count=stopped_active=0;
+	stop_functions(false);
+	stop_functions(true);
+	handles=NULL;count=0;
+	status=bs->locate_handle_buffer(search_by_protocol,&root_guid,NULL,&count,&handles);
+	if(status==efi_not_found)return window_count?efi_unsupported:EFI_SUCCESS;
+	if(efi_error(status))return status;
+	if(!handles||!count)return efi_device_error;
+	for(uintn_t i=0;i<count;i++){
+		efi_pci_root_bridge_io_protocol*root=NULL;
+		status=bs->handle_proto(handles[i],&root_guid,(void**)&root);
+		if(efi_error(status)||!root||!root->flush){status=efi_unsupported;break;}
+		/* Only the host-bridge queue is covered by this pre-EBS operation. */
+		status=root->flush(root);
+		if(efi_error(status))break;
+	}
+	bs->free_pool(handles);
+	return status;
+}
+
+bool uefi_loader_stop_pci(void){
+	unsigned previous=stopped_count,active=stopped_active;
+	pci_bs=NULL;
+	stopped_count=stopped_active=0;
+	/* Stop every reachable function before any endpoint wait/readback. */
+	stop_functions(false);
+	if(stopped_count!=previous)failures|=PCI_HANDOFF_CONFIG;
+	stop_functions(true);
+#if defined(__aarch64__)||defined(__arm__)
+	__asm__ volatile("dsb sy":::"memory");
+#elif defined(__riscv)
+	__asm__ volatile("fence iorw,iorw":::"memory");
+#else
+	__atomic_thread_fence(__ATOMIC_SEQ_CST);
+#endif
+	int chosen=fdt_path_offset(fdt_phy_address,"/chosen");
+	return chosen>=0&&!fdt_setprop_inplace_u32(fdt_phy_address,chosen,"auxiliaryos,pci-dma-functions",stopped_count)&&
+		!fdt_setprop_inplace_u32(fdt_phy_address,chosen,"auxiliaryos,pci-dma-disabled",active+stopped_active)&&
+		!fdt_setprop_inplace_u32(fdt_phy_address,chosen,"auxiliaryos,pci-dma-failures",failures)&&
+		!fdt_setprop_inplace_u32(fdt_phy_address,chosen,"auxiliaryos,pci-dma-stopped",!failures);
 }

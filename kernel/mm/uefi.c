@@ -16,6 +16,7 @@
 #include<limits.h>
 #include<efi/efi_spec.h>
 #include<efi/efi_string.h>
+#include<efi/memory-policy.h>
 #include<readable.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/fdt.h>
@@ -79,6 +80,9 @@ void mm_scan_memory_uefi(void){
 	efi_memory_descriptor*d;
 	memory_map map;
 	if(unlikely(!efi_rt.map.map))return;
+	uint32_t stopped=0;
+	int chosen=fdt_path_offset(fdt_address,"/chosen");
+	if(chosen>=0)(void)fdt_getprop_u32(fdt_address,chosen,"auxiliaryos,pci-dma-stopped",0,&stopped);
 	FOREACH_MAP(d,&efi_rt.map){
 		if(d->pages<=0)continue;
 		dump_item(d);
@@ -89,6 +93,7 @@ void mm_scan_memory_uefi(void){
 		convert_attr(d->attribute,&map.flags.bits);
 		tag="uefi-mem";
 		if(!convert_type(d->type,&map.type,&tag))continue;
+		if(efi_memory_keep_dma(d->type,stopped==1))map.type=MEM_RESERVED,tag="uefi-dma";
 		strncpy(map.name,tag,sizeof(map.name)-1);
 		mm_add_phy_mem(&map);
 	}

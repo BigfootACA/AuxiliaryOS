@@ -107,11 +107,13 @@ static int invoke_kernel(efi_handle ih,efi_system_table*st){
 	/* ConOut may submit PCI DMA (VirtIO GOP); drain it before disabling bus mastering. */
 	log_unregister_flush_cb_by_name("uefi-stdout");
 	uefi_loader_save_network(st);
-	uefi_loader_stop_pci(st);
+	s=uefi_loader_prepare_pci(st);
+	PANIC_IF(efi_error(s),"Cannot prepare PCI DMA shutdown: %s",efi_status_to_string(s));
 	s=preserve_memory_map(st->boot_services,map);
 	PANIC_IF(efi_error(s),"Preserve UEFI memory map failed: %s",efi_status_to_string(s));
 	s=exit_boot_services(ih,st,map);
 	if(unlikely(efi_error(s)))return -1;
+	PANIC_IF(!uefi_loader_stop_pci(),"Cannot stop PCI DMA before memory handoff");
 	/* Firmware wrote these outside the image through its cacheable mappings.
 	 * The new kernel imports the memory map through a noncacheable alias. */
 	cache_wb_inv_data(map->map,map->map_size);

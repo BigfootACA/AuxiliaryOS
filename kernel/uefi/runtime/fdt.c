@@ -28,6 +28,16 @@ void efi_runtime_fill_fdt(void){
 	r=fdt_path_offset(fdt_address,"/chosen");
 	if(unlikely(r<0))return;
 	chosen=r;
+	uint32_t stopped=0,functions=0,disabled=0;
+	if(!fdt_getprop_u32(fdt_address,chosen,"auxiliaryos,pci-dma-stopped",0,&stopped)&&stopped==1&&
+		!fdt_getprop_u32(fdt_address,chosen,"auxiliaryos,pci-dma-functions",0,&functions)&&
+		!fdt_getprop_u32(fdt_address,chosen,"auxiliaryos,pci-dma-disabled",0,&disabled))
+		log_info("PCI DMA quiesced before ExitBootServices, verified after: %u functions, %u bus masters disabled (TC0 best effort)",functions,disabled);
+	else{
+		uint32_t failures=0;
+		(void)fdt_getprop_u32(fdt_address,chosen,"auxiliaryos,pci-dma-failures",0,&failures);
+		log_warn("PCI DMA handoff incomplete (flags %#x): reserving EFI loader and boot-services memory",failures);
+	}
 	if(unlikely(fdt_getprop_u64(fdt_address,chosen,"linux,uefi-system-table",0,&u64)<0))return;
 	st=(void*)(uintptr_t)u64;
 	if(unlikely(fdt_getprop_u64(fdt_address,chosen,"linux,uefi-mmap-start",0,&u64)<0))return;
