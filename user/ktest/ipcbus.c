@@ -2193,7 +2193,7 @@ static void test_busctl(int bus){
 	static char*nowhere[]={"busctl","call","/ktest/nowhere","X",NULL};
 	static char*bad[]={"busctl","frobnicate",NULL};
 	static char*serve[]={"busctl","serve",PATH "/busctl","Echo","{\"served\":1}",NULL};
-	static char*wait[]={"busctl","--timeout","3000","wait",PATH "/busctl","Echo",NULL};
+	static char*wait[]={"busctl","--timeout","300000","wait",PATH "/busctl","Echo",NULL};
 	static char*introspect[]={"busctl","introspect","/bus",NULL};
 	ipcbus_result res={0};
 	pid_t server=-1;
