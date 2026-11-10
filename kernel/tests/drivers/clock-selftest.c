@@ -242,7 +242,7 @@ static int clock_test_race_disable(clk_hw*hw){
 	clock_test_race*state=hw->private;
 	if(state->block){
 		__atomic_store_n(&state->gate,true,__ATOMIC_RELEASE);
-		while(!__atomic_load_n(&state->attempted,__ATOMIC_ACQUIRE))cpu_relax();
+		selftest_wait_while(!__atomic_load_n(&state->attempted,__ATOMIC_ACQUIRE))task_msleep(1);
 	}
 	state->disables++;
 	state->enabled=false;
