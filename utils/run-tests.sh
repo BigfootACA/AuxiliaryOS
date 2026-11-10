@@ -28,6 +28,8 @@
 #   -b  only test the arm64 exception backtrace
 #   -j  run this many direct QEMU boots in parallel
 # PREBUILT_TEST_IMAGES=1 uses verified images built on another host.
+# RUN_TESTS_STALL_SECONDS=1200: fail a full boot after this much silent time.
+# RUN_TESTS_FULL_LIMIT=1800: hard wall-clock cap for a full boot.
 #
 
 set -u
@@ -62,6 +64,16 @@ case "$JOBS" in
 	''|*[!0-9]*)echo "invalid job count: $JOBS" >&2;exit 2;;
 esac
 [ "$JOBS" -ge 1 ]||{ echo "invalid job count: $JOBS" >&2;exit 2; }
+FULL_STALL_SECONDS=${RUN_TESTS_STALL_SECONDS:-1200}
+FULL_BOOT_LIMIT=${RUN_TESTS_FULL_LIMIT:-1800}
+for spec in "RUN_TESTS_STALL_SECONDS=$FULL_STALL_SECONDS" \
+	"RUN_TESTS_FULL_LIMIT=$FULL_BOOT_LIMIT";do
+	name=${spec%%=*} value=${spec#*=}
+	case "$value" in
+		''|*[!0-9]*)echo "invalid $name: $value" >&2;exit 2;;
+	esac
+	[ "$value" -gt 0 ]||{ echo "invalid $name: $value" >&2;exit 2; }
+done
 
 QEMU="${QEMU:-qemu-system-aarch64}"
 READELF="${READELF:-readelf}"
@@ -357,13 +369,89 @@ boot_qemu(){
 	return "$rc"
 }
 
+# Follow a full ktest boot by serial-log progress. A total deadline kills a
+# live guest on a loaded host; only a stalled log or the absolute safety cap
+# should end the run early.
+stop_qemu(){
+	local pid="$1" killer
+	if kill -TERM "$pid" 2>/dev/null;then
+		(
+			sleep 2
+			kill -KILL "$pid" 2>/dev/null||true
+		)&
+		killer=$!
+		wait "$pid" 2>/dev/null||true
+		kill -TERM "$killer" 2>/dev/null||true
+		wait "$killer" 2>/dev/null||true
+	else
+		wait "$pid" 2>/dev/null||true
+	fi
+}
+
+boot_qemu_progress(){
+	local log="$1" limit="$2" pid size start elapsed last_size=-1
+	local last_change=0 scan_offset=0 scan_from powered_off=0
+	shift 2
+	BOOT_QEMU_REASON=
+	"$@" >/dev/null 2>&1 &
+	pid=$!
+	start=$SECONDS
+	while kill -0 "$pid" 2>/dev/null;do
+		elapsed=$((SECONDS-start))
+		size=$(stat -c %s "$log" 2>/dev/null||echo 0)
+		if [ "$size" -gt "$scan_offset" ];then
+			scan_from=$scan_offset
+			[ "$scan_from" -le 64 ]||scan_from=$((scan_from-64))
+			if tail -c +$((scan_from+1)) "$log" |
+				grep -aq 'Powering off';then
+				powered_off=1
+			fi
+			scan_offset=$size
+		fi
+		if [ "$powered_off" = 1 ];then
+			stop_qemu "$pid"
+			return 0
+		fi
+		if [ "$size" != "$last_size" ];then
+			last_size=$size
+			last_change=$elapsed
+		fi
+		if [ "$elapsed" -ge "$limit" ];then
+			BOOT_QEMU_REASON="cap"
+			stop_qemu "$pid"
+			return 124
+		fi
+		if [ $((elapsed-last_change)) -ge "$FULL_STALL_SECONDS" ];then
+			BOOT_QEMU_REASON="stalled"
+			stop_qemu "$pid"
+			return 124
+		fi
+		sleep 1
+	done
+	wait "$pid" 2>/dev/null||true
+	size=$(stat -c %s "$log" 2>/dev/null||echo 0)
+	if [ "$size" -gt "$scan_offset" ];then
+		scan_from=$scan_offset
+		[ "$scan_from" -le 64 ]||scan_from=$((scan_from-64))
+		if tail -c +$((scan_from+1)) "$log" |
+			grep -aq 'Powering off';then
+			powered_off=1
+		fi
+	fi
+	if [ "$powered_off" = 1 ];then
+		return 0
+	fi
+	BOOT_QEMU_REASON="qemu died"
+	return 1
+}
+
 run_case(){
 	local name="$1" cpus="$2" initrd="$3" args="$4" storage="${5:-}"
 	register_case "$name"
 	group_runs_case "$name"||return 0
 	local log="$LOGDIR/$name.log" dtb="$LOGDIR/dtb-$name-$cpus.dtb" extra="" limit=90 memory=""
 	local boot_args machine=("${MACHINE[@]}")
-	local cpu_override=""
+	local cpu_override="" progress=0 boot_rc
 	# KVM guests inherit the host CPU, which may predate FEAT_PAN and make
 	# the policy test skip. Run it on a PAN-capable TCG model instead.
 	case "$name" in
@@ -376,8 +464,7 @@ run_case(){
 			-display none -no-reboot -device virtio-rng-pci)
 	fi
 	case "$args" in
-		# a loaded shared build host slows the full ktest boot well past 360 s
-		*poweroff_after_test*)limit=${RUN_TESTS_FULL_LIMIT:-720};;
+		*poweroff_after_test*)limit=$FULL_BOOT_LIMIT;progress=1;;
 		*driver_selftest=of-api-conformance*)limit=1200;;
 		*driver_selftest*)limit=240;;
 		*esysmgr_test*)limit=${RUN_TESTS_ESYSMGR_LIMIT:-300};;
@@ -421,10 +508,30 @@ run_case(){
 		FAILURES=$((FAILURES+1))
 		return 1
 	}
-	if ! boot_qemu "$log" "$limit" "$QEMU" "${machine[@]}" -smp "$cpus" \
-		-dtb "$dtb" -kernel "$BUILD_DIR/kernel.kern" $extra \
-		-append "$boot_args" -serial "file:$log";then
-		echo "FAIL $name: qemu did not complete the boot"
+	BOOT_QEMU_REASON=
+	if [ "$progress" = 1 ];then
+		boot_qemu_progress "$log" "$limit" "$QEMU" "${machine[@]}" -smp "$cpus" \
+			-dtb "$dtb" -kernel "$BUILD_DIR/kernel.kern" $extra \
+			-append "$boot_args" -serial "file:$log"
+		boot_rc=$?
+	else
+		boot_qemu "$log" "$limit" "$QEMU" "${machine[@]}" -smp "$cpus" \
+			-dtb "$dtb" -kernel "$BUILD_DIR/kernel.kern" $extra \
+			-append "$boot_args" -serial "file:$log"
+		boot_rc=$?
+	fi
+	if [ "$boot_rc" != 0 ];then
+		if [ -n "$BOOT_QEMU_REASON" ];then
+			echo "FAIL $name: qemu did not complete the boot ($BOOT_QEMU_REASON)"
+		else
+			echo "FAIL $name: qemu did not complete the boot"
+		fi
+		if grep -aqE "$FAILURE_PATTERN" "$log";then
+			grep -aE "$FAILURE_PATTERN" "$log"|
+				head -10|sed 's/^/      /'
+		else
+			tail -10 "$log" 2>/dev/null|sed 's/^/      /'
+		fi
 		FAILURES=$((FAILURES+1))
 		return 1
 	fi
