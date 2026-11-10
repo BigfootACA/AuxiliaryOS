@@ -452,7 +452,7 @@ static bool wait_consumers_watch(ipcbus_kconn*conn,size_t expected){
 		uint32_t handles[8];
 		size_t n=0,nrelease=0;
 		int r=ipcbus_kconn_recv(conn,NULL,0,entries,ARRAY_SIZE(entries),0,&n);
-		if(r)return false;
+		if(r&&r!=EAGAIN&&r!=ETIMEDOUT)return false;
 		for(size_t i=0;!r&&i<n;i++)if(entries[i].handle){
 			handles[nrelease++]=entries[i].handle;
 			const struct ipcbus_msg_hdr*h=ipcbus_kconn_msg(conn,entries[i].off);
@@ -570,6 +570,7 @@ static void scale_tests(void){
 	completion_init(&entered,"kbus-consumers-entered");
 	completion_init(&release,"kbus-consumers-release");
 	consumers_read read={0};
+	device_bus_test_pause_publisher(true);
 	device_bus_test_hold_property("kbus-scale-supplier","Consumers",&entered,&release,NULL);
 	task*reader=task_create_kernel_ex("kbus-consumers-read",consumers_reader,&read,TASK_PRIORITY_DEFAULT,false);
 	bool started=reader&&!task_start(reader);
@@ -577,18 +578,21 @@ static void scale_tests(void){
 	if(started)task_join(reader,NULL);
 	else if(reader)task_free(reader);
 	check(read.result==ETIMEDOUT,"the stalled Consumers read reports its timeout");
-	device_bus_test_hold_property(NULL,NULL,NULL,NULL,NULL);
 	complete_all(&release);
+	device_bus_test_hold_property(NULL,NULL,NULL,NULL,NULL);
+	device_bus_test_pause_publisher(false);
 	check(!ipcbus_kconn_create(65536,&conn)&&
 		!ipcbus_kconn_watch(conn,"/kernel/device/kbus-scale-supplier","Consumers",1,&sub)&&
 		wait_consumers_watch(conn,SCALE_DEVICES+1),
 		"a Consumers watch started after a stalled timeout refreshes and publishes its value");
 done:
+	device_bus_test_pause_publisher(true);
 	ipcbus_ksub_destroy(sub);ipcbus_kconn_destroy(conn);
 	free_device(extra);free_device(missing);
 	for(unsigned i=0;i<made;i++)free_device(consumers[i]);
 	free_device(supplier);
 	free(consumers);free(seen);
+	device_bus_test_pause_publisher(false);
 }
 
 static int resource_remover(void*data){return driver_call_remove(data);}
@@ -985,7 +989,7 @@ static unsigned watch_values(ipcbus_kconn*conn,unsigned have,unsigned need){
 		uint32_t handles[8];
 		size_t n=0,nrelease=0;
 		int r=ipcbus_kconn_recv(conn,NULL,0,entries,8,0,&n);
-		if(r)return have;
+		if(r&&r!=EAGAIN&&r!=ETIMEDOUT)return have;
 		for(size_t i=0;!r&&i<n;i++)if(entries[i].handle){
 			handles[nrelease++]=entries[i].handle;
 			const struct ipcbus_msg_hdr*h=ipcbus_kconn_msg(conn,entries[i].off);

@@ -62,7 +62,7 @@ typedef struct publish_issue{
 }publish_issue;
 static publish_issue metadata_issue;
 static unsigned retry_delay=100,test_failure;
-static bool test_pause,test_seen;
+static bool test_pause,test_seen,test_publisher_paused;
 static char test_failure_id[64],test_reader_id[64],test_reader_name[IPCBUS_NAME_MAX]="Name";
 static completion*test_reader_entered,*test_reader_release,*test_reader_expired;
 static spinlock test_reader_lock=spinlock_initiator;
@@ -838,7 +838,7 @@ static void publish_devices(work_struct*work){
 	(void)work;
 	publish_progress("/kernel/device","","lock",0,0);
 	mutex_lock_uninterruptible(&bus_lock);
-	if(test_pause&&__atomic_load_n(&test_seen,__ATOMIC_ACQUIRE)){
+	if(test_publisher_paused||(test_pause&&__atomic_load_n(&test_seen,__ATOMIC_ACQUIRE))){
 		mutex_unlock(&bus_lock);publish_retry();return;
 	}
 	int error=0;
@@ -1019,6 +1019,14 @@ void device_bus_test_resume(void){
 
 int device_bus_test_publish_error(void){return __atomic_load_n(&metadata_error,__ATOMIC_ACQUIRE);}
 bool device_bus_test_fault_seen(void){return __atomic_load_n(&test_seen,__ATOMIC_ACQUIRE);}
+
+void device_bus_test_pause_publisher(bool pause){
+	if(pause)cancel_delayed_work_sync(&publish_work);
+	mutex_lock_uninterruptible(&bus_lock);
+	test_publisher_paused=pause;
+	mutex_unlock(&bus_lock);
+	if(!pause)publish_schedule();
+}
 
 void device_bus_test_hold_property(const char*id,const char*name,completion*entered,completion*release,completion*expired){
 	cancel_delayed_work_sync(&publish_work);
