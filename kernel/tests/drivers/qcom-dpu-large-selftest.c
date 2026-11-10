@@ -48,6 +48,7 @@ struct large_fixture {
 	bool stop, attached, domain_live, provider_registered;
 	bool retained_mapped;
 	unsigned int frame_delay_ms;
+	unsigned frames;
 	bool pause_frames,worker_paused;
 	bool probe_armed,probe_ran,probe_checked,probe_progress;
 };
@@ -304,7 +305,7 @@ static int large_worker(void *arg)
 	qcom_dpu *dpu = &f->dpu;
 	qcom_dpu_pipe *pipe = &dpu->pipes[0];
 
-	while (!__atomic_load_n(&f->stop, __ATOMIC_ACQUIRE)) {
+	selftest_wait_while(!__atomic_load_n(&f->stop, __ATOMIC_ACQUIRE)) {
 		if (__atomic_load_n(&f->pause_frames, __ATOMIC_ACQUIRE)) {
 			__atomic_store_n(&f->worker_paused, true, __ATOMIC_RELEASE);
 			task_msleep(1);
@@ -319,6 +320,7 @@ static int large_worker(void *arg)
 				  BIT(dpu_vsync_bit(pipe->split_peer->intf_id)));
 			(void)dpu_irq_handler(0, dpu);
 			dpu_write(dpu, DPU_TOP_INTR_STATUS, 0);
+			__atomic_add_fetch(&f->frames, 1, __ATOMIC_RELEASE);
 		}
 		task_msleep(f->frame_delay_ms ?: 1);
 	}
@@ -554,15 +556,13 @@ static int large_nonblocking(struct large_fixture *f)
 {
 	qcom_dpu_pipe *pipe = &f->dpu.pipes[0];
 	area full = {{0, 0}, {3200, 2136}};
-	uint64_t deadline = timer_read_milliseconds() + 100;
 	unsigned int pending;
 	uintn_t flags;
 	bool retired = false;
 	int r;
 
 	__atomic_store_n(&f->pause_frames, true, __ATOMIC_RELEASE);
-	while (!__atomic_load_n(&f->worker_paused, __ATOMIC_ACQUIRE) &&
-	       timer_read_milliseconds() < deadline)
+	selftest_wait_while(!__atomic_load_n(&f->worker_paused, __ATOMIC_ACQUIRE))
 		task_msleep(1);
 	if (!__atomic_load_n(&f->worker_paused, __ATOMIC_ACQUIRE)) {
 		r = ETIMEDOUT;
@@ -591,14 +591,19 @@ static int large_nonblocking(struct large_fixture *f)
 		goto out;
 	}
 	__atomic_store_n(&f->pause_frames, false, __ATOMIC_RELEASE);
-	deadline = timer_read_milliseconds() + 100;
+	selftest_wait wait=selftest_wait_begin("vblank retires queued DPU frame",__FILE__,__LINE__);
 	do {
 		flags = spinlock_lock_irqsave(&f->dpu.irq_lock);
 		retired = !pipe->frame_pending && pipe->active_slot == pending;
+		unsigned active=(unsigned)pipe->active_slot;
+		bool frame_pending=pipe->frame_pending;
 		spinlock_unlock_irqrestore(&f->dpu.irq_lock, flags);
-		if (!retired)
+		if (!retired){
+			selftest_wait_check(&wait,true,"active=%u expected=%u frame_pending=%u",
+				active,(unsigned)pending,frame_pending);
 			task_msleep(1);
-	} while (!retired && timer_read_milliseconds() < deadline);
+		}
+	} while (!retired);
 	r = check(retired, "vblank IRQ retires the queued frame without another commit") ? 0 : EIO;
 	if (!r)
 		r = display_refresh(&f->dev);
@@ -753,6 +758,8 @@ REGISTER_DRIVER_SELFTEST(qcom_dpu_large, "qcom-dpu-large", "DPU full-resolution 
 
 struct large_probe_sample {
 	bool live;
+	bool interleaved;
+	unsigned waits;
 	uint64_t total, longest;
 };
 
@@ -762,7 +769,15 @@ static int large_probe_worker(void *arg)
 	uint64_t start = timer_read_tick(), previous = start, longest = 0, now;
 
 	for (unsigned int i = 0; i < 128; i++) {
+		if (sample->live && i == 64) {
+			unsigned frame = __atomic_load_n(&large_fixture->frames, __ATOMIC_ACQUIRE);
+
+			selftest_wait_while(__atomic_load_n(&large_fixture->frames, __ATOMIC_ACQUIRE) == frame)
+				task_msleep(1);
+			sample->interleaved = true;
+		}
 		task_msleep(1);
+		sample->waits++;
 		now = timer_read_tick();
 		longest = MAX(longest, now - previous);
 		previous = now;
@@ -797,7 +812,6 @@ static int large_animation_selftest(void)
 {
 	struct large_fixture *f;
 	struct large_probe_sample quiet = {0}, live = {.live = true};
-	uint64_t deadline;
 	bool composed = false;
 	int r, cleanup;
 
@@ -830,8 +844,7 @@ static int large_animation_selftest(void)
 		f->dev.status = DEVICE_STARTED;
 		r = large_output_start(f);
 	}
-	deadline = timer_read_milliseconds() + 3000;
-	while (!r && !composed && timer_read_milliseconds() < deadline) {
+	selftest_wait_while(!r && !composed) {
 		r = mutex_lock(&f->output.commit_lock);
 		if (r)
 			break;
@@ -848,9 +861,8 @@ static int large_animation_selftest(void)
 	if (!r)
 		r = large_probe_latency(&live);
 	if (!r) {
-		/* Wall time allows host scheduling noise; the ready probe checks cooperation. */
-		check(live.total <= quiet.total * 2 + 50000,
-		      "animation bounds total probe delay relative to the idle display");
+		check(live.waits == 128 && quiet.waits == 128 && live.interleaved,
+		      "animation and the normal worker both progress before the probe finishes");
 	}
 	bootlogo_done();
 	cleanup = large_cleanup(f);

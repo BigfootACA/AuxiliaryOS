@@ -334,6 +334,10 @@ struct qcom_dpu{
 	unsigned int irq_trace_count;
 	uint64_t vsync_rate;
 	spinlock irq_lock;
+#ifdef CONFIG_FULL_SELFTEST
+	void(*test_irq_notify)(struct qcom_dpu*,void*);
+	void*test_irq_data;
+#endif
 	/* A submit cleared a raised frame-done whose interrupt may already be on its way. */
 	bool irq_consumed;
 	bool irq_registered;

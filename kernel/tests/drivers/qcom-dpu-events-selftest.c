@@ -16,7 +16,16 @@ struct dpu_events_fixture {
 	device dev;
 	completion start;
 	bool handled;
+	bool notified, irq_released;
 };
+
+static void before_notify(qcom_dpu *dpu, void *data)
+{
+	struct dpu_events_fixture *fixture = data;
+
+	fixture->irq_released = !spinlock_locked(&dpu->irq_lock);
+	__atomic_store_n(&fixture->notified, true, __ATOMIC_RELEASE);
+}
 
 static int dpu_events_worker(void *arg)
 {
@@ -46,6 +55,8 @@ static int dpu_events_variant(const qcom_dpu_variant *variant,
 	fixture->variant.pipe_count = 1;
 	fixture->dpu.variant = &fixture->variant;
 	fixture->dpu.dev = &fixture->dev;
+	fixture->dpu.test_irq_notify = before_notify;
+	fixture->dpu.test_irq_data = fixture;
 	spinlock_init(&fixture->dpu.irq_lock);
 	spinlock_init(&fixture->pipeline.lock);
 	fixture->pipeline.initialized = true;
@@ -60,7 +71,6 @@ static int dpu_events_variant(const qcom_dpu_variant *variant,
 		const struct dpu_irq_regs *regs;
 		struct dpu_irq source;
 		task *worker;
-		uint64_t deadline;
 		uintn_t flags;
 		bool observed = false, released = false;
 		int r, worker_result;
@@ -72,6 +82,7 @@ static int dpu_events_variant(const qcom_dpu_variant *variant,
 		pipe->frame_events = 0;
 		pipe->crtc.vblank_count = 0;
 		fixture->handled = false;
+		fixture->notified = fixture->irq_released = false;
 		completion_init(&fixture->start, "dpu-events-start");
 		source = event == 2 ? dpu_frame_irq(pipe) : dpu_vblank_irq(pipe);
 		regs = dpu_irq_bank(&fixture->dpu, source.bank);
@@ -97,17 +108,12 @@ static int dpu_events_variant(const qcom_dpu_variant *variant,
 		}
 		flags = spinlock_lock_irqsave(&fixture->pipeline.lock);
 		complete(&fixture->start);
-		deadline = timer_read_milliseconds() + 100;
-		while (timer_read_milliseconds() < deadline) {
-			if (dpu_read(&fixture->dpu, regs->clear) & BIT(source.bit))
-				observed = true;
-			if (observed && !spinlock_trylock(&fixture->dpu.irq_lock)) {
-				spinlock_unlock(&fixture->dpu.irq_lock);
-				released = true;
-				break;
-			}
+		selftest_wait_while_state(!__atomic_load_n(&fixture->notified, __ATOMIC_ACQUIRE),
+			"event=%u notified=%u handled=%u irq_released=%u",event,
+			fixture->notified,fixture->handled,fixture->irq_released)
 			cpu_relax();
-		}
+		observed = (dpu_read(&fixture->dpu, regs->clear) & BIT(source.bit)) != 0;
+		released = fixture->irq_released;
 		/* Release the pipeline even on failure so the old path can finish. */
 		spinlock_unlock_irqrestore(&fixture->pipeline.lock, flags);
 		r = task_join(worker, &worker_result);

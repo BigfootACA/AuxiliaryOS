@@ -1781,6 +1781,10 @@ bool dpu_irq_handler(unsigned int irq, void *arg)
 	}
 	spinlock_unlock_irqrestore(&dpu->irq_lock, flags);
 	/* Frame notifications take the pipeline lock, which precedes irq_lock. */
+#ifdef CONFIG_FULL_SELFTEST
+	if (dpu->test_irq_notify)
+		dpu->test_irq_notify(dpu, dpu->test_irq_data);
+#endif
 	for (unsigned int i = 0; i < dpu->variant->pipe_count; i++) {
 		if (ticks[i] == DISPLAY_FRAME_VBLANK)
 			display_crtc_handle_vblank(&dpu->pipes[i].crtc);
