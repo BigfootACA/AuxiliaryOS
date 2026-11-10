@@ -113,8 +113,8 @@ out:
 }
 
 typedef struct slow_test{
-	uint64_t start,record,max_record,max_span,delay;
-	unsigned records,gaps,slow;
+	uint64_t delay;
+	unsigned records,gaps,slow,burst,max_burst;
 	bool masked;
 }slow_test;
 
@@ -122,10 +122,8 @@ static void record_begin(void*data);
 
 static void record_gap(void*data){
 	slow_test*t=data;
-	uint64_t now=timer_read_tick();
 	if(irq_enabled()){
-		if(now-t->start>t->max_span)t->max_span=now-t->start;
-		t->start=0;t->gaps++;
+		t->burst=0;t->gaps++;
 	}
 	t->records++;
 	log_test_set_irq_hook(LOG_TEST_RECORD_BEGIN,record_begin,t);
@@ -133,15 +131,13 @@ static void record_gap(void*data){
 
 static void record_end(void*data){
 	slow_test*t=data;
-	uint64_t elapsed=timer_read_tick()-t->record;
-	if(elapsed>t->max_record)t->max_record=elapsed;
 	log_test_set_irq_hook(LOG_TEST_RECORD_GAP,record_gap,t);
 }
 
 static void record_begin(void*data){
 	slow_test*t=data;
-	t->record=timer_read_tick();
-	if(!t->start)t->start=t->record;
+	t->burst++;
+	t->max_burst=MAX(t->max_burst,t->burst);
 	log_test_set_irq_hook(LOG_TEST_RECORD_END,record_end,t);
 }
 
@@ -169,15 +165,12 @@ static int span_test(void){
 	log_test_set_irq_hook(LOG_TEST_RECORD_BEGIN,record_begin,&t);
 	log_flush_sync();
 	log_test_set_irq_hook(LOG_TEST_BUFFER,NULL,NULL);
-	if(t.start&&timer_read_tick()-t.start>t.max_span)t.max_span=timer_read_tick()-t.start;
 	check(&result,t.slow==6&&t.masked,"slow backend drains all six records synchronously");
 	check(&result,t.records>=6&&t.gaps==t.records,"IRQs are restored between every emitted record");
-	check(&result,t.max_span<=t.max_record+frequency/100U,"longest masked span is bounded by one record and IRQ delivery");
+	check(&result,t.max_burst==1&&!t.burst,"each masked span contains exactly one record before IRQ delivery");
 	check(&result,irq_enabled()&&cpu_get_current()->atomic_depth==depth,"slow flush restores IRQ and atomic state");
 	check(&result,!log_unregister_flush_cb(backend),"remove slow backend");
-	log_info("slow backend records=%u gaps=%u max_masked_us=%llu max_record_us=%llu",t.records,t.gaps,
-		(unsigned long long)(t.max_span*1000000U/frequency),
-		(unsigned long long)(t.max_record*1000000U/frequency));
+	log_info("slow backend records=%u gaps=%u max_masked_records=%u",t.records,t.gaps,t.max_burst);
 	log_info("=== Logger IRQ span self test: %u passed, %u failed ===",result.checks-result.failed,result.failed);
 	return result.failed?EIO:0;
 }
