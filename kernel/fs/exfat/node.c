@@ -191,6 +191,14 @@ static int exfat_read_directory(optical_node*node){
 	return 0;
 }
 
+uint64_t exfat_ino_for_entry(optical_node*directory,uint64_t location){
+	/*
+	 * ExFAT directories are limited to 64 MiB, so the entry index and
+	 * the directory start cluster form a collision-free 64-bit key.
+	 */
+	return ((uint64_t)directory->location<<32)|(location/EXFAT_ENTRY_SIZE);
+}
+
 int exfat_load_entry(optical_node*directory,uint64_t location,optical_node**output){
 	exfat_entry entry;
 	optical_node*node;
@@ -199,6 +207,7 @@ int exfat_load_entry(optical_node*directory,uint64_t location,optical_node**outp
 	*output=NULL;
 	if((r=exfat_entry_set(directory,location,&entry)))return r;
 	if(!(node=optical_node_new(directory->super,entry.start_cluster)))return ENOMEM;
+	node->ino=exfat_ino_for_entry(directory,location);
 	node->type=entry.type;
 	node->mode=entry.type==FILE_FOLDER?S_IFDIR|0555:S_IFREG|0444;
 	if(entry.attributes&EXFAT_ATTR_READONLY)node->mode&=~0222;

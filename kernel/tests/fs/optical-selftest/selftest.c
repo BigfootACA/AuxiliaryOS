@@ -241,8 +241,9 @@ static void exfat_identity_suite(void){
 	uint8_t*data=zalloc(EXFAT_ENTRY_SIZE*6U);
 	exfat_volume volume={.sector_size=512};
 	optical_super super={.private=&volume};
-	optical_node directory={.super=&super,.type=FILE_FOLDER,.ino=EXFAT_ROOT_INO,.inline_data=data,.inline_size=EXFAT_ENTRY_SIZE*6U};
-	optical_node*first=NULL,*second=NULL,*again=NULL;
+	optical_node directory={.super=&super,.type=FILE_FOLDER,.location=2,.ino=EXFAT_ROOT_INO,.inline_data=data,.inline_size=EXFAT_ENTRY_SIZE*6U};
+	optical_node other={.super=&super,.type=FILE_FOLDER,.location=3,.ino=EXFAT_ROOT_INO+0x100000000ULL,.inline_data=data,.inline_size=EXFAT_ENTRY_SIZE*6U};
+	optical_node*first=NULL,*second=NULL,*again=NULL,*foreign=NULL;
 	if(!check(data,"allocate exFAT empty-file identity entries"))goto out;
 	exfat_test_entry(data,"a",0,0);
 	exfat_test_entry(data+EXFAT_ENTRY_SIZE*3U,"b",0,0);
@@ -252,7 +253,17 @@ static void exfat_identity_suite(void){
 		"derive distinct exFAT inode numbers from directory entry positions");
 	check(!exfat_load_entry(&directory,0,&again)&&again&&first&&again->ino==first->ino,
 		"keep an exFAT inode number stable across repeated lookups");
+	check(!exfat_load_entry(&other,0,&foreign)&&foreign&&first&&foreign->ino!=first->ino,
+		"keep exFAT inode numbers distinct across directories");
+	uint64_t low=exfat_ino_for_entry(&directory,0);
+	uint64_t high=exfat_ino_for_entry(&directory,UINT64_C(0x100000000));
+	uint64_t high_next=exfat_ino_for_entry(&directory,UINT64_C(0x100000020));
+	check(low!=high&&high!=high_next,
+		"retain the full exFAT directory entry index above the 32-bit offset boundary");
+	check(low==exfat_ino_for_entry(&directory,0),
+		"keep the exFAT inode composite stable");
 out:
+	optical_node_put(foreign);
 	optical_node_put(again);
 	optical_node_put(second);
 	optical_node_put(first);
