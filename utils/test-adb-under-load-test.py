@@ -81,6 +81,9 @@ class RecordingGuest:
 
 
 class LocalGuest:
+    def wait_diagnostics(self):
+        return {"transport": "local process fixture"}
+
     def __init__(self):
         self.commands = []
 
@@ -118,7 +121,7 @@ class PerfProcessTest(unittest.TestCase):
             os.kill(first.pid, 0)
             os.kill(second.pid, 0)
             guest = LocalGuest()
-            load.stop_perf(guest, first.pid, timeout=5)
+            load.stop_perf(guest, first.pid)
             self.assertEqual(first.wait(timeout=5), -signal.SIGINT)
             os.kill(second.pid, 0)
             self.assertTrue(all("pkill" not in command and "killall" not in command

@@ -4,19 +4,19 @@
 
 import argparse
 import base64
-import ctypes
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
-import select
 import shlex
 import shutil
 import socket
 import subprocess
 import threading
 import time
+from test_wait import GuestWaitMixin, Wait, wait_process, wait_thread
+from qemu_test_guard import guest_running, watch_guest
 
 DIALOG_NONE, DIALOG_MENU, DIALOG_LOAD, DIALOG_FLUSH, DIALOG_EDIT, \
     DIALOG_ADD, DIALOG_DELETE, DIALOG_EXPORT, DIALOG_IMPORT = range(9)
@@ -24,34 +24,13 @@ DIALOG_NONE, DIALOG_MENU, DIALOG_LOAD, DIALOG_FLUSH, DIALOG_EDIT, \
 TEST_LOG = re.compile(r"confmgr-test: [^\r\n]*\r?\n")
 
 
-def inotify_init1(flags):
-    if hasattr(os, "inotify_init1"):
-        return os.inotify_init1(flags)
-    libc = ctypes.CDLL(None, use_errno=True)
-    libc.inotify_init1.argtypes = [ctypes.c_int]
-    libc.inotify_init1.restype = ctypes.c_int
-    fd = libc.inotify_init1(flags)
-    if fd < 0:
-        error = ctypes.get_errno()
-        raise OSError(error, os.strerror(error))
-    return fd
 
 
-def inotify_add_watch(fd, path, mask):
-    if hasattr(os, "inotify_add_watch"):
-        return os.inotify_add_watch(fd, path, mask)
-    libc = ctypes.CDLL(None, use_errno=True)
-    libc.inotify_add_watch.argtypes = [ctypes.c_int, ctypes.c_char_p,
-                                       ctypes.c_uint32]
-    libc.inotify_add_watch.restype = ctypes.c_int
-    watch = libc.inotify_add_watch(fd, os.fsencode(path), mask)
-    if watch < 0:
-        error = ctypes.get_errno()
-        raise OSError(error, os.strerror(error))
-    return watch
 
 
-class Desktop:
+class Desktop(GuestWaitMixin):
+    COMMAND_PREFIX = "CONF_CM"
+    COMMAND_FILTER = TEST_LOG
     def __init__(self, build, output):
         self.output = output
         self.sockets = output / "sockets"
@@ -89,69 +68,30 @@ class Desktop:
             f"logfile={output}/serial.log", "-serial", "chardev:con",
         ]
         (output / "qemu-cmdline.txt").write_text(shlex.join(command) + "\n")
-        self.process = subprocess.Popen(command, stdout=subprocess.DEVNULL,
-                                        stderr=self.transcript)
+        self.process = watch_guest(subprocess.Popen(command, stdout=subprocess.DEVNULL,
+                                                    stderr=self.transcript))
         self.serial = self.connect("con")
-        self.serial.settimeout(0.2)
+        self.serial.settimeout(None)
         self.reader = threading.Thread(target=self.read_console, daemon=True)
         self.reader.start()
-        self.qmp = self.connect("qmp").makefile("rwb", buffering=0)
-        self.qmp.readline()
-        self.control("qmp_capabilities")
-        self.wait_log(" login:", timeout=90)
+        self.open_qmp()
+        self.wait_log(" login:")
         self.serial.sendall(b"root\n")
         self.command("true")
 
-    def connect(self, name):
-        path = self.sockets / name
-        self.wait_path(path)
-        sock = socket.socket(socket.AF_UNIX)
-        sock.settimeout(30)
-        sock.connect(str(path))
-        return sock
 
-    def wait_path(self, path, timeout=30):
-        if path.exists():
-            return
-        fd = inotify_init1(getattr(os, "IN_CLOEXEC", os.O_CLOEXEC))
-        if fd < 0:
-            raise OSError("inotify unavailable")
-        try:
-            inotify_add_watch(fd, str(self.sockets),
-                              0x00000100 | 0x00000080 | 0x00000004)
-            deadline = time.monotonic() + timeout
-            while not path.exists():
-                remaining = deadline - time.monotonic()
-                if remaining <= 0 or not select.select([fd], [], [], remaining)[0]:
-                    raise TimeoutError(f"QEMU did not create {path}")
-                os.read(fd, 4096)
-        finally:
-            os.close(fd)
 
-    def wait_log(self, text, start=0, timeout=30):
-        deadline = time.monotonic() + timeout
-        with self.condition:
-            while True:
-                found = self.history.find(text, start)
-                if found >= 0:
-                    return found + len(text)
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise TimeoutError(f"guest did not report {text!r}")
-                self.condition.wait(remaining)
 
-    def wait_log_regex(self, pattern, start=0, timeout=30):
+    def wait_log_regex(self, pattern, start=0):
         expression = re.compile(pattern)
-        deadline = time.monotonic() + timeout
         with self.condition:
-            while True:
+            for _ in Wait(f'console pattern {pattern!r}').poll(self.wait_diagnostics):
                 match = expression.search(self.history, start)
                 if match:
                     return match.end()
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise TimeoutError(f"guest did not report /{pattern}/")
-                self.condition.wait(remaining)
+                if not guest_running(self.process):
+                    raise RuntimeError(f"guest exited before reporting /{pattern}/")
+                self.condition.wait(0.1)
 
     def record(self, data):
         text = data.decode(errors="replace")
@@ -161,17 +101,16 @@ class Desktop:
         self.transcript.write(text)
         self.transcript.flush()
 
-    def wait_marker(self, marker, start=None, timeout=30):
+    def wait_marker(self, marker, start=None):
         if start is None:
             start = self.marker_cursor
-        end = self.wait_log(f"confmgr-test: {marker}", start, timeout)
+        end = self.wait_log(f"confmgr-test: {marker}", start)
         self.marker_cursor = end
         return end
 
-    def wait_line(self, start, timeout=30):
-        deadline = time.monotonic() + timeout
+    def wait_line(self, start):
         with self.condition:
-            while True:
+            for _ in Wait('complete Config Manager state line').poll(self.wait_diagnostics):
                 found = self.history.find("confmgr-test: state selected", start)
                 if found >= 0:
                     end = self.history.find("\n", found)
@@ -179,10 +118,9 @@ class Desktop:
                         end += 1
                         self.marker_cursor = end
                         return end
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise TimeoutError("guest did not complete state markers")
-                self.condition.wait(remaining)
+                if not guest_running(self.process):
+                    raise RuntimeError("guest exited before completing state markers")
+                self.condition.wait(0.1)
 
     def read_console(self):
         while not self.stopping.is_set():
@@ -196,40 +134,7 @@ class Desktop:
             except OSError:
                 return
 
-    def control(self, command, arguments=None):
-        request = {"execute": command}
-        if arguments is not None:
-            request["arguments"] = arguments
-        self.qmp.write(json.dumps(request).encode() + b"\n")
-        while True:
-            response = json.loads(self.qmp.readline())
-            if "error" in response:
-                raise RuntimeError(response)
-            if "return" in response:
-                return response["return"]
 
-    def command(self, command, timeout=30):
-        self.sequence += 1
-        marker = f"__CONF_CM_{self.sequence}__"
-        with self.condition:
-            start = len(self.history)
-        separator = " " if command.endswith("&") else "; "
-        self.serial.sendall(f"{command}{separator}echo {marker}:$?\n".encode())
-        deadline = time.monotonic() + timeout
-        pattern = re.compile(marker + r":(\d+)(?=\D)")
-        with self.condition:
-            while True:
-                result = self.history[start:]
-                visible = TEST_LOG.sub("", result)
-                match = pattern.search(visible)
-                if match:
-                    if int(match[1]):
-                        raise RuntimeError(visible)
-                    return visible
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise TimeoutError(f"guest command timed out: {command}")
-                self.condition.wait(remaining)
 
     def call(self, path, method, value=None):
         result = self.call_result(path, method, value)
@@ -254,12 +159,12 @@ class Desktop:
         self.command("busctl --timeout 300000 wait /desktop/wm/0 List")
         with self.condition:
             start = len(self.history)
-        self.command("timeout 30 busctl --json watch /desktop/session "
+        self.command("busctl --json watch /desktop/session "
                      "DesktopShown >/dev/console 2>&1 & WPID=$!")
         self.wait_log_regex(
-            r'"name":"DesktopShown"[^}\n]*"value":1', start, timeout=35)
+            r'"name":"DesktopShown"[^}\n]*"value":1', start)
         self.command("kill \"$WPID\" 2>/dev/null || true")
-        self.command("timeout 15 sh -c 'p=999999; "
+        self.command("sh -c 'p=999999; "
                      "pidof -s bootmenu >/run/bootmenu.pid; "
                      "read p </run/bootmenu.pid; "
                      "while kill -0 \"$p\" 2>/dev/null; do :; done; true'")
@@ -379,9 +284,8 @@ class Desktop:
                 return state
         raise RuntimeError(f"search field did not take focus: {state}")
 
-    def wait_frame(self, after, timeout=20):
-        deadline = time.monotonic() + timeout
-        while True:
+    def wait_frame(self, after):
+        for _ in Wait(f'Config Manager compositor frame >= {after}').poll(self.wait_diagnostics):
             windows = self.call("/desktop/wm/0", "List")
             for window in windows:
                 if window.get("title") != "Config Manager":
@@ -389,9 +293,8 @@ class Desktop:
                 frame = int(window["frame"])
                 if frame >= after:
                     return frame
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError("Config Manager frame did not reach the compositor")
+            if not guest_running(self.process):
+                raise RuntimeError("guest exited before presenting the Config Manager frame")
 
     def ocr(self, name):
         executable = shutil.which("tesseract")
@@ -433,8 +336,7 @@ class Desktop:
         self.command(f"CONFMGR_TEST_LOG=1 {command} >/dev/console 2>&1 & "
                      "CM_PID=$!")
         self.wait_marker("ready", start)
-        self.wait_log("lvgl-app: first present Config Manager", start,
-                      timeout=20)
+        self.wait_log("lvgl-app: first present Config Manager", start)
         self.click(500, 55)
         self.wait_marker("keyboard focus", start)
         state = self.focus_search()
@@ -442,11 +344,11 @@ class Desktop:
             raise RuntimeError(f"launch dialog state: {state}")
         return start
 
-    def sync_state(self, timeout=20):
+    def sync_state(self):
         with self.condition:
             start = len(self.history)
         self.key("f12")
-        end = self.wait_line(start, timeout=timeout)
+        end = self.wait_line(start)
         with self.condition:
             lines = self.history[start:end].splitlines()
         prefix = "confmgr-test: state "
@@ -482,16 +384,15 @@ class Desktop:
         self.key("f5")
         self.wait_marker("refresh")
 
-    def wait_render(self, timeout=20, start=None):
+    def wait_render(self, start=None):
         if start is None:
             start = self.marker_cursor
         rendered = re.compile(r"confmgr-test: render revision=(\d+) frame=")
         drawn = re.compile(r"confmgr-test: drawn revision=(\d+)")
         presented = re.compile(
             r"confmgr-test: presented revision=(\d+) frame=(\d+)")
-        deadline = time.monotonic() + timeout
         with self.condition:
-            while True:
+            for _ in Wait('Config Manager revision drawn and presented').poll(self.wait_diagnostics):
                 text = self.history[start:]
                 frame = None
                 revision = None
@@ -510,23 +411,18 @@ class Desktop:
                         break
                 if frame is not None:
                     break
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise TimeoutError(
-                        f"revision {revision} was not drawn and presented")
-                self.condition.wait(remaining)
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError(f"revision {revision} did not compose")
-        return self.wait_frame(frame, timeout=remaining)
+                if not guest_running(self.process):
+                    raise RuntimeError(f"guest exited before presenting revision {revision}")
+                self.condition.wait(0.1)
+        return self.wait_frame(frame)
 
-    def wait_dialog(self, marker, timeout=20):
-        end = self.wait_marker(marker, timeout=timeout)
-        return self.wait_render(timeout=timeout, start=end)
+    def wait_dialog(self, marker):
+        end = self.wait_marker(marker)
+        return self.wait_render(start=end)
 
-    def wait_dialog_closed(self, timeout=20):
-        end = self.wait_marker("dialog closed", timeout=timeout)
-        return self.wait_render(timeout=timeout, start=end)
+    def wait_dialog_closed(self):
+        end = self.wait_marker("dialog closed")
+        return self.wait_render(start=end)
 
     def close(self):
         if self.process and self.process.poll() is None:
@@ -540,9 +436,11 @@ class Desktop:
         if self.serial:
             self.serial.close()
         if self.reader:
-            self.reader.join(timeout=2)
+            wait_thread(self.reader, "console reader stops during cleanup", self.wait_diagnostics)
         if self.qmp:
             self.qmp.close()
+        if getattr(self, "qmp_connection", None):
+            self.qmp_connection.close()
         self.transcript.close()
 
 

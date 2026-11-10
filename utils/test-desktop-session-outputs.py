@@ -8,6 +8,7 @@ from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 import re
 import time
+from test_wait import Wait
 
 spec = spec_from_file_location("desktop", Path(__file__).with_name("test-confd-desktop.py"))
 desktop = module_from_spec(spec)
@@ -32,13 +33,14 @@ def owner_pid(guest, path, name=None):
                  if entry["kind"] == 2 and (name is None or entry["name"] == name)), None)
 
 
-def wait_for(check, description):
-    deadline = time.monotonic() + 15
-    while time.monotonic() < deadline:
-        if check():
-            return
+def wait_for(observe, ready, description):
+    wait = Wait(description)
+    while True:
+        value = observe()
+        if ready(value):
+            return value
+        wait.check({"observed":value})
         time.sleep(0.1)
-    raise TimeoutError(description)
 
 
 def main():
@@ -75,12 +77,13 @@ def main():
         assert len(outputs) == 2, outputs
         late = next(item["index"] for item in outputs if item["index"] != primary)
         expected = {"window-manager", "assistive", "desktop-shell"}
-        wait_for(lambda: {entry["name"] for entry in listing(guest, "/test/desktop-output-gate")} == expected,
+        wait_for(lambda: {entry["name"] for entry in listing(guest, "/test/desktop-output-gate")},
+                 lambda names: names == expected,
                  "late children did not reach the gate before opening their output")
         assert owner_pid(guest, f"/desktop/wm/{late}", "Screenshot") is None
         guest.call("/test/window-output", "Remove")
         assert guest.call("/kernel/window", "Outputs") == initial
-        wait_for(lambda: not listing(guest, "/test/desktop-output-gate"),
+        wait_for(lambda: listing(guest, "/test/desktop-output-gate"), lambda entries: not entries,
                  "removed output's children were not retired")
         assert session_pid(guest) == supervisor
         assert owner_pid(guest, f"/desktop/wm/{primary}", "Screenshot") == primary_wm
@@ -90,20 +93,15 @@ def main():
         outputs = guest.call("/kernel/window", "Outputs")
         assert len(outputs) == 2, outputs
         late = next(item["index"] for item in outputs if item["index"] != primary)
-        guest.command(f"busctl --timeout -1 wait /desktop/wm/{late} Screenshot", timeout=20)
+        guest.command(f"busctl --timeout 300000 wait /desktop/wm/{late} Screenshot")
         assert session_pid(guest) == supervisor, "the supervisor restarted"
         assert owner_pid(guest, f"/desktop/wm/{primary}", "Screenshot") == primary_wm, "the primary WM restarted"
         assert {path: owner_pid(guest, path) for path in shared} == shared, "shared children restarted"
         assert {item["pid"] for item in first_windows} <= {
             item["pid"] for item in guest.call(f"/desktop/wm/{primary}", "List", {"system": True})
         }, "the first output's clients restarted"
-        deadline = time.monotonic() + 15
-        while time.monotonic() < deadline:
-            if guest.call(f"/desktop/wm/{late}", "List", {"system": True}):
-                break
-            time.sleep(0.1)
-        else:
-            raise TimeoutError("the late desktop has no windows")
+        wait_for(lambda: guest.call(f"/desktop/wm/{late}", "List", {"system": True}), bool,
+                 f"late output {late} desktop windows appear")
         guest.command("rm /bin/desktopd && ln -s /kifs/bin/desktopd /bin/desktopd")
         for index in (primary, late):
             guest.command(f"screenshot -w /desktop/wm/{index} /tmp/output-{index}.png")

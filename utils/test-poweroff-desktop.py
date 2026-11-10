@@ -16,8 +16,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", required=True)
     parser.add_argument("--output", required=True)
-    parser.add_argument("--timeout", type=float, default=15,
-                        help="maximum seconds without shutdown progress")
     args = parser.parse_args()
     output = Path(args.output).resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -26,7 +24,7 @@ def main():
     try:
         guest.desktop()
         start = time.monotonic()
-        guest.poweroff(timeout=args.timeout)
+        guest.poweroff()
         elapsed = time.monotonic() - start
         assert "reboot: console flush returned" in guest.history, guest.history[-4096:]
         print(f"PASS: desktop poweroff exited QEMU in {elapsed:.3f}s", flush=True)

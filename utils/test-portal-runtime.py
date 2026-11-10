@@ -115,7 +115,7 @@ def main():
         assert not trusted
         guest.until(guest.modal, "missing second authorization dialog")
         guest.tcp("TcpStop")
-        guest.until(lambda: not guest.call("/system/portal", "List"), "stop left request active", timeout=3)
+        guest.until(lambda: not guest.call("/system/portal", "List"), "stop left request active")
         assert not guest.modal()
         stream.close()
         print("PASS TCP stop cancels before the client closes", flush=True)

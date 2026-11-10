@@ -7,6 +7,7 @@ from importlib.util import module_from_spec, spec_from_file_location
 import json
 from pathlib import Path
 import time
+from test_wait import Wait
 
 spec = spec_from_file_location(
 	"desktop", Path(__file__).with_name("test-busmgr-desktop.py"))
@@ -16,9 +17,8 @@ WM = "/desktop/wm/0"
 
 
 def wait_dialog(guest):
-	deadline = time.monotonic() + 20
 	last = None
-	while time.monotonic() < deadline:
+	for _ in Wait("focused Open with dialog presented").poll(lambda:{"windows":last,**guest.wait_diagnostics()}):
 		try:
 			last = guest.call(WM, "List", {"system": True})
 		except json.JSONDecodeError:
@@ -34,7 +34,6 @@ def wait_dialog(guest):
 			modal=max(opened,key=lambda window:window["z"])
 			if modal["flags"]&2 and modal["frame"]>=3:return opened
 		time.sleep(0.1)
-	raise AssertionError(last)
 
 
 def run(build, output):
@@ -61,19 +60,16 @@ def run(build, output):
 		print(f"PASS: focused Open with dialog captured at {path}", flush=True)
 		guest.call(WM, "InjectKey", {"code": 1, "pressed": True})
 		guest.call(WM, "InjectKey", {"code": 1, "pressed": False})
-		closed = False
-		for _ in range(100):
+		windows=None
+		for _ in Wait("Open with dialog closes after Escape").poll(lambda:{"windows":windows,**guest.wait_diagnostics()}):
 			try:
 				windows = guest.call(WM, "List", {"system": True})
 			except json.JSONDecodeError:
 				time.sleep(0.1)
 				continue
 			if not any(window["title"] == "Open with" for window in windows):
-				closed = True
 				break
 			time.sleep(0.1)
-		if not closed:
-			raise AssertionError("Open with stayed open after Escape")
 	finally:
 		guest.close()
 

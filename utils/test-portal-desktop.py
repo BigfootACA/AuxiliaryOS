@@ -14,6 +14,7 @@ import struct
 import subprocess
 import tempfile
 import time
+from test_wait import Wait, recv_exact
 from PIL import Image, ImageStat
 
 spec = importlib.util.spec_from_file_location("desktop", Path(__file__).with_name("test-confd-desktop.py"))
@@ -42,22 +43,20 @@ class Guest(desktop.Desktop):
         return state
 
     def windows(self, system=True):
-        for _ in range(16):
+        for _ in Wait("window manager List succeeds").poll(self.wait_diagnostics):
             try:
                 return self.call("/desktop/wm/0", "List", {"system": system})
             except RuntimeError as error:
                 if "TryAgain" not in str(error):
                     raise
-        raise RuntimeError("WM snapshot stayed busy")
 
-    def until(self, predicate, what, timeout=15):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
+    def until(self, predicate, what):
+        value = None
+        for _ in Wait(what).poll(lambda: {"value": value, **self.wait_diagnostics()}):
             value = predicate()
             if value:
                 return value
             self.command("true")
-        raise AssertionError(what)
 
     def modal(self):
         return next((w for w in self.windows() if w["title"] == "System request" and w["flags"] & 1), None)
@@ -127,22 +126,23 @@ class Host:
 
     @staticmethod
     def receive(stream):
+        wait = Wait("portal ADB frame completes")
+        state = {"destination": stream.getpeername(), "command": None, "frame_length": None}
         def exact(length):
-            data = b""
-            while len(data) < length:
-                part = stream.recv(length - len(data))
-                if not part:
-                    raise EOFError("ADB connection closed")
-                data += part
-            return data
+            return recv_exact(stream, length, wait, lambda: state)
         command, a, b, length, checksum, magic = struct.unpack("<6I", exact(24))
+        state.update(command=command, frame_length=length)
         assert magic == command ^ 0xffffffff and length <= 4096
         payload = exact(length)
         assert checksum in (0, sum(payload) & 0xffffffff)
         return command, a, b, payload
 
     def connect(self, port):
-        stream = socket.create_connection(("127.0.0.1", port), timeout=5)
+        wait = Wait(f"portal ADB connection to port {port}")
+        try:
+            stream = socket.create_connection(("127.0.0.1", port), timeout=wait.check({"connected": False}))
+        except TimeoutError:
+            wait.fail({"destination": ("127.0.0.1", port), "connected": False})
         self.send(stream, CNXN, 0x01000001, 4096, b"host::features=shell_v2;\0")
         command, a, _, token = self.receive(stream)
         assert command == AUTH and a == 1 and len(token) == 20
@@ -165,7 +165,7 @@ class Host:
         except socket.timeout:
             pass
         finally:
-            stream.settimeout(5)
+            stream.settimeout(Wait("portal ADB stream operation").limit)
 
     def shell(self, stream):
         self.send(stream, OPEN, 1, 0, b"shell:id\0")
@@ -310,7 +310,7 @@ def locked(guest, output):
     guest.call("/system/config", "Set", {"path": "/desktop/shell/lock_enabled", "value": True})
     guest.question("lock transition")
     guest.until(lambda: any(w["title"] == "Lock Screen" and w["flags"] & 1 for w in guest.windows()),
-                "lock screen missing", timeout=20)
+                "lock screen missing")
     assert guest.modal()["flags"] & 2
     guest.press("esc")
     guest.until(lambda: not guest.modal(), "modal did not close over lock")

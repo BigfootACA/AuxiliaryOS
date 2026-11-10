@@ -13,6 +13,7 @@ import struct
 import subprocess
 import tempfile
 import time
+from test_wait import Wait, recv_exact
 
 spec = importlib.util.spec_from_file_location(
     "desktop", Path(__file__).with_name("test-confd-desktop.py"))
@@ -32,14 +33,13 @@ class Guest(desktop.Desktop):
                     return value["value"]
         raise RuntimeError(output)
 
-    def until(self, predicate, what, timeout=15):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
+    def until(self, predicate, what):
+        value = None
+        for _ in Wait(what).poll(lambda: {"value": value, **self.wait_diagnostics()}):
             value = predicate()
             if value:
                 return value
             self.command("true")
-        raise AssertionError(what)
 
     def tcp(self, method, value=None):
         generation = self.call("/kernel/adb", method, value)["generation"]
@@ -71,20 +71,33 @@ class Host:
 
 
 class Forward:
-    def __init__(self, host, port, authorized=True):
+    def __init__(self, host, port, guest, authorized=True):
         self.host = host
-        self.stream = socket.create_connection(("127.0.0.1", port), timeout=5)
+        self.guest = guest
+        self.destination = f"ADB authentication on port {port}"
+        self.last_command = None
+        self.last_length = None
+        self.closed = False
         self.local = 1
         self.device = 0
         self.incoming = []
-        self.send(CNXN, 0x01000001, 4096, b"host::features=shell_v2;\0")
-        command, _, _, token = self.receive()
+        wait = Wait(self.destination)
+        try:
+            self.stream = socket.create_connection(("127.0.0.1", port), timeout=wait.check(self.state()))
+        except TimeoutError:
+            wait.fail(self.state())
+        self.send(CNXN, 0x01000001, 4096, b"host::features=shell_v2;\0", wait=wait)
+        command, _, _, token = self.receive(wait)
         assert command == AUTH and len(token) == 20
-        signature = subprocess.run(["openssl", "pkeyutl", "-sign", "-inkey", str(self.host.private),
-                                    "-pkeyopt", "digest:sha1"], input=token, check=True,
-                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
-        self.send(AUTH, 2, 0, signature)
-        reply = self.receive()
+        try:
+            signature = subprocess.run(["openssl", "pkeyutl", "-sign", "-inkey", str(self.host.private),
+                                        "-pkeyopt", "digest:sha1"], input=token, check=True,
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                       timeout=wait.check(self.state())).stdout
+        except subprocess.TimeoutExpired:
+            wait.fail({**self.state(), "phase": "authentication signature"})
+        self.send(AUTH, 2, 0, signature, wait=wait)
+        reply = self.receive(wait)
         if authorized:
             assert reply[0] == CNXN
         else:
@@ -95,41 +108,48 @@ class Forward:
         stream.sendall(struct.pack("<6I", command, arg0, arg1, len(payload),
                                    sum(payload) & 0xffffffff, command ^ 0xffffffff) + payload)
 
-    def send(self, command, arg0, arg1, payload=b""):
-        self.send_message(self.stream, command, arg0, arg1, payload)
+    def state(self):
+        return {"destination": self.destination, "local": self.local,
+                "device": self.device, "last_command": self.last_command,
+                "frame_length": self.last_length, **self.guest.wait_diagnostics()}
 
-    def receive(self):
-        data = b""
-        while len(data) < 24:
-            part = self.stream.recv(24 - len(data))
-            if not part:
-                raise EOFError("ADB connection closed")
-            data += part
+    def send(self, command, arg0, arg1, payload=b"", *, wait=None):
+        wait = wait or Wait(f"ADB sends frame to {self.destination}")
+        self.stream.settimeout(wait.check(self.state()))
+        try:
+            self.send_message(self.stream, command, arg0, arg1, payload)
+        except TimeoutError:
+            wait.fail(self.state())
+
+    def receive(self, wait=None):
+        wait = wait or Wait(f"ADB frame from {self.destination}")
+        data = recv_exact(self.stream, 24, wait, self.state)
         command, arg0, arg1, length, checksum, magic = struct.unpack("<6I", data)
+        self.last_command = command.to_bytes(4, "little").decode(errors="replace")
+        self.last_length = length
         assert magic == command ^ 0xffffffff and length <= 4096
-        payload = b""
-        while len(payload) < length:
-            part = self.stream.recv(length - len(payload))
-            if not part:
-                raise EOFError("ADB payload closed")
-            payload += part
+        payload = recv_exact(self.stream, length, wait, self.state)
         assert checksum in (0, sum(payload) & 0xffffffff)
+        if command == CLSE and arg1 == self.local:
+            self.closed = True
         return command, arg0, arg1, payload
 
-    def ack(self, command, arg0, arg1):
+    def ack(self, command, arg0, arg1, wait=None):
         if command == WRTE:
-            self.send(OKAY, arg0, arg1)
+            self.send(OKAY, arg0, arg1, wait=wait)
 
     def open(self, destination):
+        self.destination = destination
+        wait = Wait(f"ADB opens {destination}")
         name = destination.encode() + b"\0"
-        self.send(OPEN, self.local, 0, name)
-        while True:
-            command, arg0, arg1, payload = self.receive()
+        self.send(OPEN, self.local, 0, name, wait=wait)
+        for _ in wait.poll(self.state):
+            command, arg0, arg1, payload = self.receive(wait)
             if command == OKAY and arg1 == self.local:
                 self.device = arg0
                 return
             if command == WRTE:
-                self.ack(command, arg0, arg1)
+                self.ack(command, arg0, arg1, wait)
                 self.incoming.append(payload)
             elif command == CLSE:
                 raise ConnectionError(f"ADB refused {destination}")
@@ -137,27 +157,29 @@ class Forward:
     def write(self, data):
         for offset in range(0, len(data), 4096):
             chunk = data[offset:offset + 4096]
-            self.send(WRTE, self.device, self.local, chunk)
-            while True:
-                command, arg0, arg1, payload = self.receive()
-                if command == OKAY and arg0 == self.device:
+            wait = Wait(f"ADB write acknowledgement at offset {offset}")
+            self.send(WRTE, self.device, self.local, chunk, wait=wait)
+            for _ in wait.poll(self.state):
+                command, arg0, arg1, payload = self.receive(wait)
+                if command == OKAY and arg0 == self.device and arg1 == self.local:
                     break
                 if command == WRTE:
-                    self.ack(command, arg0, arg1)
+                    self.ack(command, arg0, arg1, wait)
                     self.incoming.append(payload)
                 elif command == CLSE:
                     raise ConnectionError("ADB service closed during write")
 
-    def read(self, length, timeout=5):
-        self.stream.settimeout(timeout)
+    def read(self, length, wait=None):
         data = b""
+        wait = wait or Wait(f"ADB reads {length} bytes from {self.destination}")
         while len(data) < length:
+            wait.check({**self.state(), "read_bytes": len(data), "wanted_bytes": length})
             if self.incoming:
                 part = self.incoming.pop(0)
             else:
-                command, arg0, arg1, part = self.receive()
+                command, arg0, arg1, part = self.receive(wait)
                 if command == WRTE:
-                    self.ack(command, arg0, arg1)
+                    self.ack(command, arg0, arg1, wait)
                 elif command == CLSE:
                     raise EOFError("ADB service closed")
                 else:
@@ -170,16 +192,21 @@ class Forward:
         return data
 
     def close(self):
-        self.send(CLSE, self.device, self.local)
+        if not self.device or self.closed:
+            self.stream.close()
+            return
+        wait = Wait(f"ADB closes {self.destination}")
+        self.send(CLSE, self.device, self.local, wait=wait)
         try:
-            while True:
-                command, arg0, arg1, _ = self.receive()
-                if command == CLSE:
+            for _ in wait.poll(self.state):
+                command, arg0, arg1, _ = self.receive(wait)
+                if command == CLSE and arg1 == self.local:
                     break
-                self.ack(command, arg0, arg1)
-        except (EOFError, TimeoutError):
+                self.ack(command, arg0, arg1, wait)
+        except EOFError:
             pass
-        self.stream.close()
+        finally:
+            self.stream.close()
 
 
 def listening(guest, port):
@@ -192,12 +219,10 @@ def listening(guest, port):
 
 
 def wait_port(guest, port, what):
-    deadline = time.monotonic() + 15
-    while time.monotonic() < deadline:
+    for _ in Wait(f"{what} listens on port {port}").poll(guest.wait_diagnostics):
         if listening(guest, port):
             return
         time.sleep(0.1)
-    raise AssertionError(f"{what} is not listening on port {port}")
 
 
 def refused(forward, destination):
@@ -243,18 +268,21 @@ def main():
             host = Host(output, "forward-host", private)
         else:
             host = Host(output, "forward-host")
-            key = shlex.quote(host.public.decode())
-            guest.command(f"mkdir -p /etc/adb; printf '%s\\n' {key} > /etc/adb/adb_keys; "
-                          "chmod 600 /etc/adb/adb_keys")
+            guest.command("mkdir -p /etc/adb; : >/etc/adb/adb_keys")
+            key = host.public.decode()
+            for offset in range(0, len(key), 64):
+                chunk = shlex.quote(key[offset:offset + 64])
+                guest.command(f"printf '%s' {chunk} >>/etc/adb/adb_keys")
+            guest.command("printf '\\n' >>/etc/adb/adb_keys; chmod 600 /etc/adb/adb_keys")
         configured = [line.split()[0].encode() for line in
                       guest.command("cat /etc/adb/adb_keys").splitlines() if line.split()]
         assert host.public in configured, "selected host key is absent from /etc/adb/adb_keys"
         unlisted = Host(output, "forward-unlisted")
         assert unlisted.public not in configured, "generated rejection key is unexpectedly listed"
-        rejected = Forward(unlisted, port, authorized=False)
+        rejected = Forward(unlisted, port, guest, authorized=False)
         rejected.stream.close()
         print("PASS ADB rejects a host key absent from /etc/adb/adb_keys", flush=True)
-        accepted = Forward(host, port)
+        accepted = Forward(host, port, guest)
         accepted.stream.close()
         print("PASS ADB authorizes the listed preinstalled host key", flush=True)
         if args.auth_only:
@@ -262,7 +290,7 @@ def main():
 
         guest.command("nc -ll -p 23456 -e /bin/cat >/var/adb-forward-echo.log 2>&1 &")
         wait_port(guest, 23456, "echo service")
-        forward = Forward(host, port)
+        forward = Forward(host, port, guest)
         forward.open("tcp:23456")
         payload = bytes(range(256)) * 32
         forward.write(payload)
@@ -271,7 +299,7 @@ def main():
         forward = None
         print("PASS ADB forward to a local TCP echo service", flush=True)
 
-        forward = Forward(host, port)
+        forward = Forward(host, port, guest)
         forward.open("tcp:localhost:23456")
         forward.write(b"explicit address\n")
         assert forward.read(17) == b"explicit address\n"
@@ -288,11 +316,12 @@ def main():
             if not listening(guest, 22):
                 guest.command("esysctl start sshd >/var/adb-forward-sshd.log 2>&1")
             wait_port(guest, 22, "sshd")
-            forward = Forward(host, port)
+            forward = Forward(host, port, guest)
             forward.open("tcp:22")
-            banner = forward.read(7)
+            banner_wait = Wait("forwarded SSH banner ends in newline")
+            banner = forward.read(7, banner_wait)
             while b"\n" not in banner and len(banner) < 256:
-                banner += forward.read(1)
+                banner += forward.read(1, banner_wait)
             assert banner.startswith(b"SSH-2.0-"), banner
             forward.close()
             forward = None
@@ -302,7 +331,7 @@ def main():
 
         for destination in ("tcp:not-a-port", "tcp:1", "tcp:192.0.2.1:23456",
                             "reverse:forward:tcp:23457;tcp:23456"):
-            forward = Forward(host, port)
+            forward = Forward(host, port, guest)
             refused(forward, destination)
             forward.stream.close()
             forward = None

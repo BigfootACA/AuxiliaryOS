@@ -85,7 +85,7 @@ def retry(guest):
             assert not state["enabled"] and not state["listening"], state
         else:
             state = guest.until(lambda: (s if (s := guest.get("/kernel/adb", "Tcp"))["listening"] else None),
-                                "listener did not retry after the port was freed", timeout=5)
+                                "listener did not retry after the port was freed")
             assert state["generation"] == generation and state["error"] == 0, state
             guest.tcp("TcpStop")
     print("PASS listen conflict is preserved, recovery retries automatically, stop cancels retries", flush=True)

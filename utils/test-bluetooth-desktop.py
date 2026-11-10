@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shlex
 import time
+from test_wait import Wait, condition_name
 
 
 def main():
@@ -33,12 +34,12 @@ def main():
         raise RuntimeError(output)
 
     def await_state(predicate):
-        deadline = time.monotonic() + 15
-        while time.monotonic() < deadline:
+        value = None
+        for _ in Wait("Bluetooth state: " + condition_name(predicate)).poll(
+                lambda: {"bluetooth": value, **guest.wait_diagnostics()}):
             value = state()
             if "Adapters" in value and "Devices" in value and predicate(value):
                 return value
-        raise AssertionError(value)
 
     def key(name):
         guest.control("send-key", {"keys": [{"type": "qcode", "data": name}],
@@ -49,13 +50,13 @@ def main():
         output = guest.command("grep ' focused ' /tmp/bluetooth-a11y.log | tail -n 1")
         return next((line for line in output.splitlines() if line.startswith("window ")), "")
 
-    def await_focus(predicate, timeout=5):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
+    def await_focus(predicate):
+        line = ""
+        for _ in Wait("Bluetooth focus: " + condition_name(predicate)).poll(
+                lambda: {"focus": line, **guest.wait_diagnostics()}):
             line = focus()
             if predicate(line):
                 return line
-        raise AssertionError("Settings did not focus the requested control")
 
     def next_focus():
         previous = focus()
@@ -114,23 +115,17 @@ def main():
         output = guest.command("pidof desktop-session")
         supervisor = next(line for line in output.splitlines() if re.fullmatch(r"[0-9]+", line))
         guest.command("esysctl stop desktop-session")
-        deadline = time.monotonic() + 15
-        while time.monotonic() < deadline:
+        for _ in Wait(f"desktop supervisor {supervisor} exits").poll(guest.wait_diagnostics):
             output = guest.command(f"if kill -0 {supervisor} 2>/dev/null; then echo LIVE; else echo GONE; fi")
             if "GONE" in output.splitlines():
                 break
-        else:
-            raise AssertionError("the desktop supervisor did not stop")
         guest.command("desktop-session --no-assistive &")
-        deadline = time.monotonic() + 30
-        while time.monotonic() < deadline:
+        for _ in Wait("replacement desktop shown").poll(guest.wait_diagnostics):
             if '"value":1' in guest.command("busctl --json get /desktop/session DesktopShown || true"):
                 break
-        else:
-            raise AssertionError("desktop did not become visible")
         guest.command("assistive --print >/tmp/bluetooth-a11y.log 2>&1 &")
         guest.command("settings >/tmp/bluetooth-settings.log 2>&1 &")
-        await_focus(lambda line: 'button focused "Theme' in line, timeout=30)
+        await_focus(lambda line: 'button focused "Theme' in line)
         guest.control("screendump", {"filename": str(args.output.resolve() / "home.ppm")})
         for _ in range(20):
             if re.search(r'button focused "Bluetooth', next_focus()):

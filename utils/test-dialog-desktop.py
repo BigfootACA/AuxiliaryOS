@@ -6,6 +6,7 @@ import argparse
 import json
 from pathlib import Path
 import time
+from test_wait import Wait
 
 from importlib.util import module_from_spec, spec_from_file_location
 
@@ -21,9 +22,9 @@ def windows(guest):
 
 
 def wait_chain(guest, count=3, size=None):
-    deadline = time.monotonic() + 30
     last = None
-    while time.monotonic() < deadline:
+    for _ in Wait(f"nested dialog chain count={count} size={size}").poll(
+            lambda: {"windows": last, **guest.wait_diagnostics()}):
         try:
             last = windows(guest)
         except RuntimeError as error:
@@ -42,13 +43,23 @@ def wait_chain(guest, count=3, size=None):
             if geometry and stacked and focused and sized and len(last) == count:
                 return chain
         time.sleep(0.1)
-    raise AssertionError(last)
 
 
 def shell_mode(guest, mode):
-    guest.command("busctl call /system/config Set " + desktop.shlex.quote(json.dumps(
+    guest.command("busctl --timeout 300000 call /system/config Set " + desktop.shlex.quote(json.dumps(
         {"path": "/desktop/shell/mode", "value": mode})))
-    time.sleep(1)
+    owner = None
+    for _ in Wait(f"dialog owner geometry matches {mode}").poll(
+            lambda: {"owner": owner, **guest.wait_diagnostics()}):
+        try:
+            owner = windows(guest).get("Dialog probe owner")
+        except RuntimeError as error:
+            if "TryAgain" not in str(error):
+                raise
+            continue
+        if owner is None or (owner["width"] == guest.width) == (mode == "mobile"):
+            return
+        time.sleep(0.1)
 
 
 def run(build, output, mobile):

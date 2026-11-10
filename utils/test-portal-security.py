@@ -77,7 +77,7 @@ def accept_failure(guest, output, port, stop):
         print("PASS stop during accept recovery leaves the listener disabled", flush=True)
         return
     state = guest.until(lambda: (s if (s := guest.get("/kernel/adb", "Tcp"))["listening"] else None),
-                        "accept failure did not recover", timeout=5)
+                        "accept failure did not recover")
     assert state["generation"] == generation and state["error"] == 0, state
     host = portal.Host(output, "recovered-host")
     stream, trusted = host.connect(port)

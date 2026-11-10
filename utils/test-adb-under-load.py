@@ -17,6 +17,7 @@ import struct
 import subprocess
 import tempfile
 import time
+from test_wait import Wait
 
 
 def load_module(name, path):
@@ -91,7 +92,7 @@ def export_perf(guest, output, name):
         f"printf '\\n{PERF_FRAME_END} %s %s %s\\n' "
         "\"$wc_status\" \"$base64_status\" \"$size\""
     )
-    payload = decode_perf_frame(guest.command(script, timeout=60))
+    payload = decode_perf_frame(guest.command(script))
     path.write_bytes(payload)
     print(f"PERF export {path} {len(payload)} bytes", flush=True)
     return len(payload)
@@ -100,35 +101,35 @@ def export_perf(guest, output, name):
 def start_perf(guest, target_pid):
     if target_pid <= 1:
         raise AssertionError(f"invalid perf target PID {target_pid}")
-    guest.command("rm -f /tmp/perf.data /tmp/perf.pid /tmp/perf.log",
-                  timeout=10)
+    guest.command("rm -f /tmp/perf.data /tmp/perf.pid /tmp/perf.log")
     guest.command(f"perf record -c 100000 -p {target_pid} "
                   "-o /tmp/perf.data >/tmp/perf.log 2>&1 & "
-                  "echo $! > /tmp/perf.pid", timeout=15)
-    text = guest.command("cat /tmp/perf.pid", timeout=10)
+                  "echo $! > /tmp/perf.pid")
+    text = guest.command("cat /tmp/perf.pid")
     pids = [int(line.strip()) for line in text.splitlines()
             if re.fullmatch(r"[0-9]+", line.strip())]
     if len(pids) != 1 or pids[0] <= 1 or pids[0] == target_pid:
         raise AssertionError(f"perf returned an invalid PID: {pids}")
-    guest.command(f"kill -0 {pids[0]}", timeout=5)
+    guest.command(f"kill -0 {pids[0]}")
     return pids[0]
 
 
-def stop_perf(guest, pid, timeout=20):
+def stop_perf(guest, pid):
     if pid <= 1:
         raise AssertionError(f"refusing to kill invalid PID {pid}")
-    guest.command(f"kill -INT {pid}", timeout=10)
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
+    guest.command(f"kill -INT {pid}")
+    for _ in Wait(f"perf PID {pid} exits after SIGINT").poll(guest.wait_diagnostics):
         try:
-            guest.command(
-                f"test -r /proc/{pid}/stat && "
-                f"test \"$(awk '{{print $3}}' /proc/{pid}/stat)\" != Z",
-                timeout=5)
-        except RuntimeError:
+            output = guest.command(f"cat /proc/{pid}/stat")
+        except RuntimeError as error:
+            if any(f"/proc/{pid}/stat" in line and "No such file" in line
+                   for line in str(error).splitlines()):
+                return
+            raise
+        stat = next((line for line in output.splitlines() if line.startswith(str(pid) + " (")), None)
+        if stat and stat.rsplit(") ", 1)[1].split()[0] == "Z":
             return
         time.sleep(0.1)
-    raise AssertionError(f"perf PID {pid} did not exit")
 
 
 def json_record(text, kind, what):
@@ -157,16 +158,15 @@ def counter_map(text, name):
 
 def collect_counters(guest, cpus):
     adb_entries = json_record(
-        guest.command(f"busctl --json list {ADB_COUNTER_PATH}", timeout=15),
+        guest.command(f"busctl --json list {ADB_COUNTER_PATH}"),
         list, "ADB counter listing")
     if not any(entry.get("path") == ADB_COUNTER_PATH and
                entry.get("name") == "Counters" for entry in adb_entries):
         raise AssertionError("ADB Counters property was not discovered")
     counters = {"adb": counter_map(
-        guest.command(f"busctl --json get {ADB_COUNTER_PATH} Counters",
-                      timeout=15), "ADB Counters")}
+        guest.command(f"busctl --json get {ADB_COUNTER_PATH} Counters"), "ADB Counters")}
     entries = json_record(
-        guest.command(f"busctl --json list {DWC3_COUNTER_ROOT}", timeout=15),
+        guest.command(f"busctl --json list {DWC3_COUNTER_ROOT}"),
         list, "DWC3 counter listing")
     targets = []
     for entry in entries:
@@ -181,7 +181,7 @@ def collect_counters(guest, cpus):
     for index, path in enumerate(sorted(set(targets))):
         name = f"dwc3-{index}-{path.rsplit('/', 1)[-1]}"
         counters[name] = counter_map(
-            guest.command(f"busctl --json get {path} Counters", timeout=15),
+            guest.command(f"busctl --json get {path} Counters"),
             f"DWC3 Counters {path}")
     print(f"COUNTERS vCPU {cpus}: {json.dumps(counters, sort_keys=True)}",
           flush=True)
@@ -296,11 +296,10 @@ def run_case(build, output, cpus, size, loops, max_seconds, profile,
             source.write_bytes(os.urandom(size))
         expected = sha256(source)
         if loops:
-            guest.command(" ".join(["while :; do :; done &"] * loops) + " true",
-                          timeout=15)
+            guest.command(" ".join(["while :; do :; done &"] * loops) + " true")
         adbd_pid = None
         if profile:
-            process_output = guest.command("pidof adb-tcp-tx", timeout=10)
+            process_output = guest.command("pidof adb-tcp-tx")
             adbd = [line.strip() for line in process_output.splitlines()
                     if line.strip().isdigit()]
             if not adbd:
@@ -340,7 +339,7 @@ def run_case(build, output, cpus, size, loops, max_seconds, profile,
     finally:
         if perf_pid is not None:
             try:
-                stop_perf(guest, perf_pid, timeout=5)
+                stop_perf(guest, perf_pid)
             except (RuntimeError, subprocess.SubprocessError, OSError,
                     AssertionError):
                 pass

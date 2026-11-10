@@ -9,6 +9,8 @@ import re
 import select
 import subprocess
 import time
+from test_wait import Wait, wait_process
+from qemu_test_guard import guest_running, watch_guest
 
 TOPDIR = Path(__file__).resolve().parent.parent
 OUTPUT = Path(os.environ.get('O', TOPDIR)).resolve()
@@ -47,15 +49,18 @@ def boot(directory, cpus, archive, degraded=False, real_config=False):
         command += ['-initrd', str(OUTPUT / 'initramfs.cpio')]
     data = bytearray()
     with (directory / f'{name}.log').open('wb') as log, (directory / f'{name}.qemu.log').open('wb') as error:
-        guest = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=error)
+        guest = watch_guest(subprocess.Popen(command, stdin=subprocess.PIPE,
+                                             stdout=subprocess.PIPE, stderr=error))
 
-        def receive(marker, timeout=60, since=0):
-            end = time.monotonic() + timeout
+        def receive(marker, since=0):
+            wait = Wait(f"{name} reports {marker!r}")
             while marker not in data[since:]:
-                if time.monotonic() >= end or guest.poll() is not None:
-                    raise RuntimeError(f'{name}: did not reach {marker!r}; see {log.name}')
+                wait.check({"pid":guest.pid,"returncode":guest.poll(),
+                            "console_tail":bytes(data[-1024:]).decode(errors='replace')})
                 if select.select([guest.stdout], [], [], .2)[0]:
                     chunk = os.read(guest.stdout.fileno(), 65536)
+                    if not chunk:
+                        raise RuntimeError(f'{name}: EOF before {marker!r}; last console={bytes(data[-1024:])!r}')
                     data.extend(chunk)
                     log.write(chunk)
                     log.flush()
@@ -64,6 +69,8 @@ def boot(directory, cpus, archive, degraded=False, real_config=False):
                     output = KERNEL_LOG.sub(b'', data[since:])
                     if marker in output:
                         return
+                elif not guest_running(guest):
+                    raise RuntimeError(f'{name}: exited before {marker!r}; last console={bytes(data[-1024:])!r}')
 
         last_send = 0
 
@@ -211,7 +218,7 @@ def boot(directory, cpus, archive, degraded=False, real_config=False):
             else:
                 send('poweroff')
                 receive(b'Powering off')
-                guest.wait(timeout=10)
+                wait_process(guest, f'{name} powers off')
                 if guest.returncode:
                     raise RuntimeError(f'{name}: QEMU exited with {guest.returncode}')
         finally:

@@ -12,6 +12,7 @@ import socket
 import subprocess
 import time
 from test_wait import GuestWaitMixin, Wait, read_line
+from qemu_test_guard import guest_running, watch_guest
 
 
 class Guest(GuestWaitMixin):
@@ -41,7 +42,7 @@ class Guest(GuestWaitMixin):
         try:
             accel = os.environ.get("QEMU_ACCEL", "kvm")
             cpu = os.environ.get("QEMU_CPU", "host" if accel == "kvm" else "cortex-a710")
-            self.process = subprocess.Popen([
+            self.process = watch_guest(subprocess.Popen([
                 os.environ.get("QEMU", "qemu-system-aarch64"),
                 "-machine", os.environ.get("QEMU_MACHINE", "virt,virtualization=off"),
                 "-accel", accel, "-cpu", cpu, "-smp", "2", "-m", "1024",
@@ -55,26 +56,36 @@ class Guest(GuestWaitMixin):
                 "-qmp", "unix:qmp,server=on,wait=off",
                 "-chardev", "socket,id=con,path=con,server=on,wait=off,logfile=serial.log",
                 "-serial", "chardev:con"],
-                stdout=(self.output / "qemu.log").open("wb"), stderr=subprocess.STDOUT)
+                stdout=(self.output / "qemu.log").open("wb"), stderr=subprocess.STDOUT))
             (self.output / "qemu.pid").write_text(str(self.process.pid))
-            deadline = time.monotonic() + 30
-            while True:
+            for wait in Wait("DHCP guest console socket opens").poll(self.wait_diagnostics):
                 try:
+                    self.console.settimeout(wait.check(self.wait_diagnostics()))
                     self.console.connect("con")
                     break
                 except (FileNotFoundError, ConnectionRefusedError):
                     self.check_process()
-                    if time.monotonic() >= deadline:
-                        raise
                     time.sleep(0.05)
+                except TimeoutError:
+                    wait.fail(self.wait_diagnostics())
             control = socket.socket(socket.AF_UNIX)
-            control.connect("qmp")
-            control.settimeout(10)
+            wait = Wait("DHCP QMP socket connects")
+            for _ in wait.poll(self.wait_diagnostics):
+                control.settimeout(wait.check(self.wait_diagnostics()))
+                try:
+                    control.connect("qmp")
+                    break
+                except (FileNotFoundError, ConnectionRefusedError):
+                    self.check_process()
+                    time.sleep(0.05)
+                except TimeoutError:
+                    wait.fail(self.wait_diagnostics())
+            self.qmp_connection = control
             self.qmp = control.makefile("rwb", buffering=0)
-            control.close()
-            self.qmp.readline()
+            self.qmp_sequence = 0
+            read_line(self.qmp, control, Wait("DHCP QMP greeting"), self.wait_diagnostics)
             self.control("qmp_capabilities")
-            self.wait(rb"login:", timeout=90)
+            self.wait(rb"login:")
             self.console.sendall(b"root\n")
             self.wait(rb"/ # ")
             cmdline = self.property("/kernel/boot", "CommandLine")
@@ -85,6 +96,7 @@ class Guest(GuestWaitMixin):
             raise
 
     def check_process(self):
+        guest_running(self.process)
         status = self.process.poll()
         if status is not None:
             detail = (self.output / "qemu.log").read_text(errors="replace")
@@ -104,18 +116,20 @@ class Guest(GuestWaitMixin):
                 self.history.extend(data)
                 self.log.write(data)
                 self.log.flush()
-                deadline = time.monotonic() + timeout
             except socket.timeout:
-                if time.monotonic() >= deadline:
-                    break
-        raise TimeoutError(bytes(self.history[-4096:]).decode(errors="replace"))
+                pass
 
-    def command(self, command, timeout=30, expected_status=0):
+    def command(self, command, expected_status=0):
         self.sequence += 1
         marker = f"__NETCTL_RENEW_{self.sequence}__"
         start = len(self.history)
-        self.console.sendall(f"{command}; echo {marker}:$?\n".encode())
-        output = self.wait((marker + r":\d+\r?\n").encode(), start, timeout)
+        wait = Wait(f"DHCP sends command {marker}")
+        self.console.settimeout(wait.check(self.wait_diagnostics()))
+        try:
+            self.console.sendall(f"{command}; echo {marker}:$?\n".encode())
+        except TimeoutError:
+            wait.fail(self.wait_diagnostics())
+        output = self.wait((marker + r":\d+\r?\n").encode(), start)
         status = re.search(marker + r":(\d+)\r?\n", output)
         if int(status[1]) != expected_status:
             raise RuntimeError(output)
@@ -130,30 +144,13 @@ class Guest(GuestWaitMixin):
     def property(self, path, name):
         return self.command(f"busctl --json get {shlex.quote(path)} {name}")["value"]
 
-    def control(self, command, arguments=None):
-        request = {"execute": command}
-        if arguments is not None:
-            request["arguments"] = arguments
-        try:
-            self.qmp.write(json.dumps(request).encode() + b"\n")
-            while True:
-                line = self.qmp.readline()
-                if not line:
-                    self.check_process()
-                    raise RuntimeError("QMP closed before answering " + command)
-                response = json.loads(line)
-                if "error" in response:
-                    raise RuntimeError(response)
-                if "return" in response:
-                    return response["return"]
-        except OSError:
-            self.check_process()
-            raise
 
     def close(self):
         self.console.close()
         if self.qmp is not None:
             self.qmp.close()
+        if getattr(self, "qmp_connection", None):
+            self.qmp_connection.close()
         if self.process is not None:
             self.process.terminate()
             try:

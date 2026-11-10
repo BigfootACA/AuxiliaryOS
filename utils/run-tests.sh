@@ -2034,7 +2034,7 @@ if ! group_selected poweroff;then
 	TESTS=$((TESTS-1))
 elif QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" QEMU_CPU="$QEMU_CPU" \
 	python3 "$TOPDIR/utils/test-poweroff-desktop.py" --build "$BUILD_DIR" \
-	--output "$LOGDIR/poweroff-desktop" --timeout 15 \
+	--output "$LOGDIR/poweroff-desktop" \
 	>"$LOGDIR/poweroff-desktop.log" 2>&1;then
 	say "  ok   poweroff-desktop: a live desktop finishes shutdown"
 else

@@ -13,6 +13,8 @@ import socket
 import subprocess
 import threading
 import time
+from test_wait import GuestWaitMixin, Wait, wait_process, wait_thread
+from qemu_test_guard import watch_guest
 
 
 TRACE = "/tmp/busmgr-ui.trace"
@@ -20,7 +22,8 @@ KERNEL_CMDLINE = "loglevel=6 usb_gadget_functions=adb"
 SUN_PATH_MAX = 108
 
 
-class Desktop:
+class Desktop(GuestWaitMixin):
+    COMMAND_PREFIX = "BUSMGR"
     def __init__(self, build, output, width=1024, height=768,
                  initrd="initramfs.cpio"):
         build = build.resolve()
@@ -57,20 +60,19 @@ class Desktop:
             qemu_dtb.dump(common, dtb)
             qmp = self.socket_name("qmp")
             con = self.socket_name("con")
-            self.process = subprocess.Popen(common + [
+            self.process = watch_guest(subprocess.Popen(common + [
                 "-no-reboot", "-dtb", str(dtb), "-kernel", str(build / "kernel.kern"),
                 "-initrd", str(build / initrd), "-append", KERNEL_CMDLINE,
                 "-qmp", f"unix:{qmp},server=on,wait=off",
                 "-chardev", f"socket,id=con,path={con},server=on,wait=off,"
                 f"logfile={output}/serial.log", "-serial", "chardev:con"],
-                cwd=self.sockets, stdout=subprocess.DEVNULL, stderr=self.transcript)
+                cwd=self.sockets, stdout=subprocess.DEVNULL, stderr=self.transcript),
+                limit=os.environ.get("DESKTOP_TEST_GUARD"))
             self.serial = self.connect("con")
             self.serial.settimeout(0.2)
             self.reader = threading.Thread(target=self.read_console, daemon=True)
             self.reader.start()
-            self.qmp = self.connect("qmp").makefile("rwb", buffering=0)
-            self.qmp.readline()
-            self.control("qmp_capabilities")
+            self.open_qmp()
             self.wait_log("login:")
             self.serial.sendall(b"root\n")
             self.wait_log("/ # ")
@@ -95,31 +97,27 @@ class Desktop:
 
     def connect(self, name):
         name = self.socket_name(name)
-        deadline = time.monotonic() + 30
         previous = os.open(".", os.O_RDONLY | os.O_DIRECTORY)
         try:
             os.chdir(self.sockets)
-            while time.monotonic() < deadline:
+            for wait in Wait(f"QEMU socket {name}").poll(self.wait_diagnostics):
+                self.check_running()
                 sock = socket.socket(socket.AF_UNIX)
+                sock.settimeout(wait.check(self.wait_diagnostics()))
                 try:
                     sock.connect(name)
-                    sock.settimeout(30)
                     return sock
                 except (FileNotFoundError, ConnectionRefusedError):
                     sock.close()
                     time.sleep(0.05)
+                except TimeoutError:
+                    sock.close()
+                    wait.fail(self.wait_diagnostics())
         finally:
             os.fchdir(previous)
             os.close(previous)
-        raise TimeoutError(f"QEMU did not open {name}")
 
-    def wait_log(self, text, start=0, timeout=30):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            if text in self.history[start:]:
-                return
-            time.sleep(0.05)
-        raise TimeoutError(f"guest did not report {text!r}")
+
 
     def record(self, data):
         text = data.decode(errors="replace")
@@ -142,35 +140,7 @@ class Desktop:
             except OSError:
                 return
 
-    def control(self, command, arguments=None):
-        request = {"execute": command}
-        if arguments is not None:
-            request["arguments"] = arguments
-        self.qmp.write(json.dumps(request).encode() + b"\n")
-        while True:
-            response = json.loads(self.qmp.readline())
-            if "error" in response:
-                raise RuntimeError(response)
-            if "return" in response:
-                return response["return"]
 
-    def command(self, command, timeout=30):
-        self.sequence += 1
-        marker = f"__BUSMGR_{self.sequence}__"
-        start = len(self.history)
-        separator = " " if command.endswith("&") else "; "
-        self.serial.sendall(f"{command}{separator}echo {marker}:$?\n".encode())
-        deadline = time.monotonic() + timeout
-        pattern = re.compile(marker + r":(\d+)(?=\D)")
-        while time.monotonic() < deadline:
-            result = self.history[start:]
-            match = pattern.search(result)
-            if match:
-                if int(match[1]):
-                    raise RuntimeError(result)
-                return result
-            time.sleep(0.02)
-        raise TimeoutError(f"guest command timed out: {command}")
 
     def call(self, path, method, value=None):
         args = "" if value is None else " " + shlex.quote(json.dumps(value))
@@ -201,7 +171,8 @@ class Desktop:
         return path
 
     def wait_painted(self, name):
-        for _ in range(50):
+        for _ in Wait(f'painted Bus Manager frame {name}').poll(self.wait_diagnostics):
+            self.check_running()
             path = self.screenshot(name)
             data = path.read_bytes()
             header = re.match(rb"P6\s+(\d+)\s+(\d+)\s+255\s", data)
@@ -215,22 +186,19 @@ class Desktop:
             if len(colors) > 8:
                 return path
             time.sleep(0.1)
-        raise AssertionError(f"{name} stayed blank")
 
     def clear_trace(self):
         self.command(f": > {TRACE}")
 
     def trace(self):
-        return self.command(f"cat {TRACE} 2>/dev/null || true", timeout=10)
+        return self.command(f"cat {TRACE} 2>/dev/null || true")
 
-    def wait_trace(self, pattern, timeout=20):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
+    def wait_trace(self, pattern):
+        for _ in Wait(f'Bus Manager trace {pattern!r}').poll(self.wait_diagnostics):
             text = self.trace()
             if re.search(pattern, text):
                 return text
             time.sleep(0.1)
-        raise AssertionError(f"trace did not report {pattern!r}:\n{self.trace()}")
 
     def launch(self, filter_text):
         self.clear_trace()
@@ -246,47 +214,27 @@ class Desktop:
 
     def stop_app(self):
         self.command(
-            "killall -KILL busmgr 2>/dev/null || true; wait 2>/dev/null || true",
-            timeout=10)
+            "killall -KILL busmgr 2>/dev/null || true; wait 2>/dev/null || true")
 
     def desktop(self):
         self.command("busctl --timeout 300000 wait /desktop/session Continue")
         self.call("/desktop/session", "Continue")
-        deadline = time.monotonic() + 30
-        while time.monotonic() < deadline:
+        for _ in Wait('desktop shown').poll(self.wait_diagnostics):
             result = self.command("busctl --json get /desktop/session DesktopShown")
             if '"value":1' in result:
                 self.command("while pidof bootmenu >/dev/null; do sleep 1; done; true")
                 return
             time.sleep(0.2)
-        raise TimeoutError("desktop did not become visible")
 
-    def poweroff(self, timeout=30):
+    def poweroff(self):
         if self.record_error is not None:
             raise AssertionError(f"console recording failed: {self.record_error}")
         if not self.reader or not self.reader.is_alive():
             raise AssertionError("console reader stopped before poweroff")
         self.serial.sendall(b"esysctl poweroff\n")
-        progress = len(self.history)
-        deadline = time.monotonic() + timeout
-        while self.process.poll() is None:
-            current = len(self.history)
-            if current != progress:
-                progress = current
-                deadline = time.monotonic() + timeout
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise AssertionError(
-                    f"poweroff made no console progress for {timeout}s; "
-                    f"last console output:\n{self.history[-4096:]}")
-            try:
-                self.process.wait(timeout=min(remaining, 1))
-            except subprocess.TimeoutExpired:
-                pass
+        wait_process(self.process, "desktop shutdown completes")
         assert self.process.returncode == 0
-        self.reader.join(timeout=5)
-        if self.reader.is_alive():
-            raise AssertionError("console reader did not finish after QEMU exit")
+        wait_thread(self.reader, "console EOF after desktop shutdown", self.wait_diagnostics)
         if self.record_error is not None:
             raise AssertionError(f"console recording failed: {self.record_error}")
 
@@ -302,9 +250,11 @@ class Desktop:
         if self.serial:
             self.serial.close()
         if self.reader:
-            self.reader.join(timeout=2)
+            wait_thread(self.reader, "console reader stops during cleanup", self.wait_diagnostics)
         if self.qmp:
             self.qmp.close()
+        if getattr(self, "qmp_connection", None):
+            self.qmp_connection.close()
         if self.transcript:
             self.transcript.close()
         if self.sockets:
@@ -344,11 +294,17 @@ def harness_selftest(output):
             return 0
 
     class Wire:
+        def __init__(self):
+            self.buffer = b""
+            self.greeted = False
+            self.request = {}
+
         def settimeout(self, value):
             pass
 
         def sendall(self, data):
-            pass
+            if data.startswith(b"{"):
+                self.request = json.loads(data)
 
         def makefile(self, mode, buffering=0):
             return self
@@ -357,7 +313,17 @@ def harness_selftest(output):
             return b'{"return":{}}\n'
 
         def write(self, data):
-            pass
+            self.sendall(data)
+
+        def read(self, count):
+            if not self.buffer:
+                if not self.greeted:
+                    self.buffer = b'{"QMP":{}}\n'
+                    self.greeted = True
+                else:
+                    self.buffer = json.dumps({"return": {}, "id": self.request.get("id")}).encode() + b"\n"
+            result, self.buffer = self.buffer[:count], self.buffer[count:]
+            return result
 
         def close(self):
             pass
@@ -403,7 +369,7 @@ def run_desktop(build, output):
         guest = Desktop(build, output)
         guest.desktop()
         for command in ("busctl --self-test", "busmgr --self-test"):
-            result = guest.command(command, timeout=120)
+            result = guest.command(command)
             assert re.search(r"selftest: \d+ passed, 0 failed", result), result
         print("PASS: shared formatter and inspector model regressions", flush=True)
 

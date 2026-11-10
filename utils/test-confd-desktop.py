@@ -13,11 +13,14 @@ import socket
 import subprocess
 import threading
 import time
+from test_wait import GuestWaitMixin, Wait, wait_process, wait_thread
+from qemu_test_guard import guest_running, watch_guest
 
 SUN_PATH_MAX = 108
 
 
-class Desktop:
+class Desktop(GuestWaitMixin):
+    COMMAND_PREFIX = "CONFD"
     def __init__(self, build, output, disk=None, qemu_args=(), cmdline="loglevel=6",
                  initrd="initramfs.cpio", memory=512, smp=2):
         self.output = output
@@ -30,6 +33,10 @@ class Desktop:
         self.stopping = threading.Event()
         self.sequence = 0
         self.history = ""
+        if not any(word.startswith("usb_gadget_functions=") for word in cmdline.split()):
+            cmdline += " usb_gadget_functions=adb"
+        assert [word for word in cmdline.split()
+                if word.startswith("usb_gadget_functions=")] == ["usb_gadget_functions=adb"]
         self.transcript = (output / "commands.log").open("w")
         qemu = os.environ.get("QEMU", "qemu-system-aarch64")
         accel = os.environ.get("QEMU_ACCEL", "kvm")
@@ -48,21 +55,19 @@ class Desktop:
         qemu_dtb.dump(common, dtb)
         qmp = self.socket_name("qmp")
         con = self.socket_name("con")
-        self.process = subprocess.Popen(common + [
+        self.process = watch_guest(subprocess.Popen(common + [
             "-no-reboot", "-dtb", str(dtb), "-kernel", str(build / "kernel.kern"),
             "-initrd", str(build / initrd), "-append", cmdline,
             "-qmp", f"unix:{qmp},server=on,wait=off",
             "-chardev", f"socket,id=con,path={con},server=on,wait=off,"
             f"logfile={output}/serial.log", "-serial", "chardev:con"],
             cwd=self.sockets,
-            stdout=subprocess.DEVNULL, stderr=self.transcript)
+            stdout=subprocess.DEVNULL, stderr=self.transcript))
         self.serial = self.connect("con")
-        self.serial.settimeout(0.2)
+        self.serial.settimeout(None)
         self.reader = threading.Thread(target=self.read_console, daemon=True)
         self.reader.start()
-        self.qmp = self.connect("qmp").makefile("rwb", buffering=0)
-        self.qmp.readline()
-        self.control("qmp_capabilities")
+        self.open_qmp()
         self.wait_log(" login:")
         self.serial.sendall(b"root\n")
         self.wait_log(": / # ")
@@ -80,14 +85,15 @@ class Desktop:
     def connect(self, name):
         name = self.socket_name(name)
         previous = os.open(".", os.O_RDONLY | os.O_DIRECTORY)
-        deadline = time.monotonic() + 30
+        wait = Wait(f"QEMU socket {name}")
         try:
             os.chdir(self.sockets)
-            while time.monotonic() < deadline:
+            for _ in wait.poll(self.wait_diagnostics):
+                self.check_running()
                 sock = socket.socket(socket.AF_UNIX)
+                sock.settimeout(wait.check(self.wait_diagnostics()))
                 try:
                     sock.connect(name)
-                    sock.settimeout(30)
                     return sock
                 except (FileNotFoundError, ConnectionRefusedError):
                     sock.close()
@@ -95,15 +101,7 @@ class Desktop:
         finally:
             os.fchdir(previous)
             os.close(previous)
-        raise TimeoutError(f"QEMU did not open {name}")
 
-    def wait_log(self, text, start=0, timeout=30):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            if text in self.history[start:]:
-                return
-            time.sleep(0.05)
-        raise TimeoutError(f"guest did not report {text!r}")
 
     def record(self, data):
         text = data.decode(errors="replace")
@@ -123,38 +121,7 @@ class Desktop:
             except OSError:
                 return
 
-    def control(self, command, arguments=None):
-        request = {"execute": command}
-        if arguments is not None:
-            request["arguments"] = arguments
-        self.qmp.write(json.dumps(request).encode() + b"\n")
-        while True:
-            response = json.loads(self.qmp.readline())
-            if "error" in response:
-                raise RuntimeError(response)
-            if "return" in response:
-                return response["return"]
 
-    def command(self, command, timeout=30):
-        self.sequence += 1
-        marker = f"__CONFD_{self.sequence}__"
-        start = len(self.history)
-        separator = " " if command.endswith("&") else "; "
-        wire = f"{command}{separator}echo {marker}:$?\n".encode()
-        for offset in range(0, len(wire), 8):
-            self.serial.sendall(wire[offset:offset + 8])
-            time.sleep(0.01)
-        deadline = time.monotonic() + timeout
-        pattern = re.compile(marker + r":(\d+)(?=\D)")
-        while time.monotonic() < deadline:
-            result = self.history[start:]
-            match = pattern.search(result)
-            if match:
-                if int(match[1]):
-                    raise RuntimeError(result)
-                return result
-            time.sleep(0.02)
-        raise TimeoutError(f"guest command timed out: {command}")
 
     def call(self, path, method, value=None):
         args = "" if value is None else " " + shlex.quote(json.dumps(value))
@@ -197,8 +164,7 @@ class Desktop:
     def desktop(self):
         self.command("busctl --timeout 300000 wait /desktop/session Continue")
         self.call("/desktop/session", "Continue")
-        deadline = time.monotonic() + 30
-        while time.monotonic() < deadline:
+        for _ in Wait('configuration desktop shown').poll(self.wait_diagnostics):
             result = self.command("busctl --json get /desktop/session DesktopShown")
             if '"value":1' in result:
                 self.command("while pidof bootmenu >/dev/null; do sleep 1; done; true")
@@ -218,9 +184,11 @@ class Desktop:
         if self.serial:
             self.serial.close()
         if self.reader:
-            self.reader.join(timeout=2)
+            wait_thread(self.reader, "console reader stops during cleanup", self.wait_diagnostics)
         if self.qmp:
             self.qmp.close()
+        if getattr(self, "qmp_connection", None):
+            self.qmp_connection.close()
         self.transcript.close()
         shutil.rmtree(self.sockets)
 
@@ -244,9 +212,11 @@ class Desktop:
             command = ('busctl call /system/config Set '
                        "'{\"path\":\"/shutdown/value\",\"value\":42}'; " + command)
         self.serial.sendall(command.encode())
-        self.process.wait(timeout=30)
+        wait_process(self.process, "configuration desktop shutdown completes")
+        assert not getattr(self.process,"test_guard_expired",False)
         assert self.process.returncode == 0
-        self.wait_log("Powering off", timeout=2)
+        wait_thread(self.reader, "configuration desktop console EOF", self.wait_diagnostics)
+        self.wait_log("reboot: console flush returned")
 
 
 def main():
