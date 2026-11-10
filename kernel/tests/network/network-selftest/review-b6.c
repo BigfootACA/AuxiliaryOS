@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
+#include<kernel/tests/selftest.h>
 #include<defines.h>
 #include<errno.h>
 #include<stdint.h>
@@ -54,6 +55,8 @@ struct review_b6_linger {
 	tcp_endpoint *endpoint;
 	wait_queue done;
 	bool finished;
+	bool entered;
+	int send_lock_result;
 	int result;
 };
 
@@ -65,6 +68,16 @@ static int review_b6_linger_worker(void *context)
 	test->finished = true;
 	wait_queue_wake_all(&test->done);
 	return 0;
+}
+
+static void review_b6_linger_ready(tcp_endpoint *endpoint, void *context)
+{
+	struct review_b6_linger *test = context;
+
+	test->send_lock_result = mutex_trylock(&endpoint->send_lock);
+	if (!test->send_lock_result)
+		mutex_unlock(&endpoint->send_lock);
+	__atomic_store_n(&test->entered, true, __ATOMIC_RELEASE);
 }
 
 static int review_b6_ipv4_martian(void)
@@ -159,13 +172,13 @@ static int review_b6_tcp_linger(void)
 	const uint32_t peer = htonl(UINT32_C(0xc6336502));
 	struct review_b6_linger test = {
 		.done = wait_queue_initiator("b6-linger"),
+		.send_lock_result = ETIMEDOUT,
 	};
 	net_device *dev = NULL;
 	task *worker = NULL;
 	bool registered = false, address_added = false, entered = false;
 	bool worker_started = false;
-	uint64_t deadline;
-	int failed = 0, lock_result = ETIMEDOUT, start_result;
+	int failed = 0, start_result;
 
 #define check(condition, message) \
 	NETWORK_SELFTEST_CHECK(failed, condition, message)
@@ -192,6 +205,8 @@ static int review_b6_tcp_linger(void)
 	check(test.endpoint != NULL, "allocate a TCP linger endpoint");
 	if (!test.endpoint)
 		goto done;
+	test.endpoint->test_linger_wait = review_b6_linger_ready;
+	test.endpoint->test_linger_data = &test;
 	spinlock_init(&test.sock.lock);
 	test.sock.private = test.endpoint;
 	test.sock.linger_on = true;
@@ -223,24 +238,12 @@ static int review_b6_tcp_linger(void)
 	if (start_result)
 		goto done;
 	worker_started = true;
-	deadline = timer_read_milliseconds() + 1000U;
-	while (timer_read_milliseconds() < deadline) {
-		spinlock_lock(&test.endpoint->lock);
-		entered = test.endpoint->state_wait.waiters.count != 0;
-		spinlock_unlock(&test.endpoint->lock);
-		if (entered)
-			break;
+	selftest_wait_while(!(entered = __atomic_load_n(&test.entered, __ATOMIC_ACQUIRE)))
 		task_msleep(1);
-	}
 	check(entered, "wait for the TCP linger FIN response");
-	if (entered)
-		lock_result = mutex_lock_uninterruptible_timeout(
-			&test.endpoint->send_lock, 50);
-	check(lock_result == 0,
+	check(test.send_lock_result == 0,
 	      "release the TCP send lock while SO_LINGER waits");
-	if (!lock_result)
-		mutex_unlock(&test.endpoint->send_lock);
-	check(!wait_event_timeout(&test.done, test.finished, 2000),
+	check(!selftest_wait_event(&test.done, test.finished),
 	      "complete the TCP linger close after its timeout");
 	check(!test.result, "return from the timed TCP linger close cleanly");
 

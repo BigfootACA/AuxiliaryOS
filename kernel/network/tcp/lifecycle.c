@@ -211,8 +211,13 @@ int tcp_release(socket*sock){
 		tcp_endpoint_abort(endpoint,0);
 		(void)tcp_control_output(&reset_flow,reset_sequence,reset_acknowledgement,TH_RST|TH_ACK,0,0,reset_hop_limit,reset_dont_route);
 	}else if(need_fin)fin_error=tcp_send_fin(endpoint);
-	if (linger_on && linger_timeout && !fin_error && need_fin)
+	if (linger_on && linger_timeout && !fin_error && need_fin) {
 		mutex_unlock(&endpoint->send_lock);
+#ifdef CONFIG_FULL_SELFTEST
+		if(endpoint->test_linger_wait)
+			endpoint->test_linger_wait(endpoint,endpoint->test_linger_data);
+#endif
+	}
 	if(linger_on&&linger_timeout&&!fin_error&&need_fin){
 		uint64_t now=timer_read_milliseconds();
 		uint64_t deadline=linger_timeout>UINT64_MAX-now?

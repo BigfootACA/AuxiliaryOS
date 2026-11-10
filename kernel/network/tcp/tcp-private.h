@@ -169,6 +169,10 @@ struct tcp_endpoint{
 	mutex state_lock;
 	mutex receive_lock;
 	mutex send_lock;
+#ifdef CONFIG_FULL_SELFTEST
+	void(*test_linger_wait)(tcp_endpoint*,void*);
+	void*test_linger_data;
+#endif
 	wait_queue read_wait;
 	wait_queue write_wait;
 	wait_queue accept_wait;
