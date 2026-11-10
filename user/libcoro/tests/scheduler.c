@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include<tests/wait.h>
 #include<coro.h>
 #include<errno.h>
 #include<fcntl.h>
@@ -84,7 +85,7 @@ static int writer(void*arg){
 	(void)arg;
 	if(coro_sleep_until(coro_now()+1000000)<0)return -errno;
 	size_t committed;
-	return coro_write_all(output,"hello",5,coro_now()+100000000,&committed)<0?-errno:0;
+	return coro_write_all(output,"hello",5,CORO_NEVER,&committed)<0?-errno:0;
 }
 
 static int close_waiter(void*arg){
@@ -112,7 +113,6 @@ static int connector(void*arg){
 	size_t committed=0;
 	if(!r)r=coro_write_all(socket,"a",1,CORO_NEVER,&committed);
 	if(r<0||committed!=1)return errno?:-EIO;
-	coro_sleep_until(coro_now()+100000000);
 	coro_fd_close(socket);
 	return r<0?-errno:0;
 }
@@ -132,12 +132,12 @@ static int accept_peer(void){
 	if(coro_spawn(s,NULL,connector,NULL,NULL)<0)return -1;
 	struct sockaddr_storage peer={0};
 	socklen_t peer_length=sizeof(peer);
-	if(coro_accept(listener,(struct sockaddr*)&peer,&peer_length,coro_now()+5000000000,
+	if(coro_accept(listener,(struct sockaddr*)&peer,&peer_length,CORO_NEVER,
 	   &accepted)<0)return -1;
 	check(peer_length>=sizeof(struct sockaddr_in)&&peer.ss_family==AF_INET,
 		"accept returns the connected peer");
 	char byte;
-	check(coro_read(accepted,&byte,1,coro_now()+100000000)==1&&byte=='a',
+	check(coro_read(accepted,&byte,1,CORO_NEVER)==1&&byte=='a',
 		"accepted descriptor carries peer data");
 	check(coro_scope_join(s)==0&&coro_scope_close(s)==0,"accept connector joins");
 	coro_fd_close(accepted);
@@ -169,7 +169,7 @@ static int root(void*arg){
 	coro_options maximum={.name="maximum stack",.stack_size=CORO_STACK_MAX};
 	check(coro_spawn(s,&maximum,quick,&boundary,NULL)==0,
 		"spawn accepts the maximum stack");
-	for(unsigned i=0;i<100&&boundary<2;i++)
+	test_wait_while(boundary<2)
 		if(coro_yield()<0)return -errno;
 	coro_scope_cancel(s);
 	check(coro_scope_join(s)==0&&boundary==2&&coro_scope_close(s)==0,
@@ -233,7 +233,7 @@ static int root(void*arg){
 	if(!s)return -errno;
 	check(coro_spawn(s,NULL,writer,NULL,NULL)==0,"spawn socket writer");
 	char bytes[5];
-	check(coro_read(input,bytes,sizeof(bytes),coro_now()+100000000)==5&&
+	check(coro_read(input,bytes,sizeof(bytes),CORO_NEVER)==5&&
 		!memcmp(bytes,"hello",5),"socket wait wakes reader");
 	check(coro_scope_join(s)==0&&coro_scope_close(s)==0,"join socket writer");
 	coro_deadline before=coro_now();
@@ -248,6 +248,8 @@ static int root(void*arg){
 	check(coro_fd_interrupt(input)==0,"interrupt a blocked descriptor");
 	check(coro_scope_join(s)==0&&coro_scope_close(s)==0,
 		"interrupt wakes its waiter once");
+	s=coro_scope_open(CORO_NEVER);
+	if(!s)return -errno;
 	check(coro_spawn(s,NULL,close_waiter,NULL,NULL)==0,"spawn close waiter");
 	coro_yield();
 	check(coro_fd_close(input)==0,"close blocked descriptor");

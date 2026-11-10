@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
+#include<tests/wait.h>
 #include"../notification-private.h"
 #include"../../gui/tests/window-fake.h"
 #include<errno.h>
@@ -326,7 +327,7 @@ static bool test_call(int client,const char*name,ipcbus_writer*writer,notificati
 	memset(reply,0,sizeof(*reply));
 	call=writer->error?-1:ipcbus_call_method_async_writer(client,TEST_BUS_PATH,name,writer,0,test_done,reply);
 	ipcbus_writer_fini(writer);
-	for(unsigned round=0;call>=0&&round<TEST_BUS_ROUNDS&&!reply->done;round++){
+	test_wait_while(call>=0&&!reply->done){
 		(void)notification_daemon_step(&test_daemon,5);
 		(void)ipcbus_poll(client,5);
 	}
@@ -484,7 +485,7 @@ static void test_client_process(void){
 	fflush(stdout);
 	if((child=fork())==0)_exit(test_client_child());
 	check(child>0,"the client process starts");
-	for(unsigned round=0;child>0&&round<TEST_BUS_ROUNDS*10U&&!finished;round++){
+	test_wait_while(child>0&&!finished){
 		(void)notification_daemon_step(&test_daemon,5);
 		/* Whoever looks at the notification it waits on picks its action. */
 		for(size_t index=0;index<test_daemon.model.count;index++)

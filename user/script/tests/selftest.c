@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include<tests/wait.h>
 #include<ipcbus.h>
 #include<aux-log.h>
 #include<conf.h>
@@ -20,11 +21,6 @@ static unsigned logs;
 static const char*wanted_error;
 static const char expected[]="script common: values errors buffers files processes confd log bus async timers OK\n";
 
-static int64_t now(void){
-	struct timespec t;
-	clock_gettime(CLOCK_MONOTONIC,&t);
-	return (int64_t)t.tv_sec*1000+t.tv_nsec/1000000;
-}
 static void check(bool ok,const char*name){
 	printf("script selftest: %s: %s\n",ok?"ok":"FAIL",name);
 	if(ok)passed++;else failed++;
@@ -81,12 +77,10 @@ static int run(int bus,char*const argv[],const char*input,const char*wanted){
 	}
 	if(child<0)return -1;
 	int status=0;
-	int64_t end=now()+15000;
 	for(;;){
 		pid_t done=waitpid(child,&status,WNOHANG);
 		if(done==child)break;
 		if(done<0&&errno!=EINTR)return -1;
-		if(now()>=end){ kill(child,SIGKILL);waitpid(child,&status,0);return -1; }
 		if(ipcbus_poll(bus,10)<0&&errno!=EINTR)return -1;
 	}
 	if(!WIFEXITED(status))return -1;
@@ -139,8 +133,7 @@ int script_selftest_main(int argc,char**argv){
 		char*const argv[]={"/bin/confd",NULL};
 		unsetenv("ESYSMGR_STARTUP_FD");execv(argv[0],argv);_exit(127);
 	}
-	int64_t end=now()+5000;
-	while(watch>=0&&conf>0&&!ready&&now()<end)ipcbus_poll(bus,100);
+	test_wait_while(watch>=0&&conf>0&&!ready)if(ipcbus_poll(bus,100)<0&&errno!=EINTR)break;
 	check(ready,"confd ready");
 	if(watch>=0)ipcbus_close(watch);
 	if(!ready)goto done;
@@ -150,8 +143,7 @@ int script_selftest_main(int argc,char**argv){
 		char*const argv[]={"/bin/logd","--console-level","-1",NULL};
 		unsetenv("ESYSMGR_STARTUP_FD");execv(argv[0],argv);_exit(127);
 	}
-	end=now()+5000;
-	while(watch>=0&&logger>0&&!ready&&now()<end)ipcbus_poll(bus,100);
+	test_wait_while(watch>=0&&logger>0&&!ready)if(ipcbus_poll(bus,100)<0&&errno!=EINTR)break;
 	check(ready,"logd ready");
 	if(watch>=0)ipcbus_close(watch);
 	if(!ready)goto done;

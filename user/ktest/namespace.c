@@ -2,6 +2,7 @@
 /*
  * Namespace syscalls and the compatibility views of the same objects.
  */
+#include<tests/wait.h>
 #include<defines.h>
 #include<errno.h>
 #include<fcntl.h>
@@ -760,7 +761,7 @@ static void test_pid_namespace_init_death(void){
 		WEXITSTATUS(status)==0,
 		"pid: init namespace has live descendants");
 	pfd=(struct pollfd){.fd=gone[0],.events=POLLIN};
-	check(poll(&pfd,1,5000)==1&&read(gone[0],&c,1)==0,
+	check(test_wait_poll(&pfd,1,-1)==1&&read(gone[0],&c,1)==0,
 		"pid: namespace init death kills descendants");
 	if(!(pfd.revents&(POLLIN|POLLHUP))) (void)write(release[1],"RR",2);
 	close(gone[0]);
@@ -791,11 +792,10 @@ int ktest_pid_orphan_probe(void){
 				if(leaf<0)_exit(4);
 				if(leaf==0){
 					struct timespec tick={.tv_nsec=1000000};
-					for(unsigned i=0;i<500;i++){
+					test_wait_loop_state("namespace orphan is adopted by PID 1","parent=%d",getppid()){
 						if(getppid()==1)_exit(0);
 						nanosleep(&tick,NULL);
 					}
-					_exit(5);
 				}
 				_exit(0);
 			}
@@ -826,27 +826,23 @@ int ktest_pid_ppid_probe(void){
 			parent=fork();
 			if(parent<0)_exit(3);
 			if(parent==0){
-				struct timespec tick={.tv_nsec=1000000};
+				int lifetime[2];
+				if(pipe(lifetime))_exit(4);
 				if(unshare(CLONE_NEWPID))_exit(4);
 				leaf=fork();
 				if(leaf<0)_exit(5);
 				if(leaf==0){
-					for(unsigned i=0;i<1000;i++){
-						if(getppid()){
-							if(!write_pipe(result[1],'1'))_exit(6);
-							_exit(0);
-						}
-						nanosleep(&tick,NULL);
-					}
-					if(!write_pipe(result[1],'0'))_exit(7);
+					char closed;
+					close(lifetime[1]);
+					if(read(lifetime[0],&closed,1)!=0)_exit(6);
+					close(lifetime[0]);
+					if(!write_pipe(result[1],getppid()?'1':'0'))_exit(7);
 					_exit(0);
 				}
 				_exit(0);
 			}
-			{
-				struct timespec hold={.tv_sec=2};
-				nanosleep(&hold,NULL);
-			}
+			if(test_waitpid(parent,&status,0)!=parent)_exit(8);
+			if(waitpid(-1,&status,0)<0)_exit(9);
 			_exit(0);
 		}
 		_exit(0);
@@ -1185,6 +1181,8 @@ static void test_time_isolation(void){
 	static const char invalid[]="monotonic 1 1000000000\n";
 	static const char numeric[]="1 100 0\n";
 	struct timespec before,after,child_time,realtime_child,coarse;
+	char caller_namespace[80],current_namespace[80];
+	ssize_t caller_length,current_length;
 	int fd,status;
 	pid_t pid;
 	pid=fork();
@@ -1196,9 +1194,14 @@ static void test_time_isolation(void){
 		WEXITSTATUS(status)==0,
 		"time: combine namespace creation in one transaction");
 	check(clock_gettime(CLOCK_MONOTONIC,&before)==0,"time: initial monotonic clock");
+	caller_length=readlink("/proc/self/ns/time",caller_namespace,sizeof(caller_namespace));
 	check(unshare(CLONE_NEWTIME)==0,"time: prepare namespace for children");
+	current_length=readlink("/proc/self/ns/time",current_namespace,sizeof(current_namespace));
 	check(clock_gettime(CLOCK_MONOTONIC,&after)==0&&
-		after.tv_sec<=before.tv_sec+1,"time: unshare leaves the caller clock alone");
+		(after.tv_sec>before.tv_sec||(after.tv_sec==before.tv_sec&&after.tv_nsec>=before.tv_nsec))&&
+		caller_length>0&&current_length==caller_length&&
+		!memcmp(caller_namespace,current_namespace,(size_t)caller_length),
+		"time: unshare leaves the caller clock alone");
 	if((fd=open("/proc/self/timens_offsets",O_WRONLY))<0){
 		check(false,"time: open future offsets");
 		return;

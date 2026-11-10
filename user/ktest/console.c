@@ -4,6 +4,7 @@
  * the shell's prompt as bash would write it, and more and less paging a
  * file on a terminal, driven through a PTY as a person would.
  */
+#include<tests/wait.h>
 #include<errno.h>
 #include<fcntl.h>
 #include<poll.h>
@@ -68,9 +69,10 @@ static bool term_start(term*t,char*const*argv,char*const*envp,int rows,int cols)
 	return term_start_from(t,argv,envp,rows,cols,-1);
 }
 
-// whether text comes within ms; what came up to its end is taken, so the next looks after it
+// Consume through the expected text, or fail when the PTY closes.
 static bool term_expect(term*t,const char*text,int ms){
 	uint64_t end=now_ms()+(uint64_t)ms;
+	test_wait wait=test_wait_begin(text,__FILE__,__LINE__);
 	size_t n=strlen(text);
 	for(;;){
 		char*at=memmem(t->seen,t->len,text,n);
@@ -83,7 +85,14 @@ static bool term_expect(term*t,const char*text,int ms){
 			t->len-=used;
 			return true;
 		}
-		if((now=now_ms())>=end||poll(&p,1,(int)(end-now))<=0)break;
+		if((now=now_ms())>=end){
+			printf("  waiting for console text: %s\n",text);
+			end=UINT64_MAX;
+		}
+		test_wait_check(&wait,true,"pty=%d child=%d received_bytes=%zu",t->master,t->pid,t->len);
+		int ready=poll(&p,1,100);
+		if(!ready||(ready<0&&errno==EINTR))continue;
+		if(ready<0)break;
 		// full: the older half goes
 		if(t->len==sizeof(t->seen)){
 			memmove(t->seen,t->seen+sizeof(t->seen)/2,sizeof(t->seen)/2);
@@ -106,25 +115,22 @@ static void term_send(term*t,const char*keys){
 	if(write(t->master,keys,strlen(keys))<0){}
 }
 
-// its exit status once it ends within ms, else killed and -1
+// Drain the PTY until the child exits; elapsed time is diagnostic.
 static int term_end(term*t,int ms){
 	uint64_t end=now_ms()+(uint64_t)ms;
 	int status=0;
 	pid_t got;
 	char drain[512];
 	bool hung_up=false;
-	while(!(got=waitpid(t->pid,&status,WNOHANG))&&now_ms()<end){
+	test_wait_while(!(got=test_waitpid(t->pid,&status,WNOHANG))){
+		if(now_ms()>=end){
+			printf("  waiting for console child %d\n",t->pid);
+			end=UINT64_MAX;
+		}
 		struct pollfd p={.fd=t->master,.events=POLLIN};
 		// it may wait to write what nobody reads; once the slave is closed, only for it to be reaped
 		if(hung_up)poll(NULL,0,20);
 		else if(poll(&p,1,20)>0&&read(t->master,drain,sizeof(drain))<=0)hung_up=true;
-	}
-	if(!got){
-		printf("  still running after %d ms\n",ms);
-		kill(t->pid,SIGKILL);
-		waitpid(t->pid,&status,0);
-		close(t->master);
-		return -1;
 	}
 	close(t->master);
 	if(got!=t->pid||!WIFEXITED(status)||WEXITSTATUS(status))printf("  ended with status %#x\n",status);

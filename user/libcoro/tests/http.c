@@ -38,7 +38,7 @@ static int accept_exhaustion(coro_fd*listener){
 	int result=-1;
 	if(scope&&coro_spawn(scope,NULL,release_descriptors,NULL,NULL)==0){
 		coro_deadline before=coro_now();
-		result=coro_accept(listener,NULL,NULL,before+2000000000ULL,&accepted);
+		result=coro_accept(listener,NULL,NULL,CORO_NEVER,&accepted);
 		if(coro_now()-before<10000000ULL)result=-1;
 	}
 	if(accepted)coro_fd_close(accepted);
@@ -119,7 +119,7 @@ static int listener_open(coro_fd**out,uint16_t port){
 }
 
 static int run_clients(unsigned count){
-	coro_scope*clients=coro_scope_open(coro_now()+10000000000ULL);
+	coro_scope*clients=coro_scope_open(CORO_NEVER);
 	if(!clients)return -1;
 	for(unsigned i=0;i<count;i++)if(coro_spawn(clients,NULL,client_task,
 	   (void*)(intptr_t)true,NULL)<0)return -1;

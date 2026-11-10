@@ -12,6 +12,7 @@
  *
  */
 
+#include<tests/wait.h>
 #include<stdio.h>
 #include<elf-native.h>
 #include<stdlib.h>
@@ -77,8 +78,8 @@ extern char**environ;
 #define PAGE 4096
 #define NETWORK_TEST_UDP_PORT 19090
 #define NETWORK_TEST_TCP_PORT 19091
-#define NETWORK_LOCAL_TIMEOUT_MS 1000U
-#define NETWORK_EXTERNAL_TIMEOUT_MS 5000U
+#define NETWORK_LOCAL_TIMEOUT_MS (-1)
+#define NETWORK_EXTERNAL_TIMEOUT_MS (-1)
 
 #define SYS_WRITE   64
 #define SYS_EXIT    93
@@ -348,9 +349,12 @@ static int test_socket_poll_until(
 	uint64_t now,remaining;
 	int r,timeout;
 	for(;;){
-		if(!test_monotonic_milliseconds(&now)||now>=deadline)return 0;
-		remaining=deadline-now;
-		timeout=remaining>(uint64_t)INT_MAX?INT_MAX:(int)remaining;
+		timeout=-1;
+		if(deadline){
+			if(!test_monotonic_milliseconds(&now)||now>=deadline)return 0;
+			remaining=deadline-now;
+			timeout=remaining>(uint64_t)INT_MAX?INT_MAX:(int)remaining;
+		}
 		ready.revents=0;
 		r=poll(&ready,1,timeout);
 		if(r<0&&errno==EINTR)continue;
@@ -359,23 +363,28 @@ static int test_socket_poll_until(
 	}
 }
 
-static bool test_socket_wait_ready(int fd,short events,unsigned timeout_ms){
-	uint64_t now;
+static bool test_socket_wait_ready(int fd,short events,int timeout_ms){
+	uint64_t deadline=0;
 	short result_events=0;
-	if(!test_monotonic_milliseconds(&now))return false;
-	return test_socket_poll_until(fd,events,now+timeout_ms,&result_events)==1&&
+	if(timeout_ms>=0){
+		if(!test_monotonic_milliseconds(&deadline))return false;
+		deadline+=(unsigned)timeout_ms;
+	}
+	return test_socket_poll_until(fd,events,deadline,&result_events)==1&&
 		(result_events&events)&&!(result_events&(POLLERR|POLLNVAL));
 }
 
 static bool test_socket_send_all_timeout(
-	int fd,const void*buffer,size_t length,unsigned timeout_ms
+	int fd,const void*buffer,size_t length,int timeout_ms
 ){
 	const uint8_t*bytes=buffer;
 	size_t offset=0;
-	uint64_t deadline;
+	uint64_t deadline=0;
 	short result_events;
-	if(!test_monotonic_milliseconds(&deadline))return false;
-	deadline+=timeout_ms;
+	if(timeout_ms>=0){
+		if(!test_monotonic_milliseconds(&deadline))return false;
+		deadline+=(unsigned)timeout_ms;
+	}
 	while(offset<length){
 		ssize_t sent=send(fd,bytes+offset,length-offset,MSG_NOSIGNAL);
 		if(sent>0){offset+=(size_t)sent;continue;}
@@ -398,14 +407,16 @@ static bool test_socket_send_all(int fd,const void*buffer,size_t length){
 }
 
 static bool test_socket_recv_exact_timeout(
-	int fd,void*buffer,size_t length,unsigned timeout_ms
+	int fd,void*buffer,size_t length,int timeout_ms
 ){
 	uint8_t*bytes=buffer;
 	size_t offset=0;
-	uint64_t deadline;
+	uint64_t deadline=0;
 	short result_events;
-	if(!test_monotonic_milliseconds(&deadline))return false;
-	deadline+=timeout_ms;
+	if(timeout_ms>=0){
+		if(!test_monotonic_milliseconds(&deadline))return false;
+		deadline+=(unsigned)timeout_ms;
+	}
 	while(offset<length){
 		ssize_t received=recv(fd,bytes+offset,length-offset,0);
 		if(received>0){offset+=(size_t)received;continue;}
@@ -427,12 +438,14 @@ static bool test_socket_recv_exact(int fd,void*buffer,size_t length){
 	);
 }
 
-static bool test_socket_recv_eof_timeout(int fd,unsigned timeout_ms){
+static bool test_socket_recv_eof_timeout(int fd,int timeout_ms){
 	uint8_t byte;
-	uint64_t deadline;
+	uint64_t deadline=0;
 	short result_events;
-	if(!test_monotonic_milliseconds(&deadline))return false;
-	deadline+=timeout_ms;
+	if(timeout_ms>=0){
+		if(!test_monotonic_milliseconds(&deadline))return false;
+		deadline+=(unsigned)timeout_ms;
+	}
 	for(;;){
 		ssize_t received=recv(fd,&byte,sizeof(byte),0);
 		if(received==0)return true;
@@ -1165,7 +1178,7 @@ static void test_inet_transport_loopback(void){
 				udp_client,request,sizeof(request),0
 			)==(ssize_t)sizeof(request),"queue a UDP datagram before read shutdown");
 			ready=(struct pollfd){.fd=udp_server,.events=POLLIN};
-			check(poll(&ready,1,1000)==1&&(ready.revents&POLLIN),
+			check(test_wait_poll(&ready,1,-1)==1&&(ready.revents&POLLIN),
 				"observe the queued UDP datagram before read shutdown");
 			check(shutdown(udp_server,SHUT_RD)==0,
 				"shut down a connected UDP receive side");
@@ -1222,7 +1235,7 @@ static void test_inet_transport_loopback(void){
 			sizeof(server_address)
 		)==0||errno==EINPROGRESS,"start a nonblocking TCP handshake");
 		ready=(struct pollfd){.fd=tcp_client,.events=POLLOUT};
-		check(poll(&ready,1,1000)==1&&(ready.revents&POLLOUT)&&
+		check(test_wait_poll(&ready,1,-1)==1&&(ready.revents&POLLOUT)&&
 			!(ready.revents&(POLLERR|POLLHUP|POLLNVAL)),
 			"complete a TCP loopback handshake without a long timeout");
 		address_length=sizeof(error);
@@ -2052,7 +2065,7 @@ static void test_tcp_buffered_fin_order(void){
 	r=connect(client,(const struct sockaddr*)&address,sizeof(address));
 	if(r<0&&errno!=EINPROGRESS)goto connected_check;
 	ready=(struct pollfd){.fd=client,.events=POLLOUT};
-	if(poll(&ready,1,1000)!=1||!(ready.revents&POLLOUT)||
+	if(test_wait_poll(&ready,1,-1)!=1||!(ready.revents&POLLOUT)||
 	   (ready.revents&(POLLERR|POLLHUP|POLLNVAL)))goto connected_check;
 	length=sizeof(error),error=0;
 	connected=getsockopt(
@@ -2062,7 +2075,7 @@ static void test_tcp_buffered_fin_order(void){
 	check(connected,"connect the buffered FIN test endpoint");
 	if(!connected)goto done;
 	ready=(struct pollfd){.fd=listener,.events=POLLIN};
-	if(poll(&ready,1,1000)==1&&(ready.revents&POLLIN))
+	if(test_wait_poll(&ready,1,-1)==1&&(ready.revents&POLLIN))
 		peer=accept4(listener,NULL,NULL,SOCK_NONBLOCK);
 	check(peer>=0,"accept the buffered FIN test endpoint");
 	if(peer<0)goto done;
@@ -2104,7 +2117,7 @@ static void test_tcp_buffered_fin_order(void){
 		if(r==0)handler_installed=false;
 	}
 	ready=(struct pollfd){.fd=peer,.events=POLLIN|POLLRDHUP};
-	r=poll(&ready,1,1000);
+	r=test_wait_poll(&ready,1,-1);
 	check(r==1&&(ready.revents&POLLIN),
 		"TCP payload remains readable after queuing FIN");
 	check(recv(peer,&first_byte,1,0)==1&&first_byte==payload[0],
@@ -2164,7 +2177,7 @@ static void test_tcp_error_and_tuple_rules(void){
 	r=connect(first,(const struct sockaddr*)&server,sizeof(server));
 	check(r==0||errno==EINPROGRESS,"connect the first reused TCP tuple");
 	ready=(struct pollfd){.fd=first,.events=POLLOUT};
-	check(poll(&ready,1,1000)==1&&(ready.revents&POLLOUT)&&
+	check(test_wait_poll(&ready,1,-1)==1&&(ready.revents&POLLOUT)&&
 		!(ready.revents&(POLLERR|POLLHUP|POLLNVAL)),
 		"complete the first reused TCP connection");
 	length=sizeof(error),error=0;
@@ -2172,7 +2185,7 @@ static void test_tcp_error_and_tuple_rules(void){
 		first,SOL_SOCKET,SO_ERROR,&error,&length
 	)==0&&error==0,"verify the first reused TCP connection result");
 	ready=(struct pollfd){.fd=listener,.events=POLLIN};
-	check(poll(&ready,1,1000)==1&&(ready.revents&POLLIN),
+	check(test_wait_poll(&ready,1,-1)==1&&(ready.revents&POLLIN),
 		"wait for the reused TCP connection on the accept queue");
 	accepted=accept4(listener,NULL,NULL,SOCK_NONBLOCK);
 	check(accepted>=0,"accept the first reused TCP connection");
@@ -2209,7 +2222,7 @@ static void test_tcp_error_and_tuple_rules(void){
 		"start a TCP connection to a closed loopback port");
 	if(failed>=0&&connect_error==EINPROGRESS){
 		ready=(struct pollfd){.fd=failed,.events=POLLOUT};
-		check(poll(&ready,1,1000)==1&&
+		check(test_wait_poll(&ready,1,-1)==1&&
 			(ready.revents&POLLOUT)&&(ready.revents&POLLERR),
 			"poll reports a failed asynchronous TCP connection as complete");
 		length=sizeof(error);
@@ -2242,7 +2255,7 @@ static void test_external_inet_transport(void){
 	exchanged=udp>=0&&send(udp,request,sizeof(request),0)==(ssize_t)sizeof(request);
 	if(exchanged){
 		ready=(struct pollfd){.fd=udp,.events=POLLIN};
-		exchanged=poll(&ready,1,3000)==1&&(ready.revents&POLLIN)&&
+		exchanged=test_wait_poll(&ready,1,-1)==1&&(ready.revents&POLLIN)&&
 			!(ready.revents&(POLLERR|POLLNVAL));
 	}
 	if(exchanged){
@@ -2263,7 +2276,7 @@ static void test_external_inet_transport(void){
 	exchanged=started;
 	if(exchanged){
 		ready=(struct pollfd){.fd=tcp,.events=POLLOUT};
-		exchanged=poll(&ready,1,5000)==1&&(ready.revents&POLLOUT)&&
+		exchanged=test_wait_poll(&ready,1,-1)==1&&(ready.revents&POLLOUT)&&
 			!(ready.revents&(POLLERR|POLLHUP|POLLNVAL));
 	}
 	if(exchanged){
@@ -5138,8 +5151,7 @@ static void test_mount_statfs(void){
 static int mount_retry(const char*source,const char*target,const char*type){
 	int r;
 	/* A background filesystem probe can briefly hold a read-only block claim. */
-	for(unsigned tries=0;(r=mount(source,target,type,0,NULL))!=0&&
-		errno==EBUSY&&tries<300;tries++)usleep(10000);
+	test_wait_while((r=mount(source,target,type,0,NULL))!=0&&errno==EBUSY)usleep(10000);
 	return r;
 }
 
@@ -5801,19 +5813,11 @@ static void test_signal_basic(void){
 	sigaction_raw(SIGUSR1,&act,NULL);
 }
 
-/*
- * Reap a child within a time bound rather than a number of tries: with
- * cheap syscalls a thousand yields pass before another cpu has finished
- * tearing the child down.
- */
-static intn_t wait_child_within(intn_t pid,int*status,uint64_t ms){
-	uint64_t now,deadline;
+static intn_t wait_child(intn_t pid,int*status){
 	intn_t n;
-	if(!test_monotonic_milliseconds(&now))return 0;
-	deadline=now+ms;
-	while((n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)status,WNOHANG,0,0,0))==0){
-		if(!test_monotonic_milliseconds(&now)||now>=deadline)break;
-		syscall(SYS_SCHED_YIELD,0,0,0,0,0,0);
+	{
+		test_wait _do_wait=test_wait_begin("do/while n==-EINTR",__FILE__,__LINE__);
+		do n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)status,0,0,0,0);while(((n==-EINTR) && (test_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
 	}
 	return n;
 }
@@ -5837,14 +5841,14 @@ static void test_signal_kill_stopped(void){
 		"SIGKILL reaches a stopped child"
 	);
 	status=0;
-	n=wait_child_within(pid,&status,2000);
+	n=wait_child(pid,&status);
 	killed=n==pid&&WIFSIGNALED(status)&&WTERMSIG(status)==SIGKILL;
 	/* Leave no stopped child behind if the bounded wait found a regression. */
 	if(n!=pid){
 		syscall(SYS_KILL,(uintn_t)pid,SIGCONT,0,0,0,0);
 		syscall(SYS_KILL,(uintn_t)pid,SIGKILL,0,0,0,0);
 		status=0;
-		wait_child_within(pid,&status,2000);
+		wait_child(pid,&status);
 	}
 	check(
 		killed,
@@ -6275,7 +6279,7 @@ static void test_poll_epoll_multi_queue(void){
 	fds[1]=(struct pollfd){.fd=second[0],.events=POLLIN};
 	check(poll(fds,2,0)==0,"poll reports two empty queues as idle");
 	check(write(second[1],"p",1)==1,"write to the second poll queue");
-	r=poll(fds,2,100);
+	r=test_wait_poll(fds,2,-1);
 	check(r==1&&fds[0].revents==0&&(fds[1].revents&POLLIN),
 		"poll wakes for the non-first device queue");
 	check(read(second[0],&byte,1)==1&&byte=='p',"drain the poll event");
@@ -6298,7 +6302,7 @@ static void test_poll_epoll_multi_queue(void){
 	check(child>0,"fork an epoll event producer");
 	if(child>0){
 		memset(&out,0,sizeof(out));
-		r=epoll_wait(epfd,&out,1,500);
+		r=epoll_wait(epfd,&out,1,-1);
 		check(r==1&&(out.events&EPOLLIN)&&out.data.u64==0x2222,
 			"epoll_wait wakes from the second subscribed queue");
 		waitpid(child,NULL,0);
@@ -6332,12 +6336,12 @@ static void test_epoll_delivery_modes(void){
 		write(pipefd[1],"a",1)==1,
 		"arm an EPOLLONESHOT pipe watch");
 	memzero(&out,sizeof(out));
-	check(epoll_wait(epfd,&out,1,100)==1&&out.data.u64==0x5101,
+	check(epoll_wait(epfd,&out,1,-1)==1&&out.data.u64==0x5101,
 		"EPOLLONESHOT delivers its first event");
 	check(epoll_wait(epfd,&out,1,0)==0,
 		"EPOLLONESHOT stays disabled while data remains ready");
 	check(epoll_ctl(epfd,EPOLL_CTL_MOD,pipefd[0],&event)==0&&
-		epoll_wait(epfd,&out,1,100)==1,
+		epoll_wait(epfd,&out,1,-1)==1,
 		"EPOLL_CTL_MOD rearms an EPOLLONESHOT watch");
 	check(read(pipefd[0],&byte,1)==1&&byte=='a',
 		"drain the one-shot pipe event");
@@ -6346,12 +6350,12 @@ static void test_epoll_delivery_modes(void){
 	check(epoll_ctl(epfd,EPOLL_CTL_MOD,pipefd[0],&event)==0&&
 		write(pipefd[1],"b",1)==1,
 		"arm an edge-triggered pipe watch");
-	check(epoll_wait(epfd,&out,1,100)==1&&out.data.u64==0x5102,
+	check(epoll_wait(epfd,&out,1,-1)==1&&out.data.u64==0x5102,
 		"EPOLLET delivers the readiness transition");
 	check(epoll_wait(epfd,&out,1,0)==0,
 		"EPOLLET does not redeliver an undrained edge");
 	check(read(pipefd[0],&byte,1)==1&&byte=='b'&&
-		write(pipefd[1],"c",1)==1&&epoll_wait(epfd,&out,1,100)==1,
+		write(pipefd[1],"c",1)==1&&epoll_wait(epfd,&out,1,-1)==1,
 		"draining and refilling rearms an EPOLLET watch");
 	check(read(pipefd[0],&byte,1)==1&&byte=='c',
 		"drain the rearmed edge-triggered event");
@@ -6390,7 +6394,7 @@ static void test_epoll_lifetime_and_graph(void){
 	watched=pipefd[0];
 	close(pipefd[0]),pipefd[0]=-1;
 	check(write(pipefd[1],"d",1)==1&&
-		epoll_wait(epfd,&out,1,100)==1&&out.data.u64==0x5201&&
+		epoll_wait(epfd,&out,1,-1)==1&&out.data.u64==0x5201&&
 		read(duplicate,&byte,1)==1&&byte=='d',
 		"an epoll watch survives closing one duplicate fd");
 	close(duplicate),duplicate=-1;
@@ -6467,7 +6471,7 @@ static void test_epoll_large_and_fair(void){
 		"epoll scans more than 64 wait sources within the fd limit");
 	check(added==WATCHES&&send(
 		pairs[WATCHES-1][1],"z",1,0
-	)==1&&epoll_wait(epfd,&out,1,100)==1&&
+	)==1&&epoll_wait(epfd,&out,1,-1)==1&&
 		out.data.u64==0x6000+WATCHES-1,
 		"epoll waits on a source after growing its wait-source table");
 	if(pairs[WATCHES-1][0]>=0)recv(pairs[WATCHES-1][0],&byte,1,0);
@@ -6475,7 +6479,7 @@ static void test_epoll_large_and_fair(void){
 		if(pairs[i][1]<0||send(pairs[i][1],"l",1,0)!=1)queued=false;
 	check(queued,"queue multiple level-triggered epoll sources");
 	for(size_t i=0;i<READY;i++){
-		r=epoll_wait(epfd,&out,1,100);
+		r=epoll_wait(epfd,&out,1,-1);
 		if(r==1&&out.data.u64>=0x6000&&
 		   out.data.u64<0x6000+READY)
 			seen[out.data.u64-0x6000]=true;

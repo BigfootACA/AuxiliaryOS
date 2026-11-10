@@ -52,7 +52,7 @@ static void*review_init(struct fuse_conn_info*conn,struct fuse_config*cfg){
 }
 static void review_destroy(void*data){(void)data;write(events,&counts,sizeof(counts));}
 static bool pending(int fd,int ms){struct pollfd p={.fd=fd,.events=POLLIN};return poll(&p,1,ms)==1&&(p.revents&POLLIN);}
-static bool notice(int fd,char expected){char c=0;return pending(fd,5000)&&read(fd,&c,1)==1&&c==expected;}
+static bool notice(int fd,char expected){char c=0;return pending(fd,-1)&&read(fd,&c,1)==1&&c==expected;}
 typedef struct review_peer{pid_t pid;int event,command;}review_peer;
 static review_peer review_start(int kind){
 	int notify[2],command[2];review_peer p={.pid=-1};
@@ -76,7 +76,7 @@ static review_peer review_start(int kind){
 static review_counts review_stop(review_peer*p){
 	review_counts out={0};int status=0;
 	check(umount(REVIEW)==0,"unmount passthrough review filesystem");
-	check(pending(p->event,5000)&&read(p->event,&out,sizeof(out))==sizeof(out),"read callback lifecycle counters");
+	check(pending(p->event,-1)&&read(p->event,&out,sizeof(out))==sizeof(out),"read callback lifecycle counters");
 	check(waitpid(p->pid,&status,0)==p->pid&&WIFEXITED(status)&&!WEXITSTATUS(status),"review daemon terminates normally");
 	close(p->event);close(p->command);return out;
 }

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
+#include<tests/wait.h>
 #include"../secret.h"
 #include<crypt.h>
 #include<gui/shell-prefs.h>
@@ -33,7 +34,7 @@ static unsigned notices,monitored;
 static bool hash_calls(int bus,unsigned*calls){
 	uint64_t storage[128];
 	ipcbus_writer writer;
-	ipcbus_result reply={.timeout_ms=3000};
+	ipcbus_result reply={.timeout_ms=TEST_WAIT_MS};
 	int64_t value;
 	bool ok=false;
 	ipcbus_writer_init(&writer,storage,sizeof(storage));

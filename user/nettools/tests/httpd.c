@@ -2,6 +2,7 @@
 #ifdef CONFIG_FUSE_FS
 #define FUSE_USE_VERSION 31
 #endif
+#include<tests/wait.h>
 #include"../httpd.h"
 #include"../httpd-script-private.h"
 #include<arpa/inet.h>

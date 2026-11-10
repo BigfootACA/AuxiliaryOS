@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
+#include<tests/wait.h>
 #include"selftest.h"
 #include"model.h"
 #include"busctl.h"

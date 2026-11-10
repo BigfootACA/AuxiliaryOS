@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #define FUSE_USE_VERSION 31
+#include<tests/wait.h>
 #include<fuse3/fuse.h>
 #include<errno.h>
 #include<fcntl.h>
@@ -149,13 +150,13 @@ static const struct fuse_operations test_ops={.init=test_init,.getattr=test_geta
 static bool event_value(int fd,char expected){
 	struct pollfd pollfd={.fd=fd,.events=POLLIN};
 	char value;
-	return poll(&pollfd,1,5000)==1&&read(fd,&value,1)==1&&(!expected||value==expected);
+	return test_wait_poll(&pollfd,1,-1)==1&&read(fd,&value,1)==1&&(!expected||value==expected);
 }
 static bool event(int fd){return event_value(fd,0);}
 static bool event_text(int fd,char*value,size_t size){
 	struct pollfd pollfd={.fd=fd,.events=POLLIN};
 	ssize_t length;
-	if(poll(&pollfd,1,15000)!=1||(length=read(fd,value,size-1))<=0)return false;
+	if(test_wait_poll(&pollfd,1,-1)!=1||(length=read(fd,value,size-1))<=0)return false;
 	value[length]=0;
 	return true;
 }

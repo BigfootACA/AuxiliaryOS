@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include<tests/wait.h>
 #include<coro-process.h>
 #include<coro-file.h>
 #include<sys/pidfd.h>
@@ -163,9 +164,8 @@ static int background_group(void){
 	close(pipe[1]);
 	char text[32];
 	size_t length=0;
-	coro_deadline deadline=coro_now()+1000000000;
 	while(length<sizeof(text)-1){
-		if(coro_read(input,text+length,1,deadline)!=1)return -EIO;
+		if(coro_read(input,text+length,1,CORO_NEVER)!=1)return -EIO;
 		if(text[length++]=='\n')break;
 	}
 	text[length]=0;
@@ -173,14 +173,13 @@ static int background_group(void){
 	if(descendant<=0||coro_process_wait(p,CORO_NEVER,&status)<0||
 		!WIFEXITED(status)||WEXITSTATUS(status)!=23||coro_process_close(p)<0)return -EIO;
 	coro_fd_close(input);
-	deadline=coro_now()+1000000000;
-	while(coro_now()<deadline){
+	test_wait_loop_state("coroutine descendant exits after process-group kill",
+		"pid=%d exited=0",descendant){
 		pid_t r=waitpid(descendant,&status,WNOHANG);
 		if(r==descendant)return WIFSIGNALED(status)&&WTERMSIG(status)==SIGKILL?0:-EIO;
 		if(r<0&&errno==ECHILD&&kill(descendant,0)<0&&errno==ESRCH)return 0;
 		if(coro_sleep_until(coro_now()+1000000)<0)return -errno;
 	}
-	return -ETIMEDOUT;
 }
 
 static int receive_file(void*arg){

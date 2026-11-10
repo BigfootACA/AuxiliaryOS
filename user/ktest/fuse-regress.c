@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* A wire peer independent of the native FUSE request dispatcher. */
+#include<tests/wait.h>
 #include<linux/fuse.h>
 #include<errno.h>
 #include<fcntl.h>
@@ -42,7 +43,7 @@ typedef struct wire_peer{
 }wire_peer;
 typedef struct peer{pid_t pid;int command,event,stats;}peer;
 
-static bool ready(int fd){struct pollfd item={.fd=fd,.events=POLLIN};return poll(&item,1,5000)==1;}
+static bool ready(int fd){struct pollfd item={.fd=fd,.events=POLLIN};return test_wait_poll(&item,1,-1)==1;}
 static bool event(peer*p,char expected){char c=0;return ready(p->event)&&read(p->event,&c,1)==1&&c==expected;}
 static void notice(wire_peer*p,char value){(void)write(p->event,&value,1);}
 static void reply(wire_peer*p,uint64_t unique,int error,const void*body,size_t length){
@@ -181,7 +182,7 @@ static void peer_loop(int command,int eventfd,int stats,bool allow,bool held,uin
 	notice(&p,'R');
 	while(p.run){
 		struct pollfd items[2]={{.fd=command,.events=POLLIN},{.fd=p.paused?-1:p.fd,.events=POLLIN}};
-		if(poll(items,2,-1)<0){if(errno==EINTR)continue;break;}
+		if(test_wait_poll(items,2,-1)<0){if(errno==EINTR)continue;break;}
 		if(items[0].revents&POLLIN){
 			char c;if(read(command,&c,1)!=1)break;
 			if(c=='i')init_reply(&p);
@@ -260,7 +261,7 @@ static void ignore(int sig){(void)sig;}
 static void handler(void){struct sigaction action={.sa_handler=ignore};sigemptyset(&action.sa_mask);sigaction(SIGUSR1,&action,NULL);}
 static bool child_ok(pid_t child){int status=0;return child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status);}
 static bool interrupted(pid_t child){
-	for(unsigned i=0;child>0&&i<200;i++){
+	test_wait_while(child>0){
 		int status=0;
 		if(waitpid(child,&status,WNOHANG)==child)return WIFEXITED(status)&&!WEXITSTATUS(status);
 		kill(child,SIGUSR1);usleep(10000);
@@ -268,7 +269,7 @@ static bool interrupted(pid_t child){
 	return false;
 }
 static bool reaped(pid_t child,int*status){
-	for(unsigned i=0;child>0&&i<200;i++){
+	test_wait_while(child>0){
 		if(waitpid(child,status,WNOHANG)==child)return true;
 		usleep(10000);
 	}
@@ -288,7 +289,7 @@ static void initialization(void){
 	}
 	close(results[1]);check(ready(results[0]),"initialization waiter publishes readiness");char c;read(results[0],&c,1);
 	bool cancelled=false;
-	for(unsigned attempt=0;waiter>0&&attempt<10&&!cancelled;attempt++){
+	test_wait_while(waiter>0&&!cancelled){
 		kill(waiter,SIGUSR1);struct pollfd item={.fd=results[0],.events=POLLIN};
 		if(poll(&item,1,100)==1){cancelled=read(results[0],&c,1)==1&&c=='I';break;}
 	}
@@ -506,7 +507,7 @@ static void release_background(void){
 	}
 	close(result[1]);check(event(&p,'H'),"peer holds RELEASE while close returns");
 	struct pollfd item={.fd=result[0],.events=POLLIN};char c;
-	check(poll(&item,1,500)==1&&read(result[0],&c,1)==1&&c=='D',
+	check(test_wait_poll(&item,1,-1)==1&&read(result[0],&c,1)==1&&c=='D',
 		"close does not wait for a local RELEASE reply");
 	check(interrupted(child),"a handled signal after close remains deliverable while RELEASE is pending");
 	command(&p,'p');peer_stats stats=snapshot(&p);

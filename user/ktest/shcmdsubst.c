@@ -3,6 +3,7 @@
  * POSIX command substitution: the table below is the contract, not the
  * implementation, so every row is ordinary shell parsed by /bin/sh.
  */
+#include<tests/wait.h>
 #include<stdbool.h>
 #include<stddef.h>
 #include<stdio.h>
@@ -25,7 +26,7 @@ static int run_script(
 	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
 	char sink[256];
 	size_t used=0,room,take;
-	bool failed=false,timed_out=false;
+	bool failed=false;
 	int pipefd[2],status=0;
 	pid_t pid,n;
 	ssize_t got;
@@ -44,12 +45,12 @@ static int run_script(
 		close(pipefd[0]);
 		return -1;
 	}
-	while(true){
+	test_wait_while(true){
 		struct pollfd ready={.fd=pipefd[0],.events=POLLIN};
-		int ready_count=poll(&ready,1,10000);
+		int ready_count=test_wait_poll(&ready,1,-1);
 		if(ready_count<0&&errno==EINTR)continue;
 		if(ready_count<=0){
-			timed_out=true;
+			failed=true;
 			break;
 		}
 		room=used+1<size?size-used-1:0;
@@ -71,9 +72,9 @@ static int run_script(
 	output[used]=0;
 	*length=used;
 	close(pipefd[0]);
-	if(timed_out)kill(pid,SIGKILL);
+	if(failed)kill(pid,SIGKILL);
 	do n=waitpid(pid,&status,0);while(n<0&&errno==EINTR);
-	if(failed||timed_out||n!=pid||!WIFEXITED(status))return -1;
+	if(failed||n!=pid||!WIFEXITED(status))return -1;
 	return WEXITSTATUS(status);
 }
 

@@ -4,6 +4,7 @@
  * ends every thread of the process, and wait reports the process only once
  * none of them runs any more.
  */
+#include<tests/wait.h>
 #include<fcntl.h>
 #include<pthread.h>
 #include<signal.h>
@@ -39,18 +40,12 @@ static void*blocked(void*arg){
 	return NULL;
 }
 
-static uint64_t ms(void){
-	struct timespec ts;
-	clock_gettime(CLOCK_MONOTONIC,&ts);
-	return (uint64_t)ts.tv_sec*1000+(uint64_t)ts.tv_nsec/1000000;
-}
-
-// bounded, so a thread that never dies fails the test instead of hanging it
-static pid_t wait_within(pid_t pid,int*status,uint64_t limit){
-	struct timespec tick={.tv_nsec=1000000};
-	uint64_t end=ms()+limit;
+static pid_t wait_child(pid_t pid,int*status){
 	pid_t n;
-	while((n=waitpid(pid,status,WNOHANG))==0&&ms()<end)nanosleep(&tick,NULL);
+	{
+		test_wait _do_wait=test_wait_begin("do/while n<0&&errno==EINTR",__FILE__,__LINE__);
+		do n=test_waitpid(pid,status,0);while(((n<0&&errno==EINTR) && (test_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	return n;
 }
 
@@ -85,14 +80,14 @@ static void test_kill_threads(int sig){
 	}
 	check(read(alive[0],&c,1)==1&&c=='r',"the child's threads are running");
 	check(kill(pid,sig)==0,"the signal reaches the process");
-	n=wait_within(pid,&status,2000);
+	n=wait_child(pid,&status);
 	check(n==pid&&WIFSIGNALED(status)&&WTERMSIG(status)==sig,"wait reports the process killed");
 	fcntl(alive[0],F_SETFL,O_NONBLOCK);
 	got=read(alive[0],&c,1);
 	check(got==0,sig==SIGKILL?
 		"SIGKILL leaves none of the process's threads running":
 		"a fatal signal leaves none of the process's threads running");
-	if(n!=pid)wait_within(pid,&status,2000);
+	if(n!=pid)wait_child(pid,&status);
 	close(alive[0]);
 }
 
@@ -130,7 +125,7 @@ static void test_leader_first(void){
 	}
 	check(pid>0,"fork a child whose leader ends first");
 	if(pid<0)return;
-	check(wait_within(pid,&status,3000)==pid&&WIFEXITED(status)&&WEXITSTATUS(status)==0,
+	check(wait_child(pid,&status)==pid&&WIFEXITED(status)&&WEXITSTATUS(status)==0,
 		"its other thread still waits for the children it had, and for one it forks after");
 }
 
@@ -151,7 +146,7 @@ static void test_exit_from_thread(void){
 	}
 	check(pid>0,"fork a child that exits from a thread");
 	if(pid<0)return;
-	check(wait_within(pid,&status,3000)==pid&&WIFEXITED(status)&&WEXITSTATUS(status)==7,
+	check(wait_child(pid,&status)==pid&&WIFEXITED(status)&&WEXITSTATUS(status)==7,
 		"wait reports the status it exited with, not its leader killed");
 }
 
@@ -229,14 +224,14 @@ static void test_exit_contract(void){
 			 * still there, so the stress always runs with a signal seen
 			 * however the threads were scheduled.
 			 */
-			for(int i=0;i<1000&&!signal_seen;i++)usleep(1000);
+			test_wait_while(!signal_seen)usleep(1000);
 			signal_rounds=EXIT_ROUNDS;
 			(void)!pthread_join(sender,NULL);
 			_exit(exit_returned?7:(signal_seen?0:8));
 		}
 		check(pid>=0,"fork a process whose threads end with exit");
 		if(pid<0)return;
-		reaped=wait_within(pid,&status,3000)==pid;
+			reaped=wait_child(pid,&status)==pid;
 		check(reaped&&WIFEXITED(status)&&WEXITSTATUS(status)==0,
 			"no thread exit returned while short threads, exit groups and signals raced");
 		check(reaped&&WIFEXITED(status)&&WEXITSTATUS(status)!=8,
@@ -303,7 +298,7 @@ static void test_exec_detach(void){
 	close(detach_block[1]);
 	check(pid>0,"fork a threaded process that execs");
 	if(pid<0)return;
-	check(wait_within(pid,&status,5000)==pid&&WIFEXITED(status)&&WEXITSTATUS(status)==0,
+	check(wait_child(pid,&status)==pid&&WIFEXITED(status)&&WEXITSTATUS(status)==0,
 		"exec ends the threads the old image had");
 	if((fd=open(DETACH_FILE,O_RDONLY))>=0){
 		n=read(fd,&got,sizeof(got)-1);

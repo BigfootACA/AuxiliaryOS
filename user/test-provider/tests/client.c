@@ -1,17 +1,11 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+#include<tests/wait.h>
 #include<errno.h>
 #include<stdio.h>
 #include<string.h>
-#include<time.h>
 #include<sys/wait.h>
 #include<unistd.h>
 #include"test.h"
-
-static uint64_t monotonic_ms(void){
-	struct timespec now;
-	clock_gettime(CLOCK_MONOTONIC,&now);
-	return (uint64_t)now.tv_sec*1000+(uint64_t)now.tv_nsec/1000000;
-}
 
 static void property_event(int bus,int sub,const ipcbus_message*message,void*userdata){
 	struct provider_test*test=userdata;
@@ -101,13 +95,12 @@ int provider_test_observe(struct provider_test*test,const char*kind){
 	if(!strcmp(kind,"input"))snprintf(test->inject_path,sizeof(test->inject_path),"/desktop/wm/test-%s",test->run);
 	else strcpy(test->inject_path,test->path);
 	if((test->bus=ipcbus_create())<0)return -1;
-	ipcbus_set_timeout(test->bus,3000);
+	ipcbus_set_timeout(test->bus,TEST_WAIT_MS);
 	return ipcbus_watch_property(test->bus,test->path,"State",property_event,test)<0?-1:0;
 }
 
 int provider_test_open(struct provider_test*test,const char*kind){
 	char lease_path[96];
-	uint64_t deadline;
 	ipcbus_result state={0};
 	int64_t epoch;
 	if(provider_test_observe(test,kind)<0)return -1;
@@ -115,8 +108,7 @@ int provider_test_open(struct provider_test*test,const char*kind){
 	snprintf(lease_path,sizeof(lease_path),"/tests/desktop-lease/%llu",(unsigned long long)ipcbus_bus_id(test->bus));
 	if((test->lifetime=ipcbus_create_method(test->bus,lease_path,"Lifetime",lifetime,test))<0)return -1;
 	if(manager_call(test,"StartBound")<0)return -1;
-	deadline=monotonic_ms()+3000;
-	while(!test->ready&&monotonic_ms()<deadline)
+	test_wait_while(!test->ready)
 		if(ipcbus_poll(test->bus,100)<0&&errno!=EINTR)return -1;
 	if(!test->ready||ipcbus_read_property(test->bus,test->path,"State",&state)<0)return -1;
 	bool valid=ipcbus_view_int(ipcbus_view_get(state.value,"epoch"),&epoch)&&epoch>0;
@@ -139,16 +131,17 @@ static bool manager_stopped(struct provider_test*test){
 }
 
 int provider_test_close(struct provider_test*test){
-	uint64_t deadline;
 	if(test->bus>=0){
 		bool stopped=false;
 		int status=manager_call(test,"Stop");
 		provider_test_expect(test,status>=0,"provider unit stops");
-		deadline=monotonic_ms()+3000;
-		do{
-			if(ipcbus_poll(test->bus,100)<0&&errno!=EINTR)break;
-			stopped=manager_stopped(test);
-		}while((!stopped||(test->ready&&!test->gone))&&monotonic_ms()<deadline);
+		{
+			test_wait _do_wait=test_wait_begin("loop exit when ipcbus_poll(test->bus,100)<0&&errno!=EINTR",__FILE__,__LINE__);
+			do{
+				if(ipcbus_poll(test->bus,100)<0&&errno!=EINTR)break;
+				stopped=manager_stopped(test);
+			}while(((!stopped||(test->ready&&!test->gone)) && (test_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+		}
 		if(test->ready)provider_test_expect(test,test->gone,"provider objects are removed after unit stop");
 		provider_test_expect(test,stopped,"the provider process is reaped before the next lease starts");
 		ipcbus_destroy(test->bus);
@@ -230,19 +223,17 @@ out:
 }
 
 int provider_test_revoke(struct provider_test*test,ipcbus_result*reply){
-	uint64_t before=0,after=0,deadline;
+	uint64_t before=0,after=0;
 	int status=ipcbus_read_property(test->bus,test->path,"State",reply);
 	if(status<0||!provider_test_revision(reply,&before))return -EIO;
 	ipcbus_result_release(test->bus,reply);
 	memset(reply,0,sizeof(*reply));
 	if(ipcbus_close(test->lifetime)<0)return -errno;
 	test->lifetime=-1;
-	deadline=monotonic_ms()+3000;
 	for(;;){
 		if(ipcbus_poll(test->bus,100)<0&&errno!=EINTR)return -errno;
 		status=ipcbus_read_property(test->bus,test->path,"State",reply);
 		if(status>=0&&provider_test_bool(reply->value,"revoked",true))break;
-		if(monotonic_ms()>=deadline)return -ETIMEDOUT;
 		ipcbus_result_release(test->bus,reply);
 		memset(reply,0,sizeof(*reply));
 	}

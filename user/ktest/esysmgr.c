@@ -9,6 +9,7 @@
  * service runs as, and IPCBUS activation. The other --esysmgr-* modes are
  * what some of those units run.
  */
+#include<tests/wait.h>
 #include<defines.h>
 #include<errno.h>
 #include<fcntl.h>
@@ -216,9 +217,10 @@ static void cgroup_file(const char*name,const char*file,char*out,size_t len){
 	for(char*c=out;*c;c++)if(*c=='\n')*c=' ';
 }
 
-// whether a unit reaches status within timeout_ms
+// Preserve the early diagnostic while the local guard bounds the transition.
 static bool reaches(const char*name,const char*status,int timeout_ms){
 	char got[32];
+	test_wait wait=test_wait_begin("unit reaches requested status",__FILE__,__LINE__);
 	for(uint64_t end=now_ms()+(uint64_t)timeout_ms;;){
 		get_field(name,"status",got,sizeof(got));
 		if(!strcmp(got,status))return true;
@@ -232,8 +234,9 @@ static bool reaches(const char*name,const char*status,int timeout_ms){
 			printf("  %s is %s, not %s%s%s\n",name,got,status,reason[0]?": ":"",reason);
 			// what is left of it, to tell a service still stopping from a group that did not empty
 			printf("  main-pid %s, %s pids, cgroup.events %s, cgroup.procs %s\n",main[0]?main:"-",pids[0]?pids:"0",events,procs);
-			return false;
+			end=UINT64_MAX;
 		}
+		test_wait_check(&wait,true,"unit=%s status=%s expected=%s",name,got,status);
 		sleep_ms(20);
 	}
 }
@@ -258,8 +261,15 @@ static bool exists(const char*path){
 }
 
 static bool appears(const char*path,int timeout_ms){
-	for(uint64_t end=now_ms()+(uint64_t)timeout_ms;now_ms()<end;sleep_ms(20))if(exists(path))return true;
-	return exists(path);
+	uint64_t report=now_ms()+(uint64_t)timeout_ms;
+	test_wait_while(!exists(path)){
+		if(now_ms()>=report){
+			printf("  waiting for %s\n",path);
+			report=UINT64_MAX;
+		}
+		sleep_ms(20);
+	}
+	return true;
 }
 
 static pid_t main_pid(const char*name){
@@ -275,11 +285,10 @@ static int count_pids(const char*name){
 }
 
 static bool gone(pid_t pid){
-	for(int i=0;i<100;i++){
+	test_wait_loop_state("service process disappears","pid=%d absent=0",pid){
 		if(kill(pid,0)<0&&errno==ESRCH)return true;
 		sleep_ms(10);
 	}
-	return false;
 }
 
 #define SESSIONS "/system/esysmgr/sessions"
@@ -474,7 +483,7 @@ static __attribute__((noinline)) void test_session_owner_death(void){
 		kill(child,SIGKILL);
 		while(waitpid(child,NULL,0)<0&&errno==EINTR);
 	}
-	for(unsigned i=0;i<150&&group[0];i++){
+	test_wait_while(group[0]){
 		if(access(group,F_OK)<0&&errno==ENOENT){gone=true;break;}
 		sleep_ms(20);
 	}
@@ -577,7 +586,7 @@ static __attribute__((noinline)) void test_session_leader(void){
 		if(setgid(65534)||setuid(65534))_exit(2);
 		for(;;)pause();
 	}
-	for(unsigned i=0;child>0&&i<100&&task_uid(child)!=65534;i++)sleep_ms(10);
+	test_wait_while(child>0&&task_uid(child)!=65534)sleep_ms(10);
 	args=ipcbus_value_map();
 	ipcbus_value_set(args,"user",ipcbus_value_int(getuid()));
 	ipcbus_value_set(args,"leader",ipcbus_value_int(child));
@@ -643,7 +652,7 @@ static __attribute__((noinline)) void test_session_leader(void){
 		kill(child,SIGKILL);
 		while(waitpid(child,NULL,0)<0&&errno==EINTR);
 	}
-	for(uint64_t until=now_ms()+1000;sub>=0&&empty!=scope&&now_ms()<until;)
+	test_wait_while(sub>=0&&empty!=scope)
 		(void)ipcbus_poll(bus,20);
 	check(scope>0&&empty==scope,"Changed announces that the scope became empty");
 	if(sub>=0)ipcbus_close(sub);
@@ -740,7 +749,7 @@ static __attribute__((noinline)) void test_session_owner_not_service(void){
 	check(sibling>0&&owner>0&&read(pipefd[0],group,sizeof(group))>0&&group[0],
 		"a scope owned by a process that then exits");
 	close(pipefd[0]);
-	for(unsigned i=0;group[0]&&i<200;i++){
+	test_wait_while(group[0]){
 		if(access(group,F_OK)<0&&errno==ENOENT){gone=true;break;}
 		sleep_ms(20);
 	}
@@ -874,12 +883,12 @@ static void test_foreground(void){
 
 static void test_restart_limit(void){
 	check(!call("Start","test-crash"),"a service that fails at once");
-	sleep_ms(1500);
+	test_wait_while(!field_has("test-crash","reason","given up"))sleep_ms(20);
 	check(reaches("test-crash","stopped",3000)&&field_is("test-crash","result","failed")&&field_has("test-crash","reason","given up"),
 		"is restarted as often as its limit says, then given up on");
 	// one that never ran, for what it requires: no run ended, and its reason stays its own
 	check(!call("Start","test-requires-gone"),"a service that requires what there is not");
-	sleep_ms(500);
+	test_wait_while(!field_has("test-requires-gone","reason","which there is not"))sleep_ms(20);
 	check(reaches("test-requires-gone","stopped",1000)&&field_is("test-requires-gone","restarting","false")&&
 		field_has("test-requires-gone","reason","which there is not"),"fails without being restarted, saying why");
 }
@@ -948,7 +957,10 @@ static void test_socket(void){
 	strcpy(addr.sun_path,"/run/test-socket");
 	fd=socket(AF_UNIX,SOCK_STREAM,0);
 	if(fd>=0&&!connect(fd,(struct sockaddr*)&addr,sizeof(addr))){
-		for(uint64_t end=now_ms()+3000;n<=0&&now_ms()<end;)n=read(fd,buf,sizeof(buf)-1);
+		{
+			test_wait _do_wait=test_wait_begin("do/while n<0&&errno==EINTR",__FILE__,__LINE__);
+			do n=read(fd,buf,sizeof(buf)-1);while(((n<0&&errno==EINTR) && (test_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+		}
 	}
 	if(fd>=0)close(fd);
 	check(n>0&&!strcmp(buf,"hello from test-echo\n"),"a connection starts its service, which answers it");
@@ -1000,7 +1012,7 @@ static void test_trigger_limit(void){
 static void test_escape(void){
 	pid_t pid;
 	check(!call("Start","test-escape")&&reaches("test-escape","running",2000),"a service that leaves a process in a session of its own");
-	for(int i=0;i<50&&count_pids("test-escape")<2;i++)sleep_ms(20);
+	test_wait_while(count_pids("test-escape")<2)sleep_ms(20);
 	pid=main_pid("test-escape");
 	check(count_pids("test-escape")>=2,"has it in its control group still");
 	check(!call("Stop","test-escape")&&reaches("test-escape","stopped",5000)&&gone(pid),"and stopping ends it all");
@@ -1008,7 +1020,7 @@ static void test_escape(void){
 
 static void test_daemon(void){
 	check(!call("Start","test-daemon")&&reaches("test-daemon","running",3000),"a daemon is running once its start ends");
-	for(int i=0;i<50&&count_pids("test-daemon")<1;i++)sleep_ms(20);
+	test_wait_while(count_pids("test-daemon")<1)sleep_ms(20);
 	check(count_pids("test-daemon")>=1,"with what it left behind as its processes");
 	check(!call("Stop","test-daemon")&&reaches("test-daemon","stopped",5000),"which stopping ends");
 }
@@ -1103,7 +1115,7 @@ static void test_restart_and_reload(void){
 	reaches("test-sleep","running",2000);
 	before=main_pid("test-sleep");
 	check(!call("Restart","test-sleep")&&reaches("test-sleep","running",3000),"a restart");
-	for(int i=0;i<100&&(after=main_pid("test-sleep"))==before;i++)sleep_ms(20);
+	test_wait_while((after=main_pid("test-sleep"))==before)sleep_ms(20);
 	check(after>0&&after!=before&&gone(before),"stops it and starts it again");
 	check(call("Reload","test-sleep")==-ENOTSUP,"a service with no reload action cannot be reloaded");
 	check(!call("DaemonReload",NULL),"the unit files are read again");
@@ -1130,7 +1142,6 @@ static void test_stopping(void){
 	call("Start","test-stop-post");
 	check(reaches("test-stop-post","running",2000)&&!call("Stop","test-stop-post")&&reaches("test-stop-post","stopped",3000),
 		"a service with a stop-post stops");
-	sleep_ms(200);
 	check(file_size("/run/test-stop-post")==2&&reaches("test-stop-post","stopped",100),"having run its stop-post once");
 	call("Start","test-stuck-stop");
 	reaches("test-stuck-stop","running",2000);
@@ -1190,7 +1201,7 @@ static void test_second_review(void){
 	struct stat st;
 	unlink("/run/test-ticked");
 	check(!call("Start","test-ticker")&&reaches("test-ticker","running",1000),"a timer that goes off again and again");
-	for(uint64_t end=now_ms()+3000;file_size("/run/test-ticked")<6&&now_ms()<end;)sleep_ms(50);
+	test_wait_while(file_size("/run/test-ticked")<6)sleep_ms(50);
 	check(file_size("/run/test-ticked")>=6,"runs a run-once service each time, not only the first");
 	call("Stop","test-ticker");
 	call("Stop","test-ticked");
@@ -1219,7 +1230,7 @@ static void test_third_review(void){
 	pid=main_pid("test-ticked-user");
 	unlink("/run/test-ticked");
 	call("Start","test-ticker");
-	for(uint64_t end=now_ms()+3000;file_size("/run/test-ticked")<6&&now_ms()<end;)sleep_ms(50);
+	test_wait_while(file_size("/run/test-ticked")<6)sleep_ms(50);
 	call("Stop","test-ticker");
 	after=main_pid("test-ticked-user");
 	check(file_size("/run/test-ticked")>=6&&pid>0&&after==pid&&reaches("test-ticked-user","running",100),
@@ -1292,7 +1303,7 @@ static void test_timer_times(void){
 	unlink("/run/test-down-counter");
 	check(!call("Start","test-after-down")&&reaches("test-after-down","running",2000),"a timer that counts from its unit going down");
 	check(!call("Start","test-down-counter"),"its unit started by hand");
-	for(uint64_t end=now_ms()+3000;file_size("/run/test-down-counter")<8&&now_ms()<end;)sleep_ms(50);
+	test_wait_while(file_size("/run/test-down-counter")<8)sleep_ms(50);
 	check(file_size("/run/test-down-counter")>=8,"starts it again a moment after each time it ends");
 	call("Stop","test-after-down");
 	reaches("test-after-down","stopped",2000);
@@ -1518,7 +1529,23 @@ static void test_scale(void){
 	ok=ok&&reaches(text,"started",60000)&&reaches("test-scale","started",1000);
 	took=now_ms()-start;
 	printf("  starting them in order took %llu ms\n",(unsigned long long)took);
-	check(ok&&took<10000,"and started one after another in good time");
+	ipcbus_result snapshot={0};
+	bool seen[SCALE_UNITS]={0};
+	unsigned started=0;
+	if(ok&&!ipcbus_call_method(bus,MGR,"List",NULL,&snapshot)){
+		for(size_t i=0;i<ipcbus_view_count(snapshot.value);i++){
+			ipcbus_view row=ipcbus_view_at(snapshot.value,i);
+			const char*name=ipcbus_view_string(ipcbus_view_get(row,"name"),NULL);
+			const char*state=ipcbus_view_string(ipcbus_view_get(row,"status"),NULL);
+			char*end;
+			if(!name||strncmp(name,"test-scale-",11))continue;
+			unsigned long index=strtoul(name+11,&end,10);
+			if(*end||index>=SCALE_UNITS||seen[index]||!state||strcmp(state,"started")){ok=false;break;}
+			seen[index]=true;started++;
+		}
+	}else ok=false;
+	ipcbus_result_release(bus,&snapshot);
+	check(ok&&started==SCALE_UNITS,"all thousand units in the dependency chain reach started");
 	start=now_ms();
 	for(int i=0;i<SCALE_UNITS;i++){
 		char name[32];

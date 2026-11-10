@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
+#include<tests/wait.h>
 #include"../confd.h"
 #include<gui/shell-prefs.h>
 #include<fcntl.h>
@@ -48,7 +49,7 @@ static pid_t start_server(int bus){
 		char*const argv[]={"confd",NULL};
 		unsetenv("ESYSMGR_STARTUP_FD");execv("/usr/bin/confd-test",argv);_exit(127);
 	}
-	for(unsigned i=0;watch>=0&&child>0&&!up&&i<50;i++)ipcbus_poll(bus,100);
+	test_wait_while(watch>=0&&child>0&&!up)ipcbus_poll(bus,100);
 	if(watch>=0)ipcbus_close(watch);
 	check(child>0&&up,"daemon publishes methods with no filesystem startup options");
 	return child;
@@ -217,7 +218,7 @@ static void api(int bus){
 	check(conf_set_tree(bus,CONF_NAMESPACE_SYSTEM,TEST_ROOT "/directory",map)==0&&get_int(bus,TEST_ROOT "/directory/leaf",1),
 		"explicit tree updates create directories");
 	ipcbus_value_free(map);
-	for(unsigned i=0;i<20&&events<3;i++)ipcbus_poll(bus,50);
+	test_wait_while(events<3)ipcbus_poll(bus,100);
 	check(events==3,"successful updates emit matching Changed events");
 	check(request(bus,"Count",TEST_ROOT,NULL,NULL,&v)==0&&ipcbus_value_as_int(v,&count)&&count==4,
 		"Count returns visible immediate children");

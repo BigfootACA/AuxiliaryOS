@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
+#include<tests/wait.h>
 #include"../confd.h"
 #include<stdio.h>
 #include<stdlib.h>
@@ -463,7 +464,8 @@ static int event_child(int mode,int go_fd,int ready_fd,int result_fd){
 	}
 	if(subscription<0||write(ready_fd,"r",1)!=1||read(go_fd,&byte,1)!=1)return 1;
 	watched=0;
-	ipcbus_poll(bus,300);
+	/* The writer's reply precedes the pipe release, so its event is queued. */
+	ipcbus_poll(bus,0);
 	code|=watched>2?2:(int)watched;
 	if(write(result_fd,&code,sizeof(code))!=sizeof(code))return 1;
 	return 0;
@@ -719,10 +721,10 @@ void confd_test_namespaces(int bus,void(*check)(bool,const char*)){
 	int b=conf_watch(bus,"test/other",on_unwatched,NULL);
 	check(a>=0&&b>=0&&conf_set(bus,"test/other","/key",ipcbus_value_int(1))==0,
 		"subscribe to each namespace's event channel");
-	ipcbus_poll(bus,100);
+	test_wait_while(!unwatched)if(ipcbus_poll(bus,100)<0)break;
 	check(watched==0&&unwatched==1,"a change in one namespace does not reach another watch");
 	check(conf_set(bus,"test/watch","/key",ipcbus_value_int(2))==0,"write to the watched namespace");
-	ipcbus_poll(bus,100);
+	test_wait_while(!watched)if(ipcbus_poll(bus,100)<0)break;
 	check(watched==1&&unwatched==1,"the watched namespace delivers its own event");
 	if(a>=0)ipcbus_close(a);
 	if(b>=0)ipcbus_close(b);

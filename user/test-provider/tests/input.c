@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+#include<tests/wait.h>
 #include<errno.h>
 #include<linux/input.h>
 #include<string.h>
@@ -81,7 +82,7 @@ static int harness_death(void){
 	provider_test_expect(&observer,child>0&&waitpid(child,&status,0)==child&&
 		WIFEXITED(status)&&WEXITSTATUS(status)==0,"a leased harness can exit with active contacts");
 	bool gone=false;
-	for(unsigned attempt=0;attempt<30;attempt++){
+	test_wait_loop_state("leased input provider disappears after harness death","gone=%u",(unsigned)observer.gone){
 		ipcbus_poll(observer.bus,100);
 		if((gone=observer.gone))break;
 	}

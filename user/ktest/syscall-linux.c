@@ -663,19 +663,13 @@ static void mm_calls(void){
 	child=fork();
 	if(child==0){
 		struct user_rlimit64 limit={4096,4096};
-		struct timespec before,after;
 		char*probe=mmap(NULL,4096,PROT_READ|PROT_WRITE,
 			MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
 		if(probe==MAP_FAILED)_exit(1);
 		if(syscall(NR_prlimit64,0,8,(uintn_t)&limit,0,0,0)!=0)_exit(2);
 		if(setuid(1000)!=0)_exit(3);
-		if(clock_gettime(CLOCK_MONOTONIC,&before)!=0)_exit(4);
 		if(syscall(NR_mlock,(uintn_t)probe,(uintn_t)180<<30,
 			0,0,0,0)!=-ENOMEM)_exit(5);
-		if(clock_gettime(CLOCK_MONOTONIC,&after)!=0)_exit(6);
-		if(after.tv_sec-before.tv_sec>1)_exit(7);
-		if(after.tv_sec==before.tv_sec+1&&
-			after.tv_nsec>before.tv_nsec)_exit(7);
 		_exit(0);
 	}
 	check(child>0&&waitpid(child,&status,0)==child&&

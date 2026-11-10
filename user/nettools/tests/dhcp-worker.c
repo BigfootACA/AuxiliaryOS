@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include<tests/wait.h>
 #include<coro.h>
 #include<errno.h>
 #include<fcntl.h>
@@ -59,16 +60,12 @@ static bool bus_cancels(void){
 	pid_t child=fork();
 	if(child<0)return false;
 	if(!child)_exit(coro_run(NULL,cancel_bus,NULL)!=0);
-	for(unsigned i=0;i<200;i++){
+	test_wait_loop_state("DHCP cancellation worker exits","pid=%d exited=0",child){
 		int status;
-		pid_t waited=waitpid(child,&status,WNOHANG);
+		pid_t waited=test_waitpid(child,&status,0);
 		if(waited==child)return WIFEXITED(status)&&WEXITSTATUS(status)==0;
 		if(waited<0&&errno!=EINTR)return false;
-		usleep(10000);
 	}
-	kill(child,SIGKILL);
-	while(waitpid(child,NULL,0)<0&&errno==EINTR);
-	return false;
 }
 
 static void init_owner(dhcpd*owner){
@@ -96,7 +93,7 @@ static void init_client(dhcpd*owner,dhcp_client*client,int pair[2]){
 }
 
 static int wait_adopted(dhcp_client*client){
-	for(unsigned i=0;i<64&&!client->packet;i++)if(coro_yield()<0)return -1;
+	test_wait_while(!client->packet)if(coro_yield()<0)return -1;
 	return client->packet?0:-1;
 }
 
@@ -113,7 +110,6 @@ static int renew_root(void*arg){
 	static dhcp_client client;
 	struct test_result*r=arg;
 	int pair[2]={-1,-1};
-	coro_deadline until;
 #ifdef CONFIG_SELFTEST
 	coro_test_wait_hook=NULL;
 #endif
@@ -128,9 +124,7 @@ static int renew_root(void*arg){
 	if(wait_adopted(&client)<0)goto fail;
 	if(coro_yield()<0)goto fail;
 	if(dhcp_client_renew(&client))goto fail;
-	until=coro_now()+2000000000ULL;
-	while(coro_now()<until&&!client.renew_attempts)
-		if(coro_sleep_until(coro_now()+50000000ULL)<0)goto fail;
+	test_wait_while(!client.renew_attempts)if(coro_yield()<0)goto fail;
 	test_check(r,client.renew_attempts>0,
 		"a renewal wakes the sleeping DHCP worker to send its request");
 #ifdef CONFIG_SELFTEST
@@ -192,7 +186,6 @@ static int race_root(void*arg){
 	static dhcp_client client;
 	struct test_result*r=arg;
 	int pair[2]={-1,-1};
-	coro_deadline until;
 	init_owner(&owner);
 	if(socketpair(AF_UNIX,SOCK_DGRAM|SOCK_CLOEXEC,0,pair)<0)return -1;
 	init_client(&owner,&client,pair);
@@ -202,9 +195,7 @@ static int race_root(void*arg){
 	coro_test_wait_hook=renew_in_wait_window;
 #endif
 	if(dhcp_client_worker_start(&owner,&client))goto fail;
-	until=coro_now()+2000000000ULL;
-	while(coro_now()<until&&!client.renew_attempts)
-		if(coro_sleep_until(coro_now()+50000000ULL)<0)goto fail;
+	test_wait_while(!client.renew_attempts)if(coro_yield()<0)goto fail;
 #ifdef CONFIG_SELFTEST
 	coro_test_wait_hook=NULL;
 #endif
@@ -278,7 +269,7 @@ static int worker_root(void*arg){
 		}
 		started++;
 	}
-	for(unsigned attempt=0;attempt<64&&adopted<DHCP_TEST_CLIENTS;attempt++){
+	test_wait_while(adopted<DHCP_TEST_CLIENTS){
 		adopted=0;
 		if(coro_yield()<0)goto fail;
 		for(unsigned i=0;i<DHCP_TEST_CLIENTS;i++)if(clients[i].packet)adopted++;

@@ -9,6 +9,7 @@
  * ktest's exit status is the test's, and esysmgr ends with it.
  */
 
+#include<tests/wait.h>
 #include<errno.h>
 #include<stddef.h>
 #include<stdbool.h>
@@ -54,33 +55,22 @@ static void on_network(int bus,int sub,const ipcbus_message*msg,void*ud){
 	(void)bus;(void)sub;(void)msg;(void)ud;
 }
 
-// wait for the manager's first online state, with events as its deadline
-static void wait_network(bool require4){
+// Network fixtures start after the manager reports usable IPv4 connectivity.
+static void wait_network(void){
 	ipcbus_result res={0};
-	struct timespec now;
-	uint64_t deadline;
 	int bus=ipcbus_create(),sub=-1;
 	bool online=false;
 	if(bus<0)return;
 	sub=ipcbus_subscribe(bus,"/system/network","Events",on_network,NULL);
 	if(sub<0)goto out;
-	clock_gettime(CLOCK_BOOTTIME,&now);
-	deadline=(uint64_t)now.tv_sec*1000+(uint64_t)now.tv_nsec/1000000+5000;
 	for(;;){
 		res=(ipcbus_result){0};
 		if(ipcbus_read_property(bus,"/system/network","State",&res)>=0){
 			ipcbus_view_bool(ipcbus_view_get(res.value,"online4"),&online);
-			if(!online&&!require4)ipcbus_view_bool(ipcbus_view_get(res.value,"online6"),&online);
 			ipcbus_result_release(bus,&res);
 		}
 		if(online)break;
-		clock_gettime(CLOCK_BOOTTIME,&now);
-		{
-			uint64_t current=(uint64_t)now.tv_sec*1000+
-				(uint64_t)now.tv_nsec/1000000;
-			if(current>=deadline)break;
-			if(ipcbus_poll(bus,(int)(deadline-current))<0&&errno!=EINTR)break;
-		}
+		if(ipcbus_poll(bus,100)<0&&errno!=EINTR)break;
 	}
 out:
 	if(sub>=0)ipcbus_close(sub);
@@ -379,7 +369,7 @@ int ktest_boot(void){
 		printf("ktest boot: KTEST_MODE does not say which test\n");
 		return 2;
 	}
-	wait_network(!strncmp(mode,"--network-",10));
+	if(!strncmp(mode,"--network-",10))wait_network();
 	if(!strcmp(mode,"--test")){
 		if(arg&&!strncmp(arg,"applet:",7)){
 			char path[128];

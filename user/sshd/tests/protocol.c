@@ -72,15 +72,8 @@ static void fail_closed(void){
 typedef struct scope_fixture{
 	unsigned states;
 	int error;
-	bool removed;
-	uint64_t started;
+	bool removed,empty;
 }scope_fixture;
-
-static uint64_t test_now(void){
-	struct timespec ts;
-	clock_gettime(CLOCK_MONOTONIC,&ts);
-	return (uint64_t)ts.tv_sec*1000+ts.tv_nsec/1000000;
-}
 
 static int32_t scope_state(int bus,ipcbus_call*call,const ipcbus_message*message,void*data){
 	scope_fixture*fixture=data;
@@ -90,8 +83,7 @@ static int32_t scope_state(int bus,ipcbus_call*call,const ipcbus_message*message
 	if(!call)return 0;
 	value=ipcbus_value_map();
 	fixture->states++;
-	if(!fixture->started)fixture->started=test_now();
-	ipcbus_value_set(value,"populated",ipcbus_value_bool(test_now()-fixture->started<150));
+	ipcbus_value_set(value,"populated",ipcbus_value_bool(!fixture->empty));
 	r=ipcbus_reply(call,0,value);
 	ipcbus_value_free(value);
 	return r;
@@ -130,7 +122,8 @@ static void scope_wait(void){
 		   write(fds[1],&ready,1)!=1){fixture->error=errno;_exit(1);}
 		for(;;){
 			(void)ipcbus_poll(bus,10);
-			if(!sent&&fixture->started&&test_now()-fixture->started>=150){
+			if(!sent&&fixture->states){
+				fixture->empty=true;
 				ipcbus_value*value=ipcbus_value_map();
 				ipcbus_value_set(value,"scope",ipcbus_value_int(42));
 				ipcbus_value_set(value,"populated",ipcbus_value_bool(false));

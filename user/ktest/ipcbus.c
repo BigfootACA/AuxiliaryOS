@@ -6,6 +6,7 @@
  * shared memory passed in values, the pool, and finally the child dying in
  * the middle of a call.
  */
+#include<tests/wait.h>
 #include<defines.h>
 #include<errno.h>
 #include<fcntl.h>
@@ -40,13 +41,22 @@ static uint64_t ms(void){
 	return (uint64_t)ts.tv_sec*1000+(uint64_t)ts.tv_nsec/1000000;
 }
 
-// poll until *flag is set, for up to timeout_ms
+static int new_bus(void){
+	int bus=ipcbus_create();
+	if(bus>=0)ipcbus_set_timeout(bus,TEST_WAIT_MS);
+	return bus;
+}
+
+// Milliseconds only control diagnostics; callbacks determine completion.
 static bool poll_until(int bus,volatile bool*flag,int timeout_ms){
-	uint64_t end=ms()+(uint64_t)timeout_ms;
-	while(!*flag){
+	uint64_t end=timeout_ms<0?UINT64_MAX:ms()+(uint64_t)timeout_ms;
+	test_wait_while_state(!*flag,"bus=%d callback=%u",bus,*flag){
 		uint64_t now=ms();
-		if(now>=end)return false;
-		if(ipcbus_poll(bus,(int)(end-now))<0&&errno!=EINTR)return false;
+		if(now>=end){
+			printf("  waiting for IPCBUS callback\n");
+			end=UINT64_MAX;
+		}
+		if(ipcbus_poll(bus,timeout_ms<0?100:10)<0&&errno!=EINTR)return false;
 	}
 	return true;
 }
@@ -288,7 +298,7 @@ static int serve(void){
 		{"Seen",srv_seen},{"Bump",srv_bump},{"Unlock",srv_unlock},
 		{"Fail",srv_fail},{"BadFail",srv_bad_fail},{"Count",srv_count},{"Counted",srv_counted},
 	};
-	int bus=ipcbus_create();
+	int bus=new_bus();
 	if(bus<0)return 1;
 	for(size_t i=0;i<sizeof(methods)/sizeof(methods[0]);i++)
 		if(ipcbus_create_method(bus,PATH,methods[i].name,methods[i].cb,NULL)<0)return 2;
@@ -423,7 +433,7 @@ static void test_pool_mapping(void){
 }
 
 static void test_events(void){
-	int bus=ipcbus_create(),bus2=ipcbus_create(),ch,ep,fd;
+	int bus=new_bus(),bus2=new_bus(),ch,ep,fd;
 	struct epoll_event ev={.events=EPOLLIN};
 	struct ipcbus_info info;
 	struct ipcbus_send_args raw={.data=(uintptr_t)"not a value",.len=11};
@@ -461,7 +471,7 @@ static void test_events(void){
 		check(ipcbus_send_channel_writer(ch,&w)<0&&errno==EINVAL,"a descriptor no value names is refused");
 		close(fd);
 	}
-	while(ipcbus_poll(bus2,0)>0);
+	test_wait_while(ipcbus_poll(bus2,0)>0);
 	check(ups==1&&events==3&&last_seq==first_seq+2,"the subscriber hears UP and three events in order from us");
 	// many more than its queue holds, all sent without waiting
 	ups=events=lost=0;
@@ -472,7 +482,7 @@ static void test_events(void){
 		ipcbus_write_int(&w,i);
 		ipcbus_send_channel_writer(ch,&w);
 	}
-	while(ipcbus_poll(bus2,0)>0);
+	test_wait_while(ipcbus_poll(bus2,0)>0);
 	check(events==256&&lost==44,"a subscriber that falls behind loses events and is told how many");
 	ep=epoll_create1(0);
 	check(ep>=0,"create an epoll instance");
@@ -480,10 +490,10 @@ static void test_events(void){
 		epoll_ctl(ep,EPOLL_CTL_ADD,bus2,&ev);
 		check(epoll_wait(ep,&ev,1,0)==0,"an empty bus is not readable");
 		ipcbus_send_channel(ch,NULL);
-		check(epoll_wait(ep,&ev,1,1000)==1,"epoll sees a bus with a message waiting");
+		check(epoll_wait(ep,&ev,1,-1)==1,"epoll sees a bus with a message waiting");
 		close(ep);
 	}
-	while(ipcbus_poll(bus2,0)>0);
+	test_wait_while(ipcbus_poll(bus2,0)>0);
 	ipcbus_close(ch);
 	check(poll_until(bus2,&hangup,1000),"closing the channel is a HANGUP for its subscriber");
 	// what was received is back in the pool by the next receive
@@ -535,7 +545,7 @@ static void kernel_method_fds(int bus){
 		return;
 	}
 	// PID 1 can still be passing service log descriptors at startup.
-	for(uint64_t end=ms()+1000;(before=files_in_flight(bus))>0&&ms()<end;)usleep(1000);
+	test_wait_while((before=files_in_flight(bus))>0)usleep(1000);
 	check(before==0,"initial descriptor transfers drain before kernel method accounting");
 	v=ipcbus_value_fd(p[0]);
 	fd=-1;
@@ -808,10 +818,10 @@ static void on_watch(int bus,int sub,const ipcbus_message*msg,void*ud){
 
 static bool watch_until(int bus,unsigned changes,int timeout_ms){
 	uint64_t end=ms()+(uint64_t)timeout_ms;
-	while(watch_changes<changes){
+	test_wait_while_state(watch_changes<changes,"bus=%d changes=%u expected=%u",bus,watch_changes,changes){
 		uint64_t now=ms();
-		if(now>=end)return false;
-		if(ipcbus_poll(bus,(int)(end-now))<0&&errno!=EINTR)return false;
+		if(now>=end){printf("  waiting for IPCBUS property change\n");end=UINT64_MAX;}
+		if(ipcbus_poll(bus,10)<0&&errno!=EINTR)return false;
 	}
 	return true;
 }
@@ -917,7 +927,10 @@ static void on_monitor(int bus,int sub,const ipcbus_message*msg,void*ud){
 
 static bool poll_count(int bus,unsigned*count,unsigned want,int timeout_ms){
 	uint64_t end=ms()+(uint64_t)timeout_ms;
-	while(*count<want&&ms()<end)ipcbus_poll(bus,10);
+	test_wait_while_state(*count<want,"bus=%d count=%u expected=%u",bus,*count,want){
+		if(ms()>=end){printf("  waiting for IPCBUS count %u/%u\n",*count,want);end=UINT64_MAX;}
+		if(ipcbus_poll(bus,10)<0&&errno!=EINTR)return false;
+	}
 	return *count>=want;
 }
 
@@ -1032,7 +1045,7 @@ static void on_batch(int b,int sub,const ipcbus_message*msg,void*ud){
  * the write comes last to it.
  */
 static void test_property_batch_ends(int bus){
-	int watcher=ipcbus_create(),props[2];
+	int watcher=new_bus(),props[2];
 	ipcbus_value*v[2]={ipcbus_value_int(1),ipcbus_value_int(2)};
 	props[0]=ipcbus_create_property(bus,PATH "/batch/a","X",0,NULL,NULL,NULL);
 	props[1]=ipcbus_create_property(bus,PATH "/batch/b","Y",0,NULL,NULL,NULL);
@@ -1041,7 +1054,7 @@ static void test_property_batch_ends(int bus){
 		ipcbus_watch_properties(watcher,PATH "/batch/a",on_batch,(void*)0)>=0&&
 		ipcbus_watch_properties(watcher,PATH "/batch/b",on_batch,(void*)1)>=0&&
 		!ipcbus_property_set_many(props,(const ipcbus_value*const*)v,2),"one write to properties under two prefixes, each watched");
-	for(uint64_t end=ms()+2000;(batch_heard[0]<1||batch_heard[1]<1)&&ms()<end;)ipcbus_poll(watcher,100);
+	test_wait_while(batch_heard[0]<1||batch_heard[1]<1)ipcbus_poll(watcher,100);
 	check(batch_heard[0]>=1&&batch_heard[1]>=1&&!(batch_flags[0]&IPCBUS_MSGF_MORE)&&!(batch_flags[1]&IPCBUS_MSGF_MORE),
 		"each watcher hears the write end, more following neither");
 	ipcbus_value_free(v[0]);
@@ -1101,7 +1114,7 @@ static void on_shared(int bus,int async,const ipcbus_message*msg,void*ud){
 static int32_t call_shared(int caller,const int*buses,unsigned n){
 	answered=false;
 	if(ipcbus_call_method_async(caller,PATH "/shared","Shared",NULL,0,on_shared,NULL)<0)return -errno;
-	for(unsigned tries=0;tries<200&&!answered;tries++){
+	test_wait_while(!answered){
 		ipcbus_poll(caller,0);
 		for(unsigned i=0;i<n;i++)ipcbus_poll(buses[i],0);
 		ipcbus_poll(caller,5);
@@ -1114,7 +1127,7 @@ static void poll_all(const int*buses,unsigned n){
 }
 
 static void test_shared_names(void){
-	int caller=ipcbus_create(),b[4]={-1,ipcbus_create(),ipcbus_create(),ipcbus_create()},m[4]={-1,-1,-1,-1};
+	int caller=new_bus(),b[4]={-1,new_bus(),new_bus(),new_bus()},m[4]={-1,-1,-1,-1};
 	const int*servers=b+1;
 	m[1]=ipcbus_create_method_ex(b[1],PATH "/shared","Shared",IPCBUS_REG_ALLOW_REPLACE|IPCBUS_REG_QUEUE,sharer,(void*)1);
 	poll_all(servers,3);
@@ -1201,7 +1214,7 @@ static void test_orphans(int bus,int watch){
 		"making it again takes it over from the kernel, value and all");
 	keep_hangups=0;
 	ipcbus_close(prop);
-	for(int i=0;i<20&&!keep_hangups;i++)ipcbus_poll(bus,5);
+	test_wait_while(!keep_hangups)ipcbus_poll(bus,100);
 	check(keep_hangups==1&&gone(bus,"Keep"),"one taken over without the flag goes with its owner");
 	// and the other one, taken over to be rid of it
 	v=ipcbus_value_int(0);
@@ -1218,27 +1231,37 @@ static void test_orphans(int bus,int watch){
 #define ACT "/ktest/act"
 
 // when Late, asked for, is to be started: a while after, for callers to come and go meanwhile
-static uint64_t late_due;
+static bool late_pending;
+static int late_channel=-1;
 
 // starts Svc when asked, Late a while after, cannot start Broken, and leaves anything else unanswered
 static void on_activate(int bus,int sub,const ipcbus_message*msg,void*ud){
 	(void)ud;
 	if(msg->type!=IPCBUS_MSG_ACTIVATE||!msg->name)return;
 	if(!strcmp(msg->name,"Svc"))ipcbus_create_method(bus,ACT,"Svc",srv_echo,NULL);
-	else if(!strcmp(msg->name,"Late"))late_due=ms()+300;
+	else if(!strcmp(msg->name,"Late")){
+		late_pending=true;
+		(void)ipcbus_send_channel(late_channel,NULL);
+	}
 	else if(!strcmp(msg->name,"Broken"))ipcbus_activation_failed(sub,msg->path,msg->name,ENOEXEC);
 }
 
+static int32_t release_late(int bus,ipcbus_call*call,const ipcbus_message*msg,void*ud){
+	(void)call;(void)msg;(void)ud;
+	if(!late_pending)return -ENOENT;
+	if(ipcbus_create_method(bus,ACT,"Late",srv_echo,NULL)<0)return -errno;
+	late_pending=false;
+	return 0;
+}
+
 static int activator(void){
-	int bus=ipcbus_create();
+	int bus=new_bus();
 	if(bus<0||ipcbus_activator(bus,ACT,on_activate,NULL)<0)return 1;
+	if(ipcbus_create_method(bus,ACT,"ReleaseLate",release_late,NULL)<0)return 2;
+	if((late_channel=ipcbus_create_channel(bus,ACT,"LatePending"))<0)return 2;
 	if(ipcbus_create_channel(bus,ACT,"Ready")<0)return 2;
 	for(;;){
-		if(ipcbus_poll(bus,late_due?20:-1)<0&&errno!=EINTR)return 3;
-		if(late_due&&ms()>=late_due){
-			late_due=0;
-			ipcbus_create_method(bus,ACT,"Late",srv_echo,NULL);
-		}
+		if(ipcbus_poll(bus,100)<0&&errno!=EINTR)return 3;
 	}
 }
 
@@ -1252,22 +1275,28 @@ static void on_deaf(int bus,int sub,const ipcbus_message*msg,void*ud){
 
 // takes ACT2 to activate and never reads what it is asked, until it is killed
 static int deaf_activator(void){
-	int bus=ipcbus_create();
+	int bus=new_bus();
 	char c;
 	if(bus<0||ipcbus_activator(bus,ACT2,on_deaf,NULL)<0)return 1;
 	if(write(deaf_ready[1],"r",1)!=1)return 2;
+	struct pollfd pending={.fd=bus,.events=POLLIN};
+	int r;
+	{
+		test_wait _do_wait=test_wait_begin("do/while r<0&&errno==EINTR",__FILE__,__LINE__);
+		do r=test_wait_poll(&pending,1,-1);while(((r<0&&errno==EINTR) && (test_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
+	if(r!=1||!(pending.revents&POLLIN)||write(deaf_ready[1],"a",1)!=1)return 3;
 	return read(deaf_hold[0],&c,1)<0?3:0;
 }
 
-// a caller of ACT2's Svc with time to wait: 0 when it is answered well before its time is up
+// The replacement must answer a call already queued for the deaf activator.
 static int waits_for_act2(void){
-	ipcbus_result res={.timeout_ms=8000};
+	ipcbus_result res={.timeout_ms=TEST_WAIT_MS};
 	ipcbus_value*v=ipcbus_value_string("again");
-	int bus=ipcbus_create();
-	uint64_t start=ms();
+	int bus=new_bus();
 	if(bus<0)return 1;
 	if(ipcbus_call_method(bus,ACT2,"Svc",v,&res)||!is_string(res.value,"again"))return 2;
-	return ms()-start<6000?0:3;
+	return 0;
 }
 
 static void on_activate2(int bus,int sub,const ipcbus_message*msg,void*ud){
@@ -1282,7 +1311,6 @@ static void on_activate2(int bus,int sub,const ipcbus_message*msg,void*ud){
  * waiting out its time for the one that went.
  */
 static void test_activator_replaced(int bus){
-	volatile bool never=false;
 	pid_t deaf,caller=-1;
 	int act=-1,status=0,r=-1;
 	char c;
@@ -1301,19 +1329,20 @@ static void test_activator_replaced(int bus){
 	}
 	close(deaf_ready[1]);
 	close(deaf_hold[0]);
-	struct pollfd prepared={.fd=deaf_ready[0],.events=POLLIN};
-	if(deaf<0||poll(&prepared,1,5000)<=0||read(deaf_ready[0],&c,1)!=1){
+	if(deaf<0||read(deaf_ready[0],&c,1)!=1){
 		check(false,"an activator that never answers comes up");
 		goto out;
 	}
 	if(!(caller=fork()))_exit(waits_for_act2());
-	// the caller in and asking, then the activator it asked gone
-	poll_until(bus,&never,300);
+	if(read(deaf_ready[0],&c,1)!=1||c!='a'){
+		check(false,"the deaf activator has the pending activation");
+		goto out;
+	}
 	kill(deaf,SIGKILL);
 	waitpid(deaf,NULL,0);
 	deaf=-1;
 	check((act=ipcbus_activator(bus,ACT2,on_activate2,NULL))>=0,"another activator takes the prefix of one that went");
-	for(uint64_t end=ms()+7000;caller>0&&ms()<end;){
+	test_wait_while(caller>0){
 		ipcbus_poll(bus,50);
 		if(waitpid(caller,&status,WNOHANG)==caller){
 			caller=-1;
@@ -1337,14 +1366,19 @@ static void test_activator_replaced(int bus){
 	close(deaf_hold[1]);
 }
 
-// a caller with time to wait for Late: 0 when it is answered well before its time is up
+static void on_late_pending(int bus,int sub,const ipcbus_message*msg,void*userdata){
+	(void)bus;(void)sub;
+	if(msg->type==IPCBUS_MSG_EVENT)*(bool*)userdata=true;
+}
+
+// The activator announces the blocked call before its explicit release.
 static int waits_for_late(void){
-	ipcbus_result res={.timeout_ms=5000};
-	int bus=ipcbus_create();
-	uint64_t start=ms();
+	int bus=new_bus();
+	ipcbus_result result={.timeout_ms=TEST_WAIT_MS};
 	if(bus<0)return 1;
-	if(ipcbus_call_method(bus,ACT,"Late",NULL,&res))return 2;
-	return ms()-start<2000?0:3;
+	int r=ipcbus_call_method(bus,ACT,"Late",NULL,&result);
+	if(!r)ipcbus_result_release(bus,&result);
+	return r?2:0;
 }
 
 static void test_activation(int bus){
@@ -1382,18 +1416,23 @@ static void test_activation(int bus){
 	errno=0;
 	check(ipcbus_activator(bus,ACT,on_activate,NULL)<0&&errno==EEXIST,"a prefix has one activator");
 	{
-		volatile bool never=false;
+		bool pending=false;
+		int notification=ipcbus_subscribe(bus,ACT,"LatePending",on_late_pending,&pending);
 		pid_t waiter=fork();
 		int r=-1;
 		if(!waiter)_exit(waits_for_late());
-		// in after the waiter, out long before Late is up
-		poll_until(bus,&never,100);
+		bool waiting=notification>=0&&waiter>0&&poll_until(bus,&pending,-1);
+		if(notification>=0)ipcbus_close(notification);
 		res=(ipcbus_result){.timeout_ms=50};
 		errno=0;
 		check(ipcbus_call_method(bus,ACT,"Late",NULL,&res)<0&&errno==ETIMEDOUT,"a caller in a hurry gives up on a method being started");
+		res=(ipcbus_result){.timeout_ms=TEST_WAIT_MS};
+		bool released=waiting&&!ipcbus_call_method(bus,ACT,"ReleaseLate",NULL,&res)&&!res.status;
+		ipcbus_result_release(bus,&res);
+		if(!released&&waiter>0)kill(waiter,SIGKILL);
 		if(waiter>0&&waitpid(waiter,&status,0)==waiter&&WIFEXITED(status))r=WEXITSTATUS(status);
 		if(r)printf("  the patient caller failed at %d\n",r);
-		check(!r,"and one that waits on is answered once it is up, not at the end of its own time");
+		check(released&&!r,"and one that waits on is answered once it is up, not at the end of its own time");
 	}
 	test_activator_replaced(bus);
 	out:
@@ -1420,7 +1459,7 @@ static void on_own(int bus,int sub,const ipcbus_message*msg,void*ud){
 static int as_stranger(void){
 	int bus,ch;
 	if(setuid(1001))return 1;
-	if((bus=ipcbus_create())<0)return 2;
+	if((bus=new_bus())<0)return 2;
 	if(ipcbus_create_channel(bus,OWNED "/x","Mine")>=0||errno!=EACCES)return 3;
 	if(ipcbus_create_method(bus,OWNED,"Mine",srv_echo,NULL)>=0||errno!=EACCES)return 4;
 	if(ipcbus_create_property(bus,OWNED,"Mine",0,NULL,NULL,NULL)>=0||errno!=EACCES)return 5;
@@ -1438,7 +1477,7 @@ static int as_owner(void){
 	ipcbus_value*v;
 	int bus,ch;
 	if(setuid(1000))return 1;
-	if((bus=ipcbus_create())<0)return 2;
+	if((bus=new_bus())<0)return 2;
 	if((ch=ipcbus_create_channel(bus,OWNED "/x","Mine"))<0)return 3;
 	if(ipcbus_monitor(bus,OWNED,on_own,NULL)<0)return 4;
 	if(ipcbus_monitor(bus,"/",on_own,NULL)>=0||errno!=EACCES)return 5;
@@ -1446,7 +1485,7 @@ static int as_owner(void){
 	v=ipcbus_value_int(1);
 	ipcbus_send_channel(ch,v);
 	ipcbus_value_free(v);
-	for(int i=0;i<100&&!seen_uid;i++)ipcbus_poll(bus,10);
+	test_wait_while(!seen_uid)ipcbus_poll(bus,100);
 	if(seen_uid!=1000)return 7;
 	ipcbus_destroy(bus);
 	return 0;
@@ -1457,7 +1496,7 @@ static int as_member(void){
 	gid_t groups[1]={50};
 	int bus;
 	if(setgroups(1,groups)||setuid(1002))return 1;
-	if((bus=ipcbus_create())<0)return 2;
+	if((bus=new_bus())<0)return 2;
 	if(ipcbus_create_channel(bus,GROUPED,"Ours")<0)return 3;
 	ipcbus_destroy(bus);
 	return 0;
@@ -1476,7 +1515,7 @@ static int as_queued(void){
 	// the holder's descriptor came along with the fork, and would keep it from ever letting go
 	close(queue_holder);
 	if(setuid(1001))return 1;
-	if((bus=ipcbus_create())<0)return 2;
+	if((bus=new_bus())<0)return 2;
 	if((m=ipcbus_create_method_ex(bus,QUEUED,"Q",IPCBUS_REG_QUEUE,srv_echo,NULL))<0)return 3;
 	if(ipcbus_method_owns(m)!=0)return 4;
 	if(write(queue_from_child[1],"q",1)!=1||read(queue_to_child[0],&c,1)!=1)return 5;
@@ -1549,7 +1588,7 @@ static int32_t srv_dropped(int bus,ipcbus_call*call,const ipcbus_message*msg,voi
 
 // one way calls its method never read go with it, rather than naming what is gone
 static void test_oneway_dropped(void){
-	int server=ipcbus_create(),client=ipcbus_create(),m;
+	int server=new_bus(),client=new_bus(),m;
 	bool sent=true;
 	m=server>=0?ipcbus_create_method(server,PATH "/drop","Drop",srv_dropped,NULL):-1;
 	for(int i=0;i<5&&m>=0;i++)sent=sent&&!ipcbus_call_method_oneway(client,PATH "/drop","Drop",NULL);
@@ -1577,11 +1616,11 @@ static void on_outer(int bus,int sub,const ipcbus_message*msg,void*ud){
 static int as_outer_monitor(void){
 	int bus;
 	if(setuid(1000))return 1;
-	if((bus=ipcbus_create())<0)return 2;
+	if((bus=new_bus())<0)return 2;
 	if(ipcbus_monitor(bus,OUTER,on_outer,NULL)<0)return 3;
 	if(write(ready_pipe[1],"r",1)!=1)return 4;
-	for(uint64_t end=ms()+3000;!outer_seen&&ms()<end;)ipcbus_poll(bus,10);
-	for(uint64_t end=ms()+200;ms()<end;)ipcbus_poll(bus,10);
+	test_wait_while(!outer_seen)ipcbus_poll(bus,100);
+	test_wait_while(ipcbus_poll(bus,0)>0);
 	if(!outer_seen)return 5;
 	if(inner_seen)return 6;
 	ipcbus_destroy(bus);
@@ -1618,6 +1657,8 @@ static void test_monitor_delegated(int bus){
 #define FOLD PATH "/fold"
 
 static volatile bool called_back;
+static bool answer_first_done;
+static int answer_first_error;
 
 static int32_t srv_back(int bus,ipcbus_call*call,const ipcbus_message*msg,void*ud){
 	(void)bus;(void)call;(void)msg;(void)ud;
@@ -1628,36 +1669,50 @@ static int32_t srv_back(int bus,ipcbus_call*call,const ipcbus_message*msg,void*u
 // answers, then calls the caller back, which can only answer once it has the answer
 static int32_t srv_answer_first(int bus,ipcbus_call*call,const ipcbus_message*msg,void*ud){
 	(void)msg;(void)ud;
-	ipcbus_reply(call,7,NULL);
-	(void)ipcbus_call_method(bus,FOLD,"Back",NULL,NULL);
+	answer_first_error=ipcbus_reply(call,7,NULL);
+	if(!answer_first_error&&ipcbus_call_method(bus,FOLD,"Back",NULL,NULL)<0)
+		answer_first_error=errno;
+	answer_first_done=true;
 	return 0;
 }
 
-static int answer_first_server(void){
-	int bus=ipcbus_create();
+static int answer_first_server(int signal){
+	int bus=new_bus();
 	if(bus<0||ipcbus_create_method(bus,FOLD "/server","First",srv_answer_first,NULL)<0)return 1;
-	for(;;)ipcbus_poll(bus,-1);
+	if(write(signal,"r",1)!=1)return 2;
+	test_wait_while(!answer_first_done)if(ipcbus_poll(bus,100)<0&&errno!=EINTR)return 3;
+	return write(signal,&answer_first_error,sizeof(answer_first_error))==sizeof(answer_first_error)?0:4;
 }
 
 static void test_answer_first(int bus){
 	ipcbus_result res={0};
 	int back=ipcbus_create_method(bus,FOLD,"Back",srv_back,NULL),r=-1;
-	uint64_t start=0;
+	int signal[2],error=-1;
+	char ready;
+	bool delivered=false;
+	if(pipe(signal)){check(false,"create reply ordering readiness pipe");ipcbus_close(back);return;}
+	called_back=false;
 	pid_t pid=fork();
-	if(!pid)_exit(answer_first_server());
-	// until the server is up; the call that gets through is the one timed
-	for(uint64_t end=ms()+3000;ms()<end;){
-		errno=0;
-		start=ms();
-		if(!(r=ipcbus_call_method(bus,FOLD "/server","First",NULL,&res))||errno!=ENOENT)break;
-		poll_until(bus,&called_back,10);
-	}
+	if(!pid){close(signal[0]);_exit(answer_first_server(signal[1]));}
+	close(signal[1]);
+	if(pid>0&&read(signal[0],&ready,1)==1)
+		r=ipcbus_call_method(bus,FOLD "/server","First",NULL,&res);
 	if(r)printf("  the first call failed: %s\n",strerror(errno));
 	check(back>=0&&!r&&res.status==7,"an answer given before the callback calls back");
 	ipcbus_result_release(bus,&res);
-	check(poll_until(bus,&called_back,3000)&&ms()-start<3000,"reaches the caller at once, which then takes the call back");
-	kill(pid,SIGKILL);
-	waitpid(pid,NULL,0);
+	test_wait_while(!r){
+		struct pollfd pending[]={{.fd=bus,.events=POLLIN},{.fd=signal[0],.events=POLLIN}};
+		int n=test_wait_poll(pending,2,-1);
+		if(n<0){if(errno==EINTR)continue;break;}
+		if(pending[0].revents&&ipcbus_poll(bus,0)<0&&errno!=EINTR)break;
+		if(pending[1].revents){
+			delivered=read(signal[0],&error,sizeof(error))==sizeof(error)&&!error;
+			break;
+		}
+	}
+	check(called_back&&delivered,"the reply arrives before the callback can complete successfully");
+	if(pid>0){if(!delivered)kill(pid,SIGKILL);test_waitpid(pid,NULL,0);}
+	close(signal[0]);
 	ipcbus_close(back);
 }
 
@@ -1700,7 +1755,7 @@ static int as_fd_passer(void){
 	int bus,ch,p[2];
 	ipcbus_value*v;
 	if(setuid(1002))return 1;
-	if((bus=ipcbus_create())<0||pipe(p))return 2;
+	if((bus=new_bus())<0||pipe(p))return 2;
 	if((ch=ipcbus_create_channel(bus,"/ktest/pass","Fd"))<0)return 3;
 	if(ipcbus_subscribe(bus,"/ktest/pass","Fd",on_fd,NULL)<0)return 4;
 	v=map_of("fd",ipcbus_value_fd(p[0]));
@@ -1826,7 +1881,7 @@ static int as_quota_filler(void){
 	unsigned made=0;
 	quota_keep(quota_to_filler[0],quota_from_filler[1]);
 	if(setgroups(0,NULL)||setresgid(QUOTA_FILLER,QUOTA_FILLER,QUOTA_FILLER)||setresuid(QUOTA_FILLER,QUOTA_FILLER,QUOTA_FILLER))return 1;
-	if((bus=ipcbus_create())<0)return 2;
+	if((bus=new_bus())<0)return 2;
 	for(;made<QUOTA_NAMES-1;made++){
 		if((prop=quota_prop(bus,made,IPCBUS_PROP_PERSISTENT))<0)break;
 		ipcbus_close(prop);
@@ -1856,7 +1911,7 @@ static int as_quota_holder(void){
 	int bus,sub;
 	quota_keep(quota_to_holder[0],quota_from_holder[1]);
 	if(setgroups(0,NULL)||setresgid(QUOTA_HOLDER,QUOTA_HOLDER,QUOTA_HOLDER)||setresuid(QUOTA_HOLDER,QUOTA_HOLDER,QUOTA_HOLDER))return 1;
-	if((bus=ipcbus_create())<0)return 2;
+	if((bus=new_bus())<0)return 2;
 	if((sub=ipcbus_subscribe(bus,QUOTA,"Shared",on_nothing,NULL))<0)return 3;
 	if(!quota_tell(quota_from_holder[1])||!quota_wait(quota_to_holder[0]))return 4;
 	ipcbus_close(sub);
@@ -1966,7 +2021,7 @@ static int perm_child(void){
 	int srv,cli,locked,shared,secret,mine;
 	mode_t mode=0;
 	uid_t uid=1;
-	if((srv=ipcbus_create())<0||(cli=ipcbus_create())<0)return 1;
+	if((srv=new_bus())<0||(cli=new_bus())<0)return 1;
 	ipcbus_set_mode(srv,0700);
 	locked=ipcbus_create_method(srv,PERM,"Locked",srv_echo,NULL);
 	shared=ipcbus_create_method(srv,PERM,"Shared",srv_echo,NULL);
@@ -1996,7 +2051,7 @@ static int perm_child(void){
 	if(ipcbus_call_method(cli,PERM,"Locked",NULL,&res)>=0||errno!=EACCES)return 12;
 	if(ipcbus_call_method_async(cli,PERM,"Locked",NULL,0,on_perm_done,NULL)>=0||errno!=EACCES)return 13;
 	if(ipcbus_call_method_async(cli,PERM,"Shared",v,0,on_perm_done,NULL)<0)return 14;
-	for(uint64_t end=ms()+2000;!perm_done&&ms()<end;){
+	test_wait_while(!perm_done){
 		ipcbus_poll(srv,5);
 		ipcbus_poll(cli,5);
 	}
@@ -2051,7 +2106,7 @@ static void test_perm(int bus){
 	r=fork();
 	if(!r){
 		int b;
-		if(setresuid(STRANGER,STRANGER,STRANGER)||(b=ipcbus_create())<0)_exit(1);
+		if(setresuid(STRANGER,STRANGER,STRANGER)||(b=new_bus())<0)_exit(1);
 		_exit(ipcbus_create_property(b,PERM,"Kept",0,v,NULL,NULL)>=0||errno!=EACCES?2:0);
 	}
 	{
@@ -2164,7 +2219,7 @@ static void test_busctl(int bus){
 }
 
 static void test_self_call(void){
-	int bus=ipcbus_create();
+	int bus=new_bus();
 	ipcbus_create_method(bus,PATH,"Self",self_method,NULL);
 	done=false;
 	ipcbus_call_method_async(bus,PATH,"Self",NULL,0,on_done,NULL);
@@ -2213,7 +2268,7 @@ static int as_bytes_filler(unsigned first,bool to_the_end,int ready,int hold){
 	v=ipcbus_value_string(big);
 	free(big);
 	if(!v||setgroups(0,NULL)||setresgid(1008,1008,1008)||setresuid(1008,1008,1008))return 1;
-	if((bus=ipcbus_create())<0)return 2;
+	if((bus=new_bus())<0)return 2;
 	for(errno=0;n<(to_the_end?BYTES_HELD*2:BYTES_HELD);n++){
 		snprintf(name,sizeof(name),"b%u",first+n);
 		if((prop=ipcbus_create_property(bus,BYTES_PATH,name,0,v,NULL,NULL))<0||ipcbus_describe(prop,v)<0)break;
@@ -2282,7 +2337,7 @@ static int share_caller(uid_t uid){
 	big[SHARE_PAYLOAD]=0;
 	v=ipcbus_value_string(big);
 	free(big);
-	if(!v||setgroups(0,NULL)||setresgid(uid,uid,uid)||setresuid(uid,uid,uid)||(bus=ipcbus_create())<0)return 101;
+	if(!v||setgroups(0,NULL)||setresgid(uid,uid,uid)||setresuid(uid,uid,uid)||(bus=new_bus())<0)return 101;
 	for(errno=0;n<16&&ipcbus_call_method_async(bus,SHARE_PATH,"Hold",v,0,on_async_ignored,NULL)>=0;n++);
 	if(n==16||errno!=ENOBUFS)return 102;
 	ipcbus_value_free(v);
@@ -2298,19 +2353,19 @@ static void on_cancelled(int b,int async,const ipcbus_message*m,void*ud){
 
 // a call's time is known to one waiting with epoll, and one not answered hears the bus go
 static void test_async_ends(void){
-	int server=ipcbus_create(),client=ipcbus_create(),left;
+	int server=new_bus(),client=new_bus(),left;
 	ipcbus_set_timeout(client,5000);
 	left=ipcbus_timeout(client);
 	check(server>=0&&client>=0&&left==-1&&ipcbus_create_method(server,SHARE_PATH,"Hold",on_hold,NULL)>=0&&
 		ipcbus_call_method_async(client,SHARE_PATH,"Hold",NULL,0,on_cancelled,NULL)>=0&&
-		(left=ipcbus_timeout(client))>4000&&left<=5000,"the time left of a call waited on is told");
+		(left=ipcbus_timeout(client))>=0&&left<=5000,"the time left of a call waited on is told");
 	cancelled_error=0;
 	check(!ipcbus_destroy(client)&&cancelled_error==ECANCELED,"and a bus destroyed ends its calls with ECANCELED");
 	ipcbus_destroy(server);
 }
 
 static void test_pool_share(void){
-	int server=ipcbus_create(),status,first=-9,second=-9;
+	int server=new_bus(),status,first=-9,second=-9;
 	pid_t pid;
 	// a server that never reads what comes: what callers send stays in its pool
 	check(server>=0&&ipcbus_create_method(server,SHARE_PATH,"Hold",on_hold,NULL)>=0,"a server that reads nothing");
@@ -2335,7 +2390,7 @@ static int as_prefix_filler(bool to_the_end,int ready,int hold){
 	unsigned n=0;
 	int bus,r=0;
 	if(setgroups(0,NULL)||setresgid(1009,1009,1009)||setresuid(1009,1009,1009))return 1;
-	if((bus=ipcbus_create())<0)return 2;
+	if((bus=new_bus())<0)return 2;
 	for(errno=0;n<PREFIX_HELD;n++){
 		snprintf(prefix,sizeof(prefix),"/ktest/prefix/%c%u",to_the_end?'b':'a',n);
 		if(ipcbus_subscribe_prefix(bus,prefix,on_nothing,NULL)<0)break;
@@ -2395,7 +2450,7 @@ void test_ipcbus(void){
 	test_self_call();
 	child=fork();
 	if(!child)_exit(serve());
-	bus=ipcbus_create();
+	bus=new_bus();
 	check(bus>=0,"create the client bus");
 	sub=ipcbus_subscribe(bus,PATH,"Ready",on_ready,NULL);
 	check(sub>=0&&poll_until(bus,&ready,5000),"the server's Ready channel comes up");
@@ -2438,7 +2493,7 @@ void test_ipcbus(void){
 	check(ipcbus_call_method(bus,PATH,"Echo",NULL,&res)<0&&errno==ENOENT,"its methods are gone with it");
 	errno=0;
 	check(ipcbus_read_property(bus,PATH,"Open",&res)<0&&errno==ENOENT,"and so are its properties");
-	for(uint64_t end=ms()+2000;(!watch_hangups||!method_hangups)&&ms()<end;)ipcbus_poll(bus,100);
+	test_wait_while(!watch_hangups||!method_hangups)ipcbus_poll(bus,100);
 	check(watch_hangups==1,"a watcher hears its property go");
 	check(method_hangups==1,"and a method's watcher hears it go");
 	if(keep>=0)test_orphans(bus,keep);

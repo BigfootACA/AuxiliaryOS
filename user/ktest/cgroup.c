@@ -5,6 +5,7 @@
  * its POLLPRI, cgroup.kill, rmdir only of an empty group, and only root
  * changing any of it.
  */
+#include<tests/wait.h>
 #include<defines.h>
 #include<errno.h>
 #include<fcntl.h>
@@ -180,7 +181,7 @@ void test_cgroup(void){
 	if(!child)_exit(join_and_spread(fds[1]));
 	check(read(fds[0],&c,1)==1,"a child joins it and spreads");
 	// the setsid child's own child may still be on its way into the world
-	for(int i=0;i<100&&read_file(GROUP "/cgroup.procs",buf,sizeof(buf))>0&&count_lines(buf)<3;i++)sleep_ms(10);
+	test_wait_while(read_file(GROUP "/cgroup.procs",buf,sizeof(buf))>0&&count_lines(buf)<3)sleep_ms(10);
 	check(count_lines(buf)==3,"all three of its processes are in it, the detached ones too");
 	snprintf(buf,sizeof(buf),"/proc/%d/cgroup",(int)child);
 	{
@@ -188,7 +189,7 @@ void test_cgroup(void){
 		check(read_file(buf,text,sizeof(text))>0&&!strcmp(text,"0::/ktest\n"),"and /proc says so");
 	}
 	p=(struct pollfd){.fd=events,.events=POLLPRI};
-	check(poll(&p,1,1000)==1&&(p.revents&POLLPRI),"a change of populated wakes a poller");
+	check(test_wait_poll(&p,1,-1)==1&&(p.revents&POLLPRI),"a change of populated wakes a poller");
 	check(read_file(GROUP "/cgroup.events",buf,sizeof(buf))>0&&strstr(buf,"populated 1"),"which now says populated");
 	(void)read(events,buf,sizeof(buf));
 	lseek(events,0,SEEK_SET);
@@ -208,10 +209,10 @@ void test_cgroup(void){
 	check(write_file(GROUP "/cgroup.signal","18")==0,"cgroup.signal continues members");
 	check(write_file(GROUP "/cgroup.kill","1")==0,"cgroup.kill");
 	p=(struct pollfd){.fd=events,.events=POLLPRI};
-	check(poll(&p,1,2000)==1&&(p.revents&POLLPRI),"ends everything in it, which the poller hears of");
+	check(test_wait_poll(&p,1,-1)==1&&(p.revents&POLLPRI),"ends everything in it, which the poller hears of");
 	check(waitpid(child,&status,0)==child&&WIFSIGNALED(status)&&WTERMSIG(status)==SIGKILL,"the child among them");
 	// the orphans went to init, which reaps them
-	for(int i=0;i<100&&read_file(GROUP "/cgroup.procs",buf,sizeof(buf))!=0;i++)sleep_ms(10);
+	test_wait_while(read_file(GROUP "/cgroup.procs",buf,sizeof(buf))!=0)sleep_ms(10);
 	check(read_file(GROUP "/cgroup.procs",buf,sizeof(buf))==0&&read_file(GROUP "/cgroup.events",buf,sizeof(buf))>0&&
 		strstr(buf,"populated 0"),"and it is empty again");
 	close(events);

@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include<tests/wait.h>
 #include<coro.h>
 #include<coro-bus.h>
 #include<coro-sync.h>
@@ -29,7 +30,7 @@ static int fairness_timer(void*arg){
 
 static int runtime_loop(void*arg){
 	(void)arg;
-	for(unsigned i=0;!fairness_done&&i<1000000;i++){
+	for(unsigned i=0;!fairness_done;i++){
 		unsigned value=i,received;
 		if(coro_channel_send(channel,&value,CORO_NEVER)<0||
 			coro_channel_receive(channel,&received,CORO_NEVER)<0||received!=i)return -EIO;
@@ -40,7 +41,11 @@ static int runtime_loop(void*arg){
 static int condition_waiter(void*arg){
 	if(coro_mutex_lock(mutex,CORO_NEVER)<0)return -errno;
 	waiting++;
-	int r=coro_condition_wait(condition,mutex,arg?coro_now()+1000000:CORO_NEVER),error=errno;
+	int r=coro_condition_wait(condition,mutex,CORO_NEVER),error=errno;
+	if(!r&&arg){
+		r=coro_condition_wait(condition,mutex,coro_now()+1000000);
+		error=errno;
+	}
 	if(coro_mutex_unlock(mutex)<0)return -errno;
 	if(r<0){
 		if(error==ECANCELED)cancelled++;
@@ -74,7 +79,6 @@ static int sync_cancellation(void){
 		if(coro_mutex_destroy(mutex)>=0||errno!=EBUSY)return -EIO;
 		if(coro_mutex_lock(mutex,CORO_NEVER)<0)return -errno;
 		if(phase==1)coro_scope_cancel(s);
-		else if(phase==2){if(coro_sleep_until(coro_now()+3000000)<0)return -errno;}
 		else if(coro_condition_signal(condition,1)<0)return -errno;
 		if(coro_yield()<0||coro_mutex_unlock(mutex)<0)return -errno;
 		if(coro_scope_join(s)<0||woken!=(phase==0?2:0)||
@@ -171,7 +175,7 @@ static int root(void*arg){
 	int source=ipcbus_create_channel(fd,"/test/coroutine","Events");
 	if(source<0||ipcbus_subscribe(fd,"/test/coroutine","Events",event,NULL)<0)return -errno;
 	for(unsigned i=0;i<100;i++)if(ipcbus_send_channel(source,NULL)<0)return -errno;
-	while(events_seen<100){
+	test_wait_while(events_seen<100){
 		int count=ipcbus_poll(fd,0);
 		if(count<0||count>32)return -EIO;
 		if(!count)return -EIO;
@@ -179,14 +183,14 @@ static int root(void*arg){
 	ipcbus_value*value=ipcbus_value_string("retained reply");
 	if(!value)return -ENOMEM;
 	coro_bus_result*r;
-	if(coro_bus_call(bus,"/test/coroutine","Echo",value,coro_now()+100000000,&r)<0)return -errno;
+	if(coro_bus_call(bus,"/test/coroutine","Echo",value,CORO_NEVER,&r)<0)return -errno;
 	ipcbus_value_free(value);
 	const char*text=ipcbus_view_string(coro_bus_result_value(r),NULL);
 	if(!text||strcmp(text,"retained reply"))return -EIO;
 	coro_bus_result_release(r);
 	value=ipcbus_value_string("after yield");
 	if(!value)return -ENOMEM;
-	if(coro_bus_call(bus,"/test/coroutine","Deferred",value,coro_now()+100000000,&r)<0)return -errno;
+	if(coro_bus_call(bus,"/test/coroutine","Deferred",value,CORO_NEVER,&r)<0)return -errno;
 	ipcbus_value_free(value);
 	text=ipcbus_view_string(coro_bus_result_value(r),NULL);
 	if(!text||strcmp(text,"after yield"))return -EIO;
@@ -195,7 +199,7 @@ static int root(void*arg){
 	if(pipe2(pipe,0)<0)return -errno;
 	value=ipcbus_value_fd(pipe[0]);
 	if(!value)return -ENOMEM;
-	if(coro_bus_call(bus,"/test/coroutine","Echo",value,coro_now()+100000000,&r)<0)return -errno;
+	if(coro_bus_call(bus,"/test/coroutine","Echo",value,CORO_NEVER,&r)<0)return -errno;
 	ipcbus_value_free(value);
 	int received=ipcbus_view_take_fd(coro_bus_result_value(r));
 	if(received<0)return -EIO;
@@ -210,7 +214,7 @@ static int root(void*arg){
 	r=retained;
 	coro_bus_result_release(r);
 	close(received);close(pipe[0]);close(pipe[1]);
-	if(coro_bus_call(bus,"/test/coroutine","DumpCoroutines",NULL,coro_now()+100000000,&r)<0)return -errno;
+	if(coro_bus_call(bus,"/test/coroutine","DumpCoroutines",NULL,CORO_NEVER,&r)<0)return -errno;
 	if(!ipcbus_view_count(coro_bus_result_value(r)))return -EIO;
 	coro_bus_result_release(r);
 	coro_scope_close(methods);

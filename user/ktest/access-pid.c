@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include<tests/wait.h>
 #include<errno.h>
 #include<fcntl.h>
 #include<poll.h>
@@ -33,7 +34,7 @@ static bool child_pidfd_matches(bool cloning){
 	close(gate[1]);
 	if(child>0)good=waitpid((pid_t)child,&status,0)==child&&
 		WIFEXITED(status)&&WEXITSTATUS(status)==7&&good;
-	good=pidfd>=0&&poll(&watch,1,100)==1&&(watch.revents&POLLIN)&&good;
+	good=pidfd>=0&&test_wait_poll(&watch,1,-1)==1&&(watch.revents&POLLIN)&&good;
 	if(pidfd>=0)close(pidfd);
 	return good;
 }

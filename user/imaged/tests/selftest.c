@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
+#include<tests/wait.h>
 #include"../imaged.h"
 #include<gui/bus.h>
 #include<gui/image-client.h>
@@ -19,7 +20,6 @@
 /* Not the selftest's own name: the extensionless fixture is written to SELFTEST_FILE itself. */
 #define SELFTEST_FILE "/tmp/imaged-fixture"
 /* How many waits of 100 ms the daemon may take to come up. */
-#define SELFTEST_UP_WAITS 50U
 
 static unsigned failures;
 
@@ -435,7 +435,7 @@ static void server_up(int bus,int watch,const ipcbus_message*message,void*userda
 static bool server_wait(int bus){
 	bool up=false;
 	int watch=ipcbus_watch_method(bus,SELFTEST_PATH,"Stats",server_up,&up);
-	for(unsigned wait=0;watch>=0&&!up&&wait<SELFTEST_UP_WAITS;wait++)(void)ipcbus_poll(bus,100);
+	test_wait_while(watch>=0&&!up)(void)ipcbus_poll(bus,100);
 	if(watch>=0)(void)ipcbus_close(watch);
 	return up;
 }
@@ -520,7 +520,7 @@ static void test_malformed_server(void){
 		(void)close(ready[1]);
 		for(;;){
 			struct pollfd readyfd={.fd=bus,.events=POLLIN};
-			if(poll(&readyfd,1,1000)<0){
+			if(test_wait_poll(&readyfd,1,-1)<0){
 				if(errno==EINTR)continue;
 				break;
 			}

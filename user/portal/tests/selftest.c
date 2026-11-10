@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include<tests/wait.h>
 #include"../portal.h"
 #include"../../gui/tests/window-fake.h"
 #include"../../notification/notification-private.h"
@@ -444,7 +445,7 @@ static void chooser_peer_denied(int bus){
 			result.error=errno;
 			(void)write(pipefd[1],&result,sizeof(result));_exit(2);
 		}
-		ipcbus_set_timeout(client,1000);
+		ipcbus_set_timeout(client,TEST_WAIT_MS);
 		struct gui_file_chooser_options options={
 			.mode=GUI_FILE_CHOOSER_FOLDER,.title="Choose fixture",
 			.current_folder=chooser_private_path,
@@ -452,7 +453,7 @@ static void chooser_peer_denied(int bus){
 		memset(&chooser_result,0,sizeof(chooser_result));chooser_result.fd=-1;
 		call=gui_file_chooser_request(client,&options,chooser_done,&chooser_result);
 		if(!call)result.error=errno;
-		for(unsigned i=0;i<40&&!chooser_result.done;i++)ipcbus_poll(client,20);
+		test_wait_while(!chooser_result.done)ipcbus_poll(client,100);
 		result.error=chooser_result.error,result.fd=chooser_result.fd;
 		ipcbus_destroy(client);
 		(void)write(pipefd[1],&result,sizeof(result));
@@ -460,7 +461,7 @@ static void chooser_peer_denied(int bus){
 	}
 	close(pipefd[1]);
 	ready=(struct pollfd){.fd=pipefd[0],.events=POLLIN};
-	for(unsigned i=0;i<80&&!ready.revents;i++){
+	test_wait_while(!ready.revents){
 		pump(bus);
 		if(poll(&ready,1,0)<0)break;
 	}
@@ -572,7 +573,7 @@ static void operator_access(void){
 		if(setgid(1001)<0||setuid(1001)<0)_exit(1);
 		int client=ipcbus_create();
 		if(client<0)_exit(2);
-		ipcbus_set_timeout(client,1000);
+		ipcbus_set_timeout(client,TEST_WAIT_MS);
 		const char*methods[]={"TestInspect","TestAnswer"};
 		for(unsigned i=0;i<2;i++){
 			ipcbus_result result={0};
@@ -765,7 +766,7 @@ static void secret_storage(void){
 			char*const args[]={"/bin/confd",NULL};unsetenv("ESYSMGR_STARTUP_FD");
 			execv(args[0],args);_exit(127);
 		}
-		for(unsigned i=0;i<50&&!up;i++)ipcbus_poll(bus,100);
+		test_wait_while(!up)ipcbus_poll(bus,100);
 	}
 	check(up,"trusted-key store service starts");
 	if(watch>=0)ipcbus_close(watch);

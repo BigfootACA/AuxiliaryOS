@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
+#include<tests/wait.h>
 #include"../bootmgrd.h"
 #include<efi/efi_types.h>
 #include<errno.h>
@@ -11,7 +12,6 @@
 #define TEST_PATH "/test/bootmgr"
 #define TEST_DEVICES "/test/bootmgr-devices"
 #define TEST_EFI "/test/bootmgr-efi"
-#define TEST_STEPS 50U
 
 static const uint8_t global_guid[16]={0x61,0xdf,0xe4,0x8b,0xca,0x93,0xd2,0x11,
 	0xaa,0x0d,0x00,0xe0,0x98,0x03,0x2b,0x8c};
@@ -219,9 +219,9 @@ static int read_entries(bootmenu_list*list,uint64_t*generation){
 	return r;
 }
 
-/* Steps the daemon until its entries reach generation, or it gives up. */
+/* Steps the daemon until its entries reach generation. */
 static uint64_t wait_generation(uint64_t wanted){
-	for(unsigned step=0;step<TEST_STEPS&&server.generation<wanted;step++)(void)bootmgrd_step(&server,20);
+	test_wait_while(server.generation<wanted)if(bootmgrd_step(&server,-1)<0)break;
 	return server.generation;
 }
 
@@ -284,7 +284,7 @@ static call_reply call(const char*method,const char*id){
 		reply.done=true,reply.status=-errno;
 		return reply;
 	}
-	for(unsigned step=0;step<TEST_STEPS*4U&&!reply.done;step++){
+	test_wait_while(!reply.done){
 		(void)bootmgrd_step(&server,20);
 		(void)ipcbus_poll(client,0);
 	}
@@ -341,7 +341,7 @@ static call_reply set_efi(const efi_write*write){
 	r=ipcbus_call_method_async_writer(client,TEST_PATH,"EfiSetVariable",&writer,0,on_reply,&reply);
 	ipcbus_writer_fini(&writer);
 	if(r<0)reply.done=true,reply.status=-errno;
-	for(unsigned step=0;step<TEST_STEPS*4U&&!reply.done;step++){
+	test_wait_while(!reply.done){
 		(void)bootmgrd_step(&server,20);
 		(void)ipcbus_poll(client,0);
 	}
@@ -414,7 +414,11 @@ static void test_boot(void){
 	ipcbus_value*event=ipcbus_value_int(1);
 	check(event&&ipcbus_send_channel(efi_changed,event)==0,"the kernel announces it");
 	ipcbus_value_free(event);
-	for(unsigned step=0;step<TEST_STEPS&&state==1;step++)(void)bootmgrd_step(&server,20);
+	test_wait_while(state==1){
+		if(bootmgrd_step(&server,0)<0)break;
+		if(!runtime_summary(&state,&result))break;
+		ipcbus_result_release(client,&result);
+	}
 	state=0;
 	check(runtime_summary(&state,&result)&&state==2,"and bootmgrd refreshes what it publishes");
 	ipcbus_result_release(client,&result);

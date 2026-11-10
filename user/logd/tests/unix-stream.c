@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include<tests/wait.h>
 #include<stdbool.h>
 #include<errno.h>
 #include<fcntl.h>

@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include<tests/wait.h>
 #include"../bootmgrd.h"
 #include<errno.h>
+#include<poll.h>
 #include<signal.h>
 #include<stdio.h>
 #include<string.h>
@@ -28,8 +30,7 @@ int __wrap_ipcbus_create_method(int bus,const char*path,const char*name,
 		if(shared->permissive)(void)ipcbus_chmod(handle,0777);
 		/* Let callers queue before registration returns to the daemon. */
 		__atomic_store_n(&shared->phase,phase,__ATOMIC_RELEASE);
-		for(unsigned i=0;i<1000&&
-			__atomic_load_n(&shared->attempts,__ATOMIC_ACQUIRE)<phase*32;i++)
+		test_wait_while(__atomic_load_n(&shared->attempts,__ATOMIC_ACQUIRE)<phase*32)
 			usleep(1000);
 	}
 	return handle;
@@ -65,8 +66,9 @@ static int attacker(void){
 		0xaa,0x0d,0x00,0xe0,0x98,0x03,0x2b,0x8c};
 	int bus;
 	if(setgroups(0,NULL)||setgid(1001)||setuid(1001)||(bus=ipcbus_create())<0)return 1;
+	ipcbus_set_timeout(bus,TEST_WAIT_MS);
 	for(unsigned phase=1;phase<=2;phase++){
-		while(__atomic_load_n(&shared->phase,__ATOMIC_ACQUIRE)<phase)usleep(1000);
+		test_wait_while(__atomic_load_n(&shared->phase,__ATOMIC_ACQUIRE)<phase)usleep(1000);
 		for(unsigned i=0;i<32;i++){
 			ipcbus_writer writer;
 			ipcbus_writer_init(&writer,NULL,0);
@@ -90,7 +92,7 @@ static int attacker(void){
 			__atomic_add_fetch(&shared->attempts,1,__ATOMIC_RELEASE);
 		}
 	}
-	while(!__atomic_load_n(&shared->stop,__ATOMIC_ACQUIRE))(void)ipcbus_poll(bus,10);
+	test_wait_while(!__atomic_load_n(&shared->stop,__ATOMIC_ACQUIRE))(void)ipcbus_poll(bus,10);
 	(void)ipcbus_destroy(bus);
 	return 0;
 }
@@ -110,11 +112,15 @@ int main(void){
 		if((pid=fork())<0)return 1;
 		if(!pid)_exit(attacker());
 		int r=bootmgrd_open(&server,TEST_PATH,&ops);
-		if(!r)for(unsigned i=0;i<100;i++)(void)bootmgrd_step(&server,1);
+		if(!r)while(__atomic_load_n(&shared->attempts,__ATOMIC_ACQUIRE)<64)
+			if(bootmgrd_step(&server,0)<0){r=-1;break;}
+		struct pollfd queued={.fd=server.bus,.events=POLLIN};
+		test_wait_while(!r&&poll(&queued,1,0)>0)
+			if(bootmgrd_step(&server,0)<0)r=-1;
 		__atomic_store_n(&shared->stop,1,__ATOMIC_RELEASE);
 		pid_t done=0;
-		if(!r)for(unsigned i=0;i<1000&&!(done=waitpid(pid,&status,WNOHANG));i++)
-			(void)bootmgrd_step(&server,1);
+		test_wait_while(!r&&!(done=test_waitpid(pid,&status,WNOHANG)))
+			if(bootmgrd_step(&server,1)<0)r=-1;
 		if(done!=pid)(void)kill(pid,SIGKILL);
 		if(done!=pid)while(waitpid(pid,&status,0)<0&&errno==EINTR);
 		bool ok=!r&&WIFEXITED(status)&&!WEXITSTATUS(status)&&shared->attempts==64&&

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
+#include<tests/wait.h>
 #include<aux/efi.h>
 #include<ipcbus.h>
 #include<errno.h>
@@ -34,7 +35,7 @@ static void changed(int bus,int handle,const ipcbus_message*message,void*priv){
 }
 
 static bool event_wait(int bus,bool*seen){
-	for(unsigned i=0;i<10&&!*seen;i++)if(ipcbus_poll(bus,500)<0)return false;
+	test_wait_while(!*seen)if(ipcbus_poll(bus,100)<0)return false;
 	return *seen;
 }
 

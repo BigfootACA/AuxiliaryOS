@@ -47,9 +47,8 @@ static pid_t backend(int mode){
 static char backend_stop(pid_t child){
 	int status;
 	char answer=0;
-	struct pollfd pollfd={.fd=reply_fd,.events=POLLIN};
-	if(reply_fd>=0&&poll(&pollfd,1,1000)>0)(void)read(reply_fd,&answer,1);
 	if(child>0){kill(child,SIGTERM);waitpid(child,&status,0);}
+	if(reply_fd>=0)(void)read(reply_fd,&answer,1);
 	if(reply_fd>=0)close(reply_fd);
 	reply_fd=-1;return answer;
 }

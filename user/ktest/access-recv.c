@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include<tests/wait.h>
 #include<errno.h>
 #include<fcntl.h>
 #include<stdbool.h>
@@ -20,17 +21,9 @@ typedef struct recv_fixture{
 	bool sent;
 }recv_fixture;
 
-static uint64_t recv_time(void){
-	struct timespec now;
-	clock_gettime(CLOCK_MONOTONIC,&now);
-	return (uint64_t)now.tv_sec*1000+now.tv_nsec/1000000;
-}
-
 static void*recv_sender(void*opaque){
 	recv_fixture*fixture=opaque;
-	uint64_t deadline=recv_time()+2000;
 	while(__atomic_load_n((uint32_t*)fixture->output,__ATOMIC_ACQUIRE)){
-		if(recv_time()>=deadline)return NULL;
 		usleep(1000);
 	}
 	if(mprotect(fixture->output,4096,PROT_NONE))return NULL;
@@ -75,7 +68,7 @@ static void test_access_recv(void){
 	if(pthread_create(&sender,NULL,recv_sender,&fixture))goto out;
 	ready=true;
 	struct ipcbus_recv_args args={.ents=(uintptr_t)fixture.output,
-		.ents_cap=1,.timeout_ms=2500};
+		.ents_cap=1,.timeout_ms=TEST_WAIT_MS};
 	int result=ipcbus_sys_recv(bus,&args),error=errno;
 	pthread_join(sender,NULL);
 	(void)mprotect(fixture.output,4096,PROT_READ|PROT_WRITE);

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
+#include<tests/wait.h>
 #include"../settings-private.h"
 #include"../preferences.h"
 #include"../menu.h"
@@ -161,7 +162,7 @@ static int mock_connect_owner(int ready_fd,int result_fd){
 	if((bus=ipcbus_create())<0||
 		(method=ipcbus_create_method(bus,SETTINGS_KERNEL_ROOT "/wireless/wlan0","Connect",
 			mock_connect,NULL))<0||write(ready_fd,&ready,1)!=1)goto done;
-	for(unsigned wait=0;wait<100U&&connect_capture_count<CONNECT_CAPTURE_MAX;wait++)
+	test_wait_while(connect_capture_count<CONNECT_CAPTURE_MAX)
 		if(ipcbus_poll(bus,100)<0)goto done;
 	if(connect_capture_count!=CONNECT_CAPTURE_MAX)goto done;
 	if(write(result_fd,connect_captures,sizeof(connect_captures))!=
@@ -1046,7 +1047,7 @@ static int smbios_method(const char*name,const char*path){
 		args=ipcbus_value_map();
 		if(args)ipcbus_value_set(args,"path",ipcbus_value_string(path));
 	}
-	result.timeout_ms=5000;
+	result.timeout_ms=TEST_WAIT_MS;
 	if(bus<0||ipcbus_call_method(bus,"/kernel/firmware/smbios",name,args,&result)<0)return -1;
 	status=result.status;
 	ipcbus_result_release(bus,&result);

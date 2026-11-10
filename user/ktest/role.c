@@ -2,6 +2,7 @@
 /*
  * System-role credentials and their exec-time transitions.
  */
+#include<tests/wait.h>
 #include<defines.h>
 #include<errno.h>
 #include<fcntl.h>
@@ -249,7 +250,7 @@ static int service_role_probe(const char *unit, const char *output)
 	ipcbus_value_set(args, "name", ipcbus_value_string(unit));
 	if (ipcbus_call_method(bus, "/system/esysmgr", "Start", args, &reply) < 0 || reply.status < 0)
 		goto out;
-	for (unsigned int attempt = 0; attempt < 200; attempt++) {
+	test_wait_loop_state("role probe publishes its PID","path=%s result=%d",output,result) {
 		result = role_probe_pid(output);
 		if (result >= 0)
 			break;

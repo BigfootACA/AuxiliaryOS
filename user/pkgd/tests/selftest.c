@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include<tests/wait.h>
 #include<pkgd/manifest.h>
 #include"../pkgd.h"
 #include<conf.h>
@@ -590,7 +591,7 @@ static bool prompt_find(const char*title,const char*body,pid_t child,
 		if(finished&&__atomic_load_n(finished,__ATOMIC_ACQUIRE))return false;
 		int bus=ipcbus_create();ipcbus_result reply={0};
 		if(bus>=0){
-			ipcbus_set_timeout(bus,1000);
+			ipcbus_set_timeout(bus,TEST_WAIT_MS);
 			if(ipcbus_call_method(bus,"/system/portal","TestInspect",NULL,&reply)>=0&&reply.status>=0){
 				for(size_t i=0;i<ipcbus_view_count(reply.value);i++){
 					ipcbus_view item=ipcbus_view_at(reply.value,i),request=ipcbus_view_get(item,"request");

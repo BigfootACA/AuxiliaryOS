@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include<tests/wait.h>
 #include<coro.h>
 #include<fcntl.h>
 #include<netinet/in.h>
@@ -10,8 +11,6 @@
 #include"tests.h"
 
 #define TELNET_TEST_CLIENTS 128
-#define TELNET_RECONNECT_ATTEMPTS 1000
-#define TELNET_MARKER_ATTEMPTS 5000
 
 typedef struct telnet_marker{
 	int fd;
@@ -60,12 +59,11 @@ static int connect_client(uint16_t port){
 }
 
 static int connect_retry(uint16_t port){
-	for(unsigned i=0;i<TELNET_RECONNECT_ATTEMPTS;i++){
+	test_wait_loop_state("telnet client connects to its listener","port=%u connected=0",(unsigned)port){
 		int fd=connect_client(port);
 		if(fd>=0)return fd;
 		usleep(10000);
 	}
-	return -1;
 }
 
 static int send_marker(int fd,const char*text,size_t length){
@@ -92,7 +90,7 @@ static int clients_ready(int*clients,unsigned count,unsigned generation,
 		if(send_marker(clients[i],markers[i].text,markers[i].length)<0)
 			markers[i].failed=true,remaining--;
 	}
-	for(unsigned attempt=0;attempt<TELNET_MARKER_ATTEMPTS&&remaining;attempt++){
+	test_wait_while(remaining){
 		struct pollfd events[TELNET_TEST_CLIENTS];
 		unsigned active=0;
 		for(unsigned i=0;i<count;i++){
@@ -100,7 +98,7 @@ static int clients_ready(int*clients,unsigned count,unsigned generation,
 			events[active++]=(struct pollfd){.fd=markers[i].fd,.events=POLLIN};
 		}
 		int ready=poll(events,active,10);
-		if(ready<0&&errno==EINTR){attempt--;continue;}
+		if(ready<0&&errno==EINTR)continue;
 		if(ready<=0)continue;
 		for(unsigned n=0;n<active;n++){
 			if(!(events[n].revents&(POLLIN|POLLHUP|POLLERR)))continue;
@@ -194,7 +192,7 @@ int test_telnetd(void){
 		execv(argv[0],argv);
 		_exit(127);
 	}
-	for(unsigned i=0;i<200;i++){
+	test_wait_loop_state("telnet server accepts connections or exits","pid=%d listening=%u",child,(unsigned)listening){
 		pid_t exited=waitpid(child,&status,WNOHANG);
 		if(exited==child)break;
 		int socket=connect_client(ntohs(address.sin_port));
@@ -215,7 +213,7 @@ int test_telnetd(void){
 	for(unsigned i=0;i<TELNET_TEST_CLIENTS;i++)close(clients[i]);
 	fd=-1;
 	int replacement_ready=0;
-	for(unsigned i=0;i<TELNET_RECONNECT_ATTEMPTS&&fd<0;i++){
+	test_wait_while(fd<0){
 		usleep(10000);
 		fd=connect_client(ntohs(address.sin_port));
 		if(fd>=0){
