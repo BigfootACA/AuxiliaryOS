@@ -78,6 +78,21 @@ static bool valid(avl_root*root,tree_item*items,const bool*present){
 	return state.valid&&state.count==expected;
 }
 
+static unsigned int successor_case(avl_root*root,bool direct){
+	for(avl_node*node=root->node;node;){
+		tree_item*item=container_of(node,tree_item,node);
+
+		if(node->left&&node->right){
+			avl_node*successor=node->right;
+
+			while(successor->left)successor=successor->left;
+			if((successor==node->right)==direct)return item->key;
+		}
+		node=node->left?:node->right;
+	}
+	return UINT_MAX;
+}
+
 static void insert(avl_root*root,tree_item*item){
 	avl_node**link=&root->node,*parent=NULL;
 	while(*link){
@@ -86,6 +101,17 @@ static void insert(avl_root*root,tree_item*item){
 		link=item->key<current->key?&parent->left:&parent->right;
 	}
 	avl_insert(root,&item->node,parent,link);
+}
+
+static void set_node(avl_node*node,avl_node*parent,avl_node*left,
+		     avl_node*right,unsigned int height){
+	*node=(avl_node){.left=left,.right=right,.parent=parent,.height=height};
+}
+
+static bool node_is(avl_node*node,avl_node*parent,avl_node*left,
+		    avl_node*right,unsigned int height){
+	return node->parent==parent&&node->left==left&&node->right==right&&
+		node->height==height;
 }
 
 static unsigned key_at(tree_pattern pattern,unsigned index){
@@ -131,6 +157,125 @@ static void mixed_case(tree_item*items){
 	check(!root.node,"mixed-operation cleanup leaves no root or owned nodes");
 }
 
+static void successor_cases(tree_item*items){
+	avl_root root={0};
+	bool present[TREE_ITEMS]={0};
+	uint32_t random=UINT32_C(0xa53c19e7);
+	bool direct_seen=false,nested_seen=false;
+
+	for(unsigned int iteration=0;iteration<8192;iteration++){
+		random=random*UINT32_C(1664525)+UINT32_C(1013904223);
+		unsigned int key=(random>>16)&(TREE_ITEMS-1U);
+
+		if(present[key])avl_erase(&root,&items[key].node);
+		else insert(&root,items+key);
+		present[key]=!present[key];
+		if(!check(valid(&root,items,present),
+			  "random AVL operation preserves all structural invariants"))
+			return;
+		unsigned int selected=successor_case(&root,iteration&1U);
+
+		if(selected!=UINT_MAX){
+			if(iteration&1U)direct_seen=true;
+			else nested_seen=true;
+			avl_erase(&root,&items[selected].node);
+			present[selected]=false;
+			if(!check(valid(&root,items,present),
+				  "two-child erase preserves every AVL invariant"))
+				return;
+		}
+	}
+	check(direct_seen,"two-child erase covers a successor that is its direct right child");
+	check(nested_seen,"two-child erase covers a successor reached below its right child");
+	for(unsigned int key=0;key<TREE_ITEMS;key++)if(present[key])
+		avl_erase(&root,&items[key].node);
+	check(!root.node,"two-child successor cleanup leaves no root");
+}
+
+static void left_inner_rotation_case(tree_item*items){
+	avl_root root={0};
+	bool present[TREE_ITEMS]={0};
+	avl_node*root_node=&items[10].node,*left=&items[5].node;
+	avl_node*left_left=&items[2].node,*left_right=&items[7].node;
+	avl_node*left_right_left=&items[6].node;
+	avl_node*left_right_right=&items[8].node;
+	avl_node*right=&items[15].node,*right_left=&items[12].node;
+
+	set_node(left_left,left,NULL,NULL,1);
+	set_node(left_right_left,left_right,NULL,NULL,1);
+	set_node(left_right_right,left_right,NULL,NULL,1);
+	set_node(left_right,left,left_right_left,left_right_right,2);
+	set_node(left,root_node,left_left,left_right,3);
+	set_node(right_left,right,NULL,NULL,1);
+	set_node(right,root_node,right_left,NULL,2);
+	set_node(root_node,NULL,left,right,4);
+	root.node=root_node;
+	for(unsigned int key=0;key<TREE_ITEMS;key++)
+		present[key]=key==2||key==5||key==6||key==7||key==8||
+			key==10||key==12||key==15;
+	check(valid(&root,items,present),
+	      "left inner-rotation fixture starts as a valid AVL tree");
+	avl_erase(&root,&items[12].node);
+	present[12]=false;
+	check(
+		root.node==&items[7].node&&
+		node_is(root.node,NULL,&items[5].node,&items[10].node,3)&&
+		node_is(&items[5].node,&items[7].node,&items[2].node,&items[6].node,2)&&
+		node_is(&items[10].node,&items[7].node,&items[8].node,&items[15].node,2)&&
+		node_is(&items[2].node,&items[5].node,NULL,NULL,1)&&
+		node_is(&items[6].node,&items[5].node,NULL,NULL,1)&&
+		node_is(&items[8].node,&items[10].node,NULL,NULL,1)&&
+		node_is(&items[15].node,&items[10].node,NULL,NULL,1)&&
+		valid(&root,items,present),
+		"left inner-heavy erase performs the expected double rotation"
+	);
+}
+
+static void right_inner_rotation_case(tree_item*items){
+	avl_root root={0};
+	bool present[TREE_ITEMS]={0};
+	avl_node*root_node=&items[10].node,*left=&items[5].node;
+	avl_node*right=&items[15].node;
+	avl_node*right_left=&items[13].node,*right_right=&items[18].node;
+	avl_node*right_left_left=&items[12].node;
+	avl_node*right_left_right=&items[14].node;
+	avl_node*left_right=&items[2].node;
+
+	set_node(left_right,left,NULL,NULL,1);
+	set_node(left,root_node,left_right,NULL,2);
+	set_node(right_left_left,right_left,NULL,NULL,1);
+	set_node(right_left_right,right_left,NULL,NULL,1);
+	set_node(right_left,right,right_left_left,right_left_right,2);
+	set_node(right_right,right,NULL,NULL,1);
+	set_node(right,root_node,right_left,right_right,3);
+	set_node(root_node,NULL,left,right,4);
+	root.node=root_node;
+	for(unsigned int key=0;key<TREE_ITEMS;key++)
+		present[key]=key==2||key==5||key==10||key==12||key==13||
+			key==14||key==15||key==18;
+	check(valid(&root,items,present),
+	      "right inner-rotation fixture starts as a valid AVL tree");
+	avl_erase(&root,&items[2].node);
+	present[2]=false;
+	check(
+		root.node==&items[13].node&&
+		node_is(root.node,NULL,&items[10].node,&items[15].node,3)&&
+		node_is(&items[5].node,&items[10].node,NULL,NULL,1)&&
+		node_is(&items[10].node,&items[13].node,&items[5].node,&items[12].node,2)&&
+		node_is(&items[12].node,&items[10].node,NULL,NULL,1)&&
+		node_is(&items[14].node,&items[15].node,NULL,NULL,1)&&
+		node_is(&items[15].node,&items[13].node,&items[14].node,&items[18].node,2)&&
+		node_is(&items[18].node,&items[15].node,NULL,NULL,1)&&
+		valid(&root,items,present),
+		"right inner-heavy erase performs the expected double rotation"
+	);
+}
+
+static void inner_rotation_cases(tree_item*items){
+	left_inner_rotation_case(items);
+	right_inner_rotation_case(items);
+}
+
 static int avltree_selftest(void){
 	passed=failed=0;
 	tree_item*items=calloc(TREE_ITEMS,sizeof(*items));
@@ -138,6 +283,10 @@ static int avltree_selftest(void){
 	for(unsigned i=0;i<TREE_ITEMS;i++)items[i].key=i;
 	bool healthy=true;
 	for(tree_pattern pattern=TREE_ASCENDING;pattern<TREE_PATTERNS&&healthy;pattern++)healthy=ordered_case(items,pattern);
+	if(healthy){
+		successor_cases(items);
+		inner_rotation_cases(items);
+	}
 	if(healthy)mixed_case(items);
 	free(items);
 	log_info("AVL tree self test done: %u passed, %u failed",passed,failed);
