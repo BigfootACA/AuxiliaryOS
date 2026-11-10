@@ -791,9 +791,20 @@ out:
 typedef struct b10_futex_state{
 	mm_struct*mm;
 	uintn_t address;
-	uintn_t timeout;
 	int result;
 }b10_futex_state;
+
+static bool b10_wait_futex(task*t){
+	selftest_wait_loop("futex waiter enters its queue or exits"){
+		sched_lock_acquire();
+		bool waiting=t->state==TASK_SLEEP&&t->waiting&&t->waiting->name&&
+			!strcmp(t->waiting->name,"futex");
+		bool ended=t->state==TASK_ZOMBIE;
+		sched_lock_release();
+		if(waiting||ended)return waiting;
+		task_msleep(1);
+	}
+}
 
 static int b10_futex_worker(void*argument){
 	b10_futex_state*state=argument;
@@ -802,7 +813,7 @@ static int b10_futex_worker(void*argument){
 	current->mm=mm_ref(state->mm);
 	if(!current->mm)return ENOMEM;
 	state->result=(int)syscall_dispatch(
-		SYS_futex,state->address,FUTEX_WAIT,0,state->timeout,0,0
+		SYS_futex,state->address,FUTEX_WAIT,0,0,0,0
 	);
 	current->mm=NULL;
 	mm_unref(state->mm);
@@ -813,13 +824,13 @@ static int b10_futex_waker(void*argument){
 	b10_futex_state*state=argument;
 	task*current=task_current();
 	if(!current||!state->mm)return EINVAL;
+	mm_struct*saved=current->mm;
 	current->mm=mm_ref(state->mm);
-	if(!current->mm)return ENOMEM;
-	task_msleep(5);
+	if(!current->mm){current->mm=saved;return ENOMEM;}
 	state->result=(int)syscall_dispatch(
 		SYS_futex,state->address,FUTEX_WAKE,1,0,0,0
 	);
-	current->mm=NULL;
+	current->mm=saved;
 	mm_unref(state->mm);
 	return 0;
 }
@@ -830,10 +841,6 @@ static int b10_futex_test(void){
 	bool waiter_started=false,waker_started=false;
 	file*backing=NULL;
 	int32_t zero=0;
-	struct user_timespec{
-		int64_t sec;
-		int64_t nsec;
-	}timeout={.sec=0,.nsec=200000000};
 	int code;
 	unsigned failures=0;
 	if(shmem_file_create("b10-futex",PAGE_SIZE*2,FILE_READ|FILE_WRITE,&backing))
@@ -851,9 +858,7 @@ static int b10_futex_test(void){
 		log_error("FAIL: cannot create shared futex mappings");
 		goto out;
 	}
-	waiter.timeout=waiter.address+0x100;
-	if(mm_write_user(waiter.mm,waiter.address,&zero,sizeof(zero))||
-		mm_write_user(waiter.mm,waiter.timeout,&timeout,sizeof(timeout))){
+	if(mm_write_user(waiter.mm,waiter.address,&zero,sizeof(zero))){
 		failures++;
 		log_error("FAIL: cannot populate the shared futex word");
 		goto out;
@@ -868,7 +873,11 @@ static int b10_futex_test(void){
 		goto out;
 	}
 	waiter_started=true;
-	task_msleep(20);
+	if(!b10_wait_futex(waiter_task)){
+		failures++;
+		log_error("FAIL: shared futex waiter never entered its queue");
+		goto out;
+	}
 	if(task_start(waker_task)){
 		failures++;
 		log_error("FAIL: cannot start the shared futex waker");
@@ -887,8 +896,11 @@ static int b10_futex_test(void){
 	}else b10_passed++;
 out:
 	if(waiter_task){
-		if(waiter_started)task_join(waiter_task,&code);
-		else task_free(waiter_task);
+		if(waiter_started){
+			b10_futex_state release=waiter;
+			(void)b10_futex_waker(&release);
+			selftest_task_join(waiter_task,&code);
+		}else task_free(waiter_task);
 	}
 	if(waker_task){
 		if(waker_started)task_join(waker_task,&code);
@@ -942,10 +954,6 @@ static int b10_futex_identity_test(void){
 	file*first_root=NULL,*second_root=NULL;
 	file*first_file=NULL,*second_file=NULL;
 	int32_t zero=0;
-	struct user_timespec{
-		int64_t sec;
-		int64_t nsec;
-	}timeout={.sec=0,.nsec=50000000};
 	int code,r;
 	unsigned failures=0;
 	r=b10_tmpfs_futex_file(&first_fs,&first_root,&first_file);
@@ -973,9 +981,7 @@ static int b10_futex_identity_test(void){
 		log_error("FAIL: cannot map the two tmpfs futex files");
 		goto out;
 	}
-	waiter.timeout=waiter.address+0x100;
-	if(mm_write_user(waiter.mm,waiter.address,&zero,sizeof(zero))||
-		mm_write_user(waiter.mm,waiter.timeout,&timeout,sizeof(timeout))){
+	if(mm_write_user(waiter.mm,waiter.address,&zero,sizeof(zero))){
 		failures++;
 		log_error("FAIL: cannot populate the tmpfs futex word");
 		goto out;
@@ -994,27 +1000,36 @@ static int b10_futex_identity_test(void){
 		goto out;
 	}
 	waiter_started=true;
-	task_msleep(20);
+	if(!b10_wait_futex(waiter_task)){
+		failures++;
+		log_error("FAIL: identity futex waiter never entered its queue");
+		goto out;
+	}
 	if(task_start(waker_task)){
 		failures++;
 		log_error("FAIL: cannot start the tmpfs futex waker");
 		goto out;
 	}
 	waker_started=true;
-	task_join(waiter_task,&code);
-	waiter_task=NULL;
-	waiter_started=false;
 	task_join(waker_task,&code);
 	waker_task=NULL;
 	waker_started=false;
-	if(waiter.result!=-ETIMEDOUT||waker.result!=0){
+	b10_futex_state release=waiter;
+	int released=b10_futex_waker(&release);
+	selftest_task_join(waiter_task,&code);
+	waiter_task=NULL;
+	waiter_started=false;
+	if(waiter.result||waker.result||released||release.result!=1){
 		failures++;
 		log_error("FAIL: equal inode numbers on different filesystems share a futex");
 	}else b10_passed++;
 out:
 	if(waiter_task){
-		if(waiter_started)task_join(waiter_task,&code);
-		else task_free(waiter_task);
+		if(waiter_started){
+			b10_futex_state release=waiter;
+			(void)b10_futex_waker(&release);
+			selftest_task_join(waiter_task,&code);
+		}else task_free(waiter_task);
 	}
 	if(waker_task){
 		if(waker_started)task_join(waker_task,&code);
