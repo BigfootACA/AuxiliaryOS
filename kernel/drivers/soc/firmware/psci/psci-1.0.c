@@ -1,4 +1,7 @@
 #include"psci-firmware.h"
+#if defined(__aarch64__)
+#include<mitigations.h>
+#endif
 
 static void psci_init_smccc(psci_ctx*psci){
 	uint32_t ver=ARM_SMCCC_VERSION_1_0;
@@ -28,6 +31,9 @@ static int psci_probe_1_0(psci_ctx*ctx){
 		e_dev_err(EINVAL,ctx->dev,"conflict psci version");
 	psci_init_smccc(ctx);
 	psci_init_features(ctx);
+	#if defined(__aarch64__)
+	arm64_mitigations_init();
+	#endif
 	RET(0);
 }
 

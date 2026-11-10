@@ -6,6 +6,9 @@
 #include<call.h>
 #include<smccc.h>
 #include "smccc-private.h"
+#if defined(__aarch64__)
+#include<mitigations.h>
+#endif
 
 static uint32_t smccc_version=ARM_SMCCC_VERSION_1_0;
 static arm_call_method smccc_conduit=arm_call_method_unknown;
@@ -20,6 +23,10 @@ static void arm_smccc_invoke_probe(u32 function, u32 argument,
 
 void arm_smccc_version_init(uint32_t version,arm_call_method conduit){
 	smccc_version=version,smccc_conduit=conduit;
+	#if defined(__aarch64__)
+	/* PSCI may be probed after the boot CPU first ran mitigation detection. */
+	arm64_mitigations_cpu_init();
+	#endif
 	arm_smccc_probe_soc_id(version, conduit, arm_smccc_invoke_probe,
 			       &smccc_soc_id_version, &smccc_soc_id_revision);
 }

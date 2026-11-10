@@ -41,6 +41,7 @@
 #include<kernel/core/irq.h>
 #include<kernel/task/syscall.h>
 #include<kernel/task/exec.h>
+#include<mitigations.h>
 #include<mmu.h>
 #include<reference/mair.h>
 
@@ -397,6 +398,7 @@ static void exception_exit_to_user(cpu_context*ctx){
 	 */
 	signal_deliver(ctx);
 	signal_restore_deferred_mask(task_current());
+	arm64_spectre_exit(&ctx->arm64.spsr);
 }
 
 bool arm64_trap_timing;
@@ -420,6 +422,8 @@ static void trap_timing_account(uint64_t start,uint64_t dispatched){
 }
 
 void trap_handler(exception_type type,cpu_context*ctx){
+	if((type&EXC_EL_MASK)==EXC_EL_LOW&&ctx&&ctx->arch==ARCH_ARM64)
+		arm64_spectre_entry(&ctx->arm64.spsr);
 	if((type&EXC_EL_MASK)==EXC_EL_LOW)arch_task_user_vector_exit(task_current());
 	/* Only tasks bound to a foreign executable format: blocking syscalls of
 	 * ordinary processes would swamp the per-trap average. */

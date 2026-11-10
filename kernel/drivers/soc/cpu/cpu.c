@@ -35,6 +35,9 @@
 #include<kernel/time/timer.h>
 #include<kernel/task/context.h>
 #include<kernel/task/task.h>
+#if defined(__aarch64__)
+#include<mitigations.h>
+#endif
 #include<kernel/task/task-api.h>
 #include<kernel/core/driver.h>
 #include<kernel/soc/cpu.h>
@@ -203,6 +206,7 @@ void cpus_init_secondary(cpu*cpu){
 	arm_cache_type_note();
 	arm_hwcap_note();
 	arm_cpu_identity_note();
+	arm64_mitigations_cpu_init();
 	#endif
 	log_printf(LOG_INFO,"Booting secondary CPU 0x%010"FMT_HN" [CPUID: %"FMT_HN"]",cpu_num,cpu_id);
 	__atomic_store_n(&cpu->status,CPU_RUNNING,__ATOMIC_RELEASE);
@@ -412,6 +416,10 @@ int cpus_start_all(void){
 	))RET(ENOTSUP);
 	r=cpus_pre_init(&count,&tostart);
 	if(unlikely(r!=0))WARN_RET(r,"CPUs pre init failed: %s",strerror(r));
+	#if defined(__aarch64__)
+	/* PSCI has probed SMCCC by now; a missing conduit is final here. */
+	arm64_mitigations_init();
+	#endif
 	tostart=MIN(tostart,max_boot_cpus?max_boot_cpus-1U:0U);
 	if(count<=0||tostart<=0)RET(0);
 	log_info(

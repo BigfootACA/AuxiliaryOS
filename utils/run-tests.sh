@@ -94,7 +94,7 @@ MACHINE=(-machine "$QEMU_MACHINE" -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU"
 FAILURE_PATTERN='PANIC|Unhandled CPU Exception|Alloc mmu table failed|'\
 'Unexpected kernel behavior|FAIL'
 mkdir -p "$BUILD_DIR"&&LOGDIR="$(mktemp -d "$BUILD_DIR/kernel-tests.XXXXXX")"||{ echo "cannot create log directory in $BUILD_DIR" >&2;exit 2; }
-VALID_GROUPS="all arm64 dvfs gunyah panic early-panic reboot-no-action"
+VALID_GROUPS="all arm64 arm64-mitigation dvfs gunyah panic early-panic reboot-no-action"
 VALID_GROUPS="$VALID_GROUPS virtio ramfb video fork product fileio private busctl"
 VALID_GROUPS="$VALID_GROUPS compress adb kconf esysmgr early-userspace confd httpd"
 VALID_GROUPS="$VALID_GROUPS sh script dlopen gui ff settings regedit bcdedit hive"
@@ -226,6 +226,7 @@ group_runs_case(){
 	fi
 	case "$name" in
 		nettools-smp2)group_runs_case nettools;;
+		arm64-mitigation-smp1|arm64-mitigation-smp4|arm64-mitigation-a72|arm64-mitigation-a710|arm64-mitigation-max)group_runs_case arm64-mitigation;;
 		arm64-register-smp1|arm64-register-smp4|arm64-register-no-pmu)group_runs_case arm64-register;;
 		nomap-smp1|nomap-smp4)group_runs_case nomap;;
 		fork-stress)group_runs_case fork;;
@@ -462,6 +463,11 @@ run_case(){
 	# KVM guests inherit the host CPU, which may predate FEAT_PAN and make
 	# the policy test skip. Run it on a PAN-capable TCG model instead.
 	case "$name" in
+	arm64-mitigation-smp1)cpu_override=cortex-a57;;
+	arm64-mitigation-smp4)cpu_override=cortex-a76;;
+	arm64-mitigation-a72)cpu_override=cortex-a72;;
+	arm64-mitigation-a710)cpu_override=cortex-a710;;
+	arm64-mitigation-max)cpu_override=max;;
 	arm64-pan)cpu_override=cortex-a710;;
 	arm64-pan-feat0)cpu_override=cortex-a53;;
 	arm64-register-no-pmu)cpu_override=cortex-a53,pmu=off;;
@@ -1179,6 +1185,48 @@ for cpus in 1 4;do
 		"ARM64 register policy CPUs: $cpus/$cpus online" \
 		"register policy boot brings every expected CPU online"
 done
+
+run_case "arm64-mitigation-smp1" 1 yes \
+	"loglevel=6 driver_selftest=arm64-mitigation kernel_only_test"
+expect_in "arm64-mitigation-smp1" "$LOGDIR/arm64-mitigation-smp1.log" \
+	'ARM64 mitigation self test done: [1-9][0-9]* passed, 0 failed' \
+	"per-CPU mitigation state boots on a non-SB CPU"
+expect_in "arm64-mitigation-smp1" "$LOGDIR/arm64-mitigation-smp1.log" \
+	'ARM64 mitigation CPUs: 1/1 online, no-SB loops=[1-9]' \
+	"the non-SB BHB loop runs on the only CPU"
+
+run_case "arm64-mitigation-smp4" 4 yes \
+	"loglevel=6 driver_selftest=arm64-mitigation kernel_only_test"
+expect_in "arm64-mitigation-smp4" "$LOGDIR/arm64-mitigation-smp4.log" \
+	'ARM64 mitigation self test done: [1-9][0-9]* passed, 0 failed' \
+	"per-CPU mitigation state boots on SMP"
+expect_in "arm64-mitigation-smp4" "$LOGDIR/arm64-mitigation-smp4.log" \
+	'ARM64 mitigation CPUs: 4/4 online, no-SB loops=[1-9]' \
+	"every secondary publishes its own mitigation state"
+
+run_case "arm64-mitigation-a72" 1 yes \
+	"loglevel=6 driver_selftest=arm64-mitigation kernel_only_test"
+expect_in "arm64-mitigation-a72" "$LOGDIR/arm64-mitigation-a72.log" \
+	'ARM64 mitigation self test done: [1-9][0-9]* passed, 0 failed' \
+	"per-CPU mitigation state boots with an SB-less A72"
+expect_in "arm64-mitigation-a72" "$LOGDIR/arm64-mitigation-a72.log" \
+	'ARM64 mitigation CPUs: 1/1 online, no-SB loops=1' \
+	"the A72 BHB loop uses the non-SB path"
+
+run_case "arm64-mitigation-a710" 1 yes \
+	"loglevel=6 driver_selftest=arm64-mitigation kernel_only_test"
+expect_in "arm64-mitigation-a710" "$LOGDIR/arm64-mitigation-a710.log" \
+	'ARM64 mitigation self test done: [1-9][0-9]* passed, 0 failed' \
+	"per-CPU mitigation state boots with an SB-capable A710"
+expect_in "arm64-mitigation-a710" "$LOGDIR/arm64-mitigation-a710.log" \
+	'ARM64 mitigation SB BHB loop exercised on CPU [0-9][0-9]*' \
+	"the A710 BHB loop uses the SB path"
+
+run_case "arm64-mitigation-max" 1 yes \
+	"loglevel=6 driver_selftest=arm64-mitigation kernel_only_test"
+expect_in "arm64-mitigation-max" "$LOGDIR/arm64-mitigation-max.log" \
+	'ARM64 mitigation self test done: [1-9][0-9]* passed, 0 failed' \
+	"per-CPU mitigation state boots with every modeled feature"
 
 run_case "arm64-register-no-pmu" 4 yes \
 	"loglevel=6 driver_selftest=arm64-register-hardening kernel_only_test"
