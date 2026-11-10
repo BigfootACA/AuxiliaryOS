@@ -71,6 +71,7 @@ typedef struct adreno_backend{
 	int(*cp_start)(adreno_exec*exec);
 	int(*idle)(adreno_exec*exec);
 	int(*get_rptr)(adreno_exec*exec,uint32_t*rptr);
+	int(*write_wptr)(adreno_exec*exec,uint32_t wptr);
 	unsigned(*flush)(adreno_exec*exec,uint32_t*words);
 	int(*hwcg)(adreno_exec*exec);
 	unsigned(*begin)(adreno_exec*exec,uint32_t*words);

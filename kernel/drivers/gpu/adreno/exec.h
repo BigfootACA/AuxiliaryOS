@@ -83,6 +83,7 @@ struct adreno_exec{
 	const adreno_mem*active_ib;
 	unsigned active_ib_words,active_ib_buffers;
 	unsigned recoveries;
+	unsigned wptr_retries,wptr_timeouts;
 	unsigned active_gx,active_bw;
 	bool power_on,firmware_started,zap_on,oob,sleeping;
 	bool has_whereami;

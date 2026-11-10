@@ -23,6 +23,7 @@ typedef struct model{
 	unsigned whereamis,rptr_reads;
 	adreno_reg hwcg_writes[128];
 	unsigned hwcg_count;
+	unsigned drop_wptr;
 	bool trace_hwcg;
 	unsigned irq_mmio_after_latch;
 	bool reporting,latch_on_read,monitor_irq;
@@ -361,7 +362,15 @@ static void written(void*context,uint32_t reg,uint32_t value){
 	}
 	if(reg==0x3080U)m->regs[0x3081U]=value;
 	if(reg==0x37U)m->regs[0x201U]&=~value;
-	if(reg==AD_CP_WPTR)ring(m,value);
+	if(reg==AD_CP_WPTR){
+		if(m->drop_wptr){
+			if(m->drop_wptr!=UINT32_MAX)m->drop_wptr--;
+			m->regs[AD_GMU_FENCE_STATUS]|=BIT(0);
+		}else{
+			m->regs[AD_GMU_FENCE_STATUS]&=~BIT(0);
+			ring(m,value);
+		}
+	}
 }
 static const adreno_exec_ops ops={.power=power,.secure_init=secure,.zap=zap,.reset=noop,
 	.release=noop,.now=now,.progress=progress,.read=read_register,.written=written};
@@ -582,6 +591,29 @@ out:
 	m->trace_hwcg=false,m->cfg.hwcg=false,m->collapse_gx=false;
 	if(m->exec.power_on&&adreno_exec_abort(&m->exec))valid=false;
 	return valid;
+}
+static bool fenced_doorbell(model*m){
+	adreno_mem ib={0};
+	bool valid=!adreno_exec_start(&m->exec);
+	unsigned retries=m->exec.wptr_retries,timeouts=m->exec.wptr_timeouts;
+	uint32_t fence;
+	m->drop_wptr=1U;
+	valid=valid&&!adreno_exec_nop(&m->exec,&fence)&&
+		!adreno_exec_wait(&m->exec,fence,10U)&&!adreno_exec_drain(&m->exec)&&
+		m->exec.wptr_retries==retries+1U&&!m->bad;
+	if(!valid)goto out;
+	if(memory(m,&ib,4096U)){valid=false;goto out;}
+	((uint32_t*)ib.cpu)[0]=adreno_pkt7(AD_CP_NOP,1U),((uint32_t*)ib.cpu)[1]=0U;
+	m->drop_wptr=UINT32_MAX;
+	valid=adreno_exec_indirect_wait(&m->exec,&ib,2U,10U)==ETIMEDOUT&&
+		m->exec.wptr_timeouts==timeouts+1U&&m->exec.state==ADRENO_EXEC_STOPPED&&
+		!m->exec.power_on&&!m->power&&!m->bad;
+	m->drop_wptr=0U;
+	valid=valid&&!adreno_exec_start(&m->exec)&&!adreno_exec_stop(&m->exec);
+out:
+	m->drop_wptr=0U;
+	if(m->exec.power_on)(void)adreno_exec_abort(&m->exec);
+	return !memory_free(&ib)&&valid;
 }
 static bool copy_restart(model*m){
 	adreno_mem ib={0};
@@ -930,6 +962,7 @@ static int adreno_a630_selftest(void){
 		"bound an acknowledged OOB with GX off before aperture or CP MMIO");
 	m->gx_off=false;
 	check(hwcg_control(m),"initialize CGC and HWCG in order, toggle it, and restore after GX collapse");
+	check(fenced_doorbell(m),"retry an AHB-dropped doorbell and stop before releasing a permanently fenced IB");
 	check(copy_restart(m),"copy paint restores GX state and pixels after zero through eight power cycles");
 	check(copy_stress(m),"randomized first and reused submissions survive GX retention and collapse");
 	check(sqe_protocol(m),"select old/new SQE RPTR protocols across version boundaries, wrapping and restart");

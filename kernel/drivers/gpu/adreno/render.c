@@ -492,6 +492,8 @@ static void profile(gfx2d_engine*engine,ipcbus_writer*writer){
 	VALUE("last_requested_khz",backend.last_execution.khz);
 	VALUE("last_bw_request",backend.last_execution.bw);
 	VALUE("last_completed_fence",backend.exec->completed);
+	VALUE("wptr_retries",backend.exec->wptr_retries);
+	VALUE("wptr_timeouts",backend.exec->wptr_timeouts);
 	VALUE("last_vote_valid",backend.last_execution.khz!=0);
 	VALUE("gmu_clock_hz",clk_get_rate(backend.gpu->clocks[0]));
 	VALUE("icc_status",error);

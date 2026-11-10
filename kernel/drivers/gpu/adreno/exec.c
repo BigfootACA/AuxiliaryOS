@@ -148,8 +148,9 @@ int adreno_ring_publish(adreno_exec*exec,const uint32_t*words,unsigned count){
 	if((error=publish(exec,&exec->config->ring,start*4U,first*4U)))return error;
 	if(total>first&&(error=publish(exec,&exec->config->ring,0U,(total-first)*4U)))return error;
 	adreno_barrier();
-	error=adreno_write(exec,exec->config->info->backend->wptr,exec->wptr);
+	error=backend->write_wptr?backend->write_wptr(exec,exec->wptr):adreno_write(exec,backend->wptr,exec->wptr);
 	adreno_barrier();
+	if(error)exec->state=ADRENO_EXEC_FAULT;
 	return error;
 }
 int adreno_gmu_start(adreno_exec*exec){
@@ -211,7 +212,8 @@ static int start(adreno_exec*exec){
 	spinlock_unlock_irqrestore(&exec->ring_lock,flags);
 	return 0;
 fail:
-	log_err("adreno: start failed in %s: %s",stage,strerror(error));
+	log_err("adreno: start failed in %s: %s wptr retries %u timeouts %u",
+		stage,strerror(error),exec->wptr_retries,exec->wptr_timeouts);
 	exec->state=ADRENO_EXEC_FAULT;
 	(void)shutdown(exec,true);
 	return error;
@@ -519,7 +521,8 @@ int adreno_exec_blit_wait(adreno_exec*exec,const adreno_2d_op*op,unsigned timeou
 	if((error=lock_exec(exec)))return error;
 	error=submit(exec,words,count,&fence,NULL,0U,0U);
 	if(!error)error=wait(exec,fence,timeout);
-	if(error&&__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE))(void)shutdown(exec,true);
+	if(error&&(exec->state==ADRENO_EXEC_FAULT||
+		__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE)))(void)shutdown(exec,true);
 	mutex_unlock(&exec->lock);
 	return error;
 }
@@ -596,11 +599,11 @@ int adreno_exec_indirects_fenced(adreno_exec*exec,const adreno_mem*commands,
 		if(!error&&idle)stage="gmu-idle",error=idle;
 	}
 	if(error)log_err("adreno: indirect %s: %s target %u fence %u/%u memstore %u "
-		"IRQ %#x state %u power %u failed %u recoveries %u wptr %u",
+		"IRQ %#x state %u power %u failed %u recoveries %u wptr %u retries %u timeouts %u",
 		stage,strerror(error),fence,exec->completed,exec->submitted,
 		exec->irq_error?exec->fault_memstore:*(volatile uint32_t*)exec->config->memstore.cpu,exec->irq_error,exec->state,
-		exec->power_on,exec->failed_through,exec->recoveries,exec->wptr);
-	if(error&&(__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE)||
+		exec->power_on,exec->failed_through,exec->recoveries,exec->wptr,exec->wptr_retries,exec->wptr_timeouts);
+	if(error&&(exec->state==ADRENO_EXEC_FAULT||__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE)||
 		(fence&&__atomic_load_n(&exec->retired,__ATOMIC_ACQUIRE)<fence))){
 		log_err("adreno: fault shutdown begin");
 		int stop_error=shutdown(exec,true);

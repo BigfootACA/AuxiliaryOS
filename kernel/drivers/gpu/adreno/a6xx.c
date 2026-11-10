@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include"a6xx.h"
+#include<kernel/core/kernel.h>
 
 static int validate(const adreno_exec_config*cfg){
 	bool legacy=cfg->info->gmu==ADRENO_GMU_LEGACY;
@@ -40,6 +41,22 @@ static unsigned flush(adreno_exec*exec,uint32_t*words){
 	uint64_t shadow=exec->config->memstore.iova+8U;
 	words[0]=adreno_pkt7(AD_CP_WHERE_AM_I,2U),words[1]=shadow,words[2]=shadow>>32;
 	return 3U;
+}
+static int write_wptr(adreno_exec*exec,uint32_t wptr){
+	uint64_t start=adreno_now(exec);
+	uint32_t status;
+	int error;
+	do{
+		if((error=adreno_write(exec,AD_CP_WPTR,wptr)))return error;
+		adreno_barrier();
+		if((error=adreno_read(exec,AD_GMU_FENCE_STATUS,&status)))return error;
+		if(!(status&BIT(0)))return 0;
+		exec->wptr_retries++;
+		usleep(10U);
+		adreno_progress(exec);
+	}while(adreno_now(exec)-start<2U);
+	exec->wptr_timeouts++;
+	return ETIMEDOUT;
 }
 static int idle(adreno_exec*exec){
 	int error;
@@ -157,7 +174,7 @@ static void capture_fault(adreno_exec*exec,uint32_t status){
 			exec->fault_regs[exec->fault_count++]=(adreno_reg){.reg=0x909U,.value=value};
 	}
 }
-static const uint32_t required[]={A6_CP_SQE_CNTL,A6_GMU_POWER,AD_GMU_AO_STATUS};
+static const uint32_t required[]={A6_CP_SQE_CNTL,A6_GMU_POWER,AD_GMU_AO_STATUS,AD_GMU_FENCE_STATUS};
 static int hwcg(adreno_exec*exec){
 	const adreno_info*info=exec->config->info;
 	uint32_t value;
@@ -179,6 +196,7 @@ const adreno_backend adreno_gen6_block_backend={
 	.irq_fence=AD_IRQ_FENCE,.irq_fault=BIT(23)|BIT(1)|BIT(9)|BIT(24)|BIT(25),
 	.capture_fault=capture_fault,
 	.packet=adreno_pkt7,.validate=validate,.cp_start=cp_start,.idle=idle,.begin=begin,.fence=fence,.hwcg=hwcg,
+	.write_wptr=write_wptr,
 	.gmu_start=adreno_gen6_block_gmu_start,.gmu_stop=adreno_gen6_block_gmu_stop,
 	.oob=adreno_block_oob,.active=adreno_block_active,.gmu_irq=adreno_gen6_gmu_irq,
 	.fault_state=adreno_gen6_fault_state,.emit_2d=adreno_gen6_2d_emit,
@@ -192,7 +210,7 @@ const adreno_backend adreno_gen6_backend={
 	.irq_fence=AD_IRQ_FENCE,.irq_fault=BIT(23)|BIT(1)|BIT(9)|BIT(24)|BIT(25),
 	.capture_fault=capture_fault,
 	.packet=adreno_pkt7,.validate=validate,.cp_start=cp_start,.idle=idle,.begin=begin,.fence=fence,
-	.get_rptr=get_rptr,.flush=flush,
+	.get_rptr=get_rptr,.write_wptr=write_wptr,.flush=flush,
 	.gmu_start=adreno_gen6_gmu_start,.gmu_stop=adreno_gen6_gmu_stop,
 	.oob=adreno_gen6_oob,.active=adreno_gen6_active,.gmu_irq=adreno_gen6_gmu_irq,
 	.fault_state=adreno_gen6_fault_state,.emit_2d=adreno_gen6_2d_emit,
