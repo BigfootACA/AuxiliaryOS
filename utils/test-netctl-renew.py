@@ -90,21 +90,24 @@ class Guest(GuestWaitMixin):
             detail = (self.output / "qemu.log").read_text(errors="replace")
             raise RuntimeError(f"QEMU exited with {status}: {detail}")
 
-    def wait(self, pattern, start=0, timeout=30):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
+    def wait(self, pattern, start=0):
+        for wait in Wait(f"DHCP console pattern {pattern!r}").poll(self.wait_diagnostics):
             output = bytes(self.history[start:])
             if re.search(pattern, output):
                 return output.decode(errors="replace")
+            self.check_process()
             try:
+                self.console.settimeout(min(0.2, wait.check(self.wait_diagnostics())))
                 data = self.console.recv(65536)
                 if not data:
                     raise RuntimeError("guest console closed")
                 self.history.extend(data)
                 self.log.write(data)
                 self.log.flush()
+                deadline = time.monotonic() + timeout
             except socket.timeout:
-                pass
+                if time.monotonic() >= deadline:
+                    break
         raise TimeoutError(bytes(self.history[-4096:]).decode(errors="replace"))
 
     def command(self, command, timeout=30, expected_status=0):
