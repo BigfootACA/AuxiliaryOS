@@ -5,7 +5,9 @@ TOPDIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$TOPDIR"
 BUILD_DIR="${O:-$TOPDIR/build-codex}"
 case "$BUILD_DIR" in /*);; *)BUILD_DIR="$TOPDIR/$BUILD_DIR";; esac
-make O="$BUILD_DIR" ARCH=arm64 -j"${JOBS:-32}" all ktests
+if [ "${PREBUILT_TEST_IMAGES:-0}" != 1 ];then
+	make O="$BUILD_DIR" ARCH=arm64 -j"${JOBS:-8}" all ktests
+fi
 TEST_DIR="$BUILD_DIR/logd-tests"
 mkdir -p "$TEST_DIR/root"
 cd "$TEST_DIR/root"
@@ -24,7 +26,7 @@ MACHINE=(-machine virt,virtualization=off -accel "$ACCEL" -cpu "$CPU" -smp 2 -m 
 "$QEMU" "${MACHINE[@]}" -machine dumpdtb="$TEST_DIR/virt.dtb" >/dev/null 2>&1
 dtc -I dtb -O dtb -o "$TEST_DIR/virt.dtb" "$TEST_DIR/virt.dtb" 2>/dev/null
 timeout 150 "$QEMU" "${MACHINE[@]}" -dtb "$TEST_DIR/virt.dtb" -kernel "$BUILD_DIR/kernel.kern" \
-	-initrd "$TEST_DIR/initramfs.cpio" -append 'loglevel=6 esysmgr_test' \
+	-initrd "$TEST_DIR/initramfs.cpio" -append 'loglevel=6 esysmgr_test usb_gadget_functions=adb' \
 	-serial "file:$TEST_DIR/serial.log" > "$TEST_DIR/qemu.log" 2>&1
 if ! grep -aq 'logd selftest: [0-9]* passed, 0 failed' "$TEST_DIR/serial.log" ||
 	grep -aq 'PANIC\|Unhandled CPU Exception\|^FAIL:' "$TEST_DIR/serial.log";then
