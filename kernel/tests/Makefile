@@ -9,6 +9,7 @@ include $(TOPDIR)/kernel/tests/virt/Makefile
 include $(TOPDIR)/kernel/tests/ipc/Makefile
 include $(TOPDIR)/kernel/tests/firmware/Makefile
 target-kernel-tests += $(O)/kernel/tests/selftest.c.o
+ifeq ($(CONFIG_SELFTEST),y)
 target-kernel-tests += $(O)/kernel/tests/drivers/sensor-core-selftest.c.o
 target-kernel-tests += $(O)/kernel/tests/fixtures/sensor-sim.c.o
 target-kernel-tests += $(O)/kernel/tests/task/ns-core-selftest.c.o
@@ -27,6 +28,7 @@ target-kernel-tests += $(O)/kernel/tests/kernel/riscv-task-irq-selftest.c.o
 endif
 ifneq ($(filter riscv64 riscv32,$(ARCH)),)
 target-kernel-tests += $(O)/kernel/tests/kernel/riscv-reset-selftest.c.o
+endif
 endif
 target-kernel-tests += $(if $(CONFIG_FULL_SELFTEST),$(target-kernel-tests-network))
 ifeq ($(CONFIG_MM_SELFTEST),y)
