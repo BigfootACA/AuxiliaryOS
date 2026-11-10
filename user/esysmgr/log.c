@@ -86,6 +86,13 @@ static void drain(struct output*out);
 
 static void on_tick(mgr_timer*t){
 	if(bus>=0)(void)ipcbus_poll(bus,0);
+	if(bus>=0&&!available){
+		ipcbus_result state={0};
+		if(ipcbus_read_property(bus,AUX_LOG_PATH,"BootId",&state)>=0){
+			available=true;
+			ipcbus_result_release(bus,&state);
+		}
+	}
 	struct output*last=tail;
 	for(unsigned i=0;i<64&&outputs;i++){
 		struct output*out=outputs;
@@ -93,6 +100,12 @@ static void on_tick(mgr_timer*t){
 		outputs=out->next;
 		if(!outputs)tail=NULL;
 		if(out->retired&&out->call>=0)done=false;
+		else if(out->retired&&!out->attached&&available){
+			ipcbus_writer w;
+			request(&w,out,true);
+			out->call=ipcbus_call_method_async_writer(bus,AUX_LOG_PATH,"OpenStream",&w,0,on_done,out);
+			ipcbus_writer_fini(&w);
+		}
 		else if(out->retired)done=true;
 		else if(out->call<0){
 			struct pollfd p={.fd=out->fd,.events=POLLIN|POLLRDHUP};
@@ -109,7 +122,7 @@ static void on_tick(mgr_timer*t){
 				done=!n||(n<0&&errno!=EAGAIN&&errno!=EINTR);
 			}
 		}
-		if(done){drain(out);if(out->fd>=0)close(out->fd);free(out);}else append(out);
+		if(done){if(!out->attached)drain(out);if(out->fd>=0)close(out->fd);free(out);}else append(out);
 		if(end)break;
 	}
 	timer_arm_in(t,100);
@@ -203,7 +216,7 @@ void log_service_stopped(const char*unit){
 	while(*link){
 		out=*link;
 		if(strcmp(out->unit,unit)){link=&out->next;continue;}
-		if(out->call>=0){out->retired=true;link=&out->next;continue;}
+		if(out->call>=0||!out->attached){out->retired=true;link=&out->next;continue;}
 		*link=out->next;
 		close(out->fd),free(out);
 	}

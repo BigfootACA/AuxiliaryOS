@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include<tests/wait.h>
 #include<ipcbus.h>
 #include<stdbool.h>
 #include<errno.h>
@@ -51,7 +52,7 @@ static void queued_writers(void(*check)(bool,const char*),bool users){
 	for(unsigned i=0;i<created;i++){
 		struct pollfd p={.fd=report[0],.events=POLLIN};
 		char result;
-		if(poll(&p,1,5000)<=0||read(report[0],&result,1)!=1){ok=false;break;}
+		if(test_wait_poll(&p,1,-1)<=0||read(report[0],&result,1)!=1){ok=false;break;}
 		if(result)accepted++;
 	}
 	check(ok&&created==WRITERS&&accepted==WRITERS,users?

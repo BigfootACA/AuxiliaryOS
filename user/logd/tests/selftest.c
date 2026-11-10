@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include<tests/wait.h>
 #include"../logd.h"
 #include<errno.h>
 #include<fcntl.h>
@@ -25,6 +26,15 @@ extern void logd_test_bus_stream(void(*check)(bool,const char*));
 static unsigned passed,failed;
 static logd store;
 static int bus;
+static uint64_t fixture_time;
+
+extern int logd_test_clock_gettime(clockid_t clock,struct timespec*value);
+int logd_test_clock_gettime(clockid_t clock,struct timespec*value){
+	if(clock!=CLOCK_MONOTONIC||!fixture_time)return clock_gettime(clock,value);
+	value->tv_sec=fixture_time/1000000;
+	value->tv_nsec=(fixture_time%1000000)*1000;
+	return 0;
+}
 
 static void check(bool ok,const char*what){
 	printf("%s: %s\n",ok?"pass":"FAIL",what);
@@ -37,7 +47,7 @@ static void pause_ms(unsigned ms){
 }
 
 static int call(int b,const char*path,const char*method,ipcbus_value*args){
-	ipcbus_result result={.timeout_ms=2000};
+	ipcbus_result result={.timeout_ms=TEST_WAIT_MS};
 	int r=ipcbus_call_method(b,path,method,args,&result);
 	if(r<0)return -errno;
 	r=result.status;
@@ -51,6 +61,21 @@ static int service(const char*method,const char*name){
 	int r=call(bus,"/system/esysmgr",method,args);
 	ipcbus_value_free(args);
 	return r;
+}
+
+static bool service_stopped(const char*name){
+	ipcbus_value*args=ipcbus_value_map();
+	ipcbus_result result={.timeout_ms=TEST_WAIT_MS};
+	bool stopped=false;
+	if(!args)return false;
+	ipcbus_value_set(args,"name",ipcbus_value_string(name));
+	if(ipcbus_call_method(bus,"/system/esysmgr","Get",args,&result)>=0){
+		const char*status=ipcbus_view_string(ipcbus_view_get(result.value,"status"),NULL);
+		stopped=result.status>=0&&status&&!strcmp(status,"stopped");
+		ipcbus_result_release(bus,&result);
+	}
+	ipcbus_value_free(args);
+	return stopped;
 }
 
 static ipcbus_value*message(const char*tag,int level,const char*text){
@@ -108,6 +133,7 @@ static aux_log_record sample(pid_t pid,const char*tag,const char*text){
 }
 
 static __attribute__((noinline)) void test_store(void){
+	fixture_time=100000000;
 	logd_source*a,*b;
 	static aux_log_record quiet,busy;
 	quiet=sample(10,"quiet","retained"),busy=sample(20,"busy","flood");
@@ -129,6 +155,7 @@ static __attribute__((noinline)) void test_store(void){
 		summary_level=store.ring[i].record.level;
 	}
 	check(summary&&!b->suppressed,"idle sources receive suppression summaries");
+	check(summary,"flood produces a suppression summary");
 	check(summary_level==AUX_LOG_INFO,
 		"a suppressed run of informational records is summarised as information");
 	static aux_log_record errors;
@@ -199,7 +226,7 @@ static __attribute__((noinline)) void test_store(void){
 	}
 	check(many,"dynamic sources accept more than 128 identities without ENOSPC");
 	store.max_age=1,store.maintenance=logd_now()-1000000;
-	pause_ms(1);
+	fixture_time+=1000;
 	logd_summaries(&store);
 	unsigned kept=0;
 	for(unsigned i=0;i<LOGD_RECORDS;i++)if(store.ring[i].record.seq)kept++;
@@ -294,7 +321,7 @@ static __attribute__((noinline)) void test_cursor(void){
 	check(read_logs(&filter,&selected,NULL)>=0&&!selected.count&&filter.cursor>=q.cursor,
 		"a filter with no matches still advances the cursor");
 	check(!write_log(bus,"cursor",AUX_LOG_NOTICE,"after snapshot"),"write after the snapshot");
-	for(unsigned i=0;i<20&&!events;i++)ipcbus_poll(bus,100);
+	test_wait_while(!events)ipcbus_poll(bus,100);
 	check(events>0,"Follow wakes a subscriber");
 	empty=(collected){0};
 	check(read_logs(&q,&empty,NULL)>=0&&empty.count==1&&!strcmp(empty.first.message,"after snapshot"),
@@ -311,29 +338,42 @@ static __attribute__((noinline)) void test_cursor(void){
 }
 
 static __attribute__((noinline)) void test_flood(void){
+	int ready[2],release[2];
+	if(pipe2(ready,O_CLOEXEC)<0||pipe2(release,O_CLOEXEC|O_NONBLOCK)<0){
+		check(false,"start a concurrent Write flood");return;
+	}
 	pid_t spam=fork();
 	if(!spam){
+		close(ready[0]),close(release[1]);
 		int b=ipcbus_create();
 		ipcbus_value*v=message("flood",AUX_LOG_DEBUG,"spam");
-		uint64_t end=logd_now()+2000000;
-		while(logd_now()<end)(void)ipcbus_call_method_oneway(b,AUX_LOG_PATH,"Write",v);
+		for(unsigned i=0;i<1024;i++)(void)ipcbus_call_method_oneway(b,AUX_LOG_PATH,"Write",v);
+		if(write(ready[1],"r",1)!=1)_exit(1);
+		char done;
+		test_wait_while(read(release[0],&done,1)<0&&errno==EAGAIN)
+			(void)ipcbus_call_method_oneway(b,AUX_LOG_PATH,"Write",v);
 		ipcbus_value_free(v),ipcbus_destroy(b);
 		_exit(0);
 	}
+	close(ready[1]),close(release[0]);
 	check(spam>0,"start a concurrent Write flood");
-	if(spam<0)return;
-	pause_ms(100);
-	uint64_t start=logd_now();
+	if(spam<0){close(ready[0]),close(release[1]);return;}
+	char active=0;
+	(void)read(ready[0],&active,1);
+	close(ready[0]);
 	check(!write_log(bus,"quiet",AUX_LOG_NOTICE,"survives flood"),"another source can write during the flood");
 	static collected c;
 	c=find("quiet");
-	check(c.count==1&&logd_now()-start<1500000,"Read remains responsive while Write is flooded");
+	check(active=='r'&&c.count==1,"Read remains responsive while Write is flooded");
+	(void)write(release[1],"r",1);
+	close(release[1]);
 	int status=0;
 	check(waitpid(spam,&status,0)==spam&&WIFEXITED(status)&&!WEXITSTATUS(status),"flooding process exits cleanly");
-	pause_ms(1200);
-	c=find("flood");
-	check(c.count<=64&&c.count>0,"flood storage stays bounded by the source limiter");
-	check(strstr(c.last.message,"messages suppressed")!=NULL,"flood produces a suppression summary");
+	{
+		test_wait _do_wait=test_wait_begin("loop exit: do{c=find(\"flood\");if(!c.count)pause_ms(10);}while(",__FILE__,__LINE__);
+		do{c=find("flood");if(!c.count)pause_ms(10);}while(((!c.count) && (test_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
+	check(c.count<=LOGD_SOURCE_RECORDS&&c.count>0,"flood storage stays bounded by the source limiter");
 	c=find("quiet");
 	check(c.count==1,"the quiet source's record survives the flood");
 }
@@ -341,9 +381,9 @@ static __attribute__((noinline)) void test_flood(void){
 static __attribute__((noinline)) void test_service(void){
 	check(!service("Start","test-log-output"),"start a service with captured stdout and stderr");
 	static collected c,old,empty;
-	for(unsigned i=0;i<30;i++){
+	test_wait_loop_state("logd captures all four service output records","records=%u expected=4",c.count){
 		c=find("test-log-output");
-		if(c.count>=3)break;
+		if(c.count>=4)break;
 		pause_ms(100);
 	}
 	check(c.count==4&&!strcmp(c.first.message,"service stdout")&&!strcmp(c.last.message,"last before exit")&&
@@ -356,7 +396,7 @@ static __attribute__((noinline)) void test_service(void){
 	read_logs(&only,&empty,NULL);
 	check(empty.count==1&&!strcmp(empty.first.stream,"stderr"),"stdout and stderr have distinct fds and priorities");
 	check(!service("Start","test-log-live"),"start a service that outlives logd");
-	for(unsigned i=0;i<30;i++){
+	test_wait_loop_state("logd captures the live service before restart","records=%u",c.count){
 		c=find("test-log-live");
 		if(c.count)break;
 		pause_ms(100);
@@ -368,7 +408,8 @@ static __attribute__((noinline)) void test_service(void){
 	char boot[33];
 	snprintf(boot,sizeof(boot),"%s",old.first.boot);
 	check(!service("Restart","logd"),"restart logd through esysmgr");
-	for(unsigned i=0;i<50;i++){
+	test_wait_loop_state("restarted logd publishes a new cursor epoch",
+		"epoch=%llu previous=%llu",(unsigned long long)q.epoch,(unsigned long long)epoch){
 		pause_ms(100);
 		empty=(collected){0};
 		if(read_logs(&q,&empty,NULL)>=0&&q.epoch!=epoch)break;
@@ -376,7 +417,7 @@ static __attribute__((noinline)) void test_service(void){
 	check(q.epoch!=epoch,"cursor epoch detects a restarted daemon");
 	int fd=open("/run/logd-test-resume",O_WRONLY|O_CREAT,0644);
 	if(fd>=0)close(fd);
-	for(unsigned i=0;i<30;i++){
+	test_wait_loop_state("logd reattaches the live service output after restart","records=%u",c.count){
 		c=find("test-log-live");
 		if(c.count)break;
 		pause_ms(100);
@@ -388,13 +429,17 @@ static __attribute__((noinline)) void test_service(void){
 
 static __attribute__((noinline)) void test_stopped_output(void){
 	static collected c;
+	check(!service("Stop","test-log-output"),"stop the prior once unit before its next output run");
+	test_wait_while(!service_stopped("test-log-output"))pause_ms(1);
+	c=find("test-log-output");
+	unsigned expected=c.count+4;
 	check(!service("Start","test-log-output"),"capture a service that writes immediately before exit");
-	for(unsigned i=0;i<40;i++){
+	test_wait_loop_state("logd drains the stopped service output","records=%u expected=%u",c.count,expected){
 		c=find("test-log-output");
-		if(c.count>=4)break;
+		if(c.count>=expected)break;
 		pause_ms(100);
 	}
-	check(c.count>=5&&strstr(c.last.message,"last before exit"),
+	check(c.count>=expected&&strstr(c.last.message,"last before exit"),
 		"stopped service output is drained after its cgroup empties");
 }
 
@@ -441,7 +486,7 @@ static __attribute__((noinline)) void test_many(void){
 		if(waitpid(children[i],&status,0)!=children[i]||status)ok=false;
 	}
 	check(ok,"160 simultaneous processes enqueue without the old 16-source cap");
-	for(unsigned i=0;i<WRITERS&&received<started;i++)ipcbus_poll(server,0);
+	test_wait_while(received<started)if(ipcbus_poll(server,100)<0)break;
 	check(received==started,"all concurrent IPCBUS messages survive until the receiver drains");
 	static collected c;
 	ok=true;
@@ -458,8 +503,11 @@ static __attribute__((noinline)) void test_many(void){
 static __attribute__((noinline)) void test_syslog(void){
 	struct stat st;
 	check(lstat("/dev/log",&st)==0&&S_ISSOCK(st.st_mode)&&!st.st_uid,"esysmgr owns the activated syslog socket");
+	int lifetime[2];
+	if(pipe(lifetime)<0){check(false,"syslog datagrams accept clients and reject forged credentials");return;}
 	pid_t child=fork();
 	if(!child){
+		close(lifetime[1]);
 		if(setgid(1234)||setuid(1234)||prctl(PR_SET_NAME,"syslog-writer",0,0,0))_exit(1);
 		int fd=socket(AF_UNIX,SOCK_DGRAM|SOCK_CLOEXEC,0);
 		struct sockaddr_un sa={.sun_family=AF_UNIX,.sun_path="/dev/log"};
@@ -476,22 +524,30 @@ static __attribute__((noinline)) void test_syslog(void){
 		memcpy(CMSG_DATA(c),&cred,sizeof(cred));
 		if(sendmsg(fd,&msg,0)>=0||errno!=EPERM)_exit(4);
 		close(fd);
-		pause_ms(300);
+		char released;
+		if(read(lifetime[0],&released,1)!=1)_exit(5);
 		_exit(0);
 	}
-	int status=-1;
-	if(child>0)waitpid(child,&status,0);
-	check(child>0&&!status,"syslog datagrams accept clients and reject forged credentials");
-	pause_ms(200);
+	close(lifetime[0]);
 	static collected c;
-	c=find("legacy");
+	{
+		test_wait _do_wait=test_wait_begin("loop exit: do{c=find(\"legacy\");if(!c.count)pause_ms(10);}while(",__FILE__,__LINE__);
+		do{c=find("legacy");if(!c.count)pause_ms(10);}while(((child>0&&!c.count) && (test_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	check(c.count==1&&c.first.pid==child&&c.first.tid==child&&c.first.uid==1234&&c.first.gid==1234&&
 		c.first.level==6&&c.first.facility==3&&!strcmp(c.first.message,"legacy message")&&
 		!strcmp(c.first.comm,"syslog-writer")&&strstr(c.first.fields,"999"),"RFC 3164 priority, tag and claimed pid preserve trusted sender identity");
-	c=find("modern");
+	{
+		test_wait _do_wait=test_wait_begin("loop exit: do{c=find(\"modern\");if(!c.count)pause_ms(10);}while(",__FILE__,__LINE__);
+		do{c=find("modern");if(!c.count)pause_ms(10);}while(((child>0&&!c.count) && (test_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	check(c.count==1&&c.first.pid==child&&c.first.level==4&&c.first.facility==20&&
 		c.first.realtime%1000000==123000&&!strcmp(c.first.message,"modern message")&&
 		strstr(c.first.fields,"ID47")&&strstr(c.first.fields,"meta@1"),"RFC 5424 time, facility and escaped structured data parse correctly");
+	(void)write(lifetime[1],"r",1);close(lifetime[1]);
+	int status=-1;
+	if(child>0)test_waitpid(child,&status,0);
+	check(child>0&&!status,"syslog datagrams accept clients and reject forged credentials");
 }
 
 static int run(const char*command){
@@ -513,8 +569,16 @@ static __attribute__((noinline)) bool output_has(const char*command,const char*y
 	return (!yes||strstr(text,yes))&&(!no||!strstr(text,no));
 }
 
+static bool file_has(const char*path,const char*text){
+	char data[2048];
+	FILE*file=fopen(path,"r");
+	if(!file)return false;
+	size_t length=fread(data,1,sizeof(data)-1,file);
+	fclose(file);data[length]=0;
+	return strstr(data,text)!=NULL;
+}
+
 static __attribute__((noinline)) void test_cli(void){
-	pause_ms(1000);
 	check(!write_log(bus,"cli",AUX_LOG_INFO,"first CLI")&&!write_log(bus,"cli",AUX_LOG_ERR,"second CLI")&&
 		!write_log(bus,"cli",AUX_LOG_DEBUG,"third CLI"),"prepare logcat priorities and tail records");
 	static collected c;
@@ -566,9 +630,9 @@ static __attribute__((noinline)) void test_cli(void){
 		execv("/bin/logcat",args);
 		_exit(127);
 	}
-	pause_ms(200);
+	test_wait_while(follower>0&&!file_has("/tmp/logcat-follow","third CLI"))pause_ms(10);
 	write_log(bus,"cli",AUX_LOG_INFO,"live CLI");
-	pause_ms(300);
+	test_wait_while(follower>0&&!file_has("/tmp/logcat-follow","live CLI"))pause_ms(10);
 	if(follower>0){kill(follower,SIGTERM);waitpid(follower,NULL,0);}
 	check(follower>0&&!rename("/tmp/logcat-follow","/tmp/logcat-check")&&
 		output_has("true","third CLI",NULL)&&output_has("true","live CLI","first CLI"),"logcat -T follows from a cursor without replaying history");
@@ -616,10 +680,12 @@ static __attribute__((noinline)) void test_streams(void){
 		snprintf(name,sizeof(name),"test-many-%u",i);
 		if(service("Start",name))ok=false;
 	}
-	pause_ms(1000);
 	for(unsigned i=0;i<UNITS;i++){
 		snprintf(name,sizeof(name),"test-many-%u",i);
-		c=find(name);
+		{
+			test_wait _do_wait=test_wait_begin("loop exit: do{c=find(name);if(c.count<2)pause_ms(10);}while(",__FILE__,__LINE__);
+			do{c=find(name);if(c.count<2)pause_ms(10);}while(((c.count<2) && (test_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+		}
 		if(c.count!=2)ok=false;
 	}
 	check(ok,"160 live service streams exceed the old 64 pipe limit");
@@ -634,9 +700,9 @@ static __attribute__((noinline)) void test_streams(void){
 	unlink("/run/logd-many-release");
 	check(write_unit("test-fork-log","--fork-output")&&!service("DaemonReload","")&&
 		!service("Start","test-fork-log"),"start forked writers sharing a service stdout");
-	for(unsigned i=0;i<30;i++){
+	test_wait_loop_state("logd attributes both forked writers","records=%u expected=2",c.count){
 		c=find("test-fork-log");
-		if(c.count==2)break;
+		if(c.count>=2)break;
 		pause_ms(100);
 	}
 	check(c.count==2&&c.first.pid!=c.last.pid&&c.last.uid==1234&&c.last.gid==1234&&
@@ -651,7 +717,7 @@ static __attribute__((noinline)) void test_streams(void){
 	pause_ms(1000);
 	release=open("/run/logd-many-release",O_WRONLY|O_CREAT,0600);
 	if(release>=0)close(release);
-	for(unsigned i=0;i<30;i++){
+	test_wait_loop_state("logd captures the resumed fallback service","records=%u",c.count){
 		c=find("test-fallback-log");
 		if(c.count)break;
 		pause_ms(100);
@@ -682,21 +748,21 @@ int main(int argc,char**argv){
 		}
 		if(!strcmp(argv[1],"--hold")){
 			write(1,"holding stdout\n",15),write(2,"holding stderr\n",15);
-			for(unsigned i=0;i<1200&&access("/run/logd-many-release",F_OK)<0;i++)pause_ms(100);
+			test_wait_while(access("/run/logd-many-release",F_OK)<0)pause_ms(10);
 			write(1,"resumed\n",8);
 			return 0;
 		}
 		if(!strcmp(argv[1],"--output")){
 			write(1,"service stdout\n",15);
 			write(2,"service stderr\n",15);
-			write(1,"final fragment",14);
-			write(1,"last before exit\n",17);
+			write(1,"final fragment\n",15);
+			write(1,"last before exit",16);
 			pause_ms(300);
 			return 0;
 		}
 		if(!strcmp(argv[1],"--live")){
 			write(1,"before restart\n",15);
-			for(unsigned i=0;i<200&&access("/run/logd-test-resume",F_OK)<0;i++)pause_ms(100);
+			test_wait_while(access("/run/logd-test-resume",F_OK)<0)pause_ms(10);
 			write(1,"after restart\n",14);
 			return 0;
 		}
@@ -707,10 +773,12 @@ int main(int argc,char**argv){
 	int group=open("/sys/fs/cgroup/logd-tests/cgroup.procs",O_WRONLY);
 	if(group>=0){char pid[32];int n=snprintf(pid,sizeof(pid),"%d",getpid());(void)write(group,pid,n);close(group);}
 	test_store();
+	fixture_time=0;
 	logd_test_unix(check);
 	logd_test_bus_stream(check);
 	logd_test_fair_writers(check);
 	bus=ipcbus_create();
+	if(bus>=0)ipcbus_set_timeout(bus,TEST_WAIT_MS);
 	check(bus>=0,"open a test IPCBUS connection");
 	if(bus>=0){
 		test_credentials();

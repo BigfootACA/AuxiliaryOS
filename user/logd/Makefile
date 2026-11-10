@@ -17,7 +17,7 @@ target-user-logd-selftest += $(O)/user/logd/tests/unix-stream.c.o
 target-user-logd-selftest += $(O)/user/logd/tests/fair-writers.c.o
 target-user-logd-selftest += $(O)/user/logd/tests/service-lines.c.o
 target-user-logd-selftest += $(O)/user/logd/tests/ipcbus-stream.c.o
-target-user-logd-selftest += $(O)/user/logd/store.c.o
+target-user-logd-selftest += $(O)/user/logd/tests/store.c.o
 target-user-logd-selftest += $(O)/user/logd/format.c.o
 target-user-logd-selftest += $(O)/user/libcjson.so
 $(O)/user/logd-selftest.elf: $(target-user-logd-selftest)

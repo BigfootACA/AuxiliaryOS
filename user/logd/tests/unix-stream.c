@@ -166,12 +166,12 @@ static void interleaved(void(*check)(bool,const char*),bool large){
 	close(pair[1]),close(gate[0]);
 	if(ok&&write(gate[1],"go",2)!=2)ok=false;
 	close(gate[1]);
-	while(ok){
+	test_wait_while(ok){
 		struct pollfd p={.fd=pair[0],.events=POLLIN};
 		struct ucred who;
 		unsigned rights=0;
 		char data[257];
-		if(poll(&p,1,5000)<=0){ok=false;break;}
+		if(test_wait_poll(&p,1,-1)<=0){ok=false;break;}
 		ssize_t n=receive(pair[0],data,sizeof(data),&who,&rights,MSG_DONTWAIT|MSG_WAITALL);
 		if(!n)break;
 		if(n<0){if(errno==EAGAIN||errno==EINTR)continue;ok=false;break;}

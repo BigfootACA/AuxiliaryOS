@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include<tests/wait.h>
 #include<aux-log.h>
 #include<errno.h>
 #include<fcntl.h>
@@ -30,11 +31,10 @@ static bool touch(const char*path){
 }
 
 static bool await(const char*path){
-	for(unsigned i=0;i<100;i++){
+	test_wait_loop_state("logd line-writer release file appears","path=%s present=0",path){
 		if(access(path,F_OK)==0)return true;
 		pause_ms(50);
 	}
-	return false;
 }
 
 int logd_test_line_writer(void){
@@ -57,7 +57,7 @@ int logd_test_line_writer(void){
 		if(setgid(1234)||setuid(1234)||prctl(PR_SET_NAME,"line-child",0,0,0))_exit(1);
 		if(write(1,"child ",6)!=6||write(report[1],"x",1)!=1||read(gate[0],&go,1)!=1)_exit(2);
 		if(write(1,"tail\nexit fragment",18)!=18)_exit(3);
-		pause_ms(200);
+		if(!await("/run/logd-lines-child-exit"))_exit(4);
 		_exit(0);
 	}
 	if(child<0)return 5;
@@ -78,7 +78,7 @@ int logd_test_line_writer(void){
 static int service(int bus,const char*method,const char*name){
 	ipcbus_value*v=ipcbus_value_map();
 	ipcbus_value_set(v,"name",ipcbus_value_string(name));
-	ipcbus_result result={.timeout_ms=2000};
+	ipcbus_result result={.timeout_ms=TEST_WAIT_MS};
 	int r=ipcbus_call_method(bus,"/system/esysmgr",method,v,&result);
 	ipcbus_value_free(v);
 	if(r<0)return -1;
@@ -93,7 +93,7 @@ static void collect(const aux_log_record*r,void*opaque){
 }
 
 static void read_lines(int bus,unsigned want){
-	for(unsigned i=0;i<60;i++){
+	test_wait_loop_state("logd collects the expected line count","count=%u expected=%u",count,want){
 		aux_log_query q={.level=AUX_LOG_VERBOSE,.pid=-1,.unit="test-lines-log"};
 		count=0;
 		if(aux_log_read(bus,&q,collect,NULL,NULL)<0)break;
@@ -104,8 +104,8 @@ static void read_lines(int bus,unsigned want){
 
 void logd_test_lines(void(*check)(bool,const char*)){
 	const char*unit="/run/esysmgr/units/test-lines-log.yaml";
-	const char*paths[]={"/run/logd-lines-ready","/run/logd-lines-next","/run/logd-lines-end","/run/logd-lines-stop"};
-	for(unsigned i=0;i<4;i++)unlink(paths[i]);
+	const char*paths[]={"/run/logd-lines-ready","/run/logd-lines-next","/run/logd-lines-end","/run/logd-lines-stop","/run/logd-lines-child-exit"};
+	for(unsigned i=0;i<5;i++)unlink(paths[i]);
 	int bus=ipcbus_create();
 	FILE*f=fopen(unit,"w");
 	if(bus<0||!f){if(f)fclose(f);check(false,"prepare line assembly service");goto out;}
@@ -118,6 +118,8 @@ void logd_test_lines(void(*check)(bool,const char*)){
 	read_lines(bus,0);
 	check(count==0,"interleaved live writers keep separate partial lines without an idle flush");
 	check(touch(paths[1]),"release interleaved partial writers");
+	read_lines(bus,2);
+	(void)touch(paths[4]);
 	read_lines(bus,3);
 	bool ok=count==3&&!strcmp(records[0].message,"parent tail")&&!strcmp(records[1].message,"child tail")&&
 		!strcmp(records[2].message,"exit fragment")&&records[0].pid!=records[1].pid&&
@@ -138,6 +140,6 @@ void logd_test_lines(void(*check)(bool,const char*)){
 	(void)service(bus,"Stop","test-lines-log");
 out:
 	unlink(unit);
-	for(unsigned i=0;i<4;i++)unlink(paths[i]);
+	for(unsigned i=0;i<5;i++)unlink(paths[i]);
 	if(bus>=0){(void)service(bus,"DaemonReload","");ipcbus_destroy(bus);}
 }
