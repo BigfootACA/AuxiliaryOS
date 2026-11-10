@@ -196,6 +196,9 @@ endif
 	@ls -l $@
 
 ifeq ($(TEST_FIXTURES),1)
+ifeq ($(ARCH),arm64)
+test-initramfs-deps += $(O)/utils/efi-fixtures/device-path-probe.efi
+endif
 # Keep the immutable test inventory in sync with the test archive.
 $(O)/test-initramfs.cpio: $(O)/kernel.kern
 endif
@@ -218,6 +221,11 @@ $(O)/test-initramfs.cpio: $(O)/initramfs.cpio $(test-initramfs-deps) $(TOPDIR)/i
 	done
 	@cp $(qcom-remoteproc-fixtures) $(TEST_INITRAMFS_DIR)/tests/qcom-remoteproc/
 	@cp -r $(INITRAMFS_DIR)/. $(TEST_INITRAMFS_DIR)/
+ifeq ($(TEST_FIXTURES):$(ARCH),1:arm64)
+	@mkdir -p $(TEST_INITRAMFS_DIR)/efi
+	@cp $(O)/utils/efi-fixtures/device-path-probe.efi $(TEST_INITRAMFS_DIR)/efi/
+	@chmod 0755 $(TEST_INITRAMFS_DIR)/efi/device-path-probe.efi
+endif
 ifneq ($(strip $(ADB_KEYS)),)
 	@chmod 0700 "$(TEST_INITRAMFS_DIR)/etc/adb"
 	@chmod 0600 "$(TEST_INITRAMFS_DIR)/etc/adb/adb_keys"

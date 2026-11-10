@@ -119,8 +119,11 @@ done:
 	}
 }
 
-static uintn_t device_path_invoke(efi_domain*domain,efi_provider_type type,unsigned method,uint64_t*arguments){
-	return (uintn_t)efi_provider_invoke(domain,type,method,arguments+1);
+static uintn_t device_path_invoke(efi_domain*domain,unsigned method,uint64_t*arguments){
+	uintn_t result=0;
+	check(efi_device_path_invoke_result(domain,method,arguments,&result)==EFI_SUCCESS,
+		"native DevicePath result dispatcher reports success");
+	return result;
 }
 
 static void malformed_utilities(efi_domain*domain,uintn_t path_page,uintn_t text_page,uintn_t meta_page){
@@ -160,10 +163,56 @@ static void malformed_utilities(efi_domain*domain,uintn_t path_page,uintn_t text
 	memcpy(text,unknown,sizeof(unknown));
 	check(efi_device_path_call(domain,10,args,&result)==EFI_UNSUPPORTED&&!result,
 		"the bounded text grammar reports unsupported node names internally");
-	check(!efi_provider_invoke(domain,EFI_PROVIDER_DEVICE_PATH_UTILITIES,10,args),
-		"pointer-returning EFI methods expose NULL rather than an integer error pointer");
+	check(efi_provider_invoke(domain,EFI_PROVIDER_DEVICE_PATH_UTILITIES,10,args)==EFI_UNSUPPORTED,
+		"status-preserving dispatcher exposes the protocol status");
+	args[0]=0;
+	uintn_t status_result=123;
+	check(efi_device_path_invoke_result(domain,10,args,&status_result)==EFI_INVALID_PARAMETER&&!status_result,
+		"DevicePath result ABI preserves invalid input status and clears failed pointer outputs");
 	check(efi_device_path_call(domain,12,args,&result)==EFI_UNSUPPORTED&&!result,
 		"unknown internal method IDs use EFI_UNSUPPORTED");
+}
+
+static void result_failures(void){
+	uint64_t args[]={0};
+	uintn_t result=123;
+	check(efi_device_path_invoke_result(NULL,0,args,&result)==EFI_INVALID_PARAMETER&&!result,
+		"a missing domain clears the result before returning an error");
+	efi_domain*domain=efi_domain_create(8,EFI_EXECUTION_EL0);
+	if(!check(domain!=NULL,"create a domain without prepared providers"))return;
+	result=123;
+	check(efi_device_path_invoke_result(domain,0,NULL,&result)==EFI_INVALID_PARAMETER&&!result,
+		"a missing argument vector clears the result");
+	check(efi_device_path_invoke_result(domain,0,args,NULL)==EFI_INVALID_PARAMETER,
+		"a missing result is rejected without dereferencing it");
+	result=123;
+	check(efi_device_path_invoke_result(domain,0,args,&result)==EFI_UNSUPPORTED&&!result,
+		"an unprepared provider clears the result");
+#if defined(HAVE_cpu_context_aarch64)
+	efi_execution*image=zalloc(sizeof(*image));
+	cpu_context*context=zalloc(sizeof(*context));
+	if(check(image&&context,"allocate the service failure context")){
+		image->domain=domain;
+		context->arm64.x9=EFI_PROVIDER_DEVICE_PATH_UTILITIES;
+		context->arm64.x0=123;
+		check(efi_provider_service(image,NULL,context)&&!context->arm64.x0,
+			"the installed service returns zero for an unavailable DevicePath provider");
+	}
+#endif
+	check(!efi_domain_destroy(domain),"destroy a domain after early result errors");
+	result=123;
+	check(efi_device_path_invoke_result(domain,0,args,&result)==EFI_ABORTED&&!result,
+		"a dead domain clears the result and preserves its status");
+#if defined(HAVE_cpu_context_aarch64)
+	if(image&&context){
+		context->arm64.x0=123;
+		check(efi_provider_service(image,NULL,context)&&!context->arm64.x0,
+			"the installed service returns zero after the domain dies");
+	}
+	free(context);
+	free(image);
+#endif
+	efi_domain_unref(domain);
 }
 
 static void device_path_protocols(void){
@@ -176,7 +225,7 @@ static void device_path_protocols(void){
 	check(domain&&created==0,"prepare device path Runtime");
 	if(!domain||created)goto done;
 	uintn_t utilities=0,to_text=0,from_text=0;
-	uint64_t arguments[4]={0};
+	uint64_t arguments[3]={0};
 	uint8_t actual[64];
 	const uint8_t expected_path[]={
 		1,1,6,0,0x02,0x1f,
@@ -197,26 +246,23 @@ static void device_path_protocols(void){
 	char16*text=(void*)mm_phys_to_virt(text_page);
 	uintn_t*meta=(void*)mm_phys_to_virt(meta_page);
 	memcpy(path,expected_path,sizeof(expected_path));
-	arguments[0]=utilities;
-	arguments[1]=path_page;
-	check(device_path_invoke(domain,EFI_PROVIDER_DEVICE_PATH_UTILITIES,0,arguments)==sizeof(expected_path),
+	arguments[0]=path_page;
+	check(device_path_invoke(domain,0,arguments)==sizeof(expected_path),
 		"DevicePathUtilities reports a complete path size");
-	uintn_t duplicate=device_path_invoke(domain,EFI_PROVIDER_DEVICE_PATH_UTILITIES,1,arguments);
+	uintn_t duplicate=device_path_invoke(domain,1,arguments);
 	check(duplicate&&!mm_copy_from_user(domain->mm,actual,duplicate,sizeof(expected_path))&&
 		!memcmp(actual,expected_path,sizeof(expected_path)),"DevicePathUtilities duplicates a path");
 	if(duplicate)efi_domain_free_pool(domain,duplicate);
-	arguments[0]=to_text;
-	arguments[1]=path_page;
+	arguments[0]=path_page;
+	arguments[1]=0;
 	arguments[2]=0;
-	arguments[3]=0;
-	uintn_t text_address=device_path_invoke(domain,EFI_PROVIDER_DEVICE_PATH_UTILITIES,9,arguments);
+	uintn_t text_address=device_path_invoke(domain,9,arguments);
 	check(text_address&&!mm_copy_from_user(domain->mm,actual,text_address,sizeof(expected_text))&&
 		!memcmp(actual,expected_text,sizeof(expected_text)),"DevicePathToText emits a Pci path");
 	if(text_address)efi_domain_free_pool(domain,text_address);
 	memcpy(text,expected_text,sizeof(expected_text));
-	arguments[0]=from_text;
-	arguments[1]=text_page;
-	uintn_t rebuilt=device_path_invoke(domain,EFI_PROVIDER_DEVICE_PATH_UTILITIES,11,arguments);
+	arguments[0]=text_page;
+	uintn_t rebuilt=device_path_invoke(domain,11,arguments);
 	check(rebuilt&&!mm_copy_from_user(domain->mm,actual,rebuilt,sizeof(expected_path))&&
 		!memcmp(actual,expected_path,sizeof(expected_path)),"DevicePathFromText parses a Pci path");
 	if(rebuilt)efi_domain_free_pool(domain,rebuilt);
@@ -229,37 +275,35 @@ static void device_path_protocols(void){
 	memcpy(path,multi_path,sizeof(multi_path));
 	meta[0]=path_page;
 	meta[1]=~(uintn_t)0;
-	arguments[0]=utilities;
-	arguments[1]=meta_page;
-	arguments[2]=meta_page+sizeof(uintn_t);
-	uintn_t instance=device_path_invoke(domain,EFI_PROVIDER_DEVICE_PATH_UTILITIES,5,arguments);
+	arguments[0]=meta_page;
+	arguments[1]=meta_page+sizeof(uintn_t);
+	uintn_t instance=device_path_invoke(domain,5,arguments);
 	const uint8_t first_instance[]={1,1,6,0,0x02,0x1f,0x7f,0xff,4,0};
 	check(instance&&meta[1]==sizeof(first_instance)&&meta[0]==path_page+sizeof(first_instance)&&
 		!mm_copy_from_user(domain->mm,actual,instance,sizeof(first_instance))&&
 		!memcmp(actual,first_instance,sizeof(first_instance)),"DevicePathUtilities returns the first instance");
 	if(instance)efi_domain_free_pool(domain,instance);
-	instance=device_path_invoke(domain,EFI_PROVIDER_DEVICE_PATH_UTILITIES,5,arguments);
+	instance=device_path_invoke(domain,5,arguments);
 	const uint8_t second_instance[]={1,1,6,0,0x00,0x00,0x7f,0xff,4,0};
 	check(instance&&meta[1]==sizeof(second_instance)&&meta[0]==0&&
 		!mm_copy_from_user(domain->mm,actual,instance,sizeof(second_instance))&&
 		!memcmp(actual,second_instance,sizeof(second_instance)),"DevicePathUtilities advances to the next instance");
 	if(instance)efi_domain_free_pool(domain,instance);
-	arguments[0]=utilities;
-	arguments[1]=path_page;
-	check(device_path_invoke(domain,EFI_PROVIDER_DEVICE_PATH_UTILITIES,6,arguments)==true,
+	arguments[0]=path_page;
+	check(device_path_invoke(domain,6,arguments)==true,
 		"DevicePathUtilities detects a multi-instance path");
 	memcpy(path,expected_path,sizeof(expected_path));
-	check(device_path_invoke(domain,EFI_PROVIDER_DEVICE_PATH_UTILITIES,6,arguments)==false,
+	check(device_path_invoke(domain,6,arguments)==false,
 		"DevicePathUtilities accepts a single-instance path");
-	arguments[1]=DEVICE_PATH_TYPE_HARDWARE_DEVICE;
-	arguments[2]=1;
-	arguments[3]=6;
-	uintn_t node=device_path_invoke(domain,EFI_PROVIDER_DEVICE_PATH_UTILITIES,7,arguments);
+	arguments[0]=DEVICE_PATH_TYPE_HARDWARE_DEVICE;
+	arguments[1]=1;
+	arguments[2]=6;
+	uintn_t node=device_path_invoke(domain,7,arguments);
 	check(node&&!mm_copy_from_user(domain->mm,actual,node,6)&&actual[0]==1&&actual[1]==1&&
 		actual[2]==6&&actual[3]==0&&!actual[4]&&!actual[5],"DevicePathUtilities creates a zeroed node");
-	arguments[1]=0;
-	arguments[2]=node;
-	uintn_t appended=device_path_invoke(domain,EFI_PROVIDER_DEVICE_PATH_UTILITIES,3,arguments);
+	arguments[0]=0;
+	arguments[1]=node;
+	uintn_t appended=device_path_invoke(domain,3,arguments);
 	const uint8_t node_path[]={1,1,6,0,0,0,0x7f,0xff,4,0};
 	check(appended&&!mm_copy_from_user(domain->mm,actual,appended,sizeof(node_path))&&
 		!memcmp(actual,node_path,sizeof(node_path)),"DevicePathUtilities appends a node to a null path");
@@ -267,10 +311,9 @@ static void device_path_protocols(void){
 	if(node)efi_domain_free_pool(domain,node);
 	memcpy(path,expected_path,sizeof(expected_path));
 	memcpy(path+sizeof(expected_path),expected_path,sizeof(expected_path));
-	arguments[0]=utilities;
-	arguments[1]=path_page;
-	arguments[2]=path_page+sizeof(expected_path);
-	uintn_t combined=device_path_invoke(domain,EFI_PROVIDER_DEVICE_PATH_UTILITIES,4,arguments);
+	arguments[0]=path_page;
+	arguments[1]=path_page+sizeof(expected_path);
+	uintn_t combined=device_path_invoke(domain,4,arguments);
 	check(combined&&!mm_copy_from_user(domain->mm,actual,combined,sizeof(expected_path)*2)&&
 		!memcmp(actual,expected_path,12)&&actual[12]==0x7f&&actual[13]==1&&actual[14]==4&&
 		!actual[15]&&!memcmp(actual+16,expected_path,sizeof(expected_path)),
@@ -287,11 +330,46 @@ done:
 	}
 }
 
+static void release_context(void*context){
+	efi_domain_unref(context);
+}
+
+static void installed_protocols(void){
+	file*f=NULL;
+	if(file_open(NULL,&f,"/efi/device-path-probe.efi",FILE_ROX))return;
+	file_unref(f);
+	efi_domain*domain=efi_domain_create(10,EFI_EXECUTION_EL0);
+	if(!check(domain!=NULL,"create an installed DevicePath execution domain"))return;
+	uint64_t args[]={0};
+	check(!efi_execution_tables_create(domain)&&
+		efi_provider_invoke(domain,EFI_PROVIDER_DEVICE_PATH_UTILITIES,12,args)==EFI_UNSUPPORTED,
+		"native DevicePath dispatcher preserves an unsupported method status");
+	check(efi_provider_invoke(domain,EFI_PROVIDER_CONSOLE,UINT_MAX,args)==EFI_UNSUPPORTED,
+		"scalar-only providers retain their status ABI");
+	char*argv[]={"/efi/device-path-probe.efi",NULL};
+	task*child=user_task_create_format_args("efi-device-path-probe",argv[0],argv,NULL,
+		"efi-arm64",efi_domain_ref(domain),release_context);
+	if(check(child!=NULL,"load the LocateProtocol DevicePath fixture")){
+		task*pin=task_get(child);
+		int code=-1;
+		if(task_start(child)){
+			check(false,"start the installed DevicePath fixture");
+			user_task_discard(child);
+		}else check(!task_join(child,&code)&&!code&&pin->image_status_valid&&pin->image_status==EFI_SUCCESS,
+			"installed DevicePath stubs return sizes, pointers, Booleans and failure NULL");
+		task_put(pin);
+	}
+	check(!efi_domain_destroy(domain),"installed DevicePath calls release provider references");
+	efi_domain_unref(domain);
+}
+
 static int efi_path_protocol_selftest(void){
 	passed=failed=0;
 	paths();
 	protocols();
+	result_failures();
 	device_path_protocols();
+	installed_protocols();
 	log_info("EFI path protocol self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

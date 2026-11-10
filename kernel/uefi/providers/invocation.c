@@ -2,6 +2,7 @@
 
 #include"call-private.h"
 #include"discovery.h"
+#include"device-path/device-path-private.h"
 #include"../execution/execution-private.h"
 
 struct efi_provider_call{
@@ -132,6 +133,7 @@ bool efi_provider_service(efi_execution*image,task*owner,cpu_context*context){
 	cpu_context_aarch64*cpu=&context->arm64;
 	efi_domain*domain=image->domain;
 	uint64_t type=cpu->x9,method=cpu->x10;
+	uintn_t result=0;
 	efi_status status=EFI_UNSUPPORTED;
 	if(type>=EFI_PROVIDER_COUNT||method>UINT_MAX)goto done;
 	efi_provider_instance*instance=efi_provider_call_get(domain,(efi_provider_type)type,EFI_PROVIDER_CALL_CONTEXT);
@@ -145,7 +147,8 @@ bool efi_provider_service(efi_execution*image,task*owner,cpu_context*context){
 	if(status==EFI_SUCCESS&&contextual&&instance->ops->needs_context)contextual=instance->ops->needs_context((unsigned)method,args);
 	if(status!=EFI_SUCCESS||!contextual){
 		if(status==EFI_SUCCESS){
-			if(instance->ops->invoke)status=instance->ops->invoke(domain,instance->state,(unsigned)method,args);
+			if(type==EFI_PROVIDER_DEVICE_PATH_UTILITIES)status=efi_device_path_call(domain,(unsigned)method,args,&result);
+			else if(instance->ops->invoke)status=instance->ops->invoke(domain,instance->state,(unsigned)method,args);
 			else status=EFI_UNSUPPORTED;
 		}
 		efi_provider_call_put(domain,instance);
@@ -170,7 +173,7 @@ bool efi_provider_service(efi_execution*image,task*owner,cpu_context*context){
 	}
 	finish(call);
 done:
-	cpu->x0=status;
+	cpu->x0=type==EFI_PROVIDER_DEVICE_PATH_UTILITIES?(status==EFI_SUCCESS?result:0):status;
 #else
 	(void)image;
 	(void)owner;

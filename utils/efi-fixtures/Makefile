@@ -4,6 +4,12 @@ efi-fixture-flags := -std=gnu23 -ffreestanding -fshort-wchar -nostdinc -flto -O2
 	-fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -ffixed-x18 \
 	-I$(TOPDIR)/include -I$(TOPDIR)/include/stdc -I$(TOPDIR)/include/arch/arm64 -DPAGE_SIZE_BITS=12 -Wall -Wextra -Werror
 
+$(O)/utils/efi-fixtures/device-path-probe.c.o: $(TOPDIR)/utils/efi-fixtures/device-path-probe.c \
+	$(TOPDIR)/include/efi/protocols/device_path_utils.h $(TOPDIR)/include/efi/protocols/device_path_to_text.h \
+	$(TOPDIR)/include/efi/protocols/device_path_from_text.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
 include $(TOPDIR)/utils/efi-fixtures/dxe/Makefile
 include $(TOPDIR)/utils/efi-fixtures/te/Makefile
 include $(TOPDIR)/utils/efi-fixtures/timer/Makefile

@@ -180,7 +180,7 @@ build_targets+=("$BUILD_DIR/utils/efi-fixtures/console-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/serial-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/rng-probe.efi" "$BUILD_DIR/utils/efi-fixtures/rng-absent.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/net-probe.efi")
-build_targets+=("$BUILD_DIR/utils/efi-fixtures/hash2-probe.efi")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/hash2-probe.efi" "$BUILD_DIR/utils/efi-fixtures/device-path-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/memory-attribute-probe.efi" "$BUILD_DIR/utils/efi-fixtures/memory-attribute-ro-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/memory-attribute-nx-fault.efi" "$BUILD_DIR/utils/efi-fixtures/memory-attribute-rp-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/memory-attribute-context.efi" "$BUILD_DIR/utils/efi-fixtures/memory-attribute-context-ro-fault.efi")
@@ -277,6 +277,8 @@ chmod 755 "$LOGDIR/initramfs/efi/"{rng-probe,rng-absent}.efi
 cp "$BUILD_DIR/utils/efi-fixtures/net-probe.efi" "$LOGDIR/initramfs/efi/"
 chmod 755 "$LOGDIR/initramfs/efi/net-probe.efi"
 cp "$BUILD_DIR/utils/efi-fixtures/hash2-probe.efi" "$LOGDIR/initramfs/efi/"
+cp "$BUILD_DIR/utils/efi-fixtures/device-path-probe.efi" "$LOGDIR/initramfs/efi/"
+chmod 755 "$LOGDIR/initramfs/efi/device-path-probe.efi"
 chmod 755 "$LOGDIR/initramfs/efi/hash2-probe.efi"
 cp "$BUILD_DIR/utils/efi-fixtures/"memory-attribute-{probe,ro-fault,nx-fault,rp-fault}.efi "$LOGDIR/initramfs/efi/"
 chmod 755 "$LOGDIR/initramfs/efi/"memory-attribute-{probe,ro-fault,nx-fault,rp-fault}.efi

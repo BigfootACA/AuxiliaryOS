@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include"device-path-private.h"
-#include"../provider-private.h"
+#include"../call-private.h"
 #include"../../execution/execution-private.h"
 #include<kernel/firmware/efi-protocol.h>
 #include<efi/protocols/device_path_utils.h>
@@ -642,24 +642,35 @@ static unsigned provider_argument_count(unsigned method){
 }
 
 efi_status efi_device_path_call(efi_domain*domain,unsigned method,const uint64_t*args,uintn_t*result){
+	if(result)*result=0;
 	if(!domain||!args||!result)return EFI_INVALID_PARAMETER;
-	*result=0;
 	if(!provider_argument_count(method))return EFI_UNSUPPORTED;
 	if(!efi_event_live(domain))return EFI_NOT_READY;
 	efi_status status=EFI_INVALID_PARAMETER;
-	if(method<DEVICE_PATH_UTILITIES_METHOD_COUNT)*result=utilities_invoke(domain,method,args,&status);
-	else if(method==8)*result=text_node_output(domain,args[0],&status);
-	else if(method==9)*result=path_text_output(domain,args[0],&status);
-	else if(method==10)*result=text_node_input(domain,args[0],&status);
-	else if(method==11)*result=text_path_input(domain,args[0],&status);
+	uintn_t value=0;
+	if(method<DEVICE_PATH_UTILITIES_METHOD_COUNT)value=utilities_invoke(domain,method,args,&status);
+	else if(method==8)value=text_node_output(domain,args[0],&status);
+	else if(method==9)value=path_text_output(domain,args[0],&status);
+	else if(method==10)value=text_node_input(domain,args[0],&status);
+	else if(method==11)value=text_path_input(domain,args[0],&status);
+	if(status==EFI_SUCCESS)*result=value;
+	return status;
+}
+
+efi_status efi_device_path_invoke_result(efi_domain*domain,unsigned method,const uint64_t*args,uintn_t*result){
+	if(result)*result=0;
+	if(!domain||!args||!result)return EFI_INVALID_PARAMETER;
+	efi_provider_instance*instance=efi_provider_call_get(domain,EFI_PROVIDER_DEVICE_PATH_UTILITIES,EFI_PROVIDER_CALL_INVOKE);
+	if(!instance)return efi_event_live(domain)?EFI_UNSUPPORTED:EFI_ABORTED;
+	efi_status status=efi_device_path_call(domain,method,args,result);
+	efi_provider_call_put(domain,instance);
 	return status;
 }
 
 static efi_status provider_invoke(efi_domain*domain,void*data,unsigned method,const uint64_t*args){
 	(void)data;
 	uintn_t result=0;
-	(void)efi_device_path_call(domain,method,args,&result);
-	return result;
+	return efi_device_path_call(domain,method,args,&result);
 }
 
 static void destroy(efi_domain*domain,void*data);
