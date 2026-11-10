@@ -1,16 +1,21 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include"a6xx.h"
 
-static int oob(adreno_exec*exec,unsigned request,unsigned ack,unsigned clear,bool on){
+static int oob(adreno_exec*exec,unsigned request,unsigned ack,unsigned clear,bool on,unsigned timeout){
 	int error=adreno_write(exec,AD_GMU_INTR_SET,BIT(on?request:clear));
 	if(error||!on)return error;
-	if((error=adreno_poll(exec,AD_GMU_INTR_INFO,BIT(ack),BIT(ack),10U)))return error;
-	return adreno_write(exec,AD_GMU_INTR_CLR,BIT(ack));
+	error=adreno_poll(exec,AD_GMU_INTR_INFO,BIT(ack),BIT(ack),timeout);
+	int clear_error=adreno_write(exec,AD_GMU_INTR_CLR,BIT(ack));
+	if(error||clear_error){
+		(void)adreno_write(exec,AD_GMU_INTR_SET,BIT(clear));
+		return error?:clear_error;
+	}
+	return 0;
 }
 int adreno_gen6_oob(adreno_exec*exec,bool on){
-	int error=oob(exec,16U,24U,24U,on);
+	int error=oob(exec,16U,24U,24U,on,10U);
 	if(!error&&on)error=adreno_poll(exec,A6_GMU_POWER,BIT(6),0U,10U);
-	if(!error&&!on)error=oob(exec,22U,30U,30U,false);
+	if(!error&&!on)error=oob(exec,22U,30U,30U,false,10U);
 	if(!error)exec->oob=on;
 	return error;
 }
@@ -20,11 +25,12 @@ int adreno_gen6_active(adreno_exec*exec,bool active){
 	uint32_t result;
 	int error;
 	if(cfg->fixed_gx&&exec->active_gx==level&&exec->active_bw==0xffU)return 0;
-	if((error=adreno_write(exec,0x1cbfcU,0U))||
+	/* Complete each transition before publishing GPU work. */
+	if((error=adreno_write(exec,0x1cbfcU,1U))||
 		(error=adreno_write(exec,0x1cbfdU,(3U<<28)|level))||
 		(error=adreno_write(exec,0x1cbfeU,0xffU))||
-		(error=oob(exec,23U,31U,31U,true))||
-		(error=oob(exec,23U,31U,31U,false))||
+		(error=oob(exec,23U,31U,31U,true,1000U))||
+		(error=oob(exec,23U,31U,31U,false,1000U))||
 		(error=adreno_read(exec,0x1cbffU,&result)))return error;
 	if(result)return EIO;
 	exec->active_gx=level,exec->active_bw=0xffU;
@@ -124,7 +130,7 @@ int adreno_gen6_gmu_start(adreno_exec*exec){
 	W(A6_GMU_BOOT,0U);
 	value=cfg->gx[cfg->gx_count-1U].vote;
 	W(A6_GMU_GX_VOTE,value&255U);W(A6_GMU_MX_VOTE,(value>>8)&255U);
-	if((error=oob(exec,22U,30U,30U,true)))return error;
+	if((error=oob(exec,22U,30U,30U,true,10U)))return error;
 	W(A6_GMU_SPTP,0x778000U);
 	if((error=adreno_poll(exec,A6_GMU_POWER,0x38U,0x28U,10U)))return error;
 	W(AD_GMU_HFI_INIT,1U);
@@ -152,7 +158,7 @@ int adreno_gen6_gmu_stop(adreno_exec*exec,bool force){
 		TRY(adreno_write(exec,A6_GMU_SPTP,0x778001U));
 		TRY(adreno_poll(exec,A6_GMU_POWER,BIT(2),BIT(2),10U));
 		TRY(adreno_write(exec,A6_GMU_BOOT,1U));
-		TRY(oob(exec,22U,30U,30U,true));TRY(oob(exec,22U,30U,30U,false));
+		TRY(oob(exec,22U,30U,30U,true,10U));TRY(oob(exec,22U,30U,30U,false,10U));
 		TRY(adreno_poll(exec,0x1f8ecU,UINT32_MAX,0xfU,100U));
 	}
 	TRY(adreno_write(exec,AD_GMU_FENCE_CTRL,0U));

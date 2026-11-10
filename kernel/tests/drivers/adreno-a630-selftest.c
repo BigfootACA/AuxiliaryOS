@@ -25,6 +25,9 @@ typedef struct model{
 	unsigned hwcg_count;
 	unsigned drop_wptr;
 	unsigned dcvs_requests;
+	unsigned dcvs_phase,dcvs_polls,dcvs_aborts,dcvs_delay,dcvs_timeout_clears;
+	uint64_t dcvs_ack_at;
+	bool delay_dcvs,drop_dcvs,dcvs_pending,verify_dcvs;
 	bool trace_hwcg;
 	unsigned irq_mmio_after_latch;
 	bool reporting,latch_on_read,monitor_irq;
@@ -151,7 +154,14 @@ static int zap(void*context,bool on){
 	return 0;
 }
 static uint64_t now(void*context){return ((model*)context)->time;}
-static void progress(void*context){((model*)context)->time++;}
+static void progress(void*context){
+	model*m=context;
+	m->time++;
+	if(m->dcvs_pending&&!m->drop_dcvs&&m->time>=m->dcvs_ack_at){
+		m->dcvs_pending=false;
+		m->regs[AD_GMU_INTR_INFO]|=BIT(31);
+	}
+}
 static void hfi(model*m){
 	uint32_t request[192],response[4];
 	unsigned count=0,id;
@@ -282,6 +292,14 @@ static void ring(model*m,uint32_t target){
 static void read_register(void*context,uint32_t reg,uint32_t value){
 	model*m=context;
 	(void)reg;(void)value;
+	if(m->verify_dcvs&&reg==AD_GMU_INTR_INFO&&m->dcvs_phase==4U){
+		m->dcvs_polls++;
+		if(value&BIT(31))m->dcvs_phase=5U;
+	}
+	if(m->verify_dcvs&&reg==0x1cbffU){
+		if(m->dcvs_phase!=7U)m->bad++;
+		m->dcvs_phase=0U;
+	}
 	if(reg==AD_CP_RPTR)m->rptr_reads++;
 	if(m->monitor_irq&&m->exec.irq_error)m->irq_mmio_after_latch++;
 	if(!m->reporting)return;
@@ -290,6 +308,37 @@ static void read_register(void*context,uint32_t reg,uint32_t value){
 }
 static void written(void*context,uint32_t reg,uint32_t value){
 	model*m=context;
+	if(m->verify_dcvs){
+		if(reg==AD_GMU_RESET&&value==1U&&m->dcvs_phase==4U){
+			m->dcvs_aborts++,m->dcvs_phase=0U,m->dcvs_pending=false;
+			m->regs[AD_GMU_INTR_INFO]&=~BIT(31);
+		}else if(reg==0x1cbfcU){
+			if(m->dcvs_phase||value!=1U)m->bad++;
+			m->dcvs_phase=1U;
+		}else if(reg==0x1cbfdU){
+			if(m->dcvs_phase!=1U||(value>>28)!=3U||(value&0xffffU)>=m->cfg.gx_count)m->bad++;
+			m->dcvs_phase=2U;
+		}else if(reg==0x1cbfeU){
+			if(m->dcvs_phase!=2U||value!=0xffU)m->bad++;
+			m->dcvs_phase=3U;
+		}else if(reg==AD_GMU_INTR_SET&&value==BIT(23)){
+			if(m->dcvs_phase!=3U||(m->regs[AD_GMU_INTR_INFO]&BIT(31)))m->bad++;
+			m->dcvs_phase=4U;
+		}else if(reg==AD_GMU_INTR_CLR&&value==BIT(31)){
+			if(m->dcvs_phase==4U&&m->drop_dcvs)m->dcvs_phase=8U;
+			else{
+				if(m->dcvs_phase!=5U||!(m->regs[AD_GMU_INTR_INFO]&BIT(31)))m->bad++;
+				m->dcvs_phase=6U;
+			}
+		}else if(reg==AD_GMU_INTR_SET&&value==BIT(31)){
+			if(m->dcvs_phase==8U){
+				m->dcvs_timeout_clears++,m->dcvs_phase=0U,m->dcvs_pending=false;
+			}else{
+				if(m->dcvs_phase!=6U||(m->regs[AD_GMU_INTR_INFO]&BIT(31)))m->bad++;
+				m->dcvs_phase=7U;
+			}
+		}
+	}
 	if(m->trace_hwcg&&(reg==0xaeU||reg==0x1a880U||
 		(reg>=0xb0U&&reg<=0x12fU)||(reg>=0x23b09U&&reg<=0x23b0bU))){
 		if(m->hwcg_count<ARRAY_SIZE(m->hwcg_writes))
@@ -350,7 +399,13 @@ static void written(void*context,uint32_t reg,uint32_t value){
 			else m->regs[A6_GMU_POWER]&=~BIT(6);
 		}
 		if(value==BIT(22))m->regs[AD_GMU_INTR_INFO]|=BIT(30);
-		if(value==BIT(23)){m->dcvs_requests++;m->regs[AD_GMU_INTR_INFO]|=BIT(31);}
+		if(value==BIT(23)){
+			m->dcvs_requests++;
+			if(m->delay_dcvs){
+				if(m->regs[0x1cbfcU]!=1U)m->bad++;
+				m->dcvs_pending=true,m->dcvs_ack_at=m->time+m->dcvs_delay;
+			}else m->regs[AD_GMU_INTR_INFO]|=BIT(31);
+		}
 	}
 	if(reg==0xf803U&&(!m->secure_pending||!m->exec.firmware_started||!m->exec.oob||
 		!m->gmu_starts||m->gmu_starts!=m->gpu_oobs||m->regs[A6_GMU_POWER]&BIT(6)))m->bad++;
@@ -364,6 +419,7 @@ static void written(void*context,uint32_t reg,uint32_t value){
 	if(reg==0x3080U)m->regs[0x3081U]=value;
 	if(reg==0x37U)m->regs[0x201U]&=~value;
 	if(reg==AD_CP_WPTR){
+		if(m->dcvs_pending)m->bad++;
 		if(m->drop_wptr){
 			if(m->drop_wptr!=UINT32_MAX)m->drop_wptr--;
 			m->regs[AD_GMU_FENCE_STATUS]|=BIT(0);
@@ -630,6 +686,36 @@ static bool fixed_level(model*m){
 	if(m->exec.power_on&&adreno_exec_abort(&m->exec))valid=false;
 	m->cfg.fixed_gx=0U;
 	return valid;
+}
+static bool dcvs_completion(model*m,bool timeout){
+	adreno_mem ib={0};
+	if(memory(m,&ib,4096U))return false;
+	((uint32_t*)ib.cpu)[0]=adreno_pkt7(AD_CP_NOP,1U),((uint32_t*)ib.cpu)[1]=0U;
+	m->delay_dcvs=true;m->dcvs_delay=2U;m->verify_dcvs=true;m->dcvs_phase=0U;
+	m->dcvs_polls=0U;m->dcvs_aborts=0U;m->dcvs_timeout_clears=0U;
+	uint64_t start=m->time;
+	bool valid=!adreno_exec_start(&m->exec)&&m->time>=start+2U&&!m->dcvs_pending&&
+		!m->dcvs_phase&&m->dcvs_polls>=3U&&!m->bad;
+	start=m->time;
+	valid=valid&&!adreno_exec_indirect_wait(&m->exec,&ib,2U,10U)&&
+		m->time>=start+4U&&!m->dcvs_pending&&!m->dcvs_phase&&!m->bad;
+	if(timeout){
+		unsigned commands=m->commands,end=2U;
+		uint32_t fence=UINT32_MAX;
+		m->drop_dcvs=true;
+		start=m->time;
+		valid=valid&&adreno_exec_indirects_fenced(&m->exec,&ib,&end,1U,10U,NULL,&fence)==ETIMEDOUT&&
+			!fence&&m->commands==commands&&!m->dcvs_phase&&!m->dcvs_pending&&m->dcvs_timeout_clears==1U&&
+			!m->exec.power_on&&m->time-start>=1000U&&m->time-start<=1010U&&!m->bad;
+	}else{
+		m->dcvs_delay=25U;
+		start=m->time;
+		valid=valid&&!adreno_exec_indirect_wait(&m->exec,&ib,2U,10U)&&
+			m->time-start>=50U&&!m->dcvs_pending&&!m->dcvs_phase&&!m->bad;
+	}
+	m->delay_dcvs=false,m->drop_dcvs=false,m->dcvs_pending=false,m->verify_dcvs=false;
+	if(m->exec.power_on&&adreno_exec_abort(&m->exec))valid=false;
+	return !memory_free(&ib)&&valid;
 }
 static bool copy_restart(model*m){
 	adreno_mem ib={0};
@@ -980,6 +1066,8 @@ static int adreno_a630_selftest(void){
 	check(hwcg_control(m),"initialize CGC and HWCG in order, toggle it, and restore after GX collapse");
 	check(fenced_doorbell(m),"retry an AHB-dropped doorbell and stop before releasing a permanently fenced IB");
 	check(fixed_level(m),"bound fixed OPP indices, skip redundant votes and restore them after GMU reset");
+	check(dcvs_completion(m,false),"accept a slow blocking DCVS acknowledgement before the doorbell");
+	check(dcvs_completion(m,true),"clear the DCVS acknowledgement and request after timeout");
 	check(copy_restart(m),"copy paint restores GX state and pixels after zero through eight power cycles");
 	check(copy_stress(m),"randomized first and reused submissions survive GX retention and collapse");
 	check(sqe_protocol(m),"select old/new SQE RPTR protocols across version boundaries, wrapping and restart");

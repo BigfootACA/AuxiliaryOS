@@ -557,6 +557,7 @@ int adreno_exec_indirects_fenced(adreno_exec*exec,const adreno_mem*commands,
 	unsigned start=0;
 	uint64_t stamp=0;
 	const char*stage="gmu-wake";
+	bool gmu_failed;
 	int error;
 	if(timing)*timing=(adreno_exec_timing){0};
 	if(sequence)*sequence=0;
@@ -580,6 +581,7 @@ int adreno_exec_indirects_fenced(adreno_exec*exec,const adreno_mem*commands,
 		return EIO;
 	}
 	error=adreno_gmu_active(exec,true);
+	gmu_failed=error!=0;
 	if(timing){
 		timing->wake_us=elapsed(&stamp);
 		timing->gx=exec->active_gx,timing->bw=exec->active_bw;
@@ -595,8 +597,10 @@ int adreno_exec_indirects_fenced(adreno_exec*exec,const adreno_mem*commands,
 		if(!error){stage="dma-drain";error=drain(exec);}
 		if(timing)timing->wait_us=elapsed(&stamp);
 	}
-	if(exec->state==ADRENO_EXEC_RUNNING&&!__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE)){
+	if(!gmu_failed&&exec->state==ADRENO_EXEC_RUNNING&&
+		!__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE)){
 		int idle=adreno_gmu_active(exec,false);
+		if(idle)gmu_failed=true;
 		if(timing)timing->idle_us=elapsed(&stamp);
 		if(!error&&idle)stage="gmu-idle",error=idle;
 	}
@@ -605,7 +609,7 @@ int adreno_exec_indirects_fenced(adreno_exec*exec,const adreno_mem*commands,
 		stage,strerror(error),fence,exec->completed,exec->submitted,
 		exec->irq_error?exec->fault_memstore:*(volatile uint32_t*)exec->config->memstore.cpu,exec->irq_error,exec->state,
 		exec->power_on,exec->failed_through,exec->recoveries,exec->wptr,exec->wptr_retries,exec->wptr_timeouts);
-	if(error&&(exec->state==ADRENO_EXEC_FAULT||__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE)||
+	if(error&&(gmu_failed||exec->state==ADRENO_EXEC_FAULT||__atomic_load_n(&exec->irq_error,__ATOMIC_ACQUIRE)||
 		(fence&&__atomic_load_n(&exec->retired,__ATOMIC_ACQUIRE)<fence))){
 		log_err("adreno: fault shutdown begin");
 		int stop_error=shutdown(exec,true);
