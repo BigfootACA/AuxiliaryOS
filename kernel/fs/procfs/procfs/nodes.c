@@ -410,7 +410,7 @@ int proc_readlink(file*fo,char*target,size_t len,size_t*used){
 		proxy=task_nsproxy_get(tsk);
 		task_put(tsk);
 		if(!proxy)RET(ENOENT);
-		ns=nsproxy_for_children(proxy,n->ns_type);
+		ns=n->ns_for_children?nsproxy_for_children(proxy,n->ns_type):ns_get(proxy->ns[n->ns_type]);
 		type=ns?ns->type:ns_type_by_index(n->ns_type);
 		if(!ns||!type){
 			nsproxy_put(proxy);
@@ -705,7 +705,7 @@ static int proc_open_link(struct file*link,struct file**out){
 	proxy=task_nsproxy_get(tsk);
 	task_put(tsk);
 	if(!proxy)RET(ENOENT);
-	ns=nsproxy_for_children(proxy,n->ns_type);
+	ns=n->ns_for_children?nsproxy_for_children(proxy,n->ns_type):ns_get(proxy->ns[n->ns_type]);
 	if(!ns){
 		nsproxy_put(proxy);
 		RET(ENOENT);
