@@ -21,13 +21,14 @@ static bool time_seconds(const efi_time*time,uint64_t*seconds){
 bool efi_handoff_clock_start(efi_runtime_services*services,efi_handoff_clock_probe*probe){
 	if(!services||!services->get_time||!probe)return false;
 	*probe=(efi_handoff_clock_probe){0};
-	if(services->get_time(&probe->before,NULL)!=EFI_SUCCESS)return false;
 	uint64_t offset;
 	__asm__ volatile(
 		"isb; mrs %0,cntpct_el0; mrs %1,cntfrq_el0; mrs %2,cntvoff_el2"
-		:"=r"(probe->physical_counter),"=r"(probe->frequency),"=r"(offset)::"memory"
+		:"=r"(probe->physical_before),"=r"(probe->frequency),"=r"(offset)::"memory"
 	);
 	if(!probe->frequency||probe->frequency>UINT64_MAX/CLOCK_PROBE_OFFSET_SECONDS)return false;
+	if(services->get_time(&probe->before,NULL)!=EFI_SUCCESS)return false;
+	__asm__ volatile("isb; mrs %0,cntpct_el0":"=r"(probe->physical_counter)::"memory");
 	offset+=probe->frequency*CLOCK_PROBE_OFFSET_SECONDS;
 	__asm__ volatile("msr cntvoff_el2,%0; isb"::"r"(offset):"memory");
 	return true;
@@ -36,12 +37,15 @@ bool efi_handoff_clock_start(efi_runtime_services*services,efi_handoff_clock_pro
 bool efi_handoff_clock_verify(efi_runtime_services*services,const efi_handoff_clock_probe*probe){
 	if(!services||!services->get_time||!probe||!probe->frequency)return false;
 	efi_time after={0};
+	uint64_t physical_before;
+	__asm__ volatile("isb; mrs %0,cntpct_el0":"=r"(physical_before)::"memory");
 	if(services->get_time(&after,NULL)!=EFI_SUCCESS)return false;
 	uint64_t physical,before_seconds,after_seconds;
 	__asm__ volatile("isb; mrs %0,cntpct_el0":"=r"(physical)::"memory");
 	if(!time_seconds(&probe->before,&before_seconds)||!time_seconds(&after,&after_seconds)||after_seconds<before_seconds)return false;
-	uint64_t elapsed=((physical-probe->physical_counter)&CLOCK_PROBE_COUNTER_MASK)/probe->frequency;
+	uint64_t minimum=((physical_before-probe->physical_counter)&CLOCK_PROBE_COUNTER_MASK)/probe->frequency;
+	uint64_t maximum=((physical-probe->physical_before)&CLOCK_PROBE_COUNTER_MASK)/probe->frequency;
 	uint64_t reported=after_seconds-before_seconds;
 	if(after.timezone!=probe->before.timezone||after.daylight!=probe->before.daylight)return false;
-	return reported<=elapsed+2&&elapsed<=reported+2;
+	return reported<=maximum+2&&minimum<=reported+2;
 }

@@ -7,6 +7,7 @@
 
 typedef struct efi_handoff_clock_probe{
 	efi_time before;
+	uint64_t physical_before;
 	uint64_t physical_counter;
 	uint64_t frequency;
 }efi_handoff_clock_probe;
