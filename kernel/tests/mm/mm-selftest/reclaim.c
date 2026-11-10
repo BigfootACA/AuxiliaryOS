@@ -3,6 +3,7 @@
 #include <kernel/mm/shmem.h>
 #include <kernel/mm/mempolicy.h>
 #include <kernel/task/handoff.h>
+#include <kernel/task/sync.h>
 #include "../../../mm/page_alloc/page-allocator-private.h"
 
 static volatile bool reclaim_workers_started[3]={false,false,false};
@@ -383,13 +384,20 @@ typedef struct fault_fixture_state{
 
 static fault_fixture_state_type fault_fixture_state;
 
-static int fault_fixture_read(file*fo,void*buffer,size_t length,size_t*reads,off_t*pos){
+typedef struct fault_fixture_data{
 	uint8_t value;
-	if(fo->private){
-		value=*(uint8_t*)fo->private;
-		memset(buffer,value,length);
-	}else memset(buffer,0xa5,length);
-	task_msleep(20);
+	completion*entered;
+	completion*release;
+}fault_fixture_data;
+
+static int fault_fixture_read(file*fo,void*buffer,size_t length,size_t*reads,off_t*pos){
+	fault_fixture_data*data=fo->private;
+	int r;
+	memset(buffer,data?data->value:0xa5,length);
+	if(data&&data->entered){
+		complete(data->entered);
+		if((r=wait_for_completion(data->release)))return r;
+	}else task_msleep(20);
 	*reads=length;
 	if(pos)*pos+=length;
 	fault_fixture_state.reads++;
@@ -551,6 +559,10 @@ void test_private_file_fault_recovery(void){
 	task*worker=NULL;
 	uintn_t base=0x3c000000,swap_base=0x3c100000;
 	unsigned char in=0x7c,out=0,changed=0x2b;
+	completion read_entered=completion_initiator("private-read-entered");
+	completion read_release=completion_initiator("private-read-release");
+	fault_fixture_data slow_data={.value=in,.entered=&read_entered,
+		.release=&read_release},change_data={.value=changed},swap_data={.value=in};
 	int map_error,join_error,worker_code,swap_error;
 	fault_fixture_state=(fault_fixture_state_type){0};
 	fs=filesystem_new();
@@ -576,13 +588,13 @@ void test_private_file_fault_recovery(void){
 		goto out;
 	}
 	slow->ops=&fault_fixture_ops;
-	slow->private=&in;
+	slow->private=&slow_data;
 	slow->flags=FILE_READ;
 	slow_change->ops=&fault_fixture_ops;
-	slow_change->private=&changed;
+	slow_change->private=&change_data;
 	slow_change->flags=FILE_READ;
 	swap_file->ops=&fault_fixture_ops;
-	swap_file->private=&in;
+	swap_file->private=&swap_data;
 	swap_file->flags=FILE_RW;
 	mm=mm_new();
 	if(!mm){
@@ -601,11 +613,16 @@ void test_private_file_fault_recovery(void){
 		check(false,"start the slow private fault");
 		goto out;
 	}
-	task_msleep(2);
+	/* Keep the original read in flight until the replacement is installed. */
+	if(wait_for_completion(&read_entered)){
+		check(false,"wait for the original private read");
+		goto out;
+	}
 	check(mm_unmap_area(mm,base,PAGE_SIZE)==0,
 		"replace a VMA while its private fault read is in flight");
 	check(mm_map_area(mm,base,PAGE_SIZE,VM_READ,VM_PRIVATE,slow_change,0)==0,
 		"install the replacement private mapping");
+	complete_all(&read_release);
 	join_error=task_join(worker,&worker_code);
 	worker=NULL;
 	check(join_error==0&&worker_code==0&&!fixture.failure,
@@ -642,8 +659,9 @@ void test_private_file_fault_recovery(void){
 	check(mm_copy_from_user(mm,&out,swap_base,sizeof(out))==0&&out==changed,
 		"a swapped private file page restores dirty contents");
 out:
+	complete_all(&read_release);
 	if(worker){
-		if(task_start(worker)==0)(void)task_join(worker,NULL);
+		if(worker->state!=TASK_NEW)(void)task_join(worker,NULL);
 		else task_free(worker);
 	}
 	if(mm)mm_unref(mm);
