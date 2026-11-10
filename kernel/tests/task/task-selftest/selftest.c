@@ -224,15 +224,21 @@ static int sched_self_test(void){
 	check(wait_queue_wake_all(&test_wq)==0,"an empty queue wakes nobody");
 
 	// 5. a task that uses a lot of stack must not trip the overflow guard
-	t=task_create_kernel("deep",worker_deep,NULL);
+	t=task_create_kernel_ex("deep",worker_deep,NULL,TASK_PRIORITY_DEFAULT,false);
 	check(t!=NULL,"create a deep stack task");
-	if(t)task_start(t);
-	task_msleep(20);
+	if(t){
+		check(task_start(t)==0,"start the deep stack task");
+		check(selftest_task_join(t,NULL)==0,"the deep stack task finished");
+	}
 
 	// 6. priorities: a high priority task must run before a low one
-	task_start(task_create_kernel_ex("prio-low",worker_yield,(void*)(intptr_t)90,30,true));
-	task_start(task_create_kernel_ex("prio-high",worker_yield,(void*)(intptr_t)91,1,true));
-	task_msleep(40);
+	w[0]=task_create_kernel_ex("prio-low",worker_yield,(void*)(intptr_t)90,30,false);
+	w[1]=task_create_kernel_ex("prio-high",worker_yield,(void*)(intptr_t)91,1,false);
+	for(i=0;i<2;i++){
+		check(w[i]!=NULL,"create a task with an explicit priority");
+		if(w[i])check(task_start(w[i])==0,"start the task with an explicit priority");
+	}
+	for(i=0;i<2;i++)if(w[i])check(selftest_task_join(w[i],NULL)==0,"the priority task finished");
 	check(task_set_priority(task_current(),TASK_PRIORITY_DEFAULT)==0,"set a priority");
 	check(task_set_priority(task_current(),-1)!=0,"an out of range priority is refused");
 
@@ -254,8 +260,6 @@ static int sched_self_test(void){
 		spinner_stop=true;
 		check(slept>=50,"a timed sleep expires next to a task that never blocks");
 	}
-	task_msleep(20);
-
 	// 8. the scheduler is still consistent afterwards
 	check(task_current()!=NULL,"there is still a current task");
 	check(sched_is_enabled(),"the scheduler is still enabled");
@@ -284,7 +288,6 @@ static int sched_self_test(void){
 	if(t){
 		check(task_start(t)==0,"start the task to detach");
 		check(task_detach(t)==0,"detach it");
-		task_msleep(40);
 	}
 	check(tracked>0&&wait_task_gone(tracked),"the detached task finished");
 
