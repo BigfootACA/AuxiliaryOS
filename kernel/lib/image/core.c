@@ -33,7 +33,21 @@ struct backend_output{
 
 static const image_backend*backends[IMAGE_BACKEND_LIMIT];
 static size_t backend_count;
-static bool backends_ready;
+static int backend_state;
+static int backend_lock;
+
+#define BACKEND_IDLE 0
+#define BACKEND_DONE 1
+
+static void backend_lock_acquire(void){
+	while(__atomic_exchange_n(&backend_lock,1,__ATOMIC_ACQUIRE))
+		while(__atomic_load_n(&backend_lock,__ATOMIC_RELAXED));
+}
+
+static void backend_lock_release(void){
+	__atomic_store_n(&backend_lock,0,__ATOMIC_RELEASE);
+}
+
 image_limits image_limits_default(void){
 	return(image_limits){
 		.max_width=IMAGE_WIDTH_LIMIT,
@@ -62,7 +76,7 @@ static int backend_valid(const image_backend*backend){
 	return 0;
 }
 
-static int backend_add(const image_backend*backend){
+static int backend_add_locked(const image_backend*backend){
 	int error=backend_valid(backend);
 	if(error)return error;
 	for(size_t index=0;index<backend_count;index++)
@@ -73,23 +87,45 @@ static int backend_add(const image_backend*backend){
 	return 0;
 }
 
-static int backend_ensure(void){
-	if(backends_ready)return 0;
-	backends_ready=true;
+static int backend_ensure_locked(void){
+	int r;
+	r=__atomic_load_n(&backend_state,__ATOMIC_ACQUIRE);
+	if(r==BACKEND_DONE||r<0)return r<0?-r:0;
+	r=0;
 #if defined(IMAGE_KERNEL)
 	FOREACH_INITDATA(INITDATA_IMAGE_BACKEND,i){
-		int error=backend_add(i.data->value);
-		if(error&&error!=EEXIST)return error;
+		int error=backend_add_locked(i.data->value);
+		if(error&&error!=EEXIST){r=error;break;}
 	}
 #endif
-	return 0;
+	__atomic_store_n(&backend_state,r?-r:BACKEND_DONE,__ATOMIC_RELEASE);
+	return r;
+}
+
+static int backend_ensure(void){
+	int error;
+	backend_lock_acquire();
+	error=backend_ensure_locked();
+	backend_lock_release();
+	return error;
 }
 
 int image_backend_register(const image_backend*backend){
-	int error=backend_ensure();
-	if(error)return error;
-	return backend_add(backend);
+	int error;
+	backend_lock_acquire();
+	error=backend_ensure_locked();
+	if(!error)error=backend_add_locked(backend);
+	backend_lock_release();
+	return error;
 }
+
+#if defined(IMAGE_KERNEL)
+void image_backend_test_reset(void){
+	backend_lock_acquire();
+	__atomic_store_n(&backend_state,BACKEND_IDLE,__ATOMIC_RELEASE);
+	backend_lock_release();
+}
+#endif
 
 int image_plugin_check(const image_plugin*plugin){
 	if(!plugin||plugin->struct_size<sizeof(*plugin)||!plugin->name||

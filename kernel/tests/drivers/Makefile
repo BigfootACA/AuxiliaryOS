@@ -207,6 +207,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/virtio-pci-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/virtio-crypto-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/crypto-hash-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/compress-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/image-backend-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/virtio-vsock-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/virtio-console-selftest.c.o
 ifeq ($(ARCH),arm64)
