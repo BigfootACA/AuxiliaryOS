@@ -108,6 +108,7 @@ VALID_GROUPS="$VALID_GROUPS boot boot-linux window sched socket serial init plai
 VALID_GROUPS="$VALID_GROUPS efi-net efi-nv efi-el1 bluetooth netdevice nettools image"
 VALID_GROUPS="$VALID_GROUPS wallpaper"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4"
+VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4 uas"
 VALID_GROUPS="$VALID_GROUPS all-smp4 arm64-register"
 VALID_GROUPS="$VALID_GROUPS nomap"
 VALID_GROUPS="$VALID_GROUPS all-kernel"
@@ -596,6 +597,17 @@ run_case(){
 		extra="$extra -device virtio-gpu-pci,xres=1024,yres=768"
 	elif [ "$storage" = ramfb ];then
 		extra="$extra -device ramfb"
+	elif [ "$storage" = uas ];then
+		local disk1="$LOGDIR/uas-lifecycle-0.img" disk2="$LOGDIR/uas-lifecycle-1.img"
+		dd if=/dev/zero of="$disk1" bs=1M count=32 status=none
+		dd if=/dev/zero of="$disk2" bs=1M count=8 status=none
+		extra="$extra -drive if=none,file=$disk1,format=raw,id=uas0"
+		extra="$extra -drive if=none,file=$disk2,format=raw,id=uas1"
+		extra="$extra -device qemu-xhci,id=xhci"
+		extra="$extra -device usb-uas,bus=xhci.0,id=uas0-usb"
+		extra="$extra -device scsi-hd,bus=uas0-usb.0,drive=uas0"
+		extra="$extra -device usb-uas,bus=xhci.0,id=uas1-usb"
+		extra="$extra -device scsi-hd,bus=uas1-usb.0,drive=uas1"
 	elif [ "$storage" = net ];then
 		extra="-m 512 -initrd $NET_INITRAMFS -netdev user,id=efi_net -device virtio-net-pci,netdev=efi_net"
 	fi
@@ -1590,6 +1602,12 @@ expect_in "video-memory" "$LOGDIR/video-memory.log" \
 expect_in "video-memory" "$LOGDIR/video-memory.log" \
 	'pixel format self test done: [1-9][0-9]* passed, 0 failed' \
 	'DRM formats and media layouts validate'
+
+run_case "uas" 2 yes \
+	"loglevel=6 driver_selftest=usb,usb-storage,usb-composition kernel_only_test" uas
+expect_in "uas" "$LOGDIR/uas.log" \
+	'USB storage self test: [1-9][0-9]* passed, 0 failed' \
+	'USB storage lifecycle tests complete'
 
 run_case "panic-before-timer" 1 yes "loglevel=6 driver_selftest=panic-reboot kernel_only_test"
 expect_in "panic-before-timer" "$LOGDIR/panic-before-timer.log" \
