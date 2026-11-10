@@ -522,6 +522,40 @@ void test_shared_anon_fork(void){
 	if(parent)mm_unref(parent);
 }
 
+static void test_mm_clone_sparse(void){
+	mm_struct*parent=mm_new(),*child=NULL;
+	uintn_t base=0x20000000;
+	size_t span=(size_t)1<<(WORD_SIZE==8?35:28);
+	unsigned char byte;
+	if(!parent){check(false,"sparse clone: create the parent");return;}
+	if(mm_map_area(parent,base,span,VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0)){
+		check(false,"sparse clone: reserve the large region");goto out;
+	}
+	for(unsigned i=0;i<4;i++){
+		byte=(unsigned char)(i+1);
+		if(mm_write_user(parent,base+i*(span/4),&byte,1)){
+			check(false,"sparse clone: populate separated pages");goto out;
+		}
+	}
+	child=mm_clone(parent);
+	if(!child){check(false,"sparse clone: copy the address space");goto out;}
+	check(mm_mapped_pages(child)==4,"sparse clone shares exactly the populated pages");
+	check(child->clone_walk_steps<=16*(PAGE_SIZE/sizeof(table_desc)),
+		"sparse clone walks populated page tables instead of every reserved page");
+	check(mm_lock_area(parent,base,span+PAGE_SIZE,true,false)==ENOMEM&&
+		parent->lock_validation_steps==2,
+		"oversized mlock rejects the hole with two area lookups instead of a page walk");
+	check(!mm_locked_pages(parent),"failed mlock validation leaves the populated pages unlocked");
+	for(unsigned i=0;i<4;i++){
+		byte=0;
+		check(!mm_copy_from_user(child,&byte,base+i*(span/4),1)&&byte==i+1,
+			"sparse clone preserves every separated page");
+	}
+out:
+	if(child)mm_unref(child);
+	mm_unref(parent);
+}
+
 void test_mm_clone(void){
 	mm_struct*parent,*child;
 	uintn_t base=0x20000000;
@@ -565,6 +599,7 @@ void test_mm_clone(void){
 	mm_unref(child);
 	check(mm_copy_from_user(parent,buff,base,sizeof(buff))==0,"the parent outlives the child");
 	mm_unref(parent);
+	test_mm_clone_sparse();
 }
 
 void test_madvise_fork_range(void){

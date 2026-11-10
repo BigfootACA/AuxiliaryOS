@@ -162,6 +162,10 @@ struct mm_struct{
 	uintn_t stack_top;
 	// how many pages this address space currently has mapped
 	size_t mapped_pages;
+#ifdef CONFIG_MM_SELFTEST
+	size_t clone_walk_steps;
+	size_t lock_validation_steps;
+#endif
 	/* Advances on every map, unmap and protection change. */
 	uint64_t map_generation;
 	// anonymous pages currently held in the bounded swap backend

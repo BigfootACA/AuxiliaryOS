@@ -814,6 +814,9 @@ mm_struct*mm_clone(mm_struct*src){
 		 * touched costs what was touched, not what was reserved.
 		 */
 		for(va=a->start;va<a->end;){
+#ifdef CONFIG_MM_SELFTEST
+			dst->clone_walk_steps++;
+#endif
 			if(!(d=mmu_lookup_map_in(src->root,va,&lvl))||!d->valid||lvl!=MMU_LAST_LEVEL){
 				va=mm_walk_next(va,d,lvl,a->end);
 				continue;

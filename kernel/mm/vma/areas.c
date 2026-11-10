@@ -815,7 +815,13 @@ int mm_lock_area(
 	end=round_up(start+len,PAGE_SIZE);
 	if(unlikely(end>VIRT_USER_END))RET(ENOMEM);
 	spinlock_lock(&mm->lock);
+#ifdef CONFIG_MM_SELFTEST
+	mm->lock_validation_steps=0;
+#endif
 	for(cursor=start;cursor<end;cursor=a->end){
+#ifdef CONFIG_MM_SELFTEST
+		mm->lock_validation_steps++;
+#endif
 		if(!(a=find_area_locked(mm,cursor))||a->start>cursor){
 			r=ENOMEM;
 			break;
