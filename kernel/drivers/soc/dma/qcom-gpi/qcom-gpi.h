@@ -286,6 +286,10 @@ struct gpi_device{
 	device_dma_handoff handoff;
 	bool downstream;
 	bool dma_handoff_registered;
+#ifdef CONFIG_FULL_SELFTEST
+	void(*test_write)(const gpi_device*,unsigned,uint32_t,void*);
+	void*test_data;
+#endif
 };
 
 typedef struct gpi_variant{

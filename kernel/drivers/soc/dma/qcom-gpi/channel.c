@@ -33,6 +33,9 @@ uint32_t gpi_read(const gpi_device*gpi,unsigned offset){
 
 void gpi_write(const gpi_device*gpi,unsigned offset,uint32_t value){
 	mmio_write32(gpi_address(gpi,offset),value);
+#ifdef CONFIG_FULL_SELFTEST
+	if(gpi->test_write)gpi->test_write(gpi,offset,value,gpi->test_data);
+#endif
 }
 
 static void gpi_update(const gpi_device*gpi,unsigned offset,uint32_t mask,uint32_t value){
