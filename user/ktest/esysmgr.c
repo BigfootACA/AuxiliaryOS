@@ -1530,22 +1530,14 @@ static void test_scale(void){
 	ok=ok&&reaches(text,"started",60000)&&reaches("test-scale","started",1000);
 	took=now_ms()-start;
 	printf("  starting them in order took %llu ms\n",(unsigned long long)took);
-	ipcbus_result snapshot={0};
-	bool seen[SCALE_UNITS]={0};
 	unsigned started=0;
-	if(ok&&!ipcbus_call_method(bus,MGR,"List",NULL,&snapshot)){
-		for(size_t i=0;i<ipcbus_view_count(snapshot.value);i++){
-			ipcbus_view row=ipcbus_view_at(snapshot.value,i);
-			const char*name=ipcbus_view_string(ipcbus_view_get(row,"name"),NULL);
-			const char*state=ipcbus_view_string(ipcbus_view_get(row,"status"),NULL);
-			char*end;
-			if(!name||strncmp(name,"test-scale-",11))continue;
-			unsigned long index=strtoul(name+11,&end,10);
-			if(*end||index>=SCALE_UNITS||seen[index]||!state||strcmp(state,"started")){ok=false;break;}
-			seen[index]=true;started++;
-		}
-	}else ok=false;
-	ipcbus_result_release(bus,&snapshot);
+	for(unsigned i=0;i<SCALE_UNITS&&ok;i++){
+		char name[32];
+		snprintf(name,sizeof(name),"test-scale-%u",i);
+		ok=field_is(name,"status","started");
+		if(ok)started++;
+		if(started&&started%100==0)printf("  checked %u/%u started units\n",started,SCALE_UNITS);
+	}
 	check(ok&&started==SCALE_UNITS,"all thousand units in the dependency chain reach started");
 	start=now_ms();
 	for(int i=0;i<SCALE_UNITS;i++){
