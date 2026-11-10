@@ -1191,7 +1191,8 @@ static void test_unit_directory_loading(void){
 		reaches("test-load-child","started",2000)&&reaches("test-load-parent","started",1000),
 		"directory unit files and wanted-by links load together");
 	call("Stop","test-load-parent");
-	reaches("test-load-child","stopped",2000);
+	check(!call("Stop","test-load-child")&&reaches("test-load-child","stopped",2000),
+		"stop the wanted child before removing its directory definition");
 	unlink("/run/esysmgr/units/test-load-parent.yaml");
 	unlink("/run/esysmgr/units/test-load-child.yaml");
 	check(!call("DaemonReload",NULL)&&call("Start","test-load-parent")<0,"and their directory definitions go");
