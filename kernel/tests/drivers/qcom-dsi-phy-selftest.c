@@ -51,7 +51,8 @@ static bool qcom_dsi_phy_test_clock_lane(bool continuous){
 static bool qcom_dsi_phy_test_clock_ids(bool downstream,unsigned id){
 	uint32_t storage[256];
 	fdt tree=storage;
-	device dev={.status=DEVICE_STARTED},consumer={.status=DEVICE_STARTED};
+	device dev={.id="dsi-phy-clock-id-test",.status=DEVICE_STARTED};
+	device consumer={.status=DEVICE_STARTED};
 	qcom_dsi_phy d={.dev=&dev,.id=id};
 	snprintf(
 		dev.id,sizeof(dev.id),"qcom,mdss_dsi_phy_%s%u",
