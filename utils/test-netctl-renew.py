@@ -15,6 +15,10 @@ import time
 
 class Guest:
     def __init__(self, build, output):
+        for name in ("kernel.kern", "initramfs.cpio"):
+            artifact = build / name
+            if not artifact.is_file() or artifact.stat().st_size == 0:
+                raise FileNotFoundError(f"missing test image: {artifact}")
         self.output = output.resolve()
         self.output.mkdir(parents=True, exist_ok=True)
         self.history = bytearray()
@@ -51,6 +55,7 @@ class Guest:
                     self.console.connect("con")
                     break
                 except (FileNotFoundError, ConnectionRefusedError):
+                    self.check_process()
                     if time.monotonic() >= deadline:
                         raise
                     time.sleep(0.05)
@@ -70,6 +75,12 @@ class Guest:
         except BaseException:
             self.close()
             raise
+
+    def check_process(self):
+        status = self.process.poll()
+        if status is not None:
+            detail = (self.output / "qemu.log").read_text(errors="replace")
+            raise RuntimeError(f"QEMU exited with {status}: {detail}")
 
     def wait(self, pattern, start=0, timeout=30):
         deadline = time.monotonic() + timeout
@@ -112,13 +123,21 @@ class Guest:
         request = {"execute": command}
         if arguments is not None:
             request["arguments"] = arguments
-        self.qmp.write(json.dumps(request).encode() + b"\n")
-        while True:
-            response = json.loads(self.qmp.readline())
-            if "error" in response:
-                raise RuntimeError(response)
-            if "return" in response:
-                return response["return"]
+        try:
+            self.qmp.write(json.dumps(request).encode() + b"\n")
+            while True:
+                line = self.qmp.readline()
+                if not line:
+                    self.check_process()
+                    raise RuntimeError("QMP closed before answering " + command)
+                response = json.loads(line)
+                if "error" in response:
+                    raise RuntimeError(response)
+                if "return" in response:
+                    return response["return"]
+        except OSError:
+            self.check_process()
+            raise
 
     def close(self):
         self.console.close()

@@ -38,7 +38,8 @@ class Groups(unittest.TestCase):
 
     def test_all(self):
         self.run_shell('RUN_GROUP_LIST=(all); group_runs_case kconf && '
-                       'group_runs_case all-smp1 && group_runs_case memtestdbg')
+                       'group_runs_case all-smp1 && group_runs_case memtestdbg && '
+                       'group_selected runner-groups')
 
     def test_aliases(self):
         for group, case in [('memtest', 'memtestdbg'), ('uefi', 'uefi-smp4'),
@@ -78,44 +79,62 @@ class Runner(unittest.TestCase):
         self.directory = Path(self.scratch.name)
         self.output = self.directory / 'output'
         self.output.mkdir()
-        for name in ('kernel.kern', 'test-initramfs.cpio',
+        for name in ('kernel.kern', 'initramfs.cpio', 'test-initramfs.cpio',
                      'test-initramfs-concat.cpio', 'user/esysmgr.elf', 'user/ldso.elf'):
             target = self.output / name
             target.parent.mkdir(exist_ok=True)
             target.write_text('fixture\n')
         binary = self.directory / 'bin'
         binary.mkdir()
-        for name in ('aarch64-linux-gnu-gcc', 'dtc', 'cpio', 'readelf'):
+        for name in ('aarch64-linux-gnu-gcc', 'cpio', 'readelf'):
             target = binary / name
             target.write_text('#!/bin/sh\nexit 0\n')
             target.chmod(0o755)
+        python = binary / 'python3'
+        python.write_text(f'#!{sys.executable}\n' + r'''
+from pathlib import Path
+import os
+import sys
+name = Path(sys.argv[1]).name
+if name in ('test-kconfig.py', 'test-kconfig-host.py', 'test-dtb-compatibles.py'):
+    sys.exit(0)
+if name == 'test-netctl-renew.py':
+    sys.exit(1)
+if name == 'test-run-tests-groups.py':
+    print('runner fixture host checks')
+    sys.exit(int(os.environ.get('FAKE_RUNNER_GROUPS_FAILURE', '0')))
+os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
+''')
+        python.chmod(0o755)
         qemu = binary / 'fake-qemu'
-        qemu.write_text(f'#!{sys.executable}\n' + '''
+        qemu.write_text(f'#!{sys.executable}\n' + r'''
 import json
 import os
 from pathlib import Path
 import sys
+import subprocess
 args = sys.argv[1:]
 for arg in args:
     if arg.startswith('dumpdtb='):
-        Path(arg.split('=', 1)[1]).write_text('dtb')
+        subprocess.run(['dtc', '-I', 'dts', '-O', 'dtb', '-o', arg.split('=', 1)[1]],
+                       input='/dts-v1/; / {};\n', text=True, check=True)
         sys.exit(0)
 with open(os.environ['FAKE_BOOTS'], 'a') as log:
-    log.write(json.dumps(args) + '\\n')
+    log.write(json.dumps(args) + '\n')
 cpus = int(args[args.index('-smp') + 1])
 cmdline = args[args.index('-append') + 1]
 output = Path(args[args.index('-serial') + 1].removeprefix('file:'))
-text = f'Command line: {cmdline}\\nstarted {cpus-1}/{cpus-1} secondary cpus\\n'
+text = f'Command line: {cmdline}\nstarted {cpus-1}/{cpus-1} secondary cpus\n'
 if 'driver_selftest=kconf' in cmdline:
     passed = 0 if os.environ.get('FAKE_ZERO_PASSED') else 1
-    text += f'kconf self test done: {passed} passed, 0 failed\\n'
+    text += f'kconf self test done: {passed} passed, 0 failed\n'
 elif 'rdinit=/bin/nettools-selftest' in cmdline:
-    text += 'nettools self test done: 9 suites passed, 0 failed\\n'
+    text += 'nettools self test done: 9 suites passed, 0 failed\n'
 else:
-    text += 'DVFS self test done: 1 passed, 0 failed\\n'
+    text += 'DVFS self test done: 1 passed, 0 failed\n'
     if not os.environ.get('FAKE_MISSING_SUITE'):
-        text += 'SCMI cpufreq self test done: 1 passed, 0 failed\\n'
-output.write_text(text + 'Powering off\\n')
+        text += 'SCMI cpufreq self test done: 1 passed, 0 failed\n'
+output.write_text(text + 'Powering off\n')
 ''')
         qemu.chmod(0o755)
         self.boots = self.directory / 'boots.jsonl'
@@ -137,7 +156,7 @@ output.write_text(text + 'Powering off\\n')
         import json
         result = self.run_runner('dvfs')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('6 checks, 0 failures', result.stdout)
+        self.assertIn('9 checks, 0 failures', result.stdout)
         boots = [json.loads(line) for line in self.boots.read_text().splitlines()]
         self.assertEqual(sorted(int(args[args.index('-smp') + 1]) for args in boots), [1, 4])
         for args in boots:
@@ -153,18 +172,31 @@ output.write_text(text + 'Powering off\\n')
     def test_real_runner_requires_suite_markers(self):
         result = self.run_runner('dvfs', missing=True)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn('6 checks, 2 failures', result.stdout)
+        self.assertIn('9 checks, 2 failures', result.stdout)
 
     def test_real_runner_rejects_zero_assertions(self):
         result = self.run_runner('kconf', zero_passed=True)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn('FAIL kconf', result.stdout)
 
+    def test_real_runner_runs_host_group(self):
+        result = self.run_runner('runner-groups')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('ok   runner-groups:', result.stdout)
+        self.assertIn('4 checks, 0 failures', result.stdout)
+        self.assertFalse(self.boots.exists())
+        self.env['FAKE_RUNNER_GROUPS_FAILURE'] = '1'
+        result = self.run_runner('runner-groups')
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('FAIL runner-groups', result.stdout)
+        self.assertIn('runner fixture host checks', result.stdout)
+        self.assertIn('4 checks, 1 failures', result.stdout)
+
     def test_real_runner_executes_nettools_selftest(self):
         import json
         result = self.run_runner('nettools')
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn('8 checks, 2 failures', result.stdout)
+        self.assertIn('8 checks, 1 failures', result.stdout)
         self.assertIn('ok   nettools-smp2', result.stdout)
         self.assertIn('ok   nettools:', result.stdout)
         boots = [json.loads(line) for line in self.boots.read_text().splitlines()]

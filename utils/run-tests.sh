@@ -94,7 +94,7 @@ MACHINE=(-machine "$QEMU_MACHINE" -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU"
 FAILURE_PATTERN='PANIC|Unhandled CPU Exception|Alloc mmu table failed|'\
 'Unexpected kernel behavior|FAIL'
 mkdir -p "$BUILD_DIR"&&LOGDIR="$(mktemp -d "$BUILD_DIR/kernel-tests.XXXXXX")"||{ echo "cannot create log directory in $BUILD_DIR" >&2;exit 2; }
-VALID_GROUPS="all arm64 arm64-mitigation dvfs gunyah panic early-panic reboot-no-action"
+VALID_GROUPS="all arm64 arm64-mitigation dvfs gunyah panic early-panic reboot-no-action runner-groups"
 VALID_GROUPS="$VALID_GROUPS virtio ramfb video fork product fileio private busctl"
 VALID_GROUPS="$VALID_GROUPS compress adb kconf esysmgr early-userspace confd httpd"
 VALID_GROUPS="$VALID_GROUPS sh script dlopen gui ff settings regedit bcdedit hive"
@@ -975,7 +975,7 @@ if [ "${PREBUILT:-0}" != 1 ]&&! make -j"$BUILD_JOBS" TEST_FIXTURES=1 all test-in
 	exit 1
 fi
 if [ "${PREBUILT:-0}" = 1 ];then
-	for artifact in kernel.kern test-initramfs.cpio test-initramfs-concat.cpio user/esysmgr.elf user/ldso.elf;do
+	for artifact in kernel.kern initramfs.cpio test-initramfs.cpio test-initramfs-concat.cpio user/esysmgr.elf user/ldso.elf;do
 		[ -s "$BUILD_DIR/$artifact" ]||{ echo "missing prebuilt artifact: $artifact";exit 1; }
 	done
 	say "  ok   prebuilt artifacts"
@@ -1139,6 +1139,19 @@ else
 	echo "FAIL dtb-compatibles"
 	cat "$LOGDIR/dtb-compatibles.log"
 	FAILURES=$((FAILURES+1))
+fi
+
+# The nested fixture runs select focused groups, so they do not run this check.
+if group_selected runner-groups;then
+	TESTS=$((TESTS+1))
+	if O="$BUILD_DIR" python3 "$TOPDIR/utils/test-run-tests-groups.py" \
+		>"$LOGDIR/runner-groups.log" 2>&1;then
+		say "  ok   runner-groups: test selection and prebuilt fixtures"
+	else
+		echo "FAIL runner-groups"
+		cat "$LOGDIR/runner-groups.log"
+		FAILURES=$((FAILURES+1))
+	fi
 fi
 # ---------------------------------------------------------------- boots
 say ""
