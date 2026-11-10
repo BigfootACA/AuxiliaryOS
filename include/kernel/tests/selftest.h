@@ -36,6 +36,43 @@ typedef struct selftest_entry{
 extern const char*selftest_get_argument(const char*command);
 extern bool selftest_requested(void);
 
+struct clocksource;
+struct completion;
+struct task;
+typedef struct selftest_wait{
+	struct clocksource*source;
+	uint64_t raw,cycles,frequency,mask;
+	const char*condition,*file;
+	unsigned line;
+}selftest_wait;
+
+extern selftest_wait selftest_wait_begin(const char*,const char*,unsigned);
+extern uint32_t selftest_wait_budget(void);
+extern bool selftest_wait_check(selftest_wait*,bool,const char*,...)
+	__attribute__((format(printf,3,4)));
+extern int selftest_completion_wait(struct completion*,const char*,const char*,unsigned);
+extern int selftest_join_wait(struct task*,int*,const char*,const char*,unsigned);
+extern int selftest_event_result(int,bool,const char*,const char*,unsigned);
+
+#define selftest_wait_while_state(condition,format,...) \
+	for(selftest_wait _selftest_wait=selftest_wait_begin(#condition,__FILE__,__LINE__); \
+		selftest_wait_check(&_selftest_wait,!!(condition),format,##__VA_ARGS__);)
+#define selftest_wait_while(...) \
+	selftest_wait_while_state((__VA_ARGS__),"pending=1")
+#define selftest_wait_loop_state(condition,format,...) \
+	for(selftest_wait _selftest_wait=selftest_wait_begin(condition,__FILE__,__LINE__); \
+		(selftest_wait_check(&_selftest_wait,true,format,##__VA_ARGS__),true);)
+#define selftest_wait_loop(condition) \
+	selftest_wait_loop_state(condition,"success_predicate=0")
+#define selftest_wait_completion(c) \
+	selftest_completion_wait((c),#c,__FILE__,__LINE__)
+#define selftest_task_join(t,code) \
+	selftest_join_wait((t),(code),#t,__FILE__,__LINE__)
+#define selftest_wait_event(queue,condition) ({ \
+	int _selftest_result=wait_event_timeout((queue),(condition),selftest_wait_budget()); \
+	selftest_event_result(_selftest_result,_selftest_result?!!(condition):true,#condition,__FILE__,__LINE__); \
+})
+
 #if defined(INITDATA)&&defined(HAVE_initdata_type)
 #define REGISTER_SELFTEST(_id,_selector,_command,_description,_run,_flags) \
 	static const selftest_entry selftest_##_id={ \

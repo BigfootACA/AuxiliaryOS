@@ -11,13 +11,19 @@
 #include<stdbool.h>
 #include<string.h>
 #include<value.h>
+#include<stdarg.h>
+#include<stdio.h>
 #include<kernel/core/log.h>
+#include<kernel/core/kernel.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/cmdline.h>
 #include<kernel/core/boot.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/task/task-api.h>
+#include<kernel/task/sync.h>
+#include<kernel/task/wait-event.h>
+#include<kernel/time/clocksource.h>
 #include<kernel/time/timer.h>
 #include"../drivers/base/bus-private.h"
 
@@ -31,6 +37,138 @@ static bool fs_selftest_requested;
 static bool sched_selftest_requested;
 static bool memtest_requested;
 static bool kconf_selftest_requested;
+
+/* Controlled handshake stalls reached2.5s; allow24 times that observation. */
+static uint32_t selftest_wait_limit_ms=60000;
+static spinlock wait_clock_lock=spinlock_initiator;
+static clocksource*wait_reference;
+static uint64_t wait_frequency,wait_mask;
+REGISTER_CMDLINE(selftest_wait_limit){
+	.key="selftest_wait_ms=",
+	.type=cmd_cb_unsigned,
+	.target.uint32=&selftest_wait_limit_ms,
+	.val_len=sizeof(selftest_wait_limit_ms),
+	.min.uint32=1,.max.uint32=1800000,
+};
+
+uint32_t selftest_wait_budget(void){return selftest_wait_limit_ms;}
+
+static clocksource*selftest_wait_reference(void){
+	clocksource*source=__atomic_load_n(&wait_reference,__ATOMIC_ACQUIRE);
+	if(source)return source;
+	uintn_t flags=spinlock_lock_irqsave(&wait_clock_lock);
+	source=wait_reference;
+	if(!source){
+		source=clocksource_get_current();
+		if(source){
+			wait_frequency=source->frequency;
+			wait_mask=source->mask;
+			__atomic_store_n(&wait_reference,source,__ATOMIC_RELEASE);
+		}
+	}
+	spinlock_unlock_irqrestore(&wait_clock_lock,flags);
+	return source;
+}
+
+selftest_wait selftest_wait_begin(const char*condition,const char*file,unsigned line){
+	clocksource*source=selftest_wait_reference();
+	return (selftest_wait){.source=source,.raw=source?source->read(source):0,
+		.frequency=source?wait_frequency:0,.mask=source?wait_mask:0,
+		.condition=condition,.file=file,.line=line};
+}
+
+bool selftest_wait_check(selftest_wait*wait,bool pending,const char*format,...){
+	if(!pending)return false;
+	if(!wait->source||!wait->frequency)
+		panic("selftest wait failed: %s at %s:%u; last state=no reference clock",
+			wait->condition,wait->file,wait->line);
+	uint64_t raw=wait->source->read(wait->source);
+	wait->cycles+=(raw-wait->raw)&wait->mask;
+	wait->raw=raw;
+	uint64_t elapsed=wait->cycles/wait->frequency*1000+
+		wait->cycles%wait->frequency*1000/wait->frequency;
+	if(elapsed<selftest_wait_limit_ms)return true;
+	char state[192];
+	va_list args;
+	va_start(args,format);
+	vsnprintf(state,sizeof(state),format,args);
+	va_end(args);
+	panic("selftest wait expired: %s at %s:%u; last state=%s; elapsed=%llu limit=%u ms",
+		wait->condition,wait->file,wait->line,state,
+		(unsigned long long)elapsed,selftest_wait_limit_ms);
+}
+
+int selftest_completion_wait(completion*c,const char*condition,const char*file,unsigned line){
+	if(c){
+		uintn_t flags=spinlock_lock_irqsave(&c->lock);
+		if(c->all||c->done){
+			if(!c->all)c->done--;
+			spinlock_unlock_irqrestore(&c->lock,flags);
+			return 0;
+		}
+		spinlock_unlock_irqrestore(&c->lock,flags);
+	}
+	int result=wait_for_completion_timeout(c,selftest_wait_limit_ms);
+	if(result)panic("selftest wait failed: %s at %s:%u; last completion=%s done=%u all=%u result=%d limit=%u ms",
+		condition,file,line,c?c->wait.name:"null",c?__atomic_load_n(&c->done,__ATOMIC_ACQUIRE):0,
+		c?__atomic_load_n(&c->all,__ATOMIC_ACQUIRE):0,result,selftest_wait_limit_ms);
+	return 0;
+}
+
+int selftest_event_result(int result,bool observed,const char*condition,const char*file,unsigned line){
+	if(result||!observed)
+		panic("selftest event wait failed: %s at %s:%u; last result=%d observed=%u limit=%u ms",
+			condition,file,line,result,(unsigned)observed,selftest_wait_limit_ms);
+	return 0;
+}
+
+int selftest_join_wait(task*t,int*code,const char*condition,const char*file,unsigned line){
+	selftest_wait wait=selftest_wait_begin(condition,file,line);
+	if(!t)panic("selftest join: %s at %s:%u; last task=null",condition,file,line);
+	for(;;){
+		sched_lock_acquire();
+		task_state state=t->state;
+		bool oncpu=t->oncpu;
+		pid_t pid=t->pid;
+		bool exited=(state==TASK_ZOMBIE||state==TASK_DEAD)&&!oncpu;
+		sched_lock_release();
+		if(exited)break;
+		selftest_wait_check(&wait,true,"pid=%d state=%u oncpu=%u",pid,(unsigned)state,oncpu);
+		task_msleep(1);
+	}
+	int result=task_join(t,code);
+	if(result)panic("selftest join failed: %s at %s:%u; last result=%d",condition,file,line,result);
+	return 0;
+}
+
+static int selftest_wait_condition_control(void){
+	unsigned observed=0;
+	selftest_wait_while_state(observed!=1,"observed=%u expected=1",observed)
+		task_msleep(1);
+	return EIO;
+}
+
+static int selftest_wait_completion_control(void){
+	completion empty=completion_initiator("deliberately-empty-completion");
+	return selftest_wait_completion(&empty);
+}
+
+static int selftest_wait_error_control(void){return selftest_wait_completion(NULL);}
+
+static int selftest_wait_event_control(void){
+	wait_queue empty=wait_queue_initiator("deliberately-empty-event");
+	bool observed=false;
+	return selftest_wait_event(&empty,observed);
+}
+
+REGISTER_DRIVER_SELFTEST(guard_condition_control,"selftest-wait-condition",
+	"Missing condition diagnostic control",selftest_wait_condition_control,SELFTEST_EXPLICIT);
+REGISTER_DRIVER_SELFTEST(guard_completion_control,"selftest-wait-completion",
+	"Missing completion diagnostic control",selftest_wait_completion_control,SELFTEST_EXPLICIT);
+REGISTER_DRIVER_SELFTEST(guard_error_control,"selftest-wait-error",
+	"Completion error diagnostic control",selftest_wait_error_control,SELFTEST_EXPLICIT);
+REGISTER_DRIVER_SELFTEST(guard_event_control,"selftest-wait-event",
+	"Missing event diagnostic control",selftest_wait_event_control,SELFTEST_EXPLICIT);
 
 bool selftest_requested(void){
 	/* Deferred tests still follow the normal init handshake. */
@@ -153,6 +291,7 @@ static int selftest_run_one(const selftest_entry*entry){
 	int r;
 	uint64_t start;
 	if(unlikely(!entry||!entry->run||!entry->description))return EINVAL;
+	(void)selftest_wait_reference();
 	log_info("starting %s",entry->selector);
 	start=timer_read_milliseconds();
 	if(!(entry->flags&SELFTEST_NO_BUS_FLUSH))device_bus_flush();
