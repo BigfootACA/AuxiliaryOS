@@ -3,9 +3,11 @@
 """Exercise the imported parser and the repository configuration contract."""
 import os
 from pathlib import Path
+import platform
 import fcntl
 import pty
 import select
+import shutil
 import struct
 import subprocess
 import sys
@@ -20,6 +22,12 @@ output = Path(os.environ.get("O", root / "build-codex")).resolve()
 
 def host_tools(output):
 	host = output / "kconfig-host"
+	stamp = host / ".host-machine"
+	machine = platform.machine()
+	if not stamp.is_file() or stamp.read_text().strip() != machine:
+		shutil.rmtree(host, ignore_errors=True)
+		host.mkdir(parents=True)
+		stamp.write_text(machine + "\n")
 	conf = host / "scripts/kconfig/conf"
 	mconf = host / "scripts/kconfig/mconf"
 	command = ["make", "-s", "-C", str(root), "O=" + str(host),
@@ -154,7 +162,7 @@ config DRIVER
     caller_environment.update(configuration)
     selection = ("@echo $(driver-acpi-$(CONFIG_DISPLAY_PANEL_NOVATEK_NT36532)) "
                  "$(filter %/supply-ready.c.o,$(target-kernel))")
-    caller = subprocess.run(["make", "-s", "-C", str(root), "O=" + str(output),
+    caller = subprocess.run(["make", "-s", "-C", str(root), "O=" + str(output), "skip-config=y",
                             f"--eval=print:;{selection}", "print"],
                             env=caller_environment,
                             text=True, capture_output=True, check=True)

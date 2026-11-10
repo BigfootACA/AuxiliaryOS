@@ -33,6 +33,13 @@ class HostToolTest(unittest.TestCase):
 			staged = output / "scripts/kconfig/conf"
 			staged.parent.mkdir(parents=True)
 			staged.write_bytes(b"ELF")
+			cached = output / "kconfig-host/scripts/kconfig"
+			cached.mkdir(parents=True)
+			for name in ("conf", "mconf"):
+				tool = cached / name
+				tool.write_bytes(b"foreign host executable")
+				tool.chmod(0o755)
+			(output / "kconfig-host/.host-machine").write_text("foreign\n")
 			run = subprocess.run(["python3", str(RUNNER)],
 				env=dict(os.environ, O=str(output)),
 				text=True, capture_output=True)
