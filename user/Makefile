@@ -66,7 +66,9 @@ include $(TOPDIR)/user/perf/Makefile
 include $(TOPDIR)/user/iperf3/Makefile
 include $(TOPDIR)/user/tcp-mass-stress/Makefile
 include $(TOPDIR)/user/nettools/Makefile
+ifeq ($(CONFIG_SELFTEST),y)
 include $(TOPDIR)/user/nettools/tests/Makefile
+endif
 include $(TOPDIR)/user/ipcbus-bench/Makefile
 include $(TOPDIR)/user/ipcbus-stress/Makefile
 include $(TOPDIR)/user/sh/Makefile

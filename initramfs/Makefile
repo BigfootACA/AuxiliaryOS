@@ -65,7 +65,9 @@ test-applets := app-launcher-selftest assistive-selftest \
 ifeq ($(CONFIG_FUSE_FS),y)
 test-applets += fuse-api-test fuse-hello fuse-passthrough
 endif
+ifeq ($(CONFIG_SELFTEST),y)
 test-programs += nettools-selftest
+endif
 ifeq ($(ARCH),arm64)
 	test-programs += virt-vmm
 	test-programs += vm-host-selftest
