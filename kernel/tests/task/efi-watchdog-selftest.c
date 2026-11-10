@@ -6,6 +6,8 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/time/timer.h>
 
+#define WATCHDOG_FUTURE_SECONDS UINT32_MAX
+
 static unsigned passed,failed;
 
 static bool check(bool success,const char*description){
@@ -27,7 +29,7 @@ static void model_tests(void){
 		"initial disable creates no watchdog worker or firmware allocation"
 	);
 	uint8_t payload[]={'A',0,0,0,0xa5},copied[sizeof(payload)]={0};
-	check(efi_watchdog_set(domain,10,UINT64_C(0x10001),payload,sizeof(payload))==EFI_SUCCESS,"accept UTF16 text followed by an odd binary tail");
+	check(efi_watchdog_set(domain,WATCHDOG_FUTURE_SECONDS,UINT64_C(0x10001),payload,sizeof(payload))==EFI_SUCCESS,"accept UTF16 text followed by an odd binary tail");
 	payload[0]='B';
 	check(
 		efi_watchdog_query(domain,&before,copied,sizeof(copied))==EFI_SUCCESS&&before.armed&&before.worker_present&&
@@ -74,7 +76,7 @@ static void model_tests(void){
 		efi_watchdog_query(domain,&info,NULL,0)==EFI_SUCCESS&&!info.armed&&!info.code&&!info.data_size&&info.generation>before.generation,
 		"cancellation removes the deadline and releases diagnostic storage"
 	);
-	check(efi_watchdog_set(domain,10,UINT64_C(0x10002),NULL,0)==EFI_SUCCESS,"rearm an existing worker with no diagnostic payload");
+	check(efi_watchdog_set(domain,WATCHDOG_FUTURE_SECONDS,UINT64_C(0x10002),NULL,0)==EFI_SUCCESS,"rearm an existing worker with no diagnostic payload");
 	check(!efi_domain_destroy(domain),"destroying an armed Runtime synchronously stops its watchdog wait");
 	check(efi_watchdog_set(domain,0,0,NULL,0)==EFI_ABORTED,"a retired Runtime cannot reprogram its watchdog");
 done:
@@ -96,7 +98,7 @@ typedef struct programmer{
 static int program_worker(void*context){
 	programmer*test=context;
 	for(unsigned i=0;i<64;i++){
-		uint64_t timeout=test->cancel?0:10,code=UINT64_C(0x10001)+i;
+		uint64_t timeout=test->cancel?0:WATCHDOG_FUTURE_SECONDS,code=UINT64_C(0x10001)+i;
 		if(efi_watchdog_set(test->domain,timeout,code,NULL,0)!=EFI_SUCCESS)return EIO;
 		task_yield();
 	}
