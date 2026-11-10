@@ -412,6 +412,9 @@ int smmu_program_context(arm_smmu_domain*domain){
 	uint32_t gr1=smmu_gr1_base(hw);
 	uint32_t cb=smmu_context_base(hw,domain->context_bank);
 	uint32_t actual_cbar,actual_sctlr,sctlr,tcr,actlr,stall=0;
+	/* The walker follows the DMA coherence of the table allocator. */
+	uint32_t walk=dma_is_coherent(domain->table.dev)?
+		(1U<<8)|(1U<<10)|(3U<<12):(2U<<12);
 	uint64_t ttbr;
 	bool had_irq=false;
 	int error;
@@ -434,9 +437,9 @@ int smmu_program_context(arm_smmu_domain*domain){
 	}
 	if(hw->profile->version==ARM_SMMU_V2){
 		smmu_write(hw,gr1+SMMU_GR1_CBA2R(domain->context_bank),SMMU_CBA2R_VA64);
-		tcr=(64U-domain->table.iova_bits)|SMMU_TCR_EPD1|(1U<<8)|(1U<<10)|(3U<<12);
+		tcr=(64U-domain->table.iova_bits)|SMMU_TCR_EPD1|walk;
 		smmu_write(hw,cb+SMMU_CB_TCR2,SMMU_TCR2_SEP_UPSTREAM|SMMU_TCR2_AS|hw->oas_encoding);
-	}else tcr=SMMU_TCR_EAE|SMMU_TCR_EPD1|(1U<<8)|(1U<<10)|(3U<<12);
+	}else tcr=SMMU_TCR_EAE|SMMU_TCR_EPD1|walk;
 	smmu_write(hw,gr1+SMMU_GR1_CBAR(domain->context_bank),SMMU_CBAR_TYPE_S1_TRANS_S2_BYPASS|SMMU_CBAR_S1_MEMATTR_WB|SMMU_CBAR_S1_BPSHCFG_NSH);
 	if(hw->profile->qcom&&!hw->profile->mmu500)smmu_write(hw,cb+SMMU_CB_ACTLR,SMMU_QCOM_ACTLR_SHAREABLE);
 	smmu_write(hw,cb+SMMU_CB_TCR,tcr);

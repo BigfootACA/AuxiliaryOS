@@ -395,6 +395,48 @@ out:
 	return r;
 }
 
+static int walk_attributes(void){
+	uint64_t data[128];
+	fdt tree=data;
+	device owner={0};
+	arm_smmu_profile profile={0};
+	arm_lpae_page root={.dma=0x12345000U};
+	arm_smmu_hw*hw=zalloc(sizeof(*hw));
+	arm_smmu_domain domain={.hw=hw,.table={.dev=&owner,.root=&root,.iova_bits=36U}};
+	int error=EIO;
+	if(!hw)return ENOMEM;
+	*hw=(arm_smmu_hw){.dev=&owner,.profile=&profile,.size=0x4000U,
+		.pgshift=12U,.numpage=2U,.num_context_banks=1U};
+	hw->base=zalloc(hw->size);
+	if(!hw->base){error=ENOMEM;goto out;}
+	if(fdt_create_empty_tree(tree,sizeof(data))||fdt_add_subnode(tree,0,"mmu")<0)goto out;
+	owner.of=(of_node){.fdt=&tree};
+	for(unsigned version=0;version<2U;version++){
+		profile.version=version?ARM_SMMU_V2:ARM_SMMU_V1;
+		for(unsigned mode=0;mode<4U;mode++){
+			int node=fdt_path_offset(tree,"/mmu");
+			if(node<0)goto out;
+			if(mode==1U&&fdt_setprop(tree,0,"dma-coherent",NULL,0))goto out;
+			if(mode==2U){
+				if(fdt_delprop(tree,0,"dma-coherent"))goto out;
+				node=fdt_path_offset(tree,"/mmu");
+				if(node<0||fdt_setprop(tree,node,"dma-coherent",NULL,0))goto out;
+			}
+			if(mode==3U&&fdt_delprop(tree,node,"dma-coherent"))goto out;
+			owner.of.node=fdt_path_offset(tree,"/mmu");
+			if(owner.of.node<0||smmu_program_context(&domain))goto out;
+			uint32_t tcr=smmu_read(hw,smmu_context_base(hw,0)+SMMU_CB_TCR);
+			uint32_t expected=version?28U|SMMU_TCR_EPD1:SMMU_TCR_EAE|SMMU_TCR_EPD1;
+			if((tcr&0x3f00U)!=((mode==1U||mode==2U)?0x3500U:0x2000U)||
+				(tcr&~0x3f00U)!=expected)goto out;
+		}
+	}
+	error=0;
+out:
+	free(hw->base);
+	free(hw);
+	return error;
+}
 static int mmu500_prefetch(void){
 	arm_smmu_profile profile={.version=ARM_SMMU_V2,.mmu500=true};
 	arm_lpae_page root={.dma=0x100000U};
@@ -964,6 +1006,7 @@ static int arm_smmu_selftest(void){
 	check(smmu_limit_iova_bits(36U,true)==36U,"retain a narrower hardware IOVA width in three-level mode");
 	check(!private_domains(),"private SMMU domains isolate identical IOVAs and retire every context");
 	check(!mmu500_prefetch(),"MMU-500 contexts disable prefetch without changing other banks or implementations");
+	check(!walk_attributes(),"SMMUv1/v2 table walks follow local and inherited provider DMA coherence");
 	check(!adreno_context_banks(),"reserve GPU context bank zero and leave later banks to other consumers");
 	check(!display_domains(),"secure and unsecure display contexts retain isolated translations");
 	check(!qcom_context_policy(),"Qualcomm client and stream policies select isolated contexts and reject conflicts");
