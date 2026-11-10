@@ -171,6 +171,7 @@ int exfat_entry_set(optical_node*directory,uint64_t location,exfat_entry*entry){
 	entry->times.change_nsec=entry->times.modify_nsec;
 	if(optical_utf16_to_utf8(name,name_units,entry->name,sizeof(entry->name),&bytes))return EILSEQ;
 	if(memchr(entry->name,'/',bytes))return EIO;
+	if(!strcmp(entry->name,".")||!strcmp(entry->name,".."))return EINVAL;
 	return 0;
 }
 
