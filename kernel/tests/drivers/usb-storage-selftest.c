@@ -60,7 +60,15 @@ static int test_disable(usb_ep*ep){
 static int test_halt(usb_ep*ep,bool halt){
 	storage_test_ep*test=ep->driver_data;
 	if(halt&&test->pending)return EAGAIN;
-	if(halt)complete(&test->halted);
+	if(halt)ep->halted=true;
+	else ep->halted=false,ep->wedged=false;
+	return 0;
+}
+
+static int test_wedge(usb_ep*ep){
+	storage_test_ep*test=ep->driver_data;
+	ep->wedged=true,ep->halted=true;
+	complete(&test->halted);
 	return 0;
 }
 
@@ -77,6 +85,7 @@ static int test_dequeue(usb_ep*ep,usb_request*req){
 
 static const usb_ep_ops test_ops={
 	.enable=test_enable,.disable=test_disable,.queue=test_queue,.dequeue=test_dequeue,.set_halt=test_halt,
+	.set_wedge=test_wedge,
 };
 
 static const usb_function_driver*find_driver(const char*name){
