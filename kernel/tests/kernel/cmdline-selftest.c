@@ -18,6 +18,7 @@
 static char captured_value[CMDLINE_VALUE_MAX];
 static int captured_number=7;
 static bool captured_flag=true;
+static bool captured_map=true,captured_nomap;
 
 REGISTER_CMDLINE(cmdline_selftest_long){
 	.key="cmdline_selftest_long=",
@@ -40,6 +41,20 @@ REGISTER_CMDLINE(cmdline_selftest_flag){
 	.type=cmd_cb_bool,
 	.target.boolean=&captured_flag,
 	.val_len=sizeof(captured_flag),
+};
+
+REGISTER_CMDLINE(cmdline_selftest_map){
+	.key="map_cmdline_selftest",
+	.type=cmd_cb_bool,
+	.target.boolean=&captured_map,
+	.val_len=sizeof(captured_map),
+};
+
+REGISTER_CMDLINE(cmdline_selftest_nomap){
+	.key="nomap_cmdline_selftest",
+	.type=cmd_cb_bool,
+	.target.boolean=&captured_nomap,
+	.val_len=sizeof(captured_nomap),
 };
 
 static int cmdline_value_selftest(void)
@@ -134,6 +149,17 @@ static int cmdline_selftest(void){
 	cmdline_set("cmdline_selftest_number=invalid nocmdline_selftest_flag",0);
 	cmdline_call_setup(INITDATA_CMDLINE);
 	if(captured_number!=7||captured_flag)r=EIO;
+	captured_map=true,captured_nomap=false;
+	cmdline_set("nomap_cmdline_selftest",0);
+	cmdline_call_setup(INITDATA_CMDLINE);
+	if(!captured_map||!captured_nomap)r=EIO;
+	cmdline_set("nonomap_cmdline_selftest",0);
+	cmdline_call_setup(INITDATA_CMDLINE);
+	if(!captured_map||captured_nomap)r=EIO;
+	captured_nomap=true;
+	cmdline_set("nomap_cmdline_selftest=false",0);
+	cmdline_call_setup(INITDATA_CMDLINE);
+	if(!captured_map||captured_nomap)r=EIO;
 	cmdline_set("first\tsecond\r\nthird",0);
 	cmdline_append("fourth\vfifth",0);
 	if(strcmp(cmdline_get(),"first second third fourth fifth"))r=EIO;

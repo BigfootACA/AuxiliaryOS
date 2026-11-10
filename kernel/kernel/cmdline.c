@@ -115,7 +115,7 @@ const char*cmdline_get_value(char*buff,size_t len,const char*key){
 	return buff;
 }
 
-static void cmdline_proc_call_handler(
+static bool cmdline_proc_call_handler(
 	initdata_type type,
 	const char*key,size_t kl,
 	const char*val,size_t vl
@@ -123,8 +123,9 @@ static void cmdline_proc_call_handler(
 	size_t len;
 	char*end=NULL;
 	cmdline_handler*hand;
-	if(unlikely(!key||strlen(key)!=kl))return;
-	if(unlikely(val&&strlen(val)!=vl))return;
+	bool matched=false;
+	if(unlikely(!key||strlen(key)!=kl))return false;
+	if(unlikely(val&&strlen(val)!=vl))return false;
 	FOREACH_INITDATA(type,i){
 		cmdline_argument arg;
 		memzero(&arg,sizeof(arg));
@@ -132,6 +133,7 @@ static void cmdline_proc_call_handler(
 		if(unlikely((len=strlen(hand->key))<=0))continue;
 		if(hand->key[len-1]=='=')len--;
 		if(len!=kl||strncmp(key,hand->key,len)!=0)continue;
+		matched=true;
 		arg.handler=hand;
 		switch(hand->type){
 			case cmd_cb_str:
@@ -208,6 +210,7 @@ static void cmdline_proc_call_handler(
 		if(hand->callback.ptr)
 			hand->callback.func(&arg);
 	}
+	return matched;
 }
 
 static void cmdline_proc_single(char*start,char*end,initdata_type type){
@@ -227,21 +230,17 @@ static void cmdline_proc_single(char*start,char*end,initdata_type type){
 		have_val=true;
 	}else{
 		kl=MIN(sizeof(key)-1,end-start);
-		if(kl>2&&strncasecmp(start,"no",2)==0){
-			kl-=2,start+=2;
-			strcpy(val,"no");
-			have_val=true,vl=2;
-		}else{
-			strcpy(val,"yes");
-			have_val=true,vl=3;
-		}
+		strcpy(val,"yes");
+		have_val=true,vl=3;
 		strncpy(key,start,kl);
 	}
-	cmdline_proc_call_handler(
+	bool matched=cmdline_proc_call_handler(
 		type,key,kl,
 		have_val?val:NULL,
 		have_val?vl:0
 	);
+	if(!matched&&!x&&kl>2&&strncasecmp(key,"no",2)==0)
+		cmdline_proc_call_handler(type,key+2,kl-2,"no",2);
 }
 
 void cmdline_call_setup(initdata_type type){
