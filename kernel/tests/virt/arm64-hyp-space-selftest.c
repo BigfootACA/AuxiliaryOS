@@ -9,6 +9,7 @@
 #include<kernel/mm/page.h>
 #include<kernel/soc/cpu.h>
 #include<kernel/task/task-api.h>
+#include<kernel/task/handoff.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/time/timer.h>
 #include<errno.h>
@@ -71,12 +72,12 @@ typedef struct space_worker{
 
 static int concurrent_worker(void*argument){
 	space_worker*worker=argument;
+	__atomic_add_fetch(worker->ready,1,__ATOMIC_RELEASE);
+	selftest_wait_while(__atomic_load_n(worker->ready,__ATOMIC_ACQUIRE)<2){
+		task_yield();
+	}
 	uintn_t flags=irq_save();
 	worker->cpu=cpu_get_current()->index;
-	__atomic_add_fetch(worker->ready,1,__ATOMIC_RELEASE);
-	while(__atomic_load_n(worker->ready,__ATOMIC_ACQUIRE)<2){
-		cpu_relax();
-	}
 	int result=0;
 	for(unsigned i=0;i<32;i++){
 		hyp_call_data info={.req={.id=HYP_CALL_INFO}};
@@ -90,8 +91,9 @@ static int concurrent_worker(void*argument){
 }
 
 static void concurrent_test(arm64_hyp_space*space,mm_pinned_region*own,mm_pinned_region*foreign){
-	unsigned online=0,ready=0;
-	for(unsigned i=0;i<ARRAY_SIZE(cpus_virt_map);i++)if(cpus_virt_map[i]&&cpus_virt_map[i]->status==CPU_RUNNING)online++;
+	unsigned online=0,ready=0,cpus[2];
+	for(unsigned i=0;i<ARRAY_SIZE(cpus_virt_map)&&online<2;i++)
+		if(cpus_virt_map[i]&&cpus_virt_map[i]->status==CPU_RUNNING)cpus[online++]=i;
 	if(online<2)return;
 	arm64_hyp_space*other=arm64_hyp_space_create(foreign);
 	if(!check(other!=NULL,"create an independent context space for another PE"))return;
@@ -102,9 +104,10 @@ static void concurrent_test(arm64_hyp_space*space,mm_pinned_region*own,mm_pinned
 	task*children[2]={0};
 	for(unsigned i=0;i<ARRAY_SIZE(children);i++){
 		children[i]=task_create_kernel_ex("hyp-space-cpu",concurrent_worker,&workers[i],TASK_PRIORITY_DEFAULT,false);
-		if(children[i]&&task_start(children[i]))task_free(children[i]),children[i]=NULL;
+		if(children[i]&&(task_bind_cpu(children[i],cpus[i])||task_start(children[i])))task_free(children[i]),children[i]=NULL;
 		check(children[i]!=NULL,"start a private-space worker");
 	}
+	if(!children[0]||!children[1])__atomic_store_n(&ready,2,__ATOMIC_RELEASE);
 	for(unsigned i=0;i<ARRAY_SIZE(children);i++)if(children[i]){
 		int result=-1;
 		check(!task_join(children[i],&result)&&!result,"simultaneous private spaces finish and join without cross-space translations");

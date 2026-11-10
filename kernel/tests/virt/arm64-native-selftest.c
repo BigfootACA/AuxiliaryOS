@@ -9,6 +9,7 @@
 #include<kernel/mm/memory.h>
 #include<kernel/soc/cpu.h>
 #include<kernel/task/task-api.h>
+#include<kernel/task/handoff.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/time/timer.h>
 #include<kernel/time/clockevent.h>
@@ -323,12 +324,12 @@ typedef struct native_worker{
 
 static int run_worker(void*argument){
 	native_worker*worker=argument;
+	__atomic_add_fetch(worker->ready,1,__ATOMIC_RELEASE);
+	selftest_wait_while(__atomic_load_n(worker->ready,__ATOMIC_ACQUIRE)<2){
+		task_yield();
+	}
 	uintn_t flags=irq_save();
 	worker->cpu=cpu_get_current()->index;
-	__atomic_add_fetch(worker->ready,1,__ATOMIC_RELEASE);
-	while(__atomic_load_n(worker->ready,__ATOMIC_ACQUIRE)<2){
-		cpu_relax();
-	}
 	arm64_native_state state;
 	arm64_native_exit exit={0};
 	int result=0;
@@ -344,7 +345,10 @@ static int run_worker(void*argument){
 }
 
 static void concurrent_tests(native_fixture*fixture){
-	unsigned ready=0;
+	unsigned online=0,ready=0,cpus[2];
+	for(unsigned i=0;i<ARRAY_SIZE(cpus_virt_map)&&online<2;i++)
+		if(cpus_virt_map[i]&&cpus_virt_map[i]->status==CPU_RUNNING)cpus[online++]=i;
+	if(online<2)return;
 	arm64_native_vcpu*other=arm64_native_vcpu_create(fixture->vm,1);
 	if(!check(other!=NULL,"create a second vCPU sharing the VM Stage-2 root"))return;
 	check(!reset_fixture(fixture,native_fixture_counter),"initialize simultaneous vCPU counters");
@@ -353,9 +357,10 @@ static void concurrent_tests(native_fixture*fixture){
 	task*children[2]={0};
 	for(unsigned i=0;i<ARRAY_SIZE(children);i++){
 		children[i]=task_create_kernel_ex("native-vcpu",run_worker,&workers[i],TASK_PRIORITY_DEFAULT,false);
-		if(children[i]&&task_start(children[i]))task_free(children[i]),children[i]=NULL;
+		if(children[i]&&(task_bind_cpu(children[i],cpus[i])||task_start(children[i])))task_free(children[i]),children[i]=NULL;
 		check(children[i]!=NULL,"start an EL1 guest execution worker");
 	}
+	if(!children[0]||!children[1])__atomic_store_n(&ready,2,__ATOMIC_RELEASE);
 	for(unsigned i=0;i<ARRAY_SIZE(children);i++)if(children[i]){
 		int result=-1;
 		check(!task_join(children[i],&result)&&!result,"parallel vCPUs finish with independent guest state");

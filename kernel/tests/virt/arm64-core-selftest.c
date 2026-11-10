@@ -10,6 +10,7 @@
 #include<kernel/mm/page.h>
 #include<kernel/soc/cpu.h>
 #include<kernel/task/task-api.h>
+#include<kernel/task/handoff.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/time/timer.h>
 #include<errno.h>
@@ -151,29 +152,46 @@ typedef struct core_worker{
 	unsigned*ready;
 	uint64_t cpu;
 	virt_exit exit;
+	uint64_t*signals;
+	unsigned index;
+	bool done;
 }core_worker;
 
 static int run_worker(void*argument){
 	core_worker*worker=argument;
+	__atomic_add_fetch(worker->ready,1,__ATOMIC_RELEASE);
+	selftest_wait_while(__atomic_load_n(worker->ready,__ATOMIC_ACQUIRE)<2){
+		task_yield();
+	}
 	uintn_t flags=irq_save();
 	worker->cpu=cpu_get_current()->index;
-	__atomic_add_fetch(worker->ready,1,__ATOMIC_RELEASE);
-	while(__atomic_load_n(worker->ready,__ATOMIC_ACQUIRE)<2){
-		cpu_relax();
+	int result=0;
+	for(unsigned attempt=0;attempt<64;attempt++){
+		result=run_guest(worker->vcpu,&worker->exit);
+		if(result||worker->exit.reason!=VIRT_EXIT_TIMESLICE)break;
+		cache_inv_data(worker->signals,PAGE_SIZE);
+		if(worker->signals[worker->index]==worker->index+1)break;
 	}
-	int result=run_guest(worker->vcpu,&worker->exit);
 	irq_restore(flags);
+	__atomic_store_n(&worker->done,true,__ATOMIC_RELEASE);
 	return result;
 }
 
 static void quiescence_test(core_fixture*f){
+	unsigned online=0,cpus[2];
+	for(unsigned i=0;i<ARRAY_SIZE(cpus_virt_map)&&online<2;i++)
+		if(cpus_virt_map[i]&&cpus_virt_map[i]->status==CPU_RUNNING)cpus[online++]=i;
+	if(online<2)return;
 	virt_vcpu*other=virt_vcpu_create(f->vm,1);
 	if(!check(other!=NULL,"create another generic vCPU sharing the same VM"))return;
 	uint64_t*signals=mm_pinned_data(f->replacement);
 	signals[0]=signals[1]=0;
 	cache_wb_inv_data(signals,PAGE_SIZE);
 	unsigned ready=0;
-	core_worker workers[2]={{.vcpu=f->vcpu,.ready=&ready},{.vcpu=other,.ready=&ready}};
+	core_worker workers[2]={
+		{.vcpu=f->vcpu,.ready=&ready,.signals=signals,.index=0},
+		{.vcpu=other,.ready=&ready,.signals=signals,.index=1},
+	};
 	task*children[2]={0};
 	for(unsigned i=0;i<ARRAY_SIZE(workers);i++){
 		initial_state(&f->state,native_fixture_signal_loop);
@@ -181,16 +199,20 @@ static void quiescence_test(core_fixture*f){
 		f->state.x[2]=i+1;
 		check(!virt_vcpu_set_state(workers[i].vcpu,&f->state,sizeof(f->state)),"initialize a real shared-memory guest worker");
 		children[i]=task_create_kernel_ex("virt-core-cpu",run_worker,&workers[i],TASK_PRIORITY_DEFAULT,false);
-		if(children[i]&&task_start(children[i]))task_free(children[i]),children[i]=NULL;
+		if(children[i]&&(task_bind_cpu(children[i],cpus[i])||task_start(children[i])))task_free(children[i]),children[i]=NULL;
 		check(children[i]!=NULL,"start a generic guest execution worker");
 	}
+	if(!children[0]||!children[1])__atomic_store_n(&ready,2,__ATOMIC_RELEASE);
 	bool seen=false;
-	for(;;){
+	selftest_wait_while(children[0]&&children[1]){
 		cache_inv_data(signals,PAGE_SIZE);
 		if(signals[0]==1&&signals[1]==2){
 			seen=true;
 			break;
 		}
+		if(__atomic_load_n(&workers[0].done,__ATOMIC_ACQUIRE)&&
+		   __atomic_load_n(&workers[1].done,__ATOMIC_ACQUIRE))break;
+		task_msleep(1);
 	}
 	check(seen,"both real guests write to shared RAM before their masked loops");
 	uint64_t before=generation(f->vm);
@@ -217,6 +239,11 @@ static void quiescence_test(core_fixture*f){
 }
 
 static void lifetime_test(core_fixture*f){
+	virt_memory_slot data={
+		.address=CORE_DATA,.size=PAGE_SIZE,.offset=PAGE_SIZE,
+		.access=VIRT_MEMORY_READ|VIRT_MEMORY_WRITE,.backing=f->ram,
+	};
+	check(!virt_vm_update_slot(f->vm,1,&data),"publish the owned data backing before testing creator release");
 	virt_vcpu_stop(f->vcpu);
 	virt_exit exit={0};
 	check(!virt_vcpu_run(f->vcpu,CORE_BUDGET,&exit)&&exit.reason==VIRT_EXIT_CANCELLED,"vCPU stop is sticky before reentry");
