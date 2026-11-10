@@ -92,7 +92,8 @@ static efi_status install_forms(efi_handle driver,efi_hii_handle*handle){
 	efi_hii_package_header package={.type=EFI_HII_PACKAGE_FORMS};
 	size_t at=sizeof(list);
 	append(bytes,&at,&package,sizeof(package));
-	efi_ifr_form_set set={.header={EFI_IFR_FORM_SET_OP,sizeof(set)+sizeof(efi_guid),1},.guid=list.guid,.title=1,.help=2,.flags=1};
+	efi_ifr_form_set set={.header={EFI_IFR_FORM_SET_OP,sizeof(set)+sizeof(efi_guid),1},.guid={0},.title=1,.help=2,.flags=1};
+	memcpy(set.guid,&list.guid,sizeof(set.guid));
 	append(bytes,&at,&set,sizeof(set));
 	static const efi_guid class_guid=EFI_HII_PLATFORM_SETUP_FORMSET_GUID;
 	append(bytes,&at,&class_guid,sizeof(class_guid));
@@ -100,7 +101,8 @@ static efi_status install_forms(efi_handle driver,efi_hii_handle*handle){
 	efi_store(bytes,&at,2,2,"Other",sizeof("Other"));
 	efi_ifr_varstore_name_value names={.header={EFI_IFR_VARSTORE_NAME_VALUE_OP,sizeof(names),0},.id=3,.guid=variable_guid};
 	append(bytes,&at,&names,sizeof(names));
-	efi_ifr_varstore buffer={.header={EFI_IFR_VARSTORE_OP,sizeof(buffer)+sizeof("Buffer"),0},.guid=variable_guid,.id=4,.size=8};
+	efi_ifr_varstore buffer={.header={EFI_IFR_VARSTORE_OP,sizeof(buffer)+sizeof("Buffer"),0},.guid={0},.id=4,.size=8};
+	memcpy(buffer.guid,&variable_guid,sizeof(buffer.guid));
 	append(bytes,&at,&buffer,sizeof(buffer));
 	append(bytes,&at,"Buffer",sizeof("Buffer"));
 	efi_ifr_form form={.header={EFI_IFR_FORM_OP,sizeof(form),1},.id=1,.title=3};
@@ -110,7 +112,10 @@ static efi_status install_forms(efi_handle driver,efi_hii_handle*handle){
 	append(bytes,&at,&end,sizeof(end));
 	set.header.length=sizeof(set);
 	set.flags=0;
-	set.guid.data1++;
+	efi_guid form_guid;
+	memcpy(&form_guid,set.guid,sizeof(form_guid));
+	form_guid.data1++;
+	memcpy(set.guid,&form_guid,sizeof(set.guid));
 	append(bytes,&at,&set,sizeof(set));
 	efi_store(bytes,&at,1,1,"Second",sizeof("Second"));
 	append(bytes,&at,&form,sizeof(form));
