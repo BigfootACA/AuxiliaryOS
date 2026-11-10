@@ -69,9 +69,13 @@ static uint64_t qcom_cpufreq_throttled_rate(qcom_cpufreq_domain*domain){
 
 static int qcom_cpufreq_read_rate(cpufreq_domain*frequency,uint64_t*rate_hz){
 	qcom_cpufreq_domain*domain=cpufreq_domain_driver_data(frequency);
+	unsigned index;
+	int r;
 	if(unlikely(!domain||!rate_hz))return EINVAL;
 	if(!domain->irq_registered&&!domain->owner->soc->downstream)return ENOTSUP;
-	*rate_hz=qcom_cpufreq_throttled_rate(domain);
+	if((r=qcom_cpufreq_get_driver_index(frequency,&index))!=0)return r;
+	/* LMH votes limit the selected LUT rate. */
+	*rate_hz=MIN(qcom_cpufreq_throttled_rate(domain),domain->lut[index].frequency_hz);
 	return *rate_hz?0:EIO;
 }
 

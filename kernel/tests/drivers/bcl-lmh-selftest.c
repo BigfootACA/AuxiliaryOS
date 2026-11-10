@@ -179,6 +179,39 @@ static int limits_test(void){
 	check(!qcom_cpufreq_lmh_poll_once(&f->hw,&recovered)&&recovered&&f->index==2);
 	check(!thermal_cooling_set_cur_state(cooling,1)&&f->index==1);
 	check(!qcom_cpufreq_lmh_poll_once(&f->hw,&recovered)&&recovered&&f->index==1);
+	for(unsigned variant=0;variant<3;variant++){
+		f->owner.soc=variant==0?&qcom_cpufreq_osm_v2:variant==1?&qcom_cpufreq_v1:&qcom_cpufreq_epss;
+		const qcom_cpufreq_soc_data*soc=f->owner.soc;
+		f->owner.alternate_rate=300000000;
+		f->hw=(qcom_cpufreq_domain){.owner=&f->owner,.base=(uint8_t*)f->mmio,.enabled=true,.irq_registered=true};
+		memzero(f->mmio,sizeof(f->mmio));
+		for(unsigned i=0;i<QCOM_CPUFREQ_LUT_MAX_ENTRIES;i++){
+			unsigned lval=i?i==1?46:92:0;
+			f->mmio[(soc->reg_freq_lut+i*soc->lut_row_size)/4]=(lval?BIT(30):0)|4U<<16|lval;
+			f->mmio[(soc->reg_volt_lut+i*soc->lut_row_size)/4]=800;
+		}
+		check(!qcom_cpufreq_read_lut(&f->hw)&&f->hw.lut_count==3&&f->hw.selectable_count==3);
+		cpufreq_domain raw={.driver_data=&f->hw};
+		uint64_t rate=0;
+		uint32_t vote=soc->reg_current_vote?:soc->reg_domain_state;
+		f->mmio[vote/4]=0xfffffc9cU;
+		check(!qcom_cpufreq_domain_ops.read_rate(&raw,&rate)&&rate==300000000);
+		f->mmio[soc->reg_perf_state/4]=1;
+		check(!qcom_cpufreq_domain_ops.read_rate(&raw,&rate)&&rate==883200000);
+		f->mmio[soc->reg_perf_state/4]=2;
+		check(!qcom_cpufreq_domain_ops.read_rate(&raw,&rate)&&rate==1766400000);
+		f->mmio[soc->reg_perf_state/4]=UINT_MAX;
+		unsigned index=0;
+		check(!qcom_cpufreq_domain_ops.get_driver_index(&raw,&index)&&index==QCOM_CPUFREQ_LUT_MAX_ENTRIES-1U);
+		check(!qcom_cpufreq_domain_ops.read_rate(&raw,&rate)&&rate==1766400000);
+		f->mmio[soc->reg_perf_state/4]=2;
+		f->mmio[vote/4]=64;
+		check(!qcom_cpufreq_domain_ops.read_rate(&raw,&rate)&&rate==1228800000);
+		f->mmio[soc->reg_perf_state/4]=0;
+		check(!qcom_cpufreq_domain_ops.read_rate(&raw,&rate)&&rate==300000000);
+		f->hw.irq_registered=false;
+		check(qcom_cpufreq_domain_ops.read_rate(&raw,&rate)==(soc->downstream?0:ENOTSUP));
+	}
 	r=0;
 out:
 	if(battery)check(!power_supply_unregister(battery));
