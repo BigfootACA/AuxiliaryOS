@@ -113,6 +113,7 @@ int iso_next(optical_node*directory,uint64_t*cursor,optical_entry*entry){
 			if((error=iso_rock_parse(directory->super,record,&rock)))return error;
 			if(rock.relocated)continue;
 			if(rock.named){
+				if(!strcmp(rock.name,".")||!strcmp(rock.name,".."))continue;
 				strlcpy(entry->name,rock.name,sizeof(entry->name));
 				return 0;
 			}
