@@ -48,13 +48,10 @@ static unsigned tc_count(struct tc_mac_test*t,unsigned*counter){
 }
 
 static int tc_wait(struct tc_mac_test*t,unsigned*counter,unsigned count){
-	uint64_t start=timer_read_milliseconds();
 	uintn_t flags=spinlock_lock_irqsave(&t->event_lock);
 	int r=0;
-	while(*counter<count){
-		uint64_t elapsed=timer_read_milliseconds()-start;
-		if(elapsed>=2000){r=ETIMEDOUT;break;}
-		r=wait_queue_wait_guarded_irqsave_timeout(&t->events,&t->event_lock,&flags,2000-elapsed);
+	selftest_wait_while(*counter<count){
+		r=wait_queue_wait_guarded_irqsave(&t->events,&t->event_lock,&flags);
 		if(r)break;
 	}
 	spinlock_unlock_irqrestore(&t->event_lock,flags);

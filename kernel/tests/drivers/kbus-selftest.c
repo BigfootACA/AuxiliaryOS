@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #define TAG "kbus-test"
+#include<kernel/tests/ipcbus-wait.h>
 #include<defines.h>
 #include<errno.h>
 #include<stdlib.h>
@@ -62,7 +63,7 @@ static int call(const char*path,const char*name,const char*arg){
 	ipcbus_writer_init(&w,NULL,0);
 	if(arg)ipcbus_write_string(&w,arg);
 	int r=ipcbus_writer_finish(&w,&data,&len);
-	if(!r)r=ipcbus_kconn_call(NULL,path,name,data,len,reply,1024*1024,&reply_len,&status,1000);
+	if(!r)r=selftest_wait_call(NULL,path,name,data,len,reply,1024*1024,&reply_len,&status,0);
 	ipcbus_writer_fini(&w);
 	return r?:status<0?-status:0;
 }
@@ -117,10 +118,10 @@ static int list_worker(void*data){
 	uint64_t*buf=malloc(1024*1024);
 	if(!buf){race->errors++;complete(&race->entered);return 0;}
 	complete(&race->entered);
-	while(!__atomic_load_n(&race->stop,__ATOMIC_ACQUIRE)){
+	selftest_wait_while(!__atomic_load_n(&race->stop,__ATOMIC_ACQUIRE)){
 		size_t len;
 		int status;
-		int r=ipcbus_kconn_call(NULL,"/kernel/device","List",NULL,0,buf,1024*1024,&len,&status,1000);
+		int r=selftest_wait_call(NULL,"/kernel/device","List",NULL,0,buf,1024*1024,&len,&status,0);
 		if(r||status)race->errors++;
 		race->calls++;
 		task_yield();
@@ -227,7 +228,7 @@ static int list_page_call(const char*filter,const test_list_cursor*cursor,size_t
 	}
 	ipcbus_write_map_end(&w);
 	int r=ipcbus_writer_finish(&w,&data,&len);
-	if(!r)r=ipcbus_kconn_call(NULL,"/kernel/device","ListPage",data,len,reply,IPCBUS_LIST_PAGE_BYTES,&reply_len,&status,1000);
+	if(!r)r=selftest_wait_call(NULL,"/kernel/device","ListPage",data,len,reply,IPCBUS_LIST_PAGE_BYTES,&reply_len,&status,0);
 	ipcbus_writer_fini(&w);
 	*next=(test_list_cursor){0};
 	if(r||status<0)return r?r:-status;
@@ -301,7 +302,7 @@ static int list_page_without_filter(const test_list_cursor*cursor){
 	ipcbus_write_map_end(&w);
 	ipcbus_write_map_end(&w);
 	int r=ipcbus_writer_finish(&w,&data,&len);
-	if(!r)r=ipcbus_kconn_call(NULL,"/kernel/device","ListPage",data,len,reply,sizeof(uint64_t)*IPCBUS_LIST_PAGE_BYTES/8,&reply_len,&status,1000);
+	if(!r)r=selftest_wait_call(NULL,"/kernel/device","ListPage",data,len,reply,sizeof(uint64_t)*IPCBUS_LIST_PAGE_BYTES/8,&reply_len,&status,0);
 	ipcbus_writer_fini(&w);
 	return r?r:status<0?-status:0;
 }
@@ -446,12 +447,12 @@ static int consumers_reader(void*data){
 }
 
 static bool wait_consumers_watch(ipcbus_kconn*conn,size_t expected){
-	uint64_t end=timer_read_milliseconds()+3000;
-	do{
+	selftest_wait_loop_state("Consumers watch reports the expected count","expected=%zu matching_event=0",expected){
 		struct ipcbus_recv_ent entries[8];
 		uint32_t handles[8];
 		size_t n=0,nrelease=0;
 		int r=ipcbus_kconn_recv(conn,NULL,0,entries,ARRAY_SIZE(entries),0,&n);
+		if(r)return false;
 		for(size_t i=0;!r&&i<n;i++)if(entries[i].handle){
 			handles[nrelease++]=entries[i].handle;
 			const struct ipcbus_msg_hdr*h=ipcbus_kconn_msg(conn,entries[i].off);
@@ -463,8 +464,7 @@ static bool wait_consumers_watch(ipcbus_kconn*conn,size_t expected){
 		}
 		ipcbus_kconn_recv(conn,handles,nrelease,NULL,0,0,&n);
 		task_msleep(1);
-	}while(timer_read_milliseconds()<end);
-	return false;
+	}
 }
 
 static void scale_tests(void){
@@ -573,7 +573,7 @@ static void scale_tests(void){
 	device_bus_test_hold_property("kbus-scale-supplier","Consumers",&entered,&release,NULL);
 	task*reader=task_create_kernel_ex("kbus-consumers-read",consumers_reader,&read,TASK_PRIORITY_DEFAULT,false);
 	bool started=reader&&!task_start(reader);
-	check(started&&!wait_for_completion_timeout(&entered,1000),"stall a direct Consumers getter");
+	check(started&&!selftest_wait_completion(&entered),"stall a direct Consumers getter");
 	if(started)task_join(reader,NULL);
 	else if(reader)task_free(reader);
 	check(read.result==ETIMEDOUT,"the stalled Consumers read reports its timeout");
@@ -613,7 +613,7 @@ static void supplier_race_test(bool firmware){
 		if(worker)task_free(worker);
 		goto done;
 	}
-	check(!wait_for_completion_timeout(&probe_entered,1000),"consumer owns supplier before its callback blocks");
+	check(!selftest_wait_completion(&probe_entered),"consumer owns supplier before its callback blocks");
 	check(call("/kernel/device/kbus-race-supplier","Unbind",NULL)==EBUSY&&
 		call("/kernel/device/kbus-race-supplier","Reprobe",NULL)==EBUSY,
 		"Unbind and Reprobe refuse a probing consumer");
@@ -639,7 +639,7 @@ static void supplier_race_test(bool firmware){
 		if(worker)task_free(worker);
 		goto done;
 	}
-	check(!wait_for_completion_timeout(&remove_entered,1000),"supplier reserves teardown before consumer Bind");
+	check(!selftest_wait_completion(&remove_entered),"supplier reserves teardown before consumer Bind");
 	check(call("/kernel/device/kbus-race-consumer","Bind",NULL)==EPROBE_DEFER&&c->status==DEVICE_DEFERRED,
 		"teardown reservation prevents a new consumer callback");
 	complete_all(&remove_release);
@@ -658,16 +658,14 @@ static void supplier_race_test(bool firmware){
 			device_bus_put(p);
 			goto done;
 		}
-		uint64_t start=timer_read_milliseconds();
-		while(__atomic_load_n(&p->bus_registered,__ATOMIC_ACQUIRE)&&
-			timer_read_milliseconds()-start<10000)task_yield();
+		selftest_wait_while(__atomic_load_n(&p->bus_registered,__ATOMIC_ACQUIRE))task_yield();
 		check(!__atomic_load_n(&p->bus_registered,__ATOMIC_ACQUIRE)&&
 			!p->remove_running&&p->remove_pending,
 			"supplier is unpublished while a metadata reader still pins teardown resources");
 		check(!device_find_owner_by_node(trees[0],p->of.node),
 			"unpublished supplier cannot be reacquired while metadata remains pinned");
 		device_bus_put(p);
-		check(!wait_for_completion_timeout(&remove_entered,10000),
+		check(!selftest_wait_completion(&remove_entered),
 			"remove callback starts after metadata readers drain");
 		check(call("/kernel/device/kbus-race-consumer","Bind",NULL)==EPROBE_DEFER,
 			"unpublished supplier retains its teardown reservation");
@@ -691,7 +689,7 @@ static int properties(const char*path,void*buf,size_t size,size_t*len){
 	ipcbus_write_key(&w,"path");ipcbus_write_string(&w,path);
 	ipcbus_write_map_end(&w);
 	int r=ipcbus_writer_finish(&w,&data,&n);
-	if(!r)r=ipcbus_kconn_call(NULL,"/bus","Properties",data,n,buf,size,len,&status,1000);
+	if(!r)r=selftest_wait_call(NULL,"/bus","Properties",data,n,buf,size,len,&status,0);
 	ipcbus_writer_fini(&w);
 	return r?:status<0?-status:0;
 }
@@ -700,7 +698,7 @@ typedef struct diagnostic_race{of_node nodes[2];bool stop;unsigned probes,errors
 
 static int diagnostic_probe(device*dev){
 	diagnostic_race*r=dev->data;
-	unsigned n=r->probes++&1;
+	unsigned n=__atomic_fetch_add(&r->probes,1,__ATOMIC_RELEASE)&1;
 	device_defer_supplier(dev,&r->nodes[n],n?"supplier-b":"supplier-a");
 	task_yield();
 	return EPROBE_DEFER;
@@ -785,6 +783,7 @@ static void diagnostic_race_test(void){
 		}
 		task_msleep(1);
 	}
+	selftest_wait_while(__atomic_load_n(&r->probes,__ATOMIC_ACQUIRE)-probes<2)task_msleep(1);
 	__atomic_store_n(&r->stop,true,__ATOMIC_RELEASE);
 	check(!task_join(worker,NULL)&&r->probes-probes>1&&!r->errors,"repeated deferred probes complete concurrently");
 	if(!reads||!bulk||errors)log_warning(
@@ -810,7 +809,7 @@ static void removal_resources_test(void){
 		if(worker)task_free(worker);
 		goto done;
 	}
-	check(!wait_for_completion_timeout(&remove_entered,1000),"remove owns resources before the getter runs");
+	check(!selftest_wait_completion(&remove_entered),"remove owns resources before the getter runs");
 	uint64_t value[64];
 	size_t len;
 	int r=ipcbus_kproperty_get("/kernel/device/kbus-held-remove","Resources",value,sizeof(value),&len,NULL);
@@ -875,7 +874,7 @@ static int lifetime_caller(void*data){
 	lifetime*t=data;
 	int status;
 	size_t len;
-	t->read_result=ipcbus_kconn_call(NULL,"/kernel/kbus-test","Hold",NULL,0,NULL,0,&len,&status,1000);
+	t->read_result=selftest_wait_call(NULL,"/kernel/kbus-test","Hold",NULL,0,NULL,0,&len,&status,0);
 	return 0;
 }
 
@@ -905,8 +904,8 @@ static int enumeration_worker(void*data){
 	uint64_t*buf=malloc(IPCBUS_LIST_PAGE_BYTES);
 	size_t len;
 	int status=0;
-	t->result=buf?ipcbus_kconn_call(NULL,"/bus","ListPage",NULL,0,
-		buf,IPCBUS_LIST_PAGE_BYTES,&len,&status,1000):ENOMEM;
+	t->result=buf?selftest_wait_call(NULL,"/bus","ListPage",NULL,0,
+		buf,IPCBUS_LIST_PAGE_BYTES,&len,&status,0):ENOMEM;
 	if(!t->result&&status<0)t->result=-status;
 	free(buf);
 	complete(&t->done);
@@ -923,19 +922,18 @@ static int list_page_for(const char*prefix){
 	ipcbus_write_key(&w,"prefix");ipcbus_write_string(&w,prefix);
 	ipcbus_write_map_end(&w);
 	int r=ipcbus_writer_finish(&w,&data,&len);
-	if(!r)r=ipcbus_kconn_call(NULL,"/bus","ListPage",data,len,reply,
-		1024*1024,&reply_len,&status,1000);
+	if(!r)r=selftest_wait_call(NULL,"/bus","ListPage",data,len,reply,
+		1024*1024,&reply_len,&status,0);
 	ipcbus_writer_fini(&w);
 	return r?r:status<0?-status:0;
 }
 
 static bool wait_publish_error(int error){
-	uint64_t end=timer_read_milliseconds()+5000;
-	do{
+	selftest_wait_loop_state("device bus publication reports the expected error",
+		"observed=%d expected=%d",device_bus_test_publish_error(),error){
 		if(device_bus_test_publish_error()==error)return true;
 		task_msleep(1);
-	}while(timer_read_milliseconds()<end);
-	return false;
+	}
 }
 
 static void metadata_failure_tests(void){
@@ -981,13 +979,13 @@ static void metadata_failure_tests(void){
 	}
 }
 
-static unsigned watch_values(ipcbus_kconn*conn,unsigned have,unsigned need,uint64_t timeout){
-	uint64_t end=timer_read_milliseconds()+timeout;
-	do{
+static unsigned watch_values(ipcbus_kconn*conn,unsigned have,unsigned need){
+	selftest_wait_loop_state("property watches report all expected values","have=%u need=%u",have,need){
 		struct ipcbus_recv_ent entries[8];
 		uint32_t handles[8];
 		size_t n=0,nrelease=0;
 		int r=ipcbus_kconn_recv(conn,NULL,0,entries,8,0,&n);
+		if(r)return have;
 		for(size_t i=0;!r&&i<n;i++)if(entries[i].handle){
 			handles[nrelease++]=entries[i].handle;
 			const struct ipcbus_msg_hdr*h=ipcbus_kconn_msg(conn,entries[i].off);
@@ -997,8 +995,7 @@ static unsigned watch_values(ipcbus_kconn*conn,unsigned have,unsigned need,uint6
 		ipcbus_kconn_recv(conn,handles,nrelease,NULL,0,0,&n);
 		if((have&need)==need)return have;
 		task_msleep(1);
-	}while(timer_read_milliseconds()<end);
-	return have;
+	}
 }
 
 static void refresh_recovery_tests(void){
@@ -1022,17 +1019,16 @@ static void refresh_recovery_tests(void){
 		if(!check(dev!=NULL,"register a device whose initial refresh will fail"))goto done;
 		if(commit){
 			(void)list_page_for(path);
-			uint64_t end=timer_read_milliseconds()+3000;
-			while(!device_bus_test_fault_seen()&&timer_read_milliseconds()<end)task_msleep(1);
-			unsigned before=watch_values(conn,0,2,3000);
+			selftest_wait_while(!device_bus_test_fault_seen())task_msleep(1);
+			unsigned before=watch_values(conn,0,2);
 			check(device_bus_test_fault_seen()&&before==2,"native commit failure preserves the pending member while healthy values publish");
 			device_bus_test_resume();
-			check(watch_values(conn,before,3,5000)==3,"native property publication retries without a new device event");
+			check(watch_values(conn,before,3)==3,"native property publication retries without a new device event");
 		}else{
-			check(!wait_for_completion_timeout(&entered,3000)&&!wait_for_completion_timeout(&expired,3000),
+			check(!selftest_wait_completion(&entered)&&!selftest_wait_completion(&expired),
 				"the real device publisher times out its first getter");
 			complete_all(&release);
-			check(watch_values(conn,0,3,5000)==3,"recovered getter and remaining first values reach existing watches automatically");
+			check(watch_values(conn,0,3)==3,"recovered getter and remaining first values reach existing watches automatically");
 		}
 done:
 		complete_all(&release);device_bus_test_resume();
@@ -1076,13 +1072,13 @@ static void prepare_test(void){
 	}
 	bool occupied=true;
 	for(unsigned i=0;i<ARRAY_SIZE(held);i++)
-		if(wait_for_completion_timeout(&held[i].entered,1000))occupied=false;
+		if(selftest_wait_completion(&held[i].entered))occupied=false;
 	check(occupied,"occupy every shared worker before the first device enumeration");
 	enumeration t={0};
 	completion_init(&t.done,"kbus-enumerated");
 	task*reader=task_create_kernel_ex("kbus-enumerate",enumeration_worker,&t,TASK_PRIORITY_DEFAULT,false);
 	bool started=reader&&!task_start(reader);
-	check(started&&!wait_for_completion_timeout(&t.done,3000)&&!t.result,
+	check(started&&!selftest_wait_completion(&t.done)&&!t.result,
 		"initial device namespace preparation progresses without shared workers");
 	complete_all(&release);
 	for(unsigned i=0;i<ARRAY_SIZE(held);i++)flush_work(&held[i].work);
@@ -1132,7 +1128,7 @@ static void blocking_reader_test(void){
 		kobject_bus_unregister(t.bus);
 		goto done;
 	}
-	check(!wait_for_completion_timeout(&t.entered,1000),"property callback is blocked on its owner");
+	check(!selftest_wait_completion(&t.entered),"property callback is blocked on its owner");
 	lifetime second={0};
 	completion other_done;
 	completion_init(&other_done,"kbus-second-read-done");
@@ -1153,9 +1149,9 @@ static void blocking_reader_test(void){
 	for(size_t i=0;i<count;i++)release[i]=events[i].handle;
 	ipcbus_kconn_recv(observer,release,count,NULL,0,0,&ignored);
 	signal_send(reader,SIGUSR1,SI_KERNEL,0);
-	check(!wait_for_completion_timeout(&done,500)&&t.read_result==EINTR,"a signal releases a client while its getter remains blocked");
+	check(!selftest_wait_completion(&done)&&t.read_result==EINTR,"a signal releases a client while its getter remains blocked");
 	if(other_started){
-		check(!wait_for_completion_timeout(&other_done,2000)&&second.read_result==ETIMEDOUT,
+		check(!selftest_wait_completion(&other_done)&&second.read_result==ETIMEDOUT,
 			"another client of the blocked getter returns a bounded timeout");
 		check(__atomic_load_n(&t.reads,__ATOMIC_ACQUIRE)==1,"concurrent readers share one in-flight getter");
 	}
@@ -1213,11 +1209,11 @@ static void lifetime_tests(void){
 		ipcbus_writer_init(&w,encoded,sizeof(encoded));
 		ipcbus_write_int(&w,17);
 		ipcbus_writer_finish(&w,&data,&len);
-		check(!ipcbus_kproperty_write("/kernel/kbus-test","State",data,len,1000,&status)&&status>=0&&t.value==17,"typed state writes run the review callback");
+		check(!ipcbus_kproperty_write("/kernel/kbus-test","State",data,len,0,&status)&&status>=0&&t.value==17,"typed state writes run the review callback");
 		ipcbus_writer_reset(&w);
 		ipcbus_write_string(&w,"invalid");
 		ipcbus_writer_finish(&w,&data,&len);
-		int invalid=ipcbus_kproperty_write("/kernel/kbus-test","State",data,len,1000,&status);
+		int invalid=ipcbus_kproperty_write("/kernel/kbus-test","State",data,len,0,&status);
 		check((invalid==EINVAL||status==-EINVAL)&&t.value==17,"typed properties reject a mismatched value without changing state");
 		ipcbus_writer_fini(&w);
 		t.hold=true;
@@ -1231,7 +1227,7 @@ static void lifetime_tests(void){
 			return;
 		}
 		if(task_start(reader)){task_free(reader);task_free(remover);kobject_bus_unregister(t.bus);return;}
-		check(!wait_for_completion_timeout(&t.entered,1000),"owner callback is active before removal");
+		check(!selftest_wait_completion(&t.entered),"owner callback is active before removal");
 		if(task_start(remover)){
 			complete_all(&t.release);task_join(reader,NULL);task_free(remover);kobject_bus_unregister(t.bus);return;
 		}

@@ -153,13 +153,13 @@ static void test_transport(bool qca){
 		check(conn&&!hci_send_acl(conn,pdu,4),"ACL output uses the USB bulk endpoint");
 		flush_work(&hdev->acl_work);hci_conn_put(conn);
 	}
-	check(!wait_event_timeout(&m->available,__atomic_load_n(&m->head,__ATOMIC_ACQUIRE)==
-		__atomic_load_n(&m->tail,__ATOMIC_ACQUIRE),1000),"drain earlier USB events before the shutdown boundary");
+	check(!selftest_wait_event(&m->available,__atomic_load_n(&m->head,__ATOMIC_ACQUIRE)==
+		__atomic_load_n(&m->tail,__ATOMIC_ACQUIRE)),"drain earlier USB events before the shutdown boundary");
 	uintn_t flags=spinlock_lock_irqsave(&m->lock);
 	m->pause_after=m->head+6;m->pause=true;unsigned resets=m->resets;
 	spinlock_unlock_irqrestore(&m->lock,flags);
 	uint8_t credit[]={1,11,0,0,0};enqueue(m,0x13,credit,sizeof(credit));
-	check(!wait_event_timeout(&m->available,__atomic_load_n(&m->tail,__ATOMIC_ACQUIRE)==m->pause_after,1000),
+	check(!selftest_wait_event(&m->available,__atomic_load_n(&m->tail,__ATOMIC_ACQUIRE)==m->pause_after),
 		"hold the final byte of a fragmented event across power-off");
 	int off=hci_set_powered(hdev,false);
 	if(off)log_error("USB close error: %d",off);

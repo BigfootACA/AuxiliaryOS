@@ -13,6 +13,7 @@
 #include<kernel/time/timer.h>
 #include<kernel/time/clockevent.h>
 #include<errno.h>
+#include<platform.h>
 #include<stdlib.h>
 #include<string.h>
 
@@ -291,7 +292,7 @@ static void tlbi_deadline_tests(native_fixture*fixture){
 	if(!check(!arm64_native_vcpu_set_state(fixture->vcpu,&fixture->state),"retain real TLBI scratch-register operands"))return;
 	for(unsigned repeat=0;repeat<2;repeat++){
 		bool bounded=false;
-		for(unsigned attempt=0;attempt<64;attempt++){
+		selftest_wait_loop("native vCPU returns its timeslice after transient host IRQ exits"){
 			arm64_native_exit exit={0};
 			uint64_t start=timer_read_milliseconds();
 			int result=native_host_abi_run(fixture->vcpu,TEST_BUDGET_US,&exit);
@@ -325,12 +326,8 @@ static int run_worker(void*argument){
 	uintn_t flags=irq_save();
 	worker->cpu=cpu_get_current()->index;
 	__atomic_add_fetch(worker->ready,1,__ATOMIC_RELEASE);
-	uint64_t start=timer_read_milliseconds();
 	while(__atomic_load_n(worker->ready,__ATOMIC_ACQUIRE)<2){
-		if(timer_read_milliseconds()-start>=100){
-			irq_restore(flags);
-			return ETIMEDOUT;
-		}
+		cpu_relax();
 	}
 	arm64_native_state state;
 	arm64_native_exit exit={0};

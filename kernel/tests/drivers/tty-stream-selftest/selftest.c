@@ -230,7 +230,7 @@ static void removal(tty_test_fixture*fixture){
 	size_t count;
 	uint64_t generation=tty_inventory_generation();
 	bool waiting=false;
-	for(unsigned attempt=0;attempt<1000;attempt++){
+	selftest_wait_loop("TTY receiver enters the backend RX wait queue"){
 		if(__atomic_load_n(&fixture->metrics.waiters,__ATOMIC_ACQUIRE)){
 			waiting=true;
 			break;
@@ -245,7 +245,7 @@ static void removal(tty_test_fixture*fixture){
 		driver_call_remove(fixture->backend)==EBUSY&&fixture->backend->status==DEVICE_REMOVING&&fixture->metrics.removes==0,
 		"removal publishes REMOVING and refuses hardware teardown while RX backing is active"
 	);
-	tty_test_check(wait_for_completion_timeout(&backing->cancel_entered,1000)==0,"backend cancellation wakes the real receiver into its pinned drain phase");
+	tty_test_check(selftest_wait_completion(&backing->cancel_entered)==0,"backend cancellation wakes the real receiver into its pinned drain phase");
 	tty_test_check(
 		fixture->backing==backing&&fixture->backend->data==backing&&fixture->metrics.active&&!fixture->metrics.removes,
 		"cancelled backing allocation remains owned while its return is deliberately held"

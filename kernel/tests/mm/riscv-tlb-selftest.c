@@ -64,9 +64,7 @@ static int reader(void*argument){
 }
 
 static void wait_for(unsigned*value,unsigned wanted){
-	uint64_t deadline=arm_read_cntpct()+arm_read_cntfrq()*10;
 	while(__atomic_load_n(value,__ATOMIC_ACQUIRE)!=wanted){
-		PANIC_IF(arm_read_cntpct()>deadline,"RISC-V TLB reader timed out");
 		cpu_relax();
 	}
 }

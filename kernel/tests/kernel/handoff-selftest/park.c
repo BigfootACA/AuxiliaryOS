@@ -8,7 +8,7 @@ void handoff_park_test(void){
 	if(!handoff_check(handoff_worker_start(&worker,true,-1),"start a peer for repeated park/rollback event races"))return;
 	for(unsigned round=0;round<16;round++){
 		token=sched_handoff_prepare();
-		if(!handoff_check(token&&!sched_handoff_begin(token,1000)&&!sched_handoff_freeze(token,1000),
+		if(!handoff_check(token&&!sched_handoff_begin(token,selftest_wait_budget())&&!sched_handoff_freeze(token,selftest_wait_budget()),
 			"repeated handoff parks CPUs and acknowledges every participant"))goto done;
 		uint32_t previous=__atomic_load_n(&worker.counter,__ATOMIC_ACQUIRE);
 		uint64_t inventory=mm_inventory_version();
@@ -23,7 +23,7 @@ void handoff_park_test(void){
 		handoff_check(mm_inventory_version()==inventory,"parked event bursts and queries allocate no physical memory");
 		if(!handoff_check(!sched_handoff_cancel(token)&&!sched_handoff_destroy(token),"cancel wakes parked CPUs before token destruction"))goto done;
 		token=NULL;
-		if(!handoff_check(handoff_wait_counter(&worker.counter,previous,1000),"a peer resumes after each rollback and wake race"))goto done;
+		if(!handoff_check(handoff_wait_counter(&worker.counter,previous),"a peer resumes after each rollback and wake race"))goto done;
 	}
 done:
 	if(token){

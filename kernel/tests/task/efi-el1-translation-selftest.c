@@ -62,14 +62,16 @@ static task*start_worker(const char*name,translation_worker*worker){
 }
 
 static bool wait_for_queue(task*child,wait_queue*queue){
-	uint64_t deadline=timer_read_milliseconds()+1000;
-	do{
-		sched_lock_acquire();
-		bool waiting=child->waiting==queue&&child->state==TASK_SLEEP;
-		sched_lock_release();
-		if(waiting)return true;
-		task_msleep(1);
-	}while(timer_read_milliseconds()<deadline);
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when waiting",__FILE__,__LINE__);
+		do{
+			sched_lock_acquire();
+			bool waiting=child->waiting==queue&&child->state==TASK_SLEEP;
+			sched_lock_release();
+			if(waiting)return true;
+			task_msleep(1);
+		}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	return false;
 }
 

@@ -12,13 +12,16 @@ static bool check(bool success,const char*description){
 }
 
 static bool sleeping(task*thread){
-	uint64_t deadline=timer_read_milliseconds()+1000;
+	selftest_wait wait=selftest_wait_begin("rt_sigsuspend task sleeps off CPU with a deadline",__FILE__,__LINE__);
 	for(;;){
 		sched_lock_acquire();
 		bool asleep=thread->state==TASK_SLEEP&&!thread->oncpu&&thread->wake_at;
+		unsigned state=thread->state;
+		bool oncpu=thread->oncpu;
+		uint64_t wake=thread->wake_at;
 		sched_lock_release();
 		if(asleep)return true;
-		if(timer_read_milliseconds()>=deadline)return false;
+		selftest_wait_check(&wait,true,"state=%u oncpu=%u wake_at=%llu",state,(unsigned)oncpu,(unsigned long long)wake);
 		task_msleep(1);
 	}
 }
@@ -31,12 +34,12 @@ static int sigsuspend_handoff_selftest(void){
 	if(!check(handoff_user_start_probe(&user,handoff_sigsuspend_probe_start,
 		handoff_sigsuspend_probe_end-handoff_sigsuspend_probe_start),"start the EL0 signal waiter"))goto done;
 	const uint32_t*counter=mm_pinned_data(user.memory)+PAGE_SIZE+sizeof(uint32_t);
-	if(!check(handoff_wait_counter(counter,0,1000)&&sleeping(user.thread),
+	if(!check(handoff_wait_counter(counter,0)&&sleeping(user.thread),
 		"the real rt_sigsuspend syscall blocks without a signal"))goto done;
 	token=sched_handoff_prepare();
 	if(!check(token!=NULL,"prepare a handoff while rt_sigsuspend sleeps"))goto done;
-	int error=sched_handoff_begin(token,1000);
-	if(!error)error=sched_handoff_freeze(token,1000);
+	int error=sched_handoff_begin(token,selftest_wait_budget());
+	if(!error)error=sched_handoff_freeze(token,selftest_wait_budget());
 	if(!check(!error,"freeze a task waiting in rt_sigsuspend"))goto done;
 	sched_handoff_info info={0};
 	check(!sched_handoff_query(token,&info)&&info.state==SCHED_HANDOFF_FROZEN&&

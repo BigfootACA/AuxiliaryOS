@@ -10,6 +10,7 @@
 #include<kernel/fs/filesystem.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/tests/ipcbus-wait.h>
 #include"../../drivers/interaction/input/hid/hid.h"
 
 static unsigned passed,failed;
@@ -26,8 +27,8 @@ static bool check(bool good,const char*message){
 static int call(ipcbus_kconn*conn,const char*path,const char*name,
 	const void*request,size_t request_len,size_t*out_len){
 	int32_t status=0;
-	int r=ipcbus_kconn_call(conn,path,name,request,request_len,reply,
-		sizeof(reply),out_len,&status,2000);
+	int r=selftest_wait_call(conn,path,name,request,request_len,reply,
+		sizeof(reply),out_len,&status,0);
 	if(out_len)reply_len=*out_len;
 	return r?:status<0?-status:0;
 }
@@ -128,11 +129,11 @@ typedef struct hid_event_row{
 	size_t length;
 }hid_event_row;
 
-static int recv_event(ipcbus_kconn*conn,int timeout_ms,hid_event_row*out){
+static int recv_event(ipcbus_kconn*conn,hid_event_row*out){
 	for(unsigned attempt=0;attempt<16;attempt++){
 		struct ipcbus_recv_ent ent;
 		size_t got=0;
-		int r=ipcbus_kconn_recv(conn,NULL,0,&ent,1,timeout_ms,&got);
+		int r=selftest_wait_recv(conn,NULL,0,&ent,1,&got);
 		if(r)return r;
 		if(!got)return ETIMEDOUT;
 		if(ent.type==IPCBUS_MSG_EVENT){
@@ -343,11 +344,11 @@ static ipcbus_kconn*new_conn(void){
 	return ipcbus_kconn_create(0,&conn)?NULL:conn;
 }
 
-static int recv_generation(ipcbus_kconn*conn,int timeout_ms,int64_t*out){
+static int recv_generation(ipcbus_kconn*conn,int64_t*out){
 	for(unsigned attempt=0;attempt<16;attempt++){
 		struct ipcbus_recv_ent ent;
 		size_t got=0;
-		int r=ipcbus_kconn_recv(conn,NULL,0,&ent,1,timeout_ms,&got);
+		int r=selftest_wait_recv(conn,NULL,0,&ent,1,&got);
 		if(r)return r;
 		if(!got)return ETIMEDOUT;
 		if(ent.type==IPCBUS_MSG_EVENT){
@@ -504,11 +505,11 @@ static int ipcbus_hid_selftest(void){
 		int64_t generation=0;
 		check(!hid_input_report(hid,report,sizeof(report)),
 			"deliver a numbered input report through HID core");
-		check(!recv_event(conn,2000,&event)&&event.sequence>0&&
+		check(!recv_event(conn,&event)&&event.sequence>0&&
 			event.report_id==1&&event.length==sizeof(report)&&
 			!memcmp(event.data,report,sizeof(report)),
 			"the private session receives the numbered report");
-		check(!recv_generation(changed_conn,2000,&generation)&&
+		check(!recv_generation(changed_conn,&generation)&&
 			generation>0,"the object publishes a generation change");
 	}
 	other=new_conn();

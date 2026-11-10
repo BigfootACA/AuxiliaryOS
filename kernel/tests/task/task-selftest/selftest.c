@@ -74,11 +74,10 @@ static int worker_multi_wait(void*arg){
 }
 
 static bool wait_for_atomic(
-	volatile unsigned*value,unsigned wanted,uint64_t timeout_ms
+	volatile unsigned*value,unsigned wanted
 ){
-	uint64_t deadline=timer_read_milliseconds()+timeout_ms;
-	while(__atomic_load_n(value,__ATOMIC_ACQUIRE)<wanted){
-		if(timer_read_milliseconds()>=deadline)return false;
+	selftest_wait_while_state(__atomic_load_n(value,__ATOMIC_ACQUIRE)<wanted,
+		"observed=%u expected=%u",__atomic_load_n(value,__ATOMIC_ACQUIRE),wanted){
 		task_msleep(1);
 	}
 	return true;
@@ -92,15 +91,17 @@ static bool wait_queue_is_empty(wait_queue*wq){
 	return empty;
 }
 
-static bool wait_for_timed_waiter(task*t,uint64_t timeout_ms){
-	uint64_t deadline=timer_read_milliseconds()+timeout_ms;
+static bool wait_for_timed_waiter(task*t){
+	selftest_wait wait=selftest_wait_begin("timed waiter enters queue",__FILE__,__LINE__);
 	for(;;){
 		bool waiting;
 		sched_lock_acquire();
 		waiting=t&&t->waiting==&timed_test_wq&&t->timed_queued;
+		bool queued=t&&t->timed_queued;
+		void*queue=t?t->waiting:NULL;
 		sched_lock_release();
 		if(waiting)return true;
-		if(timer_read_milliseconds()>=deadline)return false;
+		selftest_wait_check(&wait,true,"timed_queued=%u waiting=%p expected=%p",queued,queue,&timed_test_wq);
 		task_msleep(1);
 	}
 }
@@ -127,18 +128,15 @@ static void reset_waiters(void){
 	spinlock_unlock(&waiter_lock);
 }
 
-static bool wait_for_waiters(unsigned*value,unsigned wanted,uint64_t timeout_ms){
-	uint64_t deadline=timer_read_milliseconds()+timeout_ms;
+static bool wait_for_waiters(unsigned*value,unsigned wanted){
 	unsigned current;
-	uint64_t now;
+	selftest_wait wait=selftest_wait_begin("scheduler waiter count reached",__FILE__,__LINE__);
 	for(;;){
-		now = timer_read_milliseconds();
 		spinlock_lock(&waiter_lock);
 		current=*value;
 		spinlock_unlock(&waiter_lock);
 		if(current>=wanted)return true;
-		if (now >= deadline)
-			return false;
+		selftest_wait_check(&wait,true,"waiters=%u expected=%u",current,wanted);
 		task_msleep(1);
 	}
 }
@@ -216,13 +214,13 @@ static int sched_self_test(void){
 	reset_waiters();
 	for(i=0;i<2;i++)
 		task_start(task_create_kernel("waiter",worker_waiter,(void*)(intptr_t)i));
-	check(wait_for_waiters(&waiters_ready,2,100),"every waiter reached the wait queue");
+	check(wait_for_waiters(&waiters_ready,2),"every waiter reached the wait queue");
 	spinlock_lock(&waiter_lock);
 	test_flag=1;
 	woken=wait_queue_wake_all(&test_wq);
 	spinlock_unlock(&waiter_lock);
 	check(woken==2,"wake every waiter on a queue");
-	check(wait_for_waiters(&waiters_done,2,100),"every woken waiter returned");
+	check(wait_for_waiters(&waiters_done,2),"every woken waiter returned");
 	check(wait_queue_wake_all(&test_wq)==0,"an empty queue wakes nobody");
 
 	// 5. a task that uses a lot of stack must not trip the overflow guard
@@ -261,7 +259,7 @@ static int sched_self_test(void){
 	// 8. the scheduler is still consistent afterwards
 	check(task_current()!=NULL,"there is still a current task");
 	check(sched_is_enabled(),"the scheduler is still enabled");
-	check(tracked>0&&wait_task_gone(tracked,100),"the spinner task finished");
+	check(tracked>0&&wait_task_gone(tracked),"the spinner task finished");
 
 	// 9. a task can be found by the pid it was given
 	check(task_current()->pid>0,"the current task has a pid");
@@ -288,7 +286,7 @@ static int sched_self_test(void){
 		check(task_detach(t)==0,"detach it");
 		task_msleep(40);
 	}
-	check(tracked>0&&wait_task_gone(tracked,100),"the detached task finished");
+	check(tracked>0&&wait_task_gone(tracked),"the detached task finished");
 
 	// 12. a task cannot be started twice
 	t=task_create_kernel_ex("twice",worker_yield,(void*)(intptr_t)6,16,false);
@@ -302,19 +300,19 @@ static int sched_self_test(void){
 	reset_waiters();
 	for(i=0;i<3;i++)
 		task_start(task_create_kernel("onewaiter",worker_waiter,(void*)(intptr_t)i));
-	check(wait_for_waiters(&waiters_ready,3,100),"every one-waiter reached the queue");
+	check(wait_for_waiters(&waiters_ready,3),"every one-waiter reached the queue");
 	spinlock_lock(&waiter_lock);
 	woken=wait_queue_wake_one(&test_wq);
 	spinlock_unlock(&waiter_lock);
 	check(woken==1,"waking one waiter wakes exactly one");
 	/* The woken task increments this counter before blocking on the queue again. */
-	check(wait_for_waiters(&waiters_woken,1,100),"the first waiter blocks again");
+	check(wait_for_waiters(&waiters_woken,1),"the first waiter blocks again");
 	spinlock_lock(&waiter_lock);
 	test_flag=true;
 	woken=wait_queue_wake_all(&test_wq);
 	spinlock_unlock(&waiter_lock);
 	check(woken==3,"all waiters remain blocked until the final wake");
-	check(wait_for_waiters(&waiters_done,3,100),"every waiter finished");
+	check(wait_for_waiters(&waiters_done,3),"every waiter finished");
 
 	// 14. a wait with a deadline gives up on its own
 	{
@@ -329,7 +327,7 @@ static int sched_self_test(void){
 		completion c=completion_initiator("schedtest-completion");
 		check(wait_for_completion_timeout(&c,40)==ETIMEDOUT,"an incomplete completion times out");
 		complete(&c);
-		check(wait_for_completion_timeout(&c,40)==0,"a completed completion returns immediately");
+		check(c.done==1&&!selftest_wait_completion(&c),"a completed completion returns immediately");
 	}
 
 	// 16. yielding with nothing else runnable has to come straight back
@@ -371,20 +369,24 @@ static int sched_self_test(void){
 
 	/*
 	 * Waking a timed waiter early must unlink its independent deadline node.
-	 * Waiting past the old deadline catches both a stale timer reference and a
-	 * second enqueue of the already completed task.
+	 * Keep expiry outside the fixture and inspect the removed node directly.
 	 */
 	t=task_create_kernel_ex(
-		"timed-cancel",worker_timed_wait,(void*)(uintptr_t)80,16,false
+		"timed-cancel",worker_timed_wait,(void*)(uintptr_t)(UINT64_MAX/2),16,false
 	);
 	check(t!=NULL,"create a cancellable timed waiter");
 	if(t){
 		check(task_start(t)==0,"start the cancellable timed waiter");
-		check(wait_for_timed_waiter(t,40),"the timed waiter entered both queues");
+		check(wait_for_timed_waiter(t),"the timed waiter entered both queues");
 		check(wait_queue_wake_one(&timed_test_wq)==1,"wake the timed waiter before its deadline");
+		sched_lock_acquire();
+		extern list_queue sched_timed;
+		bool unlinked=!t->timed_queued;
+		for(list*node=sched_timed.head;node;node=node->next)
+			if(node==&t->timer_node)unlinked=false;
+		sched_lock_release();
 		check(task_join(t,&code)==0&&code==0,"join the early-woken timed waiter");
-		task_msleep(100);
-		check(task_current()!=NULL,"the cancelled deadline left no stale task");
+		check(unlinked&&task_current()!=NULL,"the cancelled deadline left no stale task");
 	}
 
 	/*
@@ -399,7 +401,7 @@ static int sched_self_test(void){
 		check(t!=NULL,"create a multi-queue waiter");
 		if(t){
 			check(task_start(t)==0,"start the multi-queue waiter");
-			check(wait_for_atomic(&ready,1,100),"the task subscribed to every wait queue");
+			check(wait_for_atomic(&ready,1),"the task subscribed to every wait queue");
 			check(wait_queue_wake_one(&multi_wait_b)==1,"an event on the second queue wakes the task");
 			check(task_join(t,&code)==0&&code==0,"the multi-queue waiter returned");
 			check(
@@ -419,7 +421,7 @@ static int sched_self_test(void){
 		check(t!=NULL,"create a timed multi-queue waiter");
 		if(t){
 			check(task_start(t)==0,"start the timed multi-queue waiter");
-			check(wait_for_atomic(&ready,1,100),"the timed task subscribed to every queue");
+			check(wait_for_atomic(&ready,1),"the timed task subscribed to every queue");
 			check(task_join(t,&code)==0&&code==0&&done==1,"the multi-queue timeout expired");
 			check(wait_queue_is_empty(&multi_wait_a)&&wait_queue_is_empty(&multi_wait_b),"the timeout detached every subscription");
 		}
@@ -442,9 +444,9 @@ static int sched_self_test(void){
 			bool started_b=task_start(tb)==0;
 			check(started_a&&started_b,"start exclusive multi-queue waiters");
 			if(started_a&&started_b){
-				check(wait_for_atomic(&ready,2,100),"both exclusive waiters subscribed");
+				check(wait_for_atomic(&ready,2),"both exclusive waiters subscribed");
 				check(wait_queue_wake(&multi_wait_a)==1,"an event wakes one exclusive waiter");
-				check(wait_for_atomic(&done,1,100)&&done==1,"only one exclusive waiter ran");
+				check(wait_for_atomic(&done,1)&&done==1,"only one exclusive waiter ran");
 				check(wait_queue_wake_all(&multi_wait_a)==1,"wake_all releases the remaining exclusive waiter");
 				check(task_join(ta,NULL)==0&&task_join(tb,NULL)==0,"join both exclusive waiters");
 				check(
@@ -453,7 +455,7 @@ static int sched_self_test(void){
 				);
 			}else{
 				unsigned started=(started_a?1U:0U)+(started_b?1U:0U);
-				if(started)wait_for_atomic(&ready,started,100);
+				if(started)wait_for_atomic(&ready,started);
 				wait_queue_wake_all(&multi_wait_a);
 				wait_queue_wake_all(&multi_wait_b);
 				wait_queue_wake_all(&multi_wait_c);

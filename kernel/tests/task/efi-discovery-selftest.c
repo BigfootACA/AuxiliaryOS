@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
+#include<kernel/tests/selftest.h>
 #include"efi-discovery-selftest-private.h"
 #include<efi/protocols/block_io.h>
 #undef TAG
@@ -17,11 +18,13 @@ bool efi_discovery_test_check(bool success,const char*description){
 }
 
 static bool wait_reads(efi_discovery_test_disk*disk){
-	uint64_t deadline=timer_read_milliseconds()+5000;
-	do{
-		if(efi_discovery_test_reads(disk))return true;
-		task_msleep(1);
-	}while(timer_read_milliseconds()<deadline);
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when efi_discovery_test_reads(disk)",__FILE__,__LINE__);
+		do{
+			if(efi_discovery_test_reads(disk))return true;
+			task_msleep(1);
+		}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	return false;
 }
 

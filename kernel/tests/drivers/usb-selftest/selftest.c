@@ -49,7 +49,7 @@ static __attribute__((noinline)) void test_usb_strings(usb_test_state*state,usb_
 		identity=NULL;
 		blk_disk_notify_policy_change(disk);
 		snprintf(target,sizeof(target),"/dev/%s",disk->name);
-		for(unsigned attempt=0;attempt<60U;attempt++){
+		selftest_wait_loop_state("USB by-id symlink matches its disk","target=%s matches=0",target){
 			if(!devfs_readlink("disk/by-id/usb-Vendor_Storage_NONENGLISH-0:0",
 				value,sizeof(value),&used)&&used<sizeof(value)){
 				value[used]=0;

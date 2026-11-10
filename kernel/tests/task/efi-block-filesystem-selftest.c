@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
+#include<kernel/tests/selftest.h>
 #include"efi-block-selftest-private.h"
 #include"../fs/fat-selftest/fat-selftest-private.h"
 #undef TAG
@@ -33,53 +34,59 @@ static uintn_t create_file(efi_domain*domain,uintn_t root,uintn_t scratch){
 
 static uintn_t mount_interface(efi_domain*domain,file*folder,uintn_t*handle){
 	uintn_t interface=0;
-	uint64_t deadline=timer_read_milliseconds()+5000;
-	do{
-		void*path=NULL;
-		size_t size=0,matched=0;
-		efi_status status=efi_provider_file_path(domain,folder,&path,&size,handle,&matched);
-		bool found=!status&&!efi_protocol_lookup(domain,*handle,&gEfiSimpleFileSystemProtocolGuid,&interface);
-		if(found){
-			efi_device_path_protocol node={0};
-			char16 root[2]={0};
-			bool valid=matched<size&&size-matched>=sizeof(node)+sizeof(root);
-			if(valid){
-				memcpy(&node,(uint8_t*)path+matched,sizeof(node));
-				memcpy(root,(uint8_t*)path+matched+sizeof(node),sizeof(root));
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when found",__FILE__,__LINE__);
+		do{
+			void*path=NULL;
+			size_t size=0,matched=0;
+			efi_status status=efi_provider_file_path(domain,folder,&path,&size,handle,&matched);
+			bool found=!status&&!efi_protocol_lookup(domain,*handle,&gEfiSimpleFileSystemProtocolGuid,&interface);
+			if(found){
+				efi_device_path_protocol node={0};
+				char16 root[2]={0};
+				bool valid=matched<size&&size-matched>=sizeof(node)+sizeof(root);
+				if(valid){
+					memcpy(&node,(uint8_t*)path+matched,sizeof(node));
+					memcpy(root,(uint8_t*)path+matched+sizeof(node),sizeof(root));
+				}
+				efi_block_test_check(
+					valid&&node.type==MEDIA_DEVICE_PATH&&node.sub_type==MEDIA_FILEPATH_DP&&root[0]=='\\'&&!root[1],
+					"the mounted filesystem root has a valid relative root FilePath on its real device"
+				);
 			}
-			efi_block_test_check(
-				valid&&node.type==MEDIA_DEVICE_PATH&&node.sub_type==MEDIA_FILEPATH_DP&&root[0]=='\\'&&!root[1],
-				"the mounted filesystem root has a valid relative root FilePath on its real device"
-			);
-		}
-		free(path);
-		if(found)break;
-		task_msleep(1);
-	}while(timer_read_milliseconds()<deadline);
+			free(path);
+			if(found)break;
+			task_msleep(1);
+		}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	return interface;
 }
 
 static int remove_disk(gendisk*disk){
-	uint64_t deadline=timer_read_milliseconds()+5000;
 	int r;
-	do{
-		r=del_disk(disk);
-		if(r!=EBUSY)return r;
-		task_msleep(1);
-	}while(timer_read_milliseconds()<deadline);
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when r!=EBUSY",__FILE__,__LINE__);
+		do{
+			r=del_disk(disk);
+			if(r!=EBUSY)return r;
+			task_msleep(1);
+		}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	return r;
 }
 
 static bool wait_filesystem(efi_domain*domain,uintn_t handle,uintn_t previous,uintn_t*interface){
-	uint64_t deadline=timer_read_milliseconds()+5000;
-	do{
-		uintn_t current=0;
-		if(!efi_protocol_lookup(domain,handle,&gEfiSimpleFileSystemProtocolGuid,&current)&&current&&current!=previous){
-			*interface=current;
-			return true;
-		}
-		task_msleep(1);
-	}while(timer_read_milliseconds()<deadline);
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit: if(!efi_protocol_lookup(domain,handle,&gEfiSimpleFileSystemProtocolGuid,&current)&&current&&current!=previous){",__FILE__,__LINE__);
+		do{
+			uintn_t current=0;
+			if(!efi_protocol_lookup(domain,handle,&gEfiSimpleFileSystemProtocolGuid,&current)&&current&&current!=previous){
+				*interface=current;
+				return true;
+			}
+			task_msleep(1);
+		}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	return false;
 }
 

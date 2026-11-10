@@ -123,7 +123,7 @@ static int pinned_cache_selftest(void){
 	uint64_t kernel_entry=kernel_code?kernel_code->value:0;
 	handoff=sched_handoff_prepare();
 	if(!check(handoff!=NULL,"prepare stable physical-inventory observation"))goto done;
-	if(!check(!sched_handoff_begin(handoff,1000)&&!sched_handoff_freeze(handoff,1000),"freeze unrelated allocation producers")){
+	if(!check(!sched_handoff_begin(handoff,selftest_wait_budget())&&!sched_handoff_freeze(handoff,selftest_wait_budget()),"freeze unrelated allocation producers")){
 		// which task kept the freeze from completing, and why
 		sched_handoff_info info={0};
 		if(!sched_handoff_query(handoff,&info)){

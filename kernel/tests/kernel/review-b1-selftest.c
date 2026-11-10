@@ -245,11 +245,10 @@ static int reap_test(void){
 		task_free(worker);
 		return error;
 	}
-	for(unsigned i=0;i<200;i++){
+	selftest_wait_loop_state("deferred reaper releases the detached task","pid=%d present=1",pid){
 		if(!task_find(pid))return 0;
 		task_msleep(10);
 	}
-	return ETIMEDOUT;
 }
 
 REGISTER_DRIVER_SELFTEST(

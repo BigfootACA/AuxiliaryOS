@@ -40,6 +40,7 @@ typedef struct counted{
 	// a delayed one arms itself again for this long at the end of every run, as a blinking LED does
 	unsigned rearm_ms;
 	unsigned sleep_ms;
+	bool hold,released;
 	uint64_t ran_at;
 	// it flushes, or cancels, itself while it runs
 	bool flush_self,cancel_self;
@@ -52,6 +53,7 @@ static void counted_body(counted*c,work_struct*w){
 	if(inside>c->most_inside)c->most_inside=inside;
 	// whoever waits for it to have started
 	(void)wait_queue_wake_all(&c->ran);
+	if(c->hold)(void)selftest_wait_event(&c->ran,__atomic_load_n(&c->released,__ATOMIC_ACQUIRE));
 	if(c->sleep_ms)task_msleep(c->sleep_ms);
 	c->ran_at=timer_read_milliseconds();
 	// it would wait for itself: it does not, and says it did not wait
@@ -86,17 +88,54 @@ static unsigned runs(counted*c){
 	return __atomic_load_n(&c->runs,__ATOMIC_ACQUIRE);
 }
 
+typedef struct work_waiter{
+	counted*held;
+	workqueue*queue;
+	bool delayed,result,done;
+}work_waiter;
+
+static int work_waiter_main(void*arg){
+	work_waiter*waiter=arg;
+	if(waiter->queue)flush_workqueue(waiter->queue);
+	else if(waiter->delayed)waiter->result=cancel_delayed_work_sync(&waiter->held->delayed);
+	else waiter->result=cancel_work_sync(&waiter->held->work);
+	__atomic_store_n(&waiter->done,true,__ATOMIC_RELEASE);
+	return 0;
+}
+
+static task*start_waiter(work_waiter*waiter){
+	task*thread=task_create_kernel_ex("workqueue-wait-test",work_waiter_main,waiter,TASK_PRIORITY_DEFAULT,false);
+	if(!thread)return NULL;
+	if(task_start(thread)){task_free(thread);return NULL;}
+	selftest_wait_loop("workqueue waiter sleeps or exits"){
+		sched_lock_acquire();
+		bool blocked=thread->state==TASK_SLEEP;
+		bool ended=thread->state==TASK_ZOMBIE;
+		sched_lock_release();
+		if(blocked||ended)break;
+		task_msleep(1);
+	}
+	return thread;
+}
+
+static void release_counted(counted*c){
+	__atomic_store_n(&c->released,true,__ATOMIC_RELEASE);
+	(void)wait_queue_wake_all(&c->ran);
+}
+
 static void test_basic(void){
 	counted c;
 	counted_init(&c);
-	c.sleep_ms=50;
+	c.hold=true;
 	check(queue_work(system_wq,&c.work),"work is queued");
 	check(!queue_work(system_wq,&c.work),"and not twice while it is pending");
+	release_counted(&c);
 	check(flush_work(&c.work)&&runs(&c)==1,"a flush waits for it to have run, once");
+	c.hold=false;
 	check(!flush_work(&c.work),"and one with nothing pending does not wait");
 	c.again=3;
 	check(queue_work(system_wq,&c.work),"work that queues itself again while it runs");
-	check(!wait_event_timeout(&c.ran,runs(&c)==5,2000),"runs again after, each time");
+	check(!selftest_wait_event(&c.ran,runs(&c)==5),"runs again after, each time");
 	(void)flush_work(&c.work);
 	check(c.most_inside==1,"and never on two workers at once");
 	c.flush_self=true;
@@ -110,11 +149,16 @@ static void test_basic(void){
 static void test_cancel(void){
 	counted c;
 	counted_init(&c);
-	c.sleep_ms=200;
+	c.hold=true;
 	(void)queue_work(system_wq,&c.work);
 	// until it has started to run
-	(void)wait_event_timeout(&c.ran,__atomic_load_n(&c.inside,__ATOMIC_ACQUIRE)>0,2000);
-	check(!cancel_work_sync(&c.work)&&runs(&c)==1,
+	(void)selftest_wait_event(&c.ran,__atomic_load_n(&c.inside,__ATOMIC_ACQUIRE)>0);
+	work_waiter waiter={.held=&c};
+	task*thread=start_waiter(&waiter);
+	bool blocked=thread&&!__atomic_load_n(&waiter.done,__ATOMIC_ACQUIRE);
+	release_counted(&c);
+	if(thread)(void)selftest_task_join(thread,NULL);
+	check(blocked&&!waiter.result&&runs(&c)==1,
 		"cancelling running work waits for it to end");
 	check(!work_pending(&c.work),"and leaves it idle");
 	counted_init(&c);
@@ -124,11 +168,13 @@ static void test_cancel(void){
 		static counted busy[4];
 		for(unsigned i=0;i<4;i++){
 			counted_init(&busy[i]);
-			busy[i].sleep_ms=300;
+			busy[i].hold=true;
 			(void)queue_work(system_wq,&busy[i].work);
+			(void)wait_event(&busy[i].ran,__atomic_load_n(&busy[i].inside,__ATOMIC_ACQUIRE)>0);
 		}
 		(void)queue_work(system_wq,&c.work);
 		check(cancel_work_sync(&c.work)&&!work_pending(&c.work),"pending work is taken off");
+		for(unsigned i=0;i<4;i++)release_counted(&busy[i]);
 		for(unsigned i=0;i<4;i++)(void)flush_work(&busy[i].work);
 		check(runs(&c)==0,"and never runs");
 	}
@@ -138,37 +184,41 @@ static void test_delayed(void){
 	counted c;
 	uint64_t start;
 	counted_init(&c);
-	start=timer_read_milliseconds();
-	check(schedule_delayed_work(&c.delayed,150),"delayed work is armed");
+	check(schedule_delayed_work(&c.delayed,UINT64_MAX/2),"delayed work is armed");
 	check(!schedule_delayed_work(&c.delayed,10),"and not again while it waits");
-	check(!wait_event_timeout(&c.ran,runs(&c)==1,2000)&&c.ran_at-start>=150,"it runs no sooner than asked");
 	start=timer_read_milliseconds();
-	(void)schedule_delayed_work(&c.delayed,1000);
+	(void)mod_delayed_work(system_wq,&c.delayed,150);
+	check(!selftest_wait_event(&c.ran,runs(&c)==1)&&c.ran_at-start>=150,"it runs no sooner than asked");
+	(void)schedule_delayed_work(&c.delayed,UINT64_MAX/2);
+	uint64_t original=c.delayed.timer.due;
 	check(mod_delayed_work(system_wq,&c.delayed,50),"a waiting one is moved");
-	check(!wait_event_timeout(&c.ran,runs(&c)==2,2000)&&c.ran_at-start<800,"and runs at its new time");
-	(void)schedule_delayed_work(&c.delayed,5000);
+	uint64_t moved=c.delayed.timer.due;
+	check(!selftest_wait_event(&c.ran,runs(&c)==2)&&moved<original&&c.ran_at>=moved,"and runs at its new time");
+	(void)schedule_delayed_work(&c.delayed,UINT64_MAX/2);
 	check(flush_delayed_work(&c.delayed)&&runs(&c)==3,
 		"a flush runs a waiting one at once");
-	(void)schedule_delayed_work(&c.delayed,100);
+	(void)schedule_delayed_work(&c.delayed,UINT64_MAX/2);
 	check(cancel_delayed_work_sync(&c.delayed)&&!delayed_work_pending(&c.delayed),"a waiting one is cancelled");
-	task_msleep(200);
-	check(runs(&c)==3,"and never runs");
+	check(runs(&c)==3&&!c.delayed.timer.armed,"and never runs");
 	(void)schedule_delayed_work(&c.delayed,0);
-	check(!wait_event_timeout(&c.ran,runs(&c)==4,2000),"no delay is at once");
+	check(!selftest_wait_event(&c.ran,runs(&c)==4),"no delay is at once");
 	/*
 	 * One that arms itself again at the end of each run, cancelled while it
 	 * runs: the arming it does meanwhile is refused, so nothing is left to
 	 * fire on what its owner frees next.
 	 */
 	counted_init(&c);
-	c.sleep_ms=100;
+	c.hold=true;
 	c.rearm_ms=50;
 	(void)schedule_delayed_work(&c.delayed,0);
-	(void)wait_event_timeout(&c.ran,__atomic_load_n(&c.inside,__ATOMIC_ACQUIRE)>0,2000);
-	(void)cancel_delayed_work_sync(&c.delayed);
+	(void)selftest_wait_event(&c.ran,__atomic_load_n(&c.inside,__ATOMIC_ACQUIRE)>0);
+	work_waiter waiter={.held=&c,.delayed=true};
+	task*thread=start_waiter(&waiter);
+	bool blocked=thread&&!__atomic_load_n(&waiter.done,__ATOMIC_ACQUIRE);
+	release_counted(&c);
+	if(thread)(void)selftest_task_join(thread,NULL);
 	check(!delayed_work_pending(&c.delayed),"one that arms itself as it runs is left unarmed by a cancel");
-	task_msleep(200);
-	check(runs(&c)==1,"and runs no more");
+	check(blocked&&runs(&c)==1&&!c.delayed.timer.armed,"and runs no more");
 }
 
 static unsigned order[8],order_n;
@@ -212,12 +262,17 @@ static void test_flush_queue(void){
 	if(!check(wq!=NULL,"a queue of two workers is made"))return;
 	counted_init(&slow);
 	counted_init(&quick);
-	slow.sleep_ms=300;
+	slow.hold=true;
 	(void)queue_work(wq,&slow.work);
-	(void)wait_event_timeout(&slow.ran,__atomic_load_n(&slow.inside,__ATOMIC_ACQUIRE)>0,2000);
-	(void)queue_delayed_work(wq,&quick.delayed,50);
-	flush_workqueue(wq);
-	check(runs(&slow)==1&&runs(&quick)==1,
+	(void)selftest_wait_event(&slow.ran,__atomic_load_n(&slow.inside,__ATOMIC_ACQUIRE)>0);
+	work_waiter waiter={.held=&slow,.queue=wq};
+	task*thread=start_waiter(&waiter);
+	(void)queue_work(wq,&quick.work);
+	(void)selftest_wait_event(&quick.ran,runs(&quick)==1);
+	bool blocked=thread&&!__atomic_load_n(&waiter.done,__ATOMIC_ACQUIRE);
+	release_counted(&slow);
+	if(thread)(void)selftest_task_join(thread,NULL);
+	check(blocked&&runs(&slow)==1&&runs(&quick)==1,
 		"a flush waits for what ran when it began, not for one listed after that ends first");
 	(void)flush_delayed_work(&quick.delayed);
 	destroy_workqueue(wq);
@@ -229,7 +284,7 @@ static volatile bool never;
 static int stopped_main(void*arg){
 	(void)arg;
 	// woken only by kthread_stop
-	(void)wait_event(&stop_wait,never||kthread_should_stop());
+	(void)selftest_wait_event(&stop_wait,never||kthread_should_stop());
 	return 7;
 }
 

@@ -203,7 +203,7 @@ static int abort_test(void){
 		fuse_out_header reply={.len=sizeof(reply),.unique=((fuse_in_header*)input)->unique,.error=-ENOENT};
 		size_t written=0;r=file_write(device,&reply,sizeof(reply),&written);
 	}
-	if(lookup)r=wait_for_completion_timeout(&test->call.done,100);
+	if(lookup)r=selftest_wait_completion(&test->call.done);
 	check(lookup&&!r&&test->call.result==ENOENT,"the queued foreground request completes normally");
 	if(worker){int code;r=task_join(worker,&code);worker=NULL;if(!r)r=code==ENOENT?0:code;}
 	completion_reinit(&test->call.done);test->call.result=0;
@@ -219,7 +219,7 @@ static int abort_test(void){
 		check(file_write(device,&reply,sizeof(reply),&written)==ENOENT&&!written,"unknown response ids cannot complete another caller");
 	}
 	file_unref(device);device=NULL;
-	r=wait_for_completion_timeout(&test->call.done,2000);
+	r=selftest_wait_completion(&test->call.done);
 	check(!r&&test->call.result==ENOTCONN,"daemon close aborts in-flight I/O without retaining caller storage");
 	if(!r){int code;check(!task_join(worker,&code)&&code==ENOTCONN,"join the aborted caller");worker=NULL;}
 	if(!r)check(fuse_call(&test->super,FUSE_LOOKUP,1,NULL,0,"name",5,input,FUSE_MAX_REQUEST,NULL)==ENOTCONN,

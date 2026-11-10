@@ -13,6 +13,7 @@
 #include<kernel/ipc/kobject-bus.h>
 #include<kernel/power/regulator.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/tests/ipcbus-wait.h>
 #include"../../drivers/power/regulator/core/regulator-private.h"
 
 static unsigned passed,failed;
@@ -96,7 +97,7 @@ static int recv_changed(ipcbus_kconn*conn,int64_t*users,bool*enabled){
 	size_t got=0;
 	int r;
 	for(unsigned attempt=0;attempt<8;attempt++){
-		r=ipcbus_kconn_recv(conn,NULL,0,&ent,1,1000,&got);
+		r=selftest_wait_recv(conn,NULL,0,&ent,1,&got);
 		if(r)return r;
 		if(!got)return ETIMEDOUT;
 		if(ent.type!=IPCBUS_MSG_EVENT){

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
+#include<kernel/tests/selftest.h>
 #include"efi-block-fixture.h"
 #include"../../uefi/providers/provider-private.h"
 #include<kernel/firmware/efi-protocol.h>
@@ -369,13 +370,15 @@ int efi_block_fixture_destroy(efi_block_fixture*fixture){
 		wait_queue_wake_all(&backend->gate_wait);
 		spinlock_unlock(&backend->lock);
 		if(backend->disk.registered||backend->disk.registry_registered){
-			uint64_t deadline=timer_read_milliseconds()+5000;
 			int r;
-			do{
-				r=del_disk(&backend->disk);
-				if(r!=EBUSY)break;
-				task_msleep(1);
-			}while(timer_read_milliseconds()<deadline);
+			{
+				selftest_wait _do_wait=selftest_wait_begin("loop exit when r!=EBUSY",__FILE__,__LINE__);
+				do{
+					r=del_disk(&backend->disk);
+					if(r!=EBUSY)break;
+					task_msleep(1);
+				}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+			}
 			if(r)return r;
 		}
 		free(backend->data);

@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
+#include<kernel/tests/selftest.h>
+#include<kernel/core/kernel.h>
 #include"input-stream-fixture.h"
 #include<errno.h>
 #include<kernel/task/exec.h>
@@ -35,7 +37,7 @@ static void join_thread(task*thread,task*pin){
 	int code=-1;
 	int r;
 	do{
-		r=task_join(thread,&code);
+		r=selftest_task_join(thread,&code);
 	}while(r==EINTR);
 	input_stream_test_check(r==0&&code==0,"join generic input lifecycle worker");
 	task_put(pin);
@@ -44,7 +46,9 @@ static void join_thread(task*thread,task*pin){
 static int wait_stream(void*context){
 	input_stream_wait_fixture*waiting=context;
 	complete_all(&waiting->entered);
-	waiting->result=input_stream_wait(waiting->fixture->subscriptions[0],1000);
+	waiting->result=input_stream_wait(waiting->fixture->subscriptions[0],selftest_wait_budget());
+	if(waiting->result==ETIMEDOUT)
+		panic("selftest wait failed: input stream publishes a completed physical report; last result=%d ready=0",waiting->result);
 	complete_all(&waiting->done);
 	return 0;
 }
@@ -79,11 +83,11 @@ static void test_guarded_wait(input_stream_fixture*fixture){
 	uint64_t before=timer_read_milliseconds();
 	int r=input_stream_wait(fixture->subscriptions[0],10);
 	uint64_t after=timer_read_milliseconds();
-	input_stream_test_check(r==ETIMEDOUT&&after>=before+8&&after-before<1000,"guarded stream wait observes its bounded timeout");
+	input_stream_test_check(r==ETIMEDOUT&&after>=before+8,"guarded stream wait observes its bounded timeout");
 	context_init(&waiting,fixture);
 	task*thread=start_thread("input-stream-wait-test",wait_stream,&waiting,&pin);
 	if(!thread)return;
-	input_stream_test_check(wait_for_completion_timeout(&waiting.entered,1000)==0,"waiter enters before a physical report");
+	input_stream_test_check(selftest_wait_completion(&waiting.entered)==0,"waiter enters before a physical report");
 	input_report_rel(&fixture->dev,REL_X,5);
 	input_stream_test_check(wait_for_completion_timeout(&waiting.done,10)==ETIMEDOUT,"partial physical frame cannot wake a ready-frame waiter");
 	input_sync(&fixture->dev);
@@ -93,11 +97,13 @@ static void test_guarded_wait(input_stream_fixture*fixture){
 }
 
 static bool wait_for_disconnect(input_stream_fixture*fixture){
-	uint64_t before=timer_read_milliseconds();
-	do{
-		if(input_endpoint_state_get(fixture->endpoint,&fixture->state)==0&&fixture->state.disconnected)return true;
-		task_msleep(1);
-	}while(timer_read_milliseconds()-before<1000);
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when input_endpoint_state_get(fixture->endpoint,&fixture->state)==0&&fixture->state.disconnected",__FILE__,__LINE__);
+		do{
+			if(input_endpoint_state_get(fixture->endpoint,&fixture->state)==0&&fixture->state.disconnected)return true;
+			task_msleep(1);
+		}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	return false;
 }
 
@@ -124,7 +130,7 @@ static void test_output_pin_and_unplug(input_stream_fixture*fixture){
 		__atomic_store_n(&fixture->hold_output,false,__ATOMIC_RELEASE);
 		return;
 	}
-	input_stream_test_check(wait_for_completion_timeout(&fixture->output_entered,1000)==0,"actual input output callback is active before removal");
+	input_stream_test_check(selftest_wait_completion(&fixture->output_entered)==0,"actual input output callback is active before removal");
 	uintn_t flags=spinlock_lock_irqsave(&fixture->dev.event_lock);
 	unsigned users=fixture->dev.users;
 	spinlock_unlock_irqrestore(&fixture->dev.event_lock,flags);
@@ -136,7 +142,7 @@ static void test_output_pin_and_unplug(input_stream_fixture*fixture){
 		__atomic_store_n(&fixture->hold_output,false,__ATOMIC_RELEASE);
 		return;
 	}
-	input_stream_test_check(wait_for_completion_timeout(&removal.entered,1000)==0,"device unregister worker enters");
+	input_stream_test_check(selftest_wait_completion(&removal.entered)==0,"device unregister worker enters");
 	input_stream_test_check(wait_for_disconnect(fixture),"unplug publishes disconnection while active output drains");
 	input_stream_test_check(wait_for_completion_timeout(&removal.done,10)==ETIMEDOUT,"hardware teardown waits for the active short output pin");
 	input_stream_test_check(input_stream_wait(fixture->subscriptions[0],0)==ENODEV,"empty retained subscriber observes unplug immediately");

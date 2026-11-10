@@ -101,9 +101,8 @@ static void init_transport(gpu_transport*t){
 	t->vdev.vendor_id=0xfeed;
 }
 static bool wait_responses(size_t count){
-	uint64_t deadline=timer_read_milliseconds()+5000;
-	while(vgpu_live_command_responses()!=count){
-		if(timer_read_milliseconds()>=deadline)return false;
+	selftest_wait_while_state(vgpu_live_command_responses()!=count,
+		"live_responses=%zu expected=%zu",vgpu_live_command_responses(),count){
 		task_yield();
 	}
 	return true;

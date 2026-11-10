@@ -10,6 +10,7 @@
 #define TAG "ipcbus-test"
 #include"../../ipc/ipcbus/ipcbus-private.h"
 #include<kernel/tests/selftest.h>
+#include<kernel/tests/ipcbus-wait.h>
 #include<kernel/mm/fault.h>
 #include<kernel/mm/oom.h>
 #include<kernel/mm/shmem.h>

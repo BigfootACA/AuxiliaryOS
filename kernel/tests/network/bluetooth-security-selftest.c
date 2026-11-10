@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #define TAG "bt-security-test"
+#include<kernel/tests/ipcbus-wait.h>
 #include<kernel/bluetooth/profile.h>
 #include<kernel/bluetooth/smp.h>
 #include<kernel/bluetooth/hci_vhci.h>
@@ -130,7 +131,7 @@ static void destroy(struct security_test*t){
 static int call(struct security_test*t,const char*method,ipcbus_writer*w){
 	uint64_t reply[8];const void*data=NULL;size_t len=0,outlen=0;int status=0;
 	int r=w?ipcbus_writer_finish(w,&data,&len):0;
-	if(!r)r=ipcbus_kconn_call(t->bus,t->hdev->path,method,data,len,reply,sizeof(reply),&outlen,&status,1000);
+	if(!r)r=selftest_wait_call(t->bus,t->hdev->path,method,data,len,reply,sizeof(reply),&outlen,&status,0);
 	return r?:status<0?-status:status;
 }
 
@@ -170,7 +171,7 @@ static int load_key(struct security_test*t,unsigned type){
 
 static bool key_state(struct security_test*t,unsigned count,bool authenticated){
 	uint64_t reply[128];size_t len=0;int status=0;
-	int r=ipcbus_kconn_call(t->bus,t->hdev->path,"GetKeys",NULL,0,reply,sizeof(reply),&len,&status,1000);
+	int r=selftest_wait_call(t->bus,t->hdev->path,"GetKeys",NULL,0,reply,sizeof(reply),&len,&status,0);
 	ipcbus_view keys=ipcbus_view_root(reply,len,NULL);bool auth=!authenticated;
 	if(r||status||ipcbus_view_count(keys)!=count)return false;
 	return !count||(ipcbus_view_bool(ipcbus_view_get(ipcbus_view_at(keys,0),"Authenticated"),&auth)&&auth==authenticated);
@@ -264,7 +265,7 @@ static void test_generation(bool le){
 	worker=task_create_kernel_ex("security-owner-test",owner_task,&hold,TASK_PRIORITY_DEFAULT,false);
 	if(worker&&task_start(worker)){task_free(worker);worker=NULL;}
 	if(!check(worker!=NULL,"hold the management owner while RX processes lifecycle events"))goto done;
-	if(!check(!wait_for_completion_timeout(&hold.entered,1000),"management owner reaches the deterministic receive barrier"))goto done;
+	if(!check(!selftest_wait_completion(&hold.entered),"management owner reaches the deterministic receive barrier"))goto done;
 	uint8_t encrypt[]={0,11,0,1},disconnect[]={0,11,0,0x13};
 	hci_vhci_event(t->hdev,8,encrypt,sizeof(encrypt));
 	if(le){acl_packet(t,11,L2CAP_CID_ATT);acl_packet(t,11,L2CAP_CID_SMP);}
@@ -334,7 +335,7 @@ static void test_command_generation(void){
 	gate=&t->hdev->cmd_lock;mutex_lock_uninterruptible(gate);locked=true;
 	worker=task_create_kernel_ex("security-command-test",command_task,&w,TASK_PRIORITY_DEFAULT,false);
 	if(worker&&task_start(worker)){task_free(worker);worker=NULL;}
-	if(!check(worker&&!wait_for_completion_timeout(&w.entered,1000),"delay an admitted connection command behind a transmit lock"))goto done;
+	if(!check(worker&&!selftest_wait_completion(&w.entered),"delay an admitted connection command behind a transmit lock"))goto done;
 	uint8_t disconnect[]={0,11,0,0x13};
 	hci_vhci_event(t->hdev,HCI_EV_DISCONN_COMPLETE,disconnect,sizeof(disconnect));connection_event(t,11,false);
 	flush_work(&t->hdev->rx_work);b=hci_conn_lookup_handle(t->hdev,11);
@@ -414,10 +415,10 @@ static void test_transmit_admission(bool acl){
 	a=hci_conn_lookup_handle(t->hdev,11);r.conn=a;t->expected=a->serial;drain(t);t->hold_send=true;
 	sender=task_create_kernel_ex("security-send-test",transmit_task,&r,TASK_PRIORITY_DEFAULT,false);
 	if(sender&&task_start(sender)){task_free(sender);sender=NULL;}
-	if(!check(sender&&!wait_for_completion_timeout(&t->send_entered,2000),"hold the transport after the core identity check"))goto done;
+	if(!check(sender&&!selftest_wait_completion(&t->send_entered),"hold the transport after the core identity check"))goto done;
 	replacement=task_create_kernel_ex("security-replace-test",replace_task,&r,TASK_PRIORITY_DEFAULT,false);
 	if(replacement&&task_start(replacement)){task_free(replacement);replacement=NULL;}
-	if(!check(replacement&&!wait_for_completion_timeout(&r.started,1000),"deliver disconnect and reconnect while transport admission is held"))goto done;
+	if(!check(replacement&&!selftest_wait_completion(&r.started),"deliver disconnect and reconnect while transport admission is held"))goto done;
 	check(wait_for_completion_timeout(&r.done,50)==ETIMEDOUT&&!a->closed,"RX lifecycle waits for the admitted transport submission");
 	complete_all(&t->send_release);
 	while(task_join(sender,NULL)==EINTR){}

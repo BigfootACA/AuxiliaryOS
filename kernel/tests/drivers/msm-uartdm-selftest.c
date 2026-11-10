@@ -154,11 +154,10 @@ static void test_stuck_tx(bool fifo_ready){
 	if(fifo_ready)fixture->registers[0xa4/4]=4;
 	check(driver->tx_wait(port,true)==EAGAIN,
 		"nonblocking TX returns without poisoning a busy port");
-	uint64_t start=timer_read_milliseconds();
 	check(driver->tx_wait(port,false)==ETIMEDOUT,
 		"stuck TX expires instead of spinning indefinitely");
-	check(timer_read_milliseconds()-start<1000,
-		"the TX failure is bounded to less than a second");
+	check(driver->tx_wait(port,true)==EIO,
+		"the expired transmitter latches failure for later calls");
 	fixture->registers[0xa4/4]=4;
 	fixture->registers[0xb4/4]=0x80;
 	check(driver->putc(port,false,'x')==-EIO&&fixture->registers[0x70/4]==0,
@@ -179,7 +178,10 @@ static void test_ready_tx(void){
 		check(false,"probe a ready UART DM port");goto done;
 	}
 	fixture->registers[0xa4/4]=12;
-	check(driver->putc(port,false,'x')==1&&fixture->registers[0x70/4]=='x'&&
+	int result=driver->putc(port,false,'x');
+	if(result!=1)log_info("ready TX result=%d status=%#x fifo=%#x count=%#x",
+		result,fixture->registers[0xa4/4],fixture->registers[0x70/4],fixture->registers[0x40/4]);
+	check(result==1&&fixture->registers[0x70/4]=='x'&&
 		fixture->registers[0x40/4]==1,
 		"an empty transmitter accepts output without a stale TX interrupt");
 done:

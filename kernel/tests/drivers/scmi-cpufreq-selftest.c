@@ -293,12 +293,13 @@ static int runtime_get_temp(thermal_device*sensor,unsigned channel,int*temperatu
 }
 
 static bool runtime_wait(cpufreq_domain*a,cpufreq_domain*b,uint64_t hz){
-	for(unsigned i=0;i<60;i++){
+	selftest_wait_loop_state("both CPU domains reach the requested frequency",
+		"a=%llu b=%llu expected=%llu",(unsigned long long)rate(a),
+		(unsigned long long)rate(b),(unsigned long long)hz){
 		if(rate(a)==hz&&rate(b)==hz)return true;
 		for(unsigned j=0;j<ARRAY_SIZE(runtime_sensors);j++)thermal_device_update(&runtime_sensors[j]);
 		task_msleep(50);
 	}
-	return false;
 }
 
 static void runtime_binding_tests(void){
@@ -351,7 +352,8 @@ static void runtime_binding_tests(void){
 	}
 	check(sensors==4,"all four runtime TSENS providers match");
 	unsigned zone_id=UINT_MAX;
-	for(unsigned retry=0;retry<20;retry++){
+	selftest_wait_loop_state("runtime thermal zones and cooling maps bind",
+		"zones=%u bound=%u maps=%u cooling=%u",zones,bound,maps,cooling){
 		zones=bound=maps=0;
 		cooling=0;
 		mutex_lock_uninterruptible(&thermal_registry_lock);

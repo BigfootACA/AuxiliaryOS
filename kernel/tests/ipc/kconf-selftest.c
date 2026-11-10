@@ -3,6 +3,7 @@
 #include"../../ipc/ipcbus/ipcbus-private.h"
 #include<kernel/ipc/kconf.h>
 #include<kernel/tests/selftest.h>
+#include<limits.h>
 
 static unsigned passed,failed;
 
@@ -56,9 +57,10 @@ static int appear(void*arg){
 static int withdraw(void*arg){
 	ipcbus_conn*server=arg;
 	struct ipcbus_recv_ent ent;
-	size_t count;
+	size_t count=0;
 	int r;
-	r=ipcbus_conn_recv(server,NULL,0,&ent,1,1000,0,&count,NULL);
+	r=ipcbus_conn_recv(server,NULL,0,&ent,1,selftest_wait_budget(),0,&count,NULL);
+	if(r==ETIMEDOUT)panic("selftest wait failed: kconf withdrawal receives its call; last result=%d count=%zu",r,count);
 	if(!r&&count&&ent.type==IPCBUS_MSG_CALL)task_msleep(20);
 	else if(r!=EPIPE){
 		ipcbus_conn_shutdown(server);
@@ -107,46 +109,46 @@ static int kconf_selftest(void){
 	worker=task_create_kernel_ex("kconf-appear",appear,&s,TASK_PRIORITY_DEFAULT,false);
 	if(!check(worker!=NULL,"create delayed config service"))goto out;
 	if((r=task_start(worker))){task_free(worker);check(!r,"start delayed config service");goto out;}
-	r=kconf_get("/boot/delay",buf,sizeof(buf),&len,1000);
+	r=kconf_get("/boot/delay",buf,sizeof(buf),&len,INT_MAX);
 	check(!task_join(worker,&code)&&!code,"delayed config publisher exits");
 	if(!check(!r&&ipcbus_view_int(ipcbus_view_root(buf,len,NULL),&value)&&value==42,
 		"Get waits for service appearance and returns its value"))goto out;
 	check(s.gone,"Get connection notifies the service when released");
-	check(kconf_get("/missing",buf,sizeof(buf),&len,100)==ENOENT&&!len&&!buf[0],
+	check(kconf_get("/missing",buf,sizeof(buf),&len,INT_MAX)==ENOENT&&!len&&!buf[0],
 		"missing key clears the buffer and permits a caller default");
-	check(kconf_get("/boot/delay",buf,0,&len,100)==ERANGE&&len>0,"small reply reports required size");
+	check(kconf_get("/boot/delay",buf,0,&len,INT_MAX)==ERANGE&&len>0,"small reply reports required size");
 	if(!check(!ipcbus_kchannel_create(KCONF_CHANNEL_PATH,"Changed",&s.changed),"publish config changes"))goto out;
-	if(!check(!kconf_watch("/boot/delay",100,&watch),"watch an existing config service"))goto out;
+	if(!check(!kconf_watch("/boot/delay",INT_MAX,&watch),"watch an existing config service"))goto out;
 	s.value=43;
 	check(!change(&s,"/unrelated")&&!change(&s,"/boot/delay"),"publish unrelated and matching changes");
-	check(!kconf_wait(watch,buf,sizeof(buf),&len,100)&&
+	check(!kconf_wait(watch,buf,sizeof(buf),&len,INT_MAX)&&
 		ipcbus_view_int(ipcbus_view_root(buf,len,NULL),&value)&&value==43,
 		"watch filters paths and rereads the matching value");
 	s.value=44;
 	check(!change(&s,"/boo")&&!change(&s,"/boot")&&
-		!kconf_wait(watch,buf,sizeof(buf),&len,100)&&
+		!kconf_wait(watch,buf,sizeof(buf),&len,INT_MAX)&&
 		ipcbus_view_int(ipcbus_view_root(buf,len,NULL),&value)&&value==44,
 		"ancestor replacement rereads the child and ignores partial components");
 	s.deleted=true;
-	check(!change(&s,"/boot")&&kconf_wait(watch,buf,sizeof(buf),&len,100)==ENOENT&&
+	check(!change(&s,"/boot")&&kconf_wait(watch,buf,sizeof(buf),&len,INT_MAX)==ENOENT&&
 		!len&&!buf[0],"ancestor deletion clears the watched value");
 	s.deleted=false;
 	check(!change(&s,"/boot"),"publish replacement before a concurrent deletion");
 	s.deleted=true;
-	check(kconf_wait(watch,buf,sizeof(buf),&len,100)==ENOENT&&!len&&!buf[0],
+	check(kconf_wait(watch,buf,sizeof(buf),&len,INT_MAX)==ENOENT&&!len&&!buf[0],
 		"Get not-found after replacement clears the watched value");
 	s.deleted=false;
 	check(kconf_wait(watch,buf,sizeof(buf),&len,20)==ETIMEDOUT,"idle config watch sleeps until its deadline");
-	check(!change(&s,"/boot/delay")&&kconf_wait(watch,buf,0,&len,100)==ERANGE&&len>0,
+	check(!change(&s,"/boot/delay")&&kconf_wait(watch,buf,0,&len,INT_MAX)==ERANGE&&len>0,
 		"small watch buffer releases its event and reports required value size");
 	ipcbus_kchannel_destroy(s.changed);
 	s.changed=NULL;
-	check(kconf_wait(watch,buf,sizeof(buf),&len,100)==ECONNRESET,"watch reports service disappearance");
+	check(kconf_wait(watch,buf,sizeof(buf),&len,INT_MAX)==ECONNRESET,"watch reports service disappearance");
 	check(!ipcbus_kchannel_create(KCONF_CHANNEL_PATH,"Changed",&s.changed)&&!change(&s,"/boot/delay")&&
-		!kconf_wait(watch,buf,sizeof(buf),&len,100),"watch survives service replacement");
+		!kconf_wait(watch,buf,sizeof(buf),&len,INT_MAX),"watch survives service replacement");
 	for(unsigned i=0;i<IPCBUS_SUB_QUEUE_MAX+1;i++)(void)change(&s,"/boot/delay");
 	for(unsigned i=0;i<IPCBUS_SUB_QUEUE_MAX+1;i++){
-		r=kconf_wait(watch,buf,sizeof(buf),&len,100);
+		r=kconf_wait(watch,buf,sizeof(buf),&len,INT_MAX);
 		if(r)break;
 	}
 	check(r==EOVERFLOW,"lost config events request a fresh Get");

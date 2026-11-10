@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include<kernel/tests/selftest.h>
 #include"video-selftest-private.h"
 #include<kernel/interaction/display/gfx2d.h>
 #include<kernel/task/task-api.h>
@@ -282,7 +283,7 @@ static void gfx2d_test_timeline(gfx2d_test_engine*t,gfx_bo*src,gfx_bo*dst){
 	completion_reinit(&t->entered),completion_reinit(&t->release);
 	__atomic_store_n(&t->gate,true,__ATOMIC_RELEASE);
 	int r=gfx2d_submit(a,&fill,1,NULL,0,&first);
-	if(!r)r=wait_for_completion_timeout(&t->entered,2000);
+	if(!r)r=selftest_wait_completion(&t->entered);
 	if(!r)r=gfx2d_submit(b,&copy,1,a,first,&second);
 	fill.cmd.argb=0xff2468ac;
 	if(!r)r=gfx2d_submit(a,&fill,1,b,second,&last);
@@ -517,7 +518,7 @@ static void gfx2d_test_window_upload(void){
 	worker=task_create_kernel_ex("window-upload",upload_worker,&job,TASK_PRIORITY_DEFAULT,false);
 	if(!worker)goto out;
 	if(task_start(worker)){task_free(worker);worker=NULL;goto out;}
-	r=wait_for_completion_timeout(&state.entered,2000);
+	r=selftest_wait_completion(&state.entered);
 	check(!r&&content->changing&&window_destroy(win)==EBUSY,
 		"window destruction cannot release storage while its upload fence is delayed");
 	check(window_get_screen(win)==NULL,"raw CPU access cannot acquire a window during GPU upload");
@@ -573,7 +574,7 @@ cached:
 	worker=task_create_kernel_ex("cached-upload",upload_worker,&job,TASK_PRIORITY_DEFAULT,false);
 	if(!worker)goto out;
 	if(task_start(worker)){task_free(worker);worker=NULL;goto out;}
-	r=wait_for_completion_timeout(&state.entered,2000);
+	r=selftest_wait_completion(&state.entered);
 	check(!r&&content->changing&&window_resize(win,3,2)==EBUSY,
 		"cached upload pins its surface until the GPU fence completes");
 	complete_all(&state.release);
@@ -678,7 +679,7 @@ static void gfx2d_test_delayed_retirement(void){
 		if(executor)task_free(executor);
 		executor=NULL;check(false,"start delayed retirement operation");goto out;
 	}
-	error=wait_for_completion_timeout(&state.entered,2000);
+	error=selftest_wait_completion(&state.entered);
 	check(!error&&!state.unmaps,"a delayed operation holds its persistent mapping");
 	if(error)goto out;
 	remover=task_create_kernel_ex("gfx2d-retire-remove",gfx2d_retire_unregister,&test,TASK_PRIORITY_DEFAULT,false);
@@ -686,7 +687,7 @@ static void gfx2d_test_delayed_retirement(void){
 		if(remover)task_free(remover);
 		remover=NULL;check(false,"start concurrent engine unregister");goto out;
 	}
-	for(unsigned i=0;i<100&&__atomic_load_n(&engine.registered,__ATOMIC_ACQUIRE);i++)task_msleep(1);
+	selftest_wait_while(__atomic_load_n(&engine.registered,__ATOMIC_ACQUIRE))task_msleep(1);
 	gfx_bo_put(bo);bo=NULL;
 	check(!engine.registered&&!state.unmaps&&page_ref_read(p)==3,
 		"final client BO put and engine removal retain pages until the callback drains");

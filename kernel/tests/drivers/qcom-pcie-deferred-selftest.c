@@ -11,6 +11,9 @@ typedef struct qcom_deferred_test{
 	unsigned prepares,readies,publishes,releases,diagnoses;
 	unsigned entered,teardowns;
 	bool hold,idle_timeout;
+	completion release;
+	int cancel_result;
+	bool cancel_done;
 }qcom_deferred_test;
 
 static qcom_deferred_test*deferred_test(qcom_pcie*pcie){
@@ -28,7 +31,7 @@ static bool deferred_ready(qcom_pcie*pcie){
 	qcom_deferred_test*test=deferred_test(pcie);
 	test->readies++;
 	__atomic_store_n(&test->entered,1,__ATOMIC_RELEASE);
-	if(test->hold)task_msleep(50);
+	if(test->hold)selftest_wait_completion(&test->release);
 	return false;
 }
 
@@ -68,13 +71,21 @@ static qcom_deferred_test*deferred_setup(bool hold){
 	test->pcie.cfg=&test->cfg;
 	test->dev.status=DEVICE_STARTED;
 	test->hold=hold;
+	completion_init(&test->release,"pcie-deferred-release");
 	spinlock_init(&test->dev.lock);
 	return test;
 }
 
 static bool deferred_wait(unsigned*value){
-	for(unsigned i=0;i<1000&&!__atomic_load_n(value,__ATOMIC_ACQUIRE);i++)task_msleep(1);
+	selftest_wait_while(!__atomic_load_n(value,__ATOMIC_ACQUIRE))task_msleep(1);
 	return __atomic_load_n(value,__ATOMIC_ACQUIRE)!=0;
+}
+
+static int deferred_cancel_worker(void*data){
+	qcom_deferred_test*test=data;
+	test->cancel_result=qcom_pcie_cancel_link(&test->pcie);
+	__atomic_store_n(&test->cancel_done,true,__ATOMIC_RELEASE);
+	return 0;
 }
 
 static int qcom_pcie_deferred_selftest(void){
@@ -84,6 +95,8 @@ static int qcom_pcie_deferred_selftest(void){
 	qcom_deferred_test*pending=deferred_setup(false);
 	unsigned passed=0,failed=0;
 	int r=EIO;
+	task*canceler=NULL;
+	bool cancel_started=false;
 	if(!held||!teardown||!idle||!pending)goto out;
 #define check(expr,what) do{ \
 	if(!(expr)){ \
@@ -95,19 +108,32 @@ static int qcom_pcie_deferred_selftest(void){
 }while(0)
 	check(!qcom_pcie_defer_link(&held->pcie,&deferred_ops),"queue an in-flight link worker");
 	check(deferred_wait(&held->entered),"link worker reaches link polling");
-	check(!qcom_pcie_cancel_link(&held->pcie),"cancellation waits for the in-flight worker");
+	canceler=task_create_kernel_ex("pcie-deferred-cancel",deferred_cancel_worker,held,TASK_PRIORITY_DEFAULT,false);
+	check(canceler&&!task_start(canceler),"start cancellation while the link worker is held");
+	cancel_started=true;
+	selftest_wait_loop("PCIe cancellation worker sleeps or exits"){
+		sched_lock_acquire();
+		bool settled=canceler->state==TASK_SLEEP||canceler->state==TASK_ZOMBIE;
+		sched_lock_release();
+		if(settled)break;
+		task_msleep(1);
+	}
+	bool blocked=!__atomic_load_n(&held->cancel_done,__ATOMIC_ACQUIRE);
+	complete(&held->release);
+	int joined=selftest_task_join(canceler,NULL);
+	canceler=NULL;
+	check(blocked&&!joined&&!held->cancel_result,"cancellation waits for the in-flight worker");
 	check(!held->pcie.deferred.enabled&&!held->pcie.deferred.queue,
 	      "cancellation releases the deferred queue");
 	check(!delayed_work_pending(&held->pcie.deferred.work)&&held->readies==1,
 	      "the cancelled worker does not leave a retry pending");
-	task_msleep(120);
-	check(held->readies==1&&held->prepares==1,
+	check(held->readies==1&&held->prepares==1&&!held->pcie.deferred.work.timer.armed,
 	      "the cancelled worker does not run or requeue again");
 	teardown->pcie.deferred.retry_test=deferred_teardown;
 	check(!qcom_pcie_defer_link(&teardown->pcie,&deferred_ops),
 	      "queue a worker with teardown injected before its retry");
 	check(deferred_wait(&teardown->teardowns),"worker reaches the retry decision");
-	task_msleep(10);
+	flush_work(&teardown->pcie.deferred.work.work);
 	check(!delayed_work_pending(&teardown->pcie.deferred.work),
 	      "teardown starting at the retry decision prevents requeue");
 	check(!qcom_pcie_cancel_link(&teardown->pcie),
@@ -120,7 +146,8 @@ static int qcom_pcie_deferred_selftest(void){
 	      "queue a link worker for an idle root");
 	check(deferred_wait(&idle->diagnoses),"an idle root reports its link state once");
 	check(deferred_wait(&idle->publishes),"an idle root publishes its empty host");
-	task_msleep(150);
+	selftest_wait_while(!__atomic_load_n(&idle->pcie.deferred.completed,__ATOMIC_ACQUIRE))task_msleep(1);
+	flush_work(&idle->pcie.deferred.work.work);
 	check(idle->publishes==1&&idle->diagnoses==1&&!idle->releases&&
 	      __atomic_load_n(&idle->pcie.deferred.completed,__ATOMIC_ACQUIRE),
 	      "an idle root publishes exactly once and stops polling");
@@ -130,13 +157,18 @@ static int qcom_pcie_deferred_selftest(void){
 	check(!qcom_pcie_defer_link(&pending->pcie,&deferred_ops),
 	      "queue a downstream-bound root without an endpoint");
 	check(deferred_wait(&pending->diagnoses),"a downstream root reports its link state");
-	task_msleep(150);
+	selftest_wait_while(!__atomic_load_n(&pending->pcie.deferred.timed_out,__ATOMIC_ACQUIRE))task_msleep(1);
 	check(!pending->publishes&&!__atomic_load_n(&pending->pcie.deferred.completed,__ATOMIC_ACQUIRE)&&
 	      pending->pcie.deferred.timed_out,
 	      "a downstream-bound root stays pending for its endpoint driver");
 	check(!qcom_pcie_cancel_link(&pending->pcie),"cancellation completes for a pending downstream root");
 	r=0;
 out:
+	if(held)complete_all(&held->release);
+	if(canceler){
+		if(cancel_started)selftest_task_join(canceler,NULL);
+		else task_free(canceler);
+	}
 	if(held&&held->pcie.deferred.enabled)qcom_pcie_cancel_link(&held->pcie);
 	if(teardown&&teardown->pcie.deferred.enabled)qcom_pcie_cancel_link(&teardown->pcie);
 	if(idle&&idle->pcie.deferred.enabled)qcom_pcie_cancel_link(&idle->pcie);

@@ -275,7 +275,7 @@ static void publish_retire_overlap_checks(void){
 	retire_started=check(retire_task&&task_start(retire_task)==0,
 			     "start the deterministic retirement worker");
 	if(retire_started)
-		check(!wait_for_completion_timeout(&barrier.retire_entered,1000),
+		check(!selftest_wait_completion(&barrier.retire_entered),
 		      "retirement reaches the deterministic unlink barrier");
 	sysfs_attribute_set_unregister_test_hook(NULL,NULL);
 	sysfs_attribute_set_publish_test_hook(publish_barrier_enter,&barrier);
@@ -285,7 +285,7 @@ static void publish_retire_overlap_checks(void){
 	publish_started=check(publish_task&&task_start(publish_task)==0,
 			      "start the deterministic publish worker");
 	if(publish_started)
-		check(!wait_for_completion_timeout(&barrier.publish_entered,1000),
+		check(!selftest_wait_completion(&barrier.publish_entered),
 		      "publish reaches its registry traversal barrier");
 	complete(&barrier.retire_release);
 	if(retire_started)
@@ -360,7 +360,7 @@ static void stale_metadata_checks(void){
 	reader_started=check(reader&&task_start(reader)==0,
 			     "start an in-flight callback worker");
 	if(reader_started)
-		check(!wait_for_completion_timeout(&old_context.hold_entered,1000),
+		check(!selftest_wait_completion(&old_context.hold_entered),
 		      "in-flight callback reaches its deterministic hold barrier");
 	complete(&old_context.hold_release);
 	check(!sysfs_unregister_attribute(&attribute),"retire the pinned attribute");

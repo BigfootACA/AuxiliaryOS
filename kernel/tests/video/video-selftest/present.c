@@ -1,4 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include<kernel/tests/ipcbus-wait.h>
+#include<kernel/tests/selftest.h>
 #include"video-selftest-private.h"
 #include<stdio.h>
 #include"../../../drivers/interaction/display/core/display/frame-private.h"
@@ -114,7 +116,7 @@ void test_display_present(void){
 	check(!f->commits,"producer readiness still waits for the next timing opportunity");
 	display_frame_tick(&f->dev,DISPLAY_FRAME_TE,display_frame_now_ns());
 	flush_work(&f->display.display.frame_clock->work);
-	check(!wait_for_completion_timeout(&f->entered,1000)&&!present_complete(p,false,0)&&
+	check(!selftest_wait_completion(&f->entered)&&!present_complete(p,false,0)&&
 		!present_complete(p,true,0),"backend acceptance cannot signal presentation or release before transfer done");
 	f->delay=false;
 	complete(&f->finish);
@@ -383,7 +385,7 @@ static void present_teardown_test(void){
 	display_present_queue_flush(q);
 	display_frame_tick(&f->dev,DISPLAY_FRAME_TE,display_frame_now_ns());
 	flush_work(&f->display.display.frame_clock->work);
-	r=wait_for_completion_timeout(&f->entered,1000);
+	r=selftest_wait_completion(&f->entered);
 	check(!r&&display_device_unregister(&f->display.display)==EBUSY&&
 		f->display.display.registered&&a->refs>1&&!present_complete(p,true,0),
 		"unregister refuses a blocked commit without releasing its source");
@@ -522,8 +524,8 @@ static int present_bus_call(present_bus_fixture*t,const char*path,const char*met
 	size_t length;
 	ipcbus_write_map_end(&t->writer);
 	int r=ipcbus_writer_finish(&t->writer,&data,&length);
-	if(!r)r=ipcbus_kconn_call(t->connection,path,method,data,length,t->reply,sizeof(t->reply),
-		&t->length,&t->status,1000);
+	if(!r)r=selftest_wait_call(t->connection,path,method,data,length,t->reply,sizeof(t->reply),
+		&t->length,&t->status,0);
 	ipcbus_writer_fini(&t->writer);
 	return r?:t->status<0?-t->status:t->status;
 }

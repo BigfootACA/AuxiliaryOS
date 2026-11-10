@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include<kernel/tests/selftest.h>
 #include<stdlib.h>
 #include<stddef.h>
 #include<stdbool.h>
@@ -73,11 +74,10 @@ static const usb_ep_ops cdc_tx_ops={
 
 static usb_request*cdc_tx_wait(cdc_tx_endpoint*endpoint){
 	usb_request*request;
-	for(unsigned i=0;i<1000;i++){
+	selftest_wait_loop("CDC TX publishes its pending USB request"){
 		if((request=__atomic_load_n(&endpoint->pending,__ATOMIC_ACQUIRE)))return request;
 		task_msleep(1);
 	}
-	return NULL;
 }
 
 static void cdc_tx_complete(cdc_tx_endpoint*endpoint,int status){
@@ -86,7 +86,7 @@ static void cdc_tx_complete(cdc_tx_endpoint*endpoint,int status){
 }
 
 static bool cdc_tx_idle(net_device*dev){
-	for(unsigned i=0;i<1000;i++){
+	selftest_wait_loop("CDC TX queue has no running worker, pending packet or active submitter"){
 		uintn_t tx_flags=spinlock_lock_irqsave(&dev->tx_lock);
 		uintn_t flags=spinlock_lock_irqsave(&dev->lock);
 		bool idle=!dev->tx_queue_running&&!dev->tx_pending_packets&&!dev->tx_active;
@@ -95,7 +95,6 @@ static bool cdc_tx_idle(net_device*dev){
 		if(idle)return true;
 		task_msleep(1);
 	}
-	return false;
 }
 
 static bool cdc_tx_destroy(cdc_tx_fixture*fixture){

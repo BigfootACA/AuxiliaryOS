@@ -42,7 +42,7 @@ static void capture(const display_dp_event_snapshot *snapshot, void *private)
 		complete(&state->preparing);
 	if (state->block) {
 		complete(&state->entered);
-		(void)wait_for_completion_timeout(&state->release, 5000);
+		(void)selftest_wait_completion(&state->release);
 	}
 }
 
@@ -108,7 +108,7 @@ static void unsubscribe_race(display_dp_event_source *source,
 		check(false, "start the event publisher");
 		goto release_subscription;
 	}
-	if (!wait_for_completion_timeout(&capture_state->entered, 1000)) {
+	if (!selftest_wait_completion(&capture_state->entered)) {
 		remover = task_create_kernel_ex("dp-event-remove",
 						unsubscribe_task, &race,
 						TASK_PRIORITY_DEFAULT, false);
@@ -117,7 +117,7 @@ static void unsubscribe_race(display_dp_event_source *source,
 			remover = NULL;
 		}
 		if (remover) {
-			check(!wait_for_completion_timeout(&race.started, 1000),
+			check(!selftest_wait_completion(&race.started),
 			      "the remover reaches the subscription boundary");
 			check(wait_for_completion_timeout(&race.done, 10) ==
 				      ETIMEDOUT,
@@ -171,7 +171,7 @@ static task *start_prepare(struct lease_race *race, event_capture *state)
 		task_free(worker);
 		return NULL;
 	}
-	check(!wait_for_completion_timeout(&state->preparing, 1000),
+	check(!selftest_wait_completion(&state->preparing),
 	      "prepare publishes its revocation before waiting for consumers");
 	return worker;
 }

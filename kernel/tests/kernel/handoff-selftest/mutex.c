@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
+#include<kernel/tests/selftest.h>
 #include"handoff-test-private.h"
 
 typedef struct mutex_probe{
@@ -26,17 +27,19 @@ void handoff_mutex_test(void){
 	if(!handoff_check(held,"the owner keeps the mutex unavailable to its peer"))goto done;
 	started=!task_start(worker);
 	if(!handoff_check(started,"start the freezable mutex waiter"))goto done;
-	uint64_t deadline=timer_read_milliseconds()+1000;
 	bool waiting=false;
-	do{
-		sched_lock_acquire();
-		waiting=worker->handoff_waitable&&worker->waiting==&probe.lock.wait&&!worker->oncpu;
-		sched_lock_release();
-		if(!waiting)task_msleep(1);
-	}while(!waiting&&timer_read_milliseconds()<deadline);
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit: if(!waiting)task_msleep(1);",__FILE__,__LINE__);
+		do{
+			sched_lock_acquire();
+			waiting=worker->handoff_waitable&&worker->waiting==&probe.lock.wait&&!worker->oncpu;
+			sched_lock_release();
+			if(!waiting)task_msleep(1);
+		}while(((!waiting) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	if(!handoff_check(waiting,"mutex contention publishes an atomic handoff-safe wait"))goto done;
-	int error=sched_handoff_begin(token,1000);
-	if(!error)error=sched_handoff_freeze(token,1000);
+	int error=sched_handoff_begin(token,selftest_wait_budget());
+	if(!error)error=sched_handoff_freeze(token,selftest_wait_budget());
 	if(!handoff_check(!error,"freeze a mutex waiter without acquiring its owner's mutex"))goto done;
 	handoff_check(worker->handoff_frozen&&mutex_is_locked(&probe.lock)&&!probe.acquired,"freezing preserves real mutex ownership");
 	mutex_unlock(&probe.lock);

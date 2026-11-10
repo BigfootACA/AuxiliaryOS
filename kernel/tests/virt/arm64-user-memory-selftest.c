@@ -176,8 +176,7 @@ static void active_invalidation(user_fixture*f){
 	if(child&&task_start(child))task_free(child),child=NULL;
 	if(!check(child!=NULL,"start guest execution on another host task"))goto done;
 	bool entered=false;
-	uint64_t start=timer_read_milliseconds();
-	while(timer_read_milliseconds()-start<100){
+	selftest_wait_loop("EL1 guest publishes its masked-loop entry marker"){
 		cache_inv_data(signal,PAGE_SIZE);
 		if(*(uint64_t*)signal==0x31415926){
 			entered=true;

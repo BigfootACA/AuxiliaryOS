@@ -52,34 +52,40 @@ static bool read_contract(efi_domain*domain,dispatch_contract*contract){
 }
 
 static bool wait_callbacks(efi_domain*domain,unsigned wanted,dispatch_contract*contract){
-	uint64_t deadline=timer_read_milliseconds()+5000;
-	do{
-		if(read_contract(domain,contract)&&contract->callback_calls>=wanted)return true;
-		if(!efi_event_live(domain))return false;
-		task_msleep(1);
-	}while(timer_read_milliseconds()<deadline);
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when read_contract(domain,contract)&&contract->callback_calls>=wanted OR !efi_event_live(domain)",__FILE__,__LINE__);
+		do{
+			if(read_contract(domain,contract)&&contract->callback_calls>=wanted)return true;
+			if(!efi_event_live(domain))return false;
+			task_msleep(1);
+		}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	return false;
 }
 
 static bool wait_idle(efi_domain*domain){
-	uint64_t deadline=timer_read_milliseconds()+5000;
-	do{
-		spinlock_lock(&domain->event_lock);
-		bool empty=!domain->dispatcher_present&&!domain->callback_active;
-		spinlock_unlock(&domain->event_lock);
-		if(empty)return true;
-		task_msleep(1);
-	}while(timer_read_milliseconds()<deadline);
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when empty",__FILE__,__LINE__);
+		do{
+			spinlock_lock(&domain->event_lock);
+			bool empty=!domain->dispatcher_present&&!domain->callback_active;
+			spinlock_unlock(&domain->event_lock);
+			if(empty)return true;
+			task_msleep(1);
+		}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	return false;
 }
 
 static bool wait_dead(efi_domain*domain){
-	uint64_t deadline=timer_read_milliseconds()+5000;
-	do{
-		efi_domain_info info;
-		if(!efi_domain_query(domain,&info)&&info.state==EFI_DOMAIN_DEAD)return true;
-		task_msleep(1);
-	}while(timer_read_milliseconds()<deadline);
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when !efi_domain_query(domain,&info)&&info.state==EFI_DOMAIN_DEAD",__FILE__,__LINE__);
+		do{
+			efi_domain_info info;
+			if(!efi_domain_query(domain,&info)&&info.state==EFI_DOMAIN_DEAD)return true;
+			task_msleep(1);
+		}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	return false;
 }
 
@@ -124,16 +130,18 @@ static void destroy_idle_test(void){
 	if(!execute(domain,"/efi/dispatch-producer.efi"))goto done;
 	if(!wait_callbacks(domain,EFI_DISPATCH_REQUIRED_CALLBACKS,&contract))goto done;
 	check(!efi_event_set_timer(domain,(uintn_t)contract.event,timer_cancel,0),"cancel the timer while retaining its resident event");
-	uint64_t deadline=timer_read_milliseconds()+2000;
 	bool inactive=false;
-	do{
-		spinlock_lock(&domain->event_lock);
-		/* Cancelling a timer preserves notifications that were already queued. */
-		inactive=!domain->callback_active&&!domain->event_notifications;
-		spinlock_unlock(&domain->event_lock);
-		if(inactive)break;
-		task_msleep(1);
-	}while(timer_read_milliseconds()<deadline);
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when inactive",__FILE__,__LINE__);
+		do{
+			spinlock_lock(&domain->event_lock);
+			/* Cancelling a timer preserves notifications that were already queued. */
+			inactive=!domain->callback_active&&!domain->event_notifications;
+			spinlock_unlock(&domain->event_lock);
+			if(inactive)break;
+			task_msleep(1);
+		}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	check(inactive,"the idle dispatcher has no executing or already queued callback");
 	int destroyed=efi_domain_destroy(domain);
 	if(destroyed){

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #define TAG "display-endpoint-test"
+#include<kernel/tests/selftest.h>
 #include"display-endpoint-fixture.h"
 
 typedef struct access_race{
@@ -64,7 +65,7 @@ void display_endpoint_test_lifetime(void){
 	reader=start_worker("display-access-test",access_worker,&access);
 	if(!reader)goto done;
 	if(!display_endpoint_test_check(
-		!wait_for_completion_timeout(&access.entered,1000)&&!access.result,"reader owns its short hardware access before unregister"
+		!selftest_wait_completion(&access.entered)&&!access.result,"reader owns its short hardware access before unregister"
 	))goto done;
 	area dirty={{0,0},{4,4}};
 	display_endpoint_test_check(
@@ -73,7 +74,7 @@ void display_endpoint_test_lifetime(void){
 	);
 	remover=start_worker("display-remove-test",remove_worker,&removal);
 	if(!remover)goto done;
-	if(!display_endpoint_test_check(!wait_for_completion_timeout(&removal.entered,1000),"removal thread enters while hardware access is active"))goto done;
+	if(!display_endpoint_test_check(!selftest_wait_completion(&removal.entered),"removal thread enters while hardware access is active"))goto done;
 	display_endpoint_test_check(
 		wait_for_completion_timeout(&removal.done,10)==ETIMEDOUT,
 		"hardware teardown waits for the active short access without freeing screen storage"

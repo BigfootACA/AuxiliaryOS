@@ -51,35 +51,39 @@ static bool active_byte(efi_domain*domain,uintn_t handle,uint8_t*value){
 }
 
 static bool wait_active(efi_domain*domain,uintn_t output,uint8_t byte){
-	uint64_t deadline=timer_read_milliseconds()+3000;
-	do{
-		uint8_t actual=0;
-		if(active_byte(domain,output,&actual)&&actual==byte)return true;
-		if(!efi_event_live(domain))return false;
-		task_msleep(1);
-	}while(timer_read_milliseconds()<deadline);
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when active_byte(domain,output,&actual)&&actual==byte OR !efi_event_live(domain)",__FILE__,__LINE__);
+		do{
+			uint8_t actual=0;
+			if(active_byte(domain,output,&actual)&&actual==byte)return true;
+			if(!efi_event_live(domain))return false;
+			task_msleep(1);
+		}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	return false;
 }
 
 static bool wait_processed(efi_domain*domain,efi_edid_fixture_contract*contract,uintn_t wanted){
-	uint64_t deadline=timer_read_milliseconds()+3000;
-	do{
-		if(__atomic_load_n(&contract->calls,__ATOMIC_ACQUIRE)>=wanted){
-			efi_display_state*state=efi_provider_state(domain,EFI_PROVIDER_DISPLAY);
-			bool ready=false;
-			mutex_lock_uninterruptible(&state->devices_lock);
-			for(list*l=list_first(state->devices);l;l=list_next(l)){
-				container_val(device,l,efi_display_device,node);
-				if(device->handle!=(uintn_t)contract->output)continue;
-				mutex_lock_uninterruptible(&device->lock);
-				ready=device->override_checked&&!device->override_request;
-				mutex_unlock(&device->lock);
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when ready",__FILE__,__LINE__);
+		do{
+			if(__atomic_load_n(&contract->calls,__ATOMIC_ACQUIRE)>=wanted){
+				efi_display_state*state=efi_provider_state(domain,EFI_PROVIDER_DISPLAY);
+				bool ready=false;
+				mutex_lock_uninterruptible(&state->devices_lock);
+				for(list*l=list_first(state->devices);l;l=list_next(l)){
+					container_val(device,l,efi_display_device,node);
+					if(device->handle!=(uintn_t)contract->output)continue;
+					mutex_lock_uninterruptible(&device->lock);
+					ready=device->override_checked&&!device->override_request;
+					mutex_unlock(&device->lock);
+				}
+				mutex_unlock(&state->devices_lock);
+				if(ready)return true;
 			}
-			mutex_unlock(&state->devices_lock);
-			if(ready)return true;
-		}
-		task_msleep(1);
-	}while(timer_read_milliseconds()<deadline);
+			task_msleep(1);
+		}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	return false;
 }
 
@@ -95,12 +99,14 @@ static bool change_mode(efi_domain*domain,efi_edid_fixture_contract*contract,efi
 static void destroy(efi_domain*domain){
 	if(!domain)return;
 	check(!efi_domain_terminate(domain),"terminate EDID test Runtime");
-	uint64_t deadline=timer_read_milliseconds()+3000;
 	efi_domain_info info={0};
-	do{
-		if(!efi_domain_query(domain,&info)&&info.state==EFI_DOMAIN_DEAD)break;
-		task_msleep(1);
-	}while(timer_read_milliseconds()<deadline);
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when !efi_domain_query(domain,&info)&&info.state==EFI_DOMAIN_DEAD",__FILE__,__LINE__);
+		do{
+			if(!efi_domain_query(domain,&info)&&info.state==EFI_DOMAIN_DEAD)break;
+			task_msleep(1);
+		}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	check(info.state==EFI_DOMAIN_DEAD&&info.free_pages==info.pages&&!domain->regions,
 		"all callback parameters, Pool results, EDID payload and framebuffer pages are reclaimed");
 	efi_domain_unref(domain);
@@ -154,8 +160,7 @@ static void consumer_test(void){
 	contract->entered=contract->release=false;
 	check(!efi_protocol_modify(a,(uintn_t)contract->driver,&gEfiEdidOverrideProtocolGuid,override,override,false),
 		"reinstall starts an override that remains in guest code");
-	uint64_t deadline=timer_read_milliseconds()+3000;
-	while(!__atomic_load_n(&contract->entered,__ATOMIC_ACQUIRE)&&timer_read_milliseconds()<deadline)task_msleep(1);
+	selftest_wait_while(!__atomic_load_n(&contract->entered,__ATOMIC_ACQUIRE))task_msleep(1);
 	check(__atomic_load_n(&contract->entered,__ATOMIC_ACQUIRE),"running override can call nested Stall without holding provider locks");
 	efi_image_record*record=efi_image_find_get(a,(uintn_t)contract->driver);
 	mutex_lock_uninterruptible(&a->lock);
@@ -191,13 +196,15 @@ static void fault_test(void){
 		contract->mode=EFI_EDID_FIXTURE_FAULT;
 		check(!efi_protocol_modify(domain,(uintn_t)contract->driver,&gEfiEdidOverrideProtocolGuid,interface,interface,false),
 			"schedule actual guest fault in GetEdid");
-		uint64_t deadline=timer_read_milliseconds()+3000;
 		efi_domain_info info={0};
-		do{
-			(void)efi_domain_query(domain,&info);
-			if(info.state==EFI_DOMAIN_DEAD)break;
-			task_msleep(1);
-		}while(timer_read_milliseconds()<deadline);
+		{
+			selftest_wait _do_wait=selftest_wait_begin("loop exit when info.state==EFI_DOMAIN_DEAD",__FILE__,__LINE__);
+			do{
+				(void)efi_domain_query(domain,&info);
+				if(info.state==EFI_DOMAIN_DEAD)break;
+				task_msleep(1);
+			}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+		}
 		check(info.state==EFI_DOMAIN_DEAD,"unrecoverable GetEdid guest fault destroys its Runtime and leaves host alive");
 	}
 	destroy(domain);

@@ -44,12 +44,14 @@ static void cleanup(efi_domain*domain){
 	if(!domain)return;
 	(void)efi_domain_terminate(domain);
 	efi_domain_info info={0};
-	uint64_t deadline=timer_read_milliseconds()+3000;
-	do{
-		(void)efi_domain_query(domain,&info);
-		if(info.state==EFI_DOMAIN_DEAD)break;
-		task_msleep(1);
-	}while(timer_read_milliseconds()<deadline);
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when info.state==EFI_DOMAIN_DEAD",__FILE__,__LINE__);
+		do{
+			(void)efi_domain_query(domain,&info);
+			if(info.state==EFI_DOMAIN_DEAD)break;
+			task_msleep(1);
+		}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	check(info.state==EFI_DOMAIN_DEAD&&info.pages==info.free_pages&&!domain->regions,"timing service teardown releases all mappings and suspended calls");
 	efi_domain_unref(domain);
 }
@@ -102,15 +104,17 @@ static void native(bool hold){
 		goto done;
 	}
 	if(hold){
-		uint64_t deadline=timer_read_milliseconds()+3000;
 		bool pending=false;
-		do{
-			uintn_t address=0;
-			metronome_control control={0};
-			if(efi_protocol_first(domain,&control_guid,&address)==EFI_SUCCESS&&
-				!mm_copy_from_user(domain->mm,&control,address,sizeof(control))&&control.phase&&pending_unlocked(domain))pending=true;
-			if(!pending)task_msleep(1);
-		}while(!pending&&timer_read_milliseconds()<deadline);
+		{
+			selftest_wait _do_wait=selftest_wait_begin("loop exit: if(efi_protocol_first(domain,&control_guid,&address)==EFI_SUCCESS&& | if(!pending)task_msleep(1);",__FILE__,__LINE__);
+			do{
+				uintn_t address=0;
+				metronome_control control={0};
+				if(efi_protocol_first(domain,&control_guid,&address)==EFI_SUCCESS&&
+					!mm_copy_from_user(domain->mm,&control,address,sizeof(control))&&control.phase&&pending_unlocked(domain))pending=true;
+				if(!pending)task_msleep(1);
+			}while(((!pending) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+		}
 		check(pending,"a multi-day tick wait really suspends with the provider mutex released");
 		uintn_t interface=0;
 		(void)efi_protocol_first(domain,&metronome_guid,&interface);

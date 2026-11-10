@@ -68,14 +68,16 @@ static void movable_test(void){
 	worker->mm=mm_ref(mm);
 	if(!check(!task_start(worker),"start the independent mapping owner"))goto done;
 	started=true;
-	uint64_t deadline=timer_read_milliseconds()+1000;
 	bool idle=false;
-	do{
-		sched_lock_acquire();
-		idle=worker->state==TASK_SLEEP&&!worker->oncpu;
-		sched_lock_release();
-		if(!idle)task_msleep(1);
-	}while(!idle&&timer_read_milliseconds()<deadline);
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit: if(!idle)task_msleep(1);",__FILE__,__LINE__);
+		do{
+			sched_lock_acquire();
+			idle=worker->state==TASK_SLEEP&&!worker->oncpu;
+			sched_lock_release();
+			if(!idle)task_msleep(1);
+		}while(((!idle) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	if(!check(idle,"the owner reaches an actual stopped-MM migration boundary"))goto done;
 	region=mm_pinned_alloc_range_compact(&request);
 	if(!check(region&&mm_pinned_phys(region)==original,"compaction acquires the exact former physical page without stealing its old mapping"))goto done;

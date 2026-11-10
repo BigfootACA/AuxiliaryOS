@@ -277,9 +277,7 @@ static int transport_selftest(void){
 		check(!ath12k_htc_receive(t,reg,sizeof(reg))&&t->queued==ATH12K_EVENT_LIMIT);
 		check(t->regulatory[0].generation==1&&t->regulatory[0].valid&&t->reg_blocked);
 		queue_delayed_work(radio->events_queue,&radio->events_work,0);
-		uint64_t deadline=timer_read_milliseconds()+2000;
-		while(__atomic_load_n(&radio->management_rx,__ATOMIC_RELAXED)<ATH12K_EVENT_LIMIT&&
-			timer_read_milliseconds()<deadline)task_msleep(1);
+		selftest_wait_while(__atomic_load_n(&radio->management_rx,__ATOMIC_RELAXED)<ATH12K_EVENT_LIMIT)task_msleep(1);
 		check(__atomic_load_n(&radio->management_rx,__ATOMIC_RELAXED)==ATH12K_EVENT_LIMIT);
 		packet[2]=htole32(0x3001);
 		mutex_lock_uninterruptible(&t->lock);
@@ -287,9 +285,7 @@ static int transport_selftest(void){
 		if(!receive)receive=ath12k_htc_receive(t,mgmt,sizeof(mgmt));
 		mutex_unlock(&t->lock);
 		check(!receive);
-		deadline=timer_read_milliseconds()+2000;
-		while(__atomic_load_n(&radio->management_rx,__ATOMIC_RELAXED)==ATH12K_EVENT_LIMIT&&
-			timer_read_milliseconds()<deadline)task_msleep(1);
+		selftest_wait_while(__atomic_load_n(&radio->management_rx,__ATOMIC_RELAXED)==ATH12K_EVENT_LIMIT)task_msleep(1);
 		__atomic_store_n(&radio->stopping,true,__ATOMIC_RELEASE);
 		cancel_delayed_work_sync(&radio->events_work);
 		check(radio->management_rx==ATH12K_EVENT_LIMIT+1&&radio->state_events.qlen==1);
@@ -383,13 +379,13 @@ static int transport_selftest(void){
 	check(!ath12k_control_event(t,response,24,&handled)&&!handled&&t->command_pending);
 	response[2]=htole32(3);
 	check(!ath12k_control_event(t,response,24,&handled)&&handled&&!t->command_pending);
-	check(t->command_result==EREMOTEIO&&!wait_for_completion_timeout(&t->command_done,10));
+	check(t->command_result==EREMOTEIO&&t->command_done.done&&!selftest_wait_completion(&t->command_done));
 	t->command_pending=true;
 	response[1]=htole32((40U<<16)|12);
 	check(ath12k_control_event(t,response,20,&handled)==EBADMSG&&t->command_pending);
 	response[1]=htole32((40U<<16)|16),response[5]=0;
 	check(!ath12k_control_event(t,response,24,&handled)&&handled&&!t->command_result);
-	check(!wait_for_completion_timeout(&t->command_done,10));
+	check(t->command_done.done&&!selftest_wait_completion(&t->command_done));
 	check(!ath12k_control_event(t,response,24,&handled)&&!handled);
 	uint32_t key_reply[]={htole32(0x5003),htole32((42U<<16)|24),0,0,0,htole32(3),htole32(1),0};
 	t->reply=(struct ath12k_wmi_expect){.event=0x5003,.tag=42,.id=2,
@@ -412,7 +408,7 @@ static int transport_selftest(void){
 		.status_offset=UINT_MAX,.minimum=16};
 	t->command_pending=true;
 	check(!ath12k_control_event(t,mode_reply,sizeof(mode_reply),&handled)&&handled&&!t->command_pending);
-	check(!wait_for_completion_timeout(&t->command_done,10));
+	check(t->command_done.done&&!selftest_wait_completion(&t->command_done));
 	t->command_pending=true;
 	mode_reply[1]=htole32(0x02040010);
 	check(ath12k_control_event(t,mode_reply,sizeof(mode_reply),&handled)==ENOENT&&t->command_pending);
@@ -437,16 +433,17 @@ static int transport_selftest(void){
 	t->peer_active=false;
 	ar.qmi.state=ATH12K_QMI_FW_READY;
 	t->diagnostic=true;
-	t->state=ATH12K_TRANSPORT_ECHO_PRE,t->deadline=timer_read_milliseconds()+1000;
+	uint64_t now=timer_read_milliseconds();
+	t->state=ATH12K_TRANSPORT_ECHO_PRE,t->deadline=now+1000;
 	t->endpoint[2].credits=0;
 	unsigned position=t->pipes[3].tx.position;
-	check(ath12k_transport_step(&ar,timer_read_milliseconds())==EAGAIN&&
+	check(ath12k_transport_step(&ar,now)==EAGAIN&&
 		t->probe_cookie==0x230000&&!t->probe_wait&&!t->command_pending&&t->pipes[3].tx.position==position);
 	t->endpoint[2].credits=1;
-	check(ath12k_transport_step(&ar,timer_read_milliseconds())==EAGAIN&&
+	check(ath12k_transport_step(&ar,now)==EAGAIN&&
 		t->probe_wait&&t->command_pending&&t->pipes[3].tx.position!=position);
 	position=t->pipes[3].tx.position;
-	check(ath12k_transport_step(&ar,timer_read_milliseconds())==EAGAIN&&t->pipes[3].tx.position==position);
+	check(ath12k_transport_step(&ar,now)==EAGAIN&&t->pipes[3].tx.position==position);
 	uint32_t echo_packet[]={htole32(0x000c0002),0,htole32(0x1d001),htole32(0x00360004),htole32(0x230001)};
 	check(ath12k_htc_receive(t,echo_packet,sizeof(echo_packet))==EPROTO&&t->command_pending);
 	echo_packet[0]=htole32(0x000c0001),echo_packet[4]=htole32(0x230000);
@@ -456,7 +453,7 @@ static int transport_selftest(void){
 	echo_packet[0]=htole32(0x000c0002);
 	check(!ath12k_htc_receive(t,echo_packet,sizeof(echo_packet))&&!t->command_pending&&!t->queued);
 	*(uint32_t*)t->pipes[3].tx.remote.cpu=htole32(position);
-	check(ath12k_transport_step(&ar,timer_read_milliseconds())==EAGAIN&&
+	check(ath12k_transport_step(&ar,now)==EAGAIN&&
 		t->state==ATH12K_TRANSPORT_VERSION&&!t->probe_cookie&&!t->probe_wait);
 	t->diagnostic=false;
 	t->state=ATH12K_TRANSPORT_READY;

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+#include<kernel/tests/ipcbus-wait.h>
+#include<kernel/tests/selftest.h>
 #include <stdlib.h>
 #include <string.h>
 #include "../../../drivers/usb/gadget/adb/adb.h"
@@ -154,9 +156,9 @@ int adb_test_authorize(adb_state *state, uint64_t id, bool allow)
 	if (!r)
 		r = ipcbus_kconn_create(0, &conn);
 	if (!r)
-		r = ipcbus_kconn_call(conn, state->auth_path, "Authorize", value,
+		r = selftest_wait_call(conn, state->auth_path, "Authorize", value,
 				     length, reply, sizeof(reply), &used, &status,
-				     1000);
+				     0);
 	if (conn)
 		ipcbus_kconn_destroy(conn);
 	ipcbus_writer_fini(&writer);
@@ -360,7 +362,7 @@ void test_usb_adb_protocol(void)
 			(void)wait_for_completion(&test.entered);
 			bool blocked = false;
 
-			for (unsigned int i = 0; i < 100 && !blocked; i++) {
+			selftest_wait_while(!blocked) {
 				sched_lock_acquire();
 				blocked = writer->waiting == &state->changed;
 				sched_lock_release();

@@ -235,14 +235,16 @@ static void fault_tests(void){
 	check(held!=NULL,"start another member before a callback fault");
 	if(held){
 		bool attached=false;
-		uint64_t deadline=timer_read_milliseconds()+2000;
-		do{
-			sched_lock_acquire();
-			attached=held->exec_binding!=NULL;
-			sched_lock_release();
-			if(attached)break;
-			task_msleep(1);
-		}while(timer_read_milliseconds()<deadline);
+		{
+			selftest_wait _do_wait=selftest_wait_begin("loop exit when attached",__FILE__,__LINE__);
+			do{
+				sched_lock_acquire();
+				attached=held->exec_binding!=NULL;
+				sched_lock_release();
+				if(attached)break;
+				task_msleep(1);
+			}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+		}
 		check(attached,"the other member joined the faulting domain");
 	}
 	execute("/efi/callback-fault.efi",128+SIGSEGV,false);

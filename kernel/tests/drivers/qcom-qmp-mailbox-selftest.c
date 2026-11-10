@@ -25,7 +25,7 @@ static int fake_send(qmp*target,const char*message){
 	strlcpy(fixture->message,message,sizeof(fixture->message));
 	if(fixture->block){
 		complete(&fixture->entered);
-		return wait_for_completion_timeout(&fixture->release,2000);
+		return selftest_wait_completion(&fixture->release);
 	}
 	return 0;
 }
@@ -39,10 +39,8 @@ static void tx_done(mbox_client*client,void*message,int status){
 }
 
 static bool wait_notifications(struct mailbox_fixture*fixture,unsigned count){
-	uint64_t deadline=timer_read_milliseconds()+1000;
-	while(__atomic_load_n(&fixture->notifications,__ATOMIC_ACQUIRE)<count){
-		uint64_t now=timer_read_milliseconds();
-		if(now>=deadline||wait_for_completion_timeout(&fixture->notified,deadline-now))return false;
+	selftest_wait_while(__atomic_load_n(&fixture->notifications,__ATOMIC_ACQUIRE)<count){
+		if(selftest_wait_completion(&fixture->notified))return false;
 	}
 	return true;
 }
@@ -84,7 +82,7 @@ static int selftest(void){
 		"forward copied message data from the native mailbox workqueue");
 	fixture->block=true;
 	current=mbox_send_message(client[0].chan,"second",sizeof("second"));
-	check(current>old&&!wait_for_completion_timeout(&fixture->entered,1000),
+	check(current>old&&!selftest_wait_completion(&fixture->entered),
 		"hold the next real transfer while injecting an old completion");
 	check(mbox_chan_txdone_cookie(client[0].chan,(uint64_t)old,0)==-ENOENT&&
 	      __atomic_load_n(&fixture->notifications,__ATOMIC_ACQUIRE)==1,

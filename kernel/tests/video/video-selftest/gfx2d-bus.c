@@ -31,7 +31,7 @@ static int gfx2d_bus_call(gfx2d_bus_test*t,const char*method,file*memfd){
 	ipcbus_write_map_end(&t->writer);
 	r=ipcbus_writer_finish(&t->writer,&data,&length);
 	if(!r)r=ipcbus_kconn_call_files(t->conn,t->dev.path,method,data,length,
-		memfd?&memfd:NULL,memfd?1:0,t->reply,sizeof(t->reply),&t->length,&status,2000);
+		memfd?&memfd:NULL,memfd?1:0,t->reply,sizeof(t->reply),&t->length,&status,0);
 	ipcbus_writer_fini(&t->writer);
 	return r?:-status;
 }

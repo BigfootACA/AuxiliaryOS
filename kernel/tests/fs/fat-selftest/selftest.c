@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
+#include<kernel/tests/selftest.h>
 #include"fat-selftest-private.h"
 #include<stdio.h>
 #include<kernel/core/driver.h>
@@ -15,14 +16,13 @@ static __attribute__((noinline)) bool fat_test_label_link(const char*label,const
 	size_t used=0;
 	snprintf(path,sizeof(path),"disk/by-label/%s",label);
 	snprintf(target,sizeof(target),"/dev/%s",name);
-	for(unsigned attempt=0;attempt<60U;attempt++){
+	selftest_wait_loop_state("FAT label symlink matches its disk","path=%s target=%s matches=0",path,target){
 		if(!devfs_readlink(path,value,sizeof(value),&used)&&used<sizeof(value)){
 			value[used]=0;
 			if(!strcmp(value,target))return true;
 		}
 		task_msleep(50);
 	}
-	return false;
 }
 
 static int fat_test_metadata32(bool end,bool invalid){

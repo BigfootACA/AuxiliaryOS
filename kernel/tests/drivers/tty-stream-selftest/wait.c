@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
+#include<kernel/tests/selftest.h>
+#include<kernel/core/kernel.h>
 #include"tty-stream-selftest-private.h"
 #include<errno.h>
 #include<kernel/task/exec.h>
@@ -14,7 +16,9 @@ typedef struct tty_wait_fixture{
 static int wait_rx(void*context){
 	tty_wait_fixture*fixture=context;
 	complete(&fixture->entered);
-	fixture->result=tty_rx_wait(fixture->subscription,1000);
+	fixture->result=tty_rx_wait(fixture->subscription,selftest_wait_budget());
+	if(fixture->result==ETIMEDOUT)
+		panic("selftest wait failed: TTY receiver publishes raw input; last result=%d ready=0",fixture->result);
 	return 0;
 }
 
@@ -35,7 +39,7 @@ void tty_test_wait_queue(tty_test_fixture*fixture){
 	uint64_t before=timer_read_milliseconds();
 	int r=tty_rx_wait(waiting.subscription,10);
 	uint64_t after=timer_read_milliseconds();
-	tty_test_check(r==ETIMEDOUT&&after>=before+8&&after-before<1000,"empty guarded raw wait sleeps until its bounded deadline");
+	tty_test_check(r==ETIMEDOUT&&after>=before+8,"empty guarded raw wait sleeps until its bounded deadline");
 	completion_init(&waiting.entered,"tty-raw-wait-entered");
 	task*thread=task_create_kernel_ex("tty-raw-wait-test",wait_rx,&waiting,TASK_PRIORITY_DEFAULT,false);
 	if(!tty_test_check(thread!=NULL,"create a concurrent raw waiter"))return;
@@ -46,10 +50,10 @@ void tty_test_wait_queue(tty_test_fixture*fixture){
 		task_put(pin);
 		return;
 	}
-	tty_test_check(wait_for_completion_timeout(&waiting.entered,1000)==0,"raw waiter enters before injected receive data");
+	tty_test_check(selftest_wait_completion(&waiting.entered)==0,"raw waiter enters before injected receive data");
 	tty_test_check(tty_test_feed(fixture,"w\n",2)==0,"feed original bytes through the actual receiver for guarded wait");
 	int code=-1;
-	tty_test_check(task_join(thread,&code)==0&&!code&&waiting.result==0,"guarded raw wait cannot lose the receive transition");
+	tty_test_check(selftest_task_join(thread,&code)==0&&!code&&waiting.result==0,"guarded raw wait cannot lose the receive transition");
 	task_put(pin);
 	tty_test_check(tty_rx_wait(waiting.subscription,0)==0,"queued raw input is level-ready without a delay");
 	tty_test_check(

@@ -68,7 +68,7 @@ typedef struct hash_worker{
 
 static int update_worker(void*context){
 	hash_worker*worker=context;
-	if(wait_for_completion_timeout(worker->start,3000))return ETIMEDOUT;
+	if(selftest_wait_completion(worker->start))return EINTR;
 	for(unsigned i=0;i<400;i++)if(crypto_hash_update(worker->hash,"a",1))return EIO;
 	return 0;
 }

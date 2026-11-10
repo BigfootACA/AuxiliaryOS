@@ -224,10 +224,8 @@ typedef struct clock_test_race_worker{
 static int clock_test_race_enable(clk_hw*hw){
 	clock_test_race*state=hw->private;
 	if(state->block_enable){
-		uint64_t end=timer_read_milliseconds()+2000;
 		__atomic_store_n(&state->enable_started,true,__ATOMIC_RELEASE);
-		while(!__atomic_load_n(&state->enable_gate,__ATOMIC_ACQUIRE)&&
-			timer_read_milliseconds()<end)task_msleep(1);
+		selftest_wait_while(!__atomic_load_n(&state->enable_gate,__ATOMIC_ACQUIRE))task_msleep(1);
 	}
 	state->enables++;
 	state->enabled=true;
@@ -243,10 +241,8 @@ static int clock_test_race_quiesced(clk_hw*hw,bool*quiesced){
 static int clock_test_race_disable(clk_hw*hw){
 	clock_test_race*state=hw->private;
 	if(state->block){
-		uint64_t end=timer_read_milliseconds()+500;
 		__atomic_store_n(&state->gate,true,__ATOMIC_RELEASE);
-		while(!__atomic_load_n(&state->attempted,__ATOMIC_ACQUIRE)&&
-			timer_read_milliseconds()<end)cpu_relax();
+		while(!__atomic_load_n(&state->attempted,__ATOMIC_ACQUIRE))cpu_relax();
 	}
 	state->disables++;
 	state->enabled=false;
@@ -306,7 +302,7 @@ static int clock_nonblocking_disable_race(void){
 	);
 	worker_started=worker&&task_start(worker)==0;
 	check_deferred(worker_started);
-	for(unsigned i=0;i<1000&&!__atomic_load_n(&state.enable_started,__ATOMIC_ACQUIRE);i++)
+	selftest_wait_while(worker_started&&!__atomic_load_n(&state.enable_started,__ATOMIC_ACQUIRE))
 		task_msleep(1);
 	check_deferred(__atomic_load_n(&state.enable_started,__ATOMIC_ACQUIRE));
 	if(worker_started){
@@ -350,7 +346,7 @@ static int clock_nonblocking_enable_race(void){
 	);
 	worker_started=worker&&task_start(worker)==0;
 	check_atomic_enable(worker_started);
-	for(unsigned i=0;i<1000&&!__atomic_load_n(&state.enable_started,__ATOMIC_ACQUIRE);i++)
+	selftest_wait_while(worker_started&&!__atomic_load_n(&state.enable_started,__ATOMIC_ACQUIRE))
 		task_msleep(1);
 	check_atomic_enable(__atomic_load_n(&state.enable_started,__ATOMIC_ACQUIRE));
 	if(worker_started){
@@ -410,7 +406,7 @@ static int clock_checked_disable_race(void){
 	);
 	worker_started=worker&&task_start(worker)==0;
 	check_race(worker_started);
-	for(unsigned i=0;i<1000&&!__atomic_load_n(&state.started,__ATOMIC_ACQUIRE);i++)
+	selftest_wait_while(worker_started&&!__atomic_load_n(&state.started,__ATOMIC_ACQUIRE))
 		task_msleep(1);
 	check_race(__atomic_load_n(&state.started,__ATOMIC_ACQUIRE));
 	check_race(clk_disable_unprepare_checked(&first)==0);

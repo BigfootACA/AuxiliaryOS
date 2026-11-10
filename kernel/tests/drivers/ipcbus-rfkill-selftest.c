@@ -13,6 +13,7 @@
 #include<kernel/ipc/kobject-bus.h>
 #include<kernel/radio/rfkill.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/tests/ipcbus-wait.h>
 
 static unsigned passed,failed;
 static uint8_t property_value[8192];
@@ -47,7 +48,7 @@ static int write_bool(const char*path,const char*name,bool value){
 		memcpy(request_data,data,length);
 		data=request_data;
 	}
-	if(!r)r=ipcbus_kproperty_write(path,name,data,length,2000,NULL);
+	if(!r)r=ipcbus_kproperty_write(path,name,data,length,0,NULL);
 	ipcbus_writer_fini(&w);
 	return r;
 }
@@ -91,7 +92,7 @@ static int recv_changed(ipcbus_kconn*conn,bool want_soft,bool want_hard,
 	size_t got=0;
 	int r;
 	for(unsigned attempt=0;attempt<8;attempt++){
-		r=ipcbus_kconn_recv(conn,NULL,0,&ent,1,1000,&got);
+		r=selftest_wait_recv(conn,NULL,0,&ent,1,&got);
 		if(r)return r;
 		if(!got)return ETIMEDOUT;
 		if(ent.type!=IPCBUS_MSG_EVENT){
@@ -126,8 +127,8 @@ static bool page_has(ipcbus_kconn*conn,const char*path){
 	size_t length=0;
 	int status=0,r;
 	bool found=false;
-	r=ipcbus_kconn_call(conn,"/kernel/radio/rfkill","ListPage",NULL,0,
-		reply_data,sizeof(reply_data),&length,&status,2000);
+	r=selftest_wait_call(conn,"/kernel/radio/rfkill","ListPage",NULL,0,
+		reply_data,sizeof(reply_data),&length,&status,0);
 	if(r||status){
 		log_error("ListPage failed: r=%d status=%d",r,status);
 		return false;

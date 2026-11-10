@@ -71,8 +71,7 @@ static void destroy(efi_domain*domain){
 	check(!domain->regions,"all independent framebuffer mappings/physical regions are released");
 	efi_domain_info info;
 	check(!efi_domain_query(domain,&info)&&info.state==EFI_DOMAIN_DEAD&&info.pages==info.free_pages,"protocol and mode allocations are reclaimed");
-	uint64_t deadline=timer_read_milliseconds()+3000;
-	while(__atomic_load_n(&domain->refs,__ATOMIC_ACQUIRE)!=1&&timer_read_milliseconds()<deadline)task_msleep(1);
+	selftest_wait_while(__atomic_load_n(&domain->refs,__ATOMIC_ACQUIRE)!=1)task_msleep(1);
 	check(__atomic_load_n(&domain->refs,__ATOMIC_ACQUIRE)==1,"refresh worker outlives its creating App but drains its own Runtime reference");
 	efi_domain_unref(domain);
 }

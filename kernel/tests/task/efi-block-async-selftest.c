@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #define TAG "efi-block-async-test"
+#include<kernel/tests/selftest.h>
 #include"efi-block-selftest-private.h"
 
 typedef struct media_control_call{
@@ -27,18 +28,20 @@ static int control_worker(void*data){
 
 static bool wait_cancelled(efi_domain*domain){
 	efi_block_state*state=efi_provider_state(domain,EFI_PROVIDER_BLOCK);
-	uint64_t deadline=timer_read_milliseconds()+5000;
-	do{
-		bool cancelled=false;
-		spinlock_lock(&state->queue_lock);
-		for(list*l=list_first(state->requests);l;l=list_next(l)){
-			container_val(request,l,efi_block_request,node);
-			if(__atomic_load_n(&request->cancelled,__ATOMIC_ACQUIRE))cancelled=true;
-		}
-		spinlock_unlock(&state->queue_lock);
-		if(cancelled)return true;
-		task_msleep(1);
-	}while(timer_read_milliseconds()<deadline);
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when cancelled",__FILE__,__LINE__);
+		do{
+			bool cancelled=false;
+			spinlock_lock(&state->queue_lock);
+			for(list*l=list_first(state->requests);l;l=list_next(l)){
+				container_val(request,l,efi_block_request,node);
+				if(__atomic_load_n(&request->cancelled,__ATOMIC_ACQUIRE))cancelled=true;
+			}
+			spinlock_unlock(&state->queue_lock);
+			if(cancelled)return true;
+			task_msleep(1);
+		}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	return false;
 }
 

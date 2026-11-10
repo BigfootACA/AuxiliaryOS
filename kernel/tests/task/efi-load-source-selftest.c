@@ -124,13 +124,15 @@ static void execute(bool fault){
 			"native protocol sources, boot policy, fifth argument, partial reads and cleanup pass");
 	}
 	task_put(pin);
-	uint64_t deadline=timer_read_milliseconds()+3000;
 	if(fault){
-		do{
-			(void)efi_domain_query(domain,&after);
-			if(after.state==EFI_DOMAIN_DEAD)break;
-			task_msleep(1);
-		}while(timer_read_milliseconds()<deadline);
+		{
+			selftest_wait _do_wait=selftest_wait_begin("loop exit when after.state==EFI_DOMAIN_DEAD",__FILE__,__LINE__);
+			do{
+				(void)efi_domain_query(domain,&after);
+				if(after.state==EFI_DOMAIN_DEAD)break;
+				task_msleep(1);
+			}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+		}
 		check(after.state==EFI_DOMAIN_DEAD&&after.free_pages==after.pages&&!domain->regions,
 			"fault unwind reclaims all source buffers, path, stack, images and interface parameters");
 	}else{

@@ -13,6 +13,7 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/time/timer.h>
 #include<errno.h>
+#include<platform.h>
 #include<stdlib.h>
 #include<string.h>
 
@@ -157,12 +158,8 @@ static int run_worker(void*argument){
 	uintn_t flags=irq_save();
 	worker->cpu=cpu_get_current()->index;
 	__atomic_add_fetch(worker->ready,1,__ATOMIC_RELEASE);
-	uint64_t start=timer_read_milliseconds();
 	while(__atomic_load_n(worker->ready,__ATOMIC_ACQUIRE)<2){
-		if(timer_read_milliseconds()-start>=100){
-			irq_restore(flags);
-			return ETIMEDOUT;
-		}
+		cpu_relax();
 	}
 	int result=run_guest(worker->vcpu,&worker->exit);
 	irq_restore(flags);
@@ -187,9 +184,8 @@ static void quiescence_test(core_fixture*f){
 		if(children[i]&&task_start(children[i]))task_free(children[i]),children[i]=NULL;
 		check(children[i]!=NULL,"start a generic guest execution worker");
 	}
-	uint64_t started=timer_read_milliseconds();
 	bool seen=false;
-	while(timer_read_milliseconds()-started<100){
+	for(;;){
 		cache_inv_data(signals,PAGE_SIZE);
 		if(signals[0]==1&&signals[1]==2){
 			seen=true;

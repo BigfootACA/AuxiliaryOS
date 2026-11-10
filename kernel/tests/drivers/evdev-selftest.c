@@ -2,6 +2,7 @@
 #define TAG "evdev-test"
 #include<defines.h>
 #include<errno.h>
+#include<limits.h>
 #include<stddef.h>
 #include<stdlib.h>
 #include<string.h>
@@ -683,13 +684,15 @@ static void evdev_test_repeat_keymap(void){
 		device->rep[REP_DELAY]==400U&&device->rep[REP_PERIOD]==40U,
 		"update repeat delay and period"
 	);
+	(void)input_set_repeat(device,INT_MAX,40U);
 	input_flush_events(device);
+	uint64_t pressed=timer_read_milliseconds();
 	input_event(device,EV_KEY,KEY_A,1);
 	spinlock_lock(&device->event_lock);
 	generation=device->repeat_generation;
 	deadline=device->repeat_deadline_ms;
 	r=device->repeat_active&&device->repeat_key==KEY_A&&
-		deadline>=timer_read_milliseconds();
+		deadline>=pressed+INT_MAX;
 	spinlock_unlock(&device->event_lock);
 	evdev_test_check(r,"arm software repeat after a key press");
 	input_event(device,EV_KEY,KEY_A,2);
@@ -703,14 +706,16 @@ static void evdev_test_repeat_keymap(void){
 	input_flush_events(device);
 	input_event(device,EV_KEY,KEY_A,1);
 	input_sync(device);
-	task_msleep(50U);
+	selftest_wait_while(!saw_repeat){
+		repeat_count=input_fetch_events(device,repeat_events,ARRAYLEN(repeat_events));
+		for(size_t i=0;i<repeat_count;i++)if(
+			repeat_events[i].type==EV_KEY&&repeat_events[i].code==KEY_A&&
+			repeat_events[i].value==2
+		)saw_repeat=true;
+		if(!saw_repeat)task_msleep(1);
+	}
 	input_event(device,EV_KEY,KEY_A,0);
 	input_sync(device);
-	repeat_count=input_fetch_events(device,repeat_events,ARRAYLEN(repeat_events));
-	for(size_t i=0;i<repeat_count;i++)if(
-		repeat_events[i].type==EV_KEY&&repeat_events[i].code==KEY_A&&
-		repeat_events[i].value==2
-	)saw_repeat=true;
 	spinlock_lock(&device->event_lock);
 	r=saw_repeat&&!device->repeat_active&&
 		!(device->keystate[KEY_A/64U]&BIT(KEY_A%64U));

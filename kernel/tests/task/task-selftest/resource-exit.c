@@ -60,9 +60,8 @@ static int exit_resource_worker(void*arg){
 }
 
 static bool exit_resource_wait(volatile unsigned*value,unsigned wanted){
-	uint64_t deadline=timer_read_milliseconds()+200;
-	while(__atomic_load_n(value,__ATOMIC_ACQUIRE)<wanted){
-		if(timer_read_milliseconds()>=deadline)return false;
+	selftest_wait_while_state(__atomic_load_n(value,__ATOMIC_ACQUIRE)<wanted,
+		"resource_events=%u expected=%u",__atomic_load_n(value,__ATOMIC_ACQUIRE),wanted){
 		task_msleep(1);
 	}
 	return true;

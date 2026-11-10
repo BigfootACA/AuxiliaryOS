@@ -300,7 +300,7 @@ static int qcom_tzmem_test_bridge_lifetime(void){
 
 static int qcom_tzmem_test_alloc_worker(void*context){
 	qcom_tzmem_test_worker*worker=context;
-	int r=wait_for_completion_timeout(worker->start,3000U);
+	int r=selftest_wait_completion(worker->start);
 	if(r)return r;
 	worker->address=qcom_tzmem_test_alloc(worker->pool,PAGE_SIZE,false);
 	if(!worker->address)return errno?:ENOMEM;

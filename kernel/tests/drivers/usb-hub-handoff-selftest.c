@@ -61,9 +61,8 @@ static int submit(usb_hcd*hcd,usb_urb*urb){
 static const usb_hcd_ops fixture_ops={.submit_urb=submit};
 
 static bool wait_poll(const uint32_t*polls,uint32_t previous){
-	uint64_t deadline=timer_read_milliseconds()+1000;
-	while(__atomic_load_n(polls,__ATOMIC_ACQUIRE)==previous){
-		if(timer_read_milliseconds()>=deadline)return false;
+	selftest_wait_while_state(__atomic_load_n(polls,__ATOMIC_ACQUIRE)==previous,
+		"hub_polls=%u previous=%u",__atomic_load_n(polls,__ATOMIC_ACQUIRE),previous){
 		task_msleep(1);
 	}
 	return true;
@@ -89,8 +88,8 @@ static int selftest(void){
 	if(!check(wait_poll(&polls,__atomic_load_n(&polls,__ATOMIC_ACQUIRE)),"the actual Hub worker polls its downstream port"))goto done;
 	handoff=sched_handoff_prepare();
 	if(!check(handoff!=NULL,"prepare a handoff with the real Hub worker alive"))goto done;
-	int error=sched_handoff_begin(handoff,1000);
-	if(!error)error=sched_handoff_freeze(handoff,1000);
+	int error=sched_handoff_begin(handoff,selftest_wait_budget());
+	if(!error)error=sched_handoff_freeze(handoff,selftest_wait_budget());
 	if(check(!error,"the Hub acknowledges machine freeze at a lock-free idle boundary")){
 		uint32_t previous=__atomic_load_n(&polls,__ATOMIC_ACQUIRE);
 		task_msleep(300);

@@ -148,7 +148,7 @@ static int qcom_pcie_link_selftest(void){
 		"probe returns before endpoint power or PCI registration and work waits for STARTED");
 	pcie->deferred.timeout_ms=0;
 	__atomic_store_n(&fixture.owner.status,DEVICE_STARTED,__ATOMIC_RELEASE);
-	if((r=wait_for_completion_timeout(&fixture.diagnosed,1000)))return r;
+	if((r=selftest_wait_completion(&fixture.diagnosed)))return r;
 	flush_delayed_work(&pcie->deferred.work);
 	check(fixture.prepares==1&&fixture.diagnoses==1&&!fixture.publishes&&
 		!pcie->host_registered&&pcie->deferred.timed_out,
@@ -157,7 +157,7 @@ static int qcom_pcie_link_selftest(void){
 	check(fixture.prepares==1&&fixture.diagnoses==1,"pending polling does not cycle endpoint power or flood diagnostics");
 	fixture.self_cancel=true;
 	__atomic_store_n(&fixture.ready,true,__ATOMIC_RELEASE);
-	if((r=wait_for_completion_timeout(&fixture.published,1000)))return r;
+	if((r=selftest_wait_completion(&fixture.published)))return r;
 	flush_delayed_work(&pcie->deferred.work);
 	check(pcie->deferred.completed&&pcie->host_registered&&fixture.publishes==1&&
 		pcie->host.device_count==1,"late link-up publishes a real PCI endpoint exactly once");
@@ -172,14 +172,14 @@ static int qcom_pcie_link_selftest(void){
 	fixture.ready=true;
 	if((r=qcom_pcie_defer_link(pcie,&ops)))return r;
 	__atomic_store_n(&fixture.owner.status,DEVICE_STARTED,__ATOMIC_RELEASE);
-	if((r=wait_for_completion_timeout(&fixture.entered,1000)))return r;
+	if((r=selftest_wait_completion(&fixture.entered)))return r;
 	canceler=task_create_kernel_ex("pcie-link-cancel",cancel_main,NULL,TASK_PRIORITY_DEFAULT,false);
 	if(!canceler)return ENOMEM;
 	if((r=task_start(canceler)))return r;
-	for(unsigned i=0;i<100&&!__atomic_load_n(&pcie->deferred.stopping,__ATOMIC_ACQUIRE);i++)task_msleep(1);
+	selftest_wait_while(!__atomic_load_n(&pcie->deferred.stopping,__ATOMIC_ACQUIRE))task_msleep(1);
 	check(pcie->deferred.stopping&&!fixture.publishes,"remove waits for an in-flight power callback");
 	complete(&fixture.gate);
-	if((r=wait_for_completion_timeout(&fixture.canceled,1000))||(r=task_join(canceler,&code)))return r;
+	if((r=selftest_wait_completion(&fixture.canceled))||(r=selftest_task_join(canceler,&code)))return r;
 	check(!fixture.cancel_result&&!fixture.publishes&&!pcie->deferred.queue,
 		"cancel during power-on prevents late publication and rearming");
 	init_fixture();
@@ -187,7 +187,7 @@ static int qcom_pcie_link_selftest(void){
 	fixture.release_error=EBUSY;
 	if((r=qcom_pcie_defer_link(pcie,&ops)))return r;
 	__atomic_store_n(&fixture.owner.status,DEVICE_STARTED,__ATOMIC_RELEASE);
-	if((r=wait_for_completion_timeout(&fixture.released,1000)))return r;
+	if((r=selftest_wait_completion(&fixture.released)))return r;
 	flush_delayed_work(&pcie->deferred.work);
 	check(pcie->deferred.error==EBUSY&&fixture.owner.remove_pending&&
 		!fixture.publishes&&fixture.releases==1,"failed rollback retains device cleanup for retry");
@@ -200,12 +200,12 @@ static int qcom_pcie_link_selftest(void){
 	fixture.ready=true;
 	if((r=qcom_pcie_defer_link(pcie,&ops)))return r;
 	__atomic_store_n(&fixture.owner.status,DEVICE_STARTED,__ATOMIC_RELEASE);
-	if((r=wait_for_completion_timeout(&fixture.released,1000)))return r;
+	if((r=selftest_wait_completion(&fixture.released)))return r;
 	flush_delayed_work(&pcie->deferred.work);
 	check(!pcie->deferred.error&&pcie->deferred.refresh&&fixture.releases>=1&&!fixture.publishes,
 		"supplier deferral cleans up and remains retryable without publishing PCI devices");
 	__atomic_store_n(&fixture.allow_reacquire,true,__ATOMIC_RELEASE);
-	if((r=wait_for_completion_timeout(&fixture.published,1000)))return r;
+	if((r=selftest_wait_completion(&fixture.published)))return r;
 	flush_delayed_work(&pcie->deferred.work);
 	check(pcie->deferred.completed&&fixture.reacquires>=1&&fixture.prepares==2&&fixture.publishes==1,
 		"deferred supplier recovery reacquires resources before powering and enumerating again");

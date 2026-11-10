@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #define TAG "stmmac-resource-test"
+#include<kernel/tests/selftest.h>
 #include "stmmac-resource-selftest.h"
 
 struct stmmac_test_data {
@@ -845,7 +846,6 @@ static int stmmac_test_run(struct stmmac_test *test)
 			"TX descriptor encodes A while original DMA device and IOMMU retain D");
 	}
 	if (test->mode == 11) {
-		uint64_t start;
 		bool opened = true;
 		int result = -1;
 
@@ -854,9 +854,7 @@ static int stmmac_test_run(struct stmmac_test *test)
 				    &test->link_task, "stmmac-link-hold",
 				    stmmac_test_link_worker, test),
 			    "start real link callback worker");
-		start = timer_read_milliseconds();
-		while (!__atomic_load_n(&test->link_ready, __ATOMIC_ACQUIRE) &&
-		       timer_read_milliseconds() - start < 500)
+		selftest_wait_while(!__atomic_load_n(&test->link_ready, __ATOMIC_ACQUIRE))
 			task_msleep(1);
 		mac_require(test->link_ready,
 			    "link callback owns the runtime transition mutex");
@@ -864,8 +862,7 @@ static int stmmac_test_run(struct stmmac_test *test)
 				    &test->stop_task, "stmmac-stop-wait",
 				    stmmac_test_stop_worker, test),
 			    "start concurrent network stop");
-		start = timer_read_milliseconds();
-		while (opened && timer_read_milliseconds() - start < 500) {
+		selftest_wait_while(opened) {
 			uintn_t flags =
 				spinlock_lock_irqsave(&priv->state_lock);
 

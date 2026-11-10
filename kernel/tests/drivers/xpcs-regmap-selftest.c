@@ -286,7 +286,7 @@ static int xpcs_run(unsigned int mode, unsigned int *checks)
 			"seed register for concurrent teardown");
 		test->block_in_page = true;
 		require(!xpcs_start(&test->workers[0], xpcs_read_worker, test) &&
-			!wait_for_completion_timeout(&test->ready, 500),
+			!selftest_wait_completion(&test->ready),
 			"read worker is inside the page-select callback");
 		mii_bus *original = test->bus;
 

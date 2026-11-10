@@ -3,6 +3,7 @@
  * intervals and IRQs claimed exclusively, and the routes beside them. */
 
 #define TAG "virt-device-bus-test"
+#include<kernel/tests/ipcbus-wait.h>
 #include<kernel/virt/bus.h>
 #include<kernel/virt/device.h>
 #include<kernel/ipc/ipcbus.h>
@@ -130,7 +131,7 @@ static int call(devvm*v,const char*name,int(*extra)(ipcbus_writer*),
 	ipcbus_write_map_end(&w);
 	r=ipcbus_writer_finish(&w,&data,&len);
 	if(!r)r=ipcbus_kconn_call_files(v->conn,v->path,name,data,len,files,nfiles,
-		reply_words,sizeof(reply_words),&last_reply_len,&status,2000);
+		reply_words,sizeof(reply_words),&last_reply_len,&status,0);
 	ipcbus_writer_fini(&w);
 	return r?:status;
 }
@@ -155,8 +156,8 @@ static bool setup(devvm*v,const char*name){
 	ipcbus_write_key(&w,"platform-generation");ipcbus_write_int(&w,1);
 	ipcbus_write_map_end(&w);
 	if(ipcbus_writer_finish(&w,&data,&len))return false;
-	if((status=ipcbus_kconn_call(v->conn,VIRT_BUS_ROOT,"Create",data,len,
-		reply_words,sizeof(reply_words),&last_reply_len,&status,2000))||status){
+	if((status=selftest_wait_call(v->conn,VIRT_BUS_ROOT,"Create",data,len,
+		reply_words,sizeof(reply_words),&last_reply_len,&status,0))||status){
 		ipcbus_writer_fini(&w);
 		return false;
 	}
@@ -180,7 +181,7 @@ static bool setup(devvm*v,const char*name){
 		ipcbus_write_map_end(&w);
 		if(ipcbus_writer_finish(&w,&data,&len)||
 			ipcbus_kconn_call_files(v->conn,v->path,"Configure",data,len,own,1,
-				reply_words,sizeof(reply_words),&last_reply_len,&status,2000)||status){
+				reply_words,sizeof(reply_words),&last_reply_len,&status,0)||status){
 			ipcbus_writer_fini(&w);
 			return false;
 		}
@@ -428,7 +429,7 @@ static int bind_irq(devvm*v,file*event,file*state,unsigned irq,
 	ipcbus_write_map_end(&w);
 	r=ipcbus_writer_finish(&w,&data,&len);
 	if(!r)r=ipcbus_kconn_call_files(v->conn,v->path,"IrqBind",data,len,own,3,
-		reply_words,sizeof(reply_words),&last_reply_len,&status,2000);
+		reply_words,sizeof(reply_words),&last_reply_len,&status,0);
 	ipcbus_writer_fini(&w);
 	if(r||status)return r?:status;
 	if(!ipcbus_view_int(ipcbus_view_get(reply_view(),"binding"),&id))return EINVAL;
@@ -533,7 +534,7 @@ static int bind_ioevent(devvm*v,file*event,int(*extra)(ipcbus_writer*),
 	ipcbus_write_map_end(&w);
 	r=ipcbus_writer_finish(&w,&data,&len);
 	if(!r)r=ipcbus_kconn_call_files(v->conn,v->path,"IoEventBind",data,len,own,2,
-		reply_words,sizeof(reply_words),&last_reply_len,&status,2000);
+		reply_words,sizeof(reply_words),&last_reply_len,&status,0);
 	ipcbus_writer_fini(&w);
 	if(r||status)return r?:status;
 	if(!ipcbus_view_int(ipcbus_view_get(reply_view(),"binding"),&id))return EINVAL;

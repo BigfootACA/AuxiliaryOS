@@ -12,6 +12,7 @@
 #include"../../drivers/soc/qcom/qcom-stats/qcom-stats.h"
 #include"../../ipc/ipcbus/ipcbus-private.h"
 #include<kernel/tests/selftest.h>
+#include<kernel/tests/ipcbus-wait.h>
 #include<stdio.h>
 
 static unsigned passed,failed;
@@ -210,7 +211,7 @@ static int qsee_receive(ipcbus_kconn*conn,void*buffer,size_t cap,size_t*want){
 	const void*blob;
 	int r;
 	*want=0;
-	r=ipcbus_kconn_recv(conn,NULL,0,entries,ARRAY_SIZE(entries),1000,&count);
+	r=selftest_wait_recv(conn,NULL,0,entries,ARRAY_SIZE(entries),&count);
 	if(r)return r;
 	if(!count)return EAGAIN;
 	size_t event=0;
@@ -348,8 +349,8 @@ static size_t make_int_request(const char*key,int64_t value){
 static int __attribute__((noinline)) call_method(const char*path,const char*name,
 	const void*data,size_t len,
 	size_t*reply_len,int32_t*status){
-	return ipcbus_kconn_call(NULL,path,name,data,len,call_reply,sizeof(call_reply),
-		reply_len,status,1000);
+	return selftest_wait_call(NULL,path,name,data,len,call_reply,sizeof(call_reply),
+		reply_len,status,0);
 }
 
 static void tpm_tests(void){

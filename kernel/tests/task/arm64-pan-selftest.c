@@ -21,7 +21,6 @@
 
 #define PAN_CPU_MAX (PAGE_SIZE/sizeof(cpu*))
 #define PAN_TEST_ADDRESS VIRT_USER_MMAP_BASE
-#define PAN_TEST_WAIT_MS 5000
 
 typedef struct pan_probe_result{
 	uint64_t faulted;
@@ -72,18 +71,15 @@ static unsigned cpu_policy_tests(void){
 	for(unsigned i=0;i<ARRAY_SIZE(cpus_virt_map);i++){
 		cpu*c=cpus_virt_map[i];
 		bool accepted=false;
-		uint64_t deadline=timer_read_milliseconds()+PAN_TEST_WAIT_MS;
 		if(!c||c->status!=CPU_RUNNING||c==current)continue;
 		online++;
-		while(true){
+		selftest_wait_loop_state("remote CPU accepts the PAN policy callback",
+			"cpu=%u pending_callback=%p",(unsigned)c->index,
+			(void*)__atomic_load_n(&c->todo,__ATOMIC_ACQUIRE)){
 			runnable_t*empty=NULL;
 			if(__atomic_compare_exchange_n(&c->todo,&empty,pan_cpu_check,false,
 				__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)){
 				accepted=true;
-				break;
-			}
-			if(timer_read_milliseconds()>=deadline){
-				check_cpu(false,c->index,"cross-CPU policy check could not be queued");
 				break;
 			}
 			task_msleep(1);
@@ -95,13 +91,10 @@ static unsigned cpu_policy_tests(void){
 	online++;
 	for(unsigned i=0;i<ARRAY_SIZE(cpus_virt_map);i++){
 		cpu*c=cpus_virt_map[i];
-		uint64_t deadline=timer_read_milliseconds()+PAN_TEST_WAIT_MS;
 		if(!queued[i])continue;
-		while(!__atomic_load_n(&pan_cpu_done[i],__ATOMIC_ACQUIRE)){
-			if(timer_read_milliseconds()>=deadline){
-				check_cpu(false,c->index,"cross-CPU policy check timed out");
-				break;
-			}
+		selftest_wait_while_state(!__atomic_load_n(&pan_cpu_done[i],__ATOMIC_ACQUIRE),
+			"cpu=%u queued=%u done=%u",(unsigned)c->index,(unsigned)queued[i],
+			(unsigned)__atomic_load_n(&pan_cpu_done[i],__ATOMIC_ACQUIRE)){
 			task_msleep(1);
 		}
 		if(__atomic_load_n(&pan_cpu_done[i],__ATOMIC_ACQUIRE))

@@ -208,11 +208,11 @@ static void test_release(struct profile_peer*t,struct hci_conn*conn){
 	if(!check(!hci_conn_call(conn,hold_callback,&r),"admit a held HIDP receive callback"))return;
 	active_race=&r;
 	uint8_t report[]={0xa1,0,0,4,0,0,0,0,0};inject(t,t->cid[2],report,sizeof(report));
-	if(!check(!wait_for_completion_timeout(&r.entered,2000),"receive callback reaches its teardown barrier"))goto done;
+	if(!check(!selftest_wait_completion(&r.entered),"receive callback reaches its teardown barrier"))goto done;
 	worker=task_create_kernel_ex("profile-release-test",loss_task,&r,TASK_PRIORITY_DEFAULT,false);
 	if(worker&&task_start(worker)){task_free(worker);worker=NULL;}
 	if(!check(worker!=NULL,"race encryption loss and ConnectProfile with receive"))goto done;
-	check(!wait_for_completion_timeout(&r.started,2000),"encryption loss is queued while receive is held");
+	check(!selftest_wait_completion(&r.started),"encryption loss is queued while receive is held");
 	check(wait_for_completion_timeout(&r.done,100)==ETIMEDOUT,"teardown waits for admitted receive callbacks");
 	check(__atomic_load_n(&conn->profile,__ATOMIC_ACQUIRE)==r.chan->data,"held callback keeps its private profile alive");
 done:

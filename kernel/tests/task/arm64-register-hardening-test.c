@@ -16,7 +16,6 @@ extern uintn_t arm_read_mpidr(void);
 extern uint8_t setupcode_start[],setupcode_end[];
 
 #define ARM64_REGISTER_POLICY_SAMPLE_COUNT (PAGE_SIZE/sizeof(cpu*))
-#define ARM64_REGISTER_POLICY_TEST_WAIT_MS 5000
 #define CPACR_EL1_FPEN (UINT64_C(3)<<20)
 #define CPACR_EL1_SMEN (UINT64_C(3)<<24)
 #define CPACR_EL1_ZEN (UINT64_C(3)<<16)
@@ -121,8 +120,7 @@ static int run(void){
 		cpu*c=cpus_virt_map[i];
 		if(!c||c->status!=CPU_RUNNING||c==current)continue;
 		bool queued=false;
-		uint64_t deadline=timer_read_milliseconds()+ARM64_REGISTER_POLICY_TEST_WAIT_MS;
-		while(!queued&&timer_read_milliseconds()<deadline){
+		selftest_wait_while(!queued){
 			runnable_t*empty=NULL;
 			if(__atomic_compare_exchange_n(&c->todo,&empty,policy_apply_cpu,false,
 				__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))queued=true;
@@ -134,9 +132,7 @@ static int run(void){
 	for(size_t i=0;i<ARM64_REGISTER_POLICY_SAMPLE_COUNT;i++){
 		cpu*c=cpus_virt_map[i];
 		if(!c||c->status!=CPU_RUNNING)continue;
-		uint64_t deadline=timer_read_milliseconds()+ARM64_REGISTER_POLICY_TEST_WAIT_MS;
-		while(!__atomic_load_n(&policy_sample_done[i],__ATOMIC_ACQUIRE)&&
-			timer_read_milliseconds()<deadline)task_msleep(1);
+		selftest_wait_while(!__atomic_load_n(&policy_sample_done[i],__ATOMIC_ACQUIRE))task_msleep(1);
 		if(!check(__atomic_load_n(&policy_sample_done[i],__ATOMIC_ACQUIRE),
 			"every online CPU reports its register policy"))continue;
 		check_sample(policy_boot_ok[i],"CPU boot policy is correct before reapplication",&policy_boot[i]);

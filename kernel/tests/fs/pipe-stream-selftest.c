@@ -135,39 +135,42 @@ static bool terminal(task *thread)
 	return done;
 }
 
-static bool wait_finished(struct stream_case *test, uint64_t timeout)
+static bool wait_finished(struct stream_case *test)
 {
-	uint64_t deadline = timer_read_milliseconds() + timeout;
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when done",__FILE__,__LINE__);
+		do {
+			bool done = true;
 
-	do {
-		bool done = true;
-
-		for (unsigned int i = 0; i < 2; i++)
-			if (test->started[i] && !terminal(test->threads[i]))
-				done = false;
-		if (done)
-			return true;
-		task_msleep(1);
-	} while (timer_read_milliseconds() < deadline);
+			for (unsigned int i = 0; i < 2; i++)
+				if (test->started[i] && !terminal(test->threads[i]))
+					done = false;
+			if (done)
+				return true;
+			task_msleep(1);
+		} while (((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	return false;
 }
 
 static bool wait_for_reader(struct stream_case *test)
 {
-	uint64_t deadline = timer_read_milliseconds() + 1000;
 	task *thread = test->threads[0];
 
-	do {
-		bool blocked;
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when blocked",__FILE__,__LINE__);
+		do {
+			bool blocked;
 
-		sched_lock_acquire();
-		blocked = thread->state == TASK_SLEEP && thread->waiting && thread->waiting->name &&
-			  !strcmp(thread->waiting->name, "pipe-read");
-		sched_lock_release();
-		if (blocked)
-			return true;
-		task_msleep(1);
-	} while (timer_read_milliseconds() < deadline);
+			sched_lock_acquire();
+			blocked = thread->state == TASK_SLEEP && thread->waiting && thread->waiting->name &&
+				  !strcmp(thread->waiting->name, "pipe-read");
+			sched_lock_release();
+			if (blocked)
+				return true;
+			task_msleep(1);
+		} while (((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	return false;
 }
 
@@ -185,7 +188,7 @@ static int release_case(struct stream_case *test, bool cancel)
 			check(!r || r == ESRCH, "interrupt an unfinished pipe worker for bounded cleanup");
 		}
 	}
-	if (!check(wait_finished(test, 2000), "both pipe workers exit before any join")) {
+	if (!check(wait_finished(test), "both pipe workers exit before any join")) {
 		retained = test;
 		return ETIMEDOUT;
 	}
@@ -228,7 +231,7 @@ static int blocking_stream(void)
 		goto out;
 	if (!check(!start_worker(test, 1), "start the writer after the reader is waiting"))
 		goto out;
-	done = wait_finished(test, 5000);
+	done = wait_finished(test);
 	check(done, "a single large write and blocked reader complete without cleanup assistance");
 	if (done) {
 		check(!test->status[1] && test->write_calls == 1 && test->writes == test->length,
@@ -323,7 +326,7 @@ static int interrupted_reader(void)
 	if (!check(wait_for_reader(test), "observe the reader in its guarded pipe wait"))
 		goto out;
 	check(!signal_send(test->threads[0], SIGUSR1, SI_KERNEL, 0), "send a real signal to the sleeping reader");
-	done = wait_finished(test, 2000);
+	done = wait_finished(test);
 	check(done, "the signal returns the reader before the bounded cleanup deadline");
 	if (done)
 		check(test->status[0] == EINTR && !test->reads && !test->eof,

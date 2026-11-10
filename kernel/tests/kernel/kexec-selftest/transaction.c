@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
+#include<kernel/tests/selftest.h>
 #include"kexec-test-private.h"
 
 static int backend_prepare(kexec_plan*plan,void*context){
@@ -139,7 +140,7 @@ void kexec_test_concurrent(void){
 		worker=NULL;
 		goto done;
 	}
-	bool entered=!wait_for_completion_timeout(&request.entered,3000);
+	bool entered=!selftest_wait_completion(&request.entered);
 	kexec_check(entered,"preparation suspends inside a backend callback with IRQs and scheduling available");
 	kexec_test_backend rival={0};
 	if(entered){

@@ -5,6 +5,7 @@
  * In-memory video and framebuffer regression tests.
  */
 
+#include<kernel/tests/selftest.h>
 #include "video-selftest-private.h"
 #include <stdlib.h>
 #include <kernel/task/task-api.h>
@@ -280,24 +281,21 @@ typedef struct display_client_test_state{
 static display_client_test_state*display_client_test;
 static display_client_test_state*display_client_blocker_test;
 
-static bool display_test_wait_added(display_client_test_state*client,unsigned added,uint64_t timeout){
-	uint64_t end=timer_read_milliseconds()+timeout;
-	while(__atomic_load_n(&client->added,__ATOMIC_ACQUIRE)<added){
-		if(timer_read_milliseconds()>=end)return false;
+static bool display_test_wait_added(display_client_test_state*client,unsigned added){
+	selftest_wait_while(__atomic_load_n(&client->added,__ATOMIC_ACQUIRE)<added){
 		task_msleep(1);
 	}
 	return true;
 }
 
 static bool display_test_flush_until_layer(
-	display_device*display,display_client_test_state*client,uint64_t timeout
+	display_device*display,display_client_test_state*client
 ){
-	uint64_t end=timer_read_milliseconds()+timeout;
 	area full={{0,0},{display->screen.width,display->screen.height}};
-	while(!__atomic_load_n(&client->layer,__ATOMIC_ACQUIRE)){
+	selftest_wait_while_state(!__atomic_load_n(&client->layer,__ATOMIC_ACQUIRE),
+		"client_layer=none"){
 		(void)screen_mark_dirty(&display->screen,&full);
 		(void)screen_flush(&display->screen);
-		if(timer_read_milliseconds()>=end)return false;
 		task_msleep(1);
 	}
 	return true;
@@ -462,12 +460,12 @@ static void test_display_client_deferred(void){
 		"defer a display client that attaches while the output is busy"
 	);
 	check(
-		display_test_wait_added(&client,2,1000)&&!client.layer,
+		display_test_wait_added(&client,2)&&!client.layer,
 		"the deferred worker retries a busy display client"
 	);
 	state.busy=false;
 	check(
-		display_test_flush_until_layer(&state.display,&client,1000)&&client.added>=3,
+		display_test_flush_until_layer(&state.display,&client)&&client.added>=3,
 		"retry a deferred display client when the flush completes"
 	);
 	check(
@@ -519,7 +517,7 @@ static void test_display_client_unregister_pending(void){
 			!display_client_register(&display_test_blocker_client)&&
 			display_device_init(
 				&state.display,&dev,output,sizeof(output),state.modes,1,0
-			)==0&&!wait_for_completion_timeout(&blocker.entered,1000),
+			)==0&&!selftest_wait_completion(&blocker.entered),
 		"hold the worker while another busy client remains pending"
 	);
 	check(
@@ -530,7 +528,7 @@ static void test_display_client_unregister_pending(void){
 	complete_all(&blocker.release);
 	state.busy=false;
 	check(
-		display_test_flush_until_layer(&state.display,&blocker,1000),
+		display_test_flush_until_layer(&state.display,&blocker),
 		"the remaining client attaches after its pending peer is removed"
 	);
 	check(
@@ -609,7 +607,7 @@ static void test_display_client_unregister_worker(void){
 	check(
 		!display_client_register(&display_test_client)&&display_device_init(
 			&state.display,&dev,output,sizeof(output),state.modes,1,0
-		)==0&&!wait_for_completion_timeout(&client.entered,1000),
+		)==0&&!selftest_wait_completion(&client.entered),
 		"deferred attachment runs in a worker and can block there"
 	);
 	check(
@@ -632,7 +630,7 @@ static void test_display_client_unregister_worker(void){
 		);
 		complete_all(&client.release);
 		check(
-			!wait_for_completion_timeout(&removal.done,1000)&&!removal.result&&
+			!selftest_wait_completion(&removal.done)&&!removal.result&&
 				!state.display.registered,
 			"display unregister completes after the worker callback returns"
 		);
@@ -683,19 +681,19 @@ static void test_display_client_reentrant(void){
 			!display_client_register(&display_test_blocker_client)&&
 			display_device_init(
 				&state.display,&dev,output,sizeof(output),state.modes,1,0
-			)==0&&!wait_for_completion_timeout(&blocker.entered,1000),
+			)==0&&!selftest_wait_completion(&blocker.entered),
 		"hold the worker with one pending client before callback re-entry"
 	);
 	state.busy=false;
 	client.reenter=true;
 	complete_all(&blocker.release);
 	check(
-		display_test_flush_until_layer(&state.display,&client,1000)&&
+		display_test_flush_until_layer(&state.display,&client)&&
 			__atomic_load_n(&client.reentered,__ATOMIC_ACQUIRE)==1&&!client.recursive,
 		"a callback that composes reschedules the worker without recursion"
 	);
 	check(
-		display_test_flush_until_layer(&state.display,&blocker,1000),
+		display_test_flush_until_layer(&state.display,&blocker),
 		"the pending peer attaches after the re-entrant callback"
 	);
 	check(

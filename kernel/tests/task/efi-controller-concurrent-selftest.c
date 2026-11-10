@@ -61,33 +61,39 @@ static bool read_contract(efi_domain*domain,uintn_t address,binding_concurrent_c
 }
 
 static bool wait_holder_return(efi_domain*domain,uintn_t address,binding_concurrent_contract*contract){
-	uint64_t deadline=timer_read_milliseconds()+5000;
-	do{
-		if(read_contract(domain,address,contract)&&contract->holder_status!=EFI_NOT_READY)return true;
-		task_msleep(1);
-	}while(timer_read_milliseconds()<deadline);
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when read_contract(domain,address,contract)&&contract->holder_status!=EFI_NOT_READY",__FILE__,__LINE__);
+		do{
+			if(read_contract(domain,address,contract)&&contract->holder_status!=EFI_NOT_READY)return true;
+			task_msleep(1);
+		}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	return false;
 }
 
 static bool wait_holder(efi_domain*domain,uintn_t*address,binding_concurrent_contract*contract){
 	static const efi_guid marker=EFI_BINDING_CONCURRENT_PROTOCOL_GUID;
-	uint64_t deadline=timer_read_milliseconds()+5000;
-	do{
-		if(!efi_protocol_first(domain,&marker,address)&&read_contract(domain,*address,contract)&&contract->supported_entered)return true;
-		task_msleep(1);
-	}while(timer_read_milliseconds()<deadline);
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when !efi_protocol_first(domain,&marker,address)&&read_contract(domain,*address,contract)&&contract->supported_entered",__FILE__,__LINE__);
+		do{
+			if(!efi_protocol_first(domain,&marker,address)&&read_contract(domain,*address,contract)&&contract->supported_entered)return true;
+			task_msleep(1);
+		}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	return false;
 }
 
 static bool wait_peer(efi_domain*domain){
-	uint64_t deadline=timer_read_milliseconds()+5000;
-	do{
-		spinlock_lock(&domain->controller_lock);
-		bool waiting=domain->controller_waiters!=NULL;
-		spinlock_unlock(&domain->controller_lock);
-		if(waiting)return true;
-		task_msleep(1);
-	}while(timer_read_milliseconds()<deadline);
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when waiting",__FILE__,__LINE__);
+		do{
+			spinlock_lock(&domain->controller_lock);
+			bool waiting=domain->controller_waiters!=NULL;
+			spinlock_unlock(&domain->controller_lock);
+			if(waiting)return true;
+			task_msleep(1);
+		}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	return false;
 }
 

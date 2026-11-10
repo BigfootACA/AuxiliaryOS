@@ -99,14 +99,16 @@ static int efi_execution_selftest(void){
 	check(held!=NULL,"start a second live image in the Runtime");
 	if(held){
 		bool attached=false;
-		uint64_t deadline=timer_read_milliseconds()+2000;
-		do{
-			sched_lock_acquire();
-			attached=held->exec_binding!=NULL;
-			sched_lock_release();
-			if(attached)break;
-			task_msleep(1);
-		}while(timer_read_milliseconds()<deadline);
+		{
+			selftest_wait _do_wait=selftest_wait_begin("loop exit when attached",__FILE__,__LINE__);
+			do{
+				sched_lock_acquire();
+				attached=held->exec_binding!=NULL;
+				sched_lock_release();
+				if(attached)break;
+				task_msleep(1);
+			}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+		}
 		check(attached,"the second image entered its EFI execution binding");
 		mm_struct*mm=efi_domain_mm_get(domain);
 		check(mm&&held->mm==mm,"concurrent EFI applications share the Runtime page table");

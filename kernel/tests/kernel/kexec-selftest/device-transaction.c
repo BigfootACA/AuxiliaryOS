@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
+#include<kernel/tests/selftest.h>
 #include"kexec-test-private.h"
 #include<kernel/core/device-handoff.h>
 #include<kernel/core/driver.h>
@@ -171,7 +172,7 @@ static void test_prepare_wait(void){
 		task_free(worker);
 		return;
 	}
-	bool entered=!wait_for_completion_timeout(&fixture.entered,1000);
+	bool entered=!selftest_wait_completion(&fixture.entered);
 	if(kexec_check(entered&&!fixture.error,"the worker owns the real mutation barrier")){
 		device_handoff_plan*plan=device_handoff_prepare_timeout(0);
 		kexec_check(!plan&&errno==EBUSY,"zero-timeout prepare keeps nonblocking mutation refusal");

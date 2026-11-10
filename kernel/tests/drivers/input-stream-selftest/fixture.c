@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
+#include<kernel/tests/selftest.h>
 #include"input-stream-fixture.h"
 #include<errno.h>
 #include<string.h>
@@ -30,7 +31,7 @@ static int fixture_output(input_dev*dev,unsigned type,unsigned code,int value){
 	fixture->output_value=value;
 	if(__atomic_load_n(&fixture->hold_output,__ATOMIC_ACQUIRE)){
 		complete_all(&fixture->output_entered);
-		return wait_for_completion_timeout(&fixture->output_release,3000);
+		return selftest_wait_completion(&fixture->output_release);
 	}
 	return 0;
 }

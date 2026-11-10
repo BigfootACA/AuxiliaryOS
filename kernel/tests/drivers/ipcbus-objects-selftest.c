@@ -38,6 +38,7 @@
 #include<kernel/task/sync.h>
 #include<kernel/task/task.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/tests/ipcbus-wait.h>
 #include"../../ipc/ipcbus/ipcbus-private.h"
 #include"../../drivers/base/bus-private.h"
 #include"../../kernel/log/log-private.h"
@@ -75,7 +76,7 @@ static int trust_act(ipcbus_kcall*call,void*data){
 
 static int call(const char*path,const char*name,const void*request,size_t request_len){
 	int status=0;
-	int r=ipcbus_kconn_call(NULL,path,name,request,request_len,reply,sizeof(reply),&reply_len,&status,1000);
+	int r=selftest_wait_call(NULL,path,name,request,request_len,reply,sizeof(reply),&reply_len,&status,0);
 	return r?:status<0?-status:0;
 }
 
@@ -257,10 +258,10 @@ static void trust_tests(void){
 				((ipcbus_sub*)prefix2)->read_ctx.uid=4444;((ipcbus_sub*)prefix2)->cred.uid=4444;
 				check(!kobject_bus_update(bus,0),"publish a caller-sensitive change");
 				int64_t a=0,b=0,c=0,d=0;
-				check(!recv_changed(c1,&a,1000)&&a==1111,"first watcher gets its own value");
-				check(!recv_changed(c2,&b,1000)&&b==2222,"second watcher does not reuse the first payload");
-				check(!recv_changed(c3,&c,1000)&&c==3333,"first prefix watcher gets its own value");
-				check(!recv_changed(c4,&d,1000)&&d==4444,"second prefix watcher gets its own value");
+				check(!recv_changed(c1,&a,-1)&&a==1111,"first watcher gets its own value");
+				check(!recv_changed(c2,&b,-1)&&b==2222,"second watcher does not reuse the first payload");
+				check(!recv_changed(c3,&c,-1)&&c==3333,"first prefix watcher gets its own value");
+				check(!recv_changed(c4,&d,-1)&&d==4444,"second prefix watcher gets its own value");
 				int check_r=ipcbus_perm_change(entry,&entry->prop->perm,NULL,IPCBUS_PERM_MODE,0,0,0400,NULL,0);
 				check(!check_r&&!kobject_bus_update(bus,0),"revoke property read access before a change");
 				check(recv_changed(c1,&a,0)==EAGAIN&&recv_changed(c2,&b,0)==EAGAIN,
@@ -930,7 +931,7 @@ static void device_identity_tests(void){
 	device_bus_test_hold_reader(child->id,&reader_entered,&reader_release,&reader_expired);
 	task*reader=task_create_kernel_ex("identity-read",identity_read_worker,&read,TASK_PRIORITY_DEFAULT,false);
 	bool reader_started=reader&&!task_start(reader);
-	check(reader_started&&!wait_for_completion_timeout(&reader_entered,1000),
+	check(reader_started&&!selftest_wait_completion(&reader_entered),
 		"hold a device reader across rebind");
 	int race_unbind=reader_started?device_operate(child_path,child_instance,"unbind",false):-EIO;
 	int race_bind=reader_started?device_operate(child_path,child_instance,"bind",false):-EIO;
@@ -956,7 +957,7 @@ static void device_identity_tests(void){
 	reader=task_create_kernel_ex("identity-remove-read",identity_read_worker,&remove_read,
 		TASK_PRIORITY_DEFAULT,false);
 	reader_started=reader&&!task_start(reader);
-	check(reader_started&&!wait_for_completion_timeout(&remove_entered,1000),
+	check(reader_started&&!selftest_wait_completion(&remove_entered),
 		"hold a device reader across removal");
 	task*remover=task_create_kernel_ex("identity-remove",identity_remove_worker,&removal,
 		TASK_PRIORITY_DEFAULT,false);
@@ -2218,14 +2219,14 @@ static void log_object_tests(void){
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_int(&w,LOG_DEBUG);
 	int r=ipcbus_writer_finish(&w,&data,&len);
-	if(!r)r=ipcbus_kproperty_write("/kernel/log","Level",data,len,1000,&status);
+	if(!r)r=ipcbus_kproperty_write("/kernel/log","Level",data,len,0,&status);
 	ipcbus_writer_fini(&w);
 	check(!r&&status>=0&&!property_int("/kernel/log","Level",&value)&&value==LOG_DEBUG,
 		"a reviewed Level write commits through the logging core");
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_int(&w,LOG_INFO);
 	(void)ipcbus_writer_finish(&w,&data,&len);
-	(void)ipcbus_kproperty_write("/kernel/log","Level",data,len,1000,&status);
+	(void)ipcbus_kproperty_write("/kernel/log","Level",data,len,0,&status);
 	ipcbus_writer_fini(&w);
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
@@ -2376,10 +2377,11 @@ static ipcbus_view acpi_row(ipcbus_view rows,const char*signature,int64_t instan
 static int recv_changed_name(ipcbus_kconn*conn,const char*want,int timeout_ms){
 	struct ipcbus_recv_ent ent;
 	size_t got;
-	int r=0;
+	int r=EAGAIN;
 	for(unsigned i=0;i<16;i++){
-		if((r=ipcbus_kconn_recv(conn,NULL,0,&ent,1,timeout_ms,&got))||!got)break;
-		if(ent.type==IPCBUS_MSG_CHANGED){
+		if((r=ipcbus_kconn_recv(conn,NULL,0,&ent,1,timeout_ms,&got)))break;
+		if(!got)return EAGAIN;
+		if(ent.type==IPCBUS_MSG_EVENT){
 			const char*name=ipcbus_view_string(ipcbus_kconn_value(conn,&ent),NULL);
 			r=name&&!strcmp(name,want)?0:EAGAIN;
 		}else r=EAGAIN;
@@ -2630,7 +2632,7 @@ restore:
 		check(!restored&&current==original&&current_generation>fixture_generation,
 			"restore the boot ACPI table set with a newer generation");
 		acpi_snapshot_unref(current);
-		if(observing)check(!recv_changed_name(conn,"Tables",1000),
+		if(observing)check(!recv_changed_name(conn,"Tables",-1),
 			"ACPI replacement notifies Changed subscribers");
 		if(sub)ipcbus_ksub_destroy(sub);
 		if(conn)ipcbus_kconn_destroy(conn);
@@ -2887,7 +2889,7 @@ static void smbios_object_tests(void){
 		if(!r)check(!object_property(path,"Info",&info)&&
 			view_is_string(ipcbus_view_get(info,"source"),"file descriptor"),
 			"FD-backed loading publishes its replacement source");
-		if(observing)check(!recv_changed_name(conn,"Table",1000),
+		if(observing)check(!recv_changed_name(conn,"Table",-1),
 			"SMBIOS replacement notifies Changed subscribers");
 		if(sub)ipcbus_ksub_destroy(sub);
 		if(conn)ipcbus_kconn_destroy(conn);
@@ -2944,7 +2946,7 @@ static void kexec_object_tests(void){
 		ipcbus_view_is_null(ipcbus_view_get(image,"entry")),
 		"an unloaded kexec image has no architecture or entry");
 	kexec_linux_test_install(7,KEXEC_ARCH_AARCH64,UINT64_C(0x40080000));
-	if(observing)check(!recv_changed_name(conn,"Loaded",1000),
+	if(observing)check(!recv_changed_name(conn,"Loaded",-1),
 		"kexec image installation notifies Changed subscribers");
 	check(!object_property(path,"Loaded",&loaded)&&ipcbus_view_bool(loaded,&value)&&value&&
 		!sysfs_text("/sys/kernel/kexec_loaded",text,sizeof(text))&&!strcmp(text,"1\n"),
@@ -2982,7 +2984,7 @@ static void kexec_object_tests(void){
 	check(!object_property(path,"Loaded",&loaded)&&ipcbus_view_bool(loaded,&value)&&!value&&
 		!sysfs_text("/sys/kernel/kexec_loaded",text,sizeof(text))&&!strcmp(text,"0\n"),
 		"clearing a kexec image updates the object and sysfs view");
-	if(observing)check(!recv_changed_name(conn,"Loaded",1000),
+	if(observing)check(!recv_changed_name(conn,"Loaded",-1),
 		"kexec image removal notifies Changed subscribers");
 	if(sub)ipcbus_ksub_destroy(sub);
 	if(conn)ipcbus_kconn_destroy(conn);
@@ -3118,8 +3120,8 @@ static int gpio_object_request(ipcbus_kconn*conn,const char*path,
 	ipcbus_write_key(&w,"consumer");ipcbus_write_string(&w,consumer);
 	ipcbus_write_map_end(&w);
 	if((r=w.error||ipcbus_writer_finish(&w,&data,&len)))goto out;
-	r=ipcbus_kconn_call(conn,path,"Request",data,len,reply,sizeof(reply),
-		&reply_len,&status,1000);
+	r=selftest_wait_call(conn,path,"Request",data,len,reply,sizeof(reply),
+		&reply_len,&status,0);
 	if(r)goto out;
 	if(status<0){r=-status;goto out;}
 	{
@@ -3145,8 +3147,8 @@ out:
 
 static int gpio_object_method(ipcbus_kconn*conn,const char*path,
 	const char*name,const void*request,size_t request_len){
-	int status=0,r=ipcbus_kconn_call(conn,path,name,request,request_len,
-		reply,sizeof(reply),&reply_len,&status,1000);
+	int status=0,r=selftest_wait_call(conn,path,name,request,request_len,
+		reply,sizeof(reply),&reply_len,&status,0);
 	return r?:status<0?-status:0;
 }
 
@@ -3167,25 +3169,23 @@ static bool gpio_object_bool_array(const char*path,const char*name,
 static bool gpio_object_wait_gone(const char*path){
 	char buf[64];
 	size_t len;
-	for(unsigned i=0;i<100;i++){
+	selftest_wait_loop_state("OwnerBus property disappears","path=%s missing=0",path){
 		if(ipcbus_kproperty_get(path,"OwnerBus",buf,sizeof(buf),&len,NULL)==ENOENT)
 			return true;
 		task_msleep(10);
 	}
-	return false;
 }
 
 static int gpio_object_wait_release(gpio_chip*chip,unsigned offset){
 	gpio_desc*desc;
 	int r=EBUSY;
-	for(unsigned i=0;i<100;i++){
+	selftest_wait_loop_state("GPIO descriptor can be requested again","offset=%u result=%d",offset,r){
 		if(!(desc=gpio_to_desc(chip,offset,GPIO_ACTIVE_HIGH)))return errno?:ENODEV;
 		r=gpiod_request(desc,"gpio-release-test");
 		gpiod_put(desc);
 		if(!r)return 0;
 		task_msleep(10);
 	}
-	return r;
 }
 
 static int gpio_object_recv_event(ipcbus_kconn*conn,int64_t*offset,
@@ -3193,7 +3193,7 @@ static int gpio_object_recv_event(ipcbus_kconn*conn,int64_t*offset,
 	struct ipcbus_recv_ent ent;
 	size_t got;
 	for(unsigned i=0;i<100;i++){
-		int r=ipcbus_kconn_recv(conn,NULL,0,&ent,1,10,&got);
+		int r=selftest_wait_recv(conn,NULL,0,&ent,1,&got);
 		if(r||!got)continue;
 		if(ent.type==IPCBUS_MSG_EVENT){
 			ipcbus_view value=ipcbus_kconn_value(conn,&ent);
@@ -3635,8 +3635,8 @@ static const i2c_algorithm i2c_object_algo={
 static int i2c_object_call(const char*path,const char*name,
 	const void*request,size_t request_len,size_t*out_len){
 	int32_t status=0;
-	int r=ipcbus_kconn_call(NULL,path,name,request,request_len,reply,
-		sizeof(reply),out_len,&status,1000);
+	int r=selftest_wait_call(NULL,path,name,request,request_len,reply,
+		sizeof(reply),out_len,&status,0);
 	return r?:status<0?-status:0;
 }
 
@@ -3933,7 +3933,7 @@ static int loop_object_call(const char*path,const char*name,
 	size_t*out_len){
 	int32_t status=0;
 	int r=ipcbus_kconn_call_files(NULL,path,name,request,request_len,files,
-		nfiles,reply,sizeof(reply),out_len,&status,2000);
+		nfiles,reply,sizeof(reply),out_len,&status,0);
 	if(out_len)reply_len=*out_len;
 	return r?:status<0?-status:0;
 }
@@ -4344,7 +4344,7 @@ static void ipcbus_loop_object_tests(void){
 			fourth+strlen(loop_object_root)+1);
 		check(!file_open(NULL,&opened,dev,FILE_READ)&&
 			!file_close(opened),"use the autoclear loop once");
-		for(unsigned i=0;i<200&&loop_object_configured(fourth);i++)
+		selftest_wait_while(loop_object_configured(fourth))
 			task_msleep(10);
 		check(!loop_object_configured(fourth),
 			"the last close detaches an autoclear loop");
@@ -4682,7 +4682,7 @@ static void ipcbus_mtd_object_tests(void){
 	check(r==ENOENT||r==ESTALE,"a closed MTD session no longer serves Read");
 	(void)ro_session;(void)instance;(void)count0;(void)count;(void)text;
 out:
-	for(unsigned i=0;i<100&&((mtd&&mtd->users)||(read_only&&read_only->users));i++)
+	selftest_wait_while((mtd&&mtd->users)||(read_only&&read_only->users))
 		task_msleep(10);
 	if(mtd&&mtd->registered)(void)mtd_unregister(mtd);
 	if(read_only&&read_only->registered)(void)mtd_unregister(read_only);

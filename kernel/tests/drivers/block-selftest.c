@@ -360,16 +360,15 @@ static __attribute__((noinline)) bool block_test_readlink(
 }
 
 static bool block_test_wait_link(const char*path,const char*target){
-	for(unsigned i=0;i<60U;i++){
+	selftest_wait_loop_state("block symlink matches target","path=%s target=%s matches=0",path,target){
 		if(block_test_readlink(path,target))return true;
 		task_msleep(50);
 	}
-	return false;
 }
 
 static bool block_test_wait_missing(const char*path){
 	char absolute[FILE_PATH_MAX];
-	for(unsigned i=0;i<60U;i++){
+	selftest_wait_loop_state("block node disappears","path=%s missing=0",path){
 		file*fo=NULL;
 		int r;
 		if(path[0]=='/')strlcpy(absolute,path,sizeof(absolute));
@@ -379,7 +378,6 @@ static bool block_test_wait_missing(const char*path){
 		if(r==ENOENT)return true;
 		task_msleep(50);
 	}
-	return false;
 }
 
 typedef struct block_probe_test{
@@ -450,7 +448,7 @@ static void block_test_probe_lifetime(void){
 		check(false,"publish a disk with a blocked metadata read");
 		goto out;
 	}
-	if(wait_for_completion_timeout(&test->entered,3000)){
+	if(selftest_wait_completion(&test->entered)){
 		check(false,"observe the automatic metadata probe entering I/O");
 		goto out;
 	}
@@ -545,12 +543,11 @@ static uint64_t block_test_diskseq(const char*name){
 }
 
 static uint64_t block_test_wait_diskseq(const char*name){
-	for(unsigned i=0;i<60U;i++){
+	selftest_wait_loop_state("block disk sequence becomes nonzero","name=%s diskseq=0",name){
 		uint64_t value=block_test_diskseq(name);
 		if(value)return value;
 		task_msleep(50);
 	}
-	return 0;
 }
 
 static uint64_t block_test_ioctl_sequence(file*fo){

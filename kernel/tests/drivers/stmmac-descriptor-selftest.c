@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #define TAG "stmmac-descriptor-test"
+#include<kernel/tests/selftest.h>
 #include "stmmac-resource-selftest.h"
 
 static struct stmmac_test *descriptor_active;
@@ -122,7 +123,6 @@ static bool descriptor_rx(struct stmmac_test *test, unsigned int raw_length,
 				 (first ? BIT(9) : 0) :
 			 raw_length | (last ? BIT(28) : 0) |
 				 (test->mode == 15 && first ? BIT(29) : 0);
-	uint64_t deadline;
 	bool rearmed = false, address_ok = false;
 	bool counters_ok;
 
@@ -173,8 +173,7 @@ static bool descriptor_rx(struct stmmac_test *test, unsigned int raw_length,
 	test->pending = STMMAC_IRQ_RX;
 	if (!irq_dispatch_domain(test->interrupts, 0, 0))
 		return false;
-	deadline = timer_read_milliseconds() + 500;
-	while (timer_read_milliseconds() < deadline) {
+	selftest_wait_loop_state("STMMAC RX descriptor is rearmed","index=%u rearmed=0",index) {
 		flags = spinlock_lock_irqsave(&priv->state_lock);
 		rearmed = priv->descs->owned(desc) &&
 			  priv->rx_cur == (index + 1) % STMMAC_RX_RING_SIZE &&

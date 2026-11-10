@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
+#include<kernel/tests/selftest.h>
 #include"efi-discovery-selftest-private.h"
 #include"../../../utils/efi-fixtures/dispatch-contract.h"
 #undef TAG
@@ -21,15 +22,17 @@ static bool arm_fault(efi_domain*domain){
 	size_t size=mm_pinned_size(domain->memory);
 	if(address<base||address-base>size||sizeof(dispatch_contract)>size-(address-base))return false;
 	if(efi_event_set_timer(domain,(uintn_t)marker.event,timer_cancel,0))return false;
-	uint64_t deadline=timer_read_milliseconds()+5000;
 	bool inactive=false;
-	do{
-		spinlock_lock(&domain->event_lock);
-		inactive=!domain->callback_active;
-		spinlock_unlock(&domain->event_lock);
-		if(inactive)break;
-		task_msleep(1);
-	}while(timer_read_milliseconds()<deadline);
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when inactive",__FILE__,__LINE__);
+		do{
+			spinlock_lock(&domain->event_lock);
+			inactive=!domain->callback_active;
+			spinlock_unlock(&domain->event_lock);
+			if(inactive)break;
+			task_msleep(1);
+		}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	if(!inactive)return false;
 	dispatch_contract*contract=(void*)mm_phys_to_virt(address);
 	unsigned fault_after=contract->callback_calls+1;
@@ -38,11 +41,13 @@ static bool arm_fault(efi_domain*domain){
 }
 
 static bool refs_drained(efi_domain*domain){
-	uint64_t deadline=timer_read_milliseconds()+5000;
-	do{
-		if(__atomic_load_n(&domain->refs,__ATOMIC_ACQUIRE)==1)return true;
-		task_msleep(1);
-	}while(timer_read_milliseconds()<deadline);
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when __atomic_load_n(&domain->refs,__ATOMIC_ACQUIRE)==1",__FILE__,__LINE__);
+		do{
+			if(__atomic_load_n(&domain->refs,__ATOMIC_ACQUIRE)==1)return true;
+			task_msleep(1);
+		}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	return false;
 }
 

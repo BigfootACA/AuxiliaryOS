@@ -16,7 +16,6 @@
 #include<irqflags.h>
 #include<platform.h>
 
-#define RISCV_TASK_IRQ_TIMEOUT_MS 10000U
 
 struct riscv_irq_test_state {
 	bool stop;
@@ -54,7 +53,6 @@ static int riscv_task_irq_selftest(void)
 	int code = 0, join_error, r = 0;
 	unsigned int i;
 	bool started = false;
-	u64 deadline;
 
 	arch_task_init_context(&ctx);
 	if (!(ctx.riscv.sstatus & RISCV_SSTATUS_SIE)) {
@@ -90,12 +88,8 @@ static int riscv_task_irq_selftest(void)
 		goto out;
 	}
 	started = true;
-	deadline = timer_read_milliseconds() + RISCV_TASK_IRQ_TIMEOUT_MS;
-	while (!__atomic_load_n(&state.fresh_seen, __ATOMIC_ACQUIRE)) {
-		if (timer_read_milliseconds() >= deadline) {
-			r = ETIMEDOUT;
-			goto out;
-		}
+	selftest_wait_while_state(!__atomic_load_n(&state.fresh_seen, __ATOMIC_ACQUIRE),
+		"fresh_context_seen=0") {
 		task_yield();
 	}
 	if (!state.fresh_irq_enabled) {
@@ -108,12 +102,8 @@ static int riscv_task_irq_selftest(void)
 
 		arch_local_irq_disable();
 		__atomic_store_n(&state.round, round, __ATOMIC_RELEASE);
-		while (__atomic_load_n(&state.peer_round, __ATOMIC_ACQUIRE) < round) {
-			if (timer_read_milliseconds() >= deadline) {
-				arch_local_irq_enable();
-				r = ETIMEDOUT;
-				goto out;
-			}
+		selftest_wait_while_state(__atomic_load_n(&state.peer_round, __ATOMIC_ACQUIRE) < round,
+			"peer_round=%u expected=%u", __atomic_load_n(&state.peer_round, __ATOMIC_ACQUIRE), round) {
 			task_yield();
 			if (!arch_irqs_disabled()) {
 				arch_local_irq_enable();

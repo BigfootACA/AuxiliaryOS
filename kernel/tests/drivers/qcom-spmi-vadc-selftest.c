@@ -379,7 +379,7 @@ static int vadc_conversion_irq_test(void){
 		sim.conversions==1,
 		"complete the conversion from the EOC path");
 	completion_reinit(&adc->complete);
-	check(qcom_vadc_irq(0,adc)&&wait_for_completion_timeout(&adc->complete,1)==0,
+	check(qcom_vadc_irq(0,adc)&&adc->complete.done&&!selftest_wait_completion(&adc->complete),
 		"signal the EOC completion from the interrupt handler");
 	r=failed?EIO:0;
 out:

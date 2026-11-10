@@ -12,6 +12,7 @@
 #include<kernel/task/sync.h>
 #include<kernel/task/task-api.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/tests/ipcbus-wait.h>
 #include<kernel/time/rtc.h>
 
 extern void rtc_ipcbus_test_set_publish_hook(void(*hook)(void*),void*priv);
@@ -51,8 +52,8 @@ static int finish(ipcbus_writer*w,const void**data,size_t*length){
 static int call(ipcbus_kconn*conn,const char*path,const char*name,
 	const void*data,size_t length,size_t*out_len){
 	int32_t status=0;
-	int r=ipcbus_kconn_call(conn,path,name,data,length,reply,sizeof(reply),
-		out_len,&status,2000);
+	int r=selftest_wait_call(conn,path,name,data,length,reply,sizeof(reply),
+		out_len,&status,0);
 	return r?:status<0?-status:0;
 }
 
@@ -102,7 +103,7 @@ static int recv_alarm(ipcbus_kconn*conn,int64_t*sec,bool*have_time){
 	size_t got=0;
 	int r;
 	for(unsigned attempt=0;attempt<6;attempt++){
-		r=ipcbus_kconn_recv(conn,NULL,0,&ent,1,1000,&got);
+		r=selftest_wait_recv(conn,NULL,0,&ent,1,&got);
 		if(r)return r;
 		if(!got)return ETIMEDOUT;
 		if(ent.type!=IPCBUS_MSG_EVENT){
@@ -219,14 +220,12 @@ static int rtc_selftest(void){
 		completion_init(&race.release,"rtc-alarm-release");
 		rtc_ipcbus_test_set_publish_hook(rtc_alarm_publish_hook,&race);
 		rtc_ipcbus_alarm_notify(dev);
-		task_msleep(10);
-		check(!wait_for_completion_timeout(&race.entered,5000),
+		check(!selftest_wait_completion(&race.entered),
 			"RTC alarm publication reaches its worker");
 		complete_all(&race.release);
 		rtc_ipcbus_test_set_publish_hook(NULL,NULL);
 		check(!recv_alarm(conn,&number,&flag),
 			"an alarm delivery publishes a private event");
-		task_msleep(100);
 	}
 	{
 		rtc_publish_race race;
@@ -244,7 +243,7 @@ static int rtc_selftest(void){
 			rtc_notify_worker,&notify,TASK_PRIORITY_DEFAULT,false);
 		bool notifier_started=notifier&&!task_start(notifier);
 		check(notifier_started&&
-			!wait_for_completion_timeout(&race.entered,15000),
+			!selftest_wait_completion(&race.entered),
 			"hold an RTC notifier before its channel publication");
 		task*remover=task_create_kernel_ex("rtc-remove",
 			rtc_remove_worker,&remove,TASK_PRIORITY_DEFAULT,false);
@@ -259,8 +258,8 @@ static int rtc_selftest(void){
 		else if(remover)task_free(remover);
 		rtc_ipcbus_test_set_publish_hook(NULL,NULL);
 		check(notifier_started&&remover_started&&
-			!wait_for_completion_timeout(&remove.done,1000)&&
-			!wait_for_completion_timeout(&notify.done,1000),
+			!selftest_wait_completion(&remove.done)&&
+			!selftest_wait_completion(&notify.done),
 			"RTC unregister drains the notifier before freeing channels");
 		check(get(path,"Instance",&value)==ENOENT,
 			"RTC unregister withdraws the old provider object");

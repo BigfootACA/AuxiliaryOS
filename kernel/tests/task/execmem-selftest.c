@@ -25,13 +25,13 @@ extern const char execmem_reader_start[],execmem_reader_end[];
 typedef struct execmem_probe{ int reader;unsigned mode; }execmem_probe;
 
 static int wait_signal(mm_struct*mm,unsigned offset,uint32_t expected){
-	uint64_t end=timer_read_milliseconds()+5000;
+	selftest_wait wait=selftest_wait_begin("execmem reader acknowledges the published code",__FILE__,__LINE__);
 	for(;;){
 		uint32_t value;
 		int error=mm_copy_from_user(mm,&value,TEST_DATA+offset,sizeof(value));
 		if(error)return error;
 		if(value==expected){ mem_barrier();return 0; }
-		if(timer_read_milliseconds()>=end)return ETIMEDOUT;
+		selftest_wait_check(&wait,true,"offset=%u observed=%u expected=%u",offset,value,expected);
 		task_yield();
 	}
 }
@@ -97,7 +97,7 @@ done:
 		uint32_t stop=UINT32_MAX;
 		mm_copy_to_user(mm,TEST_DATA,&stop,sizeof(stop));
 		mem_barrier();
-		int joined=task_join(reader,&code);
+		int joined=selftest_task_join(reader,&code);
 		if(!error)error=joined?joined:code;
 	}else if(reader)user_task_discard(reader);
 	exec_image_discard(&image);
@@ -120,7 +120,7 @@ static int execmem_selftest(void){
 		int error=task_bind_cpu(writer,first),code=0;
 		if(!error)error=task_start(writer);
 		if(error){ task_free(writer);return error; }
-		error=task_join(writer,&code);
+		error=selftest_task_join(writer,&code);
 		if(!error)error=code;
 		const char*name=mode==2?"kernel-write":mode==1?"pinned":"SMP";
 		log_info("execmem %s self test done: %u passed, %u failed",name,error?0:32,error?1:0);

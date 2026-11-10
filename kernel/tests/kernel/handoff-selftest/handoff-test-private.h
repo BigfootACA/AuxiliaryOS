@@ -42,7 +42,7 @@ extern bool handoff_user_start(handoff_user*user);
 extern bool handoff_user_start_probe(handoff_user*user,const uint8_t*probe,size_t code_size);
 extern void handoff_user_stop(handoff_user*user);
 extern uint32_t handoff_user_count(handoff_user*user);
-extern bool handoff_wait_counter(const uint32_t*counter,uint32_t previous,uint64_t milliseconds);
+extern bool handoff_wait_counter(const uint32_t*counter,uint32_t previous);
 extern void handoff_migration_timeout_test(void);
 extern void handoff_stopped_test(void);
 extern void handoff_mutex_test(void);

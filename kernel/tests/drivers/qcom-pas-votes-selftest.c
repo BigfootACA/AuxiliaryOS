@@ -119,7 +119,7 @@ static int fixture_init(struct vote_fixture*f){
 static int handover(struct vote_fixture*f){
 	__atomic_store_n(&f->pas.q6v5.handover_issued,true,__ATOMIC_RELEASE);
 	complete(&f->pas.q6v5.handover_event);
-	return wait_for_completion_timeout(&f->pas.q6v5.handover_done,2000);
+	return selftest_wait_completion(&f->pas.q6v5.handover_done);
 }
 
 static int probe_resources(device*dev){

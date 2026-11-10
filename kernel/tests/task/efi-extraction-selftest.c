@@ -31,13 +31,15 @@ static bool check(bool success,const char*description){
 static void destroy_domain(efi_domain*domain){
 	if(!domain)return;
 	(void)efi_domain_terminate(domain);
-	uint64_t deadline=timer_read_milliseconds()+3000;
 	efi_domain_info info={0};
-	do{
-		(void)efi_domain_query(domain,&info);
-		if(info.state==EFI_DOMAIN_DEAD)break;
-		task_msleep(1);
-	}while(timer_read_milliseconds()<deadline);
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when info.state==EFI_DOMAIN_DEAD",__FILE__,__LINE__);
+		do{
+			(void)efi_domain_query(domain,&info);
+			if(info.state==EFI_DOMAIN_DEAD)break;
+			task_msleep(1);
+		}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	check(info.state==EFI_DOMAIN_DEAD&&info.pages==info.free_pages&&!domain->regions,
 		"all extraction mappings, decoder state, producer pins and retained FV snapshots are released");
 	efi_domain_unref(domain);
@@ -100,9 +102,8 @@ done:
 
 static int removal_worker(void*context){
 	removal_work*work=context;
-	uint64_t deadline=timer_read_milliseconds()+10000;
 	work->result=EFI_TIMEOUT;
-	while(!__atomic_load_n(&work->stop,__ATOMIC_ACQUIRE)&&timer_read_milliseconds()<deadline){
+	selftest_wait_while(!__atomic_load_n(&work->stop,__ATOMIC_ACQUIRE)){
 		uintn_t address=0;
 		extraction_fixture_control control;
 		if(efi_protocol_first(work->domain,&control_guid,&address)==EFI_SUCCESS&&
@@ -160,12 +161,14 @@ static void native(const void*bytes,size_t size,extraction_native_kind kind){
 	}
 	task_put(pin);
 	if(kind==EXTRACTION_NATIVE_FAULT){
-		uint64_t deadline=timer_read_milliseconds()+3000;
-		do{
-			(void)efi_domain_query(domain,&after);
-			if(after.state==EFI_DOMAIN_DEAD)break;
-			task_msleep(1);
-		}while(timer_read_milliseconds()<deadline);
+		{
+			selftest_wait _do_wait=selftest_wait_begin("loop exit when after.state==EFI_DOMAIN_DEAD",__FILE__,__LINE__);
+			do{
+				(void)efi_domain_query(domain,&after);
+				if(after.state==EFI_DOMAIN_DEAD)break;
+				task_msleep(1);
+			}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+		}
 		check(after.state==EFI_DOMAIN_DEAD&&after.pages==after.free_pages&&!domain->regions,
 			"callback fault unwinds pending extraction, immutable snapshots and all Runtime mappings");
 	}else if(kind==EXTRACTION_NATIVE_NORMAL){

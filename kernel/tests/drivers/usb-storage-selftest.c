@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #define TAG "usb-storage-test"
+#include<kernel/tests/ipcbus-wait.h>
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>
@@ -113,7 +114,7 @@ static int test_port_start(storage_test_port*port,const char*name,usb_speed spee
 static usb_request*test_take(storage_test_port*port,unsigned index){
 	storage_test_ep*ep=&port->eps[index];
 	usb_request*req;
-	if(wait_for_completion_timeout(&ep->ready,2000))return NULL;
+	if(selftest_wait_completion(&ep->ready))return NULL;
 	spinlock_lock(&ep->lock);
 	req=ep->pending;
 	spinlock_unlock(&ep->lock);
@@ -331,14 +332,14 @@ static void test_bot(void){
 	if(!(req=test_take(port,1)))goto timeout;
 	memset(req->buf,0,512);test_complete(port,1,512);
 	check(bot_csw(port,2,512),"BOT direction mismatch drains OUT and reports phase error");
-	check(!wait_for_completion_timeout(&port->eps[0].halted,2000)&&
-		!wait_for_completion_timeout(&port->eps[1].halted,2000),"phase error requires reset recovery");
+	check(!selftest_wait_completion(&port->eps[0].halted)&&
+		!selftest_wait_completion(&port->eps[1].halted),"phase error requires reset recovery");
 	port->function.driver->set_configuration(&port->function,0);
 	check(!port->function.driver->set_configuration(&port->function,1),"BOT reconfiguration recovers after a phase error");
 	make_cbw(cbw,0,true,0);cbw[0]=0;
 	if(!bot_submit(port,cbw))goto timeout;
-	check(!wait_for_completion_timeout(&port->eps[0].halted,2000)&&
-		!wait_for_completion_timeout(&port->eps[1].halted,2000)&&
+	check(!selftest_wait_completion(&port->eps[0].halted)&&
+		!selftest_wait_completion(&port->eps[1].halted)&&
 		port->eps[0].ep.wedged&&port->eps[1].ep.wedged,"invalid CBW wedges both endpoints without a CSW");
 	port->function.driver->set_configuration(&port->function,0);
 	check(!port->function.driver->set_configuration(&port->function,1),"BOT can reconfigure after a bad CBW");
@@ -647,12 +648,12 @@ static void test_control(void){
 	ipcbus_write_key(&w,"path");ipcbus_write_string(&w,"/tmp/usb-storage-test.img");
 	ipcbus_write_map_end(&w);
 	r=ipcbus_writer_finish(&w,&data,&length);
-	if(!r)r=ipcbus_kconn_call(conn,STORAGE_BUS_PATH,"AddLun",data,length,
-		reply,sizeof(reply),&reply_length,&status,2000);
+	if(!r)r=selftest_wait_call(conn,STORAGE_BUS_PATH,"AddLun",data,length,
+		reply,sizeof(reply),&reply_length,&status,0);
 	check(!r&&!status&&storage_luns[2].used&&storage_luns[2].read_only,
 		"ipcbus AddLun defaults to read-only");
-	if(!r)r=ipcbus_kconn_call(conn,STORAGE_BUS_PATH,"RemoveLun",data,length,
-		reply,sizeof(reply),&reply_length,&status,2000);
+	if(!r)r=selftest_wait_call(conn,STORAGE_BUS_PATH,"RemoveLun",data,length,
+		reply,sizeof(reply),&reply_length,&status,0);
 	check(!r&&!status&&!storage_luns[2].used,"ipcbus RemoveLun releases the target");
 	ipcbus_writer_fini(&w);
 	ipcbus_kconn_destroy(conn);

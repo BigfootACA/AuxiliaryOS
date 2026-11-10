@@ -3,6 +3,7 @@
  * byte streaming, FIFO thresholds, loopback and bounded stopping. */
 
 #define TAG "virt-uart-test"
+#include<kernel/tests/ipcbus-wait.h>
 #include<kernel/virt/bus.h>
 #include<kernel/virt/device.h>
 #include<kernel/ipc/ipcbus.h>
@@ -72,7 +73,7 @@ static int call_files(uartvm*v,const char*name,
 	ipcbus_write_map_end(&w);
 	r=ipcbus_writer_finish(&w,&data,&len);
 	if(!r)r=ipcbus_kconn_call_files(v->conn,v->path,name,data,len,files,nfiles,
-		reply_words,sizeof(reply_words),&last_reply_len,&status,2000);
+		reply_words,sizeof(reply_words),&last_reply_len,&status,0);
 	ipcbus_writer_fini(&w);
 	return r?:status;
 }
@@ -97,8 +98,8 @@ static bool setup(uartvm*v,const char*name){
 	ipcbus_write_key(&w,"platform-generation");ipcbus_write_int(&w,1);
 	ipcbus_write_map_end(&w);
 	if(ipcbus_writer_finish(&w,&data,&len))return false;
-	if((status=ipcbus_kconn_call(v->conn,VIRT_BUS_ROOT,"Create",data,len,
-		reply_words,sizeof(reply_words),&last_reply_len,&status,2000))||status){
+	if((status=selftest_wait_call(v->conn,VIRT_BUS_ROOT,"Create",data,len,
+		reply_words,sizeof(reply_words),&last_reply_len,&status,0))||status){
 		ipcbus_writer_fini(&w);
 		return false;
 	}
@@ -123,7 +124,7 @@ static bool setup(uartvm*v,const char*name){
 		ipcbus_write_map_end(&w);
 		if(ipcbus_writer_finish(&w,&data,&len)||
 			ipcbus_kconn_call_files(v->conn,v->path,"Configure",data,len,own,1,
-				reply_words,sizeof(reply_words),&last_reply_len,&status,2000)||status){
+				reply_words,sizeof(reply_words),&last_reply_len,&status,0)||status){
 			ipcbus_writer_fini(&w);
 			return false;
 		}
@@ -228,7 +229,8 @@ static bool wait_bytes(file*fo,const void*want,size_t size){
 	uint8_t got[64];
 	size_t read=0;
 	size_t have=0;
-	for(unsigned i=0;i<200;i++){
+	selftest_wait_loop_state("UART file delivers the full expected payload",
+		"have=%zu expected=%zu",have,size){
 		uint32_t mask=file_poll(fo,NULL);
 		if(mask&(POLLERR|POLLHUP|POLLNVAL))return false;
 		if(mask&(POLLIN|POLLRDNORM)){
@@ -238,23 +240,20 @@ static bool wait_bytes(file*fo,const void*want,size_t size){
 		}
 		task_msleep(2);
 	}
-	return false;
 }
 
 static bool wait_rx(uartvm*v){
-	for(unsigned i=0;i<200;i++){
+	selftest_wait_loop_state("PL011 RX FIFO becomes nonempty","flags=%#x",read32(v,PL011_FR)){
 		if(!(read32(v,PL011_FR)&(1U<<4)))return true;
 		task_msleep(2);
 	}
-	return false;
 }
 
 static bool wait_rx_ns(uartvm*v){
-	for(unsigned i=0;i<200;i++){
+	selftest_wait_loop_state("NS16550 RX data becomes ready","line_status=%#x",(unsigned)ns_read(v,5,1)){
 		if(ns_read(v,5,1)&1U)return true;
 		task_msleep(2);
 	}
-	return false;
 }
 
 static unsigned fill_pipe(file*fo){
@@ -273,7 +272,7 @@ static unsigned fill_pipe(file*fo){
 static bool drain_pipe_burst(file*fo,unsigned filler,unsigned burst){
 	uint8_t buf[128];
 	unsigned fill=0,seen=0,total=0;
-	for(unsigned i=0;i<600&&total<filler+burst;i++){
+	selftest_wait_while(total<filler+burst){
 		uint32_t mask=file_poll(fo,NULL);
 		size_t got=0;
 		if(mask&(POLLERR|POLLHUP|POLLNVAL))return false;
@@ -359,7 +358,7 @@ static void pl011_test(void){
 	check(!file_write(v.in_write,"TQ",2,NULL),
 		"the host sends bytes for the receive interrupt");
 	check(wait_rx(&v),"the receive byte arrives");
-	task_msleep(30);
+	selftest_wait_while(!(read32(&v,PL011_RIS)&(1U<<6)))task_msleep(1);
 	value=read32(&v,PL011_RIS);
 	check((value&(1U<<4))!=0,"PL011 asserts the receive interrupt level");
 	check((value&(1U<<6))!=0,"PL011 latches the receive timeout");
@@ -432,8 +431,8 @@ static void ns16550_test(void){
 	ns_write(&v,2,1,0x41);
 	check(!file_write(v.in_write,"T",1,NULL),
 		"the host writes one byte below the receive threshold");
-	task_msleep(30);
-	uint32_t timeout_iir=ns_read(&v,2,1);
+	uint32_t timeout_iir;
+	selftest_wait_while(((timeout_iir=ns_read(&v,2,1))&0x0e)!=0x0c)task_msleep(1);
 	check((timeout_iir&0x0e)==0x0c,
 		"NS16550A raises the receive timeout source");
 	check(ns_read(&v,0,1)=='T',"the timed-out byte is still readable");

@@ -43,9 +43,15 @@ static bool enabled(unsigned line){
 	return __atomic_load_n(&line_enabled[line],__ATOMIC_ACQUIRE);
 }
 
+static bool wait_enabled(unsigned line){
+	selftest_wait_while(!enabled(line))task_msleep(1);
+	return true;
+}
+
 typedef struct sink{
 	irq_thread_ret answer;
-	unsigned sleep_ms;
+	bool hold,released;
+	unsigned entered;
 	unsigned runs;
 	// whether the line was masked while it ran
 	bool masked_while_running;
@@ -62,7 +68,9 @@ static void sink_thread(unsigned irq,void*arg){
 	sink*s=arg;
 	(void)irq;
 	s->masked_while_running=!enabled(s->line);
-	if(s->sleep_ms)task_msleep(s->sleep_ms);
+	__atomic_add_fetch(&s->entered,1,__ATOMIC_RELEASE);
+	(void)wait_queue_wake_all(&s->ran);
+	if(s->hold)(void)selftest_wait_event(&s->ran,__atomic_load_n(&s->released,__ATOMIC_ACQUIRE));
 	__atomic_add_fetch(&s->runs,1,__ATOMIC_ACQ_REL);
 	(void)wait_queue_wake_all(&s->ran);
 }
@@ -79,8 +87,43 @@ static bool raise(irq_domain*domain,unsigned line){
 	return handled;
 }
 
-static void sink_init(sink*s,unsigned line,irq_thread_ret answer,unsigned sleep_ms){
-	*s=(sink){.answer=answer,.sleep_ms=sleep_ms,.line=line,.ran=wait_queue_initiator("irq-thread-test")};
+static void sink_init(sink*s,unsigned line,irq_thread_ret answer,bool hold){
+	*s=(sink){.answer=answer,.hold=hold,.line=line,.ran=wait_queue_initiator("irq-thread-test")};
+}
+
+static void release_sink(sink*s){
+	__atomic_store_n(&s->released,true,__ATOMIC_RELEASE);
+	(void)wait_queue_wake_all(&s->ran);
+}
+
+typedef struct irq_remove_fixture{irq_thread*irq;bool done;}irq_remove_fixture;
+
+static int remove_irq(void*arg){
+	irq_remove_fixture*f=arg;
+	irq_free_threaded(f->irq);
+	__atomic_store_n(&f->done,true,__ATOMIC_RELEASE);
+	return 0;
+}
+
+static bool free_held_irq(irq_thread*irq,sink*s){
+	irq_remove_fixture fixture={.irq=irq};
+	task*worker=task_create_kernel_ex("irq-thread-remove",remove_irq,&fixture,TASK_PRIORITY_DEFAULT,false);
+	if(!worker||task_start(worker)){
+		if(worker)task_free(worker);
+		release_sink(s);
+		irq_free_threaded(irq);
+		return false;
+	}
+	selftest_wait_loop("IRQ removal worker sleeps or exits"){
+		sched_lock_acquire();
+		bool settled=worker->state==TASK_SLEEP||worker->state==TASK_ZOMBIE;
+		sched_lock_release();
+		if(settled)break;
+		task_msleep(1);
+	}
+	bool blocked=!__atomic_load_n(&fixture.done,__ATOMIC_ACQUIRE);
+	release_sink(s);
+	return !selftest_task_join(worker,NULL)&&blocked;
 }
 
 static int irq_thread_selftest(void){
@@ -94,51 +137,53 @@ static int irq_thread_selftest(void){
 		return EIO;
 	for(unsigned i=0;i<LINES;i++)if(!check(!irq_domain_create_mapping(domain,i,IRQ_TYPE_LEVEL_HIGH,&irq[i]),"its lines"))goto out;
 
-	sink_init(&a,0,IRQ_THREAD_WAKE,50);
+	sink_init(&a,0,IRQ_THREAD_WAKE,true);
 	t=irq_request_threaded(irq[0],sink_hard,sink_thread,&a,"irq-thread-test",TASK_PRIORITY_DEFAULT);
 	if(!check(t!=NULL,"a threaded interrupt is requested"))goto out;
 	check(enabled(0),"and its line enabled");
 	check(raise(domain,0)&&!enabled(0),"an interrupt is claimed, and the line masked");
-	check(!wait_event_timeout(&a.ran,runs(&a)==1,2000)&&a.masked_while_running,"the thread runs with it masked");
-	check(!wait_event_timeout(&a.ran,enabled(0),2000),"and unmasks it after");
+	release_sink(&a);
+	check(!selftest_wait_event(&a.ran,runs(&a)==1)&&a.masked_while_running,"the thread runs with it masked");
+	check(wait_enabled(0),"and unmasks it after");
 	a.answer=IRQ_THREAD_HANDLED;
 	check(raise(domain,0)&&enabled(0),"one the hard handler deals with is claimed, the line left as it is");
 	a.answer=IRQ_THREAD_NONE;
 	check(!raise(domain,0),"one that is not its device's is not");
-	task_msleep(100);
 	check(runs(&a)==1,"and neither wakes the thread");
 	a.answer=IRQ_THREAD_WAKE;
-	a.sleep_ms=200;
+	a.released=false;
 	check(raise(domain,0),"an interrupt for a thread that takes a while");
-	task_msleep(50);
-	irq_free_threaded(t);
-	check(runs(&a)==2&&!enabled(0),"freed while it runs, after it, the line masked with nobody on it");
+	(void)selftest_wait_event(&a.ran,__atomic_load_n(&a.entered,__ATOMIC_ACQUIRE)==2);
+	bool drained=free_held_irq(t,&a);
+	check(drained&&runs(&a)==2&&!enabled(0),"freed while it runs, after it, the line masked with nobody on it");
 
-	sink_init(&a,1,IRQ_THREAD_WAKE,300);
-	sink_init(&b,1,IRQ_THREAD_WAKE,50);
+	sink_init(&a,1,IRQ_THREAD_WAKE,true);
+	sink_init(&b,1,IRQ_THREAD_WAKE,false);
 	t=irq_request_threaded(irq[1],sink_hard,sink_thread,&a,"irq-thread-test-a",TASK_PRIORITY_DEFAULT);
 	u=irq_request_threaded(irq[1],sink_hard,sink_thread,&b,"irq-thread-test-b",TASK_PRIORITY_DEFAULT);
 	if(!check(t&&u,"two threaded interrupts on one line"))goto out;
 	check(raise(domain,1)&&!enabled(1),"an interrupt on it wakes both");
-	check(!wait_event_timeout(&b.ran,runs(&b)==1,2000)&&!enabled(1),"the quicker done, it stays masked");
-	check(!wait_event_timeout(&a.ran,runs(&a)==1,2000)&&!wait_event_timeout(&a.ran,enabled(1),2000),
+	check(!selftest_wait_event(&b.ran,runs(&b)==1)&&!enabled(1),"the quicker done, it stays masked");
+	release_sink(&a);
+	check(!selftest_wait_event(&a.ran,runs(&a)==1)&&wait_enabled(1),
 		"until the other is done too");
-	a.sleep_ms=300;
+	a.released=false;
 	check(raise(domain,1),"another interrupt on it");
-	task_msleep(50);
-	irq_free_threaded(t);
-	check(!wait_event_timeout(&b.ran,runs(&b)==2,2000)&&!wait_event_timeout(&b.ran,enabled(1),2000),
+	(void)selftest_wait_event(&a.ran,__atomic_load_n(&a.entered,__ATOMIC_ACQUIRE)==2);
+	drained=free_held_irq(t,&a);
+	check(drained&&!selftest_wait_event(&b.ran,runs(&b)==2)&&wait_enabled(1),
 		"one freed, the line is unmasked for the one left");
 	irq_free_threaded(u);
 
 	// one requested on a line another's thread holds masked leaves it masked, for that one to unmask
-	sink_init(&a,2,IRQ_THREAD_WAKE,300);
-	sink_init(&b,2,IRQ_THREAD_WAKE,0);
+	sink_init(&a,2,IRQ_THREAD_WAKE,true);
+	sink_init(&b,2,IRQ_THREAD_WAKE,false);
 	t=irq_request_threaded(irq[2],sink_hard,sink_thread,&a,"irq-thread-test-c",TASK_PRIORITY_DEFAULT);
 	if(!check(t!=NULL&&raise(domain,2)&&!enabled(2),"a line masked by its thread"))goto out;
 	u=irq_request_threaded(irq[2],sink_hard,sink_thread,&b,"irq-thread-test-d",TASK_PRIORITY_DEFAULT);
 	check(u!=NULL&&!enabled(2),"a second one requested on it meanwhile does not unmask it");
-	check(!wait_event_timeout(&a.ran,runs(&a)==1,2000)&&!wait_event_timeout(&a.ran,enabled(2),2000),
+	release_sink(&a);
+	check(!selftest_wait_event(&a.ran,runs(&a)==1)&&wait_enabled(2),
 		"the first done, it is unmasked");
 	irq_free_threaded(u);
 	irq_free_threaded(t);

@@ -437,14 +437,13 @@ static int scan_completion_test(void){
 	memcpy(hw->wiphy->perm_addr,"\x02\x03\x04\x05\x06\x07",6);
 	CHECK(!ieee80211_register_hw(hw));
 	CHECK(!scan_begin(hw,42));
-	task_msleep(10);
 	CHECK(scan_pending(hw));
 	ieee80211_scan_completed(hw,42,false);
-	for(unsigned i=0;i<250&&scan_pending(hw);i++)task_msleep(2);
+	selftest_wait_while(scan_pending(hw))task_msleep(2);
 	CHECK(!scan_pending(hw));
 	((struct scan_test_context*)hw->priv)->immediate=true;
 	CHECK(!scan_begin(hw,44));
-	for(unsigned i=0;i<250&&scan_pending(hw);i++)task_msleep(2);
+	selftest_wait_while(scan_pending(hw))task_msleep(2);
 	CHECK(!scan_pending(hw));
 	((struct scan_test_context*)hw->priv)->immediate=false;
 	CHECK(!scan_begin(hw,46));
@@ -452,7 +451,7 @@ static int scan_completion_test(void){
 	hw->wiphy->ops->abort_scan(hw->wiphy);
 	mutex_unlock(&hw->wiphy->lock);
 	ieee80211_scan_completed(hw,46,false);
-	task_msleep(10);
+	selftest_wait_while(scan_pending(hw))task_msleep(2);
 	CHECK(!scan_pending(hw)&&((struct scan_test_context*)hw->priv)->cancelled==1);
 out:
 	ieee80211_unregister_hw(hw),ieee80211_free_hw(hw);
@@ -559,7 +558,7 @@ static int radio_test(void){
 	CHECK(!queue_event(f,0x3001,36,scan,sizeof(scan))&&!radio_step(f)&&scan_pending(ar->hw));
 	scan[4]=htole32(0xa02b);
 	CHECK(!queue_event(f,0x3001,36,scan,sizeof(scan))&&!radio_step(f));
-	for(unsigned i=0;i<250&&scan_pending(ar->hw);i++)task_msleep(2);
+	selftest_wait_while(scan_pending(ar->hw))task_msleep(2);
 	CHECK(!scan_pending(ar->hw)&&!ar->scan_active);
 	CHECK(!radio_connect(f,ap)&&ar->associated&&f->creates==1&&f->associations==1);
 	CHECK(!netdev_set_up(ar->hw->wiphy->wdev->netdev,false)&&!radio_step(f));

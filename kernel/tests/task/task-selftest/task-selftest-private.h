@@ -18,6 +18,6 @@ extern void task_check(bool ok,const char*what);
 #define check task_check
 extern int worker_yield(void*arg);
 extern int read_counter(void);
-extern bool wait_task_gone(pid_t pid,uint64_t timeout_ms);
+extern bool wait_task_gone(pid_t pid);
 
 #endif

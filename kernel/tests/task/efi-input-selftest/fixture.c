@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #define TAG "efi-input-test"
+#include<kernel/tests/selftest.h>
 #include"input-test-private.h"
 
 static const char*const names[EFI_INPUT_TEST_DEVICE_COUNT]={
@@ -68,24 +69,26 @@ static int configure(input_dev*device,efi_input_test_device kind){
 }
 
 efi_input_device*efi_input_test_find(efi_domain*domain,uint64_t id,uint64_t generation){
-	uint64_t deadline=timer_read_milliseconds()+3000;
-	do{
-		efi_input_state*state=efi_provider_state(domain,EFI_PROVIDER_INPUT);
-		if(!state)return NULL;
-		mutex_lock_uninterruptible(&state->devices_lock);
-		efi_input_device*found=NULL;
-		bool current=state->inventory_generation!=UINT64_MAX&&state->inventory_generation>=generation;
-		if(current)for(list*l=list_first(state->devices);l;l=list_next(l)){
-			container_val(device,l,efi_input_device,node);
-			if(device->record.id==id&&device->present){
-				found=device;
-				break;
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when !state OR current",__FILE__,__LINE__);
+		do{
+			efi_input_state*state=efi_provider_state(domain,EFI_PROVIDER_INPUT);
+			if(!state)return NULL;
+			mutex_lock_uninterruptible(&state->devices_lock);
+			efi_input_device*found=NULL;
+			bool current=state->inventory_generation!=UINT64_MAX&&state->inventory_generation>=generation;
+			if(current)for(list*l=list_first(state->devices);l;l=list_next(l)){
+				container_val(device,l,efi_input_device,node);
+				if(device->record.id==id&&device->present){
+					found=device;
+					break;
+				}
 			}
-		}
-		mutex_unlock(&state->devices_lock);
-		if(current)return found;
-		task_msleep(1);
-	}while(timer_read_milliseconds()<deadline);
+			mutex_unlock(&state->devices_lock);
+			if(current)return found;
+			task_msleep(1);
+		}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	return NULL;
 }
 
@@ -141,8 +144,7 @@ void efi_input_test_destroy(efi_domain*domain){
 		!efi_domain_query(domain,&info)&&info.state==EFI_DOMAIN_DEAD&&info.free_pages==info.pages,
 		"input interfaces, owned stubs, readiness events and callbacks release all physical pages"
 	);
-	uint64_t deadline=timer_read_milliseconds()+5000;
-	while(__atomic_load_n(&domain->refs,__ATOMIC_ACQUIRE)!=1&&timer_read_milliseconds()<deadline)task_msleep(1);
+	selftest_wait_while(__atomic_load_n(&domain->refs,__ATOMIC_ACQUIRE)!=1)task_msleep(1);
 	efi_input_test_check(__atomic_load_n(&domain->refs,__ATOMIC_ACQUIRE)==1,"input worker and subscriptions do not retain a destroyed Runtime");
 	efi_domain_unref(domain);
 }
@@ -168,19 +170,21 @@ bool efi_input_test_settle(efi_input_test_context*context,efi_input_test_device 
 	uintn_t flags=spinlock_lock_irqsave(&device->event_lock);
 	uint64_t sequence=device->event_sequence;
 	spinlock_unlock_irqrestore(&device->event_lock,flags);
-	uint64_t deadline=timer_read_milliseconds()+3000;
-	do{
-		bool complete=true;
-		for(efi_input_test_runtime runtime=EFI_INPUT_TEST_A;runtime<EFI_INPUT_TEST_RUNTIME_COUNT;runtime++){
-			efi_input_device*view=context->views[runtime][kind];
-			if(!view)continue;
-			mutex_lock_uninterruptible(&view->lock);
-			complete&=view->sample.sequence>=sequence;
-			mutex_unlock(&view->lock);
-		}
-		if(complete)return true;
-		task_msleep(1);
-	}while(timer_read_milliseconds()<deadline);
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when complete",__FILE__,__LINE__);
+		do{
+			bool complete=true;
+			for(efi_input_test_runtime runtime=EFI_INPUT_TEST_A;runtime<EFI_INPUT_TEST_RUNTIME_COUNT;runtime++){
+				efi_input_device*view=context->views[runtime][kind];
+				if(!view)continue;
+				mutex_lock_uninterruptible(&view->lock);
+				complete&=view->sample.sequence>=sequence;
+				mutex_unlock(&view->lock);
+			}
+			if(complete)return true;
+			task_msleep(1);
+		}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	return efi_input_test_check(false,"input provider consumes every completed original event sequence");
 }
 

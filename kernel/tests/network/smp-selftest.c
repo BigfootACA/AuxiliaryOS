@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #define TAG "smp-test"
+#include<kernel/tests/ipcbus-wait.h>
 #include<kernel/bluetooth/smp.h>
 #include<kernel/bluetooth/hci_vhci.h>
 #include<kernel/ipc/ipcbus.h>
@@ -154,7 +155,7 @@ static int call(ipcbus_kconn*bus,struct hci_conn*conn,const char*name,bool confi
 	ipcbus_write_key(&w,confirm?"Accept":"MITM");ipcbus_write_bool(&w,confirm||mitm);
 	ipcbus_write_map_end(&w);
 	int r=ipcbus_writer_finish(&w,&data,&len);
-	if(!r)r=ipcbus_kconn_call(bus,conn->hdev->path,name,data,len,reply,sizeof(reply),&outlen,&status,5000);
+	if(!r)r=selftest_wait_call(bus,conn->hdev->path,name,data,len,reply,sizeof(reply),&outlen,&status,0);
 	ipcbus_writer_fini(&w);return r?:status<0?-status:status;
 }
 
@@ -193,7 +194,7 @@ static void test_pair(bool classic,bool corrupt,unsigned mode){
 		else check(conn->smp&&conn->smp->phase==SMP_WAIT_USER&&!t->encrypted,"LE Secure Connections waits for numeric confirmation");
 		check(!call(bus,conn,"UserConfirmReply",true,true),"the agent confirms through the same root-only ipcbus interface");
 	}
-	check(!wait_for_completion_timeout(&t->encryption_sent,2000),"the controller receives the encryption request before checking completion");
+	check(!selftest_wait_completion(&t->encryption_sent),"the controller receives the encryption request before checking completion");
 	drain(t->hdev);
 	if(!conn->encrypted)log_error("pairing state: mode=%u classic=%u phase=%u rounds=%u dhchecks=%u",mode,classic,
 		conn->smp?conn->smp->phase:0,t->round,t->dhchecks);
@@ -203,7 +204,7 @@ static void test_pair(bool classic,bool corrupt,unsigned mode){
 		"verified pairing retains the association's achieved authentication level");
 	if(noauth){
 		uint64_t reply[128];size_t outlen=0;int status=0;bool auth=true;
-		int r=ipcbus_kconn_call(bus,t->hdev->path,"GetKeys",NULL,0,reply,sizeof(reply),&outlen,&status,1000);
+		int r=selftest_wait_call(bus,t->hdev->path,"GetKeys",NULL,0,reply,sizeof(reply),&outlen,&status,0);
 		ipcbus_view keys=ipcbus_view_root(reply,outlen,NULL);
 		bool valid=!r&&!status&&ipcbus_view_count(keys)==1&&
 			ipcbus_view_bool(ipcbus_view_get(ipcbus_view_at(keys,0),"Authenticated"),&auth);
@@ -219,13 +220,13 @@ static void test_pair(bool classic,bool corrupt,unsigned mode){
 		ipcbus_writer_init(&w,NULL,0);ipcbus_write_map_begin(&w);
 		ipcbus_write_key(&w,"Address");ipcbus_write_string(&w,address);ipcbus_write_key(&w,"AddressType");ipcbus_write_int(&w,1);
 		ipcbus_write_key(&w,"LE");ipcbus_write_bool(&w,true);ipcbus_write_map_end(&w);ipcbus_writer_finish(&w,&input,&len);
-		int r=ipcbus_kconn_call(bus,t->hdev->path,"ResolveAddress",input,len,reply,sizeof(reply),&outlen,&status,1000);
+		int r=selftest_wait_call(bus,t->hdev->path,"ResolveAddress",input,len,reply,sizeof(reply),&outlen,&status,0);
 		bool bonded=false;if(!r)ipcbus_view_bool(ipcbus_view_get(ipcbus_view_root(reply,outlen,NULL),"Bonded"),&bonded);
 		check(!r&&!status&&bonded,"IRK resolution recognizes a rotated private address through ipcbus");ipcbus_writer_fini(&w);
 		hci_conn_del(t->hdev,t->handle);drain(t->hdev);hci_conn_put(conn);conn=NULL;
 		if(!hci_conn_complete_ext(t->hdev,t->handle,&rpa,true,1,0))conn=hci_conn_lookup_handle(t->hdev,t->handle);
 		completion_reinit(&t->encryption_sent);
-		check(conn&&!call(bus,conn,"Pair",false,true)&&!wait_for_completion_timeout(&t->encryption_sent,1000),
+		check(conn&&!call(bus,conn,"Pair",false,true)&&!selftest_wait_completion(&t->encryption_sent),
 			"a reconnected private-address link restores the saved LTK without a new pairing exchange");drain(t->hdev);
 		check(conn&&conn->encrypted&&conn->authenticated&&!conn->smp&&t->encrypted==2,"restored encryption preserves the bond authentication level");
 	}

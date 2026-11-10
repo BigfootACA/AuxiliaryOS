@@ -238,7 +238,7 @@ static void test_rcu(void){
 	list_add_tail_rcu(&t.node,&t.list);
 	task*reader=start_task("rcu-reader",rcu_reader,&t);
 	if(!check(reader!=NULL,"start preemptible RCU reader"))return;
-	check(!wait_for_completion_timeout(&t.entered,2000),"reader holds the published list node");
+	check(!selftest_wait_completion(&t.entered),"reader holds the published list node");
 	list_del_rcu(&t.node);
 	call_rcu(&t.reclaim,rcu_reclaim);
 	check(list_empty(&t.list)&&!__atomic_load_n(&t.callbacks,__ATOMIC_ACQUIRE),
@@ -246,7 +246,7 @@ static void test_rcu(void){
 	complete(&t.proceed);
 	check(!task_join(reader,NULL),"join RCU reader before destroying its state");
 	check(t.reader_good,"nested readers retain removed links until the outer unlock");
-	check(!wait_for_completion_timeout(&t.done,2000),"callback can queue another callback");
+	check(!selftest_wait_completion(&t.done),"callback can queue another callback");
 	rcu_barrier();
 	check(t.callbacks==2,"barrier drains callbacks after a real grace period");
 	struct list_head replacement,*pos;
@@ -264,7 +264,7 @@ static void test_rcu(void){
 	rcu_read_lock();
 	task*sync=start_task("rcu-sync",rcu_synchronizer,&t);
 	if(check(sync!=NULL,"start a concurrent grace-period waiter")){
-		check(!wait_for_completion_timeout(&t.entered,2000),"grace-period waiter starts");
+		check(!selftest_wait_completion(&t.entered),"grace-period waiter starts");
 		check(wait_for_completion_timeout(&t.done,20)==ETIMEDOUT,
 			"synchronize cannot finish while an older reader is active");
 	}

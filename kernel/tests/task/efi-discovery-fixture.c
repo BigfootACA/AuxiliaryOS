@@ -1,12 +1,12 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
+#include<kernel/tests/selftest.h>
 #include"efi-discovery-selftest-private.h"
 #include<stdio.h>
 #undef TAG
 #define TAG "efi-discovery-test"
 
 #define EFI_DISCOVERY_TEST_MAJOR 248U
-#define EFI_DISCOVERY_TEST_TIMEOUT_MS 5000U
 
 static int discovery_submit(gendisk*disk,bio*request){
 	efi_discovery_test_disk*fixture=container_of(disk->private,efi_discovery_test_disk,storage);
@@ -97,13 +97,15 @@ fail:
 int efi_discovery_test_disk_destroy(efi_discovery_test_disk*fixture){
 	if(!fixture)return 0;
 	efi_discovery_test_gate_release(fixture);
-	uint64_t deadline=timer_read_milliseconds()+EFI_DISCOVERY_TEST_TIMEOUT_MS;
 	int r;
-	do{
-		r=del_disk(&fixture->storage.disk);
-		if(r!=EBUSY)break;
-		task_msleep(1);
-	}while(timer_read_milliseconds()<deadline);
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when r!=EBUSY",__FILE__,__LINE__);
+		do{
+			r=del_disk(&fixture->storage.disk);
+			if(r!=EBUSY)break;
+			task_msleep(1);
+		}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	if(r)return r;
 	fat_test_disk_destroy(&fixture->storage);
 	free(fixture);
@@ -134,14 +136,16 @@ void efi_discovery_test_gate_release(efi_discovery_test_disk*fixture){
 }
 
 bool efi_discovery_test_gate_wait(efi_discovery_test_disk*fixture){
-	uint64_t deadline=timer_read_milliseconds()+EFI_DISCOVERY_TEST_TIMEOUT_MS;
-	do{
-		spinlock_lock(&fixture->lock);
-		bool entered=fixture->gate_entered;
-		spinlock_unlock(&fixture->lock);
-		if(entered)return true;
-		task_msleep(1);
-	}while(timer_read_milliseconds()<deadline);
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when entered",__FILE__,__LINE__);
+		do{
+			spinlock_lock(&fixture->lock);
+			bool entered=fixture->gate_entered;
+			spinlock_unlock(&fixture->lock);
+			if(entered)return true;
+			task_msleep(1);
+		}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	return false;
 }
 
@@ -190,39 +194,39 @@ bool efi_discovery_test_contract(efi_domain*domain,discovery_contract*contract,u
 }
 
 bool efi_discovery_test_observed(efi_domain*domain,unsigned wanted,discovery_contract*contract){
-	uint64_t deadline=timer_read_milliseconds()+EFI_DISCOVERY_TEST_TIMEOUT_MS;
-	do{
-		if(efi_discovery_test_contract(domain,contract,NULL)&&contract->observed_volumes>=wanted)return true;
-		if(!efi_event_live(domain))return false;
-		task_msleep(1);
-	}while(timer_read_milliseconds()<deadline);
-	log_error(
-		"Runtime %"FMT_U64" discovery timeout: observed %u/%u events %u notified %u ignored %u errors %u status 0x%"FMT_HN" state %u",
-		domain->id,contract->observed_volumes,wanted,contract->callback_events,contract->notified_handles,contract->ignored_volumes,
-		contract->callback_errors,(uintn_t)contract->last_status,(unsigned)contract->state
-	);
-	return false;
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when efi_discovery_test_contract(domain,contract,NULL)&&contract->observed_volumes>=wanted OR !efi_event_live(domain)",__FILE__,__LINE__);
+		do{
+			if(efi_discovery_test_contract(domain,contract,NULL)&&contract->observed_volumes>=wanted)return true;
+			if(!efi_event_live(domain))return false;
+			task_msleep(1);
+		}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 }
 
 bool efi_discovery_test_state(efi_domain*domain,efi_domain_state wanted){
-	uint64_t deadline=timer_read_milliseconds()+EFI_DISCOVERY_TEST_TIMEOUT_MS;
-	do{
-		efi_domain_info info;
-		if(!efi_domain_query(domain,&info)&&info.state==wanted)return true;
-		task_msleep(1);
-	}while(timer_read_milliseconds()<deadline);
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when !efi_domain_query(domain,&info)&&info.state==wanted",__FILE__,__LINE__);
+		do{
+			efi_domain_info info;
+			if(!efi_domain_query(domain,&info)&&info.state==wanted)return true;
+			task_msleep(1);
+		}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	return false;
 }
 
 bool efi_discovery_test_idle(efi_domain*domain){
-	uint64_t deadline=timer_read_milliseconds()+EFI_DISCOVERY_TEST_TIMEOUT_MS;
-	do{
-		spinlock_lock(&domain->event_lock);
-		bool empty=!domain->dispatcher_present&&!domain->callback_active;
-		spinlock_unlock(&domain->event_lock);
-		if(empty)return true;
-		task_msleep(1);
-	}while(timer_read_milliseconds()<deadline);
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when empty",__FILE__,__LINE__);
+		do{
+			spinlock_lock(&domain->event_lock);
+			bool empty=!domain->dispatcher_present&&!domain->callback_active;
+			spinlock_unlock(&domain->event_lock);
+			if(empty)return true;
+			task_msleep(1);
+		}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	return false;
 }
 
@@ -251,10 +255,12 @@ task*efi_discovery_test_job_start(efi_discovery_test_job*job){
 }
 
 bool efi_discovery_test_job_wait(efi_discovery_test_job*job){
-	uint64_t deadline=timer_read_milliseconds()+EFI_DISCOVERY_TEST_TIMEOUT_MS;
-	do{
-		if(__atomic_load_n(&job->done,__ATOMIC_ACQUIRE))return true;
-		task_msleep(1);
-	}while(timer_read_milliseconds()<deadline);
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when __atomic_load_n(&job->done,__ATOMIC_ACQUIRE)",__FILE__,__LINE__);
+		do{
+			if(__atomic_load_n(&job->done,__ATOMIC_ACQUIRE))return true;
+			task_msleep(1);
+		}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	return false;
 }

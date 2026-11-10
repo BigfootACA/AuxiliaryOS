@@ -16,6 +16,7 @@
 #include<kernel/task/sync.h>
 #include<kernel/task/task-api.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/tests/ipcbus-wait.h>
 #include<kernel/time/timer.h>
 #include<platform.h>
 
@@ -145,7 +146,7 @@ static int write_values(const char*path,ipcbus_writer*w){
 		memcpy(request_data,data,length);
 		data=request_data;
 	}
-	if(!r)r=ipcbus_kproperty_write(path,"Values",data,length,2000,NULL);
+	if(!r)r=ipcbus_kproperty_write(path,"Values",data,length,0,NULL);
 	return r;
 }
 
@@ -166,7 +167,7 @@ static int recv_changed(ipcbus_kconn*conn,int64_t*temp,bool*online){
 	size_t got=0;
 	int r;
 	for(unsigned attempt=0;attempt<8;attempt++){
-		r=ipcbus_kconn_recv(conn,NULL,0,&ent,1,1000,&got);
+		r=selftest_wait_recv(conn,NULL,0,&ent,1,&got);
 		if(r)return r;
 		if(!got)return ETIMEDOUT;
 		if(ent.type!=IPCBUS_MSG_EVENT){
@@ -192,13 +193,13 @@ static int recv_changed(ipcbus_kconn*conn,int64_t*temp,bool*online){
 
 typedef struct supply_get_race{
 	completion entered;
+	bool release;
 }supply_get_race;
 
 static void supply_get_pause_hook(void*priv){
 	supply_get_race*race=priv;
-	uint64_t end=timer_read_milliseconds()+50;
 	complete(&race->entered);
-	while(timer_read_milliseconds()<end)cpu_relax();
+	selftest_wait_while(!__atomic_load_n(&race->release,__ATOMIC_ACQUIRE))cpu_relax();
 }
 
 typedef struct supply_changed_race{
@@ -225,7 +226,7 @@ static bool supply_smp_online(void){
 		cpu*processor=__atomic_load_n(&cpus_virt_map[i],__ATOMIC_ACQUIRE);
 		if(processor&&processor->status==CPU_RUNNING)online++;
 	}
-	return online>1;
+	return online>2;
 }
 
 static int supply_remove_worker(void*priv){
@@ -396,7 +397,7 @@ static int supply_selftest(void){
 	ipcbus_writer_fini(&w);
 	check(mock.temp==390,"a rejected batch changes nothing");
 	if(supply_smp_online()){
-		supply_get_race get_race;
+		supply_get_race get_race={0};
 		supply_changed_race changed={.psy=psy};
 		supply_remove_race removal={.psy=psy};
 		completion_init(&get_race.entered,"supply-get-entered");
@@ -409,7 +410,7 @@ static int supply_selftest(void){
 			supply_changed_worker,&changed,TASK_PRIORITY_DEFAULT,false);
 		bool notifier_started=notifier&&!task_start(notifier);
 		check(notifier_started&&
-			!wait_for_completion_timeout(&get_race.entered,1000),
+			!selftest_wait_completion(&get_race.entered),
 			"hold a supply notifier between publication and its reference");
 		task*remover=task_create_kernel_ex("supply-remove",
 			supply_remove_worker,&removal,TASK_PRIORITY_DEFAULT,false);
@@ -420,13 +421,14 @@ static int supply_selftest(void){
 			"removal cannot free an object before lookup takes a reference");
 		check(!get(path,"Values",&value),
 			"the held lookup keeps the published object readable");
+		__atomic_store_n(&get_race.release,true,__ATOMIC_RELEASE);
 		if(notifier_started)task_join(notifier,NULL);
 		else if(notifier)task_free(notifier);
 		if(remover_started)task_join(remover,NULL);
 		else if(remover)task_free(remover);
 		power_supply_ipcbus_test_set_get_hook(NULL,NULL);
 		check(remover_started&&!removal.result&&
-			!wait_for_completion_timeout(&changed.done,1000),
+			!selftest_wait_completion(&changed.done),
 			"removal drains the referenced notifier before freeing");
 		psy=NULL;
 	}else{

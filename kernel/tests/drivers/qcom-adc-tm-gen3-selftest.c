@@ -252,7 +252,7 @@ static void test_threaded_irqs(device*provider,tm_sim*sim,qcom_pmic_adc_tm_chann
 	completion_reinit(&sim->notified);
 	sim->regs[0][TM_TM_LOW_STS]=BIT(1);
 	check(tm_raise(domain,0),"a shared interrupt wakes the low-threshold thread");
-	r=wait_for_completion_timeout(&sim->notified,2000);
+	r=selftest_wait_completion(&sim->notified);
 	check(!r&&sim->notifications==1&&sim->notified_channel==0x100&&sim->notify_masked&&
 		tm_clear_sequence(sim,0,TM_TM_HIGH_STS_CLR,0,BIT(1)),
 		"the real low-threshold thread clears the request before its channel callback");
@@ -260,7 +260,7 @@ static void test_threaded_irqs(device*provider,tm_sim*sim,qcom_pmic_adc_tm_chann
 	completion_reinit(&sim->notified);
 	sim->regs[1][TM_TM_HIGH_STS]=BIT(0);
 	check(tm_raise(domain,1),"a second-SDAM interrupt wakes the high-threshold thread");
-	r=wait_for_completion_timeout(&sim->notified,2000);
+	r=selftest_wait_completion(&sim->notified);
 	check(!r&&sim->notifications==2&&sim->notified_channel==0x107&&sim->notify_masked&&
 		tm_clear_sequence(sim,1,TM_TM_HIGH_STS_CLR,BIT(0),0),
 		"the real high-threshold thread clears the request before its channel callback");

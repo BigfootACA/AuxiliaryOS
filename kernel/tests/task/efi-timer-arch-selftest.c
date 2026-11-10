@@ -31,12 +31,14 @@ static void cleanup(efi_domain*domain){
 	efi_timer_state*state=state_get(domain);
 	(void)efi_domain_terminate(domain);
 	efi_domain_info info={0};
-	uint64_t deadline=timer_read_milliseconds()+3000;
-	do{
-		(void)efi_domain_query(domain,&info);
-		if(info.state==EFI_DOMAIN_DEAD)break;
-		task_msleep(1);
-	}while(timer_read_milliseconds()<deadline);
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when info.state==EFI_DOMAIN_DEAD",__FILE__,__LINE__);
+		do{
+			(void)efi_domain_query(domain,&info);
+			if(info.state==EFI_DOMAIN_DEAD)break;
+			task_msleep(1);
+		}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	check(
 		info.state==EFI_DOMAIN_DEAD&&info.pages==info.free_pages&&!domain->regions,
 		"Timer Runtime teardown frees source pages, mappings and image references"
@@ -97,12 +99,14 @@ static void peer_pin(efi_domain*domain){
 	int written=mm_copy_to_user(domain->mm,address+offsetof(timer_fixture_control,phase),&phase,sizeof(phase));
 	if(!check(!written,"request an actual running IRQ callback"))return;
 	timer_fixture_control control={0};
-	uint64_t deadline=timer_read_milliseconds()+2000;
-	do{
-		(void)mm_copy_from_user(domain->mm,&control,address,sizeof(control));
-		if(control.entered)break;
-		task_msleep(1);
-	}while(timer_read_milliseconds()<deadline);
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when control.entered",__FILE__,__LINE__);
+		do{
+			(void)mm_copy_from_user(domain->mm,&control,address,sizeof(control));
+			if(control.entered)break;
+			task_msleep(1);
+		}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	if(!check(control.entered,"the producer really enters a held IRQ before starting its unload peer"))return;
 	char*argv[]={"/efi/timer-arch-peer.efi",NULL};
 	task*peer=user_task_create_format_args("timer-peer",argv[0],argv,NULL,"efi-arm64",efi_domain_ref(domain),release);
@@ -181,14 +185,16 @@ static void native(bool fault,bool resident){
 	);
 	task_put(pin);
 	if(!fault&&!resident){
-		uint64_t deadline=timer_read_milliseconds()+3000;
 		bool dispatcher=true;
-		do{
-			spinlock_lock(&domain->event_lock);
-			dispatcher=domain->dispatcher_present;
-			spinlock_unlock(&domain->event_lock);
-			if(dispatcher)task_msleep(1);
-		}while(dispatcher&&timer_read_milliseconds()<deadline);
+		{
+			selftest_wait _do_wait=selftest_wait_begin("loop exit: if(dispatcher)task_msleep(1);",__FILE__,__LINE__);
+			do{
+				spinlock_lock(&domain->event_lock);
+				dispatcher=domain->dispatcher_present;
+				spinlock_unlock(&domain->event_lock);
+				if(dispatcher)task_msleep(1);
+			}while(((dispatcher) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+		}
 		efi_domain_info after={0};
 		(void)efi_domain_query(domain,&after);
 		check(
@@ -198,14 +204,16 @@ static void native(bool fault,bool resident){
 	}
 	if(resident){
 		timer_fixture_control control={0};
-		uint64_t deadline=timer_read_milliseconds()+2000;
-		do{
-			uintn_t address=0;
-			if(efi_protocol_first(domain,&driver_guid,&address)==EFI_SUCCESS)
-				(void)mm_copy_from_user(domain->mm,&control,address,sizeof(control));
-			if(control.count>=2)break;
-			task_msleep(1);
-		}while(timer_read_milliseconds()<deadline);
+		{
+			selftest_wait _do_wait=selftest_wait_begin("loop exit when control.count>=2",__FILE__,__LINE__);
+			do{
+				uintn_t address=0;
+				if(efi_protocol_first(domain,&driver_guid,&address)==EFI_SUCCESS)
+					(void)mm_copy_from_user(domain->mm,&control,address,sizeof(control));
+				if(control.count>=2)break;
+				task_msleep(1);
+			}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+		}
 		mutex_lock_uninterruptible(&domain->lock);
 		bool background=!domain->active;
 		mutex_unlock(&domain->lock);

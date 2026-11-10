@@ -66,11 +66,9 @@ static bool b10_task_state(task*t,enum task_state state){
 	return matches;
 }
 
-static bool b10_wait_state(task*t,enum task_state state,uint64_t timeout_ms){
-	uint64_t deadline=timer_read_milliseconds()+timeout_ms;
-	for(;;){
+static bool b10_wait_state(task*t,enum task_state state){
+	selftest_wait_loop_state("task reaches its expected scheduler state","expected_state=%u matches=0",(unsigned)state){
 		if(b10_task_state(t,state))return true;
-		if(timer_read_milliseconds()>=deadline)return false;
 		task_msleep(1);
 	}
 }
@@ -357,14 +355,14 @@ static int b10_sigcont_test(void){
 		task_free(worker);
 		return EIO;
 	}
-	if(wait_for_completion_timeout(&state.ready,1000)){
+	if(selftest_wait_completion(&state.ready)){
 		failures++;
 		log_error("FAIL: SIGCONT worker did not start");
 		goto cleanup;
 	}
 	signal_send(worker,SIGCONT,SI_KERNEL,0);
 	complete(&state.proceed);
-	if(wait_for_completion_timeout(&state.done,100)){
+	if(selftest_wait_completion(&state.done)){
 		failures++;
 		log_error("FAIL: SIGCONT is not retained until the stop is delivered");
 		signal_send(worker,SIGCONT,SI_KERNEL,0);
@@ -439,8 +437,8 @@ static int b10_kill_pid_test(void){
 	}
 	sibling_started=true;
 	__atomic_store_n(&state.allow_exit,true,__ATOMIC_RELEASE);
-	if(wait_for_completion_timeout(&state.ready,1000)||
-		!b10_wait_state(leader,TASK_ZOMBIE,1000)){
+	if(selftest_wait_completion(&state.ready)||
+		!b10_wait_state(leader,TASK_ZOMBIE)){
 		failures++;
 		log_error("FAIL: process leader did not become a zombie");
 		goto cleanup;
@@ -517,8 +515,8 @@ static int b10_waitid_test(void){
 	}
 	sibling_started=true;
 	__atomic_store_n(&exit_state.allow_exit,true,__ATOMIC_RELEASE);
-	if(wait_for_completion_timeout(&exit_state.ready,1000)||
-		!b10_wait_state(leader,TASK_ZOMBIE,1000)){
+	if(selftest_wait_completion(&exit_state.ready)||
+		!b10_wait_state(leader,TASK_ZOMBIE)){
 		failures++;
 		log_error("FAIL: waitid child leader did not become a zombie");
 		goto out;
@@ -529,13 +527,13 @@ static int b10_waitid_test(void){
 		goto out;
 	}
 	waiter_started=true;
-	task_msleep(20);
+	b10_wait_state(waiter,TASK_SLEEP);
 	signal_send(waiter,SIGKILL,SI_KERNEL,0);
-	if(wait_for_completion_timeout(&wait_state.done,100)){
+	if(selftest_wait_completion(&wait_state.done)){
 		failures++;
 		log_error("FAIL: waitid does not sleep or react to a signal while threads remain");
 		signal_send(sibling,SIGKILL,SI_KERNEL,0);
-		wait_for_completion_timeout(&wait_state.done,1000);
+		selftest_wait_completion(&wait_state.done);
 	}
 	if(wait_state.result!=-EINTR){
 		failures++;
@@ -629,8 +627,8 @@ static int b10_waitid_collect_test(void){
 	}
 	sibling_started=true;
 	__atomic_store_n(&exit_state.allow_exit,true,__ATOMIC_RELEASE);
-	if(wait_for_completion_timeout(&exit_state.ready,1000)||
-		!b10_wait_state(leader,TASK_ZOMBIE,1000)){
+	if(selftest_wait_completion(&exit_state.ready)||
+		!b10_wait_state(leader,TASK_ZOMBIE)){
 		failures++;
 		log_error("FAIL: waitid collection leader did not become a zombie");
 		goto out;
@@ -641,8 +639,11 @@ static int b10_waitid_collect_test(void){
 		goto out;
 	}
 	collector_started=true;
-	task_msleep(20);
-	if(!wait_for_completion_timeout(&wait_state.done,100)){
+	b10_wait_state(collector,TASK_SLEEP);
+	uintn_t flags=spinlock_lock_irqsave(&wait_state.done.lock);
+	bool early=wait_state.done.all||wait_state.done.done;
+	spinlock_unlock_irqrestore(&wait_state.done.lock,flags);
+	if(early){
 		failures++;
 		log_error("FAIL: waitid returns %d while a zombie leader still has a thread",
 			wait_state.result);
@@ -652,7 +653,7 @@ static int b10_waitid_collect_test(void){
 		log_error("FAIL: waitid WNOHANG reports a group with a live thread");
 	}else b10_passed++;
 	__atomic_store_n(&exit_state.stop_sibling,true,__ATOMIC_RELEASE);
-	if(wait_for_completion_timeout(&wait_state.done,1000)){
+	if(selftest_wait_completion(&wait_state.done)){
 		failures++;
 		log_error("FAIL: waitid does not collect after the final thread exits");
 	}else if(wait_state.result||wait_state.info.child.si_pid!=leader_pid){
@@ -765,7 +766,7 @@ static int b10_waitid_nohang_test(void){
 		goto out;
 	}
 	waiter_started=true;
-	if(wait_for_completion_timeout(&state.done,1000)){
+	if(selftest_wait_completion(&state.done)){
 		failures++;
 		log_error("FAIL: waitid WNOHANG waits for a zombie still on a CPU");
 	}else if(state.result||!state.reaped){

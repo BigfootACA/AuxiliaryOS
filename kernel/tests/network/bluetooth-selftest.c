@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #define TAG "bluetooth-test"
+#include<kernel/tests/ipcbus-wait.h>
 #include<defines.h>
 #include<errno.h>
 #include<kernel/bluetooth/hci_vhci.h>
@@ -45,7 +46,7 @@ static int bus_call(ipcbus_kconn*c,const char*path,const char*method,const bool*
 	int status=0,r;
 	ipcbus_writer_init(&w,input,sizeof(input));
 	if(argument){ipcbus_write_bool(&w,*argument);ipcbus_writer_finish(&w,&data,&len);}
-	r=ipcbus_kconn_call(c,path,method,data,len,output,sizeof(output),&reply_len,&status,5000);
+	r=selftest_wait_call(c,path,method,data,len,output,sizeof(output),&reply_len,&status,0);
 	ipcbus_writer_fini(&w);
 	return r?r:status<0?-status:status;
 }
@@ -165,7 +166,7 @@ static void test_credit(struct hci_dev*hdev,struct script*script,bool closing){
 	task*t=task_create_kernel_ex("hci-credit-test",command_task,&w,TASK_PRIORITY_DEFAULT,false);
 	if(!check(t!=NULL,"create a command-credit waiter"))return;
 	if(!check(!task_start(t),"start command-credit waiter")){task_free(t);return;}
-	check(!wait_for_completion_timeout(&w.entered,1000)&&wait_for_completion_timeout(&w.done,20)==ETIMEDOUT&&
+	check(!selftest_wait_completion(&w.entered)&&wait_for_completion_timeout(&w.done,20)==ETIMEDOUT&&
 		__atomic_load_n(&script->commands,__ATOMIC_RELAXED)==commands,"commands wait for controller credits without transmitting early");
 	if(closing){
 		check(!hci_set_powered(hdev,false),"shutdown cancels a command blocked on zero credits");

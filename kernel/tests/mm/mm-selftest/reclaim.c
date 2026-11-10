@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include<kernel/tests/selftest.h>
 #include "mm-selftest-private.h"
 #include <kernel/mm/shmem.h>
 #include <kernel/mm/mempolicy.h>
@@ -21,7 +22,6 @@ void test_shared_mm_reclaim_pin(void){
 	mm_struct*mm=NULL,*held=NULL;
 	task*a=NULL,*b=NULL,*c=NULL;
 	uintn_t base=0x38800000;
-	uint64_t deadline;
 	unsigned char in=0x6d,out=0;
 	bool pending=false,c_started=false;
 	int join_a,join_b,join_c;
@@ -49,11 +49,9 @@ void test_shared_mm_reclaim_pin(void){
 		check(false,"start tasks sharing an address space for reclaim");
 		goto out;
 	}
-	deadline=timer_read_milliseconds()+1000;
-	while((!__atomic_load_n(&reclaim_workers_started[0],__ATOMIC_ACQUIRE)||
-			!__atomic_load_n(&reclaim_workers_started[1],__ATOMIC_ACQUIRE))&&
-			timer_read_milliseconds()<deadline)task_yield();
-	while(!(held=task_mm_reclaim_begin(a))&&timer_read_milliseconds()<deadline)task_yield();
+	selftest_wait_while((!__atomic_load_n(&reclaim_workers_started[0],__ATOMIC_ACQUIRE)||
+			!__atomic_load_n(&reclaim_workers_started[1],__ATOMIC_ACQUIRE)))task_yield();
+	selftest_wait_while(!(held=task_mm_reclaim_begin(a)))task_yield();
 	check(held==mm&&mm->reclaiming&&a->mm_reclaiming&&b->mm_reclaiming,"reclaim pins every task sharing one address space");
 	if(held){
 		c_started=task_start(c)==0;
@@ -439,7 +437,7 @@ static int fault_fixture_read(file*fo,void*buffer,size_t length,size_t*reads,off
 	memset(buffer,data?data->value:0xa5,length);
 	if(data&&data->entered){
 		complete(data->entered);
-		if((r=wait_for_completion(data->release)))return r;
+		if((r=selftest_completion_wait(data->release,"private fault read release",__FILE__,__LINE__)))return r;
 	}else task_msleep(20);
 	*reads=length;
 	if(pos)*pos+=length;
@@ -657,7 +655,7 @@ void test_private_file_fault_recovery(void){
 		goto out;
 	}
 	/* Keep the original read in flight until the replacement is installed. */
-	if(wait_for_completion(&read_entered)){
+	if(selftest_completion_wait(&read_entered,"original private read enters",__FILE__,__LINE__)){
 		check(false,"wait for the original private read");
 		goto out;
 	}

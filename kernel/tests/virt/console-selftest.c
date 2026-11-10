@@ -3,6 +3,7 @@
  * clients, the bounded rings in both directions, and end of file. */
 
 #define TAG "virt-console-test"
+#include<kernel/tests/ipcbus-wait.h>
 #include<kernel/virt/bus.h>
 #include<kernel/virt/console.h>
 #include<kernel/ipc/ipcbus.h>
@@ -42,8 +43,8 @@ static int call(ipcbus_kconn*conn,const char*path,const char*name,
 	ipcbus_write_key(&w,"version");ipcbus_write_int(&w,version);
 	ipcbus_write_map_end(&w);
 	r=ipcbus_writer_finish(&w,&data,&len);
-	if(!r)r=ipcbus_kconn_call(conn,path,name,data,len,reply_words,
-		sizeof(reply_words),&last_reply_len,&status,2000);
+	if(!r)r=selftest_wait_call(conn,path,name,data,len,reply_words,
+		sizeof(reply_words),&last_reply_len,&status,0);
 	ipcbus_writer_fini(&w);
 	if(r)return r;
 	return status?status:failure;
@@ -65,7 +66,7 @@ static int open_console(ipcbus_kconn*conn,file**stream,char*path,size_t cap,
 	r=ipcbus_writer_finish(&w,&data,&len);
 	if(!r)r=ipcbus_kconn_call_handles(conn,VIRT_BUS_ROOT,"ConsoleOpen",data,
 		len,NULL,0,reply_words,sizeof(reply_words),&last_reply_len,&status,
-		2000,handles,ARRAY_SIZE(handles),&count);
+		0,handles,ARRAY_SIZE(handles),&count);
 	ipcbus_writer_fini(&w);
 	if(r)return r;
 	if(status)return status;
@@ -97,7 +98,7 @@ static int attach(ipcbus_kconn*conn,const char*path,file**stream){
 	ipcbus_write_map_end(&w);
 	r=ipcbus_writer_finish(&w,&data,&len);
 	if(!r)r=ipcbus_kconn_call_handles(conn,path,"Attach",data,len,NULL,0,
-		reply_words,sizeof(reply_words),&last_reply_len,&status,2000,
+		reply_words,sizeof(reply_words),&last_reply_len,&status,0,
 		handles,ARRAY_SIZE(handles),&count);
 	ipcbus_writer_fini(&w);
 	if(r)return r;
@@ -116,8 +117,8 @@ static int stop_console(ipcbus_kconn*conn,const char*path){
 	ipcbus_write_map_begin(&w);
 	ipcbus_write_map_end(&w);
 	r=ipcbus_writer_finish(&w,&data,&len);
-	if(!r)r=ipcbus_kconn_call(conn,path,"Stop",data,len,reply_words,
-		sizeof(reply_words),&last_reply_len,&status,2000);
+	if(!r)r=selftest_wait_call(conn,path,"Stop",data,len,reply_words,
+		sizeof(reply_words),&last_reply_len,&status,0);
 	ipcbus_writer_fini(&w);
 	return r?:status;
 }
@@ -134,8 +135,8 @@ static void validation_test(ipcbus_kconn*conn){
 	check(r==-ENOTSUP,"ConsoleOpen rejects another protocol version");
 	r=call(conn,VIRT_BUS_ROOT,"ConsoleOpen",1,0);
 	check(r==0,"ConsoleOpen accepts version 1");
-	r=ipcbus_kconn_call(conn,VIRT_BUS_ROOT,"ConsoleOpen",NULL,0,reply_words,
-		sizeof(reply_words),&last_reply_len,NULL,2000);
+	r=selftest_wait_call(conn,VIRT_BUS_ROOT,"ConsoleOpen",NULL,0,reply_words,
+		sizeof(reply_words),&last_reply_len,NULL,0);
 	check(r!=0,"ConsoleOpen refuses an empty request");
 }
 

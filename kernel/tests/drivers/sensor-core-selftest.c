@@ -547,7 +547,7 @@ static void test_blocked_provider_operations(void){
 			worker=NULL;
 			goto fail;
 		}
-		if(wait_for_completion_timeout(&state.entered,2000))
+		if(selftest_wait_completion(&state.entered))
 			goto fail;
 		remover=task_create_kernel_ex("sensor-operation-remover",blocked_unregister_worker,&state,TASK_PRIORITY_DEFAULT,false);
 		if(!remover||task_start(remover)){
@@ -555,7 +555,7 @@ static void test_blocked_provider_operations(void){
 			remover=NULL;
 			goto fail;
 		}
-		if(wait_for_completion_timeout(&state.unregister_started,2000))
+		if(selftest_wait_completion(&state.unregister_started))
 			goto fail;
 		complete(&state.release);
 		bool removed=join_finished_worker(remover,&state.unregister_done);
@@ -612,7 +612,7 @@ static int reader_worker(void*arg){
 		if(!r){
 			__atomic_add_fetch(&state->reads,1,__ATOMIC_RELAXED);
 			complete(&state->first_read);
-			if(wait_for_completion_timeout(&state->unregister_started,2000))
+			if(selftest_wait_completion(&state->unregister_started))
 				__atomic_add_fetch(&state->errors,1,__ATOMIC_RELAXED);
 		}else if(r==ENODEV)
 			__atomic_add_fetch(&state->enodev,1,__ATOMIC_RELAXED);
@@ -620,7 +620,7 @@ static int reader_worker(void*arg){
 			__atomic_add_fetch(&state->errors,1,__ATOMIC_RELAXED);
 		sensor_channel_put(channel);
 	}
-	if(wait_for_completion_timeout(&state->unregister_done,2000))
+	if(selftest_wait_completion(&state->unregister_done))
 		__atomic_add_fetch(&state->errors,1,__ATOMIC_RELAXED);
 	if(handle){
 		int r=sensor_channel_read(handle,&value);
@@ -645,20 +645,24 @@ static int unregister_worker(void*arg){
 	return 0;
 }
 
-static bool join_finished_worker(task*worker,completion*done){
-	bool timely=!wait_for_completion_timeout(done,2000);
+static bool join_waited_worker(task*worker,int result){
 	(void)task_join(worker,NULL);
-	return timely;
+	return !result;
+}
+
+static bool join_finished_worker(task*worker,completion*done){
+	return join_waited_worker(worker,selftest_wait_completion(done));
 }
 
 typedef struct delayed_join_state{
 	completion done;
+	completion release;
 	bool finished;
 }delayed_join_state;
 
 static int delayed_join_worker(void*arg){
 	delayed_join_state*state=arg;
-	task_msleep(2200);
+	selftest_wait_completion(&state->release);
 	__atomic_store_n(&state->finished,true,__ATOMIC_RELEASE);
 	complete(&state->done);
 	return 0;
@@ -667,15 +671,18 @@ static int delayed_join_worker(void*arg){
 static void test_join_timeout(void){
 	delayed_join_state state={0};
 	completion_init(&state.done,"sensor-delayed-join");
+	completion_init(&state.release,"sensor-delayed-release");
 	task*worker=task_create_kernel_ex("sensor-delayed-join",delayed_join_worker,&state,TASK_PRIORITY_DEFAULT,false);
 	if(!worker||task_start(worker)){
 		check(false,"start a delayed sensor fixture worker");
 		if(worker)task_free(worker);
 		return;
 	}
-	bool timely=join_finished_worker(worker,&state.done);
+	int result=wait_for_completion_timeout(&state.done,1);
+	complete(&state.release);
+	bool timely=join_waited_worker(worker,result);
 	bool finished=__atomic_load_n(&state.finished,__ATOMIC_ACQUIRE);
-	check(!timely&&finished,"timeout joins the worker before releasing its stack fixture");
+	check(result==ETIMEDOUT&&!timely&&finished,"timeout joins the worker before releasing its stack fixture");
 	if(!finished)task_join(worker,NULL);
 }
 
@@ -722,7 +729,7 @@ static void test_concurrent_unregister(void){
 		state.handle=NULL;
 		goto unregister;
 	}
-	if(wait_for_completion_timeout(&state.first_read,2000)){
+	if(selftest_wait_completion(&state.first_read)){
 		check(false,"observe a concurrent sensor read");
 		goto unregister;
 	}

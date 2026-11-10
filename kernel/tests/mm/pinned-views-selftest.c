@@ -59,7 +59,7 @@ typedef struct view_worker{
 
 static int change_worker(void*context){
 	view_worker*worker=context;
-	int error=wait_for_completion_timeout(worker->start,3000);
+	int error=selftest_wait_completion(worker->start);
 	if(error)return error;
 	for(unsigned round=0;round<32;round++){
 		for(unsigned i=0;i<ARRAY_SIZE(worker->views);i++)worker->views[i].prot=VM_READ|((round+i)&1U?VM_WRITE:0);

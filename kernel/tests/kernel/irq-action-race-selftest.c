@@ -13,7 +13,6 @@
 #include<kernel/time/timer.h>
 #include "../../kernel/irq/irq-private.h"
 
-#define IRQ_ACTION_LIFETIME_TIMEOUT_MS 10000U
 
 struct irq_action_lifetime_state {
 	struct irq_desc desc;
@@ -101,7 +100,6 @@ static int irq_action_lifetime_selftest(void)
 	bool started[2] = {false, false};
 	unsigned int cpu_ids[2] = {0}, found = 0;
 	cpu *current = cpu_get_current();
-	u64 deadline;
 	int code, r = 0;
 
 	for (unsigned int i = 0; i < ARRAYLEN(cpus_virt_map); i++) {
@@ -149,13 +147,9 @@ static int irq_action_lifetime_selftest(void)
 	if (r)
 		goto out;
 	started[1] = true;
-	deadline = timer_read_milliseconds() + IRQ_ACTION_LIFETIME_TIMEOUT_MS;
-	while (!__atomic_load_n(&state.unlinked, __ATOMIC_ACQUIRE) &&
-	       !__atomic_load_n(&state.reaper_done, __ATOMIC_ACQUIRE)) {
-		if (timer_read_milliseconds() >= deadline) {
-			r = ETIMEDOUT;
-			goto out;
-		}
+	selftest_wait_while_state(!__atomic_load_n(&state.unlinked, __ATOMIC_ACQUIRE) &&
+		!__atomic_load_n(&state.reaper_done, __ATOMIC_ACQUIRE),
+		"unlinked=0 reaper_done=0") {
 		task_yield();
 	}
 	if (!__atomic_load_n(&state.unlinked, __ATOMIC_ACQUIRE)) {
@@ -184,10 +178,6 @@ static int irq_action_lifetime_selftest(void)
 	__atomic_store_n(&state.release_handler, true, __ATOMIC_RELEASE);
 	while (!__atomic_load_n(&state.reader_done, __ATOMIC_ACQUIRE) ||
 	       !__atomic_load_n(&state.reaper_done, __ATOMIC_ACQUIRE)) {
-		if (timer_read_milliseconds() >= deadline) {
-			r = ETIMEDOUT;
-			goto out;
-		}
 		task_yield();
 	}
 	if (state.reaper_error || !__atomic_load_n(&state.reclaimed, __ATOMIC_ACQUIRE) ||

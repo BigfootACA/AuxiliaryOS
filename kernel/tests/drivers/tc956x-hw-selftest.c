@@ -118,15 +118,15 @@ static bool tc_hw_source_irq(unsigned int irq, void *context)
 
 static int tc_hw_source_idle(void)
 {
-	uint64_t start = timer_read_milliseconds();
-
-	do {
-		if (!(mmio_read32(tc_hw.msigen + 0x68) & 1) &&
-		    !(mmio_read32(tc_hw.msigen + 0x08) & 1))
-			return 0;
-		task_msleep(1);
-	} while (timer_read_milliseconds() - start < 500);
-	return ETIMEDOUT;
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when !(mmio_read32(tc_hw.msigen + 0x68) & 1) && !(mmio_read32(tc_hw.msigen + 0x08) & 1)",__FILE__,__LINE__);
+		do {
+			if (!(mmio_read32(tc_hw.msigen + 0x68) & 1) &&
+			    !(mmio_read32(tc_hw.msigen + 0x08) & 1))
+				return 0;
+			task_msleep(1);
+		} while (((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 }
 
 static int tc_hw_source_cleanup(void)
@@ -485,15 +485,12 @@ static int tc_hw_interrupts(const struct tc956x_resources *resources)
 	if (r)
 		return r;
 	for (unsigned int expected = 1; expected <= 3; expected++) {
-		uint64_t start;
 
 		mmio_write32(tc_hw.msigen + 0x54, 1);
 		if (mmio_read32(tc_hw.msigen + 0x54) & 1)
 			return EIO;
 		mmio_write32(tc_hw.msigen + 0x50, 1);
-		start = timer_read_milliseconds();
 		while (__atomic_load_n(&tc_hw.interrupts, __ATOMIC_ACQUIRE) < expected &&
-		       timer_read_milliseconds() - start < 500 &&
 		       !tc956x_irq_status(tc_hw.function))
 			task_msleep(1);
 		r = tc_hw_check(__atomic_load_n(&tc_hw.interrupts, __ATOMIC_ACQUIRE) == expected &&

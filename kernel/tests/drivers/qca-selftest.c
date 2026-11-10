@@ -395,17 +395,17 @@ static void test_ibs_generation(struct qca_model*m,bool acl){
 	struct hci_conn*a=NULL,*b=NULL;task*sender=NULL,*replacement=NULL;
 	struct qca_race r={.model=m,.acl=acl,.result=EIO};bdaddr_t peer={{1,2,3,4,5,6}};
 	completion_init(&r.started,"qca-replacement-started");completion_init(&r.done,"qca-replacement-done");
-	if(!check(!wait_for_completion_timeout(&m->idle,1000),"IBS transport sleeps before the generation race"))return;
+	if(!check(!selftest_wait_completion(&m->idle),"IBS transport sleeps before the generation race"))return;
 	if(!check(!hci_conn_complete(m->hdev,11,&peer,false),"create a QCA connection before IBS wake"))return;
 	a=hci_conn_lookup_handle(m->hdev,11);r.conn=a;hci_mgmt_flush(m->hdev);
 	completion_reinit(&m->wake_seen);m->block_wake=true;m->watch_submit=true;m->expected=a->serial;
 	unsigned submitted=m->submitted;
 	sender=task_create_kernel_ex("qca-send-race",race_send,&r,TASK_PRIORITY_DEFAULT,false);
 	if(sender&&task_start(sender)){task_free(sender);sender=NULL;}
-	if(!check(sender&&!wait_for_completion_timeout(&m->wake_seen,1000),"real QCA send waits after its IBS wake request"))goto done;
+	if(!check(sender&&!selftest_wait_completion(&m->wake_seen),"real QCA send waits after its IBS wake request"))goto done;
 	replacement=task_create_kernel_ex("qca-replace-race",race_replace,&r,TASK_PRIORITY_DEFAULT,false);
 	if(replacement&&task_start(replacement)){task_free(replacement);replacement=NULL;}
-	if(!check(replacement&&!wait_for_completion_timeout(&r.started,1000),"UART receives lifecycle events during the IBS wait"))goto done;
+	if(!check(replacement&&!selftest_wait_completion(&r.started),"UART receives lifecycle events during the IBS wait"))goto done;
 	check(wait_for_completion_timeout(&r.done,20)==ETIMEDOUT&&!a->closed,"QCA wake admission excludes disconnect and handle replacement");
 	m->block_wake=false;uint8_t ack=QCA_IBS_WAKE_ACK;model_rx(m,&ack,1);
 	while(task_join(sender,NULL)==EINTR){}
@@ -461,10 +461,10 @@ static int test_download(bool synthetic){
 	check(m->hdev->bdaddr.b[0]==0x66&&m->hdev->bdaddr.b[5]==0x11&&m->wakes>=2,
 		"controller initialization completes after IBS wake acknowledgement");
 	if(synthetic){test_ibs_generation(m,false);test_ibs_generation(m,true);}
-	check(!wait_for_completion_timeout(&m->idle,1000)&&m->sleeps,
+	check(!selftest_wait_completion(&m->idle)&&m->sleeps,
 		"idle transport sends an IBS sleep indication");
 	uint8_t wake=QCA_IBS_WAKE_IND;
-	check(!model_rx(m,&wake,1)&&!wait_for_completion_timeout(&m->peer_ack,1000),
+	check(!model_rx(m,&wake,1)&&!selftest_wait_completion(&m->peer_ack),
 		"controller wake is acknowledged outside the receive callback");
 	m->block_wake=true;
 	unsigned wakes=m->wakes;

@@ -5,6 +5,7 @@
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/ipc/kobject-bus.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/tests/ipcbus-wait.h>
 #include<stdio.h>
 
 static unsigned passed,failed,reads;
@@ -63,8 +64,8 @@ static int call(const char*path,const char*name,ipcbus_writer*w){
 	int status=0,r;
 	r=w->error;
 	if(!r)r=ipcbus_writer_finish(w,&data,&length);
-	if(!r)r=ipcbus_kconn_call(NULL,path,name,data,length,reply_data,
-		sizeof(reply_data),&length,&status,2000);
+	if(!r)r=selftest_wait_call(NULL,path,name,data,length,reply_data,
+		sizeof(reply_data),&length,&status,0);
 	return r?:status<0?-status:0;
 }
 
@@ -102,7 +103,7 @@ static int recv_event(ipcbus_kconn*conn,const char*zone,unsigned trip,
 	size_t got=0;
 	int r;
 	for(unsigned attempt=0;attempt<8;attempt++){
-		r=ipcbus_kconn_recv(conn,NULL,0,&ent,1,1000,&got);
+		r=selftest_wait_recv(conn,NULL,0,&ent,1,&got);
 		if(r)return r;
 		if(!got)return ETIMEDOUT;
 		if(ent.type!=IPCBUS_MSG_EVENT){

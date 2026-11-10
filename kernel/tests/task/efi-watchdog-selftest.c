@@ -165,12 +165,14 @@ static void native_test(const char*path,bool expire){
 	}else check(!code&&pin->image_status_valid&&pin->image_status==EFI_SUCCESS,"a cancelled watchdog allows execution beyond its former deadline");
 	task_put(pin);
 	efi_domain_info info={0};
-	uint64_t deadline=timer_read_milliseconds()+3000;
-	do{
-		(void)efi_domain_query(domain,&info);
-		if(!expire||info.state==EFI_DOMAIN_DEAD)break;
-		task_msleep(1);
-	}while(timer_read_milliseconds()<deadline);
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when !expire||info.state==EFI_DOMAIN_DEAD",__FILE__,__LINE__);
+		do{
+			(void)efi_domain_query(domain,&info);
+			if(!expire||info.state==EFI_DOMAIN_DEAD)break;
+			task_msleep(1);
+		}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	check(
 		expire?(info.state==EFI_DOMAIN_DEAD&&info.free_pages==info.pages):(info.state==EFI_DOMAIN_LIVE),
 		"timeout reclaims the complete Runtime while cancellation keeps it live"
@@ -193,12 +195,14 @@ static void default_test(void){
 	efi_domain_info old={0},info={0};
 	(void)efi_domain_query(previous,&old);
 	check(efi_watchdog_set(previous,1,UINT64_C(0x10003),NULL,0)==EFI_SUCCESS,"arm the default Runtime's real watchdog deadline");
-	uint64_t deadline=timer_read_milliseconds()+3000;
-	do{
-		(void)efi_domain_query(previous,&info);
-		if(info.state==EFI_DOMAIN_DEAD)break;
-		task_msleep(1);
-	}while(timer_read_milliseconds()<deadline);
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when info.state==EFI_DOMAIN_DEAD",__FILE__,__LINE__);
+		do{
+			(void)efi_domain_query(previous,&info);
+			if(info.state==EFI_DOMAIN_DEAD)break;
+			task_msleep(1);
+		}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	check(info.state==EFI_DOMAIN_DEAD,"an idle default Runtime also expires autonomously");
 	efi_domain*next=efi_domain_default_get();
 	check(

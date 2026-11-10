@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #define TAG "efi-block-test"
+#include<kernel/tests/selftest.h>
 #include"efi-block-selftest-private.h"
 
 static unsigned passed,failed;
@@ -36,33 +37,39 @@ bool efi_block_test_interfaces(efi_domain*domain,uint64_t id,efi_media_test_inte
 
 bool efi_block_test_idle(efi_domain*domain){
 	efi_block_state*state=efi_provider_state(domain,EFI_PROVIDER_BLOCK);
-	uint64_t deadline=timer_read_milliseconds()+5000;
-	do{
-		spinlock_lock(&state->queue_lock);
-		bool idle=!state->worker_present&&!state->request_count;
-		spinlock_unlock(&state->queue_lock);
-		if(idle)return true;
-		task_msleep(1);
-	}while(timer_read_milliseconds()<deadline);
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when idle",__FILE__,__LINE__);
+		do{
+			spinlock_lock(&state->queue_lock);
+			bool idle=!state->worker_present&&!state->request_count;
+			spinlock_unlock(&state->queue_lock);
+			if(idle)return true;
+			task_msleep(1);
+		}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	return false;
 }
 
 bool efi_block_test_wait_gate(efi_block_fixture*fixture,block_fixture_slot slot){
-	uint64_t deadline=timer_read_milliseconds()+5000;
-	do{
-		if(efi_block_fixture_gate_entered(fixture,slot))return true;
-		task_msleep(1);
-	}while(timer_read_milliseconds()<deadline);
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when efi_block_fixture_gate_entered(fixture,slot)",__FILE__,__LINE__);
+		do{
+			if(efi_block_fixture_gate_entered(fixture,slot))return true;
+			task_msleep(1);
+		}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	return false;
 }
 
 bool efi_block_test_wait_status(efi_domain*domain,uintn_t token,efi_status wanted){
-	uint64_t deadline=timer_read_milliseconds()+5000;
-	do{
-		efi_block_io2_token value;
-		if(!mm_copy_from_user(domain->mm,&value,token,sizeof(value))&&value.status==wanted)return true;
-		task_msleep(1);
-	}while(timer_read_milliseconds()<deadline);
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when !mm_copy_from_user(domain->mm,&value,token,sizeof(value))&&value.status==wanted",__FILE__,__LINE__);
+		do{
+			efi_block_io2_token value;
+			if(!mm_copy_from_user(domain->mm,&value,token,sizeof(value))&&value.status==wanted)return true;
+			task_msleep(1);
+		}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	return false;
 }
 

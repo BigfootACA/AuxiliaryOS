@@ -32,8 +32,7 @@ static void destroy_domain(efi_domain*domain){
 	check(!efi_domain_destroy(domain),"destroy Hash2 Runtime with all child providers drained");
 	efi_domain_info info;
 	check(!efi_domain_query(domain,&info)&&info.free_pages==info.pages,"Hash2 children, interfaces and RX stubs return every owned physical page");
-	uint64_t deadline=timer_read_milliseconds()+3000;
-	while(__atomic_load_n(&domain->refs,__ATOMIC_ACQUIRE)!=1&&timer_read_milliseconds()<deadline)task_msleep(1);
+	selftest_wait_while(__atomic_load_n(&domain->refs,__ATOMIC_ACQUIRE)!=1)task_msleep(1);
 	check(__atomic_load_n(&domain->refs,__ATOMIC_ACQUIRE)==1,"Hash2 teardown leaves no Runtime lifetime pin");
 	efi_domain_unref(domain);
 }

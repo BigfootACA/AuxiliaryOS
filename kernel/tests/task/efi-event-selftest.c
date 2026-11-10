@@ -83,8 +83,7 @@ static void wait_tests(efi_domain*domain){
 			check(false,"create a waiter at the signal registration boundary");
 			break;
 		}
-		uint64_t deadline=timer_read_milliseconds()+1000;
-		while(!__atomic_load_n(&worker.ready,__ATOMIC_ACQUIRE)&&timer_read_milliseconds()<deadline)task_yield();
+		selftest_wait_while(!__atomic_load_n(&worker.ready,__ATOMIC_ACQUIRE))task_yield();
 		check(efi_event_signal(domain,other)==EFI_SUCCESS,"signal at a concurrent wait registration boundary");
 		check(!task_join(child,&result)&&result==0,"the signal at registration is retained or wakes the waiter");
 	}

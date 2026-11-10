@@ -174,14 +174,13 @@ static void notify_reason(device*dev,kern_reboot_mode mode,const char*arg){
 
 static int wait_key(input_dev*dev,unsigned code,int value){
 	input_event_data events[16];
-	for(unsigned retry=0;retry<200;retry++){
+	selftest_wait_loop_state("power key event is delivered","code=%u value=%d matching_event=0",code,value){
 		size_t count=input_fetch_events(dev,events,ARRAY_SIZE(events));
 		for(size_t i=0;i<count;i++)
 			if(events[i].type==EV_KEY&&events[i].code==code&&
 				events[i].value==value)return 0;
 		task_msleep(2);
 	}
-	return ETIMEDOUT;
 }
 
 static int test_reason(void){
@@ -402,7 +401,7 @@ static int test_key(void){
 		check(!wait_key(gen3_input,KEY_POWER,1),
 			"report a gen3 power-key press");
 		if(fill8(0x1310,0))goto out;
-		for(unsigned retry=0;retry<100;retry++){
+		selftest_wait_loop("gen3 power key release IRQ is handled"){
 			if(irq_dispatch_domain(root,0x43,0))break;
 			task_msleep(10);
 		}

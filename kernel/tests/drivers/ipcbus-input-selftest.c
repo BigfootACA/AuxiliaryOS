@@ -11,6 +11,7 @@
 #include<kernel/interaction/input/input-stream.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/tests/ipcbus-wait.h>
 
 static unsigned passed,failed;
 static uint64_t reply[16384];
@@ -25,8 +26,8 @@ static bool check(bool good,const char*message){
 static int call(ipcbus_kconn*conn,const char*path,const char*name,
 	const void*request,size_t request_len,size_t*out_len){
 	int32_t status=0;
-	int r=ipcbus_kconn_call(conn,path,name,request,request_len,reply,
-		sizeof(reply),out_len,&status,2000);
+	int r=selftest_wait_call(conn,path,name,request,request_len,reply,
+		sizeof(reply),out_len,&status,0);
 	if(out_len)reply_len=*out_len;
 	return r?:status<0?-status:0;
 }
@@ -103,11 +104,11 @@ typedef struct input_event_row{
 	bool clocked;
 }input_event_row;
 
-static int recv_event(ipcbus_kconn*conn,int timeout_ms,input_event_row*out){
+static int recv_event(ipcbus_kconn*conn,input_event_row*out){
 	for(unsigned attempt=0;attempt<16;attempt++){
 		struct ipcbus_recv_ent ent;
 		size_t got=0;
-		int r=ipcbus_kconn_recv(conn,NULL,0,&ent,1,timeout_ms,&got);
+		int r=selftest_wait_recv(conn,NULL,0,&ent,1,&got);
 		if(r)return r;
 		if(!got)return ETIMEDOUT;
 		if(ent.type==IPCBUS_MSG_EVENT){
@@ -236,7 +237,7 @@ static int configuration(const char*path,const char*clock,int type,int code,
 	ipcbus_write_array_end(&w);
 	ipcbus_write_map_end(&w);
 	if((r=finish(&w,&data,&length)))return r;
-	r=ipcbus_kproperty_write(path,"Configuration",data,length,2000,&status);
+	r=ipcbus_kproperty_write(path,"Configuration",data,length,0,&status);
 	return r?:status<0?-status:0;
 }
 
@@ -562,29 +563,29 @@ static void input_tests(void){
 	drain(conn);
 	input_report_key(dev,KEY_A,true);
 	input_sync(dev);
-	check(!recv_event(conn,2000,&event)&&event.type==EV_KEY&&
+	check(!recv_event(conn,&event)&&event.type==EV_KEY&&
 		event.code==KEY_A&&event.value==1&&!event.clocked&&
 		event.timestamp_ns>0,"deliver a key press with a monotonic timestamp");
-	check(!recv_event(conn,2000,&event)&&event.type==EV_SYN&&
+	check(!recv_event(conn,&event)&&event.type==EV_SYN&&
 		event.code==SYN_REPORT,"preserve the SYN_REPORT frame boundary");
 	input_report_abs(dev,ABS_X,321);
 	input_sync(dev);
-	check(!recv_event(conn,2000,&event)&&event.type==EV_ABS&&
+	check(!recv_event(conn,&event)&&event.type==EV_ABS&&
 		event.code==ABS_X&&event.value==321,"deliver an absolute axis frame");
-	check(!recv_event(conn,2000,&event)&&event.type==EV_SYN&&
+	check(!recv_event(conn,&event)&&event.type==EV_SYN&&
 		event.code==SYN_REPORT,"finish the axis frame");
 	check(!configuration(session,"realtime",EV_KEY,KEY_A,true),
 		"configure a realtime clock and key-only mask");
 	input_report_key(dev,KEY_1,true);
 	input_sync(dev);
-	check(!recv_event(conn,2000,&event)&&event.type==EV_SYN&&
+	check(!recv_event(conn,&event)&&event.type==EV_SYN&&
 		event.code==SYN_REPORT,"masking drops an unselected key but keeps the frame");
 	input_report_key(dev,KEY_A,true);
 	input_sync(dev);
-	check(!recv_event(conn,2000,&event)&&event.type==EV_KEY&&
+	check(!recv_event(conn,&event)&&event.type==EV_KEY&&
 		event.code==KEY_A&&event.clocked&&event.timestamp_ns>0,
 		"selected events carry the configured realtime clock");
-	check(!recv_event(conn,2000,&event)&&event.type==EV_SYN,
+	check(!recv_event(conn,&event)&&event.type==EV_SYN,
 		"realtime frames retain SYN_REPORT");
 	check(!configuration(session,"monotonic",0,0,false),
 		"restore the monotonic unfiltered clock");
@@ -604,17 +605,17 @@ static void input_tests(void){
 	input_report_key(dev,KEY_ESC,true);
 	input_sync(dev);
 	check(!grab(conn,session,false),"release the exclusive input grab");
-	check(!recv_event(conn,2000,&event)&&event.type==EV_SYN&&
+	check(!recv_event(conn,&event)&&event.type==EV_SYN&&
 		event.code==SYN_DROPPED,"grab release starts with SYN_DROPPED");
-	check(!recv_event(conn,2000,&event)&&event.type==EV_SYN&&
+	check(!recv_event(conn,&event)&&event.type==EV_SYN&&
 		event.code==SYN_REPORT,"grab release resumes at SYN_REPORT");
 	drain(conn);drain(second_conn);
 	check(!inject(second_conn,second,EV_KEY,KEY_1,1)&&
 		!inject(second_conn,second,EV_SYN,SYN_REPORT,0),
 		"an authorized session injects a complete frame");
-	check(!recv_event(conn,2000,&event)&&event.type==EV_KEY&&
+	check(!recv_event(conn,&event)&&event.type==EV_KEY&&
 		event.code==KEY_1&&event.value==1,"injected keys reach other readers");
-	check(!recv_event(conn,2000,&event)&&event.type==EV_SYN&&
+	check(!recv_event(conn,&event)&&event.type==EV_SYN&&
 		event.code==SYN_REPORT,"injection preserves its frame boundary");
 	check(set_keycode(conn,session,0,0,false,false,KEY_A)==EINVAL,
 		"SetKeycode requires exactly one selector");

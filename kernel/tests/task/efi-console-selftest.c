@@ -108,8 +108,7 @@ static void native_test(void){
 		!efi_domain_query(domain,&info)&&info.state==EFI_DOMAIN_DEAD&&info.free_pages==info.pages,
 		"console interfaces, event payloads and key-notify tombstones are released on Runtime destruction"
 	);
-	uint64_t deadline=timer_read_milliseconds()+5000;
-	while(__atomic_load_n(&domain->refs,__ATOMIC_ACQUIRE)!=1&&timer_read_milliseconds()<deadline)task_msleep(1);
+	selftest_wait_while(__atomic_load_n(&domain->refs,__ATOMIC_ACQUIRE)!=1)task_msleep(1);
 	check(__atomic_load_n(&domain->refs,__ATOMIC_ACQUIRE)==1,"console host workers leave no Runtime reference cycle");
 	efi_domain_unref(domain);
 }

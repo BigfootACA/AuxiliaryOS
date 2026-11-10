@@ -139,7 +139,7 @@ typedef struct memory_worker{
 
 static int update_worker(void*argument){
 	memory_worker*worker=argument;
-	while(!__atomic_load_n(worker->start,__ATOMIC_ACQUIRE))task_yield();
+	selftest_wait_while(!__atomic_load_n(worker->start,__ATOMIC_ACQUIRE))task_yield();
 	virt_memory_slot slot={
 		.address=0x200000+worker->id*0x10000,
 		.size=PAGE_SIZE,
@@ -149,7 +149,7 @@ static int update_worker(void*argument){
 	for(unsigned iteration=0;iteration<32;iteration++){
 		int result=EAGAIN;
 		slot.offset=(iteration%2)*PAGE_SIZE;
-		for(unsigned retry=0;retry<256&&result==EAGAIN;retry++){
+		selftest_wait_while(result==EAGAIN){
 			result=virt_memory_set_slot(worker->memory,worker->id,&slot);
 			if(result==EAGAIN)task_yield();
 		}

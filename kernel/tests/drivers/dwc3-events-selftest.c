@@ -56,15 +56,16 @@ static void check(bool good, const char *message)
 
 static bool wait_for_position(dwc3_gadget *g, unsigned int position)
 {
-	uint64_t deadline = timer_read_milliseconds() + 1000;
-
-	do {
-		if (!__atomic_load_n(&g->event_pending, __ATOMIC_ACQUIRE) &&
-		    __atomic_load_n(&g->event_pos, __ATOMIC_ACQUIRE) == position &&
-		    !(dwc3_readl(g, DWC3_GEVNTSIZ(0)) & DWC3_GEVNTSIZ_INTMASK))
-			return true;
-		task_msleep(1);
-	} while (timer_read_milliseconds() < deadline);
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when !__atomic_load_n(&g->event_pending, __ATOMIC_ACQUIRE) && __atomic_load_n(&g->event_pos, __ATOMIC_ACQUIRE) == position && !(dwc3_readl(g, DWC3_GEVNTSIZ(0)) & DWC3_GEVNTSIZ_INTMASK)",__FILE__,__LINE__);
+		do {
+			if (!__atomic_load_n(&g->event_pending, __ATOMIC_ACQUIRE) &&
+			    __atomic_load_n(&g->event_pos, __ATOMIC_ACQUIRE) == position &&
+			    !(dwc3_readl(g, DWC3_GEVNTSIZ(0)) & DWC3_GEVNTSIZ_INTMASK))
+				return true;
+			task_msleep(1);
+		} while (((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	return false;
 }
 

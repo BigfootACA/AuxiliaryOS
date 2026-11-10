@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #define TAG "kconf-real-test"
+#include<kernel/tests/ipcbus-wait.h>
 #include<errno.h>
+#include<limits.h>
 #include<stdint.h>
 #include<string.h>
 #include<kernel/core/log.h>
@@ -27,7 +29,7 @@ static int update(ipcbus_kconn*conn,const char*method,bool tree,int value){
 	}
 	ipcbus_write_map_end(&w);
 	if((r=ipcbus_writer_finish(&w,&data,&size)))return r;
-	r=ipcbus_kconn_call(conn,KCONF_PATH,method,data,size,reply,sizeof(reply),&len,&status,1000);
+	r=selftest_wait_call(conn,KCONF_PATH,method,data,size,reply,sizeof(reply),&len,&status,0);
 	return r?:status<0?-status:0;
 }
 
@@ -40,18 +42,18 @@ static int kconf_real_selftest(void){
 	unsigned passed=0,failed=0;
 	int r;
 	if((r=ipcbus_kconn_create(0,&conn))||
-		(r=kconf_watch("/tests/kconf/value",5000,&watch))){
+		(r=kconf_watch("/tests/kconf/value",INT_MAX,&watch))){
 		log_error("FAIL: real config service unavailable: %s",strerror(r));
 		failed++;goto out;
 	}
 	for(unsigned i=0;i<2;i++){
 		r=update(conn,"Set",i!=0,42+(int)i);
-		if(!r)r=kconf_wait(watch,buf,sizeof(buf),&len,1000);
+		if(!r)r=kconf_wait(watch,buf,sizeof(buf),&len,INT_MAX);
 		if(!r&&ipcbus_view_int(ipcbus_view_root(buf,len,NULL),&value)&&value==42+(int)i)passed++;
 		else{log_error("FAIL: real config %s: %s",i?"ancestor replacement":"set",strerror(r));failed++;}
 	}
 	r=update(conn,"Delete",true,0);
-	if(!r&&kconf_wait(watch,buf,sizeof(buf),&len,1000)==ENOENT&&!len&&!buf[0])passed++;
+	if(!r&&kconf_wait(watch,buf,sizeof(buf),&len,INT_MAX)==ENOENT&&!len&&!buf[0])passed++;
 	else{log_error("FAIL: real config ancestor deletion");failed++;}
 	out:
 	kconf_unwatch(watch);

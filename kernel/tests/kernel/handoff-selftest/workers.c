@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
+#include<kernel/tests/selftest.h>
 #include"handoff-test-private.h"
 
 static int counting_worker(void*context){
@@ -7,7 +8,8 @@ static int counting_worker(void*context){
 	while(!__atomic_load_n(&worker->stop,__ATOMIC_ACQUIRE)){
 		if(worker->cooperate)sched_handoff_checkpoint();
 		__atomic_add_fetch(&worker->counter,1,__ATOMIC_RELEASE);
-		task_msleep(1);
+		if(worker->cooperate)task_msleep(1);
+		else task_yield();
 	}
 	return 0;
 }
@@ -34,10 +36,8 @@ void handoff_worker_stop(handoff_worker*worker){
 	}
 }
 
-bool handoff_wait_counter(const uint32_t*counter,uint32_t previous,uint64_t milliseconds){
-	uint64_t deadline=timer_read_milliseconds()+milliseconds;
-	while(__atomic_load_n(counter,__ATOMIC_ACQUIRE)==previous){
-		if(timer_read_milliseconds()>=deadline)return false;
+bool handoff_wait_counter(const uint32_t*counter,uint32_t previous){
+	selftest_wait_while(__atomic_load_n(counter,__ATOMIC_ACQUIRE)==previous){
 		task_msleep(1);
 	}
 	return true;

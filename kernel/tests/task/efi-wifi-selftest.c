@@ -64,32 +64,26 @@ static uintn_t make_event(void){
 	)?0:handle;
 }
 
-static bool wait_token(volatile efi_status*status,uintn_t event,unsigned timeout_ms){
-	uint64_t deadline=timer_read_milliseconds()+timeout_ms;
-	while(*status==EFI_NOT_READY||!signaled(event)){
-		if(timer_read_milliseconds()>=deadline)return false;
+static bool wait_token(volatile efi_status*status,uintn_t event){
+	selftest_wait_while(*status==EFI_NOT_READY||!signaled(event)){
 		task_yield();
 	}
 	return true;
 }
 
-static bool wait_event(uintn_t event,unsigned timeout_ms){
-	uint64_t deadline=timer_read_milliseconds()+timeout_ms;
-	while(!signaled(event)){
-		if(timer_read_milliseconds()>=deadline)return false;
+static bool wait_event(uintn_t event){
+	selftest_wait_while(!signaled(event)){
 		task_yield();
 	}
 	return true;
 }
 
-static bool wait_idle(efi_wifi_state*state,unsigned timeout_ms){
-	uint64_t deadline=timer_read_milliseconds()+timeout_ms;
-	for(;;){
+static bool wait_idle(efi_wifi_state*state){
+	selftest_wait_loop("EFI Wi-Fi provider reaches zero outstanding operations"){
 		mutex_lock_uninterruptible(&state->lock);
 		bool idle=state->operation_count==0;
 		mutex_unlock(&state->lock);
 		if(idle)return true;
-		if(timer_read_milliseconds()>=deadline)return false;
 		task_yield();
 	}
 }
@@ -108,22 +102,24 @@ static efi_status invoke(efi_wifi_method method,uint64_t*args){
 }
 
 static bool wait_wifi_protocols(void){
-	uint64_t deadline=timer_read_milliseconds()+15000;
-	do{
-		efi_protocol_view view;
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when ready",__FILE__,__LINE__);
+		do{
+			efi_protocol_view view;
 
-		wifi_controller=wifi=supplicant=adapter=0;
-		if(!efi_protocol_view_first(domain,&gEfiWiFi2ProtocolGuid,&view)&&view.interface){
-			wifi_controller=view.handle;wifi=view.interface;
-			bool ready=!efi_protocol_lookup(
-				domain,wifi_controller,&gEfiSupplicantProtocolGuid,&supplicant
-			)&&supplicant&&!efi_protocol_lookup(
-				domain,wifi_controller,&gEfiAdapterInformationProtocolGuid,&adapter
-			)&&adapter;
-			if(ready)return true;
-		}
-		task_yield();
-	}while(timer_read_milliseconds()<deadline);
+			wifi_controller=wifi=supplicant=adapter=0;
+			if(!efi_protocol_view_first(domain,&gEfiWiFi2ProtocolGuid,&view)&&view.interface){
+				wifi_controller=view.handle;wifi=view.interface;
+				bool ready=!efi_protocol_lookup(
+					domain,wifi_controller,&gEfiSupplicantProtocolGuid,&supplicant
+				)&&supplicant&&!efi_protocol_lookup(
+					domain,wifi_controller,&gEfiAdapterInformationProtocolGuid,&adapter
+				)&&adapter;
+				if(ready)return true;
+			}
+			task_yield();
+		}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	return false;
 }
 
@@ -236,7 +232,7 @@ static bool get_networks(bool secured){
 		log_error("GetNetworks start failed: 0x%llx",(unsigned long long)start);
 		return false;
 	}
-	if(!wait_token(&token->status,token_event,15000)||token->status!=EFI_SUCCESS||!token->result){
+	if(!wait_token(&token->status,token_event)||token->status!=EFI_SUCCESS||!token->result){
 		log_error("scan token status 0x%llx result %p",(unsigned long long)token->status,token->result);
 		return false;
 	}
@@ -312,8 +308,8 @@ static bool truncated_scan_token_rejected(void){
 	uint64_t args[2]={wifi,token_address};
 	efi_status status=invoke(EFI_WIFI_GET_NETWORKS,args);
 	if(status==EFI_SUCCESS){
-		(void)wait_event(event,15000);
-		(void)wait_idle(state,15000);
+		(void)wait_event(event);
+		(void)wait_idle(state);
 	}
 	(void)efi_event_close(domain,event);
 	int remap=mm_map_pinned(
@@ -391,7 +387,7 @@ typedef enum wifi_cancel_reason{
 
 static bool cancelled_scan_releases_resources(wifi_cancel_reason reason){
 	efi_wifi_state*state=efi_provider_state(domain,EFI_PROVIDER_WIFI);
-	if(!state||!wait_idle(state,15000))return false;
+	if(!state||!wait_idle(state))return false;
 	mutex_lock_uninterruptible(&state->lock);
 	efi_wifi_station*station=state->stations?
 		container_of(list_first(state->stations),efi_wifi_station,node):NULL;
@@ -441,7 +437,7 @@ static bool cancelled_scan_releases_resources(wifi_cancel_reason reason){
 		unmapped=!mm_unmap_area(domain->mm,page,PAGE_SIZE);
 		break;
 	}
-	bool idle=wait_idle(state,15000);
+	bool idle=wait_idle(state);
 	if(image_marked){
 		spinlock_lock(&domain->event_lock);
 		monitor->image_record=NULL;
@@ -579,7 +575,7 @@ static bool disconnect_network(void){
 	token->status=EFI_NOT_READY;
 	uint64_t args[2]={wifi,scratch+OFF_TOKEN};
 	efi_status start=invoke(EFI_WIFI_DISCONNECT_NETWORK,args);
-	if(start||!wait_token(&token->status,token_event,10000)||token->status!=EFI_SUCCESS){
+	if(start||!wait_token(&token->status,token_event)||token->status!=EFI_SUCCESS){
 		log_error(
 			"disconnect start 0x%llx status 0x%llx event %d",
 			(unsigned long long)start,(unsigned long long)token->status,signaled(token_event)
@@ -856,9 +852,7 @@ static bool child_method_removal_lifetime(void){
 		(void)efi_wifi_destroy_child(domain,station,handle);
 		return false;
 	}
-	uint64_t deadline=timer_read_milliseconds()+5000;
-	while(!__atomic_load_n(&race.entered,__ATOMIC_ACQUIRE)&&
-		timer_read_milliseconds()<deadline)task_yield();
+	selftest_wait_while(!__atomic_load_n(&race.entered,__ATOMIC_ACQUIRE))task_yield();
 	bool entered=__atomic_load_n(&race.entered,__ATOMIC_ACQUIRE);
 	efi_status removed=entered?efi_wifi_destroy_child(domain,station,handle):EFI_ABORTED;
 	efi_status retained=entered?efi_domain_protect_owned(
@@ -1023,7 +1017,7 @@ static bool finish_unwritable_token_page(efi_wifi_operation_kind kind,bool statu
 	mm_user_pages*pinned=NULL;
 	efi_wifi_operation*operation=NULL;
 	bool readonly=false,registered=false;
-	if(!state||!station||!event||!wait_idle(state,5000)||
+	if(!state||!station||!event||!wait_idle(state)||
 		efi_domain_allocate_owned(domain,efi_bs_data,2,VM_READ|VM_WRITE,&pages)!=EFI_SUCCESS)goto done;
 	size_t token_size=kind==EFI_WIFI_OPERATION_SCAN?
 		sizeof(efi_80211_get_networks_token):sizeof(efi_80211_connect_network_token);
@@ -1131,7 +1125,7 @@ static bool scan_status_failure_preserves_result(void){
 		container_of(list_first(state->stations),efi_wifi_station,node):NULL;
 	uintn_t pages=0,event=0,published=0;
 	bool hook=false,started=false,idle=true,status_readonly=false,closed=false,success=false;
-	if(!state||!station||!wait_idle(state,5000)||efi_domain_allocate_owned(
+	if(!state||!station||!wait_idle(state)||efi_domain_allocate_owned(
 		domain,efi_bs_data,2,VM_READ|VM_WRITE,&pages
 	)!=EFI_SUCCESS)return false;
 	if(!(event=make_event()))goto out;
@@ -1153,11 +1147,11 @@ static bool scan_status_failure_preserves_result(void){
 	uint64_t args[2]={wifi,token_address};
 	if(invoke(EFI_WIFI_GET_NETWORKS,args)!=EFI_SUCCESS)goto out;
 	started=true;
-	idle=wait_idle(state,20000);
+	idle=wait_idle(state);
 	if(!idle){
 		(void)efi_event_close(domain,event);
 		closed=true;
-		idle=wait_idle(state,15000);
+		idle=wait_idle(state);
 	}
 	if(!idle)goto out;
 	if(hook){
@@ -1188,7 +1182,7 @@ out:
 	if(started&&!idle){
 		if(!closed)(void)efi_event_close(domain,event);
 		closed=true;
-		idle=wait_idle(state,15000);
+		idle=wait_idle(state);
 	}
 	if(!idle)return false;
 	if(status_readonly)(void)efi_domain_protect_owned(
@@ -1229,7 +1223,7 @@ static bool connect_network(unsigned akm_type,unsigned timeout,bool expect_succe
 		log_error("ConnectNetwork start failed: 0x%llx",(unsigned long long)start);
 		return false;
 	}
-	if(!wait_token(&token->status,token_event,(timeout+2)*1000)){
+	if(!wait_token(&token->status,token_event)){
 		log_error("connect token status 0x%llx result %u",(unsigned long long)token->status,token->result_code);
 		return false;
 	}

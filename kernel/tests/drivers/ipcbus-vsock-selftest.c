@@ -12,6 +12,7 @@
 #include<kernel/mm/vma.h>
 #include<kernel/net/vsock.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/tests/ipcbus-wait.h>
 
 static unsigned passed,failed;
 static uint8_t property_value[4096];
@@ -38,7 +39,7 @@ static int recv_event(ipcbus_kconn*conn,int64_t*sequence,int64_t*local_cid,
 	size_t got=0;
 	int r;
 	for(unsigned attempt=0;attempt<4;attempt++){
-		r=ipcbus_kconn_recv(conn,NULL,0,&ent,1,1000,&got);
+		r=selftest_wait_recv(conn,NULL,0,&ent,1,&got);
 		if(r)return r;
 		if(!got)return ETIMEDOUT;
 		if(ent.type!=IPCBUS_MSG_EVENT){

@@ -12,6 +12,7 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/time/timer.h>
 #include<errno.h>
+#include<platform.h>
 #include<reference/esr.h>
 
 #define HYP_ENABLED_MASK (UINT64_C(1)|(UINT64_C(1)<<2)|(UINT64_C(1)<<12))
@@ -73,12 +74,8 @@ static int concurrent_worker(void*argument){
 	uintn_t flags=irq_save();
 	worker->cpu=cpu_get_current()->index;
 	__atomic_add_fetch(worker->ready,1,__ATOMIC_RELEASE);
-	uint64_t started=timer_read_milliseconds();
 	while(__atomic_load_n(worker->ready,__ATOMIC_ACQUIRE)<2){
-		if(timer_read_milliseconds()-started>=100){
-			irq_restore(flags);
-			return ETIMEDOUT;
-		}
+		cpu_relax();
 	}
 	int result=0;
 	for(unsigned i=0;i<32;i++){

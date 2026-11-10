@@ -77,9 +77,9 @@ static int physical_prepare(kexec_plan*plan,void*context){
 
 static int physical_quiesce(kexec_plan*plan,void*context){
 	physical_backend_context*backend=context;
-	int error=sched_handoff_begin(backend->scheduler,1000);
+	int error=sched_handoff_begin(backend->scheduler,selftest_wait_budget());
 	if(error)return error;
-	if((error=sched_handoff_freeze(backend->scheduler,1000)))return error;
+	if((error=sched_handoff_freeze(backend->scheduler,selftest_wait_budget())))return error;
 	if((error=device_handoff_drain(backend->devices)))return error;
 	uint64_t before;
 	uintn_t key;

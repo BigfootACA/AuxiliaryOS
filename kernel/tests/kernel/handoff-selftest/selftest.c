@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #define TAG "handoff-test"
+#include<kernel/tests/selftest.h>
 #include"handoff-test-private.h"
 #include"../../../task/sched/handoff-diagnostics.h"
 
@@ -23,7 +24,8 @@ static int affinity_worker(void*context){
 	affinity_probe*probe=context;
 	probe->first=cpu_get_current()->index;
 	probe->error=task_bind_cpu(task_current(),probe->destination);
-	while(!probe->error&&cpu_get_current()->index!=(unsigned)probe->destination)task_yield();
+	selftest_wait_while_state(!probe->error&&cpu_get_current()->index!=(unsigned)probe->destination,
+		"cpu=%u expected=%d error=%d",(unsigned)cpu_get_current()->index,probe->destination,probe->error)task_yield();
 	probe->second=cpu_get_current()->index;
 	return 0;
 }
@@ -64,15 +66,15 @@ static void freeze_test(void){
 	if(!handoff_check(handoff_worker_start(&cooperative,true,secondary_index()),"start a cooperative kernel thread"))goto done;
 	if(!handoff_check(handoff_worker_start(&uncooperative,false,-1),"start a thread without a safe checkpoint"))goto done;
 	if(!handoff_check(handoff_user_start(&user),"start a real EL0 spinner with shared physical counters"))goto done;
-	handoff_check(handoff_wait_counter(&cooperative.counter,0,1000),"cooperative kernel code makes progress before freezing");
+	handoff_check(handoff_wait_counter(&cooperative.counter,0),"cooperative kernel code makes progress before freezing");
 	uint32_t*user_counter=mm_pinned_data(user.memory)+PAGE_SIZE+sizeof(uint32_t);
-	handoff_check(handoff_wait_counter(user_counter,0,1000),"the EL0 spinner executes independently before freezing");
+	handoff_check(handoff_wait_counter(user_counter,0),"the EL0 spinner executes independently before freezing");
 	first=sched_handoff_prepare();
 	competing=sched_handoff_prepare();
 	if(!handoff_check(first&&competing,"prepare two owned handoff tokens before reserving the machine"))goto done;
-	if(!handoff_check(!sched_handoff_begin(first,1000),"reserve the machine and rendezvous the owner on BSP"))goto done;
+	if(!handoff_check(!sched_handoff_begin(first,selftest_wait_budget()),"reserve the machine and rendezvous the owner on BSP"))goto done;
 	handoff_check(cpu_get_current()->index==0,"handoff coordinator really resumes on CPU0");
-	handoff_check(sched_handoff_begin(competing,1000)==EBUSY,"only one machine handoff can hold the scheduler reservation");
+	handoff_check(sched_handoff_begin(competing,selftest_wait_budget())==EBUSY,"only one machine handoff can hold the scheduler reservation");
 	handoff_check(sched_handoff_destroy(first)==EBUSY,"an active handoff token cannot be destroyed");
 	task*fresh=task_create_kernel_ex("handoff-blocked-start",unused_worker,NULL,TASK_PRIORITY_DEFAULT,false);
 	if(handoff_check(fresh!=NULL,"prepare a new task while the reservation is held")){
@@ -99,16 +101,16 @@ static void freeze_test(void){
 	handoff_check(!sched_handoff_cancel(first),"cancelling an already timed-out request is harmless");
 	handoff_check(!sched_handoff_query(first,&info)&&info.error==ETIMEDOUT,"repeated cancellation preserves the original timeout reason");
 	uint32_t previous=__atomic_load_n(&cooperative.counter,__ATOMIC_ACQUIRE);
-	handoff_check(handoff_wait_counter(&cooperative.counter,previous,1000),"timeout rollback resumes the previously frozen kernel thread");
+	handoff_check(handoff_wait_counter(&cooperative.counter,previous),"timeout rollback resumes the previously frozen kernel thread");
 	previous=handoff_user_count(&user);
-	handoff_check(handoff_wait_counter(user_counter,previous,1000),"timeout rollback resumes the saved EL0 exception frame");
+	handoff_check(handoff_wait_counter(user_counter,previous),"timeout rollback resumes the saved EL0 exception frame");
 	(void)task_get_cpu_binding(task_current(),&after);
 	handoff_check(after==original,"rollback restores the coordinator's previous CPU binding");
 	handoff_worker_stop(&uncooperative);
 	retry=sched_handoff_prepare();
 	if(!handoff_check(retry!=NULL,"prepare a new request after timeout rollback"))goto done;
-	if(!handoff_check(!sched_handoff_begin(retry,1000),"retry BSP reservation after rollback"))goto done;
-	if(!handoff_check(!sched_handoff_freeze(retry,1000),"freeze kernel and EL0 threads and park all secondary idle CPUs"))goto done;
+	if(!handoff_check(!sched_handoff_begin(retry,selftest_wait_budget()),"retry BSP reservation after rollback"))goto done;
+	if(!handoff_check(!sched_handoff_freeze(retry,selftest_wait_budget()),"freeze kernel and EL0 threads and park all secondary idle CPUs"))goto done;
 	handoff_check(!sched_handoff_query(retry,&info)&&info.state==SCHED_HANDOFF_FROZEN,"publish the fully frozen scheduler state");
 	handoff_check(info.participants==info.frozen&&info.secondary_cpus==info.parked_cpus,"every thread is off CPU and every AP acknowledged idle parking");
 	previous=__atomic_load_n(&cooperative.counter,__ATOMIC_ACQUIRE);
@@ -120,8 +122,8 @@ static void freeze_test(void){
 	handoff_check(handoff_user_count(&user)==user_previous,"the stopped EL0 instruction loop does not execute while frozen");
 	handoff_check(mm_inventory_version()==inventory,"query, spurious wake and frozen waiting allocate no physical memory");
 	handoff_check(!sched_handoff_cancel(retry)&&!sched_handoff_cancel(retry),"cancellation is idempotent after complete freeze");
-	handoff_check(handoff_wait_counter(&cooperative.counter,previous,1000),"thaw restores a thread whose freeze wait was detached by a spurious wake");
-	handoff_check(handoff_wait_counter(user_counter,user_previous,1000),"thaw restores the real user context and its page table");
+	handoff_check(handoff_wait_counter(&cooperative.counter,previous),"thaw restores a thread whose freeze wait was detached by a spurious wake");
+	handoff_check(handoff_wait_counter(user_counter,user_previous),"thaw restores the real user context and its page table");
 	(void)task_get_cpu_binding(task_current(),&after);
 	handoff_check(after==original,"successful freeze cancellation restores binding too");
 done:
@@ -149,10 +151,10 @@ typedef struct exiting_owner{
 static int owner_worker(void*context){
 	exiting_owner*owner=context;
 	owner->token=sched_handoff_prepare();
-	owner->error=owner->token?sched_handoff_begin(owner->token,1000):ENOMEM;
+	owner->error=owner->token?sched_handoff_begin(owner->token,selftest_wait_budget()):ENOMEM;
 	if(!owner->error)owner->error=sched_handoff_request_freeze(owner->token);
 	complete(&owner->entered);
-	while(!__atomic_load_n(&owner->exit,__ATOMIC_ACQUIRE))task_msleep(1);
+	selftest_wait_while(!__atomic_load_n(&owner->exit,__ATOMIC_ACQUIRE))task_msleep(1);
 	return 0;
 }
 
@@ -169,17 +171,19 @@ static void owner_exit_test(void){
 		thread=NULL;
 		goto done;
 	}
-	bool entered=!wait_for_completion_timeout(&owner.entered,1000);
+	bool entered=!selftest_wait_completion(&owner.entered);
 	handoff_check(entered&&!owner.error&&owner.token,"independent owner reserves BSP scheduler handoff");
 	if(entered&&!owner.error){
 		handoff_check(sched_handoff_cancel(owner.token)==EPERM,"another thread cannot cancel the active owner's transaction");
 		sched_handoff_info info={0};
-		uint64_t deadline=timer_read_milliseconds()+1000;
-		do{
-			sched_handoff_query(owner.token,&info);
-			if(info.frozen)break;
-			task_msleep(1);
-		}while(timer_read_milliseconds()<deadline);
+		{
+			selftest_wait _do_wait=selftest_wait_begin("loop exit when info.frozen",__FILE__,__LINE__);
+			do{
+				sched_handoff_query(owner.token,&info);
+				if(info.frozen)break;
+				task_msleep(1);
+			}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+		}
 		handoff_check(info.frozen>0,"the owner's peer has acknowledged a safe checkpoint");
 	}
 	uint32_t previous=__atomic_load_n(&peer.counter,__ATOMIC_ACQUIRE);
@@ -195,7 +199,7 @@ static void owner_exit_test(void){
 		handoff_check(!sched_handoff_destroy(owner.token),"drop the retained owner after automatic cancellation");
 		owner.token=NULL;
 	}
-	handoff_check(handoff_wait_counter(&peer.counter,previous,1000),"owner exit resumes its previously frozen peer");
+	handoff_check(handoff_wait_counter(&peer.counter,previous),"owner exit resumes its previously frozen peer");
 done:
 	handoff_worker_stop(&peer);
 }
@@ -215,4 +219,22 @@ static int handoff_selftest(void){
 	return failed?EIO:0;
 }
 
+static int handoff_stuck_control(void){
+	handoff_worker blocker={0};
+	if(!handoff_worker_start(&blocker,false,-1))return ENOMEM;
+	if(!handoff_wait_counter(&blocker.counter,0))return EIO;
+	sched_handoff*token=sched_handoff_prepare();
+	int error=token?sched_handoff_begin(token,selftest_wait_budget()):ENOMEM;
+	if(!error)error=sched_handoff_freeze(token,selftest_wait_budget());
+	if(token){
+		sched_handoff_cancel(token);
+		sched_handoff_destroy(token);
+	}
+	handoff_worker_stop(&blocker);
+	if(!error)log_error("FAIL: uncooperative task unexpectedly froze");
+	return error?:EIO;
+}
+
 REGISTER_DRIVER_SELFTEST(handoff,"sched-handoff","scheduler BSP and reversible freeze tests",handoff_selftest,SELFTEST_ALLOW_ENOTSUP);
+REGISTER_DRIVER_SELFTEST(handoff_stuck,"sched-handoff-stuck",
+	"Uncooperative freeze diagnostic control",handoff_stuck_control,SELFTEST_EXPLICIT);

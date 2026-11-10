@@ -811,7 +811,7 @@ typedef struct smmu_fault_fixture{
 static void smmu_fault_blocker(work_struct*work){
 	smmu_fault_fixture*f=container_of_work(work,smmu_fault_fixture,blocker);
 	complete(&f->entered);
-	(void)wait_for_completion_timeout(&f->release,2000);
+	(void)selftest_wait_completion(&f->release);
 }
 
 static int smmu_fault_selftest(void){
@@ -832,7 +832,7 @@ static int smmu_fault_selftest(void){
 	completion_init(&f->entered,"smmu-fault-enter");
 	completion_init(&f->release,"smmu-fault-release");
 	fault_check(queue_work(queue,&f->blocker));
-	fault_check(!wait_for_completion_timeout(&f->entered,2000));
+	fault_check(!selftest_wait_completion(&f->entered));
 	uint32_t cb=smmu_context_base(&f->hw,0);
 	smmu_write(&f->hw,cb+SMMU_CB_SCTLR,SMMU_SCTLR_CFIE|SMMU_SCTLR_CFRE);
 	smmu_write(&f->hw,cb+SMMU_CB_FSR,SMMU_FSR_SS|SMMU_FSR_TF);
@@ -854,7 +854,7 @@ static int smmu_fault_selftest(void){
 	completion_reinit(&f->entered);
 	completion_reinit(&f->release);
 	fault_check(queue_work(queue,&f->blocker));
-	fault_check(!wait_for_completion_timeout(&f->entered,2000));
+	fault_check(!selftest_wait_completion(&f->entered));
 	smmu_write(&f->hw,SMMU_GR0_SCR0,SMMU_SCR0_GFIE);
 	smmu_write(&f->hw,SMMU_GR0_GFSR,1);
 	fault_check(smmu_fault_irq(0,&f->hw));

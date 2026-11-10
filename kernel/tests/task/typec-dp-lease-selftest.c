@@ -125,7 +125,7 @@ static task *begin_transition(lease_fixture *fixture)
 		check(false, "start a Type-C producer transaction");
 		return NULL;
 	}
-	if (wait_for_completion_timeout(&fixture->preparing, 1000)) {
+	if (selftest_wait_completion(&fixture->preparing)) {
 		check(false,
 		      "the producer requests a drain before programming");
 		display_dp_events_unsubscribe(fixture->subscription);

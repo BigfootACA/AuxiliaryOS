@@ -2,6 +2,7 @@
 
 #define TAG "virt-bus-test"
 #define RECV_BATCH 16U
+#include<kernel/tests/ipcbus-wait.h>
 #include<kernel/virt/bus.h>
 #include<kernel/virt/platform.h>
 #include<kernel/ipc/ipcbus.h>
@@ -38,7 +39,7 @@ static int build_create(ipcbus_writer*w,int64_t version,const char*name,int64_t 
 }
 
 static int call_create(ipcbus_kconn*c,const void*data,size_t len,void*reply,size_t cap,size_t*reply_len,int*status){
-	return ipcbus_kconn_call(c,VIRT_BUS_ROOT,"Create",data,len,reply,cap,reply_len,status,1000);
+	return selftest_wait_call(c,VIRT_BUS_ROOT,"Create",data,len,reply,cap,reply_len,status,0);
 }
 
 #define VALUE_CAP sizeof(value_words)
@@ -66,8 +67,8 @@ static size_t vm_name_count(ipcbus_kconn*conn){
 	ipcbus_write_key(&w,"prefix");ipcbus_write_string(&w,VIRT_BUS_VMS);
 	ipcbus_write_map_end(&w);
 	if(ipcbus_writer_finish(&w,&data,&len)||
-		ipcbus_kconn_call(conn,"/bus","List",data,len,value_words,
-			VALUE_CAP,&reply_len,&status,1000)||status)len=SIZE_MAX;
+		selftest_wait_call(conn,"/bus","List",data,len,value_words,
+			VALUE_CAP,&reply_len,&status,0)||status)len=SIZE_MAX;
 	else len=ipcbus_view_count(ipcbus_view_root(value_words,reply_len,NULL));
 	ipcbus_writer_fini(&w);
 	return len;
@@ -330,7 +331,7 @@ static int configure(ipcbus_kconn*conn,const char*path,file*cap,uint64_t ram_bas
 	ipcbus_write_map_end(&w);
 	r=ipcbus_writer_finish(&w,&data,&len);
 	if(!r)r=ipcbus_kconn_call_files(conn,path,"Configure",data,len,own,1,reply_words,
-		sizeof(reply_words),&reply_len,status,1000);
+		sizeof(reply_words),&reply_len,status,0);
 	ipcbus_writer_fini(&w);
 	return r;
 }
@@ -369,7 +370,7 @@ static void memory_test(ipcbus_kconn*conn){
 	if(check(!ipcbus_writer_finish(&w,&data,&len),"build MemoryAllocate")){
 		file*own[1]={cap};
 		check(!ipcbus_kconn_call_files(conn,vm_path,"MemoryAllocate",data,len,own,1,reply_words,
-			sizeof(reply_words),&reply_len,&status,1000)&&!status,"MemoryAllocate succeeds");
+			sizeof(reply_words),&reply_len,&status,0)&&!status,"MemoryAllocate succeeds");
 		ipcbus_view v=ipcbus_view_root(reply_words,reply_len,NULL);
 		check(ipcbus_view_is_null(ipcbus_view_get(v,"shared")),
 			"private memory shares no window");
@@ -446,7 +447,7 @@ static int write_guest(ipcbus_kconn*conn,const char*path,file*cap,uint64_t addre
 	if(!r){
 		file*own[2]={cap,memfd};
 		r=ipcbus_kconn_call_files(conn,path,"MemoryWrite",data,len,own,2,reply_words,
-			sizeof(reply_words),&reply_len,status,1000);
+			sizeof(reply_words),&reply_len,status,0);
 	}
 	ipcbus_writer_fini(&w);
 out:
@@ -479,7 +480,7 @@ static int read_guest(ipcbus_kconn*conn,const char*path,file*cap,uint64_t addres
 	ipcbus_write_map_end(&w);
 	r=ipcbus_writer_finish(&w,&data,&len);
 	if(!r)r=ipcbus_kconn_call_handles(conn,path,"MemoryRead",data,len,cap_files,1,
-		reply_words,sizeof(reply_words),&reply_len,status,1000,&handle,1,&count);
+		reply_words,sizeof(reply_words),&reply_len,status,0,&handle,1,&count);
 	ipcbus_writer_fini(&w);
 	if(r||*status)return r?:*status;
 	v=ipcbus_view_root(reply_words,reply_len,&reply_set);
@@ -615,7 +616,7 @@ static int bus_selftest(void){
 	ipcbus_write_key(&w,"vm");ipcbus_write_fd(&w,0);
 	ipcbus_write_map_end(&w);
 	check(!ipcbus_writer_finish(&w,&data,&len),"encode the request");
-	check(ipcbus_kconn_call(conn,first_path,"Destroy",data,len,reply_words,sizeof(reply_words),&reply_len,&status,1000)==EINVAL,
+	check(selftest_wait_call(conn,first_path,"Destroy",data,len,reply_words,sizeof(reply_words),&reply_len,&status,0)==EINVAL,
 		"Destroy rejects a request whose descriptor is absent");
 	ipcbus_writer_fini(&w);
 	if(check((cap=virt_bus_test_capability(first_path))!=NULL,"open the first VM's capability")){
@@ -626,13 +627,13 @@ static int bus_selftest(void){
 		ipcbus_write_map_end(&w);
 		if(check(!ipcbus_writer_finish(&w,&data,&len),"build a Destroy request")){
 			file*wrong[1]={foreign};
-			check(!ipcbus_kconn_call_files(conn,first_path,"Destroy",data,len,wrong,1,reply_words,sizeof(reply_words),&reply_len,&status,1000)&&
+			check(!ipcbus_kconn_call_files(conn,first_path,"Destroy",data,len,wrong,1,reply_words,sizeof(reply_words),&reply_len,&status,0)&&
 				status==-EACCES,"a capability for another VM is refused");
 					file*own[1]={cap};
-			check(!ipcbus_kconn_call_files(conn,first_path,"Destroy",data,len,own,1,reply_words,sizeof(reply_words),&reply_len,&status,1000)&&
+			check(!ipcbus_kconn_call_files(conn,first_path,"Destroy",data,len,own,1,reply_words,sizeof(reply_words),&reply_len,&status,0)&&
 				!status,"Destroy accepts the owning capability");
 			virt_bus_test_flush();
-			check(!ipcbus_kconn_call_files(conn,first_path,"Destroy",data,len,own,1,reply_words,sizeof(reply_words),&reply_len,&status,1000)&&
+			check(!ipcbus_kconn_call_files(conn,first_path,"Destroy",data,len,own,1,reply_words,sizeof(reply_words),&reply_len,&status,0)&&
 				!status,"Destroy is idempotent on the still-open capability");
 			check(vm_absent(first_path),"Destroy unpublishes the VM");
 			check(count_events(conn,"removed",first_path)==1,"root Events announces the removed path");

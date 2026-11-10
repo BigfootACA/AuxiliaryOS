@@ -57,7 +57,7 @@ static int gate_wait(sysfs_gate*gate){
 	if(!gate->block)return 0;
 	gate->block=false;
 	complete(&gate->entered);
-	return wait_for_completion_timeout(&gate->release,3000);
+	return selftest_wait_completion(&gate->release);
 }
 
 static int backlight_set(backlight_device*backlight,unsigned value){
@@ -125,7 +125,7 @@ static int thermal_parse_fail(thermal_zone*zone){
 	parse_race.zone=zone;
 	zone->sensor=&parse_race.sensor;
 	complete(&parse_race.entered);
-	(void)wait_for_completion_timeout(&parse_race.release,3000);
+	(void)selftest_wait_completion(&parse_race.release);
 	return EIO;
 }
 
@@ -174,7 +174,7 @@ static bool race_removal(
 	if(!check(!task_start(reader),"start the sysfs operation before removal"))goto done;
 	reader_started=true;
 	if(!check(
-		!wait_for_completion_timeout(entered,1000),
+		!selftest_wait_completion(entered),
 		"the sysfs operation reaches its driver callback"
 	))goto done;
 	if(active)check(
@@ -184,7 +184,7 @@ static bool race_removal(
 	if(!check(!task_start(remover),"start removal during the sysfs operation"))goto done;
 	remover_started=true;
 	if(!check(
-		!wait_for_completion_timeout(&race.removing,1000),
+		!selftest_wait_completion(&race.removing),
 		"the sysfs remover enters its transaction"
 	))goto done;
 	task_msleep(5);
@@ -417,7 +417,7 @@ static void thermal_parse_rollback_race(void){
 	if(!check(!task_start(parser),"start the thermal parse rollback"))goto done;
 	parser_started=true;
 	if(!check(
-		!wait_for_completion_timeout(&race->entered,1000),
+		!selftest_wait_completion(&race->entered),
 		"publish a thermal zone before forcing a parse failure"
 	))goto done;
 	snprintf(path,sizeof(path),"/sys/class/thermal/thermal_zone%u/temp",race->zone->id);
@@ -435,7 +435,7 @@ static void thermal_parse_rollback_race(void){
 	if(!check(reader,"prepare the thermal parse rollback show worker"))goto done;
 	if(!check(!task_start(reader),"start the thermal parse rollback show"))goto done;
 	reader_started=true;
-	for(unsigned i=0;i<1000;i++){
+	selftest_wait_loop("thermal zone acquires its in-flight sysfs callback"){
 		if(__atomic_load_n(&race->zone->sysfs_callbacks,__ATOMIC_ACQUIRE))break;
 		task_msleep(1);
 	}
@@ -446,7 +446,7 @@ static void thermal_parse_rollback_race(void){
 	complete(&race->release);
 	released=true;
 	if(!check(
-		!wait_for_completion_timeout(&zone_gate.entered,1000),
+		!selftest_wait_completion(&zone_gate.entered),
 		"the parse rollback reaches the in-flight show"
 	))goto done;
 	check(

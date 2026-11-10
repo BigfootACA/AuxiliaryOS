@@ -80,13 +80,11 @@ static task*start_close(window_client*client){
 }
 
 static bool wait_closed(window_client*client){
-	uint64_t deadline=timer_read_milliseconds()+5000;
-	for(;;){
+	selftest_wait_loop("window client publishes its closed state"){
 		uintn_t flags=spinlock_lock_irqsave(&client->event_lock);
 		bool closed=client->closed;
 		spinlock_unlock_irqrestore(&client->event_lock,flags);
 		if(closed)return true;
-		if(timer_read_milliseconds()>=deadline)return false;
 		task_yield();
 	}
 }

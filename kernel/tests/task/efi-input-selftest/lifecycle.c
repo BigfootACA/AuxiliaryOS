@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #define TAG "efi-input-test"
+#include<kernel/tests/selftest.h>
 #include"input-test-private.h"
 
 typedef struct input_unplug_job{
@@ -25,8 +26,7 @@ static bool unplug_live(efi_input_test_context*context){
 		task_free(child);
 		return false;
 	}
-	uint64_t deadline=timer_read_milliseconds()+3000;
-	while(!__atomic_load_n(&job.done,__ATOMIC_ACQUIRE)&&timer_read_milliseconds()<deadline)task_msleep(1);
+	selftest_wait_while(!__atomic_load_n(&job.done,__ATOMIC_ACQUIRE))task_msleep(1);
 	bool finished=__atomic_load_n(&job.done,__ATOMIC_ACQUIRE);
 	efi_input_test_check(finished,"actual input unregister completes while private EFI endpoint subscriptions remain alive");
 	if(!finished)for(efi_input_test_runtime runtime=EFI_INPUT_TEST_A;runtime<EFI_INPUT_TEST_RUNTIME_COUNT;runtime++){

@@ -986,10 +986,10 @@ static void cancellation(void){
 	task*child=task_create_kernel_ex("gunyah-cancel",parked_run,&worker,TASK_PRIORITY_DEFAULT,false);
 	if(child&&task_start(child)){task_free(child);child=NULL;}
 	if(!check(!!child,"start a proxy run worker"))goto done;
-	check(!wait_for_completion_timeout(&m->entered,1000),"proxy run reaches its sleeping exit before cancellation");
+	check(!selftest_wait_completion(&m->entered),"proxy run reaches its sleeping exit before cancellation");
 	gh_engine_ops.stop(cpu);
 	int code=-1;
-	while(task_join(child,&code))task_yield();
+	selftest_task_join(child,&code);
 	check(!code&&worker.exit.reason==VIRT_EXIT_WFI,"cancellation wakes and joins the outstanding proxy wait");
 	virt_exit exit={0};
 	check(!gh_engine_ops.run(cpu,0,&exit)&&exit.reason==VIRT_EXIT_CANCELLED&&m->runs==1,"cancellation prevents another hypervisor run after the worker joins");

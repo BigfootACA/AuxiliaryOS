@@ -15,9 +15,7 @@ typedef struct unix_receive_probe{
 static int unix_receive_worker(void*context){
 	unix_receive_probe*probe=context;
 	__atomic_store_n(&probe->ready,true,__ATOMIC_RELEASE);
-	uint64_t deadline=timer_read_milliseconds()+3000;
-	while(!__atomic_load_n(&probe->release,__ATOMIC_ACQUIRE)){
-		if(timer_read_milliseconds()>=deadline)return ETIMEDOUT;
+	selftest_wait_while_state(!__atomic_load_n(&probe->release,__ATOMIC_ACQUIRE),"released=0"){
 		task_yield();
 	}
 	socket_iovec iov={.base=(uintn_t)&probe->value,.length=sizeof(probe->value)};
@@ -32,18 +30,28 @@ static int unix_receive_worker(void*context){
 }
 
 static bool unix_readers_waiting(task*const*workers,unix_receive_probe*probes,unix_endpoint*endpoint,bool late){
-	uint64_t deadline=timer_read_milliseconds()+1000;
+	selftest_wait wait=selftest_wait_begin("both Unix readers reach the handoff boundary",__FILE__,__LINE__);
 	for(;;){
 		bool ready=true;
+		unsigned states[2];
+		bool ready_flags[2],waiting[2],frozen_wait[2],oncpu[2];
 		sched_lock_acquire();
 		for(size_t i=0;i<2;i++){
+			states[i]=workers[i]->state;
+			ready_flags[i]=__atomic_load_n(&probes[i].ready,__ATOMIC_ACQUIRE);
+			waiting[i]=workers[i]->waiting==&endpoint->read_wait;
+			frozen_wait[i]=workers[i]->handoff_waitable;
+			oncpu[i]=workers[i]->oncpu;
 			if(late)ready&=__atomic_load_n(&probes[i].ready,__ATOMIC_ACQUIRE);
 			else ready&=workers[i]->waiting==&endpoint->read_wait&&workers[i]->state==TASK_SLEEP&&
 				workers[i]->handoff_waitable&&!workers[i]->oncpu;
 		}
 		sched_lock_release();
 		if(ready)return true;
-		if(timer_read_milliseconds()>=deadline)return false;
+		selftest_wait_check(&wait,true,"late=%u states=%u,%u ready=%u,%u waiting=%u,%u waitable=%u,%u oncpu=%u,%u",
+			(unsigned)late,states[0],states[1],(unsigned)ready_flags[0],(unsigned)ready_flags[1],
+			(unsigned)waiting[0],(unsigned)waiting[1],(unsigned)frozen_wait[0],(unsigned)frozen_wait[1],
+			(unsigned)oncpu[0],(unsigned)oncpu[1]);
 		task_msleep(1);
 	}
 }
@@ -79,10 +87,10 @@ static void unix_receive_case(int type,bool timed,bool late){
 		if(!handoff_check(started[i],"start a concurrent reader of the same Unix endpoint"))goto done;
 	}
 	if(!handoff_check(unix_readers_waiting(workers,probes,endpoint,late),"both Unix readers reach the controlled wait boundary"))goto done;
-	int error=sched_handoff_begin(token,1000);
+	int error=sched_handoff_begin(token,selftest_wait_budget());
 	if(!error)error=sched_handoff_request_freeze(token);
 	for(size_t i=0;i<ARRAY_SIZE(probes);i++)__atomic_store_n(&probes[i].release,true,__ATOMIC_RELEASE);
-	if(!error)error=sched_handoff_freeze(token,1000);
+	if(!error)error=sched_handoff_freeze(token,selftest_wait_budget());
 	if(!handoff_check(!error,late?"new Unix receives cannot sleep behind an active freeze":"freeze wakes both idle Unix receivers"))goto done;
 	bool detached=true;
 	sched_lock_acquire();

@@ -95,11 +95,9 @@ static bool network_ports(char udp[8],char tcp[8]){
 }
 
 static bool wait_for_nics(efi_domain*domain){
-	uint64_t deadline=timer_read_milliseconds()+3000;
-	for(;;){
+	selftest_wait_loop("EFI network provider publishes its NIC list"){
 		efi_net_state*state=efi_provider_state(domain,EFI_PROVIDER_NETWORK);
 		if(state&&state->nics)return true;
-		if(timer_read_milliseconds()>=deadline)return false;
 		task_msleep(1);
 	}
 }
@@ -112,8 +110,7 @@ static void destroy_domain(efi_domain*domain){
 		!efi_domain_query(domain,&info)&&info.state==EFI_DOMAIN_DEAD&&info.free_pages==info.pages,
 		"network protocols return every owned physical page"
 	);
-	uint64_t deadline=timer_read_milliseconds()+3000;
-	while(__atomic_load_n(&domain->refs,__ATOMIC_ACQUIRE)!=1&&timer_read_milliseconds()<deadline)
+	selftest_wait_while(__atomic_load_n(&domain->refs,__ATOMIC_ACQUIRE)!=1)
 		task_msleep(1);
 	check(__atomic_load_n(&domain->refs,__ATOMIC_ACQUIRE)==1,
 		"network discovery leaves no Runtime lifetime pin");

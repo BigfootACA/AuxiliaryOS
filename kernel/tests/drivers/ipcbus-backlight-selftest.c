@@ -13,6 +13,7 @@
 #include<kernel/ipc/kobject-bus.h>
 #include<kernel/interaction/display/backlight.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/tests/ipcbus-wait.h>
 
 static unsigned passed,failed;
 static uint8_t property_value[8192];
@@ -69,7 +70,7 @@ static int write_brightness(const char*path,int64_t value){
 		memcpy(request_data,data,length);
 		data=request_data;
 	}
-	if(!r)r=ipcbus_kproperty_write(path,"Brightness",data,length,2000,NULL);
+	if(!r)r=ipcbus_kproperty_write(path,"Brightness",data,length,0,NULL);
 	ipcbus_writer_fini(&w);
 	return r;
 }
@@ -79,7 +80,7 @@ static int recv_changed(ipcbus_kconn*conn,unsigned*brightness){
 	size_t got=0;
 	int r;
 	for(unsigned attempt=0;attempt<6;attempt++){
-		r=ipcbus_kconn_recv(conn,NULL,0,&ent,1,1000,&got);
+		r=selftest_wait_recv(conn,NULL,0,&ent,1,&got);
 		if(r)return r;
 		if(!got)return ETIMEDOUT;
 		if(ent.type!=IPCBUS_MSG_EVENT){

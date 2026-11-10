@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #define TAG "ipcbus-fb-test"
+#include<kernel/tests/ipcbus-wait.h>
 #include<defines.h>
 #include<errno.h>
 #include<stdint.h>
@@ -38,8 +39,8 @@ static bool check(bool good,const char*message){
 static int call(ipcbus_kconn*conn,const char*path,const char*name,
 	const void*request,size_t request_len,size_t*out_len){
 	int32_t status=0;
-	int r=ipcbus_kconn_call(conn,path,name,request,request_len,reply,
-		sizeof(reply),out_len,&status,2000);
+	int r=selftest_wait_call(conn,path,name,request,request_len,reply,
+		sizeof(reply),out_len,&status,0);
 	if(out_len)reply_len=*out_len;
 	return r?:status<0?-status:0;
 }
@@ -141,11 +142,10 @@ static bool scanout_released(device*dev){
 }
 
 static bool wait_scanout_released(device*dev){
-	for(unsigned i=0;i<1000;i++){
+	selftest_wait_loop("framebuffer scanout releases its device reference"){
 		if(scanout_released(dev))return true;
 		task_msleep(1);
 	}
-	return false;
 }
 
 static int ipcbus_fb_selftest(void){

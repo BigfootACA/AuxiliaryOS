@@ -11,6 +11,7 @@
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/ipc/kobject-bus.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/tests/ipcbus-wait.h>
 #include"../../drivers/soc/qcom/rmtfs-mem.h"
 
 static unsigned passed,failed;
@@ -28,8 +29,8 @@ static bool check(bool good,const char*message){
 static int call(ipcbus_kconn*conn,const char*path,const char*name,
 	const void*request,size_t request_len,size_t*out_len){
 	int32_t status=0;
-	int r=ipcbus_kconn_call(conn,path,name,request,request_len,reply,
-		sizeof(reply),out_len,&status,2000);
+	int r=selftest_wait_call(conn,path,name,request,request_len,reply,
+		sizeof(reply),out_len,&status,0);
 	if(out_len)reply_len=*out_len;
 	return r?:status<0?-status:0;
 }
@@ -234,7 +235,7 @@ static int rmtfs_selftest(void){
 		struct ipcbus_recv_ent ent;
 		size_t got=0;
 		for(unsigned attempt=0;attempt<4;attempt++){
-			if(ipcbus_kconn_recv(conn,NULL,0,&ent,1,1000,&got)||!got)
+			if(selftest_wait_recv(conn,NULL,0,&ent,1,&got)||!got)
 				continue;
 			if(ent.type!=IPCBUS_MSG_EVENT){
 				if(ent.off!=IPCBUS_OFF_NONE){

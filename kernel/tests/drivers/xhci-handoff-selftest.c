@@ -34,16 +34,18 @@ static void poller_freeze(usb_hcd*hcd){
 	sched_handoff*handoff=sched_handoff_prepare();
 	if(!check(handoff&&hcd->poll_task,"prepare a transaction with the actual USB core polling worker"))goto done;
 	bool sleeping=false;
-	uint64_t deadline=timer_read_milliseconds()+1000;
-	do{
-		sched_lock_acquire();
-		sleeping=hcd->poll_task->handoff_waitable&&hcd->poll_task->state==TASK_SLEEP;
-		sched_lock_release();
-		if(!sleeping)task_msleep(1);
-	}while(!sleeping&&timer_read_milliseconds()<deadline);
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit: if(!sleeping)task_msleep(1);",__FILE__,__LINE__);
+		do{
+			sched_lock_acquire();
+			sleeping=hcd->poll_task->handoff_waitable&&hcd->poll_task->state==TASK_SLEEP;
+			sched_lock_release();
+			if(!sleeping)task_msleep(1);
+		}while(((!sleeping) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	if(!check(sleeping,"idle USB polling registers a real handoff-safe wait"))goto done;
-	int error=sched_handoff_begin(handoff,1000);
-	if(!error)error=sched_handoff_freeze(handoff,1000);
+	int error=sched_handoff_begin(handoff,selftest_wait_budget());
+	if(!error)error=sched_handoff_freeze(handoff,selftest_wait_budget());
 	if(check(!error,"machine freeze reaches the USB polling worker without waiting for its timeout")){
 		sched_lock_acquire();
 		bool frozen=hcd->poll_task->handoff_frozen&&!hcd->poll_task->oncpu;
@@ -86,7 +88,7 @@ static struct{
 
 static int reset_worker(void*arg){
 	xhci_controller*xhci=arg;
-	for(unsigned wait=0;wait<200;wait++){
+	selftest_wait_loop_state("xHCI reset command is asserted","command=%#x",mmio_read32(xhci->op)){
 		uint32_t command=mmio_read32(xhci->op);
 		if(command&XHCI_CMD_RESET){
 			reset_fixture.observed=true;
@@ -97,8 +99,6 @@ static int reset_worker(void*arg){
 		}
 		task_msleep(1);
 	}
-	complete(&reset_fixture.done);
-	return ETIMEDOUT;
 }
 
 static bool stop_tests(xhci_controller*xhci,mm_pinned_region*memory,bool halted){
@@ -132,8 +132,8 @@ static bool stop_tests(xhci_controller*xhci,mm_pinned_region*memory,bool halted)
 	int error=xhci_handoff_stop(prepared,halted?100:1);
 	if(worker){
 		if(!check(
-			!wait_for_completion_timeout(&reset_fixture.done,1000),
-			"the reset emulator finishes within its deadline"
+			!selftest_wait_completion(&reset_fixture.done),
+			"the reset emulator finishes"
 		)){
 			xhci_handoff_release(prepared);
 			return false;

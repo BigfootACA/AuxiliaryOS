@@ -118,7 +118,7 @@ static bool drain_model(struct serial_test*t){
 
 static bool receive_until(struct serial_test*t,unsigned bytes){
 	schedule_delayed_work(&t->port.receive_work,0);
-	if(wait_event_timeout(&t->received,__atomic_load_n(&t->bytes,__ATOMIC_ACQUIRE)==bytes,2000))return false;
+	if(selftest_wait_event(&t->received,__atomic_load_n(&t->bytes,__ATOMIC_ACQUIRE)==bytes))return false;
 	flush_delayed_work(&t->port.receive_work);
 	return true;
 }

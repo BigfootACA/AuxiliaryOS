@@ -5,6 +5,7 @@
  */
 
 #define TAG "network-selftest"
+#include<kernel/tests/selftest.h>
 #include<defines.h>
 #include<errno.h>
 #include<stdbool.h>
@@ -509,7 +510,7 @@ static int network_selftest_vsock_connect_timeout(
 			"start a nonblocking AF_VSOCK connection timeout"
 		);
 		nonblocking_port=vsock_test_last_connect_port;
-		for(unsigned attempt=0;attempt<100U&&!has_bit(events,POLLERR);attempt++){
+		selftest_wait_while(!has_bit(events,POLLERR)){
 			task_msleep(1U);
 			events=file_poll(nonblocking,NULL);
 		}
@@ -1233,7 +1234,7 @@ static int network_selftest_vsock_transport_reset(void){
 			check(linger_task&&start_result==0,"start an AF_VSOCK lingering close");
 			if(linger_task&&!start_result){
 				linger_client=NULL;
-				for(unsigned attempt=0;attempt<100U;attempt++){
+				selftest_wait_loop("AF_VSOCK linger observes unsent transport data"){
 					if(__atomic_load_n(
 						&vsock_test_unsent_count,__ATOMIC_ACQUIRE
 					))break;

@@ -52,12 +52,14 @@ static uintn_t volume_interface(efi_domain*domain,const char*path){
 }
 
 static bool wait_volume(efi_domain*domain,const char*path,uintn_t previous,bool present){
-	uint64_t deadline=timer_read_milliseconds()+5000;
-	do{
-		uintn_t current=volume_interface(domain,path);
-		if(present?current&&current!=previous:!current)return true;
-		task_msleep(1);
-	}while(timer_read_milliseconds()<deadline);
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when present?current&&current!=previous:!current",__FILE__,__LINE__);
+		do{
+			uintn_t current=volume_interface(domain,path);
+			if(present?current&&current!=previous:!current)return true;
+			task_msleep(1);
+		}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	return false;
 }
 

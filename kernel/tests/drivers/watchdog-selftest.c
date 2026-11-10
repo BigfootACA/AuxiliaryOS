@@ -44,20 +44,19 @@ static int test_pretimeout(void*arg){
 	test->unregister=watchdog_pretimeout_unregister(test->entry);
 	if(test->hold&&!test->calls){
 		complete(&test->entered);
-		test->released=wait_for_completion_timeout(&test->release,2000);
+		test->released=selftest_wait_completion(&test->release);
 	}
 	__atomic_add_fetch(&test->calls,1,__ATOMIC_RELEASE);
 	return test->fail?EIO:0;
 }
 
 static int unregister_pretimeout(watchdog_pretimeout*entry){
-	int r;
-	for(unsigned i=0;i<200;i++){
+	int r=EBUSY;
+	selftest_wait_loop_state("watchdog pretimeout unregister leaves EBUSY","result=%d",r){
 		r=watchdog_pretimeout_unregister(entry);
 		if(r!=EBUSY)return r;
 		task_msleep(10);
 	}
-	return EBUSY;
 }
 
 typedef struct mock_watchdog{
@@ -94,11 +93,10 @@ static const watchdog_ops mock_ops={
 
 /* The supervisor starts the watchdog on its own; give it a moment. */
 static bool wait_running(watchdog_device*wd){
-	for(unsigned i=0;i<200;i++){
+	selftest_wait_loop("watchdog supervisor starts the watchdog device"){
 		if(__atomic_load_n(&wd->running,__ATOMIC_ACQUIRE))return true;
 		task_msleep(10);
 	}
-	return false;
 }
 
 static int watchdog_selftest(void){
@@ -173,8 +171,8 @@ static int watchdog_selftest(void){
 	int notified=watchdog_pretimeout_notify();
 	irq_restore(flags);
 	check(!notified);
-	for(unsigned i=0;i<200&&(__atomic_load_n(&test[0].calls,__ATOMIC_ACQUIRE)<2||
-		__atomic_load_n(&test[1].calls,__ATOMIC_ACQUIRE)<2);i++)task_msleep(10);
+	selftest_wait_while(__atomic_load_n(&test[0].calls,__ATOMIC_ACQUIRE)<2||
+		__atomic_load_n(&test[1].calls,__ATOMIC_ACQUIRE)<2)task_msleep(10);
 	for(unsigned i=0;i<2;i++){
 		check(__atomic_load_n(&test[i].calls,__ATOMIC_ACQUIRE)==2&&!test[i].masked&&
 			!test[i].nested&&test[i].unregister==EBUSY);
@@ -186,10 +184,10 @@ static int watchdog_selftest(void){
 	completion_init(&test[0].release,"watchdog-diagnostic-release");
 	check(!watchdog_pretimeout_register(&entry[0]));
 	check(!watchdog_pretimeout_notify());
-	check(!wait_for_completion_timeout(&test[0].entered,2000));
+	check(!selftest_wait_completion(&test[0].entered));
 	check(watchdog_pretimeout_unregister(&entry[0])==EBUSY);
 	complete(&test[0].release);
-	for(unsigned i=0;i<200&&__atomic_load_n(&test[0].calls,__ATOMIC_ACQUIRE)<2;i++)task_msleep(10);
+	selftest_wait_while(__atomic_load_n(&test[0].calls,__ATOMIC_ACQUIRE)<2)task_msleep(10);
 	check(!unregister_pretimeout(&entry[0]));
 	check(!test[0].released&&__atomic_load_n(&test[0].calls,__ATOMIC_ACQUIRE)==2);
 	check(!watchdog_pretimeout_notify());

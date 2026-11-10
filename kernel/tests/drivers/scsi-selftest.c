@@ -178,14 +178,13 @@ static bool scsi_test_link(const char*path,const char*name){
 	char target[FILE_PATH_MAX],value[FILE_PATH_MAX];
 	size_t used;
 	snprintf(target,sizeof(target),"/dev/%s",name);
-	for(unsigned attempt=0;attempt<60U;attempt++){
+	selftest_wait_loop_state("SCSI symlink matches its disk","path=%s target=%s matches=0",path,target){
 		if(!devfs_readlink(path,value,sizeof(value),&used)&&used<sizeof(value)){
 			value[used]=0;
 			if(!strcmp(value,target))return true;
 		}
 		task_msleep(50);
 	}
-	return false;
 }
 
 static int scsi_identity_read(gendisk *disk, off_t offset, uint64_t lba)

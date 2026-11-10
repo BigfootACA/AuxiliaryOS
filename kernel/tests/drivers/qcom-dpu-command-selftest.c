@@ -178,10 +178,10 @@ static int finish_worker(void *arg)
 {
 	struct command_fixture *fixture = arg;
 	qcom_dpu_pipe *pipe = &fixture->dpu.pipes[4];
-	uint64_t deadline = timer_read_milliseconds() + 2000;
 
 	complete(&fixture->worker_ready);
-	while (!__atomic_load_n(&fixture->stop_worker, __ATOMIC_ACQUIRE)) {
+	selftest_wait_while_state(!__atomic_load_n(&fixture->stop_worker, __ATOMIC_ACQUIRE),
+		"stop_worker=0 frame_pending=%u", (unsigned)pipe->frame_pending) {
 		if (fixture->reset_worker)
 			for (unsigned int i = 0; i < fixture->dpu.variant->pipe_count; i++) {
 				uint32_t base = fixture->dpu.variant->ctl[i];
@@ -200,8 +200,6 @@ static int finish_worker(void *arg)
 			acknowledge(fixture, true);
 			inject_irq(fixture, 0, BIT(30) | BIT(31), 0, 0);
 		}
-		if (timer_read_milliseconds() >= deadline)
-			return ETIMEDOUT;
 		if (fixture->reset_worker)
 			task_yield();
 		else
@@ -227,7 +225,7 @@ static int start_worker(struct command_fixture *fixture)
 		fixture->worker = NULL;
 	}
 	if (!r)
-		r = wait_for_completion_timeout(&fixture->worker_ready, 500);
+		r = selftest_wait_completion(&fixture->worker_ready);
 	return r;
 }
 

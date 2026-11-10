@@ -7,6 +7,7 @@
 #include<kernel/core/log.h>
 #include<kernel/radio/rfkill.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/tests/ipcbus-wait.h>
 #include<kernel/time/timer.h>
 #include<stdio.h>
 
@@ -97,18 +98,16 @@ static int wireless_call(ipcbus_kconn*bus,const char*path,const char*method,ipcb
 	uint64_t reply[32];
 	int r,status=0;
 	if(w&&(r=ipcbus_writer_finish(w,&data,&len)))return r;
-	r=ipcbus_kconn_call(bus,path,method,data,len,reply,sizeof(reply),&reply_len,&status,1000);
+	r=selftest_wait_call(bus,path,method,data,len,reply,sizeof(reply),&reply_len,&status,0);
 	return r?r:status;
 }
 
 static int wireless_event(ipcbus_kconn*bus,const char*type,int expected){
-	uint64_t deadline=timer_read_milliseconds()+2500;
-	for(;;){
-		uint64_t now=timer_read_milliseconds();
-		if(now>=deadline)return ETIMEDOUT;
+	selftest_wait_loop_state("wireless service delivers the requested event",
+		"type=%s expected_status=%d matching_event=0",type,expected){
 		struct ipcbus_recv_ent ent;
 		size_t count=0;
-		int r=ipcbus_kconn_recv(bus,NULL,0,&ent,1,deadline-now,&count);
+		int r=selftest_wait_recv(bus,NULL,0,&ent,1,&count);
 		if(r)return r;
 		if(!count)continue;
 		ipcbus_view v=ipcbus_kconn_value(bus,&ent);
@@ -190,7 +189,7 @@ static int protected_receive_test(struct ieee80211_hw*hw,struct wireless_rx_test
 			.keyidx=multicast?2:0,.tid=qos?0:16};
 		CHECK((replay=skb_copy(skb,GFP_KERNEL)));
 		ieee80211_rx_irqsafe(hw,skb);skb=NULL;
-		CHECK(!wait_for_completion_timeout(&rx->done,1000)&&rx->count==count+1&&!rx->bad);
+		CHECK(!selftest_wait_completion(&rx->done)&&rx->count==count+1&&!rx->bad);
 		ieee80211_rx_irqsafe(hw,replay);replay=NULL;
 		ieee80211_flush_queues(hw);
 		CHECK(rx->count==count+1);
@@ -296,7 +295,7 @@ static __attribute__((noinline)) int stripped_receive_test(struct ieee80211_hw*h
 			.flag=cases[i].flags,.pn=cases[i].pn,.keyidx=cases[i].key,.tid=cases[i].qos?0:16};
 		ieee80211_rx_irqsafe(hw,skb);skb=NULL;
 		ieee80211_flush_queues(hw);
-		if(cases[i].result==IEEE80211_RX_DELIVER)CHECK(!wait_for_completion_timeout(&rx->done,1000));
+		if(cases[i].result==IEEE80211_RX_DELIVER)CHECK(!selftest_wait_completion(&rx->done));
 		CHECK(rx->count==count+(cases[i].result==IEEE80211_RX_DELIVER)&&!rx->bad);
 		CHECK(l->rx_results[cases[i].result]==before+1);
 	}
@@ -533,7 +532,7 @@ static int wireless_selftest(void){
 	memcpy(packet,peer->addr,6);memcpy(packet+6,addr,6);
 	packet[12]=0x88;packet[13]=0xb5;memcpy(packet+14,"wifi",4);
 	CHECK(!netdev_xmit(d->netdev,packet,sizeof(packet)));
-	CHECK(!wait_for_completion_timeout(&rx.done,1000)&&rx.count==1&&!rx.bad);
+	CHECK(!selftest_wait_completion(&rx.done)&&rx.count==1&&!rx.bad);
 	CHECK(__atomic_load_n(&peer->data,__ATOMIC_RELAXED)>0);
 	ipcbus_writer_reset(&w);
 	ipcbus_write_map_begin(&w);
@@ -562,7 +561,7 @@ static int wireless_selftest(void){
 	unsigned received=rx.count;
 	packet[13]=0xb5;
 	CHECK(!netdev_xmit(d->netdev,packet,sizeof(packet)));
-	CHECK(!wait_for_completion_timeout(&rx.done,1000)&&rx.count==received+1&&!rx.bad);
+	CHECK(!selftest_wait_completion(&rx.done)&&rx.count==received+1&&!rx.bad);
 	rx.count=received;
 	CHECK(!wireless_call(bus,d->path,"Disconnect",NULL));
 	CHECK(!wireless_event(bus,"Disconnected",3));
@@ -643,7 +642,7 @@ static int wireless_selftest(void){
 	ipcbus_write_map_end(&w);
 	CHECK(!wireless_call(other,d->path,"SetStation",&w));
 	CHECK(!netdev_xmit(d->netdev,packet,sizeof(packet)));
-	CHECK(!wait_for_completion_timeout(&rx.done,1000)&&rx.count==2&&!rx.bad);
+	CHECK(!selftest_wait_completion(&rx.done)&&rx.count==2&&!rx.bad);
 	struct ieee80211_local*l=hw_to_local(hw);
 	mutex_lock_uninterruptible(&hw->wiphy->lock);
 	uint64_t tx_before=l->keys[0].tx_pn,rx_before=l->keys[0].rx_pn;
@@ -661,7 +660,7 @@ static int wireless_selftest(void){
 	mutex_unlock(&hw->wiphy->lock);
 	CHECK(preserved);
 	CHECK(!netdev_xmit(d->netdev,packet,sizeof(packet)));
-	CHECK(!wait_for_completion_timeout(&rx.done,1000)&&rx.count==3&&!rx.bad);
+	CHECK(!selftest_wait_completion(&rx.done)&&rx.count==3&&!rx.bad);
 	mutex_lock_uninterruptible(&hw->wiphy->lock);
 	bool counted=l->keys[0].tx_pn>tx_before&&l->keys[0].rx_pn>rx_before;
 	mutex_unlock(&hw->wiphy->lock);
@@ -751,8 +750,8 @@ static int wireless_selftest(void){
 	fail_prepare=false;
 	CHECK(!wireless_call(other,d->path,"Connect",&w));
 	CHECK(!wireless_event(other,"Connected",0));
-	CHECK(!wait_for_completion_timeout(&peer->handshake_done,1000));
-	CHECK(!wait_for_completion_timeout(&peer->handshake_retry_done,1000));
+	CHECK(!selftest_wait_completion(&peer->handshake_done));
+	CHECK(!selftest_wait_completion(&peer->handshake_retry_done));
 	CHECK(peer->handshake&&!peer->msg4_protected&&d->authorized);
 	CHECK(peer->msg4_retries&&!peer->msg4_retry_protected);
 	CHECK(!wireless_call(other,d->path,"Disconnect",NULL));

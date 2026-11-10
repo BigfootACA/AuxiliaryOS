@@ -5,6 +5,7 @@
  */
 
 #define TAG "virtio-net-test"
+#include<kernel/tests/selftest.h>
 #include<defines.h>
 #include<assert.h>
 #include<errno.h>
@@ -534,12 +535,12 @@ static void vnet_test_raise_irq(vnet_test_transport*test){
 }
 
 static bool vnet_test_wait_avail(vnet_test_queue*queue,uint16_t available){
-	for(unsigned int wait=0;wait<100;wait++){
+	selftest_wait_loop_state("virtio available ring reaches the expected index",
+		"available=%u expected=%u",(unsigned)vnet_test_avail(queue),(unsigned)available){
 		if(vnet_test_avail(queue)==available)
 			return true;
 		task_msleep(1);
 	}
-	return false;
 }
 
 static bool vnet_test_wait_xmit(
@@ -550,7 +551,8 @@ static bool vnet_test_wait_xmit(
 		return false;
 	*changed=NULL;
 	/* Transmit submission may be deferred to the netdev worker. */
-	for(unsigned int wait=0;wait<100;wait++){
+	selftest_wait_loop_state("virtio TX publishes exactly one request",
+		"queue_pairs=%u changed_queue=none",(unsigned)pair_count){
 		for(uint16_t i=0;i<pair_count;i++){
 			vnet_test_queue*queue=&test->queue[i*2U+1U];
 			uint16_t available=vnet_test_avail(queue);
@@ -566,7 +568,6 @@ static bool vnet_test_wait_xmit(
 			return true;
 		task_msleep(1);
 	}
-	return false;
 }
 
 static int vnet_test_inject_rx(
@@ -621,7 +622,7 @@ static uint16_t vnet_test_online_cpus(void){
 static bool vnet_test_complete_tx(vnet_test_queue*queue){
 	uint16_t available;
 	uint16_t head;
-	for(unsigned int wait=0;wait<100&&vnet_test_avail(queue)==queue->device_used_idx;wait++)
+	selftest_wait_while(vnet_test_avail(queue)==queue->device_used_idx)
 		task_msleep(1);
 	available=vnet_test_avail(queue);
 	if(queue->device_used_idx==available)return false;
@@ -1145,38 +1146,36 @@ static net_device*vnet_test_find_netdev(const uint8_t mac[ETH_ALEN]){
 
 static bool vnet_test_wait_running(net_device*dev,bool running){
 	net_device_info info;
-	for(unsigned wait=0;wait<100;wait++){
+	selftest_wait_loop_state("virtio network running flag matches","expected_running=%u matches=0",(unsigned)running){
 		if(
 			netdev_get_info(dev,&info)==0&&
 			((info.flags&NETDEV_F_RUNNING)!=0)==running
 		)return true;
 		task_msleep(1);
 	}
-	return false;
 }
 
 static bool vnet_test_wait_settings(
 	net_device*dev,uint32_t speed,uint8_t duplex
 ){
 	net_device_info info;
-	for(unsigned wait=0;wait<100;wait++){
+	selftest_wait_loop_state("virtio network speed and duplex match",
+		"expected_speed=%u expected_duplex=%u matches=0",speed,(unsigned)duplex){
 		if(
 			netdev_get_info(dev,&info)==0&&
 			info.speed==speed&&info.duplex==duplex
 		)return true;
 		task_msleep(1);
 	}
-	return false;
 }
 
 static bool vnet_test_wait_rx_errors(net_device*dev,uint64_t errors){
 	net_device_info info;
-	for(unsigned wait=0;wait<100;wait++){
+	selftest_wait_loop_state("virtio RX error count matches","expected_errors=%llu matches=0",(unsigned long long)errors){
 		if(netdev_get_info(dev,&info)==0&&info.stats.rx_errors==errors)
 			return true;
 		task_msleep(1);
 	}
-	return false;
 }
 
 int virtio_net_selftest(void){
@@ -1471,11 +1470,7 @@ int virtio_net_selftest(void){
 		unsigned commands=test->ctrl_commands;
 		test->config[6]=TEST_VNET_STATUS_LINK_UP|TEST_VNET_STATUS_ANNOUNCE;
 		check(virtio_interrupt_config(&test->vdev));
-		for(
-			unsigned wait=0;
-			wait<100&&!__atomic_load_n(&test->announce_acks,__ATOMIC_ACQUIRE);
-			wait++
-		)task_msleep(1);
+		selftest_wait_while(!__atomic_load_n(&test->announce_acks,__ATOMIC_ACQUIRE))task_msleep(1);
 		check(
 			__atomic_load_n(&test->announce_acks,__ATOMIC_ACQUIRE)==1&&
 			test->ctrl_commands==commands+1&&
@@ -1533,18 +1528,18 @@ int virtio_net_selftest(void){
 		rx->device_used_idx=2;
 		vnet_test_publish_used(rx,2);
 		vnet_test_raise_irq(test);
-		check(wait_for_completion_timeout(&received.done,100)==0);
+		check(selftest_wait_completion(&received.done)==0);
 		check(
 			received.packets==1&&received.length==sizeof(payload)&&
 			!memcmp(received.payload,payload,sizeof(payload))&&
 			received.hash==0x12345678U&&received.hash_type==NET_PACKET_HASH_L4
 		);
-		for(unsigned int wait=0;wait<100&&vnet_test_avail(rx)<TEST_VNET_QUEUE_SIZE+2U;wait++)
+		selftest_wait_while(vnet_test_avail(rx)<TEST_VNET_QUEUE_SIZE+2U)
 			task_msleep(1);
 		check(vnet_test_avail(rx)==TEST_VNET_QUEUE_SIZE+2U);
 	}
 	check(vnet_test_inject_gso_rx(test,rx,changed_mac,peer_mac)==0);
-	check(wait_for_completion_timeout(&gso_received.done,100)==0);
+	check(selftest_wait_completion(&gso_received.done)==0);
 	check(
 		gso_received.packets==2&&!gso_received.failed&&
 		gso_received.length[0]==1500U&&gso_received.length[1]==580U&&
@@ -1557,7 +1552,7 @@ int virtio_net_selftest(void){
 	gso_received.packets=0;
 	gso_received.failed=false;
 	check(vnet_test_inject_uso_rx(test,rx,changed_mac,peer_mac)==0);
-	check(wait_for_completion_timeout(&gso_received.done,100)==0);
+	check(selftest_wait_completion(&gso_received.done)==0);
 	check(
 		gso_received.packets==2&&!gso_received.failed&&
 		gso_received.length[0]==1488U&&gso_received.length[1]==568U&&
@@ -1568,19 +1563,19 @@ int virtio_net_selftest(void){
 		test,rx,changed_mac,peer_mac,payload,sizeof(payload),
 		1,TEST_HASH_REPORT_IPV4,0x89abcdefU
 	)==0);
-	check(wait_for_completion_timeout(&received.done,100)==0);
+	check(selftest_wait_completion(&received.done)==0);
 	check(received.packets==2&&received.hash==0x89abcdefU&&received.hash_type==NET_PACKET_HASH_L3);
 	check(vnet_test_inject_rx(
 		test,rx,changed_mac,peer_mac,payload,sizeof(payload),
 		1,TEST_HASH_REPORT_NONE,0x76543210U
 	)==0);
-	check(wait_for_completion_timeout(&received.done,100)==0);
+	check(selftest_wait_completion(&received.done)==0);
 	check(received.packets==3&&received.hash==0&&received.hash_type==NET_PACKET_HASH_NONE);
 	check(vnet_test_inject_rx(
 		test,rx,changed_mac,peer_mac,payload,sizeof(payload),
 		1,UINT16_MAX,0xfedcba98U
 	)==0);
-	check(wait_for_completion_timeout(&received.done,100)==0);
+	check(selftest_wait_completion(&received.done)==0);
 	check(received.packets==4&&received.hash==0&&received.hash_type==NET_PACKET_HASH_NONE);
 	check(vnet_test_inject_rx(
 		test,rx,changed_mac,peer_mac,payload,sizeof(payload),
@@ -1622,7 +1617,8 @@ int virtio_net_selftest(void){
 			check(ethernet_xmit(
 				dev,broadcast,TEST_PROTOCOL,payload,sizeof(payload)
 			)==0);
-			for(unsigned wait=0;wait<100;wait++){
+			selftest_wait_loop_state("virtio TX publishes both queued frames",
+				"available_before=%u available_after=%u",available_before,available_after){
 				available_after=0;
 				for(uint16_t i=0;i<queue_pairs;i++)
 					available_after+=vnet_test_avail(
@@ -1998,11 +1994,7 @@ unregister:
 		);
 		generated_mac->config[6]=TEST_VNET_STATUS_LINK_UP|TEST_VNET_STATUS_ANNOUNCE;
 		check(virtio_interrupt_config(&generated_mac->vdev));
-		for(
-			unsigned wait=0;
-			wait<100&&!__atomic_load_n(&generated_mac->announce_acks,__ATOMIC_ACQUIRE);
-			wait++
-		)task_msleep(1);
+		selftest_wait_while(!__atomic_load_n(&generated_mac->announce_acks,__ATOMIC_ACQUIRE))task_msleep(1);
 		check(
 			__atomic_load_n(&generated_mac->announce_acks,__ATOMIC_ACQUIRE)==1&&
 			generated_mac->ctrl_commands==1&&generated_mac->last_ctrl_class==TEST_CTRL_ANNOUNCE&&

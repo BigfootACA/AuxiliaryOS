@@ -16,7 +16,6 @@
 #define TRANSLATION_SCTLR UINT64_C(0x30d01805)
 #define TRANSLATION_QUANTUM_US 1000U
 #define TRANSLATION_MAX_EVENTS 64U
-#define TRANSLATION_HANG_MS 5000U
 
 enum translation_test_constant{
 	TRANSLATION_UNSUPPORTED_FLAG=1U<<31,
@@ -39,13 +38,11 @@ static uint64_t address(const char*entry){
 }
 
 static int execute(virt_vcpu*vcpu,unsigned flags,bool complete,virt_exit*exit){
-	uint64_t start=timer_read_milliseconds();
 	for(unsigned attempt=0;attempt<TRANSLATION_MAX_EVENTS;attempt++){
 		int error=virt_vcpu_run_flags(vcpu,TRANSLATION_QUANTUM_US,flags,exit);
 		if(error)return error;
 		bool pending=exit->reason==VIRT_EXIT_INTERRUPT||(complete&&exit->reason==VIRT_EXIT_TIMESLICE);
 		if(!pending)return 0;
-		if(timer_read_milliseconds()-start>=TRANSLATION_HANG_MS)return ETIMEDOUT;
 	}
 	return ETIMEDOUT;
 }

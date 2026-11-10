@@ -1,4 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include<kernel/tests/selftest.h>
+#include<kernel/tests/ipcbus-wait.h>
 #include"video-selftest-private.h"
 #include"../../../drivers/interaction/display/core/display/frame-private.h"
 #include<kernel/interaction/display/display-endpoint.h>
@@ -27,7 +29,7 @@ static void frame_test_event(display_frame_listener*listener,display_frame_event
 	if(cpu_get_current()->irq_frame||cpu_get_current()->atomic_depth)f->unsafe=true;
 	if(__atomic_exchange_n(&f->slow,false,__ATOMIC_ACQ_REL)){
 		complete(&f->entered);
-		(void)wait_for_completion_timeout(&f->release,2000);
+		(void)selftest_wait_completion(&f->release);
 	}
 	f->state=*state,f->cookie=cookie;
 	if(event==DISPLAY_FRAME_GRANT)f->grants++;
@@ -115,7 +117,7 @@ static int frame_test_call(ipcbus_kconn*conn,const char*path,const char*method,
 #undef NUMBER
 	ipcbus_write_map_end(&w);
 	int r=ipcbus_writer_finish(&w,&data,&size);
-	if(!r)r=ipcbus_kconn_call(conn,path,method,data,size,reply,capacity,length,status,1000);
+	if(!r)r=selftest_wait_call(conn,path,method,data,size,reply,capacity,length,status,0);
 	ipcbus_writer_fini(&w);
 	return r;
 }
@@ -163,7 +165,7 @@ static __attribute__((noinline)) void frame_test_irq_delivery(frame_fixture*f,ip
 	check(!display_frame_listen(&f->dev,&f->listener),"attach slow frame callback");
 	f->slow=true;
 	check(frame_test_raise(domain)&&f->irq_seen,"tick and done return from IRQ holding the pipeline lock");
-	check(!wait_for_completion_timeout(&f->entered,1000),"slow callback begins on a worker");
+	check(!selftest_wait_completion(&f->entered),"slow callback begins on a worker");
 	unsigned calls=f->done+f->grants;
 	check(frame_test_raise(domain)&&calls==f->done+f->grants,
 		"second IRQ completes while callback sleeps without inline delivery");
@@ -202,7 +204,8 @@ static __attribute__((noinline)) void frame_test_irq_delivery(frame_fixture*f,ip
 	f->display.display.frame_clock->state.timestamp_ns=0;
 	spinlock_unlock_irqrestore(&f->display.display.frame_clock->lock,flags);
 	mod_delayed_work(system_wq,&f->display.display.frame_clock->fallback,1);
-	for(unsigned i=0;i<100;i++){
+	selftest_wait_loop_state("display frame fallback reports its error",
+		"error=%d generation=%llu",state.error,(unsigned long long)state.generation){
 		if(display_frame_get(&f->dev,&state)||state.error)break;
 		task_msleep(1);
 	}
@@ -307,7 +310,7 @@ void test_display_frame_unplug(void){
 		race[1]=race[0],race[1].loss=true;
 		for(unsigned i=0;i<2;i++){
 			workers[i]=frame_race_start(&race[i]);
-			if(!workers[i]||wait_for_completion_timeout(&race[i].ready,1000)){r=EIO;break;}
+			if(!workers[i]||selftest_wait_completion(&race[i].ready)){r=EIO;break;}
 		}
 		for(unsigned i=0;i<2;i++)if(workers[i])complete(&race[i].go);
 		if(round&1U)task_yield();
@@ -380,7 +383,7 @@ void test_display_frame_bus(void){
 	flush_work(&f->display.display.frame_clock->work);
 	struct ipcbus_recv_ent ent;
 	for(unsigned i=0;i<4;i++){
-		r=ipcbus_kconn_recv(conn,NULL,0,&ent,1,1000,&count);
+		r=selftest_wait_recv(conn,NULL,0,&ent,1,&count);
 		if(r||!count||ent.type==IPCBUS_MSG_EVENT)break;
 		uint32_t release=ent.handle;
 		(void)ipcbus_kconn_recv(conn,&release,1,NULL,0,0,&count);

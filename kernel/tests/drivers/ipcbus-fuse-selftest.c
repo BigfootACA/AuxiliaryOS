@@ -12,6 +12,7 @@
 #include<kernel/task/sync.h>
 #include<kernel/task/task-api.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/tests/ipcbus-wait.h>
 #include"../../fs/fuse/fuse-private.h"
 #include"../../ipc/ipcbus/ipcbus-private.h"
 
@@ -29,8 +30,8 @@ static bool check(bool good,const char*message){
 static int call(ipcbus_kconn*conn,const char*path,const char*name,
 	const void*request,size_t request_len,size_t*out_len){
 	int32_t status=0;
-	int r=ipcbus_kconn_call(conn,path,name,request,request_len,reply,
-		sizeof(reply),out_len,&status,2000);
+	int r=selftest_wait_call(conn,path,name,request,request_len,reply,
+		sizeof(reply),out_len,&status,0);
 	return r?:status<0?-status:0;
 }
 
@@ -93,7 +94,7 @@ static int write_limits(const char*path,uint32_t max_background,
 	ipcbus_write_int(&w,threshold);
 	ipcbus_write_map_end(&w);
 	if((r=finish(&w,&data,&length)))return r;
-	return ipcbus_kproperty_write(path,"Limits",data,length,2000,NULL);
+	return ipcbus_kproperty_write(path,"Limits",data,length,0,NULL);
 }
 
 static int abort_connection(ipcbus_kconn*conn,const char*path){
@@ -113,7 +114,7 @@ static int recv_changed(ipcbus_kconn*conn,uint32_t*max_background,
 	size_t got=0;
 	int r;
 	for(unsigned attempt=0;attempt<6;attempt++){
-		r=ipcbus_kconn_recv(conn,NULL,0,&ent,1,1000,&got);
+		r=selftest_wait_recv(conn,NULL,0,&ent,1,&got);
 		if(r)return r;
 		if(!got)return ETIMEDOUT;
 		if(ent.type!=IPCBUS_MSG_EVENT){

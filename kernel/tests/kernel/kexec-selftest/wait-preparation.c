@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
+#include<kernel/tests/selftest.h>
 #include"kexec-test-private.h"
 #include<kernel/task/handoff.h>
 #include<kernel/task/sync.h>
@@ -23,12 +24,8 @@ static int prepared_worker(void*context){
 	if(fixture->prepare_early)error=wait_queue_prepare_many(entries,queues,ARRAY_SIZE(queues),0,false);
 	if(error)return error;
 	__atomic_store_n(&fixture->ready,true,__ATOMIC_RELEASE);
-	uint64_t deadline=timer_read_milliseconds()+3000;
-	while(!__atomic_load_n(&fixture->release,__ATOMIC_ACQUIRE)){
-		if(timer_read_milliseconds()>=deadline){
-			if(fixture->prepare_early)wait_queue_cancel_prepared();
-			return ETIMEDOUT;
-		}
+	selftest_wait_while_state(!__atomic_load_n(&fixture->release,__ATOMIC_ACQUIRE),
+		"prepared_wait_released=0"){
 		/* Yield in the marked-sleep verification window, matching a blocking
 		 * poll recheck or preemption before sleep_prepared. */
 		task_yield();
@@ -51,8 +48,7 @@ static void freeze_prepared(bool early){
 		worker=NULL;
 		goto done;
 	}
-	uint64_t deadline=timer_read_milliseconds()+2000;
-	while(!__atomic_load_n(&fixture.ready,__ATOMIC_ACQUIRE)&&timer_read_milliseconds()<deadline)task_msleep(1);
+	selftest_wait_while(!__atomic_load_n(&fixture.ready,__ATOMIC_ACQUIRE))task_msleep(1);
 	bool ready=__atomic_load_n(&fixture.ready,__ATOMIC_ACQUIRE);
 	kexec_check(ready,"the participant reaches its prepare/verification window");
 	if(ready){
@@ -62,10 +58,10 @@ static void freeze_prepared(bool early){
 			sched_lock_release();
 			kexec_check(registered,"prepared source registration is immediately visible to handoff wakeups");
 		}
-		int error=sched_handoff_begin(handoff,1000);
+		int error=sched_handoff_begin(handoff,selftest_wait_budget());
 		if(!error)error=sched_handoff_request_freeze(handoff);
 		__atomic_store_n(&fixture.release,true,__ATOMIC_RELEASE);
-		if(!error)error=sched_handoff_freeze(handoff,2000);
+		if(!error)error=sched_handoff_freeze(handoff,selftest_wait_budget());
 		kexec_check(!error,early?"freeze wakes a participant preempted before sleep_prepared":"late wait preparation cannot sleep behind an active freeze");
 	}
 	__atomic_store_n(&fixture.release,true,__ATOMIC_RELEASE);
@@ -95,17 +91,19 @@ static void freeze_completion(void){
 	if(!kexec_check(handoff&&worker,"prepare a worker waiting for a real completion"))goto done;
 	if(!kexec_check(!task_start(worker),"start the freezable completion worker"))goto done;
 	started=true;
-	uint64_t deadline=timer_read_milliseconds()+1000;
 	bool waiting=false;
-	do{
-		sched_lock_acquire();
-		waiting=worker->handoff_waitable&&worker->state==TASK_SLEEP&&!worker->oncpu;
-		sched_lock_release();
-		if(!waiting)task_msleep(1);
-	}while(!waiting&&timer_read_milliseconds()<deadline);
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit: if(!waiting)task_msleep(1);",__FILE__,__LINE__);
+		do{
+			sched_lock_acquire();
+			waiting=worker->handoff_waitable&&worker->state==TASK_SLEEP&&!worker->oncpu;
+			sched_lock_release();
+			if(!waiting)task_msleep(1);
+		}while(((!waiting) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	if(!kexec_check(waiting,"completion wait atomically publishes a handoff-safe subscription"))goto done;
-	int error=sched_handoff_begin(handoff,1000);
-	if(!error)error=sched_handoff_freeze(handoff,1000);
+	int error=sched_handoff_begin(handoff,selftest_wait_budget());
+	if(!error)error=sched_handoff_freeze(handoff,selftest_wait_budget());
 	if(!kexec_check(!error,"machine freeze wakes and parks an idle completion waiter"))goto done;
 	kexec_check(worker->handoff_frozen&&!event.done&&!event.all,"freezing does not invent or consume an I/O completion");
 	complete(&event);

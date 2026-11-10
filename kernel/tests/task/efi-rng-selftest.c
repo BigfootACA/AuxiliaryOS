@@ -47,7 +47,7 @@ static int source_read(hwrng_device*rng,void*buffer,size_t maximum,size_t*actual
 	fixture->reads++;
 	if(fixture->block){
 		complete(&fixture->entered);
-		if(wait_for_completion_timeout(&fixture->release,3000))return ETIMEDOUT;
+		if(selftest_wait_completion(&fixture->release))return EINTR;
 		fixture->block=false;
 	}
 	if(fixture->mode==RNG_SOURCE_ERROR)return EIO;
@@ -81,8 +81,7 @@ static void destroy_domain(efi_domain*domain){
 		!efi_domain_query(domain,&info)&&info.state==EFI_DOMAIN_DEAD&&info.free_pages==info.pages,
 		"RNG protocol and RX stubs return every owned physical page"
 	);
-	uint64_t deadline=timer_read_milliseconds()+3000;
-	while(__atomic_load_n(&domain->refs,__ATOMIC_ACQUIRE)!=1&&timer_read_milliseconds()<deadline)task_msleep(1);
+	selftest_wait_while(__atomic_load_n(&domain->refs,__ATOMIC_ACQUIRE)!=1)task_msleep(1);
 	check(__atomic_load_n(&domain->refs,__ATOMIC_ACQUIRE)==1,"RNG discovery leaves no Runtime lifetime pin");
 	efi_domain_unref(domain);
 }
@@ -188,7 +187,7 @@ static void lifetime_test(rng_fixture*fixture){
 	fixture->block=true;
 	if(!check(!task_start(reader),"start entropy read before unregistering its source"))goto done;
 	started=true;
-	if(!check(!wait_for_completion_timeout(&fixture->entered,1000),"entropy IO holds a device lifetime pin while blocked"))goto done;
+	if(!check(!selftest_wait_completion(&fixture->entered),"entropy IO holds a device lifetime pin while blocked"))goto done;
 	uint8_t bytes[8];
 	unsigned reads=fixture->reads;
 	check(
@@ -197,7 +196,7 @@ static void lifetime_test(rng_fixture*fixture){
 	);
 	if(!check(!task_start(remover),"start a competing source unregister"))goto done;
 	removing=true;
-	if(!check(!wait_for_completion_timeout(&fixture->removing,1000),"source remover enters its registry transaction"))goto done;
+	if(!check(!selftest_wait_completion(&fixture->removing),"source remover enters its registry transaction"))goto done;
 	task_msleep(5);
 	check(!__atomic_load_n(&fixture->removed,__ATOMIC_ACQUIRE),"source teardown cannot finish before its active raw reader");
 done:

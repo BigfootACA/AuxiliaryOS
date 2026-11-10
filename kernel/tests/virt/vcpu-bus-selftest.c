@@ -4,6 +4,7 @@
  * in the page and announced on the complete counter. */
 
 #define TAG "virt-run-page-test"
+#include<kernel/tests/ipcbus-wait.h>
 #include<kernel/virt/bus.h>
 #include<kernel/ipc/ipcbus.h>
 #include "../../ipc/ipcbus/ipcbus-private.h"
@@ -22,7 +23,6 @@
 #include<stdio.h>
 
 #define RP_BUDGET 10000U
-#define RP_WAIT_MS 2000ULL
 #define RP_RAM_BASE 0x40000000ULL
 #define RP_RAM_SIZE (2U<<20)
 #define RP_DTB_ADDRESS (RP_RAM_BASE+0x100000)
@@ -78,7 +78,7 @@ static int call(ipcbus_kconn*conn,const char*path,const char*name,file*cap,
 	ipcbus_write_map_end(&w);
 	r=ipcbus_writer_finish(&w,&data,&len);
 	if(!r)r=ipcbus_kconn_call_files(conn,path,name,data,len,cap?own:NULL,cap?1:0,
-		reply,cap_bytes,reply_len,status,2000);
+		reply,cap_bytes,reply_len,status,0);
 	ipcbus_writer_fini(&w);
 	return r;
 }
@@ -97,8 +97,8 @@ static int create_vm(ipcbus_kconn*conn,const char*name,char*path,size_t path_siz
 	ipcbus_write_key(&w,"platform-generation");ipcbus_write_int(&w,1);
 	ipcbus_write_map_end(&w);
 	r=ipcbus_writer_finish(&w,&data,&len);
-	if(!r)r=ipcbus_kconn_call(conn,VIRT_BUS_ROOT,"Create",data,len,reply_words,
-		sizeof(reply_words),&reply_len,&status,2000);
+	if(!r)r=selftest_wait_call(conn,VIRT_BUS_ROOT,"Create",data,len,reply_words,
+		sizeof(reply_words),&reply_len,&status,0);
 	ipcbus_writer_fini(&w);
 	if(r||status)return r?:status;
 	v=ipcbus_view_root(reply_words,reply_len,NULL);
@@ -127,7 +127,7 @@ static int call_cpu(run_page*rp,const char*name,int(*extra)(ipcbus_writer*),
 	ipcbus_write_map_end(&w);
 	if(!r)r=ipcbus_writer_finish(&w,&data,&len);
 	if(!r)r=ipcbus_kconn_call_handles(rp->conn,rp->path,name,data,len,own,1,
-		reply_words,sizeof(reply_words),&reply_len,status,2000,handles,handle_cap,handle_count);
+		reply_words,sizeof(reply_words),&reply_len,status,0,handles,handle_cap,handle_count);
 	ipcbus_writer_fini(&w);
 	last_reply_len=reply_len;
 	return r;
@@ -172,7 +172,7 @@ static int write_guest(run_page*rp,uint64_t address,const void*bytes,size_t size
 	if(!r){
 		file*own[2]={rp->cap,memfd};
 		r=ipcbus_kconn_call_files(rp->conn,rp->path,"MemoryWrite",data,len,own,2,
-			reply_words,sizeof(reply_words),&reply_len,&status,1000);
+			reply_words,sizeof(reply_words),&reply_len,&status,0);
 	}
 	ipcbus_writer_fini(&w);
 out:
@@ -208,7 +208,7 @@ static bool rp_setup(run_page*rp,const char*name,unsigned cpus){
 		ipcbus_write_map_end(&w);
 		if(ipcbus_writer_finish(&w,&data,&len)||
 			ipcbus_kconn_call_files(rp->conn,rp->path,"Configure",data,len,own,1,
-				reply_words,sizeof(reply_words),&reply_len,&status,2000)||status){
+				reply_words,sizeof(reply_words),&reply_len,&status,0)||status){
 			ipcbus_writer_fini(&w);
 			return false;
 		}
@@ -245,11 +245,12 @@ static bool rp_setup(run_page*rp,const char*name,unsigned cpus){
 }
 
 /* Wait for an answer to seq, as a client's poll loop does. */
-static bool wait_complete(run_page*rp,uint64_t seq,uint64_t timeout_ms){
-	uint64_t start=timer_read_milliseconds();
-	for(;;){
+static bool wait_complete(run_page*rp,uint64_t seq){
+	selftest_wait_loop_state("vCPU completes the submitted request",
+		"complete_seq=%llu expected=%llu",
+		(unsigned long long)__atomic_load_n(&rp->page->complete_seq,__ATOMIC_ACQUIRE),
+		(unsigned long long)seq){
 		if(__atomic_load_n(&rp->page->complete_seq,__ATOMIC_ACQUIRE)==seq)return true;
-		if(timer_read_milliseconds()-start>=timeout_ms)return false;
 		task_yield();
 	}
 }
@@ -267,7 +268,7 @@ static bool request(run_page*rp,uint64_t seq,uint32_t operation,uint32_t flags,
 	__atomic_store_n(&rp->page->expected_epoch,epoch,__ATOMIC_RELAXED);
 	__atomic_store_n(&rp->page->request_seq,seq,__ATOMIC_RELEASE);
 	kick(rp);
-	if(!wait_complete(rp,seq,RP_WAIT_MS))return false;
+	if(!wait_complete(rp,seq))return false;
 	*reason=__atomic_load_n(&rp->page->reason,__ATOMIC_ACQUIRE);
 	*error=__atomic_load_n(&rp->page->error,__ATOMIC_ACQUIRE);
 	return true;
@@ -307,7 +308,7 @@ static void abi_test(void){
 		ipcbus_write_map_end(&w);
 		if(check(!ipcbus_writer_finish(&w,&data,&len),"build an out of range CreateCPU"))
 			check(ipcbus_kconn_call_files(rp.conn,rp.path,"CreateCPU",data,len,own,1,
-				reply_words,sizeof(reply_words),&reply_len,&status,2000)==0&&
+				reply_words,sizeof(reply_words),&reply_len,&status,0)==0&&
 				status==-EINVAL,"an id past the configured count is refused");
 		ipcbus_writer_fini(&w);
 	}
@@ -367,13 +368,13 @@ static void sequence_test(void){
 	kick(&rp);
 	kick(&rp);
 	kick(&rp);
-	check(wait_complete(&rp,1,RP_WAIT_MS),"the request is answered");
+	check(wait_complete(&rp,1),"the request is answered");
 	(void)eventfd_take(rp.complete,NULL);
 	__atomic_store_n(&rp.page->request_seq,3ULL,__ATOMIC_RELEASE);
 	kick(&rp);
 	{
 		uint64_t start=timer_read_milliseconds();
-		while(timer_read_milliseconds()-start<50)task_yield();
+		selftest_wait_while(timer_read_milliseconds()-start<50)task_yield();
 	}
 	check(__atomic_load_n(&rp.page->complete_seq,__ATOMIC_ACQUIRE)==1,
 		"a skipped sequence is answered by nothing at all");
@@ -391,9 +392,7 @@ static void cancel_test(void){
 	__atomic_store_n(&rp.page->cancel_seq,1ULL,__ATOMIC_RELEASE);
 	kick(&rp);
 	{
-		uint64_t start=timer_read_milliseconds();
-		while(__atomic_load_n(&rp.page->cancel_ack,__ATOMIC_ACQUIRE)!=1&&
-			timer_read_milliseconds()-start<RP_WAIT_MS)task_yield();
+		selftest_wait_while(__atomic_load_n(&rp.page->cancel_ack,__ATOMIC_ACQUIRE)!=1)task_yield();
 	}
 	check(__atomic_load_n(&rp.page->cancel_ack,__ATOMIC_ACQUIRE)==1,
 		"an idle CPU acknowledges a cancellation");
@@ -459,7 +458,7 @@ static void wrap_test(void){
 		__atomic_store_n(&rp.page->budget_us,run_budget,__ATOMIC_RELAXED);
 		__atomic_store_n(&rp.page->request_seq,0ULL,__ATOMIC_RELEASE);
 		kick(&rp);
-		check(wait_complete(&rp,0,RP_WAIT_MS),"a wrapped request is answered");
+		check(wait_complete(&rp,0),"a wrapped request is answered");
 		reason=__atomic_load_n(&rp.page->reason,__ATOMIC_ACQUIRE);
 		error=__atomic_load_n(&rp.page->error,__ATOMIC_ACQUIRE);
 		check(reason==AUX_VIRT_RUN_REASON_ERROR&&error==EOVERFLOW,
@@ -484,7 +483,7 @@ static void completion_shape_test(void){
 		__atomic_store_n(&rp.page->width,1,__ATOMIC_RELAXED);
 		__atomic_store_n(&rp.page->request_seq,1ULL,__ATOMIC_RELEASE);
 		kick(&rp);
-		check(wait_complete(&rp,1,RP_WAIT_MS),"a mismatched completion is answered");
+		check(wait_complete(&rp,1),"a mismatched completion is answered");
 		reason=__atomic_load_n(&rp.page->reason,__ATOMIC_ACQUIRE);
 		error=__atomic_load_n(&rp.page->error,__ATOMIC_ACQUIRE);
 		check(reason==AUX_VIRT_RUN_REASON_ERROR&&error==EINVAL,
@@ -582,7 +581,7 @@ static void teardown_race_test(void){
 		return;
 	}
 	(void)task_start(worker);
-	while(!__atomic_load_n(&race.submitted,__ATOMIC_ACQUIRE))task_yield();
+	selftest_wait_while(!__atomic_load_n(&race.submitted,__ATOMIC_ACQUIRE))task_yield();
 	/* Destroy while the worker is still submitting. */
 	check(rp.cap!=NULL,"the VM has a capability to destroy it");
 	{
@@ -600,14 +599,14 @@ static void teardown_race_test(void){
 			goto join;
 		}
 		r=ipcbus_kconn_call_files(rp.conn,rp.path,"Destroy",data,len,own,1,
-			reply_words,sizeof(reply_words),&reply_len,&status,2000);
+			reply_words,sizeof(reply_words),&reply_len,&status,0);
 		check(!r&&!status,"Destroy succeeds during the racing runs");
 		ipcbus_writer_fini(&w);
 	}
 	__atomic_store_n(&race.stop,true,__ATOMIC_RELEASE);
 join:
-	while(!__atomic_load_n(&race.done,__ATOMIC_ACQUIRE))task_yield();
-	while(task_join(worker,NULL))task_yield();
+	selftest_wait_while(!__atomic_load_n(&race.done,__ATOMIC_ACQUIRE))task_yield();
+	selftest_task_join(worker,NULL);
 	virt_bus_test_flush();
 	{
 		size_t len=0;

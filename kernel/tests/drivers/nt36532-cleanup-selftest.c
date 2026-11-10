@@ -457,8 +457,8 @@ static void cleanup_cases(struct cleanup_fixture *f)
 			}
 		}
 		bool entered = prepare_started &&
-			!wait_for_completion_timeout(&prepare.started, 1000) &&
-			!wait_for_completion_timeout(&fc->entered, 1000);
+			!selftest_wait_completion(&prepare.started) &&
+			!selftest_wait_completion(&fc->entered);
 		bool stayed = false;
 		if (entered) {
 			completion_init(&remove.started, "follower-remove-started");
@@ -474,7 +474,7 @@ static void cleanup_cases(struct cleanup_fixture *f)
 				}
 			}
 			if (remove_started)
-				stayed = !wait_for_completion_timeout(&remove.started, 1000) &&
+				stayed = !selftest_wait_completion(&remove.started) &&
 					wait_for_completion_timeout(&remove.done, 20) == ETIMEDOUT;
 		}
 		complete_all(&fc->release);
@@ -517,8 +517,8 @@ static void cleanup_cases(struct cleanup_fixture *f)
 			}
 		}
 		bool entered = prepare_started &&
-			!wait_for_completion_timeout(&prepare.started, 1000) &&
-			!wait_for_completion_timeout(&fc->entered, 1000);
+			!selftest_wait_completion(&prepare.started) &&
+			!selftest_wait_completion(&fc->entered);
 		task *current = task_current();
 		signal_state *saved = current ? current->signals : NULL;
 		signal_state *signals = entered ? signal_state_new() : NULL;
@@ -568,7 +568,7 @@ static void cleanup_cases(struct cleanup_fixture *f)
 			}
 		}
 		bool entered = lock_started &&
-			!wait_for_completion_timeout(&lock.entered, 1000) && !lock.result;
+			!selftest_wait_completion(&lock.entered) && !lock.result;
 		task *current = task_current();
 		signal_state *saved = current ? current->signals : NULL;
 		signal_state *signals = entered ? signal_state_new() : NULL;
@@ -712,8 +712,8 @@ static void cleanup_cases(struct cleanup_fixture *f)
 		}
 	}
 	if (notifier_started) {
-		entered = !wait_for_completion_timeout(&notify.started, 1000) &&
-			!wait_for_completion_timeout(&f->blocked.entered, 1000);
+		entered = !selftest_wait_completion(&notify.started) &&
+			!selftest_wait_completion(&f->blocked.entered);
 		if (entered) {
 			remover = task_create_kernel_ex("follower-remove", follower_call_task,
 						       &remove, TASK_PRIORITY_DEFAULT, false);
@@ -726,7 +726,7 @@ static void cleanup_cases(struct cleanup_fixture *f)
 				}
 			}
 			if (remover_started)
-				stayed = !wait_for_completion_timeout(&remove.started, 1000) &&
+				stayed = !selftest_wait_completion(&remove.started) &&
 					wait_for_completion_timeout(&remove.done, 20) == ETIMEDOUT;
 		}
 	}

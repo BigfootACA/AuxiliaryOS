@@ -293,13 +293,15 @@ static void native(const char*path,bool fault){
 	);
 done:
 	(void)efi_domain_terminate(domain);
-	uint64_t deadline=timer_read_milliseconds()+3000;
 	efi_domain_info info={0};
-	do{
-		(void)efi_domain_query(domain,&info);
-		if(info.state==EFI_DOMAIN_DEAD)break;
-		task_msleep(1);
-	}while(timer_read_milliseconds()<deadline);
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when info.state==EFI_DOMAIN_DEAD",__FILE__,__LINE__);
+		do{
+			(void)efi_domain_query(domain,&info);
+			if(info.state==EFI_DOMAIN_DEAD)break;
+			task_msleep(1);
+		}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	check(info.state==EFI_DOMAIN_DEAD&&info.free_pages==info.pages,"destroy native exception Runtime");
 	efi_domain_unref(domain);
 }

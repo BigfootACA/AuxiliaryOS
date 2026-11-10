@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
+#include<kernel/tests/selftest.h>
 #include"tty-stream-selftest-private.h"
 #include<errno.h>
 #include<stdlib.h>
@@ -202,12 +203,13 @@ int tty_test_feed(tty_test_fixture*fixture,const void*data,size_t length){
 
 bool tty_test_wait_rx(tty_rx_subscription*subscription,size_t available,uint64_t dropped){
 	tty_rx_state state;
-	for(unsigned attempt=0;attempt<1000;attempt++){
+	selftest_wait_loop_state("TTY RX reaches expected availability and drop count",
+		"expected_available=%zu expected_dropped=%llu matches=0",
+		available,(unsigned long long)dropped){
 		if(tty_rx_status(subscription,&state)!=0)return false;
 		if(state.available==available&&state.dropped==dropped)return true;
 		task_msleep(1);
 	}
-	return false;
 }
 
 bool tty_test_expect_raw(tty_rx_subscription*subscription,const void*data,size_t length){
@@ -222,11 +224,10 @@ bool tty_test_expect_line(file*fo,const void*data,size_t length){
 	uint8_t buffer[128];
 	size_t count=0;
 	if(length>sizeof(buffer))return false;
-	for(unsigned attempt=0;attempt<1000;attempt++){
+	selftest_wait_loop_state("TTY file becomes readable","expected_bytes=%zu readable=0",length){
 		if(file_poll(fo,NULL)&POLLIN)return file_read(fo,buffer,sizeof(buffer),&count)==0&&count==length&&!memcmp(buffer,data,length);
 		task_msleep(1);
 	}
-	return false;
 }
 
 int tty_test_get_termios(tty_test_fixture*fixture,struct termios*termios){
@@ -252,14 +253,13 @@ void tty_test_reset_output(tty_test_fixture*fixture){
 }
 
 int tty_test_remove(tty_test_fixture*fixture){
-	int r;
+	int r=EBUSY;
 	if(!fixture->backend)return 0;
-	for(unsigned attempt=0;attempt<1000;attempt++){
+	selftest_wait_loop_state("TTY backend removal leaves EBUSY","result=%d",r){
 		r=driver_call_remove(fixture->backend);
 		if(r!=EBUSY)return r;
 		task_msleep(1);
 	}
-	return EBUSY;
 }
 
 bool tty_test_fixture_destroy(tty_test_fixture*fixture){

@@ -24,12 +24,12 @@ static int handoff_freeze_selftest(void){
 		log_error("FAIL: a handoff to freeze for");
 		return ENOMEM;
 	}
-	if((r=sched_handoff_begin(handoff,2000))){
+	if((r=sched_handoff_begin(handoff,selftest_wait_budget()))){
 		log_error("FAIL: the handoff begins: %s",strerror(r));
 		(void)sched_handoff_destroy(handoff);
 		return r;
 	}
-	r=sched_handoff_freeze(handoff,2000);
+	r=sched_handoff_freeze(handoff,selftest_wait_budget());
 	if(r&&!sched_handoff_query(handoff,&info)){
 		task*blocking=task_find_get(info.blocking_task);
 		log_error("FAIL: freeze blocked by task %d (%s), reason %d, %zu of %zu frozen",

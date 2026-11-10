@@ -275,21 +275,23 @@ static int efi_nv_selftest(void){
 		check(false,"start the NV sibling");
 		goto done;
 	}
-	uint64_t deadline=timer_read_milliseconds()+2000;
 	bool ready=false;
 	const efi_guid guid=EFI_EL1_READY_GUID;
-	do{
-		uintn_t address=0;
-		efi_el1_ready observation={0};
-		if(efi_protocol_first(domain,&guid,&address)==EFI_SUCCESS){
-			mm_struct*mm=efi_domain_mm_get(domain);
-			ready=mm&&!mm_copy_from_user(mm,&observation,address,sizeof(observation))&&
-				observation.current_el==NV_FAULT_LEVEL&&(observation.daif&EFI_EL1_DAIF_MASK)==EFI_EL1_DAIF_MASK;
-			mm_unref(mm);
-		}
-		if(ready)break;
-		task_msleep(1);
-	}while(timer_read_milliseconds()<deadline);
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when ready",__FILE__,__LINE__);
+		do{
+			uintn_t address=0;
+			efi_el1_ready observation={0};
+			if(efi_protocol_first(domain,&guid,&address)==EFI_SUCCESS){
+				mm_struct*mm=efi_domain_mm_get(domain);
+				ready=mm&&!mm_copy_from_user(mm,&observation,address,sizeof(observation))&&
+					observation.current_el==NV_FAULT_LEVEL&&(observation.daif&EFI_EL1_DAIF_MASK)==EFI_EL1_DAIF_MASK;
+				mm_unref(mm);
+			}
+			if(ready)break;
+			task_msleep(1);
+		}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	check(ready,"hardware NV reports EL2 while the sibling keeps all guest DAIF masks set");
 	execute(domain,"/efi/nv-readonly.efi",128+SIGSEGV);
 	int code=-1;

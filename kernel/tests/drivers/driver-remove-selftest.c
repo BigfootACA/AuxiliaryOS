@@ -70,7 +70,7 @@ static int driver_remove_selftest(void){
 	if(!check(worker!=NULL,"create an independent removal caller"))goto cleanup;
 	started=task_start(worker)==0;
 	if(!check(started,"start the removal caller"))goto cleanup;
-	if(!check(wait_for_completion_timeout(&fixture->entered,1000)==0,"remove callback is suspended outside the device lock"))goto cleanup;
+	if(!check(selftest_wait_completion(&fixture->entered)==0,"remove callback is suspended outside the device lock"))goto cleanup;
 	check(driver_call_remove(dev)==EBUSY,"a competing caller cannot execute the active remove callback");
 	check(__atomic_load_n(&fixture->calls,__ATOMIC_ACQUIRE)==1,"only one callback enters while hardware teardown is suspended");
 	spinlock_lock(&dev->lock);

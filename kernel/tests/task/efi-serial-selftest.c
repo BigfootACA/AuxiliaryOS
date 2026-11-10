@@ -17,23 +17,25 @@ static efi_status call(efi_domain*domain,efi_console_method method,const uint64_
 }
 
 static efi_console_device*serial_device(efi_domain*domain,uint64_t endpoint){
-	uint64_t deadline=timer_read_milliseconds()+1000;
-	do{
-		efi_console_state*state=efi_provider_state(domain,EFI_PROVIDER_CONSOLE);
-		if(!state)return NULL;
-		mutex_lock_uninterruptible(&state->devices_lock);
-		efi_console_device*found=NULL;
-		for(list*l=list_first(state->devices);l;l=list_next(l)){
-			container_val(device,l,efi_console_device,node);
-			if(device->serial_supported&&device->present&&device->record.console&&(!endpoint||device->record.id==endpoint)){
-				found=device;
-				break;
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when !state OR found",__FILE__,__LINE__);
+		do{
+			efi_console_state*state=efi_provider_state(domain,EFI_PROVIDER_CONSOLE);
+			if(!state)return NULL;
+			mutex_lock_uninterruptible(&state->devices_lock);
+			efi_console_device*found=NULL;
+			for(list*l=list_first(state->devices);l;l=list_next(l)){
+				container_val(device,l,efi_console_device,node);
+				if(device->serial_supported&&device->present&&device->record.console&&(!endpoint||device->record.id==endpoint)){
+					found=device;
+					break;
+				}
 			}
-		}
-		mutex_unlock(&state->devices_lock);
-		if(found)return found;
-		task_msleep(1);
-	}while(timer_read_milliseconds()<deadline);
+			mutex_unlock(&state->devices_lock);
+			if(found)return found;
+			task_msleep(1);
+		}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	return NULL;
 }
 
@@ -45,8 +47,7 @@ static void destroy(efi_domain*domain){
 		!efi_domain_query(domain,&info)&&info.state==EFI_DOMAIN_DEAD&&info.free_pages==info.pages,
 		"SerialIo interfaces and owned stubs leave no physical pool allocations"
 	);
-	uint64_t deadline=timer_read_milliseconds()+5000;
-	while(__atomic_load_n(&domain->refs,__ATOMIC_ACQUIRE)!=1&&timer_read_milliseconds()<deadline)task_msleep(1);
+	selftest_wait_while(__atomic_load_n(&domain->refs,__ATOMIC_ACQUIRE)!=1)task_msleep(1);
 	check(__atomic_load_n(&domain->refs,__ATOMIC_ACQUIRE)==1,"SerialIo subscriptions do not retain a destroyed Runtime");
 	efi_domain_unref(domain);
 }

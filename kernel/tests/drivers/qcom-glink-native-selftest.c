@@ -367,7 +367,7 @@ static int qcom_glink_native_selftest(void)
 				       glink_request_worker, &request,
 				       TASK_PRIORITY_DEFAULT, false);
 	if (worker && task_start(worker) == 0 &&
-	    wait_for_completion_timeout(&request.entered, 1000) == 0) {
+	    selftest_wait_completion(&request.entered) == 0) {
 		task_msleep(10);
 		check(tx.frames == frames,
 		      "block a simultaneous requester before it transmits");

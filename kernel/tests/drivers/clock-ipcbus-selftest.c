@@ -13,6 +13,7 @@
 #include<kernel/task/sync.h>
 #include<kernel/task/task-api.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/tests/ipcbus-wait.h>
 #include<stdio.h>
 
 extern unsigned int clk_bus_test_refs(clk_hw*hw);
@@ -76,7 +77,7 @@ static int recv_changed(ipcbus_kconn*conn,int64_t*sequence){
 	size_t got=0;
 	int r;
 	for(unsigned attempt=0;attempt<8;attempt++){
-		r=ipcbus_kconn_recv(conn,NULL,0,&ent,1,1000,&got);
+		r=selftest_wait_recv(conn,NULL,0,&ent,1,&got);
 		if(r)return r;
 		if(!got)return ETIMEDOUT;
 		if(ent.type!=IPCBUS_MSG_EVENT){
@@ -183,7 +184,7 @@ static int state_race_is_enabled(clk_hw*hw){
 	   !__atomic_exchange_n(&state->blocked,true,__ATOMIC_ACQ_REL)){
 		state->refs=clk_bus_test_refs(hw);
 		complete(&state->entered);
-		(void)wait_for_completion_timeout(&state->release,5000);
+		(void)selftest_wait_completion(&state->release);
 	}
 	return state->enabled;
 }
@@ -280,7 +281,7 @@ static __attribute__((noinline)) void clock_state_snapshot_test(void){
 	reader=task_create_kernel_ex("clock-state-read",state_read_worker,&read,
 		TASK_PRIORITY_DEFAULT,false);
 	reader_started=reader&&!task_start(reader);
-	if(!check(reader_started&&!wait_for_completion_timeout(&state.entered,1000),
+	if(!check(reader_started&&!selftest_wait_completion(&state.entered),
 	   "hold a clock State read in a provider getter"))goto out;
 	check(!clk_set_parent(&handle,state.parents[1]),
 	   "change clock parent during a blocked State read");
@@ -406,7 +407,7 @@ static __attribute__((noinline)) void clock_getter_lifetime_test(void){
 	reader=task_create_kernel_ex("clock-getter-read",state_read_worker,&read,
 		TASK_PRIORITY_DEFAULT,false);
 	reader_started=reader&&!task_start(reader);
-	if(!check(reader_started&&!wait_for_completion_timeout(&state.entered,1000),
+	if(!check(reader_started&&!selftest_wait_completion(&state.entered),
 	   "hold a clock getter before the provider reference"))goto out;
 	check(state.refs==2,"a clock getter holds an object reference");
 	remover=task_create_kernel_ex("clock-provider-remove",

@@ -348,7 +348,7 @@ static int asynchronous_retirement(import_model*m){
 	executor=task_create_kernel_ex("adreno-delayed-dma",dma_complete,&dma,TASK_PRIORITY_DEFAULT,false);
 	if(!executor){error=ENOMEM;goto close;}
 	if(task_start(executor)){task_free(executor);executor=NULL;error=EIO;goto close;}
-	error=wait_for_completion_timeout(&dma.entered,2000);
+	error=selftest_wait_completion(&dma.entered);
 close:
 	adreno_gfx_import_close(&imports,mapping);mapping=NULL;
 	gfx_bo_put(bo);bo=NULL;
@@ -538,7 +538,7 @@ static int batch_close_race(import_model*m){
 			error=gfx2d_submit(race.queue,&race.op,1,NULL,0,&race.point);
 			if(error)goto out;
 		}
-		error=wait_for_completion_timeout(&race.entered,2000);
+		error=selftest_wait_completion(&race.entered);
 		if(error)goto out;
 		gfx_bo_put(bo);bo=NULL;
 		if(race.maps!=1||race.closes||!engine.mappings||race.mapping->fence!=2||

@@ -9,6 +9,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/task/task.h>
 #include"task-selftest-private.h"
+#include<kernel/tests/selftest.h>
 
 static spinlock counter_lock=spinlock_initiator;
 static int counter=0;
@@ -40,10 +41,8 @@ int read_counter(void){
 	return v;
 }
 
-bool wait_task_gone(pid_t pid,uint64_t timeout_ms){
-	uint64_t deadline=timer_read_milliseconds()+timeout_ms;
-	while(task_find(pid)){
-		if(timer_read_milliseconds()>=deadline)return false;
+bool wait_task_gone(pid_t pid){
+	selftest_wait_while_state(task_find(pid)!=NULL,"pid=%d still present",pid){
 		task_msleep(1);
 	}
 	return true;

@@ -122,11 +122,11 @@ static int observe_transfer(void *arg)
 {
 	struct sync_fixture *fixture = arg;
 	qcom_dsi *first = &fixture->hosts[0], *second = &fixture->hosts[1];
-	uint64_t deadline = timer_read_milliseconds() + 1000;
 	unsigned int count = fixture->read ? 2 : 1;
 	int result = 0;
 
-	while (!__atomic_load_n(&fixture->stop, __ATOMIC_ACQUIRE)) {
+	selftest_wait_while_state(!__atomic_load_n(&fixture->stop, __ATOMIC_ACQUIRE),
+		"stop=0 observations=%u expected=%u", fixture->observations, count) {
 		if (dsi_read(first, DSI_TRIG_DMA) &&
 		    (fixture->read || dsi_read(second, DSI_TRIG_DMA))) {
 			if (dsi_read(first, DSI_DMA_BASE) != (uint32_t)first->tx_dma)
@@ -159,8 +159,6 @@ static int observe_transfer(void *arg)
 			if (fixture->observations == count)
 				return result;
 		}
-		if (timer_read_milliseconds() >= deadline)
-			return ETIMEDOUT;
 		task_msleep(1);
 	}
 	return ECANCELED;

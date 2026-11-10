@@ -43,12 +43,11 @@ static int flush(gendisk*disk){
 static const block_device_operations readonly_ops={.submit=submit,.flush=flush};
 
 static int remove_disk(gendisk*disk){
-	int r;
-	for(unsigned i=0;i<1000U;i++){
+	int r=EBUSY;
+	selftest_wait_loop_state("read-only FAT disk removal leaves EBUSY","result=%d",r){
 		if((r=del_disk(disk))!=EBUSY)return r;
 		task_yield();
 	}
-	return EBUSY;
 }
 
 static int partition_firmware(remoteproc*rproc,const firmware**fw,const char*name){

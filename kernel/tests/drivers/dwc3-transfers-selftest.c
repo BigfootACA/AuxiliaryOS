@@ -473,15 +473,16 @@ static void low_power_queue(struct transfer_fixture *fixture, usb_speed speed,
 
 static bool wait_for_position(dwc3_gadget *g, unsigned int position)
 {
-	uint64_t deadline = timer_read_milliseconds() + 1000;
-
-	do {
-		if (!__atomic_load_n(&g->event_pending, __ATOMIC_ACQUIRE) &&
-		    __atomic_load_n(&g->event_pos, __ATOMIC_ACQUIRE) == position &&
-		    !(dwc3_readl(g, DWC3_GEVNTSIZ(0)) & DWC3_GEVNTSIZ_INTMASK))
-			return true;
-		task_msleep(1);
-	} while (timer_read_milliseconds() < deadline);
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when !__atomic_load_n(&g->event_pending, __ATOMIC_ACQUIRE) && __atomic_load_n(&g->event_pos, __ATOMIC_ACQUIRE) == position && !(dwc3_readl(g, DWC3_GEVNTSIZ(0)) & DWC3_GEVNTSIZ_INTMASK)",__FILE__,__LINE__);
+		do {
+			if (!__atomic_load_n(&g->event_pending, __ATOMIC_ACQUIRE) &&
+			    __atomic_load_n(&g->event_pos, __ATOMIC_ACQUIRE) == position &&
+			    !(dwc3_readl(g, DWC3_GEVNTSIZ(0)) & DWC3_GEVNTSIZ_INTMASK))
+				return true;
+			task_msleep(1);
+		} while (((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 	return false;
 }
 
@@ -759,7 +760,6 @@ static int overflow_fence(struct transfer_fixture *fixture)
 	dwc3_gadget *g = &fixture->gadget;
 	dwc3_ep *ep = prepare(fixture, USB_ENDPOINT_XFER_BULK, false, 0, false, false);
 	dwc3_request *request = &fixture->request;
-	uint64_t deadline;
 	uintn_t flags;
 	bool captured;
 	int r;
@@ -792,9 +792,7 @@ static int overflow_fence(struct transfer_fixture *fixture)
 	check(!r, "start the real worker with a captured overflow fault");
 	if (r)
 		return r;
-	deadline = timer_read_milliseconds() + 1000;
-	while (__atomic_load_n(&g->event_pending, __ATOMIC_ACQUIRE) &&
-	       timer_read_milliseconds() < deadline)
+	selftest_wait_while(__atomic_load_n(&g->event_pending, __ATOMIC_ACQUIRE))
 		task_msleep(1);
 	check(!__atomic_load_n(&g->event_pending, __ATOMIC_ACQUIRE) && !g->event_overflow &&
 	      !g->expected_event_overflow,

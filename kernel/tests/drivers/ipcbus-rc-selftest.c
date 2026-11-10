@@ -13,6 +13,7 @@
 #include<kernel/mm/vma.h>
 #include<kernel/task/workqueue.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/tests/ipcbus-wait.h>
 #include"../../drivers/interaction/input/remote-control/rc-core.h"
 
 static unsigned passed,failed;
@@ -30,8 +31,8 @@ static bool check(bool good,const char*message){
 static int call(ipcbus_kconn*conn,const char*path,const char*name,
 	const void*request,size_t request_len,size_t*out_len){
 	int32_t status=0;
-	int r=ipcbus_kconn_call(conn,path,name,request,request_len,reply,
-		sizeof(reply),out_len,&status,2000);
+	int r=selftest_wait_call(conn,path,name,request,request_len,reply,
+		sizeof(reply),out_len,&status,0);
 	if(out_len)reply_len=*out_len;
 	return r?:status<0?-status:0;
 }
@@ -125,7 +126,7 @@ static int write_configuration(const char*path,const char*protocol,
 	ipcbus_write_key(&w,"transmitter_mask");ipcbus_write_int(&w,mask);
 	ipcbus_write_map_end(&w);
 	if((r=finish(&w,&data,&length)))return r;
-	return ipcbus_kproperty_write(path,"Configuration",data,length,2000,NULL);
+	return ipcbus_kproperty_write(path,"Configuration",data,length,0,NULL);
 }
 
 static int transmit(ipcbus_kconn*conn,const char*path,const uint32_t*durations,
@@ -170,11 +171,11 @@ typedef struct rc_event{
 	bool has_scancode;
 }rc_event;
 
-static int recv_event(ipcbus_kconn*conn,int timeout_ms,rc_event*out){
+static int recv_event(ipcbus_kconn*conn,rc_event*out){
 	for(unsigned attempt=0;attempt<16;attempt++){
 		struct ipcbus_recv_ent ent;
 		size_t got=0;
-		int r=ipcbus_kconn_recv(conn,NULL,0,&ent,1,timeout_ms,&got);
+		int r=selftest_wait_recv(conn,NULL,0,&ent,1,&got);
 		if(r)return r;
 		if(!got)return ETIMEDOUT;
 		if(ent.type==IPCBUS_MSG_EVENT){
@@ -395,7 +396,7 @@ static int rc_selftest(void){
 	feed_nec(&rc,0x04,0x08);
 	{
 		rc_event event;
-		check(!recv_event(conn,3000,&event)&&event.has_scancode&&
+		check(!recv_event(conn,&event)&&event.has_scancode&&
 			event.scancode==0x0408&&event.protocol&&
 			!strcmp(event.protocol,"nec")&&event.duration_us>0,
 			"scancode mode reports the NEC address and command");

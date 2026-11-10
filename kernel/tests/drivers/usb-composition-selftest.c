@@ -7,6 +7,7 @@
 #include<string.h>
 #include<kernel/core/log.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/tests/ipcbus-wait.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/usb/usb-composite.h>
 #include<kernel/time/timer.h>
@@ -207,11 +208,11 @@ static bool model_event_start(composition_model*m,uint32_t raw){
 static bool model_event(composition_model*m,uint32_t raw){
 	dwc3_gadget*g=&m->controller;
 	unsigned next=(g->event_pos+4U)%DWC3_EVENT_BUFFER_SIZE;
-	uint64_t deadline=timer_read_milliseconds()+2000;
 	if(!model_event_start(m,raw))return false;
-	for(;;){
-		uint64_t now=timer_read_milliseconds();
-		if(now>=deadline||wait_for_completion_timeout(&m->event_done,deadline-now))return false;
+	selftest_wait_loop_state("DWC3 event worker drains the injected event",
+		"event_pending=%u position=%u expected=%u count=%u",
+		(unsigned)__atomic_load_n(&g->event_pending,__ATOMIC_ACQUIRE),g->event_pos,next,g->event_count){
+		if(selftest_wait_completion(&m->event_done))return false;
 		if(!__atomic_load_n(&g->event_pending,__ATOMIC_ACQUIRE)&&
 		   g->event_pos==next&&!g->event_count)return true;
 	}
@@ -312,7 +313,7 @@ static bool counter_read_race_run(const char*path,ipcbus_kproperty*property,
 	race.reader=task_create_kernel_ex("counter-reader",counter_reader,&race,
 		TASK_PRIORITY_DEFAULT,false);
 	if(!race.reader||task_start(race.reader))goto out;
-	if(wait_for_completion_timeout(&race.entered,1000))goto out;
+	if(selftest_wait_completion(&race.entered))goto out;
 	race.destroyer=task_create_kernel_ex("counter-destroyer",counter_destroyer,&race,
 		TASK_PRIORITY_DEFAULT,false);
 	if(!race.destroyer||task_start(race.destroyer))goto out;
@@ -320,8 +321,8 @@ static bool counter_read_race_run(const char*path,ipcbus_kproperty*property,
 	task_msleep(20);
 	if(wait_for_completion_timeout(&race.destroyed,100)!=ETIMEDOUT)goto out;
 	complete(&race.release_read);
-	if(wait_for_completion_timeout(&race.done,1000)||
-	   wait_for_completion_timeout(&race.destroyed,1000))goto out;
+	if(selftest_wait_completion(&race.done)||
+	   selftest_wait_completion(&race.destroyed))goto out;
 	good=!race.result;
 out:
 	complete(&race.release_read);
@@ -527,15 +528,14 @@ static bool enumerate(composition_model*m,unsigned interfaces){
 
 static bool wait_switch_state(ipcbus_kconn*conn,bool testing,bool busy){
 	uint32_t release=0;
-	uint64_t end=timer_read_milliseconds()+5000;
-	for(;;){
+	selftest_wait_loop_state("USB function switch reaches the requested state",
+		"expected_testing=%u expected_busy=%u matches=0",(unsigned)testing,(unsigned)busy){
 		struct ipcbus_recv_ent entry;
 		size_t count=0;
 		usb_composite_switch value;
 		usb_composite_switch_status(&value);
 		if(busy?(value.pending&&value.error==EBUSY):(!value.pending&&value.testing==testing))return true;
-		if(timer_read_milliseconds()>=end)return false;
-		int r=ipcbus_kconn_recv(conn,release?&release:NULL,release?1:0,&entry,1,2000,&count);
+		int r=selftest_wait_recv(conn,release?&release:NULL,release?1:0,&entry,1,&count);
 		release=0;
 		if(r&&r!=ETIMEDOUT)return false;
 		if(count)release=entry.handle;
@@ -553,7 +553,7 @@ static int property_switch(const char*selection){
 	int status,r;
 	ipcbus_writer_init(&w,NULL,0);ipcbus_write_string(&w,selection);
 	r=ipcbus_writer_finish(&w,&data,&length);
-	if(!r)r=ipcbus_kproperty_write(BUS_PATH,"Composition",data,length,2000,&status);
+	if(!r)r=ipcbus_kproperty_write(BUS_PATH,"Composition",data,length,0,&status);
 	ipcbus_writer_fini(&w);
 	return r?:status<0?-status:0;
 }
@@ -571,8 +571,8 @@ static int guarded_switch(ipcbus_kconn*conn,const char*selection,unsigned second
 	ipcbus_write_key(&w,"seconds");ipcbus_write_int(&w,seconds);
 	ipcbus_write_map_end(&w);
 	r=ipcbus_writer_finish(&w,&data,&length);
-	if(!r)r=ipcbus_kconn_call(conn,BUS_PATH,"TestComposition",data,length,
-		reply,sizeof(reply),&reply_length,&status,2000);
+	if(!r)r=selftest_wait_call(conn,BUS_PATH,"TestComposition",data,length,
+		reply,sizeof(reply),&reply_length,&status,0);
 	if(!r&&status<0)r=-status;
 	if(!r&&!ipcbus_view_int(ipcbus_view_root(reply,reply_length,NULL),&value))r=EPROTO;
 	if(!r)*generation=value;
@@ -628,15 +628,14 @@ static usb_function*model_function(composition_model*m,const char*name){
 
 static dwc3_request*wait_transfer(composition_model*m,dwc3_ep*ep){
 	dwc3_gadget*g=&m->controller;
-	uint64_t deadline=timer_read_milliseconds()+2000;
-	for(;;){
+	selftest_wait_loop_state("DWC3 endpoint publishes its active transfer",
+		"endpoint=%u active_request=none",(unsigned)ep->physical){
 		uintn_t flags=spinlock_lock_irqsave(&g->lock);
 		dwc3_request*request=ep->active;
 		if(!request)completion_reinit(&m->transfer_ready[ep->physical]);
 		spinlock_unlock_irqrestore(&g->lock,flags);
 		if(request)return request;
-		uint64_t now=timer_read_milliseconds();
-		if(now>=deadline||wait_for_completion_timeout(&m->transfer_ready[ep->physical],deadline-now))return NULL;
+		if(selftest_wait_completion(&m->transfer_ready[ep->physical]))return NULL;
 	}
 }
 
@@ -730,8 +729,8 @@ static void test_adb_queue_exhaustion(composition_model *m)
 	m->reject_queues = 32;
 	check(finish_transfer(m, dwc3_ep_from_usb(f->endpoints[0]), NULL, 0),
 	      "complete OUT before persistent queue rejection");
-	r = wait_event_timeout(&state->changed,
-		__atomic_load_n(&state->rx_error, __ATOMIC_ACQUIRE), 2000);
+	r = selftest_wait_event(&state->changed,
+		__atomic_load_n(&state->rx_error, __ATOMIC_ACQUIRE));
 	check(!r && state->rx_error == EAGAIN && !state->out_pending &&
 	      !state->out_request->queued &&
 	      m->queue_failures - before == ADB_RX_RECOVERY_LIMIT + 1,
@@ -1203,11 +1202,11 @@ static bool switch_busy_uas(composition_model*m,ipcbus_kconn*conn){
 	for(unsigned i=0;i<request->total_trbs;i++)ep->trbs[i].ctrl&=~DWC3_TRB_CTRL_HWO;
 	spinlock_unlock_irqrestore(&g->lock,flags);
 	bool entered=model_event_start(m,(ep->physical<<1)|(DWC3_DEPEVT_XFERCOMPLETE<<6)|
-		(DWC3_DEPEVT_STATUS_SHORT<<12))&&!wait_for_completion_timeout(&m->callback_entered,1000);
+		(DWC3_DEPEVT_STATUS_SHORT<<12))&&!selftest_wait_completion(&m->callback_entered);
 	check(entered,"hold an ADB completion on the native DWC3 event worker");
 	m->watch_disconnect=true;
 	r=entered?guarded_switch(conn,"uas,adb",5,&generation):EIO;
-	good=!r&&!wait_for_completion_timeout(&m->disconnect_started,1000);
+	good=!r&&!selftest_wait_completion(&m->disconnect_started);
 	usb_composite_switch_status(&status);
 	check(good&&status.pending,"quiesce USB and wait for the live ADB callback before replacing functions");
 	complete(&m->callback_release);
@@ -1230,7 +1229,7 @@ static bool expect_lun_changed(ipcbus_kconn*conn){
 	uint32_t release;
 	for(unsigned i=0;i<16;i++){
 		bool good=false;
-		int r=ipcbus_kconn_recv(conn,NULL,0,&entry,1,1000,&count);
+		int r=selftest_wait_recv(conn,NULL,0,&entry,1,&count);
 		if(r||!count)return false;
 		if(entry.off!=IPCBUS_OFF_NONE){
 			ipcbus_view value=ipcbus_kconn_value(conn,&entry);
@@ -1266,7 +1265,7 @@ static int lun_method(ipcbus_kconn*conn,const char*name,unsigned id,
 	ipcbus_write_map_end(&w);
 	r=ipcbus_writer_finish(&w,&data,&length);
 	if(!r)r=ipcbus_kconn_call_files(conn,BUS_PATH,name,data,length,files,
-		backing?1:0,NULL,0,&reply_length,&status,2000);
+		backing?1:0,NULL,0,&reply_length,&status,0);
 	ipcbus_writer_fini(&w);
 	return r?:status<0?-status:status;
 }

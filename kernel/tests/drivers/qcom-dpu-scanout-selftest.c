@@ -132,9 +132,9 @@ static int latch_worker(void *arg)
 {
 	struct scanout_fixture *fixture = arg;
 	qcom_dpu_pipe *pipe = &fixture->dpu.pipes[0];
-	uint64_t deadline = timer_read_milliseconds() + 2000;
 
-	while (!__atomic_load_n(&fixture->stop_worker, __ATOMIC_ACQUIRE)) {
+	selftest_wait_while_state(!__atomic_load_n(&fixture->stop_worker, __ATOMIC_ACQUIRE),
+		"stop_worker=0 frame_pending=%u", (unsigned)pipe->frame_pending) {
 		if (pipe->frame_pending) {
 			for (unsigned int i = 0; i < ARRAY_SIZE(pipe->scanout); i++) {
 				struct qcom_dpu_buffer *slot = &pipe->scanout[i].buffers[0];
@@ -147,8 +147,6 @@ static int latch_worker(void *arg)
 			fixture->injected++;
 			inject_irq(fixture, false);
 		}
-		if (timer_read_milliseconds() >= deadline)
-			return ETIMEDOUT;
 		task_msleep(1);
 	}
 	return 0;
@@ -301,7 +299,7 @@ static int gpu_copy_test(struct scanout_fixture *fixture)
 	if (!worker) { r = ENOMEM; goto out; }
 	r = task_start(worker);
 	if (r) { task_free(worker); worker = NULL; goto out; }
-	r = wait_for_completion_timeout(&model.entered, 2000);
+	r = selftest_wait_completion(&model.entered);
 	check(!r && !pipe->staged_valid && model.fenced,
 	      "scanout is not publishable while its GPU copy fence is delayed");
 	complete_all(&model.release);

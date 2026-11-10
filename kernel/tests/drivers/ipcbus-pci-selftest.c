@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #define TAG "ipcbus-pci-test"
+#include<kernel/tests/ipcbus-wait.h>
 #include<defines.h>
 #include<errno.h>
 #include<stdint.h>
@@ -51,8 +52,8 @@ static int config_call(ipcbus_kconn*conn,const char*path,int64_t offset,
 		memcpy(request_data,data,length);
 		data=request_data;
 	}
-	if(!r)r=ipcbus_kconn_call(conn,path,"ReadConfig",data,length,reply,
-		sizeof(reply),out_len,&status,2000);
+	if(!r)r=selftest_wait_call(conn,path,"ReadConfig",data,length,reply,
+		sizeof(reply),out_len,&status,0);
 	ipcbus_writer_fini(&w);
 	if(!r&&!status&&out_len){
 		ipcbus_view v=ipcbus_view_root(reply,*out_len,NULL);
@@ -73,8 +74,8 @@ static int claim_call(ipcbus_kconn*conn,const char*path){
 	ipcbus_write_map_begin(&w);ipcbus_write_map_end(&w);
 	r=w.error;
 	if(!r)r=ipcbus_writer_finish(&w,&data,&length);
-	if(!r)r=ipcbus_kconn_call(conn,path,"Claim",data,length,reply,
-		sizeof(reply),&out,&status,2000);
+	if(!r)r=selftest_wait_call(conn,path,"Claim",data,length,reply,
+		sizeof(reply),&out,&status,0);
 	ipcbus_writer_fini(&w);
 	return r?:status<0?-status:0;
 }

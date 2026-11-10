@@ -115,48 +115,37 @@ static struct queue_state queue_snapshot(net_device *dev)
 
 static bool queue_wait_idle(struct queue_fixture *fixture)
 {
-	uint64_t deadline = timer_read_milliseconds() + QUEUE_TEST_TIMEOUT;
-
-	do {
+	selftest_wait_loop("network TX queue becomes idle") {
 		struct queue_state state = queue_snapshot(fixture->dev);
 
 		if (!state.packets && !state.bytes && !state.running && !state.active)
 			return true;
 		task_msleep(1);
-	} while (timer_read_milliseconds() < deadline);
-	return false;
+	}
 }
 
 static bool queue_wait_records(struct queue_fixture *fixture, unsigned int count)
 {
-	uint64_t deadline = timer_read_milliseconds() + QUEUE_TEST_TIMEOUT;
-
-	for (;;) {
-		uint64_t now;
+	selftest_wait_loop_state("network driver records the expected packet count",
+		"count=%u expected=%u",__atomic_load_n(&fixture->count,__ATOMIC_RELAXED),count) {
 		uintn_t flags = spinlock_lock_irqsave(&fixture->lock);
 		bool ready = fixture->count >= count;
 
 		spinlock_unlock_irqrestore(&fixture->lock, flags);
 		if (ready)
 			return true;
-		now = timer_read_milliseconds();
-		if (now >= deadline)
-			return false;
-		if (wait_for_completion_timeout(&fixture->changed, deadline - now))
+		if (selftest_wait_completion(&fixture->changed))
 			return false;
 	}
 }
 
 static bool queue_wait_blocked(struct queue_fixture *fixture)
 {
-	uint64_t deadline = timer_read_milliseconds() + QUEUE_TEST_TIMEOUT;
-
-	do {
+	selftest_wait_loop("network TX queue becomes blocked") {
 		if (queue_snapshot(fixture->dev).blocked)
 			return true;
 		task_msleep(1);
-	} while (timer_read_milliseconds() < deadline);
-	return false;
+	}
 }
 
 static int queue_test_open(net_device *dev)
@@ -215,8 +204,8 @@ static int queue_test_output(net_device *dev, uint16_t protocol,
 	spinlock_unlock_irqrestore(&fixture->lock, flags);
 	if (hold) {
 		complete_all(&fixture->entered);
-		if (wait_for_completion_timeout(&fixture->release, QUEUE_TEST_TIMEOUT * 2))
-			error = ETIMEDOUT;
+		if (selftest_wait_completion(&fixture->release))
+			error = EINTR;
 	}
 	if (wake) {
 		(void)netdev_tx_stop(dev);
@@ -314,7 +303,7 @@ static bool queue_finish_call(struct queue_call *call)
 
 	if (!call->worker)
 		return true;
-	if (wait_for_completion_timeout(&call->done, QUEUE_TEST_TIMEOUT))
+	if (selftest_wait_completion(&call->done))
 		return false;
 	if (task_join(call->worker, &code))
 		return false;
@@ -423,8 +412,7 @@ static void queue_fifo_case(void)
 	memset(packets[0], 0xa5, sizeof(packets[0]));
 	memset(packets[1], 0xa5, sizeof(packets[1]));
 	(void)netdev_tx_wake(fixture->dev);
-	if (!queue_check(!wait_for_completion_timeout(&fixture->entered,
-						     QUEUE_TEST_TIMEOUT),
+	if (!queue_check(!selftest_wait_completion(&fixture->entered),
 			 "claim the FIFO head in an independent transmit callback"))
 		goto done;
 	queue_check(!netdev_queue_xmit(fixture->dev, packets[2], sizeof(packets[2])) &&
@@ -718,8 +706,7 @@ static void queue_lifecycle_case(bool unregister, bool fail_stop)
 	if (!queue_check(queue_start_call(fixture, 0, QUEUE_SEND, 1),
 			 "start an active producer before lifecycle teardown"))
 		goto done;
-	if (!queue_check(!wait_for_completion_timeout(&fixture->entered,
-						     QUEUE_TEST_TIMEOUT),
+	if (!queue_check(!selftest_wait_completion(&fixture->entered),
 			 "suspend the active driver callback"))
 		goto done;
 	memset(packet, 2, sizeof(packet));
@@ -801,8 +788,7 @@ static void queue_borrowed_fifo_case(void)
 	if (!queue_check(queue_start_call(fixture, 0, QUEUE_SEND, 1),
 			 "start a borrowed idle frame before a concurrent producer"))
 		goto done;
-	if (!queue_check(!wait_for_completion_timeout(&fixture->entered,
-						     QUEUE_TEST_TIMEOUT),
+	if (!queue_check(!selftest_wait_completion(&fixture->entered),
 			 "suspend the borrowed frame before its first EAGAIN"))
 		goto done;
 	state = queue_snapshot(fixture->dev);
@@ -859,8 +845,7 @@ static void queue_borrowed_lifecycle_case(bool unregister)
 	if (!queue_check(queue_start_call(fixture, 0, QUEUE_SEND, 1),
 			 "start a borrowed frame before lifecycle teardown"))
 		goto done;
-	if (!queue_check(!wait_for_completion_timeout(&fixture->entered,
-						     QUEUE_TEST_TIMEOUT),
+	if (!queue_check(!selftest_wait_completion(&fixture->entered),
 			 "hold the first borrowed output refusal during teardown"))
 		goto done;
 	queue_check(queue_borrowed_active(fixture),
@@ -994,7 +979,6 @@ static int netdev_registry_selftest(void)
 	irq_data *data = irq_get_data(REGISTRY_TEST_SGI);
 	irq_stat stat;
 	task *sender = NULL;
-	uint64_t deadline;
 	unsigned int cursor = 0, reads = 0, hits = 0;
 	int binding, join_error = 0, r = 0;
 	bool masked, registered = false, started = false, drained = true;
@@ -1035,21 +1019,23 @@ static int netdev_registry_selftest(void)
 			 "send completion interrupts from another CPU"))
 		goto out;
 	started = true;
-	deadline = timer_read_milliseconds() + 500;
-	do {
-		net_device *dev = netdev_get_by_name(test->dev->name);
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit: if (dev) | if (dev != test->dev) | if (dev)",__FILE__,__LINE__);
+		do {
+			net_device *dev = netdev_get_by_name(test->dev->name);
 
-		if (dev != test->dev || netdev_snapshot(info, ARRAYLEN(info), NULL, NULL))
-			__atomic_add_fetch(&test->errors, 1, __ATOMIC_RELAXED);
-		if (dev)
-			netdev_put(dev);
-		dev = netdev_get_by_index(test->dev->ifindex);
-		if (dev != test->dev)
-			__atomic_add_fetch(&test->errors, 1, __ATOMIC_RELAXED);
-		if (dev)
-			netdev_put(dev);
-		reads++;
-	} while (timer_read_milliseconds() < deadline);
+			if (dev != test->dev || netdev_snapshot(info, ARRAYLEN(info), NULL, NULL))
+				__atomic_add_fetch(&test->errors, 1, __ATOMIC_RELAXED);
+			if (dev)
+				netdev_put(dev);
+			dev = netdev_get_by_index(test->dev->ifindex);
+			if (dev != test->dev)
+				__atomic_add_fetch(&test->errors, 1, __ATOMIC_RELAXED);
+			if (dev)
+				netdev_put(dev);
+			reads++;
+		} while (((reads < 512 || __atomic_load_n(&test->hits, __ATOMIC_ACQUIRE) < 128) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
 out:
 	if (test)
 		__atomic_store_n(&test->stop, true, __ATOMIC_RELEASE);
