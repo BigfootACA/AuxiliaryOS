@@ -18,6 +18,7 @@
 #include<kernel/core/boot.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/task/task-api.h>
+#include<kernel/time/timer.h>
 #include"../drivers/base/bus-private.h"
 
 #define SELFTEST_SELECTOR_MAX CMDLINE_VALUE_MAX
@@ -150,9 +151,14 @@ static void selftest_warn_unknown(const char*value){
 
 static int selftest_run_one(const selftest_entry*entry){
 	int r;
+	uint64_t start;
 	if(unlikely(!entry||!entry->run||!entry->description))return EINVAL;
+	log_info("starting %s",entry->selector);
+	start=timer_read_milliseconds();
 	if(!(entry->flags&SELFTEST_NO_BUS_FLUSH))device_bus_flush();
 	r=entry->run();
+	log_info("finished %s in %llu ms",entry->selector,
+		(unsigned long long)(timer_read_milliseconds()-start));
 	if(!r){
 		log_info("%s passed",entry->description);
 		return 0;

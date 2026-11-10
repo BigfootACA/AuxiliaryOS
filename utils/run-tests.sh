@@ -355,6 +355,7 @@ make_dtb(){
 # otherwise sit there until the deadline; stop it as soon as the line lands.
 boot_qemu(){
 	local log="$1" limit="$2" pid rc i
+	local started=$SECONDS
 	shift 2
 	timeout "$limit" "$@" >/dev/null 2>&1 &
 	pid=$!
@@ -374,6 +375,7 @@ boot_qemu(){
 	rc=$?
 	if [ "$rc" != 0 ]&&grep -aqE \
 		'(kernel-only )?tests finished, powering off' "$log";then rc=0;fi
+	printf '%s\t%s\n' "${log##*/}" "$((SECONDS-started))" >>"$LOGDIR/profile-times.tsv"
 	return "$rc"
 }
 
@@ -396,7 +398,7 @@ stop_qemu(){
 	fi
 }
 
-boot_qemu_progress(){
+boot_qemu_progress_run(){
 	local log="$1" limit="$2" pid size start elapsed last_size=-1
 	local last_change=0 scan_offset=0 scan_from powered_off=0
 	shift 2
@@ -451,6 +453,13 @@ boot_qemu_progress(){
 	fi
 	BOOT_QEMU_REASON="qemu died"
 	return 1
+}
+
+boot_qemu_progress(){
+	local log="$1" started=$SECONDS rc=0
+	boot_qemu_progress_run "$@"||rc=$?
+	printf '%s\t%s\n' "${log##*/}" "$((SECONDS-started))" >>"$LOGDIR/profile-times.tsv"
+	return "$rc"
 }
 
 run_case(){
