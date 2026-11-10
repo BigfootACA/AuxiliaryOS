@@ -237,6 +237,13 @@ static void rtc_alarm_work(work_struct*work){
 	rtc_object_put(object);
 }
 
+void rtc_ipcbus_test_flush_alarm(void){
+	struct rtc_object*object=rtc_object_get();
+	if(!object)return;
+	flush_work(&object->alarm_work);
+	rtc_object_put(object);
+}
+
 static void rtc_notify(struct rtc_object*object,const char*field){
 	struct rtc_event event={
 		.sequence=__atomic_add_fetch(&object->sequence,1,

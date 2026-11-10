@@ -14,8 +14,10 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/tests/ipcbus-wait.h>
 #include<kernel/time/rtc.h>
+#include<kernel/time/timer.h>
 
 extern void rtc_ipcbus_test_set_publish_hook(void(*hook)(void*),void*priv);
+extern void rtc_ipcbus_test_flush_alarm(void);
 
 static unsigned passed,failed;
 static uint8_t property_value[8192];
@@ -206,10 +208,12 @@ static int rtc_selftest(void){
 	if(!check(conn,"create a bus connection"))goto out;
 	check(!ipcbus_kconn_subscribe(conn,path,"AlarmEvents",0,&subscription),
 		"subscribe to alarm events");
+	uint64_t started=timer_read_milliseconds();
 	check(!set_time(conn,path,epoch),"SetTime accepts the current time");
 	check(!get(path,"Time",&value)&&
 		ipcbus_view_int(ipcbus_view_get(value,"unix_sec"),&number)&&
-		number==epoch,"SetTime keeps the requested epoch");
+		number>=epoch&&number<=epoch+(int64_t)((timer_read_milliseconds()-started)/1000)+1,
+		"SetTime keeps the requested epoch plus elapsed guest time");
 	check(empty_call(conn,path,"SetTime")==EINVAL,
 		"SetTime rejects an empty request");
 	check(!set_alarm(conn,path,0,epoch,true),
@@ -226,6 +230,7 @@ static int rtc_selftest(void){
 		rtc_ipcbus_test_set_publish_hook(NULL,NULL);
 		check(!recv_alarm(conn,&number,&flag),
 			"an alarm delivery publishes a private event");
+		rtc_ipcbus_test_flush_alarm();
 	}
 	{
 		rtc_publish_race race;
