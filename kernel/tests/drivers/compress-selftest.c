@@ -133,6 +133,40 @@ static void vector_tests(void){
 		&used,NULL)&&used==8&&!memcmp(out,"one\ntwo\n",8),"concatenated gzip members");
 }
 
+static int byte_stream_decode(compressor*c,const void*in,size_t in_len,
+	void*out,size_t out_len,size_t*used,bool allow_trailing
+){
+	compressor_stream*s=NULL;
+	compressor_options opts;
+	compressor_io io={0};
+	compressor_step step=COMPRESSOR_STEP_MORE;
+	size_t in_pos=0,out_pos=0;
+	int r;
+	*used=0;
+	if((r=compressor_options_init(c,&opts)))return r;
+	opts.output_limit=out_len;
+	if(allow_trailing)opts.flags=COMPRESSOR_F_ALLOW_TRAILING;
+	if((r=compressor_stream_open(c,COMPRESSOR_OP_DECOMPRESS,&opts,&s)))return r;
+	while(in_pos<in_len){
+		io.input=(const uint8_t*)in+in_pos;
+		io.input_size=1;
+		io.input_used=0;
+		io.output=(uint8_t*)out+out_pos;
+		io.output_size=out_len-out_pos;
+		io.output_used=0;
+		r=compressor_stream_process(s,&io,&step);
+		if(io.input_used>io.input_size){r=EOVERFLOW;break;}
+		if(io.input_used==io.input_size)in_pos++;
+		out_pos+=io.output_used;
+		if(r||step==COMPRESSOR_STEP_DONE)break;
+		if(step==COMPRESSOR_STEP_OUTPUT)continue;
+		if(step!=COMPRESSOR_STEP_INPUT||!io.input_used){r=EIO;break;}
+	}
+	compressor_stream_close(s);
+	*used=out_pos;
+	return r;
+}
+
 static void lz4_zstd_tests(void){
 	compressor*lz4=compressor_get_by_name("lz4");
 	compressor*legacy=compressor_get_by_name("lz4-legacy");
@@ -166,6 +200,18 @@ static void lz4_zstd_tests(void){
 	check(decode_raw(legacy,compress_lz4_legacy_hello,
 		sizeof(compress_lz4_legacy_hello)-1,out,sizeof(out),&used,NULL)==
 		EBADMSG,"truncated lz4 legacy block");
+	uint8_t chunked[sizeof(compress_lz4_legacy_hello)+4];
+	memcpy(chunked,compress_lz4_legacy_hello,sizeof(compress_lz4_legacy_hello));
+	memcpy(chunked+sizeof(compress_lz4_legacy_hello),
+		(const uint8_t[]){0xff,0xff,0xff,0x7f},4);
+	int chunk_error=byte_stream_decode(
+		legacy,chunked,sizeof(chunked),out,sizeof(out),&used,true
+	);
+	if(chunk_error||used!=strlen(compress_text))
+		log_error("lz4 byte stream: r=%d used=%zu",chunk_error,used);
+	check(!chunk_error&&
+		used==strlen(compress_text)&&!memcmp(out,compress_text,used),
+		"byte-sized lz4 legacy input keeps a trailing header rollback in range");
 	check(decode_raw(zstd,compress_zstd_hello,
 		sizeof(compress_zstd_hello)-1,out,sizeof(out),&used,NULL)==
 		EBADMSG,"truncated zstd frame");

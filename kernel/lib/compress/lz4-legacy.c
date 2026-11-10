@@ -16,9 +16,12 @@ typedef struct lz4_legacy_context{
 	size_t block_len,block_used;
 	uint8_t*compressed;
 	size_t compressed_size,compressed_used;
+	size_t block_size,header_start;
+	const void*header_input;
 	uint8_t header[4];
 	size_t header_len;
 	unsigned blocks;
+	bool block_pending;
 }lz4_legacy_context;
 
 static const char*const lz4_legacy_names[]={"lz4-legacy","lz4l",NULL};
@@ -60,6 +63,7 @@ static int lz4_legacy_process(void*data,compressor_io*io,compressor_step*step,
 	bool*end
 ){
 	lz4_legacy_context*context=data;
+	bool header_current=false;
 	if(!context||!io||!step||!end)return EINVAL;
 	for(;;){
 		if(context->block_used<context->block_len){
@@ -79,50 +83,49 @@ static int lz4_legacy_process(void*data,compressor_io*io,compressor_step*step,
 			context->block_len=context->block_used=0;
 			continue;
 		}
-		if(context->header_len<4){
-			if(io->input_used>=io->input_size){
-				*step=COMPRESSOR_STEP_INPUT;
-				return 0;
-			}
-			context->header[context->header_len++]=
-				((const uint8_t*)io->input)[io->input_used++];
-			if(context->header_len<4)continue;
-		}
-		uint32_t size=compressor_get_le32(context->header);
-		size_t header_start=io->input_used-context->header_len;
-		context->header_len=0;
-		if(!size){
-			*end=true;
-			*step=COMPRESSOR_STEP_INPUT;
-			return 0;
-		}
-		if(size==LZ4_LEGACY_MAGIC)continue;
-		if(size>compressor_lz4_compress_bound(LZ4_LEGACY_BLOCK)){
-			io->input_used=header_start;
-			*end=true;
-			*step=COMPRESSOR_STEP_INPUT;
-			return 0;
-		}
-		if(!context->compressed){
-			size_t bound=compressor_lz4_compress_bound(LZ4_LEGACY_BLOCK);
-			context->compressed=malloc(bound);
-			if(!context->compressed)return ENOMEM;
-			context->compressed_size=bound;
-		}
-		if(size>context->compressed_size)return EFBIG;
-		while(context->compressed_used<size){
-			size_t avail=io->input_size-io->input_used;
-			if(!avail){
-				if(context->blocks){
-					io->input_used=header_start;
-					context->compressed_used=0;
-					*end=true;
+		while(!context->block_pending){
+			if(context->header_len<4){
+				if(io->input_used>=io->input_size){
 					*step=COMPRESSOR_STEP_INPUT;
 					return 0;
 				}
+				if(!context->header_len){
+					context->header_start=io->input_used;
+					context->header_input=io->input;
+					header_current=true;
+				}
+				context->header[context->header_len++]=
+					((const uint8_t*)io->input)[io->input_used++];
+				if(context->header_len<4)continue;
+			}
+			uint32_t size=compressor_get_le32(context->header);
+			context->header_len=0;
+			if(!size){
+				*end=true;
 				*step=COMPRESSOR_STEP_INPUT;
 				return 0;
 			}
+			if(size==LZ4_LEGACY_MAGIC)continue;
+			if(size>compressor_lz4_compress_bound(LZ4_LEGACY_BLOCK)){
+				io->input_used=header_current?context->header_start:0;
+				*end=true;
+				*step=COMPRESSOR_STEP_INPUT;
+				return 0;
+			}
+			if(!context->compressed){
+				size_t bound=compressor_lz4_compress_bound(LZ4_LEGACY_BLOCK);
+				context->compressed=malloc(bound);
+				if(!context->compressed)return ENOMEM;
+				context->compressed_size=bound;
+			}
+			if(size>context->compressed_size)return EFBIG;
+			context->block_size=size;
+			context->block_pending=true;
+		}
+		size_t size=context->block_size;
+		while(context->compressed_used<size){
+			size_t avail=io->input_size-io->input_used;
+			if(!avail){*step=COMPRESSOR_STEP_INPUT;return 0;}
 			size_t left=size-context->compressed_used;
 			size_t copy=avail<left?avail:left;
 			memcpy(context->compressed+context->compressed_used,
@@ -135,9 +138,10 @@ static int lz4_legacy_process(void*data,compressor_io*io,compressor_step*step,
 			int r=compressor_lz4_block_decompress(context->compressed,size,
 				context->block,LZ4_LEGACY_BLOCK,&produced);
 			context->compressed_used=0;
+			context->block_pending=false;
 			if(r){
 				if(context->blocks){
-					io->input_used=header_start;
+					io->input_used=header_current?context->header_start:0;
 					*end=true;
 					*step=COMPRESSOR_STEP_INPUT;
 					return 0;
@@ -155,9 +159,17 @@ static int lz4_legacy_finish(void*data,compressor_io*io,compressor_step*step,
 	bool*end
 ){
 	lz4_legacy_context*context=data;
-	(void)io;
 	if(!context||!step||!end)return EINVAL;
-	if(context->header_len||context->compressed_used||
+	if(context->block_pending&&context->blocks&&io&&
+		context->header_input==io->input&&context->header_start<=io->input_used){
+		io->input_used=context->header_start;
+		context->block_pending=false;
+		context->compressed_used=0;
+		*end=true;
+		*step=COMPRESSOR_STEP_INPUT;
+		return 0;
+	}
+	if(context->header_len||context->block_pending||context->compressed_used||
 		context->block_used<context->block_len)return EBADMSG;
 	*end=true;
 	*step=COMPRESSOR_STEP_INPUT;
