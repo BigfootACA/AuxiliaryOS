@@ -75,6 +75,9 @@ extern int usb_composite_validate_functions(const char*selection);
 extern int usb_composite_request_functions(const char*selection,unsigned seconds,uint64_t*generation);
 extern int usb_composite_confirm(uint64_t generation);
 extern void usb_composite_switch_status(usb_composite_switch*status);
+#ifdef CONFIG_SELFTEST
+extern int usb_composite_selftest_expire(uint64_t generation,bool confirmed);
+#endif
 extern void usb_composite_switch_notify(void(*notify)(void));
 extern bool usb_composite_is_configured(void);
 extern int usb_composite_ep0_queue(

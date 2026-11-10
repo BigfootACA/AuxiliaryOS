@@ -158,6 +158,25 @@ void usb_composite_switch_status(usb_composite_switch*value){
 	mutex_unlock(&switch_lock);
 }
 
+#ifdef CONFIG_SELFTEST
+int usb_composite_selftest_expire(uint64_t generation,bool confirmed){
+	int r=0;
+	mutex_lock_uninterruptible(&switch_lock);
+	bool armed=delayed_work_pending(&fallback_work);
+	if(status.generation!=generation||
+		(confirmed?(status.pending||status.testing||armed):(!status.testing||!armed))
+	)r=EINVAL;
+	else{
+		if(!confirmed)status.deadline=timer_read_milliseconds();
+		bool previous=mod_delayed_work(change_queue,&fallback_work,0);
+		if(confirmed?previous:!previous)r=EIO;
+	}
+	mutex_unlock(&switch_lock);
+	if(!r&&confirmed)(void)flush_delayed_work(&fallback_work);
+	return r;
+}
+#endif
+
 void usb_composite_switch_notify(void(*notify)(void)){
 	notify_change=notify;
 }

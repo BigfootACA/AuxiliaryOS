@@ -49,7 +49,7 @@ typedef struct composition_model{
 	dwc3_trb ep0[2],rings[MODEL_EPS][DWC3_TRB_COUNT];
 	usb_ctrlrequest control;
 	uint8_t setup[DWC3_SETUP_BUFFER_SIZE],bounce[DWC3_BOUNCE_SIZE];
-	completion event_done,request_returned;
+	completion event_done,request_entered,request_returned;
 	completion transfer_ready[MODEL_EPS];
 	completion callback_entered,callback_release,disconnect_started;
 	usb_request_complete_fn adb_complete;
@@ -60,7 +60,7 @@ typedef struct composition_model{
 	uint8_t uas_wire[1024];
 	uas_host_alt uas_alt,uas_bad;
 	unsigned resets,connects,disconnects;
-	unsigned stalls,halt_acks,wait_request_timeout;
+	unsigned stalls,halt_acks;
 	bool fail_connect,fail_halt,fail_allocate,wait_request,request_deadlock,watch_disconnect;
 	bool require_end,halt_event,halt_waiting;
 }composition_model;
@@ -128,7 +128,8 @@ static int model_pullup(usb_gadget*gadget,bool connected){
 	if(!connected&&m->watch_disconnect)complete(&m->disconnect_started);
 	if(!connected&&m->wait_request){
 		m->wait_request=false;
-		if(wait_for_completion_timeout(&m->request_returned,m->wait_request_timeout?:1000)){
+		complete(&m->request_entered);
+		if(selftest_wait_completion(&m->request_returned)){
 			m->request_deadlock=true;
 			return ETIMEDOUT;
 		}
@@ -161,6 +162,7 @@ static void model_init(composition_model*m){
 	usb_ep*previous=NULL;
 	strlcpy(m->dev.id,"usb-composition-model",sizeof(m->dev.id));
 	completion_init(&m->event_done,"usb-model-event");
+	completion_init(&m->request_entered,"usb-model-request-entered");
 	completion_init(&m->request_returned,"usb-model-request");
 	completion_init(&m->callback_entered,"usb-model-callback");
 	completion_init(&m->callback_release,"usb-model-release");
@@ -580,17 +582,8 @@ static int guarded_switch(ipcbus_kconn*conn,const char*selection,unsigned second
 	return r;
 }
 
-static bool confirm_stays(ipcbus_kconn*conn,uint64_t generation,uint64_t deadline){
-	uint32_t release=0;
-	while(timer_read_milliseconds()<deadline){
-		struct ipcbus_recv_ent entry;
-		size_t count=0;
-		int timeout=deadline-timer_read_milliseconds();
-		if(timeout<0)break;
-		int r=ipcbus_kconn_recv(conn,release?&release:NULL,release?1:0,&entry,1,timeout,&count);
-		release=count?entry.handle:0;
-		if(r&&r!=ETIMEDOUT)return false;
-	}
+static bool confirm_stays(uint64_t generation){
+	if(usb_composite_selftest_expire(generation,true))return false;
 	usb_composite_switch status;
 	usb_composite_switch_status(&status);
 	return status.generation==generation&&!status.testing&&!status.pending;
@@ -1184,7 +1177,7 @@ static bool switch_busy_uas(composition_model*m,ipcbus_kconn*conn){
 	dwc3_gadget*g=&m->controller;
 	uint64_t generation;
 	usb_composite_switch status;
-	int r=guarded_switch(conn,"adb",5,&generation);
+	int r=guarded_switch(conn,"adb",3600,&generation);
 	bool good=!r&&wait_switch(conn,true)&&enumerate(m,1)&&!usb_composite_confirm(generation)&&wait_switch(conn,false);
 	check(good,"return from UMS to a guarded ADB composition and confirm it");
 	if(!good)return false;
@@ -1205,7 +1198,7 @@ static bool switch_busy_uas(composition_model*m,ipcbus_kconn*conn){
 		(DWC3_DEPEVT_STATUS_SHORT<<12))&&!selftest_wait_completion(&m->callback_entered);
 	check(entered,"hold an ADB completion on the native DWC3 event worker");
 	m->watch_disconnect=true;
-	r=entered?guarded_switch(conn,"uas,adb",5,&generation):EIO;
+	r=entered?guarded_switch(conn,"uas,adb",3600,&generation):EIO;
 	good=!r&&!selftest_wait_completion(&m->disconnect_started);
 	usb_composite_switch_status(&status);
 	check(good&&status.pending,"quiesce USB and wait for the live ADB callback before replacing functions");
@@ -1219,7 +1212,10 @@ static bool switch_busy_uas(composition_model*m,ipcbus_kconn*conn){
 		good=enumerate(m,2)&&!usb_composite_confirm(generation)&&wait_switch(conn,false);
 		check(good,"re-enumerate and confirm UAS after draining the old ADB instance");
 	}
-	if(!good&&!r)(void)wait_switch(conn,false);
+	if(!good&&!r){
+		(void)usb_composite_selftest_expire(generation,false);
+		(void)wait_switch(conn,false);
+	}
 	return good;
 }
 
@@ -1411,7 +1407,7 @@ static int composition_selftest(void){
 	check(!usb_composite_set_functions("adb,cdc-ncm")&&enumerate(m,3),
 		"prepare a non-default composition before a guarded failure");
 	m->fail_allocate=true;
-	r=guarded_switch(conn,"uas,adb",5,&generation);
+	r=guarded_switch(conn,"uas,adb",3600,&generation);
 	check(!r&&wait_switch(conn,false)&&
 		!usb_composite_get_functions(selection,sizeof(selection))&&!strcmp(selection,"adb,cdc-ncm"),
 		"a failed guarded switch restores the actual previous composition");
@@ -1430,12 +1426,13 @@ static int composition_selftest(void){
 		!usb_composite_get_functions(selection,sizeof(selection))&&!strcmp(selection,"adb"),
 		"report a failed DWC3 reconnect and automatically bind the previous gadget");
 	check(enumerate(m,1),"the restored gadget accepts a fresh host enumeration");
-	r=guarded_switch(conn,"ums,adb",1,&generation);
+	r=guarded_switch(conn,"ums,adb",3600,&generation);
 	check(!r&&wait_switch(conn,true),"arm a timed test before disconnecting USB");
 	check(usb_composite_confirm(generation)==ENOTCONN,"refuse confirmation before the host configures the new gadget");
 	spinlock_lock(&m->controller.gadget.state_lock);
 	m->controller.gadget.callback_users=1;
 	spinlock_unlock(&m->controller.gadget.state_lock);
+	check(!usb_composite_selftest_expire(generation,false),"expire the armed recovery while the callback is held");
 	check(wait_switch_state(conn,true,true),"keep timed recovery armed while a USB callback prevents unbinding");
 	spinlock_lock(&m->controller.gadget.state_lock);
 	m->controller.gadget.callback_users=0;
@@ -1444,12 +1441,13 @@ static int composition_selftest(void){
 	check(wait_switch(conn,false)&&!usb_composite_get_functions(selection,sizeof(selection))&&!strcmp(selection,"adb"),
 		"unconfirmed tests restore ADB automatically after their deadline");
 	check(enumerate(m,1),"ADB re-enumerates after the test expires");
+	completion_init(&m->request_entered,"usb-model-request-entered");
 	m->wait_request=true;
-	m->wait_request_timeout=2000;
-	r=guarded_switch(conn,"ums,adb",1,&generation);
+	r=guarded_switch(conn,"ums,adb",3600,&generation);
+	check(!r&&!selftest_wait_completion(&m->request_entered),"hold the pending switch in its driver");
 	usb_composite_switch before,after;
 	usb_composite_switch_status(&before);
-	task_msleep(1200);
+	check(!usb_composite_selftest_expire(generation,false),"expire the already armed pending-switch recovery");
 	usb_composite_switch_status(&after);
 	check(!r&&before.generation==generation&&after.generation==generation&&after.pending,
 		"an expired deadline cannot start fallback while a switch is still pending");
@@ -1459,20 +1457,20 @@ static int composition_selftest(void){
 	check(enumerate(m,1),"ADB remains enumerated after the expired blocked switch");
 	check(usb_composite_request_functions("none",0,NULL)==EINVAL,
 		"refuse an unguarded request that would remove every gadget");
-	r=guarded_switch(conn,"none",1,&generation);
+	r=guarded_switch(conn,"none",3600,&generation);
 	check(!r&&wait_switch(conn,true)&&!m->controller.running,
 		"allow a temporary disconnect with an armed recovery deadline");
+	check(!usb_composite_selftest_expire(generation,false),"expire the armed disconnect recovery");
 	check(wait_switch(conn,false)&&enumerate(m,1),"recover ADB even when the test removed every function");
-	r=guarded_switch(conn,"ums,adb",2,&generation);
+	r=guarded_switch(conn,"ums,adb",3600,&generation);
 	check(!r&&wait_switch(conn,true)&&enumerate(m,2),"enumerate a new guarded storage composition");
-	usb_composite_switch status;
-	usb_composite_switch_status(&status);
 	check(usb_composite_confirm(generation+1)==ESTALE&&!usb_composite_confirm(generation),
 		"confirm only the current successfully enumerated generation");
 	check(wait_switch(conn,false),"publish confirmation without a pending fallback");
-	check(confirm_stays(conn,generation,status.deadline+20),"a confirmed composition survives its former deadline");
+	check(confirm_stays(generation),"a confirmed composition survives its former deadline");
 	test_storage_io(m,conn);
 done:
+	complete_all(&m->request_returned);
 	if(watch)ipcbus_ksub_destroy(watch);
 	if(conn)ipcbus_kconn_destroy(conn);
 	if(m->controller.gadget.registered){
