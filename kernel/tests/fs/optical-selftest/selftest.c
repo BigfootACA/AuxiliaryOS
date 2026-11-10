@@ -135,9 +135,11 @@ static void iso_joliet_name_suite(void){
 	uint8_t*data=fixture.data+300U*OPTICAL_TEST_BLOCK;
 	static const uint8_t invalid[]={0xd8,0x3d};
 	static const uint8_t emoji[]={0xd8,0x3d,0xde,0x00,0,0x3b,0,0x31};
+	static const uint8_t invalid_tail[]={0xdc,0x00};
 	static const uint8_t ok[]={0,0x4f,0,0x4b,0,0x3b,0,0x31};
 	size_t offset=iso_test_record(data,310,0,0,invalid,sizeof(invalid));
 	offset+=iso_test_record(data+offset,310,0,0,emoji,sizeof(emoji));
+	offset+=iso_test_record(data+offset,310,0,0,invalid_tail,sizeof(invalid_tail));
 	iso_test_record(data+offset,310,0,0,ok,sizeof(ok));
 	super.disk=&fixture.disk;
 	super.bytes=fixture.size;
@@ -149,7 +151,7 @@ static void iso_joliet_name_suite(void){
 	extent.length=OPTICAL_TEST_BLOCK;
 	check(!iso_next(&directory,&cursor,&entry)&&!strcmp(entry.name,"\xf0\x9f\x98\x80"),
 		"decode a surrogate-pair Joliet name and skip an invalid predecessor");
-	check(!iso_next(&directory,&cursor,&entry)&&!strcmp(entry.name,"ok"),
+	check(!iso_next(&directory,&cursor,&entry)&&!strcmp(entry.name,"OK"),
 		"continue a Joliet directory after a malformed name");
 	optical_fixture_destroy(&fixture);
 }
