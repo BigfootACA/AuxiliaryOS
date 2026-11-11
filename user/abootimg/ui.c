@@ -218,7 +218,7 @@ void abootimg_ui_build(lv_obj_t*screen,void*opaque){
 	ui->screen=screen;
 	lv_obj_remove_flag(screen,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_set_flex_flow(screen,LV_FLEX_FLOW_COLUMN);
-	bar=aux_m3_app_bar(screen,NULL,_("Android Boot Image"));
+	bar=aux_m3_app_bar(screen,NULL,ui->title);
 	button=aux_m3_app_bar_action(bar,LV_SYMBOL_DIRECTORY,NULL);
 	(void)aux_lv_set_accessible_name(button,_("Open boot image"));
 	lv_obj_add_event_cb(button,abootimg_open_clicked,LV_EVENT_CLICKED,ui);

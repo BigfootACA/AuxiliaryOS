@@ -88,10 +88,10 @@ dtc -I dtb -O dtb -o "$DTB" "$DTB" 2>/dev/null||fail "dtc failed"
 : >"$LOG"
 : >"$QEMU_LOG"
 if [ "$PRESSURE" = 1 ];then
-	CMDLINE="loglevel=6 desktop_pressure_test"
+	CMDLINE="loglevel=6 desktop_pressure_test usb_gadget_functions=adb"
 	say "booting desktop pressure test (accel=$QEMU_ACCEL cpu=$QEMU_CPU)"
 else
-	CMDLINE="loglevel=6 bootlogo=$BOOTLOGO desktop_smoke_test"
+	CMDLINE="loglevel=6 bootlogo=$BOOTLOGO desktop_smoke_test usb_gadget_functions=adb"
 	say "booting desktop smoke (accel=$QEMU_ACCEL cpu=$QEMU_CPU)"
 fi
 timeout 180 "$QEMU" "${MACHINE[@]}" -smp "$SMP" \
@@ -136,6 +136,10 @@ grep -aq 'desktop smoke calculator once passed' "$LOG"||
 	fail "calculator --once did not pass"
 grep -aq 'desktop smoke assistive once passed' "$LOG"||
 	fail "assistive --once did not pass"
+for app in abootimg acpi boot-linux clipboard pointer-test;do
+	grep -aq "desktop smoke $app once passed" "$LOG"||
+		fail "$app --once did not pass"
+done
 grep -aq 'desktop smoke log-viewer once passed' "$LOG"||
 	fail "log-viewer --once did not pass"
 grep -aq 'Powering off\|tests finished, powering off' "$LOG"||

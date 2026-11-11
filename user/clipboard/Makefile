@@ -9,6 +9,8 @@ target-flags-user-clipboard += \
 
 target-user-clipboard += $(O)/user/clipboard/main.c.o
 target-user-clipboard += $(target-user-clipboard-core)
+target-user-clipboard += $(O)/user/gui/desktop-entry.c.o
+target-user-clipboard += $(O)/user/app-title.c.o
 target-user-clipboard += $(O)/user/libgui.so
 target-user-clipboard += $(O)/user/liblvgl.so
 target-user-clipboard += $(O)/user/libconf.so

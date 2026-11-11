@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"clipboard-private.h"
+#include"../app-title.h"
+#include<gui/i18n.h>
+#include<gui/desktop-entry.h>
 #include<gui/lvgl-app-host.h>
 #include<gui/shell-prefs.h>
 #include<errno.h>
@@ -48,9 +51,9 @@ int main(int argc,char**argv){
 		{"help",no_argument,NULL,'h'},
 		{NULL,0,NULL,0},
 	};
+	user_app_title desktop_title={0};
 	struct aux_lv_app_host host={
 		.domain="clipboard",
-		.title=N_("Clipboard"),
 		.build=clipboard_ui_build,
 		.event=clipboard_ui_event,
 		.cleanup=clipboard_cleanup,
@@ -71,9 +74,14 @@ int main(int argc,char**argv){
 	default:clipboard_usage(argv[0]);return 2;
 	}
 	if(optind!=argc){clipboard_usage(argv[0]);return 2;}
-	clipboard_ui_init(&clipboard_main);
 	shell_prefs_init(&prefs);
 	(void)shell_prefs_load(&prefs,NULL);
+	gui_i18n_init_from_prefs(&prefs);
+	if(user_app_title_load(&desktop_title,
+		"/usr/share/auxiliaryos/apps/clipboard.desktop",
+		gui_i18n_get_locale())<0)return 1;
+	clipboard_ui_init(&clipboard_main);
+	host.title=clipboard_main.title=desktop_title.text;
 	host.dpi=prefs.dpi;
 	dpi=aux_lv_app_output_dpi(host.output,host.dpi,&caps);
 	host.width=shell_prefs_scale(CLIPBOARD_WINDOW_WIDTH,dpi);
@@ -85,5 +93,6 @@ int main(int argc,char**argv){
 	rc=aux_lv_app_run(&host);
 	if(rc<0)fprintf(stderr,"clipboard: %s\n",strerror(errno));
 	clipboard_ui_destroy(&clipboard_main);
+	user_app_title_free(&desktop_title);
 	return rc<0?1:rc;
 }

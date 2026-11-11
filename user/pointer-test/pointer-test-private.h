@@ -11,6 +11,7 @@
 typedef struct pointer_test_ui pointer_test_ui;
 
 struct pointer_test_ui{
+	const char*title;
 	lv_obj_t*screen;
 	lv_obj_t*area;
 	lv_obj_t*status;

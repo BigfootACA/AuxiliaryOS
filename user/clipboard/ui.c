@@ -345,7 +345,7 @@ void clipboard_ui_build(lv_obj_t*screen,void*opaque){
 	ui->screen=screen;
 	lv_obj_remove_flag(screen,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_set_flex_flow(screen,LV_FLEX_FLOW_COLUMN);
-	bar=aux_m3_app_bar(screen,NULL,_("Clipboard"));
+	bar=aux_m3_app_bar(screen,NULL,ui->title);
 	button=aux_m3_app_bar_action(bar,LV_SYMBOL_PLUS,NULL);
 	(void)aux_lv_set_accessible_name(button,_("Add into clipboard"));
 	lv_obj_add_event_cb(button,clipboard_add_clicked,LV_EVENT_CLICKED,ui);

@@ -9,6 +9,8 @@ target-flags-user-boot-linux += \
 
 target-user-boot-linux += $(O)/user/boot-linux/main.c.o
 target-user-boot-linux += $(target-user-boot-linux-core)
+target-user-boot-linux += $(O)/user/gui/desktop-entry.c.o
+target-user-boot-linux += $(O)/user/app-title.c.o
 target-user-boot-linux += $(O)/user/libgui.so
 target-user-boot-linux += $(O)/user/liblvgl.so
 

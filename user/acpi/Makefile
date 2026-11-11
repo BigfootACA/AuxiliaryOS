@@ -10,6 +10,8 @@ target-flags-user-acpi += \
 
 target-user-acpi += $(O)/user/acpi/main.c.o
 target-user-acpi += $(target-user-acpi-core)
+target-user-acpi += $(O)/user/gui/desktop-entry.c.o
+target-user-acpi += $(O)/user/app-title.c.o
 target-user-acpi += $(O)/user/libgui.so
 target-user-acpi += $(O)/user/liblvgl.so
 

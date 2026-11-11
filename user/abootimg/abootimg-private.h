@@ -11,6 +11,7 @@
 typedef struct abootimg_ui abootimg_ui;
 
 struct abootimg_ui{
+	const char*title;
 	const char*initial_path;
 	lv_obj_t*screen;
 	lv_obj_t*status;

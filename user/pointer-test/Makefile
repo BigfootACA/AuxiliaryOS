@@ -9,6 +9,8 @@ target-flags-user-pointer-test += \
 
 target-user-pointer-test += $(O)/user/pointer-test/main.c.o
 target-user-pointer-test += $(target-user-pointer-test-core)
+target-user-pointer-test += $(O)/user/gui/desktop-entry.c.o
+target-user-pointer-test += $(O)/user/app-title.c.o
 target-user-pointer-test += $(O)/user/libgui.so
 target-user-pointer-test += $(O)/user/liblvgl.so
 

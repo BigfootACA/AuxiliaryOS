@@ -14,6 +14,7 @@
 typedef struct clipboard_ui clipboard_ui;
 
 struct clipboard_ui{
+	const char*title;
 	lv_obj_t*screen;
 	lv_obj_t*status;
 	lv_obj_t*list;

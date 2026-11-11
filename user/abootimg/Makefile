@@ -10,6 +10,8 @@ target-flags-user-abootimg += \
 
 target-user-abootimg += $(O)/user/abootimg/main.c.o
 target-user-abootimg += $(target-user-abootimg-core)
+target-user-abootimg += $(O)/user/gui/desktop-entry.c.o
+target-user-abootimg += $(O)/user/app-title.c.o
 target-user-abootimg += $(O)/user/libgui.so
 target-user-abootimg += $(O)/user/liblvgl.so
 

@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"abootimg-private.h"
+#include"../app-title.h"
+#include<gui/i18n.h>
+#include<gui/desktop-entry.h>
 #include<gui/lvgl-app-host.h>
 #include<gui/shell-prefs.h>
 #include<errno.h>
@@ -45,9 +48,9 @@ int main(int argc,char**argv){
 		{"help",no_argument,NULL,'h'},
 		{NULL,0,NULL,0},
 	};
+	user_app_title desktop_title={0};
 	struct aux_lv_app_host host={
 		.domain="abootimg",
-		.title=N_("Android Boot Image"),
 		.build=abootimg_ui_build,
 		.event=abootimg_ui_event,
 		.cleanup=abootimg_cleanup,
@@ -69,10 +72,15 @@ int main(int argc,char**argv){
 	default:abootimg_usage(argv[0]);return 2;
 	}
 	if(argc-optind>1){abootimg_usage(argv[0]);return 2;}
-	abootimg_ui_init(&abootimg_main);
-	if(optind<argc)abootimg_main.initial_path=argv[optind];
 	shell_prefs_init(&prefs);
 	(void)shell_prefs_load(&prefs,NULL);
+	gui_i18n_init_from_prefs(&prefs);
+	if(user_app_title_load(&desktop_title,
+		"/usr/share/auxiliaryos/apps/abootimg.desktop",
+		gui_i18n_get_locale())<0)return 1;
+	abootimg_ui_init(&abootimg_main);
+	if(optind<argc)abootimg_main.initial_path=argv[optind];
+	host.title=abootimg_main.title=desktop_title.text;
 	host.dpi=prefs.dpi;
 	dpi=aux_lv_app_output_dpi(host.output,host.dpi,&caps);
 	host.width=shell_prefs_scale(880U,dpi),host.height=shell_prefs_scale(640U,dpi);
@@ -83,5 +91,6 @@ int main(int argc,char**argv){
 	rc=aux_lv_app_run(&host);
 	if(rc<0)fprintf(stderr,"abootimg: %s\n",strerror(errno));
 	abootimg_ui_destroy(&abootimg_main);
+	user_app_title_free(&desktop_title);
 	return rc<0?1:rc;
 }
