@@ -1,0 +1,155 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"boot-linux-private.h"
+#include<gui/i18n.h>
+#include<gui/lvgl-app-host.h>
+#include<errno.h>
+#include<linux/input-event-codes.h>
+#include<stdio.h>
+#include<string.h>
+
+static void boot_linux_set_status(boot_linux_ui*ui,const char*text,bool error){
+	if(!ui->status)return;
+	lv_label_set_text(ui->status,text);
+	lv_obj_set_style_text_color(ui->status,
+		error?aux_m3_scheme_current()->error:aux_m3_scheme_current()->on_surface,0);
+}
+
+static void boot_linux_dialog_close(boot_linux_ui*ui){
+	if(!ui->dialog)return;
+	aux_m3_dialog_close(ui->dialog);
+	ui->dialog=NULL,ui->dialog_error=NULL;
+}
+
+static void boot_linux_dialog_cancel(lv_event_t*event){
+	boot_linux_dialog_close(lv_event_get_user_data(event));
+}
+
+static int boot_linux_collect(boot_linux_ui*ui,char*error,size_t length){
+	const char*kernel=lv_textarea_get_text(ui->kernel);
+	const char*initrd=lv_textarea_get_text(ui->initrd);
+	const char*cmdline=lv_textarea_get_text(ui->cmdline);
+	linux_boot_config_init(&ui->config);
+	if(linux_boot_set_paths(&ui->config,kernel,initrd,error,length)<0)return -1;
+	ui->config.use_initrd=lv_obj_has_state(ui->use_initrd,LV_STATE_CHECKED);
+	if(linux_boot_set_commandline(&ui->config,cmdline,error,length)<0)return -1;
+	return linux_boot_validate(&ui->config,error,length);
+}
+
+static void boot_linux_do_boot(lv_event_t*event){
+	boot_linux_ui*ui=lv_event_get_user_data(event);
+	char error[LINUX_BOOT_ERROR_MAX]="";
+	if(boot_linux_collect(ui,error,sizeof(error))<0||
+	   linux_boot_check_kernel(ui->config.kernel,error,sizeof(error))<0){
+		boot_linux_dialog_close(ui);
+		boot_linux_set_status(ui,error,true);
+		return;
+	}
+	boot_linux_dialog_close(ui);
+	boot_linux_set_status(ui,_("Loading the kernel..."),false);
+	if(linux_boot_run(&ui->config,error,sizeof(error))<0){
+		char text[LINUX_BOOT_ERROR_MAX+64U];
+		snprintf(text,sizeof(text),"%s: %s",error,strerror(errno));
+		boot_linux_set_status(ui,text,true);
+		return;
+	}
+}
+
+static void boot_linux_boot_clicked(lv_event_t*event){
+	boot_linux_ui*ui=lv_event_get_user_data(event);
+	char error[LINUX_BOOT_ERROR_MAX]="";
+	char text[LINUX_BOOT_PATH_MAX+96U];
+	lv_obj_t*button;
+	if(ui->dialog)return;
+	if(boot_linux_collect(ui,error,sizeof(error))<0){
+		boot_linux_set_status(ui,error,true);
+		return;
+	}
+	snprintf(text,sizeof(text),
+		_("Boot %s? The machine will restart."),ui->config.kernel);
+	ui->dialog=aux_m3_dialog(ui->screen,_("Boot Linux"),text);
+	ui->dialog_error=aux_m3_text(ui->dialog,AUX_M3_TEXT_BODY_SMALL,
+		_("The running device tree is used; it cannot be replaced here."));
+	button=aux_m3_dialog_action(ui->dialog,_("Cancel"));
+	lv_obj_add_event_cb(button,boot_linux_dialog_cancel,LV_EVENT_CLICKED,ui);
+	button=aux_m3_dialog_action(ui->dialog,_("Boot"));
+	lv_obj_add_event_cb(button,boot_linux_do_boot,LV_EVENT_CLICKED,ui);
+}
+
+static void boot_linux_use_initrd_changed(lv_event_t*event){
+	boot_linux_ui*ui=lv_event_get_user_data(event);
+	bool use=lv_obj_has_state(ui->use_initrd,LV_STATE_CHECKED);
+	lv_obj_set_style_opa(ui->initrd,use?LV_OPA_COVER:LV_OPA_50,0);
+}
+
+void boot_linux_ui_init(boot_linux_ui*ui){
+	memset(ui,0,sizeof(*ui));
+	linux_boot_config_init(&ui->config);
+}
+
+void boot_linux_ui_destroy(boot_linux_ui*ui){
+	if(!ui)return;
+	boot_linux_dialog_close(ui);
+}
+
+void boot_linux_ui_build(lv_obj_t*screen,void*opaque){
+	boot_linux_ui*ui=opaque;
+	lv_obj_t*bar,*page,*footer,*button,*field;
+	ui->screen=screen;
+	lv_obj_remove_flag(screen,LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_set_flex_flow(screen,LV_FLEX_FLOW_COLUMN);
+	bar=aux_m3_app_bar(screen,NULL,_("Boot Linux"));
+	button=aux_m3_app_bar_action(bar,LV_SYMBOL_PLAY,NULL);
+	(void)aux_lv_set_accessible_name(button,_("Boot Linux"));
+	lv_obj_add_event_cb(button,boot_linux_boot_clicked,LV_EVENT_CLICKED,ui);
+	ui->status=aux_m3_text(screen,AUX_M3_TEXT_LABEL,"");
+	lv_obj_set_width(ui->status,LV_PCT(100));
+	lv_obj_set_style_pad_hor(ui->status,aux_m3_dp(16),0);
+	lv_obj_set_style_pad_ver(ui->status,aux_m3_dp(4),0);
+	page=aux_m3_page(screen);
+	lv_obj_set_flex_grow(page,1);
+	aux_m3_section(page,_("Kernel"));
+	field=aux_m3_text_field(page,_("Kernel image"),"/boot/Image");
+	ui->kernel=aux_m3_text_field_input(field);
+	lv_obj_set_width(ui->kernel,LV_PCT(100));
+	lv_textarea_set_text(ui->kernel,"/boot/Image");
+	(void)aux_lv_set_accessible_name(ui->kernel,_("Kernel image"));
+	field=aux_m3_text_field(page,_("Ramdisk"),"/boot/initrd");
+	ui->initrd=aux_m3_text_field_input(field);
+	lv_obj_set_width(ui->initrd,LV_PCT(100));
+	lv_textarea_set_text(ui->initrd,"/boot/initrd");
+	(void)aux_lv_set_accessible_name(ui->initrd,_("Ramdisk"));
+	ui->use_initrd=aux_m3_chip(page,NULL,_("Use ramdisk"),true);
+	lv_obj_add_event_cb(ui->use_initrd,boot_linux_use_initrd_changed,
+		LV_EVENT_VALUE_CHANGED,ui);
+	aux_m3_section(page,_("Command line"));
+	field=aux_m3_text_field(page,NULL,"console=ttyAMA0 root=/dev/ram0");
+	ui->cmdline=aux_m3_text_field_input(field);
+	lv_obj_set_width(ui->cmdline,LV_PCT(100));
+	lv_textarea_set_one_line(ui->cmdline,false);
+	(void)aux_lv_set_accessible_name(ui->cmdline,_("Command line"));
+	aux_m3_text(page,AUX_M3_TEXT_BODY_SMALL,
+		_("The running device tree is used; it cannot be replaced here."));
+	footer=lv_obj_create(screen);
+	lv_obj_remove_style_all(footer);
+	lv_obj_set_size(footer,LV_PCT(100),LV_SIZE_CONTENT);
+	lv_obj_set_style_pad_hor(footer,aux_m3_dp(16),0);
+	lv_obj_set_style_pad_ver(footer,aux_m3_dp(8),0);
+	lv_obj_set_flex_flow(footer,LV_FLEX_FLOW_ROW);
+	lv_obj_set_flex_align(footer,LV_FLEX_ALIGN_END,LV_FLEX_ALIGN_CENTER,
+		LV_FLEX_ALIGN_CENTER);
+	button=aux_m3_button(footer,AUX_M3_BUTTON_FILLED,_("Boot"),NULL);
+	lv_obj_add_event_cb(button,boot_linux_boot_clicked,LV_EVENT_CLICKED,ui);
+	boot_linux_set_status(ui,_("Enter a kernel image and boot"),false);
+}
+
+int boot_linux_ui_event(const struct window_event*event,void*opaque){
+	boot_linux_ui*ui=opaque;
+	if(event&&event->type==WINDOW_EVENT_KEYBOARD_KEY&&
+	   event->input.input_type==EV_KEY&&event->input.input_code==KEY_ESC&&
+	   event->input.input_value==1){
+		if(ui&&ui->dialog){boot_linux_dialog_close(ui);return AUX_LV_APP_EVENT_NONE;}
+		return AUX_LV_APP_EVENT_QUIT;
+	}
+	return AUX_LV_APP_EVENT_NONE;
+}

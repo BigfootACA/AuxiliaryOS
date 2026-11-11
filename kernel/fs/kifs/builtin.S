@@ -20,6 +20,7 @@
 #endif
 #define KIFS_DIR(path)
 #define KIFS_MASKED_FILE(id,path,dir,file,mode) KIFS_FILE(id,path,dir,file,mode)
+#undef linux
 #define KIFS_LINK(path,target)
 #define KIFS_TEXT(id,path,text)
 #include"contents.h"

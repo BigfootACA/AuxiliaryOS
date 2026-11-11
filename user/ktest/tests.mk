@@ -360,6 +360,13 @@ $(O)/user/ktests/acpi-selftest.o:  $(O)/user/ktests/obj/user/acpi/tests/selftest
 	@$(call objcopy-applet,acpi_selftest_main)
 ktests-aggregates += $(O)/user/ktests/acpi-selftest.o
 
+$(O)/user/ktests/boot-linux-selftest.o:  $(O)/user/ktests/obj/user/boot-linux/tests/selftest.c.o $(O)/user/ktests/obj/user/boot-linux/boot.c.o
+	@mkdir -p $(@D)
+	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
+	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
+	@$(call objcopy-applet,boot_linux_selftest_main)
+ktests-aggregates += $(O)/user/ktests/boot-linux-selftest.o
+
 
 $(O)/user/ktests/gui-xml-selftest.o:  $(O)/user/ktests/obj/user/gui/tests/xml-script-selftest.c.o
 	@mkdir -p $(@D)

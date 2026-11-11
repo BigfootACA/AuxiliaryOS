@@ -11,6 +11,7 @@ int ff_provider_reservation_main(int argc,char**argv);
 int app_launcher_selftest_main(int argc,char**argv);
 int abootimg_selftest_main(int argc,char**argv);
 int acpi_selftest_main(int argc,char**argv);
+int boot_linux_selftest_main(int argc,char**argv);
 int assistive_selftest_main(int argc,char**argv);
 int bcdedit_compat_selftest_main(int argc,char**argv);
 int bcdedit_selftest_main(int argc,char**argv);
@@ -176,6 +177,7 @@ static const multicall_applet applets[]={
 	{"mount-manager-selftest",mount_manager_selftest_main},
 	{"abootimg-selftest",abootimg_selftest_main},
 	{"acpi-selftest",acpi_selftest_main},
+	{"boot-linux-selftest",boot_linux_selftest_main},
 	{"notification-selftest",notification_selftest_main},
 	{"pkgd-selftest",pkgd_selftest_main},
 	{"portal-overlay-test",portal_overlay_test_main},

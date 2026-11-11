@@ -1,0 +1,173 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"boot-linux.h"
+#include<errno.h>
+#include<fcntl.h>
+#include<reference/arm64-image.h>
+#include<stdio.h>
+#include<string.h>
+#include<sys/kexec.h>
+#include<sys/reboot.h>
+#include<unistd.h>
+
+static void set_error(char*error,size_t length,const char*text){
+	if(!error||!length)return;
+	snprintf(error,length,"%s",text);
+}
+
+void linux_boot_config_init(linux_boot_config*config){
+	if(!config)return;
+	memset(config,0,sizeof(*config));
+	config->use_initrd=true;
+}
+
+int linux_boot_set_paths(
+	linux_boot_config*config,const char*kernel,const char*initrd,
+	char*error,size_t length
+){
+	size_t kernel_length,initrd_length;
+	if(!config||!kernel||!initrd){
+		errno=EINVAL;
+		set_error(error,length,"No boot configuration or path");
+		return -1;
+	}
+	kernel_length=strnlen(kernel,sizeof(config->kernel));
+	initrd_length=strnlen(initrd,sizeof(config->initrd));
+	if(kernel_length>=sizeof(config->kernel)||
+	   initrd_length>=sizeof(config->initrd)){
+		errno=ENAMETOOLONG;
+		set_error(error,length,"The kernel or ramdisk path is too long");
+		return -1;
+	}
+	memcpy(config->kernel,kernel,kernel_length+1U);
+	memcpy(config->initrd,initrd,initrd_length+1U);
+	return 0;
+}
+
+int linux_boot_set_commandline(
+	linux_boot_config*config,const char*text,char*error,size_t length
+){
+	size_t count;
+	if(!config){
+		errno=EINVAL;
+		set_error(error,length,"No boot configuration");
+		return -1;
+	}
+	if(!text)text="";
+	count=strnlen(text,sizeof(config->commandline));
+	if(count>=sizeof(config->commandline)){
+		errno=ENAMETOOLONG;
+		set_error(error,length,"The command line is too long");
+		return -1;
+	}
+	memcpy(config->commandline,text,count+1);
+	return 0;
+}
+
+int linux_boot_validate(const linux_boot_config*config,char*error,size_t length){
+	if(!config){
+		errno=EINVAL;
+		set_error(error,length,"No boot configuration");
+		return -1;
+	}
+	if(!config->kernel[0]){
+		errno=EINVAL;
+		set_error(error,length,"Enter a kernel image to boot");
+		return -1;
+	}
+	if(strnlen(config->kernel,sizeof(config->kernel))>=sizeof(config->kernel)){
+		errno=ENAMETOOLONG;
+		set_error(error,length,"The kernel path is not terminated");
+		return -1;
+	}
+	if(config->initrd[0]&&
+	   strnlen(config->initrd,sizeof(config->initrd))>=sizeof(config->initrd)){
+		errno=ENAMETOOLONG;
+		set_error(error,length,"The ramdisk path is not terminated");
+		return -1;
+	}
+	if(config->use_initrd&&!config->initrd[0]){
+		errno=EINVAL;
+		set_error(error,length,"Enter a ramdisk or turn the ramdisk off");
+		return -1;
+	}
+	if(strnlen(config->commandline,sizeof(config->commandline))>=
+	   sizeof(config->commandline)){
+		errno=EINVAL;
+		set_error(error,length,"The command line is not terminated");
+		return -1;
+	}
+	return 0;
+}
+
+bool linux_boot_kernel_header(const void*data,size_t size,uint64_t*image_size){
+	const arm64_image_header*header=data;
+	if(!data||size<sizeof(*header))return false;
+	if(header->magic!=ARM64_IMAGE_MAGIC)return false;
+	if(image_size)*image_size=header->image_size;
+	return true;
+}
+
+int linux_boot_check_kernel(const char*path,char*error,size_t length){
+	arm64_image_header header;
+	uint64_t image_size=0;
+	ssize_t count;
+	int descriptor;
+	if(!path||!path[0]){
+		errno=EINVAL;
+		set_error(error,length,"Enter a kernel image to boot");
+		return -1;
+	}
+	if((descriptor=open(path,O_RDONLY|O_CLOEXEC))<0){
+		errno=ENOENT;
+		set_error(error,length,"Cannot open the kernel image");
+		return -1;
+	}
+	count=read(descriptor,&header,sizeof(header));
+	close(descriptor);
+	if(count!=(ssize_t)sizeof(header)||
+	   !linux_boot_kernel_header(&header,sizeof(header),&image_size)){
+		errno=ENOEXEC;
+		set_error(error,length,"The kernel is not an arm64 Linux Image");
+		return -1;
+	}
+	if(!image_size){
+		errno=ENOEXEC;
+		set_error(error,length,"The kernel image declares no size");
+		return -1;
+	}
+	return 0;
+}
+
+int linux_boot_run(const linux_boot_config*config,char*error,size_t length){
+	int kernel_fd,initrd_fd=-1,result;
+	size_t commandline_length;
+	unsigned long flags=0;
+	if(linux_boot_validate(config,error,length)<0)return -1;
+	if(linux_boot_check_kernel(config->kernel,error,length)<0)return -1;
+	if((kernel_fd=open(config->kernel,O_RDONLY|O_CLOEXEC))<0){
+		set_error(error,length,"Cannot open the kernel image");
+		return -1;
+	}
+	if(config->use_initrd){
+		if((initrd_fd=open(config->initrd,O_RDONLY|O_CLOEXEC))<0){
+			set_error(error,length,"Cannot open the ramdisk");
+			close(kernel_fd);
+			return -1;
+		}
+	}else flags|=KEXEC_FILE_NO_INITRAMFS;
+	commandline_length=strlen(config->commandline)+1;
+	result=kexec_file_load(kernel_fd,initrd_fd,commandline_length,
+		config->commandline,flags);
+	if(initrd_fd>=0)close(initrd_fd);
+	close(kernel_fd);
+	if(result<0){
+		set_error(error,length,"The kernel refused the image");
+		return -1;
+	}
+	if(reboot(RB_KEXEC)<0){
+		set_error(error,length,"Starting the loaded kernel failed");
+		return -1;
+	}
+	return 0;
+}
