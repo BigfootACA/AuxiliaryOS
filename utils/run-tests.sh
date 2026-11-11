@@ -485,7 +485,7 @@ run_case(){
 	case "$name" in
 		of-api-high-*)memory=2048;;
 		of-api-*|gunyah-*)memory=512;;
-		esysmgr)memory=512;;
+		esysmgr|fork-stress)memory=512;;
 		nettools|nettools-smp2)memory=1024;;
 	esac
 	case "$args" in *driver_selftest=all*)memory=512;;esac
