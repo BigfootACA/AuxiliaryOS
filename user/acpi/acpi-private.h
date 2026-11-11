@@ -14,6 +14,7 @@
 typedef struct acpi_ui acpi_ui;
 
 struct acpi_ui{
+	const char*title;
 	lv_obj_t*screen;
 	lv_obj_t*list;
 	lv_obj_t*status;

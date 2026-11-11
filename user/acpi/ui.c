@@ -60,42 +60,6 @@ static void acpi_save_clicked(lv_event_t*event){
 	acpi_set_status(ui,done,false);
 }
 
-static void acpi_load_confirm(lv_event_t*event){
-	acpi_ui*ui=lv_event_get_user_data(event);
-	const char*path=ui->dialog_path?
-		lv_textarea_get_text(aux_m3_text_field_input(ui->dialog_path)):"";
-	char done[ACPI_ERROR_MAX];
-	const acpi_table_entry*entry;
-	if(acpi_table_append(path,ui->entries,ACPI_ENTRY_MAX,&ui->count)<0){
-		if(ui->dialog_error)
-			lv_label_set_text(ui->dialog_error,strerror(errno));
-		return;
-	}
-	entry=&ui->entries[ui->count-1U];
-	ui->selected=ui->count-1U;
-	acpi_dialog_close(ui);
-	acpi_build_rows(ui);
-	snprintf(done,sizeof(done),_("Loaded %s from %s"),entry->signature,path);
-	acpi_set_status(ui,done,false);
-}
-
-static void acpi_load_clicked(lv_event_t*event){
-	acpi_ui*ui=lv_event_get_user_data(event);
-	lv_obj_t*button,*field;
-	if(ui->dialog)acpi_dialog_close(ui);
-	ui->dialog=aux_m3_dialog(ui->screen,_("Load AML"),
-		_("Read a table file into the list"));
-	field=aux_m3_text_field(ui->dialog,_("File"),"/tmp/DSDT.aml");
-	ui->dialog_path=field;
-	lv_textarea_set_text(aux_m3_text_field_input(field),"/tmp/DSDT.aml");
-	ui->dialog_error=aux_m3_text(ui->dialog,AUX_M3_TEXT_BODY_SMALL,"");
-	lv_obj_set_style_text_color(ui->dialog_error,aux_m3_scheme_current()->error,0);
-	button=aux_m3_dialog_action(ui->dialog,_("Cancel"));
-	lv_obj_add_event_cb(button,acpi_dialog_cancel,LV_EVENT_CLICKED,ui);
-	button=aux_m3_dialog_action(ui->dialog,_("Load"));
-	lv_obj_add_event_cb(button,acpi_load_confirm,LV_EVENT_CLICKED,ui);
-}
-
 static void acpi_row_clicked(lv_event_t*event){
 	acpi_ui*ui=lv_event_get_user_data(event);
 	uintptr_t encoded=(uintptr_t)lv_obj_get_user_data(lv_event_get_target(event));
@@ -206,10 +170,7 @@ void acpi_ui_build(lv_obj_t*screen,void*opaque){
 	ui->screen=screen;
 	lv_obj_remove_flag(screen,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_set_flex_flow(screen,LV_FLEX_FLOW_COLUMN);
-	bar=aux_m3_app_bar(screen,NULL,_("ACPI tables"));
-	button=aux_m3_app_bar_action(bar,LV_SYMBOL_UPLOAD,NULL);
-	(void)aux_lv_set_accessible_name(button,_("Load AML"));
-	lv_obj_add_event_cb(button,acpi_load_clicked,LV_EVENT_CLICKED,ui);
+	bar=aux_m3_app_bar(screen,NULL,ui->title);
 	button=aux_m3_app_bar_action(bar,LV_SYMBOL_REFRESH,NULL);
 	(void)aux_lv_set_accessible_name(button,_("Refresh"));
 	lv_obj_add_event_cb(button,acpi_refresh_clicked,LV_EVENT_CLICKED,ui);
