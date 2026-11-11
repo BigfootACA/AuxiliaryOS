@@ -36,7 +36,7 @@ static int runtimes=-1;
 static int efi_changed=-1;
 
 static void check(bool condition,const char*message){
-	if(condition)return;
+	if(condition){printf("PASS: %s\n",message);return;}
 	failures++;
 	printf("FAIL: %s\n",message);
 }
@@ -699,6 +699,39 @@ static void test_payloads(void){
 	rejected(&write,-EINVAL,"zero attributes cannot disguise a malformed nonempty write");
 }
 
+static void test_boot_group(void){
+	ipcbus_result result={0};
+	call_reply reply;
+	unsigned calls;
+	efi_write write={
+		.name="Boot0001",.guid=global_guid,.guid_len=sizeof(global_guid),
+		.data=load_option,.data_len=sizeof(load_option),.attributes=7,.has_attributes=true,
+	};
+	check(drop_to(BOOTMGRD_BOOT_GID,false),"an unprivileged boot-menu uid");
+	reply=call("EfiVariables",NULL);
+	check(reply.done&&reply.status==-EACCES,"EfiVariables remains private");
+	reply=call("EfiSetVariable",NULL);
+	check(reply.done&&reply.status==-EACCES,"EfiSetVariable remains private");
+	calls=*boot_calls;
+	reply=call("Boot","disk0");
+	if(!reply.done||reply.status!=-EACCES)
+		printf("Boot deny: done %d status %d boot %u\n",reply.done,reply.status,*boot_calls);
+	check(reply.done&&reply.status==-EACCES&&*boot_calls==calls,"Boot remains private");
+	check(restore_root(),"restore the test identity");
+	check(drop_to(BOOTMGRD_BOOT_GID,true),"the bootadmin group");
+	reply=call("EfiVariables",NULL);
+	check(reply.done&&reply.status==0&&!reply.variable_data,"bootadmin reads filtered variables");
+	write.name="Boot0001";
+	set_variable[0]=0;
+	reply=set_efi(&write);
+	check(reply.done&&reply.status==0&&!strcmp(set_variable,"Boot0001"),
+		"bootadmin can call EfiSetVariable");
+	reply=call("Boot","disk0");
+	check(reply.done&&reply.status==0&&*boot_calls>0,"bootadmin boots an entry");
+	check(restore_root(),"restore the test identity");
+	ipcbus_result_release(client,&result);
+}
+
 static void test_read_boot_groups(void){
 	for(unsigned mode=0;mode<3;mode++){
 		bool allowed=mode!=0;
@@ -833,6 +866,7 @@ int main(void){
 	test_boot();
 	test_efi_api();
 	test_payloads();
+	test_boot_group();
 	test_read_boot_groups();
 	test_namespace();
 	test_missing_watch();

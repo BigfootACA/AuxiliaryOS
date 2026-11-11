@@ -604,6 +604,7 @@ group_runs_case(){
 		qcom-scm-dload-default-smp1|qcom-scm-dload-off-smp1)group_matches_case qcom-scm-dload;;
 		splitwin-scene-smp1|splitwin-scene-smp4)group_matches_case splitwin;;
 		gui-cutout-window)group_matches_case gui-cutout;;
+		bootmgrd-*)group_matches_case bootmgrd;;
 		*);;
 	esac
 	# Exact cases can name a producer. Follow that dependency direction only
@@ -1580,6 +1581,61 @@ run_uefi_case(){
 		"$log"|sed 's/^/         /'
 }
 
+# Boot the firmware entry with the test image and verify the boot manager's
+# caller boundary under OVMF.
+run_uefi_bootmgr_case(){
+	local name="$1" args="$2" cpus="${3:-1}"
+	local log="$LOGDIR/$name.log" esp="$LOGDIR/esp-$name" vars="$LOGDIR/vars-$name.fd"
+	SECONDS=0
+	register_case "$name"
+	group_runs_case "$name"||return 0
+	TESTS=$((TESTS+1))
+	if [ ! -f "$UEFI_CODE" ]||[ ! -f "$UEFI_VARS" ];then
+		say "  skip $name: no uefi firmware installed"
+		TESTS=$((TESTS-1))
+		return
+	fi
+	mkdir -p "$esp/EFI/BOOT"
+	cp "$BUILD_DIR/kernel.kern" "$esp/EFI/BOOT/BOOTAA64.EFI"
+	cp "$BUILD_DIR/test-initramfs.cpio" "$esp/initramfs.cpio"
+	if ! gadget_cmdline "$args" > "$esp/cmdline.txt";then
+		echo "FAIL $name: cannot assemble a boot command line"
+		FAILURES=$((FAILURES+1))
+		return
+	fi
+	cp "$UEFI_VARS" "$vars"
+	"$QEMU" "${MACHINE[@]}" -smp "$cpus" -m 512 -machine dumpdtb="$esp/dtb.dtb" \
+		-drive if=pflash,format=raw,unit=0,file="$UEFI_CODE",readonly=on \
+		-drive if=pflash,format=raw,unit=1,file="$vars" >/dev/null 2>&1
+	dtc -I dtb -O dtb -o "$esp/dtb.dtb" "$esp/dtb.dtb" 2>/dev/null
+	if ! TMPDIR="$LOGDIR" timeout 300 "$QEMU" "${MACHINE[@]}" -smp "$cpus" -m 512 \
+		-drive if=pflash,format=raw,unit=0,file="$UEFI_CODE",readonly=on \
+		-drive if=pflash,format=raw,unit=1,file="$vars" \
+		-drive file=fat:rw:"$esp",format=raw,media=disk \
+		-serial "file:$log" >/dev/null 2>&1;then
+		echo "FAIL $name: qemu did not complete the UEFI boot"
+		FAILURES=$((FAILURES+1))
+		return
+	fi
+	local permission permission_ok data_ok write_ok boot_ok
+	permission=$(grep -ac 'bootmgrd selftest: all checks passed' "$log")
+	permission_ok=$(grep -ac 'EfiVariables remains private' "$log")
+	data_ok=$(grep -ac 'reads the boot namespace without the variable payloads' "$log")
+	write_ok=$(grep -ac 'the bootadmin group writes boot variables' "$log")
+	boot_ok=$(grep -ac 'starts an entry through bootmgrd without /kernel/efi' "$log")
+	if ! grep -aqE 'PCI DMA quiesced before ExitBootServices, verified after: [1-9][0-9]* functions' "$log";then
+		permission=0
+	fi
+	if [ "$permission" = 1 ]&&[ "$permission_ok" = 1 ]&&[ "$data_ok" = 1 ]&&
+		[ "$write_ok" = 1 ]&&[ "$boot_ok" = 1 ];then
+		say "  ok   $name: OVMF boot manager boundary and boot entry pass (${SECONDS}s)"
+	else
+		echo "FAIL $name: boot manager OVMF acceptance"
+		grep -aE 'bootmgrd|EfiVariables|EfiSetVariable|Boot|FAIL' "$log"|head -20|sed 's/^/      /'
+		FAILURES=$((FAILURES+1))
+	fi
+}
+
 # ---------------------------------------------------------------- build
 say "building..."
 BUILD_JOBS="$(nproc)"
@@ -1792,6 +1848,19 @@ if group_selected esysmgr;then
 fi
 
 if group_selected bootmgrd;then
+	for source in test-uefi-pci-dma test-uefi-pci-loader;do
+		TESTS=$((TESTS+1))
+		flags=()
+		[ "$source" != test-uefi-pci-loader ]||flags=(-fshort-wchar -I"$TOPDIR/include" -I"$TOPDIR/libs/libfdt/upstream/libfdt" -lfdt)
+		if cc -Wall -Wextra -Werror "$TOPDIR/utils/$source.c" "${flags[@]}" -o "$LOGDIR/$source" \
+			>"$LOGDIR/$source.log" 2>&1&&"$LOGDIR/$source" >>"$LOGDIR/$source.log" 2>&1;then
+			say "  ok   $source"
+		else
+			echo "FAIL $source"
+			cat "$LOGDIR/$source.log"
+			FAILURES=$((FAILURES+1))
+		fi
+	done
 	TESTS=$((TESTS+1))
 	if ! grep -aqE '/kernel/efi|aux_efi_' "$BUILD_DIR/user/bootmenu.stripped.elf";then
 		say "  ok   bootmenu reaches EFI only through bootmgrd"
@@ -3521,6 +3590,10 @@ run_case "bootmgrd-writer" 1 yes \
 	"loglevel=6 rdinit=/bin/bootmgrd-efi-error-test poweroff_after_test"
 expect_in "bootmgrd-writer" "$LOGDIR/bootmgrd-writer.log" \
 	'EFI writer error: passed' "EFI serialization failure releases the writer"
+run_uefi_bootmgr_case "bootmgrd-ovmf" \
+	"loglevel=6 rdinit=/bin/bootmgrd-selftest poweroff_after_test"
+expect_in "bootmgrd-ovmf" "$LOGDIR/bootmgrd-ovmf.log" \
+	'bootmgrd selftest: all checks passed' "OVMF accepts the boot manager boundary"
 
 run_case "tombstone" 1 yes \
 	"loglevel=6 rdinit=/bin/tombstone-test poweroff_after_test tombstone_reentry_test tombstone_test_limit=16"

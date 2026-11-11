@@ -234,6 +234,11 @@ expect_in irq-smp4 "$LOGDIR/all-smp4.log" '[0-9]+ interrupts serviced, 0 spuriou
                        'group_runs_case all-smp1 && group_runs_case memtestdbg && '
                        'group_selected runner-groups')
 
+    def test_bootmgrd(self):
+        for case in ('startup', 'selftest', 'writer', 'ovmf-mock',
+                     'ovmf-firmware', 'no-runtime'):
+            self.run_shell(f'RUN_GROUP_LIST=(bootmgrd); group_runs_case bootmgrd-{case}')
+
     def test_aliases(self):
         for group, case in [('memtest', 'memtestdbg'), ('uefi', 'uefi-smp4'),
                             ('nomap', 'nomap-smp1'), ('nomap', 'nomap-smp4'),
