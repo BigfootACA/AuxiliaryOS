@@ -17,6 +17,8 @@
 #define ABOOTIMG_BASE_HEADER_SIZE 1632U
 #define ABOOTIMG_V1_HEADER_SIZE 1648U
 #define ABOOTIMG_V2_HEADER_SIZE 1660U
+#define ABOOTIMG_SECTION_MAX (256U*1024U*1024U)
+#define ABOOTIMG_FILE_MAX (512U*1024U*1024U)
 
 /* A section's bytes, owned by the image that holds it. */
 typedef struct abootimg_section{

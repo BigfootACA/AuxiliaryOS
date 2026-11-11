@@ -104,11 +104,12 @@ void abootimg_image_free(abootimg_image*image){
 	abootimg_section_clear(&image->dtb);
 }
 
-int abootimg_section_load(
-	abootimg_section*section,const char*path,char*error,size_t length
+static int abootimg_section_load_limit(
+	abootimg_section*section,const char*path,size_t limit,char*error,size_t length
 ){
 	FILE*file;
-	long size;
+	struct stat status;
+	off_t size=-1;
 	uint8_t*data=NULL;
 	if(!section||!path||!path[0]){
 		set_error(error,length,"No section path",NULL);
@@ -119,9 +120,12 @@ int abootimg_section_load(
 		set_error(error,length,"Cannot open section: %s",strerror(errno));
 		return -1;
 	}
-	if(fseek(file,0,SEEK_END)<0||(size=ftell(file))<0||fseek(file,0,SEEK_SET)<0){
+	if(fseek(file,0,SEEK_END)<0||fstat(fileno(file),&status)<0||
+	   (size=status.st_size)<0||(uint64_t)size>limit||
+	   fseek(file,0,SEEK_SET)<0){
 		set_error(error,length,"Cannot size section: %s",strerror(errno));
 		fclose(file);
+		if(size>=0&&(uint64_t)size>limit)errno=EFBIG;
 		return -1;
 	}
 	if(size>0&&!(data=malloc((size_t)size))){
@@ -140,6 +144,12 @@ int abootimg_section_load(
 	return 0;
 }
 
+int abootimg_section_load(
+	abootimg_section*section,const char*path,char*error,size_t length
+){
+	return abootimg_section_load_limit(section,path,ABOOTIMG_SECTION_MAX,error,length);
+}
+
 int abootimg_image_update_sections(
 	abootimg_image*image,const char*kernel,const char*initrd,const char*second,
 	const char*dtbo,const char*dtb,char*error,size_t length
@@ -147,6 +157,7 @@ int abootimg_image_update_sections(
 	const char*paths[]={kernel,initrd,second,dtbo,dtb};
 	abootimg_section staged[5]={0};
 	abootimg_section*sections[5];
+	size_t remaining=ABOOTIMG_FILE_MAX-6U*ABOOTIMG_PAGE_MAX;
 	if(!image){errno=EINVAL;set_error(error,length,"No image",NULL);return -1;}
 	sections[0]=&image->kernel,sections[1]=&image->ramdisk;
 	sections[2]=&image->second,sections[3]=&image->recovery_dtbo;
@@ -157,9 +168,21 @@ int abootimg_image_update_sections(
 		return -1;
 	}
 	for(size_t index=0;index<5;index++){
+		if(paths[index]&&paths[index][0])continue;
+		if(sections[index]->size>remaining){
+			errno=EFBIG;
+			set_error(error,length,"Boot image sections are too large",NULL);
+			return -1;
+		}
+		remaining-=sections[index]->size;
+	}
+	for(size_t index=0;index<5;index++){
 		if(!paths[index]||!paths[index][0])continue;
-		if(abootimg_section_load(&staged[index],paths[index],error,length)<0)
+		if(abootimg_section_load_limit(&staged[index],paths[index],
+			remaining<ABOOTIMG_SECTION_MAX?remaining:ABOOTIMG_SECTION_MAX,
+			error,length)<0)
 			goto failed;
+		remaining-=staged[index].size;
 		if(index==0&&!staged[index].size){
 			errno=EINVAL;
 			set_error(error,length,"The kernel image is empty",NULL);
@@ -307,7 +330,8 @@ int abootimg_image_load_file(
 	const char*path,abootimg_image*image,char*error,size_t length
 ){
 	FILE*file;
-	long size;
+	struct stat status;
+	off_t size=-1;
 	void*data=NULL;
 	int result;
 	if(!path||!path[0]){
@@ -319,10 +343,12 @@ int abootimg_image_load_file(
 		set_error(error,length,"Cannot open boot image: %s",strerror(errno));
 		return -1;
 	}
-	if(fseek(file,0,SEEK_END)<0||(size=ftell(file))<0||
+	if(fseek(file,0,SEEK_END)<0||fstat(fileno(file),&status)<0||
+	   (size=status.st_size)<0||size>ABOOTIMG_FILE_MAX||
 	   fseek(file,0,SEEK_SET)<0){
 		set_error(error,length,"Cannot size boot image: %s",strerror(errno));
 		fclose(file);
+		if(size>ABOOTIMG_FILE_MAX)errno=EFBIG;
 		return -1;
 	}
 	if(size>0&&!(data=malloc((size_t)size))){

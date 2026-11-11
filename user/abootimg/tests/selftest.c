@@ -2,6 +2,7 @@
 
 #include"../abootimg-image.h"
 #include<errno.h>
+#include<fcntl.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
@@ -206,6 +207,26 @@ static void test_extract_paths(void){
 		errno==ENAMETOOLONG,"an oversized default extract path is rejected");
 }
 
+static void test_update_budget(void){
+	abootimg_image image;
+	char error[128]="";
+	abootimg_image_init(&image);
+	image.kernel.data=(uint8_t*)"k";
+	image.kernel.size=ABOOTIMG_SECTION_MAX;
+	image.ramdisk.data=(uint8_t*)"r";
+	image.ramdisk.size=ABOOTIMG_SECTION_MAX;
+	check(write_fixture(TEST_SECOND,"s"),"write budget fixture");
+	check(abootimg_image_update_sections(&image,"","",TEST_SECOND,"","",
+		error,sizeof(error))<0&&errno==EFBIG&&!image.second.data&&
+		image.kernel.size==ABOOTIMG_SECTION_MAX&&
+		image.ramdisk.size==ABOOTIMG_SECTION_MAX,
+		"an update exceeding the aggregate budget leaves sections unchanged");
+	image.kernel.data=NULL;
+	image.ramdisk.data=NULL;
+	abootimg_image_free(&image);
+	unlink(TEST_SECOND);
+}
+
 static void test_rejects(void){
 	uint8_t header[ABOOTIMG_BASE_HEADER_SIZE];
 	abootimg_image image;
@@ -235,6 +256,26 @@ static void test_rejects(void){
 	check(abootimg_image_load(header,sizeof(header),&image,error,
 		sizeof(error))<0,
 		"a kernel that runs past the file is rejected");
+	{
+		abootimg_section section={0};
+		FILE*file=fopen(TEST_IMAGE,"wb");
+		bool opened=file&&!fclose(file);
+		int descriptor=open(TEST_IMAGE,O_RDWR);
+		opened=opened&&descriptor>=0&&!ftruncate(descriptor,
+			ABOOTIMG_SECTION_MAX+1);
+		if(descriptor>=0)close(descriptor);
+		check(opened&&abootimg_section_load(&section,TEST_IMAGE,error,
+			sizeof(error))<0&&errno==EFBIG,
+			"an oversized section is refused before allocation");
+		abootimg_section_clear(&section);
+		descriptor=open(TEST_IMAGE,O_RDWR);
+		opened=descriptor>=0&&!ftruncate(descriptor,ABOOTIMG_FILE_MAX+1);
+		if(descriptor>=0)close(descriptor);
+		check(opened&&abootimg_image_load_file(TEST_IMAGE,&image,error,
+			sizeof(error))<0&&errno==EFBIG,
+			"an oversized boot image is refused before allocation");
+		unlink(TEST_IMAGE);
+	}
 }
 
 static void test_validate(void){
@@ -262,6 +303,7 @@ int main(void){
 	test_files();
 	test_update_sections();
 	test_extract_paths();
+	test_update_budget();
 	test_rejects();
 	test_validate();
 	unlink(TEST_IMAGE),unlink(TEST_KERNEL),unlink(TEST_INITRD);
