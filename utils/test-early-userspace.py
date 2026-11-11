@@ -116,9 +116,23 @@ def boot(directory, cpus, archive, degraded=False, real_config=False):
                     "test ! -e /usr/share/auxiliaryos/apps/screen-test.desktop && "
                     "test ! -e /usr/share/auxiliaryos/apps/lvgl-benchmark.desktop",
                 )
+                checks += tuple(
+                    f"test -x /usr/bin/{app} && "
+                    f"test -s /usr/share/auxiliaryos/apps/{app}.desktop && "
+                    f"test -s /usr/share/icons/auxiliaryos/{app}.svg"
+                    for app in ('abootimg', 'acpi', 'boot-linux', 'clipboard', 'pointer-test')
+                )
                 for index, command in enumerate(checks):
-                    send(command + f" && printf 'EARLY_FILES_%s_OK\\n' {index}")
-                    receive(f'EARLY_FILES_{index}_OK'.encode())
+                    file_start = len(data)
+                    send(command + f"; printf 'F%s_%s\\n' {index} \"$?\"")
+                    prefix = f'F{index}_'.encode()
+                    receive(prefix, since=file_start)
+                    receive(b'\n', since=data.index(prefix, file_start))
+                    result = re.search(
+                        prefix + rb'([0-9]+)\r?\n',
+                        KERNEL_LOG.sub(b'', data[file_start:]))
+                    if not result or result.group(1) != b'0':
+                        raise RuntimeError(f'{name}: resource check failed: {command}')
             tests = ("test -x /kifs/bin/sh && test -x /usr/bin/busctl && "
                      "test ! -e /usr/bin/ktests && test ! -e /usr/bin/ktest && ")
             send(tests +
@@ -187,7 +201,8 @@ def boot(directory, cpus, archive, degraded=False, real_config=False):
                     raise RuntimeError(f'{name}: base application registry command '
                                        'returned invalid entries')
                 identifiers = {application['id'] for application in applications}
-                if (not {'bootmenu', 'terminal', 'calculator', 'settings', 'system-monitor'} <= identifiers or
+                if (not {'bootmenu', 'terminal', 'calculator', 'settings', 'system-monitor',
+                         'abootimg', 'acpi', 'boot-linux', 'clipboard', 'pointer-test'} <= identifiers or
                         {'touch-test', 'screen-test', 'lvgl-benchmark'} & identifiers):
                     raise RuntimeError(f'{name}: base application registry has incorrect entries')
             if degraded:
