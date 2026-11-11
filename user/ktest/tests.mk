@@ -346,6 +346,14 @@ $(O)/user/ktests/mount-manager-selftest.o:  $(O)/user/ktests/obj/user/mount-mana
 	@$(call objcopy-applet,mount_manager_selftest_main)
 ktests-aggregates += $(O)/user/ktests/mount-manager-selftest.o
 
+$(O)/user/ktests/abootimg-selftest.o:  $(O)/user/ktests/obj/user/abootimg/tests/selftest.c.o $(O)/user/ktests/obj/user/abootimg/image.c.o $(O)/user/ktests/obj/user/atomic-write.c.o
+	@mkdir -p $(@D)
+	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
+	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
+	@$(call objcopy-applet,abootimg_selftest_main)
+ktests-aggregates += $(O)/user/ktests/abootimg-selftest.o
+
+
 $(O)/user/ktests/gui-xml-selftest.o:  $(O)/user/ktests/obj/user/gui/tests/xml-script-selftest.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"

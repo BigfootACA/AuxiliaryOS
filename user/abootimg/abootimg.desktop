@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Android Boot Image
+Name[zh_CN]=安卓启动镜像
+Name[zh_TW]=安卓啟動鏡像
+Exec=/kifs/bin/abootimg
+Icon=abootimg
