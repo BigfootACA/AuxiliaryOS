@@ -305,6 +305,7 @@ extern void test_threads(void);
 extern void test_creds(void);
 extern void test_fsperm(void);
 extern void test_procctl(void);
+extern void test_pdeath_many(void);
 extern void test_syscall_linux(void);
 extern void test_cgroup(void);
 extern void test_namespace(void);
@@ -12315,7 +12316,8 @@ int main(int argc,char**argv){
 			{"fuse",test_fuse},
 #endif
 			{"ext",test_ext_filesystems},
-			{"procctl",test_procctl},{"tcp-reuse",test_tcp_fin_wait_rebind},
+			{"procctl",test_procctl},{"pdeath-many",test_pdeath_many},
+			{"tcp-reuse",test_tcp_fin_wait_rebind},
 			{"console",test_console},{"links",test_links},
 			{"syscall-linux",test_syscall_linux},
 			{"ipcbus",test_ipcbus},{"cgroup",test_cgroup},{"threads",test_threads},

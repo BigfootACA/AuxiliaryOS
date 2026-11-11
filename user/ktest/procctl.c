@@ -445,34 +445,82 @@ static int pdeath_dropped(void){
 }
 
 #define DEATHS 40
+#define PDEATH_INJECTED_EXIT 12
 
 // more children than one batch hear of their parent ending, every one of them
-static int pdeath_many(void){
-	pid_t mid;
-	int fds[2],status,gone=0;
+static int pdeath_many_run(unsigned fail_after){
+	pid_t mid,parent=getpid();
+	int fds[2],status=0,gone=0,reaped=0;
+	unsigned expected=MIN(fail_after,DEATHS);
+	bool exhausted=false;
 	if(prctl(PR_SET_CHILD_SUBREAPER,1)||pipe(fds))return 1;
-	if(!(mid=fork())){
+	mid=fork();
+	if(mid<0)return 1;
+	if(!mid){
+		bool injected=false;
+		if(prctl(PR_SET_PDEATHSIG,SIGKILL)||getppid()!=parent)_exit(11);
 		for(int i=0;i<DEATHS;i++){
-			pid_t k=fork();
+			pid_t supervisor=getpid(),k;
+			if((unsigned)i==fail_after){
+				injected=true;
+				printf("  pdeath-many: injected fork %d/%d: %s\n",
+					i+1,DEATHS,strerror(EAGAIN));
+				fflush(stdout);
+				break;
+			}
+			k=fork();
+			if(k<0){
+				printf("  pdeath-many: real fork %d/%d: %s\n",i+1,DEATHS,
+					strerror(errno));
+				fflush(stdout);
+				_exit(10);
+			}
 			if(!k){
-				if(prctl(PR_SET_PDEATHSIG,SIGKILL))_exit(9);
-				(void)write(fds[1],"r",1);
+				if(prctl(PR_SET_PDEATHSIG,SIGKILL)||getppid()!=supervisor)
+					_exit(9);
+				if(write(fds[1],"r",1)!=1)_exit(8);
 				for(;;)pause();
 			}
 		}
-		for(int i=0;i<DEATHS;i++){
+		uint64_t end=now_ms()+5000;
+		for(unsigned i=0;i<expected;i++){
 			char c;
-			if(read(fds[0],&c,1)!=1)_exit(8);
+			uint64_t now=now_ms();
+			if(now>=end||!readable(fds[0],(int)(end-now))||
+				read(fds[0],&c,1)!=1)_exit(8);
 		}
-		_exit(0);
+		_exit(injected?PDEATH_INJECTED_EXIT:0);
 	}
-	if(waitpid(mid,&status,0)!=mid||!WIFEXITED(status)||WEXITSTATUS(status))return 2;
-	test_wait_while(gone<DEATHS){
-		pid_t p=waitpid(-1,&status,0);
-		if(p>0&&WIFSIGNALED(status)&&WTERMSIG(status)==SIGKILL)gone++;
-		else if(p<0&&errno!=EINTR)break;
+	pid_t waited;
+	do waited=waitpid(mid,&status,0);while(waited<0&&errno==EINTR);
+	int expected_exit=fail_after<DEATHS?PDEATH_INJECTED_EXIT:0;
+	bool supervisor_ok=waited==mid&&WIFEXITED(status)&&
+		WEXITSTATUS(status)==expected_exit;
+	if(!supervisor_ok)
+		printf("  pdeath-many: supervisor status %#x, expected exit %d\n",
+			status,expected_exit);
+	uint64_t end=now_ms()+3000;
+	test_wait_while(now_ms()<end){
+		pid_t child=waitpid(-1,&status,WNOHANG);
+		if(child>0){
+			reaped++;
+			if(WIFSIGNALED(status)&&WTERMSIG(status)==SIGKILL)gone++;
+		}else if(!child)sleep_ms(10);
+		else if(errno!=EINTR){
+			exhausted=errno==ECHILD;
+			break;
+		}
 	}
-	return gone==DEATHS?0:3;
+	if(!supervisor_ok)return 2;
+	return exhausted&&reaped==(int)expected&&gone==reaped?0:3;
+}
+
+static int pdeath_many(void){
+	return pdeath_many_run(DEATHS);
+}
+
+static int pdeath_many_fork_failure(void){
+	return pdeath_many_run(2);
 }
 
 // one whose saved id is still root is not another user's to set limits for
@@ -515,6 +563,12 @@ static void report(int r,const char*what){
 	check(!r,what);
 }
 
+void test_pdeath_many(void){
+	report(in_child_within(pdeath_many,30000),"every child of many hears of its parent ending");
+	report(in_child_within(pdeath_many_fork_failure,3000),
+		"parent-death stress exits when a child fork fails");
+}
+
 void test_procctl(void){
 	char name[16]={0};
 	printf("ktest: process control\n");
@@ -538,7 +592,7 @@ void test_procctl(void){
 	report(in_child(exec_dumpable),"an ordinary exec resets dumpability");
 	report(in_child(timerfd_far),"a timer set very far off stays far off");
 	report(in_child(pdeath_dropped),"a process that changes who it is forgets its parent death signal");
-	report(in_child(pdeath_many),"every child of many hears of its parent ending");
+	test_pdeath_many();
 	report(in_child(prlimit_privileged),"a process made root by its saved id is not another user's to limit");
 	report(in_child(effective_aside),"seteuid and setegid leave the saved ids, so root comes back");
 }
