@@ -255,11 +255,11 @@ static int zipfs_mount(filesystem*fs,file*root){
 	}else length=strlen(source);
 	if(!length||length>=sizeof(path))return ENAMETOOLONG;
 	memcpy(path,start,length);path[length]=0;
-	return zipfs_mount_url_mode(fs,root,path,length,strict);
+	return zipfs_mount_url_mode(fs,root,NULL,path,length,strict);
 }
 
-static int zipfs_mount_url_strict(filesystem*fs,file*root,const char*description,size_t length){
-	return zipfs_mount_url_mode(fs,root,description,length,true);
+static int zipfs_mount_url_strict(filesystem*fs,file*root,file*backing,const char*description,size_t length){
+	return zipfs_mount_url_mode(fs,root,backing,description,length,true);
 }
 
 static int zipfs_readdir(file*fo,size_t index,char*name,size_t length){

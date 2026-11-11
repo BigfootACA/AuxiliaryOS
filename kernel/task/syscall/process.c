@@ -246,8 +246,10 @@ static intn_t sys_execve(uintn_t path,uintn_t argv,uintn_t envp,uintn_t a3,uintn
 			r=ENOMEM;goto done;
 		}
 	}
-	if((r=syscall_file_url_authorize(name))!=0)goto done;
-	if(file_path_is_url(name))file_flags|=FILE_URL;
+	if(file_path_is_url(name)){
+		if((r=syscall_file_url_authorize(name))!=0)goto done;
+		file_flags|=FILE_URL;
+	}
 	ret=task_execve(name,av,ev,(uint32_t)file_flags);
 	free(name),free_strv(av),free_strv(ev);
 	return ret;

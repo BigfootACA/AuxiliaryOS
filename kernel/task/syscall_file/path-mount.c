@@ -141,10 +141,10 @@ static int syscall_file_url_authorize_inner(const char*path,unsigned int depth){
 	bool allowed;
 	if(!end)return 0;
 	length=(size_t)(end-path);
-	if(length>=sizeof(scheme))return 0;
+	if(length>=sizeof(scheme))return ENAMETOOLONG;
 	memcpy(scheme,path,length);
 	scheme[length]=0;
-	if(!(driver=fs_driver_lookup(scheme)))return 0;
+	if(!(driver=fs_driver_lookup(scheme)))return ENODEV;
 	if(driver->fs_url_mount){
 		if(unlikely(depth>=FILE_URL_NEST_MAX))RET(ELOOP);
 		int r=file_url_get_source(path,&source);

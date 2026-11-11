@@ -1029,6 +1029,42 @@ static void static_linux_binary(void){
 		"a static glibc program starts with PT_TLS and AT_RANDOM");
 }
 
+static void plain_url_path_binary(void){
+	static const char directory[]=DIR_ "/a:";
+	static const char path[]=DIR_ "/a://b";
+	char buffer[512];
+	ssize_t count;
+	size_t copied=0;
+	int source=-1,destination=-1,status=0;
+	pid_t child=-1;
+	bool ready=false;
+	if(mkdir(directory,0755))goto done;
+	if((source=open("/usr/bin/linux-static-tls",O_RDONLY))<0)goto done;
+	if((destination=open(path,O_WRONLY|O_CREAT|O_TRUNC,0755))<0)goto done;
+	while((count=read(source,buffer,sizeof(buffer)))>0){
+		if(write(destination,buffer,(size_t)count)!=count)goto done;
+		copied+=(size_t)count;
+	}
+	ready=count==0&&copied>0;
+done:
+	if(source>=0)close(source);
+	if(destination>=0&&close(destination))ready=false;
+	check(ready,"prepare an executable at a plain path containing ://");
+	if(ready){
+		child=fork();
+		if(child==0){
+			char*const argv[]={"plain-url-path",NULL};
+			char*const envp[]={NULL};
+			execve(path,argv,envp);
+			_exit(127);
+		}
+	}
+	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&
+		WEXITSTATUS(status)==0,"execve accepts a plain path containing ://");
+	(void)unlink(path);
+	(void)rmdir(directory);
+}
+
 static void nonroot_url_mount_child(void){
 	const char*url="ext4://[block:partlabel:missing-review-device]/";
 	if(geteuid()==0&&setuid(1000))_exit(77);
@@ -1135,7 +1171,7 @@ static void syscall_linux_url_unix_child(bool bind_path,const char*path_override
 
 static void syscall_linux_url_entry_calls(void){
 	const char*interp_path=DIR_ "/url-interp";
-	pid_t child=fork();
+	pid_t child;
 	int status=0;
 	int fd=open(URL_NMF1,O_RDONLY);
 	int error=errno;
@@ -1144,6 +1180,7 @@ static void syscall_linux_url_entry_calls(void){
 		check(true,"an authorized root URL open reaches block lookup");
 	else check(fd<0&&error==EPERM,
 		"an isolated URL open is denied before block lookup");
+	child=fork();
 	if(child==0)syscall_linux_url_open_child(URL_NMF3,EPERM);
 	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&
 		WEXITSTATUS(status)==0,
@@ -1189,6 +1226,7 @@ static void syscall_linux_url_entry_calls(void){
 void test_syscall_linux(void){
 	mkdir(DIR_,0755);
 	static_linux_binary();
+	plain_url_path_binary();
 	file_calls();
 	syscall_linux_url_calls();
 	syscall_linux_url_entry_calls();

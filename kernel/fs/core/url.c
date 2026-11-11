@@ -22,8 +22,8 @@ struct file_url_entry{
 	fs_driver*driver;
 	/* The disk identity; the reference itself is owned by the filesystem. */
 	gendisk*disk;
-	/* Non-device URL sources have a decoded descriptor key. */
-	char*key;
+	/* Keep the resolved source alive so its filesystem/inode identity is stable. */
+	file*backing;
 	filesystem*fs;
 	file*root;
 };
@@ -159,11 +159,12 @@ static int file_url_mount_block(
 }
 
 /* The cached root for driver on disk, with a reference for the caller. file_url_lock is held. */
-static file*file_url_find_locked(fs_driver*driver,gendisk*disk,const char*key){
+static file*file_url_find_locked(fs_driver*driver,gendisk*disk,file*backing){
 	for(file_url_entry*entry=file_url_entries;entry;entry=entry->next)
 		if((entry->driver==driver||(disk&&entry->driver->fs_mount==driver->fs_mount&&
 			entry->driver->fs_umount==driver->fs_umount))&&(disk?entry->disk==disk:
-			entry->key&&key&&!strcmp(entry->key,key)))return file_ref(entry->root);
+			entry->backing&&backing&&entry->backing->fs==backing->fs&&
+			entry->backing->ino==backing->ino))return file_ref(entry->root);
 	return NULL;
 }
 
@@ -217,20 +218,27 @@ static int file_url_get_driver_root(
 ){
 	file_url_entry*entry;
 	filesystem*fs=NULL;
-	file*root=NULL;
-	char*owned_key;
+	file*root=NULL,*backing=NULL;
 	int r;
+	if(unlikely(!length))RET(EINVAL);
+	if(unlikely(length>=FILE_PATH_MAX))RET(ENAMETOOLONG);
+	if(unlikely(key[0]!='/'&&!file_path_is_url(key)))RET(EINVAL);
+	/* Resolve in the caller's root/mount namespace and check DAC on every hit. */
+	if((r=file_open_mode(NULL,&backing,key,
+		FILE_READ|(file_path_is_url(key)?FILE_URL:0),0))!=0)return r;
 	spinlock_lock(&file_url_lock);
-	*out=file_url_find_locked(driver,NULL,key);
+	*out=file_url_find_locked(driver,NULL,backing);
 	spinlock_unlock(&file_url_lock);
-	if(*out)return 0;
-	if(unlikely(!(entry=zalloc(sizeof(*entry)))))RET(ENOMEM);
-	if(unlikely(!(owned_key=strdup(key)))){
-		free(entry);
+	if(*out){
+		file_unref(backing);
+		return 0;
+	}
+	if(unlikely(!(entry=zalloc(sizeof(*entry))))){
+		file_unref(backing);
 		RET(ENOMEM);
 	}
 	if(unlikely(!(fs=filesystem_new()))){
-		free(owned_key);
+		file_unref(backing);
 		free(entry);
 		RET(ENOMEM);
 	}
@@ -239,7 +247,7 @@ static int file_url_get_driver_root(
 	fs->mount_flags=MS_RDONLY|MS_NOSUID|MS_NODEV;
 	strlcpy(fs->name,driver->name,sizeof(fs->name));
 	if(unlikely(!(root=file_new()))){
-		free(owned_key);
+		file_unref(backing);
 		free(entry);
 		filesystem_unref(fs);
 		RET(ENOMEM);
@@ -247,21 +255,22 @@ static int file_url_get_driver_root(
 	root->fs=filesystem_ref(fs);
 	root->type=FILE_FOLDER;
 	root->flags=FILE_READ;
-	r=driver->fs_url_mount(fs,root,key,length);
+	/* Mount exactly the file checked above, without a second path lookup. */
+	r=driver->fs_url_mount(fs,root,backing,key,length);
 	if(unlikely(r!=0)){
 		file_unref(root);
 		filesystem_unref(fs);
-		free(owned_key);
+		file_unref(backing);
 		free(entry);
 		return r;
 	}
-	entry->driver=driver,entry->key=owned_key,entry->fs=fs,entry->root=root;
+	entry->driver=driver,entry->backing=backing,entry->fs=fs,entry->root=root;
 	spinlock_lock(&file_url_lock);
-	if((*out=file_url_find_locked(driver,NULL,key))){
+	if((*out=file_url_find_locked(driver,NULL,backing))){
 		spinlock_unlock(&file_url_lock);
 		file_unref(root);
 		filesystem_unref(fs);
-		free(owned_key);
+		file_unref(backing);
 		free(entry);
 		return 0;
 	}
@@ -288,7 +297,7 @@ void file_url_forget_disk(gendisk*disk){
 		spinlock_unlock(&file_url_lock);
 		file_unref(entry->root);
 		filesystem_unref(entry->fs);
-		free(entry->key);
+		file_unref(entry->backing);
 		free(entry);
 	}
 }
@@ -308,7 +317,7 @@ int file_url_umount(filesystem*fs){
 	if(fs->drv&&fs->drv->fs_sync)(void)fs->drv->fs_sync(fs);
 	file_unref(entry->root);
 	filesystem_unref(entry->fs);
-	free(entry->key);
+	file_unref(entry->backing);
 	free(entry);
 	return 0;
 }

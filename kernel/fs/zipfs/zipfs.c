@@ -418,7 +418,7 @@ static int zipfs_source_name(char*out,size_t capacity,const char*description,siz
 	return 0;
 }
 
-int zipfs_mount_url_mode(filesystem*fs,file*root,const char*description,size_t length,bool strict){
+int zipfs_mount_url_mode(filesystem*fs,file*root,file*resolved,const char*description,size_t length,bool strict){
 	zipfs_state*state;
 	zipfs_source*source_data;
 	zip_source_t*source;
@@ -431,7 +431,8 @@ int zipfs_mount_url_mode(filesystem*fs,file*root,const char*description,size_t l
 	if(unlikely(length>=FILE_PATH_MAX))RET(ENAMETOOLONG);
 	/* Only absolute VFS paths and complete nested URLs name a source. */
 	if(unlikely(description[0]!='/'&&!file_path_is_url(description)))RET(EINVAL);
-	if((r=file_open_mode(NULL,&backing,description,
+	if(resolved)backing=file_ref(resolved);
+	else if((r=file_open_mode(NULL,&backing,description,
 		FILE_READ|(file_path_is_url(description)?FILE_URL:0),0))!=0)return r;
 	if(backing->type!=FILE_NORMAL){
 		r=backing->type==FILE_FOLDER?ENOTDIR:ENXIO;
@@ -496,8 +497,8 @@ fail:
 	return r;
 }
 
-int zipfs_mount_url(filesystem*fs,file*root,const char*description,size_t length){
-	return zipfs_mount_url_mode(fs,root,description,length,false);
+int zipfs_mount_url(filesystem*fs,file*root,file*backing,const char*description,size_t length){
+	return zipfs_mount_url_mode(fs,root,backing,description,length,false);
 }
 
 int zipfs_umount(filesystem*fs){

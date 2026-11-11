@@ -1004,6 +1004,10 @@ static int isolated_mount_errno(const char*source,bool dropped){
 	pid_t pid=fork();
 	if(pid==0){
 		if(dropped)url_dropped_setup();
+		else{
+			if(unshare(CLONE_NEWNS))_exit(70);
+			if(mount(NULL,"/",NULL,MS_REC|MS_PRIVATE,NULL))_exit(71);
+		}
 		errno=0;
 		if(mount(source,"/run","zip",0,NULL)==0){
 			(void)umount("/run");
@@ -1058,8 +1062,118 @@ static void test_url_mount_authorization(void){
 	check(r==EINVAL,"mnt: reject non-slash text after a bare URL source");
 	r=isolated_mount_errno(malformed_source,false);
 	check(r==EINVAL,
-		"mnt: the URL grammar rejects trailing text before credentials");
+		"mnt: a privileged caller rejects trailing URL source text");
 	(void)rmdir(URL_CTRL_DIR);
+}
+
+static bool url_cache_archive(const char*path,char marker,mode_t mode){
+	unsigned char image[]={
+		0x50,0x4b,0x03,0x04,0x14,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x21,0x5c,0x8c,0xb3,
+		0x61,0x34,0x01,0x00,0x00,0x00,0x01,0x00,0x00,0x00,0x01,0x00,0x00,0x00,0x78,0x4f,
+		0x50,0x4b,0x01,0x02,0x14,0x03,0x14,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x21,0x5c,
+		0x8c,0xb3,0x61,0x34,0x01,0x00,0x00,0x00,0x01,0x00,0x00,0x00,0x01,0x00,0x00,0x00,
+		0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0xa4,0x81,0x00,0x00,0x00,0x00,0x78,0x50,
+		0x4b,0x05,0x06,0x00,0x00,0x00,0x00,0x01,0x00,0x01,0x00,0x2f,0x00,0x00,0x00,0x20,
+		0x00,0x00,0x00,0x00,0x00,
+	};
+	uint32_t crc=UINT32_MAX^(unsigned char)marker;
+	for(unsigned bit=0;bit<8;bit++)crc=(crc>>1)^((crc&1U)?0xedb88320U:0);
+	crc^=UINT32_MAX;
+	image[31]=(unsigned char)marker;
+	for(unsigned byte=0;byte<4;byte++){
+		image[14+byte]=(unsigned char)(crc>>(8U*byte));
+		image[48+byte]=(unsigned char)(crc>>(8U*byte));
+	}
+	int fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,mode);
+	if(fd<0)return false;
+	bool written=write(fd,image,sizeof(image))==(ssize_t)sizeof(image);
+	return close(fd)==0&&written;
+}
+
+static bool url_cache_marker(const char*path,char expected){
+	char marker=0;
+	int fd=open(path,O_RDONLY);
+	if(fd<0)return false;
+	bool matches=read(fd,&marker,1)==1&&marker==expected;
+	return close(fd)==0&&matches;
+}
+
+static bool url_cache_child_passed(pid_t child){
+	int status=0;
+	return child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&
+		WEXITSTATUS(status)==0;
+}
+
+static void test_url_cache_authorization(void){
+	static const char directory[]="/tmp/nsurl-cache";
+	static const char private_path[]="/tmp/nsurl-cache/private.zip";
+	static const char public_path[]="/tmp/nsurl-cache/archive.zip";
+	static const char private_url[]="zip://[/tmp/nsurl-cache/private.zip]/x";
+	static const char public_url[]="zip://[/tmp/nsurl-cache/archive.zip]/x";
+	static const char public_root[]="zip://[/tmp/nsurl-cache/archive.zip]/";
+	static const char jail[]="/tmp/nsurl-cache-root";
+	pid_t child;
+	char overlong[512];
+	int fd=open("unknown-gatef://[/tmp/missing]/",O_RDONLY);
+	check(fd<0&&errno==ENODEV,"url-cache: unknown schemes fail closed");
+	if(fd>=0)close(fd);
+	memset(overlong,'a',sizeof(overlong));
+	memcpy(overlong+sizeof(overlong)-sizeof("://[/tmp/missing]/"),
+		"://[/tmp/missing]/",sizeof("://[/tmp/missing]/"));
+	fd=open(overlong,O_RDONLY);
+	check(fd<0&&errno==ENAMETOOLONG,"url-cache: overlong schemes fail closed");
+	if(fd>=0)close(fd);
+	(void)mkdir(directory,0755);
+	check(url_cache_archive(private_path,'O',0600),"url-cache: create a private archive");
+	check(url_cache_marker(private_url,'O'),"url-cache: root primes the private archive");
+	child=fork();
+	if(child==0){
+		if(setgroups(0,NULL))_exit(70);
+		if(setgid(URL_TEST_ID))_exit(71);
+		if(setuid(URL_TEST_ID))_exit(72);
+		int fd=open(private_path,O_RDONLY);
+		if(fd>=0||errno!=EACCES)_exit(73);
+		fd=open(private_url,O_RDONLY);
+		_exit(fd<0&&errno==EACCES?0:1);
+	}
+	check(url_cache_child_passed(child),"url-cache: a root-primed archive still requires source DAC");
+	check(url_cache_archive(public_path,'O',0644),"url-cache: create the outside namespace archive");
+	check(url_cache_marker(public_url,'O'),"url-cache: prime the outside mount namespace");
+	child=fork();
+	if(child==0){
+		if(unshare(CLONE_NEWNS))_exit(74);
+		if(mount(NULL,"/",NULL,MS_REC|MS_PRIVATE,NULL))_exit(75);
+		if(mount("tmpfs",directory,"tmpfs",0,NULL))_exit(76);
+		if(!url_cache_archive(public_path,'I',0644))_exit(77);
+		bool matches=url_cache_marker(public_url,'I');
+		if(umount(public_root))_exit(78);
+		_exit(matches?0:1);
+	}
+	check(url_cache_child_passed(child),"url-cache: a private mount namespace resolves its own archive");
+	(void)mkdir(jail,0755);
+	(void)mkdir("/tmp/nsurl-cache-root/tmp",0755);
+	(void)mkdir("/tmp/nsurl-cache-root/tmp/nsurl-cache",0755);
+	check(url_cache_archive("/tmp/nsurl-cache-root/tmp/nsurl-cache/archive.zip",'I',0644),
+		"url-cache: create the archive inside the chroot");
+	check(url_cache_marker(public_url,'O'),"url-cache: prime the archive outside the chroot");
+	child=fork();
+	if(child==0){
+		if(chroot(jail))_exit(79);
+		if(chdir("/"))_exit(80);
+		bool matches=url_cache_marker(public_url,'I');
+		if(umount(public_root))_exit(81);
+		_exit(matches?0:1);
+	}
+	check(url_cache_child_passed(child),"url-cache: a chroot resolves its own archive");
+	(void)umount("zip://[/tmp/nsurl-cache/private.zip]/");
+	(void)umount(public_root);
+	(void)unlink(private_path);
+	(void)unlink(public_path);
+	(void)unlink("/tmp/nsurl-cache-root/tmp/nsurl-cache/archive.zip");
+	(void)rmdir("/tmp/nsurl-cache-root/tmp/nsurl-cache");
+	(void)rmdir("/tmp/nsurl-cache-root/tmp");
+	(void)rmdir(jail);
+	(void)rmdir(directory);
 }
 
 static void test_time_isolation(void){
@@ -1448,6 +1562,7 @@ void test_namespace(void){
 	test_unsupported_namespaces();
 	test_namespace_capabilities();
 	test_url_mount_authorization();
+	test_url_cache_authorization();
 	test_pid_setns_ancestry();
 	test_pid_namespace();
 	test_procfs_pid_namespace();

@@ -66,8 +66,8 @@ extern int zipfs_state_check(zipfs_state*state);
 extern int zipfs_open_entry(zipfs_state*state,zipfs_node*node,zip_file_t**out);
 extern int zipfs_error(zip_file_t*file,int zip_error,int system_error);
 extern zipfs_node*zipfs_child(zipfs_node*parent,const char*name);
-extern int zipfs_mount_url(filesystem*fs,file*root,const char*description,size_t length);
-extern int zipfs_mount_url_mode(filesystem*fs,file*root,const char*description,size_t length,bool strict);
+extern int zipfs_mount_url(filesystem*fs,file*root,file*backing,const char*description,size_t length);
+extern int zipfs_mount_url_mode(filesystem*fs,file*root,file*backing,const char*description,size_t length,bool strict);
 extern int zipfs_umount(filesystem*fs);
 
 #endif

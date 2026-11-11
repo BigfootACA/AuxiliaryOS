@@ -221,8 +221,8 @@ struct fs_driver{
 	bool is_pipe;
 	/* Identify media without acquiring a filesystem claim or writing it. */
 	int(*fs_probe)(void*source,bool*match);
-	/* Mount an anonymous URL source; the driver owns fs->source. */
-	int(*fs_url_mount)(filesystem*fs,file*root,const char*description,size_t length);
+	/* Mount a file URL source using a borrowed, access-checked backing file. */
+	int(*fs_url_mount)(filesystem*fs,file*root,file*backing,const char*description,size_t length);
 	/* Read stable volume metadata without mounting or modifying the media. */
 	int(*fs_probe_metadata)(void*source,fs_volume_metadata*metadata);
 	/*
