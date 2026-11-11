@@ -79,6 +79,10 @@ static int screen_console_selftest(void){
 	unsigned started=0;
 	bool initialized=false,probed=false,logger=false;
 	int r=0,cleanup;
+	static const char pending[]="pending output";
+	size_t pending_written,pending_length;
+	uint64_t deadline,now;
+	ssize_t pending_result;
 	if(!f)return ENOMEM;
 	#define check(c,m) do{if(c)passed++;else{failed++;log_error("FAIL: %s",m);}}while(0)
 	completion_init(&f->flushed,"console-test-flush");
@@ -153,15 +157,25 @@ static int screen_console_selftest(void){
 	complete_all(&f->release);
 	check(!wait_for_completion_timeout(&f->flushed,3000),
 		"renderer resumes after display progress returns");
-	uint64_t deadline=timer_read_milliseconds()+10000;
+	deadline=timer_read_milliseconds()+10000;
 	for(;;){
 		bounded=serial->log_write(console,"resume\n",7);
 		if(bounded==7)break;
-		uint64_t now=timer_read_milliseconds();
+		now=timer_read_milliseconds();
 		if(now>=deadline||wait_for_completion_timeout(&f->flushed,deadline-now))break;
 	}
 	check(bounded==7,"bounded log output resumes when queue space returns");
-	check(serial_print(console,"pending output")==14,"queue output before removing its console");
+	pending_written=0,pending_length=sizeof(pending)-1U;
+	deadline=timer_read_milliseconds()+10000;
+	while(pending_written<pending_length){
+		completion_reinit(&f->flushed);
+		pending_result=serial_print(console,pending+pending_written);
+		if(pending_result>0){pending_written+=(size_t)pending_result;continue;}
+		if(pending_result<0&&errno!=EAGAIN)break;
+		now=timer_read_milliseconds();
+		if(now>=deadline||wait_for_completion_timeout(&f->flushed,deadline-now))break;
+	}
+	check(pending_written==pending_length,"queue output before removing its console");
 out:
 	__atomic_store_n(&f->stall,false,__ATOMIC_RELEASE);
 	complete_all(&f->release);
