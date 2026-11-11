@@ -7,15 +7,10 @@
 set -eu
 
 out=${1:?usage: $0 OUTPUT_DIR [SOURCE_TREE]}
-srctree=${2:-/mnt/linux-mainline}
+srctree=${2:-${LINUX_SRC:-/mnt/linux-mainline}}
 dts="$srctree/arch/arm64/boot/dts/qcom"
 cpp=${CPP:-aarch64-linux-gnu-gcc}
 dtc=${DTC:-dtc}
-
-[ -d "$dts" ] || {
-	echo "qcom-remoteproc-fixtures: missing DT source tree: $dts" >&2
-	exit 1
-}
 
 mkdir -p "$out"
 common="-E -P -nostdinc -undef -D__DTS__ -x assembler-with-cpp"
@@ -35,7 +30,7 @@ build_wrapper()
 			printf '%s\n' "$extra"
 		fi
 	} >"$wrapper"
-	$cpp $common $inc "$wrapper" -o "$out/$name.pp.dts"
+	$cpp $common $inc -MMD -MP -MF "$out/$name.d" -MT "$out/.stamp" "$wrapper" -o "$out/$name.pp.dts"
 	$dtc -@ -I dts -O dtb -o "$out/$name.dtb" "$out/$name.pp.dts"
 }
 
@@ -43,25 +38,40 @@ build_top()
 {
 	name=$1
 	source=$2
-	$cpp $common $inc "$dts/$source" -o "$out/$name.pp.dts"
+	$cpp $common $inc -MMD -MP -MF "$out/$name.d" -MT "$out/.stamp" "$dts/$source" -o "$out/$name.pp.dts"
 	$dtc -@ -I dts -O dtb -o "$out/$name.dtb" "$out/$name.pp.dts"
 }
 
-build_wrapper msm8916 msm8916.dtsi '&mpss { status = "okay"; };'
-build_wrapper sdm660 sdm660.dtsi '&remoteproc_mss { status = "okay"; };'
-build_wrapper sm8750 sm8750-mtp.dts '&remoteproc_mpss { status = "okay"; };'
-build_top glymur glymur-crd.dts
-
 manifest="$out/manifest.txt"
 : >"$manifest"
-for soc in msm8916 sdm660 sm8750 glymur; do
-	sha256sum "$out/$soc.dtb" >>"$manifest"
-	$dtc -I dtb -O dts "$out/$soc.dtb" 2>/dev/null >"$out/$soc.dts.out"
+: >"$out/fixtures.list"
+while IFS='|' read -r name source kind extra; do
+	printf '%s\n' "$name" >>"$out/fixtures.list"
+	printf '%s\n' "$dts/$source" >"$out/$name.source"
+	if [ ! -f "$dts/$source" ]; then
+		echo "qcom-remoteproc-fixtures: SKIP missing $dts/$source"
+		rm -f "$out/$name.dtb" "$out/$name.d"
+		printf '%s\n' "$dts/$source" >"$out/$name.skip"
+		continue
+	fi
+	rm -f "$out/$name.skip"
+	if [ "$kind" = wrapper ]; then
+		build_wrapper "$name" "$source" "$extra"
+	else
+		build_top "$name" "$source"
+	fi
+	sha256sum "$out/$name.dtb" >>"$manifest"
+	$dtc -I dtb -O dts "$out/$name.dtb" 2>/dev/null >"$out/$name.dts.out"
 	{
-		echo "[$soc]"
-		grep -o 'compatible = "[^"]*"' "$out/$soc.dts.out" |
+		echo "[$name]"
+		grep -o 'compatible = "[^"]*"' "$out/$name.dts.out" |
 			sed 's/^compatible = //' | sort -u
 	} >>"$manifest"
-done
+done <<'FIXTURES'
+msm8916|msm8916.dtsi|wrapper|&mpss { status = "okay"; };
+sdm660|sdm660.dtsi|wrapper|&remoteproc_mss { status = "okay"; };
+sm8750|sm8750-mtp.dts|wrapper|&remoteproc_mpss { status = "okay"; };
+glymur|glymur-crd.dts|top|
+FIXTURES
 
 echo "qcom-remoteproc-fixtures: wrote $out/manifest.txt"

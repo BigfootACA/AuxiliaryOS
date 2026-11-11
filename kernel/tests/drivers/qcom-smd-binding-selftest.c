@@ -791,6 +791,14 @@ static int qcom_smd_binding_selftest(void){
 	size_t size=0;
 	fdt tree=load_fixture(&size);
 	of_node node;
+	if(!tree&&errno==ENOENT){
+		file*marker=NULL;
+		if(!file_open(NULL,&marker,"/tests/qcom-remoteproc/msm8916.skip",FILE_READ)){
+			file_close(marker);
+			log_info("SKIP missing /tests/qcom-remoteproc/msm8916.dtb");
+			goto independent;
+		}
+	}
 	if(!check(tree!=NULL,"load the MSM8916 device tree fixture"))goto out;
 	if(!find_compatible(tree,"qcom,smd-rpm",&node)){
 		node.fdt=&tree;
@@ -798,6 +806,7 @@ static int qcom_smd_binding_selftest(void){
 	}
 	else check(false,"the fixture has an OF RPM client node");
 	smd_binding_cases(tree,size);
+independent:
 	smd_remove_retry_case();
 out:
 	free(tree);

@@ -22,7 +22,9 @@ typedef struct fixture_expectation{
 static const fixture_expectation expectations[]={
 	{"msm8916","qcom,msm8916-mss-pil","qcom-q6v5-mss",true},
 	{"msm8916","qcom,rpm-proc","qcom-rpm-proc",true},
+	{"msm8916","qcom,pronto-v2-pil",NULL,false},
 	{"msm8916","qcom,wcnss",NULL,false},
+	{"sdm660","qcom,rpm-proc","qcom-rpm-proc",true},
 	{"sdm660","qcom,sdm660-mss-pil","qcom-q6v5-mss",true},
 	{"sdm660","qcom,sdm660-adsp-pas","qcom-q6v5-pas",true},
 	{"sdm660","qcom,sdm660-cdsp-pas","qcom-q6v5-pas",true},
@@ -65,12 +67,30 @@ fail:
 	return tree;
 }
 
-static int find_compatible(fdt tree,const char*compatible){
-	int depth=0;
-	for(int node=fdt_next_node(tree,-1,&depth);node>=0;
-	    node=fdt_next_node(tree,node,&depth))
-		if(!fdt_node_check_compatible(tree,node,compatible))return node;
-	return -ENOENT;
+static bool fixture_skipped(const char*soc){
+	char path[96];
+	file*handle=NULL;
+	strcpy(path,"/tests/qcom-remoteproc/");
+	strcat(path,soc);
+	strcat(path,".skip");
+	if(file_open(NULL,&handle,path,FILE_READ))return false;
+	file_close(handle);
+	return true;
+}
+
+static int load_fixture_list(char*list,size_t capacity){
+	file*handle=NULL;
+	size_t length,done;
+	int r=file_open(NULL,&handle,"/tests/qcom-remoteproc/fixtures.list",FILE_READ);
+	if(r)return r;
+	if((r=file_get_size(handle,&length))!=0)goto out;
+	if(!length||length>=capacity){r=EINVAL;goto out;}
+	if((r=file_read(handle,list,length,&done))!=0)goto out;
+	if(done!=length||list[length-1]!='\n'){r=EINVAL;goto out;}
+	list[length]=0;
+out:
+	file_close(handle);
+	return r;
 }
 
 static int check_resources(fdt tree,int node,const char*soc,const char*compatible){
@@ -93,56 +113,89 @@ static int check_resources(fdt tree,int node,const char*soc,const char*compatibl
 
 static int qcom_rproc_binding_selftest(void){
 	unsigned passed=0,failed=0;
-	for(unsigned soc_index=0;soc_index<4;soc_index++){
-		static const char*const socs[]={"msm8916","sdm660","sm8750","glymur"};
-		const char*soc=socs[soc_index];
+	char list[1024];
+	int result=load_fixture_list(list,sizeof(list));
+	if(result){
+		log_error("failed to load fixture list: %s",strerror(result));
+		return result;
+	}
+	for(char*soc=list,*next;*soc;soc=next+1){
 		size_t size=0;
-		fdt tree=load_fixture(soc,&size);
+		fdt tree;
+		next=strchr(soc,'\n');
+		if(!next||next==soc||next-soc>63)return EINVAL;
+		*next=0;
+		tree=load_fixture(soc,&size);
 		if(!tree){
+			if(errno==ENOENT&&fixture_skipped(soc)){
+				log_info("SKIP missing /tests/qcom-remoteproc/%s.dtb",soc);
+				continue;
+			}
 			log_error("failed to load %s fixture: %s",soc,strerror(errno));
 			failed++;
 			continue;
 		}
 		for(unsigned i=0;i<ARRAY_SIZE(expectations);i++){
 			const fixture_expectation*e=&expectations[i];
-			of_match*match=NULL;
-			int node;
-			const driver*drv;
+			unsigned found=0;
 			if(strcmp(e->soc,soc))continue;
-			node=find_compatible(tree,e->compatible);
-			if(node<0){
+			for(int node=fdt_next_node(tree,-1,NULL);node>=0;
+			    node=fdt_next_node(tree,node,NULL)){
+				of_match*match=NULL;
+				const driver*drv;
+				if(fdt_node_check_compatible(tree,node,e->compatible))continue;
+				found++;
+				if(!e->supported){
+					drv=driver_find_by_node(tree,node,&match);
+					if(drv){
+						log_error("%s %s unexpectedly selected driver %s",soc,e->compatible,drv->id);
+						failed++;
+					}else{
+						log_info("%s %s is explicitly unsupported",soc,e->compatible);
+						passed++;
+					}
+					continue;
+				}
+				if(!fdt_is_enabled(tree,node)){
+					log_error("%s %s node is disabled",soc,e->compatible);
+					failed++;
+					continue;
+				}
+				drv=driver_find_by_node(tree,node,&match);
+				if(!drv||strcmp(drv->id,e->driver)){
+					log_error("%s %s selected %s, expected %s",soc,e->compatible,
+						drv?drv->id:"no driver",e->driver);
+					failed++;
+					continue;
+				}
+				if((!strcmp(e->driver,"qcom-q6v5-mss")||
+				    !strcmp(e->driver,"qcom-q6v5-pas"))&&
+				   check_resources(tree,node,soc,e->compatible)){
+					log_error("%s %s resource description is incomplete",soc,e->compatible);
+					failed++;
+					continue;
+				}
+				passed++;
+			}
+			if(!found){
 				log_error("%s has no %s node",soc,e->compatible);
 				failed++;
-				continue;
 			}
-			if(!e->supported){
-				drv=driver_find_by_node(tree,node,&match);
-				if(drv){
-					log_error("%s %s unexpectedly selected driver %s",
-						soc,e->compatible,drv->id);
-					failed++;
-				}else{
-					log_info("%s %s is explicitly unsupported",soc,e->compatible);
-					passed++;
+		}
+		for(int node=fdt_next_node(tree,-1,NULL);node>=0;
+		    node=fdt_next_node(tree,node,NULL)){
+			const char*name=fdt_get_name(tree,node,NULL);
+			const fixture_expectation*expectation=NULL;
+			if(strcmp(name,"remoteproc")&&strncmp(name,"remoteproc@",11))continue;
+			for(unsigned i=0;i<ARRAY_SIZE(expectations);i++){
+				const fixture_expectation*e=&expectations[i];
+				if(!strcmp(e->soc,soc)&&!fdt_node_check_compatible(tree,node,e->compatible)){
+					expectation=e;
+					break;
 				}
-				continue;
 			}
-			if(!fdt_is_enabled(tree,node)){
-				log_error("%s %s node is disabled",soc,e->compatible);
-				failed++;
-				continue;
-			}
-			drv=driver_find_by_node(tree,node,&match);
-			if(!drv||strcmp(drv->id,e->driver)){
-				log_error("%s %s selected %s, expected %s",soc,e->compatible,
-					drv?drv->id:"no driver",e->driver);
-				failed++;
-				continue;
-			}
-			if((!strcmp(e->driver,"qcom-q6v5-mss")||
-			    !strcmp(e->driver,"qcom-q6v5-pas"))&&
-			   check_resources(tree,node,soc,e->compatible)){
-				log_error("%s %s resource description is incomplete",soc,e->compatible);
+			if(!expectation){
+				log_error("%s %s has no remoteproc expectation",soc,name);
 				failed++;
 				continue;
 			}

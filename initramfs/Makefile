@@ -5,7 +5,7 @@ ADB_KEYS ?=
 TEST_BUSYBOX ?=
 TEST_CURL ?=
 initramfs-options-stamp := $(O)/.initramfs-options
-initramfs-options-value := ADB_KEYS=$(ADB_KEYS) TEST_FIXTURES=$(TEST_FIXTURES) TEST_PROVIDERS=$(TEST_PROVIDERS)
+initramfs-options-value := ADB_KEYS=$(ADB_KEYS) TEST_FIXTURES=$(TEST_FIXTURES) TEST_PROVIDERS=$(TEST_PROVIDERS) LINUX_SRC=$(LINUX_SRC) QCOM_RPROC_DTS=$(QCOM_RPROC_DTS)
 initramfs-icons := $(filter-out $(TOPDIR)/data/icons/lvgl-benchmark.svg,\
 	$(wildcard $(TOPDIR)/data/icons/*.svg))
 initramfs-locales := $(filter-out %/touch-test.mo %/screen-test.mo %/lvgl-benchmark.mo,\
@@ -94,11 +94,18 @@ test-initramfs-deps += $(wildcard $(TOPDIR)/tests/extpkg/fixtures/*.pem)
 test-initramfs-deps += $(O)/user/pkgd.stripped.elf
 test-initramfs-deps += $(O)/user/confd-test.stripped.elf
 test-initramfs-deps += $(O)/user/coro-selftest.stripped.elf
-qcom-remoteproc-fixtures := $(addprefix $(O)/qcom-remoteproc-fixtures/,msm8916.dtb sdm660.dtb sm8750.dtb glymur.dtb)
-QCOM_RPROC_DTS ?= /mnt/linux-mainline
-qcom-remoteproc-dts := $(wildcard $(QCOM_RPROC_DTS)/arch/arm64/boot/dts/qcom/*.dts \
-	$(QCOM_RPROC_DTS)/arch/arm64/boot/dts/qcom/*.dtsi)
-test-initramfs-deps += $(qcom-remoteproc-fixtures)
+qcom-remoteproc-dir := $(O)/qcom-remoteproc-fixtures
+QCOM_RPROC_DTS ?= $(if $(strip $(LINUX_SRC)),$(LINUX_SRC),/mnt/linux-mainline)
+qcom-remoteproc-missing := $(shell if [ ! -s "$(qcom-remoteproc-dir)/fixtures.list" ]; then echo yes; \
+	else while IFS= read -r name; do \
+		source=$$(cat "$(qcom-remoteproc-dir)/$$name.source" 2>/dev/null); \
+		if [ -z "$$source" ] || \
+		   { [ -f "$$source" ] && [ ! -f "$(qcom-remoteproc-dir)/$$name.dtb" ]; } || \
+		   { [ ! -f "$$source" ] && [ ! -f "$(qcom-remoteproc-dir)/$$name.skip" ]; }; \
+		then echo yes; break; fi; \
+	done < "$(qcom-remoteproc-dir)/fixtures.list"; fi)
+-include $(wildcard $(qcom-remoteproc-dir)/*.d)
+test-initramfs-deps += $(qcom-remoteproc-dir)/.stamp
 script-test-sources := $(wildcard $(TOPDIR)/user/script/tests/*.js \
 	$(TOPDIR)/user/script/tests/*.lua $(TOPDIR)/user/script/tests/*.py)
 ifneq ($(tcc-target),)
@@ -221,7 +228,10 @@ $(O)/test-initramfs.cpio: $(O)/initramfs.cpio $(test-initramfs-deps) $(TOPDIR)/i
 		name=$$(basename $$source .dts); \
 		dtc -I dts -O dtb -o $(TEST_INITRAMFS_DIR)/qcom-power/$$name.dtb $$source || exit; \
 	done
-	@cp $(qcom-remoteproc-fixtures) $(TEST_INITRAMFS_DIR)/tests/qcom-remoteproc/
+	@for fixture in $(O)/qcom-remoteproc-fixtures/*.dtb $(O)/qcom-remoteproc-fixtures/*.skip; do \
+		[ ! -f "$$fixture" ] || cp "$$fixture" $(TEST_INITRAMFS_DIR)/tests/qcom-remoteproc/ || exit 1; \
+	done
+	@cp $(O)/qcom-remoteproc-fixtures/fixtures.list $(TEST_INITRAMFS_DIR)/tests/qcom-remoteproc/
 	@cp -r $(INITRAMFS_DIR)/. $(TEST_INITRAMFS_DIR)/
 ifeq ($(TEST_FIXTURES):$(ARCH),1:arm64)
 	@mkdir -p $(TEST_INITRAMFS_DIR)/efi
@@ -284,13 +294,10 @@ $(O)/test-initramfs-concat.cpio: $(O)/test-initramfs.cpio \
 		$(TOPDIR)/kernel/tests/fixtures/initramfs-vectors.h
 	@ls -l $@
 
-$(O)/qcom-remoteproc-fixtures/.stamp: $(TOPDIR)/utils/qcom-remoteproc-fixtures.sh $(qcom-remoteproc-dts)
+$(qcom-remoteproc-dir)/.stamp: $(TOPDIR)/utils/qcom-remoteproc-fixtures.sh $(initramfs-options-stamp) $(if $(qcom-remoteproc-missing),.FORCE)
 	@mkdir -p $(@D)
-	@$(TOPDIR)/utils/qcom-remoteproc-fixtures.sh $(@D) $(QCOM_RPROC_DTS)
+	@LINUX_SRC="$(LINUX_SRC)" $(TOPDIR)/utils/qcom-remoteproc-fixtures.sh $(@D) "$(QCOM_RPROC_DTS)"
 	@touch $@
-
-$(qcom-remoteproc-fixtures): $(O)/qcom-remoteproc-fixtures/.stamp
-	@:
 
 initramfs: $(O)/initramfs.cpio
 test-initramfs.cpio: $(O)/test-initramfs.cpio
