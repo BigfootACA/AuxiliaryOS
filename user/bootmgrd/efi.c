@@ -76,18 +76,19 @@ int bootmgrd_efi_check_variable(const ipcbus_message*message,ipcbus_writer*write
 	name=ipcbus_view_string(ipcbus_view_get(value,"Name"),&length);
 	if(!name||!length||length>=EFI_WRITE_NAME_MAX)return -EINVAL;
 	if(((length==8U&&!memcmp(name,"Boot",4)&&!indexed(name,length,"Boot"))||
-	    (length==10U&&!memcmp(name,"Driver",6)&&!indexed(name,length,"Driver"))))return -EINVAL;
+		(length==10U&&!memcmp(name,"Driver",6)&&!indexed(name,length,"Driver"))))
+		return -EINVAL;
 	if(!allowed_name(name,length))return -EACCES;
 	guid=ipcbus_view_get(value,"Guid");
 	guid_data=ipcbus_view_blob(guid,&guid_len);
 	if(!guid_data||guid_len!=sizeof(boot_guid))return -EINVAL;
 	if(memcmp(guid_data,boot_guid,sizeof(boot_guid)))return -EACCES;
 	if(!ipcbus_view_int(ipcbus_view_get(value,"Attributes"),&attributes)||
-	   attributes<0||(uint64_t)attributes>UINT32_MAX)return -EINVAL;
+		attributes<0||(uint64_t)attributes>UINT32_MAX)return -EINVAL;
 	if((uint32_t)attributes&~EFI_VARIABLE_ATTRIBUTES_MASK)return -EINVAL;
 	if((uint32_t)attributes&EFI_VARIABLE_HARDWARE_ERROR_RECORD)return -EACCES;
 	if((uint32_t)attributes&(EFI_VARIABLE_AUTHENTICATED_WRITE_ACCESS|
-	   EFI_VARIABLE_TIME_BASED_AUTHENTICATED_WRITE_ACCESS))return -EACCES;
+		EFI_VARIABLE_TIME_BASED_AUTHENTICATED_WRITE_ACCESS))return -EACCES;
 	data=ipcbus_view_get(value,"Data");
 	if(ipcbus_view_type(data)==IPCBUS_TYPE_BLOB)
 		data_bytes=ipcbus_view_blob(data,&data_len);
