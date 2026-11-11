@@ -102,14 +102,18 @@ class Guest(GuestWaitMixin):
             detail = (self.output / "qemu.log").read_text(errors="replace")
             raise RuntimeError(f"QEMU exited with {status}: {detail}")
 
-    def wait(self, pattern, start=0):
-        for wait in Wait(f"DHCP console pattern {pattern!r}").poll(self.wait_diagnostics):
+    def wait(self, pattern, start=0, wait=None, diagnostics=None):
+        if wait is None:
+            wait = Wait(f"DHCP console pattern {pattern!r}")
+        if diagnostics is None:
+            diagnostics = self.wait_diagnostics
+        for _ in wait.poll(diagnostics):
             output = bytes(self.history[start:])
             if re.search(pattern, output):
                 return output.decode(errors="replace")
             self.check_process()
             try:
-                self.console.settimeout(min(0.2, wait.check(self.wait_diagnostics())))
+                self.console.settimeout(min(0.2, wait.check(diagnostics())))
                 data = self.console.recv(65536)
                 if not data:
                     raise RuntimeError("guest console closed")
@@ -119,17 +123,19 @@ class Guest(GuestWaitMixin):
             except socket.timeout:
                 pass
 
-    def command(self, command, expected_status=0):
+    def command(self, command, expected_status=0, wait=None, diagnostics=None):
         self.sequence += 1
         marker = f"__NETCTL_RENEW_{self.sequence}__"
         start = len(self.history)
-        wait = Wait(f"DHCP sends command {marker}")
-        self.console.settimeout(wait.check(self.wait_diagnostics()))
+        if diagnostics is None:
+            diagnostics = self.wait_diagnostics
+        send_wait = wait if wait is not None else Wait(f"DHCP sends command {marker}")
+        self.console.settimeout(send_wait.check(diagnostics()))
         try:
             self.console.sendall(f"{command}; echo {marker}:$?\n".encode())
         except TimeoutError:
-            wait.fail(self.wait_diagnostics())
-        output = self.wait((marker + r":\d+\r?\n").encode(), start)
+            send_wait.fail(diagnostics())
+        output = self.wait((marker + r":\d+\r?\n").encode(), start, wait, diagnostics)
         status = re.search(marker + r":(\d+)\r?\n", output)
         if int(status[1]) != expected_status:
             raise RuntimeError(output)
@@ -182,6 +188,33 @@ def check_cached_lease(guest, connection, link, generation, lease):
     print("PASS: held DHCP replies time out without completing from a cached lease", flush=True)
 
 
+def wait_for_dhcp(guest):
+    status = None
+    unavailable = None
+
+    def readiness():
+        return {"status": status, "unavailable": unavailable,
+                **guest.wait_diagnostics()}
+
+    wait = Wait("netd becomes ready with DHCP online")
+    wait.limit = min(wait.limit, 30)
+    wait.deadline = wait.started + wait.limit
+    for _ in wait.poll(readiness):
+        try:
+            status = guest.command("nettools netctl --json status",
+                                   wait=wait, diagnostics=readiness)
+        except RuntimeError as error:
+            if '"name":"NotFound"' not in str(error):
+                raise
+            unavailable = str(error)
+        else:
+            unavailable = None
+            wait.check(readiness())
+            if status.get("online4"):
+                return status
+        time.sleep(min(0.1, wait.check(readiness())))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", required=True)
@@ -191,11 +224,7 @@ def main():
     output = Path(args.output).resolve()
     guest = Guest(build, output)
     try:
-        for _ in Wait("DHCP becomes online with a default IPv4 connection").poll(guest.wait_diagnostics):
-            status = guest.command("nettools netctl --json status")
-            if status.get("online4"):
-                break
-            time.sleep(0.1)
+        status = wait_for_dhcp(guest)
         connection = status["default4"]
         links = guest.command("nettools netctl --json link list")
         link = next(item["id"] for item in links if item["name"] == "eth0")
