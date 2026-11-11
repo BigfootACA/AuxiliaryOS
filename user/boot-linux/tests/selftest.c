@@ -2,6 +2,7 @@
 
 #include"../boot-linux.h"
 #include<errno.h>
+#include<sys/wait.h>
 #include<reference/arm64-image.h>
 #include<stdio.h>
 #include<stdlib.h>
@@ -132,15 +133,30 @@ static void test_run_guards(void){
 	char error[LINUX_BOOT_ERROR_MAX]="";
 	arm64_image_header header={0};
 	linux_boot_config_init(&config);
-	check(linux_boot_run(&config,error,sizeof(error))<0,
+	check(linux_boot_run(&config,error,sizeof(error))<0&&
+		errno==(geteuid()==0?EINVAL:EACCES),
 		"running without a kernel is refused before any syscall");
 	strlcpy(config.kernel,TEST_KERNEL,sizeof(config.kernel));
 	config.use_initrd=false;
 	header.magic=0;
 	check(write_file(TEST_KERNEL,&header,sizeof(header)),
 		"the foreign fixture for the run guard is written");
-	check(linux_boot_run(&config,error,sizeof(error))<0&&errno==ENOEXEC,
-		"running a foreign kernel is refused before any syscall");
+	if(geteuid()==0){
+		pid_t child=fork();
+		check(child>=0,"fork a credential-losing boot guard test");
+		if(!child){
+			if(seteuid(65534)<0)_exit(2);
+			int denied=linux_boot_run(&config,error,sizeof(error))<0&&
+				errno==EACCES&&
+				!strcmp(error,"Root permission is required to boot Linux");
+			_exit(denied?0:1);
+		}
+		int status=0;
+		check(child>0&&waitpid(child,&status,0)==child&&
+			WIFEXITED(status)&&!WEXITSTATUS(status),
+			"an unprivileged boot gets a clear permission error first");
+	}else check(linux_boot_run(&config,error,sizeof(error))<0&&errno==EACCES,
+		"an unprivileged boot gets a clear permission error first");
 	unlink(TEST_KERNEL);
 }
 

@@ -142,7 +142,8 @@ int linux_boot_run(const linux_boot_config*config,char*error,size_t length){
 	int kernel_fd,initrd_fd=-1,result;
 	size_t commandline_length;
 	unsigned long flags=0;
-	if(linux_boot_validate(config,error,length)<0)return -1;
+	if(linux_boot_privilege(error,length)<0||
+	   linux_boot_validate(config,error,length)<0)return -1;
 	if(linux_boot_check_kernel(config->kernel,error,length)<0)return -1;
 	if((kernel_fd=open(config->kernel,O_RDONLY|O_CLOEXEC))<0){
 		set_error(error,length,"Cannot open the kernel image");
@@ -169,4 +170,11 @@ int linux_boot_run(const linux_boot_config*config,char*error,size_t length){
 		return -1;
 	}
 	return 0;
+}
+
+int linux_boot_privilege(char*error,size_t length){
+	if(geteuid()==0)return 0;
+	errno=EACCES;
+	set_error(error,length,"Root permission is required to boot Linux");
+	return -1;
 }

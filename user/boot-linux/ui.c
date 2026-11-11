@@ -39,8 +39,8 @@ static int boot_linux_collect(boot_linux_ui*ui,char*error,size_t length){
 static void boot_linux_do_boot(lv_event_t*event){
 	boot_linux_ui*ui=lv_event_get_user_data(event);
 	char error[LINUX_BOOT_ERROR_MAX]="";
-	if(boot_linux_collect(ui,error,sizeof(error))<0||
-	   linux_boot_check_kernel(ui->config.kernel,error,sizeof(error))<0){
+	if(linux_boot_privilege(error,sizeof(error))<0||
+	   boot_linux_collect(ui,error,sizeof(error))<0){
 		boot_linux_dialog_close(ui);
 		boot_linux_set_status(ui,error,true);
 		return;
@@ -61,7 +61,8 @@ static void boot_linux_boot_clicked(lv_event_t*event){
 	char text[LINUX_BOOT_PATH_MAX+96U];
 	lv_obj_t*button;
 	if(ui->dialog)return;
-	if(boot_linux_collect(ui,error,sizeof(error))<0){
+	if(linux_boot_privilege(error,sizeof(error))<0||
+	   boot_linux_collect(ui,error,sizeof(error))<0){
 		boot_linux_set_status(ui,error,true);
 		return;
 	}
@@ -98,7 +99,7 @@ void boot_linux_ui_build(lv_obj_t*screen,void*opaque){
 	ui->screen=screen;
 	lv_obj_remove_flag(screen,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_set_flex_flow(screen,LV_FLEX_FLOW_COLUMN);
-	bar=aux_m3_app_bar(screen,NULL,_("Boot Linux"));
+	bar=aux_m3_app_bar(screen,NULL,ui->title);
 	button=aux_m3_app_bar_action(bar,LV_SYMBOL_PLAY,NULL);
 	(void)aux_lv_set_accessible_name(button,_("Boot Linux"));
 	lv_obj_add_event_cb(button,boot_linux_boot_clicked,LV_EVENT_CLICKED,ui);

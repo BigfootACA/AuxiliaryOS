@@ -41,5 +41,7 @@ extern int linux_boot_set_commandline(
 );
 /* Loads the image and, only when the configuration is valid, performs the boot. */
 extern int linux_boot_run(const linux_boot_config*config,char*error,size_t length);
+/* Root privilege is checked before any file or kexec operation. */
+extern int linux_boot_privilege(char*error,size_t length);
 
 #endif

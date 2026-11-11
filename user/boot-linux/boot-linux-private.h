@@ -11,6 +11,7 @@
 typedef struct boot_linux_ui boot_linux_ui;
 
 struct boot_linux_ui{
+	const char*title;
 	lv_obj_t*screen;
 	lv_obj_t*status;
 	lv_obj_t*kernel;
