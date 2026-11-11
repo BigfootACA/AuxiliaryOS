@@ -148,7 +148,7 @@ ID_GETTER(getegid,egid)
  * what it became.  Nobody left as root loses permitted and effective
  * unless KEEPCAPS or NO_SETUID_FIXUP is set; leaving effective root
  * always clears effective, and entering it makes effective the permitted
- * set again.  Ambient is cleared by any effective id change.
+ * set again. Ambient is cleared when all root IDs are given up.
  */
 static intn_t ids_set(task*t,uint32_t old_uid,uint32_t old_euid,
 	uint32_t old_suid,uint32_t old_egid,int r){
@@ -161,7 +161,6 @@ static intn_t ids_set(task*t,uint32_t old_uid,uint32_t old_euid,
 			t->aux_role_pending=AUX_ROLE_NONE;
 		t->aux_role_grant_admin=false;
 	}
-	if(t->euid!=old_euid||t->egid!=old_egid)t->cap_ambient=0;
 	if(t->securebits&SECBIT_NO_SETUID_FIXUP)return 0;
 	if((!old_uid||!old_euid||!old_suid)&&t->uid&&t->euid&&t->suid){
 		if(!t->keep_caps){
