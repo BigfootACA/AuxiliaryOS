@@ -353,6 +353,13 @@ $(O)/user/ktests/abootimg-selftest.o:  $(O)/user/ktests/obj/user/abootimg/tests/
 	@$(call objcopy-applet,abootimg_selftest_main)
 ktests-aggregates += $(O)/user/ktests/abootimg-selftest.o
 
+$(O)/user/ktests/acpi-selftest.o:  $(O)/user/ktests/obj/user/acpi/tests/selftest.c.o $(O)/user/ktests/obj/user/acpi/table.c.o $(O)/user/ktests/obj/user/atomic-write.c.o
+	@mkdir -p $(@D)
+	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
+	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
+	@$(call objcopy-applet,acpi_selftest_main)
+ktests-aggregates += $(O)/user/ktests/acpi-selftest.o
+
 
 $(O)/user/ktests/gui-xml-selftest.o:  $(O)/user/ktests/obj/user/gui/tests/xml-script-selftest.c.o
 	@mkdir -p $(@D)

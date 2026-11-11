@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=ACPI Manager
+Name[zh_CN]=ACPI管理器
+Name[zh_TW]=ACPI管理器
+Exec=/kifs/bin/acpi
+Icon=acpi
