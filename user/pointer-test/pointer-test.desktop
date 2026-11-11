@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Pointer Test
+Name[zh_CN]=光标测试
+Name[zh_TW]=游標測試
+Exec=/kifs/bin/pointer-test
+Icon=pointer-test

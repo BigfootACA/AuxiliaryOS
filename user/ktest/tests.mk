@@ -374,6 +374,12 @@ $(O)/user/ktests/clipboard-selftest.o:  $(O)/user/ktests/obj/user/clipboard/test
 	@$(call objcopy-applet,clipboard_selftest_main)
 ktests-aggregates += $(O)/user/ktests/clipboard-selftest.o
 
+$(O)/user/ktests/pointer-test-selftest.o:  $(O)/user/ktests/obj/user/pointer-test/tests/selftest.c.o $(O)/user/ktests/obj/user/pointer-test/model.c.o
+	@mkdir -p $(@D)
+	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
+	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
+	@$(call objcopy-applet,pointer_test_selftest_main)
+ktests-aggregates += $(O)/user/ktests/pointer-test-selftest.o
 
 $(O)/user/ktests/gui-xml-selftest.o:  $(O)/user/ktests/obj/user/gui/tests/xml-script-selftest.c.o
 	@mkdir -p $(@D)

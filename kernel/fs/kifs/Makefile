@@ -2,7 +2,7 @@ TEST_FIXTURES ?=
 kifs-programs := esysmgr busmgr confd logd pkgd bootd ktools nettools desktopd \
 	calculator calendar log-viewer file-manager text-editor image-viewer \
 	terminal mount-manager settings confmgr bootmenu \
-	abootimg acpi boot-linux clipboard \
+	abootimg acpi boot-linux clipboard pointer-test \
 	system-monitor regedit registry-editor boot-config toolbox \
 	ldso scriptd confctl
 ifeq ($(ARCH),arm64)
