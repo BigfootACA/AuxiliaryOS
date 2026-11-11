@@ -37,6 +37,7 @@ include $(TOPDIR)/user/mount-manager/Makefile
 include $(TOPDIR)/user/abootimg/Makefile
 include $(TOPDIR)/user/acpi/Makefile
 include $(TOPDIR)/user/boot-linux/Makefile
+include $(TOPDIR)/user/clipboard/Makefile
 include $(TOPDIR)/user/lvgl-benchmark/Makefile
 include $(TOPDIR)/user/desktop-shell/Makefile
 include $(TOPDIR)/user/window-manager/Makefile

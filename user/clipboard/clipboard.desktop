@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Clipboard
+Name[zh_CN]=剪贴板
+Name[zh_TW]=剪貼簿
+Exec=/kifs/bin/clipboard
+Icon=clipboard

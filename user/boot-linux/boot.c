@@ -119,7 +119,6 @@ int linux_boot_check_kernel(const char*path,char*error,size_t length){
 		return -1;
 	}
 	if((descriptor=open(path,O_RDONLY|O_CLOEXEC))<0){
-		errno=ENOENT;
 		set_error(error,length,"Cannot open the kernel image");
 		return -1;
 	}

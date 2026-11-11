@@ -367,6 +367,13 @@ $(O)/user/ktests/boot-linux-selftest.o:  $(O)/user/ktests/obj/user/boot-linux/te
 	@$(call objcopy-applet,boot_linux_selftest_main)
 ktests-aggregates += $(O)/user/ktests/boot-linux-selftest.o
 
+$(O)/user/ktests/clipboard-selftest.o:  $(O)/user/ktests/obj/user/clipboard/tests/selftest.c.o $(O)/user/ktests/obj/user/clipboard/model.c.o
+	@mkdir -p $(@D)
+	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
+	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
+	@$(call objcopy-applet,clipboard_selftest_main)
+ktests-aggregates += $(O)/user/ktests/clipboard-selftest.o
+
 
 $(O)/user/ktests/gui-xml-selftest.o:  $(O)/user/ktests/obj/user/gui/tests/xml-script-selftest.c.o
 	@mkdir -p $(@D)

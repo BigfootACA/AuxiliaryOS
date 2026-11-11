@@ -33,6 +33,7 @@ test-programs += bootmgrd-startup-test bootmgrd-efi-error-test
 test-programs += image-selftest
 test-applets := app-launcher-selftest assistive-selftest \
 	abootimg-selftest acpi-selftest boot-linux-selftest \
+	clipboard-selftest \
 	ff-provider-display ff-provider-topology ff-provider-policy \
 	ff-provider-input ff-provider-reservation \
 	bcdedit-compat-selftest bcdedit-selftest bluetoothd-backend-selftest \
