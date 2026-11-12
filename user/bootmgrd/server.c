@@ -230,7 +230,7 @@ static int32_t bootmgrd_on_efi_set_variable(int bus,ipcbus_call*call,const ipcbu
 	ipcbus_writer writer;
 	int r;
 	(void)bus;
-	if(message->uid)return bootmgrd_reply_error(call,EACCES);
+	if(ipcbus_call_authorized(call)<0)return bootmgrd_reply_error(call,errno);
 	if(!state->ops->efi_set_variable)return bootmgrd_reply_error(call,EOPNOTSUPP);
 	if((r=bootmgrd_efi_check_variable(message,&writer))<0)
 		return bootmgrd_reply_error(call,-r);
@@ -300,7 +300,7 @@ int bootmgrd_open(bootmgrd*state,const char*path,const bootmgrd_ops*ops){
 		(method=ipcbus_create_method(
 			state->bus,state->path,"EfiSetVariable",bootmgrd_on_efi_set_variable,state
 		))<0||
-		ipcbus_chmod(method,0500)<0)goto fail;
+		bootmgrd_restrict(method,0510)<0)goto fail;
 	/* A runtime made or destroyed later changes what the menu may use. */
 	if((state->runtimes_watch=ipcbus_subscribe(
 		state->bus,state->ops->efi,"Changed",bootmgrd_on_efi,state

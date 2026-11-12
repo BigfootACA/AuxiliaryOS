@@ -632,8 +632,9 @@ static void test_efi_api(void){
 	write.name="Boot0001";
 	set_variable[0]=0;
 	reply=set_efi(&write);
-	check(reply.done&&reply.status==-EACCES&&!set_variable[0],
-		"only root may write EFI variables through bootmgrd");
+	check(reply.done&&reply.status==0&&!strcmp(set_variable,"Boot0001")&&
+		set_data_len==sizeof(load_option)&&!memcmp(set_data,load_option,sizeof(load_option)),
+		"the bootadmin group writes boot variables");
 	check(restore_root(),"and the test returns to its own user");
 	(void)saved;
 }
@@ -708,12 +709,22 @@ static void test_read_boot_groups(void){
 		reply=call("Boot","missing");
 		check(reply.done&&reply.status==(allowed?-ENOENT:-EACCES),
 			"Boot uses primary or supplementary membership");
+		efi_write write={.name="BootNext",.guid=global_guid,.guid_len=16,
+			.data="\1\0",.data_len=2,.attributes=7,.has_attributes=true};
+		set_variable[0]=0;
+		reply=set_efi(&write);
+		check(reply.done&&reply.status==(allowed?0:-EACCES)&&
+			(allowed?!strcmp(set_variable,"BootNext"):!set_variable[0]),
+			"EFI writes use primary or supplementary membership");
 		if(!allowed){
 			gid_t forged=BOOTMGRD_BOOT_GID;
 			check(setgroups(1,&forged)<0&&errno==EPERM,"a caller cannot forge supplementary groups");
 			check(setegid(forged)<0&&errno==EPERM,"a caller cannot forge its primary group");
 			reply=call("Boot","missing");
 			check(reply.done&&reply.status==-EACCES,"forged membership never reaches Boot");
+			reply=set_efi(&write);
+			check(reply.done&&reply.status==-EACCES&&!set_variable[0],
+				"forged membership never reaches the EFI writer");
 		}
 		check(restore_root(),"restore identity after each membership case");
 	}
