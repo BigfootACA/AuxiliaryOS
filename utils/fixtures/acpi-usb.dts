@@ -21,8 +21,9 @@
 		#address-cells = <2>;
 		#size-cells = <2>;
 		ranges;
-		clocks = <&gcc 141>;
+		clocks = <&gcc 314>;
 		clock-names = "core";
+		usb-core-id = <0>;
 		usb@a600000 {
 			compatible = "snps,dwc3";
 			reg = <0 0x0a600000 0 0xcd00>;
@@ -34,6 +35,9 @@
 		compatible = "qcom,dwc-usb3-msm";
 		reg = <0 0x0a800000 0 0xf8c00>;
 		reg-names = "core_base";
+		clocks = <&gcc 315>;
+		clock-names = "core_clk";
+		usb-core-id = <1>;
 		#address-cells = <2>;
 		#size-cells = <2>;
 		ranges;
@@ -47,6 +51,7 @@
 
 	gcc: clock-controller {
 		compatible = "qcom,gcc-sdm845";
+		qcom,usb-debug-profile = "legacy";
 		#clock-cells = <1>;
 	};
 };

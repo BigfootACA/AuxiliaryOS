@@ -97,8 +97,6 @@ static void usb_add_compatible_ids(aml_bytes*device){
 #define DBG2_PORT_TYPE_VENDOR 0x8003
 #define DBG2_PORT_SUBTYPE_VENDOR 0x5143
 #define DBG2_VENDOR_BLOCK_SIZE 0x1000
-#define USB_PRIMARY_BASE 0x0a600000ULL
-#define USB_SECONDARY_BASE 0x0a800000ULL
 
 /*
  * Qualcomm's ACPI_DEBUG_DEVICE_OEM_DATA_V3. The High Speed profiles come
@@ -140,12 +138,71 @@ _Static_assert(sizeof(usb_debug_oem_data)==148,"USB debug OEM data is 148 bytes"
 	{0,2,0,0xf88b4,0,0x00000deb}, \
 }
 
-static const usb_debug_oem_data usb_debug_oem[]={
+static const usb_debug_oem_data usb_debug_modern[]={
 	{USB_DEBUG_HEADER,.fixups=USB_DEBUG_HIGH_SPEED,.usb_core=0},
 	{USB_DEBUG_HEADER,.fixups=USB_DEBUG_HIGH_SPEED,.usb_core=1},
 	{USB_DEBUG_HEADER,.fixups=USB_DEBUG_SUPER_SPEED,.usb_core=0},
 	{USB_DEBUG_HEADER,.fixups=USB_DEBUG_SUPER_SPEED,.usb_core=1},
 };
+
+static const usb_debug_oem_data usb_debug_legacy[] = {
+	{.controller_type = 5, .signature = 0x46495832, .write_count = 2,
+	 .fixups = {{0, 2, 0, 0xc700, 0xfffffff8, 0},
+		    {0, 2, 0, 0xf8810, 0, 0x10100000}}, .core_signature = 0x55534243},
+	{.controller_type = 5, .signature = 0x46495832, .write_count = 2,
+	 .fixups = {{0, 2, 0, 0xc700, 0xfffffff8, 0},
+		    {0, 2, 0, 0xf8810, 0, 0x10100000}}, .usb_core = 1,
+	 .core_signature = 0x55534243},
+};
+
+static const usb_debug_oem_data *usb_debug_profile(const void *fdt, int node,
+						       unsigned int *core)
+{
+	int wrapper = acpi_dt_parent(fdt, node), length, clock_index, cursor = 0;
+	const usb_debug_oem_data *profiles = NULL;
+	const uint32_t *clocks;
+	uint64_t core_id;
+
+	if (wrapper < 0 || !fdt_node_check_compatible(fdt, node, "qcom,snps-dwc3"))
+		wrapper = node;
+	clock_index = fdt_stringlist_search(fdt, wrapper, "clock-names", "core");
+	if (clock_index < 0)
+		clock_index = fdt_stringlist_search(fdt, wrapper, "clock-names", "core_clk");
+	if (clock_index < 0)
+		return NULL;
+	clocks = fdt_getprop(fdt, wrapper, "clocks", &length);
+	if (!clocks || length < 4)
+		return NULL;
+	for (int index = 0; index <= clock_index && cursor < length / 4; index++) {
+		int controller = acpi_dt_node_by_phandle(fdt, fdt32_to_cpu(clocks[cursor++]));
+		uint64_t cells;
+
+		if (controller < 0 ||
+		    acpi_dt_get_integer(fdt, controller, "#clock-cells", &cells) ||
+		    cells > (unsigned int)(length / 4 - cursor))
+			return NULL;
+		if (index == clock_index && cells == 1) {
+			if (fdt_stringlist_search(fdt, controller,
+				"qcom,usb-debug-profile", "legacy") == 0) {
+				profiles = usb_debug_legacy;
+			} else if (fdt_stringlist_search(fdt, controller,
+				"qcom,usb-debug-profile", "modern") == 0) {
+				profiles = usb_debug_modern;
+			}
+		}
+		cursor += (int)cells;
+	}
+	if (!profiles)
+		return NULL;
+	if (acpi_dt_get_integer(fdt, node, "usb-core-id", &core_id) &&
+	    (wrapper == node || acpi_dt_get_integer(fdt, wrapper,
+		"usb-core-id", &core_id)))
+		return NULL;
+	if (core_id >= 2)
+		return NULL;
+	*core = (unsigned int)core_id;
+	return profiles;
+}
 
 #define USB_DSM_HOST_UUID "ce2ee385-00e6-48cb-9f05-2edb927c4899"
 #define USB_DSM_UFN_UUID_20 "fe56cfeb-49d5-4378-a8a2-2978dbe54ad2"
@@ -490,6 +547,8 @@ static void usb_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
 	for(size_t i=0;i<usb_count;i++){
 		uint64_t base,size;
 		int node=usb_nodes[i];
+		unsigned int core = 2;
+		const usb_debug_oem_data *profiles = usb_debug_profile(context->fdt, node, &core);
 		int speed_length;
 		const char *speed = fdt_getprop(context->fdt, node, "maximum-speed", &speed_length);
 		bool super_speed_capable = !speed ||
@@ -508,18 +567,17 @@ static void usb_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
 		port.size[0]=(uint32_t)size;
 		port.base[1]=base;
 		port.size[1]=DBG2_VENDOR_BLOCK_SIZE;
-		/* SM8750 controller identities from the reference table, not enumeration order. */
-		if(base==USB_PRIMARY_BASE||base==USB_SECONDARY_BASE){
+		if (profiles) {
 			port.size[0]=0x000fffff;
-			port.oem_data=&usb_debug_oem[base==USB_PRIMARY_BASE?0:1];
+			port.oem_data = &profiles[core];
 			port.oem_size=sizeof(usb_debug_oem_data);
 		}
 		port.name=acpi_namespace_lookup(&context->namespace,node);
 		if(!port.name)port.name=DBG2_NO_NAMESPACE_OBJECT;
 		acpi_dt_dbg2_record(&context->dbg2,&port);
-		if (port.oem_data && super_speed_capable) {
+		if (profiles == usb_debug_modern && super_speed_capable) {
 			super_speed[super_speed_count]=port;
-			super_speed[super_speed_count++].oem_data=&usb_debug_oem[2+(base==USB_PRIMARY_BASE?0:1)];
+			super_speed[super_speed_count++].oem_data = &usb_debug_modern[2 + core];
 		}
 	}
 	for(size_t i=0;i<super_speed_count;i++)acpi_dt_dbg2_record(&context->dbg2,super_speed+i);

@@ -578,7 +578,9 @@ check-acpi-usb:
 	trap 'rm -rf "$$work"' EXIT;\
 	dtc -I dts -O dtb -o "$$work/input.dtb" utils/fixtures/acpi-usb.dts &&\
 	CC="$(HOSTCC)" bash utils/acpi-dt-dump.sh "$$work/input.dtb" "$$work/tables" &&\
-	python3 utils/check-acpi-usb.py "$$work/tables"
+	dtc -I dts -O dtb -o "$$work/sm8750.dtb" utils/fixtures/acpi-usb-sm8750.dts &&\
+	CC="$(HOSTCC)" bash utils/acpi-dt-dump.sh "$$work/sm8750.dtb" "$$work/sm8750" &&\
+	python3 utils/check-acpi-usb.py "$$work/tables" "$$work/sm8750"
 
 cloc:
 	cloc include kernel user libc utils
