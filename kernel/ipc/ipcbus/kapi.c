@@ -239,6 +239,14 @@ int ipcbus_kmethod_set_perm(ipcbus_kmethod*m,uid_t uid,gid_t gid,uint32_t mode,c
 	return kernel_perm(m->entry,&m->perm,uid,gid,mode,acl,acl_len);
 }
 
+int ipcbus_kmethod_create_service(const char*path,const char*name,const char*unit,ipcbus_kmethod_fn fn,void*priv,ipcbus_kmethod**out){
+	if(!out||!fn||!unit||!unit[0]||strlen(unit)>=64)return EINVAL;
+	*out=NULL;
+	int r=ipcbus_check_names(path,name);
+	if(!r)r=ipcbus_method_create_service(path,name,unit,fn,priv,out);
+	return r;
+}
+
 int ipcbus_kproperty_set_perm(ipcbus_kproperty*prop,uid_t uid,gid_t gid,uint32_t mode,const void*acl,size_t acl_len){
 	if(!prop)return EINVAL;
 	return kernel_perm(prop->entry,&prop->perm,uid,gid,mode,acl,acl_len);

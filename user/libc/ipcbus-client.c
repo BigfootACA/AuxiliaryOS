@@ -1054,6 +1054,11 @@ int ipcbus_reply(ipcbus_call*call,int32_t status,const ipcbus_value*answer){
 	return reply_payload(call,status,&p,0);
 }
 
+int ipcbus_call_authorized(ipcbus_call*call){
+	if(!call_bus(call))return -1;
+	return ipcbus_sys_ctl(call->bus,IPCBUS_CTL_CALL_AUTHORIZED,&call->id);
+}
+
 int ipcbus_reply_writer(ipcbus_call*call,int32_t status,ipcbus_writer*w){
 	payload p;
 	if(!call_bus(call))return -1;

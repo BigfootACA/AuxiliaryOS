@@ -324,6 +324,12 @@ static void test_kernel_dma_handoff(void){
 		"root can select unmapped DMA handoff");
 }
 
+static bool group_identity(bool primary,bool supplementary){
+	gid_t group=BOOTMGRD_BOOT_GID;
+	return !setgroups(supplementary?1U:0U,&group)&&
+		!setgid(primary?group:(gid_t)65534)&&!seteuid(65534);
+}
+
 /* Calls a method of the daemon and runs both ends until it answers. */
 static call_reply call(const char*method,const char*id){
 	call_reply reply={0};
@@ -630,6 +636,27 @@ static void test_efi_api(void){
 	(void)saved;
 }
 
+static void test_read_boot_groups(void){
+	for(unsigned mode=0;mode<3;mode++){
+		bool allowed=mode!=0;
+		check(group_identity(mode==1,mode==2),"set a distinct boot group membership");
+		call_reply reply=call("EfiVariables",NULL);
+		check(reply.done&&reply.status==(allowed?0:-EACCES),
+			"EFI reads use primary or supplementary membership");
+		reply=call("Boot","missing");
+		check(reply.done&&reply.status==(allowed?-ENOENT:-EACCES),
+			"Boot uses primary or supplementary membership");
+		if(!allowed){
+			gid_t forged=BOOTMGRD_BOOT_GID;
+			check(setgroups(1,&forged)<0&&errno==EPERM,"a caller cannot forge supplementary groups");
+			check(setegid(forged)<0&&errno==EPERM,"a caller cannot forge its primary group");
+			reply=call("Boot","missing");
+			check(reply.done&&reply.status==-EACCES,"forged membership never reaches Boot");
+		}
+		check(restore_root(),"restore identity after each membership case");
+	}
+}
+
 static int32_t hijack(int bus,ipcbus_call*call,const ipcbus_message*message,void*data){
 	(void)bus;(void)call;(void)message;(void)data;
 	return 0;
@@ -732,6 +759,7 @@ int main(void){
 	test_entries();
 	test_boot();
 	test_efi_api();
+	test_read_boot_groups();
 	test_namespace();
 	test_missing_watch();
 	test_windows_dma_handoff();

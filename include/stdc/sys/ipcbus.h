@@ -509,6 +509,7 @@ struct ipcbus_property_reader_args{
 	int32_t pidfd;
 	int32_t tgid;
 };
+#define IPCBUS_CTL_CALL_AUTHORIZED 11
 
 struct ipcbus_path_reserve_args{
 	uint64_t path;

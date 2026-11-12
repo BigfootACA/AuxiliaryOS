@@ -25,6 +25,8 @@ void perm_cred_current(perm_cred*cred){
 	if(!t)return;
 	cred->uid=t->euid;
 	cred->gid=t->egid;
+	cred->role=t->aux_role;
+	memcpy(cred->unit,t->aux_role_unit,sizeof(cred->unit));
 	cred->ngroups=MIN(t->ngroups,(uint32_t)TASK_NGROUPS);
 	memcpy(cred->groups,t->groups,cred->ngroups*sizeof(cred->groups[0]));
 }

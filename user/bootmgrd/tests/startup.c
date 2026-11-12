@@ -77,13 +77,13 @@ static int attacker(void){
 				ipcbus_write_key(&writer,"id");ipcbus_write_string(&writer,"disk0");
 			}else{
 				ipcbus_write_key(&writer,"Name");
-				ipcbus_write_string(&writer,"Boot0001");
+				ipcbus_write_string(&writer,"BootNext");
 				ipcbus_write_key(&writer,"Guid");
 				ipcbus_write_blob(&writer,guid,sizeof(guid));
 				ipcbus_write_key(&writer,"Attributes");
 				ipcbus_write_int(&writer,7);
 				ipcbus_write_key(&writer,"Data");
-				ipcbus_write_blob(&writer,"entry",5);
+				ipcbus_write_blob(&writer,"\1\0",2);
 			}
 			ipcbus_write_map_end(&writer);
 			(void)ipcbus_call_method_async_writer(bus,TEST_PATH,

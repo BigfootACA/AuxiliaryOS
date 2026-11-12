@@ -1145,6 +1145,14 @@ static intn_t sys_ipcbus_ctl(uintn_t fd,uintn_t op,uintn_t uarg,uintn_t a3,uintn
 	(void)a3;(void)a4;(void)a5;
 	if(!mm)return -ENOMEM;
 	if(op==IPCBUS_CTL_DESCRIBE)return -describe(mm,(int)(intn_t)fd,uarg);
+	if(op==IPCBUS_CTL_CALL_AUTHORIZED){
+		uint64_t id;
+		if((r=mm_copy_from_user(mm,&id,uarg,sizeof(id))))return -r;
+		if(!(bus=bus_get((intn_t)fd,&conn,&r)))return -r;
+		r=ipcbus_call_authorized(conn,id);
+		file_unref(bus);
+		return -r;
+	}
 	if(op==IPCBUS_CTL_GET_PERM||op==IPCBUS_CTL_SET_PERM)return -perm_ctl(mm,(int)(intn_t)fd,op,uarg);
 	if(op==IPCBUS_CTL_OWNER_BUS){
 		struct ipcbus_owner_bus_args a;

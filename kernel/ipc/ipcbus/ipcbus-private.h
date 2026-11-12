@@ -163,6 +163,7 @@ typedef struct ipcbus_perm{
 	uint64_t owner_bus;
 	// an explicitly delegated read bus, in addition to owner_bus
 	uint64_t peer_bus;
+	char service[64];
 	// permission bits; with a list, the group's are its mask
 	uint32_t mode;
 	perm_acl*acl;
@@ -536,6 +537,7 @@ enum ipcbus_dst_kind{
 
 struct ipcbus_pending{
 	unsigned refs;
+	perm_cred cred;
 	// from ipcbus_pending_cache rather than the general heap
 	bool cached;
 	spinlock lock;
@@ -1056,6 +1058,8 @@ extern int ipcbus_call_wait(ipcbus_pending*p,int timeout_ms);
 extern void ipcbus_call_abandon(ipcbus_pending*p);
 extern void ipcbus_call_finish(ipcbus_pending*p,int error,int32_t status);
 extern int ipcbus_reply(ipcbus_conn*server,uint64_t call_id,int32_t status,const ipcbus_msg*msg);
+extern int ipcbus_call_authorized(ipcbus_conn*server,uint64_t call_id);
+extern int ipcbus_method_create_service(const char*path,const char*name,const char*service,ipcbus_kmethod_fn fn,void*priv,ipcbus_method**out);
 
 // policy.c: whether the current task may make names under path, or monitor a prefix
 extern bool ipcbus_policy_allows(const char*path);

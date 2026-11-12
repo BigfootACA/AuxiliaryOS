@@ -216,6 +216,8 @@ extern int ipcbus_kcall_reply_error(ipcbus_kcall*call,const char*name,const char
 extern void ipcbus_kcall_sender(const ipcbus_kcall*call,pid_t*pid,pid_t*tgid,pid_t*sid);
 extern uint8_t ipcbus_kcall_role(const ipcbus_kcall*call);
 extern const char*ipcbus_kcall_role_unit(const ipcbus_kcall*call);
+/* Restrict a kernel method to the manager-declared service, regardless of uid. */
+extern int ipcbus_kmethod_create_service(const char*path,const char*name,const char*unit,ipcbus_kmethod_fn fn,void*priv,ipcbus_kmethod**out);
 /*
  * The descriptor an FD value of the request names, a reference of the
  * handler's own to drop with file_unref, or NULL for any other value.

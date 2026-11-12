@@ -170,8 +170,8 @@ static int32_t bootmgrd_on_boot(int bus,ipcbus_call*call,const ipcbus_message*me
 	int fds[2],saved;
 	pid_t pid;
 	(void)bus;
-	/* Boot and EfiVariables handler checks ignore supplementary groups. */
-	if(message->uid&&message->gid!=BOOTMGRD_BOOT_GID)return bootmgrd_reply_error(call,EACCES);
+	/* The kernel checks the method's group, including supplementary groups. */
+	if(ipcbus_call_authorized(call)<0)return bootmgrd_reply_error(call,errno);
 	text=ipcbus_view_string(ipcbus_view_get(message->value,"id"),&length);
 	if(!text||!length||length>=sizeof(id))return bootmgrd_reply_error(call,EINVAL);
 	memcpy(id,text,length);
@@ -206,7 +206,8 @@ static int32_t bootmgrd_on_efi_variables(int bus,ipcbus_call*call,const ipcbus_m
 	ipcbus_writer writer;
 	int r;
 	(void)bus;
-	if(message->uid&&message->gid!=BOOTMGRD_BOOT_GID)return bootmgrd_reply_error(call,EACCES);
+	(void)message;
+	if(ipcbus_call_authorized(call)<0)return bootmgrd_reply_error(call,errno);
 	if(!state->ops->efi_variables)return bootmgrd_reply_error(call,EOPNOTSUPP);
 	ipcbus_writer_init(&raw,NULL,0);
 	r=state->ops->efi_variables(state->bus,&raw);

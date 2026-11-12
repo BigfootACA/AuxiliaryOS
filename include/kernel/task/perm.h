@@ -50,6 +50,8 @@ typedef struct perm_cred{
 	uint64_t caps;
 	/* IPC bus the credential came from, 0 for kernel or file access. */
 	uint64_t bus;
+	uint8_t role;
+	char unit[64];
 }perm_cred;
 
 // a checked list, sorted by tag and id, never changed once made
