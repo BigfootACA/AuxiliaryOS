@@ -111,7 +111,7 @@ int display_dp_mst_bandwidth(uint32_t clock_khz, unsigned int bpp,
 
 /* Transactions sleep and must not run from the controller's hard IRQ. */
 void display_dp_mst_init(struct display_dp_mst *mst, struct display_dp_aux *aux);
-int display_dp_mst_enable(struct display_dp_mst *mst);
+int display_dp_mst_enable(struct display_dp_mst *mst, bool required);
 int display_dp_mst_disable(struct display_dp_mst *mst);
 int display_dp_mst_discover(struct display_dp_mst *mst);
 /* The source must already have stopped sending payloads before forgetting it. */

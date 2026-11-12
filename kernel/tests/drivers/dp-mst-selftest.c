@@ -40,6 +40,7 @@ struct mst_fixture {
 	bool invalid;
 	bool valid_edid;
 	bool unplug_first;
+	bool no_mst_cap;
 	uint8_t edid_port;
 	uint8_t powered_port;
 	unsigned int power_ups;
@@ -200,7 +201,7 @@ static int fixture_transfer(display_dp_aux *aux, uint8_t request,
 			return -ETIMEDOUT;
 		}
 		if (address == 0x21 && length == 1)
-			data[0] = 1;
+			data[0] = !fixture->no_mst_cap;
 		else if (address == 0x2003 && length == 1)
 			data[0] = fixture->response_size ? 0x10 : 0;
 		else if (address == 0x2c0 && length == 1) {
@@ -1008,7 +1009,17 @@ static int mst_selftest(void)
 	if (error)
 		goto out;
 	display_dp_mst_init(&fixture->mst, &fixture->aux);
-	check(!display_dp_mst_enable(&fixture->mst) && fixture->enabled,
+	fixture->no_mst_cap = true;
+	check(display_dp_mst_enable(&fixture->mst, false) == ENOTSUP &&
+	      !fixture->mst.enabled && !fixture->enabled && !fixture->table_writes,
+	      "leave an unadvertised optional topology available for SST");
+	check(!display_dp_mst_enable(&fixture->mst, true) && fixture->enabled &&
+	      !display_dp_mst_discover(&fixture->mst),
+	      "enable and discover a required topology without MSTM_CAP");
+	check(!display_dp_mst_disable(&fixture->mst) && !fixture->enabled,
+	      "retire the required topology without MSTM_CAP");
+	fixture->no_mst_cap = false;
+	check(!display_dp_mst_enable(&fixture->mst, false) && fixture->enabled,
 	      "enable MST and clear the real branch payload table");
 	check(!display_dp_mst_discover(&fixture->mst) &&
 	      fixture->mst.root.port_count == 3 &&
@@ -1063,9 +1074,10 @@ static int mst_port_selftest(void)
 	static const qcom_dp_variant variant = { .mst = true };
 	static const struct {
 		uint8_t requested, selected;
-		bool unplugged, valid_edid;
+		bool unplugged, valid_edid, no_mst_cap;
 	} cases[] = {
 		{ .selected = 1, .valid_edid = true },
+		{ .selected = 1, .valid_edid = true, .no_mst_cap = true },
 		{ .requested = 2, .selected = 2, .valid_edid = true },
 		{ .requested = 3, .valid_edid = true },
 		{ .requested = 1, .unplugged = true, .valid_edid = true },
@@ -1091,6 +1103,7 @@ static int mst_port_selftest(void)
 		memzero(fixture, sizeof(*fixture));
 		memzero(dp, sizeof(*dp));
 		fixture->valid_edid = cases[i].valid_edid;
+		fixture->no_mst_cap = cases[i].no_mst_cap;
 		fixture->unplug_first = cases[i].unplugged;
 		fixture->aux = (display_dp_aux) {
 			.dev = &fixture->dev, .name = "mst-port-fixture",
@@ -1102,6 +1115,8 @@ static int mst_port_selftest(void)
 			goto out;
 		dp->variant = &variant;
 		dp->dev = &fixture->dev;
+		check(!qcom_dp_mst_probe(dp) && !fixture->enabled && !fixture->table_writes,
+		      "keep SST outputs outside MST topology probing");
 		dp->mst_only = dp->aux_registered = true;
 		dp->mst_preferred_port = cases[i].requested;
 		dp->ahb.length = REG_DP_INTR_STATUS5 + sizeof(uint32_t);
@@ -1359,7 +1374,7 @@ static int payload_selftest(void)
 	registered = true;
 	display_dp_mst_init(mst, &fixture->aux);
 	initialized = true;
-	require(!display_dp_mst_enable(mst) && !display_dp_mst_discover(mst),
+	require(!display_dp_mst_enable(mst, false) && !display_dp_mst_discover(mst),
 		"discover two terminal ports through the actual sideband protocol");
 	payload[0] = (struct display_dp_mst_payload) { .port = 1, .pbn = 100, .slots = 8 };
 	payload[1] = (struct display_dp_mst_payload) { .port = 2, .pbn = 100, .slots = 8 };
@@ -1482,7 +1497,7 @@ static int payload_selftest(void)
 	/* This fixture never programmed source hardware, so link loss is drained. */
 	display_dp_mst_link_lost(mst);
 	payload[1] = (struct display_dp_mst_payload) { .port = 2, .pbn = 100, .slots = 8 };
-	require(!display_dp_mst_enable(mst) && !display_dp_mst_discover(mst) &&
+	require(!display_dp_mst_enable(mst, false) && !display_dp_mst_discover(mst) &&
 		!display_dp_mst_payload_prepare(mst, &payload[1]) &&
 		payload[1].vcpi == payload[0].vcpi &&
 		payload[1].start_slot == payload[0].start_slot,
@@ -1662,7 +1677,7 @@ static int retire_selftest(void)
 	completion_init(&dp->event_ready, "mst-retire-events");
 	spinlock_init(&dp->event_lock);
 	dp->events_initialized = true;
-	require(!display_dp_mst_enable(&dp->mst) && !display_dp_mst_discover(&dp->mst) &&
+	require(!display_dp_mst_enable(&dp->mst, false) && !display_dp_mst_discover(&dp->mst) &&
 		!display_dp_mst_port_power(&dp->mst, 1, true),
 		"discover and power the terminal branch port");
 	dp->mst_port_powered = true;
@@ -1735,7 +1750,7 @@ static int retire_selftest(void)
 	qcom_dp_bridge_post_disable(&dp->bridge);
 	require(!dp->phy_powered && fixture->power_offs == 1 && !fixture->lane.power_count,
 		"power off PHY only after the retained branch lifecycle is released");
-	require(!display_dp_mst_enable(&dp->mst) && !display_dp_mst_discover(&dp->mst) &&
+	require(!display_dp_mst_enable(&dp->mst, false) && !display_dp_mst_discover(&dp->mst) &&
 		!display_dp_mst_port_power(&dp->mst, 1, true) && !phy_power_on(dp->dp_phy),
 		"restart the source for a checked full-link recovery failure");
 	dp->mst_port_powered = true;
@@ -1767,7 +1782,7 @@ static int retire_selftest(void)
 		!dp->payload.local && !dp->mst.slots_used && !dp->mst.vcpi_used &&
 		fixture->power_offs == 3 && fixture->exits == 2,
 		"only successful checked full-link recovery forgets the old payload epoch");
-	require(!display_dp_mst_enable(&dp->mst) && !display_dp_mst_discover(&dp->mst) &&
+	require(!display_dp_mst_enable(&dp->mst, false) && !display_dp_mst_discover(&dp->mst) &&
 		!display_dp_mst_port_power(&dp->mst, 1, true),
 		"start a new branch epoch for an unprogrammed rollback");
 	dp->mst_port_powered = true;

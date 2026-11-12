@@ -64,7 +64,7 @@ int qcom_dp_mst_probe(qcom_dp *dp)
 		mst_assign_streams(dp);
 		return 0;
 	}
-	error = display_dp_mst_enable(&dp->mst);
+	error = display_dp_mst_enable(&dp->mst, dp->mst_only);
 	if (error)
 		return error;
 	error = display_dp_mst_discover(&dp->mst);
