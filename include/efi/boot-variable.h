@@ -17,14 +17,20 @@ static inline bool efi_boot_indexed(const char*name,const char*prefix){
 	return true;
 }
 
-static inline int efi_boot_variable_policy(const char*name,const void*guid,uint32_t attrs,size_t size){
+static inline int efi_boot_variable_name(const char*name,const void*guid,bool writing){
 	static const uint8_t global[16]={0x61,0xdf,0xe4,0x8b,0xca,0x93,0xd2,0x11,
 		0xaa,0x0d,0x00,0xe0,0x98,0x03,0x2b,0x8c};
 	if(!name||!guid)return -EINVAL;
 	if(memcmp(guid,global,sizeof(global)))return -EACCES;
 	if(strcmp(name,"BootOrder")&&strcmp(name,"DriverOrder")&&strcmp(name,"BootNext")&&
-		strcmp(name,"Timeout")&&strcmp(name,"OsIndications")&&
+		strcmp(name,"Timeout")&&strcmp(name,"OsIndications")&&(writing||strcmp(name,"BootCurrent"))&&
 		!efi_boot_indexed(name,"Boot")&&!efi_boot_indexed(name,"Driver"))return -EACCES;
+	return 0;
+}
+
+static inline int efi_boot_variable_policy(const char*name,const void*guid,uint32_t attrs,size_t size){
+	int r=efi_boot_variable_name(name,guid,true);
+	if(r)return r;
 	if(size>EFI_BOOT_DATA_MAX||attrs&~0x7fU)return -EINVAL;
 	if(attrs&0x38U)return -EACCES;
 	if(!size&&!(attrs&0x40U))return attrs==0||attrs==7?0:-EINVAL;

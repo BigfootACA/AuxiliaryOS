@@ -7,6 +7,10 @@ target-user-bootmgrd-core += $(target-user-bootmenu-core)
 
 target-user-bootmgrd += $(O)/user/bootmgrd/main.c.o
 target-user-bootmgrd += $(target-user-bootmgrd-core)
+ifeq ($(TEST_FIXTURES),1)
+target-user-bootmgrd += $(O)/user/bootmgrd/tests/firmware.c.o
+target-flags-user-bootmgrd += -DBOOTMGRD_TEST_FIXTURES
+endif
 
 $(O)/user/bootmgrd.elf: $(target-user-bootmgrd)
 
@@ -27,3 +31,6 @@ target-user-bootmgrd-efi-error-test += $(O)/user/bootmgrd/tests/writer-error.c.o
 target-user-bootmgrd-efi-error-test += $(O)/user/bootmgrd/efi.c.o
 target-flags-user-bootmgrd-efi-error-test.elf += -Wl,--wrap=ipcbus_write_map_end
 $(O)/user/bootmgrd-efi-error-test.elf: $(target-user-bootmgrd-efi-error-test)
+
+target-user-bootmgrd-firmware-test += $(O)/user/bootmgrd/tests/firmware-run.c.o
+$(O)/user/bootmgrd-firmware-test.elf: $(target-user-bootmgrd-firmware-test)

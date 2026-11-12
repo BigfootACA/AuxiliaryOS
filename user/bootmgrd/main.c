@@ -8,6 +8,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<unistd.h>
+#include<sys/wait.h>
 
 static volatile sig_atomic_t bootmgrd_stopping;
 
@@ -93,6 +94,17 @@ int bootmgrd_main(int argc,char**argv){
 		aux_log(AUX_LOG_ERR,"bootmgrd","%s: %s",path,strerror(errno));
 		return 1;
 	}
+#ifdef BOOTMGRD_TEST_FIXTURES
+	if(!access("/run/bootmgrd-firmware-selftest",F_OK)){
+		extern int bootmgrd_firmware_test(void);
+		unlink("/run/bootmgrd-firmware-selftest");
+		pid_t test=fork();
+		if(test<0){bootmgrd_close(&state);return 1;}
+		if(!test)_exit(bootmgrd_firmware_test());
+		/* Keep the official callbacks and default backend running as a service. */
+		if(seteuid(65534)<0){kill(test,SIGTERM);waitpid(test,NULL,0);bootmgrd_close(&state);return 1;}
+	}
+#endif
 	bootmgrd_ready();
 	result=bootmgrd_run(&state,&bootmgrd_stopping);
 	if(result<0)aux_log(AUX_LOG_ERR,"bootmgrd","%s",strerror(errno));

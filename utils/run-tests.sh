@@ -1585,8 +1585,9 @@ run_uefi_case(){
 # caller boundary under OVMF.
 run_uefi_bootmgr_case(){
 	local name="$1" args="$2" cpus="${3:-1}"
+	local summary="${4:-bootmgrd selftest: all checks passed}"
 	local log="$LOGDIR/$name.log" esp="$LOGDIR/esp-$name" vars="$LOGDIR/vars-$name.fd"
-	SECONDS=0
+	local started=$SECONDS
 	register_case "$name"
 	group_runs_case "$name"||return 0
 	TESTS=$((TESTS+1))
@@ -1604,7 +1605,7 @@ run_uefi_bootmgr_case(){
 		return
 	fi
 	cp "$UEFI_VARS" "$vars"
-	"$QEMU" "${MACHINE[@]}" -smp "$cpus" -m 512 -machine dumpdtb="$esp/dtb.dtb" \
+	timeout 30 "$QEMU" "${MACHINE[@]}" -smp "$cpus" -m 512 -machine dumpdtb="$esp/dtb.dtb" \
 		-drive if=pflash,format=raw,unit=0,file="$UEFI_CODE",readonly=on \
 		-drive if=pflash,format=raw,unit=1,file="$vars" >/dev/null 2>&1
 	dtc -I dtb -O dtb -o "$esp/dtb.dtb" "$esp/dtb.dtb" 2>/dev/null
@@ -1618,12 +1619,18 @@ run_uefi_bootmgr_case(){
 		return
 	fi
 	local permission
-	permission=$(grep -ac 'bootmgrd selftest: all checks passed' "$log")
+	permission=$(grep -acF "$summary" "$log")
+	if [ "$name" = bootmgrd-ovmf-firmware ]&&
+		{ ! grep -aqF 'firmware variables: PASS real firmware readback' "$log"||
+		  ! grep -aqF 'firmware variables: PASS real firmware deletion' "$log"||
+		  ! grep -aqF 'firmware SetVariable returned 0x' "$log"; };then
+		permission=0
+	fi
 	if ! grep -aqE 'PCI DMA quiesced before ExitBootServices, verified after: [1-9][0-9]* functions' "$log";then
 		permission=0
 	fi
-	if [ "$permission" = 1 ];then
-		say "  ok   $name: OVMF boot manager boundary and boot entry pass (${SECONDS}s)"
+	if [ "$permission" = 1 ]&&! grep -aqE 'FAIL:|PANIC|Unhandled CPU Exception' "$log";then
+		say "  ok   $name: OVMF acceptance passed ($((SECONDS-started))s)"
 	else
 		echo "FAIL $name: boot manager OVMF acceptance"
 		grep -aE 'bootmgrd|EfiVariables|EfiSetVariable|Boot|FAIL' "$log"|head -20|sed 's/^/      /'
@@ -1843,6 +1850,24 @@ if group_selected esysmgr;then
 fi
 
 if group_selected bootmgrd;then
+	TESTS=$((TESTS+1))
+	if bash "$TOPDIR/utils/test-efi-runtime.sh" "$LOGDIR" >"$LOGDIR/efi-runtime.log" 2>&1;then
+		say "  ok   RTC and variable services share the native runtime lock"
+	else
+		echo "FAIL efi-runtime"
+		cat "$LOGDIR/efi-runtime.log"
+		FAILURES=$((FAILURES+1))
+	fi
+	TESTS=$((TESTS+1))
+	if cc -fshort-wchar -Wall -Wextra -Wno-unused-function -Wno-misleading-indentation -I"$TOPDIR/include" \
+		"$TOPDIR/utils/test-efi-variable-list.c" -o "$LOGDIR/test-efi-variable-list" >"$LOGDIR/efi-list.log" 2>&1&&
+		"$LOGDIR/test-efi-variable-list" >>"$LOGDIR/efi-list.log" 2>&1;then
+		say "  ok   firmware list read policy, long names and exhaustion"
+	else
+		echo "FAIL efi-list"
+		cat "$LOGDIR/efi-list.log"
+		FAILURES=$((FAILURES+1))
+	fi
 	for source in test-uefi-pci-dma test-uefi-pci-loader;do
 		TESTS=$((TESTS+1))
 		flags=()
@@ -3585,10 +3610,15 @@ run_case "bootmgrd-writer" 1 yes \
 	"loglevel=6 rdinit=/bin/bootmgrd-efi-error-test poweroff_after_test"
 expect_in "bootmgrd-writer" "$LOGDIR/bootmgrd-writer.log" \
 	'EFI writer error: passed' "EFI serialization failure releases the writer"
-run_uefi_bootmgr_case "bootmgrd-ovmf" \
+run_uefi_bootmgr_case "bootmgrd-ovmf-mock" \
 	"loglevel=6 rdinit=/bin/bootmgrd-selftest poweroff_after_test"
-expect_in "bootmgrd-ovmf" "$LOGDIR/bootmgrd-ovmf.log" \
-	'bootmgrd selftest: all checks passed' "OVMF accepts the boot manager boundary"
+run_uefi_bootmgr_case "bootmgrd-ovmf-firmware" \
+	"loglevel=6 poweroff_after_test ktest_only=applet:bootmgrd-firmware-test" 1 \
+	"firmware variables acceptance: passed"
+run_case "bootmgrd-no-runtime" 1 yes \
+	"loglevel=6 poweroff_after_test ktest_only=applet:bootmgrd-firmware-test"
+expect_in "bootmgrd-no-runtime" "$LOGDIR/bootmgrd-no-runtime.log" \
+	'firmware variables: unsupported runtime passed' "absent runtime returns unsupported to the service"
 
 run_case "tombstone" 1 yes \
 	"loglevel=6 rdinit=/bin/tombstone-test poweroff_after_test tombstone_reentry_test tombstone_test_limit=16"

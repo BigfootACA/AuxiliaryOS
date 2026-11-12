@@ -10,7 +10,7 @@
 #include<string.h>
 
 #define EFI_RUNTIMES_PATH "/kernel/efi"
-#define EFI_VARIABLES_PATH "/kernel/efi/variables"
+#define EFI_VARIABLES_PATH "/kernel/efi/firmware/variables"
 #define EFI_WRITE_NAME_MAX 256U
 #define EFI_WRITE_DATA_MAX (64U*1024U)
 
@@ -101,9 +101,9 @@ int bootmgrd_efi_check_variable(const ipcbus_message*message,ipcbus_writer*write
 	if(!deleting&&!((uint32_t)attributes&EFI_VARIABLE_BOOTSERVICE_ACCESS))return -EINVAL;
 	int policy=efi_boot_variable_policy(name,guid_data,(uint32_t)attributes,data_len);
 	if(policy)return policy;
-	/* Append must be validated atomically with the existing firmware value. */
-	if((uint32_t)attributes&EFI_VARIABLE_APPEND_WRITE)return -EOPNOTSUPP;
-	if(!deleting&&(policy=efi_boot_variable_payload(name,data_bytes,data_len)))return policy;
+	/* Firmware validates append against the existing value while holding its lock. */
+	if(!deleting&&!((uint32_t)attributes&EFI_VARIABLE_APPEND_WRITE)&&
+		(policy=efi_boot_variable_payload(name,data_bytes,data_len)))return policy;
 	ipcbus_writer_init(writer,NULL,0);
 	ipcbus_write_map_begin(writer);
 	ipcbus_write_key(writer,"Name");

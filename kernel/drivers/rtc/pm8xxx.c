@@ -14,6 +14,7 @@
 #include<list.h>
 #include<libfdt.h>
 #include<efi/efi_spec.h>
+#include<kernel/firmware/efi-call.h>
 #include<kernel/core/fdt.h>
 #include<kernel/core/of.h>
 #include<kernel/core/log.h>
@@ -238,7 +239,7 @@ static int pm8xxx_read_uefi_offset(pm8xxx_rtc*rtc){
 	uintn_t size=sizeof(rtc->rtc_info);
 	efi_status status;
 	if(!efi_rt.rt||!efi_rt.rt->get_var)return ENODEV;
-	status=efi_rt.rt->get_var(qcom_uefi_rtc_name,&qcom_uefi_rtc_guid,NULL,&size,&rtc->rtc_info);
+	status=efi_firmware_variable_get(qcom_uefi_rtc_name,&qcom_uefi_rtc_guid,NULL,&size,&rtc->rtc_info);
 	if(status!=efi_success)return pm8xxx_efi_errno(status);
 	if(size!=sizeof(rtc->rtc_info))return EINVAL;
 	rtc->offset=rtc->rtc_info.offset_gps+RTC_TIMESTAMP_EPOCH_GPS;
@@ -251,7 +252,7 @@ static int pm8xxx_write_uefi_offset(pm8xxx_rtc*rtc,uint32_t offset){
 	efi_status status;
 	if(!efi_rt.rt||!efi_rt.rt->set_var)return ENODEV;
 	rtc->rtc_info.offset_gps=offset-RTC_TIMESTAMP_EPOCH_GPS;
-	status=efi_rt.rt->set_var(qcom_uefi_rtc_name,&qcom_uefi_rtc_guid,attributes,sizeof(rtc->rtc_info),&rtc->rtc_info);
+	status=efi_firmware_variable_set(qcom_uefi_rtc_name,&qcom_uefi_rtc_guid,attributes,sizeof(rtc->rtc_info),&rtc->rtc_info);
 	return pm8xxx_efi_errno(status);
 }
 
