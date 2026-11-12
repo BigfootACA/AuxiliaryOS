@@ -12,6 +12,7 @@
 #include <auxinstall/service.h>
 #include <kernel/task/sync.h>
 #include <kernel/task/task-api.h>
+#include <kernel/fs/filesystem.h>
 #include <kernel/task/workqueue.h>
 #include <kernel/ipc/ipcbus.h>
 #include <kernel/usb/usb-composite.h>
@@ -381,6 +382,11 @@ int adb_send_prepared(adb_state *state, uint32_t command, uint32_t local,
 int adb_stream_flush(adb_session *session);
 int adb_service_worker(void *argument);
 int adb_shell_service(adb_session *session);
+typedef bool (*adb_shell_child_done_fn)(void *opaque);
+/* Takes ownership of input; output and error remain with the caller. */
+extern int adb_shell_transfer(adb_session *session, file *input, file *output,
+		file *error, bool v2, bool pty, size_t output_limit,
+		adb_shell_child_done_fn child_done, void *child_opaque);
 int adb_sync_service(adb_session *session);
 int adb_forward_service(adb_session *session);
 int adb_local_service(adb_session *session);

@@ -3,6 +3,8 @@
 #ifndef _KERNEL_TESTS_DRIVERS_USB_SELFTEST_PRIVATE_H
 #define _KERNEL_TESTS_DRIVERS_USB_SELFTEST_PRIVATE_H
 
+extern void test_usb_adb_shell(void);
+
 #include<defines.h>
 #include<assert.h>
 #include<errno.h>

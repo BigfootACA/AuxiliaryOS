@@ -441,37 +441,39 @@ out:
 	return r;
 }
 
-static int nonblocking_stream(void)
+static int nonblocking_stream(size_t capacity)
 {
-	struct stream_case *test = new_case(PAGE_SIZE + 37);
+	struct stream_case *test = new_case(capacity + 37);
 	file *copy[2] = {0};
 	size_t count = 0;
 	int r;
 
 	if (!test)
 		return ENOMEM;
-	if (!check(!pipe_create(&test->ends[0], &test->ends[1], FILE_NONBLOCK),
+	r = capacity == PAGE_SIZE ? pipe_create(&test->ends[0], &test->ends[1], FILE_NONBLOCK) :
+	    pipe_create_sized(&test->ends[0], &test->ends[1], FILE_NONBLOCK, capacity);
+	if (!check(!r,
 		   "create a real nonblocking pipe"))
 		goto out;
-	check(!file_write(test->ends[1], test->source, test->length, &count) && count == PAGE_SIZE,
+	check(!file_write(test->ends[1], test->source, test->length, &count) && count == capacity,
 	      "a nonblocking large write returns its committed prefix");
-	check(file_write(test->ends[1], test->source + PAGE_SIZE, 37, &count) == EAGAIN && !count,
+	check(file_write(test->ends[1], test->source + capacity, 37, &count) == EAGAIN && !count,
 	      "a full nonblocking pipe reports EAGAIN without inventing written bytes");
-	check(!file_read(test->ends[0], test->received, PAGE_SIZE - 13, &count) && count == PAGE_SIZE - 13,
+	check(!file_read(test->ends[0], test->received, capacity - 13, &count) && count == capacity - 13,
 	      "a partial read frees space while leaving an unread tail");
-	check(!file_write(test->ends[1], test->source + PAGE_SIZE, 37, &count) && count == 37,
+	check(!file_write(test->ends[1], test->source + capacity, 37, &count) && count == 37,
 	      "the remaining write resumes through the wrapped ring");
 	if (check(!pipe_create(&copy[0], &copy[1], FILE_NONBLOCK), "create a pipe for a wrapped copy")) {
 		check(!file_tee(test->ends[0], copy[1], 50, &count) && count == 50 &&
-		      !file_read(copy[0], test->received + PAGE_SIZE - 13, 50, &count) && count == 50 &&
-		      !memcmp(test->source + PAGE_SIZE - 13, test->received + PAGE_SIZE - 13, 50),
+		      !file_read(copy[0], test->received + capacity - 13, 50, &count) && count == 50 &&
+		      !memcmp(test->source + capacity - 13, test->received + capacity - 13, 50),
 		      "tee copies both sides of the wrapped pipe in order");
 		check(!file_tee(test->ends[0], copy[1], 100, &count) && count == 50 &&
-		      !file_read(copy[0], test->received + PAGE_SIZE - 13, 50, &count) && count == 50 &&
-		      !memcmp(test->source + PAGE_SIZE - 13, test->received + PAGE_SIZE - 13, 50),
+		      !file_read(copy[0], test->received + capacity - 13, 50, &count) && count == 50 &&
+		      !memcmp(test->source + capacity - 13, test->received + capacity - 13, 50),
 		      "tee limits a wrapped peek to the bytes currently available");
 	}
-	check(!file_read(test->ends[0], test->received + PAGE_SIZE - 13, 50, &count) && count == 50,
+	check(!file_read(test->ends[0], test->received + capacity - 13, 50, &count) && count == 50,
 	      "read the preserved tail and newly appended bytes in order");
 	check(!memcmp(test->source, test->received, test->length), "partial nonblocking I/O preserves binary order");
 	check(file_read(test->ends[0], test->received, 1, &count) == EAGAIN && !count,
@@ -555,7 +557,9 @@ static int pipe_stream_selftest(void)
 	passed = failed = 0;
 	r = blocking_stream();
 	if (!r)
-		r = nonblocking_stream();
+		r = nonblocking_stream(PAGE_SIZE);
+	if (!r)
+		r = nonblocking_stream(2 * PAGE_SIZE);
 	if (!r)
 		r = dual_reader_stream();
 	if (!r)

@@ -362,6 +362,7 @@ static void adb_test_portal(adb_state *state)
 void test_usb_adb_protocol(void)
 {
 	adb_test_shell_identity_transition();
+	test_usb_adb_shell();
 	adb_test_large_payload();
 	usb_request request = { .allocated = true };
 	usb_ep endpoint = { .name = "adb-test-in",

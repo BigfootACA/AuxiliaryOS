@@ -147,12 +147,12 @@ static int pipe_copy(file*fo,void*buff,size_t to_read,size_t*reads,bool consume)
 		chunk=MIN(to_read-got,p->capacity-tail);
 		if(chunk>available-got)chunk=available-got;
 		memcpy(dst+got,p->buf+tail,chunk);
-		if(consume){
-			p->tail=(p->tail+chunk)%p->capacity;
-			p->used-=chunk;
-		}
 		tail=(tail+chunk)%p->capacity;
 		got+=chunk;
+	}
+	if(consume){
+		p->tail=tail;
+		p->used-=got;
 	}
 	done:
 	spinlock_unlock(&p->lock);
@@ -318,15 +318,12 @@ static file*pipe_end(struct pipe*p,file_flag flag){
 	return f;
 }
 
-int pipe_create(file**read_end,file**write_end,file_flag extra){
-	return pipe_create_sized(read_end,write_end,extra,PIPE_SIZE);
-}
-
 int pipe_create_sized(file**read_end,file**write_end,file_flag extra,size_t capacity){
 	struct pipe*p;
 	file*rd,*wr;
 	if(unlikely(!read_end||!write_end))RET(EINVAL);
 	*read_end=*write_end=NULL;
+	if(unlikely(capacity<PIPE_SIZE))RET(EINVAL);
 	if(unlikely(!pipe_fs))RET(ENODEV);
 	if(unlikely(capacity<PIPE_BUF_SIZE))RET(EINVAL);
 	if(unlikely(!(p=pipe_new(capacity))))RET(ENOMEM);
@@ -342,4 +339,8 @@ int pipe_create_sized(file**read_end,file**write_end,file_flag extra,size_t capa
 	}
 	*read_end=rd,*write_end=wr;
 	return 0;
+}
+
+int pipe_create(file**read_end,file**write_end,file_flag extra){
+	return pipe_create_sized(read_end,write_end,extra,PIPE_SIZE);
 }

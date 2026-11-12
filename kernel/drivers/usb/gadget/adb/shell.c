@@ -25,45 +25,10 @@ static int adb_shell_output(adb_session *s, bool v2, uint8_t channel,
 	return adb_stream_submit(s, buffer, length + 5);
 }
 
-static int adb_shell_wait(adb_session *s, file *out, file *err, file *in,
-			  bool receive)
-{
-	wait_queue *queues[12];
-	uint64_t generations[ARRAY_SIZE(queues)];
-	wait_queue_entry entries[ARRAY_SIZE(queues)];
-	poll_table table = { .queues = queues, .generations = generations,
-			     .capacity = ARRAY_SIZE(queues) };
-	adb_state *state = s->state;
-	uintn_t flags;
-	bool ready;
-	int r;
-
-	poll_wait_ref(&state->changed, &table, NULL, NULL, NULL, false);
-	flags = spinlock_lock_irqsave(&state->tx_lock);
-	ready = s->stopped || !state->configured || state->transport_error ||
-		(receive && s->consumed < s->received);
-	spinlock_unlock_irqrestore(&state->tx_lock, flags);
-	if (out)
-		ready |= !!(file_poll(out, &table) & (POLLIN | POLLHUP | POLLERR));
-	if (err)
-		ready |= !!(file_poll(err, &table) & (POLLIN | POLLHUP | POLLERR));
-	if (in)
-		ready |= !!(file_poll(in, &table) & (POLLOUT | POLLHUP | POLLERR));
-	if (ready || table.error)
-		return table.error;
-	r = wait_queue_prepare_many(entries, queues, table.count, 0, false);
-	if (r)
-		return r;
-	if (poll_table_sources_changed(&table)) {
-		wait_queue_cancel_prepared();
-		return 0;
-	}
-	return wait_queue_sleep_prepared();
-}
-
-static bool adb_shell_child_exited(task *child)
+static bool adb_shell_child_exited(void *opaque)
 {
 	bool exited;
+	task *child=opaque;
 
 	if (!child)
 		return true;
@@ -87,14 +52,9 @@ int adb_shell_service(adb_session *s)
 	file *input = NULL, *output = NULL, *error = NULL;
 	file *child_in = NULL, *child_out = NULL, *child_err = NULL;
 	task *child = NULL;
-	uint8_t *in = NULL, *out = NULL, header[5];
-	size_t pending = 0, position = 0, header_used = 0, remaining = 0, used,
-	       got, output_limit;
-	char window[64];
-	size_t window_used = 0;
-	bool v2 = false, pty, stdout_done = false, stderr_done = false;
-	bool child_exited = false, output_quiet_after_exit = false;
-	uint8_t channel = 0;
+	uint8_t *out = NULL;
+	size_t output_limit;
+	bool v2 = false, pty;
 	int r = ENOTSUP, code = 1;
 	bool joined = false;
 	size_t capacity = MAX((size_t)PAGE_SIZE, (size_t)s->state->peer_payload);
@@ -155,9 +115,8 @@ int adb_shell_service(adb_session *s)
 		child_argv = guard_argv;
 		path = ADB_SHELL_GUARD_PATH;
 	}
-	in = malloc(ADB_TX_BUFFER_SIZE);
 	out = malloc(capacity + 5);
-	if (!in || !out) {
+	if (!out) {
 		r = ENOMEM;
 		goto done;
 	}
@@ -180,7 +139,7 @@ int adb_shell_service(adb_session *s)
 			goto done;
 		child_out->flags &= ~FILE_NONBLOCK;
 		if (v2) {
-			r = pipe_create(&error, &child_err, FILE_NONBLOCK);
+			r = pipe_create_sized(&error, &child_err, FILE_NONBLOCK, capacity);
 			if (r)
 				goto done;
 			child_err->flags &= ~FILE_NONBLOCK;
@@ -219,177 +178,11 @@ int adb_shell_service(adb_session *s)
 	file_unref(child_out);
 	file_unref(child_err);
 	child_in = child_out = child_err = NULL;
-	stderr_done = !error;
-	while (!adb_session_stopped(s) &&
-	       (!(stdout_done && stderr_done) ||
-		(child && !adb_shell_child_exited(child)) ||
-		(input && (pending || adb_session_input_pending(s))))) {
-		bool closing = adb_session_close_requested(s);
-		bool progress = false;
-
-		r = 0;
-
-		if (!pending && input) {
-			if (v2 && !remaining) {
-				r = adb_stream_read(s, header + header_used,
-						    5 - header_used, &got,
-						    false);
-				if (!r) {
-					header_used += got;
-					progress = true;
-				}
-				if (header_used == 5) {
-					channel = header[0];
-					remaining = usb_get_le32(header + 1);
-					header_used = 0;
-					if ((channel != 0 && channel != 4 &&
-					     channel != 5) ||
-					    remaining > 65536 ||
-					    (channel == 4 && remaining)) {
-						r = EPROTO;
-						goto done;
-					}
-					if (channel == 4) {
-						if (pty) {
-							in[0] = 4;
-							pending = 1;
-							position = 0;
-						} else {
-							file_unref(input);
-							input = NULL;
-							adb_session_input_closed(s);
-						}
-					}
-				}
-			}
-			if (!pending && input && (!v2 || remaining)) {
-				r = adb_stream_read(
-					s, in,
-					v2 ? MIN((size_t)ADB_TX_BUFFER_SIZE,
-						 remaining) :
-					     ADB_TX_BUFFER_SIZE,
-					&got, false);
-				if (!r) {
-					pending = got;
-					position = 0;
-					progress = true;
-					if (v2)
-						remaining -= got;
-				}
-			}
-		}
-		if (pending && v2 && channel == 5) {
-			if (pending >= sizeof(window) - window_used) {
-				r = EPROTO;
-				goto done;
-			}
-			memcpy(window + window_used, in + position, pending);
-			window_used += pending;
-			pending = 0;
-			if (!remaining) {
-				char *separator, *end;
-				unsigned long rows, columns;
-
-				window[window_used] = 0;
-				rows = strtoul(window, &separator, 10);
-				if (*separator == 'x') {
-					columns = strtoul(separator + 1, &end,
-							  10);
-					if (pty && end != separator + 1 &&
-					    rows <= UINT16_MAX &&
-					    columns <= UINT16_MAX)
-						(void)pty_set_window(
-							input, rows, columns);
-				}
-				window_used = 0;
-			}
-		}
-		if (pending && input) {
-			r = file_write(input, in + position, pending, &used);
-			if (r && r != EAGAIN && r != EINTR) {
-				file_unref(input);
-				input = NULL;
-				pending = 0;
-				adb_session_input_closed(s);
-			} else if (!r) {
-				position += used;
-				pending -= used;
-				progress |= used != 0;
-			}
-		}
-		if (closing && input && !pending && !adb_session_input_pending(s)) {
-			file_unref(input);
-			input = NULL;
-			adb_session_input_closed(s);
-			progress = true;
-		}
-		for (unsigned int i = 0; i < 2; i++) {
-			file *source = i ? error : output;
-			bool *finished = i ? &stderr_done : &stdout_done;
-
-			if (!source || *finished)
-				continue;
-			size_t limit = MIN(output_limit, capacity - (v2 ? 5 : 0));
-			r = file_read(source, out + 5, limit, &got);
-			if (!r && got) {
-				while (got < limit) {
-					size_t more = 0;
-					r = file_read(source, out + 5 + got, limit - got, &more);
-					if (r || !more)
-						break;
-					got += more;
-				}
-				if (r && r != EAGAIN && r != EINTR && !(pty && r == EIO))
-					goto done;
-				if (!closing && !adb_session_close_requested(s)) {
-					r = adb_shell_output(s, v2, i ? 2 : 1, out,
-						     got);
-					if (r && !(r == ESHUTDOWN &&
-						   adb_session_close_requested(s)))
-						goto done;
-					if (r == ESHUTDOWN && adb_session_close_requested(s)) {
-						r = 0;
-						closing = true;
-					}
-				}
-				progress = true;
-			} else if ((!r && !got) || (pty && r == EIO)) {
-				*finished = true;
-			} else if (r != EAGAIN && r != EINTR) {
-				goto done;
-			}
-		}
-		if (child && adb_shell_child_exited(child))
-			child_exited = true;
-		if (child_exited && stdout_done && stderr_done)
-			break;
-		if (child_exited && !progress) {
-			if (!output_quiet_after_exit) {
-				output_quiet_after_exit = true;
-				task_msleep(2);
-				continue;
-			}
-			stdout_done = stderr_done = true;
-			break;
-		}
-		if (progress)
-			output_quiet_after_exit = false;
-		if (!progress && !(stdout_done && stderr_done)) {
-			if (child && !adb_shell_child_exited(child)) {
-				task_msleep(2);
-				continue;
-			}
-			r = adb_shell_wait(s, stdout_done ? NULL : output,
-					   stderr_done ? NULL : error,
-					   pending ? input : NULL, input && !pending);
-			if (r && r != EINTR)
-				goto done;
-		} else if (child && !adb_shell_child_exited(child)) {
-			task_msleep(2);
-		}
-	}
+	r=adb_shell_transfer(s,file_ref(input),file_ref(output),
+		error?file_ref(error):NULL,v2,pty,output_limit,
+		adb_shell_child_exited,child);
 	/* Only unroot cancels a root reboot after it reaches userspace. */
-	r = adb_session_stopped(s) &&
+	if(!r)r = adb_session_stopped(s) &&
 		(!reboot || adb_session_stopped_by_unroot(s)) ? ESHUTDOWN : 0;
 	while (child && !r) {
 		if (adb_shell_child_exited(child))
@@ -432,7 +225,6 @@ done:
 	}
 	if (!r)
 		r = adb_stream_flush(s);
-	free(in);
 	free(out);
 	return r;
 }

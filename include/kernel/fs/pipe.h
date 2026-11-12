@@ -27,6 +27,7 @@ extern void pipe_init(void);
  * ORed into both handles, which is how pipe2 passes O_NONBLOCK on.
  */
 extern int pipe_create(file**read_end,file**write_end,file_flag extra);
+/* Larger buffers keep the same atomic-write limit as ordinary pipes. */
 extern int pipe_create_sized(file**read_end,file**write_end,file_flag extra,size_t capacity);
 #endif
 
