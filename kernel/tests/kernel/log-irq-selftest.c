@@ -10,6 +10,7 @@
 #include<kernel/soc/cpu.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/time/timer.h>
+#include<kernel/tty/serial.h>
 #include<platform.h>
 #include"../../kernel/log/log-private.h"
 
@@ -240,3 +241,30 @@ REGISTER_DRIVER_SELFTEST(log_irq_flush,"log-irq-flush","Logger flush IRQ self te
 REGISTER_DRIVER_SELFTEST(log_irq_owner,"log-irq-owner","Logger owner IRQ self test",owner_test,SELFTEST_DEFAULT);
 REGISTER_DRIVER_SELFTEST(log_irq_span,"log-irq-span","Logger IRQ span self test",span_test,SELFTEST_DEFAULT);
 REGISTER_DRIVER_SELFTEST(log_replay,"log-replay","Logger backend replay self test",replay_test_run,SELFTEST_DEFAULT);
+
+static int serial_logger_errno_selftest(void){
+	static const serial_driver model={
+		.driver={.id="serial-logger-errno-model",.type=DRIVER_SERIAL,
+			.features.logger=true},
+	};
+	log_irq_test t={0};
+	device*dev=device_create_by_driver(&model.driver);
+	int result=EIO;
+	if(!check(&t,dev!=NULL,"create a serial logger model"))goto out;
+	strlcpy(dev->id,"serial-logger-errno-test",sizeof(dev->id));
+	dev->status=DEVICE_STARTED;
+	dev->features.logger=true;
+	check(&t,!serial_logger_register(dev,LOG_INFO),"register the model logger");
+	errno=0;
+	check(&t,serial_logger_register(dev,LOG_INFO)==EEXIST&&errno==EEXIST,
+		"preserve duplicate logger registration errors across diagnostics");
+	(void)log_unregister_flush_cb_by_name(dev->id);
+	result=t.failed?EIO:0;
+out:
+	free(dev);
+	log_info("=== Serial logger errno self test: %u passed, %u failed ===",t.checks-t.failed,t.failed);
+	return result;
+}
+
+REGISTER_DRIVER_SELFTEST(serial_logger_errno,"serial-logger-errno",
+	"Serial logger errno self test",serial_logger_errno_selftest,SELFTEST_DEFAULT);

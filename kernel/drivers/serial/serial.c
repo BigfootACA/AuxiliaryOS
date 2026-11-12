@@ -86,8 +86,9 @@ int serial_logger_register_locked(device*dev,log_level level){
 	/* A console starts with the next record; the ring keeps the history for
 	 * ramoops and dmesg instead of replaying it at line rate here. */
 	log_backend*e=log_register_flush_cb_no_replay(dev->id,level,serial_log_flush_cb,(void*)dev);
-	if(!e)dev_warn(dev,"register logger failed: %s",strerr);
-	RET(e?0:errno);
+	int error=e?0:errno;
+	if(!e)dev_warn(dev,"register logger failed: %s",strerror(error));
+	RET(error);
 }
 spinlock_lock_func(
 	serial_logger_register,int,
