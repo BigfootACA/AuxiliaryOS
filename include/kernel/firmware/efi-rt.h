@@ -28,6 +28,9 @@ struct efi_runtime{
 	efi_system_table*st;
 	efi_runtime_services*rt;
 	efi_boot_mem_map map;
+	/* The UEFI handoff map is useful even when runtime services are not. */
+	bool map_expected;
+	bool map_valid;
 };
 #define HAVE_efi_runtime
 extern efi_runtime efi_rt;

@@ -190,7 +190,7 @@ static bool other_reservation(fdt tree,int pool,int rsv,uint64_t base,uint64_t e
 	}
 	fdt_for_each_subnode(node,tree,rsv){
 		if(node==pool)continue;
-		for(int i=0;mm_fdt_reserved_map(tree,node,i,&item);i++){
+		for(int i=0;!mm_fdt_reserved_map(tree,node,i,&item);i++){
 			if(item.base>=end||item.base+item.size<=base)continue;
 			if(!found||item.base<*at)*at=item.base,*stop=item.base+item.size;
 			found=true;
@@ -283,14 +283,14 @@ static void reclaim_reusable_pools(void){
 		if(pool_in_use(tree,pool,phandle)||!pool_give_back(pool)){
 			reusable_set kept={0};
 			/* RAM a driver holds: in MemTotal and used, as Linux counts a CMA pool */
-			for(int i=0;mm_fdt_reserved_map(tree,pool,i,&item);i++)
+			for(int i=0;!mm_fdt_reserved_map(tree,pool,i,&item);i++)
 				(void)pool_pieces(tree,pool,rsv,&ram,item.base,item.base+item.size,&kept);
 			for(size_t i=0;i<kept.count;i++)
 				held_pages+=(size_t)((kept.spans[i].end-kept.spans[i].base)>>PAGE_SIZE_BITS);
 			free(kept.spans);
 			continue;
 		}
-		for(int i=0;mm_fdt_reserved_map(tree,pool,i,&item);i++)
+		for(int i=0;!mm_fdt_reserved_map(tree,pool,i,&item);i++)
 			if(pool_pieces(tree,pool,rsv,&ram,item.base,item.base+item.size,&pieces))goto out;
 		if(pieces.count>first)pools++;
 		log_debug("reusable pool %s: %"FMT_S" pieces nothing holds",fdt_get_name(tree,pool,NULL),pieces.count-first);

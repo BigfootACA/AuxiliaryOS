@@ -1868,10 +1868,14 @@ if group_selected bootmgrd;then
 		cat "$LOGDIR/efi-list.log"
 		FAILURES=$((FAILURES+1))
 	fi
-	for source in test-uefi-pci-dma test-uefi-pci-loader;do
+	for source in test-uefi-pci-dma test-uefi-pci-loader test-uefi-memory;do
 		TESTS=$((TESTS+1))
 		flags=()
-		[ "$source" != test-uefi-pci-loader ]||flags=(-fshort-wchar -I"$TOPDIR/include" -I"$TOPDIR/libs/libfdt/upstream/libfdt" -lfdt)
+		if [ "$source" != test-uefi-pci-dma ];then
+			flags+=(-ffunction-sections -fdata-sections -Wl,--gc-sections -Wno-unused-function -fshort-wchar
+				-I"$TOPDIR/include" -idirafter "$TOPDIR/include/stdc" -I"$TOPDIR/libs/libfdt/upstream/libfdt" -lfdt)
+		fi
+		[ "$source" != test-uefi-pci-loader ]||flags+=(-DUEFI_MEMORY_NO_MAIN "$TOPDIR/utils/test-uefi-memory.c")
 		if cc -Wall -Wextra -Werror "$TOPDIR/utils/$source.c" "${flags[@]}" -o "$LOGDIR/$source" \
 			>"$LOGDIR/$source.log" 2>&1&&"$LOGDIR/$source" >>"$LOGDIR/$source.log" 2>&1;then
 			say "  ok   $source"

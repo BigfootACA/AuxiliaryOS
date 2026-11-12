@@ -10,25 +10,74 @@
 #include<efi/efi_spec.h>
 #include<kernel/core/fdt.h>
 #include<kernel/core/log.h>
+#include<kernel/core/kernel.h>
 #include<kernel/firmware/efi-rt.h>
 #include<kernel/mm/memory.h>
 #include<kernel/core/sections.h>
 #include<crc.h>
 
+static bool import_memory_map(int chosen,bool stopped){
+	uint64_t address=0;
+	uint32_t size=0,stride=0,version=0,expected=0;
+	efi_boot_mem_map map={0};
+	if(fdt_getprop_u64(fdt_address,chosen,"linux,uefi-mmap-start",0,&address)||
+		fdt_getprop_u32(fdt_address,chosen,"linux,uefi-mmap-size",0,&size)||
+		fdt_getprop_u32(fdt_address,chosen,"linux,uefi-mmap-desc-size",0,&stride)||
+		fdt_getprop_u32(fdt_address,chosen,"linux,uefi-mmap-desc-ver",0,&version))return false;
+	if(!address||address>UINTN_MAX||address%_Alignof(efi_memory_descriptor)||
+		!size||size>UINTN_MAX-address||address>PHY_ADDR_MAX||size-1>PHY_ADDR_MAX-address||
+		stride<sizeof(efi_memory_descriptor)||stride%_Alignof(efi_memory_descriptor)||
+		size%stride||version!=1)return false;
+	int reserved=mm_add_phy_mem_ptr_simple("uefi-map",MEM_FIRMWARE,
+		(void*)(uintn_t)address,size,MEM_FLAG_READABLE);
+	PANIC_IF(!stopped&&reserved,"PCI DMA not stopped: cannot reserve EFI memory map (%d)",reserved);
+	uintn_t virt=mm_map_kernel_phy_mem((uintn_t)address,size,MEM_FIRMWARE,
+		(memory_map_flags){.num=MEM_FLAG_RO});
+	if(!virt){log_warn("remap EFI memory map failed");return false;}
+	map.map=(void*)virt,map.map_size=size,map.desc_size=stride,map.desc_ver=version;
+	bool populated=false;
+	efi_memory_descriptor*d,*previous;
+	FOREACH_MAP(d,&map){
+		if(!d->pages)continue;
+		populated=true;
+		uint64_t base=d->physical_start.uintn;
+		if(base%PAGE_SIZE||base>PHY_ADDR_MAX||d->pages>(PHY_ADDR_MAX-base+1)/PAGE_SIZE)return false;
+		uint64_t end=base+d->pages*PAGE_SIZE;
+		for(previous=map.map;previous<d;previous=(void*)previous+stride){
+			uint64_t low=previous->physical_start.uintn;
+			if(previous->pages&&low<end&&base<low+previous->pages*PAGE_SIZE)return false;
+		}
+	}
+	if(!populated)return false;
+	if(fdt_getprop_u32(fdt_address,chosen,"auxiliaryos,uefi-mmap-crc32",0,&expected)==0){
+		uint32_t actual=crc32(map.map,map.map_size);
+		log_debug("firmware memory map checksum: expected 0x%08x, imported 0x%08x",expected,actual);
+		if(actual!=expected){
+			log_warn("firmware memory map changed across the boot handoff");
+			if(!stopped)return false;
+		}
+	}
+	efi_rt.map=map;
+	return true;
+}
+
 void efi_runtime_fill_fdt(void){
 	int r,chosen;
 	uintn_t virt;
-	uint32_t u32=0;
 	uint64_t u64=0;
-	efi_boot_mem_map map;
 	efi_system_table*st;
 	efi_runtime_services*rt;
-	memzero(&map,sizeof(map));
 	if(unlikely(!fdt_address))return;
 	r=fdt_path_offset(fdt_address,"/chosen");
 	if(unlikely(r<0))return;
 	chosen=r;
 	uint32_t stopped=0,functions=0,disabled=0;
+	efi_rt.map_expected=fdt_getprop(fdt_address,chosen,"linux,uefi-system-table",NULL)||
+		fdt_getprop(fdt_address,chosen,"linux,uefi-mmap-start",NULL)||
+		fdt_getprop(fdt_address,chosen,"auxiliaryos,pci-dma-stopped",NULL);
+	if(!efi_rt.map_expected)return;
+	(void)fdt_getprop_u32(fdt_address,chosen,"auxiliaryos,pci-dma-stopped",0,&stopped);
+	if(stopped!=1)mm_phy_map_require_complete();
 	if(!fdt_getprop_u32(fdt_address,chosen,"auxiliaryos,pci-dma-stopped",0,&stopped)&&stopped==1&&
 		!fdt_getprop_u32(fdt_address,chosen,"auxiliaryos,pci-dma-functions",0,&functions)&&
 		!fdt_getprop_u32(fdt_address,chosen,"auxiliaryos,pci-dma-disabled",0,&disabled))
@@ -38,65 +87,44 @@ void efi_runtime_fill_fdt(void){
 		(void)fdt_getprop_u32(fdt_address,chosen,"auxiliaryos,pci-dma-failures",0,&failures);
 		log_warn("PCI DMA handoff incomplete (flags %#x): reserving EFI loader and boot-services memory",failures);
 	}
+	efi_rt.map_valid=import_memory_map(chosen,stopped==1);
+	PANIC_IF(stopped!=1&&!efi_rt.map_valid,
+		"PCI DMA not stopped: EFI memory map unavailable or invalid; cannot safely reuse DT memory");
+	if(!efi_rt.map_valid)return;
 	if(unlikely(fdt_getprop_u64(fdt_address,chosen,"linux,uefi-system-table",0,&u64)<0))return;
 	st=(void*)(uintptr_t)u64;
-	if(unlikely(fdt_getprop_u64(fdt_address,chosen,"linux,uefi-mmap-start",0,&u64)<0))return;
-	map.map=(void*)(uintptr_t)u64;
-	if(unlikely(fdt_getprop_u32(fdt_address,chosen,"linux,uefi-mmap-size",0,&u32)<0))return;
-	map.map_size=u32;
-	if(unlikely(fdt_getprop_u32(fdt_address,chosen,"linux,uefi-mmap-desc-size",0,&u32)<0))return;
-	map.desc_size=u32;
-	if(unlikely(fdt_getprop_u32(fdt_address,chosen,"linux,uefi-mmap-desc-ver",0,&u32)<0))return;
-	map.desc_ver=u32;
-	if(unlikely(!st||!map.map))return;
-	mm_add_phy_mem_ptr_simple(
+	if(unlikely(!st))return;
+	r=mm_add_phy_mem_ptr_simple(
 		"uefi-st",MEM_FIRMWARE,
 		st,sizeof(efi_system_table),
 		MEM_FLAG_READABLE
 	);
+	if(r)EDONE(log_warn("cannot reserve EFI system table (%d)",r));
 	virt=mm_map_kernel_phy_mem(
 		(uintn_t)st,sizeof(efi_system_table),MEM_FIRMWARE,
 		(memory_map_flags){.num=MEM_FLAG_READABLE}
 	);
 	if(likely(virt!=0))st=(void*)virt,rt=st->runtime_services;
 	else EDONE(log_warn("remap EFI system table failed"));
-	mm_add_phy_mem_ptr_simple(
+	if(unlikely(!efi_check_st(st)))
+		EDONE(log_warn("invalid EFI system table, skip efi runtime"));
+	if(!rt)EDONE(log_warn("missing EFI runtime services table"));
+	r=mm_add_phy_mem_ptr_simple(
 		"uefi-rt",MEM_FIRMWARE,
 		rt,sizeof(efi_runtime_services),
 		MEM_FLAG_READABLE
 	);
+	if(r)EDONE(log_warn("cannot reserve EFI runtime table (%d)",r));
 	virt=mm_map_kernel_phy_mem(
 		(uintn_t)rt,sizeof(efi_runtime_services),MEM_FIRMWARE,
 		(memory_map_flags){.num=MEM_FLAG_RO}
 	);
 	if(likely(virt!=0))rt=(void*)virt;
 	else EDONE(log_warn("remap EFI runtime services table failed"));
-	mm_add_phy_mem_ptr_simple(
-		"uefi-map",MEM_FIRMWARE,
-		map.map,map.map_size,
-		MEM_FLAG_READABLE
-	);
-	virt=mm_map_kernel_phy_mem(
-		(uintn_t)map.map,map.map_size,MEM_FIRMWARE,
-		(memory_map_flags){.num=MEM_FLAG_RO}
-	);
-	if(likely(virt!=0))map.map=(void*)virt;
-	else EDONE(log_warn("remap EFI memory map failed"));
-	if(unlikely(!efi_check_st(st)))
-		EDONE(log_warn("invalid EFI system table, skip efi runtime"));
 	if(unlikely(!efi_check_rt(rt)))
 		EDONE(log_warn("invalid EFI runtime services, skip efi runtime"));
-	if(unlikely(!map.map||map.desc_size<sizeof(efi_memory_descriptor)))
-		EDONE(log_warn("invalid EFI memory map, skip efi runtime"));
-	uint32_t expected=0;
-	if(fdt_getprop_u32(fdt_address,chosen,"auxiliaryos,uefi-mmap-crc32",0,&expected)==0){
-		uint32_t actual=crc32(map.map,map.map_size);
-		log_debug("firmware memory map checksum: expected 0x%08x, imported 0x%08x",expected,actual);
-		if(actual!=expected)log_warn("firmware memory map changed across the boot handoff");
-	}
-	memcpy(&efi_rt.map,&map,sizeof(map));
 	efi_rt.st=st,efi_rt.rt=rt;
 	return;
 	done:
-	memzero(&efi_rt,sizeof(efi_rt));
+	efi_rt.st=NULL,efi_rt.rt=NULL;
 }

@@ -79,10 +79,18 @@ void mm_scan_memory_uefi(void){
 	char*tag;
 	efi_memory_descriptor*d;
 	memory_map map;
-	if(unlikely(!efi_rt.map.map))return;
 	uint32_t stopped=0;
-	int chosen=fdt_path_offset(fdt_address,"/chosen");
+	int chosen=fdt_address?fdt_path_offset(fdt_address,"/chosen"):-1;
 	if(chosen>=0)(void)fdt_getprop_u32(fdt_address,chosen,"auxiliaryos,pci-dma-stopped",0,&stopped);
+	bool expected=efi_rt.map_expected||(chosen>=0&&
+		fdt_getprop(fdt_address,chosen,"auxiliaryos,pci-dma-stopped",NULL));
+	bool pending=expected&&stopped!=1;
+	if(pending){
+		mm_phy_map_require_complete();
+		PANIC_IF(!efi_rt.map_valid||!efi_rt.map.map,
+			"PCI DMA not stopped: EFI memory map unavailable; refusing DT memory fallback");
+	}
+	if(unlikely(!efi_rt.map.map))return;
 	FOREACH_MAP(d,&efi_rt.map){
 		if(d->pages<=0)continue;
 		dump_item(d);
@@ -92,9 +100,35 @@ void mm_scan_memory_uefi(void){
 		map.flags.num=MEM_FLAG_RWX;
 		convert_attr(d->attribute,&map.flags.bits);
 		tag="uefi-mem";
-		if(!convert_type(d->type,&map.type,&tag))continue;
+		if(!convert_type(d->type,&map.type,&tag)){
+			if(!pending)continue;
+			map.type=MEM_RESERVED;
+		}
 		if(efi_memory_keep_dma(d->type,stopped==1))map.type=MEM_RESERVED,tag="uefi-dma";
 		strncpy(map.name,tag,sizeof(map.name)-1);
-		mm_add_phy_mem(&map);
+		int r=mm_add_phy_mem(&map);
+		PANIC_IF(pending&&r,"PCI DMA not stopped: cannot import EFI memory reservation (%d)",r);
 	}
+	if(pending)mm_phy_map_sort();
+}
+
+bool mm_uefi_loader_data_range(uintn_t base,size_t size){
+	uint32_t stopped=0;
+	int chosen=fdt_address?fdt_path_offset(fdt_address,"/chosen"):-1;
+	if(chosen>=0)(void)fdt_getprop_u32(fdt_address,chosen,"auxiliaryos,pci-dma-stopped",0,&stopped);
+	if(stopped==1||!efi_rt.map_valid||!size||size>UINTN_MAX-base)return false;
+	uintn_t end=base+size;
+	while(base<end){
+		uintn_t next=base;
+		efi_memory_descriptor*d;
+		FOREACH_MAP(d,&efi_rt.map){
+			uintn_t start=d->physical_start.uintn;
+			if(d->type==efi_loader_data&&start<=base&&d->pages<=UINTN_MAX/PAGE_SIZE&&
+				d->pages*PAGE_SIZE<=UINTN_MAX-start&&start+d->pages*PAGE_SIZE>next)
+				next=start+d->pages*PAGE_SIZE;
+		}
+		if(next==base)return false;
+		base=next;
+	}
+	return true;
 }

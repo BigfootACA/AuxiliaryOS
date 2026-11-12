@@ -122,6 +122,7 @@ extern bool mm_get_phy_map_item(memory_map*item,mem_type type,size_t id);
  * on the map lock, because the scratch it sweeps into is shared.
  */
 extern size_t mm_phy_map_normalize(memory_map*ents,size_t n,size_t cap);
+extern void mm_phy_map_require_complete(void);
 #endif
 #if defined(HAVE_uintn_t)
 extern bool mm_lookup_phy_map_item(memory_map*item,uintn_t base);
@@ -184,13 +185,14 @@ extern void mm_fdt_add_hotplug_memory(void);
 extern int mm_fdt_check_initrd_range(fdt tree,uintn_t base,size_t len);
 #endif
 #if defined(HAVE_fdt)&&defined(HAVE_memory_map)
-extern bool mm_fdt_reserved_map(fdt tree,int node,int index,memory_map*item);
+extern int mm_fdt_reserved_map(fdt tree,int node,int index,memory_map*item);
 #endif
 extern void mm_fdt_alloc_reserved_memory(void);
 /* kernel/drivers/serial/ramoops-params.c: reserve a cmdline ramoops region
  * after the live physical map is built. */
 extern void ramoops_reserve_live(void);
 extern void mm_scan_memory_uefi(void);
+extern bool mm_uefi_loader_data_range(uintn_t base,size_t size);
 extern void mm_heap_init(void);
 extern void mm_mem_init(void);
 extern void mm_init(void);
@@ -198,6 +200,7 @@ extern void mm_phy_init(void);
 extern void mm_phy_map_sort(void);
 // kernel/mm/physical.c: throw the whole map away, for the uefi loader
 extern void mm_phy_map_reset(void);
+extern int mm_phy_reservation_error(int error);
 extern void mm_print_phy_map(void);
 extern void mm_mmu_init(void);
 #if defined(HAVE_device)
@@ -241,13 +244,15 @@ header_func int mm_add_phy_mem_simple(
 	memzero(&item,sizeof(item));
 	if(name)strlcpy(item.name,name,sizeof(item.name));
 	item.type=type,item.flags.num=flags;
+	/* Clamp before page rounding, including extents whose original end wraps. */
+	if(base<=PHY_ADDR_MAX&&size&&size-1>PHY_ADDR_MAX-base)size=PHY_ADDR_MAX-base+1;
 	item.base=round_down(base,PAGE_SIZE);
 	/*
 	 * Cover the page holding the last byte. Rounding the size alone loses it
 	 * when base is not page aligned, as with an initrd a bootloader placed
-	 * at 0x...800. A range that wraps gets size 0, which is rejected.
+	 * at 0x...800. Wholly unaddressable ranges are empty intersections.
 	 */
-	item.size=size>UINT64_MAX-base?0:round_up(base+size,PAGE_SIZE)-item.base;
+	item.size=!size?0:base>PHY_ADDR_MAX?PAGE_SIZE:round_up(base+size,PAGE_SIZE)-item.base;
 	return mm_add_phy_mem(&item);
 }
 
@@ -273,9 +278,8 @@ header_func int mm_add_phy_mem_range_simple(
 	uint64_t end,
 	uint32_t flags
 ){
-	if(base>=end)RET(EINVAL);
 	return mm_add_phy_mem_simple(
-		name,type,base,end-base,flags
+		name,type,base,base>=end?0:end-base,flags
 	);
 }
 

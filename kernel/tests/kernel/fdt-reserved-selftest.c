@@ -45,7 +45,7 @@ static void early_mapping(cmdline_argument*argument){
 	   !fdt_getprop(fdt_address,0,"auxiliaryos,reserved-memory-test",NULL))return;
 	if((parent=fdt_path_offset(fdt_address,"/reserved-memory"))<0)return;
 	fdt_for_each_subnode(node,fdt_address,parent){
-		if(!mm_fdt_reserved_map(fdt_address,node,0,&item)||!item.flags.bits.nomap)continue;
+		if(mm_fdt_reserved_map(fdt_address,node,0,&item)||!item.flags.bits.nomap)continue;
 		early_physical=item.base;
 #ifdef __aarch64__
 		early_fdt_remap(&item);
@@ -140,12 +140,12 @@ static int many_allocations(void){
 	for(unsigned i=0;i<64;i++){
 		snprintf(name,sizeof(name),"region-%u",i);
 		node=fdt_subnode_offset(tree,parent,name);
-		check(fdt_get_reserved_reg(tree,node,0,&base,&size)&&
+		check(!fdt_get_reserved_reg(tree,node,0,&base,&size)&&
 		      base==0x80000000+i*0x2000&&size==0x1000,
 			"resolve each independently retained dynamic reservation");
 	}
 	fdt_clear_reserved_allocs(tree);
-	check(!fdt_get_reserved_reg(tree,node,0,&base,&size),
+	check(fdt_get_reserved_reg(tree,node,0,&base,&size)==-FDT_ERR_NOTFOUND,
 		"clearing a tree releases its dynamic placements");
 	r=0;
 out:
@@ -163,17 +163,17 @@ static int reservation_mapping(void){
 	if(!tree)return ENOMEM;
 	if((node=reserved_tree(tree,2,4096))<0||
 	   fdt_setprop(tree,node,"reg",reg,sizeof(reg)))goto out;
-	check(mm_fdt_reserved_map(tree,node,0,&item)&&item.type==MEM_RESERVED&&
+	check(!mm_fdt_reserved_map(tree,node,0,&item)&&item.type==MEM_RESERVED&&
 	      item.base==0xc2000000&&item.size==2*PAGE_SIZE&&
 	      !(item.flags.num&MEM_FLAG_NOMAP),
 	      "ordinary reservation retains a cacheable linear mapping");
 	if(fdt_setprop(tree,node,"no-map",NULL,0))goto out;
-	check(mm_fdt_reserved_map(tree,node,0,&item)&&(item.flags.num&MEM_FLAG_NOMAP),
+	check(!mm_fdt_reserved_map(tree,node,0,&item)&&(item.flags.num&MEM_FLAG_NOMAP),
 	      "static no-map reservation excludes both boundary pages");
 	if(fdt_delprop(tree,node,"reg")||fdt_setprop_u64(tree,node,"size",PAGE_SIZE)||
 	   fdt_setprop(tree,node,"alloc-ranges",range,sizeof(range))||
 	   !fdt_set_reserved_alloc(tree,node,0xc2200000,PAGE_SIZE))goto out;
-	check(mm_fdt_reserved_map(tree,node,0,&item)&&item.base==0xc2200000&&
+	check(!mm_fdt_reserved_map(tree,node,0,&item)&&item.base==0xc2200000&&
 	      item.size==PAGE_SIZE&&(item.flags.num&MEM_FLAG_NOMAP),
 	      "dynamic no-map reservation retains the allocator placement");
 	if(fdt_delprop(tree,node,"alloc-ranges"))goto out;
@@ -184,7 +184,7 @@ static int reservation_mapping(void){
 	      !fdt_get_reserved_alloc(tree,node,1,NULL,NULL,NULL,NULL),
 	      "a size-only reservation can allocate from any available RAM");
 	check(fdt_set_reserved_alloc(tree,node,0xc2200000,PAGE_SIZE)&&
-	      mm_fdt_reserved_map(tree,node,0,&item)&&(item.flags.num&MEM_FLAG_NOMAP),
+	      !mm_fdt_reserved_map(tree,node,0,&item)&&(item.flags.num&MEM_FLAG_NOMAP),
 	      "size-only dynamic no-map allocations retain their mapping policy");
 	entries[0]=(memory_map){.base=0xc2000000,.size=4*PAGE_SIZE,.type=MEM_AVAILABLE,.flags.num=MEM_FLAG_RW};
 	entries[1]=(memory_map){.base=0xc2001000,.size=PAGE_SIZE,.type=MEM_RESERVED,.flags.num=MEM_FLAG_RW|MEM_FLAG_NOMAP};
@@ -268,7 +268,7 @@ static void boot_reservations(void){
 		memory_map expected,actual;
 		/* reusable pools may be given back already: reusable_claims() checks them */
 		if(fdt_getprop(fdt_address,node,"reusable",NULL))continue;
-		if(!mm_fdt_reserved_map(fdt_address,node,0,&expected)){
+		if(mm_fdt_reserved_map(fdt_address,node,0,&expected)||!expected.size){
 			check(false,"resolve boot reservation fixture placement");
 			continue;
 		}
@@ -383,22 +383,22 @@ static int reserved_selftest(void){
 		#define SET(_name,_data,_length) do{if(fdt_setprop(tree,node,_name,_data,_length))goto out;}while(0)
 		SET("size",requested+2-cells,cells*sizeof(fdt32_t));
 		SET("alloc-ranges",tuple,2*cells*sizeof(fdt32_t));
-		check(fdt_get_reserved_reg(tree,node,0,&base,&size)&&base==0xc2000000&&size==0x400000,
+		check(!fdt_get_reserved_reg(tree,node,0,&base,&size)&&base==0xc2000000&&size==0x400000,
 			"resolve a fixed allocation with the parent's cell widths");
-		check(!fdt_get_reserved_reg(tree,node,1,&base,&size)&&!base&&!size,
+		check(fdt_get_reserved_reg(tree,node,1,&base,&size)==-FDT_ERR_NOTFOUND&&!base&&!size,
 			"a single allocation has no second resource");
 		SET("alignment",requested+2-cells,cells*sizeof(fdt32_t));
-		check(fdt_get_reserved_reg(tree,node,0,&base,&size),"accept an aligned fixed range");
+		check(!fdt_get_reserved_reg(tree,node,0,&base,&size),"accept an aligned fixed range");
 		requested[1]=cpu_to_fdt32(0x400001);
 		SET("alignment",requested+2-cells,cells*sizeof(fdt32_t));
-		check(!fdt_get_reserved_reg(tree,node,0,&base,&size),"reject non-power-of-two alignment");
+		check(fdt_get_reserved_reg(tree,node,0,&base,&size)==-FDT_ERR_BADVALUE,"reject non-power-of-two alignment");
 		requested[1]=cpu_to_fdt32(0x4000000);
 		SET("alignment",requested+2-cells,cells*sizeof(fdt32_t));
-		check(!fdt_get_reserved_reg(tree,node,0,&base,&size),"reject an unaligned fixed range");
+		check(fdt_get_reserved_reg(tree,node,0,&base,&size)==-FDT_ERR_BADVALUE,"reject an unaligned fixed range");
 		if(fdt_delprop(tree,node,"alignment"))goto out;
 		requested[1]=cpu_to_fdt32(0x200000);
 		SET("size",requested+2-cells,cells*sizeof(fdt32_t));
-		check(!fdt_get_reserved_reg(tree,node,0,&base,&size),"flexible allocations require an allocator");
+		check(fdt_get_reserved_reg(tree,node,0,&base,&size)==-FDT_ERR_NOTFOUND,"flexible allocations require an allocator");
 		check(fdt_get_reserved_alloc(tree,node,0,&base,&length,&size,&alignment)&&
 		      base==0xc2000000&&length==0x400000&&size==0x200000&&!alignment,
 		      "report a flexible allocation request and its containing range");
@@ -406,29 +406,29 @@ static int reserved_selftest(void){
 		      "a single alloc-ranges tuple has no second range");
 		check(fdt_set_reserved_alloc(tree,node,0xc2200000,0x200000),
 		      "record an allocator-chosen placement");
-		check(fdt_get_reserved_reg(tree,node,0,&allocated,&size)&&
+		check(!fdt_get_reserved_reg(tree,node,0,&allocated,&size)&&
 		      allocated==0xc2200000&&size==0x200000,
 		      "reserved-memory resolution returns the allocator's placement");
 		check(!fdt_set_reserved_alloc(tree,node,0xc2f00000,0x200000),
 		      "reject a placement outside alloc-ranges");
 		SET("reg",tuple,2*cells*sizeof(fdt32_t));
-		check(fdt_get_reserved_reg(tree,node,0,&base,&size)&&base==0xc2000000&&size==0x400000,
+		check(!fdt_get_reserved_reg(tree,node,0,&base,&size)&&base==0xc2000000&&size==0x400000,
 			"static reg takes precedence over allocation properties");
 		SET("reg",tuple,sizeof(fdt32_t));
-		check(!fdt_get_reserved_reg(tree,node,0,&base,&size),"malformed reg cannot fall back to allocation properties");
+		check(fdt_get_reserved_reg(tree,node,0,&base,&size)==-FDT_ERR_BADVALUE,"malformed reg cannot fall back to allocation properties");
 		SET("reg",tuple,2*cells*sizeof(fdt32_t));
 		SET("status","disabled",sizeof("disabled"));
-		check(!fdt_get_reserved_reg(tree,node,0,&base,&size),"disabled reserved regions are ignored");
+		check(fdt_get_reserved_reg(tree,node,0,&base,&size)==-FDT_ERR_NOTFOUND,"disabled reserved regions are ignored");
 		#undef SET
 	}
 	if((node=reserved_tree(tree,2,4096))<0)goto out;
 	{
 		const fdt64_t overflow[]={cpu_to_fdt64(UINT64_MAX-4095),cpu_to_fdt64(4096)};
 		if(fdt_setprop(tree,node,"reg",overflow,sizeof(overflow)))goto out;
-		check(!fdt_get_reserved_reg(tree,node,0,&base,&size),"reject overflowing physical extents");
+		check(!fdt_get_reserved_reg(tree,node,0,&base,&size)&&!size,"skip an extent entirely above physical memory");
 		if(fdt_setprop_u64(tree,node,"size",4096)||
 		   fdt_setprop(tree,node,"alloc-ranges",overflow,sizeof(overflow))||fdt_delprop(tree,node,"reg"))goto out;
-		check(!fdt_get_reserved_reg(tree,node,0,&base,&size),"reject overflowing fixed allocations");
+		check(fdt_get_reserved_reg(tree,node,0,&base,&size)==-FDT_ERR_BADVALUE,"reject overflowing fixed allocations");
 	}
 	r=many_allocations();
 	if(!r)r=reservation_mapping();

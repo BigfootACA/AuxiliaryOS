@@ -91,6 +91,7 @@ bool initramfs_range_ok(fdt tree,uint64_t start,uint64_t size){
 	memory_map item;
 	if(!tree||!size||start>UINT64_MAX-size)return false;
 	if(start>UINTN_MAX||size>UINTN_MAX-start)return false;
+	if(!mm_check_boot_initrd((uintn_t)start,(size_t)size))return true;
 	for(;;){
 		if(!mm_lookup_phy_map_item(&item,(uintn_t)start)||!item.flags.bits.readable)return false;
 		if(item.type!=MEM_AVAILABLE&&item.type!=MEM_HEAP&&item.type!=MEM_KERNEL)

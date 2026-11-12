@@ -92,7 +92,11 @@ int fdt_getprop_u64(fdt fdt,int off,const char*name,int id,uint64_t*val){
 	if(length<0)return length;
 	if(length%sizeof(uint64_t)!=0)return -FDT_ERR_BADVALUE;
 	if(id<0||id>=length/(int)sizeof(uint64_t))return -FDT_ERR_BADOFFSET;
-	if(val)*val=fdt64_to_cpu(prop[id]);
+	if(val){
+		fdt64_t value;
+		memcpy(&value,(const uint8_t*)prop+id*sizeof(value),sizeof(value));
+		*val=fdt64_to_cpu(value);
+	}
 	return 0;
 }
 
@@ -256,52 +260,53 @@ void fdt_clear_reserved_allocs(fdt fdt){
 	}
 }
 
-bool fdt_get_reserved_reg(fdt fdt,int off,int index,uint64_t*base,uint64_t*size){
+int fdt_get_reserved_reg(fdt fdt,int off,int index,uint64_t*base,uint64_t*size){
 	const void*prop;
 	uint64_t address=0,length=0,requested=0,alignment=0;
 	struct fdt_reserved_alloc*alloc;
-	int parent,ac,sc,len;
+	int parent,ac,sc,len,item;
 	if(base)*base=0;
 	if(size)*size=0;
-	if(!fdt||off<0||index<0||!fdt_is_enabled(fdt,off))return false;
+	if(!fdt||off<0||index<0)return -FDT_ERR_BADOFFSET;
+	if(!fdt_is_enabled(fdt,off))return -FDT_ERR_NOTFOUND;
 	parent=fdt_parent_offset(fdt,off);
-	if(parent<0||parent!=fdt_path_offset(fdt,"/reserved-memory"))return false;
-	if(!fdt_is_enabled(fdt,parent))return false;
+	if(parent<0)return parent;
+	if(parent!=fdt_path_offset(fdt,"/reserved-memory"))return -FDT_ERR_BADOFFSET;
+	if(!fdt_is_enabled(fdt,parent))return -FDT_ERR_NOTFOUND;
 	ac=fdt_get_address_cells(fdt,parent);
 	sc=fdt_get_size_cells(fdt,parent);
-	if(ac<1||ac>2||sc<1||sc>2)return false;
+	if(ac<1||ac>2||sc<1||sc>2)return -FDT_ERR_BADNCELLS;
+	item=(ac+sc)*sizeof(fdt32_t);
 	prop=fdt_getprop(fdt,off,"reg",&len);
 	if(prop){
-		if(len<=0||len%((ac+sc)*(int)sizeof(fdt32_t)))return false;
-		if(!fdt_get_reg_with_parent(fdt,off,parent,index,&address,&length))return false;
+		if(len<=0||len%item)return -FDT_ERR_BADVALUE;
+		if(index>=len/item)return -FDT_ERR_NOTFOUND;
+		prop+=index*item;
+		if(!fdt_apply_cells(ac,&address,prop)||!fdt_apply_cells(sc,&length,prop+ac*sizeof(fdt32_t)))
+			return -FDT_ERR_BADVALUE;
 	}else{
-		if(len!=-FDT_ERR_NOTFOUND||index)return false;
+		if(len!=-FDT_ERR_NOTFOUND)return len;
+		if(index)return -FDT_ERR_NOTFOUND;
 		if((alloc=fdt_find_reserved_alloc(fdt,off))&&
 		   fdt_reserved_alloc_valid(fdt,off,alloc->base,alloc->size)
 		){
 			address=alloc->base;length=alloc->size;
 			goto done;
 		}
-		prop=fdt_getprop(fdt,parent,"ranges",&len);
-		if(!prop||len)return false;
-		prop=fdt_getprop(fdt,off,"size",&len);
-		if(!prop||len!=sc*(int)sizeof(fdt32_t)||!fdt_apply_cells(sc,&requested,prop))return false;
+		if(!fdt_get_reserved_alloc(fdt,off,0,&address,&length,&requested,&alignment))
+			return -FDT_ERR_BADVALUE;
 		prop=fdt_getprop(fdt,off,"alloc-ranges",&len);
-		if(!prop||len!=(ac+sc)*(int)sizeof(fdt32_t))return false;
-		if(!fdt_apply_cells(ac,&address,prop)||!fdt_apply_cells(sc,&length,prop+ac*sizeof(fdt32_t)))return false;
 		/* A range equal to the request leaves exactly one possible placement. */
-		if(length!=requested)return false;
-		prop=fdt_getprop(fdt,off,"alignment",&len);
-		if(prop){
-			if(len!=sc*(int)sizeof(fdt32_t)||!fdt_apply_cells(sc,&alignment,prop))return false;
-			if(!alignment||(alignment&(alignment-1U))||(address&(alignment-1U)))return false;
-		}else if(len!=-FDT_ERR_NOTFOUND)return false;
+		if(!prop||len!=item||length!=requested)return -FDT_ERR_NOTFOUND;
+		if(alignment&&(address&(alignment-1U)))return -FDT_ERR_BADVALUE;
 	}
 done:
-	if(!length||address>UINT64_MAX-length)return false;
+	/* Clip before adding the raw length: the original end may wrap. */
+	if(address>PHY_ADDR_MAX)length=0;
+	else if(length>PHY_ADDR_MAX-address+1)length=PHY_ADDR_MAX-address+1;
 	if(base)*base=address;
 	if(size)*size=length;
-	return true;
+	return 0;
 }
 
 bool fdt_get_ranges(fdt fdt,int off,int index,uint64_t*base,uint64_t*target,uint64_t*size){
@@ -381,7 +386,10 @@ static bool fdt_get_initrd_addr(fdt fdt,int node,const char*prop,uint64_t*out){
 	if(unlikely(!(data=fdt_getprop(fdt,node,prop,&l))))return false;
 	switch(l){
 		case sizeof(uint32_t):*out=fdt32_to_cpu(*(const fdt32_t*)data);break;
-		case sizeof(uint64_t):*out=fdt64_to_cpu(*(const fdt64_t*)data);break;
+		case sizeof(uint64_t):{
+			fdt64_t value;
+			memcpy(&value,data,sizeof(value));*out=fdt64_to_cpu(value);break;
+		}
 		default:return false;
 	}
 	return true;

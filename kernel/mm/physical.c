@@ -140,24 +140,29 @@ static void sort_events(struct sweep_event*ev,size_t n){
  * they describe the same thing and touch. The caller only ever moves
  * forwards, so the previous entry is the only candidate.
  */
-static void emit(memory_map*out,size_t*count,size_t cap,const memory_map*src,uint64_t start,uint64_t end){
+static int sweep_error;
+static int phy_map_error;
+static bool phy_map_strict;
+
+static bool emit(memory_map*out,size_t*count,size_t cap,const memory_map*src,uint64_t start,uint64_t end){
 	memory_map*prev;
-	if(unlikely(end<=start))return;
+	if(unlikely(end<=start))return true;
 	if(*count>0){
 		prev=&out[*count-1];
 		if(prev->base+prev->size==start&&may_coalesce(prev,src)){
 			prev->size=end-prev->base;
-			return;
+			return true;
 		}
 	}
 	if(unlikely(*count>=cap)){
-		WARN_ON(true);
-		return;
+		sweep_error=ENOSPC;
+		return false;
 	}
 	memcpy(&out[*count],src,sizeof(memory_map));
 	out[*count].base=start;
 	out[*count].size=end-start;
 	(*count)++;
+	return true;
 }
 
 /*
@@ -165,22 +170,30 @@ static void emit(memory_map*out,size_t*count,size_t cap,const memory_map*src,uin
  * static, because a 12 KiB frame is far past what the build allows on the
  * stack, and that makes this shared state rather than local.
  */
-static size_t sweep_locked(memory_map*ents,size_t n,size_t cap){
+static size_t sweep_locked(memory_map*ents,size_t n,size_t cap,bool checked){
 	static struct sweep_event events[MEM_MAP_MAX*2];
 	static memory_map out[MEM_MAP_MAX];
 	static bool active[MEM_MAP_MAX];
 	size_t i,e=0,count=0;
 	uint64_t prev_addr=0;
+	sweep_error=0;
 	if(unlikely(!ents||n==0))return 0;
 	if(unlikely(n>MEM_MAP_MAX)){
+		sweep_error=ENOSPC;
+		if(checked)return 0;
 		WARN_ON(true);
 		n=MEM_MAP_MAX;
 	}
+	cap=MIN(cap,MEM_MAP_MAX);
 	for(i=0;i<n;i++){
 		active[i]=false;
 		// a zero sized range describes nothing and takes part in nothing
 		if(ents[i].size==0)continue;
 		events[e++]=(struct sweep_event){.addr=ents[i].base,.index=i,.open=true};
+		if(unlikely(ents[i].base>UINT64_MAX-ents[i].size)){
+			sweep_error=ERANGE;
+			if(checked)return 0;
+		}
 		events[e++]=(struct sweep_event){
 			.addr=ents[i].base+ents[i].size,
 			.index=i,
@@ -215,8 +228,10 @@ static size_t sweep_locked(memory_map*ents,size_t n,size_t cap){
 				if(best==MEM_MAP_MAX||pri>=best_pri)
 					best=k,best_pri=pri;
 			}
-			if(best!=MEM_MAP_MAX)
-				emit(out,&count,cap,&ents[best],prev_addr,addr);
+			if(best!=MEM_MAP_MAX&&!emit(out,&count,cap,&ents[best],prev_addr,addr)){
+				if(checked)return 0;
+				WARN_ON(true);
+			}
 		}
 		// every event at this address, then move on
 		while(i<e&&events[i].addr==addr){
@@ -232,7 +247,7 @@ static size_t sweep_locked(memory_map*ents,size_t n,size_t cap){
 size_t mm_phy_map_normalize(memory_map*ents,size_t n,size_t cap){
 	size_t r;
 	spinlock_lock(&map_lock);
-	r=sweep_locked(ents,n,cap);
+	r=sweep_locked(ents,n,cap,false);
 	spinlock_unlock(&map_lock);
 	return r;
 }
@@ -241,8 +256,19 @@ size_t mm_phy_map_normalize(memory_map*ents,size_t n,size_t cap){
 
 // map_lock must be held
 static void normalize_locked(void){
-	phy_map_count=sweep_locked(phy_map,phy_map_count,MEM_MAP_MAX);
+	phy_map_count=sweep_locked(phy_map,phy_map_count,MEM_MAP_MAX,phy_map_strict);
+	if(sweep_error)phy_map_error=sweep_error;
+	PANIC_IF(phy_map_strict&&sweep_error,
+		"PCI DMA not stopped: physical memory map normalization failed (%d)",sweep_error);
 	phy_map_dirty=false;
+}
+
+void mm_phy_map_require_complete(void){
+	spinlock_lock(&map_lock);
+	phy_map_strict=true;
+	PANIC_IF(phy_map_error,"PCI DMA not stopped: earlier physical memory reservation failed (%d)",phy_map_error);
+	normalize_locked();
+	spinlock_unlock(&map_lock);
 }
 
 // map_lock must be held
@@ -263,6 +289,8 @@ void mm_phy_map_reset(void){
 	mm_inventory_write_begin();
 	phy_map_count=0;
 	phy_map_dirty=false;
+	phy_map_error=0;
+	phy_map_strict=false;
 	mem_map_initialized=false;
 	mm_inventory_write_end();
 	spinlock_unlock(&map_lock);
@@ -385,6 +413,8 @@ static int register_phy_mem(memory_map*item,bool update_mmu){
 	 */
 	if(unlikely(phy_map_count>=MEM_MAP_MAX)&&phy_map_dirty)normalize_locked();
 	if(unlikely(phy_map_count>=MEM_MAP_MAX)){
+		phy_map_error=ENOSPC;
+		PANIC_IF(phy_map_strict,"PCI DMA not stopped: physical memory reservation table full");
 		spinlock_unlock(&map_lock);
 		log_error(
 			"physical memory map is full, dropping %s at 0x%"FMT_H64,
@@ -488,17 +518,29 @@ int mm_map_reservation_prepare(mm_map_reserver reserver){
 	RET(r);
 }
 
+int mm_phy_reservation_error(int error){
+	spinlock_lock(&map_lock);
+	if(!mem_map_initialized){
+		phy_map_error=error;
+		PANIC_IF(phy_map_strict,"PCI DMA not stopped: physical memory reservation failed (%d)",error);
+	}
+	spinlock_unlock(&map_lock);
+	RET(error);
+}
+
 int mm_add_phy_mem(memory_map*item){
-	if(unlikely(!item))RET(EINVAL);
-	if(unlikely(item->size<=0))RET(EINVAL);
-	if(unlikely(item->base%PAGE_SIZE!=0))RET(EINVAL);
-	if(unlikely(item->size%PAGE_SIZE!=0))RET(EINVAL);
-	if(unlikely(!item->name[0]))RET(EINVAL);
-	if(unlikely(item->type<=MEM_UNKNOWN))RET(EINVAL);
-	if(unlikely(item->type>=MEM_LAST))RET(EINVAL);
-	if(WARN_ON(item->base>PHY_ADDR_MAX))RET(EINVAL);
-	// also catches a size that wraps or runs off the top of the address space
-	if(WARN_ON(item->size>PHY_ADDR_MAX-item->base))RET(EINVAL);
+	if(unlikely(!item||!item->size||!item->name[0]||
+		item->type<=MEM_UNKNOWN||item->type>=MEM_LAST))return mm_phy_reservation_error(EINVAL);
+	/* An empty intersection with addressable memory needs no reservation. */
+	if(item->base>PHY_ADDR_MAX)return 0;
+	if(unlikely(item->base%PAGE_SIZE))return mm_phy_reservation_error(EINVAL);
+	memory_map clamped;
+	if(item->size-1>PHY_ADDR_MAX-item->base){
+		clamped=*item;
+		clamped.size=PHY_ADDR_MAX-item->base+1;
+		item=&clamped;
+	}
+	if(unlikely(item->size%PAGE_SIZE))return mm_phy_reservation_error(EINVAL);
 	if(item->type!=MEM_HEAP&&item->type!=MEM_KERNEL)
 		return register_phy_mem(item,true);
 	/* RAM preparation can allocate; never retain map_lock or an inventory writer here. */
@@ -512,6 +554,7 @@ int mm_add_phy_mem(memory_map*item){
 	}
 	if(!r)r=register_phy_mem(item,false);
 	mutex_unlock(&ram_registration_lock);
+	if(r)return mm_phy_reservation_error(r);
 	RET(r);
 }
 
@@ -576,6 +619,7 @@ static void mm_add_devices(void){
 
 static uintn_t boot_initrd_base;
 static size_t boot_initrd_size;
+static bool boot_initrd_retained;
 
 static void mm_reserve_boot_initrd(void){
 	void*address;
@@ -584,18 +628,23 @@ static void mm_reserve_boot_initrd(void){
 	uint64_t end,at;
 	memory_map item;
 	int r;
+	boot_initrd_base=0,boot_initrd_size=0,boot_initrd_retained=false;
 	if(!fdt_get_initrd(fdt_address,&address,&size))return;
 	base=(uintn_t)address;
 	if((r=mm_fdt_check_initrd_range(fdt_address,base,size)))goto reject;
 	end=round_up((uint64_t)base+size,PAGE_SIZE);
+	bool retained=mm_uefi_loader_data_range(round_down(base,PAGE_SIZE),end-round_down(base,PAGE_SIZE));
 	for(at=round_down(base,PAGE_SIZE);at<end;at=item.base+item.size){
 		if(!mm_lookup_phy_map_item(&item,at)){r=ERANGE;goto reject;}
 		/* The map already contains kernel, FDT, firmware and device ranges. */
-		if(item.type!=MEM_AVAILABLE||!item.flags.bits.readable){r=EACCES;goto reject;}
+		bool allowed=retained?item.type==MEM_RESERVED&&!strcmp(item.name,"uefi-dma"):
+			item.type==MEM_AVAILABLE;
+		if(!allowed||!item.flags.bits.readable||item.flags.bits.nomap){r=EACCES;goto reject;}
 	}
-	r=mm_add_phy_mem_simple("initramfs",MEM_KERNEL,base,size,MEM_FLAG_READABLE);
+	r=mm_add_phy_mem_simple("initramfs",retained?MEM_RESERVED:MEM_KERNEL,base,size,MEM_FLAG_READABLE);
 	if(r)goto reject;
 	boot_initrd_base=base,boot_initrd_size=size;
+	boot_initrd_retained=retained;
 	return;
 reject:
 	log_error("reject linux,initrd physical range at 0x%"FMT_HN", %zu bytes: %s",
@@ -607,26 +656,31 @@ int mm_check_boot_initrd(uintn_t base,size_t size){
 	if(!base||!size)return EINVAL;
 	if(size>UINTN_MAX-base||base>PHY_ADDR_MAX||size-1>PHY_ADDR_MAX-base)return ERANGE;
 	if(base!=boot_initrd_base||size!=boot_initrd_size)return EACCES;
-	if(!mm_lookup_phy_map_item(&item,base)||item.type!=MEM_KERNEL||
+	if(!mm_lookup_phy_map_item(&item,base)||item.type!=(boot_initrd_retained?MEM_RESERVED:MEM_KERNEL)||
 	   strcmp(item.name,"initramfs")||!item.flags.bits.readable||
+	   item.flags.bits.nomap||
 	   (uint64_t)base+size>item.base+item.size)return EACCES;
 	return 0;
 }
 
 void mm_phy_init(void){
 	if(mem_map_initialized)return;
+	int r;
 	mm_scan_memory_fdt();
 	mm_scan_memory_uefi();
-	mm_add_phy_mem_ptr_simple(
+	r=mm_add_phy_mem_ptr_simple(
 		"kernel",MEM_KERNEL,image_phy_start,
 		(uintn_t)&kernel_end-(uintn_t)&kernel_start,
 		MEM_FLAG_RWX
 	);
-	if(fdt_phy_address)mm_add_phy_mem_ptr_simple(
-		"fdt",MEM_KERNEL,fdt_phy_address,
-		fdt_totalsize(fdt_address),
-		MEM_FLAG_READABLE
-	);
+	if(r)log_error("cannot reserve kernel memory (%d)",r);
+	if(fdt_phy_address){
+		r=mm_add_phy_mem_ptr_simple(
+			"fdt",MEM_KERNEL,fdt_phy_address,
+			fdt_totalsize(fdt_address),MEM_FLAG_READABLE
+		);
+		if(r)log_error("cannot reserve FDT memory (%d)",r);
+	}
 	mm_add_devices();
 	mm_add_phy_mem_range_simple("nullptr",MEM_RESERVED,0,PAGE_SIZE,0);
 	mm_reserve_boot_initrd();

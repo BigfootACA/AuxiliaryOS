@@ -261,11 +261,11 @@ int ramoops_resolve_region(device*dev,uint64_t*physical,uint64_t*total){
 	if(tree&&fdt_parent_offset(tree,node)==fdt_path_offset(tree,"/reserved-memory")){
 		/* a ramoops node in /reserved-memory is its own pool */
 		if(node==dev->of.node&&(r=of_reserved_memory_claim(&dev->of)))return r;
-		if(!fdt_get_reserved_reg(tree,node,0,physical,total)){
+		if(fdt_get_reserved_reg(tree,node,0,physical,total)){
 			if(fdt_get_reserved_alloc(tree,node,0,NULL,NULL,NULL,NULL))return EPROBE_DEFER;
 			return ENODEV;
 		}
-		if(fdt_get_reserved_reg(tree,node,1,NULL,NULL))return EINVAL;
+		if(!*total||fdt_get_reserved_reg(tree,node,1,NULL,NULL)!=-FDT_ERR_NOTFOUND)return EINVAL;
 		return 0;
 	}
 	if((r=of_address_to_resource(&dev->of,0,physical,total)))return r;

@@ -60,7 +60,7 @@ static bool mm_fdt_is_initrd_reservation(uint64_t start,uint64_t end,uint64_t ba
 
 int mm_fdt_check_initrd_range(fdt tree,uintn_t start,size_t size){
 	uint64_t base,len,end,at;
-	int parent,node,count;
+	int parent,node,count,ret;
 	bool has_ram,initrd_reserved=false;
 	if(!start||!size)return EINVAL;
 	if(size>UINTN_MAX-start||start>PHY_ADDR_MAX||size-1>PHY_ADDR_MAX-start)return ERANGE;
@@ -89,10 +89,13 @@ int mm_fdt_check_initrd_range(fdt tree,uintn_t start,size_t size){
 		initrd_reserved=true;
 	}
 	parent=fdt_path_offset(tree,"/reserved-memory");
-	if(parent>=0)fdt_for_each_subnode(node,tree,parent)
-		for(int i=0;fdt_get_reserved_reg(tree,node,i,&base,&len);i++)
+	if(parent<0)return parent==-FDT_ERR_NOTFOUND?0:EINVAL;
+	fdt_for_each_subnode(node,tree,parent){
+		for(int i=0;!(ret=fdt_get_reserved_reg(tree,node,i,&base,&len));i++)
 			if(mm_fdt_initrd_overlap(start,end,base,len))return EACCES;
-	return 0;
+		if(ret!=-FDT_ERR_NOTFOUND)return EINVAL;
+	}
+	return node==-FDT_ERR_NOTFOUND?0:EINVAL;
 }
 
 static void mm_fdt_add_fdt_reserved(fdt fdt){
@@ -109,13 +112,14 @@ static void mm_fdt_add_fdt_reserved(fdt fdt){
 	for(int i=0;i<fdt_num_mem_rsv(fdt);i++){
 		addr=0,size=0;
 		if(fdt_get_mem_rsv(fdt,i,&addr,&size)<0)continue;
+		/* Empty firmware reservations describe no memory. */
 		if(unlikely(size==0))continue;
 		/* The initrd is reserved explicitly after the FDT memory map is built. */
 		if(has_initrd&&mm_fdt_is_initrd_reservation(initrd_start,initrd_end,addr,size))continue;
 		if(
 			mm_lookup_phy_map_item(&item,addr)&&
 			item.type==MEM_KERNEL&&
-			item.base<=addr&&item.base+item.size>=addr+size
+			item.base<=addr&&addr-item.base<item.size&&size<=item.size-(addr-item.base)
 		)continue;
 		ret=mm_add_phy_mem_simple(
 			"fdt-rsv",MEM_RESERVED,addr,size,
@@ -138,17 +142,18 @@ static uint32_t mm_fdt_reserved_flags(fdt tree,int node){
 	return MEM_FLAG_RW|(fdt_getprop(tree,node,"no-map",NULL)?MEM_FLAG_NOMAP:0);
 }
 
-bool mm_fdt_reserved_map(fdt tree,int node,int index,memory_map*item){
+int mm_fdt_reserved_map(fdt tree,int node,int index,memory_map*item){
 	uint64_t addr,size;
-	if(!item||!fdt_get_reserved_reg(tree,node,index,&addr,&size))return false;
-	if(addr+size>UINT64_MAX-(PAGE_SIZE-1U))return false;
+	int ret;
+	if(!item)return -FDT_ERR_BADVALUE;
 	memzero(item,sizeof(*item));
+	if((ret=fdt_get_reserved_reg(tree,node,index,&addr,&size))||!size)return ret;
 	strlcpy(item->name,"fdt-rsv-reg",sizeof(item->name));
 	item->type=MEM_RESERVED;
 	item->base=round_down(addr,PAGE_SIZE);
 	item->size=round_up(addr+size,PAGE_SIZE)-item->base;
 	item->flags.num=mm_fdt_reserved_flags(tree,node);
-	return true;
+	return 0;
 }
 
 bool mm_fdt_range_nomap(uintn_t base,size_t size){
@@ -157,7 +162,7 @@ bool mm_fdt_range_nomap(uintn_t base,size_t size){
 	if(!size||size>UINTN_MAX-base||!fdt_address||fdt_check_header(fdt_address))return false;
 	if((parent=fdt_path_offset(fdt_address,"/reserved-memory"))<0)return false;
 	fdt_for_each_subnode(node,fdt_address,parent)
-		for(int index=0;mm_fdt_reserved_map(fdt_address,node,index,&item);index++)
+		for(int index=0;!mm_fdt_reserved_map(fdt_address,node,index,&item);index++)
 			if(item.flags.bits.nomap&&item.base<base+size&&item.base+item.size>base)return true;
 	return false;
 }
@@ -169,8 +174,9 @@ static int mm_fdt_reserve_region(int index,uint64_t addr,uint64_t size,uint32_t 
 	if(
 		mm_lookup_phy_map_item(&item,addr)&&
 		item.type==MEM_KERNEL&&
-		item.base<=addr&&item.base+item.size>=addr+size
-	)return EEXIST;
+		item.base<=addr&&addr-item.base<item.size&&size<=item.size-(addr-item.base)
+	)/* Already protected by a kernel reservation; no insertion was lost. */
+		return EEXIST;
 	ret=mm_add_phy_mem_simple(
 		"fdt-rsv-reg",MEM_RESERVED,addr,size,
 		flags
@@ -189,13 +195,23 @@ static int mm_fdt_reserve_region(int index,uint64_t addr,uint64_t size,uint32_t 
 }
 
 static void mm_fdt_add_reserved_region(fdt fdt){
-	int rsv,r,i;
+	int rsv,r,i,ret;
 	memory_map item;
-	if((rsv=fdt_path_offset(fdt,"/reserved-memory"))<0)return;
-	if((r=fdt_first_subnode(fdt,rsv))>=0)do{
-		for(i=0;mm_fdt_reserved_map(fdt,r,i,&item);i++)
-			(void)mm_fdt_reserve_region(i,item.base,item.size,item.flags.num);
-	}while((r=fdt_next_subnode(fdt,r))>=0);
+	rsv=fdt_path_offset(fdt,"/reserved-memory");
+	if(rsv>=0){
+		fdt_for_each_subnode(r,fdt,rsv){
+			for(i=0;!(ret=mm_fdt_reserved_map(fdt,r,i,&item));i++)
+				if(item.size)(void)mm_fdt_reserve_region(i,item.base,item.size,item.flags.num);
+			if(ret==-FDT_ERR_NOTFOUND)continue;
+			log_warn("invalid reserved-memory node %d: %s",r,fdt_strerror(ret));
+			(void)mm_phy_reservation_error(EINVAL);
+		}
+		ret=r;
+	}else ret=rsv;
+	if(ret!=-FDT_ERR_NOTFOUND){
+		log_warn("cannot scan reserved-memory: %s",fdt_strerror(ret));
+		(void)mm_phy_reservation_error(EINVAL);
+	}
 }
 
 static bool mm_fdt_alloc_range(uint64_t start,uint64_t length,uint64_t size,uint64_t align,uint64_t*base){

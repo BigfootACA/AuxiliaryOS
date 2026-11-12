@@ -2,6 +2,7 @@
 
 #include"description-private.h"
 #include<kernel/mm/mmio.h>
+#include<string.h>
 #if defined(__aarch64__)
 #include<kernel/soc/cpu.h>
 #include"../../soc/intc/gic-v3/gic-v3-internal.h"
@@ -90,8 +91,11 @@ static int describe_mbi(device*dev,acpi_description_builder*builder){
 		}
 	}
 	if(!ranges||length<(int)(2*sizeof(*ranges))||!alias)return 0;
-	if(alias_length==sizeof(fdt64_t))object.gic_msi.base=fdt64_to_cpu(*(const fdt64_t*)alias);
-	else if(alias_length==sizeof(fdt32_t))object.gic_msi.base=fdt32_to_cpu(*alias);
+	if(alias_length==sizeof(fdt64_t)){
+		fdt64_t value;
+		memcpy(&value,alias,sizeof(value));
+		object.gic_msi.base=fdt64_to_cpu(value);
+	}else if(alias_length==sizeof(fdt32_t))object.gic_msi.base=fdt32_to_cpu(*alias);
 	else return ENOTSUP;
 	object.gic_msi.first=(uint16_t)fdt32_to_cpu(ranges[0]);
 	object.gic_msi.count=(uint16_t)fdt32_to_cpu(ranges[1]);
