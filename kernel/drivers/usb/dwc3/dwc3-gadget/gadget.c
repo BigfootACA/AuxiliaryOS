@@ -161,6 +161,7 @@ static int dwc3_restart_locked(dwc3_gadget*g){
 	spinlock_lock(&g->event_lock);
 	count=dwc3_readl(g,DWC3_GEVNTCOUNT(0))&DWC3_GEVNTCOUNT_MASK;
 	if(count)dwc3_writel(g,DWC3_GEVNTCOUNT(0),count);
+	dwc3_setup_event_moderation(g);
 	g->event_pos=0;g->event_count=0;
 	__atomic_store_n(&g->event_pending,false,__ATOMIC_RELEASE);
 	__atomic_store_n(&g->event_fault,false,__ATOMIC_RELEASE);

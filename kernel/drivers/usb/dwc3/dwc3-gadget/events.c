@@ -416,6 +416,21 @@ static void dwc3_unmask_event_interrupt(dwc3_gadget*g){
 	dwc3_writel(g,DWC3_GEVNTSIZ(0),DWC3_GEVNTSIZ_SIZE(DWC3_EVENT_BUFFER_SIZE));
 }
 
+static bool dwc3_needs_event_moderation(const dwc3_gadget *g)
+{
+	/* STAR 9000961433: the event mask is ineffective on DWC_usb3 3.00a. */
+	return dwc3_classic(g) && g->revision == 0x300aU &&
+	       dwc3_offset_valid(g, DWC3_DEV_IMOD(0));
+}
+
+void dwc3_setup_event_moderation(dwc3_gadget *g)
+{
+	if (!dwc3_needs_event_moderation(g))
+		return;
+	dwc3_writel(g, DWC3_DEV_IMOD(0), DWC3_IMOD_INTERVAL);
+	dwc3_writel(g, DWC3_GEVNTCOUNT(0), DWC3_GEVNTCOUNT_EHB);
+}
+
 static bool dwc3_capture_events_locked(dwc3_gadget *g)
 {
 	unsigned int count, amount;
@@ -521,6 +536,10 @@ static int dwc3_event_worker(void *argument)
 				if (!g->stopping &&
 				    !__atomic_load_n(&g->event_stopping, __ATOMIC_ACQUIRE)) {
 					dwc3_unmask_event_interrupt(g);
+					if (ready && dwc3_needs_event_moderation(g)) {
+						dwc3_writel(g, DWC3_GEVNTCOUNT(0), DWC3_GEVNTCOUNT_EHB);
+						dwc3_writel(g, DWC3_DEV_IMOD(0), DWC3_IMOD_INTERVAL);
+					}
 					/* A pending event may not produce another IRQ edge. */
 					captured = dwc3_capture_events_locked(g);
 				}

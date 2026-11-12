@@ -57,6 +57,7 @@
 #define DWC3_DGCMD                        0xc714U
 #define DWC3_DALEPENA                     0xc720U
 #define DWC3_DCFG1                        0xc740U
+#define DWC3_DEV_IMOD(n)                   (0xca00U+(n)*4U)
 #define DWC3_GTXFIFOSIZ(n)                (0xc300U+(n)*4U)
 #define DWC3_DEP_BASE(n)                  (0xc800U+(n)*0x10U)
 #define DWC3_DEPCMDPAR2(n)                (DWC3_DEP_BASE(n)+0x00U)
@@ -90,6 +91,7 @@
 #define DWC3_GEVNTSIZ_SIZE(v)             ((v)&0xffffU)
 #define DWC3_GEVNTCOUNT_MASK              0xfffcU
 #define DWC3_GEVNTCOUNT_EHB               BIT(31)
+#define DWC3_IMOD_INTERVAL                1U
 
 #define DWC3_DCFG_SPEED_MASK              7U
 #define DWC3_DCFG_HIGHSPEED               0U
@@ -458,6 +460,7 @@ extern uint32_t dwc3_readl(const dwc3_gadget*g,unsigned offset);
 extern void dwc3_writel(dwc3_gadget*g,unsigned offset,uint32_t value);
 extern bool dwc3_valid_id(uint32_t id);
 extern bool dwc3_classic(const dwc3_gadget*g);
+extern void dwc3_setup_event_moderation(dwc3_gadget*g);
 extern bool dwc3_revision_at_least(const dwc3_gadget*g,uint32_t revision);
 extern bool dwc3_gadget_of_bool(device*dev,const char*name);
 extern void dwc3_clear_tx_fifos_locked(dwc3_gadget*g);

@@ -56,6 +56,7 @@ int dwc3_gadget_activate(dwc3_gadget*g){
 	dev_verbose(g->dev,"DWC3 gadget activation: endpoints configured, register interrupt");
 	if((r=dwc3_start_event_worker(g))!=0)goto fail;
 	flags=spinlock_lock_irqsave(&g->lock);
+	dwc3_setup_event_moderation(g);
 	dwc3_writel(g,DWC3_DEVTEN,dwc3_event_enable_mask(g));
 	if((r=irq_register(g->irq,dwc3_irq_handler,g,g->name))==0)
 		g->irq_registered=true;

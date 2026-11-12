@@ -9,14 +9,16 @@
 struct event_fixture {
 	dwc3_gadget gadget;
 	struct device dev;
-	uint32_t registers[(DWC3_DCFG1 + 4) / 4];
+	uint32_t registers[(DWC3_DEV_IMOD(0) + 4) / 4];
 	uint32_t buffer[DWC3_EVENT_BUFFER_SIZE / 4];
 	uint32_t cache[DWC3_EVENT_BUFFER_SIZE / 4];
 	fdt tree;
 	uint8_t tree_data[1024];
 	unsigned int acknowledged;
+	unsigned int rearmed;
 	bool after_ack;
 	bool after_unmask;
+	bool after_ehb;
 };
 
 static struct event_fixture *retained;
@@ -28,6 +30,14 @@ static void event_write(dwc3_gadget *g, unsigned int offset, uint32_t value)
 	uint32_t *count = &fixture->registers[DWC3_GEVNTCOUNT(0) / 4];
 
 	if (offset == DWC3_GEVNTCOUNT(0)) {
+		if (value & DWC3_GEVNTCOUNT_EHB) {
+			fixture->rearmed++;
+			if (fixture->after_ehb) {
+				fixture->after_ehb = false;
+				*count += 4;
+			}
+		}
+		value &= DWC3_GEVNTCOUNT_MASK;
 		*count -= MIN(*count, value);
 		fixture->acknowledged += value;
 		if (fixture->after_ack) {
@@ -52,6 +62,21 @@ static void check(bool good, const char *message)
 		failed++;
 		log_error("FAIL: %s", message);
 	}
+}
+
+static void setup_event_moderation(struct event_fixture *fixture)
+{
+	dwc3_gadget *g = &fixture->gadget;
+
+	g->snpsid = 0x5533300aU;
+	g->revision = 0x290aU;
+	dwc3_setup_event_moderation(g);
+	check(!fixture->rearmed && !dwc3_readl(g, DWC3_DEV_IMOD(0)),
+	      "unaffected revisions leave interrupt moderation untouched");
+	g->revision = 0x300aU;
+	dwc3_setup_event_moderation(g);
+	check(fixture->rearmed == 1 && dwc3_readl(g, DWC3_DEV_IMOD(0)) == 1U,
+	      "affected revision starts with a rearmed moderated interrupt");
 }
 
 static bool wait_for_position(dwc3_gadget *g, unsigned int position)
@@ -200,23 +225,26 @@ static int dwc3_events_selftest(void)
 	spinlock_init(&g->event_lock);
 	g->event_ready = (completion)completion_initiator("dwc3-event-test");
 	g->write_reg = event_write;
-	fixture->buffer[0] = fixture->buffer[1] = fixture->buffer[2] = 1;
+	setup_event_moderation(fixture);
+	for (unsigned int i = 0; i < 4; i++)
+		fixture->buffer[i] = 1;
 	fixture->after_ack = fixture->after_unmask = true;
+	fixture->after_ehb = true;
 	fixture->registers[DWC3_GEVNTCOUNT(0) / 4] = 4;
 	check(dwc3_irq_handler(0, g), "capture the first event with the native IRQ callback");
 	r = dwc3_start_event_worker(g);
 	check(!r, "start the native DWC3 event worker");
 	if (r)
 		goto out;
-	check(wait_for_position(g, 12),
-	      "drain events arriving after acknowledgement and unmask without another IRQ");
+	check(wait_for_position(g, 16),
+	      "drain events arriving during ack and rearm without another IRQ");
 	r = dwc3_stop_event_worker(g);
 	check(!r && !g->event_worker, "stop and join the waiting native worker");
 	if (!r) {
-		check(!fixture->registers[DWC3_GEVNTCOUNT(0) / 4] && fixture->acknowledged == 12,
+		check(!fixture->registers[DWC3_GEVNTCOUNT(0) / 4] && fixture->acknowledged == 16,
 		      "acknowledge each late event exactly once");
-		check(g->event_pos == 12 && !g->event_count && !g->event_pending,
-		      "retire all three events without an uncaptured cache pass");
+		check(g->event_pos == 16 && !g->event_count && !g->event_pending && fixture->rearmed == 3,
+		      "retire all four events and rearm each time the worker unmasks");
 	}
 	if (!r)
 		r = setup_payload(fixture);
