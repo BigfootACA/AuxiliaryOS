@@ -572,10 +572,18 @@ check-acpi-dt-dump:
 	CC="$(HOSTCC)" bash utils/acpi-dt-dump.sh "$$work/input.dtb" "$$work/tables" &&\
 	test -s "$$work/tables/DSDT.aml"
 
+check-acpi-usb:
+	@mkdir -p "$(O)"
+	@work=$$(mktemp -d "$(O)/acpi-usb-check.XXXXXX");\
+	trap 'rm -rf "$$work"' EXIT;\
+	dtc -I dts -O dtb -o "$$work/input.dtb" utils/fixtures/acpi-usb.dts &&\
+	CC="$(HOSTCC)" bash utils/acpi-dt-dump.sh "$$work/input.dtb" "$$work/tables" &&\
+	python3 utils/check-acpi-usb.py "$$work/tables"
+
 cloc:
 	cloc include kernel user libc utils
 
-.PHONY: all clean qemu cloc check-acpi-dt-dump
+.PHONY: all clean qemu cloc check-acpi-dt-dump check-acpi-usb
 .FORCE:
 
 initramfs.cpio: $(O)/initramfs.cpio

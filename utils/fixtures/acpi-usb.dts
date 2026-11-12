@@ -1,0 +1,29 @@
+/dts-v1/;
+
+/ {
+	compatible = "qcom,sdm845";
+	#address-cells = <2>;
+	#size-cells = <2>;
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+		cpu@0 {
+			device_type = "cpu";
+			compatible = "arm,armv8";
+			reg = <0>;
+		};
+	};
+
+	usb@a600000 {
+		compatible = "snps,dwc3";
+		reg = <0 0x0a600000 0 0xcd00>;
+		maximum-speed = "high-speed";
+	};
+
+	usb@a800000 {
+		compatible = "snps,dwc3";
+		reg = <0 0x0a800000 0 0xcd00>;
+		dr_mode = "host";
+	};
+};
