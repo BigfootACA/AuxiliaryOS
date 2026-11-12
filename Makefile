@@ -564,10 +564,18 @@ clean:
 	@rm -f $(O)/include/config.h
 	@rm -f $(O)/compile_commands.json
 
+check-acpi-dt-dump:
+	@mkdir -p "$(O)"
+	@work=$$(mktemp -d "$(O)/acpi-dt-check.XXXXXX");\
+	trap 'rm -rf "$$work"' EXIT;\
+	dtc -I dts -O dtb -o "$$work/input.dtb" utils/kvm-linux/guest.dts &&\
+	CC="$(HOSTCC)" bash utils/acpi-dt-dump.sh "$$work/input.dtb" "$$work/tables" &&\
+	test -s "$$work/tables/DSDT.aml"
+
 cloc:
 	cloc include kernel user libc utils
 
-.PHONY: all clean qemu cloc
+.PHONY: all clean qemu cloc check-acpi-dt-dump
 .FORCE:
 
 initramfs.cpio: $(O)/initramfs.cpio
