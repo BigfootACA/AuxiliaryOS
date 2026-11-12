@@ -486,6 +486,11 @@ static void usb_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
 	for(size_t i=0;i<usb_count;i++){
 		uint64_t base,size;
 		int node=usb_nodes[i];
+		int speed_length;
+		const char *speed = fdt_getprop(context->fdt, node, "maximum-speed", &speed_length);
+		bool super_speed_capable = !speed ||
+			(speed_length >= (int)sizeof("super-speed") &&
+			 !strncmp(speed, "super-speed", sizeof("super-speed") - 1));
 		if(usb_is_wrapper(context->fdt,node))continue;
 		if(acpi_dt_get_reg(context->fdt,node,0,&base,&size)){
 			acpi_dt_warn("%s has no reg; not recorded as a debug port",fdt_get_name(context->fdt,node,NULL));
@@ -508,7 +513,7 @@ static void usb_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
 		port.name=acpi_namespace_lookup(&context->namespace,node);
 		if(!port.name)port.name=DBG2_NO_NAMESPACE_OBJECT;
 		acpi_dt_dbg2_record(&context->dbg2,&port);
-		if(port.oem_data){
+		if (port.oem_data && super_speed_capable) {
 			super_speed[super_speed_count]=port;
 			super_speed[super_speed_count++].oem_data=&usb_debug_oem[2+(base==USB_PRIMARY_BASE?0:1)];
 		}
