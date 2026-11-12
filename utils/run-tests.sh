@@ -309,6 +309,10 @@ group_matches_case(){
 	return 1
 }
 
+expected_atomic_sleep_warnings(){
+	python3 "$TOPDIR/utils/atomic-warning-check.py" "$1" "${CONFIG_DEBUG_ATOMIC_SLEEP:-n}"
+}
+
 group_runs_case(){
 	local name="$1"
 	group_matches_case "$name"&&return 0
@@ -769,18 +773,12 @@ run_case(){
 		'PANIC|Unhandled CPU Exception|recursive exception|Alloc mmu table failed' \
 		"$log")
 	warnings=$(grep -c 'Unexpected kernel behavior' "$log")
-	expected_sleep_warnings=0
-	# The file-fault selftest deliberately triggers this detector once while
-	# checking that its backend refuses to block under the mm lock.
-	if [ "${CONFIG_DEBUG_ATOMIC_SLEEP:-n}" = y ]&&
-		grep -q 'real user file fault sleep/handoff/resumption verified' "$log";then
-		local sleep_warnings
-		sleep_warnings=$(grep -cF \
-			'WARNING: Unexpected kernel behavior: might_sleep called from atomic context' \
-			"$log")
-		[ "$sleep_warnings" = 1 ]&&expected_sleep_warnings=1
+	if expected_sleep_warnings=$(expected_atomic_sleep_warnings "$log");then
+		warnings=$((warnings-expected_sleep_warnings))
+	else
+		# Missing, misplaced, or unexpected detector output is itself a failure.
+		warnings=$((warnings+1))
 	fi
-	warnings=$((warnings-expected_sleep_warnings))
 	# any suite reporting a non zero failure count fails it too
 	bad_suites=$(grep -cE 'self test done: [0-9]+ passed, [1-9][0-9]* failed' "$log")
 	bad_suites=$((bad_suites+$(grep -cE '(^|[^[:alnum:]_])FAIL:' "$log")))
@@ -1191,6 +1189,11 @@ run_uefi_case(){
 		'PANIC|Unhandled CPU Exception|recursive exception|Alloc mmu table failed' \
 		"$log")
 	warnings=$(grep -ac 'Unexpected kernel behavior' "$log")
+	if expected_sleep_warnings=$(expected_atomic_sleep_warnings "$log");then
+		warnings=$((warnings-expected_sleep_warnings))
+	else
+		warnings=$((warnings+1))
+	fi
 	bad_suites=$(grep -acE 'self test done: [0-9]+ passed, [1-9][0-9]* failed' "$log")
 	bad_suites=$((bad_suites+$(grep -acE "$FAILURE_LABEL_PATTERN" "$log")))
 	zero_suites=$(grep -acE \
