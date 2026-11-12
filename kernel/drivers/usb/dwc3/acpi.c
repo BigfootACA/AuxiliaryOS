@@ -415,9 +415,13 @@ static void usb_add_role(aml_bytes*device,const char*name,uint64_t address,bool 
 	aml_bytes_free(&role);
 }
 
+static bool usb_is_wrapper(const void *fdt, int node);
+
 static void usb_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t index){
 	/* Legacy glue is represented by its child controller. */
 	if(!fdt_node_check_compatible(context->fdt,node,USB_VENDOR_GLUE))return;
+	if (usb_is_wrapper(context->fdt, node))
+		return;
 	index=usb_claimed++;
 	aml_bytes device,registers,host_interrupts,function_interrupts;
 	char name[5];

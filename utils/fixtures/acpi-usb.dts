@@ -16,14 +16,37 @@
 	};
 
 	usb@a600000 {
-		compatible = "snps,dwc3";
-		reg = <0 0x0a600000 0 0xcd00>;
-		maximum-speed = "high-speed";
+		compatible = "qcom,sdm845-dwc3", "qcom,dwc3";
+		reg = <0 0x0a6f8800 0 0x400>;
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+		clocks = <&gcc 141>;
+		clock-names = "core";
+		usb@a600000 {
+			compatible = "snps,dwc3";
+			reg = <0 0x0a600000 0 0xcd00>;
+			maximum-speed = "high-speed";
+		};
 	};
 
 	usb@a800000 {
-		compatible = "snps,dwc3";
-		reg = <0 0x0a800000 0 0xcd00>;
-		dr_mode = "host";
+		compatible = "qcom,dwc-usb3-msm";
+		reg = <0 0x0a800000 0 0xf8c00>;
+		reg-names = "core_base";
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+		usb@a800000 {
+			compatible = "snps,dwc3";
+			reg = <0 0x0a800000 0 0xcd00>;
+			usb-core-id = <1>;
+			dr_mode = "host";
+		};
+	};
+
+	gcc: clock-controller {
+		compatible = "qcom,gcc-sdm845";
+		#clock-cells = <1>;
 	};
 };
