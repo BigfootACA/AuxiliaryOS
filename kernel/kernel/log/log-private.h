@@ -22,6 +22,17 @@ extern void log_test_set_irq_hook(unsigned stage,void(*hook)(void*),void*data);
 #if defined(CONFIG_FULL_SELFTEST) && CONFIG_FULL_SELFTEST
 extern void log_test_fill_records(size_t count,size_t bytes);
 extern bool log_test_write(log_level level,const char*str,size_t len);
+enum log_test_replay_stage{
+	LOG_TEST_REPLAY_GET,LOG_TEST_REPLAY_CALLBACK,LOG_TEST_REPLAY_RESULT,
+	LOG_TEST_REPLAY_DETACHED,LOG_TEST_REPLAY_TIMEOUT,
+	LOG_TEST_REPLAY_WAIT,
+};
+extern void log_test_set_replay_hook(log_backend**slot,
+	void(*hook)(unsigned,const char*,int,void*),void*data);
+extern void log_test_replay_window(log_backend**slot,unsigned stage,const char*line,int result);
+extern void log_test_replay_padding(const char*before,const char*after);
+extern void log_test_evict_padding(void);
+extern int log_test_reset_replay(log_backend**slot);
 #endif
 
 #endif

@@ -18,6 +18,8 @@ typedef ssize_t(*serial_write)(device*dev,bool nonblock,uint8_t*str,size_t len,u
 /* Log callbacks must not wait for locks, rendering or hardware progress. */
 typedef ssize_t(*serial_log_write)(device*dev,const char*str,size_t len);
 typedef uint64_t(*serial_log_dropped)(device*dev);
+typedef log_backend**(*serial_log_replay_slot)(device*dev);
+typedef void(*serial_log_replay_wake_cb)(device*dev);
 typedef int(*serial_data_rx_wait)(device*dev,bool nonblock);
 typedef void(*serial_data_rx_cancel)(device*dev);
 typedef int(*serial_data_tx_wait)(device*dev,bool nonblock);
@@ -55,6 +57,8 @@ struct serial_driver{
 	serial_write write;
 	serial_log_write log_write;
 	serial_log_dropped log_dropped;
+	serial_log_replay_slot log_replay_slot;
+	serial_log_replay_wake_cb log_replay_wake;
 	serial_data_rx_wait rx_wait;
 	serial_data_rx_wait rx_event_wait;
 	serial_data_rx_cancel rx_event_cancel;
@@ -75,10 +79,20 @@ extern int serial_logger_register(device*dev,log_level level);
 extern int serial_logger_register_locked(device*dev,log_level level);
 #endif
 extern int serial_logger_unregister(device*dev);
-extern int serial_logger_unregister_locked(device*dev);
+/* Caller pins backing; asynchronous console drains run without serial locks. */
 extern int serial_call_drain(device*dev);
 extern int serial_call_drain_locked(device*dev);
 extern void serial_drain_all(void);
+#if CONFIG_FULL_SELFTEST
+typedef struct serial_drain_test_hook{
+	void(*callback)(device*dev,void*data);
+	void*data;
+	device*target;
+}serial_drain_test_hook;
+extern void serial_drain_test_set_hook(const serial_drain_test_hook*hook);
+extern void serial_drain_test_remove_hook(void);
+extern unsigned serial_drain_test_active(void);
+#endif
 /* Caller pins the device and driver backing; this helper takes no dev->lock, including during DEVICE_REMOVING. */
 /* Cancellation only wakes RX waiters; drain them before reclaiming the backing. */
 extern int serial_call_rx_cancel(device*dev);

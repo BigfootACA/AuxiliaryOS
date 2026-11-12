@@ -36,16 +36,38 @@ extern log_backend*log_register_flush_cb(const char*name,log_level level,log_flu
  * matters for consoles whose output latency is proportional to its length.
  */
 extern log_backend*log_register_flush_cb_no_replay(const char*name,log_level level,log_flush_cb cb,void*data);
+/*
+ * Publish a worker cursor in slot. The slot must outlive unregister/reset.
+ * Acquisition and removal share the registry lock; teardown clears the slot
+ * and waits for acquired readers, including callbacks. Never copy its pointer
+ * into a replay call. Concurrent replay calls on a slot return -EBUSY.
+ */
+extern log_backend*log_register_flush_cb_async(const char*name,log_level level,
+	log_flush_cb cb,void(*wake)(void*),void*data,log_backend**slot);
 #endif
 #if defined(HAVE_uint64_t)
 extern void log_feature_disable(uint64_t feature);
 extern void log_feature_enable(uint64_t feature);
 #endif
 extern void log_backend_reflush(log_backend*backend);
+/* Return 1 when advanced, 0 when caught up, or a negative errno. */
+extern int log_backend_replay_one(log_backend**slot);
+#if defined(HAVE_bool)
+extern bool log_backend_replay_pending(log_backend**slot);
+#endif
+/* Sleepable cursor drain, bounded per backend; atomic/panic callers only queue. */
+extern int log_backend_drain(log_backend**slot);
+/* Teardown may sleep; do not call it from a backend callback or under locks. */
 extern int log_unregister_flush_cb(log_backend*backend);
 extern int log_unregister_flush_cb_by_name(const char*name);
 extern void log_flush_all(void);
-/* Wait until every currently buffered record has reached its backend. */
+/*
+ * Deliver currently buffered records to synchronous backends and, when
+ * sleepable, wait for asynchronous cursors (log_drain_timeout_ms per backend,
+ * default 1000 ms). A stalled console produces a rate-limited synchronous WARN.
+ * Atomic/panic callers only guarantee queueing for asynchronous backends.
+ * Call without locks when waiting for asynchronous delivery is required.
+ */
 extern void log_flush_sync(void);
 // kernel/kernel/log.c: discard the whole buffer
 extern void log_reset(void);

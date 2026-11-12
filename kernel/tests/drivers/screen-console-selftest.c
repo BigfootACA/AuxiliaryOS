@@ -11,10 +11,13 @@
 #include<kernel/time/timer.h>
 #include<kernel/tty/serial.h>
 #include<kernel/interaction/display/display.h>
-#include<stdio.h>
-#include<stdlib.h>
-#include<string.h>
+#include"../../drivers/base/bus-private.h"
+#include"../../drivers/serial/screen-private.h"
 #include"../../kernel/log/log-private.h"
+#include<stdlib.h>
+#include<stdio.h>
+#include<string.h>
+#include<list.h>
 
 typedef struct screen_console_test{
 	display_device display;
@@ -28,6 +31,151 @@ typedef struct screen_console_test{
 	uint32_t pixels[320*240];
 }screen_console_test;
 
+#if CONFIG_FULL_SELFTEST
+typedef struct screen_hook_test{
+	device*console,*drain_target,*drain_other;
+	completion drain_entered,drain_release,drain_remove_done;
+	completion drain_race_started,drain_race_finished;
+	void*drain_data;
+	unsigned drain_invalid,drain_target_calls,drain_other_calls;
+	uint32_t drain_selection;
+	bool drain_race_stop,drain_blocking;
+}screen_hook_test;
+
+static void screen_hook_drain_hook(device*dev,void*arg){
+	screen_hook_test*t=arg;
+	if(!arg||!t->drain_data){__atomic_add_fetch(&t->drain_invalid,1,__ATOMIC_RELAXED);return;}
+	if(dev==t->drain_other){__atomic_add_fetch(&t->drain_other_calls,1,__ATOMIC_RELAXED);return;}
+	if(dev!=t->drain_target){__atomic_add_fetch(&t->drain_invalid,1,__ATOMIC_RELAXED);return;}
+	uint32_t expected=0;
+	if(!__atomic_compare_exchange_n(&t->drain_selection,&expected,1,false,
+		__ATOMIC_ACQ_REL,__ATOMIC_RELAXED))return;
+	__atomic_add_fetch(&t->drain_target_calls,1,__ATOMIC_RELAXED);
+	if(t->drain_blocking){
+		complete(&t->drain_entered);
+		(void)wait_for_completion(&t->drain_release);
+	}
+}
+static int screen_hook_drain_worker(void*arg){
+	screen_hook_test*t=arg;
+	complete(&t->drain_race_started);
+	while(!__atomic_load_n(&t->drain_race_stop,__ATOMIC_ACQUIRE)){
+		(void)serial_call_drain(t->drain_other);
+		(void)serial_call_drain(t->drain_target);
+		(void)serial_call_drain(t->drain_other);
+		task_yield();
+	}
+	complete(&t->drain_race_finished);
+	return 0;
+}
+static int screen_hook_remove_worker(void*arg){
+	screen_hook_test*t=arg;
+	serial_drain_test_remove_hook();
+	complete(&t->drain_remove_done);
+	return 0;
+}
+static log_backend**screen_hook_replay_slot(device*dev){
+	static log_backend*slot;
+	(void)dev;
+	return &slot;
+}
+static int screen_hook_drain(device*dev){
+	(void)dev;
+	return 0;
+}
+static int screen_drain_hook_selftest(void){
+	serial_driver driver={
+		.driver={.id="screen-drain-hook-test",.name="Drain hook fixture",
+			.type=DRIVER_SERIAL},
+		.log_replay_slot=screen_hook_replay_slot,
+		.tx_drain=screen_hook_drain,
+	};
+	device*target=zalloc(sizeof(*target)),*other=zalloc(sizeof(*other));
+	screen_hook_test t={.drain_target=target,.drain_other=other,.drain_data=&t};
+	const serial_drain_test_hook hook={.callback=screen_hook_drain_hook,
+		.data=&t,.target=target};
+	task*worker=NULL,*remover=NULL;
+	unsigned passed=0,failed=0;
+	int r=0;
+	#define hook_check(c,m) do{if(c)passed++;else{failed++;log_error("FAIL: %s",m);}}while(0)
+	if(!target||!other){r=ENOMEM;goto out;}
+	*target=(device){.driver=&driver.driver,.data=&t,.status=DEVICE_STARTED};
+	*other=(device){.driver=&driver.driver,.data=&t,.status=DEVICE_STARTED};
+	completion_init(&t.drain_race_started,"drain-hook-started");
+	completion_init(&t.drain_race_finished,"drain-hook-finished");
+	completion_init(&t.drain_entered,"drain-hook-entered");
+	completion_init(&t.drain_release,"drain-hook-release");
+	completion_init(&t.drain_remove_done,"drain-hook-remove-done");
+	worker=task_create_kernel_ex("screen-drain-hook",screen_hook_drain_worker,&t,
+		TASK_PRIORITY_DEFAULT,false);
+	if(!worker){r=ENOMEM;goto out;}
+	if((r=task_start(worker))){task_free(worker);worker=NULL;goto out;}
+	hook_check(!wait_for_completion_timeout(&t.drain_race_started,5000),
+		"concurrent drain calls start");
+	t.drain_blocking=true;
+	serial_drain_test_set_hook(&hook);
+	hook_check(!wait_for_completion_timeout(&t.drain_entered,5000),
+		"active target hook reaches its lifetime rendezvous");
+	remover=task_create_kernel_ex("screen-drain-hook-remove",screen_hook_remove_worker,
+		&t,TASK_PRIORITY_DEFAULT,false);
+	if(!remover){r=ENOMEM;goto out;}
+	if((r=task_start(remover))){task_free(remover);remover=NULL;goto out;}
+	hook_check(wait_for_completion_timeout(&t.drain_remove_done,1),
+		"hook removal waits for the active callback");
+	complete(&t.drain_release);
+	hook_check(!wait_for_completion_timeout(&t.drain_remove_done,5000),
+		"hook removal completes after callback quiescence");
+	hook_check(!task_join(remover,NULL),"join hook remover");
+	remover=NULL;
+	t.drain_blocking=false;
+	for(unsigned round=0;round<32;round++){
+		unsigned before_target=__atomic_load_n(&t.drain_target_calls,__ATOMIC_ACQUIRE);
+		unsigned before_other=__atomic_load_n(&t.drain_other_calls,__ATOMIC_ACQUIRE);
+		unsigned before_invalid=__atomic_load_n(&t.drain_invalid,__ATOMIC_ACQUIRE);
+		uint64_t deadline=timer_read_milliseconds()+1000;
+		__atomic_store_n(&t.drain_selection,0,__ATOMIC_RELEASE);
+		serial_drain_test_set_hook(&hook);
+		while(__atomic_load_n(&t.drain_target_calls,__ATOMIC_ACQUIRE)==before_target &&
+			timer_read_milliseconds()<deadline)task_yield();
+		serial_drain_test_remove_hook();
+		(void)serial_call_drain(target);
+		hook_check(__atomic_load_n(&t.drain_target_calls,__ATOMIC_ACQUIRE)==before_target+1,
+			"removed hook is not called after its registration clears");
+		hook_check(__atomic_load_n(&t.drain_invalid,__ATOMIC_ACQUIRE)==before_invalid,
+			"every round preserves immutable hook data");
+		hook_check(__atomic_load_n(&t.drain_other_calls,__ATOMIC_ACQUIRE)==before_other,
+			"every round excludes the non-target device");
+	}
+	__atomic_store_n(&t.drain_race_stop,true,__ATOMIC_RELEASE);
+	hook_check(!wait_for_completion_timeout(&t.drain_race_finished,5000),
+		"concurrent drain calls stop");
+	hook_check(!task_join(worker,NULL),"join concurrent drain callers");
+	worker=NULL;
+	hook_check(!t.drain_invalid&&!t.drain_other_calls&&t.drain_target_calls,
+		"hook dispatch keeps immutable data and target-scoped calls stable");
+	hook_check(!serial_drain_test_active(),
+		"removed hook is quiescent before data is reused");
+out:
+	__atomic_store_n(&t.drain_race_stop,true,__ATOMIC_RELEASE);
+	complete_all(&t.drain_release);
+	serial_drain_test_remove_hook();
+	complete_all(&t.drain_race_finished);
+	if(worker)(void)task_join(worker,NULL);
+	if(remover)(void)task_join(remover,NULL);
+	free(target);free(other);
+	log_info("screen drain hook lifetime self test: %u passed, %u failed",
+		passed,failed);
+	return r?:failed?EIO:0;
+	#undef hook_check
+}
+#endif
+
+#if CONFIG_FULL_SELFTEST
+REGISTER_DRIVER_SELFTEST(
+	screen_drain_hook,"screen-drain-hook","Drain hook lifetime races",
+	screen_drain_hook_selftest,SELFTEST_DEFAULT
+);
+#endif
 static int screen_console_flush(device*dev,const area*dirty){
 	screen_console_test*f=dev->data;
 	(void)dirty;
@@ -207,3 +355,599 @@ REGISTER_DRIVER_SELFTEST(
 	screen_console,"screen-console","Deferred framebuffer console",
 	screen_console_selftest,SELFTEST_DEFAULT
 );
+
+typedef struct screen_replay_test{
+	device*console;
+	log_backend**slot,*loaded;
+	completion paused,release,refused,delivered,timeout,detached,removed,waiting;
+	completion drain_entered,drain_release;
+	device*drain_device;
+	completion drain_race_entered,drain_race_release,drain_race_started,drain_race_finished;
+	device*drain_race_target,*drain_race_other;
+	bool drain_race_stop;
+	unsigned drain_race_invalid,drain_race_target_calls,drain_race_other_calls;
+	uint32_t drain_race_selection;
+	void*drain_race_data;
+	bool pause_get,pause_callback,pause_after_first,contend,locked,empty,finished,reset;
+	uintn_t flags;
+	const char*first,*second;
+	unsigned order[4],accepted,lost_events;
+	uint64_t offered_lost,accepted_lost;
+	int removal;
+	unsigned operation,warnings,async_warnings;
+	bool wait_atomic,append_wait;
+	uint64_t elapsed;
+}screen_replay_test;
+
+static void screen_replay_drain_hook(device*dev,void*arg){
+	screen_replay_test*t=arg;
+	if(!arg||!t->drain_race_data){
+		__atomic_add_fetch(&t->drain_race_invalid,1,__ATOMIC_RELAXED);
+		return;
+	}
+	if(dev==t->drain_device&&
+		__atomic_exchange_n(&t->drain_device,NULL,__ATOMIC_ACQ_REL)){
+		complete(&t->drain_entered);
+		(void)wait_for_completion(&t->drain_release);
+		return;
+	}
+	if(dev==t->drain_race_other){
+		__atomic_add_fetch(&t->drain_race_other_calls,1,__ATOMIC_RELAXED);
+		return;
+	}
+	if(dev==t->drain_race_target){
+		uint32_t expected=0;
+		if(t->drain_race_data&&
+			__atomic_compare_exchange_n(&t->drain_race_selection,&expected,1,false,
+				__ATOMIC_ACQ_REL,__ATOMIC_RELAXED)){
+			__atomic_add_fetch(&t->drain_race_target_calls,1,__ATOMIC_RELAXED);
+			complete(&t->drain_race_entered);
+		}
+		return;
+	}
+	__atomic_add_fetch(&t->drain_race_invalid,1,__ATOMIC_RELAXED);
+}
+
+static void screen_replay_hook(unsigned stage,const char*line,int result,void*arg){
+	screen_replay_test*t=arg;
+	if(stage==LOG_TEST_REPLAY_GET&&__atomic_load_n(t->slot,__ATOMIC_ACQUIRE)&&
+		__atomic_exchange_n(&t->pause_get,false,__ATOMIC_ACQ_REL)){
+		/* Model the old load-to-get window; acquisition must reload the slot. */
+		t->loaded=__atomic_load_n(t->slot,__ATOMIC_ACQUIRE);
+		complete(&t->paused);
+		(void)wait_for_completion(&t->release);
+	}
+	if(stage==LOG_TEST_REPLAY_DETACHED){complete(&t->detached);return;}
+	if(stage==LOG_TEST_REPLAY_WAIT){
+		t->wait_atomic=!irq_enabled()||cpu_get_current()->atomic_depth;
+		if(__atomic_exchange_n(&t->append_wait,false,__ATOMIC_ACQ_REL))
+			log_printf_buffered_for_test(LOG_INFO,"%s",t->second);
+		complete(&t->waiting);
+		return;
+	}
+	if(stage==LOG_TEST_REPLAY_TIMEOUT&&result==ETIMEDOUT){complete(&t->timeout);return;}
+	if(!line)return;
+	if(stage==LOG_TEST_REPLAY_CALLBACK&&strstr(line,"drain timed out"))t->async_warnings++;
+	bool first=t->first&&strstr(line,t->first),second=t->second&&strstr(line,t->second);
+	const char*loss=strstr(line,"screen log: ");
+	if(stage==LOG_TEST_REPLAY_CALLBACK){
+		if(first&&__atomic_exchange_n(&t->pause_callback,false,__ATOMIC_ACQ_REL)){
+			complete(&t->paused);
+			(void)wait_for_completion(&t->release);
+		}
+		if(t->contend&&(first||loss)){
+			t->flags=screen_console_test_lock(t->console,&t->empty);
+			t->locked=true;
+		}
+		return;
+	}
+	if(stage!=LOG_TEST_REPLAY_RESULT)return;
+	bool refused=false;
+	if(t->locked){
+		screen_console_test_unlock(t->console,t->flags);
+		t->locked=false,t->contend=false;
+		if(loss)t->pause_get=true;
+		refused=result==-EAGAIN;
+	}
+	if(loss){
+		uint64_t count=0;
+		for(loss+=strlen("screen log: ");*loss>='0'&&*loss<='9';loss++)
+			count=count*10+(uint64_t)(*loss-'0');
+		t->offered_lost=count;
+		if(result>0){
+			t->accepted_lost=count,t->lost_events++;
+			complete(&t->delivered);
+		}
+	}
+	if(refused)complete(&t->refused);
+	if(result>0&&(first||second)){
+		if(t->accepted<ARRAY_SIZE(t->order))t->order[t->accepted]=second?1:0;
+		t->accepted++;
+		if(first&&t->pause_after_first){t->pause_after_first=false;t->pause_get=true;}
+		if(second||!t->second)complete(&t->delivered);
+	}
+}
+
+static void screen_replay_reinit(screen_replay_test*t){
+	completion_reinit(&t->paused);
+	completion_reinit(&t->release);
+	completion_reinit(&t->refused);
+	completion_reinit(&t->delivered);
+	completion_reinit(&t->timeout);
+	completion_reinit(&t->detached);
+	completion_reinit(&t->removed);
+	completion_reinit(&t->waiting);
+	completion_reinit(&t->drain_entered);
+	completion_reinit(&t->drain_release);
+	t->drain_device=NULL;
+}
+
+static bool screen_replay_warning(log_level level,const char*line,size_t len,void*arg){
+	screen_replay_test*t=arg;
+	(void)len;
+	if(level==LOG_WARNING&&strstr(line,t->console->id)&&strstr(line,"drain timed out"))t->warnings++;
+	return true;
+}
+
+static int screen_replay_sync(void*arg){
+	screen_replay_test*t=arg;
+	uint64_t start=timer_read_milliseconds();
+	t->removal=0;
+	if(t->operation==1)t->removal=serial_logger_unregister(t->console);
+	else if(t->operation==2)serial_drain_all();
+	else{
+		log_flush_sync();
+		if(!t->operation)t->removal=serial_logger_unregister(t->console);
+	}
+	t->elapsed=timer_read_milliseconds()-start;
+	__atomic_store_n(&t->finished,true,__ATOMIC_RELEASE);
+	complete(&t->removed);
+	return 0;
+}
+
+static int screen_replay_remove(void*arg){
+	screen_replay_test*t=arg;
+	t->removal=t->reset?log_test_reset_replay(t->slot):
+		log_unregister_flush_cb_by_name(t->console->id);
+	__atomic_store_n(&t->finished,true,__ATOMIC_RELEASE);
+	complete(&t->removed);
+	return 0;
+}
+
+typedef struct screen_drain_device{
+	device*dev;
+	completion done;
+	unsigned drained,reclaimed;
+	int result;
+	bool finished;
+}screen_drain_device;
+
+static log_backend**screen_drain_replay_slot(device*dev){
+	static log_backend*slot;
+	(void)dev;
+	return &slot;
+}
+
+static int screen_drain_neighbor(device*dev){
+	screen_drain_device*t=dev->data;
+	t->drained++;
+	return 0;
+}
+
+static int screen_drain_reclaim(device*dev){
+	screen_drain_device*t=dev->data;
+	__atomic_add_fetch(&t->reclaimed,1,__ATOMIC_RELEASE);
+	return 0;
+}
+
+static const serial_driver screen_drain_driver={
+	.driver={.id="screen-drain-test",.name="Drain lifetime fixture",.type=DRIVER_SERIAL,.remove=screen_drain_reclaim},
+	.log_replay_slot=screen_drain_replay_slot,
+	.tx_drain=screen_drain_neighbor,
+};
+
+static int screen_drain_race_worker(void*arg){
+	screen_replay_test*t=arg;
+	complete(&t->drain_race_started);
+	while(!__atomic_load_n(&t->drain_race_stop,__ATOMIC_ACQUIRE)){
+		(void)serial_call_drain(t->drain_race_other);
+		(void)serial_call_drain(t->drain_race_target);
+		(void)serial_call_drain(t->drain_race_other);
+		task_yield();
+	}
+	complete(&t->drain_race_finished);
+	return 0;
+}
+
+static int screen_drain_unregister(void*arg){
+	screen_drain_device*t=arg;
+	t->result=device_unregister(t->dev);
+	if(!t->result){
+		/* Retain the caller-owned allocation, but poison reclaimed backing. */
+		if(t->dev->driver->data_size)memset(t->dev->data,0xa5,t->dev->driver->data_size);
+		__atomic_add_fetch(&t->reclaimed,1,__ATOMIC_RELEASE);
+	}
+	__atomic_store_n(&t->finished,true,__ATOMIC_RELEASE);
+	complete(&t->done);
+	return 0;
+}
+
+static int screen_replay_selftest(void){
+	screen_console_test*f=zalloc(sizeof(*f));
+	const driver*drv=driver_find_by_id("screen-vconsole");
+	const serial_driver*serial=(const serial_driver*)drv;
+	screen_replay_test t={.first="replay-worker-A"};
+	serial_drain_test_hook hook={.callback=screen_replay_drain_hook,
+		.data=&t};
+	log_state before,after,overwritten;
+	task*remover=NULL;
+	task*unregisterers[2]={0};
+	task*drain_race_thread=NULL;
+	screen_drain_device draining[3]={0};
+	device*console=NULL;
+	log_backend*warning=NULL;
+	unsigned passed=0,failed=0;
+	bool initialized=false,probed=false,listed=false;
+	bool publisher_paused=false;
+	int r=0,cleanup;
+	#define check(c,m) do{if(c)passed++;else{failed++;log_error("FAIL: %s",m);}}while(0)
+	#define await(c,m) do{if(wait_for_completion_timeout(&(c),5000)){check(false,m);goto out;}check(true,m);}while(0)
+	if(!f)return ENOMEM;
+	completion_init(&f->flushed,"replay-flush");
+	completion_init(&f->stalled,"replay-stall");
+	completion_init(&f->release,"replay-render-release");
+	completion_init(&t.paused,"replay-paused");
+	completion_init(&t.release,"replay-release");
+	completion_init(&t.refused,"replay-refused");
+	completion_init(&t.delivered,"replay-delivered");
+	completion_init(&t.timeout,"replay-timeout");
+	completion_init(&t.detached,"replay-detached");
+	completion_init(&t.removed,"replay-removed");
+	completion_init(&t.waiting,"replay-waiting");
+	completion_init(&t.drain_entered,"replay-drain-entered");
+	completion_init(&t.drain_release,"replay-drain-release");
+	completion_init(&t.drain_race_entered,"replay-drain-race-entered");
+	completion_init(&t.drain_race_release,"replay-drain-race-release");
+	completion_init(&t.drain_race_started,"replay-drain-race-started");
+	completion_init(&t.drain_race_finished,"replay-drain-race-finished");
+	for(unsigned i=0;i<ARRAY_SIZE(draining);i++)completion_init(&draining[i].done,"drain-unregistered");
+	if(!drv){r=ENODEV;goto out;}
+	f->parent=(device){.driver=&screen_console_display.driver,.data=f,.status=DEVICE_STARTED};
+	strcpy(f->parent.id,"screen-replay-test-display");
+	f->mode=(display_mode){.width=320,.height=240,.stride=1280,
+		.buffer_length=sizeof(f->pixels),.format=FORMAT_RGBA8888};
+	if((r=display_device_init_private(&f->display,&f->parent,f->pixels,sizeof(f->pixels),&f->mode,1,0)))goto out;
+	initialized=true;
+	if(!(console=device_create_by_driver(drv))){r=ENOMEM;goto out;}
+	console->parent=&f->parent;
+	strcpy(console->id,"screen-replay-test");
+	if((r=drv->probe(console)))goto out;
+	probed=true;
+	console->status=DEVICE_STARTED;
+	hook.target=console;
+	t.console=console,t.slot=serial->log_replay_slot(console);
+	t.drain_race_target=draining[2].dev;
+	t.drain_race_other=console;
+	t.drain_race_data=&t;
+	log_test_set_replay_hook(t.slot,screen_replay_hook,&t);
+
+	log_clear();
+	log_printf_buffered_for_test(LOG_INFO,"%s",t.first);
+	t.contend=true;
+	if((r=serial_logger_register(console,LOG_INFO)))goto out;
+	await(t.refused,"real worker encounters console lock contention");
+	check(t.empty,"the contended console queue is empty");
+	await(t.timeout,"blocked worker reaches its retry timeout");
+	await(t.delivered,"worker delivers the record after the timeout");
+	check(t.accepted==1&&!serial->log_dropped(console),"retry delivers exactly once without a permanent drop");
+	check(!serial_logger_unregister(console),"detach after timeout regression");
+
+	screen_replay_reinit(&t);
+	t.accepted=t.lost_events=0,t.second="replay-worker-B",t.pause_after_first=true;
+	log_test_replay_padding(t.first,t.second);
+	log_state_get(&before);
+	if((r=serial_logger_register(console,LOG_INFO)))goto out;
+	await(t.paused,"worker consumes A and pauses before wrap padding");
+	log_test_evict_padding();
+	log_state_get(&after);
+	check(after.oldest_sequence==before.next_sequence-1,"eviction retains B immediately after padding");
+	complete(&t.release);
+	await(t.delivered,"worker delivers B after padding eviction");
+	check(t.accepted==2&&t.order[0]==0&&t.order[1]==1&&!t.lost_events,
+		"padding eviction preserves order and exactly-once delivery without a loss marker");
+
+	screen_replay_reinit(&t);
+	t.pause_get=true;
+	log_printf_buffered_for_test(LOG_INFO,"replay-worker-life");
+	serial->log_replay_wake(console);
+	await(t.paused,"worker pauses between a published pointer snapshot and acquisition");
+	check(t.loaded&&!log_unregister_flush_cb(t.loaded),"unregister frees the unacquired snapshot");
+	check(!__atomic_load_n(t.slot,__ATOMIC_ACQUIRE),"unregister clears the published cursor");
+	completion_reinit(&f->flushed);
+	complete(&t.release);
+	check(serial_print(console,"L")==1,"queue output after cursor teardown");
+	await(f->flushed,"worker reloads the cleared slot and continues normal output");
+
+	for(unsigned reset=0;reset<2;reset++){
+		screen_replay_reinit(&t);
+		t.first="replay-worker-life",t.second=NULL,t.pause_callback=true;
+		t.finished=false,t.reset=reset!=0;
+		log_clear();
+		log_printf_buffered_for_test(LOG_INFO,"%s",t.first);
+		if((r=serial_logger_register(console,LOG_INFO)))goto out;
+		await(t.paused,"real worker holds a reference across its callback");
+		check(log_backend_replay_one(t.slot)==-EBUSY,"serialize concurrent replay consumers");
+		remover=task_create_kernel_ex("replay-unregister",screen_replay_remove,&t,TASK_PRIORITY_DEFAULT,false);
+		if(!remover){r=ENOMEM;goto out;}
+		if((r=task_start(remover))){task_free(remover);remover=NULL;goto out;}
+		await(t.detached,"teardown unpublishes before waiting for the callback");
+		check(!__atomic_load_n(t.slot,__ATOMIC_ACQUIRE)&&!__atomic_load_n(&t.finished,__ATOMIC_ACQUIRE),
+			"unregister/reset cannot finish while the acquired callback is paused");
+		complete(&t.release);
+		await(t.removed,"teardown finishes after the callback releases its reference");
+		check(!task_join(remover,NULL)&&!t.removal,"join unregister/reset after the reader exits");
+		remover=NULL;
+	}
+
+	screen_replay_reinit(&t);
+	t.first=t.second=NULL,t.pause_get=true,t.contend=true,t.lost_events=0;
+	log_clear();
+	log_state_get(&before);
+	if((r=serial_logger_register(console,LOG_INFO)))goto out;
+	log_test_fill_records(400,512);
+	serial->log_replay_wake(console);
+	await(t.paused,"worker pauses before the first overwrite loss report");
+	log_state_get(&after);
+	complete(&t.release);
+	await(t.refused,"real console refuses the first loss delivery");
+	check(t.offered_lost==after.oldest_sequence-before.next_sequence,
+		"first refused loss report equals the independently observed sequence gap");
+	/* The refusal arms another pre-get pause after the real retry wait. */
+	await(t.paused,"worker pauses before retrying its loss report");
+	log_test_fill_records(100,512);
+	log_state_get(&overwritten);
+	check(overwritten.oldest_sequence>after.oldest_sequence,"more records are overwritten before retry");
+	complete(&t.release);
+	await(t.delivered,"worker accepts the retried loss report");
+	check(t.lost_events==1&&t.accepted_lost==overwritten.oldest_sequence-before.next_sequence,
+		"retry reports the exact combined sequence gap once");
+	check(!serial_logger_unregister(console),"detach before synchronous boundary tests");
+
+	/* Each operation starts with the real worker blocked before cursor acquisition. */
+	for(unsigned operation=0;operation<3;operation++){
+		screen_replay_reinit(&t);
+		t.first="replay-sync-marker",t.second=NULL,t.accepted=0,t.pause_get=true;
+		t.finished=false,t.operation=operation,t.wait_atomic=false;
+		log_clear();
+		log_printf_buffered_for_test(LOG_INFO,"%s",t.first);
+		if((r=serial_logger_register(console,LOG_INFO)))goto out;
+		await(t.paused,"pause real worker before the synchronous marker");
+		if(operation==2){
+			if((r=device_register(&f->parent,console)))goto out;
+			listed=true;
+			check(serial->tx_drain!=NULL,"display console participates in shutdown serial drains");
+		}
+		remover=task_create_kernel_ex("replay-sync",screen_replay_sync,&t,TASK_PRIORITY_DEFAULT,false);
+		if(!remover){r=ENOMEM;goto out;}
+		if((r=task_start(remover))){task_free(remover);remover=NULL;goto out;}
+		check(!wait_for_completion_timeout(&t.waiting,5000),"synchronous boundary waits for the worker cursor");
+		check(!__atomic_load_n(&t.finished,__ATOMIC_ACQUIRE)&&
+			__atomic_load_n(t.slot,__ATOMIC_ACQUIRE)&&!t.wait_atomic,
+			"flush, unregister and shutdown drain wait without locks before detach");
+		uintn_t flags=irq_save();
+		log_flush_sync();
+		irq_restore(flags);
+		check(!t.accepted,"atomic flush only queues while the worker is paused");
+		complete(&t.release);
+		await(t.removed,"synchronous boundary completes after worker release");
+		check(!task_join(remover,NULL)&&!t.removal,"join the synchronous boundary caller");
+		remover=NULL;
+		check(t.accepted==1,"marker reaches its registration before synchronous teardown or shutdown drain returns");
+		if(operation==2)check(!serial_logger_unregister(console),"detach after shutdown drain");
+		else check(!__atomic_load_n(t.slot,__ATOMIC_ACQUIRE),"synchronous teardown clears its slot after marker delivery");
+	}
+
+	/* Append B after unregister snapshots A, then stop the worker between them. */
+	screen_replay_reinit(&t);
+	t.first="replay-drain-A",t.second="replay-drain-B",t.accepted=0;
+	t.pause_get=t.pause_after_first=t.append_wait=true,t.finished=false,t.operation=1;
+	log_clear();
+	log_printf_buffered_for_test(LOG_INFO,"%s",t.first);
+	if((r=serial_logger_register(console,LOG_INFO)))goto out;
+	await(t.paused,"pause before unregister snapshots its first marker");
+	remover=task_create_kernel_ex("replay-head-change",screen_replay_sync,&t,TASK_PRIORITY_DEFAULT,false);
+	if(!remover){r=ENOMEM;goto out;}
+	if((r=task_start(remover))){task_free(remover);remover=NULL;goto out;}
+	await(t.waiting,"append a second marker after the unregister snapshot");
+	complete(&t.release);
+	await(t.paused,"pause the worker after delivering only the first marker");
+	await(t.waiting,"unregister rechecks the newer head before detach");
+	check(!__atomic_load_n(&t.finished,__ATOMIC_ACQUIRE)&&__atomic_load_n(t.slot,__ATOMIC_ACQUIRE),
+		"newer head remains attached until delivery");
+	complete(&t.release);
+	await(t.removed,"unregister finishes after the second marker");
+	check(!task_join(remover,NULL)&&!t.removal,"join unregister after its head recheck");
+	remover=NULL;
+	check(t.accepted==2&&t.order[0]==0&&t.order[1]==1,"unregister delivers both snapshot generations in order");
+
+	/* Hold the renderer permanently until both bounded flush attempts return. */
+	screen_replay_reinit(&t);
+	t.first="replay-timeout-marker",t.second=NULL,t.accepted=0,t.operation=3,t.finished=false;
+	warning=log_register_flush_cb_no_replay("screen-drain-warning",LOG_WARNING,screen_replay_warning,&t);
+	if(!warning){r=ENOMEM;goto out;}
+	t.warnings=t.async_warnings=0;
+	__atomic_store_n(&f->stall,true,__ATOMIC_RELEASE);
+	check(serial_print(console,"stalled drain")==13,"queue output to stall the renderer");
+	await(f->stalled,"renderer is held until bounded flush returns");
+	log_clear();
+	log_printf_buffered_for_test(LOG_INFO,"%s",t.first);
+	if((r=serial_logger_register(console,LOG_INFO)))goto out;
+	remover=task_create_kernel_ex("replay-timeout",screen_replay_sync,&t,TASK_PRIORITY_DEFAULT,false);
+	if(!remover){r=ENOMEM;goto out;}
+	if((r=task_start(remover))){task_free(remover);remover=NULL;goto out;}
+	await(t.removed,"flush returns with a renderer that cannot make progress");
+	check(!task_join(remover,NULL),"join bounded flush caller");
+	remover=NULL;
+	check(t.elapsed>=1000&&t.elapsed<5000&&!t.accepted&&t.warnings==1,
+		"stalled console reaches the one-second bound and names the console in a synchronous WARN");
+	log_flush_sync();
+	check(t.warnings==1,"repeat stalled drain warnings are rate limited");
+	__atomic_store_n(&f->stall,false,__ATOMIC_RELEASE);
+	complete_all(&f->release);
+	await(t.delivered,"timed-out marker remains queued for later delivery");
+	check(t.accepted==1&&!t.async_warnings,"timeout warnings bypass asynchronous backends");
+	if(warning){(void)log_unregister_flush_cb(warning);warning=NULL;}
+	check(!serial_logger_unregister(console),"detach before shutdown lifetime race");
+
+	/* The listed screen is followed by a removed neighbor and a live survivor. */
+	draining[0].dev=console;
+	for(unsigned i=1;i<ARRAY_SIZE(draining);i++){
+		device*dev=device_create_by_driver(&screen_drain_driver.driver);
+		if(!dev){r=ENOMEM;goto out;}
+		draining[i].dev=dev,dev->data=&draining[i];
+		snprintf(dev->id,sizeof(dev->id),"screen-drain-test-%u",i);
+		if((r=device_register(drv_system,dev)))goto out;
+		dev->status=DEVICE_STARTED;
+	}
+	t.drain_race_target=draining[2].dev;
+	t.drain_race_other=console;
+	t.drain_race_data=&t;
+	drain_race_thread=task_create_kernel_ex("drain-hook-race",screen_drain_race_worker,&t,
+		TASK_PRIORITY_DEFAULT,false);
+	if(!drain_race_thread){r=ENOMEM;goto out;}
+	if((r=task_start(drain_race_thread))){
+		task_free(drain_race_thread);drain_race_thread=NULL;goto out;
+	}
+	await(t.drain_race_started,"hook lifetime race starts its drain callers");
+	const serial_drain_test_hook race_hook={
+		.callback=screen_replay_drain_hook,.data=&t,.target=t.drain_race_target
+	};
+	for(unsigned round=0;round<32;round++){
+		unsigned before_target=__atomic_load_n(&t.drain_race_target_calls,__ATOMIC_ACQUIRE);
+		unsigned before_other=__atomic_load_n(&t.drain_race_other_calls,__ATOMIC_ACQUIRE);
+		unsigned before_invalid=__atomic_load_n(&t.drain_race_invalid,__ATOMIC_ACQUIRE);
+		uint64_t deadline=timer_read_milliseconds()+1000;
+		__atomic_store_n(&t.drain_race_selection,0,__ATOMIC_RELEASE);
+		serial_drain_test_set_hook(&race_hook);
+		while(__atomic_load_n(&t.drain_race_target_calls,__ATOMIC_ACQUIRE)==before_target &&
+			timer_read_milliseconds()<deadline)task_yield();
+		serial_drain_test_remove_hook();
+		check(__atomic_load_n(&t.drain_race_target_calls,__ATOMIC_ACQUIRE)>before_target,
+			"every replay hook round observes its target call");
+		check(__atomic_load_n(&t.drain_race_other_calls,__ATOMIC_ACQUIRE)==before_other,
+			"every replay hook round rejects its non-target device");
+		check(__atomic_load_n(&t.drain_race_invalid,__ATOMIC_ACQUIRE)==before_invalid,
+			"every replay hook round preserves its hook data");
+	}
+	__atomic_store_n(&t.drain_race_stop,true,__ATOMIC_RELEASE);
+	complete_all(&t.drain_race_release);
+	await(t.drain_race_finished,"hook lifetime race stops its drain callers");
+	check(!task_join(drain_race_thread,NULL),"join concurrent drain hook callers");
+	drain_race_thread=NULL;
+	log_info("hook race calls target=%u invalid=%u active=%u",
+		t.drain_race_target_calls,t.drain_race_invalid,serial_drain_test_active());
+	check(!t.drain_race_invalid&&t.drain_race_target_calls,
+		"hook sees its data and target device consistently");
+	check(!serial_drain_test_active(),"hook lifetime registration reaches zero before data is reused");
+	draining[2].drained=0;
+	screen_replay_reinit(&t);
+	t.first="replay-device-lifetime",t.accepted=0,t.pause_get=true,t.operation=2,t.finished=false;
+	t.drain_device=console;
+	log_clear();
+	log_printf_buffered_for_test(LOG_INFO,"%s",t.first);
+	if((r=serial_logger_register(console,LOG_INFO)))goto out;
+	await(t.paused,"hold the listed screen worker before shutdown drain");
+	device_bus_test_pause_publisher(true);
+	publisher_paused=true;
+	check(!__atomic_load_n(&console->bus_users,__ATOMIC_ACQUIRE)&&
+		!__atomic_load_n(&draining[1].dev->bus_users,__ATOMIC_ACQUIRE)&&
+		!__atomic_load_n(&draining[2].dev->bus_users,__ATOMIC_ACQUIRE),
+		"a paused publisher leaves the drain fixtures without bus references");
+	serial_drain_test_set_hook(&hook);
+	remover=task_create_kernel_ex("replay-device-drain",screen_replay_sync,&t,TASK_PRIORITY_DEFAULT,false);
+	if(!remover){r=ENOMEM;goto out;}
+	if((r=task_start(remover))){task_free(remover);remover=NULL;goto out;}
+	await(t.drain_entered,"shutdown drain waits at the selftest rendezvous");
+	check(__atomic_load_n(&console->bus_users,__ATOMIC_ACQUIRE)==1,
+		"the drain snapshot is the sole reference to the current console");
+	check(__atomic_load_n(&draining[1].dev->bus_users,__ATOMIC_ACQUIRE)==1,
+		"the drain snapshot is the sole reference to the adjacent device");
+	check(__atomic_load_n(&draining[2].dev->bus_users,__ATOMIC_ACQUIRE)==1,
+		"the drain snapshot is the sole reference to the surviving device");
+	complete(&t.release);
+	await(t.delivered,"the paused screen worker delivers before unregister");
+	for(unsigned i=0;i<ARRAY_SIZE(unregisterers);i++){
+		unregisterers[i]=task_create_kernel_ex("replay-device-unregister",screen_drain_unregister,&draining[i],TASK_PRIORITY_DEFAULT,false);
+		if(!unregisterers[i]){r=ENOMEM;goto out;}
+		if((r=task_start(unregisterers[i]))){task_free(unregisterers[i]);unregisterers[i]=NULL;goto out;}
+	}
+	selftest_wait_while(__atomic_load_n(&console->bus_registered,__ATOMIC_ACQUIRE)||
+		__atomic_load_n(&draining[1].dev->bus_registered,__ATOMIC_ACQUIRE))task_yield();
+	check(!console->bus_registered&&!draining[1].dev->bus_registered,
+		"unregister unpublishes the sleeping console and its next neighbor");
+	for(unsigned i=0;i<ARRAY_SIZE(unregisterers);i++)
+		selftest_wait_while(!__atomic_load_n(&draining[i].finished,__ATOMIC_ACQUIRE)&&
+			!__atomic_load_n(&draining[i].dev->bus_users,__ATOMIC_ACQUIRE))task_yield();
+	check(__atomic_load_n(&console->bus_users,__ATOMIC_ACQUIRE)==1&&
+		__atomic_load_n(&draining[1].dev->bus_users,__ATOMIC_ACQUIRE)==1,
+		"unregister waits on the drain's per-device references");
+	check(!__atomic_load_n(&draining[0].reclaimed,__ATOMIC_ACQUIRE)&&
+		!__atomic_load_n(&draining[1].reclaimed,__ATOMIC_ACQUIRE),
+		"device teardown cannot reclaim or poison backing during a sleeping drain");
+	complete(&t.drain_release);
+	await(t.removed,"shutdown traversal finishes after concurrent list removals");
+	check(!task_join(remover,NULL),"join shutdown traversal after the registry race");
+	remover=NULL;
+	for(unsigned i=0;i<ARRAY_SIZE(unregisterers);i++){
+		await(draining[i].done,"device unregister completes after the shutdown pins are released");
+		check(!task_join(unregisterers[i],NULL)&&!draining[i].result,"join concurrent device unregister");
+		check(!__atomic_load_n(&draining[i].dev->bus_users,__ATOMIC_ACQUIRE),
+			"shutdown drops each device reference before unregister completes");
+		unregisterers[i]=NULL;
+	}
+	listed=probed=false;
+	check(!__atomic_load_n(&console->bus_users,__ATOMIC_ACQUIRE),
+		"shutdown drops the surviving console reference");
+	check(t.accepted==1&&draining[0].reclaimed==1,"screen delivers before its backing is poisoned exactly once");
+	check(!draining[1].drained&&draining[1].reclaimed==2,
+		"skip the unregistering neighbor and reclaim it exactly once");
+	check(draining[2].drained==1&&!draining[2].reclaimed,
+		"shutdown still drains the surviving device after both removed nodes");
+out:
+	complete_all(&t.drain_release);
+	serial_drain_test_remove_hook();
+	complete_all(&t.release);
+	__atomic_store_n(&f->stall,false,__ATOMIC_RELEASE);
+	complete_all(&f->release);
+	if(remover)(void)task_join(remover,NULL);
+	if(drain_race_thread)(void)task_join(drain_race_thread,NULL);
+	for(unsigned i=0;i<ARRAY_SIZE(unregisterers);i++)if(unregisterers[i]){
+		(void)task_join(unregisterers[i],NULL);
+		if(!i&&!draining[i].result)listed=probed=false;
+	}
+	for(unsigned i=1;i<ARRAY_SIZE(draining);i++)if(draining[i].dev){
+		if(draining[i].dev->bus_registered)(void)device_unregister(draining[i].dev);
+		free(draining[i].dev);
+	}
+	if(publisher_paused)device_bus_test_pause_publisher(false);
+	if(warning)(void)log_unregister_flush_cb(warning);
+	log_test_set_replay_hook(NULL,NULL,NULL);
+	if(listed){
+		if((cleanup=device_unregister(console)))return cleanup;
+		probed=false;
+	}else if(probed)(void)serial_logger_unregister(console);
+	if(probed){
+		cleanup=drv->remove(console);
+		check(!cleanup,"join replay regression worker");
+		if(cleanup)return cleanup;
+	}
+	if(console){free(console->data);free(console);}
+	if(initialized&&(cleanup=display_device_unregister(&f->display)))return cleanup;
+	free(f);
+	log_info("screen replay worker self test: %u passed, %u failed",passed,failed);
+	return r?:failed?EIO:0;
+	#undef await
+	#undef check
+}
+
+REGISTER_DRIVER_SELFTEST(screen_replay,"screen-replay","Display replay worker races",screen_replay_selftest,SELFTEST_DEFAULT);

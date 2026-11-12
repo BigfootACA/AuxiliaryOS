@@ -40,6 +40,10 @@
 #include<kernel/video/console.h>
 #include<kernel/interaction/display/display.h>
 #include"../../video/console/scrollback.h"
+#include"screen-private.h"
+#if CONFIG_FULL_SELFTEST
+#include"../../kernel/log/log-private.h"
+#endif
 
 #define SCROLL_REPEAT_DELAY_MS 400U
 #define SCROLL_REPEAT_PERIOD_MS 80U
@@ -77,7 +81,9 @@ struct screen_vconsole{
 	spinlock lock;
 	wait_queue changed;
 	task*worker;
+	log_backend*replay_backend;
 	bool stopping;
+	bool replay_blocked;
 	unsigned head,count;
 	uint8_t pending[32768];
 	unsigned lock_cpu,render_cpu;
@@ -199,25 +205,26 @@ static ssize_t screen_console_skip(device*dev,struct screen_vconsole*con,int err
 static ssize_t screen_vconsole_log_write(device*dev,const char*str,size_t len){
 	struct screen_vconsole*con=dev?dev->data:NULL;
 	task*current=task_current();
+	bool replay=current&&current->scope==TASK_KERN&&
+		current->entrypoint==screen_vconsole_worker;
 	size_t needed=len;
 	unsigned count;
 	uintn_t flags;
 	if(!con||!str)return -EINVAL;
-	if(current&&current->scope==TASK_KERN&&current->entrypoint==screen_vconsole_worker)
-		return (ssize_t)len;
-	if(len>sizeof(con->pending))return screen_console_skip(dev,con,EAGAIN);
+	if(len>sizeof(con->pending))return replay?-E2BIG:
+		screen_console_skip(dev,con,E2BIG);
 	for(size_t i=0;i<len;i++)if(str[i]=='\n'&&(!i||str[i-1]!='\r'))needed++;
 	flags=irq_save();
 	if(spinlock_trylock(&con->lock)!=0){
 		irq_restore(flags);
-		return screen_console_skip(dev,con,EAGAIN);
+		return replay?-EAGAIN:screen_console_skip(dev,con,EAGAIN);
 	}
 	__atomic_store_n(&con->lock_site,__builtin_return_address(0),__ATOMIC_RELAXED);
 	__atomic_store_n(&con->lock_cpu,(unsigned)cpu_get_number(),__ATOMIC_RELEASE);
 	if(con->stopping||needed>sizeof(con->pending)-con->count){
 		int error=con->stopping?ENODEV:EAGAIN;
 		screen_console_unlock(con,flags);
-		return screen_console_skip(dev,con,error);
+		return replay?-error:screen_console_skip(dev,con,error);
 	}
 	count=con->count;
 	for(size_t i=0;i<len;i++){
@@ -246,15 +253,43 @@ static uint64_t screen_vconsole_log_dropped(device*dev){
 	return con?__atomic_load_n(&con->log_dropped,__ATOMIC_RELAXED):0;
 }
 
+#if CONFIG_FULL_SELFTEST
+uintn_t screen_console_test_lock(device*dev,bool*empty){
+	struct screen_vconsole*con=dev->data;
+	uintn_t flags=screen_console_lock(con);
+	*empty=con->count==0;
+	return flags;
+}
+
+void screen_console_test_unlock(device*dev,uintn_t flags){
+	screen_console_unlock(dev->data,flags);
+}
+#endif
+
+static bool screen_vconsole_replay_pending(struct screen_vconsole*con){
+	return log_backend_replay_pending(&con->replay_backend);
+}
+
 static int screen_vconsole_worker(void*arg){
 	struct screen_vconsole*con=arg;
 	uint8_t bytes[64];
 	unsigned count;
 	for(;;){
 		sched_handoff_checkpoint();
-		int r=wait_event(&con->changed,
+		int r;
+		if(__atomic_exchange_n(&con->replay_blocked,false,__ATOMIC_ACQ_REL)){
+			r=wait_event_timeout(&con->changed,
+				__atomic_load_n(&con->stopping,__ATOMIC_ACQUIRE)||
+				__atomic_load_n(&con->count,__ATOMIC_ACQUIRE),20);
+#if CONFIG_FULL_SELFTEST
+			log_test_replay_window(&con->replay_backend,LOG_TEST_REPLAY_TIMEOUT,NULL,r);
+#endif
+			if(r==ETIMEDOUT)r=0;
+		}else r=wait_event(&con->changed,
 			__atomic_load_n(&con->stopping,__ATOMIC_ACQUIRE)||
-			__atomic_load_n(&con->count,__ATOMIC_ACQUIRE));
+			__atomic_load_n(&con->count,__ATOMIC_ACQUIRE)||
+			screen_vconsole_replay_pending(con)
+		);
 		if(r)return r;
 		uintn_t flags=screen_console_lock(con);
 		if(con->stopping){screen_console_unlock(con,flags);return 0;}
@@ -273,8 +308,26 @@ static int screen_vconsole_worker(void*arg){
 		__atomic_store_n(&con->render_site,(void*)screen_flush,__ATOMIC_RELAXED);
 		(void)screen_flush(con->con.screen);
 		__atomic_store_n(&con->render_cpu,UINT_MAX,__ATOMIC_RELEASE);
+		if(log_backend_replay_one(&con->replay_backend)==-EAGAIN)
+			__atomic_store_n(&con->replay_blocked,true,__ATOMIC_RELEASE);
 		task_yield();
 	}
+}
+
+static log_backend**screen_vconsole_replay_slot(device*dev){
+	struct screen_vconsole*con=dev?dev->data:NULL;
+	return con?&con->replay_backend:NULL;
+}
+
+static int screen_vconsole_tx_drain(device*dev){
+	struct screen_vconsole*con=dev?dev->data:NULL;
+	if(!con)return EINVAL;
+	return log_backend_drain(&con->replay_backend);
+}
+
+static void screen_vconsole_replay_wake(device*dev){
+	struct screen_vconsole*con=dev?dev->data:NULL;
+	if(con)(void)wait_queue_wake_all_context(&con->changed);
 }
 
 static int screen_vconsole_start(device*dev){
@@ -573,7 +626,7 @@ static int screen_vconsole_remove(device*dev){
 	struct screen_vconsole*con=dev?dev->data:NULL;
 	int r;
 	if(!con)return EINVAL;
-	/* The log flush callback draws on the screen released below. */
+	/* Keep the worker alive through the bounded delivery boundary. */
 	if((r=serial_logger_unregister(dev))!=0&&r!=ENOENT)return r;
 	uintn_t flags=screen_console_lock(con);
 	__atomic_store_n(&con->stopping,true,__ATOMIC_RELEASE);
@@ -621,6 +674,9 @@ static serial_driver screen_vconsole={
 	.putc = screen_vconsole_putc,
 	.log_write = screen_vconsole_log_write,
 	.log_dropped = screen_vconsole_log_dropped,
+	.log_replay_slot = screen_vconsole_replay_slot,
+	.log_replay_wake = screen_vconsole_replay_wake,
+	.tx_drain = screen_vconsole_tx_drain,
 };
 
 REGISTER_DRIVER(screen_vconsole);

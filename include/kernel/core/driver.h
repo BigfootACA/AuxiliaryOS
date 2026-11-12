@@ -320,6 +320,10 @@ extern int device_register(device*parent,device*dev);
 /* Unpublish and stop a device. The allocation remains caller-owned because
  * device_find_*() currently returns non-refcounted pointers. */
 extern int device_unregister(device*dev);
+/* Pin every listed device while sleeping; unregister may unpublish and remove
+ * its node, but waits for these references before reclaiming driver backing. */
+extern device**device_bus_snapshot(size_t*count);
+extern void device_bus_snapshot_put(device**devices,size_t count);
 extern void device_retranslate(device*dev);
 extern void device_retranslate_locked(device*dev);
 extern void driver_scan_all(void);

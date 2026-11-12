@@ -29,11 +29,13 @@
 #include<kernel/core/initdata.h>
 #include<kernel/core/cmdline.h>
 #include<kernel/core/debugging.h>
+#include<kernel/core/panic.h>
 #include<kernel/time/timer.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/core/irq.h>
 #include<kernel/task/poll.h>
 #include<kernel/task/task.h>
+#include<kernel/soc/cpu.h>
 #include<kernel/core/system-state.h>
 #include<kernel/tty/serial.h>
 #include<platform.h>
@@ -78,18 +80,31 @@ typedef struct log_rec{
 
 // records are 8 byte aligned so the header of the next one is too
 #define LOG_REC_ALIGN 8
+#define LOG_REPLAY_COPY_SIZE (LOG_RECORD_MAX+sizeof(log_rec)+LOG_REC_ALIGN)
 
 typedef struct log_backend{
 	char name[111];
 	uint8_t level;
 	log_flush_cb cb;
+	void(*wake)(void*data);
 	void*data;
+	uint64_t replay_sequence,replay_position;
+	uint64_t registration,warn_after;
+	char*replay_storage;
+	log_backend**replay_slot;
+	unsigned replay_users;
+	bool replay_async,replay_busy;
 }log_backend;
 
 static log_rec*log_reserve_locked(size_t text);
+static uint64_t log_oldest_sequence_locked(void);
 
 static char log_ring[LOG_MAX_USAGE] cdecl_attr(aligned(LOG_REC_ALIGN));
 static wait_queue log_wait=wait_queue_initiator("kernel-log");
+static wait_queue replay_wait=wait_queue_initiator("log-replay-drain");
+static spinlock replay_lock=spinlock_initiator;
+static uint64_t backend_registration;
+static uint32_t log_drain_timeout_ms=1000;
 /*
  * Byte offsets into an imaginary infinite log. tail is the oldest record
  * still held, head is where the next one goes, and everything below flushed
@@ -99,6 +114,9 @@ static uint64_t log_head=0,log_tail=0,log_flushed=0;
 // lines thrown away to make room before anything could flush them
 static uint64_t log_dropped=0;
 static uint64_t log_next_sequence=1;
+static uint64_t log_tail_sequence=1;
+/* Sequence boundary matching log_flushed; the next record at that offset. */
+static uint64_t log_flushed_sequence=1;
 static spinlock log_lock=spinlock_initiator;
 static spinlock flush_lock=spinlock_initiator;
 static spinlock emit_lock=spinlock_initiator;
@@ -116,6 +134,23 @@ static void(*test_irq_hook)(void*);
 static void*test_irq_data;
 static uintn_t test_irq_cpu;
 static unsigned test_irq_stage;
+static log_backend**test_replay_slot;
+static void(*test_replay_hook)(unsigned,const char*,int,void*);
+static void*test_replay_data;
+
+void log_test_set_replay_hook(log_backend**slot,
+	void(*hook)(unsigned,const char*,int,void*),void*data
+){
+	if(!hook){__atomic_store_n(&test_replay_hook,NULL,__ATOMIC_RELEASE);return;}
+	test_replay_slot=slot,test_replay_data=data;
+	__atomic_store_n(&test_replay_hook,hook,__ATOMIC_RELEASE);
+}
+
+void log_test_replay_window(log_backend**slot,unsigned stage,const char*line,int result){
+	void(*hook)(unsigned,const char*,int,void*)=
+		__atomic_load_n(&test_replay_hook,__ATOMIC_ACQUIRE);
+	if(hook&&slot==test_replay_slot)hook(stage,line,result,test_replay_data);
+}
 
 void log_test_set_irq_hook(unsigned stage,void(*hook)(void*),void*data){
 	test_irq_stage=stage,test_irq_data=data,test_irq_cpu=cpu_get_number();
@@ -140,10 +175,52 @@ void log_test_fill_records(size_t count,size_t bytes){
 	}
 	// Synthetic records are for cursor and eviction tests, not the console.
 	log_flushed=log_head;
+	log_flushed_sequence=log_next_sequence;
+	spinlock_unlock_irqrestore(&log_lock,flags);
+}
+
+static void log_test_sized_record(size_t size,const char*text){
+	log_rec*r=log_reserve_locked(size-sizeof(log_rec)-1);
+	if(!r)return;
+	r->level=text?LOG_INFO:LOG_VERBOSE;
+	r->string[0]=0;
+	if(text)strcpy(r->string,text);
+}
+
+static void log_test_sized_filler(size_t size){
+	while(size>LOG_LINE_MAX){
+		log_test_sized_record(LOG_LINE_MAX/2,NULL);
+		size-=LOG_LINE_MAX/2;
+	}
+	log_test_sized_record(size,NULL);
+}
+
+void log_test_replay_padding(const char*before,const char*after){
+	uintn_t flags=spinlock_lock_irqsave(&log_lock);
+	size_t need=round_up(sizeof(log_rec)+strlen(before)+1,LOG_REC_ALIGN);
+	/* An empty, aligned ring; A ends eight bytes before the wrap. */
+	log_head=round_up(log_head,LOG_MAX_USAGE);
+	log_tail=log_flushed=log_head;
+	log_tail_sequence=log_flushed_sequence=log_next_sequence;
+	log_test_sized_filler(LOG_MAX_USAGE/2);
+	log_test_sized_filler(LOG_MAX_USAGE/2-8-need);
+	log_test_sized_record(need,before);
+	log_test_sized_record(256,after);
+	log_flushed=log_head,log_flushed_sequence=log_next_sequence;
+	spinlock_unlock_irqrestore(&log_lock,flags);
+}
+
+void log_test_evict_padding(void){
+	uintn_t flags=spinlock_lock_irqsave(&log_lock);
+	/* Fill through the next boundary: evict A and padding, retaining B. */
+	log_test_sized_filler(LOG_MAX_USAGE/2);
+	log_test_sized_filler(LOG_MAX_USAGE/2-256);
+	log_flushed=log_head,log_flushed_sequence=log_next_sequence;
 	spinlock_unlock_irqrestore(&log_lock,flags);
 }
 #else
 static void log_test_irq_window(unsigned stage){(void)stage;}
+#define log_test_replay_window(slot,stage,line,result) ((void)0)
 #endif
 
 static bool log_flush_claim(bool wait){
@@ -211,6 +288,14 @@ REGISTER_EARLY_CMDLINE(loglevel){
 	.val_len=sizeof(min_level),
 	.min.uint32=LOG_EMERG,
 	.max.uint32=LOG_VERBOSE,
+};
+REGISTER_EARLY_CMDLINE(log_drain_timeout){
+	.key="log_drain_timeout_ms=",
+	.type=cmd_cb_unsigned,
+	.target.ptr=&log_drain_timeout_ms,
+	.val_len=sizeof(log_drain_timeout_ms),
+	.min.uint32=1,
+	.max.uint32=60000,
 };
 REGISTER_EARLY_CMDLINE(debug){
 	.key="debug",
@@ -328,13 +413,19 @@ static void log_emit(log_rec*item,log_backend*only){
 	log_test_irq_window(LOG_TEST_RECORD_BEGIN);
 	if(unlikely(!(len=log_gen_string(item,line,sizeof(line),NULL))))goto out;
 	if(only){
-		if(only->level==LOG_ALL||item->level<=only->level)
+		if(only->replay_async){
+			if(only->wake)only->wake(only->data);
+		}else if(only->level==LOG_ALL||item->level<=only->level)
 			log_emit_backend(only,item->level,line,len);
 		goto out;
 	}
 	if(likely((l=list_first_ext(flush_cb))))do{
 		LIST_DATA_DECLARE(info,l,log_backend*);
 		if(unlikely(!info||!info->name[0]||!info->cb))continue;
+		if(info->replay_async){
+			if(info->wake)info->wake(info->data);
+			continue;
+		}
 		if(info->level!=LOG_ALL&&item->level>info->level)continue;
 		log_emit_backend(info,item->level,line,len);
 	}while((l=list_next_ext(l)));
@@ -400,21 +491,37 @@ static void log_backend_reflush_locked(log_backend*backend){
 void log_backend_reflush(log_backend*backend){
 	if(unlikely(!backend))return;
 	log_flush_acquire();
+	if(!list_search_one((list*)flush_cb,list_pointer_comparator,backend)){
+		log_flush_release();
+		return;
+	}
+	if(backend->replay_async){
+		if(backend->wake)backend->wake(backend->data);
+		log_flush_release();
+		return;
+	}
 	log_backend_reflush_locked(backend);
 	log_flush_release();
 	log_flush_all();
 }
 
 static log_backend*log_register_flush_cb_flags(
-	const char*name,log_level level,log_flush_cb cb,void*data,bool replay
+	const char*name,log_level level,log_flush_cb cb,void*data,bool replay,
+	bool async,void(*wake)(void*),log_backend**slot
 ){
 	log_backend info,*backend;
 	int r;
 	if(unlikely(!name||!*name||!cb))EPRET(EINVAL);
 	if(unlikely(strlen(name)>=sizeof(info.name)))EPRET(EINVAL);
+	memzero(&info,sizeof(info));
 	strncpy(info.name,name,sizeof(info.name)-1);
 	info.level=level,info.cb=cb,info.data=data;
+	info.replay_async=async,info.wake=wake,info.replay_slot=slot;
 	if(!(backend=memdup(&info,sizeof(info))))EPRET(ENOMEM);
+	if(async&&!(backend->replay_storage=malloc(LOG_REPLAY_COPY_SIZE+LOG_RECORD_MAX))){
+		free(backend);
+		EPRET(ENOMEM);
+	}
 	log_flush_acquire();
 	spinlock_lock(&emit_lock);
 	if(unlikely((list_ext*)list_search_one(
@@ -425,85 +532,193 @@ static log_backend*log_register_flush_cb_flags(
 		r=EEXIST;
 		goto fail;
 	}
+	if(slot&&__atomic_load_n(slot,__ATOMIC_RELAXED)){
+		r=EBUSY;
+		goto fail;
+	}
 	if(list_obj_add_new(&flush_cb,backend)!=0){
 		r=errno?:ENOMEM;
 		goto fail;
 	}
+	backend->registration=++backend_registration;
+	if(async){
+		uintn_t log_flags=spinlock_lock_irqsave(&log_lock);
+		if(has_flag(features,LOG_FEATURE_REFLUSH)){
+			backend->replay_sequence=log_tail_sequence;
+			backend->replay_position=log_tail;
+		}else{
+			backend->replay_sequence=log_flushed_sequence;
+			backend->replay_position=log_flushed;
+		}
+		spinlock_unlock_irqrestore(&log_lock,log_flags);
+		__atomic_store_n(slot,backend,__ATOMIC_RELEASE);
+	}
 	spinlock_unlock(&emit_lock);
 	if(replay&&has_flag(features,LOG_FEATURE_REFLUSH))
 		log_backend_reflush_locked(backend);
+	if(!async){
+		log_flush_all();
+		log_printf(LOG_DEBUG,"logger: register backend %s",name);
+	}
 	log_flush_release();
-	log_flush_all();
-	log_printf(LOG_DEBUG,"logger: register backend %s",name);
 	return backend;
 	fail:
 	spinlock_unlock(&emit_lock);
 	log_flush_release();
+	free(backend->replay_storage);
 	free(backend);
-	log_flush_all();
+	if(!async)log_flush_all();
 	errno=r;
 	return NULL;
 }
 
 log_backend*log_register_flush_cb(const char*name,log_level level,log_flush_cb cb,void*data){
-	return log_register_flush_cb_flags(name,level,cb,data,true);
+	return log_register_flush_cb_flags(name,level,cb,data,true,false,NULL,NULL);
 }
 
 log_backend*log_register_flush_cb_no_replay(const char*name,log_level level,log_flush_cb cb,void*data){
-	return log_register_flush_cb_flags(name,level,cb,data,false);
+	return log_register_flush_cb_flags(name,level,cb,data,false,false,NULL,NULL);
+}
+
+log_backend*log_register_flush_cb_async(
+	const char*name,log_level level,log_flush_cb cb,
+	void(*wake)(void*),void*data,log_backend**slot
+){
+	if(!wake||!slot)EPRET(EINVAL);
+	return log_register_flush_cb_flags(name,level,cb,data,false,true,wake,slot);
+}
+
+/* emit_lock closes publication-to-get; replay_users spans the callback. */
+static void log_backend_detach_locked(log_backend*backend){
+	if(backend->replay_slot)__atomic_store_n(backend->replay_slot,NULL,__ATOMIC_RELEASE);
+	__atomic_store_n(&backend->wake,NULL,__ATOMIC_RELEASE);
+}
+
+static void log_backend_wait_readers(log_backend*backend){
+	log_test_replay_window(backend->replay_slot,LOG_TEST_REPLAY_DETACHED,NULL,0);
+	while(__atomic_load_n(&backend->replay_users,__ATOMIC_ACQUIRE)){
+		if(sched_is_enabled()&&irq_enabled()&&!cpu_get_current()->atomic_depth)task_yield();
+		else cpu_relax();
+	}
+}
+
+static bool log_drain_can_sleep(void){
+	return sched_is_enabled()&&timer_is_initialized()&&task_current()&&
+		!task_current()->is_idle&&irq_enabled()&&
+		!cpu_get_current()->atomic_depth&&!kern_panic_in_progress()&&
+		__atomic_load_n(&emit_owner,__ATOMIC_ACQUIRE)!=cpu_get_number();
+}
+
+/* These references also pin the wake callback's data until detach completes. */
+static void log_backend_drain_put(log_backend*backend){
+	__atomic_sub_fetch(&backend->replay_users,1,__ATOMIC_RELEASE);
+}
+
+static void log_backend_drain_warn(log_backend*backend){
+	char line[256];
+	list_ext*l;
+	uint64_t now=timer_read_milliseconds();
+	log_flush_acquire();
+	spinlock_lock(&emit_lock);
+	if(now>=backend->warn_after){
+		backend->warn_after=now+5000;
+		int n=snprintf(line,sizeof(line),
+			"  WARN: logger: console %s drain timed out after %u ms\r\n",
+			backend->name,log_drain_timeout_ms);
+		if(n>0&&(l=list_first_ext(flush_cb)))do{
+			LIST_DATA_DECLARE(sink,l,log_backend*);
+			if(sink&&!sink->replay_async&&(sink->level==LOG_ALL||sink->level>=LOG_WARNING))
+				log_emit_backend(sink,LOG_WARNING,line,MIN((size_t)n,sizeof(line)-1U));
+		}while((l=list_next_ext(l)));
+	}
+	spinlock_unlock(&emit_lock);
+	log_flush_release();
+}
+
+static int log_backend_wait_sequence(log_backend*backend,uint64_t target,uint64_t deadline){
+	if(!backend->replay_async)return 0;
+	uintn_t flags=spinlock_lock_irqsave(&emit_lock);
+	if(backend->wake)backend->wake(backend->data);
+	spinlock_unlock_irqrestore(&emit_lock,flags);
+	if(!log_drain_can_sleep())return EWOULDBLOCK;
+	log_test_replay_window(backend->replay_slot,LOG_TEST_REPLAY_WAIT,NULL,0);
+	if(!deadline)deadline=timer_read_milliseconds()+log_drain_timeout_ms;
+	int r=0;
+	spinlock_lock(&replay_lock);
+	while(__atomic_load_n(&backend->replay_sequence,__ATOMIC_ACQUIRE)<target){
+		uint64_t now=timer_read_milliseconds();
+		if(now>=deadline){r=ETIMEDOUT;break;}
+		r=wait_queue_wait_guarded_uninterruptible_timeout(&replay_wait,&replay_lock,deadline-now);
+		if(r&&r!=ETIMEDOUT)break;
+	}
+	if(__atomic_load_n(&backend->replay_sequence,__ATOMIC_ACQUIRE)>=target)r=0;
+	spinlock_unlock(&replay_lock);
+	if(r==ETIMEDOUT)log_backend_drain_warn(backend);
+	return r;
+}
+
+static int log_unregister_backend(log_backend*info,const char*match){
+	char name[128];
+	int r=0;
+	list_ext*l;
+	uint64_t target;
+	uint64_t deadline=timer_read_milliseconds()+log_drain_timeout_ms;
+	/* Pin under the publication lock, then drain before clearing the slot. */
+	uintn_t flags=spinlock_lock_irqsave(&emit_lock);
+	l=(list_ext*)list_search_one((list*)flush_cb,
+		match?log_flush_cb_name_cmp:list_pointer_comparator,match?(void*)match:info);
+	if(!l){spinlock_unlock_irqrestore(&emit_lock,flags);RET(ENOENT);}
+	info=LIST_DATA(l,log_backend*);
+	__atomic_add_fetch(&info->replay_users,1,__ATOMIC_ACQUIRE);
+	spinlock_lock(&log_lock);
+	target=log_next_sequence;
+	spinlock_unlock(&log_lock);
+	spinlock_unlock_irqrestore(&emit_lock,flags);
+	log_flush_all();
+	for(;;){
+		int drained=log_backend_wait_sequence(info,target,deadline);
+		log_flush_acquire();
+		spinlock_lock(&emit_lock);
+		if(!list_search_one((list*)flush_cb,list_pointer_comparator,info))r=ENOENT;
+		else{
+			/* A concurrent flush may have snapshotted a later head while we slept. */
+			if(info->replay_async&&!drained){
+				spinlock_lock(&log_lock);
+				target=log_next_sequence;
+				spinlock_unlock(&log_lock);
+				if(__atomic_load_n(&info->replay_sequence,__ATOMIC_ACQUIRE)<target){
+					spinlock_unlock(&emit_lock);
+					log_flush_release();
+					continue;
+				}
+			}
+			strncpy(name,info->name,MIN(sizeof(name),sizeof(info->name))-1);
+			name[sizeof(name)-1]=0;
+			if(list_obj_del_data(&flush_cb,info,NULL)!=0)r=EBUSY;
+			else log_backend_detach_locked(info);
+		}
+		spinlock_unlock(&emit_lock);
+		log_flush_release();
+		break;
+	}
+	log_backend_drain_put(info);
+	log_flush_all();
+	if(r)return r;
+	log_backend_wait_readers(info);
+	free(info->replay_storage);
+	free(info);
+	log_printf(LOG_DEBUG,"logger: unregister backend %s",name);
+	RET(0);
 }
 
 int log_unregister_flush_cb(log_backend*info){
-	char name[128];
-	int r=0;
 	if(unlikely(!info))RET(EINVAL);
-	log_flush_sync();
-	log_flush_acquire();
-	spinlock_lock(&emit_lock);
-	if(!list_search_one((list*)flush_cb,list_pointer_comparator,info))r=ENOENT;
-	else{
-		strncpy(name,info->name,MIN(sizeof(name),sizeof(info->name))-1);
-		name[sizeof(name)-1]=0;
-		if(list_obj_del_data(&flush_cb,info,list_default_free)!=0)r=EBUSY;
-	}
-	spinlock_unlock(&emit_lock);
-	log_flush_release();
-	log_flush_all();
-	if(r)return r;
-	log_printf(LOG_DEBUG,"logger: unregister backend %s",name);
-	RET(0);
+	return log_unregister_backend(info,NULL);
 }
 
 int log_unregister_flush_cb_by_name(const char*name){
-	list_ext*l;
-	log_backend*backend;
 	if(unlikely(!name))RET(EINVAL);
-	log_flush_sync();
-	log_flush_acquire();
-	spinlock_lock(&emit_lock);
-	l=(list_ext*)list_search_one(
-		(list*)flush_cb,
-		log_flush_cb_name_cmp,
-		(void*)name
-	);
-	if(unlikely(!l)){
-		spinlock_unlock(&emit_lock);
-		log_flush_release();
-		log_flush_all();
-		RET(ENOENT);
-	}
-	backend=LIST_DATA(l,log_backend*);
-	if(list_obj_del_data(&flush_cb,backend,list_default_free)!=0){
-		spinlock_unlock(&emit_lock);
-		log_flush_release();
-		log_flush_all();
-		RET(EBUSY);
-	}
-	spinlock_unlock(&emit_lock);
-	log_flush_release();
-	log_flush_all();
-	log_printf(LOG_DEBUG,"logger: unregister backend %s",name);
-	RET(0);
+	return log_unregister_backend(NULL,name);
 }
 
 /*
@@ -537,6 +752,7 @@ static void log_flush(bool wait){
 		}
 		/* Reserve this range before calling an arbitrary backend. */
 		log_flushed=to;
+		log_flushed_sequence=log_next_sequence;
 		spinlock_unlock_irqrestore(&log_lock,flags);
 		log_emit_range(from,to,NULL);
 		/* Backends may have allowed more records to arrive while emitting. */
@@ -548,7 +764,36 @@ void log_flush_all(void){
 }
 
 void log_flush_sync(void){
+	uint64_t target,last=0,limit;
+	if(__atomic_load_n(&emit_owner,__ATOMIC_ACQUIRE)==cpu_get_number())return;
+	bool sleepable=log_drain_can_sleep();
+	uintn_t flags=spinlock_lock_irqsave(&emit_lock);
+	limit=backend_registration;
+	spinlock_lock(&log_lock);
+	target=log_next_sequence;
+	spinlock_unlock(&log_lock);
+	spinlock_unlock_irqrestore(&emit_lock,flags);
 	log_flush(true);
+	if(!sleepable)return;
+	/* Registration IDs bound this walk without allocating under registry locks. */
+	for(;;){
+		log_backend*backend=NULL;
+		list_ext*l;
+		flags=spinlock_lock_irqsave(&emit_lock);
+		if((l=list_first_ext(flush_cb)))do{
+			LIST_DATA_DECLARE(item,l,log_backend*);
+			if(item&&item->replay_async&&item->registration>last&&item->registration<=limit&&
+				(!backend||item->registration<backend->registration))backend=item;
+		}while((l=list_next_ext(l)));
+		if(backend){
+			last=backend->registration;
+			__atomic_add_fetch(&backend->replay_users,1,__ATOMIC_ACQUIRE);
+		}
+		spinlock_unlock_irqrestore(&emit_lock,flags);
+		if(!backend)break;
+		(void)log_backend_wait_sequence(backend,target,0);
+		log_backend_drain_put(backend);
+	}
 }
 
 void log_flush_try(void){
@@ -558,23 +803,70 @@ void log_flush_try(void){
 // kernel/kernel/log.c: throw the buffer away, for the uefi loader
 void log_reset(void){
 	list_ext*backends;
+	list_ext*l;
 	uintn_t flags;
 	log_flush_acquire();
 	spinlock_lock(&emit_lock);
 	backends=flush_cb;
 	flush_cb=NULL;
+	if((l=backends?list_first_ext(backends):NULL))do{
+		LIST_DATA_DECLARE(backend,l,log_backend*);
+		if(backend)log_backend_detach_locked(backend);
+	}while((l=list_next_ext(l)));
 	flags=spinlock_lock_irqsave(&log_lock);
 	log_head=log_tail=log_flushed=0;
+	log_tail_sequence=log_next_sequence;
+	log_flushed_sequence=log_next_sequence;
 	log_dropped=0;
 	spinlock_unlock_irqrestore(&log_lock,flags);
 	spinlock_unlock(&emit_lock);
 	log_flush_release();
+	if((l=backends?list_first_ext(backends):NULL))do{
+		LIST_DATA_DECLARE(backend,l,log_backend*);
+		if(!backend)continue;
+		log_backend_wait_readers(backend);
+		free(backend->replay_storage);
+	}while((l=list_next_ext(l)));
 	if(backends)list_free_all((list*)backends,list_default_free);
 }
+
+#if CONFIG_FULL_SELFTEST
+/* Exercise the real reset without discarding the test runner's UART sinks. */
+int log_test_reset_replay(log_backend**slot){
+	list_ext*saved,*isolated=NULL,*l;
+	log_backend*backend;
+	log_flush_acquire();
+	spinlock_lock(&emit_lock);
+	backend=__atomic_load_n(slot,__ATOMIC_RELAXED);
+	if(!backend)goto absent;
+	if((l=flush_cb?list_first_ext(flush_cb):NULL))do{
+		LIST_DATA_DECLARE(other,l,log_backend*);
+		if(other!=backend&&other->replay_async)goto absent;
+	}while((l=list_next_ext(l)));
+	if(list_obj_add_new(&isolated,backend)!=0)goto absent;
+	(void)list_obj_del_data(&flush_cb,backend,NULL);
+	saved=flush_cb,flush_cb=isolated;
+	spinlock_unlock(&emit_lock);
+	log_flush_release();
+	log_reset();
+	log_flush_acquire();
+	spinlock_lock(&emit_lock);
+	flush_cb=saved;
+	spinlock_unlock(&emit_lock);
+	log_flush_release();
+	return 0;
+absent:
+	spinlock_unlock(&emit_lock);
+	log_flush_release();
+	return EBUSY;
+}
+#endif
 
 void log_clear(void){
 	uintn_t flags=spinlock_lock_irqsave(&log_lock);
 	log_tail=log_flushed=log_head;
+	log_tail_sequence=log_next_sequence;
+	log_flushed_sequence=log_next_sequence;
 	log_dropped=0;
 	spinlock_unlock_irqrestore(&log_lock,flags);
 }
@@ -672,6 +964,7 @@ static log_rec*log_reserve_locked(size_t text){
 		while(log_head+gap-log_tail>LOG_MAX_USAGE){
 			log_rec*old=LOG_RING_AT(log_tail);
 			if(log_tail>=log_flushed)log_dropped++;
+			if(old->magic==LOG_ITEM_MAGIC)log_tail_sequence=old->sequence+1;
 			log_tail+=old->size;
 		}
 		r=LOG_RING_AT(log_head);
@@ -683,9 +976,13 @@ static log_rec*log_reserve_locked(size_t text){
 	while(log_head+need-log_tail>LOG_MAX_USAGE){
 		log_rec*old=LOG_RING_AT(log_tail);
 		if(log_tail>=log_flushed)log_dropped++;
+		if(old->magic==LOG_ITEM_MAGIC)log_tail_sequence=old->sequence+1;
 		log_tail+=old->size;
 	}
-	if(log_flushed<log_tail)log_flushed=log_tail;
+	if(log_flushed<log_tail){
+		log_flushed=log_tail;
+		log_flushed_sequence=log_tail_sequence;
+	}
 	r=LOG_RING_AT(log_head);
 	memzero(r,sizeof(log_rec));
 	r->magic=LOG_ITEM_MAGIC;
@@ -752,14 +1049,129 @@ int log_level_set(log_level level){
 }
 
 static uint64_t log_oldest_sequence_locked(void){
-	uint64_t pos=log_tail;
-	while(pos<log_head){
-		log_rec*r=LOG_RING_AT(pos);
-		if(unlikely(!log_record_size_valid(pos,r)))return log_next_sequence;
-		if(r->magic==LOG_ITEM_MAGIC)return r->sequence;
-		pos+=r->size;
+	return log_tail_sequence;
+}
+
+static log_backend*log_backend_replay_get(log_backend**slot,bool consume,int*error){
+	log_backend*backend;
+	uintn_t flags;
+	if(!slot)return NULL;
+	flags=spinlock_lock_irqsave(&emit_lock);
+	backend=__atomic_load_n(slot,__ATOMIC_RELAXED);
+	if(backend){
+		if(consume&&backend->replay_busy){
+			*error=-EBUSY;
+			backend=NULL;
+		}else{
+			if(consume)backend->replay_busy=true;
+			__atomic_add_fetch(&backend->replay_users,1,__ATOMIC_ACQUIRE);
+		}
 	}
-	return log_next_sequence;
+	spinlock_unlock_irqrestore(&emit_lock,flags);
+	return backend;
+}
+
+static void log_backend_replay_put(log_backend*backend,bool consume){
+	uintn_t flags=spinlock_lock_irqsave(&emit_lock);
+	if(consume)backend->replay_busy=false;
+	__atomic_sub_fetch(&backend->replay_users,1,__ATOMIC_RELEASE);
+	spinlock_unlock_irqrestore(&emit_lock,flags);
+}
+
+bool log_backend_replay_pending(log_backend**slot){
+	log_backend*backend;
+	uintn_t flags;
+	bool pending;
+	int error=0;
+	if(!(backend=log_backend_replay_get(slot,false,&error)))return false;
+	flags=spinlock_lock_irqsave(&log_lock);
+	pending=__atomic_load_n(&backend->replay_sequence,__ATOMIC_ACQUIRE)<log_next_sequence;
+	spinlock_unlock_irqrestore(&log_lock,flags);
+	log_backend_replay_put(backend,false);
+	return pending;
+}
+
+int log_backend_drain(log_backend**slot){
+	int error=0;
+	log_backend*backend=log_backend_replay_get(slot,false,&error);
+	if(!backend)return 0;
+	uintn_t flags=spinlock_lock_irqsave(&log_lock);
+	uint64_t target=log_next_sequence;
+	spinlock_unlock_irqrestore(&log_lock,flags);
+	log_flush_all();
+	int r=log_backend_wait_sequence(backend,target,0);
+	log_backend_replay_put(backend,false);
+	return r;
+}
+
+int log_backend_replay_one(log_backend**slot){
+	log_backend*backend;
+	log_rec*copy;
+	char*line;
+	uint64_t pos,oldest,next,lost=0;
+	uint32_t level=LOG_INFO;
+	size_t len=0;
+	bool found=false,filtered=false,accepted;
+	uintn_t flags;
+	int ret=-ENODEV;
+	log_test_replay_window(slot,LOG_TEST_REPLAY_GET,NULL,0);
+	if(!(backend=log_backend_replay_get(slot,true,&ret)))return ret;
+	ret=0;
+	copy=(log_rec*)backend->replay_storage;
+	line=backend->replay_storage+LOG_REPLAY_COPY_SIZE;
+	flags=spinlock_lock_irqsave(&log_lock);
+	oldest=log_oldest_sequence_locked();
+	/* Evicting only wrap padding changes the position, not the sequence. */
+	if(backend->replay_position<log_tail&&backend->replay_sequence==oldest)
+		backend->replay_position=log_tail;
+	if(backend->replay_sequence<oldest){
+		lost=oldest-backend->replay_sequence;
+		next=oldest;
+		pos=log_tail;
+		found=true;
+	}else if(backend->replay_sequence<log_next_sequence){
+		for(pos=backend->replay_position;pos<log_head;){
+			log_rec*record=LOG_RING_AT(pos);
+			if(unlikely(!log_record_size_valid(pos,record)))break;
+			if(record->magic==LOG_ITEM_MAGIC&&
+				record->sequence>=backend->replay_sequence){
+				if(unlikely(record->size>LOG_REPLAY_COPY_SIZE))break;
+				memcpy(copy,record,record->size);
+				level=record->level;
+				next=record->sequence+1;
+				pos+=record->size;
+				filtered=backend->level!=LOG_ALL&&level>backend->level;
+				found=true;
+				break;
+			}
+			pos+=record->size;
+		}
+	}
+	spinlock_unlock_irqrestore(&log_lock,flags);
+	if(!found)goto out;
+	if(lost){
+		int n=snprintf(line,LOG_RECORD_MAX,
+			"screen log: %llu records lost\r\n",(unsigned long long)lost);
+		if(n>0)len=MIN((size_t)n,LOG_RECORD_MAX-1U);
+	}else if(filtered){
+		accepted=true;
+		goto advance;
+	}else len=log_gen_string(copy,line,LOG_RECORD_MAX,NULL);
+	if(!len){ret=-EIO;goto out;}
+	log_test_replay_window(slot,LOG_TEST_REPLAY_CALLBACK,line,0);
+	accepted=backend->cb((log_level)level,line,len,backend->data);
+	log_test_replay_window(slot,LOG_TEST_REPLAY_RESULT,line,accepted?1:-EAGAIN);
+	if(!accepted){ret=-EAGAIN;goto out;}
+advance:
+	backend->replay_position=pos;
+	spinlock_lock(&replay_lock);
+	__atomic_store_n(&backend->replay_sequence,next,__ATOMIC_RELEASE);
+	(void)wait_queue_wake_all_context(&replay_wait);
+	spinlock_unlock(&replay_lock);
+	ret=1;
+out:
+	log_backend_replay_put(backend,true);
+	return ret;
 }
 
 static size_t log_retained_locked(void){

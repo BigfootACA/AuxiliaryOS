@@ -23,6 +23,7 @@
 #include<kernel/core/kernel.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/core/driver.h>
+#include<kernel/task/task.h>
 #include<kernel/tty/serial.h>
 
 static int serial_call_putc_raw(device*dev,bool nonblock,uint8_t c);
@@ -32,6 +33,22 @@ static ssize_t serial_write_raw_driver(
 static ssize_t serial_call_write_raw(
 	device*dev,bool nonblock,uint8_t*str,size_t len,uint32_t flags
 );
+
+#if CONFIG_FULL_SELFTEST
+static const serial_drain_test_hook*serial_drain_test_registration;
+static uint32_t serial_drain_test_active_count;
+
+void serial_drain_test_set_hook(const serial_drain_test_hook*hook){
+	__atomic_store_n(&serial_drain_test_registration,hook,__ATOMIC_RELEASE);
+}
+void serial_drain_test_remove_hook(void){
+	__atomic_store_n(&serial_drain_test_registration,NULL,__ATOMIC_RELEASE);
+	while(__atomic_load_n(&serial_drain_test_active_count,__ATOMIC_ACQUIRE))task_yield();
+}
+unsigned serial_drain_test_active(void){
+	return __atomic_load_n(&serial_drain_test_active_count,__ATOMIC_ACQUIRE);
+}
+#endif
 
 int serial_call_drain_locked(device*dev){
 	int ret=0;
@@ -45,18 +62,50 @@ int serial_call_drain_locked(device*dev){
 	spinlock_unlock(&dev->tx_lock);
 	return ret;
 }
-spinlock_lock_func(
-	serial_call_drain,int,(device*dev),(dev),
-	&dev->lock,dev&&dev->driver,ENUM(EINVAL)
-)
+int serial_call_drain(device*dev){
+	serial_data_tx_drain drain=NULL;
+	int r;
+	if(unlikely(!dev))RET(EINVAL);
+	spinlock_lock(&dev->lock);
+	if(!dev->driver)r=EINVAL;
+	else if(dev->status!=DEVICE_STARTED)r=ESRCH;
+	else if(dev->driver->type!=DRIVER_SERIAL)r=EBADF;
+	else{
+		serial_driver*drv=(serial_driver*)dev->driver;
+		if(drv->log_replay_slot){drain=drv->tx_drain;r=0;}
+		else r=serial_call_drain_locked(dev);
+	}
+	spinlock_unlock(&dev->lock);
+	/* The caller pins backing, as for RX waits and configuration callbacks. */
+#if CONFIG_FULL_SELFTEST
+	const serial_drain_test_hook*hook;
+	while(drain){
+		uint32_t active=__atomic_load_n(&serial_drain_test_active_count,__ATOMIC_RELAXED);
+		if(!__atomic_compare_exchange_n(&serial_drain_test_active_count,&active,active+1,false,
+			__ATOMIC_ACQ_REL,__ATOMIC_RELAXED))continue;
+		hook=__atomic_load_n(&serial_drain_test_registration,__ATOMIC_ACQUIRE);
+		if(hook&&hook->target==dev&&hook->callback)hook->callback(dev,hook->data);
+		__atomic_sub_fetch(&serial_drain_test_active_count,1,__ATOMIC_RELEASE);
+		break;
+	}
+#endif
+	if(drain)r=drain(dev);
+	return r;
+}
 
 void serial_drain_all(void){
-	list_ext*l;
-	if((l=list_first_ext(drv_devices)))do{
-		LIST_DATA_DECLARE(dev,l,device*);
+	device**devices;
+	size_t count;
+	if(!(devices=device_bus_snapshot(&count))){
+		if(errno)log_warn("serial drain snapshot failed: %s",strerror(errno));
+		return;
+	}
+	for(size_t i=0;i<count;i++){
+		device*dev=devices[i];
 		if(!dev||!dev->driver||dev->driver->type!=DRIVER_SERIAL)continue;
 		(void)serial_call_drain(dev);
-	}while((l=list_next_ext(l)));
+	}
+	device_bus_snapshot_put(devices,count);
 }
 
 static bool serial_log_flush_cb(
@@ -78,14 +127,33 @@ static bool serial_log_flush_cb(
 	return status;
 }
 
+static void serial_log_replay_wake(void*data){
+	device*dev=data;
+	if(!dev||!dev->driver||dev->driver->type!=DRIVER_SERIAL)return;
+	serial_driver*drv=(serial_driver*)dev->driver;
+	if(drv->log_replay_wake)drv->log_replay_wake(dev);
+}
+
+static bool serial_log_async_console(device*dev){
+	serial_driver*drv;
+	return dev&&dev->driver&&dev->driver->type==DRIVER_SERIAL&&
+		dev->parent&&dev->parent->driver&&dev->parent->driver->type==DRIVER_DISPLAY&&
+		(drv=(serial_driver*)dev->driver)->log_replay_slot&&drv->log_replay_wake;
+}
+
 int serial_logger_register_locked(device*dev,log_level level){
 	if(unlikely(!dev||!dev->driver))RET(EINVAL);
 	if(unlikely(dev->status!=DEVICE_STARTED))RET(ESRCH);
 	if(unlikely(dev->driver->type!=DRIVER_SERIAL))RET(EBADF);
 	if(unlikely(!dev->features.logger))RET(ENOTSUP);
-	/* A console starts with the next record; the ring keeps the history for
-	 * ramoops and dmesg instead of replaying it at line rate here. */
-	log_backend*e=log_register_flush_cb_no_replay(dev->id,level,serial_log_flush_cb,(void*)dev);
+	serial_driver*drv=(serial_driver*)dev->driver;
+	/* UART output stays synchronous; a display console replays from its worker. */
+	bool async=serial_log_async_console(dev);
+	log_backend*e=async?
+		log_register_flush_cb_async(dev->id,level,serial_log_flush_cb,
+			serial_log_replay_wake,(void*)dev,drv->log_replay_slot(dev)):
+		log_register_flush_cb_no_replay(dev->id,level,serial_log_flush_cb,(void*)dev);
+	if(e&&async)drv->log_replay_wake(dev);
 	int error=e?0:errno;
 	if(!e)dev_warn(dev,"register logger failed: %s",strerror(error));
 	RET(error);
@@ -95,20 +163,17 @@ spinlock_lock_func(
 	(device*dev,log_level level),(dev,level),
 	&dev->lock,dev&&dev->driver,SETERR(EINVAL),
 	{
-		if(ret==0)log_flush_all();
+		if(ret==0&&!serial_log_async_console(dev))log_flush_all();
 	}
 )
 
-int serial_logger_unregister_locked(device*dev){
+int serial_logger_unregister(device*dev){
+	int r;
 	if(unlikely(!dev||!dev->driver))RET(EINVAL);
 	if(unlikely(dev->driver->type!=DRIVER_SERIAL))RET(EBADF);
-	return log_unregister_flush_cb_by_name(dev->id);
+	r=log_unregister_flush_cb_by_name(dev->id);
+	return r;
 }
-spinlock_lock_func(
-	serial_logger_unregister,int,
-	(device*dev),(dev),
-	&dev->lock,dev&&dev->driver,SETERR(EINVAL)
-)
 
 int serial_call_getc_locked(device*dev,bool nonblock,uint8_t*c){
 	if(unlikely(!dev||!dev->driver))ERET(EINVAL);
