@@ -5,6 +5,7 @@
  */
 #include"bootmgrd.h"
 #include<efi/efi_types.h>
+#include<efi/boot-variable.h>
 #include<errno.h>
 #include<string.h>
 
@@ -75,7 +76,7 @@ int bootmgrd_efi_check_variable(const ipcbus_message*message,ipcbus_writer*write
 	if(seen!=15U)return -EINVAL;
 	name=ipcbus_view_string(ipcbus_view_get(value,"Name"),&length);
 	if(!name||!length||length>=EFI_WRITE_NAME_MAX)return -EINVAL;
-	if(((length==8U&&!memcmp(name,"Boot",4)&&!indexed(name,length,"Boot"))||
+	if(((length==8U&&!same(name,length,"BootNext")&&!memcmp(name,"Boot",4)&&!indexed(name,length,"Boot"))||
 		(length==10U&&!memcmp(name,"Driver",6)&&!indexed(name,length,"Driver"))))
 		return -EINVAL;
 	if(!allowed_name(name,length))return -EACCES;
@@ -98,6 +99,11 @@ int bootmgrd_efi_check_variable(const ipcbus_message*message,ipcbus_writer*write
 	if(((uint32_t)attributes&EFI_VARIABLE_RUNTIME_ACCESS)&&
 	   !((uint32_t)attributes&EFI_VARIABLE_BOOTSERVICE_ACCESS))return -EINVAL;
 	if(!deleting&&!((uint32_t)attributes&EFI_VARIABLE_BOOTSERVICE_ACCESS))return -EINVAL;
+	int policy=efi_boot_variable_policy(name,guid_data,(uint32_t)attributes,data_len);
+	if(policy)return policy;
+	/* Append must be validated atomically with the existing firmware value. */
+	if((uint32_t)attributes&EFI_VARIABLE_APPEND_WRITE)return -EOPNOTSUPP;
+	if(!deleting&&(policy=efi_boot_variable_payload(name,data_bytes,data_len)))return policy;
 	ipcbus_writer_init(writer,NULL,0);
 	ipcbus_write_map_begin(writer);
 	ipcbus_write_key(writer,"Name");

@@ -3,6 +3,7 @@
 #include<tests/wait.h>
 #include"../bootmgrd.h"
 #include<efi/efi_types.h>
+#include<efi/boot-variable.h>
 #include<errno.h>
 #include<stdio.h>
 #include<stdlib.h>
@@ -17,6 +18,7 @@
 
 static const uint8_t global_guid[16]={0x61,0xdf,0xe4,0x8b,0xca,0x93,0xd2,0x11,
 	0xaa,0x0d,0x00,0xe0,0x98,0x03,0x2b,0x8c};
+static const uint8_t load_option[]={1,0,0,0,4,0,0,0,0x7f,0xff,4,0};
 
 static unsigned failures;
 /* Disks the fake scan finds, one entry each. */
@@ -541,7 +543,7 @@ static void test_efi_api(void){
 		"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"};
 	efi_write write={
 		.name="Boot0000",.guid=global_guid,.guid_len=sizeof(global_guid),
-		.data="value",.data_len=5,.attributes=7,.has_attributes=true,
+		.data=load_option,.data_len=sizeof(load_option),.attributes=7,.has_attributes=true,
 	};
 	call_reply reply=call("EfiVariables",NULL);
 	uid_t saved;
@@ -551,7 +553,7 @@ static void test_efi_api(void){
 	set_variable[0]=0;
 	reply=set_efi(&write);
 	check(reply.done&&reply.status==0&&!strcmp(set_variable,"Boot0000")&&
-		set_attributes==7&&set_data_len==5&&!memcmp(set_data,"value",5),
+		set_attributes==7&&set_data_len==sizeof(load_option)&&!memcmp(set_data,load_option,sizeof(load_option)),
 		"bootmgrd forwards the validated EFI boot variable write");
 
 	write.name="ChosenVar";
@@ -600,8 +602,8 @@ static void test_efi_api(void){
 	write.data=large;
 	write.data_len=sizeof(large);
 	rejected(&write,-EINVAL,"oversized variable data is refused");
-	write.data="value";
-	write.data_len=5;
+	write.data=load_option;
+	write.data_len=sizeof(load_option);
 	write.no_data=true;
 	rejected(&write,-EINVAL,"a missing data value is refused");
 	write.no_data=false;
@@ -634,6 +636,66 @@ static void test_efi_api(void){
 		"only root may write EFI variables through bootmgrd");
 	check(restore_root(),"and the test returns to its own user");
 	(void)saved;
+}
+
+static void test_payloads(void){
+	uint8_t bytes[32];
+	efi_write write={.name="Boot1234",.guid=global_guid,.guid_len=16,
+		.data=bytes,.attributes=7,.has_attributes=true};
+	for(size_t size=1;size<sizeof(load_option);size++){
+		memcpy(bytes,load_option,sizeof(load_option));
+		write.data_len=size;
+		rejected(&write,-EINVAL,"every truncated load option is refused");
+	}
+	write.data_len=sizeof(load_option);
+	memcpy(bytes,load_option,sizeof(load_option));
+	bytes[4]=5;
+	rejected(&write,-EINVAL,"a path longer than the payload is refused");
+	bytes[4]=0;
+	rejected(&write,-EINVAL,"an absent path is refused");
+	memcpy(bytes,load_option,sizeof(load_option));
+	bytes[6]=1;
+	rejected(&write,-EINVAL,"a description without its terminator is refused");
+	memcpy(bytes,load_option,sizeof(load_option));
+	bytes[10]=0;
+	rejected(&write,-EINVAL,"a zero-length device path node is refused");
+	bytes[10]=3;
+	rejected(&write,-EINVAL,"a short device path node is refused");
+	memcpy(bytes,load_option,sizeof(load_option));
+	bytes[9]=1;
+	rejected(&write,-EINVAL,"a path without an entire terminator is refused");
+	memcpy(bytes,load_option,sizeof(load_option));
+	bytes[4]=8;
+	memcpy(bytes+12,bytes+8,4);
+	write.data_len=16;
+	rejected(&write,-EINVAL,"bytes after the entire path terminator are refused");
+	write.name="Driver1234";
+	write.data_len=sizeof(load_option);
+	memcpy(bytes,load_option,sizeof(load_option));
+	check(set_efi(&write).status==0,"a complete driver option is accepted");
+	write.name="Boot1234";
+	bytes[12]=0xa5;
+	write.data_len=13;
+	check(set_efi(&write).status==0,"load option optional data is accepted");
+	const char*names[]={"BootOrder","DriverOrder","BootNext","Timeout","OsIndications"};
+	for(unsigned i=0;i<sizeof(names)/sizeof(*names);i++){
+		write.name=names[i];
+		for(size_t size=1;size<=9;size++){
+			bool valid=i<2?size%2==0:i<4?size==2:size==8;
+			write.data_len=size;
+			if(valid)check(set_efi(&write).status==0,"the variable's exact payload length is accepted");
+			else rejected(&write,-EINVAL,"the variable's invalid payload length is refused");
+		}
+	}
+	write.name="Boot1234";
+	write.data_len=0;
+	write.data_null=true;
+	check(set_efi(&write).status==0,"zero data explicitly deletes a boot option");
+	write.attributes=0;
+	check(set_efi(&write).status==0,"zero attributes and null data explicitly delete");
+	write.data_null=false;
+	write.data_len=12;
+	rejected(&write,-EINVAL,"zero attributes cannot disguise a malformed nonempty write");
 }
 
 static void test_read_boot_groups(void){
@@ -759,6 +821,7 @@ int main(void){
 	test_entries();
 	test_boot();
 	test_efi_api();
+	test_payloads();
 	test_read_boot_groups();
 	test_namespace();
 	test_missing_watch();
