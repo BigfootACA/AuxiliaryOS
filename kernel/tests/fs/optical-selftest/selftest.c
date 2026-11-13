@@ -114,6 +114,31 @@ static size_t iso_test_nm(uint8_t*data,const char*name){
 	return 5U+length;
 }
 
+static void iso_test_ce(uint8_t*data,uint32_t block,uint32_t offset,uint32_t count){
+	data[0]='C',data[1]='E',data[2]=28,data[3]=1;
+	optical_test_le32(data+4,block);
+	optical_test_le32(data+12,offset);
+	optical_test_le32(data+20,count);
+}
+
+static void iso_test_record_ce(uint8_t*record,uint32_t block,uint32_t offset,uint32_t count){
+	iso_test_record(record,310,0,0,(const uint8_t*)"X",1);
+	size_t susp=ISO_RECORD_HEADER+record[32]+!(record[32]&1U);
+	iso_test_ce(record+susp,block,offset,count);
+	record[0]=(uint8_t)(record[0]+28U);
+}
+
+static void iso_test_px(uint8_t*record,uint32_t mode){
+	size_t offset=ISO_RECORD_HEADER+record[32]+!(record[32]&1U);
+	uint8_t*entry=record+offset;
+	entry[0]='P',entry[1]='X',entry[2]=36,entry[3]=1;
+	optical_test_le32(entry+4,mode);
+	optical_test_le32(entry+12,1);
+	optical_test_le32(entry+20,1001);
+	optical_test_le32(entry+28,1002);
+	record[0]=(uint8_t)(offset+36U);
+}
+
 static size_t udf_test_identifier(uint8_t*data,const uint8_t*name,size_t length){
 	size_t size=(UDF_FID_HEADER+length+3U)&~(size_t)3;
 	memzero(data,size);
@@ -392,6 +417,46 @@ static void iso_multiextent_suite(void){
 		"load a multi-extent record whose continuation stays inside the record block");
 	optical_node_put(node);
 	node=NULL;
+	optical_fixture_destroy(&fixture);
+}
+
+static void iso_multiextent_limit_suite(void){
+	optical_fixture fixture={0};
+	iso_volume volume={0};
+	optical_super super={0};
+	optical_extent parent_extent={0};
+	optical_node parent={0},*node=NULL;
+	optical_entry entry={0};
+	uint64_t cursor=0;
+	if(!check(!optical_fixture_init(&fixture,2048),"initialize an ISO multi-extent limit fixture"))return;
+	super.disk=&fixture.disk,super.bytes=fixture.size;
+	super.blocks=OPTICAL_TEST_BLOCKS,super.block_size=OPTICAL_TEST_BLOCK;
+	super.private=&volume;
+	parent.super=&super,parent.type=FILE_FOLDER;
+	parent.size=2U*OPTICAL_TEST_BLOCK,parent.extents=&parent_extent,parent.extent_count=1;
+	parent_extent.offset=300U*OPTICAL_TEST_BLOCK,parent_extent.length=parent.size;
+	size_t offset=0;
+	for(unsigned i=0;i<101U;i++){
+		uint8_t flags=ISO_RECORD_DIRECTORY|(i<100U?ISO_RECORD_MULTI_EXTENT:0);
+		if(offset%OPTICAL_TEST_BLOCK+ISO_RECORD_MINIMUM>OPTICAL_TEST_BLOCK)
+			offset+=OPTICAL_TEST_BLOCK-offset%OPTICAL_TEST_BLOCK;
+		offset+=iso_test_record(fixture.data+parent_extent.offset+offset,400,1,flags,
+			(const uint8_t*)"D",1);
+	}
+	check(iso_next(&parent,&cursor,&entry)==ELOOP,
+		"bound directory multi-extent continuation sections to the Linux limit");
+	check(iso_load_entry(&parent,parent_extent.offset,&node)==ELOOP&&!node,
+		"reject a multi-extent directory with too many repeated physical sections");
+	memzero(fixture.data+(size_t)parent_extent.offset,2U*OPTICAL_TEST_BLOCK);
+	offset=iso_test_record(fixture.data+parent_extent.offset,400,1,
+		ISO_RECORD_MULTI_EXTENT,(const uint8_t*)"M",1);
+	iso_test_record(fixture.data+parent_extent.offset+offset,401,1,
+		ISO_RECORD_DIRECTORY,(const uint8_t*)"M",1);
+	cursor=0;
+	check(iso_next(&parent,&cursor,&entry)==EIO,
+		"reject file and directory flags mixed across continuation records");
+	check(iso_load_entry(&parent,parent_extent.offset,&node)==EIO&&!node,
+		"reject a loaded file whose continuation changes its directory flag");
 	optical_fixture_destroy(&fixture);
 }
 
@@ -811,6 +876,64 @@ out:
 	return r;
 }
 
+static void iso_descriptor_bounds_suite(void){
+	optical_fixture fixture={0};
+	optical_test_mount mount={0};
+	if(!check(!optical_fixture_init(&fixture,OPTICAL_TEST_BLOCK),
+		"initialize ISO volume descriptor boundary fixtures"))return;
+	optical_test_iso(&fixture,true);
+	uint8_t*pvd=fixture.data+16U*OPTICAL_TEST_BLOCK;
+	uint8_t*svd=fixture.data+17U*OPTICAL_TEST_BLOCK;
+	iso_test_both32(pvd+ISO_VOLUME_BLOCKS,400);
+	iso_test_both32(svd+ISO_VOLUME_BLOCKS,400);
+	iso_test_both32(pvd+ISO_VOLUME_ROOT+2,410);
+	check(optical_test_mount_open(&fixture,"iso9660",&mount)==EIO&&
+		fixture.highest_device_read<=400U*OPTICAL_TEST_BLOCK,
+		"reject an out-of-volume PVD root before probing its extent");
+	optical_test_mount_close(&mount);
+	optical_fixture_destroy(&fixture);
+
+	if(!check(!optical_fixture_init(&fixture,OPTICAL_TEST_BLOCK),
+		"initialize fixed-size PVD root record fixture"))return;
+	optical_test_iso(&fixture,false);
+	pvd=fixture.data+16U*OPTICAL_TEST_BLOCK;
+	pvd[ISO_VOLUME_ROOT]=ISO_RECORD_MINIMUM+1;
+	check(optical_test_mount_open(&fixture,"iso9660",&mount)==EIO,
+		"reject a PVD root record that exceeds its fixed 34-byte slot");
+	optical_test_mount_close(&mount);
+	optical_fixture_destroy(&fixture);
+
+	if(!check(!optical_fixture_init(&fixture,OPTICAL_TEST_BLOCK),
+		"initialize multi-extent PVD root record fixture"))return;
+	optical_test_iso(&fixture,true);
+	pvd=fixture.data+16U*OPTICAL_TEST_BLOCK;
+	pvd[ISO_VOLUME_ROOT+25]=ISO_RECORD_DIRECTORY|ISO_RECORD_MULTI_EXTENT;
+	check(optical_test_mount_open(&fixture,"iso9660",&mount)==EIO,
+		"reject a multi-extent PVD root record even with a valid Joliet root");
+	optical_test_mount_close(&mount);
+	optical_fixture_destroy(&fixture);
+
+	if(!check(!optical_fixture_init(&fixture,OPTICAL_TEST_BLOCK),
+		"initialize fixed-size SVD root record fixture"))return;
+	optical_test_iso(&fixture,true);
+	svd=fixture.data+17U*OPTICAL_TEST_BLOCK;
+	svd[ISO_VOLUME_ROOT]=ISO_RECORD_MINIMUM+1;
+	check(optical_test_mount_open(&fixture,"iso9660",&mount)==EIO,
+		"reject an SVD root record that exceeds its fixed 34-byte slot");
+	optical_test_mount_close(&mount);
+	optical_fixture_destroy(&fixture);
+
+	if(!check(!optical_fixture_init(&fixture,OPTICAL_TEST_BLOCK),
+		"initialize multi-extent SVD root record fixture"))return;
+	optical_test_iso(&fixture,true);
+	svd=fixture.data+17U*OPTICAL_TEST_BLOCK;
+	svd[ISO_VOLUME_ROOT+25]=ISO_RECORD_DIRECTORY|ISO_RECORD_MULTI_EXTENT;
+	check(optical_test_mount_open(&fixture,"iso9660",&mount)==EIO,
+		"reject a multi-extent SVD root record");
+	optical_test_mount_close(&mount);
+	optical_fixture_destroy(&fixture);
+}
+
 static void iso_test_ce4(uint8_t*data,uint32_t first,uint32_t second,
 	uint32_t third,uint32_t fourth
 ){
@@ -877,6 +1000,126 @@ out:
 	free(fixture);
 	free(result);
 	free(records);
+}
+
+static void iso_rock_continuation_bounds_suite(void){
+	optical_fixture fixture={0};
+	optical_super super={0};
+	iso_volume volume={.rock_ridge=true};
+	uint8_t*record=zalloc(ISO_RECORD_MAXIMUM);
+	iso_rock_ridge*result=zalloc(sizeof(*result));
+	if(!check(record&&result&&!optical_fixture_init(&fixture,OPTICAL_TEST_BLOCK),
+		"initialize Rock Ridge continuation boundary fixtures"))goto out;
+	super.disk=&fixture.disk,super.bytes=fixture.size;
+	super.block_size=OPTICAL_TEST_BLOCK,super.blocks=OPTICAL_TEST_BLOCKS;
+	super.private=&volume;
+	iso_test_record_ce(record,300,OPTICAL_TEST_BLOCK-4,8);
+	uint8_t*continuation=fixture.data+301U*OPTICAL_TEST_BLOCK;
+	continuation[0]='N',continuation[1]='M',continuation[2]=8,continuation[3]=1;
+	continuation[4]=0,continuation[5]='l',continuation[6]='e',continuation[7]='a';
+	check(iso_rock_parse(&super,(const iso_record*)record,result)==EIO&&
+		fixture.highest_device_read==0&&!result->named,
+		"reject a Rock Ridge CE crossing a logical block without reading it");
+	super.blocks=590;
+	iso_test_record_ce(record,589,OPTICAL_TEST_BLOCK-4,8);
+	continuation=fixture.data+590U*OPTICAL_TEST_BLOCK;
+	continuation[0]='N',continuation[1]='M',continuation[2]=8,continuation[3]=1;
+	continuation[4]=0,continuation[5]='v',continuation[6]='o',continuation[7]='l';
+	memzero(result,sizeof(*result));
+	check(iso_rock_parse(&super,(const iso_record*)record,result)==EIO&&
+		fixture.highest_device_read==0&&!result->named,
+		"reject a Rock Ridge CE crossing the declared volume end without reading it");
+out:
+	if(fixture.data)optical_fixture_destroy(&fixture);
+	free(result);
+	free(record);
+}
+
+static void iso_rock_metadata_suite(void){
+	optical_fixture fixture={0};
+	optical_super super={0};
+	iso_volume volume={.rock_ridge=true};
+	optical_node*node=NULL;
+	uint8_t*record=zalloc(ISO_RECORD_MAXIMUM);
+	if(!check(record&&!optical_fixture_init(&fixture,OPTICAL_TEST_BLOCK),
+		"initialize Rock Ridge inode metadata fixtures"))goto out;
+	super.disk=&fixture.disk,super.bytes=fixture.size;
+	super.block_size=OPTICAL_TEST_BLOCK,super.blocks=OPTICAL_TEST_BLOCKS;
+	super.private=&volume;
+	iso_test_record(record,310,0,0,(const uint8_t*)"R",1);
+	uint8_t*cl=record+record[0];
+	cl[0]='C',cl[1]='L',cl[2]=12,cl[3]=1;
+	optical_test_le32(cl+4,301);
+	record[0]=(uint8_t)(record[0]+12U);
+	memcpy(fixture.data+300U*OPTICAL_TEST_BLOCK,record,record[0]);
+	iso_test_record(fixture.data+301U*OPTICAL_TEST_BLOCK,399,OPTICAL_TEST_BLOCK,
+		ISO_RECORD_DIRECTORY,(const uint8_t*)".",1);
+	check(!iso_load(&super,300U*OPTICAL_TEST_BLOCK,&node)&&node&&
+		node->type==FILE_FOLDER&&S_ISDIR(node->mode),
+		"load an RRIP CL placeholder without the ISO directory flag as a directory");
+	optical_node_put(node),node=NULL;
+	optical_test_le32(cl+4,0);
+	memcpy(fixture.data+300U*OPTICAL_TEST_BLOCK,record,record[0]);
+	check(iso_load(&super,300U*OPTICAL_TEST_BLOCK,&node)==EIO&&!node,
+		"reject an RRIP CL relocation to block zero");
+	static const uint32_t invalid_modes[]={0,0170000,0xffffffffU};
+	for(size_t i=0;i<ARRAY_SIZE(invalid_modes);i++){
+		iso_test_record(record,310,1,0,(const uint8_t*)"P",1);
+		iso_test_px(record,invalid_modes[i]);
+		memcpy(fixture.data+300U*OPTICAL_TEST_BLOCK,record,record[0]);
+		check(iso_load(&super,300U*OPTICAL_TEST_BLOCK,&node)==EIO&&!node,
+			"reject an unsupported Rock Ridge PX file type");
+	}
+out:
+	optical_node_put(node);
+	if(fixture.data)optical_fixture_destroy(&fixture);
+	free(record);
+}
+
+static void iso_rock_name_limits_suite(void){
+	optical_fixture fixture={0};
+	optical_super super={0};
+	iso_volume volume={.rock_ridge=true};
+	uint8_t*record=zalloc(ISO_RECORD_MAXIMUM);
+	iso_rock_ridge*result=zalloc(sizeof(*result));
+	if(!check(record&&result&&!optical_fixture_init(&fixture,OPTICAL_TEST_BLOCK),
+		"initialize Rock Ridge name limit fixtures"))goto out;
+	super.disk=&fixture.disk,super.bytes=fixture.size;
+	super.block_size=OPTICAL_TEST_BLOCK,super.blocks=OPTICAL_TEST_BLOCKS;
+	super.private=&volume;
+	iso_test_record_ce(record,300,0,325);
+	uint8_t*continuation=fixture.data+300U*OPTICAL_TEST_BLOCK;
+	size_t offset=0;
+	for(unsigned i=0;i<5U;i++){
+		uint8_t*entry=continuation+offset;
+		entry[0]='N',entry[1]='M',entry[2]=65,entry[3]=1,entry[4]=0;
+		memset(entry+5,'n',60);
+		offset+=65;
+	}
+	check(iso_rock_parse(&super,(const iso_record*)record,result)==ENAMETOOLONG,
+		"reject an NM continuation that exceeds the public name capacity");
+	iso_test_record_ce(record,300,0,1260);
+	offset=0;
+	for(unsigned i=0;i<5U;i++){
+		uint8_t*entry=continuation+offset;
+		entry[0]='S',entry[1]='L',entry[2]=252,entry[3]=1;
+		entry[4]=0,entry[5]=0,entry[6]=245;
+		memset(entry+7,'l',245);
+		offset+=252;
+	}
+	check(iso_rock_parse(&super,(const iso_record*)record,result)==ENAMETOOLONG,
+		"reject an SL continuation that exceeds the public path capacity");
+	iso_test_record(record,310,0,0,(const uint8_t*)"S",1);
+	record[0]=(uint8_t)(record[0]+7U);
+	uint8_t*sp=record+ISO_RECORD_HEADER+record[32]+!(record[32]&1U);
+	sp[0]='S',sp[1]='P',sp[2]=7,sp[3]=1,sp[4]=0xbe,sp[5]=0xef,sp[6]=10;
+	volume.susp_skip=10;
+	check(iso_rock_parse(&super,(const iso_record*)record,result)==EIO,
+		"reject an SP skip that runs beyond its directory record");
+out:
+	if(fixture.data)optical_fixture_destroy(&fixture);
+	free(result);
+	free(record);
 }
 
 static void parser_malformed_suite(void){
@@ -1023,6 +1266,7 @@ out:
 typedef struct optical_budget_fixture{
 	uint64_t location;
 	size_t directory_size;
+	size_t directory_extents;
 }optical_budget_fixture;
 
 static int optical_budget_next(optical_node*directory,uint64_t*cursor,optical_entry*entry){
@@ -1040,6 +1284,7 @@ static int optical_budget_load(optical_super*super,uint64_t location,optical_nod
 	loaded->type=FILE_FOLDER;
 	loaded->mode=S_IFDIR|0555;
 	loaded->inline_size=((optical_budget_fixture*)super->private)->directory_size;
+	loaded->extent_capacity=((optical_budget_fixture*)super->private)->directory_extents;
 	*node=loaded;
 	return 0;
 }
@@ -1076,6 +1321,30 @@ static void optical_budget_suite(void){
 out:
 	file_unref(child);
 	file_unref(parent);
+	file_unref(root);
+	filesystem_unref(fs);
+	optical_node_put(root_node);
+}
+
+static void optical_budget_extent_suite(void){
+	filesystem*fs=filesystem_new();
+	file*root=file_new(),*child=NULL,*grandchild=NULL;
+	size_t capacity=(256U*1024U*1024U/sizeof(optical_extent))/2U+1U;
+	optical_budget_fixture data={.location=1,.directory_extents=capacity};
+	optical_super super={.private=&data,.format=&optical_budget_format};
+	optical_node*root_node=optical_node_new(&super,0);
+	if(!check(fs&&root&&root_node,"initialize an optical extent-array budget fixture"))goto out;
+	root_node->type=FILE_FOLDER,root_node->mode=S_IFDIR|0555;
+	root_node->extent_capacity=capacity;
+	root->fs=filesystem_ref(fs);
+	root->type=FILE_FOLDER,root->userdata=root_node;
+	check(!optical_open(root,&child,"next",FILE_READ),
+		"allow a directory chain while its extent arrays fit the lookup budget");
+	if(child)check(optical_open(child,&grandchild,"next",FILE_READ)==EFBIG&&!grandchild,
+		"count ancestor extent arrays against the optical lookup budget");
+out:
+	file_unref(grandchild);
+	file_unref(child);
 	file_unref(root);
 	filesystem_unref(fs);
 	optical_node_put(root_node);
@@ -1280,11 +1549,16 @@ static int run(void){
 	iso_loader_initial_bound_suite();
 	iso_parent_loader_bounds_suite();
 	iso_parent_multiextent_suite();
+	iso_multiextent_limit_suite();
 	exfat_malformed_suite();
 	exfat_dot_suite();
 	exfat_identity_suite();
 	udf_malformed_suite();
+	iso_descriptor_bounds_suite();
 	iso_malformed_suite();
+	iso_rock_continuation_bounds_suite();
+	iso_rock_metadata_suite();
+	iso_rock_name_limits_suite();
 	parser_malformed_suite();
 	parser_4k_record_suite();
 	exfat_checksum_suite();
@@ -1292,6 +1566,7 @@ static int run(void){
 	erofs_malformed_suite();
 	optical_cycle_suite();
 	optical_budget_suite();
+	optical_budget_extent_suite();
 	check(!udf_suite(512,0),"allocate UDF fixtures");
 	check(!udf_suite(2048,0),"allocate native-sector UDF fixtures");
 	partition_claim_suite();
