@@ -3954,6 +3954,43 @@ static void test_regex(void){
 	);
 }
 
+#if defined(__x86_64__)
+static void test_x86_rtc(void){
+	struct timespec real;
+	int r=clock_gettime(CLOCK_REALTIME,&real);
+	check(!r&&real.tv_sec>1609459200LL&&real.tv_nsec>=0&&real.tv_nsec<1000000000L,
+		"x86 realtime is anchored to the CMOS RTC");
+	int bus=ipcbus_create();
+	check(bus>=0,"x86 RTC ipcbus is available after task initialization");
+	if(bus<0)return;
+	ipcbus_result result={0};
+	bool valid=false;
+	int64_t seconds=0,nanoseconds=-1;
+	int read=ipcbus_read_property(bus,"/kernel/rtc/cmos-rtc","Time",&result);
+	check(!r&&!read&&ipcbus_view_bool(ipcbus_view_get(result.value,"valid"),&valid)&&valid&&
+		ipcbus_view_int(ipcbus_view_get(result.value,"unix_sec"),&seconds)&&
+		ipcbus_view_int(ipcbus_view_get(result.value,"nsec"),&nanoseconds)&&
+		nanoseconds>=0&&nanoseconds<1000000000L&&seconds>=real.tv_sec&&seconds-real.tv_sec<=5,
+		"x86 RTC ipcbus time agrees with CLOCK_REALTIME");
+	ipcbus_result_release(bus,&result);
+	ipcbus_close(bus);
+}
+#endif
+
+static void test_syscall_benchmark(void){
+	pid_t pid=getpid();
+	for(unsigned sample=0;sample<5;sample++){
+		struct timespec begin={0},end={0};
+		bool valid=clock_gettime(CLOCK_MONOTONIC,&begin)==0;
+		for(unsigned i=0;i<100000;i++)
+			if(syscall(SYS_GETPID,0,0,0,0,0,0)!=pid)valid=false;
+		valid&=clock_gettime(CLOCK_MONOTONIC,&end)==0;
+		uint64_t ns=(end.tv_sec-begin.tv_sec)*1000000000ULL+end.tv_nsec-begin.tv_nsec;
+		check(valid,"syscall benchmark returns the current process ID");
+		printf("syscall benchmark: sample=%u calls=100000 total_ns=%llu\n",sample,(unsigned long long)ns);
+	}
+}
+
 static void test_clock(void){
 	struct kernel_timespec{int64_t tv_sec,tv_nsec;}real,mono,boot;
 	intn_t r;
@@ -14360,6 +14397,7 @@ int main(int argc,char**argv){
 			const char*name;
 			void(*run)(void);
 		}groups[]={
+			{"syscall-benchmark",test_syscall_benchmark},
 			{ "sched-yield", test_sched_yield },
 			{"writev",test_writev_message_boundaries},
 			{"readv",test_readv_message_boundaries},
