@@ -571,23 +571,36 @@ int usb_test_gate_result(void){
 }
 
 void usb_test_gate_release(int result){
+	usb_urb*urb;
+	bool wake=false;
 	spinlock_lock(&usb_test_gate.lock);
 	if(usb_test_gate.claimed&&!usb_test_gate.done&&usb_test_gate.result==EINPROGRESS)
 		usb_test_gate.result=result;
+	urb=usb_test_gate.urb;
 	spinlock_unlock(&usb_test_gate.lock);
-	wait_queue_wake_all(&usb_test_gate.wait);
+	if(urb)usb_test_event_call("usb_test_gate_release",urb);
+	spinlock_lock(&usb_test_gate.lock);
+	if(usb_test_gate.claimed&&urb==usb_test_gate.urb){
+		usb_test_gate.claimed=false;
+		usb_test_gate.urb=NULL;
+		wake=true;
+	}
+	spinlock_unlock(&usb_test_gate.lock);
+	if(wake)wait_queue_wake_all(&usb_test_gate.wait);
 }
 
 int usb_test_gate_cancel(void){
 	int r=ENOENT;
+	usb_urb*urb=NULL;
 	/* gate.lock -> urb.state_lock -> HCD wait-queue locks. The gate holder
 	 * publishes done only under gate.lock, so the URB cannot leave while
 	 * usb_cancel_urb() still holds this pointer. No path takes these locks
 	 * in the opposite order. */
 	spinlock_lock(&usb_test_gate.lock);
 	if(usb_test_gate.claimed&&!usb_test_gate.done&&usb_test_gate.urb)
-		r=usb_cancel_urb(usb_test_gate.urb);
+		urb=usb_test_gate.urb;
 	spinlock_unlock(&usb_test_gate.lock);
+	if(urb)r=usb_cancel_urb(urb);
 	return r;
 }
 
