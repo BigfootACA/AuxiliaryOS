@@ -1,0 +1,26 @@
+#!/bin/sh
+# SPDX-License-Identifier: LGPL-3.0-or-later
+
+mount -t devtmpfs devtmpfs /dev
+mount -t proc proc /proc
+exec </dev/console >/dev/console 2>&1
+
+check_option()
+{
+	if ! grep -Fq -- "$1" /proc/cmdline; then
+		echo "systemd-boot Linux command line failed: $1"
+		poweroff -f
+		exit 1
+	fi
+}
+
+check_option 'aux.sdboot=1'
+check_option 'aux.quoted="two words"'
+check_option 'aux.utf16=名称'
+check_option 'aux.empty=""'
+
+echo 'systemd-boot Linux command line passed'
+echo 'systemd-boot Linux EFI handoff passed'
+cat /proc/cmdline
+sync
+poweroff -f

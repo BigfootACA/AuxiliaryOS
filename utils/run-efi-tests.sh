@@ -31,6 +31,43 @@ esac
 BUILD_JOBS="${BUILD_JOBS:-8}"
 EFI_TEST_LOGLEVEL="${EFI_TEST_LOGLEVEL:-6}"
 EFI_DEBUG_AFTER="${EFI_DEBUG_AFTER:-0}"
+# EFI_SDBOOT_ONLY consumes these prebuilt artifacts; build the loader with
+# utils/build-systemd-boot.sh and supply an ARM64 Linux Image plus initramfs.
+SYSTEMD_BOOT_EFI="${SYSTEMD_BOOT_EFI:-}"
+SYSTEMD_BOOT_SHA256_FILE="$TOPDIR/utils/systemd-boot.sha256"
+if [ -n "$SYSTEMD_BOOT_EFI" ]&&[ ! -s "$SYSTEMD_BOOT_EFI" ];then
+	echo "SYSTEMD_BOOT_EFI is not a readable image: $SYSTEMD_BOOT_EFI" >&2
+	exit 2
+fi
+if [ -n "$SYSTEMD_BOOT_EFI" ];then
+	sha_file="$SYSTEMD_BOOT_SHA256_FILE"
+	expected_sha256="$(awk 'NR == 1 { print $1 }' "$sha_file" 2>/dev/null || true)"
+	if [ "${#expected_sha256}" -ne 64 ];then
+		echo "invalid systemd-boot SHA-256 file: $SYSTEMD_BOOT_SHA256_FILE" >&2
+		exit 2
+	fi
+	actual_sha256="$(sha256sum "$SYSTEMD_BOOT_EFI" | awk '{ print $1 }')"
+	if [ "$actual_sha256" != "$expected_sha256" ];then
+		echo "SYSTEMD_BOOT_EFI SHA-256 mismatch: expected $expected_sha256" >&2
+		echo "got $actual_sha256" >&2
+		exit 1
+	fi
+fi
+SYSTEMD_BOOT_LINUX_IMAGE="${SYSTEMD_BOOT_LINUX_IMAGE:-}"
+SYSTEMD_BOOT_LINUX_INITRAMFS="${SYSTEMD_BOOT_LINUX_INITRAMFS:-}"
+if [ -n "$SYSTEMD_BOOT_LINUX_IMAGE" ]&&[ ! -s "$SYSTEMD_BOOT_LINUX_IMAGE" ];then
+	echo "SYSTEMD_BOOT_LINUX_IMAGE is not a readable image: $SYSTEMD_BOOT_LINUX_IMAGE" >&2
+	exit 2
+fi
+if [ -n "$SYSTEMD_BOOT_LINUX_INITRAMFS" ]&&[ ! -s "$SYSTEMD_BOOT_LINUX_INITRAMFS" ];then
+	echo "SYSTEMD_BOOT_LINUX_INITRAMFS is not readable: $SYSTEMD_BOOT_LINUX_INITRAMFS" >&2
+	exit 2
+fi
+if [ -n "$SYSTEMD_BOOT_EFI" ]&&
+	{ [ -z "$SYSTEMD_BOOT_LINUX_IMAGE" ]||[ -z "$SYSTEMD_BOOT_LINUX_INITRAMFS" ];};then
+	echo 'SYSTEMD_BOOT_EFI requires a Linux image and initramfs' >&2
+	exit 2
+fi
 case "$EFI_DEBUG_AFTER" in
 	''|*[!0-9]*)echo 'EFI_DEBUG_AFTER must be a nonnegative integer' >&2;exit 2;;
 esac
@@ -251,6 +288,23 @@ if [ "${BUILD_ONLY:-0}" = 1 ];then exit;fi
 mkdir -p "$LOGDIR/initramfs"
 (cd "$LOGDIR/initramfs" && cpio -idmu --quiet <"$BUILD_DIR/test-initramfs.cpio")
 mkdir -p "$LOGDIR/initramfs/efi"
+if [ -n "$SYSTEMD_BOOT_EFI" ];then
+	mkdir -p "$LOGDIR/initramfs/EFI/systemd" "$LOGDIR/initramfs/loader/entries"
+	cp "$SYSTEMD_BOOT_EFI" "$LOGDIR/initramfs/EFI/systemd/systemd-bootaa64.efi"
+	chmod 755 "$LOGDIR/initramfs/EFI/systemd/systemd-bootaa64.efi"
+	printf '%s\n' 'default aurora.conf' 'timeout 1' 'editor no' \
+		>"$LOGDIR/initramfs/loader/loader.conf"
+	cp "$SYSTEMD_BOOT_LINUX_IMAGE" "$LOGDIR/initramfs/linux-image"
+	cp "$SYSTEMD_BOOT_LINUX_INITRAMFS" "$LOGDIR/initramfs/linux-initramfs.cpio"
+	chmod 644 "$LOGDIR/initramfs/linux-image" "$LOGDIR/initramfs/linux-initramfs.cpio"
+	sdboot_options='earlycon=pl011,0x9000000 console=ttyAMA0 rdinit=/init'
+	sdboot_options+=' aux.sdboot=1 aux.quoted="two words"'
+	sdboot_options+=' aux.utf16=名称 aux.empty=""'
+	printf '%s\n' 'title Aurora loader compatibility' 'linux /linux-image' \
+		'initrd /linux-initramfs.cpio' \
+		"options $sdboot_options" \
+		>"$LOGDIR/initramfs/loader/entries/aurora.conf"
+fi
 cp "$BUILD_DIR/utils/efi-fixtures/"{dxe-probe,dxe-fault}.efi "$LOGDIR/initramfs/efi/"
 chmod 755 "$LOGDIR/initramfs/efi/"{dxe-probe,dxe-fault}.efi
 cp "$BUILD_DIR/utils/efi-fixtures/"{te-native.te,te-parent.efi} "$LOGDIR/initramfs/efi/"
@@ -466,7 +520,9 @@ run_case(){
 		grep -aE "$fatal_pattern|self test done:" "$log"
 		return 1
 	fi
-	grep -aq 'Powering off' "$log"
+	if [ "$checks" = sdboot ];then
+		grep -aEq 'Powering off|reboot: Power down' "$log"
+	else grep -aq 'Powering off' "$log";fi
 	if [ "$checks" = timer_arch ];then
 		grep -aEq 'EFI Timer architectural self test done: [1-9][0-9]* passed, 0 failed' "$log"
 		grep -aq 'EFI Timer periodic and software IRQs, masks and producer lifetime passed' "$log"
@@ -587,6 +643,19 @@ run_case(){
 		if [ "${EFI_RNG_NATIVE_EL1:-0}" = 1 ];then grep -aq 'EFI RNG native execution: el1' "$log";fi
 		printf 'PASS: %s (%s, %s vCPUs)\n' "$name" "$QEMU_ACCEL" "$cpus"
 		grep -aE 'EFI RNG.*(passed|self test done:|native execution:)' "$log"
+		return
+	fi
+	if [ "$checks" = sdboot ];then
+		grep -aq 'Boot in ' "$log"
+		grep -aq 'Kernel command line:.*aux.sdboot=1' "$log"
+		grep -aFq -- 'aux.quoted="two words"' "$log"
+		grep -aFq -- 'aux.utf16=名称' "$log"
+		grep -aFq -- 'aux.empty=""' "$log"
+		grep -aq 'systemd-boot Linux command line passed' "$log"
+		grep -aq 'systemd-boot Linux EFI handoff passed' "$log"
+		printf 'PASS: %s (%s, %s vCPUs)\n' "$name" "$QEMU_ACCEL" "$cpus"
+		grep -aE 'Boot in |Kernel command line:.*aux.sdboot=1' "$log"
+		grep -aE 'systemd-boot Linux .* passed' "$log"
 		return
 	fi
 	if [ "$checks" = wifi ];then
@@ -934,6 +1003,20 @@ fi
 if [ "${EFI_EXECUTION_ONLY:-0}" = 1 ];then
 	run_case execution-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-execution kernel_only_test" execution
 	run_case execution-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-execution kernel_only_test" execution
+	exit
+fi
+if [ "${EFI_SDBOOT_ONLY:-0}" = 1 ];then
+	# The default suite has no Linux handoff stage and therefore cannot run the
+	# sdboot case.  This focused mode is the merge evidence for that coverage.
+	if [ -z "$SYSTEMD_BOOT_EFI" ]||[ -z "$SYSTEMD_BOOT_LINUX_IMAGE" ]||
+		[ -z "$SYSTEMD_BOOT_LINUX_INITRAMFS" ];then
+		echo 'EFI_SDBOOT_ONLY requires the loader, Linux image and initramfs' >&2
+		exit 2
+	fi
+	run_case sdboot-smp1 1 \
+		"loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-sdboot kernel_only_test" sdboot
+	run_case sdboot-smp4 4 \
+		"loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-sdboot kernel_only_test" sdboot
 	exit
 fi
 if [ "${EFI_DISPLAY_HANDOFF_ONLY:-0}" = 1 ];then

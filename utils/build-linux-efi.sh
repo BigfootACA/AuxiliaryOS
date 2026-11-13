@@ -10,6 +10,7 @@ case "$BUILD_DIR" in
 	*)BUILD_DIR="$TOPDIR/$BUILD_DIR";;
 esac
 LINUX_SOURCE="${LINUX_SOURCE:-/mnt/linux-mainline}"
+LINUX_INIT="${LINUX_INIT:-$TOPDIR/utils/efi-linux/init}"
 BUILD_JOBS="${BUILD_JOBS:-8}"
 case "$BUILD_JOBS" in
 	[1-8]);;
@@ -26,6 +27,7 @@ for tool in clang ld.lld llvm-ar llvm-nm llvm-objcopy;do
 done
 [ -f "$LINUX_SOURCE/Makefile" ]
 [ -s "$BUSYBOX_ARCHIVE" ]
+[ -f "$LINUX_INIT" ]
 # Serialize the complete config/artifact operation against other users of O=.
 exec {efi_build_lock}>"$BUILD_DIR/.agent-build.lock"
 flock "$efi_build_lock"
@@ -34,12 +36,13 @@ if [ ! -e "$INITRAMFS/bin/busybox" ];then
 fi
 [ -s "$INITRAMFS/bin/busybox" ]
 chmod 755 "$INITRAMFS/bin/busybox"
-for applet in sh mount mkdir cat uname grep sleep poweroff;do
+for applet in sh mount mkdir cat uname grep sleep sync poweroff;do
 	ln -sfn busybox "$INITRAMFS/bin/$applet"
 done
-cp "$TOPDIR/utils/efi-linux/init" "$INITRAMFS/init"
+cp "$LINUX_INIT" "$INITRAMFS/init"
 chmod 755 "$INITRAMFS/init"
-(cd "$INITRAMFS" && printf '%s\n' . init bin bin/busybox bin/sh bin/mount bin/mkdir bin/cat bin/uname bin/grep bin/sleep bin/poweroff dev proc sys |
+(cd "$INITRAMFS" && printf '%s\n' . init bin bin/busybox bin/sh bin/mount \
+	bin/mkdir bin/cat bin/uname bin/grep bin/sleep bin/sync bin/poweroff dev proc sys |
 	cpio --create --format=newc --quiet >"$BUILD_DIR/linux-efi-initramfs.cpio")
 linux_make=(make -C "$LINUX_SOURCE" "O=$LINUX_OUTPUT" ARCH=arm64 LLVM=1 LLVM_IAS=1
 	"LD=ld.lld --threads=$BUILD_JOBS --thinlto-jobs=$BUILD_JOBS" -j"$BUILD_JOBS")
