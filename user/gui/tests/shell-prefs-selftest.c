@@ -34,7 +34,8 @@ static void test_defaults_and_round_trip(const char*path){
 	shell_prefs first,second;
 	shell_prefs_init(&first);
 	check(first.mode==SHELL_PREFS_MODE_AUTO&&first.theme==SHELL_PREFS_THEME_DARK&&
-		first.nav==SHELL_PREFS_NAV_BUTTONS&&first.dpi==SHELL_PREFS_DPI_AUTO,
+		first.nav==SHELL_PREFS_NAV_BUTTONS&&first.dpi==SHELL_PREFS_DPI_AUTO&&
+		!first.rotation_locked,
 		"defaults are stable");
 	check(shell_prefs_resolve_dpi(SHELL_PREFS_DPI_AUTO,0)==SHELL_PREFS_DPI_DEFAULT&&
 		shell_prefs_resolve_dpi(SHELL_PREFS_DPI_AUTO,340)==340&&
@@ -64,7 +65,7 @@ static void test_defaults_and_round_trip(const char*path){
 	first.wallpaper=SHELL_PREFS_WALLPAPER_MIST;
 	first.dpi=240;
 	first.cutout_x=-4,first.cutout_y=8,first.cutout_w=80,first.cutout_h=32;
-	first.lock_enabled=true,first.idle_lock_sec=120;
+	first.lock_enabled=true,first.idle_lock_sec=120,first.rotation_locked=true;
 	strcpy(first.language,"en-US");
 	strcpy(first.lock_pin_hash,"stored");
 	check(shell_prefs_save(&first,path)==0,"preferences save succeeds");
@@ -92,9 +93,13 @@ static void test_parser_errors(const char*path){
 		(shell_prefs_load(&prefs,path)<0&&errno==EEXIST),"duplicate fields are rejected");
 	check(write_text(path,"version=1\nlock_enabled=maybe\n")<0||
 		(shell_prefs_load(&prefs,path)<0&&errno==EINVAL),"invalid booleans are rejected");
+	check(write_text(path,"version=1\nrotation_locked=maybe\n")<0||
+		(shell_prefs_load(&prefs,path)<0&&errno==EINVAL),
+		"an invalid rotation lock boolean is rejected");
 	check(write_text(path,"version=1\nunknown=value\nmode=mobile\r\n")<0||
-		(shell_prefs_load(&prefs,path)==0&&prefs.mode==SHELL_PREFS_MODE_MOBILE),
-		"unknown fields and CRLF are accepted");
+		(shell_prefs_load(&prefs,path)==0&&prefs.mode==SHELL_PREFS_MODE_MOBILE&&
+		 !prefs.rotation_locked),
+		"unknown fields, CRLF and a missing rotation lock keep defaults");
 	check(shell_prefs_parse_mode("gamepad",&prefs.mode)<0&&errno==EINVAL,
 		"unknown shell modes are rejected");
 	memset(longline,'x',sizeof(longline)-2);
@@ -103,6 +108,27 @@ static void test_parser_errors(const char*path){
 	longline[sizeof(longline)-2]='\n',longline[sizeof(longline)-1]=0;
 	check(write_text(path,longline)<0||
 		(shell_prefs_load(&prefs,path)<0&&errno==EOVERFLOW),"long lines are rejected");
+}
+
+/* A punch-hole at the top of a 1080x2400 panel, shown at each rotation. */
+static void test_rotated_cutout(void){
+	shell_prefs prefs;
+	uint32_t base_status,base_nav,status,nav;
+	shell_prefs_init(&prefs);
+	shell_prefs_safe_area(&prefs,1080,2400,0,&base_status,&base_nav);
+	prefs.cutout_x=100,prefs.cutout_y=20,prefs.cutout_w=80,prefs.cutout_h=200;
+	shell_prefs_safe_area(&prefs,1080,2400,0,&status,&nav);
+	check(status>=220&&nav==base_nav&&shell_prefs_cutout_left(&prefs,1080,2400,0),
+		"unrotated, the cutout pushes the status bar down and sits left");
+	shell_prefs_safe_area(&prefs,1080,2400,180,&status,&nav);
+	check(status==base_status&&nav>=220&&!shell_prefs_cutout_left(&prefs,1080,2400,180),
+		"upside down, the cutout moves to the bottom and lifts the navigation");
+	prefs.cutout_x=500;
+	shell_prefs_safe_area(&prefs,2400,1080,90,&status,&nav);
+	check(status==base_status&&nav==base_nav&&!shell_prefs_cutout_left(&prefs,2400,1080,90),
+		"turned to landscape, a centred cutout lands mid side and leaves both bars alone");
+	shell_prefs_safe_area(&prefs,2400,1080,270,&status,&nav);
+	check(status==base_status&&nav==base_nav,"the other landscape side leaves them alone too");
 }
 
 int main(void){
@@ -115,6 +141,7 @@ int main(void){
 	(void)close(fd);
 	test_defaults_and_round_trip(path);
 	test_parser_errors(path);
+	test_rotated_cutout();
 	(void)unlink(path);
 	if(failures){
 		printf("shell prefs selftest: %u failure(s)\n",failures);

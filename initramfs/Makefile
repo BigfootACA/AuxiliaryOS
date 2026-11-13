@@ -59,7 +59,7 @@ test-applets := app-launcher-selftest assistive-selftest \
 	desktop-shell-notification-selftest \
 	desktop-shell-production-accessibility-selftest desktop-shell-selftest \
 	desktop-shell-task-preview-selftest desktop-shell-wallpaper-selftest \
-	desktop-shell-taskbar-selftest \
+	desktop-shell-taskbar-selftest desktop-shell-backoff-selftest \
 	devctl-selftest dlopen-selftest efi-bus-selftest esysmgr-config-selftest \
 	file-manager-selftest \
 	gfx2d-scene gui-accessibility-selftest \

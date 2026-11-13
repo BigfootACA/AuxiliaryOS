@@ -993,7 +993,7 @@ static void wm_recompute_layout(wm_state*state){
 		));
 	if(state->mobile_layout){
 		shell_prefs_safe_area(
-			&state->prefs,state->output_width,state->output_height,
+			&state->prefs,state->output_width,state->output_height,state->rotation,
 			&state->status_h,&state->nav_h
 		);
 		if(wm_ime_wanted(state))
@@ -3115,9 +3115,35 @@ int wm_state_set_rotation(wm_state*state,uint32_t rotation){
 	}
 	if(state->rotation==rotation)return 0;
 	state->rotation=rotation;
+	wm_recompute_layout(state);
 	state->changes|=WM_CHANGE_WINDOWS;
 	if(wm_sync_all(state)<0&&errno!=EAGAIN)return -1;
 	return 0;
+}
+
+int wm_state_request_rotation(wm_state*state,uint32_t rotation){
+	if(!state||(rotation!=0&&rotation!=90&&rotation!=180&&rotation!=270)){
+		errno=EINVAL;
+		return -1;
+	}
+	if(!state->rotation_locked)
+		return wm_state_set_rotation(state,rotation);
+	/* Only the newest request waits; one back to the shown rotation cancels it. */
+	state->rotation_pending=rotation!=state->rotation;
+	state->rotation_requested=rotation;
+	return 0;
+}
+
+int wm_state_set_rotation_lock(wm_state*state,bool locked){
+	if(!state){
+		errno=EINVAL;
+		return -1;
+	}
+	state->rotation_locked=locked;
+	if(locked||!state->rotation_pending)
+		return 0;
+	state->rotation_pending=false;
+	return wm_state_set_rotation(state,state->rotation_requested);
 }
 
 static int wm_handle_manager_event(wm_state*state,const struct window_event*event){
@@ -4013,7 +4039,22 @@ static int32_t wm_on_set_rotation(int bus,ipcbus_call*call,const ipcbus_message*
 	(void)bus;
 	if(message->uid)return wm_bus_error(call,EACCES);
 	if(wm_bus_number(message,"rotation",270,&rotation)<0)return wm_bus_error(call,errno);
-	return wm_state_set_rotation(userdata,rotation)<0?wm_bus_error(call,errno):0;
+	return wm_state_request_rotation(userdata,rotation)<0?wm_bus_error(call,errno):0;
+}
+
+/* The shell's rotation lock, which it keeps in its preferences. */
+static int32_t wm_on_set_rotation_lock(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	wm_state*state=userdata;
+	uint32_t id;
+	bool locked=false;
+	(void)bus;
+	if(wm_bus_window(message,&id)<0)return wm_bus_error(call,errno);
+	if(!ipcbus_view_bool(ipcbus_view_get(message->value,"locked"),&locked))
+		return wm_bus_error(call,EINVAL);
+	if(!state->shell_window_id&&wm_sync_all(state)<0)return wm_bus_error(call,errno);
+	if(id!=state->shell_window_id||wm_require_shell_authority(state,message)<0)
+		return wm_bus_error(call,EPERM);
+	return wm_state_set_rotation_lock(state,locked)<0?wm_bus_error(call,errno):0;
 }
 
 static bool wm_live_ime_broker(const wm_state*state,int32_t pid){
@@ -4660,6 +4701,7 @@ static int wm_bus_open(wm_state*state){
 		{"Screenshot",wm_on_screenshot,false,false,0},
 		{"Icon",wm_on_icon,false,false,2},
 		{"SetRotation",wm_on_set_rotation,false,false,1},
+		{"SetRotationLock",wm_on_set_rotation_lock,false,true,2},
 		{"ChooseLayout",wm_on_choose_layout,false,true,4},
 		{"EnterKiosk",wm_on_enter_kiosk,false,false,1},
 		{"ExitKiosk",wm_on_exit_kiosk,false,false,0},

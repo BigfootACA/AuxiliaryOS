@@ -178,6 +178,13 @@ $(O)/user/ktests/desktop-session-selftest.o:  $(O)/user/ktests/obj/user/desktop-
 	@$(call objcopy-applet,desktop_session_selftest_main)
 ktests-aggregates += $(O)/user/ktests/desktop-session-selftest.o
 
+$(O)/user/ktests/desktop-shell-backoff-selftest.o:  $(O)/user/ktests/obj/user/desktop-shell/tests/backoff-selftest.c.o $(O)/user/ktests/obj/user/desktop-shell/backoff.c.o
+	@mkdir -p $(@D)
+	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
+	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
+	@$(call objcopy-applet,desktop_shell_backoff_selftest_main)
+ktests-aggregates += $(O)/user/ktests/desktop-shell-backoff-selftest.o
+
 $(O)/user/ktests/gui-i18n-selftest.o:  $(O)/user/ktests/obj/user/gui/tests/i18n-selftest.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"

@@ -18,6 +18,7 @@
 #include"icons.h"
 #include"search-query.h"
 #include"wallpaper.h"
+#include"backoff.h"
 #include"task-preview.h"
 #include"taskbar.h"
 #include"battery.h"
@@ -38,6 +39,7 @@
 #include<gui/image-client.h>
 #include"../gui/lvgl-gfx2d.h"
 #include<gui/wm-client.h>
+#include<gui/window-configuration.h>
 #include<sys/mman.h>
 #include<errno.h>
 #include<fcntl.h>
@@ -230,6 +232,11 @@ typedef struct shell_state{
 	shell_lock lock;
 	shell_session_menu session_menu;
 	shell_ime ime;
+	/* The window manager has the current rotation lock preference. */
+	/* The rotation the window manager shows the shell in. */
+	uint32_t rotation;
+	bool rotation_lock_published;
+	desktop_shell_backoff rotation_lock_retry;
 	bool locked;
 	uint64_t last_input_ms;
 	uint64_t last_activity_query_ms;
@@ -275,7 +282,7 @@ typedef struct shell_state{
 	aux_lv_window*handheld_overlay_window;
 	lv_group_t*handheld_group;
 	lv_obj_t*shade_list;
-	lv_obj_t*shade_quick[4];
+	lv_obj_t*shade_quick[5];
 	lv_obj_t*shade_clear;
 	lv_obj_t*shade_session;
 	lv_obj_t*shade_notification_cards[SHELL_SHADE_NOTIFS];
@@ -544,6 +551,7 @@ static int shell_build_desktop_shortcut_widgets(shell_state*state,lv_obj_t*scree
 static void shell_stock_refresh(aux_lv_window*window);
 static uint64_t shell_now_ms(void);
 static void shell_publish_workarea(shell_state*state,bool force);
+static void shell_rotation_lock_changed(shell_state*state);
 
 /* The applications pinned to the desktop's dock, in its order; the rest are found in Apps. */
 static const char*const shell_dock_programs[]={
@@ -1754,6 +1762,7 @@ static void shell_wm_changed(int bus,int subscription,const ipcbus_message*messa
 		state->wm_attach_after=0;
 		state->wm_scene_epoch=state->wm_scene_rev=0;
 		state->workarea_published=false;
+		shell_rotation_lock_changed(state);
 	}
 	if(message->type==IPCBUS_MSG_HANGUP){
 		state->active_window_id=0;
@@ -2261,14 +2270,26 @@ static void shell_resolve_mode(shell_state*state){
 	}
 }
 
+/* The rotation the window manager shows the shell in; the last known one if unreadable. */
+static void shell_read_rotation(shell_state*state){
+	gui_window_configuration configuration;
+	char path[IPCBUS_PATH_MAX];
+	uint32_t window_id=state->window?aux_lv_window_id(state->window):0;
+	if(!window_id||gui_window_configuration_path(state->wm_path,window_id,path,sizeof(path))<0||
+		gui_window_configuration_read(gui_bus(),path,&configuration)<0)return;
+	state->rotation=configuration.rotation;
+}
+
 static void shell_update_safe_area(shell_state*state){
 	if(shell_is_handheld(state)){
 		state->status_h=0;
 		state->nav_h=0;
 		return;
 	}
+	shell_read_rotation(state);
 	shell_prefs_safe_area(
-		&state->prefs,state->width,state->height,&state->status_h,&state->nav_h
+		&state->prefs,state->width,state->height,state->rotation,
+		&state->status_h,&state->nav_h
 	);
 }
 
@@ -2421,6 +2442,8 @@ static void shell_refresh_status_bar(shell_state*state);
 static void shell_build_mobile_nav_buttons(shell_state*state);
 static lv_obj_t*shell_create_ime_button(lv_obj_t*parent,int32_t extent);
 static int shell_build_ui(shell_state*state);
+static int shell_save_prefs(const shell_state*state);
+static int shell_toggle_rotation_lock(shell_state*state);
 
 static int shell_show_session_menu(shell_state*state){
 	bool main_changed=false;
@@ -4168,9 +4191,10 @@ static void shell_refresh_status_bar(shell_state*state){
 	if(!state->status_icons)return;
 	shell_battery_text(&state->battery,battery,sizeof(battery));
 	snprintf(
-		icons,sizeof(icons),"%s%s%s%s%s",
+		icons,sizeof(icons),"%s%s%s%s%s%s",
 		state->network.wifi_connected?LV_SYMBOL_WIFI " ":"",
 		state->qs_bt?LV_SYMBOL_BLUETOOTH " ":"",
+		state->prefs.rotation_locked?LV_SYMBOL_LOOP " ":"",
 		state->qs_mute?LV_SYMBOL_MUTE:LV_SYMBOL_VOLUME_MID,
 		battery[0]?"  ":"",battery
 	);
@@ -4401,10 +4425,50 @@ static void shell_toggle_qs(lv_event_t*event){
 	uintptr_t which=(uintptr_t)lv_event_get_user_data(event);
 	if(which==0)shell_main.qs_wifi=!shell_main.qs_wifi;
 	else if(which==1)shell_main.qs_bt=!shell_main.qs_bt;
-	else shell_main.qs_mute=!shell_main.qs_mute;
+	else if(which==2)shell_main.qs_mute=!shell_main.qs_mute;
+	else if(which==3&&shell_toggle_rotation_lock(&shell_main)<0)
+		fprintf(stderr,"desktop-shell: rotation lock: %s\n",strerror(errno));
 	shell_refresh_status_bar(&shell_main);
 	shell_refresh_shade(&shell_main);
 	(void)shell_present_blit(shell_main.window);
+}
+
+/* The window manager holds requested rotations while the preference is on. */
+static void shell_publish_rotation_lock(shell_state*state){
+	uint32_t window_id;
+	uint64_t now=shell_now_ms();
+	if(state->rotation_lock_published||!state->window||
+		!desktop_shell_backoff_due(&state->rotation_lock_retry,now))return;
+	window_id=aux_lv_window_id(state->window);
+	if(!window_id||gui_wm_client_set_rotation_lock(
+		state->wm_path,window_id,state->prefs.rotation_locked
+	)<0){
+		desktop_shell_backoff_failed(&state->rotation_lock_retry,now);
+		return;
+	}
+	desktop_shell_backoff_reset(&state->rotation_lock_retry);
+	state->rotation_lock_published=true;
+}
+
+/* A new preference, a reload or a window manager that came back is sent at once. */
+static void shell_rotation_lock_changed(shell_state*state){
+	state->rotation_lock_published=false;
+	desktop_shell_backoff_reset(&state->rotation_lock_retry);
+}
+
+static int shell_toggle_rotation_lock(shell_state*state){
+	bool previous=state->prefs.rotation_locked;
+	int saved;
+	state->prefs.rotation_locked=!previous;
+	if(shell_save_prefs(state)<0){
+		saved=errno;
+		state->prefs.rotation_locked=previous;
+		errno=saved;
+		return -1;
+	}
+	shell_rotation_lock_changed(state);
+	shell_publish_rotation_lock(state);
+	return 0;
 }
 
 /* Call on freshly loaded prefs: automatic dpi follows the output, an explicit one is kept. */
@@ -4520,13 +4584,23 @@ static void shell_refresh_shade(shell_state*state){
 	lv_obj_set_style_pad_column(row,(int32_t)shell_prefs_scale(10U,dpi),0);
 	{
 		/* Quick settings tiles: a glyph over its name, lit in the accent while on. */
-		static const char*labels[]={N_("WiFi"),N_("Bluetooth"),N_("Mute"),N_("Theme")};
-		static const char*symbols[]={LV_SYMBOL_WIFI,LV_SYMBOL_BLUETOOTH,LV_SYMBOL_MUTE,LV_SYMBOL_IMAGE};
-		static const uintptr_t ids[]={0,1,2,3};
-		bool on[]={state->qs_wifi,state->qs_bt,state->qs_mute,state->prefs.theme==SHELL_PREFS_THEME_LIGHT};
-		for(size_t index=0;index<4;index++){
+		static const char*labels[]={
+			N_("WiFi"),N_("Bluetooth"),N_("Mute"),N_("Rotation"),N_("Theme")
+		};
+		static const char*symbols[]={
+			LV_SYMBOL_WIFI,LV_SYMBOL_BLUETOOTH,LV_SYMBOL_MUTE,
+			LV_SYMBOL_LOOP,LV_SYMBOL_IMAGE
+		};
+		static const uintptr_t ids[]={0,1,2,3,4};
+		bool on[]={
+			state->qs_wifi,state->qs_bt,state->qs_mute,state->prefs.rotation_locked,
+			state->prefs.theme==SHELL_PREFS_THEME_LIGHT
+		};
+		for(size_t index=0;index<5;index++){
 			lv_obj_t*glyph;
-			const char*name=index==3?(state->prefs.theme==SHELL_PREFS_THEME_LIGHT?"Light":"Dark"):labels[index];
+			const char*name=index==4?
+				(state->prefs.theme==SHELL_PREFS_THEME_LIGHT?"Light":"Dark"):
+				labels[index];
 			lv_color_t ink=on[index]?state->theme.accent_text:state->theme.foreground;
 			btn=lv_button_create(row);
 			state->shade_quick[index]=btn;
@@ -4548,7 +4622,7 @@ static void shell_refresh_shade(shell_state*state){
 			label=lv_label_create(btn);
 			aux_lv_label_setup_ttf(label,aux_lv_font_small(),0,_(name));
 			lv_obj_set_style_text_color(label,ink,0);
-			if(index==3)lv_obj_add_event_cb(btn,shell_cycle_theme,LV_EVENT_CLICKED,NULL);
+			if(index==4)lv_obj_add_event_cb(btn,shell_cycle_theme,LV_EVENT_CLICKED,NULL);
 			else lv_obj_add_event_cb(btn,shell_toggle_qs,LV_EVENT_CLICKED,(void*)ids[index]);
 		}
 	}
@@ -5908,11 +5982,8 @@ static bool shell_update_clock(shell_state*state){
 static void shell_build_status_chrome(shell_state*state){
 	uint32_t dpi=state->prefs.dpi;
 	lv_obj_t*bar=state->mobile_status,*trail;
-	bool cutout_left=false;
-	if(state->prefs.cutout_w&&state->prefs.cutout_h){
-		int32_t center=state->prefs.cutout_x+(int32_t)(state->prefs.cutout_w/2);
-		cutout_left=center<(int32_t)(state->width/2);
-	}
+	bool cutout_left=shell_prefs_cutout_left(&state->prefs,state->width,state->height,
+		state->rotation);
 	lv_obj_set_style_pad_hor(bar,(int32_t)shell_prefs_scale(SHELL_MOBILE_EDGE+4U,dpi),0);
 	lv_obj_set_style_pad_ver(bar,0,0);
 	lv_obj_set_flex_flow(bar,cutout_left?LV_FLEX_FLOW_ROW_REVERSE:LV_FLEX_FLOW_ROW);
@@ -6920,14 +6991,17 @@ static int shell_publish_mobile_shade_accessibility(shell_state*state){
 	const uint32_t focus_toggle=
 		GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS)|
 		GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_TOGGLE);
-	static const char*names[]={"WiFi","Bluetooth","Mute","Theme"};
+	static const char*names[]={"WiFi","Bluetooth","Mute","Rotation lock","Theme"};
 	static const desktop_shell_production_accessibility_command_kind commands[]={
 		DESKTOP_SHELL_PRODUCTION_COMMAND_TOGGLE_WIFI,
 		DESKTOP_SHELL_PRODUCTION_COMMAND_TOGGLE_BLUETOOTH,
 		DESKTOP_SHELL_PRODUCTION_COMMAND_TOGGLE_MUTE,
+		DESKTOP_SHELL_PRODUCTION_COMMAND_TOGGLE_ROTATION_LOCK,
 		DESKTOP_SHELL_PRODUCTION_COMMAND_CYCLE_THEME,
 	};
-	bool checked[]={state->qs_wifi,state->qs_bt,state->qs_mute,false};
+	bool checked[]={
+		state->qs_wifi,state->qs_bt,state->qs_mute,state->prefs.rotation_locked,false
+	};
 	if(shell_accessibility_control(
 		state,surface,DESKTOP_SHELL_PRODUCTION_MOBILE_SHADE_ID,
 		DESKTOP_SHELL_PRODUCTION_MAIN_WINDOW_ID,GUI_ACCESSIBILITY_ROLE_DIALOG,
@@ -6935,15 +7009,15 @@ static int shell_publish_mobile_shade_accessibility(shell_state*state){
 		"Notification shade",NULL,NULL,0,0,GUI_ACCESSIBILITY_ACTION_COUNT,
 		DESKTOP_SHELL_PRODUCTION_COMMAND_NONE,0
 	)<0)return -1;
-	for(size_t index=0;index<4;index++){
-		bool toggle=index<3;
+	for(size_t index=0;index<5;index++){
+		bool toggle=index<4;
 		if(!state->shade_quick[index])continue;
 		if(shell_accessibility_control(
 			state,surface,DESKTOP_SHELL_PRODUCTION_QUICK_BASE+index,
 			DESKTOP_SHELL_PRODUCTION_MOBILE_SHADE_ID,
 			toggle?GUI_ACCESSIBILITY_ROLE_CHECKBOX:GUI_ACCESSIBILITY_ROLE_BUTTON,
 			shell_accessibility_object_rect(state->shade_quick[index]),names[index],
-			index==3?(state->prefs.theme==SHELL_PREFS_THEME_LIGHT?"Light":"Dark"):
+			index==4?(state->prefs.theme==SHELL_PREFS_THEME_LIGHT?"Light":"Dark"):
 				(checked[index]?"On":"Off"),NULL,
 			checked[index]?GUI_ACCESSIBILITY_STATE_CHECKED:0,
 			toggle?focus_toggle:focus_activate,
@@ -7340,6 +7414,9 @@ static int shell_execute_accessibility_command(
 	case DESKTOP_SHELL_PRODUCTION_COMMAND_TOGGLE_WIFI:state->qs_wifi=!state->qs_wifi;break;
 	case DESKTOP_SHELL_PRODUCTION_COMMAND_TOGGLE_BLUETOOTH:state->qs_bt=!state->qs_bt;break;
 	case DESKTOP_SHELL_PRODUCTION_COMMAND_TOGGLE_MUTE:state->qs_mute=!state->qs_mute;break;
+	case DESKTOP_SHELL_PRODUCTION_COMMAND_TOGGLE_ROTATION_LOCK:
+		if(shell_toggle_rotation_lock(state)<0)return -1;
+		break;
 	case DESKTOP_SHELL_PRODUCTION_COMMAND_CYCLE_THEME:shell_cycle_theme(NULL);return 0;
 	case DESKTOP_SHELL_PRODUCTION_COMMAND_CLEAR_NOTIFICATIONS:
 		shell_clear_notifs(NULL);
@@ -7449,7 +7526,7 @@ static void shell_observe_window_event(
  */
 static void shell_take_screen(shell_state*state){
 	gui_window_client*client=aux_lv_window_client(state->window);
-	char path[GUI_WINDOW_PATH_MAX];
+	char path[IPCBUS_PATH_MAX];
 	(void)aux_lv_window_poll(state->window,0);
 	(void)gui_window_client_boot_logo(client,WINDOW_BOOT_LOGO_EXIT,0,0,0);
 	if(shell_is_handheld(state)&&gui_wm_client_path(
@@ -7745,6 +7822,7 @@ static void shell_check_prefs_reload(shell_state*state){
 	shade_open=state->shade_open;
 	state->prefs=fresh;
 	state->dpi_auto=fresh_auto;
+	shell_rotation_lock_changed(state);
 	shell_prefs_set_ui_dpi(state->prefs.dpi);
 	shell_sync_from_prefs(state);
 	(void)gui_i18n_set_locale(state->prefs.language);
@@ -8059,6 +8137,7 @@ int desktop_shell_main(int argc,char**argv){
 		shell_attach_wm(&shell_main,ms);
 		shell_poll_kiosk(&shell_main);
 		shell_publish_workarea(&shell_main,false);
+		shell_publish_rotation_lock(&shell_main);
 		shell_update_dock_occlusion(&shell_main,ms);
 		shell_poll_launcher_requests(&shell_main,ms);
 		/* Reap the applications launched from here so they leave no zombies, and say how one failed. */

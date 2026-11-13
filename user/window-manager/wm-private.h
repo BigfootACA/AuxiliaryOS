@@ -313,6 +313,10 @@ struct wm_state{
 	uint32_t form_factor;
 	uint64_t output_generation;
 	uint32_t rotation;
+	/* While the user locks it, a requested rotation waits here for the unlock. */
+	bool rotation_locked;
+	bool rotation_pending;
+	uint32_t rotation_requested;
 	uint64_t output_check_ms;
 	/* A manager snapshot taken during output reflow may still carry old geometry. */
 	bool output_reflow_pending;
@@ -459,6 +463,9 @@ extern int wm_configuration_test_update(
 );
 extern void wm_configuration_test_clear(wm_state*state);
 extern int wm_state_set_rotation(wm_state*state,uint32_t rotation);
+/* An orientation change from a sensor or tool: held while the lock is on. */
+extern int wm_state_request_rotation(wm_state*state,uint32_t rotation);
+extern int wm_state_set_rotation_lock(wm_state*state,bool locked);
 extern bool wm_send_input_authorized(
 	const gui_window_manager_window*shell,pid_t caller_tgid,uint8_t caller_role
 );

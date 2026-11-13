@@ -35,6 +35,10 @@ msgid "Mute"
 msgstr "静音"
 
 #: user/desktop-shell/lvgl-main.c
+msgid "Rotation"
+msgstr "旋转"
+
+#: user/desktop-shell/lvgl-main.c
 msgid "Theme"
 msgstr "主题"
 

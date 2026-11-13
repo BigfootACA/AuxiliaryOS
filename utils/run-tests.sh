@@ -136,6 +136,7 @@ VALID_GROUPS="$VALID_GROUPS boot boot-linux window sched socket serial init plai
 VALID_GROUPS="$VALID_GROUPS tombstone"
 VALID_GROUPS="$VALID_GROUPS efi-net efi-nv efi-el1 bluetooth netdevice nettools image"
 VALID_GROUPS="$VALID_GROUPS efi-grub"
+VALID_GROUPS="$VALID_GROUPS desktop-shell-backoff"
 VALID_GROUPS="$VALID_GROUPS media"
 VALID_GROUPS="$VALID_GROUPS wallpaper"
 VALID_GROUPS="$VALID_GROUPS crypto"
@@ -2255,6 +2256,12 @@ run_case "gui-cutout-window" 1 yes \
 expect_in "gui-cutout-window" "$LOGDIR/gui-cutout-window.log" \
 	'window-manager selftest: all checks passed' \
 	'window-manager geometry and interaction checks pass'
+
+run_case "desktop-shell-backoff" 1 yes \
+	"loglevel=6 rdinit=/bin/desktop-shell-backoff-selftest poweroff_after_test"
+expect_in "desktop-shell-backoff" "$LOGDIR/desktop-shell-backoff.log" \
+	'desktop-shell backoff selftest: all checks passed' \
+	'a call to an absent service backs off and resets on its return'
 
 run_case "desktop-shell-taskbar" 1 yes \
 	"loglevel=6 rdinit=/bin/desktop-shell-taskbar-selftest poweroff_after_test"

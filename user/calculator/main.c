@@ -41,7 +41,7 @@ static void calculator_choose_size(
 	uint32_t status_h=0,nav_h=0,work_w,work_h;
 	uint32_t margin=shell_prefs_scale(24U,dpi),gap=shell_prefs_scale(16U,dpi);
 	uint32_t wide=shell_prefs_scale(40U,dpi);
-	shell_prefs_safe_area(prefs,caps->width,caps->height,&status_h,&nav_h);
+	shell_prefs_safe_area(prefs,caps->width,caps->height,0,&status_h,&nav_h);
 	work_w=caps->width>margin?caps->width-margin:caps->width;
 	work_h=caps->height>status_h+nav_h+gap?
 		caps->height-status_h-nav_h-gap:caps->height;

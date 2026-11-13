@@ -135,6 +135,8 @@ extern int gui_wm_client_icon(
 extern int gui_wm_client_set_workarea(
 	const char*path,uint32_t window_id,uint32_t top,uint32_t bottom
 );
+/* Whether the manager holds requested rotations until the shell unlocks. */
+extern int gui_wm_client_set_rotation_lock(const char*path,uint32_t window_id,bool locked);
 /* The insets the manager keeps windows clear of: the shell's bars, or its defaults. */
 extern int gui_wm_client_workarea(const char*path,uint32_t*top,uint32_t*bottom);
 extern int gui_wm_client_snapshot(

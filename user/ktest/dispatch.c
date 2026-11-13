@@ -34,6 +34,7 @@ int confmgr_drop_main(int argc,char**argv);
 int confmgr_selftest_main(int argc,char**argv);
 int crypto_test_main(int argc,char**argv);
 int desktop_session_selftest_main(int argc,char**argv);
+int desktop_shell_backoff_selftest_main(int argc,char**argv);
 int desktop_shell_battery_selftest_main(int argc,char**argv);
 int desktop_shell_mobile_history_selftest_main(int argc,char**argv);
 int desktop_shell_network_selftest_main(int argc,char**argv);
@@ -144,6 +145,7 @@ static const multicall_applet applets[]={
 	{"confmgr-selftest",confmgr_selftest_main},
 	{"crypto-test",crypto_test_main},
 	{"desktop-session-selftest",desktop_session_selftest_main},
+	{"desktop-shell-backoff-selftest",desktop_shell_backoff_selftest_main},
 	{"desktop-shell-battery-selftest",desktop_shell_battery_selftest_main},
 	{"desktop-shell-mobile-history-selftest",desktop_shell_mobile_history_selftest_main},
 	{"desktop-shell-network-selftest",desktop_shell_network_selftest_main},

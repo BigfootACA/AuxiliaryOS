@@ -1236,6 +1236,25 @@ static void test_frame_state(void){
 		"titlebar double-click detection accepts only consecutive clicks within its threshold");
 }
 
+/* SetRotation goes through wm_state_request_rotation, which the shell's lock holds back. */
+static void test_rotation_lock(void){
+	static wm_state state={.output_width=1280,.output_height=720};
+	check(!wm_state_set_rotation_lock(&state,true)&&!wm_state_request_rotation(&state,90)&&
+		state.rotation==0&&state.rotation_pending,
+		"a rotation requested while locked waits and the shown rotation stays");
+	check(!wm_state_request_rotation(&state,0)&&!state.rotation_pending,
+		"a request back to the shown rotation cancels the wait");
+	(void)wm_state_request_rotation(&state,270);
+	(void)wm_state_set_rotation_lock(&state,false);
+	check(state.rotation==270&&!state.rotation_pending&&!state.rotation_locked,
+		"unlocking applies the newest waiting request");
+	(void)wm_state_request_rotation(&state,90);
+	check(state.rotation==90,"an unlocked request rotates at once");
+	errno=0;
+	check(wm_state_request_rotation(&state,45)<0&&errno==EINVAL&&state.rotation==90,
+		"an invalid rotation is refused");
+}
+
 static void test_workarea_state(void){
 	static wm_state state={.output_width=1280,.output_height=720};
 	wm_frame_geometry workspace;
@@ -3228,6 +3247,7 @@ int main(int argc,char**argv){
 	test_snapshot_capture();
 	test_frame_state();
 	test_workarea_state();
+	test_rotation_lock();
 	test_workarea_reflow();
 	test_output_reflow();
 	test_output_refresh_reflow();

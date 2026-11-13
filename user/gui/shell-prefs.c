@@ -24,6 +24,7 @@ void shell_prefs_init(shell_prefs*prefs){
 	prefs->gesture_handle_visible=true;
 	prefs->gesture_immersive=false;
 	prefs->wallpaper=SHELL_PREFS_WALLPAPER_AUTO;
+	prefs->rotation_locked=false;
 	/* 0 follows the density the output reports; see shell_prefs_resolve_dpi(). */
 	prefs->dpi=SHELL_PREFS_DPI_AUTO;
 	prefs->idle_lock_sec=60;
@@ -80,22 +81,64 @@ shell_prefs_form_factor shell_prefs_form_factor_from_output(
 	return SHELL_FORM_FACTOR_DESKTOP;
 }
 
+/* The cutout as shown, turned like gui_safe_area_insets() turns panel geometry. */
+static bool shell_prefs_shown_cutout(
+	const shell_prefs*prefs,uint32_t width,uint32_t height,uint32_t rotation,
+	uint32_t*x,uint32_t*y,uint32_t*w,uint32_t*h
+){
+	uint32_t cx=prefs->cutout_x>0?(uint32_t)prefs->cutout_x:0;
+	uint32_t cy=prefs->cutout_y>0?(uint32_t)prefs->cutout_y:0;
+	uint32_t panel_w=rotation==90||rotation==270?height:width;
+	uint32_t panel_h=rotation==90||rotation==270?width:height;
+	if(!prefs->cutout_w||!prefs->cutout_h)return false;
+	if(rotation&&((uint64_t)cx+prefs->cutout_w>panel_w||
+		(uint64_t)cy+prefs->cutout_h>panel_h))return false;
+	switch(rotation){
+	case 90:
+		*x=panel_h-cy-prefs->cutout_h,*y=cx;
+		*w=prefs->cutout_h,*h=prefs->cutout_w;
+		break;
+	case 180:
+		*x=panel_w-cx-prefs->cutout_w,*y=panel_h-cy-prefs->cutout_h;
+		*w=prefs->cutout_w,*h=prefs->cutout_h;
+		break;
+	case 270:
+		*x=cy,*y=panel_w-cx-prefs->cutout_w;
+		*w=prefs->cutout_h,*h=prefs->cutout_w;
+		break;
+	default:
+		*x=cx,*y=cy,*w=prefs->cutout_w,*h=prefs->cutout_h;
+		break;
+	}
+	return true;
+}
+
+bool shell_prefs_cutout_left(
+	const shell_prefs*prefs,uint32_t width,uint32_t height,uint32_t rotation
+){
+	uint32_t x,y,w,h;
+	if(!prefs||!shell_prefs_shown_cutout(prefs,width,height,rotation,&x,&y,&w,&h))
+		return false;
+	return y<height/4U&&(uint64_t)x+w/2U<width/2U;
+}
+
 void shell_prefs_safe_area(
-	const shell_prefs*prefs,uint32_t width,uint32_t height,
+	const shell_prefs*prefs,uint32_t width,uint32_t height,uint32_t rotation,
 	uint32_t*status_h,uint32_t*nav_h
 ){
-	uint32_t status,nav,cutout_bottom;
-	(void)width;
+	uint32_t status,nav,x,y,w,h,margin;
 	if(!prefs||!status_h||!nav_h)return;
 	status=shell_prefs_scale(WM_MOBILE_STATUS_HEIGHT_BASE,prefs->dpi);
 	nav=prefs->nav==SHELL_PREFS_NAV_GESTURES?
 		shell_prefs_scale(8,prefs->dpi):
 		shell_prefs_scale(WM_MOBILE_NAV_HEIGHT_BASE,prefs->dpi);
-	if(prefs->cutout_w&&prefs->cutout_h){
-		cutout_bottom=0;
-		if(prefs->cutout_y>0)cutout_bottom=(uint32_t)prefs->cutout_y;
-		cutout_bottom+=prefs->cutout_h+shell_prefs_scale(4,prefs->dpi);
-		if(cutout_bottom>status)status=cutout_bottom;
+	margin=shell_prefs_scale(4,prefs->dpi);
+	/* A cutout near the top pushes the status bar down, one near the bottom the navigation up. */
+	if(shell_prefs_shown_cutout(prefs,width,height,rotation,&x,&y,&w,&h)){
+		if(y<height/4U){
+			if(y+h+margin>status)status=y+h+margin;
+		}else if((uint64_t)y+h>height-height/4U&&height>y&&height-y+margin>nav)
+			nav=height-y+margin;
 	}
 	if(status+nav>=height){
 		status=height/5;
@@ -189,6 +232,7 @@ bool shell_prefs_ui_changed(const shell_prefs*old,const shell_prefs*new){
 		old->cutout_x!=new->cutout_x||
 		old->cutout_y!=new->cutout_y||old->cutout_w!=new->cutout_w||
 		old->cutout_h!=new->cutout_h||
+		old->rotation_locked!=new->rotation_locked||
 		old->lock_enabled!=new->lock_enabled||
 		old->idle_lock_sec!=new->idle_lock_sec||
 		strcmp(old->language,new->language)||
@@ -321,6 +365,7 @@ static int shell_prefs_set_kv(
 	else if(!strcmp(key,"gesture_edge_width_dp"))field=1U<<16;
 	else if(!strcmp(key,"gesture_handle_visible"))field=1U<<17;
 	else if(!strcmp(key,"gesture_immersive"))field=1U<<18;
+	else if(!strcmp(key,"rotation_locked"))field=1U<<19;
 	else return 0;
 	if(*seen&field){errno=EEXIST;return -1;}
 	*seen|=field;
@@ -372,6 +417,12 @@ static int shell_prefs_set_kv(
 	if(!strcmp(key,"lock_enabled")){
 		if(!strcmp(value,"1")||!strcmp(value,"true"))prefs->lock_enabled=true;
 		else if(!strcmp(value,"0")||!strcmp(value,"false"))prefs->lock_enabled=false;
+		else{errno=EINVAL;return -1;}
+		return 0;
+	}
+	if(!strcmp(key,"rotation_locked")){
+		if(!strcmp(value,"1")||!strcmp(value,"true"))prefs->rotation_locked=true;
+		else if(!strcmp(value,"0")||!strcmp(value,"false"))prefs->rotation_locked=false;
 		else{errno=EINVAL;return -1;}
 		return 0;
 	}
@@ -541,6 +592,7 @@ static int shell_prefs_save_config(const shell_prefs*prefs){
 		ipcbus_value_set(value,"cutout_y",ipcbus_value_int(prefs->cutout_y))<0||
 		ipcbus_value_set(value,"cutout_w",ipcbus_value_int(prefs->cutout_w))<0||
 		ipcbus_value_set(value,"cutout_h",ipcbus_value_int(prefs->cutout_h))<0||
+		ipcbus_value_set(value,"rotation_locked",ipcbus_value_bool(prefs->rotation_locked))<0||
 		ipcbus_value_set(value,"lock_enabled",ipcbus_value_bool(prefs->lock_enabled))<0||
 		ipcbus_value_set(value,"lock_pin_hash",ipcbus_value_string(prefs->lock_pin_hash))<0||
 		ipcbus_value_set(value,"idle_lock_sec",ipcbus_value_int(prefs->idle_lock_sec))<0||
@@ -625,6 +677,7 @@ int shell_prefs_save(const shell_prefs*prefs,const char*path){
 		"cutout_y=%d\n"
 		"cutout_w=%u\n"
 		"cutout_h=%u\n"
+		"rotation_locked=%u\n"
 		"lock_enabled=%u\n"
 		"lock_pin_hash=%s\n"
 		"idle_lock_sec=%u\n"
@@ -644,6 +697,7 @@ int shell_prefs_save(const shell_prefs*prefs,const char*path){
 		(int)prefs->cutout_y,
 		(unsigned)prefs->cutout_w,
 		(unsigned)prefs->cutout_h,
+		prefs->rotation_locked?1U:0U,
 		prefs->lock_enabled?1U:0U,
 		prefs->lock_pin_hash,
 		(unsigned)prefs->idle_lock_sec,

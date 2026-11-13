@@ -19,6 +19,7 @@ target-user-desktop-shell += $(O)/user/desktop-shell/production-accessibility.c.
 target-user-desktop-shell += $(O)/user/desktop-shell/launcher-apps.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/launcher-page.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/icons.c.o
+target-user-desktop-shell += $(O)/user/desktop-shell/backoff.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/wallpaper.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/battery.c.o
 target-user-desktop-shell += $(O)/user/desktop-shell/network.c.o

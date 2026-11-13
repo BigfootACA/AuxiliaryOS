@@ -73,6 +73,7 @@ typedef struct shell_prefs{
 	int32_t cutout_y;
 	uint32_t cutout_w;
 	uint32_t cutout_h;
+	bool rotation_locked;
 	bool lock_enabled;
 	char lock_pin_hash[SHELL_PREFS_PIN_HASH_MAX];
 	uint32_t idle_lock_sec;
@@ -103,9 +104,14 @@ extern bool shell_prefs_mode_is_mobile(
 extern shell_prefs_form_factor shell_prefs_form_factor_from_output(
 	uint32_t width,uint32_t height,uint32_t width_mm,uint32_t height_mm
 );
+/* width and height are the shown size; the cutout is in panel pixels, turned by rotation. */
 extern void shell_prefs_safe_area(
-	const shell_prefs*prefs,uint32_t width,uint32_t height,
+	const shell_prefs*prefs,uint32_t width,uint32_t height,uint32_t rotation,
 	uint32_t*status_h,uint32_t*nav_h
+);
+/* Whether the shown cutout sits in the left half of the status bar. */
+extern bool shell_prefs_cutout_left(
+	const shell_prefs*prefs,uint32_t width,uint32_t height,uint32_t rotation
 );
 extern int shell_prefs_store_pin(const char*pin,char*out,size_t out_size);
 extern int shell_prefs_remove_pin(void);

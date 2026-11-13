@@ -613,6 +613,19 @@ int gui_wm_client_set_workarea(
 	return wm_call(path,"SetWorkarea",&writer,NULL,WM_CLIENT_ACTION_TIMEOUT_MS);
 }
 
+int gui_wm_client_set_rotation_lock(const char*path,uint32_t window_id,bool locked){
+	ipcbus_writer writer;
+	if(!window_id||window_id==WINDOW_UAPI_ID_AUTO){errno=EINVAL;return -1;}
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"id");
+	ipcbus_write_int(&writer,window_id);
+	ipcbus_write_key(&writer,"locked");
+	ipcbus_write_bool(&writer,locked);
+	ipcbus_write_map_end(&writer);
+	return wm_call(path,"SetRotationLock",&writer,NULL,WM_CLIENT_ACTION_TIMEOUT_MS);
+}
+
 int gui_wm_client_workarea(const char*path,uint32_t*top,uint32_t*bottom){
 	ipcbus_result result={.timeout_ms=WM_CLIENT_TIMEOUT_MS};
 	int64_t value_top,value_bottom;
