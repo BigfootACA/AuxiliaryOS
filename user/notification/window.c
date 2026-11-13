@@ -24,7 +24,8 @@
 static size_t notification_output_items(const notification_daemon*daemon,unsigned output){
 	size_t count=0;
 	for(size_t index=0;index<daemon->model.count;index++)
-		if(daemon->model.items[index].message.output==output)count++;
+		if(daemon->model.items[index].message.output==output&&
+			daemon->model.items[index].popup)count++;
 	return count;
 }
 
@@ -236,6 +237,10 @@ static int notification_card(
 	lv_obj_set_style_bg_color(card,scheme->surface_container_high,0);
 	lv_obj_set_style_border_width(card,1,0);
 	lv_obj_set_style_border_color(card,scheme->outline_variant,0);
+	if(item->heads_up){
+		lv_obj_set_style_border_width(card,2,0);
+		lv_obj_set_style_border_color(card,scheme->primary,0);
+	}
 	default_action=notification_default_action(item->message.actions,item->message.action_count);
 	visible_actions=item->message.action_count-(default_action!=NOTIFICATION_ACTION_NONE);
 	output->default_actions[slot]=default_action;
@@ -322,7 +327,7 @@ int notification_output_render(notification_daemon*daemon,notification_output*ou
 		output->default_actions[index]=NOTIFICATION_ACTION_NONE;
 	for(size_t index=0;index<daemon->model.count;index++){
 		const notification_item*item=&daemon->model.items[index];
-		if(item->message.output!=output->index)continue;
+		if(item->message.output!=output->index||!item->popup)continue;
 		if(matched++<start)continue;
 		if(notification_card(daemon,output,item,list,slot,width)<0)return -1;
 		slot++;
@@ -366,7 +371,8 @@ int notification_output_disconnect(
 	if(!daemon||!output){errno=EINVAL;return -1;}
 	(void)notification_output_destroy(output);
 	for(size_t index=daemon->model.count;index>0;index--)
-		if(daemon->model.items[index-1].message.output==output->index)
+		if(daemon->model.items[index-1].message.output==output->index&&
+			daemon->model.items[index-1].popup)
 			(void)notification_model_dismiss(&daemon->model,daemon->model.items[index-1].id);
 	daemon->dirty=true;
 	return 1;
@@ -375,7 +381,7 @@ int notification_output_disconnect(
 int notification_outputs_refresh(notification_daemon*daemon){
 	if(!daemon){errno=EINVAL;return -1;}
 	for(size_t index=0;index<daemon->model.count;index++)
-		if(notification_output_prepare(
+		if(daemon->model.items[index].popup&&notification_output_prepare(
 			daemon,daemon->model.items[index].message.output
 		)<0)return -1;
 	for(size_t index=0;index<daemon->output_count;){

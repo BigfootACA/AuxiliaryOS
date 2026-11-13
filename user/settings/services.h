@@ -7,6 +7,7 @@
 #include<stddef.h>
 #include<stdint.h>
 #include<ipcbus.h>
+#include"../notification/protocol.h"
 
 #ifndef SETTINGS_KERNEL_ROOT
 #define SETTINGS_WIFI_ROOT "/system/network/Wifi"
@@ -37,6 +38,7 @@
 #define SETTINGS_DIRTY_DEVICES    (1U<<6)
 #define SETTINGS_DIRTY_SECRET     (1U<<7)
 #define SETTINGS_DIRTY_SMBIOS     (1U<<8)
+#define SETTINGS_DIRTY_NOTIFICATIONS (1U<<9)
 
 typedef struct settings_wifi_ap{
 	uint8_t bssid[6];
@@ -107,6 +109,7 @@ typedef struct settings_smbios{
 }settings_smbios;
 
 typedef struct settings_services{
+	notification_policy notifications;
 	settings_wifi wifi;
 	settings_dvfs_policy dvfs[SETTINGS_DVFS_MAX];
 	settings_boot_entry boot[SETTINGS_BOOT_MAX];
@@ -120,6 +123,7 @@ typedef struct settings_services{
 	int log_capacity;
 	int log_size;
 	int secret_error;
+	int notification_error;
 	int64_t blocks;
 	uint64_t boot_generation;
 	unsigned dirty;
@@ -128,6 +132,7 @@ typedef struct settings_services{
 	bool secret_present;
 	bool secret_migrating;
 	bool blocks_present;
+	bool notifications_present;
 }settings_services;
 
 extern settings_services*settings_services_state(void);
@@ -156,6 +161,7 @@ extern void settings_services_refresh_boot(void);
 extern int settings_services_rescan_boot(void);
 extern void settings_services_refresh_smbios(void);
 extern void settings_services_refresh_secrets(void);
+extern void settings_services_refresh_notifications(void);
 extern void settings_services_refresh_blocks(void);
 
 /* Fills the record fields from a SMBIOS structure table. */

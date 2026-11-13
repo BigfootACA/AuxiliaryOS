@@ -89,10 +89,16 @@ int notification_daemon_init(
 	if(!clock->now_ms){errno=EINVAL;return -1;}
 	memset(daemon,0,sizeof(*daemon));
 	if(notification_model_init(&daemon->model,config->default_output)<0)return -1;
+	if(config->policy_store&&config->policy_store->load&&
+		config->policy_store->load(config->policy_store_opaque,&daemon->model.policy)<0)
+		return -1;
 	daemon->clock=clock,daemon->clock_opaque=config->clock_opaque;
 	daemon->window_ops=config->window_ops,daemon->window_opaque=config->window_opaque;
+	daemon->policy_store=config->policy_store;
+	daemon->policy_store_opaque=config->policy_store_opaque;
+	daemon->identity=config->identity,daemon->identity_opaque=config->identity_opaque;
 	daemon->path=config->path?:NOTIFICATION_BUS_PATH;
-	daemon->bus=daemon->changed=daemon->closed=-1;
+	daemon->bus=daemon->policy_property=daemon->changed=daemon->closed=-1;
 	daemon->initialized=true;
 	return 0;
 }
@@ -106,6 +112,7 @@ static int32_t notification_reply_error(ipcbus_call*call,int error){
 		case ENOENT:name=NOTIFICATION_ERROR "NotFound";break;
 		case EINVAL:name=NOTIFICATION_ERROR "InvalidArguments";break;
 		case ENOMEM:name=NOTIFICATION_ERROR "NoMemory";break;
+		case EACCES:name=NOTIFICATION_ERROR "AccessDenied";break;
 		default:name=NOTIFICATION_ERROR "Failed";break;
 	}
 	(void)ipcbus_reply_error(call,-error,name,strerror(error));
@@ -129,6 +136,110 @@ static int32_t notification_reply_id(ipcbus_call*call,uint32_t id){
 	ipcbus_write_int(&writer,id);
 	ipcbus_write_map_end(&writer);
 	return notification_reply_writer(call,&writer);
+}
+
+static int32_t notification_reply_empty(ipcbus_call*call){
+	ipcbus_writer writer;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_map_end(&writer);
+	return notification_reply_writer(call,&writer);
+}
+
+/*
+ * The app a caller's credentials own, never the one a request names. Root
+ * may act for every app; anyone else is resolved from its uid.
+ */
+static int notification_caller_app(
+	notification_daemon*daemon,uid_t caller,char*app,size_t size
+){
+	if(!caller||!app||!size||!daemon->identity||!daemon->identity->app_for_uid){
+		errno=EACCES;
+		return -1;
+	}
+	if(daemon->identity->app_for_uid(
+		daemon->identity_opaque,caller,app,size
+	)<0){
+		errno=EACCES;
+		return -1;
+	}
+	return 0;
+}
+
+static bool notification_caller_owns_app(
+	notification_daemon*daemon,uid_t caller,const char*app
+){
+	char owned[NOTIFICATION_APP_MAX+1];
+	if(!caller)return true;
+	if(!app)return false;
+	return notification_caller_app(daemon,caller,owned,sizeof(owned))==0&&
+		!strcmp(owned,app);
+}
+
+/* Whether the caller may dismiss or activate the item a request names. */
+static int notification_request_owner(
+	notification_daemon*daemon,uid_t caller,uint32_t output,uint32_t id
+){
+	for(size_t index=0;index<daemon->model.count;index++){
+		const notification_item*item=&daemon->model.items[index];
+		if(item->id!=id)continue;
+		if(item->message.output!=output){errno=ENOENT;return -1;}
+		if(!notification_caller_owns_app(daemon,caller,item->message.app)){
+			errno=EACCES;
+			return -1;
+		}
+		return 0;
+	}
+	errno=ENOENT;
+	return -1;
+}
+
+/* Whether the caller may replace the notification a Submit names. */
+static int notification_request_replace_owner(
+	notification_daemon*daemon,uid_t caller,uint32_t replace_id
+){
+	if(!replace_id)return 0;
+	for(size_t index=0;index<daemon->model.count;index++){
+		const notification_item*item=&daemon->model.items[index];
+		if(item->id!=replace_id)continue;
+		if(!notification_caller_owns_app(daemon,caller,item->message.app)){
+			errno=EACCES;
+			return -1;
+		}
+		break;
+	}
+	return 0;
+}
+
+static int notification_policy_save(
+	notification_daemon*daemon,const notification_policy*policy
+){
+	if(!daemon->policy_store||!daemon->policy_store->save)return 0;
+	return daemon->policy_store->save(daemon->policy_store_opaque,policy);
+}
+
+static int notification_policy_publish(notification_daemon*daemon){
+	ipcbus_writer writer;
+	int result;
+	ipcbus_writer_init(&writer,NULL,0);
+	notification_policy_write(&writer,&daemon->model.policy);
+	if(daemon->policy_property<0){
+		result=ipcbus_create_property_writer(
+			daemon->bus,daemon->path,"Policy",IPCBUS_PROP_READONLY,
+			&writer,NULL,NULL
+		);
+		if(result>=0)daemon->policy_property=result;
+	}else result=ipcbus_property_set_writer(daemon->policy_property,&writer);
+	ipcbus_writer_fini(&writer);
+	return result<0?-1:0;
+}
+
+static int notification_request_bool(ipcbus_view request,const char*key,bool*value){
+	if(!ipcbus_view_bool(ipcbus_view_get(request,key),value)){
+		errno=EINVAL;
+		return -1;
+	}
+	return 0;
 }
 
 /* The output a request names, the daemon's own for none. */
@@ -160,23 +271,48 @@ static int32_t notification_on_submit(int bus,ipcbus_call*call,const ipcbus_mess
 	notification_waiter*waiter=NULL;
 	uint64_t now_ms;
 	uint32_t output,id;
-	bool prepared,wait;
+	size_t policy_count;
+	bool added_waiter=false,prepared,wait,popup;
 	(void)bus;
 	if(notification_message_read(request->value,&message)<0)return notification_reply_error(call,errno);
+	if(!notification_caller_owns_app(daemon,request->uid,message.app))
+		return notification_reply_error(call,EACCES);
+	if(notification_request_replace_owner(daemon,request->uid,message.replace_id)<0)
+		return notification_reply_error(call,errno);
+	if(request->uid&&message.urgency==NOTIFICATION_URGENCY_CRITICAL)
+		message.urgency=NOTIFICATION_URGENCY_NORMAL;
 	wait=message.flags&NOTIFICATION_FLAG_WAIT;
 	message.flags&=~NOTIFICATION_FLAG_WAIT;
 	if(daemon->clock->now_ms(daemon->clock_opaque,&now_ms)<0)return notification_reply_error(call,errno);
 	output=message.output==NOTIFICATION_OUTPUT_DEFAULT?daemon->model.default_output:message.output;
 	if(output>WINDOW_OUTPUT_INDEX_MAX)return notification_reply_error(call,EINVAL);
 	/* Room to wait is made first, so a notification shown is always one its submitter hears closing. */
-	if(wait&&!(waiter=notification_waiter_add(daemon)))return notification_reply_error(call,errno);
+	if(wait&&!(waiter=notification_waiter_find(
+		daemon,message.replace_id,request->bus,message.app
+	))){
+		if(!(waiter=notification_waiter_add_app(daemon,message.app)))
+			return notification_reply_error(call,errno);
+		added_waiter=true;
+	}
+	policy_count=daemon->model.policy.count;
+	if(notification_model_submit(&daemon->model,&message,now_ms,&id)<0){
+		int saved=errno?:EIO;
+		if(added_waiter)notification_waiter_remove(daemon,daemon->waiter_count-1U);
+		return notification_reply_error(call,saved);
+	}
+	if(daemon->model.policy.count!=policy_count){
+		(void)notification_policy_save(daemon,&daemon->model.policy);
+		daemon->policy_dirty=true;
+	}
+	popup=notification_model_popup(&daemon->model,id);
 	output_state=notification_output_find(daemon,output);
 	prepared=!output_state||!output_state->active;
-	if(notification_output_prepare(daemon,output)<0||!(output_state=notification_output_find(daemon,output))||
-		notification_model_submit(&daemon->model,&message,now_ms,&id)<0){
+	if(popup&&(notification_output_prepare(daemon,output)<0||
+		!(output_state=notification_output_find(daemon,output)))){
 		int saved=errno?:EIO;
 		if(output_state&&prepared)(void)notification_output_disconnect(daemon,output_state);
-		if(waiter)notification_waiter_remove(daemon,daemon->waiter_count-1U);
+		(void)notification_model_dismiss(&daemon->model,id);
+		if(added_waiter)notification_waiter_remove(daemon,daemon->waiter_count-1U);
 		return notification_reply_error(call,saved);
 	}
 	daemon->dirty=true;
@@ -187,15 +323,23 @@ static int32_t notification_on_submit(int bus,ipcbus_call*call,const ipcbus_mess
 static int32_t notification_on_list(int bus,ipcbus_call*call,const ipcbus_message*request,void*userdata){
 	notification_daemon*daemon=userdata;
 	ipcbus_writer writer;
+	char owned[NOTIFICATION_APP_MAX+1];
 	uint32_t output;
 	size_t count;
+	bool filtered=request->uid!=0;
 	(void)bus;
 	if(notification_request_output(daemon,request->value,&output)<0)return notification_reply_error(call,errno);
+	if(filtered&&notification_caller_app(
+		daemon,request->uid,owned,sizeof(owned)
+	)<0)return notification_reply_error(call,errno);
 	count=notification_model_snapshot(&daemon->model,output,daemon->snapshot,NOTIFICATION_SNAPSHOT_MAX);
 	if(count>NOTIFICATION_SNAPSHOT_MAX)count=NOTIFICATION_SNAPSHOT_MAX;
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_array_begin(&writer);
-	for(size_t index=0;index<count;index++)notification_summary_write(&writer,&daemon->snapshot[index]);
+	for(size_t index=0;index<count;index++){
+		if(filtered&&strcmp(daemon->snapshot[index].app,owned))continue;
+		notification_summary_write(&writer,&daemon->snapshot[index]);
+	}
 	ipcbus_write_array_end(&writer);
 	return notification_reply_writer(call,&writer);
 }
@@ -206,6 +350,7 @@ static int32_t notification_on_dismiss(int bus,ipcbus_call*call,const ipcbus_mes
 	(void)bus;
 	if(notification_request_output(daemon,request->value,&output)<0||
 		notification_request_id(request->value,"id",UINT32_MAX,&id)<0||
+		notification_request_owner(daemon,request->uid,output,id)<0||
 		notification_model_dismiss_output(&daemon->model,output,id)<0)
 		return notification_reply_error(call,errno);
 	daemon->dirty=true;
@@ -218,13 +363,101 @@ static int32_t notification_on_activate(int bus,ipcbus_call*call,const ipcbus_me
 	(void)bus;
 	if(notification_request_output(daemon,request->value,&output)<0||
 		notification_request_id(request->value,"id",UINT32_MAX,&id)<0||
-		notification_request_id(request->value,"action",NOTIFICATION_ACTION_MAX-1U,&action_index)<0)
+		notification_request_id(request->value,"action",NOTIFICATION_ACTION_MAX-1U,&action_index)<0||
+		notification_request_owner(daemon,request->uid,output,id)<0)
 		return notification_reply_error(call,errno);
-	for(size_t index=0;index<daemon->model.count;index++)
-		if(daemon->model.items[index].id==id&&daemon->model.items[index].message.output!=output)
-			return notification_reply_error(call,ENOENT);
 	if(notification_daemon_activate(daemon,id,action_index)<0)return notification_reply_error(call,errno);
 	return notification_reply_id(call,id);
+}
+
+static int32_t notification_on_set_dnd(
+	int bus,ipcbus_call*call,const ipcbus_message*request,void*userdata
+){
+	notification_daemon*daemon=userdata;
+	bool enabled,allow_critical;
+	(void)bus;
+	if(notification_request_bool(request->value,"enabled",&enabled)<0||
+		notification_request_bool(
+			request->value,"allowCritical",&allow_critical
+		)<0)return notification_reply_error(call,errno);
+	if(notification_daemon_set_dnd(daemon,request->uid,enabled,allow_critical)<0)
+		return notification_reply_error(call,errno);
+	return notification_reply_empty(call);
+}
+
+static int32_t notification_on_set_channel(
+	int bus,ipcbus_call*call,const ipcbus_message*request,void*userdata
+){
+	notification_daemon*daemon=userdata;
+	notification_channel channel;
+	(void)bus;
+	if(notification_channel_read(request->value,&channel)<0)
+		return notification_reply_error(call,errno);
+	if(notification_daemon_set_channel(daemon,request->uid,&channel)<0)
+		return notification_reply_error(call,errno);
+	return notification_reply_empty(call);
+}
+
+int notification_daemon_set_dnd(
+	notification_daemon*daemon,uid_t caller,bool enabled,bool allow_critical
+){
+	bool previous_enabled,previous_allow_critical;
+	if(!daemon||!daemon->initialized){errno=EINVAL;return -1;}
+	if(caller){errno=EACCES;return -1;}
+	previous_enabled=daemon->model.policy.dnd;
+	previous_allow_critical=daemon->model.policy.dnd_allow_critical;
+	daemon->model.policy.dnd=enabled,daemon->model.policy.dnd_allow_critical=allow_critical;
+	if(notification_policy_save(daemon,&daemon->model.policy)<0){
+		int saved=errno;
+		daemon->model.policy.dnd=previous_enabled;
+		daemon->model.policy.dnd_allow_critical=previous_allow_critical;
+		errno=saved;
+		return -1;
+	}
+	if(notification_model_reclassify(&daemon->model))daemon->dirty=true;
+	daemon->policy_dirty=true;
+	return 0;
+}
+
+int notification_daemon_set_channel(
+	notification_daemon*daemon,uid_t caller,const notification_channel*channel
+){
+	const notification_channel*known;
+	notification_channel requested;
+	notification_channel previous;
+	size_t previous_count;
+	if(!daemon||!channel||!daemon->initialized){errno=EINVAL;return -1;}
+	requested=*channel;
+	known=notification_policy_find_channel(
+		&daemon->model.policy,requested.app,requested.category
+	);
+	if(caller){
+		if(!notification_caller_owns_app(daemon,caller,requested.app)){
+			errno=EACCES;
+			return -1;
+		}
+		/* A DND exception is the system's to grant, never the app's own. */
+		if(requested.bypass_dnd||
+			(requested.importance==NOTIFICATION_IMPORTANCE_HIGH&&
+			 (!known||known->importance!=NOTIFICATION_IMPORTANCE_HIGH))){
+			errno=EACCES;
+			return -1;
+		}
+		requested.bypass_dnd=known?known->bypass_dnd:false;
+	}
+	if(known)previous=*known;
+	previous_count=daemon->model.policy.count;
+	if(notification_policy_set_channel(&daemon->model.policy,&requested)<0)return -1;
+	if(notification_policy_save(daemon,&daemon->model.policy)<0){
+		int saved=errno;
+		if(known)*(notification_channel*)known=previous;
+		else daemon->model.policy.count=previous_count;
+		errno=saved;
+		return -1;
+	}
+	if(notification_model_reclassify(&daemon->model))daemon->dirty=true;
+	daemon->policy_dirty=true;
+	return 0;
 }
 
 int notification_daemon_open(notification_daemon*daemon){
@@ -236,23 +469,29 @@ int notification_daemon_open(notification_daemon*daemon){
 		{"List",notification_on_list},
 		{"Dismiss",notification_on_dismiss},
 		{"Activate",notification_on_activate},
+		{"SetDnd",notification_on_set_dnd},
+		{"SetChannel",notification_on_set_channel},
 	};
 	int saved;
 	if(!daemon||!daemon->initialized){errno=EINVAL;return -1;}
 	if(daemon->bus>=0){errno=EBUSY;return -1;}
 	if((daemon->bus=ipcbus_create())<0)return -1;
+	if(ipcbus_set_policy(daemon->bus,daemon->path,0,-1)<0||
+		ipcbus_set_mode(daemon->bus,0555)<0)goto fail;
 	/* The channels first: a method there tells callers the service is up. */
 	if((daemon->changed=ipcbus_create_channel(daemon->bus,daemon->path,"Changed"))<0||
 		(daemon->closed=ipcbus_create_channel(daemon->bus,daemon->path,"Closed"))<0)goto fail;
 	for(size_t index=0;index<sizeof(methods)/sizeof(methods[0]);index++)
 		if(ipcbus_create_method(daemon->bus,daemon->path,methods[index].name,methods[index].callback,daemon)<0)
 			goto fail;
+	if(notification_policy_publish(daemon)<0||ipcbus_chmod(daemon->policy_property,0444)<0)goto fail;
 	daemon->running=true;
 	return 0;
 fail:
 	saved=errno;
 	(void)ipcbus_destroy(daemon->bus);
 	daemon->bus=daemon->changed=daemon->closed=-1;
+	daemon->policy_property=-1;
 	errno=saved;
 	return -1;
 }
@@ -428,6 +667,10 @@ int notification_daemon_step(notification_daemon*daemon,int timeout_ms){
 		daemon,daemon->poll_fds,daemon->poll_map,count
 	)<0)return -1;
 	if(daemon->clock->now_ms(daemon->clock_opaque,&now_ms)<0)return -1;
+	if(daemon->policy_dirty){
+		if(notification_policy_publish(daemon)<0)return -1;
+		daemon->policy_dirty=false;
+	}
 	if(notification_model_expire(&daemon->model,now_ms))daemon->dirty=true;
 	notification_portal_cancel(daemon,false);
 	notification_waiters_refresh(daemon);
@@ -449,6 +692,7 @@ int notification_daemon_destroy(notification_daemon*daemon){
 	daemon->waiter_count=daemon->waiter_capacity=daemon->poll_capacity=0;
 	if(daemon->bus>=0&&ipcbus_destroy(daemon->bus)<0)saved=errno;
 	daemon->bus=daemon->changed=daemon->closed=-1;
+	daemon->policy_property=-1;
 	daemon->initialized=false;
 	if(saved){errno=saved;return -1;}
 	return 0;

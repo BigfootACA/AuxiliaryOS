@@ -10,6 +10,7 @@
 #include<linux/input-event-codes.h>
 #include<signal.h>
 #include<stdio.h>
+#include<stdlib.h>
 #include<string.h>
 #include<unistd.h>
 #include<sys/wait.h>
@@ -18,6 +19,8 @@
 #define TEST_WINDOW_HEIGHT 320U
 #define TEST_BUS_PATH "/test/notifications"
 #define TEST_BUS_ROUNDS 200U
+#define TEST_WAITER_TOTAL 64U
+#define TEST_WAITER_PER_APP 4U
 
 typedef struct notification_test_reply notification_test_reply;
 typedef struct notification_test_events notification_test_events;
@@ -40,7 +43,14 @@ struct notification_test_events{
 	char closed_reason[16];
 };
 
+struct notification_test_policy_events{
+	notification_policy policy;
+	unsigned changed;
+	bool valid;
+};
+
 static unsigned failures;
+static uint32_t test_auth_foreign_id;
 static notification_model test_model;
 static window_fake test_window;
 static notification_daemon test_daemon;
@@ -76,8 +86,10 @@ static void test_protocol(void){
 		.created_ms=200,
 		.id=42,
 		.urgency=NOTIFICATION_URGENCY_CRITICAL,
+		.importance=NOTIFICATION_IMPORTANCE_HIGH,
 		.output=49,
 		.action_count=1,
+		.heads_up=true,
 		.title="Newer",
 		.body="Second body",
 		.app="selftest",
@@ -179,6 +191,7 @@ static void test_protocol(void){
 	check(value.at&&notification_summary_read(value,&decoded_summary)==0&&
 		decoded_summary.id==42&&decoded_summary.created_ms==200&&decoded_summary.output==49&&
 		decoded_summary.urgency==NOTIFICATION_URGENCY_CRITICAL&&!strcmp(decoded_summary.title,"Newer")&&
+		decoded_summary.importance==NOTIFICATION_IMPORTANCE_HIGH&&decoded_summary.heads_up&&
 		!strcmp(decoded_summary.icon,"settings")&&!strcmp(decoded_summary.app_icon,"utilities-terminal")&&
 		decoded_summary.action_count==1&&!strcmp(decoded_summary.actions[0].label,"Open"),
 		"a listed notification round-trips its summary");
@@ -195,6 +208,33 @@ static void test_protocol(void){
 	check(value.at&&notification_summary_read(value,&decoded_summary)<0&&errno==EPROTO,
 		"a listed notification without an id is refused");
 	ipcbus_writer_fini(&writer);
+	{
+		static notification_policy policy,decoded_policy;
+		static notification_channel channel;
+		notification_policy_init(&policy);
+		policy.dnd=true,policy.dnd_allow_critical=false;
+		notification_channel_init(&channel);
+		strlcpy(channel.app,"selftest",sizeof(channel.app));
+		strlcpy(channel.category,"messages",sizeof(channel.category));
+		channel.importance=NOTIFICATION_IMPORTANCE_HIGH,channel.bypass_dnd=true;
+		check(notification_policy_set_channel(&policy,&channel)==1,
+			"a notification channel is added to a policy");
+		ipcbus_writer_init(&writer,NULL,0);
+		notification_policy_write(&writer,&policy);
+		value=test_value(&writer,&data,&length);
+		check(value.at&&notification_policy_read(value,&decoded_policy)==0&&
+			decoded_policy.dnd&&!decoded_policy.dnd_allow_critical&&
+			decoded_policy.count==1&&
+			!strcmp(decoded_policy.channels[0].app,"selftest")&&
+			!strcmp(decoded_policy.channels[0].category,"messages")&&
+			decoded_policy.channels[0].importance==NOTIFICATION_IMPORTANCE_HIGH&&
+			decoded_policy.channels[0].bypass_dnd,
+			"a notification policy round-trips its DND and channel rules");
+		ipcbus_writer_fini(&writer);
+		check(notification_policy_set_channel(&decoded_policy,&decoded_policy.channels[0])==1&&
+			decoded_policy.count==1,
+			"setting a known channel replaces it instead of duplicating it");
+	}
 }
 
 static bool test_model_has(uint32_t id){
@@ -284,6 +324,68 @@ static void test_snapshot(void){
 		"output-scoped dismissal cannot remove another output's notification");
 }
 
+static void test_channels(void){
+	static notification_model model;
+	notification_message message=test_message("Channel normal");
+	notification_channel channel;
+	uint32_t normal=0,high=0,low=0,critical=0,bypass=0;
+	check(notification_model_init(&model,49)==0,
+		"the channel test model initializes");
+	check(notification_model_submit(&model,&message,1,&normal)==0&&
+		model.count==1&&model.policy.count==1&&
+		!model.items[0].heads_up&&model.items[0].popup,
+		"a normal notification discovers its channel and still pops up");
+	notification_channel_init(&channel);
+	strlcpy(channel.app,message.app,sizeof(channel.app));
+	strlcpy(channel.category,message.category,sizeof(channel.category));
+	channel.importance=NOTIFICATION_IMPORTANCE_HIGH;
+	check(notification_policy_set_channel(&model.policy,&channel)==1,
+		"a known channel can be raised to high importance");
+	message=test_message("Channel high");
+	check(notification_model_submit(&model,&message,2,&high)==0&&
+		model.count==2&&model.items[1].heads_up&&model.items[1].popup,
+		"a high-importance channel presents a heads-up notification");
+	channel.importance=NOTIFICATION_IMPORTANCE_LOW;
+	check(notification_policy_set_channel(&model.policy,&channel)==1,
+		"a known channel can be silenced");
+	message=test_message("Channel low");
+	check(notification_model_submit(&model,&message,3,&low)==0&&
+		model.count==3&&!model.items[2].heads_up&&!model.items[2].popup,
+		"a low-importance channel keeps its notification out of the popup stack");
+	channel.importance=NOTIFICATION_IMPORTANCE_NORMAL;
+	check(notification_policy_set_channel(&model.policy,&channel)==1,
+		"a known channel can return to normal importance");
+	message=test_message("Channel critical");
+	message.urgency=NOTIFICATION_URGENCY_CRITICAL;
+	check(notification_model_submit(&model,&message,4,&critical)==0&&
+		model.items[3].heads_up&&model.items[3].popup,
+		"critical urgency on a normal channel is still a heads-up");
+	model.policy.dnd=true,model.policy.dnd_allow_critical=true;
+	message=test_message("DND normal");
+	check(notification_model_submit(&model,&message,5,NULL)==0&&
+		!model.items[4].popup&&!model.items[4].heads_up,
+		"DND suppresses a normal notification without losing it");
+	message=test_message("DND critical");
+	message.urgency=NOTIFICATION_URGENCY_CRITICAL;
+	check(notification_model_submit(&model,&message,6,NULL)==0&&
+		model.items[5].popup&&model.items[5].heads_up,
+		"DND lets critical urgency through when it is allowed");
+	channel.importance=NOTIFICATION_IMPORTANCE_HIGH,channel.bypass_dnd=true;
+	check(notification_policy_set_channel(&model.policy,&channel)==1,
+		"a high channel can bypass DND");
+	message=test_message("DND bypass");
+	check(notification_model_submit(&model,&message,7,&bypass)==0&&
+		model.items[6].popup&&model.items[6].heads_up,
+		"a channel that bypasses DND still presents its heads-up");
+	{
+		static notification_summary summaries[NOTIFICATION_SNAPSHOT_MAX];
+		size_t count=notification_model_snapshot(&model,49,summaries,NOTIFICATION_SNAPSHOT_MAX);
+		check(count==7&&summaries[0].id==bypass&&summaries[0].heads_up&&
+			summaries[0].importance==NOTIFICATION_IMPORTANCE_HIGH,
+			"List still carries DND-suppressed and low notifications");
+	}
+}
+
 static int test_daemon_clock(void*opaque,uint64_t*milliseconds){
 	(void)opaque;
 	*milliseconds=test_daemon_now;
@@ -291,6 +393,21 @@ static int test_daemon_clock(void*opaque,uint64_t*milliseconds){
 }
 
 static const notification_clock_ops test_daemon_clock_ops={.now_ms=test_daemon_clock};
+
+static int test_identity_app(void*opaque,uid_t uid,char*app,size_t size){
+	const char*name;
+	(void)opaque;
+	if(uid==1234)name="selftest";
+	else if(uid==5678)name="other";
+	else{errno=EACCES;return -1;}
+	if(strlen(name)>=size){errno=ENAMETOOLONG;return -1;}
+	strcpy(app,name);
+	return 0;
+}
+
+static const notification_identity_ops test_identity_ops={
+	.app_for_uid=test_identity_app,
+};
 
 static void test_window_reset(void){
 	window_fake_fini(&test_window);
@@ -306,9 +423,90 @@ static const notification_daemon_config test_daemon_config={
 	.clock=&test_daemon_clock_ops,
 	.window_ops=&window_fake_ops,
 	.window_opaque=&test_window,
+	.identity=&test_identity_ops,
 	.path=TEST_BUS_PATH,
 	.default_output=49,
 };
+
+static notification_policy test_store_policy;
+static unsigned test_store_loads,test_store_saves;
+static bool test_store_fail_save;
+
+static int test_store_load(void*opaque,notification_policy*policy){
+	(void)opaque;
+	*policy=test_store_policy;
+	test_store_loads++;
+	return 0;
+}
+
+static int test_store_save(void*opaque,const notification_policy*policy){
+	(void)opaque;
+	if(test_store_fail_save){errno=EIO;return -1;}
+	test_store_policy=*policy;
+	test_store_saves++;
+	return 0;
+}
+
+static const notification_policy_store_ops test_store_ops={
+	.load=test_store_load,
+	.save=test_store_save,
+};
+
+static void test_policy_store(void){
+	static notification_daemon daemon;
+	notification_daemon_config config=test_daemon_config;
+	notification_channel channel;
+	notification_policy_init(&test_store_policy);
+	test_store_policy.dnd=true,test_store_policy.dnd_allow_critical=false;
+	notification_channel_init(&channel);
+	strlcpy(channel.app,"selftest",sizeof(channel.app));
+	strlcpy(channel.category,"stored",sizeof(channel.category));
+	channel.importance=NOTIFICATION_IMPORTANCE_HIGH,channel.bypass_dnd=true;
+	check(notification_policy_set_channel(&test_store_policy,&channel)==1,
+		"the policy store fixture holds a channel");
+	test_store_loads=test_store_saves=0,test_store_fail_save=false;
+	config.policy_store=&test_store_ops;
+	memset(&daemon,0,sizeof(daemon));
+	check(notification_daemon_init(&daemon,&config)==0&&test_store_loads==1&&
+		daemon.model.policy.dnd&&!daemon.model.policy.dnd_allow_critical&&
+		daemon.model.policy.count==1,
+		"the daemon loads its notification policy at startup");
+	channel.importance=NOTIFICATION_IMPORTANCE_NORMAL,channel.bypass_dnd=false;
+	check(notification_daemon_set_channel(&daemon,0,&channel)==0&&test_store_saves==1&&
+		notification_policy_find_channel(
+			&test_store_policy,"selftest","stored"
+		)->importance==NOTIFICATION_IMPORTANCE_NORMAL,
+		"a channel change is saved before it takes effect");
+	check(notification_daemon_set_dnd(&daemon,0,false,true)==0&&test_store_saves==2&&
+		!test_store_policy.dnd&&test_store_policy.dnd_allow_critical,
+		"a DND change is saved with the live policy");
+	test_store_fail_save=true;
+	errno=0;
+	check(notification_daemon_set_dnd(&daemon,0,true,false)<0&&errno==EIO&&
+		!daemon.model.policy.dnd&&daemon.model.policy.dnd_allow_critical&&
+		test_store_saves==2,
+		"a failed policy save rolls the live DND state back");
+	test_store_fail_save=false;
+	check(notification_daemon_destroy(&daemon)==0,
+		"the policy store daemon releases its state");
+}
+
+static bool test_read_policy(int client,notification_policy*policy){
+	ipcbus_result result={.timeout_ms=1000};
+	bool valid=false;
+	if(ipcbus_read_property(client,TEST_BUS_PATH,"Policy",&result)>=0&&
+		result.status>=0)valid=notification_policy_read(result.value,policy)==0;
+	ipcbus_result_release(client,&result);
+	return valid;
+}
+
+static void test_policy_event(int bus,int subscription,const ipcbus_message*message,void*userdata){
+	struct notification_test_policy_events*events=userdata;
+	(void)bus;(void)subscription;
+	if(!message->value.at||notification_policy_read(message->value,&events->policy)<0)return;
+	events->changed++;
+	events->valid=true;
+}
 
 static void test_done(int bus,int async,const ipcbus_message*message,void*userdata){
 	notification_test_reply*reply=userdata;
@@ -377,13 +575,16 @@ static void test_write_target(ipcbus_writer*writer,uint32_t output,uint32_t id,i
 
 static void test_daemon_bus(void){
 	static notification_test_events events;
+	static struct notification_test_policy_events policy_events;
 	static notification_message message;
 	static notification_test_reply reply;
+	static notification_policy policy;
 	static ipcbus_writer writer;
 	uint32_t id;
-	int client;
+	int client,policy_subscription;
 	message=test_message("Bus wait");
 	memset(&test_daemon,0,sizeof(test_daemon)),memset(&events,0,sizeof(events));
+	memset(&policy_events,0,sizeof(policy_events));
 	test_window_reset(),test_daemon_now=100;
 	check(notification_daemon_init(&test_daemon,&test_daemon_config)==0&&
 		notification_daemon_open(&test_daemon)==0&&test_daemon.bus>=0,
@@ -392,17 +593,62 @@ static void test_daemon_bus(void){
 	check(client>=0&&ipcbus_subscribe(client,TEST_BUS_PATH,"Changed",test_event,&events)>=0&&
 		ipcbus_subscribe(client,TEST_BUS_PATH,"Closed",test_event,&events)>=0,
 		"a client subscribes to the daemon's channels");
+	policy_subscription=ipcbus_watch_property(
+		client,TEST_BUS_PATH,"Policy",test_policy_event,&policy_events
+	);
+	check(policy_subscription>=0,
+		"a client watches the read-only notification policy property");
 	message.flags|=NOTIFICATION_FLAG_WAIT,message.timeout_ms=0,message.action_count=1;
 	strlcpy(message.actions[0].name,"open",sizeof(message.actions[0].name));
 	strlcpy(message.actions[0].label,"Open",sizeof(message.actions[0].label));
 	ipcbus_writer_init(&writer,NULL,0);
 	notification_message_write(&writer,&message);
-	check(test_call(client,"Submit",&writer,&reply)&&!reply.status&&reply.id&&
-		test_daemon.model.count==1&&!(test_daemon.model.items[0].message.flags&NOTIFICATION_FLAG_WAIT)&&
+	check(test_call(client,"Submit",&writer,&reply),
+		"Submit is answered");
+	check(!reply.status,
+		"Submit succeeds");
+	check(reply.id&&test_daemon.model.count==1&&
+		!(test_daemon.model.items[0].message.flags&NOTIFICATION_FLAG_WAIT)&&
 		test_daemon.waiter_count==1&&test_daemon.waiters[0].bus==ipcbus_bus_id(client)&&
 		test_daemon.waiters[0].id==reply.id,
 		"Submit answers the id and keeps who waits for it, without storing the wait");
 	id=reply.id;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"enabled");
+	ipcbus_write_bool(&writer,true);
+	ipcbus_write_key(&writer,"allowCritical");
+	ipcbus_write_bool(&writer,true);
+	ipcbus_write_map_end(&writer);
+	check(test_call(client,"SetDnd",&writer,&reply)&&!reply.status&&
+		test_daemon.model.policy.dnd&&test_daemon.model.policy.dnd_allow_critical&&
+		!test_daemon.model.items[0].popup&&!test_daemon.model.items[0].heads_up,
+		"SetDnd changes the live DND policy");
+	test_pump(client);
+	check(test_read_policy(client,&policy)&&policy.dnd&&policy.dnd_allow_critical&&
+		policy_events.valid&&policy_events.changed>=1&&policy_events.policy.dnd,
+		"SetDnd publishes the policy property and its change event");
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"app");
+	ipcbus_write_string(&writer,"selftest");
+	ipcbus_write_key(&writer,"category");
+	ipcbus_write_string(&writer,"test.category");
+	ipcbus_write_key(&writer,"importance");
+	ipcbus_write_string(&writer,"high");
+	ipcbus_write_key(&writer,"bypassDnd");
+	ipcbus_write_bool(&writer,true);
+	ipcbus_write_map_end(&writer);
+	check(test_call(client,"SetChannel",&writer,&reply)&&!reply.status&&
+		test_daemon.model.policy.count==1&&
+		test_daemon.model.policy.channels[0].importance==NOTIFICATION_IMPORTANCE_HIGH&&
+		test_daemon.model.policy.channels[0].bypass_dnd&&
+		test_daemon.model.items[0].popup&&test_daemon.model.items[0].heads_up,
+		"SetChannel changes one channel without disturbing DND");
+	test_pump(client);
+	check(test_read_policy(client,&policy)&&policy.count==1&&
+		policy.channels[0].importance==NOTIFICATION_IMPORTANCE_HIGH,
+		"SetChannel publishes the updated policy");
 	test_pump(client);
 	check(events.changed>=1&&test_window.presents>=1,
 		"a submitted notification is shown and announced on Changed");
@@ -444,6 +690,7 @@ static void test_daemon_bus(void){
 	ipcbus_write_map_end(&writer);
 	check(test_call(client,"Submit",&writer,&reply)&&reply.status==-EINVAL&&!test_daemon.model.count,
 		"Submit refuses a notification without a title");
+	if(policy_subscription>=0)(void)ipcbus_close(policy_subscription);
 	check(ipcbus_destroy(client)==0,"the client bus closes");
 	check(notification_daemon_destroy(&test_daemon)==0&&test_daemon.bus<0&&!test_daemon.waiters&&
 		!test_daemon.poll_fds&&!test_daemon.poll_map&&!test_daemon.poll_capacity,
@@ -454,10 +701,270 @@ static void test_daemon_bus(void){
 		"a daemon closed leaves its path free for the next");
 }
 
+static int test_auth_child(void){
+	static notification_channel channel;
+	static notification_message message;
+	static notification_policy policy;
+	static notification_summary items[4];
+	uint32_t waits[TEST_WAITER_PER_APP];
+	const notification_channel*known;
+	uint32_t id=0;
+	size_t before=0,after=0,index;
+	int bus,failed=0;
+	if(geteuid()!=0)return 0;
+	if(setgid(1234)<0||setuid(1234)<0)return 1;
+	if((bus=ipcbus_create())<0)return 2;
+	{
+		ipcbus_value*value=ipcbus_value_bool(true);
+		int property=value?ipcbus_create_property(
+			bus,TEST_BUS_PATH,"Hijack",IPCBUS_PROP_READONLY,
+			value,NULL,NULL
+		):-1;
+		int saved=errno;
+		if(value)ipcbus_value_free(value);
+		if(property>=0){
+			failed|=524288;
+			(void)ipcbus_close(property);
+		}else if(saved!=EACCES)failed|=524288;
+	}
+	errno=0;
+	if(notification_client_set_dnd(bus,TEST_BUS_PATH,true,true)==0||errno!=EACCES)failed|=1;
+	notification_channel_init(&channel);
+	strlcpy(channel.app,"other",sizeof(channel.app));
+	strlcpy(channel.category,"auth",sizeof(channel.category));
+	errno=0;
+	if(notification_client_set_channel(bus,TEST_BUS_PATH,&channel)==0||errno!=EACCES)failed|=2;
+	strlcpy(channel.app,"selftest",sizeof(channel.app));
+	if(notification_client_set_channel(bus,TEST_BUS_PATH,&channel)<0)failed|=4;
+	channel.bypass_dnd=true;
+	errno=0;
+	if(notification_client_set_channel(bus,TEST_BUS_PATH,&channel)==0||errno!=EACCES)failed|=8;
+	channel.bypass_dnd=false,channel.importance=NOTIFICATION_IMPORTANCE_HIGH;
+	errno=0;
+	if(notification_client_set_channel(bus,TEST_BUS_PATH,&channel)==0||errno!=EACCES)failed|=16;
+	channel.importance=NOTIFICATION_IMPORTANCE_NORMAL;
+	if(notification_client_read_policy(bus,TEST_BUS_PATH,&policy)<0||
+		!(known=notification_policy_find_channel(&policy,"selftest","auth"))||
+		known->bypass_dnd||known->importance!=NOTIFICATION_IMPORTANCE_NORMAL)failed|=32;
+	message=test_message("Forged submit");
+	strlcpy(message.app,"other",sizeof(message.app));
+	strlcpy(message.category,"auth.forged",sizeof(message.category));
+	if(notification_client_list(bus,TEST_BUS_PATH,49,items,4,&before)<0||before!=0)failed|=262144;
+	else for(index=0;index<before;index++)
+		if(items[index].id==test_auth_foreign_id||
+			!strcmp(items[index].title,"Foreign notification"))failed|=262144;
+	errno=0;
+	if(notification_client_submit(bus,TEST_BUS_PATH,&message,&id)==0||errno!=EACCES)failed|=128;
+	if(notification_client_read_policy(bus,TEST_BUS_PATH,&policy)<0||
+		notification_policy_find_channel(&policy,"other","auth.forged"))failed|=256;
+	if(notification_client_list(bus,TEST_BUS_PATH,49,items,4,&after)<0||after!=before)failed|=512;
+	message=test_message("Own submit");
+	if(notification_client_submit(bus,TEST_BUS_PATH,&message,&id)<0||!id)failed|=1024;
+	else{
+		uint32_t replaced=0;
+		message=test_message("Own replacement"),message.replace_id=id;
+		if(notification_client_submit(bus,TEST_BUS_PATH,&message,&replaced)<0||
+			replaced!=id)failed|=16384;
+		else if(notification_client_list(bus,TEST_BUS_PATH,49,items,4,&after)<0)failed|=32768;
+		else{
+			size_t index;
+			for(index=0;index<after;index++)if(items[index].id==id)break;
+			if(index==after||strcmp(items[index].title,"Own replacement"))failed|=32768;
+		}
+		if(notification_client_dismiss(bus,TEST_BUS_PATH,49,id)<0)failed|=2048;
+	}
+	message=test_message("Forged replacement");
+	message.replace_id=test_auth_foreign_id;
+	errno=0;
+	if(test_auth_foreign_id&&(notification_client_submit(
+		bus,TEST_BUS_PATH,&message,&id
+	)==0||errno!=EACCES))failed|=65536;
+	errno=0;
+	if(test_auth_foreign_id&&(notification_client_dismiss(
+		bus,TEST_BUS_PATH,49,test_auth_foreign_id
+	)==0||errno!=EACCES))failed|=4096;
+	errno=0;
+	if(test_auth_foreign_id&&(notification_client_activate(
+		bus,TEST_BUS_PATH,49,test_auth_foreign_id,0
+	)==0||errno!=EACCES))failed|=8192;
+	message=test_message("Critical downgrade");
+	message.urgency=NOTIFICATION_URGENCY_CRITICAL;
+	strlcpy(message.category,"auth.critical",sizeof(message.category));
+	if(notification_client_submit(bus,TEST_BUS_PATH,&message,&id)<0||!id)failed|=1048576;
+	else{
+		if(notification_client_list(bus,TEST_BUS_PATH,49,items,4,&after)<0)failed|=1048576;
+		else{
+			for(index=0;index<after;index++)if(items[index].id==id)break;
+			if(index==after||items[index].urgency!=NOTIFICATION_URGENCY_NORMAL||
+				items[index].importance!=NOTIFICATION_IMPORTANCE_NORMAL||
+				items[index].heads_up)failed|=1048576;
+		}
+		if(notification_client_read_policy(bus,TEST_BUS_PATH,&policy)<0||
+			!(known=notification_policy_find_channel(&policy,"selftest","auth.critical"))||
+			known->importance!=NOTIFICATION_IMPORTANCE_NORMAL)failed|=1048576;
+		if(notification_client_dismiss(bus,TEST_BUS_PATH,49,id)<0)failed|=1048576;
+	}
+	for(index=0;index<TEST_WAITER_PER_APP;index++){
+		message=test_message("Bounded waiter");
+		message.flags|=NOTIFICATION_FLAG_WAIT;
+		message.timeout_ms=60000;
+		if(notification_client_submit(bus,TEST_BUS_PATH,&message,&waits[index])<0)
+			failed|=2097152;
+	}
+	message=test_message("Bounded waiter over");
+	message.flags|=NOTIFICATION_FLAG_WAIT,message.timeout_ms=60000;
+	errno=0;
+	if(notification_client_submit(bus,TEST_BUS_PATH,&message,&id)==0||errno!=ENOSPC)
+		failed|=2097152;
+	for(index=0;index<TEST_WAITER_PER_APP;index++)
+		if(waits[index]&&notification_client_dismiss(
+			bus,TEST_BUS_PATH,49,waits[index]
+		)<0)failed|=2097152;
+	(void)ipcbus_destroy(bus);
+	if(failed)printf("notification auth child: failed checks %#x\n",failed);
+	return failed?1:0;
+}
+
+/* LOW stays out of the popup stack; only the app's own urgency may lower it. */
+static int test_urgency_child(void){
+	static notification_message message;
+	static notification_policy policy;
+	static notification_summary items[4];
+	const notification_channel*channel;
+	size_t count=0,index;
+	bool low=false,normal=false,critical=false;
+	int bus,failed=0;
+	if(geteuid()!=0)return 0;
+	if(setgid(1234)<0||setuid(1234)<0)return 1;
+	if((bus=ipcbus_create())<0)return 2;
+	message=test_message("Low urgency");
+	message.urgency=NOTIFICATION_URGENCY_LOW;
+	strlcpy(message.category,"urgency.low",sizeof(message.category));
+	if(notification_client_submit(bus,TEST_BUS_PATH,&message,NULL)<0)failed|=1;
+	message=test_message("Normal urgency");
+	message.urgency=NOTIFICATION_URGENCY_NORMAL;
+	strlcpy(message.category,"urgency.normal",sizeof(message.category));
+	if(notification_client_submit(bus,TEST_BUS_PATH,&message,NULL)<0)failed|=2;
+	message=test_message("Critical urgency");
+	message.urgency=NOTIFICATION_URGENCY_CRITICAL;
+	strlcpy(message.category,"urgency.critical",sizeof(message.category));
+	if(notification_client_submit(bus,TEST_BUS_PATH,&message,NULL)<0)failed|=4;
+	if(notification_client_list(bus,TEST_BUS_PATH,49,items,4,&count)<0)failed|=8;
+	else{
+		for(index=0;index<count;index++){
+			if(!strcmp(items[index].title,"Low urgency")){
+				low=true;
+				if(items[index].importance!=NOTIFICATION_IMPORTANCE_LOW||
+					items[index].heads_up)failed|=16;
+			}else if(!strcmp(items[index].title,"Normal urgency")){
+				normal=true;
+				if(items[index].importance!=NOTIFICATION_IMPORTANCE_NORMAL||
+					items[index].heads_up)failed|=32;
+			}else if(!strcmp(items[index].title,"Critical urgency")){
+				critical=true;
+				if(items[index].urgency!=NOTIFICATION_URGENCY_NORMAL||
+					items[index].importance!=NOTIFICATION_IMPORTANCE_NORMAL||
+					items[index].heads_up)failed|=64;
+			}
+		}
+		if(!low||!normal||!critical)failed|=8;
+	}
+	if(notification_client_read_policy(bus,TEST_BUS_PATH,&policy)<0)failed|=128;
+	else{
+		channel=notification_policy_find_channel(&policy,"selftest","urgency.low");
+		if(!channel||channel->importance!=NOTIFICATION_IMPORTANCE_LOW)failed|=128;
+		channel=notification_policy_find_channel(&policy,"selftest","urgency.normal");
+		if(!channel||channel->importance!=NOTIFICATION_IMPORTANCE_NORMAL)failed|=256;
+		channel=notification_policy_find_channel(&policy,"selftest","urgency.critical");
+		if(!channel||channel->importance!=NOTIFICATION_IMPORTANCE_NORMAL)failed|=512;
+	}
+	(void)ipcbus_destroy(bus);
+	if(failed)printf("notification urgency child: failed checks %#x\n",failed);
+	return failed?1:0;
+}
+
+static void test_urgency_model(void){
+	bool low=false,normal=false,critical=false;
+	for(size_t index=0;index<test_daemon.model.count;index++){
+		notification_item*item=&test_daemon.model.items[index];
+		if(!strcmp(item->message.title,"Low urgency")){
+			low=true;
+			check(item->importance==NOTIFICATION_IMPORTANCE_LOW&&
+				!item->heads_up&&!item->popup,
+				"low urgency stays in List without a card");
+		}else if(!strcmp(item->message.title,"Normal urgency")){
+			normal=true;
+			check(item->importance==NOTIFICATION_IMPORTANCE_NORMAL&&
+				!item->heads_up&&item->popup,
+				"normal urgency still presents its card");
+		}else if(!strcmp(item->message.title,"Critical urgency")){
+			critical=true;
+			check(item->message.urgency==NOTIFICATION_URGENCY_NORMAL&&
+				item->importance==NOTIFICATION_IMPORTANCE_NORMAL&&
+				!item->heads_up,
+				"critical does not raise its channel or heads-up by itself");
+		}
+	}
+	check(low&&normal&&critical,"the urgency checks find their notifications");
+}
+
+/* Root may replace a notification another app submitted. */
+static int test_root_replace_child(void){
+	static notification_message message;
+	static notification_summary items[4];
+	uint32_t id=0;
+	size_t count=0,index;
+	int bus=ipcbus_create(),failed=0;
+	if(bus<0)return 1;
+	if(notification_client_list(bus,TEST_BUS_PATH,49,items,4,&count)<0)failed|=8;
+	else{
+		for(index=0;index<count;index++)if(items[index].id==test_auth_foreign_id)break;
+		if(index==count)failed|=8;
+	}
+	message=test_message("Root replacement");
+	message.replace_id=test_auth_foreign_id;
+	if(notification_client_submit(bus,TEST_BUS_PATH,&message,&id)<0||
+		id!=test_auth_foreign_id)failed|=1;
+	if(notification_client_list(bus,TEST_BUS_PATH,49,items,4,&count)<0)failed|=2;
+	else{
+		for(index=0;index<count;index++)if(items[index].id==test_auth_foreign_id)break;
+		if(index==count||strcmp(items[index].app,"selftest")||
+			strcmp(items[index].title,"Root replacement"))failed|=4;
+	}
+	message=test_message("Root critical");
+	message.urgency=NOTIFICATION_URGENCY_CRITICAL;
+	strlcpy(message.category,"root.critical",sizeof(message.category));
+	if(notification_client_submit(bus,TEST_BUS_PATH,&message,&id)<0||!id)failed|=16;
+	else if(notification_client_list(bus,TEST_BUS_PATH,49,items,4,&count)<0)failed|=32;
+	else{
+		for(index=0;index<count;index++)if(items[index].id==id)break;
+		if(index==count||items[index].urgency!=NOTIFICATION_URGENCY_CRITICAL||
+			items[index].importance!=NOTIFICATION_IMPORTANCE_NORMAL||
+			!items[index].heads_up)failed|=32;
+	}
+	(void)ipcbus_destroy(bus);
+	if(failed)printf("notification root replace child: failed checks %#x\n",failed);
+	return failed;
+}
+
+static void test_waiter_limits(void){
+	static notification_daemon daemon;
+	memset(&daemon,0,sizeof(daemon));
+	for(size_t index=0;index<TEST_WAITER_TOTAL;index++)
+		check(notification_waiter_add(&daemon)!=NULL,
+			"the waiter list accepts waiters within its total limit");
+	errno=0;
+	check(notification_waiter_add(&daemon)==NULL&&errno==ENOSPC,
+		"the waiter list refuses one past its total limit");
+	free(daemon.waiters);
+}
+
 /* The client calls, from a process of their own: they wait for answers the daemon here gives. */
 static int test_client_child(void){
 	static notification_summary items[4];
 	static notification_message message;
+	static notification_policy policy;
+	notification_channel channel;
 	uint32_t id=0,second=0,action=NOTIFICATION_ACTION_NONE;
 	size_t count=0;
 	int bus=ipcbus_create(),failed=0;
@@ -473,14 +980,28 @@ static int test_client_child(void){
 	strlcpy(message.actions[0].label,"Open",sizeof(message.actions[0].label));
 	if(notification_client_submit_wait(bus,TEST_BUS_PATH,&message,&second,&action)<0||
 		!second||second==id||action!=0)failed|=16;
+	if(notification_client_read_policy(bus,TEST_BUS_PATH,&policy)<0||policy.dnd)failed|=32;
+	notification_channel_init(&channel);
+	strlcpy(channel.app,"selftest",sizeof(channel.app));
+	strlcpy(channel.category,"child.channel",sizeof(channel.category));
+	channel.importance=NOTIFICATION_IMPORTANCE_HIGH,channel.bypass_dnd=true;
+	if(notification_client_set_channel(bus,TEST_BUS_PATH,&channel)<0||
+		notification_client_set_dnd(bus,TEST_BUS_PATH,true,false)<0||
+		notification_client_read_policy(bus,TEST_BUS_PATH,&policy)<0||
+		!policy.dnd||policy.dnd_allow_critical||
+		notification_policy_find_channel(&policy,"selftest","child.channel")==NULL)
+		failed|=64;
 	if(failed)printf("notification client child: failed checks %#x (%s)\n",failed,strerror(errno));
 	return failed;
 }
 
 static void test_client_process(void){
+	notification_message foreign;
+	const notification_channel*root;
+	notification_channel root_channel;
 	bool finished=false;
 	int status=0;
-	pid_t child;
+	pid_t child,auth_child,replace_child,urgency_child;
 	memset(&test_daemon,0,sizeof(test_daemon));
 	test_window_reset(),test_daemon_now=100;
 	check(notification_daemon_init(&test_daemon,&test_daemon_config)==0&&
@@ -502,6 +1023,93 @@ static void test_client_process(void){
 	}
 	check(finished&&WIFEXITED(status)&&!WEXITSTATUS(status),
 		"submit, list, dismiss and a submit that waits for its action work against a running daemon");
+	test_daemon.model.policy.dnd=false;
+	test_daemon.model.policy.dnd_allow_critical=true;
+	finished=false,status=0;
+	fflush(stdout);
+	if((urgency_child=fork())==0)_exit(test_urgency_child());
+	check(urgency_child>0,"the unprivileged urgency client starts");
+	test_wait_while(urgency_child>0&&!finished){
+		(void)notification_daemon_step(&test_daemon,5);
+		finished=waitpid(urgency_child,&status,WNOHANG)==urgency_child;
+	}
+	if(urgency_child>0&&!finished){
+		(void)kill(urgency_child,SIGKILL);
+		(void)waitpid(urgency_child,&status,0);
+	}
+	check(finished&&WIFEXITED(status)&&!WEXITSTATUS(status),
+		"low, normal and critical follow the sender's downward urgency");
+	test_urgency_model();
+	for(size_t index=0;index<test_daemon.model.count;){
+		notification_item*item=&test_daemon.model.items[index];
+		if(!strcmp(item->message.title,"Low urgency")||
+			!strcmp(item->message.title,"Normal urgency")||
+			!strcmp(item->message.title,"Critical urgency")){
+			(void)notification_model_dismiss(&test_daemon.model,item->id);
+			continue;
+		}
+		index++;
+	}
+	foreign=test_message("Foreign notification");
+	strlcpy(foreign.app,"other",sizeof(foreign.app));
+	strlcpy(foreign.category,"auth.foreign",sizeof(foreign.category));
+	foreign.action_count=1;
+	strlcpy(foreign.actions[0].name,"open",sizeof(foreign.actions[0].name));
+	strlcpy(foreign.actions[0].label,"Open",sizeof(foreign.actions[0].label));
+	test_daemon.model.policy.dnd=true;
+	test_daemon.model.policy.dnd_allow_critical=true;
+	check(notification_model_submit(
+		&test_daemon.model,&foreign,test_daemon_now,&test_auth_foreign_id
+	)==0,"another app's notification exists for the ownership checks");
+	finished=false,status=0;
+	fflush(stdout);
+	if((auth_child=fork())==0)_exit(test_auth_child());
+	check(auth_child>0,"the unprivileged policy client starts");
+	test_wait_while(auth_child>0&&!finished){
+		(void)notification_daemon_step(&test_daemon,5);
+		finished=waitpid(auth_child,&status,WNOHANG)==auth_child;
+	}
+	if(auth_child>0&&!finished){
+		(void)kill(auth_child,SIGKILL);
+		(void)waitpid(auth_child,&status,0);
+	}
+	check(finished&&WIFEXITED(status)&&!WEXITSTATUS(status),
+		"an app can only touch its own channels and notifications");
+	{
+		bool found=false;
+		for(size_t index=0;index<test_daemon.model.count;index++){
+			const notification_item*item=&test_daemon.model.items[index];
+			if(item->id!=test_auth_foreign_id)continue;
+			found=true;
+			check(!strcmp(item->message.app,"other")&&
+				!strcmp(item->message.title,"Foreign notification"),
+				"an unprivileged app cannot replace another app's notification");
+		}
+		check(found,"the other app's notification is still there");
+	}
+	finished=false,status=0;
+	fflush(stdout);
+	if((replace_child=fork())==0)_exit(test_root_replace_child());
+	check(replace_child>0,"the root replacement client starts");
+	test_wait_while(replace_child>0&&!finished){
+		(void)notification_daemon_step(&test_daemon,5);
+		finished=waitpid(replace_child,&status,WNOHANG)==replace_child;
+	}
+	if(replace_child>0&&!finished){
+		(void)kill(replace_child,SIGKILL);
+		(void)waitpid(replace_child,&status,0);
+	}
+	check(finished&&WIFEXITED(status)&&!WEXITSTATUS(status),
+		"root can replace another app's notification");
+	notification_channel_init(&root_channel);
+	strlcpy(root_channel.app,"selftest",sizeof(root_channel.app));
+	strlcpy(root_channel.category,"root.bypass",sizeof(root_channel.category));
+	root_channel.importance=NOTIFICATION_IMPORTANCE_HIGH,root_channel.bypass_dnd=true;
+	check(notification_daemon_set_channel(&test_daemon,0,&root_channel)==0&&
+		(root=notification_policy_find_channel(
+			&test_daemon.model.policy,"selftest","root.bypass"
+		))&&root->bypass_dnd&&root->importance==NOTIFICATION_IMPORTANCE_HIGH,
+		"root can grant a channel the DND bypass");
 	check(notification_daemon_destroy(&test_daemon)==0,"the daemon for the client calls closes");
 }
 
@@ -762,6 +1370,9 @@ int main(void){
 	test_protocol();
 	test_queue();
 	test_snapshot();
+	test_channels();
+	test_waiter_limits();
+	test_policy_store();
 	test_daemon_bus();
 	test_client_process();
 	test_output_registry();

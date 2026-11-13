@@ -16,6 +16,8 @@
 #define NOTIFICATION_QUEUE_MAX NOTIFICATION_SNAPSHOT_MAX
 #define NOTIFICATION_POLL_INITIAL_CAPACITY 8U
 #define NOTIFICATION_WAITER_INITIAL_CAPACITY 4U
+#define NOTIFICATION_WAITER_MAX 64U
+#define NOTIFICATION_WAITER_APP_MAX 4U
 #define NOTIFICATION_ERROR "org.auxiliaryos.notifications.Error."
 #define NOTIFICATION_CARD_HEIGHT 108U
 #define NOTIFICATION_WINDOW_WIDTH 360U
@@ -27,6 +29,8 @@ typedef struct notification_model notification_model;
 typedef struct notification_clock_ops notification_clock_ops;
 typedef struct notification_waiter notification_waiter;
 typedef struct notification_output notification_output;
+typedef struct notification_identity_ops notification_identity_ops;
+typedef struct notification_policy_store_ops notification_policy_store_ops;
 typedef struct notification_daemon_config notification_daemon_config;
 typedef struct notification_daemon notification_daemon;
 typedef struct notification_action_target notification_action_target;
@@ -49,10 +53,14 @@ struct notification_item{
 	uint64_t expires_ms;
 	uint64_t sequence;
 	uint32_t id;
+	notification_importance importance;
+	bool heads_up;
+	bool popup;
 };
 
 struct notification_model{
 	notification_item items[NOTIFICATION_QUEUE_MAX];
+	notification_policy policy;
 	size_t count;
 	uint64_t sequence;
 	uint32_t next_id;
@@ -63,8 +71,19 @@ struct notification_clock_ops{
 	int(*now_ms)(void*opaque,uint64_t*milliseconds);
 };
 
+struct notification_policy_store_ops{
+	int(*load)(void*opaque,notification_policy*policy);
+	int(*save)(void*opaque,const notification_policy*policy);
+};
+
+/* The app a caller's credentials own; root is handled before this is asked. */
+struct notification_identity_ops{
+	int(*app_for_uid)(void*opaque,uid_t uid,char*app,size_t size);
+};
+
 /* A submitter waiting for its notification to close, told on Closed. */
 struct notification_waiter{
+	char app[NOTIFICATION_APP_MAX+1];
 	uint64_t bus;
 	uint32_t id;
 	notification_close_reason close_reason;
@@ -99,6 +118,10 @@ struct notification_daemon_config{
 	void*clock_opaque;
 	const gui_window_client_ops*window_ops;
 	void*window_opaque;
+	const notification_policy_store_ops*policy_store;
+	void*policy_store_opaque;
+	const notification_identity_ops*identity;
+	void*identity_opaque;
 	/* where on the bus to serve, NOTIFICATION_BUS_PATH unless set */
 	const char*path;
 	unsigned default_output;
@@ -121,20 +144,27 @@ struct notification_daemon{
 	void*clock_opaque;
 	const gui_window_client_ops*window_ops;
 	void*window_opaque;
+	const notification_policy_store_ops*policy_store;
+	void*policy_store_opaque;
+	const notification_identity_ops*identity;
+	void*identity_opaque;
 	const char*path;
 	/* the daemon's own bus, apart from the one its windows' waits serve */
 	int bus;
+	int policy_property;
 	int changed;
 	int closed;
 	bool initialized;
 	bool running;
 	bool dirty;
+	bool policy_dirty;
 };
 
 extern const notification_clock_ops notification_posix_clock;
 
 extern int notification_model_init(notification_model*model,uint32_t default_output);
 extern size_t notification_model_expire(notification_model*model,uint64_t now_ms);
+extern size_t notification_model_reclassify(notification_model*model);
 extern int notification_model_submit(
 	notification_model*model,const notification_message*message,
 	uint64_t now_ms,uint32_t*id
@@ -153,6 +183,7 @@ extern int notification_model_timeout(
 extern bool notification_model_contains(
 	const notification_model*model,uint32_t id
 );
+extern bool notification_model_popup(const notification_model*model,uint32_t id);
 
 extern notification_output*notification_output_find(
 	notification_daemon*daemon,unsigned index
@@ -185,7 +216,19 @@ extern int notification_daemon_step(notification_daemon*daemon,int timeout_ms);
 extern int notification_daemon_activate(
 	notification_daemon*daemon,uint32_t id,uint32_t action_index
 );
+extern int notification_daemon_set_dnd(
+	notification_daemon*daemon,uid_t caller,bool enabled,bool allow_critical
+);
+extern int notification_daemon_set_channel(
+	notification_daemon*daemon,uid_t caller,const notification_channel*channel
+);
 extern notification_waiter*notification_waiter_add(notification_daemon*daemon);
+extern notification_waiter*notification_waiter_add_app(
+	notification_daemon*daemon,const char*app
+);
+extern notification_waiter*notification_waiter_find(
+	notification_daemon*daemon,uint32_t id,uint64_t bus,const char*app
+);
 extern void notification_waiter_remove(notification_daemon*daemon,size_t index);
 extern int notification_poll_build(notification_daemon*daemon,size_t*result);
 extern int notification_daemon_destroy(notification_daemon*daemon);

@@ -18,6 +18,7 @@
 #define DEVICES_BLOCKS "Blocks"
 
 static settings_services services;
+static int notifications_subscription=-1;
 
 settings_services*settings_services_state(void){
 	return &services;
@@ -88,6 +89,26 @@ static void service_changed(int bus,int subscription,const ipcbus_message*messag
 	services.dirty|=dirty;
 }
 
+static void notification_policy_changed(
+	int bus,int subscription,const ipcbus_message*message,void*userdata
+){
+	(void)bus;(void)subscription;(void)userdata;
+	if(message->type==IPCBUS_MSG_HANGUP||message->type==IPCBUS_MSG_LOST){
+		if(notifications_subscription==subscription)notifications_subscription=-1;
+		if(subscription>=0)(void)ipcbus_close(subscription);
+	}
+	if(message->value.at&&notification_policy_read(
+		message->value,&services.notifications
+	)==0){
+		services.notifications_present=true;
+		services.notification_error=0;
+	}else{
+		services.notifications_present=false;
+		services.notification_error=ENOENT;
+	}
+	services.dirty|=SETTINGS_DIRTY_NOTIFICATIONS;
+}
+
 static size_t list_path(
 	const char*prefix,const char*name,size_t wanted,char*paths,size_t stride
 ){
@@ -117,6 +138,8 @@ void settings_services_init(void){
 	memset(&services,0,sizeof(services));
 	services.bus=ipcbus_create();
 	services.wifi_subscription=-1;
+	notifications_subscription=-1;
+	services.notification_error=ENOENT;
 	if(services.bus<0)return;
 	(void)ipcbus_watch_properties(services.bus,WIRELESS_ROOT,service_changed,
 		(void*)(uintptr_t)SETTINGS_DIRTY_WIFI);
@@ -134,12 +157,16 @@ void settings_services_init(void){
 		(void*)(uintptr_t)SETTINGS_DIRTY_SMBIOS);
 	(void)ipcbus_watch_properties(services.bus,CONF_SECRET_BUS_PATH,service_changed,
 		(void*)(uintptr_t)SETTINGS_DIRTY_SECRET);
+	notifications_subscription=notification_client_watch_policy(
+		services.bus,NOTIFICATION_BUS_PATH,notification_policy_changed,NULL
+	);
 }
 
 void settings_services_destroy(void){
 	if(services.bus>=0)(void)ipcbus_destroy(services.bus);
 	memset(&services,0,sizeof(services));
 	services.bus=services.wifi_subscription=-1;
+	notifications_subscription=-1;
 }
 
 int settings_services_poll(void){
@@ -689,6 +716,26 @@ void settings_services_refresh_secrets(void){
 		services.secret_migrating=migrating;
 		services.dirty|=SETTINGS_DIRTY_SECRET;
 	}
+}
+
+void settings_services_refresh_notifications(void){
+	static notification_policy policy;
+	services.notifications_present=false;
+	services.notification_error=ENOENT;
+	if(services.bus<0)return;
+	if(notification_client_read_policy(
+		services.bus,NOTIFICATION_BUS_PATH,&policy
+	)<0){
+		services.notification_error=errno?:EIO;
+		return;
+	}
+	services.notifications=policy;
+	services.notifications_present=true;
+	services.notification_error=0;
+	if(notifications_subscription<0)notifications_subscription=
+		notification_client_watch_policy(
+			services.bus,NOTIFICATION_BUS_PATH,notification_policy_changed,NULL
+		);
 }
 
 static void smbios_copy_string(

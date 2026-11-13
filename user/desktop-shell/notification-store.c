@@ -12,7 +12,9 @@ static void desktop_shell_notification_copy(
 	destination->id=source->id;
 	destination->flags=source->flags;
 	destination->urgency=source->urgency;
+	destination->importance=source->importance;
 	destination->action_count=source->action_count;
+	destination->heads_up=source->heads_up;
 	strlcpy(destination->title,source->title,sizeof(destination->title));
 	strlcpy(destination->body,source->body,sizeof(destination->body));
 	strlcpy(destination->app,source->app,sizeof(destination->app));
@@ -27,6 +29,7 @@ static bool desktop_shell_notification_equal(
 ){
 	if(left->created_ms!=right->created_ms||left->id!=right->id||
 		left->flags!=right->flags||left->urgency!=right->urgency||
+		left->importance!=right->importance||left->heads_up!=right->heads_up||
 		left->action_count!=right->action_count||
 		strcmp(left->title,right->title)||strcmp(left->body,right->body)||
 		strcmp(left->app,right->app)||strcmp(left->icon,right->icon)||

@@ -360,7 +360,7 @@ $(O)/user/ktests/gui-gfx2d-bench.o:  $(O)/user/ktests/obj/user/gui/tests/gfx2d-b
 ktests-aggregates += $(O)/user/ktests/gui-gfx2d-bench.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
 
-$(O)/user/ktests/notification-selftest.o:  $(O)/user/ktests/obj/user/notification/tests/selftest.c.o $(O)/user/ktests/obj/user/gui/tests/window-fake.c.o $(O)/user/ktests/obj/user/notification/protocol.c.o $(O)/user/ktests/obj/user/notification/model.c.o $(O)/user/ktests/obj/user/notification/client.c.o $(O)/user/ktests/obj/user/notification/daemon.c.o $(O)/user/ktests/obj/user/notification/daemon-storage.c.o $(O)/user/ktests/obj/user/notification/window.c.o $(O)/user/ktests/obj/user/desktop-shell/icons.c.o
+$(O)/user/ktests/notification-selftest.o:  $(O)/user/ktests/obj/user/notification/tests/selftest.c.o $(O)/user/ktests/obj/user/gui/tests/window-fake.c.o $(O)/user/ktests/obj/user/notification/daemon.c.o $(O)/user/ktests/obj/user/notification/daemon-storage.c.o $(O)/user/ktests/obj/user/notification/window.c.o $(O)/user/ktests/obj/user/desktop-shell/icons.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
@@ -551,6 +551,7 @@ $(O)/user/ktests/settings-selftest.o:  $(O)/user/ktests/obj/user/settings/tests/
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
 	@$(call objcopy-applet,settings_selftest_main)
 ktests-aggregates += $(O)/user/ktests/settings-selftest.o
+ktests-libs += $(O)/user/libnotification.a
 ktests-libs += $(O)/user/libconf.so $(O)/user/libgui.so $(O)/user/liblvgl.so
 
 $(O)/user/ktests/screen-test.o:  $(O)/user/ktests/obj/user/screen-test/main.c.o $(O)/user/ktests/obj/user/screen-test/ui.c.o

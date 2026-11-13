@@ -26,6 +26,7 @@ target-user-settings += $(target-user-settings-core)
 target-user-settings += $(O)/user/libconf.so
 target-user-settings += $(O)/user/libgui.so
 target-user-settings += $(O)/user/liblvgl.so
+target-user-settings += $(O)/user/libnotification.so
 
 $(O)/user/settings.elf: $(target-user-settings)
 target-user += $(O)/user/settings.stripped.elf
@@ -38,6 +39,7 @@ target-user-settings-selftest += \
 target-user-settings-selftest += $(O)/user/libconf.so
 target-user-settings-selftest += $(O)/user/libgui.so
 target-user-settings-selftest += $(O)/user/liblvgl.so
+target-user-settings-selftest += $(O)/user/libnotification.so
 
 $(O)/user/settings-selftest.elf: $(target-user-settings-selftest)
 

@@ -7,6 +7,7 @@
 #include"backlight.h"
 #include"services.h"
 #include"bluetooth.h"
+#include"../notification/protocol.h"
 #include<gui/lvgl-app-host.h>
 #include<gui/bus.h>
 #include<gui/lvgl-material.h>
@@ -63,6 +64,8 @@ typedef enum settings_view_id{
 	SETTINGS_VIEW_FIRMWARE,
 	SETTINGS_VIEW_SECURITY,
 	SETTINGS_VIEW_STORAGE,
+	SETTINGS_VIEW_NOTIFICATIONS,
+	SETTINGS_VIEW_NOTIFICATION_CHANNEL,
 	SETTINGS_VIEW_COUNT,
 }settings_view_id;
 
@@ -102,6 +105,7 @@ typedef struct settings_ctx{
 	uint32_t window_id;
 	unsigned output;
 	size_t selected_policy;
+	size_t notification_channel;
 	size_t governor_count;
 	/* Density the output reports, 0 when unknown; shown and stepped from when dpi is automatic. */
 	uint32_t output_dpi;
@@ -207,6 +211,10 @@ static void settings_refresh_page(settings_view_id page){
 	case SETTINGS_VIEW_FIRMWARE:settings_services_refresh_smbios();break;
 	case SETTINGS_VIEW_SECURITY:settings_services_refresh_secrets();break;
 	case SETTINGS_VIEW_STORAGE:settings_services_refresh_blocks();break;
+	case SETTINGS_VIEW_NOTIFICATIONS:
+	case SETTINGS_VIEW_NOTIFICATION_CHANNEL:
+		settings_services_refresh_notifications();
+		break;
 	default:break;
 	}
 }
@@ -303,13 +311,19 @@ static lv_obj_t*settings_link(
 }
 
 /* One row of a single choice: the chosen one is marked and carries a check. */
-static lv_obj_t*settings_choice(lv_obj_t*list,const char*label,uintptr_t value,bool selected){
+static lv_obj_t*settings_choice_with_cb(
+	lv_obj_t*list,const char*label,uintptr_t value,bool selected,lv_event_cb_t callback
+){
 	lv_obj_t*item=aux_m3_list_item(list,NULL,label,NULL);
 	lv_obj_t*mark=aux_m3_text(aux_m3_list_item_trailing(item),AUX_M3_TEXT_BODY,LV_SYMBOL_OK);
 	aux_m3_list_item_set_selected(item,selected);
 	if(!selected)lv_obj_add_flag(mark,LV_OBJ_FLAG_HIDDEN);
-	lv_obj_add_event_cb(item,settings_choice_clicked,LV_EVENT_CLICKED,(void*)value);
+	lv_obj_add_event_cb(item,callback,LV_EVENT_CLICKED,(void*)value);
 	return item;
+}
+
+static lv_obj_t*settings_choice(lv_obj_t*list,const char*label,uintptr_t value,bool selected){
+	return settings_choice_with_cb(list,label,value,selected,settings_choice_clicked);
 }
 
 /* A row whose own buttons act, so the row itself takes no taps. */
@@ -551,6 +565,94 @@ static void settings_choose_zone(uintptr_t value){
 	if(settings_datetime_set_zone(SETTINGS_DATETIME_TZ_PATH,(int32_t)(intptr_t)value)<0)
 		settings_status_error("Set time zone",errno);
 	settings_open(settings_main.page);
+}
+
+static const char*settings_importance_label(notification_importance importance){
+	switch(importance){
+	case NOTIFICATION_IMPORTANCE_LOW:return _("Low");
+	case NOTIFICATION_IMPORTANCE_HIGH:return _("High");
+	default:return _("Normal");
+	}
+}
+
+static const char*settings_notification_app(const notification_channel*channel){
+	return channel->app[0]?channel->app:_("Notification");
+}
+
+static const char*settings_notification_category(const notification_channel*channel){
+	return channel->category[0]?channel->category:_("Default");
+}
+
+static void settings_notification_finish(int result,const char*operation){
+	if(result<0)settings_status_error(operation,errno);
+	else settings_main.status[0]=0;
+	settings_services_refresh_notifications();
+	settings_open(settings_main.page);
+}
+
+static void settings_choose_dnd(uintptr_t value){
+	settings_services*services=settings_services_state();
+	int result=-1;
+	if(value>2U){errno=EINVAL;settings_status_error("Set notifications",errno);settings_open(settings_main.page);return;}
+	if(services->bus>=0)result=notification_client_set_dnd(
+		services->bus,NOTIFICATION_BUS_PATH,value!=0,value!=2
+	);
+	else errno=ENOENT;
+	settings_notification_finish(result,"Set do not disturb");
+}
+
+static void settings_choose_notification_importance(uintptr_t value){
+	settings_services*services=settings_services_state();
+	notification_channel channel;
+	int result=-1;
+	if(!services->notifications_present||
+		settings_main.notification_channel>=services->notifications.count||
+		value>NOTIFICATION_IMPORTANCE_HIGH){
+		errno=EINVAL;
+		settings_notification_finish(-1,"Set notification channel");
+		return;
+	}
+	channel=services->notifications.channels[settings_main.notification_channel];
+	channel.importance=(notification_importance)value;
+	if(services->bus>=0)result=notification_client_set_channel(
+		services->bus,NOTIFICATION_BUS_PATH,&channel
+	);
+	else errno=ENOENT;
+	settings_notification_finish(result,"Set notification channel");
+}
+
+static void settings_choose_notification_bypass(uintptr_t value){
+	settings_services*services=settings_services_state();
+	notification_channel channel;
+	int result=-1;
+	if(!services->notifications_present||
+		settings_main.notification_channel>=services->notifications.count||value>1U){
+		errno=EINVAL;
+		settings_notification_finish(-1,"Set notification channel");
+		return;
+	}
+	channel=services->notifications.channels[settings_main.notification_channel];
+	channel.bypass_dnd=value!=0;
+	if(services->bus>=0)result=notification_client_set_channel(
+		services->bus,NOTIFICATION_BUS_PATH,&channel
+	);
+	else errno=ENOENT;
+	settings_notification_finish(result,"Set notification channel");
+}
+
+static void settings_notification_channel_clicked(lv_event_t*event){
+	size_t index=(size_t)(uintptr_t)lv_event_get_user_data(event);
+	if(index>=settings_services_state()->notifications.count)return;
+	settings_main.notification_channel=index;
+	settings_go(SETTINGS_VIEW_NOTIFICATION_CHANNEL);
+}
+
+static void settings_notification_importance_clicked(lv_event_t*event){
+	settings_choose_notification_importance((uintptr_t)lv_event_get_user_data(event));
+}
+
+static void settings_notification_bypass_clicked(lv_event_t*event){
+	settings_choose_notification_bypass((uintptr_t)lv_event_get_user_data(event));
 }
 
 static void settings_dpi_step(lv_event_t*event){
@@ -959,6 +1061,7 @@ static void settings_page_home(lv_obj_t*root){
 	if(settings_datetime_current_zone(&minutes)==0)settings_datetime_zone_label(minutes,zone,sizeof(zone));
 	snprintf(line,sizeof(line),"%s, %s",clock,zone);
 	(void)settings_link(list,SETTINGS_ICON_CLOCK,_("Date & time"),line,SETTINGS_VIEW_DATETIME);
+	(void)settings_link(list,LV_SYMBOL_BELL,_("Notifications"),NULL,SETTINGS_VIEW_NOTIFICATIONS);
 	(void)settings_link(list,SETTINGS_ICON_LOCK,_("Security"),NULL,SETTINGS_VIEW_SECURITY);
 	(void)settings_link(list,LV_SYMBOL_LIST,_("Logging"),NULL,SETTINGS_VIEW_LOGGING);
 	(void)settings_link(list,LV_SYMBOL_DRIVE,_("Boot entries"),NULL,SETTINGS_VIEW_BOOT);
@@ -1125,6 +1228,8 @@ static unsigned settings_page_dirty_mask(settings_view_id page){
 	case SETTINGS_VIEW_FIRMWARE:return SETTINGS_DIRTY_SMBIOS;
 	case SETTINGS_VIEW_SECURITY:return SETTINGS_DIRTY_SECRET;
 	case SETTINGS_VIEW_STORAGE:return SETTINGS_DIRTY_DEVICES;
+	case SETTINGS_VIEW_NOTIFICATIONS:
+	case SETTINGS_VIEW_NOTIFICATION_CHANNEL:return SETTINGS_DIRTY_NOTIFICATIONS;
 	default:return 0;
 	}
 }
@@ -1810,6 +1915,99 @@ static void settings_page_storage(lv_obj_t*root){
 	(void)settings_link(list,SETTINGS_ICON_DESKTOP,_("Firmware"),NULL,SETTINGS_VIEW_FIRMWARE);
 }
 
+static void settings_page_notifications(lv_obj_t*root){
+	settings_services*services=settings_services_state();
+	notification_policy*policy=&services->notifications;
+	char headline[NOTIFICATION_APP_MAX+NOTIFICATION_CATEGORY_MAX+8];
+	char supporting[128];
+	char mode_text[64];
+	uintptr_t mode;
+	lv_obj_t*page=settings_page_begin(root,_("Notifications"),SETTINGS_VIEW_HOME);
+	lv_obj_t*list;
+	if(!services->notifications_present){
+		list=aux_m3_list(page);
+		(void)settings_static_item(list,LV_SYMBOL_BELL,_("Notification service unavailable"),
+			services->notification_error==ENOENT||services->notification_error==ENOTSUP?
+			_("No notification service is published over ipcbus."):
+			services->notification_error?strerror(services->notification_error):
+			_("No notification service is published over ipcbus."));
+		return;
+	}
+	(void)aux_m3_section(page,_("Do not disturb"));
+	list=aux_m3_list(page);
+	settings_main.choose=settings_choose_dnd;
+	mode=!policy->dnd?0U:policy->dnd_allow_critical?1U:2U;
+	(void)settings_choice(list,_("Off"),0,mode==0);
+	(void)settings_choice(list,_("Priority only"),1,mode==1);
+	(void)settings_choice(list,_("Total silence"),2,mode==2);
+	snprintf(mode_text,sizeof(mode_text),"%s: %s",_("Do not disturb"),
+		!policy->dnd?_("Off"):policy->dnd_allow_critical?_("Priority only"):_("Total silence"));
+	(void)settings_static_item(list,NULL,mode_text,NULL);
+	(void)aux_m3_section(page,_("Channels"));
+	list=aux_m3_list(page);
+	if(!policy->count){
+		(void)settings_static_item(list,LV_SYMBOL_BELL,_("No notification channels"),
+			_("Channels appear after an app sends a notification."));
+		return;
+	}
+	for(size_t index=0;index<policy->count;index++){
+		const notification_channel*channel=&policy->channels[index];
+		lv_obj_t*item;
+		snprintf(headline,sizeof(headline),"%s / %s",
+			settings_notification_app(channel),settings_notification_category(channel));
+		snprintf(supporting,sizeof(supporting),"%s: %s  %s: %s",
+			_("Importance"),settings_importance_label(channel->importance),
+			_("Bypass DND"),channel->bypass_dnd?_("Yes"):_("No"));
+		item=aux_m3_list_item(list,NULL,headline,supporting);
+		(void)aux_m3_list_item_chevron(item);
+		lv_obj_add_event_cb(item,settings_notification_channel_clicked,LV_EVENT_CLICKED,
+			(void*)(uintptr_t)index);
+		lv_obj_add_event_cb(item,settings_reveal_focused,LV_EVENT_FOCUSED,NULL);
+	}
+}
+
+static void settings_page_notification_channel(lv_obj_t*root){
+	settings_services*services=settings_services_state();
+	notification_policy*policy=&services->notifications;
+	notification_channel*channel;
+	char headline[NOTIFICATION_APP_MAX+NOTIFICATION_CATEGORY_MAX+8];
+	lv_obj_t*page;
+	lv_obj_t*list;
+	if(!services->notifications_present||
+		settings_main.notification_channel>=policy->count){
+		page=settings_page_begin(
+			root,_("Notification channel"),SETTINGS_VIEW_NOTIFICATIONS
+		);
+		list=aux_m3_list(page);
+		(void)settings_static_item(list,LV_SYMBOL_BELL,_("Notification channel unavailable"),
+			_("It may have disappeared when the notification service changed."));
+		return;
+	}
+	channel=&policy->channels[settings_main.notification_channel];
+	page=settings_page_begin(root,_("Notification channel"),SETTINGS_VIEW_NOTIFICATIONS);
+	snprintf(headline,sizeof(headline),"%s / %s",
+		settings_notification_app(channel),settings_notification_category(channel));
+	list=aux_m3_list(page);
+	(void)settings_static_item(list,NULL,headline,NULL);
+	(void)aux_m3_section(page,_("Importance"));
+	list=aux_m3_list(page);
+	(void)settings_choice_with_cb(list,_("Low"),NOTIFICATION_IMPORTANCE_LOW,
+		channel->importance==NOTIFICATION_IMPORTANCE_LOW,
+		settings_notification_importance_clicked);
+	(void)settings_choice_with_cb(list,_("Normal"),NOTIFICATION_IMPORTANCE_NORMAL,
+		channel->importance==NOTIFICATION_IMPORTANCE_NORMAL,
+		settings_notification_importance_clicked);
+	(void)settings_choice_with_cb(list,_("High"),NOTIFICATION_IMPORTANCE_HIGH,
+		channel->importance==NOTIFICATION_IMPORTANCE_HIGH,
+		settings_notification_importance_clicked);
+	(void)aux_m3_section(page,_("Do not disturb"));
+	list=aux_m3_list(page);
+	(void)settings_choice_with_cb(list,_("Allow during Do Not Disturb"),1,
+		channel->bypass_dnd,settings_notification_bypass_clicked);
+	(void)settings_choice_with_cb(list,_("Follow Do Not Disturb"),0,
+		!channel->bypass_dnd,settings_notification_bypass_clicked);
+}
+
 static void(*const settings_pages[SETTINGS_VIEW_COUNT])(lv_obj_t*root)={
 	[SETTINGS_VIEW_HOME]=settings_page_home,
 	[SETTINGS_VIEW_THEME]=settings_page_theme,
@@ -1839,6 +2037,8 @@ static void(*const settings_pages[SETTINGS_VIEW_COUNT])(lv_obj_t*root)={
 	[SETTINGS_VIEW_FIRMWARE]=settings_page_firmware,
 	[SETTINGS_VIEW_SECURITY]=settings_page_security,
 	[SETTINGS_VIEW_STORAGE]=settings_page_storage,
+	[SETTINGS_VIEW_NOTIFICATIONS]=settings_page_notifications,
+	[SETTINGS_VIEW_NOTIFICATION_CHANNEL]=settings_page_notification_channel,
 };
 
 /* The text a control presents, so the same control can be found after a rebuild. */

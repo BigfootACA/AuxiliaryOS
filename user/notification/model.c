@@ -18,6 +18,7 @@ int notification_model_init(notification_model*model,uint32_t default_output){
 	if(!model||default_output>WINDOW_OUTPUT_INDEX_MAX){errno=EINVAL;return -1;}
 	memset(model,0,sizeof(*model));
 	model->next_id=1,model->default_output=default_output;
+	notification_policy_init(&model->policy);
 	return 0;
 }
 
@@ -50,6 +51,12 @@ static size_t notification_model_find(const notification_model*model,uint32_t id
 
 bool notification_model_contains(const notification_model*model,uint32_t id){
 	return model&&id&&notification_model_find(model,id)!=SIZE_MAX;
+}
+
+bool notification_model_popup(const notification_model*model,uint32_t id){
+	size_t index;
+	if(!model||!id||(index=notification_model_find(model,id))==SIZE_MAX)return false;
+	return model->items[index].popup;
 }
 
 static unsigned notification_eviction_class(const notification_item*item){
@@ -87,16 +94,64 @@ static uint64_t notification_expiry(const notification_message*message,uint64_t 
 	return now_ms+timeout;
 }
 
+static void notification_model_delivery(
+	notification_model*model,const notification_message*message,
+	notification_importance*importance,bool*heads_up,bool*popup
+){
+	const notification_channel*known;
+	notification_channel channel;
+	bool bypass=false;
+	known=notification_policy_find_channel(
+		&model->policy,message->app,message->category
+	);
+	if(!known){
+		notification_channel_init(&channel);
+		strlcpy(channel.app,message->app,sizeof(channel.app));
+		strlcpy(channel.category,message->category,sizeof(channel.category));
+		/* A channel starts no higher than the app asks; only the user raises it. */
+		channel.importance=message->urgency==NOTIFICATION_URGENCY_LOW?
+			NOTIFICATION_IMPORTANCE_LOW:NOTIFICATION_IMPORTANCE_NORMAL;
+		if(notification_policy_set_channel(&model->policy,&channel)==1)known=
+			notification_policy_find_channel(
+				&model->policy,message->app,message->category
+			);
+		else{
+			*importance=channel.importance;
+			*heads_up=channel.importance==NOTIFICATION_IMPORTANCE_HIGH||
+				(channel.importance==NOTIFICATION_IMPORTANCE_NORMAL&&
+				 message->urgency==NOTIFICATION_URGENCY_CRITICAL);
+			*popup=channel.importance!=NOTIFICATION_IMPORTANCE_LOW&&
+				(!model->policy.dnd||
+				 (model->policy.dnd_allow_critical&&
+				  message->urgency==NOTIFICATION_URGENCY_CRITICAL));
+			if(!*popup)*heads_up=false;
+			return;
+		}
+	}
+	*importance=known->importance,bypass=known->bypass_dnd;
+	*heads_up=*importance==NOTIFICATION_IMPORTANCE_HIGH||
+		(*importance==NOTIFICATION_IMPORTANCE_NORMAL&&
+		 message->urgency==NOTIFICATION_URGENCY_CRITICAL);
+	*popup=*importance!=NOTIFICATION_IMPORTANCE_LOW&&
+		(!model->policy.dnd||bypass||
+		 (model->policy.dnd_allow_critical&&
+		  message->urgency==NOTIFICATION_URGENCY_CRITICAL));
+	if(!*popup)*heads_up=false;
+}
+
 int notification_model_submit(
 	notification_model*model,const notification_message*message,
 	uint64_t now_ms,uint32_t*id
 ){
 	notification_item item;
+	notification_importance importance;
 	size_t index=SIZE_MAX;
 	uint32_t assigned;
+	bool heads_up,popup;
 	if(!model||notification_message_validate(message)<0)return -1;
 	if(message->flags&NOTIFICATION_FLAG_WAIT){errno=EINVAL;return -1;}
 	(void)notification_model_expire(model,now_ms);
+	notification_model_delivery(model,message,&importance,&heads_up,&popup);
 	if(message->replace_id)index=notification_model_find(model,message->replace_id);
 	assigned=index==SIZE_MAX?notification_model_allocate_id(model):message->replace_id;
 	if(!assigned){errno=ENOSPC;return -1;}
@@ -106,6 +161,9 @@ int notification_model_submit(
 		.expires_ms=notification_expiry(message,now_ms),
 		.sequence=++model->sequence,
 		.id=assigned,
+		.importance=importance,
+		.heads_up=heads_up,
+		.popup=popup,
 	};
 	if(item.message.output==NOTIFICATION_OUTPUT_DEFAULT)item.message.output=model->default_output;
 	if(index!=SIZE_MAX)model->items[index]=item;
@@ -113,6 +171,20 @@ int notification_model_submit(
 	else model->items[notification_model_eviction(model)]=item;
 	if(id)*id=assigned;
 	return 0;
+}
+
+size_t notification_model_reclassify(notification_model*model){
+	size_t changed=0;
+	if(!model)return 0;
+	for(size_t index=0;index<model->count;index++){
+		notification_item*item=&model->items[index];
+		notification_importance importance;
+		bool heads_up,popup;
+		notification_model_delivery(model,&item->message,&importance,&heads_up,&popup);
+		if(item->importance!=importance||item->heads_up!=heads_up||item->popup!=popup)changed++;
+		item->importance=importance,item->heads_up=heads_up,item->popup=popup;
+	}
+	return changed;
 }
 
 int notification_model_dismiss(notification_model*model,uint32_t id){
@@ -161,6 +233,8 @@ size_t notification_model_snapshot(
 		summary->id=item->id;
 		summary->flags=item->message.flags;
 		summary->urgency=(uint32_t)item->message.urgency;
+		summary->importance=item->importance;
+		summary->heads_up=item->heads_up;
 		summary->output=item->message.output;
 		summary->action_count=item->message.action_count;
 		strlcpy(summary->title,item->message.title,sizeof(summary->title));

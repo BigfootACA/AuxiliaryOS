@@ -5,10 +5,77 @@
 #include<string.h>
 
 static const char*const notification_urgency_names[]={"low","normal","critical"};
+static const char*const notification_importance_names[]={"low","normal","high"};
 
 static size_t notification_string_length(const char*text,size_t maximum){
 	for(size_t length=0;length<=maximum;length++)if(!text[length])return length;
 	return maximum+1;
+}
+
+void notification_channel_init(notification_channel*channel){
+	if(!channel)return;
+	memset(channel,0,sizeof(*channel));
+	channel->importance=NOTIFICATION_IMPORTANCE_NORMAL;
+}
+
+void notification_policy_init(notification_policy*policy){
+	if(!policy)return;
+	memset(policy,0,sizeof(*policy));
+	policy->dnd_allow_critical=true;
+}
+
+static int notification_channel_validate(const notification_channel*channel){
+	if(!channel||channel->importance>NOTIFICATION_IMPORTANCE_HIGH||
+		notification_string_length(channel->app,NOTIFICATION_APP_MAX)>NOTIFICATION_APP_MAX||
+		notification_string_length(
+			channel->category,NOTIFICATION_CATEGORY_MAX
+		)>NOTIFICATION_CATEGORY_MAX){
+		errno=EINVAL;
+		return -1;
+	}
+	return 0;
+}
+
+const notification_channel*notification_policy_find_channel(
+	const notification_policy*policy,const char*app,const char*category
+){
+	if(!policy||!app||!category||policy->count>NOTIFICATION_CHANNEL_MAX)return NULL;
+	for(size_t index=0;index<policy->count;index++)
+		if(!strcmp(policy->channels[index].app,app)&&
+			!strcmp(policy->channels[index].category,category))
+			return &policy->channels[index];
+	return NULL;
+}
+
+int notification_policy_set_channel(
+	notification_policy*policy,const notification_channel*channel
+){
+	const notification_channel*known;
+	if(!policy||policy->count>NOTIFICATION_CHANNEL_MAX||
+		notification_channel_validate(channel)<0){errno=EINVAL;return -1;}
+	if((known=notification_policy_find_channel(
+		policy,channel->app,channel->category
+	))){
+		*(notification_channel*)known=*channel;
+		return 1;
+	}
+	if(policy->count>=NOTIFICATION_CHANNEL_MAX){errno=ENOSPC;return -1;}
+	policy->channels[policy->count++]=*channel;
+	return 1;
+}
+
+static int notification_policy_validate(const notification_policy*policy){
+	if(!policy||policy->count>NOTIFICATION_CHANNEL_MAX){errno=EINVAL;return -1;}
+	for(size_t index=0;index<policy->count;index++)
+		if(notification_channel_validate(&policy->channels[index])<0)return -1;
+	for(size_t index=0;index<policy->count;index++)
+		for(size_t previous=0;previous<index;previous++)
+			if(!strcmp(policy->channels[index].app,policy->channels[previous].app)&&
+				!strcmp(policy->channels[index].category,policy->channels[previous].category)){
+				errno=EINVAL;
+				return -1;
+			}
+	return 0;
 }
 
 void notification_message_init(notification_message*message){
@@ -96,6 +163,40 @@ static void notification_write_urgency(ipcbus_writer*writer,uint32_t urgency){
 	ipcbus_write_string(writer,notification_urgency_names[urgency]);
 }
 
+static void notification_write_importance(ipcbus_writer*writer,uint32_t importance){
+	if(importance>NOTIFICATION_IMPORTANCE_HIGH)importance=NOTIFICATION_IMPORTANCE_NORMAL;
+	ipcbus_write_key(writer,"importance");
+	ipcbus_write_string(writer,notification_importance_names[importance]);
+}
+
+void notification_channel_write(ipcbus_writer*writer,const notification_channel*channel){
+	ipcbus_write_map_begin(writer);
+	ipcbus_write_key(writer,"app");
+	ipcbus_write_string(writer,channel->app);
+	ipcbus_write_key(writer,"category");
+	ipcbus_write_string(writer,channel->category);
+	notification_write_importance(writer,channel->importance);
+	if(channel->bypass_dnd){
+		ipcbus_write_key(writer,"bypassDnd");
+		ipcbus_write_bool(writer,true);
+	}
+	ipcbus_write_map_end(writer);
+}
+
+void notification_policy_write(ipcbus_writer*writer,const notification_policy*policy){
+	ipcbus_write_map_begin(writer);
+	ipcbus_write_key(writer,"dnd");
+	ipcbus_write_bool(writer,policy->dnd);
+	ipcbus_write_key(writer,"dndAllowCritical");
+	ipcbus_write_bool(writer,policy->dnd_allow_critical);
+	ipcbus_write_key(writer,"channels");
+	ipcbus_write_array_begin(writer);
+	for(size_t index=0;index<policy->count;index++)
+		notification_channel_write(writer,&policy->channels[index]);
+	ipcbus_write_array_end(writer);
+	ipcbus_write_map_end(writer);
+}
+
 void notification_message_write(ipcbus_writer*writer,const notification_message*message){
 	ipcbus_write_map_begin(writer);
 	notification_write_string(writer,"title",message->title);
@@ -136,6 +237,11 @@ void notification_summary_write(ipcbus_writer*writer,const notification_summary*
 	notification_write_string(writer,"icon",summary->icon);
 	notification_write_string(writer,"appIcon",summary->app_icon);
 	notification_write_urgency(writer,summary->urgency);
+	notification_write_importance(writer,summary->importance);
+	if(summary->heads_up){
+		ipcbus_write_key(writer,"headsUp");
+		ipcbus_write_bool(writer,true);
+	}
 	if(summary->flags&NOTIFICATION_FLAG_TRANSIENT){
 		ipcbus_write_key(writer,"transient");
 		ipcbus_write_bool(writer,true);
@@ -181,6 +287,13 @@ static int notification_read_flag(ipcbus_view map,const char*key,uint32_t flag,u
 	return 0;
 }
 
+static int notification_read_bool(ipcbus_view map,const char*key,bool*value){
+	ipcbus_view item=ipcbus_view_get(map,key);
+	if(!item.at)return 0;
+	if(!ipcbus_view_bool(item,value)){errno=EINVAL;return -1;}
+	return 1;
+}
+
 static int notification_read_urgency(ipcbus_view map,uint32_t*urgency){
 	ipcbus_view value=ipcbus_view_get(map,"urgency");
 	const char*name;
@@ -190,6 +303,67 @@ static int notification_read_urgency(ipcbus_view map,uint32_t*urgency){
 			if(!strcmp(name,notification_urgency_names[index])){*urgency=index;return 0;}
 	errno=EINVAL;
 	return -1;
+}
+
+static int notification_read_importance(ipcbus_view map,uint32_t*importance){
+	ipcbus_view value=ipcbus_view_get(map,"importance");
+	const char*name;
+	if(!value.at)return 0;
+	if((name=ipcbus_view_string(value,NULL)))
+		for(uint32_t index=0;index<=NOTIFICATION_IMPORTANCE_HIGH;index++)
+			if(!strcmp(name,notification_importance_names[index])){
+				*importance=index;
+				return 0;
+			}
+	errno=EINVAL;
+	return -1;
+}
+
+int notification_channel_read(ipcbus_view value,notification_channel*channel){
+	uint32_t importance=NOTIFICATION_IMPORTANCE_NORMAL;
+	notification_channel_init(channel);
+	if(ipcbus_view_type(value)!=IPCBUS_TYPE_MAP||
+		!ipcbus_view_get(value,"app").at||!ipcbus_view_get(value,"category").at||
+		!ipcbus_view_get(value,"importance").at||
+		notification_read_string(value,"app",channel->app,sizeof(channel->app))<0||
+		notification_read_string(
+			value,"category",channel->category,sizeof(channel->category)
+		)<0||notification_read_importance(value,&importance)<0||
+		notification_read_bool(value,"bypassDnd",&channel->bypass_dnd)<0){
+		errno=EINVAL;
+		return -1;
+	}
+	channel->importance=(notification_importance)importance;
+	return notification_channel_validate(channel);
+}
+
+int notification_policy_read(ipcbus_view value,notification_policy*policy){
+	ipcbus_view channels;
+	size_t length;
+	if(!policy){errno=EINVAL;return -1;}
+	notification_policy_init(policy);
+	if(ipcbus_view_type(value)!=IPCBUS_TYPE_MAP||
+		notification_read_bool(value,"dnd",&policy->dnd)<0||
+		notification_read_bool(
+			value,"dndAllowCritical",&policy->dnd_allow_critical
+		)<0){
+		errno=EINVAL;
+		return -1;
+	}
+	channels=ipcbus_view_get(value,"channels");
+	if(!channels.at)return notification_policy_validate(policy);
+	if(ipcbus_view_type(channels)!=IPCBUS_TYPE_ARRAY){
+		errno=EINVAL;
+		return -1;
+	}
+	length=ipcbus_view_count(channels);
+	if(length>NOTIFICATION_CHANNEL_MAX){errno=EINVAL;return -1;}
+	for(size_t index=0;index<length;index++)
+		if(notification_channel_read(
+			ipcbus_view_at(channels,index),&policy->channels[index]
+		)<0)return -1;
+	policy->count=length;
+	return notification_policy_validate(policy);
 }
 
 static int notification_read_actions(ipcbus_view map,notification_action*actions,uint32_t*count){
@@ -258,6 +432,7 @@ int notification_summary_read(ipcbus_view value,notification_summary*summary){
 	int64_t number;
 	memset(summary,0,sizeof(*summary));
 	summary->urgency=NOTIFICATION_URGENCY_NORMAL;
+	summary->importance=NOTIFICATION_IMPORTANCE_NORMAL;
 	if(ipcbus_view_type(value)!=IPCBUS_TYPE_MAP||
 		notification_read_int(value,"id",1,UINT32_MAX,&number)<=0){errno=EPROTO;return -1;}
 	summary->id=(uint32_t)number;
@@ -270,6 +445,8 @@ int notification_summary_read(ipcbus_view value,notification_summary*summary){
 		notification_read_string(value,"icon",summary->icon,sizeof(summary->icon))<0||
 		notification_read_string(value,"appIcon",summary->app_icon,sizeof(summary->app_icon))<0||
 		notification_read_urgency(value,&summary->urgency)<0||
+		notification_read_importance(value,&summary->importance)<0||
+		notification_read_bool(value,"headsUp",&summary->heads_up)<0||
 		notification_read_flag(value,"transient",NOTIFICATION_FLAG_TRANSIENT,&summary->flags)<0||
 		notification_read_flag(value,"portal",NOTIFICATION_FLAG_PORTAL,&summary->flags)<0||
 		notification_read_actions(value,summary->actions,&summary->action_count)<0||

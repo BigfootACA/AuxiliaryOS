@@ -18,7 +18,9 @@ struct desktop_shell_notification{
 	uint32_t id;
 	uint32_t flags;
 	uint32_t urgency;
+	uint32_t importance;
 	uint32_t action_count;
+	bool heads_up;
 	char title[NOTIFICATION_TITLE_MAX+1];
 	char body[NOTIFICATION_BODY_MAX+1];
 	char app[NOTIFICATION_APP_MAX+1];

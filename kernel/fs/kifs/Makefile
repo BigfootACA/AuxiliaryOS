@@ -14,7 +14,7 @@ ifeq ($(ARCH),arm64)
 	kifs-programs += virt-vmm
 endif
 kifs-libraries := libc libcoro libconf libcompress libimage libauxmedia libauxmedia-gst liblvgl libgui libmxml libmime libtsm libyaml libcjson \
-	libhivex libbcdedit libinstall libgpt libbootctrl libpartmgr libscript libguiscript
+	libnotification libhivex libbcdedit libinstall libgpt libbootctrl libpartmgr libscript libguiscript
 kifs-units := confd auxinstall sshd logd syslog getty bootmgrd pkgd portald desktop-tasks wallpaperd live-wallpaperd bluetoothd desktop-session netd ntpd \
 	dhcpd dnsd dnsd-socket modemd app-registry httpd vmmgrd bootctrl
 kifs-test-units := role-probe test-role-service test-role-admin test-role-userns \

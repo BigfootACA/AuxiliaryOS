@@ -2,6 +2,17 @@ target-user-notification-core += $(O)/user/notification/protocol.c.o
 target-user-notification-core += $(O)/user/notification/model.c.o
 target-user-notification-core += $(O)/user/notification/client.c.o
 
+target-user-libnotification += $(target-user-notification-core)
+$(O)/user/libnotification.a: $(target-user-libnotification)
+	@mkdir -p $(@D)
+	@echo "  AR      $$(realpath --relative-to=$(O) $@)"
+	@rm -f $@
+	@$(AR) rcs $@ $(filter %.o,$^)
+
+$(O)/user/libnotification.so: $(target-user-libnotification) $(O)/user/libc.so
+target-flags-user-libnotification.so += -Wl,-soname,libnotification.so
+target-user += $(O)/user/libnotification.stripped.so
+
 target-flags-user-notification += \
 	-DLV_CONF_INCLUDE_SIMPLE \
 	-DLV_LVGL_H_INCLUDE_SIMPLE \
@@ -19,6 +30,7 @@ target-user-notification-daemon += $(O)/user/notification/daemon-main.c.o
 target-user-notification-daemon += $(target-user-notification-ui)
 target-user-notification-daemon += $(O)/user/libgui.so
 target-user-notification-daemon += $(O)/user/liblvgl.so
+target-user-notification-daemon += $(O)/user/libconf.so
 
 $(O)/user/notificationd.elf: $(target-user-notification-daemon)
 

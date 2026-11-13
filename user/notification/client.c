@@ -173,6 +173,77 @@ int notification_client_activate(
 	return notification_call_id(bus,path,"Activate",&writer,NULL);
 }
 
+int notification_client_read_policy(
+	int bus,const char*path,notification_policy*policy
+){
+	ipcbus_result result={0};
+	if(!path||!policy){errno=EINVAL;return -1;}
+	result.timeout_ms=1000;
+	if(ipcbus_read_property(bus,path,"Policy",&result)<0)return -1;
+	if(result.status<0){
+		errno=-result.status;
+		ipcbus_result_release(bus,&result);
+		return -1;
+	}
+	if(notification_policy_read(result.value,policy)<0){
+		ipcbus_result_release(bus,&result);
+		errno=EPROTO;
+		return -1;
+	}
+	ipcbus_result_release(bus,&result);
+	return 0;
+}
+
+int notification_client_watch_policy(
+	int bus,const char*path,ipcbus_event_cb callback,void*userdata
+){
+	if(!path||!callback){errno=EINVAL;return -1;}
+	return ipcbus_watch_property(bus,path,"Policy",callback,userdata);
+}
+
+int notification_client_set_dnd(
+	int bus,const char*path,bool enabled,bool allow_critical
+){
+	ipcbus_result result={0};
+	ipcbus_writer writer;
+	int saved;
+	if(!path){errno=EINVAL;return -1;}
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"enabled");
+	ipcbus_write_bool(&writer,enabled);
+	ipcbus_write_key(&writer,"allowCritical");
+	ipcbus_write_bool(&writer,allow_critical);
+	ipcbus_write_map_end(&writer);
+	if(notification_call(bus,path,"SetDnd",&writer,&result)<0){
+		saved=errno;
+		ipcbus_result_release(bus,&result);
+		errno=saved;
+		return -1;
+	}
+	ipcbus_result_release(bus,&result);
+	return 0;
+}
+
+int notification_client_set_channel(
+	int bus,const char*path,const notification_channel*channel
+){
+	ipcbus_result result={0};
+	ipcbus_writer writer;
+	int saved;
+	if(!path||!channel){errno=EINVAL;return -1;}
+	ipcbus_writer_init(&writer,NULL,0);
+	notification_channel_write(&writer,channel);
+	if(notification_call(bus,path,"SetChannel",&writer,&result)<0){
+		saved=errno;
+		ipcbus_result_release(bus,&result);
+		errno=saved;
+		return -1;
+	}
+	ipcbus_result_release(bus,&result);
+	return 0;
+}
+
 int notification_client_watch(
 	int bus,const char*path,ipcbus_event_cb callback,void*userdata
 ){

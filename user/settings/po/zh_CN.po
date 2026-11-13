@@ -760,6 +760,102 @@ msgstr "存储信息不可用"
 msgid "No block device service is published over ipcbus."
 msgstr "未通过 ipcbus 发布块设备服务。"
 
+#: user/settings/ui.c
+msgid "Notifications"
+msgstr "通知"
+
+#: user/settings/ui.c
+msgid "Off"
+msgstr "关闭"
+
+#: user/settings/ui.c
+msgid "Priority only"
+msgstr "仅优先"
+
+#: user/settings/ui.c
+msgid "Total silence"
+msgstr "完全静音"
+
+#: user/settings/ui.c
+msgid "Do not disturb"
+msgstr "勿扰"
+
+#: user/settings/ui.c
+msgid "Channels"
+msgstr "频道"
+
+#: user/settings/ui.c
+msgid "Default"
+msgstr "默认"
+
+#: user/settings/ui.c
+msgid "Importance"
+msgstr "重要度"
+
+#: user/settings/ui.c
+msgid "Bypass DND"
+msgstr "绕过勿扰"
+
+#: user/settings/ui.c
+msgid "Low"
+msgstr "低"
+
+#: user/settings/ui.c
+msgid "Normal"
+msgstr "一般"
+
+#: user/settings/ui.c
+msgid "High"
+msgstr "高"
+
+#: user/settings/ui.c
+msgid "No"
+msgstr "否"
+
+#: user/settings/ui.c
+msgid "Yes"
+msgstr "是"
+
+#: user/settings/ui.c
+msgid "Notification"
+msgstr "通知"
+
+#: user/settings/ui.c
+msgid "Notification channel"
+msgstr "通知频道"
+
+#: user/settings/ui.c
+msgid "Notification service unavailable"
+msgstr "通知服务不可用"
+
+#: user/settings/ui.c
+msgid "No notification channels"
+msgstr "没有通知频道"
+
+#: user/settings/ui.c
+msgid "Channels appear after an app sends a notification."
+msgstr "应用发送通知后，频道会显示在这里。"
+
+#: user/settings/ui.c
+msgid "Notification channel unavailable"
+msgstr "通知频道不可用"
+
+#: user/settings/ui.c
+msgid "It may have disappeared when the notification service changed."
+msgstr "通知服务变化时，该频道可能已消失。"
+
+#: user/settings/ui.c
+msgid "Allow during Do Not Disturb"
+msgstr "勿扰时仍允许"
+
+#: user/settings/ui.c
+msgid "Follow Do Not Disturb"
+msgstr "遵循勿扰设置"
+
+#: user/settings/ui.c
+msgid "No notification service is published over ipcbus."
+msgstr "未通过 ipcbus 发布通知服务。"
+
 #~ msgid "8 to 63 characters"
 #~ msgstr "8 到 63 个字符"
 

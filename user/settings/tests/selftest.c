@@ -9,6 +9,7 @@
 #include"../backlight.h"
 #include"../services.h"
 #include"../ui.h"
+#include"../../notification/protocol.h"
 #include"../../gui/tests/window-fake.h"
 #include<gui/i18n.h>
 #include<gui/lvgl-app-host.h>
@@ -222,6 +223,22 @@ static int32_t mock_wifi_connect(int,ipcbus_call*,const ipcbus_message*,void*);
 static int32_t mock_wifi_disconnect(int,ipcbus_call*,const ipcbus_message*,void*);
 static int32_t mock_log_clear(int,ipcbus_call*,const ipcbus_message*,void*);
 static int32_t mock_boot_rescan(int,ipcbus_call*,const ipcbus_message*,void*);
+static int32_t mock_notification_set_dnd(int,ipcbus_call*,const ipcbus_message*,void*);
+static int32_t mock_notification_set_channel(int,ipcbus_call*,const ipcbus_message*,void*);
+static int mock_notification_publish(int);
+static notification_policy mock_notification_policy;
+static int mock_notification_property=-1;
+
+static void mock_notification_policy_reset(void){
+	notification_channel channel;
+	notification_policy_init(&mock_notification_policy);
+	notification_channel_init(&channel);
+	strlcpy(channel.app,"chat",sizeof(channel.app));
+	strlcpy(channel.category,"messages",sizeof(channel.category));
+	channel.importance=NOTIFICATION_IMPORTANCE_HIGH;
+	(void)notification_policy_set_channel(&mock_notification_policy,&channel);
+	mock_notification_property=-1;
+}
 
 static void mock_services_open(void){
 	int bus=services_mock_state.bus=ipcbus_create();
@@ -274,12 +291,18 @@ static void mock_services_open(void){
 static void mock_service_methods_open(void){
 	int bus=services_mock_state.bus;
 	if(bus<0)return;
-	(void)ipcbus_create_method(bus,SETTINGS_WIFI_ROOT "/wphy0","Scan",mock_wifi_scan,NULL);
-	(void)ipcbus_create_method(bus,SETTINGS_WIFI_ROOT "/wphy0","ScanResults",mock_wifi_results,NULL);
-	(void)ipcbus_create_method(bus,SETTINGS_WIFI_ROOT "/wphy0","Join",mock_wifi_connect,NULL);
-	(void)ipcbus_create_method(bus,SETTINGS_WIFI_ROOT "/wphy0","Disconnect",mock_wifi_disconnect,NULL);
+	mock_notification_policy_reset();
+	(void)ipcbus_create_method(bus,SETTINGS_KERNEL_ROOT "/wireless/wlan0","Scan",mock_wifi_scan,NULL);
+	(void)ipcbus_create_method(bus,SETTINGS_KERNEL_ROOT "/wireless/wlan0","ScanResults",mock_wifi_results,NULL);
+	(void)ipcbus_create_method(bus,SETTINGS_KERNEL_ROOT "/wireless/wlan0","Connect",mock_wifi_connect,NULL);
+	(void)ipcbus_create_method(bus,SETTINGS_KERNEL_ROOT "/wireless/wlan0","Disconnect",mock_wifi_disconnect,NULL);
 	(void)ipcbus_create_method(bus,"/system/log","Clear",mock_log_clear,NULL);
 	(void)ipcbus_create_method(bus,"/system/bootmgr","Rescan",mock_boot_rescan,NULL);
+	(void)ipcbus_create_method(bus,NOTIFICATION_BUS_PATH,"SetDnd",
+		mock_notification_set_dnd,NULL);
+	(void)ipcbus_create_method(bus,NOTIFICATION_BUS_PATH,"SetChannel",
+		mock_notification_set_channel,NULL);
+	(void)mock_notification_publish(bus);
 }
 
 static void mock_services_close(void){
@@ -321,6 +344,46 @@ static int32_t mock_reply_empty(ipcbus_call*call,int32_t status){
 	result=ipcbus_reply_writer(call,status,&writer);
 	ipcbus_writer_fini(&writer);
 	return result<0?-errno:status;
+}
+
+static int mock_notification_publish(int bus){
+	ipcbus_writer writer;
+	int result;
+	ipcbus_writer_init(&writer,NULL,0);
+	notification_policy_write(&writer,&mock_notification_policy);
+	if(mock_notification_property<0){
+		result=ipcbus_create_property_writer(
+			bus,NOTIFICATION_BUS_PATH,"Policy",IPCBUS_PROP_READONLY,&writer,NULL,NULL
+		);
+		if(result>=0)mock_notification_property=result;
+	}else result=ipcbus_property_set_writer(mock_notification_property,&writer);
+	ipcbus_writer_fini(&writer);
+	return result<0?-1:0;
+}
+
+static int32_t mock_notification_set_dnd(
+	int bus,ipcbus_call*call,const ipcbus_message*message,void*opaque
+){
+	bool enabled,allow_critical;
+	(void)bus;(void)opaque;
+	if(!ipcbus_view_bool(ipcbus_view_get(message->value,"enabled"),&enabled)||
+		!ipcbus_view_bool(ipcbus_view_get(message->value,"allowCritical"),&allow_critical))
+		return -EINVAL;
+	mock_notification_policy.dnd=enabled;
+	mock_notification_policy.dnd_allow_critical=allow_critical;
+	if(mock_notification_publish(bus)<0)return -errno;
+	return mock_reply_empty(call,0);
+}
+
+static int32_t mock_notification_set_channel(
+	int bus,ipcbus_call*call,const ipcbus_message*message,void*opaque
+){
+	notification_channel channel;
+	(void)bus;(void)opaque;
+	if(notification_channel_read(message->value,&channel)<0)return -errno;
+	if(notification_policy_set_channel(&mock_notification_policy,&channel)<0)return -errno;
+	if(mock_notification_publish(bus)<0)return -errno;
+	return mock_reply_empty(call,0);
 }
 
 static void mock_write_bss(
@@ -534,14 +597,22 @@ static int32_t mock_owner_connect(int bus,ipcbus_call*call,const ipcbus_message*
 
 static int mock_owner_run(int command,int acknowledgement){
 	static const char*const paths[]={
-		CONF_SECRET_BUS_PATH,CONF_SECRET_BUS_PATH,SETTINGS_WIFI_ROOT "/wphy0"
+		CONF_SECRET_BUS_PATH,CONF_SECRET_BUS_PATH,SETTINGS_KERNEL_ROOT "/wireless/wlan0",
+		NOTIFICATION_BUS_PATH,NOTIFICATION_BUS_PATH,
 	};
-	static const char*const names[]={"Status","MigrationPending","Join"};
-	ipcbus_method_cb callbacks[]={mock_secret_status,mock_secret_migration,mock_owner_connect};
-	int bus=-1,methods[3]={-1,-1,-1},result=1;
+	static const char*const names[]={
+		"Status","MigrationPending","Connect","SetDnd","SetChannel",
+	};
+	ipcbus_method_cb callbacks[]={
+		mock_secret_status,mock_secret_migration,mock_owner_connect,
+		mock_notification_set_dnd,mock_notification_set_channel,
+	};
+	int bus=-1,methods[5]={-1,-1,-1,-1,-1},result=1;
 	char ready='1';
+	mock_notification_policy_reset();
 	if((bus=ipcbus_create())<0)goto done;
-	for(size_t index=0;index<3U;index++){
+	if(mock_notification_publish(bus)<0)goto done;
+	for(size_t index=0;index<sizeof(methods)/sizeof(methods[0]);index++){
 		methods[index]=ipcbus_create_method(
 			bus,paths[index],names[index],callbacks[index],NULL
 		);
@@ -565,7 +636,8 @@ static int mock_owner_run(int command,int acknowledgement){
 	}
 	result=0;
 done:
-	for(size_t index=0;index<3U;index++)if(methods[index]>=0)(void)ipcbus_close(methods[index]);
+	for(size_t index=0;index<sizeof(methods)/sizeof(methods[0]);index++)
+		if(methods[index]>=0)(void)ipcbus_close(methods[index]);
 	if(bus>=0)(void)ipcbus_destroy(bus);
 	return result;
 }
@@ -1188,6 +1260,49 @@ static void test_smbios_service(void){
 	settings_services_destroy();
 }
 
+static int test_fd_count(void){
+	int count=0;
+	for(int descriptor=0;descriptor<1024;descriptor++)
+		if(fcntl(descriptor,F_GETFD)>=0)count++;
+	return count;
+}
+
+static bool test_notification_lost(void){
+	for(int attempt=0;attempt<200;attempt++){
+		int dirty=settings_services_poll();
+		if(dirty<0)return false;
+		if(dirty&SETTINGS_DIRTY_NOTIFICATIONS)return true;
+		usleep(1000);
+	}
+	return false;
+}
+
+static void test_notification_watch_reconnect(void){
+	int before,after;
+	mock_services_open();
+	check(mock_owner_start(),"the notification service owner starts for watch reconnects");
+	settings_services_init();
+	settings_services_refresh_notifications();
+	check(settings_services_state()->notifications_present,
+		"the notification policy comes from the mock service");
+	before=test_fd_count();
+	check(before>0,"the test counts its own open descriptors");
+	for(int round=0;round<4;round++){
+		mock_owner_stop();
+		check(test_notification_lost(),
+			"the settings watch hears the notification service go");
+		check(mock_owner_start(),
+			"the notification service owner restarts for the next watch");
+		settings_services_refresh_notifications();
+	}
+	after=test_fd_count();
+	check(settings_services_state()->notifications_present&&after<=before+1,
+		"a lost notification policy watch is closed before it is renewed");
+	settings_services_destroy();
+	mock_owner_stop();
+	mock_services_close();
+}
+
 static void test_governor_iterator(void){
 	settings_dvfs_policy policy={.available="performance powersave schedutil"};
 	char name[24];
@@ -1200,6 +1315,15 @@ static void test_governor_iterator(void){
 }
 
 static void test_locales(void){
+	static const char*const notifications[]={
+		"Notifications","Off","Priority only","Total silence","Do not disturb","Channels",
+		"Default","Importance","Bypass DND","Low","Normal","High","No","Yes","Notification",
+		"Notification channel","Notification service unavailable","No notification channels",
+		"Channels appear after an app sends a notification.","Notification channel unavailable",
+		"It may have disappeared when the notification service changed.",
+		"Allow during Do Not Disturb","Follow Do Not Disturb",
+		"No notification service is published over ipcbus.",
+	};
 	bool en=false,simplified=false,traditional=false;
 	gui_i18n_init("settings");
 	for(size_t index=0;index<gui_i18n_locale_count();index++){
@@ -1218,11 +1342,17 @@ static void test_locales(void){
 		"the firmware size format is translated in Simplified Chinese");
 	check(!strcmp(_("8 to 63 characters or 64 hex digits"),"任选 8 到 63 个字符或 64 个十六进制数字"),
 		"the Wi-Fi byte limit is translated in Simplified Chinese");
+	for(size_t index=0;index<sizeof(notifications)/sizeof(notifications[0]);index++)
+		check(strcmp(dgettext("settings",notifications[index]),notifications[index]),
+			"the notification settings text is translated in Simplified Chinese");
 	gui_i18n_set_locale("zh-TW");
 	check(!strcmp(_("%zu bytes"),"%zu 位元組"),
 		"the firmware size format is translated in Traditional Chinese");
 	check(!strcmp(_("8 to 63 characters or 64 hex digits"),"任選 8 到 63 個字元或 64 個十六進位數字"),
 		"the Wi-Fi byte limit is translated in Traditional Chinese");
+	for(size_t index=0;index<sizeof(notifications)/sizeof(notifications[0]);index++)
+		check(strcmp(dgettext("settings",notifications[index]),notifications[index]),
+			"the notification settings text is translated in Traditional Chinese");
 	gui_i18n_set_locale("en");
 }
 
@@ -2108,6 +2238,22 @@ static void test_window(void){
 	check(press(window,"Storage")&&accessible_contains("Block device generation"),
 		"the storage page shows the block device generation");
 	check(escape_to_home(window),"the storage page goes back home");
+	check(press(window,"Notifications")&&accessible_contains("chat / messages")&&
+		accessible_contains("Importance: High")&&accessible_contains("Priority only"),
+		"the notifications page shows DND modes and discovered channels");
+	check(press_prefix(window,"chat / messages")&&accessible_contains("Low")&&
+		accessible_contains("Allow during Do Not Disturb"),
+		"a notification channel opens its importance and DND controls");
+	check(press(window,"Low"),
+		"a channel importance change is persisted by the service");
+	check(escape_to_home(window)&&accessible_contains("Importance: Low"),
+		"the notifications page shows the saved channel importance");
+	check(press_prefix(window,"chat / messages")&&press(window,"Allow during Do Not Disturb")&&
+		escape_to_home(window)&&accessible_contains("Bypass DND: Yes"),
+		"a channel can be allowed through DND");
+	check(press(window,"Priority only")&&accessible_contains("Do not disturb: Priority only"),
+		"the DND priority mode is persisted by the service");
+	check(escape_to_home(window),"the notifications page goes back home");
 	check(window_event_type(WINDOW_EVENT_KEYBOARD_KEY,KEY_ESC)==AUX_LV_APP_EVENT_QUIT,
 		"escape on the home page quits");
 	check(press(window,"Wi-Fi")&&press_prefix(window,"Home network"),
@@ -2242,6 +2388,7 @@ int main(int argc,char**argv){
 	test_wifi_security();
 	test_smbios();
 	test_smbios_service();
+	test_notification_watch_reconnect();
 	test_governor_iterator();
 	test_locales();
 	test_preferences_commit();
