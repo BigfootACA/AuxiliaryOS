@@ -418,19 +418,19 @@ int clockevent_register(clockevent_device*event){
 	if(!event->min_delta)event->min_delta=1;
 	if(!event->max_delta)event->max_delta=UINT64_MAX;
 	if(!event->event_handler)event->event_handler=clockevent_tick;
-	spinlock_lock(&time_lock);
+	uintn_t flags=spinlock_lock_irqsave(&time_lock);
 	if(event->registered){
-		spinlock_unlock(&time_lock);
+		spinlock_unlock_irqrestore(&time_lock,flags);
 		RET(EALREADY);
 	}
 	old=current_event;
 	if(old&&old->rating>=event->rating){
-		spinlock_unlock(&time_lock);
+		spinlock_unlock_irqrestore(&time_lock,flags);
 		RET(EBUSY);
 	}
 	event->registered=true;
 	__atomic_store_n(&current_event,event,__ATOMIC_RELEASE);
-	spinlock_unlock(&time_lock);
+	spinlock_unlock_irqrestore(&time_lock,flags);
 	log_info("clockevent: %s irq %u at %"FMT_U64" Hz",event->name,event->irq,event->frequency);
 	return 0;
 }

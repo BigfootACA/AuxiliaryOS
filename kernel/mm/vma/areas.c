@@ -243,26 +243,26 @@ mm_struct*mm_new(void){
 
 mm_struct*mm_ref(mm_struct*mm){
 	if(likely(mm)){
-		spinlock_lock(&mm_ref_lock);
+		uintn_t flags=spinlock_lock_irqsave(&mm_ref_lock);
 		if(likely(mm->refcnt>0))mm->refcnt++;
 		else mm=NULL;
-		spinlock_unlock(&mm_ref_lock);
+		spinlock_unlock_irqrestore(&mm_ref_lock,flags);
 	}
 	return mm;
 }
 
 bool mm_object_get(mm_struct*mm){
-	spinlock_lock(&mm_ref_lock);
+	uintn_t flags=spinlock_lock_irqsave(&mm_ref_lock);
 	bool live=mm->refcnt>0;
 	if(live)mm->object_refs++;
-	spinlock_unlock(&mm_ref_lock);
+	spinlock_unlock_irqrestore(&mm_ref_lock,flags);
 	return live;
 }
 
 void mm_object_put(mm_struct*mm){
-	spinlock_lock(&mm_ref_lock);
+	uintn_t flags=spinlock_lock_irqsave(&mm_ref_lock);
 	bool last=!--mm->object_refs;
-	spinlock_unlock(&mm_ref_lock);
+	spinlock_unlock_irqrestore(&mm_ref_lock,flags);
 	if(last)free(mm);
 }
 
@@ -432,18 +432,18 @@ static void unmap_cache_areas_locked(mm_struct*mm,uintn_t start,uintn_t end){
 void mm_unref(mm_struct*mm){
 	list*l,*n;
 	if(unlikely(!mm))return;
-	spinlock_lock(&mm_ref_lock);
+	uintn_t flags=spinlock_lock_irqsave(&mm_ref_lock);
 	if(unlikely(mm->refcnt<=0)){
-		spinlock_unlock(&mm_ref_lock);
+		spinlock_unlock_irqrestore(&mm_ref_lock,flags);
 		return;
 	}
 	mm->refcnt--;
 	if(mm->refcnt>0){
-		spinlock_unlock(&mm_ref_lock);
+		spinlock_unlock_irqrestore(&mm_ref_lock,flags);
 		return;
 	}
 	__atomic_store_n(&mm->released,true,__ATOMIC_RELEASE);
-	spinlock_unlock(&mm_ref_lock);
+	spinlock_unlock_irqrestore(&mm_ref_lock,flags);
 	spinlock_lock(&mm_registry_lock);
 	list_obj_strip(&mm_registry,&mm->registry);
 	spinlock_unlock(&mm_registry_lock);
