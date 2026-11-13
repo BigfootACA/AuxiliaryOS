@@ -26,6 +26,16 @@ const toolbox_help toolbox_help_a[]={
 		"Trailing slashes and the leading directory are removed.  A matching\n"
 		"SUFFIX is then removed.  Use -- before a NAME that begins with -."
 	},{
+		"bugreport","[-m BYTES] [-t MS] [-o FILE]","Collect system diagnostics into a tar archive.",
+		"  -m, --max-size=BYTES     limit total member payload size\n"
+		"  -o, --output=FILE        write the archive to FILE\n"
+		"  -t, --timeout=MS         limit each collector and file read\n"
+		"      --help                 display this help and exit\n"
+		"      --version              output version information and exit\n",
+		"Only root may create an archive.  The archive and its temporary files are\n"
+		"created with mode 0600.  The default payload limit is 64 MiB and the default\n"
+		"timeout is 10 seconds.  An existing FILE is never overwritten."
+	},{
 		"cat","[OPTION]... [FILE]...","Copy files to standard output.",
 		"  -A, --show-all          equivalent to -vET\n"
 		"  -b, --number-nonblank   number nonempty lines, overriding -n\n"

@@ -88,6 +88,7 @@ int base32_main(int argc,char**argv);
 int base64_main(int argc,char**argv);
 int basename_main(int argc,char**argv);
 int bits_main(int argc,char**argv);
+int bugreport_main(int argc,char**argv);
 int cal_main(int argc,char**argv);
 int cat_main(int argc,char**argv);
 int chgrp_main(int argc,char**argv);

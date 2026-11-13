@@ -64,6 +64,7 @@
 #include<sys/syscall.h>
 #include<pthread.h>
 #include"../ktools/ipcbus-common.h"
+#include"../toolbox/bugreport-file.h"
 #include"access.h"
 
 extern int ktest_service_creds(void);
@@ -12344,7 +12345,7 @@ static void test_toolbox_ps_fields(void){
 
 static void test_toolbox_help(void){
 	static const char script[]=
-		"applets1='arch base32 base64 basename bits cal cat chgrp chmod chown cksum clear colrm column "
+		"applets1='arch base32 base64 basename bits bugreport cal cat chgrp chmod chown cksum clear colrm column "
 		"cmp comm cp crc32 cut date df dd dir dirname dmesg du echo env expand false "
 		"factor fio fold free getfacl getopt getty grep groups halt head hostid hostname hwclock id join kill killall "
 		"ln login logname logger less look ls lscpu mcookie mkdir mktemp mknod more mount mountpoint mv namei'; "
@@ -12361,7 +12362,7 @@ static void test_toolbox_help(void){
 		"/bin/toolbox --list > /dev/full 2>/dev/null; "
 		"[ $? -ne 0 ] || exit 130; "
 		"cmp -s /tmp/toolbox-expected /tmp/toolbox-list || exit 117; "
-		"for app in arch base32 base64 basename bits cal cat chgrp chmod chown cksum clear cmp colrm "
+		"for app in arch base32 base64 basename bits bugreport cal cat chgrp chmod chown cksum clear cmp colrm "
 		"column comm cp crc32 cut date df dd dir dirname du echo env expand false "
 		"dmesg factor fio fold free getfacl getopt getty grep groups halt head hostid hostname id join kill killall "
 		"hwclock ln login logname logger less look ls lscpu mcookie mkdir mktemp mknod more mount mountpoint mv namei "
@@ -13108,6 +13109,249 @@ static void test_toolbox_system_control_tools(void){
 		"system control, logging, topology and terminal applets work");
 }
 
+static int bugreport_unprivileged(void){
+	char*argv[]={"bugreport","-o","/tmp/ktest-bugreport/denied.tar",NULL};
+	int fd=open("/tmp/ktest-bugreport/denied.log",O_WRONLY|O_CREAT|O_TRUNC,0600);
+	if(fd<0)return 1;
+	if(dup2(fd,STDERR_FILENO)<0)return 2;
+	close(fd);
+	if(setgroups(0,NULL)||setresgid(65534,65534,65534)||
+	   setresuid(65534,65534,65534))return 3;
+	execve("/bin/bugreport",argv,environ);
+	return 4;
+}
+
+static bool bugreport_archive_valid(const char*path,bool complete,uint64_t payload_limit){
+	static const char*const wanted[]={
+		"version.txt","logd.txt","dmesg.txt","ipcbus.txt","ipcbus-properties.txt",
+		"ps.txt","mounts.txt","proc-version.txt","cmdline.txt","pstore/",
+		"pstore/status.txt","manifest.txt",
+	};
+	bool found[ARRAY_SIZE(wanted)]={0};
+	uint64_t payload=0;
+	unsigned char header[512],zero[512]={0};
+	int fd=open(path,O_RDONLY|O_CLOEXEC);
+	if(fd<0)return false;
+	for(;;){
+		ssize_t got=read(fd,header,sizeof(header));
+		char name[101];
+		unsigned long long checksum=0,stored=0,size=0;
+		if(got!=sizeof(header))goto fail;
+		if(!memcmp(header,zero,sizeof(zero))){
+			if(read(fd,header,sizeof(header))!=sizeof(header)||
+			   memcmp(header,zero,sizeof(zero)))goto fail;
+			break;
+		}
+		if(memcmp(header+257,"ustar",5))goto fail;
+		for(size_t i=0;i<8&&header[148+i]>='0'&&header[148+i]<='7';i++)
+			stored=stored*8U+(unsigned)(header[148+i]-'0');
+		for(size_t i=0;i<12&&header[124+i]>='0'&&header[124+i]<='7';i++)
+			size=size*8U+(unsigned)(header[124+i]-'0');
+		if(size>16U*1024U*1024U)goto fail;
+		if(header[156]=='0')payload+=size;
+		for(size_t i=0;i<sizeof(header);i++)
+			checksum+=(i>=148&&i<156)?' ':(unsigned)header[i];
+		if(checksum!=stored||(header[156]!='0'&&header[156]!='5'))goto fail;
+		memcpy(name,header,100);
+		name[100]=0;
+		for(size_t i=0;i<ARRAY_SIZE(wanted);i++)
+			if(!strcmp(name,wanted[i]))found[i]=true;
+		if(lseek(fd,(off_t)((size+511U)&~511ULL),SEEK_CUR)<0)
+			goto fail;
+	}
+	if(complete)for(size_t i=0;i<ARRAY_SIZE(wanted);i++)if(!found[i])goto fail;
+	if(payload_limit&&payload>payload_limit)goto fail;
+	close(fd);
+	return true;
+fail:
+	close(fd);
+	return false;
+}
+
+static bool bugreport_temp_guards(void){
+	char directory[]="/tmp/ktest-bugreport/guard.XXXXXX";
+	char victim[1024],link[1024],regular[1024],text[16];
+	int dirfd=-1,fd=-1,result=1;
+	mode_t mode;
+	if(!mkdtemp(directory))return false;
+	mode=umask(077);
+	if(snprintf(victim,sizeof(victim),"%s/victim",directory)>=(int)sizeof(victim)||
+	   snprintf(link,sizeof(link),"%s/logd.txt",directory)>=(int)sizeof(link)||
+	   snprintf(regular,sizeof(regular),"%s/ps.txt",directory)>=(int)sizeof(regular))goto out;
+	if((fd=open(victim,O_WRONLY|O_CREAT|O_EXCL,0600))<0||write(fd,"safe",4)!=4)goto out;
+	close(fd);
+	fd=-1;
+	if(symlink("victim",link)<0)goto out;
+	if((fd=open(regular,O_WRONLY|O_CREAT|O_EXCL,0600))<0||write(fd,"keep",4)!=4)goto out;
+	close(fd);
+	fd=-1;
+	if((dirfd=open(directory,O_RDONLY|O_DIRECTORY|O_CLOEXEC))<0)goto out;
+	errno=0;
+	fd=bugreport_open_temp(dirfd,"logd.txt");
+	if(fd>=0||(errno!=EEXIST&&errno!=ELOOP))goto out;
+	errno=0;
+	fd=bugreport_open_temp(dirfd,"ps.txt");
+	if(fd>=0||errno!=EEXIST)goto out;
+	if((fd=open(victim,O_RDONLY|O_CLOEXEC))<0)goto out;
+	memset(text,0,sizeof(text));
+	if(read(fd,text,4)!=4||memcmp(text,"safe",4))goto out;
+	close(fd);
+	fd=-1;
+	if((fd=open(regular,O_RDONLY|O_CLOEXEC))<0)goto out;
+	memset(text,0,sizeof(text));
+	if(read(fd,text,4)!=4||memcmp(text,"keep",4))goto out;
+	result=0;
+out:
+	umask(mode);
+	if(fd>=0)close(fd);
+	if(dirfd>=0)close(dirfd);
+	unlink(link);
+	unlink(victim);
+	unlink(regular);
+	rmdir(directory);
+	return result==0;
+}
+
+static bool bugreport_output_guards(void){
+	char base[64]="/tmp/ktest-bugreport/output.XXXXXX";
+	char path[256],other[256];
+	char escape[]="/tmp/ktest-bugreport/escape.tar";
+	char *first=NULL,*second=NULL;
+	struct stat st;
+	int fd=-1,second_fd=-1,result=1;
+	if(!mkdtemp(base))return false;
+	if(snprintf(path,sizeof(path),"%s/target",base)>=(int)sizeof(path))goto out;
+	if(mkdir(path,0700)<0)goto out;
+	if(snprintf(path,sizeof(path),"%s/link",base)>=(int)sizeof(path)||
+	   symlink("target",path)<0)goto out;
+	if(snprintf(path,sizeof(path),"%s/final",base)>=(int)sizeof(path)||
+	   symlink("victim",path)<0)goto out;
+	if(snprintf(path,sizeof(path),"%s/existing",base)>=(int)sizeof(path)||
+	   (fd=open(path,O_WRONLY|O_CREAT|O_EXCL,0600))<0)goto out;
+	close(fd);
+	fd=-1;
+	if(snprintf(path,sizeof(path),"%s/link/report.tar",base)>=(int)sizeof(path))goto out;
+	errno=0;
+	fd=bugreport_open_output(path);
+	if(fd>=0||(errno!=ELOOP&&errno!=ENOTDIR))goto out;
+	if(snprintf(other,sizeof(other),"%s/target/report.tar",base)>=(int)sizeof(other)||
+	   access(other,F_OK)==0)goto out;
+	if(snprintf(path,sizeof(path),"%s/final",base)>=(int)sizeof(path))goto out;
+	fd=bugreport_open_output(path);
+	if(fd>=0||(errno!=EEXIST&&errno!=ELOOP))goto out;
+	if(snprintf(other,sizeof(other),"%s/victim",base)>=(int)sizeof(other)||
+	   access(other,F_OK)==0)goto out;
+	if(snprintf(path,sizeof(path),"%s/existing",base)>=(int)sizeof(path))goto out;
+	fd=bugreport_open_output(path);
+	if(fd>=0||errno!=EEXIST)goto out;
+	if(snprintf(path,sizeof(path),"%s/../escape.tar",base)>=(int)sizeof(path))goto out;
+	fd=bugreport_open_output(path);
+	if(fd>=0||errno!=EINVAL)goto out;
+	if(access(escape,F_OK)==0)goto out;
+	if((fd=bugreport_create_default_output(&first))<0)goto out;
+	if((second_fd=bugreport_create_default_output(&second))<0)goto out;
+	if(!first||!second||!strcmp(first,second)||
+	   strncmp(first,"/tmp/bugreport-",15)||strlen(first)!=21||
+	   strncmp(second,"/tmp/bugreport-",15)||strlen(second)!=21)goto out;
+	if(fstat(fd,&st)<0||!S_ISREG(st.st_mode)||(st.st_mode&0777)!=0600)goto out;
+	if(fstat(second_fd,&st)<0||!S_ISREG(st.st_mode)||(st.st_mode&0777)!=0600)goto out;
+	result=0;
+out:
+	if(fd>=0)close(fd);
+	if(second_fd>=0)close(second_fd);
+	if(first){unlink(first);free(first);}
+	if(second){unlink(second);free(second);}
+	if(snprintf(path,sizeof(path),"%s/final",base)<(int)sizeof(path))unlink(path);
+	if(snprintf(path,sizeof(path),"%s/victim",base)<(int)sizeof(path))unlink(path);
+	if(snprintf(path,sizeof(path),"%s/existing",base)<(int)sizeof(path))unlink(path);
+	if(snprintf(path,sizeof(path),"%s/link",base)<(int)sizeof(path))unlink(path);
+	if(snprintf(path,sizeof(path),"%s/target/report.tar",base)<(int)sizeof(path))unlink(path);
+	if(snprintf(path,sizeof(path),"%s/target",base)<(int)sizeof(path))rmdir(path);
+	unlink(escape);
+	rmdir(base);
+	return result==0;
+}
+
+static void test_toolbox_bugreport(void){
+	static const char script[]=
+		"rm -rf /tmp/ktest-bugreport || exit 1; "
+		"mkdir -m 0777 /tmp/ktest-bugreport || exit 2; "
+		"logger -p info -t ktest-bugreport bugreport-log-marker || exit 3; "
+		"sleep 0.1; /bin/bugreport -o /tmp/ktest-bugreport/report.tar "
+		"> /tmp/ktest-bugreport/path || exit 5; "
+		"test -s /tmp/ktest-bugreport/report.tar || exit 6; "
+		"[ \"$(stat -c %a /tmp/ktest-bugreport/report.tar)\" = 600 ] || exit 7; "
+		"strings /tmp/ktest-bugreport/report.tar > /tmp/ktest-bugreport/report.strings || exit 8; "
+		"grep -F 'version.txt' /tmp/ktest-bugreport/report.strings >/dev/null || exit 8; "
+		"grep -F 'AuxiliaryOS bugreport 1' /tmp/ktest-bugreport/report.strings >/dev/null || exit 9; "
+		"grep -F 'limits: member=' /tmp/ktest-bugreport/report.strings >/dev/null || exit 9; "
+		"grep -F 'capture logd.txt:' /tmp/ktest-bugreport/report.strings >/dev/null || exit 9; "
+		"grep -F 'logd.txt' /tmp/ktest-bugreport/report.strings >/dev/null || exit 10; "
+		"grep -F 'bugreport-log-marker' /tmp/ktest-bugreport/report.strings >/dev/null || exit 11; "
+		"grep -F 'dmesg.txt' /tmp/ktest-bugreport/report.strings >/dev/null || exit 12; "
+		"grep -F 'kernel boot completed' /tmp/ktest-bugreport/report.strings >/dev/null || exit 13; "
+		"grep -F 'ipcbus.txt' /tmp/ktest-bugreport/report.strings >/dev/null || exit 14; "
+		"grep -F '/system/log' /tmp/ktest-bugreport/report.strings >/dev/null || exit 15; "
+		"grep -F 'ipcbus-properties.txt' /tmp/ktest-bugreport/report.strings >/dev/null || exit 16; "
+		"grep -F 'BootId' /tmp/ktest-bugreport/report.strings >/dev/null || exit 16; "
+		"grep -F 'ps.txt' /tmp/ktest-bugreport/report.strings >/dev/null || exit 17; "
+		"grep -F 'PID' /tmp/ktest-bugreport/report.strings >/dev/null || exit 18; "
+		"grep -F 'mounts.txt' /tmp/ktest-bugreport/report.strings >/dev/null || exit 19; "
+		"grep -F ' / ' /tmp/ktest-bugreport/report.strings >/dev/null || exit 20; "
+		"grep -F 'pstore/' /tmp/ktest-bugreport/report.strings >/dev/null || exit 21; "
+		"grep -F 'manifest.txt' /tmp/ktest-bugreport/report.strings >/dev/null || exit 22; "
+		"default=$(/bin/bugreport) || exit 23; "
+		"test -s \"$default\" || exit 24; "
+		"[ \"$(stat -c %a \"$default\")\" = 600 ] || exit 25; "
+		"rm -f \"$default\"; "
+		"/bin/bugreport -o /tmp/ktest-bugreport/report.tar >/dev/null 2>&1 && exit 26; "
+		"/bin/bugreport --help | grep -F 'Usage: bugreport' >/dev/null || exit 27; "
+		"/bin/bugreport --timeout 1 -o /tmp/ktest-bugreport/timeout.tar >/dev/null || exit 28; "
+		"strings /tmp/ktest-bugreport/timeout.tar > /tmp/ktest-bugreport/timeout.strings || exit 29; "
+		"grep -F 'capture logd.txt: timeout' /tmp/ktest-bugreport/timeout.strings >/dev/null || exit 29; "
+		"/bin/bugreport --max-size 8192 --timeout 10000 "
+		"-o /tmp/ktest-bugreport/budget.tar >/dev/null || exit 30; "
+		"strings /tmp/ktest-bugreport/budget.tar > /tmp/ktest-bugreport/budget.strings || exit 31; "
+		"grep -F 'budget: truncated' /tmp/ktest-bugreport/budget.strings >/dev/null || exit 31; "
+		"case \"$default\" in /tmp/bugreport-\?\?\?\?\?\?) ;; *) exit 32;; esac; "
+		"mkdir -p /tmp/ktest-bugreport/target || exit 33; "
+		"ln -s target /tmp/ktest-bugreport/link || exit 34; "
+		"/bin/bugreport -o /tmp/ktest-bugreport/link/escaped.tar "
+		">/dev/null 2>&1 && exit 35; "
+		"test ! -e /tmp/ktest-bugreport/target/escaped.tar || exit 36; "
+		"test ! -e /tmp/ktest-bugreport/escape.tar || exit 37";
+	char log[512];
+	ssize_t length;
+	int status;
+	pid_t pid;
+	run_toolbox_regression(script,"ktest-bugreport",
+		"fork starts the bugreport toolbox regression child",
+		"bugreport archives diagnostics and refuses overwrite");
+	check(bugreport_archive_valid("/tmp/ktest-bugreport/report.tar",true,0),
+		"bugreport writes checksummed ustar headers and every required member");
+	check(bugreport_archive_valid("/tmp/ktest-bugreport/timeout.tar",true,0),
+		"bugreport records timed-out collectors and still writes a complete archive");
+	check(bugreport_archive_valid("/tmp/ktest-bugreport/budget.tar",false,8192),
+		"bugreport truncates the payload at the requested total budget");
+	check(bugreport_temp_guards(),
+		"bugreport temporary files reject symlinks and existing names without changing them");
+	check(bugreport_output_guards(),
+		"bugreport output paths reject symlink parents and default names are random");
+	pid=fork();
+	if(pid==0)_exit(bugreport_unprivileged());
+	check(pid>0,"fork starts the unprivileged bugreport child");
+	if(pid<=0)return;
+	check(waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&WEXITSTATUS(status)!=0,
+		"bugreport rejects an unprivileged caller");
+	errno=0;
+	check(access("/tmp/ktest-bugreport/denied.tar",F_OK)<0&&errno==ENOENT,
+		"a rejected bugreport leaves no archive");
+	memset(log,0,sizeof(log));
+	length=read_test_path("/tmp/ktest-bugreport/denied.log",log,sizeof(log)-1);
+	check(length>0&&strstr(log,"permission denied"),
+		"a rejected bugreport reports permission denied");
+}
+
 /*
  * AT_SECURE as the kernel put it after the environment, which environ
  * still points into at the start: 0 or 1, 2 when there is none.
@@ -13358,6 +13602,7 @@ int main(int argc,char**argv){
 			{"ktools-ipcbus",test_ktools_ipcbus_status},{"ktools-blkid",test_ktools_blkid},
 			{"toolbox-copy",test_toolbox_copy_safety},
 			{"toolbox-system",test_toolbox_system_control_tools},{"system-control",test_system_control_abi},
+			{"toolbox-bugreport",test_toolbox_bugreport},
 			{"toolbox-help",test_toolbox_help},
 			{"toolbox-grep",test_toolbox_grep_options},
 			{"toolbox-tail",test_toolbox_tail_follow},
@@ -13524,6 +13769,7 @@ int main(int argc,char**argv){
 	RUN_TEST(test_toolbox_more_coreutils);
 	RUN_TEST(test_toolbox_more_system_tools);
 	RUN_TEST(test_toolbox_system_control_tools);
+	RUN_TEST(test_toolbox_bugreport);
 	RUN_TEST(test_fd_fork);
 	RUN_TEST(test_signal_basic);
 	RUN_TEST(test_signal_kill_stopped);

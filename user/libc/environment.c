@@ -7,6 +7,7 @@
 #include<unistd.h>
 #include<fcntl.h>
 #include<errno.h>
+#include<sys/stat.h>
 #include<sys/random.h>
 
 extern char**environ;
@@ -155,3 +156,32 @@ int mkostemp(char*template,int flags){
 }
 
 int mkstemp(char*template){ return mkostemp(template,0); }
+
+char*mkdtemp(char*template){
+	static volatile uint64_t fallback_counter;
+	static const char alphabet[]=
+		"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+	size_t length,index;
+	uint64_t random;
+	int attempt;
+	if(!template){errno=EINVAL;return NULL;}
+	length=strlen(template);
+	if(length<6||memcmp(template+length-6,"XXXXXX",6)){
+		errno=EINVAL;return NULL;
+	}
+	for(attempt=0;attempt<128;attempt++){
+		if(getentropy(&random,sizeof(random))<0)
+			random=__atomic_add_fetch(
+				&fallback_counter,UINT64_C(0x9e3779b97f4a7c15),__ATOMIC_RELAXED
+			)^(uint64_t)(uintptr_t)template^(uint64_t)getpid();
+		for(index=0;index<6;index++){
+			template[length-6+index]=alphabet[random%(sizeof(alphabet)-1)];
+			random/=sizeof(alphabet)-1;
+		}
+		if(!mkdir(template,0700))return template;
+		if(errno!=EEXIST)return NULL;
+	}
+	memcpy(template+length-6,"XXXXXX",6);
+	errno=EEXIST;
+	return NULL;
+}

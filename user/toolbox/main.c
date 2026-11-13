@@ -15,6 +15,7 @@ static const applet applets[]={
 	{"base64",base64_main},
 	{"basename",basename_main},
 	{"bits",bits_main},
+	{"bugreport",bugreport_main},
 	{"cal",cal_main},
 	{"cat",cat_main},
 	{"chgrp",chgrp_main},
@@ -184,6 +185,7 @@ static bool version_requested(int argc,char**argv){
 
 static bool owns_argument_boundary(const char*name){
 	return !strcmp(name,"[")||!strcmp(name,"base32")||!strcmp(name,"bits")||
+		!strcmp(name,"bugreport")||
 		!strcmp(name,"cal")||!strcmp(name,"cksum")||!strcmp(name,"colrm")||
 		!strcmp(name,"column")||!strcmp(name,"cp")||!strcmp(name,"date")||
 		!strcmp(name,"dmesg")||!strcmp(name,"echo")||

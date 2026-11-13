@@ -120,6 +120,7 @@ VALID_GROUPS="all arm64 arm64-mitigation dvfs gunyah panic early-panic reboot-no
 VALID_GROUPS="$VALID_GROUPS virtio ramfb video fork product fileio private busctl ff-lifetime-close"
 VALID_GROUPS="$VALID_GROUPS ipcbus-death"
 VALID_GROUPS="$VALID_GROUPS compress adb kconf esysmgr early-userspace confd savedstate httpd pkgd"
+VALID_GROUPS="$VALID_GROUPS bugreport"
 VALID_GROUPS="$VALID_GROUPS sh script dlopen gui portal ff ff-handheld settings regedit bcdedit boot-config hive"
 VALID_GROUPS="$VALID_GROUPS gui-window-configuration"
 VALID_GROUPS="$VALID_GROUPS gui-xml"
@@ -1862,6 +1863,11 @@ expect_in "multiuser-catalog" "$LOGDIR/multiuser-catalog.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' "managed user catalog checks pass"
 expect_in "multiuser-catalog" "$LOGDIR/multiuser-catalog.log" \
 	'pass: both actual users retain their own marker' "managed account data isolation ran"
+
+run_case "bugreport" 2 yes "loglevel=6 poweroff_after_test ktest_only=toolbox-bugreport"
+expect_in "bugreport" "$LOGDIR/bugreport.log" \
+	'ktest: [1-9][0-9]* passed, 0 failed' \
+	"bugreport archives diagnostics and rejects unprivileged callers"
 
 run_case "fileio" 2 yes "loglevel=6 poweroff_after_test ktest_only=file-io"
 run_case "vfs-parity" 2 yes "loglevel=6 poweroff_after_test ktest_only=vfs-parity"

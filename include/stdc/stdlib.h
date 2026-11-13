@@ -35,6 +35,7 @@ extern int clearenv(void);
 #ifdef USER
 extern int mkstemp(char*template);
 extern int mkostemp(char*template,int flags);
+extern char*mkdtemp(char*template);
 #endif
 extern int rand(void);
 extern void srand(unsigned);
