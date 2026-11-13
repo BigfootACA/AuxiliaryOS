@@ -697,10 +697,18 @@ int tc_stack_prepare(struct tc_stack_test *test)
 			for (unsigned int source = 0; source < TC956X_IRQ_COUNT; source += 4)
 				tc_stack_write(test, function, 1, 0xf020 + function * 0x100 + source,
 					       0xa5e3c1ff);
-		/* BAR assignment remaps these private pages with device attributes. */
-		for (unsigned int bar = 0; bar < 2; bar++)
+		/* No consumer owns these private pages yet. Retire the normal
+		 * alias before BAR assignment publishes device attributes. */
+		for (unsigned int bar = 0; bar < 2; bar++) {
+			size_t bytes = round_up(test->bar_size[function][bar], PAGE_SIZE);
+			memory_map_flags flags = {.num = MEM_FLAG_RW};
+
 			cache_wb_inv_data(test->bars[function][bar],
 					  MAX(test->bar_size[function][bar], PAGE_SIZE));
+			if (mm_unmap_virt((uintn_t)test->bars[function][bar], bytes) ||
+			    !mm_map_kernel_phy_block(test->bar_phys[function][bar], bytes, MEM_MMIO, flags))
+				return EIO;
+		}
 	}
 	test->provider_dev = device_create_by_driver(&tc_stack_provider_driver);
 	test->host_dev = device_create_by_driver(&tc_stack_host_driver);

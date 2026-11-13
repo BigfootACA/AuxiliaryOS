@@ -407,6 +407,7 @@ int mm_page_boot_init(void){
 	mm_page_boot_plan plan;
 	size_t count=0;
 	int r;
+	if((r=mm_mmu_prepare_boot(mm_get_phy_type_size(MEM_AVAILABLE))))return r;
 	for(size_t i=0;mm_get_phy_map_item(&item,MEM_AVAILABLE,i);i++){
 		if(!item.flags.bits.readable||!item.flags.bits.writable)continue;
 		if(count>=ARRAYLEN(boot_ranges))return ENOSPC;

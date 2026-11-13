@@ -10,6 +10,10 @@ target-kernel-tests-mm += $(O)/kernel/tests/mm/arm64-memory-selftest.c.o
 target-kernel-tests-mm += $(O)/kernel/tests/mm/arm64-memory-instructions.S.o
 target-kernel-tests-mm += $(O)/kernel/tests/mm/arm64-atomic-selftest.c.o
 target-kernel-tests-mm += $(O)/kernel/tests/mm/arm64-atomic-instructions.S.o
+target-kernel-tests-mm += $(O)/kernel/tests/mm/arm64-mmu-boundary-selftest.c.o
+target-kernel-tests-mm += $(O)/kernel/tests/mm/arm64-mmu-bbm-selftest.c.o
+target-kernel-tests-mm += $(O)/kernel/tests/mm/arm64-mmu-failure-selftest.c.o
+target-kernel-tests-mm += $(O)/kernel/tests/mm/arm64-mmu-live-selftest.c.o
 endif
 target-kernel-tests-mm += $(O)/kernel/tests/mm/pinned-range-selftest.c.o
 target-kernel-tests-mm += $(O)/kernel/tests/mm/pinned-cache-selftest.c.o

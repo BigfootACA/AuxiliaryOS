@@ -32,6 +32,11 @@ weak_func void mm_mmu_init(void){
 	log_warn("mmu not implemented, skip configure mmu");
 }
 
+weak_func int mm_mmu_prepare_boot(size_t ram_size){
+	(void)ram_size;
+	return 0;
+}
+
 weak_func void mm_mmu_update(memory_map*item){
 	(void)item;
 	log_warn("mmu update not implemented, skip update mmu");

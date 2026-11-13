@@ -17,6 +17,7 @@
 #include<limits.h>
 #include<platform.h>
 #include<cpu-identity.h>
+#include<mmu.h>
 #include<kernel/core/log.h>
 #include<kernel/task/context.h>
 #include<kernel/core/kernel.h>
@@ -51,6 +52,7 @@ void arch_cpu_setup(void){
 	arm_cache_type_note();
 	arm_hwcap_note();
 	arm_cpu_identity_note();
+	arm64_mmu_note_cpu();
 	/*
 	 * The interrupt controller has to be running before the secondaries
 	 * are started. Its cpu interface is per cpu state, and by the time the

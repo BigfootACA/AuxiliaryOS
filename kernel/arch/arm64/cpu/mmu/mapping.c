@@ -3,11 +3,12 @@
 #include<arch/arm64/mmu-upper.h>
 #include <kernel/core/boot-trace.h>
 
-static int expand_block(table_desc*desc,uint8_t level){
+static int expand_block(table_desc*desc,uint8_t level,uint64_t address,bool live){
 	table_desc*item;
 	uint8_t next_level=level+1;
 	if(unlikely(!desc||level<=0||level>=3))RET(EINVAL);
 	if(unlikely(!desc->valid||desc->type!=TABLE_DESC_BLOCK))RET(EBADF);
+	if(live&&!arm64_mmu_has_bbml2(NULL))return EBUSY;
 	mmu_table*next=arm64_mmu_alloc_table_noreclaim();
 	if(WARN_WITH(!next,"Alloc mmu table failed"))RET(ENOMEM);
 	size_t addend=ADDR_TO_PAGE(MMU_BLOCK_SIZE(next_level));
@@ -17,59 +18,9 @@ static int expand_block(table_desc*desc,uint8_t level){
 		item->page+=addend*i;
 		if(next_level==3)item->type=TABLE_DESC_BLOCK_L3;
 	}
-	mmu_item_set_next_tbl(desc,level,next);
-	RET(0);
-}
-
-static int map_level(
-	mmu_table*table,
-	virt_addr_desc*virt,uint64_t*phys,size_t*len,
-	table_desc*template,uint8_t level
-){
-	int r;
-	bool update=false;
-	mmu_table*next=NULL;
-	table_desc*desc,old;
-	if(unlikely(!table||!virt||!phys))RET(EINVAL);
-	if(unlikely(!len||level>3))RET(EINVAL);
-	size_t block=MMU_BLOCK_SIZE(level);
-	uint16_t index=virt_level_index(*virt,level);
-	if(unlikely(index>VIRT_LEVEL_INDEX_MAX))RET(ERANGE);
-	desc=&table->entry[index];
-	if((*len)>=block&&(virt->address%block)==0&&(*phys%block)==0&&level>0){
-		arm64_mmu_inventory_leaf(*desc,level,false);
-		if(desc->valid&&desc->type==TABLE_DESC_TABLE)
-			old.value=desc->value,update=true;
-		mmu_item_set_block(desc,level,*phys,template);
-		arm64_mmu_inventory_leaf(*desc,level,true);
-		// old is a stack copy, it has no page table slot to maintain
-		if(update)arm64_mmu_free_subtree(old,level);
-		(*phys)+=block,virt->address+=block,(*len)-=block;
-		RET(0);
-	}else if(level<3){
-		if(desc->valid){
-			if(desc->type==TABLE_DESC_BLOCK){
-				r=expand_block(desc,level);
-				if(unlikely(r!=0))return r;
-			}
-			if(desc->type==TABLE_DESC_TABLE){
-				next=(void*)mm_phys_to_virt(ADDR_FROM_PAGE(desc->page));
-				if(!next||next==(void*)UINTN_MAX)RET(EFAULT);
-			}else RET(ENOTSUP);
-		}else if(WARN_WITH(
-			!(next=arm64_mmu_alloc_table_noreclaim()),
-			"Alloc mmu table failed"
-		))RET(ENOMEM);
-		else update=true;
-		while((*len)>0&&virt_level_index(*virt,level)==index){
-			r=map_level(next,virt,phys,len,template,level+1);
-			if(likely(r==0))continue;
-			if(update)mmu_free_tbl_rec(next,level+1);
-			return r;
-		}
-		if(update)mmu_item_set_next_tbl(desc,level,next);
-		RET(0);
-	}else RET(ERANGE);
+	int r=mmu_item_set_next_tbl(desc,level,next,address,live);
+	if(r)mmu_free_tbl(next);
+	return r;
 }
 
 int mmu_map_virt_to_phy(
@@ -81,7 +32,6 @@ int mmu_map_virt_to_phy(
 	memory_map_flags flags
 ){
 	table_desc template={.value=0};
-	virt_addr_desc va={.address=virt};
 	if(unlikely(len<=0))RET(EINVAL);
 	if(unlikely(len>SIZE_MAX-(PAGE_SIZE-1)))RET(ERANGE);
 	len=round_up(len,PAGE_SIZE);
@@ -102,7 +52,7 @@ int mmu_map_virt_to_phy(
 	bool physical=table==arm64_mmu_kernel_root();
 	if(physical)mm_inventory_write_begin();
 	else mm_inventory_update_begin();
-	r=map_level(table,&va,&phys,&len,&template,0);
+	r=arm64_mmu_map_atomic(table,virt,phys,len,&template,kernel);
 	if(physical)mm_inventory_write_end();
 	else mm_inventory_update_end();
 	if(kernel)spinlock_unlock_irqrestore(&arm64_kernel_mapping_lock,irq_flags);
@@ -114,7 +64,8 @@ static int unmap_level(
 	virt_addr_desc*virt,
 	size_t*len,
 	uint8_t level,
-	bool sparse
+	bool sparse,
+	bool live
 ){
 	int r;
 	size_t i;
@@ -135,7 +86,7 @@ static int unmap_level(
 		mmu_table*next=(void*)mm_phys_to_virt(ADDR_FROM_PAGE(desc->page));
 		if(unlikely(!next||next==(void*)UINTN_MAX))RET(EFAULT);
 		while((*len)>0&&virt_level_index(*virt,level)==index){
-			r=unmap_level(next,virt,len,level+1,sparse);
+			r=unmap_level(next,virt,len,level+1,sparse,live);
 			if(likely(r==0))continue;
 			return r;
 		}
@@ -146,9 +97,9 @@ static int unmap_level(
 		cache_inv_data(table,sizeof(mmu_table));
 		RET(0);
 	}else if((block>*len||virt->address%block)&&level<3){
-		r=expand_block(desc,level);
+		r=expand_block(desc,level,virt->address,live);
 		if(unlikely(r!=0))return r;
-		return unmap_level(table,virt,len,level,sparse);
+		return unmap_level(table,virt,len,level,sparse,live);
 	}else if(likely((*len)>=block)){
 		mmu_free_item_rec(desc,level);
 		*len-=block,virt->address+=block;
@@ -179,7 +130,7 @@ static int unmap_range(
 	bool physical=table==arm64_mmu_kernel_root();
 	if(physical)mm_inventory_write_begin();
 	else mm_inventory_update_begin();
-	do r=unmap_level(table,&va,&len,0,sparse);while(!r&&len);
+	do r=unmap_level(table,&va,&len,0,sparse,kernel);while(!r&&len);
 	if(physical)mm_inventory_write_end();
 	else mm_inventory_update_end();
 	if(kernel)spinlock_unlock_irqrestore(&arm64_kernel_mapping_lock,irq_flags);

@@ -207,6 +207,7 @@ extern void mm_phy_map_reset(void);
 extern int mm_phy_reservation_error(int error);
 extern void mm_print_phy_map(void);
 extern void mm_mmu_init(void);
+extern int mm_mmu_prepare_boot(size_t ram_size);
 #if defined(HAVE_device)
 extern int mm_add_device(device*dev);
 extern int mm_add_device_locked(device*dev);

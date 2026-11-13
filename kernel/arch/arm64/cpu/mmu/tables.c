@@ -10,11 +10,29 @@
 
 #define TAG "mmu"
 #include"mmu-private.h"
+#include"bbm-events.h"
 #include<arch/arm64/mmu-upper.h>
 #include<kernel/mm/inventory-capture.h>
 
 spinlock arm64_kernel_mapping_lock=spinlock_initiator;
 REGISTER_MM_INVENTORY_LOCK(kernel_mapping,&arm64_kernel_mapping_lock);
+#ifdef CONFIG_SELFTEST
+static table_desc*bbm_test_slot;
+static void(*bbm_test_hook)(unsigned,uint64_t);
+
+void arm64_mmu_bbm_test_install(table_desc*slot,void(*hook)(unsigned,uint64_t)){
+	uintn_t flags=spinlock_lock_irqsave(&arm64_kernel_mapping_lock);
+	bbm_test_slot=slot;
+	bbm_test_hook=hook;
+	spinlock_unlock_irqrestore(&arm64_kernel_mapping_lock,flags);
+}
+
+static void bbm_event_emit(table_desc*slot,unsigned event,uint64_t value){
+	if(slot==bbm_test_slot&&bbm_test_hook)bbm_test_hook(event,value);
+}
+#else
+#define bbm_event_emit(slot,event,value) do{}while(0)
+#endif
 
 bool mm_inventory_kernel_executable(uintn_t physical){
 	uint8_t level=0;
@@ -142,6 +160,7 @@ void mm_mmu_init(void){
 	}
 	PANIC_IF((cnt<=0),"No any MMU entry updated");
 	log_debug("updated %"FMT_S" entires",cnt);
+	arm64_mmu_log_table_cost();
 }
 
 /*
@@ -206,7 +225,7 @@ static mmu_table*mmu_alloc_pool_tbl(void){
 
 mmu_table*arm64_mmu_alloc_table_noreclaim(void){
 	page*p;
-	mmu_table*ret=NULL;
+	mmu_table*ret=arm64_mmu_alloc_boot_table();
 	bool buddy_ready = mm_page_total_count() > 0;
 
 	/*
@@ -215,12 +234,14 @@ mmu_table*arm64_mmu_alloc_table_noreclaim(void){
 	 * mm->lock, so keep allocation non-reclaiming and retain the boot pool as
 	 * an emergency source for low-memory progress.
 	 */
-	if (buddy_ready) {
+	if (!ret&&buddy_ready) {
 		p = alloc_pages_flags(0, 0);
 		if (p)
 			ret = page_to_virt(p);
 	}
 	if(!ret)ret=mmu_alloc_pool_tbl();
+	/* Page-granular metadata mappings precede the first buddy admission. */
+	if(!ret&&!buddy_ready&&mm_early_is_ready())ret=mm_early_alloc(PAGE_SIZE,PAGE_SIZE);
 	if (!ret && buddy_ready) {
 		p=alloc_pages_flags(0,MM_ALLOC_RESERVE);
 		if(p)ret=page_to_virt(p);
@@ -249,6 +270,7 @@ mmu_table*mmu_alloc_tbl(void){
 
 void mmu_free_tbl(mmu_table*tbl){
 	if(WARN_ON(((uintn_t)tbl)%PAGE_SIZE!=0))return;
+	if(arm64_mmu_free_boot_table(tbl))return;
 	mmu_table*mmu_tbl_end=(void*)&mmu_tbl+mmu_tbl_size;
 	if(tbl>=&mmu_tbl&&tbl<mmu_tbl_end){
 		ptrdiff_t off=(uintn_t)tbl-(uintn_t)&mmu_tbl;
@@ -423,7 +445,9 @@ void arm64_mmu_fill_block_flags(
 			tmp.block.priv_noexec=true;
 		break;
 		case MEM_FIRMWARE:
-			tmp.block.mair_index=MAIR_INDEX_NON_CACHE;
+			/* Firmware tables live in RAM. Match the later WB direct map;
+			 * explicit UC/WT firmware attributes are applied below. */
+			tmp.block.mair_index=MAIR_INDEX_WRITE_BACK;
 			tmp.block.accessible=true;
 			tmp.block.unpriv_access=false;
 			tmp.block.unpriv_noexec=true;
@@ -473,32 +497,14 @@ bool mmu_item_compare_block_flags(table_desc*item,mem_type type,memory_map_flags
 	return mmu_item_compare_flags(item,&item1);
 }
 
-void mmu_item_set_next_tbl(
-	table_desc*item,
-	uint8_t level,
-	mmu_table*next
-){
-	table_desc tmp;
+int arm64_mmu_table_descriptor(mmu_table*next,table_desc*desc){
 	uintn_t phys;
-	if(unlikely(!item||!next||level<0||level>=3))return;
+	if(!next||!desc)return EINVAL;
 	phys=mm_virt_to_phys((uintn_t)next);
-	if(unlikely(phys==0||phys==UINTN_MAX)){
-		log_error("cannot resolve mmu table %p to a physical address",next);
-		return;
-	}
-	tmp.value=0,tmp.valid=true,tmp.type=TABLE_DESC_TABLE;
-	tmp.page=ADDR_TO_PAGE(phys);
-	// push the contents of the new table out, do not discard them
-	cache_wb_data(next,sizeof(mmu_table));
-	bool replaced=item->valid;
-	item->value=tmp.value;
-	if(!level)arm64_mmu_upper_slot_changed_locked(item);
-	mem_barrier();
-	cache_wb_data(item,sizeof(*item));
-	/* A new subtree has no valid cached translation to retire. Keep the
-	 * shared root publication workaround and all valid replacements. */
-	if(replaced||!level)arm_inv_tlb_el1();
-	else arm_ins_sync_barrier();
+	if(!phys||phys==UINTN_MAX||phys%PAGE_SIZE)return EFAULT;
+	*desc=(table_desc){.value=0};
+	desc->valid=true,desc->type=TABLE_DESC_TABLE,desc->page=ADDR_TO_PAGE(phys);
+	return 0;
 }
 
 static bool exec_page_ram(uintn_t phys){
@@ -528,14 +534,8 @@ static void sync_user_exec(uintn_t phys,size_t size){
 	if(bytes)cache_inv_ins(start,bytes);
 }
 
-void mmu_item_set_block(
-	table_desc*item,
-	uint8_t level,
-	uint64_t phys,
-	table_desc*template
-){
+table_desc arm64_mmu_block_descriptor(uint8_t level,uint64_t phys,table_desc*template){
 	table_desc tmp;
-	if(unlikely(!item||level<=0||level>3))return;
 	tmp.value=template->value;
 	tmp.valid=true;
 	tmp.type=level==3?
@@ -545,12 +545,50 @@ void mmu_item_set_block(
 	/* Non-memory PFNs need not have a normal kernel alias. */
 	if(tmp.block.accessible&&tmp.block.unpriv_access&&!tmp.block.unpriv_noexec)
 		sync_user_exec(phys,MMU_BLOCK_SIZE(level));
-	bool replaced=item->valid;
+	return tmp;
+}
+
+void arm64_mmu_replace_descriptor(table_desc*item,uint8_t level,table_desc tmp,bool live){
+	bool changed=item->valid&&item->value!=tmp.value;
+	bool bbm=changed&&!live;
+	if(bbm){
+		item->value=0;
+		bbm_event_emit(item,BBM_WRITE_INVALID,item->value);
+		mem_barrier();
+		cache_wb_data(item,sizeof(*item));
+		bbm_event_emit(item,BBM_BARRIER,0);
+		arm_inv_tlb_el1();
+		bbm_event_emit(item,BBM_TLBI,0);
+		mem_barrier();
+		bbm_event_emit(item,BBM_BARRIER2,0);
+	}
 	item->value=tmp.value;
+	bbm_event_emit(item,BBM_WRITE_VALID,item->value);
+	if(!level)arm64_mmu_upper_slot_changed_locked(item);
 	mem_barrier();
 	cache_wb_data(item,sizeof(*item));
-	/* Cache cleaning completes the descriptor store before ISB discards
-	 * speculative invalid walks. Only an old valid entry needs TLBI. */
-	if(replaced)arm_inv_tlb_el1();
+	if(!level||changed)arm_inv_tlb_el1();
 	else arm_ins_sync_barrier();
+	bbm_event_emit(item,BBM_FINISH,0);
+}
+
+static int replace_checked(table_desc*item,uint8_t level,table_desc next,uint64_t address,bool live){
+	(void)address;
+	if(live&&!arm64_mmu_live_change_safe(*item,next,level,arm64_mmu_has_bbml2(NULL)))return EBUSY;
+	arm64_mmu_replace_descriptor(item,level,next,live);
+	return 0;
+}
+
+int mmu_item_set_next_tbl(table_desc*item,uint8_t level,mmu_table*next,uint64_t address,bool live){
+	table_desc desc;
+	if(!item||level>=3)return EINVAL;
+	int error=arm64_mmu_table_descriptor(next,&desc);
+	if(error)return error;
+	cache_wb_data(next,sizeof(*next));
+	return replace_checked(item,level,desc,address,live);
+}
+
+int mmu_item_set_block(table_desc*item,uint8_t level,uint64_t phys,table_desc*template,uint64_t address,bool live){
+	if(!item||!template||!level||level>3)return EINVAL;
+	return replace_checked(item,level,arm64_mmu_block_descriptor(level,phys,template),address,live);
 }

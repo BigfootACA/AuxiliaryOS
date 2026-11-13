@@ -135,6 +135,7 @@ extern size_t mmu_tbl_size;
 extern uint64_t mmu_tbl_usage;
 #endif
 extern mmu_table*mmu_alloc_tbl(void);
+extern void arm64_mmu_note_cpu(void);
 extern void mmu_free_tbl(mmu_table*tbl);
 extern void mmu_free_item_rec(table_desc*dsc,uint8_t level);
 /* Clear a validated level3 leaf while retaining its parent tables/backing.
@@ -145,8 +146,9 @@ extern void mmu_clear_page_leaf_deferred(table_desc*dsc);
 extern void mmu_free_tbl_rec(mmu_table*tbl,uint8_t level);
 extern table_desc*mmu_lookup_map(uintn_t virt,uint8_t*level);
 extern table_desc*mmu_lookup_map_in(mmu_table*root,uintn_t virt,uint8_t*level);
-extern void mmu_item_set_next_tbl(table_desc*item,uint8_t level,mmu_table*next);
-extern void mmu_item_set_block(table_desc*item,uint8_t level,uint64_t phys,table_desc*template);
+/* Live callers hold the kernel mapping lock and supply the slot's VA. */
+extern int mmu_item_set_next_tbl(table_desc*item,uint8_t level,mmu_table*next,uint64_t address,bool live);
+extern int mmu_item_set_block(table_desc*item,uint8_t level,uint64_t phys,table_desc*template,uint64_t address,bool live);
 extern int mmu_map_virt_to_phy(mmu_table*table,uint64_t virt,uint64_t phys,size_t len,mem_type type,memory_map_flags flags);
 extern int mmu_unmap_virt(mmu_table*table,uint64_t virt,size_t len);
 /* Exclude early memory ranges while tolerating existing holes. */

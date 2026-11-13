@@ -37,6 +37,7 @@
 #include<kernel/task/task.h>
 #if defined(__aarch64__)
 #include<mitigations.h>
+#include<mmu.h>
 #endif
 #include<kernel/task/task-api.h>
 #include<kernel/core/driver.h>
@@ -206,6 +207,7 @@ void cpus_init_secondary(cpu*cpu){
 	arm_cache_type_note();
 	arm_hwcap_note();
 	arm_cpu_identity_note();
+	arm64_mmu_note_cpu();
 	arm64_mitigations_cpu_init();
 	#endif
 	log_printf(LOG_INFO,"Booting secondary CPU 0x%010"FMT_HN" [CPUID: %"FMT_HN"]",cpu_num,cpu_id);
@@ -339,7 +341,8 @@ int cpu_start(cpu*c){
 	if(unlikely(!(ops=cpu_ops_lookup(c->ops))||!ops->cpu_on))RET(ENOTSUP);
 	if(__atomic_exchange_n(&cpu_start_busy,true,__ATOMIC_ACQUIRE))RET(EBUSY);
 	cpu_status stopped=CPU_STOPPED;
-	if(!__atomic_compare_exchange_n(&c->status,&stopped,CPU_STARTING,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)){
+	r=__atomic_compare_exchange_n(&c->status,&stopped,CPU_STARTING,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)?0:EBUSY;
+	if(r){
 		r=EBUSY;
 		goto out;
 	}

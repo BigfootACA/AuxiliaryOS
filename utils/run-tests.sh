@@ -428,6 +428,7 @@ validate_of_selection(){
 	done
 }
 VALID_GROUPS="$VALID_GROUPS partmgr"
+VALID_GROUPS="$VALID_GROUPS arm64-mmu-boundary arm64-mmu-bbm"
 
 validate_group_registry(){
 	local name base
@@ -3675,6 +3676,20 @@ if group_selected userdata-key;then
 			"conversion vector $vector uses one fresh boot"
 	done
 fi
+run_case "arm64-mmu-boundary" 1 yes "loglevel=6 driver_selftest=arm64-mmu-boundary kernel_only_test"
+expect_in "arm64-mmu-boundary" "$LOGDIR/arm64-mmu-boundary.log" \
+	'ARM64 MMU boundary self test done: 18 passed, 0 failed' \
+	"ARM64 MMU mappings cover every page across L0, L1 and L2 boundaries"
+run_case "arm64-mmu-bbm" 4 yes "loglevel=6 driver_selftest=arm64-mmu-bbm,arm64-mmu-live,arm64-mmu-failure kernel_only_test"
+expect_in "arm64-mmu-bbm" "$LOGDIR/arm64-mmu-bbm.log" \
+	'ARM64 MMU BBM self test done: 8 passed, 0 failed' \
+	"valid descriptor replacements use break-before-make"
+expect_in "arm64-mmu-bbm" "$LOGDIR/arm64-mmu-bbm.log" \
+	'ARM64 MMU failure self test done: 139 passed, 0 failed' \
+	"mapping failures preserve all original descriptors and inventory"
+expect_in "arm64-mmu-bbm" "$LOGDIR/arm64-mmu-bbm.log" \
+	'ARM64 MMU live self test done: 18 passed, 0 failed' \
+	"SMP loads, instruction fetches and atomics survive widened BBM windows"
 REVIEW_B1_TESTS="review-b1-context,review-b1-trap,review-b1-crash-frame"
 REVIEW_B1_TESTS="$REVIEW_B1_TESTS,review-b1-mmio,review-b1-workqueue"
 REVIEW_B1_TESTS="$REVIEW_B1_TESTS,review-b1-exec,review-b1-reap"

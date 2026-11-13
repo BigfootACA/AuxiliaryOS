@@ -278,19 +278,19 @@ done:
 	check(restore_leaves(first,space,backing),"restore ordinary private leaves after tracking tests");
 }
 
-static void block_tracking_test(mm_struct*first,arm64_mmu_upper_space*space,mm_pinned_region*ordinary){
+static void range_tracking_test(mm_struct*first,arm64_mmu_upper_space*space,mm_pinned_region*ordinary){
 	mm_pinned_region*backing=mm_pinned_alloc(9);
-	if(!check(backing!=NULL,"prepare aligned physical RAM for a generic block mapping"))return;
+	if(!check(backing!=NULL,"prepare aligned physical RAM for a generic range mapping"))return;
 	const uint64_t address=UPPER_TEST_ADDRESS+(UINT64_C(1)<<30);
 	uintn_t physical=mm_pinned_phys(backing);
 	memory_map_flags rw={.num=MEM_FLAG_READABLE|MEM_FLAG_WRITABLE};
 	mmu_table*root=arm64_mmu_upper_root_for(first->root);
 	bool mapped=!mmu_map_virt_to_phy(root,address,physical,mm_pinned_size(backing),MEM_USER,rw);
-	if(check(mapped,"map a real aligned block through the generic upper-root API")){
+	if(check(mapped,"map an aligned range through the generic upper-root API")){
 		bool results[4]={0};
 		uint8_t level=0;
 		table_desc*entry=mmu_lookup_map_in(root,address,&level);
-		check(entry&&level==2,"the generic map installed a block rather than individual page leaves");
+		check(entry&&level==(arm64_mmu_has_bbml2(root)?2:3),"the generic mapping follows the no-abort granularity policy");
 		uintn_t flags=spinlock_lock_irqsave(&probe_lock);
 		ttbr_data lower=arm_read_ttbr0_el1(),upper=arm_read_ttbr1_el1();
 		tcr_data control=arm_read_tcr_el1();
@@ -306,13 +306,13 @@ static void block_tracking_test(mm_struct*first,arm64_mmu_upper_space*space,mm_p
 		arm_write_tcr_el1(control);
 		arm_inv_tlb_el1();
 		spinlock_unlock_irqrestore(&probe_lock,flags);
-		check(results[0],"hardware resolves the original block mapping");
-		check(results[1],"partial ordinary unmap can split a recorded block and preserve its neighbors");
-		check(results[2],"invalidation retires the surviving split block leaves");
-		check(results[3],"retirement also handles a block that replaced an emptied page table");
+		check(results[0],"hardware resolves the original range mapping");
+		check(results[1],"partial ordinary unmap preserves the recorded range's neighbors");
+		check(results[2],"invalidation retires every surviving recorded leaf");
+		check(results[3],"retirement handles a range that repopulated an emptied page table");
 	}
 	(void)arm64_mmu_upper_clear(space);
-	check(restore_leaves(first,space,ordinary),"restore private mappings after block retirement");
+	check(restore_leaves(first,space,ordinary),"restore private mappings after range retirement");
 	mm_pinned_unref(backing);
 }
 
@@ -370,7 +370,7 @@ static int selftest(void){
 	hardware_tests(first,second,backing,shared);
 	clear_tests(first,second,a,backing,shared);
 	tracking_tests(first,second,a,backing);
-	block_tracking_test(first,a,backing);
+	range_tracking_test(first,a,backing);
 	check(arm64_mmu_upper_clear(NULL)==EINVAL,"reject clearing a missing private upper space");
 	if(shared){
 		check(!mmu_unmap_virt(kernel,KERNEL_TEST_ADDRESS,PAGE_SIZE),"remove the dynamically published kernel mapping");
