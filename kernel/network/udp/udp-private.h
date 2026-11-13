@@ -60,6 +60,10 @@ struct udp_endpoint{
 	spinlock lock;
 	mutex state_lock;
 	mutex receive_lock;
+#ifdef CONFIG_FULL_SELFTEST
+	uint16_t test_ephemeral_first;
+	uint16_t test_ephemeral_attempts;
+#endif
 	wait_queue read_wait;
 	list_queue receive;
 	udp_endpoint*hash_next;
@@ -68,6 +72,7 @@ struct udp_endpoint{
 	inet_flow flow;
 	inet_address bind_address;
 	inet_address source_address;
+	uint64_t reuse_group;
 	uint32_t bind_ifindex;
 	size_t queued_bytes;
 	size_t queued_records;
@@ -125,6 +130,7 @@ extern bool udp_bind_conflict_locked(
 	udp_endpoint*endpoint,const inet_address*address,in_port_t port,
 	uint32_t ifindex
 );
+extern void udp_reuseport_attach_locked(udp_endpoint*endpoint);
 extern void udp_bind_source_select(const inet_address*address,uint32_t ifindex,inet_address*out);
 extern int udp_bind_port_locked(
 	udp_endpoint*endpoint,const inet_address*address,in_port_t requested,

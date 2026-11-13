@@ -1860,6 +1860,9 @@ static void test_tcp_accept_reservation_and_binding(void){
 		accepted,SOL_SOCKET,SO_BINDTOIFINDEX,&bound_ifindex,&length
 	)==0&&(unsigned)bound_ifindex==loopback,
 		"an accepted TCP socket retains its handshake-time interface binding");
+	check(setsockopt(listener,SOL_SOCKET,SO_BINDTOIFINDEX,&clear_ifindex,
+		sizeof(clear_ifindex))==0,
+		"a listener can clear its interface after accepting its own child");
 	done:
 	while(filler_count)close(fillers[--filler_count]);
 	if(accepted>=0)close(accepted);
@@ -2151,7 +2154,7 @@ static void test_tcp_fin_wait_rebind(void){
 	close(listener);listener=-1;
 	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
 	if(!pid){
-		int fd,r,error;
+		int fd,r;
 		if(setresgid(1003,1003,1003)||setresuid(1003,1003,1003))
 			syscall(SYS_EXIT,126,0,0,0,0,0);
 		fd=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK,IPPROTO_TCP);
@@ -2159,13 +2162,12 @@ static void test_tcp_fin_wait_rebind(void){
 			syscall(SYS_EXIT,125,0,0,0,0,0);
 		errno=0;
 		r=bind(fd,(struct sockaddr*)&address,sizeof(address));
-		error=errno;
 		close(fd);
-		syscall(SYS_EXIT,r<0&&error==EADDRINUSE?0:1,0,0,0,0,0);
+		syscall(SYS_EXIT,r==0?0:1,0,0,0,0,0);
 	}
 	n=pid>0?syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0):-1;
 	check(pid>0&&n==pid&&status==0,
-		"a different uid cannot reuse an owned FIN_WAIT2 endpoint");
+		"SO_REUSEADDR reuses an owned FIN_WAIT2 endpoint across uids");
 	setup=close(accepted)==0;accepted=-1;
 	check(setup,"release the FIN_WAIT2 endpoint before the peer closes");
 	if(!setup)goto done;
@@ -2252,13 +2254,310 @@ static void test_privileged_ports_and_reuse(void){
 	if(pid>0){
 		n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
 		check(n==pid&&status==0,
-			"privileged ports need a capability and reuse needs one uid");
+			"privileged ports need a capability and listener reuse needs one uid");
 		if(n==pid&&status!=0)printf(
 			"privileged-port socket child status: %d\n",status
 		);
 	}
 	done:
 	if(listener>=0)close(listener);
+}
+
+static int test_reuse_socket(int family,int type,int options,bool v6_only){
+	int fd=socket(family,type|SOCK_NONBLOCK,0),one=1,only=v6_only;
+	if(fd<0)return -1;
+	if((family==AF_INET6&&setsockopt(fd,IPPROTO_IPV6,IPV6_V6ONLY,
+	   &only,sizeof(only)))||
+	   ((options&1)&&setsockopt(fd,SOL_SOCKET,SO_REUSEADDR,&one,sizeof(one)))||
+	   ((options&2)&&setsockopt(fd,SOL_SOCKET,SO_REUSEPORT,&one,sizeof(one)))){
+		close(fd);
+		return -1;
+	}
+	return fd;
+}
+
+static const char*test_reuse_options(int options){
+	return options==0?"none":options==1?"REUSEADDR":options==2?"REUSEPORT":"both";
+}
+
+static void test_inet_reuse_case(
+	int pattern,int state,int first_options,int next_options,bool cross_uid
+){
+	struct sockaddr_storage address={0},peer={0};
+	struct sockaddr_in*ipv4=(struct sockaddr_in*)&address;
+	struct sockaddr_in6*ipv6=(struct sockaddr_in6*)&address;
+	int family=pattern?AF_INET6:AF_INET;
+	int peer_family=pattern<2?family:AF_INET;
+	int type=state==2?SOCK_DGRAM:SOCK_STREAM;
+	socklen_t length=family==AF_INET?sizeof(*ipv4):sizeof(*ipv6);
+	socklen_t peer_length;
+	int first=-1,status=0;
+	pid_t pid,waited;
+	int common=first_options&next_options;
+	bool ready,allowed=state<4&&(((common&1)&&state!=1&&state!=3)||
+		((common&2)&&!cross_uid));
+	char options[48];
+	char what[160];
+
+	if(family==AF_INET){
+		ipv4->sin_family=AF_INET;
+		ipv4->sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+	}else{
+		ipv6->sin6_family=AF_INET6;
+		inet_pton(AF_INET6,pattern==1?"::1":pattern==2?"::":
+			"::ffff:127.0.0.1",&ipv6->sin6_addr);
+	}
+	first=test_reuse_socket(family,type,first_options,pattern==1);
+	ready=first>=0&&bind(first,(struct sockaddr*)&address,length)==0&&
+		(state!=1||listen(first,1)==0)&&
+		getsockname(first,(struct sockaddr*)&address,&length)==0;
+	snprintf(options,sizeof(options),"%s%s%s",test_reuse_options(first_options),
+		first_options==next_options?"":"->",
+		first_options==next_options?"":test_reuse_options(next_options));
+	snprintf(what,sizeof(what),"reuse %s %s %s %s creator euid %s",
+		pattern==0?"IPv4":pattern==1?"IPv6":pattern==2?"dual-stack":"mapped",
+		state==0?"TCP-bound":state==1?"TCP-listener":state==2?"UDP":
+		state==3?"TCP-listen-recheck":state==4?"TCP-listen-drop-old":"TCP-listen-drop-new",
+		options,
+		cross_uid?"different":"same",allowed?"allows sharing":"rejects sharing");
+	if(!ready){
+		check(false,what);
+		goto out;
+	}
+	peer=address;
+	peer_length=length;
+	if(peer_family!=family){
+		struct sockaddr_in*target=(struct sockaddr_in*)&peer;
+		memzero(&peer,sizeof(peer));
+		target->sin_family=AF_INET;
+		target->sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+		target->sin_port=ipv6->sin6_port;
+		peer_length=sizeof(*target);
+	}
+	pid=fork();
+	if(pid==0){
+		int second,r,error;
+		if(state<3)close(first);
+		/* Bind uses the socket creator euid, not the caller's real or current UID. */
+		if(setresuid(cross_uid?0:1003,cross_uid?1003:0,0))_exit(2);
+		second=test_reuse_socket(peer_family,type,next_options,pattern==1);
+		if(second<0||seteuid(0))_exit(3);
+		errno=0;
+		r=bind(second,(struct sockaddr*)&peer,peer_length);
+		error=errno;
+		if(state>=3){
+			if(r)_exit(4);
+			if(state==3){
+				if(listen(first,1))_exit(4);
+			}else{
+				/* Deliberately reject Linux's cached permission after old REUSEPORT is cleared. */
+				int zero=0,option=first_options==1?SO_REUSEADDR:SO_REUSEPORT;
+				if(setsockopt(state==4?first:second,SOL_SOCKET,option,&zero,sizeof(zero)))_exit(5);
+			}
+			errno=0;
+			r=listen(second,1);
+			error=errno;
+			close(first);
+		}
+		if(!r&&allowed&&state==1)r=listen(second,1),error=errno;
+		close(second);
+		_exit(allowed?r!=0:!(r<0&&error==EADDRINUSE));
+	}
+	if(pid<0){
+		check(false,what);
+		goto out;
+	}
+	do waited=waitpid(pid,&status,0);while(waited<0&&errno==EINTR);
+	check(waited==pid&&WIFEXITED(status)&&WEXITSTATUS(status)==0,what);
+	if(waited==pid&&status)printf("reuse child status: %d\n",status);
+	out:
+	if(first>=0)close(first);
+}
+
+static void test_inet_reuse_owners(void){
+	for(int pattern=0;pattern<4;pattern++){
+		for(int state=0;state<3;state++)
+			for(int first=0;first<4;first++)
+				for(int next=0;next<4;next++)
+					for(int cross_uid=0;cross_uid<2;cross_uid++)
+						test_inet_reuse_case(pattern,state,first,next,cross_uid);
+		for(int options=1;options<=3;options+=2)
+			for(int cross_uid=0;cross_uid<2;cross_uid++)
+				test_inet_reuse_case(pattern,3,options,options,cross_uid);
+		for(int state=4;state<=5;state++)
+			for(int options=1;options<=2;options++)
+				for(int cross_uid=0;cross_uid<(options==1?2:1);cross_uid++)
+					test_inet_reuse_case(pattern,state,options,options,cross_uid);
+	}
+}
+
+static int test_tcp_retired_reuseport(int pattern,bool time_wait,bool orphan,bool cross_uid){
+	struct sockaddr_storage local={0},peer;
+	struct sockaddr_in*ipv4=(struct sockaddr_in*)&local;
+	struct sockaddr_in6*ipv6=(struct sockaddr_in6*)&local;
+	struct tcp_info info;
+	struct pollfd ready;
+	int family=pattern?AF_INET6:AF_INET,peer_family=pattern<2?family:AF_INET;
+	socklen_t length=family==AF_INET?sizeof(*ipv4):sizeof(*ipv6),peer_length;
+	int listener=-1,client=-1,accepted=-1,rebind=-1,error=0,result=1,r;
+	bool reached=false,allowed=time_wait||!cross_uid;
+
+	if(seteuid(1003))goto out;
+	if(family==AF_INET){
+		ipv4->sin_family=AF_INET;
+		ipv4->sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+	}else{
+		ipv6->sin6_family=AF_INET6;
+		inet_pton(AF_INET6,pattern==1?"::1":pattern==2?"::":
+			"::ffff:127.0.0.1",&ipv6->sin6_addr);
+	}
+	listener=test_reuse_socket(family,SOCK_STREAM,2,pattern==1);
+	if(listener<0||bind(listener,(struct sockaddr*)&local,length)||
+	   listen(listener,1)||getsockname(listener,(struct sockaddr*)&local,&length))goto out;
+	peer=local;
+	peer_length=length;
+	if(peer_family!=family){
+		struct sockaddr_in*target=(struct sockaddr_in*)&peer;
+		memzero(&peer,sizeof(peer));
+		target->sin_family=AF_INET;
+		target->sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+		target->sin_port=ipv6->sin6_port;
+		peer_length=sizeof(*target);
+	}
+	client=socket(peer_family,SOCK_STREAM|SOCK_NONBLOCK,IPPROTO_TCP);
+	if(client<0)goto out;
+	r=connect(client,(struct sockaddr*)&peer,peer_length);
+	if(r&&(errno!=EINPROGRESS||!test_socket_wait_ready(client,POLLOUT,NETWORK_LOCAL_TIMEOUT_MS)))goto out;
+	length=sizeof(error);
+	if(getsockopt(client,SOL_SOCKET,SO_ERROR,&error,&length)||error)goto out;
+	ready=(struct pollfd){.fd=listener,.events=POLLIN};
+	if(test_wait_poll(&ready,1,-1)==1&&(ready.revents&POLLIN))
+		accepted=accept4(listener,NULL,NULL,SOCK_NONBLOCK);
+	if(accepted<0||shutdown(accepted,SHUT_WR)||!test_socket_recv_eof(client))goto out;
+	if(!time_wait){
+		int linger2=120;
+		if(setsockopt(accepted,SOL_TCP,TCP_LINGER2,&linger2,sizeof(linger2)))goto out;
+	}
+	if(time_wait){
+		if(close(client))goto out;
+		client=-1;
+	}
+	test_wait_while(!reached){
+		length=sizeof(info);
+		if(getsockopt(accepted,SOL_TCP,TCP_INFO,&info,&length))break;
+		reached=info.tcpi_state==(time_wait?TCP_TIME_WAIT:TCP_FIN_WAIT2);
+		if(!reached)usleep(1000);
+	}
+	if(!reached)goto out;
+	close(listener);listener=-1;
+	if(orphan){close(accepted);accepted=-1;}
+	if(seteuid(0)||seteuid(cross_uid?1004:1003))goto out;
+	rebind=test_reuse_socket(peer_family,SOCK_STREAM,2,pattern==1);
+	if(rebind<0||seteuid(0))goto out;
+	errno=0;
+	r=bind(rebind,(struct sockaddr*)&peer,peer_length);
+	error=errno;
+	result=allowed?r!=0:!(r<0&&error==EADDRINUSE);
+	out:
+	if(seteuid(0))return 2;
+	if(rebind>=0)close(rebind);
+	if(accepted>=0)close(accepted);
+	if(client>=0)close(client);
+	if(listener>=0)close(listener);
+	return result;
+}
+
+static void test_tcp_reuseport_retired(void){
+	for(int pattern=0;pattern<4;pattern++)
+		for(int time_wait=0;time_wait<2;time_wait++)
+			for(int orphan=0;orphan<2;orphan++)
+				for(int cross_uid=0;cross_uid<2;cross_uid++){
+					int status=0;
+					pid_t pid=fork(),waited;
+					char what[144];
+					if(pid==0)_exit(test_tcp_retired_reuseport(pattern,time_wait,orphan,cross_uid));
+					do waited=pid>0?waitpid(pid,&status,0):-1;while(waited<0&&errno==EINTR);
+					snprintf(what,sizeof(what),"reuseport %s %s %s %s creator euid %s",
+						pattern==0?"IPv4":pattern==1?"IPv6":pattern==2?"dual-stack":"mapped",
+						time_wait?"TIME_WAIT":"FIN_WAIT2",orphan?"orphan":"owned",
+						cross_uid?"different":"same",time_wait||!cross_uid?"allows sharing":"rejects sharing");
+					check(pid>0&&waited==pid&&WIFEXITED(status)&&!WEXITSTATUS(status),what);
+				}
+}
+
+static int test_udp_reuse_groups_case(int family,int mode,bool reverse){
+	struct sockaddr_storage address={0};
+	socklen_t length=family==AF_INET?sizeof(struct sockaddr_in):sizeof(struct sockaddr_in6);
+	int receiver[3]={-1,-1,-1},counts[3]={0},number=mode==2||mode==4?3:2,result=1;
+	int order[3]={0,1,2};
+	if(family==AF_INET){
+		struct sockaddr_in*local=(struct sockaddr_in*)&address;
+		local->sin_family=family;local->sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+	}else{
+		struct sockaddr_in6*local=(struct sockaddr_in6*)&address;
+		local->sin6_family=family;local->sin6_addr.s6_addr[15]=1;
+	}
+	if(reverse)for(int i=0;i<number;i++)order[i]=number-1-i;
+	for(int i=0;i<number;i++){
+		int index=order[i];
+		if(seteuid((mode==1||mode==2)&&index==1?1004:1003))goto out;
+		receiver[index]=test_reuse_socket(family,SOCK_DGRAM,mode==3?1:3,true);
+		if(receiver[index]<0||bind(receiver[index],(struct sockaddr*)&address,length)||
+		   getsockname(receiver[index],(struct sockaddr*)&address,&length)||seteuid(0))goto out;
+	}
+	if(mode==3){
+		int one=1,zero=0;
+		for(int i=0;i<number;i++)if(setsockopt(receiver[i],SOL_SOCKET,SO_REUSEPORT,&one,sizeof(one)))goto out;
+		if(setsockopt(receiver[0],SOL_SOCKET,SO_REUSEPORT,&zero,sizeof(zero))||
+		   setsockopt(receiver[0],SOL_SOCKET,SO_REUSEPORT,&one,sizeof(one)))goto out;
+	}
+	if(mode==4){close(receiver[order[0]]);receiver[order[0]]=-1;}
+	for(int flow=0;flow<64;flow++){
+		struct pollfd ready[3];
+		char byte=(char)flow,received=0;
+		int sender=socket(family,SOCK_DGRAM,IPPROTO_UDP),selected=0;
+		if(sender<0)goto out;
+		ssize_t sent=sendto(sender,&byte,1,0,(struct sockaddr*)&address,length);
+		close(sender);
+		if(sent!=1)goto out;
+		for(int i=0;i<number;i++)ready[i]=(struct pollfd){.fd=receiver[i],.events=POLLIN};
+		if(poll(ready,number,NETWORK_LOCAL_TIMEOUT_MS)!=1)goto out;
+		for(int i=0;i<number;i++)if(ready[i].revents&POLLIN){
+			if(recv(receiver[i],&received,1,0)!=1||received!=byte)goto out;
+			counts[i]++;selected++;
+		}
+		if(selected!=1)goto out;
+	}
+	if(mode==0)result=!(counts[0]>0&&counts[1]>0);
+	else if(mode==3)result=counts[order[number-1]]!=64;
+	else if(mode==1){
+		int selected=family==AF_INET?order[number-1]:order[0];
+		result=counts[selected]!=64;
+	}else if(mode==2)result=!(counts[0]>0&&counts[2]>0&&!counts[1]);
+	else result=!(counts[order[0]]==0&&counts[order[1]]>0&&counts[order[2]]>0);
+	printf("UDP group family=%d mode=%d reverse=%d received=%d/%d/%d\n",
+		family,mode,reverse,counts[0],counts[1],counts[2]);
+	out:
+	if(seteuid(0))return 2;
+	for(int i=0;i<3;i++)if(receiver[i]>=0)close(receiver[i]);
+	return result;
+}
+
+static void test_udp_reuse_groups(void){
+	for(int family=AF_INET;family<=AF_INET6;family+=AF_INET6-AF_INET)
+		for(int mode=0;mode<5;mode++)
+			for(int reverse=0;reverse<2;reverse++){
+				int status=0;
+				pid_t pid=fork(),waited;
+				char what[128];
+				if(pid==0)_exit(test_udp_reuse_groups_case(family,mode,reverse));
+				do waited=pid>0?waitpid(pid,&status,0):-1;while(waited<0&&errno==EINTR);
+				snprintf(what,sizeof(what),"UDP %s %s groups %s bind order preserve UID delivery",
+					family==AF_INET?"IPv4":"IPv6",mode==0?"same-UID":mode==1?"different-UID":
+					mode==2?"interleaved-UID":mode==3?"post-bind-options":"released-member",
+					reverse?"reverse":"forward");
+				check(pid>0&&waited==pid&&WIFEXITED(status)&&!WEXITSTATUS(status),what);
+			}
 }
 
 /*
@@ -12241,6 +12540,9 @@ int main(int argc,char**argv){
 	test_inet_socket_option_abi();
 		test_tcp_fin_wait_rebind();
 		test_privileged_ports_and_reuse();
+		test_inet_reuse_owners();
+		test_tcp_reuseport_retired();
+		test_udp_reuse_groups();
 		test_tcp_time_wait_rebind();
 		test_inet_message_flags_and_names();
 		test_tcp_reuseport_distribution();
@@ -12295,6 +12597,10 @@ int main(int argc,char**argv){
 			{"ext",test_ext_filesystems},
 			{"procctl",test_procctl},{"pdeath-many",test_pdeath_many},
 			{"tcp-reuse",test_tcp_fin_wait_rebind},
+			{"tcp-accept-binding",test_tcp_accept_reservation_and_binding},
+			{"inet-reuse",test_inet_reuse_owners},
+			{"tcp-reuseport-retired",test_tcp_reuseport_retired},
+			{"udp-reuse-groups",test_udp_reuse_groups},
 			{"console",test_console},{"links",test_links},
 			{"syscall-linux",test_syscall_linux},
 			{"ipcbus",test_ipcbus},{"cgroup",test_cgroup},{"threads",test_threads},
@@ -12353,6 +12659,9 @@ int main(int argc,char**argv){
 	RUN_TEST(test_inet_socket_option_abi);
 	RUN_TEST(test_tcp_fin_wait_rebind);
 	RUN_TEST(test_privileged_ports_and_reuse);
+	RUN_TEST(test_inet_reuse_owners);
+	RUN_TEST(test_tcp_reuseport_retired);
+	RUN_TEST(test_udp_reuse_groups);
 	RUN_TEST(test_tcp_time_wait_rebind);
 	RUN_TEST(test_inet_message_flags_and_names);
 	RUN_TEST(test_tcp_reuseport_distribution);

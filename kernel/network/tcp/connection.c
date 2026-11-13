@@ -289,6 +289,7 @@ int tcp_passive_open(
 	child->notsent_lowat=listener->notsent_lowat;
 	child->defer_accept_retries=listener->defer_accept_retries;
 	child->bound_ifindex=tcp_owner_ifindex(listener)?:listener->bound_ifindex;
+	child->bind_ifindex=listener->bind_ifindex;
 	child->path_mss=path_mss;
 	child->user_mss=user_mss;
 	child->local_mss=user_mss?MIN(user_mss,path_mss):path_mss;
@@ -302,6 +303,8 @@ int tcp_passive_open(
 	child->flow.output_options=true;
 	child->reuse_address=listener->reuse_address;
 	child->reuse_port=listener->reuse_port;
+	child->creator_uid=listener->creator_uid;
+	child->bind_id=listener->bind_id;
 	child->dont_route=listener->dont_route;
 	child->nodelay=listener->nodelay;
 	child->thin_lto=listener->thin_lto;

@@ -172,6 +172,8 @@ struct tcp_endpoint{
 #ifdef CONFIG_FULL_SELFTEST
 	void(*test_linger_wait)(tcp_endpoint*,void*);
 	void*test_linger_data;
+	uint16_t test_ephemeral_first;
+	uint16_t test_ephemeral_attempts;
 #endif
 	wait_queue read_wait;
 	wait_queue write_wait;
@@ -186,9 +188,12 @@ struct tcp_endpoint{
 	tcp_endpoint*table_next;
 	tcp_endpoint*listener;
 	socket*owner;
+	uid_t creator_uid;
+	uint64_t bind_id;
 	inet_flow flow;
 	inet_address bind_address;
 	sa_family_t family;
+	uint32_t bind_ifindex;
 	uint32_t bound_ifindex;
 	uint32_t iss;
 	uint32_t irs;
@@ -467,12 +472,12 @@ extern bool tcp_table_detach_locked(tcp_endpoint*endpoint);
 extern void tcp_table_insert_locked(tcp_endpoint*endpoint);
 extern void tcp_table_remove(tcp_endpoint*endpoint);
 extern bool tcp_bind_conflict_locked(
-	tcp_endpoint*endpoint,const inet_address*address,in_port_t port,
-	uint32_t ifindex
+	const tcp_endpoint*endpoint,const inet_address*address,in_port_t port,
+	uint32_t ifindex,bool allow_reuse
 );
 extern int tcp_bind_port_locked(
 	tcp_endpoint*endpoint,const inet_address*address,in_port_t requested,
-	uint32_t ifindex
+	uint32_t ifindex,bool allow_reuse
 );
 extern int tcp_autobind(tcp_endpoint*endpoint,uint32_t ifindex);
 extern uint32_t tcp_new_isn(const inet_flow*flow);

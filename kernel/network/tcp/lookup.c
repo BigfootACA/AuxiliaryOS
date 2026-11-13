@@ -31,22 +31,8 @@ bool tcp_tuple_conflict_locked(const tcp_endpoint*endpoint,const inet_flow*flow,
 
 /* tcp_table_lock and endpoint->lock are held by the caller. */
 bool tcp_listener_ifindex_conflict_locked(const tcp_endpoint*endpoint,uint32_t ifindex){
-	for(tcp_endpoint*other=tcp_table[tcp_port_hash(endpoint->flow.local.port)];other;other=other->table_next){
-		uint32_t other_ifindex;
-		bool conflict=false;
-		if(other==endpoint)continue;
-		spinlock_lock(&other->lock);
-		if(
-			other->registered&&!other->closed&&other->state==TCP_LISTEN&&other->flow.local.port==endpoint->flow.local.port&&
-			tcp_binding_overlap(&other->bind_address,other->v6_only,&endpoint->bind_address,endpoint->v6_only)&&
-			tcp_endpoint_ifindex_locked(other,&other_ifindex)==0&&(!ifindex||!other_ifindex||ifindex==other_ifindex)&&
-			!(endpoint->reuse_port&&other->reuse_port&&endpoint->owner&&other->owner&&
-			endpoint->owner->creator_uid==other->owner->creator_uid)
-		)conflict=true;
-		spinlock_unlock(&other->lock);
-		if(conflict)return true;
-	}
-	return false;
+	return tcp_bind_conflict_locked(endpoint,&endpoint->bind_address,
+		endpoint->flow.local.port,ifindex,true);
 }
 
 bool tcp_listener_conflict_locked(const tcp_endpoint*endpoint){

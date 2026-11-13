@@ -165,25 +165,27 @@ int tcp_connect(socket*sock,const socket_address*address,int flags){
 
 int tcp_listen(socket*sock,int backlog){
 	tcp_endpoint*endpoint=sock?sock->private:NULL;
-	uint32_t ifindex;
+	uint32_t ifindex,effective;
 	int r=0;
 	if(unlikely(!endpoint))RET(EINVAL);
 	CHKRET(mutex_lock(&endpoint->state_lock));
 	ifindex=__atomic_load_n(&sock->bound_ifindex,__ATOMIC_ACQUIRE);
-	if((r=tcp_autobind(endpoint,ifindex))!=0)goto done;
 	spinlock_lock(&tcp_table_lock);
 	spinlock_lock(&endpoint->lock);
 	if(endpoint->closed)r=EBADF;
 	else if(endpoint->state!=TCP_CLOSE&&endpoint->state!=TCP_LISTEN)r=EINVAL;
-	else if(endpoint->state!=TCP_LISTEN&&tcp_listener_conflict_locked(endpoint))r=EADDRINUSE;
-	else{
+	else if((r=tcp_ifindex_merge(ifindex,endpoint->bound_ifindex,&effective))==0){
+		if(!endpoint->bound)r=tcp_bind_port_locked(
+			endpoint,&endpoint->bind_address,0,effective,false);
+		if(!r&&endpoint->state!=TCP_LISTEN&&tcp_listener_conflict_locked(endpoint))r=EADDRINUSE;
+	}
+	if(!r){
 		endpoint->backlog=(unsigned)MIN(backlog>0?backlog:1,(int)TCP_BACKLOG_MAX);
 		endpoint->state=TCP_LISTEN;
 		tcp_owner_state_locked(endpoint,SOCKET_UNCONNECTED);
 	}
 	spinlock_unlock(&endpoint->lock);
 	spinlock_unlock(&tcp_table_lock);
-	done:
 	mutex_unlock(&endpoint->state_lock);
 	if(r)return SETERR(r);
 	return 0;
@@ -233,6 +235,7 @@ int tcp_accept(socket*sock,socket*accepted,int flags,socket_address*peer){
 	listener_reference=child->listener;
 	child->listener=NULL;
 	child->owner=accepted;
+	child->creator_uid=accepted->creator_uid;
 	accepted->private=child;
 	accepted->protocol=IPPROTO_TCP;
 	bound_ifindex=child->bound_ifindex;

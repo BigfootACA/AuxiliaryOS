@@ -251,6 +251,7 @@ int tcp_release(socket*sock){
 	if (linger_on && linger_timeout && !fin_error && need_fin)
 		(void)mutex_lock_uninterruptible(&endpoint->send_lock);
 	spinlock_lock(&endpoint->lock);
+	/* Keep creator_uid after detaching the socket for REUSEPORT checks. */
 	endpoint->owner=NULL;
 	receive=endpoint->receive;
 	endpoint->receive=(list_queue)list_queue_initiator;

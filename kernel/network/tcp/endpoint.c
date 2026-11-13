@@ -1,6 +1,8 @@
 #include "tcp-private.h"
 #include<kernel/net/random.h>
 
+static uint64_t tcp_next_bind_id;
+
 bool tcp_binding_overlap(
 	const inet_address*first,bool first_v6_only,
 	const inet_address*second,bool second_v6_only
@@ -147,6 +149,8 @@ tcp_endpoint*tcp_endpoint_new(socket*owner,sa_family_t family){
 	endpoint->syn_queue=(list_queue)list_queue_initiator;
 	endpoint->accept_queue=(list_queue)list_queue_initiator;
 	endpoint->owner=owner;
+	endpoint->creator_uid=owner?owner->creator_uid:0;
+	endpoint->bind_id=__atomic_add_fetch(&tcp_next_bind_id,1,__ATOMIC_RELAXED);
 	endpoint->family=family;
 	endpoint->bind_address.family=family;
 	endpoint->flow.local.address=endpoint->bind_address;
@@ -267,8 +271,8 @@ void tcp_table_remove(tcp_endpoint*endpoint){
 }
 
 bool tcp_bind_conflict_locked(
-	tcp_endpoint*endpoint,const inet_address*address,in_port_t port,
-	uint32_t ifindex
+	const tcp_endpoint*endpoint,const inet_address*address,in_port_t port,
+	uint32_t ifindex,bool allow_reuse
 ){
 	tcp_endpoint*other;
 	for(other=tcp_table[tcp_port_hash(port)];other;other=other->table_next){
@@ -277,20 +281,16 @@ bool tcp_bind_conflict_locked(
 		bool overlaps;
 		if(other==endpoint)continue;
 		spinlock_lock(&other->lock);
-		overlaps=tcp_binding_overlap(address,endpoint->v6_only,&other->bind_address,other->v6_only);
-		bool reuse=(endpoint->reuse_port&&other->reuse_port)||
-			(endpoint->reuse_address&&other->reuse_address&&
-			endpoint->state!=TCP_LISTEN&&other->state!=TCP_LISTEN);
-		/*
-		 * Released connections have no user to protect, including before
-		 * TIME_WAIT. Owned endpoints still require the same user.
-		 */
-		if(reuse){
-			if(other->owner)reuse=endpoint->owner&&
-				endpoint->owner->creator_uid==
-				other->owner->creator_uid;
-			else reuse=other->state!=TCP_LISTEN;
+		/* Passive children share their listener's original bind reservation. */
+		if(endpoint->state==TCP_LISTEN&&endpoint->bind_id==other->bind_id){
+			spinlock_unlock(&other->lock);
+			continue;
 		}
+		overlaps=tcp_binding_overlap(address,endpoint->v6_only,&other->bind_address,other->v6_only);
+		bool reuse_port=endpoint->reuse_port&&other->reuse_port&&
+			(other->state==TCP_TIME_WAIT||endpoint->creator_uid==other->creator_uid);
+		bool reuse=allow_reuse&&(reuse_port||(endpoint->reuse_address&&
+			other->reuse_address&&other->state!=TCP_LISTEN));
 		if(
 			tcp_endpoint_ifindex_locked(other,&other_ifindex)==0&&other->bound&&!other->closed&&other->flow.local.port==port&&overlaps&&
 			(!ifindex||!other_ifindex||ifindex==other_ifindex)&&!reuse
@@ -304,7 +304,7 @@ bool tcp_bind_conflict_locked(
 /* tcp_table_lock and endpoint->lock are held by the caller. */
 int tcp_bind_port_locked(
 	tcp_endpoint*endpoint,const inet_address*address,in_port_t requested,
-	uint32_t ifindex
+	uint32_t ifindex,bool allow_reuse
 ){
 	in_port_t port=requested;
 	unsigned attempts=1;
@@ -314,11 +314,15 @@ int tcp_bind_port_locked(
 		attempts=TCP_EPHEMERAL_LAST-TCP_EPHEMERAL_FIRST+1U;
 		candidate = net_random_range(TCP_EPHEMERAL_FIRST,
 					     TCP_EPHEMERAL_LAST);
+#ifdef CONFIG_FULL_SELFTEST
+		if(endpoint->test_ephemeral_first)candidate=endpoint->test_ephemeral_first;
+		if(endpoint->test_ephemeral_attempts)attempts=endpoint->test_ephemeral_attempts;
+#endif
 	}
 	while(attempts--){
 		if (!port)
 			port = htons(candidate);
-		if(!tcp_bind_conflict_locked(endpoint,address,port,ifindex))break;
+		if(!tcp_bind_conflict_locked(endpoint,address,port,ifindex,allow_reuse&&requested))break;
 		if(requested)RET(EADDRINUSE);
 		port=0;
 		if (candidate == TCP_EPHEMERAL_LAST)
@@ -346,7 +350,7 @@ int tcp_autobind(tcp_endpoint*endpoint,uint32_t ifindex){
 	else if((r=tcp_ifindex_merge(
 		ifindex,endpoint->bound_ifindex,&effective
 	))==0&&!endpoint->bound)r=tcp_bind_port_locked(
-		endpoint,&endpoint->bind_address,0,effective
+		endpoint,&endpoint->bind_address,0,effective,true
 	);
 	spinlock_unlock(&endpoint->lock);
 	spinlock_unlock(&tcp_table_lock);

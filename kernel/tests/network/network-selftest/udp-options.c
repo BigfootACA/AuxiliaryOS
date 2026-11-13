@@ -10,12 +10,73 @@
 #include<kernel/net/socket.h>
 #include<kernel/net/udp.h>
 #include"network-selftest-private.h"
+#include"../../../network/udp/udp-private.h"
+
+#ifdef CONFIG_FULL_SELFTEST
+static int udp_autoport_test(void){
+	int failed=0,one=1;
+	socket_buffer option={.address=(uintn_t)&one,.length=sizeof(one)};
+	#define check(condition,message) NETWORK_SELFTEST_CHECK(failed,condition,message)
+	for(int family=AF_INET;family<=AF_INET6;family+=AF_INET6-AF_INET)
+		for(int reuse=1;reuse<=3;reuse++)
+		for(int different=0;different<2;different++)
+		for(int exhausted=0;exhausted<2;exhausted++)
+		for(int mode=0;mode<3;mode++){
+			file*old=NULL,*fresh=NULL;
+			socket_address address={0};
+			struct sockaddr_in ipv4={.sin_family=AF_INET};
+			struct sockaddr_in6 ipv6={.sin6_family=AF_INET6};
+			address.length=family==AF_INET?sizeof(ipv4):sizeof(ipv6);
+			memcpy(address.data,family==AF_INET?(void*)&ipv4:(void*)&ipv6,address.length);
+			check(!socket_create_file(family,SOCK_DGRAM,IPPROTO_UDP,&old)&&
+				!socket_create_file(family,SOCK_DGRAM,IPPROTO_UDP,&fresh),"create UDP automatic-port fixture");
+			if(!old||!fresh)goto next;
+			for(int bit=1;bit<=2;bit++)if(reuse&bit){
+				int name=bit==1?SO_REUSEADDR:SO_REUSEPORT;
+				check(!socket_setsockopt(socket_from_file(old),SOL_SOCKET,name,&option)&&
+					!socket_setsockopt(socket_from_file(fresh),SOL_SOCKET,name,&option),"set UDP automatic-port reuse options");
+			}
+			if(socket_bind(socket_from_file(old),&address)){check(false,"reserve UDP candidate");goto next;}
+			udp_endpoint*occupied=socket_from_file(old)->private,*candidate=socket_from_file(fresh)->private;
+			socket_from_file(old)->creator_uid=1003;
+			socket_from_file(fresh)->creator_uid=different?1004:1003;
+			candidate->test_ephemeral_first=ntohs(occupied->flow.local.port);
+			candidate->test_ephemeral_attempts=exhausted?1:0;
+			int result;
+			if(mode==0)result=socket_bind(socket_from_file(fresh),&address);
+			else{
+				if(family==AF_INET){ipv4.sin_addr.s_addr=htonl(INADDR_LOOPBACK);ipv4.sin_port=htons(9);}
+				else{ipv6.sin6_addr.s6_addr[15]=1;ipv6.sin6_port=htons(9);}
+				memcpy(address.data,family==AF_INET?(void*)&ipv4:(void*)&ipv6,address.length);
+				if(mode==1)result=socket_connect(socket_from_file(fresh),&address,0);
+				else{
+					char byte='x';
+					size_t sent=0;
+					socket_iovec iov={.base=(uintn_t)&byte,.length=1};
+					socket_message msg={.iov=&iov,.iov_count=1,.length=1,.has_name=true,.name=address};
+					result=socket_sendmsg(socket_from_file(fresh),&msg,&sent);
+				}
+			}
+			/* Autoport never shares, deliberately stricter than Linux UDP REUSEADDR. */
+			check(exhausted?result==EADDRINUSE&&!candidate->bound:
+				!result&&candidate->flow.local.port&&candidate->flow.local.port!=occupied->flow.local.port,
+				"automatic UDP bind, connect and send skip a reusable occupied candidate");
+			next:
+			file_unref(fresh);file_unref(old);
+		}
+	#undef check
+	return failed?EIO:0;
+}
+#endif
 
 int network_selftest_udp_options(void){
 	file*ipv6=NULL,*ipv4=NULL;
 	socket_buffer option;
 	socklen_t length;
 	int value=0,failed=0;
+#ifdef CONFIG_FULL_SELFTEST
+	if(udp_autoport_test())failed++;
+#endif
 	#define check(condition,message) NETWORK_SELFTEST_CHECK(failed,condition,message)
 	check(
 		socket_create_file(AF_INET6,SOCK_DGRAM|SOCK_NONBLOCK,0,&ipv6)==0,

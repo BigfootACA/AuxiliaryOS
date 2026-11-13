@@ -138,7 +138,8 @@ int udp_receive(const inet_packet_info*info,const void*payload,size_t length){
 	size_t udp_length,data_length,count=0,best_count=0,target=0;
 	uint16_t checksum;
 	int best_score=-1,score,r;
-	bool fanout,best_reuse_port=true,selected_heap=false,zero_checksum;
+	uint64_t best_group=0;
+	bool fanout,selected_heap=false,zero_checksum;
 	if(unlikely(!info||!payload||length<sizeof(header)))RET(EINVAL);
 	memcpy(&header,payload,sizeof(header));
 	udp_length=ntohs(header.len);
@@ -179,15 +180,15 @@ int udp_receive(const inet_packet_info*info,const void*payload,size_t length){
 				best=endpoint;
 				best_score=score;
 				best_count=1;
-				best_reuse_port=endpoint->reuse_port;
-			}else if(score==best_score){
+				best_group=endpoint->reuse_port&&!endpoint->connected?endpoint->reuse_group:0;
+			}else if(score==best_score&&best_group&&
+			   !endpoint->connected&&endpoint->reuse_group==best_group){
 				best_count++;
-				best_reuse_port&=endpoint->reuse_port;
 			}
 		}
 		spinlock_unlock(&endpoint->lock);
 	}
-	if(best&&best_count>1&&best_reuse_port){
+	if(best&&best_count>1&&best_group){
 		target=udp_flow_hash(&flow,info->ifindex)%best_count;
 		best=NULL;
 		count=0;
@@ -197,8 +198,9 @@ int udp_receive(const inet_packet_info*info,const void*payload,size_t length){
 				endpoint,&flow,info->dev,false
 			);
 			if(score>=0&&zero_checksum&&!endpoint->no_check6_rx)score=-1;
+			bool member=!endpoint->connected&&endpoint->reuse_group==best_group;
 			spinlock_unlock(&endpoint->lock);
-			if(score==best_score&&count++==target){
+			if(member&&score==best_score&&count++==target){
 				best=endpoint;
 				break;
 			}

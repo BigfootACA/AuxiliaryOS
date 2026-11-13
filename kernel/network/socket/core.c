@@ -116,6 +116,10 @@ static socket*socket_alloc(int domain,int type,int protocol,bool create){
 	sock->protocol=protocol;
 	sock->state=SOCKET_UNCONNECTED;
 	sock->receive_lowat=1;
+	if(task_current()){
+		sock->creator_pid=task_current()->tgid;
+		sock->creator_uid=task_current()->euid;
+	}
 	if(!create)return sock;
 	r=family->create(sock,protocol);
 	if(unlikely(r!=0||!sock->ops)){
@@ -396,10 +400,6 @@ int socket_create_file(int domain,int type,int protocol,file**out){
 	if((r=socket_type_flags(type,&kind,&flags))!=0)return r;
 	sock=socket_alloc(domain,kind,protocol,true);
 	if(unlikely(!sock))return errno?:ENOMEM;
-	if(task_current()){
-		sock->creator_pid=task_current()->tgid;
-		sock->creator_uid=task_current()->euid;
-	}
 	fo=socket_file_alloc(sock,flags);
 	if(unlikely(!fo)){
 		r=errno?:ENOMEM;

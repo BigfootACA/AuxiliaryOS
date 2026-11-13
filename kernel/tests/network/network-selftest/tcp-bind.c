@@ -3,6 +3,202 @@
 #undef TAG
 #define TAG "network-selftest"
 #include"network-selftest-private.h"
+#include<kernel/net/ipv4.h>
+#include<kernel/net/ipv6.h>
+#include<kernel/net/netdevice.h>
+
+static int tcp_bind_test_xmit(net_device*dev,const void*packet,size_t length){
+	(void)dev;(void)packet;(void)length;
+	return 0;
+}
+
+static int tcp_bind_device_test(void){
+	/* Scope/address changes intentionally enforce stronger constraints than Linux. */
+	static const net_device_ops ops={.start_xmit=tcp_bind_test_xmit};
+	net_device*first=netdev_alloc(0,"reuseif0",&ops),*second=netdev_alloc(0,"reuseif1",&ops);
+	bool registered_first=false,registered_second=false;
+	int failed=0,one=1;
+	socket_buffer option={.address=(uintn_t)&one,.length=sizeof(one)};
+	#define check(condition,message) NETWORK_SELFTEST_CHECK(failed,condition,message)
+	if(!first||!second)goto out;
+	registered_first=netdev_register(first)==0;
+	registered_second=netdev_register(second)==0;
+	if(!registered_first||!registered_second){check(false,"register TCP interface-binding fixtures");goto out;}
+	check(!ipv4_address_add(first,htonl(0xc0000264),htonl(0xffffff00),htonl(0xc00002ff)),
+		"configure a local address owned only by the first TCP test interface");
+	struct in6_addr link={.s6_addr={0xfe,0x80,0,0,0,0,0,0,0,0,0,0,0,0,0,1}};
+	check(!ipv6_address_add(first,&link,64,0),"configure a scoped IPv6 interface fixture");
+	for(int listening=0;listening<2;listening++){
+		file*bound=NULL;
+		struct sockaddr_in local={.sin_family=AF_INET,.sin_addr={.s_addr=htonl(0xc0000264)}};
+		socket_address address={.length=sizeof(local)};
+		memcpy(address.data,&local,sizeof(local));
+		if(socket_create_file(AF_INET,SOCK_STREAM,0,&bound))continue;
+		socket*sock=socket_from_file(bound);
+		check(!socket_bind(sock,&address)&&(!listening||!socket_listen(sock,1)),"bind the interface-local TCP endpoint");
+		check(tcp_set_bound_ifindex(sock,second->ifindex)==EADDRNOTAVAIL&&
+			!sock->bound_ifindex,"TCP rejects moving a bound local address onto another interface");
+		file_unref(bound);
+	}
+	{
+		file*bound=NULL;
+		struct sockaddr_in6 local={.sin6_family=AF_INET6,.sin6_addr=link,.sin6_scope_id=first->ifindex};
+		socket_address address={.length=sizeof(local)};
+		memcpy(address.data,&local,sizeof(local));
+		if(!socket_create_file(AF_INET6,SOCK_STREAM,0,&bound)){
+			socket*sock=socket_from_file(bound);
+			check(!socket_bind(sock,&address),"bind TCP using an IPv6 scope ID");
+			check(tcp_set_bound_ifindex(sock,second->ifindex)==EINVAL,
+				"TCP device changes reject a conflicting IPv6 bind scope");
+			check(!tcp_set_bound_ifindex(sock,0)&&
+				((tcp_endpoint*)sock->private)->bound_ifindex==first->ifindex,
+				"clearing the TCP socket device preserves the bind-time IPv6 scope");
+		}
+		file_unref(bound);
+	}
+	for(int options=0;options<3;options++)
+	for(int listening=0;listening<2;listening++){
+		file*old=NULL,*fresh=NULL;
+		struct sockaddr_in local={.sin_family=AF_INET};
+		socket_address address={.length=sizeof(local)};
+		memcpy(address.data,&local,sizeof(local));
+		if(socket_create_file(AF_INET,SOCK_STREAM,0,&old)||socket_create_file(AF_INET,SOCK_STREAM,0,&fresh))goto next;
+		socket*owner=socket_from_file(old),*candidate=socket_from_file(fresh);
+		tcp_endpoint*endpoint=owner->private,*new_endpoint=candidate->private;
+		endpoint->creator_uid=owner->creator_uid=1003;
+		new_endpoint->creator_uid=candidate->creator_uid=1004;
+		if(options){
+			int name=options==1?SO_REUSEADDR:SO_REUSEPORT;
+			check(!socket_setsockopt(owner,SOL_SOCKET,name,&option)&&
+				!socket_setsockopt(candidate,SOL_SOCKET,name,&option),"configure cross-UID device-expansion reuse options");
+		}
+		check(!tcp_set_bound_ifindex(owner,first->ifindex)&&!socket_bind(owner,&address)&&
+			!socket_getname(owner,&address,false)&&!tcp_set_bound_ifindex(candidate,second->ifindex)&&
+			!socket_bind(candidate,&address)&&(!listening||!socket_listen(candidate,1)),
+			"bind different owners on disjoint TCP interfaces");
+		int result=tcp_set_bound_ifindex(candidate,0);
+		check(options==1?!result:result==EADDRINUSE,
+			"clearing a TCP device rechecks competing owners with current reuse rules");
+		next:
+		file_unref(fresh);file_unref(old);
+	}
+	out:
+	if(registered_second)check(!netdev_unregister(second),"remove the second TCP test interface");
+	if(registered_first)check(!netdev_unregister(first),"remove the first TCP test interface");
+	netdev_put(second);netdev_put(first);
+	#undef check
+	return failed?EIO:0;
+}
+
+#ifdef CONFIG_FULL_SELFTEST
+static int tcp_listen_autoport_test(void){
+	int failed=0,one=1;
+	socket_buffer option={.address=(uintn_t)&one,.length=sizeof(one)};
+	#define check(condition,message) NETWORK_SELFTEST_CHECK(failed,condition,message)
+	for(int family=AF_INET;family<=AF_INET6;family+=AF_INET6-AF_INET)
+		for(int reuse=1;reuse<=3;reuse++)
+		for(int different=0;different<2;different++)
+		for(int exhausted=0;exhausted<2;exhausted++)
+		for(int mode=0;mode<3;mode++){
+			file*old=NULL,*fresh=NULL;
+			socket_address address={0},selected={0};
+			struct sockaddr_in ipv4={.sin_family=AF_INET};
+			struct sockaddr_in6 ipv6={.sin6_family=AF_INET6};
+			address.length=family==AF_INET?sizeof(ipv4):sizeof(ipv6);
+			memcpy(address.data,family==AF_INET?(void*)&ipv4:(void*)&ipv6,address.length);
+			check(!socket_create_file(family,SOCK_STREAM,IPPROTO_TCP,&old)&&
+				!socket_create_file(family,SOCK_STREAM,IPPROTO_TCP,&fresh),"create listen automatic-port test sockets");
+			if(!old||!fresh)goto next;
+			for(int bit=1;bit<=2;bit++)if(reuse&bit){
+				int name=bit==1?SO_REUSEADDR:SO_REUSEPORT;
+				check(!socket_setsockopt(socket_from_file(old),SOL_SOCKET,name,&option)&&
+					!socket_setsockopt(socket_from_file(fresh),SOL_SOCKET,name,&option),"set automatic listener reuse options");
+			}
+			check(!socket_bind(socket_from_file(old),&address)&&
+				!socket_getname(socket_from_file(old),&address,false),"reserve the automatic listener's first port candidate");
+			tcp_endpoint*occupied=socket_from_file(old)->private;
+			tcp_endpoint*listener=socket_from_file(fresh)->private;
+			occupied->creator_uid=socket_from_file(old)->creator_uid=1003;
+			listener->creator_uid=socket_from_file(fresh)->creator_uid=different?1004:1003;
+			listener->test_ephemeral_first=ntohs(occupied->flow.local.port);
+			listener->test_ephemeral_attempts=exhausted?1:0;
+			int result;
+			if(mode==0)result=socket_listen(socket_from_file(fresh),1);
+			else if(mode==1){
+				memzero(address.data,address.length);
+				((struct sockaddr*)address.data)->sa_family=family;
+				result=socket_bind(socket_from_file(fresh),&address);
+			}else{
+				if(family==AF_INET){ipv4.sin_addr.s_addr=htonl(INADDR_LOOPBACK);ipv4.sin_port=htons(9);}
+				else{ipv6.sin6_addr.s6_addr[15]=1;ipv6.sin6_port=htons(9);}
+				memcpy(address.data,family==AF_INET?(void*)&ipv4:(void*)&ipv6,address.length);
+				result=socket_connect(socket_from_file(fresh),&address,SOCK_NONBLOCK);
+			}
+			check(exhausted?result==EADDRINUSE&&!listener->bound:
+				(!result||result==EINPROGRESS||result==ECONNREFUSED)&&
+				!socket_getname(socket_from_file(fresh),&selected,false)&&
+				listener->flow.local.port!=occupied->flow.local.port,
+				"automatic TCP bind, connect and listen skip a reusable occupied candidate");
+			if(mode==2)tcp_endpoint_abort(listener,0);
+			next:
+			file_unref(fresh);file_unref(old);
+		}
+	#undef check
+	return failed?EIO:0;
+}
+#endif
+
+static int tcp_reuseport_identity_test(void){
+	static const int states[]={TCP_ESTABLISHED,TCP_FIN_WAIT1,TCP_FIN_WAIT2,
+		TCP_CLOSE_WAIT,TCP_CLOSING,TCP_LAST_ACK,TCP_TIME_WAIT};
+	int failed=0,one=1;
+	socket_buffer option={.address=(uintn_t)&one,.length=sizeof(one)};
+	#define check(condition,message) NETWORK_SELFTEST_CHECK(failed,condition,message)
+	for(int family=AF_INET;family<=AF_INET6;family+=AF_INET6-AF_INET){
+		file*old=NULL,*fresh=NULL;
+		socket_address address={0};
+		struct sockaddr_in ipv4={.sin_family=AF_INET};
+		struct sockaddr_in6 ipv6={.sin6_family=AF_INET6};
+		address.length=family==AF_INET?sizeof(ipv4):sizeof(ipv6);
+		memcpy(address.data,family==AF_INET?(void*)&ipv4:(void*)&ipv6,address.length);
+		check(!socket_create_file(family,SOCK_STREAM,IPPROTO_TCP,&old)&&
+			!socket_create_file(family,SOCK_STREAM,IPPROTO_TCP,&fresh),"create TCP retained-identity test sockets");
+		if(!old||!fresh)goto next;
+		socket*owner=socket_from_file(old),*new_owner=socket_from_file(fresh);
+		if(socket_setsockopt(owner,SOL_SOCKET,SO_REUSEPORT,&option)||
+		   socket_setsockopt(new_owner,SOL_SOCKET,SO_REUSEPORT,&option)||socket_bind(owner,&address)){
+			check(false,"bind the retained-identity fixture");
+			goto next;
+		}
+		tcp_endpoint*retired=owner->private,*candidate=new_owner->private;
+		spinlock_lock(&tcp_table_lock);
+		for(size_t i=0;i<ARRAY_SIZE(states);i++)
+			for(int orphan=0;orphan<2;orphan++)
+				for(int different=0;different<2;different++){
+					spinlock_lock(&retired->lock);
+					retired->state=states[i];
+					retired->creator_uid=owner->creator_uid=1003;
+					retired->owner=orphan?NULL:owner;
+					spinlock_unlock(&retired->lock);
+					spinlock_lock(&candidate->lock);
+					candidate->creator_uid=new_owner->creator_uid=different?1004:1003;
+					bool conflict=tcp_bind_conflict_locked(candidate,&retired->bind_address,
+						retired->flow.local.port,0,true);
+					spinlock_unlock(&candidate->lock);
+					check(conflict==(different&&states[i]!=TCP_TIME_WAIT),
+						"only TCP TIME_WAIT exempts an owned or orphan endpoint's retained UID");
+				}
+		spinlock_lock(&retired->lock);
+		retired->state=TCP_CLOSE;
+		retired->owner=owner;
+		spinlock_unlock(&retired->lock);
+		spinlock_unlock(&tcp_table_lock);
+		next:
+		file_unref(fresh);file_unref(old);
+	}
+	#undef check
+	return failed?EIO:0;
+}
 
 int network_selftest_tcp_bind(void){
 	static const int states[]={TCP_ESTABLISHED,TCP_FIN_WAIT1,TCP_FIN_WAIT2,TCP_TIME_WAIT};
@@ -45,5 +241,10 @@ int network_selftest_tcp_bind(void){
 		file_unref(competing);file_unref(fresh);file_unref(old);
 	}
 	#undef check
+#ifdef CONFIG_FULL_SELFTEST
+	if(tcp_listen_autoport_test())failed++;
+#endif
+	if(tcp_reuseport_identity_test())failed++;
+	if(tcp_bind_device_test())failed++;
 	return failed?EIO:0;
 }

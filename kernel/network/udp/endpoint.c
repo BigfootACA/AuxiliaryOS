@@ -91,12 +91,15 @@ int udp_set_bound_ifindex(socket*sock,uint32_t ifindex){
 			udp_bind_conflict_locked(endpoint,&endpoint->bind_address,endpoint->flow.local.port,effective_ifindex)
 		)r=EADDRINUSE;
 		if(!r){
+			uint32_t old_ifindex=endpoint->flow.local.ifindex;
 			endpoint->flow.local.ifindex=effective_ifindex;
 			if(endpoint->bound){
 				udp_bind_source_select(&endpoint->bind_address,effective_ifindex,&endpoint->source_address);
 				if(!endpoint->connected)endpoint->flow.local.address=endpoint->source_address;
 			}
 			__atomic_store_n(&sock->bound_ifindex,ifindex,__ATOMIC_RELEASE);
+			if(endpoint->bound&&old_ifindex!=effective_ifindex)
+				udp_reuseport_attach_locked(endpoint);
 		}
 	}
 	spinlock_unlock(&endpoint->lock);

@@ -1138,27 +1138,33 @@ static bool tcp_address_bindable(
 int tcp_set_bound_ifindex(socket*sock,uint32_t ifindex){
 	tcp_endpoint*endpoint=sock?sock->private:NULL;
 	inet_flow flow;
+	uint32_t effective;
 	int r=0;
 	if(unlikely(!endpoint))RET(EINVAL);
 	CHKRET(mutex_lock(&endpoint->state_lock));
 	spinlock_lock(&tcp_table_lock);
 	spinlock_lock(&endpoint->lock);
 	if(endpoint->closed)r=EBADF;
+	else if((r=tcp_ifindex_merge(ifindex,endpoint->bind_ifindex,&effective))!=0){
+		/* A bind-time IPv6 scope cannot be replaced by a device option. */
+	}
+	/* Keep the bound address on a device that owns it, stricter than Linux. */
+	else if(endpoint->bound&&!tcp_address_bindable(&endpoint->bind_address,effective))r=EADDRNOTAVAIL;
 	else if(endpoint->bound){
 		flow=endpoint->flow;
-		flow.local.ifindex=ifindex;
+		flow.local.ifindex=effective;
 		if(endpoint->state==TCP_LISTEN){
-			if(tcp_listener_ifindex_conflict_locked(endpoint,ifindex))
+			if(tcp_listener_ifindex_conflict_locked(endpoint,effective))
 				r=EADDRINUSE;
 		}else if(endpoint->state==TCP_CLOSE){
 			if(tcp_bind_conflict_locked(
-				endpoint,&endpoint->bind_address,endpoint->flow.local.port,ifindex
+				endpoint,&endpoint->bind_address,endpoint->flow.local.port,effective,true
 			))r=EADDRINUSE;
-		}else if(tcp_tuple_conflict_locked(endpoint,&flow,ifindex))
+		}else if(tcp_tuple_conflict_locked(endpoint,&flow,effective))
 			r=EADDRINUSE;
 		if(!r){
-			endpoint->bound_ifindex=ifindex;
-			endpoint->flow.local.ifindex=ifindex;
+			endpoint->bound_ifindex=effective;
+			endpoint->flow.local.ifindex=effective;
 		}
 	}
 	if(!r)__atomic_store_n(&sock->bound_ifindex,ifindex,__ATOMIC_RELEASE);
@@ -1193,8 +1199,9 @@ int tcp_bind(socket*sock,const socket_address*address){
 	else if(endpoint->state!=TCP_CLOSE)r=EINVAL;
 	else if(endpoint->v6_only&&inet_address_is_ipv4_mapped(&local.address,NULL))r=EINVAL;
 	else r=tcp_bind_port_locked(
-		endpoint,&local.address,local.port,ifindex
+		endpoint,&local.address,local.port,ifindex,true
 	);
+	if(!r)endpoint->bind_ifindex=local.ifindex;
 	spinlock_unlock(&endpoint->lock);
 	spinlock_unlock(&tcp_table_lock);
 	mutex_unlock(&endpoint->state_lock);

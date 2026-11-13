@@ -40,6 +40,7 @@
 spinlock udp_table_lock=spinlock_initiator;
 udp_endpoint*udp_table[UDP_HASH_SIZE];
 udp_endpoint*udp_registry;
+static uint64_t udp_next_reuse_group;
 
 unsigned udp_port_hash(in_port_t port){
 	return ntohs(port)&(UDP_HASH_SIZE-1U);
@@ -253,9 +254,9 @@ udp_endpoint*udp_endpoint_new(socket*owner){
 	return endpoint;
 }
 
-bool udp_bind_conflict_locked(
+static bool udp_bind_conflict_reuse_locked(
 	udp_endpoint*endpoint,const inet_address*address,in_port_t port,
-	uint32_t ifindex
+	uint32_t ifindex,bool allow_reuse
 ){
 	udp_endpoint*other;
 	for(other=udp_table[udp_port_hash(port)];other;other=other->hash_next){
@@ -267,11 +268,10 @@ bool udp_bind_conflict_locked(
 			spinlock_unlock(&other->lock);
 			return true;
 		}
-		bool reuse=(endpoint->reuse_port&&other->reuse_port)||
-			(endpoint->reuse_address&&other->reuse_address);
-		if(reuse&&endpoint->owner&&other->owner)
-			reuse=endpoint->owner->creator_uid==other->owner->creator_uid;
-		else reuse=false;
+		bool reuse=allow_reuse&&((endpoint->reuse_address&&other->reuse_address)||
+			(endpoint->reuse_port&&other->reuse_port&&
+			endpoint->owner&&other->owner&&
+			endpoint->owner->creator_uid==other->owner->creator_uid));
 		if(
 			other->bound&&!other->closed&&other->flow.local.port==port&&
 			udp_binding_overlap(
@@ -284,6 +284,40 @@ bool udp_bind_conflict_locked(
 		if(conflict)return true;
 	}
 	return false;
+}
+
+bool udp_bind_conflict_locked(
+	udp_endpoint*endpoint,const inet_address*address,in_port_t port,uint32_t ifindex
+){
+	return udp_bind_conflict_reuse_locked(endpoint,address,port,ifindex,true);
+}
+
+/* The table and endpoint locks protect group attachment and receive lookup. */
+void udp_reuseport_attach_locked(udp_endpoint*endpoint){
+	uint32_t ifindex;
+	endpoint->reuse_group=0;
+	if(!endpoint->reuse_port||!endpoint->owner||
+	   udp_endpoint_ifindex_locked(endpoint,&ifindex))return;
+	for(udp_endpoint*other=udp_table[udp_port_hash(endpoint->flow.local.port)];other;other=other->hash_next){
+		uint32_t other_ifindex;
+		if(other==endpoint)continue;
+		spinlock_lock(&other->lock);
+		if(other->bound&&!other->closed&&other->reuse_port&&
+		   other->owner&&other->owner->creator_uid==endpoint->owner->creator_uid&&
+		   other->flow.local.port==endpoint->flow.local.port&&other->v6_only==endpoint->v6_only&&
+		   inet_address_equal(&other->bind_address,&endpoint->bind_address)&&
+		   !udp_endpoint_ifindex_locked(other,&other_ifindex)&&ifindex==other_ifindex){
+			if(!other->reuse_group){
+				if(!++udp_next_reuse_group)++udp_next_reuse_group;
+				other->reuse_group=udp_next_reuse_group;
+			}
+			endpoint->reuse_group=other->reuse_group;
+		}
+		spinlock_unlock(&other->lock);
+		if(endpoint->reuse_group)return;
+	}
+	if(!++udp_next_reuse_group)++udp_next_reuse_group;
+	endpoint->reuse_group=udp_next_reuse_group;
 }
 
 void udp_bind_source_select(
@@ -315,13 +349,18 @@ int udp_bind_port_locked(
 		attempts=UDP_EPHEMERAL_LAST-UDP_EPHEMERAL_FIRST+1U;
 		candidate = net_random_range(UDP_EPHEMERAL_FIRST,
 					     UDP_EPHEMERAL_LAST);
+#ifdef CONFIG_FULL_SELFTEST
+		if(endpoint->test_ephemeral_first)candidate=endpoint->test_ephemeral_first;
+		if(endpoint->test_ephemeral_attempts)attempts=endpoint->test_ephemeral_attempts;
+#endif
 	}
 	while(attempts--){
 		bool conflict;
 		if (!port)
 			port = htons(candidate);
-		conflict=udp_bind_conflict_locked(
-			endpoint,address,port,effective_ifindex
+		/* Automatic UDP allocation never shares, unlike Linux REUSEADDR. */
+		conflict=udp_bind_conflict_reuse_locked(
+			endpoint,address,port,effective_ifindex,requested!=0
 		);
 		if(!conflict)break;
 		if(requested)RET(EADDRINUSE);
@@ -338,8 +377,12 @@ int udp_bind_port_locked(
 	endpoint->flow.local.port=port;
 	endpoint->flow.local.ifindex=effective_ifindex;
 	endpoint->bind_ifindex=bind_ifindex;
-	endpoint->hash_next=udp_table[udp_port_hash(port)];
-	udp_table[udp_port_hash(port)]=endpoint;
+	udp_reuseport_attach_locked(endpoint);
+	udp_endpoint**at=&udp_table[udp_port_hash(port)];
+	if(endpoint->reuse_port&&endpoint->bind_address.family==AF_INET6)
+		while(*at)at=&(*at)->hash_next;
+	endpoint->hash_next=*at;
+	*at=endpoint;
 	endpoint->bound=true;
 	return 0;
 }
@@ -354,6 +397,7 @@ void udp_table_remove_locked(udp_endpoint*endpoint){
 	);
 	if(*at)*at=endpoint->hash_next;
 	endpoint->hash_next=NULL;
+	endpoint->reuse_group=0;
 	endpoint->bound=false;
 }
 
