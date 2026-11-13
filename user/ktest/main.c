@@ -14020,6 +14020,9 @@ int main(int argc,char**argv){
 	// 0 when root, given up before the exec, cannot be taken back from the saved id
 	if(argc==2&&!strcmp(argv[1],"--seteuid-probe"))return seteuid(0)?0:1;
 	if(argc==2&&!strcmp(argv[1],"--fork-large-mapping"))return ktest_fork_large_mapping();
+	extern int ktest_pdeath_many(void),ktest_pdeath_many_fork_failure(void);
+	if(argc==2&&!strcmp(argv[1],"--pdeath-many-probe"))return ktest_pdeath_many();
+	if(argc==2&&!strcmp(argv[1],"--pdeath-many-fork-failure"))return ktest_pdeath_many_fork_failure();
 	if(argc==2&&!strcmp(argv[1],"--reaped-on-sigchld"))return ktest_reaped_on_sigchld();
 	if(argc==2&&!strcmp(argv[1],"--tombstone-test")){
 		run_test("tombstone",test_tombstone);

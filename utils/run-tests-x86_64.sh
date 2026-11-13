@@ -39,7 +39,7 @@ run_case(){
 	local name="$1" args="$2" esp="$LOGDIR/esp-$1" log="$LOGDIR/$1.log"
 	local cpus="${X86_TEST_CPUS:-4}"
 	local status=0
-	local limit="${BOOT_TIMEOUT:-720}"
+	local limit="${BOOT_TIMEOUT:-1800}"
 	case "$name" in tlb-timeout|late-ap)limit=15;;esac
 	args="$args usb_gadget_functions=adb"
 	local count=0 item

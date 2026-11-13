@@ -515,12 +515,20 @@ static int pdeath_many_run(unsigned fail_after){
 	return exhausted&&reaped==(int)expected&&gone==reaped?0:3;
 }
 
-static int pdeath_many(void){
+int ktest_pdeath_many(void){
 	return pdeath_many_run(DEATHS);
 }
 
-static int pdeath_many_fork_failure(void){
+int ktest_pdeath_many_fork_failure(void){
 	return pdeath_many_run(2);
+}
+
+static int exec_pdeath_many(void){
+	return exec_mode("--pdeath-many-probe");
+}
+
+static int exec_pdeath_many_fork_failure(void){
+	return exec_mode("--pdeath-many-fork-failure");
 }
 
 // one whose saved id is still root is not another user's to set limits for
@@ -564,8 +572,8 @@ static void report(int r,const char*what){
 }
 
 void test_pdeath_many(void){
-	report(in_child_within(pdeath_many,30000),"every child of many hears of its parent ending");
-	report(in_child_within(pdeath_many_fork_failure,3000),
+	report(in_child_within(exec_pdeath_many,30000),"every child of many hears of its parent ending");
+	report(in_child_within(exec_pdeath_many_fork_failure,3000),
 		"parent-death stress exits when a child fork fails");
 }
 
