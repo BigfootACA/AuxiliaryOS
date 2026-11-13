@@ -40,13 +40,13 @@ int spinlock_trylock(spinlock*s){
 	 * during early boot.
 	 */
 	if(!lock_enabled)return 0;
+	cpu_atomic_enter();
 	mem_barrier();
 	int r=arch_spin_trylock(s);
 	mem_barrier();
 	if(!r){
-		cpu_atomic_enter();
 		if(cpu_get_current())cpu_get_current()->spinlock_depth++;
-	}
+	}else cpu_atomic_exit();
 	return r;
 }
 
@@ -62,9 +62,6 @@ int spinlock_trylock(spinlock*s){
  */
 void spinlock_unlock(spinlock*s){
 	if(!lock_enabled)return;
-	cpu*c=cpu_get_current();
-	if(c&&c->spinlock_depth)c->spinlock_depth--;
-	cpu_atomic_exit();
 #if defined(__aarch64__)
 	arch_spin_unlock(s);
 	asm volatile("dmb osh":::"memory");
@@ -73,10 +70,14 @@ void spinlock_unlock(spinlock*s){
 	arch_spin_unlock(s);
 	mem_barrier();
 #endif
+	cpu*c=cpu_get_current();
+	if(c&&c->spinlock_depth)c->spinlock_depth--;
+	cpu_atomic_exit();
 }
 
 void spinlock_lock(spinlock*s){
 	if(!lock_enabled)return;
+	cpu_atomic_enter();
 #if defined(__aarch64__)
 	arch_spin_lock(s);
 	asm volatile("":::"memory");
@@ -85,7 +86,6 @@ void spinlock_lock(spinlock*s){
 	arch_spin_lock(s);
 	mem_barrier();
 #endif
-	cpu_atomic_enter();
 	if(cpu_get_current())cpu_get_current()->spinlock_depth++;
 }
 
