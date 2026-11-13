@@ -68,13 +68,15 @@ spinlock_lock_func(
 
 device_mem*device_mem_add_locked(device*dev,uintptr_t base,uintn_t length){
 	device*bus;
-	device_mem*mem=NULL,**start;
+	device_mem*mem=NULL,*existing,**start;
 	if(unlikely(!dev||!dev->driver||length<=0))EPRET(EINVAL);
 	if(unlikely(base>=PHY_ADDR_MAX||base+length>PHY_ADDR_MAX))EPRET(EINVAL);
-	if(unlikely(device_mem_get_locked(dev,base)))EPRET(EEXIST);
+	for(existing=dev->res;existing;existing=existing->next)
+		if(existing->real==base)EPRET(EEXIST);
 	for(start=&dev->res;*start;start=&(*start)->next);
 	if(unlikely(!(mem=zalloc(sizeof(device_mem)))))EPRET(ENOMEM);
 	mem->next=NULL,mem->base=base,mem->real=base,mem->length=length;
+	mem->flags=MEM_FLAG_RW;
 	if (!dev->features.physical_resources && dev->driver->features.translatable) {
 		bus = device_find_bus_locked(dev);
 		if (bus)
@@ -87,16 +89,32 @@ device_mem*device_mem_add_locked(device*dev,uintptr_t base,uintn_t length){
 			free(mem);
 			EPRET(r);
 		}
+		if(r==EEXIST){
+			for(existing=dev->res;existing;existing=existing->next){
+				if(existing->real!=base)continue;
+				if(existing->length<length){
+					errno=ERANGE;
+					free(mem);
+					return NULL;
+				}
+				free(mem);
+				errno=0;
+				return existing;
+			}
+		}
 	}
 	if(mem->real==mem->base||mem->base<VIRT_MEMORY_START){
-		memory_map_flags flags={.num=MEM_FLAG_RW};
+		memory_map_flags flags={.num=mem->flags};
 		mem_type type=MEM_MMIO;
 		if(dev->driver->features.write_combine){
 			/* A framebuffer is reserved Normal-NC memory, not a
 			 * device window. */
 			type=MEM_RESERVED;
 			flags.num|=MEM_FLAG_UNCACHED;
+			mem->flags=flags.num;
 		}
+		if(mm_phy_range_nomap(mem->base,mem->length))
+			mem->flags|=MEM_FLAG_NOMAP;
 		uintn_t virt=mm_map_kernel_phy_mem(mem->base,mem->length,type,flags);
 		/* The first linear page is the kernel's null-address guard. */
 		if(unlikely(

@@ -85,6 +85,14 @@ uintn_t mm_map_kernel_phy_mem(uintn_t phys,size_t len,mem_type type,memory_map_f
 		void*alias=vmap_phys_zero(virt_len,type,flags);
 		return alias?(uintn_t)alias+virt_off:0;
 	}
+	memory_map request={
+		.base=virt_base,.size=virt_len,.type=type,.flags=flags
+	};
+	int conflict=mm_phy_mapping_conflict_check(&request);
+	if(conflict){
+		SETERR(conflict);
+		return 0;
+	}
 	uintn_t virt=mm_map_kernel_phy_block(virt_base,virt_len,type,flags);
 	/*
 	 * mm_map_kernel_phy_block() reports failure as 0, not UINTN_MAX.

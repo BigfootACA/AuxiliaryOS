@@ -46,8 +46,11 @@ void mm_print_phy_map(void){
 		for(x=hexlen(item.size);x<sl;x++)strlcat(buf,"0",sizeof(buf)-1);
 		snlprintf(
 			buf,sizeof(buf)-1,
-			"%"FMT_H64" / %"FMT_U64" bytes / %s nomap=%u",
-			item.size,item.size,readable_float(buff,item.size),item.flags.bits.nomap?1U:0U
+			"%"FMT_H64" / %"FMT_U64" bytes / %s nomap=%u nc=%u wt=%u",
+			item.size,item.size,readable_float(buff,item.size),
+			item.flags.bits.nomap?1U:0U,
+			item.flags.bits.uncached?1U:0U,
+			item.flags.bits.write_through?1U:0U
 		);
 		log_print(LOG_DEBUG,buf);
 	}

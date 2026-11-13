@@ -40,11 +40,13 @@ void mm_page_compact_abort(void){
 // Stamp every page in a free block so compaction can classify tails in O(1).
 void mark_free_block_locked(page*p,unsigned order){
 	size_t i,count=UL(1)<<order;
+	bool uncached=p->flags&PAGE_FLAG_UNCACHED;
 	mm_inventory_write_begin();
 	spinlock_lock(&refcount_lock);
 	for(i=0;i<count;i++){
 		p[i].properties|=PAGE_PROP_MANAGED;
-		p[i].flags=i?PAGE_FLAG_FREE_TAIL:PAGE_FLAG_FREE;
+		p[i].flags=(i?PAGE_FLAG_FREE_TAIL:PAGE_FLAG_FREE)|
+			(uncached?PAGE_FLAG_UNCACHED:0);
 		p[i].refcount=0;
 		p[i].order=i?0:order;
 		p[i].cache=NULL;

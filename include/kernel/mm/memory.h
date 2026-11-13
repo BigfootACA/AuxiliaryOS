@@ -147,11 +147,11 @@ extern int mm_test_phy_mem_validation(const memory_map*item,bool initialized,boo
  * entry is inserted and before its generation is bumped. Never sleeps. */
 extern void mm_test_phy_map_publish_hook(void(*hook)(void));
 #endif
-#if defined(HAVE_uintn_t)
-extern bool mm_lookup_phy_map_item(memory_map*item,uintn_t base);
+#if defined(HAVE_uintn_t) || defined(HAVE_uint64_t)
+extern bool mm_lookup_phy_map_item(memory_map*item,uint64_t base);
 #if defined(HAVE_size_t)
 // true when any live physical-map entry overlaps [base,base+len)
-extern bool mm_phy_range_conflicts(uintn_t base,size_t len);
+extern bool mm_phy_range_conflicts(uint64_t base,size_t len);
 /* Changes with every addition, release or reset of the physical map. Read
  * under the map lock: it never predates an entry already in the map. */
 extern uint64_t mm_phy_map_generation(void);
@@ -162,9 +162,9 @@ extern size_t mm_phy_map_room(void);
 extern bool mm_phy_range_mmio(uint64_t base,uint64_t size,uint64_t*generation);
 // take a reservation back out of the map, for the caller to add as RAM
 extern int mm_phy_release_reserved(uintn_t base,size_t len,const char*name);
-extern int mm_check_boot_initrd(uintn_t base,size_t len);
-extern bool mm_phy_range_nomap(uintn_t base,size_t len);
-extern bool mm_fdt_range_nomap(uintn_t base,size_t len);
+extern int mm_check_boot_initrd(uint64_t base,size_t len);
+extern bool mm_phy_range_nomap(uint64_t base,size_t len);
+extern bool mm_fdt_range_nomap(uint64_t base,size_t len);
 extern int mm_unmap_virt(uintn_t virt,size_t len);
 #if defined(HAVE_mem_type)&&defined(HAVE_memory_map_flags)
 extern int mm_map_virt_to_phy(uintn_t virt,uintn_t phys,size_t len,mem_type type,memory_map_flags flags);
@@ -209,6 +209,9 @@ extern uint64_t mm_phy_reservation_generation(void);
 #endif
 #endif
 extern int mm_add_phy_mem(memory_map*item);
+#if defined(HAVE_memory_map)
+extern int mm_phy_mapping_conflict_check(const memory_map*item);
+#endif
 #if defined(HAVE_mem_type)
 extern const char*mm_phy_mem_type_to_str(mem_type type,const char*def);
 #endif
@@ -289,17 +292,10 @@ header_func int mm_add_phy_mem_simple(
 	 * at 0x...800. A wrapping end becomes empty so mm_add_phy_mem() reports
 	 * it through the normal reservation path.
 	 */
-	if (size > UINT64_MAX - base) {
-		item.size = 0;
-	} else {
-		end = base + size;
-		if (size && end > UINT64_MAX - (PAGE_SIZE - 1U)) {
-			item.size = 0;
-		} else {
-			item.size = !size ? 0 :
-				round_up(end, PAGE_SIZE) - item.base;
-		}
-	}
+	if(unlikely(size&&base>UINT64_MAX-size))return ERANGE;
+	end=base+size;
+	if(unlikely(size&&end>UINT64_MAX-(PAGE_SIZE-1U)))return ERANGE;
+	item.size=!size?0:round_up(end,PAGE_SIZE)-item.base;
 	return mm_add_phy_mem(&item);
 }
 

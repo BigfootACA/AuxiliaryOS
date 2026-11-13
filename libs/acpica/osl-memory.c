@@ -58,12 +58,14 @@ void*AcpiOsMapMemory(ACPI_PHYSICAL_ADDRESS where,ACPI_SIZE length){
 		return logical;
 	}
 	spinlock_unlock(&mapping_lock);
-	/* AML tables contain naturally unaligned 64-bit fields. Managed RAM
-	 * must also share the linear map's write-back attributes; firmware
-	 * and MMIO remain non-cached. */
-	mapped=vmap_phys((uintn_t)start,(size_t)(end-start),
-		mm_physical_managed(start,end-start)?MEM_KERNEL:MEM_FIRMWARE,
-		(memory_map_flags){.num=MEM_FLAG_RW});
+	/* AML tables contain naturally unaligned 64-bit fields. Use an
+	 * owned vmalloc alias so teardown never unmaps the shared linear map. */
+	if(mm_physical_managed(start,end-start))
+		mapped=vmap_phys(start,end-start,MEM_KERNEL,
+			(memory_map_flags){.num=MEM_FLAG_RW});
+	else
+		mapped=vmap_phys(start,end-start,MEM_RESERVED,
+			(memory_map_flags){.num=MEM_FLAG_RW|MEM_FLAG_UNCACHED});
 	if(!mapped)return NULL;
 	entry=zalloc(sizeof(*entry));
 	if(!entry){

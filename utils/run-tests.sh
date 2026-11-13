@@ -229,6 +229,7 @@ VALID_GROUPS="$VALID_GROUPS efi-storage-passthru"
 VALID_GROUPS="$VALID_GROUPS nomap fs-review"
 VALID_GROUPS="$VALID_GROUPS klog klog-detach"
 VALID_GROUPS="$VALID_GROUPS activity-widgets"
+VALID_GROUPS="$VALID_GROUPS device-cache"
 VALID_GROUPS="$VALID_GROUPS all-kernel"
 VALID_GROUPS="$VALID_GROUPS ufs-policy"
 VALID_GROUPS="$VALID_GROUPS anr-ui"
@@ -3142,6 +3143,8 @@ queue_case "all-kernel-smp1" 1 yes \
 	"loglevel=6 mm_selftest fs_selftest sched_selftest driver_selftest=all poweroff_after_test ktest_only=sched-yield" ext-rofs
 queue_case "all-smp1" 1 yes \
 	"loglevel=7 $FULL tombstone_test_allow_tmpfs tombstone_ready_delay_ms=2000" ext-rofs-fat
+run_case "device-cache-smp1" 1 no \
+	"loglevel=6 driver_selftest=device-cache-production,device-cache-conflict,device-cache-mapping,device-cache-range kernel_only_test"
 
 if [ "${CONFIG_ARM_SMMU:-}" = y ]&&[ "${CONFIG_FULL_SELFTEST:-}" = y ];then
 	run_case "arm-smmu-handoff" 1 yes "loglevel=7 driver_selftest=arm-smmu-handoff kernel_only_test"

@@ -217,11 +217,17 @@ out:
 
 static void linear_mapping(void){
 #ifdef __aarch64__
-	void*pages=mm_mem_alloc_pages(3);
-	if(!pages){check(false,"allocate owned RAM for no-map mapping checks");return;}
-	uintn_t physical=mm_virt_to_phys((uintn_t)pages)+PAGE_SIZE;
+	const uintn_t physical=0x100000000000ULL;
 	memory_map item={.base=physical,.size=PAGE_SIZE,.type=MEM_RESERVED,.flags.num=MEM_FLAG_RW|MEM_FLAG_NOMAP};
+	memory_map neighbours[]={
+		{.base=physical-PAGE_SIZE,.size=PAGE_SIZE,.type=MEM_RESERVED,
+		 .flags.num=MEM_FLAG_RW},
+		{.base=physical+PAGE_SIZE,.size=PAGE_SIZE,.type=MEM_RESERVED,
+		 .flags.num=MEM_FLAG_RW},
+	};
 	uint8_t level;
+	mm_mmu_update(&neighbours[0]);
+	mm_mmu_update(&neighbours[1]);
 	mm_mmu_update(&item);
 	check(!mmu_lookup_map(mm_phys_to_virt(physical),&level),
 	      "no-map removes the kernel linear alias");
@@ -242,7 +248,6 @@ static void linear_mapping(void){
 	table_desc*entry=mmu_lookup_map(mm_phys_to_virt(physical),&level);
 	check(entry&&entry->block.mair_index==MAIR_INDEX_WRITE_BACK,
 	      "ordinary reserved RAM uses normal write-back memory");
-	mm_mem_free(pages);
 #endif
 }
 
@@ -281,17 +286,24 @@ static void boot_reservations(void){
 		      actual.flags.bits.nomap==expected.flags.bits.nomap&&
 		      !mm_physical_managed(expected.base,expected.size),
 		      "boot scanner reserves fixture RAM with its no-map policy");
+		const char*label=fdt_getprop(fdt_address,node,"label",NULL);
+		bool splash=label&&!strcmp(label,"cont_splash_region");
+		check(actual.flags.bits.uncached==splash,
+		      "firmware framebuffer reservation carries Normal-NC");
 #ifdef __aarch64__
 		uint8_t level;
 		for(uint64_t at=expected.base;at<expected.base+expected.size;at+=PAGE_SIZE){
 			table_desc*entry=mmu_lookup_map(mm_phys_to_virt(at),&level);
-			check(expected.flags.bits.nomap?!entry:entry&&entry->block.mair_index==MAIR_INDEX_WRITE_BACK,
+			unsigned mair=expected.flags.bits.uncached?
+				MAIR_INDEX_NON_CACHE:MAIR_INDEX_WRITE_BACK;
+			check(expected.flags.bits.nomap?!entry:entry&&entry->block.mair_index==mair,
 			      "boot page tables match every reserved fixture page");
 		}
 		if(!expected.flags.bits.nomap)continue;
 		check(!mm_map_kernel_phy_block(expected.base,PAGE_SIZE,MEM_RESERVED,
 		      (memory_map_flags){.num=MEM_FLAG_RW})&&errno==EACCES,
 		      "direct-map requests cannot recreate a no-map alias");
+		if(splash)continue;
 		driver drv={.features.translatable=true},bus_driver={.type=DRIVER_BUS};
 		device bus={.driver=&bus_driver,.status=DEVICE_STARTED};
 		device dev={.id="nomap-test",.driver=&drv,.parent=&bus};

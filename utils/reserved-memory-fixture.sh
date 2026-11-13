@@ -20,10 +20,14 @@ fdtput -t x "$tree" /reserved-memory/nomap@70000001 reg 0 70000001 0 1000
 fdtput "$tree" /reserved-memory/nomap@70000001 no-map
 fdtput -p -c "$tree" /reserved-memory/mapped@70004000
 fdtput -t x "$tree" /reserved-memory/mapped@70004000 reg 0 70004000 0 1000
+fdtput -p -c "$tree" /reserved-memory/mapped-splash@70030000
+fdtput -t x "$tree" /reserved-memory/mapped-splash@70030000 reg 0 70030000 0 1000
+fdtput -t s "$tree" /reserved-memory/mapped-splash@70030000 label cont_splash_region
 fdtput -p -c "$tree" /reserved-memory/dynamic
 fdtput -t x "$tree" /reserved-memory/dynamic size 0 3000
 fdtput -t x "$tree" /reserved-memory/dynamic alloc-ranges 0 71000000 0 10000
 fdtput "$tree" /reserved-memory/dynamic no-map
+fdtput -t s "$tree" /reserved-memory/dynamic label cont_splash_region
 fdtput -p -c "$tree" /reserved-memory/anywhere
 fdtput -t x "$tree" /reserved-memory/anywhere size 0 2000
 fdtput "$tree" /reserved-memory/anywhere no-map

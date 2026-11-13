@@ -266,6 +266,8 @@ void mm_scan_memory_uefi(void){
 		strncpy(map.name,tag,sizeof(map.name)-1);
 		int r=efi_memory_keep_dma(d->type,stopped==1)?
 			add_dma_reservation(&map):mm_add_phy_mem(&map);
+		if(unlikely(r))log_warn("cannot register UEFI reservation at 0x%"FMT_H64": %s",
+			map.base,strerror(r));
 		PANIC_IF(pending&&r,"PCI DMA not stopped: cannot import EFI memory reservation (%d)",r);
 	}
 	if(pending)mm_phy_map_sort();

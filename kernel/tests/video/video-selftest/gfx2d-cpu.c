@@ -121,25 +121,30 @@ static void test_pixel_device_mapping(void){
 			"an MMIO alias is not Normal memory"
 		);
 		pixel_copy(mapped+1,source+3,257);
+		cache_wb_inv_data(mapped,PAGE_SIZE);
 		copied=device_bytes_equal(mapped+1,source+3,257);
 		memcpy(reference,source,sizeof(reference));
 		memmove(reference+101,reference+99,64);
 		pixel_copy(mapped+256,source,sizeof(source));
 		pixel_move(mapped+357,mapped+355,64);
+		cache_wb_inv_data(mapped,PAGE_SIZE);
 		moved=device_bytes_equal(mapped+357,reference+101,64);
 		memset(reference,0,sizeof(reference));
 		pixel_fill32_c(reference,0x5317a9c3,4);
 		pixel_fill32(mapped+305,0x5317a9c3,4);
+		cache_wb_inv_data(mapped,PAGE_SIZE);
 		filled32=device_bytes_equal(mapped+305,reference,16);
 		memset(reference,0,sizeof(reference));
 		pixel_fill16_c(reference,0xa9c3,8);
 		pixel_fill16(mapped+513,0xa9c3,8);
+		cache_wb_inv_data(mapped,PAGE_SIZE);
 		filled16=device_bytes_equal(mapped+513,reference,16);
 		for(size_t i=0;i<sizeof(reference);i++)
 			reference[i]=(uint8_t)(i*19U);
 		pixel_copy(mapped+600,reference,sizeof(reference));
 		pixel_blend32_c(reference+1,source+2,40,2,true,173);
 		pixel_blend32(mapped+601,source+2,40,2,true,173);
+		cache_wb_inv_data(mapped,PAGE_SIZE);
 		blended=device_bytes_equal(mapped+601,reference+1,160);
 		vfree(mapped);
 	}
@@ -149,6 +154,7 @@ static void test_pixel_device_mapping(void){
 	))){
 		memset(reference,0,sizeof(reference));
 		pixel_copy(normal+1,source+3,257);
+		cache_wb_inv_data(normal,PAGE_SIZE);
 		normal_ok=mm_virt_is_normal(normal,PAGE_SIZE)&&
 			device_bytes_equal(normal+1,source+3,257);
 		vfree(normal);

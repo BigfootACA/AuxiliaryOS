@@ -230,7 +230,8 @@ static int efi_map_capture_selftest(void){
 	if(found){
 		/* Re-register the identical real bank, not an invented physical range. */
 		int registered=mm_add_phy_mem(&existing);
-		check(!registered,"successful RAM registration reserves capture capacity before committing the real map");
+		check(registered==EEXIST,
+			"identical RAM registration is rejected before mutating the real map");
 		count=CAPTURE_MAP_CAPACITY;
 		status=efi_domain_get_memory_map(fixture.domain,fixture.map,&count,&key);
 		check(status==EFI_SUCCESS,"capture remains available after RAM preflight grows its shared metadata storage");

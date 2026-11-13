@@ -264,11 +264,25 @@ static device_mem*qmp_ufs_find_resource(qcom_qmp_ufs*qmp,uint64_t real){
 	return NULL;
 }
 
+static int qmp_ufs_map_block(qcom_qmp_ufs*qmp,uint64_t address,uint64_t size,
+			     qmp_ufs_block*block){
+	device_mem*mem=qmp_ufs_find_resource(qmp,address);
+	if(!mem){
+		mem=device_mem_add(qmp->dev,(uintptr_t)address,(uintn_t)size);
+		if(!mem)mem=qmp_ufs_find_resource(qmp,address);
+	}
+	if(!mem)return errno?:ENOMEM;
+	if(mem->length<size)return ERANGE;
+	block->base=(uint8_t*)(uintptr_t)mem->base;
+	block->length=(size_t)size;
+	return 0;
+}
+
 static int qmp_ufs_map_legacy(
 	qcom_qmp_ufs*qmp,unsigned index,
 	qmp_ufs_block*block
 ){
-	device_mem*parent=qmp->dev->res,*mem;
+	device_mem*parent=qmp->dev->res;
 	uint64_t address,size;
 	if(unlikely(!block||!parent))return EINVAL;
 	if(!of_get_reg(&qmp->provider_node,(int)index,&address,&size)||!size||size>SIZE_MAX||address>(uint64_t)(uintptr_t)-1)return EINVAL;
@@ -282,12 +296,7 @@ static int qmp_ufs_map_legacy(
 		block->length=(size_t)size;
 		return 0;
 	}
-	mem=qmp_ufs_find_resource(qmp,address);
-	if(!mem)mem=device_mem_add(qmp->dev,(uintptr_t)address,(uintn_t)size);
-	if(!mem)return errno?:ENOMEM;
-	if(mem->length<size)return ERANGE;
-	block->base=(uint8_t*)(uintptr_t)mem->base,block->length=(size_t)size;
-	return 0;
+	return qmp_ufs_map_block(qmp,address,size,block);
 }
 
 int qmp_ufs_parse_resources(qcom_qmp_ufs*qmp){

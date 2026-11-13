@@ -198,6 +198,11 @@ void*vmap_phys(uintn_t phys,size_t len,mem_type type,memory_map_flags flags){
 	if(unlikely(!len||phys%PAGE_SIZE||len%PAGE_SIZE))EPRET(EINVAL);
 	if(unlikely(phys>PHY_ADDR_MAX||len-1>PHY_ADDR_MAX-phys))EPRET(ERANGE);
 	if(unlikely(len>=VIRT_VMALLOC_SIZE))EPRET(ENOMEM);
+	memory_map request={
+		.base=phys,.size=len,.type=type,.flags=flags
+	};
+	int conflict=mm_phy_mapping_conflict_check(&request);
+	if(conflict)EPRET(conflict);
 	if(unlikely(!(a=zalloc(sizeof(*a)))))EPRET(ENOMEM);
 	spinlock_lock(&vmalloc_lock);
 	if(unlikely((addr=find_gap(len))==0)){

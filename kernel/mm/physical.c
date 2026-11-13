@@ -80,6 +80,10 @@ static bool is_phy_reservation_type(mem_type type){
 	return type==MEM_RESERVED||type==MEM_FIRMWARE;
 }
 
+static bool physical_range_valid(uint64_t base,size_t len){
+	return len&&base<=PHY_ADDR_MAX&&len-1<=PHY_ADDR_MAX-base;
+}
+
 /*
  * Who wins where two ranges overlap. Higher wins.
  *
@@ -442,7 +446,7 @@ bool mm_get_phy_map_item(memory_map*item,mem_type type,size_t id){
  * The map is sorted and free of overlaps, so the entry containing an address
  * can be found by halving the range rather than walking it.
  */
-bool mm_lookup_phy_map_item(memory_map*item,uintn_t base){
+bool mm_lookup_phy_map_item(memory_map*item,uint64_t base){
 	size_t lo=0,hi;
 	if(capacity_map){
 		capacity_map_normalize();
@@ -475,11 +479,11 @@ bool mm_lookup_phy_map_item(memory_map*item,uintn_t base){
 	return false;
 }
 
-bool mm_phy_range_conflicts(uintn_t base,size_t len){
+bool mm_phy_range_conflicts(uint64_t base,size_t len){
 	uint64_t end;
 	bool conflict=false;
-	if(unlikely(!len||base>PHY_ADDR_MAX||len-1U>PHY_ADDR_MAX-base))return true;
-	end=(uint64_t)base+len;
+	if(unlikely(!physical_range_valid(base,len)))return true;
+	end=base+len;
 	if(capacity_map){
 		capacity_map_normalize();
 		for(size_t i=0;i<capacity_map_count;i++)if(
@@ -503,13 +507,15 @@ bool mm_phy_range_conflicts(uintn_t base,size_t len){
 	return conflict;
 }
 
-bool mm_phy_range_nomap(uintn_t base,size_t len){
+bool mm_phy_range_nomap(uint64_t base,size_t len){
 	bool nomap=false;
-	if(!len||len>UINTN_MAX-base)return false;
+	uint64_t end;
+	if(!physical_range_valid(base,len))return false;
+	end=base+len;
 	if(capacity_map){
 		capacity_map_normalize();
 		for(size_t i=0;i<capacity_map_count;i++){
-			if(capacity_map[i].base>=base+len)break;
+			if(capacity_map[i].base>=end)break;
 			if(capacity_map[i].base+capacity_map[i].size>base&&
 				capacity_map[i].flags.bits.nomap){
 				nomap=true;
@@ -521,7 +527,7 @@ bool mm_phy_range_nomap(uintn_t base,size_t len){
 	spinlock_lock(&map_lock);
 	normalize_if_dirty_locked();
 	for(size_t i=0;i<phy_map_count;i++){
-		if(phy_map[i].base>=base+len)break;
+		if(phy_map[i].base>=end)break;
 		if(phy_map[i].base+phy_map[i].size>base&&phy_map[i].flags.bits.nomap){
 			nomap=true;
 			break;
@@ -605,6 +611,79 @@ size_t mm_get_phy_type_size(mem_type type){
 	return cnt;
 }
 
+typedef enum {
+	CACHE_DEVICE,
+	CACHE_WRITE_BACK,
+	CACHE_WRITE_THROUGH,
+	CACHE_NON_CACHE,
+	CACHE_UNKNOWN
+} cache_mode;
+
+static cache_mode mapping_cache_mode(const memory_map*item){
+	if(!item)return CACHE_UNKNOWN;
+	if(item->type==MEM_MMIO)return CACHE_DEVICE;
+	if(item->type==MEM_FIRMWARE)return CACHE_NON_CACHE;
+	if(item->type!=MEM_RESERVED)return CACHE_UNKNOWN;
+	if(item->flags.bits.uncached||item->flags.bits.unbuffered)return CACHE_NON_CACHE;
+	if(item->flags.bits.write_through)return CACHE_WRITE_THROUGH;
+	return CACHE_WRITE_BACK;
+}
+
+/* The synthetic physical-zero guard is never linearly mapped. */
+static bool null_guard_entry(const memory_map*item){
+	return item->base==0&&!strcmp(item->name,"nullptr");
+}
+
+static bool cache_conflict_entry(const memory_map*item,const memory_map*entry,bool allow_nomap){
+	uint64_t end=item->base+item->size;
+	if(item->base>=entry->base+entry->size||end<=entry->base)return false;
+	if(allow_nomap&&(item->flags.bits.nomap||entry->flags.bits.nomap))return false;
+	if(null_guard_entry(item)||null_guard_entry(entry))return false;
+	cache_mode left=mapping_cache_mode(item);
+	cache_mode right=mapping_cache_mode(entry);
+	if(left==CACHE_UNKNOWN||right==CACHE_UNKNOWN)return false;
+	return left!=right;
+}
+
+static bool contained_mapping_compatible(const memory_map*item,const memory_map*entry){
+	return item->base==entry->base&&item->size==entry->size&&
+		item->type==entry->type&&item->flags.num==entry->flags.num;
+}
+
+static int phy_map_registration_check(const memory_map*item,const memory_map*map,size_t count){
+	bool identical=false;
+	for(size_t i=0;i<count;i++){
+		if(contained_mapping_compatible(item,&map[i]))identical=true;
+		if(cache_conflict_entry(item,&map[i],true))return EBUSY;
+	}
+	return identical?EEXIST:0;
+}
+
+int mm_phy_mapping_conflict_check(const memory_map*item){
+	if(!item||!item->size||item->base%PAGE_SIZE||item->size%PAGE_SIZE)
+		return EINVAL;
+	if(!physical_range_valid(item->base,item->size))return ERANGE;
+	memory_map request=*item;
+	if(!request.type)request.type=MEM_MMIO;
+	if(request.type<=MEM_UNKNOWN||request.type>=MEM_LAST)return EINVAL;
+	if(capacity_map){
+		capacity_map_normalize();
+		for(size_t i=0;i<capacity_map_count;i++)
+			if(cache_conflict_entry(&request,&capacity_map[i],false))return EBUSY;
+		return 0;
+	}
+	bool conflict=false;
+	spinlock_lock(&map_lock);
+	normalize_if_dirty_locked();
+	for(size_t i=0;i<phy_map_count;i++)
+		if(cache_conflict_entry(&request,&phy_map[i],false)){
+			conflict=true;
+			break;
+		}
+	spinlock_unlock(&map_lock);
+	return conflict?EBUSY:0;
+}
+
 bool mm_phy_map_boot_failure_fatal(bool initialized,const memory_map*item){
 	return !initialized&&(item->type!=MEM_AVAILABLE||item->flags.bits.nomap);
 }
@@ -633,6 +712,15 @@ static int register_phy_mem(memory_map*item,bool update_mmu){
 	 * before refusing, so a batch of overlapping ranges still fits.
 	 */
 	if(unlikely(phy_map_count>=MEM_MAP_MAX)&&phy_map_dirty)normalize_locked();
+	int conflict=phy_map_registration_check(item,phy_map,phy_map_count);
+	if(conflict&&phy_map_dirty){
+		normalize_locked();
+		conflict=phy_map_registration_check(item,phy_map,phy_map_count);
+	}
+	if(conflict){
+		spinlock_unlock(&map_lock);
+		RET(conflict);
+	}
 	if(unlikely(phy_map_count>=MEM_MAP_MAX)){
 		phy_map_error=ENOSPC;
 		PANIC_IF(phy_map_strict,"PCI DMA not stopped: physical memory reservation table full");
@@ -829,6 +917,8 @@ int mm_add_phy_mem(memory_map*item){
 			capacity_map_failed=true;
 			return error;
 		}
+		int conflict=phy_map_registration_check(item,capacity_map,capacity_map_count);
+		if(conflict)return conflict;
 		if(mm_phy_map_try_insert(capacity_map,&capacity_map_count,
 			MEM_MAP_MAX,item,false)!=0){
 			capacity_map_failed=true;
@@ -857,34 +947,39 @@ int mm_add_phy_mem(memory_map*item){
 	mutex_unlock(&ram_registration_lock);
 	if(prepare_failed)r=phy_mem_failure(item,r,"RAM metadata preparation failed",
 		mm_phy_map_boot_failure_fatal(mem_map_initialized,item));
+	else if(r==EEXIST||r==EBUSY)RET(r);
 	if(r)return mm_phy_reservation_error(r);
 	RET(r);
 }
 
 int mm_add_device_mem_locked(device*dev,device_mem*mem){
 	int r;
-	memory_map item;
-	mem_type type=MEM_MMIO;
-	uint32_t flags=MEM_FLAG_RW;
-	if(dev->driver->features.write_combine){
-		/* A framebuffer is reserved Normal-NC memory, not a device window. */
-		type=MEM_RESERVED;
-		flags|=MEM_FLAG_UNCACHED;
-	}
-	/*
-	 * The physical map is keyed by physical addresses, so look it up with
-	 * mem->real. mem->base is the virtual alias device_add_mem() installed.
-	 */
+	memory_map item,request;
+	uint64_t end;
+	memzero(&request,sizeof(request));
+	if(!mem->flags)mem->flags=MEM_FLAG_RW;
+	strlcpy(request.name,dev->id,sizeof(request.name));
+	if(unlikely(!physical_range_valid(mem->real,mem->length)))
+		RET(ERANGE);
+	end=round_up(mem->real+mem->length,PAGE_SIZE);
+	request.base=round_down(mem->real,PAGE_SIZE);
+	request.size=end-request.base;
+	request.type=dev->driver->features.write_combine?MEM_RESERVED:MEM_MMIO;
+	request.flags.num=mem->flags;
+	if(dev->driver->features.write_combine)request.flags.num|=MEM_FLAG_UNCACHED;
+	if(mm_phy_range_nomap(request.base,request.size))
+		request.flags.num|=MEM_FLAG_NOMAP;
 	if(
 		mm_lookup_phy_map_item(&item,mem->real)&&
-		(item.type==type)&&
-		(mem->real+mem->length<=item.base+item.size)
-	)RET(EEXIST);
-	r=mm_add_phy_mem_simple(
-		dev->id,type,
-		mem->real,mem->length,
-		flags
-	);
+		item.type==request.type&&
+		mem->real+mem->length<=item.base+item.size&&
+		request.base>=item.base&&
+		request.base+request.size<=item.base+item.size
+	){
+		if(cache_conflict_entry(&request,&item,false))RET(EBUSY);
+		RET(EEXIST);
+	}
+	r=mm_add_phy_mem(&request);
 	log_verbose(
 		"reserve mmio device %s "
 		"memory 0x%"FMT_H64" - 0x%"FMT_H64,
@@ -955,10 +1050,10 @@ reject:
 		base,size,strerror(r));
 }
 
-int mm_check_boot_initrd(uintn_t base,size_t size){
+int mm_check_boot_initrd(uint64_t base,size_t size){
 	memory_map item;
 	if(!base||!size)return EINVAL;
-	if(size>UINTN_MAX-base||base>PHY_ADDR_MAX||size-1>PHY_ADDR_MAX-base)return ERANGE;
+	if(!physical_range_valid(base,size))return ERANGE;
 	if(base!=boot_initrd_base||size!=boot_initrd_size)return EACCES;
 	if(!mm_lookup_phy_map_item(&item,base)||item.type!=(boot_initrd_retained?MEM_RESERVED:MEM_KERNEL)||
 	   strcmp(item.name,"initramfs")||!item.flags.bits.readable||

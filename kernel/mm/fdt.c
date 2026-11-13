@@ -67,11 +67,9 @@ int mm_fdt_check_initrd_range(fdt tree,uintn_t start,size_t size){
 	int parent,node,count,ret;
 	bool has_ram,initrd_reserved=false;
 	if(!start||!size)return EINVAL;
-	if(size>UINTN_MAX-start||start>PHY_ADDR_MAX||size-1>PHY_ADDR_MAX-start)return ERANGE;
+	if(start>PHY_ADDR_MAX||size-1>PHY_ADDR_MAX-start)return ERANGE;
 	if(!tree||fdt_check_header(tree))return EINVAL;
 	end=(uint64_t)start+size;
-	if(end>UINTN_MAX-(PAGE_SIZE-1))return ERANGE;
-
 	/* Check raw bank ends as the physical map rounds its entries to pages. */
 	has_ram=false;
 	for(int i=0;fdt_get_memory(tree,i,&base,&len);i++)
@@ -143,7 +141,11 @@ static void mm_fdt_add_fdt_reserved(fdt fdt){
 }
 
 static uint32_t mm_fdt_reserved_flags(fdt tree,int node){
-	return MEM_FLAG_RW|(fdt_getprop(tree,node,"no-map",NULL)?MEM_FLAG_NOMAP:0);
+	uint32_t flags=MEM_FLAG_RW;
+	const char*label=fdt_getprop(tree,node,"label",NULL);
+	if(label&&!strcmp(label,"cont_splash_region"))flags|=MEM_FLAG_UNCACHED;
+	if(fdt_getprop(tree,node,"no-map",NULL))flags|=MEM_FLAG_NOMAP;
+	return flags;
 }
 
 int mm_fdt_reserved_map(fdt tree,int node,int index,memory_map*item){
@@ -160,10 +162,10 @@ int mm_fdt_reserved_map(fdt tree,int node,int index,memory_map*item){
 	return 0;
 }
 
-bool mm_fdt_range_nomap(uintn_t base,size_t size){
+bool mm_fdt_range_nomap(uint64_t base,size_t size){
 	int parent,node;
 	memory_map item;
-	if(!size||size>UINTN_MAX-base||!fdt_address||fdt_check_header(fdt_address))return false;
+	if(!size||base>PHY_ADDR_MAX||size-1>PHY_ADDR_MAX-base||!fdt_address||fdt_check_header(fdt_address))return false;
 	if((parent=fdt_path_offset(fdt_address,"/reserved-memory"))<0)return false;
 	fdt_for_each_subnode(node,fdt_address,parent)
 		for(int index=0;!mm_fdt_reserved_map(fdt_address,node,index,&item);index++)
