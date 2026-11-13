@@ -1728,8 +1728,8 @@ static bool status_field(pid_t pid,const char*field,char*out,size_t len){
 }
 
 /*
- * dhcpd, dnsd and modemd are esysmgr units with their own accounts; the
- * manager sets who they run as and what they may do at exec, so nothing
+ * dhcpd, dnsd, modemd and ntpd are esysmgr units with their own accounts;
+ * the manager sets who they run as and what they may do at exec, so nothing
  * in them drops privileges itself. dnsd binds no privileged port either:
  * its loopback sockets come from dnsd-socket.
  */
@@ -1761,6 +1761,59 @@ static bool masks_are(pid_t pid, unsigned long long want)
 	return true;
 }
 
+static bool time_state_published(void)
+{
+	ipcbus_result res = {0};
+	const char *state;
+	bool online = false, synchronized = false, verified = false, ok;
+	bool state_synchronized, state_unverified;
+
+	if (ipcbus_read_property(bus, "/system/time", "State", &res) < 0 ||
+	    res.status < 0)
+		ok = false;
+	else {
+		state = ipcbus_view_string(
+			ipcbus_view_get(res.value, "state"), NULL);
+		state_synchronized = state && !strcmp(state, "synchronized");
+		state_unverified = state && !strcmp(state, "unverified");
+		ok = state && *state &&
+		     ipcbus_view_bool(ipcbus_view_get(res.value, "online"),
+				      &online) &&
+		     ipcbus_view_bool(
+			     ipcbus_view_get(res.value, "synchronized"),
+			     &synchronized) &&
+		     ipcbus_view_bool(ipcbus_view_get(res.value, "verified"),
+				      &verified) &&
+		     !(state_synchronized && !synchronized) &&
+		     !(state_unverified && synchronized) &&
+		     !(synchronized && !verified);
+	}
+	ipcbus_result_release(bus, &res);
+	return ok;
+}
+
+static bool ntpd_cannot_set_time(void)
+{
+	int status;
+	pid_t pid = fork();
+
+	if (!pid) {
+		struct timespec now;
+
+		if (setgroups(0, NULL) || setgid(994) || setuid(994))
+			_exit(120);
+		if (clock_gettime(CLOCK_REALTIME, &now))
+			_exit(121);
+		now.tv_sec += 3600;
+		_exit(clock_settime(CLOCK_REALTIME, &now) < 0 &&
+				      errno == EPERM
+			      ? 0
+			      : 1);
+	}
+	return pid > 0 && waitpid(pid, &status, 0) == pid &&
+	       WIFEXITED(status) && !WEXITSTATUS(status);
+}
+
 static void test_service_accounts(void){
 	static const struct{
 		const char*unit;
@@ -1770,6 +1823,7 @@ static void test_service_accounts(void){
 		{"dhcpd",993U,1ULL<<13},
 		{"dnsd",992U,0ULL},
 		{"modemd",991U,0ULL},
+		{"ntpd",994U,1ULL<<25},
 	};
 	for(size_t i=0;i<sizeof(units)/sizeof(*units);i++){
 		const char*unit=units[i].unit;
@@ -1799,6 +1853,15 @@ static void test_service_accounts(void){
 		"netd runs no children: the services are units of their own");
 	check(field_is("dhcpd","status","running")&&field_is("dnsd","status","running"),
 		"the DHCP and DNS services are separate running units");
+	check(time_state_published(),
+	      "the time service publishes its state on IPCBUS");
+	check(naming_error("/system/time",1001,1001)==EACCES,
+	      "the time state prefix is private to the time service");
+	check(naming_error("/system/time",994,994)==0,
+	      "and the time service account may publish there");
+	check(ntpd_cannot_set_time(),
+	      "without CAP_SYS_TIME the time service account cannot set the clock");
+	call("Stop","ntpd");
 }
 
 static ipcbus_value*live_render_args_frame(int64_t sequence,int64_t frame){

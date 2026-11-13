@@ -200,6 +200,7 @@ KIFS_UNIT(unit_bluetoothd,bluetoothd)
 KIFS_UNIT(unit_live_wallpaperd,live-wallpaperd)
 KIFS_UNIT(unit_desktop_session,desktop-session)
 KIFS_UNIT(unit_netd,netd)
+KIFS_UNIT(unit_ntpd,ntpd)
 KIFS_UNIT(unit_dhcpd,dhcpd)
 KIFS_UNIT(unit_dnsd,dnsd)
 KIFS_UNIT(unit_dnsd_socket,dnsd-socket)
@@ -219,11 +220,12 @@ KIFS_TEXT(passwd,"/etc/passwd","root::0:0:root:/:/bin/sh\n"
 	"livewallpaper:x:990:990:Live wallpaper renderer:/:/bin/false\n"
 	"modemd:x:991:991:Modem service:/:/bin/false\n"
 	"dnsd:x:992:992:DNS service:/:/bin/false\n"
-	"dhcpd:x:993:993:DHCP service:/:/bin/false\n")
+	"dhcpd:x:993:993:DHCP service:/:/bin/false\n"
+	"ntpd:x:994:994:Network time service:/:/bin/false\n")
 KIFS_TEXT(group,"/etc/group","root:x:0:\n"
 	"gui-client:x:989:\n"
 	"livewallpaper:x:990:\n"
-	"modemd:x:991:\ndnsd:x:992:\ndhcpd:x:993:\n")
+	"modemd:x:991:\ndnsd:x:992:\ndhcpd:x:993:\nntpd:x:994:\n")
 KIFS_TEXT(issue,"/etc/issue","\\s \\r (\\n)\n\n")
 KIFS_TEXT(profile,"/etc/profile","PATH=/usr/bin\nHOME=/\nTERM=linux\n")
 KIFS_TEXT(motd,"/etc/motd","Welcome to AuxiliaryOS\n")

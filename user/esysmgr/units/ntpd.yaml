@@ -1,0 +1,26 @@
+name: ntpd
+type: service
+description: Network time synchronization
+requires: [netd]
+after: [netd]
+wanted-by: [daemon]
+timeout:
+  starting: 10
+  stopping: 10
+restart:
+  mode: failed
+  delay: 5
+service:
+  mode: foreground
+  security:
+    role: service
+  startup-pipe: true
+  console: log
+  capabilities: [sys_time]
+  bus-activate:
+    - /system/time
+  actions:
+    start:
+      command: /bin/nettools ntpd --service -p 0.pool.ntp.org -p 1.pool.ntp.org -p 2.pool.ntp.org -p 3.pool.ntp.org
+      user: ntpd
+      group: ntpd
