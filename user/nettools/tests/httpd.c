@@ -39,6 +39,8 @@
 #define HTTPD_TEST_IPV6 "::1"
 #define HTTPD_TEST_PORT "18080"
 #define HTTPD_TEST_PORT6 "18081"
+#define HTTPD_TEST_BAD_PORT "18082"
+#define HTTPD_TEST_PROBE_PORT "18083"
 #define HTTPD_TEST_NOFILE 40U
 #define HTTPD_TEST_INHERITED_FD 511
 #define HTTPD_TEST_SECRET_DIR "/tmp/httpd-secret"
@@ -70,6 +72,12 @@ typedef struct test_reader{
 	size_t offset,length;
 }test_reader;
 
+typedef struct reload_event{
+	uint64_t generation;
+	bool accepted;
+	int error;
+}reload_event;
+
 static unsigned passed,failed,skipped,log_records;
 static bool confd_up,logd_up,secret_up;
 static bool log_probe_seen,log_query_leak;
@@ -77,29 +85,36 @@ static test_response response_a,response_b;
 static test_reader exchange_reader;
 static int config_ack=-1,config_notify=-1;
 static uint64_t config_generation;
+static bool reload_accepted;
+static uint64_t reload_generation,reload_error;
 
 extern int httpd_main(int argc,char**argv);
-extern void httpd_test_reloaded(uint64_t generation,bool accepted);
-void httpd_test_reloaded(uint64_t generation,bool accepted){
-	(void)accepted;
-	if(config_notify>=0)(void)write(config_notify,&generation,sizeof(generation));
+extern void httpd_test_reloaded(uint64_t generation,bool accepted,int error);
+void httpd_test_reloaded(uint64_t generation,bool accepted,int error){
+	struct reload_event event={.generation=generation,.accepted=accepted,.error=error};
+	if(config_notify>=0)(void)write(config_notify,&event,sizeof(event));
 }
 
 static bool config_applied(uint64_t wanted){
 	if(config_ack<0)return true;
 	test_wait_loop_state("HTTP server acknowledges the published configuration",
 		"expected_generation=%llu acknowledged=0",(unsigned long long)wanted){
-		uint64_t generation=0;
+		struct reload_event event;
 		size_t used=0;
-		test_wait_while(used<sizeof(generation)){
+		test_wait_while(used<sizeof(event)){
 			struct pollfd ready={.fd=config_ack,.events=POLLIN};
 			if(test_wait_poll(&ready,1,-1)<=0)return false;
-			ssize_t length=read(config_ack,(char*)&generation+used,sizeof(generation)-used);
+			ssize_t length=read(config_ack,(char*)&event+used,sizeof(event)-used);
 			if(length<0&&errno==EINTR)continue;
 			if(length<=0)return false;
 			used+=(size_t)length;
 		}
-		if(generation>=wanted)return generation==wanted;
+		if(event.generation>=wanted){
+			reload_generation=event.generation;
+			reload_accepted=event.accepted;
+			reload_error=(uint64_t)event.error;
+			return event.generation==wanted;
+		}
 	}
 }
 
@@ -317,6 +332,31 @@ static bool config_publish(int bus,ipcbus_value*root){
 
 static bool config_with_extra(int bus,bool extra){
 	return config_publish(bus,config_value(extra));
+}
+
+static int busy_listener(void){
+	struct sockaddr_in address={.sin_family=AF_INET,.sin_port=htons(18082)};
+	int fd=socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC,0);
+	if(fd<0)return -1;
+	if(inet_pton(AF_INET,HTTPD_TEST_IPV4,&address.sin_addr)!=1||
+		bind(fd,(struct sockaddr*)&address,sizeof(address))<0||listen(fd,1)<0){
+		int error=errno;
+		close(fd);errno=error;return -1;
+	}
+	return fd;
+}
+
+static ipcbus_value*config_with_busy_listener(void){
+	ipcbus_value*root=config_value(false),*listen;
+	if(!root)return NULL;
+	if(!(listen=ipcbus_value_array())||
+		ipcbus_value_append(listen,ipcbus_value_string(HTTPD_TEST_IPV4 ":" HTTPD_TEST_PORT))<0||
+		ipcbus_value_append(listen,ipcbus_value_string(HTTPD_TEST_IPV4 ":" HTTPD_TEST_PROBE_PORT))<0||
+		ipcbus_value_append(listen,ipcbus_value_string(HTTPD_TEST_IPV4 ":" HTTPD_TEST_BAD_PORT))<0||
+		!map_set(root,"listen",listen)){
+		ipcbus_value_free(root);return NULL;
+	}
+	return root;
 }
 
 static bool config_auth(int bus,int mode){
@@ -2388,6 +2428,39 @@ static void test_log_and_reload(int bus){
 	check(config_with_extra(bus,true),"restore httpd configuration");
 	check(wait_listener(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,true,5000),
 		"restored configuration opens listeners again");
+	int busy=busy_listener();
+	check(busy>=0,"reserve a port for the failing reload");
+	if(busy>=0){
+		ipcbus_value*conflicting=config_with_busy_listener();
+		check(conflicting!=NULL,"build a configuration with a busy listener");
+		if(conflicting){
+			check(config_publish(bus,conflicting),"publish a conflicting httpd configuration");
+			check(reload_generation==config_generation&&!reload_accepted,
+				"a failed bind reports the reload as rejected");
+			check(reload_error!=0,
+				"a failed bind reports its error code");
+			response_clear(&response_a);
+			check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+				"GET /live HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
+				&response_a)==0&&response_a.status==200,
+				"the old listener keeps serving after a failed reload");
+			int half_open=connect_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PROBE_PORT);
+			if(half_open>=0)close(half_open);
+			check(half_open<0,
+				"a failed reload leaves no half-open listeners");
+			config_with_extra(bus,true);
+			bool live=false;
+			test_wait_while(!live){
+				response_clear(&response_a);
+				live=request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+					"GET /live HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
+					&response_a)==0&&response_a.status==200;
+				if(!live)usleep(100000);
+			}
+			check(live,"a successful reload restores service after a failed one");
+		}
+		close(busy);
+	}
 }
 
 static bool run_capture(char*const argv[],const char*path,const char*expected){
