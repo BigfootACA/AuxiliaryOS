@@ -22,10 +22,12 @@ echo "logs: $LOGDIR"
 export TMPDIR="$LOGDIR"
 if [ ! -f "$BUILD_DIR/.config" ];then
 	make -r -C "$TOPDIR" PWD="$TOPDIR" O="$BUILD_DIR" ARCH=x86_64 x86_64_defconfig \
+		CC="${CC:-gcc}" CXX="${CXX:-g++}" CCLD="${CCLD:-${CXX:-g++}}" \
 		>"$LOGDIR/config.log" 2>&1
 fi
 if [ "${SKIP_BUILD:-0}" != 1 ];then
-	make -r -C "$TOPDIR" PWD="$TOPDIR" O="$BUILD_DIR" ARCH=x86_64 LTO="${LTO:-1}" -j"${BUILD_JOBS:-32}" \
+	make -r -C "$TOPDIR" PWD="$TOPDIR" O="$BUILD_DIR" ARCH=x86_64 LTO="${LTO:-1}" -j"${BUILD_JOBS:-8}" \
+		CC="${CC:-gcc}" CXX="${CXX:-g++}" CCLD="${CCLD:-${CXX:-g++}}" \
 		TEST_FIXTURES=1 \
 		"$BUILD_DIR/kernel.kern" "$BUILD_DIR/test-initramfs.cpio" "$BUILD_DIR/utils/x86_64/abi.elf" >"$LOGDIR/build.log" 2>&1||{
 		tail -30 "$LOGDIR/build.log";exit 1;
@@ -110,6 +112,7 @@ run_case(){
 		grep -aq 'x86 map scope test: fresh/non-present maps 0 shootdowns; replace/protect/unmap/detach passed' "$log"||return 1
 		grep -aq 'x86 firmware selftest: bounds and unaligned table reads passed' "$log"||return 1
 		grep -aq 'x86 delayed NMI test: waited for completion' "$log"||return 1
+		grep -aq 'x86 missed NMI test: retry completed the invalidation' "$log"||return 1
 		grep -aq 'x86 subtree reuse test: 64 detach/free/reuse rounds with remote walkers passed' "$log"||return 1
 		grep -aq 'x86 TLB shootdown stress: 3 readers, 2048 remaps, 0 stale reads; IRQ-off lock wait passed' "$log"||return 1
 		grep -aq 'console policy: first value, comma options and 16 fallback combinations passed' "$log"||return 1
@@ -121,8 +124,9 @@ run_case(){
 			'shell mobile gestures' settings text-editor calculator assistive log-viewer;do
 			grep -aqF "desktop smoke $component once passed" "$log"||return 1
 		done
-		if [ "$name" = bootlogo-off ]&&grep -aq 'bootlogo:' "$log";then
-			return 1
+		if [ "$name" = bootlogo-off ];then
+			grep -aq 'bootlogo: disabled at early boot' "$log"||return 1
+			if grep -aq 'bootlogo: first frame' "$log";then return 1;fi
 		fi
 	else
 		grep -aq 'x86 context selftest: nested trap preserved 720-byte user frame' "$log"||return 1
@@ -130,7 +134,9 @@ run_case(){
 	fi
 	[ "$QUIET" = 1 ]||tail -n 10 "$log"
 }
+passed_cases=0
 for test_case in ${X86_TEST_CASES:-kernel user desktop bootlogo-off tlb-timeout late-ap};do
+	begin=$SECONDS
 	case "$test_case" in
 		kernel)run_case kernel "loglevel=6 bootlogo=1 console=ttyS0,115200 console=ttyS1,9600 x86_platform_selftest driver_selftest=tty-console-policy mm_selftest sched_selftest kernel_only_test";;
 		user)run_case user "loglevel=6 bootlogo=1 console=ttyS0,115200 x86_context_selftest poweroff_after_test ${X86_KTEST_ONLY:+ktest_only=$X86_KTEST_ONLY}";;
@@ -142,5 +148,7 @@ for test_case in ${X86_TEST_CASES:-kernel user desktop bootlogo-off tlb-timeout 
 		rtc)run_case rtc "loglevel=6 console=ttyS0 driver_selftest=x86-rtc kernel_only_test";;
 		*)echo "unknown x86 case: $test_case" >&2;exit 2;;
 	esac
+	passed_cases=$((passed_cases+1))
+	echo "x86 profile $test_case passed in $((SECONDS-begin)) seconds"
 done
-echo "x86_64 UEFI kernel, userspace and desktop cases passed"
+echo "PASS: $passed_cases x86 profiles, 0 failures"

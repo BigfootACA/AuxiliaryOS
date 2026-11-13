@@ -23,6 +23,8 @@
 # plain test boot runs /usr/bin/ktest, which covers syscalls, memory mappings and fork.
 #
 # Usage: utils/run-tests.sh [-q] [-k] [-b] [-j JOBS]
+#   --multiarch --arm64-command CMD --x86-command CMD --logdir DIR
+#     Run both native hosts in parallel, with separate O= directories.
 #   -q  quiet, only the summary
 #   -k  keep the logs in $O/kernel-tests.* instead of deleting them
 #   -b  only test the arm64 exception backtrace
@@ -36,6 +38,10 @@ set -u
 
 TOPDIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$TOPDIR" || exit 1
+if [ "${1:-}" = --multiarch ];then
+	shift
+	exec python3 "$TOPDIR/utils/run-tests-multiarch.py" "$@"
+fi
 BUILD_DIR="${O:-$TOPDIR}"
 case "$BUILD_DIR" in
 	/*);;
