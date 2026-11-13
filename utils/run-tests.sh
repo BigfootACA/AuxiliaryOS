@@ -3402,6 +3402,11 @@ run_case "desktop-shell-taskbar" 1 yes \
 expect_in "desktop-shell-taskbar" "$LOGDIR/desktop-shell-taskbar.log" \
 	'taskbar selftest: all checks passed' \
 	'pinned applications, running windows, activation and minimization model pass'
+run_case "gui-rotation" 1 yes \
+	"loglevel=6 rdinit=/bin/gui-rotation-selftest poweroff_after_test"
+expect_in "gui-rotation" "$LOGDIR/gui-rotation.log" \
+	'rotation selftest: all checks passed' \
+	'rotation lock gate keeps the shown orientation while locked'
 
 run_case "desktop-shell-network" 1 yes \
 	"loglevel=6 rdinit=/bin/desktop-shell-network-selftest poweroff_after_test"

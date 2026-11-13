@@ -29,6 +29,7 @@ target-user-gui-lvgl += $(O)/user/gui/safe-area.c.o
 target-user-gui-lvgl += $(O)/user/gui/eink.c.o
 target-user-gui-lvgl += $(O)/user/gui/watch-ambient.c.o
 target-user-gui-lvgl += $(O)/user/gui/watch-ambient-lvgl.c.o
+target-user-gui-lvgl += $(O)/user/gui/rotation-lock.c.o
 target-user-gui-lvgl += $(O)/user/gui/i18n.c.o
 target-user-gui-lvgl += $(O)/user/gui/lvgl-fonts.c.o
 target-user-gui-lvgl += $(O)/user/gui/lvgl-material.c.o
@@ -256,6 +257,13 @@ $(O)/user/ff-eink.elf: $(target-user-gui-eink-selftest)
 target-user += $(O)/user/ff-eink.stripped.elf
 ff-eink: $(O)/user/ff-eink.elf
 .PHONY: ff-eink
+target-user-gui-rotation-selftest += \
+	$(O)/user/gui/tests/rotation-selftest.c.o
+target-user-gui-rotation-selftest += $(O)/user/gui/rotation-lock.c.o
+$(O)/user/gui-rotation-selftest.elf: $(target-user-gui-rotation-selftest)
+
+gui-rotation-selftest: $(O)/user/gui-rotation-selftest.elf
+.PHONY: gui-rotation-selftest
 
 target-user-gui-rotation-selftest += \
 	$(O)/user/gui/tests/rotation-selftest.c.o
