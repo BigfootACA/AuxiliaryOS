@@ -12,6 +12,7 @@ target-kernel-task += $(target-kernel-task-user)
 target-kernel-task += $(O)/kernel/task/fd.c.o
 target-kernel-task += $(O)/kernel/task/pidfd.c.o
 target-kernel-task += $(O)/kernel/task/perm.c.o
+target-kernel-task += $(O)/kernel/task/perm-acl.c.o
 target-kernel-task += $(O)/kernel/task/ktimer.c.o
 target-kernel-task += $(O)/kernel/task/kthread.c.o
 target-kernel-task += $(O)/kernel/task/workqueue.c.o

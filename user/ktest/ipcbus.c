@@ -2257,6 +2257,16 @@ static void test_perm(int bus){
 	ipcbus_value_free(v);
 }
 
+void test_ipcbus_permissions(void){
+	int bus=new_bus();
+	if(bus<0){
+		check(false,"create a bus for the IPCBUS permission tests");
+		return;
+	}
+	test_perm(bus);
+	ipcbus_destroy(bus);
+}
+
 /* ----------------------------------------------------------------- busctl */
 
 #define BUSCTL_OUT "/tmp/busctl-out"

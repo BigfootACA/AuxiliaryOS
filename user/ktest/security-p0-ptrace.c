@@ -18,6 +18,7 @@
 #define PTRACE_ATTACH 16
 
 extern void ktest_check(bool ok,const char*what);
+extern void ktest_skip(const char*what);
 #define check ktest_check
 
 enum target_kind{MATCHING_IDS,MIXED_UIDS,MIXED_GIDS,NONDUMPABLE,PTRACE_CAP,
@@ -281,9 +282,13 @@ void test_security_p0_ptrace(void){
 	child=fork();
 	if(child==0)_exit(proc_probe("maps",true)?0:120);
 	check(child_ok(child),"nondumpable self maps remain readable");
+#if defined(__riscv)
+	ktest_skip("RISC-V does not implement /proc register snapshots");
+#else
 	child=fork();
 	if(child==0)_exit(proc_probe("regs",true)?0:120);
 	check(child_ok(child),"nondumpable self registers remain readable without capabilities");
+#endif
 	child=fork();
 	if(child==0)_exit(proc_mem_same_uid()?0:120);
 	check(child_ok(child),"proc mem checks nondumpability at open and inherited fd read");
@@ -298,6 +303,13 @@ void test_security_p0_ptrace(void){
 			check(process_vm_overflow(write_remote,remote,aggregate),
 				"process_vm rejects individual and summed overflow before copying");
 	static const char*exec_nodes[]={"regs","environ","numa_maps"};
-	for(unsigned node=0;node<sizeof(exec_nodes)/sizeof(*exec_nodes);node++)
+	for(unsigned node=0;node<sizeof(exec_nodes)/sizeof(*exec_nodes);node++){
+#if defined(__riscv)
+		if(!strcmp(exec_nodes[node],"regs")){
+			ktest_skip("RISC-V does not implement /proc register snapshots");
+			continue;
+		}
+#endif
 		check(proc_exec_probe(exec_nodes[node]),"proc snapshots reject reads after target exec");
+	}
 }

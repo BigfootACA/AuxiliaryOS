@@ -1766,6 +1766,23 @@ else
 fi
 [ ! -f "$AUTOCONF" ]||. "$AUTOCONF"
 
+if group_selected user||group_selected security;then
+	TESTS=$((TESTS+1))
+	if make -r -C "$TOPDIR" -f utils/security-fuzz/Makefile \
+			TOPDIR="$TOPDIR" O="$BUILD_DIR" HOSTCC="${HOSTCC:-gcc}" \
+			"$BUILD_DIR/utils/security-fuzz/security-fuzz" \
+			>"$LOGDIR/security-fuzz-build.log" 2>&1&&
+		"$BUILD_DIR/utils/security-fuzz/security-fuzz" \
+			--iterations "${SECURITY_FUZZ_ITERATIONS:-50000}" \
+			>"$LOGDIR/security-fuzz.log" 2>&1;then
+		say "  ok   security parsers survive bounded host fuzzing"
+	else
+		echo "FAIL security-fuzz"
+		cat "$LOGDIR/security-fuzz-build.log" "$LOGDIR/security-fuzz.log" 2>/dev/null
+		FAILURES=$((FAILURES+1))
+	fi
+fi
+
 TESTS=$((TESTS+1))
 if "$TOPDIR/utils/check-esysmgr-network-ownership.sh" "$TOPDIR" \
 		>"$LOGDIR/network-ownership.log" 2>&1&&

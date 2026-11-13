@@ -61,6 +61,7 @@
 #include<avltree.h>
 #include<sys/ipcbus.h>
 #include<ipcbus-value.h>
+#include<kernel/ipc/ipcbus-name.h>
 #include<kernel/core/log.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/spinlock.h>
@@ -852,10 +853,7 @@ extern void ipcbus_conn_recv_finish(ipcbus_recv_batch*batch,bool delivered);
 extern int ipcbus_conn_info(ipcbus_conn*conn,struct ipcbus_info*info);
 
 // namespace.c
-extern int ipcbus_check_names(const char*path,const char*name);
 extern int ipcbus_copy_names(mm_struct*mm,uintn_t upath,uintn_t uname,char*path,char*name);
-// a path alone, as a prefix
-extern int ipcbus_check_path(const char*path);
 extern int ipcbus_copy_path(mm_struct*mm,uintn_t upath,char*path);
 // IPCBUS_REG_* of a subscription as its IPCBUS_SUB_* mode and object kind
 extern int ipcbus_sub_flags(uint32_t flags,uint8_t*mode,uint8_t*kind);
@@ -1070,7 +1068,6 @@ extern int ipcbus_method_create_service(const char*path,const char*name,const ch
 // policy.c: whether the current task may make names under path, or monitor a prefix
 extern bool ipcbus_policy_allows(const char*path);
 // kernel-owned names cannot be taken, replaced or given away by user policy
-extern bool ipcbus_kernel_name(const char*path);
 // the current caller's authority for a property value read on its behalf
 extern void ipcbus_read_current(ipcbus_kread*read,const ipcbus_conn*bus);
 extern bool ipcbus_entry_sensitive(const ipcbus_entry*entry);

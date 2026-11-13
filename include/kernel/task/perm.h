@@ -22,7 +22,7 @@
 #include<stddef.h>
 #include<stdint.h>
 #include<stdbool.h>
-#include<linux/posix_acl_xattr.h>
+#include<kernel/task/perm-acl.h>
 #include<kernel/task/task.h>
 
 #ifdef __cplusplus
@@ -56,13 +56,6 @@ typedef struct perm_cred{
 	uint64_t service_grants;
 }perm_cred;
 
-// a checked list, sorted by tag and id, never changed once made
-typedef struct perm_acl{
-	unsigned refs;
-	uint32_t count;
-	struct posix_acl_xattr_entry ent[];
-}perm_acl;
-
 // kernel/task/perm.c: the current task's, root's for no task
 extern void perm_cred_current(perm_cred*cred);
 extern void perm_cred_task(perm_cred*cred,const task*t);
@@ -85,39 +78,6 @@ extern bool perm_is_owner(const perm_cred*cred,uint32_t uid);
  * Whether cred belongs to gid or holds CAP_CHOWN.
  */
 extern bool perm_may_chgrp(const perm_cred*cred,uint32_t gid);
-
-extern perm_acl*perm_acl_get(perm_acl*acl);
-extern void perm_acl_put(perm_acl*acl);
-
-/*
- * A list from its extended attribute form, sorted and checked: EINVAL when
- * it is not a valid list. A header with no entries is no list, *out NULL.
- */
-extern int perm_acl_parse(const void*data,size_t len,perm_acl**out);
-
-// the permission bits a list stands for: its owner, mask or group, and other entries
-extern uint32_t perm_acl_mode(const perm_acl*acl);
-
-// whether a list says no more than its mode would: only the three base entries
-extern bool perm_acl_minimal(const perm_acl*acl);
-
-// how long its extended attribute form is
-extern size_t perm_acl_size(const perm_acl*acl);
-
-/*
- * Its extended attribute form into buf, perm_acl_size() long. For an access
- * list kept with a mode, the owner, mask and other entries say what mode
- * does; NULL writes a default list as it is.
- */
-extern void perm_acl_write(const perm_acl*acl,const uint32_t*mode,void*buf);
-
-/*
- * What a new file in a folder with default list dflt gets, as POSIX says:
- * *mode, the permissions it was made with, umask not applied, is narrowed
- * by the list, and *access is the access list it has, NULL when the mode
- * says it all.
- */
-extern int perm_acl_inherit(const perm_acl*dflt,uint32_t*mode,perm_acl**access);
 
 #ifdef __cplusplus
 }

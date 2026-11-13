@@ -204,49 +204,6 @@ uint64_t ipcbus_siphash(const uint64_t key[2],const void*data,size_t len){
 	return v0^v1^v2^v3;
 }
 
-static bool path_char(char c){
-	return (c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='_'||c=='-'||c=='.';
-}
-
-/*
- * A path is "/" or slash separated components of [A-Za-z0-9_.-], none of
- * them "." or "..", so that a path never means two things. A name is one
- * such component.
- */
-int ipcbus_check_names(const char*path,const char*name){
-	size_t len=0,depth=0;
-	if(!path||path[0]!='/')return EINVAL;
-	// as a key holds them, whoever passes them, the kernel's own callers too
-	if(strnlen(path,IPCBUS_PATH_MAX)>=IPCBUS_PATH_MAX||!name||strnlen(name,IPCBUS_NAME_MAX)>=IPCBUS_NAME_MAX)return EINVAL;
-	for(const char*c=path+1;;c++){
-		if(*c=='/'||!*c){
-			const char*start=c-len;
-			if(!len&&*c)return EINVAL;
-			if(!len&&c!=path+1)return EINVAL;
-			if((len==1&&start[0]=='.')||(len==2&&start[0]=='.'&&start[1]=='.'))return EINVAL;
-			// no deeper than a name's charge allows for
-			if(len&&++depth>IPCBUS_PATH_DEPTH_MAX)return EINVAL;
-			if(!*c)break;
-			len=0;
-			continue;
-		}
-		if(!path_char(*c))return EINVAL;
-		len++;
-	}
-	if(!name||!name[0])return EINVAL;
-	for(const char*c=name;*c;c++)if(!path_char(*c))return EINVAL;
-	if(!strcmp(name,".")||!strcmp(name,".."))return EINVAL;
-	return 0;
-}
-
-int ipcbus_check_path(const char*path){
-	return ipcbus_check_names(path,"_");
-}
-
-bool ipcbus_kernel_name(const char*path){
-	return path&&!strncmp(path,"/kernel",7)&&(!path[7]||path[7]=='/');
-}
-
 void ipcbus_read_current(ipcbus_kread*read,const ipcbus_conn*bus){
 	task*t=task_current();
 	*read=(ipcbus_kread){.bus=bus?bus->id:0};

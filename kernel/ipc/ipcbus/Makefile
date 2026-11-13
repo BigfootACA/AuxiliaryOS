@@ -3,6 +3,7 @@ target-kernel-ipc-ipcbus += $(O)/kernel/ipc/ipcbus/collection.c.o
 target-kernel-ipc-ipcbus += $(O)/kernel/ipc/ipcbus/pool.c.o
 target-kernel-ipc-ipcbus += $(O)/kernel/ipc/ipcbus/conn.c.o
 target-kernel-ipc-ipcbus += $(O)/kernel/ipc/ipcbus/namespace.c.o
+target-kernel-ipc-ipcbus += $(O)/kernel/ipc/ipcbus/name.c.o
 target-kernel-ipc-ipcbus += $(O)/kernel/ipc/ipcbus/channel.c.o
 target-kernel-ipc-ipcbus += $(O)/kernel/ipc/ipcbus/method.c.o
 target-kernel-ipc-ipcbus += $(O)/kernel/ipc/ipcbus/property.c.o

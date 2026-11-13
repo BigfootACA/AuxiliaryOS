@@ -249,7 +249,7 @@ static void tcp_sigpipe_handler(int sig){
 // not a Linux number: this kernel answers it, and it writes to a user buffer
 #define SYS_KERNEL_IDENT 65536
 
-static int passed=0,failed=0;
+static int passed=0,failed=0,skipped=0;
 static intn_t do_open(const char*path,int flags);
 extern bool ktest_tls_schedule_preserves_errno(void);
 #if defined(__x86_64__)
@@ -271,6 +271,12 @@ static void check(bool ok,const char*what){
 // for the suites that live in their own files
 void ktest_check(bool ok,const char*what){
 	check(ok,what);
+}
+
+// for checks an architecture does not provide: reported, never counted as pass
+void ktest_skip(const char*what){
+	skipped++;
+	printf("  skip: %s\n",what);
 }
 extern void test_ipcbus(void);
 extern void test_links(void);
@@ -295,6 +301,7 @@ extern void test_numa(void);
 extern void test_security_p0_priv(void);
 extern void test_security_p0_ptrace(void);
 extern void test_security_p0_net(void);
+extern void test_security(void);
 extern void test_esysmgr(void);
 extern void test_roles(void);
 extern int role_probe_main(int argc, char **argv);
@@ -14291,7 +14298,8 @@ int main(int argc,char**argv){
 		test_mmap();
 		test_memfd();
 		test_sysv_shm();
-		printf("ktest: %d passed, %d failed\n",passed,failed);
+		printf("ktest: %d passed, %d failed, %d skipped\n",
+			passed,failed,skipped);
 		return failed==0?0:1;
 	}
 	if(argc==2&&!strcmp(argv[1],"--network")){
@@ -14353,6 +14361,7 @@ int main(int argc,char**argv){
 			{"writev",test_writev_message_boundaries},
 			{"readv",test_readv_message_boundaries},
 			{"pipe-atomic",test_pipe_atomic_write},
+			{"security",test_security},
 			{"security-p0",test_security_p0_priv},
 			{"security-p0-ptrace",test_security_p0_ptrace},
 			{"security-p0-net",test_security_p0_net},
@@ -14417,7 +14426,8 @@ int main(int argc,char**argv){
 			}
 			if(!known)check(false,"ktest --only names groups there are");
 		}
-		printf("ktest: %d passed, %d failed\n",passed,failed);
+		printf("ktest: %d passed, %d failed, %d skipped\n",
+			passed,failed,skipped);
 		return failed==0?0:1;
 	}
 	printf("ktest: userspace is running\n");
@@ -14605,6 +14615,6 @@ int main(int argc,char**argv){
 	RUN_TEST(test_cow_via_syscall);
 	// last, because the child it leaves behind never exits
 	RUN_TEST(test_preempt);
-	printf("ktest: %d passed, %d failed\n",passed,failed);
+	printf("ktest: %d passed, %d failed, %d skipped\n",passed,failed,skipped);
 	return failed==0?0:1;
 }
