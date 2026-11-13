@@ -40,7 +40,7 @@ run_case(){
 	local cpus="${X86_TEST_CPUS:-4}"
 	local status=0
 	local limit="${BOOT_TIMEOUT:-1800}"
-	case "$name" in tlb-timeout|late-ap)limit=15;;esac
+	case "$name" in tlb-timeout|late-ap)limit=60;;esac
 	args="$args usb_gadget_functions=adb"
 	local count=0 item
 	for item in $args;do
@@ -113,6 +113,7 @@ run_case(){
 		grep -aq 'x86 firmware selftest: bounds and unaligned table reads passed' "$log"||return 1
 		grep -aq 'x86 delayed NMI test: waited for completion' "$log"||return 1
 		grep -aq 'x86 missed NMI test: retry completed the invalidation' "$log"||return 1
+		grep -aq 'x86 paused sender test: completed targets survived the deadline' "$log"||return 1
 		grep -aq 'x86 subtree reuse test: 64 detach/free/reuse rounds with remote walkers passed' "$log"||return 1
 		grep -aq 'x86 TLB shootdown stress: 3 readers, 2048 remaps, 0 stale reads; IRQ-off lock wait passed' "$log"||return 1
 		grep -aq 'console policy: first value, comma options and 16 fallback combinations passed' "$log"||return 1

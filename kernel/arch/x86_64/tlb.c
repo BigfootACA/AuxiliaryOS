@@ -21,6 +21,7 @@ static unsigned test_drop=256;
 static unsigned test_drop_once=256;
 static unsigned test_delay_id=256,test_delay_us;
 static bool test_nmi_entered;
+static bool test_pause_sender;
 static uintn_t generation;
 static uintn_t test_count[256];
 extern int x86_apic_send(unsigned id,uint32_t command);
@@ -109,6 +110,10 @@ void x86_tlb_test_drop_once(unsigned id){
 	__atomic_store_n(&test_drop_once,id,__ATOMIC_RELEASE);
 }
 
+void x86_tlb_test_pause_sender(void){
+	__atomic_store_n(&test_pause_sender,true,__ATOMIC_RELEASE);
+}
+
 uintn_t x86_tlb_test_count(void){
 	return __atomic_load_n(&test_count[cpu_get_number()],__ATOMIC_RELAXED);
 }
@@ -147,8 +152,17 @@ static void shootdown(uintn_t address){
 			if(__atomic_load_n(&targets[id].complete,__ATOMIC_ACQUIRE)==request)
 				pending[id/64]&=~(ULL(1)<<(id%64));
 		if(!(pending[0]|pending[1]|pending[2]|pending[3]))break;
+		if(__atomic_load_n(&test_pause_sender,__ATOMIC_RELAXED)&&
+			__atomic_exchange_n(&test_pause_sender,false,__ATOMIC_ACQ_REL))x86_apic_delay(6000000);
 		if(x86_apic_timeout(retry,1000)){
-			if(x86_apic_timeout(start,5000000))shoot_fail("completion timed out",pending);
+			if(x86_apic_timeout(start,5000000)){
+				/* The sender may have been descheduled after its first snapshot. */
+				for(unsigned id=0;id<ARRAYLEN(targets);id++)if(pending[id/64]&(ULL(1)<<(id%64)))
+					if(__atomic_load_n(&targets[id].complete,__ATOMIC_ACQUIRE)==request)
+						pending[id/64]&=~(ULL(1)<<(id%64));
+				if(pending[0]|pending[1]|pending[2]|pending[3])shoot_fail("completion timed out",pending);
+				break;
+			}
 			/* Retry pending requests; only a completed flush acknowledges one. */
 			for(unsigned id=0;id<ARRAYLEN(targets);id++)if(pending[id/64]&(ULL(1)<<(id%64)))
 				if(x86_apic_send(id,4<<8))shoot_fail("IPI delivery failed",pending);
