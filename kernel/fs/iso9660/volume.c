@@ -108,6 +108,7 @@ static const optical_format iso_format={
 	.probe=iso_probe,
 	.next=iso_next,
 	.load=iso_load,
+	.load_entry=iso_load_entry,
 	.destroy=iso_destroy,
 	.case_insensitive=true,
 };

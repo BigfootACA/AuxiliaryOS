@@ -16,9 +16,15 @@ static bool iso_mode_type(mode_t mode,file_type*type){
 	}
 }
 
+static int record_length_valid(optical_super*super,uint8_t length,uint64_t location){
+	if(length<ISO_RECORD_MINIMUM||!super->block_size)return EIO;
+	if(length>super->block_size-location%super->block_size)return EIO;
+	return 0;
+}
+
 static int record_valid(optical_super*super,const iso_record*record,uint64_t location){
-	if(record->length<ISO_RECORD_MINIMUM||!record->name_length||record->name_length>record->length-ISO_RECORD_HEADER)return EIO;
-	if(record->length>super->block_size-location%super->block_size)return EIO;
+	if(record_length_valid(super,record->length,location))return EIO;
+	if(!record->name_length||record->name_length>record->length-ISO_RECORD_HEADER)return EIO;
 	if(record->unit||record->gap)return ENOTSUP;
 	return 0;
 }
@@ -31,8 +37,10 @@ static int extent_valid(optical_super*super,uint64_t block,uint32_t size){
 int iso_record_read(optical_super*super,uint64_t location,uint8_t raw[ISO_RECORD_MAXIMUM]){
 	int error=optical_read(super,location,raw,1);
 	if(error)return error;
-	if(raw[0]<ISO_RECORD_MINIMUM)return EIO;
-	if((error=optical_read(super,location,raw,raw[0])))return error;
+	uint8_t length=raw[0];
+	if((error=record_length_valid(super,length,location)))return error;
+	if((error=optical_read(super,location,raw,length)))return error;
+	if(raw[0]!=length)return EIO;
 	return record_valid(super,(const iso_record*)raw,location);
 }
 
@@ -69,11 +77,37 @@ int iso_name(optical_super*super,const iso_record*record,char*name,size_t capaci
 	return length?0:EIO;
 }
 
-static int directory_record(optical_node*directory,uint64_t*cursor,uint8_t raw[ISO_RECORD_MAXIMUM],uint64_t*location){
+static int directory_map(optical_node*directory,uint64_t cursor,optical_extent**result,
+	uint64_t*inside,uint64_t*location
+){
+	uint64_t start=0;
+	if(cursor>=directory->size)return ENOENT;
+	for(size_t i=0;i<directory->extent_count;i++){
+		optical_extent*extent=&directory->extents[i];
+		if(cursor>=start&&cursor-start<extent->length){
+			*inside=cursor-start;
+			if(extent->offset>UINT64_MAX-*inside)return EIO;
+			*location=extent->hole?0:extent->offset+*inside;
+			*result=extent;
+			return 0;
+		}
+		if(start>UINT64_MAX-extent->length)return EIO;
+		start+=extent->length;
+	}
+	return EIO;
+}
+
+static int directory_record(optical_node*directory,uint64_t*cursor,
+	uint8_t raw[ISO_RECORD_MAXIMUM],uint64_t*location
+){
 	optical_super*super=directory->super;
 	while(*cursor<directory->size){
+		optical_extent*extent;
+		uint64_t inside;
+		int error=directory_map(directory,*cursor,&extent,&inside,location);
+		if(error)return error;
 		size_t done=0;
-		int error=optical_node_read(directory,*cursor,raw,1,&done);
+		error=optical_node_read(directory,*cursor,raw,1,&done);
 		if(error)return error;
 		if(done!=1)return EIO;
 		if(!raw[0]){
@@ -81,20 +115,13 @@ static int directory_record(optical_node*directory,uint64_t*cursor,uint8_t raw[I
 			*cursor+=MIN(advance,directory->size-*cursor);
 			continue;
 		}
-		if(raw[0]>directory->size-*cursor)return EIO;
-		if((error=optical_node_read(directory,*cursor,raw,raw[0],&done)))return error;
-		if(done!=raw[0])return EIO;
-		uint64_t start=0;
-		for(size_t i=0;i<directory->extent_count;i++){
-			optical_extent*extent=&directory->extents[i];
-			if(*cursor>=start&&*cursor-start<extent->length){
-				if(extent->hole||raw[0]>extent->length-(*cursor-start))return EIO;
-				*location=extent->offset+(*cursor-start);
-				return record_valid(super,(const iso_record*)raw,*location);
-			}
-			start+=extent->length;
-		}
-		return EIO;
+		uint8_t length=raw[0];
+		if(extent->hole||length>extent->length-inside)return EIO;
+		if(length>directory->size-*cursor)return EIO;
+		if((error=record_length_valid(super,length,*location)))return error;
+		if((error=optical_node_read(directory,*cursor,raw,length,&done)))return error;
+		if(done!=length||raw[0]!=length)return EIO;
+		return record_valid(super,(const iso_record*)raw,*location);
 	}
 	return ENOENT;
 }
@@ -144,10 +171,58 @@ int iso_next(optical_node*directory,uint64_t*cursor,optical_entry*entry){
 	}
 }
 
-int iso_load(optical_super*super,uint64_t location,optical_node**output){
-	uint8_t raw[ISO_RECORD_MAXIMUM],first[ISO_RECORD_MAXIMUM];
-	int error=iso_record_read(super,location,raw);
+static int directory_cursor_for_location(optical_node*directory,uint64_t location,uint64_t*cursor){
+	uint64_t start=0;
+	bool found=false;
+	for(size_t i=0;i<directory->extent_count;i++){
+		optical_extent*extent=&directory->extents[i];
+		if(!extent->hole&&location>=extent->offset&&location-extent->offset<extent->length){
+			uint64_t inside=location-extent->offset;
+			if(start>UINT64_MAX-inside||found)return EIO;
+			*cursor=start+inside;
+			found=true;
+		}
+		if(start>UINT64_MAX-extent->length)return EIO;
+		start+=extent->length;
+	}
+	return found&&*cursor<directory->size?0:EIO;
+}
+
+static int root_continuation(optical_super*super,uint64_t base,uint64_t*location,
+	uint8_t raw[ISO_RECORD_MAXIMUM]
+){
+	if(*location>UINT64_MAX-((iso_record*)raw)->length)return EIO;
+	uint64_t next=*location+((iso_record*)raw)->length;
+	if(next<base||next-base>=super->block_size)return EIO;
+	uint8_t length;
+	int error=optical_read(super,next,&length,1);
 	if(error)return error;
+	if(!length){
+		uint64_t advance=super->block_size-next%super->block_size;
+		if(next>UINT64_MAX-advance)return EIO;
+		next+=advance;
+		if(next<base||next-base>=super->block_size)return EIO;
+	}
+	if((error=iso_record_read(super,next,raw)))return error;
+	*location=next;
+	return 0;
+}
+
+static int iso_load_bounded(optical_super*super,optical_node*parent,
+	uint64_t location,optical_node**output
+){
+	uint8_t raw[ISO_RECORD_MAXIMUM],first[ISO_RECORD_MAXIMUM];
+	if(!super||!output||!super->block_size)return EINVAL;
+	*output=NULL;
+	uint64_t cursor=0,base=location-location%super->block_size;
+	int error;
+	if(parent){
+		if(parent->super!=super)return EINVAL;
+		if((error=directory_cursor_for_location(parent,location,&cursor)))return error;
+		uint64_t initial=0;
+		if((error=directory_record(parent,&cursor,raw,&initial)))return error;
+		if(initial!=location)return EIO;
+	}else if((error=iso_record_read(super,location,raw)))return error;
 	iso_record*record=(iso_record*)raw;
 	memcpy(first,raw,record->length);
 	optical_node*node=optical_node_new(super,location);
@@ -168,12 +243,19 @@ int iso_load(optical_super*super,uint64_t location,optical_node**output){
 		if((error=extent_valid(super,block,(uint32_t)size)))goto fail;
 		if((error=optical_node_extent(node,block*super->block_size,size,false)))goto fail;
 		if(!(record->flags&ISO_RECORD_MULTI_EXTENT))break;
-		location+=record->length;
-		uint8_t length;
-		if((error=optical_read(super,location,&length,1)))goto fail;
-		if(!length)location+=super->block_size-location%super->block_size;
-		if((error=iso_record_read(super,location,raw)))goto fail;
+		if(parent){
+			if(cursor>UINT64_MAX-record->length){
+				error=EIO;
+				goto fail;
+			}
+			cursor+=record->length;
+			if((error=directory_record(parent,&cursor,raw,&location))){
+				if(error==ENOENT)error=EIO;
+				goto fail;
+			}
+		}else if((error=root_continuation(super,base,&location,raw)))goto fail;
 		const iso_record*initial=(const iso_record*)first;
+		record=(iso_record*)raw;
 		if(record->name_length!=initial->name_length||memcmp(record->name,initial->name,initial->name_length)){
 			error=EIO;
 			goto fail;
@@ -241,4 +323,13 @@ int iso_load(optical_super*super,uint64_t location,optical_node**output){
 fail:
 	optical_node_put(node);
 	return error;
+}
+
+int iso_load(optical_super*super,uint64_t location,optical_node**output){
+	return iso_load_bounded(super,NULL,location,output);
+}
+
+int iso_load_entry(optical_node*directory,uint64_t location,optical_node**output){
+	if(!directory||!output)return EINVAL;
+	return iso_load_bounded(directory->super,directory,location,output);
 }
