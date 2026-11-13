@@ -153,8 +153,7 @@ static int submit_normal(xhci_controller*xhci,xhci_device*xdev,usb_urb*urb){
 	bool zero_packet;
 	unsigned count;
 	unsigned ring_enqueue;
-	uint8_t ring_cycle;
-	uint8_t first_cycle=0;
+	uint8_t ring_cycle,first_cycle=0;
 	size_t remaining;
 	size_t offset=0;
 	size_t actual=0;
@@ -198,7 +197,7 @@ static int submit_normal(xhci_controller*xhci,xhci_device*xdev,usb_urb*urb){
 			r=ENOSPC;
 			goto done;
 		}
-		if(!i)first=last,first_cycle=ring->cycle;
+			if(!i)first=last,first_cycle=ring->cycle;
 		offset+=chunk;
 		remaining-=chunk;
 	}
@@ -216,6 +215,11 @@ static int submit_normal(xhci_controller*xhci,xhci_device*xdev,usb_urb*urb){
 	urb->actual_length=actual;
 	if(r)dma_safe=xhci_recover_transfer(xhci,xdev,ep->dci,urb->stream_id,completed);
 done:
+#ifndef CONFIG_FULL_SELFTEST
+	(void)ring_enqueue;
+	(void)ring_cycle;
+	(void)first_cycle;
+#endif
 	if(dma_safe)xhci_bounce_unmap(xhci,urb,&bounce,r==0);
 	else if(bounce.cpu&&!bounce.endpoint_owned){
 		WARN_ON(xdev->quarantine_cpu!=NULL);

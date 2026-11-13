@@ -128,6 +128,7 @@ extern int usb_fill_iso_urb(
 );
 extern int usb_submit_urb(usb_urb*urb);
 extern int usb_cancel_urb(usb_urb*urb);
+extern void usb_cancel_device_urbs(usb_device*device);
 #ifdef CONFIG_FULL_SELFTEST
 /*
  * Test-only transfer gate. An HCD calls usb_test_gate_enter() after the first
@@ -137,7 +138,6 @@ extern int usb_cancel_urb(usb_urb*urb);
  * must not be called with the gate lock held.
  */
 typedef void(*usb_test_event_fn)(void*private,const char*event,usb_urb*urb);
-extern void usb_cancel_device_urbs(usb_device*device);
 extern int usb_test_event_register(usb_test_event_fn callback,void*private);
 extern int usb_test_event_unregister(usb_test_event_fn callback);
 extern int usb_test_event_unregister_all(void);
