@@ -37,6 +37,13 @@
 #define NTP_MAX_TAI_OFFSET INT64_C(100000)
 #define NTP_DEFAULT_TICK_USEC INT64_C(10000)
 
+typedef enum realtime_source{
+	REALTIME_SOURCE_FALLBACK,
+	REALTIME_SOURCE_RTC,
+	REALTIME_SOURCE_NTP,
+	REALTIME_SOURCE_USER,
+}realtime_source;
+
 typedef struct realtime_clock_state{
 	timespec base;
 	uint64_t anchor_tick;
@@ -51,17 +58,26 @@ typedef struct realtime_clock_state{
 	int32_t tai;
 	bool nanoseconds;
 	bool anchored;
-	bool fallback;
+	realtime_source source;
 }realtime_clock_state;
 
 static spinlock realtime_lock=spinlock_initiator;
 static struct timezone realtime_timezone;
+#ifdef CONFIG_FULL_SELFTEST
+static void(*realtime_ensure_hook)(void*);
+static void*realtime_ensure_hook_arg;
+static void(*realtime_read_hook)(void*);
+static void*realtime_read_hook_arg;
+#endif
 static realtime_clock_state realtime={
 	.tick_usec=NTP_DEFAULT_TICK_USEC,
 	/* Linux starts the discipline in microsecond mode until ADJ_NANO. */
 	.status=STA_UNSYNC,
 	.nanoseconds=false,
 };
+#ifdef CONFIG_FULL_SELFTEST
+static realtime_clock_state realtime_saved;
+#endif
 
 static void timespec_normalize(timespec*time){
 	while(time->tv_nsec>=INT64_C(1000000000)){
@@ -72,6 +88,12 @@ static void timespec_normalize(timespec*time){
 		time->tv_sec--;
 		time->tv_nsec+=INT64_C(1000000000);
 	}
+}
+
+bool realtime_time_valid(const timespec*time){
+	return time&&time->tv_sec>=0&&
+		time->tv_sec<SYSCALL_TIME_SETTOD_SEC_MAX&&
+		time->tv_nsec>=0&&time->tv_nsec<NSEC_PER_SEC;
 }
 
 static void timespec_add_ns(timespec*time,int64_t nanoseconds){
@@ -135,7 +157,7 @@ static int64_t realtime_phase_applied(uint64_t ticks,uint64_t frequency){
 static void realtime_sample_locked(
 	uint64_t now,timespec*result,int64_t*phase_applied
 ){
-	uint64_t elapsed=now-realtime.anchor_tick;
+	uint64_t elapsed=now>=realtime.anchor_tick?now-realtime.anchor_tick:0;
 	int64_t phase=realtime_phase_applied(elapsed,realtime.frequency_hz);
 	*result=realtime.base;
 	timespec_add_ns(result,realtime_elapsed_ns(
@@ -158,7 +180,7 @@ static int realtime_ensure(void){
 	timespec initial;
 	uint64_t tick,frequency;
 	int result;
-	bool fallback=false;
+	realtime_source read_source=REALTIME_SOURCE_FALLBACK;
 	spinlock_lock(&realtime_lock);
 	if(realtime.anchored){
 		spinlock_unlock(&realtime_lock);
@@ -168,20 +190,23 @@ static int realtime_ensure(void){
 	frequency=timer_read_freq();
 	if(!frequency)RET(ENODEV);
 	result=rtc_read_time(&initial);
-	if(result==ENODEV){
+	if(result==ENODEV||result==ENODATA)
 		initial=(timespec){0};
-		fallback=true;
-	}
 	else if(result)return result;
-	if(initial.tv_nsec<0||initial.tv_nsec>=INT64_C(1000000000))RET(EINVAL);
+	else read_source=REALTIME_SOURCE_RTC;
+	if(read_source==REALTIME_SOURCE_RTC&&!realtime_time_valid(&initial))
+		RET(EINVAL);
 	tick=timer_read_tick();
+#ifdef CONFIG_FULL_SELFTEST
+	if(realtime_ensure_hook)realtime_ensure_hook(realtime_ensure_hook_arg);
+#endif
 	spinlock_lock(&realtime_lock);
 	if(!realtime.anchored){
 		realtime.base=initial;
 		realtime.anchor_tick=tick;
 		realtime.frequency_hz=frequency;
 		realtime.anchored=true;
-		realtime.fallback=fallback;
+		realtime.source=read_source;
 	}
 	spinlock_unlock(&realtime_lock);
 	return 0;
@@ -189,28 +214,28 @@ static int realtime_ensure(void){
 
 void syscall_time_resync(const timespec*value,uint64_t tick){
 	uint64_t frequency=timer_read_freq();
-	if(!value||!frequency||value->tv_nsec<0||
-		value->tv_nsec>=INT64_C(1000000000))return;
+	if(!value||!frequency||!realtime_time_valid(value))return;
 	spinlock_lock(&realtime_lock);
-	if(!realtime.anchored||realtime.fallback){
+	if(!realtime.anchored||realtime.source==REALTIME_SOURCE_FALLBACK){
 		realtime.base=*value;
 		realtime.anchor_tick=tick?tick:timer_read_tick();
 		realtime.frequency_hz=frequency;
 		realtime.phase_ns=0;
 		realtime.anchored=true;
-		realtime.fallback=false;
+		realtime.source=REALTIME_SOURCE_RTC;
 	}
 	spinlock_unlock(&realtime_lock);
 }
 
 int syscall_time_read(timespec*result){
-	uint64_t now;
 	int r;
 	if(unlikely(!result))RET(EINVAL);
 	if((r=realtime_ensure())!=0)return r;
-	now=timer_read_tick();
+#ifdef CONFIG_FULL_SELFTEST
+	if(realtime_read_hook)realtime_read_hook(realtime_read_hook_arg);
+#endif
 	spinlock_lock(&realtime_lock);
-	realtime_sample_locked(now,result,NULL);
+	realtime_sample_locked(timer_read_tick(),result,NULL);
 	spinlock_unlock(&realtime_lock);
 	return 0;
 }
@@ -226,25 +251,60 @@ int kernel_clock_gettime(clockid_t clock,timespec*result){
 }
 
 int syscall_time_set(const timespec*value){
-	uint64_t frequency,tick;
+	uint64_t frequency;
 	int r;
-	if(unlikely(!value||value->tv_nsec<0||value->tv_nsec>=INT64_C(1000000000)))RET(EINVAL);
+	if(unlikely(!realtime_time_valid(value)))RET(EINVAL);
 	frequency=timer_read_freq();
 	if(unlikely(!frequency))RET(ENODEV);
-	tick=timer_read_tick();
 	spinlock_lock(&realtime_lock);
 	realtime.base=*value;
-	realtime.anchor_tick=tick;
+	realtime.anchor_tick=timer_read_tick();
 	realtime.frequency_hz=frequency;
 	realtime.phase_ns=0;
 	realtime.anchored=true;
-	realtime.fallback=false;
+	realtime.source=REALTIME_SOURCE_USER;
 	spinlock_unlock(&realtime_lock);
 	/* The clock is set either way; the RTC keeps it for the next boot. */
 	r=rtc_set_time(value);
 	if(r&&r!=ENODEV&&r!=ENOTSUP)log_warn("cannot store the time in the real-time clock: %s",strerror(r));
 	return 0;
 }
+
+#ifdef CONFIG_FULL_SELFTEST
+void syscall_time_test_state_save(void){
+	spinlock_lock(&realtime_lock);
+	realtime_saved=realtime;
+	spinlock_unlock(&realtime_lock);
+}
+
+void syscall_time_test_state_restore(void){
+	spinlock_lock(&realtime_lock);
+	realtime=realtime_saved;
+	spinlock_unlock(&realtime_lock);
+}
+
+void syscall_time_test_clear_state(void){
+	spinlock_lock(&realtime_lock);
+	memzero(&realtime,sizeof(realtime));
+	realtime.tick_usec=NTP_DEFAULT_TICK_USEC;
+	realtime.status=STA_UNSYNC;
+	spinlock_unlock(&realtime_lock);
+}
+
+void syscall_time_test_set_ensure_hook(void(*hook)(void*),void*arg){
+	spinlock_lock(&realtime_lock);
+	realtime_ensure_hook=hook;
+	realtime_ensure_hook_arg=arg;
+	spinlock_unlock(&realtime_lock);
+}
+
+void syscall_time_test_set_read_hook(void(*hook)(void*),void*arg){
+	spinlock_lock(&realtime_lock);
+	realtime_read_hook=hook;
+	realtime_read_hook_arg=arg;
+	spinlock_unlock(&realtime_lock);
+}
+#endif
 
 int syscall_time_resolution(clockid_t clock,timespec*result){
 	uint64_t frequency,nanoseconds;
@@ -363,7 +423,6 @@ int syscall_time_adjust(time_discipline_request*request){
 	}
 	now=timer_read_tick();
 	realtime_rebase_locked(now);
-	if(modes!=ADJ_OFFSET_SS_READ)realtime.fallback=false;
 	if(modes==ADJ_OFFSET_SS_READ){
 		legacy_offset=realtime.phase_ns/(int64_t)NSEC_PER_USEC;
 	}else{
@@ -390,15 +449,18 @@ int syscall_time_adjust(time_discipline_request*request){
 		if(modes==ADJ_OFFSET_SINGLESHOT){
 			legacy_offset=realtime.phase_ns/(int64_t)NSEC_PER_USEC;
 			realtime.phase_ns=request->offset*(int64_t)NSEC_PER_USEC;
+			realtime.source=REALTIME_SOURCE_NTP;
 		}else if(modes&ADJ_OFFSET){
 			offset_ns=request->offset*(nano?1:(int64_t)NSEC_PER_USEC);
 			realtime.phase_ns=offset_ns;
+			realtime.source=REALTIME_SOURCE_NTP;
 		}
 		if(modes&ADJ_SETOFFSET){
 			bool setoffset_nanoseconds=has_bit(modes,ADJ_NANO);
 			offset_ns=request->time_sec*(int64_t)NSEC_PER_SEC+
 				request->time_subsec*(setoffset_nanoseconds?1:(int64_t)NSEC_PER_USEC);
 			timespec_add_ns(&realtime.base,offset_ns);
+			realtime.source=REALTIME_SOURCE_USER;
 		}
 	}
 	realtime_sample_locked(now,&current,NULL);

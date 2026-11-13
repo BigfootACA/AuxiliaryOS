@@ -13,6 +13,14 @@
 #define SYSCALL_TIME_USEC_PER_SEC UINT64_C(1000000)
 #define SYSCALL_TIME_NSEC_PER_USEC UINT64_C(1000)
 #define SYSCALL_TIME_MAX_FREQ_SCALED INT64_C(32768000)
+/*
+ * Linux limits settimeofday() so a reasonable uptime still fits:
+ * include/linux/time64.h TIME_SETTOD_SEC_MAX.
+ */
+#define SYSCALL_TIME_UPTIME_SEC_MAX \
+	(INT64_C(30)*INT64_C(365)*INT64_C(24)*INT64_C(3600))
+#define SYSCALL_TIME_SETTOD_SEC_MAX \
+	(INT64_MAX/INT64_C(1000000000)-SYSCALL_TIME_UPTIME_SEC_MAX)
 
 typedef struct kernel_timespec32{
 	int32_t tv_sec;
@@ -100,7 +108,19 @@ typedef struct time_discipline_request{
 
 extern int syscall_time_read(timespec*result);
 extern int syscall_time_set(const timespec*value);
+extern bool realtime_time_valid(const timespec*time);
 extern void syscall_time_resync(const timespec*value,uint64_t tick);
+#ifdef CONFIG_FULL_SELFTEST
+extern void syscall_time_test_state_save(void);
+extern void syscall_time_test_state_restore(void);
+extern void syscall_time_test_clear_state(void);
+extern void syscall_time_test_set_ensure_hook(void(*hook)(void*),void*arg);
+extern void syscall_time_test_set_read_hook(void(*hook)(void*),void*arg);
+extern void rtc_test_set_register_resync_hook(void(*hook)(void*),void*arg);
+extern void rtc_test_set_time_publish_hook(
+	void(*hook)(const timespec*,void*),void*arg
+);
+#endif
 extern int syscall_time_resolution(clockid_t clock,timespec*result);
 extern int syscall_time_adjust(time_discipline_request*request);
 extern void syscall_time_get_timezone(struct timezone*zone);

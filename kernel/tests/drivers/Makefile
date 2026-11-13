@@ -12,6 +12,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ipcbus-vsock-selftest.c
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ipcbus-fuse-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ipcbus-pci-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ipcbus-rtc-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/realtime-clock-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/media-core-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/mtcodec-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/mtcam-selftest.c.o
