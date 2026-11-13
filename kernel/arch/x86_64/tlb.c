@@ -18,6 +18,7 @@ static struct{
 static uint64_t online[4];
 static bool stopped,startup_closed;
 static unsigned test_drop=256;
+static unsigned test_drop_once=256;
 static unsigned test_delay_id=256,test_delay_us;
 static bool test_nmi_entered;
 static uintn_t generation;
@@ -59,6 +60,8 @@ void x86_tlb_interrupt(void){
 	unsigned id=cpu_get_number();
 	if(__atomic_load_n(&stopped,__ATOMIC_ACQUIRE))return;
 	if(id==__atomic_load_n(&test_drop,__ATOMIC_RELAXED))return;
+	unsigned expected=id;
+	if(__atomic_compare_exchange_n(&test_drop_once,&expected,256,false,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED))return;
 	if(id==__atomic_load_n(&test_delay_id,__ATOMIC_ACQUIRE)){
 		unsigned us=__atomic_exchange_n(&test_delay_us,0,__ATOMIC_ACQ_REL);
 		if(us){
@@ -102,6 +105,10 @@ void x86_tlb_test_drop(unsigned id){
 	__atomic_store_n(&test_drop,id,__ATOMIC_RELAXED);
 }
 
+void x86_tlb_test_drop_once(unsigned id){
+	__atomic_store_n(&test_drop_once,id,__ATOMIC_RELEASE);
+}
+
 uintn_t x86_tlb_test_count(void){
 	return __atomic_load_n(&test_count[cpu_get_number()],__ATOMIC_RELAXED);
 }
@@ -134,12 +141,19 @@ static void shootdown(uintn_t address){
 	}
 	local_flush(address);
 	uint64_t start=x86_apic_ticks();
+	uint64_t retry=start;
 	for(;;){
 		for(unsigned id=0;id<ARRAYLEN(targets);id++)if(pending[id/64]&(ULL(1)<<(id%64)))
 			if(__atomic_load_n(&targets[id].complete,__ATOMIC_ACQUIRE)==request)
 				pending[id/64]&=~(ULL(1)<<(id%64));
 		if(!(pending[0]|pending[1]|pending[2]|pending[3]))break;
-		if(x86_apic_timeout(start,5000000))shoot_fail("completion timed out",pending);
+		if(x86_apic_timeout(retry,1000)){
+			if(x86_apic_timeout(start,5000000))shoot_fail("completion timed out",pending);
+			/* Retry pending requests; only a completed flush acknowledges one. */
+			for(unsigned id=0;id<ARRAYLEN(targets);id++)if(pending[id/64]&(ULL(1)<<(id%64)))
+				if(x86_apic_send(id,4<<8))shoot_fail("IPI delivery failed",pending);
+			retry=x86_apic_ticks();
+		}
 		cpu_relax();
 	}
 	spinlock_unlock_irqrestore(&shoot_lock,flags);

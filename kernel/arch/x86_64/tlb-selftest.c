@@ -22,6 +22,7 @@
 
 #define ROUNDS 2048
 extern void x86_tlb_test_drop(unsigned id);
+extern void x86_tlb_test_drop_once(unsigned id);
 extern void x86_tlb_test_delay(unsigned id,unsigned us);
 extern uintn_t x86_tlb_test_count(void);
 extern uint64_t x86_tlb_probe(uintn_t address);
@@ -211,6 +212,9 @@ static int shootdown_test(void){
 		arch_flush_tlb_all();
 		PANIC_IF(!x86_apic_timeout(start,15000),"shootdown returned before delayed NMI completion");
 		log_debug("x86 delayed NMI test: waited for completion");
+		x86_tlb_test_drop_once(cpus_virt_map[1]->cpu_id);
+		arch_flush_tlb_all();
+		log_info("x86 missed NMI test: retry completed the invalidation");
 	}
 	spinlock_init(&stress.lock);
 	uintn_t flags=spinlock_lock_irqsave(&stress.lock);
