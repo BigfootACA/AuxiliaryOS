@@ -7,6 +7,7 @@ import signal
 import ssl
 import sys
 import threading
+import time
 
 
 PAYLOAD = b"AuxiliaryOS HTTPS regression payload\n"
@@ -27,6 +28,10 @@ class RegressionHandler(http.server.BaseHTTPRequestHandler):
     ca_certificate = b""
     iperf_public_key = b""
     https_port = 0
+    host_epoch_source = staticmethod(lambda: int(time.time()))
+    host_request_epoch_source = staticmethod(lambda: int(time.time()))
+    host_epoch_records = ""
+    host_epoch_lock = threading.Lock()
 
     def log_message(self, _format: str, *_args) -> None:
         return
@@ -44,6 +49,24 @@ class RegressionHandler(http.server.BaseHTTPRequestHandler):
         path = self.path.split("?", 1)[0]
         if path == "/ca.pem":
             self.send_bytes(self.ca_certificate, "application/x-pem-file")
+            return
+        if path == "/host-epoch":
+            request_epoch = self.host_request_epoch_source()
+            host_epoch = self.host_epoch_source()
+            try:
+                with self.host_epoch_lock:
+                    with open(self.host_epoch_records, "a", encoding="ascii") as records:
+                        records.write(f"{request_epoch}\n")
+            except OSError as error:
+                print(
+                    f"network HTTP server: clock record failed: {error}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                self.send_error(500)
+                return
+            content = f"{host_epoch}\n".encode("ascii")
+            self.send_bytes(content, "text/plain")
             return
         if path == "/iperf-public.pem":
             self.send_bytes(self.iperf_public_key, "application/x-pem-file")
@@ -97,6 +120,7 @@ def main() -> int:
     parser.add_argument("--key", required=True)
     parser.add_argument("--ca-certificate", required=True)
     parser.add_argument("--iperf-public-key", required=True)
+    parser.add_argument("--clock-records", required=True)
     args = parser.parse_args()
 
     try:
@@ -105,6 +129,7 @@ def main() -> int:
         with open(args.iperf_public_key, "rb") as source:
             RegressionHandler.iperf_public_key = source.read()
         RegressionHandler.https_port = args.https_port
+        RegressionHandler.host_epoch_records = args.clock_records
         httpd = RegressionServer(("127.0.0.1", args.http_port), RegressionHandler)
         httpsd = RegressionServer(("127.0.0.1", args.https_port), RegressionHandler)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)

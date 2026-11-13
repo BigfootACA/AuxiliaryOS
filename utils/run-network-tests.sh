@@ -300,12 +300,14 @@ IPERF_AUTH_PORT=19095
 IPERF_MASS_PORTS=(19096 19097 19098 19099)
 ECHO_LOG="$BUILD_DIR/qemu-usernet-echo.log"
 HTTP_LOG="$BUILD_DIR/qemu-usernet-http.log"
+CLOCK_RECORDS="$BUILD_DIR/qemu-usernet-clock-records.log"
 IPERF_LOG="$BUILD_DIR/qemu-usernet-iperf.log"
 IPERF_AUTH_LOG="$BUILD_DIR/qemu-usernet-iperf-auth.log"
 IPERF_MASS_PIDS=()
 IPERF_MASS_LOGS=()
 TLS_DIR="$BUILD_DIR/qemu-usernet-tls"
 mkdir -p "$TLS_DIR"||fail "cannot create TLS test directory"
+: >"$CLOCK_RECORDS"||fail "cannot create host clock request records"
 openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 2 \
 	-subj "/CN=AuxiliaryOS Network Test CA" \
 	-addext "basicConstraints=critical,CA:TRUE" \
@@ -342,7 +344,8 @@ python3 "$TOPDIR/utils/network-http-server.py" \
 	--http-port "$HTTP_PORT" --https-port "$HTTPS_PORT" \
 	--certificate "$TLS_DIR/server.pem" --key "$TLS_DIR/server.key" \
 	--ca-certificate "$TLS_DIR/ca.pem" \
-	--iperf-public-key "$TLS_DIR/iperf-public.pem" >"$HTTP_LOG" 2>&1&
+	--iperf-public-key "$TLS_DIR/iperf-public.pem" \
+	--clock-records "$CLOCK_RECORDS" >"$HTTP_LOG" 2>&1&
 HTTP_PID=$!
 iperf3 -s -B 127.0.0.1 -p "$IPERF_PORT" --forceflush >"$IPERF_LOG" 2>&1&
 IPERF_PID=$!
@@ -488,7 +491,8 @@ for device in "${RUN_DEVICES[@]}";do
 	fi
 	: >"$LOG"
 	: >"$QEMU_LOG"
-		timeout "$QEMU_TIMEOUT" "$QEMU" "${MACHINE[@]}" "${NETWORK[@]}" \
+	: >"$CLOCK_RECORDS"||fail "cannot reset host clock request records"
+	timeout "$QEMU_TIMEOUT" "$QEMU" "${MACHINE[@]}" "${NETWORK[@]}" \
 		-dtb "$DEVICE_DTB" -kernel "$BUILD_DIR/kernel.kern" \
 		-initrd "$BUILD_DIR/test-initramfs.cpio" \
 		-append "loglevel=6 usb_gadget_functions=adb $GUEST_TEST" \
@@ -544,6 +548,13 @@ for device in "${RUN_DEVICES[@]}";do
 		fail "$device external TCP transport test failed"
 	grep -aqE '^ktest external network: [1-9][0-9]* passed, 0 failed[[:space:]]*$' "$LOG"||
 		fail "$device external transport regression failed"
+	GUEST_CLOCK="$(sed -n 's/^network guest clock: \([0-9-]\+\).*$/\1/p' "$LOG"|tail -1)"
+	[ -n "$GUEST_CLOCK" ]||fail "$device did not report the guest wall clock"
+	guest_epoch="$GUEST_CLOCK"
+	checked_delta="$(python3 "$TOPDIR/utils/network_clock.py" \
+		"$guest_epoch" "$CLOCK_RECORDS")"||
+		fail "$device guest clock does not match its recorded host request sample"
+	echo "  guest clock skew to request-time host sample: ${checked_delta}s"
 	grep -aqE '^network HTTPS test passed[[:space:]]*$' "$LOG"||
 		fail "$device HTTPS certificate and transfer regression failed"
 	grep -aqE '^network iperf3 test passed[[:space:]]*$' "$LOG"||
