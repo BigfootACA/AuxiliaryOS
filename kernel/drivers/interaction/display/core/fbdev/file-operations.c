@@ -374,6 +374,7 @@ const file_operations fbdev_fops={
 	.write=fbdev_write,
 	.ioctl=fbdev_ioctl,
 	.map=fbdev_map,
+	.map_external=true,
 	.sync=fbdev_sync,
 	.positional_io=true,
 	.set_pos=fbdev_set_pos,

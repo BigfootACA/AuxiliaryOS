@@ -1084,6 +1084,8 @@ int populate_shared_file_page_locked(
 			r=EFAULT;
 			goto put;
 		}
+	}else if(file_mapping_external(a->backing)){
+		a->flags|=VM_PFNMAP;
 	}else{
 		p=phys_to_page(phys);
 		if(p){

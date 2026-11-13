@@ -229,6 +229,8 @@ struct file_operations{
 	/* Keep direct shared PFN mappings non-cacheable when the backing store
 	 * is shared with hardware which cannot participate in CPU coherency. */
 	bool map_uncached;
+	/* Storage stays owned by the file; mappings hold no allocator page refs. */
+	bool map_external;
 };
 #define HAVE_file_operations
 
@@ -765,6 +767,7 @@ extern int file_set_acl(file*fo,int type,const void*data,size_t len);
 // kernel/fs/core/ops.c: set the length of a file
 extern int file_truncate(file*fo,size_t size);
 extern bool file_mapping_uncached(file*fo);
+extern bool file_mapping_external(file*fo);
 
 extern int file_read(file*fo,void*buff,size_t to_read,size_t*reads);
 extern int file_read_iter(file*fo,struct iov_iter*iter,off_t*pos);

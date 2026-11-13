@@ -20,6 +20,16 @@ bool file_mapping_uncached(file*fo){
 	return false;
 }
 
+bool file_mapping_external(file*fo){
+	while(fo&&fo->ops){
+		if(fo->ops->map_external)return true;
+		file*next=fo->ops->mapped_from?fo->ops->mapped_from(fo):NULL;
+		if(next==fo)break;
+		fo=next;
+	}
+	return false;
+}
+
 int file_map(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag){
 	size_t size=0;
 	fs_driver*drv;

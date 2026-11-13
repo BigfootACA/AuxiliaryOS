@@ -46,6 +46,7 @@ static int mm_self_test(void){
 	test_swap_remap_and_rollback();
 	test_file_reclaim();
 	test_shared_file_mapping();
+	test_external_file_mapping();
 	test_file_mapping_invalidation();
 	test_shared_write_map_policy();
 	test_private_file_fault_recovery();

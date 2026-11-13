@@ -1,6 +1,7 @@
 target-kernel-tests-mm-mm-selftest += $(O)/kernel/tests/mm/mm-selftest/allocator.c.o
 target-kernel-tests-mm-mm-selftest += $(O)/kernel/tests/mm/mm-selftest/hotplug.c.o
 target-kernel-tests-mm-mm-selftest += $(O)/kernel/tests/mm/mm-selftest/reclaim.c.o
+target-kernel-tests-mm-mm-selftest += $(O)/kernel/tests/mm/mm-selftest/external-map.c.o
 target-kernel-tests-mm-mm-selftest += $(O)/kernel/tests/mm/mm-selftest/virtual-memory.c.o
 target-kernel-tests-mm-mm-selftest += $(O)/kernel/tests/mm/mm-selftest/fault-sleep.c.o
 target-kernel-tests-mm-mm-selftest += $(O)/kernel/tests/mm/mm-selftest/utilities.c.o
