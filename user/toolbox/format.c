@@ -6,6 +6,11 @@
 #include"toolbox.h"
 #include<limits.h>
 
+#define FORMAT_OUTPUT_SIZE 4096U
+
+static char format_output[FORMAT_OUTPUT_SIZE];
+static size_t format_output_used;
+
 static int hex_digit(int ch){
 	if(ch>='0'&&ch<='9')return ch-'0';
 	if(ch>='a'&&ch<='f')return ch-'a'+10;
@@ -13,10 +18,37 @@ static int hex_digit(int ch){
 	return -1;
 }
 
+static int flush_output(void){
+	if(!format_output_used)return 0;
+	if(full_write(1,format_output,format_output_used)<0){
+		perror_msg(NULL);
+		return -1;
+	}
+	format_output_used=0;
+	return 0;
+}
+
 static int write_output(const void*data,size_t length){
-	if(full_write(1,data,length)>=0)return 0;
-	perror_msg(NULL);
-	return -1;
+	const char*input=data;
+	while(length){
+		size_t space;
+		if(!format_output_used&&length>=sizeof(format_output)){
+			if(full_write(1,input,length)<0){
+				perror_msg(NULL);
+				return -1;
+			}
+			return 0;
+		}
+		space=sizeof(format_output)-format_output_used;
+		if(space>length)space=length;
+		memcpy(format_output+format_output_used,input,space);
+		format_output_used+=space;
+		input+=space;
+		length-=space;
+		if(format_output_used==sizeof(format_output)&&flush_output()<0)
+			return -1;
+	}
+	return 0;
 }
 
 static int emit_utf8(unsigned value){
@@ -128,7 +160,7 @@ static int emit_escaped_string(
 
 int echo_main(int argc,char**argv){
 	bool newline=true,escapes=false,first=true,stop=false;
-	int i=1;
+	int i=1,status=0;
 	if(argc==2&&!strcmp(argv[1],"--help"))
 		return toolbox_print_help("echo")<0?1:0;
 	while(i<argc&&argv[i][0]=='-'&&argv[i][1]){
@@ -143,13 +175,21 @@ int echo_main(int argc,char**argv){
 		i++;
 	}
 	for(;i<argc&&!stop;i++){
-		if(!first&&write_output(" ",1)<0)return 1;
-		if(escapes){if(emit_escaped_string(argv[i],&stop,false,false)<0)return 1;}
-		else if(write_output(argv[i],strlen(argv[i]))<0)return 1;
+		if(!first&&write_output(" ",1)<0){status=1;break;}
+		if(escapes){
+			if(emit_escaped_string(argv[i],&stop,false,false)<0){
+				status=1;
+				break;
+			}
+		}else if(write_output(argv[i],strlen(argv[i]))<0){
+			status=1;
+			break;
+		}
 		first=false;
 	}
-	if(newline&&!stop&&write_output("\n",1)<0)return 1;
-	return 0;
+	if(!status&&newline&&!stop&&write_output("\n",1)<0)status=1;
+	if(flush_output()<0)status=1;
+	return status;
 }
 
 static long long numeric_arg(const char*s,bool unsig,bool*valid){
@@ -394,9 +434,13 @@ int printf_main(int argc,char**argv){
 		before=used;
 		converted=false;
 		result=print_format(format,argc,argv,&used,&converted,&stop);
-		if(result<0)return 1;
+		if(result<0){
+			(void)flush_output();
+			return 1;
+		}
 		status|=result;
 		if(stop||!converted||used==before)break;
 	}while(used<argc);
+	if(flush_output()<0)return 1;
 	return status;
 }
