@@ -33,6 +33,8 @@ $(O)/user/ktests/obj/%.S.o: $(TOPDIR)/%.S $(O)/include/config.h $(build-options-
 	FLAGS="$(foreach var,$(shell $(O)/utils/print-folder $(O)/$*.S.o),$(target-flags-$(var)))";\
 	$(CC) -MMD -MP $(default-incs) $(default-ccflags) $${FLAGS} -fPIC -fno-lto -fno-stack-protector $(stack-warning-only) -D_ASM_FILE -c $< -o $@
 
+$(O)/user/ktests/obj/user/nettools/tests/httpd-server.c.o: $(TOPDIR)/user/nettools/httpd.c
+
 $(O)/user/ktests/libc-string-selftest.o:  $(O)/user/ktests/obj/user/libc/tests/string-selftest.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"

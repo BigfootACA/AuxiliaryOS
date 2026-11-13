@@ -13,7 +13,9 @@ The server reads all policy from confd at `/network/httpd` and watches that
 subtree.  A changed configuration is parsed and applied without restarting the
 process.  If the subtree is removed or contains no listeners, all listeners
 are closed and the server serves nothing.  Configuration is not stored in
-the binary.
+the binary.  A reload that cannot open every listener is rejected with its
+error code; the previous listeners and policy stay in service and no partially
+opened replacement is left behind.
 
 ## Configuration
 

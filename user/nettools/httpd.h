@@ -16,7 +16,10 @@
 #include<time.h>
 
 #define HTTPD_CONFIG_PATH "/network/httpd"
+#define HTTPD_BUS_PATH "/system/network/Httpd"
+#define HTTPD_APPLY_RESULT_PROPERTY "ApplyResult"
 #define HTTPD_MAX_LISTENERS 8U
+#define HTTPD_MAX_LISTENER_ADDRS 16U
 #define HTTPD_MAX_ROUTES 64U
 #define HTTPD_MAX_HEADERS 64U
 #define HTTPD_MAX_PERMISSIONS 32U
@@ -107,6 +110,9 @@ typedef struct httpd_route{
 typedef struct httpd_listen{
 	char address[HTTPD_MAX_ADDRESS];
 	uint16_t port;
+	struct sockaddr_storage addresses[HTTPD_MAX_LISTENER_ADDRS];
+	socklen_t address_lengths[HTTPD_MAX_LISTENER_ADDRS];
+	size_t address_count;
 }httpd_listen;
 
 typedef struct httpd_config{

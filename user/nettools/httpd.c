@@ -7,6 +7,40 @@
 #include<sys/ioctl.h>
 #include<sys/timerfd.h>
 
+#ifndef HTTPD_SELFTEST_LISTENER_STARTED
+#define HTTPD_SELFTEST_LISTENER_STARTED(index) ((void)0)
+#endif
+#ifndef HTTPD_SELFTEST_LISTENER_BOUND
+#define HTTPD_SELFTEST_LISTENER_BOUND(index) ((void)0)
+#endif
+#ifndef HTTPD_SELFTEST_LISTENER_FAIL
+#define HTTPD_SELFTEST_LISTENER_FAIL(index) false
+#endif
+#ifndef HTTPD_SELFTEST_STARTUP_RESULT
+#define HTTPD_SELFTEST_STARTUP_RESULT(accepted,error) ((void)0)
+#endif
+#ifndef HTTPD_SELFTEST_APPLIED
+#define HTTPD_SELFTEST_APPLIED(accepted,error) ((void)0)
+#endif
+#ifndef HTTPD_SELFTEST_LISTENER_RESTORE_FAIL
+#define HTTPD_SELFTEST_LISTENER_RESTORE_FAIL(index) false
+#endif
+#ifndef HTTPD_LISTENER_RETRY_DELAY_MS
+#define HTTPD_LISTENER_RETRY_DELAY_MS 1000U
+#endif
+#ifndef HTTPD_SELFTEST_ACCEPTED
+#define HTTPD_SELFTEST_ACCEPTED(connection) ((void)0)
+#endif
+#ifndef HTTPD_SELFTEST_DISPATCH
+#define HTTPD_SELFTEST_DISPATCH(connection) ((void)0)
+#endif
+#ifndef HTTPD_SELFTEST_SERVED
+#define HTTPD_SELFTEST_SERVED(connection) ((void)0)
+#endif
+#ifndef HTTPD_SELFTEST_BODY_WAIT
+#define HTTPD_SELFTEST_BODY_WAIT(connection) ((void)0)
+#endif
+
 enum{
 	CONN_HEADER,
 	CONN_CONTINUE,
@@ -74,14 +108,17 @@ struct httpd_connection{
 };
 
 struct httpd_server{
-	int bus,subscription,listeners[HTTPD_MAX_LISTENERS];
+	int bus,subscription,status_bus,apply_property,listeners[HTTPD_MAX_LISTENERS];
+	struct sockaddr_storage listener_addresses[HTTPD_MAX_LISTENERS];
+	socklen_t listener_address_lengths[HTTPD_MAX_LISTENERS];
 	size_t listener_count;
 	httpd_config*config;
-	uint64_t reconnect_at,accept_pause_until;
+	uint64_t reconnect_at,accept_pause_until,apply_generation;
 	unsigned reconnect_delay;
 	httpd_auth_client*auth_clients;
 	httpd_auth_budget*auth_budgets;
-	bool dirty,running;
+	bool dirty,running,listener_degraded;
+	uint64_t listener_retry_at;
 };
 
 static volatile sig_atomic_t httpd_stop;
@@ -372,6 +409,119 @@ static int parse_listener(const char*text,httpd_listen*listener){
 	return 0;
 }
 
+static int address_error(int error,int system_error){
+	if(error==EAI_SYSTEM)return system_error?system_error:EIO;
+	if(error==EAI_AGAIN)return EAGAIN;
+	if(error==EAI_MEMORY)return ENOMEM;
+	if(error==EAI_FAMILY||error==EAI_ADDRFAMILY)return EAFNOSUPPORT;
+	if(error==EAI_SOCKTYPE)return EPROTONOSUPPORT;
+	if(error==EAI_BADFLAGS||error==EAI_SERVICE)return EINVAL;
+	if(error==EAI_FAIL)return EHOSTUNREACH;
+	if(error==EAI_OVERFLOW)return EOVERFLOW;
+	return EADDRNOTAVAIL;
+}
+
+static bool listener_address_equal(const struct sockaddr_storage*a,
+	const struct sockaddr_storage*b){
+	if(a->ss_family!=b->ss_family)return false;
+	if(a->ss_family==AF_INET){
+		const struct sockaddr_in*x=(const struct sockaddr_in*)a;
+		const struct sockaddr_in*y=(const struct sockaddr_in*)b;
+		return x->sin_port==y->sin_port&&x->sin_addr.s_addr==y->sin_addr.s_addr;
+	}
+	if(a->ss_family==AF_INET6){
+		const struct sockaddr_in6*x=(const struct sockaddr_in6*)a;
+		const struct sockaddr_in6*y=(const struct sockaddr_in6*)b;
+		return x->sin6_port==y->sin6_port&&x->sin6_scope_id==y->sin6_scope_id&&
+			!memcmp(&x->sin6_addr,&y->sin6_addr,sizeof(x->sin6_addr));
+	}
+	return false;
+}
+
+static bool listener_addresses_overlap(const struct sockaddr_storage*a,
+	const struct sockaddr_storage*b){
+	if(a->ss_family!=b->ss_family)return false;
+	if(a->ss_family==AF_INET){
+		const struct sockaddr_in*x=(const struct sockaddr_in*)a;
+		const struct sockaddr_in*y=(const struct sockaddr_in*)b;
+		return x->sin_port==y->sin_port&&
+			(x->sin_addr.s_addr==INADDR_ANY||y->sin_addr.s_addr==INADDR_ANY||
+			x->sin_addr.s_addr==y->sin_addr.s_addr);
+	}
+	if(a->ss_family==AF_INET6){
+		const struct sockaddr_in6*x=(const struct sockaddr_in6*)a;
+		const struct sockaddr_in6*y=(const struct sockaddr_in6*)b;
+		return x->sin6_port==y->sin6_port&&
+			(IN6_IS_ADDR_UNSPECIFIED(&x->sin6_addr)||
+			 IN6_IS_ADDR_UNSPECIFIED(&y->sin6_addr)||
+			 (x->sin6_scope_id==y->sin6_scope_id&&
+			 !memcmp(&x->sin6_addr,&y->sin6_addr,sizeof(x->sin6_addr))));
+	}
+	return false;
+}
+
+static bool listeners_same_endpoint(const httpd_listen*a,const httpd_listen*b){
+	if(a->port!=b->port||a->address_count!=b->address_count)return false;
+	for(size_t i=0;i<a->address_count;i++){
+		bool found=false;
+		for(size_t j=0;j<b->address_count;j++)
+			if(listener_address_equal(&a->addresses[i],&b->addresses[j])){
+				found=true;break;
+			}
+		if(!found)return false;
+	}
+	return true;
+}
+
+static int listener_resolve(httpd_listen*endpoint){
+	struct addrinfo hints={.ai_family=AF_UNSPEC,.ai_socktype=SOCK_STREAM,
+		.ai_flags=AI_PASSIVE|AI_NUMERICSERV};
+	struct addrinfo*result=NULL;
+	char service[8];
+	int error,system_error;
+	snprintf(service,sizeof(service),"%u",endpoint->port);
+	error=getaddrinfo(endpoint->address,service,&hints,&result);
+	system_error=errno;
+	if(error){errno=address_error(error,system_error);return -1;}
+	for(struct addrinfo*address=result;address;address=address->ai_next){
+		struct sockaddr_storage storage={0};
+		bool duplicate=false;
+		if((address->ai_family!=AF_INET&&address->ai_family!=AF_INET6)||
+			address->ai_addrlen>sizeof(storage))continue;
+		memcpy(&storage,address->ai_addr,address->ai_addrlen);
+		for(size_t i=0;i<endpoint->address_count;i++)
+			if(listener_address_equal(&storage,&endpoint->addresses[i])){
+				duplicate=true;break;
+			}
+		if(duplicate)continue;
+		if(endpoint->address_count>=HTTPD_MAX_LISTENER_ADDRS){
+			freeaddrinfo(result);errno=E2BIG;return -1;
+		}
+		size_t index=endpoint->address_count++;
+		endpoint->addresses[index]=storage;
+		endpoint->address_lengths[index]=(socklen_t)address->ai_addrlen;
+	}
+	freeaddrinfo(result);
+	if(!endpoint->address_count){errno=EADDRNOTAVAIL;return -1;}
+	return 0;
+}
+
+static int listeners_resolve(httpd_config*config){
+	for(size_t i=0;i<config->listener_count;i++){
+		httpd_listen*endpoint=&config->listeners[i];
+		if(listener_resolve(endpoint)<0)return -1;
+		for(size_t j=0;j<i;j++){
+			httpd_listen*previous=&config->listeners[j];
+			if(previous->port!=endpoint->port)continue;
+			for(size_t a=0;a<previous->address_count;a++)
+				for(size_t b=0;b<endpoint->address_count;b++)
+					if(listener_addresses_overlap(&previous->addresses[a],
+						&endpoint->addresses[b])){errno=EADDRINUSE;return -1;}
+		}
+	}
+	return 0;
+}
+
 static int parse_listeners(const ipcbus_value*value,httpd_config*config){
 	if(!value)return 0;
 	if(ipcbus_value_type(value)==IPCBUS_TYPE_STRING){
@@ -496,6 +646,7 @@ httpd_config*httpd_config_load(int bus){
 		config->listeners[0].port=HTTPD_DEFAULT_PORT;
 		config->listener_count=1;
 	}
+	if(listeners_resolve(config)<0)goto fail;
 	if(add_routes(map_value(value,"routes"),config,NULL)<0)goto fail;
 	if(add_routes(map_value(value,"mounts"),config,NULL)<0)goto fail;
 	if(add_root_route(map_value(value,"root"),config)<0)goto fail;
@@ -1443,6 +1594,7 @@ static void dispatch_response(httpd_connection*connection){
 	char query[HTTPD_MAX_PATH];
 	ipcbus_value*value=NULL;
 	int error;
+	HTTPD_SELFTEST_DISPATCH(connection);
 	if(!route){
 		connection_error(connection,404,"not found\n");return;
 	}
@@ -1593,6 +1745,7 @@ static int connection_parse_header(httpd_connection*connection,httpd_server*serv
 		connection->body_expected=connection->request.body_length;
 		connection->body_deadline=monotonic_ms()+connection->config->timeout_ms;
 		connection->next_state=CONN_BODY_FIXED;
+		HTTPD_SELFTEST_BODY_WAIT(connection);
 	}else{
 		connection->state=CONN_DISPATCH;
 		return 1;
@@ -1899,22 +2052,27 @@ static void connection_finish(httpd_connection*connection,httpd_server*server){
 	connection->keepalive_deadline=monotonic_ms()+connection->config->keepalive_ms;
 }
 
-static bool connection_write(httpd_connection*connection,httpd_server*server){
+static bool connection_write(httpd_connection*connection,httpd_server*server,bool retry_expired){
 	httpd_response*response=&connection->response;
+	bool retried=false;
 	for(;;){
 		uint64_t now=monotonic_ms();
-		if((connection->write_deadline&&now>=connection->write_deadline)||
+		bool expired=(connection->write_deadline&&now>=connection->write_deadline)||
 			(connection->state==CONN_WRITE&&connection->write_total_deadline&&
-			now>=connection->write_total_deadline)){
+			now>=connection->write_total_deadline);
+		if(expired&&(!retry_expired||retried)){
 			errno=ETIMEDOUT;return false;
 		}
+		if(retry_expired&&retried)return true;
 		if(connection->output_offset<connection->output_length){
+			if(expired)retried=true;
 			ssize_t sent=connection->transport_write(connection,
 				connection->output+connection->output_offset,
 				connection->output_length-connection->output_offset);
 			if(sent>0){
 				connection->output_offset+=(size_t)sent;
 				connection->write_deadline=monotonic_ms()+connection->config->write_timeout_ms;
+				if(retry_expired&&retried)return true;
 				if(connection->output_offset<connection->output_length)return true;
 				continue;
 			}
@@ -1943,7 +2101,10 @@ static bool connection_write(httpd_connection*connection,httpd_server*server){
 			}
 			if(connection->output_length)continue;
 			connection->body_sent=response->body_length;
-			if(response->close||!connection->request.keepalive){connection->state=CONN_CLOSE;return true;}
+			if(response->close||!connection->request.keepalive){
+				HTTPD_SELFTEST_SERVED(connection);
+				connection->state=CONN_CLOSE;return true;
+			}
 			connection->request_count++;
 			if(connection->request_count>=connection->config->max_requests){
 				connection->state=CONN_CLOSE;return true;
@@ -1971,51 +2132,185 @@ static void connection_close(httpd_connection*connection){
 	free(connection->input);free(connection->output);free(connection);
 }
 
-static bool listener_open(const httpd_listen*endpoint,int*fd){
-	struct addrinfo hints={.ai_family=AF_UNSPEC,.ai_socktype=SOCK_STREAM,.ai_flags=AI_PASSIVE|AI_NUMERICSERV};
-	struct addrinfo*result=NULL,*address;
-	char service[8];
-	int error,one=1;
-	snprintf(service,sizeof(service),"%u",endpoint->port);
-	error=getaddrinfo(endpoint->address[0]?endpoint->address:NULL,service,&hints,&result);
-	if(error){errno=EADDRNOTAVAIL;return false;}
-	for(address=result;address;address=address->ai_next){
-		int socket_fd=socket(address->ai_family,address->ai_socktype|SOCK_CLOEXEC,address->ai_protocol);
-		int flags;
-		if(socket_fd<0)continue;
-		setsockopt(socket_fd,SOL_SOCKET,SO_REUSEADDR,&one,sizeof(one));
-		if(address->ai_family==AF_INET6)setsockopt(socket_fd,IPPROTO_IPV6,IPV6_V6ONLY,&one,sizeof(one));
-		if(bind(socket_fd,address->ai_addr,address->ai_addrlen)<0||listen(socket_fd,64)<0||
-			(flags=fcntl(socket_fd,F_GETFL))<0||fcntl(socket_fd,F_SETFL,flags|O_NONBLOCK)<0){
-			close(socket_fd);continue;
-		}
-		*fd=socket_fd;freeaddrinfo(result);return true;
+/*
+ * Bind a listener without starting it.  A bound socket does not accept
+ * connections, so a staged listener stays invisible until every endpoint of
+ * a replacement configuration is bound successfully.
+ */
+static bool listener_bind_address(const struct sockaddr_storage*address,
+	socklen_t address_length,int*fd){
+	int one=1,socket_fd=socket(address->ss_family,SOCK_STREAM|SOCK_CLOEXEC,0),flags;
+	if(socket_fd<0)return false;
+	setsockopt(socket_fd,SOL_SOCKET,SO_REUSEADDR,&one,sizeof(one));
+	if(address->ss_family==AF_INET6)setsockopt(socket_fd,IPPROTO_IPV6,IPV6_V6ONLY,&one,sizeof(one));
+	if(bind(socket_fd,(const struct sockaddr*)address,address_length)<0||
+		(flags=fcntl(socket_fd,F_GETFL))<0||fcntl(socket_fd,F_SETFL,flags|O_NONBLOCK)<0){
+		int error=errno;
+		close(socket_fd);errno=error;return false;
 	}
-	freeaddrinfo(result);return false;
+	*fd=socket_fd;return true;
+}
+
+static bool listener_bind(const httpd_listen*endpoint,int*fd,
+	struct sockaddr_storage*bound_address,socklen_t*bound_length){
+	int error=0;
+	for(size_t i=0;i<endpoint->address_count;i++){
+		const struct sockaddr_storage*address=&endpoint->addresses[i];
+		if(!listener_bind_address(address,endpoint->address_lengths[i],fd)){
+			error=errno;continue;
+		}
+		*bound_address=*address;
+		*bound_length=endpoint->address_lengths[i];
+		return true;
+	}
+	errno=error?error:EADDRNOTAVAIL;return false;
+}
+
+/* Start accepting connections on a listener that was bound earlier. */
+static bool listener_start(int fd){
+	return listen(fd,64)==0;
+}
+
+static void listeners_close(int*listeners,size_t count){
+	for(size_t i=0;i<count;i++){
+		close(listeners[i]);listeners[i]=-1;
+	}
 }
 
 static void server_listeners_close(httpd_server*server){
-	for(size_t i=0;i<server->listener_count;i++){
-		close(server->listeners[i]);server->listeners[i]=-1;
-	}
+	listeners_close(server->listeners,server->listener_count);
 	server->listener_count=0;
 }
 
-static bool server_listeners_open(httpd_server*server){
-	server_listeners_close(server);
-	for(size_t i=0;i<server->config->listener_count;i++){
+static bool listener_endpoint_has_address(const httpd_listen*endpoint,
+	const struct sockaddr_storage*address){
+	for(size_t i=0;i<endpoint->address_count;i++)
+		if(listener_address_equal(&endpoint->addresses[i],address))return true;
+	return false;
+}
+
+static bool listener_endpoint_overlaps_address(const httpd_listen*endpoint,
+	const struct sockaddr_storage*address){
+	for(size_t i=0;i<endpoint->address_count;i++)
+		if(listener_addresses_overlap(&endpoint->addresses[i],address))return true;
+	return false;
+}
+
+static void listeners_reopen_rollback(httpd_server*server,int*staged,
+	const bool*opened,const bool*retired,int error){
+	bool restored=true;
+	for(size_t i=0;i<HTTPD_MAX_LISTENERS;i++)if(opened[i])close(staged[i]);
+	for(size_t i=0;i<server->listener_count;i++)if(retired[i]){
 		int fd=-1;
-		if(!listener_open(&server->config->listeners[i],&fd)){
-			int error=errno;
-			aux_log(AUX_LOG_WARN,"httpd","listen %s:%u: %s",server->config->listeners[i].address,
-				server->config->listeners[i].port,strerror(error));
+		if(HTTPD_SELFTEST_LISTENER_RESTORE_FAIL(i)){
+			errno=EADDRINUSE;
+		}else if(!listener_bind_address(&server->listener_addresses[i],
+			server->listener_address_lengths[i],&fd)||!listener_start(fd)){
+			int restore_error=errno;
+			if(fd>=0)close(fd);
+			aux_log(AUX_LOG_ERR,"httpd","restore listener %zu: %s",i,
+				strerror(restore_error));
+			server->listeners[i]=-1;
+			restored=false;
 			continue;
 		}
-		server->listeners[server->listener_count++]=fd;
-		aux_log(AUX_LOG_INFO,"httpd","listening on %s:%u",server->config->listeners[i].address,
-			server->config->listeners[i].port);
+		if(fd<0){
+			aux_log(AUX_LOG_ERR,"httpd","restore listener %zu: %s",i,
+				strerror(errno));
+			server->listeners[i]=-1;
+			restored=false;
+			continue;
+		}
+		server->listeners[i]=fd;
 	}
-	return server->listener_count>0||!server->config->listener_count;
+	if(!restored){
+		server->listener_degraded=true;
+		server->listener_retry_at=monotonic_ms()+HTTPD_LISTENER_RETRY_DELAY_MS;
+	}
+	errno=error;
+}
+
+static int listeners_reopen(httpd_server*server,const httpd_config*config){
+	int staged[HTTPD_MAX_LISTENERS],error=0;
+	struct sockaddr_storage staged_addresses[HTTPD_MAX_LISTENERS];
+	socklen_t staged_lengths[HTTPD_MAX_LISTENERS]={0};
+	bool retained[HTTPD_MAX_LISTENERS]={0},retired[HTTPD_MAX_LISTENERS]={0};
+	bool opened[HTTPD_MAX_LISTENERS]={0};
+	for(size_t i=0;i<HTTPD_MAX_LISTENERS;i++)staged[i]=-1;
+	for(size_t i=0;i<config->listener_count;i++){
+		const httpd_listen*endpoint=&config->listeners[i];
+		size_t old_index=0;
+		bool reused=false;
+		if(server->config){
+			for(size_t j=0;j<server->listener_count;j++){
+				if(retained[j]||retired[j]||server->listeners[j]<0||
+					!listener_endpoint_has_address(endpoint,&server->listener_addresses[j]))
+					continue;
+				old_index=j;reused=true;break;
+			}
+		}
+		if(reused){
+			staged[i]=server->listeners[old_index];
+			staged_addresses[i]=server->listener_addresses[old_index];
+			staged_lengths[i]=server->listener_address_lengths[old_index];
+			retained[old_index]=true;
+			continue;
+		}
+		/* A changed wildcard/specific endpoint cannot bind until its old
+		 * overlapping listener is retired. Restore retired sockets if any
+		 * later bind or listen fails.
+		 */
+		for(size_t j=0;j<server->listener_count;j++){
+			if(retained[j]||retired[j]||server->listeners[j]<0||
+				!listener_endpoint_overlaps_address(endpoint,&server->listener_addresses[j]))
+				continue;
+			close(server->listeners[j]);server->listeners[j]=-1;
+			retired[j]=true;
+		}
+		if(!listener_bind(endpoint,&staged[i],&staged_addresses[i],&staged_lengths[i])){
+			error=errno?errno:EADDRNOTAVAIL;
+			aux_log(AUX_LOG_WARN,"httpd","listen %s:%u: %s",endpoint->address,
+				endpoint->port,strerror(error));
+			listeners_reopen_rollback(server,staged,opened,retired,error);
+			errno=error;return -1;
+		}
+		HTTPD_SELFTEST_LISTENER_BOUND(i);
+		opened[i]=true;
+	}
+	/*
+	 * Every endpoint is bound, so the replacement listeners can start
+	 * accepting.  A staged listener never accepts before this point, so a
+	 * failed replacement cannot expose a half-open listener.
+	 */
+	for(size_t i=0;i<config->listener_count;i++){
+		const httpd_listen*endpoint=&config->listeners[i];
+		bool started;
+		if(!opened[i])continue;
+		if(HTTPD_SELFTEST_LISTENER_FAIL(i))started=false;
+		else started=listener_start(staged[i]);
+		if(!started){
+			error=errno?errno:EADDRNOTAVAIL;
+			aux_log(AUX_LOG_WARN,"httpd","listen %s:%u: %s",endpoint->address,
+				endpoint->port,strerror(error));
+			listeners_reopen_rollback(server,staged,opened,retired,error);
+			errno=error;return -1;
+		}
+		HTTPD_SELFTEST_LISTENER_STARTED(i);
+		aux_log(AUX_LOG_INFO,"httpd","listening on %s:%u",endpoint->address,
+			endpoint->port);
+	}
+	for(size_t i=0;i<server->listener_count;i++)if(!retained[i]&&!retired[i]){
+		close(server->listeners[i]);server->listeners[i]=-1;
+	}
+	for(size_t i=0;i<config->listener_count;i++){
+		server->listeners[i]=staged[i];
+		server->listener_addresses[i]=staged_addresses[i];
+		server->listener_address_lengths[i]=staged_lengths[i];
+	}
+	server->listener_count=config->listener_count;
+	server->listener_degraded=false;
+	server->listener_retry_at=0;
+	return 0;
 }
 
 static void config_event(int bus,int subscription,const ipcbus_message*message,void*opaque){
@@ -2026,6 +2321,48 @@ static void config_event(int bus,int subscription,const ipcbus_message*message,v
 		if(message&&(message->type==IPCBUS_MSG_LOST||message->type==IPCBUS_MSG_HANGUP))
 			server->subscription=-1;
 	}
+}
+
+static bool server_apply_start(httpd_server*server){
+	if((server->status_bus=ipcbus_create())<0)return false;
+	server->apply_property=ipcbus_create_property(server->status_bus,HTTPD_BUS_PATH,
+		HTTPD_APPLY_RESULT_PROPERTY,IPCBUS_PROP_READONLY,NULL,NULL,NULL);
+	if(server->apply_property<0||ipcbus_chmod(server->apply_property,0444)<0){
+		int error=errno;
+		if(server->apply_property>=0)close(server->apply_property);
+		server->apply_property=-1;
+		ipcbus_destroy(server->status_bus);server->status_bus=-1;
+		errno=error;return false;
+	}
+	return true;
+}
+
+static void server_apply_stop(httpd_server*server){
+	if(server->apply_property>=0)close(server->apply_property);
+	if(server->status_bus>=0)ipcbus_destroy(server->status_bus);
+	server->apply_property=server->status_bus=-1;
+}
+
+static int server_apply_publish(httpd_server*server,bool accepted,int error){
+	unsigned char buffer[256];
+	ipcbus_writer writer;
+	uint64_t generation;
+	int result,saved;
+	if(server->apply_generation>=(uint64_t)INT64_MAX){errno=EOVERFLOW;return -1;}
+	generation=server->apply_generation+1U;
+	ipcbus_writer_init(&writer,buffer,sizeof(buffer));
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"generation");ipcbus_write_int(&writer,(int64_t)generation);
+	ipcbus_write_key(&writer,"accepted");ipcbus_write_bool(&writer,accepted);
+	ipcbus_write_key(&writer,"errno");ipcbus_write_int(&writer,error);
+	ipcbus_write_key(&writer,"degraded");
+	ipcbus_write_bool(&writer,server->listener_degraded);
+	ipcbus_write_map_end(&writer);
+	if(writer.error){errno=writer.error;result=-1;}
+	else result=ipcbus_property_set_writer(server->apply_property,&writer);
+	saved=errno;ipcbus_writer_fini(&writer);
+	if(!result)server->apply_generation=generation;
+	errno=saved;return result;
 }
 
 static bool server_connect(httpd_server*server){
@@ -2047,8 +2384,7 @@ static void server_disconnect(httpd_server*server){
 static bool listeners_equal(const httpd_config*a,const httpd_config*b){
 	if(a->listener_count!=b->listener_count)return false;
 	for(size_t i=0;i<a->listener_count;i++){
-		if(a->listeners[i].port!=b->listeners[i].port||
-			strcmp(a->listeners[i].address,b->listeners[i].address))return false;
+		if(!listeners_same_endpoint(&a->listeners[i],&b->listeners[i]))return false;
 	}
 	return true;
 }
@@ -2056,29 +2392,45 @@ static bool listeners_equal(const httpd_config*a,const httpd_config*b){
 static bool server_reload(httpd_server*server){
 	httpd_config*config=httpd_config_load(server->bus);
 	if(!config){
+		int error=errno?errno:EINVAL;
 		server->dirty=false;
-		aux_log(AUX_LOG_WARN,"httpd","configuration reject: %s",strerror(errno));
-#ifdef HTTPD_SELFTEST_RELOADED
-		HTTPD_SELFTEST_RELOADED(false);
-#endif
+		aux_log(AUX_LOG_WARN,"httpd","configuration load failed: %s",strerror(error));
+		if(server_apply_publish(server,false,error)<0)
+			aux_log(AUX_LOG_ERR,"httpd","cannot publish configuration result: %s",strerror(errno));
+		HTTPD_SELFTEST_APPLIED(false,error);
+		errno=error;
 		return false;
 	}
 	httpd_config*old=server->config;
-	bool reopen=!old||server->listener_count!=config->listener_count||
+	bool reopen=server->listener_degraded||!old||
+		server->listener_count!=config->listener_count||
 		!listeners_equal(old,config);
+	if(reopen&&listeners_reopen(server,config)<0){
+		int error=errno;
+		httpd_config_unref(config);
+		server->dirty=false;
+		aux_log(AUX_LOG_WARN,"httpd","listener replace failed: %s",strerror(error));
+		if(server_apply_publish(server,false,error)<0)
+			aux_log(AUX_LOG_ERR,"httpd","cannot publish configuration result: %s",strerror(errno));
+		HTTPD_SELFTEST_APPLIED(false,error);
+		errno=error;
+		return false;
+	}
 	server->config=config;server->dirty=false;
 	memset(server->auth_clients,0,
 		sizeof(*server->auth_clients)*HTTPD_AUTH_CLIENTS);
 	memset(server->auth_budgets,0,
 		sizeof(*server->auth_budgets)*HTTPD_AUTH_BUDGETS);
 	if(old)httpd_config_unref(old);
-	if(reopen&&!server_listeners_open(server)){
-		aux_log(AUX_LOG_WARN,"httpd","no listeners started");
-	}
 	httpd_config_log(config,"configuration loaded");
-#ifdef HTTPD_SELFTEST_RELOADED
-	HTTPD_SELFTEST_RELOADED(true);
-#endif
+	if(server_apply_publish(server,true,0)<0){
+		int error=errno;
+		aux_log(AUX_LOG_ERR,"httpd","cannot publish configuration result: %s",strerror(error));
+		HTTPD_SELFTEST_APPLIED(false,error);
+		errno=error;return false;
+	}
+	HTTPD_SELFTEST_APPLIED(true,0);
+	errno=0;
 	return true;
 }
 
@@ -2125,6 +2477,7 @@ static httpd_connection*server_accept(httpd_server*server,int listener,size_t cu
 	connection->header_deadline=monotonic_ms()+server->config->timeout_ms;
 	connection_remote(fd,connection->client,sizeof(connection->client),
 		connection->remote,sizeof(connection->remote));
+	HTTPD_SELFTEST_ACCEPTED(connection);
 	return connection;
 }
 
@@ -2190,6 +2543,31 @@ static void server_retry(httpd_server*server){
 	aux_log(AUX_LOG_WARN,"httpd","configuration service unavailable: %s",strerror(errno));
 }
 
+/*
+ * A request can arrive while another connection keeps the server busy, so
+ * the poll snapshot can be stale when the idle deadline of a connection
+ * expires.  Read a request that is already pending once more and answer it
+ * instead of dropping a client that asked for something.
+ */
+static void connection_serve_pending(httpd_connection*connection,httpd_server*server){
+	int state=connection->state;
+	uint64_t header_deadline=connection->header_deadline;
+	uint64_t keepalive_deadline=connection->keepalive_deadline;
+	if(connection->eof||state==CONN_CLOSE)return;
+	if(state==CONN_HEADER||state==CONN_BODY_FIXED||state==CONN_BODY_CHUNK_SIZE||
+		state==CONN_BODY_CHUNK_DATA||state==CONN_BODY_CHUNK_END||
+		state==CONN_BODY_TRAILERS){
+		if(!connection_read(connection,server)){connection->state=CONN_CLOSE;return;}
+		if(connection->state==CONN_HEADER){
+			connection->header_deadline=header_deadline;
+			connection->keepalive_deadline=keepalive_deadline;
+		}
+	}
+	if(connection->state==CONN_DISPATCH)dispatch_response(connection);
+	if((connection->state==CONN_WRITE||connection->state==CONN_CONTINUE)&&
+		!connection_write(connection,server,true))connection->state=CONN_CLOSE;
+}
+
 static int httpd_loop(httpd_server*server){
 	httpd_connection*connections[HTTPD_MAX_CONNECTIONS]={0};
 	size_t connection_count=0;
@@ -2202,7 +2580,16 @@ static int httpd_loop(httpd_server*server){
 			if(server->bus>=0)server_disconnect(server);
 			if(!server->reconnect_at||now>=server->reconnect_at)server_retry(server);
 		}
-		if(server->dirty&&server->bus>=0)server_reload(server);
+		if(server->listener_degraded&&server->bus>=0&&server->listener_retry_at&&
+			monotonic_ms()>=server->listener_retry_at){
+			server->listener_retry_at=0;
+			server->dirty=true;
+		}
+		if(server->dirty&&server->bus>=0){
+			server_reload(server);
+			if(server->listener_degraded&&!server->listener_retry_at)
+				server->listener_retry_at=monotonic_ms()+1000U;
+		}
 		size_t polled=0;
 		uint64_t loop_now=monotonic_ms();
 		if(server->accept_pause_until&&loop_now>=server->accept_pause_until)
@@ -2234,6 +2621,7 @@ static int httpd_loop(httpd_server*server){
 		uint64_t deadline=0,now=monotonic_ms();
 		if(server->bus>=0&&bus_timeout>=0)deadline_min(now+(uint64_t)bus_timeout,&deadline);
 		deadline_min(server->reconnect_at,&deadline);
+		deadline_min(server->listener_retry_at,&deadline);
 		deadline_min(server->accept_pause_until,&deadline);
 		for(size_t i=0;i<connection_count;i++)deadline_min(connection_deadline(connections[i]),&deadline);
 		if(!timer_arm(timer,deadline)){
@@ -2251,6 +2639,34 @@ static int httpd_loop(httpd_server*server){
 			(bus_timeout==0&&pollfd[timer_polled].revents))){
 			if(ipcbus_poll(server->bus,0)<0&&errno!=EINTR&&errno!=EAGAIN)server->subscription=-1;
 		}
+		for(size_t i=0;i<connection_polled;i++){
+			httpd_connection*connection=connections[i];
+			short revents=pollfd[listener_polled+i].revents;
+			if(connection->fd<0)continue;
+			if(revents&(POLLERR|POLLNVAL)){connection->state=CONN_CLOSE;continue;}
+			if(revents&POLLIN&&connection->state!=CONN_WRITE&&connection->state!=CONN_CLOSE){
+				if(!connection_read(connection,server)){connection->state=CONN_CLOSE;}
+			}
+			if(connection->state==CONN_DISPATCH)dispatch_response(connection);
+			if((connection->state==CONN_WRITE||connection->state==CONN_CONTINUE)&&
+				(revents&POLLOUT||connection->output_length)){
+				if(!connection_write(connection,server,true))connection->state=CONN_CLOSE;
+			}
+			if(revents&POLLHUP&&connection->state!=CONN_WRITE)connection->state=CONN_CLOSE;
+			if(connection_expired(connection,monotonic_ms())){
+				/*
+				 * Another connection may have kept the server busy
+				 * while this client waited, so the poll snapshot can
+				 * be stale.  Serve a request that is already pending
+				 * instead of dropping a client that asked for
+				 * something.
+				 */
+				connection_serve_pending(connection,server);
+				if(connection_expired(connection,monotonic_ms()))
+					connection->state=CONN_CLOSE;
+			}
+		}
+		/* Existing ready clients get a turn before the listener backlog. */
 		for(size_t i=0;i<listener_polled;i++){
 			if(!(pollfd[i].revents&POLLIN))continue;
 			for(;;){
@@ -2268,22 +2684,6 @@ static int httpd_loop(httpd_server*server){
 				}
 				connections[connection_count++]=connection;
 			}
-		}
-		for(size_t i=0;i<connection_polled;i++){
-			httpd_connection*connection=connections[i];
-			short revents=pollfd[listener_polled+i].revents;
-			if(connection->fd<0)continue;
-			if(revents&(POLLERR|POLLNVAL)){connection->state=CONN_CLOSE;continue;}
-			if(revents&POLLIN&&connection->state!=CONN_WRITE&&connection->state!=CONN_CLOSE){
-				if(!connection_read(connection,server)){connection->state=CONN_CLOSE;}
-			}
-			if(connection->state==CONN_DISPATCH)dispatch_response(connection);
-			if((connection->state==CONN_WRITE||connection->state==CONN_CONTINUE)&&
-				(revents&POLLOUT||connection->output_length)){
-				if(!connection_write(connection,server))connection->state=CONN_CLOSE;
-			}
-			if(revents&POLLHUP&&connection->state!=CONN_WRITE)connection->state=CONN_CLOSE;
-			if(connection_expired(connection,monotonic_ms()))connection->state=CONN_CLOSE;
 		}
 		size_t kept=0;
 		for(size_t i=0;i<connection_count;i++){
@@ -2305,17 +2705,31 @@ static void httpd_help(void){
 	     "  -h, --help    show this help");
 }
 
-static void startup_ready(void){
+static void startup_report(bool accepted,int error){
 	const char*text=getenv("ESYSMGR_STARTUP_FD");
+	char failure[32];
+	const char*message="OK\n";
+	size_t length=3,used=0;
 	int fd;
 	if(!text||(fd=atoi(text))<3)return;
-	(void)write(fd,"OK\n",3);
+	if(!accepted){
+		int count=snprintf(failure,sizeof(failure),"ERR %d\n",error?error:EIO);
+		if(count>0&&(size_t)count<sizeof(failure))message=failure,length=(size_t)count;
+	}
+	while(used<length){
+		ssize_t written=write(fd,message+used,length-used);
+		if(written>0){used+=(size_t)written;continue;}
+		if(written<0&&errno==EINTR)continue;
+		break;
+	}
 	close(fd);
 }
 
 int httpd_main(int argc,char**argv){
 	struct sigaction action={.sa_handler=stop_signal};
-	httpd_server server={.bus=-1,.subscription=-1,.running=true};
+	httpd_server server={.bus=-1,.subscription=-1,.status_bus=-1,
+		.apply_property=-1,.running=true};
+	int result=1,error;
 	for(int i=1;i<argc;i++){
 		if(!strcmp(argv[i],"--help")||!strcmp(argv[i],"-h")){httpd_help();return 0;}
 		fprintf(stderr,"httpd: unknown argument: %s\n",argv[i]);return 2;
@@ -2323,20 +2737,32 @@ int httpd_main(int argc,char**argv){
 	sigemptyset(&action.sa_mask);
 	sigaction(SIGINT,&action,NULL);sigaction(SIGTERM,&action,NULL);
 	signal(SIGPIPE,SIG_IGN);
-	if(!(server.auth_clients=calloc(HTTPD_AUTH_CLIENTS,sizeof(*server.auth_clients))))return -1;
+	if(!(server.auth_clients=calloc(HTTPD_AUTH_CLIENTS,sizeof(*server.auth_clients)))){
+		error=errno;startup_report(false,error);return 1;
+	}
 	if(!(server.auth_budgets=calloc(HTTPD_AUTH_BUDGETS,sizeof(*server.auth_budgets)))){
-		free(server.auth_clients);return -1;
+		error=errno;free(server.auth_clients);startup_report(false,error);return 1;
 	}
 	for(size_t i=0;i<HTTPD_MAX_LISTENERS;i++)server.listeners[i]=-1;
+	if(!server_apply_start(&server)){
+		error=errno;startup_report(false,error);goto done;
+	}
 	if(!server_connect(&server)){
-		server.reconnect_delay=1000U;
-		server.reconnect_at=monotonic_ms()+server.reconnect_delay;
-		httpd_config_log(NULL,"httpd started without configuration service");
-	}else server_reload(&server);
-	startup_ready();
-	int result=httpd_loop(&server);
+		error=errno?errno:EIO;
+		if(server_apply_publish(&server,false,error)<0)
+			aux_log(AUX_LOG_ERR,"httpd","cannot publish configuration result: %s",strerror(errno));
+		startup_report(false,error);goto done;
+	}else if(!server_reload(&server)){
+		error=errno?errno:EIO;
+		HTTPD_SELFTEST_STARTUP_RESULT(false,error);
+		startup_report(false,error);goto done;
+	}
+	startup_report(true,0);
+	result=httpd_loop(&server);
+	done:
 	if(server.config)httpd_config_unref(server.config);
 	server_disconnect(&server);
+	server_apply_stop(&server);
 	free(server.auth_clients);
 	free(server.auth_budgets);
 	return result;
