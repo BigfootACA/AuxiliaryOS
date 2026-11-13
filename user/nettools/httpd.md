@@ -13,9 +13,37 @@ The server reads all policy from confd at `/network/httpd` and watches that
 subtree.  A changed configuration is parsed and applied without restarting the
 process.  If the subtree is removed or contains no listeners, all listeners
 are closed and the server serves nothing.  Configuration is not stored in
-the binary.  A reload that cannot open every listener is rejected with its
-error code; the previous listeners and policy stay in service and no partially
-opened replacement is left behind.
+the binary.  Before opening sockets, the server resolves every endpoint and
+rejects overlapping addresses on the same port, including wildcard and
+specific addresses.  IPv4 and IPv6 endpoints are checked separately because
+the server uses IPv6-only sockets.
+
+There is no multi-socket operation that makes several listeners active
+atomically.  During replacement, a TCP handshake may complete on a new
+listener before a later `listen()` fails.  The server immediately closes every
+new listener and never accepts connections from a failed replacement; clients
+already queued there receive a reset.  The previous listeners and policy stay
+in service.
+
+Listeners whose bound addresses are present in the replacement are reused,
+even when the configured address set has grown or shrunk.  When an endpoint
+changes between a specific address and a wildcard on the same port, the old
+overlapping listener must be closed before the replacement can bind.  During
+that handoff another local process can claim the port, so restoring an old
+listener after a later bind or `listen()` failure can itself fail.  The
+`ApplyResult` map reports `degraded: true` in that case; the listener can stay
+unavailable until a later apply or an automatic retry succeeds.  Established
+connections are unaffected.
+
+The server publishes every configuration attempt as the read-only IPCBUS
+property `/system/network/Httpd/ApplyResult`, a map containing a monotonically
+increasing `generation`, `accepted`, `errno`, and `degraded`.  Callers can watch
+the property and correlate the result with each attempt.  `errno` is zero on
+success and the actual positive errno on rejection.  Startup reports `OK` to
+the service manager only after the initial apply succeeds.  If the confd
+service is unavailable at startup, httpd reports `ERR <errno>` and exits; it
+does not wait for confd.  confd must be ready first, or esysmgr must restart
+httpd after confd becomes available.
 
 ## Configuration
 
@@ -100,6 +128,15 @@ response even when a client keeps reading slowly.  More input does not extend
 the deadline for the current phase.  The service loop waits on listeners,
 clients, the ipcbus descriptor, and a deadline timer in one poll set; it enters
 the bus poll only after bus readiness or a bus timeout.
+
+Script routes run synchronously and have a hard 2-second execution cap.  Ready
+existing connections are processed before newly accepted backlog connections.
+When a connection's header or body deadline expires after the event loop was
+busy, the server makes one final nonblocking read and dispatches a complete
+request already received; it also makes one final write attempt for pending
+output.  A script that reaches its own cap returns HTTP 504.  This preserves
+requests delivered before their phase deadline without promising a response
+latency shorter than the scripts already running in the loop.
 
 Top-level `root` is shorthand for a prefix static mount at `/`; `mounts` is an
 alias for `routes`.

@@ -10,6 +10,7 @@
 #include<conf.h>
 #include<errno.h>
 #include<fcntl.h>
+#include<limits.h>
 #ifdef CONFIG_FUSE_FS
 #include<fuse3/fuse.h>
 #endif
@@ -68,53 +69,283 @@ typedef struct test_response{
 
 typedef struct test_reader{
 	int fd;
+	uint64_t deadline;
 	unsigned char data[4096];
 	size_t offset,length;
 }test_reader;
 
 typedef struct reload_event{
 	uint64_t generation;
+	unsigned phase,index;
 	bool accepted;
 	int error;
 }reload_event;
+
+enum{
+	HTTPD_TEST_APPLY_RESULT,
+	HTTPD_TEST_LISTENER_BOUND,
+	HTTPD_TEST_LISTENER_STARTED,
+	HTTPD_TEST_LISTENER_RESTORE_FAILED,
+	HTTPD_TEST_STARTUP_RESULT,
+	HTTPD_TEST_CONNECTION_ACCEPTED,
+	HTTPD_TEST_REQUEST_DISPATCH,
+	HTTPD_TEST_RESPONSE_SERVED,
+	HTTPD_TEST_BODY_WAIT,
+};
 
 static unsigned passed,failed,skipped,log_records;
 static bool confd_up,logd_up,secret_up;
 static bool log_probe_seen,log_query_leak;
 static test_response response_a,response_b;
 static test_reader exchange_reader;
-static int config_ack=-1,config_notify=-1;
-static uint64_t config_generation;
+static int config_ack=-1,config_notify=-1,config_control=-1;
+static uint64_t config_generation,apply_generation;
 static bool reload_accepted;
-static uint64_t reload_generation,reload_error;
+static bool reload_degraded;
+static uint64_t reload_generation;
+static int reload_error;
+static unsigned reload_listener_binds,reload_listener_starts;
+static bool httpd_running;
 
 extern int httpd_main(int argc,char**argv);
-extern void httpd_test_reloaded(uint64_t generation,bool accepted,int error);
-void httpd_test_reloaded(uint64_t generation,bool accepted,int error){
-	struct reload_event event={.generation=generation,.accepted=accepted,.error=error};
+extern bool httpd_test_write_deadline_retry(void);
+extern bool httpd_test_take_restore_result_barrier(void);
+
+void httpd_test_applied(uint64_t config_generation,bool accepted,int error){
+	struct reload_event event={.generation=config_generation,
+		.phase=HTTPD_TEST_APPLY_RESULT,.accepted=accepted,.error=error};
+	if(!accepted&&httpd_test_take_restore_result_barrier()){
+		unsigned char release;
+		event.phase=HTTPD_TEST_LISTENER_RESTORE_FAILED;
+		if(config_notify>=0)(void)write(config_notify,&event,sizeof(event));
+		if(config_control>=0&&read(config_control,&release,sizeof(release))<0&&
+			errno==EINTR)return;
+		return;
+	}
 	if(config_notify>=0)(void)write(config_notify,&event,sizeof(event));
 }
 
-static bool config_applied(uint64_t wanted){
-	if(config_ack<0)return true;
-	test_wait_loop_state("HTTP server acknowledges the published configuration",
-		"expected_generation=%llu acknowledged=0",(unsigned long long)wanted){
+void httpd_test_accepted(int fd,const char*address){
+	const char*last=strrchr(address,'.');
+	int send_buffer=4096;
+	struct reload_event event={.generation=reload_generation,
+		.phase=HTTPD_TEST_CONNECTION_ACCEPTED,
+		.index=last?(unsigned)strtoul(last+1,NULL,10):0};
+	(void)setsockopt(fd,SOL_SOCKET,SO_SNDBUF,&send_buffer,sizeof(send_buffer));
+	if(config_notify>=0)(void)write(config_notify,&event,sizeof(event));
+}
+
+void httpd_test_dispatch(const char*path){
+	struct reload_event event={.generation=reload_generation,
+		.phase=HTTPD_TEST_REQUEST_DISPATCH};
+	if(strcmp(path,"/slowcap"))return;
+	if(config_notify>=0)(void)write(config_notify,&event,sizeof(event));
+}
+
+void httpd_test_served(const char*path){
+	struct reload_event event={.generation=reload_generation,
+		.phase=HTTPD_TEST_RESPONSE_SERVED};
+	if(strcmp(path,"/slowburst"))return;
+	if(config_notify>=0)(void)write(config_notify,&event,sizeof(event));
+}
+
+void httpd_test_body_wait(const char*path){
+	struct reload_event event={.generation=reload_generation,
+		.phase=HTTPD_TEST_BODY_WAIT};
+	if(strcmp(path,"/basic"))return;
+	if(config_notify>=0)(void)write(config_notify,&event,sizeof(event));
+}
+
+void httpd_test_listener_started(uint64_t generation,unsigned index,bool barrier){
+	struct reload_event event={.generation=generation,
+		.phase=HTTPD_TEST_LISTENER_STARTED,.index=index};
+	unsigned char release;
+	if(config_notify>=0)(void)write(config_notify,&event,sizeof(event));
+	if(barrier&&config_control>=0){
+		if(read(config_control,&release,sizeof(release))<0&&errno==EINTR)return;
+	}
+}
+
+void httpd_test_listener_bound(uint64_t generation,unsigned index){
+	struct reload_event event={.generation=generation,
+		.phase=HTTPD_TEST_LISTENER_BOUND,.index=index};
+	if(config_notify>=0)(void)write(config_notify,&event,sizeof(event));
+}
+
+void httpd_test_startup_result(bool accepted,int error){
+	struct reload_event event={.phase=HTTPD_TEST_STARTUP_RESULT,
+		.accepted=accepted,.error=error};
+	unsigned char release;
+	if(config_notify>=0)(void)write(config_notify,&event,sizeof(event));
+	if(!accepted&&config_control>=0&&
+		read(config_control,&release,sizeof(release))<0&&errno==EINTR)return;
+}
+
+bool httpd_test_listener_fail(uint64_t generation,unsigned index,unsigned fail_at){
+	(void)generation;
+	if(!fail_at||index+1U!=fail_at)return false;
+	errno=EADDRINUSE;
+	return true;
+}
+
+typedef struct apply_result{
+	uint64_t generation;
+	bool accepted,degraded;
+	int error;
+}apply_result;
+
+static bool read_apply_result(int bus,apply_result*status){
+	ipcbus_result result={0};
+	int64_t generation,error;
+	bool accepted,degraded,valid=false;
+	if(ipcbus_read_property(bus,HTTPD_BUS_PATH,HTTPD_APPLY_RESULT_PROPERTY,&result)<0){
+		printf("httpd selftest: ApplyResult read failed: %s\n",strerror(errno));
+		return false;
+	}
+	bool is_map=ipcbus_view_type(result.value)==IPCBUS_TYPE_MAP;
+	bool have_degraded=is_map&&
+		ipcbus_view_bool(ipcbus_view_get(result.value,"degraded"),&degraded);
+	if(!have_degraded)degraded=false;
+	if(is_map&&
+		ipcbus_view_int(ipcbus_view_get(result.value,"generation"),&generation)&&
+		generation>0&&ipcbus_view_bool(ipcbus_view_get(result.value,"accepted"),&accepted)&&
+		ipcbus_view_int(ipcbus_view_get(result.value,"errno"),&error)&&
+		error>=0&&error<=INT_MAX){
+		*status=(apply_result){.generation=(uint64_t)generation,
+			.accepted=accepted,.degraded=degraded,.error=(int)error};
+		valid=true;
+	}
+	if(!valid)printf("httpd selftest: ApplyResult has invalid map type %u\n",
+		(unsigned)ipcbus_view_type(result.value));
+	ipcbus_result_release(bus,&result);
+	return valid;
+}
+
+static void drain_reload_events(void){
+	if(config_ack<0)return;
+	for(;;){
 		struct reload_event event;
-		size_t used=0;
-		test_wait_while(used<sizeof(event)){
-			struct pollfd ready={.fd=config_ack,.events=POLLIN};
-			if(test_wait_poll(&ready,1,-1)<=0)return false;
-			ssize_t length=read(config_ack,(char*)&event+used,sizeof(event)-used);
-			if(length<0&&errno==EINTR)continue;
-			if(length<=0)return false;
-			used+=(size_t)length;
+		ssize_t length=read(config_ack,&event,sizeof(event));
+		if(length<0&&errno==EINTR)continue;
+		if(length!=(ssize_t)sizeof(event))break;
+		if(event.phase==HTTPD_TEST_LISTENER_BOUND)reload_listener_binds++;
+		if(event.phase==HTTPD_TEST_LISTENER_STARTED)reload_listener_starts++;
+	}
+}
+
+static void drain_server_events(void){
+	if(config_ack<0)return;
+	struct reload_event event;
+	while(read(config_ack,&event,sizeof(event))==(ssize_t)sizeof(event));
+}
+
+static uint64_t now_ms(void);
+
+static bool burst_order_is_fair(unsigned timeout_ms){
+	uint64_t deadline=now_ms()+timeout_ms;
+	for(;;){
+		struct pollfd ready={.fd=config_ack,.events=POLLIN};
+		struct reload_event event;
+		uint64_t now=now_ms();
+		if(now>=deadline)return false;
+		int result=poll(&ready,1,(int)(deadline-now));
+		if(result<0&&errno==EINTR)continue;
+		if(result<=0)return false;
+		ssize_t length=read(config_ack,&event,sizeof(event));
+		if(length<0&&(errno==EINTR||errno==EAGAIN))continue;
+		if(length!=(ssize_t)sizeof(event))return false;
+		if(event.phase==HTTPD_TEST_CONNECTION_ACCEPTED&&event.index==3)return false;
+		if(event.phase==HTTPD_TEST_RESPONSE_SERVED)return true;
+	}
+}
+
+static bool config_property_advanced(int bus,uint64_t previous){
+	uint64_t deadline=now_ms()+15000U;
+	reload_listener_binds=reload_listener_starts=0;
+	for(;;){
+		apply_result status={0};
+		bool readable=read_apply_result(bus,&status);
+		if(readable&&status.generation>previous){
+			reload_generation=status.generation;
+			reload_accepted=status.accepted;
+			reload_degraded=status.degraded;
+			reload_error=status.error;
+			apply_generation=status.generation;
+			drain_reload_events();
+			return true;
 		}
-		if(event.generation>=wanted){
-			reload_generation=event.generation;
-			reload_accepted=event.accepted;
-			reload_error=(uint64_t)event.error;
-			return event.generation==wanted;
+		if(now_ms()>=deadline){
+			printf("httpd selftest: ApplyResult wait previous %llu readable %d generation %llu accepted %d degraded %d errno %d\n",
+				(unsigned long long)previous,readable,
+				(unsigned long long)status.generation,status.accepted,
+				status.degraded,status.error);
+			fflush(stdout);
+			errno=ETIMEDOUT;return false;
 		}
+		usleep(10000);
+	}
+}
+
+static bool config_applied(int bus,uint64_t wanted){
+	uint64_t deadline=now_ms()+15000U;
+	for(;;){
+		struct pollfd ready={.fd=config_ack,.events=POLLIN};
+		struct reload_event event;
+		uint64_t now=now_ms();
+		if(now>=deadline){
+			printf("httpd selftest: apply wait timed out wanted %llu ack %d current %llu\n",
+				(unsigned long long)wanted,config_ack,(unsigned long long)apply_generation);
+			errno=ETIMEDOUT;return false;
+		}
+		int result=poll(&ready,1,(int)(deadline-now));
+		if(result<0&&errno==EINTR)continue;
+		if(result<=0){
+			printf("httpd selftest: apply wait poll result %d wanted %llu ack %d\n",
+				result,(unsigned long long)wanted,config_ack);
+			errno=ETIMEDOUT;return false;
+		}
+		ssize_t length=read(config_ack,&event,sizeof(event));
+		if(length<0&&(errno==EINTR||errno==EAGAIN))continue;
+		if(length!=(ssize_t)sizeof(event))return false;
+		if(event.phase==HTTPD_TEST_LISTENER_BOUND&&event.generation==wanted){
+			reload_listener_binds++;
+			continue;
+		}
+		if(event.phase==HTTPD_TEST_LISTENER_STARTED&&event.generation==wanted){
+			reload_listener_starts++;
+			continue;
+		}
+		if(event.phase!=HTTPD_TEST_APPLY_RESULT||event.generation!=wanted){
+			printf("httpd selftest: skip apply event phase %u generation %llu wanted %llu\n",
+				event.phase,(unsigned long long)event.generation,
+				(unsigned long long)wanted);
+			continue;
+		}
+		apply_result status;
+		if(!read_apply_result(bus,&status)){
+			printf("httpd selftest: apply event generation %llu could not read ApplyResult: %s\n",
+				(unsigned long long)event.generation,strerror(errno));
+			return false;
+		}
+		if(status.generation<=apply_generation){
+			printf("httpd selftest: apply event generation %llu result %llu not newer than %llu accepted %d errno %d\n",
+				(unsigned long long)event.generation,(unsigned long long)status.generation,
+				(unsigned long long)apply_generation,status.accepted,status.error);
+			return false;
+		}
+		reload_generation=status.generation;
+		reload_accepted=status.accepted;
+		reload_degraded=status.degraded;
+		reload_error=status.error;
+		apply_generation=status.generation;
+		if(reload_accepted!=event.accepted||reload_error!=event.error){
+			printf("httpd selftest: apply event mismatch generation %llu accepted %d errno %d result accepted %d errno %d\n",
+				(unsigned long long)event.generation,event.accepted,event.error,
+				reload_accepted,reload_error);
+			return false;
+		}
+		drain_reload_events();
+		return true;
 	}
 }
 
@@ -132,6 +363,57 @@ static uint64_t now_ms(void){
 	struct timespec now;
 	clock_gettime(CLOCK_MONOTONIC,&now);
 	return (uint64_t)now.tv_sec*1000U+(uint64_t)now.tv_nsec/1000000U;
+}
+
+static bool wait_listener_started(uint64_t wanted,unsigned index){
+	bool bound=false;
+	uint64_t deadline=now_ms()+10000U;
+	for(;;){
+		struct reload_event event;
+		struct pollfd ready={.fd=config_ack,.events=POLLIN};
+		uint64_t now=now_ms();
+		if(now>=deadline)return false;
+		int timeout=(int)(deadline-now);
+		int result=poll(&ready,1,timeout);
+		if(result<0&&errno==EINTR)continue;
+		if(result<=0)return false;
+		ssize_t length=read(config_ack,&event,sizeof(event));
+		if(length!=(ssize_t)sizeof(event))return false;
+		if(event.generation!=wanted)continue;
+		if(event.phase==HTTPD_TEST_LISTENER_BOUND)bound=true;
+		if(event.phase==HTTPD_TEST_LISTENER_STARTED)
+			return bound&&event.index==index;
+	}
+}
+
+static bool peer_closed_without_response(int fd,unsigned timeout_ms){
+	uint64_t deadline=now_ms()+timeout_ms;
+	for(;;){
+		struct pollfd ready={.fd=fd,.events=POLLIN|POLLHUP|POLLERR};
+		uint64_t now=now_ms();
+		if(now>=deadline)return false;
+		int timeout=(int)(deadline-now);
+		int result=poll(&ready,1,timeout);
+		if(result<0&&errno==EINTR)continue;
+		if(result<=0){
+			if(!result)printf("httpd selftest: rolled-back peer stayed open after %u ms\n",timeout_ms);
+			return false;
+		}
+		char data[1024];
+		ssize_t length=recv(fd,data,sizeof(data),MSG_DONTWAIT);
+		if(length>0){
+			printf("httpd selftest: rolled-back peer received %zd response bytes\n",length);
+			return false;
+		}
+		if(!length){
+			printf("httpd selftest: rolled-back peer received EOF instead of ECONNRESET\n");
+			return false;
+		}
+		if(errno==ECONNRESET)return true;
+		if(errno==EINTR||errno==EAGAIN||errno==EWOULDBLOCK)continue;
+		printf("httpd selftest: rolled-back peer recv failed: %s\n",strerror(errno));
+		return false;
+	}
 }
 
 static bool write_file(const char*path,const char*text){
@@ -266,7 +548,8 @@ static ipcbus_value*config_value(bool extra){
 	if(!(value=script_route("/slowcap","js",HTTPD_TEST_ROOT "/slow.js"))||
 		!map_integer(value,"timeout_ms",60000)||!map_set(routes,"slowcap",value))return NULL;
 	if(!(value=script_route("/slowburst","js",HTTPD_TEST_ROOT "/slow.js"))||
-		!map_integer(value,"timeout_ms",500)||!map_set(routes,"slowburst",value))return NULL;
+		!map_integer(value,"timeout_ms",HTTPD_MAX_SCRIPT_TIMEOUT)||
+		!map_set(routes,"slowburst",value))return NULL;
 	if(!(value=script_route("/memory","js",HTTPD_TEST_ROOT "/memory.js"))||
 		!map_integer(value,"memory_bytes",16U*1024U*1024U)||
 		!map_set(routes,"memory",value))return NULL;
@@ -318,7 +601,7 @@ static ipcbus_value*config_value(bool extra){
 	return root;
 }
 
-static bool config_publish(int bus,ipcbus_value*root){
+static bool config_publish_async(int bus,ipcbus_value*root){
 	if(!root)return false;
 	if(!map_integer(root,"selftest_generation",(int64_t)++config_generation)){
 		ipcbus_value_free(root);return false;
@@ -327,11 +610,25 @@ static bool config_publish(int bus,ipcbus_value*root){
 	int error=errno;
 	if(result<0)ipcbus_value_free(root);
 	errno=error;
-	return result==0&&config_applied(config_generation);
+	return result==0;
+}
+
+static bool config_publish(int bus,ipcbus_value*root){
+	if(!config_publish_async(bus,root))return false;
+	return !httpd_running||config_applied(bus,config_generation);
 }
 
 static bool config_with_extra(int bus,bool extra){
 	return config_publish(bus,config_value(extra));
+}
+
+static bool config_io_observe(int bus,bool enabled){
+	ipcbus_value*root=config_value(false);
+	if(!root)return false;
+	if(!map_bool(root,"selftest_io_observe",enabled)){
+		ipcbus_value_free(root);return false;
+	}
+	return config_publish(bus,root);
 }
 
 static int busy_listener(void){
@@ -354,6 +651,41 @@ static ipcbus_value*config_with_busy_listener(void){
 		ipcbus_value_append(listen,ipcbus_value_string(HTTPD_TEST_IPV4 ":" HTTPD_TEST_PROBE_PORT))<0||
 		ipcbus_value_append(listen,ipcbus_value_string(HTTPD_TEST_IPV4 ":" HTTPD_TEST_BAD_PORT))<0||
 		!map_set(root,"listen",listen)){
+		ipcbus_value_free(root);return NULL;
+	}
+	return root;
+}
+
+static ipcbus_value*config_with_listeners(const char*first,const char*second,
+	bool observe,unsigned fail_at,unsigned fail_restore_at){
+	ipcbus_value*root=config_value(false),*listen=ipcbus_value_array();
+	if(!root||!listen||ipcbus_value_append(listen,ipcbus_value_string(first))<0||
+		(second&&ipcbus_value_append(listen,ipcbus_value_string(second))<0)){
+		ipcbus_value_free(root);
+		ipcbus_value_free(listen);
+		return NULL;
+	}
+	if(!map_set(root,"listen",listen)){
+		ipcbus_value_free(root);
+		return NULL;
+	}
+	if(!map_bool(root,"selftest_listen_observe",observe)||
+		!map_integer(root,"selftest_fail_listen",fail_at)||
+		!map_integer(root,"selftest_fail_restore",fail_restore_at)){
+		ipcbus_value_free(root);
+		return NULL;
+	}
+	return root;
+}
+
+static ipcbus_value*config_with_listener_route(const char*endpoint){
+	ipcbus_value*root=config_value(true),*listen=ipcbus_value_array();
+	if(!root||!listen||ipcbus_value_append(listen,ipcbus_value_string(endpoint))<0){
+		ipcbus_value_free(root);
+		ipcbus_value_free(listen);
+		return NULL;
+	}
+	if(!map_set(root,"listen",listen)){
 		ipcbus_value_free(root);return NULL;
 	}
 	return root;
@@ -598,7 +930,13 @@ static int reader_fill(test_reader*reader){
 	if(reader->offset<reader->length)return 1;
 	for(;;){
 		struct pollfd event={.fd=reader->fd,.events=POLLIN};
-		int ready=test_wait_poll(&event,1,-1);
+		int timeout=-1;
+		if(reader->deadline){
+			uint64_t now=now_ms();
+			if(now>=reader->deadline){errno=ETIMEDOUT;return -1;}
+			timeout=(int)(reader->deadline-now);
+		}
+		int ready=test_wait_poll(&event,1,timeout);
 		if(ready<0&&errno==EINTR)continue;
 		if(ready<=0){errno=ready<0?errno:ETIMEDOUT;return -1;}
 		ssize_t got=recv(reader->fd,reader->data,sizeof(reader->data),MSG_DONTWAIT);
@@ -821,6 +1159,12 @@ static int exchange(int fd,const char*request,bool head,test_response*response){
 	return read_response(&exchange_reader,head,response);
 }
 
+/* Read a response that must arrive, without hanging on a dropped peer. */
+static bool response_wait(int fd,test_response*response,unsigned timeout_ms){
+	exchange_reader=(test_reader){.fd=fd,.deadline=now_ms()+timeout_ms};
+	return read_response(&exchange_reader,false,response)==0;
+}
+
 static int request_endpoint(const char*host,const char*port,
 	const char*request,bool head,test_response*response){
 	int fd=connect_endpoint(host,port);
@@ -881,6 +1225,21 @@ static bool wait_listener(const char*host,const char*port,bool up,unsigned timeo
 	}
 }
 
+static bool wait_listener_bounded(const char*host,const char*port,bool up,
+	unsigned timeout_ms){
+	uint64_t deadline=now_ms()+timeout_ms;
+	for(;;){
+		int fd=connect_endpoint(host,port);
+		if(fd>=0){
+			close(fd);
+			if(up)return true;
+		}else if(!up)return true;
+		uint64_t now=now_ms();
+		if(now>=deadline)return false;
+		usleep(10000);
+	}
+}
+
 static void on_confd_ready(int bus,int subscription,const ipcbus_message*message,void*data){
 	(void)bus;(void)subscription;(void)data;
 	if(message->type==IPCBUS_MSG_UP)confd_up=true;
@@ -917,34 +1276,181 @@ static pid_t spawn_program(char*const argv[]){
 	return spawn_program_limit(argv,0,0);
 }
 
-static pid_t spawn_httpd(void){
-	int acknowledgement[2];
+static pid_t spawn_httpd(int*startup_fd){
+	int acknowledgement[2],control[2],ready[2]={-1,-1};
 	if(pipe2(acknowledgement,O_CLOEXEC)<0)return -1;
+	if(pipe2(control,O_CLOEXEC)<0){close(acknowledgement[0]);close(acknowledgement[1]);return -1;}
+	if(startup_fd&&pipe2(ready,O_CLOEXEC)<0){
+		close(acknowledgement[0]);close(acknowledgement[1]);
+		close(control[0]);close(control[1]);return -1;
+	}
 	fflush(stdout);
 	pid_t child=fork();
 	if(!child){
 		struct rlimit limit;
 		close(acknowledgement[0]);
+		close(control[1]);
+		if(startup_fd)close(ready[0]);
 		config_notify=acknowledgement[1];
-		unsetenv("ESYSMGR_STARTUP_FD");
+		config_control=control[0];
+		if(startup_fd){
+			char descriptor[24];
+			snprintf(descriptor,sizeof(descriptor),"%d",ready[1]);
+			if(fcntl(ready[1],F_SETFD,0)<0||setenv("ESYSMGR_STARTUP_FD",descriptor,1)<0)_exit(126);
+		}else unsetenv("ESYSMGR_STARTUP_FD");
 		int fd=open("/dev/null",O_RDONLY);
 		if(fd<0||dup2(fd,HTTPD_TEST_INHERITED_FD)<0)_exit(126);
 		if(fd!=HTTPD_TEST_INHERITED_FD)close(fd);
 		if(getrlimit(RLIMIT_NOFILE,&limit)<0)_exit(126);
 		limit.rlim_cur=HTTPD_TEST_NOFILE;
 		if(setrlimit(RLIMIT_NOFILE,&limit)<0)_exit(126);
-		char descriptor[24];
-		snprintf(descriptor,sizeof(descriptor),"%d",config_notify);
-		if(fcntl(config_notify,F_SETFD,0)<0)_exit(126);
-		char*argv[]={"/bin/httpd-selftest","--server",descriptor,NULL};
+		char notify_descriptor[24],control_descriptor[24];
+		snprintf(notify_descriptor,sizeof(notify_descriptor),"%d",config_notify);
+		snprintf(control_descriptor,sizeof(control_descriptor),"%d",config_control);
+		if(fcntl(config_notify,F_SETFD,0)<0||fcntl(config_control,F_SETFD,0)<0)_exit(126);
+		char*argv[]={"/bin/httpd-selftest","--server",notify_descriptor,
+			control_descriptor,NULL};
 		execv(argv[0],argv);
 		_exit(127);
 	}
 	close(acknowledgement[1]);
-	if(child<0){close(acknowledgement[0]);return -1;}
+	close(control[0]);
+	if(startup_fd)close(ready[1]);
+	if(child<0){
+		close(acknowledgement[0]);close(control[1]);
+		if(startup_fd)close(ready[0]);
+		return -1;
+	}
 	config_ack=acknowledgement[0];
-	(void)config_applied(config_generation);
+	(void)fcntl(config_ack,F_SETFL,O_NONBLOCK);
+	config_control=control[1];
+	if(startup_fd)*startup_fd=ready[0];
 	return child;
+}
+
+static bool startup_read_line(int fd,char*line,size_t size,unsigned timeout_ms){
+	size_t used=0;
+	uint64_t deadline=now_ms()+timeout_ms;
+	if(fd<0||!line||size<2)return false;
+	while(used+1U<size){
+		struct pollfd ready={.fd=fd,.events=POLLIN|POLLHUP};
+		uint64_t now=now_ms();
+		if(now>=deadline)return false;
+		int result=poll(&ready,1,(int)(deadline-now));
+		if(result<0&&errno==EINTR)continue;
+		if(result<=0)return false;
+		ssize_t length=read(fd,line+used,size-used-1U);
+		if(length<0&&errno==EINTR)continue;
+		if(length<=0)return false;
+		used+=(size_t)length;line[used]=0;
+		if(memchr(line,'\n',used))return true;
+	}
+	return false;
+}
+
+static bool wait_startup_failure_event(void){
+	uint64_t deadline=now_ms()+10000U;
+	for(;;){
+		struct pollfd ready={.fd=config_ack,.events=POLLIN};
+		struct reload_event event;
+		uint64_t now=now_ms();
+		if(now>=deadline)return false;
+		int result=poll(&ready,1,(int)(deadline-now));
+		if(result<0&&errno==EINTR)continue;
+		if(result<=0)return false;
+		ssize_t length=read(config_ack,&event,sizeof(event));
+		if(length!=(ssize_t)sizeof(event))return false;
+		if(event.phase==HTTPD_TEST_STARTUP_RESULT)return !event.accepted&&event.error==EINVAL;
+	}
+}
+
+static bool wait_httpd_event(unsigned phase,unsigned index,unsigned timeout_ms){
+	uint64_t deadline=now_ms()+timeout_ms;
+	for(;;){
+		struct pollfd ready={.fd=config_ack,.events=POLLIN};
+		struct reload_event event;
+		uint64_t now=now_ms();
+		if(now>=deadline)return false;
+		int result=poll(&ready,1,(int)(deadline-now));
+		if(result<0&&errno==EINTR)continue;
+		if(result<=0)return false;
+		ssize_t length=read(config_ack,&event,sizeof(event));
+		if(length<0&&errno==EAGAIN)continue;
+		if(length<0&&errno==EINTR)continue;
+		if(length!=(ssize_t)sizeof(event))return false;
+		if(event.phase==phase&&(!index||event.index==index))return true;
+	}
+}
+
+static bool test_startup_failure(int bus){
+	ipcbus_value*invalid=config_with_listeners("invalid",NULL,false,0,0);
+	int ready=-1,status=0;
+	pid_t child;
+	char line[32]={0};
+	apply_result result;
+	struct pollfd pending;
+	unsigned char release=1;
+	if(!invalid||conf_set_tree(bus,CONF_NAMESPACE_SYSTEM,HTTPD_CONFIG_PATH,invalid)<0){
+		ipcbus_value_free(invalid);return false;
+	}
+	child=spawn_httpd(&ready);
+	if(child<=0||ready<0)return false;
+	bool reported=wait_startup_failure_event();
+	bool observable=reported&&read_apply_result(bus,&result)&&result.generation==1U&&
+		!result.accepted&&result.error==EINVAL;
+	pending=(struct pollfd){.fd=ready,.events=POLLIN|POLLHUP};
+	bool not_ready=poll(&pending,1,0)==0;
+	if(config_control>=0)(void)write(config_control,&release,sizeof(release));
+	bool startup_error=startup_read_line(ready,line,sizeof(line),3000U)&&
+		!strcmp(line,"ERR 22\n");
+	close(ready);
+	while(waitpid(child,&status,0)<0&&errno==EINTR);
+	bool exited=WIFEXITED(status)&&WEXITSTATUS(status)!=0;
+	if(config_ack>=0)close(config_ack);
+	if(config_control>=0)close(config_control);
+	config_ack=config_control=-1;
+	check(observable,"startup failure is visible through the HTTPD apply property");
+	check(not_ready&&startup_error&&exited,
+		"startup reports errno and does not signal ready after the initial apply fails");
+	return observable&&not_ready&&startup_error&&exited;
+}
+
+static bool test_fresh_request_while_busy(int bus){
+	static const char slow_request[]=
+		"GET /slowcap HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n";
+	static const char fresh_request[]=
+		"GET /static/sample.txt HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n";
+	static const char body_head[]=
+		"POST /basic HTTP/1.1\r\nHost: test\r\nAuthorization: Basic Z3Vlc3Q6Z3Vlc3Q=\r\n"
+		"Content-Length: 1\r\nConnection: close\r\n\r\n";
+	bool alias=local_alias("127.0.0.2",true);
+	bool configured=config_io_observe(bus,true);
+	drain_server_events();
+	int slow=alias&&configured?connect_endpoint_from(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,"127.0.0.2"):-1;
+	int fresh=alias&&configured?connect_endpoint_from(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,"127.0.0.2"):-1;
+	int body=alias&&configured?connect_endpoint_from(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,"127.0.0.2"):-1;
+	bool body_header=body>=0&&send_all(body,body_head,sizeof(body_head)-1U);
+	bool slow_accepted=slow>=0&&wait_httpd_event(HTTPD_TEST_CONNECTION_ACCEPTED,2,5000U);
+	bool fresh_accepted=slow_accepted&&wait_httpd_event(HTTPD_TEST_CONNECTION_ACCEPTED,2,5000U);
+	bool body_accepted=fresh_accepted&&wait_httpd_event(HTTPD_TEST_CONNECTION_ACCEPTED,2,5000U);
+	bool body_waiting=body_header&&body_accepted&&wait_httpd_event(HTTPD_TEST_BODY_WAIT,0,5000U);
+	bool slow_sent=body_waiting&&send_all(slow,slow_request,sizeof(slow_request)-1U);
+	bool slow_running=slow_sent&&wait_httpd_event(HTTPD_TEST_REQUEST_DISPATCH,0,5000U);
+	bool fresh_sent=slow_running&&fresh>=0&&send_all(fresh,fresh_request,sizeof(fresh_request)-1U);
+	bool body_sent=slow_running&&body>=0&&send_all(body,"x",1);
+	bool fresh_answered=fresh_sent&&response_wait(fresh,&response_b,8000U)&&response_b.status==200;
+	bool body_answered=body_sent&&response_wait(body,&response_a,8000U)&&response_a.status==200&&
+		response_a.body&&response_a.length==1&&response_a.body[0]=='x';
+	bool disabled=config_io_observe(bus,false);
+	if(!fresh_answered||!body_answered)
+		printf("httpd selftest: fresh busy configured %d accepted %d/%d/%d body %d slow %d sent %d/%d response %d/%d errno %s\n",
+			configured,slow_accepted,fresh_accepted,body_accepted,body_waiting,slow_running,
+			fresh_sent,body_sent,fresh_answered,body_answered,strerror(errno));
+	if(slow>=0)close(slow);
+	if(fresh>=0)close(fresh);
+	if(body>=0)close(body);
+	local_alias("127.0.0.2",false);
+	return configured&&slow_running&&fresh_answered&&body_answered&&disabled;
 }
 
 static bool run_quiet(char*const argv[]){
@@ -1846,48 +2352,109 @@ static void test_accept_exhaustion(void){
 		"httpd backs off EMFILE and resumes accepting");
 }
 
-static void test_accept_burst(pid_t httpd){
+/* Count the burst sockets that the server kept open and the ones it shed. */
+static void burst_counts(int*flood,int count,unsigned*open,unsigned*closed){
+	*open=*closed=0;
+	for(int i=0;i<count;i++){
+		char byte;
+		ssize_t got=recv(flood[i],&byte,1,MSG_DONTWAIT);
+		if(got>0)continue;
+		if(!got){(*closed)++;continue;}
+		if(errno==EAGAIN||errno==EWOULDBLOCK||errno==EINTR){(*open)++;continue;}
+		(*closed)++;
+	}
+}
+
+static void test_accept_burst(int bus,pid_t httpd){
 	enum{FLOOD=HTTPD_ACCEPT_BURST+4,RETAINED=8};
 	static const char request[]=
 		"GET /slowburst HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n";
 	static const char ready_request[]=
 		"GET /static/sample.txt HTTP/1.1\r\nHost: test\r\n\r\n";
+	bool alias=local_alias("127.0.0.3",true);
+	bool enabled=config_io_observe(bus,true);
+	drain_server_events();
 	int control=connect_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT);
 	int flood[FLOOD],opened=0;
-	bool ready=control>=0&&exchange(control,ready_request,false,&response_a)==0&&
+	bool ready=enabled&&alias&&control>=0&&exchange(control,ready_request,false,&response_a)==0&&
 		response_a.status==200;
+	drain_server_events();
 	bool stopped=ready&&kill(httpd,SIGSTOP)==0;
 	if(stopped){
 		int status=0;
 		while(waitpid(httpd,&status,WUNTRACED)<0&&errno==EINTR);
 		stopped=WIFSTOPPED(status);
 	}
+	drain_server_events();
 	for(;stopped&&opened<FLOOD;opened++){
-		flood[opened]=connect_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT);
+		flood[opened]=alias?connect_endpoint_from(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+			"127.0.0.3"):-1;
 		if(flood[opened]<0)break;
 	}
 	bool sent=stopped&&opened==FLOOD&&
 		send_all(control,request,strlen(request));
 	if(stopped)kill(httpd,SIGCONT);
-	usleep(200000);
-	unsigned pending=0;
-	for(int i=0;sent&&i<opened;i++){
-		char byte;
-		ssize_t got=recv(flood[i],&byte,1,MSG_DONTWAIT);
-		if(got<0&&(errno==EAGAIN||errno==EWOULDBLOCK||errno==EINTR))pending++;
+	/*
+	 * The established client must be served even though the burst filled
+	 * the accept queue, and the connections beyond the per-address limit
+	 * must be shed instead of being kept open.
+	 */
+	bool ordered=sent&&enabled&&burst_order_is_fair(10000U);
+	bool served=ordered&&response_wait(control,&response_a,1000U)&&response_a.status==504;
+	unsigned open=0,closed=0;
+	uint64_t deadline=now_ms()+5000U;
+	while(closed<FLOOD-RETAINED&&sent&&now_ms()<deadline){
+		burst_counts(flood,opened,&open,&closed);
+		if(closed>=FLOOD-RETAINED)break;
+		usleep(10000);
 	}
-	bool queued=sent&&pending>RETAINED;
-	exchange_reader=(test_reader){.fd=control};
-	bool served=sent&&read_response(&exchange_reader,false,&response_a)==0&&
-		response_a.status==504;
-	if(!queued||!served)printf("httpd selftest: accept burst pending %u, served %d status %d\n",
-		pending,served,response_a.status);
-	check(opened==FLOOD&&queued&&served,
+	burst_counts(flood,opened,&open,&closed);
+	bool disabled=config_io_observe(bus,false);
+	if(!served||closed<FLOOD-RETAINED||open>RETAINED)
+		printf("httpd selftest: accept burst ordered %d served %d status %d open %u closed %u enabled %d disabled %d\n",
+			ordered,served,response_a.status,open,closed,enabled,disabled);
+	check(opened==FLOOD&&ordered&&served&&closed>=FLOOD-RETAINED&&
+		open>0&&open<=RETAINED&&disabled,
 		"an accept burst does not starve established clients");
 	for(int i=0;i<opened;i++)close(flood[i]);
 	if(control>=0)close(control);
 	check(wait_status("GET /static/sample.txt HTTP/1.1\r\nHost: test\r\n"
 		"Connection: close\r\n\r\n",200,5000),"httpd recovers after the accept burst");
+	local_alias("127.0.0.3",false);
+}
+
+static void test_pending_request_while_busy(void){
+	/*
+	 * The slow socket is accepted first, so the daemon works on it before
+	 * the control connection in the same poll cycle.  A request that
+	 * arrives while the script runs must still be answered instead of
+	 * being dropped with the expired keepalive.  A separate source
+	 * address keeps the per-address limit of the burst test out of the
+	 * way.
+	 */
+	static const char ready_request[]=
+		"GET /static/sample.txt HTTP/1.1\r\nHost: test\r\n\r\n";
+	static const char slow_request[]=
+		"GET /slowcap HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n";
+	bool alias=local_alias("127.0.0.2",true);
+	int slow=alias?connect_endpoint_from(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"127.0.0.2"):-1;
+	usleep(100000);
+	int control=alias?connect_endpoint_from(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+		"127.0.0.2"):-1;
+	bool ready=control>=0&&exchange(control,ready_request,false,&response_a)==0&&
+		response_a.status==200;
+	bool started=ready&&slow>=0&&send_all(slow,slow_request,strlen(slow_request));
+	usleep(800000);
+	bool sent=started&&send_all(control,ready_request,strlen(ready_request));
+	bool answered=sent&&response_wait(control,&response_b,10000)&&
+		response_b.status==200;
+	if(!answered)printf("httpd selftest: pending request answered %d status %d errno %s\n",
+		answered,response_b.status,strerror(errno));
+	check(answered,"a request that arrives while the server is busy is answered");
+	if(slow>=0)close(slow);
+	if(control>=0)close(control);
+	local_alias("127.0.0.2",false);
 }
 
 static void test_security_defaults(int bus){
@@ -2405,6 +2972,145 @@ static void test_log_query(int bus){
 		"access logs contain the path without the query string");
 }
 
+static bool failed_listen_transaction(int bus,const char*first,const char*second,
+	const char*host,const char*transient_port,const char*old_host,
+	const char*old_port){
+	static const char request[]=
+		"GET /static/sample.txt HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n";
+	ipcbus_value*root=config_with_listeners(first,second,false,2,0);
+	if(!root||!map_bool(root,"selftest_listen_observe",true)||
+		!config_publish_async(bus,root))return false;
+	bool barrier=wait_listener_started(config_generation,0);
+	int transient=barrier?connect_endpoint(host,transient_port):-1;
+	bool sent=transient>=0&&send_all(transient,request,sizeof(request)-1U);
+	unsigned char release=1;
+	if(barrier&&config_control>=0)(void)write(config_control,&release,sizeof(release));
+	bool applied=config_applied(bus,config_generation);
+	bool rejected=applied&&!reload_accepted&&reload_error==EADDRINUSE;
+	bool reset=sent&&peer_closed_without_response(transient,3000U);
+	if(transient>=0)close(transient);
+	bool old_service=request_endpoint(old_host,old_port,
+		request,false,&response_a)==0&&response_a.status==200;
+	if(!barrier||!sent||!rejected||!reset||!old_service)
+		printf("httpd selftest: listen rollback barrier %d sent %d applied %d accepted %d error %llu reset %d old %d\n",
+			barrier,sent,applied,reload_accepted,(unsigned long long)reload_error,reset,old_service);
+	return barrier&&rejected&&reset&&old_service;
+}
+
+static bool listener_reload_probe(int bus,const char*first,const char*second,
+	const char*host,const char*port){
+	static const char request[]=
+		"GET /static/sample.txt HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n";
+	uint64_t previous=apply_generation;
+	ipcbus_value*config=config_with_listeners(first,second,false,0,0);
+	bool accepted=config&&config_publish(bus,config)&&reload_accepted&&
+		reload_error==0&&reload_generation>previous;
+	bool listening=accepted&&wait_listener_bounded(host,port,true,5000U);
+	bool served=listening&&request_endpoint(host,port,request,false,&response_a)==0&&
+		response_a.status==200;
+	if(!served)printf("httpd selftest: overlapping listener reload accepted %d error %d generation %llu/%llu port %s response %d\n",
+		accepted,reload_error,(unsigned long long)reload_generation,
+		(unsigned long long)previous,port,response_a.status);
+	return served;
+}
+
+static void test_overlapping_listener_rollback(int bus){
+	ipcbus_value*config=config_with_listeners("0.0.0.0:18084",NULL,false,1,0);
+	uint64_t previous=apply_generation;
+	bool published=config&&config_publish(bus,config);
+	bool rejected=published&&reload_generation>previous&&!reload_accepted&&
+		reload_error==EADDRINUSE&&reload_listener_binds==1U&&
+		reload_listener_starts==0U;
+	bool old_listener=wait_listener_bounded(HTTPD_TEST_IPV4,"18084",true,1000U)&&
+		request_endpoint(HTTPD_TEST_IPV4,"18084",
+			"GET /static/sample.txt HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",
+			false,&response_a)==0&&response_a.status==200;
+	bool no_new_listener=wait_listener_bounded("127.0.0.2","18084",false,1000U);
+	if(!rejected||!old_listener||!no_new_listener)
+		printf("httpd selftest: overlap rollback published %d accepted %d errno %d bound %u started %u old %d new_down %d\n",
+			published,reload_accepted,reload_error,reload_listener_binds,
+			reload_listener_starts,old_listener,no_new_listener);
+	check(rejected&&old_listener&&no_new_listener,
+		"a failed overlapping replacement restores the old listener");
+}
+
+static void test_listener_restore_retry(int bus){
+	apply_result previous_status={0};
+	uint64_t previous=read_apply_result(bus,&previous_status)?
+		previous_status.generation:apply_generation;
+	ipcbus_value*specific=config_with_listeners("127.0.0.1:18087",NULL,false,0,0);
+	bool setup_published=specific&&config_publish_async(bus,specific);
+	bool setup_applied=setup_published&&config_property_advanced(bus,previous);
+	bool listening=setup_applied&&wait_listener_bounded(HTTPD_TEST_IPV4,"18087",true,5000U);
+	bool prepared=listening&&reload_accepted&&!reload_degraded&&reload_error==0;
+	if(!prepared)printf("httpd selftest: restore retry setup published %d applied %d accepted %d degraded %d errno %d generation %llu/%llu listening %d\n",
+		setup_published,setup_applied,reload_accepted,reload_degraded,reload_error,
+		(unsigned long long)reload_generation,(unsigned long long)apply_generation,
+		listening);
+	check(prepared,"prepare a listener for restore-failure retry");
+	if(!prepared)return;
+	previous=apply_generation;
+	ipcbus_value*wildcard=config_with_listeners("0.0.0.0:18087",NULL,false,1,1);
+	bool published=wildcard&&config_publish_async(bus,wildcard);
+	bool degraded=published&&config_property_advanced(bus,previous)&&
+		!reload_accepted&&reload_degraded&&reload_error==EADDRINUSE;
+	check(degraded,"a failed listener restore reports degraded service");
+	bool unavailable=degraded&&
+		!wait_listener_bounded(HTTPD_TEST_IPV4,"18087",true,100U);
+	previous=apply_generation;
+	ipcbus_value*route=config_with_listener_route("127.0.0.1:18087");
+	bool route_published=route&&config_publish_async(bus,route);
+	unsigned char release=1;
+	if(config_control>=0)(void)write(config_control,&release,sizeof(release));
+	bool retried=route_published&&config_property_advanced(bus,previous)&&
+		reload_accepted&&
+		!reload_degraded&&reload_error==0&&
+		wait_listener_bounded(HTTPD_TEST_IPV4,"18087",true,5000U)&&
+		request_endpoint(HTTPD_TEST_IPV4,"18087",
+			"GET /static/sample.txt HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",
+			false,&response_a)==0&&response_a.status==200;
+	check(unavailable&&retried,
+		"a route-only apply retries and restores a degraded listener");
+	previous=apply_generation;
+	bool restore_published=config_publish_async(bus,config_value(false));
+	bool restored=restore_published&&config_property_advanced(bus,previous)&&reload_accepted&&
+		!reload_degraded&&reload_error==0;
+	check(restored,
+		"restore listeners after the degraded retry test");
+}
+
+static void test_overlapping_listener_reload(int bus){
+	bool alias=local_alias("127.0.0.2",true);
+	check(alias,"prepare a second loopback address for listener address-set changes");
+	bool grew=alias&&listener_reload_probe(bus,"127.0.0.1:18086",NULL,
+		HTTPD_TEST_IPV4,"18086");
+	bool added=grew&&listener_reload_probe(bus,"127.0.0.1:18086",
+		"127.0.0.2:18086","127.0.0.2","18086");
+	check(added,"adding an address on an existing listener port is accepted");
+	bool removed=added&&listener_reload_probe(bus,"127.0.0.1:18086",NULL,
+		HTTPD_TEST_IPV4,"18086");
+	bool removed_address_down=removed&&wait_listener_bounded("127.0.0.2","18086",false,1000U);
+	check(removed&&removed_address_down,
+		"removing an address on an existing listener port is accepted");
+	bool specific=listener_reload_probe(bus,"127.0.0.1:18084",NULL,
+		HTTPD_TEST_IPV4,"18084");
+	test_overlapping_listener_rollback(bus);
+	bool wildcard=specific&&listener_reload_probe(bus,"0.0.0.0:18084",NULL,
+		HTTPD_TEST_IPV4,"18084")&&
+		request_endpoint("127.0.0.2","18084",
+			"GET /static/sample.txt HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",
+			false,&response_a)==0&&response_a.status==200;
+	check(wildcard,"replacing a specific listener with a wildcard on its port is accepted");
+	bool any=listener_reload_probe(bus,"0.0.0.0:18085",NULL,
+		HTTPD_TEST_IPV4,"18085");
+	bool narrowed=any&&listener_reload_probe(bus,"127.0.0.1:18085",NULL,
+		HTTPD_TEST_IPV4,"18085")&&
+		wait_listener_bounded("127.0.0.2","18085",false,1000U);
+	check(narrowed,"replacing a wildcard listener with a specific address is accepted");
+	local_alias("127.0.0.2",false);
+	check(config_with_extra(bus,true),"restore the default listeners after overlap tests");
+}
+
 static void test_log_and_reload(int bus){
 	aux_log_query query={.level=AUX_LOG_VERBOSE,.pid=-1,.tag="httpd"};
 	uint64_t lost=0;
@@ -2422,23 +3128,52 @@ static void test_log_and_reload(int bus){
 		if(!live)usleep(100000);
 	}
 	check(live,"confd change enables the new route without restart");
-	check(conf_delete(bus,CONF_NAMESPACE_SYSTEM,HTTPD_CONFIG_PATH)==0,"remove httpd configuration");
+	uint64_t prior_apply=apply_generation;
+	bool deleted=conf_delete(bus,CONF_NAMESPACE_SYSTEM,HTTPD_CONFIG_PATH)==0&&
+		config_property_advanced(bus,prior_apply)&&reload_accepted&&reload_error==0;
+	check(deleted,"remove httpd configuration and observe its accepted generation");
 	check(wait_listener(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,false,5000),
 		"empty configuration closes every listener");
 	check(config_with_extra(bus,true),"restore httpd configuration");
 	check(wait_listener(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,true,5000),
 		"restored configuration opens listeners again");
+	ipcbus_value*overlap=config_with_listeners(
+		HTTPD_TEST_IPV4 ":18084",HTTPD_TEST_IPV4 ":18084",true,0,0);
+	prior_apply=apply_generation;
+	bool same_published=overlap&&config_publish(bus,overlap);
+	int same_error=errno;
+	bool same=same_published&&!reload_accepted&&
+		reload_error==EADDRINUSE&&reload_generation>prior_apply&&
+		!reload_listener_binds&&!reload_listener_starts;
+	if(!same)printf("httpd selftest: duplicate listener published %d publish_errno %d accepted %d errno %d binds %u starts %u generation %llu/%llu\n",
+		same_published,same_error,
+		reload_accepted,reload_error,reload_listener_binds,reload_listener_starts,
+		(unsigned long long)reload_generation,(unsigned long long)apply_generation);
+	overlap=config_with_listeners("0.0.0.0:18084",HTTPD_TEST_IPV4 ":18084",true,0,0);
+	prior_apply=apply_generation;
+	bool wildcard_published=overlap&&config_publish(bus,overlap);
+	int wildcard_error=errno;
+	bool wildcard=wildcard_published&&!reload_accepted&&
+		reload_error==EADDRINUSE&&reload_generation>prior_apply&&
+		!reload_listener_binds&&!reload_listener_starts;
+	if(!same||!wildcard)
+		printf("httpd selftest: listener conflicts duplicate %d wildcard %d publish_errno %d accepted %d errno %d binds %u starts %u\n",
+			same,wildcard,wildcard_error,reload_accepted,reload_error,
+			reload_listener_binds,reload_listener_starts);
+	check(same&&wildcard,
+		"duplicate and wildcard-overlapping listeners fail before listen");
 	int busy=busy_listener();
 	check(busy>=0,"reserve a port for the failing reload");
 	if(busy>=0){
 		ipcbus_value*conflicting=config_with_busy_listener();
 		check(conflicting!=NULL,"build a configuration with a busy listener");
 		if(conflicting){
+			prior_apply=apply_generation;
 			check(config_publish(bus,conflicting),"publish a conflicting httpd configuration");
-			check(reload_generation==config_generation&&!reload_accepted,
+			check(reload_generation>prior_apply&&!reload_accepted,
 				"a failed bind reports the reload as rejected");
-			check(reload_error!=0,
-				"a failed bind reports its error code");
+			check(reload_error==EADDRINUSE,
+				"a failed bind reports EADDRINUSE through the apply property");
 			response_clear(&response_a);
 			check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
 				"GET /live HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
@@ -2446,18 +3181,37 @@ static void test_log_and_reload(int bus){
 				"the old listener keeps serving after a failed reload");
 			int half_open=connect_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PROBE_PORT);
 			if(half_open>=0)close(half_open);
-			check(half_open<0,
-				"a failed reload leaves no half-open listeners");
-			config_with_extra(bus,true);
-			bool live=false;
-			test_wait_while(!live){
-				response_clear(&response_a);
-				live=request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
+			bool transient_rollback=failed_listen_transaction(bus,
+				"127.0.0.1:18084","127.0.0.1:18085",HTTPD_TEST_IPV4,
+				"18084",HTTPD_TEST_IPV4,HTTPD_TEST_PORT);
+			bool transient_rollback6=failed_listen_transaction(bus,
+				"[::1]:18088","[::1]:18089",HTTPD_TEST_IPV6,
+				"18088",HTTPD_TEST_IPV6,HTTPD_TEST_PORT6);
+			check(half_open<0&&transient_rollback&&transient_rollback6,
+				"rollback never serves a transient IPv4 or IPv6 listener and preserves old service");
+			prior_apply=apply_generation;
+			ipcbus_value*replacement=config_with_listeners("127.0.0.1:18086",NULL,false,0,0);
+			bool accepted=replacement&&config_publish(bus,replacement)&&reload_accepted&&
+				reload_error==0&&reload_generation>prior_apply;
+	bool replaced=accepted&&wait_listener_bounded(HTTPD_TEST_IPV4,"18086",true,5000U)&&
+				request_endpoint(HTTPD_TEST_IPV4,"18086",
+					"GET /static/sample.txt HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",
+					false,&response_a)==0&&response_a.status==200&&
+				wait_listener_bounded(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,false,5000U);
+			if(!replaced)printf("httpd selftest: replacement accepted %d error %d generation %llu/%llu listener %d response %d\n",
+				accepted,reload_error,(unsigned long long)reload_generation,
+				(unsigned long long)config_generation,
+				wait_listener_bounded(HTTPD_TEST_IPV4,"18086",true,100U),response_a.status);
+			check(replaced,"an accepted generation replaces the listener endpoint");
+			prior_apply=apply_generation;
+			bool restored=config_with_extra(bus,true)&&reload_accepted&&reload_error==0&&
+				reload_generation>prior_apply&&
+				wait_listener_bounded(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,true,5000U)&&
+				request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
 					"GET /live HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",false,
 					&response_a)==0&&response_a.status==200;
-				if(!live)usleep(100000);
-			}
-			check(live,"a successful reload restores service after a failed one");
+			check(restored,"a later accepted generation restores the original endpoint");
+			test_overlapping_listener_reload(bus);
 		}
 		close(busy);
 	}
@@ -2505,13 +3259,17 @@ static void test_client_tools(void){
 }
 
 int main(int argc,char**argv){
-	if(argc==3&&!strcmp(argv[1],"--server")){
+	if(argc==4&&!strcmp(argv[1],"--server")){
 		config_notify=atoi(argv[2]);
+		config_control=atoi(argv[3]);
 		char*arguments[]={"httpd",NULL};
 		return httpd_main(1,arguments);
 	}
+	signal(SIGPIPE,SIG_IGN);
 	int bus=ipcbus_create(),status=0;
 	pid_t confd=-1,logd=-1,httpd=-1;
+	int startup_fd=-1;
+	uint64_t prior_apply;
 	if(bus<0){printf("httpd selftest: cannot create bus: %s\n",strerror(errno));return 1;}
 	ipcbus_set_timeout(bus,TEST_WAIT_MS);
 	check(fixture_files(),"write static and script fixtures");
@@ -2537,7 +3295,10 @@ int main(int argc,char**argv){
 		check(text&&!strstr(text,"\"password\":")&&!strstr(text,"\"token\":"),
 			"shipped example contains no literal credentials");
 		ipcbus_value_free(example);
-		check(conf_delete(bus,CONF_NAMESPACE_SYSTEM,HTTPD_CONFIG_PATH)==0,"clear the shipped example");
+	prior_apply=apply_generation;
+	bool cleared=conf_delete(bus,CONF_NAMESPACE_SYSTEM,HTTPD_CONFIG_PATH)==0&&
+		(!httpd_running||config_property_advanced(bus,prior_apply));
+	check(cleared,"clear the shipped example");
 		check(conf_set(bus,CONF_NAMESPACE_SYSTEM,"/network/secret",ipcbus_value_string("allowed-value"))==0,
 			"publish a value behind a declared script permission");
 		bool configured=config_with_extra(bus,false);
@@ -2546,11 +3307,27 @@ int main(int argc,char**argv){
 		check(config_rejects_privileged_route(bus),
 			"routes with root or out-of-range identities are rejected");
 		if(!configured)printf("httpd selftest: configuration error: %s\n",strerror(config_error));
+		bool startup_failure=test_startup_failure(bus);
+		bool restored=config_with_extra(bus,false);
+		check(startup_failure&&restored,
+			"valid configuration can start after a rejected initial load");
 		setenv("HTTPD_TEST_INHERITED_MARKER",HTTPD_TEST_INHERITED_MARKER,1);
 		char*const help[]={"/bin/httpd","--help",NULL};
 		check(run_quiet(help),"httpd applet executes");
 		test_secure_worker();
-		httpd=spawn_httpd();
+		httpd=spawn_httpd(&startup_fd);
+		char startup_line[32]={0};
+		bool startup_ok=startup_read_line(startup_fd,startup_line,sizeof(startup_line),10000U)&&
+			!strcmp(startup_line,"OK\n");
+		if(startup_fd>=0)close(startup_fd);
+		httpd_running=httpd>0&&startup_ok;
+		bool initial_result=httpd_running&&config_applied(bus,config_generation)&&
+			reload_accepted&&!reload_error&&apply_generation==1U;
+		if(!startup_ok||!initial_result)printf("httpd selftest: startup apply line '%s' running %d accepted %d errno %d generation %llu config %llu\n",
+			startup_line,httpd_running,reload_accepted,reload_error,
+			(unsigned long long)apply_generation,(unsigned long long)config_generation);
+		check(startup_ok&&initial_result,
+			"startup readiness follows the accepted initial apply result");
 		if(httpd>0){
 			int status=0;
 			if(waitpid(httpd,&status,WNOHANG)==httpd){
@@ -2568,6 +3345,9 @@ int main(int argc,char**argv){
 			(void)aux_log_read(bus,&query,print_httpd_log,NULL,&lost);
 		}
 		if(wait_listener(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,true,1000)){
+			test_listener_restore_retry(bus);
+			check(httpd_test_write_deadline_retry(),
+				"an expired write gets one final nonblocking progress attempt");
 			test_log_query(bus);
 			test_static_and_range();
 #ifdef CONFIG_FUSE_FS
@@ -2581,7 +3361,10 @@ int main(int argc,char**argv){
 			test_body_preflight(bus);
 			test_connection_limits(bus);
 			test_accept_exhaustion();
-			test_accept_burst(httpd);
+			test_accept_burst(bus,httpd);
+			test_pending_request_while_busy();
+			check(test_fresh_request_while_busy(bus),
+				"a fresh connection is answered when it arrives during a running script");
 			test_security_defaults(bus);
 			test_write_progress(bus);
 			test_script_write_deadline(bus);
@@ -2600,6 +3383,7 @@ int main(int argc,char**argv){
 	}
 	if(httpd>0)stop_program(httpd);
 	if(config_ack>=0)close(config_ack);
+	if(config_control>=0)close(config_control);
 	status=failed?1:0;
 	if(failed&&bus>=0){
 		aux_log_query query={.level=AUX_LOG_VERBOSE,.pid=-1,.tag="httpd"};
