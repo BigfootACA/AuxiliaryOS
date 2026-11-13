@@ -32,6 +32,7 @@
 #include<gui/lvgl-evdev.h>
 #include<gui/lvgl-fonts.h>
 #include<gui/lvgl-material.h>
+#include<gui/rotation-lock.h>
 #include<gui/shell-prefs.h>
 #include<gui/wallpaper-client.h>
 #include<gui/eink.h>
@@ -230,6 +231,7 @@ typedef struct shell_state{
 	shell_lock lock;
 	shell_session_menu session_menu;
 	shell_ime ime;
+	gui_rotation_lock rotation_lock;
 	/* The window manager has the current rotation lock preference. */
 	/* The rotation the window manager shows the shell in. */
 	uint32_t rotation;
@@ -4519,9 +4521,13 @@ static int shell_toggle_rotation_lock(shell_state*state){
 	bool previous=state->prefs.rotation_locked;
 	int saved;
 	state->prefs.rotation_locked=!previous;
+	(void)gui_rotation_lock_set_locked(
+		&state->rotation_lock,state->prefs.rotation_locked
+	);
 	if(shell_save_prefs(state)<0){
 		saved=errno;
 		state->prefs.rotation_locked=previous;
+		(void)gui_rotation_lock_set_locked(&state->rotation_lock,previous);
 		errno=saved;
 		return -1;
 	}
@@ -7597,6 +7603,7 @@ static int shell_open(shell_state*state){
 	if(gui_window_caps_dpi(&caps,&state->output_dpi)<0)state->output_dpi=0;
 	shell_resolve_dpi(state);
 	state->eink_mode=state->prefs.mode==SHELL_PREFS_MODE_EINK;
+	gui_rotation_lock_init(&state->rotation_lock,0,state->prefs.rotation_locked);
 	options=(struct aux_lv_window_create){
 		.output=state->output,
 		.x=0,
@@ -7859,6 +7866,9 @@ static void shell_check_prefs_reload(shell_state*state){
 	shade_open=state->shade_open;
 	state->prefs=fresh;
 	state->dpi_auto=fresh_auto;
+	(void)gui_rotation_lock_set_locked(
+		&state->rotation_lock,state->prefs.rotation_locked
+	);
 	shell_rotation_lock_changed(state);
 	shell_prefs_set_ui_dpi(state->prefs.dpi);
 	shell_sync_from_prefs(state);

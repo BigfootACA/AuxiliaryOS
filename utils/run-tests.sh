@@ -135,6 +135,7 @@ VALID_GROUPS="$VALID_GROUPS gui-xml"
 VALID_GROUPS="$VALID_GROUPS desktop-shell-taskbar"
 VALID_GROUPS="$VALID_GROUPS desktop-shell-network"
 VALID_GROUPS="$VALID_GROUPS gui-cutout"
+VALID_GROUPS="$VALID_GROUPS gui-rotation"
 VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fat fd exec mm"
 VALID_GROUPS="$VALID_GROUPS libinstall"
 VALID_GROUPS="$VALID_GROUPS of-api uefi all-smp1 memtest initrd irq logger drivers user zram"
@@ -581,7 +582,7 @@ group_runs_case(){
 		arm64-mitigation-smp1|arm64-mitigation-smp4|arm64-mitigation-a72|arm64-mitigation-a710|arm64-mitigation-max)group_matches_case arm64-mitigation;;
 		arm64-register-smp1|arm64-register-smp4|arm64-register-no-pmu)group_matches_case arm64-register;;
 		nomap-smp1|nomap-smp4)group_matches_case nomap;;
-		gui-lvgl|gui-window-client|gui-accessibility|ff-focus-buttons|gui-gfx2d|gui-xml)group_matches_case gui;;
+		gui-lvgl|gui-window-client|gui-accessibility|ff-focus-buttons|gui-gfx2d|gui-xml|gui-rotation)group_matches_case gui;;
 		fork-stress)group_matches_case fork;;
 		gunyah-rpc-smp4|gunyah-backend-smp4)group_matches_case gunyah;;
 		riscv-task-irq-smp1|riscv-task-irq-smp4)group_matches_case riscv-task-irq;;
@@ -3065,6 +3066,11 @@ run_case "esysmgr-config" 1 yes \
 expect_in "esysmgr-config" "$LOGDIR/esysmgr-config.log" \
 	'esysmgr config selftest: [1-9][0-9]* checks, 0 failures' \
 	'volatile secrets move into /data, retry after a failure and survive a confd restart'
+run_case "gui-rotation" 1 yes \
+	"loglevel=6 rdinit=/bin/gui-rotation-selftest poweroff_after_test"
+expect_in "gui-rotation" "$LOGDIR/gui-rotation.log" \
+	'rotation selftest: all checks passed' \
+	'rotation lock gate keeps the shown orientation while locked'
 
 run_case "gui-accessibility" 1 yes \
 	"loglevel=6 rdinit=/bin/gui-accessibility-selftest poweroff_after_test"

@@ -624,6 +624,13 @@ $(O)/user/ktests/ff-eink.o:  $(O)/user/ktests/obj/user/gui/tests/eink-selftest.c
 ktests-aggregates += $(O)/user/ktests/ff-eink.o
 ktests-libs += $(O)/user/libgui.so
 
+$(O)/user/ktests/gui-rotation-selftest.o:  $(O)/user/ktests/obj/user/gui/tests/rotation-selftest.c.o $(O)/user/ktests/obj/user/gui/rotation-lock.c.o
+	@mkdir -p $(@D)
+	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
+	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
+	@$(call objcopy-applet,gui_rotation_selftest_main)
+ktests-aggregates += $(O)/user/ktests/gui-rotation-selftest.o
+
 $(O)/user/ktests/gui-css-selftest.o:  $(O)/user/ktests/obj/user/gui/tests/css-selftest.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
