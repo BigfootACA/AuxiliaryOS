@@ -121,6 +121,23 @@ config DRIVER
                 assert f"CONFIG_{option}=y" in make, option
         if profile == "qemu":
             assert "CONFIG_VIRTIO_INPUT=y" in make
+        if profile in ("qemu", "full"):
+            configuration = dict(
+                line.split("=", 1) for line in make.splitlines()
+                if line.startswith("CONFIG_")
+            )
+            caller_environment = environment(directory)
+            caller_environment.update(configuration)
+            selection = ("@echo $(filter %/qcom-smp.c.o,$(target-kernel-drivers-soc-cpu)) "
+                         "$(filter %/qcom-scm/boot.c.o,$(target-kernel-drivers-soc-firmware))")
+            caller = subprocess.run(
+                ["make", "-s", "-C", str(root), "O=" + str(output), "skip-config=y",
+                 f"--eval=print:;{selection}", "print"],
+                env=caller_environment, text=True, capture_output=True, check=True)
+            objects = caller.stdout.split()
+            assert ("qcom-smp.c.o" in caller.stdout) == (profile == "full")
+            assert ("qcom-smp.c.o" in caller.stdout) == (
+                "qcom-scm/boot.c.o" in caller.stdout), objects
     for arch in ("x86_64", "riscv64"):
         panel = directory / "nonarm-panel.config"
         panel.write_text("# CONFIG_FULL is not set\n# CONFIG_QEMU is not set\n"
