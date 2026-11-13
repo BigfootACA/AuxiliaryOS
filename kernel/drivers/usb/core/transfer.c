@@ -693,8 +693,8 @@ static int usb_test_gate_wait(usb_urb*urb){
 	usb_test_gate.done=true;
 	usb_test_gate.claimed=false;
 	usb_test_gate.urb=NULL;
-	usb_test_event_call("usb_test_gate_done",urb);
 	spinlock_unlock(&usb_test_gate.lock);
+	usb_test_event_call("usb_test_gate_done",urb);
 	wait_queue_wake_all(&usb_test_gate.wait);
 	return result;
 }

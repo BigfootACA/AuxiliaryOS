@@ -53,6 +53,7 @@ struct uas_event_state {
 	bool detach_seen;
 	bool disarm_seen;
 	bool gate_done_seen;
+	bool gate_lock_taken;
 	completion entered;
 	completion release;
 	completion unregister_started;
@@ -83,6 +84,8 @@ static void uas_event_hook(void *arg, const char *event, usb_urb *urb)
 		state->disarm_seen = true;
 	else if (!strcmp(event, "usb_test_gate_done"))
 		state->gate_done_seen = true;
+	if (usb_test_gate_disarmed())
+		state->gate_lock_taken = true;
 	__atomic_store_n(&state->seen, true, __ATOMIC_RELEASE);
 }
 
@@ -582,6 +585,8 @@ static int usb_uas_qemu_selftest(void)
 		      usb_test_gate_result() == ETIMEDOUT,
 		      "detach/cancel settles to one final failure state");
 		check(events.detach_seen, "detach/cancel observed the detach callback");
+		check(events.gate_lock_taken,
+		      "event callbacks can take the gate lock");
 		check(uas_io(disk, 0x5a),
 		      "the endpoint ring remains usable after detach/cancel");
 		log_info("UAS detach-cancel complete");
