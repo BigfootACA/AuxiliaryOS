@@ -139,7 +139,23 @@ static void tcp_listener_drain(tcp_endpoint*listener){
 	spinlock_unlock(&listener->lock);
 	while((node=list_queue_pop(&children))){
 		container_val(child,node,tcp_endpoint,listener_node);
+		inet_flow flow;
+		uint32_t sequence=0,acknowledgement=0;
+		uint8_t hop_limit=0;
+		bool dont_route=false,reset=false;
+		spinlock_lock(&child->lock);
+		if(child->state==TCP_ESTABLISHED||child->state==TCP_CLOSE_WAIT){
+			flow=child->flow;
+			sequence=tcp_acceptable_sequence_locked(child);
+			acknowledgement=child->rcv_nxt;
+			hop_limit=child->hop_limit;
+			dont_route=child->dont_route;
+			reset=true;
+		}
+		spinlock_unlock(&child->lock);
 		tcp_endpoint_abort(child,ECONNABORTED);
+		if(reset)(void)tcp_control_output(&flow,sequence,acknowledgement,
+			TH_RST|TH_ACK,0,0,hop_limit,dont_route);
 		tcp_endpoint_put(listener);
 		tcp_endpoint_put(child);
 	}
