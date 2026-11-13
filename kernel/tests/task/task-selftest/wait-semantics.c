@@ -132,9 +132,11 @@ static int futex_fault_worker(void*argument){
 	task*current=task_current();
 	if(!current)return EINVAL;
 	current->mm=mm_ref(state->mm);
+	mm_activate(current->mm);
 	state->result=(int)syscall_dispatch(SYS_futex,state->address,FUTEX_WAIT,
 		0,state->timeout,0,0);
 	current->mm=NULL;
+	mm_deactivate();
 	mm_unref(state->mm);
 	return 0;
 }
@@ -144,6 +146,7 @@ static int futex_remap_futex_worker(void*argument){
 	task*current=task_current();
 	if(!current)return EINVAL;
 	current->mm=mm_ref(state->mm);
+	mm_activate(current->mm);
 	for(unsigned i=0;i<FUTEX_REMAP_ITERATIONS;i++){
 		if(futex_remap(state))break;
 		int r=(int)syscall_dispatch(SYS_futex,state->address,FUTEX_WAIT,1,0,0,0);
@@ -151,6 +154,7 @@ static int futex_remap_futex_worker(void*argument){
 		state->iterations++;
 	}
 	current->mm=NULL;
+	mm_deactivate();
 	mm_unref(state->mm);
 	return state->iterations==FUTEX_REMAP_ITERATIONS?0:EIO;
 }
