@@ -12,6 +12,8 @@ static int submit(gendisk*disk,bio*request){
 	fixture->read_bytes+=request->bytes;
 	if(fixture->fail_reads)return EIO;
 	uint64_t offset=request->sector*BLOCK_SECTOR_SIZE;
+	if(offset+request->bytes>fixture->highest_device_read)
+		fixture->highest_device_read=offset+request->bytes;
 	if(fixture->fail_after&&(offset>=fixture->fail_after||request->bytes>fixture->fail_after-offset))
 		return fixture->read_error?:EIO;
 	if(offset>fixture->size||request->bytes>fixture->size-offset)return EIO;

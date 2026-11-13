@@ -24,6 +24,16 @@ typedef struct optical_fixture{
 	bool fail_reads;
 	uint64_t fail_after;
 	int read_error;
+	uint64_t highest_device_read;
+	uint64_t highest_logical_read;
+	uint64_t mutate_read;
+	uint64_t mutate_write;
+	uint64_t guard_read;
+	uint8_t mutate_value;
+	unsigned mutate_after;
+	unsigned mutate_seen;
+	unsigned guard_reads;
+	bool guard_active;
 }optical_fixture;
 
 typedef struct optical_test_mount{
