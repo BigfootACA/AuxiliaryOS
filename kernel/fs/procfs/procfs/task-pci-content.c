@@ -99,6 +99,22 @@ static int build_task_registers(text_buffer*b,const proc_node*n,task*t){
 		);
 	}
 #endif
+#if defined(HAVE_cpu_context_x86_64)
+	if(ctx.arch==ARCH_X86_64){
+		const cpu_context_x86_64*cpu=&ctx.x86_64;
+		return text_printf(b,
+			"rax %016llx rbx %016llx rcx %016llx rdx %016llx\n"
+			"rsi %016llx rdi %016llx rbp %016llx rsp %016llx\n"
+			"r8  %016llx r9  %016llx r10 %016llx r11 %016llx\n"
+			"r12 %016llx r13 %016llx r14 %016llx r15 %016llx\n"
+			"rip %016llx rflags %016llx cs %04llx ss %04llx\n",
+			cpu->rax,cpu->rbx,cpu->rcx,cpu->rdx,
+			cpu->rsi,cpu->rdi,cpu->rbp,cpu->rsp,
+			cpu->r8,cpu->r9,cpu->r10,cpu->r11,
+			cpu->r12,cpu->r13,cpu->r14,cpu->r15,
+			cpu->rip,cpu->rflags,cpu->cs,cpu->ss);
+	}
+#endif
 	RET(ENOTSUP);
 }
 

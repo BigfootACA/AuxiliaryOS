@@ -431,6 +431,26 @@ static int task_write_registers(ipcbus_writer*w,task*t){
 	ipcbus_write_key(w,"sample_ns");ipcbus_write_int(w,system_sample_ns());
 	ipcbus_write_map_end(w);
 	return 0;
+#elif defined(HAVE_cpu_context_x86_64)
+	if(ctx.arch!=ARCH_X86_64)return ENOTSUP;
+	const cpu_context_x86_64*cpu=&ctx.x86_64;
+	ipcbus_write_map_begin(w);
+	ipcbus_write_key(w,"arch");ipcbus_write_string(w,"x86_64");
+	ipcbus_write_key(w,"word_bits");ipcbus_write_int(w,64);
+	ipcbus_write_key(w,"stopped");ipcbus_write_bool(w,true);
+	ipcbus_write_key(w,"registers");ipcbus_write_map_begin(w);
+#define WRITE_REG(reg) \
+	do{ipcbus_write_key(w,#reg);ipcbus_write_blob(w,&cpu->reg,sizeof(cpu->reg));}while(0)
+	WRITE_REG(rax);WRITE_REG(rbx);WRITE_REG(rcx);WRITE_REG(rdx);
+	WRITE_REG(rsi);WRITE_REG(rdi);WRITE_REG(rbp);WRITE_REG(rsp);
+	WRITE_REG(r8);WRITE_REG(r9);WRITE_REG(r10);WRITE_REG(r11);
+	WRITE_REG(r12);WRITE_REG(r13);WRITE_REG(r14);WRITE_REG(r15);
+	WRITE_REG(rip);WRITE_REG(rflags);WRITE_REG(cs);WRITE_REG(ss);
+#undef WRITE_REG
+	ipcbus_write_map_end(w);
+	ipcbus_write_key(w,"sample_ns");ipcbus_write_int(w,system_sample_ns());
+	ipcbus_write_map_end(w);
+	return 0;
 #else
 	(void)w;
 	return ENOTSUP;

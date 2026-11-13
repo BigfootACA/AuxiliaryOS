@@ -235,6 +235,7 @@ static long x86_64_syscall_number(uintn_t nr){
 		case 436:return SYS_close_range;
 		case 438:return SYS_pidfd_getfd;
 		case 447:return SYS_memfd_secret;
+		case 452:return SYS_fchmodat2;
 		case 457:return SYS_statmount;
 		case 458:return SYS_listmount;
 		default:return -ENOSYS;
