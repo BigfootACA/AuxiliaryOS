@@ -36,6 +36,7 @@
 #include<gui/lvgl-evdev.h>
 #include<gui/lvgl-fonts.h>
 #include<gui/lvgl-material.h>
+#include<gui/rotation-lock.h>
 #include<gui/shell-prefs.h>
 #include<gui/wallpaper-client.h>
 #include<gui/eink.h>

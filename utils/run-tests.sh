@@ -5480,6 +5480,12 @@ expect_in "ff-fold-session" "$LOGDIR/ff-fold-session.log" \
 	'desktop-session selftest: all checks passed' \
 	'the session binds the hinge to the selected output only'
 
+run_case "gui-rotation" 1 yes \
+	"loglevel=6 rdinit=/bin/gui-rotation-selftest poweroff_after_test"
+expect_in "gui-rotation" "$LOGDIR/gui-rotation.log" \
+	'rotation selftest: all checks passed' \
+	'rotation lock gate keeps the shown orientation while locked'
+
 run_case "gui-accessibility" 1 yes \
 	"loglevel=6 rdinit=/bin/gui-accessibility-selftest poweroff_after_test"
 expect_in "gui-accessibility" "$LOGDIR/gui-accessibility.log" \
