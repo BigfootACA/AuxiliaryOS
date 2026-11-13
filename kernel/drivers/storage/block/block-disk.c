@@ -51,7 +51,7 @@ static int disk_get_size(file*fo,size_t*size){
 
 static int disk_io(
 	file*fo,void*buff,size_t len,size_t*done,bool write,void*holder,
-	off_t*pos
+	bool unprotected,off_t*pos
 ){
 	gendisk*d=fo?fo->private:NULL;
 	size_t disk_size, total = 0, chunk, off, max_io;
@@ -84,13 +84,16 @@ static int disk_io(
 			if(unlikely((r=blk_read(d,sector,bounce,block))!=0))break;
 			if(write){
 				memcpy(bounce+off,(char*)buff+total,chunk);
-				r=blk_write_owner(d,sector,bounce,block,holder);
+				r=blk_write_owner_unprotected(
+					d,sector,bounce,block,holder,unprotected);
 			}else memcpy((char*)buff+total,bounce+off,chunk);
 		} else {
 			chunk = MIN(len - total, max_io);
 			chunk -= chunk % block;
 			if (write)
-				r = blk_write_owner(d, sector, (char *)buff + total, chunk, holder);
+				r = blk_write_owner_unprotected(
+					d, sector, (char *)buff + total, chunk, holder,
+					unprotected);
 			else
 				r = blk_read(d, sector, (char *)buff + total, chunk);
 		}
@@ -104,16 +107,18 @@ static int disk_io(
 }
 
 static int disk_read(file*fo,void*buff,size_t len,size_t*done,off_t*pos){
-	return disk_io(fo,buff,len,done,false,NULL,pos);
+	return disk_io(fo,buff,len,done,false,NULL,false,pos);
 }
 
 static int disk_write(
 	file*fo,const void*buff,size_t len,size_t*done,off_t*pos
 ){
 	gendisk*d=fo?fo->private:NULL;
+	bool unprotected;
 	int r;
 	if((r=blk_raw_write_begin_file(d,fo)))return r;
-	r=disk_io(fo,(void*)buff,len,done,true,fo,pos);
+	unprotected=blk_raw_write_is_unprotected(d,fo);
+	r=disk_io(fo,(void*)buff,len,done,true,fo,unprotected,pos);
 	blk_raw_write_end(d,fo);
 	return r;
 }
@@ -368,6 +373,8 @@ int blk_prepare_disk(gendisk*d){
 		mutex_init(&d->partition_lock,"block-partitions");
 		mutex_init(&d->raw_io_lock,"block-raw-io");
 		d->raw_owner=NULL;
+		d->raw_write_claim=false;
+		d->raw_write_unprotected=false;
 	}
 	spinlock_init(&d->lifetime_lock);
 	d->probe_users=0,d->probe_stopped=false;

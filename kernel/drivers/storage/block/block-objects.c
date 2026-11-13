@@ -35,7 +35,14 @@ typedef struct block_object{
 
 static block_object*block_objects;
 static mutex block_objects_lock;
+static mutex block_raw_write_policy_lock=mutex_initiator("block-raw-write-policy");
 static bool block_objects_ready;
+#ifdef CONFIG_FULL_SELFTEST
+static void(*block_raw_write_test_hook)(void);
+void block_raw_write_test_set_hook(void(*hook)(void)){
+	block_raw_write_test_hook=hook;
+}
+#endif
 static void block_objects_workfn(work_struct*work);
 static DECLARE_WORK(block_objects_work,block_objects_workfn);
 
@@ -664,15 +671,59 @@ static int block_partition_edit(ipcbus_kcall*call,void*data){
 	return r?-r:0;
 }
 
+static int block_raw_write_read(ipcbus_writer*w,const ipcbus_kread*read,void*priv){
+	bool allowed;
+	(void)read;
+	(void)priv;
+	mutex_lock_uninterruptible(&block_raw_write_policy_lock);
+	allowed=blk_raw_write_while_mounted_allowed();
+	mutex_unlock(&block_raw_write_policy_lock);
+	return ipcbus_write_bool(w,allowed);
+}
+
+static int block_raw_write_review(
+	ipcbus_kproperty*prop,ipcbus_view value,pid_t pid,void*priv
+){
+	ipcbus_writer w;
+	const void*data;
+	size_t len;
+	bool allowed;
+	int r;
+	(void)pid;
+	(void)priv;
+	if(!ipcbus_view_bool(value,&allowed))return -EINVAL;
+	mutex_lock_uninterruptible(&block_raw_write_policy_lock);
+	ipcbus_writer_init(&w,NULL,0);
+	r=ipcbus_write_bool(&w,allowed);
+	if(!r)r=ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=ipcbus_kproperty_set(prop,data,len);
+	ipcbus_writer_fini(&w);
+	if(r)goto out;
+#ifdef CONFIG_FULL_SELFTEST
+	if(block_raw_write_test_hook)block_raw_write_test_hook();
+#endif
+	blk_raw_write_set_while_mounted_allowed(allowed);
+out:
+	mutex_unlock(&block_raw_write_policy_lock);
+	if(r)return -r;
+	return 1;
+}
+
 static void block_objects_init(void){
 	ipcbus_kproperty*generation=NULL;
+	ipcbus_kproperty*raw_write=NULL;
 	ipcbus_kmethod*list_page=NULL,*edit=NULL;
 	int r=ipcbus_kproperty_create_lazy(BLOCK_PATH,"Generation",IPCBUS_PROP_READONLY,0444,
 		NULL,block_root_generation,NULL,&generation);
+	if(!r)r=ipcbus_kproperty_create_lazy(BLOCK_PATH,"AllowRawWriteWhileMounted",
+		IPCBUS_PROP_REVIEW,0600,block_raw_write_review,block_raw_write_read,
+		NULL,&raw_write);
 	if(!r)r=ipcbus_kmethod_create_mode(BLOCK_PATH,"BlockListPage",0,0555,block_list_page,NULL,&list_page);
 	if(!r)r=ipcbus_kmethod_create_mode(BLOCK_PATH,"PartitionEdit",0,0500,block_partition_edit,NULL,&edit);
 	if(r){
 		ipcbus_kmethod_destroy(list_page);
+		ipcbus_kmethod_destroy(edit);
+		ipcbus_kproperty_destroy(raw_write);
 		ipcbus_kproperty_destroy(generation);
 		log_error("block objects: %s",strerror(r));
 		return;

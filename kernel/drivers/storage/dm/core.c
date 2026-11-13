@@ -87,7 +87,8 @@ static int dm_submit(gendisk*disk,bio*b){
 				error=EIO;
 				break;
 			}
-			error=target->type->io(target,b->op,inside,data,chunk);
+			error=target->type->io(target,b->op,inside,data,chunk,
+				b->holder,b->raw_write_unprotected);
 			data+=chunk,left-=chunk,sector+=chunk/BLOCK_SECTOR_SIZE;
 		}
 	}

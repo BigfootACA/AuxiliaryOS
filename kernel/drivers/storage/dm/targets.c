@@ -11,9 +11,14 @@
 #include<kernel/storage/block.h>
 #include<kernel/storage/device-mapper.h>
 
-static int linear_io(dm_target*target,bio_op op,sector_t sector,void*data,size_t bytes){
+static int linear_io(
+	dm_target*target,bio_op op,sector_t sector,void*data,size_t bytes,
+	void*holder,bool raw_write_unprotected
+){
 	if(sector>UINT64_MAX-target->offset)return EOVERFLOW;
-	if(op==BIO_WRITE)return blk_write(target->device,target->offset+sector,data,bytes);
+	if(op==BIO_WRITE)return blk_write_owner_unprotected(
+		target->device,target->offset+sector,data,bytes,holder,
+		raw_write_unprotected);
 	if(op==BIO_READ)return blk_read(target->device,target->offset+sector,data,bytes);
 	return EINVAL;
 }
@@ -34,8 +39,11 @@ const dm_target_type dm_linear_target={
 	.release=linear_release,
 };
 
-static int zero_io(dm_target*target,bio_op op,sector_t sector,void*data,size_t bytes){
-	(void)target,(void)sector;
+static int zero_io(
+	dm_target*target,bio_op op,sector_t sector,void*data,size_t bytes,
+	void*holder,bool raw_write_unprotected
+){
+	(void)target,(void)sector,(void)holder,(void)raw_write_unprotected;
 	if(op==BIO_READ)memset(data,0,bytes);
 	return op==BIO_READ||op==BIO_WRITE?0:EINVAL;
 }

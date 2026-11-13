@@ -172,6 +172,8 @@ struct bio{
 	bio_end_io_t end_io;
 	void*private;
 	void*holder;
+	/* The originating raw write may pass mounted claims in stacked layers. */
+	bool raw_write_unprotected;
 	bio_crypt_ctx*crypt_ctx;
 	/* Set by the block core only while the request is dispatched. */
 	blk_crypto_keyslot*crypt_keyslot;
@@ -297,6 +299,9 @@ struct gendisk{
 	mutex raw_io_lock;
 	/* Protected by claim_lock, separate from persistent filesystem claims. */
 	void*raw_owner;
+	bool raw_write_claim;
+	/* This raw write deliberately bypasses a mounted filesystem's claim. */
+	bool raw_write_unprotected;
 	/* Protects publication and open/request users during hot removal. */
 	spinlock lifetime_lock;
 	unsigned openers;
@@ -393,6 +398,10 @@ extern int blk_read(gendisk*disk,sector_t sector,void*data,size_t bytes);
 extern int blk_write(gendisk*disk,sector_t sector,const void*data,size_t bytes);
 extern int blk_write_owner(gendisk*disk,sector_t sector,const void*data,size_t bytes,void*holder);
 extern int blk_discard(gendisk*disk,sector_t sector,size_t bytes,bool secure);
+extern int blk_write_owner_unprotected(
+	gendisk*disk,sector_t sector,const void*data,size_t bytes,void*holder,
+	bool unprotected
+);
 extern int blk_flush(gendisk*disk);
 extern int blk_reset(gendisk*disk,bool extended_verify);
 extern int blk_claim(gendisk*disk,void*holder);

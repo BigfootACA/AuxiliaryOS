@@ -17,6 +17,7 @@
 #include<kernel/core/sections.h>
 #include<kernel/storage/block.h>
 #include<kernel/storage/block-registry.h>
+#include<kernel/storage/device-mapper.h>
 #include<kernel/core/log.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/task/task.h>
@@ -24,11 +25,19 @@
 #include<kernel/task/syscall.h>
 #include<kernel/mm/vma.h>
 #include<kernel/fs/devtmpfs.h>
+#include<kernel/ipc/ipcbus.h>
 #include"../../drivers/storage/block/block-partition-private.h"
 #include"../../drivers/storage/nvme/nvme.h"
 #include"../../uefi/loader/uefi_loader.h"
+#undef TAG
+#include"../fs/fat-selftest/fat-selftest-private.h"
+#undef TAG
+#define TAG "block-test"
 
 extern int fat_probe_metadata(void*source,fs_volume_metadata*metadata);
+#ifdef CONFIG_FULL_SELFTEST
+extern void block_raw_write_test_set_hook(void(*hook)(void));
+#endif
 
 static size_t passed,failed;
 
@@ -1452,6 +1461,415 @@ static __attribute__((noinline)) void block_test_links(void){
 	if(gpt)del_disk(gpt);
 }
 
+static bool block_test_property_bool(
+	const char*path,const char*name,bool*value
+){
+	uint64_t raw[8];
+	size_t len=0;
+	if(ipcbus_kproperty_get(path,name,raw,sizeof(raw),&len,NULL))return false;
+	return ipcbus_view_bool(ipcbus_view_root(raw,len,NULL),value);
+}
+
+static int block_test_property_set_bool(
+	const char*path,const char*name,bool value
+){
+	ipcbus_writer w;
+	const void*data;
+	size_t len;
+	int32_t status=0;
+	int r;
+	ipcbus_writer_init(&w,NULL,0);
+	r=ipcbus_write_bool(&w,value);
+	if(!r)r=ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=ipcbus_kproperty_write(path,name,data,len,0,&status);
+	ipcbus_writer_fini(&w);
+	if(!r&&status<0)r=-status;
+	return r;
+}
+
+static void block_test_mounted_raw_write_guard(void){
+	fat_test_disk*td=zalloc(sizeof(*td));
+	file*folder=NULL,*raw=NULL;
+	uint8_t data[BLOCK_SECTOR_SIZE];
+	bool allowed=true,disk_added=false,mounted=false;
+	size_t done=0;
+	int r=ENOMEM;
+	if(!td){
+		check(false,"allocate the mounted raw-write fixture");
+		return;
+	}
+	memset(data,0xa5,sizeof(data));
+	if((r=fat_test_disk_init(td,FAT_KIND_12)))goto out;
+	td->disk.registered=false;
+	strlcpy(td->disk.name,"raw-write-guard",sizeof(td->disk.name));
+	td->disk.dev=makedev(246,8);
+	if((r=add_disk(&td->disk)))goto out;
+	disk_added=true;
+	if((r=file_mkdir(filesystem_get_root(),&folder,"raw-write-guard-mnt",0755)))goto out;
+	if((r=filesystem_mount(folder,"fat","raw-write-guard",&td->disk,NULL)))goto out;
+	mounted=true;
+	check(block_test_property_bool("/kernel/block",
+		"AllowRawWriteWhileMounted",&allowed)&&!allowed,
+		"publish the mounted raw-write switch disabled by default");
+	check(!file_open(NULL,&raw,"/dev/raw-write-guard",FILE_WRITE)&&raw,
+		"open a mounted block device for a raw write");
+	if(raw)check(file_write(raw,data,sizeof(data),&done)==EBUSY&&!done,
+		"reject a raw write while the filesystem owns its range");
+	if(raw)file_unref(raw),raw=NULL;
+	check(!block_test_property_set_bool("/kernel/block",
+		"AllowRawWriteWhileMounted",true),
+		"allow raw writes to mounted block devices through ipcbus");
+	check(block_test_property_bool("/kernel/block",
+		"AllowRawWriteWhileMounted",&allowed)&&allowed,
+		"the raw-write switch reports its enabled state");
+	if(!file_open(NULL,&raw,"/dev/raw-write-guard",FILE_WRITE)&&raw){
+		done=0;
+		check(!file_set_pos(raw,(off_t)(td->disk.capacity-1U)*BLOCK_SECTOR_SIZE)&&
+			!file_write(raw,data,sizeof(data),&done)&&done==sizeof(data),
+			"write raw sectors after the switch allows a mounted device");
+		file_unref(raw),raw=NULL;
+	}else check(false,"reopen a mounted block device after the switch");
+	td->disk.read_only=true;
+	td->disk.erase_read_only=false;
+	check(blk_write_protected_range(&td->disk,td->disk.capacity-1U,1),
+		"protect read-only media without erase access from raw writes");
+	check(file_open(NULL,&raw,"/dev/raw-write-guard",FILE_WRITE)==EROFS&&!raw,
+		"the raw-write switch never overrides read-only media");
+	if(raw)file_unref(raw),raw=NULL;
+	td->disk.read_only=false;
+	check(!block_test_property_set_bool("/kernel/block",
+		"AllowRawWriteWhileMounted",false),
+		"restore the mounted raw-write switch default");
+	if(!file_open(NULL,&raw,"/dev/raw-write-guard",FILE_WRITE)&&raw){
+		done=0;
+		check(file_write(raw,data,sizeof(data),&done)==EBUSY&&!done,
+			"reject raw writes again after disabling the switch");
+		file_unref(raw),raw=NULL;
+	}else check(false,"reopen a mounted block device after disabling the switch");
+	check(!filesystem_umount(folder),"unmount the raw-write guard fixture");
+	mounted=false;
+	file_unref(folder),folder=NULL;
+	if(!file_open(NULL,&raw,"/dev/raw-write-guard",FILE_WRITE)&&raw){
+		int write_result;
+		done=0;
+		write_result=file_set_pos(raw,(off_t)(td->disk.capacity-1U)*BLOCK_SECTOR_SIZE);
+		if(!write_result)write_result=file_write(raw,data,sizeof(data),&done);
+		if(write_result||done!=sizeof(data))
+			log_error("unmounted raw write result=%d done=%zu",write_result,done);
+		check(!write_result&&done==sizeof(data),
+			"write raw sectors after the filesystem releases its range");
+		file_unref(raw),raw=NULL;
+	}else check(false,"reopen an unmounted block device for writing");
+	out:
+	if(raw)file_unref(raw);
+	if(mounted)filesystem_umount(folder);
+	if(folder)file_unref(folder);
+	if(disk_added)del_disk(&td->disk);
+	if(td)fat_test_disk_destroy(td);
+	free(td);
+	if(r)check(false,"complete the mounted raw-write lifecycle");
+}
+
+static void block_test_mounted_raw_claim_guard(void){
+	gendisk*disk=NULL;
+	uint8_t data[BLOCK_SECTOR_SIZE]={0};
+	unsigned char claim=0,raw=0,other=0;
+	bool claimed=false,raw_started=false,switch_enabled=false;
+	int r=ramdisk_create("raw-claim-guard",makedev(246,11),
+		4U*BLOCK_SECTOR_SIZE,&disk);
+	check(!r&&disk,"create the mounted raw-claim fixture");
+	if(r||!disk)return;
+	r=blk_claim(disk,&claim);
+	check(!r,"acquire an exclusive claim for the raw-write fixture");
+	claimed=!r;
+	if(claimed){
+		r=block_test_property_set_bool("/kernel/block",
+			"AllowRawWriteWhileMounted",true);
+		check(!r,"enable raw writes for the claimed device");
+		switch_enabled=!r;
+		if(!r){
+			r=blk_raw_write_begin(disk,&raw);
+			check(!r,"start a raw write with another exclusive claimant");
+			raw_started=!r;
+		}
+		if(raw_started){
+			check(!blk_write_owner_unprotected(disk,0,data,sizeof(data),&raw,true),
+				"write raw sectors through the independent claim");
+			blk_raw_write_end(disk,&raw);
+			raw_started=false;
+		}
+		r=blk_claim(disk,&other);
+		check(r==EBUSY,"preserve the original claim after the raw write");
+		if(!r)blk_release(disk,&other);
+	}
+	if(raw_started)blk_raw_write_end(disk,&raw);
+	if(switch_enabled)check(!block_test_property_set_bool("/kernel/block",
+		"AllowRawWriteWhileMounted",false),
+		"restore the mounted raw-claim switch");
+	if(claimed)blk_release(disk,&claim);
+	check(!del_disk(disk),"remove the mounted raw-claim fixture");
+}
+
+static int block_test_set_read_only(const char*name,bool read_only){
+	char path[FILE_NAME_MAX+8];
+	const uintn_t address=0x13000000U;
+	file*fo=NULL;
+	mm_struct*mm=NULL;
+	int value=read_only?1:0;
+	intn_t result=0;
+	int length,r=0;
+	length=snprintf(path,sizeof(path),"/dev/%s",name);
+	if(length<0||(size_t)length>=sizeof(path)){
+		r=ENAMETOOLONG;
+		goto out;
+	}
+	if((r=file_open(NULL,&fo,path,FILE_READ)))goto out;
+	if(!(mm=mm_new())){
+		r=ENOMEM;
+		goto out;
+	}
+	if((r=mm_map_area(mm,address,PAGE_SIZE,VM_READ|VM_WRITE,
+		VM_PRIVATE|VM_ANON,NULL,0)))goto out;
+	if((r=mm_copy_to_user(mm,address,&value,sizeof(value))))goto out;
+	r=file_ioctl(fo,BLKROSET,address,mm,&result);
+	out:
+	if(mm)mm_unref(mm);
+	if(fo)file_unref(fo);
+	return r;
+}
+
+typedef struct block_switch_race{
+	completion second_started;
+	completion second_done;
+	bool delayed;
+	int first_error;
+	int second_error;
+}block_switch_race;
+
+static block_switch_race*block_switch_active;
+
+static void block_test_switch_hook(void){
+	block_switch_race*race=__atomic_load_n(&block_switch_active,__ATOMIC_ACQUIRE);
+	if(!race||__atomic_exchange_n(&race->delayed,true,__ATOMIC_ACQ_REL))return;
+	complete_all(&race->second_started);
+	(void)wait_for_completion_timeout(&race->second_done,100);
+}
+
+static int block_test_switch_first(void*data){
+	block_switch_race*race=data;
+	race->first_error=block_test_property_set_bool("/kernel/block",
+		"AllowRawWriteWhileMounted",true);
+	if(!__atomic_exchange_n(&race->delayed,true,__ATOMIC_ACQ_REL))
+		complete_all(&race->second_started);
+	return 0;
+}
+
+static int block_test_switch_second(void*data){
+	block_switch_race*race=data;
+	int r=wait_for_completion(&race->second_started);
+	race->second_error=r?:block_test_property_set_bool("/kernel/block",
+		"AllowRawWriteWhileMounted",false);
+	complete_all(&race->second_done);
+	return 0;
+}
+
+static void block_test_raw_write_switch_race(void){
+	block_switch_race race={0};
+	task*second=NULL,*first=NULL;
+	bool second_started=false,first_started=false,allowed=true;
+	int code=0;
+	completion_init(&race.second_started,"raw-switch-second-start");
+	completion_init(&race.second_done,"raw-switch-second-done");
+	(void)block_test_property_set_bool("/kernel/block",
+		"AllowRawWriteWhileMounted",false);
+	__atomic_store_n(&block_switch_active,&race,__ATOMIC_RELEASE);
+#ifdef CONFIG_FULL_SELFTEST
+	block_raw_write_test_set_hook(block_test_switch_hook);
+#endif
+	second=task_create_kernel_ex("raw-switch-second",block_test_switch_second,
+		&race,TASK_PRIORITY_DEFAULT,false);
+	first=task_create_kernel_ex("raw-switch-first",block_test_switch_first,
+		&race,TASK_PRIORITY_DEFAULT,false);
+	if(!second||!first){
+		check(false,"create concurrent raw-write switch workers");
+		goto out;
+	}
+	if(task_start(second))goto out;
+	second_started=true;
+	if(task_start(first)){
+		complete_all(&race.second_started);
+		goto out;
+	}
+	first_started=true;
+	check(selftest_task_join(first,&code)==0&&!code&&first_started,
+		"finish the first concurrent switch writer");
+	first_started=false;
+	check(selftest_task_join(second,&code)==0&&!code&&second_started,
+		"finish the second concurrent switch writer");
+	second_started=false;
+	check(!race.first_error&&!race.second_error,
+		"both concurrent switch writers complete");
+	check(block_test_property_bool("/kernel/block",
+		"AllowRawWriteWhileMounted",&allowed)&&!allowed&&
+		!blk_raw_write_while_mounted_allowed(),
+		"serialize property commit with the kernel policy update");
+	out:
+#ifdef CONFIG_FULL_SELFTEST
+	block_raw_write_test_set_hook(NULL);
+#endif
+	__atomic_store_n(&block_switch_active,NULL,__ATOMIC_RELEASE);
+	complete_all(&race.second_started);
+	if(first_started)task_join(first,NULL);
+	if(second_started)task_join(second,NULL);
+	(void)block_test_property_set_bool("/kernel/block",
+		"AllowRawWriteWhileMounted",false);
+}
+
+static void block_test_dm_linear_raw_write_guard(void){
+	fat_test_disk*td=zalloc(sizeof(*td));
+	dm_target target={0};
+	gendisk*lower=NULL,*dm=NULL;
+	file*folder=NULL,*raw=NULL;
+	uint8_t data[BLOCK_SECTOR_SIZE];
+	char path[FILE_NAME_MAX+8];
+	int path_length;
+	bool disk_added=false,mounted=false,target_owned=false;
+	size_t done=0;
+	int r=ENOMEM;
+	if(!td){
+		check(false,"allocate the dm-linear raw-write fixture");
+		return;
+	}
+	memset(data,0xa5,sizeof(data));
+	if((r=fat_test_disk_init(td,FAT_KIND_12)))goto out;
+	td->disk.registered=false;
+	strlcpy(td->disk.name,"dm-raw-lower",sizeof(td->disk.name));
+	td->disk.dev=makedev(246,9);
+	if((r=add_disk(&td->disk)))goto out;
+	disk_added=true;
+	if((r=file_mkdir(filesystem_get_root(),&folder,"dm-raw-write-mnt",0755)))goto out;
+	if((r=filesystem_mount(folder,"fat","dm-raw-lower",&td->disk,NULL)))goto out;
+	mounted=true;
+	if(!(lower=blk_disk_get_by_name(td->disk.name))){
+		r=ENODEV;
+		goto out;
+	}
+	if((r=dm_target_linear(&target,0,td->disk.capacity,lower,0)))goto out;
+	lower=NULL;
+	target_owned=true;
+	if((r=dm_create(NULL,&target,1,false,&dm)))goto out;
+	target_owned=false;
+	path_length=snprintf(path,sizeof(path),"/dev/%s",dm->name);
+	if(path_length<0||(size_t)path_length>=sizeof(path)){
+		r=ENAMETOOLONG;
+		goto out;
+	}
+	if(!file_open(NULL,&raw,path,FILE_WRITE)&&raw){
+		check(file_write(raw,data,sizeof(data),&done)==EBUSY&&!done,
+			"reject dm-linear raw writes while the lower filesystem is mounted");
+		file_unref(raw),raw=NULL;
+	}else check(false,"open a dm-linear device for a guarded raw write");
+	check(!block_test_property_set_bool("/kernel/block",
+		"AllowRawWriteWhileMounted",true),
+		"enable mounted raw writes for the dm-linear test");
+	if(!file_open(NULL,&raw,path,FILE_WRITE)&&raw){
+		done=0;
+		check(!file_set_pos(raw,(off_t)(dm->capacity-1U)*BLOCK_SECTOR_SIZE)&&
+			!file_write(raw,data,sizeof(data),&done)&&done==sizeof(data),
+			"propagate the enabled raw owner through dm-linear");
+		file_unref(raw),raw=NULL;
+	}else check(false,"open the dm-linear device after enabling the switch");
+	check(!block_test_property_set_bool("/kernel/block",
+		"AllowRawWriteWhileMounted",false),
+		"disable the switch after the dm-linear opt-in write");
+	if(!file_open(NULL,&raw,path,FILE_WRITE)&&raw){
+		done=0;
+		check(file_write(raw,data,sizeof(data),&done)==EBUSY&&!done,
+			"reject dm-linear raw writes again after disabling the switch");
+		file_unref(raw),raw=NULL;
+	}else check(false,"reopen the dm-linear device after disabling the switch");
+	check(!filesystem_umount(folder),"unmount the dm-linear lower filesystem");
+	mounted=false;
+	file_unref(folder),folder=NULL;
+	if(!file_open(NULL,&raw,path,FILE_WRITE)&&raw){
+		done=0;
+		check(!file_set_pos(raw,(off_t)(dm->capacity-1U)*BLOCK_SECTOR_SIZE)&&
+			!file_write(raw,data,sizeof(data),&done)&&done==sizeof(data),
+			"write the dm-linear device after the lower filesystem is unmounted");
+		file_unref(raw),raw=NULL;
+	}else check(false,"reopen the unmounted dm-linear device for writing");
+	out:
+	if(raw)file_unref(raw);
+	if(target_owned&&target.device)dm_linear_target.release(&target);
+	if(dm)dm_remove(dm);
+	if(mounted)filesystem_umount(folder);
+	if(folder)file_unref(folder);
+	if(disk_added)del_disk(&td->disk);
+	if(td)fat_test_disk_destroy(td);
+	free(td);
+	if(r)check(false,"complete the dm-linear raw-write lifecycle");
+}
+
+static void block_test_dm_linear_read_only_guard(void){
+	gendisk*lower=NULL,*lower_ref=NULL,*dm=NULL;
+	dm_target target={0};
+	file*raw=NULL;
+	uint8_t data[BLOCK_SECTOR_SIZE];
+	char path[FILE_NAME_MAX+8];
+	int path_length,r=ENOMEM;
+	bool target_owned=false,lower_read_only=false;
+	size_t done=0;
+	memset(data,0xa5,sizeof(data));
+	if((r=ramdisk_create("dm-ro-lower",makedev(246,10),
+		16U*BLOCK_SECTOR_SIZE,&lower)))goto out;
+	if(!(lower_ref=blk_disk_get_by_name("dm-ro-lower"))){
+		r=ENODEV;
+		goto out;
+	}
+	if((r=dm_target_linear(&target,0,lower->capacity,lower_ref,0)))goto out;
+	lower_ref=NULL;
+	target_owned=true;
+	if((r=dm_create(NULL,&target,1,false,&dm)))goto out;
+	target_owned=false;
+	path_length=snprintf(path,sizeof(path),"/dev/%s",dm->name);
+	if(path_length<0||(size_t)path_length>=sizeof(path)){
+		r=ENAMETOOLONG;
+		goto out;
+	}
+	if((r=block_test_set_read_only("dm-ro-lower",true)))goto out;
+	lower_read_only=true;
+	if(!file_open(NULL,&raw,path,FILE_WRITE)&&raw){
+		done=0;
+		check(file_write(raw,data,sizeof(data),&done)==EROFS&&!done,
+			"reject a dm-linear write to a read-only lower device with the switch off");
+		file_unref(raw),raw=NULL;
+	}else check(false,"open the dm-linear device with the switch off");
+	check(!block_test_property_set_bool("/kernel/block",
+		"AllowRawWriteWhileMounted",true),
+		"enable the switch for the read-only dm-linear check");
+	if(!file_open(NULL,&raw,path,FILE_WRITE)&&raw){
+		done=0;
+		check(file_write(raw,data,sizeof(data),&done)==EROFS&&!done,
+			"never let the raw-write switch bypass a read-only lower device");
+		file_unref(raw),raw=NULL;
+	}else check(false,"open the dm-linear device with the switch enabled");
+	check(!block_test_property_set_bool("/kernel/block",
+		"AllowRawWriteWhileMounted",false),
+		"disable the switch after the read-only dm-linear check");
+	check(!block_test_set_read_only("dm-ro-lower",false),
+		"restore the dm-linear lower device to writable");
+	lower_read_only=false;
+	r=0;
+	out:
+	if(raw)file_unref(raw);
+	if(lower_read_only)(void)block_test_set_read_only("dm-ro-lower",false);
+	if(target_owned&&target.device)dm_linear_target.release(&target);
+	if(lower_ref)blk_disk_put(lower_ref);
+	if(dm)dm_remove(dm);
+	if(lower)del_disk(lower);
+	if(r)check(false,"complete the read-only dm-linear lifecycle");
+}
+
 static void block_selftest(void){
 	gendisk*d=NULL;
 	uint8_t in[BLOCK_SECTOR_SIZE],out[BLOCK_SECTOR_SIZE];
@@ -1530,6 +1948,11 @@ static void block_selftest(void){
 	block_test_fat_generation();
 	block_test_media_sequence();
 	block_test_links();
+	block_test_mounted_raw_write_guard();
+	block_test_mounted_raw_claim_guard();
+	block_test_raw_write_switch_race();
+	block_test_dm_linear_raw_write_guard();
+	block_test_dm_linear_read_only_guard();
 	log_info("=== block self test: %"FMT_S" passed, %"FMT_S" failed ===",passed,failed);
 }
 

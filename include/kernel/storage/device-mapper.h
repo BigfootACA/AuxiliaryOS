@@ -23,7 +23,8 @@ typedef struct dm_target_type dm_target_type;
 struct dm_target_type{
 	const char*name;
 	/* Move bytes at sector, counted from the start of the target, to or from data. */
-	int(*io)(dm_target*target,bio_op op,sector_t sector,void*data,size_t bytes);
+	int(*io)(dm_target*target,bio_op op,sector_t sector,void*data,size_t bytes,
+		void*holder,bool raw_write_unprotected);
 	int(*flush)(dm_target*target);
 	/* Drop what the target holds; called once when its device goes away. */
 	void(*release)(dm_target*target);

@@ -105,6 +105,10 @@ extern bool blk_disk_media_present(gendisk*disk);
 /* Zero denotes an untracked disk; never manufacture a media identity for it. */
 extern uint64_t blk_disk_media_generation(gendisk*disk);
 extern bool blk_raw_write_protected(gendisk*disk);
+/* A privileged ipcbus switch; mounted media stay protected by default. */
+extern bool blk_raw_write_while_mounted_allowed(void);
+extern void blk_raw_write_set_while_mounted_allowed(bool allowed);
+extern bool blk_raw_write_is_unprotected(gendisk*disk,void*token);
 extern bool blk_write_protected_range(gendisk*disk,sector_t start,sector_t count);
 extern bool blk_write_protected_range_owner(gendisk*disk,sector_t start,sector_t count,void*owner);
 extern int blk_disk_set_read_only(gendisk*disk,bool read_only);
