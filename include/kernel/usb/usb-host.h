@@ -132,11 +132,16 @@ extern int usb_cancel_urb(usb_urb*urb);
 /*
  * Test-only transfer gate. An HCD calls usb_test_gate_enter() after the first
  * TRB and its chain are staged but before it publishes the transfer. The first
- * URB from the target reader to the target device, endpoint and direction
- * sleeps until released, cancelled or timed out; the opposite TRB cycle keeps
- * the device from executing the request until a test releases the gate.
- * disarm() refuses a new arm until the gated reader has left the gate.
+ * matching URB sleeps until released, cancelled or timed out.
+ * usb_test_gate_unregister() drains in-flight callbacks before returning and
+ * must not be called with the gate lock held.
  */
+typedef void(*usb_test_event_fn)(void*private,const char*event,usb_urb*urb);
+extern void usb_cancel_device_urbs(usb_device*device);
+extern int usb_test_event_register(usb_test_event_fn callback,void*private);
+extern int usb_test_event_unregister(usb_test_event_fn callback);
+extern int usb_test_event_unregister_all(void);
+extern bool usb_test_event_wait_unregistered(unsigned timeout_ms);
 extern int usb_test_gate_arm(
 	usb_device*device,task*reader,usb_transfer_type type,
 	uint8_t endpoint_address,bool in,size_t length,unsigned timeout_ms
@@ -147,6 +152,8 @@ extern int usb_test_gate_result(void);
 extern void usb_test_gate_release(int result);
 extern int usb_test_gate_cancel(void);
 extern void usb_test_gate_disarm(void);
+extern bool usb_test_gate_disarmed(void);
+extern int usb_test_gate_unregister(void);
 extern int usb_test_gate_enter(usb_urb*urb,bool staged);
 #endif
 /*

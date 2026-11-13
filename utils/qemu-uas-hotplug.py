@@ -172,9 +172,10 @@ def main():
         sys.stderr.write(
             f"qemu-uas-hotplug: {command(stream,'qmp_capabilities')}\n")
         marker=wait_for_log(log,('UAS hotremove ready','UAS hotremove abort',
-                                 'UAS timeout complete'),
+                                 'UAS timeout complete','UAS timeout-cancel complete',
+                                 'UAS disarm-cancel complete','UAS detach-cancel complete'),
                             deadline_after(30))
-        if marker=='UAS timeout complete':
+        if marker.endswith('complete') and marker!='UAS hotremove complete':
             return
         if marker!='UAS hotremove ready':
             raise RuntimeError('guest aborted before hot removal')
