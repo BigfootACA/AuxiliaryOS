@@ -38,6 +38,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/task/context.h>
 #ifdef CONFIG_MM_SELFTEST
+#include<kernel/task/task.h>
 #include<kernel/task/task-api.h>
 #endif
 #include<kernel/mm/page.h>
@@ -355,6 +356,10 @@ bool mm_vmalloc_fault(fault_info*fi){
 	arch_flush_tlb_after_map(va);
 	a->populated+=PAGE_SIZE;
 	vmalloc_pages++;
+#ifdef CONFIG_MM_SELFTEST
+	task*owner=task_current();
+	if(owner)owner->vmalloc_test_populated++;
+#endif
 	spinlock_unlock(&vmalloc_lock);
 	return true;
 }
@@ -385,6 +390,10 @@ static int unmap_area(vm_struct*a){
 		if(likely(p)){
 			p->flags&=~PAGE_FLAG_VMALLOC;
 			free_page(p);
+#ifdef CONFIG_MM_SELFTEST
+			task*owner=task_current();
+			if(owner)owner->vmalloc_test_released++;
+#endif
 			if(vmalloc_pages>0)vmalloc_pages--;
 		}
 	}

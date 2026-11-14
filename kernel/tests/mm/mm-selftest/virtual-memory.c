@@ -107,8 +107,10 @@ void test_vzalloc(void){
 }
 
 void test_vmalloc_many(void){
-	void*p[8];
-	size_t i,after,free_before=mm_page_free_count();
+	void*p[8]={0};
+	task*owner=task_current();
+	size_t i,populated=owner->vmalloc_test_populated;
+	size_t released=owner->vmalloc_test_released,expected=0;
 	bool ok=true,distinct=true;
 	// several live reservations must not overlap each other
 	for(i=0;i<ARRAYLEN(p);i++){
@@ -117,19 +119,19 @@ void test_vmalloc_many(void){
 			break;
 		}
 		memset(p[i],(int)i+1,(i+1)*PAGE_SIZE);
+		expected+=i+1;
 	}
 	if(ok)for(i=0;i<ARRAYLEN(p);i++)
 		if(*(unsigned char*)p[i]!=(unsigned char)(i+1))
 			distinct=false;
 	for(i=0;i<ARRAYLEN(p);i++)if(p[i])vfree(p[i]);
-	/*
-	 * Sample before reporting, for the same reason as test_buddy_merge:
-	 * every check() logs, and the logger allocates.
-	 */
-	after=mm_page_free_count();
+	/* Count only this task's vmalloc data pages, excluding shared slabs. */
+	populated=owner->vmalloc_test_populated-populated;
+	released=owner->vmalloc_test_released-released;
 	check(ok,"several reservations coexist");
 	check(distinct,"reservations do not overlap");
-	check(after==free_before,"freeing them all conserves pages");
+	check(populated==expected&&released==expected,
+		"freeing them all conserves pages");
 }
 
 void test_vmap_phys_zero(void){

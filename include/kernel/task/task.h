@@ -366,6 +366,9 @@ struct task{
 	bool pdeath_due;
 	// PR_SET_NO_NEW_PRIVS: exec never grants ids, kept across fork and exec
 	bool no_new_privs;
+#ifdef CONFIG_MM_SELFTEST
+	size_t vmalloc_test_populated,vmalloc_test_released;
+#endif
 	// frames network links made in software are handing on, one within another
 	uint8_t net_nesting;
 	// kthread_stop() asked it to end, which kthread_should_stop() tells it
