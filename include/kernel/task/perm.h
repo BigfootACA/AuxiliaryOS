@@ -14,8 +14,6 @@
  * always has named entries and a mask; one of only the three base entries
  * says no more than the mode and is not kept.
  *
- * Root, an effective uid of 0, may do anything, except run a file that
- * nobody may execute.
  */
 #ifndef _KERNEL_TASK_PERM_H
 #define _KERNEL_TASK_PERM_H
@@ -37,6 +35,7 @@ extern "C"{
 #define PERM_RUN   0x8U
 #define PERM_ACCESS 0x10U
 #define PERM_CHDIR 0x20U
+#define PERM_DIRECTORY 0x40U
 // the permission bits of a mode, those a list stands for
 #define PERM_MODE_BITS 0777U
 // entries one list holds at most

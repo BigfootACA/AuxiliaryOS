@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include<kernel/tests/ipcbus-wait.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/ns/capable.h>
+#include"../../../ipc/ipcbus/ipcbus-private.h"
 #include <stdlib.h>
 #include <string.h>
 #include <kernel/task/task-api.h>
@@ -279,6 +281,22 @@ static void adb_test_portal(adb_state *state)
 	key[at] = 0;
 	completion_init(&state->rx_ready, "adb-auth-test");
 	check(!adb_auth_init(state), "publish ADB authorization methods");
+	{
+		perm_cred cred = {.uid = 0, .caps = 1ULL<<NS_CAP_IPC_OWNER};
+		ipcbus_method *method = NULL;
+		int result = ipcbus_call_lookup(state->auth_path, "Authorize", &cred, &method);
+
+		if (!result) {
+			ipcbus_kcall call = {.cred =  &cred};
+			int32_t status = 0;
+
+			result = ipcbus_kmethod_invoke(method, &call, &status);
+			ipcbus_method_put(method);
+			if (!result)
+				result = status;
+		}
+		check(result ==  -EACCES, "ADB authorization requires CAP_SYS_ADMIN");
+	}
 	state->connected = false;
 	check(adb_auth_offer(state, key, sizeof(key)) == EACCES,
 	      "a public key alone cannot reuse remembered host trust");

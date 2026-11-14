@@ -138,6 +138,7 @@ ipcbus_desc*ipcbus_pool_alloc_locked(ipcbus_pool*pool,uint32_t size){
 	d->method=NULL;
 	d->nfiles=0;
 	d->share_uid=0;
+	d->share_charged = false;
 	d->share_pid=0;
 	d->q=(ipcbus_qnode){.kind=IPCBUS_Q_DESC};
 	return d;
@@ -162,6 +163,7 @@ int ipcbus_pool_share_locked(ipcbus_pool*pool,ipcbus_desc*d,uint32_t uid){
 	int r=share_locked(pool,d,pool->shares,uid,2);
 	if(r)return r;
 	d->share_uid=uid;
+	d->share_charged = true;
 	return 0;
 }
 
@@ -174,7 +176,6 @@ int ipcbus_pool_process_locked(ipcbus_pool*pool,ipcbus_desc*d,uint32_t pid){
 
 static void unshare(ipcbus_share**table,uint32_t id,uint32_t size){
 	ipcbus_share**at=&table[id%IPCBUS_POOL_SHARES],*s;
-	if(!id)return;
 	while((s=*at)&&s->id!=id)at=&s->next;
 	if(!s)return;
 	s->bytes-=size;
@@ -182,9 +183,12 @@ static void unshare(ipcbus_share**table,uint32_t id,uint32_t size){
 }
 
 static void unshare_locked(ipcbus_pool*pool,ipcbus_desc*d){
-	unshare(pool->processes,d->share_pid,d->size);
-	unshare(pool->shares,d->share_uid,d->size);
+	if (d->share_pid)
+		unshare(pool->processes, d->share_pid, d->size);
+	if (d->share_charged)
+		unshare(pool->shares, d->share_uid, d->size);
 	d->share_pid=d->share_uid=0;
+	d->share_charged = false;
 }
 
 void ipcbus_pool_free_locked(ipcbus_pool*pool,ipcbus_desc*d){

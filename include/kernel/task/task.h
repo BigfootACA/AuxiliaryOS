@@ -456,6 +456,7 @@ struct task{
 	 */
 	uint64_t cap_permitted;
 	uint64_t cap_effective;
+	const struct perm_cred *perm_override;
 	uint64_t cap_inheritable;
 	/* Capabilities an exec may give the task; only lowered, never raised.
 	 */

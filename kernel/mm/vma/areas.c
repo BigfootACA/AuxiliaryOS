@@ -12,6 +12,7 @@
 #include"vma-private.h"
 #include<kernel/mm/cache.h>
 #include<kernel/security/security.h>
+#include <kernel/ns/capable.h>
 
 static spinlock mm_ref_lock=spinlock_initiator;
 static spinlock mm_registry_lock=spinlock_initiator;
@@ -158,7 +159,8 @@ size_t mm_virtual_pages(mm_struct*mm){
 static int future_lock_check_locked(mm_struct*mm,size_t pages){
 	task*t=task_current();
 	uint64_t limit;
-	if(!t||!t->euid)return 0;
+	if (!t || task_capable(t, NS_CAP_IPC_LOCK))
+		return 0;
 	limit=t->rlimits[TASK_RLIMIT_MEMLOCK].cur;
 	if((uint64_t)pages+locked_pages_locked(mm)>limit/PAGE_SIZE)return EAGAIN;
 	return 0;

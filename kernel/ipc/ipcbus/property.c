@@ -29,6 +29,7 @@
 #include"ipcbus-private.h"
 #include<kernel/core/initdata.h>
 #include<kernel/core/sections.h>
+#include <kernel/ns/capable.h>
 
 #define PROP_FLAGS (IPCBUS_PROP_READONLY|IPCBUS_PROP_REVIEW|IPCBUS_PROP_PERSISTENT|IPCBUS_PROP_SCOPED)
 
@@ -192,6 +193,7 @@ static int review_kernel(ipcbus_kcall*kc,void*priv){
 
 static int property_create_inner(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,uint32_t mode,uint64_t owner_bus,ipcbus_kpublication*pub,ipcbus_pvalue*value,ipcbus_kproperty_review_fn fn,ipcbus_kproperty_read_fn read,void*priv,bool per_caller,ipcbus_property**out){
 	ipcbus_property*prop,*dropped=NULL;
+	perm_cred cred;
 	ipcbus_entry*e;
 	ipcbus_msg msg;
 	uint32_t kept;
@@ -251,9 +253,13 @@ static int property_create_inner(ipcbus_conn*conn,file*bus,const char*path,const
 		return ENOMEM;
 	}
 	if(prop->review)prop->review->call_type=IPCBUS_MSG_SET;
+	perm_cred_current(&cred);
 	(void)mutex_lock_uninterruptible(&e->wlock);
 	spinlock_lock(&e->lock);
-	if(e->prop&&e->prop->orphaned&&conn&&(prop->scoped||!ipcbus_policy_owns(path))){
+	if (e->prop && e->prop->orphaned && conn &&
+		(prop->scoped || (cred.uid != e->prop->perm.uid &&
+		!(cred.caps&(1ULL<<NS_CAP_SYS_ADMIN)) &&
+		!ipcbus_policy_has_grant(path, &cred)))) {
 		spinlock_unlock(&e->lock);
 		mutex_unlock(&e->wlock);
 		ipcbus_pvalue_put(value);

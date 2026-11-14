@@ -5,6 +5,7 @@
 #include<kernel/fs/perm.h>
 #include<kernel/task/signal.h>
 #include<kernel/task/task-api.h>
+#include<kernel/ns/capable.h>
 
 static const char zero_page[PAGE_SIZE];
 

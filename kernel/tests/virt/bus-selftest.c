@@ -6,6 +6,7 @@
 #include<kernel/virt/bus.h>
 #include<kernel/virt/platform.h>
 #include<kernel/ipc/ipcbus.h>
+#include<kernel/ns/capable.h>
 #include "../../ipc/ipcbus/ipcbus-private.h"
 #include<kernel/mm/shmem.h>
 #include<kernel/mm/vma.h>
@@ -642,6 +643,34 @@ static int bus_selftest(void){
 	ipcbus_writer_init(&w,request_words,sizeof(request_words));
 	build_create(&w,2,"bad-version",1);
 	check(!ipcbus_writer_finish(&w,&data,&len),"encode the request");
+	{
+		perm_cred cred = {.uid = 0, .caps = 1ULL<<NS_CAP_IPC_OWNER};
+		ipcbus_method *method = NULL;
+		int result = ipcbus_call_lookup(VIRT_BUS_ROOT, "Create", &cred, &method);
+
+		if (!result) {
+			ipcbus_kcall call = {.req = data, .req_len = len, .cred =  &cred};
+			int32_t call_status = 0;
+
+			result = ipcbus_kmethod_invoke(method, &call, &call_status);
+			ipcbus_method_put(method);
+			if (!result)
+				result = call_status;
+		}
+		check(result ==  -EACCES, "VM Create requires CAP_SYS_ADMIN");
+		method = NULL;
+		result = ipcbus_call_lookup(VIRT_BUS_ROOT, "ConsoleOpen", &cred, &method);
+		if (!result) {
+			ipcbus_kcall call = {.cred =  &cred};
+			int32_t call_status = 0;
+
+			result = ipcbus_kmethod_invoke(method, &call, &call_status);
+			ipcbus_method_put(method);
+			if (!result)
+				result = call_status;
+		}
+		check(result ==  -EACCES, "VM console creation requires CAP_SYS_ADMIN");
+	}
 	check(!call_create(conn,data,len,reply_words,sizeof(reply_words),&reply_len,&status)&&status==-ENOTSUP,
 		"reject another protocol version");
 	ipcbus_writer_fini(&w);

@@ -12,6 +12,7 @@
 #include<kernel/task/perm.h>
 #include<kernel/time/timer.h>
 #include<kernel/task/task-api.h>
+#include <kernel/ns/capable.h>
 
 typedef struct fuse_file{
 	fuse_super*super;

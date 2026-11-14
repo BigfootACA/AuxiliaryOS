@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include<kernel/bluetooth/smp.h>
+#include<kernel/ns/capable.h>
 #include<kernel/bluetooth/profile.h>
 #include<kernel/bluetooth/profile_transport.h>
 #include<kernel/fs/filesystem.h>
@@ -543,7 +544,11 @@ static bool integer(ipcbus_view v,const char*name,unsigned max,unsigned*out){
 }
 
 static int submit_call(ipcbus_kcall*call,struct hci_mgmt*m,enum job_type type){
-	struct mgmt_job*j=zalloc(sizeof(*j));
+	struct mgmt_job *j;
+
+	if (!ipcbus_kcall_capable(call, NS_CAP_NET_ADMIN))
+		return -EACCES;
+	j = zalloc(sizeof(*j));
 	if(!j)return -ENOMEM;
 	ipcbus_view v=ipcbus_kcall_request(call);
 	unsigned number=0;

@@ -51,14 +51,46 @@ static int parse(const entry*ent,size_t n,perm_acl**out){
 }
 
 static void test_mode(void){
-	perm_cred root={.caps=NS_CAP_FULL},owner=user(1000,100,0),member=user(1001,200,100),other=user(1004,300,0);
+	perm_cred root = { .caps = NS_CAP_FULL }, owner = user(1000, 100, 0),
+		  member = user(1001, 200, 100), other = user(1004, 300, 0);
+	perm_cred limited = { .uid = 0, .gid = 0 };
+
+	check(perm_check(&limited, 1000, 100, 0600, NULL, PERM_READ) == EACCES,
+	      "root without capabilities follows DAC");
+	check(!perm_check(&limited, 0, 100, 0600, NULL, PERM_READ),
+	      "root without capabilities can use its owner permissions");
+	limited.uid = 1001;
+	limited.caps = 1ULL << NS_CAP_DAC_READ_SEARCH;
+	check(!perm_check(&limited, 1000, 100, 0000, NULL, PERM_READ),
+	      "DAC read capability permits reading another user's file");
+	check(perm_check(&limited, 1000, 100, 0000, NULL, PERM_WRITE) == EACCES,
+	      "DAC read capability does not permit writing");
+	check(perm_check(&limited, 1000, 100, 0000, NULL,
+			 PERM_EXEC | PERM_RUN) == EACCES,
+	      "DAC read capability does not permit executing files");
+	check(perm_check(&limited, 1000, 100, 0000, NULL, PERM_EXEC) == EACCES,
+	      "DAC read capability does not permit file execute checks");
+	check(!perm_check(&limited, 1000, 100, 0000, NULL,
+			  PERM_EXEC | PERM_DIRECTORY),
+	      "DAC read capability permits directory search");
+	limited.caps = 1ULL << NS_CAP_DAC_OVERRIDE;
+	check(!perm_check(&limited, 1000, 100, 0000, NULL,
+			  PERM_READ | PERM_WRITE),
+	      "DAC override capability permits read and write");
+	check(perm_check(&limited, 1000, 100, 0000, NULL,
+			 PERM_EXEC | PERM_RUN) == EACCES,
+	      "DAC override does not execute files without an execute bit");
+	check(!perm_check(&limited, 1000, 100, 0010, NULL,
+			  PERM_EXEC | PERM_RUN),
+	      "DAC override permits executing a file with an execute bit");
 	check(!perm_check(&owner,1000,100,0640,NULL,PERM_READ|PERM_WRITE),"the owner goes by the owner bits");
 	check(perm_check(&owner,1000,100,0040,NULL,PERM_READ)==EACCES,"even where the group may and the owner may not");
 	check(!perm_check(&member,1000,100,0640,NULL,PERM_READ)&&perm_check(&member,1000,100,0640,NULL,PERM_WRITE)==EACCES,
 		"a member of the group, by a supplementary group, goes by the group bits");
 	check(perm_check(&other,1000,100,0640,NULL,PERM_READ)==EACCES&&!perm_check(&other,1000,100,0604,NULL,PERM_READ),
 		"anyone else goes by the other bits");
-	check(!perm_check(&root,1000,100,0,NULL,RWX),"root may do anything");
+	check(!perm_check(&root, 1000, 100, 0, NULL, RWX | PERM_DIRECTORY),
+	      "root may search directories");
 	check(perm_check(&root,1000,100,0644,NULL,PERM_EXEC|PERM_RUN)==EACCES&&!perm_check(&root,1000,100,0610,NULL,PERM_EXEC|PERM_RUN),
 		"but runs only what someone may execute");
 	check(perm_is_owner(&owner,1000)&&!perm_is_owner(&member,1000)&&perm_is_owner(&root,1000),"the owner and root change permissions");

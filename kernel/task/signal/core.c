@@ -18,6 +18,7 @@
 #endif
 #include<kernel/security/security.h>
 #include<kernel/ns/pid.h>
+#include<kernel/ns/capable.h>
 
 static spinlock signal_handlers_ref_lock=spinlock_initiator;
 
@@ -539,15 +540,19 @@ static bool signal_dac_allows(const task*sender,const task*t,int sig){
 	if(!sender)return true;
 	if(sender->aux_role!=AUX_ROLE_MANAGER&&
 		!task_app_reaches(t,sender->aux_app,sender->aux_role,sender->aux_role_unit))return false;
-	if(!sender->euid)return true;
 	if(sender->euid==t->uid||sender->euid==t->suid||sender->uid==t->uid||sender->uid==t->suid)return true;
 	// a session's processes may always wake each other
 	return sig==SIGCONT&&sender->sid==t->sid;
 }
 
+bool signal_may_send(const task*sender,const task*t,int sig){
+	if(!sender||task_capable(sender,NS_CAP_KILL))return true;
+	return signal_dac_allows(sender,t,sig);
+}
+
 int signal_check_permission(const task*sender,const task*t,int sig){
 	if(!t)return ESRCH;
-	if(!signal_dac_allows(sender,t,sig))return EPERM;
+	if(!signal_may_send(sender,t,sig))return EPERM;
 	return security_task_kill(sender,t,sig);
 }
 

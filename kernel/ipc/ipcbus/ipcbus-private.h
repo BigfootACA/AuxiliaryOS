@@ -111,7 +111,7 @@
 // names one list of what is under a path has at most: more is E2BIG, for a narrower prefix
 #define IPCBUS_LIST_MAX 16384U
 
-// a name counted against its user: whom, 0 for nobody, and as how many entries
+// a name counted against its user; zero weight means uncharged
 typedef struct ipcbus_charge{
 	uint32_t uid;
 	uint32_t weight;
@@ -120,7 +120,7 @@ typedef struct ipcbus_charge{
 }ipcbus_charge;
 // descriptors in flight, across all buses, a bound on the memory they keep
 #define IPCBUS_FILES_INFLIGHT_MAX 65536U
-// of those waiting in queues, what one user other than root may have sent
+// of those waiting in queues, what one unprivileged user may have sent
 #define IPCBUS_FILES_UID_MAX 4096U
 // bytes of receive pool, pinned, one user other than root may hold across its buses
 #define IPCBUS_POOL_UID_MAX 0x4000000U
@@ -223,16 +223,17 @@ typedef struct ipcbus_desc{
 	file**files;
 	uint16_t nfiles;
 	// who files are charged to while they wait here
-	uint32_t files_uid;
+	uint64_t files_uid;
 	// where its payload is from off, as filled: kept here, never read back from the pool
 	uint32_t payload_off;
-	// the user whose share of the pool it counts against, 0 for none
+	// the user whose share of the pool it counts against
 	uint32_t share_uid;
+	bool share_charged;
 	uint32_t share_pid;
 }ipcbus_desc;
 
 /*
- * Calls from users other than root and the pool's own, each user's at
+ * Calls from users other than the pool's own, each user's at
  * most half of a pool's bytes and of its descriptors, which is still the
  * largest message there is: one caller sending more than its server reads
  * leaves room for everyone else. Users so counted at once, in one pool.
@@ -285,7 +286,7 @@ struct ipcbus_conn{
 	wait_queue rq;
 	list_queue queue;
 	ipcbus_pool pool;
-	// the user its pool's pinned memory is counted against, 0 for none, and how much
+	// the user its pool's pinned memory is counted against and how much
 	uint32_t pool_uid;
 	// the effective group its pool mapping was made for
 	uint32_t pool_gid;
@@ -1136,6 +1137,7 @@ extern bool ipcbus_policy_may_see(const ipcbus_entry*e,const perm_cred*cred);
 extern bool ipcbus_policy_may_see_path(const char*path,const perm_cred*cred);
 // whether one with cred may have e's name now, as ipcbus_policy_allows says of the current task
 extern bool ipcbus_policy_may_hold(const ipcbus_entry*e,const perm_cred*cred);
+extern bool ipcbus_policy_has_grant(const char *path, const perm_cred *cred);
 // a rule that only uid, and members of gid unless it is -1, may make names under prefix
 extern int ipcbus_policy_set(const char*prefix,uint32_t uid,int64_t gid);
 extern int ipcbus_policy_remove(const char*prefix);
@@ -1153,10 +1155,10 @@ extern int ipcbus_files_get(mm_struct*mm,uintn_t ufds,uint32_t nfds,file**files)
 extern void ipcbus_files_put(file*const*files,size_t n);
 extern int ipcbus_files_dup(file*const*files,size_t n,file***out);
 // descriptors waiting in a queue, charged to the user who sent them: 0 or ETOOMANYREFS
-extern int ipcbus_files_charge(uint32_t uid,size_t n);
-extern void ipcbus_files_uncharge(uint32_t uid,size_t n);
-// the user the current task sends as, root for the kernel
-extern uint32_t ipcbus_files_sender(void);
+extern int ipcbus_files_charge(uint64_t uid, size_t n);
+extern void ipcbus_files_uncharge(uint64_t uid, size_t n);
+// the current sender's UID, or UINT64_MAX for uncharged senders
+extern uint64_t ipcbus_files_sender(void);
 extern size_t ipcbus_files_install(file**files,size_t n,uint32_t flags,int32_t*fds);
 /*
  * In two steps, for numbers that go out before anything is behind them: up

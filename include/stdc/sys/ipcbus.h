@@ -38,7 +38,7 @@
  * importing it requires its original UID, groups and capabilities.
  * A subscription is checked with the maker's current ids, both
  * when it is made and for each message it would get, so taking a right
- * away stops what it delivers at once. Its owner, or CAP_IPC_OWNER, changes
+ * away stops what it delivers at once. Its owner, or CAP_SYS_ADMIN, changes
  * them with IPCBUS_CTL_SET_PERM through the object's descriptor; userspace
  * cannot change permissions of kernel objects.
  *
@@ -506,8 +506,8 @@ struct ipcbus_prop_many_args{
 // on a channel, method or property: who owns it and what they may do, struct ipcbus_perm_args
 #define IPCBUS_CTL_GET_PERM 6
 /*
- * The same, changed by its owner or CAP_IPC_OWNER; userspace cannot change
- * kernel objects. Changing its owning user requires CAP_IPC_OWNER, and its
+ * The same, changed by its owner or CAP_SYS_ADMIN; userspace cannot change
+ * kernel objects. Changing its owning user requires CAP_SYS_ADMIN, and its
  * owner may select only a group it is in without that capability. A list sets the
  * permission bits it stands for, its mask the group's, and a new mode
  * given with it then sets them again; a list of only the three base

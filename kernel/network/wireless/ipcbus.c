@@ -5,6 +5,7 @@
 #include<kernel/crypt/crypto.h>
 #include<kernel/core/driver.h>
 #include<kernel/ipc/kobject-bus.h>
+#include <kernel/ns/capable.h>
 #include<kernel/radio/rfkill.h>
 #include"core.h"
 #include<stdio.h>

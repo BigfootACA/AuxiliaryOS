@@ -19,6 +19,7 @@
 #include<kernel/mm/numa.h>
 #include<kernel/mm/mempolicy.h>
 #include<kernel/task/cgroup.h>
+#include <kernel/ns/capable.h>
 
 static mempolicy_t*policy_from_user(
 	unsigned mode,uintn_t mask,uintn_t maxnode,bool*is_default,int*error
@@ -207,7 +208,8 @@ static intn_t sys_mbind(
 		mempolicy_put(policy);
 		return -EINVAL;
 	}
-	if((flags&MPOL_MF_MOVE_ALL)&&task_current()&&task_current()->euid){
+	if ((flags & MPOL_MF_MOVE_ALL) && task_current() &&
+	    !task_capable(task_current(), NS_CAP_SYS_NICE)) {
 		mempolicy_put(policy);
 		return -EPERM;
 	}

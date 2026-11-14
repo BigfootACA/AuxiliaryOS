@@ -21,6 +21,7 @@ struct task;
 #define NS_CAP_FSETID    4U
 #define NS_CAP_SETGID    6U
 #define NS_CAP_SETUID    7U
+#define NS_CAP_KILL 5U
 #define NS_CAP_SETPCAP   8U
 #define NS_CAP_NET_BIND_SERVICE 10U
 #define NS_CAP_NET_ADMIN 12U
@@ -28,13 +29,16 @@ struct task;
 #define NS_CAP_IPC_LOCK  14U
 #define NS_CAP_IPC_OWNER 15U
 #define NS_CAP_SYS_MODULE 16U
+#define NS_CAP_SYS_CHROOT 18U
 #define NS_CAP_SYS_PTRACE 19U
 #define NS_CAP_SYS_ADMIN 21U
 #define NS_CAP_SYS_NICE  23U
+#define NS_CAP_SYS_RESOURCE 24U
 #define NS_CAP_SYS_BOOT  22U
 #define NS_CAP_SYS_TIME  25U
 #define NS_CAP_SETFCAP   31U
 #define NS_CAP_AUDIT_CONTROL 30U
+#define NS_CAP_MKNOD 27U
 #define NS_CAP_SYSLOG    34U
 #define NS_CAP_MAC_ADMIN 33U
 #define NS_CAP_AUDIT_READ 37U

@@ -13,6 +13,7 @@
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/ipc/kobject-bus.h>
 #include<kernel/mm/shmem.h>
+#include<kernel/ns/capable.h>
 #include<kernel/task/sync.h>
 
 static mutex source_lock=mutex_initiator("smbios");
@@ -287,6 +288,8 @@ static int load_call(ipcbus_kcall*call,void*priv){
 	size_t length;
 	int r;
 	(void)priv;
+	if (!ipcbus_kcall_capable(call, NS_CAP_SYS_ADMIN))
+		return -EACCES;
 	if((r=request_map(call,&request))||(r=request_keys(request,keys,ARRAY_SIZE(keys))))return r;
 	const char*path=ipcbus_view_string(ipcbus_view_get(request,"path"),&length);
 	if(!path||!length||length>=CMDLINE_VALUE_MAX||memchr(path,0,length))return -EINVAL;
@@ -300,6 +303,8 @@ static int load_snapshot_call(ipcbus_kcall*call,void*priv){
 	ipcbus_view request;
 	int r;
 	(void)priv;
+	if (!ipcbus_kcall_capable(call, NS_CAP_SYS_ADMIN))
+		return -EACCES;
 	if((r=request_map(call,&request))||(r=request_keys(request,keys,ARRAY_SIZE(keys))))return r;
 	file*fo=ipcbus_kcall_file(call,ipcbus_view_get(request,"file"));
 	if(!fo)return -EINVAL;
@@ -313,6 +318,8 @@ static int clear_call(ipcbus_kcall*call,void*priv){
 	ipcbus_view request;
 	int r;
 	(void)priv;
+	if (!ipcbus_kcall_capable(call, NS_CAP_SYS_ADMIN))
+		return -EACCES;
 	if((r=request_map(call,&request))||(r=request_keys(request,NULL,0)))return r;
 	r=smbios_description_clear();
 	if(!r)smbios_changed();

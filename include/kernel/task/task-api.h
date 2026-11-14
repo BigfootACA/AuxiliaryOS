@@ -55,7 +55,7 @@ extern task*task_find_start(pid_t pid,uint64_t start_ns);
 extern uint64_t task_start_ns(const task*t);
 extern uint64_t task_instance(const task*t);
 extern uint64_t task_generation(const task*t);
-/* Whether a caller uid may read this task's private state, as Linux ptrace. */
+/* Whether a caller uid matches this task's real, effective or saved uid. */
 extern bool task_may_read(const task*t,uid_t uid);
 /* Increment the task's state generation and tell the observers why. */
 void task_note_change(task*t);

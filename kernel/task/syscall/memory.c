@@ -16,6 +16,7 @@
 #include<kernel/security/security.h>
 #include<kernel/fs/perm.h>
 #include<kernel/fs/tmpfs.h>
+#include <kernel/ns/capable.h>
 #include"../../mm/vma/vma-private.h"
 
 extern void mm_vma_test_note_area_access(mm_struct*mm);
@@ -352,10 +353,9 @@ static intn_t sys_msync(
 	return 0;
 }
 
-/* Linux lets root lock regardless of RLIMIT_MEMLOCK without CAP_IPC_LOCK. */
 static bool memlock_unrestricted(void){
 	task*t=task_current();
-	return !t||!t->euid;
+	return !t || task_capable(t, NS_CAP_IPC_LOCK);
 }
 
 static uint64_t memlock_limit_pages(void){

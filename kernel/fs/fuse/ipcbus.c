@@ -254,7 +254,8 @@ void fuse_ipcbus_connection_add(void**slot,uint64_t id,
 		ipcbus_kproperty_set_perm(object->state,object->owner_uid,0,0400,NULL,0);
 		ipcbus_kproperty_set_perm(object->limits,object->owner_uid,0,0600,NULL,0);
 		ipcbus_kchannel_set_perm(object->changed,object->owner_uid,0,0400,NULL,0);
-		ipcbus_kmethod_set_perm(object->abort,object->owner_uid,0,0700,NULL,0);
+		ipcbus_kmethod_set_perm(object->abort, object->owner_uid, 0,
+					0700, NULL, 0);
 	}
 	if((r=ipcbus_collection_add(&fuse_root,object->path,
 	   (uint32_t)MIN(object->id,(uint64_t)UINT32_MAX))))goto fail;

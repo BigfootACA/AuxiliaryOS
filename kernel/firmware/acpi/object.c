@@ -11,6 +11,7 @@
 #include<kernel/core/system-state.h>
 #include<kernel/crypt/hash.h>
 #include<kernel/ipc/kobject-bus.h>
+#include<kernel/ns/capable.h>
 #include<kernel/mm/shmem.h>
 #include<aux/permissions.h>
 #include"object-private.h"
@@ -272,6 +273,8 @@ static int acpi_read_table(ipcbus_kcall*call,void*data){
 	file*shm=NULL;
 	int r;
 	(void)data;
+	if (!ipcbus_kcall_capable(call, NS_CAP_SYS_ADMIN))
+		return -EACCES;
 	if(ipcbus_view_type(request)!=IPCBUS_TYPE_MAP)return -EINVAL;
 	const char*signature=ipcbus_view_string(ipcbus_view_get(request,"signature"),NULL);
 	if(!signature||strlen(signature)!=4||

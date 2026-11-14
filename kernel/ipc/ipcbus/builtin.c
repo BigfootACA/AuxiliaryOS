@@ -285,7 +285,8 @@ static int policy(ipcbus_kcall*call,void*priv){
 	if(prefix){
 		bool remove=false;
 		int64_t uid=-1,gid=-1;
-		if(!ipcbus_kcall_capable(call,NS_CAP_IPC_OWNER))return -EPERM;
+		if (!ipcbus_kcall_capable(call, NS_CAP_SYS_ADMIN))
+			return -EPERM;
 		(void)ipcbus_view_bool(ipcbus_view_get(request,"remove"),&remove);
 		if(remove)r=ipcbus_policy_remove(prefix);
 		else if(!ipcbus_view_int(ipcbus_view_get(request,"uid"),&uid)||uid<0||uid>UINT32_MAX)r=EINVAL;

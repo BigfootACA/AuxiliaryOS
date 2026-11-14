@@ -14,6 +14,7 @@
 #include"bus-private.h"
 #include<kernel/virt/console.h>
 #include<kernel/core/log.h>
+#include<kernel/ns/capable.h>
 #include<kernel/task/poll.h>
 #include<kernel/time/timer.h>
 #include<errno.h>
@@ -623,6 +624,8 @@ int virt_console_open_method(ipcbus_kcall*call,void*priv){
 	int64_t version;
 	int status,r;
 	(void)priv;
+	if (!ipcbus_kcall_capable(call, NS_CAP_SYS_ADMIN))
+		return -EACCES;
 	if((status=virt_bus_request_keys(request,keys,ARRAY_SIZE(keys))))
 		return -status;
 	if((status=virt_bus_request_int(request,"version",&version)))
@@ -657,6 +660,8 @@ int virt_console_attach_method(ipcbus_kcall*call,void*priv){
 	int64_t version;
 	bool usable;
 	int status,r=0;
+	if (!ipcbus_kcall_capable(call, NS_CAP_SYS_ADMIN))
+		return -EACCES;
 	virt_console_ref(c);
 	if((status=virt_bus_request_keys(request,keys,ARRAY_SIZE(keys)))){
 		r=-status;
@@ -692,6 +697,8 @@ int virt_console_stop_method(ipcbus_kcall*call,void*priv){
 	virt_console*c=priv;
 	ipcbus_view request=ipcbus_kcall_request(call);
 	int status,r;
+	if (!ipcbus_kcall_capable(call, NS_CAP_SYS_ADMIN))
+		return -EACCES;
 	virt_console_ref(c);
 	if((status=virt_bus_request_keys(request,NULL,0))){
 		virt_console_put(c);

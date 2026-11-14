@@ -9,6 +9,7 @@
 #include<kernel/fs/filesystem.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/ipc/kobject-bus.h>
+#include <kernel/ns/capable.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/task-api.h>
 #include<kernel/tests/selftest.h>
@@ -35,10 +36,12 @@ static int call(ipcbus_kconn*conn,const char*path,const char*name,
 	return r?:status<0?-status:0;
 }
 
-static int call_as(const char*path,const char*name,const void*request,
-	size_t request_len,uint32_t uid,size_t*out_len){
+static int call_as(const char *path, const char *name, const void *request,
+		   size_t request_len, uint32_t uid, uint64_t caps,
+		   size_t *out_len)
+{
 	ipcbus_method*m=NULL;
-	perm_cred cred={.uid=uid};
+	perm_cred cred={.uid=uid,.caps=caps};
 	security_subject_capture(task_current(),&cred.security);
 	int32_t status=0;
 	task*t=task_current();
@@ -107,6 +110,20 @@ static int abort_connection(ipcbus_kconn*conn,const char*path){
 	ipcbus_write_map_begin(&w);ipcbus_write_map_end(&w);
 	if((r=finish(&w,&data,&length)))return r;
 	return call(conn,path,"Abort",data,length,&length);
+}
+
+static int method_mode(const char*path,const char*name,uint32_t*mode){
+	ipcbus_entry*entry=NULL;
+	const ipcbus_perm*perm;
+	int r=ipcbus_entry_get(IPCBUS_KIND_METHOD,path,name,false,&entry);
+	if(r)return r;
+	spinlock_lock(&entry->lock);
+	perm=ipcbus_entry_perm_locked(entry);
+	if(perm)*mode=perm->mode;
+	else r=ENOENT;
+	spinlock_unlock(&entry->lock);
+	ipcbus_entry_put(entry);
+	return r;
 }
 
 static int recv_changed(ipcbus_kconn*conn,uint32_t*max_background,
@@ -227,9 +244,10 @@ static int fuse_selftest(void){
 	{
 		file*owned=NULL;
 		fuse_connection_info owned_info={0};
+		uint32_t abort_mode=0;
 		char owned_path[160];
 		const void*data;
-		size_t length;
+		size_t length, reply_length;
 		uid_t saved_uid=task_current()->uid;
 		ipcbus_writer w;
 		sched_lock_acquire();
@@ -251,12 +269,27 @@ static int fuse_selftest(void){
 			length=w.error;
 			if(!length)length=ipcbus_writer_finish(&w,&data,
 				&length);
-			if(!length)check(call_as(owned_path,"Abort",data,length,
-				9999,&length)==EACCES,
-				"an unrelated uid cannot abort an ordinary user's connection");
-			if(!length)check(call_as(owned_path,"Abort",data,length,
-				4321,&length)==0,
-				"the non-root connection owner can execute Abort");
+			if (!length)
+				check(call_as(owned_path, "Abort", data, length,
+					      9999, 0, &reply_length) == EACCES,
+				      "an unrelated uid cannot abort an ordinary user's connection");
+			if(!length)
+				check(!method_mode(owned_path,"Abort",&abort_mode)&&abort_mode==0700,
+					"Abort stays owner-only at the IPCBUS permission layer");
+			if (!length)
+				check(call_as(owned_path, "Abort", data, length,
+					      0, 1ULL << NS_CAP_IPC_OWNER,
+					      &reply_length) == EACCES,
+				      "root without CAP_SYS_ADMIN cannot abort another user's connection");
+			if (!length)
+				check(call_as(owned_path, "Abort", data, length,
+					      9999, 1ULL << NS_CAP_SYS_ADMIN,
+					      &reply_length) == 0,
+				      "non-root CAP_SYS_ADMIN can abort another user's connection");
+			if (!length)
+				check(call_as(owned_path, "Abort", data, length,
+					      4321, 0, &reply_length) == 0,
+				      "the non-root connection owner can execute Abort");
 			ipcbus_writer_fini(&w);
 		}
 		if(owned)file_unref(owned);

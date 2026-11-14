@@ -138,11 +138,12 @@ int ipcbus_perm_change(ipcbus_entry*e,ipcbus_perm*perm,const perm_cred*cred,uint
 	spinlock_lock(&e->lock);
 	if(perm->device_acl)r=EPERM;
 	else if(cred&&ipcbus_kernel_name(e->key))r=EPERM;
-	else if(cred&&cred->uid!=perm->uid&&!(cred->caps&(1ULL<<NS_CAP_IPC_OWNER)))r=EPERM;
-	// Giving away ownership requires IPC_OWNER; owners may use their groups.
-	else if(cred&&(flags&IPCBUS_PERM_OWNER)&&uid!=perm->uid&&!(cred->caps&(1ULL<<NS_CAP_IPC_OWNER)))r=EPERM;
+	else if(cred&&!perm_is_owner(cred,perm->uid))r=EPERM;
+	// Giving away ownership remains a root operation. CAP_IPC_OWNER bypasses
+	// object access checks, but does not turn a non-owner into the owner.
+	else if(cred&&(flags&IPCBUS_PERM_OWNER)&&cred->uid&&uid!=perm->uid)r=EPERM;
 	else if(cred&&(flags&IPCBUS_PERM_GROUP)&&gid!=perm->gid&&
-		!perm_cred_in_group(cred,gid)&&!(cred->caps&(1ULL<<NS_CAP_IPC_OWNER)))r=EPERM;
+		!perm_may_chgrp(cred,gid))r=EPERM;
 	else{
 		if(flags&IPCBUS_PERM_OWNER)perm->uid=uid;
 		if(flags&IPCBUS_PERM_GROUP)perm->gid=gid;

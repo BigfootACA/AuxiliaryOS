@@ -12,6 +12,7 @@
 #include<kernel/core/log.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/ipc/kobject-bus.h>
+#include <kernel/ns/capable.h>
 #include<kernel/task/poll.h>
 #include<kernel/task/task.h>
 #include<kernel/task/workqueue.h>
@@ -159,6 +160,8 @@ static int log_read_method(ipcbus_kcall*call,void*data){
 	size_t count=0,skipped=0;
 	bool have_after=false;
 	(void)data;
+	if (!ipcbus_kcall_capable(call, NS_CAP_SYSLOG))
+		return -EACCES;
 	int r=parse_request(call,allowed,ARRAY_SIZE(allowed),&request);
 	if(r)return -r;
 	if((r=request_u64(request,"after",&after,&have_after,false)))return -r;
@@ -195,7 +198,8 @@ static int log_read_method(ipcbus_kcall*call,void*data){
 
 static bool follow_allowed(log_follow*follow){
 	task*t=task_current();
-	return follow&&(!t||t->euid==0||t->euid==follow->uid);
+	return follow &&
+	       (!t || t->euid == follow->uid || task_capable(t, NS_CAP_SYSLOG));
 }
 
 static int log_follow_close(file*fo){
@@ -272,6 +276,8 @@ static int log_follow_method(ipcbus_kcall*call,void*data){
 	uint64_t after=0;
 	bool have_after=false;
 	(void)data;
+	if (!ipcbus_kcall_capable(call, NS_CAP_SYSLOG))
+		return -EACCES;
 	int r=parse_request(call,allowed,ARRAY_SIZE(allowed),&request);
 	if(r)return -r;
 	if((r=request_u64(request,"after",&after,&have_after,false)))return -r;

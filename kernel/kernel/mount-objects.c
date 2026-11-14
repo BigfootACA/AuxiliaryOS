@@ -13,6 +13,7 @@
 #include<kernel/fs/mount-generation.h>
 #include<kernel/ipc/kobject-bus.h>
 #include<kernel/ns/mnt.h>
+#include <kernel/ns/capable.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/task-api.h>
 
@@ -331,7 +332,8 @@ static int mounts_for_task(ipcbus_kcall*call,void*data){
 	if(!t)return -ESRCH;
 	uid_t uid;
 	ipcbus_kcall_creds(call,&uid,NULL);
-	bool allowed=task_may_read(t,uid);
+	bool allowed = task_may_read(t, uid) ||
+		       ipcbus_kcall_capable(call, NS_CAP_SYS_PTRACE);
 	task_put(t);
 	if(!allowed)return -EACCES;
 	uint64_t id;

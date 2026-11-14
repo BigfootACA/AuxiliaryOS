@@ -10,6 +10,7 @@
  */
 #define TAG "ipcbus"
 #include"ipcbus-private.h"
+#include<kernel/ns/capable.h>
 
 static spinlock inflight_lock=spinlock_initiator;
 static size_t inflight;
@@ -92,7 +93,7 @@ void ipcbus_files_put(file*const*files,size_t n){
 /*
  * What each user has waiting in queues, so one that sends and never
  * reads, or sends to one that never reads, runs out alone, as Linux
- * charges SCM_RIGHTS to the sender. Root is not counted.
+ * charges SCM_RIGHTS to the sender. CAP_SYS_RESOURCE exempts the sender.
  */
 typedef struct uid_charge{
 	list node;
@@ -110,15 +111,20 @@ static uid_charge*charge_find_locked(uint32_t uid){
 	return NULL;
 }
 
-uint32_t ipcbus_files_sender(void){
+uint64_t ipcbus_files_sender(void)
+{
 	task*t=task_current();
-	return t&&t->mm?t->euid:0;
+	return t && t->mm && !task_capable(t, NS_CAP_SYS_RESOURCE)?t->euid:UINT64_MAX;
 }
 
-int ipcbus_files_charge(uint32_t uid,size_t n){
+int ipcbus_files_charge(uint64_t uid, size_t n)
+{
 	uid_charge*fresh=NULL,*c;
 	int r=0;
-	if(!uid||!n)return 0;
+	if (uid == UINT64_MAX || !n)
+		return 0;
+	if (uid > UINT32_MAX)
+		return EINVAL;
 	for(;;){
 		spinlock_lock(&inflight_lock);
 		if((c=charge_find_locked(uid))||fresh)break;
@@ -142,9 +148,13 @@ int ipcbus_files_charge(uint32_t uid,size_t n){
 	return r;
 }
 
-void ipcbus_files_uncharge(uint32_t uid,size_t n){
+void ipcbus_files_uncharge(uint64_t uid, size_t n)
+{
 	uid_charge*c,*gone=NULL;
-	if(!uid||!n)return;
+	if (uid == UINT64_MAX || !n)
+		return;
+	if (uid > UINT32_MAX)
+		return;
 	spinlock_lock(&inflight_lock);
 	if((c=charge_find_locked(uid))&&!WARN_ON(c->count<n)&&!(c->count-=n)){
 		list_queue_remove(&charges,&c->node);

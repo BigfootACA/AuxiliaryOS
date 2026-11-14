@@ -27,7 +27,7 @@
 
 static bool privileged(void){
 	task*t=task_current();
-	return t&&t->euid==0;
+	return t && task_capable(t, NS_CAP_SYS_NICE);
 }
 
 static void task_memory_mask(task*t,nodemask_t*mask){

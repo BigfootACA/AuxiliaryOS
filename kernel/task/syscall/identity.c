@@ -14,6 +14,7 @@
 #include<kernel/task/syscall.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/ns/uts.h>
+#include <kernel/ns/capable.h>
 #include<kernel/core/identity.h>
 #include<kernel/core/system-state.h>
 
@@ -41,11 +42,16 @@ static intn_t set_uts_name(bool domain,uintn_t addr,uintn_t len){
 	mm_struct*mm=current_mm();
 	uts_namespace*ns;
 	int r;
-	if(!t||t->euid)return -EPERM;
+	if (!t || !task_capable(t, NS_CAP_SYS_ADMIN))
+		return -EPERM;
 	if(len>=sizeof(name))return -EINVAL;
 	if(!mm||(len&&mm_copy_from_user(mm,name,addr,len)!=0))return -EFAULT;
 	name[len]=0;
 	if(!(ns=uts_current()))return -ESRCH;
+	if (!ns_capable(&ns->ns, NS_CAP_SYS_ADMIN)) {
+		ns_put(&ns->ns);
+		return -EPERM;
+	}
 	r=uts_set_name(ns,domain,name,len);
 	ns_put(&ns->ns);
 	if(!r)system_note_identity_change();

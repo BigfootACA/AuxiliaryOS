@@ -2,7 +2,7 @@
 /*
  * Links made in software
  *
- * On IPCBUS at /kernel/network, root's to change, anyone's to look at:
+ * On IPCBUS at /kernel/network, CAP_NET_ADMIN changes links:
  *
  *   LinkCreate {kind, name, ...}   dummy: nothing more; veth: peer, the
  *                                  other end's name; vlan: parent, the
@@ -28,6 +28,7 @@
 #define TAG "link"
 #include<stdio.h>
 #include<kernel/crypt/hwrng.h>
+#include<kernel/ns/capable.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/task.h>
@@ -374,6 +375,8 @@ static ipcbus_view request_map(ipcbus_kcall*call){
 static int create_call(ipcbus_kcall*call,void*priv){
 	int r;
 	(void)priv;
+	if (!ipcbus_kcall_capable(call, NS_CAP_NET_ADMIN))
+		return -EACCES;
 	if((r=mutex_lock(&links_lock)))return -r;
 	r=create(request_map(call));
 	mutex_unlock(&links_lock);
@@ -384,6 +387,8 @@ static int delete_call(ipcbus_kcall*call,void*priv){
 	const char*name=ipcbus_view_string(ipcbus_view_get(request_map(call),"name"),NULL);
 	int r;
 	(void)priv;
+	if (!ipcbus_kcall_capable(call, NS_CAP_NET_ADMIN))
+		return -EACCES;
 	if(!name)return -EINVAL;
 	if((r=mutex_lock(&links_lock)))return -r;
 	r=unlink_locked(name);
@@ -406,6 +411,8 @@ static int master_call(ipcbus_kcall*call,void*priv){
 	made*m;
 	int r;
 	(void)priv;
+	if (!ipcbus_kcall_capable(call, NS_CAP_NET_ADMIN))
+		return -EACCES;
 	if(!name)return -EINVAL;
 	if((r=mutex_lock(&links_lock)))return -r;
 	// looked up under the lock, so a link taken apart meanwhile is not found

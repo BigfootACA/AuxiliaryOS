@@ -421,13 +421,7 @@ static int read_device(ipcbus_writer*w,void*data,unsigned id){
 static int operate_common(ipcbus_kcall*call,device_bus_object*object,unsigned action,uint64_t instance){
 	device*dev=object->dev;
 	int r=0;
-	ipcbus_kread read;
-	bool allowed=false;
-	ipcbus_kcall_read(call,&read);
-	if(!read.uid||read.gid==AUX_BUS_CONTROL_GID)allowed=true;
-	for(size_t i=0;!allowed&&i<read.ngroups;i++)
-		allowed=read.groups[i]==AUX_BUS_CONTROL_GID;
-	if(!allowed)return -EACCES;
+	if(!ipcbus_kcall_capable(call,NS_CAP_SYS_ADMIN))return -EACCES;
 	if((r=mutex_trylock(&object->action_lock)))return -r;
 	if(instance&&object->instance!=instance){r=ESTALE;goto done;}
 	if(!device_bus_get(dev)){r=ENODEV;goto done;}

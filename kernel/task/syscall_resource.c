@@ -61,6 +61,9 @@ static intn_t sys_setpriority(
 		/* usersns: global; resource priority is host-wide. */
 		if(!r&&nice_value<old_nice&&!task_capable(task_current(),NS_CAP_SYS_NICE))
 			r=EACCES;
+		if (!r && (t->cap_permitted & ~task_current()->cap_permitted) &&
+		    !task_capable(task_current(), NS_CAP_SYS_NICE))
+			r = EPERM;
 		if(!r)r=task_set_nice(t,nice_value);
 	}
 	if(held)task_put(t);

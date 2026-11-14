@@ -385,7 +385,8 @@ static int do_prlimit(task*target,unsigned resource,const struct user_rlimit64*i
 	if(out)*out=(struct user_rlimit64){l->cur,l->max};
 	if(!in)return 0;
 	if(in->cur>in->max)return EINVAL;
-	if(in->max>l->max&&cur&&cur->euid)return EPERM;
+	if (in->max > l->max && cur && !task_capable(cur, NS_CAP_SYS_RESOURCE))
+		return EPERM;
 	if(resource==TASK_RLIMIT_NOFILE&&in->max>RLIMIT_NOFILE_MAX)return EPERM;
 	if((error=security_task_setrlimit(target,resource,in->cur,in->max)))return error;
 	// a process's limit, kept in each of its threads, so every one of them takes it
@@ -404,7 +405,8 @@ static int do_prlimit(task*target,unsigned resource,const struct user_rlimit64*i
  * more privileged by a set-user-ID program is not reached by who ran it.
  */
 static bool may_prlimit(const task*cur,const task*target){
-	if(!cur->euid)return true;
+	if (task_capable(cur, NS_CAP_SYS_RESOURCE))
+		return true;
 	return cur->uid==target->uid&&cur->uid==target->euid&&cur->uid==target->suid&&
 		cur->gid==target->gid&&cur->gid==target->egid&&cur->gid==target->sgid;
 }

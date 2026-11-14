@@ -3,7 +3,7 @@
  * User and group ids
  *
  * Each task has the real, effective and saved ids Linux has, and its
- * supplementary groups. Root, an effective uid of 0, may set any of them;
+ * supplementary groups. CAP_SETUID or CAP_SETGID allows arbitrary IDs;
  * anyone else may only move among the ids it already has, as POSIX says:
  * which is how a program that started as root drops its privileges for
  * good, or for a while. Only the calling thread changes, as on Linux,

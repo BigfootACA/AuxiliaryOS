@@ -4,6 +4,7 @@
 #include<kernel/bluetooth/smp.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/ipc/kobject-bus.h>
+#include<kernel/ns/capable.h>
 #include<kernel/radio/rfkill.h>
 #include<kernel/time/timer.h>
 
@@ -23,18 +24,24 @@ static const uint8_t snoop_header[]={
 
 static int power_call(ipcbus_kcall*call,void*priv){
 	bool powered;
+	if (!ipcbus_kcall_capable(call, NS_CAP_NET_ADMIN))
+		return -EACCES;
 	if(!ipcbus_view_bool(ipcbus_kcall_request(call),&powered))return -EINVAL;
 	return -hci_set_powered(priv,powered);
 }
 
 static int blocked_call(ipcbus_kcall*call,void*priv){
 	struct hci_dev*hdev=priv;bool blocked;
+	if (!ipcbus_kcall_capable(call, NS_CAP_NET_ADMIN))
+		return -EACCES;
 	if(!ipcbus_view_bool(ipcbus_kcall_request(call),&blocked))return -EINVAL;
 	return -rfkill_set_block(&hdev->radio,blocked);
 }
 
 static int connectable_call(ipcbus_kcall*call,void*priv){
 	bool enabled;
+	if (!ipcbus_kcall_capable(call, NS_CAP_NET_ADMIN))
+		return -EACCES;
 	if(!ipcbus_view_bool(ipcbus_kcall_request(call),&enabled))return -EINVAL;
 	return -hci_set_connectable(priv,enabled);
 }
@@ -53,12 +60,14 @@ static int local_name_call(ipcbus_kcall*call,void*priv){
 }
 
 static int start_call(ipcbus_kcall*call,void*priv){
-	(void)call;
+	if (!ipcbus_kcall_capable(call, NS_CAP_NET_ADMIN))
+		return -EACCES;
 	return -hci_start_discovery_sync(priv);
 }
 
 static int stop_call(ipcbus_kcall*call,void*priv){
-	(void)call;
+	if (!ipcbus_kcall_capable(call, NS_CAP_NET_ADMIN))
+		return -EACCES;
 	return -hci_stop_discovery_sync(priv);
 }
 

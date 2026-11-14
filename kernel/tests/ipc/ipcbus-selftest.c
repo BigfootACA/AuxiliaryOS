@@ -17,6 +17,7 @@
 #include<kernel/mm/shmem.h>
 #include<kernel/task/eventfd.h>
 #include<kernel/mm/vma.h>
+#include <kernel/ns/capable.h>
 #include<stdio.h>
 
 #define PATH "/kernel/test/ipcbus"
@@ -992,6 +993,84 @@ static void test_orphans_many(void){
 	check(ipcbus_alive_properties==properties,"and none of them is left once the kernel took them back");
 }
 
+static int orphan_create(ipcbus_kconn *conn, const char *name,
+			 ipcbus_property **out)
+{
+	ipcbus_sender who = { 0 };
+	ipcbus_pvalue *value;
+	size_t length;
+	ipcbus_src src = { 0 };
+	int r;
+
+	src.kptr = value_int(7, &length);
+	src.len = length;
+	r = ipcbus_pvalue_new(&src, &who, &value);
+	if (r)
+		return r;
+	return ipcbus_property_create(conn, NULL, PATH "/cap-orphans", name, 0,
+				      IPCBUS_PROP_PERSISTENT,
+				      IPCBUS_MODE_DEFAULT, value, NULL, NULL,
+				      out);
+}
+
+static void test_orphan_capabilities(void)
+{
+	ipcbus_kconn *conn = NULL;
+	task *self = task_current();
+	uid_t saved_uid;
+	uint64_t saved_caps;
+
+	if (!check(self && !ipcbus_kconn_create(0, &conn),
+		   "prepare orphan capability checks"))
+		return;
+	saved_uid = self->euid;
+	saved_caps = self->cap_effective;
+	for (unsigned int index = 0; index < 4; index++) {
+		char name[16];
+		ipcbus_property *prop = NULL;
+		ipcbus_kproperty *cleanup = NULL;
+		const void *data;
+		size_t length;
+		int r;
+
+		snprintf(name, sizeof(name), "cap%u", index);
+		self->euid = 4321;
+		self->cap_effective = 0;
+		r = orphan_create(conn, name, &prop);
+		if (!check(!r,
+			   "create a persistent property owned by another uid"))
+			continue;
+		ipcbus_property_release(prop);
+		self->euid = index == 0 ? 0 : index < 3 ? 1234 : 4321;
+		self->cap_effective = index == 0 ? 1ULL << NS_CAP_FOWNER :
+				      index == 1 ? 1ULL << NS_CAP_IPC_OWNER :
+				      index == 2 ? 1ULL << NS_CAP_SYS_ADMIN :
+						   0;
+		prop = NULL;
+		r = orphan_create(conn, name, &prop);
+		if (index == 0)
+			check(r == EACCES,
+			      "CAP_FOWNER cannot take over an IPC property");
+		else if (index == 1)
+			check(r == EACCES,
+			      "CAP_IPC_OWNER cannot take over an IPC property");
+		else if (index == 2)
+			check(!r,
+			      "non-root CAP_SYS_ADMIN can take over an IPC property");
+		else
+			check(!r, "the owner can take over its IPC property");
+		if (!r)
+			ipcbus_property_release(prop);
+		data = value_int(0, &length);
+		if (!ipcbus_kproperty_create(PATH "/cap-orphans", name, 0, data,
+					     length, NULL, NULL, &cleanup))
+			ipcbus_kproperty_destroy(cleanup);
+	}
+	self->euid = saved_uid;
+	self->cap_effective = saved_caps;
+	ipcbus_kconn_destroy(conn);
+}
+
 static void test_property(void){
 	unsigned properties=ipcbus_alive_properties,values=ipcbus_alive_values;
 	ipcbus_kproperty*p=NULL,*q=NULL;
@@ -1941,6 +2020,7 @@ static int ipcbus_selftest(void){
 	test_scoped_notices();
 	test_property();
 	test_orphans_many();
+	test_orphan_capabilities();
 	test_order();
 	test_prefix();
 	test_list();

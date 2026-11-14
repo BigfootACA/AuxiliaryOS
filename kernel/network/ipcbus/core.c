@@ -8,6 +8,7 @@
 #include<kernel/net/event.h>
 #include<kernel/net/ipv4.h>
 #include<kernel/net/ipv6.h>
+#include <kernel/ns/capable.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/task.h>
 #include<kernel/time/timer.h>

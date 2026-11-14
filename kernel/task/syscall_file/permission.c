@@ -125,7 +125,10 @@ static intn_t access_at(uintn_t dirfd,uintn_t path,uintn_t mode,uintn_t flags){
 	if(!(flags&AT_EACCESS)){
 		t->euid=t->uid;
 		t->egid=t->gid;
-		if(!(t->securebits&SECBIT_NO_SETUID_FIXUP))t->cap_effective=t->uid?0:t->cap_permitted;
+		perm_cred_current(&cred);
+		if (!(t->securebits & SECBIT_NO_SETUID_FIXUP))
+			cred.caps = t->uid ? 0 : t->cap_permitted;
+		t->perm_override = &cred;
 	}
 	if(!(r=syscall_file_path(dirfd,path,flags&~(uintn_t)AT_EACCESS,&fo))){
 		if(mode&R_OK)want|=PERM_READ;
@@ -134,11 +137,11 @@ static intn_t access_at(uintn_t dirfd,uintn_t path,uintn_t mode,uintn_t flags){
 		if((mode&W_OK)&&(file_mount_flags(fo)&MS_RDONLY)&&(fo->type==FILE_NORMAL||fo->type==FILE_FOLDER))r=EROFS;
 		else if((mode&X_OK)&&fo->type==FILE_NORMAL&&(file_mount_flags(fo)&MS_NOEXEC))r=EACCES;
 		else{
-			perm_cred_current(&cred);
-			r=file_permission_cred(fo,&cred,want|PERM_ACCESS);
+			r = file_permission(fo, want | PERM_ACCESS);
 		}
 		file_unref(fo);
 	}
+	t->perm_override = NULL;
 	t->euid=euid;
 	t->egid=egid;
 	t->cap_effective=caps;

@@ -35,6 +35,7 @@
 #include<kernel/core/initdata.h>
 #include<kernel/net/socket.h>
 #include<kernel/security/subject.h>
+#include<kernel/ns/capable.h>
 
 #define UNIX_BUFFER_SIZE (64U*1024U)
 #define UNIX_STREAM_CHUNK 4096U
@@ -141,9 +142,12 @@ struct ucred unix_current_credentials(void){
 
 bool unix_credentials_claimable(const struct ucred*c){
 	task*t=task_current();
-	if(!t||!t->euid)return true;
-	return (c->uid==t->uid||c->uid==t->euid||c->uid==t->suid)&&
-		(c->gid==t->gid||c->gid==t->egid||c->gid==t->sgid);
+	if (!t)
+		return true;
+	return (c->uid == t->uid || c->uid == t->euid || c->uid == t->suid ||
+		task_capable(t, NS_CAP_SETUID)) &&
+	       (c->gid == t->gid || c->gid == t->egid || c->gid == t->sgid ||
+		task_capable(t, NS_CAP_SETGID));
 }
 
 void unix_address_unnamed(socket_address*address){

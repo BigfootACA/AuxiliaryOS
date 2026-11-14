@@ -21,6 +21,7 @@
 #include"ipcbus-private.h"
 #include<kernel/mm/fault.h>
 #include<kernel/crypt/hwrng.h>
+#include<kernel/ns/capable.h>
 #include<kernel/time/timer.h>
 #include<kernel/sensors/sensor.h>
 #include<kernel/task/task.h>
@@ -72,7 +73,7 @@ static ipcbus_entry*order_next(ipcbus_entry*entry){
 static size_t path_nodes;
 
 /*
- * How many names each user other than root holds, under ipcbus_ns_lock:
+ * How many names each unprivileged user holds, under ipcbus_ns_lock:
  * a fixed table, so a name is counted with nothing allocated under the
  * lock. Anyone may make names by subscribing to ones nobody holds, and
  * would otherwise fill the table for everyone. Each holder counts against
@@ -114,8 +115,9 @@ int ipcbus_name_charge(bool user,const char*path,ipcbus_charge*charge){
 	int r=0;
 	*charge=(ipcbus_charge){0};
 	// the kernel's own, made in whichever task it runs in, are no user's
-	uid=user&&t&&t->mm?t->euid:0;
-	if(!uid)return 0;
+	if (!user || !t || !t->mm || task_capable(t, NS_CAP_SYS_RESOURCE))
+		return 0;
+	uid = t->euid;
 	spinlock_lock(&ipcbus_ns_lock);
 	if(!(slot=maker_slot_locked(uid,true)))r=ENOSPC;
 	else if(slot->count+weight>IPCBUS_ENTRIES_UID_MAX)r=EDQUOT;
@@ -127,7 +129,8 @@ int ipcbus_name_charge(bool user,const char*path,ipcbus_charge*charge){
 
 void ipcbus_name_uncharge(ipcbus_charge*charge){
 	typeof(makers[0])*slot;
-	if(!charge->uid)return;
+	if (!charge->weight)
+		return;
 	spinlock_lock(&ipcbus_ns_lock);
 	if((slot=maker_slot_locked(charge->uid,false))&&!WARN_ON(slot->count<charge->weight))slot->count-=charge->weight;
 	spinlock_unlock(&ipcbus_ns_lock);
@@ -137,7 +140,8 @@ void ipcbus_name_uncharge(ipcbus_charge*charge){
 int ipcbus_charge_grow(ipcbus_charge*charge,uint32_t weight){
 	typeof(makers[0])*slot;
 	int r=0;
-	if(!charge->uid||!weight)return 0;
+	if (!charge->weight || !weight)
+		return 0;
 	spinlock_lock(&ipcbus_ns_lock);
 	// the name it holds keeps the user's slot
 	if(!(slot=maker_slot_locked(charge->uid,false))||slot->count+weight>IPCBUS_ENTRIES_UID_MAX||charge->weight+weight<weight)r=EDQUOT;
@@ -152,7 +156,8 @@ int ipcbus_charge_grow(ipcbus_charge*charge,uint32_t weight){
 
 void ipcbus_charge_shrink(ipcbus_charge*charge,uint32_t weight){
 	typeof(makers[0])*slot;
-	if(!charge->uid||!weight)return;
+	if (!charge->weight || !weight)
+		return;
 	spinlock_lock(&ipcbus_ns_lock);
 	/*
 	 * One taken over uncounted, as a persistent property's value may be,

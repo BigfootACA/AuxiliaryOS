@@ -15,14 +15,18 @@
 #include<kernel/mm/vma.h>
 #include<kernel/mm/numa.h>
 #include<kernel/ns/pid.h>
+#include <kernel/ns/capable.h>
 #include<kernel/soc/cpu.h>
 
-static int target_task(pid_t pid,task**out){
+static int target_task(pid_t pid, task **out, bool may_set)
+{
 	task*current=task_current();
 	if(!out)return EINVAL;
 	*out=pid?task_find_vpid_get(pid):task_get(current);
 	if(!*out)return ESRCH;
-	if((*out)->euid!=current->euid&&current->euid){
+	if (may_set && !task_capable(current, NS_CAP_SYS_NICE) &&
+	    (((*out)->euid != current->euid && (*out)->uid != current->euid) ||
+	     ((*out)->cap_permitted & ~current->cap_permitted))) {
 		task_put(*out);
 		*out=NULL;
 		return EPERM;
@@ -69,7 +73,9 @@ static intn_t sys_sched_setaffinity(
 	size=(unsigned int)size;
 	if(size<affinity_size())return -EINVAL;
 	if((error=get_affinity_mask(mm,user,size,&mask)))return -error;
-	if((error=target_task((pid_t)pid,&target)))return -error;
+	error = target_task((pid_t)pid, &target, true);
+	if (error)
+		return -error;
 	error=sched_task_set_affinity(target,&mask);
 	task_put(target);
 	return error?-error:0;
@@ -88,7 +94,9 @@ static intn_t sys_sched_getaffinity(
 	if(size&(sizeof(unsigned long)-1))return -EINVAL;
 	if(size<affinity_size())return -EINVAL;
 	size=MIN(size,sizeof(mask));
-	if((error=target_task((pid_t)pid,&target)))return -error;
+	error = target_task((pid_t)pid, &target, false);
+	if (error)
+		return -error;
 	error=sched_task_get_affinity(target,&mask);
 	task_put(target);
 	if(error)return -error;

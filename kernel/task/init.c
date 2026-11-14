@@ -203,7 +203,6 @@ task*task_find_start(pid_t pid,uint64_t start_ns){
 
 bool task_may_read(const task*t,uid_t uid){
 	if(!t)return false;
-	if(!uid)return true;
 	return uid==t->uid||uid==t->euid||uid==t->suid;
 }
 

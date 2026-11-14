@@ -14,6 +14,7 @@
 #include<kernel/core/reboot.h>
 #include<kernel/core/sysrq.h>
 #include<kernel/ipc/kobject-bus.h>
+#include<kernel/ns/capable.h>
 #include<kernel/soc/cpu.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/workqueue.h>
@@ -440,6 +441,8 @@ static int system_sysrq(ipcbus_kcall*call,void*data){
 	const char*key=NULL;
 	size_t len=0;
 	(void)data;
+	if (!ipcbus_kcall_capable(call, NS_CAP_SYS_ADMIN))
+		return -EACCES;
 	if(ipcbus_view_type(request)!=IPCBUS_TYPE_MAP||
 	   !(key=ipcbus_view_string(ipcbus_view_get(request,"key"),&len))||len!=1)
 		return -EINVAL;

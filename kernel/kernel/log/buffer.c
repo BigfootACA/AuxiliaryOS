@@ -23,6 +23,7 @@
 #include<errno.h>
 #include<list.h>
 #include<kernel/core/log.h>
+#include <kernel/ns/capable.h>
 #include<value.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/sections.h>
@@ -1483,5 +1484,5 @@ int log_write_record(uint32_t facility,log_level level,
 
 bool log_access_root(void){
 	task*t=task_current();
-	return !t||t->euid==0;
+	return !t || task_capable(t, NS_CAP_SYSLOG);
 }

@@ -13,6 +13,7 @@
 #include<kernel/firmware/table.h>
 #include<kernel/ipc/kobject-bus.h>
 #include<kernel/mm/shmem.h>
+#include<kernel/ns/capable.h>
 #include"fdt-object-private.h"
 
 #define FDT_PATH "/kernel/firmware/fdt"
@@ -117,6 +118,8 @@ static int fdt_snapshot(ipcbus_kcall*call,void*data){
 	firmware_table*table=NULL;
 	int r;
 	(void)data;
+	if (!ipcbus_kcall_capable(call, NS_CAP_SYS_ADMIN))
+		return -EACCES;
 	if(ipcbus_view_type(request)!=IPCBUS_TYPE_MAP)return -EINVAL;
 	const char*property=ipcbus_view_string(ipcbus_view_get(request,"property"),NULL);
 	if(!property)return -EINVAL;

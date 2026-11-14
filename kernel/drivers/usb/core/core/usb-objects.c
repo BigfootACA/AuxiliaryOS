@@ -246,10 +246,16 @@ static void usb_write_optional_string(ipcbus_writer*w,usb_device*udev,
 	else ipcbus_write_string(w,text);
 }
 
+static bool usb_serial_allowed(const ipcbus_kread *read)
+{
+	return !read || read->kernel ||
+		(read->ptrace.effective&(1ULL<<NS_CAP_SYS_ADMIN));
+}
+
 static int usb_object_write_info(ipcbus_writer*w,usb_device*udev,
 	const ipcbus_kread*read){
 	struct usb_device_view view;
-	uid_t uid=read?read->uid:0;
+	bool serial = usb_serial_allowed(read);
 	int r;
 	if((r=usb_object_view(udev,&view)))return r;
 	ipcbus_write_map_begin(w);
@@ -275,7 +281,7 @@ static int usb_object_write_info(ipcbus_writer*w,usb_device*udev,
 	ipcbus_write_key(w,"product");
 	usb_write_optional_string(w,udev,view.descriptor.iProduct,true);
 	ipcbus_write_key(w,"serial");
-	usb_write_optional_string(w,udev,view.descriptor.iSerialNumber,!uid);
+	usb_write_optional_string(w, udev, view.descriptor.iSerialNumber, serial);
 	ipcbus_write_key(w,"interfaces");ipcbus_write_array_begin(w);
 	for(unsigned i=0;i<view.interface_count;i++){
 		struct usb_interface_view*interface=&view.interfaces[i];
@@ -397,7 +403,7 @@ static int usb_object_write_descriptors(ipcbus_writer*w,usb_device*udev,
 	struct usb_device_view view;
 	uint8_t*configurations=NULL,*bos=NULL;
 	size_t configuration_length=0,bos_length=0;
-	uid_t uid=read?read->uid:0;
+	bool serial = usb_serial_allowed(read);
 	int r;
 	if((r=usb_object_view(udev,&view)))return r;
 	r=usb_object_config_snapshot(udev,&configurations,&configuration_length);
@@ -415,7 +421,7 @@ static int usb_object_write_descriptors(ipcbus_writer*w,usb_device*udev,
 	ipcbus_write_int(w,view.descriptor.iManufacturer);
 	ipcbus_write_key(w,"product");ipcbus_write_int(w,view.descriptor.iProduct);
 	ipcbus_write_key(w,"serial");
-	ipcbus_write_int(w,uid?0:view.descriptor.iSerialNumber);
+	ipcbus_write_int(w, serial?view.descriptor.iSerialNumber:0);
 	ipcbus_write_map_end(w);
 	ipcbus_write_map_end(w);
 	ipcbus_write_key(w,"configurations");
@@ -430,7 +436,8 @@ static int usb_object_write_descriptors(ipcbus_writer*w,usb_device*udev,
 		char buffer[USB_STRING_MAX];
 		if(index==view.descriptor.iManufacturer)kind="manufacturer";
 		else if(index==view.descriptor.iProduct)kind="product";
-		else if(index==view.descriptor.iSerialNumber&&!uid)kind="serial";
+		else if (index == view.descriptor.iSerialNumber && serial)
+			kind = "serial";
 		if(!kind||usb_string(udev,(uint8_t)index,buffer,sizeof(buffer)))continue;
 		ipcbus_write_map_begin(w);
 		ipcbus_write_key(w,"index");ipcbus_write_int(w,index);
@@ -484,6 +491,7 @@ static int usb_leaf_snapshot_call(ipcbus_kcall*call,void*priv){
 	uint8_t*configurations=NULL,*bos=NULL;
 	size_t configuration_length=0,bos_length=0;
 	usb_device_descriptor descriptor;
+	bool serial = ipcbus_kcall_capable(call, NS_CAP_SYS_ADMIN);
 	ipcbus_writer w;
 	const void*data;
 	size_t len;
@@ -495,6 +503,8 @@ static int usb_leaf_snapshot_call(ipcbus_kcall*call,void*priv){
 	if(live)descriptor=object->udev->descriptor;
 	spinlock_unlock(&usb_lock);
 	if(!live)return -ENODEV;
+	if (!serial)
+		descriptor.iSerialNumber = 0;
 	if((r=usb_object_config_snapshot(object->udev,&configurations,
 	   &configuration_length)))return -r;
 	if((r=usb_object_bos_snapshot(object->udev,&bos,&bos_length)))goto out;
@@ -504,7 +514,8 @@ static int usb_leaf_snapshot_call(ipcbus_kcall*call,void*priv){
 	usb_blob_append_string(object->udev,0,&blob);
 	usb_blob_append_string(object->udev,descriptor.iManufacturer,&blob);
 	usb_blob_append_string(object->udev,descriptor.iProduct,&blob);
-	if(ipcbus_kcall_capable(call,NS_CAP_SYS_ADMIN))usb_blob_append_string(object->udev,descriptor.iSerialNumber,&blob);
+	if (serial)
+		usb_blob_append_string(object->udev, descriptor.iSerialNumber, &blob);
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_blob(&w,blob.data,blob.length);
 	r=w.error;
@@ -564,6 +575,8 @@ out:
 static int usb_leaf_reset_call(ipcbus_kcall*call,void*priv){
 	struct usb_object*object=priv;
 	int r;
+	if (!ipcbus_kcall_capable(call, NS_CAP_SYS_ADMIN))
+		return -EACCES;
 	if((r=usb_check_empty_request(call)))return -r;
 	if(!usb_object_live(object->udev))return -ENODEV;
 	if(usb_object_reserved(object->udev))return -EBUSY;
@@ -581,6 +594,8 @@ static int usb_leaf_set_configuration_call(ipcbus_kcall*call,void*priv){
 	ipcbus_view request=ipcbus_kcall_request(call);
 	int64_t value;
 	int r;
+	if (!ipcbus_kcall_capable(call, NS_CAP_SYS_ADMIN))
+		return -EACCES;
 	if(!request.at||ipcbus_view_type(request)!=IPCBUS_TYPE_MAP)return -EINVAL;
 	if((r=usb_check_keys(request,keys,ARRAY_SIZE(keys))))return -r;
 	if((r=usb_arg_int(request,"value",0,UINT8_MAX,&value)))return -r;
@@ -833,6 +848,8 @@ static int usb_leaf_claim_interface_call(ipcbus_kcall*call,void*priv){
 	ipcbus_view request=ipcbus_kcall_request(call);
 	int64_t interface;
 	int r;
+	if (!ipcbus_kcall_capable(call, NS_CAP_SYS_ADMIN))
+		return -EACCES;
 	if(!request.at||ipcbus_view_type(request)!=IPCBUS_TYPE_MAP)return -EINVAL;
 	if((r=usb_check_keys(request,keys,ARRAY_SIZE(keys))))return -r;
 	if((r=usb_arg_int(request,"interface",0,UINT8_MAX,&interface)))return -r;
@@ -852,6 +869,8 @@ static int usb_leaf_disconnect_claim_call(ipcbus_kcall*call,void*priv){
 	size_t driver_length=0;
 	int64_t interface;
 	int r;
+	if (!ipcbus_kcall_capable(call, NS_CAP_SYS_ADMIN))
+		return -EACCES;
 	if(!request.at||ipcbus_view_type(request)!=IPCBUS_TYPE_MAP)return -EINVAL;
 	if((r=usb_check_keys(request,keys,ARRAY_SIZE(keys))))return -r;
 	if((r=usb_arg_int(request,"interface",0,UINT8_MAX,&interface)))return -r;
@@ -886,6 +905,8 @@ static int usb_leaf_disconnect_driver_call(ipcbus_kcall*call,void*priv){
 	const void*data;
 	size_t len;
 	int r;
+	if (!ipcbus_kcall_capable(call, NS_CAP_SYS_ADMIN))
+		return -EACCES;
 	if(!request.at||ipcbus_view_type(request)!=IPCBUS_TYPE_MAP)return -EINVAL;
 	if((r=usb_check_keys(request,keys,ARRAY_SIZE(keys))))return -r;
 	if((r=usb_arg_int(request,"interface",0,UINT8_MAX,&number)))return -r;
@@ -922,6 +943,8 @@ static int usb_leaf_connect_driver_call(ipcbus_kcall*call,void*priv){
 	size_t len;
 	bool bound=false;
 	int r;
+	if (!ipcbus_kcall_capable(call, NS_CAP_SYS_ADMIN))
+		return -EACCES;
 	if(!request.at||ipcbus_view_type(request)!=IPCBUS_TYPE_MAP)return -EINVAL;
 	if((r=usb_check_keys(request,keys,ARRAY_SIZE(keys))))return -r;
 	if((r=usb_arg_int(request,"interface",0,UINT8_MAX,&number)))return -r;

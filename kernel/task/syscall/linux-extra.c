@@ -31,6 +31,8 @@
 #include<kernel/task/poll.h>
 #include<kernel/task/ktimer.h>
 #include<kernel/ns/capable.h>
+#include<kernel/security/security.h>
+#include<kernel/security/commoncap.h>
 #include<kernel/soc/cpu.h>
 #include<kernel/mm/page.h>
 #include<kernel/time/timer.h>
@@ -152,6 +154,8 @@ static bool policy_supported(int policy){
 
 static int sched_target_permission(task*t,bool raise_priority){
 	task*cur=task_current();
+	if ((t->cap_permitted & ~cur->cap_permitted) && !task_capable(cur, NS_CAP_SYS_NICE))
+		return EPERM;
 	if(t==cur||t->uid==cur->euid||t->euid==cur->euid)
 		return raise_priority?
 			/* usersns: global; scheduler priority is a host resource. */
@@ -162,6 +166,8 @@ static int sched_target_permission(task*t,bool raise_priority){
 
 static int sched_policy_permission(task*t,uint32_t old_policy,uint32_t policy,bool raise_priority){
 	task*cur=task_current();
+	int error=security_task_setscheduler(t,policy);
+	if(error)return error;
 	if(policy==SCHED_IDLE)return sched_target_permission(t,false);
 	if(old_policy==SCHED_IDLE&&policy!=SCHED_IDLE)
 		/* usersns: global; scheduler policy is a host resource. */
@@ -361,6 +367,7 @@ static intn_t sys_capget(
 	mm_struct*mm=current_mm();
 	task*t=task_current();
 	unsigned int words;
+	uint64_t effective=0,permitted=0,inheritable=0;
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!mm||!t)return -EFAULT;
 	if(!header||!data)return -EFAULT;
@@ -378,12 +385,14 @@ static intn_t sys_capget(
 	if(hdr.pid<0)return -EINVAL;
 	if(hdr.pid&&hdr.pid!=(int32_t)t->pid&&hdr.pid!=(int32_t)t->tgid)
 		return -ESRCH;
-	caps[0].effective=(uint32_t)t->cap_effective;
-	caps[0].permitted=(uint32_t)t->cap_permitted;
-	caps[0].inheritable=(uint32_t)t->cap_inheritable;
-	caps[1].effective=(uint32_t)(t->cap_effective>>32);
-	caps[1].permitted=(uint32_t)(t->cap_permitted>>32);
-	caps[1].inheritable=(uint32_t)(t->cap_inheritable>>32);
+	int error=security_capget(t,&effective,&permitted,&inheritable);
+	if(error)return -error;
+	caps[0].effective=(uint32_t)effective;
+	caps[0].permitted=(uint32_t)permitted;
+	caps[0].inheritable=(uint32_t)inheritable;
+	caps[1].effective=(uint32_t)(effective>>32);
+	caps[1].permitted=(uint32_t)(permitted>>32);
+	caps[1].inheritable=(uint32_t)(inheritable>>32);
 	if(mm_copy_to_user(mm,data,caps,words*sizeof(caps[0])))return -EFAULT;
 	return 0;
 }
@@ -419,20 +428,17 @@ static intn_t sys_capset(
 	permitted=((uint64_t)caps[1].permitted<<32|caps[0].permitted)&NS_CAP_FULL;
 	inheritable=((uint64_t)caps[1].inheritable<<32|
 		caps[0].inheritable)&NS_CAP_FULL;
-	if(inheritable&~(t->cap_inheritable|t->cap_bounding))
-		return -EPERM;
-	if(!(t->cap_effective&(1ULL<<NS_CAP_SETPCAP))&&
-		(inheritable&~(t->cap_inheritable|t->cap_permitted)))return -EPERM;
-	// permitted only narrows, and effective must fit inside the new permitted
-	if(permitted&~t->cap_permitted)return -EPERM;
-	if(effective&~permitted)return -EPERM;
 	sched_lock_acquire();
-	t->cap_permitted=permitted;
-	t->cap_effective=effective;
-	t->cap_inheritable=inheritable;
-	t->cap_ambient&=permitted&inheritable;
+	struct security_cred old=security_cred_read(t),next=old;
+	next.permitted=permitted,next.effective=effective,next.inheritable=inheritable;
+	int error=security_cred_duplicate(&next,&old);
+	if(!error){
+		error=security_capset(&next,&old);
+		if(!error)security_cred_commit(t,&next);
+		else security_cred_abort(&next);
+	}
 	sched_lock_release();
-	return 0;
+	return error?-error:0;
 }
 
 static intn_t sys_personality(

@@ -81,7 +81,8 @@ static int tty_open(file*fo,void*data){
 		own=controlling_port(sid,&hung);
 		if(hung)RET(EIO);
 		if(!own&&(r=pty_open_controlling(fo,sid))!=ENXIO)return r;
-		if(!own&&cur&&cur->mm&&cur->euid)RET(ENXIO);
+		if (!own && cur && cur->mm && !task_capable(cur, NS_CAP_SYS_ADMIN))
+			RET(ENXIO);
 		if(own)port=own;
 	}
 	if(!own)tty_port_ref(port);

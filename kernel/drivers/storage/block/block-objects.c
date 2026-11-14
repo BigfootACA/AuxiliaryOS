@@ -11,6 +11,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/ipc/kobject-bus.h>
 #include<kernel/ipc/uevent.h>
+#include<kernel/ns/capable.h>
 #include<kernel/storage/block-registry.h>
 #include<kernel/task/workqueue.h>
 #include<kernel/time/timer.h>
@@ -353,6 +354,8 @@ static int block_request_instance(
 
 static int block_object_rescan(ipcbus_kcall*call,void*data){
 	block_object*object=data;
+	if (!ipcbus_kcall_capable(call, NS_CAP_SYS_ADMIN))
+		return -EACCES;
 	int r=block_request_instance(call,object,NULL,false);
 	if(r)return r;
 	gendisk*disk=blk_disk_get_by_id(object->id);
@@ -365,6 +368,8 @@ static int block_object_rescan(ipcbus_kcall*call,void*data){
 
 static int block_object_flush(ipcbus_kcall*call,void*data){
 	block_object*object=data;
+	if (!ipcbus_kcall_capable(call, NS_CAP_SYS_ADMIN))
+		return -EACCES;
 	int r=block_request_instance(call,object,NULL,false);
 	if(r)return r;
 	gendisk*disk=blk_disk_get_by_id(object->id);
@@ -377,6 +382,8 @@ static int block_object_flush(ipcbus_kcall*call,void*data){
 static int block_object_set_read_only(ipcbus_kcall*call,void*data){
 	block_object*object=data;
 	ipcbus_view value;
+	if (!ipcbus_kcall_capable(call, NS_CAP_SYS_ADMIN))
+		return -EACCES;
 	int r=block_request_instance(call,object,&value,true);
 	if(r)return r;
 	bool read_only;

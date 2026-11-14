@@ -1251,6 +1251,17 @@ int ipcbus_activate(const char*path,const char*name,int timeout_ms,ipcbus_method
 		}
 		// out of time before asking for what it would not wait for
 		if((now=timer_read_milliseconds())>=deadline){
+			if (!waited && !e->activating) {
+				bool available;
+
+				spinlock_lock(&ipcbus_prefix_lock);
+				available = activator_of_locked(e) != NULL;
+				spinlock_unlock(&ipcbus_prefix_lock);
+				if (!available) {
+					r = ENOENT;
+					break;
+				}
+			}
 			r=ETIMEDOUT;
 			break;
 		}

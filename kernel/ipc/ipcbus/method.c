@@ -20,6 +20,7 @@
  */
 #define TAG "ipcbus"
 #include"ipcbus-private.h"
+#include <kernel/ns/capable.h>
 #include<kernel/task/handoff.h>
 
 static uint64_t call_hash(uint64_t id){

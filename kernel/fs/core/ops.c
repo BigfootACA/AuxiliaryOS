@@ -526,8 +526,6 @@ int file_mknod(
 	if(unlikely(!(drv=file_driver(parent))))RET(EBADF);
 	if(unlikely(file_mount_flags(parent)&MS_RDONLY))RET(EROFS);
 	if(unlikely(!drv->fs_mknod))RET(ENOTSUP);
-	// a device node opens a device, which only root may give anyone
-	if(type!=FILE_SOCKET&&task_current()&&task_current()->euid)RET(EPERM);
 	if((r=security_inode_mknod(parent,name,mode,rdev)))return r;
 	file_create_perm fn;
 	if((r=file_create_begin(parent,0,mode,false,&fn)))return r;

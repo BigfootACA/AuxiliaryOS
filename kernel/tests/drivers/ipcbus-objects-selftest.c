@@ -80,8 +80,15 @@ extern void blk_rescan_test_set_hook(void(*hook)(gendisk*disk,void*private),void
 #include<kernel/tests/ipcbus-wait.h>
 #include<kernel/tests/system-memory.h>
 #include"../../ipc/ipcbus/ipcbus-private.h"
+#include "../../network/ipcbus/network-bus.h"
 #include"../../drivers/base/bus-private.h"
 #include"../../kernel/log/log-private.h"
+
+extern void log_test_fill_records(size_t count,size_t bytes);
+extern void blk_disk_test_set_post_reserve_hook(void(*hook)(gendisk*,void*),void*private);
+extern void blk_disk_test_set_close_hook(void(*hook)(gendisk*,void*),void*private);
+extern void block_objects_test_pause(bool pause);
+
 #include"../../fs/procfs/procfs/procfs-private.h"
 #include"usb-selftest/usb-selftest-private.h"
 extern void task_objects_test_set_mm_hook(void(*hook)(void*),void*priv);
@@ -111,6 +118,10 @@ static bool check(bool good,const char*message){
 }
 
 static int identity_method_ctx_caps(uid_t uid, uint64_t caps, const char *path,
+	const char *name, const void *request, size_t request_len,
+	file *const *files, size_t nfiles, const ipcbus_kread *read,
+	size_t *reply_len);
+static int identity_method_lookup_caps(uid_t uid, uint64_t caps, const char *path,
 	const char *name, const void *request, size_t request_len,
 	file *const *files, size_t nfiles, const ipcbus_kread *read,
 	size_t *reply_len);
@@ -209,6 +220,7 @@ static __attribute__((noinline)) int properties_uid(const char*path,const ipcbus
 	int32_t status=0;
 	perm_cred_current(&cred);
 	cred.uid=read->uid;cred.gid=read->gid;cred.ngroups=read->ngroups;
+	cred.caps=read->uid?0:NS_CAP_FULL;
 	memcpy(cred.groups,read->groups,read->ngroups*sizeof(read->groups[0]));
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
@@ -257,13 +269,29 @@ static void trust_tests(void){
 		mm_struct*saved_mm=self->mm;
 		uid_t saved_euid=self->euid;
 		self->mm=probe_mm;
+		self->euid = 0;
+		self->cap_effective = 0;
+		check(!log_access_root(),
+		      "root without CAP_SYSLOG cannot access the kernel log");
+		ipcbus_charge charge;
+		int charge_result = ipcbus_name_charge(true, "/test/rootcaps-quota", &charge);
+
+		check(!charge_result &&
+			ipcbus_charge_grow(&charge, IPCBUS_ENTRIES_UID_MAX+1) == EDQUOT,
+			"UID zero without CAP_SYS_RESOURCE is charged for IPC names");
+		if (!charge_result)
+			ipcbus_name_uncharge(&charge);
+		self->euid = 1234;
+		self->cap_effective = 1ULL << NS_CAP_SYSLOG;
+		check(log_access_root(),
+		      "non-root CAP_SYSLOG can access the kernel log");
 		self->euid=1234;
 		check(!ipcbus_policy_allows("/kernel/device/late")&&
 			!ipcbus_policy_allows("/kernel/driver/late")&&ipcbus_policy_allows("/kernelx/late"),
 			"userspace cannot squat on reserved names before lazy publication");
 		self->euid=0;
-		check(ipcbus_policy_allows("/kernel/device/root"),
-			"host root may publish where the kernel names objects");
+		check(!ipcbus_policy_allows("/kernel/device/root"),
+			"host root cannot publish under a kernel-reserved name");
 		self->mm=saved_mm;
 		self->euid=saved_euid;
 	}
@@ -294,22 +322,22 @@ static void trust_tests(void){
 			mode==0600,"an unspecified method starts root-only");
 		{
 			size_t response_length=0;
-			check(!identity_method_ctx_caps(0,NS_CAP_FULL,"/kernel/test/ipcbus-trust",
+			check(!identity_method_lookup_caps(0,NS_CAP_FULL,"/kernel/test/ipcbus-trust",
 				"ListPage",NULL,0,NULL,0,NULL,&response_length)&&
-				!identity_method_ctx_caps(0,NS_CAP_FULL,"/kernel/test/ipcbus-trust",
+				!identity_method_lookup_caps(0,NS_CAP_FULL,"/kernel/test/ipcbus-trust",
 					"Snapshot",NULL,0,NULL,0,NULL,&response_length),
 				"full-cap root can look up read methods");
-			check(!identity_method_ctx_caps(1234,0,"/kernel/test/ipcbus-trust",
+			check(!identity_method_lookup_caps(1234,0,"/kernel/test/ipcbus-trust",
 				"ListPage",NULL,0,NULL,0,NULL,&response_length)&&
-				!identity_method_ctx_caps(1234,0,"/kernel/test/ipcbus-trust",
+				!identity_method_lookup_caps(1234,0,"/kernel/test/ipcbus-trust",
 					"Snapshot",NULL,0,NULL,0,NULL,&response_length),
 				"uid 1000 can look up read methods");
-			check(identity_method_ctx_caps(0,0,"/kernel/test/ipcbus-trust","RootAct",
+			check(identity_method_lookup_caps(0,0,"/kernel/test/ipcbus-trust","RootAct",
 				NULL,0,NULL,0,NULL,&response_length)==EACCES&&
-				identity_method_ctx_caps(1234,0,"/kernel/test/ipcbus-trust","RootAct",
+				identity_method_lookup_caps(1234,0,"/kernel/test/ipcbus-trust","RootAct",
 					NULL,0,NULL,0,NULL,&response_length)==EACCES,
 				"root without IPC capability and uid 1000 cannot look up an owner-only method");
-			check(!identity_method_ctx_caps(0,NS_CAP_FULL,"/kernel/test/ipcbus-trust","RootAct",
+			check(!identity_method_lookup_caps(0,NS_CAP_FULL,"/kernel/test/ipcbus-trust","RootAct",
 				NULL,0,NULL,0,NULL,&response_length),
 				"full-cap root can look up an owner-only method");
 		}
@@ -372,9 +400,73 @@ static void trust_tests(void){
 	}
 }
 
+#ifdef CONFIG_MODULES
+static void module_capability_tests(void);
+#endif
+static void backend_capability_tests(void);
+
+static void ipcbus_admin_capability_tests(void)
+{
+	ipcbus_entry *entry = NULL;
+	ipcbus_perm permission = {.uid = 4321, .gid = 4321, .mode = 0600};
+	perm_cred subject = {.uid = 0, .gid = 0, .caps = 1ULL<<NS_CAP_IPC_OWNER};
+	static const uint32_t changes[] = {IPCBUS_PERM_MODE, IPCBUS_PERM_ACL,
+		IPCBUS_PERM_OWNER, IPCBUS_PERM_GROUP};
+	static const char *const messages[] = {
+		"CAP_IPC_OWNER cannot change another owner's mode",
+		"CAP_IPC_OWNER cannot change another owner's ACL",
+		"CAP_IPC_OWNER cannot change another owner's UID",
+		"CAP_IPC_OWNER cannot change another owner's GID",
+	};
+	int r = ipcbus_entry_get(IPCBUS_KIND_PROPERTY, "/test/rootcaps-admin",
+		"Value", true, &entry);
+	if (!check(!r, "create IPC administrative permission fixture"))
+		return;
+	for (size_t index = 0; index < ARRAY_SIZE(changes); index++)
+		check(ipcbus_perm_change(entry, &permission, &subject, changes[index],
+			5678, 5678, 0644, NULL, 0) == EPERM, messages[index]);
+	permission.uid = 4321;
+	subject.uid = 4321;
+	check(ipcbus_perm_change(entry, &permission, &subject, IPCBUS_PERM_OWNER,
+		5678, 4321, 0600, NULL, 0) == EPERM,
+		"an owner with CAP_IPC_OWNER cannot give away an object");
+	ipcbus_entry_put(entry);
+	entry = NULL;
+	r = ipcbus_entry_get(IPCBUS_KIND_METHOD, "/kernel/test/rootcaps",
+		"Reserved", true, &entry);
+	if (!check(!r, "create reserved IPC namespace fixture"))
+		return;
+	subject.caps = NS_CAP_FULL;
+	check(!ipcbus_policy_may_hold(entry, &subject),
+		"no capability may claim a kernel namespace method");
+	check(!ipcbus_policy_may_see(entry, &subject),
+		"no capability bypasses kernel namespace monitoring policy");
+	check(ipcbus_policy_path_allowed(entry->key, true),
+		"kernel callers may access the kernel namespace");
+	ipcbus_entry_put(entry);
+}
+
+static void ipcbus_root_quota_tests(void)
+{
+	ipcbus_pool pool;
+	ipcbus_desc *desc;
+	int r = ipcbus_pool_init(&pool, IPCBUS_POOL_MIN);
+
+	if (!check(!r, "prepare UID zero pool quota fixture"))
+		return;
+	desc = ipcbus_pool_alloc_locked(&pool, IPCBUS_ALIGN);
+	if (check(desc != NULL, "allocate UID zero pool share")) {
+		r = ipcbus_pool_share_locked(&pool, desc, 0);
+		check(!r, "account a UID zero pool share");
+		ipcbus_pool_free_locked(&pool, desc);
+		check(pool.shares[0] == NULL, "release the UID zero pool share");
+	}
+	ipcbus_pool_fini(&pool);
+}
+
 static int ipcbus_trust_selftest(void){
-	ipcbus_perm permission={.uid=2003,.gid=2003,.mode=0600};
-	perm_cred subject={.uid=0,.gid=0};
+	ipcbus_perm permission = { .uid = 2003, .gid = 2003, .mode = 0600 };
+	perm_cred subject = { .uid = 0, .gid = 0 };
 	passed=failed=0;
 	check(!ipcbus_perm_allows_locked(&permission, &subject, PERM_READ),
 	      "root without IPC capability follows object permissions");
@@ -388,7 +480,15 @@ static int ipcbus_trust_selftest(void){
 	      "IPC owner capability bypasses execute permission");
 	check(ipcbus_files_charge(1234,IPCBUS_FILES_UID_MAX+1)==ETOOMANYREFS,
 	      "non-root UIDs are subject to the in-flight descriptor quota");
+	check(ipcbus_files_charge(0, IPCBUS_FILES_UID_MAX+1) == ETOOMANYREFS,
+	      "UID zero does not bypass the in-flight descriptor quota");
+	ipcbus_root_quota_tests();
 	trust_tests();
+	ipcbus_admin_capability_tests();
+#ifdef CONFIG_MODULES
+	module_capability_tests();
+#endif
+	backend_capability_tests();
 	log_info("IPCBUS trust self test done: %u passed, %u failed",passed,failed);
 	return failed?-1:0;
 }
@@ -437,34 +537,17 @@ static void object_device_free(device*dev){
 	if(!dev->bus_registered||!device_unregister(dev))free(dev);
 }
 
-static int identity_method_ctx_caps(uid_t uid,uint64_t caps,const char*path,
-	const char*name,const void*request,size_t request_len,file*const*files,
-	size_t nfiles,const ipcbus_kread*read,size_t*reply_len){
-	perm_cred cred={.uid=uid,.gid=0,.caps=caps};
+static int identity_method_ctx_common(uid_t uid, uint64_t caps, const char *path,
+	const char *name, const void *request, size_t request_len,
+	file *const *files, size_t nfiles, const ipcbus_kread *read,
+	size_t *reply_len, bool check_lookup)
+{
+	perm_cred cred = {.uid = uid, .caps = caps, .gid = 0};
 	ipcbus_method*method=NULL;
 	ipcbus_kcall call;
 	int32_t status=0;
-	int r=ipcbus_call_lookup(path,name,&cred,&method);
-	if(r)return r;
-	call=(ipcbus_kcall){.req=request,.req_len=request_len,.files=files,
-		.nfiles=nfiles,.kreply=reply,.cap=sizeof(reply),.cred=&cred,
-		.read=read};
-	call.who.uid=uid;
-	r=kmethod_invoke(method,&call,&status);
-	ipcbus_method_put(method);
-	if(r)return r;
-	*reply_len=call.reply_len;
-	return status<0?-status:0;
-}
-
-static int identity_method_ctx_as(uid_t uid,const char*path,const char*name,const void*request,
-	size_t request_len,file*const*files,size_t nfiles,const ipcbus_kread*read,size_t*reply_len){
-	perm_cred cred={.uid=uid,.gid=0,.caps=uid?0:NS_CAP_FULL};
 	security_subject_capture(task_current(),&cred.security);
-	ipcbus_method*method=NULL;
-	ipcbus_kcall call;
-	int32_t status=0;
-	int r=ipcbus_call_lookup(path,name,&cred,&method);
+	int r=ipcbus_call_lookup(path,name,check_lookup?&cred:NULL,&method);
 	if(r)return r;
 	call=(ipcbus_kcall){.req=request,.req_len=request_len,.files=files,.nfiles=nfiles,
 		.kreply=reply,.cap=sizeof(reply),.cred=&cred,.read=read};
@@ -473,6 +556,134 @@ static int identity_method_ctx_as(uid_t uid,const char*path,const char*name,cons
 	if(r)return r;
 	*reply_len=call.reply_len;
 	return status<0?-status:0;
+}
+
+static int identity_method_ctx_caps(uid_t uid, uint64_t caps, const char *path,
+	const char *name, const void *request, size_t request_len,
+	file *const *files, size_t nfiles, const ipcbus_kread *read, size_t *reply_len)
+{
+	return identity_method_ctx_common(uid, caps, path, name, request,
+		request_len, files, nfiles, read, reply_len, false);
+}
+
+static int identity_method_lookup_caps(uid_t uid, uint64_t caps, const char *path,
+	const char *name, const void *request, size_t request_len,
+	file *const *files, size_t nfiles, const ipcbus_kread *read, size_t *reply_len)
+{
+	return identity_method_ctx_common(uid, caps, path, name, request,
+		request_len, files, nfiles, read, reply_len, true);
+}
+
+#ifdef CONFIG_MODULES
+static void module_capability_tests(void)
+{
+	ipcbus_writer writer;
+	const void *request;
+	size_t length, response_length;
+	int r;
+
+	ipcbus_writer_init(&writer, NULL, 0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_map_end(&writer);
+	r = ipcbus_writer_finish(&writer, &request, &length);
+	if (check(!r, "encode module capability request")) {
+		check(identity_method_ctx_caps(0, 1ULL<<NS_CAP_IPC_OWNER,
+			"/kernel/modules", "Load", request, length, NULL, 0, NULL,
+			&response_length) == EPERM,
+			"root without CAP_SYS_MODULE cannot load a module");
+		check(identity_method_ctx_caps(0, 1ULL<<NS_CAP_IPC_OWNER,
+			"/kernel/modules", "Remove", request, length, NULL, 0, NULL,
+			&response_length) == EPERM,
+			"root without CAP_SYS_MODULE cannot remove a module");
+		check(identity_method_ctx_caps(1234, 1ULL<<NS_CAP_SYS_MODULE,
+			"/kernel/modules", "Load", request, length, NULL, 0, NULL,
+			&response_length) == EINVAL,
+			"non-root CAP_SYS_MODULE reaches module request validation");
+	}
+	ipcbus_writer_fini(&writer);
+}
+#endif
+
+static void backend_capability_tests(void)
+{
+	static const struct {
+		const char *path, *method, *message;
+	} cases[] = {
+		{"/kernel/cgroup", "Create", "cgroup Create requires CAP_SYS_ADMIN"},
+		{"/kernel/cgroup", "Join", "cgroup Join requires CAP_SYS_ADMIN"},
+		{"/kernel/efi", "Run", "EFI Run requires CAP_SYS_ADMIN"},
+		{"/kernel/uevent", "Trigger", "device Trigger requires CAP_SYS_ADMIN"},
+		{"/kernel/adb", "TcpStart", "ADB TCP requires CAP_SYS_ADMIN"},
+		{"/kernel/network", "Sockets", "socket process details require CAP_SYS_PTRACE"},
+		{"/kernel/network", "LinkCreate", "network link creation requires CAP_NET_ADMIN"},
+		{"/kernel/system", "Sysrq", "system Sysrq requires CAP_SYS_ADMIN"},
+		{"/kernel/firmware/smbios", "Load", "SMBIOS Load requires CAP_SYS_ADMIN"},
+		{"/kernel/firmware/fdt", "Snapshot", "raw FDT requires CAP_SYS_ADMIN"},
+		{"/kernel/firmware/acpi", "ReadTable", "raw ACPI requires CAP_SYS_ADMIN"},
+	};
+	ipcbus_writer writer;
+	const void *request;
+	size_t length, response_length;
+	int r;
+
+	ipcbus_writer_init(&writer, NULL, 0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer, "port"); ipcbus_write_int(&writer, 0);
+	ipcbus_write_key(&writer, "processes"); ipcbus_write_bool(&writer, true);
+	ipcbus_write_map_end(&writer);
+	r = ipcbus_writer_finish(&writer, &request, &length);
+	if (check(!r, "encode backend capability requests")) {
+		for (size_t index = 0; index < ARRAY_SIZE(cases); index++)
+			check(identity_method_ctx_caps(0, 1ULL<<NS_CAP_IPC_OWNER,
+				cases[index].path, cases[index].method, request, length,
+				NULL, 0, NULL, &response_length) == EACCES, cases[index].message);
+		check(identity_method_ctx_caps(1234, 1ULL<<NS_CAP_NET_ADMIN,
+			"/kernel/network", "LinkCreate", request, length, NULL, 0, NULL,
+			&response_length) == EINVAL,
+			"non-root CAP_NET_ADMIN reaches network link validation");
+		check(identity_method_ctx_caps(1234, 1ULL<<NS_CAP_SYS_ADMIN,
+			"/kernel/system", "Sysrq", request, length, NULL, 0, NULL,
+			&response_length) == EINVAL,
+			"non-root CAP_SYS_ADMIN reaches Sysrq validation");
+		check(identity_method_ctx_caps(1234, 1ULL<<NS_CAP_SYS_ADMIN,
+			"/kernel/firmware/fdt", "Snapshot", request, length, NULL, 0, NULL,
+			&response_length) == EINVAL,
+			"non-root CAP_SYS_ADMIN reaches raw FDT validation");
+		check(identity_method_ctx_caps(1234, 1ULL<<NS_CAP_SYS_ADMIN,
+			"/kernel/firmware/acpi", "ReadTable", request, length, NULL, 0, NULL,
+			&response_length) == EINVAL,
+			"non-root CAP_SYS_ADMIN reaches raw ACPI validation");
+		check(identity_method_ctx_caps(1234, 0,
+			"/kernel/numa", "ListPage", request, length, NULL, 0, NULL,
+			&response_length) == 0,
+			"NUMA public inventory is callable without capabilities");
+	}
+	ipcbus_writer_fini(&writer);
+
+	ipcbus_writer_init(&writer, NULL, 0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer, "prefix"); ipcbus_write_string(&writer, "/test/rootcaps-policy");
+	ipcbus_write_key(&writer, "uid"); ipcbus_write_int(&writer, 1234);
+	ipcbus_write_map_end(&writer);
+	r = ipcbus_writer_finish(&writer, &request, &length);
+	if (check(!r, "encode policy capability request")) {
+		check(identity_method_ctx_caps(0, 1ULL<<NS_CAP_IPC_OWNER,
+			"/kernel/ipcbus", "Policy", request, length, NULL, 0, NULL,
+			&response_length) == EPERM,
+			"CAP_IPC_OWNER cannot modify global policy");
+		(void)ipcbus_policy_remove("/test/rootcaps-policy");
+	}
+	ipcbus_writer_fini(&writer);
+}
+
+static int identity_method_ctx_as(uid_t uid, const char *path, const char *name,
+				  const void *request, size_t request_len,
+				  file *const *files, size_t nfiles,
+				  const ipcbus_kread *read, size_t *reply_len)
+{
+	return identity_method_ctx_common(uid, uid ? 0 : NS_CAP_FULL, path, name,
+					request, request_len, files, nfiles,
+					read, reply_len, true);
 }
 
 static int identity_method_files_as(uid_t uid,const char*path,const char*name,const void*request,
@@ -948,6 +1159,9 @@ static void system_sysrq_tests(void){
 		"system SetRebootTimeout needs a deadline and a positive seconds value");
 	check(ipcbus_call_lookup("/kernel/system","SetRebootTimeout",&denied,&method)==EACCES&&!method,
 		"system SetRebootTimeout denies a non-root caller");
+	check(identity_method_ctx_caps(1000, 0, "/kernel/system", "Sysrq", NULL, 0,
+		NULL, 0, NULL, &rlen) == EACCES,
+		"system Sysrq denies a caller without CAP_SYS_ADMIN");
 	check(!kern_sysrq_proc_write("x",1,&done)&&done==1&&mock.count==1,
 		"proc sysrq preserves Linux unknown-key success without dispatch");
 	check(!kern_sysrq_proc_write("_bc",3,&done)&&done==3&&mock.count==3&&
@@ -1255,6 +1469,20 @@ static void device_identity_tests(void){
 	check(!property_int("/kernel/device","Generation",&device_root_after)&&
 		device_root_after>device_root_before&&!property_int("/kernel/driver","Generation",&driver_root_after)&&
 		driver_root_after>driver_root_before,"root generations track registry changes");
+	{
+		static const char *const methods[] = {"Bind", "Unbind", "Reprobe"};
+		static const char *const messages[] = {
+			"device Bind requires CAP_SYS_ADMIN",
+			"device Unbind requires CAP_SYS_ADMIN",
+			"device Reprobe requires CAP_SYS_ADMIN",
+		};
+		size_t response_length;
+
+		for (size_t index = 0; index < ARRAY_SIZE(methods); index++)
+			check(identity_method_ctx_caps(0, 1ULL<<NS_CAP_IPC_OWNER,
+				child_path, methods[index], NULL, 0, NULL, 0, NULL,
+				&response_length) == EACCES, messages[index]);
+	}
 out:
 	object_device_free(duplicate);
 	object_device_free(downstream);
@@ -1371,6 +1599,9 @@ static void block_object_tests(void){
 		"devices.Blocks follows the authoritative block generation");
 	size_t len=0;
 	char path[64]="/kernel/block/ipcbus-block";
+	check(identity_method_ctx_caps(0, 1ULL<<NS_CAP_IPC_OWNER, path, "Rescan",
+		NULL, 0, NULL, 0, NULL, &rlen) == EACCES,
+		"block Rescan requires CAP_SYS_ADMIN");
 	check(!ipcbus_kproperty_get(path,"Info",value,sizeof(value),&len,NULL)&&
 		view_is_string(ipcbus_view_get(ipcbus_view_root(value,len,NULL),"name"),"ipcbus-block"),
 		"block leaf Info is a typed inventory record");
@@ -1738,11 +1969,11 @@ static void boot_object_tests(void){
 		"boot capabilities declare the public projection keys");
 }
 
-static int mount_method_status(
-	const char*name,const void*request,size_t request_len,uint32_t uid
-){
+static int mount_method_status(const char *name, const void *request,
+			       size_t request_len, uint32_t uid, uint64_t caps)
+{
 	ipcbus_method*m=NULL;
-	perm_cred cred={.uid=uid};
+	perm_cred cred={.uid=uid,.caps=caps};
 	security_subject_capture(task_current(),&cred.security);
 	int32_t status=0;
 	task*t=task_current();
@@ -1807,18 +2038,31 @@ static void mount_object_tests(void){
 	ipcbus_write_key(&w,"pid");ipcbus_write_int(&w,self->pid);
 	ipcbus_write_key(&w,"start_ns");ipcbus_write_int(&w,task_start_ns(self)+1);
 	ipcbus_write_map_end(&w);
-	check(!ipcbus_writer_finish(&w,&data,&len)&&
-		mount_method_status("ForTask",data,len,0)==ESRCH,
-		"ForTask rejects a stale task start identity");
+	check(!ipcbus_writer_finish(&w, &data, &len) &&
+		      mount_method_status("ForTask", data, len, 0,
+					  NS_CAP_FULL) == ESRCH,
+	      "ForTask rejects a stale task start identity");
 	ipcbus_writer_fini(&w);
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
 	ipcbus_write_key(&w,"pid");ipcbus_write_int(&w,self->pid);
 	ipcbus_write_key(&w,"start_ns");ipcbus_write_int(&w,task_start_ns(self));
 	ipcbus_write_map_end(&w);
-	check(!ipcbus_writer_finish(&w,&data,&len)&&
-		mount_method_status("ForTask",data,len,1234)==EACCES,
-		"ForTask requires TaskRead of the selected task");
+	check(!ipcbus_writer_finish(&w, &data, &len) &&
+		      mount_method_status("ForTask", data, len, 1234, 0) ==
+			      EACCES,
+	      "ForTask requires TaskRead of the selected task");
+	uid_t saved_uid = self->uid, saved_euid = self->euid,
+	      saved_suid = self->suid;
+	self->uid = self->euid = self->suid = 4321;
+	check(mount_method_status("ForTask", data, len, 0, 0) == EACCES,
+	      "root without CAP_SYS_PTRACE cannot inspect another user's mount namespace");
+	check(!mount_method_status("ForTask", data, len, 1234,
+				   1ULL << NS_CAP_SYS_PTRACE),
+	      "non-root CAP_SYS_PTRACE can inspect another user's mount namespace");
+	self->uid = saved_uid;
+	self->euid = saved_euid;
+	self->suid = saved_suid;
 	ipcbus_writer_fini(&w);
 	check(!object_property(path,"Entries",&view)&&
 		ipcbus_view_int(ipcbus_view_get(view,"generation"),&generation)&&
@@ -1954,7 +2198,8 @@ static int property_read_as(const char*path,const char*name,
 	const ipcbus_kread*read,ipcbus_view*out,size_t out_size){
 	ipcbus_property*prop=NULL;
 	ipcbus_pvalue*value=NULL;
-	perm_cred cred={.uid=read->uid,.gid=read->gid,.bus=read->bus};
+	perm_cred cred={.uid=read->uid,.gid=read->gid,.bus=read->bus,
+		.caps=read->uid?0:NS_CAP_FULL};
 	security_subject_capture(task_current(),&cred.security);
 	int r=ipcbus_property_lookup(path,name,&cred,PERM_READ,&prop,NULL);
 	if(r)return r;
@@ -2782,6 +3027,22 @@ static void log_object_tests(void){
 	size_t len;
 	int32_t status=0;
 	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_map_end(&w);
+	if (!ipcbus_writer_finish(&w, &data, &len)) {
+		size_t result_len;
+
+		check(identity_method_ctx_caps(0, 0, "/kernel/log", "Read",
+					       data, len, NULL, 0, NULL,
+					       &result_len) == EACCES,
+		      "root without CAP_SYSLOG cannot read the log object");
+		check(!identity_method_ctx_caps(
+			      1234, 1ULL << NS_CAP_SYSLOG, "/kernel/log",
+			      "Read", data, len, NULL, 0, NULL, &result_len),
+		      "non-root CAP_SYSLOG can read the log object");
+	}
+	ipcbus_writer_fini(&w);
+	ipcbus_writer_init(&w, NULL, 0);
 	ipcbus_write_int(&w,LOG_DEBUG);
 	int r=ipcbus_writer_finish(&w,&data,&len);
 	if(!r)r=ipcbus_kproperty_write("/kernel/log","Level",data,len,0,&status);
@@ -2867,11 +3128,14 @@ static void log_object_tests(void){
 	if(one){
 		task*self=task_current();
 		uid_t saved=self->euid;
+		uint64_t saved_caps = self->cap_effective;
 		self->euid=4321;
+		self->cap_effective = 0;
 		size_t denied=0;
 		check(file_read(one,stream_one,sizeof(stream_one),&denied)==EACCES,
 			"a Follow session rechecks its caller after credentials change");
 		self->euid=saved;
+		self->cap_effective = saved_caps;
 	}
 	if(one)file_unref(one);
 	if(two)file_unref(two);
@@ -3400,10 +3664,10 @@ static void smbios_object_tests(void){
 	ipcbus_writer_fini(&w);
 	check(r==EAGAIN,"SMBIOS Snapshot rejects a stale generation");
 	unsigned mode=0;
-	check(!list_mode(path,"Load",IPCBUS_OBJ_METHOD,&mode)&&mode==0700&&
-		!list_mode(path,"LoadSnapshot",IPCBUS_OBJ_METHOD,&mode)&&mode==0700&&
+	check(!list_mode(path, "Load", IPCBUS_OBJ_METHOD, &mode) && mode == 0700 &&
+		!list_mode(path, "LoadSnapshot", IPCBUS_OBJ_METHOD, &mode) && mode == 0700 &&
 		!list_mode(path,"Snapshot",IPCBUS_OBJ_METHOD,&mode)&&mode==0500,
-		"SMBIOS loading and bulk reads keep restricted modes");
+		"SMBIOS loading and bulk reads retain private lookup modes");
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
 	ipcbus_write_key(&w,"path");ipcbus_write_string(&w,"/missing");
@@ -3544,7 +3808,6 @@ static void kexec_object_tests(void){
 	int r=ipcbus_writer_finish(&w,&data,&length);
 	if(!r)r=identity_method_ctx_as(1234,"/bus","Properties",data,length,
 		NULL,0,&read,&reply_length);
-	ipcbus_writer_fini(&w);
 	if(!r){
 		ipcbus_view properties=ipcbus_view_root(reply,reply_length,NULL);
 		ipcbus_view restricted=ipcbus_view_get(properties,"Image");
@@ -3552,6 +3815,27 @@ static void kexec_object_tests(void){
 			ipcbus_view_is_null(ipcbus_view_get(restricted,"entry")),
 			"a non-root caller sees the kexec image identity without its entry");
 	}
+	read.uid = 0;
+	read.ptrace.valid = true;
+	r = identity_method_ctx_as(0, "/bus", "Properties", data, length, NULL,
+				   0, &read, &reply_length);
+	check(!r && ipcbus_view_is_null(ipcbus_view_get(
+			    ipcbus_view_get(
+				    ipcbus_view_root(reply, reply_length, NULL),
+				    "Image"),
+			    "entry")),
+	      "root without CAP_SYS_ADMIN cannot see the kexec entry address");
+	read.uid = 1234;
+	read.ptrace.effective = 1ULL << NS_CAP_SYS_ADMIN;
+	r = identity_method_ctx_as(1234, "/bus", "Properties", data, length,
+				   NULL, 0, &read, &reply_length);
+	check(!r && ipcbus_view_type(ipcbus_view_get(
+			    ipcbus_view_get(
+				    ipcbus_view_root(reply, reply_length, NULL),
+				    "Image"),
+			    "entry")) == IPCBUS_TYPE_BLOB,
+	      "non-root CAP_SYS_ADMIN can see the kexec entry address");
+	ipcbus_writer_fini(&w);
 	kexec_linux_test_clear();
 	check(!object_property(path,"Loaded",&loaded)&&ipcbus_view_bool(loaded,&value)&&!value&&
 		!sysfs_text("/sys/kernel/kexec_loaded",text,sizeof(text))&&!strcmp(text,"0\n"),
@@ -4197,8 +4481,8 @@ static void gpio_object_tests(void){
 			"GPIO Close rejects a stale instance");
 	}
 	{
-		perm_cred mine={.uid=0,.bus=((ipcbus_conn*)conn)->id};
-		perm_cred theirs={.uid=0,.bus=((ipcbus_conn*)other)->id};
+		perm_cred mine={.uid=0,.bus=((ipcbus_conn*)conn)->id,.caps=NS_CAP_FULL};
+		perm_cred theirs={.uid=0,.bus=((ipcbus_conn*)other)->id,.caps=NS_CAP_FULL};
 		security_subject_capture(task_current(),&mine.security);
 		security_subject_capture(task_current(),&theirs.security);
 		check(!ipcbus_property_lookup(second,"Values",&mine,PERM_READ,
@@ -7964,6 +8248,16 @@ static void ipcbus_mtd_object_tests(void){
 		"a fresh MTD has no partitions");
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w, "mode"); ipcbus_write_string(&w, "invalid");
+	ipcbus_write_map_end(&w);
+	r = ipcbus_writer_finish(&w, &data, &len);
+	if (check(!r, "encode MTD capability request"))
+		check(identity_method_ctx_caps(0, 1ULL<<NS_CAP_IPC_OWNER, path,
+			"Open", data, len, NULL, 0, NULL, &flags_len) == EACCES,
+			"raw MTD Open requires CAP_SYS_ADMIN");
+	ipcbus_writer_fini(&w);
+	ipcbus_writer_init(&w, NULL, 0);
+	ipcbus_write_map_begin(&w);
 	ipcbus_write_key(&w,"read_only");ipcbus_write_bool(&w,false);
 	ipcbus_write_map_end(&w);
 	check(!loop_object_finish(&w,&data,&len)&&
@@ -8497,6 +8791,17 @@ static void ipcbus_usb_object_tests(void){
 	   udev&&udev->registered,"enumerate the synthetic USB device"))goto out;
 	if(!check(udev->model_id&&!usb_object_path(udev,path,sizeof(path)),
 	   "assign a stable USB device model ID and object path"))goto out;
+
+	{
+		static const char *const methods[] = {"Reset", "SetConfiguration",
+			"ClaimInterface", "DisconnectClaim", "DisconnectDriver", "ConnectDriver"};
+		size_t response_length;
+
+		for (size_t index = 0; index < ARRAY_SIZE(methods); index++)
+			check(identity_method_ctx_caps(0, 1ULL<<NS_CAP_IPC_OWNER,
+				path, methods[index], NULL, 0, NULL, 0, NULL, &response_length) == EACCES,
+				"USB control requires CAP_SYS_ADMIN");
+	}
 	check(usb_object_binds==1,"bind the interface driver before publication");
 	check(!loop_object_get(path,"Info",&info)&&
 		ipcbus_view_int(ipcbus_view_get(info,"vendor_id"),&number)&&number==0x1234&&

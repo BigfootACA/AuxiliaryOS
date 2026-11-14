@@ -1350,9 +1350,10 @@ static int virt_bus_create(ipcbus_kcall*call,void*priv){
 	virt_bus_vm*vm=NULL;
 	int r;
 	(void)priv;
+	if (!ipcbus_kcall_capable(call, NS_CAP_SYS_ADMIN))
+		return -EACCES;
 	if((r=request_keys(request,keys,3)))return -r;
 	ipcbus_kcall_creds(call,&uid,&gid);
-	if(!ipcbus_kcall_capable(call,NS_CAP_SYS_ADMIN))return -EACCES;
 	if((r=request_int(request,"version",&version)))return -r;
 	if((r=request_int(request,"platform-generation",&since)))return -r;
 	if((r=request_string(request,"name",&name,&name_len)))return -r;

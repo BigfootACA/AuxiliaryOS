@@ -1,6 +1,7 @@
 #include"procfs-private.h"
 #include<kernel/ns/nsfs.h>
 #include<kernel/ns/time.h>
+#include <kernel/ns/capable.h>
 #include<kernel/mm/vma.h>
 #include<kernel/core/sysrq.h>
 #include<kernel/security/security.h>
@@ -527,7 +528,8 @@ static int write_timens_offsets(proc_node*n,const void*buffer,size_t count,size_
 	const char*p;
 	int parsed,offsets=0;
 	if(!n||!buffer||!done||count>=PAGE_SIZE)RET(EINVAL);
-	if(!cur||cur->euid)RET(EPERM);
+	if (!cur || !task_capable(cur, NS_CAP_SYS_TIME))
+		RET(EPERM);
 	if(!(text=malloc(count+1)))RET(ENOMEM);
 	memcpy(text,buffer,count),text[count]=0;
 	p=text;
@@ -557,7 +559,10 @@ static int write_timens_offsets(proc_node*n,const void*buffer,size_t count,size_
 		parsed=ENOENT;
 		goto out;
 	}
-	parsed=time_ns_set_offsets(ns,m,b);
+	if (!ns_capable(&ns->ns, NS_CAP_SYS_TIME))
+		parsed = EPERM;
+	else
+		parsed = time_ns_set_offsets(ns, m, b);
 	ns_put(&ns->ns);
 	if(!parsed)*done=count;
 out:

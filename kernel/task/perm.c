@@ -36,7 +36,12 @@ void perm_cred_task(perm_cred*cred,const task*t){
 }
 
 void perm_cred_current(perm_cred*cred){
-	perm_cred_task(cred,task_current());
+	task*t=task_current();
+	if(t&&t->perm_override){
+		*cred=*t->perm_override;
+		return;
+	}
+	perm_cred_task(cred,t);
 }
 
 bool perm_cred_in_group(const perm_cred*cred,uint32_t gid){
@@ -50,9 +55,8 @@ static int granted(uint32_t perm,uint32_t mask,uint32_t want){
 	return (perm&mask&want)==want?0:EACCES;
 }
 
-int perm_check(const perm_cred*cred,uint32_t uid,uint32_t gid,uint32_t mode,const perm_acl*acl,uint32_t want){
+int perm_check_dac(const perm_cred*cred,uint32_t uid,uint32_t gid,uint32_t mode,const perm_acl*acl,uint32_t want){
 	uint32_t mask=(mode>>3)&ACL_PERMS;
-	bool run=(want&(PERM_RUN|PERM_EXEC))==(PERM_RUN|PERM_EXEC);
 	bool member=false;
 	int r;
 	want&=ACL_PERMS;
@@ -83,10 +87,24 @@ int perm_check(const perm_cred*cred,uint32_t uid,uint32_t gid,uint32_t mode,cons
 	}else if(perm_cred_in_group(cred,gid))r=granted(mode>>3,ACL_PERMS,want);
 	else r=granted(mode,ACL_PERMS,want);
 decided:
-	if(!r)return 0;
-	if(perm_capable(cred,NS_CAP_DAC_OVERRIDE)&&(!run||(mode&0111)))return 0;
-	if(perm_capable(cred,NS_CAP_DAC_READ_SEARCH)&&!run&&!(want&PERM_WRITE))return 0;
 	return r;
+}
+
+int perm_check(const perm_cred *cred, uint32_t uid, uint32_t gid, uint32_t mode,
+	       const perm_acl *acl, uint32_t want)
+{
+	int result = perm_check_dac(cred, uid, gid, mode, acl, want);
+
+	if (!result)
+		return 0;
+	if ((cred->caps & (1ULL << NS_CAP_DAC_READ_SEARCH)) &&
+	    !(want & PERM_WRITE) &&
+	    (!(want & PERM_EXEC) || (want & PERM_DIRECTORY)))
+		return 0;
+	if ((cred->caps & (1ULL << NS_CAP_DAC_OVERRIDE)) &&
+	    (!(want & PERM_EXEC) || (want & PERM_DIRECTORY) || (mode & 0111)))
+		return 0;
+	return result;
 }
 
 bool perm_is_owner(const perm_cred*cred,uint32_t uid){

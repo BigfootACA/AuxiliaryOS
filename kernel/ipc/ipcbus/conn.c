@@ -11,25 +11,29 @@
 #define TAG "ipcbus"
 #include"ipcbus-private.h"
 #include<kernel/task/handoff.h>
+#include<kernel/ns/capable.h>
 
 unsigned ipcbus_alive_conns;
 static uint64_t last_id;
 
 /*
- * The pinned pool bytes each user other than root holds, as a bus pins up
+ * The pinned pool bytes each unprivileged user holds, as a bus pins up
  * to 4 MiB of contiguous memory nothing else counts: a user opening a
  * thousand would hold gigabytes. A small fixed table, as the names' is.
  */
 static spinlock pool_charge_lock=spinlock_initiator;
 static struct{uint32_t uid;uint64_t bytes;}pool_charges[IPCBUS_ENTRY_USERS];
 
-// size more pinned by the current task's user: 0 with *uid whom to give it back to, 0 for root, or EDQUOT
-static int pool_charge(uint32_t size,uint32_t*uid){
+// charge pinned bytes to the current task's user
+static int pool_charge(uint32_t size, uint32_t *uid, bool *charged)
+{
 	task*t=task_current();
 	typeof(pool_charges[0])*slot=NULL,*free_slot=NULL;
 	int r=0;
 	*uid=t&&t->mm?t->euid:0;
-	if(!*uid)return 0;
+	*charged = false;
+	if (!t || !t->mm || task_capable(t, NS_CAP_SYS_RESOURCE))
+		return 0;
 	spinlock_lock(&pool_charge_lock);
 	for(size_t i=0;i<IPCBUS_ENTRY_USERS&&!slot;i++){
 		if(pool_charges[i].bytes&&pool_charges[i].uid==*uid)slot=&pool_charges[i];
@@ -38,14 +42,18 @@ static int pool_charge(uint32_t size,uint32_t*uid){
 	if(!slot&&(slot=free_slot))slot->uid=*uid;
 	if(!slot)r=ENOSPC;
 	else if(slot->bytes+size>IPCBUS_POOL_UID_MAX)r=EDQUOT;
-	else slot->bytes+=size;
+	else {
+		slot->bytes += size;
+		*charged = true;
+	}
 	spinlock_unlock(&pool_charge_lock);
 	if(r)*uid=0;
 	return r;
 }
 
 static void pool_uncharge(uint32_t uid,uint32_t size){
-	if(!uid)return;
+	if (!size)
+		return;
 	spinlock_lock(&pool_charge_lock);
 	for(size_t i=0;i<IPCBUS_ENTRY_USERS;i++)if(pool_charges[i].bytes&&pool_charges[i].uid==uid){
 		if(!WARN_ON(pool_charges[i].bytes<size))pool_charges[i].bytes-=size;
@@ -57,6 +65,7 @@ static void pool_uncharge(uint32_t uid,uint32_t size){
 ipcbus_conn*ipcbus_conn_new(uint32_t pool_size,bool kernel,int*error){
 	ipcbus_conn*conn;
 	task*t=task_current();
+	bool charged = false;
 	int r;
 	if(!(conn=zalloc(sizeof(*conn)))){
 		*error=ENOMEM;
@@ -64,12 +73,15 @@ ipcbus_conn*ipcbus_conn_new(uint32_t pool_size,bool kernel,int*error){
 	}
 	// counted before it is pinned, against whoever opens it, the kernel's own not
 	conn->pool_charged=pool_size?:IPCBUS_POOL_DEFAULT;
-	if(!kernel&&(r=pool_charge(conn->pool_charged,&conn->pool_uid))){
+	r = kernel ? 0 : pool_charge(conn->pool_charged, &conn->pool_uid, &charged);
+	if (r) {
 		free(conn);
 		*error=r;
 		return NULL;
 	}
 	if(!kernel&&t)conn->pool_gid=t->egid;
+	if (!charged)
+		conn->pool_charged = 0;
 	// the table never grows, so give it room for a busy server up front
 	if((r=ipcbus_pool_init(&conn->pool,pool_size))||(r=hashmap_init(&conn->calls,64))){
 		ipcbus_pool_fini(&conn->pool);
@@ -217,14 +229,17 @@ int ipcbus_conn_reserve_locked(ipcbus_conn*conn,const ipcbus_msg*msg,ipcbus_desc
 	if(!size||size>conn->pool.size/2)return EMSGSIZE;
 	if(!(d=ipcbus_pool_alloc_locked(&conn->pool,size)))return ENOBUFS;
 	/*
-	 * A call from another user than the server's, root's aside, takes no
+	 * A call from another user than the server's takes no
 	 * more than its share: one caller sending faster than its server reads
 	 * would else leave every other caller ENOBUFS.
 	 */
-	if((msg->type==IPCBUS_MSG_CALL||msg->type==IPCBUS_MSG_SET)&&!conn->kernel&&msg->who.uid&&msg->who.uid!=conn->pool_uid&&
-		(r=ipcbus_pool_share_locked(&conn->pool,d,msg->who.uid))){
-		ipcbus_pool_free_locked(&conn->pool,d);
-		return r;
+	if ((msg->type == IPCBUS_MSG_CALL || msg->type == IPCBUS_MSG_SET) &&
+	    !conn->kernel && msg->who.pid > 0 && msg->who.uid != conn->pool_uid) {
+		r = ipcbus_pool_share_locked(&conn->pool, d, msg->who.uid);
+		if (r) {
+			ipcbus_pool_free_locked(&conn->pool, d);
+			return r;
+		}
 	}
 	if(conn->fair_calls&&msg->who.tgid>0&&(msg->type==IPCBUS_MSG_CALL||msg->type==IPCBUS_MSG_SET)&&
 		(r=ipcbus_pool_process_locked(&conn->pool,d,msg->who.tgid))){

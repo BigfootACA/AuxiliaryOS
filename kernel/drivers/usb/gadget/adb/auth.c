@@ -230,6 +230,8 @@ static int adb_auth_pending(ipcbus_kcall *call, void *priv)
 	size_t length;
 	int r;
 
+	if (!ipcbus_kcall_capable(call, NS_CAP_SYS_ADMIN))
+		return -EACCES;
 	flags = spinlock_lock_irqsave(&state->tx_lock);
 	expired = state->auth_id && now >= state->auth_deadline;
 	if (expired) {

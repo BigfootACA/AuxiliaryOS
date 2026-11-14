@@ -116,14 +116,7 @@ static bool integer(ipcbus_view request,const char*key,uint64_t fallback,uint64_
 }
 
 static int check_request(ipcbus_kcall*call){
-	ipcbus_kread read;
-	ipcbus_kcall_read(call,&read);
-	if(read.uid&&read.gid!=AUX_EFI_EXEC_GID){
-		bool member=false;
-		for(uint32_t i=0;i<read.ngroups;i++)
-			if(read.groups[i]==AUX_EFI_EXEC_GID){member=true;break;}
-		if(!member)return EACCES;
-	}
+	if(!ipcbus_kcall_capable(call,NS_CAP_SYS_ADMIN))return EACCES;
 	return ipcbus_view_type(ipcbus_kcall_request(call))==IPCBUS_TYPE_MAP?0:EINVAL;
 }
 

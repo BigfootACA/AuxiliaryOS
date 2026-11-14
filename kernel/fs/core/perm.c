@@ -60,7 +60,7 @@ int file_permission_cred(file*fo,const perm_cred*cred,uint32_t want){
 	if((r=security_inode_ensure(fo)))return r;
 	if((r=security_inode_permission(fo,cred,want)))return r;
 	// a folder is searched, never run
-	if(fo->type==FILE_FOLDER)want&=~PERM_RUN;
+	if(fo->type==FILE_FOLDER)want=(want&~PERM_RUN)|PERM_DIRECTORY;
 	else if(want&PERM_EXEC)want|=PERM_RUN;
 	if((drv=file_driver(fo))&&drv->fs_permission)return drv->fs_permission(fo,cred,want);
 	want&=~(PERM_ACCESS|PERM_CHDIR);

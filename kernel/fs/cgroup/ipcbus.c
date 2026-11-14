@@ -97,7 +97,9 @@ static int cgroup_create(ipcbus_kcall*call,void*priv){
 	char path[CGROUP_PATH_MAX];
 	int r;
 	(void)priv;
-	if((r=cgroup_root_only(call)))return r;
+	r = cgroup_root_only(call);
+	if (r)
+		return -r;
 	if(!name||!name[0])return EINVAL;
 	if(!(parent_cg=cgroup_lookup(parent?:"/")))return ENOENT;
 	r=cgroup_mkdir(parent_cg,name,&cg);
@@ -117,6 +119,9 @@ static int cgroup_join(ipcbus_kcall*call,void*priv){
 	cgroup*cg;
 	int r;
 	(void)priv;
+	r = cgroup_root_only(call);
+	if (r)
+		return -r;
 	if(ipcbus_view_get(request,"pid").at&&
 	   !ipcbus_view_int(ipcbus_view_get(request,"pid"),&pid))
 		return EINVAL;
@@ -135,7 +140,9 @@ static int cgroup_signal_call(ipcbus_kcall*call,void*priv){
 	cgroup*cg;
 	int r;
 	(void)priv;
-	if((r=cgroup_root_only(call)))return r;
+	r = cgroup_root_only(call);
+	if (r)
+		return -r;
 	if(!ipcbus_view_int(ipcbus_view_get(request,"signal"),&signal)||
 	   signal<1||signal>=NSIG)return EINVAL;
 	if(!(cg=cgroup_lookup(path)))return ENOENT;
@@ -155,7 +162,9 @@ static int cgroup_state(ipcbus_kcall*call,void*priv){
 	size_t tasks;
 	int r;
 	(void)priv;
-	if((r=cgroup_root_only(call)))return r;
+	r = cgroup_root_only(call);
+	if (r)
+		return -r;
 	if(!(cg=cgroup_lookup(path)))return ENOENT;
 	spinlock_lock(&cgroup_lock);
 	populated=!!cg->populated;
@@ -181,7 +190,9 @@ static int cgroup_remove(ipcbus_kcall*call,void*priv){
 	cgroup*cg;
 	int r;
 	(void)priv;
-	if((r=cgroup_root_only(call)))return r;
+	r = cgroup_root_only(call);
+	if (r)
+		return -r;
 	if(!(cg=cgroup_lookup(path)))return ENOENT;
 	r=cgroup_rmdir(cg);
 	cgroup_put(cg);

@@ -9,6 +9,7 @@
 #include<kernel/core/log.h>
 #include<kernel/core/initdata.h>
 #include<kernel/ipc/kobject-bus.h>
+#include <kernel/ns/capable.h>
 
 #define KEXEC_PATH "/kernel/kexec"
 
@@ -49,14 +50,17 @@ static int kexec_image_read(ipcbus_writer*w,const ipcbus_kread*read,void*data,un
 	(void)data;
 	(void)id;
 	kexec_linux_status_get(&status);
-	bool root=!read||read->kernel||!read->uid;
+	bool allowed = !read || read->kernel ||
+		       (read->ptrace.valid &&
+			(read->ptrace.effective & (1ULL << NS_CAP_SYS_ADMIN)));
 	ipcbus_write_map_begin(w);
 	ipcbus_write_key(w,"generation");ipcbus_write_int(w,status.generation);
 	ipcbus_write_key(w,"arch");
 	if(status.arch)ipcbus_write_string(w,status.arch);
 	else ipcbus_write_null(w);
 	ipcbus_write_key(w,"entry");
-	if(root&&status.entry_valid)ipcbus_write_blob(w,&status.entry,sizeof(status.entry));
+	if (allowed && status.entry_valid)
+		ipcbus_write_blob(w, &status.entry, sizeof(status.entry));
 	else ipcbus_write_null(w);
 	ipcbus_write_map_end(w);
 	return 0;

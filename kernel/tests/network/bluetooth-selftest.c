@@ -8,7 +8,9 @@
 #include<kernel/bluetooth/smp.h>
 #include<kernel/core/log.h>
 #include<kernel/ipc/ipcbus.h>
+#include<kernel/ns/capable.h>
 #include<kernel/tests/selftest.h>
+#include"../../ipc/ipcbus/ipcbus-private.h"
 
 static unsigned passed,failed,controls;
 
@@ -236,6 +238,42 @@ static int bluetooth_selftest(void){
 	int r;
 	passed=failed=0;
 	if(!check(hdev!=NULL,"register a virtual HCI controller"))return EIO;
+
+	{
+		static const char *const methods[] = {"SetPowered", "Connect"};
+		perm_cred cred = {.uid = 0, .caps = 1ULL<<NS_CAP_IPC_OWNER};
+
+		for (size_t index = 0; index < ARRAY_SIZE(methods); index++) {
+			ipcbus_method *method = NULL;
+			int result = ipcbus_call_lookup(hdev->path, methods[index], &cred, &method);
+
+			if (!result) {
+				ipcbus_kcall call = {.cred =  &cred};
+				int32_t status = 0;
+
+				result = ipcbus_kmethod_invoke(method, &call, &status);
+				ipcbus_method_put(method);
+				if (!result)
+					result = status < 0 ?  -status:0;
+			}
+			check(result == EACCES, "Bluetooth control requires CAP_NET_ADMIN");
+		}
+		cred.uid = 1234;
+		cred.caps = 1ULL<<NS_CAP_NET_ADMIN;
+		ipcbus_method *method = NULL;
+		int result = ipcbus_call_lookup(hdev->path, "SetPowered", NULL, &method);
+
+		if (!result) {
+			ipcbus_kcall call = {.cred =  &cred};
+			int32_t status = 0;
+
+			result = ipcbus_kmethod_invoke(method, &call, &status);
+			ipcbus_method_put(method);
+			if (!result)
+				result = status < 0 ?  -status:0;
+		}
+		check(result == EINVAL, "non-root CAP_NET_ADMIN reaches Bluetooth validation");
+	}
 	strlcpy(parent.id,"bluetooth-selftest",sizeof(parent.id));
 	parent.bus_instance=12;
 	hdev->dev.parent=&parent;

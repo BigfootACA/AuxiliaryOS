@@ -340,7 +340,8 @@ static intn_t sys_chroot(uintn_t path,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a
 	mm_struct*mm=syscall_file_mm();
 	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!t||!mm)return -ESRCH;
-	if(t->euid)return -EPERM;
+	if (!task_capable(t, NS_CAP_SYS_CHROOT))
+		return -EPERM;
 	if(mm_copy_str_from_user(mm,name,path,sizeof(name))!=0)return -EFAULT;
 	if((r=syscall_file_dirfd_base(AT_FDCWD,name,&base))!=0)return -r;
 	r=syscall_file_open(base,&dir,name,FILE_PATH|FILE_DIR);
@@ -363,7 +364,8 @@ static intn_t sys_pivot_root(
 	int r;
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!t||!mm)return -ESRCH;
-	if(t->euid)return -EPERM;
+	if (!task_capable(t, NS_CAP_SYS_ADMIN))
+		return -EPERM;
 	if(mm_copy_str_from_user(mm,new_name,new_root,sizeof(new_name))!=0||
 		mm_copy_str_from_user(mm,put_name,put_old,sizeof(put_name))!=0)
 		return -EFAULT;
@@ -735,6 +737,7 @@ static intn_t sys_mknodat(uintn_t dirfd,uintn_t path,uintn_t mode,uintn_t dev,ui
 		case S_IFBLK:type=FILE_BLOCK;break;
 		default:return -EINVAL;
 	}
+	if(type!=FILE_PIPE&&!task_capable(task_current(),NS_CAP_MKNOD))return -EPERM;
 	if((r=syscall_file_path_parent(dirfd,name,&parent,&leaf))!=0)return -r;
 	r=file_mknod(parent,NULL,leaf,type,(mode_t)mode&07777&~umask_of(task_current()),(dev_t)dev);
 	file_unref(parent);
