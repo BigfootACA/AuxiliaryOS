@@ -426,6 +426,8 @@ static int review_b6_ipv4_identification(void)
 		.len = htons(sizeof(udp)),
 	};
 	struct review_b6_capture *capture;
+	inet_flow flow = { .output_options = true,
+		.pmtudisc = IP_PMTUDISC_DONT };
 	net_device *dev = NULL;
 	uint16_t previous = 0;
 	bool registered = false, address_added = false, sequential = true;
@@ -453,12 +455,24 @@ static int review_b6_ipv4_identification(void)
 	check(address_added, "assign the IPv4 identification test address");
 	if (!address_added)
 		goto done;
+	check(ipv4_output_ex(IPPROTO_UDP, local, peer, &udp, sizeof(udp),
+			     IPDEFTTL, 0, true, false, false) == 0 &&
+	      capture->length >= sizeof(struct iphdr),
+	      "emit an atomic IPv4 identification test packet");
+	if (capture->length >= sizeof(struct iphdr)) {
+		const struct iphdr *header = (const struct iphdr *)capture->packet;
+
+		check(header->frag_off == htons(IP_DF) && header->id == 0,
+		      "atomic IPv4 output uses a fixed zero identification for GRO");
+	}
+	inet_address_set_ipv4(&flow.local.address, local);
+	inet_address_set_ipv4(&flow.remote.address, peer);
 	for (unsigned int i = 0; i < 16; i++) {
 		const struct iphdr *header;
 		uint16_t identification;
 
-		if (ipv4_output_ex(IPPROTO_UDP, local, peer, &udp, sizeof(udp),
-				   IPDEFTTL, 0, true, false, false) ||
+		if (ipv4_output_flow_loop(&flow, IPPROTO_UDP, &udp, sizeof(udp),
+					  IPDEFTTL, true, false, false, false) ||
 		    capture->length < sizeof(*header)) {
 			check(false, "emit an IPv4 identification test packet");
 			break;

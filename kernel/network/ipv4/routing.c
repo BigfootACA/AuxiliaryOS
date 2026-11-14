@@ -594,7 +594,7 @@ static int ipv4_output_parameters(
 	header->ihl=IPV4_HEADER_LENGTH/4;
 	header->tos=tos;
 	header->tot_len=htons((uint16_t)total);
-	header->id = htons((uint16_t)net_random_u32());
+	header->id = dont_fragment ? 0 : htons((uint16_t)net_random_u32());
 	header->frag_off=htons(dont_fragment?IP_DF:0);
 	header->ttl=ttl?:IPDEFTTL;
 	header->protocol=protocol;
