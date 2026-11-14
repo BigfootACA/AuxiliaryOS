@@ -6,6 +6,11 @@ stored by confd; its source and output are not trusted merely because they
 contain a digest. A policy update is authenticated by confd using a detached
 Ed25519 signature and an image-provided public key before submission to the
 kernel. Signature verification and key management belong to S4.3.
+The kernel must also require `CAP_MAC_ADMIN` and `security { load_policy }`
+for policy replacement, and the installed policy must restrict that operation
+to the trusted verifier or its trusted helper. Otherwise a privileged caller
+could bypass confd and submit an unsigned policy directly. Bootstrap loading
+must be rooted in the authenticated system image.
 
 ## Language and checks
 
@@ -45,11 +50,16 @@ condition for conditional rules.
 in the policy, and it cannot be changed at runtime. A `bool` has a default
 value and may be changed at runtime only by confd acting for a caller with
 `CAP_MAC_ADMIN`. Boolean expressions use `not`, `and`, `or`, `xor`, and `eq`.
+The kernel must restrict direct boolean updates to the trusted confd path;
+possession of `CAP_MAC_ADMIN` alone does not establish that a call came from
+the verifier.
 Their precedence, from highest to lowest, is not, eq, and, xor, or; binary
 operators of equal precedence associate left to right. Parentheses override
 precedence. Constraint expressions use not, comparison, and, or in that order.
 The words `true`, `false`, `self`, `not`, `and`, `or`, `xor`, `eq`, `ne`,
 `dom`, `domby`, and `incomp` are reserved and cannot name a global symbol.
+The constraint variables `u1`, `u2`, `t1`, `t2`, `r1`, `r2`, `l1`, `l2`,
+`h1`, and `h2` are also reserved.
 The kernel switches the active rules atomically and increments its AVC
 generation on a boolean change. An entry with an older generation is invalid.
 
@@ -177,7 +187,8 @@ are ASCII, have no `:` or empty, `.` or `..` components, and have no trailing
 slash except for `/`. A kind 2 key may contain `*`, matching zero or more
 bytes other than `/`; other wildcard syntax is rejected. Duplicate keys within
 one kind are errors. For kinds 1 and 3, the most specific matching prefix is
-the longest one ending at the path end or a `/` boundary. For kind 2, the
+the longest one ending at the path end or a `/` boundary; `/` matches every
+absolute path. For kind 2, the
 matching pattern with the most non-wildcard bytes wins, with source order
 breaking ties. Kind 4 matches the filesystem name exactly. If no record
 matches, the caller applies the relevant subsystem's documented fallback.

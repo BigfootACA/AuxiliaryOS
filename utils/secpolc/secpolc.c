@@ -247,10 +247,15 @@ static int find_bool(const char *name)
 
 static void unique_name(const char *name)
 {
+	static const char *const variables[] = {"u1", "u2", "t1", "t2", "r1",
+					       "r2", "l1", "l2", "h1", "h2"};
 	static const char *const reserved[] = {"true", "false", "self", "not", "and",	"or",
 					       "xor",  "eq",	"ne",	"dom", "domby", "incomp"};
 	for (unsigned int index = 0; index < sizeof(reserved) / sizeof(reserved[0]); index++)
 		if (!strcmp(reserved[index], name))
+			fail("reserved name '%s'", name);
+	for (unsigned int index = 0; index < sizeof(variables) / sizeof(variables[0]); index++)
+		if (!strcmp(variables[index], name))
 			fail("reserved name '%s'", name);
 	if (find_type(name) >= 0 || find_attr(name) >= 0 || find_class(name) >= 0 ||
 	    find_bool(name) >= 0)

@@ -244,6 +244,7 @@ type late; allow late object:file write;
             (PREFIX + 'allow subject object:file missing;', 'unknown permission'),
             (PREFIX + 'type subject;', 'duplicate name'),
             (PREFIX + 'type self;', 'reserved name'),
+            (PREFIX + 'attribute t1;', 'reserved name'),
             (PREFIX + 'class FILE { read }', 'class header name collision'),
             (PREFIX + 'class sock { read READ }', 'duplicate permission'),
             (PREFIX + 'type other, missing;', 'unknown attribute'),
@@ -288,6 +289,16 @@ type late; allow late object:file write;
         self.reject(PREFIX + 'mls_constrain file read (' + expression + ');', 'expression too large')
         expression = 'not ' * 66 + '(t1 == subject)'
         self.reject(PREFIX + 'mls_constrain file read (' + expression + ');', 'nesting too deep')
+
+    def test_constraint_stack_boundary(self):
+        expression = '(t1 == subject)'
+        for _ in range(14):
+            expression = '(t1 == subject and ' + expression + ')'
+        result = self.compile(PREFIX + 'mls_constrain file read (' + expression + ');')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.output.unlink()
+        expression = '(t1 == subject and ' + expression + ')'
+        self.reject(PREFIX + 'mls_constrain file read (' + expression + ');', 'stack exceeds 16')
 
     def test_failed_compile_preserves_existing_policy(self):
         self.output.write_bytes(b'old policy')
