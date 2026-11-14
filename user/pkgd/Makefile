@@ -9,6 +9,12 @@ target-flags-user-pkgd += -fno-lto $(stack-unlimited)
 ifeq ($(TEST_FIXTURES),1)
 target-flags-user-pkgd += -DPKGD_TEST
 endif
+target-flags-user-pkgd-app-api.c.o += $(target-flags-user-pkgd-launch)
+target-flags-user-pkgd-launch += -I$(TOPDIR)/include -I$(TOPDIR)/include/stdc -I$(TOPDIR)/libs/mxml \
+	-I$(TOPDIR)/libs/cjson/upstream -I$(TOPDIR)/libs/lvgl -I$(TOPDIR)/libs/lvgl/src \
+	-I$(TOPDIR)/user -DLV_CONF_INCLUDE_SIMPLE -DLV_LVGL_H_INCLUDE_SIMPLE \
+	-fno-lto $(stack-warning-only)
+target-flags-user-pkgd-launch.c.o += $(target-flags-user-pkgd-launch)
 target-flags-user-pkgd-tests-service.c.o += $(target-flags-user-pkgd) -DPKGD_TEST
 target-flags-user-ktests-obj-user-pkgd-tests-service.c.o += $(target-flags-user-pkgd) -DPKGD_TEST
 target-flags-user-pkgd-tests-selftest.c.o += -DPKGD_TEST
@@ -18,6 +24,11 @@ target-user-pkgd += $(O)/user/pkgd/main.c.o $(O)/user/pkgd/dispatch.c.o
 target-user-pkgd += $(O)/user/pkgd/cli.c.o $(O)/user/pkgd/android.c.o
 target-user-pkgd += $(O)/user/multicall.c.o
 target-user-pkgd += $(target-user-pkgd-core) $(O)/user/libcjson.so $(O)/libs/mbedtls/builtin.a
+target-user-pkgd += $(O)/user/pkgd/launch.c.o $(O)/user/multicall.c.o
+target-user-pkgd += $(O)/user/pkgd/app-api.c.o
+target-user-pkgd += $(target-user-pkgd-core) $(O)/user/libcjson.so
+target-user-pkgd += $(O)/user/libhttp/http.c.o $(O)/libs/mbedtls/builtin.a
+target-user-pkgd += $(O)/user/libgui.so $(O)/user/libguiscript.so $(O)/user/libscript.so
 pkgd-mxml-objects := $(patsubst $(TOPDIR)/%.c,$(O)/%.c.o,$(sort $(wildcard $(TOPDIR)/libs/mxml/mxml-*.c)))
 target-user-pkgd-selftest += $(O)/user/pkgd/tests/selftest.c.o $(O)/user/pkgd/tests/service.c.o $(O)/user/pkgd/tests/snapshot.c.o \
 	$(target-user-pkgd-base) $(O)/user/libcompress.so $(O)/libs/libzip/builtin.a \

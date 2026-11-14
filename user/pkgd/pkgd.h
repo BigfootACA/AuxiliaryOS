@@ -3,6 +3,9 @@
 #define AUXILIARYOS_PKGD_H
 #include<pkgd/manifest.h>
 #include<pkgd/package-events.h>
+#include<conf.h>
+#include<stddef.h>
+extern int pkgd_manifest_parse_stored(pkgd_manifest*out,const char*json,size_t length);
 #include<stdint.h>
 #include<stdbool.h>
 #include<sys/types.h>
@@ -22,6 +25,10 @@
 #define PKGD_ENTRY_COUNT_MAX 4096U
 #define PKGD_MANIFEST_MAX (1024U*1024U)
 #define PKGD_SECURITY_NS "security/pkgd"
+#define PKGD_ADDRESS_MAX 64U
+#define PKGD_ADDRESS_COUNT_MAX 16U
+#define PKGD_PERMISSION_NETWORK "aux.permission.network"
+#define PKGD_APP_ID_MAX (CONF_NAMESPACE_NAME_MAX - sizeof("app/"))
 #define PKGD_CALL_TIMEOUT 150000
 #define PKGD_PROMPT_TIMEOUT 120000
 _Static_assert(PKGD_CALL_TIMEOUT>PKGD_PROMPT_TIMEOUT+16000,
@@ -95,11 +102,14 @@ extern int pkgd_test_tzdata_settle(int bus);
 #endif
 
 extern int pkgd_archive_validate(const void*data,size_t length,pkgd_manifest*manifest,char hash[65]);
+extern int pkgd_archive_hash(const void*data,size_t length,char hash[65]);
 extern int pkgd_archive_validate_context(const void*data,size_t length,pkgd_manifest*manifest,
 	char hash[65],const pkgd_manifest_context*context);
+extern int pkgd_system_image_contains(const char*path,const char*hash);
 extern int pkgd_read_archive(const char*path,pkgd_manifest*manifest,char hash[65]);
 extern int pkgd_archive_extract(const void*data,size_t length,const char*entry,int directory);
 extern int pkgd_security_init(int bus);
+extern bool pkgd_policy_valid(int bus);
 extern bool pkgd_installer(int bus,uid_t uid);
 extern bool pkgd_driving_approved(int bus,const char*hash,const char*activity);
 extern int pkgd_archive_authenticate(int bus,const void*data,size_t length,char signer[65]);
@@ -107,4 +117,13 @@ extern int pkgd_snapshot(int fd,void**data,size_t*length,unsigned timeout,bool(*
 extern int pkgd_snapshot_child(int fd,int output);
 extern void pkgd_snapshot_reap(bool stop);
 extern int pkgd_service(volatile int*stop);
+
+struct script_api;
+struct pkgd_app;
+extern const struct script_api*pkgd_app_api_table(size_t*count);
+extern int pkgd_app_open(const char*id,bool network,const char*allowed,struct pkgd_app**app);
+extern void pkgd_app_close(struct pkgd_app*app);
+extern int pkgd_network_allowlist(int bus,char*text,size_t size);
+extern bool pkgd_permission_granted(int bus,const char*id,const char*permission);
+extern bool pkgd_effective_network(int bus,const char*id,const pkgd_manifest*manifest);
 #endif

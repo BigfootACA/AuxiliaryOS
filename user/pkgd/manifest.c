@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include"pkgd.h"
 #include<pkgd/manifest.h>
 #include<cJSON.h>
 #include<defines.h>
@@ -969,6 +970,7 @@ static int pkgd_manifest_parse_context_impl(pkgd_manifest*out,const char*json,si
 	   !integer_value(cJSON_GetObjectItem(root,"schema"),PKGD_MANIFEST_VERSION,
 		PKGD_MANIFEST_VERSION,&schema)||
 	   optional_string(out->id,sizeof(out->id),root,"id",true)<0||!pkgd_identifier_valid(out->id)||
+	   strlen(out->id)>PKGD_APP_ID_MAX||
 	   optional_string(out->desktop_entry,sizeof(out->desktop_entry),root,"desktopEntry",false)<0||
 	   (out->desktop_entry[0]&&!pkgd_path_valid(out->desktop_entry))||
 	   optional_string(out->icon,sizeof(out->icon),root,"icon",false)<0||

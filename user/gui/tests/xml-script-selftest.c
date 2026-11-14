@@ -1125,6 +1125,28 @@ static void test_close_in_callback(lv_obj_t*parent){
 	script_js.destroy(&state);
 }
 
+static void test_headless_bridge(void){
+	script state={.bus=-1,.restricted=true};
+	aux_lv_script_ui_diag diag;
+	aux_lv_script_ui*ui;
+	check(script_js.init(&state)==0,"the headless JavaScript engine initializes");
+	ui=aux_lv_script_ui_load_apis(&state,NULL,&diag);
+	check(ui!=NULL,"the headless bridge loads without a view");
+	if(ui){
+		check(state.restricted,"the headless bridge keeps the script restricted");
+		aux_lv_script_ui_destroy(ui);
+		check(state.restricted,
+			"destroying the headless bridge keeps the script restricted");
+		(void)eval_script(&state,&script_js,
+			"let denied = 0;"
+			"try { sys.call('file.open', '/denied', 'r'); }"
+			"catch (error) { denied = error.errno; }"
+			"if (denied !== 1) throw new Error('unrestricted');","<headless.js>",
+			"a destroyed headless bridge still denies built-in file access");
+	}
+	script_js.destroy(&state);
+}
+
 static const char language_xml[]=
 	"<component><view name=\"root\">\n"
 	" <lv_label name=\"label\" text=\"before\"/>\n"
@@ -1366,6 +1388,7 @@ int main(void){
 	test_bridge_root_delete(screen);
 	test_property_bridge(screen);
 	test_package_rebuild_lifecycle(screen);
+	test_headless_bridge();
 #ifdef CONFIG_SCRIPT_MICROPYTHON
 	test_engine_api(screen,&script_python,
 		"import sys\nsys.call('ui.text', sys.call('ui.find', 'label'), 'py')",

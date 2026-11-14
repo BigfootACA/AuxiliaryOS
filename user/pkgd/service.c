@@ -11,16 +11,15 @@
 #include<fcntl.h>
 #include<signal.h>
 #include<stdarg.h>
+#include<stddef.h>
 #include<stdint.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
 #include<sys/mount.h>
-#include<sys/capability.h>
 #include<sys/mman.h>
 #include<sys/prctl.h>
 #include<sys/stat.h>
-#include<sys/window.h>
 #include<sys/wait.h>
 #include<poll.h>
 #include<time.h>
@@ -35,6 +34,46 @@
 #define PKGD_TXN_INDEX_TMP PKGD_TXN_INDEX ".tmp"
 #define PKGD_INDEX_TMP PKGD_INDEX ".tmp"
 #define PKGD_TXN_MAX (64U*1024U)
+#define PKGD_GRANTS_PAGE_MAX 1U
+#define PKGD_SYSTEM_IMAGE_INVENTORY "/kifs/share/auxiliaryos/security/system-packages"
+
+static const char*system_image_inventory=PKGD_SYSTEM_IMAGE_INVENTORY;
+#ifdef PKGD_TEST
+static const char*test_permission_table;
+static const char*test_permission_groups;
+static const char*test_privapp_permissions;
+
+static const char*test_policy_path(const char*local,const char*path){
+	return local?local:(access(path,R_OK)==0?path:NULL);
+}
+#endif
+
+static const char*permission_table_path(void){
+#ifdef PKGD_TEST
+	if(test_permission_table)return test_permission_table;
+	if(test_policy_path(NULL,"/tmp/pkgd-service-permissions"))
+		return "/tmp/pkgd-service-permissions";
+#endif
+	return PKGD_PERMISSION_TABLE;
+}
+
+static const char*permission_groups_path(void){
+#ifdef PKGD_TEST
+	if(test_permission_groups)return test_permission_groups;
+	if(test_policy_path(NULL,"/tmp/pkgd-service-permission-groups"))
+		return "/tmp/pkgd-service-permission-groups";
+#endif
+	return PKGD_PERMISSION_GROUPS;
+}
+
+static const char*privapp_permissions_path(void){
+#ifdef PKGD_TEST
+	if(test_privapp_permissions)return test_privapp_permissions;
+	if(test_policy_path(NULL,"/tmp/pkgd-service-privapp-permissions"))
+		return "/tmp/pkgd-service-privapp-permissions";
+#endif
+	return PKGD_PRIVAPP_PERMISSIONS;
+}
 
 typedef struct pkgd_record{
 	pkgd_manifest manifest;
@@ -45,6 +84,7 @@ typedef struct pkgd_record{
 	gid_t group;
 	uid_t runtime;
 	bool registered;
+	bool system_package;
 }pkgd_record;
 
 typedef struct pkgd_dir_entry{
@@ -73,7 +113,6 @@ typedef enum pkgd_method{
 	PKGD_METHOD_INSTALL,
 	PKGD_METHOD_REMOVE,
 	PKGD_METHOD_LAUNCH,
-	PKGD_METHOD_CHECK_DRIVING,
 	PKGD_METHOD_STOP,
 	PKGD_METHOD_CLEAR,
 }pkgd_method;
@@ -95,13 +134,13 @@ static bool tzdata_reconcile_pending,tzdata_reconcile_reported;
 static int admitted;
 static volatile int*service_stop;
 static int service_bus=-1;
-static int package_events_channel=-1;
-static uint64_t package_events_epoch,package_events_revision;
+static int grants_method_handle=-1;
 static uint64_t active_call;
 static bool request_canceled;
 static bool prompt_pending;
 static bool test_auto_confirm;
 static bool test_external_event_bus;
+static int grants_revision;
 #ifdef PKGD_TEST
 static bool test_hold_launch;
 #endif
@@ -125,6 +164,7 @@ static const pkgd_config*record_app(const pkgd_record*record);
 static const pkgd_config*record_tzdata(const pkgd_record*record);
 static const pkgd_config*manifest_tzdata(const pkgd_manifest*manifest);
 static int package_stop(const char*id,bool force);
+static int republish_grants(int bus);
 
 static void app_child_signal(int number){
 	(void)number;app_child_event=1;
@@ -455,7 +495,8 @@ static cJSON* manifest_json(const pkgd_manifest*manifest){
 		}
 		if(!cJSON_AddItemToObject(root,"shellPolicy",policy)){cJSON_Delete(policy);goto fail;}
 	}
-	if(manifest->permission_use_count||manifest->permission_declare_count||manifest->permission_bus_count){
+	if(manifest->permission_use_count||manifest->permission_declare_count||
+	   manifest->permission_bus_count||manifest->permission_group_count){
 		object=cJSON_CreateObject();
 		if(!object||!add_string_array(object,"uses",manifest->permission_uses[0],
 		   sizeof(manifest->permission_uses[0]),manifest->permission_use_count)||
@@ -463,6 +504,8 @@ static cJSON* manifest_json(const pkgd_manifest*manifest){
 		   sizeof(manifest->permission_declares[0]),manifest->permission_declare_count)||
 		   !add_string_array(object,"bus",manifest->permission_bus[0],
 		   sizeof(manifest->permission_bus[0]),manifest->permission_bus_count)||
+		   !add_string_array(object,"groups",manifest->permission_groups[0],
+		   sizeof(manifest->permission_groups[0]),manifest->permission_group_count)||
 		   !cJSON_AddItemToObject(root,"permissions",object)){cJSON_Delete(object);goto fail;}
 	}
 	for(size_t i=0;i<manifest->config_count;i++){
@@ -520,6 +563,7 @@ static cJSON*record_to_json(const pkgd_record*record){
 	   !cJSON_AddNumberToObject(object,"minimumFramework",record->manifest.minimum_framework)||
 	   !cJSON_AddStringToObject(object,"desktopEntry",record->manifest.desktop_entry)||
 	   !cJSON_AddBoolToObject(object,"supportsMultiple",record->manifest.supports_multiple)||
+	   !cJSON_AddBoolToObject(object,"systemPackage",record->system_package)||
 	   !cJSON_AddStringToObject(object,"type",pkgd_config_type_name(type))||
 	   !cJSON_AddBoolToObject(object,"registered",record->registered))goto fail;
 	canonical=manifest_json(&record->manifest);
@@ -533,11 +577,13 @@ fail:
 
 static int record_from_json(const cJSON*object,pkgd_record*record){
 	const cJSON*registered,*owner,*group,*canonical;
+	const cJSON*system;
 	pkgd_manifest*parsed;
 	char*text;
 	int64_t code,owner_number=0,group_number=0,runtime;
 	const char*type;
-	int result=-1;
+	int result=-1,listed;
+	bool persisted_system=false;
 	pkgd_manifest_context context={0};
 	if(!cJSON_IsObject(object)||!json_int(object,"code",1,INT32_MAX,&code)||
 	   copy_json_string(object,"id",record->manifest.id,sizeof(record->manifest.id),true)<0||
@@ -561,6 +607,20 @@ static int record_from_json(const cJSON*object,pkgd_record*record){
 	if(group&&!json_int(object,"group",0,UINT32_MAX,&group_number))return -1;
 	record->owner=(uid_t)owner_number;record->group=(gid_t)group_number;
 	record->runtime=(uid_t)runtime;
+	system=cJSON_GetObjectItem(object,"systemPackage");
+	if(system&&!cJSON_IsBool(system))return -1;
+	persisted_system=cJSON_IsTrue(system);
+	listed=pkgd_system_image_contains(system_image_inventory,record->hash);
+	if(listed<0&&persisted_system)return -1;
+	if(listed==1){
+		char archive_path[PKGD_PATH_MAX],actual_hash[65];void*archive=NULL;size_t length=0;
+		if(format(archive_path,sizeof(archive_path),"%s/%s/archive.zip",PKGD_STORE,record->root)<0||
+		   read_small_file(archive_path,&archive,&length,PKGD_ARCHIVE_MAX)<0||
+		   pkgd_archive_hash(archive,length,actual_hash)<0||strcmp(actual_hash,record->hash)){
+			free(archive);errno=EKEYREJECTED;return -1;
+		}
+		free(archive);record->system_package=true;
+	}else record->system_package=false;
 	canonical=cJSON_GetObjectItem(object,"manifest");
 	if(!cJSON_IsObject(canonical))return -1;
 	if(!(parsed=calloc(1,sizeof(*parsed))))return -1;
@@ -1233,12 +1293,12 @@ static int transaction_rollback(
 		if(FAULT(PKGD_FAULT_RECOVER_OLD_MOUNT)){errno=EIO;goto done;}
 		if(mount_root_name(transaction->old_root)<0)goto done;
 	}
-	if(transaction_restore_index(transaction->old_index,old,old_length)<0)goto done;
 	if(transaction->stage[0]){
 		if(FAULT(PKGD_FAULT_RECOVER_STAGE_REMOVE)){errno=EIO;goto done;}
 		if(format(path,sizeof(path),"%s/%s",PKGD_STORE,transaction->stage)<0||
 		   remove_tree_path(path)<0)goto done;
 	}
+	if(transaction_restore_index(transaction->old_index,old,old_length)<0)goto done;
 	result=0;
 done:
 	if(result<0)failure=errno?errno:EIO;
@@ -1439,8 +1499,14 @@ static int install_fd(int bus,uid_t uid,gid_t gid,int fd,bool override){
 	if(snapshot_fd(fd,&data,&length)<0)goto done;
 	STAGE("authenticate");
 	if(pkgd_archive_authenticate(bus,data,length,record->signer)<0)goto done;
-	context.signer=record->signer;
+	if(pkgd_archive_hash(data,length,record->hash)<0)goto done;
+	record->system_package=pkgd_system_image_contains(system_image_inventory,record->hash)==1;
 	STAGE("validate");
+	context=(pkgd_manifest_context){
+		.signer=record->signer,.permission_table=permission_table_path(),
+		.privapp_permissions=privapp_permissions_path(),
+		.permission_groups=permission_groups_path(),.system_package=record->system_package,
+	};
 	if(pkgd_archive_validate_context(data,length,&record->manifest,record->hash,&context)<0)goto done;
 	record->owner=uid;record->group=gid;
 	STAGE("index-load");
@@ -1522,13 +1588,16 @@ static int install_fd(int bus,uid_t uid,gid_t gid,int fd,bool override){
 	STAGE("old-cleanup");
 	if(old_root[0]&&(FAULT(PKGD_FAULT_OLD_REMOVE)||remove_tree_path(trash)<0))goto done;
 	result=transaction_finish();
+	if(!result&&service_bus>=0&&republish_grants(service_bus)<0)result=-1;
 	if(!result&&record_app(record))app_namespaces_kick(bus);
 	if(!result&&(record_tzdata(record)||was_tzdata))tzdata_kick(bus);
 done:
 	if(result<0){
 		failure=errno?errno:EIO;
-		if(begun&&transaction_recover()<0)
-			report_error("recover package install",errno);
+		if(begun){
+			if(transaction_recover()<0)report_error("recover package install",errno);
+			if(service_bus>=0&&republish_grants(service_bus)<0)report_error("refresh grants",errno);
+		}
 	}
 	if(dirfd>=0)close(dirfd);
 	free(descriptor);free(json);free(data);free(record);free(records);
@@ -1536,25 +1605,9 @@ done:
 	return result;
 }
 
-static void publish_removal(const char*id,int64_t generation){
-	if(package_events_channel<0)return;
-	ipcbus_writer event;
-	ipcbus_writer_init(&event,NULL,0);
-	ipcbus_write_map_begin(&event);
-	ipcbus_write_key(&event,"epoch");ipcbus_write_int(&event,package_events_epoch);
-	ipcbus_write_key(&event,"revision");ipcbus_write_int(&event,++package_events_revision);
-	ipcbus_write_key(&event,"kind");ipcbus_write_string(&event,"package-removed");
-	ipcbus_write_key(&event,"package");ipcbus_write_string(&event,id);
-	ipcbus_write_key(&event,"generation");ipcbus_write_int(&event,generation);
-	ipcbus_write_map_end(&event);
-	(void)ipcbus_send_channel_writer(package_events_channel,&event);
-	ipcbus_writer_fini(&event);
-}
-
 static int remove_id(int bus,uid_t uid,const char*id){
 	pkgd_record*records=NULL,*record=NULL;size_t count=0,index=0;
 	char root_path[PKGD_PATH_MAX],trash[PKGD_PATH_MAX];int result=-1,failure=0;
-	int64_t generation=0;
 	bool begun=false,was_tzdata=false;
 	pkgd_transaction transaction={0};
 	if(!pkgd_installer(bus,uid)){errno=EACCES;goto done;}
@@ -1582,20 +1635,21 @@ static int remove_id(int bus,uid_t uid,const char*id){
 	if(FAULT(PKGD_FAULT_REMOVE_UNMOUNT)||unmount_root(record)<0)goto done;
 	if(FAULT(PKGD_FAULT_REMOVE_RENAME)||rename(root_path,trash)<0)goto done;
 	index=(size_t)(record-records);
-	generation=record->manifest.code;
 	memmove(records+index,records+index+1,(count-index-1U)*sizeof(*records));
 	if(index_store(records,count-1U,NULL)<0)goto done;
 	if(transaction_mark_committed(&transaction)<0)goto done;
-	publish_removal(id,generation);
 	if(FAULT(PKGD_FAULT_REMOVE_TRASH)||remove_tree_path(trash)<0)goto done;
 	result=transaction_finish();
+	if(!result&&service_bus>=0&&republish_grants(service_bus)<0)result=-1;
 	if(!result)app_namespaces_kick(bus);
 	if(!result&&was_tzdata)tzdata_kick(bus);
 done:
 	if(result<0){
 		failure=errno?errno:EIO;
-		if(begun&&transaction_recover()<0)
-			report_error("recover package removal",errno);
+		if(begun){
+			if(transaction_recover()<0)report_error("recover package removal",errno);
+			if(service_bus>=0&&republish_grants(service_bus)<0)report_error("refresh grants",errno);
+		}
 	}
 	free(records);if(result<0)errno=failure;return result;
 }
@@ -1918,108 +1972,16 @@ static int package_clear(const char*id){
 	return result;
 }
 
-static pkgd_manifest*verified_manifest(int bus,const pkgd_record*record){
-	char path[PKGD_PATH_MAX],signer[65],hash[65];
-	void*data=NULL;size_t length=0;
-	pkgd_manifest*verified=calloc(1,sizeof(*verified));
-	if(!verified)return NULL;
-	bool valid=record_path(record,"archive.zip",path,sizeof(path))==0&&
-		read_small_file(path,&data,&length,PKGD_ARCHIVE_MAX)==0&&
-		pkgd_archive_authenticate(bus,data,length,signer)==0&&
-		pkgd_archive_validate(data,length,verified,hash)==0&&
-		!strcmp(signer,record->signer)&&!strcmp(hash,record->hash)&&
-		!strcmp(verified->id,record->manifest.id);
-	free(data);
-	if(!valid){free(verified);errno=EKEYREJECTED;return NULL;}
-	return verified;
-}
-
-typedef enum pkgd_car_state{
-	PKGD_CAR_PARKED,
-	PKGD_CAR_CANDIDATE,
-	PKGD_CAR_DENIED,
-}pkgd_car_state;
-
-static int state_flag(ipcbus_view state,const char*key,bool expected){
-	bool flag;
-	if(!ipcbus_view_bool(ipcbus_view_get(state,key),&flag))return -1;
-	return flag==expected?0:1;
-}
-
-static pkgd_car_state car_state(ipcbus_view state,int64_t seat,int64_t output){
-	int64_t owner,index;size_t length;bool assigned=false;
-	const char*driving=ipcbus_view_string(ipcbus_view_get(state,"driving"),&length);
-	ipcbus_view outputs=ipcbus_view_get(state,"outputs");
-	if(ipcbus_view_type(state)!=IPCBUS_TYPE_MAP||!driving||length!=6||memcmp(driving,"parked",6))
-		return PKGD_CAR_CANDIDATE;
-	int active=state_flag(state,"active",true),revoked=state_flag(state,"revoked",false);
-	int connected=state_flag(state,"connected",true),restricted=state_flag(state,"restricted",false);
-	if(active>0||revoked>0||connected>0||restricted>0)return PKGD_CAR_DENIED;
-	if(active<0||revoked<0||connected<0||restricted<0)return PKGD_CAR_CANDIDATE;
-	if(!ipcbus_view_int(ipcbus_view_get(state,"seat"),&owner))return PKGD_CAR_CANDIDATE;
-	if(owner!=seat)return PKGD_CAR_DENIED;
-	if(ipcbus_view_type(outputs)!=IPCBUS_TYPE_ARRAY)return PKGD_CAR_CANDIDATE;
-	for(size_t i=0;i<ipcbus_view_count(outputs);i++){
-		if(!ipcbus_view_int(ipcbus_view_at(outputs,i),&index)||index<0||index>WINDOW_OUTPUT_INDEX_MAX)
-			return PKGD_CAR_CANDIDATE;
-		if(index==output)assigned=true;
-	}
-	return assigned?PKGD_CAR_PARKED:PKGD_CAR_DENIED;
-}
-
-static int check_driving(int bus,const pkgd_record*record,const char*activity,const char*hash,pkgd_car_state state){
-	if(!record->registered)return -ENOENT;
-	if(strcmp(hash,record->hash))return -ESTALE;
-	if(state==PKGD_CAR_DENIED)return -EACCES;
-	if(state==PKGD_CAR_CANDIDATE&&(!record->signer[0]||!pkgd_driving_approved(bus,hash,activity)))return -EACCES;
-	pkgd_manifest*verified=verified_manifest(bus,record);
-	if(!verified)return -errno;
-	int result=-EACCES;
-	if(state==PKGD_CAR_PARKED){
-		for(size_t i=0;i<verified->activity_count;i++)
-			if(verified->activities[i].exported&&!strcmp(activity,verified->activities[i].id)){result=0;break;}
-	}else{
-		for(size_t i=0;i<verified->car_activity_count;i++)
-			if(!strcmp(activity,verified->car_activities[i])){result=0;break;}
-	}
-	free(verified);return result;
-}
-
-static void launch_fail(int fd){
-	int error=errno?errno:EIO;
-	(void)write(fd,&error,sizeof(error));
-	_exit(127);
-}
-
-static int admit_desktop_task(int bus,pid_t pid,uid_t uid,const char*package){
-	ipcbus_writer writer;
-	ipcbus_result reply={.timeout_ms=500};
-	ipcbus_writer_init(&writer,NULL,0);
-	ipcbus_write_map_begin(&writer);
-	ipcbus_write_key(&writer,"pid");ipcbus_write_int(&writer,pid);
-	ipcbus_write_key(&writer,"uid");ipcbus_write_int(&writer,uid);
-	ipcbus_write_key(&writer,"package");ipcbus_write_string(&writer,package);
-	ipcbus_write_map_end(&writer);
-	int error;
-	if(ipcbus_call_method_writer(bus,GUI_TASK_PATH,"Admit",&writer,&reply)<0)
-		error=errno;
-	else error=reply.status<0?-reply.status:reply.status?EPROTO:0;
-	ipcbus_result_release(bus,&reply);
-	ipcbus_writer_fini(&writer);
-	if(!error)return 0;
-	errno=error;
-	return -1;
-}
-
 static int package_launch(int bus,const char*id,const char*requested,uid_t uid,gid_t gid){
 	pkgd_record*records=NULL,*record=NULL;size_t count=0;
 	const pkgd_config*app=NULL;const char*activity=requested;
 	const pkgd_activity*selected=NULL;
 	uid_t owner;
-	char root_path[PKGD_PATH_MAX];
-	char fd_text[24],appns[CONF_PATH_MAX];
-	char*args[4];
-	int rootfd=-1,result=-1,ready[2]={-1,-1},dropped[2]={-1,-1};
+	char activity_path[PKGD_PATH_MAX],root_path[PKGD_PATH_MAX];
+	char fd_text[24],uid_text[24],gid_text[24],appns[CONF_PATH_MAX];
+	char allowed[1024],network_text[2];
+	char*args[12];
+	int rootfd=-1,zipfd=-1,result=-1,ready[2]={-1,-1},dropped[2]={-1,-1};
 	int executed[2]={-1,-1};pid_t child;
 	launch_reap();
 	if(child_count>=PKGD_MAX){errno=EAGAIN;return -1;}
@@ -2032,77 +1994,80 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	for(size_t i=0;i<record->manifest.activity_count;i++)
 		if(!strcmp(record->manifest.activities[i].id,activity)){selected=&record->manifest.activities[i];break;}
 	if(!selected||selected->view[0]!='/'){errno=EINVAL;goto done;}
+	if(format(activity_path,sizeof(activity_path),"%s",selected->view+1)<0){errno=EINVAL;goto done;}
 	if(format(root_path,sizeof(root_path),"%s/%s",PKGD_STORE,record->root)<0)goto done;
 	rootfd=open(root_path,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
 	if(rootfd<0)goto done;
 	struct stat st;
 	if(fstat(rootfd,&st)<0||st.st_uid!=0){errno=EACCES;goto done;}
-	pkgd_manifest*verified=verified_manifest(bus,record);
-	if(!verified)goto done;
-	free(verified);
-	if(format(fd_text,sizeof(fd_text),"%d",3)<0){errno=EINVAL;goto done;}
-	args[0]="/bin/apphost";args[1]=fd_text;args[2]=(char*)selected->id;args[3]=NULL;
+	char archive_path[PKGD_PATH_MAX];
+	void*data=NULL;size_t length=0;char signer[65]={0},hash[65];
+	pkgd_manifest*verified=calloc(1,sizeof(*verified));
+	pkgd_manifest_context context={
+		.signer=signer,.permission_table=permission_table_path(),
+		.privapp_permissions=privapp_permissions_path(),
+		.permission_groups=permission_groups_path(),.system_package=record->system_package,
+	};
+	int authentic=verified&&record_path(record,"archive.zip",archive_path,sizeof(archive_path))==0&&
+		read_small_file(archive_path,&data,&length,PKGD_ARCHIVE_MAX)==0&&
+		pkgd_archive_authenticate(bus,data,length,signer)==0&&
+		pkgd_archive_validate_context(data,length,verified,hash,&context)==0&&
+		!strcmp(signer,record->signer)&&!strcmp(hash,record->hash);
+	free(data);free(verified);
+	if(!authentic){errno=EKEYREJECTED;goto done;}
+	zipfd=openat(rootfd,"zipfs",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+	if(zipfd<0)goto done;
+	if(fcntl(zipfd,F_SETFD,0)<0)goto done;
+	if(format(fd_text,sizeof(fd_text),"%d",zipfd)<0||
+	   format(uid_text,sizeof(uid_text),"%u",(unsigned)uid)<0||
+	   format(gid_text,sizeof(gid_text),"%u",(unsigned)gid)<0){errno=EINVAL;goto done;}
+	if(pkgd_network_allowlist(bus,allowed,sizeof(allowed))<0)allowed[0]=0;
+	network_text[0]=pkgd_effective_network(bus,record->manifest.id,
+		&record->manifest)?'1':'0';
+	network_text[1]=0;
+	args[0]="/bin/pkgd";args[1]="apphost";args[2]=fd_text;args[3]=activity_path;
+	args[4] = (char *)record->manifest.id;
+	args[5] = (char *)selected->id;
+	args[6] = uid_text;
+	args[7] = gid_text;
+	args[8] = allowed;
+	args[9] = network_text;
+	args[10] = NULL;
 	if(app_namespace_name(id,appns,sizeof(appns))<0){errno=ENAMETOOLONG;goto done;}
-	if(pipe2(ready,O_CLOEXEC)<0||pipe2(dropped,O_CLOEXEC)<0||
-	   pipe2(executed,O_CLOEXEC)<0)goto done;
+	if(pipe2(ready,O_CLOEXEC)<0||pipe2(dropped,O_CLOEXEC)<0)goto done;
 	child=fork();
 	if(child<0)goto done;
 	if(!child){
-		char byte;int error;
-		gid_t gui_gid=WINDOW_GUI_CLIENT_GID;
+		char byte;
 		char*const empty_env[]={NULL};
-		struct __user_cap_header_struct cap_header={
-			.version=_LINUX_CAPABILITY_VERSION_3,
-			.pid=0,
-		};
-		struct __user_cap_data_struct no_caps[2]={{0}};
-		close(ready[1]);close(dropped[0]);close(executed[0]);
-		if(prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)<0||
-		   setgroups(1,&gui_gid)<0||setgid(gid)<0||setuid(uid)<0||
-		   capset(&cap_header,no_caps)<0||
-		   prctl(PR_CAP_AMBIENT,PR_CAP_AMBIENT_CLEAR_ALL,0,0,0)<0||
-		   signal(SIGPIPE,SIG_DFL)==SIG_ERR)_exit(127);
+		close(ready[1]);close(dropped[0]);
+		if(prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)<0||setgroups(0,NULL)<0||
+		   setgid(gid)<0||setuid(uid)<0||signal(SIGPIPE,SIG_DFL)==SIG_ERR)_exit(127);
 		if(write(dropped[1],"x",1)!=1)_exit(127);
 		close(dropped[1]);
 		struct pollfd waiting={.fd=ready[0],.events=POLLIN};
-		if(poll(&waiting,1,15000)<=0)launch_fail(executed[1]);
-		if(read(ready[0],&byte,1)!=1)launch_fail(executed[1]);
-		if(dup2(rootfd,3)<0||fcntl(3,F_SETFD,0)<0||
-		   dup2(executed[1],4)<0||fcntl(4,F_SETFD,FD_CLOEXEC)<0)
-			launch_fail(executed[1]);
-		if(close_range(5,~0U,0)<0)launch_fail(4);
+		if(poll(&waiting,1,15000)<=0)_exit(127);
+		if(read(ready[0],&byte,1)!=1)_exit(127);
 #ifdef PKGD_TEST
-		if(test_hold_launch){
-			error=0;
-			if(write(4,&error,sizeof(error))!=sizeof(error))_exit(127);
-			if(raise(SIGSTOP)<0)launch_fail(4);
-		}
+		if(test_hold_launch&&raise(SIGSTOP)<0)_exit(127);
 #endif
-		execve(args[0],args,empty_env);
-		error=errno?errno:EIO;
-		(void)write(4,&error,sizeof(error));_exit(127);
+		execve(args[0],args,empty_env);_exit(127);
 	}
 	close(ready[0]);ready[0]=-1;close(dropped[1]);dropped[1]=-1;
-	close(executed[1]);executed[1]=-1;
 	struct pollfd identity={.fd=dropped[0],.events=POLLIN};char byte;
 	if(poll(&identity,1,15000)<=0||read(dropped[0],&byte,1)!=1){
 		(void)child_stop(child,true);errno=EACCES;goto done;
 	}
 	close(dropped[0]);dropped[0]=-1;
-	if(admit_desktop_task(bus,child,uid,id)<0){
-		int saved=errno;
-		(void)child_stop(child,true);
-		errno=saved;
-		goto done;
-	}
-	if(conf_namespace_register_client(bus,child,uid,appns)<0){
+	if(conf_namespace_register_client(bus,child,uid,appns)==0){
+		app_child_track(child,uid);
+		strlcpy(children[child_count].id,id,sizeof(children[child_count].id));
+		children[child_count++].pid=child;
+		app_child_event=0;
+	}else{
 		int saved=errno;(void)child_stop(child,true);errno=saved;goto done;
 	}
-	if(write(ready[1],"x",1)!=1){
-		int saved=errno;
-		(void)child_stop(child,true);(void)conf_namespace_unregister_client(bus,child,uid);
-		errno=saved;goto done;
-	}
+	if(write(ready[1],"x",1)!=1){(void)child_stop(child,true);goto done;}
 	close(ready[1]);ready[1]=-1;
 	struct pollfd execution={.fd=executed[0],.events=POLLIN};
 	int exec_error=0;ssize_t exec_read;
@@ -2132,15 +2097,13 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	app_child_event=0;
 	result=0;
 done:
-	int saved=errno;
 	if(ready[0]>=0)close(ready[0]);
 	if(ready[1]>=0)close(ready[1]);
 	if(dropped[0]>=0)close(dropped[0]);
 	if(dropped[1]>=0)close(dropped[1]);
-	if(executed[0]>=0)close(executed[0]);
-	if(executed[1]>=0)close(executed[1]);
+	if(zipfd>=0)close(zipfd);
 	if(rootfd>=0)close(rootfd);
-	free(records);errno=saved;return result;
+	free(records);return result;
 }
 
 static int32_t reply_records(ipcbus_call*call,const pkgd_record*records,size_t count,bool apps,uid_t uid){
@@ -2201,18 +2164,6 @@ static int32_t method_locked(int bus,ipcbus_call*call,const ipcbus_message*msg,v
 	if(operation==PKGD_METHOD_REMOVE){
 		if(text(ipcbus_view_get(msg->value,"id"),id,sizeof(id),true)<0||!pkgd_identifier_valid(id))return -EINVAL;
 		return remove_id(bus,msg->uid,id)<0?-errno:0;
-	}
-	if(operation==PKGD_METHOD_CHECK_DRIVING){
-		pkgd_record*record;char hash[65];int64_t seat,output;
-		if(msg->uid)return -EACCES;
-		if(text(ipcbus_view_get(msg->value,"id"),id,sizeof(id),true)<0||!pkgd_identifier_valid(id)||
-		   text(ipcbus_view_get(msg->value,"activity"),activity,sizeof(activity),true)<0||!pkgd_identifier_valid(activity)||
-		   text(ipcbus_view_get(msg->value,"sha256"),hash,sizeof(hash),true)<0||!hash_valid(hash)||
-		   !ipcbus_view_int(ipcbus_view_get(msg->value,"seat"),&seat)||seat<0||seat>UINT32_MAX||
-		   !ipcbus_view_int(ipcbus_view_get(msg->value,"output"),&output)||output<0||output>WINDOW_OUTPUT_INDEX_MAX)return -EINVAL;
-		result=index_load(&records,&count)<0||record_find(records,count,id,&record)<0?
-			   -errno:check_driving(bus,record,activity,hash,car_state(ipcbus_view_get(msg->value,"state"),seat,output));
-		goto done;
 	}
 	if(operation==PKGD_METHOD_LAUNCH){
 		if(text(ipcbus_view_get(msg->value,"id"),id,sizeof(id),true)<0||
@@ -2347,6 +2298,14 @@ int pkgd_test_owner_event_path(uid_t uid,char*path,size_t size){
 }
 void pkgd_test_fail_launch_ready(bool fail){(void)fail;}
 void pkgd_test_exit_launch_ready(bool exit_child){(void)exit_child;}
+void pkgd_test_system_image_inventory(const char*path){
+	system_image_inventory=path?path:PKGD_SYSTEM_IMAGE_INVENTORY;
+}
+void pkgd_test_permission_paths(const char*table,const char*groups,const char*privapp){
+	test_permission_table=table;
+	test_permission_groups=groups;
+	test_privapp_permissions=privapp;
+}
 int pkgd_test_admit(void){return admit()?0:-1;}
 void pkgd_test_release(void){release();}
 int pkgd_test_confirm(int bus){return confirm_at(bus,"/tests/pkgd-stall","Install package","timeout test",1);}
@@ -2500,32 +2459,109 @@ done:
 	ipcbus_value_free(version);return result;
 }
 
-static int32_t package_snapshot(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
-	pkgd_record*records=NULL;
-	size_t count=0;
-	ipcbus_writer writer;
+static int grants_write_record(ipcbus_writer*writer,const pkgd_record*record,
+	int*policy_error,size_t*size_limit){
+	pkgd_manifest_context context={.signer=record->signer,
+		.permission_table=permission_table_path(),.privapp_permissions=privapp_permissions_path(),
+		.permission_groups=permission_groups_path(),.system_package=record->system_package};
+	pkgd_permission_grant*grants=calloc(PKGD_PERMISSION_MAX,sizeof(*grants));
+	size_t grant_count=0;int result=-1;
+	if(!grants){errno=ENOMEM;goto done;}
+	if(pkgd_permission_grants(&record->manifest,&context,grants,&grant_count,policy_error)<0)goto done;
+	ipcbus_write_map_begin(writer);
+	ipcbus_write_key(writer,"id");ipcbus_write_string(writer,record->manifest.id);
+	ipcbus_write_key(writer,"owner");ipcbus_write_int(writer,record->owner);
+	ipcbus_write_key(writer,"groups");ipcbus_write_array_begin(writer);
+	for(size_t i=0;i<record->manifest.permission_group_count;i++){
+		if(*size_limit<PKGD_PERMISSION_NAME_MAX+32U){errno=E2BIG;goto done;}
+		ipcbus_write_string(writer,record->manifest.permission_groups[i]);
+		*size_limit-=PKGD_PERMISSION_NAME_MAX+32U;
+	}
+	ipcbus_write_array_end(writer);
+	ipcbus_write_key(writer,"grants");ipcbus_write_array_begin(writer);
+	for(size_t j=0;j<grant_count;j++){
+		if(*size_limit<PKGD_PERMISSION_NAME_MAX+96U){errno=E2BIG;goto done;}
+		ipcbus_write_map_begin(writer);
+		ipcbus_write_key(writer,"name");ipcbus_write_string(writer,grants[j].name);
+		ipcbus_write_key(writer,"level");ipcbus_write_string(writer,grants[j].level);
+		ipcbus_write_map_end(writer);
+		*size_limit-=PKGD_PERMISSION_NAME_MAX+96U;
+	}
+	ipcbus_write_array_end(writer);
+	ipcbus_write_map_end(writer);result=0;
+done:free(grants);return result;
+}
+
+static int32_t grants_method_locked(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
+	pkgd_record*records=NULL;size_t count=0,start=0,next=0,written=0,size_limit=IPCBUS_PROPERTY_MAX;
+	int policy_error=0,result;ipcbus_writer writer;
+	int64_t cursor=0;
 	(void)bus;(void)opaque;
-	if(msg->uid)return -EACCES;
-	if(index_load(&records,&count)<0)return -errno;
+	if(!call||!msg)return -EINVAL;
+	if(ipcbus_view_int(ipcbus_view_get(msg->value,"cursor"),&cursor)&&
+	   (cursor<0||(uint64_t)cursor>PKGD_MAX))return -EINVAL;
+	pkgd_permission_group*groups=calloc((size_t)pkgd_permission_groups_max(),
+		sizeof(*groups));size_t group_count=0;
+	if(!groups)return -ENOMEM;
+	pkgd_manifest*empty=calloc(1,sizeof(*empty));
+	pkgd_permission_grant*probe=calloc(PKGD_PERMISSION_MAX,sizeof(*probe));
+	size_t probe_count=0;
+	if(!empty||!probe){free(empty);free(probe);free(groups);return -ENOMEM;}
+	pkgd_manifest_context empty_context={.permission_table=permission_table_path(),
+		.privapp_permissions=privapp_permissions_path(),.permission_groups=permission_groups_path()};
+	if(pkgd_permission_grants(empty,&empty_context,probe,&probe_count,&policy_error)<0){
+		int error=errno;free(empty);free(probe);free(groups);return -error;
+	}
+	free(empty);free(probe);
+	if(!policy_error&&pkgd_permission_groups_read(permission_groups_path(),groups,&group_count)<0)
+		policy_error=errno?errno:EINVAL;
+	if(index_load(&records,&count)<0){free(groups);return -errno;}
+	start=(size_t)cursor;
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
-	ipcbus_write_key(&writer,"epoch");ipcbus_write_int(&writer,package_events_epoch);
-	ipcbus_write_key(&writer,"revision");ipcbus_write_int(&writer,package_events_revision);
-	ipcbus_write_key(&writer,"packages");ipcbus_write_array_begin(&writer);
-	for(size_t i=0;i<count;i++){
-		const pkgd_record*record=&records[i];
-		if(!record->registered||!record_app(record))continue;
-		ipcbus_write_map_begin(&writer);
-		ipcbus_write_key(&writer,"package");ipcbus_write_string(&writer,record->manifest.id);
-		ipcbus_write_key(&writer,"uid");ipcbus_write_int(&writer,record->runtime);
-		ipcbus_write_map_end(&writer);
+	ipcbus_write_key(&writer,"revision");ipcbus_write_int(&writer,grants_revision);
+	ipcbus_write_key(&writer,"availableGroups");ipcbus_write_array_begin(&writer);
+	for(size_t i=0;i<group_count;i++){
+		if(size_limit<PKGD_PERMISSION_NAME_MAX+32U){
+			ipcbus_writer_fini(&writer);free(records);free(groups);errno=E2BIG;return -errno;
+		}
+		ipcbus_write_string(&writer,groups[i].name);
+		size_limit-=PKGD_PERMISSION_NAME_MAX+32U;
 	}
 	ipcbus_write_array_end(&writer);
+	free(groups);
+	ipcbus_write_key(&writer,"entries");ipcbus_write_array_begin(&writer);
+	for(size_t i=start;i<count&&written<PKGD_GRANTS_PAGE_MAX;i++){
+		if(msg->uid&&records[i].owner!=msg->uid)continue;
+		if(grants_write_record(&writer,records+i,&policy_error,&size_limit)<0){
+			ipcbus_writer_fini(&writer);free(records);return -errno;
+		}
+		next=i+1;written++;
+	}
+	ipcbus_write_array_end(&writer);
+	ipcbus_write_key(&writer,"next");ipcbus_write_int(&writer,(int64_t)next);
+	ipcbus_write_key(&writer,"policyError");
+	ipcbus_write_int(&writer,policy_error);
 	ipcbus_write_map_end(&writer);
-	int result=ipcbus_reply_writer(call,0,&writer)<0?-errno:0;
-	ipcbus_writer_fini(&writer);
-	free(records);
-	return result;
+	result=ipcbus_reply_writer(call,0,&writer);
+	ipcbus_writer_fini(&writer);free(records);
+	return result<0?-errno:0;
+}
+
+static int grants_method(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
+	if(!call||!msg)return -EINVAL;
+	if(msg->uid)return -EPERM;
+	return dispatch(bus,call,msg,opaque,grants_method_locked);
+}
+
+static int republish_grants(int bus){
+	int handle=ipcbus_create_method_ex(bus,PKGD_PATH,"Grants",
+		IPCBUS_REG_ALLOW_REPLACE|IPCBUS_REG_QUEUE,grants_method,NULL);
+	if(handle>=0){
+		if(grants_method_handle>=0)ipcbus_close(grants_method_handle);
+		grants_method_handle=handle;grants_revision++;
+	}
+	return handle;
 }
 
 int pkgd_service(volatile int*stop){
@@ -2539,9 +2575,8 @@ int pkgd_service(volatile int*stop){
 	app_epoch=ipcbus_bus_id(bus);
 	if(app_channels_create(bus)<0){ipcbus_destroy(bus);return -1;}
 	if(ipcbus_set_policy(bus,PKGD_PATH,0,-1)<0||ipcbus_set_policy(bus,PKGD_APPS_PATH,0,-1)<0||
-	   ipcbus_set_policy(bus,PKGD_PACKAGES_PATH,0,-1)<0||ipcbus_set_mode(bus,0555)<0){ipcbus_destroy(bus);return -1;}
-	if(publish_policy(bus)<0){ipcbus_destroy(bus);return -1;}
-	if(transaction_recover()<0){ipcbus_destroy(bus);return -1;}
+	   ipcbus_set_mode(bus,0555)<0){ipcbus_destroy(bus);return -1;}
+	if(publish_policy(bus)<0||transaction_recover()<0){ipcbus_destroy(bus);return -1;}
 	if(pkgd_security_init(bus)<0){ipcbus_destroy(bus);return -1;}
 	tzdata_reconcile_pending=true;
 	for(unsigned attempt=0;attempt<100;attempt++){
@@ -2555,18 +2590,10 @@ int pkgd_service(volatile int*stop){
 		if(usleep(10000)<0)break;
 	}
 	namespace_reconcile_startup=false;
-	package_events_epoch=ipcbus_bus_id(bus);
-	package_events_revision=0;
-	int events=ipcbus_create_channel(bus,PKGD_PACKAGES_PATH,PKGD_PACKAGE_EVENTS);
-	int snapshot=ipcbus_create_method(bus,PKGD_PACKAGES_PATH,"Snapshot",package_snapshot,NULL);
-	if(events<0||snapshot<0||ipcbus_chmod(events,0400)<0||ipcbus_chmod(snapshot,0500)<0){
-		ipcbus_destroy(bus);return -1;
-	}
-	if(mutation_method(bus,"Install",PKGD_METHOD_INSTALL)<0||
+	if(republish_grants(bus)<0||mutation_method(bus,"Install",PKGD_METHOD_INSTALL)<0||
 	   ipcbus_create_method(bus,PKGD_PATH,"List",method,(void*)(uintptr_t)PKGD_METHOD_LIST)<0||
 	   mutation_method(bus,"Remove",PKGD_METHOD_REMOVE)<0||
 	   ipcbus_create_method(bus,PKGD_PATH,"Launch",method,(void*)(uintptr_t)PKGD_METHOD_LAUNCH)<0||
-	   ipcbus_create_method(bus,PKGD_PATH,"CheckDrivingActivity",method,(void*)(uintptr_t)PKGD_METHOD_CHECK_DRIVING)<0||
 	   ipcbus_create_method(bus,PKGD_PATH,"Stop",method,(void*)(uintptr_t)PKGD_METHOD_STOP)<0||
 	   ipcbus_create_method(bus,PKGD_PATH,"Clear",method,(void*)(uintptr_t)PKGD_METHOD_CLEAR)<0||
 	   ipcbus_create_method(bus,PKGD_APPS_PATH,"Register",apps_register,NULL)<0||
@@ -2575,7 +2602,6 @@ int pkgd_service(volatile int*stop){
 		ipcbus_destroy(bus);return -1;
 	}
 	service_bus=bus;
-	package_events_channel=events;
 	if((ready=getenv("ESYSMGR_STARTUP_FD"))){int fd=atoi(ready);if(fd>=3){(void)write(fd,"OK\n",3);close(fd);}}
 	while(!*stop){
 		pkgd_snapshot_reap(false);
@@ -2593,7 +2619,7 @@ int pkgd_service(volatile int*stop){
 	for(size_t i=0;i<child_count;i++)(void)kill(children[i].pid,SIGTERM);
 	for(size_t i=0;i<child_count;i++)(void)child_stop(children[i].pid,true);
 	child_count=0;app_children_reap(bus);
-	ipcbus_destroy(bus);service_bus=-1;package_events_channel=-1;service_stop=NULL;
+	ipcbus_destroy(bus);service_bus=-1;service_stop=NULL;
 	app_bus=-1;app_events=app_status=-1;memset(app_snapshots,0,sizeof(app_snapshots));
 	return 0;
 }

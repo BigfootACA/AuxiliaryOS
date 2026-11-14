@@ -298,7 +298,9 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 	};
 	window=aux_lv_window_create(&create);
 	if(!window){
+		int saved=errno;
 		aux_lv_app_cleanup(host);
+		errno=saved;
 		return -1;
 	}
 	window_live=true;

@@ -149,6 +149,7 @@ typedef struct pkgd_manifest{
 
 extern bool pkgd_path_valid(const char*path);
 extern bool pkgd_identifier_valid(const char*text);
+/* True when the name is a permission of the system. */
 extern int pkgd_manifest_parse(pkgd_manifest*out,const char*json,size_t length);
 extern int pkgd_manifest_parse_context(pkgd_manifest*out,const char*json,size_t length,
 	const pkgd_manifest_context*context);

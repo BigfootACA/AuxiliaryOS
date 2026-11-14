@@ -14,6 +14,7 @@
 #include<sys/types.h>
 
 struct script;
+struct script_api;
 typedef struct aux_lv_script_ui aux_lv_script_ui;
 
 #define AUX_LV_SCRIPT_UI_PROPERTY_ALIAS_MAX 64U
@@ -30,6 +31,17 @@ typedef struct aux_lv_script_ui_property_source{
 	uid_t writer_uid;
 	bool check_writer;
 }aux_lv_script_ui_property_source;
+/*
+ * Application APIs a host adds to the bridge. The scripts reach them through
+ * the same sys.call table as the ui.* calls, so a host can offer a package
+ * the few operations it needs without widening the whole script backend.
+ * The host keeps the table and the data; the bridge only calls them.
+ */
+typedef struct aux_lv_script_ui_apis{
+	const struct script_api*apis;
+	size_t count;
+	void*data;
+}aux_lv_script_ui_apis;
 
 typedef struct aux_lv_script_ui_diag{
 	aux_css_diag css;
@@ -69,6 +81,29 @@ extern int aux_lv_script_ui_bind_property(
 extern int aux_lv_script_ui_unbind_property(
 	aux_lv_script_ui*ui,const char*subject
 );
+/*
+ * The same, with application APIs of the host installed next to the ui.*
+ * ones. The host APIs are looked up after the ui.* ones, so a host cannot
+ * shadow them. The host keeps the table alive until the bridge is destroyed.
+ */
+extern aux_lv_script_ui*aux_lv_script_ui_load_with_apis(
+	struct script*script,lv_obj_t*parent,
+	const char*xml,size_t xml_length,const char*xml_path,
+	const char*css,size_t css_length,const char*css_path,
+	const aux_lv_script_ui_apis*host,
+	aux_lv_script_ui_diag*diag
+);
+/*
+ * The same, without a view: the application APIs of the host are installed
+ * on the script, and the ui.* ones answer that there is nothing to show.
+ * An application that runs where no display is uses this.
+ */
+extern aux_lv_script_ui*aux_lv_script_ui_load_apis(
+	struct script*script,const aux_lv_script_ui_apis*host,
+	aux_lv_script_ui_diag*diag
+);
+/* The data the host gave the bridge for its own application APIs. */
+extern void*aux_lv_script_ui_host_data(const aux_lv_script_ui*ui);
 /* Runs at most max_events (capped at the internal bound) queued XML events. */
 extern int aux_lv_script_ui_dispatch(aux_lv_script_ui*ui,size_t max_events);
 /* Idempotently deletes the view and invalidates all script handles. */

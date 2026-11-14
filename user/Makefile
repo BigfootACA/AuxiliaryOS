@@ -3,6 +3,7 @@ include $(TOPDIR)/user/libc/Makefile
 include $(TOPDIR)/user/adb-shell-guard/Makefile
 include $(TOPDIR)/user/libcoro/Makefile
 include $(TOPDIR)/user/libconf/Makefile
+include $(TOPDIR)/user/libhttp/Makefile
 include $(TOPDIR)/user/libfuse/Makefile
 include $(TOPDIR)/user/libcompress/Makefile
 include $(TOPDIR)/user/libimage/Makefile

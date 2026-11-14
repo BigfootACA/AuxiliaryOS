@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"pkgd.h"
+#include<arpa/inet.h>
 #include<conf.h>
 #include<mbedtls/pk.h>
 #include<mbedtls/sha256.h>
@@ -18,6 +19,88 @@ static bool policy_valid(int bus){
 	ipcbus_value_free(info);
 	if(!valid)errno=EACCES;
 	return valid;
+}
+
+bool pkgd_policy_valid(int bus){
+	return policy_valid(bus);
+}
+
+/*
+ * The addresses the system allows beside the public ones. The list lives in
+ * the namespace of the daemon, which only root may write, and a package
+ * never sees it: the daemon hands it to the application host.
+ */
+int pkgd_network_allowlist(int bus,char*text,size_t size){
+	ipcbus_value*list=NULL;
+	size_t used=0,count;
+	if(!text||!size){errno=EINVAL;return -1;}
+	text[0]=0;
+	/* Only the policy of root says which addresses are allowed. */
+	if(!pkgd_policy_valid(bus)){errno=EACCES;return -1;}
+	if(conf_list(bus,PKGD_SECURITY_NS,"/net-allow",&list)<0){
+		ipcbus_value_free(list);
+		return -1;
+	}
+	count=ipcbus_value_count(list);
+	for(size_t index=0;index<count;index++){
+		const char*key=ipcbus_value_key_at(list,index);
+		unsigned char buffer[16];
+		size_t length;
+		if(!key)continue;
+		length=strlen(key);
+		if(!length||length>=PKGD_ADDRESS_MAX)continue;
+		if(inet_pton(AF_INET,key,buffer)!=1&&inet_pton(AF_INET6,key,buffer)!=1)
+			continue;
+		if(used+length+2>size)break;
+		if(used)text[used++]=',';
+		memcpy(text+used,key,length);
+		used+=length;
+		text[used]=0;
+	}
+	ipcbus_value_free(list);
+	return 0;
+}
+
+/*
+ * The permissions the system grants to a package. A grant lives in the
+ * namespace of the daemon, which only root may write, so a package cannot
+ * grant one to itself: it has to ask for the permission in its manifest and
+ * the system has to grant it.
+ */
+bool pkgd_permission_granted(int bus,const char*id,const char*permission){
+	char path[PKGD_PATH_MAX];
+	ipcbus_value*value=NULL;
+	bool allowed=false;
+	if(!id||!permission||!*id||!*permission){errno=EINVAL;return false;}
+	/* Only the policy of root says which permissions are granted. */
+	if(!pkgd_policy_valid(bus)){errno=EACCES;return false;}
+	if(snprintf(path,sizeof(path),"/grants/%s/%s",id,permission)>=
+		(int)sizeof(path)){errno=ENAMETOOLONG;return false;}
+	if(conf_get(bus,PKGD_SECURITY_NS,path,&value)==0){
+		/* The grant is a truth, whether it was written as a truth or a number. */
+		if(!ipcbus_value_as_bool(value,&allowed)){
+			int64_t number=0;
+			allowed=ipcbus_value_as_int(value,&number)&&number>0;
+		}
+	}
+	ipcbus_value_free(value);
+	return allowed;
+}
+
+/*
+ * The grant a package really has: the permission in its manifest and the
+ * permission the system granted to it. A manifest alone is a request.
+ */
+bool pkgd_effective_network(int bus,const char*id,const pkgd_manifest*manifest){
+	bool asked=false;
+	if(!manifest)return false;
+	for(size_t index=0;index<manifest->permission_use_count;index++)
+		if(!strcmp(manifest->permission_uses[index],PKGD_PERMISSION_NETWORK)){
+			asked=true;
+			break;
+		}
+	if(!asked)return false;
+	return pkgd_permission_granted(bus,id,PKGD_PERMISSION_NETWORK);
 }
 
 int pkgd_security_init(int bus){

@@ -72,6 +72,9 @@ struct aux_lv_script_ui{
 	struct script*script;
 	aux_lv_xml_doc*doc;
 	aux_css_sheet*css;
+	script_api*api_table;
+	size_t api_count;
+	void*host_data;
 	ui_listener*listeners;
 	ui_event*event_head,*event_tail;
 	ui_handle*handles;
@@ -446,6 +449,7 @@ static void ui_free(aux_lv_script_ui*ui){
 	free(ui->sources);
 	if(ui->doc)aux_lv_xml_close(ui->doc);
 	aux_css_free(ui->css);
+	free(ui->api_table);
 	free(ui);
 }
 
@@ -918,10 +922,39 @@ static const script_api ui_apis[]={
 	{"ui.close","",'-',ui_close},
 };
 
+/* Installs the ui.* table, and the host table behind it, on the script. */
+static int ui_install_apis(
+	aux_lv_script_ui*ui,const aux_lv_script_ui_apis*host
+){
+	size_t count=sizeof(ui_apis)/sizeof(*ui_apis);
+	if(!host||!host->count||!host->apis){
+		script_set_app_apis(ui->script,ui_apis,count,ui);
+		return 0;
+	}
+	script_api*table=malloc(sizeof(*table)*(count+host->count));
+	if(!table)return -1;
+	memcpy(table,ui_apis,sizeof(ui_apis));
+	memcpy(table+count,host->apis,sizeof(*host->apis)*host->count);
+	ui->api_table=table,ui->api_count=count+host->count,ui->host_data=host->data;
+	script_set_app_apis(ui->script,table,ui->api_count,ui);
+	return 0;
+}
+
 aux_lv_script_ui*aux_lv_script_ui_load(
 	struct script*script,lv_obj_t*parent,
 	const char*xml,size_t xml_length,const char*xml_path,
 	const char*css,size_t css_length,const char*css_path,
+	aux_lv_script_ui_diag*diag
+){
+	return aux_lv_script_ui_load_with_apis(script,parent,xml,xml_length,
+		xml_path,css,css_length,css_path,NULL,diag);
+}
+
+aux_lv_script_ui*aux_lv_script_ui_load_with_apis(
+	struct script*script,lv_obj_t*parent,
+	const char*xml,size_t xml_length,const char*xml_path,
+	const char*css,size_t css_length,const char*css_path,
+	const aux_lv_script_ui_apis*host,
 	aux_lv_script_ui_diag*diag
 ){
 	aux_lv_script_ui*ui=NULL;
@@ -948,7 +981,37 @@ aux_lv_script_ui*aux_lv_script_ui_load(
 		ui_unref(ui);errno=error;return NULL;
 	}
 	script_set_restricted(script,true);
-	script_set_app_apis(script,ui_apis,sizeof(ui_apis)/sizeof(*ui_apis),ui);
+	if(ui_install_apis(ui,host)<0){
+		int error=errno;
+		ui_unref(ui);
+		errno=error;
+		return NULL;
+	}
+	return ui;
+}
+
+void*aux_lv_script_ui_host_data(const aux_lv_script_ui*ui){
+	return ui?ui->host_data:NULL;
+}
+
+aux_lv_script_ui*aux_lv_script_ui_load_apis(
+	struct script*script,const aux_lv_script_ui_apis*host,
+	aux_lv_script_ui_diag*diag
+){
+	aux_lv_script_ui*ui=NULL;
+	if(diag)*diag=(aux_lv_script_ui_diag){0};
+	if(!script){ errno=EINVAL;return NULL; }
+	if(script->app_apis||script->app_api_count){ errno=EBUSY;return NULL; }
+	if(!(ui=calloc(1,sizeof(*ui))))return NULL;
+	ui->refs=1;ui->script=script;
+	ui->restricted_before=script->restricted;
+	script_set_restricted(script,true);
+	if(ui_install_apis(ui,host)<0){
+		int error=errno;
+		ui_unref(ui);
+		errno=error;
+		return NULL;
+	}
 	return ui;
 }
 
