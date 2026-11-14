@@ -17,7 +17,7 @@ allow app_t data_t:file read;
 neverallow app_t data_t:file write;
 if (development) { allow app_t self:file open; }
 else { dontaudit app_t data_t:file open; }
-if (compiled_out) { allow app_t data_t:file write; }
+if (compiled_out) { allow app_t data_t:file read; }
 type_transition init_t data_t:file data_t;
 domain_transition init_t exec_t app_t;
 mls_constrain file { read write } (l1 dom l2 or t1 == exempt);

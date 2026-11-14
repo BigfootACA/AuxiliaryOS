@@ -389,7 +389,7 @@ static void append_expr(struct expr *dest, const struct expr *source)
 
 struct condition {
 	struct expr expr;
-	bool constant, value, runtime;
+	bool constant, value;
 };
 
 static struct condition bool_or(void);
@@ -427,7 +427,6 @@ static struct condition bool_primary(void)
 				if (!booleans[item].tunable)
 					runtime_index++;
 			node(&result.expr, 1, runtime_index, 0);
-			result.runtime = true;
 		}
 		next();
 	}
@@ -437,28 +436,24 @@ static struct condition bool_primary(void)
 
 static struct condition bool_combine(struct condition left, struct condition right, uint32_t op)
 {
-	bool runtime = left.runtime || right.runtime;
 	if (left.constant && right.constant) {
 		bool value = op == 3   ? left.value && right.value
 			     : op == 4 ? left.value || right.value
 			     : op == 5 ? left.value != right.value
 				       : left.value == right.value;
-		return (struct condition){.constant = true, .value = value, .runtime = runtime};
+		return (struct condition){.constant = true, .value = value};
 	}
 	if (left.constant || right.constant) {
 		bool value = left.constant ? left.value : right.value;
 		struct condition other = left.constant ? right : left;
 		if ((op == 3 && !value) || (op == 4 && value))
-			return (struct condition){
-			    .constant = true, .value = value, .runtime = runtime};
+			return (struct condition){.constant = true, .value = value};
 		if ((op == 5 && value) || (op == 6 && !value))
 			node(&other.expr, 2, 0, 1);
-		other.runtime = runtime;
 		return other;
 	}
 	append_expr(&left.expr, &right.expr);
 	node(&left.expr, op, 0, 2);
-	left.runtime = runtime;
 	return left;
 }
 
@@ -588,7 +583,7 @@ static void constraint_or(struct expr *expression)
 	}
 }
 
-static void parse_statements(struct condition parent, bool in_block, bool check_branch);
+static void parse_statements(struct condition parent, bool in_block);
 
 static void parse_declaration(const char *keyword)
 {
@@ -701,7 +696,7 @@ static void parse_declaration(const char *keyword)
 	}
 }
 
-static void parse_rule(const char *keyword, struct condition parent, bool check_branch)
+static void parse_rule(const char *keyword, struct condition parent)
 {
 	struct rule *rule;
 	if (nrules == MAX_RULES)
@@ -723,8 +718,7 @@ static void parse_rule(const char *keyword, struct condition parent, bool check_
 	if (!parent.constant)
 		rule->condition = parent.expr;
 	rule->emit = !parent.constant || parent.value;
-	if (check_branch)
-		nrules++;
+	nrules++;
 }
 
 static void parse_transition(const char *keyword, struct condition parent)
@@ -905,7 +899,7 @@ static void parse_context(const char *keyword, struct condition parent)
 	contexts[ncontexts++] = item;
 }
 
-static void parse_statements(struct condition parent, bool in_block, bool check_branch)
+static void parse_statements(struct condition parent, bool in_block)
 {
 	if (++recursion > MAX_EXPR)
 		fail("conditional nesting too deep");
@@ -922,21 +916,16 @@ static void parse_statements(struct condition parent, bool in_block, bool check_
 			else
 				node(&inverse.expr, 2, 0, 1);
 			expect("{");
-			parse_statements(bool_combine(parent, branch, 3), true,
-					 check_branch &&
-					     (branch.runtime || !branch.constant || branch.value));
+			parse_statements(bool_combine(parent, branch, 3), true);
 			expect("}");
 			if (accept("else")) {
 				expect("{");
-				parse_statements(
-				    bool_combine(parent, inverse, 3), true,
-				    check_branch &&
-					(branch.runtime || !branch.constant || !branch.value));
+				parse_statements(bool_combine(parent, inverse, 3), true);
 				expect("}");
 			}
 		} else if (!strcmp(keyword, "allow") || !strcmp(keyword, "auditallow") ||
 			   !strcmp(keyword, "dontaudit") || !strcmp(keyword, "neverallow"))
-			parse_rule(keyword, parent, check_branch);
+			parse_rule(keyword, parent);
 		else if (!strcmp(keyword, "type_transition") ||
 			 !strcmp(keyword, "domain_transition"))
 			parse_transition(keyword, parent);
@@ -1349,7 +1338,7 @@ static void parse_file(const char *path)
 		fail("NUL in source");
 	cursor = input;
 	next();
-	parse_statements(always, false, true);
+	parse_statements(always, false);
 	free(input);
 }
 

@@ -168,9 +168,35 @@ class CompilerTest(unittest.TestCase):
             with self.subTest(body=body):
                 self.reject(PREFIX + 'neverallow subject object:file write;\n' + body, 'neverallow violation')
 
+    def test_neverallow_all_source_branches(self):
+        deny = 'neverallow subject object:file write;'
+        allow = 'allow subject object:file write;'
+        cases = (
+            deny + allow,
+            'if (false) { ' + deny + ' }' + allow,
+            'if (development) { ' + deny + ' }' + allow,
+            'if (true) { } else { ' + deny + ' }' + allow,
+            'if (switch) { ' + deny + ' }' + allow,
+            'if (switch and false) { ' + deny + ' }' + allow,
+            'if (false) { ' + deny + ' } else { '
+            'neverallow subject object:file read; }' + allow,
+            'if (false) { ' + deny + ' } else { '
+            'neverallow subject object:file read; }'
+            'allow subject object:file { read write };',
+            deny + 'if (development) { ' + allow + ' }',
+            'if (false) { ' + deny + allow + ' }',
+            'if (false) { if (switch) { ' + deny + ' } }' + allow,
+        )
+        for source in cases:
+            with self.subTest(source=source):
+                self.output.unlink(missing_ok=True)
+                self.reject(PREFIX + source, 'neverallow violation')
+
     def test_compiled_out_tunable(self):
         result = self.compile(PREFIX + '''neverallow subject object:file write;
-if (development) { allow subject object:file write; }
+if (development) { allow subject object:file read;
+                   auditallow subject object:file write;
+                   dontaudit subject object:file write; }
 else { allow subject object:file read; }
 ''')
         self.assertEqual(result.returncode, 0, result.stderr)

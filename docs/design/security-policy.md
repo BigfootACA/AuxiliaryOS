@@ -39,16 +39,17 @@ be made there before compiling both the kernel's header and its policy.
 Types may belong to attributes. An access rule expands its source and target
 type sets, including attributes, complements and `self`, to concrete types.
 The compiler checks the intersection of each neverallow against all allow
-rules. This includes both branches of every runtime boolean, regardless of
-their initial values or whether the branches could be enabled simultaneously.
+rules. This includes every branch, including constant-false and unselected
+tunable branches, regardless of whether the branches could be enabled
+simultaneously. Conditions only affect emitted access rules, not these checks.
 An overlap in source, target, class and any permission is a fatal error. A
 neverallow is not emitted into the binary. Reports list effective allow,
 auditallow and dontaudit permissions per source domain, including the boolean
 condition for conditional rules.
 
-`tunable` selects a branch at compile time. Only its selected branch appears
-in the policy, and it cannot be changed at runtime. A `bool` has a default
-value and may be changed at runtime only by confd acting for a caller with
+`tunable` selects a branch at compile time. Only its selected branch's access
+rules appear in the policy, and it cannot be changed at runtime. A `bool` has a
+default value and may be changed at runtime only by confd acting for a caller with
 `CAP_MAC_ADMIN`. Boolean expressions use `not`, `and`, `or`, `xor`, and `eq`.
 The kernel must restrict direct boolean updates to the trusted confd path;
 possession of `CAP_MAC_ADMIN` alone does not establish that a call came from
