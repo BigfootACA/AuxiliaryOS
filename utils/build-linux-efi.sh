@@ -11,6 +11,7 @@ case "$BUILD_DIR" in
 esac
 LINUX_SOURCE="${LINUX_SOURCE:-/mnt/linux-mainline}"
 LINUX_INIT="${LINUX_INIT:-$TOPDIR/utils/efi-linux/init}"
+LINUX_SOURCE_COMMIT=2b03881f374e95d7e868c24bfc9dbba90608da4c
 BUILD_JOBS="${BUILD_JOBS:-8}"
 case "$BUILD_JOBS" in
 	[1-8]);;
@@ -28,6 +29,10 @@ done
 [ -f "$LINUX_SOURCE/Makefile" ]
 [ -s "$BUSYBOX_ARCHIVE" ]
 [ -f "$LINUX_INIT" ]
+[ "$(git -C "$LINUX_SOURCE" rev-parse HEAD)" = "$LINUX_SOURCE_COMMIT" ]||{
+	echo "Linux source is not pinned to $LINUX_SOURCE_COMMIT" >&2
+	exit 1
+}
 # Serialize the complete config/artifact operation against other users of O=.
 exec {efi_build_lock}>"$BUILD_DIR/.agent-build.lock"
 flock "$efi_build_lock"

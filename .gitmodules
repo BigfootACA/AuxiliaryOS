@@ -94,3 +94,9 @@
 [submodule "libs/acpica/upstream"]
 	path = libs/acpica/upstream
 	url = https://github.com/acpica/acpica.git
+[submodule "utils/efi-fixtures/grub/upstream"]
+	path = utils/efi-fixtures/grub/upstream
+	url = https://git.savannah.gnu.org/git/grub.git
+[submodule "utils/efi-fixtures/grub/gnulib"]
+	path = utils/efi-fixtures/grub/gnulib
+	url = https://git.savannah.gnu.org/git/gnulib.git

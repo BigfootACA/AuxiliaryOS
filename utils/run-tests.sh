@@ -130,6 +130,7 @@ VALID_GROUPS="$VALID_GROUPS riscv-task-irq smccc irq-action-race qcom-scm-dload"
 VALID_GROUPS="$VALID_GROUPS signal pipe mmap poweroff bootmgrd sshd ext rofs backtrace"
 VALID_GROUPS="$VALID_GROUPS boot boot-linux window sched socket serial init plain debug verbose maxcpus"
 VALID_GROUPS="$VALID_GROUPS efi-net efi-nv efi-el1 bluetooth netdevice nettools image"
+VALID_GROUPS="$VALID_GROUPS efi-grub"
 VALID_GROUPS="$VALID_GROUPS media"
 VALID_GROUPS="$VALID_GROUPS wallpaper"
 VALID_GROUPS="$VALID_GROUPS crypto"
@@ -332,6 +333,15 @@ group_runs_case(){
 		*)return 1;;
 	esac
 }
+
+EFI_GRUB_KVM=0
+if group_selected efi-grub;then
+	if [ "$QEMU_ACCEL" = kvm ];then
+		EFI_GRUB_KVM=1
+	else
+		say "  skip efi-grub: KVM is unavailable (accel=$QEMU_ACCEL)"
+	fi
+fi
 
 expected_log(){
 	local name="$1" log="$2" base
@@ -1362,6 +1372,38 @@ if group_selected runner-groups;then
 		FAILURES=$((FAILURES+1))
 	fi
 fi
+
+if group_selected efi-grub;then
+	TESTS=$((TESTS+1))
+	if python3 -B utils/test-efi-grub-console.py >"$LOGDIR/efi-grub-console.log" 2>&1;then
+		say "  ok   efi-grub-console: echo alone cannot prove shell execution"
+	else
+		echo "FAIL efi-grub-console: serial result marker validation"
+		cat "$LOGDIR/efi-grub-console.log"
+		FAILURES=$((FAILURES+1))
+	fi
+fi
+
+TESTS=$((TESTS+1))
+if ! group_selected efi-grub||[ "$EFI_GRUB_KVM" != 1 ];then
+	TESTS=$((TESTS-1))
+elif env -u QEMU_CPU O="$BUILD_DIR" QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" \
+	python3 "$TOPDIR/utils/run-efi-grub-compat.py" \
+	--kernel "$BUILD_DIR/kernel.kern" \
+	--initramfs "$BUILD_DIR/test-initramfs.cpio" \
+	--linux "$BUILD_DIR/linux-efi-build/arch/arm64/boot/Image" \
+	--busybox "${GRUB_BUSYBOX:-/usr/bin/busybox}" \
+	--grub-source "${GRUB_SOURCE:-$TOPDIR/utils/efi-fixtures/grub/upstream}" \
+	--grub-gnulib "${GRUB_GNULIB:-$TOPDIR/utils/efi-fixtures/grub/gnulib}" \
+	--require-kvm \
+	--output "$LOGDIR/efi-grub" >"$LOGDIR/efi-grub.log" 2>&1;then
+	say "  ok   efi-grub: GRUB menu, storage, chainload, grubenv and Linux initrd"
+else
+	echo "FAIL efi-grub: GRUB UEFI compatibility"
+	tail -80 "$LOGDIR/efi-grub.log"
+	FAILURES=$((FAILURES+1))
+fi
+
 # ---------------------------------------------------------------- boots
 say ""
 say "booting..."

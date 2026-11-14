@@ -89,6 +89,8 @@ class Groups(unittest.TestCase):
     def test_exact_selection(self):
         self.run_shell('RUN_GROUP_LIST=(kconf); group_runs_case kconf && '
                        '! group_runs_case all-smp1 && ! group_runs_case early-userspace')
+        self.run_shell('RUN_GROUP_LIST=(efi-grub); group_selected efi-grub && '
+                       '! group_runs_case all-smp1 && ! group_runs_case early-userspace')
 
     def test_prefix_case_selection(self):
         for group, case in [('boot', 'boot-config'),
@@ -311,6 +313,12 @@ output.write_text(text + 'Powering off\n')
         self.assertIn('FAIL runner-groups', result.stdout)
         self.assertIn('runner fixture host checks', result.stdout)
         self.assertIn('5 checks, 1 failures', result.stdout)
+
+    def test_real_runner_skips_efi_grub_without_kvm(self):
+        result = self.run_runner('efi-grub')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('5 checks, 0 failures', result.stdout)
+        self.assertFalse(self.boots.exists())
 
     def test_real_runner_checks_wallpaper_unit(self):
         unit_path = Path('user/esysmgr/units/wallpaperd.yaml')
