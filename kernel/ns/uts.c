@@ -9,6 +9,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 #include<kernel/core/log.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
@@ -84,7 +85,7 @@ static void uts_hostname_from_fdt(void){
 	char name[sizeof(uts_initial.nodename)]={0};
 	const char*compatible;
 	int root,length;
-	if(!fdt_virt_address||(root=fdt_path_offset(fdt_virt_address,"/"))<0)return;
+	if(!fdt_virt_address||(root=of_path_offset(fdt_virt_address,"/"))<0)return;
 	compatible=fdt_stringlist_get(fdt_virt_address,root,"compatible",0,&length);
 	if(!compatible||length<=0)return;
 	strlcpy(name,compatible,sizeof(name));

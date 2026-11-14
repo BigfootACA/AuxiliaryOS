@@ -26,6 +26,7 @@
 #include<kernel/firmware/smbios-platform.h>
 #ifndef SMBIOS_HOST
 #include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/task/task.h>
@@ -170,7 +171,7 @@ static void platform(const void*tree,smbios_platform_info*info){
 
 static void processors(const void*tree,smbios_machine*machine){
 	#ifdef SMBIOS_HOST
-	int parent=tree?fdt_path_offset(tree,"/cpus"):-1,node;
+	int parent=tree?of_path_offset(tree,"/cpus"):-1,node;
 	if(parent>=0)fdt_for_each_subnode(node,tree,parent){
 		int len;
 		const char*type=fdt_getprop(tree,node,"device_type",&len);
@@ -286,7 +287,7 @@ static uint8_t associativity(uint32_t ways){
 /* A CPU's cluster: its DT next-level-cache, else the MPIDR level above the cores. */
 static uint64_t cluster_of(const void*tree,uint64_t mpidr){
 	uint64_t affinity=mpidr&UINT64_C(0xFF00FFFFFF);
-	int cpus=tree?fdt_path_offset(tree,"/cpus"):-1,node;
+	int cpus=tree?of_path_offset(tree,"/cpus"):-1,node;
 	if(cpus>=0)fdt_for_each_subnode(node,tree,cpus){
 		int length;
 		const fdt32_t*reg=fdt_getprop(tree,node,"reg",&length),*next=fdt_getprop(tree,node,"next-level-cache",NULL);

@@ -23,7 +23,7 @@ static int inherited_nid(fdt tree,int node,uint32_t*nid){
 	do{
 		int error=node_nid(tree,node,nid);
 		if(error!=ENODEV)return error;
-		node=fdt_parent_offset(tree,node);
+		node=of_parent_offset(tree,node);
 	}while(node>=0);
 	return ENODEV;
 }
@@ -64,7 +64,7 @@ static bool node_type(fdt tree,int node,const char*type){
 }
 
 static int parse_memory(numa_builder_t*builder,fdt tree){
-	int root=fdt_path_offset(tree,"/"),node;
+	int root=of_path_offset(tree,"/"),node;
 	int item;
 	if(root<0)return EINVAL;
 	item=(fdt_get_address_cells(tree,root)+
@@ -94,7 +94,7 @@ static int parse_memory(numa_builder_t*builder,fdt tree){
 }
 
 static int parse_cpus(numa_builder_t*builder,fdt tree){
-	int cpus=fdt_path_offset(tree,"/cpus"),node;
+	int cpus=of_path_offset(tree,"/cpus"),node;
 	if(cpus==-FDT_ERR_NOTFOUND)return 0;
 	if(cpus<0)return EINVAL;
 	for(node=fdt_first_subnode(tree,cpus);node>=0;node=fdt_next_subnode(tree,node)){
@@ -114,7 +114,7 @@ static int parse_cpus(numa_builder_t*builder,fdt tree){
 }
 
 static int parse_distance(numa_builder_t*builder,fdt tree){
-	int map=fdt_node_offset_by_compatible(tree,-1,"numa-distance-map-v1");
+	int map=of_node_offset_by_compatible(tree,-1,"numa-distance-map-v1");
 	int len,count;
 	const fdt32_t*matrix;
 	if(map==-FDT_ERR_NOTFOUND)return 0;
@@ -156,13 +156,13 @@ int numa_of_discover_tree(fdt tree,numa_builder_t**out){
 	int node,error;
 	if(!out||!tree||fdt_check_header(tree))return EINVAL;
 	*out=NULL;
-	for(node=fdt_first_subnode(tree,fdt_path_offset(tree,"/"));node>=0;
+	for(node=fdt_first_subnode(tree,of_path_offset(tree,"/"));node>=0;
 		node=fdt_next_subnode(tree,node)){
 		uint32_t nid;
 		if(fdt_is_enabled(tree,node)&&node_type(tree,node,"memory")&&
 			node_nid(tree,node,&nid)==0){found=true;break;}
 	}
-	int cpus=fdt_path_offset(tree,"/cpus");
+	int cpus=of_path_offset(tree,"/cpus");
 	for(node=cpus>=0?fdt_first_subnode(tree,cpus):-1;!found&&node>=0;
 		node=fdt_next_subnode(tree,node)){
 		uint32_t nid;

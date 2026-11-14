@@ -10,6 +10,7 @@
 #include<libfdt.h>
 #include<efi/efi_spec.h>
 #include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
 #include<kernel/core/log.h>
 #include<kernel/core/kernel.h>
 #include<kernel/firmware/efi-rt.h>

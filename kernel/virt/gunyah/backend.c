@@ -10,6 +10,7 @@
 #include<kernel/virt/platform.h>
 #include<arch/arm64/platform.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>
@@ -545,14 +546,14 @@ static int validate_boot(gh_vm*vm,const virt_boot*boot){
 	int result=copy_memory(vm,boot->dtb_offset,tree,boot->dtb_size,false);
 	if(!result&&fdt_check_full(tree,boot->dtb_size))result=EINVAL;
 	if(!result){
-		int node=fdt_path_offset(tree,"/gunyah-vm-config/vcpus"),length;
+		int node=of_path_offset(tree,"/gunyah-vm-config/vcpus"),length;
 		const char*affinity=node<0?NULL:fdt_getprop(tree,node,"affinity",&length);
 		if(!affinity||length!=6||memcmp(affinity,"proxy",6))result=ENOTSUP;
 		uint64_t base,size;
-		node=fdt_path_offset(tree,"/gunyah-vm-config/memory");
+		node=of_path_offset(tree,"/gunyah-vm-config/memory");
 		if(node<0||fdt_getprop_u64(tree,node,"base-address",0,&base)||base!=boot->address||
 			fdt_getprop_u64(tree,node,"size-max",0,&size)||size!=vm->size)result=EINVAL;
-		node=fdt_path_offset(tree,"/gunyah-vm-config");
+		node=of_path_offset(tree,"/gunyah-vm-config");
 		vm->default_entry=node>=0&&!fdt_getprop(tree,node,"kernel-entry-offset",NULL)&&
 			!fdt_getprop(tree,node,"kernel-entry-segment",NULL);
 	}

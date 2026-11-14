@@ -139,7 +139,7 @@ void boot_trace_init(void *tree)
 	if (!tree || fdt_check_header(tree))
 		return;
 	if (!cmdline_get_value(path, sizeof(path), "bootserial") || !path[0]) {
-		chosen = fdt_path_offset(tree, "/chosen");
+		chosen = of_path_offset(tree, "/chosen");
 		source = chosen < 0 ? NULL : fdt_getprop(tree, chosen, "stdout-path", NULL);
 		if (!source) {
 			log_warn("no bootserial or stdout-path for trace");
@@ -151,7 +151,7 @@ void boot_trace_init(void *tree)
 	if (settings)
 		*settings = 0;
 	source = path[0] == '/' ? path : fdt_get_alias(tree, path);
-	node = source ? fdt_path_offset(tree, source) : -1;
+	node = source ? of_path_offset(tree, source) : -1;
 	if (node < 0 || !fdt_is_enabled(tree, node)) {
 		log_warn("trace UART %s is unavailable", path);
 		return;

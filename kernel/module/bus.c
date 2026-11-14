@@ -4,6 +4,7 @@
 #include"private.h"
 #include<fnmatch.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 #include<kernel/core/sections.h>
 #include<kernel/pci/pci.h>
 #include<kernel/usb/usb.h>
@@ -76,7 +77,7 @@ static int autoload(void){
 		const char*compatible=fdt_getprop(fdt,node,"compatible",&length);
 		if(!compatible||length<=0)continue;
 		bool available=true;
-		for(int parent=node;parent>=0;parent=fdt_parent_offset(fdt,parent)){
+		for(int parent=node;parent>=0;parent=of_parent_offset(fdt,parent)){
 			int size;
 			const char*status=fdt_getprop(fdt,parent,"status",&size);
 			if(status&&(!memchr(status,0,size)||(strcmp(status,"okay")&&strcmp(status,"ok"))))available=false;

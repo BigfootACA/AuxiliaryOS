@@ -13,6 +13,7 @@
 #include<errno.h>
 #include<libfdt.h>
 #include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
 #include<stdint.h>
 #include<readable.h>
 #include<kernel/core/boot.h>
@@ -28,7 +29,7 @@
 void kernel_fdt_import_cmdline(fdt tree){
 	int chosen,len;
 	if(!tree||cmdline_get_length())return;
-	chosen=fdt_path_offset(tree,"/chosen");
+	chosen=of_path_offset(tree,"/chosen");
 	if(chosen<0)return;
 	for(int i=0;i<fdt_stringlist_count(tree,chosen,"bootargs");i++){
 		const char*str=fdt_stringlist_get(tree,chosen,"bootargs",i,&len);
@@ -73,7 +74,7 @@ void kernel_check_fdt(void){
 		"Device Tree: 0x%"FMT_HS" size %s (0x%"FMT_HS" / %"FMT_S" bytes)",
 		(size_t)fdt_phy_address,readable_float(buff,size),size,size
 	);
-	ret=fdt_path_offset(fdt_virt_address,"/");
+	ret=of_path_offset(fdt_virt_address,"/");
 	PANIC_IF(ret<0,"No root node found: %s",fdt_strerror(ret));
 	enum boot_dt_origin dt_origin=BOOT_DT_ORIGIN_FIRMWARE;
 	uint8_t recorded_origin;

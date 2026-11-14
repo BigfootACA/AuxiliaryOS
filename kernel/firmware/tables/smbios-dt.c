@@ -8,6 +8,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 #include<kernel/firmware/smbios-dt.h>
 #include"smbios-schema.h"
 
@@ -279,7 +280,7 @@ static int reference(builder*b,int node,const char*name,const void*p,int size,ui
 	uint64_t value;
 	if(p){
 		if(number(p,size,4,&value))return EINVAL;
-		int target=fdt_node_offset_by_phandle(b->dt,(uint32_t)value);
+		int target=of_node_offset_by_phandle(b->dt,(uint32_t)value);
 		for(size_t i=b->generated;i<b->count;i++)if(b->records[i].node==target){
 			*out=b->records[i].handle;
 			return 0;
@@ -717,7 +718,7 @@ int smbios_dt_build(const void*dt,size_t size,const void*root,const char*board,c
 	int status=smbios_dt_match(dt,size,root,board,NULL),node,smbios;
 	if(error&&error_size)*error=0;
 	if(status){if(error&&error_size)snprintf(error,error_size,"description %s",status==ENOENT?"does not match":"is invalid");return status;}
-	if((smbios=fdt_path_offset(dt,"/smbios"))<0)return EINVAL;
+	if((smbios=of_path_offset(dt,"/smbios"))<0)return EINVAL;
 	/* Other top-level nodes are device-class data, each naming its controllers. */
 	fdt_for_each_subnode(node,dt,0){
 		const char*name=fdt_get_name(dt,node,NULL);
@@ -772,11 +773,11 @@ int smbios_dt_build(const void*dt,size_t size,const void*root,const char*board,c
 		uint32_t phandle=0,legacy=0,index;
 		if(fdt_getprop(dt,node,"phandle",NULL)){
 			if(cell(dt,node,"phandle",&phandle)||!phandle||phandle==UINT32_MAX||
-				fdt_node_offset_by_phandle(dt,phandle)!=node){status=fail(b,node,"phandle",EINVAL);goto done;}
+				of_node_offset_by_phandle(dt,phandle)!=node){status=fail(b,node,"phandle",EINVAL);goto done;}
 		}
 		if(fdt_getprop(dt,node,"linux,phandle",NULL)){
 			if(cell(dt,node,"linux,phandle",&legacy)||!legacy||legacy==UINT32_MAX||
-				(phandle&&legacy!=phandle)||fdt_node_offset_by_phandle(dt,legacy)!=node){status=fail(b,node,"linux,phandle",EINVAL);goto done;}
+				(phandle&&legacy!=phandle)||of_node_offset_by_phandle(dt,legacy)!=node){status=fail(b,node,"linux,phandle",EINVAL);goto done;}
 		}
 		if(fdt_getprop(dt,node,"system-index",NULL)&&cell(dt,node,"system-index",&index)){status=EINVAL;goto done;}
 		b->records[b->count++]=(record){.node=node,.type=type,.index=indices[type]++,.handle=(uint16_t)h};

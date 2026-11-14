@@ -12,6 +12,7 @@
 #include<kernel/soc/qcom/scm.h>
 #include<kernel/mm/memory.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>
@@ -142,7 +143,7 @@ int gh_rm_dt_caps(of_node*node,uint64_t*tx,uint64_t*rx){
 	if(!node||!tx||!rx)return EINVAL;
 	fdt tree=of_node_get_fdt(node);
 	if(!tree||fdt_check_header(tree)||!of_is_enabled(node)||!gh_rm_dt_is_resource_manager(tree,node->node))return ENODEV;
-	int parent=fdt_parent_offset(tree,node->node);
+	int parent=of_parent_offset(tree,node->node);
 	if(parent<0||!fdt_is_enabled(tree,parent))return ENODEV;
 	if(fdt_node_check_compatible(tree,parent,"gunyah-hypervisor")&&
 		fdt_node_check_compatible(tree,parent,"qcom,gunyah-hypervisor")&&
@@ -199,7 +200,7 @@ bool gh_rm_dt_vmid_reserved(of_node*node,uint16_t vmid){
 	fdt tree=of_node_get_fdt(node);
 	if(!tree||fdt_check_header(tree))return true;
 	int offset=-1;
-	while((offset=fdt_node_offset_by_compatible(tree,offset,"qcom,gh-secure-vm-loader"))>=0){
+	while((offset=of_node_offset_by_compatible(tree,offset,"qcom,gh-secure-vm-loader"))>=0){
 		of_node peer={.fdt=node->fdt,.node=offset};
 		uint32_t id;
 		if(of_read_u32(&peer,"qcom,vmid",&id)||id==vmid)return true;

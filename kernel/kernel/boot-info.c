@@ -6,6 +6,7 @@
 #include<libfdt.h>
 #include<kernel/core/log.h>
 #include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
 #include<kernel/core/cmdline.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/boot-info.h>
@@ -161,7 +162,7 @@ void boot_info_set_kiosk_policy(enum boot_kiosk_policy policy,bool verified){
 }
 
 int boot_info_select(void){
-	int root=fdt_address?fdt_path_offset(fdt_address,"/"):-1;
+	int root=fdt_address?of_path_offset(fdt_address,"/"):-1;
 	enum acpi_option option=acpi_option();
 	bool hardware=root>=0&&boot_info_dt_is_hardware(root);
 	int acpi_error=ENOENT;
