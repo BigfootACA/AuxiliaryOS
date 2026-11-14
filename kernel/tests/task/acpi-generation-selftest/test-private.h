@@ -22,6 +22,7 @@ extern void acpi_set_tests(void);
 extern void acpi_aml_tests(void);
 extern void acpi_resource_tests(void);
 extern void acpi_description_tests(void);
+extern void acpi_transaction_tests(void);
 extern void acpi_observation_tests(void);
 extern int acpi_test_read_regions(void*context,uint64_t address,void*buffer,size_t size);
 extern void acpi_test_export_aml(const void*data,size_t size);

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"test-private.h"
+#include"../../../firmware/acpi/description-private.h"
 #include<kernel/core/device-snapshot.h>
 #include<kernel/core/device-handoff.h>
 #include<kernel/core/driver.h>
@@ -135,6 +136,41 @@ static const driver broken_driver={
 	.probe=fixture_probe,
 	.remove=fixture_remove,
 	.acpi=&broken_acpi,
+};
+
+/* A device whose driver replaces an object so often that the description
+ * cannot be undone any more. */
+static int undoable_describe(device*dev,const acpi_description_context*context,acpi_description_builder*builder){
+	observation_state*state=dev->data;
+	(void)context;
+	state->descriptions++;
+	acpi_object_description object={
+		.kind=ACPI_OBJECT_UART,
+		.uid=state->uid,
+		.uart={.type=ACPI_SERIAL_PL011,.width=ACPI_SERIAL_32BIT,.base=0x10100000+state->uid*0x1000,.size=0x1000,.gsi=33},
+	};
+	snprintf(object.name,sizeof(object.name),"%s",state->name);
+	acpi_object_token token;
+	int error=acpi_description_add(builder,&object,&token);
+	if(error)return error;
+	for(unsigned i=0;i<=ACPI_OBJECT_LIMIT;i++){
+		error=acpi_description_put(builder,token,&object);
+		if(error)break;
+	}
+	/* The driver fails after the description cannot be undone. */
+	return EINVAL;
+}
+
+static const driver_acpi_ops undoable_acpi={.describe=undoable_describe};
+
+static const driver undoable_driver={
+	.id="acpi-observation-undoable",
+	.name="ACPI observation test device with an undoable description",
+	.type=DRIVER_GENERIC,
+	.data_size=sizeof(observation_state),
+	.probe=fixture_probe,
+	.remove=fixture_remove,
+	.acpi=&undoable_acpi,
 };
 
 typedef struct removal_probe{
@@ -288,6 +324,24 @@ void acpi_observation_tests(void){
 						);
 						acpi_description_destroy(platform);
 					}else acpi_generation_check(false,"create the unrestricted physical view transaction");
+					/* The customer view does not skip a device that cannot
+					 * describe itself. */
+					acpi_description_context customer={
+						.view=ACPI_RESOURCE_VIEW_GUEST,
+						.generation=4,
+						.major=6,
+						.minor=6,
+						.device_allowed=allow_fixture,
+						.policy=unsupported,
+					};
+					acpi_description_builder*guest=acpi_description_create(&customer);
+					if(guest){
+						acpi_generation_check(
+							acpi_description_collect_drivers(guest)==ENOTSUP,
+							"the customer view does not skip a device that cannot describe itself"
+						);
+						acpi_description_destroy(guest);
+					}else acpi_generation_check(false,"create the customer view of a device without a description");
 				}
 			}
 			/* A device that describes itself only halfway leaves no
@@ -340,6 +394,33 @@ void acpi_observation_tests(void){
 					}else acpi_generation_check(false,"create the physical view with a partial description");
 				}
 				acpi_generation_check(!device_unregister(partial),"release the device with a partial description");
+			}
+			/* A description that cannot be undone stops the collection. */
+			device*undoable=device_create_by_driver(&undoable_driver);
+			acpi_generation_check(undoable!=NULL,"create a device with an undoable description");
+			if(undoable){
+				strlcpy(undoable->id,"acpi-observation-undoable",sizeof(undoable->id));
+				((observation_state*)undoable->data)->uid=0x205;
+				strlcpy(((observation_state*)undoable->data)->name,"TST3",sizeof(((observation_state*)undoable->data)->name));
+				bool published=device_register(drv_system,undoable)==0;
+				acpi_generation_check(published,"publish the device with an undoable description");
+				if(published&&!driver_call_probe(undoable)){
+					acpi_description_context open={
+						.view=ACPI_RESOURCE_VIEW_PHYSICAL,
+						.generation=7,
+						.major=6,
+						.minor=6,
+					};
+					acpi_description_builder*platform=acpi_description_create(&open);
+					if(platform){
+						acpi_generation_check(
+							acpi_description_collect_drivers(platform)==ENOSPC,
+							"a description that cannot be undone stops the collection"
+						);
+						acpi_description_destroy(platform);
+					}else acpi_generation_check(false,"create the undoable physical view transaction");
+				}
+				acpi_generation_check(!device_unregister(undoable),"release the device with an undoable description");
 			}
 			device*broken=device_create_by_driver(&broken_driver);
 			acpi_generation_check(broken!=NULL,"create a device with a failing description");

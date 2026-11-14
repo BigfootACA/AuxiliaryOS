@@ -48,6 +48,7 @@ static int acpi_generation_selftest(void){
 	acpi_aml_tests();
 	acpi_resource_tests();
 	acpi_description_tests();
+	acpi_transaction_tests();
 	acpi_observation_tests();
 	log_info("ACPI generation self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
