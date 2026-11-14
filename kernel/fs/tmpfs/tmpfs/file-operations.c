@@ -562,6 +562,7 @@ static int tmpfs_statfs(filesystem*fs,struct statfs*st){
 static fs_driver tmpfs_driver={
 	.name="tmpfs",
 	.buffered_direct_io=true,
+	.supports_acl=true,
 	.sign=0x01021994,
 	.accepts_options=true,
 	.fs_mount=tmpfs_mount,
@@ -601,6 +602,7 @@ static fs_driver tmpfs_driver={
 
 static fs_driver devtmpfs_driver={
 	.name="devtmpfs",
+	.supports_acl=true,
 	.sign=0x01021994,
 	.fs_mount=tmpfs_mount,
 	.fs_umount=tmpfs_umount,

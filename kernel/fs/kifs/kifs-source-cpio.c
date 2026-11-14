@@ -183,6 +183,8 @@ static int scan_archive(const void*image,size_t size,kifs_cpio*cpio,
 			node->type=type;
 			node->size=type==FILE_FOLDER?0:header.filesize;
 			node->mode=header.mode&07777;
+			node->uid=header.uid;
+			node->gid=header.gid;
 			if(!logical){
 				*name_out++='/';
 			}else{

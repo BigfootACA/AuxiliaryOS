@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"optical.h"
+#include<kernel/task/perm.h>
 
 #define OPTICAL_LOOKUP_DEPTH 64U
 #define OPTICAL_LOOKUP_BYTES (256U*1024U*1024U)
@@ -234,7 +235,17 @@ int optical_get_perm(file*handle,file_perm*perm){
 		.uid=node->owner_valid?node->uid:0,
 		.gid=node->owner_valid?node->gid:0,
 		.mode=node->mode&07777,
+		.acl=perm_acl_get(node->access_acl),
 	};
+	return 0;
+}
+
+int optical_get_default_acl(file*handle,struct perm_acl**acl){
+	if(!handle||!handle->userdata||!acl)return EINVAL;
+	optical_node*node=handle->userdata;
+	int error=optical_check_media(node->super);
+	if(error)return error;
+	*acl=perm_acl_get(node->default_acl);
 	return 0;
 }
 

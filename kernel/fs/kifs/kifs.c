@@ -17,6 +17,7 @@
 #include<kernel/mm/memory.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/ns/file-cap.h>
+#include<kernel/task/perm.h>
 #include"kifs-source.h"
 
 static const kifs_source*primary;
@@ -142,6 +143,15 @@ static int kifs_getxattr(file*fo,const char*name,void*value,size_t size,size_t*l
 	return 0;
 }
 
+static int kifs_get_perm(file*fo,file_perm*perm){
+	const kifs_node*node=fo?fo->userdata:NULL;
+	if(!node||!perm)RET(EINVAL);
+	perm->uid=node->uid;
+	perm->gid=node->gid;
+	perm->mode=node->mode&07777;
+	return 0;
+}
+
 static int kifs_readdir(file*fo,size_t index,char*name,size_t len,file_dirent_info*info){
 	const kifs_node*node=fo?fo->userdata:NULL;
 	size_t n=0;
@@ -199,7 +209,9 @@ static fs_driver kifs_driver={
 	.fs_mount=kifs_mount,
 	.fs_statfs=kifs_statfs,.fs_open=kifs_open,.fs_readlink=kifs_readlink,
 	.fs_close=kifs_close,.fs_read=kifs_read,.fs_readdir=kifs_readdir,
-	.fs_get_size=kifs_get_size,.fs_map=kifs_map,.fs_getxattr=kifs_getxattr,
+	.fs_get_size=kifs_get_size,.fs_map=kifs_map,
+	.fs_get_perm=kifs_get_perm,
+	.fs_getxattr=kifs_getxattr,
 };
 REGISTER_FILESYSTEM_DRIVER(kifs_driver);
 

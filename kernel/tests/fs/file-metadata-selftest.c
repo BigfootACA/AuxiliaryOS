@@ -9,6 +9,8 @@
 #include<kernel/task/task.h>
 #include<kernel/tests/fixture-alloc.h>
 #include<kernel/mm/writeback.h>
+#include<kernel/task/perm.h>
+#include<kernel/fs/disk-acl.h>
 
 static unsigned passed,failed;
 
@@ -20,6 +22,30 @@ static bool check(bool success,const char*description){
 	failed++;
 	log_error("FAIL: %s",description);
 	return false;
+}
+
+static void disk_acl_suite(void){
+	uint8_t valid[]={1,0,0,0,1,0,6,0,2,0,4,0,0xea,3,0,0,
+		4,0,0,0,16,0,4,0,32,0,0,0};
+	perm_acl*acl=NULL;
+	perm_cred named={.uid=1002,.gid=1002};
+	perm_cred stranger={.uid=1003,.gid=1003};
+	int result=fs_disk_acl_parse(valid,sizeof(valid),&acl);
+	check(!result&&acl&&acl->count==5&&perm_acl_mode(acl)==0640,
+		"disk ACL converts named entries and mode");
+	check(acl&&perm_check(&named,1000,1001,0640,acl,PERM_READ)==0&&
+		perm_check(&stranger,1000,1001,0640,acl,PERM_READ)==EACCES,
+		"disk ACL grants only the named user");
+	perm_acl_put(acl);
+	acl=NULL;
+	check(fs_disk_acl_parse(valid,sizeof(valid)-1,&acl)==EINVAL&&!acl,
+		"disk ACL rejects truncated entries");
+	valid[4]=0xff;
+	check(fs_disk_acl_parse(valid,sizeof(valid),&acl)==EINVAL&&!acl,
+		"disk ACL rejects unknown tags");
+	valid[0]=2;
+	check(fs_disk_acl_parse(valid,sizeof(valid),&acl)==EINVAL&&!acl,
+		"disk ACL rejects the wrong disk version");
 }
 
 typedef struct metadata_count_disk{
@@ -545,6 +571,7 @@ static int metadata_selftest(void){
 		if(fail_after<=3)check(allocation_read_suite(FAT_KIND_12,fail_after)==ENOMEM,
 			"read-count metadata partial allocation reports ENOMEM");
 	}
+	disk_acl_suite();
 	tmpfs_suite();
 	check(!fat_suite(FAT_KIND_12,0),"allocate FAT12 metadata fixture");
 	check(!fat_suite(FAT_KIND_16,0),"allocate FAT16 metadata fixture");

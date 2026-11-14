@@ -34,7 +34,7 @@ extract_partition(){
 }
 
 create_disk(){
-	local disk="$1" work cleanup payload image index type features block blocksize sectors
+	local disk="$1" work cleanup payload acl image index type features block blocksize sectors
 	local capdir
 	work="$(mktemp -d "$(dirname "$disk")/test1-ext-image.XXXXXX")"
 	printf -v cleanup 'rm -rf -- %q' "$work"
@@ -46,6 +46,17 @@ create_disk(){
 	printf '\001\000\000\002\000\040\000\000\000\000\000\000\000\000\000\000\000\000\000\000' >"$work/capability"
 	printf '\001\000\000\004\000\040\000\000\000\000\000\000\000\000\000\000\000\000\000\000' >"$work/capability-revision"
 	printf '\001\000\000\002' >"$work/capability-short"
+	acl="$work/fixture.acl"
+	python3 -c '
+import struct
+import sys
+
+entries = [(1, 6, 0), (2, 4, 1002), (4, 0, 0), (16, 4, 0), (32, 0, 0)]
+with open(sys.argv[1], "wb") as acl_file:
+	acl_file.write(struct.pack("<I", 2))
+	for entry in entries:
+		acl_file.write(struct.pack("<HHI", *entry))
+' "$acl"
 
 	truncate -s 52M "$disk"
 	printf '%s\n' \
@@ -133,6 +144,13 @@ create_disk(){
 			debugfs -w -R "ea_set -f $work/label external.txt security.external" "$image" >/dev/null 2>&1
 			debugfs -R "ea_get -f $work/verify external.txt security.external" "$image" >/dev/null 2>&1
 			cmp "$work/label" "$work/verify"
+			debugfs -w -R "write $payload acl.txt" "$image" >/dev/null 2>&1
+			debugfs -w -R 'set_inode_field acl.txt uid 1000' "$image" >/dev/null 2>&1
+			debugfs -w -R 'set_inode_field acl.txt gid 1001' "$image" >/dev/null 2>&1
+			debugfs -w -R 'set_inode_field acl.txt mode 0100640' "$image" >/dev/null 2>&1
+			debugfs -w -R "ea_set -f $acl acl.txt system.posix_acl_access" "$image" >/dev/null 2>&1
+			debugfs -R "ea_get -f $work/acl-verify acl.txt system.posix_acl_access" "$image" >/dev/null 2>&1
+			cmp "$acl" "$work/acl-verify"
 		fi
 		dd if="$image" of="$disk" bs=512 \
 			seek="${PARTITION_STARTS[$index]}" conv=notrunc status=none
@@ -160,6 +178,7 @@ verify_disk(){
 need dd
 need e2fsck
 need mktemp
+need python3
 case "$1" in
 	create)
 		need debugfs

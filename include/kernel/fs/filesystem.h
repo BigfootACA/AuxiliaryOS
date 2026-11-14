@@ -285,6 +285,7 @@ struct fs_driver{
 	/* A pipe accepts splice/tee/vmsplice and has no seekable position. */
 	bool is_pipe;
 	bool buffered_direct_io;
+	bool supports_acl;
 	/* Identify media without acquiring a filesystem claim or writing it. */
 	int(*fs_probe)(void*source,bool*match);
 	/* Mount a file URL source using a borrowed, access-checked backing file. */

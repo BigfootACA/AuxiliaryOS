@@ -218,9 +218,41 @@ static int acl_write(file*fo){
 	return r;
 }
 
-static bool has_acl(file*fo,int type){
+static bool xattr_namespace(const char*name,const char*prefix){
+	size_t length=strlen(prefix);
+	return !strncmp(name,prefix,length)&&name[length];
+}
+
+static int general_xattr_permission(file*fo,const char*name,bool write){
+	if(xattr_namespace(name,"security."))return write?security_write(fo,name):0;
+	if(xattr_namespace(name,"trusted.")){
+		if(!ns_capable(NULL,NS_CAP_SYS_ADMIN))return write?EPERM:ENODATA;
+	}else if(xattr_namespace(name,"user.")){
+		int result;
+		if(fo->type!=FILE_NORMAL&&fo->type!=FILE_FOLDER)return EPERM;
+		if(write&&fo->type==FILE_FOLDER){
+			file_perm perm;
+			perm_cred cred;
+			result=file_get_perm(fo,&perm);
+			if(result)return result;
+			perm_cred_current(&cred);
+			result=(perm.mode&S_ISVTX)&&!perm_is_owner(&cred,perm.uid)?EPERM:0;
+			file_perm_fini(&perm);
+			if(result)return result;
+		}
+		if((result=file_permission(fo,write?PERM_WRITE:PERM_READ)))return result;
+	}else return EOPNOTSUPP;
+	if(write&&(fo->url_view||(fo->fs&&fo->fs->mount_flags&MS_RDONLY)))return EROFS;
+	return 0;
+}
+
+static int acl_presence(file*fo,int type){
 	size_t len;
-	return !file_get_acl(fo,type,NULL,0,&len);
+	return file_get_acl(fo,type,NULL,0,&len);
+}
+
+static bool has_acl(file*fo,int type){
+	return !acl_presence(fo,type);
 }
 
 static intn_t set_xattr(file*fo,uintn_t uname,uintn_t value,uintn_t size,uintn_t flags){
@@ -237,24 +269,16 @@ static intn_t set_xattr(file*fo,uintn_t uname,uintn_t value,uintn_t size,uintn_t
 	if(flags&~(uintn_t)(XATTR_CREATE|XATTR_REPLACE))return -EINVAL;
 	r=xattr_name(mm,uname,name,&type);
 	if(r)return -r;
-	r = file_mount_writer_get(fo);
-	if (r)
-		return -r;
-	mount_write = true;
-	r = type ? acl_write(fo) : security_write(fo, name);
-	if (r)
-		goto out;
-	if (size > XATTR_SIZE_MAX) {
-		r = E2BIG;
-		goto out;
+	if(type){
+		r=acl_write(fo);
+	}else{
+		r=file_mount_writer_get(fo);
+		mount_write=!r;
 	}
-	if (size) {
-		buf = malloc(size);
-		if (!buf) {
-			r = ENOMEM;
-			goto out;
-		}
-	}
+	if(!r&&!type)r=general_xattr_permission(fo,name,true);
+	if(r)goto out;
+	if(size>XATTR_SIZE_MAX){r=E2BIG;goto out;}
+	if(size&&!(buf=malloc(size))){r=ENOMEM;goto out;}
 	if(size&&mm_copy_from_user(mm,buf,value,size))r=EFAULT;
 	else if(!(r=security_inode_setxattr(fo,name,buf,size,flags))){
 		if(!type){
@@ -268,16 +292,18 @@ static intn_t set_xattr(file*fo,uintn_t uname,uintn_t value,uintn_t size,uintn_t
 			if(!r)r=drv->fs_setxattr(fo,name,buf,size,(int)flags);
 			if(change)file_perm_change_end(change);
 			file_read_guard_release(guard);
+		}else{
+			int present=acl_presence(fo,type);
+			if((flags&XATTR_CREATE)&&!present)r=EEXIST;
+			else if((flags&XATTR_REPLACE)&&present==ENODATA)r=ENODATA;
+			else if(present&&present!=ENODATA)r=present;
+			else r=file_set_acl(fo,type,buf,size);
 		}
-		else if((flags&XATTR_CREATE)&&has_acl(fo,type))r=EEXIST;
-		else if((flags&XATTR_REPLACE)&&!has_acl(fo,type))r=ENODATA;
-		else r=file_set_acl(fo,type,buf,size);
 		if(!r)security_inode_post_setxattr(fo,name);
 	}
 out:
-	if (mount_write)
-		file_mount_writer_put(fo);
 	free(buf);
+	if(mount_write)file_mount_writer_put(fo);
 	return -r;
 }
 
@@ -289,9 +315,13 @@ static intn_t get_xattr(file*fo,uintn_t uname,uintn_t value,uintn_t size){
 	fs_driver*drv=xattr_driver(fo);
 	int r,type;
 	if(!mm)return -EFAULT;
-	if((r=xattr_name(mm,uname,name,&type)))return -r;
+	r=xattr_name(mm,uname,name,&type);
+	if(r)return -r;
+	if(!type){
+		if((r=general_xattr_permission(fo,name,false)))return -r;
+		if(!security_name(name)&&(!drv||!drv->fs_getxattr))return -EOPNOTSUPP;
+	}
 	if((r=security_inode_getxattr(fo,name)))return -r;
-	if(!type&&!security_name(name))return -EOPNOTSUPP;
 	if(cap&&!(buf=malloc(cap)))return -ENOMEM;
 	if(type)r=file_get_acl(fo,type,buf,cap,&len);
 	else {
@@ -321,6 +351,21 @@ static intn_t list_xattr(file*fo,uintn_t list,uintn_t size){
 		len+=one;
 	}
 	if(drv&&drv->fs_listxattr)r=drv->fs_listxattr(fo,buf+len,XATTR_SIZE_MAX-len,&extra);
+	if(!r&&!ns_capable(NULL,NS_CAP_SYS_ADMIN)){
+		size_t pos=len,end=len+extra,dst=len,count;
+		if(end>XATTR_SIZE_MAX)r=EIO;
+		while(!r&&pos<end){
+			char*terminator=memchr(buf+pos,0,end-pos);
+			if(!terminator){r=EIO;break;}
+			count=(size_t)(terminator-(buf+pos))+1;
+			if(!xattr_namespace(buf+pos,"trusted.")){
+				memmove(buf+dst,buf+pos,count);
+				dst+=count;
+			}
+			pos+=count;
+		}
+		extra=dst-len;
+	}
 	len+=extra;
 	if(!r&&size&&len>size)r=ERANGE;
 	if(!r&&size&&len&&mm_copy_to_user(mm,list,buf,len))r=EFAULT;
@@ -336,11 +381,12 @@ static intn_t remove_xattr(file*fo,uintn_t uname){
 	int r,type;
 	if(!mm)return -EFAULT;
 	if((r=xattr_name(mm,uname,name,&type)))return -r;
-	r = file_mount_writer_get(fo);
-	if (r)
-		return -r;
-	mount_write = true;
-	r = type ? acl_write(fo) : security_write(fo, name);
+	if(type)r=acl_write(fo);
+	else{
+		r=file_mount_writer_get(fo);
+		mount_write=!r;
+		if(!r)r=general_xattr_permission(fo,name,true);
+	}
 	if (r)
 		goto out;
 	r = security_inode_removexattr(fo, name);
@@ -353,8 +399,10 @@ static intn_t remove_xattr(file*fo,uintn_t uname){
 		else r=drv->fs_removexattr(fo,name);
 		if(change)file_perm_change_end(change);
 	}
-	else if(!has_acl(fo,type))r=ENODATA;
-	else r=file_set_acl(fo,type,NULL,0);
+	else{
+		r=acl_presence(fo,type);
+		if(!r)r=file_set_acl(fo,type,NULL,0);
+	}
 	if(!r)security_inode_post_removexattr(fo,name);
 out:
 	if (mount_write)

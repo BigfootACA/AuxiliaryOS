@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"optical.h"
+#include<kernel/task/perm.h>
 #include<kernel/mm/page.h>
 
 optical_node*optical_node_new(optical_super*super,uint64_t location){
@@ -25,6 +26,8 @@ void optical_node_put(optical_node*node){
 	if(!node||__atomic_sub_fetch(&node->refs,1,__ATOMIC_ACQ_REL))return;
 	filemap_destroy(&node->mapping);
 	if(node->release)node->release(node);
+	perm_acl_put(node->access_acl);
+	perm_acl_put(node->default_acl);
 	free(node->extents);
 	free(node->inline_data);
 	free(node->link);

@@ -3,11 +3,66 @@
 #define TAG "f2fs"
 #include"f2fs.h"
 #include<kernel/core/log.h>
+#include<kernel/fs/disk-acl.h>
+#include<kernel/task/perm.h>
 
 static file_type f2fs_file_type(uint16_t mode){
 	if(S_ISDIR(mode))return FILE_FOLDER;
 	if(S_ISLNK(mode))return FILE_SYMLINK;
 	return FILE_NORMAL;
+}
+
+static int f2fs_load_acls(optical_node*node,f2fs_inode*inode){
+	uint32_t xattr_nid=optical_le32(inode->raw+76);
+	size_t inline_size=(size_t)inode->inline_xattr*4U;
+	size_t size=inline_size+(xattr_nid?F2FS_NODE_FOOTER_OFFSET:0U);
+	size_t inline_offset=F2FS_INODE_ADDR_OFFSET+
+		(F2FS_DEF_ADDRS_PER_INODE-inode->inline_xattr)*4U;
+	uint8_t*data=NULL,*block=NULL;
+	bool access_seen=false,default_seen=false,ended=false;
+	int result=0;
+	if(!size)return 0;
+	if(!(data=zalloc(size)))return ENOMEM;
+	if(inline_size)memcpy(data,inode->raw+inline_offset,inline_size);
+	if(xattr_nid){
+		if(!(block=malloc(F2FS_BLOCK_SIZE))){result=ENOMEM;goto out;}
+		if((result=f2fs_node_read(node->super,xattr_nid,block)))goto out;
+		if(optical_le32(block+F2FS_NODE_FOOTER_OFFSET+4U)!=inode->ino){result=EIO;goto out;}
+		memcpy(data+inline_size,block,F2FS_NODE_FOOTER_OFFSET);
+	}
+	if(size<28){result=EIO;goto out;}
+	if(!optical_le32(data)){
+		for(size_t index=0;index<size;index++)if(data[index]){result=EIO;goto out;}
+		goto out;
+	}
+	if(optical_le32(data)!=F2FS_XATTR_MAGIC){result=EIO;goto out;}
+	for(size_t offset=24;offset+4<=size;){
+		size_t name_size=data[offset+1],value_size=optical_le16(data+offset+2);
+		size_t length=4U+name_size+value_size,padded=(length+3U)&~3U;
+		struct perm_acl**target=NULL;
+		if(!optical_le32(data+offset)){ended=true;break;}
+		if(padded>size-offset){result=EIO;goto out;}
+		if(data[offset]==2){
+			if(access_seen||name_size){result=EIO;goto out;}
+			access_seen=true;
+			target=&node->access_acl;
+		}else if(data[offset]==3){
+			if(default_seen||name_size||node->type!=FILE_FOLDER){result=EIO;goto out;}
+			default_seen=true;
+			target=&node->default_acl;
+		}
+		if(target){
+			result=fs_disk_acl_parse(data+offset+4U+name_size,value_size,target);
+			if(result){if(result!=ENOMEM)result=EIO;goto out;}
+		}
+		offset+=padded;
+	}
+	if(!ended){result=EIO;goto out;}
+	if(node->access_acl&&perm_acl_mode(node->access_acl)!=(node->mode&0777))result=EIO;
+out:
+	free(block);
+	free(data);
+	return result;
 }
 
 static bool f2fs_xattr_encryption(const uint8_t*data,size_t size){
@@ -197,6 +252,10 @@ int f2fs_load(optical_super*super,uint64_t nid,optical_node**output){
 		node->owner_valid=true;
 	}
 	node->mode=(inode->mode&07777)|(inode->mode&S_IFMT);
+	node->uid=optical_le32(raw+4);
+	node->gid=optical_le32(raw+8);
+	node->owner_valid=true;
+	if((r=f2fs_load_acls(node,inode)))goto node_fail;
 	node->size=inode->size;
 	node->allocated=inode->allocated;
 	node->times.access=(int64_t)optical_le64(raw+32);

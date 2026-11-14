@@ -83,12 +83,16 @@ static bool owned(const char*path,uid_t uid,gid_t gid){
 
 typedef struct posix_acl_xattr_entry acl_entry;
 
-static int set_acl(const char*path,const char*name,const acl_entry*ent,size_t n){
+static int set_acl_flags(const char*path,const char*name,const acl_entry*ent,size_t n,int flags){
 	uint8_t buf[posix_acl_xattr_size(8)];
 	struct posix_acl_xattr_header h={POSIX_ACL_XATTR_VERSION};
 	memcpy(buf,&h,sizeof(h));
 	memcpy(buf+sizeof(h),ent,n*sizeof(*ent));
-	return setxattr(path,name,buf,posix_acl_xattr_size(n),0);
+	return setxattr(path,name,buf,posix_acl_xattr_size(n),flags);
+}
+
+static int set_acl(const char*path,const char*name,const acl_entry*ent,size_t n){
+	return set_acl_flags(path,name,ent,n,0);
 }
 
 static bool opens(const char*path,int flags){
@@ -100,6 +104,30 @@ static bool opens(const char*path,int flags){
 
 static bool refused(int r,int error){
 	return r<0&&errno==error;
+}
+
+static bool real_uid_access(void){
+	int status=0;
+	pid_t pid=fork();
+	if(!pid){
+		if(setresuid(OWNER,0,0)||getuid()!=OWNER||geteuid()!=0)_exit(1);
+		if(!opens(DIR_ "/secret",O_RDONLY))_exit(2);
+		if(!refused(access(DIR_ "/secret",R_OK),EACCES))_exit(3);
+		_exit(0);
+	}
+	return pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&!WEXITSTATUS(status);
+}
+
+static int unprivileged_general_xattr(void){
+	char names[128];
+	ssize_t len;
+	if(!refused((int)getxattr(DIR_ "/xattrs","trusted.test",NULL,0),ENODATA))return 1;
+	if(!refused(setxattr(DIR_ "/xattrs","trusted.test","x",1,0),EPERM))return 2;
+	len=listxattr(DIR_ "/xattrs",names,sizeof(names));
+	if(len<0||memmem(names,(size_t)len,"trusted.test",sizeof("trusted.test")))return 3;
+	if(!refused((int)getxattr(DIR_ "/xattrs","user.test",NULL,0),EACCES))return 4;
+	if(!refused(setxattr(DIR_ "/xattrs","user.test","x",1,0),EACCES))return 5;
+	return 0;
 }
 
 static int unprivileged_security_xattr(void)
@@ -955,9 +983,28 @@ void test_fsperm(void){
 	check(mkdir(DIR_,0777)==0&&mode_of(DIR_)==0755,"the umask takes bits from a new folder");
 	check(make_file(DIR_ "/secret",0666)==0&&mode_of(DIR_ "/secret")==0644,"and from a new file");
 	test_file_caps();
+	check(make_file(DIR_ "/xattrs",0600)==0,"create a file for general xattrs");
+	check(setxattr(DIR_ "/xattrs","user.test","one",3,XATTR_CREATE)==0,
+		"tmpfs stores a user xattr");
+	check(refused(setxattr(DIR_ "/xattrs","user.test","two",3,XATTR_CREATE),EEXIST),
+		"creating an existing xattr fails");
+	check(setxattr(DIR_ "/xattrs","user.test","two",3,XATTR_REPLACE)==0&&
+		getxattr(DIR_ "/xattrs","user.test",names,sizeof(names))==3&&
+		!memcmp(names,"two",3),"replacing a user xattr changes its value");
+	check(setxattr(DIR_ "/xattrs","trusted.test","private",7,0)==0&&
+		getxattr(DIR_ "/xattrs","trusted.test",names,sizeof(names))==7,
+		"a privileged caller can store a trusted xattr");
+	check_as(OTHER,unprivileged_general_xattr,
+		"unprivileged callers cannot access trusted xattrs or bypass user DAC");
+	check(removexattr(DIR_ "/xattrs","trusted.test")==0,
+		"a privileged caller can remove a trusted xattr");
+	check(removexattr(DIR_ "/xattrs","user.test")==0&&
+		refused((int)getxattr(DIR_ "/xattrs","user.test",NULL,0),ENODATA),
+		"removing a user xattr removes its value");
 	check(umask(077)==022&&make_file(DIR_ "/narrow",0666)==0&&mode_of(DIR_ "/narrow")==0600,"umask says what it was");
 	umask(022);
 	check(chmod(DIR_ "/secret",0600)==0&&mode_of(DIR_ "/secret")==0600,"root changes a mode");
+	check(real_uid_access(),"access uses real UID capabilities when effective UID is root");
 	check(chown(DIR_ "/secret",OWNER,OWNER)==0&&owned(DIR_ "/secret",OWNER,OWNER),"root gives a file away");
 	check(setxattr(DIR_ "/secret", "security.auxlabel",LABEL_,sizeof(LABEL_)-1,0) == 0,
 	      "privileged caller sets a security label");
@@ -1026,6 +1073,27 @@ void test_fsperm(void){
 	check_as(OTHER,named_masked,"which take what the list gives away again");
 	check(removexattr(DIR_ "/secret",XATTR_NAME_POSIX_ACL_ACCESS)==0&&
 		refused((int)getxattr(DIR_ "/secret",XATTR_NAME_POSIX_ACL_ACCESS,NULL,0),ENODATA),"a list goes");
+	check(make_file(DIR_ "/acl-flags",0600)==0,"create an ACL flags fixture");
+	check(refused(set_acl_flags(DIR_ "/acl-flags",XATTR_NAME_POSIX_ACL_ACCESS,dflt,ARRAY_SIZE(dflt),XATTR_REPLACE),ENODATA),
+		"replacing an absent ACL reports ENODATA");
+	check(set_acl_flags(DIR_ "/acl-flags",XATTR_NAME_POSIX_ACL_ACCESS,dflt,ARRAY_SIZE(dflt),XATTR_CREATE)==0,
+		"create an absent ACL with XATTR_CREATE");
+	check(refused(set_acl_flags(DIR_ "/acl-flags",XATTR_NAME_POSIX_ACL_ACCESS,dflt,ARRAY_SIZE(dflt),XATTR_CREATE),EEXIST),
+		"creating an existing ACL reports EEXIST");
+	check(set_acl_flags(DIR_ "/acl-flags",XATTR_NAME_POSIX_ACL_ACCESS,dflt,ARRAY_SIZE(dflt),XATTR_REPLACE)==0,
+		"replace an existing ACL with XATTR_REPLACE");
+	check(removexattr(DIR_ "/acl-flags",XATTR_NAME_POSIX_ACL_ACCESS)==0&&
+		refused(removexattr(DIR_ "/acl-flags",XATTR_NAME_POSIX_ACL_ACCESS),ENODATA),
+		"removing an absent ACL reports ENODATA");
+	struct stat unsupported;
+	if(!stat("/kifs",&unsupported)){
+		check(refused((int)getxattr("/kifs",XATTR_NAME_POSIX_ACL_ACCESS,NULL,0),EOPNOTSUPP),
+			"unsupported filesystems reject ACL reads");
+		check(refused(setxattr("/kifs",XATTR_NAME_POSIX_ACL_ACCESS,"",0,XATTR_REPLACE),EOPNOTSUPP),
+			"unsupported filesystems reject ACL replacement");
+		check(refused(removexattr("/kifs",XATTR_NAME_POSIX_ACL_ACCESS),EOPNOTSUPP),
+			"unsupported filesystems reject ACL removal");
+	}
 	// sticky
 	check(mkdir(DIR_ "/sticky",0777)==0&&chmod(DIR_ "/sticky",01777)==0,"a sticky folder");
 	check_as(OWNER,sticky_maker,"anyone makes names in a sticky folder");

@@ -342,10 +342,12 @@ static int ext_statfs_cb(filesystem*fs,struct statfs*st){
 	.fs_truncate=ext_file_truncate, \
 	.fs_get_size=ext_file_get_size,.fs_get_size64=ext_file_get_size64, \
 	.fs_get_metadata=ext_file_get_metadata, \
+	.fs_get_perm=ext_file_get_perm, \
+	.supports_acl=true, \
+	.fs_set_perm=ext_file_set_perm, \
+	.fs_get_default_acl=ext_file_get_default_acl, \
 	.fs_check_metadata=ext_file_check_metadata, \
 	.fs_set_metadata=ext_file_set_metadata, \
-	.fs_get_perm=ext_file_get_perm, \
-	.fs_set_perm=ext_file_set_perm, \
 	.fs_get_label=ext_get_label, \
 	.fs_set_label=ext_set_label, \
 	.fs_getxattr=_getxattr, \

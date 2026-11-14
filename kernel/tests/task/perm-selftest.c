@@ -95,6 +95,12 @@ static void test_mode(void){
 		"but runs only what someone may execute");
 	check(perm_is_owner(&owner,1000)&&!perm_is_owner(&member,1000)&&perm_is_owner(&root,1000),"the owner and root change permissions");
 	check(perm_may_chgrp(&member,100)&&!perm_may_chgrp(&member,300)&&perm_may_chgrp(&root,300),"an owner gives only to a group it is in");
+	limited.uid=0;
+	limited.caps=0;
+	check(!perm_is_owner(&limited,1000),"uid zero without CAP_FOWNER is not owner");
+	limited.uid=1001;
+	limited.caps=1ULL<<NS_CAP_FOWNER;
+	check(perm_is_owner(&limited,1000),"CAP_FOWNER permits ACL changes");
 }
 
 static void test_list(void){

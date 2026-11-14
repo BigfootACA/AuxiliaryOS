@@ -31,6 +31,8 @@
 #include<sys/mount.h>
 #include<sys/stat.h>
 #include<sys/statfs.h>
+#include<sys/xattr.h>
+#include<linux/posix_acl_xattr.h>
 #include<sys/wait.h>
 #include<sys/mman.h>
 #include<sys/prctl.h>
@@ -7091,6 +7093,19 @@ static bool rofs_at(const char*path,off_t offset,const void*want,size_t length,b
 	return equal;
 }
 
+static bool disk_acl_read_as(const char*path,uid_t uid,bool allowed){
+	pid_t child=fork();
+	int status;
+	if(!child){
+		int fd;
+		if(setgroups(0,NULL)||setresgid(uid,uid,uid)||setresuid(uid,uid,uid))_exit(2);
+		fd=open(path,O_RDONLY);
+		if(fd>=0)close(fd);
+		_exit((fd>=0)==allowed?0:1);
+	}
+	return child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status);
+}
+
 static bool rofs_equal(const char*path,const void*want,size_t length){
 	return rofs_at(path,0,want,length,true);
 }
@@ -7281,6 +7296,21 @@ static void test_readonly_filesystems(void){
 		snprintf(path,sizeof(path),"%s/manifest.txt",target);
 		check(rofs_equal(path,manifest,sizeof(manifest)-1),
 			"read the host-created manifest");
+		if(index==2)check(stat(path,&st)==0&&st.st_uid==1000&&st.st_gid==1001,
+			"report F2FS inode owner and group");
+		if(index==2){
+			uint8_t acl[sizeof(struct posix_acl_xattr_header)+5*sizeof(struct posix_acl_xattr_entry)]={0};
+			struct posix_acl_xattr_header header;
+			struct posix_acl_xattr_entry named;
+			ssize_t acl_len=getxattr(path,XATTR_NAME_POSIX_ACL_ACCESS,acl,sizeof(acl));
+			memcpy(&header,acl,sizeof(header));
+			memcpy(&named,acl+sizeof(header)+sizeof(named),sizeof(named));
+			check(acl_len==(ssize_t)sizeof(acl)&&header.a_version==POSIX_ACL_XATTR_VERSION&&
+				named.e_tag==ACL_USER&&named.e_id==1002&&named.e_perm==ACL_READ,
+				"read the F2FS disk access ACL in syscall format");
+			check(disk_acl_read_as(path,1002,true)&&disk_acl_read_as(path,1003,false),
+				"enforce the F2FS named-user ACL on file open");
+		}
 		snprintf(path,sizeof(path),"%s/deep/one/two/three/four/leaf.txt",target);
 		check(rofs_equal(path,deep,sizeof(deep)-1),"walk a deep directory tree");
 		snprintf(path,sizeof(path),"%s/unicode-\344\270\226\347\225\214-\303\237.txt",target);
@@ -7459,7 +7489,6 @@ static void test_ext_filesystems(void){
 		}else if(fd>=0){
 			close(fd);
 		}
-		if(fd>=0)close(fd);
 		if (index != 2) {
 			check(getxattr(from, "security.external", buffer,
 				       sizeof(buffer)) < 0 &&
@@ -7591,6 +7620,23 @@ static void test_ext_filesystems(void){
 		      getxattr(to, "security.external", NULL, 0) == 300,
 		      "clearing one shared ext4 xattr block preserves the other inode");
 security_xattr_done:
+		if(index==2){
+			uint8_t acl[sizeof(struct posix_acl_xattr_header)+5*sizeof(struct posix_acl_xattr_entry)]={0};
+			struct posix_acl_xattr_header header;
+			struct posix_acl_xattr_entry named;
+			ssize_t acl_len;
+			snprintf(from,sizeof(from),"%s/acl.txt",target);
+			check(stat(from,&st)==0&&st.st_uid==1000&&st.st_gid==1001,
+				"report ext4 inode owner and group");
+			acl_len=getxattr(from,XATTR_NAME_POSIX_ACL_ACCESS,acl,sizeof(acl));
+			memcpy(&header,acl,sizeof(header));
+			memcpy(&named,acl+sizeof(header)+sizeof(named),sizeof(named));
+			check(acl_len==(ssize_t)sizeof(acl)&&header.a_version==POSIX_ACL_XATTR_VERSION&&
+				named.e_tag==ACL_USER&&named.e_id==1002&&named.e_perm==ACL_READ,
+				"read the ext4 disk access ACL in syscall format");
+			check(disk_acl_read_as(from,1002,true)&&disk_acl_read_as(from,1003,false),
+				"enforce the ext4 named-user ACL on file open");
+		}
 
 		check(symlink("fixture.txt",link)==0,"create an ext symbolic link");
 		memset(buffer,0,sizeof(buffer));

@@ -282,6 +282,8 @@ int file_get_acl(file*fo,int type,void*buf,size_t cap,size_t*len){
 	if(unlikely(!fo||!len))RET(EINVAL);
 	if((r=security_inode_get_acl(fo,type)))return r;
 	*len=0;
+	if(unlikely(type!=ACL_TYPE_ACCESS&&type!=ACL_TYPE_DEFAULT))RET(EINVAL);
+	if(!(drv=file_driver(fo))||!drv->supports_acl)return EOPNOTSUPP;
 	if(type==ACL_TYPE_ACCESS){
 		if((r=file_get_perm(fo,&perm)))return r;
 		mode=perm.mode;
@@ -289,8 +291,7 @@ int file_get_acl(file*fo,int type,void*buf,size_t cap,size_t*len){
 		file_perm_fini(&perm);
 		return r;
 	}
-	if(unlikely(type!=ACL_TYPE_DEFAULT))RET(EINVAL);
-	if(fo->type!=FILE_FOLDER||!(drv=file_driver(fo))||!drv->fs_get_default_acl)return ENODATA;
+	if(fo->type!=FILE_FOLDER||!drv->fs_get_default_acl)return ENODATA;
 	if((r=drv->fs_get_default_acl(fo,&acl)))return r;
 	r=acl?acl_out(acl,NULL,buf,cap,len):ENODATA;
 	perm_acl_put(acl);
@@ -306,7 +307,9 @@ int file_set_acl(file*fo,int type,const void*data,size_t len){
 	bool mount_write=false;
 	bool cur_valid=false;
 	int r;
+	if(unlikely(type!=ACL_TYPE_ACCESS&&type!=ACL_TYPE_DEFAULT))return EINVAL;
 	if((r=security_inode_set_acl(fo,type)))return r;
+	if(!(drv=file_driver(fo))||!drv->supports_acl)return EOPNOTSUPP;
 	if((r=writable(fo,&drv)))return r;
 	if((r=file_mount_writer_get(fo)))return r;
 	mount_write=true;
@@ -374,6 +377,10 @@ int file_create_begin(file*parent,file_flag flag,mode_t mode,bool folder,file_cr
 	if(!folder&&!perm_capable(&cred,NS_CAP_FSETID)&&!perm_cred_in_group(&cred,fn->perm.gid))mode&=~S_ISGID;
 	if((drv=file_driver(parent))&&drv->fs_get_default_acl&&(r=drv->fs_get_default_acl(parent,&dflt)))return r;
 	if(dflt){
+		if(!drv->fs_set_perm||!drv->fs_set_default_acl){
+			perm_acl_put(dflt);
+			return EOPNOTSUPP;
+		}
 		// the folder's default list decides instead of the umask
 		uint32_t bits=mode&PERM_MODE_BITS;
 		r=perm_acl_inherit(dflt,&bits,&fn->perm.acl);

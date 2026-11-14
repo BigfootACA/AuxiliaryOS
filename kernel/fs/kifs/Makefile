@@ -47,6 +47,7 @@ kifs-icon-files := $(filter-out $(TOPDIR)/data/icons/touch-test.svg \
 	$(wildcard $(TOPDIR)/data/icons/*.svg))
 kifs-options-stamp := $(O)/.kifs-options
 kifs-manifest := $(O)/kifs.manifest
+kifs-fs-config := $(TOPDIR)/data/security/fs_config
 $(kifs-options-stamp): .FORCE
 	@mkdir -p $(@D)
 	@printf '%s\n' 'ADB_KEYS=$(ADB_KEYS)' 'TEST_FIXTURES=$(TEST_FIXTURES)' \
@@ -102,6 +103,11 @@ ifeq ($(TEST_FIXTURES),1)
 target-flags-kernel-fs-kifs += -DKIFS_TEST_CONTENTS
 target-flags-kernel-fs-kifs += -DKIFS_PKG_FIXTURES
 endif
+$(O)/.kifs-fs-config-check: $(kifs-manifest) $(kifs-fs-config) \
+		$(TOPDIR)/utils/check-fs-config.py
+	@python3 -B $(TOPDIR)/utils/check-fs-config.py $(kifs-fs-config) $(kifs-manifest)
+	@touch $@
+$(O)/kernel/fs/kifs/builtin.S.o: $(O)/.kifs-fs-config-check
 target-kernel-fs-kifs += $(O)/kernel/fs/kifs/builtin.S.o
 target-kernel-fs-kifs += $(O)/kernel/fs/kifs/kifs.c.o
 target-kernel-fs-kifs += $(O)/kernel/fs/kifs/kifs-source-builtin.c.o

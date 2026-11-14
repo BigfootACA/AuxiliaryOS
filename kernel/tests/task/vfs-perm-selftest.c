@@ -858,6 +858,8 @@ static void test_security_xattr_readonly_policy(void)
 {
 	static const char name[] = "security.vfsperm";
 	static const char value[] = "label";
+	static const char user_name[] = "user.vfsperm";
+	static const char user_value[] = "x";
 	struct vfs_perm_fixture fixture = { 0 };
 	file *target = NULL;
 	task *current = task_current();
@@ -869,6 +871,7 @@ static void test_security_xattr_readonly_policy(void)
 	bool attached = false, creds_changed = false;
 	const uintn_t name_address = 0x3c300000;
 	const uintn_t value_address = 0x3c301000;
+	unsigned writers_before;
 
 	if (!current || !fixture_open(&fixture, "vfs-perm-selftest-xattr")) {
 		check(false, "create the security xattr mount fixture");
@@ -930,6 +933,19 @@ static void test_security_xattr_readonly_policy(void)
 				  0, 0, 0, 0);
 	check(result == -EROFS,
 		"security xattr removal rejects a read-only remount");
+	writers_before=fixture.mount->fs->fs_writers;
+	check(!mm_copy_to_user(mm,name_address,user_name,sizeof(user_name))&&
+		!mm_copy_to_user(mm,value_address,user_value,sizeof(user_value)-1),
+		"prepare a non-ACL xattr user buffer");
+	current->euid=1000;
+	current->cap_effective=0;
+	result=syscall_dispatch(SYS_fsetxattr,fd,name_address,value_address,
+		sizeof(user_value)-1,XATTR_CREATE,0);
+	check(result==-EROFS&&fixture.mount->fs->fs_writers==writers_before,
+		"an unprivileged setxattr on a read-only mount returns EROFS without changing writers");
+	result=syscall_dispatch(SYS_fremovexattr,fd,name_address,0,0,0,0);
+	check(result==-EROFS&&fixture.mount->fs->fs_writers==writers_before,
+		"an unprivileged removexattr on a read-only mount returns EROFS without changing writers");
 out:
 	if (fd >= 0)
 		(void)fd_close(fd);

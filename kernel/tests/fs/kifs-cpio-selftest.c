@@ -30,6 +30,20 @@ static void field(uint8_t*out,uint32_t value){
 	}
 }
 
+static void set_owner(image*image,const char*name,uint32_t uid,uint32_t gid){
+	uint8_t*match=image->data;
+	size_t remaining=image->len;
+	size_t name_len=strlen(name)+1;
+	while((match=memmem(match,remaining,name,name_len))){
+		if(match>=image->data+HEADER_SIZE){
+			field(match-HEADER_SIZE+22,uid);
+			field(match-HEADER_SIZE+30,gid);
+		}
+		match+=name_len;
+		remaining=(size_t)(image->data+image->len-match);
+	}
+}
+
 static void align_image(image*image){
 	while(image->len%ALIGN)image->data[image->len++]=0;
 }
@@ -84,6 +98,7 @@ static int build_full(image*image){
 	add(image,"./userspace/link",S_IFLNK|0777,"bin/tool",8);
 	add(image,"./userspace/bin/tool",S_IFREG|0701,
 		replacement,sizeof(replacement)-1);
+	set_owner(image,"./userspace/bin/tool",1000,1001);
 	trailer(image);
 	return image->valid?0:E2BIG;
 }
@@ -100,6 +115,7 @@ static int full_archive(void){
 	if(kifs_cpio_count(cpio)!=6)r=EIO;
 	else if(!(node=kifs_cpio_lookup(cpio,"/bin/tool")))r=ENOENT;
 	else if(node->type!=FILE_NORMAL||node->mode!=0701||
+		node->uid!=1000||node->gid!=1001||
 		kifs_node_size(node)!=sizeof(expected)-1||
 		memcmp(node->data,expected,sizeof(expected)-1))r=EIO;
 	else if(!(node=kifs_cpio_lookup(cpio,"/etc/mode"))||

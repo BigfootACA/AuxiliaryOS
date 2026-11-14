@@ -338,7 +338,8 @@ static int f2fs_mount(filesystem*fs,file*root){
 }
 
 static fs_driver f2fs_driver={
-	.name="f2fs",.sign=F2FS_MAGIC,.requires_device=true,.accepts_options=true,
+	.name="f2fs",.sign=F2FS_MAGIC,.supports_acl=true,
+	.requires_device=true,.accepts_options=true,
 	.fs_probe=f2fs_identify,.fs_mount=f2fs_mount,.fs_umount=optical_umount,
 	.fs_open=f2fs_file_open,.fs_close=optical_close,.fs_readdir=f2fs_file_readdir,
 	.fs_create=f2fs_file_create,.fs_symlink=f2fs_file_symlink,
@@ -347,7 +348,8 @@ static fs_driver f2fs_driver={
 	.fs_read=f2fs_file_read,.fs_write=f2fs_file_write,.fs_get_size=f2fs_file_size,
 	.fs_truncate=f2fs_file_truncate,
 	.fs_sync=f2fs_sync_volume,.fs_get_metadata=f2fs_file_metadata,.fs_get_times=f2fs_file_times,
-	.fs_readlink=f2fs_file_readlink,.fs_get_perm=f2fs_file_perm,.fs_statfs=f2fs_file_statfs,
+	.fs_readlink=f2fs_file_readlink,.fs_get_perm=f2fs_file_perm,
+	.fs_get_default_acl=optical_get_default_acl,.fs_statfs=f2fs_file_statfs,
 	.fs_get_label=optical_label,
 };
 REGISTER_FILESYSTEM_DRIVER(f2fs_driver);

@@ -2,10 +2,12 @@
 
 #include"ext4.h"
 #include<kernel/time/timer.h>
+#include<kernel/fs/disk-acl.h>
+#include<kernel/task/perm.h>
 #include<sys/xattr.h>
 
 static int ext_scan_xattrs(const uint8_t*raw,size_t size,size_t first,
-		size_t base,const char*name,void*value,size_t capacity,size_t*used){
+		size_t base,unsigned index,const char*name,void*value,size_t capacity,size_t*used){
 	size_t pos=first,end,nlen,entry_size,offset,value_size;
 	const uint8_t*entry;
 	int result=ENODATA;
@@ -51,7 +53,7 @@ static int ext_scan_xattrs(const uint8_t*raw,size_t size,size_t first,
 		entry_size=(16+nlen+3)&~(size_t)3;
 		value_size=ext_get_le32(entry+8);
 		offset=ext_get_le16(entry+2);
-		if(entry[1]!=6||!nlen)continue;
+		if(entry[1]!=index||(!nlen&&index==6))continue;
 		if(name){
 			if(strlen(name)!=nlen||memcmp(entry+16,name,nlen))continue;
 			if(ext_get_le32(entry+4))
@@ -74,7 +76,7 @@ static int ext_scan_xattrs(const uint8_t*raw,size_t size,size_t first,
 	return result;
 }
 
-static int ext_security_xattr(file*fo,const char*name,void*value,size_t size,
+static int ext_security_xattr(file*fo,unsigned index,const char*name,void*value,size_t size,
 		size_t*len){
 	ext_node*node=ext_file_node(fo);
 	ext_super*sb=ext_file_super(fo);
@@ -100,7 +102,7 @@ static int ext_security_xattr(file*fo,const char*name,void*value,size_t size,
 			if(name&&!strcmp(name,"capability")&&node->file_acl){
 				size_t used=0;
 				one=ext_scan_xattrs(raw,sb->inode_size,first+4,first+4,
-					name,NULL,0,&used);
+					6,name,NULL,0,&used);
 				if(one!=ENODATA){
 					uint8_t*block;
 					if(one){r=one;goto out;}
@@ -112,13 +114,13 @@ static int ext_security_xattr(file*fo,const char*name,void*value,size_t size,
 					if(!r&&(ext_get_le32(block)!=EXT_XATTR_MAGIC||
 						!ext_get_le32(block+4)||ext_get_le32(block+8)!=1))r=EIO;
 					if(!r)r=ext_scan_xattrs(block,sb->block_size,32,0,
-						name,NULL,0,&used);
+						6,name,NULL,0,&used);
 					free(block);
 					if(r!=ENODATA){if(!r)r=EIO;goto out;}
 				}
 			}
 			r=ext_scan_xattrs(raw,sb->inode_size,first+4,first+4,
-				name,value,size,len);
+				index,name,value,size,len);
 			if(r!=ENODATA&&name)goto out;
 			if(r!=ENODATA&&r)goto out;
 		}
@@ -137,7 +139,7 @@ static int ext_security_xattr(file*fo,const char*name,void*value,size_t size,
 			r=EIO;
 			goto out;
 		}
-		one=ext_scan_xattrs(raw,sb->block_size,32,0,name,value,size,len);
+		one=ext_scan_xattrs(raw,sb->block_size,32,0,index,name,value,size,len);
 		r=one;
 	}
 	if(!name&&r==ENODATA)r=0;
@@ -149,11 +151,104 @@ out:
 
 int ext_file_getxattr(file*fo,const char*name,void*value,size_t size,size_t*len){
 	if(strncmp(name,"security.",9)||!name[9])return EOPNOTSUPP;
-	return ext_security_xattr(fo,name+9,value,size,len);
+	return ext_security_xattr(fo,6,name+9,value,size,len);
 }
 
 int ext_file_listxattr(file*fo,char*list,size_t size,size_t*len){
-	return ext_security_xattr(fo,NULL,list,size,len);
+	return ext_security_xattr(fo,6,NULL,list,size,len);
+}
+
+static int ext_read_acl(file*fo,unsigned index,perm_acl**acl){
+	uint8_t*data;
+	size_t length=0,actual=0;
+	int r;
+	*acl=NULL;
+	r=ext_security_xattr(fo,index,"",NULL,0,&length);
+	if(r==ENODATA)return 0;
+	if(r)return r;
+	if(!length||length>XATTR_SIZE_MAX)return EIO;
+	if(!(data=malloc(length)))return ENOMEM;
+	r=ext_security_xattr(fo,index,"",data,length,&actual);
+	if(!r&&actual!=length)r=EIO;
+	if(!r)r=fs_disk_acl_parse(data,length,acl);
+	free(data);
+	return r==EINVAL||r==E2BIG?EIO:r;
+}
+
+int ext_file_get_perm(file*fo,file_perm*perm){
+	ext_node*node=ext_file_node(fo);
+	ext_super*sb=ext_file_super(fo);
+	uint8_t*raw;
+	uint64_t offset;
+	int r;
+	if(!node||!sb||!perm)return EINVAL;
+	if(!(raw=malloc(sb->inode_size)))return ENOMEM;
+	mutex_lock(&sb->lock);
+	r=ext_inode_location(sb,node->ino,&offset,NULL,NULL);
+	if(!r)r=ext_raw_read(sb,offset,raw,sb->inode_size);
+	if(!r){
+		memzero(perm,sizeof(*perm));
+		perm->uid=ext_get_le16(raw+2);
+		perm->gid=ext_get_le16(raw+24);
+		if(!ext_get_le32(sb->raw_super+72)){
+			perm->uid|=(uint32_t)ext_get_le16(raw+120)<<16;
+			perm->gid|=(uint32_t)ext_get_le16(raw+122)<<16;
+		}
+		perm->mode=node->mode&07777;
+	}
+	mutex_unlock(&sb->lock);
+	free(raw);
+	if(!r)r=ext_read_acl(fo,2,&perm->acl);
+	if(!r&&perm->acl&&perm_acl_mode(perm->acl)!=(perm->mode&0777)){
+		perm_acl_put(perm->acl);
+		perm->acl=NULL;
+		r=EIO;
+	}
+	return r;
+}
+
+int ext_file_get_default_acl(file*fo,perm_acl**acl){
+	return ext_read_acl(fo,3,acl);
+}
+
+int ext_file_set_perm(file*fo,unsigned what,const file_perm*perm){
+	ext_node*node=ext_file_node(fo);
+	ext_super*sb=ext_file_super(fo);
+	uint8_t*raw;
+	uint64_t offset;
+	uint16_t mode;
+	int r;
+	if(!node||!sb||!perm)return EINVAL;
+	if(what&FILE_PERM_ACL)return EOPNOTSUPP;
+	if(!(raw=malloc(sb->inode_size)))return ENOMEM;
+	mutex_lock(&sb->lock);
+	if(sb->read_only){r=EROFS;goto out;}
+	r=ext_inode_location(sb,node->ino,&offset,NULL,NULL);
+	if(!r)r=ext_raw_read(sb,offset,raw,sb->inode_size);
+	if(r)goto out;
+	if(ext_get_le32(sb->raw_super+72)&&
+		(((what&FILE_PERM_OWNER)&&perm->uid>UINT16_MAX)||
+		 ((what&FILE_PERM_GROUP)&&perm->gid>UINT16_MAX))){r=EOVERFLOW;goto out;}
+	mode=node->mode;
+	if(what&FILE_PERM_OWNER){
+		ext_put_le16(raw+2,(uint16_t)perm->uid);
+		if(!ext_get_le32(sb->raw_super+72))ext_put_le16(raw+120,(uint16_t)(perm->uid>>16));
+	}
+	if(what&FILE_PERM_GROUP){
+		ext_put_le16(raw+24,(uint16_t)perm->gid);
+		if(!ext_get_le32(sb->raw_super+72))ext_put_le16(raw+122,(uint16_t)(perm->gid>>16));
+	}
+	if(what&FILE_PERM_MODE){
+		mode=(uint16_t)((mode&S_IFMT)|(perm->mode&07777));
+		ext_put_le16(raw,mode);
+	}
+	r=ext_raw_write(sb,offset,raw,sb->inode_size);
+	if(r)sb->read_only=true;
+	else node->mode=mode;
+out:
+	mutex_unlock(&sb->lock);
+	free(raw);
+	return r;
 }
 
 static int ext_remove_cap_entry(uint8_t *raw,size_t size,size_t first,size_t base){
@@ -161,7 +256,7 @@ static int ext_remove_cap_entry(uint8_t *raw,size_t size,size_t first,size_t bas
 	size_t src,dst,end,entry_size,value_size,value_offset,used=0;
 	uint32_t hash=0;
 	bool hashable=true;
-	int r=ext_scan_xattrs(raw,size,first,base,"capability",NULL,0,&used);
+	int r=ext_scan_xattrs(raw,size,first,base,6,"capability",NULL,0,&used);
 	if(r)return r;
 	copy=malloc(size);
 	if(!copy)return ENOMEM;
@@ -228,7 +323,7 @@ int ext_file_removexattr(file *fo,const char *name){
 		if(sb->inode_size-first>=4&&ext_get_le32(inode+first)==EXT_XATTR_MAGIC){
 			if(sb->inode_size-first<8){r=EIO;goto out;}
 			in_inode=ext_scan_xattrs(inode,sb->inode_size,first+4,first+4,
-				"capability",NULL,0,&used);
+				6,"capability",NULL,0,&used);
 			if(in_inode&&in_inode!=ENODATA){r=in_inode;goto out;}
 		}
 	}
@@ -241,7 +336,7 @@ int ext_file_removexattr(file *fo,const char *name){
 		if(r)goto out;
 		refs=ext_get_le32(block+4);
 		if(ext_get_le32(block)!=EXT_XATTR_MAGIC||!refs||ext_get_le32(block+8)!=1){r=EIO;goto out;}
-		in_block=ext_scan_xattrs(block,sb->block_size,32,0,"capability",NULL,0,&used);
+		in_block=ext_scan_xattrs(block,sb->block_size,32,0,6,"capability",NULL,0,&used);
 		if(in_block&&in_block!=ENODATA){r=in_block;goto out;}
 	}
 	if(!in_inode&&!in_block){r=EIO;goto out;}
@@ -472,62 +567,6 @@ int ext_file_set_metadata(file*fo,const file_metadata*metadata){
 free_raw:
 	free(raw);
 out:
-	mutex_unlock(&sb->lock);
-	return r;
-}
-
-int ext_file_get_perm(file*fo,file_perm*perm)
-{
-	ext_node*node=ext_file_node(fo);
-	ext_super*sb=ext_file_super(fo);
-	if(!node||!sb||!perm)RET(EINVAL);
-	mutex_lock(&sb->lock);
-	perm->uid=node->uid;
-	perm->gid=node->gid;
-	perm->mode=node->mode&07777;
-	perm->owned=true;
-	perm->acl=NULL;
-	mutex_unlock(&sb->lock);
-	return 0;
-}
-
-int ext_file_set_perm(file*fo,unsigned what,const file_perm*perm)
-{
-	ext_node*node=ext_file_node(fo);
-	ext_super*sb=ext_file_super(fo);
-	uid_t uid;
-	gid_t gid;
-	uid_t old_uid;
-	gid_t old_gid;
-	mode_t mode;
-	mode_t old_mode;
-	int r;
-	if(!node||!sb||!perm)RET(EINVAL);
-	if(what&FILE_PERM_ACL)RET(ENOTSUP);
-	mutex_lock(&sb->lock);
-	if(sb->read_only){
-		mutex_unlock(&sb->lock);
-		RET(EROFS);
-	}
-	old_uid=uid=node->uid;
-	old_gid=gid=node->gid;
-	old_mode=mode=node->mode;
-	if(what&FILE_PERM_OWNER)uid=perm->uid;
-	if(what&FILE_PERM_GROUP)gid=perm->gid;
-	if(what&FILE_PERM_MODE)mode=(mode&S_IFMT)|(perm->mode&07777);
-	if(sb->inode_size<128&&(uid>UINT16_MAX||gid>UINT16_MAX)){
-		mutex_unlock(&sb->lock);
-		RET(EOVERFLOW);
-	}
-	node->uid=uid;
-	node->gid=gid;
-	node->mode=mode;
-	r=ext_inode_sync(node);
-	if(r){
-		node->uid=old_uid;
-		node->gid=old_gid;
-		node->mode=old_mode;
-	}else fo->mode=mode&07777;
 	mutex_unlock(&sb->lock);
 	return r;
 }

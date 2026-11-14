@@ -183,6 +183,8 @@ create_f2fs(){
 	sload.f2fs -f "$source" -T "$FIXED_EPOCH" -c -i txt -L 2 -a lz4 \
 		"$image" >/dev/null
 	python3 "$FIXTURE" encrypt-f2fs "$image"
+	python3 "$FIXTURE" owner-f2fs "$image"
+	python3 "$FIXTURE" acl-f2fs "$image"
 	python3 "$FIXTURE" normalize-f2fs "$image"
 	fsck.f2fs --dry-run -f "$image" >/dev/null
 }

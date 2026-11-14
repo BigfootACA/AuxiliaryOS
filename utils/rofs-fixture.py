@@ -524,6 +524,32 @@ def f2fs_encrypt(path):
     f2fs_set_encryption(path, child, b"rofs file")
 
 
+def f2fs_set_owner(path):
+    sb = read(path, 1024, 3072)
+    root = u32(sb, 96)
+    address, inode = f2fs_node(path, f2fs_find(path, root, b"manifest.txt"))
+    struct.pack_into("<II", inode, 4, 1000, 1001)
+    f2fs_refresh_inode(path, inode, sb)
+    write(path, address, inode)
+
+
+def f2fs_set_acl(path):
+    sb = read(path, 1024, 3072)
+    root = u32(sb, 96)
+    address, inode = f2fs_node(path, f2fs_find(path, root, b"manifest.txt"))
+    offset, size = f2fs_xattr_offset(inode, sb)
+    acl = (struct.pack("<IHHHHIHHHHHH", 1, 1, 6, 2, 4, 1002,
+                       4, 0, 16, 4, 32, 0))
+    xattr = bytearray(size)
+    struct.pack_into("<II", xattr, 0, F2FS_XATTR_MAGIC, 1)
+    xattr[24:28] = bytes((2, 0)) + struct.pack("<H", len(acl))
+    xattr[28:28 + len(acl)] = acl
+    inode[offset:offset + size] = xattr
+    struct.pack_into("<H", inode, 0, (u16(inode, 0) & ~0o777) | 0o640)
+    f2fs_refresh_inode(path, inode, sb)
+    write(path, address, inode)
+
+
 def f2fs_check(path):
     sb = read(path, 1024, 3072)
     if u16(sb, 4) != 1 or u16(sb, 6) != 16:
@@ -532,6 +558,12 @@ def f2fs_check(path):
     for name in (b"manifest.txt", b"deep", b"big.bin", b"sparse.bin",
                  b"compressed.txt"):
         f2fs_find(path, root, name)
+    _, inode = f2fs_node(path, f2fs_find(path, root, b"manifest.txt"))
+    if (u32(inode, 4), u32(inode, 8)) != (1000, 1001):
+        raise ValueError("f2fs manifest has the wrong owner")
+    offset, size = f2fs_xattr_offset(inode, sb)
+    if size < 56 or inode[offset + 24:offset + 26] != b"\x02\x00":
+        raise ValueError("f2fs manifest has no access ACL")
     encrypted = f2fs_find(path, root, b"encrypted")
     address, inode = f2fs_node(path, encrypted)
     if not inode[2] & 0x04:
@@ -565,6 +597,10 @@ def main():
         exfat_check(path)
     elif command == "encrypt-f2fs":
         f2fs_encrypt(path)
+    elif command == "owner-f2fs":
+        f2fs_set_owner(path)
+    elif command == "acl-f2fs":
+        f2fs_set_acl(path)
     elif command == "normalize-f2fs":
         f2fs_normalize(path)
     elif command == "check-f2fs":
