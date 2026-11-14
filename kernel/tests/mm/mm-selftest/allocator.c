@@ -283,7 +283,7 @@ void test_pages(void){
 }
 
 void test_numa_zones(void){
-	size_t free=0,managed=0;
+	size_t free=0,managed=0,global_free,global_managed;
 	bool listed=true,identity=true,placed=true,bounds=true,allowed=true;
 	int preferred=NUMA_NO_NODE;
 	uintn_t flags=spinlock_lock_irqsave(&page_lock);
@@ -307,9 +307,11 @@ void test_numa_zones(void){
 		if(zone_free!=zone->free_pages)listed=false;
 		free+=zone_free;
 	}
+	global_free=free_pages_count;
+	global_managed=total_pages_count;
 	spinlock_unlock_irqrestore(&page_lock,flags);
-	check(managed==total_pages_count,"per-node managed pages sum to the global total");
-	check(free==free_pages_count&&listed,"per-node free lists and counters agree globally");
+	check(managed==global_managed,"per-node managed pages sum to the global total");
+	check(free==global_free&&listed,"per-node free lists and counters agree globally");
 	check(identity,"every free page retains its immutable node and zone identity");
 	check(bounds,"every populated zone has a bounded physical PFN range");
 	for(unsigned nid=0;nid<mm_zone_count;nid++){
