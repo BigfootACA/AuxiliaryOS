@@ -29,5 +29,9 @@ extern void acpi_test_export_aml(const void*data,size_t size);
 typedef void (*acpi_test_check)(bool success,const char*description);
 /* Walks a table set the way a guest reads it; returns the failure count. */
 extern unsigned acpi_test_walk_tables(acpi_snapshot*snapshot,uint64_t physical,acpi_test_check check);
+/* Walks a materialized table set; returns the failure count. */
+extern unsigned acpi_test_walk_regions(const acpi_region*region,acpi_test_check check);
+/* Materializes a table set in fresh regions; the caller frees the data. */
+extern int acpi_test_materialize(acpi_snapshot*snapshot,uint64_t physical,acpi_region*regions);
 
 #endif

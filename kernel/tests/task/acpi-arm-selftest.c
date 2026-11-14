@@ -247,14 +247,7 @@ static acpi_description_builder*console_fixture(const acpi_description_context*c
 }
 
 static acpi_arm_spcr*console_spcr(acpi_snapshot*snapshot,uint64_t physical,acpi_region*regions){
-	regions[ACPI_REGION_RECLAIM]=(acpi_region){.size=acpi_snapshot_size(snapshot,ACPI_REGION_RECLAIM),.physical=physical};
-	regions[ACPI_REGION_RECLAIM].data=malloc(regions[ACPI_REGION_RECLAIM].size);
-	if(!regions[ACPI_REGION_RECLAIM].data)return NULL;
-	if(acpi_snapshot_materialize(snapshot,regions)){
-		free(regions[ACPI_REGION_RECLAIM].data);
-		regions[ACPI_REGION_RECLAIM].data=NULL;
-		return NULL;
-	}
+	if(acpi_test_materialize(snapshot,physical,regions))return NULL;
 	return find_table(regions,"SPCR");
 }
 
@@ -273,6 +266,7 @@ static void console_tests(void){
 	acpi_header*dsdt=find_table(regions,"DSDT");
 	check(dsdt&&bytes_contain(dsdt,dsdt->length,"COM0")&&bytes_contain(dsdt,dsdt->length,"COM1"),"the DSDT describes every serial port");
 	free(regions[ACPI_REGION_RECLAIM].data);
+	free(regions[ACPI_REGION_NVS].data);
 	acpi_snapshot_unref(snapshot);
 	/* A platform policy selects another console among the candidates. */
 	uint32_t preferred=3;
@@ -289,6 +283,7 @@ static void console_tests(void){
 	spcr=console_spcr(snapshot,0x62000000,regions);
 	check(spcr&&spcr->base.address==0x9010000&&spcr->gsi==34,"the platform policy selects the console for SPCR");
 	free(regions[ACPI_REGION_RECLAIM].data);
+	free(regions[ACPI_REGION_NVS].data);
 	acpi_snapshot_unref(snapshot);
 }
 
@@ -302,6 +297,86 @@ static void guest_view_tests(void){
 	if(!snapshot)return;
 	unsigned failures=acpi_test_walk_tables(snapshot,0x63000000,check);
 	check(!failures,"the generated table set reads like a guest table set");
+	acpi_snapshot_unref(snapshot);
+}
+
+/* Counts the failures of a walk without marking the self test as failed. */
+static unsigned walk_failures;
+
+static void walk_count(bool success,const char*description){
+	(void)description;
+	if(!success)walk_failures++;
+}
+
+static void fix_checksum(uint8_t*bytes,size_t size){
+	uint8_t sum=0;
+	for(size_t i=0;i+1<size;i++)sum+=bytes[i];
+	bytes[size-1]=(uint8_t)(0-sum);
+}
+
+/*
+ * A table set that a guest cannot read completely must never walk
+ * successfully: a missing 64-bit root table, a root table that does not fit
+ * its region and a corrupted table inside the root table all fail.
+ */
+static void walker_failure_tests(void){
+	acpi_description_builder*builder=fixture(true,true,false);
+	check(builder!=NULL,"assemble a platform fixture for the walker failures");
+	if(!builder)return;
+	acpi_snapshot*snapshot=acpi_arm_generate(builder);
+	acpi_description_destroy(builder);
+	check(snapshot!=NULL,"generate a table set for the walker failures");
+	if(!snapshot)return;
+	acpi_region regions[ACPI_REGION_COUNT]={0};
+	int error=acpi_test_materialize(snapshot,0x64000000,regions);
+	check(!error,"materialize the table set for the walker failures");
+	if(error){
+		acpi_snapshot_unref(snapshot);
+		return;
+	}
+	const acpi_region*region=&regions[ACPI_REGION_RECLAIM];
+	uint8_t*base=region->data;
+	walk_failures=0;
+	acpi_test_walk_regions(region,walk_count);
+	check(!walk_failures,"the complete table set walks without a failure");
+	/* A table set that publishes only the 32-bit root table is incomplete. */
+	acpi_rsdp*rsdp=(void*)base;
+	uint64_t xsdt=rsdp->xsdt;
+	rsdp->xsdt=0;
+	fix_checksum((uint8_t*)rsdp,20);
+	walk_failures=0;
+	acpi_test_walk_regions(region,walk_count);
+	check(walk_failures>0,"a table set without a 64-bit root table does not walk");
+	rsdp->xsdt=xsdt;
+	fix_checksum((uint8_t*)rsdp,20);
+	/* A root table that reaches past its region is incomplete. */
+	acpi_header*root=(void*)(base+(xsdt-region->physical));
+	uint32_t length=root->length;
+	root->length=(uint32_t)(region->size+0x1000);
+	walk_failures=0;
+	acpi_test_walk_regions(region,walk_count);
+	check(walk_failures>0,"a root table that does not fit its region does not walk");
+	root->length=length;
+	fix_checksum((uint8_t*)root,length);
+	/* A corrupted table inside the root table is incomplete. */
+	size_t entries=(length-sizeof(*root))/8;
+	uint8_t corrupted=0;
+	for(size_t i=0;i<entries;i++){
+		uint64_t address=0;
+		memcpy(&address,(const uint8_t*)root+sizeof(*root)+i*8,sizeof(address));
+		if(address<region->physical||address-region->physical>region->size-sizeof(acpi_header))continue;
+		acpi_header*table=(void*)(base+(address-region->physical));
+		if(table->length<sizeof(*table)||table->length>region->size-(address-region->physical))continue;
+		corrupted=table->length-1;
+		((uint8_t*)table)[corrupted]^=0xff;
+		break;
+	}
+	check(corrupted>0,"find a table inside the root table to corrupt");
+	walk_failures=0;
+	acpi_test_walk_regions(region,walk_count);
+	check(walk_failures>0,"a corrupted table inside the root table does not walk");
+	free(regions[ACPI_REGION_RECLAIM].data);
+	free(regions[ACPI_REGION_NVS].data);
 	acpi_snapshot_unref(snapshot);
 }
 
@@ -427,18 +502,6 @@ static acpi_description_builder*runtime_fixture(const acpi_description_context*c
 	return builder;
 }
 
-static bool materialize(acpi_snapshot*snapshot,uint64_t physical,acpi_region*regions){
-	regions[ACPI_REGION_RECLAIM]=(acpi_region){.size=acpi_snapshot_size(snapshot,ACPI_REGION_RECLAIM),.physical=physical};
-	regions[ACPI_REGION_RECLAIM].data=malloc(regions[ACPI_REGION_RECLAIM].size);
-	if(!regions[ACPI_REGION_RECLAIM].data)return false;
-	if(acpi_snapshot_materialize(snapshot,regions)){
-		free(regions[ACPI_REGION_RECLAIM].data);
-		regions[ACPI_REGION_RECLAIM].data=NULL;
-		return false;
-	}
-	return true;
-}
-
 static void runtime_tests(void){
 	device*dev=device_create_by_driver(&runtime_device_driver);
 	check(dev!=NULL,"create a device with an ACPI description callback");
@@ -468,10 +531,11 @@ static void runtime_tests(void){
 		check(snapshot!=NULL,"generate the host runtime table set");
 		if(snapshot){
 			acpi_region regions[ACPI_REGION_COUNT]={0};
-			check(materialize(snapshot,0x64000000,regions),"materialize the host runtime table set");
+			check(!acpi_test_materialize(snapshot,0x64000000,regions),"materialize the host runtime table set");
 			acpi_header*dsdt=find_table(regions,"DSDT");
 			check(dsdt&&bytes_contain(dsdt,dsdt->length,"MOCK"),"the host table set describes the device");
 			free(regions[ACPI_REGION_RECLAIM].data);
+			free(regions[ACPI_REGION_NVS].data);
 			acpi_snapshot_unref(snapshot);
 		}
 		acpi_description_destroy(builder);
@@ -495,10 +559,11 @@ static void runtime_tests(void){
 		check(snapshot!=NULL,"generate the customer runtime table set");
 		if(snapshot){
 			acpi_region regions[ACPI_REGION_COUNT]={0};
-			check(materialize(snapshot,0x65000000,regions),"materialize the customer runtime table set");
+			check(!acpi_test_materialize(snapshot,0x65000000,regions),"materialize the customer runtime table set");
 			acpi_header*dsdt=find_table(regions,"DSDT");
 			check(dsdt&&!bytes_contain(dsdt,dsdt->length,"MOCK"),"the customer table set does not reference the host device");
 			free(regions[ACPI_REGION_RECLAIM].data);
+			free(regions[ACPI_REGION_NVS].data);
 			acpi_snapshot_unref(snapshot);
 		}
 		acpi_description_destroy(builder);
@@ -556,6 +621,7 @@ static int acpi_arm_selftest(void){
 	generated_tests(true, false, true);
 	console_tests();
 	guest_view_tests();
+	walker_failure_tests();
 	rollback_tests();
 	runtime_tests();
 	parser_tests();

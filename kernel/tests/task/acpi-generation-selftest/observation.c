@@ -13,6 +13,7 @@ typedef struct observation_state{
 	unsigned descriptions;
 	unsigned removals;
 	unsigned uid;
+	char name[5];
 	bool looked_up;
 	bool removal_blocked;
 	bool guest;
@@ -32,6 +33,11 @@ static bool allow_fixture(const device*dev,void*context){
 	return dev==context;
 }
 
+static bool allow_fixture_pair(const device*dev,void*context){
+	const device*const*owned=context;
+	return dev==owned[0]||dev==owned[1];
+}
+
 static int fixture_describe(device*dev,const acpi_description_context*context,acpi_description_builder*builder){
 	observation_state*state=dev->data;
 	state->descriptions++;
@@ -45,7 +51,7 @@ static int fixture_describe(device*dev,const acpi_description_context*context,ac
 		.uid=state->uid,
 		.uart={.type=ACPI_SERIAL_PL011,.width=ACPI_SERIAL_32BIT,.base=0x10100000+state->uid*0x1000,.size=0x1000,.gsi=33},
 	};
-	snprintf(object.name,sizeof(object.name),"TST%u",state->uid);
+	snprintf(object.name,sizeof(object.name),"%s",state->name);
 	acpi_object_token token;
 	return acpi_description_add(builder,&object,&token);
 }
@@ -59,6 +65,76 @@ static const driver fixture_driver={
 	.probe=fixture_probe,
 	.remove=fixture_remove,
 	.acpi=&fixture_acpi,
+};
+
+/* A device whose driver cannot describe it in the ACPI table set. */
+static int unsupported_describe(device*dev,const acpi_description_context*context,acpi_description_builder*builder){
+	observation_state*state=dev->data;
+	(void)context;(void)builder;
+	state->descriptions++;
+	return ENOTSUP;
+}
+
+static const driver_acpi_ops unsupported_acpi={.describe=unsupported_describe};
+
+static const driver unsupported_driver={
+	.id="acpi-observation-unsupported",
+	.name="ACPI observation test device without a description",
+	.type=DRIVER_GENERIC,
+	.data_size=sizeof(observation_state),
+	.probe=fixture_probe,
+	.remove=fixture_remove,
+	.acpi=&unsupported_acpi,
+};
+
+/* A device whose driver adds an object before it reports that the device
+ * cannot be described. */
+static int partial_describe(device*dev,const acpi_description_context*context,acpi_description_builder*builder){
+	observation_state*state=dev->data;
+	(void)context;
+	state->descriptions++;
+	acpi_object_description object={
+		.kind=ACPI_OBJECT_UART,
+		.uid=state->uid,
+		.uart={.type=ACPI_SERIAL_PL011,.width=ACPI_SERIAL_32BIT,.base=0x10100000+state->uid*0x1000,.size=0x1000,.gsi=33},
+	};
+	snprintf(object.name,sizeof(object.name),"%s",state->name);
+	acpi_object_token token;
+	int error=acpi_description_add(builder,&object,&token);
+	if(error)return error;
+	return ENOTSUP;
+}
+
+static const driver_acpi_ops partial_acpi={.describe=partial_describe};
+
+static const driver partial_driver={
+	.id="acpi-observation-partial",
+	.name="ACPI observation test device with a partial description",
+	.type=DRIVER_GENERIC,
+	.data_size=sizeof(observation_state),
+	.probe=fixture_probe,
+	.remove=fixture_remove,
+	.acpi=&partial_acpi,
+};
+
+/* A device whose driver fails to describe it. */
+static int broken_describe(device*dev,const acpi_description_context*context,acpi_description_builder*builder){
+	observation_state*state=dev->data;
+	(void)context;(void)builder;
+	state->descriptions++;
+	return EINVAL;
+}
+
+static const driver_acpi_ops broken_acpi={.describe=broken_describe};
+
+static const driver broken_driver={
+	.id="acpi-observation-broken",
+	.name="ACPI observation test device with a failing description",
+	.type=DRIVER_GENERIC,
+	.data_size=sizeof(observation_state),
+	.probe=fixture_probe,
+	.remove=fixture_remove,
+	.acpi=&broken_acpi,
 };
 
 typedef struct removal_probe{
@@ -77,7 +153,8 @@ void acpi_observation_tests(void){
 	acpi_generation_check(dev!=NULL,"create a device with a separate ACPI description callback");
 	if(!dev)return;
 	strlcpy(dev->id,"acpi-observation-fixture",sizeof(dev->id));
-	((observation_state*)dev->data)->uid=0;
+	((observation_state*)dev->data)->uid=0x200;
+	strlcpy(((observation_state*)dev->data)->name,"TST0",sizeof(((observation_state*)dev->data)->name));
 	bool registered=device_register(drv_system,dev)==0;
 	acpi_generation_check(registered,"publish the description fixture through the real device registry");
 	if(!registered)goto free_device;
@@ -137,19 +214,25 @@ void acpi_observation_tests(void){
 	acpi_generation_check(other!=NULL,"create a second device with its own description");
 	if(other){
 		strlcpy(other->id,"acpi-observation-fixture-b",sizeof(other->id));
-		((observation_state*)other->data)->uid=1;
+		((observation_state*)other->data)->uid=0x201;
+		strlcpy(((observation_state*)other->data)->name,"TST1",sizeof(((observation_state*)other->data)->name));
 		bool registered=device_register(drv_system,other)==0;
 		acpi_generation_check(registered,"publish the second description fixture");
 		if(registered&&!driver_call_probe(other)){
+			/* The physical view names the devices it owns; a device that
+			 * cannot describe itself is left out of the table set. */
+			const device*owned[2]={dev,other};
 			acpi_description_context physical={
 				.view=ACPI_RESOURCE_VIEW_PHYSICAL,
 				.generation=3,
 				.major=6,
 				.minor=6,
+				.device_allowed=allow_fixture_pair,
+				.policy=(void*)owned,
 			};
 			acpi_description_builder*host=acpi_description_create(&physical);
 			if(host){
-				acpi_generation_check(!acpi_description_collect_drivers(host),"collect every device for the physical view");
+				acpi_generation_check(!acpi_description_collect_drivers(host),"collect the owned devices for the physical view");
 				acpi_generation_check(acpi_description_count(host)==2,"the physical view holds both described devices");
 				acpi_description_destroy(host);
 			}else acpi_generation_check(false,"create the physical view transaction");
@@ -167,12 +250,123 @@ void acpi_observation_tests(void){
 				acpi_generation_check(acpi_description_count(guest)==1,"the customer view holds only the devices it owns");
 				acpi_object_token token=0;
 				acpi_generation_check(
-					!acpi_description_find(guest,ACPI_OBJECT_UART,0,&token)&&
-					acpi_description_find(guest,ACPI_OBJECT_UART,1,&token)==ENOENT,
+					!acpi_description_find(guest,ACPI_OBJECT_UART,0x200,&token)&&
+					acpi_description_find(guest,ACPI_OBJECT_UART,0x201,&token)==ENOENT,
 					"the customer view does not reference a host only device"
 				);
 				acpi_description_destroy(guest);
 			}else acpi_generation_check(false,"create the customer view transaction");
+			/* The platform view has no device policy: a device that
+			 * cannot be described is left out, a device that fails to
+			 * describe aborts the collection. */
+			device*unsupported=device_create_by_driver(&unsupported_driver);
+			acpi_generation_check(unsupported!=NULL,"create a device without a description");
+			if(unsupported){
+				strlcpy(unsupported->id,"acpi-observation-unsupported",sizeof(unsupported->id));
+				((observation_state*)unsupported->data)->uid=0x202;
+				bool published=device_register(drv_system,unsupported)==0;
+				acpi_generation_check(published,"publish the device without a description");
+				if(published&&!driver_call_probe(unsupported)){
+					acpi_description_context open={
+						.view=ACPI_RESOURCE_VIEW_PHYSICAL,
+						.generation=4,
+						.major=6,
+						.minor=6,
+					};
+					acpi_description_builder*platform=acpi_description_create(&open);
+					if(platform){
+						int failure=acpi_description_collect_drivers(platform);
+						acpi_generation_check(!failure,"the unrestricted physical view collects the platform devices");
+						if(failure)log_info("acpi: the unrestricted physical view failed with %d",failure);
+						acpi_generation_check(
+							acpi_description_count(platform)>=2,
+							"the unrestricted physical view holds the described devices"
+						);
+						acpi_generation_check(
+							((observation_state*)unsupported->data)->descriptions==1,
+							"a device that cannot be described does not stop the physical view"
+						);
+						acpi_description_destroy(platform);
+					}else acpi_generation_check(false,"create the unrestricted physical view transaction");
+				}
+			}
+			/* A device that describes itself only halfway leaves no
+			 * object behind when it cannot be described. */
+			acpi_description_context baseline={
+				.view=ACPI_RESOURCE_VIEW_PHYSICAL,
+				.generation=6,
+				.major=6,
+				.minor=6,
+			};
+			acpi_description_builder*before=acpi_description_create(&baseline);
+			size_t described=0;
+			if(before){
+				int failure=acpi_description_collect_drivers(before);
+				acpi_generation_check(!failure,"collect the platform devices before the partial device");
+				if(failure)log_info("acpi: the physical view before the partial device failed with %d",failure);
+				described=acpi_description_count(before);
+				acpi_description_destroy(before);
+			}else acpi_generation_check(false,"create the physical view before the partial device");
+			device*partial=device_create_by_driver(&partial_driver);
+			acpi_generation_check(partial!=NULL,"create a device with a partial description");
+			if(partial){
+				strlcpy(partial->id,"acpi-observation-partial",sizeof(partial->id));
+				((observation_state*)partial->data)->uid=0x204;
+				strlcpy(((observation_state*)partial->data)->name,"TST2",sizeof(((observation_state*)partial->data)->name));
+				bool published=device_register(drv_system,partial)==0;
+				acpi_generation_check(published,"publish the device with a partial description");
+				if(published&&!driver_call_probe(partial)){
+					acpi_description_context open={
+						.view=ACPI_RESOURCE_VIEW_PHYSICAL,
+						.generation=7,
+						.major=6,
+						.minor=6,
+					};
+					acpi_description_builder*platform=acpi_description_create(&open);
+					if(platform){
+						int failure=acpi_description_collect_drivers(platform);
+						acpi_generation_check(!failure,"the physical view collects the platform devices with a partial description");
+						if(failure)log_info("acpi: the physical view with a partial description failed with %d",failure);
+						acpi_object_token token=0;
+						acpi_generation_check(
+							acpi_description_find(platform,ACPI_OBJECT_UART,0x204,&token)==ENOENT,
+							"a device that describes itself halfway leaves no object behind"
+						);
+						acpi_generation_check(
+							acpi_description_count(platform)==described,
+							"the skipped device does not change the described objects"
+						);
+						acpi_description_destroy(platform);
+					}else acpi_generation_check(false,"create the physical view with a partial description");
+				}
+				acpi_generation_check(!device_unregister(partial),"release the device with a partial description");
+			}
+			device*broken=device_create_by_driver(&broken_driver);
+			acpi_generation_check(broken!=NULL,"create a device with a failing description");
+			if(broken){
+				strlcpy(broken->id,"acpi-observation-broken",sizeof(broken->id));
+				((observation_state*)broken->data)->uid=0x203;
+				bool published=device_register(drv_system,broken)==0;
+				acpi_generation_check(published,"publish the device with a failing description");
+				if(published&&!driver_call_probe(broken)){
+					acpi_description_context open={
+						.view=ACPI_RESOURCE_VIEW_PHYSICAL,
+						.generation=5,
+						.major=6,
+						.minor=6,
+					};
+					acpi_description_builder*platform=acpi_description_create(&open);
+					if(platform){
+						acpi_generation_check(
+							acpi_description_collect_drivers(platform)==EINVAL,
+							"a device that fails to describe aborts the physical view"
+						);
+						acpi_description_destroy(platform);
+					}else acpi_generation_check(false,"create the failing physical view transaction");
+				}
+			}
+			if(unsupported)acpi_generation_check(!device_unregister(unsupported),"release the device without a description");
+			if(broken)acpi_generation_check(!device_unregister(broken),"release the device with a failing description");
 			acpi_generation_check(!device_unregister(other),"release the second description fixture");
 		}
 	}

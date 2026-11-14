@@ -4,6 +4,7 @@
 #include<kernel/core/device-snapshot.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/initdata.h>
+#include<kernel/core/log.h>
 
 static int compare_providers(const acpi_driver_description*left,const acpi_driver_description*right){
 	if(left->order!=right->order)return left->order<right->order?-1:1;
@@ -82,7 +83,10 @@ int acpi_description_collect_drivers(acpi_description_builder*builder){
 		if(!ops||!ops->describe)continue;
 		if(context->device_allowed&&!context->device_allowed(dev,context->policy))continue;
 		error=ops->describe(dev,context,builder);
-		if(error)break;
+		if(error){
+			log_warn("acpi: the description of %s failed: %d",dev->driver->id,error);
+			break;
+		}
 	}
 	device_snapshot_release(snapshot);
 	return error;
