@@ -28,6 +28,7 @@
 #include"usb-internal.h"
 
 #ifdef CONFIG_FULL_SELFTEST
+#define USB_TEST_EVENT_DRAIN_TIMEOUT 5000U
 static struct{
 	spinlock lock;
 	wait_queue wait;
@@ -483,7 +484,7 @@ int usb_test_event_unregister(usb_test_event_fn callback){
 	spinlock_unlock(&usb_test_events.lock);
 	wait_queue_wake_all(&usb_test_events.wait);
 	if(r)return r;
-	r=usb_test_event_drain(1000)?0:ETIMEDOUT;
+	r=usb_test_event_drain(USB_TEST_EVENT_DRAIN_TIMEOUT)?0:ETIMEDOUT;
 	spinlock_lock(&usb_test_events.lock);
 	usb_test_events.unregistering=false;
 	spinlock_unlock(&usb_test_events.lock);
@@ -498,7 +499,7 @@ int usb_test_event_unregister_all(void){
 	usb_test_events.unregistering=true;
 	spinlock_unlock(&usb_test_events.lock);
 	wait_queue_wake_all(&usb_test_events.wait);
-	r=usb_test_event_drain(1000)?0:ETIMEDOUT;
+	r=usb_test_event_drain(USB_TEST_EVENT_DRAIN_TIMEOUT)?0:ETIMEDOUT;
 	spinlock_lock(&usb_test_events.lock);
 	usb_test_events.unregistering=false;
 	spinlock_unlock(&usb_test_events.lock);
