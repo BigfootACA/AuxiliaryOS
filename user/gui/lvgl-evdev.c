@@ -64,11 +64,23 @@ static void aux_lv_evdev_abs_y(aux_lv_evdev*input,int32_t value){
 	input->pending=true;
 }
 
+/*
+ * Keep the sub-pixel remainder: pointer speeds below or between whole
+ * percentages must not turn a stream of 1 px deltas into no motion.
+ */
+static int32_t aux_lv_evdev_scale_relative(
+	aux_lv_evdev*input,int32_t value,int64_t*remainder
+){
+	uint32_t scale=input->pointer_scale?input->pointer_scale:100U;
+	int64_t scaled=(int64_t)value*(int64_t)scale+*remainder;
+	*remainder=scaled%100;
+	return (int32_t)(scaled/100);
+}
+
 static void aux_lv_evdev_rel_x(aux_lv_evdev*input,int32_t value){
 	int64_t position;
 	if(!input->width)return;
-	if(input->pointer_scale&&input->pointer_scale!=100U)
-		value=(int32_t)((int64_t)value*(int64_t)input->pointer_scale/100LL);
+	value=aux_lv_evdev_scale_relative(input,value,&input->pointer_remainder_x);
 	position=(int64_t)input->pending_x+value;
 	if(position<0)position=0;
 	if(position>=(int64_t)input->width)position=(int64_t)input->width-1;
@@ -79,8 +91,7 @@ static void aux_lv_evdev_rel_x(aux_lv_evdev*input,int32_t value){
 static void aux_lv_evdev_rel_y(aux_lv_evdev*input,int32_t value){
 	int64_t position;
 	if(!input->height)return;
-	if(input->pointer_scale&&input->pointer_scale!=100U)
-		value=(int32_t)((int64_t)value*(int64_t)input->pointer_scale/100LL);
+	value=aux_lv_evdev_scale_relative(input,value,&input->pointer_remainder_y);
 	position=(int64_t)input->pending_y+value;
 	if(position<0)position=0;
 	if(position>=(int64_t)input->height)position=(int64_t)input->height-1;
@@ -178,6 +189,8 @@ static int aux_lv_evdev_handle(
 		if(event->code==SYN_REPORT)return aux_lv_evdev_sync(input,window);
 		if(event->code==SYN_DROPPED){
 			aux_lv_evdev_reset_frame(input);
+			input->pointer_remainder_x=0;
+			input->pointer_remainder_y=0;
 			input->pending_pressed=false;
 			input->touch_active=false;
 			aux_lv_window_inject_pointer(window,input->pending_x,input->pending_y,false);
@@ -370,6 +383,10 @@ void aux_lv_evdev_set_pointer_scale(aux_lv_evdev*input,uint32_t percent){
 	if(!input)return;
 	if(percent<20U)percent=20U;
 	else if(percent>200U)percent=200U;
+	if(percent!=input->pointer_scale){
+		input->pointer_remainder_x=0;
+		input->pointer_remainder_y=0;
+	}
 	input->pointer_scale=percent;
 }
 

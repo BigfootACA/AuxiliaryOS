@@ -694,6 +694,7 @@ static void test_direct_evdev_pointer(aux_lv_window*window){
 		{.type=EV_REL,.code=REL_Y,.value=10},
 		{.type=EV_SYN,.code=SYN_REPORT},
 	};
+	struct input_event fractional[11]={0};
 	aux_lv_evdev input={
 		.fd=-1,
 		.width=320,
@@ -728,6 +729,18 @@ static void test_direct_evdev_pointer(aux_lv_window*window){
 		"direct evdev pointer test consumes the second frame");
 	aux_lv_window_get_pointer(window,&x,&y,NULL);
 	check(x==45&&y==45,"50 percent pointer speed halves relative motion");
+	for(size_t index=0;index<10;index++)fractional[index]=(struct input_event){
+		.type=EV_REL,.code=REL_X,.value=1,
+	};
+	fractional[10]=(struct input_event){.type=EV_SYN,.code=SYN_REPORT};
+	aux_lv_evdev_set_pointer_scale(&input,110);
+	written=write(pipes[1],fractional,sizeof(fractional));
+	check(written==(ssize_t)sizeof(fractional),
+		"direct evdev pointer test queues fractional motion");
+	check(aux_lv_evdev_poll(&input,window)==(int)(sizeof(fractional)/sizeof(fractional[0])),
+		"direct evdev pointer test consumes fractional motion");
+	aux_lv_window_get_pointer(window,&x,&y,NULL);
+	check(x==56&&y==45,"fractional pointer speeds accumulate sub-pixel motion");
 	aux_lv_evdev_set_pointer_scale(&input,1);
 	check(input.pointer_scale==20,"pointer speed clamps at the minimum");
 	aux_lv_evdev_set_pointer_scale(&input,500);

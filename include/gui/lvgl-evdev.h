@@ -37,6 +37,8 @@ struct aux_lv_evdev{
 	int32_t pending_y;
 	/* Relative movement is scaled by this percentage (100 = raw delta). */
 	uint32_t pointer_scale;
+	int64_t pointer_remainder_x;
+	int64_t pointer_remainder_y;
 	bool pending_pressed;
 	bool pending;
 	int64_t pending_wheel;
