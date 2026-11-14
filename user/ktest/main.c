@@ -8341,6 +8341,13 @@ static void test_fbdev(void){
 		check(syscall(SYS_MUNMAP,(uintn_t)mapped,map_length)==0,
 			"unmap /dev/fb0");
 	}
+	intn_t blank_result=0;
+	for(unsigned i=0;i<64&&!blank_result;i++){
+		blank_result=syscall(SYS_IOCTL,fd,FBIOBLANK,FB_BLANK_NORMAL,0,0,0);
+		if(!blank_result)blank_result=syscall(SYS_IOCTL,fd,FBIOBLANK,FB_BLANK_UNBLANK,0,0,0);
+	}
+	if(blank_result)printf("fbdev blank stress returned %"FMT_N"\n",blank_result);
+	check(!blank_result,"FBIOBLANK tolerates concurrent display composition");
 	memzero(&vblank,sizeof(vblank));
 	check(syscall(SYS_IOCTL,fd,FBIO_WAITFORVSYNC,(uintn_t)&crtc,0,0,0)==0&&
 	      syscall(SYS_IOCTL,fd,FBIOGET_VBLANK,(uintn_t)&vblank,0,0,0)==0&&

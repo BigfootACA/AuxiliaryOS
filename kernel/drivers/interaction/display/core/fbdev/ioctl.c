@@ -262,7 +262,7 @@ int fbdev_ioctl(file*fo,uint64_t action,uint64_t value,mm_struct*mm,intn_t*resul
 			if(r)break;
 			state=info.state;
 			state.visible=value==FB_BLANK_UNBLANK;
-			r=display_layer_set_owned_state(fb->layer,&state,fb);
+			r=fbdev_set_state(fb,&state);
 			if(!r)r=fbdev_refresh(fb);
 			break;
 		case FBIO_WAITFORVSYNC:

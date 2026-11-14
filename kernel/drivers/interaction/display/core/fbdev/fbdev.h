@@ -62,6 +62,7 @@ typedef struct fbdev_info{
 extern const file_operations fbdev_fops;
 extern int fbdev_lock(file*fo,fbdev**result);
 extern int fbdev_refresh(fbdev*fb);
+extern int fbdev_set_state(fbdev*fb,const display_layer_state*state);
 extern int fbdev_ioctl(file*fo,uint64_t action,uint64_t value,mm_struct*mm,intn_t*result);
 extern void fbdev_storage_changed(display_layer*layer,const void*owner);
 extern int fbdev_backend_acquire(fbdev*fb,const void*owner,uint64_t bus,bool bus_owner,const char*name);

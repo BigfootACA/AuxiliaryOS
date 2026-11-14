@@ -96,6 +96,13 @@ int fbdev_refresh(fbdev*fb){
 	return r;
 }
 
+int fbdev_set_state(fbdev*fb,const display_layer_state*state){
+	int r;
+	for(unsigned tries=0;(r=display_layer_set_owned_state(fb->layer,state,fb))==EBUSY&&tries<FBDEV_SETTLE_MS;tries++)
+		task_msleep(1);
+	return r;
+}
+
 int fbdev_lock(file*fo,fbdev**result){
 	fbdev*fb=fo?fo->private:NULL;
 	int r;
@@ -342,7 +349,7 @@ int fbdev_blank(fbdev*fb,bool blank){
 	if(unlikely((r=display_layer_get_info(fb->layer,&info))))goto out;
 	state=info.state;
 	state.visible=!blank;
-	if(!(r=display_layer_set_owned_state(fb->layer,&state,fb)))r=fbdev_refresh(fb);
+	if(!(r=fbdev_set_state(fb,&state)))r=fbdev_refresh(fb);
 	if(!r){
 		fb->blanked=blank;
 		(void)display_frame_power_set(fb->display,!blank);
