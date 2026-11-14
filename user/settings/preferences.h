@@ -96,6 +96,8 @@ extern int settings_preferences_commit(
 	char*status,size_t status_size
 );
 extern uint32_t settings_preferences_step_dpi(uint32_t dpi,bool increase);
+extern uint32_t settings_preferences_step_brightness(uint32_t value,bool increase);
+extern uint32_t settings_preferences_step_pointer_speed(uint32_t value,bool increase);
 extern size_t settings_preferences_idle_lock_option_count(void);
 extern const settings_idle_lock_option*settings_preferences_idle_lock_option_at(
 	size_t index

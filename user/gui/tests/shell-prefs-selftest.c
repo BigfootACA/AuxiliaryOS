@@ -67,6 +67,8 @@ static void test_defaults_and_round_trip(const char*path){
 	first.cutout_x=-4,first.cutout_y=8,first.cutout_w=80,first.cutout_h=32;
 	first.lock_enabled=true,first.idle_lock_sec=120,first.rotation_locked=true;
 	strcpy(first.language,"en-US");
+	first.brightness=65;
+	first.pointer_speed=140;
 	strcpy(first.lock_pin_hash,"stored");
 	check(shell_prefs_save(&first,path)==0,"preferences save succeeds");
 	shell_prefs_init(&second);
@@ -96,6 +98,10 @@ static void test_parser_errors(const char*path){
 	check(write_text(path,"version=1\nrotation_locked=maybe\n")<0||
 		(shell_prefs_load(&prefs,path)<0&&errno==EINVAL),
 		"an invalid rotation lock boolean is rejected");
+	check(write_text(path,"version=1\nbrightness=200\n")<0||
+		(shell_prefs_load(&prefs,path)<0&&errno==EINVAL),"out-of-range brightness is rejected");
+	check(write_text(path,"version=1\npointer_speed=5\n")<0||
+		(shell_prefs_load(&prefs,path)<0&&errno==EINVAL),"out-of-range pointer speed is rejected");
 	check(write_text(path,"version=1\nunknown=value\nmode=mobile\r\n")<0||
 		(shell_prefs_load(&prefs,path)==0&&prefs.mode==SHELL_PREFS_MODE_MOBILE&&
 		 !prefs.rotation_locked),

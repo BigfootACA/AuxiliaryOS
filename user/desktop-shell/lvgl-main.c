@@ -2240,6 +2240,13 @@ static void shell_close_inputs(shell_state*state){
 	desktop_shell_input_specs_clear(&state->pending_inputs);
 }
 
+/* Apply the stored pointer speed to every directly opened evdev seat. */
+static void shell_apply_pointer_scale(shell_state*state){
+	if(!state||!state->inputs)return;
+	for(size_t index=0;index<state->input_count;index++)
+		aux_lv_evdev_set_pointer_scale(&state->inputs[index],state->prefs.pointer_speed);
+}
+
 static int shell_open_inputs(shell_state*state){
 	size_t count=0;
 	/* Window seat already delivers pointer/keyboard. Auto-opening /dev/input
@@ -2274,6 +2281,7 @@ static int shell_open_inputs(shell_state*state){
 		if(shell_is_handheld(state))
 			aux_lv_evdev_set_event_handler(input,shell_evdev_event,state);
 	}
+	shell_apply_pointer_scale(state);
 	desktop_shell_input_specs_clear(&state->pending_inputs);
 	if(shell_is_handheld(state)){
 		bool connected=false;
@@ -8166,7 +8174,9 @@ static void shell_check_prefs_reload(shell_state*state){
 	fresh_auto=fresh.dpi==SHELL_PREFS_DPI_AUTO;
 	/* Compare densities as used, so an automatic dpi does not read as a change. */
 	fresh.dpi=shell_prefs_resolve_dpi(fresh.dpi,state->output_dpi);
-	if(fresh_auto==state->dpi_auto&&!shell_prefs_ui_changed(&state->prefs,&fresh))return;
+	bool ui_changed=fresh_auto!=state->dpi_auto||shell_prefs_ui_changed(&state->prefs,&fresh);
+	bool pointer_changed=fresh.pointer_speed!=state->prefs.pointer_speed;
+	if(!ui_changed&&!pointer_changed)return;
 	view=state->mobile_view;
 	depth=state->mobile_history.count;
 	shade_open=state->shade_open;
@@ -8176,22 +8186,25 @@ static void shell_check_prefs_reload(shell_state*state){
 	shell_prefs_set_ui_dpi(state->prefs.dpi);
 	shell_sync_from_prefs(state);
 	(void)gui_i18n_set_locale(state->prefs.language);
-	if(state->window)aux_lv_window_set_dpi(state->window,state->prefs.dpi);
-	if(shell_build_ui(state)<0){
-		state->mobile_view=view;
-		state->mobile_history.count=depth;
-		return;
+	if(ui_changed){
+		if(state->window)aux_lv_window_set_dpi(state->window,state->prefs.dpi);
+		if(shell_build_ui(state)<0){
+			state->mobile_view=view;
+			state->mobile_history.count=depth;
+			return;
+		}
+		if(state->ui_mode==SHELL_MODE_MOBILE){
+			state->mobile_view=view;
+			state->mobile_history.count=depth;
+			shell_refresh_mobile_workspace(state);
+			shell_set_shade_open(state,shade_open);
+		}
+		if(state->locked)shell_lock_refresh_i18n(&state->lock);
+		if(state->session_menu.window)
+			shell_session_menu_refresh_i18n(&state->session_menu);
+		shell_place_ime(state);
 	}
-	if(state->ui_mode==SHELL_MODE_MOBILE){
-		state->mobile_view=view;
-		state->mobile_history.count=depth;
-		shell_refresh_mobile_workspace(state);
-		shell_set_shade_open(state,shade_open);
-	}
-	if(state->locked)shell_lock_refresh_i18n(&state->lock);
-	if(state->session_menu.window)
-		shell_session_menu_refresh_i18n(&state->session_menu);
-	shell_place_ime(state);
+	shell_apply_pointer_scale(state);
 	(void)shell_present_blit(state->window);
 }
 

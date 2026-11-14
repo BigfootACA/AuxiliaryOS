@@ -67,6 +67,8 @@ static void aux_lv_evdev_abs_y(aux_lv_evdev*input,int32_t value){
 static void aux_lv_evdev_rel_x(aux_lv_evdev*input,int32_t value){
 	int64_t position;
 	if(!input->width)return;
+	if(input->pointer_scale&&input->pointer_scale!=100U)
+		value=(int32_t)((int64_t)value*(int64_t)input->pointer_scale/100LL);
 	position=(int64_t)input->pending_x+value;
 	if(position<0)position=0;
 	if(position>=(int64_t)input->width)position=(int64_t)input->width-1;
@@ -77,6 +79,8 @@ static void aux_lv_evdev_rel_x(aux_lv_evdev*input,int32_t value){
 static void aux_lv_evdev_rel_y(aux_lv_evdev*input,int32_t value){
 	int64_t position;
 	if(!input->height)return;
+	if(input->pointer_scale&&input->pointer_scale!=100U)
+		value=(int32_t)((int64_t)value*(int64_t)input->pointer_scale/100LL);
 	position=(int64_t)input->pending_y+value;
 	if(position<0)position=0;
 	if(position>=(int64_t)input->height)position=(int64_t)input->height-1;
@@ -362,6 +366,13 @@ void aux_lv_evdev_set_key_handler(
 	input->key_handler_opaque=opaque;
 }
 
+void aux_lv_evdev_set_pointer_scale(aux_lv_evdev*input,uint32_t percent){
+	if(!input)return;
+	if(percent<20U)percent=20U;
+	else if(percent>200U)percent=200U;
+	input->pointer_scale=percent;
+}
+
 void aux_lv_evdev_set_event_handler(
 	aux_lv_evdev*input,
 	aux_lv_evdev_event_handler_fn handler,
@@ -399,6 +410,7 @@ int aux_lv_evdev_reopen(aux_lv_evdev*input){
 	void*key_handler_opaque;
 	aux_lv_evdev_event_handler_fn event_handler;
 	void*event_handler_opaque;
+	uint32_t pointer_scale;
 	uint32_t width,height;
 	uint64_t event_sequence,retry_after_ms;
 	if(!input||!input->path){errno=EINVAL;return -1;}
@@ -410,6 +422,7 @@ int aux_lv_evdev_reopen(aux_lv_evdev*input){
 	key_handler_opaque=input->key_handler_opaque;
 	event_handler=input->event_handler;
 	event_handler_opaque=input->event_handler_opaque;
+	pointer_scale=input->pointer_scale;
 	event_sequence=input->event_sequence;
 	retry_after_ms=input->retry_after_ms;
 	if(aux_lv_evdev_open(&replacement,previous_path,width,height)<0)return -1;
@@ -417,6 +430,7 @@ int aux_lv_evdev_reopen(aux_lv_evdev*input){
 	replacement.key_handler_opaque=key_handler_opaque;
 	replacement.event_handler=event_handler;
 	replacement.event_handler_opaque=event_handler_opaque;
+	replacement.pointer_scale=pointer_scale;
 	replacement.event_sequence=event_sequence;
 	replacement.retry_after_ms=retry_after_ms;
 	*input=replacement;

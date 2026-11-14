@@ -28,6 +28,8 @@ void shell_prefs_init(shell_prefs*prefs){
 	/* 0 follows the density the output reports; see shell_prefs_resolve_dpi(). */
 	prefs->dpi=SHELL_PREFS_DPI_AUTO;
 	prefs->idle_lock_sec=60;
+	prefs->brightness=SHELL_PREFS_BRIGHTNESS_DEFAULT;
+	prefs->pointer_speed=SHELL_PREFS_POINTER_SPEED_DEFAULT;
 	memcpy(prefs->language,GUI_I18N_DEFAULT_LOCALE,strlen(GUI_I18N_DEFAULT_LOCALE)+1);
 }
 
@@ -369,6 +371,8 @@ static int shell_prefs_set_kv(
 	else if(!strcmp(key,"gesture_handle_visible"))field=1U<<17;
 	else if(!strcmp(key,"gesture_immersive"))field=1U<<18;
 	else if(!strcmp(key,"rotation_locked"))field=1U<<19;
+	else if(!strcmp(key,"brightness"))field=1U<<20;
+	else if(!strcmp(key,"pointer_speed"))field=1U<<21;
 	else return 0;
 	if(*seen&field){errno=EEXIST;return -1;}
 	*seen|=field;
@@ -437,6 +441,18 @@ static int shell_prefs_set_kv(
 	if(!strcmp(key,"language")){
 		if(strlen(value)>=sizeof(prefs->language)){errno=ENAMETOOLONG;return -1;}
 		memcpy(prefs->language,value,strlen(value)+1);
+		return 0;
+	}
+	if(!strcmp(key,"brightness")){
+		if(shell_prefs_parse_unsigned(value,SHELL_PREFS_BRIGHTNESS_MAX,&number)<0||
+			number<SHELL_PREFS_BRIGHTNESS_MIN){errno=EINVAL;return -1;}
+		prefs->brightness=(uint32_t)number;
+		return 0;
+	}
+	if(!strcmp(key,"pointer_speed")){
+		if(shell_prefs_parse_unsigned(value,SHELL_PREFS_POINTER_SPEED_MAX,&number)<0||
+			number<SHELL_PREFS_POINTER_SPEED_MIN){errno=EINVAL;return -1;}
+		prefs->pointer_speed=(uint32_t)number;
 		return 0;
 	}
 	return 0;
@@ -567,6 +583,10 @@ static int shell_prefs_validate(const shell_prefs*prefs){
 		prefs->gesture_edge_width_dp<SHELL_PREFS_GESTURE_EDGE_MIN||
 		prefs->gesture_edge_width_dp>SHELL_PREFS_GESTURE_EDGE_MAX||
 		(prefs->dpi!=SHELL_PREFS_DPI_AUTO&&(prefs->dpi<SHELL_PREFS_DPI_MIN||prefs->dpi>SHELL_PREFS_DPI_MAX))||
+		prefs->brightness<SHELL_PREFS_BRIGHTNESS_MIN||
+		prefs->brightness>SHELL_PREFS_BRIGHTNESS_MAX||
+		prefs->pointer_speed<SHELL_PREFS_POINTER_SPEED_MIN||
+		prefs->pointer_speed>SHELL_PREFS_POINTER_SPEED_MAX||
 		strnlen(prefs->lock_pin_hash,sizeof(prefs->lock_pin_hash))>=sizeof(prefs->lock_pin_hash)||
 		strnlen(prefs->language,sizeof(prefs->language))>=sizeof(prefs->language)){
 		errno=EINVAL;
@@ -599,7 +619,9 @@ static int shell_prefs_save_config(const shell_prefs*prefs){
 		ipcbus_value_set(value,"lock_enabled",ipcbus_value_bool(prefs->lock_enabled))<0||
 		ipcbus_value_set(value,"lock_pin_hash",ipcbus_value_string(prefs->lock_pin_hash))<0||
 		ipcbus_value_set(value,"idle_lock_sec",ipcbus_value_int(prefs->idle_lock_sec))<0||
-		ipcbus_value_set(value,"language",ipcbus_value_string(prefs->language[0]?prefs->language:GUI_I18N_DEFAULT_LOCALE))<0)
+		ipcbus_value_set(value,"language",ipcbus_value_string(prefs->language[0]?prefs->language:GUI_I18N_DEFAULT_LOCALE))<0||
+		ipcbus_value_set(value,"brightness",ipcbus_value_int(prefs->brightness))<0||
+		ipcbus_value_set(value,"pointer_speed",ipcbus_value_int(prefs->pointer_speed))<0)
 		goto done;
 	if((bus=ipcbus_create())<0)goto done;
 	r=conf_set_tree(bus,CONF_NAMESPACE_SYSTEM,SHELL_PREFS_CONFIG_PATH,value);
@@ -684,7 +706,9 @@ int shell_prefs_save(const shell_prefs*prefs,const char*path){
 		"lock_enabled=%u\n"
 		"lock_pin_hash=%s\n"
 		"idle_lock_sec=%u\n"
-		"language=%s\n",
+		"language=%s\n"
+		"brightness=%u\n"
+		"pointer_speed=%u\n",
 		(unsigned)SHELL_PREFS_FORMAT_VERSION,
 		shell_prefs_mode_name(prefs->mode),
 		shell_prefs_theme_name(prefs->theme),
@@ -704,7 +728,9 @@ int shell_prefs_save(const shell_prefs*prefs,const char*path){
 		prefs->lock_enabled?1U:0U,
 		prefs->lock_pin_hash,
 		(unsigned)prefs->idle_lock_sec,
-		prefs->language[0]?prefs->language:GUI_I18N_DEFAULT_LOCALE
+		prefs->language[0]?prefs->language:GUI_I18N_DEFAULT_LOCALE,
+		(unsigned)prefs->brightness,
+		(unsigned)prefs->pointer_speed
 	);
 	if(written<0||fflush(file)<0||fsync(fileno(file))<0){
 		saved=errno?errno:EIO;

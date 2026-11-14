@@ -35,6 +35,8 @@ struct aux_lv_evdev{
 	bool touch_frame_active;
 	int32_t pending_x;
 	int32_t pending_y;
+	/* Relative movement is scaled by this percentage (100 = raw delta). */
+	uint32_t pointer_scale;
 	bool pending_pressed;
 	bool pending;
 	int64_t pending_wheel;
@@ -63,6 +65,8 @@ struct aux_lv_evdev{
 extern int aux_lv_evdev_open(
 	aux_lv_evdev*input,const char*path,uint32_t width,uint32_t height
 );
+/* Scale relative pointer deltas; 100 leaves them unchanged. Out-of-range values clamp. */
+extern void aux_lv_evdev_set_pointer_scale(aux_lv_evdev*input,uint32_t percent);
 extern void aux_lv_evdev_set_key_handler(
 	aux_lv_evdev*input,int(*handler)(void*opaque,uint16_t code,int32_t value),void*opaque
 );

@@ -47,6 +47,30 @@ uint32_t settings_preferences_step_dpi(uint32_t dpi,bool increase){
 	return dpi-SETTINGS_PREFERENCES_DPI_STEP;
 }
 
+uint32_t settings_preferences_step_brightness(uint32_t value,bool increase){
+	const uint32_t step=5U;
+	if(value<SHELL_PREFS_BRIGHTNESS_MIN)return SHELL_PREFS_BRIGHTNESS_MIN;
+	if(value>SHELL_PREFS_BRIGHTNESS_MAX)return SHELL_PREFS_BRIGHTNESS_MAX;
+	if(increase){
+		if(SHELL_PREFS_BRIGHTNESS_MAX-value<step)return SHELL_PREFS_BRIGHTNESS_MAX;
+		return value+step;
+	}
+	if(value-SHELL_PREFS_BRIGHTNESS_MIN<step)return SHELL_PREFS_BRIGHTNESS_MIN;
+	return value-step;
+}
+
+uint32_t settings_preferences_step_pointer_speed(uint32_t value,bool increase){
+	const uint32_t step=10U;
+	if(value<SHELL_PREFS_POINTER_SPEED_MIN)return SHELL_PREFS_POINTER_SPEED_MIN;
+	if(value>SHELL_PREFS_POINTER_SPEED_MAX)return SHELL_PREFS_POINTER_SPEED_MAX;
+	if(increase){
+		if(SHELL_PREFS_POINTER_SPEED_MAX-value<step)return SHELL_PREFS_POINTER_SPEED_MAX;
+		return value+step;
+	}
+	if(value-SHELL_PREFS_POINTER_SPEED_MIN<step)return SHELL_PREFS_POINTER_SPEED_MIN;
+	return value-step;
+}
+
 size_t settings_preferences_idle_lock_option_count(void){
 	return sizeof(settings_idle_lock_options)/sizeof(settings_idle_lock_options[0]);
 }

@@ -25,6 +25,14 @@ msgstr "重新整理"
 msgid "Input devices"
 msgstr "輸入裝置"
 
+#: user/settings/ui.c
+msgid "Pointer"
+msgstr "指標"
+
+#: user/settings/ui.c
+msgid "Pointer speed"
+msgstr "指標速度"
+
 #: user/settings/live-information.c
 msgid "No input source observed"
 msgstr "未偵測到輸入來源"
@@ -292,6 +300,14 @@ msgstr "取消"
 #: user/settings/ui.c
 msgid "Display"
 msgstr "顯示"
+
+#: user/settings/ui.c
+msgid "Backlight"
+msgstr "背光"
+
+#: user/settings/ui.c
+msgid "Brightness"
+msgstr "亮度"
 
 #: user/settings/ui.c
 msgid "Theme"

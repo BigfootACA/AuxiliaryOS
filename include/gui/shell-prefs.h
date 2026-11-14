@@ -23,6 +23,14 @@
 #define SHELL_PREFS_THEME_PACK_DEFAULT "material3-dark"
 #define SHELL_PREFS_GESTURE_EDGE_MIN 12U
 #define SHELL_PREFS_GESTURE_EDGE_MAX 40U
+/* Backlight brightness as a percentage of the panel's reported range. */
+#define SHELL_PREFS_BRIGHTNESS_MIN 1U
+#define SHELL_PREFS_BRIGHTNESS_MAX 100U
+#define SHELL_PREFS_BRIGHTNESS_DEFAULT 100U
+/* Pointer speed as a percentage of the raw evdev delta; 100 is unchanged. */
+#define SHELL_PREFS_POINTER_SPEED_MIN 20U
+#define SHELL_PREFS_POINTER_SPEED_MAX 200U
+#define SHELL_PREFS_POINTER_SPEED_DEFAULT 100U
 
 typedef enum shell_prefs_mode{
 	SHELL_PREFS_MODE_AUTO,
@@ -79,6 +87,8 @@ typedef struct shell_prefs{
 	char lock_pin_hash[SHELL_PREFS_PIN_HASH_MAX];
 	uint32_t idle_lock_sec;
 	char language[SHELL_PREFS_LANGUAGE_MAX];
+	uint32_t brightness;
+	uint32_t pointer_speed;
 }shell_prefs;
 
 extern void shell_prefs_init(shell_prefs*prefs);

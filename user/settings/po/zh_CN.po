@@ -25,6 +25,14 @@ msgstr "刷新"
 msgid "Input devices"
 msgstr "输入设备"
 
+#: user/settings/ui.c
+msgid "Pointer"
+msgstr "指针"
+
+#: user/settings/ui.c
+msgid "Pointer speed"
+msgstr "指针速度"
+
 #: user/settings/live-information.c
 msgid "No input source observed"
 msgstr "未检测到输入源"
@@ -292,6 +300,14 @@ msgstr "取消"
 #: user/settings/ui.c
 msgid "Display"
 msgstr "显示"
+
+#: user/settings/ui.c
+msgid "Backlight"
+msgstr "背光"
+
+#: user/settings/ui.c
+msgid "Brightness"
+msgstr "亮度"
 
 #: user/settings/ui.c
 msgid "Theme"

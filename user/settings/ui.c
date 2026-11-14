@@ -4,6 +4,7 @@
 #include"menu.h"
 #include"live-information.h"
 #include"datetime.h"
+#include"backlight.h"
 #include"services.h"
 #include"bluetooth.h"
 #include<gui/lvgl-app-host.h>
@@ -38,6 +39,7 @@ typedef enum settings_view_id{
 	SETTINGS_VIEW_THEME,
 	SETTINGS_VIEW_WALLPAPER,
 	SETTINGS_VIEW_DISPLAY,
+	SETTINGS_VIEW_BACKLIGHT,
 	SETTINGS_VIEW_NAV,
 	SETTINGS_VIEW_LANGUAGE,
 	SETTINGS_VIEW_DATETIME,
@@ -46,6 +48,7 @@ typedef enum settings_view_id{
 	SETTINGS_VIEW_PIN,
 	SETTINGS_VIEW_CUTOUT,
 	SETTINGS_VIEW_INPUT,
+	SETTINGS_VIEW_POINTER,
 	SETTINGS_VIEW_NETWORK,
 	SETTINGS_VIEW_BLUETOOTH,
 	SETTINGS_VIEW_SYSTEM,
@@ -558,6 +561,28 @@ static void settings_dpi_step(lv_event_t*event){
 	settings_commit(&previous);
 }
 
+static void settings_brightness_step(lv_event_t*event){
+	bool increase=lv_event_get_user_data(event)!=NULL;
+	shell_prefs previous=settings_main.prefs;
+	settings_main.prefs.brightness=settings_preferences_step_brightness(
+		settings_main.prefs.brightness,increase
+	);
+	if(settings_main.prefs.brightness==previous.brightness)return;
+	if(settings_backlight_apply(NULL,settings_main.prefs.brightness)<0)
+		settings_status_error("Backlight",errno);
+	settings_commit(&previous);
+}
+
+static void settings_pointer_speed_step(lv_event_t*event){
+	bool increase=lv_event_get_user_data(event)!=NULL;
+	shell_prefs previous=settings_main.prefs;
+	settings_main.prefs.pointer_speed=settings_preferences_step_pointer_speed(
+		settings_main.prefs.pointer_speed,increase
+	);
+	if(settings_main.prefs.pointer_speed==previous.pointer_speed)return;
+	settings_commit(&previous);
+}
+
 static void settings_clear_cutout(lv_event_t*event){
 	shell_prefs previous=settings_main.prefs;
 	(void)event;
@@ -918,6 +943,8 @@ static void settings_page_home(lv_obj_t*root){
 		(unsigned)settings_effective_dpi()
 	);
 	(void)settings_link(list,SETTINGS_ICON_DESKTOP,_("Display"),line,SETTINGS_VIEW_DISPLAY);
+	settings_backlight_label(settings_main.prefs.brightness,line,sizeof(line));
+	(void)settings_link(list,LV_SYMBOL_IMAGE,_("Backlight"),line,SETTINGS_VIEW_BACKLIGHT);
 	(void)settings_link(
 		list,LV_SYMBOL_HOME,_("Navigation"),
 		settings_nav_label(settings_main.prefs.nav),SETTINGS_VIEW_NAV
@@ -940,6 +967,8 @@ static void settings_page_home(lv_obj_t*root){
 	(void)aux_m3_section(page,_("Device"));
 	list=aux_m3_list(page);
 	(void)settings_link(list,LV_SYMBOL_KEYBOARD,_("Input devices"),NULL,SETTINGS_VIEW_INPUT);
+	snprintf(line,sizeof(line),"%u%%",(unsigned)settings_main.prefs.pointer_speed);
+	(void)settings_link(list,LV_SYMBOL_SETTINGS,_("Pointer"),line,SETTINGS_VIEW_POINTER);
 	(void)settings_link(list,LV_SYMBOL_WIFI,_("Wi-Fi"),NULL,SETTINGS_VIEW_WIFI);
 	(void)settings_link(list,SETTINGS_ICON_GLOBE,_("Network"),NULL,SETTINGS_VIEW_NETWORK);
 	(void)settings_link(list,LV_SYMBOL_PLAY,_("Performance"),NULL,SETTINGS_VIEW_PERFORMANCE);
@@ -1009,6 +1038,28 @@ static void settings_page_display(lv_obj_t*root){
 		item=aux_m3_list_item(list,NULL,_("Clear cutout"),NULL);
 		lv_obj_add_event_cb(item,settings_clear_cutout,LV_EVENT_CLICKED,NULL);
 	}
+}
+
+static void settings_page_backlight(lv_obj_t*root){
+	char line[32];
+	lv_obj_t*page=settings_page_begin(root,_("Backlight"),SETTINGS_VIEW_HOME);
+	lv_obj_t*list=aux_m3_list(page);
+	lv_obj_t*item;
+	settings_backlight_label(settings_main.prefs.brightness,line,sizeof(line));
+	item=settings_static_item(list,LV_SYMBOL_IMAGE,_("Brightness"),line);
+	(void)settings_step_button(item,LV_SYMBOL_MINUS,settings_brightness_step,NULL);
+	(void)settings_step_button(item,LV_SYMBOL_PLUS,settings_brightness_step,(void*)1);
+}
+
+static void settings_page_pointer(lv_obj_t*root){
+	char line[32];
+	lv_obj_t*page=settings_page_begin(root,_("Pointer"),SETTINGS_VIEW_HOME);
+	lv_obj_t*list=aux_m3_list(page);
+	lv_obj_t*item;
+	snprintf(line,sizeof(line),"%u%%",(unsigned)settings_main.prefs.pointer_speed);
+	item=settings_static_item(list,LV_SYMBOL_SETTINGS,_("Pointer speed"),line);
+	(void)settings_step_button(item,LV_SYMBOL_MINUS,settings_pointer_speed_step,NULL);
+	(void)settings_step_button(item,LV_SYMBOL_PLUS,settings_pointer_speed_step,(void*)1);
 }
 
 static void settings_page_nav(lv_obj_t*root){
@@ -1764,6 +1815,7 @@ static void(*const settings_pages[SETTINGS_VIEW_COUNT])(lv_obj_t*root)={
 	[SETTINGS_VIEW_THEME]=settings_page_theme,
 	[SETTINGS_VIEW_WALLPAPER]=settings_page_wallpaper,
 	[SETTINGS_VIEW_DISPLAY]=settings_page_display,
+	[SETTINGS_VIEW_BACKLIGHT]=settings_page_backlight,
 	[SETTINGS_VIEW_NAV]=settings_page_nav,
 	[SETTINGS_VIEW_LANGUAGE]=settings_page_language,
 	[SETTINGS_VIEW_DATETIME]=settings_page_datetime,
@@ -1772,6 +1824,7 @@ static void(*const settings_pages[SETTINGS_VIEW_COUNT])(lv_obj_t*root)={
 	[SETTINGS_VIEW_PIN]=settings_page_pin,
 	[SETTINGS_VIEW_CUTOUT]=settings_page_cutout,
 	[SETTINGS_VIEW_INPUT]=settings_page_input,
+	[SETTINGS_VIEW_POINTER]=settings_page_pointer,
 	[SETTINGS_VIEW_NETWORK]=settings_page_network,
 	[SETTINGS_VIEW_BLUETOOTH]=settings_page_bluetooth,
 	[SETTINGS_VIEW_SYSTEM]=settings_page_system,
@@ -2032,6 +2085,8 @@ int settings_ui_init(const settings_ui_config*config){
 		settings_main.theme_packs,AUX_THEME_PACK_MAX,&settings_main.theme_pack_count
 	)<0)settings_status_error("Load themes",errno);
 	gui_i18n_init_from_prefs(&settings_main.prefs);
+	/* Apply the stored brightness; a missing panel is not an error at startup. */
+	(void)settings_backlight_apply(NULL,settings_main.prefs.brightness);
 	settings_main.output=config->output;
 	if(gui_window_output_dpi(config->output,&settings_main.output_dpi)<0)settings_main.output_dpi=0;
 	settings_services_init();

@@ -6,6 +6,7 @@
 #include"../menu.h"
 #include"../live-information.h"
 #include"../datetime.h"
+#include"../backlight.h"
 #include"../services.h"
 #include"../ui.h"
 #include"../../gui/tests/window-fake.h"
@@ -24,6 +25,7 @@
 #include<stdio.h>
 #include<string.h>
 #include<sys/un.h>
+#include<sys/stat.h>
 #include<sys/mman.h>
 #include<sys/wait.h>
 #include<unistd.h>
@@ -1823,7 +1825,9 @@ static void test_window(void){
 		window_fake_accessibility_find(&window_mock,"Performance",WINDOW_ACCESSIBILITY_ROLE_BUTTON)&&
 		window_fake_accessibility_find(&window_mock,"Network",WINDOW_ACCESSIBILITY_ROLE_BUTTON)&&
 		window_fake_accessibility_find(&window_mock,"Logging",WINDOW_ACCESSIBILITY_ROLE_BUTTON)&&
-		window_fake_accessibility_find(&window_mock,"About",WINDOW_ACCESSIBILITY_ROLE_BUTTON),
+		window_fake_accessibility_find(&window_mock,"About",WINDOW_ACCESSIBILITY_ROLE_BUTTON)&&
+		window_fake_accessibility_find(&window_mock,"Backlight",WINDOW_ACCESSIBILITY_ROLE_BUTTON)&&
+		window_fake_accessibility_find(&window_mock,"Pointer",WINDOW_ACCESSIBILITY_ROLE_BUTTON),
 		"the home page publishes its rows, each named by its headline and value");
 	check(press(window,"Theme Material 3 Dark")&&
 		window_fake_accessibility_find(&window_mock,"Material 3 Light",WINDOW_ACCESSIBILITY_ROLE_BUTTON)&&
@@ -1843,6 +1847,10 @@ static void test_window(void){
 			&window_mock,"Theme Material 3 Light",WINDOW_ACCESSIBILITY_ROLE_BUTTON
 		),
 		"escape goes back home, where the row shows the new choice");
+	check(press(window,"Backlight")&&label_contains("100%")&&escape_to_home(window),
+		"the backlight page shows the stored brightness and returns home");
+	check(press(window,"Pointer")&&label_contains("100%")&&escape_to_home(window),
+		"the pointer page shows the stored speed and returns home");
 	check(press(window,"Network")&&label_contains("10.0.2.15")&&label_contains("eth0"),
 		"the network page shows what the backend reports");
 	check(escape_to_home(window),"the network page goes back home");
@@ -2091,6 +2099,56 @@ static void test_window(void){
 	mock_services_close();
 }
 
+static void test_backlight(void){
+	const char*root="/tmp/settings-selftest-backlight";
+	char path[512],text[32];
+	int fd;
+	mkdir("/tmp/settings-selftest-backlight",0755);
+	mkdir("/tmp/settings-selftest-backlight/panel0",0755);
+	snprintf(path,sizeof(path),"%s/panel0/max_brightness",root);
+	fd=open(path,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0644);
+	if(fd>=0){write(fd,"200\n",4);close(fd);}
+	snprintf(path,sizeof(path),"%s/panel0/brightness",root);
+	fd=open(path,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0644);
+	if(fd>=0){write(fd,"0\n",2);close(fd);}
+	check(settings_backlight_apply(root,50)==0,"half brightness is written to the panel");
+	snprintf(path,sizeof(path),"%s/panel0/brightness",root);
+	fd=open(path,O_RDONLY|O_CLOEXEC);
+	text[0]=0;
+	if(fd>=0){
+		ssize_t n=read(fd,text,sizeof(text)-1);
+		if(n>0)text[n]=0;
+		close(fd);
+	}
+	check(!strcmp(text,"100\n"),"the value is half of the 200-step maximum");
+	check(settings_backlight_apply(root,100)==0,"full brightness applies");
+	snprintf(path,sizeof(path),"%s/panel0/brightness",root);
+	fd=open(path,O_RDONLY|O_CLOEXEC);
+	text[0]=0;
+	if(fd>=0){
+		ssize_t n=read(fd,text,sizeof(text)-1);
+		if(n>0)text[n]=0;
+		close(fd);
+	}
+	check(!strcmp(text,"200\n"),"full brightness maps to the maximum");
+	check(settings_backlight_apply("/nonexistent-path",50)<0&&errno==ENOENT,
+		"a missing backlight directory reports the error");
+	settings_backlight_label(80,text,sizeof(text));
+	check(!strcmp(text,"80%"),"the home row shows the percentage");
+	(void)snprintf(path,sizeof(path),"%s/panel0",root);
+	rmdir(path);
+	rmdir(root);
+}
+
+static void test_pref_steps(void){
+	check(settings_preferences_step_brightness(80,true)==85,"brightness steps up by five");
+	check(settings_preferences_step_brightness(100,true)==100,"brightness clamps at the maximum");
+	check(settings_preferences_step_brightness(1,false)==1,"brightness clamps at the minimum");
+	check(settings_preferences_step_pointer_speed(100,true)==110,"pointer speed steps up by ten");
+	check(settings_preferences_step_pointer_speed(200,true)==200,"pointer speed clamps at the maximum");
+	check(settings_preferences_step_pointer_speed(20,false)==20,"pointer speed clamps at the minimum");
+}
+
 static void test_datetime(void){
 	char text[32];
 	bool sorted=true,utc=false;
@@ -2162,6 +2220,8 @@ int main(int argc,char**argv){
 	test_model();
 	test_live_information();
 	test_window();
+	test_backlight();
+	test_pref_steps();
 	if(failures){
 		printf("settings selftest: %u failure(s)\n",failures);
 		return 1;
