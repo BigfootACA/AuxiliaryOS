@@ -289,6 +289,14 @@ expect_in irq-smp4 "$LOGDIR/all-smp4.log" '[0-9]+ interrupts serviced, 0 spuriou
                     expected = 'debug'
                 self.assertEqual(actual, f'/logs/{expected}.log')
 
+    def test_counts_include_boot_and_assertions_only(self):
+        for function in ('run_case', 'expect_in', 'expect_count'):
+            body = re.search(r'^' + function + r'\(\)\{\n.*?^\}', SOURCE,
+                             re.M | re.S)[0]
+            self.assertEqual(body.count('TESTS=$((TESTS+1))'), 1, function)
+        body = re.search(r'^register_case\(\)\{\n.*?^\}', SOURCE, re.M | re.S)[0]
+        self.assertNotIn('TESTS=', body)
+
     def test_unknown_case_rejected(self):
         self.run_shell('RUN_GROUP_LIST=(all); register_case unknown-case', ok=False)
         self.run_shell('RUN_GROUP_LIST=(all); register_case "invalid/name"', ok=False)
