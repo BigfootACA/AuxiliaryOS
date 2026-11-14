@@ -50,9 +50,11 @@ class PhaseDeadlineTest(unittest.TestCase):
         self.children = []
         self.started = []
         self.spawn_options = []
+        self.spawn_arguments = []
         self.native_checks = []
         self.command_duration = 7
         self.command_budget = 10
+        self.total_budget = 1800
         self.cancel_native = False
         self.target_level = 1
 
@@ -64,6 +66,7 @@ class PhaseDeadlineTest(unittest.TestCase):
         name = Path(options['stdout'].name).name
         self.started.append(name)
         self.spawn_options.append(options)
+        self.spawn_arguments.append(_arguments)
         if name == 'handoff-gdb.log':
             # Verified EBS arrives with only one second of its budget left.
             self.now = 4
@@ -107,6 +110,7 @@ class PhaseDeadlineTest(unittest.TestCase):
         arguments = [
             'run-iso.py', '--case', 'fresh-case', '--version', '10.0', '--execution', 'el0',
             '--target-level', str(self.target_level), '--timeout', '5', '--command-timeout', str(self.command_budget),
+            '--total-timeout', str(self.total_budget),
             str(self.directory), '--', 'qemu-system-aarch64',
         ]
         with contextlib.ExitStack() as stack:
@@ -129,6 +133,27 @@ class PhaseDeadlineTest(unittest.TestCase):
         self.assertEqual(rows[-1]['phase'], 'cleaned')
         self.assertEqual(rows[-1]['outcome'], 'passed')
         self.assertTrue(all(options.get('start_new_session') for options in self.spawn_options))
+
+    def test_qemu_has_an_independent_total_lifetime_bound(self):
+        self.invoke()
+        self.assertEqual(self.spawn_arguments[0], [
+            'timeout', '--signal=KILL', '1800', 'qemu-system-aarch64',
+        ])
+
+    def test_total_lifetime_can_be_shortened_without_changing_phase_budgets(self):
+        self.total_budget = 1700
+        self.invoke()
+        self.assertEqual(self.spawn_arguments[0][:3], ['timeout', '--signal=KILL', '1700'])
+        self.assertGreaterEqual(self.native_checks[0], 11)
+
+    def test_invalid_lifetime_never_starts_a_guest(self):
+        for value in (0, -1):
+            with self.subTest(value=value), contextlib.redirect_stderr(io.StringIO()):
+                self.total_budget = value
+                with self.assertRaises(SystemExit) as error:
+                    self.invoke()
+                self.assertEqual(error.exception.code, 2)
+                self.assertFalse(self.children)
 
     def test_native_phase_still_has_a_bound_and_reaps_every_child(self):
         self.command_budget = 3

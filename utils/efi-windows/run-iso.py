@@ -62,11 +62,12 @@ def run():
     parser.add_argument('--target-level', type=int, choices=(0, 1, 2), default=0, help='0 verifies the loader current EL dynamically')
     parser.add_argument('--timeout', type=int, default=7200, help='Maximum seconds before verified physical EBS')
     parser.add_argument('--command-timeout', type=int, default=1800, help='Maximum native command observation seconds after EBS')
+    parser.add_argument('--total-timeout', type=int, default=1800, help='Hard QEMU lifetime limit in seconds, including diagnostics')
     parser.add_argument('--boot-key-delay', type=float, default=5, help='Minimum continuous running seconds before observing the optical prompt')
     parser.add_argument('--diagnostic-ram', action='append', type=diagnostic_ram, help='Actual physical RAM START:SIZE for read-only native diagnostics')
     parser.add_argument('command', nargs=argparse.REMAINDER)
     args = parser.parse_args()
-    if args.timeout <= 0 or args.command_timeout <= 0 or args.boot_key_delay <= 0:
+    if args.timeout <= 0 or args.command_timeout <= 0 or args.total_timeout <= 0 or args.boot_key_delay <= 0:
         parser.error('observation intervals must be positive')
     command = args.command[1:] if args.command[:1] == ['--'] else args.command
     if not command:
@@ -110,7 +111,7 @@ def run():
             stop(capture)
 
     try:
-        guest = start(command, 'qemu.log')
+        guest = start(['timeout', '--signal=KILL', str(args.total_timeout), *command], 'qemu.log')
         deadline = time.monotonic() + args.timeout
         progress.record('starting', deadline, owned, force=True)
         ready = time.monotonic() + 10

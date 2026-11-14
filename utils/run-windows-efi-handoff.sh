@@ -59,9 +59,10 @@ machine=(-machine "virt,virtualization=$virtualization,gic-version=3,its=off" -a
 "$QEMU" "${machine[@]}" -machine "dumpdtb=$LOGDIR/dtb.dtb" >"$LOGDIR/dtb.log" 2>&1
 dtc -I dtb -O dtb -o "$LOGDIR/dtb.dtb" "$LOGDIR/dtb.dtb" 2>"$LOGDIR/dtc.log"
 python3 utils/efi-windows/run-iso.py --case "$case_id" --version "$WINDOWS_VERSION" \
-	--execution "$EFI_EXECUTION" --target-level 0 \
+	--execution "$EFI_EXECUTION" --target-level "${EFI_TARGET_LEVEL:-0}" \
 	--diagnostic-ram 0x40000000:0x100000000 \
 	--timeout "${WINDOWS_TIMEOUT:-7200}" --command-timeout "${WINDOWS_COMMAND_TIMEOUT:-1800}" \
+	--total-timeout "${WINDOWS_TOTAL_TIMEOUT:-1800}" \
 	--boot-key-delay "${WINDOWS_BOOT_KEY_DELAY:-$default_delay}" "$LOGDIR" -- \
 	"$QEMU" "${machine[@]}" -S -dtb "$LOGDIR/dtb.dtb" -kernel "$LOGDIR/kernel.kern" -initrd "$LOGDIR/initramfs.cpio" \
 	-append 'loglevel=6 efi_trace usb_gadget_functions=adb' -pidfile "$LOGDIR/qemu.pid" \

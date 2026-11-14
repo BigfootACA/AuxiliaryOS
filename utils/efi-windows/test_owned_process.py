@@ -3,6 +3,7 @@
 import ctypes
 import os
 import signal
+import shutil
 import subprocess
 import sys
 import time
@@ -134,6 +135,25 @@ class DescendantTest(unittest.TestCase):
         self.assertEqual(child.wait(timeout=3), 0)
         owned_process.stop(child)
         self.assert_worker_stopped(worker)
+
+    @unittest.skipUnless(shutil.which('timeout'), 'GNU timeout required')
+    def test_hard_lifetime_stops_a_guest_ignoring_graceful_signals(self):
+        caller_group = os.getpgrp()
+        code = ('import os,signal,time; signal.signal(signal.SIGTERM,signal.SIG_IGN); '
+                'print(os.getpid(),flush=True); time.sleep(10)')
+        child = owned_process.start(
+            ['timeout', '--signal=KILL', '1', sys.executable, '-c', code],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        self.addCleanup(child.stderr.close)
+        self.addCleanup(child.stdout.close)
+        self.addCleanup(owned_process.stop, child)
+        worker = int(child.stdout.readline())
+        self.addCleanup(self.cleanup_tree, child, worker)
+        self.assertEqual(os.getpgid(worker), child.pid)
+        self.assertEqual(child.wait(timeout=3), -signal.SIGKILL)
+        self.assert_worker_stopped(worker)
+        self.assertEqual(os.getpgrp(), caller_group)
 
 
 if __name__ == '__main__':
