@@ -229,7 +229,7 @@ bool qcom_dwc3_child_of_wrapper(device*child){
 	int parent_node;
 	if(unlikely(!child||!(parent=child->parent)))return false;
 	if(!(tree=of_node_get_fdt(&child->of)))return false;
-	parent_node=fdt_parent_offset(tree,child->of.node);
+	parent_node=of_parent_offset(tree,child->of.node);
 	if(parent_node<0||parent->of.node!=parent_node)return false;
 	return qcom_dwc3_node_classify(tree,parent_node,&kind)==0&&
 		kind==QCOM_DWC3_NODE_WRAPPER;

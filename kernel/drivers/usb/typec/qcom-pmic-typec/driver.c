@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #define TAG "qcom-pmic-typec-driver"
 #include"qcom-pmic-typec.h"
+#include<kernel/core/of.h>
 
 static int pmic_pdphy_clear_tx_locked(qcom_pmic_typec*tc){
 	uint8_t value;
@@ -305,7 +306,7 @@ static int pmic_typec_probe(device*dev){
 	if((r=spmi_device_init(dev,&tc->spmi))!=0)return r;
 	tree=device_get_fdt(dev);
 	if(!tree)return EINVAL;
-	connector=fdt_subnode_offset(tree,dev->of.node,"connector");
+	connector=of_subnode_offset(tree,dev->of.node,"connector");
 	if(connector<0)return EINVAL;
 	tc->connector=(of_node){
 		.fdt=dev->of.fdt,

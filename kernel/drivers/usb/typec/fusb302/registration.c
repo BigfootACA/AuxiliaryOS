@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #define TAG "fusb302-registration"
 #include"fusb302.h"
+#include<kernel/core/of.h>
 
 static int fusb_stop_worker(fusb302_data*fusb){
 	int r;
@@ -110,7 +111,7 @@ static int fusb302_probe(i2c_client*client,const i2c_device_id*id){
 		.status=DEVICE_STARTED,
 	};
 	client->data=fusb;
-	connector=fdt_subnode_offset(tree,client->of_node.node,"connector");
+	connector=of_subnode_offset(tree,client->of_node.node,"connector");
 	if(connector>=0)fusb->connector=(of_node){
 		.fdt=client->of_node.fdt,
 		.node=connector,

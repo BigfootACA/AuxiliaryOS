@@ -151,7 +151,7 @@ usb_role_switch*usb_role_switch_get(device*consumer){
 		if(sw)return sw;
 		if(errno)return NULL;
 		if(of_is_compatible(&current,"usb-b-connector")){
-			int parent_node=fdt_parent_offset(tree,current.node);
+			int parent_node=of_parent_offset(tree,current.node);
 			if(parent_node>=0){
 				parent=(of_node){
 					.fdt=current.fdt,

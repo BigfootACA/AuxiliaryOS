@@ -6,6 +6,7 @@
 
 #define TAG "sunxi-musb"
 #include"sunxi-controller.h"
+#include<kernel/core/of.h>
 
 const char*const sunxi_musb_phy_names[1]={"usb"};
 static spinlock sunxi_musb_sram_lock=spinlock_initiator;
@@ -319,10 +320,10 @@ int sunxi_musb_sram_claim(sunxi_musb*musb){
 	if(args.args[0]!=1U||!of_is_enabled(&args.node)||!of_is_compatible(&args.node,"allwinner,sun4i-a10-sram-d"))
 		RET(EINVAL);
 	if(!(tree=of_node_get_fdt(&args.node)))RET(ENODEV);
-	node=fdt_parent_offset(tree,args.node.node);
+	node=of_parent_offset(tree,args.node.node);
 	if(node<0)RET(ENODEV);
 	parent=(of_node){.fdt=args.node.fdt,.node=node};
-	node=fdt_parent_offset(tree,parent.node);
+	node=of_parent_offset(tree,parent.node);
 	if(node<0)RET(ENODEV);
 	controller=(of_node){.fdt=args.node.fdt,.node=node};
 	if((r=of_address_to_resource(&controller,0,&physical,&size))!=0)return r;

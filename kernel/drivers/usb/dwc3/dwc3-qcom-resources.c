@@ -499,7 +499,7 @@ int qcom_dwc3_binding_parse(device*dev,qcom_dwc3_binding*binding){
 		if((r=qcom_dwc3_wrapper_setup(dev,layout,binding))!=0)return r;
 		return qcom_dwc3_ports_parse(tree,dev->of.node,binding->child,binding);
 	}
-	parent_node=fdt_parent_offset(tree,dev->of.node);
+	parent_node=of_parent_offset(tree,dev->of.node);
 	if(parent_node<0)return ENODEV;
 	if((r=qcom_dwc3_node_classify(tree,parent_node,&kind))!=0)return r;
 	if(kind!=QCOM_DWC3_NODE_WRAPPER)return ENODEV;

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #define TAG "tcpm-port"
 #include"tcpm.h"
+#include<kernel/core/of.h>
 
 int tcpm_validate_pdos(const uint32_t*pdos,unsigned count,bool source){
 	(void)source;
@@ -219,7 +220,7 @@ tcpm_port*tcpm_register_port(device*dev,tcpc_dev*tcpc){
 		port->connector=*tcpc->connector;
 		port->connector_child=tcpc->connector->node!=dev->of.node;
 	}else{
-		connector=fdt_subnode_offset(tree,dev->of.node,"connector");
+		connector=of_subnode_offset(tree,dev->of.node,"connector");
 		if(connector>=0)port->connector=(of_node){
 			.fdt=dev->of.fdt,
 			.node=connector,

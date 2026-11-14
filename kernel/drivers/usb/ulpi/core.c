@@ -44,7 +44,7 @@ static bool ulpi_node_available(fdt tree,int node){
 static int ulpi_child_node(fdt tree,int parent){
 	int bus,child;
 	if(!tree||parent<0)return -1;
-	bus=fdt_subnode_offset(tree,parent,"ulpi");
+	bus=of_subnode_offset(tree,parent,"ulpi");
 	if(bus<0)return -1;
 	fdt_for_each_subnode(child,tree,bus)
 		if(ulpi_node_available(tree,child))return child;

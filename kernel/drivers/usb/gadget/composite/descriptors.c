@@ -8,6 +8,7 @@
 #include<stdbool.h>
 #include<string.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 #include<kernel/core/board-serial.h>
 #include<kernel/core/sections.h>
 #include<kernel/usb/usb.h>
@@ -342,7 +343,7 @@ static const char*composite_serial(void){
 	const char*value;
 	int node,length=0;
 	if((value=board_serial()))return value;
-	if(fdt_address&&(node=fdt_path_offset(fdt_address,"/"))>=0&&
+	if(fdt_address&&(node=of_path_offset(fdt_address,"/"))>=0&&
 		(value=fdt_getprop(fdt_address,node,"serial-number",&length))!=NULL){
 		/* The property is a string, so its length counts the terminator. */
 		if(length>0&&!value[length-1])length--;
