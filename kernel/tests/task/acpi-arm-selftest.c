@@ -290,6 +290,43 @@ static void console_tests(void){
 	acpi_snapshot_unref(snapshot);
 }
 
+static void rollback_tests(void){
+	uint64_t generation=0;
+	acpi_snapshot*original=acpi_snapshot_get(&generation);
+	/* A generation that cannot complete must not drop the published tables. */
+	const acpi_description_context context={.view=ACPI_RESOURCE_VIEW_PHYSICAL,.generation=8,.major=6,.minor=6};
+	acpi_description_builder*broken=acpi_description_create(&context);
+	check(broken!=NULL,"assemble an incomplete platform fixture");
+	if(broken){
+		check(!acpi_description_seal(broken),"seal an incomplete platform fixture");
+		check(acpi_publish_generated(broken)==ENODEV,"refuse to publish an incomplete table set");
+		acpi_description_destroy(broken);
+	}
+	uint64_t kept_generation=0;
+	acpi_snapshot*kept=acpi_snapshot_get(&kept_generation);
+	if(!original){
+		check(!kept,"a failed rebuild publishes no table set");
+		acpi_snapshot_unref(kept);
+		return;
+	}
+	check(kept==original&&kept_generation==generation,"a failed rebuild keeps the last complete table set");
+	acpi_snapshot_unref(kept);
+	/* A complete rebuild replaces the published set. */
+	acpi_description_builder*builder=fixture(true,true,false);
+	check(builder!=NULL,"assemble a complete platform fixture");
+	if(builder){
+		check(!acpi_publish_generated(builder),"publish a rebuilt table set");
+		acpi_description_destroy(builder);
+	}
+	uint64_t published_generation=0;
+	acpi_snapshot*published=acpi_snapshot_get(&published_generation);
+	check(published&&published!=original&&published_generation!=generation,"a rebuilt set replaces the published tables");
+	/* Restore the tables the platform published at boot. */
+	check(!acpi_snapshot_publish(original),"restore the published table set");
+	acpi_snapshot_unref(published);
+	acpi_snapshot_unref(original);
+}
+
 static void parser_tests(void){
 	irq_domain*domain=irq_get_primary_domain();
 	if(!domain)return;
@@ -310,6 +347,7 @@ static int acpi_arm_selftest(void){
 	generated_tests(true, true, false);
 	generated_tests(true, false, true);
 	console_tests();
+	rollback_tests();
 	parser_tests();
 	log_info("ARM ACPI self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
