@@ -216,6 +216,36 @@ static int file_manager_posix_open_path(
 	return file_manager_posix_launch_open(context,path,false);
 }
 
+static int file_manager_posix_run_action(
+	void*opaque,const char*path,gui_file_manager_backend_action action
+){
+	const file_manager_posix_context*context=opaque;
+	char display[16];
+	char*arguments[9];
+	size_t count=0;
+	int length;
+	pid_t child;
+	if(action!=GUI_FILE_MANAGER_BACKEND_MOUNT&&
+	   action!=GUI_FILE_MANAGER_BACKEND_RAMDISK){errno=EINVAL;return -1;}
+	arguments[count++]="/kifs/bin/mount-manager";
+	if(context&&context->launcher.pass_display){
+		length=snprintf(display,sizeof(display),"%u",context->launcher.display);
+		if(length<0||(size_t)length>=sizeof(display)){errno=EOVERFLOW;return -1;}
+		arguments[count++]="-d",arguments[count++]=display;
+	}
+	if(action==GUI_FILE_MANAGER_BACKEND_RAMDISK)
+		arguments[count++]="--ramdisk";
+	else{
+		if(!path||!path[0]){errno=EINVAL;return -1;}
+		arguments[count++]="--mount",arguments[count++]=(char*)path;
+	}
+	arguments[count]=NULL;
+	child=fork();
+	if(child<0)return -1;
+	if(!child){execv(arguments[0],arguments);_exit(127);}
+	return 0;
+}
+
 int file_manager_posix_launch_open(
 	const file_manager_posix_context*context,const char*path,bool choose
 ){
@@ -264,6 +294,7 @@ const gui_file_manager_backend_ops*gui_file_manager_posix_backend(void){
 		.copy_path=file_manager_posix_copy,
 		.remove_path=file_manager_posix_remove,
 		.open_path=file_manager_posix_open_path,
+		.run_action=file_manager_posix_run_action,
 	};
 	return &operations;
 }

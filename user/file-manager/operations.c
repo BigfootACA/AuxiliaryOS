@@ -59,6 +59,55 @@ static bool file_manager_path_is_descendant(
 	return !strncmp(path,directory,length)&&path[length]=='/';
 }
 
+static bool file_manager_has_suffix(const char*path,const char*suffix){
+	size_t path_length=strlen(path),suffix_length=strlen(suffix);
+	return path_length>suffix_length&&
+		!strcasecmp(path+path_length-suffix_length,suffix);
+}
+
+bool gui_file_manager_path_mountable(const char*path){
+	if(!path)return false;
+	if(!strncmp(path,"/dev/",5))return true;
+	return file_manager_has_suffix(path,".img")||
+		file_manager_has_suffix(path,".raw")||
+		file_manager_has_suffix(path,".iso");
+}
+
+int gui_file_manager_mount_selected(gui_file_manager*manager){
+	size_t index;
+	char*path;
+	int result;
+	if(!manager){errno=EINVAL;return -1;}
+	if(!manager->backend->run_action){errno=EOPNOTSUPP;return -1;}
+	if(file_manager_selected_index(&manager->model,&index)<0)return -1;
+	if(!(path=malloc(GUI_FILE_MANAGER_PATH_MAX)))return -1;
+	result=file_manager_selected_path(
+		manager,index,path,GUI_FILE_MANAGER_PATH_MAX
+	);
+	if(result==0&&!gui_file_manager_path_mountable(path)){
+		errno=EINVAL;
+		result=file_manager_operation_error(manager,"mount",path);
+	}
+	if(result==0){
+		result=manager->backend->run_action(
+			manager->backend_opaque,path,GUI_FILE_MANAGER_BACKEND_MOUNT
+		);
+		if(result<0)
+			result=file_manager_operation_error(manager,"mount",path);
+	}
+	free(path);
+	return result;
+}
+
+int gui_file_manager_ramdisk(gui_file_manager*manager){
+	if(!manager){errno=EINVAL;return -1;}
+	if(!manager->backend->run_action){errno=EOPNOTSUPP;return -1;}
+	if(manager->backend->run_action(
+		manager->backend_opaque,"",GUI_FILE_MANAGER_BACKEND_RAMDISK
+	)<0)return file_manager_operation_error(manager,"ramdisk","");
+	return 0;
+}
+
 int gui_file_manager_create_directory(
 	gui_file_manager*manager,const char*name
 ){

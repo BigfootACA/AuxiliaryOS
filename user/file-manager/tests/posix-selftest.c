@@ -117,6 +117,12 @@ out:
 }
 
 void file_manager_posix_selftest(void){
+	const gui_file_manager_backend_ops*backend=gui_file_manager_posix_backend();
+	errno=0;
+	file_manager_test_check(backend->run_action(
+		NULL,"",(gui_file_manager_backend_action)99
+	)<0&&errno==EINVAL,
+		"POSIX actions reject an unknown request without launching a program");
 	file_manager_posix_copy_cleanup_test();
 	file_manager_posix_deep_tree_test();
 }

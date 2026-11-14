@@ -6,6 +6,7 @@ target-user-file-manager += $(O)/user/file-manager/prompt.c.o
 target-user-file-manager += $(O)/user/file-manager/posix-backend.c.o
 target-user-file-manager += $(O)/user/file-manager/posix-tree.c.o
 target-user-file-manager += $(O)/user/file-manager/ui.c.o
+target-user-file-manager += $(O)/user/file-manager/chooser.c.o
 
 $(O)/user/file-manager/builtin.a: $(target-user-file-manager)
 
@@ -33,6 +34,7 @@ target-user-file-manager-selftest += $(O)/user/file-manager/tests/model-selftest
 target-user-file-manager-selftest += $(O)/user/file-manager/tests/controller-selftest.c.o
 target-user-file-manager-selftest += $(O)/user/file-manager/tests/posix-selftest.c.o
 target-user-file-manager-selftest += $(O)/user/file-manager/tests/window-selftest.c.o
+target-user-file-manager-selftest += $(O)/user/file-manager/tests/chooser-selftest.c.o
 target-user-file-manager-selftest += $(O)/user/gui/tests/window-fake.c.o
 $(O)/user/file-manager-selftest.elf: \
 	$(target-user-file-manager-selftest) \

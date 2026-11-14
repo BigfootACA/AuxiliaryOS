@@ -24,6 +24,7 @@
 #define FILES_ICON_LINK "\xEF\x83\x81"
 #define FILES_ICON_TEXT "\xEF\x85\x9C"
 #define FILES_ICON_ARCHIVE "\xEF\x87\x86"
+#define FILES_ICON_RAMDISK "\xEF\x87\x80"
 
 /* Below this width the bars keep their icons and drop the labels. */
 #define FILES_NARROW_DP 600
@@ -34,6 +35,7 @@ typedef enum files_dialog_kind{
 	FILES_DIALOG_NONE,
 	FILES_DIALOG_PROMPT,
 	FILES_DIALOG_DELETE,
+	FILES_DIALOG_CHOOSER,
 }files_dialog_kind;
 
 typedef struct files_ctx{
@@ -56,6 +58,7 @@ typedef struct files_ctx{
 	files_dialog_kind dialog_kind;
 	/* What the drawn list shows, so a selection change does not redraw it. */
 	uint64_t listing;
+	uint64_t chooser_listing;
 	size_t row_count;
 	size_t last_click_index;
 	uint32_t last_click_tick;
@@ -452,6 +455,24 @@ static void files_draw_bar(void){
 			LV_SYMBOL_EDIT,_("Rename"),files_prompt_clicked,
 			(void*)(uintptr_t)GUI_FILE_MANAGER_PROMPT_RENAME,narrow
 		);
+		for(size_t selected=0;selected<model->count;selected++){
+			char*path;
+			if(!model->entries[selected].selected)continue;
+			path=malloc(GUI_FILE_MANAGER_PATH_MAX);
+			if(path){
+				if(gui_file_manager_path_join(
+					files_main.manager->current_path,
+					model->entries[selected].name,path,
+					GUI_FILE_MANAGER_PATH_MAX
+				)==0&&gui_file_manager_path_mountable(path))
+					(void)files_bar_button(
+						LV_SYMBOL_DRIVE,_("Mount"),files_action_clicked,
+						(void*)(uintptr_t)GUI_FILE_MANAGER_ACTION_MOUNT_SELECTED,
+						narrow
+					);
+				free(path);
+			}
+		}
 	}
 	(void)files_bar_button(
 		LV_SYMBOL_COPY,_("Copy"),files_prompt_clicked,
@@ -504,8 +525,31 @@ static void files_draw_snackbar(void){
 static void files_dialog_cancel(lv_event_t*event){
 	(void)event;
 	if(files_main.dialog_kind==FILES_DIALOG_PROMPT)gui_file_manager_cancel_prompt(files_main.manager);
+	else if(files_main.dialog_kind==FILES_DIALOG_CHOOSER)
+		gui_file_manager_chooser_cancel(files_main.manager);
 	else gui_file_manager_cancel_confirmation(files_main.manager);
 	files_schedule();
+}
+
+static void files_prompt_browse(lv_event_t*event){
+	gui_file_manager*manager=files_main.manager;
+	bool move;
+	(void)event;
+	move=manager->prompt.action==GUI_FILE_MANAGER_PROMPT_MOVE;
+	files_dispatch(GUI_FILE_MANAGER_ACTION_CHOOSER_OPEN,move?1:0,
+		GUI_FILE_MANAGER_SELECT_REPLACE);
+}
+
+static void files_chooser_back(lv_event_t*event){
+	(void)event;
+	files_dispatch(GUI_FILE_MANAGER_ACTION_CHOOSER_BACK,0,
+		GUI_FILE_MANAGER_SELECT_REPLACE);
+}
+
+static void files_chooser_accept(lv_event_t*event){
+	(void)event;
+	files_dispatch(GUI_FILE_MANAGER_ACTION_CHOOSER_CONFIRM,0,
+		GUI_FILE_MANAGER_SELECT_REPLACE);
 }
 
 static void files_dialog_accept(lv_event_t*event){
@@ -519,6 +563,34 @@ static void files_dialog_accept(lv_event_t*event){
 	}else if(files_main.dialog_kind==FILES_DIALOG_DELETE&&manager->confirmation.visible)
 		(void)gui_file_manager_confirm_delete(manager,manager->confirmation.token);
 	files_schedule();
+}
+
+static void files_chooser_row_clicked(lv_event_t*event){
+	size_t index=(size_t)(uintptr_t)lv_event_get_user_data(event);
+	const gui_file_manager_chooser*chooser=&files_main.manager->chooser;
+	if(index<chooser->model.count)
+		files_dispatch(GUI_FILE_MANAGER_ACTION_CHOOSER_ACTIVATE,index,
+			GUI_FILE_MANAGER_SELECT_REPLACE);
+}
+
+/* Folders make copy and move destinations; the list follows the chooser model. */
+static void files_draw_chooser_rows(lv_obj_t*content){
+	const gui_file_manager_chooser*chooser=&files_main.manager->chooser;
+	lv_obj_t*path,*list,*row;
+	lv_obj_clean(content);
+	path=aux_m3_text(content,AUX_M3_TEXT_LABEL,chooser->path);
+	lv_obj_set_width(path,LV_PCT(100));
+	list=aux_m3_list(content);
+	lv_obj_set_flex_grow(list,1);
+	lv_obj_set_width(list,LV_PCT(100));
+	for(size_t index=0;index<chooser->model.count;index++){
+		const gui_file_manager_entry*entry=&chooser->model.entries[index];
+		if(entry->type!=GUI_FILE_MANAGER_ENTRY_DIRECTORY)continue;
+		row=aux_m3_list_item(list,LV_SYMBOL_DIRECTORY,entry->name,NULL);
+		lv_group_remove_obj(row);
+		lv_obj_add_event_cb(row,files_chooser_row_clicked,LV_EVENT_CLICKED,
+			(void*)(uintptr_t)index);
+	}
 }
 
 static const char*files_prompt_title(gui_file_manager_prompt_action action){
@@ -542,7 +614,8 @@ static void files_dialog_close(void){
 /* The prompt and the delete question are the model's state; the dialog follows it. */
 static void files_draw_dialog(void){
 	gui_file_manager*manager=files_main.manager;
-	files_dialog_kind wanted=manager->prompt.visible?FILES_DIALOG_PROMPT:
+	files_dialog_kind wanted=manager->chooser.visible?FILES_DIALOG_CHOOSER:
+		manager->prompt.visible?FILES_DIALOG_PROMPT:
 		manager->confirmation.visible?FILES_DIALOG_DELETE:FILES_DIALOG_NONE;
 	lv_obj_t*button;
 	char text[64];
@@ -557,6 +630,14 @@ static void files_draw_dialog(void){
 		lv_textarea_set_text(files_main.dialog_input,manager->prompt.edit.text);
 		lv_obj_add_event_cb(files_main.dialog_input,files_dialog_accept,LV_EVENT_READY,NULL);
 		lv_group_focus_obj(files_main.dialog_input);
+		if(manager->prompt.action==GUI_FILE_MANAGER_PROMPT_COPY||
+		   manager->prompt.action==GUI_FILE_MANAGER_PROMPT_MOVE){
+			button=aux_m3_dialog_action(files_main.dialog,_("Browse"));
+			lv_obj_add_event_cb(button,files_prompt_browse,LV_EVENT_CLICKED,NULL);
+		}
+	}else if(wanted==FILES_DIALOG_CHOOSER){
+		files_main.dialog=aux_m3_dialog(NULL,_("Choose folder"),NULL);
+		files_draw_chooser_rows(lv_msgbox_get_content(files_main.dialog));
 	}else{
 		/* Name the one entry going away; for several, say how many. */
 		const char*name=NULL;
@@ -567,8 +648,17 @@ static void files_draw_dialog(void){
 		files_main.dialog=aux_m3_dialog(NULL,_("Delete"),name?name:text);
 	}
 	files_main.dialog_kind=wanted;
+	if(wanted==FILES_DIALOG_CHOOSER){
+		button=aux_m3_dialog_action(files_main.dialog,_("Back"));
+		lv_obj_add_event_cb(button,files_chooser_back,LV_EVENT_CLICKED,NULL);
+	}
 	button=aux_m3_dialog_action(files_main.dialog,_("Cancel"));
 	lv_obj_add_event_cb(button,files_dialog_cancel,LV_EVENT_CLICKED,NULL);
+	if(wanted==FILES_DIALOG_CHOOSER){
+		button=aux_m3_dialog_action(files_main.dialog,_("Choose"));
+		lv_obj_add_event_cb(button,files_chooser_accept,LV_EVENT_CLICKED,NULL);
+		return;
+	}
 	button=aux_m3_dialog_action(
 		files_main.dialog,wanted==FILES_DIALOG_DELETE?_("Delete"):_("Confirm")
 	);
@@ -627,6 +717,14 @@ static void files_sync(void*unused){
 	files_draw_bar();
 	files_draw_snackbar();
 	files_draw_dialog();
+	if(manager->chooser.visible&&files_main.dialog_kind==FILES_DIALOG_CHOOSER){
+		uint64_t key=manager->chooser.model.generation*
+			GUI_FILE_MANAGER_PAGE_CAPACITY+manager->chooser.model.count;
+		if(key!=files_main.chooser_listing){
+			files_main.chooser_listing=key;
+			files_draw_chooser_rows(lv_msgbox_get_content(files_main.dialog));
+		}
+	}
 	files_sync_ime();
 }
 
@@ -725,6 +823,9 @@ void files_build(lv_obj_t*screen,void*opaque){
 	files_main.view=files_bar_action(bar,FILES_ICON_GRID,files_view_clicked,NULL,N_("Grid or list"));
 	(void)files_bar_action(
 		bar,LV_SYMBOL_REFRESH,files_action_clicked,(void*)(uintptr_t)GUI_FILE_MANAGER_ACTION_REFRESH,N_("Refresh")
+	);
+	(void)files_bar_action(
+		bar,FILES_ICON_RAMDISK,files_action_clicked,(void*)(uintptr_t)GUI_FILE_MANAGER_ACTION_RAMDISK,N_("RAM disk")
 	);
 
 	files_main.crumbs=files_strip(screen);

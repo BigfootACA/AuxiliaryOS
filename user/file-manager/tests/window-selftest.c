@@ -22,7 +22,10 @@ typedef struct window_mock_handle{
 
 static window_fake window_mock;
 static unsigned window_made;
+static unsigned window_mount_actions;
+static unsigned window_ramdisk_actions;
 static char window_made_path[GUI_FILE_MANAGER_PATH_MAX];
+static char window_action_path[GUI_FILE_MANAGER_PATH_MAX];
 
 /* /root holds a folder and a file; every other directory is empty. */
 static int window_open(void*opaque,const char*path,void**handle){
@@ -39,6 +42,7 @@ static int window_read(
 ){
 	static const struct{const char*name;gui_file_manager_entry_type type;}listing[]={
 		{"docs",GUI_FILE_MANAGER_ENTRY_DIRECTORY},{"notes.txt",GUI_FILE_MANAGER_ENTRY_FILE},
+		{"disk.img",GUI_FILE_MANAGER_ENTRY_FILE},
 	};
 	window_mock_handle*directory=handle;
 	size_t total=directory->path[0]?sizeof(listing)/sizeof(listing[0]):0;
@@ -85,6 +89,17 @@ static int window_refuse_remove(void*opaque,const char*path,gui_file_manager_ent
 	return -1;
 }
 
+static int window_run_action(
+	void*opaque,const char*path,gui_file_manager_backend_action action
+){
+	(void)opaque;
+	if(action==GUI_FILE_MANAGER_BACKEND_MOUNT){
+		window_mount_actions++;
+		strlcpy(window_action_path,path,sizeof(window_action_path));
+	}else window_ramdisk_actions++;
+	return 0;
+}
+
 static const gui_file_manager_backend_ops window_ops={
 	.directory_open=window_open,
 	.directory_read=window_read,
@@ -93,6 +108,7 @@ static const gui_file_manager_backend_ops window_ops={
 	.rename_path=window_refuse,
 	.copy_path=window_refuse_copy,
 	.remove_path=window_refuse_remove,
+	.run_action=window_run_action,
 };
 
 static bool window_press(aux_lv_window*window,const char*name){
@@ -102,6 +118,17 @@ static bool window_press(aux_lv_window*window,const char*name){
 	if(!node)return false;
 	window_fake_accessibility_action(&window_mock,node->id,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
 	return aux_lv_window_dispatch_input(window)==0&&aux_lv_window_poll(window,WINDOW_TEST_SETTLE_MS)==0;
+}
+
+static bool window_activate(
+	aux_lv_window*window,const struct window_accessibility_node*node
+){
+	if(!node)return false;
+	window_fake_accessibility_action(
+		&window_mock,node->id,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0
+	);
+	return aux_lv_window_dispatch_input(window)==0&&
+		aux_lv_window_poll(window,WINDOW_TEST_SETTLE_MS)==0;
 }
 
 /* The row whose name starts with the entry's: a row reads its name, size and date. */
@@ -146,10 +173,12 @@ void file_manager_window_selftest(void){
 	lv_obj_t*screen;
 	bool named=true;
 	window_made=0;
+	window_mount_actions=0;
+	window_ramdisk_actions=0;
 	window_fake_init(&window_mock,800,600);
 	window_mock.caps.features|=WINDOW_FEATURE_ACCESSIBILITY;
 	file_manager_test_check(files_ui_init(&window_ops,NULL,0,"/root")==0&&(manager=files_model())&&
-		manager->model.count==2,"the files window opens a directory over the mock backend");
+		manager->model.count==3,"the files window opens a directory over the mock backend");
 	file_manager_test_check(aux_lv_init()==0,"LVGL initializes");
 	window=aux_lv_window_create(&options);
 	file_manager_test_check(window!=NULL,"open a files window");
@@ -188,6 +217,37 @@ void file_manager_window_selftest(void){
 	window_type(window,KEY_ENTER);
 	file_manager_test_check(window_made==1&&!strcmp(window_made_path,"/root/x")&&!manager->prompt.visible,
 		"the typed name becomes the new folder");
+	file_manager_test_check(
+		window_fake_accessibility_find(&window_mock,"RAM disk",
+			WINDOW_ACCESSIBILITY_ROLE_BUTTON),
+		"the bar offers a RAM disk action");
+	/* One mouse click selects the image; the mountable entry gains a Mount button. */
+	row=window_row("disk.img");
+	file_manager_test_check(window_activate(window,row),
+		"one click selects the disk image");
+	file_manager_test_check(
+		window_fake_accessibility_find(&window_mock,"Mount",
+			WINDOW_ACCESSIBILITY_ROLE_BUTTON),
+		"a mountable selection gains a Mount button");
+	file_manager_test_check(window_press(window,"Mount")&&
+		window_mount_actions==1&&!strcmp(window_action_path,"/root/disk.img"),
+		"the Mount button passes the selected image to the backend");
+	file_manager_test_check(window_press(window,"RAM disk")&&
+		window_ramdisk_actions==1,
+		"the RAM disk button reaches the backend");
+	file_manager_test_check(window_press(window,"Copy")&&
+		window_fake_accessibility_find(&window_mock,"Browse",
+			WINDOW_ACCESSIBILITY_ROLE_BUTTON),
+		"the copy prompt can browse for a folder");
+	file_manager_test_check(window_press(window,"Browse")&&
+		window_fake_accessibility_find(&window_mock,"Choose",
+			WINDOW_ACCESSIBILITY_ROLE_BUTTON)&&
+		window_fake_accessibility_find(&window_mock,"docs",
+			WINDOW_ACCESSIBILITY_ROLE_BUTTON),
+		"the chooser shows folders and a confirm action");
+	file_manager_test_check(window_press(window,"Back")&&
+		window_press(window,"Cancel")&&!manager->chooser.visible,
+		"the chooser closes without running an operation");
 	files_ui_destroy();
 	aux_lv_window_destroy(window);
 	file_manager_test_check(window_mock.closes==1,"the window closes once");

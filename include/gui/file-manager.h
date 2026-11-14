@@ -27,6 +27,7 @@ typedef enum gui_file_manager_view_mode gui_file_manager_view_mode;
 typedef enum gui_file_manager_selection_mode gui_file_manager_selection_mode;
 typedef enum gui_file_manager_action gui_file_manager_action;
 typedef enum gui_file_manager_prompt_action gui_file_manager_prompt_action;
+typedef enum gui_file_manager_backend_action gui_file_manager_backend_action;
 typedef struct gui_file_manager_entry gui_file_manager_entry;
 typedef struct gui_file_manager_backend_ops gui_file_manager_backend_ops;
 typedef struct gui_file_manager_history gui_file_manager_history;
@@ -34,6 +35,7 @@ typedef struct gui_file_manager_model gui_file_manager_model;
 typedef struct gui_file_manager_confirmation gui_file_manager_confirmation;
 typedef struct gui_file_manager_error gui_file_manager_error;
 typedef struct gui_file_manager_prompt gui_file_manager_prompt;
+typedef struct gui_file_manager_chooser gui_file_manager_chooser;
 typedef struct gui_file_manager_event gui_file_manager_event;
 typedef struct gui_file_manager gui_file_manager;
 
@@ -96,6 +98,20 @@ enum gui_file_manager_action{
 	GUI_FILE_MANAGER_ACTION_SELECT_NEXT,
 	GUI_FILE_MANAGER_ACTION_SELECT_PAGE_UP,
 	GUI_FILE_MANAGER_ACTION_SELECT_PAGE_DOWN,
+	/* Open the folder chooser; index selects copy (0) or move (1). */
+	GUI_FILE_MANAGER_ACTION_CHOOSER_OPEN,
+	GUI_FILE_MANAGER_ACTION_CHOOSER_ACTIVATE,
+	GUI_FILE_MANAGER_ACTION_CHOOSER_BACK,
+	GUI_FILE_MANAGER_ACTION_CHOOSER_CONFIRM,
+	GUI_FILE_MANAGER_ACTION_CHOOSER_CANCEL,
+	/* Pass the selected path, or a ramdisk request, to the backend. */
+	GUI_FILE_MANAGER_ACTION_MOUNT_SELECTED,
+	GUI_FILE_MANAGER_ACTION_RAMDISK,
+};
+
+enum gui_file_manager_backend_action{
+	GUI_FILE_MANAGER_BACKEND_MOUNT,
+	GUI_FILE_MANAGER_BACKEND_RAMDISK,
 };
 
 enum gui_file_manager_prompt_action{
@@ -135,6 +151,9 @@ struct gui_file_manager_backend_ops{
 	);
 	int(*open_path)(
 		void*opaque,const char*path,gui_file_manager_entry_type type
+	);
+	int(*run_action)(
+		void*opaque,const char*path,gui_file_manager_backend_action action
 	);
 };
 
@@ -182,6 +201,16 @@ struct gui_file_manager_prompt{
 	gui_text_edit edit;
 };
 
+/* Browsable folder picker used to choose copy and move destinations. */
+struct gui_file_manager_chooser{
+	bool visible;
+	/* True when the chosen folder is a move destination. */
+	bool move;
+	char path[GUI_FILE_MANAGER_PATH_MAX];
+	void*directory_handle;
+	gui_file_manager_model model;
+};
+
 struct gui_file_manager_event{
 	gui_file_manager_action action;
 	size_t index;
@@ -199,6 +228,7 @@ struct gui_file_manager{
 	gui_file_manager_confirmation confirmation;
 	gui_file_manager_error error;
 	gui_file_manager_prompt prompt;
+	gui_file_manager_chooser chooser;
 	char current_path[GUI_FILE_MANAGER_PATH_MAX];
 	uint64_t next_confirmation_token;
 	uint64_t source_order;
@@ -285,6 +315,18 @@ extern int gui_file_manager_confirm_delete(
 	gui_file_manager*manager,uint64_t token
 );
 extern void gui_file_manager_cancel_confirmation(gui_file_manager*manager);
+
+extern bool gui_file_manager_path_mountable(const char*path);
+extern int gui_file_manager_mount_selected(gui_file_manager*manager);
+extern int gui_file_manager_ramdisk(gui_file_manager*manager);
+
+extern int gui_file_manager_chooser_open(gui_file_manager*manager,bool move);
+extern int gui_file_manager_chooser_activate(
+	gui_file_manager*manager,size_t index
+);
+extern int gui_file_manager_chooser_back(gui_file_manager*manager);
+extern int gui_file_manager_chooser_confirm(gui_file_manager*manager);
+extern void gui_file_manager_chooser_cancel(gui_file_manager*manager);
 
 extern const gui_file_manager_backend_ops*gui_file_manager_posix_backend(void);
 

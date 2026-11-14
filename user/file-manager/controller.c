@@ -60,6 +60,7 @@ int gui_file_manager_init(
 int gui_file_manager_destroy(gui_file_manager*manager){
 	int result;
 	if(!manager){errno=EINVAL;return -1;}
+	gui_file_manager_chooser_cancel(manager);
 	result=gui_file_manager_close_directory(manager);
 	manager->confirmation=(gui_file_manager_confirmation){0};
 	manager->error=(gui_file_manager_error){0};
@@ -328,7 +329,7 @@ int gui_file_manager_dispatch(
 	char*parent;
 	size_t selected=SIZE_MAX,target,step;
 	int result;
-	if(!manager||!event||event->action>GUI_FILE_MANAGER_ACTION_SELECT_PAGE_DOWN){
+	if(!manager||!event||event->action>GUI_FILE_MANAGER_ACTION_RAMDISK){
 		errno=EINVAL;
 		return -1;
 	}
@@ -419,6 +420,21 @@ int gui_file_manager_dispatch(
 		return gui_file_manager_model_select(
 			&manager->model,target,event->selection_mode
 		);
+	case GUI_FILE_MANAGER_ACTION_CHOOSER_OPEN:
+		return gui_file_manager_chooser_open(manager,event->index!=0);
+	case GUI_FILE_MANAGER_ACTION_CHOOSER_ACTIVATE:
+		return gui_file_manager_chooser_activate(manager,event->index);
+	case GUI_FILE_MANAGER_ACTION_CHOOSER_BACK:
+		return gui_file_manager_chooser_back(manager);
+	case GUI_FILE_MANAGER_ACTION_CHOOSER_CONFIRM:
+		return gui_file_manager_chooser_confirm(manager);
+	case GUI_FILE_MANAGER_ACTION_CHOOSER_CANCEL:
+		gui_file_manager_chooser_cancel(manager);
+		return 1;
+	case GUI_FILE_MANAGER_ACTION_MOUNT_SELECTED:
+		return gui_file_manager_mount_selected(manager);
+	case GUI_FILE_MANAGER_ACTION_RAMDISK:
+		return gui_file_manager_ramdisk(manager);
 	}
 	errno=EINVAL;
 	return -1;
