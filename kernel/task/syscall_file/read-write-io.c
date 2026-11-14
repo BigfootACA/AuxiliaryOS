@@ -24,11 +24,26 @@
 #define IO_CHUNK 512
 #define SYSCALL_IOV_MAX_BYTES ((size_t)INT32_MAX & ~(size_t)(PAGE_SIZE-1))
 
+static int direct_buffer(file*fo,uintn_t address,size_t length,char**buffer,size_t*size){
+	size_t alignment;
+	if(fo->type!=FILE_BLOCK||!has_bit(fo->flags,FILE_DIRECT))return 0;
+	if(!fo->ops||!fo->ops->direct_alignment||
+		!(alignment=fo->ops->direct_alignment(fo)))return EINVAL;
+	if(address%alignment||length%alignment)return EINVAL;
+	if(alignment>*size){
+		if(!(*buffer=malloc(alignment)))return ENOMEM;
+		*size=alignment;
+	}
+	return 0;
+}
+
 static intn_t sys_read(uintn_t fd,uintn_t buf,uintn_t len,uintn_t a3,uintn_t a4,uintn_t a5){
 	int r=0;
 	mm_struct*mm;
 	file*fo;
 	char chunk[IO_CHUNK];
+	char*buffer=chunk;
+	size_t chunk_size=sizeof(chunk);
 	size_t got,want,done=0;
 	(void)a3;(void)a4;(void)a5;
 	if(len==0)return 0;
@@ -41,19 +56,21 @@ static intn_t sys_read(uintn_t fd,uintn_t buf,uintn_t len,uintn_t a3,uintn_t a4,
 		if(unlikely(got>(size_t)len))return -EIO;
 		return r==0?(intn_t)got:-r;
 	}
-	while(done<len){
-		want=MIN(len-done,sizeof(chunk));
+	r=direct_buffer(fo,buf,len,&buffer,&chunk_size);
+	while(!r&&done<len){
+		want=MIN(len-done,chunk_size);
 		got=0;
-		if((r=file_read(fo,chunk,want,&got))!=0)break;
+		if((r=file_read(fo,buffer,want,&got))!=0)break;
 		/* A short read, including none at all, is end of file. */
 		if(got==0)break;
-		if(mm_copy_to_user(mm,buf+done,chunk,got)!=0){
+		if(mm_copy_to_user(mm,buf+done,buffer,got)!=0){
 			r=EFAULT;
 			break;
 		}
 		done+=got;
 		if(got<want)break;
 	}
+	if(buffer!=chunk)free(buffer);
 	file_unref(fo);
 	if(done>0)return (intn_t)done;
 	return r==0?0:-r;
@@ -64,6 +81,8 @@ intn_t syscall_file_write(uintn_t fd,uintn_t buf,uintn_t len,uintn_t a3,uintn_t 
 	mm_struct*mm;
 	file*fo;
 	char chunk[IO_CHUNK];
+	char*buffer=chunk;
+	size_t chunk_size=sizeof(chunk);
 	size_t put,want,done=0;
 	(void)a3;(void)a4;(void)a5;
 	if(len==0)return 0;
@@ -95,17 +114,19 @@ intn_t syscall_file_write(uintn_t fd,uintn_t buf,uintn_t len,uintn_t a3,uintn_t 
 		if(unlikely(put>(size_t)len))return -EIO;
 		return r==0?(intn_t)put:-r;
 	}
-	while(done<len){
-		want=MIN(len-done,sizeof(chunk));
+	r=direct_buffer(fo,buf,len,&buffer,&chunk_size);
+	while(!r&&done<len){
+		want=MIN(len-done,chunk_size);
 		put=0;
-		if(mm_copy_from_user(mm,chunk,buf+done,want)!=0){
+		if(mm_copy_from_user(mm,buffer,buf+done,want)!=0){
 			r=EFAULT;
 			break;
 		}
-		if((r=file_write(fo,chunk,want,&put))!=0)break;
+		if((r=file_write(fo,buffer,want,&put))!=0)break;
 		done+=put;
 		if(put<want)break;
 	}
+	if(buffer!=chunk)free(buffer);
 	file_unref(fo);
 	if(done>0)return (intn_t)done;
 	return r==0?0:-r;
@@ -120,6 +141,8 @@ static intn_t positioned_io(uintn_t fd,uintn_t buffer,size_t length,off_t offset
 	mm_struct*mm=syscall_file_mm();
 	file*fo;
 	char chunk[IO_CHUNK];
+	char*chunk_buffer=chunk;
+	size_t chunk_size=sizeof(chunk);
 	size_t done=0;
 	int r=0;
 	if(offset<0)return -EINVAL;
@@ -141,18 +164,20 @@ static intn_t positioned_io(uintn_t fd,uintn_t buffer,size_t length,off_t offset
 		else if(!write&&!drv->fs_read)r=ENOTSUP;
 		else if(write&&(file_mount_flags(fo)&MS_RDONLY))r=EROFS;
 	}
+	if(!r)r=direct_buffer(fo,buffer,length,&chunk_buffer,&chunk_size);
 	while(!r&&done<length){
-		size_t amount=MIN(length-done,sizeof(chunk)),used=0;
+		size_t amount=MIN(length-done,chunk_size),used=0;
 		if(done>(uint64_t)INT64_MAX-offset||amount>(uint64_t)INT64_MAX-offset-done){r=EOVERFLOW;break;}
-		if(write&&mm_copy_from_user(mm,chunk,buffer+done,amount)){r=EFAULT;break;}
-		if(write)r=file_write_at(fo,offset+done,chunk,amount,&used);
-		else r=file_read_at(fo,offset+done,chunk,amount,&used);
+		if(write&&mm_copy_from_user(mm,chunk_buffer,buffer+done,amount)){r=EFAULT;break;}
+		if(write)r=file_write_at(fo,offset+done,chunk_buffer,amount,&used);
+		else r=file_read_at(fo,offset+done,chunk_buffer,amount,&used);
 		if(r)break;
 		if(used>amount){r=EIO;break;}
-		if(!write&&used&&mm_copy_to_user(mm,buffer+done,chunk,used)){r=EFAULT;break;}
+		if(!write&&used&&mm_copy_to_user(mm,buffer+done,chunk_buffer,used)){r=EFAULT;break;}
 		done+=used;
 		if(used<amount)break;
 	}
+	if(chunk_buffer!=chunk)free(chunk_buffer);
 	file_unref(fo);
 	return done?(intn_t)done:-r;
 }

@@ -37,6 +37,8 @@
 #endif
 #include "../../../uefi/providers/filesystem/filesystem-private.h"
 
+#define TEST_MS_SYNC 4
+
 size_t passed=0,failed=0;
 
 #define MOUNT_RESTART_TEST_COUNT_MAX 2U
@@ -175,6 +177,88 @@ void test_flags(void){
 		check(file_write(fo,"x",1,NULL)!=0,"writing a read only handle fails");
 		file_unref(fo);
 	}
+}
+
+typedef struct sync_fixture{
+	unsigned int calls,writebacks,flags;
+	off_t start,end;
+	bool datasync;
+}sync_fixture;
+
+static int sync_fixture_fsync(file*fo,off_t start,off_t end,bool datasync){
+	sync_fixture*fixture=fo->userdata;
+	fixture->calls++;
+	fixture->start=start;
+	fixture->end=end;
+	fixture->datasync=datasync;
+	return 0;
+}
+
+static int sync_fixture_writeback(file*fo,off_t start,off_t end,unsigned int flags){
+	sync_fixture*fixture=fo->userdata;
+	fixture->writebacks++;
+	fixture->start=start;
+	fixture->end=end;
+	fixture->flags=flags;
+	return 0;
+}
+
+static fs_driver sync_fixture_driver={
+	.name="sync-fixture",.fs_fsync=sync_fixture_fsync,
+	.fs_writeback=sync_fixture_writeback,
+};
+
+void test_sync_ranges(void){
+	sync_fixture fixture={0};
+	task*current=task_current();
+	mm_struct*mm=NULL,*old_mm=NULL;
+	fd_table*files=NULL,*old_files=NULL;
+	filesystem*fs=NULL;
+	file*fo=NULL;
+	int fd=-1;
+	bool installed=false;
+	if(current)mm=mm_new();
+	if(mm)files=fdtable_new();
+	if(files)fs=filesystem_new();
+	if(fs)fo=file_new();
+	if(!fo){
+		check(false,"allocate sync syscall fixture");
+		goto done;
+	}
+	fs->drv=&sync_fixture_driver;
+	fo->fs=filesystem_ref(fs);
+	fo->userdata=&fixture;
+	fo->flags=FILE_RW;
+	old_mm=current->mm;old_files=current->files;
+	current->mm=mm;current->files=files;
+	installed=true;
+	fd=fd_install(fo,0,0);
+	if(fd<0){check(false,"install sync fixture descriptor");goto done;}
+	fo=NULL;
+	check(syscall_dispatch(SYS_fdatasync,fd,0,0,0,0,0)==0&&
+		fixture.calls==1&&fixture.datasync&&fixture.start==0&&fixture.end==INT64_MAX,
+		"fdatasync passes data-only and whole-file range");
+	check(syscall_dispatch(SYS_fsync,fd,0,0,0,0,0)==0&&
+		fixture.calls==2&&!fixture.datasync,"fsync passes metadata sync");
+	check(syscall_dispatch(SYS_sync_file_range,fd,8192,1024,7,0,0)==0&&
+		fixture.calls==2&&fixture.writebacks==1&&fixture.start==8192&&
+		fixture.end==9215&&fixture.flags==7,"sync_file_range passes byte range without fsync");
+	fo=fd_get(fd);
+	if(!fo||mm_map_area(mm,0x39000000,2*PAGE_SIZE,VM_READ,
+		VM_SHARED,fo,3*PAGE_SIZE)!=0){
+		check(false,"map sync fixture");
+	}else{
+		check(syscall_dispatch(SYS_msync,0x39000000+PAGE_SIZE,PAGE_SIZE,TEST_MS_SYNC,0,0,0)==0&&
+			fixture.calls==3&&!fixture.datasync&&fixture.start==4*PAGE_SIZE&&
+			fixture.end==5*PAGE_SIZE-1,"msync passes mapped file range");
+	}
+done:
+	if(installed&&fd>=0)fd_close(fd);
+	if(installed)current->mm=old_mm,current->files=old_files;
+	if(fo)file_unref(fo);
+	if(files)fdtable_unref(files);
+	if(mm)mm_unref(mm);
+	if(fs)filesystem_unref(fs);
 }
 
 static int selftest_ioctl(

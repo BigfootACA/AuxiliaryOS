@@ -8,6 +8,7 @@ static int fs_self_test(void){
 	test_path();
 	test_resolve();
 	test_flags();
+	test_sync_ranges();
 	test_ioctl_result();
 	test_read();
 	test_read_all();

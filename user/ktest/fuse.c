@@ -15,6 +15,7 @@
 #include<sys/mount.h>
 #include<sys/statfs.h>
 #include<sys/wait.h>
+#include<syscall.h>
 
 extern void ktest_check(bool ok,const char*what);
 extern const struct fuse_operations fuse_hello_ops;
@@ -24,7 +25,7 @@ extern const struct fuse_operations fuse_hello_ops;
 typedef struct test_node{char path[128];mode_t mode;size_t size;char data[16384];}test_node;
 static test_node nodes[8];
 static int notify_fd;
-typedef struct fuse_audit{unsigned opens,dirs,flushes,syncs,releases,releasedirs,live,bad;}fuse_audit;
+typedef struct fuse_audit{unsigned opens,dirs,flushes,syncs,datasyncs,releases,releasedirs,live,bad,noatime_opens;}fuse_audit;
 static fuse_audit audit;
 static bool handles[128];
 static bool wrote[128],flushed[128];
@@ -33,6 +34,7 @@ static uint64_t lookups;
 
 static int audit_open(const char*path,struct fuse_file_info*fi){
 	(void)path;
+	if(fi->flags&O_NOATIME)audit.noatime_opens++;
 	if(++next_handle>=128)return -EMFILE;
 	fi->fh=next_handle;handles[fi->fh]=true;audit.live++;audit.opens++;return 0;
 }
@@ -48,8 +50,9 @@ static int audit_flush(const char*path,struct fuse_file_info*fi){
 	(void)path;if(audit_handle(fi))flushed[fi->fh]=true;audit.flushes++;return 0;
 }
 static int audit_sync(const char*path,int data,struct fuse_file_info*fi){
-	(void)path;(void)data;
+	(void)path;
 	if(audit_handle(fi)&&!wrote[fi->fh])audit.bad++;
+	if(data)audit.datasyncs++;
 	audit.syncs++;return 0;
 }
 static int audit_release(const char*path,struct fuse_file_info*fi){
@@ -204,7 +207,9 @@ static pid_t start_daemon(unsigned kind,int*notify){
 	if(!pid){
 		struct fuse_args args=FUSE_ARGS_INIT(0,NULL);
 		char*options[]={"fuse-hello","-oro,attr_timeout=0,kernel_cache",NULL};
+		char*allow_other[]={"fuse-test","-oallow_other",NULL};
 		if(kind==3){args.argc=2;args.argv=options;}
+		else if(kind==0){args.argc=2;args.argv=allow_other;}
 		struct fuse_session*se;
 		struct fuse*f=NULL;
 		close(ready[0]);close(pending[0]);notify_fd=pending[1];
@@ -248,11 +253,32 @@ static void high_test(void){
 		check(mapping==MAP_FAILED&&errno==ENODEV,"FUSE shared writable mappings require writeback support");
 		if(mapping!=MAP_FAILED)munmap(mapping,9000);
 		check(fsync(fd)==0,"FUSE FSYNC completes");
+		check(fdatasync(fd)==0,"FUSE FDATASYNC completes");
+		check(syscall(84,(uintn_t)fd,0,128,2,0,0)==0,
+			"sync_file_range completes without a filesystem sync");
 		check(umount(MOUNT)==-1&&errno==EBUSY,"busy FUSE unmount returns EBUSY while a child is open");
 		check(ftruncate(fd,123)==0&&fstat(fd,&st)==0&&st.st_size==123,"FUSE SETATTR truncates and GETATTR reports the new length");
 		check(fchmod(fd,0600)==0&&fstat(fd,&st)==0&&(st.st_mode&0777)==0600,"FUSE SETATTR updates persistent mode bits");
 		check(close(fd)==0,"FUSE FLUSH, RELEASE and FORGET complete on close");fd=-1;
 	}
+	fd=open(MOUNT "/dir/file",O_WRONLY|O_SYNC);
+	check(fd>=0&&write(fd,"s",1)==1,"O_SYNC writes complete with filesystem sync");
+	if(fd>=0)close(fd);
+	fd=open(MOUNT "/dir/file",O_WRONLY|O_DSYNC);
+	check(fd>=0&&write(fd,"d",1)==1,"O_DSYNC writes complete with data-only sync");
+	if(fd>=0)close(fd);
+	check(chmod(MOUNT "/dir",0755)==0&&chmod(MOUNT "/dir/file",0644)==0,
+		"prepare FUSE noatime permission fixture");
+	pid_t child=fork();
+	if(child==0){
+		if(setuid(1000)!=0)_exit(1);
+		errno=0;
+		int denied=open(MOUNT "/dir/file",O_RDONLY|O_NOATIME);
+		if(denied>=0||errno!=EPERM)_exit(2);
+		_exit(0);
+	}
+	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&
+		WEXITSTATUS(status)==0,"FUSE O_NOATIME denies a non-owner");
 	check(rename(MOUNT "/dir/file",MOUNT "/dir/renamed")==0,"FUSE RENAME moves a name");
 	check(stat(MOUNT "/dir/file",&st)<0&&errno==ENOENT,"FUSE does not retain expired positive names");
 	fd=open(MOUNT "/dir",O_RDONLY|O_DIRECTORY);
@@ -267,7 +293,9 @@ static void high_test(void){
 	fuse_audit observed={0};
 	check(read(notify,&observed,sizeof(observed))==sizeof(observed)&&!observed.bad&&!observed.live&&
 		observed.opens==observed.releases&&observed.dirs==observed.releasedirs&&
-		observed.flushes>0&&observed.syncs==1,"daemon observes balanced fh lifetimes and actual FLUSH/FSYNC callbacks");
+		observed.flushes>0&&observed.syncs==4&&observed.datasyncs==2&&
+		observed.noatime_opens==0,
+		"daemon observes balanced handles and distinct FSYNC/FDATASYNC callbacks");
 	check(waitpid(daemon,&status,0)==daemon&&WIFEXITED(status)&&!WEXITSTATUS(status),"the high-level daemon exits after DESTROY");
 	close(notify);free(data);free(out);
 }

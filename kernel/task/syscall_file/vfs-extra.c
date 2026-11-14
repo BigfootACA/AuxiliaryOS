@@ -513,17 +513,22 @@ static intn_t sys_sync_file_range(
 	uintn_t a4,uintn_t a5
 ){
 	file*fo;
-	(void)offset;(void)nbytes;(void)a4;(void)a5;
+	int r;
+	off_t end;
+	(void)a4;(void)a5;
 	if(flags&~((uintn_t)(SYNC_FILE_RANGE_WAIT_BEFORE|
 		SYNC_FILE_RANGE_WRITE|SYNC_FILE_RANGE_WAIT_AFTER)))return -EINVAL;
+	if((intn_t)offset<0||(intn_t)nbytes<0||
+		(nbytes&&nbytes>(uintn_t)INT64_MAX-offset))return -EINVAL;
 	if(!(fo=fd_get((int)fd)))return -EBADF;
-	if(flags&(SYNC_FILE_RANGE_WRITE|SYNC_FILE_RANGE_WAIT_AFTER)){
-		int r=file_sync(fo);
+	if(fo->type!=FILE_NORMAL&&fo->type!=FILE_BLOCK&&fo->type!=FILE_FOLDER){
 		file_unref(fo);
-		return r?-r:0;
+		return -ESPIPE;
 	}
+	end=nbytes?(off_t)(offset+nbytes-1):INT64_MAX;
+	r=file_writeback(fo,(off_t)offset,end,(unsigned int)flags);
 	file_unref(fo);
-	return 0;
+	return r?-r:0;
 }
 
 static intn_t sys_fallocate(

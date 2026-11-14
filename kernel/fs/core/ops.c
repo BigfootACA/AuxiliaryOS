@@ -78,17 +78,39 @@ int file_statfs(file*fo,struct statfs*st){
 	return 0;
 }
 
-int file_sync(file*fo){
+bool file_can_direct(file*fo){
 	fs_driver*drv;
-	if(unlikely(!fo))RET(EINVAL);
+	if(!fo)return false;
+	if(fo->ops)return fo->ops->direct_alignment&&fo->ops->direct_alignment(fo);
+	if(fo->type!=FILE_NORMAL)return false;
+	drv=file_driver(fo);
+	return drv&&drv->buffered_direct_io;
+}
+
+int file_fsync(file*fo,off_t start,off_t end,bool datasync){
+	fs_driver*drv;
+	if(unlikely(!fo||start<0||end<start))RET(EINVAL);
 	if(fo->ops){
 		if(unlikely(!fo->ops->sync))RET(ENOTSUP);
 		return fo->ops->sync(fo);
 	}
 	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
-	if(drv->fs_file_sync)return drv->fs_file_sync(fo);
+	if(drv->fs_fsync)return drv->fs_fsync(fo,start,end,datasync);
 	if(unlikely(!drv->fs_sync))return 0;
 	return drv->fs_sync(fo->fs);
+}
+
+int file_sync(file*fo){
+	return file_fsync(fo,0,INT64_MAX,false);
+}
+
+int file_writeback(file*fo,off_t start,off_t end,unsigned int flags){
+	fs_driver*drv;
+	if(unlikely(!fo||start<0||end<start))RET(EINVAL);
+	if(fo->ops)return 0;
+	drv=file_driver(fo);
+	if(unlikely(!drv))RET(EBADF);
+	return drv->fs_writeback?drv->fs_writeback(fo,start,end,flags):0;
 }
 
 static bool is_mount_root(file*fo);

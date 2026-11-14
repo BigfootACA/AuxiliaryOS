@@ -10,6 +10,7 @@
 
 #define TAG "block-test"
 #include<crc.h>
+#include<fcntl.h>
 #include<stdio.h>
 #include<libfdt.h>
 #include<kernel/core/cmdline.h>
@@ -19,7 +20,10 @@
 #include<kernel/core/log.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/task/task.h>
+#include<kernel/task/fd.h>
+#include<kernel/task/syscall.h>
 #include<kernel/mm/vma.h>
+#include<kernel/fs/devtmpfs.h>
 #include"../../drivers/storage/block/block-partition-private.h"
 #include"../../drivers/storage/nvme/nvme.h"
 #include"../../uefi/loader/uefi_loader.h"
@@ -31,6 +35,194 @@ static size_t passed,failed;
 static void check(bool ok,const char*what){
 	if(ok)passed++,log_debug("pass: %s",what);
 	else failed++,log_error("FAIL: %s",what);
+}
+
+typedef struct block_sync_fixture{
+	gendisk disk;
+	request_queue queue;
+	unsigned flushes;
+	bool fail_flush;
+}block_sync_fixture;
+
+static int block_sync_submit(gendisk*disk,bio*request){
+	(void)disk;
+	if(request->op==BIO_READ)for(size_t index=0;index<request->vec_count;index++)
+		memzero(request->vecs[index].data,request->vecs[index].len);
+	bio_endio(request,0);
+	return 0;
+}
+
+static int block_sync_flush(gendisk*disk){
+	block_sync_fixture*fixture=disk->private;
+	fixture->flushes++;
+	return fixture->fail_flush?EIO:0;
+}
+
+static const block_device_operations block_sync_ops={
+	.submit=block_sync_submit,.flush=block_sync_flush,
+};
+
+static const file_operations block_no_direct_ops={0};
+
+static void block_test_no_direct(void){
+	task*current=task_current();
+	fd_table*files=NULL,*old_files;
+	file*fo=NULL;
+	dev_t device=makedev(243,202);
+	int fd,r;
+	if(!current||!(files=fdtable_new())){
+		check(false,"allocate unsupported direct I/O fixture");
+		return;
+	}
+	r=devfs_register("no-direct-test",FILE_BLOCK,device,0600,&block_no_direct_ops,NULL);
+	if(r){check(false,"register unsupported direct I/O fixture");goto done;}
+	r=file_open(NULL,&fo,"/dev/no-direct-test",FILE_RW|FILE_DIRECT);
+	check(r==EINVAL&&!fo,"block open rejects unsupported direct I/O");
+	if(fo)file_unref(fo),fo=NULL;
+	r=file_open(NULL,&fo,"/dev/no-direct-test",FILE_RW);
+	if(r||!fo){check(false,"open unsupported direct I/O fixture");goto unregister;}
+	old_files=current->files;current->files=files;
+	fd=fd_install(fo,0,0);
+	if(fd<0)check(false,"install unsupported direct I/O fixture");
+	else{
+		fo=NULL;
+		check(syscall_dispatch(SYS_fcntl,fd,F_SETFL,O_DIRECT,0,0,0)==-EINVAL,
+			"F_SETFL rejects unsupported block direct I/O");
+		check(!(syscall_dispatch(SYS_fcntl,fd,F_GETFL,0,0,0,0)&O_DIRECT),
+			"failed F_SETFL preserves block status flags");
+		fd_close(fd);
+	}
+	current->files=old_files;
+unregister:
+	if(fo)file_unref(fo);
+	devfs_unregister("no-direct-test",FILE_BLOCK,device);
+done:
+	fdtable_unref(files);
+}
+
+static void block_test_direct_sync(void){
+	block_sync_fixture*fixture=zalloc(sizeof(*fixture));
+	task*current=task_current();
+	fd_table*files=NULL,*old_files=NULL;
+	file*fo=NULL;
+	char data[BLOCK_SECTOR_SIZE]={0};
+	size_t written=0;
+	int r,fd=-1;
+	if(!fixture||!current||(files=fdtable_new())==NULL){
+		check(false,"allocate block direct and sync fixture");
+		goto done;
+	}
+	blk_queue_init(&fixture->queue);
+	fixture->disk.queue=&fixture->queue;
+	fixture->disk.ops=&block_sync_ops;
+	fixture->disk.private=fixture;
+	fixture->disk.capacity=16;
+	fixture->disk.no_partition_scan=true;
+	fixture->disk.dev=makedev(243,200);
+	strlcpy(fixture->disk.name,"direct-sync-test",sizeof(fixture->disk.name));
+	if(add_disk(&fixture->disk)){
+		check(false,"publish block direct and sync fixture");
+		goto done;
+	}
+	r=file_open(NULL,&fo,"/dev/direct-sync-test",FILE_RW|FILE_DIRECT);
+	check(r==0&&fo&&has_bit(fo->flags,FILE_DIRECT),"open block device with direct I/O");
+	if(fo)file_unref(fo),fo=NULL;
+	r=file_open(NULL,&fo,"/dev/direct-sync-test",FILE_RW);
+	check(r==0&&fo,"open block device for F_SETFL");
+	if(!fo)goto done;
+	old_files=current->files;current->files=files;
+	fd=fd_install(fo,0,0);
+	if(fd<0){current->files=old_files;check(false,"install block descriptor");goto done;}
+	fo=NULL;
+	r=syscall_dispatch(SYS_fcntl,fd,F_SETFL,O_DIRECT,0,0,0);
+	check(r==0,"F_SETFL enables direct I/O on block device");
+	check((syscall_dispatch(SYS_fcntl,fd,F_GETFL,0,0,0,0)&O_DIRECT)!=0,
+		"F_GETFL reports block direct I/O");
+	fo=fd_get(fd);
+	if(fo){
+		check(file_write_at(fo,1,data,sizeof(data),&written)==EINVAL,
+			"direct block I/O rejects unaligned offset");
+		check(file_write_at(fo,0,data,sizeof(data)-1,&written)==EINVAL,
+			"direct block I/O rejects unaligned length");
+		file_unref(fo);fo=NULL;
+	}
+	fd_close(fd);fd=-1;current->files=old_files;
+	for(unsigned mode=0;mode<2;mode++){
+		r=file_open(NULL,&fo,"/dev/direct-sync-test",FILE_RW|(mode?FILE_DSYNC:FILE_SYNC));
+		if(r||!fo){check(false,"open synchronous block device");continue;}
+		unsigned before=fixture->flushes;
+		written=0;r=file_write(fo,data,sizeof(data),&written);
+		check(!r&&written==sizeof(data)&&fixture->flushes==before+1,
+			mode?"O_DSYNC block write flushes":"O_SYNC block write flushes");
+		fixture->fail_flush=true;
+		check(file_write_at(fo,0,data,sizeof(data),&written)==EIO,
+			mode?"O_DSYNC block write reports flush error":"O_SYNC block write reports flush error");
+		fixture->fail_flush=false;
+		file_unref(fo);fo=NULL;
+	}
+done:
+	if(fo)file_unref(fo);
+	if(fd>=0){fd_close(fd);current->files=old_files;}
+	if(files)fdtable_unref(files);
+	if(fixture&&fixture->disk.registry_registered)del_disk(&fixture->disk);
+	free(fixture);
+}
+
+static void block_test_direct_large_sector(void){
+	block_sync_fixture*fixture=zalloc(sizeof(*fixture));
+	task*current=task_current();
+	mm_struct*mm=NULL,*old_mm=NULL;
+	fd_table*files=NULL,*old_files=NULL;
+	file*fo=NULL;
+	int fd=-1,r;
+	if(!fixture||!current||!(mm=mm_new())||!(files=fdtable_new())){
+		check(false,"allocate large-sector direct I/O fixture");
+		goto done;
+	}
+	blk_queue_init(&fixture->queue);
+	fixture->disk.queue=&fixture->queue;
+	fixture->disk.ops=&block_sync_ops;
+	fixture->disk.private=fixture;
+	fixture->disk.capacity=16;
+	fixture->disk.logical_block_size=4096;
+	fixture->disk.no_partition_scan=true;
+	fixture->disk.dev=makedev(243,201);
+	strlcpy(fixture->disk.name,"direct-large-test",sizeof(fixture->disk.name));
+	if(add_disk(&fixture->disk)||mm_map_area(mm,0x39000000,8192,VM_READ|VM_WRITE,
+		VM_PRIVATE|VM_ANON,NULL,0)){
+		check(false,"publish large-sector direct I/O fixture");
+		goto done;
+	}
+	r=file_open(NULL,&fo,"/dev/direct-large-test",FILE_RW|FILE_DIRECT);
+	if(r||!fo){check(false,"open large-sector direct disk");goto done;}
+	old_mm=current->mm;old_files=current->files;
+	current->mm=mm;current->files=files;
+	fd=fd_install(fo,0,0);
+	if(fd<0){check(false,"install large-sector direct disk");goto restore;}
+	fo=NULL;
+	check(syscall_dispatch(SYS_pwrite64,fd,0x39000000,4096,0,0,0)==4096,
+		"aligned 4096-byte direct pwrite succeeds");
+	check(syscall_dispatch(SYS_pread64,fd,0x39000000,4096,0,0,0)==4096,
+		"aligned 4096-byte direct pread succeeds");
+	check(syscall_dispatch(SYS_pwrite64,fd,0x39000001,4096,0,0,0)==-EINVAL,
+		"direct pwrite rejects unaligned user address");
+	check(syscall_dispatch(SYS_pwrite64,fd,0x39000000,512,0,0,0)==-EINVAL,
+		"direct pwrite rejects short length");
+	check(syscall_dispatch(SYS_pread64,fd,0x39000000,4096,512,0,0)==-EINVAL,
+		"direct pread rejects unaligned offset");
+	check(syscall_dispatch(SYS_write,fd,0x39000000,4096,0,0,0)==4096,
+		"aligned 4096-byte direct write succeeds");
+	check(syscall_dispatch(SYS_read,fd,0x39000000,4096,0,0,0)==4096,
+		"aligned 4096-byte direct read succeeds");
+	fd_close(fd);fd=-1;
+restore:
+	current->mm=old_mm;current->files=old_files;
+done:
+	if(fo)file_unref(fo);
+	if(files)fdtable_unref(files);
+	if(mm)mm_unref(mm);
+	if(fixture&&fixture->disk.registry_registered)del_disk(&fixture->disk);
+	free(fixture);
 }
 
 static void block_test_store_le32(uint8_t*data,uint32_t value){
@@ -1281,6 +1473,9 @@ static void block_selftest(void){
 		check(blk_flush(d)==0,"flush a RAM disk");
 	}
 	block_test_gpt_4096();
+	block_test_direct_sync();
+	block_test_no_direct();
+	block_test_direct_large_sector();
 	block_test_identity_lifetime();
 	block_test_partition_formats();
 	{

@@ -146,6 +146,10 @@ file_flag syscall_file_oflags_to_file(uintn_t flags){
 	if(has_bit(flags,O_NONBLOCK))f|=FILE_NONBLOCK;
 	if(has_bit(flags,O_NOFOLLOW))f|=FILE_NOFOLLOW;
 	if(has_bit(flags,O_NOCTTY))f|=FILE_NOCTTY;
+	if(has_bit(flags,O_DIRECT))f|=FILE_DIRECT;
+	if(has_bit(flags,O_DSYNC))f|=FILE_DSYNC;
+	if(has_bit(flags,__O_SYNC))f|=FILE_SYNC;
+	if(has_bit(flags,O_NOATIME))f|=FILE_NOATIME;
 	return f;
 }
 
@@ -156,6 +160,10 @@ uintn_t syscall_file_to_oflags(file_flag f){
 	if(has_bit(f,FILE_APPEND))o|=O_APPEND;
 	if(has_bit(f,FILE_NONBLOCK))o|=O_NONBLOCK;
 	if(has_bit(f,FILE_PATH))o|=O_PATH;
+	if(has_bit(f,FILE_DIRECT))o|=O_DIRECT;
+	if(has_bit(f,FILE_DSYNC))o|=O_DSYNC;
+	if(has_bit(f,FILE_SYNC))o|=O_SYNC;
+	if(has_bit(f,FILE_NOATIME))o|=O_NOATIME;
 	return o;
 }
 

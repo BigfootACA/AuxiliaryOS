@@ -110,8 +110,14 @@ static intn_t sys_fsync(
 static intn_t sys_fdatasync(
 	uintn_t fd,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5
 ){
-	/* The filesystem layer has no separate data-only writeback operation. */
-	return sys_fsync(fd,a1,a2,a3,a4,a5);
+	file*fo;
+	int r;
+	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
+	fo=fd_get((int)fd);
+	if(!fo)return -EBADF;
+	r=file_fsync(fo,0,INT64_MAX,true);
+	file_unref(fo);
+	return r?-r:0;
 }
 
 static bool mount_record_contains(

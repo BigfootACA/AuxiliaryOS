@@ -11,6 +11,14 @@
 #include"fs.h"
 #include<kernel/fs/perm.h>
 
+static int file_write_sync(file*fo,size_t written,int result){
+	int r;
+	if(!written||(fo->type!=FILE_NORMAL&&fo->type!=FILE_BLOCK)||
+		!(fo->flags&(FILE_SYNC|FILE_DSYNC)))return result;
+	r=file_fsync(fo,0,INT64_MAX,!has_bit(fo->flags,FILE_SYNC));
+	return r?r:result;
+}
+
 int file_read_at(
 	file*fo,off_t off,void*buff,size_t to_read,size_t*reads
 ){
@@ -58,7 +66,7 @@ int file_write_at(
 		file_perm_change_end(change);
 	}
 	if(writes)*writes=vwrites;
-	return r;
+	return file_write_sync(fo,vwrites,r);
 }
 
 /*
@@ -151,7 +159,7 @@ int file_write(file*fo,const void*buff,size_t to_write,size_t*writes){
 		if(unlikely(!has_bit(fo->flags,FILE_WRITE)))RET(EACCES);
 		ret=fo->ops->write(fo,buff,to_write,&vwrites,NULL);
 		if(writes)*writes=vwrites;
-		return ret;
+		return file_write_sync(fo,vwrites,ret);
 	}
 	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
 	if(unlikely(file_mount_flags(fo)&MS_RDONLY))RET(EROFS);
@@ -181,7 +189,7 @@ done:
 	if(locked)mutex_unlock(&fo->pos_lock);
 	file_perm_change_end(change);
 	if(writes)*writes=vwrites;
-	return ret;
+	return file_write_sync(fo,vwrites,ret);
 }
 
 int file_write_user(
@@ -198,7 +206,7 @@ int file_write_user(
 	if(unlikely(!has_bit(fo->flags,FILE_WRITE)))RET(EACCES);
 	r=fo->ops->write_user(fo,mm,buff,to_write,&vwrites);
 	if(writes)*writes=vwrites;
-	return r;
+	return file_write_sync(fo,vwrites,r);
 }
 
 bool file_is_pipe(file*fo){

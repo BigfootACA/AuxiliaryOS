@@ -46,7 +46,7 @@ static int tmpfs_read(file*fo,void*buff,size_t to_read,size_t*reads,off_t*pos){
 	}
 	spinlock_unlock(&sb->lock);
 	file_io_advance(fo,pos,done);
-	tmpfs_node_touch(n,TMPFS_TIME_ACCESS);
+	if(!has_bit(fo->flags,FILE_NOATIME))tmpfs_node_touch(n,TMPFS_TIME_ACCESS);
 	*reads=done;
 	return 0;
 }
@@ -468,6 +468,7 @@ static int tmpfs_statfs(filesystem*fs,struct statfs*st){
 
 static fs_driver tmpfs_driver={
 	.name="tmpfs",
+	.buffered_direct_io=true,
 	.sign=0x01021994,
 	.accepts_options=true,
 	.fs_mount=tmpfs_mount,

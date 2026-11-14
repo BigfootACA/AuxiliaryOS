@@ -114,13 +114,21 @@ static intn_t sys_fcntl(uintn_t fd,uintn_t cmd,uintn_t arg,uintn_t a3,uintn_t a4
 			file_unref(fo);
 			return r;
 		case F_SETFL:
+			if((arg&O_DIRECT)&&!file_can_direct(fo)){
+				file_unref(fo);
+				return -EINVAL;
+			}
+			if((arg&O_NOATIME)&&!has_bit(fo->flags,FILE_NOATIME)){
+				r=file_noatime_permission(fo);
+				if(r){file_unref(fo);return -r;}
+			}
 			/*
 			 * Only the status flags can be changed after the fact.
 			 * The access mode is fixed at open time, and letting
 			 * fcntl widen it would be a way around the mode check.
 			 */
-			fo->flags&=~FILE_STATUS;
-			fo->flags|=syscall_file_oflags_to_file(arg)&FILE_STATUS;
+			fo->flags&=~FILE_SETFL;
+			fo->flags|=syscall_file_oflags_to_file(arg)&FILE_SETFL;
 			file_unref(fo);
 			return 0;
 		// a memfd's seals; any other file has none to take, as on Linux

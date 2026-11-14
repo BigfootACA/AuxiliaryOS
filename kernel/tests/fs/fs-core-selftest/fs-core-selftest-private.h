@@ -16,6 +16,7 @@ extern void fs_check(bool ok,const char*what);
 #define failed fs_failed
 #define check fs_check
 extern void test_flags(void);
+extern void test_sync_ranges(void);
 extern void test_initramfs(void);
 extern void test_ioctl_result(void);
 extern void test_map(void);

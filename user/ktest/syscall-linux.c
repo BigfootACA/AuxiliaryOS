@@ -345,6 +345,58 @@ static void syscall_linux_xfer_race(int operation,int input,const char*first_pat
 	}
 }
 
+static void file_sync_flag_calls(void){
+	const char*path=DIR_"/sync-flags";
+	int fd=open(path,O_CREAT|O_RDWR|O_DIRECT|O_SYNC,0600);
+	int flags,status;
+	pid_t child;
+	check(fd>=0,"tmpfs accepts direct and synchronous open flags");
+	if(fd>=0){
+		flags=fcntl(fd,F_GETFL);
+		check((flags&(O_DIRECT|O_SYNC))==(O_DIRECT|O_SYNC),
+			"F_GETFL reports direct and synchronous flags");
+		check(fcntl(fd,F_SETFL,flags&~O_DIRECT)==0&&
+			!(fcntl(fd,F_GETFL)&O_DIRECT),"F_SETFL clears direct I/O");
+		check(fcntl(fd,F_SETFL,flags)==0&&
+			(fcntl(fd,F_GETFL)&O_DIRECT),"F_SETFL enables direct I/O");
+		check(fcntl(fd,F_SETFL,flags|O_NOATIME)==0&&
+			(fcntl(fd,F_GETFL)&O_NOATIME),"F_SETFL preserves O_NOATIME");
+		check(fcntl(fd,F_SETFL,O_NOATIME)==0&&
+			(fcntl(fd,F_GETFL)&O_SYNC)==O_SYNC,"F_SETFL cannot clear O_SYNC");
+		check(fdatasync(fd)==0,"fdatasync succeeds on tmpfs");
+		close(fd);
+	}
+	check(chmod(path,0644)==0,"prepare noatime ownership fixture");
+	child=fork();
+	if(child==0){
+		int plain;
+		if(setuid(1000)!=0)_exit(1);
+		errno=0;
+		plain=open(path,O_RDONLY|O_NOATIME);
+		if(plain>=0||errno!=EPERM)_exit(2);
+		plain=open(path,O_RDONLY);
+		if(plain<0)_exit(3);
+		errno=0;
+		if(fcntl(plain,F_SETFL,O_NOATIME)!=-1||errno!=EPERM)_exit(4);
+		close(plain);
+		_exit(0);
+	}
+	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&
+		WEXITSTATUS(status)==0,"O_NOATIME requires ownership or capability");
+	unlink(path);
+	errno=0;
+	fd=open("/dev/null",O_RDONLY|O_DIRECT);
+	check(fd<0&&errno==EINVAL,"unsupported direct I/O is rejected at open");
+	if(fd>=0)close(fd);
+	fd=open("/dev/null",O_RDONLY);
+	if(fd>=0){
+		errno=0;
+		check(fcntl(fd,F_SETFL,O_DIRECT)==-1&&errno==EINVAL,
+			"F_SETFL rejects unsupported direct I/O");
+		close(fd);
+	}else check(false,"open null to test direct I/O capability");
+}
+
 static void file_calls(void){
 	char a[128],b[128],c[128],d[128],e[128],f[128];
 	struct stat st;
@@ -1761,6 +1813,7 @@ void test_syscall_linux(void){
 	static_linux_binary();
 	plain_url_path_binary();
 	file_calls();
+	file_sync_flag_calls();
 	syscall_linux_url_calls();
 	syscall_linux_url_entry_calls();
 	check(syscall(NR_mkdirat,(uintn_t)(intn_t)AT_FDCWD,

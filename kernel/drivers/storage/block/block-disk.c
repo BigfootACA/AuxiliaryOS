@@ -62,6 +62,8 @@ static int disk_io(
 	if(unlikely(!d||!buff||!done||start<0))RET(EINVAL);
 	*done=0;
 	if(unlikely((r=disk_get_size(fo,&disk_size))!=0))RET(r);
+	block=d->logical_block_size?:BLOCK_SECTOR_SIZE;
+	if(has_bit(fo->flags,FILE_DIRECT)&&((uint64_t)start%block||len%block))RET(EINVAL);
 	if((size_t)start>=disk_size||len==0)return 0;
 	len=MIN(len,disk_size-(size_t)start);
 	block=d->logical_block_size?:BLOCK_SECTOR_SIZE;
@@ -319,6 +321,11 @@ static int disk_sync(file*fo){
 	return blk_flush(d);
 }
 
+static size_t disk_direct_alignment(file*fo){
+	gendisk*d=fo?fo->private:NULL;
+	return d?(d->logical_block_size?:BLOCK_SECTOR_SIZE):0;
+}
+
 static const file_operations disk_fops={
 	.open=disk_open,
 	.close=disk_close,
@@ -327,6 +334,7 @@ static const file_operations disk_fops={
 	.write=disk_write,
 	.ioctl=disk_ioctl,
 	.sync=disk_sync,
+	.direct_alignment=disk_direct_alignment,
 	.positional_io=true,
 	.get_size=disk_get_size,
 };

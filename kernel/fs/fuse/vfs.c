@@ -35,6 +35,9 @@ static uint32_t fuse_flags(file_flag flags){
 	uint32_t value=has_bit(flags,FILE_WRITE)?(has_bit(flags,FILE_READ)?O_RDWR:O_WRONLY):O_RDONLY;
 	if(has_bit(flags,FILE_APPEND))value|=O_APPEND;
 	if(has_bit(flags,FILE_NONBLOCK))value|=O_NONBLOCK;
+	if(has_bit(flags,FILE_DSYNC))value|=O_DSYNC;
+	if(has_bit(flags,FILE_SYNC))value|=O_SYNC;
+	if(has_bit(flags,FILE_NOATIME))value|=O_NOATIME;
 	return value;
 }
 
@@ -707,10 +710,11 @@ static int fuse_flush(file*fo){
 	return r==ENOSYS?0:r;
 }
 
-static int fuse_sync(file*fo){
+static int fuse_sync(file*fo,off_t start,off_t end,bool datasync){
 	fuse_file*state=fo->userdata;
-	fuse_fsync_in in={.fh=state->fh};
+	fuse_fsync_in in={.fh=state->fh,.fsync_flags=datasync?1U:0U};
 	int r;
+	(void)start;(void)end;
 	if(!state->opened)return 0;
 	r=fuse_empty(state,fo->type==FILE_FOLDER?FUSE_FSYNCDIR:FUSE_FSYNC,&in,sizeof(in));
 	return r==ENOSYS?0:r;
@@ -755,7 +759,7 @@ static int fuse_statfs(filesystem*fs,struct statfs*st){
 	.fs_truncate=fuse_truncate,.fs_get_size=fuse_get_size,.fs_get_times=fuse_get_times,\
 	.fs_get_perm=fuse_get_perm,.fs_set_perm=fuse_set_perm,.fs_permission=fuse_permission,.fs_perm_mutex=fuse_perm_mutex,\
 	.fs_get_metadata=fuse_get_metadata,.fs_set_metadata=fuse_set_metadata,\
-	.fs_readlink=fuse_readlink,.fs_statfs=fuse_statfs,.fs_flush=fuse_flush,.fs_file_sync=fuse_sync
+	.fs_readlink=fuse_readlink,.fs_statfs=fuse_statfs,.fs_flush=fuse_flush,.fs_fsync=fuse_sync
 
 static fs_driver fuse_driver={.name="fuse",FUSE_DRIVER_OPS};
 static fs_driver virtio_fs_driver={.name="virtio-fs",FUSE_DRIVER_OPS};

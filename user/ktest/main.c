@@ -146,6 +146,7 @@ extern char**environ;
 #define O_TRUNC     00001000
 #define O_APPEND    00002000
 #define O_NONBLOCK  00004000
+#define O_DIRECT    00040000
 #define O_DIRECTORY 00200000
 #define O_NOFOLLOW  00400000
 #define O_CLOEXEC   02000000
@@ -6098,6 +6099,11 @@ static void test_ext_filesystems(void){
 			!memcmp(buffer,fixture,sizeof(fixture)-1),
 			"read the host-created ext fixture");
 		if(fd>=0)close(fd);
+		if(index==2){
+			int direct=do_open(from,O_RDONLY|O_DIRECT);
+			check(direct==-EINVAL,"ext4 rejects unsupported direct I/O");
+			if(direct>=0)close(direct);
+		}
 
 		check(symlink("fixture.txt",link)==0,"create an ext symbolic link");
 		memset(buffer,0,sizeof(buffer));

@@ -107,14 +107,19 @@ enum file_flag{
 	/* Allow this open to resolve a filesystem URL. */
 	FILE_URL      = 0x1000,
 	/* Keep the handle inside its current filesystem and mount tree. */
-	FILE_PRIVATE  = 0x2000,
+	FILE_PRIVATE  = 0x20000,
+	FILE_DIRECT   = 0x2000,
+	FILE_DSYNC    = 0x4000,
+	FILE_SYNC     = 0x8000,
+	FILE_NOATIME  = 0x10000,
 	FILE_RW     = FILE_READ|FILE_WRITE,
 	FILE_ROX    = FILE_READ|FILE_EXEC,
 	FILE_RWX    = FILE_READ|FILE_WRITE|FILE_EXEC,
 	// access bits, passed with status and path flags to fs_open
 	FILE_ACCESS = FILE_READ|FILE_WRITE|FILE_EXEC,
 	// the bits a handle keeps and that fcntl may change afterwards
-	FILE_STATUS = FILE_APPEND|FILE_NONBLOCK,
+	FILE_STATUS = FILE_APPEND|FILE_NONBLOCK|FILE_DIRECT|FILE_DSYNC|FILE_SYNC|FILE_NOATIME,
+	FILE_SETFL = FILE_APPEND|FILE_NONBLOCK|FILE_DIRECT|FILE_NOATIME,
 };
 
 #if defined(HAVE_uint64_t)&&defined(HAVE_size_t)&&defined(HAVE_off_t)&&defined(HAVE_dev_t)
@@ -167,6 +172,7 @@ struct file_operations{
 	int(*map_user)(file*fo,struct mm_struct*mm,uintn_t address,off_t offset,size_t length,uint32_t prot,uint32_t flags);
 	int(*truncate)(file*fo,size_t size);
 	int(*sync)(file*fo);
+	size_t(*direct_alignment)(file*fo);
 	int(*set_pos)(file*fo,off_t pos);
 	int(*get_pos)(file*fo,off_t*pos);
 	int(*get_size)(file*fo,size_t*size);
@@ -231,6 +237,7 @@ struct fs_driver{
 	bool case_insensitive;
 	/* A pipe accepts splice/tee/vmsplice and has no seekable position. */
 	bool is_pipe;
+	bool buffered_direct_io;
 	/* Identify media without acquiring a filesystem claim or writing it. */
 	int(*fs_probe)(void*source,bool*match);
 	/* Mount a file URL source using a borrowed, access-checked backing file. */
@@ -252,7 +259,8 @@ struct fs_driver{
 	int(*fs_umount)(filesystem*fs);
 	/* Write filesystem metadata and its backing store to stable storage. */
 	int(*fs_sync)(filesystem*fs);
-	int(*fs_file_sync)(file*fo);
+	int(*fs_fsync)(file*fo,off_t start,off_t end,bool datasync);
+	int(*fs_writeback)(file*fo,off_t start,off_t end,unsigned int flags);
 	int(*fs_flush)(file*fo);
 	int(*fs_permission)(file*fo,const struct perm_cred*cred,uint32_t want);
 	/* Shared by metadata changes and writers of the same underlying object. */
@@ -623,6 +631,9 @@ extern int file_remove(file*fo);
 extern int file_remove_kernel(file*fo);
 extern int file_remove_name_kernel(file*parent,const char*name);
 extern int file_sync(file*fo);
+extern int file_fsync(file*fo,off_t start,off_t end,bool datasync);
+extern int file_writeback(file*fo,off_t start,off_t end,unsigned int flags);
+extern bool file_can_direct(file*fo);
 extern int file_move(file*fo,file*folder);
 extern int file_rename(file*fo,file*folder,const char*name);
 extern int file_rename_flags(file*fo,file*folder,const char*name,unsigned flags);
@@ -681,6 +692,7 @@ extern mode_t file_get_mode(file*fo);
  */
 // as they are now: the list referenced, let go with file_perm_fini
 extern int file_get_perm(file*fo,file_perm*perm);
+extern int file_noatime_permission(file*fo);
 extern void file_perm_fini(file_perm*perm);
 // 0 or EACCES: whether the current task, or cred, may do want (PERM_*) to fo
 extern int file_permission(file*fo,uint32_t want);

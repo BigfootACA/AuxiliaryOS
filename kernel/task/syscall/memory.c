@@ -206,6 +206,7 @@ static intn_t sys_msync(
 	if(!(flags&MS_SYNC))return 0;
 	for(cur=addr;cur<end;cur=next){
 		bool sync;
+		off_t start,finish;
 		spinlock_lock(&mm->lock);
 		area=mm_find_area_locked(mm,cur);
 		mm_vma_test_note_area_access(mm);
@@ -213,13 +214,21 @@ static intn_t sys_msync(
 			spinlock_unlock(&mm->lock);
 			return -ENOMEM;
 		}
-		next=area->end;
-		sync=area->backing&&!(area->flags&VM_PFNMAP);
+		next=MIN(area->end,end);
+		sync=area->backing&&(area->flags&VM_SHARED)&&!(area->flags&VM_PFNMAP);
+		if(sync&&((cur-area->start)>INT64_MAX||(next-cur-1)>INT64_MAX||
+			(uint64_t)area->offset>INT64_MAX-(cur-area->start)||
+			(uint64_t)area->offset+(cur-area->start)>INT64_MAX-(next-cur-1))){
+			spinlock_unlock(&mm->lock);
+			return -EOVERFLOW;
+		}
+		start=sync?area->offset+(off_t)(cur-area->start):0;
+		finish=sync?start+(off_t)(next-cur-1):0;
 		backing=sync?file_ref(area->backing):NULL;
 		spinlock_unlock(&mm->lock);
 		if(sync&&!backing)return -EBADF;
 		if(!backing)continue;
-		r=file_sync(backing);
+		r=file_fsync(backing,start,finish,false);
 		file_unref(backing);
 		if(r)return -r;
 	}

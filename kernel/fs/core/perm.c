@@ -38,6 +38,19 @@ void file_perm_fini(file_perm*perm){
 	perm->acl=NULL;
 }
 
+int file_noatime_permission(file*fo){
+	file_perm perm;
+	task*t=task_current();
+	bool allowed;
+	int r;
+	if(!t)return EPERM;
+	r=file_get_perm(fo,&perm);
+	if(r)return r;
+	allowed=t->euid==perm.uid||ns_capable(NULL,NS_CAP_FOWNER);
+	file_perm_fini(&perm);
+	return allowed?0:EPERM;
+}
+
 int file_permission_cred(file*fo,const perm_cred*cred,uint32_t want){
 	file_perm perm;
 	fs_driver*drv;

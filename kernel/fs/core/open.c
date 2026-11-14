@@ -437,6 +437,10 @@ int file_open_mode(
 		file_unref(fo);
 		RET(EISDIR);
 	}
+	if(unlikely(has_bit(flag,FILE_DIRECT)&&fo->type!=FILE_CHAR&&fo->type!=FILE_BLOCK&&!file_can_direct(fo))){
+		file_unref(fo);
+		RET(EINVAL);
+	}
 	if(unlikely(has_bit(flag,FILE_WRITE)&&fo->url_view)){
 		file_unref(fo);
 		RET(EROFS);
@@ -469,6 +473,10 @@ int file_open_mode(
 		file_unref(fo);
 		return r;
 	}
+	if(has_bit(flag,FILE_NOATIME)){
+		r=file_noatime_permission(fo);
+		if(r){file_unref(fo);return r;}
+	}
 	fs_driver*drv=file_driver(fo);
 	if(!has_bit(flag,FILE_PATH)&&drv&&drv->fs_open_file){
 		file*opened=NULL;
@@ -494,6 +502,10 @@ int file_open_mode(
 	if((fo->type==FILE_CHAR||fo->type==FILE_BLOCK)&&!has_bit(flag,FILE_PATH)&&unlikely((r=devfs_bind(fo))!=0)){
 		file_unref(fo);
 		RET(r);
+	}
+	if(unlikely(has_bit(flag,FILE_DIRECT)&&!file_can_direct(fo))){
+		file_unref(fo);
+		RET(EINVAL);
 	}
 	if(fo->ops)fo->positional_io=fo->ops->positional_io;
 	else fo->positional_io=fo->type==FILE_NORMAL;
