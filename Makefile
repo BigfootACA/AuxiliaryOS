@@ -253,9 +253,9 @@ include $(TOPDIR)/kernel/Makefile
 include $(TOPDIR)/initramfs/Makefile
 build-object-targets := $(sort $(filter $(O)/%.o,$(foreach name,$(filter target-%,$(.VARIABLES)),$($(name))) \
 	$(foreach name,$(module-names),$(module-objects-$(name))) $(module-common-objects)))
+build-ktest-dependencies := $(shell test ! -d $(O)/user/ktests/obj || find $(O)/user/ktests/obj -name '*.d')
 build-dependency-files := $(patsubst %.o,%.d,$(build-object-targets))
-
--include $(O)/*.d $(build-dependency-files)
+-include $(O)/*.d $(build-dependency-files) $(build-ktest-dependencies)
 
 ifeq (,$(findstring -display,$(default-qemu-flags)))
 	ifeq (,$(DISPLAY))
