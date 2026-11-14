@@ -71,6 +71,8 @@ typedef struct iso_rock_ridge{
 	gid_t gid;
 	bool owner_valid;
 	uint64_t child;
+	dev_t rdev;
+	bool device_valid;
 	file_times times;
 	int64_t birth;
 	bool times_valid;

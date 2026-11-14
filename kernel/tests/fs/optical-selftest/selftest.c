@@ -139,6 +139,14 @@ static void iso_test_px(uint8_t*record,uint32_t mode){
 	record[0]=(uint8_t)(offset+36U);
 }
 
+static size_t iso_test_sl(uint8_t*data,const char*target){
+	size_t length=strlen(target),bytes=7U+length;
+	data[0]='S',data[1]='L',data[2]=(uint8_t)bytes,data[3]=1;
+	data[4]=0,data[5]=0,data[6]=(uint8_t)length;
+	memcpy(data+7,target,length);
+	return bytes;
+}
+
 static size_t udf_test_identifier(uint8_t*data,const uint8_t*name,size_t length){
 	size_t size=(UDF_FID_HEADER+length+3U)&~(size_t)3;
 	memzero(data,size);
@@ -1070,6 +1078,25 @@ static void iso_rock_metadata_suite(void){
 		check(iso_load(&super,300U*OPTICAL_TEST_BLOCK,&node)==EIO&&!node,
 			"reject an unsupported Rock Ridge PX file type");
 	}
+	iso_test_record(record,310,1,ISO_RECORD_DIRECTORY,(const uint8_t*)"D",1);
+	record[0]=(uint8_t)(record[0]+iso_test_sl(record+record[0],"target"));
+	memcpy(fixture.data+300U*OPTICAL_TEST_BLOCK,record,record[0]);
+	check(iso_load(&super,300U*OPTICAL_TEST_BLOCK,&node)==EIO&&!node,
+		"reject an SL symlink entry that still has directory type");
+	iso_test_record(record,310,1,0,(const uint8_t*)"L",1);
+	iso_test_px(record,S_IFREG|0444);
+	record[0]=(uint8_t)(record[0]+iso_test_sl(record+record[0],"target"));
+	memcpy(fixture.data+300U*OPTICAL_TEST_BLOCK,record,record[0]);
+	check(iso_load(&super,300U*OPTICAL_TEST_BLOCK,&node)==EIO&&!node,
+		"reject PX regular mode combined with Rock Ridge SL data");
+	iso_test_record(record,310,1,0,(const uint8_t*)"L",1);
+	iso_test_px(record,S_IFLNK|0777);
+	record[0]=(uint8_t)(record[0]+iso_test_sl(record+record[0],"target"));
+	memcpy(fixture.data+300U*OPTICAL_TEST_BLOCK,record,record[0]);
+	check(!iso_load(&super,300U*OPTICAL_TEST_BLOCK,&node)&&node&&
+		node->type==FILE_SYMLINK&&S_ISLNK(node->mode)&&!strcmp(node->link,"target"),
+		"load a Rock Ridge symlink with matching PX mode and SL data");
+	optical_node_put(node),node=NULL;
 out:
 	optical_node_put(node);
 	if(fixture.data)optical_fixture_destroy(&fixture);
