@@ -65,6 +65,22 @@ class OwnerProgressTest(unittest.TestCase):
         self.assertEqual(row['children']['native-commands.log'], {'pid': 124, 'returncode': None})
         self.assertEqual(row['qmp'], {'skipped': 'native command controller owns this monitor'})
 
+    def test_live_optical_prompt_keeps_exclusive_ownership_of_qmp(self):
+        self.children['boot-prompt.log'] = types.SimpleNamespace(pid=125, poll=lambda: None)
+        with patch.object(self.progress, 'observe_qmp', return_value={'status': 'running'}) as query:
+            self.assertTrue(self.progress.record('pre-ebs', 1800, self.children, force=True))
+            query.assert_not_called()
+        row, = self.rows()
+        self.assertEqual(row['children']['boot-prompt.log'], {'pid': 125, 'returncode': None})
+        self.assertEqual(row['qmp'], {'skipped': 'optical prompt controller owns this monitor'})
+
+    def test_exited_optical_prompt_releases_qmp_for_read_only_observation(self):
+        self.children['boot-prompt.log'] = types.SimpleNamespace(pid=125, poll=lambda: 0)
+        with patch.object(self.progress, 'observe_qmp', return_value={'status': 'running'}) as query:
+            self.assertTrue(self.progress.record('pre-ebs', 1800, self.children, force=True))
+            query.assert_called_once_with()
+        self.assertEqual(self.rows()[0]['qmp'], {'status': 'running'})
+
     def test_exited_native_console_releases_qmp_for_read_only_observation(self):
         self.children['native-commands.log'] = types.SimpleNamespace(pid=124, poll=lambda: 0)
         with patch.object(self.progress, 'observe_qmp', return_value={'status': 'running'}) as query:

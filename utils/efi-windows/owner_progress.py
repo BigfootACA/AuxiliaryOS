@@ -56,6 +56,8 @@ class OwnerProgress:
                 controller = state['children'].get('native-commands.log')
                 if controller and controller['returncode'] is None:
                     state['qmp'] = {'skipped': 'native command controller owns this monitor'}
+                elif (prompt := state['children'].get('boot-prompt.log')) and prompt['returncode'] is None:
+                    state['qmp'] = {'skipped': 'optical prompt controller owns this monitor'}
                 else:
                     state['qmp'] = self.observe_qmp()
             self.stream.write((json.dumps(state) + '\n').encode())
