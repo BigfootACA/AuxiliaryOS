@@ -24,6 +24,7 @@ void*memset(void*destination,int value,size_t size){
 
 efi_status efi_entry(efi_handle image,efi_system_table*system){
 	if(!image||!system||!system->boot_services||!system->con_stdout)return EFI_INVALID_PARAMETER;
+	system->con_stdout->output_string(system->con_stdout,L"EFI boot exit validation probe starting\r\n");
 	efi_boot_services*boot=system->boot_services;
 	if(boot->exit_boot_services(image,0)!=EFI_INVALID_PARAMETER)return EFI_DEVICE_ERROR;
 	if(boot->exit_boot_services(NULL,0)!=EFI_INVALID_PARAMETER)return EFI_DEVICE_ERROR;
@@ -43,18 +44,23 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	if(status!=EFI_INVALID_PARAMETER)return EFI_DEVICE_ERROR;
 	/* A new physical arena after preparation needs a new preservation plan. */
 	efi_address growth={0};
+	system->con_stdout->output_string(system->con_stdout,L"EFI probe: grow arena\r\n");
 	status=boot->alloc_pages(allocate_any_pages,efi_loader_data,EFI_EXIT_GROWTH_PAGES,&growth);
 	if(status!=EFI_SUCCESS)return status;
+	system->con_stdout->output_string(system->con_stdout,L"EFI probe: capture map\r\n");
 	size=capacity;
 	status=boot->get_mem_map(&size,map,&key,&stride,&version);
 	if(status!=EFI_SUCCESS)return status;
+	system->con_stdout->output_string(system->con_stdout,L"EFI probe: retry EBS\r\n");
 	if(boot->exit_boot_services(image,key)!=EFI_INVALID_PARAMETER)return EFI_DEVICE_ERROR;
+	system->con_stdout->output_string(system->con_stdout,L"EFI probe: free pages\r\n");
 	if(boot->free_pages(growth,EFI_EXIT_GROWTH_PAGES)!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
 	if(boot->exit_boot_services(image,0)!=EFI_INVALID_PARAMETER)return EFI_DEVICE_ERROR;
 	status=boot->free_pool(map);
 	if(status!=EFI_SUCCESS)return status;
 	/* Ordinary console/time polling after a failed boot exit must not evict
 	 * its dedicated diagnostic stages. These are actual guest SVC calls. */
+	system->con_stdout->output_string(system->con_stdout,L"EFI boot exit cancellation complete, service polling starting\r\n");
 	for(unsigned i=0;i<EFI_EXIT_TRACE_SERVICE_FLOOD;i++){
 		if(boot->stall(0)!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
 	}

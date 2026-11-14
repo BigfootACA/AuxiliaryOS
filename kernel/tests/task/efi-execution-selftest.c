@@ -14,6 +14,9 @@
 #include<kernel/time/timer.h>
 #include<kernel/task/handoff.h>
 #include"../../uefi/execution/service-trace.h"
+#include"../../uefi/execution/service-delay.h"
+#include<platform.h>
+#include<irqflags.h>
 
 static unsigned passed,failed;
 
@@ -57,6 +60,43 @@ static void execute_from_shell(void){
 	check(!task_join(child,&code)&&code==0,"the userspace shell directly executes native EFI applications");
 }
 
+static int stall_peer(void*context){
+	bool*stop=context;
+	while(!__atomic_load_n(stop,__ATOMIC_ACQUIRE))task_yield();
+	return 0;
+}
+
+static void zero_stall(efi_domain*domain){
+	task*owner=task_current();
+	int binding=-1,code=-1;
+	bool stop=false;
+	if(task_get_cpu_binding(owner,&binding)||task_bind_cpu(owner,0)){
+		check(false,"bind the zero Stall caller");
+		return;
+	}
+	task_yield();
+	task*peer=task_create_kernel_ex("efi-stall-peer",stall_peer,&stop,owner->priority,false);
+	if(!peer||task_bind_cpu(peer,0)||task_start(peer)){
+		check(false,"start a runnable peer on the zero Stall caller's CPU");
+		if(peer)task_free(peer);
+		(void)task_bind_cpu(owner,binding);
+		return;
+	}
+	/* Mask timer preemption so only an explicit yield can switch callers. */
+	uintn_t flags=arch_local_irq_save();
+	uint64_t switches=owner->switches;
+	bool success=true;
+	for(unsigned i=0;i<32;i++)success&=efi_service_stall(domain,owner,0)==EFI_SUCCESS;
+	uint64_t switched=owner->switches-switches;
+	arch_local_irq_restore(flags);
+	__atomic_store_n(&stop,true,__ATOMIC_RELEASE);
+	log_info("EFI zero Stall context switches: %llu",(unsigned long long)switched);
+	check(success,"zero Stall calls succeed with a runnable peer");
+	check(!switched,"zero Stall does not surrender a timeslice to a runnable peer");
+	check(!task_join(peer,&code)&&!code,"join the zero Stall peer");
+	check(!task_bind_cpu(owner,binding),"restore the zero Stall caller's CPU binding");
+}
+
 static int efi_execution_selftest(void){
 	efi_domain*domain,*replacement;
 	efi_domain_info before={0},after={0};
@@ -81,6 +121,7 @@ static int efi_execution_selftest(void){
 		"real timestamped boot-exit failure survives later EFI service polling without full tracing"
 	);
 #endif
+	zero_stall(domain);
 	execute("/efi/runtime.efi",0,EFI_SUCCESS);
 	execute("/efi/HelloWorld.efi",0,EFI_SUCCESS);
 	execute_from_shell();

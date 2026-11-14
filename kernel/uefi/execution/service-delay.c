@@ -12,10 +12,7 @@
 efi_status efi_service_stall(efi_domain*domain,task*owner,uint64_t microseconds){
 	if(!domain||!owner)return EFI_INVALID_PARAMETER;
 	if(!efi_event_live(domain)||signal_pending(owner))return EFI_ABORTED;
-	if(!microseconds){
-		task_yield();
-		return EFI_SUCCESS;
-	}
+	if(!microseconds)return EFI_SUCCESS;
 	uint64_t now=0,deadline=0,frequency=timer_read_freq();
 	if(!frequency||!efi_event_now(&now))return EFI_DEVICE_ERROR;
 	if(!efi_delay_deadline(now,microseconds,frequency,&deadline))return EFI_INVALID_PARAMETER;
