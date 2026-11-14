@@ -16,6 +16,7 @@ target-flags-user-libc-math.c.o += \
 	$(if $(filter 1,$(TOOLCHAIN_HALF_FLOAT_STUBS)),-DTOOLCHAIN_HALF_FLOAT_STUBS)
 target-user-libc-so += $(O)/user/libc/unistd.c.o
 target-user-libc-so += $(O)/user/libc/environment.c.o
+target-user-libc-so += $(O)/user/libc/pwd.c.o
 target-user-libc-so += $(O)/user/libc/random.c.o
 target-user-libc-so += $(O)/user/libc/pty.c.o
 target-user-libc-so += $(O)/user/libc/pthread.c.o

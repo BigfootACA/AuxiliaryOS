@@ -11,7 +11,12 @@
 #include<sys/window.h>
 
 #define MOUNT_MANAGER_FILESYSTEM_MAX 64U
+#define MOUNT_MANAGER_RAMDISK_MAX    4U
 #define MOUNT_MANAGER_SELECTED_NONE SIZE_MAX
+#define MOUNT_MANAGER_LOCK_DIR       "/run/mount-manager"
+#define MOUNT_MANAGER_LOCK_DIR_NAME  "mount-manager"
+#define MOUNT_MANAGER_LOCK_NAME      "ramdisk.lock"
+#define MOUNT_MANAGER_LOCK_PATH      MOUNT_MANAGER_LOCK_DIR "/" MOUNT_MANAGER_LOCK_NAME
 
 typedef struct mount_manager_model mount_manager_model;
 typedef struct mount_manager_ui mount_manager_ui;
@@ -37,6 +42,9 @@ struct mount_manager_ui{
 	size_t item_count;
 	size_t item_capacity;
 	size_t selected;
+	char initial_source[256];
+	bool mount_prefill;
+	bool ramdisk_prefill;
 	mount_manager_model model;
 };
 
@@ -52,6 +60,7 @@ extern int mount_manager_parse_options(
 extern int mount_manager_validate(
 	const char*source,const char*target,const char*type
 );
+extern bool mount_manager_target_path_valid(const char*target);
 extern int mount_manager_filesystems(
 	const char*path,char names[][MOUNT_MANAGER_FILESYSTEM_MAX],size_t capacity
 );
@@ -59,6 +68,16 @@ extern int mount_manager_mount(
 	const char*source,const char*target,const char*type,const char*options
 );
 extern int mount_manager_unmount(const char*target);
+extern bool mount_manager_size_valid(const char*size);
+extern bool mount_manager_size_allowed(const char*size,size_t total_memory);
+extern bool mount_manager_ramdisk_target_allowed(
+	const char*target,const struct toolbox_mount_info*entries,size_t count
+);
+extern bool mount_manager_ramdisk_slot_available(
+	const struct toolbox_mount_info*entries,size_t count
+);
+extern void(*mount_manager_ramdisk_test_hook)(const char*target,bool opened);
+extern int mount_manager_ramdisk(const char*target,const char*size);
 
 extern void mount_manager_ui_init(mount_manager_ui*ui);
 extern void mount_manager_ui_destroy(mount_manager_ui*ui);

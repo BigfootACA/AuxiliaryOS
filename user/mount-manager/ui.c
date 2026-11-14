@@ -116,6 +116,18 @@ static void mount_manager_set_dialog_error(mount_manager_ui*ui,const char*text){
 	if(ui->dialog_error)lv_label_set_text(ui->dialog_error,text);
 }
 
+static const char*mount_manager_ramdisk_error(int error){
+	switch(error){
+	case EFBIG:return _("Size exceeds half of the device memory");
+	case ENOSPC:return _("Too many RAM disks are already mounted");
+	case EACCES:return _("Target must be under /mnt, /media or your home");
+	case EBUSY:return _("Target is already a mount point");
+	case ELOOP:return _("Target path contains a symbolic link");
+	case ENOTDIR:return _("Target path is not a directory");
+	default:return strerror(error);
+	}
+}
+
 static void mount_manager_apply(lv_event_t*event){
 	mount_manager_ui*ui=lv_event_get_user_data(event);
 	const char*source=ui->source?lv_textarea_get_text(ui->source):NULL;
@@ -135,8 +147,9 @@ static void mount_manager_apply(lv_event_t*event){
 	mount_manager_set_status(ui,_("Mounted"));
 }
 
-static void mount_manager_mount_clicked(lv_event_t*event){
-	mount_manager_ui*ui=lv_event_get_user_data(event);
+static void mount_manager_mount_dialog(
+	mount_manager_ui*ui,const char*source
+){
 	char(*filesystems)[MOUNT_MANAGER_FILESYSTEM_MAX];
 	char*list;
 	lv_obj_t*field,*button,*label;
@@ -155,6 +168,7 @@ static void mount_manager_mount_clicked(lv_event_t*event){
 	ui->dialog=aux_m3_dialog(ui->screen,_("Add mount"),NULL);
 	field=aux_m3_text_field(ui->dialog,_("Device"),"/dev/…");
 	ui->source=aux_m3_text_field_input(field);
+	lv_textarea_set_text(ui->source,source?source:"");
 	field=aux_m3_text_field(ui->dialog,_("Target"),"/mnt");
 	ui->target=aux_m3_text_field_input(field);
 	lv_textarea_set_text(ui->target,"/mnt");
@@ -192,6 +206,12 @@ static void mount_manager_mount_clicked(lv_event_t*event){
 	lv_obj_add_event_cb(button,mount_manager_apply,LV_EVENT_CLICKED,ui);
 }
 
+static void mount_manager_mount_clicked(lv_event_t*event){
+	mount_manager_ui*ui=lv_event_get_user_data(event);
+	if(ui->dialog)return;
+	mount_manager_mount_dialog(ui,NULL);
+}
+
 static void mount_manager_unmount_apply(lv_event_t*event){
 	mount_manager_ui*ui=lv_event_get_user_data(event);
 	const struct toolbox_mount_info*entry=mount_manager_selected_entry(ui);
@@ -225,6 +245,38 @@ static void mount_manager_unmount_clicked(lv_event_t*event){
 	lv_obj_add_event_cb(button,mount_manager_cancel,LV_EVENT_CLICKED,ui);
 	button=aux_m3_dialog_action(ui->dialog,_("Unmount"));
 	lv_obj_add_event_cb(button,mount_manager_unmount_apply,LV_EVENT_CLICKED,ui);
+}
+
+static void mount_manager_ramdisk_apply(lv_event_t*event){
+	mount_manager_ui*ui=lv_event_get_user_data(event);
+	const char*target=ui->target?lv_textarea_get_text(ui->target):NULL;
+	const char*size=ui->options?lv_textarea_get_text(ui->options):NULL;
+	int error=mount_manager_ramdisk(target,size)<0?errno:0;
+	if(error){
+		mount_manager_set_dialog_error(ui,mount_manager_ramdisk_error(error));
+		return;
+	}
+	mount_manager_dialog_close(ui);
+	mount_manager_reload(ui);
+	mount_manager_set_status(ui,_("RAM disk created"));
+}
+
+static void mount_manager_ramdisk_dialog(mount_manager_ui*ui){
+	lv_obj_t*field,*button;
+	if(ui->dialog)return;
+	ui->dialog=aux_m3_dialog(ui->screen,_("RAM disk"),NULL);
+	field=aux_m3_text_field(ui->dialog,_("Size"),"16M");
+	ui->options=aux_m3_text_field_input(field);
+	lv_textarea_set_text(ui->options,"16M");
+	field=aux_m3_text_field(ui->dialog,_("Target"),"/mnt/ramdisk");
+	ui->target=aux_m3_text_field_input(field);
+	lv_textarea_set_text(ui->target,"/mnt/ramdisk");
+	ui->dialog_error=aux_m3_text(ui->dialog,AUX_M3_TEXT_BODY_SMALL,"");
+	lv_obj_set_style_text_color(ui->dialog_error,aux_m3_scheme_current()->error,0);
+	button=aux_m3_dialog_action(ui->dialog,_("Cancel"));
+	lv_obj_add_event_cb(button,mount_manager_cancel,LV_EVENT_CLICKED,ui);
+	button=aux_m3_dialog_action(ui->dialog,_("Create"));
+	lv_obj_add_event_cb(button,mount_manager_ramdisk_apply,LV_EVENT_CLICKED,ui);
 }
 
 void mount_manager_ui_init(mount_manager_ui*ui){
@@ -271,6 +323,8 @@ void mount_manager_ui_build(lv_obj_t*screen,void*opaque){
 	button=aux_m3_button(footer,AUX_M3_BUTTON_FILLED,_("Unmount"),NULL);
 	lv_obj_add_event_cb(button,mount_manager_unmount_clicked,LV_EVENT_CLICKED,ui);
 	mount_manager_reload(ui);
+	if(ui->ramdisk_prefill)mount_manager_ramdisk_dialog(ui);
+	else if(ui->mount_prefill)mount_manager_mount_dialog(ui,ui->initial_source);
 }
 
 int mount_manager_ui_event(const struct window_event*event,void*opaque){

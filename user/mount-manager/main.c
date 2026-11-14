@@ -20,9 +20,11 @@ static void mount_manager_cleanup(void*opaque){
 
 static void mount_manager_usage(const char*name){
 	printf(
-		"Usage: %s [OPTION]...\n"
+		"Usage: %s [OPTION]... [SOURCE]\n"
 		"List, mount and unmount filesystems.\n\n"
 		"  -d, --display=INDEX  use output INDEX (default: 0)\n"
+		"  -m, --mount=SOURCE   open the mount dialog for SOURCE\n"
+		"  -r, --ramdisk        open the RAM disk dialog\n"
 		"      --once           render once and exit\n"
 		"  -h, --help           display this help and exit\n",
 		name
@@ -46,6 +48,8 @@ int main(int argc,char**argv){
 	enum{MOUNT_MANAGER_OPT_ONCE=256};
 	static const struct option options[]={
 		{"display",required_argument,NULL,'d'},
+		{"mount",required_argument,NULL,'m'},
+		{"ramdisk",no_argument,NULL,'r'},
 		{"once",no_argument,NULL,MOUNT_MANAGER_OPT_ONCE},
 		{"help",no_argument,NULL,'h'},
 		{NULL,0,NULL,0},
@@ -61,19 +65,38 @@ int main(int argc,char**argv){
 	gui_window_caps caps;
 	shell_prefs prefs;
 	uint32_t dpi;
+	const char*source=NULL;
+	bool ramdisk=false;
 	int option,rc;
-	while((option=getopt_long(argc,argv,"d:h",options,NULL))!=-1)switch(option){
+	while((option=getopt_long(argc,argv,"d:m:rh",options,NULL))!=-1)switch(option){
 	case 'd':
 		if(mount_manager_parse_unsigned(
 			optarg,WINDOW_OUTPUT_INDEX_MAX,&host.output
 		)<0){mount_manager_usage(argv[0]);return 2;}
 		break;
+	case 'm':
+		if(source){mount_manager_usage(argv[0]);return 2;}
+		source=optarg;
+		break;
+	case 'r':ramdisk=true;break;
 	case MOUNT_MANAGER_OPT_ONCE:host.once=true;break;
 	case 'h':mount_manager_usage(argv[0]);return 0;
 	default:mount_manager_usage(argv[0]);return 2;
 	}
-	if(optind!=argc){mount_manager_usage(argv[0]);return 2;}
+	if(argc-optind>1){mount_manager_usage(argv[0]);return 2;}
+	if(optind<argc){
+		if(source){mount_manager_usage(argv[0]);return 2;}
+		source=argv[optind];
+	}
+	if(source&&!source[0]){mount_manager_usage(argv[0]);return 2;}
+	if(source&&ramdisk){mount_manager_usage(argv[0]);return 2;}
 	mount_manager_ui_init(&mount_manager_main);
+	if(ramdisk)mount_manager_main.ramdisk_prefill=true;
+	if(source){
+		strlcpy(mount_manager_main.initial_source,source,
+			sizeof(mount_manager_main.initial_source));
+		mount_manager_main.mount_prefill=true;
+	}
 	shell_prefs_init(&prefs);
 	(void)shell_prefs_load(&prefs,NULL);
 	host.dpi=prefs.dpi;
