@@ -147,6 +147,11 @@ static size_t iso_test_sl(uint8_t*data,const char*target){
 	return bytes;
 }
 
+static void iso_test_sl_component(uint8_t*data,uint8_t character){
+	data[0]='S',data[1]='L',data[2]=8,data[3]=1;
+	data[4]=0,data[5]=0,data[6]=1,data[7]=character;
+}
+
 static size_t iso_test_pn(uint8_t*data,uint32_t high,uint32_t low){
 	data[0]='P',data[1]='N',data[2]=20,data[3]=1;
 	optical_test_le32(data+4,high);
@@ -1150,6 +1155,20 @@ static void iso_rock_name_limits_suite(void){
 	}
 	check(iso_rock_parse(&super,(const iso_record*)record,result)==ENAMETOOLONG,
 		"reject an NM continuation that exceeds the public name capacity");
+	iso_test_record(record,310,0,0,(const uint8_t*)"X",1);
+	uint8_t*entry=record+record[0];
+	entry[0]='N',entry[1]='M',entry[2]=6,entry[3]=1,entry[4]=0,entry[5]='/';
+	record[0]=(uint8_t)(record[0]+6U);
+	memzero(result,sizeof(*result));
+	check(iso_rock_parse(&super,(const iso_record*)record,result)==EIO,
+		"reject a slash in a Rock Ridge NM name");
+	iso_test_record(record,310,0,0,(const uint8_t*)"X",1);
+	entry=record+record[0];
+	entry[0]='N',entry[1]='M',entry[2]=6,entry[3]=1,entry[4]=0,entry[5]=0;
+	record[0]=(uint8_t)(record[0]+6U);
+	memzero(result,sizeof(*result));
+	check(iso_rock_parse(&super,(const iso_record*)record,result)==EIO,
+		"reject an embedded NUL in a Rock Ridge NM name");
 	iso_test_record_ce(record,300,0,1260);
 	offset=0;
 	for(unsigned i=0;i<5U;i++){
@@ -1161,6 +1180,18 @@ static void iso_rock_name_limits_suite(void){
 	}
 	check(iso_rock_parse(&super,(const iso_record*)record,result)==ENAMETOOLONG,
 		"reject an SL continuation that exceeds the public path capacity");
+	iso_test_record(record,310,0,0,(const uint8_t*)"X",1);
+	iso_test_sl_component(record+record[0],'/');
+	record[0]=(uint8_t)(record[0]+8U);
+	memzero(result,sizeof(*result));
+	check(iso_rock_parse(&super,(const iso_record*)record,result)==EIO,
+		"reject a slash inside a Rock Ridge SL component");
+	iso_test_record(record,310,0,0,(const uint8_t*)"X",1);
+	iso_test_sl_component(record+record[0],0);
+	record[0]=(uint8_t)(record[0]+8U);
+	memzero(result,sizeof(*result));
+	check(iso_rock_parse(&super,(const iso_record*)record,result)==EIO,
+		"reject an embedded NUL in a Rock Ridge SL component");
 	iso_test_record(record,310,0,0,(const uint8_t*)"S",1);
 	record[0]=(uint8_t)(record[0]+7U);
 	uint8_t*sp=record+ISO_RECORD_HEADER+record[32]+!(record[32]&1U);
