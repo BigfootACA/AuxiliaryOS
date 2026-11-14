@@ -12,6 +12,7 @@ include $(TOPDIR)/kernel/ns/Makefile
 include $(TOPDIR)/kernel/ipc/Makefile
 include $(TOPDIR)/kernel/exec/Makefile
 include $(TOPDIR)/kernel/mm/Makefile
+include $(TOPDIR)/kernel/media/Makefile
 include $(TOPDIR)/kernel/virt/Makefile
 include $(TOPDIR)/kernel/tests/Makefile
 include $(TOPDIR)/kernel/uefi/Makefile
