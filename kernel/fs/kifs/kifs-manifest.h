@@ -11,7 +11,7 @@
 #define KIFS_MASKED_FILE(id,path,dir,file,mode) KIFS_FILE(id,path,dir,file,mode)
 #define KIFS_CAP_FILE(id,path,dir,file,mode,permitted,inheritable,effective) KIFS_FILE(id,path,dir,file,mode)
 #define KIFS_LINK(path,target) path "\tL\t" target "\t0777\n"
-#define KIFS_TEXT(id,path,text)
+#define KIFS_TEXT(id, path, text) path "\tT\t\t0444\n"
 #include"contents.h"
 #ifdef KIFS_TEST_CONTENTS
 #include"contents-test.h"

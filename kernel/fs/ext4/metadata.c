@@ -76,7 +76,7 @@ static int ext_scan_xattrs(const uint8_t*raw,size_t size,size_t first,
 	return result;
 }
 
-static int ext_security_xattr(file*fo,unsigned index,const char*name,void*value,size_t size,
+static int ext_security_xattr_locked(file*fo,unsigned index,const char*name,void*value,size_t size,
 		size_t*len){
 	ext_node*node=ext_file_node(fo);
 	ext_super*sb=ext_file_super(fo);
@@ -86,7 +86,6 @@ static int ext_security_xattr(file*fo,unsigned index,const char*name,void*value,
 	int r=ENODATA,one;
 	if(!node||!sb||!len)return EINVAL;
 	*len=0;
-	mutex_lock(&sb->lock);
 	raw=malloc(sb->inode_size);
 	if(!raw){r=ENOMEM;goto out;}
 	r=ext_inode_location(sb,node->ino,&offset,NULL,NULL);
@@ -145,6 +144,19 @@ static int ext_security_xattr(file*fo,unsigned index,const char*name,void*value,
 	if(!name&&r==ENODATA)r=0;
 out:
 	free(raw);
+	return r;
+}
+
+static int ext_security_xattr(file *fo, unsigned index, const char *name, void *value, size_t size,
+			      size_t *len)
+{
+	ext_super *sb = ext_file_super(fo);
+	int r;
+
+	if (!sb)
+		return EINVAL;
+	mutex_lock(&sb->lock);
+	r = ext_security_xattr_locked(fo, index, name, value, size, len);
 	mutex_unlock(&sb->lock);
 	return r;
 }
@@ -158,21 +170,36 @@ int ext_file_listxattr(file*fo,char*list,size_t size,size_t*len){
 	return ext_security_xattr(fo,6,NULL,list,size,len);
 }
 
-static int ext_read_acl(file*fo,unsigned index,perm_acl**acl){
+static int ext_read_acl_locked(file *fo, unsigned index, perm_acl **acl)
+{
 	uint8_t*data;
 	size_t length=0,actual=0;
 	int r;
 	*acl=NULL;
-	r=ext_security_xattr(fo,index,"",NULL,0,&length);
+	r = ext_security_xattr_locked(fo, index, "", NULL, 0, &length);
 	if(r==ENODATA)return 0;
 	if(r)return r;
 	if(!length||length>XATTR_SIZE_MAX)return EIO;
 	if(!(data=malloc(length)))return ENOMEM;
-	r=ext_security_xattr(fo,index,"",data,length,&actual);
+	r = ext_security_xattr_locked(fo, index, "", data, length, &actual);
 	if(!r&&actual!=length)r=EIO;
 	if(!r)r=fs_disk_acl_parse(data,length,acl);
 	free(data);
 	return r==EINVAL||r==E2BIG?EIO:r;
+}
+
+static int ext_acl_mode_check_locked(file *fo, mode_t mode)
+{
+	ext_node *node = ext_file_node(fo);
+	perm_acl *acl = NULL;
+	int r;
+	if (!((node->mode ^ mode) & 0777))
+		return 0;
+	r = ext_read_acl_locked(fo, 2, &acl);
+	if (!r && acl)
+		r = EOPNOTSUPP;
+	perm_acl_put(acl);
+	return r;
 }
 
 int ext_file_get_perm(file*fo,file_perm*perm){
@@ -196,19 +223,27 @@ int ext_file_get_perm(file*fo,file_perm*perm){
 		}
 		perm->mode=node->mode&07777;
 	}
-	mutex_unlock(&sb->lock);
-	free(raw);
-	if(!r)r=ext_read_acl(fo,2,&perm->acl);
+	if (!r)
+		r = ext_read_acl_locked(fo, 2, &perm->acl);
 	if(!r&&perm->acl&&perm_acl_mode(perm->acl)!=(perm->mode&0777)){
 		perm_acl_put(perm->acl);
 		perm->acl=NULL;
 		r=EIO;
 	}
+	mutex_unlock(&sb->lock);
+	free(raw);
 	return r;
 }
 
 int ext_file_get_default_acl(file*fo,perm_acl**acl){
-	return ext_read_acl(fo,3,acl);
+	ext_super *sb = ext_file_super(fo);
+	int r;
+	if (!sb || !acl)
+		return EINVAL;
+	mutex_lock(&sb->lock);
+	r = ext_read_acl_locked(fo, 3, acl);
+	mutex_unlock(&sb->lock);
+	return r;
 }
 
 int ext_file_set_perm(file*fo,unsigned what,const file_perm*perm){
@@ -226,6 +261,11 @@ int ext_file_set_perm(file*fo,unsigned what,const file_perm*perm){
 	r=ext_inode_location(sb,node->ino,&offset,NULL,NULL);
 	if(!r)r=ext_raw_read(sb,offset,raw,sb->inode_size);
 	if(r)goto out;
+	if (what & FILE_PERM_MODE) {
+		r = ext_acl_mode_check_locked(fo, perm->mode);
+		if (r)
+			goto out;
+	}
 	if(ext_get_le32(sb->raw_super+72)&&
 		(((what&FILE_PERM_OWNER)&&perm->uid>UINT16_MAX)||
 		 ((what&FILE_PERM_GROUP)&&perm->gid>UINT16_MAX))){r=EOVERFLOW;goto out;}
@@ -516,6 +556,20 @@ out:
 	return r;
 }
 
+static mode_t ext_metadata_mode(ext_node *node, const file_metadata *metadata)
+{
+	mode_t mode = node->mode;
+	if (metadata->fields & FILE_METADATA_MODE)
+		mode = (mode & S_IFMT) | (metadata->mode & 07777);
+	if (metadata->fields & FILE_METADATA_ATTRIBUTES) {
+		if (metadata->attributes & FILE_ATTRIBUTE_READ_ONLY)
+			mode &= ~0222;
+		else if (!(mode & 0222))
+			mode |= S_IWUSR;
+	}
+	return mode;
+}
+
 int ext_file_check_metadata(file*fo,const file_metadata*metadata){
 	ext_node*node=ext_file_node(fo);
 	ext_super*sb=ext_file_super(fo);
@@ -526,6 +580,8 @@ int ext_file_check_metadata(file*fo,const file_metadata*metadata){
 	mutex_lock(&sb->lock);
 	if(!(r=inode_snapshot(node,&raw,&offset))){
 		r=check_request(sb,raw,metadata);
+		if (!r)
+			r = ext_acl_mode_check_locked(fo, ext_metadata_mode(node, metadata));
 		free(raw);
 	}
 	mutex_unlock(&sb->lock);
@@ -544,12 +600,10 @@ int ext_file_set_metadata(file*fo,const file_metadata*metadata){
 	mutex_lock(&sb->lock);
 	if((r=inode_snapshot(node,&raw,&offset)))goto out;
 	if((r=check_request(sb,raw,metadata)))goto free_raw;
-	mode=node->mode;
-	if(metadata->fields&FILE_METADATA_MODE)mode=(mode&S_IFMT)|(metadata->mode&07777);
-	if(metadata->fields&FILE_METADATA_ATTRIBUTES){
-		if(metadata->attributes&FILE_ATTRIBUTE_READ_ONLY)mode&=~0222;
-		else if(!(mode&0222))mode|=S_IWUSR;
-	}
+	mode = ext_metadata_mode(node, metadata);
+	r = ext_acl_mode_check_locked(fo, mode);
+	if (r)
+		goto free_raw;
 	ext_put_le16(raw,(uint16_t)mode);
 	if(metadata->fields&FILE_METADATA_ACCESS)
 		encode_time(sb,raw,EXT_INODE_ATIME,EXT_INODE_ATIME_EXTRA,metadata->times.access,metadata->times.access_nsec);

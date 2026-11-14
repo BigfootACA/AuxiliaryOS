@@ -482,12 +482,38 @@ static __attribute__((noinline)) void ext_xattr_suite(file*fo){
 	check(!ext_raw_write(sb,offset,raw,sizeof(raw))&&
 		ext_file_getxattr(fo,"security.auxlabel",value,sizeof(value),&length)==EIO,
 		"reject an overlapping value in a later ext xattr");
+	memcpy(raw, saved, sizeof(raw));
+	ext_put_le32(raw + 160, EXT_XATTR_MAGIC);
+	memzero(raw + 164, 92);
+	raw[165] = 2;
+	ext_put_le16(raw + 166, 76);
+	ext_put_le32(raw + 172, 16);
+	ext_put_le32(raw + 240, 1);
+	ext_put_le16(raw + 244, ACL_USER_OBJ);
+	ext_put_le16(raw + 246, (node->mode >> 6) & 7);
+	ext_put_le16(raw + 248, ACL_GROUP_OBJ);
+	ext_put_le16(raw + 250, (node->mode >> 3) & 7);
+	ext_put_le16(raw + 252, ACL_OTHER);
+	ext_put_le16(raw + 254, node->mode & 7);
+	if (check(!ext_raw_write(sb, offset, raw, sizeof(raw)),
+		  "write ext access ACL fixture")) {
+		file_metadata metadata = {.fields = FILE_METADATA_MODE, .mode = 0600};
+		uint16_t original_mode = node->mode;
+		int preflight = ext_file_check_metadata(fo, &metadata);
+		int result = ext_file_set_metadata(fo, &metadata);
+
+		check(preflight == EOPNOTSUPP && result == EOPNOTSUPP,
+		      "metadata mode changes cannot desynchronize an ext ACL");
+		node->mode = original_mode;
+		fo->mode = original_mode & 07777;
+	}
 	check(!ext_raw_write(sb,offset,saved,sizeof(saved)),"restore ext xattr test inode");
 }
 
 static __attribute__((noinline)) int ext_suite(unsigned inode_size,unsigned fail_after){
 	fat_test_disk*disk=fixture_alloc(sizeof(*disk),&fail_after);
 	fat_test_mount*mount=fixture_alloc(sizeof(*mount),&fail_after);
+
 	file*fo=NULL;
 	file_metadata*expected=fixture_alloc(sizeof(*expected),&fail_after);
 	file_metadata*actual=fixture_alloc(sizeof(*actual),&fail_after);

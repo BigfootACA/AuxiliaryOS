@@ -7622,11 +7622,14 @@ static void test_ext_filesystems(void){
 security_xattr_done:
 		if(index==2){
 			uint8_t acl[sizeof(struct posix_acl_xattr_header)+5*sizeof(struct posix_acl_xattr_entry)]={0};
+			uint8_t acl_after[sizeof(acl)]={0};
 			struct posix_acl_xattr_header header;
 			struct posix_acl_xattr_entry named;
-			ssize_t acl_len;
+			struct stat acl_before={0};
+			ssize_t acl_len,acl_after_len;
+			mode_t original_mode;
 			snprintf(from,sizeof(from),"%s/acl.txt",target);
-			check(stat(from,&st)==0&&st.st_uid==1000&&st.st_gid==1001,
+			check(stat(from,&acl_before)==0&&acl_before.st_uid==1000&&acl_before.st_gid==1001,
 				"report ext4 inode owner and group");
 			acl_len=getxattr(from,XATTR_NAME_POSIX_ACL_ACCESS,acl,sizeof(acl));
 			memcpy(&header,acl,sizeof(header));
@@ -7636,6 +7639,14 @@ security_xattr_done:
 				"read the ext4 disk access ACL in syscall format");
 			check(disk_acl_read_as(from,1002,true)&&disk_acl_read_as(from,1003,false),
 				"enforce the ext4 named-user ACL on file open");
+			original_mode=acl_before.st_mode;
+			errno=0;
+			int chmod_result=chmod(from,0600);
+			int chmod_error=errno;
+			acl_after_len=getxattr(from,XATTR_NAME_POSIX_ACL_ACCESS,acl_after,sizeof(acl_after));
+			check(chmod_result<0&&chmod_error==EOPNOTSUPP&&stat(from,&st)==0&&st.st_mode==original_mode&&
+				acl_len==(ssize_t)sizeof(acl)&&acl_after_len==acl_len&&!memcmp(acl,acl_after,sizeof(acl)),
+				"ext chmod rejects access ACL changes without modifying mode or ACL");
 		}
 
 		check(symlink("fixture.txt",link)==0,"create an ext symbolic link");

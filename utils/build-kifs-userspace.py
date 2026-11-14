@@ -70,7 +70,7 @@ def main():
                 path.unlink()
             path.mkdir(parents=True, exist_ok=True)
     for number, name, kind, source, mode_text, path, parts in entries:
-        if kind == "D":
+        if kind in ("D", "T"):
             continue
         path.parent.mkdir(parents=True, exist_ok=True)
         if kind == "F":
