@@ -9,6 +9,7 @@
  */
 
 #define TAG "mm-fdt"
+#include<assert.h>
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>
@@ -17,6 +18,7 @@
 #include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
 #include<kernel/mm/memory.h>
+#include<kernel/mm/boot-memory.h>
 #include<kernel/mm/hotplug.h>
 #include<kernel/core/sections.h>
 
@@ -271,10 +273,22 @@ static void mm_fdt_add_reserved_mem(fdt fdt){
 	mm_fdt_add_reserved_region(fdt);
 }
 
+static bool mm_fdt_firmware_memory(void){
+	FOREACH_INITDATA(INITDATA_MM_BOOT_MEMORY_SOURCE,item){
+		const mm_boot_memory_source*source=item.data->value;
+		if(!source||!source->scan)continue;
+		int error=source->scan();
+		if(error==ENOENT)continue;
+		PANIC_IF(error,"firmware RAM source %s failed: %s",source->name,strerror(error));
+		return true;
+	}
+	return false;
+}
+
 void mm_scan_memory_fdt(void){
 	if(unlikely(!fdt_address))return;
 	if(unlikely(fdt_check_header(fdt_address)!=0))return;
-	mm_fdt_add_avail_mem(fdt_address);
+	if(!mm_fdt_firmware_memory())mm_fdt_add_avail_mem(fdt_address);
 	mm_fdt_add_reserved_mem(fdt_address);
 }
 
