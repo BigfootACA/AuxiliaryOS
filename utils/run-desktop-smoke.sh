@@ -142,7 +142,7 @@ grep -aq 'desktop smoke calculator once passed' "$LOG"||
 	fail "calculator --once did not pass"
 grep -aq 'desktop smoke assistive once passed' "$LOG"||
 	fail "assistive --once did not pass"
-for app in abootimg acpi boot-linux clipboard pointer-test;do
+for app in abootimg acpi boot-linux uefi-dxe-load clipboard pointer-test;do
 	grep -aq "desktop smoke $app once passed" "$LOG"||
 		fail "$app --once did not pass"
 done

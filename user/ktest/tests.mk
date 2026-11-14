@@ -439,6 +439,14 @@ $(O)/user/ktests/boot-linux-selftest.o:  $(O)/user/ktests/obj/user/boot-linux/te
 ktests-aggregates += $(O)/user/ktests/boot-linux-selftest.o
 ktests-libs += $(boot-fdt-user-libs)
 
+$(O)/user/ktests/uefi-dxe-load-selftest.o:  $(O)/user/ktests/obj/user/uefi-dxe-load/tests/selftest.c.o $(O)/user/ktests/obj/user/uefi-dxe-load/tests/ui-selftest.c.o $(O)/user/ktests/obj/user/uefi-dxe-load/tests/ui.c.o $(O)/user/ktests/obj/user/gui/tests/window-fake.c.o $(O)/user/ktests/obj/user/uefi-dxe-load/dxe.c.o $(O)/user/ktests/obj/user/efi/client.c.o
+	@mkdir -p $(@D)
+	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
+	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
+	@$(call objcopy-applet,uefi_dxe_load_selftest_main)
+ktests-aggregates += $(O)/user/ktests/uefi-dxe-load-selftest.o
+ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
+
 $(O)/user/ktests/clipboard-selftest.o:  $(O)/user/ktests/obj/user/clipboard/tests/selftest.c.o $(O)/user/ktests/obj/user/clipboard/model.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"

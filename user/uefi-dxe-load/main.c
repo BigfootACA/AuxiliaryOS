@@ -1,0 +1,106 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"uefi-dxe-load-private.h"
+#include"../app-title.h"
+#include<gui/i18n.h>
+#include<gui/desktop-entry.h>
+#include<gui/lvgl-app-host.h>
+#include<gui/shell-prefs.h>
+#include<errno.h>
+#include<getopt.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+
+#define UEFI_DXE_WINDOW_WIDTH 760U
+#define UEFI_DXE_WINDOW_HEIGHT 600U
+
+static uefi_dxe_ui uefi_dxe_main;
+
+static void uefi_dxe_cleanup(void*opaque){
+	uefi_dxe_ui_destroy(opaque);
+}
+
+static void uefi_dxe_usage(const char*name){
+	printf(
+		"Usage: %s [OPTION]... [FILE]\n"
+		"Load UEFI drivers (DXE) into an EFI runtime and unload them.\n\n"
+		"  -d, --display=INDEX  use output INDEX (default: 0)\n"
+		"      --once           render once and exit\n"
+		"  -h, --help           display this help and exit\n",
+		name
+	);
+}
+
+static int uefi_dxe_parse_unsigned(const char*text,unsigned maximum,unsigned*result){
+	char*end;
+	unsigned long value;
+	if(!text||!text[0]||text[0]=='-')return -1;
+	errno=0;
+	value=strtoul(text,&end,10);
+	if(errno||end==text||*end||value>maximum)return -1;
+	*result=(unsigned)value;
+	return 0;
+}
+
+int main(int argc,char**argv){
+	enum{UEFI_DXE_OPT_ONCE=256};
+	static const struct option options[]={
+		{"display",required_argument,NULL,'d'},
+		{"once",no_argument,NULL,UEFI_DXE_OPT_ONCE},
+		{"help",no_argument,NULL,'h'},
+		{NULL,0,NULL,0},
+	};
+	user_app_title desktop_title={0};
+	struct aux_lv_app_host host={
+		.domain="uefi-dxe-load",
+		.build=uefi_dxe_ui_build,
+		.event=uefi_dxe_ui_event,
+		.cleanup=uefi_dxe_cleanup,
+		.opaque=&uefi_dxe_main,
+	};
+	gui_window_caps caps;
+	shell_prefs prefs;
+	uint32_t dpi;
+	int option,rc;
+	while((option=getopt_long(argc,argv,"d:h",options,NULL))!=-1)switch(option){
+	case 'd':
+		if(uefi_dxe_parse_unsigned(
+			optarg,WINDOW_OUTPUT_INDEX_MAX,&host.output
+		)<0){uefi_dxe_usage(argv[0]);return 2;}
+		break;
+	case UEFI_DXE_OPT_ONCE:host.once=true;break;
+	case 'h':uefi_dxe_usage(argv[0]);return 0;
+	default:uefi_dxe_usage(argv[0]);return 2;
+	}
+	if(optind+1<argc){uefi_dxe_usage(argv[0]);return 2;}
+	shell_prefs_init(&prefs);
+	(void)shell_prefs_load(&prefs,NULL);
+	gui_i18n_init_from_prefs(&prefs);
+	if(user_app_title_load(&desktop_title,
+		"/usr/share/auxiliaryos/apps/uefi-dxe-load.desktop",
+		gui_i18n_get_locale())<0)return 1;
+	uefi_dxe_ui_init(&uefi_dxe_main);
+	if(optind<argc){
+		if(strlen(argv[optind])>=sizeof(uefi_dxe_main.initial_path)){
+			uefi_dxe_usage(argv[0]);
+			user_app_title_free(&desktop_title);
+			return 2;
+		}
+		strcpy(uefi_dxe_main.initial_path,argv[optind]);
+	}
+	host.title=uefi_dxe_main.title=desktop_title.text;
+	host.dpi=prefs.dpi;
+	dpi=aux_lv_app_output_dpi(host.output,host.dpi,&caps);
+	host.width=shell_prefs_scale(UEFI_DXE_WINDOW_WIDTH,dpi);
+	host.height=shell_prefs_scale(UEFI_DXE_WINDOW_HEIGHT,dpi);
+	if(caps.width&&host.width>caps.width)host.width=caps.width;
+	if(caps.height&&host.height>caps.height)host.height=caps.height;
+	host.x=caps.width?(int64_t)(caps.width-host.width)/2:0;
+	host.y=caps.height?(int64_t)(caps.height-host.height)/2:0;
+	rc=aux_lv_app_run(&host);
+	if(rc<0)fprintf(stderr,"uefi-dxe-load: %s\n",strerror(errno));
+	uefi_dxe_ui_destroy(&uefi_dxe_main);
+	user_app_title_free(&desktop_title);
+	return rc<0?1:rc;
+}

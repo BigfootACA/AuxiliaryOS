@@ -114,6 +114,7 @@ int text_editor_selftest_main(int argc,char**argv);
 int touch_test_main(int argc,char**argv);
 int touch_test_benchmark_main(int argc,char**argv);
 int touch_test_selftest_main(int argc,char**argv);
+int uefi_dxe_load_selftest_main(int argc,char**argv);
 int wifi_test_main(int argc,char**argv);
 int window_manager_selftest_main(int argc,char**argv);
 int xml_demo_main(int argc,char**argv);
@@ -236,6 +237,7 @@ static const multicall_applet applets[]={
 	{"touch-test",touch_test_main},
 	{"touch-test-benchmark",touch_test_benchmark_main},
 	{"touch-test-selftest",touch_test_selftest_main},
+	{"uefi-dxe-load-selftest",uefi_dxe_load_selftest_main},
 	{"wifi-test",wifi_test_main},
 	{"window-manager-selftest",window_manager_selftest_main},
 	{"xml-demo",xml_demo_main},

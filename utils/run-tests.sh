@@ -140,6 +140,7 @@ VALID_GROUPS="$VALID_GROUPS tombstone"
 VALID_GROUPS="$VALID_GROUPS efi-net efi-nv efi-el1 bluetooth netdevice nettools image"
 VALID_GROUPS="$VALID_GROUPS efi-grub"
 VALID_GROUPS="$VALID_GROUPS desktop-shell-backoff"
+VALID_GROUPS="$VALID_GROUPS dxe-load"
 VALID_GROUPS="$VALID_GROUPS media"
 VALID_GROUPS="$VALID_GROUPS wallpaper"
 VALID_GROUPS="$VALID_GROUPS crypto"
@@ -729,6 +730,7 @@ EXT_DISK="$LOGDIR/ext-regression.img"
 DRIVER_INITRAMFS="$BUILD_DIR/driver-initramfs.cpio"
 NET_INITRAMFS="$LOGDIR/net-initramfs.cpio"
 NET_PROBE="$BUILD_DIR/utils/efi-fixtures/net-probe.efi"
+DXE_INITRAMFS="$LOGDIR/dxe-initramfs.cpio"
 ROFS_DISK="$LOGDIR/rofs-regression.img"
 	UFS_LU0_DISK="$LOGDIR/ufs-lu0.img"
 	UFS_LU1_DISK="$LOGDIR/ufs-lu1.img"
@@ -965,6 +967,7 @@ run_case(){
 	esac
 	[ "$initrd" = yes ]&&extra="-initrd $BUILD_DIR/test-initramfs.cpio"
 	[ "$initrd" = concat ]&&extra="-initrd $BUILD_DIR/test-initramfs-concat.cpio"
+	[ "$initrd" = dxe ]&&extra="-initrd $DXE_INITRAMFS"
 	case "$args" in
 		*driver_selftest=all*)extra="-initrd $DRIVER_INITRAMFS";;
 	esac
@@ -1662,6 +1665,31 @@ if group_selected efi-net;then
 	printf '%s %s\n' "$NET_UDP_PORT" "$NET_TCP_PORT" >"$LOGDIR/net-root/efi/net-ports"
 	cp "$BUILD_DIR/test-initramfs.cpio" "$NET_INITRAMFS"
 	(cd "$LOGDIR/net-root"&&find . -mindepth 1|sort|cpio --create --quiet --format=newc) >>"$NET_INITRAMFS"
+fi
+
+# The DXE load applet loads and unloads images through the live EFI service,
+# so it boots an initramfs that carries the fixtures it names.
+if group_selected dxe-load;then
+	if [ "${PREBUILT_TEST_IMAGES:-0}" != 1 ]&&
+		! make O="$BUILD_DIR" ARCH=arm64 -j"$BUILD_JOBS" TEST_FIXTURES=1 \
+			"$BUILD_DIR/utils/efi-fixtures/error.efi" \
+			"$BUILD_DIR/utils/efi-fixtures/args.efi" \
+			"$BUILD_DIR/utils/efi-fixtures/hold.efi" \
+			>"$LOGDIR/dxe-fixtures-build.log" 2>&1;then
+		echo 'FAIL: build EFI DXE load fixtures'
+		tail -30 "$LOGDIR/dxe-fixtures-build.log"
+		exit 1
+	fi
+	mkdir -p "$LOGDIR/dxe-root/efi"
+	for fixture in error args hold;do
+		[ -s "$BUILD_DIR/utils/efi-fixtures/$fixture.efi" ]||{
+			echo "FAIL: missing EFI DXE load fixture $fixture.efi";exit 1; }
+		cp "$BUILD_DIR/utils/efi-fixtures/$fixture.efi" \
+			"$LOGDIR/dxe-root/efi/$fixture.efi"
+		chmod 755 "$LOGDIR/dxe-root/efi/$fixture.efi"
+	done
+	cp "$BUILD_DIR/test-initramfs.cpio" "$DXE_INITRAMFS"
+	(cd "$LOGDIR/dxe-root"&&find . -mindepth 1|sort|cpio --create --quiet --format=newc) >>"$DXE_INITRAMFS"
 fi
 
 # The complete userspace boot gets a partitioned ext2/ext3/ext4 disk. Create
@@ -3045,6 +3073,12 @@ run_case "boot-linux" 1 yes \
 expect_in "boot-linux" "$LOGDIR/boot-linux.log" \
 	'boot-linux selftest: all checks passed' \
 	'device tree loading, validation and preparation checks pass'
+
+run_case "dxe-load" 1 dxe \
+	"loglevel=6 rdinit=/bin/uefi-dxe-load-selftest poweroff_after_test"
+expect_in "dxe-load" "$LOGDIR/dxe-load.log" \
+	'UEFI DXE load self test done: [1-9][0-9]* passed, 0 failed' \
+	'DXE loading, unloading and error reporting pass against the live service'
 
 # Preserve the combined behaviour log used by every existing assertion.
 # profile-times.tsv retains the two guests' separate wall times.

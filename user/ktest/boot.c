@@ -384,6 +384,8 @@ static char*const desktop_smoke_argv[]={
 	"echo 'desktop smoke clipboard once passed'; "
 	"/bin/pointer-test --display 0 --once || exit 84; "
 	"echo 'desktop smoke pointer-test once passed'; "
+	"/bin/uefi-dxe-load --display 0 --once || exit 90; "
+	"echo 'desktop smoke uefi-dxe-load once passed'; "
 	"logger -t desktop-smoke 'system log viewer test' || exit 79; "
 	"sleep 0.1; logctl -t desktop-smoke | grep -F 'system log viewer test' >/dev/null || exit 79; "
 	"log-viewer --once || exit 79; "

@@ -1,0 +1,303 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"uefi-dxe-load.h"
+#include<efi/efi_status.h>
+#include<errno.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+
+static void set_error(char*error,size_t length,const char*text){
+	if(!error||!length)return;
+	snprintf(error,length,"%s",text);
+}
+
+static void set_error_errno(char*error,size_t length,const char*text,int saved){
+	if(error&&length)snprintf(error,length,"%s: %s",text,strerror(saved));
+}
+
+void uefi_dxe_config_init(uefi_dxe_config*config){
+	if(!config)return;
+	memset(config,0,sizeof(*config));
+	config->runtime=UEFI_DXE_DEFAULT_RUNTIME;
+}
+
+int uefi_dxe_set_path(
+	uefi_dxe_config*config,const char*path,char*error,size_t length
+){
+	size_t count;
+	if(!config||!path){
+		errno=EINVAL;
+		set_error(error,length,"No configuration or file name");
+		return -1;
+	}
+	if(!path[0]){
+		errno=EINVAL;
+		set_error(error,length,"Enter a DXE file to load");
+		return -1;
+	}
+	count=strnlen(path,sizeof(config->path));
+	if(count>=sizeof(config->path)){
+		errno=ENAMETOOLONG;
+		set_error(error,length,"The file path is too long");
+		return -1;
+	}
+	memcpy(config->path,path,count+1U);
+	return 0;
+}
+
+int uefi_dxe_set_runtime(
+	uefi_dxe_config*config,uint64_t id,uint64_t generation,
+	char*error,size_t length
+){
+	if(!config){
+		errno=EINVAL;
+		set_error(error,length,"No configuration");
+		return -1;
+	}
+	if(!id){
+		errno=EINVAL;
+		set_error(error,length,"Choose a runtime to load into");
+		return -1;
+	}
+	config->runtime=id;
+	config->generation=generation;
+	return 0;
+}
+
+int uefi_dxe_add_argument(
+	uefi_dxe_config*config,const char*argument,char*error,size_t length
+){
+	size_t count;
+	if(!config||!argument){
+		errno=EINVAL;
+		set_error(error,length,"No configuration or argument");
+		return -1;
+	}
+	count=strlen(argument)+1U;
+	if(count>sizeof(config->arguments)-config->arguments_size){
+		errno=E2BIG;
+		set_error(error,length,"The load options are too large");
+		return -1;
+	}
+	memcpy(config->arguments+config->arguments_size,argument,count);
+	config->arguments_size+=(uint32_t)count;
+	return 0;
+}
+
+int uefi_dxe_validate(const uefi_dxe_config*config,char*error,size_t length){
+	if(!config){
+		errno=EINVAL;
+		set_error(error,length,"No configuration");
+		return -1;
+	}
+	if(!config->path[0]){
+		errno=EINVAL;
+		set_error(error,length,"Enter a DXE file to load");
+		return -1;
+	}
+	if(strnlen(config->path,sizeof(config->path))>=sizeof(config->path)){
+		errno=ENAMETOOLONG;
+		set_error(error,length,"The file path is not terminated");
+		return -1;
+	}
+	if(!config->runtime){
+		errno=EINVAL;
+		set_error(error,length,"Choose a runtime to load into");
+		return -1;
+	}
+	if(config->arguments_size>sizeof(config->arguments)){
+		errno=EINVAL;
+		set_error(error,length,"The load options are malformed");
+		return -1;
+	}
+	return 0;
+}
+
+struct uefi_dxe_status_name{
+	uint64_t status;
+	const char*name;
+};
+
+static const struct uefi_dxe_status_name status_names[]={
+	{EFI_SUCCESS,"SUCCESS"},
+	{EFI_LOAD_ERROR,"LOAD_ERROR"},
+	{EFI_INVALID_PARAMETER,"INVALID_PARAMETER"},
+	{EFI_UNSUPPORTED,"UNSUPPORTED"},
+	{EFI_BAD_BUFFER_SIZE,"BAD_BUFFER_SIZE"},
+	{EFI_BUFFER_TOO_SMALL,"BUFFER_TOO_SMALL"},
+	{EFI_NOT_READY,"NOT_READY"},
+	{EFI_DEVICE_ERROR,"DEVICE_ERROR"},
+	{EFI_WRITE_PROTECTED,"WRITE_PROTECTED"},
+	{EFI_OUT_OF_RESOURCES,"OUT_OF_RESOURCES"},
+	{EFI_VOLUME_CORRUPTED,"VOLUME_CORRUPTED"},
+	{EFI_VOLUME_FULL,"VOLUME_FULL"},
+	{EFI_NO_MEDIA,"NO_MEDIA"},
+	{EFI_MEDIA_CHANGED,"MEDIA_CHANGED"},
+	{EFI_NOT_FOUND,"NOT_FOUND"},
+	{EFI_ACCESS_DENIED,"ACCESS_DENIED"},
+	{EFI_NO_RESPONSE,"NO_RESPONSE"},
+	{EFI_NO_MAPPING,"NO_MAPPING"},
+	{EFI_TIMEOUT,"TIMEOUT"},
+	{EFI_NOT_STARTED,"NOT_STARTED"},
+	{EFI_ALREADY_STARTED,"ALREADY_STARTED"},
+	{EFI_ABORTED,"ABORTED"},
+	{EFI_ICMP_ERROR,"ICMP_ERROR"},
+	{EFI_TFTP_ERROR,"TFTP_ERROR"},
+	{EFI_PROTOCOL_ERROR,"PROTOCOL_ERROR"},
+	{EFI_INCOMPATIBLE_VERSION,"INCOMPATIBLE_VERSION"},
+	{EFI_SECURITY_VIOLATION,"SECURITY_VIOLATION"},
+	{EFI_CRC_ERROR,"CRC_ERROR"},
+	{EFI_END_OF_MEDIA,"END_OF_MEDIA"},
+	{EFI_END_OF_FILE,"END_OF_FILE"},
+	{EFI_INVALID_LANGUAGE,"INVALID_LANGUAGE"},
+	{EFI_COMPROMISED_DATA,"COMPROMISED_DATA"},
+	{EFI_HTTP_ERROR,"HTTP_ERROR"},
+	{EFI_NETWORK_UNREACHABLE,"NETWORK_UNREACHABLE"},
+	{EFI_HOST_UNREACHABLE,"HOST_UNREACHABLE"},
+	{EFI_PROTOCOL_UNREACHABLE,"PROTOCOL_UNREACHABLE"},
+	{EFI_PORT_UNREACHABLE,"PORT_UNREACHABLE"},
+	{EFI_CONNECTION_FIN,"CONNECTION_FIN"},
+	{EFI_CONNECTION_RESET,"CONNECTION_RESET"},
+	{EFI_CONNECTION_REFUSED,"CONNECTION_REFUSED"},
+	{EFI_WARN_UNKNOWN_GLYPH,"WARN_UNKNOWN_GLYPH"},
+	{EFI_WARN_DELETE_FAILURE,"WARN_DELETE_FAILURE"},
+	{EFI_WARN_WRITE_FAILURE,"WARN_WRITE_FAILURE"},
+	{EFI_WARN_BUFFER_TOO_SMALL,"WARN_BUFFER_TOO_SMALL"},
+	{EFI_WARN_STALE_DATA,"WARN_STALE_DATA"},
+	{EFI_WARN_FILE_SYSTEM,"WARN_FILE_SYSTEM"},
+};
+
+const char* uefi_dxe_status_name(uint64_t status){
+	for(size_t index=0;index<sizeof(status_names)/sizeof(*status_names);index++)
+		if(status_names[index].status==status)return status_names[index].name;
+	return NULL;
+}
+
+void uefi_dxe_format_result(const uefi_dxe_result*result,char*out,size_t length){
+	const char*name;
+	if(!out||!length)return;
+	*out=0;
+	if(!result)return;
+	if(!result->status_valid){
+		snprintf(out,length,"no EFI_STATUS, exit code %d",result->exit_code);
+		return;
+	}
+	name=uefi_dxe_status_name(result->status);
+	if(name)snprintf(out,length,"EFI_STATUS=%s (0x%016llx), exit code %d",
+		name,(unsigned long long)result->status,result->exit_code);
+	else snprintf(out,length,"EFI_STATUS=0x%016llx, exit code %d",
+		(unsigned long long)result->status,result->exit_code);
+}
+
+static const char*execution_text(uint32_t execution){
+	switch(execution){
+		case AUX_EFI_EXECUTION_AUTO:return "auto";
+		case AUX_EFI_EXECUTION_EL0:return "el0";
+		case AUX_EFI_EXECUTION_EL1:return "el1";
+		case AUX_EFI_EXECUTION_NATIVE:return "native";
+		default:return "unknown";
+	}
+}
+
+static const char*state_text(uint32_t state){
+	switch(state){
+		case AUX_EFI_DOMAIN_LIVE:return "live";
+		case AUX_EFI_DOMAIN_DYING:return "dying";
+		case AUX_EFI_DOMAIN_DEAD:return "dead";
+		default:return "unknown";
+	}
+}
+
+void uefi_dxe_format_runtime(const aux_efi_domain_info*info,char*out,size_t length){
+	if(!out||!length)return;
+	*out=0;
+	if(!info)return;
+	snprintf(out,length,"%s, %s, %llu/%llu pages free",
+		execution_text(info->execution),state_text(info->state),
+		(unsigned long long)info->free_pages,(unsigned long long)info->pages);
+}
+
+int uefi_dxe_scan(
+	int bus,aux_efi_domain_info*infos,size_t capacity,size_t*count,
+	char*error,size_t length
+){
+	aux_efi_list_request*request;
+	int saved;
+	if(!infos||!capacity||capacity>UEFI_DXE_RUNTIMES_MAX||!count){
+		errno=EINVAL;
+		set_error(error,length,"No room for the runtime list");
+		return -1;
+	}
+	if(!(request=calloc(1,sizeof(*request)))){
+		set_error_errno(error,length,"List runtimes failed",errno);
+		return -1;
+	}
+	request->capacity=(uint32_t)capacity;
+	if(aux_efi_list(bus,request)<0){
+		saved=errno;
+		set_error_errno(error,length,"List runtimes failed",saved);
+		errno=saved;
+		free(request);
+		return -1;
+	}
+	memcpy(infos,request->domains,request->count*sizeof(*infos));
+	*count=request->count;
+	free(request);
+	return 0;
+}
+
+int uefi_dxe_load(
+	int bus,const uefi_dxe_config*config,uefi_dxe_result*result,
+	char*error,size_t length
+){
+	aux_efi_run_request*request;
+	int saved;
+	if(!result){
+		errno=EINVAL;
+		set_error(error,length,"No result buffer");
+		return -1;
+	}
+	memset(result,0,sizeof(*result));
+	if(uefi_dxe_validate(config,error,length)<0)return -1;
+	if(!(request=calloc(1,sizeof(*request)))){
+		set_error_errno(error,length,"Load failed",errno);
+		return -1;
+	}
+	request->id=config->runtime;
+	request->generation=config->generation;
+	memcpy(request->path,config->path,sizeof(request->path));
+	request->arguments_size=config->arguments_size;
+	memcpy(request->arguments,config->arguments,config->arguments_size);
+	if(aux_efi_run(bus,request)<0){
+		saved=errno;
+		set_error_errno(error,length,"Load failed",saved);
+		errno=saved;
+		free(request);
+		return -1;
+	}
+	result->runtime=request->id;
+	result->generation=request->generation;
+	result->status=request->status;
+	result->exit_code=request->exit_code;
+	result->status_valid=request->status_valid;
+	free(request);
+	return 0;
+}
+
+int uefi_dxe_unload(int bus,uint64_t id,uint64_t generation,char*error,size_t length){
+	aux_efi_domain_request request={.id=id,.generation=generation};
+	int saved;
+	if(!id){
+		errno=EINVAL;
+		set_error(error,length,"Choose a runtime to unload");
+		return -1;
+	}
+	if(aux_efi_terminate(bus,&request)<0){
+		saved=errno;
+		set_error_errno(error,length,"Unload failed",saved);
+		errno=saved;
+		return -1;
+	}
+	return 0;
+}

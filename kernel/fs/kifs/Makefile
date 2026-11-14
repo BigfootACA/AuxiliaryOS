@@ -2,7 +2,7 @@ TEST_FIXTURES ?=
 kifs-programs := adb-shell-guard esysmgr busmgr confd logd pkgd apphost bootd ktools nettools desktopd \
 	calculator calendar log-viewer file-manager text-editor image-viewer \
 	terminal mount-manager settings confmgr bootmenu \
-	abootimg acpi boot-linux clipboard pointer-test \
+	abootimg acpi boot-linux uefi-dxe-load clipboard pointer-test \
 	system-monitor regedit registry-editor boot-config toolbox \
 	ldso scriptd confctl mediactl vmmgrd
 kifs-libraries := libc libcoro libconf libcompress libimage libauxmedia libauxmedia-gst liblvgl libgui libmxml libmime libtsm libyaml libcjson \
