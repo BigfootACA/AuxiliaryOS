@@ -56,7 +56,8 @@ class Groups(unittest.TestCase):
                             ('nomap', 'nomap-smp1'), ('nomap', 'nomap-smp4'),
                             ('efi-nv', 'efi-nv-smp1'),
                             ('efi-el1', 'efi-el1-vhe-smp4'),
-                            ('dvfs', 'dvfs-smp4'), ('gunyah', 'gunyah-backend-smp4')]:
+                            ('dvfs', 'dvfs-smp4'), ('gunyah', 'gunyah-backend-smp4'),
+                            ('dmabuf', 'dmabuf-smp1'), ('dmabuf', 'dmabuf-smp4')]:
             with self.subTest(group=group):
                 self.run_shell(f'RUN_GROUP_LIST=({group}); group_runs_case {case} && '
                                '! group_runs_case kconf')

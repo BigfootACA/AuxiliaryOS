@@ -113,6 +113,7 @@ VALID_GROUPS="$VALID_GROUPS anr-ui"
 VALID_GROUPS="$VALID_GROUPS activity-lifecycle"
 VALID_GROUPS="$VALID_GROUPS ff-idle-wakeups"
 VALID_GROUPS="$VALID_GROUPS activity-compat"
+VALID_GROUPS="$VALID_GROUPS dmabuf"
 
 validate_group_registry(){
 	local name base group found
@@ -250,6 +251,7 @@ group_runs_case(){
 		smccc-smp1|smccc-smp4)group_runs_case smccc;;
 		irq-action-race-smp1|irq-action-race-smp4)group_runs_case irq-action-race;;
 		dvfs-smp1|dvfs-smp4)group_runs_case dvfs;;
+		dmabuf-smp1|dmabuf-smp4)group_runs_case dmabuf;;
 		image-user)group_runs_case image;;
 		ff-stopped-draw)group_runs_case activity-lifecycle||group_runs_case ff;;
 		ff-idle-wakeups)group_runs_case activity-lifecycle||group_runs_case ff;;
@@ -1258,6 +1260,17 @@ FULL="driver_selftest=input,network,usb,i2c,spi,mtd,scsi,ahci,pmu poweroff_after
 queue_case "all-kernel-smp1" 1 yes \
 	"loglevel=6 mm_selftest fs_selftest sched_selftest driver_selftest=all poweroff_after_test ktest_only=sched-yield" ext-rofs
 queue_case "all-smp1" 1 yes "loglevel=7 $FULL" ext-rofs
+
+for cpus in 1 4;do
+	run_case "dmabuf-smp$cpus" "$cpus" yes \
+		"loglevel=6 driver_selftest=sync-file,sync-file-linux,sync-file-race kernel_only_test"
+	expect_in "dmabuf-smp$cpus" "$LOGDIR/dmabuf-smp$cpus.log" \
+		'sync-file self test: [1-9][0-9]* passed, 0 failed' "DMA fence core and sync_file ioctls pass"
+	expect_in "dmabuf-smp$cpus" "$LOGDIR/dmabuf-smp$cpus.log" \
+		'Linux sync_file probe: [1-9][0-9]* passed, 0 failed' "system Linux sync_file ABI passes"
+	expect_in "dmabuf-smp$cpus" "$LOGDIR/dmabuf-smp$cpus.log" \
+		'sync-file close/signal race: 256 passed, 0 failed' "concurrent close and signal retain callback storage"
+done
 
 run_case "efi-net" 4 no "loglevel=6 driver_selftest=efi-net,efi-net-regression kernel_only_test" net
 expect_in "efi-net" "$LOGDIR/efi-net.log" \

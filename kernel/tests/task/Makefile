@@ -1,4 +1,5 @@
 include $(TOPDIR)/kernel/tests/task/task-selftest/Makefile
+target-kernel-tests-task += $(O)/kernel/tests/task/sync-file-selftest.c.o
 include $(TOPDIR)/kernel/tests/task/efi-input-selftest/Makefile
 include $(TOPDIR)/kernel/tests/task/efi-firmware-selftest/Makefile
 include $(TOPDIR)/kernel/tests/task/acpi-generation-selftest/Makefile
