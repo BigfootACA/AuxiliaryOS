@@ -432,6 +432,11 @@ if '-append' not in args:
 cmdline = args[args.index('-append') + 1]
 debug_enabled = 'loglevel=7' in cmdline
 text = f'Command line: {cmdline}\nstarted {cpus-1}/{cpus-1} secondary cpus\n'
+if 'panic_early_test' in cmdline:
+    text += ('PANIC: deliberate early panic test\n'
+             'no clocksource, reboot in 1 seconds on the architecture counter\n')
+    output.write_text(text)
+    sys.exit(int(os.environ.get('FAKE_EARLY_PANIC_RC', '0')))
 if 'driver_selftest=dvfs' in cmdline:
     text += 'DVFS self test done: 1 passed, 0 failed\n'
     if not os.environ.get('FAKE_MISSING_SUITE'):
@@ -784,6 +789,15 @@ if os.environ.get('FAKE_OMIT_LOG'):
         result = self.run_runner('boot', omit_log=True)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn('produced no log', result.stdout + result.stderr)
+
+    def test_real_runner_waits_for_early_panic_reset_event(self):
+        result = self.run_runner('early-panic')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('7 checks, 0 failures', result.stdout)
+        self.env['FAKE_EARLY_PANIC_RC'] = '1'
+        result = self.run_runner('early-panic')
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('FAIL early-panic', result.stdout)
 
     def test_real_runner_runs_host_group(self):
         result = self.run_runner('runner-groups')

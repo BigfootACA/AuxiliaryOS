@@ -1253,7 +1253,6 @@ run_backtrace_case(){
 run_early_panic_case(){
 	local log="$LOGDIR/early-panic.log" dtb="$LOGDIR/dtb-early-panic.dtb"
 	local args="loglevel=6 panic=1 panic_early_test"
-	local reset_marker='no reboot handler ran, requesting an architecture reset'
 	local boot_args
 	register_case "early-panic"
 	group_runs_case "early-panic"||return 0
@@ -1270,15 +1269,15 @@ run_early_panic_case(){
 		FAILURES=$((FAILURES+1))
 		return 1
 	}
-	# A fixed boot deadline kills QEMU under load before the architecture
-	# reset fallback can print. Follow log progress instead; only a stalled
-	# log or a successful boot is a failure.
-	run_background "$QEMU" "${MACHINE[@]}" -smp 1 \
+	# With -no-reboot QEMU exits when the guest's PSCI reset takes effect.
+	# That event, not a quiet serial log, says the fallback ran even if the
+	# final reset line was still in flight. The normal full-boot limit only
+	# guards a guest that never asks for its reset.
+	run_background timeout --foreground -k 5 "$FULL_BOOT_LIMIT" "$QEMU" "${MACHINE[@]}" -smp 1 \
 		-dtb "$dtb" -kernel "$BUILD_DIR/kernel.kern" \
 		-append "$boot_args" -serial "file:$log" >/dev/null 2>&1
-	local panic_pid=$! panic_size last_size=-1 stalled=0
+	local panic_pid=$! rc panic_size last_size=-1 stalled=0
 	while kill -0 "$panic_pid" 2>/dev/null;do
-		grep -aq "$reset_marker" "$log" 2>/dev/null&&break
 		grep -aq 'kernel boot completed' "$log" 2>/dev/null&&break
 		panic_size=$(stat -c %s "$log" 2>/dev/null||echo 0)
 		if [ "$panic_size" = "$last_size" ];then
@@ -1292,16 +1291,17 @@ run_early_panic_case(){
 	done
 	kill -0 "$panic_pid" 2>/dev/null&&kill -TERM "$panic_pid" 2>/dev/null
 	wait "$panic_pid" 2>/dev/null
+	rc=$?
 	if
+		[ "$rc" != 0 ]||
 	! grep -aq 'PANIC: deliberate early panic test' "$log"||
 	! grep -aq 'no clocksource, reboot in 1 seconds on the architecture counter' "$log"||
-		! grep -aq "$reset_marker" "$log"||
 	grep -aq 'kernel boot completed' "$log";then
-		echo "FAIL early-panic: the raw counter or PSCI reset fallback did not run"
+		echo "FAIL early-panic: the raw counter or PSCI reset fallback did not run (rc=$rc)"
 		FAILURES=$((FAILURES+1))
 		return 1
 	fi
-	say "  ok   early-panic (raw counter delay and architecture reset)"
+	say "  ok   early-panic (raw counter delay and guest reset completion)"
 }
 
 run_reboot_no_action_case(){
