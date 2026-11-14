@@ -30,6 +30,7 @@
 #include <sys/un.h>
 #include <sys/stat.h>
 #include <sys/uio.h>
+#include <sys/mount.h>
 #include <fcntl.h>
 #ifdef CONFIG_MODULES
 #include <kernel/core/module.h>
@@ -662,6 +663,48 @@ static void test_mount_scope(file*d){
 	if(moved)file_unref(moved);
 	if(old_root)file_unref(old_root);
 	if(old_cwd)file_unref(old_cwd);
+}
+
+static void test_tombstone_readonly_bind(file*d){
+	file*source=NULL,*target=NULL,*view=NULL,*created=NULL;
+	bool bound=false,readonly=false;
+	int r;
+	if(file_create(d,&source,"tombstone-bind-source",FILE_DIR|FILE_READ,0755)!=0||
+		file_create(d,&target,"tombstone-bind-target",FILE_DIR|FILE_READ,0755)!=0){
+		check(false,"create directories for the tombstone bind test");
+		goto done;
+	}
+	r=filesystem_bind(source,target,false);
+	bound=r==0;
+	check(bound,
+		"bind a tombstone source directory");
+	readonly=bound&&filesystem_remount(
+		target,MS_BIND|MS_REMOUNT|MS_RDONLY)==0;
+	check(readonly,
+		"remount the tombstone bind read-only");
+	if(readonly&&file_open(NULL,&view,"/usr/lib/tombstone-bind-target",
+		FILE_PATH|FILE_DIR)==0){
+		r=file_create_owner(view,&created,"tombstone-test",
+			FILE_RW|FILE_EXCL,0600,1000,1000);
+		check(r==EROFS&&!created,
+			"a read-only bind mount refuses a tombstone write");
+	}else check(false,"open the read-only tombstone bind");
+done:
+	if(view&&bound&&filesystem_umount(view)==0)bound=false;
+	if(bound&&filesystem_umount(target)==0)bound=false;
+	if(created){
+		(void)file_remove(created);
+		file_unref(created);
+	}
+	if(view)file_unref(view);
+	if(source){
+		(void)file_remove(source);
+		file_unref(source);
+	}
+	if(target){
+		(void)file_remove(target);
+		file_unref(target);
+	}
 }
 
 static void test_pivot_mount(file*d){
@@ -2574,6 +2617,7 @@ void test_mount(void){
 	if(other_proxy)nsproxy_put(other_proxy);
 	if(base_ns)nsproxy_put(base_ns);
 	test_mount_scope(d);
+	test_tombstone_readonly_bind(d);
 	test_pivot_mount(d);
 	test_symlink_rename(d);
 	test_stale_rename(d);

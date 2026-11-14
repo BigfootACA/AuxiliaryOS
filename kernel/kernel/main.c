@@ -40,6 +40,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/fs/devtmpfs.h>
+#include<kernel/task/tombstone.h>
 #include<kernel/fs/sysfs.h>
 #include<kernel/tty/tty.h>
 #include<kernel/task/fd.h>
@@ -251,6 +252,7 @@ static int kernel_init_task(void*arg){
 		}
 	}
 	initramfs_load();
+	tombstone_init();
 	firmware_root_ready();
 	kernel_boot_state("probing");
 	device_probe_all();

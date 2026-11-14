@@ -1,4 +1,5 @@
 #include"signal-private.h"
+#include<kernel/task/tombstone.h>
 #if defined(HAVE_cpu_context_aarch64)
 #include"frame-aarch64.h"
 #elif defined(HAVE_cpu_context_arm)
@@ -170,6 +171,12 @@ bool signal_deliver(cpu_context*ctx){
 			if(signal_pending(task_current()))signal_deliver(ctx);
 			return true;
 		}
+		uintn_t address=0;
+		bool self=info.si_code==SI_USER&&
+			(info.kill.si_pid==t->tgid||info.kill.si_pid==t->pid);
+		if(info.si_code>SI_USER&&info.si_code<SI_KERNEL)
+			address=(uintn_t)info.fault.si_addr;
+		tombstone_capture(ctx,sig,info.si_code,address,self);
 		signal_terminate(sig);
 	}
 	spinlock_lock(&s->lock);

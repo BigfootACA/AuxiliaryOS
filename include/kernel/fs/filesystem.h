@@ -619,6 +619,9 @@ extern int file_close(file*fo);
 extern bool file_has_flag(file*fo,file_flag flag);
 
 extern int file_remove(file*fo);
+/* Kernel-owned removal: the caller has already fixed and trusted the name. */
+extern int file_remove_kernel(file*fo);
+extern int file_remove_name_kernel(file*parent,const char*name);
 extern int file_sync(file*fo);
 extern int file_move(file*fo,file*folder);
 extern int file_rename(file*fo,file*folder,const char*name);
@@ -644,6 +647,11 @@ extern int file_readdir(file*fo,size_t index,char*name,size_t len);
 
 // kernel/fs/core/ops.c: create a file or, with FILE_DIR, a folder
 extern int file_create(file*parent,file**out,const char*name,file_flag flag,mode_t mode);
+/* Create as the kernel, then give the trusted result to uid/gid with mode 0600. */
+extern int file_create_owner(
+	file*parent,file**out,const char*name,file_flag flag,
+	mode_t mode,uid_t uid,gid_t gid
+);
 
 // kernel/fs/core/ops.c: convenience wrappers over file_create
 extern int file_mkdir(file*parent,file**out,const char*name,mode_t mode);

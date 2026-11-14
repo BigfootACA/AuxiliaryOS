@@ -13,6 +13,7 @@ target-kernel-task += $(O)/kernel/task/perm.c.o
 target-kernel-task += $(O)/kernel/task/ktimer.c.o
 target-kernel-task += $(O)/kernel/task/kthread.c.o
 target-kernel-task += $(O)/kernel/task/workqueue.c.o
+target-kernel-task += $(O)/kernel/task/tombstone.c.o
 include $(TOPDIR)/kernel/task/syscall_event/Makefile
 target-kernel-task += $(target-kernel-task-syscall_event)
 include $(TOPDIR)/kernel/task/signal/Makefile

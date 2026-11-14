@@ -432,8 +432,9 @@ int mm_copy_from_user_nofault(mm_struct*mm,void*dst,uintn_t src,size_t len){
 	if(unlikely(!mm||!dst))RET(EINVAL);
 	if(unlikely(src<VIRT_USER_START||src+len>VIRT_USER_END))RET(EFAULT);
 	if(unlikely(src+len<src))RET(EFAULT);
+	/* Keep the mapping and backing page stable for the whole bounded copy. */
+	spinlock_lock(&mm->lock);
 	while(done<len){
-		spinlock_lock(&mm->lock);
 		a=find_area_locked(mm,src+done);
 		if(unlikely(!a||(a->prot&VM_READ)!=VM_READ)){
 			spinlock_unlock(&mm->lock);
@@ -452,9 +453,9 @@ int mm_copy_from_user_nofault(mm_struct*mm,void*dst,uintn_t src,size_t len){
 		k=(void*)mm_phys_to_virt(ADDR_FROM_PAGE(d->page));
 		chunk=MIN(len-done,PAGE_SIZE-((src+done)%PAGE_SIZE));
 		memcpy(dst+done,k+((src+done)%PAGE_SIZE),chunk);
-		spinlock_unlock(&mm->lock);
 		done+=chunk;
 	}
+	spinlock_unlock(&mm->lock);
 	return 0;
 }
 

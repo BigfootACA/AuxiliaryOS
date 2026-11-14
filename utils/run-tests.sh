@@ -129,6 +129,7 @@ VALID_GROUPS="$VALID_GROUPS of-api uefi all-smp1 memtest initrd irq logger drive
 VALID_GROUPS="$VALID_GROUPS riscv-task-irq smccc irq-action-race qcom-scm-dload"
 VALID_GROUPS="$VALID_GROUPS signal pipe mmap poweroff bootmgrd sshd ext rofs backtrace"
 VALID_GROUPS="$VALID_GROUPS boot boot-linux window sched socket serial init plain debug verbose maxcpus"
+VALID_GROUPS="$VALID_GROUPS tombstone"
 VALID_GROUPS="$VALID_GROUPS efi-net efi-nv efi-el1 bluetooth netdevice nettools image"
 VALID_GROUPS="$VALID_GROUPS efi-grub"
 VALID_GROUPS="$VALID_GROUPS media"
@@ -2696,6 +2697,12 @@ run_case "bootmgrd-writer" 1 yes \
 	"loglevel=6 rdinit=/bin/bootmgrd-efi-error-test poweroff_after_test"
 expect_in "bootmgrd-writer" "$LOGDIR/bootmgrd-writer.log" \
 	'EFI writer error: passed' "EFI serialization failure releases the writer"
+
+run_case "tombstone" 1 yes \
+	"loglevel=6 rdinit=/bin/tombstone-test poweroff_after_test tombstone_reentry_test tombstone_test_limit=16"
+expect_in "tombstone" "$LOGDIR/tombstone.log" \
+	'ktest: [1-9][0-9]* passed, 0 failed' \
+	"a fatal user fault leaves an owner-readable tombstone"
 
 if group_selected sshd;then
 	for mode in service standalone;do

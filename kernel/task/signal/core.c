@@ -243,7 +243,9 @@ static void signal_wake_up(task*t,bool stopped){
 	if(woken)sched_notify();
 }
 
-int signal_send(task*t,int sig,int code,uint64_t addr){
+static int signal_send_common(
+	task*t,int sig,int code,uint64_t addr,bool sender_info
+){
 	signal_state*s;
 	uint64_t disposition;
 	bool wake=false;
@@ -320,7 +322,7 @@ int signal_send(task*t,int sig,int code,uint64_t addr){
 	memzero(&s->info[sig-1],sizeof(s->info[sig-1]));
 	s->info[sig-1].si_signo=sig;
 	s->info[sig-1].si_code=code;
-	if(code==SI_USER){
+	if(code==SI_USER&&sender_info){
 		task*cur=task_current();
 		s->info[sig-1].kill.si_pid=cur?(int32_t)cur->pid:0;
 		s->info[sig-1].kill.si_uid=cur?cur->uid:0;
@@ -335,6 +337,14 @@ int signal_send(task*t,int sig,int code,uint64_t addr){
 	/* SIGKILL must also release a task stopped by SIGSTOP. */
 	if(wake)signal_wake_up(t,sig==SIGKILL);
 	return 0;
+}
+
+int signal_send(task*t,int sig,int code,uint64_t addr){
+	return signal_send_common(t,sig,code,addr,true);
+}
+
+int signal_send_noinfo(task*t,int sig){
+	return signal_send_common(t,sig,SI_USER,0,false);
 }
 
 int signal_send_process(task*t,int sig,int code,uint64_t addr){

@@ -208,6 +208,8 @@ extern void signal_restore_deferred_mask(struct task*t);
  * errno. Wakes the target if it is in an interruptible sleep.
  */
 extern int signal_send(struct task*t,int sig,int code,uint64_t addr);
+/* SI_USER with no sender identity, as Linux SEND_SIG_NOINFO. */
+extern int signal_send_noinfo(struct task*t,int sig);
 /* A process-directed charge, which may pick a live thread after the leader ends. */
 extern int signal_send_process(struct task*t,int sig,int code,uint64_t addr);
 

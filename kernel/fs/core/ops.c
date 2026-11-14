@@ -9,6 +9,7 @@
  */
 
 #include"fs.h"
+#include<kernel/fs/perm.h>
 #include<poll.h>
 #include<kernel/task/poll.h>
 #include<kernel/task/perm.h>
@@ -106,6 +107,35 @@ int file_remove(file*fo){
 	if(unlikely(fo->type==FILE_FOLDER&&filesystem_has_mount_below(fo)))RET(EBUSY);
 	if((r=file_may_delete(fo->parent,fo)))return r;
 	return drv->fs_remove(fo);
+}
+
+int file_remove_kernel(file*fo){
+	fs_driver*drv;
+	if(unlikely(!fo))RET(EINVAL);
+	if(fo->url_view)RET(EROFS);
+	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
+	if(unlikely(file_mount_flags(fo)&MS_RDONLY))RET(EROFS);
+	if(unlikely(!drv->fs_remove))RET(ENOTSUP);
+	if(unlikely(fo->fs->mount==fo))RET(EBUSY);
+	if(unlikely(fo->alias_of||is_mount_root(fo)))RET(EBUSY);
+	if(unlikely(fo->type==FILE_FOLDER&&filesystem_has_mount_below(fo)))RET(EBUSY);
+	return drv->fs_remove(fo);
+}
+
+int file_remove_name_kernel(file*parent,const char*name){
+	fs_driver*drv;
+	file*fo=NULL;
+	int r;
+	if(unlikely(!parent||!name||!name[0]))RET(EINVAL);
+	if(unlikely(parent->type!=FILE_FOLDER))RET(ENOTDIR);
+	if(unlikely(parent->url_view))RET(EROFS);
+	if(unlikely(!(drv=file_driver(parent))||!drv->fs_open))RET(EBADF);
+	if(unlikely(file_mount_flags(parent)&MS_RDONLY))RET(EROFS);
+	if((r=drv->fs_open(parent,&fo,name,FILE_PATH))!=0)RET(r);
+	if(!fo)RET(ENOENT);
+	r=file_remove_kernel(fo);
+	file_unref(fo);
+	return r;
 }
 
 /*
@@ -329,6 +359,60 @@ int file_create(file*parent,file**out,const char*name,file_flag flag,mode_t mode
 	if(unlikely(!fo))RET(EIO);
 	fo->flags=flag&FILE_ACCESS;
 	if((r=file_write_access_track(fo))){
+		file_unref(fo);
+		return r;
+	}
+	*out=fo;
+	return 0;
+}
+
+int file_create_owner(
+	file*parent,file**out,const char*name,file_flag flag,
+	mode_t mode,uid_t uid,gid_t gid
+){
+	file*fo=NULL;
+	file_perm_change*change=NULL;
+	fs_driver*drv;
+	file_perm perm;
+	unsigned what;
+	int r;
+	if(unlikely(!parent||!out||!name||!name[0]))RET(EINVAL);
+	*out=NULL;
+	if(unlikely(parent->url_view))RET(EROFS);
+	if(unlikely(strlen(name)>=FILE_NAME_MAX))RET(ENAMETOOLONG);
+	if(unlikely(strchr(name,'/')))RET(EINVAL);
+	if(unlikely(parent->type!=FILE_FOLDER))RET(ENOTDIR);
+	if(unlikely(!strcmp(name,".")||!strcmp(name,"..")))RET(EINVAL);
+	if(unlikely(!(drv=file_driver(parent))))RET(EBADF);
+	if(unlikely(file_mount_flags(parent)&MS_RDONLY))RET(EROFS);
+	if(unlikely(!drv->fs_create||!drv->fs_set_perm))RET(ENOTSUP);
+	if((r=filesystem_mount_move_path_create_check(parent,name)))RET(r);
+	if(drv->fs_open&&drv->fs_open(parent,&fo,name,FILE_PATH)==0){
+		file_unref(fo);
+		RET(EEXIST);
+	}
+	mode&=07777;
+	if((r=drv->fs_create(parent,&fo,name,flag&~FILE_UMASK,mode))!=0)RET(r);
+	if(unlikely(!fo))RET(EIO);
+	perm=(file_perm){.uid=uid,.gid=gid,.mode=mode};
+	what=FILE_PERM_MODE;
+	if(uid)what|=FILE_PERM_OWNER;
+	if(gid)what|=FILE_PERM_GROUP;
+	if(unlikely(!(change=file_perm_change_begin(fo)))){
+		(void)drv->fs_remove(fo);
+		file_unref(fo);
+		RET(ENOMEM);
+	}
+	r=drv->fs_set_perm(fo,what,&perm);
+	file_perm_change_end(change);
+	if(unlikely(r!=0)){
+		(void)drv->fs_remove(fo);
+		file_unref(fo);
+		RET(r);
+	}
+	fo->flags=flag&FILE_ACCESS;
+	if((r=file_write_access_track(fo))){
+		(void)drv->fs_remove(fo);
 		file_unref(fo);
 		return r;
 	}

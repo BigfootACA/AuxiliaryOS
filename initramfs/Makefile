@@ -236,6 +236,8 @@ $(O)/test-initramfs.cpio: $(O)/initramfs.cpio $(test-initramfs-deps) $(TOPDIR)/i
 	@rm -rf $(TEST_INITRAMFS_DIR)
 	@mkdir -p $(TEST_INITRAMFS_DIR)/usr/bin $(TEST_INITRAMFS_DIR)/usr/lib/esysmgr/units \
 		$(TEST_INITRAMFS_DIR)/usr/lib/dlopen $(TEST_INITRAMFS_DIR)/.local/lib
+	@mkdir -p $(TEST_INITRAMFS_DIR)/var/log
+	@: > $(TEST_INITRAMFS_DIR)/var/log/initramfs-marker
 	@mkdir -p $(TEST_INITRAMFS_DIR)/tests/extpkg/fixtures
 	@cp $(TOPDIR)/tests/extpkg/apphost-lifecycle.sh $(TEST_INITRAMFS_DIR)/tests/extpkg/
 	@cp -r $(TOPDIR)/tests/extpkg/fixtures/hello-world $(TEST_INITRAMFS_DIR)/tests/extpkg/fixtures/
@@ -274,6 +276,7 @@ ifneq ($(linux-static-tls),)
 endif
 	@for app in $(test-applets);do ln -sfn ktests $(TEST_INITRAMFS_DIR)/usr/bin/$$app;done
 	@for app in ktest xml-demo;do ln -sfn ktests $(TEST_INITRAMFS_DIR)/usr/bin/$$app;done
+	@ln -sfn ktests $(TEST_INITRAMFS_DIR)/usr/bin/tombstone-test
 	@cp $(O)/user/pkgd.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/pkgd
 	@cp $(O)/user/apphost.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/apphost
 	@for app in pkg pkgd-launch pm am;do ln -sfn pkgd $(TEST_INITRAMFS_DIR)/usr/bin/$$app;done

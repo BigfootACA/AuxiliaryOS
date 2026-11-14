@@ -6731,6 +6731,533 @@ static void test_signal_segv(void){
 	sigaction_raw(SIGSEGV,&act,NULL);
 }
 
+#define TOMBSTONE_DIRECTORY "/var/log/tombstone"
+#define TOMBSTONE_PREFIX "tombstone-"
+#define TOMBSTONE_STACK_BYTES 2048
+#define TOMBSTONE_SETID_PATH "/tombstone-setid"
+#define TOMBSTONE_TEST_LIMIT_MAX 32
+
+static void tombstone_crash_now(const volatile char*marker){
+	/* The marker keeps a known byte pattern in the caller's stack frame. */
+	if(marker[0]=='t')*(volatile unsigned char*)0x4000=1;
+	syscall(SYS_EXIT,95,0,0,0,0,0);
+}
+
+static void tombstone_crash_child(void){
+	static const char text[]="tombstone-stack-marker";
+	volatile char marker[32];
+	for(size_t index=0;index<sizeof(text);index++)marker[index]=text[index];
+	asm volatile(""::"r"(marker):"memory");
+	tombstone_crash_now(marker);
+}
+
+static bool __attribute__((noinline)) tombstone_find_prefix(
+	const char*prefix,char*path,size_t size
+){
+	char buffer[1024];
+	struct dirent64*entry;
+	int fd,n;
+	size_t offset;
+	bool found=false;
+	if((fd=open(TOMBSTONE_DIRECTORY,O_RDONLY|O_DIRECTORY))<0)return false;
+	while(!found&&(n=syscall(
+		SYS_GETDENTS64,fd,(uintn_t)buffer,sizeof(buffer),0,0,0
+	))>0){
+		for(offset=0;offset<(size_t)n;offset+=entry->d_reclen){
+			entry=(struct dirent64*)(buffer+offset);
+			if(!dirent64_valid(entry,(size_t)n-offset))break;
+			if(!strncmp(entry->d_name,prefix,strlen(prefix))){
+				snprintf(path,size,"%s/%s",TOMBSTONE_DIRECTORY,entry->d_name);
+				found=true;
+				break;
+			}
+		}
+	}
+	close(fd);
+	return found;
+}
+
+static bool tombstone_find(pid_t pid,char*path,size_t size){
+	char prefix[64];
+	snprintf(prefix,sizeof(prefix),TOMBSTONE_PREFIX "%d-",(int)pid);
+	return tombstone_find_prefix(prefix,path,size);
+}
+
+static bool tombstone_find_any(char*path,size_t size){
+	return tombstone_find_prefix(TOMBSTONE_PREFIX,path,size);
+}
+
+static int __attribute__((noinline)) tombstone_count_prefix(const char*prefix){
+	char buffer[1024];
+	struct dirent64*entry;
+	int fd,n,count=0;
+	size_t offset,length=strlen(prefix);
+	if((fd=open(TOMBSTONE_DIRECTORY,O_RDONLY|O_DIRECTORY))<0)return -1;
+	while((n=syscall(
+		SYS_GETDENTS64,fd,(uintn_t)buffer,sizeof(buffer),0,0,0
+	))>0){
+		for(offset=0;offset<(size_t)n;offset+=entry->d_reclen){
+			entry=(struct dirent64*)(buffer+offset);
+			if(!dirent64_valid(entry,(size_t)n-offset))break;
+			if(!strncmp(entry->d_name,prefix,length))count++;
+		}
+	}
+	close(fd);
+	return count;
+}
+
+static void tombstone_clear_all(void){
+	char path[512];
+	for(unsigned attempt=0;attempt<512;attempt++){
+		if(!tombstone_find_any(path,sizeof(path)))break;
+		unlink(path);
+	}
+}
+
+static int tombstone_read(const char*path,char*buffer,size_t size){
+	size_t length=0;
+	int fd=open(path,O_RDONLY);
+	if(fd<0)return -errno;
+	while(length+1<size){
+		ssize_t n=read(fd,buffer+length,size-length-1);
+		if(n<0){
+			int error=errno;
+			close(fd);
+			return -error;
+		}
+		if(n==0)break;
+		length+=(size_t)n;
+	}
+	close(fd);
+	buffer[length]=0;
+	return (int)length;
+}
+
+static bool __attribute__((noinline)) tombstone_stack_contains(
+	const char*text,const char*needle
+){
+	char printable[TOMBSTONE_STACK_BYTES+1];
+	const char*line=strstr(text,"stack:\n");
+	size_t length=0;
+	if(!line)return false;
+	while(line){
+		const char*newline=strchr(line,'\n');
+		const char*bar,*end;
+		if(!newline)break;
+		if(newline[1]!=' '||newline[2]!=' ')break;
+		bar=strchr(newline+1,'|');
+		end=bar?strchr(bar+1,'|'):NULL;
+		if(!bar||!end||end[1]!='\n')break;
+		for(const char*at=bar+1;at<end&&length<sizeof(printable)-1;at++)
+			printable[length++]=*at;
+		line=end+1;
+	}
+	printable[length]=0;
+	return strstr(printable,needle)!=NULL;
+}
+
+static bool tombstone_access_as(const char*path,uid_t uid,bool allowed){
+	int status=0;
+	pid_t pid=fork();
+	if(pid==0){
+		if(seteuid(uid)||geteuid()!=uid)exit(90);
+		int fd=open(path,O_RDONLY);
+		if(allowed){
+			if(fd<0)exit(91);
+			char byte;
+			if(read(fd,&byte,1)!=1)exit(92);
+		}else if(fd>=0)exit(93);
+		else if(errno!=EACCES)exit(94);
+		if(fd>=0)close(fd);
+		exit(0);
+	}
+	if(pid<0||wait_child(pid,&status)!=pid||!WIFEXITED(status))return false;
+	return WEXITSTATUS(status)==0;
+}
+
+static bool tombstone_wait_signal(pid_t pid,int signal,const char*description){
+	int status=0;
+	intn_t waited=wait_child(pid,&status);
+	bool crashed=waited==pid&&WIFSIGNALED(status)&&WTERMSIG(status)==signal;
+	if(!crashed)printf("tombstone child wait status: 0x%x\n",(unsigned)status);
+	check(crashed,description);
+	return crashed;
+}
+
+static bool tombstone_wait_crash(pid_t pid,const char*description){
+	return tombstone_wait_signal(pid,SIGSEGV,description);
+}
+
+static void tombstone_expect_absent(pid_t pid,const char*description){
+	char path[512];
+	bool found=tombstone_find(pid,path,sizeof(path));
+	if(found)unlink(path);
+	check(!found,description);
+}
+
+static int tombstone_copy_file(const char*from,const char*to){
+	char buffer[1024];
+	int input=-1,output=-1,result=-1;
+	if((input=open(from,O_RDONLY))<0)goto done;
+	if((output=open(to,O_WRONLY|O_CREAT|O_TRUNC,0755))<0)goto done;
+	for(;;){
+		ssize_t length=read(input,buffer,sizeof(buffer));
+		if(length<0)goto done;
+		if(!length)break;
+		for(ssize_t offset=0;offset<length;){
+			ssize_t written=write(output,buffer+offset,(size_t)(length-offset));
+			if(written<=0)goto done;
+			offset+=written;
+		}
+	}
+	result=0;
+	done:
+	if(input>=0)close(input);
+	if(output>=0)close(output);
+	if(result)unlink(to);
+	return result;
+}
+
+static bool tombstone_prepare_setid(void){
+	if(tombstone_copy_file("/bin/ktest",TOMBSTONE_SETID_PATH))return false;
+	if(chown(TOMBSTONE_SETID_PATH,1000,1000)||
+		chmod(TOMBSTONE_SETID_PATH,04755)){
+		unlink(TOMBSTONE_SETID_PATH);
+		return false;
+	}
+	return true;
+}
+
+static pid_t tombstone_spawn_dumpable(void){
+	pid_t pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		if(seteuid(1000)||geteuid()!=1000)syscall(SYS_EXIT,80);
+		if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_NONE,0,0,0))
+			syscall(SYS_EXIT,79);
+		if(prctl(PR_SET_DUMPABLE,1,0,0,0))syscall(SYS_EXIT,78);
+		tombstone_crash_child();
+		syscall(SYS_EXIT,77);
+	}
+	return pid;
+}
+
+static bool tombstone_nonroot_create_denied(void){
+	static const char path[]=TOMBSTONE_DIRECTORY "/precreated";
+	int status=0;
+	pid_t pid=fork();
+	if(pid==0){
+		if(seteuid(1000)||geteuid()!=1000)exit(76);
+		int fd=open(path,O_WRONLY|O_CREAT|O_EXCL,0600);
+		if(fd>=0)exit(75);
+		exit(errno==EACCES?0:74);
+	}
+	if(pid<0||wait_child(pid,&status)!=pid||!WIFEXITED(status))return false;
+	unlink(path);
+	return WEXITSTATUS(status)==0;
+}
+
+static bool tombstone_cmdline_value(const char*key,char*out,size_t size){
+	char cmdline[512],*token,*save=NULL;
+	int fd=open("/proc/cmdline",O_RDONLY);
+	ssize_t length;
+	size_t key_length=strlen(key);
+	if(fd<0)return false;
+	length=read(fd,cmdline,sizeof(cmdline)-1);
+	close(fd);
+	if(length<=0)return false;
+	cmdline[length]=0;
+	for(token=strtok_r(cmdline," ",&save);token;token=strtok_r(NULL," ",&save)){
+		if(strncmp(token,key,key_length))continue;
+		strlcpy(out,token+key_length,size);
+		return true;
+	}
+	return false;
+}
+
+static unsigned tombstone_test_limit(void){
+	char value[16];
+	unsigned long limit;
+	if(!tombstone_cmdline_value("tombstone_test_limit=",value,sizeof(value)))
+		return 0;
+	limit=strtoul(value,NULL,10);
+	if(limit<2||limit>TOMBSTONE_TEST_LIMIT_MAX)return 0;
+	return (unsigned)limit;
+}
+
+static bool tombstone_process_dead(pid_t pid){
+	char path[64],status[128];
+	char*end;
+	int fd;
+	ssize_t length;
+	snprintf(path,sizeof(path),"/proc/%d/stat",(int)pid);
+	if((fd=open(path,O_RDONLY))<0)return errno==ENOENT;
+	length=read(fd,status,sizeof(status)-1);
+	close(fd);
+	if(length<=0)return false;
+	status[length]=0;
+	end=strrchr(status,')');
+	if(!end||end[1]!=' '||!end[2])return false;
+	return end[2]=='Z'||end[2]=='X';
+}
+
+static pid_t tombstone_spawn_signal(int signal){
+	pid_t pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		if(seteuid(1000)||geteuid()!=1000)syscall(SYS_EXIT,73);
+		if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_NONE,0,0,0))
+			syscall(SYS_EXIT,72);
+		if(prctl(PR_SET_DUMPABLE,1,0,0,0))syscall(SYS_EXIT,71);
+		kill(getpid(),signal);
+		syscall(SYS_EXIT,70);
+	}
+	return pid;
+}
+
+static void tombstone_test_other_kill(void){
+	int ready[2];
+	char byte;
+	pid_t pid;
+	if(pipe(ready))return;
+	pid=fork();
+	if(pid==0){
+		close(ready[0]);
+		if(seteuid(1000)||geteuid()!=1000)exit(69);
+		if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_NONE,0,0,0))exit(68);
+		if(prctl(PR_SET_DUMPABLE,1,0,0,0))exit(67);
+		if(write(ready[1],"x",1)!=1)exit(66);
+		for(;;)pause();
+	}
+	close(ready[1]);
+	if(pid<0||read(ready[0],&byte,1)!=1){
+		close(ready[0]);
+		if(pid>0){
+			kill(pid,SIGKILL);
+			wait_child(pid,NULL);
+		}
+		check(false,"start a dumpable child for another-process kill");
+		return;
+	}
+	close(ready[0]);
+	check(kill(pid,SIGSEGV)==0,"send SIGSEGV from another process");
+	if(tombstone_wait_crash(pid,"the killed child ends with SIGSEGV"))
+		tombstone_expect_absent(pid,"another process's SIGSEGV leaves no tombstone");
+}
+
+static void tombstone_test_pdeathsig(void){
+	int ready[2],pids[2],status=0;
+	char byte;
+	pid_t middle,victim=0;
+	struct timespec nap={.tv_sec=0,.tv_nsec=200000000L};
+	if(pipe(ready)||pipe(pids)){
+		check(false,"create pipes for the pdeathsig test");
+		return;
+	}
+	middle=fork();
+	if(middle==0){
+		pid_t child;
+		close(pids[0]);
+		child=fork();
+		if(child==0){
+			close(ready[0]);
+			close(pids[1]);
+			if(seteuid(1000)||geteuid()!=1000)_exit(65);
+			if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_NONE,0,0,0))_exit(64);
+			if(prctl(PR_SET_DUMPABLE,1,0,0,0))_exit(63);
+			if(prctl(PR_SET_PDEATHSIG,SIGABRT))_exit(62);
+			if(write(ready[1],"x",1)!=1)_exit(61);
+			for(;;)pause();
+		}
+		close(ready[1]);
+		if(write(pids[1],&child,sizeof(child))!=sizeof(child))_exit(60);
+		close(pids[1]);
+		if(read(ready[0],&byte,1)!=1)_exit(59);
+		_exit(0);
+	}
+	close(ready[0]);
+	close(ready[1]);
+	close(pids[1]);
+	if(middle<=0||read(pids[0],&victim,sizeof(victim))!=sizeof(victim)){
+		check(false,"start the pdeathsig victim");
+		close(pids[0]);
+		return;
+	}
+	close(pids[0]);
+	check(wait_child(middle,&status)==middle&&WIFEXITED(status)&&!WEXITSTATUS(status),
+		"the pdeathsig parent exits after the child is ready");
+	nanosleep(&nap,NULL);
+	check(tombstone_process_dead(victim),"the pdeathsig victim was terminated");
+	tombstone_expect_absent(victim,"PR_SET_PDEATHSIG=SIGABRT leaves no tombstone");
+	if(kill(victim,0)==0){
+		kill(victim,SIGKILL);
+		wait_child(victim,&status);
+	}
+}
+
+static void tombstone_test_self_signals(void){
+	char path[512],*text=NULL;
+	pid_t pid=tombstone_spawn_signal(SIGABRT);
+	if(pid>0&&tombstone_wait_signal(pid,SIGABRT,"a self SIGABRT child ends with SIGABRT")){
+		char prefix[64];
+		int length;
+		snprintf(prefix,sizeof(prefix),TOMBSTONE_PREFIX "%d-",(int)pid);
+		check(tombstone_count_prefix(prefix)==1,"a self SIGABRT leaves one tombstone");
+		text=malloc(4096);
+		if(text&&tombstone_find(pid,path,sizeof(path))&&
+			(length=tombstone_read(path,text,4096))>0)
+			check(strstr(text,"address:")==NULL,
+				"no fault address is printed without one");
+		else check(false,"read the self SIGABRT tombstone");
+		free(text);
+	}
+	tombstone_clear_all();
+	pid=tombstone_spawn_signal(SIGSEGV);
+	if(pid>0&&tombstone_wait_crash(pid,"a self-killed SIGSEGV child ends with SIGSEGV"))
+		tombstone_expect_absent(pid,"a self kill -SEGV leaves no tombstone");
+}
+
+static void tombstone_test_rotation(void){
+	unsigned limit=tombstone_test_limit();
+	char path[512],prefix[64],fake[512];
+	struct stat foreign;
+	pid_t pid,last=0;
+	if(!limit)return;
+	tombstone_clear_all();
+	check(tombstone_count_prefix(TOMBSTONE_PREFIX)==0,
+		"the tombstone directory starts empty for rotation");
+	for(unsigned index=0;index<limit+2;index++){
+		pid=tombstone_spawn_dumpable();
+		if(pid<=0||!tombstone_wait_crash(pid,"a rotation crash child ends with SIGSEGV")){
+			check(false,"complete a rotation crash");
+			return;
+		}
+		last=pid;
+	}
+	check(tombstone_count_prefix(TOMBSTONE_PREFIX)==(int)limit,
+		"the tombstone ring remains at its limit");
+	snprintf(prefix,sizeof(prefix),TOMBSTONE_PREFIX "%d-",(int)last);
+	check(tombstone_count_prefix(prefix)==1,
+		"the newest crash survives rotation");
+	if(tombstone_find_any(path,sizeof(path)))unlink(path);
+	check(tombstone_count_prefix(TOMBSTONE_PREFIX)==(int)limit-1,
+		"unlinking a tombstone releases a slot");
+	pid=tombstone_spawn_dumpable();
+	if(pid>0&&tombstone_wait_crash(pid,"a replacement crash child ends with SIGSEGV")){
+		check(tombstone_count_prefix(TOMBSTONE_PREFIX)==(int)limit,
+			"a later crash reuses the released slot");
+		snprintf(prefix,sizeof(prefix),TOMBSTONE_PREFIX "%d-",(int)pid);
+		check(tombstone_count_prefix(prefix)==1,
+			"the replacement crash gets a tombstone");
+	}
+	snprintf(fake,sizeof(fake),"%s/tombstone-999999-1-%016llx.txt",
+		TOMBSTONE_DIRECTORY,(unsigned long long)1);
+	int fd=open(fake,O_WRONLY|O_CREAT|O_EXCL,0644);
+	if(fd>=0){
+		write(fd,"foreign",7);
+		close(fd);
+	}
+	check(fd>=0,"create a foreign tombstone-shaped name");
+	if(fd>=0){
+		pid=tombstone_spawn_dumpable();
+		if(pid>0&&tombstone_wait_crash(pid,"a foreign-entry crash child ends with SIGSEGV"))
+			check(stat(fake,&foreign)==0,
+				"the ring ignores files it did not create");
+		unlink(fake);
+	}
+	tombstone_clear_all();
+}
+
+static void test_tombstone(void){
+	struct k_sigaction action;
+	struct stat file,dir;
+	char path[512],*text;
+	int length,count;
+	intn_t pid;
+	bool found;
+	memset(&action,0,sizeof(action));
+	action.handler=SIG_DFL;
+	sigaction_raw(SIGSEGV,&action,NULL);
+	check(stat("/var/log/initramfs-marker",&file)==0,
+		"the initramfs provided /var/log before tombstone init");
+	pid=tombstone_spawn_dumpable();
+	check(pid>0,"fork a deliberately crashing unprivileged child");
+	if(pid<=0)return;
+	if(!tombstone_wait_crash((pid_t)pid,"the crashing child ends with SIGSEGV"))
+		return;
+	count=tombstone_count_prefix(TOMBSTONE_PREFIX);
+	check(count==1,"a dumpable crash produces exactly one tombstone");
+	found=tombstone_find((pid_t)pid,path,sizeof(path));
+	check(found,"a default fatal user fault leaves a tombstone");
+	if(!found)return;
+	check(stat(TOMBSTONE_DIRECTORY,&dir)==0&&S_ISDIR(dir.st_mode),
+		"the tombstone directory is present");
+	check(dir.st_uid==0&&(dir.st_mode&07777)==0711,
+		"the tombstone directory is root owned and not writable");
+	check(tombstone_nonroot_create_denied(),
+		"the tombstone directory rejects unprivileged creates");
+	check(stat(path,&file)==0&&S_ISREG(file.st_mode),
+		"the tombstone is a regular file");
+	check(file.st_uid==1000&&(file.st_mode&07777)==0600,
+		"the tombstone is owned by the crashing user and mode 0600");
+	text=malloc(32768);
+	if(!text){
+		check(false,"allocate a tombstone read buffer");
+		return;
+	}
+	length=tombstone_read(path,text,32768);
+	check(length>0,"the tombstone is readable");
+	check(length>0&&strstr(text,"uid: 1000\n")!=NULL,
+		"the tombstone records the crashing effective uid");
+	check(length>0&&strstr(text,"signal: 11 ")!=NULL&&
+		strstr(text,"pc: 0x")!=NULL,
+		"the tombstone records the signal and program counter");
+	check(length>0&&strstr(text,"stack:")!=NULL&&
+		tombstone_stack_contains(text,"tombstone-stack-marker"),
+		"the tombstone contains the captured user stack");
+	check(tombstone_access_as(path,1000,true),
+		"the crashing user can read its own tombstone");
+	check(tombstone_access_as(path,65534,false),
+		"another unprivileged user cannot read the tombstone");
+	free(text);
+	tombstone_clear_all();
+
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		if(seteuid(1000)||geteuid()!=1000)syscall(SYS_EXIT,86);
+		tombstone_crash_child();
+		syscall(SYS_EXIT,85);
+	}
+	check(pid>0,"fork a seteuid-only crash child");
+	if(pid>0&&tombstone_wait_crash((pid_t)pid,"the seteuid-only child ends with SIGSEGV"))
+		tombstone_expect_absent((pid_t)pid,"a seteuid-only crash leaves no tombstone");
+
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		if(prctl(PR_SET_DUMPABLE,0,0,0,0))syscall(SYS_EXIT,84);
+		tombstone_crash_child();
+		syscall(SYS_EXIT,83);
+	}
+	check(pid>0,"fork a nondumpable crash child");
+	if(pid>0&&tombstone_wait_crash((pid_t)pid,"the nondumpable child ends with SIGSEGV"))
+		tombstone_expect_absent((pid_t)pid,"a PR_SET_DUMPABLE=0 crash leaves no tombstone");
+
+	check(tombstone_prepare_setid(),"prepare a set-user-id crash child");
+	pid=fork();
+	if(pid==0){
+		char*argv[]={(char*)TOMBSTONE_SETID_PATH,"--tombstone-setid-child",NULL};
+		execve(TOMBSTONE_SETID_PATH,argv,environ);
+		exit(82);
+	}
+	check(pid>0,"fork a set-user-id exec crash child");
+	if(pid>0&&tombstone_wait_crash((pid_t)pid,"the set-user-id child ends with SIGSEGV"))
+		tombstone_expect_absent((pid_t)pid,"a set-user-id exec crash leaves no tombstone");
+	unlink(TOMBSTONE_SETID_PATH);
+
+	tombstone_test_other_kill();
+	tombstone_test_pdeathsig();
+	tombstone_test_self_signals();
+	tombstone_test_rotation();
+}
+
 // a signal cuts a sleep short, which is the whole point of EINTR
 static void test_signal_eintr(void){
 	struct k_sigaction act;
@@ -12660,6 +13187,17 @@ int main(int argc,char**argv){
 	extern int ktest_exec_clear_tid_child(const char*path,const char*address);
 	extern int ktest_pid_orphan_probe(void);
 	extern int ktest_pid_ppid_probe(void);
+	const char*base=strrchr(argv[0],'/');
+	if(argc==2&&!strcmp(argv[1],"--tombstone-setid-child")){
+		tombstone_crash_child();
+		syscall(SYS_EXIT,81);
+	}
+	if(base&&!strcmp(base+1,"tombstone-test")&&
+		(argc==1||(argc==2&&!strcmp(argv[1],"--test")))){
+		run_test("tombstone",test_tombstone);
+		printf("ktest: %d passed, %d failed\n",passed,failed);
+		return failed==0?0:1;
+	}
 	if(argc==4&&!strcmp(argv[1],"--security-p0-exec-probe"))
 		return ktest_security_p0_exec_probe(argv[2],argv[3]);
 	if(argc==2&&!strcmp(argv[1],"--exec-clear-tid-parent"))
@@ -12686,6 +13224,11 @@ int main(int argc,char**argv){
 	if(argc==2&&!strcmp(argv[1],"--seteuid-probe"))return seteuid(0)?0:1;
 	if(argc==2&&!strcmp(argv[1],"--fork-large-mapping"))return ktest_fork_large_mapping();
 	if(argc==2&&!strcmp(argv[1],"--reaped-on-sigchld"))return ktest_reaped_on_sigchld();
+	if(argc==2&&!strcmp(argv[1],"--tombstone-test")){
+		run_test("tombstone",test_tombstone);
+		printf("ktest: %d passed, %d failed\n",passed,failed);
+		return failed==0?0:1;
+	}
 	// the service manager's test, and what its test units run
 	if(argc==2&&!strcmp(argv[1],"--esysmgr")){
 		test_esysmgr();
@@ -12821,6 +13364,7 @@ int main(int argc,char**argv){
 			{"toolbox-getty",test_toolbox_getty_options},
 			{"shell-cmdsubst",test_shell_cmdsubst},
 			{"rofs",test_readonly_filesystems},
+			{"tombstone",test_tombstone},
 		};
 		char list[256],*save=NULL;
 		snprintf(list,sizeof(list),"%s",argv[2]);
@@ -13002,6 +13546,7 @@ int main(int argc,char**argv){
 	RUN_TEST(test_signal_exec);
 	RUN_TEST(test_signal_siginfo);
 	RUN_TEST(test_signal_segv);
+	RUN_TEST(test_tombstone);
 	RUN_TEST(test_signal_eintr);
 	RUN_TEST(test_signal_preempted);
 	RUN_TEST(test_pipe);

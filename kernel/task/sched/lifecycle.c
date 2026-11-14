@@ -385,7 +385,7 @@ static noreturn void task_exit_common(int code,int sig){
 		}while(n<ARRAY_SIZE(deaths)&&(l=list_next(l)));
 		sched_lock_release();
 		for(size_t i=0;i<n;i++){
-			(void)signal_send(deaths[i],deaths[i]->pdeath_signal,SI_KERNEL,0);
+			(void)signal_send_noinfo(deaths[i],deaths[i]->pdeath_signal);
 			task_put(deaths[i]);
 		}
 		deaths_due=n==ARRAY_SIZE(deaths);

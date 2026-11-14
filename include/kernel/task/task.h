@@ -353,6 +353,8 @@ struct task{
 	bool detached;
 	/* In its exit path: its published names end there, before it is a zombie. */
 	bool exiting;
+	/* A fatal fault is already being captured for this task. */
+	bool tombstone_capturing;
 	// told to die because another thread of its process ended it
 	bool group_killed;
 	/*
