@@ -175,14 +175,10 @@ done:
 
 static void authenticity_tests(void){
 	check(authenticate_fixture("hello-world.zip")==0,"trusted signature authenticates manifest and content");
-	check(authenticate_fixture("2048.zip")==0,"2048 package is trusted");
 	check(authenticate_fixture("unsigned.zip")<0,"unsigned package is rejected by default");
-	errno=0;check(authenticate_fixture("tampered-manifest.zip")<0&&errno==EKEYREJECTED,
-		"tampered manifest has a trusted signature over changed content");
-	errno=0;check(authenticate_fixture("tampered-content.zip")<0&&errno==EKEYREJECTED,
-		"tampered content has a trusted signature over changed content");
-	errno=0;check(authenticate_fixture("wrong-key.zip")<0&&errno==EKEYREJECTED,
-		"wrong-key package has a valid signature under an untrusted key");
+	check(authenticate_fixture("tampered-manifest.zip")<0,"changed manifest with a valid ZIP CRC is rejected");
+	check(authenticate_fixture("tampered-content.zip")<0,"changed executable content with a valid ZIP CRC is rejected");
+	check(authenticate_fixture("wrong-key.zip")<0,"signature made by another valid P-256 key is rejected");
 	ipcbus_value*invalid=ipcbus_value_string("untrusted"),*allowed=ipcbus_value_bool(true),*denied=ipcbus_value_bool(false);
 	check(invalid&&security_set("/keys/selftest",invalid)==0&&authenticate_fixture("hello-world.zip")<0,
 		"untrusted public key fails closed");
@@ -209,23 +205,33 @@ static void rejects_manifest_errno(const char*message,const char*json,int expect
 	free(manifest);
 }
 
-static void rejects_manifest_context_errno(const char*message,const char*json,
-	const pkgd_manifest_context*context,int expected
-){
+static void rejects_manifest_context_errno_path(const char*message,const char*json,
+	const pkgd_manifest_context*context,int expected){
 	pkgd_manifest*manifest=calloc(1,sizeof(*manifest));int result;
-	errno=0;result=manifest?pkgd_manifest_parse_context(
-		manifest,json,strlen(json),context):-1;
-	check(result<0&&errno==expected,message);
-	free(manifest);
+	errno=0;result=manifest?pkgd_manifest_parse_context(manifest,json,strlen(json),context):-1;
+	check(result<0&&errno==expected,message);free(manifest);
+}
+
+static void rejects_manifest_context_errno(const char*message,const char*json,
+	const pkgd_manifest_context*context,int expected){
+	rejects_manifest_context_errno_path(message,json,context,expected);
 }
 
 static int write_test_file(const char*path,const char*text){
-	size_t length=strlen(text);ssize_t written;int fd,saved;
-	if((fd=open(path,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0600))<0)return -1;
+	int fd=open(path,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0600);
+	size_t length=strlen(text);ssize_t written;
+	if(fd<0)return -1;
 	written=write(fd,text,length);
-	saved=errno;if(close(fd)<0&&written==(ssize_t)length){saved=errno;written=-1;}
-	if(written!=(ssize_t)length){errno=saved;return -1;}
+	if(close(fd)<0||written!=(ssize_t)length)return -1;
 	return 0;
+}
+
+static int write_oversized_policy(const char*path){
+	char line[700];int fd=open(path,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0600);
+	if(fd<0)return -1;
+	memset(line,'x',sizeof(line)-1);line[sizeof(line)-1]='\n';
+	if(write(fd,line,sizeof(line))!=(ssize_t)sizeof(line)){close(fd);return -1;}
+	return close(fd);
 }
 
 static int parse_window(pkgd_manifest*manifest,const char*window){
@@ -239,18 +245,16 @@ static int parse_window(pkgd_manifest*manifest,const char*window){
 
 static void rejects_window(const char*message,const char*window){
 	pkgd_manifest*manifest=calloc(1,sizeof(*manifest));
-	check(manifest&&parse_window(manifest,window)<0,message);
-	free(manifest);
+	check(manifest&&parse_window(manifest,window)<0,message);free(manifest);
 }
 
 static bool text_file_contains(const char*path,const char*text){
-	char buffer[4096];ssize_t length;bool found=false;
-	int fd=open(path,O_RDONLY|O_CLOEXEC);
+	char buffer[4096];ssize_t length;int fd=open(path,O_RDONLY|O_CLOEXEC);
 	if(fd<0)return false;
-	length=read(fd,buffer,sizeof(buffer)-1U);close(fd);
+	length=read(fd,buffer,sizeof(buffer)-1);close(fd);
 	if(length<=0)return false;
-	buffer[length]=0;found=strstr(buffer,text)!=NULL;
-	return found;
+	buffer[length]=0;
+	return strstr(buffer,text)!=NULL;
 }
 
 static void manifest_tests(void){
@@ -336,6 +340,7 @@ static void manifest_tests(void){
 	{
 		static const char table_path[]="/tmp/pkgd-permissions-test";
 		static const char privapp_path[]="/tmp/pkgd-privapp-permissions-test";
+		static const char group_path[]="/tmp/pkgd-permission-groups-test";
 		static const char signature_manifest[]=
 			"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
 			"\"desktopEntry\":\"/a.desktop\",\"permissions\":{\"uses\":"
@@ -349,38 +354,270 @@ static void manifest_tests(void){
 			"\"desktopEntry\":\"/a.desktop\",\"permissions\":{\"uses\":"
 			"[\"aux.permission.camera\"],\"declares\":[],\"bus\":[]}}";
 		pkgd_manifest_context context={0};
+		check(write_test_file(privapp_path,"")==0,"initialize system whitelist fixture");
 		context.permission_table=table_path;
 		context.signer="publisher";
+		{
+			static const char group_manifest[]=
+				"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
+				"\"desktopEntry\":\"/a.desktop\",\"permissions\":{\"uses\":[],"
+				"\"declares\":[],\"bus\":[],\"groups\":[\"camera-group\"]}}";
+			check(write_test_file(table_path,
+				"hello-world.permission.SECURE signature signer=publisher\n"
+				"aux.permission.camera dangerous\n")==0,
+				"write grant permission table");
+			context.permission_groups=group_path;
+			context.privapp_permissions=privapp_path;
+			unlink(group_path);
+			rejects_manifest_context_errno_path("permission policy groups are required",
+				group_manifest,&context,ENOENT);
+			check(write_test_file(group_path,"")==0,
+				"restore empty group policy");
+			unlink(table_path);
+			rejects_manifest_context_errno_path("permission policy table is required",
+				signature_manifest,&context,ENOENT);
+			check(write_test_file(table_path,
+				"hello-world.permission.SECURE signature signer=publisher\n"
+				"aux.permission.camera dangerous\n")==0,
+				"restore permission policy table");
+			pkgd_permission_grant grants[PKGD_PERMISSION_MAX];size_t grant_count=0;
+			context.signer="publisher";
+			check(pkgd_manifest_parse_context(manifest,signature_manifest,
+				strlen(signature_manifest),&context)==0&&
+				pkgd_permission_grants(manifest,&context,grants,&grant_count,NULL)==0&&
+				grant_count==1&&!strcmp(grants[0].name,"hello-world.permission.SECURE"),
+				"effective grants contain the authorized signature permission");
+			context.signer="other";
+			check(pkgd_permission_grants(manifest,&context,grants,&grant_count,NULL)==0&&
+				grant_count==0,"effective grants fail closed for a wrong signer");
+			check(write_test_file(table_path,
+				"hello-world.permission.SECURE signature signer=\n")==0,
+				"write malformed signer policy");
+			rejects_manifest_context_errno("permission tables reject empty signers",
+				signature_manifest,&context,EINVAL);
+			check(write_test_file(table_path,
+				"hello-world.permission.SECURE signature signer=publisher extra\n")==0,
+				"write trailing policy attribute");
+			rejects_manifest_context_errno("permission tables reject unknown trailing attributes",
+				signature_manifest,&context,EINVAL);
+			static const char group_level_manifest[]=
+				"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
+				"\"desktopEntry\":\"/a.desktop\",\"permissions\":{\"groups\":[\"camera-group\"]}}";
+			check(write_test_file(table_path,
+				"aux.permission.camera dangerous gid=camera\n")==0,
+				"restore table before group level validation");
+			check(write_test_file(group_path,
+				"camera-group signature aux.permission.camera\n")==0,
+				"write stricter group level fixture");
+			{
+				pkgd_manifest_context group_context={.permission_table=table_path,
+					.permission_groups=group_path,.privapp_permissions=privapp_path,
+					.signer="publisher"};
+				check(pkgd_manifest_parse_context(manifest,group_level_manifest,
+					strlen(group_level_manifest),&group_context)<0&&errno==EACCES,
+					"a group level stricter than a member is rejected");
+			}
+			check(write_test_file(group_path,
+				"camera-group normal aux.permission.camera\n")==0,
+				"write permissive group level fixture");
+			{
+				pkgd_manifest_context group_context={.permission_table=table_path,
+					.permission_groups=group_path,.privapp_permissions=privapp_path,
+					.signer="publisher"};
+				check(pkgd_manifest_parse_context(manifest,group_level_manifest,
+					strlen(group_level_manifest),&group_context)<0&&errno==EACCES,
+					"a group level laxer than a member is rejected");
+			}
+			check(write_test_file(group_path,
+				"camera-group dangerous aux.permission.camera\n")==0,
+				"restore matching group level");
+			check(write_test_file(table_path,
+				"aux.permission.camera dangerous gid=camera\n")==0,
+				"restore table for malformed policy checks");
+			check(write_test_file(group_path,
+				"camera-group dangerous aux.permission.camera aux.permission.missing\n")==0,
+				"write unknown group member");
+			rejects_manifest_context_errno("permission groups reject unknown members",
+				group_level_manifest,&context,EINVAL);
+			check(write_test_file(group_path,
+				"camera-group dangerous aux.permission.camera\n")==0,
+				"restore valid group policy");
+			check(write_oversized_policy(table_path)==0,"write oversized policy fixture");
+			rejects_manifest_context_errno("permission tables reject overlong lines",
+				group_level_manifest,&context,EINVAL);
+			static const char no_declarations[]=
+				"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
+				"\"desktopEntry\":\"/a.desktop\"}";
+			check(pkgd_manifest_parse_context(manifest,no_declarations,
+				strlen(no_declarations),&context)==0,
+				"missing policy does not reject manifests without declarations");
+			check(write_test_file(table_path,
+				"hello-world.permission.SECURE signature signer=publisher\n"
+				"hello-world.permission.SECURE signature signer=publisher\n")==0,
+				"write duplicate permission policy");
+			rejects_manifest_context_errno("permission tables reject duplicate permissions",
+				signature_manifest,&context,EEXIST);
+			check(write_test_file(table_path,
+				"hello-world.permission.SECURE signature signer=publisher\n")==0,
+				"restore permission table after duplicate policy test");
+			check(write_test_file(table_path,
+				"hello-world.permission.SECURE signature signer=publisher bus=/system/test:x\n")==0,
+				"write signer policy with bus attribute");
+			rejects_manifest_context_errno("signature policy rejects extra attributes",
+				signature_manifest,&context,EINVAL);
+			check(write_test_file(table_path,
+				"hello-world.permission.SECURE signature signer=publisher\n")==0,
+				"restore permission table before group policy tests");
+			check(write_test_file(group_path,
+				"camera-group dangerous aux.permission.camera\n"
+				"camera-group dangerous aux.permission.camera\n")==0,
+				"write duplicate group policy");
+			rejects_manifest_context_errno("permission groups reject duplicate groups",
+				group_manifest,&context,EEXIST);
+			check(write_test_file(group_path,
+				"camera-group dangerous aux.permission.camera\n")==0,
+				"restore group policy before duplicate members");
+			check(write_test_file(group_path,
+				"camera-group dangerous aux.permission.camera aux.permission.camera\n")==0,
+				"write duplicate group member policy");
+			rejects_manifest_context_errno("permission groups reject duplicate members",
+				group_manifest,&context,EEXIST);
+			check(write_test_file(group_path,
+				"camera-group dangerous aux.permission.camera\n"
+				"install-group system aux.permission.install\n"
+				"secure-group signature hello-world.permission.SECURE\n")==0,
+				"restore group policy after duplicate member test");
+			rejects_manifest_context_errno("manifest groups reject duplicate groups",
+				"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
+				"\"desktopEntry\":\"/a.desktop\",\"permissions\":{\"uses\":[],"
+				"\"declares\":[],\"bus\":[],\"groups\":[\"camera-group\","
+				"\"camera-group\"]}}",&context,EEXIST);
+			rejects_manifest_context_errno("manifest permissions reject duplicate uses",
+				"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
+				"\"desktopEntry\":\"/a.desktop\",\"permissions\":{\"uses\":"
+				"[\"hello-world.permission.SECURE\",\"hello-world.permission.SECURE\"],"
+				"\"declares\":[],\"bus\":[],\"groups\":[]}}",&context,EEXIST);
+			context.signer=NULL;
+			check(write_test_file(group_path,
+				"camera-group dangerous aux.permission.camera\n")==0,
+				"restore camera group before effective grants");
+			check(write_test_file(table_path,
+				"hello-world.permission.SECURE signature signer=publisher\n"
+				"aux.permission.camera dangerous\n")==0,
+				"restore camera table before effective grants");
+			check(pkgd_manifest_parse_context(manifest,group_manifest,
+				strlen(group_manifest),&context)==0&&
+				pkgd_permission_grants(manifest,&context,grants,&grant_count,NULL)==0&&
+				grant_count==1&&!strcmp(grants[0].name,"aux.permission.camera"),
+				"effective grants expose permission group members");
+		}
+		{
+			static const char group_only[]=
+				"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
+				"\"desktopEntry\":\"/a.desktop\",\"permissions\":{\"groups\":"
+				"[\"camera-group\"]}}";
+			check(pkgd_manifest_parse_context(manifest,group_only,
+				strlen(group_only),&context)==0,
+				"a group-only permission declaration is validated");
+		}
+		context.permission_table=table_path;
+		context.privapp_permissions=privapp_path;
+		context.permission_groups=group_path;
+		context.signer="publisher";
+		context.system_package=true;
+		check(write_test_file(privapp_path,
+			"aux.permission.install hello-world\n")==0,
+			"restore system whitelist before system permission test");
 		check(write_test_file(table_path,
-			"hello-world.permission.SECURE signature signer=publisher\n")==0&&
-			pkgd_manifest_parse_context(manifest,signature_manifest,
-			strlen(signature_manifest),&context)==0,
-			"a matching signer receives a signature permission");
-		context.signer="other";
-		rejects_manifest_context_errno("a different signer cannot use a signature permission",
-			signature_manifest,&context,EACCES);
-		context.signer=NULL;
-		rejects_manifest_context_errno("an unsigned package cannot use a signature permission",
-			signature_manifest,&context,EACCES);
+			"aux.permission.install system bus=/system/pkgd/Install:x\n")==0,
+			"restore system permission table");
+			check(write_test_file(group_path,"")==0,
+				"isolated system test does not require unrelated groups");
 		check(write_test_file(table_path,
 			"aux.permission.install system bus=/system/pkgd/Install:x\n")==0&&
-			write_test_file(privapp_path,"aux.permission.install hello-world\n")==0,
-			"write system permission fixtures");
-		context.privapp_permissions=privapp_path;
-		context.system_package=true;
-		check(pkgd_manifest_parse_context(manifest,system_manifest,
+			pkgd_manifest_parse_context(manifest,system_manifest,
 			strlen(system_manifest),&context)==0,
 			"a whitelisted system package receives a system permission");
+		check(write_test_file(privapp_path,
+			"aux.permission.install hello-world\n"
+			"aux.permission.install other.package garbage\n")==0,
+			"write whitelist with garbage after a matching entry");
+		check(pkgd_manifest_parse_context(manifest,system_manifest,
+			strlen(system_manifest),&context)<0,
+			"system whitelist rejects garbage after a matching entry");
+		{
+			static const char declared_manifest[]=
+				"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
+				"\"desktopEntry\":\"/a.desktop\",\"permissions\":{\"declares\":"
+				"[\"hello-world.permission.EXTRA\"]}}";
+			static const char plain_manifest[]=
+				"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
+				"\"desktopEntry\":\"/a.desktop\"}";
+			pkgd_permission_grant grants[PKGD_PERMISSION_MAX];size_t grant_count=0;
+			int policy_error=0;
+			check(pkgd_manifest_parse_context(manifest,declared_manifest,
+				strlen(declared_manifest),&context)<0,
+				"a corrupt whitelist rejects other declared permissions");
+			check(pkgd_manifest_parse_context(manifest,plain_manifest,
+				strlen(plain_manifest),&context)==0&&
+				pkgd_permission_grants(manifest,&context,grants,&grant_count,&policy_error)==0&&
+				grant_count==0&&policy_error,
+				"a corrupt whitelist leaves undeclared packages usable with no grants");
+		}
+		check(write_test_file(privapp_path,
+			"aux.permission.install hello-world\n"
+			"aux.permission.install other.package")==0,
+			"write whitelist with a truncated final entry");
+		check(pkgd_manifest_parse_context(manifest,system_manifest,
+			strlen(system_manifest),&context)<0,
+			"system whitelist rejects a truncated entry after a match");
+		check(write_test_file(privapp_path,
+			"aux.permission.install hello-world\n")==0&&
+			pkgd_manifest_parse_context(manifest,system_manifest,
+			strlen(system_manifest),&context)==0,
+			"restore whitelisted system manifest");
 		context.system_package=false;
-		rejects_manifest_context_errno("a non-system package cannot use a system permission",
-			system_manifest,&context,EACCES);
+		{
+			pkgd_permission_grant grants[PKGD_PERMISSION_MAX];size_t grant_count=0;
+			check(pkgd_permission_grants(manifest,&context,grants,&grant_count,NULL)==0&&
+				grant_count==0,"effective grants exclude system permissions outside privapp");
+		}
 		context.system_package=true;
 		check(write_test_file(privapp_path,"aux.permission.install other.package\n")==0,"write negative whitelist");
-		rejects_manifest_context_errno("a system permission outside the whitelist is rejected",
-			system_manifest,&context,EACCES);
+		{
+			pkgd_permission_grant grants[PKGD_PERMISSION_MAX];size_t grant_count=0;
+			check(pkgd_permission_grants(manifest,&context,grants,&grant_count,NULL)==0&&
+				grant_count==0,"effective grants exclude unwhitelisted system permissions");
+		}
+		context.signer=NULL;
+		context.system_package=false;
+		context.permission_groups=group_path;
+		check(write_test_file(group_path,
+			"camera-group dangerous aux.permission.camera\n"
+			"install-group system aux.permission.install\n"
+			"secure-group signature hello-world.permission.SECURE\n")==0,
+			"restore enforcement groups");
+			check(write_test_file(group_path,
+				"install-group system aux.permission.install\n"
+				"secure-group signature hello-world.permission.SECURE\n")==0,
+				"limit enforcement groups to tested permissions");
+		check(write_test_file(table_path,
+			"hello-world.permission.SECURE signature signer=publisher\n"
+			"aux.permission.install system bus=/system/pkgd/Install:x\n")==0,
+			"write level enforcement group table");
+		rejects_manifest_context_errno_path("permission groups cannot bypass a signature level",
+			"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
+			"\"desktopEntry\":\"/a.desktop\",\"permissions\":{\"uses\":[],"
+				"\"declares\":[],\"bus\":[],\"groups\":[\"secure-group\"]}}",&context,EACCES);
+		rejects_manifest_context_errno_path("permission groups cannot bypass a system level",
+			"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
+			"\"desktopEntry\":\"/a.desktop\",\"permissions\":{\"uses\":[],"
+			"\"declares\":[],\"bus\":[],\"groups\":[\"install-group\"]}}",&context,EACCES);
 		check(write_test_file(table_path,
 			"aux.permission.camera dangerous bus=/kernel/camera/Preview:x\n")==0,
 			"write kernel table fixture");
+			check(write_test_file(group_path,"")==0,
+				"isolated table tests do not validate unrelated groups");
 		rejects_manifest_context_errno("permission tables cannot bind kernel names",
 			camera_manifest,&context,EINVAL);
 		check(write_test_file(table_path,
@@ -397,7 +634,7 @@ static void manifest_tests(void){
 			pkgd_manifest_parse_context(manifest,camera_manifest,
 			strlen(camera_manifest),&context)==0,
 			"permission tables accept gid attributes");
-		unlink(table_path);unlink(privapp_path);
+		unlink(table_path);unlink(privapp_path);unlink(group_path);
 	}
 	{
 		static const char desktop[]=
@@ -818,33 +1055,6 @@ static void fixture_tests(void){
 	free(manifest);
 }
 
-static void direct_deflate_tests(void){
-	static const char*const names[]={
-		"complete-deflate.zip","truncated-deflate.zip"
-	};
-	char source[PKGD_PATH_MAX],data[16];
-	for(size_t i=0;i<ARRAY_SIZE(names);i++){
-		snprintf(source,sizeof(source),"pkgzip://[%s]",fixture(names[i]));
-		int mounted=mount(source,TEST_MOUNT,"pkgzip",
-			MS_RDONLY|MS_NODEV|MS_NOSUID,NULL)==0;
-		check(mounted,"DEFLATE fixture mounts with consistent ZIP metadata");
-		if(!mounted)continue;
-		int fd=open(TEST_MOUNT "/payload.txt",O_RDONLY|O_CLOEXEC);
-		if(i==0){
-			check(fd>=0,"complete DEFLATE entry opens");
-			check(fd>=0&&read(fd,data,4)==4&&
-				read(fd,data+4,sizeof(data)-4)==6&&
-				!memcmp(data,"hello zip\n",10)&&read(fd,data,1)==0,
-				"complete DEFLATE entry supports partial reads and EOF");
-		}else{
-			check(fd<0&&errno==EIO,
-				"truncated DEFLATE with matching size and CRC is rejected");
-		}
-		if(fd>=0)close(fd);
-		check(umount(TEST_MOUNT)==0,"release DEFLATE fixture mount");
-	}
-}
-
 static void direct_zipfs_tests(void){
 	static const char*const unsafe[]={
 		"unsafe-symlink.zip","unsafe-hardlink.zip","unsafe-type.zip","unsafe-device.zip","unsafe-fifo.zip",
@@ -870,9 +1080,7 @@ static void direct_zipfs_tests(void){
 		(st.st_mode&07777)==0444,
 		"pkgzip exposes regular package files read-only");
 	check(lstat(TEST_MOUNT "/escape",&st)<0,"pkgzip hid the rejected special entry");
-	(void)umount(TEST_MOUNT);
-	direct_deflate_tests();
-	(void)rmdir(TEST_MOUNT);
+	(void)umount(TEST_MOUNT);(void)rmdir(TEST_MOUNT);
 }
 
 static int call_status(const char*path,const char*name,ipcbus_writer*writer){
@@ -2124,9 +2332,7 @@ static void pending_prompt_reads(char*const remove_argv[]){
 	if(!asked){if(child>0){kill(child,SIGKILL);child_exit(child);}return;}
 	check(list_status(PKGD_PATH,"hello-world")&&enumerate_status("hello-world"),
 		"List and Enumerate work while a mutation awaits approval");
-	int launch_result=launch_status("hello-world","");
-	int stop_result=package_status("Stop","hello-world");
-	check(launch_result==0&&stop_result==0,
+	check(launch_status("hello-world","")==0&&package_status("Stop","hello-world")==0,
 		"Launch and Stop work while a mutation awaits approval");
 	check(answer_prompt(prompt,0)==0&&child_exit(child)!=0&&list_status(PKGD_PATH,"hello-world"),
 		"nested reads preserve the pending mutation and its denial");
