@@ -57,6 +57,7 @@ struct uas_event_state {
 	completion entered;
 	completion release;
 	completion unregister_started;
+	completion unregister_done;
 	bool blocking;
 };
 
@@ -95,6 +96,7 @@ static int uas_hook_unregister_worker(void *arg)
 
 	complete(&state->unregister_started);
 	(void)usb_test_event_unregister(uas_event_hook);
+	complete(&state->unregister_done);
 	return 0;
 }
 
@@ -391,6 +393,7 @@ static int usb_uas_qemu_selftest(void)
 	completion_init(&events.entered, "uas-hook-entered");
 	completion_init(&events.release, "uas-hook-release");
 	completion_init(&events.unregister_started, "uas-hook-unregister-started");
+	completion_init(&events.unregister_done, "uas-hook-unregister-done");
 	completion_init(&detach.done, "uas-detach-done");
 	log_info("=== USB UAS QEMU lifecycle start ===");
 	if (*fault && !fault_early && !fault_error && !fault_target &&
@@ -615,7 +618,7 @@ static int usb_uas_qemu_selftest(void)
 		check(!uas_wait_thread(hook_worker, 1000),
 		      "hook unregister waits for its in-flight callback");
 		complete(&events.release);
-		(void)uas_watchdog_join(&hook_worker, &events.unregister_started,
+		(void)uas_watchdog_join(&hook_worker, &events.unregister_done,
 					&worker_result, UAS_CLEANUP_TIMEOUT,
 					"hook unregister drain completes");
 		(void)uas_watchdog_join(&detach_worker, &detach.done,
