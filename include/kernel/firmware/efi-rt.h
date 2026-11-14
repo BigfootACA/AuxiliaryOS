@@ -20,6 +20,10 @@ struct efi_boot_mem_map{
 };
 #define HAVE_efi_boot_mem_map
 #endif
+#if defined(HAVE_efi_boot_mem_map)&&defined(HAVE_bool)
+extern bool efi_boot_mem_map_layout_valid(const efi_boot_mem_map*map);
+extern bool efi_boot_mem_map_valid(const efi_boot_mem_map*map);
+#endif
 #if \
 	defined(HAVE_efi_boot_mem_map)&&\
 	defined(HAVE_efi_runtime_services)&&\
