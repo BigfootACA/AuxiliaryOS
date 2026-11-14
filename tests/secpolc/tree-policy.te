@@ -1,0 +1,5 @@
+policy_serial 1;
+attribute domain;
+type init_t, domain;
+type configuration_t;
+allow init_t configuration_t:file { open read };

@@ -1,5 +1,25 @@
 include $(TOPDIR)/utils/fixtures/fdt-shape/Makefile
 
+.PHONY: secpolc secpolc-selftest
+
+$(O)/utils/secpolc: $(TOPDIR)/utils/secpolc/secpolc.c \
+	$(TOPDIR)/utils/secpolc/mbedtls-config.h \
+	$(TOPDIR)/libs/mbedtls/upstream/library/sha256.c \
+	$(TOPDIR)/libs/mbedtls/upstream/library/platform_util.c
+	@mkdir -p $$(dirname $@)
+	@echo "  HOSTCC  $$(realpath --relative-to=$(O) $@)"
+	@$(HOSTCC) -std=c11 -Wall -Wextra -Werror \
+		-I$(TOPDIR)/libs/mbedtls/upstream/include \
+		-DMBEDTLS_CONFIG_FILE='"$(TOPDIR)/utils/secpolc/mbedtls-config.h"' \
+		$(filter %.c,$^) -o $@
+
+secpolc: $(O)/utils/secpolc
+
+secpolc-selftest: $(O)/utils/secpolc
+	@mkdir -p $(O)/secpolc-tests
+	@SECPOLC=$(O)/utils/secpolc TESTDIR=$(O)/secpolc-tests \
+		python3 $(TOPDIR)/tests/secpolc/test_secpolc.py
+
 # The ABI test keeps a value in a fixed register across setjmp and longjmp;
 # GCC cannot prove that it survives and warns although the register is saved.
 target-flags-utils-x86_64-abi.c.o += $(call gcc-only,-Wno-clobbered)

@@ -22,7 +22,14 @@ permission bits are derived from that same definition when generating the
 kernel's class and permission header. Reordering or changing these declarations
 requires the kernel and its policy to be rebuilt together. A class has at most
 64 permissions. A compiler must reject references to an undeclared class,
-permission, type, attribute, boolean or tunable.
+permission, type, attribute, boolean or tunable. The generated header exposes
+`AUXPOL_CLASS_LIST(X)` and `AUXPOL_PERMISSION_LIST(X)` so the kernel can build
+its expected names and IDs. Before accepting a policy the loader must compare
+the entire class and permission table with that built-in definition, including
+names, order, counts and bits. A mismatch is a fatal error.
+`data/security/00-classes.te` supplies the initial declarations named in the
+S4 design; it is a partial base, not a complete enforcing policy. Additions must
+be made there before compiling both the kernel's header and its policy.
 
 Types may belong to attributes. An access rule expands its source and target
 type sets, including attributes, complements and `self`, to concrete types.
@@ -38,6 +45,11 @@ condition for conditional rules.
 in the policy, and it cannot be changed at runtime. A `bool` has a default
 value and may be changed at runtime only by confd acting for a caller with
 `CAP_MAC_ADMIN`. Boolean expressions use `not`, `and`, `or`, `xor`, and `eq`.
+Their precedence, from highest to lowest, is not, eq, and, xor, or; binary
+operators of equal precedence associate left to right. Parentheses override
+precedence. Constraint expressions use not, comparison, and, or in that order.
+The words `true`, `false`, `self`, `not`, `and`, `or`, `xor`, `eq`, `ne`,
+`dom`, `domby`, and `incomp` are reserved and cannot name a global symbol.
 The kernel switches the active rules atomically and increments its AVC
 generation on a boolean change. An entry with an older generation is invalid.
 
@@ -50,9 +62,15 @@ apply only to level operands. A constraint has at most 64 nodes and requires
 at most 16 stack slots. Compiler and loader independently validate operator
 types, node count, stack bounds, and that exactly one boolean remains.
 
-File context matching is outside this task. Non-file labels and transitions
-must be represented separately; an implementation must reject a source
-construct it cannot preserve instead of silently discarding it.
+The `file_context` directive and its matching are outside this task. A source
+construct which cannot be preserved must be rejected, not silently discarded.
+The language declares categories as `category c0;` and levels as, for example,
+`level s0 { c0 c1 };`; an empty category set is permitted. Contexts have the
+form `user:role:type:level` with an optional `:category,...` suffix. Version 1
+accepts users `system_u`, `user_u`, `app_u` and roles `object_r`, `system_r`,
+`user_r`, `app_r`; type, level and categories must have been declared. The
+level's category set is the maximum permitted set. Categories in a context
+must be unique members of that set. Contexts use ASCII in version 1.
 
 ## Binary container
 
@@ -145,23 +163,47 @@ Constraint-node opcodes are 1 variable, 2 type, 3 attribute, 4 eq, 5 ne,
 and 3 refer to a type or attribute index; other arguments are zero.
 Comparisons consume two compatible operands and push a boolean. Logical
 operators consume booleans. `t1` or `t2` compared with an attribute tests
-membership; `ne` negates that test. Level dominance is MCS category-set
+membership; `ne` negates that test. A type comparison must include `t1` or
+`t2`. Level dominance is MCS category-set
 containment. A failed constraint removes the specified permissions from the
 access decision. The loader must reject any unsupported expression rather than
 ignoring it.
 
-The non-file context record kinds, key syntax, precedence and context string
-validation are intentionally not fixed by this format revision. Section 17
-must be empty until those semantics are specified. The loader rejects a
-nonempty section 17. This prevents accidental publication of labels which the
-kernel cannot interpret consistently.
+Section 17 record kinds are 1 `ipcbus_context`, 2 `device_context`, 3 `genfs`,
+and 4 `fs_use_xattr`. The context is the complete context string described
+above. Kind 1 and 2 keys are absolute paths; kind 3 keys are filesystem names
+followed by `:` and an absolute path; kind 4 keys are filesystem names. Paths
+are ASCII, have no `:` or empty, `.` or `..` components, and have no trailing
+slash except for `/`. A kind 2 key may contain `*`, matching zero or more
+bytes other than `/`; other wildcard syntax is rejected. Duplicate keys within
+one kind are errors. For kinds 1 and 3, the most specific matching prefix is
+the longest one ending at the path end or a `/` boundary. For kind 2, the
+matching pattern with the most non-wildcard bytes wins, with source order
+breaking ties. Kind 4 matches the filesystem name exactly. If no record
+matches, the caller applies the relevant subsystem's documented fallback.
+Unknown kinds, invalid keys and invalid context strings are rejected.
+
+These context matching rules refine a gap in the original S4.2/S4.3 decision;
+the kernel implementation must use these exact rules. Runtime boolean guards
+apply to access rules only. A compiler rejects a runtime-conditional transition,
+constraint or context. A tunable may condition any of those constructs.
+
+The reference compiler accepts ASCII identifiers and strings, and limits each
+symbol category and the number of contexts and constraints to 256, and source
+rules and transitions to 16384. It also rejects a policy when expansion and
+checking exceed its work budget. These are compiler limits, not permission to
+skip loader validation. `--report`, `--header` and `--sha256` name the optional
+human report, generated class header and hexadecimal embedded digest output.
+The digest output is the container digest defined above, not the SHA-256 of
+the final file including its nonzero digest field. Failed compilation preserves
+an existing output file; a successful compilation replaces it atomically.
 
 ## Verification
 
 The compiler must reject duplicate and undeclared names, malformed expressions,
 out-of-range values, neverallow violations in either boolean branch, and
 constraint or condition stack limits. Test policies exercise both success and
-failure; no failed compilation may leave a usable policy output behind.
+failure; a failed compilation must not publish a new policy output.
 Reusable loader fixtures cover truncation, bad offsets, overlapping sections,
 bad magic and version, digest mismatch, and serial rollback. Mutations testing
 structural validation have a recomputed digest so that the loader reaches the

@@ -1,0 +1,27 @@
+policy_serial 7;
+class file { read write open }
+class process { transition }
+attribute domain;
+attribute exempt;
+type init_t, domain, exempt;
+type app_t, domain;
+type data_t;
+type exec_t;
+category c0;
+category c1;
+level s0 { c0 c1 };
+bool development false;
+tunable compiled_out false;
+allow init_t data_t:file { read write };
+allow app_t data_t:file read;
+neverallow app_t data_t:file write;
+if (development) { allow app_t self:file open; }
+else { dontaudit app_t data_t:file open; }
+if (compiled_out) { allow app_t data_t:file write; }
+type_transition init_t data_t:file data_t;
+domain_transition init_t exec_t app_t;
+mls_constrain file { read write } (l1 dom l2 or t1 == exempt);
+ipcbus_context "/system/config" system_u:object_r:data_t:s0:c0,c1
+device_context "/dev/input/event*" system_u:object_r:data_t:s0
+genfs proc "/" system_u:object_r:data_t:s0
+fs_use_xattr ext4 system_u:object_r:data_t:s0

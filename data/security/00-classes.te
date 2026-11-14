@@ -1,0 +1,10 @@
+class file { open read getattr write }
+class tcp_socket { create bind listen accept read write }
+class capability { net_bind_service setuid setgid sys_chroot }
+class ipcbus_method { call }
+class ipcbus_name { create monitor }
+class ipcbus_property { read write }
+class ipcbus_channel { subscribe send }
+class fd { use }
+class system { reboot kexec syslog settime module_load lockdown }
+class security { load_policy setenforce compute_av }
