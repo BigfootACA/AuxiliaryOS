@@ -3,6 +3,7 @@
 
 #define TAG "axp20x"
 #include "axp20x.h"
+#include<kernel/core/of.h>
 
 #define AXP20X_LDO2_V_OUT_MASK 0xf0U
 #define AXP20X_DCDC2_V_OUT_MASK 0x3fU
@@ -228,7 +229,7 @@ static int axp20x_find_regulator_node(axp20x_data*data,const char*name,of_node*o
 	int regulators,child,length;
 	const char*node_name;
 	if(unlikely(!tree||!name||!out))return EINVAL;
-	regulators=fdt_subnode_offset(tree,data->node.node,"regulators");
+	regulators=of_subnode_offset(tree,data->node.node,"regulators");
 	if(regulators<0)return ENOENT;
 	for(child=fdt_first_subnode(tree,regulators);child>=0;child=fdt_next_subnode(tree,child)){
 		if(!fdt_is_enabled(tree,child))continue;

@@ -280,7 +280,7 @@ static void smb2_find_parallel(qcom_smb2*chip){
 	fdt tree=device_get_fdt(chip->dev);
 	int node=-1;
 	if(chip->parallel||!tree)return;
-	while((node=fdt_node_offset_by_compatible(tree,node,"qcom,smb1355"))>=0){
+	while((node=of_node_offset_by_compatible(tree,node,"qcom,smb1355"))>=0){
 		of_node of={.fdt=chip->dev->of.fdt,.node=node};
 		uint32_t mode;
 		int r=of_read_u32(&of,"qcom,parallel-mode",&mode);

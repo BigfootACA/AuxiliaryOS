@@ -1,12 +1,13 @@
 #define TAG "rk8xx"
 #include "rk8xx-private.h"
+#include<kernel/core/of.h>
 
 static int find_regulator_node(rk8xx_data*data,const char*name,of_node*out){
 	fdt tree=of_node_get_fdt(&data->node);
 	int regulators,child,len;
 	const char*node_name;
 	if(!tree)return ENODEV;
-	regulators=fdt_subnode_offset(tree,data->node.node,"regulators");
+	regulators=of_subnode_offset(tree,data->node.node,"regulators");
 	if(regulators<0)return ENOENT;
 	for(
 		child=fdt_first_subnode(tree,regulators);child>=0;

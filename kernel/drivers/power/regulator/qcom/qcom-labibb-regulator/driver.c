@@ -3,6 +3,7 @@
 
 #define TAG "qcom-labibb"
 #include "qcom-labibb-regulator.h"
+#include<kernel/core/of.h>
 
 static void labibb_force_disable(labibb_rail*rail){
 	int r;
@@ -177,7 +178,7 @@ static bool labibb_node_name_matches(const char*node_name,const char*rail_name){
 }
 
 static int labibb_find_rail_node(fdt tree,int parent,const char*name){
-	int node=fdt_subnode_offset(tree,parent,name);
+	int node=of_subnode_offset(tree,parent,name);
 	if(node>=0)return node;
 	for(node=fdt_first_subnode(tree,parent);node>=0;node=fdt_next_subnode(tree,node))
 		if(labibb_node_name_matches(fdt_get_name(tree,node,NULL),name))return node;

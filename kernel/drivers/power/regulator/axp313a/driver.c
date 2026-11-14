@@ -5,6 +5,7 @@
 
 #define TAG "axp313a"
 #include "axp313a-regulator.h"
+#include<kernel/core/of.h>
 
 static bool axp313a_node_name_equal(const char*node,size_t length,const char*name){
 	size_t i,name_length=strlen(name);
@@ -24,7 +25,7 @@ static int axp313a_find_regulator_node(axp313a_data*data,const char*name,of_node
 	int regulators,child,length;
 	const char*node_name;
 	if(unlikely(!tree||!name||!out))return EINVAL;
-	regulators=fdt_subnode_offset(tree,data->node.node,"regulators");
+	regulators=of_subnode_offset(tree,data->node.node,"regulators");
 	if(regulators<0)return ENOENT;
 	for(child=fdt_first_subnode(tree,regulators);child>=0;child=fdt_next_subnode(tree,child)){
 		if(!fdt_is_enabled(tree,child))continue;

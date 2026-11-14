@@ -673,7 +673,7 @@ static int required_state(device*consumer,unsigned index,uint32_t*state){
 	if(length<0||length%(int)sizeof(*values))return EINVAL;
 	if(index>=(unsigned)length/sizeof(*values)||!fdt32_to_cpu(values[index]))return 0;
 	if((r=of_parse_phandle_with_fixed_args(&consumer->of,"required-opps",0,(int)index,&opp)))return r;
-	parent=fdt_parent_offset(tree,opp.node.node);
+	parent=of_parent_offset(tree,opp.node.node);
 	if(parent<0||!fdt_is_enabled(tree,parent)||!of_is_enabled(&opp.node))return ENODEV;
 	if(of_count_u32(&opp.node,"opp-level")!=1)return EINVAL;
 	return of_read_u32(&opp.node,"opp-level",state);

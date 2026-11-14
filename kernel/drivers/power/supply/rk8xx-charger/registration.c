@@ -1,5 +1,6 @@
 #define TAG "rk8xx-charger-register"
 #include "rk8xx-charger.h"
+#include<kernel/core/of.h>
 
 #define RK817_GG_RELAX_THRE_H 0x58
 #define RK817_GG_SLEEP_CUR_H 0x8f
@@ -13,7 +14,7 @@ int rk817_register_charger(rk8xx_data*data){
 	int child,r;
 	if(!data||(data->variant!=RK809&&data->variant!=RK817))return 0;
 	if(unlikely(!(tree=of_node_get_fdt(&data->node))))return ENODEV;
-	child=fdt_subnode_offset(tree,data->node.node,"charger");
+	child=of_subnode_offset(tree,data->node.node,"charger");
 	if(child<0)return 0;
 	if(!fdt_is_enabled(tree,child))return 0;
 	if(unlikely(!(charger=zalloc(sizeof(*charger)))))return ENOMEM;

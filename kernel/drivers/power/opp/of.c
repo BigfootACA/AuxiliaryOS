@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <libfdt.h>
+#include <kernel/core/of.h>
 #include "opp-private.h"
 
 static int properties(fdt tree, int node, const char *const *allowed,
@@ -56,7 +57,7 @@ static int required_level(device *dev, of_node *node, unsigned int index,
 					   (int)index, &required);
 	if (r)
 		return r;
-	parent = fdt_parent_offset(tree, required.node.node);
+	parent = of_parent_offset(tree, required.node.node);
 	if (parent < 0 || !fdt_is_enabled(tree, required.node.node))
 		return EINVAL;
 	r = table_validate(tree, parent);
