@@ -7,6 +7,12 @@ cd "$TOPDIR"
 BUILD_DIR="${O:-$TOPDIR/build-agent2}"
 case "$BUILD_DIR" in /*);; *)BUILD_DIR="$TOPDIR/$BUILD_DIR";;esac
 EFI_EXECUTION="${EFI_EXECUTION:-el1}"
+commandline='loglevel=6 efi_trace usb_gadget_functions=adb'
+case "${EFI_VIRT_ENGINE:-}" in
+	'');;
+	nvhe)commandline+=' virt_test_engine=nvhe';;
+	*)echo 'EFI_VIRT_ENGINE must be empty or nvhe' >&2;exit 2;;
+esac
 case "$EFI_EXECUTION" in
 	el0)virtualization=off;default_accel=kvm;;
 	el1)virtualization=on;default_accel=tcg;;
@@ -65,6 +71,6 @@ python3 utils/efi-windows/run-iso.py --case "$case_id" --version "$WINDOWS_VERSI
 	--total-timeout "${WINDOWS_TOTAL_TIMEOUT:-1800}" \
 	--boot-key-delay "${WINDOWS_BOOT_KEY_DELAY:-$default_delay}" "$LOGDIR" -- \
 	"$QEMU" "${machine[@]}" -S -dtb "$LOGDIR/dtb.dtb" -kernel "$LOGDIR/kernel.kern" -initrd "$LOGDIR/initramfs.cpio" \
-	-append 'loglevel=6 efi_trace usb_gadget_functions=adb' -pidfile "$LOGDIR/qemu.pid" \
+	-append "$commandline" -pidfile "$LOGDIR/qemu.pid" \
 	-chardev "socket,id=uart,path=$LOGDIR/uart.sock,server=on,wait=off,logfile=$LOGDIR/serial.log" -serial chardev:uart \
 	-qmp "unix:$LOGDIR/qmp.sock,server=on,wait=off" -gdb "unix:$LOGDIR/gdb.sock,server=on,wait=off"
