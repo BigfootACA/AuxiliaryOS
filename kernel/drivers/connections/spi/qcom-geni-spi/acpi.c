@@ -2,6 +2,7 @@
 /* GENI SPI controllers (SPIn). */
 
 #include<kernel/soc/qcom/acpi.h>
+#include<kernel/core/of.h>
 
 #define SPI_SE_PER_QUP 8
 
@@ -31,7 +32,7 @@ static void spi_begin(aml_bytes*scope,acpi_dt_context*context){
 
 static void spi_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t index){
 	size_t uid=spi_published;
-	if(acpi_dt_is_compatible(context->fdt,fdt_path_offset(context->fdt,"/"),"qcom,sm8750")&&!spi_engine_index(context->fdt,node,&uid)){
+	if(acpi_dt_is_compatible(context->fdt,of_path_offset(context->fdt,"/"),"qcom,sm8750")&&!spi_engine_index(context->fdt,node,&uid)){
 		acpi_dt_warn("%s has no GPI engine; not published",fdt_get_name(context->fdt,node,NULL));
 		return;
 	}

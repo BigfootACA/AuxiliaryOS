@@ -38,7 +38,7 @@ static int first_dynamic_bus_num(spi_controller*ctlr){
 	fdt tree=of_node_get_fdt(ctlr->of_node);
 	const char*name;
 	int aliases,property,highest=-1;
-	if(!tree||(aliases=fdt_path_offset(tree,"/aliases"))<0)return 0;
+	if(!tree||(aliases=of_path_offset(tree,"/aliases"))<0)return 0;
 	for(
 		property=fdt_first_property_offset(tree,aliases);property>=0;
 		property=fdt_next_property_offset(tree,property)

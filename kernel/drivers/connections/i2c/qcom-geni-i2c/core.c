@@ -6,6 +6,7 @@
  */
 
 #include "geni-i2c-private.h"
+#include<kernel/core/of.h>
 
 static const geni_i2c_clock geni_i2c_19p2mhz[]={
 	{100000U,7U,10U,12U,26U},
@@ -52,8 +53,8 @@ int geni_i2c_alias_id(of_node*node){
 	char target[512];
 	int aliases,property;
 	if(
-		!tree||fdt_get_path(tree,node->node,target,sizeof(target))<0||
-		(aliases=fdt_path_offset(tree,"/aliases"))<0
+		!tree||of_node_full_name(node,target,sizeof(target))<0||
+		(aliases=of_path_offset(tree,"/aliases"))<0
 	)return -1;
 	for(
 		property=fdt_first_property_offset(tree,aliases);property>=0;

@@ -300,7 +300,7 @@ static pinctrl_dev*find_provider_for_node(of_node*node){
 				spinlock_unlock(&pinctrl_lock);
 				return p;
 			}
-			current=fdt_parent_offset(tree,current);
+			current=of_parent_offset(tree,current);
 		}
 	}
 	spinlock_unlock(&pinctrl_lock);

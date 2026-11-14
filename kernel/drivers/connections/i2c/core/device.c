@@ -2,6 +2,7 @@
 /* Typed transport association for generic OF functional devices. */
 
 #include "i2c-core-private.h"
+#include<kernel/core/of.h>
 
 int i2c_device_init(device *dev, i2c_device *connection)
 {
@@ -23,7 +24,7 @@ int i2c_device_init(device *dev, i2c_device *connection)
 	    device_find_by_node(tree, dev->of.node) != dev ||
 	    !fdt_is_enabled(tree, dev->of.node))
 		return ENODEV;
-	parent = fdt_parent_offset(tree, dev->of.node);
+	parent = of_parent_offset(tree, dev->of.node);
 	if (parent < 0 || of_count_u32(&dev->of, "reg") != 1 ||
 	    of_read_u32(&dev->of, "reg", &address) || address > 0x7f)
 		return EINVAL;

@@ -2,6 +2,7 @@
 /* Qualcomm QSPI v1 host controller, adapted from Linux spi-qcom-qspi.c. */
 
 #include"qcom-qspi.h"
+#include<kernel/core/of.h>
 
 static inline uint32_t qspi_read(qcom_qspi*qspi,unsigned offset){
 	return mmio_read32(qspi->base+offset);
@@ -25,8 +26,8 @@ int qspi_alias_id(of_node*node){
 	char target[512];
 	int aliases,property;
 	if(
-		!tree||fdt_get_path(tree,node->node,target,sizeof(target))<0||
-		(aliases=fdt_path_offset(tree,"/aliases"))<0
+		!tree||of_node_full_name(node,target,sizeof(target))<0||
+		(aliases=of_path_offset(tree,"/aliases"))<0
 	)return -1;
 	for(
 		property=fdt_first_property_offset(tree,aliases);property>=0;

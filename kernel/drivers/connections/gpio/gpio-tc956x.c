@@ -9,6 +9,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <libfdt.h>
+#include <kernel/core/of.h>
 #include <kernel/core/driver.h>
 #include <kernel/pci/tc956x.h>
 #include <kernel/connections/gpio-regmap.h>
@@ -49,7 +50,7 @@ static int tc956x_gpio_check(device *dev, struct tc956x_gpio_data **out)
 	    pci->function_of_state != PCI_FUNCTION_OF_AVAILABLE ||
 	    data->tree != pci->function_of_fdt ||
 	    (data->node != pci->function_of_node &&
-	     fdt_parent_offset(data->tree, data->node) != pci->function_of_node))
+	     of_parent_offset(data->tree, data->node) != pci->function_of_node))
 		return EINVAL;
 	node = (of_node) {.fdt = &data->tree, .node = data->node};
 	cells = fdt_getprop(data->tree, data->node, "#gpio-cells", &size);

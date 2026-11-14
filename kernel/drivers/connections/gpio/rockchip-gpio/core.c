@@ -202,7 +202,7 @@ static int rk_gpio_get_range(rk_gpio*bank){
 			snprintf(name,sizeof(name),"gpio%u",i);
 			if(
 				!(path=fdt_get_alias(tree,name))||
-				(node=fdt_path_offset(tree,path))<0
+				(node=of_path_offset(tree,path))<0
 			)continue;
 			if(node==bank->dev->of.node){
 				bank->pin_base=i*RK_GPIO_LINES;
@@ -262,7 +262,7 @@ static int rk_gpio_probe(device*dev){
 	}
 	if(dev->parent)bank->pinctrl=pinctrl_find_by_device(dev->parent);
 	if(!bank->pinctrl){
-		int parent=fdt_parent_offset(of_node_get_fdt(&dev->of),dev->of.node);
+		int parent=of_parent_offset(of_node_get_fdt(&dev->of),dev->of.node);
 		parent_device=parent>=0?device_find_by_node(of_node_get_fdt(&dev->of),parent):NULL;
 		if(parent_device)bank->pinctrl=pinctrl_find_by_device(parent_device);
 		errno=0;

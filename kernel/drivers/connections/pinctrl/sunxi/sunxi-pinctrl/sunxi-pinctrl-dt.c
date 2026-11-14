@@ -2,6 +2,7 @@
 /* Pin tables loaded from an internal pinctrl data blob. */
 #include"sunxi-pinctrl.h"
 #include<libfdt.h>
+#include<kernel/core/of.h>
 #include<kernel/time/timer.h>
 
 static int dt_u32(const void*blob,int node,const char*name,uint32_t*value){
@@ -71,7 +72,7 @@ static int sunxi_dt_parse(const void*blob,size_t size,sunxi_soc_data*soc,
 	uint32_t value;
 	if(!blob||!soc||!store||fdt_check_header(blob))return -1;
 	if((size_t)fdt_totalsize(blob)>size)return -1;
-	root=fdt_path_offset(blob,"/");
+	root=of_path_offset(blob,"/");
 	if(root<0||fdt_node_check_compatible(blob,root,"aux,pinctrl-data"))return -1;
 	prop=fdt_getprop(blob,root,"valid",&len);
 	if(!prop||len<4||len>(int)sizeof(store->valid)||len%4)return -1;
@@ -101,9 +102,9 @@ static int sunxi_dt_parse(const void*blob,size_t size,sunxi_soc_data*soc,
 	if(!dt_u32(blob,root,"base-bank",&value))soc->base_bank=value;
 	if(!dt_u32(blob,root,"io-bias",&value))soc->io_bias=(sunxi_io_bias)value;
 	if(!dt_u32(blob,root,"irq-read-needs-mux",&value))soc->irq_read_needs_mux=value;
-	if((pins=fdt_path_offset(blob,"/pins"))<0)return -1;
+	if((pins=of_path_offset(blob,"/pins"))<0)return -1;
 	if(dt_pins(blob,pins,soc,store))return -1;
-	if((irqs=fdt_path_offset(blob,"/irqs"))>=0&&dt_irqs(blob,irqs,soc,store))return -1;
+	if((irqs=of_path_offset(blob,"/irqs"))>=0&&dt_irqs(blob,irqs,soc,store))return -1;
 	return 0;
 }
 
