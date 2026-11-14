@@ -72,7 +72,7 @@ typedef struct thermal_zone{
 	unsigned passive_delay_ms;
 	unsigned retry_delay_ms;
 	uint64_t retry_at;
-	thermal_device*sensor;
+	struct sensor_channel*native_sensor;
 	thermal_trip*trips;
 	thermal_map*maps;
 	unsigned trip_count;
@@ -90,7 +90,6 @@ typedef struct thermal_tree{
 }thermal_tree;
 
 extern mutex thermal_registry_lock;
-extern thermal_device*thermal_devices;
 extern thermal_cooling_device*thermal_cooling_devices;
 extern thermal_zone*thermal_zones;
 extern thermal_tree*thermal_trees;
@@ -102,8 +101,6 @@ extern void thermal_ref_put(unsigned*users);
 extern bool thermal_same_provider(device*dev,fdt tree,int node);
 extern int thermal_parse_tree_locked(device*dev);
 extern void thermal_parse_test_set_hook(int(*hook)(thermal_zone*));
-extern int thermal_device_get_temp_locked(thermal_device*thermal,unsigned channel,int*millidegrees);
-extern int thermal_device_set_trip_locked(thermal_device*thermal,unsigned channel,int millidegrees);
 extern int thermal_resolve_limits(
 	uint32_t lower,uint32_t upper,unsigned maximum,
 	unsigned*out_lower,unsigned*out_upper

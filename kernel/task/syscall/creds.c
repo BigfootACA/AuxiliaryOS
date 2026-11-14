@@ -210,9 +210,11 @@ static intn_t ids_set(task*t,uint32_t old_uid,uint32_t old_euid,
 	uint32_t _uid=(t)->uid,_euid=(t)->euid,_suid=(t)->suid; \
 	uint32_t _egid=(t)->egid;int _r=(call); \
 	intn_t _result=ids_set((t),_uid,_euid,_suid,_egid,_r); \
-	if(!_r&&((t)->euid!=_euid||(t)->egid!=_egid)) \
+	bool _changed=!_r&&((t)->euid!=_euid||(t)->egid!=_egid); \
+	if(_changed) \
 		__atomic_store_n(&(t)->mm->nondumpable,true,__ATOMIC_RELEASE); \
 	sched_lock_release(); \
+	if(_changed)(void)mm_revoke_cred_mappings((t)->mm); \
 	if(!_result)task_note_change(t); \
 	_result; \
 })

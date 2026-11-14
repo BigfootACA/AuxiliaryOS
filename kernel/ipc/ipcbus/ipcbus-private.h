@@ -161,8 +161,6 @@ typedef struct ipcbus_perm{
 	uint32_t gid;
 	// nonzero: only this bus may use the object, whatever its uid
 	uint64_t owner_bus;
-	// an explicitly delegated read bus, in addition to owner_bus
-	uint64_t peer_bus;
 	// permission bits; with a list, the group's are its mask
 	uint32_t mode;
 	perm_acl*acl;
@@ -272,11 +270,15 @@ struct ipcbus_conn{
 	bool closed;
 	bool kernel;
 	bool fair_calls;
+	/* received privileged sensor or uevent data, so a pool remap needs the maker's ids */
+	bool sensitive;
 	wait_queue rq;
 	list_queue queue;
 	ipcbus_pool pool;
 	// the user its pool's pinned memory is counted against, 0 for none, and how much
 	uint32_t pool_uid;
+	// the effective group its pool mapping was made for
+	uint32_t pool_gid;
 	uint32_t pool_charged;
 	// calls to this bus's methods not answered yet, by id
 	hashmap calls;
@@ -384,10 +386,6 @@ struct ipcbus_entry{
 
 struct ipcbus_channel{
 	ipcbus_entry*entry;
-	spinlock send_lock;
-	wait_queue send_wait;
-	unsigned senders;
-	bool revoked;
 	// NULL for a kernel channel
 	file*bus;
 	// who made it, 0 for the kernel, and what it says it is, under entry->lock
@@ -697,6 +695,8 @@ typedef struct ipcbus_msg{
 	uint16_t nfiles;
 	// an event for one bus's subscriptions only, by its id; 0 for all
 	uint64_t to;
+	int(*access_check)(const ipcbus_kread*read);
+	bool supplied_seq;
 }ipcbus_msg;
 
 /*
@@ -834,6 +834,7 @@ typedef struct ipcbus_recv_batch{
 	uint32_t flags;
 }ipcbus_recv_batch;
 extern int ipcbus_conn_recv(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,struct ipcbus_recv_ent*ents,size_t cap,int timeout_ms,uint32_t flags,size_t*count,ipcbus_recv_batch*batch);
+extern int ipcbus_conn_recv_as(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,struct ipcbus_recv_ent*ents,size_t cap,int timeout_ms,uint32_t flags,const perm_cred*caller,size_t*count,ipcbus_recv_batch*batch);
 extern void ipcbus_conn_recv_finish(ipcbus_recv_batch*batch,bool delivered);
 extern int ipcbus_conn_info(ipcbus_conn*conn,struct ipcbus_info*info);
 
@@ -876,6 +877,9 @@ extern int ipcbus_namespace_prepare(const char*prefix);
 extern int ipcbus_namespace_list(const char*prefix,ipcbus_writer*w);
 extern bool ipcbus_entry_listening(ipcbus_entry*entry);
 extern size_t ipcbus_entry_page(const char*prefix,const char*path,const char*name,uint8_t kind,ipcbus_entry**out,size_t cap,bool*more);
+extern size_t ipcbus_entry_page_visible(const char*prefix,const char*path,const char*name,uint8_t kind,ipcbus_entry**out,size_t cap,bool*more,const ipcbus_kread*read);
+extern bool ipcbus_entry_visible(const ipcbus_entry*entry,const ipcbus_kread*read);
+extern size_t ipcbus_entry_collect_visible(const char*prefix,bool deep,ipcbus_entry**out,size_t cap,size_t*total,const ipcbus_kread*read);
 extern bool ipcbus_listed_write(ipcbus_writer*w,ipcbus_entry*entry,ipcbus_kcall*call,unsigned nested);
 // whether a checked value is an error answer's, {"error": STRING, "message": STRING}
 extern int ipcbus_error_check(const void*data,size_t len);
@@ -918,9 +922,7 @@ extern int ipcbus_perm_change(ipcbus_entry*e,ipcbus_perm*perm,const perm_cred*cr
 
 // channel.c
 extern int ipcbus_channel_create(file*bus,const char*path,const char*name,uint32_t mode,ipcbus_channel**out);
-extern int ipcbus_channel_create_bus(file*bus,const char*path,const char*name,uint32_t mode,uint64_t owner_bus,ipcbus_channel**out);
 extern void ipcbus_channel_destroy(ipcbus_channel*ch);
-extern void ipcbus_channel_revoke(ipcbus_channel*ch);
 extern int ipcbus_channel_send(ipcbus_channel*ch,const ipcbus_msg*msg);
 /*
  * kind is IPCBUS_KIND_CHANNEL, or the property or method to watch: EACCES
@@ -976,7 +978,7 @@ extern int ipcbus_pvalue_new(const ipcbus_src*src,const ipcbus_sender*who,ipcbus
 extern void ipcbus_pvalue_msg(const ipcbus_pvalue*v,ipcbus_msg*msg);
 // taking over an orphan takes being its owning user, or root, else EACCES
 extern int ipcbus_property_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,uint32_t mode,ipcbus_pvalue*value,ipcbus_kproperty_review_fn fn,void*priv,ipcbus_property**out);
-extern int ipcbus_property_create_reader(const char*path,const char*name,uint32_t flags,uint32_t mode,uint64_t owner_bus,bool per_caller,ipcbus_pvalue*value,ipcbus_kproperty_review_fn fn,ipcbus_kproperty_read_fn read,void*priv,ipcbus_property**out);
+extern int ipcbus_property_create_reader(const char*path,const char*name,uint32_t flags,uint32_t mode,uint64_t owner_bus,ipcbus_pvalue*value,ipcbus_kproperty_review_fn fn,ipcbus_kproperty_read_fn read,void*priv,bool per_caller,ipcbus_property**out);
 extern int ipcbus_property_refresh(ipcbus_property*prop,ipcbus_pvalue**value,const ipcbus_kread*read);
 extern void ipcbus_property_destroy(ipcbus_property*prop);
 // the owner's handle closed: a persistent property is orphaned, any other destroyed
@@ -992,7 +994,6 @@ extern int ipcbus_property_set_reader(ipcbus_property*prop,task*reader,uint64_t 
  * cred, NULL for the kernel, may do want to it, else EACCES.
  */
 extern int ipcbus_property_lookup(const char*path,const char*name,const perm_cred*cred,uint32_t want,ipcbus_property**prop,ipcbus_pvalue**value);
-extern int ipcbus_property_lookup_read(const char*path,const char*name,const perm_cred*cred,uint32_t want,const ipcbus_kread*read,ipcbus_property**prop,ipcbus_pvalue**value);
 /*
  * Write a value: by the owner, or by someone else, cred, NULL for the
  * kernel, which the owner may have forbidden (EACCES) or kept to review:
@@ -1053,6 +1054,7 @@ extern bool ipcbus_policy_allows(const char*path);
 extern bool ipcbus_kernel_name(const char*path);
 // the current caller's authority for a property value read on its behalf
 extern void ipcbus_read_current(ipcbus_kread*read,const ipcbus_conn*bus);
+extern bool ipcbus_entry_sensitive(const ipcbus_entry*entry);
 extern int ipcbus_path_reserve(ipcbus_conn*manager,const char*path,const char*unit,uint64_t*generation);
 extern int ipcbus_path_release(ipcbus_conn*manager,const char*path,const char*unit,uint64_t generation);
 extern int ipcbus_path_bind(ipcbus_conn*manager,ipcbus_conn*recipient,const char*path,uint64_t lease_bus,uint64_t generation);

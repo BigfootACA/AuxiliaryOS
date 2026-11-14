@@ -527,15 +527,43 @@ uid_t getuid(void){ return (uid_t)syscall(SYS_getuid); }
 uid_t geteuid(void){ return (uid_t)syscall(SYS_geteuid); }
 gid_t getgid(void){ return (gid_t)syscall(SYS_getgid); }
 gid_t getegid(void){ return (gid_t)syscall(SYS_getegid); }
-int setuid(uid_t uid){ return (int)sysret(syscall(SYS_setuid,(uintn_t)uid)); }
-int setgid(gid_t gid){ return (int)sysret(syscall(SYS_setgid,(uintn_t)gid)); }
-int setreuid(uid_t r,uid_t e){ return (int)sysret(syscall(SYS_setreuid,(uintn_t)r,(uintn_t)e)); }
-int setregid(gid_t r,gid_t e){ return (int)sysret(syscall(SYS_setregid,(uintn_t)r,(uintn_t)e)); }
+extern void __ipcbus_credentials_changed(void) __attribute__((weak));
+static void credentials_changed(void){
+	if(__ipcbus_credentials_changed)__ipcbus_credentials_changed();
+}
+int setuid(uid_t uid){
+	int r=(int)sysret(syscall(SYS_setuid,(uintn_t)uid));
+	if(!r)credentials_changed();
+	return r;
+}
+int setgid(gid_t gid){
+	int r=(int)sysret(syscall(SYS_setgid,(uintn_t)gid));
+	if(!r)credentials_changed();
+	return r;
+}
+int setreuid(uid_t r,uid_t e){
+	int rc=(int)sysret(syscall(SYS_setreuid,(uintn_t)r,(uintn_t)e));
+	if(!rc)credentials_changed();
+	return rc;
+}
+int setregid(gid_t r,gid_t e){
+	int rc=(int)sysret(syscall(SYS_setregid,(uintn_t)r,(uintn_t)e));
+	if(!rc)credentials_changed();
+	return rc;
+}
 // the effective id alone: setreuid would set the saved one to it too, and the old one could not be taken back
 int seteuid(uid_t e){ return setresuid((uid_t)-1,e,(uid_t)-1); }
 int setegid(gid_t e){ return setresgid((gid_t)-1,e,(gid_t)-1); }
-int setresuid(uid_t r,uid_t e,uid_t s){ return (int)sysret(syscall(SYS_setresuid,(uintn_t)r,(uintn_t)e,(uintn_t)s)); }
-int setresgid(gid_t r,gid_t e,gid_t s){ return (int)sysret(syscall(SYS_setresgid,(uintn_t)r,(uintn_t)e,(uintn_t)s)); }
+int setresuid(uid_t r,uid_t e,uid_t s){
+	int rc=(int)sysret(syscall(SYS_setresuid,(uintn_t)r,(uintn_t)e,(uintn_t)s));
+	if(!rc)credentials_changed();
+	return rc;
+}
+int setresgid(gid_t r,gid_t e,gid_t s){
+	int rc=(int)sysret(syscall(SYS_setresgid,(uintn_t)r,(uintn_t)e,(uintn_t)s));
+	if(!rc)credentials_changed();
+	return rc;
+}
 int getresuid(uid_t*r,uid_t*e,uid_t*s){ return (int)sysret(syscall(SYS_getresuid,(uintn_t)r,(uintn_t)e,(uintn_t)s)); }
 int getresgid(gid_t*r,gid_t*e,gid_t*s){ return (int)sysret(syscall(SYS_getresgid,(uintn_t)r,(uintn_t)e,(uintn_t)s)); }
 int getgroups(int size,gid_t list[]){ return (int)sysret(syscall(SYS_getgroups,(uintn_t)size,(uintn_t)list)); }

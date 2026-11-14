@@ -25,20 +25,26 @@ static size_t collection_count_locked(ipcbus_collection*c){
 static int collection_count_read(ipcbus_writer*w,const ipcbus_kread*read,
 	void*priv){
 	ipcbus_collection*c=priv;
+	if(c->access_check){
+		int r=c->access_check(read);
+		if(r)return r;
+	}
 	mutex_lock_uninterruptible(&c->lock);
 	int r=collection_write_int(w,collection_count_locked(c));
 	mutex_unlock(&c->lock);
-	(void)read;
 	return r;
 }
 
 static int collection_generation_read(ipcbus_writer*w,
 	const ipcbus_kread*read,void*priv){
 	ipcbus_collection*c=priv;
+	if(c->access_check){
+		int r=c->access_check(read);
+		if(r)return r;
+	}
 	mutex_lock_uninterruptible(&c->lock);
 	int r=collection_write_int(w,c->generation);
 	mutex_unlock(&c->lock);
-	(void)read;
 	return r;
 }
 
@@ -65,6 +71,11 @@ static int collection_list_page(ipcbus_kcall*call,void*priv){
 	size_t len;
 	uint64_t generation;
 	int r=0;
+	if(c->access_check){
+		ipcbus_kread read;
+		ipcbus_kcall_read(call,&read);
+		if((r=c->access_check(&read)))return -r;
+	}
 	if(!request.at||ipcbus_view_is_null(request))request=(ipcbus_view){0};
 	if(request.at&&ipcbus_view_type(request)!=IPCBUS_TYPE_MAP)return -EINVAL;
 	if(request.at)for(size_t i=0;i<ipcbus_view_count(request);i++){
@@ -119,35 +130,42 @@ out:
 	return r;
 }
 
-static int collection_write_name(ipcbus_kchannel*ch,const char*name){
+static int collection_write_name(ipcbus_collection*c,const char*name){
 	ipcbus_writer w;
 	const void*data;
 	size_t len;
 	int r;
-	if(!ch||!name)return 0;
+	if(!c->changed||!name)return 0;
 	ipcbus_writer_init(&w,NULL,0);
 	if(!(r=ipcbus_write_string(&w,name))&&
 	   !(r=ipcbus_writer_finish(&w,&data,&len)))
-		r=ipcbus_kchannel_send(ch,data,len);
+		r=c->access_check?ipcbus_kchannel_send_checked(c->changed,data,len,c->access_check):
+			ipcbus_kchannel_send(c->changed,data,len);
 	ipcbus_writer_fini(&w);
 	return r;
 }
 
-int ipcbus_collection_init(ipcbus_collection*c,const char*path){
+int ipcbus_collection_init_checked(ipcbus_collection*c,const char*path,
+	uint32_t read_mode,uint32_t method_mode,int(*check)(const ipcbus_kread*read)){
 	int r;
 	if(!c||!path||strlen(path)>=sizeof(c->path))return EINVAL;
 	memset(c,0,sizeof(*c));
 	strcpy(c->path,path);
+	c->access_check=check;
 	mutex_init(&c->lock,"ipcbus-collection");
 	c->generation=1;
-	if((r=ipcbus_kproperty_create_lazy(c->path,"Count",0,0444,
+	if((r=check?ipcbus_kproperty_create_lazy_per_caller(c->path,"Count",0,read_mode,
+	   NULL,collection_count_read,c,&c->count):
+	   ipcbus_kproperty_create_lazy(c->path,"Count",0,read_mode,
 	   NULL,collection_count_read,c,&c->count)))return r;
-	if((r=ipcbus_kproperty_create_lazy(c->path,"Generation",0,0444,
+	if((r=check?ipcbus_kproperty_create_lazy_per_caller(c->path,"Generation",0,read_mode,
+	   NULL,collection_generation_read,c,&c->generation_prop):
+	   ipcbus_kproperty_create_lazy(c->path,"Generation",0,read_mode,
 	   NULL,collection_generation_read,c,&c->generation_prop)))
 		goto fail_count;
-	if((r=ipcbus_kmethod_create_mode(c->path,"ListPage",0,0555,
+	if((r=ipcbus_kmethod_create_mode(c->path,"ListPage",0,method_mode,
 	   collection_list_page,c,&c->list_page)))goto fail_generation;
-	if((r=ipcbus_kchannel_create_mode(c->path,"Changed",0444,&c->changed)))
+	if((r=ipcbus_kchannel_create_mode(c->path,"Changed",read_mode,&c->changed)))
 		goto fail_list;
 	c->ready=true;
 	return 0;
@@ -158,6 +176,15 @@ fail_generation:
 fail_count:
 	ipcbus_kproperty_destroy(c->count);c->count=NULL;
 	return r;
+}
+
+int ipcbus_collection_init_modes(ipcbus_collection*c,const char*path,
+	uint32_t read_mode,uint32_t method_mode){
+	return ipcbus_collection_init_checked(c,path,read_mode,method_mode,NULL);
+}
+
+int ipcbus_collection_init(ipcbus_collection*c,const char*path){
+	return ipcbus_collection_init_modes(c,path,0444,0444);
 }
 
 static void collection_bump_locked(ipcbus_collection*c){
@@ -191,8 +218,8 @@ int ipcbus_collection_add(ipcbus_collection*c,const char*path,
 	if(!r)r=ipcbus_writer_finish(&w,&data,&len);
 	if(!r)r=ipcbus_kproperty_set(c->count,data,len);
 	ipcbus_writer_fini(&w);
-	if(!r)r=collection_write_name(c->changed,"Count");
-	if(!r)r=collection_write_name(c->changed,"Generation");
+	if(!r)r=collection_write_name(c,"Count");
+	if(!r)r=collection_write_name(c,"Generation");
 	return r;
 }
 
@@ -216,12 +243,12 @@ void ipcbus_collection_remove(ipcbus_collection*c,const char*path){
 	   !ipcbus_writer_finish(&w,&data,&len))
 		(void)ipcbus_kproperty_set(c->count,data,len);
 	ipcbus_writer_fini(&w);
-	(void)collection_write_name(c->changed,"Count");
-	(void)collection_write_name(c->changed,"Generation");
+	(void)collection_write_name(c,"Count");
+	(void)collection_write_name(c,"Generation");
 }
 
 void ipcbus_collection_changed(ipcbus_collection*c,const char*name){
-	if(c&&c->ready)(void)collection_write_name(c->changed,name);
+	if(c&&c->ready)(void)collection_write_name(c,name);
 }
 
 void ipcbus_collection_destroy(ipcbus_collection*c){

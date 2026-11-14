@@ -46,10 +46,9 @@ static int thermal_sysfs_render_held(
 		case THERMAL_SYSFS_ZONE_TYPE:text=file->zone->name;break;
 		case THERMAL_SYSFS_ZONE_TEMP:
 			if((r=thermal_lock(&thermal_registry_lock))!=0)return r;
-			if(!file->zone->sensor)r=ENODEV;
-			else r=thermal_device_get_temp_locked(
-				file->zone->sensor,file->zone->sensor_channel,&temperature
-			);
+			if(file->zone->native_sensor)
+				r=sensor_channel_read_scaled(file->zone->native_sensor,-3,&temperature);
+			else r=ENODEV;
 			mutex_unlock(&thermal_registry_lock);
 			if(r)return r;
 			if(!(buffer=malloc(32)))return ENOMEM;

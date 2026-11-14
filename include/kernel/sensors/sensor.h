@@ -11,6 +11,7 @@
 struct device;
 struct sensor_device;
 struct sensor_channel;
+struct sensor_watch;
 
 enum sensor_class{
 	SENSOR_CLASS_THERMAL,
@@ -53,7 +54,15 @@ enum sensor_type{
 	SENSOR_TYPE_HEART_RATE,
 	SENSOR_TYPE_COLOR_TEMP,
 	SENSOR_TYPE_CAPACITANCE,
+	SENSOR_TYPE_COUNT,
 };
+
+struct sensor_type_info{
+	const char*name,*unit,*iio,*hwmon,*android,*class_name;
+};
+
+extern const struct sensor_type_info sensor_type_table[SENSOR_TYPE_COUNT];
+extern int sensor_mount_matrix(struct sensor_device*sensor,int64_t matrix[9]);
 
 enum sensor_modifier{
 	SENSOR_MODIFIER_NONE,
@@ -108,9 +117,41 @@ struct sensor_channel_spec{
 struct sensor_ops{
 	int(*read)(struct sensor_device*s,unsigned int channel,int64_t*value);
 	int(*write)(struct sensor_device*s,unsigned int channel,int64_t value);
+	int(*set_thresholds)(struct sensor_device*s,unsigned int channel,
+		int64_t low,int64_t high,int64_t hysteresis);
 	int(*of_xlate)(struct sensor_device*s,const of_phandle_args*args,unsigned int*channel);
 	int(*configure)(struct sensor_device*s,uint64_t period_ns);
 };
+
+enum sensor_watch_kind{
+	SENSOR_WATCH_PERIODIC,
+	SENSOR_WATCH_THRESHOLD,
+};
+
+enum sensor_event_kind{
+	SENSOR_EVENT_SAMPLE,
+	SENSOR_EVENT_THRESHOLD,
+	SENSOR_EVENT_GONE,
+};
+
+struct sensor_watch_config{
+	enum sensor_watch_kind kind;
+	uint64_t period_ns;
+	int64_t low;
+	int64_t high;
+	int64_t hysteresis;
+};
+
+struct sensor_event{
+	enum sensor_event_kind kind;
+	int64_t value;
+	uint64_t timestamp_ns;
+	bool rising;
+};
+
+typedef void(*sensor_watch_callback)(
+	struct sensor_watch*watch,const struct sensor_event*event,void*private
+);
 
 struct sensor_device{
 	const char*name;
@@ -121,22 +162,47 @@ struct sensor_device{
 	enum sensor_class class;
 	void*private;
 	void*core;
+	void*ipcbus;
+	bool thermal_bridge;
 };
+
+struct ipcbus_kread;
+extern int sensor_access_check(const struct ipcbus_kread*read);
 
 extern int sensor_device_register(struct sensor_device*sensor);
 extern void sensor_device_unregister(struct sensor_device*sensor);
+extern void sensor_ipcbus_register(struct sensor_device*sensor);
+extern void sensor_ipcbus_unregister(struct sensor_device*sensor);
+extern void sensor_ipcbus_scale_changed(struct sensor_device*sensor);
+extern uint64_t sensor_device_generation(struct sensor_device*sensor);
+extern int sensor_device_snapshot_scales(struct sensor_device*sensor,
+	struct sensor_scale*scales,unsigned int count,uint64_t*generation);
 extern void sensor_scale_changed(struct sensor_device*sensor,unsigned int channel,struct sensor_scale scale);
 extern struct sensor_channel*sensor_channel_get(struct device*consumer,const char*name);
 extern struct sensor_channel*sensor_channel_get_index(struct device*consumer,unsigned int index);
 extern struct sensor_channel*sensor_channel_get_args(struct device*consumer,const of_phandle_args*args);
+extern struct sensor_channel*sensor_channel_get_of(const of_phandle_args*args);
+extern struct sensor_channel*sensor_channel_get_device(struct sensor_device*sensor,
+	unsigned int index);
 extern struct sensor_channel*sensor_channel_get_prop(struct device*consumer,const char*property,unsigned int channel);
+extern struct sensor_channel*sensor_channel_get_of_registered(const struct of_phandle_args*args);
 extern void sensor_channel_put(struct sensor_channel*channel);
 extern int sensor_channel_get_info(struct sensor_channel*channel,enum sensor_type*type,uint32_t*flags);
 extern int sensor_channel_read(struct sensor_channel*channel,int64_t*micro);
+extern int sensor_channel_read_sample(struct sensor_channel*channel,int64_t*raw,int64_t*micro);
+extern struct sensor_device*sensor_channel_device(struct sensor_channel*channel);
 /* Combined channels return the raw sample here and transformed micro-SI from
  * read(); standalone raw channels expose the provider value from both. */
 extern int sensor_channel_read_raw(struct sensor_channel*channel,int64_t*raw);
 extern int sensor_channel_write(struct sensor_channel*channel,int64_t value);
+extern int sensor_channel_set_thresholds(struct sensor_channel*channel,
+	int64_t low,int64_t high,int64_t hysteresis);
+extern int sensor_channel_watch(struct sensor_channel*channel,
+	const struct sensor_watch_config*config,sensor_watch_callback callback,
+	void*private,struct sensor_watch**out);
+extern int sensor_watch_update(struct sensor_watch*watch,
+	const struct sensor_watch_config*config);
+extern void sensor_watch_cancel(struct sensor_watch*watch);
 /* Conversion truncates toward zero, matching integer division. */
 extern int sensor_channel_read_scaled(struct sensor_channel*channel,int exp10,int*value);
 

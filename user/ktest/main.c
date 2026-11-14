@@ -9188,7 +9188,7 @@ static int ktest_sysfs_fixture(void){
 static void test_ktools_sysfs_status(void){
 	static const char script[]=
 		"r=/tmp/ktools-sysfs; "
-		"sensors -A --sysroot $r > /tmp/ktools-sysfs/sensors || exit 2; "
+		"sensors -A --hwmon --sysroot $r > /tmp/ktools-sysfs/sensors || exit 2; "
 		"printf 'testchip\\nfan1: 1200 RPM\\nSoC: +42.5C\\n' > /tmp/ktools-sysfs/sensors.want; "
 		"cmp -s /tmp/ktools-sysfs/sensors /tmp/ktools-sysfs/sensors.want || { "
 		"echo sensors-actual:; cat /tmp/ktools-sysfs/sensors; "
@@ -9283,7 +9283,7 @@ static int ktest_sysfs_error_fixture(void){
 static void test_ktools_sysfs_errors(void){
 	static const char script[]=
 		"r=/tmp/ktools-error-sysfs; e=/tmp/ktools-error-sysfs/error; "
-		"sensors -A --sysroot $r > $e; [ $? -eq 1 ] || exit 1; "
+		"sensors -A --hwmon --sysroot $r > $e; [ $? -eq 1 ] || exit 1; "
 		"grep -F 'testchip' $e >/dev/null && exit 2; "
 		"grep -F 'temp1: unavailable' $e >/dev/null || exit 3; "
 		"thermal -j --sysroot $r > $e; [ $? -eq 1 ] || exit 4; "
@@ -9493,6 +9493,413 @@ static void test_ktools_ipcbus_status(void){
 		"ipcbus status script wait status: %d (exit %d)\n",
 		status,(status&0x7f)==0?(status>>8)&0xff:-1
 	);
+}
+
+static void test_ktools_sensor_native(void)
+{
+	static const char script[] =
+	    "sensors -A > /tmp/sensor-native || exit 1; "
+	    "grep -F 'sensor-tool-fixture' /tmp/sensor-native >/dev/null || exit 2; "
+	    "grep -F 'fixture-temp: 42.500000 temperature' /tmp/sensor-native >/dev/null || exit 3; "
+	    "grep -F 'fixture-count: 321 adc_raw' /tmp/sensor-native >/dev/null || exit 11; "
+	    "sensors -A -u > /tmp/sensor-native || exit 4; "
+	    "grep -F 'fixture-temp: 42500000' /tmp/sensor-native >/dev/null || exit 5; "
+	    "sensors -A -f > /tmp/sensor-native || exit 6; "
+	    "grep -F 'fixture-temp: +108.5 F' /tmp/sensor-native >/dev/null || exit 7; "
+	    "sensors -j > /tmp/sensor-native || exit 8; "
+	    "grep -F '\"fixture-temp\":42.500000' /tmp/sensor-native >/dev/null || exit 9; "
+	    "sensors --sysroot /tmp >/dev/null 2>&1; [ $? -eq 1 ] || exit 10";
+	char *argv[] = {"/bin/sh", "-c", (char *)script, "ktest-sensor-native", NULL};
+	char *envp[] = {"PATH=/bin:/sbin", "HOME=/", "TERM=linux", NULL};
+	int status = 0;
+	intn_t pid = syscall(SYS_CLONE, 0, 0, 0, 0, 0, 0);
+	intn_t waited;
+
+	if (pid == 0) {
+		syscall(SYS_EXECVE, (uintn_t)argv[0], (uintn_t)argv, (uintn_t)envp, 0, 0, 0);
+		syscall(SYS_EXIT, 127, 0, 0, 0, 0, 0);
+	}
+	check(pid > 0, "fork starts native sensor tool test");
+	if (pid <= 0)
+		return;
+	waited = syscall(SYS_WAIT4, (uintn_t)pid, (uintn_t)&status, 0, 0, 0, 0);
+	check(waited == pid && status == 0, "native sensor tool reads simulated samples");
+	if (waited == pid && status)
+		printf("sensor tool test wait status: %d\n", status);
+}
+
+static void sensor_security_event(int bus, int sub, const ipcbus_message *message, void *private)
+{
+	static const char sensor_path[] = "/kernel/sensor/sensor-tool-fixture.";
+	bool *seen = private;
+	const char *subsystem =
+	    ipcbus_view_string(ipcbus_view_get(message->value, "SUBSYSTEM"), NULL);
+	const char *action = ipcbus_view_string(ipcbus_view_get(message->value, "ACTION"), NULL);
+	const char *path = ipcbus_view_string(ipcbus_view_get(message->value, "DEVPATH"), NULL);
+
+	(void)bus;
+	(void)sub;
+	if (subsystem && !strcmp(subsystem, "sensor") && action && !strcmp(action, "change") &&
+	    path && !strncmp(path, sensor_path, sizeof(sensor_path) - 1))
+		*seen = true;
+}
+
+static void test_sensor_credential_drop(void)
+{
+	int child_ready[2] = {-1, -1}, child_go[2] = {-1, -1};
+	int bus = -1, sub = -1, status = 0;
+	bool parent_seen = false, triggered = false;
+	pid_t child = -1;
+	char signal_byte;
+	ipcbus_result result = {0};
+
+	if (pipe(child_ready) || pipe(child_go))
+		goto out;
+	bus = ipcbus_create();
+	if (bus < 0)
+		goto out;
+	ipcbus_set_timeout(bus, TEST_WAIT_MS);
+	sub =
+	    ipcbus_subscribe(bus, "/kernel/uevent", "Events", sensor_security_event, &parent_seen);
+	if (sub < 0)
+		goto out;
+	child = fork();
+	if (!child) {
+		bool child_seen = false;
+		struct ipcbus_info info;
+		void *pool;
+		static const char sensor_path[] = "/kernel/sensor/sensor-tool-fixture.";
+		int child_bus;
+
+		close(child_ready[0]);
+		close(child_go[1]);
+		child_bus = ipcbus_create();
+		if (child_bus < 0 ||
+		    ipcbus_subscribe(child_bus, "/kernel/uevent", "Events", sensor_security_event,
+				     &child_seen) < 0 ||
+		    ipcbus_sys_ctl(child_bus, IPCBUS_CTL_INFO, &info) < 0)
+			_exit(2);
+		pool = mmap(NULL, info.pool_size, PROT_READ, MAP_SHARED, child_bus, 0);
+		if (pool == MAP_FAILED ||
+		    memmem(pool, info.pool_size, sensor_path, sizeof(sensor_path) - 1) ||
+		    setuid(1234))
+			_exit(2);
+		if (write(child_ready[1], "r", 1) != 1 || read(child_go[0], &signal_byte, 1) != 1)
+			_exit(3);
+		if (memmem(pool, info.pool_size, sensor_path, sizeof(sensor_path) - 1))
+			_exit(6);
+		for (unsigned int count = 0; count < 32; count++) {
+			int received = ipcbus_poll(child_bus, 0);
+
+			if (received < 0 && errno != EACCES)
+				_exit(4);
+			if (received <= 0)
+				break;
+		}
+		_exit(child_seen ? 5 : 0);
+	}
+	if (child < 0)
+		goto out;
+	close(child_ready[1]);
+	child_ready[1] = -1;
+	if (read(child_ready[0], &signal_byte, 1) != 1)
+		goto out;
+	triggered =
+	    !ipcbus_call_method(bus, "/kernel/test/sensor-fixture", "Change", NULL, &result) &&
+	    !result.status;
+	ipcbus_result_release(bus, &result);
+	for (unsigned int count = 0; triggered && !parent_seen && count < 32; count++)
+		if (ipcbus_poll(bus, 100) < 0)
+			break;
+	triggered = triggered && parent_seen;
+	(void)!write(child_go[1], "g", 1);
+	close(child_go[1]);
+	child_go[1] = -1;
+	if (waitpid(child, &status, 0) != child)
+		status = -1;
+	child = -1;
+out:
+	check(triggered, "privileged subscriber receives fixture sensor change");
+	check(triggered && status == 0, "credential drop revokes sensor event visibility");
+	if (status)
+		printf("sensor credential-drop child status: %d\n", status);
+	if (child_go[1] >= 0)
+		close(child_go[1]);
+	if (child > 0)
+		waitpid(child, NULL, 0);
+	if (child_ready[0] >= 0)
+		close(child_ready[0]);
+	if (child_ready[1] >= 0)
+		close(child_ready[1]);
+	if (child_go[0] >= 0)
+		close(child_go[0]);
+	if (sub >= 0)
+		ipcbus_close(sub);
+	if (bus >= 0)
+		ipcbus_destroy(bus);
+}
+
+static void test_sensor_inherited_mapping(void)
+{
+	static const char sensor_path[] = "/kernel/sensor/sensor-tool-fixture.";
+	int child_ready[2] = {-1, -1}, child_go[2] = {-1, -1};
+	int bus = -1, observer = -1, sub = -1, observer_sub = -1, status = -1;
+	bool ignored = false, parent_seen = false, triggered = false;
+	struct ipcbus_info info;
+	void *pool = MAP_FAILED;
+	pid_t child = -1;
+	char signal_byte;
+	ipcbus_result result = {0};
+
+	if (pipe(child_ready) || pipe(child_go))
+		goto out;
+	bus = ipcbus_create();
+	observer = ipcbus_create();
+	if (bus < 0 || observer < 0)
+		goto out;
+	sub = ipcbus_subscribe(bus, "/kernel/uevent", "Events", sensor_security_event, &ignored);
+	observer_sub = ipcbus_subscribe(observer, "/kernel/uevent", "Events", sensor_security_event,
+					&parent_seen);
+	if (sub < 0 || observer_sub < 0 || ipcbus_sys_ctl(bus, IPCBUS_CTL_INFO, &info) < 0)
+		goto out;
+	pool = mmap(NULL, info.pool_size, PROT_READ, MAP_SHARED, bus, 0);
+	if (pool == MAP_FAILED ||
+	    memmem(pool, info.pool_size, sensor_path, sizeof(sensor_path) - 1))
+		goto out;
+	child = fork();
+	if (!child) {
+		close(child_ready[0]);
+		close(child_go[1]);
+		if (setuid(1234) || write(child_ready[1], "r", 1) != 1 ||
+		    read(child_go[0], &signal_byte, 1) != 1)
+			_exit(2);
+		_exit(memmem(pool, info.pool_size, sensor_path, sizeof(sensor_path) - 1) ? 3 : 0);
+	}
+	if (child < 0)
+		goto out;
+	close(child_ready[1]);
+	child_ready[1] = -1;
+	if (read(child_ready[0], &signal_byte, 1) != 1)
+		goto out;
+	triggered =
+	    !ipcbus_call_method(observer, "/kernel/test/sensor-fixture", "Change", NULL, &result) &&
+	    !result.status;
+	ipcbus_result_release(observer, &result);
+	for (unsigned int count = 0; triggered && !parent_seen && count < 32; count++)
+		if (ipcbus_poll(observer, 100) < 0)
+			break;
+	triggered = triggered && parent_seen;
+	(void)!write(child_go[1], "g", 1);
+	close(child_go[1]);
+	child_go[1] = -1;
+	if (waitpid(child, &status, 0) != child)
+		status = -1;
+	child = -1;
+out:
+	check(triggered, "privileged observer receives inherited-mapping fixture change");
+	check(triggered && status == 0, "credential drop revokes inherited sensor pool mapping");
+	if (status)
+		printf("sensor inherited-mapping child status: %d\n", status);
+	if (child_go[1] >= 0)
+		close(child_go[1]);
+	if (child > 0)
+		waitpid(child, NULL, 0);
+	if (child_ready[0] >= 0)
+		close(child_ready[0]);
+	if (child_ready[1] >= 0)
+		close(child_ready[1]);
+	if (child_go[0] >= 0)
+		close(child_go[0]);
+	if (pool != MAP_FAILED)
+		munmap(pool, info.pool_size);
+	if (observer_sub >= 0)
+		ipcbus_close(observer_sub);
+	if (sub >= 0)
+		ipcbus_close(sub);
+	if (observer >= 0)
+		ipcbus_destroy(observer);
+	if (bus >= 0)
+		ipcbus_destroy(bus);
+}
+
+static void test_sensor_inherited_reply(void)
+{
+	static const char path[] = "/kernel/sensor/sensor-tool-fixture.0";
+	int child_ready[2] = {-1, -1}, child_go[2] = {-1, -1};
+	struct ipcbus_call_args args = {
+		.path = (uintptr_t)path,
+		.name = (uintptr_t)"Read",
+		.flags = IPCBUS_CALL_NO_ACTIVATE,
+	};
+	struct ipcbus_info info = {0};
+	int bus = -1, status = -1;
+	bool received = false;
+	void *pool = MAP_FAILED;
+	pid_t child = -1;
+	char signal_byte;
+
+	if (pipe(child_ready) || pipe(child_go))
+		goto out;
+	bus = ipcbus_create();
+	if (bus < 0 || ipcbus_sys_ctl(bus, IPCBUS_CTL_INFO, &info) < 0)
+		goto out;
+	pool = mmap(NULL, info.pool_size, PROT_READ, MAP_SHARED, bus, 0);
+	if (pool == MAP_FAILED)
+		goto out;
+	child = fork();
+	if (!child) {
+		struct ipcbus_msg_hdr *header;
+		uint32_t offset;
+		ipcbus_view root;
+		int64_t sample;
+
+		close(child_ready[0]);
+		close(child_go[1]);
+		if (setuid(1234) || write(child_ready[1], "r", 1) != 1 ||
+		    read(child_go[0], &offset, sizeof(offset)) != sizeof(offset))
+			_exit(2);
+		if (offset > info.pool_size - sizeof(*header))
+			_exit(3);
+		header = (void *)((uint8_t *)pool + offset);
+		if (header->payload_off > info.pool_size - offset ||
+		    header->payload_len > info.pool_size - offset - header->payload_off)
+			_exit(4);
+		root = ipcbus_view_root((uint8_t *)header + header->payload_off,
+					header->payload_len, NULL);
+		_exit(ipcbus_view_int(ipcbus_view_at(ipcbus_view_get(root, "values"), 0),
+				      &sample) && sample == 42500000 ? 5 : 0);
+	}
+	if (child < 0)
+		goto out;
+	close(child_ready[1]);
+	child_ready[1] = -1;
+	if (read(child_ready[0], &signal_byte, 1) == 1 &&
+	    !ipcbus_sys_call(bus, &args) && !args.status &&
+	    args.reply_off != IPCBUS_OFF_NONE &&
+	    args.reply_off <= info.pool_size - sizeof(struct ipcbus_msg_hdr)) {
+		struct ipcbus_msg_hdr *header = (void *)((uint8_t *)pool + args.reply_off);
+		ipcbus_view root;
+		int64_t sample;
+
+		if (header->payload_off <= info.pool_size - args.reply_off &&
+		    header->payload_len <= info.pool_size - args.reply_off - header->payload_off) {
+			root = ipcbus_view_root((uint8_t *)header + header->payload_off,
+						header->payload_len, NULL);
+			received = ipcbus_view_int(ipcbus_view_at(ipcbus_view_get(root, "values"), 0),
+						   &sample) && sample == 42500000;
+		}
+		if (received)
+			(void)!write(child_go[1], &args.reply_off, sizeof(args.reply_off));
+	}
+	close(child_go[1]);
+	child_go[1] = -1;
+	if (waitpid(child, &status, 0) != child)
+		status = -1;
+	child = -1;
+out:
+	check(received, "privileged sensor Read returns fixture sample in pool");
+	check(received && status == 0, "credential drop revokes inherited sensor reply");
+	if (status)
+		printf("sensor inherited-reply child status: %d\n", status);
+	if (child_go[1] >= 0)
+		close(child_go[1]);
+	if (child > 0)
+		waitpid(child, NULL, 0);
+	if (child_ready[0] >= 0)
+		close(child_ready[0]);
+	if (child_ready[1] >= 0)
+		close(child_ready[1]);
+	if (child_go[0] >= 0)
+		close(child_go[0]);
+	if (pool != MAP_FAILED)
+		munmap(pool, info.pool_size);
+	if (bus >= 0)
+		ipcbus_destroy(bus);
+}
+
+static void test_sensor_queued_before_drop(void)
+{
+	static const char sensor_path[] = "/kernel/sensor/sensor-tool-fixture.";
+	int child_ready[2] = {-1, -1}, child_go[2] = {-1, -1};
+	int observer = -1, observer_sub = -1, status = -1;
+	bool parent_seen = false, triggered = false;
+	pid_t child = -1;
+	char signal_byte;
+	ipcbus_result result = {0};
+
+	if (pipe(child_ready) || pipe(child_go))
+		goto out;
+	observer = ipcbus_create();
+	if (observer < 0)
+		goto out;
+	observer_sub = ipcbus_subscribe(observer, "/kernel/uevent", "Events", sensor_security_event,
+					&parent_seen);
+	if (observer_sub < 0)
+		goto out;
+	child = fork();
+	if (!child) {
+		struct ipcbus_info info;
+		bool ignored = false;
+		void *pool;
+		int bus = ipcbus_create();
+
+		close(child_ready[0]);
+		close(child_go[1]);
+		if (bus < 0 ||
+		    ipcbus_subscribe(bus, "/kernel/uevent", "Events", sensor_security_event,
+				     &ignored) < 0 ||
+		    ipcbus_sys_ctl(bus, IPCBUS_CTL_INFO, &info) < 0)
+			_exit(2);
+		pool = mmap(NULL, info.pool_size, PROT_READ, MAP_SHARED, bus, 0);
+		if (pool == MAP_FAILED ||
+		    memmem(pool, info.pool_size, sensor_path, sizeof(sensor_path) - 1) ||
+		    write(child_ready[1], "r", 1) != 1 || read(child_go[0], &signal_byte, 1) != 1)
+			_exit(3);
+		if (!memmem(pool, info.pool_size, sensor_path, sizeof(sensor_path) - 1))
+			_exit(4);
+		if (setuid(1234))
+			_exit(5);
+		_exit(memmem(pool, info.pool_size, sensor_path, sizeof(sensor_path) - 1) ? 6 : 0);
+	}
+	if (child < 0)
+		goto out;
+	close(child_ready[1]);
+	child_ready[1] = -1;
+	if (read(child_ready[0], &signal_byte, 1) != 1)
+		goto out;
+	triggered =
+	    !ipcbus_call_method(observer, "/kernel/test/sensor-fixture", "Change", NULL, &result) &&
+	    !result.status;
+	ipcbus_result_release(observer, &result);
+	for (unsigned int count = 0; triggered && !parent_seen && count < 32; count++)
+		if (ipcbus_poll(observer, 100) < 0)
+			break;
+	triggered = triggered && parent_seen;
+	(void)!write(child_go[1], "g", 1);
+	close(child_go[1]);
+	child_go[1] = -1;
+	if (waitpid(child, &status, 0) != child)
+		status = -1;
+	child = -1;
+out:
+	check(triggered, "privileged observer receives queued fixture change");
+	check(triggered && status == 0, "credential drop revokes previously queued sensor data");
+	if (status)
+		printf("sensor queued-before-drop child status: %d\n", status);
+	if (child_go[1] >= 0)
+		close(child_go[1]);
+	if (child > 0)
+		waitpid(child, NULL, 0);
+	if (child_ready[0] >= 0)
+		close(child_ready[0]);
+	if (child_ready[1] >= 0)
+		close(child_ready[1]);
+	if (child_go[0] >= 0)
+		close(child_go[0]);
+	if (observer_sub >= 0)
+		ipcbus_close(observer_sub);
+	if (observer >= 0)
+		ipcbus_destroy(observer);
 }
 
 static int ktest_blkid_create(const char*path,size_t size){
@@ -13749,6 +14156,11 @@ int main(int argc,char**argv){
 			{"ktools-ipcbus",test_ktools_ipcbus_status},{"ktools-blkid",test_ktools_blkid},
 			{"ufs-write-image",test_ufs_write_image},
 			{"ufs-io-bench",test_ufs_io_bench},
+			{"ktools-sensor-native", test_ktools_sensor_native},
+			{"sensor-credential-drop", test_sensor_credential_drop},
+			{"sensor-credential-drop", test_sensor_inherited_mapping},
+			{"sensor-credential-drop", test_sensor_inherited_reply},
+			{"sensor-credential-drop", test_sensor_queued_before_drop},
 			{"toolbox-copy",test_toolbox_copy_safety},
 			{"toolbox-system",test_toolbox_system_control_tools},{"system-control",test_system_control_abi},
 			{"toolbox-bugreport",test_toolbox_bugreport},

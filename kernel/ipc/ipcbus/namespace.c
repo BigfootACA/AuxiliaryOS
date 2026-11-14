@@ -22,6 +22,7 @@
 #include<kernel/mm/fault.h>
 #include<kernel/crypt/hwrng.h>
 #include<kernel/time/timer.h>
+#include<kernel/sensors/sensor.h>
 
 spinlock ipcbus_ns_lock=spinlock_initiator;
 static hashmap names=hashmap_initiator;
@@ -605,7 +606,7 @@ static ipcbus_entry*walk_next(ipcbus_entry*x,ipcbus_entry*top,bool deep){
 	return NULL;
 }
 
-size_t ipcbus_entry_collect(const char*prefix,bool deep,ipcbus_entry**out,size_t cap,size_t*total){
+size_t ipcbus_entry_collect_visible(const char*prefix,bool deep,ipcbus_entry**out,size_t cap,size_t*total,const ipcbus_kread*read){
 	size_t n=0,all=0;
 	ipcbus_entry*top;
 	spinlock_lock(&ipcbus_ns_lock);
@@ -622,7 +623,7 @@ size_t ipcbus_entry_collect(const char*prefix,bool deep,ipcbus_entry**out,size_t
 			spinlock_lock(&x->lock);
 			live=x->ch||x->m||x->prop;
 			spinlock_unlock(&x->lock);
-			if(!live)continue;
+			if(!live||!ipcbus_entry_visible(x,read))continue;
 			// no further than a list may go, the lock held for no longer than that walk
 			if(all==IPCBUS_LIST_MAX){
 				all++;
@@ -639,7 +640,18 @@ size_t ipcbus_entry_collect(const char*prefix,bool deep,ipcbus_entry**out,size_t
 	return n;
 }
 
-size_t ipcbus_entry_page(const char*prefix,const char*path,const char*name,uint8_t kind,ipcbus_entry**out,size_t cap,bool*more){
+size_t ipcbus_entry_collect(const char*prefix,bool deep,ipcbus_entry**out,size_t cap,size_t*total){
+	const ipcbus_kread kernel={.kernel=true};
+	return ipcbus_entry_collect_visible(prefix,deep,out,cap,total,&kernel);
+}
+
+bool ipcbus_entry_visible(const ipcbus_entry*entry,const ipcbus_kread*read){
+	if(ipcbus_path_under(entry,"/kernel/sensor",sizeof("/kernel/sensor")-1))
+		return !sensor_access_check(read);
+	return true;
+}
+
+size_t ipcbus_entry_page_visible(const char*prefix,const char*path,const char*name,uint8_t kind,ipcbus_entry**out,size_t cap,bool*more,const ipcbus_kread*read){
 	size_t n=0;
 	size_t plen=strlen(prefix);
 	bool descendants=path&&strcmp(path,prefix);
@@ -660,7 +672,7 @@ size_t ipcbus_entry_page(const char*prefix,const char*path,const char*name,uint8
 		spinlock_lock(&entry->lock);
 		bool live=entry->ch||entry->m||entry->prop;
 		spinlock_unlock(&entry->lock);
-		if(live){
+		if(live&&ipcbus_entry_visible(entry,read)){
 			if(n==cap){*more=true;break;}
 			out[n++]=entry;
 		}
@@ -669,6 +681,11 @@ size_t ipcbus_entry_page(const char*prefix,const char*path,const char*name,uint8
 	for(size_t i=0;i<n;i++)out[i]->refs++;
 	spinlock_unlock(&ipcbus_ns_lock);
 	return n;
+}
+
+size_t ipcbus_entry_page(const char*prefix,const char*path,const char*name,uint8_t kind,ipcbus_entry**out,size_t cap,bool*more){
+	const ipcbus_kread kernel={.kernel=true};
+	return ipcbus_entry_page_visible(prefix,path,name,kind,out,cap,more,&kernel);
 }
 
 int ipcbus_describe(ipcbus_entry*e,ipcbus_pvalue**slot,ipcbus_pvalue*value,ipcbus_charge*charge){

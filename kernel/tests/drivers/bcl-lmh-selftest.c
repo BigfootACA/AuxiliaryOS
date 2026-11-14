@@ -76,6 +76,8 @@ static int limits_test(void){
 	const driver*drv=driver_find_by_id("qcom-spmi-bcl");
 	cpufreq_domain*domain=NULL;
 	thermal_sensor*sensor=NULL;
+	struct sensor_channel*ch0=NULL,*ch1=NULL,*ch2=NULL,*ch3=NULL,*ch5=NULL;
+	struct sensor_device*provider=NULL;
 	unsigned passed=0,failed=0;
 	int r=EINVAL,value,node;
 	bool probed=false,recovered=false;
@@ -124,7 +126,21 @@ static int limits_test(void){
 	sensor=thermal_sensor_get_index(&f->consumer,0);
 	check(sensor!=NULL);
 	if(!sensor)goto out;
-	check(!sensor->thermal->ops->get_temp(sensor->thermal,5,&value)&&value==100);
+	provider=sensor_channel_device(sensor->native);
+	check(provider!=NULL);
+	if(!provider)goto out;
+	check(provider->channels[0].type==SENSOR_TYPE_CURRENT);
+	check(provider->channels[2].type==SENSOR_TYPE_VOLTAGE);
+	check(provider->channels[5].type!=SENSOR_TYPE_TEMPERATURE);
+	check(provider->class==SENSOR_CLASS_POWER);
+	ch0=sensor_channel_get_device(provider,0);
+	ch1=sensor_channel_get_device(provider,1);
+	ch2=sensor_channel_get_device(provider,2);
+	ch3=sensor_channel_get_device(provider,3);
+	ch5=sensor_channel_get_device(provider,5);
+	int64_t sample=0,raw=0;
+	check(ch0&&ch1&&ch2&&ch3&&ch5);
+	check(ch5&&!sensor_channel_read_sample(ch5,&raw,&sample)&&raw==100&&sample==100000);
 	static const enum power_supply_property battery_properties[]={
 		POWER_SUPPLY_PROP_CAPACITY,
 	};
@@ -137,14 +153,19 @@ static int limits_test(void){
 	battery=power_supply_register(NULL,&battery_desc,&battery_config);
 	check(battery!=NULL);
 	if(!battery)goto out;
-	check(!sensor->thermal->ops->get_temp(sensor->thermal,5,&value)&&value==63);
+	check(ch5&&!sensor_channel_read_sample(ch5,&raw,&sample)&&raw==63&&sample==63000);
 	check(!thermal_sensor_get_temp(sensor,&value)&&value==3510&&f->regs[0x4248]==4);
-	check(!sensor->thermal->ops->set_trips(sensor->thermal,0,INT_MIN,4000)&&f->regs[0x4278]==50);
-	check(!sensor->thermal->ops->set_trips(sensor->thermal,2,3200,INT_MAX)&&f->regs[0x4272]==82);
-	check(!sensor->thermal->ops->set_trips(sensor->thermal,3,2800,INT_MAX)&&f->regs[0x4275]==3);
-	check(sensor->thermal->ops->set_trips(sensor->thermal,0,INT_MIN,20000)==ERANGE);
+	check(ch0&&!sensor_channel_read(ch0,&sample)&&sample==1600000);
+	check(ch2&&!sensor_channel_read(ch2,&sample)&&sample==3510000);
+	check(ch0&&!sensor_channel_set_thresholds(ch0,INT64_MIN,INT64_C(4000000),0)&&
+		f->regs[0x4278]==50);
+	check(ch2&&!sensor_channel_set_thresholds(ch2,INT64_C(3200000),INT64_MAX,0)&&
+		f->regs[0x4272]==82);
+	check(ch3&&!sensor_channel_set_thresholds(ch3,INT64_C(2800000),INT64_MAX,0)&&
+		f->regs[0x4275]==3);
+	check(ch0&&sensor_channel_set_thresholds(ch0,INT64_MIN,INT64_C(20000000),0)==ERANGE);
 	f->fault=0x4279;
-	check(sensor->thermal->ops->set_trips(sensor->thermal,1,INT_MIN,4800)==EIO);
+	check(ch1&&sensor_channel_set_thresholds(ch1,INT64_MIN,INT64_C(4800000),0)==EIO);
 	f->fault=0;
 	cpu*processors[]={&f->processor};
 	cpufreq_domain_config config={.name="limits-test",.dev=&f->freqdev,.cpus=processors,.cpu_count=1,
@@ -157,7 +178,7 @@ static int limits_test(void){
 	thermal_cooling_device*cooling=&domain->cooling[0].cooling;
 	thermal_trip trip={.temperature=3200,.hysteresis=100,.type=THERMAL_TRIP_PASSIVE};
 	thermal_map map={.cooling=cooling,.resolved_upper=2,.resolved_lower=2};
-	thermal_zone zone={.sensor=sensor->thermal,.sensor_channel=2,.tracks_low=true,
+	thermal_zone zone={.native_sensor=sensor->native,.tracks_low=true,
 		.trips=&trip,.trip_count=1,.maps=&map,.map_count=1};
 	f->regs[0x425c]=f->regs[0x425e]=80;
 	check(thermal_update_zone(&zone)>0&&trip.tripped&&cooling->governor_target==2);
@@ -216,6 +237,11 @@ static int limits_test(void){
 out:
 	if(battery)check(!power_supply_unregister(battery));
 	if(domain)check(!cpufreq_domain_unregister(domain));
+	if(ch0)sensor_channel_put(ch0);
+	if(ch1)sensor_channel_put(ch1);
+	if(ch2)sensor_channel_put(ch2);
+	if(ch3)sensor_channel_put(ch3);
+	if(ch5)sensor_channel_put(ch5);
 	if(sensor)thermal_sensor_put(sensor);
 	if(probed)check(!drv->remove(&f->dev));
 	if(f->spmi.registered)check(!spmi_controller_unregister(&f->spmi));

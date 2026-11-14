@@ -99,8 +99,11 @@ static const char*thermal_zone_provider(thermal_zone*zone,char*owner,
 	size_t size){
 	device*dev=NULL;
 	if(!zone||!owner||size<2)return NULL;
-	if(zone->sensor)dev=zone->sensor->dev;
-	else if(zone->tree&&zone->sensor_node>=0)
+	if(zone->native_sensor){
+		struct sensor_device*sensor=sensor_channel_device(zone->native_sensor);
+		if(sensor)dev=sensor->dev;
+	}
+	if(!dev&&zone->tree&&zone->sensor_node>=0)
 		dev=device_find_by_node(zone->tree,zone->sensor_node);
 	if(dev&&dev->id[0])strlcpy(owner,dev->id,size);
 	else snprintf(owner,size,"thermal-%s",zone->name?zone->name:"zone");
@@ -195,9 +198,9 @@ static int thermal_zone_temperature_read(ipcbus_writer*w,
 	int temperature=0,r=ENODEV;
 	(void)read;
 	if((r=thermal_lock(&thermal_registry_lock))==0){
-		if(zone->sensor)
-			r=thermal_device_get_temp_locked(zone->sensor,
-				zone->sensor_channel,&temperature);
+		if(zone->native_sensor)
+			r=sensor_channel_read_scaled(zone->native_sensor,-3,&temperature);
+		else r=ENODEV;
 		mutex_unlock(&thermal_registry_lock);
 	}
 	ipcbus_write_map_begin(w);

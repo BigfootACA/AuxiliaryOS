@@ -182,6 +182,9 @@ bool ipcbus_listed_write(ipcbus_writer*w,ipcbus_entry*entry,ipcbus_kcall*call,un
 	ipcbus_pvalue*desc=NULL;
 	ipcbus_sender owner;
 	ipcbus_perm perm;
+	ipcbus_kread read;
+	ipcbus_kcall_read(call,&read);
+	if(!ipcbus_entry_visible(entry,&read))return false;
 	spinlock_lock(&entry->lock);
 	bool live=listed_locked(entry,&owner,&perm,&desc);
 	int error=entry->prop?__atomic_load_n(&entry->prop->read_error,__ATOMIC_ACQUIRE):
@@ -204,6 +207,7 @@ static int list_names(ipcbus_kcall*call,void*priv){
 	size_t cap=0,n,total,len;
 	const void*data;
 	ipcbus_writer w;
+	ipcbus_kread read;
 	int r,count=0;
 	(void)priv;
 	if(request.at&&!ipcbus_view_is_null(request)){
@@ -213,12 +217,13 @@ static int list_names(ipcbus_kcall*call,void*priv){
 	}
 	if(ipcbus_check_path(prefix))return -EINVAL;
 	if((r=ipcbus_namespace_prepare(prefix)))return -r;
+	ipcbus_kcall_read(call,&read);
 	/*
 	 * As many as there are, once there is room for them all, and no more
 	 * than a list has: more than that may come only on a later look, with
 	 * room enough, and is not a list cut short either.
 	 */
-	while((n=ipcbus_entry_collect(prefix,true,found,cap,&total)),total>cap||total>IPCBUS_LIST_MAX){
+	while((n=ipcbus_entry_collect_visible(prefix,true,found,cap,&total,&read)),total>cap||total>IPCBUS_LIST_MAX){
 		while(n)ipcbus_entry_put(found[--n]);
 		free(found);
 		if(total>IPCBUS_LIST_MAX)return -E2BIG;
@@ -241,6 +246,7 @@ static int list_names(ipcbus_kcall*call,void*priv){
 
 static int properties(ipcbus_kcall*call,void*priv){
 	ipcbus_view request=ipcbus_kcall_request(call);
+	ipcbus_kread read;
 	const char*path=NULL;
 	ipcbus_writer w;
 	const void*data;
@@ -250,9 +256,10 @@ static int properties(ipcbus_kcall*call,void*priv){
 	if(ipcbus_view_type(request)==IPCBUS_TYPE_MAP)path=ipcbus_view_string(ipcbus_view_get(request,"path"),NULL);
 	if(!path||ipcbus_check_path(path))return -EINVAL;
 	if((r=ipcbus_namespace_prepare(path)))return -r;
+	ipcbus_kcall_read(call,&read);
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
-	if(!(r=ipcbus_property_read_path(path,call->cred,call->read,&w,&count))){
+	if(!(r=ipcbus_property_read_path(path,call->cred,&read,&w,&count))){
 		ipcbus_write_map_end(&w);
 		if(!(r=ipcbus_writer_finish(&w,&data,&len)))r=ipcbus_kcall_reply(call,data,len);
 	}

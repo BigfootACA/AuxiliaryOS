@@ -284,6 +284,10 @@ static void binding_tests(void){
 
 static device runtime_sensor_devs[4];
 static thermal_device runtime_sensors[4];
+static driver runtime_sensor_driver={
+	.id="runtime-tsens-test",.name="Runtime TSENS test",
+	.type=DRIVER_GENERIC,
+};
 static int runtime_temperature=40000;
 
 static int runtime_get_temp(thermal_device*sensor,unsigned channel,int*temperature){
@@ -347,6 +351,10 @@ static void runtime_binding_tests(void){
 		snprintf(dev->id,sizeof(dev->id),"runtime-tsens-%u",sensors);
 		if(of_read_u32(&dev->of,"#qcom,sensors",&channels))break;
 		*sensor=(thermal_device){.name=dev->id,.dev=dev,.ops=&ops,.channels=channels};
+		dev->driver=&runtime_sensor_driver;
+		dev->status=DEVICE_PROBING;
+		if(!check(!device_register(drv_system,dev),"register runtime TSENS device"))break;
+		dev->status=DEVICE_STARTED;
 		if(!check(!thermal_device_register(sensor),"register runtime TSENS channel topology"))break;
 		sensors++;
 	}
@@ -361,7 +369,7 @@ static void runtime_binding_tests(void){
 			if(of_node_get_fdt(&c->dev->of)==tree)cooling++;
 		for(thermal_zone*z=thermal_zones;z;z=z->next)if(z->tree==tree){
 			zones++;
-			if(z->sensor){bound++;zone_id=z->id;}
+			if(z->native_sensor){bound++;zone_id=z->id;}
 			for(unsigned i=0;i<z->map_count;i++)if(z->maps[i].cooling)maps++;
 		}
 		mutex_unlock(&thermal_registry_lock);
@@ -386,6 +394,9 @@ static void runtime_binding_tests(void){
 	check(runtime_wait(a,b,HIGH),"real DT trips release both CPU ceilings after cooling");
 out:
 	for(unsigned i=0;i<sensors;i++)check(!thermal_device_unregister(&runtime_sensors[i]),"remove runtime sensor fixture");
+	for(unsigned i=0;i<ARRAY_SIZE(runtime_sensor_devs);i++)
+		if(runtime_sensor_devs[i].bus_registered)
+			(void)device_unregister(&runtime_sensor_devs[i]);
 	(void)cleanup();
 	/* The thermal registry retains the DT and its holder for zone attributes. */
 }

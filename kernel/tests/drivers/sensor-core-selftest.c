@@ -14,6 +14,7 @@
 #include"../fixtures/sensor-sim.h"
 
 static unsigned int passed,failed;
+extern void sensor_test_set_register_hook(void(*hook)(struct sensor_device*));
 
 struct concurrency_state{
 	struct sensor_sim*sim;
@@ -53,23 +54,6 @@ static void check(bool ok,const char*what){
 	}
 	failed++;
 	log_error("FAIL: %s",what);
-}
-
-static void sensor_sim_destroy(struct sensor_sim*sim,struct sensor_sim_dt*dt){
-	sensor_sim_unregister(sim);
-	if(sim->dev){
-		if(sim->dev->bus_registered)
-			check(!device_unregister(sim->dev),"remove the simulated sensor device");
-		device_bus_flush();
-		device_mem_free_all(sim->dev);
-		if(sim->dev->data){
-			free(sim->dev->data);
-			sim->dev->data=NULL;
-		}
-		free(sim->dev);
-		sim->dev=NULL;
-	}
-	sensor_sim_dt_free(dt);
 }
 
 static void check_invalid_registration(struct sensor_sim*sim,const char*what){
@@ -500,6 +484,165 @@ static int blocked_unregister_worker(void*arg){
 	return 0;
 }
 
+static struct blocked_state*register_hook_state;
+
+static void blocked_register_hook(struct sensor_device*sensor){
+	struct blocked_state*state=__atomic_load_n(&register_hook_state,__ATOMIC_ACQUIRE);
+	if(!state||sensor!=&state->sim->sensor)return;
+	complete(&state->entered);
+	(void)selftest_wait_completion(&state->release);
+}
+
+static int blocked_register_worker(void*arg){
+	struct blocked_state*state=arg;
+	state->result=sensor_sim_register(state->sim);
+	complete_all(&state->done);
+	return 0;
+}
+
+static void test_registration_removal(void){
+	static struct sensor_sim sim;
+	static const struct sensor_channel_spec channels[]={
+		{.type=SENSOR_TYPE_VOLTAGE,.flags=SENSOR_CH_RAW,.scale={1,1}},
+	};
+	struct blocked_state state={.sim=&sim};
+	struct blocked_state second={.sim=&sim};
+	struct sensor_channel*channel=NULL;
+	task*registrar=NULL,*remover=NULL,*second_remover=NULL;
+	int64_t value;
+	bool revoked=false;
+	completion_init(&state.entered,"sensor-register-entered");
+	completion_init(&state.release,"sensor-register-release");
+	completion_init(&state.done,"sensor-register-done");
+	completion_init(&state.unregister_started,"sensor-register-remove-started");
+	completion_init(&state.unregister_done,"sensor-register-remove-done");
+	completion_init(&second.unregister_started,"sensor-register-remove2-started");
+	completion_init(&second.unregister_done,"sensor-register-remove2-done");
+	if(sensor_sim_init(&sim,channels,1)){
+		check(false,"create concurrent registration fixture");
+		return;
+	}
+	__atomic_store_n(&register_hook_state,&state,__ATOMIC_RELEASE);
+	sensor_test_set_register_hook(blocked_register_hook);
+	registrar=task_create_kernel_ex("sensor-register",blocked_register_worker,&state,
+		TASK_PRIORITY_DEFAULT,false);
+	if(!registrar||task_start(registrar)){
+		if(registrar)task_free(registrar);
+		registrar=NULL;
+		check(false,"start blocked sensor registration");
+		goto out;
+	}
+	if(selftest_wait_completion(&state.entered))goto out;
+	channel=sensor_channel_get_device(&sim.sensor,0);
+	if(!channel){
+		check(false,"acquire a sensor during registration");
+		goto out;
+	}
+	remover=task_create_kernel_ex("sensor-register-remove",blocked_unregister_worker,
+		&state,TASK_PRIORITY_DEFAULT,false);
+	if(!remover||task_start(remover)){
+		if(remover)task_free(remover);
+		remover=NULL;
+		check(false,"start removal during registration");
+		goto out;
+	}
+	if(selftest_wait_completion(&state.unregister_started))goto out;
+	for(unsigned attempt=0;attempt<500;attempt++){
+		if(sensor_channel_read(channel,&value)==ENODEV){
+			revoked=true;
+			break;
+		}
+		task_msleep(1);
+	}
+	check(revoked,"observe sensor revocation during publication");
+	check(sensor_sim_register(&sim)==EEXIST,
+		"reject registration during sensor teardown");
+	second_remover=task_create_kernel_ex("sensor-register-remove2",blocked_unregister_worker,
+		&second,TASK_PRIORITY_DEFAULT,false);
+	if(!second_remover||task_start(second_remover)){
+		if(second_remover)task_free(second_remover);
+		second_remover=NULL;
+		check(false,"start a second sensor removal");
+		goto out;
+	}
+	if(selftest_wait_completion(&second.unregister_started))goto out;
+	check(wait_for_completion_timeout(&state.unregister_done,50)==ETIMEDOUT,
+		"removal waits for sensor publication");
+	check(wait_for_completion_timeout(&second.unregister_done,50)==ETIMEDOUT,
+		"concurrent removal waits for sensor teardown");
+out:
+	sensor_test_set_register_hook(NULL);
+	__atomic_store_n(&register_hook_state,NULL,__ATOMIC_RELEASE);
+	complete_all(&state.release);
+	if(registrar)task_join(registrar,NULL);
+	if(remover)task_join(remover,NULL);
+	if(second_remover)task_join(second_remover,NULL);
+	if(channel)sensor_channel_put(channel);
+	if(registrar&&remover){
+		check(!state.result,"finish registration before removal");
+		check(!sim.sensor.ipcbus,"removal leaves no published sensor object");
+	}
+	if(!sim.sensor.core)sensor_ipcbus_unregister(&sim.sensor);
+	sensor_sim_destroy(&sim,NULL);
+}
+
+static void test_serialized_provider_operations(void){
+	static struct sensor_sim sim;
+	static const struct sensor_channel_spec channels[]={
+		{.type=SENSOR_TYPE_VOLTAGE,.flags=SENSOR_CH_RAW,.scale={1,1}},
+		{.type=SENSOR_TYPE_VOLTAGE,.flags=SENSOR_CH_RAW|SENSOR_CH_OUTPUT,.scale={1,1}},
+	};
+	struct blocked_state first={.sim=&sim},second={.sim=&sim};
+	task*reader=NULL,*writer=NULL;
+	int result;
+	completion_init(&first.entered,"sensor-serial-entered");
+	completion_init(&first.release,"sensor-serial-release");
+	completion_init(&first.done,"sensor-serial-read-done");
+	completion_init(&second.done,"sensor-serial-write-done");
+	if(sensor_sim_init(&sim,channels,2)||sensor_sim_register(&sim)){
+		check(false,"create provider serialization fixture");
+		goto out;
+	}
+	first.handle=sensor_channel_get_device(&sim.sensor,0);
+	second.handle=sensor_channel_get_device(&sim.sensor,1);
+	if(!first.handle||!second.handle){
+		check(false,"acquire provider serialization channels");
+		goto out;
+	}
+	sim.block_read=true;
+	sim.block_entered=&first.entered;
+	sim.block_release=&first.release;
+	reader=task_create_kernel_ex("sensor-serial-read",blocked_read_operation,&first,
+		TASK_PRIORITY_DEFAULT,false);
+	if(!reader||task_start(reader)){
+		if(reader)task_free(reader);
+		reader=NULL;
+		check(false,"start blocked provider read");
+		goto out;
+	}
+	if(selftest_wait_completion(&first.entered)){
+		check(false,"enter blocked provider read");
+		goto out;
+	}
+	writer=task_create_kernel_ex("sensor-serial-write",blocked_write_operation,&second,
+		TASK_PRIORITY_DEFAULT,false);
+	if(!writer||task_start(writer)){
+		if(writer)task_free(writer);
+		writer=NULL;
+		check(false,"start concurrent provider write");
+		goto out;
+	}
+	result=wait_for_completion_timeout(&second.done,50);
+	check(result==ETIMEDOUT,"serialize provider write behind an active read");
+out:
+	complete_all(&first.release);
+	if(reader)task_join(reader,NULL);
+	if(writer)task_join(writer,NULL);
+	if(first.handle)sensor_channel_put(first.handle);
+	if(second.handle)sensor_channel_put(second.handle);
+	sensor_sim_destroy(&sim,NULL);
+}
+
 static void test_blocked_provider_operations(void){
 	static const int kinds[]={0,1,2};
 	unsigned int kind;
@@ -780,6 +923,62 @@ done:
 	sensor_sim_destroy(&sim,&dt);
 }
 
+static void test_multiple_sensors_per_device(void){
+	static struct sensor_sim first,second;
+	static struct sensor_sim_dt fixture;
+	static const struct sensor_channel_spec channels[]={
+		{.type=SENSOR_TYPE_ACCEL,.flags=SENSOR_CH_RAW,.scale={1,1}},
+	};
+	struct sensor_channel*first_channel=NULL,*second_channel=NULL;
+	struct sensor_channel*resolved=NULL;
+	device consumer={0};
+	int64_t value;
+	if(sensor_sim_init(&first,channels,1)||sensor_sim_init(&second,channels,1)){
+		check(false,"create shared-device sensor fixtures");
+		goto out;
+	}
+	second.sensor.dev=first.dev;
+	if(sensor_sim_dt_init(&fixture,&first,false)||device_register(drv_system,first.dev)){
+		check(false,"create shared-device sensor DT");
+		goto out;
+	}
+	consumer.of=fixture.consumer;
+	first.raw[0]=123;
+	second.raw[0]=456;
+	if(sensor_sim_register(&first)){
+		check(false,"register first shared-device sensor");
+		goto out;
+	}
+	if(sensor_sim_register(&second)){
+		check(false,"register multiple sensors with the same device and name");
+		goto out;
+	}
+	check(true,"register multiple sensors with the same device and name");
+	first_channel=sensor_channel_get_device(&first.sensor,0);
+	second_channel=sensor_channel_get_device(&second.sensor,0);
+	check(first_channel&&second_channel&&
+		!sensor_channel_read(first_channel,&value)&&value==123&&
+		!sensor_channel_read(second_channel,&value)&&value==456,
+		"shared-device sensors retain independent channels");
+	resolved=sensor_channel_get_index(&consumer,0);
+	check(!resolved&&errno==EEXIST,"reject ambiguous shared-device DT translation");
+	if(resolved){sensor_channel_put(resolved);resolved=NULL;}
+	second.of_xlate_error=ENOENT;
+	resolved=sensor_channel_get_index(&consumer,0);
+	check(resolved&&!sensor_channel_read(resolved,&value)&&value==123,
+		"select the matching shared-device DT provider");
+	if(resolved){sensor_channel_put(resolved);resolved=NULL;}
+	sensor_sim_unregister(&first);
+	check(first_channel&&sensor_channel_read(first_channel,&value)==ENODEV&&
+		second_channel&&!sensor_channel_read(second_channel,&value)&&value==456,
+		"removing one shared-device sensor preserves the other");
+out:
+	if(first_channel)sensor_channel_put(first_channel);
+	if(second_channel)sensor_channel_put(second_channel);
+	sensor_sim_destroy(&first,&fixture);
+	sensor_sim_destroy(&second,NULL);
+}
+
 static int sensor_core_selftest(void){
 	static struct sensor_sim sim = {0};
 	static struct sensor_sim_dt dt_storage = {0};
@@ -845,11 +1044,14 @@ static int sensor_core_selftest(void){
 	check(!sensor_channel_get_index(&consumer,0)&&errno==EPROBE_DEFER,"revoked providers fail acquisition");
 	sensor_sim_destroy(&sim,dt);
 	test_registration_validation();
+	test_multiple_sensors_per_device();
 	test_conversion_bounds();
 	test_processed_rational_bounds();
 	test_combined_raw_processed();
 	test_failures();
 	test_zero_cells();
+	test_serialized_provider_operations();
+	test_registration_removal();
 	test_blocked_provider_operations();
 	test_join_timeout();
 	for(unsigned repeat=0;repeat<10;repeat++)

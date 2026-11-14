@@ -8,10 +8,14 @@
 #include<libfdt.h>
 #include<kernel/core/fdt.h>
 #include<kernel/core/of.h>
+#include<kernel/core/of-tree.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/core/driver.h>
+#include<kernel/core/system-state.h>
 #include<kernel/task/task.h>
+#include<kernel/task/sync.h>
 #include<kernel/sensors/sensor.h>
+#include<kernel/sensors/thermal.h>
 
 struct sensor_channel{
 	struct sensor_device*sensor;
@@ -21,17 +25,44 @@ struct sensor_channel{
 	unsigned int refs;
 };
 
+struct sensor_watch{
+	struct sensor_channel*channel;
+	struct sensor_watch*next;
+	struct sensor_watch_config config;
+	sensor_watch_callback callback;
+	void*private;
+	task*task;
+	spinlock lock;
+	mutex update_lock;
+	completion changed;
+	unsigned int updates;
+	bool cancelled;
+	bool started;
+	bool have_value;
+	bool above;
+};
+
 typedef struct sensor_core{
 	struct sensor_device*next;
+	struct sensor_watch*watches;
+	mutex ops_lock;
+	mutex watch_lock;
 	bool registered;
 	bool unregistering;
+	bool removed;
 	unsigned int users;
 	unsigned int calls;
+	uint64_t generation;
 	struct sensor_scale scales[];
 }sensor_core;
 
 static spinlock sensor_lock=spinlock_initiator;
 static struct sensor_device*sensor_devices;
+static void(*sensor_register_test_hook)(struct sensor_device*);
+
+void sensor_test_set_register_hook(void(*hook)(struct sensor_device*)){
+	__atomic_store_n(&sensor_register_test_hook,hook,__ATOMIC_RELEASE);
+}
 
 static bool sensor_valid(const struct sensor_device*sensor){
 	unsigned int i;
@@ -87,9 +118,13 @@ int sensor_device_register(struct sensor_device*sensor){
 	for(unsigned int i=0;i<sensor->nchannels;i++)
 		core->scales[i]=sensor->channels[i].scale;
 	core->users=1;
+	core->calls=1;
+	core->generation=1;
+	mutex_init(&core->ops_lock,"sensor-ops");
+	mutex_init(&core->watch_lock,"sensor-watches");
 	spinlock_lock(&sensor_lock);
 	for(it=sensor_devices;it;it=((sensor_core*)it->core)->next)
-		if(it==sensor||it->dev==sensor->dev||!strcmp(it->name,sensor->name))
+		if(it==sensor)
 			break;
 	if(it){
 		spinlock_unlock(&sensor_lock);
@@ -101,6 +136,12 @@ int sensor_device_register(struct sensor_device*sensor){
 	sensor_devices=sensor;
 	core->registered=true;
 	spinlock_unlock(&sensor_lock);
+	void(*hook)(struct sensor_device*)=
+		__atomic_load_n(&sensor_register_test_hook,__ATOMIC_ACQUIRE);
+	if(hook)hook(sensor);
+	sensor_ipcbus_register(sensor);
+	if(!sensor->thermal_bridge)thermal_native_sensor_changed(sensor->dev,true);
+	__atomic_fetch_sub(&core->calls,1,__ATOMIC_ACQ_REL);
 	return 0;
 }
 
@@ -108,98 +149,172 @@ void sensor_device_unregister(struct sensor_device*sensor){
 	sensor_core*core;
 	struct sensor_device**at;
 
-	if(!sensor||!sensor->core)
-		return;
-	core=sensor->core;
+	if(!sensor)return;
 	spinlock_lock(&sensor_lock);
 	for(at=&sensor_devices;*at&&*at!=sensor;at=&((sensor_core*)(*at)->core)->next)
 		;
-	if(*at)
-		*at=core->next;
+	if(!*at){
+		spinlock_unlock(&sensor_lock);
+		return;
+	}
+	core=sensor->core;
+	if(core->unregistering){
+		sensor_core_get(core);
+		spinlock_unlock(&sensor_lock);
+		while(!__atomic_load_n(&core->removed,__ATOMIC_ACQUIRE))task_msleep(1);
+		sensor_core_put(core);
+		return;
+	}
 	core->registered=false;
 	core->unregistering=true;
+	for(struct sensor_watch*watch=core->watches;watch;watch=watch->next)
+		complete(&watch->changed);
 	spinlock_unlock(&sensor_lock);
 	while(__atomic_load_n(&core->calls,__ATOMIC_ACQUIRE))
 		task_msleep(1);
+	if(!sensor->thermal_bridge)thermal_native_sensor_changed(sensor->dev,false);
+	sensor_ipcbus_unregister(sensor);
 	spinlock_lock(&sensor_lock);
+	for(at=&sensor_devices;*at&&*at!=sensor;at=&((sensor_core*)(*at)->core)->next)
+		;
+	if(*at)*at=core->next;
 	sensor->core=NULL;
+	__atomic_store_n(&core->removed,true,__ATOMIC_RELEASE);
 	spinlock_unlock(&sensor_lock);
 	sensor_core_put(core);
 }
 
 void sensor_scale_changed(struct sensor_device*sensor,unsigned int channel,struct sensor_scale scale){
 	sensor_core*core;
+	bool notify=false;
 
 	if(!sensor||!scale.num||!scale.den)return;
 	spinlock_lock(&sensor_lock);
 	core=sensor->core;
-	if(core&&core->registered&&!core->unregistering&&channel<sensor->nchannels)
+	if(core&&core->registered&&!core->unregistering&&channel<sensor->nchannels){
 		core->scales[channel]=scale;
+		core->generation++;
+		__atomic_fetch_add(&core->calls,1,__ATOMIC_ACQ_REL);
+		notify=true;
+	}
 	spinlock_unlock(&sensor_lock);
+	if(notify){
+		sensor_ipcbus_scale_changed(sensor);
+		__atomic_fetch_sub(&core->calls,1,__ATOMIC_ACQ_REL);
+	}
+}
+
+uint64_t sensor_device_generation(struct sensor_device*sensor){
+	sensor_core*core;
+	uint64_t generation=0;
+	if(!sensor)return 0;
+	spinlock_lock(&sensor_lock);
+	core=sensor->core;
+	if(core&&core->registered&&!core->unregistering)generation=core->generation;
+	spinlock_unlock(&sensor_lock);
+	return generation;
+}
+
+int sensor_device_snapshot_scales(struct sensor_device*sensor,
+	struct sensor_scale*scales,unsigned int count,uint64_t*generation){
+	sensor_core*core;
+	int r=0;
+	if(!sensor||!scales||!generation||count!=sensor->nchannels)return EINVAL;
+	spinlock_lock(&sensor_lock);
+	core=sensor->core;
+	if(!core||!core->registered||core->unregistering)r=ENODEV;
+	else{
+		memcpy(scales,core->scales,count*sizeof(*scales));
+		*generation=core->generation;
+	}
+	spinlock_unlock(&sensor_lock);
+	return r;
 }
 
 static sensor_core*sensor_find(
 	struct device*provider,const of_phandle_args*args,
 	struct sensor_device**sensor_out,unsigned int*index_out
 ){
-	sensor_core*core=NULL;
+	typedef struct sensor_candidate{
+		struct sensor_device*sensor;
+		sensor_core*core;
+	}sensor_candidate;
+	sensor_candidate*candidates;
+	sensor_core*core,*chosen=NULL;
 	struct sensor_device*sensor;
-	unsigned int index=0;
+	struct sensor_device*chosen_sensor=NULL;
+	unsigned int chosen_index=0;
+	size_t capacity,count;
+	int error=0,rejected=0;
 
-	if(!provider||!args||!sensor_out||!index_out)
+	if(!args||!sensor_out||!index_out)
 		EPRET(EINVAL);
-	spinlock_lock(&sensor_lock);
-	for(sensor=sensor_devices;sensor;sensor=((sensor_core*)sensor->core)->next){
-		core=sensor->core;
-		if(core->registered&&!core->unregistering&&sensor->dev==provider){
+	for(;;){
+		capacity=0;
+		spinlock_lock(&sensor_lock);
+		for(sensor=sensor_devices;sensor;sensor=((sensor_core*)sensor->core)->next)
+			if(provider?sensor->dev==provider:
+				sensor->dev&&of_node_equal(&sensor->dev->of,(of_node*)&args->node))
+				capacity++;
+		spinlock_unlock(&sensor_lock);
+		if(!capacity)EPRET(EPROBE_DEFER);
+		if(capacity>SIZE_MAX/sizeof(*candidates))EPRET(EOVERFLOW);
+		if(!(candidates=zalloc(capacity*sizeof(*candidates))))EPRET(ENOMEM);
+		count=0;
+		spinlock_lock(&sensor_lock);
+		for(sensor=sensor_devices;sensor;sensor=((sensor_core*)sensor->core)->next){
+			core=sensor->core;
+			if(!core->registered||core->unregistering||
+				(provider?sensor->dev!=provider:
+				 !sensor->dev||!of_node_equal(&sensor->dev->of,
+					(of_node*)&args->node)))
+				continue;
+			if(count==capacity)break;
 			__atomic_fetch_add(&core->calls,1,__ATOMIC_ACQ_REL);
-			sensor_core_get(core);
-			break;
+			candidates[count++]=(sensor_candidate){sensor,sensor_core_get(core)};
 		}
-		core=NULL;
+		spinlock_unlock(&sensor_lock);
+		if(!sensor)break;
+		for(size_t i=0;i<count;i++){
+			__atomic_fetch_sub(&candidates[i].core->calls,1,__ATOMIC_ACQ_REL);
+			sensor_core_put(candidates[i].core);
+		}
+		free(candidates);
 	}
-	spinlock_unlock(&sensor_lock);
-	if(!core)
-		EPRET(EPROBE_DEFER);
-	if(args->args_count){
+	if(!count){free(candidates);EPRET(EPROBE_DEFER);}
+	for(size_t i=0;i<count;i++){
+		unsigned int index=0;
 		int r=0;
-		unsigned int candidate;
-
-		if(sensor->ops->of_xlate)
-			r=sensor->ops->of_xlate(sensor,args,&index);
-		else
-			index=args->args[0];
-		if(r){
-			__atomic_fetch_sub(&core->calls,1,__ATOMIC_ACQ_REL);
-			sensor_core_put(core);
-			EPRET(r);
-		}
-		candidate=index;
-		if(candidate>INT_MAX||candidate>=sensor->nchannels){
-			__atomic_fetch_sub(&core->calls,1,__ATOMIC_ACQ_REL);
-			sensor_core_put(core);
-			EPRET(ERANGE);
-		}
-	}else{
+		sensor=candidates[i].sensor;
 		if(sensor->ops->of_xlate){
-			int r=sensor->ops->of_xlate(sensor,args,&index);
-
-			if(r){
-				__atomic_fetch_sub(&core->calls,1,__ATOMIC_ACQ_REL);
-				sensor_core_put(core);
-				EPRET(r);
-			}
+			mutex_lock_uninterruptible(&candidates[i].core->ops_lock);
+			r=sensor->ops->of_xlate(sensor,args,&index);
+			mutex_unlock(&candidates[i].core->ops_lock);
 		}
-		if(index>=sensor->nchannels){
-			__atomic_fetch_sub(&core->calls,1,__ATOMIC_ACQ_REL);
-			sensor_core_put(core);
-			EPRET(ERANGE);
-		}
+		else if(args->args_count)index=args->args[0];
+		if(!r&&(index>INT_MAX||index>=sensor->nchannels))r=ERANGE;
+		if(!r){
+			if(chosen){error=EEXIST;break;}
+			chosen=candidates[i].core;
+			chosen_sensor=sensor;
+			chosen_index=index;
+		}else if(r!=EINVAL&&r!=ERANGE&&r!=ENOENT){
+			error=r;
+			break;
+		}else if(!rejected)rejected=r;
 	}
-	__atomic_fetch_sub(&core->calls,1,__ATOMIC_ACQ_REL);
-	*sensor_out=sensor;
-	*index_out=index;
-	return core;
+	for(size_t i=0;i<count;i++){
+		__atomic_fetch_sub(&candidates[i].core->calls,1,__ATOMIC_ACQ_REL);
+		if(error||candidates[i].core!=chosen)sensor_core_put(candidates[i].core);
+	}
+	free(candidates);
+	if(!chosen||error){
+		if(!error)error=rejected?:EPROBE_DEFER;
+		EPRET(error);
+	}
+	*sensor_out=chosen_sensor;
+	*index_out=chosen_index;
+	return chosen;
 }
 
 static struct sensor_channel*sensor_acquire(
@@ -229,16 +344,11 @@ static struct sensor_channel*sensor_acquire(
 static struct sensor_channel*sensor_acquire_args(struct device*consumer,const of_phandle_args*args){
 	struct device*provider;
 	of_node node;
-	int error;
 
-	if(!consumer||!args)
+	if(!args)
 		EPRET(EINVAL);
 	node=args->node;
 	provider=device_find_by_node(of_node_get_fdt(&node),node.node);
-	if(!provider){
-		error=errno;
-		EPRET(error==ENOENT||error==EAGAIN?EPROBE_DEFER:error?error:EPROBE_DEFER);
-	}
 	return sensor_acquire(consumer,provider,args);
 }
 
@@ -255,9 +365,54 @@ struct sensor_channel*sensor_channel_get_index(struct device*consumer,unsigned i
 }
 
 struct sensor_channel*sensor_channel_get_args(struct device*consumer,const of_phandle_args*args){
-	if(!consumer||!args)
+	if(!args)
 		EPRET(EINVAL);
 	return sensor_acquire_args(consumer,args);
+}
+
+struct sensor_channel*sensor_channel_get_of(const of_phandle_args*args){
+	return sensor_channel_get_args(NULL,args);
+}
+
+struct sensor_channel*sensor_channel_get_of_registered(const of_phandle_args*args){
+	struct device*provider;
+	of_node node;
+	int error;
+
+	if(!args)EPRET(EINVAL);
+	node=args->node;
+	provider=device_find_by_node(of_node_get_fdt(&node),node.node);
+	if(!provider){
+		error=errno;
+		EPRET(error==ENOENT||error==EAGAIN?EPROBE_DEFER:error?error:EPROBE_DEFER);
+	}
+	return sensor_acquire(NULL,provider,args);
+}
+
+struct sensor_channel*sensor_channel_get_device(struct sensor_device*sensor,
+	unsigned int index){
+	sensor_core*core;
+	struct sensor_channel*channel;
+	if(!sensor||index>=sensor->nchannels)
+		EPRET(EINVAL);
+	spinlock_lock(&sensor_lock);
+	core=sensor->core;
+	if(!core||!core->registered||core->unregistering){
+		spinlock_unlock(&sensor_lock);
+		EPRET(ENODEV);
+	}
+	sensor_core_get(core);
+	spinlock_unlock(&sensor_lock);
+	channel=zalloc(sizeof(*channel));
+	if(!channel){
+		sensor_core_put(core);
+		EPRET(ENOMEM);
+	}
+	channel->sensor=sensor;
+	channel->core=core;
+	channel->index=index;
+	channel->refs=1;
+	return channel;
 }
 
 struct sensor_channel*sensor_channel_get_prop(struct device*consumer,const char*property,unsigned int channel){
@@ -273,6 +428,10 @@ struct sensor_channel*sensor_channel_get_prop(struct device*consumer,const char*
 		EPRET(EOVERFLOW);
 	args.args[args.args_count++]=channel;
 	return sensor_acquire_args(consumer,&args);
+}
+
+struct sensor_device*sensor_channel_device(struct sensor_channel*channel){
+	return channel?channel->sensor:NULL;
 }
 
 struct sensor_channel*sensor_channel_get(struct device*consumer,const char*name){
@@ -408,7 +567,9 @@ static int sensor_read_internal(struct sensor_channel*channel,int64_t*raw,int64_
 	__atomic_fetch_add(&core->calls,1,__ATOMIC_ACQ_REL);
 	spinlock_unlock(&sensor_lock);
 	spec=&channel->sensor->channels[channel->index];
+	mutex_lock_uninterruptible(&core->ops_lock);
 	r=channel->sensor->ops->read(channel->sensor,channel->index,&value);
+	mutex_unlock(&core->ops_lock);
 	if(r)
 		goto done;
 	if (spec->flags & SENSOR_CH_PROCESSED) {
@@ -433,6 +594,10 @@ int sensor_channel_read(struct sensor_channel*channel,int64_t*micro){
 	int64_t raw;
 
 	return sensor_read_internal(channel,&raw,micro);
+}
+
+int sensor_channel_read_sample(struct sensor_channel*channel,int64_t*raw,int64_t*micro){
+	return sensor_read_internal(channel,raw,micro);
 }
 
 int sensor_channel_read_raw(struct sensor_channel*channel,int64_t*raw){
@@ -469,9 +634,298 @@ int sensor_channel_write(struct sensor_channel*channel,int64_t value){
 		__atomic_fetch_sub(&core->calls,1,__ATOMIC_ACQ_REL);
 		return EINVAL;
 	}
+	mutex_lock_uninterruptible(&core->ops_lock);
 	r=channel->sensor->ops->write(channel->sensor,channel->index,value);
+	mutex_unlock(&core->ops_lock);
 	__atomic_fetch_sub(&core->calls,1,__ATOMIC_ACQ_REL);
 	return r;
+}
+
+int sensor_channel_set_thresholds(struct sensor_channel*channel,
+	int64_t low,int64_t high,int64_t hysteresis){
+	sensor_core*core;
+	const struct sensor_channel_spec*spec;
+	int r;
+
+	if(!channel||!channel->sensor)
+		return EINVAL;
+	core=channel->core;
+	spinlock_lock(&sensor_lock);
+	if(!core->registered||core->unregistering){
+		spinlock_unlock(&sensor_lock);
+		return ENODEV;
+	}
+	if(channel->index>=channel->sensor->nchannels){
+		spinlock_unlock(&sensor_lock);
+		return EINVAL;
+	}
+	__atomic_fetch_add(&core->calls,1,__ATOMIC_ACQ_REL);
+	spinlock_unlock(&sensor_lock);
+	spec=&channel->sensor->channels[channel->index];
+	if(!(spec->flags&SENSOR_CH_THRESHOLD)||!channel->sensor->ops->set_thresholds)
+		r=ENOTSUP;
+	else{
+		mutex_lock_uninterruptible(&core->ops_lock);
+		r=channel->sensor->ops->set_thresholds(channel->sensor,channel->index,
+		low,high,hysteresis);
+		mutex_unlock(&core->ops_lock);
+	}
+	__atomic_fetch_sub(&core->calls,1,__ATOMIC_ACQ_REL);
+	return r;
+}
+
+static bool sensor_watch_above(const struct sensor_watch_config*config,int64_t value,
+	bool previous){
+	int64_t high=config->high,low=config->low;
+	if(previous){
+		if(low>INT64_MAX-config->hysteresis)low=INT64_MAX;
+		else low+=config->hysteresis;
+		return value>low;
+	}
+	return value>=high;
+}
+
+static void sensor_watch_emit(struct sensor_watch*watch,enum sensor_event_kind kind,
+	int64_t value,bool rising){
+	struct sensor_event event={
+		.kind=kind,.value=value,.timestamp_ns=system_sample_ns(),.rising=rising,
+	};
+	if(watch->callback)watch->callback(watch,&event,watch->private);
+}
+
+static int sensor_watch_worker(void*data){
+	struct sensor_watch*watch=data;
+	uint64_t period;
+	int64_t value;
+	int r;
+	for(;;){
+		spinlock_lock(&watch->lock);
+		if(watch->cancelled){
+			spinlock_unlock(&watch->lock);
+			break;
+		}
+		period=watch->config.period_ns;
+		spinlock_unlock(&watch->lock);
+		if(!period)period=100000000;
+		(void)wait_for_completion_timeout(&watch->changed,
+			MIN(period/1000000U?:1U,UINT_MAX));
+		spinlock_lock(&watch->lock);
+		if(watch->cancelled){
+			spinlock_unlock(&watch->lock);
+			break;
+		}
+		spinlock_unlock(&watch->lock);
+		r=sensor_channel_read(watch->channel,&value);
+		if(r==ENODEV){
+			sensor_watch_emit(watch,SENSOR_EVENT_GONE,0,false);
+			break;
+		}
+		if(r)continue;
+		spinlock_lock(&watch->lock);
+		if(watch->config.kind==SENSOR_WATCH_PERIODIC){
+			spinlock_unlock(&watch->lock);
+			sensor_watch_emit(watch,SENSOR_EVENT_SAMPLE,value,false);
+			continue;
+		}
+		if(!watch->have_value){
+			watch->above=sensor_watch_above(&watch->config,value,false);
+			watch->have_value=true;
+		}else{
+			bool above=sensor_watch_above(&watch->config,value,watch->above);
+			if(above!=watch->above){
+				watch->above=above;
+				spinlock_unlock(&watch->lock);
+				sensor_watch_emit(watch,SENSOR_EVENT_THRESHOLD,value,above);
+				continue;
+			}
+		}
+		spinlock_unlock(&watch->lock);
+	}
+	return 0;
+}
+
+static void sensor_watch_unlink(struct sensor_watch*watch){
+	struct sensor_watch**at;
+	sensor_core*core=watch->channel->core;
+	spinlock_lock(&sensor_lock);
+	for(at=&core->watches;*at&&*at!=watch;at=&(*at)->next);
+	if(*at)*at=watch->next;
+	spinlock_unlock(&sensor_lock);
+}
+
+static int sensor_watch_program(struct sensor_channel*channel,
+	struct sensor_watch*changed,const struct sensor_watch_config*replacement){
+	sensor_core*core=channel->core;
+	int64_t low=INT64_MIN,high=INT64_MAX,hysteresis=INT64_MAX;
+	bool found=false;
+	spinlock_lock(&sensor_lock);
+	for(struct sensor_watch*watch=core->watches;watch;watch=watch->next){
+		struct sensor_watch_config config;
+		bool cancelled;
+		if(watch->channel->index!=channel->index)continue;
+		spinlock_lock(&watch->lock);
+		cancelled=watch->cancelled;
+		config=watch==changed&&replacement?*replacement:watch->config;
+		spinlock_unlock(&watch->lock);
+		if(cancelled||config.kind!=SENSOR_WATCH_THRESHOLD)continue;
+		low=MAX(low,config.low);
+		high=MIN(high,config.high);
+		hysteresis=MIN(hysteresis,config.hysteresis);
+		found=true;
+	}
+	spinlock_unlock(&sensor_lock);
+	if(low>high)return 0;
+	int r=sensor_channel_set_thresholds(channel,low,high,found?hysteresis:0);
+	return r==ENOTSUP?0:r;
+}
+
+int sensor_channel_watch(struct sensor_channel*channel,
+	const struct sensor_watch_config*config,sensor_watch_callback callback,
+	void*private,struct sensor_watch**out){
+	struct sensor_watch*watch;
+	struct sensor_channel*held;
+	int r;
+	if(!channel||!config||!callback||!out||config->kind>SENSOR_WATCH_THRESHOLD)
+		return EINVAL;
+	if(config->kind==SENSOR_WATCH_THRESHOLD&&
+		(config->low>config->high||config->hysteresis<0))return EINVAL;
+	watch=zalloc(sizeof(*watch));
+	if(!watch)return ENOMEM;
+	held=zalloc(sizeof(*held));
+	if(!held){
+		free(watch);
+		return ENOMEM;
+	}
+	*held=*channel;
+	held->core=sensor_core_get(channel->core);
+	held->refs=1;
+	watch->channel=held;
+	watch->config=*config;
+	watch->callback=callback;
+	watch->private=private;
+	spinlock_init(&watch->lock);
+	mutex_init(&watch->update_lock,"sensor-watch-update");
+	completion_init(&watch->changed,"sensor-watch");
+	mutex_lock_uninterruptible(&held->core->watch_lock);
+	spinlock_lock(&sensor_lock);
+	if(!held->core->registered||held->core->unregistering){
+		spinlock_unlock(&sensor_lock);
+		mutex_unlock(&held->core->watch_lock);
+		sensor_channel_put(held);
+		free(watch);
+		return ENODEV;
+	}
+	watch->next=held->core->watches;
+	held->core->watches=watch;
+	spinlock_unlock(&sensor_lock);
+	if(config->kind==SENSOR_WATCH_THRESHOLD&&
+		(r=sensor_watch_program(held,NULL,NULL))!=0){
+		sensor_watch_unlink(watch);
+		mutex_unlock(&held->core->watch_lock);
+		sensor_channel_put(held);
+		free(watch);
+		return r;
+	}
+	watch->task=task_create_kernel_ex("sensor-watch",sensor_watch_worker,watch,
+		TASK_PRIORITY_DEFAULT,false);
+	if(!watch->task){
+		sensor_watch_unlink(watch);
+		(void)sensor_watch_program(held,NULL,NULL);
+		mutex_unlock(&held->core->watch_lock);
+		sensor_channel_put(held);
+		free(watch);
+		return errno?:ENOMEM;
+	}
+	if((r=task_start(watch->task))!=0){
+		task_free(watch->task);
+		sensor_watch_unlink(watch);
+		(void)sensor_watch_program(held,NULL,NULL);
+		mutex_unlock(&held->core->watch_lock);
+		sensor_channel_put(held);
+		free(watch);
+		return r;
+	}
+	watch->started=true;
+	*out=watch;
+	mutex_unlock(&held->core->watch_lock);
+	return 0;
+}
+
+int sensor_watch_update(struct sensor_watch*watch,
+	const struct sensor_watch_config*config){
+	int r=0;
+	bool program;
+	if(!watch||!config||config->kind>SENSOR_WATCH_THRESHOLD||
+		(config->kind==SENSOR_WATCH_THRESHOLD&&
+		(config->low>config->high||config->hysteresis<0)))return EINVAL;
+	spinlock_lock(&watch->lock);
+	if(watch->cancelled){
+		spinlock_unlock(&watch->lock);
+		return ENODEV;
+	}
+	watch->updates++;
+	spinlock_unlock(&watch->lock);
+	mutex_lock_uninterruptible(&watch->update_lock);
+	spinlock_lock(&watch->lock);
+	if(watch->cancelled)r=ENODEV;
+	program=watch->config.kind==SENSOR_WATCH_THRESHOLD||
+		config->kind==SENSOR_WATCH_THRESHOLD;
+	spinlock_unlock(&watch->lock);
+	if(r)goto done;
+	mutex_lock_uninterruptible(&watch->channel->core->watch_lock);
+	if(program)r=sensor_watch_program(watch->channel,watch,config);
+	if(r){
+		mutex_unlock(&watch->channel->core->watch_lock);
+		goto done;
+	}
+	spinlock_lock(&watch->lock);
+	if(watch->cancelled){
+		spinlock_unlock(&watch->lock);
+		mutex_unlock(&watch->channel->core->watch_lock);
+		r=ENODEV;
+		goto done;
+	}
+	watch->config=*config;
+	watch->have_value=false;
+	spinlock_unlock(&watch->lock);
+	mutex_unlock(&watch->channel->core->watch_lock);
+	complete(&watch->changed);
+done:
+	mutex_unlock(&watch->update_lock);
+	spinlock_lock(&watch->lock);
+	watch->updates--;
+	spinlock_unlock(&watch->lock);
+	return r;
+}
+
+void sensor_watch_cancel(struct sensor_watch*watch){
+	bool program;
+	if(!watch)return;
+	spinlock_lock(&watch->lock);
+	if(watch->cancelled){
+		spinlock_unlock(&watch->lock);
+		return;
+	}
+	watch->cancelled=true;
+	program=watch->config.kind==SENSOR_WATCH_THRESHOLD;
+	spinlock_unlock(&watch->lock);
+	for(;;){
+		spinlock_lock(&watch->lock);
+		bool idle=!watch->updates;
+		spinlock_unlock(&watch->lock);
+		if(idle)break;
+		task_msleep(1);
+	}
+	mutex_lock_uninterruptible(&watch->channel->core->watch_lock);
+	sensor_watch_unlink(watch);
+	if(program)(void)sensor_watch_program(watch->channel,NULL,NULL);
+	mutex_unlock(&watch->channel->core->watch_lock);
+	complete(&watch->changed);
+	if(watch->started){
+		while(task_join(watch->task,NULL))task_yield();
+	}
+	sensor_channel_put(watch->channel);
+	free(watch);
 }
 
 int sensor_channel_read_scaled(struct sensor_channel*channel,int exp10,int*value){

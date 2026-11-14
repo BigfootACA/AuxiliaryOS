@@ -56,6 +56,7 @@ static void pool_uncharge(uint32_t uid,uint32_t size){
 
 ipcbus_conn*ipcbus_conn_new(uint32_t pool_size,bool kernel,int*error){
 	ipcbus_conn*conn;
+	task*t=task_current();
 	int r;
 	if(!(conn=zalloc(sizeof(*conn)))){
 		*error=ENOMEM;
@@ -68,6 +69,7 @@ ipcbus_conn*ipcbus_conn_new(uint32_t pool_size,bool kernel,int*error){
 		*error=r;
 		return NULL;
 	}
+	if(!kernel&&t)conn->pool_gid=t->egid;
 	// the table never grows, so give it room for a busy server up front
 	if((r=ipcbus_pool_init(&conn->pool,pool_size))||(r=hashmap_init(&conn->calls,64))){
 		ipcbus_pool_fini(&conn->pool);
@@ -123,6 +125,11 @@ void ipcbus_conn_queue_locked(ipcbus_conn*conn,ipcbus_qnode*q){
 	list_queue_push(&conn->queue,&q->node);
 	q->queued=true;
 	wait_queue_wake(&conn->rq);
+}
+
+bool ipcbus_entry_sensitive(const ipcbus_entry*entry){
+	return entry&&(ipcbus_path_under(entry,"/kernel/sensor",sizeof("/kernel/sensor")-1)||
+		!strcmp(entry->key,"/kernel/uevent"));
 }
 
 void ipcbus_conn_discard_locked(ipcbus_conn*conn,ipcbus_desc*d,list_queue*trash){
@@ -427,6 +434,14 @@ static void emit(struct ipcbus_recv_ent*ent,uint32_t type,uint64_t cookie,int64_
 	*ent=(struct ipcbus_recv_ent){.type=type,.off=IPCBUS_OFF_NONE,.cookie=cookie,.arg=arg};
 }
 
+// whether the receiver still has the ids a subscription was made with
+static bool same_subscriber(const perm_cred*sub,const perm_cred*caller){
+	if(sub->uid!=caller->uid||sub->gid!=caller->gid||sub->ngroups!=caller->ngroups)
+		return false;
+	for(uint32_t i=0;i<sub->ngroups;i++)if(sub->groups[i]!=caller->groups[i])return false;
+	return true;
+}
+
 /*
  * A subscription's record says what changed since the messages before it,
  * one entry at a time: the count of lost events first, then the object
@@ -501,7 +516,7 @@ static int wait_locked(ipcbus_conn*conn,int timeout_ms){
 	return 0;
 }
 
-int ipcbus_conn_recv(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,struct ipcbus_recv_ent*ents,size_t cap,int timeout_ms,uint32_t flags,size_t*count,ipcbus_recv_batch*batch){
+int ipcbus_conn_recv_as(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,struct ipcbus_recv_ent*ents,size_t cap,int timeout_ms,uint32_t flags,const perm_cred*caller,size_t*count,ipcbus_recv_batch*batch){
 	ipcbus_desc*taken[IPCBUS_RECV_BATCH];
 	ipcbus_pending*put[IPCBUS_RECV_BATCH];
 	size_t n=0,ntaken=0,nput=0,bad=0;
@@ -533,6 +548,12 @@ int ipcbus_conn_recv(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,str
 		ipcbus_qnode*q=container_of(l,ipcbus_qnode,node);
 		if(q->kind==IPCBUS_Q_SUB){
 			ipcbus_subctl*c=container_of(q,ipcbus_subctl,q);
+			if(c->sub&&caller&&!same_subscriber(&c->sub->cred,caller)){
+				list_queue_pop(&conn->queue);
+				q->queued=false;
+				c->bits=0;
+				continue;
+			}
 			// it stays at the head until it has said everything
 			if(c->bits&&emit_sub(c,&ents[n++]))continue;
 			list_queue_pop(&conn->queue);
@@ -541,6 +562,12 @@ int ipcbus_conn_recv(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,str
 		}
 		if(q->kind==IPCBUS_Q_NAME){
 			ipcbus_method*m=container_of(q,ipcbus_method,nctl);
+			if(caller&&!same_subscriber(&m->cred,caller)){
+				list_queue_pop(&conn->queue);
+				q->queued=false;
+				m->nbits=0;
+				continue;
+			}
 			if(m->nbits&&emit_name(m,&ents[n++]))continue;
 			list_queue_pop(&conn->queue);
 			q->queued=false;
@@ -562,6 +589,10 @@ int ipcbus_conn_recv(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,str
 		}
 		ipcbus_desc*d=container_of(q,ipcbus_desc,q);
 		ipcbus_pending*p=d->pending;
+		if(d->sub&&caller&&!same_subscriber(&d->sub->cred,caller)){
+			ipcbus_conn_discard_locked(conn,d,&trash);
+			continue;
+		}
 		d->state=IPCBUS_DESC_RECV;
 		ents[n++]=(struct ipcbus_recv_ent){
 			.type=d->type,
@@ -587,6 +618,7 @@ int ipcbus_conn_recv(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,str
 		taken[ntaken++]=d;
 	}
 	spinlock_unlock(&conn->lock);
+	if(!list_queue_empty(&trash))ipcbus_conn_flush(conn,&trash);
 	for(size_t i=0;i<ntaken;i++){
 		ipcbus_desc*d=taken[i];
 		if(batch){
@@ -610,6 +642,10 @@ int ipcbus_conn_recv(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,str
 	for(size_t i=0;i<nput;i++)ipcbus_pending_put(put[i]);
 	*count=n;
 	return 0;
+}
+
+int ipcbus_conn_recv(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,struct ipcbus_recv_ent*ents,size_t cap,int timeout_ms,uint32_t flags,size_t*count,ipcbus_recv_batch*batch){
+	return ipcbus_conn_recv_as(conn,release,nrelease,ents,cap,timeout_ms,flags,NULL,count,batch);
 }
 
 void ipcbus_conn_recv_finish(ipcbus_recv_batch*batch,bool delivered){
@@ -682,12 +718,18 @@ static uint32_t bus_poll(file*fo,poll_table*table){
  */
 static int bus_map(file*fo,mm_struct*mm,uintn_t address,off_t offset,size_t length,uint32_t prot,uint32_t flags){
 	ipcbus_conn*conn=fo->private;
+	perm_cred cred;
 	size_t size;
 	if(!conn)return EBADF;
+	if(conn->closed)return EPIPE;
+	perm_cred_current(&cred);
+	if(!conn->kernel&&__atomic_load_n(&conn->sensitive,__ATOMIC_ACQUIRE)&&
+		(cred.uid!=conn->pool_uid||cred.gid!=conn->pool_gid))return EACCES;
 	size=round_up(length,PAGE_SIZE);
 	if(offset||!length||size>conn->pool.size||!(flags&VM_SHARED))return EINVAL;
 	if(prot&(VM_WRITE|VM_EXEC))return EACCES;
-	return mm_map_pinned_flags(mm,address,conn->pool.region,0,size,prot,VM_NOWRITE|(flags&VM_FIXED));
+	return mm_map_pinned_flags(mm,address,conn->pool.region,0,size,prot,
+		VM_NOWRITE|VM_CRED_REVOKE|(flags&VM_FIXED));
 }
 
 const file_operations ipcbus_bus_ops={

@@ -316,8 +316,7 @@ static int qcom_adc_tm_gen3_test(void){
 	check(tm!=NULL,"register gen3 TM channels spanning two SDAMs");
 	ops.sdam_count=0;
 	sensor=thermal_sensor_get(&consumer,NULL);
-	check(sensor&&sensor->channel==0x100U,
-		"expose TM channels through the thermal provider");
+	check(sensor!=NULL,"expose TM channels through the thermal provider");
 	if(sensor){
 		check(thermal_sensor_get_temp(sensor,&temperature)==0&&
 			temperature==42500&&sim->scaled_channel==0x100U,

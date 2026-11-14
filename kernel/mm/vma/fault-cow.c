@@ -783,7 +783,8 @@ mm_struct*mm_clone(mm_struct*src){
 		container_val(a,l,vm_area,node);
 		if(has_bit(a->flags,VM_DONTFORK))continue;
 		if(has_bit(a->flags,VM_PINNED)){
-			r=mm_map_pinned_flags(dst,a->start,a->pinned,a->offset,a->end-a->start,a->prot,a->flags&VM_NOWRITE);
+			r=mm_map_pinned_flags(dst,a->start,a->pinned,a->offset,a->end-a->start,a->prot,
+				a->flags&(VM_NOWRITE|VM_CRED_REVOKE));
 			if(r){
 				failed=true;
 				break;

@@ -179,7 +179,7 @@ static int review_kernel(ipcbus_kcall*kc,void*priv){
 	return 0;
 }
 
-static int property_create_inner(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,uint32_t mode,uint64_t owner_bus,bool per_caller,ipcbus_pvalue*value,ipcbus_kproperty_review_fn fn,ipcbus_kproperty_read_fn read,void*priv,ipcbus_property**out){
+static int property_create_inner(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,uint32_t mode,uint64_t owner_bus,ipcbus_pvalue*value,ipcbus_kproperty_review_fn fn,ipcbus_kproperty_read_fn read,void*priv,bool per_caller,ipcbus_property**out){
 	ipcbus_property*prop,*dropped=NULL;
 	perm_cred cred;
 	ipcbus_entry*e;
@@ -219,9 +219,9 @@ static int property_create_inner(ipcbus_conn*conn,file*bus,const char*path,const
 	prop->fn=fn;
 	prop->priv=priv;
 	prop->read=read;
+	prop->per_caller=per_caller;
 	prop->read_priv=priv;
 	prop->value_ready=!read;
-	prop->per_caller=per_caller;
 	if(conn)ipcbus_sender_current(&prop->owner,conn);
 	ipcbus_perm_init(&prop->perm,conn?&prop->owner:NULL,mode);
 	prop->perm.owner_bus=owner_bus;
@@ -310,23 +310,23 @@ static int property_create_inner(ipcbus_conn*conn,file*bus,const char*path,const
 	return 0;
 }
 
-static int property_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,uint32_t mode,uint64_t owner_bus,bool per_caller,ipcbus_pvalue*value,ipcbus_kproperty_review_fn fn,ipcbus_kproperty_read_fn read,void*priv,ipcbus_property**out){
+static int property_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,uint32_t mode,uint64_t owner_bus,ipcbus_pvalue*value,ipcbus_kproperty_review_fn fn,ipcbus_kproperty_read_fn read,void*priv,bool per_caller,ipcbus_property**out){
 	int r;
 	*out=NULL;
 	(void)mutex_lock_uninterruptible(&ipcbus_publication_lock);
 	r=conn&&!conn->kernel?ipcbus_path_claim(conn,path):0;
-	if(!r)r=property_create_inner(conn,bus,path,name,cookie,flags,mode,owner_bus,per_caller,value,fn,read,priv,out);
+	if(!r)r=property_create_inner(conn,bus,path,name,cookie,flags,mode,owner_bus,value,fn,read,priv,per_caller,out);
 	else ipcbus_pvalue_put(value);
 	mutex_unlock(&ipcbus_publication_lock);
 	return r;
 }
 
 int ipcbus_property_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,uint32_t mode,ipcbus_pvalue*value,ipcbus_kproperty_review_fn fn,void*priv,ipcbus_property**out){
-	return property_create(conn,bus,path,name,cookie,flags,mode,0,false,value,fn,NULL,priv,out);
+	return property_create(conn,bus,path,name,cookie,flags,mode,0,value,fn,NULL,priv,false,out);
 }
 
-int ipcbus_property_create_reader(const char*path,const char*name,uint32_t flags,uint32_t mode,uint64_t owner_bus,bool per_caller,ipcbus_pvalue*value,ipcbus_kproperty_review_fn fn,ipcbus_kproperty_read_fn read,void*priv,ipcbus_property**out){
-	return property_create(NULL,NULL,path,name,0,flags,mode,owner_bus,per_caller,value,fn,read,priv,out);
+int ipcbus_property_create_reader(const char*path,const char*name,uint32_t flags,uint32_t mode,uint64_t owner_bus,ipcbus_pvalue*value,ipcbus_kproperty_review_fn fn,ipcbus_kproperty_read_fn read,void*priv,bool per_caller,ipcbus_property**out){
+	return property_create(NULL,NULL,path,name,0,flags,mode,owner_bus,value,fn,read,priv,per_caller,out);
 }
 
 void ipcbus_property_destroy(ipcbus_property*prop){
@@ -512,14 +512,14 @@ int ipcbus_property_refresh(ipcbus_property*found,ipcbus_pvalue**value,const ipc
 	if(given)wanted=*given;
 	else ipcbus_read_current(&wanted,NULL);
 	/*
-	 * A getter runs once for everyone waiting, and its result serves callers
-	 * in the same context. A different caller joins the wait, then starts
-	 * its own refresh after the shared result has been consumed.
+	 * A getter runs once for everyone waiting, and its result serves them
+	 * unless it was made for another caller. Whoever finds one running
+	 * joins it rather than waiting for it to end and asking again.
 	 */
-	for(;;){
+	for(unsigned attempt=0;attempt<4;){
 		int r=0;
 		uint64_t gen;
-		bool used=false,retry_caller=false;
+		bool used=false;
 		spinlock_lock(&found->read_state);
 		if(!found->read){
 			spinlock_unlock(&found->read_state);
@@ -539,6 +539,7 @@ int ipcbus_property_refresh(ipcbus_property*found,ipcbus_pvalue**value,const ipc
 				task_yield();
 				continue;
 			}
+			attempt++;
 			ipcbus_pvalue_put(found->read_value);
 			found->read_value=NULL;
 			found->reading=true;
@@ -547,7 +548,7 @@ int ipcbus_property_refresh(ipcbus_property*found,ipcbus_pvalue**value,const ipc
 			found->read_ctx_set=true;
 			completion_reinit(&found->read_done);
 			queue_work(read_wq,&found->read_work);
-		}
+		}else attempt++;
 		gen=found->read_gen;
 		found->read_waiters++;
 		spinlock_unlock(&found->read_state);
@@ -556,15 +557,13 @@ int ipcbus_property_refresh(ipcbus_property*found,ipcbus_pvalue**value,const ipc
 		if(found->test_read_wait)found->test_read_wait(r,found->test_read_data);
 		spinlock_lock(&found->read_state);
 		if(!--found->read_waiters)wait_queue_wake_all(&found->read_idle);
-		if(!r&&gen==found->read_gen){
-			if(reuse_read(found,&wanted)){
-				r=found->read_result;
-				if(!r){
-					ipcbus_pvalue_put(*value);
-					*value=ipcbus_pvalue_get(found->read_value);
-					used=true;
-				}
-			}else retry_caller=true;
+		if(!r&&gen==found->read_gen&&reuse_read(found,&wanted)){
+			r=found->read_result;
+			if(!r){
+				ipcbus_pvalue_put(*value);
+				*value=ipcbus_pvalue_get(found->read_value);
+				used=true;
+			}
 		}
 		bool report=r==ETIMEDOUT&&found->reading&&
 			__atomic_exchange_n(&found->read_error,r,__ATOMIC_ACQ_REL)!=r;
@@ -573,14 +572,13 @@ int ipcbus_property_refresh(ipcbus_property*found,ipcbus_pvalue**value,const ipc
 			found->entry->key,found->entry->name,r);
 		if(r)return r;
 		if(used)return 0;
-		if(retry_caller)continue;
 	}
 	log_debug("ipcbus: refresh gave up path=%s name=%s bus=%u",found->entry->key,
 		found->entry->name,(unsigned)wanted.bus);
 	return EAGAIN;
 }
 
-int ipcbus_property_lookup_read(const char*path,const char*name,const perm_cred*cred,uint32_t want,const ipcbus_kread*read,ipcbus_property**prop,ipcbus_pvalue**value){
+int ipcbus_property_lookup(const char*path,const char*name,const perm_cred*cred,uint32_t want,ipcbus_property**prop,ipcbus_pvalue**value){
 	ipcbus_property*found=NULL;
 	ipcbus_entry*e;
 	int r;
@@ -596,7 +594,7 @@ int ipcbus_property_lookup_read(const char*path,const char*name,const perm_cred*
 		if(value)*value=ipcbus_pvalue_get(found->value);
 	}
 	spinlock_unlock(&e->lock);
-	if(found&&value)r=ipcbus_property_refresh(found,value,read);
+	if(found&&value)r=ipcbus_property_refresh(found,value,NULL);
 	/* A caller's access can change while a lazy getter runs. */
 	if(!r&&found&&cred){
 		spinlock_lock(&e->lock);
@@ -609,10 +607,6 @@ int ipcbus_property_lookup_read(const char*path,const char*name,const perm_cred*
 	ipcbus_property_put(found);
 	ipcbus_entry_put(e);
 	return r;
-}
-
-int ipcbus_property_lookup(const char*path,const char*name,const perm_cred*cred,uint32_t want,ipcbus_property**prop,ipcbus_pvalue**value){
-	return ipcbus_property_lookup_read(path,name,cred,want,NULL,prop,value);
 }
 
 // by entry address, the order several wlocks are taken in, values going along
@@ -713,7 +707,7 @@ int ipcbus_property_read_path(const char*path,const perm_cred*cred,const ipcbus_
 	*count=0;
 	// only what is right at the path: its node holds it, nothing else is looked at
 	// more than a list has, seen only on a later look with room enough, is too many all the same
-	while((n=ipcbus_entry_collect(path,false,found,cap,&total)),total>cap||total>IPCBUS_LIST_MAX){
+	while((n=ipcbus_entry_collect_visible(path,false,found,cap,&total,read)),total>cap||total>IPCBUS_LIST_MAX){
 		while(n)ipcbus_entry_put(found[--n]);
 		free(found);
 		if(total>IPCBUS_LIST_MAX)return E2BIG;

@@ -6,6 +6,7 @@
 #include<libfdt.h>
 #include<kernel/core/fdt.h>
 #include<kernel/core/of.h>
+#include"../../drivers/base/bus-private.h"
 #include"sensor-sim.h"
 
 static fdt sensor_sim_dt_slots[8];
@@ -54,6 +55,24 @@ static int sensor_sim_write(struct sensor_device*sensor,unsigned int channel,int
 	return 0;
 }
 
+static int sensor_sim_set_thresholds(
+	struct sensor_device*sensor,unsigned int channel,
+	int64_t low,int64_t high,int64_t hysteresis
+){
+	struct sensor_sim*sim=sensor->private;
+
+	if(!sim||channel>=sim->sensor.nchannels)return EINVAL;
+	if(sim->block_threshold&&sim->block_entered&&sim->block_release){
+		complete(sim->block_entered);
+		if(selftest_wait_completion(sim->block_release))return EINTR;
+	}
+	sim->threshold_calls++;
+	sim->threshold_low=low;
+	sim->threshold_high=high;
+	sim->threshold_hysteresis=hysteresis;
+	return sim->threshold_error;
+}
+
 static int sensor_sim_of_xlate(struct sensor_device*sensor,const of_phandle_args*args,unsigned int*channel){
 	struct sensor_sim*sim=sensor->private;
 
@@ -76,6 +95,7 @@ static int sensor_sim_of_xlate(struct sensor_device*sensor,const of_phandle_args
 static const struct sensor_ops sensor_sim_ops={
 	.read=sensor_sim_read,
 	.write=sensor_sim_write,
+	.set_thresholds=sensor_sim_set_thresholds,
 	.of_xlate=sensor_sim_of_xlate,
 	.configure=sensor_sim_configure,
 };
@@ -112,6 +132,20 @@ int sensor_sim_register(struct sensor_sim*sim){
 void sensor_sim_unregister(struct sensor_sim*sim){
 	if(sim)
 		sensor_device_unregister(&sim->sensor);
+}
+
+void sensor_sim_destroy(struct sensor_sim*sim,struct sensor_sim_dt*fixture){
+	if(!sim)return;
+	sensor_sim_unregister(sim);
+	if(sim->dev){
+		if(sim->dev->bus_registered)device_unregister(sim->dev);
+		device_bus_flush();
+		device_mem_free_all(sim->dev);
+		free(sim->dev->data);
+		free(sim->dev);
+		sim->dev=NULL;
+	}
+	sensor_sim_dt_free(fixture);
 }
 
 int sensor_sim_dt_init(struct sensor_sim_dt*fixture,struct sensor_sim*sim,bool zero_cells){

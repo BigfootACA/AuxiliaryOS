@@ -19,6 +19,7 @@
 #include"ipcbus-private.h"
 #include<kernel/crypt/hwrng.h>
 #include<kernel/task/handoff.h>
+#include<kernel/sensors/sensor.h>
 
 #define SEND_STACK 16
 
@@ -197,8 +198,10 @@ static void sub_lose_locked(ipcbus_sub*sub){
 }
 
 void ipcbus_entry_report_locked(ipcbus_entry*e,uint8_t bit){
-	for(list*l=e->subs.head;l;l=list_next(l))
-		sub_report(container_of(l,ipcbus_sub,enode),bit);
+	for(list*l=e->subs.head;l;l=list_next(l)){
+		ipcbus_sub*sub=container_of(l,ipcbus_sub,enode);
+		if(ipcbus_entry_visible(e,&sub->read_ctx))sub_report(sub,bit);
+	}
 }
 
 // whether e is the prefix a subscription hangs on or below it
@@ -241,7 +244,8 @@ void ipcbus_entry_changed_locked(ipcbus_entry*e,bool up){
 	if(!__atomic_load_n(&prefix_names,__ATOMIC_RELAXED))return;
 	spinlock_lock(&ipcbus_prefix_lock);
 	for(prefix_walk w=prefix_walk_of(&prefix_naming,e);(sub=prefix_next(&w));)
-		name_notice_locked(sub,e,up?IPCBUS_MSG_UP:IPCBUS_MSG_HANGUP);
+		if(ipcbus_entry_visible(e,&sub->read_ctx))
+			name_notice_locked(sub,e,up?IPCBUS_MSG_UP:IPCBUS_MSG_HANGUP);
 	spinlock_unlock(&ipcbus_prefix_lock);
 }
 
@@ -450,6 +454,7 @@ ipcbus_sub*ipcbus_sub_new(ipcbus_conn*conn,ipcbus_entry*e,uint64_t cookie){
 		perm_cred_current(&sub->cred);
 		sub->cred.bus=conn->id;
 	}
+	if(e&&ipcbus_entry_sensitive(e))__atomic_store_n(&conn->sensitive,true,__ATOMIC_RELEASE);
 	for(unsigned i=0;i<2;i++){
 		sub->ctl[i].q.kind=IPCBUS_Q_SUB;
 		sub->ctl[i].sub=sub;
@@ -476,6 +481,12 @@ int ipcbus_sub_create(ipcbus_conn*conn,file*bus,uint8_t kind,const char*path,con
 		ipcbus_entry_put(e);
 		ipcbus_name_uncharge(&charged);
 		return ENOMEM;
+	}
+	if(!ipcbus_entry_visible(e,&sub->read_ctx)){
+		ipcbus_sub_put(sub);
+		ipcbus_entry_put(e);
+		ipcbus_name_uncharge(&charged);
+		return EACCES;
 	}
 	// given back with it, whichever way it goes from here
 	sub->charged=charged;
@@ -643,7 +654,9 @@ static void target_msg(const ipcbus_msg*msg,const send_target*t,const ipcbus_ent
  * the right to may.
  */
 static bool sends_to(const ipcbus_sub*sub,const ipcbus_entry*e,const ipcbus_perm*perm,const ipcbus_msg*msg){
-	if(sub->mode==IPCBUS_SUB_MONITOR)return under(sub,e)&&ipcbus_policy_may_see(e,&sub->cred);
+	if(msg->access_check&&msg->access_check(&sub->read_ctx))return false;
+	if(sub->mode==IPCBUS_SUB_MONITOR)return under(sub,e)&&
+		ipcbus_entry_visible(e,&sub->read_ctx)&&ipcbus_policy_may_see(e,&sub->cred);
 	if(sub->mode!=IPCBUS_SUB_PREFIX||sub->kind!=e->kind||!under(sub,e))return false;
 	return (!msg->to||sub->conn->id==msg->to)&&ipcbus_perm_allows_locked(perm,&sub->cred,PERM_READ);
 }
@@ -665,7 +678,7 @@ static void lose_all(ipcbus_entry*e,const ipcbus_msg*msg,uint32_t how,ipcbus_sub
 	perm=ipcbus_entry_perm_locked(e);
 	if(how&IPCBUS_SEND_SUBS)for(list*l=e->subs.head;l;l=list_next(l)){
 		ipcbus_sub*sub=container_of(l,ipcbus_sub,enode);
-		if((!msg->to||sub->conn->id==msg->to)&&ipcbus_perm_allows_locked(perm,&sub->cred,PERM_READ))lose_one_locked(sub);
+		if((!msg->access_check||!msg->access_check(&sub->read_ctx))&&(!msg->to||sub->conn->id==msg->to)&&ipcbus_perm_allows_locked(perm,&sub->cred,PERM_READ))lose_one_locked(sub);
 	}
 	if(prefixes){
 		ipcbus_sub*sub;
@@ -717,12 +730,12 @@ static ssize_t send_targets(ipcbus_entry*e,ipcbus_msg*msg,uint32_t how,ipcbus_su
 			return -ENOMEM;
 		}
 	}
-	if(how&IPCBUS_SEND_STAMP)msg->seq=++e->seq;
+	if((how&IPCBUS_SEND_STAMP)&&!msg->supplied_seq)msg->seq=++e->seq;
 	// read permission as it is now, against the ids each subscriber was made with
 	perm=ipcbus_entry_perm_locked(e);
 	if(how&IPCBUS_SEND_SUBS)for(list*l=e->subs.head;l;l=list_next(l)){
 		ipcbus_sub*sub=container_of(l,ipcbus_sub,enode);
-		if((!msg->to||sub->conn->id==msg->to)&&ipcbus_perm_allows_locked(perm,&sub->cred,PERM_READ))
+		if((!msg->access_check||!msg->access_check(&sub->read_ctx))&&(!msg->to||sub->conn->id==msg->to)&&ipcbus_perm_allows_locked(perm,&sub->cred,PERM_READ))
 			(*to)[n++]=(send_target){.sub=ipcbus_sub_get(sub)};
 	}
 	if(prefixes){
@@ -968,7 +981,8 @@ static ipcbus_sub*activator_of_locked(const ipcbus_entry*e){
 	ipcbus_sub*best=NULL,*sub;
 	// shortest prefix first, each one at most: the last one let in is the longest
 	for(prefix_walk w=prefix_walk_of(&prefix_activating,e);(sub=prefix_next(&w));)
-		if(ipcbus_policy_may_see(e,&sub->cred))best=sub;
+		if(ipcbus_entry_visible(e,&sub->read_ctx)&&
+			ipcbus_policy_may_see(e,&sub->cred))best=sub;
 	return best;
 }
 
@@ -1108,6 +1122,15 @@ int ipcbus_activation_failed(ipcbus_sub*sub,const char*path,const char*name,int 
 	return r;
 }
 
+static bool monitor_visible(const ipcbus_entry*e,const ipcbus_sub*sub){
+	if(!ipcbus_entry_visible(e,&sub->read_ctx))return false;
+	if(!strcmp(e->key,"/bus")&&
+		(!strcmp(e->name,"List")||!strcmp(e->name,"ListPage")||
+		 !strcmp(e->name,"Properties")))
+		return !sensor_access_check(&sub->read_ctx);
+	return true;
+}
+
 void ipcbus_monitor(const ipcbus_entry*e,const ipcbus_msg*msg,const void*payload){
 	ipcbus_sub*stack[SEND_STACK],**mon=stack,*sub;
 	size_t n=0,cap=SEND_STACK;
@@ -1124,13 +1147,15 @@ void ipcbus_monitor(const ipcbus_entry*e,const ipcbus_msg*msg,const void*payload
 			// no memory for the list of them: each that would have seen it hears it lost one
 			spinlock_lock(&ipcbus_prefix_lock);
 			for(prefix_walk w=prefix_walk_of(&prefix_sending,e);(sub=prefix_next(&w));)
-				if(sub->mode==IPCBUS_SUB_MONITOR&&ipcbus_policy_may_see(e,&sub->cred))lose_one_locked(sub);
+				if(sub->mode==IPCBUS_SUB_MONITOR&&monitor_visible(e,sub)&&
+					ipcbus_policy_may_see(e,&sub->cred))lose_one_locked(sub);
 			spinlock_unlock(&ipcbus_prefix_lock);
 			return;
 		}
 	}
 	for(prefix_walk w=prefix_walk_of(&prefix_sending,e);(sub=prefix_next(&w));)
-		if(sub->mode==IPCBUS_SUB_MONITOR&&ipcbus_policy_may_see(e,&sub->cred))mon[n++]=ipcbus_sub_get(sub);
+		if(sub->mode==IPCBUS_SUB_MONITOR&&monitor_visible(e,sub)&&
+			ipcbus_policy_may_see(e,&sub->cred))mon[n++]=ipcbus_sub_get(sub);
 	spinlock_unlock(&ipcbus_prefix_lock);
 	for(size_t i=0;i<n;i++){
 		ipcbus_sub*sub=mon[i];

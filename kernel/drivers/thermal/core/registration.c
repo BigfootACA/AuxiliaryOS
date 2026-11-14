@@ -13,6 +13,94 @@ void thermal_device_update(thermal_device*thermal){
 	if(thermal&&__atomic_load_n(&thermal->registered,__ATOMIC_ACQUIRE))complete(&thermal_changed);
 }
 
+static int thermal_native_read(struct sensor_device*sensor,unsigned channel,int64_t*value){
+	thermal_device*thermal=sensor?sensor->private:NULL;
+	int temperature,r;
+	if(!thermal||!value||channel>=thermal->channels)return EINVAL;
+	if((r=thermal_lock(&thermal->lock))!=0)return r;
+	if(!thermal->registered||thermal->unregistering)r=ENODEV;
+	else r=thermal->ops->get_temp(thermal,thermal->channel_base+channel,&temperature);
+	mutex_unlock(&thermal->lock);
+	if(!r)*value=thermal->native_channels[channel].type==SENSOR_TYPE_ADC_RAW?
+		temperature:(int64_t)temperature*1000;
+	return r;
+}
+
+static int thermal_native_xlate(struct sensor_device*sensor,const of_phandle_args*args,unsigned*channel){
+	thermal_device*thermal=sensor?sensor->private:NULL;
+	uint32_t value;
+	if(!thermal||!args||!channel||args->args_count>1)return EINVAL;
+	value=args->args_count?args->args[0]:thermal->channel_base;
+	if(value<thermal->channel_base||value-thermal->channel_base>=thermal->channels)return ERANGE;
+	*channel=value-thermal->channel_base;
+	return 0;
+}
+
+static int thermal_native_thresholds(struct sensor_device*sensor,unsigned channel,
+	int64_t low,int64_t high,int64_t hysteresis){
+	thermal_device*thermal=sensor?sensor->private:NULL;
+	int low_mc,high_mc,r;
+	(void)hysteresis;
+	if(!thermal||channel>=thermal->channels)return EINVAL;
+	low_mc=low<=INT_MIN*1000LL?INT_MIN:low>=INT_MAX*1000LL?INT_MAX:(int)(low/1000);
+	high_mc=high<=INT_MIN*1000LL?INT_MIN:high>=INT_MAX*1000LL?INT_MAX:(int)(high/1000);
+	if((r=thermal_lock(&thermal->lock))!=0)return r;
+	if(!thermal->registered||thermal->unregistering)r=ENODEV;
+	else if(thermal->ops->set_trips)
+		r=thermal->ops->set_trips(thermal,thermal->channel_base+channel,low_mc,high_mc);
+	else if(thermal->ops->set_high_trip)
+		r=thermal->ops->set_high_trip(thermal,thermal->channel_base+channel,high_mc);
+	else r=ENOTSUP;
+	mutex_unlock(&thermal->lock);
+	return r;
+}
+
+static const struct sensor_ops thermal_native_ops={
+	.read=thermal_native_read,
+	.set_thresholds=thermal_native_thresholds,
+	.of_xlate=thermal_native_xlate,
+};
+
+static int thermal_native_register(thermal_device*thermal){
+	unsigned flags=SENSOR_CH_PROCESSED;
+	int r;
+	if(!thermal->channels)return EINVAL;
+	if(!thermal->native_channels)
+		thermal->native_channels=zalloc(thermal->channels*sizeof(*thermal->native_channels));
+	if(!thermal->native_channels)return ENOMEM;
+	if(thermal->ops->set_trips||thermal->ops->set_high_trip)flags|=SENSOR_CH_THRESHOLD;
+	for(unsigned i=0;i<thermal->channels;i++){
+		enum sensor_type type=thermal->native_types?
+			thermal->native_types[i]:SENSOR_TYPE_TEMPERATURE;
+		thermal->native_channels[i]=(struct sensor_channel_spec){
+			.type=type,.index=(uint16_t)(thermal->channel_base+i),
+			.flags=type==SENSOR_TYPE_ADC_RAW?SENSOR_CH_RAW|SENSOR_CH_PROCESSED:flags,
+			.scale={type==SENSOR_TYPE_ADC_RAW?1000:1,1},.label=thermal->name,
+		};
+	}
+	thermal->native_sensor=(struct sensor_device){
+		.name=thermal->name,.dev=thermal->dev,.ops=&thermal_native_ops,
+		.channels=thermal->native_channels,.nchannels=thermal->channels,
+		.class=thermal->native_class,.private=thermal,
+		.thermal_bridge=true,
+	};
+	if((r=sensor_device_register(&thermal->native_sensor))!=0){
+		free(thermal->native_channels);
+		thermal->native_channels=NULL;
+		return r;
+	}
+	thermal->native_registered=true;
+	return 0;
+}
+
+static void thermal_native_unregister(thermal_device*thermal){
+	if(!thermal)return;
+	if(thermal->native_registered)sensor_device_unregister(&thermal->native_sensor);
+	thermal->native_registered=false;
+	free(thermal->native_channels);
+	thermal->native_channels=NULL;
+}
+
 static void thermal_governor_poll(void){
 	thermal_cooling_device*cooling;
 	thermal_cooling_device*devices;
@@ -87,8 +175,19 @@ static void thermal_registry_changed_locked(void){
 	if((r=thermal_worker_start_locked())!=0)log_warn("failed to start governor: %s",strerror(r));
 }
 
+void thermal_native_sensor_changed(device*dev,bool registered){
+	int r=0;
+	if(!dev||!dev->of.fdt)return;
+	mutex_lock_uninterruptible(&thermal_governor_lock);
+	mutex_lock_uninterruptible(&thermal_registry_lock);
+	if(registered)r=thermal_parse_tree_locked(dev);
+	if(!r)thermal_registry_changed_locked();
+	mutex_unlock(&thermal_registry_lock);
+	mutex_unlock(&thermal_governor_lock);
+	if(r)log_warn("failed to parse native sensor thermal zones: %s",strerror(r));
+}
+
 int thermal_device_register(thermal_device*thermal){
-	thermal_device*it;
 	int r;
 	if(
 		unlikely(
@@ -97,55 +196,47 @@ int thermal_device_register(thermal_device*thermal){
 		)
 	)RET(EINVAL);
 	if((r=thermal_lock(&thermal_registry_lock))!=0)return SETERR(r);
-	for(it=thermal_devices;it;it=it->next)
-		if(it==thermal||it->dev==thermal->dev||!strcmp(it->name,thermal->name))break;
-	if(it){
+	if(__atomic_load_n(&thermal->registered,__ATOMIC_ACQUIRE)){
 		mutex_unlock(&thermal_registry_lock);
 		RET(EEXIST);
 	}
 	if((r=thermal_parse_tree_locked(thermal->dev))!=0){
+		log_warn("thermal %s cannot parse its tree: %s",thermal->name,strerror(r));
 		mutex_unlock(&thermal_registry_lock);
 		return SETERR(r);
 	}
 	mutex_init(&thermal->lock,thermal->name);
-	thermal->users=0;
-	thermal->unregistering=false;
-	thermal->next=thermal_devices;
-	thermal_devices=thermal;
 	thermal->registered=true;
+	thermal->unregistering=false;
+	if((r=thermal_native_register(thermal))!=0){
+		log_warn("thermal %s cannot register its native sensor: %s",
+			thermal->name,strerror(r));
+		thermal->registered=false;
+		mutex_unlock(&thermal_registry_lock);
+		return SETERR(r);
+	}
 	thermal_registry_changed_locked();
 	mutex_unlock(&thermal_registry_lock);
 	return 0;
 }
 
 int thermal_device_unregister(thermal_device*thermal){
-	thermal_device**at;
 	if(unlikely(!thermal))RET(EINVAL);
 	mutex_lock_uninterruptible(&thermal_governor_lock);
 	mutex_lock_uninterruptible(&thermal_registry_lock);
-	for(at=&thermal_devices;*at&&*at!=thermal;at=&(*at)->next);
-	if(!*at){
+	if(!__atomic_load_n(&thermal->registered,__ATOMIC_ACQUIRE)){
 		mutex_unlock(&thermal_registry_lock);
 		mutex_unlock(&thermal_governor_lock);
 		RET(ENOENT);
 	}
 	mutex_lock_uninterruptible(&thermal->lock);
 	thermal->unregistering=true;
-	mutex_unlock(&thermal->lock);
-	thermal_rebind_locked();
-	if(__atomic_load_n(&thermal->users,__ATOMIC_ACQUIRE)){
-		mutex_lock_uninterruptible(&thermal->lock);
-		thermal->unregistering=false;
-		mutex_unlock(&thermal->lock);
-		thermal_rebind_locked();
-		mutex_unlock(&thermal_registry_lock);
-		mutex_unlock(&thermal_governor_lock);
-		return SETERR(EBUSY);
-	}
-	*at=thermal->next;
-	thermal->next=NULL;
-	mutex_lock_uninterruptible(&thermal->lock);
 	thermal->registered=false;
+	mutex_unlock(&thermal->lock);
+	thermal_native_unregister(thermal);
+	thermal_rebind_locked();
+	thermal_registry_changed_locked();
+	mutex_lock_uninterruptible(&thermal->lock);
 	thermal->unregistering=false;
 	mutex_unlock(&thermal->lock);
 	mutex_unlock(&thermal_registry_lock);
@@ -274,9 +365,7 @@ int thermal_cooling_device_unregister(thermal_cooling_device*cooling){
 
 static thermal_sensor*thermal_sensor_get_internal(device*consumer,const char*name,unsigned index){
 	of_phandle_args args;
-	thermal_device*thermal;
 	thermal_sensor*sensor;
-	uint32_t channel;
 	fdt tree;
 	int r;
 	if(unlikely(!consumer))EPRET(EINVAL);
@@ -291,28 +380,15 @@ static thermal_sensor*thermal_sensor_get_internal(device*consumer,const char*nam
 	r=of_parse_phandle_with_args(&consumer->of,"thermal-sensors","#thermal-sensor-cells",(int)index,&args);
 	if(r)EPRET(r);
 	if(unlikely(args.args_count<0||args.args_count>1))EPRET(EINVAL);
-	if((r=thermal_lock(&thermal_registry_lock))!=0)EPRET(r);
-	for(thermal=thermal_devices;thermal;thermal=thermal->next)
-		if(thermal->registered&&!thermal->unregistering&&thermal_same_provider(thermal->dev,of_node_get_fdt(&args.node),args.node.node))break;
-	if(!thermal){
-		mutex_unlock(&thermal_registry_lock);
-		EPRET(EPROBE_DEFER);
-	}
-	channel=args.args_count?args.args[0]:thermal->channel_base;
-	if(channel<thermal->channel_base||channel>=thermal->channel_base+thermal->channels){
-		mutex_unlock(&thermal_registry_lock);
-		EPRET(ERANGE);
-	}
 	sensor=zalloc(sizeof(*sensor));
-	if(unlikely(!sensor)){
-		mutex_unlock(&thermal_registry_lock);
-		EPRET(ENOMEM);
+	if(!sensor)EPRET(ENOMEM);
+	sensor->native=sensor_channel_get_of(&args);
+	if(!sensor->native){
+		r=errno?:EPROBE_DEFER;
+		free(sensor);
+		EPRET(r);
 	}
-	thermal_ref_get(&thermal->users);
-	mutex_unlock(&thermal_registry_lock);
-	sensor->thermal=thermal;
 	sensor->consumer=consumer;
-	sensor->channel=channel;
 	return sensor;
 }
 
@@ -326,16 +402,19 @@ thermal_sensor*thermal_sensor_get_index(device*consumer,unsigned index){
 
 void thermal_sensor_put(thermal_sensor*sensor){
 	if(!sensor)return;
-	if(sensor->thermal)thermal_ref_put(&sensor->thermal->users);
+	if(sensor->native)sensor_channel_put(sensor->native);
 	free(sensor);
 }
 
 int thermal_sensor_get_temp(thermal_sensor*sensor,int*millidegrees){
-	if(unlikely(!sensor||!sensor->thermal||!millidegrees))RET(EINVAL);
-	return thermal_device_get_temp_locked(sensor->thermal,sensor->channel,millidegrees);
+	if(unlikely(!sensor||!millidegrees))RET(EINVAL);
+	if(!sensor->native)RET(ENODEV);
+	return sensor_channel_read_scaled(sensor->native,-3,millidegrees);
 }
 
 int thermal_sensor_set_high_trip(thermal_sensor*sensor,int millidegrees){
-	if(unlikely(!sensor||!sensor->thermal))RET(EINVAL);
-	return thermal_device_set_trip_locked(sensor->thermal,sensor->channel,millidegrees);
+	if(unlikely(!sensor))RET(EINVAL);
+	if(!sensor->native)RET(ENODEV);
+	return sensor_channel_set_thresholds(sensor->native,INT64_MIN,
+		(int64_t)millidegrees*1000,0);
 }

@@ -14,9 +14,14 @@ struct sensor_sim{
 	int error;
 	int of_xlate_error;
 	int write_error;
+	int threshold_error;
+	int threshold_calls;
+	int64_t threshold_low;
+	int64_t threshold_high;
+	int64_t threshold_hysteresis;
 	completion*block_entered;
 	completion*block_release;
-	bool block_read,block_write,block_xlate;
+	bool block_read,block_write,block_xlate,block_threshold;
 	uint64_t min_period_ns,max_period_ns;
 	uint32_t fifo_max;
 	bool configured;
@@ -33,6 +38,7 @@ struct sensor_sim_dt{
 extern int sensor_sim_init(struct sensor_sim*sim,const struct sensor_channel_spec*channels,unsigned int count);
 extern int sensor_sim_register(struct sensor_sim*sim);
 extern void sensor_sim_unregister(struct sensor_sim*sim);
+extern void sensor_sim_destroy(struct sensor_sim*sim,struct sensor_sim_dt*fixture);
 extern int sensor_sim_dt_init(struct sensor_sim_dt*fixture,struct sensor_sim*sim,bool zero_cells);
 extern void sensor_sim_dt_free(struct sensor_sim_dt*fixture);
 

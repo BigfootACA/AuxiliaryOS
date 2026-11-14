@@ -14,20 +14,37 @@ int ipcbus_kchannel_create(const char*path,const char*name,ipcbus_kchannel**out)
 }
 
 int ipcbus_kchannel_create_mode(const char*path,const char*name,uint32_t mode,ipcbus_kchannel**out){
-	return ipcbus_kchannel_create_mode_bus(path,name,mode,0,out);
-}
-
-int ipcbus_kchannel_create_mode_bus(const char*path,const char*name,uint32_t mode,
-	uint64_t owner_bus,ipcbus_kchannel**out){
 	int r;
 	if(!out)return EINVAL;
 	*out=NULL;
 	if((r=ipcbus_check_names(path,name)))return r;
-	return ipcbus_channel_create_bus(NULL,path,name,mode,owner_bus,out);
+	return ipcbus_channel_create(NULL,path,name,mode,out);
 }
 
 int ipcbus_kchannel_send(ipcbus_kchannel*ch,const void*data,size_t len){
 	return ipcbus_kchannel_send_to(ch,0,data,len);
+}
+
+int ipcbus_kchannel_send_checked(ipcbus_kchannel*ch,const void*data,size_t len,
+	int(*check)(const ipcbus_kread*read)){
+	ipcbus_value_check_info info={0};
+	ipcbus_msg msg={.type=IPCBUS_MSG_EVENT,.data={.kptr=data,.len=len},
+		.access_check=check};
+	int r;
+	if(!ch||!check||(len&&!data))return EINVAL;
+	if((r=ipcbus_value_check(data,len,&info)))return r;
+	return ipcbus_channel_send(ch,&msg);
+}
+
+int ipcbus_kchannel_send_checked_seq(ipcbus_kchannel*ch,const void*data,
+	size_t len,uint64_t seq,int(*check)(const ipcbus_kread*read)){
+	ipcbus_value_check_info info={0};
+	ipcbus_msg msg={.type=IPCBUS_MSG_EVENT,.data={.kptr=data,.len=len},
+		.access_check=check,.seq=seq,.supplied_seq=true};
+	int r;
+	if(!ch||!check||(len&&!data))return EINVAL;
+	if((r=ipcbus_value_check(data,len,&info)))return r;
+	return ipcbus_channel_send(ch,&msg);
 }
 
 bool ipcbus_kchannel_listening(ipcbus_kchannel*ch){
@@ -60,10 +77,6 @@ int ipcbus_kchannel_send_files(ipcbus_kchannel*ch,uint64_t bus,const void*data,s
 
 void ipcbus_kchannel_destroy(ipcbus_kchannel*ch){
 	ipcbus_channel_destroy(ch);
-}
-
-void ipcbus_kchannel_revoke(ipcbus_kchannel*ch){
-	ipcbus_channel_revoke(ch);
 }
 
 int ipcbus_kmethod_create(const char*path,const char*name,ipcbus_kmethod_fn fn,void*priv,ipcbus_kmethod**out){
@@ -141,10 +154,10 @@ int ipcbus_kproperty_create_bus(const char*path,const char*name,uint64_t owner_b
 	if(!out||!owner_bus)return EINVAL;
 	*out=NULL;
 	if((r=ipcbus_check_names(path,name))||(r=kernel_value(data,len,&value)))return r;
-	return ipcbus_property_create_reader(path,name,IPCBUS_PROP_READONLY,0444,owner_bus,false,value,NULL,NULL,NULL,out);
+	return ipcbus_property_create_reader(path,name,IPCBUS_PROP_READONLY,0444,owner_bus,value,NULL,NULL,NULL,out);
 }
 
-static int ipcbus_kproperty_create_lazy_bus_ex(const char*path,const char*name,uint32_t flags,uint32_t mode,uint64_t owner_bus,bool per_caller,ipcbus_kproperty_review_fn review,ipcbus_kproperty_read_fn read,void*priv,ipcbus_kproperty**out){
+static int kproperty_create_lazy(const char*path,const char*name,uint32_t flags,uint32_t mode,uint64_t owner_bus,ipcbus_kproperty_review_fn review,ipcbus_kproperty_read_fn read,void*priv,bool per_caller,ipcbus_kproperty**out){
 	ipcbus_writer w;
 	ipcbus_pvalue*value;
 	const void*data;
@@ -158,11 +171,11 @@ static int ipcbus_kproperty_create_lazy_bus_ex(const char*path,const char*name,u
 	r=ipcbus_writer_finish(&w,&data,&len);
 	if(!r)r=kernel_value(data,len,&value);
 	ipcbus_writer_fini(&w);
-	return r?r:ipcbus_property_create_reader(path,name,flags,mode,owner_bus,per_caller,value,review,read,priv,out);
+	return r?r:ipcbus_property_create_reader(path,name,flags,mode,owner_bus,value,review,read,priv,per_caller,out);
 }
 
 int ipcbus_kproperty_create_lazy_bus(const char*path,const char*name,uint32_t flags,uint32_t mode,uint64_t owner_bus,ipcbus_kproperty_review_fn review,ipcbus_kproperty_read_fn read,void*priv,ipcbus_kproperty**out){
-	return ipcbus_kproperty_create_lazy_bus_ex(path,name,flags,mode,owner_bus,false,review,read,priv,out);
+	return kproperty_create_lazy(path,name,flags,mode,owner_bus,review,read,priv,false,out);
 }
 
 int ipcbus_kproperty_create_lazy(const char*path,const char*name,uint32_t flags,uint32_t mode,ipcbus_kproperty_review_fn review,ipcbus_kproperty_read_fn read,void*priv,ipcbus_kproperty**out){
@@ -170,7 +183,7 @@ int ipcbus_kproperty_create_lazy(const char*path,const char*name,uint32_t flags,
 }
 
 int ipcbus_kproperty_create_lazy_per_caller(const char*path,const char*name,uint32_t flags,uint32_t mode,ipcbus_kproperty_review_fn review,ipcbus_kproperty_read_fn read,void*priv,ipcbus_kproperty**out){
-	return ipcbus_kproperty_create_lazy_bus_ex(path,name,flags,mode,0,true,review,read,priv,out);
+	return kproperty_create_lazy(path,name,flags,mode,0,review,read,priv,true,out);
 }
 
 void ipcbus_kproperty_set_per_caller(ipcbus_kproperty*prop,bool per_caller){
@@ -287,14 +300,6 @@ int ipcbus_kmethod_set_owner_bus(ipcbus_kmethod*m,uint64_t bus){
 int ipcbus_kproperty_set_owner_bus(ipcbus_kproperty*prop,uint64_t bus){
 	if(!prop)return EINVAL;
 	kernel_set_owner_bus(prop->entry,&prop->perm,bus);
-	return 0;
-}
-
-int ipcbus_kproperty_set_peer_bus(ipcbus_kproperty*prop,uint64_t bus){
-	if(!prop)return EINVAL;
-	spinlock_lock(&prop->entry->lock);
-	prop->perm.peer_bus=bus;
-	spinlock_unlock(&prop->entry->lock);
 	return 0;
 }
 

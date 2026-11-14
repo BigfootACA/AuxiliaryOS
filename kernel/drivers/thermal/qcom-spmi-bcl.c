@@ -176,6 +176,12 @@ static const thermal_ops bcl_ops={
 	.set_trips=bcl_set_trips,
 };
 
+static const enum sensor_type bcl_sensor_types[BCL_CHANNELS]={
+	SENSOR_TYPE_CURRENT,SENSOR_TYPE_CURRENT,
+	SENSOR_TYPE_VOLTAGE,SENSOR_TYPE_VOLTAGE,SENSOR_TYPE_VOLTAGE,
+	SENSOR_TYPE_ADC_RAW,SENSOR_TYPE_ADC_RAW,SENSOR_TYPE_ADC_RAW,
+};
+
 static bool bcl_irq(unsigned irq,void*data){
 	bcl_chip*chip=data;
 	(void)irq;
@@ -228,6 +234,8 @@ static int bcl_probe(device*dev){
 		.private=chip,
 		.channel_base=0,
 		.channels=chip->variant->legacy?6:BCL_CHANNELS,
+		.native_types=bcl_sensor_types,
+		.native_class=SENSOR_CLASS_POWER,
 	};
 	if(chip->variant->legacy){
 		uint32_t lmh;

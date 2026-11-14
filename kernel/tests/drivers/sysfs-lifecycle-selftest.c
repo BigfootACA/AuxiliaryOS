@@ -43,7 +43,7 @@ typedef struct sysfs_io_race{
 
 typedef struct thermal_parse_race{
 	completion entered,release;
-	thermal_device sensor;
+	struct sensor_channel*native;
 	thermal_zone*zone;
 	device dev;
 	int result;
@@ -98,16 +98,19 @@ static int cooling_set(thermal_cooling_device*cooling,unsigned value){
 	return 0;
 }
 
-static int thermal_temp(thermal_device*thermal,unsigned channel,int*millidegrees){
+static int thermal_native_read(struct sensor_device*sensor,unsigned channel,int64_t*value){
 	int r=gate_wait(&zone_gate);
-	(void)thermal;
+	(void)sensor;
 	(void)channel;
 	if(r)return r;
-	*millidegrees=42000;
+	*value=42000000;
 	return 0;
 }
 
-static const thermal_ops thermal_test_ops={.get_temp=thermal_temp};
+static const struct sensor_ops thermal_native_ops={.read=thermal_native_read};
+static const struct sensor_channel_spec thermal_native_spec={
+	.type=SENSOR_TYPE_TEMPERATURE,.flags=SENSOR_CH_PROCESSED,.scale={1,1},
+};
 
 static int remove_backlight(void*object){
 	return backlight_device_unregister(object);
@@ -123,7 +126,7 @@ static int remove_cooling(void*object){
 
 static int thermal_parse_fail(thermal_zone*zone){
 	parse_race.zone=zone;
-	zone->sensor=&parse_race.sensor;
+	zone->native_sensor=parse_race.native;
 	complete(&parse_race.entered);
 	(void)selftest_wait_completion(&parse_race.release);
 	return EIO;
@@ -344,17 +347,22 @@ zone_done:
 
 static void thermal_zone_race(void){
 	device dev={.id="thermal-zone-race"};
-	thermal_device sensor={
-		.name="race-sensor",.dev=&dev,.ops=&thermal_test_ops,.channels=1,
-		.registered=true,
+	struct sensor_device sensor={
+		.name="race-sensor",.dev=&dev,.ops=&thermal_native_ops,
+		.channels=&thermal_native_spec,.nchannels=1,
+		.class=SENSOR_CLASS_THERMAL,
 	};
-	thermal_zone zone={.name="race-zone",.sensor=&sensor};
+	struct sensor_channel*channel=NULL;
+	thermal_zone zone={.name="race-zone"};
 	char path[96];
 	file*opened=NULL;
-	mutex_init(&sensor.lock,"thermal-race-sensor");
 	completion_init(&zone_gate.entered,"thermal-zone-entered");
 	completion_init(&zone_gate.release,"thermal-zone-release");
-	if(!check(!thermal_zone_sysfs_add(&zone),"publish a thermal zone for an IO race"))return;
+	if(!check(!sensor_device_register(&sensor),"register a native race sensor"))return;
+	channel=sensor_channel_get_device(&sensor,0);
+	if(!check(channel!=NULL,"acquire the native race channel"))goto out;
+	zone.native_sensor=channel;
+	if(!check(!thermal_zone_sysfs_add(&zone),"publish a thermal zone for an IO race"))goto out;
 	snprintf(path,sizeof(path),"/sys/class/thermal/thermal_zone%u/temp",zone.id);
 	if(check(
 		!file_open(NULL,&opened,path,FILE_READ),
@@ -368,6 +376,9 @@ static void thermal_zone_race(void){
 		);
 		file_unref(opened);
 	}else (void)thermal_zone_sysfs_remove(&zone);
+out:
+	if(channel)sensor_channel_put(channel);
+	sensor_device_unregister(&sensor);
 }
 
 static void thermal_parse_rollback_race(void){
@@ -376,6 +387,11 @@ static void thermal_parse_rollback_race(void){
 	fdt32_t sensors[]={cpu_to_fdt32(1),cpu_to_fdt32(0)};
 	thermal_parse_race*race=&parse_race;
 	sysfs_io_race io={0};
+	device sensor_dev={.id="thermal-parse-native"};
+	struct sensor_device sensor={.name="parse-sensor",.dev=&sensor_dev,
+		.ops=&thermal_native_ops,.channels=&thermal_native_spec,.nchannels=1,
+		.class=SENSOR_CLASS_THERMAL,.thermal_bridge=true};
+	struct sensor_channel*native_channel=NULL;
 	task*parser=NULL,*reader=NULL;
 	file*opened=NULL;
 	char path[96];
@@ -401,10 +417,10 @@ static void thermal_parse_rollback_race(void){
 		node>=0&&!fdt_setprop(tree,node,"thermal-sensors",sensors,sizeof(sensors)),
 		"add a thermal zone before the forced parse failure"
 	))return;
-	race->sensor=(thermal_device){
-		.name="parse-sensor",.ops=&thermal_test_ops,.channels=1,.registered=true,
-	};
-	mutex_init(&race->sensor.lock,"thermal-parse-sensor");
+	if(!check(!sensor_device_register(&sensor),"register the parse rollback sensor"))return;
+	native_channel=sensor_channel_get_device(&sensor,0);
+	if(!check(native_channel!=NULL,"acquire the parse rollback channel"))goto done;
+	race->native=native_channel;
 	race->dev=(device){.id="thermal-parse-rollback"};
 	race->dev.of=(of_node){.fdt=&tree,.node=node};
 	completion_init(&race->entered,"thermal-parse-entered");
@@ -471,6 +487,8 @@ done:
 		file_unref(opened);
 	}
 	if(path_ready)check(path_gone(path),"the parse rollback removes the published zone");
+	if(native_channel)sensor_channel_put(native_channel);
+	sensor_device_unregister(&sensor);
 }
 
 static void thermal_cooling_race(void){

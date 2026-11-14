@@ -7,6 +7,8 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/tests/ipcbus-wait.h>
 #include<stdio.h>
+#include"../../drivers/base/bus-private.h"
+#include"../fixtures/sensor-sim.h"
 
 static unsigned passed,failed,reads;
 static uint8_t property_value[8192];
@@ -148,12 +150,106 @@ static int read_text(const char*path,char*text,size_t size,size_t*done){
 	return r;
 }
 
+static bool native_zone_ready(fdt tree, bool ready)
+{
+	for (unsigned int attempt = 0; attempt < 100; attempt++) {
+		bool found = false, present = false;
+
+		mutex_lock_uninterruptible(&thermal_registry_lock);
+		for (struct thermal_zone *zone = thermal_zones; zone; zone = zone->next) {
+			int temperature;
+
+			if (zone->tree != tree || strcmp(zone->name, "native-zone"))
+				continue;
+			found = true;
+			present = zone->native_sensor && !sensor_channel_read_scaled(
+							     zone->native_sensor, -3, &temperature);
+			break;
+		}
+		mutex_unlock(&thermal_registry_lock);
+		if (found && present == ready)
+			return true;
+		task_msleep(10);
+	}
+	return false;
+}
+
+static void test_native_thermal_consumer(void)
+{
+	static struct sensor_sim sim;
+	static struct sensor_sim_dt fixture;
+	static fdt native_tree;
+	static const struct sensor_channel_spec channels[] = {
+	    {.type = SENSOR_TYPE_TEMPERATURE, .flags = SENSOR_CH_PROCESSED, .scale = {1, 1}},
+	};
+	thermal_sensor *handle = NULL;
+	device consumer = {0};
+	fdt32_t args[] = {cpu_to_fdt32(1), cpu_to_fdt32(0)};
+	int node, zones, zone, value;
+
+	if (sensor_sim_init(&sim, channels, 1) || sensor_sim_dt_init(&fixture, &sim, false)) {
+		check(false, "create native thermal consumer fixture");
+		goto out;
+	}
+	native_tree = malloc(4096);
+	if (!native_tree || fdt_open_into(fixture.tree, native_tree, 4096))
+		goto bad_tree;
+	fixture.tree = native_tree;
+	fixture.provider.fdt = &native_tree;
+	fixture.consumer.fdt = &native_tree;
+	node = fdt_path_offset(fixture.tree, "/sensor-provider");
+	if (node < 0 || fdt_setprop_u32(fixture.tree, node, "#thermal-sensor-cells", 1))
+		goto bad_tree;
+	node = fdt_path_offset(fixture.tree, "/sensor-consumer");
+	if (node < 0 || fdt_setprop(fixture.tree, node, "thermal-sensors", args, sizeof(args)))
+		goto bad_tree;
+	zones = fdt_add_subnode(fixture.tree, 0, "thermal-zones");
+	if (zones < 0)
+		goto bad_tree;
+	zone = fdt_add_subnode(fixture.tree, zones, "native-zone");
+	if (zone < 0 || fdt_setprop(fixture.tree, zone, "thermal-sensors", args, sizeof(args)))
+		goto bad_tree;
+	fixture.provider.node = fdt_path_offset(fixture.tree, "/sensor-provider");
+	fixture.consumer.node = fdt_path_offset(fixture.tree, "/sensor-consumer");
+	sim.dev->of = fixture.provider;
+	consumer.of = fixture.consumer;
+	if (device_register(drv_system, sim.dev) || sensor_sim_register(&sim)) {
+		check(false, "register native thermal provider");
+		goto out;
+	}
+	sim.raw[0] = 42500000;
+	check(native_zone_ready(fixture.tree, true),
+	      "native provider discovers and binds its thermal zone");
+	handle = thermal_sensor_get(&consumer, NULL);
+	check(handle && thermal_sensor_get_temp(handle, &value) == 0 && value == 42500,
+	      "thermal consumer acquires a native-only provider");
+	sensor_sim_unregister(&sim);
+	check(handle && thermal_sensor_get_temp(handle, &value) == ENODEV,
+	      "native thermal consumer observes provider removal");
+	check(native_zone_ready(fixture.tree, false),
+	      "native thermal zone becomes absent after provider removal");
+	check(!sensor_sim_register(&sim) && native_zone_ready(fixture.tree, true),
+	      "native thermal zone rebinds after provider returns");
+	goto out;
+bad_tree:
+	check(false, "build native thermal consumer tree");
+out:
+	if (handle)
+		thermal_sensor_put(handle);
+	sensor_sim_destroy(&sim, &fixture);
+}
+
 static int thermal_bus_test(void){
+	static struct sensor_sim no_threshold;
+	static const struct sensor_channel_spec no_threshold_channel[] = {
+		{.type = SENSOR_TYPE_TEMPERATURE, .flags = SENSOR_CH_PROCESSED, .scale = {1, 1}},
+	};
+	struct sensor_channel *native_channel = NULL, *zone_channel = NULL;
 	fdt tree=NULL;
 	device sensor_dev={.id="thermal-bus-provider"};
 	static const thermal_ops sensor_ops={.get_temp=get_temp};
-	thermal_device sensor={.dev=&sensor_dev,.ops=&sensor_ops,
-		.channel_base=0x700,.channels=0x100,.registered=true};
+	thermal_device sensor={.name="thermal-bus-provider",.dev=&sensor_dev,
+		.ops=&sensor_ops,.channel_base=0x700,.channels=0x100};
 	device cooling_dev={.id="thermal-bus-cooler"};
 	thermal_cooling_device cooling={.name="ipcbus-cooling",
 		.dev=&cooling_dev,.ops=&cooling_ops,.registered=true,
@@ -175,9 +271,10 @@ static int thermal_bus_test(void){
 	size_t done=0;
 	int64_t number;
 	int node,r;
-	bool published=false,cooling_published=false,writable;
+	bool published=false,cooling_published=false,writable,sensor_registered=false;
 	r = 0;
 	passed=failed=reads=0;
+	test_native_thermal_consumer();
 	tree=zalloc(4096);
 	if(!tree){failed++;log_error("FAIL: allocate thermal test tree");return ENOMEM;}
 	if(fdt_create_empty_tree(tree,4096)||
@@ -187,8 +284,14 @@ static int thermal_bus_test(void){
 		goto out;
 	}
 	zone.tree=tree,zone.sensor_node=node;
+	sensor_dev.of=(of_node){.fdt=&tree,.node=node};
 	maps[0].cooling=&cooling;
-	zone.sensor=&sensor;
+	if(!check(!thermal_device_register(&sensor),
+		"register the native thermal provider"))goto out;
+	sensor_registered=true;
+	zone_channel=sensor_channel_get_device(&sensor.native_sensor,0x44);
+	if(!check(zone_channel!=NULL,"acquire the provider zone channel"))goto out;
+	zone.native_sensor=zone_channel;
 	mutex_init(&sensor.lock,sensor_dev.id);
 	mutex_init(&cooling.lock,cooling.name);
 	cooling.policy_valid=false;
@@ -299,6 +402,25 @@ static int thermal_bus_test(void){
 		"SetCooling records a higher policy vote");
 	check(set_cooling(cooling_path,6)==ERANGE,
 		"SetCooling rejects a state above the maximum");
+	if (!check(!sensor_sim_init(&no_threshold, no_threshold_channel, 1),
+		   "create a sensor without hardware thresholds"))
+		goto out;
+	if (!check(!sensor_sim_register(&no_threshold),
+		   "register a sensor without hardware thresholds"))
+		goto out;
+	no_threshold.raw[0] = 86000000;
+	native_channel = sensor_channel_get_device(&no_threshold.sensor, 0);
+	if (!check(native_channel != NULL, "acquire native temperature channel"))
+		goto out;
+	zone.native_sensor = native_channel;
+	check(thermal_update_zone(&zone) > 0 && no_threshold.reads == 1,
+	      "poll temperature when hardware thresholds are unavailable");
+	check(thermal_update_zone(&zone) > 0 && no_threshold.reads == 2,
+	      "update a zone with only a native provider");
+	snprintf(sysfs, sizeof(sysfs), "/sys/class/thermal/thermal_zone%u/temp", zone.id);
+	check(!read_text(sysfs, text, sizeof(text), &done) && strtol(text, NULL, 10) == 86000,
+	      "read sysfs temperature from only a native provider");
+	zone.native_sensor = zone_channel;
 	snprintf(sysfs,sizeof(sysfs),"/sys/class/thermal/thermal_zone%u/temp",
 		zone.id);
 	if(!check(!read_text(sysfs,text,sizeof(text),&done),
@@ -320,10 +442,18 @@ static int thermal_bus_test(void){
 		"cooling removal withdraws its object");
 	r=failed?EIO:0;
 out:
+	zone.native_sensor = zone_channel;
+	if (native_channel)
+		sensor_channel_put(native_channel);
+	sensor_sim_destroy(&no_threshold, NULL);
 	if(subscription)ipcbus_ksub_destroy(subscription);
 	if(conn)ipcbus_kconn_destroy(conn);
 	if(published)thermal_zone_sysfs_remove(&zone);
 	if(cooling_published)thermal_cooling_sysfs_remove(&cooling);
+	if (zone_channel)
+		sensor_channel_put(zone_channel);
+	if (sensor_registered)
+		thermal_device_unregister(&sensor);
 	free(tree);
 	log_info("Thermal bus self test done: %u passed, %u failed",passed,
 		failed);

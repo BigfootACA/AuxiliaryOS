@@ -87,6 +87,9 @@ struct ipcbus_lib{
 	pid_t owner;
 	const uint8_t*pool;
 	size_t pool_size;
+	uid_t map_uid;
+	gid_t map_gid;
+	uint64_t map_epoch;
 	ipcbus_rec*recs;
 	/*
 	 * Records by slot, and each slot's generation, which goes up when its
@@ -155,6 +158,7 @@ typedef struct payload{
  */
 static pthread_mutex_t table_lock=PTHREAD_MUTEX_INITIALIZER;
 static ipcbus_lib*buses;
+static uint64_t credential_epoch;
 // the live record of each handle, by descriptor number, across buses
 static ipcbus_rec**by_fd;
 static size_t by_fd_cap;
@@ -177,12 +181,46 @@ static pid_t bus_owner_pid(void){
 	return cached>0?(pid_t)cached:getpid();
 }
 
+void __ipcbus_credentials_changed(void){
+	__atomic_add_fetch(&credential_epoch,1,__ATOMIC_RELEASE);
+}
+
+/*
+ * A credential change replaces the kernel's view of the pool with zeroes.
+ * Map the bus again for the new ids when it carries no privileged data.
+ */
+static int refresh_pool(ipcbus_lib*lib){
+	uid_t uid=geteuid();
+	gid_t gid=getegid();
+	uint64_t epoch=__atomic_load_n(&credential_epoch,__ATOMIC_ACQUIRE);
+	int error=0;
+	if(uid==lib->map_uid&&gid==lib->map_gid&&epoch==lib->map_epoch)return 0;
+	pthread_mutex_lock(&table_lock);
+	if(uid!=lib->map_uid||gid!=lib->map_gid||epoch!=lib->map_epoch){
+		void*pool=mmap(NULL,lib->pool_size,PROT_READ,MAP_SHARED,lib->fd,0);
+		if(pool==MAP_FAILED)error=errno;
+		else{
+			void*old=(void*)lib->pool;
+			lib->pool=pool;
+			lib->map_uid=uid;
+			lib->map_gid=gid;
+			lib->map_epoch=epoch;
+			munmap(old,lib->pool_size);
+		}
+	}
+	pthread_mutex_unlock(&table_lock);
+	if(error)errno=error;
+	return error?-1:0;
+}
+
 static ipcbus_lib*find_bus(int fd){
 	ipcbus_lib*lib;
 	pthread_mutex_lock(&table_lock);
 	for(lib=buses;lib&&lib->fd!=fd;lib=lib->next);
 	pthread_mutex_unlock(&table_lock);
 	if(lib&&lib->owner!=bus_owner_pid())lib=NULL;
+	/* A privileged pool stays revoked; receives filter it until it is closed. */
+	if(lib)(void)refresh_pool(lib);
 	if(!lib)errno=EBADF;
 	return lib;
 }
@@ -425,6 +463,9 @@ static int import_bus(int fd){
 	lib->owner=bus_owner_pid();
 	lib->pool=pool;
 	lib->pool_size=info.pool_size;
+	lib->map_uid=geteuid();
+	lib->map_gid=getegid();
+	lib->map_epoch=__atomic_load_n(&credential_epoch,__ATOMIC_ACQUIRE);
 	lib->timeout_ms=IPCBUS_DEFAULT_TIMEOUT_MS;
 	lib->mode=-1;
 	ipcbus_writer_init(&lib->scratch,NULL,0);

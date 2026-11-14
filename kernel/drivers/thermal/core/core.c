@@ -5,7 +5,6 @@
 #include "thermal-core.h"
 
 mutex thermal_registry_lock=mutex_initiator("thermal-registry");
-thermal_device*thermal_devices;
 thermal_cooling_device*thermal_cooling_devices;
 thermal_zone*thermal_zones;
 thermal_tree*thermal_trees;
@@ -233,29 +232,6 @@ discard:
 	return r;
 }
 
-int thermal_device_get_temp_locked(thermal_device*thermal,unsigned channel,int*millidegrees){
-	int r;
-	if(unlikely(!thermal||!millidegrees))return EINVAL;
-	if((r=thermal_lock(&thermal->lock))!=0)return r;
-	if(!thermal->registered||thermal->unregistering)r=ENODEV;
-	else if(channel<thermal->channel_base||channel>=thermal->channel_base+thermal->channels)r=ERANGE;
-	else r=thermal->ops->get_temp(thermal,channel,millidegrees);
-	mutex_unlock(&thermal->lock);
-	return r;
-}
-
-int thermal_device_set_trip_locked(thermal_device*thermal,unsigned channel,int millidegrees){
-	int r;
-	if(unlikely(!thermal))return EINVAL;
-	if((r=thermal_lock(&thermal->lock))!=0)return r;
-	if(!thermal->registered||thermal->unregistering)r=ENODEV;
-	else if(channel<thermal->channel_base||channel>=thermal->channel_base+thermal->channels)r=ERANGE;
-	else if(!thermal->ops->set_high_trip)r=ENOTSUP;
-	else r=thermal->ops->set_high_trip(thermal,channel,millidegrees);
-	mutex_unlock(&thermal->lock);
-	return r;
-}
-
 int thermal_cooling_get_max_state(thermal_cooling_device*cooling,unsigned*state){
 	int r;
 	if(unlikely(!cooling||!state))return EINVAL;
@@ -292,9 +268,9 @@ int thermal_cooling_set_cur_state(thermal_cooling_device*cooling,unsigned state)
 
 static void thermal_release_bindings_locked(void){
 	for(thermal_zone*zone=thermal_zones;zone;zone=zone->next){
-		if(zone->sensor){
-			thermal_ref_put(&zone->sensor->users);
-			zone->sensor=NULL;
+		if(zone->native_sensor){
+			sensor_channel_put(zone->native_sensor);
+			zone->native_sensor=NULL;
 		}
 		for(unsigned i=0;i<zone->map_count;i++){
 			thermal_map*map=&zone->maps[i];
@@ -324,18 +300,12 @@ int thermal_resolve_limits(
 void thermal_rebind_locked(void){
 	thermal_release_bindings_locked();
 	for(thermal_zone*zone=thermal_zones;zone;zone=zone->next){
-		for(thermal_device*thermal=thermal_devices;thermal;thermal=thermal->next){
-			uint32_t channel=zone->sensor_has_channel?
-				zone->sensor_channel:thermal->channel_base;
-			if(
-				!thermal->registered||thermal->unregistering||!thermal_same_provider(thermal->dev,zone->tree,zone->sensor_node)||
-				channel<thermal->channel_base||channel>=thermal->channel_base+thermal->channels
-			)continue;
-			zone->sensor=thermal;
-			zone->sensor_channel=channel;
-			thermal_ref_get(&thermal->users);
-			break;
-		}
+		of_phandle_args args={
+			.node=(of_node){.fdt=&zone->tree,.node=zone->sensor_node},
+			.args_count=zone->sensor_has_channel,
+		};
+		if(zone->sensor_has_channel)args.args[0]=zone->sensor_channel;
+		zone->native_sensor=sensor_channel_get_of_registered(&args);
 		for(unsigned i=0;i<zone->map_count;i++){
 			thermal_map*map=&zone->maps[i];
 			for(thermal_cooling_device*cooling=thermal_cooling_devices;cooling;cooling=cooling->next){
@@ -389,7 +359,7 @@ unsigned thermal_update_zone(thermal_zone*zone){
 	int temperature,r;
 	unsigned delay;
 	uint64_t now=timer_read_milliseconds();
-	if(!zone->sensor)return 0;
+	if(!zone->native_sensor)return 0;
 	for(unsigned i=0;i<zone->map_count;i++)if(zone->maps[i].cooling)
 		zone->maps[i].cooling->governor_mapped=true;
 	if(zone->read_error_reported&&now<zone->retry_at){
@@ -397,20 +367,16 @@ unsigned thermal_update_zone(thermal_zone*zone){
 			zone->maps[i].cooling->governor_failed=true;
 		return (unsigned)(zone->retry_at-now);
 	}
-	if(zone->sensor->ops->set_trips&&zone->trip_count){
-		int low=INT_MIN,high=INT_MAX;
+	if(zone->trip_count){
+		int64_t low=INT64_MIN,high=INT64_MAX;
 		for(unsigned i=0;i<zone->trip_count;i++){
-			if(zone->tracks_low)low=MAX(low,zone->trips[i].temperature);
-			else high=MIN(high,zone->trips[i].temperature);
+			if(zone->tracks_low)low=MAX(low,(int64_t)zone->trips[i].temperature*1000);
+			else high=MIN(high,(int64_t)zone->trips[i].temperature*1000);
 		}
-		r=thermal_lock(&zone->sensor->lock);
-		if(!r){
-			r=zone->sensor->ops->set_trips(zone->sensor,zone->sensor_channel,low,high);
-			mutex_unlock(&zone->sensor->lock);
-		}
-		if(r)goto failed;
+		r=sensor_channel_set_thresholds(zone->native_sensor,low,high,0);
+		if(r&&r!=ENOTSUP)goto failed;
 	}
-	r=thermal_device_get_temp_locked(zone->sensor,zone->sensor_channel,&temperature);
+	r=sensor_channel_read_scaled(zone->native_sensor,-3,&temperature);
 	if(r){
 failed:
 		for(unsigned i=0;i<zone->map_count;i++)if(zone->maps[i].cooling)

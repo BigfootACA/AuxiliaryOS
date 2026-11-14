@@ -9,6 +9,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/ipc/kobject-bus.h>
 #include<kernel/ipc/uevent.h>
+#include<kernel/sensors/sensor.h>
 #include<kernel/task/workqueue.h>
 #include<kernel/time/timer.h>
 
@@ -17,19 +18,25 @@
 #define EVENT_PAGE_BYTES 65536U
 
 typedef struct kernel_event{
-	uint64_t seq,instance,monotonic_ns;
+	uint64_t seq,public_seq,instance,monotonic_ns;
 	char action[8],path[256],subsystem[32],id[128],driver[64],env[512];
 	size_t envlen;
 }kernel_event;
 
-static kernel_event journal[EVENT_SLOTS],delivery[EVENT_SLOTS];
+static kernel_event journal[EVENT_SLOTS],public_journal[EVENT_SLOTS];
+static kernel_event delivery[2][EVENT_SLOTS];
 static unsigned journal_head,journal_count,delivery_head,delivery_count;
-static uint64_t sequence,dropped;
+static unsigned public_head,public_count,private_head,private_count;
+static uint64_t sequence,dropped,public_sequence,public_dropped;
 static spinlock event_lock=spinlock_initiator;
 static ipcbus_kchannel*channel;
 static bool delivery_started;
 static void publish_events(work_struct*work);
 static DECLARE_DELAYED_WORK(event_work,publish_events);
+
+static int sensor_public_access_check(const ipcbus_kread*read){
+	return read&&sensor_access_check(read)?0:EACCES;
+}
 
 bool kernel_uevent_listening(void){
 	return ipcbus_kchannel_listening(__atomic_load_n(&channel,__ATOMIC_ACQUIRE));
@@ -48,14 +55,14 @@ static uint64_t monotonic_ns(void){
 	return tick/freq*1000000000ULL+tick%freq*1000000000ULL/freq;
 }
 
-static int write_event(ipcbus_writer*w,const kernel_event*event){
+static int write_event(ipcbus_writer*w,const kernel_event*event,uint64_t seq){
 	ipcbus_write_map_begin(w);
 	ipcbus_write_key(w,"ACTION");ipcbus_write_string(w,event->action);
 	ipcbus_write_key(w,"DEVPATH");ipcbus_write_string(w,event->path);
 	ipcbus_write_key(w,"SUBSYSTEM");ipcbus_write_string(w,event->subsystem);
 	ipcbus_write_key(w,"DEVICE");ipcbus_write_string(w,event->id);
 	ipcbus_write_key(w,"DRIVER");ipcbus_write_string(w,event->driver);
-	ipcbus_write_key(w,"SEQNUM");ipcbus_write_int(w,event->seq);
+	ipcbus_write_key(w,"SEQNUM");ipcbus_write_int(w,seq);
 	ipcbus_write_key(w,"INSTANCE");ipcbus_write_int(w,event->instance);
 	ipcbus_write_key(w,"MONOTONIC_NS");ipcbus_write_int(w,event->monotonic_ns);
 	ipcbus_write_key(w,"ENV");ipcbus_write_array_begin(w);
@@ -86,21 +93,34 @@ int kernel_uevent(const char*action,const char*path,const char*subsystem,
 		event.envlen+=len;
 	}
 	bool live=delivery_started&&kernel_uevent_listening();
+	bool restricted=!strcmp(event.subsystem,"sensor");
 	uintn_t flags=spinlock_lock_irqsave(&event_lock);
 	event.seq=++sequence;
+	if(!restricted)event.public_seq=++public_sequence;
 	if(journal_count==EVENT_SLOTS){
 		journal_head=(journal_head+1)%EVENT_SLOTS;
 		journal_count--;
 		dropped++;
 	}
 	journal[(journal_head+journal_count++)%EVENT_SLOTS]=event;
-	if(live){
-		if(delivery_count==EVENT_SLOTS){
-			delivery_head=(delivery_head+1)%EVENT_SLOTS;
-			delivery_count--;
-			dropped++;
+	if(!restricted){
+		if(public_count==EVENT_SLOTS){
+			public_head=(public_head+1)%EVENT_SLOTS;
+			public_count--;
+			public_dropped++;
 		}
-		delivery[(delivery_head+delivery_count++)%EVENT_SLOTS]=event;
+		public_journal[(public_head+public_count++)%EVENT_SLOTS]=event;
+	}
+	if(live){
+		unsigned*head=restricted?&private_head:&delivery_head;
+		unsigned*count=restricted?&private_count:&delivery_count;
+		if(*count==EVENT_SLOTS){
+			*head=(*head+1)%EVENT_SLOTS;
+			(*count)--;
+			dropped++;
+			if(!restricted)public_dropped++;
+		}
+		delivery[restricted][(*head+(*count)++)%EVENT_SLOTS]=event;
 	}
 	spinlock_unlock_irqrestore(&event_lock,flags);
 	if(live)queue_delayed_work(system_wq,&event_work,1);
@@ -112,17 +132,36 @@ static void publish_events(work_struct*work){
 	for(;;){
 		kernel_event event;
 		uintn_t flags=spinlock_lock_irqsave(&event_lock);
-		if(!delivery_count){spinlock_unlock_irqrestore(&event_lock,flags);break;}
-		event=delivery[delivery_head];delivery_head=(delivery_head+1)%EVENT_SLOTS;delivery_count--;
+		if(!delivery_count&&!private_count){spinlock_unlock_irqrestore(&event_lock,flags);break;}
+		bool restricted=private_count&&(!delivery_count||
+			delivery[1][private_head].seq<delivery[0][delivery_head].seq);
+		unsigned*head=restricted?&private_head:&delivery_head;
+		unsigned*count=restricted?&private_count:&delivery_count;
+		event=delivery[restricted][*head];
+		*head=(*head+1)%EVENT_SLOTS;
+		(*count)--;
 		spinlock_unlock_irqrestore(&event_lock,flags);
-		ipcbus_writer w;
-		const void*data;
-		size_t len;
-		ipcbus_writer_init(&w,NULL,0);
-		write_event(&w,&event);
-		int r=ipcbus_writer_finish(&w,&data,&len);
-		if(!r)r=ipcbus_kchannel_send(channel,data,len);
-		ipcbus_writer_fini(&w);
+		int r=0;
+		for(unsigned audience=0;audience<(restricted?1U:2U);audience++){
+			ipcbus_writer w;
+			const void*data;
+			size_t len;
+			uint64_t seq=audience?event.public_seq:event.seq;
+			ipcbus_writer_init(&w,NULL,0);
+			write_event(&w,&event,seq);
+			int result=ipcbus_writer_finish(&w,&data,&len);
+			if(!result)result=ipcbus_kchannel_send_checked_seq(channel,data,len,seq,
+				audience?sensor_public_access_check:sensor_access_check);
+			ipcbus_writer_fini(&w);
+			if(result){
+				r=result;
+				if(audience){
+					flags=spinlock_lock_irqsave(&event_lock);
+					public_dropped++;
+					spinlock_unlock_irqrestore(&event_lock,flags);
+				}
+			}
+		}
 		if(r){
 			flags=spinlock_lock_irqsave(&event_lock);
 			dropped++;
@@ -139,11 +178,14 @@ void kernel_uevent_flush(void){
 enum{EVENT_PROP_SEQUENCE,EVENT_PROP_OLDEST,EVENT_PROP_DROPPED};
 
 static int read_event_property(ipcbus_writer*w,const ipcbus_kread*read,void*priv){
-	(void)read;
+	bool public=!!sensor_access_check(read);
 	uintptr_t which=(uintptr_t)priv;
 	uintn_t flags=spinlock_lock_irqsave(&event_lock);
-	uint64_t value=which==EVENT_PROP_SEQUENCE?sequence:
-		which==EVENT_PROP_OLDEST?(journal_count?journal[journal_head].seq:sequence+1):dropped;
+	uint64_t value=which==EVENT_PROP_SEQUENCE?(public?public_sequence:sequence):
+		which==EVENT_PROP_OLDEST?(public?
+			(public_count?public_journal[public_head].public_seq:public_sequence+1):
+			(journal_count?journal[journal_head].seq:sequence+1)):
+		(public?public_dropped:dropped);
 	spinlock_unlock_irqrestore(&event_lock,flags);
 	return ipcbus_write_int(w,value);
 }
@@ -154,6 +196,9 @@ static bool replay_key(const char*key){
 
 static int replay(ipcbus_kcall*call,void*data){
 	(void)data;
+	ipcbus_kread caller;
+	ipcbus_kcall_read(call,&caller);
+	bool public=!!sensor_access_check(&caller);
 	ipcbus_view req=ipcbus_kcall_request(call);
 	if(ipcbus_view_type(req)!=IPCBUS_TYPE_MAP)return -EINVAL;
 	for(size_t i=0;i<ipcbus_view_count(req);i++){
@@ -171,14 +216,18 @@ static int replay(ipcbus_kcall*call,void*data){
 	size_t total=0;
 	uint64_t oldest,newest;
 	uintn_t flags=spinlock_lock_irqsave(&event_lock);
-	newest=sequence;
-	oldest=journal_count?journal[journal_head].seq:sequence+1;
+	newest=public?public_sequence:sequence;
+	oldest=public?(public_count?public_journal[public_head].public_seq:newest+1):
+		(journal_count?journal[journal_head].seq:newest+1);
 	if(after>newest){spinlock_unlock_irqrestore(&event_lock,flags);free(copy);return -EINVAL;}
 	if(after+1<oldest){spinlock_unlock_irqrestore(&event_lock,flags);free(copy);return -EOVERFLOW;}
-	if(journal_count){
+	unsigned count=public?public_count:journal_count;
+	unsigned head=public?public_head:journal_head;
+	kernel_event*events=public?public_journal:journal;
+	if(count){
 		size_t first=after+1<=oldest?0:(size_t)(after+1-oldest);
-		for(size_t i=first;i<journal_count&&total<(size_t)limit_value;i++)
-			copy[total++]=journal[(journal_head+i)%EVENT_SLOTS];
+		for(size_t i=first;i<count&&total<(size_t)limit_value;i++)
+			copy[total++]=events[(head+i)%EVENT_SLOTS];
 	}
 	spinlock_unlock_irqrestore(&event_lock,flags);
 	ipcbus_writer out,row;
@@ -194,11 +243,12 @@ static int replay(ipcbus_kcall*call,void*data){
 		const void*value;
 		size_t len;
 		ipcbus_writer_reset(&row);
-		write_event(&row,&copy[written]);
+		uint64_t seq=public?copy[written].public_seq:copy[written].seq;
+		write_event(&row,&copy[written],seq);
 		if(ipcbus_writer_finish(&row,&value,&len))break;
 		if(out.len+len>EVENT_PAGE_BYTES)break;
 		if(ipcbus_write_view(&out,ipcbus_view_root(value,len,NULL)))break;
-		next=copy[written].seq;
+		next=seq;
 	}
 	ipcbus_write_array_end(&out);
 	ipcbus_write_key(&out,"next");
@@ -221,13 +271,13 @@ static void uevent_init(void){
 	ipcbus_kmethod*replay_method=NULL;
 	int r=ipcbus_kchannel_create("/kernel/uevent","Events",&ch);
 	if(!r)r=ipcbus_kchannel_set_perm(ch,0,0,0444,NULL,0);
-	if(!r)r=ipcbus_kproperty_create_lazy("/kernel/uevent","Sequence",IPCBUS_PROP_READONLY,0444,
+	if(!r)r=ipcbus_kproperty_create_lazy_per_caller("/kernel/uevent","Sequence",IPCBUS_PROP_READONLY,0444,
 		NULL,read_event_property,(void*)EVENT_PROP_SEQUENCE,&sequence_prop);
-	if(!r)r=ipcbus_kproperty_create_lazy("/kernel/uevent","OldestSequence",IPCBUS_PROP_READONLY,0444,
+	if(!r)r=ipcbus_kproperty_create_lazy_per_caller("/kernel/uevent","OldestSequence",IPCBUS_PROP_READONLY,0444,
 		NULL,read_event_property,(void*)EVENT_PROP_OLDEST,&oldest_prop);
-	if(!r)r=ipcbus_kproperty_create_lazy("/kernel/uevent","Dropped",IPCBUS_PROP_READONLY,0444,
+	if(!r)r=ipcbus_kproperty_create_lazy_per_caller("/kernel/uevent","Dropped",IPCBUS_PROP_READONLY,0444,
 		NULL,read_event_property,(void*)EVENT_PROP_DROPPED,&dropped_prop);
-	if(!r)r=ipcbus_kmethod_create_mode("/kernel/uevent","Replay",0,0555,replay,NULL,&replay_method);
+	if(!r)r=ipcbus_kmethod_create_mode("/kernel/uevent","Replay",IPCBUS_REG_SECRET,0555,replay,NULL,&replay_method);
 	if(r){
 		ipcbus_kmethod_destroy(replay_method);
 		ipcbus_kproperty_destroy(dropped_prop);

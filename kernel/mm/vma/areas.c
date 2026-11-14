@@ -774,6 +774,56 @@ int mm_unmap_area(mm_struct*mm,uintn_t start,size_t len){
 	return r;
 }
 
+int mm_revoke_cred_mappings(mm_struct*mm){
+	list*l;
+	int r=0;
+	if(unlikely(!mm))RET(EINVAL);
+	spinlock_lock(&mm->lock);
+	l=list_first(mm->areas);
+	while(l){
+		list*next=list_next(l);
+		vm_area*anon;
+		uintn_t start,end;
+		uint32_t prot;
+		mm_invalidation range={0};
+		container_val(a,l,vm_area,node);
+		if(!has_bit(a->flags,VM_CRED_REVOKE)){
+			l=next;
+			continue;
+		}
+		start=a->start;
+		end=a->end;
+		prot=a->prot&VM_READ;
+		if(!(anon=alloc_area_locked())){
+			/* No replacement, but the old contents must not stay readable. */
+			if(!(r=mm_notify_begin_locked(mm,&range,start,end,MM_INVALIDATE_UNMAP))){
+				r=unmap_areas_locked(mm,start,end,NULL);
+				if(!r)mm->map_generation++;
+				mm_notify_end_locked(&range);
+			}
+			l=next;
+			continue;
+		}
+		if((r=mm_notify_begin_locked(mm,&range,start,end,MM_INVALIDATE_UNMAP))){
+			free(anon);
+			break;
+		}
+		if(!(r=unmap_areas_locked(mm,start,end,NULL))){
+			anon->start=start;
+			anon->end=end;
+			anon->prot=prot;
+			anon->flags=VM_ANON|VM_PRIVATE|VM_NOWRITE;
+			insert_area_locked(mm,anon);
+			mm->map_generation++;
+		}else free(anon);
+		mm_notify_end_locked(&range);
+		if(r)break;
+		l=next;
+	}
+	spinlock_unlock(&mm->lock);
+	return r;
+}
+
 int mm_discard_area(mm_struct*mm,uintn_t start,size_t len){
 	list*l;
 	uintn_t end,cursor;

@@ -98,6 +98,9 @@ static int temperature(thermal_device*t,unsigned channel,int*temp){
 
 static const cpufreq_domain_ops mock_cpu_ops={.get_driver_index=cpu_get,.set_driver_index=cpu_set};
 static const thermal_ops sensor_ops={.get_temp=temperature};
+static driver dvfs_sensor_driver={
+	.id="dvfs-sensor",.name="DVFS sensor",.type=DRIVER_GENERIC,
+};
 static const cpufreq_opp opps[]={
 	{.frequency_hz=LOW,.driver_index=0},
 	{.frequency_hz=MID,.driver_index=1},
@@ -158,6 +161,11 @@ static int setup(bool downstream){
 	test.dev.of=(of_node){.fdt=&trees[downstream],.node=fdt_node_offset_by_phandle(test.tree,3)};
 	strlcpy(test.dev.id,"dvfs-test",sizeof(test.dev.id));
 	test.sensor_dev.of=(of_node){.fdt=&trees[downstream],.node=fdt_node_offset_by_phandle(test.tree,4)};
+	strlcpy(test.sensor_dev.id,"dvfs-test-sensor",sizeof(test.sensor_dev.id));
+	test.sensor_dev.driver=&dvfs_sensor_driver;
+	test.sensor_dev.status=DEVICE_PROBING;
+	if(device_register(drv_system,&test.sensor_dev))return errno?:EIO;
+	test.sensor_dev.status=DEVICE_STARTED;
 	test.temp[0]=test.temp[1]=20000;
 	test.sensor=(thermal_device){.name="dvfs-test-sensor",.dev=&test.sensor_dev,
 		.ops=&sensor_ops,.channels=2};
@@ -576,13 +584,15 @@ static void thermal_tests(void){
 	__atomic_store_n(&test.temp[1],78000,__ATOMIC_RELAXED);
 	mutex_lock_uninterruptible(&thermal_registry_lock);
 	for(thermal_zone*zone=thermal_zones;zone;zone=zone->next)
-		if(zone->sensor==&test.sensor)(void)thermal_update_zone(zone);
+		if(zone->tree==test.tree)(void)thermal_update_zone(zone);
 	mutex_unlock(&thermal_registry_lock);
 	check(cpu_rate()==LOW&&wait_device(LOW),"thermal hysteresis retains cooling below trip temperature");
 	__atomic_store_n(&test.temp[0],20000,__ATOMIC_RELAXED);
 	__atomic_store_n(&test.temp[1],20000,__ATOMIC_RELAXED);
 	check(wait_cooling(HIGH,HIGH),"DT cooling maps release both frequency ceilings");
 	check(!thermal_device_unregister(&test.sensor),"thermal sensor removal stops and unbinds polling");
+	if(test.sensor_dev.bus_registered)check(!device_unregister(&test.sensor_dev),
+		"remove the thermal sensor test device");
 }
 
 static void thermal_limit_tests(void){
@@ -682,6 +692,14 @@ static int slow_setup(bool downstream){
 	for(unsigned i=0;i<SLOW_ZONES;i++){
 		slow.dev[i].of=(of_node){.fdt=&slow.trees[downstream],.node=fdt_node_offset_by_phandle(slow.tree,i+1)};
 		snprintf(slow.dev[i].id,sizeof(slow.dev[i].id),"%s",slow.names[i]);
+		slow.dev[i].driver=&dvfs_sensor_driver;
+		slow.dev[i].status=DEVICE_PROBING;
+		if(device_register(drv_system,&slow.dev[i])){
+			for(unsigned j=0;j<i;j++)if(slow.dev[j].bus_registered)
+				(void)device_unregister(&slow.dev[j]);
+			return errno?:EIO;
+		}
+		slow.dev[i].status=DEVICE_STARTED;
 		slow.sensor[i]=(thermal_device){.name=slow.names[i],.dev=&slow.dev[i],
 			.ops=&slow_sensor_ops,.channel_base=i,.channels=1};
 		slow.cooling[i]=(thermal_cooling_device){.name=slow.cooling_names[i],.dev=&slow.dev[i],
@@ -722,7 +740,8 @@ static void thermal_slow_tests(bool downstream){
 		"healthy zones continue polling after another zone fails");
 	mutex_lock_uninterruptible(&thermal_registry_lock);
 	for(thermal_zone*zone=thermal_zones;zone;zone=zone->next)
-		if(zone->sensor==&slow.sensor[0])zone->retry_at=0;
+		if(zone->tree==slow.trees[downstream]&&
+			zone->sensor_node==slow.dev[0].of.node)zone->retry_at=0;
 	mutex_unlock(&thermal_registry_lock);
 	thermal_device_update(&slow.sensor[0]);
 	check(wait_count(&slow.reads[0],reads+2),"recovered sensor clears backoff and resumes normal polling");
@@ -732,28 +751,39 @@ out:
 	for(unsigned i=0;i<SLOW_ZONES;i++){
 		if(slow.cooling[i].registered)check(!thermal_cooling_device_unregister(&slow.cooling[i]),"remove slow-test cooling");
 		if(slow.sensor[i].registered)check(!thermal_device_unregister(&slow.sensor[i]),"remove slow-test sensor");
+		if(slow.dev[i].bus_registered)(void)device_unregister(&slow.dev[i]);
 	}
 }
 
 struct thermal_retry_fixture{unsigned reads;int error;};
 
-static int retry_temperature(thermal_device*sensor,unsigned channel,int*temp){
+static int retry_native_read(struct sensor_device*sensor,unsigned channel,int64_t*value){
 	struct thermal_retry_fixture*retry=sensor->private;
 	(void)channel;
 	retry->reads++;
-	*temp=20000;
+	*value=20000000;
 	return retry->error;
 }
 
+static const struct sensor_ops retry_native_ops={.read=retry_native_read};
+
 static void thermal_retry_tests(void){
-	static const thermal_ops ops={.get_temp=retry_temperature};
+	static const struct sensor_channel_spec channels[]={
+		{.type=SENSOR_TYPE_TEMPERATURE,.flags=SENSOR_CH_PROCESSED,.scale={1,1}},
+	};
 	struct thermal_retry_fixture retry={.error=ETIMEDOUT};
-	thermal_device sensor={.name="thermal-retry",.ops=&ops,.private=&retry,
-		.channels=1,.registered=true};
-	thermal_zone zone={.name="retry-test",.sensor=&sensor,.polling_delay_ms=10};
+	device dev={.id="thermal-retry-sensor"};
+	struct sensor_device sensor={.name="thermal-retry-sensor",.dev=&dev,
+		.ops=&retry_native_ops,.channels=channels,.nchannels=1,
+		.class=SENSOR_CLASS_THERMAL,.private=&retry};
+	struct sensor_channel*channel=NULL;
+	thermal_zone zone={.name="retry-test",.polling_delay_ms=10};
 	uint64_t start=timer_read_milliseconds();
 	unsigned delay;
-	mutex_init(&sensor.lock,"thermal-retry");
+	if(!check(!sensor_device_register(&sensor),"register retry sensor"))return;
+	channel=sensor_channel_get_device(&sensor,0);
+	if(!check(channel!=NULL,"acquire retry channel"))goto out;
+	zone.native_sensor=channel;
 	delay=thermal_update_zone(&zone);
 	check(delay==THERMAL_POLL_DEFAULT_MS&&retry.reads==1&&zone.read_error_reported,
 		"a failed read starts the full initial backoff");
@@ -776,6 +806,9 @@ static void thermal_retry_tests(void){
 	retry.error=ETIMEDOUT;
 	check(thermal_update_zone(&zone)==THERMAL_POLL_DEFAULT_MS&&retry.reads==5,
 		"a later failure starts with the initial backoff again");
+out:
+	if(channel)sensor_channel_put(channel);
+	sensor_device_unregister(&sensor);
 }
 
 static void atomic_tests(void){
@@ -1002,12 +1035,15 @@ static int dvfs_selftest(void){
 	init_failure_tests(id+1);
 	boost_tests();
 	firmware_limit_tests();
+	if(test.sensor.registered)(void)thermal_device_unregister(&test.sensor);
+	if(test.sensor_dev.bus_registered)(void)device_unregister(&test.sensor_dev);
 	if(check(!setup(true),"register providers for downstream thermal-zone placement")){
 		check(!cpufreq_set_governor(test.domain,"performance"),"prepare downstream CPU policy");
 		thermal_tests();
 	}
 out:
 	if(test.sensor.registered)(void)thermal_device_unregister(&test.sensor);
+	if(test.sensor_dev.bus_registered)(void)device_unregister(&test.sensor_dev);
 	if(test.df)(void)devfreq_remove_device(test.df);
 	if(test.domain)(void)cpufreq_domain_unregister(test.domain);
 	thermal_slow_tests(false);

@@ -23,10 +23,15 @@ typedef struct ipcbus_collection{
 	ipcbus_kproperty*generation_prop;
 	ipcbus_kmethod*list_page;
 	ipcbus_kchannel*changed;
+	int(*access_check)(const ipcbus_kread*read);
 	bool ready;
 }ipcbus_collection;
 
 extern int ipcbus_collection_init(ipcbus_collection*c,const char*path);
+extern int ipcbus_collection_init_modes(ipcbus_collection*c,const char*path,
+	uint32_t read_mode,uint32_t method_mode);
+extern int ipcbus_collection_init_checked(ipcbus_collection*c,const char*path,
+	uint32_t read_mode,uint32_t method_mode,int(*check)(const ipcbus_kread*read));
 extern int ipcbus_collection_add(ipcbus_collection*c,const char*path,
 	uint32_t instance);
 extern void ipcbus_collection_remove(ipcbus_collection*c,const char*path);

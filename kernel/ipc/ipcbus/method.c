@@ -356,6 +356,8 @@ ipcbus_pending*ipcbus_pending_new(ipcbus_conn*caller,ipcbus_method*m,bool async)
 	p->server=ipcbus_conn_get(m->conn);
 	p->method=ipcbus_method_get(m);
 	p->caller=ipcbus_conn_get(caller);
+	if(m->entry&&ipcbus_entry_sensitive(m->entry))
+		__atomic_store_n(&caller->sensitive,true,__ATOMIC_RELEASE);
 	p->ctl.kind=IPCBUS_Q_REPLY;
 	p->dst=IPCBUS_DST_INLINE;
 	return p;

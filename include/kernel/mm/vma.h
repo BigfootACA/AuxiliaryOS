@@ -98,8 +98,12 @@ struct mm_notifier;
 #define VM_DONTFORK  BIT(19)
 /* madvise(MADV_WIPEONFORK): the child starts with a zero-filled region. */
 #define VM_WIPEONFORK BIT(20)
-/* A file mapped through a noexec mount cannot gain execute permission. */
-#define VM_NOEXEC BIT(21)
+/*
+ * A private view whose contents belong to the credentials that made it:
+ * changing the effective ids replaces it with zero-filled anonymous
+ * memory at the same address, so the new credentials cannot read it.
+ */
+#define VM_CRED_REVOKE BIT(21)
 
 // PROT_* and MAP_* as userspace passes them to mmap
 #define PROT_NONE   0x0
@@ -236,6 +240,9 @@ extern int mm_map_area_unmapped_reserved(mm_struct*mm,uintn_t hint,size_t len,
 
 // kernel/mm/vma.c: remove a range, splitting regions that only partly overlap
 extern int mm_unmap_area(mm_struct*mm,uintn_t start,size_t len);
+
+/* Replace every VM_CRED_REVOKE view with zeroes at the same address. */
+extern int mm_revoke_cred_mappings(mm_struct*mm);
 
 // kernel/mm/vma.c: map one page of a region, used by the fault handler
 extern int mm_populate_page(mm_struct*mm,vm_area*area,uintn_t addr);

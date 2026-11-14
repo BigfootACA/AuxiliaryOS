@@ -12,6 +12,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
+#include<kernel/sensors/sensor.h>
 
 #define THERMAL_NO_LIMIT UINT32_MAX
 #define THERMAL_MAX_LIMIT (UINT32_MAX-1U)
@@ -42,16 +43,18 @@ struct thermal_device{
 	unsigned channel_base;
 	unsigned channels;
 	mutex lock;
-	thermal_device*next;
-	unsigned users;
 	bool registered;
 	bool unregistering;
+	struct sensor_device native_sensor;
+	struct sensor_channel_spec*native_channels;
+	const enum sensor_type*native_types;
+	enum sensor_class native_class;
+	bool native_registered;
 };
 
 struct thermal_sensor{
-	thermal_device*thermal;
+	struct sensor_channel*native;
 	device*consumer;
-	unsigned channel;
 };
 
 struct thermal_cooling_device_ops{
@@ -87,6 +90,7 @@ struct thermal_cooling_device{
 };
 
 extern int thermal_device_register(thermal_device*thermal);
+extern void thermal_native_sensor_changed(device*dev,bool registered);
 extern int thermal_device_unregister(thermal_device*thermal);
 extern void thermal_device_update(thermal_device*thermal);
 extern thermal_sensor*thermal_sensor_get(device*consumer,const char*name);

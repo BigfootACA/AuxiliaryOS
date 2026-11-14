@@ -12,6 +12,8 @@ target-kernel-tests += $(O)/kernel/tests/selftest.c.o
 ifeq ($(CONFIG_SELFTEST),y)
 target-kernel-tests += $(target-kernel-tests-gunyah)
 target-kernel-tests += $(O)/kernel/tests/drivers/sensor-core-selftest.c.o
+target-kernel-tests += $(O)/kernel/tests/drivers/sensor-threshold-selftest.c.o
+target-kernel-tests += $(O)/kernel/tests/drivers/sensor-ipcbus-selftest.c.o
 target-kernel-tests += $(O)/kernel/tests/fixtures/sensor-sim.c.o
 
 # Keep the SCM policy fixtures available in reduced Qualcomm configurations.

@@ -4,6 +4,7 @@
  */
 
 #include"sysfs-common.h"
+#include"ipcbus-common.h"
 #include<getopt.h>
 #include<limits.h>
 
@@ -32,15 +33,157 @@ typedef struct sensors_options{
 	bool raw,no_adapter,fahrenheit,json;
 }sensors_options;
 
+static void sensor_json_string(const char*text);
+
 static void sensors_usage(void){
 	puts("Usage: sensors [OPTION]...\n"
-	     "Display hardware-monitor channels from /sys/class/hwmon.\n\n"
+	     "Display native sensor channels.\n\n"
 	     "  -A, --no-adapter     omit adapter lines\n"
 	     "  -f, --fahrenheit     show temperatures in Fahrenheit\n"
 	     "  -j, --json           write one JSON object per chip\n"
 	     "  -u, --raw            show values in their sysfs units\n"
-	     "      --sysroot DIR    read sysfs below DIR\n"
+	     "      --hwmon          use the hwmon sysfs view\n"
+	     "      --sysroot DIR    read hwmon sysfs below DIR\n"
 	     "  -h, --help           display this help");
+}
+
+static int sensor_native_read(int bus,const char*path,size_t channel,bool raw,
+	int64_t*value){
+	ipcbus_writer writer;
+	ipcbus_result*result=calloc(1,sizeof(*result));
+	int status;
+	if(!result)return -1;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"channels");
+	ipcbus_write_array_begin(&writer);
+	ipcbus_write_int(&writer,channel);
+	ipcbus_write_array_end(&writer);
+	ipcbus_write_map_end(&writer);
+	status=ipcbus_call_method_writer(bus,path,"Read",&writer,result);
+	ipcbus_writer_fini(&writer);
+	if(status>=0&&!ipcbus_view_int(ipcbus_view_at(ipcbus_view_get(result->value,
+		raw?"raw":"values"),0),value))status=-1,errno=EPROTO;
+	ipcbus_result_release(bus,result);
+	free(result);
+	return status;
+}
+
+static const char*sensor_native_type(ipcbus_view types,int64_t type){
+	for(size_t index=0;index<ipcbus_view_count(types);index++){
+		ipcbus_view entry=ipcbus_view_at(types,index);
+		int64_t current;
+		if(ipcbus_view_int(ipcbus_view_get(entry,"type"),&current)&&current==type)
+			return ipcbus_view_string(ipcbus_view_get(entry,"name"),NULL);
+	}
+	return NULL;
+}
+
+static int sensors_native_chip(int bus,const char*path,ipcbus_view types,
+	const sensors_options*options){
+	ipcbus_result*results=calloc(2,sizeof(*results));
+	const char*name;
+	int status=0;
+	if(!results){
+		ktool_perror(path);
+		if(options->json){sensor_json_string(path);fputs(":null",stdout);}
+		return 1;
+	}
+	if(ipcbus_read_property(bus,path,"Info",&results[0])<0||
+		ipcbus_read_property(bus,path,"Channels",&results[1])<0){
+		ktool_error("%s: %s",path,strerror(errno));
+		if(options->json){sensor_json_string(path);fputs(":null",stdout);}
+		status=1;
+		goto done;
+	}
+	name=ipcbus_view_string(ipcbus_view_get(results[0].value,"name"),NULL);
+	if(!name)name=ktool_basename(path);
+	if(options->json){sensor_json_string(name);putchar(':');putchar('{');}
+	else{
+		printf("%s\n",name);
+		if(!options->no_adapter)printf("Adapter: %s\n",name);
+	}
+	ipcbus_view array=ipcbus_view_get(results[1].value,"channels");
+	if(ipcbus_view_type(array)!=IPCBUS_TYPE_ARRAY){status=1;goto end;}
+	bool first=true;
+	for(size_t index=0;index<ipcbus_view_count(array);index++){
+		ipcbus_view entry=ipcbus_view_at(array,index);
+		const char*label=ipcbus_view_string(ipcbus_view_get(entry,"label"),NULL);
+		const char*type_name;
+		int64_t type,flags,value;
+		char fallback[64];
+		if(!ipcbus_view_int(ipcbus_view_get(entry,"type"),&type)||
+			!ipcbus_view_int(ipcbus_view_get(entry,"flags"),&flags)){
+			status=1;
+			continue;
+		}
+		type_name=sensor_native_type(types,type);
+		if(!type_name)type_name="channel";
+		if(!label){
+			snprintf(fallback,sizeof(fallback),"%s%zu",type_name,index);
+			label=fallback;
+		}
+		bool available=sensor_native_read(bus,path,index,options->raw,&value)>=0;
+		bool raw_only=!!(flags&1)&&!(flags&2);
+		if(!available)status=1;
+		if(options->json){
+			if(!first)putchar(',');
+			sensor_json_string(label);putchar(':');
+			if(!available)fputs("null",stdout);
+			else if(options->raw||raw_only)printf("%lld",(long long)value);
+			else if(!strcmp(type_name,"temperature")&&options->fahrenheit)
+				printf("%.6f",(double)value/1000000.0*9.0/5.0+32.0);
+			else printf("%.6f",(double)value/1000000.0);
+			first=false;
+		}else{
+			printf("%s: ",label);
+			if(!available)puts("unavailable");
+			else if(options->raw)printf("%lld\n",(long long)value);
+			else if(raw_only)printf("%lld %s\n",(long long)value,type_name);
+			else if(!strcmp(type_name,"temperature")&&options->fahrenheit)
+				printf("%+.1f F\n",(double)value/1000000.0*9.0/5.0+32.0);
+			else printf("%.6f %s\n",(double)value/1000000.0,type_name);
+		}
+	}
+end:
+	if(options->json)putchar('}');
+	else putchar('\n');
+done:
+	ipcbus_result_release(bus,&results[1]);
+	ipcbus_result_release(bus,&results[0]);
+	free(results);
+	return status;
+}
+
+static int sensors_native(const sensors_options*options){
+	ipcbus_result*results=calloc(2,sizeof(*results));
+	int bus,status=0;
+	bool first=true;
+	if(!results){ktool_perror("sensors");return 1;}
+	if((bus=ktool_ipcbus_open())<0){ktool_perror("ipcbus");free(results);return 1;}
+	if(ipcbus_read_property(bus,"/kernel/sensor","Sensors",&results[0])<0||
+		ipcbus_read_property(bus,"/kernel/sensor","Types",&results[1])<0){
+		ktool_perror("/kernel/sensor");
+		status=1;
+		goto done;
+	}
+	if(ipcbus_view_type(results[0].value)!=IPCBUS_TYPE_ARRAY||
+		ipcbus_view_type(results[1].value)!=IPCBUS_TYPE_ARRAY){status=1;goto done;}
+	if(options->json)putchar('{');
+	for(size_t index=0;index<ipcbus_view_count(results[0].value);index++){
+		const char*path=ipcbus_view_string(ipcbus_view_at(results[0].value,index),NULL);
+		if(!path){status=1;continue;}
+		if(options->json&&!first)putchar(',');
+		if(sensors_native_chip(bus,path,results[1].value,options))status=1;
+		first=false;
+	}
+	if(options->json)puts("}");
+done:
+	ipcbus_result_release(bus,&results[1]);
+	ipcbus_result_release(bus,&results[0]);
+	ktool_ipcbus_close(bus);
+	free(results);
+	return status;
 }
 
 static const sensor_file*sensor_match(const char*name,unsigned*channel){
@@ -184,10 +327,12 @@ int sensors_main(int argc,char**argv){
 		{"raw",no_argument,NULL,'u'},
 		{"json",no_argument,NULL,'j'},
 		{"sysroot",required_argument,NULL,256},
+		{"hwmon",no_argument,NULL,257},
 		{"help",no_argument,NULL,'h'},
 		{NULL,0,NULL,0},
 	};
 	sensors_options options={0};
+	bool hwmon=false,sysroot=false;
 	char**chips;
 	size_t count=0;
 	int option,status=0;
@@ -198,11 +343,16 @@ int sensors_main(int argc,char**argv){
 			case 'f':options.fahrenheit=true;break;
 			case 'u':options.raw=true;break;
 			case 'j':options.json=true;break;
-			case 256:ktool_set_sysroot(optarg);break;
+			case 256:ktool_set_sysroot(optarg);sysroot=true;break;
+			case 257:hwmon=true;break;
 			case 'h':sensors_usage();return 0;
 			default:sensors_usage();return 1;
 		}
 	if(optind!=argc){sensors_usage();return 1;}
+	if(!hwmon){
+		if(sysroot){ktool_error("--sysroot requires --hwmon");return 1;}
+		return sensors_native(&options);
+	}
 	if(!(chips=ktool_sysfs_list("/sys/class/hwmon","hwmon",&count))){
 		if(errno==ENOENT)return 0;
 		ktool_perror("/sys/class/hwmon");

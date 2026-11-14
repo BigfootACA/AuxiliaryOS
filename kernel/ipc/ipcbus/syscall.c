@@ -926,6 +926,7 @@ static intn_t sys_ipcbus_recv(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,
 	size_t done=0,count=0,cap;
 	bool bad=false,fault=false;
 	file*bus;
+	perm_cred caller;
 	int r,reply_r=0;
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!mm)return -ENOMEM;
@@ -934,6 +935,7 @@ static intn_t sys_ipcbus_recv(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,
 	if(a.nrelease_inline>IPCBUS_RELEASE_INLINE)return -EINVAL;
 	if(a.ents_cap&&!a.ents)return -EFAULT;
 	if(!(bus=bus_get((intn_t)busfd,&conn,&r)))return -r;
+	perm_cred_current(&caller);
 	// a non-blocking descriptor never waits
 	if(has_bit(bus->flags,FILE_NONBLOCK))a.timeout_ms=0;
 	/*
@@ -970,7 +972,7 @@ static intn_t sys_ipcbus_recv(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,
 	 * of the others that could not means nothing is received.
 	 */
 	ipcbus_recv_batch batch={0};
-	r=ipcbus_conn_recv(conn,a.release_inline,a.nrelease_inline,ents,bad||fault?0:cap,a.timeout_ms,a.flags&IPCBUS_CLOEXEC,&count,&batch);
+	r=ipcbus_conn_recv_as(conn,a.release_inline,a.nrelease_inline,ents,bad||fault?0:cap,a.timeout_ms,a.flags&IPCBUS_CLOEXEC,&caller,&count,&batch);
 	if(reply_r){
 		ipcbus_conn_recv_finish(&batch,false);
 		file_unref(bus);

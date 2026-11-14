@@ -105,6 +105,10 @@ extern int ipcbus_kmethod_create_mode(const char*path,const char*name,uint32_t f
 extern int ipcbus_kmethod_create_mode_bus(const char*path,const char*name,uint32_t flags,uint32_t mode,uint64_t owner_bus,ipcbus_kmethod_fn fn,void*priv,ipcbus_kmethod**out);
 // never blocks on a subscriber; one whose queue is full gets a LOST
 extern int ipcbus_kchannel_send(ipcbus_kchannel*ch,const void*data,size_t len);
+extern int ipcbus_kchannel_send_checked(ipcbus_kchannel*ch,const void*data,size_t len,
+	int(*check)(const ipcbus_kread*read));
+extern int ipcbus_kchannel_send_checked_seq(ipcbus_kchannel*ch,const void*data,
+	size_t len,uint64_t seq,int(*check)(const ipcbus_kread*read));
 // to the subscriptions of the bus of that id only
 extern int ipcbus_kchannel_send_to(ipcbus_kchannel*ch,uint64_t bus,const void*data,size_t len);
 /*
@@ -135,6 +139,7 @@ extern int ipcbus_kproperty_create_mode(const char*path,const char*name,uint32_t
 extern int ipcbus_kproperty_create_bus(const char*path,const char*name,uint64_t owner_bus,const void*data,size_t len,ipcbus_kproperty**out);
 /* Publish the reader without fetching or announcing an initial value. */
 extern int ipcbus_kproperty_create_lazy(const char*path,const char*name,uint32_t flags,uint32_t mode,ipcbus_kproperty_review_fn review,ipcbus_kproperty_read_fn read,void*priv,ipcbus_kproperty**out);
+extern int ipcbus_kproperty_create_lazy_per_caller(const char*path,const char*name,uint32_t flags,uint32_t mode,ipcbus_kproperty_review_fn review,ipcbus_kproperty_read_fn read,void*priv,ipcbus_kproperty**out);
 // created bound to owner_bus before the name appears
 extern int ipcbus_kproperty_create_lazy_bus(const char*path,const char*name,uint32_t flags,uint32_t mode,uint64_t owner_bus,ipcbus_kproperty_review_fn review,ipcbus_kproperty_read_fn read,void*priv,ipcbus_kproperty**out);
 // publish a lazy reader whose value is never shared between caller identities
