@@ -445,7 +445,7 @@ static int ktz_parse_downstream(ktz8866_data*ktz){
 	(void)of_read_u32(self,"ktz8866,id",&id);
 	ktz->follower_mode=id!=0;
 	if(ktz->follower_mode)return 0;
-	for(node=fdt_node_offset_by_compatible(tree,-1,"ktz,ktz8866");node>=0;node=fdt_node_offset_by_compatible(tree,node,"ktz,ktz8866")){
+	for(node=of_node_offset_by_compatible(tree,-1,"ktz,ktz8866");node>=0;node=of_node_offset_by_compatible(tree,node,"ktz,ktz8866")){
 		of_node other={.fdt=self->fdt,.node=node};
 		if(node==self->node||!fdt_is_enabled(tree,node)||of_read_u32(&other,"ktz8866,id",&id)||id!=1U)continue;
 		ktz->follower_node=other;

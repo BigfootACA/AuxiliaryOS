@@ -45,7 +45,7 @@ int dsi_downstream_boot_panel_for(fdt tree,int display,const char*selection){
 	label=fdt_getprop(tree,display,"label",&property_length);
 	if(label&&(property_length<=0||label[property_length-1]||strcmp(label,"primary")))return -FDT_ERR_NOTFOUND;
 	if(!(mdp=fdt_getprop(tree,display,"qcom,mdp",&property_length))||property_length<(int)sizeof(*mdp))return -FDT_ERR_NOTFOUND;
-	if((parent=fdt_node_offset_by_phandle(tree,fdt32_to_cpu(*mdp)))<0)return parent;
+	if((parent=of_node_offset_by_phandle(tree,fdt32_to_cpu(*mdp)))<0)return parent;
 	fdt_for_each_subnode(node,tree,parent){
 		name=fdt_get_name(tree,node,&property_length);
 		if(name&&(size_t)property_length==length&&!memcmp(name,selection,length))return node;
@@ -93,7 +93,7 @@ static bool dsi_downstream_list_contains(
 	values=fdt_getprop(tree,node,property,&length);
 	if(!values||length<=0||length%(int)sizeof(*values))return false;
 	for(unsigned i=0;i<(unsigned)length/sizeof(*values);i++)
-		if(fdt_node_offset_by_phandle(tree,fdt32_to_cpu(values[i]))==target){
+		if(of_node_offset_by_phandle(tree,fdt32_to_cpu(values[i]))==target){
 			if(index)*index=i;
 			return true;
 		}
@@ -242,7 +242,7 @@ static int dsi_downstream_find_display(qcom_dsi*d){
 	bool wrong_controller=false;
 	int parent,node,length,r;
 	if(unlikely(!tree))return ENODEV;
-	if((parent=fdt_parent_offset(tree,d->dev->of.node))<0)return ENODEV;
+	if((parent=of_parent_offset(tree,d->dev->of.node))<0)return ENODEV;
 	fdt_for_each_subnode(node,tree,parent){
 		of_node candidate,panel;
 		const char*label;
@@ -309,7 +309,7 @@ static int dsi_downstream_read_timing(qcom_dsi*d,int*timing_node){
 	int timings,node;
 	int r;
 	if(unlikely(!tree||!timing_node))return ENODEV;
-	if((timings=fdt_subnode_offset(tree,panel->node,"qcom,mdss-dsi-display-timings"))<0)return ENOENT;
+	if((timings=of_subnode_offset(tree,panel->node,"qcom,mdss-dsi-display-timings"))<0)return ENOENT;
 	if((node=fdt_first_subnode(tree,timings))<0)return ENOENT;
 #define READ_TIMING(_property,_value) if(of_read_u32(&(of_node){.fdt=panel->fdt,.node=node},_property,&_value))return ENOENT
 	READ_TIMING("qcom,mdss-dsi-panel-width",width);

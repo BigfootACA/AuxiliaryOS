@@ -245,8 +245,8 @@ static int dsi2_panel_node(dw_mipi_dsi2*dsi,of_node*panel){
 	if(!tree)return ENODEV;
 	fdt_for_each_subnode(child,tree,dsi->dev->of.node){
 		if(
-			fdt_subnode_offset(tree,child,"panel-timing")>=0||
-			fdt_subnode_offset(tree,child,"display-timings")>=0
+			of_subnode_offset(tree,child,"panel-timing")>=0||
+			of_subnode_offset(tree,child,"display-timings")>=0
 		){
 			*panel=(of_node){
 				.fdt=dsi->dev->of.fdt,
@@ -268,14 +268,14 @@ int dsi2_get_modes(display_connector*connector,display_timing*modes,size_t capac
 	if(dsi2_panel_node(dsi,&panel))return 0;
 	tree=of_node_get_fdt(&panel);
 	if(!tree)return 0;
-	timings=fdt_subnode_offset(tree,panel.node,"display-timings");
+	timings=of_subnode_offset(tree,panel.node,"display-timings");
 	if(timings>=0){
 		fdt_for_each_subnode(node,tree,timings){
 			if(count>=capacity)break;
 			if(!dsi2_parse_timing(tree,node,&modes[count]))count++;
 		}
 	}else{
-		node=fdt_subnode_offset(tree,panel.node,"panel-timing");
+		node=of_subnode_offset(tree,panel.node,"panel-timing");
 		if(node>=0&&!dsi2_parse_timing(tree,node,&modes[0]))count=1;
 	}
 	for(size_t i=0;i<count;i++)modes[i].id=(uint32_t)i;

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"display-core.h"
+#include<kernel/core/of.h>
 #include<kernel/interaction/display/display-refresh.h>
 #include<kernel/interaction/display/display-edid.h>
 
@@ -174,7 +175,7 @@ static int refresh_rates(of_node*panel,display_refresh_modes*modes,
 		modes->rates[modes->rate_count++]=fps*1000U;
 	}
 	if(modes->update==DISPLAY_REFRESH_CUSTOM){
-		int parent=fdt_subnode_offset(tree,panel->node,"qcom,dfps-timings"),child;
+		int parent=of_subnode_offset(tree,panel->node,"qcom,dfps-timings"),child;
 		if(parent<0)return parent==-FDT_ERR_NOTFOUND?0:EINVAL;
 		fdt_for_each_subnode(child,tree,parent){
 			of_node node=*panel;
@@ -250,7 +251,7 @@ int display_refresh_parse(of_node*panel,display_refresh_modes*modes,
 	memzero(modes,sizeof(*modes));
 	modes->link_count=1;
 	node=*panel;
-	parent=fdt_subnode_offset(tree,panel->node,"qcom,mdss-dsi-display-timings");
+	parent=of_subnode_offset(tree,panel->node,"qcom,mdss-dsi-display-timings");
 	vendor=parent>=0;
 	if(vendor){
 		const fdt32_t*links;
@@ -265,9 +266,9 @@ int display_refresh_parse(of_node*panel,display_refresh_modes*modes,
 		if(r!=ENOENT&&r)return r;
 		if(!r&&!strcmp(type,"dsi_cmd_mode"))flags|=DISPLAY_REFRESH_COMMAND;
 		if(fdt_getprop(tree,panel->node,"qcom,panel-cphy-mode",NULL))flags|=DISPLAY_REFRESH_CPHY;
-	}else parent=fdt_subnode_offset(tree,panel->node,"display-timings");
+	}else parent=of_subnode_offset(tree,panel->node,"display-timings");
 	if(parent<0){
-		child=fdt_subnode_offset(tree,panel->node,"panel-timing");
+		child=of_subnode_offset(tree,panel->node,"panel-timing");
 		if(child<0)return ENOENT;
 		node.node=child;
 		CHKRET(refresh_timing(&node,false,&modes->modes[0]));

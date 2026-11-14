@@ -977,7 +977,7 @@ static int mdss_quiesce_firmware_panel(qcom_mdss*mdss){
 	fdt tree=of_node_get_fdt(&mdss->dev->of);
 	int node,parent,r;
 	if(unlikely(!tree))return ENODEV;
-	parent=fdt_parent_offset(tree,mdss->dev->of.node);
+	parent=of_parent_offset(tree,mdss->dev->of.node);
 	if(parent<0)return EINVAL;
 	fdt_for_each_subnode(node,tree,parent){
 		if(fdt_node_check_compatible(tree,node,"qcom,dsi-display"))continue;
@@ -1688,7 +1688,7 @@ static const char*mdss_downstream_supply_name(device*dev){
 	fdt tree=of_node_get_fdt(&dev->of);
 	const char*name;
 	int entries,node,length;
-	if(!tree||(entries=fdt_subnode_offset(tree,dev->of.node,"qcom,platform-supply-entries"))<0)return NULL;
+	if(!tree||(entries=of_subnode_offset(tree,dev->of.node,"qcom,platform-supply-entries"))<0)return NULL;
 	fdt_for_each_subnode(node,tree,entries)
 		if((name=fdt_getprop(tree,node,"qcom,supply-name",&length))&&length>1&&!name[length-1])return name;
 	return NULL;

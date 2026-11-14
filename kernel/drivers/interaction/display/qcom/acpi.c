@@ -2,6 +2,7 @@
 /* Display, GPU and video as the one graphics device (GPU0). */
 
 #include<kernel/firmware/acpi-dt.h>
+#include<kernel/core/of.h>
 #include"panels.h"
 #include<stdio.h>
 #include<stdlib.h>
@@ -52,7 +53,7 @@ static const struct{
 static const char*const graphics_iris_compatible[]={"qcom,sm8750-iris",NULL};
 
 static int graphics_find_gpu_pdc(const void*fdt){
-	int root=fdt_path_offset(fdt,"/");
+	int root=of_path_offset(fdt,"/");
 	for(size_t i=0;i<ARRAY_SIZE(graphics_gpu_pdc);i++)if(acpi_dt_is_compatible(fdt,root,graphics_gpu_pdc[i].soc))return (int)i;
 	return -1;
 }
@@ -226,9 +227,9 @@ static uint32_t graphics_dp_lane_map(const void*fdt,int dp){
 	bool used[GRAPHICS_DP_LANES];
 	size_t count,index,next,weight;
 	int node,length;
-	node=fdt_subnode_offset(fdt,dp,"ports");
-	if(node>=0)node=fdt_subnode_offset(fdt,node,"port@1");
-	if(node>=0)node=fdt_subnode_offset(fdt,node,"endpoint");
+	node=of_subnode_offset(fdt,dp,"ports");
+	if(node>=0)node=of_subnode_offset(fdt,node,"port@1");
+	if(node>=0)node=of_subnode_offset(fdt,node,"endpoint");
 	if(node<0)return 0;
 	lanes=fdt_getprop(fdt,node,"data-lanes",&length);
 	if(!lanes||length<(int)sizeof(uint32_t))return 0;

@@ -5,6 +5,7 @@
 #include<defines.h>
 #include<kernel/firmware/acpi-dt.h>
 #include"panel-dsc.h"
+#include<kernel/core/of.h>
 #include"panels.h"
 #include"../../../connections/pinctrl/qcom/qcom-msm/acpi.h"
 #include<stdarg.h>
@@ -99,7 +100,7 @@ static bool has(const void*fdt,int node,const char*name){
 
 /* The bootloader names the panel it lit by node name in the command line it hands over. */
 static int panel_selected(const void*fdt){
-	int chosen=fdt_path_offset(fdt,"/chosen"),length;
+	int chosen=of_path_offset(fdt,"/chosen"),length;
 	const char*bootargs=chosen>=0?fdt_getprop(fdt,chosen,"bootargs",&length):NULL,*name,*end;
 	if(!bootargs||!(name=strstr(bootargs,PANEL_SELECTION)))return -FDT_ERR_NOTFOUND;
 	name+=strlen(PANEL_SELECTION);
@@ -122,7 +123,7 @@ static int panel_display(const void*fdt){
 }
 
 static size_t panel_timings(const void*fdt,int panel,panel_timing*timings){
-	int parent=fdt_subnode_offset(fdt,panel,"qcom,mdss-dsi-display-timings"),node;
+	int parent=of_subnode_offset(fdt,panel,"qcom,mdss-dsi-display-timings"),node;
 	size_t count=0;
 	if(parent<0)return 0;
 	fdt_for_each_subnode(node,fdt,parent){

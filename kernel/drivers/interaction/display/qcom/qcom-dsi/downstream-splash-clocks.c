@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"qcom-dsi-host.h"
+#include<kernel/core/of.h>
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>
@@ -48,8 +49,8 @@ int dsi_splash_clock_specs(of_node*panel,const char*cmdline,of_phandle_args**spe
 	*count=0;
 	if(selection)
 		selection+=strlen("msm_drm.dsi_display0=");
-	for(int node=fdt_node_offset_by_compatible(tree,-1,"qcom,dsi-display");node>=0;
-	    node=fdt_node_offset_by_compatible(tree,node,"qcom,dsi-display")){
+	for(int node=of_node_offset_by_compatible(tree,-1,"qcom,dsi-display");node>=0;
+	    node=of_node_offset_by_compatible(tree,node,"qcom,dsi-display")){
 		of_node display={.fdt=panel->fdt,.node=node};
 		of_phandle_args args;
 		bool matches=dsi_downstream_boot_panel_for(tree,node,selection)==panel->node;

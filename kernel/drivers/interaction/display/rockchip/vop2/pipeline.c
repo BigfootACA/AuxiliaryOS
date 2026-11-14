@@ -2,6 +2,7 @@
 
 #define TAG "rockchip-vop2"
 #include"rockchip-vop2.h"
+#include<kernel/core/of.h>
 
 rockchip_vop2*active_vop2;
 
@@ -26,7 +27,7 @@ static int vop2_remote_vp(device*encoder,uint32_t input_port,unsigned*vp_id){
 		parent.node!=active_vop2->dev->of.node
 	)RET(ENODEV);
 	tree=of_node_get_fdt(&remote);
-	port=fdt_parent_offset(tree,remote.node);
+	port=of_parent_offset(tree,remote.node);
 	if(port<0||fdt_getprop_u32(tree,port,"reg",0,&id)<0)RET(ENOENT);
 	if(id>=active_vop2->variant->nr_vps)RET(ERANGE);
 	*vp_id=id;

@@ -352,7 +352,7 @@ static int nvt_downstream_properties(nvt_ts*ts){
 	int timings,node,length,r;
 	if((r=of_parse_phandle_with_fixed_args(&ts->dev.of,"panel",0,0,&panel))!=0)return r;
 	if(!(tree=of_node_get_fdt(&panel.node)))return ENODEV;
-	if((timings=fdt_subnode_offset(tree,panel.node.node,"qcom,mdss-dsi-display-timings"))<0)return ENOENT;
+	if((timings=of_subnode_offset(tree,panel.node.node,"qcom,mdss-dsi-display-timings"))<0)return ENOENT;
 	fdt_for_each_subnode(node,tree,timings){
 		of_node timing={.fdt=panel.node.fdt,.node=node};
 		if(!of_read_u32(&timing,"qcom,mdss-dsi-panel-width",&width)&&!of_read_u32(&timing,"qcom,mdss-dsi-panel-height",&height))break;

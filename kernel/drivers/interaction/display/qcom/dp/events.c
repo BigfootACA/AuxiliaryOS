@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #define TAG "qcom-dp"
 #include "qcom-dp.h"
+#include<kernel/core/of.h>
 #include <kernel/task/handoff.h>
 
 static void dp_event_snapshot(qcom_dp *dp, display_dp_event_snapshot *state)
@@ -67,7 +68,7 @@ static int dp_event_phy_output(const of_node *node, const of_node *incoming,
 	for (unsigned int i = 0; i < ARRAY_SIZE(compatible); i++) {
 		if (fdt_node_check_compatible(tree, node->node, compatible[i]))
 			continue;
-		parent = fdt_parent_offset(tree, incoming->node);
+		parent = of_parent_offset(tree, incoming->node);
 		if (parent < 0 || fdt_getprop_u32(tree, parent, "reg", 0, &port) < 0)
 			return EPROTO;
 		/* Combo PHY port 2 receives DP; port 0 carries the physical output. */

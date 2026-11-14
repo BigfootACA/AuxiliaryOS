@@ -4,6 +4,7 @@
 #define TAG "qcom-dpu"
 #include"internal.h"
 #include"fetch.h"
+#include<kernel/core/of.h>
 #include"catalog/catalog.h"
 #include<stdlib.h>
 #include<kernel/core/cmdline.h>
@@ -75,8 +76,8 @@ static int dpu_context_owner(qcom_dpu *dpu, device *mdss, device **owner)
 	tree = of_node_get_fdt(&mdss->of);
 	if (!tree)
 		return 0;
-	for (node = fdt_node_offset_by_compatible(tree, -1, "qcom,smmu_sde_unsec"); node >= 0;
-	     node = fdt_node_offset_by_compatible(tree, node, "qcom,smmu_sde_unsec")) {
+	for (node = of_node_offset_by_compatible(tree, -1, "qcom,smmu_sde_unsec"); node >= 0;
+	     node = of_node_offset_by_compatible(tree, node, "qcom,smmu_sde_unsec")) {
 		if (!fdt_is_enabled(tree, node))
 			continue;
 		if (selected >= 0)
@@ -585,7 +586,7 @@ static int dpu_graph_intf_id(
 	if((r=of_graph_get_remote_port_parent(&endpoint,&parent))!=0)return r;
 	if(of_node_get_fdt(&parent)!=of_node_get_fdt(&dpu->dev->of)||parent.node!=dpu->dev->of.node)return ENODEV;
 	tree=of_node_get_fdt(&remote);
-	port=fdt_parent_offset(tree,remote.node);
+	port=of_parent_offset(tree,remote.node);
 	if (port < 0 || fdt_getprop_u32(tree, port, "reg", 0, &graph_port) < 0)
 		return ENOENT;
 	return dpu_intf_for_graph_port(dpu->variant, type, graph_port, stream, intf_id);

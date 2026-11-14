@@ -393,7 +393,7 @@ static int pm8941_load_addresses(pm8941_pwrkey*pwrkey){
 	uint32_t base;
 	int parent_node;
 	if(!tree)return EINVAL;
-	parent_node=fdt_parent_offset(tree,pwrkey->dev->of.node);
+	parent_node=of_parent_offset(tree,pwrkey->dev->of.node);
 	if(unlikely(parent_node<0))return EINVAL;
 	parent=(of_node){.fdt=pwrkey->dev->of.fdt,.node=parent_node};
 	if(of_read_u32_index(&parent,"reg",0,&base)!=0||base>UINT16_MAX||base>UINT16_MAX-PON_DBC_CTL)return EINVAL;

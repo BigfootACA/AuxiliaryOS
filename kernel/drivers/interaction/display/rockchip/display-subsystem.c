@@ -42,7 +42,7 @@ static int rockchip_display_subsystem_probe(device*dev){
 		total++;
 		tree=of_node_get_fdt(&args.node);
 		if(!tree)RET(ENODEV);
-		parent=fdt_parent_offset(tree,args.node.node);
+		parent=of_parent_offset(tree,args.node.node);
 		if(parent<0)RET(ENODEV);
 		if(!fdt_is_enabled(tree,parent))continue;
 		enabled++;

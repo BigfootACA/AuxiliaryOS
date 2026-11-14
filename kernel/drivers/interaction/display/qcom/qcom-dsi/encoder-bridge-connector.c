@@ -386,14 +386,14 @@ static int dsi_connector_get_modes(display_connector*connector,display_timing*mo
 		modes[0]=dsi_truly_nt35597_mode;
 		return 1;
 	}
-	timings=fdt_subnode_offset(tree,panel.node,"display-timings");
+	timings=of_subnode_offset(tree,panel.node,"display-timings");
 	if(timings>=0){
 		fdt_for_each_subnode(node,tree,timings){
 			if(count>=capacity)break;
 			if(!dsi_parse_timing_node(tree,node,&modes[count]))count++;
 		}
 	}else{
-		node=fdt_subnode_offset(tree,panel.node,"panel-timing");
+		node=of_subnode_offset(tree,panel.node,"panel-timing");
 		if(node>=0&&!dsi_parse_timing_node(tree,node,&modes[0]))count=1;
 	}
 	for(size_t i=0;i<count;i++)modes[i].id=(uint32_t)i;

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 
 #include"nanosic.h"
+#include<kernel/core/of.h>
 
 static uint16_t nanosic_consumer_key(uint16_t usage){
 	for(size_t i=0;i<nanosic_consumer_key_count;i++)
@@ -122,7 +123,7 @@ void nanosic_load_touchpad_edges(nanosic*nano){
 	char compatible[32];
 	int configs,child;
 	nano->edges.valid=false;
-	if(!tree||(configs=fdt_subnode_offset(tree,nano->dev.of.node,"touchpad-configs"))<0)return;
+	if(!tree||(configs=of_subnode_offset(tree,nano->dev.of.node,"touchpad-configs"))<0)return;
 	snprintf(compatible,sizeof(compatible),"nanosic-pid-%04x",nano->product_id);
 	fdt_for_each_subnode(child,tree,configs){
 		of_node node={.fdt=nano->dev.of.fdt,.node=child};
