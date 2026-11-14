@@ -25,6 +25,8 @@
 #define CTX_OFF_FAR       (CTX_OFF_ARM+0x44)
 #define CTX_OFF_FSR       (CTX_OFF_ARM+0x48)
 #define CTX_OFF_VECTOR    (CTX_OFF_ARM+0x4c)
+#define CTX_OFF_VFP       (CTX_OFF_ARM+0x50)
+#define CTX_OFF_FPSCR     (CTX_OFF_ARM+0x150)
 
 #define ARM_CPSR_MODE_USR 0x10
 #define ARM_CPSR_MODE_SVC 0x13
@@ -85,10 +87,13 @@ struct cpu_context_arm{
 		uint32_t fault_status;
 	};
 	uint32_t vector;
+	uint64_t vfp[32];
+	uint32_t fpscr;
+	uint32_t _reserved[3];
 };
 #define HAVE_cpu_context_arm
 
-_Static_assert(sizeof(cpu_context_arm)==0x50,"cpu_context_arm size mismatch");
+_Static_assert(sizeof(cpu_context_arm)==0x160,"cpu_context_arm size mismatch");
 #if defined(offsetof)
 _Static_assert(offsetof(cpu_context_arm,gregs)==0x00,"cpu_context_arm.gregs offset mismatch");
 _Static_assert(offsetof(cpu_context_arm,r11)==0x2c,"cpu_context_arm.r11 offset mismatch");
@@ -99,6 +104,8 @@ _Static_assert(offsetof(cpu_context_arm,cpsr)==0x40,"cpu_context_arm.cpsr offset
 _Static_assert(offsetof(cpu_context_arm,far)==0x44,"cpu_context_arm.far offset mismatch");
 _Static_assert(offsetof(cpu_context_arm,fsr)==0x48,"cpu_context_arm.fsr offset mismatch");
 _Static_assert(offsetof(cpu_context_arm,vector)==0x4c,"cpu_context_arm.vector offset mismatch");
+_Static_assert(offsetof(cpu_context_arm,vfp)==0x50,"cpu_context_arm.vfp offset mismatch");
+_Static_assert(offsetof(cpu_context_arm,fpscr)==0x150,"cpu_context_arm.fpscr offset mismatch");
 #endif
 #endif
 #endif

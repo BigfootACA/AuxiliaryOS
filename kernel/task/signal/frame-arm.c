@@ -25,12 +25,25 @@ void signal_frame_save(struct rt_sigframe*f,cpu_context*ctx,uint64_t mask){
 	m->arm_pc=cpu->pc;
 	m->arm_cpsr=cpu->cpsr;
 	m->fault_address=cpu->far;
+	struct arm_vfp_sigframe*fp=(void*)f->uc.uc_regspace;
+	fp->magic=0x56465001;
+	fp->size=sizeof(*fp);
+	memcpy(fp->regs,cpu->vfp,sizeof(fp->regs));
+	fp->fpscr=cpu->fpscr;
+	fp->fpexc=BIT(30);
 }
 
 void signal_frame_restore(struct rt_sigframe*f,cpu_context*ctx){
 	int i;
 	struct sigcontext*m=&f->uc.uc_mcontext;
 	cpu_context_arm*cpu=&ctx->arm;
+	const struct arm_vfp_sigframe*fp=(void*)f->uc.uc_regspace;
+	if(fp->magic!=0x56465001||fp->size!=sizeof(*fp)){
+		free(f);
+		signal_terminate(SIGSEGV);
+	}
+	memcpy(cpu->vfp,fp->regs,sizeof(cpu->vfp));
+	cpu->fpscr=fp->fpscr;
 	for(i=0;i<13;i++)cpu->gregs[i]=m->regs[i];
 	cpu->sp=m->arm_sp;
 	cpu->lr=m->arm_lr;

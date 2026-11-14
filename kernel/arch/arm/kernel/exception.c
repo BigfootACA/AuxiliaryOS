@@ -43,6 +43,8 @@ static_assert(offsetof(cpu_context,arm.cpsr)==CTX_OFF_CPSR,"ARM cpsr offset mism
 static_assert(offsetof(cpu_context,arm.far)==CTX_OFF_FAR,"ARM far offset mismatch");
 static_assert(offsetof(cpu_context,arm.fsr)==CTX_OFF_FSR,"ARM fsr offset mismatch");
 static_assert(offsetof(cpu_context,arm.vector)==CTX_OFF_VECTOR,"ARM vector offset mismatch");
+static_assert(offsetof(cpu_context,arm.vfp)==CTX_OFF_VFP,"ARM VFP offset mismatch");
+static_assert(offsetof(cpu_context,arm.fpscr)==CTX_OFF_FPSCR,"ARM FPSCR offset mismatch");
 static_assert(ARM_EXC_TEMP_REGS==ARM_EXC_FRAME_SIZE+ARM_EXC_ALIGN_PAD,"ARM temporary register offset mismatch");
 static_assert(ARM_EXC_SAVED_PC==ARM_EXC_TEMP_REGS+13*sizeof(uint32_t),"ARM saved pc offset mismatch");
 static_assert(ARM_EXC_SAVED_CPSR==ARM_EXC_SAVED_PC+sizeof(uint32_t),"ARM saved cpsr offset mismatch");
@@ -109,6 +111,13 @@ static bool user_fault(uint32_t vector,cpu_context*ctx){
 	cpu_context_arm*cpu=&ctx->arm;
 	if(!exception_from_user(cpu))return false;
 	if(!(t=task_current())||!t->mm)return false;
+	/* Linux's fixed TLS helper is outside the TTBR0 user address range. */
+	if(vector==ARM_EXC_PREFETCH&&cpu->pc==0xffff0fe0){
+		cpu->r0=(uint32_t)t->user_tls;
+		cpu->pc=cpu->lr&~1U;
+		cpu->cpsr=(cpu->cpsr&~ARM_CPSR_T)|(cpu->lr&1?ARM_CPSR_T:0);
+		return true;
+	}
 	switch(vector){
 		case ARM_EXC_UNDEFINED:
 			sig=SIGILL,code=ILL_ILLOPC;
@@ -175,7 +184,10 @@ void arm_exception_handler(uint32_t vector,cpu_context*ctx){
 	))fatal_exception(vector,ctx);
 	if(exception_from_user(&ctx->arm)){
 		task*current=task_current();
-		if(current&&current->scope==TASK_USER)current->user_tls=arm_read_tpidr();
+		if(current&&current->scope==TASK_USER){
+			current->user_frame=ctx;
+			current->user_tls=arm_read_tpidr();
+		}
 	}
 	dispatch_exception(vector,ctx);
 	if(exception_from_user(&ctx->arm))exception_exit_to_user(ctx);

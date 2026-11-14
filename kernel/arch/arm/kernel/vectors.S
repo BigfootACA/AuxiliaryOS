@@ -13,6 +13,8 @@
 #include<context.h>
 #include"exception.h"
 
+.fpu vfpv4
+
 .section .text.vectors,"ax"
 
 /*
@@ -81,9 +83,14 @@ DECL_ASM_FUNC(arm_vector_fiq)
 END_ASM_FUNC(arm_vector_fiq)
 
 DECL_ASM_FUNC(arm_exception_common)
-	/* Allocate the generic header plus the 80-byte ARM register frame. */
+	/* Keep user VFP state on the exception stack across scheduling. */
 	sub sp, sp, #ARM_EXC_FRAME_SIZE
 	mov r5, r0
+	add r0, sp, #CTX_OFF_VFP
+	vstmia r0!, {d0-d15}
+	vstmia r0!, {d16-d31}
+	vmrs r1, fpscr
+	str r1, [sp, #CTX_OFF_FPSCR]
 
 	/* cpu_context.arch and cpu_context.size are uint64_t on ILP32 too. */
 	mov r0, #ARM_EXC_ARCH
@@ -179,10 +186,16 @@ DECL_ASM_FUNC(arm_exception_common)
 	b 11f
 10:	ldr lr, [sp, #CTX_OFF_LR]
 11:
+	add r0, sp, #CTX_OFF_VFP
+	vldmia r0!, {d0-d15}
+	vldmia r0!, {d16-d31}
+	ldr r1, [sp, #CTX_OFF_FPSCR]
+	vmsr fpscr, r1
 	/* RFE writeback restores SP_svc to exactly where the exception found it. */
 	add sp, sp, #CTX_OFF_R(0)
 	ldmia sp!, {r0-r12}
-	add sp, sp, #ARM_EXC_RFE_SKIP
+	add sp, sp, #0x100
+	add sp, sp, #(ARM_EXC_RFE_SKIP-0x100)
 	rfeia sp!
 END_ASM_FUNC(arm_exception_common)
 

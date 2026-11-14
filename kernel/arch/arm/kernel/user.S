@@ -12,11 +12,18 @@
 #include<kernel/core/asm.h>
 #include<context.h>
 
+.fpu vfpv4
+
 .section .text,"ax"
 
 /* noreturn void arch_enter_user(uintn_t entry,uintn_t stack) */
 DECL_ASM_FUNC(arch_enter_user)
 	cpsid aif
+	adr r2, .Linitial_vfp
+	vldmia r2!, {d0-d15}
+	vldmia r2!, {d16-d31}
+	mov r2, #0
+	vmsr fpscr, r2
 
 	/* Load the user-mode banked sp/lr without abandoning the SVC stack. */
 	sub sp, sp, #8
@@ -56,6 +63,11 @@ END_ASM_FUNC(arch_enter_user)
 DECL_ASM_FUNC(arch_user_return)
 	cpsid aif
 	mov r12, r0
+	add r1, r12, #CTX_OFF_VFP
+	vldmia r1!, {d0-d15}
+	vldmia r1!, {d16-d31}
+	ldr r1, [r12, #CTX_OFF_FPSCR]
+	vmsr fpscr, r1
 
 	/* Restore the user banked registers while retaining the SVC stack. */
 	add r1, r12, #CTX_OFF_SP
@@ -72,3 +84,7 @@ DECL_ASM_FUNC(arch_user_return)
 	ldmia r12, {r0-r12}
 	movs pc, lr
 END_ASM_FUNC(arch_user_return)
+
+.balign 8
+.Linitial_vfp:
+	.zero 256

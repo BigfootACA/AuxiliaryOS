@@ -35,19 +35,19 @@
 
 /* Values fixed by cpu_context and cpu_context_arm. */
 #define ARM_EXC_ARCH             3
-#define ARM_EXC_CONTEXT_SIZE     0x50
-#define ARM_EXC_FRAME_SIZE       0x60
+#define ARM_EXC_CONTEXT_SIZE     0x160
+#define ARM_EXC_FRAME_SIZE       0x170
 
 /*
  * SRS contributes pc/cpsr and the vector stub temporarily saves r0-r12.
  * Four bytes of padding keep the C stack aligned to the AAPCS requirement.
  */
 #define ARM_EXC_ALIGN_PAD        0x04
-#define ARM_EXC_TEMP_REGS        0x64
-#define ARM_EXC_SAVED_PC         0x98
-#define ARM_EXC_SAVED_CPSR       0x9c
-#define ARM_EXC_ORIGINAL_SVC_SP  0xa0
-#define ARM_EXC_RFE_SKIP         0x54
+#define ARM_EXC_TEMP_REGS        0x174
+#define ARM_EXC_SAVED_PC         0x1a8
+#define ARM_EXC_SAVED_CPSR       0x1ac
+#define ARM_EXC_ORIGINAL_SVC_SP  0x1b0
+#define ARM_EXC_RFE_SKIP         0x164
 
 #ifndef _ASM_FILE
 #if defined(HAVE_uint32_t)&&defined(HAVE_cpu_context)

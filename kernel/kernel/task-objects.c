@@ -451,6 +451,27 @@ static int task_write_registers(ipcbus_writer*w,task*t){
 	ipcbus_write_key(w,"sample_ns");ipcbus_write_int(w,system_sample_ns());
 	ipcbus_write_map_end(w);
 	return 0;
+#elif defined(HAVE_cpu_context_arm)
+	if(ctx.arch!=ARCH_ARM)return ENOTSUP;
+	const cpu_context_arm*cpu=&ctx.arm;
+	char key[16];
+	ipcbus_write_map_begin(w);
+	ipcbus_write_key(w,"arch");ipcbus_write_string(w,"arm");
+	ipcbus_write_key(w,"word_bits");ipcbus_write_int(w,32);
+	ipcbus_write_key(w,"stopped");ipcbus_write_bool(w,true);
+	ipcbus_write_key(w,"registers");ipcbus_write_map_begin(w);
+	for(unsigned i=0;i<13;i++){
+		snprintf(key,sizeof(key),"r%u",i);
+		ipcbus_write_key(w,key);ipcbus_write_blob(w,&cpu->gregs[i],sizeof(cpu->gregs[i]));
+	}
+	ipcbus_write_key(w,"sp");ipcbus_write_blob(w,&cpu->sp,sizeof(cpu->sp));
+	ipcbus_write_key(w,"lr");ipcbus_write_blob(w,&cpu->lr,sizeof(cpu->lr));
+	ipcbus_write_key(w,"pc");ipcbus_write_blob(w,&cpu->pc,sizeof(cpu->pc));
+	ipcbus_write_key(w,"cpsr");ipcbus_write_blob(w,&cpu->cpsr,sizeof(cpu->cpsr));
+	ipcbus_write_map_end(w);
+	ipcbus_write_key(w,"sample_ns");ipcbus_write_int(w,system_sample_ns());
+	ipcbus_write_map_end(w);
+	return 0;
 #else
 	(void)w;
 	return ENOTSUP;

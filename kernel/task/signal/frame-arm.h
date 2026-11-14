@@ -55,6 +55,13 @@ struct rt_sigframe{
 	uint32_t retcode[2];
 };
 
+struct arm_vfp_sigframe{
+	uint32_t magic,size;
+	uint64_t regs[32];
+	uint32_t fpscr,pad,fpexc,fpinst,fpinst2,tail;
+};
+static_assert(sizeof(struct arm_vfp_sigframe)==288,"ARM VFP signal frame size mismatch");
+
 static_assert(sizeof(struct k_siginfo)==128,"siginfo size mismatch");
 static_assert(offsetof(struct k_siginfo,fault.si_addr)==0x0C,"siginfo address offset mismatch");
 static_assert(sizeof(struct sigcontext)==84,"sigcontext size mismatch");

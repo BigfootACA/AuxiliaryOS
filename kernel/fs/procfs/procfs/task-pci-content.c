@@ -115,6 +115,14 @@ static int build_task_registers(text_buffer*b,const proc_node*n,task*t){
 			cpu->rip,cpu->rflags,cpu->cs,cpu->ss);
 	}
 #endif
+#if defined(HAVE_cpu_context_arm)
+	if(ctx.arch==ARCH_ARM){
+		const cpu_context_arm*cpu=&ctx.arm;
+		for(unsigned i=0;i<13;i++)CHKRET(text_printf(b,"r%-2u %08x%s",i,(unsigned)cpu->gregs[i],i%4==3?"\n":"  "));
+		return text_printf(b,"\nsp %08x lr %08x pc %08x cpsr %08x\n",
+			(unsigned)cpu->sp,(unsigned)cpu->lr,(unsigned)cpu->pc,(unsigned)cpu->cpsr);
+	}
+#endif
 	RET(ENOTSUP);
 }
 

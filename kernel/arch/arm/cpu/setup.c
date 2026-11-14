@@ -32,6 +32,7 @@ void arch_early_setup(void){
 	uintn_t cpsr=arm_read_daif();
 	uintn_t mode=cpsr&ARM_CPSR_MODE_MASK;
 	libc_implement_init_fallback();
+	arm_enable_vfp();
 	PANIC_IF(mode!=ARM_MODE_SVC,"ARM kernel entered in mode 0x%02"FMT_HN,mode);
 	PANIC_IF((cpsr&ARM_CPSR_T)!=0,"ARM kernel entered in Thumb state");
 	log_info("CPU running in ARMv7 SVC mode");
@@ -39,6 +40,7 @@ void arch_early_setup(void){
 }
 
 void arch_cpu_setup(void){
+	arm_enable_vfp();
 	device_probe_type(DRIVER_INTC);
 	device_probe_type(DRIVER_TIMER);
 	arch_timer_irq_init();
