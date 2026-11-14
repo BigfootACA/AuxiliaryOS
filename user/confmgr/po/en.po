@@ -186,6 +186,24 @@ msgstr "Live updates unavailable"
 msgid "Load file"
 msgstr "Load file"
 
+msgid "Load configuration"
+msgstr "Load configuration"
+
+msgid "Select a JSON file and its destination."
+msgstr "Select a JSON file and its destination."
+
+msgid "Destination"
+msgstr "Destination"
+
+msgid "Choose file"
+msgstr "Choose file"
+
+msgid "Choose file failed"
+msgstr "Choose file failed"
+
+msgid "Load configuration from '%s'?"
+msgstr "Load configuration from '%s'?"
+
 msgid "Flush"
 msgstr "Flush"
 

@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"portal.h"
 #include<errno.h>
+#include<fcntl.h>
 #include<poll.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/stat.h>
 #include<unistd.h>
 #include<gui/wm-client.h>
 
@@ -134,6 +136,63 @@ static int32_t file_chooser(int bus,ipcbus_call*call,const ipcbus_message*msg,vo
 	return 0;
 }
 
+static bool open_path_allowed(const char*path,size_t length){
+	static const char*const roots[]={"/run","/tmp","/data","/home","/mnt","/media"};
+	const char*component,*slash;
+	bool allowed=false;
+	size_t part;
+	if(!length||length>=GUI_FILE_CHOOSER_PATH_MAX||path[0]!='/')return false;
+	for(component=path+1;;component=slash+1){
+		slash=strchr(component,'/');
+		part=slash?(size_t)(slash-component):strlen(component);
+		if(!part||(part==1U&&component[0]=='.')||
+			(part==2U&&component[0]=='.'&&component[1]=='.'))return false;
+		if(part>=GUI_FILE_CHOOSER_NAME_MAX)return false;
+		if(!slash)break;
+	}
+	for(size_t i=0;i<sizeof(roots)/sizeof(roots[0]);i++){
+		part=strlen(roots[i]);
+		if(!strncmp(path,roots[i],part)&&(path[part]==0||path[part]=='/')){
+			allowed=true;break;
+		}
+	}
+	return allowed;
+}
+
+static int32_t open_path(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
+	portal_user_credential*credential=NULL;
+	const char*path;
+	struct stat status;
+	ipcbus_writer writer;
+	size_t length;
+	int fd,r,saved;
+	(void)bus;(void)opaque;
+	if(msg->flags&IPCBUS_MSGF_NOREPLY)return -EINVAL;
+	if(ipcbus_view_type(msg->value)!=IPCBUS_TYPE_MAP)return -EINVAL;
+	path=ipcbus_view_string(ipcbus_view_get(msg->value,"path"),&length);
+	if(!path||memchr(path,0,length)||!open_path_allowed(path,length))return -EACCES;
+	if(!(credential=malloc(sizeof(*credential))))return -ENOMEM;
+	if(portal_credential_resolve(msg->uid,msg->gid,msg->tgid,credential)<0){
+		saved=errno;free(credential);return -saved;
+	}
+	fd=portal_credential_open(credential,path,O_RDONLY|O_NONBLOCK,0);
+	free(credential);
+	if(fd<0)return -errno;
+	if(fstat(fd,&status)<0||!S_ISREG(status.st_mode)){
+		saved=errno?:EINVAL;close(fd);return -saved;
+	}
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"fd");ipcbus_write_fd(&writer,fd);
+	ipcbus_write_map_end(&writer);
+	r=writer.error?-1:ipcbus_reply_writer(call,0,&writer);
+	saved=writer.error?:errno;
+	ipcbus_writer_fini(&writer);
+	close(fd);
+	errno=saved;
+	return r<0?-errno:0;
+}
+
 static void canceled(int bus,int handle,const ipcbus_message*msg,void*opaque){
 	portal*s=opaque;
 	(void)bus;(void)handle;
@@ -248,6 +307,7 @@ int portal_open(portal*s,const char*path){
 		ipcbus_method_on_cancel(method,canceled)<0||
 		(method=ipcbus_create_method_ex(s->bus,s->path,"FileChooser",IPCBUS_REG_CANCEL,file_chooser,s))<0||
 		ipcbus_method_on_cancel(method,canceled)<0||
+		ipcbus_create_method(s->bus,s->path,"OpenPath",open_path,s)<0||
 		ipcbus_create_method(s->bus,s->path,"Cancel",cancel,s)<0||
 		ipcbus_create_method(s->bus,s->path,"List",list,s)<0)goto fail;
 	if(ipcbus_subscribe_prefix(s->bus,"/kernel/usb/adb",adb_event,s)<0||

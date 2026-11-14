@@ -2,6 +2,7 @@
 
 #include"../model.h"
 #include<errno.h>
+#include<fcntl.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
@@ -18,6 +19,24 @@ static const char*const secret_path="/confmgr-selftest/token";
 static const char*const secret_user_path="/confmgr-selftest/user-token";
 static const char*const secret_canary="confmgr-secret-canary";
 static bool secret_available;
+
+static int fixture_data(const char*path,const void*data,size_t length){
+	int fd=open(path,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0600);
+	const char*next=data;
+	size_t offset=0;
+	if(fd<0)return -1;
+	while(offset<length){
+		ssize_t written=write(fd,next+offset,length-offset);
+		if(written<=0){int saved=errno?:EIO;close(fd);errno=saved;return -1;}
+		offset+=(size_t)written;
+	}
+	if(close(fd)<0)return -1;
+	return open(path,O_RDONLY|O_CLOEXEC);
+}
+
+static int fixture(const char*path,const char*text){
+	return fixture_data(path,text,strlen(text));
+}
 
 #define TEST_NESTED_DEPTH 33U
 
@@ -123,6 +142,12 @@ static void test_policy(void){
 	char*text=NULL,value[16];
 	check(root&&secret&&map&&missing&&toggle,"allocate policy nodes");
 	if(!root||!secret||!map||!missing||!toggle)goto done;
+	{
+		int fd=open("/",O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+		check(fd>=0&&confmgr_model_load_file(&model,-1,fd,"/")<0&&
+			errno==EINVAL,"file loading accepts only regular files");
+		if(fd>=0)close(fd);
+	}
 	secret->secret=true;missing->unavailable=true;
 	root->children=calloc(4,sizeof(*root->children));
 	if(!root->children){
@@ -208,6 +233,14 @@ static void test_secret(int bus){
 		"a secret path cannot be exported");
 	check(confmgr_model_import(&model,bus,secret_path,"json","{}")<0&&errno==EACCES,
 		"a secret path cannot be an import destination");
+	{
+		static const char*const file="/run/confmgr-selftest-load.json";
+		int fd=fixture(file,"{\"replacement\":true}");
+		check(fd>=0&&confmgr_model_load_file(&model,bus,fd,secret_path)<0&&
+			errno==EACCES,"file loading cannot target a secret node");
+		if(fd>=0)close(fd);
+		(void)unlink(file);
+	}
 	check(confmgr_model_import(&model,bus,"/confmgr-selftest/token/child","json","{}")<0&&
 		errno==EACCES,"a path below a secret cannot be an import destination");
 	check(conf_export(bus,CONF_NAMESPACE_SYSTEM,"/","json",&exported)==0,"export the whole configuration");
@@ -273,6 +306,99 @@ static void test_secret_error(int bus){
 		confmgr_model_node(&model,secret_path),
 		"a later successful refresh restores secret rows and clears the status");
 	confmgr_model_destroy(&model);
+}
+
+static void test_import_acl(int bus){
+	static const char*const file="/run/confmgr-selftest-acl.json";
+	static const char*const target="/confmgr-selftest/message";
+	ipcbus_value*value=NULL;
+	const char*text=NULL;
+	pid_t child;
+	int fd,status=0;
+	check(conf_set(bus,CONF_NAMESPACE_SYSTEM,target,ipcbus_value_string("visible"))==0,
+		"seed an ordinary value for import ACL checks");
+	check(set_mode(bus,"/confmgr-selftest",0755)&&set_mode(bus,target,0644),
+		"make the ordinary value readable but not writable by the test account");
+	fd=fixture(file,"{\"replacement\":true}");
+	check(fd>=0,"create the import ACL fixture");
+	if(fd<0)return;
+	child=fork();
+	if(!child){
+		confmgr_model model;
+		confmgr_node*node;
+		char text[32];
+		bool intact=false;
+		int bus_fd=-1,error=0;
+		if(setgroups(0,NULL)<0||setgid(1001)<0||setuid(1001)<0||
+			(bus_fd=ipcbus_create())<0)_exit(1);
+		confmgr_model_init(&model);
+		if(confmgr_model_load(&model,bus_fd)<0)error=2;
+		else if(confmgr_model_import(&model,bus_fd,target,"json",
+			"{\"replacement\":true}")>=0||errno!=EACCES)error=3;
+		else if(confmgr_model_load_file(&model,bus_fd,fd,target)>=0||errno!=EACCES)error=4;
+		else if(confmgr_model_import(&model,bus_fd,"/","json","{}")>=0||errno!=EACCES)error=5;
+		else if(!(node=confmgr_model_node(&model,target))||
+			confmgr_node_text(node,text,sizeof(text))<=0||strcmp(text,"visible"))error=6;
+		else intact=true;
+		if(!intact)printf("confmgr selftest: import ACL error=%d\n",error);
+		confmgr_model_destroy(&model);
+		ipcbus_destroy(bus_fd);
+		_exit(intact?0:error?:7);
+	}
+	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&
+		!WEXITSTATUS(status),
+		"a non-root peer cannot import into a root-owned node");
+	if(child>0&&WIFEXITED(status)&&WEXITSTATUS(status))
+		printf("confmgr selftest: import ACL child status %d\n",WEXITSTATUS(status));
+	close(fd);
+	text=ipcbus_value_as_string(conf_get(bus,CONF_NAMESPACE_SYSTEM,target,&value)==0?
+		value:NULL,NULL);
+	check(text&&!strcmp(text,"visible"),"the denied import leaves the existing value intact");
+	ipcbus_value_free(value);
+	(void)unlink(file);
+	(void)conf_delete(bus,CONF_NAMESPACE_SYSTEM,"/confmgr-selftest");
+}
+
+static void test_load_paths(int bus){
+	static const char*const directory="/run/confmgr-hy4-dir";
+	static const char*const load_file="/run/confmgr-hy4-load.json";
+	static const char*const load_link="/run/confmgr-hy4-load-link.json";
+	static const char*const load_dotdot="/run/confmgr-hy4-dir/../confmgr-hy4-load.json";
+	static const char*const system_load="/etc/confmgr-hy4-load.json";
+	confmgr_model model;
+	(void)mkdir(directory,0700);
+	fixture(load_file,"{\"path\":true}");
+	fixture(system_load,"{\"system\":true}");
+	unlink(load_link);symlink(load_file,load_link);
+	confmgr_model_init(&model);
+	check(confmgr_model_load(&model,bus)==0,"load the tree for file path checks");
+	check(confmgr_model_load_path(&model,bus,load_link,"/confmgr-hy4/path-link")<0&&
+		errno==ELOOP,"typed file loading does not follow a final symlink");
+	check(confmgr_model_load_path(&model,bus,load_dotdot,"/confmgr-hy4/path-dotdot")<0&&
+		errno==EINVAL,"typed file loading rejects a parent traversal component");
+	check(confmgr_model_load_path(&model,bus,system_load,"/confmgr-hy4/path-system")<0&&
+		errno==EACCES,"typed file loading rejects a system path");
+	confmgr_model_destroy(&model);
+	unlink(load_file);unlink(load_link);unlink(system_load);
+	rmdir(directory);
+	(void)conf_delete(bus,CONF_NAMESPACE_SYSTEM,"/confmgr-hy4");
+}
+
+static void file_import_refreshes(int bus,confmgr_model*model){
+	confmgr_node*node;
+	static const char*const file="/run/confmgr-selftest-load.json";
+	int fd=fixture(file,"{\"value\":\"fresh\",\"loaded\":true}");
+	check(confmgr_model_import(model,bus,"/confmgr-selftest/refresh","json",
+		"{\"stale\":true}")==0,"seed a child that the file import must replace");
+	check(fd>=0&&confmgr_model_load_file(model,bus,fd,
+		"/confmgr-selftest/refresh")==0,
+		"file import refreshes the tree it changed");
+	if(fd>=0)close(fd);
+	node=confmgr_model_node(model,"/confmgr-selftest/refresh/value");
+	check(node&&node->kind==CONFMGR_STRING&&!confmgr_model_node(
+		model,"/confmgr-selftest/refresh/stale"),
+		"the refreshed tree replaces the destination instead of merging stale children");
+	unlink(file);
 }
 
 static void test_bus(int bus){
@@ -354,6 +480,7 @@ static void test_bus(int bus){
 	free(exported);exported=NULL;
 	check(confmgr_model_import(&model,bus,"/confmgr-selftest/imported","json",
 		"{\"value\":\"imported\"}")==0,"import a JSON subtree");
+	file_import_refreshes(bus,&model);
 	node=confmgr_model_node(&model,"/confmgr-selftest/imported/value");
 	check(node&&confmgr_node_text(node,text,sizeof(text))>0&&!strcmp(text,"imported"),
 		"imported values reload into the model");
@@ -379,6 +506,39 @@ static void test_bus(int bus){
 	check(confmgr_model_import(&model,bus,"/confmgr-selftest/nested","json",
 		"{\"value\":{\"items\":[1,{\"two\":2}]}}")==0,
 		"nested tree JSON is accepted within the depth limit");
+	{
+		static const char*const file="/run/confmgr-selftest-load.json";
+		int fd=fixture(file,"{\"value\":12}");
+		check(fd>=0&&confmgr_model_load_file(&model,bus,fd,
+			"/confmgr-selftest/file-import")==0,"load a JSON file into a selected confd node");
+		if(fd>=0)close(fd);
+		node=confmgr_model_node(&model,"/confmgr-selftest/file-import/value");
+		check(node&&confmgr_node_text(node,text,sizeof(text))>0&&!strcmp(text,"12"),
+			"file import preserves integer values below its destination");
+		fd=fixture(file,"{\"value\":");
+		check(fd>=0&&confmgr_model_load_file(&model,bus,fd,
+			"/confmgr-selftest/file-import")<0&&errno==EINVAL,"malformed file JSON is rejected");
+		if(fd>=0)close(fd);
+		{
+			static const char embedded[]="{\"value\":true}\0trailing";
+			fd=fixture_data(file,embedded,sizeof(embedded)-1U);
+			check(fd>=0&&confmgr_model_load_file(&model,bus,fd,
+				"/confmgr-selftest/file-import")<0&&errno==EINVAL,
+				"file JSON rejects data after an embedded NUL");
+			if(fd>=0)close(fd);
+		}
+		check(confmgr_model_node(&model,"/confmgr-selftest/file-import/value")!=NULL,
+			"failed file loading leaves existing values intact");
+		fd=open(file,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0600);
+		check(fd>=0&&ftruncate(fd,1024*1024+1)==0,
+			"create a file beyond the one MiB loading bound");
+		if(fd>=0)close(fd);
+		fd=open(file,O_RDONLY|O_CLOEXEC);
+		check(fd>=0&&confmgr_model_load_file(&model,bus,fd,"/confmgr-selftest")<0&&
+			errno==EFBIG,"file loading enforces its one MiB bound");
+		if(fd>=0)close(fd);
+		unlink(file);
+	}
 	check(confmgr_model_delete(&model,bus,"/confmgr-selftest/count")==0&&
 		!confmgr_model_node(&model,"/confmgr-selftest/count"),"delete a key through the model");
 	check(confmgr_model_load(&model,-1)<0,"a missing bus fails the refresh");
@@ -399,6 +559,8 @@ int main(int argc,char**argv){
 		if(bus<0)failures++,printf("FAIL: connect for secret test\n");
 		else{
 			test_bus(bus);
+			test_import_acl(bus);
+			test_load_paths(bus);
 			test_secret(bus);
 			test_secret_acl();
 			test_secret_error(bus);

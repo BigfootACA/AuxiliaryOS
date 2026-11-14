@@ -186,6 +186,24 @@ msgstr "实时更新不可用"
 msgid "Load file"
 msgstr "加载文件"
 
+msgid "Load configuration"
+msgstr "加载配置"
+
+msgid "Select a JSON file and its destination."
+msgstr "选择 JSON 文件及其目标位置。"
+
+msgid "Destination"
+msgstr "目标位置"
+
+msgid "Choose file"
+msgstr "选择文件"
+
+msgid "Choose file failed"
+msgstr "选择文件失败"
+
+msgid "Load configuration from '%s'?"
+msgstr "从“%s”加载配置？"
+
 msgid "Flush"
 msgstr "写入存储"
 

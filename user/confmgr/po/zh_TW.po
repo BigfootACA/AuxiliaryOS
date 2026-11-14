@@ -186,6 +186,24 @@ msgstr "即時更新無法使用"
 msgid "Load file"
 msgstr "載入檔案"
 
+msgid "Load configuration"
+msgstr "載入設定"
+
+msgid "Select a JSON file and its destination."
+msgstr "選擇 JSON 檔案及其目的地。"
+
+msgid "Destination"
+msgstr "目的地"
+
+msgid "Choose file"
+msgstr "選擇檔案"
+
+msgid "Choose file failed"
+msgstr "選擇檔案失敗"
+
+msgid "Load configuration from '%s'?"
+msgstr "從「%s」載入設定？"
+
 msgid "Flush"
 msgstr "寫入儲存"
 

@@ -9,6 +9,8 @@
 #include<stdint.h>
 
 #define CONFMGR_SEARCH_MAX 128U
+#define CONFMGR_FILE_PATH_MAX 4096U
+#define CONFMGR_FILE_NAME_MAX 256U
 
 typedef enum confmgr_kind{
 	CONFMGR_DIRECTORY,
@@ -86,5 +88,9 @@ extern int confmgr_model_export(confmgr_model*model,int bus,const char*path,
 extern int confmgr_value_json(const ipcbus_value*value,char**text);
 extern int confmgr_model_import(confmgr_model*model,int bus,const char*path,
 	const char*format,const char*text);
+extern int confmgr_model_load_file(confmgr_model*model,int bus,int fd,const char*path);
+extern int confmgr_model_load_path(confmgr_model*model,int bus,const char*file,
+	const char*path);
+extern bool confmgr_file_path_valid(const char*path);
 
 #endif

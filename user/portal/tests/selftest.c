@@ -61,6 +61,116 @@ static void chooser_fd_check(int before,const char*message){
 	check(before>=0&&chooser_fd_count()==before,message);
 }
 
+static void pump(int bus);
+
+typedef struct open_path_answer{bool opened;int error;}open_path_answer;
+
+static bool portal_test_account(uid_t*uid,gid_t*gid){
+	FILE*file=fopen("/etc/passwd","r");
+	char*line=NULL;
+	size_t capacity=0;
+	bool found=false;
+	if(!file)return false;
+	while(!found&&getline(&line,&capacity,file)>=0){
+		char*fields[7],*at=line,*end;
+		unsigned long user,group;
+		bool complete=false;
+		for(unsigned i=0;i<7;i++){
+			fields[i]=at;
+			char*colon=strchr(at,':');
+			if(i<6){if(!colon)break;*colon=0;at=colon+1;}
+			else{if(colon)*colon=0;complete=true;}
+		}
+		if(!complete)continue;
+		errno=0;user=strtoul(fields[2],&end,10);
+		if(errno||*end)continue;
+		errno=0;group=strtoul(fields[3],&end,10);
+		if(errno||*end||!user)continue;
+		*uid=(uid_t)user;*gid=(gid_t)group;found=true;
+	}
+	free(line);fclose(file);
+	return found;
+}
+
+static open_path_answer chooser_open_path_peer(int bus,const char*path,
+	bool drop,uid_t uid,gid_t gid){
+	open_path_answer answer={0};
+	struct pollfd ready;
+	int pipefd[2],status,client=-1,fd;
+	pid_t child;
+	if(pipe(pipefd)<0){answer.error=errno;return answer;}
+	if((child=fork())<0){
+		answer.error=errno;close(pipefd[0]);close(pipefd[1]);return answer;
+	}
+	if(!child){
+		close(pipefd[0]);
+		if(drop&&(setgroups(0,NULL)<0||setgid(gid)<0||setuid(uid)<0)){
+			answer.error=errno;
+			(void)write(pipefd[1],&answer,sizeof(answer));_exit(1);
+		}
+		if((client=ipcbus_create())<0){
+			answer.error=errno;
+			(void)write(pipefd[1],&answer,sizeof(answer));_exit(2);
+		}
+		ipcbus_set_timeout(client,TEST_WAIT_MS);
+		fd=gui_file_chooser_open_path(client,path);
+		answer.opened=fd>=0,answer.error=fd<0?errno:0;
+		if(fd>=0)close(fd);
+		ipcbus_destroy(client);
+		(void)write(pipefd[1],&answer,sizeof(answer));
+		_exit(0);
+	}
+	close(pipefd[1]);
+	ready=(struct pollfd){.fd=pipefd[0],.events=POLLIN};
+	test_wait_while(!ready.revents){
+		pump(bus);
+		if(poll(&ready,1,0)<0)break;
+	}
+	if(poll(&ready,1,0)<0)ready.revents=0;
+	if(ready.revents&&read(pipefd[0],&answer,sizeof(answer))!=(ssize_t)sizeof(answer))
+		answer.error=EPROTO;
+	close(pipefd[0]);
+	while(waitpid(child,&status,0)<0&&errno==EINTR);
+	return answer;
+}
+
+static void chooser_open_path(int bus){
+	static char path[GUI_FILE_CHOOSER_PATH_MAX];
+	static char link[GUI_FILE_CHOOSER_PATH_MAX];
+	static char traversal[GUI_FILE_CHOOSER_PATH_MAX];
+	static char private_path[GUI_FILE_CHOOSER_PATH_MAX];
+	open_path_answer answer;
+	uid_t uid=0;
+	gid_t gid=0;
+	int fd;
+	check(portal_test_account(&uid,&gid),"resolve a non-root portal test account");
+	snprintf(path,sizeof(path),"%s/open-path.json",chooser_directory);
+	snprintf(link,sizeof(link),"%s/open-path-link.json",chooser_directory);
+	snprintf(traversal,sizeof(traversal),"%s/../open-path.json",chooser_directory);
+	snprintf(private_path,sizeof(private_path),"/tmp/portal-open-path-private-%d",getpid());
+	fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,0600);
+	check(fd>=0&&write(fd,"{}",2)==2,"create the portal path fixture");
+	if(fd>=0)close(fd);
+	unlink(link);check(symlink(path,link)==0,"create the portal path symlink");
+	fd=open(private_path,O_WRONLY|O_CREAT|O_TRUNC,0600);
+	check(fd>=0,"create the caller-private path fixture");
+	if(fd>=0)close(fd);
+	answer=chooser_open_path_peer(bus,path,false,0,0);
+	check(answer.opened&&!answer.error,"portal opens a permitted regular file");
+	answer=chooser_open_path_peer(bus,"/etc/passwd",false,0,0);
+	check(!answer.opened&&answer.error==EACCES,"portal rejects a system path");
+	answer=chooser_open_path_peer(bus,traversal,false,0,0);
+	check(!answer.opened&&answer.error==EACCES,"portal rejects path traversal");
+	answer=chooser_open_path_peer(bus,link,false,0,0);
+	check(!answer.opened&&answer.error==ELOOP,"portal refuses a symlink");
+	answer=chooser_open_path_peer(bus,private_path,true,uid,gid);
+	check(!answer.opened&&answer.error==EACCES,"portal uses the caller's file credentials");
+	if(answer.opened||answer.error!=EACCES)
+		printf("portal credential answer opened=%d error=%d\n",
+			answer.opened,answer.error);
+	unlink(path);unlink(link);unlink(private_path);
+}
+
 static void chooser_done(void*opaque,int error,const gui_file_chooser_result*result){
 	chooser_answer*a=opaque;
 	a->done=true,a->calls++,a->error=error,a->fd=-1;
@@ -68,8 +178,6 @@ static void chooser_done(void*opaque,int error,const gui_file_chooser_result*res
 	strlcpy(a->path,result->files[0].path,sizeof(a->path));
 	a->fd=result->files[0].fd;
 }
-
-static void pump(int bus);
 
 static void chooser_run(
 	int bus,gui_file_chooser_mode mode,const char*name,const char*action,
@@ -693,6 +801,7 @@ static void file_chooser(void){
 	chooser_run(bus,GUI_FILE_CHOOSER_FOLDER,NULL,"Select folder",chooser_directory,true);
 	snprintf(chooser_private_path,sizeof(chooser_private_path),"%s/private",chooser_directory);
 	check(mkdir(chooser_private_path,0700)==0,"create a caller-private directory");
+	chooser_open_path(bus);
 	fd=portal_credential_open(&denied_credential,chooser_private_path,O_RDONLY|O_DIRECTORY,0);
 	check(fd<0&&errno==EACCES,"chooser directory opens respect caller permissions");
 	if(fd>=0)close(fd);

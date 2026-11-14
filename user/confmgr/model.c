@@ -4,6 +4,7 @@
 #include<cJSON.h>
 #include<ctype.h>
 #include<errno.h>
+#include<fcntl.h>
 #include<limits.h>
 #include<math.h>
 #include<stdio.h>
@@ -11,8 +12,11 @@
 #include<stdlib.h>
 #include<string.h>
 #include<strings.h>
+#include<sys/stat.h>
+#include<unistd.h>
 
 #define CONFMGR_DEPTH_MAX 32U
+#define CONFMGR_FILE_MAX (1024U*1024U)
 
 static int reserve(void**items,size_t*capacity,size_t required,size_t size){
 	size_t next=*capacity?:8U;
@@ -742,6 +746,126 @@ static bool path_secret(confmgr_model*model,const char*path){
 	}
 done:
 	errno=saved;return secret;
+}
+
+static int file_path_check(const char*path){
+	static const char*const roots[]={"/run","/tmp","/data","/home","/mnt","/media"};
+	const char*component,*slash;
+	size_t length;
+	bool allowed=false;
+	if(!path||path[0]!='/'||!path[1]){errno=EINVAL;return -1;}
+	if(strlen(path)>=CONFMGR_FILE_PATH_MAX){errno=ENAMETOOLONG;return -1;}
+	for(component=path+1;;component=slash+1){
+		slash=strchr(component,'/');
+		length=slash?(size_t)(slash-component):strlen(component);
+		if(!length||(length==1U&&component[0]=='.')||
+			(length==2U&&component[0]=='.'&&component[1]=='.')){
+			errno=EINVAL;return -1;
+		}
+		if(length>=CONFMGR_FILE_NAME_MAX){errno=ENAMETOOLONG;return -1;}
+		if(!slash)break;
+	}
+	for(size_t i=0;i<sizeof(roots)/sizeof(roots[0]);i++){
+		length=strlen(roots[i]);
+		if(!strncmp(path,roots[i],length)&&(path[length]==0||path[length]=='/')){
+			allowed=true;break;
+		}
+	}
+	if(!allowed){errno=EACCES;return -1;}
+	return 0;
+}
+
+bool confmgr_file_path_valid(const char*path){
+	return file_path_check(path)==0;
+}
+
+static int file_parent_open(const char*file,char*name,size_t size){
+	const char*component,*slash;
+	int dir=-1,next=-1,saved;
+	size_t length;
+	if(file_path_check(file)<0)return -1;
+	if((dir=open("/",O_RDONLY|O_DIRECTORY|O_CLOEXEC))<0)return -1;
+	for(component=file+1;;component=slash+1){
+		slash=strchr(component,'/');
+		length=slash?(size_t)(slash-component):strlen(component);
+		if(length>=size){errno=ENAMETOOLONG;goto fail;}
+		memcpy(name,component,length);name[length]=0;
+		if(!slash)return dir;
+		if((next=openat(dir,name,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW))<0)
+			goto fail;
+		close(dir);dir=next;next=-1;
+	}
+fail:
+	saved=errno;
+	if(next>=0)close(next);
+	if(dir>=0)close(dir);
+	errno=saved;return -1;
+}
+
+static int load_file(int fd,char**text,size_t*length){
+	char*buffer=NULL;
+	size_t used=0,capacity=4096;
+	int saved=0;
+	struct stat status;
+	if(fd<0||!text){errno=EINVAL;return -1;}
+	if(fstat(fd,&status)<0)return -1;
+	if(!S_ISREG(status.st_mode)){errno=EINVAL;return -1;}
+	if(!(buffer=malloc(capacity+1U)))return -1;
+	for(;;){
+		ssize_t count;
+		if(used==capacity){
+			char extra;
+			if(capacity==CONFMGR_FILE_MAX){
+				do count=read(fd,&extra,1);while(count<0&&errno==EINTR);
+				if(count<0)saved=errno;
+				else if(count)saved=EFBIG;
+				else break;
+				goto fail;
+			}
+			size_t next=capacity>CONFMGR_FILE_MAX/2U?CONFMGR_FILE_MAX:capacity*2U;
+			char*grown=realloc(buffer,next+1U);
+			if(!grown){saved=errno;goto fail;}
+			buffer=grown;capacity=next;
+		}
+		do count=read(fd,buffer+used,capacity-used);while(count<0&&errno==EINTR);
+		if(count<0){saved=errno;goto fail;}
+		if(!count)break;
+		used+=(size_t)count;
+	}
+	buffer[used]=0;*text=buffer;*length=used;return 0;
+fail:
+	free(buffer);errno=saved;return -1;
+}
+
+int confmgr_model_load_file(confmgr_model*model,int bus,int fd,const char*path){
+	char*text=NULL;
+	size_t length;
+	int r,saved;
+	if(!model||!path||!path[0]||path[0]!='/'){errno=EINVAL;return -1;}
+	if(path_secret(model,path)){errno=EACCES;return -1;}
+	if(load_file(fd,&text,&length)<0)return -1;
+	if(strlen(text)!=length){
+		free(text);errno=EINVAL;return -1;
+	}
+	r=confmgr_model_import(model,bus,path,"json",text);
+	saved=errno;free(text);errno=saved;
+	return r;
+}
+
+int confmgr_model_load_path(confmgr_model*model,int bus,const char*file,
+	const char*path){
+	char name[CONFMGR_FILE_NAME_MAX];
+	int dir=-1,fd=-1,r=-1,saved;
+	if(!model||!file||!path){errno=EINVAL;return -1;}
+	if((dir=file_parent_open(file,name,sizeof(name)))<0)return -1;
+	if((fd=openat(dir,name,O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK))<0)goto done;
+	r=confmgr_model_load_file(model,bus,fd,path);
+done:
+	saved=errno;
+	if(fd>=0)close(fd);
+	if(dir>=0)close(dir);
+	errno=saved;
+	return r;
 }
 
 int confmgr_model_import(confmgr_model*model,int bus,const char*path,

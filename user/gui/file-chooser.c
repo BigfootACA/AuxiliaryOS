@@ -111,3 +111,25 @@ int gui_file_chooser_cancel(gui_file_chooser_call*call){
 	free(call);
 	return 0;
 }
+
+int gui_file_chooser_open_path(int bus,const char*path){
+	ipcbus_writer writer;
+	ipcbus_result result={0};
+	int fd=-1,saved;
+	if(bus<0||!path||path[0]!='/'){errno=EINVAL;return -1;}
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"path");ipcbus_write_string(&writer,path);
+	ipcbus_write_map_end(&writer);
+	if(writer.error){errno=writer.error;goto done;}
+	if(ipcbus_call_method_writer(bus,GUI_FILE_CHOOSER_BUS_PATH,"OpenPath",
+		&writer,&result)<0)goto done;
+	if(result.status<0)errno=-result.status;
+	else fd=ipcbus_view_take_fd(ipcbus_view_get(result.value,"fd"));
+done:
+	saved=errno;
+	ipcbus_result_release(bus,&result);
+	ipcbus_writer_fini(&writer);
+	errno=saved;
+	return fd;
+}

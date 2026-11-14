@@ -571,7 +571,7 @@ int portal_chooser_show(portal*s){
 	if(result<0)goto fail;
 	shell_prefs prefs;
 	struct aux_lv_window_create create={
-		.width=caps.width,.height=caps.height,.title=item->request.title,
+		.width=caps.width,.height=caps.height,.title="System request",
 		.dpi=portal_ui_dpi(&caps,&prefs),
 		.transparent=true,.partial_flush=true,.start_hidden=!s->ops,
 		.ops=s->ops,.ops_opaque=s->ops_opaque,
@@ -591,6 +591,7 @@ int portal_chooser_show(portal*s){
 	lv_obj_center(panel);lv_obj_set_flex_flow(panel,LV_FLEX_FLOW_COLUMN);
 	lv_obj_set_style_pad_all(panel,aux_m3_dp(16),0);
 	lv_obj_set_style_pad_gap(panel,aux_m3_dp(8),0);
+	aux_m3_text(panel,AUX_M3_TEXT_TITLE,item->request.title);
 	lv_obj_t*bar=lv_obj_create(panel);lv_obj_remove_style_all(bar);
 	lv_obj_set_width(bar,LV_PCT(100));lv_obj_set_height(bar,LV_SIZE_CONTENT);
 	lv_obj_set_flex_flow(bar,LV_FLEX_FLOW_ROW);lv_obj_set_scroll_dir(bar,LV_DIR_HOR);

@@ -12,6 +12,7 @@
 #define GUI_FILE_CHOOSER_FILES_MAX 32U
 #define GUI_FILE_CHOOSER_FILTERS_MAX 16U
 #define GUI_FILE_CHOOSER_FILTER_NAME_MAX 64U
+#define GUI_FILE_CHOOSER_NAME_MAX 256U
 
 typedef enum gui_file_chooser_mode{
 	GUI_FILE_CHOOSER_OPEN,
@@ -63,6 +64,8 @@ extern gui_file_chooser_call*gui_file_chooser_request(
  * with ECANCELED before this returns. The request is invalid afterwards.
  */
 extern int gui_file_chooser_cancel(gui_file_chooser_call*call);
+/* Opens a regular file through portal with the caller's kernel-stamped ids. */
+extern int gui_file_chooser_open_path(int bus,const char*path);
 /* The callback owns each returned fd and must close it. */
 
 #endif

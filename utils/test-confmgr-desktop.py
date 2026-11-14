@@ -236,6 +236,34 @@ class Desktop(GuestWaitMixin):
             raise RuntimeError(f"{field} did not clear: {state}")
         return state
 
+    def select_portal_file(self, path, title="System request"):
+        try:
+            for _ in Wait('portal file chooser presented', 30).poll(
+                    self.wait_diagnostics):
+                try:
+                    windows = self.call("/desktop/wm/0", "List", {"system": True})
+                except RuntimeError as error:
+                    if "TryAgain" in str(error):
+                        continue
+                    raise
+                chooser = next((window for window in windows
+                                if window.get("title") == title), None)
+                if chooser is not None and int(chooser["frame"]) > 0:
+                    break
+        except TimeoutError:
+            self.screenshot("load-file-picker-missing")
+            raise
+        time.sleep(2)
+        self.screenshot("load-file-picker")
+        self.click(624, 255)
+        time.sleep(0.2)
+        self.screenshot("load-file-selection")
+        selected = self.ocr_region("load-file-selection", (100, 590, 800, 70))
+        if selected is not None:
+            assert "1 selected" in selected
+        self.click(297, 626)
+        self.wait_marker(f"load file selected path={path}")
+
     def screenshot(self, name):
         path = self.output / f"{name}.ppm"
         self.control("screendump", {"filename": str(path)})
@@ -515,7 +543,7 @@ def main():
         state = guest.type_field("updated")
         assert state["value_len"] == len("updated")
         guest.screenshot("edited-message")
-        guest.click(663, 470)
+        guest.click(663, 497)
         guest.wait_marker("edit saved path=/probe/message")
         guest.wait_dialog_closed()
         guest.screenshot("saved-message")
@@ -532,7 +560,7 @@ def main():
         state = guest.type_field("invalid")
         assert state["value_len"] == len("invalid")
         guest.screenshot("invalid-count-input")
-        guest.click(663, 427)
+        guest.click(663, 455)
         guest.wait_marker("dialog error operation=Invalid value")
         guest.wait_render()
         state = guest.sync_state()
@@ -558,7 +586,7 @@ def main():
         state = guest.type_field("42")
         assert state["value_len"] == 2
         guest.screenshot("valid-count-input")
-        guest.click(663, 427)
+        guest.click(663, 455)
         guest.wait_marker("edit saved path=/probe/count")
         guest.wait_dialog_closed()
         guest.screenshot("saved-count")
@@ -585,7 +613,7 @@ def main():
         state = guest.type_field("[3,4]")
         assert state["value_len"] == len("[3,4]")
         guest.screenshot("list-input")
-        guest.click(665, 478)
+        guest.click(665, 505)
         guest.wait_marker("edit saved path=/probe/items")
         guest.wait_dialog_closed()
         guest.screenshot("saved-list")
@@ -599,21 +627,21 @@ def main():
         guest.screenshot("add-dialog")
         state = guest.type_field("created", "name_len")
         assert state["name_len"] == len("created")
-        guest.click(500, 378)
+        guest.click(500, 405)
         guest.screenshot("before-add-types")
-        guest.click(500, 528)
+        guest.click(500, 555)
         guest.wait_marker("add type changed")
         state = guest.sync_state()
         assert state["type"] == 3
         assert state["value_len"] == 0
         guest.screenshot("add-string")
-        guest.click(500, 442)
+        guest.click(500, 469)
         state = guest.clear_text()
         assert state["value_len"] == 0
         state = guest.type_field("created-value")
         assert state["value_len"] == len("created-value")
         guest.screenshot("add-value")
-        guest.click(664, 499)
+        guest.click(664, 526)
         guest.wait_marker("add saved path=/probe/created")
         guest.wait_dialog_closed()
         guest.screenshot("added")
@@ -635,7 +663,7 @@ def main():
         guest.click(500, 481)
         guest.wait_dialog("dialog delete path=/probe/created")
         guest.screenshot("delete-dialog")
-        guest.click(662, 414)
+        guest.click(662, 441)
         guest.wait_marker("delete saved path=/probe/created")
         guest.wait_dialog_closed()
         guest.screenshot("deleted")
@@ -705,13 +733,13 @@ def main():
         guest.click(500, 257)
         guest.wait_dialog("dialog load")
         guest.screenshot("load-dialog")
-        guest.click(500, 386)
+        guest.click(500, 444)
         state = guest.clear_text()
         assert state["value_len"] == 0
         state = guest.type_field("/run/confmgr-missing.json")
         assert state["value_len"] == len("/run/confmgr-missing.json")
         guest.screenshot("load-missing-input")
-        guest.click(662, 447)
+        guest.click(662, 504)
         guest.wait_marker("dialog error operation=Load file failed")
         guest.wait_render()
         state = guest.sync_state()
@@ -726,26 +754,57 @@ def main():
         guest.wait_dialog_closed()
         guest.screenshot("load-error-closed")
 
-        guest.command("printf '%s\\n' '{\"loaded\":{\"value\":\"from-file\"}}' "
+        guest.command("printf '%s\\n' '{\"value\":\"from-file\"}' "
                       "> /run/confmgr-load.json")
         guest.click(760, 88)
         guest.wait_dialog("dialog menu")
         guest.screenshot("load-valid-menu")
         guest.click(500, 257)
-        guest.wait_dialog("dialog load")
+        guest.wait_dialog("dialog load path=/")
         guest.screenshot("load-valid-dialog")
-        guest.click(500, 386)
+        state = guest.sync_state()
+        assert state["dialog"] == DIALOG_LOAD
+        assert state["name_len"] == len("/")
+        guest.click(500, 365)
+        guest.clear_text("name_len")
+        state = guest.type_field("/probe", "name_len")
+        assert state["name_len"] == len("/probe")
+        guest.click(500, 504)
+        guest.wait_marker("load chooser opened")
+        guest.select_portal_file("/run/confmgr-load.json")
+        guest.wait_render()
+        state = guest.sync_state()
+        assert state["value_len"] == len("/run/confmgr-load.json")
+        guest.screenshot("load-valid-confirmation")
+        guest.command("printf '%s\\n' '{\"value\":\"mutated\"}' "
+                      "> /run/confmgr-load.next && "
+                      "mv /run/confmgr-load.next /run/confmgr-load.json")
+        guest.click(662, 504)
+        guest.wait_marker("file load saved path=/run/confmgr-load.json")
+        guest.wait_dialog_closed()
+        guest.screenshot("loaded")
+        assert guest.call("/system/config", "Get", {"path": "/probe/value"}) == "from-file"
+        guest.command("printf '%s\\n' '{\"value\":\"nested\"}' > /run/confmgr-load.json")
+        guest.click(760, 88)
+        guest.wait_dialog("dialog menu")
+        guest.click(500, 257)
+        guest.wait_dialog("dialog load path=/")
+        guest.click(500, 444)
         state = guest.clear_text()
         assert state["value_len"] == 0
         state = guest.type_field("/run/confmgr-load.json")
         assert state["value_len"] == len("/run/confmgr-load.json")
-        guest.screenshot("load-valid-input")
-        guest.click(662, 447)
-        guest.wait_marker("file load saved")
+        guest.click(500, 365)
+        guest.clear_text("name_len")
+        state = guest.type_field("/probe/nested", "name_len")
+        assert state["name_len"] == len("/probe/nested")
+        guest.screenshot("load-typed-input")
+        guest.click(662, 504)
+        guest.wait_marker("file load saved path=/run/confmgr-load.json")
         guest.wait_dialog_closed()
         guest.screenshot("loaded")
-        assert guest.call("/system/config", "Get", {"path": "/loaded/value"}) == "from-file"
-        print("PASS: file load reports failure and merges a valid file", flush=True)
+        assert guest.call("/system/config", "Get", {"path": "/probe/nested/value"}) == "nested"
+        print("PASS: file picker and typed destination import JSON into confd", flush=True)
 
         guest.command("rm -f /run/confmgr-flush.json")
         guest.click(760, 88)
@@ -760,20 +819,22 @@ def main():
         state = guest.type_field("/run/confmgr-flush.json")
         assert state["value_len"] == len("/run/confmgr-flush.json")
         guest.screenshot("flush-input")
-        guest.click(668, 447)
+        guest.click(668, 474)
         guest.wait_marker("file flush saved")
         guest.wait_dialog_closed()
         guest.screenshot("flushed")
         guest.command("test -s /run/confmgr-flush.json")
         guest.command(f"needle=$(printf %s {encoded_canary} | base64 -d); "
-                      "! grep -aq \"$needle\" /run/confmgr-flush.json")
-        guest.command(f"! grep -aq {encoded_canary} /run/confmgr-flush.json")
+                      "! grep -q \"$needle\" /run/confmgr-flush.json")
+        guest.command(f"! grep -q {encoded_canary} /run/confmgr-flush.json")
         guest.call("/system/config", "Load",
                    {"path": "/run/confmgr-flush.json", "defaults": False})
         assert guest.call("/system/config", "Get",
-                          {"path": "/probe/message"}) == "updated"
+                          {"path": "/probe/nested/value"}) == "nested"
         print("PASS: explicit flush writes ordinary configuration without secrets", flush=True)
 
+        guest.wait_marker("live refresh")
+        guest.wait_render()
         guest.click(760, 88)
         guest.wait_dialog("dialog menu")
         guest.screenshot("import-menu")
@@ -786,7 +847,7 @@ def main():
         state = guest.type_field('{"imported":{"value":7}}')
         assert state["value_len"] == len('{"imported":{"value":7}}')
         guest.screenshot("import-input")
-        guest.click(663, 514)
+        guest.click(663, 541)
         guest.wait_marker("import saved")
         guest.wait_dialog_closed()
         guest.screenshot("imported")
@@ -802,7 +863,7 @@ def main():
         exported = guest.call("/system/config", "Export", {"path": "/", "format": "json"})
         assert "imported" in exported
         assert "confmgr-secret-canary" not in exported
-        guest.click(664, 536)
+        guest.click(664, 563)
         guest.wait_dialog_closed()
         guest.screenshot("export-closed")
         print("PASS: JSON import replaces the tree and export omits secrets", flush=True)
@@ -854,20 +915,25 @@ def main():
 
         guest.command("confmgr-drop 1001 0 busctl --json --timeout 300000 "
                       "call /kernel/window/0 Open | grep -q '\"client\"'")
-        guest.command("for method in BootLogo DesktopCreate DesktopDestroy "
-                      "DesktopGet DesktopActivate ManagerClaim ManagerRelease "
-                      "ManagerStatus ManagerWindow ManagerAction ManagerSnapshot "
-                      "ManagerCapture AccessibilityClaim AccessibilityRelease "
-                      "AccessibilityStatus AccessibilityWindow AccessibilityRead "
-                      "AccessibilityAction; do "
-                      "if confmgr-drop 1001 0 busctl --json --timeout 300000 "
-                      "call /kernel/window/0 \"$method\" '{}' "
-                      "2>/run/window-denied; then exit 1; fi; "
-                      "grep -q 'permission denied' /run/window-denied; done")
+        denied = ("BootLogo DesktopCreate DesktopDestroy DesktopGet "
+                  "DesktopActivate ManagerClaim ManagerRelease ManagerStatus "
+                  "ManagerWindow ManagerAction ManagerSnapshot ManagerCapture "
+                  "AccessibilityClaim AccessibilityRelease AccessibilityStatus "
+                  "AccessibilityWindow AccessibilityRead AccessibilityAction").split()
+        for method in denied:
+            try:
+                guest.command("confmgr-drop 1001 0 busctl --json --timeout 300000 "
+                              f"call /kernel/window/0 {method} "
+                              f"{shlex.quote(json.dumps({}))} 2>/run/window-denied")
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError(f"{method} accepted a group caller")
+            guest.command("grep -q 'permission denied' /run/window-denied")
         print("PASS: group callers get per-client methods but not owner-only methods", flush=True)
 
         guest.command(f"needle=$(printf %s {encoded_canary} | base64 -d); "
-                      "! grep -aq \"$needle\" /run/confmgr-selftest.log "
+                      "! grep -q \"$needle\" /run/confmgr-selftest.log "
                       "/run/gui-lvgl-selftest.log /run/confmgr-flush.json")
         print("PASS: secret values never reach search, errors, logs or exports", flush=True)
         print("PASS: full Config Manager GUI flow", flush=True)
