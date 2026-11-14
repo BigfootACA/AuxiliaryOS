@@ -103,7 +103,7 @@ VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fat fd e
 VALID_GROUPS="$VALID_GROUPS of-api uefi all-smp1 memtest initrd irq logger drivers user"
 VALID_GROUPS="$VALID_GROUPS riscv-task-irq smccc irq-action-race"
 VALID_GROUPS="$VALID_GROUPS signal pipe mmap poweroff bootmgrd sshd ext rofs backtrace"
-VALID_GROUPS="$VALID_GROUPS boot window sched socket serial init plain debug verbose maxcpus"
+VALID_GROUPS="$VALID_GROUPS boot boot-linux window sched socket serial init plain debug verbose maxcpus"
 VALID_GROUPS="$VALID_GROUPS efi-net efi-nv efi-el1 bluetooth netdevice nettools image"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4"
 VALID_GROUPS="$VALID_GROUPS all-smp4 arm64-register"
@@ -1872,6 +1872,12 @@ run_case "boot-config" 1 yes \
 expect_in "boot-config" "$LOGDIR/boot-config.log" \
 	'boot-config selftest: all checks passed' \
 	'the boot configuration list, actions and dialogs work'
+
+run_case "boot-linux" 1 yes \
+	"loglevel=6 rdinit=/bin/boot-linux-selftest poweroff_after_test"
+expect_in "boot-linux" "$LOGDIR/boot-linux.log" \
+	'boot-linux selftest: all checks passed' \
+	'device tree loading, validation and preparation checks pass'
 
 # Preserve the combined behaviour log used by every existing assertion.
 # profile-times.tsv retains the two guests' separate wall times.
