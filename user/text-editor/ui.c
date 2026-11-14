@@ -32,6 +32,7 @@ typedef struct editor_ctx{
 	lv_obj_t*title;
 	lv_obj_t*undo;
 	lv_obj_t*redo;
+	lv_obj_t*menu;
 	lv_obj_t*document;
 	lv_obj_t*extent;
 	lv_obj_t*status;
@@ -55,11 +56,19 @@ typedef struct editor_ctx{
 	bool shift;
 	bool control;
 	bool alt;
+	struct{
+		aux_lv_dialog*dialog;
+		lv_obj_t*items[8];
+		lv_obj_t*close;
+		gui_text_editor_action pending_action;
+		bool pending_dispatch;
+	}menu_state;
 }editor_ctx;
 
 static editor_ctx editor_main;
 
 static void editor_sync(void*unused);
+static void editor_menu_show(void);
 
 gui_text_editor*editor_model(void){
 	return &editor_main.editor;
@@ -429,7 +438,103 @@ static void editor_key(lv_event_t*event){
 }
 
 static void editor_action_clicked(lv_event_t*event){
+	if(lv_event_get_target(event)==editor_main.menu){
+		editor_menu_show();
+		return;
+	}
 	editor_dispatch((gui_text_editor_action)(uintptr_t)lv_event_get_user_data(event));
+}
+
+static void editor_menu_item_clicked(lv_event_t*event){
+	gui_text_editor_action action=
+		(gui_text_editor_action)(uintptr_t)lv_event_get_user_data(event);
+	aux_lv_dialog*dialog=editor_main.menu_state.dialog;
+	editor_main.menu_state.pending_action=action;
+	editor_main.menu_state.pending_dispatch=true;
+	if(dialog)(void)aux_lv_dialog_complete(dialog,AUX_LV_DIALOG_ACCEPT);
+}
+
+static void editor_menu_done(
+	void*opaque,aux_lv_dialog_response response,const char*text
+){
+	(void)opaque;
+	(void)text;
+	editor_main.menu_state.dialog=NULL;
+	memset(editor_main.menu_state.items,0,sizeof(editor_main.menu_state.items));
+	editor_main.menu_state.close=NULL;
+	if(editor_main.document)lv_group_focus_obj(editor_main.document);
+	if(response==AUX_LV_DIALOG_ACCEPT&&editor_main.menu_state.pending_dispatch){
+		gui_text_editor_action action=editor_main.menu_state.pending_action;
+		editor_main.menu_state.pending_dispatch=false;
+		editor_dispatch(action);
+	}else editor_main.menu_state.pending_dispatch=false;
+}
+
+static void editor_menu_build(lv_obj_t*content,void*opaque){
+	static const struct{
+		const char*label;
+		gui_text_editor_action action;
+	}items[]={
+		{"Copy selected",GUI_TEXT_EDITOR_ACTION_COPY},
+		{"Cut selected",GUI_TEXT_EDITOR_ACTION_CUT},
+		{"Paste",GUI_TEXT_EDITOR_ACTION_PASTE},
+		{"Open file",GUI_TEXT_EDITOR_ACTION_OPEN},
+		{"New file",GUI_TEXT_EDITOR_ACTION_NEW},
+		{"Save",GUI_TEXT_EDITOR_ACTION_SAVE},
+		{"Save as",GUI_TEXT_EDITOR_ACTION_SAVE_AS},
+		{"Search",GUI_TEXT_EDITOR_ACTION_FIND},
+	};
+	(void)opaque;
+	lv_obj_t*list=lv_obj_create(content);
+	lv_obj_remove_style_all(list);
+	lv_obj_set_size(list,LV_PCT(100),LV_SIZE_CONTENT);
+	lv_obj_set_flex_flow(list,LV_FLEX_FLOW_COLUMN);
+	for(size_t i=0;i<sizeof(items)/sizeof(items[0]);i++){
+		editor_main.menu_state.items[i]=aux_m3_button(
+			list,AUX_M3_BUTTON_TEXT,NULL,_(items[i].label)
+		);
+		lv_obj_add_event_cb(
+			editor_main.menu_state.items[i],editor_menu_item_clicked,LV_EVENT_CLICKED,
+			(void*)(uintptr_t)items[i].action
+		);
+		lv_obj_set_width(editor_main.menu_state.items[i],LV_PCT(100));
+		lv_group_add_obj(lv_group_get_default(),editor_main.menu_state.items[i]);
+	}
+	editor_main.menu_state.close=aux_m3_button(
+		content,AUX_M3_BUTTON_TEXT,NULL,_("Close")
+	);
+	lv_obj_set_width(editor_main.menu_state.close,LV_PCT(100));
+	lv_obj_add_event_cb(
+		editor_main.menu_state.close,editor_menu_item_clicked,LV_EVENT_CLICKED,
+		(void*)(uintptr_t)GUI_TEXT_EDITOR_ACTION_CANCEL
+	);
+	lv_group_add_obj(lv_group_get_default(),editor_main.menu_state.close);
+	lv_group_focus_obj(editor_main.menu_state.items[0]);
+}
+
+static void editor_menu_show(void){
+	if(editor_main.menu_state.dialog)return;
+	editor_main.menu_state.dialog=aux_lv_dialog_show(
+		aux_lv_window_for_display(lv_obj_get_display(editor_main.screen)),
+		&(struct aux_lv_dialog_options){
+			.kind=AUX_LV_DIALOG_CUSTOM,.title=_("Menu"),.width=aux_m3_dp(360),
+			.build=editor_menu_build,.build_opaque=NULL,
+		},editor_menu_done,NULL
+	);
+}
+
+lv_display_t*editor_menu_display(void){
+	return editor_main.menu_state.dialog?
+		aux_lv_window_display(aux_lv_dialog_window(editor_main.menu_state.dialog)):NULL;
+}
+
+lv_display_t*editor_dialog_display(void){
+	return editor_main.dialog?
+		aux_lv_window_display(aux_lv_dialog_window(editor_main.dialog)):NULL;
+}
+
+aux_lv_window*editor_window(void){
+	return aux_lv_window_for_display(lv_obj_get_display(editor_main.screen));
 }
 
 static void editor_dialog_done(
@@ -443,7 +548,9 @@ static void editor_dialog_done(
 			(void)text_editor_prompt_set(&editor_main.editor,text,strlen(text));
 	}else if(response==AUX_LV_DIALOG_SECONDARY)control=TEXT_EDITOR_DIALOG_SECONDARY;
 	editor_main.dialog=NULL;
-	(void)text_editor_activate_control(&editor_main.editor,control);
+	if(text_editor_activate_control(&editor_main.editor,control)<0&&
+		editor_main.editor.mode!=GUI_TEXT_EDITOR_MODE_EDIT)
+		(void)gui_text_editor_dispatch(&editor_main.editor,GUI_TEXT_EDITOR_ACTION_CANCEL,NULL);
 	editor_schedule(true);
 }
 
@@ -571,6 +678,8 @@ void editor_build(lv_obj_t*screen,void*opaque){
 	/* A rebuild cleans the screen, but a dialog lives on the top layer. */
 	if(editor_main.dialog)aux_lv_dialog_close(editor_main.dialog);
 	editor_main.dialog=NULL;
+	if(editor_main.menu_state.dialog)aux_lv_dialog_close(editor_main.menu_state.dialog);
+	editor_main.menu_state.dialog=NULL;
 	editor_main.dialog_mode=GUI_TEXT_EDITOR_MODE_EDIT;
 	editor_main.font=aux_lv_font_mono_px(EDITOR_FONT_PX);
 	editor_main.line_height=lv_font_get_line_height(editor_main.font)+aux_m3_dp(4);
@@ -587,6 +696,9 @@ void editor_build(lv_obj_t*screen,void*opaque){
 	(void)editor_bar_action(bar,LV_SYMBOL_EDIT,GUI_TEXT_EDITOR_ACTION_SAVE_AS,N_("Save As"));
 	editor_main.undo=editor_bar_action(bar,EDITOR_ICON_UNDO,GUI_TEXT_EDITOR_ACTION_UNDO,N_("Undo"));
 	editor_main.redo=editor_bar_action(bar,EDITOR_ICON_REDO,GUI_TEXT_EDITOR_ACTION_REDO,N_("Redo"));
+	editor_main.menu=editor_bar_action(bar,LV_SYMBOL_LIST,GUI_TEXT_EDITOR_ACTION_COPY,N_("Menu"));
+	lv_obj_add_flag(editor_main.menu,LV_OBJ_FLAG_CLICKABLE);
+	lv_group_add_obj(lv_group_get_default(),editor_main.menu);
 	(void)editor_bar_action(bar,EDITOR_ICON_SEARCH,GUI_TEXT_EDITOR_ACTION_FIND,N_("Find"));
 	(void)editor_bar_action(bar,LV_SYMBOL_SHUFFLE,GUI_TEXT_EDITOR_ACTION_REPLACE,N_("Replace"));
 
@@ -647,6 +759,7 @@ static void editor_page(int direction){
 /* Keys the window handles itself: shortcuts, and those LVGL keeps for focus. */
 static void editor_window_key(uint16_t code){
 	gui_text_editor*editor=&editor_main.editor;
+	lv_group_t*group;
 	if(editor->mode!=GUI_TEXT_EDITOR_MODE_EDIT){
 		if(code==KEY_ESC){
 			(void)text_editor_activate_control(editor,TEXT_EDITOR_DIALOG_CANCEL);
@@ -656,6 +769,12 @@ static void editor_window_key(uint16_t code){
 	}
 	if(editor_main.control){
 		switch(code){
+		case KEY_I:
+			group=lv_group_get_default();
+			if(editor_main.shift&&group&&
+				lv_group_get_focused(group)==editor_main.document)
+				editor_insert("\t",1);
+			break;
 		case KEY_N:editor_dispatch(GUI_TEXT_EDITOR_ACTION_NEW);break;
 		case KEY_O:editor_dispatch(GUI_TEXT_EDITOR_ACTION_OPEN);break;
 		case KEY_S:editor_dispatch(editor_main.shift?GUI_TEXT_EDITOR_ACTION_SAVE_AS:GUI_TEXT_EDITOR_ACTION_SAVE);break;
@@ -673,9 +792,10 @@ static void editor_window_key(uint16_t code){
 		}
 		return;
 	}
+	group=lv_group_get_default();
+	if(!group||lv_group_get_focused(group)!=editor_main.document)return;
 	switch(code){
 	case KEY_ENTER:case KEY_KPENTER:editor_newline();break;
-	case KEY_TAB:if(!editor_main.shift)editor_insert("\t",1);break;
 	case KEY_PAGEUP:editor_page(-1);break;
 	case KEY_PAGEDOWN:editor_page(1);break;
 	case KEY_F3:editor_dispatch(GUI_TEXT_EDITOR_ACTION_FIND_NEXT);break;
@@ -733,6 +853,8 @@ int editor_ui_init(const gui_text_editor_backend_ops*backend,void*opaque,unsigne
 void editor_ui_destroy(void){
 	if(editor_main.ime_visible)(void)gui_wm_client_ime_hide(editor_main.socket_path,editor_main.window_id);
 	editor_main.ime_visible=false;
+	if(editor_main.menu_state.dialog)aux_lv_dialog_close(editor_main.menu_state.dialog);
+	editor_main.menu_state.dialog=NULL;
 	if(editor_main.sync_pending)(void)lv_async_call_cancel(editor_sync,NULL);
 	editor_main.sync_pending=false;
 	editor_main.screen=NULL;

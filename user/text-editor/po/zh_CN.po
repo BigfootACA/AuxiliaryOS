@@ -101,3 +101,23 @@ msgstr "重做"
 #: user/text-editor/ui.c
 msgid "Document"
 msgstr "文档"
+
+#: user/text-editor/ui.c
+msgid "Menu"
+msgstr "菜单"
+
+#: user/text-editor/ui.c
+msgid "Copy selected"
+msgstr "复制选中内容"
+
+#: user/text-editor/ui.c
+msgid "Cut selected"
+msgstr "剪切选中内容"
+
+#: user/text-editor/ui.c
+msgid "Paste"
+msgstr "粘贴"
+
+#: user/text-editor/ui.c
+msgid "New file"
+msgstr "新建文件"

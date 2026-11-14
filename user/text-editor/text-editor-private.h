@@ -5,6 +5,7 @@
 
 #include<gui/text-editor.h>
 #include<gui/utf8.h>
+#include<gui/lvgl-window.h>
 #include<lvgl.h>
 
 #define TEXT_EDITOR_TAB_COLUMNS 4U
@@ -56,8 +57,14 @@ extern gui_text_editor*editor_model(void);
 extern int editor_ui_init(const gui_text_editor_backend_ops*backend,void*opaque,unsigned output);
 /* Opens path, or names a new file there that the first save creates. */
 extern int editor_open_initial(const char*path);
+/* The menu's topmost LVGL display, used by tests while the menu is open. */
+extern lv_display_t*editor_menu_display(void);
+/* The prompt/confirm display, or NULL while the editor has no dialog. */
+extern lv_display_t*editor_dialog_display(void);
 /* Hides an input method still shown and releases the document. */
 extern void editor_ui_destroy(void);
+/* The editor window, used by tests while a menu dialog is open. */
+extern aux_lv_window*editor_window(void);
 /* An aux_lv_app_build_fn and aux_lv_app_event_fn for the window. */
 extern void editor_build(lv_obj_t*screen,void*opaque);
 extern int editor_event(const struct window_event*event,void*opaque);
