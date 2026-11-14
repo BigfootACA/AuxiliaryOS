@@ -2,12 +2,12 @@
 
 #include"memory-views.h"
 
-int efi_domain_map_views(efi_domain*domain,mm_pinned_region*memory,uint32_t prot){
+int efi_domain_map_views(efi_domain*domain,mm_pinned_region*memory,uint32_t prot,uint32_t maximum){
 	uintn_t address=mm_pinned_phys(memory);
 	size_t size=mm_pinned_size(memory);
 	const mm_pinned_view views[]={
 		{.mm=domain->mm,.address=address,.size=size,.memory=memory,.prot=prot},
-		{.mm=domain->physical_mm,.address=address,.size=size,.memory=memory,.prot=prot},
+		{.mm=domain->physical_mm,.address=address,.size=size,.memory=memory,.prot=maximum},
 	};
 	return mm_pinned_views_apply(views,ARRAY_SIZE(views),MM_PINNED_VIEWS_MAP);
 }

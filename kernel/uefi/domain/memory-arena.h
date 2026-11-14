@@ -35,7 +35,10 @@ extern void efi_arena_extra(efi_domain*domain,efi_memory_arena*arena,efi_arena_v
 extern efi_page_record*efi_arena_record(const efi_arena_view*view,size_t index);
 extern bool efi_arena_find_locked(efi_domain*domain,uintn_t address,efi_arena_view*view);
 extern bool efi_arena_free_range(const efi_arena_view*view,size_t first,size_t pages);
-extern efi_status efi_arena_grow_locked(efi_domain*domain,efi_allocate_type allocation,size_t pages,uintn_t address,efi_arena_view*view);
+extern efi_status efi_arena_grow_locked(
+	efi_domain*domain,efi_allocate_type allocation,size_t pages,uintn_t address,
+	uint32_t prot,uint32_t maximum,efi_arena_view*view
+);
 extern void efi_arenas_discard_empty_locked(efi_domain*domain);
 extern int efi_arenas_revoke_locked(efi_domain*domain);
 extern void efi_arenas_clear(efi_domain*domain);

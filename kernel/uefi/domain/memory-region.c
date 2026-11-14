@@ -19,7 +19,7 @@ efi_status efi_domain_adopt_region(efi_domain*domain,mm_pinned_region*memory,efi
 	mutex_lock_uninterruptible(&domain->lock);
 	efi_status status=EFI_ABORTED;
 	if(domain->state==EFI_DOMAIN_LIVE){
-		int r=efi_domain_map_views(domain,region->memory,prot);
+		int r=efi_domain_map_views(domain,region->memory,prot,prot);
 		status=r?EFI_OUT_OF_RESOURCES:EFI_SUCCESS;
 		if(!r){
 			efi_inventory_lock();

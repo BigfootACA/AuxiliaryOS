@@ -33,7 +33,7 @@ efi_status efi_allocate_address_locked(efi_domain*domain,efi_memory_type type,si
 		efi_arena_view view;
 		if(!efi_arena_find_locked(domain,cursor,&view)){
 			uintn_t next=next_arena(domain,cursor,end);
-			status=efi_arena_grow_locked(domain,allocate_address,(next-cursor)/PAGE_SIZE,cursor,&view);
+			status=efi_arena_grow_locked(domain,allocate_address,(next-cursor)/PAGE_SIZE,cursor,prot,VM_READ|VM_WRITE|VM_EXEC,&view);
 			if(status!=EFI_SUCCESS)break;
 		}
 		uintn_t base=mm_pinned_phys(view.memory),next=MIN(end,base+view.pages*PAGE_SIZE);

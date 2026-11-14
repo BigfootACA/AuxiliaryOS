@@ -78,7 +78,8 @@ efi_status efi_allocate_locked(
 		first=choose_free(&view,allocation,pages,*address);
 	}
 	if(first==SIZE_MAX){
-		efi_status status=efi_arena_grow_locked(domain,allocation,pages,*address,&view);
+		uint32_t maximum=source==EFI_ALLOCATION_OWNED?prot:EFI_PRIVATE_RAM_ACCESS;
+		efi_status status=efi_arena_grow_locked(domain,allocation,pages,*address,prot,maximum,&view);
 		if(status!=EFI_SUCCESS)return status;
 		first=choose_free(&view,allocation,pages,*address);
 		if(first==SIZE_MAX){

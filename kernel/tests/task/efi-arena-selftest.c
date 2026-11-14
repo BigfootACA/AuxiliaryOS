@@ -6,6 +6,7 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/mm/memory.h>
 #include<kernel/mm/inventory.h>
+#include<kernel/mm/notifier.h>
 
 #define ARENA_TEST_PAGES 4099U
 
@@ -15,6 +16,55 @@ static bool check(bool success,const char*description){
 	if(success)passed++;
 	else failed++,log_error("FAIL: %s",description);
 	return success;
+}
+
+typedef struct arena_observer{
+	unsigned protects;
+	uint32_t populated;
+}arena_observer;
+
+static int observe_start(mm_notifier*subscription,const mm_invalidation*range){
+	arena_observer*observer=subscription->private;
+	if(range->event==MM_INVALIDATE_PROTECT)observer->protects++;
+	return 0;
+}
+
+static void observe_end(mm_notifier*subscription,const mm_invalidation*range){
+	if(range->event!=MM_INVALIDATE_POPULATE)return;
+	arena_observer*observer=subscription->private;
+	vm_area*area=mm_find_area_locked(subscription->mm,range->start);
+	if(area)observer->populated=area->prot;
+}
+
+static const mm_notifier_ops arena_observer_ops={.start=observe_start,.end=observe_end};
+
+static void initial_permissions(efi_memory_type type,bool owned){
+	efi_domain*domain=efi_domain_create(6,EFI_EXECUTION_EL0);
+	if(!check(domain!=NULL,"create a fresh arena permission fixture"))return;
+	arena_observer execution={0},physical={0};
+	mm_notifier first={.ops=&arena_observer_ops,.private=&execution,.start=VIRT_USER_START,.end=VIRT_USER_END};
+	mm_notifier second={.ops=&arena_observer_ops,.private=&physical,.start=VIRT_USER_START,.end=VIRT_USER_END};
+	if(!check(!mm_notifier_register(domain->mm,&first)&&!mm_notifier_register(domain->physical_mm,&second),
+		"observe first publication in both actual Runtime views"))goto done;
+	uintn_t address=0;
+	uint32_t prot=VM_READ|VM_WRITE|(type==efi_loader_code?VM_EXEC:0);
+	efi_status status=owned?efi_domain_allocate_owned(domain,type,ARENA_TEST_PAGES,prot,&address):
+		efi_domain_allocate_pages(domain,allocate_any_pages,type,ARENA_TEST_PAGES,&address);
+	if(!check(status==EFI_SUCCESS,
+		"grow an arena with independently observed publication"))goto done;
+	check(execution.populated==prot,"new arena has requested execution rights at first publication");
+	check(physical.populated==(owned?prot:VM_READ|VM_WRITE|VM_EXEC),"physical view retains its independent maximum permissions");
+	check(!execution.protects&&!physical.protects,"fresh arena allocation needs no permission invalidation after publication");
+	uint64_t value=UINT64_MAX;
+	check(!mm_copy_from_user(domain->mm,&value,address,sizeof(value))&&!value,
+		"the first published page is already scrubbed");
+	status=owned?efi_domain_free_owned(domain,address,ARENA_TEST_PAGES):efi_domain_free_pages(domain,address,ARENA_TEST_PAGES);
+	check(status==EFI_SUCCESS,"release the observed fresh arena");
+done:
+	mm_notifier_unregister(&second);
+	mm_notifier_unregister(&first);
+	(void)efi_domain_destroy(domain);
+	efi_domain_unref(domain);
 }
 
 static void large_allocations(efi_domain*domain,efi_domain*foreign){
@@ -142,6 +192,9 @@ done:
 
 static int arena_selftest(void){
 	passed=failed=0;
+	initial_permissions(efi_loader_data,false);
+	initial_permissions(efi_loader_data,true);
+	initial_permissions(efi_loader_code,false);
 	efi_domain*domain=efi_domain_create(6,EFI_EXECUTION_EL0),*foreign=efi_domain_create(6,EFI_EXECUTION_EL0);
 	if(check(domain&&foreign,"create separate arena lifecycle fixtures")){
 		large_allocations(domain,foreign);

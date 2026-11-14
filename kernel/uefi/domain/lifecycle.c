@@ -109,7 +109,8 @@ static efi_domain*create_domain(unsigned reserve_order,efi_execution_level execu
 	if(!domain->physical_mm)goto fail;
 	if(handoff!=EFI_HANDOFF_VM)domain->memory=mm_pinned_alloc(reserve_order);
 	if(!domain->memory)goto fail;
-	if(efi_domain_map_views(domain,domain->memory,EFI_PRIVATE_RAM_ACCESS))goto fail;
+	if(efi_domain_map_views(domain,domain->memory,
+		EFI_PRIVATE_RAM_ACCESS,EFI_PRIVATE_RAM_ACCESS))goto fail;
 	efi_inventory_add(domain);
 	spinlock_lock(&registry_lock);
 	domain->id=is_default?1:next_id++;

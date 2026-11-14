@@ -61,7 +61,10 @@ static void destroy_arena(efi_memory_arena*arena){
 	mm_slab_free(arena);
 }
 
-efi_status efi_arena_grow_locked(efi_domain*domain,efi_allocate_type allocation,size_t pages,uintn_t address,efi_arena_view*view){
+efi_status efi_arena_grow_locked(
+	efi_domain*domain,efi_allocate_type allocation,size_t pages,uintn_t address,
+	uint32_t prot,uint32_t maximum,efi_arena_view*view
+){
 	if(domain->handoff==EFI_HANDOFF_VM)return allocation==allocate_address?EFI_NOT_FOUND:EFI_OUT_OF_RESOURCES;
 	if(!pages||pages>SIZE_MAX/PAGE_SIZE)return EFI_OUT_OF_RESOURCES;
 	mm_page_range_request request={
@@ -111,7 +114,9 @@ efi_status efi_arena_grow_locked(efi_domain*domain,efi_allocate_type allocation,
 		arena->chunks[i]=page_to_virt(record_page);
 		memzero(arena->chunks[i],PAGE_SIZE);
 	}
-	if(efi_domain_map_views(domain,memory,EFI_PRIVATE_RAM_ACCESS))goto fail;
+	/* Spare conventional pages keep their original access until allocated. */
+	if(arena->pages!=pages)prot=maximum=EFI_PRIVATE_RAM_ACCESS;
+	if(efi_domain_map_views(domain,memory,prot,maximum))goto fail;
 	efi_inventory_lock();
 	list*l=list_first(domain->arenas);
 	uintn_t physical=mm_pinned_phys(arena->memory);
