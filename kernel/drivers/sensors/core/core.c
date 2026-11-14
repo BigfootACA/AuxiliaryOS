@@ -27,6 +27,7 @@ typedef struct sensor_core{
 	bool unregistering;
 	unsigned int users;
 	unsigned int calls;
+	struct sensor_scale scales[];
 }sensor_core;
 
 static spinlock sensor_lock=spinlock_initiator;
@@ -80,9 +81,11 @@ int sensor_device_register(struct sensor_device*sensor){
 
 	if(!sensor_valid(sensor))
 		return EINVAL;
-	core=zalloc(sizeof(*core));
+	core=zalloc(sizeof(*core)+sensor->nchannels*sizeof(*core->scales));
 	if(!core)
 		return ENOMEM;
+	for(unsigned int i=0;i<sensor->nchannels;i++)
+		core->scales[i]=sensor->channels[i].scale;
 	core->users=1;
 	spinlock_lock(&sensor_lock);
 	for(it=sensor_devices;it;it=((sensor_core*)it->core)->next)
@@ -118,8 +121,21 @@ void sensor_device_unregister(struct sensor_device*sensor){
 	spinlock_unlock(&sensor_lock);
 	while(__atomic_load_n(&core->calls,__ATOMIC_ACQUIRE))
 		task_msleep(1);
+	spinlock_lock(&sensor_lock);
 	sensor->core=NULL;
+	spinlock_unlock(&sensor_lock);
 	sensor_core_put(core);
+}
+
+void sensor_scale_changed(struct sensor_device*sensor,unsigned int channel,struct sensor_scale scale){
+	sensor_core*core;
+
+	if(!sensor||!scale.num||!scale.den)return;
+	spinlock_lock(&sensor_lock);
+	core=sensor->core;
+	if(core&&core->registered&&!core->unregistering&&channel<sensor->nchannels)
+		core->scales[channel]=scale;
+	spinlock_unlock(&sensor_lock);
 }
 
 static sensor_core*sensor_find(
@@ -221,7 +237,7 @@ static struct sensor_channel*sensor_acquire_args(struct device*consumer,const of
 	provider=device_find_by_node(of_node_get_fdt(&node),node.node);
 	if(!provider){
 		error=errno;
-		EPRET(error==EAGAIN?EPROBE_DEFER:error?error:EPROBE_DEFER);
+		EPRET(error==ENOENT||error==EAGAIN?EPROBE_DEFER:error?error:EPROBE_DEFER);
 	}
 	return sensor_acquire(consumer,provider,args);
 }
@@ -344,9 +360,36 @@ static int64_t sensor_scale_sum(int64_t value, int64_t offset, int64_t num,
 	return (int64_t)magnitude;
 }
 
+int sensor_channel_get_info(struct sensor_channel*channel,enum sensor_type*type,uint32_t*flags){
+	sensor_core*core;
+	const struct sensor_channel_spec*spec;
+	int r=0;
+
+	if(!channel||!channel->sensor||!type||!flags)
+		return EINVAL;
+	core=channel->core;
+	spinlock_lock(&sensor_lock);
+	if(!core->registered||core->unregistering){
+		spinlock_unlock(&sensor_lock);
+		return ENODEV;
+	}
+	__atomic_fetch_add(&core->calls,1,__ATOMIC_ACQ_REL);
+	spinlock_unlock(&sensor_lock);
+	if(channel->index>=channel->sensor->nchannels)
+		r=EINVAL;
+	else{
+		spec=&channel->sensor->channels[channel->index];
+		*type=spec->type;
+		*flags=spec->flags;
+	}
+	__atomic_fetch_sub(&core->calls,1,__ATOMIC_ACQ_REL);
+	return r;
+}
+
 static int sensor_read_internal(struct sensor_channel*channel,int64_t*raw,int64_t*micro){
 	sensor_core*core;
 	const struct sensor_channel_spec*spec;
+	struct sensor_scale scale;
 	int64_t value=0;
 	int r;
 
@@ -358,19 +401,22 @@ static int sensor_read_internal(struct sensor_channel*channel,int64_t*raw,int64_
 		spinlock_unlock(&sensor_lock);
 		return ENODEV;
 	}
-	__atomic_fetch_add(&core->calls,1,__ATOMIC_ACQ_REL);
-	spinlock_unlock(&sensor_lock);
 	if(channel->index>=channel->sensor->nchannels){
-		__atomic_fetch_sub(&core->calls,1,__ATOMIC_ACQ_REL);
+		spinlock_unlock(&sensor_lock);
 		return EINVAL;
 	}
+	__atomic_fetch_add(&core->calls,1,__ATOMIC_ACQ_REL);
+	spinlock_unlock(&sensor_lock);
 	spec=&channel->sensor->channels[channel->index];
 	r=channel->sensor->ops->read(channel->sensor,channel->index,&value);
 	if(r)
 		goto done;
 	if (spec->flags & SENSOR_CH_PROCESSED) {
+		spinlock_lock(&sensor_lock);
+		scale=core->scales[channel->index];
+		spinlock_unlock(&sensor_lock);
 		int64_t rounded = sensor_scale_sum(
-			value, spec->offset, spec->scale.num, spec->scale.den);
+			value, spec->offset, scale.num, scale.den);
 		*raw = value;
 		*micro = rounded;
 	} else {

@@ -25,7 +25,7 @@
 #include<kernel/core/mfd.h>
 #include<kernel/core/irq.h>
 #include<kernel/soc/spmi.h>
-#include<kernel/sensors/adc.h>
+#include<kernel/sensors/sensor.h>
 #include<kernel/power/power_supply.h>
 
 #define SMB_CHARGER_STATUS_1       0x006U
@@ -111,8 +111,8 @@ typedef struct qcom_smb2{
 	device*dev;
 	spmi_device spmi;
 	uint16_t base;
-	adc_channel*usb_current;
-	adc_channel*usb_voltage;
+	struct sensor_channel*usb_current;
+	struct sensor_channel*usb_voltage;
 	power_supply*psy;
 	power_supply_battery_info*battery;
 	power_supply_desc desc;
@@ -229,14 +229,14 @@ static int smb2_set_current_limit(qcom_smb2*chip,unsigned value){
 	return smb2_update(chip,SMB_USBIN_CURRENT_LIMIT,UINT8_MAX,raw);
 }
 
-static int smb2_adc_value(qcom_smb2*chip,adc_channel*channel,int*value){
+static int smb2_adc_value(qcom_smb2*chip,struct sensor_channel*channel,int*value){
 	int status,r;
 	if((r=smb2_status(chip,&status))!=0)return r;
 	if(status!=POWER_SUPPLY_STATUS_CHARGING){
 		*value=0;
 		return 0;
 	}
-	if(channel)return adc_read_processed(channel,value);
+	if(channel)return sensor_channel_read_scaled(channel,-6,value);
 	return ENODEV;
 }
 
@@ -541,9 +541,9 @@ static int smb2_cleanup(qcom_smb2*chip){
 		if((r=power_supply_unregister(chip->psy))!=0)return r;
 		chip->psy=NULL;
 	}
-	if(chip->usb_current)adc_put(chip->usb_current);
+	if(chip->usb_current)sensor_channel_put(chip->usb_current);
 	chip->usb_current=NULL;
-	if(chip->usb_voltage)adc_put(chip->usb_voltage);
+	if(chip->usb_voltage)sensor_channel_put(chip->usb_voltage);
 	chip->usb_voltage=NULL;
 	return 0;
 }
@@ -599,9 +599,9 @@ static int smb2_probe(device*dev){
 	if(base>UINT16_MAX-SMB_STAT_CFG)return EINVAL;
 	chip->base=(uint16_t)base;
 	if((r=spmi_device_init_at(dev,&chip->spmi,chip->base))!=0)return r;
-	chip->usb_current=adc_get(dev,"usbin_i");
+	chip->usb_current=sensor_channel_get(dev,"usbin_i");
 	if(!chip->usb_current)return errno?:EPROBE_DEFER;
-	chip->usb_voltage=adc_get(dev,"usbin_v");
+	chip->usb_voltage=sensor_channel_get(dev,"usbin_v");
 	if(!chip->usb_voltage){
 		r=errno?:EPROBE_DEFER;
 		goto fail;

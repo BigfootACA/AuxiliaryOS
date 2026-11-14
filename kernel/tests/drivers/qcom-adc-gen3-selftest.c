@@ -424,13 +424,13 @@ static int gen3_test_probe(void){
 		gen3_test_irq_types[0]==IRQ_TYPE_EDGE_RISING&&
 		gen3_test_irq_types[1]==IRQ_TYPE_EDGE_RISING,
 		"program both gen3 SDAM interrupt triggers");
-	check(qcom_adc_remove(&dev)==0&&!adc->adc.registered&&
+	check(qcom_adc_remove(&dev)==0&&!adc->sensor.core&&
 		!adc->irq_sdam_registered[0]&&!adc->irq_sdam_registered[1],
 		"remove the gen3 provider after both SDAM registrations");
 	r=failed?EIO:0;
 out:
 	if(adc){
-		if(adc->adc.registered)(void)qcom_adc_remove(&dev);
+		if(adc->sensor.core)(void)qcom_adc_remove(&dev);
 		else if(adc->channel)free(adc->channel);
 		free(adc);
 	}

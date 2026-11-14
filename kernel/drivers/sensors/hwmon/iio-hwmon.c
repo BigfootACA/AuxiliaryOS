@@ -19,12 +19,12 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
-#include<kernel/sensors/adc.h>
+#include<kernel/sensors/sensor.h>
 #include<kernel/sensors/hwmon.h>
 
 typedef struct iio_hwmon{
 	device*dev;
-	adc_channel**channels;
+	struct sensor_channel**channels;
 	hwmon_channel_info*info;
 	char**labels;
 	char*name;
@@ -32,28 +32,29 @@ typedef struct iio_hwmon{
 	hwmon_device hwmon;
 }iio_hwmon;
 
-static hwmon_sensor_type iio_hwmon_type(adc_channel_type type){
+static int iio_hwmon_type(enum sensor_type type,hwmon_sensor_type*result){
 	switch(type){
-		case ADC_CHANNEL_VOLTAGE:return HWMON_SENSOR_VOLTAGE;
-		case ADC_CHANNEL_TEMPERATURE:return HWMON_SENSOR_TEMPERATURE;
-		case ADC_CHANNEL_CURRENT:return HWMON_SENSOR_CURRENT;
-		case ADC_CHANNEL_POWER:return HWMON_SENSOR_POWER;
-		case ADC_CHANNEL_HUMIDITY:return HWMON_SENSOR_HUMIDITY;
-		case ADC_CHANNEL_RESISTANCE:return HWMON_SENSOR_RESISTANCE;
-		default:return HWMON_SENSOR_VOLTAGE;
+		case SENSOR_TYPE_VOLTAGE:*result=HWMON_SENSOR_VOLTAGE;break;
+		case SENSOR_TYPE_TEMPERATURE:*result=HWMON_SENSOR_TEMPERATURE;break;
+		case SENSOR_TYPE_CURRENT:*result=HWMON_SENSOR_CURRENT;break;
+		case SENSOR_TYPE_POWER:*result=HWMON_SENSOR_POWER;break;
+		case SENSOR_TYPE_HUMIDITY:*result=HWMON_SENSOR_HUMIDITY;break;
+		case SENSOR_TYPE_RESISTANCE:*result=HWMON_SENSOR_RESISTANCE;break;
+		default:return EINVAL;
 	}
+	return 0;
 }
 
 static int iio_hwmon_read(hwmon_device*hwmon,unsigned channel,int64_t*value){
 	iio_hwmon*state=hwmon?hwmon->private:NULL;
-	adc_channel_type type;
-	int processed,r;
+	int r;
 	if(unlikely(!state||!value||channel>=state->count))return EINVAL;
-	if((r=adc_get_type(state->channels[channel],&type))!=0)return r;
-	if((r=adc_read_processed(state->channels[channel],&processed))!=0)return r;
-	/* The local ADC contract reports voltage in uV; hwmon reports mV. */
-	*value=type==ADC_CHANNEL_VOLTAGE||type==ADC_CHANNEL_CURRENT?
-		processed/1000:processed;
+	if((r=sensor_channel_read(state->channels[channel],value))!=0)return r;
+	switch(state->info[channel].type){
+		case HWMON_SENSOR_POWER:break;
+		case HWMON_SENSOR_RESISTANCE:*value/=1000000;break;
+		default:*value/=1000;break;
+	}
 	return 0;
 }
 
@@ -63,7 +64,7 @@ static void iio_hwmon_free(iio_hwmon*state){
 	if(!state)return;
 	for(size_t i=0;i<state->count;i++){
 		if(state->channels&&state->channels[i])
-			adc_put(state->channels[i]);
+			sensor_channel_put(state->channels[i]);
 		if(state->labels)free(state->labels[i]);
 	}
 	free(state->labels);
@@ -79,7 +80,8 @@ static void iio_hwmon_free(iio_hwmon*state){
 
 static int iio_hwmon_probe(device*dev){
 	iio_hwmon*state;
-	adc_channel_type adc_type;
+	enum sensor_type type;
+	uint32_t flags;
 	unsigned numbers[HWMON_SENSOR_MAX]={0};
 	int count,r;
 	if(unlikely(!dev||!(state=dev->data)))return EINVAL;
@@ -100,13 +102,14 @@ static int iio_hwmon_probe(device*dev){
 	}
 	for(size_t i=0;i<state->count;i++){
 		errno=0;
-		state->channels[i]=adc_get_index(dev,(unsigned)i);
+		state->channels[i]=sensor_channel_get_index(dev,(unsigned)i);
 		if(!state->channels[i]){
 			r=errno?:EPROBE_DEFER;
 			goto fail;
 		}
-		if((r=adc_get_type(state->channels[i],&adc_type))!=0)goto fail;
-		state->info[i].type=iio_hwmon_type(adc_type);
+		if((r=sensor_channel_get_info(state->channels[i],&type,&flags))!=0)goto fail;
+		if(!(flags&SENSOR_CH_PROCESSED)){r=EINVAL;goto fail;}
+		if((r=iio_hwmon_type(type,&state->info[i].type))!=0)goto fail;
 		state->info[i].number=++numbers[state->info[i].type];
 		state->labels[i]=of_read_string_index(
 			&dev->of,

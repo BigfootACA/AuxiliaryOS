@@ -9,7 +9,7 @@
 #include<kernel/core/irq.h>
 #include<kernel/core/log.h>
 #include<kernel/soc/spmi.h>
-#include<kernel/sensors/adc.h>
+#include<kernel/sensors/sensor.h>
 #include<kernel/power/power_supply.h>
 #include<kernel/power/regulator.h>
 #include<kernel/tests/selftest.h>
@@ -17,7 +17,7 @@
 typedef struct smb2_fixture{
 	device dev,bus,adcdev,secondary,pdphy;
 	spmi_controller spmi;
-	adc_device adc;
+	struct sensor_device adc;
 	irq_chip irqchip;
 	irq_domain*domain;
 	power_supply*parallel;
@@ -48,9 +48,10 @@ static int smb2_test_write(spmi_controller*c,uint8_t op,uint8_t sid,uint16_t add
 	return 0;
 }
 
-static int smb2_test_adc(adc_device*adc,unsigned channel,uint32_t*value){
-	(void)adc;(void)channel;
-	*value=0;
+static int smb2_test_adc(struct sensor_device*adc,unsigned channel,int64_t*value){
+	(void)adc;
+	if(channel>1)return EINVAL;
+	*value=channel?5000000:1200000;
 	return 0;
 }
 
@@ -152,7 +153,11 @@ static int smb2_test_set(power_supply*psy,enum power_supply_property prop,int va
 
 static int smb2_parallel_case(unsigned mode){
 	static const spmi_controller_ops spmi_ops={.read=smb2_test_read,.write=smb2_test_write};
-	static const adc_ops adc_ops={.read_raw=smb2_test_adc};
+	static const struct sensor_ops adc_ops={.read=smb2_test_adc};
+	static const struct sensor_channel_spec adc_channels[]={
+		{.type=SENSOR_TYPE_CURRENT,.flags=SENSOR_CH_PROCESSED,.scale={1,1}},
+		{.type=SENSOR_TYPE_VOLTAGE,.index=1,.flags=SENSOR_CH_PROCESSED,.scale={1,1}},
+	};
 	static const irq_domain_ops irq_ops={.translate=smb2_test_translate};
 	static const driver adc_driver={.id="smb2-test-adc",.name="Charger test ADC",.type=DRIVER_GENERIC};
 	static const enum power_supply_property props[]={POWER_SUPPLY_PROP_INPUT_SUSPEND,
@@ -189,8 +194,9 @@ static int smb2_parallel_case(unsigned mode){
 	strcpy(f->adcdev.id,"smb2-test-adc");
 	if((r=device_register(drv_system,&f->adcdev))!=0)goto out;
 	provider=true;
-	f->adc=(adc_device){.name="smb2-test",.dev=&f->adcdev,.ops=&adc_ops,.channels=2,.resolution=12};
-	if((r=adc_device_register(&f->adc))!=0)goto out;
+	f->adc=(struct sensor_device){.name="smb2-test",.dev=&f->adcdev,.ops=&adc_ops,
+		.channels=adc_channels,.nchannels=ARRAY_SIZE(adc_channels),.class=SENSOR_CLASS_POWER};
+	if((r=sensor_device_register(&f->adc))!=0)goto out;
 	f->irqchip.name="smb2-test";
 	f->irqchip.set_type=smb2_test_irq_type;
 	f->domain=irq_domain_create("smb2-test",f->tree,fdt_path_offset(f->tree,"/intc"),5,&f->irqchip,&irq_ops,f,NULL,0);
@@ -232,6 +238,11 @@ static int smb2_parallel_case(unsigned mode){
 	main=power_supply_find_by_name("smb2-charger");
 	check(main!=NULL);
 	if(!main)goto out;
+	{
+		union power_supply_propval reading;
+		check(!power_supply_get_property(main,POWER_SUPPLY_PROP_CURRENT_NOW,&reading)&&reading.intval==1200000);
+		check(!power_supply_get_property(main,POWER_SUPPLY_PROP_VOLTAGE_NOW,&reading)&&reading.intval==5000000);
+	}
 	check(!smb2_test_set(main,POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT,2000000)&&
 		f->regs[0x1061]==40&&f->parallel_ua==1000000&&f->parallel_on&&!f->bad_order);
 	check(f->parallel_uv==4200000);
@@ -263,7 +274,7 @@ out:
 	}
 	if(f->parallel)check(!power_supply_unregister(f->parallel));
 	if(f->domain){check(!irq_domain_dispose_mappings(f->domain));check(!irq_domain_remove(f->domain));}
-	if(f->adc.registered)check(!adc_device_unregister(&f->adc));
+	sensor_device_unregister(&f->adc);
 	if(provider)check(!device_unregister(&f->adcdev));
 	if(f->spmi.registered)check(!spmi_controller_unregister(&f->spmi));
 	free(f->dev.data);free(f);

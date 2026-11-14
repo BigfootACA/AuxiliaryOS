@@ -11,16 +11,18 @@
 #include<stdlib.h>
 #include<string.h>
 #include<libfdt.h>
-#include<kernel/core/driver.h>
-#include<kernel/core/fdt.h>
+#include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#include<kernel/core/mfd.h>
+#include<kernel/core/fdt.h>
 #include<kernel/core/log.h>
 #include<kernel/core/of.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/connections/i2c.h>
 #include<kernel/interaction/input/input.h>
 #include<kernel/power/regulator.h>
-#include<kernel/sensors/adc.h>
+#include<kernel/sensors/sensor.h>
 #include<kernel/task/sync.h>
 
 #define AXP20X_PWR_INPUT_STATUS 0x00U
@@ -116,11 +118,6 @@ typedef struct axp20x_rail_info{
 	unsigned range_count;
 }axp20x_rail_info;
 
-typedef struct axp20x_adc_channel{
-	uint8_t reg;
-	adc_channel_type type;
-}axp20x_adc_channel;
-
 typedef struct axp20x_data axp20x_data;
 
 typedef struct axp20x_rail{
@@ -131,19 +128,16 @@ typedef struct axp20x_rail{
 }axp20x_rail;
 
 #define AXP20X_MAX_RAILS 20U
-#define AXP20X_MAX_ADC_CHANNELS 10U
 
 struct axp20x_data{
 	i2c_client*client;
-	device dev;
+	i2c_device bus;
+	device*dev;
 	of_node node;
 	axp20x_variant variant;
 	mutex lock;
 	axp20x_rail rails[AXP20X_MAX_RAILS];
 	unsigned rail_count;
-	axp20x_adc_channel adc_channels[AXP20X_MAX_ADC_CHANNELS];
-	adc_device adc;
-	bool adc_registered;
 };
 
 extern int axp20x_read(axp20x_data*data,uint8_t reg,uint8_t*value);
@@ -152,7 +146,5 @@ extern int axp20x_update_bits(axp20x_data*data,uint8_t reg,uint8_t mask,uint8_t 
 extern const regulator_ops axp20x_regulator_ops;
 extern int axp20x_register_rails(axp20x_data*data);
 extern int axp20x_unregister_rails(axp20x_data*data);
-extern int axp20x_register_adc(axp20x_data*data);
-extern int axp20x_unregister_adc(axp20x_data*data);
 
 #endif

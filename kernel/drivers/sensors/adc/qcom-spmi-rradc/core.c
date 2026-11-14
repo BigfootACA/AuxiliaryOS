@@ -105,7 +105,7 @@ static uint16_t rradc_get_le16(const uint8_t*buffer){
 	return (uint16_t)(buffer[0]|((uint16_t)buffer[1]<<8));
 }
 
-static int rradc_convert(qcom_rradc*chip,rradc_channel_id id,uint16_t*value){
+static int rradc_convert(qcom_rradc*chip,rradc_channel_id id,uint16_t*value,unsigned*current_ua){
 	const rradc_channel*channel;
 	uint8_t buffer[6]={0};
 	bool ready;
@@ -148,6 +148,7 @@ static int rradc_convert(qcom_rradc*chip,rradc_channel_id id,uint16_t*value){
 			chip->batt_id_current_ua=5;
 		}
 	}else *value=rradc_get_le16(buffer);
+	*current_ua=chip->batt_id_current_ua;
 done:
 	mutex_unlock(&chip->lock);
 	return r;
@@ -194,15 +195,15 @@ static int rradc_result(int64_t result,int*value){
 	return 0;
 }
 
-static int rradc_process(qcom_rradc*chip,rradc_channel_id id,uint16_t code,int*value){
+static int rradc_process(qcom_rradc*chip,rradc_channel_id id,uint16_t code,unsigned current_ua,int*value){
 	int64_t result,uv,offset,slope;
 	int r;
 	switch(id){
 	case RR_ADC_BATT_ID:
-		if(!chip->batt_id_current_ua)return EIO;
+		if(!current_ua)return EIO;
 		/* Resistance is reported in ohms. */
 		result=(int64_t)code*RR_ADC_FS_VOLTAGE_MV*1000;
-		result/=RR_ADC_CHAN_MSB*chip->batt_id_current_ua;
+		result/=RR_ADC_CHAN_MSB*current_ua;
 		break;
 	case RR_ADC_BATT_THERM:
 	case RR_ADC_SKIN_TEMP:
@@ -242,53 +243,46 @@ static int rradc_process(qcom_rradc*chip,rradc_channel_id id,uint16_t code,int*v
 	return rradc_result(result,value);
 }
 
-static int rradc_read_raw(adc_device*adc,unsigned channel,uint32_t*value){
-	qcom_rradc*chip=adc?adc->private:NULL;
-	uint16_t code;
-	int r;
-	if(unlikely(!chip||!value||channel>=RR_ADC_CHAN_MAX))return EINVAL;
-	if((r=rradc_convert(chip,(rradc_channel_id)channel,&code))!=0)return r;
-	*value=code;
-	return 0;
-}
-
-static int rradc_read_processed(adc_device*adc,unsigned channel,int*value){
-	qcom_rradc*chip=adc?adc->private:NULL;
-	uint16_t code;
-	int r;
-	if(unlikely(!chip||!value||channel>=RR_ADC_CHAN_MAX))return EINVAL;
-	if((r=rradc_convert(chip,(rradc_channel_id)channel,&code))!=0)return r;
-	return rradc_process(chip,(rradc_channel_id)channel,code,value);
-}
-
-static int rradc_get_type(adc_device*adc,unsigned channel,adc_channel_type*type){
-	if(unlikely(!adc||!type||channel>=RR_ADC_CHAN_MAX))return EINVAL;
+int rradc_get_type(unsigned channel,enum sensor_type*type){
+	if(unlikely(!type||channel>=RR_ADC_CHAN_MAX))return EINVAL;
 	switch((rradc_channel_id)channel){
 	case RR_ADC_BATT_ID:
-		*type=ADC_CHANNEL_RESISTANCE;
+		*type=SENSOR_TYPE_RESISTANCE;
 		break;
 	case RR_ADC_BATT_THERM:
 	case RR_ADC_SKIN_TEMP:
 	case RR_ADC_DIE_TEMP:
 	case RR_ADC_CHG_TEMP:
-		*type=ADC_CHANNEL_TEMPERATURE;
+		*type=SENSOR_TYPE_TEMPERATURE;
 		break;
 	case RR_ADC_USBIN_I:
 	case RR_ADC_DCIN_I:
-		*type=ADC_CHANNEL_CURRENT;
+		*type=SENSOR_TYPE_CURRENT;
 		break;
 	case RR_ADC_USBIN_V:
 	case RR_ADC_DCIN_V:
 	case RR_ADC_GPIO:
-		*type=ADC_CHANNEL_VOLTAGE;
+		*type=SENSOR_TYPE_VOLTAGE;
 		break;
 	default:return EINVAL;
 	}
 	return 0;
 }
 
-const adc_ops rradc_ops={
-	.read_raw=rradc_read_raw,
-	.read_processed=rradc_read_processed,
-	.get_type=rradc_get_type,
-};
+static int rradc_sensor_read(struct sensor_device*sensor,unsigned int channel,int64_t*value){
+	qcom_rradc*chip=sensor?sensor->private:NULL;
+	uint16_t code;
+	unsigned current_ua;
+	int result,r;
+	if(!chip||!value||channel>=RR_ADC_CHAN_MAX)return EINVAL;
+	if((r=rradc_convert(chip,(rradc_channel_id)channel,&code,&current_ua))!=0)return r;
+	if((r=rradc_process(chip,(rradc_channel_id)channel,code,current_ua,&result))!=0)return r;
+	if(chip->sensor_channels[channel].type==SENSOR_TYPE_TEMPERATURE)
+		*value=(int64_t)result*1000;
+	else if(chip->sensor_channels[channel].type==SENSOR_TYPE_RESISTANCE)
+		*value=(int64_t)result*1000000;
+	else *value=result;
+	return 0;
+}
+
+const struct sensor_ops rradc_sensor_ops={.read=rradc_sensor_read};

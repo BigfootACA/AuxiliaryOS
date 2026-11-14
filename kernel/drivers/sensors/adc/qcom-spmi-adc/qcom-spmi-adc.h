@@ -26,7 +26,7 @@
 #include<kernel/core/driver.h>
 #include<kernel/core/irq.h>
 #include<kernel/soc/spmi.h>
-#include<kernel/sensors/adc.h>
+#include<kernel/sensors/sensor.h>
 #include<kernel/soc/qcom/pmic-adc.h>
 
 #define ADC5_USR_REVISION1              0x00U
@@ -162,6 +162,7 @@ typedef struct qcom_adc_channel{
 	uint16_t full_scale_cur;
 	uint16_t raw_max;
 	qcom_adc_scale scale;
+	const char*label;
 	bool tm;
 	bool tm_iio;
 }qcom_adc_channel;
@@ -187,7 +188,8 @@ typedef struct qcom_spmi_adc{
 	bool irq_registered;
 	bool irq_sdam_registered[ADC5_GEN3_MAX_SDAMS];
 	void*tm;
-	adc_device adc;
+	struct sensor_device sensor;
+	struct sensor_channel_spec*sensor_channels;
 }qcom_spmi_adc;
 
 extern const qcom_adc_prescale qcom_adc_prescales[QCOM_ADC_PRESCALE_COUNT];
@@ -196,7 +198,7 @@ extern const qcom_adc_variant adc7_variant;
 extern const qcom_adc_variant adc5_rev2_variant;
 extern const qcom_adc_variant adc5_gen3_variant;
 extern const qcom_adc_variant qpnp_vadc_hc_variant;
-extern const adc_ops qcom_adc_ops;
+extern int qcom_adc_get_type(qcom_spmi_adc*adc,unsigned channel,enum sensor_type*type);
 extern int qcom_adc_read_sdam(qcom_spmi_adc*adc,unsigned sdam,unsigned offset,void*data,size_t length);
 extern int qcom_adc_write_sdam(qcom_spmi_adc*adc,unsigned sdam,unsigned offset,const void*data,size_t length);
 extern int qcom_adc_read(qcom_spmi_adc*adc,unsigned offset,void*data,size_t length);

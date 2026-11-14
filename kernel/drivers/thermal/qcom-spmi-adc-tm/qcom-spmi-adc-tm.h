@@ -19,7 +19,7 @@
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
 #include<kernel/soc/spmi.h>
-#include<kernel/sensors/adc.h>
+#include<kernel/sensors/sensor.h>
 #include<kernel/sensors/thermal.h>
 
 #define QCOM_ADC_TM_NUM_CHANNELS 8U
@@ -53,7 +53,7 @@ typedef struct qcom_adc_tm_channel{
 	bool measurement_enabled;
 	bool low_threshold_enabled;
 	device consumer;
-	adc_channel*adc;
+	struct sensor_channel*adc;
 }qcom_adc_tm_channel;
 
 struct qcom_spmi_adc_tm{

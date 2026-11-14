@@ -17,7 +17,7 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
-#include<kernel/sensors/adc.h>
+#include<kernel/sensors/sensor.h>
 #include<kernel/interaction/input/input.h>
 
 #define ADC_KEYS_DEFAULT_POLL_MS 100U
@@ -31,7 +31,7 @@ typedef struct adc_key{
 
 typedef struct adc_keys{
 	device*dev;
-	adc_channel*channel;
+	struct sensor_channel*channel;
 	adc_key*map;
 	unsigned count;
 	uint32_t keyup_uv;
@@ -50,9 +50,11 @@ static uint64_t adc_keys_difference(uint32_t a,uint32_t b){
 
 static uint32_t adc_keys_sample(adc_keys*keys){
 	uint64_t closest=UINT64_MAX,diff;
+	int64_t sample;
 	uint32_t value,key=0;
 	unsigned i;
-	if(adc_read_uv(keys->channel,&value)!=0)return 0;
+	if(sensor_channel_read(keys->channel,&sample)!=0||sample<0||sample>UINT32_MAX)return 0;
+	value=(uint32_t)sample;
 	for(i=0;i<keys->count;i++){
 		diff=adc_keys_difference(keys->map[i].threshold_uv,value);
 		if(diff<closest){
@@ -151,7 +153,7 @@ static int adc_keys_probe(device*dev){
 	keys->count=(unsigned)count;
 	if(unlikely(!(keys->map=zalloc(sizeof(*keys->map)*keys->count))))return ENOMEM;
 	if((r=adc_keys_load_map(keys,tree))!=0)goto fail;
-	keys->channel=adc_get(dev,"buttons");
+	keys->channel=sensor_channel_get(dev,"buttons");
 	if(!keys->channel){
 		r=errno?:EPROBE_DEFER;
 		goto fail;
@@ -211,7 +213,7 @@ fail_input:
 	(void)input_unregister_device(&keys->input);
 	keys->input_registered=false;
 fail:
-	adc_put(keys->channel);
+	sensor_channel_put(keys->channel);
 	keys->channel=NULL;
 	free(keys->map);
 	keys->map=NULL;
@@ -227,7 +229,7 @@ static int adc_keys_remove(device*dev){
 		if((r=input_unregister_device(&keys->input))!=0)return r;
 		keys->input_registered=false;
 	}
-	adc_put(keys->channel);
+	sensor_channel_put(keys->channel);
 	keys->channel=NULL;
 	free(keys->map);
 	keys->map=NULL;

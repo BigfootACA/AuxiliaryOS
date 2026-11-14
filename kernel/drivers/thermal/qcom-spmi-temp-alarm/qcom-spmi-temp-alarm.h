@@ -16,7 +16,7 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
-#include<kernel/sensors/adc.h>
+#include<kernel/sensors/sensor.h>
 #include<kernel/sensors/thermal.h>
 #include<kernel/soc/spmi.h>
 
@@ -44,7 +44,7 @@ typedef struct qpnp_tm_chip{
 	unsigned stage;
 	unsigned irq;
 	unsigned absent_reports;
-	adc_channel*adc;
+	struct sensor_channel*adc;
 	thermal_device thermal;
 	spinlock lock;
 	bool initialized;

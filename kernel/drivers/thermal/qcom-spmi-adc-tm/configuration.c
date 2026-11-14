@@ -110,7 +110,7 @@ static int qcom_adc_tm_parse_downstream_channel(
 	if(!calibration||len<=0||!memchr(calibration,0,(size_t)len))return EINVAL;
 	if(!strcmp(calibration,"ratiometric"))channel->calibration=1;
 	else if(strcmp(calibration,"absolute"))return EINVAL;
-	channel->adc=adc_get_phandle(&channel->consumer,"qcom,adc_tm-vadc",channel->adc_channel);
+	channel->adc=sensor_channel_get_prop(&channel->consumer,"qcom,adc_tm-vadc",channel->adc_channel);
 	if(!channel->adc)return errno?:EPROBE_DEFER;
 	return 0;
 }
@@ -160,7 +160,7 @@ static int qcom_adc_tm_parse_channel(qcom_spmi_adc_tm*tm,fdt tree,int node,qcom_
 			channel->average=(uint8_t)__builtin_ctz(value);
 		}
 	}
-	channel->adc=adc_get_index(&channel->consumer,0);
+	channel->adc=sensor_channel_get_index(&channel->consumer,0);
 	if(!channel->adc)return errno?:EPROBE_DEFER;
 	return 0;
 }

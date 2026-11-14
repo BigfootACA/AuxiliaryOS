@@ -102,7 +102,7 @@ int qpnp_tm_get_temp(thermal_device*thermal,unsigned channel,int*temperature){
 	}
 	if(chip->adc){
 		int value;
-		if((r=adc_read_processed(chip->adc,&value))!=0)return r;
+		if((r=sensor_channel_read_scaled(chip->adc,-3,&value))!=0)return r;
 		chip->temperature=value;
 		*temperature=value;
 		return 0;
@@ -139,7 +139,7 @@ int qpnp_tm_cleanup(qpnp_tm_chip*chip){
 		chip->irq_registered=false;
 	}
 	chip->initialized=false;
-	if(chip->adc)adc_put(chip->adc);
+	if(chip->adc)sensor_channel_put(chip->adc);
 	chip->adc=NULL;
 	return r;
 }

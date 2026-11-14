@@ -12,7 +12,7 @@
 #include<kernel/core/irq.h>
 #include<kernel/core/log.h>
 #include<kernel/core/driver.h>
-#include<kernel/sensors/adc.h>
+#include<kernel/sensors/sensor.h>
 #include<kernel/sensors/thermal.h>
 #include<kernel/soc/spmi.h>
 #include<kernel/tests/selftest.h>
@@ -58,7 +58,7 @@ static qcom_pmic_fixture*fixture;
 static irq_domain*root;
 static irq_chip temp_test_chip={.name="temp-test-intc"};
 static temp_adc_sim adc_sim;
-static adc_device adc;
+static struct sensor_device adc;
 static device*adc_dev;
 static unsigned passed,failed;
 
@@ -331,26 +331,20 @@ static int trip_write(qpnp_tm_chip*chip,unsigned channel,int value){
 	return qpnp_tm_ops.set_high_trip(&thermal,channel,value);
 }
 
-static int sim_read_raw(adc_device*dev,unsigned channel,uint32_t*value){
-	(void)dev;
-	(void)channel;
-	if(!value)return EINVAL;
-	*value=0x8000;
-	return 0;
-}
-
-static int sim_read_processed(adc_device*dev,unsigned channel,int*value){
+static int sim_read_processed(struct sensor_device*dev,unsigned channel,int64_t*value){
 	temp_adc_sim*sim=dev?dev->private:NULL;
 	if(!sim||!value)return EINVAL;
 	sim->calls++,sim->channel=channel;
 	if(sim->error)return sim->error;
-	*value=sim->temperature;
+	*value=(int64_t)sim->temperature*1000;
 	return 0;
 }
 
-static const adc_ops sim_adc_ops={
-	.read_raw=sim_read_raw,
-	.read_processed=sim_read_processed,
+static const struct sensor_ops sim_adc_ops={.read=sim_read_processed};
+
+static const struct sensor_channel_spec sim_adc_channels[]={
+	{.type=SENSOR_TYPE_TEMPERATURE,.flags=SENSOR_CH_PROCESSED,.scale={1,1}},
+	{.type=SENSOR_TYPE_TEMPERATURE,.index=1,.flags=SENSOR_CH_PROCESSED,.scale={1,1}},
 };
 
 static driver adc_test_driver={
@@ -366,15 +360,16 @@ static int adc_provider_start(void){
 	snprintf(adc_dev->id,sizeof(adc_dev->id),"temp-alarm-adc-dev");
 	if(device_register(drv_system,adc_dev)!=0)return EIO;
 	adc_dev->status=DEVICE_STARTED;
-	adc=(adc_device){
+	adc=(struct sensor_device){
 		.name="temp-alarm-adc",.dev=adc_dev,.ops=&sim_adc_ops,
-		.private=&adc_sim,.channels=2,.resolution=16,.reference_uv=1800000,
+		.private=&adc_sim,.channels=sim_adc_channels,.nchannels=ARRAY_SIZE(sim_adc_channels),
+		.class=SENSOR_CLASS_THERMAL,
 	};
-	return adc_device_register(&adc);
+	return sensor_device_register(&adc);
 }
 
 static void adc_provider_stop(void){
-	(void)adc_device_unregister(&adc);
+	sensor_device_unregister(&adc);
 	if(!adc_dev)return;
 	(void)device_unregister(adc_dev);
 	free(adc_dev->data);

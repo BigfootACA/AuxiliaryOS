@@ -262,7 +262,7 @@ static int axp20x_register_rail_set(axp20x_data*data,const axp20x_rail_info*info
 			.fixed_uV=info->fixed_uV,
 		};
 		memzero(&config,sizeof(config));
-		config.dev=&data->dev;
+		config.dev=data->dev;
 		config.of_node=&node;
 		config.supply_of_node=&data->node;
 		config.driver_data=rail;
@@ -296,85 +296,5 @@ int axp20x_unregister_rails(axp20x_data*data){
 	if(data->rail_count&&(r=regulator_bulk_unregister(rdevs,data->rail_count))!=0)return r;
 	for(unsigned i=0;i<data->rail_count;i++)data->rails[i].rdev=NULL;
 	data->rail_count=0;
-	return 0;
-}
-
-static int axp20x_adc_read_raw(adc_device*adc,unsigned channel,uint32_t*value){
-	axp20x_data*data=adc?adc->private:NULL;
-	uint8_t high,low;
-	int r;
-	if(unlikely(!data||!value||channel>=adc->channels))return EINVAL;
-	if((r=axp20x_read(data,data->adc_channels[channel].reg,&high))!=0)return r;
-	if((r=axp20x_read(data,(uint8_t)(data->adc_channels[channel].reg+1U),&low))!=0)return r;
-	*value=((uint32_t)high<<4)|(low>>4);
-	return 0;
-}
-
-static int axp20x_adc_get_type(adc_device*adc,unsigned channel,adc_channel_type*type){
-	if(unlikely(!adc||!type||channel>=adc->channels))return EINVAL;
-	*type=((axp20x_data*)adc->private)->adc_channels[channel].type;
-	return 0;
-}
-
-static const adc_ops axp20x_adc_ops={
-	.read_raw=axp20x_adc_read_raw,
-	.get_type=axp20x_adc_get_type,
-};
-
-static void axp20x_set_adc_channel(axp20x_data*data,unsigned index,uint8_t reg,adc_channel_type type){
-	data->adc_channels[index]=(axp20x_adc_channel){.reg=reg,.type=type};
-}
-
-int axp20x_register_adc(axp20x_data*data){
-	unsigned count=0;
-	int r;
-	if(unlikely(!data))return EINVAL;
-	if(data->variant==AXP20X_VARIANT_209){
-		axp20x_set_adc_channel(data,count++,AXP20X_ACIN_V_ADC_H,ADC_CHANNEL_VOLTAGE);
-		axp20x_set_adc_channel(data,count++,AXP20X_VBUS_V_ADC_H,ADC_CHANNEL_VOLTAGE);
-		axp20x_set_adc_channel(data,count++,AXP20X_TEMP_ADC_H,ADC_CHANNEL_TEMPERATURE);
-		axp20x_set_adc_channel(data,count++,AXP20X_TS_ADC_H,ADC_CHANNEL_VOLTAGE);
-		axp20x_set_adc_channel(data,count++,AXP20X_GPIO0_V_ADC_H,ADC_CHANNEL_VOLTAGE);
-		axp20x_set_adc_channel(data,count++,AXP20X_GPIO1_V_ADC_H,ADC_CHANNEL_VOLTAGE);
-		axp20x_set_adc_channel(data,count++,AXP20X_IPSOUT_V_HIGH_H,ADC_CHANNEL_VOLTAGE);
-		axp20x_set_adc_channel(data,count++,AXP20X_BATT_V_H,ADC_CHANNEL_VOLTAGE);
-		axp20x_set_adc_channel(data,count++,AXP20X_BATT_CHRG_I_H,ADC_CHANNEL_CURRENT);
-		axp20x_set_adc_channel(data,count++,AXP20X_BATT_DISCHRG_I_H,ADC_CHANNEL_CURRENT);
-		if((r=axp20x_write(data,AXP20X_ADC_ENABLE_1,0xffU))!=0)return r;
-		if((r=axp20x_write(data,AXP20X_ADC_ENABLE_2,0x8cU))!=0)return r;
-	}else{
-		axp20x_set_adc_channel(data,count++,AXP20X_TEMP_ADC_H,ADC_CHANNEL_TEMPERATURE);
-		axp20x_set_adc_channel(data,count++,AXP20X_TS_ADC_H,ADC_CHANNEL_VOLTAGE);
-		axp20x_set_adc_channel(data,count++,AXP20X_BATT_V_H,ADC_CHANNEL_VOLTAGE);
-		axp20x_set_adc_channel(data,count++,AXP20X_BATT_CHRG_I_H,ADC_CHANNEL_CURRENT);
-		axp20x_set_adc_channel(data,count++,AXP20X_BATT_DISCHRG_I_H,ADC_CHANNEL_CURRENT);
-		if((r=axp20x_write(data,AXP20X_ADC_ENABLE_1,0xe1U))!=0)return r;
-	}
-	data->adc=(adc_device){
-		.name=data->dev.id,
-		.dev=&data->dev,
-		.ops=&axp20x_adc_ops,
-		.private=data,
-		.channels=count,
-		.resolution=12,
-	};
-	if((r=adc_device_register(&data->adc))!=0){
-		(void)axp20x_write(data,AXP20X_ADC_ENABLE_1,0);
-		if(data->variant==AXP20X_VARIANT_209)
-			(void)axp20x_write(data,AXP20X_ADC_ENABLE_2,0);
-		return r;
-	}
-	data->adc_registered=true;
-	return 0;
-}
-
-int axp20x_unregister_adc(axp20x_data*data){
-	int r;
-	if(!data||!data->adc_registered)return 0;
-	if((r=adc_device_unregister(&data->adc))!=0)return r;
-	(void)axp20x_write(data,AXP20X_ADC_ENABLE_1,0);
-	if(data->variant==AXP20X_VARIANT_209)
-		(void)axp20x_write(data,AXP20X_ADC_ENABLE_2,0);
-	data->adc_registered=false;
 	return 0;
 }

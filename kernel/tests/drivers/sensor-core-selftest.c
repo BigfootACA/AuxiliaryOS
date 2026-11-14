@@ -253,6 +253,7 @@ static void test_processed_rational_bounds(void)
 		sim.channels[0].offset = 1;
 		sim.channels[0].scale.num = 1;
 		sim.channels[0].scale.den = 2;
+		sensor_scale_changed(&sim.sensor,0,sim.channels[0].scale);
 		sim.raw[0] = INT64_MAX;
 		check(sensor_channel_read(channel, &micro) == 0 &&
 		      micro == INT64_MAX / 2 + 1,
@@ -260,24 +261,28 @@ static void test_processed_rational_bounds(void)
 		sim.channels[0].offset = 0;
 		sim.channels[0].scale.num = 3;
 		sim.channels[0].scale.den = 2;
+		sensor_scale_changed(&sim.sensor,0,sim.channels[0].scale);
 		sim.raw[0] = INT64_MAX / 2;
 		check(sensor_channel_read(channel, &micro) == 0 &&
 		      micro == 6917529027641081854LL,
 		      "product overflow is divided before final saturation");
 		sim.channels[0].scale.num = UINT32_MAX;
 		sim.channels[0].scale.den = UINT32_MAX;
+		sensor_scale_changed(&sim.sensor,0,sim.channels[0].scale);
 		sim.raw[0] = INT64_MAX / 3;
 		check(sensor_channel_read(channel, &micro) == 0 &&
 		      micro == INT64_MAX / 3,
 		      "wide product retains its quotient after division");
 		sim.channels[0].scale.num = INT64_MAX;
 		sim.channels[0].scale.den = UINT32_MAX;
+		sensor_scale_changed(&sim.sensor,0,sim.channels[0].scale);
 		sim.raw[0] = INT64_MAX;
 		check(sensor_channel_read(channel, &micro) == 0 &&
 		      micro == INT64_MAX,
 		      "division keeps an overflowing product in range");
 		sim.channels[0].scale.num = INT64_MAX;
 		sim.channels[0].scale.den = 1;
+		sensor_scale_changed(&sim.sensor,0,sim.channels[0].scale);
 		sim.raw[0] = INT64_MIN;
 		check(sensor_channel_read(channel, &micro) == 0 &&
 		      micro == INT64_MIN,
@@ -313,6 +318,9 @@ static void test_combined_raw_processed(void){
 	sim.raw[0]=5;
 	check(sensor_channel_read_raw(channel,&raw)==0&&raw==5,"combined channels retain the provider raw sample");
 	check(sensor_channel_read(channel,&micro)==0&&micro==4,"combined channels expose transformed micro-SI");
+	sensor_scale_changed(&sim.sensor,0,(struct sensor_scale){8,2});
+	check(sensor_channel_read(channel,&micro)==0&&micro==12,"updated scale applies to existing consumers");
+	sensor_scale_changed(&sim.sensor,0,(struct sensor_scale){3,2});
 	sim.raw[0]=INT64_MAX;
 	check(!sensor_channel_read(channel,&micro)&&micro==INT64_MAX,
 		"combined scaling saturates above INT64_MAX");
@@ -322,6 +330,7 @@ static void test_combined_raw_processed(void){
 	sim.channels[0].offset=INT64_MIN;
 	sim.channels[0].scale.num=INT64_MIN;
 	sim.channels[0].scale.den=1;
+	sensor_scale_changed(&sim.sensor,0,sim.channels[0].scale);
 	sim.raw[0]=INT64_MIN;
 	check(!sensor_channel_read(channel,&micro)&&micro==INT64_MAX,
 		"positive int128 overflow saturates toward INT64_MAX");
@@ -329,6 +338,7 @@ static void test_combined_raw_processed(void){
 	check(!sensor_channel_read(channel,&micro)&&micro==INT64_MAX,
 		"neighbor of int128 overflow saturates toward INT64_MAX");
 	sim.channels[0].scale.den=UINT32_MAX;
+	sensor_scale_changed(&sim.sensor,0,sim.channels[0].scale);
 	sim.raw[0]=INT64_MIN;
 	check(!sensor_channel_read(channel,&micro)&&micro==INT64_MAX,
 		"maximum unsigned denominator preserves positive overflow saturation");
@@ -368,6 +378,7 @@ static void test_combined_raw_processed(void){
 		sim.channels[0].offset=bounds[i].offset;
 		sim.channels[0].scale.num=bounds[i].numerator;
 		sim.channels[0].scale.den=bounds[i].denominator;
+		sensor_scale_changed(&sim.sensor,0,sim.channels[0].scale);
 		check(!sensor_channel_read(channel,&micro)&&micro==bounds[i].expected,
 			"portable conversion preserves wide sums products signs truncation and saturation");
 	}
@@ -780,14 +791,22 @@ static int sensor_core_selftest(void){
 	struct sensor_channel*channel;
 	device consumer={0};
 	int64_t raw,micro;
+	enum sensor_type type;
+	uint32_t flags;
 
 	passed=0;
 	failed=0;
-	if(sensor_sim_init(&sim,channels,2)||sensor_sim_dt_init(dt,&sim,false)||device_register(drv_system,sim.dev)){
+	if(sensor_sim_init(&sim,channels,2)||sensor_sim_dt_init(dt,&sim,false)){
 		check(false,"construct a sensor core fixture");
 		goto done;
 	}
 	consumer.of=dt->consumer;
+	check(!sensor_channel_get_index(&consumer,0)&&errno==EPROBE_DEFER,
+		"defer while the DT provider device is absent");
+	if(device_register(drv_system,sim.dev)){
+		check(false,"register a sensor fixture device");
+		goto done;
+	}
 	check(
 		dt->provider.node!=dt->consumer.node&&
 		fdt_path_offset(dt->tree,"/sensor-provider")==dt->provider.node&&
@@ -801,6 +820,7 @@ static int sensor_core_selftest(void){
 	sim.raw[1]=-750000;
 	channel=sensor_channel_get_index(&consumer,0);
 	check(channel,"acquire a sensor channel");
+	check(channel&&sensor_channel_get_info(channel,&type,&flags)==0&&type==SENSOR_TYPE_VOLTAGE&&flags==SENSOR_CH_RAW,"query channel type and flags");
 	check(channel&&sensor_channel_read(channel,&micro)==0&&micro==5,"RAW-only channels return untransformed samples");
 	check(channel&&sensor_channel_read_raw(channel,&raw)==0&&raw==5,"retain raw samples");
 	sim.raw[0]=INT64_MAX;
@@ -820,6 +840,7 @@ static int sensor_core_selftest(void){
 	check(channel,"retain a consumer across provider removal");
 	sensor_sim_unregister(&sim);
 	check(channel&&sensor_channel_read(channel,&micro)==ENODEV,"revoked consumer reads return ENODEV");
+	check(channel&&sensor_channel_get_info(channel,&type,&flags)==ENODEV,"revoked channel metadata returns ENODEV");
 	sensor_channel_put(channel);
 	check(!sensor_channel_get_index(&consumer,0)&&errno==EPROBE_DEFER,"revoked providers fail acquisition");
 	sensor_sim_destroy(&sim,dt);

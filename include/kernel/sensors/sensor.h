@@ -125,11 +125,13 @@ struct sensor_device{
 
 extern int sensor_device_register(struct sensor_device*sensor);
 extern void sensor_device_unregister(struct sensor_device*sensor);
+extern void sensor_scale_changed(struct sensor_device*sensor,unsigned int channel,struct sensor_scale scale);
 extern struct sensor_channel*sensor_channel_get(struct device*consumer,const char*name);
 extern struct sensor_channel*sensor_channel_get_index(struct device*consumer,unsigned int index);
 extern struct sensor_channel*sensor_channel_get_args(struct device*consumer,const of_phandle_args*args);
 extern struct sensor_channel*sensor_channel_get_prop(struct device*consumer,const char*property,unsigned int channel);
 extern void sensor_channel_put(struct sensor_channel*channel);
+extern int sensor_channel_get_info(struct sensor_channel*channel,enum sensor_type*type,uint32_t*flags);
 extern int sensor_channel_read(struct sensor_channel*channel,int64_t*micro);
 /* Combined channels return the raw sample here and transformed micro-SI from
  * read(); standalone raw channels expose the provider value from both. */

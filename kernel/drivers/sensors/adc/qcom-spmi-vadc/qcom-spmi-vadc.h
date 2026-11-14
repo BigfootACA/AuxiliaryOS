@@ -22,7 +22,7 @@
 #include<kernel/core/irq.h>
 #include<kernel/task/sync.h>
 #include<kernel/soc/spmi.h>
-#include<kernel/sensors/adc.h>
+#include<kernel/sensors/sensor.h>
 
 /* Channel numbers, from dt-bindings/iio/qcom,spmi-vadc.h. */
 #define VADC_USBIN                             0x00U
@@ -206,7 +206,7 @@ typedef struct qcom_vadc_linear_graph{
 typedef struct qcom_vadc_channel_info{
 	const char*name;
 	uint8_t prescale;
-	adc_channel_type type;
+	enum sensor_type type;
 	int16_t scale;
 }qcom_vadc_channel_info;
 
@@ -219,7 +219,7 @@ typedef struct qcom_vadc_channel{
 	uint8_t avg_samples;
 	int16_t scale;
 	qcom_vadc_calibration calibration;
-	adc_channel_type type;
+	enum sensor_type type;
 }qcom_vadc_channel;
 
 typedef struct qcom_spmi_vadc{
@@ -234,12 +234,12 @@ typedef struct qcom_spmi_vadc{
 	unsigned irq;
 	bool irq_registered;
 	bool poll_eoc;
-	adc_device adc;
+	struct sensor_device sensor;
+	struct sensor_channel_spec*sensor_channels;
 }qcom_spmi_vadc;
 
 extern const qcom_vadc_prescale qcom_vadc_prescales[VADC_PRESCALE_COUNT];
 extern const qcom_vadc_channel_info qcom_vadc_channels[VADC_CHAN_MAX+1U];
-extern const adc_ops qcom_vadc_ops;
 extern int qcom_vadc_read(qcom_spmi_vadc*adc,uint16_t offset,uint8_t*data);
 extern int qcom_vadc_write(qcom_spmi_vadc*adc,uint16_t offset,uint8_t data);
 extern int qcom_vadc_reset(qcom_spmi_vadc*adc);

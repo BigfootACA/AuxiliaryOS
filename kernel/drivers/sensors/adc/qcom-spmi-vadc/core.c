@@ -8,15 +8,15 @@ const qcom_vadc_prescale qcom_vadc_prescales[VADC_PRESCALE_COUNT]={
 };
 
 #define VADC_VOLT(_name,_pre) [VADC_##_name]={\
-	.name=#_name,.prescale=_pre,.type=ADC_CHANNEL_VOLTAGE,\
+	.name=#_name,.prescale=_pre,.type=SENSOR_TYPE_VOLTAGE,\
 	.scale=VADC_SCALE_DEFAULT,\
 }
 #define VADC_TEMP(_name,_pre,_scale) [VADC_##_name]={\
-	.name=#_name,.prescale=_pre,.type=ADC_CHANNEL_TEMPERATURE,\
+	.name=#_name,.prescale=_pre,.type=SENSOR_TYPE_TEMPERATURE,\
 	.scale=_scale,\
 }
 #define VADC_RAW(_name,_pre) [VADC_##_name]={\
-	.name=#_name,.prescale=_pre,.type=ADC_CHANNEL_VOLTAGE,\
+	.name=#_name,.prescale=_pre,.type=SENSOR_TYPE_ADC_RAW,\
 	.scale=VADC_SCALE_NONE,\
 }
 
@@ -389,41 +389,6 @@ int qcom_vadc_scale(const qcom_spmi_vadc*adc,const qcom_vadc_channel*channel,uin
 	}
 }
 
-static int qcom_vadc_read_raw(adc_device*core,unsigned channel,uint32_t*value){
-	qcom_spmi_vadc*adc=core?core->private:NULL;
-	qcom_vadc_channel*property;
-	uint16_t result;
-	int r;
-	if(unlikely(!adc||!value||!(property=qcom_vadc_find_channel(adc,channel))))return EINVAL;
-	if((r=qcom_vadc_convert(adc,property,&result))!=0)return r;
-	*value=result;
-	return 0;
-}
-
-static int qcom_vadc_read_processed(adc_device*core,unsigned channel,int*value){
-	qcom_spmi_vadc*adc=core?core->private:NULL;
-	qcom_vadc_channel*property;
-	uint16_t result;
-	int r;
-	if(unlikely(!adc||!value||!(property=qcom_vadc_find_channel(adc,channel))))return EINVAL;
-	if((r=qcom_vadc_convert(adc,property,&result))!=0)return r;
-	return qcom_vadc_scale(adc,property,result,value);
-}
-
-static int qcom_vadc_get_type(adc_device*core,unsigned channel,adc_channel_type*type){
-	qcom_spmi_vadc*adc=core?core->private:NULL;
-	qcom_vadc_channel*property;
-	if(unlikely(!adc||!type||!(property=qcom_vadc_find_channel(adc,channel))))return EINVAL;
-	*type=property->type;
-	return 0;
-}
-
-const adc_ops qcom_vadc_ops={
-	.read_raw=qcom_vadc_read_raw,
-	.read_processed=qcom_vadc_read_processed,
-	.get_type=qcom_vadc_get_type,
-};
-
 qcom_vadc_channel*qcom_vadc_find_channel(qcom_spmi_vadc*adc,unsigned channel){
 	if(!adc||!adc->channels)return NULL;
 	for(unsigned i=0;i<adc->channel_count;i++)
@@ -435,7 +400,7 @@ static int qcom_vadc_parse_channel(fdt tree,int node,qcom_vadc_channel*channel){
 	const qcom_vadc_channel_info*info;
 	const char*label;
 	uint32_t value,numerator,denominator;
-	int r;
+	int r,length;
 	if(fdt_getprop_u32(tree,node,"reg",0,&value)<0||value>VADC_CHAN_MAX)return EINVAL;
 	info=&qcom_vadc_channels[value];
 	if(!info->name)return EINVAL;
@@ -446,7 +411,10 @@ static int qcom_vadc_parse_channel(fdt tree,int node,qcom_vadc_channel*channel){
 	channel->scale=info->scale;
 	channel->prescale=info->prescale;
 	channel->calibration=QCOM_VADC_ABSOLUTE;
-	if((label=fdt_getprop(tree,node,"label",NULL)))channel->name=label;
+	if((label=fdt_getprop(tree,node,"label",&length))){
+		if(length<=0||!memchr(label,0,(size_t)length))return EINVAL;
+		channel->name=label;
+	}
 	if(fdt_getprop_u32(tree,node,"qcom,decimation",0,&value)>=0){
 		if((r=qcom_vadc_decimation_from_dt(value))<0)return EINVAL;
 		channel->decimation=(uint8_t)r;

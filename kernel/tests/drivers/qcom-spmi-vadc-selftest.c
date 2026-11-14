@@ -201,10 +201,10 @@ static int vadc_table_test(void){
 	check(VADC_LR_MUX4_PU1_AMUX_THM1==0x73U&&VADC_CHAN_MAX==0xfcU,
 		"pull-up channel and range binding values");
 	check(qcom_vadc_channels[VADC_USBIN].prescale==4U&&
-		qcom_vadc_channels[VADC_USBIN].type==ADC_CHANNEL_VOLTAGE&&
+		qcom_vadc_channels[VADC_USBIN].type==SENSOR_TYPE_VOLTAGE&&
 		qcom_vadc_channels[VADC_USBIN].scale==VADC_SCALE_DEFAULT,
 		"USBIN voltage channel properties");
-	check(qcom_vadc_channels[VADC_DIE_TEMP].type==ADC_CHANNEL_TEMPERATURE&&
+	check(qcom_vadc_channels[VADC_DIE_TEMP].type==SENSOR_TYPE_TEMPERATURE&&
 		qcom_vadc_channels[VADC_DIE_TEMP].scale==VADC_SCALE_PMIC_THERM,
 		"die temperature channel properties");
 	check(qcom_vadc_channels[VADC_SPARE2].scale==VADC_SCALE_PMI_CHG_TEMP&&
@@ -288,7 +288,7 @@ static int vadc_conversion_poll_test(void){
 	qcom_vadc_channel channel={
 		.channel=VADC_USBIN,.name="USBIN",.decimation=1,.prescale=7,
 		.hw_settle_time=2,.avg_samples=3,.scale=VADC_SCALE_DEFAULT,
-		.calibration=QCOM_VADC_ABSOLUTE,.type=ADC_CHANNEL_VOLTAGE,
+		.calibration=QCOM_VADC_ABSOLUTE,.type=SENSOR_TYPE_VOLTAGE,
 	};
 	uint8_t value=0;
 	uint16_t result=0;
@@ -362,7 +362,7 @@ static int vadc_conversion_irq_test(void){
 	qcom_vadc_channel channel={
 		.channel=VADC_USBIN,.name="USBIN",.prescale=0,
 		.scale=VADC_SCALE_DEFAULT,.calibration=QCOM_VADC_ABSOLUTE,
-		.type=ADC_CHANNEL_VOLTAGE,
+		.type=SENSOR_TYPE_VOLTAGE,
 	};
 	uint16_t result=0;
 	int r=EIO;
@@ -394,24 +394,24 @@ static int vadc_scale_test(void){
 	qcom_spmi_vadc adc;
 	qcom_vadc_channel voltage={
 		.channel=VADC_USBIN,.prescale=0,.scale=VADC_SCALE_DEFAULT,
-		.calibration=QCOM_VADC_ABSOLUTE,.type=ADC_CHANNEL_VOLTAGE,
+		.calibration=QCOM_VADC_ABSOLUTE,.type=SENSOR_TYPE_VOLTAGE,
 	};
 	qcom_vadc_channel therm={
 		.channel=VADC_LR_MUX4_PU1_AMUX_THM1,.prescale=0,
 		.scale=VADC_SCALE_THERM_100K,.calibration=QCOM_VADC_ABSOLUTE,
-		.type=ADC_CHANNEL_TEMPERATURE,
+		.type=SENSOR_TYPE_TEMPERATURE,
 	};
 	qcom_vadc_channel die={
 		.channel=VADC_DIE_TEMP,.prescale=0,.scale=VADC_SCALE_PMIC_THERM,
-		.calibration=QCOM_VADC_ABSOLUTE,.type=ADC_CHANNEL_TEMPERATURE,
+		.calibration=QCOM_VADC_ABSOLUTE,.type=SENSOR_TYPE_TEMPERATURE,
 	};
 	qcom_vadc_channel charger={
 		.channel=VADC_SPARE2,.prescale=0,.scale=VADC_SCALE_PMI_CHG_TEMP,
-		.calibration=QCOM_VADC_ABSOLUTE,.type=ADC_CHANNEL_TEMPERATURE,
+		.calibration=QCOM_VADC_ABSOLUTE,.type=SENSOR_TYPE_TEMPERATURE,
 	};
 	qcom_vadc_channel raw={
 		.channel=VADC_VCHG_SNS,.prescale=3,.scale=VADC_SCALE_NONE,
-		.calibration=QCOM_VADC_ABSOLUTE,.type=ADC_CHANNEL_VOLTAGE,
+		.calibration=QCOM_VADC_ABSOLUTE,.type=SENSOR_TYPE_ADC_RAW,
 	};
 	int value=0;
 	reset_checks();
@@ -490,12 +490,12 @@ static int vadc_parse_test(void){
 	check(qcom_vadc_parse_channels(adc)==0&&adc->channel_count==8,
 		"parse the PM8916 VADC channel set");
 	channel=qcom_vadc_find_channel(adc,VADC_USBIN);
-	check(channel&&channel->prescale==7U&&channel->type==ADC_CHANNEL_VOLTAGE&&
+	check(channel&&channel->prescale==7U&&channel->type==SENSOR_TYPE_VOLTAGE&&
 		!strcmp(channel->name,"USBIN"),"parse the USBIN pre-scaling channel");
 	channel=qcom_vadc_find_channel(adc,VADC_VSYS);
 	check(channel&&channel->prescale==1U,"parse the VSYS 1:3 pre-scaling");
 	channel=qcom_vadc_find_channel(adc,VADC_DIE_TEMP);
-	check(channel&&channel->type==ADC_CHANNEL_TEMPERATURE&&
+	check(channel&&channel->type==SENSOR_TYPE_TEMPERATURE&&
 		channel->scale==VADC_SCALE_PMIC_THERM,"parse the die temperature channel");
 	channel=qcom_vadc_find_channel(adc,VADC_LR_MUX4_PU1_AMUX_THM1);
 	check(channel&&!strcmp(channel->name,"therm1")&&channel->prescale==0U&&
@@ -510,6 +510,11 @@ static int vadc_parse_test(void){
 	free(adc->channels);
 	adc->channels=NULL;
 	adc->channel_count=0;
+	node_therm=vadc_channel_node(env,"channel@4d");
+	check(node_therm>=0&&fdt_setprop(env->tree,node_therm,"label","bad",3)==0&&
+		qcom_vadc_parse_channels(adc)==EINVAL,"reject a label without a terminator");
+	node_therm=vadc_channel_node(env,"channel@4d");
+	if(node_therm<0||fdt_setprop_string(env->tree,node_therm,"label","therm1"))goto out;
 	node0=vadc_channel_node(env,"channel@0");
 	check(node0>=0&&fdt_setprop_u32(env->tree,node0,"reg",0x40)==0&&
 		qcom_vadc_parse_channels(adc)==EINVAL,
@@ -581,12 +586,16 @@ static int vadc_probe_test(void){
 	vadc_test_sim sim;
 	qcom_spmi_vadc*adc=NULL;
 	device dev={0};
+	of_phandle_args args={.args_count=1};
+	unsigned int index;
+	int64_t value;
 	uint8_t type_bad=7;
-	int node,r=EIO;
+	int node,r=EIO,temperature;
 	reset_checks();
 	if(!(env=vadc_test_env_alloc("vadc-probe",true,false)))return ENOMEM;
 	if(!(adc=zalloc(sizeof(*adc))))goto out;
-	if(vadc_test_add_refs(env)||vadc_test_revision(env))goto out;
+	if(vadc_test_add_refs(env)||vadc_test_revision(env)||
+		vadc_test_add_channel(env,"channel@2",VADC_VCHG_SNS)<0)goto out;
 	memzero(&sim,sizeof(sim));
 	vadc_test_sim_refs(&sim);
 	sim.vadc=adc;
@@ -596,10 +605,27 @@ static int vadc_probe_test(void){
 	snprintf(dev.id,sizeof(dev.id),"vadc-probe");
 	r=qcom_vadc_probe(&dev);
 	check(r==0&&adc->poll_eoc&&!adc->irq_registered&&
-		adc->channel_count==7&&adc->adc.registered,
+		adc->channel_count==8&&adc->sensor.core,
 		"probe the polled VADC and its reference channels");
-	check(adc->adc.channels==VADC_CHAN_MAX+1U&&adc->adc.resolution==16U&&
-		adc->adc.reference_uv==1875000U,"publish the VADC provider geometry");
+	if(r)goto out;
+	args.args[0]=VADC_DIE_TEMP;
+	r=adc->sensor.ops->of_xlate(&adc->sensor,&args,&index);
+	check(!r&&adc->sensor.channels[index].type==SENSOR_TYPE_TEMPERATURE&&
+		adc->sensor.channels[index].index==VADC_DIE_TEMP,
+		"publish the die-temperature sensor at its DT index");
+	sim.data[VADC_DIE_TEMP]=VADC_MIN_ADC_CODE+1400;
+	check(!r&&!qcom_vadc_scale(adc,&adc->channels[index],sim.data[VADC_DIE_TEMP],&temperature)&&
+		!adc->sensor.ops->read(&adc->sensor,index,&value)&&value==(int64_t)temperature*1000,
+		"preserve temperature readings in microdegrees Celsius");
+	args.args[0]=VADC_VCHG_SNS;
+	r=adc->sensor.ops->of_xlate(&adc->sensor,&args,&index);
+	sim.data[VADC_VCHG_SNS]=VADC_MIN_ADC_CODE+100;
+	check(!r&&adc->sensor.channels[index].type==SENSOR_TYPE_ADC_RAW&&
+		!adc->sensor.ops->read(&adc->sensor,index,&value)&&value==VADC_MIN_ADC_CODE+100,
+		"publish raw-only channels without inventing a physical scale");
+	args.args[0]=0x40;
+	check(adc->sensor.ops->of_xlate(&adc->sensor,&args,&index)==ENOENT,
+		"reject a channel absent from the DT provider");
 	check(adc->graph[QCOM_VADC_ABSOLUTE].dx==VADC_ABSOLUTE_RANGE_UV&&
 		adc->graph[QCOM_VADC_ABSOLUTE].dy==800&&
 		adc->graph[QCOM_VADC_ABSOLUTE].gnd==VADC_MIN_ADC_CODE+1200,
@@ -608,15 +634,15 @@ static int vadc_probe_test(void){
 		adc->graph[QCOM_VADC_RATIOMETRIC].dy==1780&&
 		adc->graph[QCOM_VADC_RATIOMETRIC].gnd==VADC_MIN_ADC_CODE+120,
 		"measure the ratiometric VDD/GND reference graph");
-	check(qcom_vadc_remove(&dev)==0&&!adc->adc.registered&&!adc->channels&&
+	check(qcom_vadc_remove(&dev)==0&&!adc->sensor.core&&!adc->channels&&
 		adc->channel_count==0,"remove the VADC provider and channels");
 	if(qcom_pmic_fixture_fill(&env->fixture,0,
 		(uint16_t)(VADC_TEST_BASE+VADC_PERPH_TYPE),&type_bad,1))goto out;
-	check(qcom_vadc_probe(&dev)==ENODEV&&!adc->adc.registered&&!adc->channels,
+	check(qcom_vadc_probe(&dev)==ENODEV&&!adc->sensor.core&&!adc->channels,
 		"reject a peripheral whose type is not an ADC");
 	if(vadc_test_revision(env))goto out;
 	sim.data[VADC_REF_1250MV]=sim.data[VADC_REF_625MV];
-	check(qcom_vadc_probe(&dev)==EINVAL&&!adc->channels&&!adc->adc.registered,
+	check(qcom_vadc_probe(&dev)==EINVAL&&!adc->channels&&!adc->sensor.core,
 		"reject equal 1.25V and 0.625V reference readings");
 	sim.data[VADC_REF_1250MV]=VADC_MIN_ADC_CODE+2000;
 	vadc_active_sim=NULL;
@@ -635,17 +661,17 @@ static int vadc_probe_test(void){
 	vadc_active_sim=&sim;
 	dev.of=(of_node){.fdt=&env->tree,.node=node};
 	dev.data=adc;
-	check(qcom_vadc_probe(&dev)==EPROBE_DEFER&&!adc->channels&&!adc->adc.registered,
+	check(qcom_vadc_probe(&dev)==EPROBE_DEFER&&!adc->channels&&!adc->sensor.core,
 		"defer when an EOC interrupt is declared but not ready");
 	check(fdt_delprop(env->tree,node,"interrupts")==0&&
 		qcom_vadc_probe(&dev)==0&&adc->poll_eoc&&!adc->irq_registered,
 		"fall back to polling when no EOC interrupt is available");
-	check(qcom_vadc_remove(&dev)==0&&!adc->adc.registered&&!adc->channels,
+	check(qcom_vadc_remove(&dev)==0&&!adc->sensor.core&&!adc->channels,
 		"remove the polled fallback VADC provider");
 	r=failed?EIO:0;
 out:
 	vadc_active_sim=NULL;
-	if(adc&&adc->adc.registered)(void)qcom_vadc_remove(&dev);
+	if(adc&&adc->sensor.core)(void)qcom_vadc_remove(&dev);
 	else if(adc)free(adc->channels);
 	free(adc);
 	vadc_test_env_destroy(env);

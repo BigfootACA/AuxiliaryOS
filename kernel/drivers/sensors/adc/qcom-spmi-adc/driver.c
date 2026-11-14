@@ -243,20 +243,7 @@ int qcom_adc_scale_result(qcom_spmi_adc*adc,qcom_adc_channel*channel,uint16_t co
 	}
 }
 
-static int qcom_adc_read_raw(adc_device*core,unsigned channel,uint32_t*value){
-	qcom_spmi_adc*adc=core->private;
-	qcom_adc_channel*property;
-	uint16_t result;
-	int r;
-	if(unlikely(!adc||!value||!(property=qcom_adc_find_channel(adc,channel))))
-		return EINVAL;
-	if((r=qcom_adc_convert(adc,property,&result))!=0)return r;
-	*value=result;
-	return 0;
-}
-
-static int qcom_adc_read_processed(adc_device*core,unsigned channel,int*value){
-	qcom_spmi_adc*adc=core->private;
+static int qcom_adc_read_processed(qcom_spmi_adc*adc,unsigned channel,int*value){
 	qcom_adc_channel*property;
 	uint16_t result;
 	int r;
@@ -266,25 +253,68 @@ static int qcom_adc_read_processed(adc_device*core,unsigned channel,int*value){
 	return qcom_adc_scale_result(adc,property,result,value);
 }
 
-static int qcom_adc_get_type(adc_device*core,unsigned channel,adc_channel_type*type){
-	qcom_spmi_adc*adc=core?core->private:NULL;
+int qcom_adc_get_type(qcom_spmi_adc*adc,unsigned channel,enum sensor_type*type){
 	qcom_adc_channel*property;
 	if(unlikely(!adc||!type||!(property=qcom_adc_find_channel(adc,channel))))return EINVAL;
 	switch(property->scale){
 	case QCOM_ADC_SCALE_VOLTAGE:
-	case QCOM_ADC_SCALE_MILLIVOLT:*type=ADC_CHANNEL_VOLTAGE;break;
+	case QCOM_ADC_SCALE_MILLIVOLT:*type=SENSOR_TYPE_VOLTAGE;break;
 	case QCOM_ADC_SCALE_CURRENT:
-	case QCOM_ADC_SCALE_CURRENT_RAW:*type=ADC_CHANNEL_CURRENT;break;
-	default:*type=ADC_CHANNEL_TEMPERATURE;break;
+	case QCOM_ADC_SCALE_CURRENT_RAW:*type=SENSOR_TYPE_CURRENT;break;
+	default:*type=SENSOR_TYPE_TEMPERATURE;break;
 	}
 	return 0;
 }
 
-const adc_ops qcom_adc_ops={
-	.read_raw=qcom_adc_read_raw,
-	.read_processed=qcom_adc_read_processed,
-	.get_type=qcom_adc_get_type,
+static int qcom_adc_sensor_read(struct sensor_device*sensor,unsigned int channel,int64_t*value){
+	qcom_spmi_adc*adc=sensor?sensor->private:NULL;
+	uint16_t code;
+	int result,r;
+	if(!adc||!value||channel>=adc->channel_count)return EINVAL;
+	if((r=qcom_adc_convert(adc,&adc->channel[channel],&code))!=0)return r;
+	if((r=qcom_adc_scale_result(adc,&adc->channel[channel],code,&result))!=0)return r;
+	*value=adc->sensor_channels[channel].type==SENSOR_TYPE_TEMPERATURE?(int64_t)result*1000:result;
+	return 0;
+}
+
+static int qcom_adc_sensor_xlate(struct sensor_device*sensor,const of_phandle_args*args,unsigned int*channel){
+	qcom_spmi_adc*adc=sensor?sensor->private:NULL;
+	if(!adc||!args||!channel||args->args_count!=1)return EINVAL;
+	for(unsigned i=0;i<adc->channel_count;i++){
+		if(adc->channel[i].virtual_channel==args->args[0]){
+			*channel=i;
+			return 0;
+		}
+	}
+	return ENOENT;
+}
+
+static const struct sensor_ops qcom_adc_sensor_ops={
+	.read=qcom_adc_sensor_read,
+	.of_xlate=qcom_adc_sensor_xlate,
 };
+
+static int qcom_adc_sensor_register(qcom_spmi_adc*adc){
+	enum sensor_type type;
+	int r;
+	if(!(adc->sensor_channels=zalloc(sizeof(*adc->sensor_channels)*adc->channel_count)))return ENOMEM;
+	for(unsigned i=0;i<adc->channel_count;i++){
+		struct sensor_channel_spec*spec=&adc->sensor_channels[i];
+		if((r=qcom_adc_get_type(adc,adc->channel[i].virtual_channel,&type))!=0)return r;
+		spec->type=type;
+		spec->index=(uint16_t)adc->channel[i].virtual_channel;
+		spec->address=adc->channel[i].virtual_channel;
+		spec->label=adc->channel[i].label;
+		spec->flags=SENSOR_CH_PROCESSED;
+		spec->scale=(struct sensor_scale){1,1};
+	}
+	adc->sensor=(struct sensor_device){
+		.name=adc->dev->id,.dev=adc->dev,.ops=&qcom_adc_sensor_ops,
+		.channels=adc->sensor_channels,.nchannels=adc->channel_count,
+		.class=SENSOR_CLASS_ADC,.private=adc,
+	};
+	return sensor_device_register(&adc->sensor);
+}
 
 uint16_t qcom_adc_tm5_temp_volt_scale(unsigned prescale,uint32_t full_scale_code,int temperature){
 	const qcom_adc_prescale*ratio;
@@ -324,7 +354,7 @@ static void qcom_adc_tm_unlock(void*ctx){
 
 static int qcom_adc_tm_scale(void*ctx,unsigned virtual_channel,int*value){
 	qcom_spmi_adc*adc=ctx;
-	return qcom_adc_read_processed(&adc->adc,virtual_channel,value);
+	return qcom_adc_read_processed(adc,virtual_channel,value);
 }
 
 static int qcom_adc_tm_init(qcom_spmi_adc*adc){
@@ -395,7 +425,9 @@ static int qcom_adc_cleanup(qcom_spmi_adc*adc){
 		if((r=qcom_pmic_adc_tm_remove(adc->tm))!=0)return r;
 		adc->tm=NULL;
 	}
-	if(adc->adc.registered&&(r=adc_device_unregister(&adc->adc))!=0)return r;
+	sensor_device_unregister(&adc->sensor);
+	free(adc->sensor_channels);
+	adc->sensor_channels=NULL;
 	if(adc->irq_registered&&adc->variant->generation!=QCOM_ADC5_GEN3){
 		irq_disable(adc->irq);
 		irq_unregister_handler(adc->irq,qcom_adc_irq,adc);
@@ -475,16 +507,7 @@ int qcom_adc_probe(device*dev){
 			irq_enable(adc->irq);
 		}
 	}
-	adc->adc=(adc_device){
-		.name=dev->id,
-		.dev=dev,
-		.ops=&qcom_adc_ops,
-		.private=adc,
-		.channels=adc->variant->generation==QCOM_ADC7||adc->variant->generation==QCOM_ADC5_GEN3?ADC7_MAX_VIRTUAL_CHANNEL:ADC5_MAX_CHANNEL,
-		.resolution=16,
-		.reference_uv=1875000,
-	};
-	if((r=adc_device_register(&adc->adc))!=0)goto fail;
+	if((r=qcom_adc_sensor_register(adc))!=0)goto fail;
 	if((r=qcom_adc_tm_init(adc))!=0)goto fail;
 	dev_info(
 		dev,

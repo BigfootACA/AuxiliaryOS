@@ -232,7 +232,7 @@ qcom_adc_channel*qcom_adc_find_channel(qcom_spmi_adc*adc,unsigned virtual_channe
 
 static int qcom_adc_parse_channel(qcom_spmi_adc*adc,fdt tree,int node,qcom_adc_channel*channel,const uint32_t*settle_table){
 	uint32_t virtual_channel,value,numerator,denominator;
-	int index;
+	int index,length;
 	if(fdt_getprop_u32(tree,node,"reg",0,&virtual_channel)<0)return EINVAL;
 	if(adc->variant->generation==QCOM_ADC7||adc->variant->generation==QCOM_ADC5_GEN3){
 		if(virtual_channel>=ADC7_MAX_VIRTUAL_CHANNEL)return ERANGE;
@@ -243,6 +243,8 @@ static int qcom_adc_parse_channel(qcom_spmi_adc*adc,fdt tree,int node,qcom_adc_c
 		channel->channel=(uint8_t)virtual_channel;
 	}
 	channel->virtual_channel=virtual_channel;
+	channel->label=fdt_getprop(tree,node,"label",&length);
+	if(channel->label&&(length<=0||!memchr(channel->label,0,(size_t)length)))return EINVAL;
 	channel->full_scale_cur=adc->variant->full_scale_cur;
 	channel->raw_max=adc->variant->raw_max;
 	if(qcom_adc_channel_defaults(

@@ -201,7 +201,7 @@ static int qcom_adc_tm_get_temp(thermal_device*thermal,unsigned index,int*temper
 	qcom_spmi_adc_tm*tm=thermal->private;
 	qcom_adc_tm_channel*channel;
 	if(unlikely(!tm||!temperature||!(channel=qcom_adc_tm_find(tm,index))||!channel->adc))return ENODEV;
-	return adc_read_processed(channel->adc,temperature);
+	return sensor_channel_read_scaled(channel->adc,-3,temperature);
 }
 
 static int qcom_adc_tm_set_high_trip(thermal_device*thermal,unsigned index,int temperature){
@@ -253,7 +253,7 @@ int qcom_adc_tm_cleanup(qcom_spmi_adc_tm*tm){
 	}
 	for(unsigned i=0;i<tm->channel_count;i++){
 		qcom_adc_tm_channel*channel=&tm->channel[i];
-		adc_put(channel->adc);
+		sensor_channel_put(channel->adc);
 	}
 	free(tm->channel);
 	tm->channel=NULL;

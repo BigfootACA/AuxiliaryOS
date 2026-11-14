@@ -24,7 +24,7 @@
 #include<kernel/core/driver.h>
 #include<kernel/soc/clock.h>
 #include<kernel/soc/reset.h>
-#include<kernel/sensors/adc.h>
+#include<kernel/sensors/sensor.h>
 
 #define GPADC_CTRL                       0x04U
 #define GPADC_CHANNEL_ENABLE             0x08U
@@ -46,7 +46,8 @@ typedef struct sun20i_gpadc{
 	reset_control*reset;
 	mutex lock;
 	completion complete;
-	adc_device adc;
+	struct sensor_device sensor;
+	struct sensor_channel_spec sensor_channels[GPADC_CHANNELS];
 	uint16_t channel_mask;
 	int last_channel;
 	unsigned irq;
@@ -91,9 +92,8 @@ static bool sun20i_gpadc_irq(unsigned irq,void*arg){
 }
 
 static int sun20i_gpadc_read_raw(
-	adc_device*adc,unsigned channel,uint32_t*value
+	sun20i_gpadc*gpadc,unsigned channel,uint32_t*value
 ){
-	sun20i_gpadc*gpadc=adc?adc->private:NULL;
 	uint32_t control;
 	int r;
 	bool invalid=!gpadc||!value||channel>=GPADC_CHANNELS;
@@ -121,10 +121,21 @@ static int sun20i_gpadc_read_raw(
 	return r;
 }
 
-static const adc_ops sun20i_gpadc_ops={.read_raw=sun20i_gpadc_read_raw};
+static int sun20i_gpadc_sensor_read(struct sensor_device*sensor,unsigned int channel,int64_t*value){
+	sun20i_gpadc*gpadc=sensor?sensor->private:NULL;
+	uint32_t raw;
+	int r;
+	if(!gpadc||!value)return EINVAL;
+	if((r=sun20i_gpadc_read_raw(gpadc,channel,&raw))!=0)return r;
+	*value=raw;
+	return 0;
+}
+
+static const struct sensor_ops sun20i_gpadc_sensor_ops={.read=sun20i_gpadc_sensor_read};
 
 static void sun20i_gpadc_release(sun20i_gpadc*gpadc){
 	if(!gpadc)return;
+	sensor_device_unregister(&gpadc->sensor);
 	if(gpadc->base){
 		mmio_write32(gpadc->base+GPADC_DATA_IRQ_ENABLE,0);
 		mmio_write32(gpadc->base+GPADC_CHANNEL_ENABLE,0);
@@ -181,16 +192,16 @@ static int sun20i_gpadc_probe(device*dev){
 	mmio_write32(gpadc->base+GPADC_CTRL,GPADC_CTRL_AUTOCALIBRATE&~GPADC_CTRL_WORK_MODE_MASK);
 	mmio_write32(gpadc->base+GPADC_DATA_IRQ_STATUS,UINT32_MAX);
 	irq_enable(gpadc->irq);
-	gpadc->adc=(adc_device){
-		.name=dev->id,
-		.dev=dev,
-		.ops=&sun20i_gpadc_ops,
-		.private=gpadc,
-		.channels=GPADC_CHANNELS,
-		.resolution=GPADC_RESOLUTION,
-		.reference_uv=GPADC_REFERENCE_UV,
+	for(unsigned i=0;i<GPADC_CHANNELS;i++)
+		gpadc->sensor_channels[i]=(struct sensor_channel_spec){
+			.type=SENSOR_TYPE_VOLTAGE,.index=(uint16_t)i,.flags=SENSOR_CH_RAW|SENSOR_CH_PROCESSED,
+			.scale={GPADC_REFERENCE_UV,(1U<<GPADC_RESOLUTION)-1U},
+		};
+	gpadc->sensor=(struct sensor_device){
+		.name=dev->id,.dev=dev,.ops=&sun20i_gpadc_sensor_ops,.channels=gpadc->sensor_channels,
+		.nchannels=GPADC_CHANNELS,.class=SENSOR_CLASS_ADC,.private=gpadc,
 	};
-	if((r=adc_device_register(&gpadc->adc))!=0)goto fail;
+	if((r=sensor_device_register(&gpadc->sensor))!=0)goto fail;
 	dev_info(dev,"Allwinner GPADC channels mask %#x",gpadc->channel_mask);
 	return 0;
 fail:
@@ -200,9 +211,7 @@ fail:
 
 static int sun20i_gpadc_remove(device*dev){
 	sun20i_gpadc*gpadc=dev?dev->data:NULL;
-	int r;
 	if(!gpadc)return 0;
-	if(gpadc->adc.registered&&(r=adc_device_unregister(&gpadc->adc))!=0)return r;
 	sun20i_gpadc_release(gpadc);
 	return 0;
 }

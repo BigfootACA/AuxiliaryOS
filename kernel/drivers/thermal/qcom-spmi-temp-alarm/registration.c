@@ -32,11 +32,11 @@ static int qpnp_tm_probe(device*dev){
 	if((r=qpnp_tm_identify(chip))!=0)return r;
 	tree=device_get_fdt(dev);
 	if(tree&&fdt_getprop(tree,dev->of.node,"io-channels",&len)){
-		chip->adc=adc_get(dev,"thermal");
+		chip->adc=sensor_channel_get(dev,"thermal");
 		if(!chip->adc)return errno?:EPROBE_DEFER;
 	}else if(tree&&fdt_getprop(tree,dev->of.node,"qcom,temp_alarm-vadc",&len)){
 		if(of_read_u32(&dev->of,"qcom,channel-num",&channel)!=0)return EINVAL;
-		chip->adc=adc_get_phandle(dev,"qcom,temp_alarm-vadc",channel);
+		chip->adc=sensor_channel_get_prop(dev,"qcom,temp_alarm-vadc",channel);
 		if(!chip->adc)return errno?:EPROBE_DEFER;
 	}
 	if((r=qpnp_tm_threshold_init(chip))!=0)goto fail;

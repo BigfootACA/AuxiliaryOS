@@ -3,6 +3,8 @@
 #undef TAG
 #define TAG "qcom-pmic-adc-test"
 #include"qcom-pmic-fixture.h"
+#include"../../drivers/base/bus-private.h"
+#include<kernel/sensors/sensor.h>
 #include<kernel/tests/selftest.h>
 #include<stdio.h>
 
@@ -29,6 +31,7 @@ typedef struct adc_test_sim{
 
 static adc_test_sim*adc_active_sim;
 static unsigned passed,failed;
+static void check(bool ok,const char*what);
 
 static void check(bool ok,const char*what){
 	if(ok)passed++;
@@ -285,7 +288,7 @@ out:
 static int adc_test_scaling(void){
 	qcom_spmi_adc adc={0};
 	qcom_adc_channel*properties;
-	adc_channel_type type;
+	enum sensor_type type;
 	int value,r=EIO;
 	unsigned count=5;
 	reset_checks();
@@ -324,12 +327,12 @@ static int adc_test_scaling(void){
 		value==-1200000,"retain the sign of a negative current sample");
 	check(qcom_adc_scale_result(&adc,&properties[4],ADC5_FULL_SCALE,&value)==0&&
 		value==1875000,"normalize the ADC7 millivolt channel to microvolts");
-	check(qcom_adc_ops.get_type(&(adc_device){.private=&adc},0x17,&type)==0&&
-		type==ADC_CHANNEL_CURRENT,"report current channels as ADC current");
-	check(qcom_adc_ops.get_type(&(adc_device){.private=&adc},0x06,&type)==0&&
-		type==ADC_CHANNEL_TEMPERATURE,"report die temperature as temperature");
-	check(qcom_adc_ops.get_type(&(adc_device){.private=&adc},0x08,&type)==0&&
-		type==ADC_CHANNEL_VOLTAGE,"report the millivolt channel as voltage");
+	check(qcom_adc_get_type(&adc,0x17,&type)==0&&
+		type==SENSOR_TYPE_CURRENT,"report current channels as ADC current");
+	check(qcom_adc_get_type(&adc,0x06,&type)==0&&
+		type==SENSOR_TYPE_TEMPERATURE,"report die temperature as temperature");
+	check(qcom_adc_get_type(&adc,0x08,&type)==0&&
+		type==SENSOR_TYPE_VOLTAGE,"report the millivolt channel as voltage");
 	adc.variant=&adc5_rev2_variant;
 	check(qcom_adc_scale_result(&adc,&properties[0],ADC5_REV2_FULL_SCALE,&value)==0&&
 		value==1875000,"scale the rev2 full-scale reference to 1.875V");
@@ -349,43 +352,78 @@ static int adc_test_scaling(void){
 }
 
 static int adc_test_probe(void){
+	static const driver fixture_driver={.id="adc-native-fixture",.name="ADC native fixture",.type=DRIVER_GENERIC};
 	adc_test_env*env=NULL;
 	adc_test_sim sim={.base=ADC_TEST_BASE,.eoc=true};
 	qcom_spmi_adc*adc=NULL;
 	adc_test_env*defer_env=NULL;
 	qcom_spmi_adc*defer_adc=NULL;
 	device dev={0},defer_dev={0};
-	uint32_t raw;
-	int value,node,r=EIO;
+	struct sensor_channel*handle=NULL;
+	bool device_registered=false;
+	of_phandle_args args={.args_count=1};
+	unsigned int native_index;
+	int64_t micro;
+	int node,r=EIO;
 	reset_checks();
 	if(!(env=adc_test_env_alloc("adc-probe",&adc5_variant,false)))return ENOMEM;
 	if((node=adc_test_add_channel(env,0x83,0x83))<0)goto out;
 	if(adc_test_set_prescale(env,node,1,3))goto out;
+	if(fdt_setprop_string(env->tree,node,"label","vph-power"))goto out;
+	if(adc_test_add_channel(env,0x06,0x06)<0)goto out;
 	if(!(adc=zalloc(sizeof(*adc))))goto out;
 	sim.active=true,adc_active_sim=&sim;
 	adc->dev=&dev,dev.data=adc,dev.of=(of_node){.fdt=&env->tree,.node=env->adc};
 	dev.of.match=&env->match;
+	dev.driver=&fixture_driver;
 	snprintf(dev.id,sizeof(dev.id),"adc-probe");
+	if((r=device_register(drv_system,&dev))!=0)goto out;
+	device_registered=true;
 	sim.data=ADC5_FULL_SCALE;
 	r=qcom_adc_probe(&dev);
-	check(r==0&&adc->adc.registered&&!adc->irq_registered&&
-		adc->channel_count==1,"probe a polled ADC5 provider");
-	check(adc->adc.ops==&qcom_adc_ops&&adc->adc.channels==ADC5_MAX_CHANNEL&&
-		adc->adc.resolution==16&&adc->adc.reference_uv==1875000,
-		"publish the ADC5 provider geometry");
-	check(adc->adc.ops->read_raw(&adc->adc,0x83,&raw)==0&&raw==ADC5_FULL_SCALE,
-		"read a raw polled conversion");
-	check(adc->adc.ops->read_processed(&adc->adc,0x83,&value)==0&&value==5625000,
-		"read a processed voltage conversion");
+	check(r==0&&adc->sensor.core&&!adc->irq_registered&&
+		adc->channel_count==2,"probe a polled ADC5 provider");
+	if(r)goto out;
+	args.args[0]=0x83;
+	r=adc->sensor.ops->of_xlate(&adc->sensor,&args,&native_index);
+	check(!r&&adc->sensor.channels[native_index].type==SENSOR_TYPE_VOLTAGE&&
+		adc->sensor.channels[native_index].index==0x83&&
+		adc->sensor.channels[native_index].label&&
+		!strcmp(adc->sensor.channels[native_index].label,"vph-power"),
+		"publish the labeled voltage channel with its DT index");
+	check(!r&&!adc->sensor.ops->read(&adc->sensor,native_index,&micro)&&micro==5625000,
+		"publish the processed voltage in microvolts");
+	args.node=dev.of;
+	handle=sensor_channel_get_args(&dev,&args);
+	check(handle&&sensor_channel_read(handle,&micro)==0&&micro==5625000,
+		"resolve and read a sparse native channel through the consumer API");
+	args.args[0]=0x06;
+	r=adc->sensor.ops->of_xlate(&adc->sensor,&args,&native_index);
+	check(!r&&adc->sensor.channels[native_index].type==SENSOR_TYPE_TEMPERATURE&&
+		adc->sensor.channels[native_index].index==0x06,
+		"publish the temperature channel with its DT index");
+	sim.data=0;
+	check(!r&&!adc->sensor.ops->read(&adc->sensor,native_index,&micro)&&micro==-273150000,
+		"publish negative temperatures in microdegrees Celsius");
+	sim.data=ADC5_FULL_SCALE;
+	args.args[0]=0x70;
+	check(adc->sensor.ops->of_xlate(&adc->sensor,&args,&native_index)==ENOENT,
+		"reject a DT channel not configured on the provider");
+	args.args[0]=0x83;
+	r=adc->sensor.ops->of_xlate(&adc->sensor,&args,&native_index);
 	sim.fault=true;
-	check(adc->adc.ops->read_raw(&adc->adc,0x83,&raw)==EIO,
+	check(!r&&adc->sensor.ops->read(&adc->sensor,native_index,&micro)==EIO,
 		"fail a conversion that reports a hardware fault");
 	sim.fault=false,sim.data=ADC5_DATA_INVALID;
-	check(adc->adc.ops->read_raw(&adc->adc,0x83,&raw)==EINVAL,
+	check(!r&&adc->sensor.ops->read(&adc->sensor,native_index,&micro)==EINVAL,
 		"reject an invalid conversion sample");
 	sim.data=ADC5_FULL_SCALE;
-	check(qcom_adc_remove(&dev)==0&&!adc->adc.registered&&!adc->channel&&
+	check(qcom_adc_remove(&dev)==0&&!adc->sensor.core&&!adc->channel&&
 		adc->channel_count==0,"remove the ADC5 provider and channels");
+	check(handle&&sensor_channel_read(handle,&micro)==ENODEV,
+		"revoke an acquired native ADC channel on removal");
+	sensor_channel_put(handle);handle=NULL;
+	if(device_registered){(void)device_unregister(&dev);device_bus_flush();device_registered=false;}
 	adc_active_sim=NULL;
 	adc_test_env_destroy(env);
 	env=NULL;
@@ -406,15 +444,17 @@ static int adc_test_probe(void){
 		if(fdt_setprop(defer_env->tree,defer_env->adc,"interrupts",
 			interrupts,sizeof(interrupts)))goto out;
 	}
-	check(qcom_adc_probe(&defer_dev)==EPROBE_DEFER&&!defer_adc->adc.registered&&
+	check(qcom_adc_probe(&defer_dev)==EPROBE_DEFER&&!defer_adc->sensor.core&&
 		!defer_adc->channel,"defer when an EOC interrupt is not ready");
 	r=failed?EIO:0;
 out:
+	sensor_channel_put(handle);
 	adc_active_sim=NULL;
-	if(adc&&adc->adc.registered)(void)qcom_adc_remove(&dev);
+	if(adc&&adc->sensor.core)(void)qcom_adc_remove(&dev);
 	else if(adc)free(adc->channel);
+	if(device_registered){(void)device_unregister(&dev);device_bus_flush();}
 	free(adc);
-	if(defer_adc&&defer_adc->adc.registered)(void)qcom_adc_remove(&defer_dev);
+	if(defer_adc&&defer_adc->sensor.core)(void)qcom_adc_remove(&defer_dev);
 	else if(defer_adc)free(defer_adc->channel);
 	free(defer_adc);
 	adc_test_env_destroy(env);

@@ -24,7 +24,7 @@
 #include<kernel/soc/clock.h>
 #include<kernel/soc/reset.h>
 #include<kernel/power/regulator.h>
-#include<kernel/sensors/adc.h>
+#include<kernel/sensors/sensor.h>
 
 #define SARADC_DATA             0x00U
 #define SARADC_CTRL             0x08U
@@ -64,7 +64,10 @@ typedef struct rockchip_saradc{
 	regulator*vref;
 	regulator_notifier notifier;
 	mutex lock;
-	adc_device adc;
+	spinlock reference_lock;
+	uint32_t reference_uv;
+	struct sensor_device sensor;
+	struct sensor_channel_spec sensor_channels[8];
 	bool vref_on;
 	bool clock_on;
 	bool pclk_on;
@@ -125,8 +128,7 @@ static int saradc_convert_v2(
 	return 0;
 }
 
-static int saradc_read_raw(adc_device*core,unsigned channel,uint32_t*value){
-	rockchip_saradc*adc=core->private;
+static int saradc_read_raw(rockchip_saradc*adc,unsigned channel,uint32_t*value){
 	uint32_t mask;
 	int r;
 	if(unlikely(!adc||!value||channel>=adc->variant->channels))return EINVAL;
@@ -143,15 +145,32 @@ static int saradc_read_raw(adc_device*core,unsigned channel,uint32_t*value){
 	return r;
 }
 
-static const adc_ops saradc_ops={.read_raw=saradc_read_raw};
+static int saradc_sensor_read(struct sensor_device*sensor,unsigned int channel,int64_t*value){
+	rockchip_saradc*adc=sensor?sensor->private:NULL;
+	uint32_t raw;
+	int r;
+	if(!adc||!value||channel>=adc->variant->channels)return EINVAL;
+	if((r=saradc_read_raw(adc,channel,&raw))!=0)return r;
+	*value=raw;
+	return 0;
+}
+
+static const struct sensor_ops saradc_sensor_ops={.read=saradc_sensor_read};
 
 static int saradc_voltage_notify(
 	regulator*reg,unsigned event,const regulator_voltage_change*change,void*arg
 ){
 	rockchip_saradc*adc=arg;
 	(void)reg;
-	if(event==REGULATOR_EVENT_VOLTAGE_CHANGE&&change&&change->new_uV>0)
-		adc->adc.reference_uv=(uint32_t)change->new_uV;
+	if(event==REGULATOR_EVENT_VOLTAGE_CHANGE&&change&&change->new_uV>0){
+		spinlock_lock(&adc->reference_lock);
+		__atomic_store_n(&adc->reference_uv,(uint32_t)change->new_uV,__ATOMIC_RELAXED);
+		for(unsigned i=0;i<adc->variant->channels;i++)
+			sensor_scale_changed(&adc->sensor,i,(struct sensor_scale){
+				change->new_uV,(1U<<adc->variant->resolution)-1U,
+			});
+		spinlock_unlock(&adc->reference_lock);
+	}
 	return 0;
 }
 
@@ -184,6 +203,7 @@ static of_match saradc_matches[]={
 static void saradc_cleanup(rockchip_saradc*adc){
 	if(!adc)return;
 	if(adc->notifier.registered)regulator_unregister_notifier(&adc->notifier);
+	sensor_device_unregister(&adc->sensor);
 	if(adc->pclk_on)clk_disable_unprepare(adc->pclk);
 	adc->pclk_on=false;
 	clk_put(adc->pclk);
@@ -240,26 +260,41 @@ static int saradc_probe(device*dev){
 	if((r=clk_prepare_enable(adc->clock))!=0)goto fail;
 	adc->clock_on=true;
 	if((r=clk_set_rate(adc->clock,adc->variant->clock_rate))!=0)goto fail;
-	adc->adc=(adc_device){
-		.name=dev->id,
-		.dev=dev,
-		.ops=&saradc_ops,
-		.private=adc,
-		.channels=adc->variant->channels,
-		.resolution=adc->variant->resolution,
-		.reference_uv=(uint32_t)voltage,
-	};
+	adc->reference_uv=(uint32_t)voltage;
+	spinlock_init(&adc->reference_lock);
 	adc->notifier=(regulator_notifier){.notify=saradc_voltage_notify,.data=adc};
+	for(unsigned i=0;i<adc->variant->channels;i++)
+		adc->sensor_channels[i]=(struct sensor_channel_spec){
+			.type=SENSOR_TYPE_VOLTAGE,.index=(uint16_t)i,.flags=SENSOR_CH_RAW|SENSOR_CH_PROCESSED,
+			.scale={__atomic_load_n(&adc->reference_uv,__ATOMIC_RELAXED),(1U<<adc->variant->resolution)-1U},
+		};
+	adc->sensor=(struct sensor_device){
+		.name=dev->id,.dev=dev,.ops=&saradc_sensor_ops,.channels=adc->sensor_channels,
+		.nchannels=adc->variant->channels,.class=SENSOR_CLASS_ADC,.private=adc,
+	};
 	if((r=regulator_register_notifier(adc->vref,&adc->notifier))!=0)goto fail;
-	if((r=adc_device_register(&adc->adc))!=0)goto fail;
+	if((r=sensor_device_register(&adc->sensor))!=0)goto fail;
+	spinlock_lock(&adc->reference_lock);
+	for(unsigned i=0;i<adc->variant->channels;i++)
+		sensor_scale_changed(&adc->sensor,i,(struct sensor_scale){
+			__atomic_load_n(&adc->reference_uv,__ATOMIC_RELAXED),(1U<<adc->variant->resolution)-1U,
+		});
+	spinlock_unlock(&adc->reference_lock);
 	dev_info(
 		dev,"Rockchip SARADC v%u (%u channels, %u-bit, %u uV reference)",adc->variant->version+1U,adc->variant->channels,
-		adc->variant->resolution,adc->adc.reference_uv
+		adc->variant->resolution,adc->reference_uv
 	);
 	return 0;
 fail:
 	saradc_cleanup(adc);
 	return r;
+}
+
+static int saradc_remove(device*dev){
+	rockchip_saradc*adc=dev?dev->data:NULL;
+	if(!adc)return EINVAL;
+	saradc_cleanup(adc);
+	return 0;
 }
 
 static driver saradc_driver={
@@ -268,6 +303,7 @@ static driver saradc_driver={
 	.type=DRIVER_GENERIC,
 	.data_size=sizeof(rockchip_saradc),
 	.probe=saradc_probe,
+	.remove=saradc_remove,
 	.of=saradc_matches,
 	.features={
 		.mmio=true,

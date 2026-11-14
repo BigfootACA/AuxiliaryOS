@@ -24,7 +24,7 @@
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
 #include<kernel/soc/spmi.h>
-#include<kernel/sensors/adc.h>
+#include<kernel/sensors/sensor.h>
 #include<kernel/soc/qcom/pmic.h>
 
 #define RR_ADC_CTL 0x52U
@@ -132,12 +132,14 @@ typedef struct qcom_rradc{
 	uint16_t base;
 	uint16_t batt_id_current_ua;
 	mutex lock;
-	adc_device adc;
+	struct sensor_device sensor;
+	struct sensor_channel_spec sensor_channels[RR_ADC_CHAN_MAX];
 }qcom_rradc;
 
 extern const uint32_t rradc_batt_id_delays[RR_ADC_BATT_ID_DELAY_COUNT];
 extern const rradc_channel rradc_channels[RR_ADC_CHAN_MAX];
-extern const adc_ops rradc_ops;
+extern int rradc_get_type(unsigned channel,enum sensor_type*type);
+extern const struct sensor_ops rradc_sensor_ops;
 extern int rradc_update(qcom_rradc*chip,unsigned offset,uint8_t mask,uint8_t value);
 
 #endif

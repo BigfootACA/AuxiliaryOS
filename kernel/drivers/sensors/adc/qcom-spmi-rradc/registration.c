@@ -18,7 +18,29 @@ static int rradc_configure_batt_id_delay(qcom_rradc*chip){
 }
 
 static void rradc_cleanup(qcom_rradc*chip){
-	if(chip&&chip->adc.registered)(void)adc_device_unregister(&chip->adc);
+	if(!chip)return;
+	sensor_device_unregister(&chip->sensor);
+}
+
+static int rradc_sensor_register(qcom_rradc*chip){
+	for(unsigned i=0;i<RR_ADC_CHAN_MAX;i++){
+		enum sensor_type type;
+		struct sensor_channel_spec*spec=&chip->sensor_channels[i];
+		int r=rradc_get_type(i,&type);
+		if(r)return r;
+		spec->type=type;
+		spec->index=(uint16_t)i;
+		spec->address=i;
+		spec->label=rradc_channels[i].label;
+		spec->flags=SENSOR_CH_PROCESSED;
+		spec->scale=(struct sensor_scale){1,1};
+	}
+	chip->sensor=(struct sensor_device){
+		.name=chip->dev->id,.dev=chip->dev,.ops=&rradc_sensor_ops,
+		.channels=chip->sensor_channels,.nchannels=RR_ADC_CHAN_MAX,
+		.class=SENSOR_CLASS_ADC,.private=chip,
+	};
+	return sensor_device_register(&chip->sensor);
 }
 
 static int rradc_probe(device*dev){
@@ -38,15 +60,7 @@ static int rradc_probe(device*dev){
 	if(!chip->pmic)return errno?:EPROBE_DEFER;
 	if(chip->pmic->subtype==PMI8998_SUBTYPE)variant="PMI8998";
 	else if(chip->pmic->subtype==PM660_SUBTYPE)variant="PM660";
-	chip->adc=(adc_device){
-		.name=dev->id,
-		.dev=dev,
-		.ops=&rradc_ops,
-		.private=chip,
-		.channels=ARRAY_SIZE(rradc_channels),
-		.resolution=16,
-	};
-	if((r=adc_device_register(&chip->adc))!=0){
+	if((r=rradc_sensor_register(chip))!=0){
 		rradc_cleanup(chip);
 		return r;
 	}
@@ -57,8 +71,8 @@ static int rradc_probe(device*dev){
 static int rradc_remove(device*dev){
 	qcom_rradc*chip=dev?dev->data:NULL;
 	if(unlikely(!chip))return EINVAL;
-	if(!chip->adc.registered)return 0;
-	return adc_device_unregister(&chip->adc);
+	sensor_device_unregister(&chip->sensor);
+	return 0;
 }
 
 static of_match rradc_matches[]={
