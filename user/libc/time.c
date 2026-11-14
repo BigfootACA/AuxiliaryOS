@@ -146,6 +146,11 @@ int settimeofday(const struct timeval*value,const struct timezone*timezone){
 	#else
 	struct timespec time;
 	intn_t r;
+	if(!value&&!timezone){
+		r=syscall(SYS_settimeofday_legacy,0,0,0,0,0,0);
+		if(r<0){errno=(int)-r;return -1;}
+		errno=0;return 0;
+	}
 	if(value){
 		if(value->tv_usec<0||value->tv_usec>=1000000){errno=EINVAL;return -1;}
 		time.tv_sec=value->tv_sec;
