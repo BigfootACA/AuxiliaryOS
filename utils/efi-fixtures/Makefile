@@ -1134,3 +1134,10 @@ $(O)/utils/efi-fixtures/%.elf: $(O)/utils/efi-fixtures/%.c.o $(EDK2_DIR)/BaseToo
 
 $(O)/utils/efi-fixtures/%.efi: $(O)/utils/efi-fixtures/%.elf
 	$(EFI_GENFW) -e UEFI_APPLICATION -o $@ $<
+
+$(O)/utils/efi-fixtures/shell-load-driver.c.o: $(TOPDIR)/utils/efi-fixtures/shell-load-driver.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
+$(O)/utils/efi-fixtures/shell-load-driver.efi: $(O)/utils/efi-fixtures/shell-load-driver.elf
+	$(EFI_GENFW) -e UEFI_DRIVER -o $@ $<
