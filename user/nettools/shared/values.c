@@ -168,7 +168,7 @@ int net_json_to_bus(const cJSON*value,ipcbus_value**out){
 	{
 		const void*data;
 		size_t length;
-		if((r=ipcbus_writer_finish(&w,&data,&length))<0)goto done;
+		if((r=ipcbus_writer_finish(&w,&data,&length))!=0){r=-r;goto done;}
 		root=ipcbus_view_root(data,length,NULL);
 		if(!(*out=ipcbus_value_from_view(root)))r=-ENOMEM;
 	}

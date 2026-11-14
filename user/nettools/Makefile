@@ -82,8 +82,7 @@ target-user-nettools += $(target-user-sshd) $(target-user-bluetoothd)
 ifeq ($(CONFIG_SELFTEST),y)
 target-user-nettools += $(target-user-wifi-test) $(target-user-tcp-mass-stress)
 endif
-target-user-nettools += $(filter-out $(O)/user/iperf3/upstream/main.c.o,$(target-user-iperf3))
-target-user-nettools += $(O)/user/nettools/iperf3-main.o
+target-user-nettools += $(O)/user/nettools/iperf3.o
 target-flags-user-nettools += $(mbedtls-user-flags) \
 	-I$(TOPDIR)/libs/cjson/upstream \
 	-I$(TOPDIR)/libs/monocypher/upstream/src \
@@ -109,7 +108,9 @@ $(O)/user/nettools.elf: $(target-user-nettools) $(O)/user/libconf.so \
 	$(O)/user/nettools/netd/no-children.stamp
 target-user += $(O)/user/nettools.stripped.elf
 
-$(O)/user/nettools/iperf3-main.o: $(O)/user/iperf3/upstream/main.c.o
+$(O)/user/nettools/iperf3.o: $(target-user-iperf3)
 	@mkdir -p $(@D)
-	@echo "  OBJCOPY $$(realpath --relative-to=$(O) $@)"
-	@$(OBJCOPY) --redefine-sym main=iperf3_main $< $@
+	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
+	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
+	@$(OBJCOPY) --redefine-sym main=iperf3_main $@
+	@$(OBJCOPY) --keep-global-symbol=iperf3_main $@

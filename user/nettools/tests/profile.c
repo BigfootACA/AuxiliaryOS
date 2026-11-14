@@ -156,6 +156,10 @@ int test_profile(void){
 	test_check(&r,!netd_config_default(&config),
 		"create the default configuration");
 	test_check(&r,config&&accepts(config),"accept the default configuration");
+	ipcbus_value*encoded=NULL;
+	test_check(&r,config&&!net_json_to_bus(config,&encoded)&&encoded,
+		"encode the default configuration for confd");
+	ipcbus_value_free(encoded);
 	test_check(&r,!accepts_mutation(config,add_unknown_root),
 		"reject unknown root keys");
 	test_check(&r,!accepts_mutation(config,add_unknown_network),
