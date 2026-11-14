@@ -7,6 +7,8 @@
 #include<kernel/firmware/acpi-generate.h>
 #include<kernel/core/of-irq-spec.h>
 #include<kernel/core/sections.h>
+#include<kernel/core/device-snapshot.h>
+#include<kernel/core/driver.h>
 #include<kernel/tests/selftest.h>
 
 static unsigned passed,failed;
@@ -353,6 +355,199 @@ static void parser_tests(void){
 	check(domain->map_count==mappings,"read-only parsing never allocates or changes IRQ mappings");
 }
 
+/* A described device, used to separate the runtime views and to check that a
+ * removal waits for the description pins. */
+typedef struct runtime_device_state{
+	unsigned descriptions;
+}runtime_device_state;
+
+static int runtime_device_probe(device*dev){
+	return dev->data?0:EINVAL;
+}
+
+static int runtime_device_remove(device*dev){
+	(void)dev;
+	return 0;
+}
+
+static int runtime_device_describe(device*dev,const acpi_description_context*context,acpi_description_builder*builder){
+	runtime_device_state*state=dev->data;
+	(void)context;
+	state->descriptions++;
+	acpi_object_description object={
+		.kind=ACPI_OBJECT_UART,.uid=9,.name="MOCK",
+		.uart={.type=ACPI_SERIAL_PL011,.width=ACPI_SERIAL_32BIT,.base=0x10200000,.size=0x1000,.gsi=36},
+	};
+	acpi_object_token token;
+	return acpi_description_add(builder,&object,&token);
+}
+
+static const driver_acpi_ops runtime_device_acpi={.describe=runtime_device_describe};
+
+static const driver runtime_device_driver={
+	.id="acpi-runtime-device-selftest",
+	.name="ACPI runtime separation test device",
+	.type=DRIVER_GENERIC,
+	.data_size=sizeof(runtime_device_state),
+	.probe=runtime_device_probe,
+	.remove=runtime_device_remove,
+	.acpi=&runtime_device_acpi,
+};
+
+static bool deny_device(const device*dev,void*context){
+	(void)dev;(void)context;
+	return false;
+}
+
+static bool own_device(const device*dev,void*context){
+	return dev==context;
+}
+
+/* The tables every runtime needs, without the seal, so the runtime can
+ * collect its own devices before the generation. */
+static acpi_description_builder*runtime_fixture(const acpi_description_context*context){
+	acpi_description_builder*builder=acpi_description_create(context);
+	if(!builder)return NULL;
+	int error=add(builder,(acpi_object_description){
+		.kind=ACPI_OBJECT_GIC,
+		.gic={.version=ACPI_GIC_V3,.distributor=0x8000000,.distributor_size=0x10000,
+			.cpu_interface=0x8010000,.cpu_interface_size=0x10000,.redistributor=0x80a0000,.redistributor_size=0x100000},
+	});
+	if(!error)error=add(builder,(acpi_object_description){.kind=ACPI_OBJECT_FIRMWARE,.firmware={.psci=ACPI_PSCI_HVC}});
+	if(!error)error=add(builder,(acpi_object_description){
+		.kind=ACPI_OBJECT_TIMER,
+		.timer={.gsi={29,30,27,26},.flags={ACPI_TIMER_ALWAYS_ON,ACPI_TIMER_ALWAYS_ON,ACPI_TIMER_ALWAYS_ON,ACPI_TIMER_ALWAYS_ON}},
+	});
+	if(!error)error=add(builder,(acpi_object_description){.kind=ACPI_OBJECT_CPU,.uid=0,.name="C000",.cpu={.mpidr=0,.enabled=true}});
+	if(error){
+		acpi_description_destroy(builder);
+		errno=error;
+		return NULL;
+	}
+	return builder;
+}
+
+static bool materialize(acpi_snapshot*snapshot,uint64_t physical,acpi_region*regions){
+	regions[ACPI_REGION_RECLAIM]=(acpi_region){.size=acpi_snapshot_size(snapshot,ACPI_REGION_RECLAIM),.physical=physical};
+	regions[ACPI_REGION_RECLAIM].data=malloc(regions[ACPI_REGION_RECLAIM].size);
+	if(!regions[ACPI_REGION_RECLAIM].data)return false;
+	if(acpi_snapshot_materialize(snapshot,regions)){
+		free(regions[ACPI_REGION_RECLAIM].data);
+		regions[ACPI_REGION_RECLAIM].data=NULL;
+		return false;
+	}
+	return true;
+}
+
+static void runtime_tests(void){
+	device*dev=device_create_by_driver(&runtime_device_driver);
+	check(dev!=NULL,"create a device with an ACPI description callback");
+	if(!dev)return;
+	strlcpy(dev->id,"acpi-runtime-device",sizeof(dev->id));
+	bool registered=device_register(drv_system,dev)==0;
+	check(registered,"publish the described device through the device registry");
+	if(!registered)goto free_device;
+	check(!driver_call_probe(dev),"start the described device driver");
+	/* The runtime that owns the device describes it and publishes it. */
+	acpi_description_context host={
+		.view=ACPI_RESOURCE_VIEW_GUEST,
+		.generation=11,
+		.major=6,
+		.minor=6,
+		.device_allowed=own_device,
+		.policy=dev,
+	};
+	acpi_description_builder*builder=runtime_fixture(&host);
+	check(builder!=NULL,"assemble a host runtime transaction");
+	if(builder){
+		size_t base=acpi_description_count(builder);
+		check(!acpi_description_collect_drivers(builder),"collect the host devices for the host runtime");
+		check(acpi_description_count(builder)==base+1,"the host runtime describes the device");
+		check(!acpi_description_seal(builder),"seal the host runtime transaction");
+		acpi_snapshot*snapshot=acpi_arm_generate(builder);
+		check(snapshot!=NULL,"generate the host runtime table set");
+		if(snapshot){
+			acpi_region regions[ACPI_REGION_COUNT]={0};
+			check(materialize(snapshot,0x64000000,regions),"materialize the host runtime table set");
+			acpi_header*dsdt=find_table(regions,"DSDT");
+			check(dsdt&&bytes_contain(dsdt,dsdt->length,"MOCK"),"the host table set describes the device");
+			free(regions[ACPI_REGION_RECLAIM].data);
+			acpi_snapshot_unref(snapshot);
+		}
+		acpi_description_destroy(builder);
+	}
+	/* Another runtime that does not own the device publishes it nowhere. */
+	acpi_description_context customer={
+		.view=ACPI_RESOURCE_VIEW_GUEST,
+		.generation=11,
+		.major=6,
+		.minor=6,
+		.device_allowed=deny_device,
+	};
+	builder=runtime_fixture(&customer);
+	check(builder!=NULL,"assemble a customer runtime transaction");
+	if(builder){
+		size_t base=acpi_description_count(builder);
+		check(!acpi_description_collect_drivers(builder),"collect the customer devices for the customer runtime");
+		check(acpi_description_count(builder)==base,"the customer runtime does not describe the host device");
+		check(!acpi_description_seal(builder),"seal the customer runtime transaction");
+		acpi_snapshot*snapshot=acpi_arm_generate(builder);
+		check(snapshot!=NULL,"generate the customer runtime table set");
+		if(snapshot){
+			acpi_region regions[ACPI_REGION_COUNT]={0};
+			check(materialize(snapshot,0x65000000,regions),"materialize the customer runtime table set");
+			acpi_header*dsdt=find_table(regions,"DSDT");
+			check(dsdt&&!bytes_contain(dsdt,dsdt->length,"MOCK"),"the customer table set does not reference the host device");
+			free(regions[ACPI_REGION_RECLAIM].data);
+			acpi_snapshot_unref(snapshot);
+		}
+		acpi_description_destroy(builder);
+	}
+	/* A customer runtime without a device policy never sees the host devices. */
+	acpi_description_context blind={
+		.view=ACPI_RESOURCE_VIEW_GUEST,
+		.generation=12,
+		.major=6,
+		.minor=6,
+	};
+	builder=runtime_fixture(&blind);
+	check(builder!=NULL,"assemble a customer runtime without a device policy");
+	if(builder){
+		check(acpi_description_collect_drivers(builder)==EPERM,"a customer runtime without a policy collects no host device");
+		acpi_description_destroy(builder);
+	}
+	/* The removal of a described device waits for the description pins. */
+	device_snapshot*pin=device_snapshot_take();
+	check(pin!=NULL,"pin the device registry for the description");
+	if(pin){
+		check(device_unregister(dev)==EBUSY,"a pinned device refuses the removal");
+		device_snapshot_release(pin);
+	}
+	check(!device_unregister(dev),"release the device after the description pins end");
+	/* A removed device is not described again. */
+	acpi_description_context after={
+		.view=ACPI_RESOURCE_VIEW_GUEST,
+		.generation=13,
+		.major=6,
+		.minor=6,
+		.device_allowed=own_device,
+		.policy=dev,
+	};
+	builder=runtime_fixture(&after);
+	check(builder!=NULL,"assemble a transaction after the removal");
+	if(builder){
+		size_t base=acpi_description_count(builder);
+		check(!acpi_description_collect_drivers(builder),"collect the drivers after the removal");
+		check(acpi_description_count(builder)==base,"a removed device is not described again");
+		acpi_description_destroy(builder);
+	}
+	if(dev->parent)return;
+free_device:
+	device_mem_free_all(dev);
+	free(dev->data);
+	free(dev);
+}
+
 static int acpi_arm_selftest(void){
 	passed=failed=0;
 	generated_tests(false, true, false);
@@ -362,6 +557,7 @@ static int acpi_arm_selftest(void){
 	console_tests();
 	guest_view_tests();
 	rollback_tests();
+	runtime_tests();
 	parser_tests();
 	log_info("ARM ACPI self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
