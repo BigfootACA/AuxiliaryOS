@@ -1,49 +1,19 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
-/*
- * The upstream 9.2.2 demo only exposes a run-all entry point.  Include its
- * implementation here so the app can select a scene and stop after a known
- * number of passes without changing the imported LVGL sources.
- */
 #include"bench.h"
+#include"scenes.h"
 #include"../gui/lvgl-gfx2d.h"
 #include<gui/lvgl-material.h>
 #include<errno.h>
 #include<lvgl.h>
 #include<stdlib.h>
 #include<string.h>
+#include<stdio.h>
 #include<sys/resource.h>
 #include<time.h>
 
-/*
- * The imported demo resets its scene padding to fixed lengths whenever it
- * loads a scene.  Route the screen's lengths through the Material density
- * helper so the benchmark follows the display it runs on.
- */
-static void bench_pad_all(lv_obj_t*obj,int32_t value,lv_style_selector_t selector){
-	if(obj==lv_screen_active()&&value>0)value=aux_m3_dp(value);
-	lv_obj_set_style_pad_all(obj,value,selector);
-}
-
-static void bench_pad_top(lv_obj_t*obj,int32_t value,lv_style_selector_t selector){
-	if(obj==lv_screen_active()&&value>0)value=aux_m3_dp(value);
-	lv_obj_set_style_pad_top(obj,value,selector);
-}
-
-static void bench_pad_gap(lv_obj_t*obj,int32_t value,lv_style_selector_t selector){
-	if(obj==lv_screen_active()&&value>0)value=aux_m3_dp(value);
-	lv_obj_set_style_pad_gap(obj,value,selector);
-}
-
-#define lv_obj_set_style_pad_all bench_pad_all
-#define lv_obj_set_style_pad_top bench_pad_top
-#define lv_obj_set_style_pad_gap bench_pad_gap
-#include"../../libs/lvgl/demos/benchmark/lv_demo_benchmark.c"
-#undef lv_obj_set_style_pad_all
-#undef lv_obj_set_style_pad_top
-#undef lv_obj_set_style_pad_gap
-
-#define BENCH_SCENE_MAX 32U
+#define BENCH_CASE_MAX 64U
+#define BENCH_RESULT_MAX (BENCH_CASE_MAX*2U)
 #define BENCH_SAMPLE_MS 300U
 
 typedef struct bench_accum{
@@ -58,9 +28,9 @@ typedef struct bench_timing{
 	uint32_t renders;
 }bench_timing;
 
-static bench_accum accum[BENCH_SCENE_MAX];
+static bench_accum accum[BENCH_RESULT_MAX];
 static bench_timing timing;
-static lvgl_bench_scene_result results[BENCH_SCENE_MAX];
+static lvgl_bench_scene_result results[BENCH_RESULT_MAX];
 static lvgl_bench_report result;
 static lv_timer_t*scene_timer,*sample_timer;
 static lv_display_t*display_ref;
@@ -69,21 +39,20 @@ static lvgl_bench_done_fn done_cb;
 static void*done_opaque;
 static uint64_t started_ms;
 static uint64_t render_start,flush_start;
-static unsigned first_scene,scene_count,cursor,repeats,round;
-static bool active,skip_sample,render_active,flush_active,flush_in_render;
+static unsigned first_scene,result_count,cursor,repeats,round;
+static lvgl_bench_mode report_mode;
+static bool active,skip_sample,run_opa,render_active,flush_active,flush_in_render;
 
 static bool backend_off(const char*value){
 	return !value||!*value||!strcmp(value,"0")||!strcmp(value,"off");
 }
 
 unsigned lvgl_bench_scene_count(void){
-	unsigned count=0;
-	while(count<BENCH_SCENE_MAX&&scenes[count].create_cb)count++;
-	return count;
+	return lvgl_bench_case_count();
 }
 
 const char*lvgl_bench_scene_name(unsigned index){
-	return index<lvgl_bench_scene_count()?scenes[index].name:NULL;
+	return index<lvgl_bench_scene_count()?lvgl_bench_cases[index].name:NULL;
 }
 
 int lvgl_bench_scene_find(const char*name){
@@ -95,7 +64,7 @@ int lvgl_bench_scene_find(const char*name){
 	if(!errno&&end!=name&&!*end)
 		return index<lvgl_bench_scene_count()?(int)index:-1;
 	for(unsigned i=0;i<lvgl_bench_scene_count();i++)
-		if(!strcasecmp(name,scenes[i].name))return (int)i;
+		if(!strcasecmp(name,lvgl_bench_cases[i].name))return (int)i;
 	return -1;
 }
 
@@ -167,7 +136,8 @@ static void display_event(lv_event_t*event){
 
 static void sample(lv_timer_t*t){
 	(void)t;
-	const char*name=scenes[scene_act].name;
+	unsigned index=first_scene+cursor/2U;
+	const char*name=lvgl_bench_cases[index].name;
 	uint64_t wall=now_us(),cpu=cpu_us();
 	uint64_t wall_delta=wall-timing.wall_start_us;
 	uint64_t cpu_delta=cpu>=timing.cpu_start_us?cpu-timing.cpu_start_us:0;
@@ -185,7 +155,8 @@ static void sample(lv_timer_t*t){
 			timing.render_us-timing.flush_in_render_us:0)/renders;
 		flush_us=timing.flush_us/renders;
 	}
-	lv_snprintf(scene_name,sizeof(scene_name),"%s [%s]: ",name,lvgl_bench_backend());
+	lv_snprintf(scene_name,sizeof(scene_name),"%s%s [%s]: ",name,run_opa?" + opa":"",
+		lvgl_bench_backend());
 	lv_label_set_text_fmt(stats_label,
 		"%s%u FPS, %u%% CPU\n%llu us = %llu us render + %llu us flush",
 		scene_name,fps,cpu_percent,(unsigned long long)(render_us+flush_us),
@@ -193,25 +164,30 @@ static void sample(lv_timer_t*t){
 	timing_reset();
 	if(skip_sample){skip_sample=false;return;}
 	if(renders){
-		accum[scene_act].cpu+=cpu_percent;
-		accum[scene_act].runtime_us+=cpu_delta,accum[scene_act].frames+=renders;
-		accum[scene_act].fps+=fps;
-		accum[scene_act].render_us+=render_us;
-		accum[scene_act].flush_us+=flush_us;
-		accum[scene_act].samples++;
+		accum[cursor].cpu+=cpu_percent;
+		accum[cursor].runtime_us+=cpu_delta,accum[cursor].frames+=renders;
+		accum[cursor].fps+=fps;
+		accum[cursor].render_us+=render_us;
+		accum[cursor].flush_us+=flush_us;
+		accum[cursor].samples++;
 	}
 }
 
 static void finish(void){
 	unsigned valid=0;
-	uint64_t cpu=0,fps=0,render_us=0,flush_us=0;
+	uint64_t cpu=0,fps=0,render_us=0,flush_us=0,weight=0,weighted=0;
 	uint64_t runtime_us=0,frames=0;
+	uint32_t normal=0,opa=0;
+	unsigned normal_count=0;
 	memset(results,0,sizeof(results));
-	for(unsigned n=0;n<scene_count;n++){
-		unsigned index=first_scene+n;
+	for(unsigned n=0;n<result_count;n++){
+		unsigned index=first_scene+n/2U;
 		lvgl_bench_scene_result*r=&results[n];
-		bench_accum*a=&accum[index];
-		r->index=index,r->name=scenes[index].name,r->samples=a->samples;
+		const lvgl_bench_case*c=&lvgl_bench_cases[index];
+		bench_accum*a=&accum[n];
+		r->index=index,r->name=c->name,r->opa=n&1U,r->samples=a->samples;
+		r->weight=c->weight;
+		r->effective_weight=r->opa?LV_MAX(c->weight/2U,1U):c->weight;
 		if(!a->samples)continue;
 		r->valid=true;
 		r->cpu_percent=a->cpu/a->samples;
@@ -220,9 +196,14 @@ static void finish(void){
 		r->flush_us=a->flush_us/a->samples;
 		r->total_us=r->render_us+r->flush_us;
 		r->cpu_us_per_frame=a->frames?a->runtime_us/a->frames:0;
+		r->runtime_us=a->runtime_us;
+		r->frames=a->frames;
 		runtime_us+=a->runtime_us,frames+=a->frames;
 		cpu+=r->cpu_percent,fps+=r->fps;
 		render_us+=r->render_us,flush_us+=r->flush_us;
+		weight+=r->effective_weight,weighted+=(uint64_t)r->fps*r->effective_weight;
+		if(r->opa)opa+=r->fps;
+		else normal+=r->fps,normal_count++;
 		valid++;
 	}
 	result=(lvgl_bench_report){
@@ -232,8 +213,9 @@ static void finish(void){
 		.width=lv_display_get_horizontal_resolution(NULL),
 		.height=lv_display_get_vertical_resolution(NULL),
 		.repeats=repeats,
+		.mode=report_mode==LVGL_BENCH_MODE_SLOW?"slow":"all",
 		.scenes=results,
-		.count=scene_count,
+		.count=result_count,
 		.valid=valid!=0,
 		.elapsed_ms=now_ms()-started_ms,
 		.cpu_us_per_frame=frames?runtime_us/frames:0,
@@ -244,6 +226,8 @@ static void finish(void){
 		result.render_us=render_us/valid;
 		result.flush_us=flush_us/valid;
 		result.total_us=result.render_us+result.flush_us;
+		result.weighted_fps=weight?(uint32_t)((weighted+weight/2)/weight):0;
+		result.opa_speed_percent=normal_count?(opa*100U+normal/2)/normal:0;
 	}
 	if(display_ref)lv_display_remove_event_cb_with_user_data(display_ref,display_event,NULL);
 	display_ref=NULL;
@@ -254,19 +238,24 @@ static void finish(void){
 }
 
 static void next_scene(lv_timer_t*t){
-	if(++cursor==first_scene+scene_count){
+	if(++cursor==result_count){
 		if(++round==repeats){
 			lv_timer_delete(t),scene_timer=NULL;
 			finish();
 			return;
 		}
-		cursor=first_scene;
+		cursor=0;
 	}
-	scene_act=cursor;
+	run_opa=cursor&1U;
 	timing_reset();
-	load_scene(scene_act);
+	if(lvgl_bench_case_load(first_scene+cursor/2U,run_opa)<0){
+		fprintf(stderr,"lvgl-benchmark: scene allocation failed\n");
+		lv_timer_delete(t),scene_timer=NULL;
+		finish();
+		return;
+	}
 	skip_sample=true;
-	lv_timer_set_period(t,scenes[scene_act].scene_time);
+	lv_timer_set_period(t,lvgl_bench_cases[first_scene+cursor/2U].time_ms);
 }
 
 void lvgl_bench_freeze(void){
@@ -275,7 +264,7 @@ void lvgl_bench_freeze(void){
 }
 
 int lvgl_bench_start(unsigned first,unsigned count,unsigned passes,
-	lvgl_bench_done_fn done,void*opaque
+	lvgl_bench_mode mode,lvgl_bench_done_fn done,void*opaque
 ){
 	lv_display_t*display=lv_display_get_default();
 	lv_obj_t*screen;
@@ -283,10 +272,11 @@ int lvgl_bench_start(unsigned first,unsigned count,unsigned passes,
 	if(active)return -EBUSY;
 	if(!display||!count||first>=total||count>total-first||!passes)return -EINVAL;
 	memset(accum,0,sizeof(accum));
-	first_scene=first,scene_count=count,cursor=first,repeats=passes,round=0;
+	first_scene=first,result_count=count*2U,cursor=0,repeats=passes,round=0;
+	report_mode=mode;
 	done_cb=done,done_opaque=opaque;
 	started_ms=now_ms();
-	scene_act=first;
+	run_opa=false;
 	skip_sample=true;
 	timing_reset();
 	screen=lv_screen_active();
@@ -298,16 +288,23 @@ int lvgl_bench_start(unsigned first,unsigned count,unsigned passes,
 	lv_obj_set_style_pad_top(screen,aux_m3_dp(48),0);
 	lv_obj_set_style_pad_gap(screen,aux_m3_dp(8),0);
 	stats_label=lv_label_create(lv_layer_top());
+	if(!stats_label)return -ENOMEM;
 	lv_obj_set_style_bg_opa(stats_label,LV_OPA_COVER,0);
 	lv_obj_set_style_bg_color(stats_label,lv_color_white(),0);
 	lv_obj_set_style_text_color(stats_label,lv_color_black(),0);
 	lv_obj_set_width(stats_label,lv_pct(100));
 	lv_label_set_text(stats_label,"LVGL Benchmark");
-	load_scene(scene_act);
+	if(lvgl_bench_case_load(first,false)<0){
+		fprintf(stderr,"lvgl-benchmark: scene allocation failed\n");
+		lv_obj_delete(stats_label);
+		stats_label=NULL;
+		lv_obj_clean(screen);
+		return -ENOMEM;
+	}
 	timing_reset();
 	display_ref=display;
 	lv_display_add_event_cb(display,display_event,LV_EVENT_ALL,NULL);
-	scene_timer=lv_timer_create(next_scene,scenes[scene_act].scene_time,NULL);
+	scene_timer=lv_timer_create(next_scene,lvgl_bench_cases[first].time_ms,NULL);
 	sample_timer=lv_timer_create(sample,BENCH_SAMPLE_MS,NULL);
 	active=true;
 	if(!scene_timer||!sample_timer){
@@ -315,7 +312,9 @@ int lvgl_bench_start(unsigned first,unsigned count,unsigned passes,
 		if(sample_timer)lv_timer_delete(sample_timer),sample_timer=NULL;
 		lv_display_remove_event_cb_with_user_data(display,display_event,NULL);
 		display_ref=NULL;
+		lv_obj_delete(stats_label);
 		stats_label=NULL;
+		lv_obj_clean(screen);
 		active=false;
 		return -ENOMEM;
 	}

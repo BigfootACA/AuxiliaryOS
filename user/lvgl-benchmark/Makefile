@@ -1,11 +1,15 @@
 lvgl-demo-root := $(TOPDIR)/libs/lvgl/demos
+lvgl-benchmark-images := \
+	$(lvgl-demo-root)/benchmark/assets/img_benchmark_cogwheel_alpha256.c \
+	$(lvgl-demo-root)/benchmark/assets/img_benchmark_cogwheel_argb.c \
+	$(lvgl-demo-root)/benchmark/assets/img_benchmark_cogwheel_indexed16.c \
+	$(lvgl-demo-root)/benchmark/assets/img_benchmark_cogwheel_rgb.c
 lvgl-benchmark-demos := \
-	$(wildcard $(lvgl-demo-root)/benchmark/assets/*.c) \
-	$(lvgl-demo-root)/widgets/lv_demo_widgets.c \
-	$(wildcard $(lvgl-demo-root)/widgets/assets/*.c)
+	$(lvgl-benchmark-images)
 
 target-user-lvgl-benchmark += $(O)/user/lvgl-benchmark/main.c.o
 target-user-lvgl-benchmark += $(O)/user/lvgl-benchmark/bench.c.o
+target-user-lvgl-benchmark += $(O)/user/lvgl-benchmark/scenes.c.o
 target-user-lvgl-benchmark += $(O)/user/lvgl-benchmark/report.c.o
 target-user-lvgl-benchmark += $(O)/user/lvgl-benchmark/font12.c.o
 target-user-lvgl-benchmark += $(O)/user/lvgl-benchmark/font18.c.o
@@ -23,4 +27,3 @@ target-flags-user-lvgl-benchmark += \
 	-I$(TOPDIR)/libs/lvgl \
 	-I$(TOPDIR)/libs/lvgl/src
 target-flags-libs-lvgl-demos += -I$(TOPDIR)/user/lvgl-benchmark
-target-flags-user-lvgl-benchmark-bench.c.o += -Wno-unused-function

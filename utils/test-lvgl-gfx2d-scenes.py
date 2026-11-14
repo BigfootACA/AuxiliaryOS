@@ -87,14 +87,14 @@ def check(guest, output):
     for mode in ("", "0"):
         scenes = [entry[2].split()[1] for entry in programs
                   if entry[1] == mode and entry[2].startswith("--scene ")]
-        assert scenes == [str(index) for index in range(16)], (mode, scenes)
+        assert scenes == [str(index) for index in range(42)], (mode, scenes)
     repeats = [entry for entry in programs if entry[2].startswith("--repeat ")]
     assert len(repeats) == 1 and repeats[0][1] == "" and repeats[0][2].split()[1] == "9"
     shots = [entry[2] for entry in events if entry[0] == "screenshot"]
-    assert len(shots) == 52, shots
+    assert len(shots) == 104, shots
     log = guest.command("cat /scene-test/driver.log").replace("\r", "")
     for mode in ("gpu", "cpu"):
-        for name in ("settings", "files", "touch", "benchmark-0", "benchmark-15"):
+        for name in ("settings", "files", "touch", "benchmark-0", "benchmark-41"):
             assert (f"LVGL_EVIDENCE_FILE /tmp/lvgl-gpu-run/{mode}-{name}.log\n"
                     "lvgl-app: first present fixture\n") in log, log
     for index in range(1, 11):
@@ -123,7 +123,7 @@ def check(guest, output):
         status, events = run(guest, "none", f"--{mode} --no-soak")
         assert status == 0, guest.command("cat /scene-test/driver.log")
         programs = [entry for entry in events if entry[0] == "lvgl-benchmark"]
-        assert len(programs) == 16, programs
+        assert len(programs) == 42, programs
         assert all(entry[1] == ("" if mode == "gpu" else "0") for entry in programs)
         assert all(entry[2].startswith("--scene ") for entry in programs)
         assert not any(entry[0] == "sleep" and entry[2] == "60" for entry in events)
@@ -132,7 +132,7 @@ def check(guest, output):
     status, events = run(guest, "none", "--still")
     assert status == 0, guest.command("cat /scene-test/driver.log")
     programs = [entry for entry in events if entry[0] == "lvgl-benchmark"]
-    assert len(programs) == 32 and all(entry[2].endswith(" --still") for entry in programs)
+    assert len(programs) == 84 and all(entry[2].endswith(" --still") for entry in programs)
     assert not any(entry[0] == "sleep" and entry[2] == "60" for entry in events)
     print("PASS guest sh: both still-image passes stop each owned scene after capture", flush=True)
 

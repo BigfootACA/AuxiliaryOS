@@ -14,7 +14,7 @@ from PIL import Image
 
 
 SCENES = ["shell", "settings", "settings-key", "files", "files-key", "touch"]
-SCENES += [f"benchmark-{index}" for index in range(16)]
+SCENES += [f"benchmark-{index}" for index in range(42)]
 
 
 def metrics(a, b):

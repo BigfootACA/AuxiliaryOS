@@ -171,11 +171,13 @@ def main():
     parser.add_argument("--smp", type=int, default=4)
     parser.add_argument("--apps", action="store_true")
     parser.add_argument("--first", type=int, default=0)
-    parser.add_argument("--count", type=int, default=16)
+    parser.add_argument("--count", type=int, default=benchmark.SCENE_COUNT)
     args = parser.parse_args()
     args.size = tuple(map(int, args.size.split("x")))
     assert len(args.size) == 2 and min(args.size) > 0
-    assert 0 <= args.first <= 16 and 0 <= args.count <= 16 - args.first
+    scene_count = benchmark.SCENE_COUNT
+    assert 0 <= args.first <= scene_count
+    assert 0 <= args.count <= scene_count - args.first
     assert args.apps or args.count
     args.build, args.output, args.logs = (
         path.resolve() for path in (args.build, args.output, args.logs))

@@ -93,7 +93,8 @@ scene(){
 benchmark(){
 	run busctl call /kernel/window/0 Gfx2dInfo '{"profile":true}' > "$out/$mode-benchmark-start-profile.json"
 	evidence "$out/$mode-benchmark-start-profile.json"
-	for bench in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15;do
+	bench=0
+	while [ "$bench" -lt 42 ];do
 		if [ "$still" = 1 ];then
 			lvgl-benchmark --scene "$bench" --still > "$out/$mode-benchmark-$bench.log" 2>&1 &
 		else
@@ -112,6 +113,7 @@ benchmark(){
 		run busctl call /kernel/window/0 Gfx2dInfo '{"profile":true}' > "$out/$mode-benchmark-$bench-profile.json"
 		evidence "$out/$mode-benchmark-$bench.log" "$out/$mode-benchmark-$bench.json" \
 			"$out/$mode-benchmark-$bench-profile.json"
+		bench=$((bench+1))
 	done
 }
 

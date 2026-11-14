@@ -77,9 +77,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", default=os.environ.get("O", "build-codex"))
     parser.add_argument("--output")
-    parser.add_argument("--scenes", type=int, default=16)
+    parser.add_argument("--scenes", type=int, default=benchmark.SCENE_COUNT)
     args = parser.parse_args()
-    assert 1 <= args.scenes <= 16
+    assert 1 <= args.scenes <= benchmark.SCENE_COUNT
     build = Path(args.build).resolve()
     output = Path(args.output).resolve() if args.output else build / "gpu-inventory"
     output.mkdir(parents=True, exist_ok=True)

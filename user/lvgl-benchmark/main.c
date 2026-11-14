@@ -16,10 +16,11 @@
 
 static struct{
 	unsigned first,count,repeats;
+	lvgl_bench_mode mode;
 	const char*json;
 	bool fullscreen,still;
 	int start_error,json_error;
-}app={.count=0,.repeats=1,.fullscreen=true};
+}app={.count=0,.repeats=1,.mode=LVGL_BENCH_MODE_ALL,.fullscreen=true};
 
 static void usage(const char*name){
 	printf(
@@ -28,6 +29,7 @@ static void usage(const char*name){
 		"  -d, --display=INDEX  use output INDEX (default: 0)\n"
 		"  -s, --scene=NAME     run one scene by name or index\n"
 		"  -r, --repeat=COUNT   run the selection COUNT times (default: 1)\n"
+		"      --mode=MODE       report all or slow-but-common cases (default: all)\n"
 		"  -j, --json=FILE      write a machine-readable result\n"
 		"  -w, --window         run in a window instead of full screen\n"
 		"  -f, --fullscreen     run full screen (default)\n"
@@ -61,7 +63,7 @@ static void report_done(const lvgl_bench_report*report,void*opaque){
 static void build(lv_obj_t*screen,void*opaque){
 	(void)screen,(void)opaque;
 	if(app.still)lv_rand_set_seed(1U);
-	app.start_error=lvgl_bench_start(app.first,app.count,app.repeats,report_done,NULL);
+	app.start_error=lvgl_bench_start(app.first,app.count,app.repeats,app.mode,report_done,NULL);
 	if(!app.start_error&&app.still)lvgl_bench_freeze();
 	if(app.start_error<0){
 		fprintf(stderr,"lvgl-benchmark: start: %s\n",strerror(-app.start_error));
@@ -77,12 +79,14 @@ static enum aux_lv_app_back_result back(void*opaque){
 int main(int argc,char**argv){
 	enum{
 		OPT_LIST_SCENES=256,
+		OPT_MODE,
 		OPT_STILL,
 	};
 	static const struct option options[]={
 		{"display",required_argument,NULL,'d'},
 		{"scene",required_argument,NULL,'s'},
 		{"repeat",required_argument,NULL,'r'},
+		{"mode",required_argument,NULL,OPT_MODE},
 		{"json",required_argument,NULL,'j'},
 		{"window",no_argument,NULL,'w'},
 		{"fullscreen",no_argument,NULL,'f'},
@@ -113,6 +117,11 @@ int main(int argc,char**argv){
 	case 'r':
 		if(parse_unsigned(optarg,1,BENCH_REPEAT_MAX,&app.repeats)<0){usage(argv[0]);return 2;}
 		break;
+	case OPT_MODE:
+		if(!strcmp(optarg,"all"))app.mode=LVGL_BENCH_MODE_ALL;
+		else if(!strcmp(optarg,"slow"))app.mode=LVGL_BENCH_MODE_SLOW;
+		else{usage(argv[0]);return 2;}
+		break;
 	case 'j':app.json=optarg;break;
 	case 'w':app.fullscreen=false;break;
 	case 'f':app.fullscreen=true;break;
@@ -134,6 +143,10 @@ int main(int argc,char**argv){
 		app.first=(unsigned)index,app.count=1;
 	}
 	if(!app.count){fprintf(stderr,"lvgl-benchmark: no benchmark scenes\n");return 1;}
+	if(app.mode==LVGL_BENCH_MODE_SLOW&&scene&&strcasecmp(scene,"all")){
+		fprintf(stderr,"lvgl-benchmark: --mode slow needs the all-scenes selection\n");
+		return 2;
+	}
 	if(app.still&&(app.count!=1||app.repeats!=1||app.json)){
 		fprintf(stderr,"lvgl-benchmark: --still needs one scene without repeat or JSON\n");
 		return 2;

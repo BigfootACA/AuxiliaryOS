@@ -101,10 +101,11 @@ def main():
     parser.add_argument("--build", default=os.environ.get("O", "build-codex"))
     parser.add_argument("--output", required=True)
     parser.add_argument("--size", default="1024x768")
-    parser.add_argument("--scenes", type=int, default=16)
+    parser.add_argument("--scenes", type=int, default=benchmark.SCENE_COUNT)
     parser.add_argument("--first", type=int, default=0)
     args = parser.parse_args()
-    assert 0 <= args.first < 16 and 1 <= args.scenes <= 16 - args.first
+    assert 0 <= args.first < benchmark.SCENE_COUNT
+    assert 1 <= args.scenes <= benchmark.SCENE_COUNT - args.first
     size = tuple(map(int, args.size.split("x")))
     assert len(size) == 2 and min(size) > 0
     output = Path(args.output).resolve()
