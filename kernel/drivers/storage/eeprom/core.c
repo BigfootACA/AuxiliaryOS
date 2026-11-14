@@ -210,14 +210,14 @@ static nvmem_cell*nvmem_cell_get_internal(
 	}
 	if((r=nvmem_parse_reference(consumer,index,&args))!=0)EPRET(r);
 	if(args.args_count>1)EPRET(EINVAL);
-	parent=fdt_parent_offset(tree,args.node.node);
+	parent=of_parent_offset(tree,args.node.node);
 	if(parent<0)EPRET(EINVAL);
 	provider=parent;
 	parent_name=fdt_get_name(tree,parent,NULL);
 	reg_node=(of_node){.fdt=consumer->fdt,.node=parent};
 	if((parent_name&&!strcmp(parent_name,"nvmem-layout"))||of_is_compatible(&reg_node,"fixed-layout")){
 		if(!of_is_compatible(&reg_node,"fixed-layout"))EPRET(ENOTSUP);
-		provider=fdt_parent_offset(tree,parent);
+		provider=of_parent_offset(tree,parent);
 		if(provider<0)EPRET(EINVAL);
 	}
 	eeprom=nvmem_find_provider(tree,provider);

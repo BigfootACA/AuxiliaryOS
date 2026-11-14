@@ -2,6 +2,7 @@
 /* TSENS sensors (TSNn) and the virtual CPU/GPU thermal zones built on them (TZCn). */
 
 #include<kernel/firmware/acpi-dt.h>
+#include<kernel/core/of.h>
 #include<stdio.h>
 
 #define TSENS_HID_PREFIX "QCOMF"
@@ -113,7 +114,7 @@ static int tsens_phandle_node(const void*fdt,int node,const char*property){
 	int length;
 	const uint32_t*cell=fdt_getprop(fdt,node,property,&length);
 	if(!cell||length<(int)sizeof(uint32_t))return -1;
-	return fdt_node_offset_by_phandle(fdt,fdt32_to_cpu(*cell));
+	return of_node_offset_by_phandle(fdt,fdt32_to_cpu(*cell));
 }
 
 extern const driver_acpi_ops qcom_tsens_acpi;
@@ -130,7 +131,7 @@ static bool tsens_zone_is_tsens(acpi_dt_context*context,int zone){
 static bool tsens_zone_cools_cluster(const void*fdt,int zone,const acpi_dt_topology*topology,size_t cluster){
 	int maps,map;
 	if(cluster==TSENS_ALL_CLUSTERS)return true;
-	maps=fdt_subnode_offset(fdt,zone,TSENS_ZONE_MAPS);
+	maps=of_subnode_offset(fdt,zone,TSENS_ZONE_MAPS);
 	if(maps<0)return false;
 	fdt_for_each_subnode(map,fdt,maps){
 		int device=tsens_phandle_node(fdt,map,TSENS_MAP_DEVICE);
@@ -146,7 +147,7 @@ static void tsens_zone_trips(const void*fdt,int zone,tsens_trips*trips){
 	const uint32_t*cell;
 	int tripset,trip,maps,map,device,length;
 	int32_t temperature;
-	tripset=fdt_subnode_offset(fdt,zone,TSENS_ZONE_TRIPS);
+	tripset=of_subnode_offset(fdt,zone,TSENS_ZONE_TRIPS);
 	if(tripset<0)return;
 	fdt_for_each_subnode(trip,fdt,tripset){
 		type=fdt_getprop(fdt,trip,"type",NULL);
@@ -156,7 +157,7 @@ static void tsens_zone_trips(const void*fdt,int zone,tsens_trips*trips){
 		if(!strcmp(type,TSENS_TRIP_PASSIVE)&&temperature<trips->passive)trips->passive=temperature;
 		if(!strcmp(type,TSENS_TRIP_CRITICAL)&&temperature<trips->critical)trips->critical=temperature;
 	}
-	maps=fdt_subnode_offset(fdt,zone,TSENS_ZONE_MAPS);
+	maps=of_subnode_offset(fdt,zone,TSENS_ZONE_MAPS);
 	if(maps<0)return;
 	fdt_for_each_subnode(map,fdt,maps){
 		trip=tsens_phandle_node(fdt,map,TSENS_MAP_TRIP);
@@ -182,7 +183,7 @@ static void tsens_collect_trips(acpi_dt_context*context,const acpi_dt_topology*t
 	trips->active=TSENS_NO_TRIP;
 	trips->active_device=-1;
 	trips->active_path=NULL;
-	zones=fdt_path_offset(fdt,TSENS_ZONES_PATH);
+	zones=of_path_offset(fdt,TSENS_ZONES_PATH);
 	if(zones<0)return;
 	fdt_for_each_subnode(zone,fdt,zones){
 		if(!tsens_zone_is_tsens(context,zone)||!tsens_zone_cools_cluster(fdt,zone,topology,cluster))continue;

@@ -652,7 +652,7 @@ int fastrpc_select_domain(const of_node *node, fastrpc_domain_desc *description)
 			if (domain != FASTRPC_DOMAIN_INVALID)
 				break;
 		}
-		current = fdt_parent_offset(tree, current);
+		current = of_parent_offset(tree, current);
 	}
 	if (domain == FASTRPC_DOMAIN_INVALID)
 		return ENOENT;
@@ -730,7 +730,7 @@ static int fastrpc_region_parse(const of_node *region,
 	tree = of_node_get_fdt((of_node *)region);
 	if (!tree)
 		return ENOENT;
-	parent = fdt_parent_offset(tree, region->node);
+	parent = of_parent_offset(tree, region->node);
 	if (parent < 0)
 		return EINVAL;
 	address_cells = fdt_get_address_cells(tree, parent);
@@ -1035,7 +1035,7 @@ int fastrpc_select_direct_config(const of_node *node, fastrpc_domain domain,
 		r = fastrpc_child_config_parse(tree, current, domain, config);
 		if (r != ENOENT)
 			return r;
-		current = fdt_parent_offset(tree, current);
+		current = of_parent_offset(tree, current);
 	}
 	return fastrpc_vendor_config_parse(tree, config);
 }
@@ -1146,7 +1146,7 @@ int fastrpc_select_iommu_node(const of_node *node, fastrpc_domain domain,
 				return 0;
 		}
 parent:
-		current = fdt_parent_offset(tree, current);
+		current = of_parent_offset(tree, current);
 	}
 	return ENOENT;
 }

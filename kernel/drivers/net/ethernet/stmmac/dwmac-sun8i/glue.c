@@ -36,7 +36,7 @@ static int sun8i_get_phy_node(
 	if(of_read_u32(&priv->dev->of,"phy-handle",&phandle)<0)return ENOENT;
 	if(of_find_node_by_phandle(&priv->dev->of,phandle,out)!=0)return ENOENT;
 	(void)of_read_u32(out,"reg",&reg);
-	parent=tree?fdt_parent_offset(tree,out->node):-1;
+	parent=tree?of_parent_offset(tree,out->node):-1;
 	if(parent>=0){
 		of_node parent_node={
 			.fdt=out->fdt,

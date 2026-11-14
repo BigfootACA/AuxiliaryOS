@@ -377,7 +377,7 @@ static int qcom_lmh_reference(qcom_lmh*lmh,unsigned index,const char*name,const 
 
 static bool qcom_lmh_has_cpus(device*dev){
 	fdt tree=device_get_fdt(dev);
-	int parent=fdt_path_offset(tree,"/cpus"),node;
+	int parent=of_path_offset(tree,"/cpus"),node;
 	if(parent<0)return false;
 	fdt_for_each_subnode(node,tree,parent){
 		of_node cpu={.fdt=dev->of.fdt,.node=node};
@@ -415,7 +415,7 @@ static int qcom_lmh_downstream_probe(device*dev){
 		of_phandle_args sensor;
 		if(!of_is_enabled(&zone)||of_parse_phandle_with_fixed_args(&zone,"thermal-sensors",0,0,&sensor))continue;
 		if(sensor.node.node!=dev->of.node)continue;
-		int trips=fdt_subnode_offset(tree,at,"trips"),trip;
+		int trips=of_subnode_offset(tree,at,"trips"),trip;
 		if(trips<0)continue;
 		fdt_for_each_subnode(trip,tree,trips){
 			uint32_t temperature,hysteresis;

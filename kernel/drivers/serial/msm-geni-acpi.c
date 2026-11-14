@@ -2,6 +2,7 @@
 /* GENI UARTs: the debug console (UARD) and the other QUP UARTs (UARn). */
 
 #include<kernel/soc/qcom/acpi.h>
+#include<kernel/core/of.h>
 #include<stdio.h>
 
 #define SERIAL_TYPE_GENI_7_372MHZ 0x13
@@ -152,7 +153,7 @@ static void qup_uart_add(aml_bytes*scope,acpi_dt_context*context,int node){
 	aml_bytes device,resources;
 	char name[5],text[24];
 	size_t block,engine;
-	if(!acpi_dt_compatible_contains(context->fdt,fdt_path_offset(context->fdt,"/"),QUP_UART_PART))return;
+	if(!acpi_dt_compatible_contains(context->fdt,of_path_offset(context->fdt,"/"),QUP_UART_PART))return;
 	if(!qup_uart_engine(context->fdt,node,&block,&engine)){
 		acpi_dt_warn("%s has no serial engine number; not published",fdt_get_name(context->fdt,node,NULL));
 		return;

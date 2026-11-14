@@ -89,7 +89,7 @@ static phy_device *of_fixed_phy_create(of_node *mac, net_device *dev,
 		*present = false;
 	if (!tree)
 		return NULL;
-	node = fdt_subnode_offset(tree, mac->node, "fixed-link");
+	node = of_subnode_offset(tree, mac->node, "fixed-link");
 	if (node < 0)
 		return NULL;
 	if (present)

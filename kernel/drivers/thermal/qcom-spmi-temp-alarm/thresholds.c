@@ -99,7 +99,7 @@ static int qpnp_tm_parse_trips(qpnp_tm_chip*chip,qpnp_tm_trip_config*config){
 	if(unlikely(!tree||!config))return EINVAL;
 	memzero(config,sizeof(*config));
 	config->critical=INT_MIN;
-	thermal_zones=fdt_path_offset(tree,"/thermal-zones");
+	thermal_zones=of_path_offset(tree,"/thermal-zones");
 	if(thermal_zones<0)return ENOENT;
 	fdt_for_each_subnode(zone,tree,thermal_zones){
 		if(!fdt_is_enabled(tree,zone))continue;
@@ -115,7 +115,7 @@ static int qpnp_tm_parse_trips(qpnp_tm_chip*chip,qpnp_tm_trip_config*config){
 			}
 		}
 		if(!match)continue;
-		trips=fdt_subnode_offset(tree,zone,"trips");
+		trips=of_subnode_offset(tree,zone,"trips");
 		if(trips<0)return 0;
 		fdt_for_each_subnode(trip,tree,trips){
 			if(!fdt_is_enabled(tree,trip))continue;

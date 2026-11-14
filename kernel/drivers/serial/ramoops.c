@@ -252,7 +252,7 @@ int ramoops_resolve_region(device*dev,uint64_t*physical,uint64_t*total){
 		tree=of_node_get_fdt(&region.node);
 		node=region.node.node;
 	}
-	if(tree&&fdt_parent_offset(tree,node)==fdt_path_offset(tree,"/reserved-memory")){
+	if(tree&&of_parent_offset(tree,node)==of_path_offset(tree,"/reserved-memory")){
 		/* a ramoops node in /reserved-memory is its own pool */
 		if(node==dev->of.node&&(r=of_reserved_memory_claim(&dev->of)))return r;
 		if(fdt_get_reserved_reg(tree,node,0,physical,total)){

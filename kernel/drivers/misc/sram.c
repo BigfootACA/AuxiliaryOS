@@ -138,7 +138,8 @@ static int sram_partition_name(fdt tree,int node,char**name){
 	}
 	if(len!=-FDT_ERR_NOTFOUND)return EINVAL;
 	if(unlikely(!(path=zalloc(PAGE_SIZE*2U))))return ENOMEM;
-	if(fdt_get_path(tree,node,path,PAGE_SIZE*2U)!=0){
+	of_node path_node={.fdt=&tree,.node=node};
+	if(of_node_full_name(&path_node,path,PAGE_SIZE*2U)!=0){
 		free(path);
 		return EINVAL;
 	}
@@ -280,7 +281,7 @@ static int atmel_securam_wait(sram_device*sram){
 	uint32_t value;
 	int offset=-1,r=ENODEV;
 	if(unlikely(!tree))return EINVAL;
-	while((offset=fdt_node_offset_by_compatible(
+	while((offset=of_node_offset_by_compatible(
 		tree,offset,"atmel,sama5d2-secumod"
 	))>=0){
 		node.node=offset;

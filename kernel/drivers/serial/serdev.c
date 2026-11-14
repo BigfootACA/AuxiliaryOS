@@ -171,7 +171,7 @@ struct serdev_device*serdev_device_get_from_node(device*consumer,of_node*control
 	int r;
 	if(!consumer){errno=EINVAL;return NULL;}
 	fdt tree=of_node_get_fdt(&consumer->of);
-	int parent=tree?fdt_parent_offset(tree,consumer->of.node):-1;
+	int parent=tree?of_parent_offset(tree,consumer->of.node):-1;
 	if(controller){tree=of_node_get_fdt(controller);parent=controller->node;}
 	if((r=mutex_lock(&controllers_lock))){errno=r;return NULL;}
 	errno=EPROBE_DEFER;

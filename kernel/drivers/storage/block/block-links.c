@@ -15,6 +15,7 @@
 #include<sys/stat.h>
 #include<list.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 #include<kernel/core/cmdline.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
@@ -396,7 +397,7 @@ static __attribute__((noinline)) const blk_disk_record*block_link_boot_fallback(
 	const void*prop;
 	uint32_t mbr;
 	int chosen,length;
-	if(!fdt_address||(chosen=fdt_path_offset(fdt_address,"/chosen"))<0)return NULL;
+	if(!fdt_address||(chosen=of_path_offset(fdt_address,"/chosen"))<0)return NULL;
 	prop=fdt_getprop(fdt_address,chosen,BLK_BOOT_PARTITION_PROP,&length);
 	if(!prop||length!=(int)sizeof(*hint))return NULL;
 	memcpy(&boot,prop,sizeof(boot));

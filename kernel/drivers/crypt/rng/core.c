@@ -16,6 +16,7 @@
 #include<kernel/firmware/smbios-platform.h>
 #include<kernel/time/timer.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 #include<platform.h>
 
 #define CRNG_BLOCK_SIZE   64U
@@ -349,8 +350,8 @@ static void crng_absorb_property(
 static void crng_seed_software_locked(kernel_crng*generator){
 	uint64_t ticks[8];
 	if(fdt_virt_address&&!fdt_check_header(fdt_virt_address)){
-		int chosen=fdt_path_offset(fdt_virt_address,"/chosen");
-		int root=fdt_path_offset(fdt_virt_address,"/");
+		int chosen=of_path_offset(fdt_virt_address,"/chosen");
+		int root=of_path_offset(fdt_virt_address,"/");
 		crng_absorb_property(generator,CRNG_DOMAIN_RNG_SEED,
 			fdt_virt_address,chosen,"rng-seed");
 		crng_absorb_property(generator,CRNG_DOMAIN_KASLR,

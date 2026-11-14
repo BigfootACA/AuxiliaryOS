@@ -5,6 +5,7 @@
 #include "thermal-core.h"
 #include <kernel/core/boot.h>
 #include <kernel/power/charger-mode.h>
+#include<kernel/core/of.h>
 
 mutex thermal_registry_lock=mutex_initiator("thermal-registry");
 thermal_cooling_device*thermal_cooling_devices;
@@ -122,7 +123,7 @@ static int thermal_zone_parse_trips(thermal_zone*zone,fdt*holder){
 	uint32_t value;
 	int trips,trip,len,count=0;
 	if(unlikely(!zone||!zone->tree||!holder))return EINVAL;
-	trips=fdt_subnode_offset(zone->tree,zone->node,"trips");
+	trips=of_subnode_offset(zone->tree,zone->node,"trips");
 	if(trips<0)return 0;
 	fdt_for_each_subnode(trip,zone->tree,trips)
 		if(fdt_is_enabled(zone->tree,trip))count++;
@@ -179,7 +180,7 @@ static int thermal_zone_parse_maps(thermal_zone*zone,fdt*holder){
 	thermal_map*entry;
 	int maps,map,count,total,r,trip;
 	if(unlikely(!zone||!holder))return EINVAL;
-	maps=fdt_subnode_offset(zone->tree,zone->node,"cooling-maps");
+	maps=of_subnode_offset(zone->tree,zone->node,"cooling-maps");
 	if(maps<0||!zone->trip_count)return 0;
 	total=thermal_zone_count_maps(zone,holder,maps);
 	if(total<0)return total;
@@ -259,8 +260,8 @@ int thermal_parse_tree_locked(device*dev){
 	if(unlikely(!parsed))return ENOMEM;
 	parsed->tree=tree;
 	parsed->holder=holder;
-	zones_node=fdt_path_offset(tree,"/thermal-zones");
-	if(zones_node<0)zones_node=fdt_path_offset(tree,"/soc/thermal-zones");
+	zones_node=of_path_offset(tree,"/thermal-zones");
+	if(zones_node<0)zones_node=of_path_offset(tree,"/soc/thermal-zones");
 	if(zones_node>=0)fdt_for_each_subnode(node,tree,zones_node){
 		if(!fdt_is_enabled(tree,node))continue;
 		r=thermal_zone_parse(tree,holder,node,&zone);

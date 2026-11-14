@@ -5,6 +5,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 #include<kernel/soc/qcom/rpmh.h>
 #include<kernel/soc/qcom/firmware.h>
 #include<kernel/mm/fault.h>
@@ -90,7 +91,7 @@ int adreno_zap_resources(adreno_platform*gpu){
 	of_node node;
 	of_phandle_args args;
 	uint64_t physical,size;
-	int child=fdt_subnode_offset(tree,gpu->dev->of.node,"zap-shader"),error;
+	int child=of_subnode_offset(tree,gpu->dev->of.node,"zap-shader"),error;
 	if(child<0&&gpu->binding.legacy){
 		if((error=adreno_dt_legacy_zap(&gpu->dev->of,&node))){
 			if(error!=ENOENT||adreno_zap_override()[0])return error;

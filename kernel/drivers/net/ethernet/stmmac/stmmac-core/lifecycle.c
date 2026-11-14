@@ -1,5 +1,6 @@
 #define TAG "stmmac"
 #include"stmmac-core.h"
+#include<kernel/core/of.h>
 
 static int stmmac_mdio_read(mii_bus*bus,int addr,int reg){
 	stmmac_priv*priv=bus?bus->private:NULL;
@@ -52,14 +53,14 @@ static bool stmmac_find_mdio_node(of_node *firmware, of_node *out)
 		if (of_read_u32(firmware, property, &phandle) != 0 || !phandle ||
 		    of_find_node_by_phandle(firmware, phandle, &phy) != 0)
 			return false;
-		parent = fdt_parent_offset(tree, phy.node);
+		parent = of_parent_offset(tree, phy.node);
 		if (parent < 0)
 			return false;
 		if (parent == firmware->node) {
 			*out = *firmware;
 			return true;
 		}
-		if (fdt_parent_offset(tree, parent) == firmware->node) {
+		if (of_parent_offset(tree, parent) == firmware->node) {
 			*out=(of_node){
 				.fdt=phy.fdt,
 				.node=parent,
@@ -79,7 +80,7 @@ static bool stmmac_find_mdio_node(of_node *firmware, of_node *out)
 			return true;
 		}
 	}
-	if (fdt_subnode_offset(tree, firmware->node, "fixed-link") >= 0 ||
+	if (of_subnode_offset(tree, firmware->node, "fixed-link") >= 0 ||
 	    fdt_getprop(tree, firmware->node, "fixed-link", &length))
 		return false;
 	managed = fdt_getprop(tree, firmware->node, "managed", &length);

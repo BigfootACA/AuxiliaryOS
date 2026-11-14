@@ -465,11 +465,11 @@ static const struct serdev_device_ops qca_serdev_ops={.receive_buf=qca_receive_b
 
 static int qca_legacy_controller(fdt tree){
 	int bt=-1,count=0;
-	while((bt=fdt_node_offset_by_compatible(tree,bt,"qcom,peach-bt"))>=0)
+	while((bt=of_node_offset_by_compatible(tree,bt,"qcom,peach-bt"))>=0)
 		if(fdt_is_enabled(tree,bt))count++;
 	if(count!=1)return -FDT_ERR_NOTFOUND;
 	const char*alias=fdt_get_alias(tree,"hsuart0");
-	int node=alias?fdt_path_offset(tree,alias):-1;
+	int node=alias?of_path_offset(tree,alias):-1;
 	uint32_t wake;
 	if(node<0||!fdt_is_enabled(tree,node)||fdt_node_check_compatible(tree,node,"qcom,msm-geni-serial-hs")||
 		fdt_getprop_u32(tree,node,"qcom,wakeup-byte",0,&wake)||wake!=QCA_IBS_WAKE_IND)return -FDT_ERR_NOTFOUND;

@@ -4,12 +4,13 @@
 #include<errno.h>
 #include<string.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 
 static int unique(of_node*from,const char*compatible,of_node*out){
 	fdt tree=of_node_get_fdt(from);
 	int found=-1;
-	for(int node=fdt_node_offset_by_compatible(tree,-1,compatible);node>=0;
-		node=fdt_node_offset_by_compatible(tree,node,compatible)){
+	for(int node=of_node_offset_by_compatible(tree,-1,compatible);node>=0;
+		node=of_node_offset_by_compatible(tree,node,compatible)){
 		if(!fdt_is_enabled(tree,node))continue;
 		if(found>=0)return EINVAL;
 		found=node;
@@ -136,7 +137,7 @@ int adreno_dt_iommu_sources(device*dev,of_node*nodes,unsigned capacity,unsigned*
 	if((error=unique(&dev->of,"qcom,kgsl-smmu-v2",&holder)))return error;
 	tree=of_node_get_fdt(&holder);
 	for(unsigned i=0;i<ARRAY_SIZE(names);i++){
-		int offset=fdt_subnode_offset(tree,holder.node,names[i]);
+		int offset=of_subnode_offset(tree,holder.node,names[i]);
 		of_node node={.fdt=holder.fdt,.node=offset};
 		if(offset<0){if(i==0)return ENOENT;continue;}
 		if(!of_is_enabled(&node)||!of_is_compatible(&node,"qcom,smmu-kgsl-cb")||
@@ -178,7 +179,7 @@ int adreno_dt_gmu_iommu_sources(device*dev,of_node*nodes,unsigned capacity,unsig
 	else{
 		fdt tree=of_node_get_fdt(&dev->of);
 		if(!tree||!legacy_gmu(&dev->of))return ENOENT;
-		int child=fdt_subnode_offset(tree,dev->of.node,"gmu_kernel");
+		int child=of_subnode_offset(tree,dev->of.node,"gmu_kernel");
 		if(child<0)return ENOENT;
 		nodes[0]=(of_node){.fdt=dev->of.fdt,.node=child};
 		if(!of_is_enabled(&nodes[0])||!of_is_compatible(&nodes[0],"qcom,smmu-gmu-kernel-cb")||
@@ -192,8 +193,8 @@ int adreno_dt_legacy_zap(of_node*node,of_node*out){
 	fdt tree;
 	int found=-1;
 	if(!node||!out||!(tree=of_node_get_fdt(node)))return EINVAL;
-	for(int child=fdt_node_offset_by_compatible(tree,-1,"qcom,pil-tz-generic");child>=0;
-		child=fdt_node_offset_by_compatible(tree,child,"qcom,pil-tz-generic")){
+	for(int child=of_node_offset_by_compatible(tree,-1,"qcom,pil-tz-generic");child>=0;
+		child=of_node_offset_by_compatible(tree,child,"qcom,pil-tz-generic")){
 		of_node entry={.fdt=node->fdt,.node=child};
 		uint32_t id;
 		if(!of_is_enabled(&entry)||of_read_u32(&entry,"qcom,pas-id",&id)||id!=13U)continue;
@@ -232,15 +233,15 @@ int adreno_dt_legacy_levels(of_node*node,bool gx,const adreno_legacy_opp*opp,
 	if(!node||!opp||!opp->compatible||!opp->property||!opp->levels||!opp->count||
 		!levels||!capacity||!count||!(tree=of_node_get_fdt(node)))return EINVAL;
 	*count=0;
-	for(int clock=fdt_node_offset_by_compatible(tree,-1,opp->compatible);clock>=0;
-		clock=fdt_node_offset_by_compatible(tree,clock,opp->compatible)){
+	for(int clock=of_node_offset_by_compatible(tree,-1,opp->compatible);clock>=0;
+		clock=of_node_offset_by_compatible(tree,clock,opp->compatible)){
 		of_node provider={.fdt=node->fdt,.node=clock};
 		if(!of_is_enabled(&provider)||!of_read_bool(&provider,opp->property))continue;
 		if(of_parse_phandle_with_fixed_args(&provider,opp->property,0,0,&args))return EINVAL;
 		if(args.node.node==node->node)matches++;
 	}
 	if(matches!=1U)return matches?EEXIST:ENOENT;
-	parent=fdt_subnode_offset(tree,node->node,gx?"qcom,gpu-pwrlevels":"qcom,gmu-pwrlevels");
+	parent=of_subnode_offset(tree,node->node,gx?"qcom,gpu-pwrlevels":"qcom,gmu-pwrlevels");
 	if(parent<0)return ENOENT;
 	table=(of_node){.fdt=node->fdt,.node=parent};
 	if(!of_is_enabled(&table))return ENODEV;
@@ -274,9 +275,9 @@ int adreno_dt_legacy_levels(of_node*node,bool gx,const adreno_legacy_opp*opp,
 
 static int power_bin(of_node*gpu,uint32_t speed,uint32_t soc,of_node*out){
 	fdt tree=of_node_get_fdt(gpu);
-	int parent=fdt_subnode_offset(tree,gpu->node,"qcom,gpu-pwrlevel-bins"),child;
+	int parent=of_subnode_offset(tree,gpu->node,"qcom,gpu-pwrlevel-bins"),child;
 	if(parent<0){
-		child=fdt_subnode_offset(tree,gpu->node,"qcom,gpu-pwrlevels");
+		child=of_subnode_offset(tree,gpu->node,"qcom,gpu-pwrlevels");
 		if(child<0)return ENOENT;
 		*out=(of_node){.fdt=gpu->fdt,.node=child};
 		return 0;
