@@ -123,7 +123,6 @@ int acpi_description_check_object(const acpi_description_builder*builder,acpi_ob
 				if(overlap(object->pci_root.ecam,object->pci_root.size,other->pci_root.ecam,other->pci_root.size))return EADDRINUSE;
 				break;
 			case ACPI_OBJECT_UART:
-				if(object->uart.console&&other->uart.console)return EEXIST;
 				if(overlap(object->uart.base,object->uart.size,other->uart.base,other->uart.size))return EADDRINUSE;
 				break;
 			case ACPI_OBJECT_PCI_WINDOW:

@@ -198,6 +198,98 @@ done:
 	acpi_snapshot_unref(snapshot);
 }
 
+static bool bytes_contain(const void*data,size_t size,const char*text){
+	size_t length=strlen(text);
+	if(length>size)return false;
+	for(size_t i=0;i+length<=size;i++){
+		if(!memcmp((const uint8_t*)data+i,text,length))return true;
+	}
+	return false;
+}
+
+/* A platform policy that names the UID of the serial port it prefers. */
+static bool select_high_console(const struct acpi_object_description*candidate,void*context){
+	return candidate->uid==*(const uint32_t*)context;
+}
+
+static acpi_description_builder*console_fixture(const acpi_description_context*context){
+	acpi_description_builder*builder=acpi_description_create(context);
+	if(!builder)return NULL;
+	int error=add(builder,(acpi_object_description){
+		.kind=ACPI_OBJECT_GIC,
+		.gic={.version=ACPI_GIC_V3,.distributor=0x8000000,.distributor_size=0x10000,
+			.cpu_interface=0x8010000,.cpu_interface_size=0x10000,.redistributor=0x80a0000,.redistributor_size=0x100000},
+	});
+	if(!error)error=add(builder,(acpi_object_description){.kind=ACPI_OBJECT_FIRMWARE,.firmware={.psci=ACPI_PSCI_HVC}});
+	if(!error)error=add(builder,(acpi_object_description){
+		.kind=ACPI_OBJECT_TIMER,
+		.timer={.gsi={29,30,27,26},.flags={ACPI_TIMER_ALWAYS_ON,ACPI_TIMER_ALWAYS_ON,ACPI_TIMER_ALWAYS_ON,ACPI_TIMER_ALWAYS_ON}},
+	});
+	if(!error)error=add(builder,(acpi_object_description){.kind=ACPI_OBJECT_CPU,.uid=0,.name="C000",.cpu={.mpidr=0,.enabled=true}});
+	/* Two serial ports claim the console. */
+	if(!error)error=add(builder,(acpi_object_description){
+		.kind=ACPI_OBJECT_UART,.uid=0,.name="COM0",
+		.uart={.type=ACPI_SERIAL_PL011,.width=ACPI_SERIAL_32BIT,.base=0x9000000,.size=0x1000,.gsi=33,.baud=115200,.console=true},
+	});
+	if(!error)error=add(builder,(acpi_object_description){
+		.kind=ACPI_OBJECT_UART,.uid=3,.name="COM1",
+		.uart={.type=ACPI_SERIAL_PL011,.width=ACPI_SERIAL_32BIT,.base=0x9010000,.size=0x1000,.gsi=34,.baud=115200,.console=true},
+	});
+	if(!error)error=acpi_description_seal(builder);
+	if(error){
+		acpi_description_destroy(builder);
+		errno=error;
+		return NULL;
+	}
+	return builder;
+}
+
+static acpi_arm_spcr*console_spcr(acpi_snapshot*snapshot,uint64_t physical,acpi_region*regions){
+	regions[ACPI_REGION_RECLAIM]=(acpi_region){.size=acpi_snapshot_size(snapshot,ACPI_REGION_RECLAIM),.physical=physical};
+	regions[ACPI_REGION_RECLAIM].data=malloc(regions[ACPI_REGION_RECLAIM].size);
+	if(!regions[ACPI_REGION_RECLAIM].data)return NULL;
+	if(acpi_snapshot_materialize(snapshot,regions)){
+		free(regions[ACPI_REGION_RECLAIM].data);
+		regions[ACPI_REGION_RECLAIM].data=NULL;
+		return NULL;
+	}
+	return find_table(regions,"SPCR");
+}
+
+static void console_tests(void){
+	acpi_description_context context={.view=ACPI_RESOURCE_VIEW_PHYSICAL,.generation=9,.major=6,.minor=6};
+	acpi_description_builder*builder=console_fixture(&context);
+	check(builder!=NULL,"assemble a fixture with several console serial ports");
+	if(!builder)return;
+	acpi_snapshot*snapshot=acpi_arm_generate(builder);
+	acpi_description_destroy(builder);
+	check(snapshot!=NULL,"generate a table set for several serial ports");
+	if(!snapshot)return;
+	acpi_region regions[ACPI_REGION_COUNT]={0};
+	acpi_arm_spcr*spcr=console_spcr(snapshot,0x61000000,regions);
+	check(spcr&&spcr->base.address==0x9000000&&spcr->gsi==33,"SPCR describes the lowest UID console without a policy");
+	acpi_header*dsdt=find_table(regions,"DSDT");
+	check(dsdt&&bytes_contain(dsdt,dsdt->length,"COM0")&&bytes_contain(dsdt,dsdt->length,"COM1"),"the DSDT describes every serial port");
+	free(regions[ACPI_REGION_RECLAIM].data);
+	acpi_snapshot_unref(snapshot);
+	/* A platform policy selects another console among the candidates. */
+	uint32_t preferred=3;
+	context.select_console=select_high_console;
+	context.policy=&preferred;
+	builder=console_fixture(&context);
+	check(builder!=NULL,"assemble a fixture with a console policy");
+	if(!builder)return;
+	snapshot=acpi_arm_generate(builder);
+	acpi_description_destroy(builder);
+	check(snapshot!=NULL,"generate a table set with a console policy");
+	if(!snapshot)return;
+	memset(regions,0,sizeof(regions));
+	spcr=console_spcr(snapshot,0x62000000,regions);
+	check(spcr&&spcr->base.address==0x9010000&&spcr->gsi==34,"the platform policy selects the console for SPCR");
+	free(regions[ACPI_REGION_RECLAIM].data);
+	acpi_snapshot_unref(snapshot);
+}
+
 static void parser_tests(void){
 	irq_domain*domain=irq_get_primary_domain();
 	if(!domain)return;
@@ -217,6 +309,7 @@ static int acpi_arm_selftest(void){
 	generated_tests(true, false, false);
 	generated_tests(true, true, false);
 	generated_tests(true, false, true);
+	console_tests();
 	parser_tests();
 	log_info("ARM ACPI self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;

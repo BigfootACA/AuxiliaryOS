@@ -1,9 +1,29 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"generate-private.h"
+#include<kernel/core/log.h>
+
+#define ACPI_CONSOLE_LIMIT 16U
+
+/* The console candidates are ordered by UID so the choice does not depend
+ * on the order in which the providers described their serial ports. */
+static void sort_consoles(const acpi_object_description**consoles,unsigned count){
+	for(unsigned i=1;i<count;i++){
+		const acpi_object_description*entry=consoles[i];
+		unsigned j=i;
+		while(j&&consoles[j-1]->uid>entry->uid){
+			consoles[j]=consoles[j-1];
+			j--;
+		}
+		consoles[j]=entry;
+	}
+}
 
 static int discover(acpi_arm_generation*generation){
 	acpi_description_builder*builder=generation->objects;
+	const acpi_description_context*context=&builder->context;
+	const acpi_object_description*consoles[ACPI_CONSOLE_LIMIT];
+	unsigned console_count=0;
 	for(unsigned i=0;i<builder->count;i++){
 		if(!builder->entries[i]->assigned)return ENOENT;
 		const acpi_object_description*object=&builder->entries[i]->object;
@@ -14,11 +34,30 @@ static int discover(acpi_arm_generation*generation){
 			case ACPI_OBJECT_CPU:generation->cpus++;break;
 			case ACPI_OBJECT_PCI_ROOT:generation->bridges++;break;
 			case ACPI_OBJECT_GIC_MSI:generation->msi_frames++;break;
-			case ACPI_OBJECT_UART:if(object->uart.console)generation->console=object;break;
+			case ACPI_OBJECT_UART:
+				if(!object->uart.console)break;
+				if(console_count==ACPI_CONSOLE_LIMIT){
+					log_warn("more than %u serial ports claim the console; 0x%"FMT_H64" is ignored",ACPI_CONSOLE_LIMIT,object->uart.base);
+					break;
+				}
+				consoles[console_count++]=object;
+				break;
 			case ACPI_OBJECT_MACHINE:generation->machine=object;break;
 			case ACPI_OBJECT_AML:generation->aml=object;break;
 			default:break;
 		}
+	}
+	if(console_count>1){
+		sort_consoles(consoles,console_count);
+		log_warn(
+			"%u serial ports claim the console; %s",console_count,
+			context->select_console?"the platform policy selects one":"SPCR describes the lowest UID"
+		);
+	}
+	for(unsigned i=0;i<console_count;i++){
+		if(context->select_console&&!context->select_console(consoles[i],context->policy))continue;
+		generation->console=consoles[i];
+		break;
 	}
 	if(!generation->gic||!generation->timer||!generation->firmware||!generation->cpus)return ENODEV;
 	return 0;

@@ -71,11 +71,11 @@ void acpi_description_tests(void){
 	object.uid=1;
 	memcpy(object.name,"COM1",5);
 	object.uart.base+=0x2000;
-	acpi_generation_check(acpi_description_add(builder,&object,&other)==EEXIST,"select only one console for SPCR");
+	acpi_generation_check(!acpi_description_add(builder,&object,&other),"accept a second serial port that claims the console");
 	object.uart.console=false;
 	object.uart.base-=0x2000;
 	acpi_generation_check(acpi_description_add(builder,&object,&other)==EADDRINUSE,"reject overlapping UART consumers");
-	acpi_generation_check(acpi_description_count(builder)==5,"failed object additions leave tokens and object count unchanged");
+	acpi_generation_check(acpi_description_count(builder)==6,"failed object additions leave tokens and object count unchanged");
 	acpi_generation_check(!acpi_description_seal(builder),"resolve and freeze the complete object generation");
 	acpi_generation_check(acpi_description_add(builder,&object,&other)==EBUSY,"a sealed generation cannot be changed by a later provider");
 	acpi_generation_check(acpi_description_collect_drivers(builder)==EBUSY,"do not collect callbacks into an already frozen generation");

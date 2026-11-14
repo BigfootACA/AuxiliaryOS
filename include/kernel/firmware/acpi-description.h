@@ -28,6 +28,10 @@ typedef struct acpi_description_context{
 	uint16_t major;
 	uint16_t minor;
 	bool(*device_allowed)(const struct device*device,void*context);
+	/* Accepts the console among several serial candidates. Candidates are
+	 * offered in ascending UID order and the first accepted one becomes
+	 * the SPCR console; without a policy the lowest UID is used. */
+	bool(*select_console)(const struct acpi_object_description*candidate,void*context);
 	void*policy;
 }acpi_description_context;
 
