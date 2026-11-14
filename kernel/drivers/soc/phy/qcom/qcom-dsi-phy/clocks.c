@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"qcom-dsi-phy.h"
+#include<kernel/core/of.h>
 
 static qcom_dsi_phy_clock*dsi_phy_clock_from_hw(clk_hw*hw){
 	return hw?hw->private:NULL;
@@ -116,10 +117,10 @@ int dsi_phy_downstream_pll_node(qcom_dsi_phy*d,of_node*out){
 	int node=-1;
 	if(unlikely(!d||!d->dev||!out))return EINVAL;
 	if(!(tree=of_node_get_fdt(&d->dev->of)))return ENODEV;
-	if((parent=fdt_parent_offset(tree,d->dev->of.node))<0)return ENODEV;
-	while((node=fdt_node_offset_by_compatible(tree,node,"qcom,mdss_dsi_pll_10nm"))>=0){
+	if((parent=of_parent_offset(tree,d->dev->of.node))<0)return ENODEV;
+	while((node=of_node_offset_by_compatible(tree,node,"qcom,mdss_dsi_pll_10nm"))>=0){
 		of_node candidate=d->dev->of;
-		if(fdt_parent_offset(tree,node)!=parent)continue;
+		if(of_parent_offset(tree,node)!=parent)continue;
 		candidate.node=node;
 		candidate.match=NULL;
 		if(of_read_u32(&candidate,"cell-index",&id)||id!=d->id)continue;

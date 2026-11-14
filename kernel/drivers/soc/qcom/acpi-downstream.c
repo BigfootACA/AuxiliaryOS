@@ -2,6 +2,7 @@
 /* Upstream compatibles a vendor kernel's device tree implies. */
 
 #include<kernel/firmware/acpi-dt.h>
+#include<kernel/core/of.h>
 
 /*
  * A vendor tree describes the same hardware under compatibles of its own
@@ -119,8 +120,8 @@ const void*acpi_dt_getprop(const void*fdt,int node,const char*name,int*length){
 		int holder=node;
 		if(strcmp(properties[i].property,name)||!acpi_dt_is_compatible(fdt,node,properties[i].compatible))continue;
 		if(properties[i].holder){
-			for(holder=fdt_node_offset_by_compatible(fdt,-1,properties[i].holder);holder>=0&&!acpi_dt_is_enabled(fdt,holder);
-				holder=fdt_node_offset_by_compatible(fdt,holder,properties[i].holder));
+			for(holder=of_node_offset_by_compatible(fdt,-1,properties[i].holder);holder>=0&&!acpi_dt_is_enabled(fdt,holder);
+				holder=of_node_offset_by_compatible(fdt,holder,properties[i].holder));
 			if(holder<0)continue;
 		}
 		value=fdt_getprop(fdt,holder,properties[i].vendor,length);
@@ -180,8 +181,8 @@ size_t acpi_dt_iommu_sources(const void*fdt,int node,int*sources,size_t max){
 	}
 	for(size_t i=0;i<ARRAY_SIZE(iommu_banks);i++){
 		if(fdt_node_check_compatible(fdt,node,iommu_banks[i].compatible))continue;
-		for(int bank=fdt_node_offset_by_compatible(fdt,-1,iommu_banks[i].bank);bank>=0&&count<max;
-			bank=fdt_node_offset_by_compatible(fdt,bank,iommu_banks[i].bank)){
+		for(int bank=of_node_offset_by_compatible(fdt,-1,iommu_banks[i].bank);bank>=0&&count<max;
+			bank=of_node_offset_by_compatible(fdt,bank,iommu_banks[i].bank)){
 			const char*name=fdt_get_name(fdt,bank,NULL);
 			if(!acpi_dt_is_enabled(fdt,bank)||!fdt_getprop(fdt,bank,"iommus",NULL))continue;
 			if(iommu_banks[i].secure&&name&&!strcmp(name,iommu_banks[i].secure))continue;

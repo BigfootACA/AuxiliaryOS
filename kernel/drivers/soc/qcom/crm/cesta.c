@@ -2,6 +2,7 @@
 /* Copyright (c) 2023-2024, Qualcomm Innovation Center, Inc. */
 #define TAG "qcom-cesta"
 #include "internal.h"
+#include<kernel/core/of.h>
 
 struct qcom_cesta{
 	struct qcom_crm*crm;
@@ -15,7 +16,7 @@ struct qcom_cesta{
 };
 
 static bool enabled(fdt tree,int node){
-	for(;node>=0;node=fdt_parent_offset(tree,node))if(!fdt_is_enabled(tree,node))return false;
+	for(;node>=0;node=of_parent_offset(tree,node))if(!fdt_is_enabled(tree,node))return false;
 	return true;
 }
 

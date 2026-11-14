@@ -5,6 +5,7 @@
 
 #define TAG "gic-its"
 #include"gic-v3-its-internal.h"
+#include<kernel/core/of.h>
 
 static gic_its*its_nodes;
 static spinlock its_nodes_lock=spinlock_initiator;
@@ -49,7 +50,7 @@ static int gic_its_probe(device*dev){
 		its->dev=dev,its->gic=parent->host_data;
 	}else{
 		tree=of_node_get_fdt(&dev->of);
-		parent_node=fdt_parent_offset(tree,dev->of.node);
+		parent_node=of_parent_offset(tree,dev->of.node);
 		if(parent_node<0)return EPROBE_DEFER;
 		parent=irq_domain_find(tree,parent_node);
 		if(!parent)return EPROBE_DEFER;

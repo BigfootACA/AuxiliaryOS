@@ -220,7 +220,7 @@ int cpus_probe_fdt(void){
 	int cpus,off,len;
 	bool existing;
 	const char*str;
-	cpus=fdt_path_offset(fdt_address,"/cpus");
+	cpus=of_path_offset(fdt_address,"/cpus");
 	if(cpus==-FDT_ERR_NOTFOUND)RET(0);
 	if(unlikely(cpus<0))r_log_warn(
 		cpus,"load cpus from device tree failed: %s",

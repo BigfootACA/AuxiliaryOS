@@ -7,6 +7,7 @@
 #include"iommu-core.h"
 #include<kernel/core/cmdline.h>
 #include<kernel/core/initdata.h>
+#include<kernel/core/of.h>
 
 typedef struct parsed_iommu parsed_iommu;
 

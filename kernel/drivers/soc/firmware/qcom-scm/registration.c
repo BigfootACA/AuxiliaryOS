@@ -20,6 +20,7 @@
 #include<string.h>
 #include<libfdt.h>
 #include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/irq.h>
 #include<kernel/core/log.h>
@@ -420,7 +421,7 @@ static void qcom_scm_fallback_init(void){
 	int firmware,root,r;
 	if(!drv_system||(tree=device_get_fdt(drv_system))==NULL)return;
 	if(fdt_node_check_compatible(tree,0,"qcom,sdm845")!=0||qcom_scm_real_node_present(tree))return;
-	if((root=fdt_path_offset(tree,"/"))<0||(firmware=fdt_path_offset(tree,"/firmware"))<0)return;
+	if((root=of_path_offset(tree,"/"))<0||(firmware=of_path_offset(tree,"/firmware"))<0)return;
 	if(device_find_by_node(tree,firmware))return;
 	if(!(dev=device_create_by_driver(&qcom_scm_driver))){
 		log_warn("create SDM845 SCM fallback failed: %s",strerr);

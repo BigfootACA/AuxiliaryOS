@@ -1,5 +1,6 @@
 #define TAG "qcom-gcc"
 #include"qcom-gcc-private.h"
+#include<kernel/core/of.h>
 #include <kernel/core/boot-trace.h>
 
 const qcom_gcc_profile*qcom_gcc_find_profile(const qcom_gcc_profile_group*group,const char*compatible){
@@ -173,7 +174,7 @@ static int qcom_parent_lookup(qcom_gcc_data *data,
 	tree = of_node_get_fdt(&args.node);
 	if (!tree)
 		return ENODEV;
-	for (node = args.node.node; node >= 0; node = fdt_parent_offset(tree, node))
+	for (node = args.node.node; node >= 0; node = of_parent_offset(tree, node))
 		if (!fdt_is_enabled(tree, node))
 			return ENODEV;
 	if (parent->input >= 0)

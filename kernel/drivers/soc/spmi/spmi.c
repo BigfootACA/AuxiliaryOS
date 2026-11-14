@@ -99,7 +99,7 @@ static int spmi_device_setup(device*dev,spmi_device*out,const uint16_t*base,bool
 	if(unlikely(!dev||!out||(tree=device_get_fdt(dev))==NULL||dev->of.node<0))RET(EINVAL);
 	child=dev->of.node;
 	spinlock_lock(&spmi_registry_lock);
-	for(current=child;current>=0;current=fdt_parent_offset(tree,current)){
+	for(current=child;current>=0;current=of_parent_offset(tree,current)){
 		if((controller=spmi_find_locked(tree,current)))break;
 		child=current;
 	}
@@ -110,7 +110,7 @@ static int spmi_device_setup(device*dev,spmi_device*out,const uint16_t*base,bool
 	else if(dev->of.node!=child){
 		/* Addressless children may inherit a peripheral address. */
 		for(address_node=dev->of.node;address_node>=0&&address_node!=child;
-			address_node=fdt_parent_offset(tree,address_node)){
+			address_node=of_parent_offset(tree,address_node)){
 			of_node node={.fdt=dev->of.fdt,.node=address_node};
 			/* Vendor bindings append size/type cells to the address. */
 			r=of_read_u32_index(&node,"reg",0,&address);

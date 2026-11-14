@@ -3,6 +3,7 @@
 
 #define TAG "qcom-cpufreq-hw"
 #include "qcom-cpufreq-hw.h"
+#include<kernel/core/of.h>
 #include<kernel/mm/memory.h>
 #include<kernel/mm/fault.h>
 
@@ -266,7 +267,7 @@ static int qcom_cpufreq_cpu_domain(qcom_cpufreq_hw*owner,cpu*processor,of_phandl
 	fdt tree=of_node_get_fdt(&args->node);
 	uint32_t affinity;
 	if(of_read_u32(&args->node,"qcom,affinity",&affinity)||affinity>1)return EINVAL;
-	args->node.node=fdt_parent_offset(tree,args->node.node);
+	args->node.node=of_parent_offset(tree,args->node.node);
 	args->args_count=1;
 	args->args[0]=affinity+1U;
 	return 0;

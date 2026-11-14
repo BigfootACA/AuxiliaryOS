@@ -6,6 +6,7 @@
 
 #define TAG "qcom-rpmh-rsc"
 #include"rpmh-rsc.h"
+#include<kernel/core/of.h>
 
 const rpmh_register_layout rpmh_layout_v2={
 	.tcs_stride=672,
@@ -101,7 +102,7 @@ static bool rpmh_node_within(of_node*node,of_node*ancestor){
 	fdt tree=of_node_get_fdt(node);
 	int offset;
 	if(!tree||tree!=of_node_get_fdt(ancestor))return false;
-	for(offset=node->node;offset>=0;offset=fdt_parent_offset(tree,offset))
+	for(offset=node->node;offset>=0;offset=of_parent_offset(tree,offset))
 		if(offset==ancestor->node)return true;
 	return false;
 }

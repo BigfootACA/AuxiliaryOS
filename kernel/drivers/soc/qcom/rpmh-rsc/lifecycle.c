@@ -3,6 +3,7 @@
 
 #define TAG "qcom-rpmh-rsc"
 #include"rpmh-rsc.h"
+#include<kernel/core/of.h>
 
 /*
  * Downstream bindings put the DRV parameters in a drv@N child and the TCS
@@ -17,7 +18,7 @@ static int rpmh_rsc_find_drv(rpmh_rsc*rsc,int after){
 	if(fdt_getprop(tree,rsc->dev->of.node,"qcom,drv-id",NULL))return after<0?0:ENOENT;
 	fdt_for_each_subnode(drv,tree,rsc->dev->of.node){
 		if(drv<=after||!fdt_getprop(tree,drv,"qcom,drv-id",NULL))continue;
-		if((channel=fdt_subnode_offset(tree,drv,"channel@0"))<0)return EINVAL;
+		if((channel=of_subnode_offset(tree,drv,"channel@0"))<0)return EINVAL;
 		rsc->drv=(of_node){.fdt=rsc->dev->of.fdt,.node=drv};
 		rsc->channel=(of_node){.fdt=rsc->dev->of.fdt,.node=channel};
 		return 0;

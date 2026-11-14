@@ -9,6 +9,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/irq.h>
@@ -218,7 +219,7 @@ static bool pmic_bus_match(fdt tree,int node,const of_match*match){
 	const driver*parent;
 	int offset;
 	(void)match;
-	if((offset=fdt_parent_offset(tree,node))<0)return false;
+	if((offset=of_parent_offset(tree,node))<0)return false;
 	parent=driver_find_by_node(tree,offset,NULL);
 	return parent&&parent->type==DRIVER_I2C_BUS;
 }

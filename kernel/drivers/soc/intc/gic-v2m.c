@@ -145,7 +145,7 @@ static int gic_v2m_probe(device*dev){
 	if(unlikely(!dev||!dev->res||dev->res->length<=V2M_MSI_SETSPI_NS))RET(EINVAL);
 	v=dev->data,v->dev=dev,v->base=(void*)(uintptr_t)dev->res->base;
 	tree=of_node_get_fdt(&dev->of);
-	parent_node=fdt_parent_offset(tree,dev->of.node);
+	parent_node=of_parent_offset(tree,dev->of.node);
 	if(parent_node<0)RET(EPROBE_DEFER);
 	parent=irq_domain_find(tree,parent_node);
 	if(!parent)RET(EPROBE_DEFER);

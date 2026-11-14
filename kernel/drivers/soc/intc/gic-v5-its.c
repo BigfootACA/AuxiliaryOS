@@ -319,11 +319,11 @@ static int gicv5_its_probe(device*dev){
 	if(unlikely(!dev||!(its=dev->data)||!dev->res||dev->res->length<0x100))
 		return EINVAL;
 	tree=of_node_get_fdt(&dev->of);
-	parent_node=fdt_parent_offset(tree,dev->of.node);
+	parent_node=of_parent_offset(tree,dev->of.node);
 	while(parent_node>=0){
 		its->parent=irq_domain_find(tree,parent_node);
 		if(its->parent)break;
-		parent_node=fdt_parent_offset(tree,parent_node);
+		parent_node=of_parent_offset(tree,parent_node);
 	}
 	if(parent_node<0)return EPROBE_DEFER;
 	its->dev=dev;

@@ -163,7 +163,7 @@ static bool rpm_service_node(fdt tree,int node){
 static bool rpm_owner_match(device*child,device*owner){
 	fdt tree=of_node_get_fdt(&child->of);
 	if(tree&&tree==of_node_get_fdt(&owner->of)&&owner->of.node>=0){
-		for(int node=child->of.node;node>=0;node=fdt_parent_offset(tree,node)){
+		for(int node=child->of.node;node>=0;node=of_parent_offset(tree,node)){
 			if(node==owner->of.node)return true;
 			if(rpm_service_node(tree,node))return false;
 		}
@@ -171,7 +171,7 @@ static bool rpm_owner_match(device*child,device*owner){
 		for(int node=fdt_next_node(tree,-1,NULL);node>=0;node=fdt_next_node(tree,node,NULL)){
 			if(node==owner->of.node||!rpm_service_node(tree,node))continue;
 			int ancestor=node;
-			for(;ancestor>=0;ancestor=fdt_parent_offset(tree,ancestor)){
+			for(;ancestor>=0;ancestor=of_parent_offset(tree,ancestor)){
 				of_node candidate={.fdt=&tree,.node=ancestor};
 				if(!of_is_enabled(&candidate))break;
 			}

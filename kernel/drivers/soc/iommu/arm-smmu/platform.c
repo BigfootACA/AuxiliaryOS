@@ -1,6 +1,7 @@
 #define TAG "arm-smmu-platform"
 #ifdef ACPI_DT_HOST
 #include<kernel/firmware/acpi-dt.h>
+#include<kernel/core/of.h>
 #else
 #include"arm-smmu.h"
 #include<kernel/mm/unusable.h>
@@ -548,7 +549,7 @@ static int smmu_get_resv_regions(device*consumer,iommu_resv_region**regions,size
 	*count=0;
 	if(!of_is_compatible(&consumer->of,"qcom,smmu_sde_unsec"))return 0;
 	if(!(tree=of_node_get_fdt(&consumer->of)))return 0;
-	parent=fdt_path_offset(tree,"/reserved-memory");
+	parent=of_path_offset(tree,"/reserved-memory");
 	if(parent<0)return 0;
 	fdt_for_each_subnode(node,tree,parent){
 		label=fdt_getprop(tree,node,"label",&len);

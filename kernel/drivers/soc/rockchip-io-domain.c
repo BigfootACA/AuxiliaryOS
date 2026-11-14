@@ -234,7 +234,7 @@ static int iodomain_get_regmap(rockchip_iodomain*iod){
 	fdt tree=of_node_get_fdt(&iod->dev->of);
 	of_node parent;
 	int offset;
-	if(tree&&(offset=fdt_parent_offset(tree,iod->dev->of.node))>=0){
+	if(tree&&(offset=of_parent_offset(tree,iod->dev->of.node))>=0){
 		parent=(of_node){.fdt=iod->dev->of.fdt,.node=offset};
 		iod->grf=syscon_node_to_regmap(&parent);
 		if(iod->grf)return 0;

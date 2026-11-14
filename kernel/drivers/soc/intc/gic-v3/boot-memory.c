@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #define TAG "gic-v3"
 #include"gic-v3-internal.h"
+#include<kernel/core/of.h>
 
 static int gic_boot_reserve(uint64_t base,size_t size){
 	uint64_t image=(uintn_t)image_phy_start;
@@ -22,10 +23,10 @@ void gic_v3_preserve_boot_tables(void){
 		int parent;
 		if(fdt_node_check_compatible(tree,node,"arm,gic-v3")&&
 		   fdt_node_check_compatible(tree,node,"arm,gic-v4"))continue;
-		for(int ancestor=node;ancestor>=0;ancestor=fdt_parent_offset(tree,ancestor))
+		for(int ancestor=node;ancestor>=0;ancestor=of_parent_offset(tree,ancestor))
 			if(!fdt_is_enabled(tree,ancestor)){enabled=false;break;}
 		if(!enabled)continue;
-		parent=fdt_parent_offset(tree,node);
+		parent=of_parent_offset(tree,node);
 		if(fdt_getprop_u32(tree,node,"#redistributor-regions",0,&regions)<0)regions=1;
 		(void)fdt_getprop_u64(tree,node,"redistributor-stride",0,&stride);
 		if(!regions||regions>16||(stride&&(stride<0x20000||stride%SIZE_64KB)))continue;

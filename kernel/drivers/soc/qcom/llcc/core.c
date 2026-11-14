@@ -2,6 +2,7 @@
 /* Qualcomm Last Level Cache Controller, adapted from Linux llcc-qcom.c. */
 
 #include"llcc-internal.h"
+#include<kernel/core/of.h>
 #include<kernel/firmware/smbios-platform.h>
 
 #define LLCC_ACTIVATE                   BIT(0)
@@ -399,7 +400,7 @@ static int llcc_init_downstream_regions(qcom_llcc*llcc,device*dev,u32*result){
 	u32 banks,broadcast_offset;
 	int parent,bank_bytes,broadcast_bytes,r;
 	if(unlikely(!tree||!result))return EINVAL;
-	if((parent=fdt_parent_offset(tree,dev->of.node))<0)return ENOENT;
+	if((parent=of_parent_offset(tree,dev->of.node))<0)return ENOENT;
 	bank_offsets=fdt_getprop(tree,parent,"qcom,llcc-banks-off",&bank_bytes);
 	if(!bank_offsets)return bank_bytes==-FDT_ERR_NOTFOUND?ENOENT:EINVAL;
 	broadcast_property=fdt_getprop(tree,parent,"qcom,llcc-broadcast-off",&broadcast_bytes);

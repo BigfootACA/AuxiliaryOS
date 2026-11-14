@@ -111,7 +111,7 @@ static int pmic_copy_base_revision(qcom_spmi_pmic_dev*pmic){
 	fdt tree=of_node_get_fdt(&pmic->dev->of);
 	uint32_t base_sid=(uint32_t)pmic->spmi.sid-(pmic->usids-1U),sid;
 	int parent,child;
-	if(unlikely(!tree||(parent=fdt_parent_offset(tree,pmic->dev->of.node))<0))return EINVAL;
+	if(unlikely(!tree||(parent=of_parent_offset(tree,pmic->dev->of.node))<0))return EINVAL;
 	fdt_for_each_subnode(child,tree,parent){
 		device*base;
 		qcom_spmi_pmic_dev*base_pmic;
@@ -131,7 +131,7 @@ static bool pmic_is_debug_node(device*dev){
 	fdt tree;
 	int node;
 	if(unlikely(!dev||(tree=of_node_get_fdt(&dev->of))==NULL))return false;
-	for(node=dev->of.node;node>=0;node=fdt_parent_offset(tree,node))
+	for(node=dev->of.node;node>=0;node=of_parent_offset(tree,node))
 		/* Both the arbiter debug overlay and the glink log debug tree carry
 		 * PMIC nodes that describe metadata, not a reachable SPMI slave. */
 		if(fdt_node_check_compatible(tree,node,"qcom,spmi-pmic-arb-debug")==0||
@@ -156,7 +156,7 @@ static unsigned pmic_infer_usids(qcom_spmi_pmic_dev*pmic){
 	fdt tree=of_node_get_fdt(&pmic->dev->of);
 	uint32_t paired_sid=(uint32_t)pmic->spmi.sid^1U,sid;
 	int parent,child;
-	if(!tree||(parent=fdt_parent_offset(tree,pmic->dev->of.node))<0)return 1U;
+	if(!tree||(parent=of_parent_offset(tree,pmic->dev->of.node))<0)return 1U;
 	fdt_for_each_subnode(child,tree,parent){
 		if(!fdt_is_enabled(tree,child))continue;
 		if(fdt_getprop_u32(tree,child,"reg",0,&sid)<0||sid!=paired_sid)continue;
@@ -169,7 +169,7 @@ const qcom_spmi_pmic*qcom_pmic_get(device*consumer){
 	fdt tree;
 	int node;
 	if(unlikely(!consumer||(tree=device_get_fdt(consumer))==NULL))EPRET(EINVAL);
-	for(node=consumer->of.node;node>=0;node=fdt_parent_offset(tree,node)){
+	for(node=consumer->of.node;node>=0;node=of_parent_offset(tree,node)){
 		device*dev=device_find_by_node(tree,node);
 		qcom_spmi_pmic_dev*pmic;
 		if(!dev||!dev->driver||strcmp(dev->driver->id,"qcom-spmi-pmic"))continue;

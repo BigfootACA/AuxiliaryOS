@@ -3,6 +3,7 @@
 
 #define TAG "qcom-smp2p"
 #include"qcom-smp2p.h"
+#include<kernel/core/of.h>
 
 static int smp2p_state_update(void*private,uint32_t mask,uint32_t value){
 	return smp2p_update_entry(private,mask,value);
@@ -197,7 +198,7 @@ int smp2p_parse_entries(qcom_smp2p*smp2p){
 	if(unlikely(!tree))return ENODEV;
 	if(smp2p->legacy_binding){
 		child=-1;
-		while((child=fdt_node_offset_by_compatible(tree,child,"qcom,smp2pgpio"))>=0)
+		while((child=of_node_offset_by_compatible(tree,child,"qcom,smp2pgpio"))>=0)
 			if((r=smp2p_parse_entry(smp2p,tree,child,true))!=0)return r;
 		return 0;
 	}

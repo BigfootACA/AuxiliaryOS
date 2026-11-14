@@ -4,6 +4,7 @@
 #define TAG "qcom-smem"
 #ifdef ACPI_DT_HOST
 #include<kernel/firmware/acpi-dt.h>
+#include<kernel/core/of.h>
 #else
 #include"qcom-smem.h"
 #include<stdio.h>
@@ -420,11 +421,11 @@ static int qcom_smem_probe(device*dev){
 			goto fail;
 		}
 		if((r=hwspin_lock_timeout_irqsave(smem->hwlock,SMEM_HWLOCK_TIMEOUT_MS,&flags))!=0)goto fail;
-	}else if(hwlock_id==-ENOENT&&tree&&fdt_node_offset_by_compatible(tree,-1,"qcom,ipc-spinlock-sfpb")>=0){
+	}else if(hwlock_id==-ENOENT&&tree&&of_node_offset_by_compatible(tree,-1,"qcom,ipc-spinlock-sfpb")>=0){
 		if(!(smem->hwlock=hwspin_lock_request_specific(SMEM_LEGACY_HWLOCK_ID))){
 			r=errno==ENOENT?EPROBE_DEFER:errno?:EPROBE_DEFER;
 			if(r==EPROBE_DEFER){
-				of_node supplier={.fdt=dev->of.fdt,.node=fdt_node_offset_by_compatible(tree,-1,"qcom,ipc-spinlock-sfpb")};
+				of_node supplier={.fdt=dev->of.fdt,.node=of_node_offset_by_compatible(tree,-1,"qcom,ipc-spinlock-sfpb")};
 				device_defer_supplier(dev,&supplier,"hwlocks");
 			}
 			goto fail;

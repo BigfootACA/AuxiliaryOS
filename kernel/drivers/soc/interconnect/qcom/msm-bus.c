@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #define TAG "qcom-msm-bus"
 #include"icc-rpmh/icc-rpmh.h"
+#include<kernel/core/of.h>
 #include"msm-bus.h"
 
 typedef struct legacy_node{
@@ -169,7 +170,7 @@ static int legacy_bcms(const legacy_tree*index,int parent,legacy_node*records,si
 		if(length<0||length%sizeof(*refs)||(size_t)length/sizeof(*refs)>QCOM_ICC_MAX_BCM_PER_NODE)return EINVAL;
 		for(size_t j=0;j<(size_t)length/sizeof(*refs);j++){
 			int node=legacy_offset(index,fdt32_to_cpu(refs[j]));
-			if(node<0||fdt_parent_offset(tree,node)!=parent||!fdt_getprop(tree,node,"qcom,bcm-dev",NULL))return EINVAL;
+			if(node<0||of_parent_offset(tree,node)!=parent||!fdt_getprop(tree,node,"qcom,bcm-dev",NULL))return EINVAL;
 		}
 	}
 	provider->bcms=zalloc(QCOM_ICC_MAX_BCMS*sizeof(*provider->bcms));

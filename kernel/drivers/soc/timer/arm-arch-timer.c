@@ -47,10 +47,10 @@ static uint64_t arm_clocksource_read(clocksource*source){
 static int arm_timer_dt_node(void){
 	int node=-1;
 	if(unlikely(!fdt_address))return -FDT_ERR_NOTFOUND;
-	while((node=fdt_node_offset_by_compatible(fdt_address,node,"arm,armv8-timer"))>=0)
+	while((node=of_node_offset_by_compatible(fdt_address,node,"arm,armv8-timer"))>=0)
 		if(fdt_is_enabled(fdt_address,node))return node;
 	node=-1;
-	while((node=fdt_node_offset_by_compatible(fdt_address,node,"arm,armv7-timer"))>=0)
+	while((node=of_node_offset_by_compatible(fdt_address,node,"arm,armv7-timer"))>=0)
 		if(fdt_is_enabled(fdt_address,node))return node;
 	return -FDT_ERR_NOTFOUND;
 }

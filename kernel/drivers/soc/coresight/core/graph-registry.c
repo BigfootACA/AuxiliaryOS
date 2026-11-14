@@ -53,13 +53,13 @@ static int coresight_remote_component(fdt tree,fdt*holder,int endpoint,coresight
 	int remote,port,parent,component;
 	if(fdt_getprop_u32(tree,endpoint,"remote-endpoint",0,&phandle)<0||!phandle)return ENOENT;
 	if(of_find_node_offset_by_phandle(tree,phandle,&remote)!=0)return ENOENT;
-	port=fdt_parent_offset(tree,remote);
+	port=of_parent_offset(tree,remote);
 	if(port<0||!coresight_port_name(tree,port))return EINVAL;
-	parent=fdt_parent_offset(tree,port);
+	parent=of_parent_offset(tree,port);
 	if(parent<0)return EINVAL;
 	if(coresight_name(tree,port,"port")&&
 		(coresight_name(tree,parent,"in-ports")||coresight_name(tree,parent,"out-ports")||coresight_name(tree,parent,"ports")))
-		component=fdt_parent_offset(tree,parent);
+		component=of_parent_offset(tree,parent);
 	else component=parent;
 	if(component<0)return EINVAL;
 	connection->holder=holder;

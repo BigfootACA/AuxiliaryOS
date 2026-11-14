@@ -45,7 +45,7 @@ int geni_se_find_wrapper(device*dev,geni_wrapper**wrapper){
 		else if(r!=ENOENT)return r;
 		else{
 			tree=of_node_get_fdt(&dev->of);
-			if(tree)args.node.node=fdt_parent_offset(tree,dev->of.node);
+			if(tree)args.node.node=of_parent_offset(tree,dev->of.node);
 		}
 		if(!tree||args.node.node<0)return ENODEV;
 		wrapper_dev=device_find_by_node(tree,args.node.node);
