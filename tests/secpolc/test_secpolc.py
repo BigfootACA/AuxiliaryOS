@@ -54,13 +54,15 @@ def validate_fixture(data, previous):
     end = header
     for index in range(count):
         section, flags, offset, length = struct.unpack_from('<IIQQ', data, 80 + 24 * index)
-        if section in seen or flags or section not in range(1, 18):
+        if section in seen or flags & ~1:
+            return False
+        if (section in range(1, 18) and flags) or (section not in range(1, 18) and not flags & 1):
             return False
         if offset < end or offset > len(data) or length > len(data) - offset:
             return False
         seen.add(section)
         end = offset + length
-    if seen != set(range(1, 18)):
+    if not set(range(1, 18)).issubset(seen):
         return False
     try:
         types = records(data, 4, '<II')

@@ -17,4 +17,6 @@ loader test must also check that the previously installed policy remains
 active. Structural and semantic mutations have a corrected digest so they
 reach the validation they are intended to exercise. Truncation and bad-digest
 cases intentionally have an incorrect or absent digest. These samples are
-seeds for fuzzing, not a replacement for full loader validation.
+seeds for fuzzing, not a replacement for full loader validation. The unknown
+section cases retain every required section; the optional unknown section must
+be accepted and the mandatory unknown section rejected.

@@ -45,7 +45,6 @@ def make_corpus(source, destination):
     first_offset = struct.unpack_from('<Q', original, 80 + 8)[0]
     add('overlap', lambda data: put64(data, 80 + 24 + 8, first_offset))
     add('duplicate-section', lambda data: put32(data, 80 + 24, 1))
-    add('unknown-mandatory', lambda data: put32(data, 80 + 16 * 24, 1000))
     add('reserved-header', lambda data: put32(data, 28, 1))
     add('serial-rollback', lambda data: None, previous=serial)
     rules_offset, rules_length = struct.unpack_from('<QQ', original, 80 + 6 * 24 + 8)
@@ -69,6 +68,23 @@ def make_corpus(source, destination):
     add('bad-boolean-opcode', lambda data: put32(data, boolean_nodes, 999))
     add('bad-constraint-opcode', lambda data: put32(data, constraint_nodes, 999))
     add('bad-context-kind', lambda data: put32(data, contexts_offset, 999))
+
+    def append_unknown(flags):
+        data = original.copy()
+        header = struct.unpack_from('<I', data, 12)[0]
+        count = struct.unpack_from('<I', data, 24)[0]
+        data[header:header] = bytes(24)
+        put32(data, 12, header + 24)
+        put32(data, 24, count + 1)
+        for index in range(count):
+            offset_position = 80 + index * 24 + 8
+            put64(data, offset_position, struct.unpack_from('<Q', data, offset_position)[0] + 24)
+        struct.pack_into('<IIQQ', data, 80 + count * 24, 1000, flags, len(data), 0)
+        rehash(data)
+        return data
+
+    candidates.append(('unknown-mandatory', append_unknown(0), 0, False))
+    candidates.append(('unknown-optional', append_unknown(1), 0, True))
     destination = pathlib.Path(destination)
     destination.mkdir(parents=True, exist_ok=True)
     manifest = []
