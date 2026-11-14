@@ -331,7 +331,8 @@ endif
 	@(cd $(TEST_INITRAMFS_DIR) && find . -mindepth 1 | sort | cpio --create --quiet --format=newc) > $@
 	@ls -l $@
 
-$(O)/tests/linux-static/tls-probe: $(TOPDIR)/tests/linux-static/tls-probe.c
+$(O)/tests/linux-static/tls-probe: $(TOPDIR)/tests/linux-static/tls-probe.c \
+		$(TOPDIR)/initramfs/Makefile $(build-options-stamp)
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CC) -O2 -g -static -o $@ $<
