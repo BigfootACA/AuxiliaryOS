@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "../../drivers/pci/qcom-dw/qcom-dw-pcie.h"
+#include<kernel/core/of.h>
 #include <kernel/tests/selftest.h>
 
 struct pcie_resource_test{
@@ -64,8 +65,8 @@ static int make_tree(bool downstream,bool bad_name){
 	}else if(downstream){
 		if(fdt_setprop_string(test->tree,node,"interconnect-names","icc_path"))return EIO;
 	}else if(fdt_setprop(test->tree,node,"interconnect-names",native_names,sizeof(native_names)))return EIO;
-	test->host_dev.of=(of_node){.fdt=&test->tree,.node=fdt_path_offset(test->tree,"/host")};
-	test->provider_dev.of=(of_node){.fdt=&test->tree,.node=fdt_path_offset(test->tree,"/provider")};
+	test->host_dev.of=(of_node){.fdt=&test->tree,.node=of_path_offset(test->tree,"/host")};
+	test->provider_dev.of=(of_node){.fdt=&test->tree,.node=of_path_offset(test->tree,"/provider")};
 	strlcpy(test->host_dev.id,"qcom-pcie-resource-test",sizeof(test->host_dev.id));
 	test->provider_dev.status=DEVICE_STARTED;
 	test->pcie.dev=&test->host_dev;
@@ -106,9 +107,9 @@ static int test_vote(bool downstream,bool bad_name,int error){
 static int test_bindings(void){
 	struct pcie_resource_test*test=&fixture;
 	const char names[]="parf\0phy\0dm_core\0iatu\0conf";
-	int node=fdt_path_offset(test->tree,"/host");
+	int node=of_path_offset(test->tree,"/host");
 	if(fdt_setprop(test->tree,node,"reg-names",names,sizeof(names)))return EIO;
-	test->host_dev.of.node=fdt_path_offset(test->tree,"/host");
+	test->host_dev.of.node=of_path_offset(test->tree,"/host");
 	test->host_dev.res=test->resources;
 	test->pcie.cfg=&downstream_cfg;
 	test->pcie.host.bus_end=1;
@@ -120,12 +121,12 @@ static int test_bindings(void){
 	check(!qcom_pcie_map_resources(&test->pcie)&&test->pcie.atu_res==&test->resources[3]&&
 		test->pcie.atu==(uint8_t*)(uintptr_t)test->resources[3].base,
 		"the downstream iatu region is mapped separately from dm_core");
-	node=fdt_path_offset(test->tree,"/host");
+	node=of_path_offset(test->tree,"/host");
 	if(fdt_setprop_string(test->tree,node,"reg-names","pcie_sm"))return EIO;
 	if(fdt_setprop_string(test->tree,node,"compatible","qcom,pci-msm")||
 		fdt_setprop_string(test->tree,node,"qcom,drv-name","cesta")||
 		fdt_setprop_u32(test->tree,node,"cell-index",0))return EIO;
-	test->host_dev.of.node=fdt_path_offset(test->tree,"/host");
+	test->host_dev.of.node=of_path_offset(test->tree,"/host");
 	memzero(&test->pcie,sizeof(test->pcie));
 	test->pcie.dev=&test->host_dev;
 	test->pcie.cfg=&downstream_cfg;
@@ -158,7 +159,7 @@ static int reset_deassert(reset_controller*controller,uint32_t id){
 static int test_training_config(void){
 	struct pcie_resource_test*test=&fixture;
 	qcom_pcie*pcie=&test->pcie;
-	int node=fdt_path_offset(test->tree,"/host"),r;
+	int node=of_path_offset(test->tree,"/host"),r;
 	static const reset_controller_ops ops={.assert_reset=reset_assert,.deassert_reset=reset_deassert};
 	reset_controller controller={.dev=&test->provider_dev,.ops=&ops,.count=2};
 	fdt32_t sequence[]={0,cpu_to_fdt32(0x42),0};
@@ -234,7 +235,7 @@ static int test_sid(void){
 	struct pcie_resource_test*test=&fixture;
 	qcom_pcie*pcie=&test->pcie;
 	fdt32_t map[]={cpu_to_fdt32(0x100),cpu_to_fdt32(1),cpu_to_fdt32(0x1401),cpu_to_fdt32(1)};
-	int node=fdt_path_offset(test->tree,"/host");
+	int node=of_path_offset(test->tree,"/host");
 	if(fdt_setprop(test->tree,node,"iommu-map",map,sizeof(map)))return EIO;
 	for(unsigned downstream=0;downstream<2;downstream++){
 		pcie->cfg=downstream?&downstream_cfg:&native_cfg;

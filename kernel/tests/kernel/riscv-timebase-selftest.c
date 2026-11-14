@@ -4,6 +4,7 @@
 #include<errno.h>
 #include<libfdt.h>
 #include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
 #include<kernel/core/log.h>
 #include<kernel/core/sections.h>
 #include<kernel/task/task-api.h>
@@ -37,7 +38,7 @@ static uint32_t test_reader(bool high){
 
 static int run(void){
 	uint32_t frequency=0;
-	int cpus=fdt_address?fdt_path_offset(fdt_address,"/cpus"):-1;
+	int cpus=fdt_address?of_path_offset(fdt_address,"/cpus"):-1;
 	if(cpus<0||fdt_getprop_u32(fdt_address,cpus,"timebase-frequency",0,&frequency)||
 		!frequency||clocksource_frequency()!=frequency){
 		log_error("FAIL: clocksource frequency differs from the device tree");

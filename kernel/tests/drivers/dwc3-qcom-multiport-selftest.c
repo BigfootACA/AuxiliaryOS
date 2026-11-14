@@ -7,6 +7,7 @@
 #include<stdint.h>
 #include<string.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 #include<kernel/core/irq.h>
 #include<kernel/core/log.h>
 #include<kernel/tests/selftest.h>
@@ -179,7 +180,7 @@ static int test_fixture(dwc3_qcom_multiport_test*test){
 		NULL,0)<0)return EIO;
 	if(add_node(test,"qhole",qhole_irqs,qhole_hwirqs,ARRAY_SIZE(qhole_irqs),
 		mp2_phys,ARRAY_SIZE(mp2_phys))<0)return EIO;
-	node=fdt_path_offset(test->tree,"/deferred");
+	node=of_path_offset(test->tree,"/deferred");
 	if(node<0||set_irqs(test->tree,node,late_hwirqs,1,2))return EIO;
 	node=fdt_add_subnode(test->tree,0,"wrap");
 	if(node<0||fdt_setprop_string(test->tree,node,"compatible",
@@ -189,13 +190,13 @@ static int test_fixture(dwc3_qcom_multiport_test*test){
 	   set_irqs(test->tree,node,wrap_hwirqs,ARRAY_SIZE(wrap_hwirqs),1))
 		return EIO;
 	if(fdt_add_subnode(test->tree,node,"usb@0")<0)return EIO;
-	usb=fdt_path_offset(test->tree,"/wrap/usb@0");
+	usb=of_path_offset(test->tree,"/wrap/usb@0");
 	if(usb<0||
 	   fdt_setprop_string(test->tree,usb,"compatible","snps,dwc3")||
 	   set_names(test->tree,usb,"phy-names",wrap_phys,
 		ARRAY_SIZE(wrap_phys))||
 	   set_irqs(test->tree,usb,wrap_child_irq,1,1))return EIO;
-	intc=fdt_path_offset(test->tree,"/intc");
+	intc=of_path_offset(test->tree,"/intc");
 	if(intc<0)return intc;
 	test->chip=(irq_chip){.name="dwc3-qcom-multiport-test"};
 	test->domain=irq_domain_create("dwc3-qcom-multiport-test",test->tree,intc,256,
@@ -210,7 +211,7 @@ static int test_fixture(dwc3_qcom_multiport_test*test){
 static int parse_path(dwc3_qcom_multiport_test*test,const char*path,
 	qcom_dwc3_binding*binding
 ){
-	int node=fdt_path_offset(test->tree,path);
+	int node=of_path_offset(test->tree,path);
 	int r;
 	if(node<0)return node;
 	r=qcom_dwc3_ports_parse(test->tree,node,node,binding);
@@ -359,8 +360,8 @@ static void test_wrapper_metadata(dwc3_qcom_multiport_test*test){
 	device_mem parent_mem={.base=0x60000000,.length=QCOM_DWC3_QSCRATCH_SIZE};
 	device_mem child_mem={.base=0x61000000,.length=0xd93c};
 	device parent={0},child={0};
-	int wrap=fdt_path_offset(test->tree,"/wrap");
-	int usb=fdt_path_offset(test->tree,"/wrap/usb@0");
+	int wrap=of_path_offset(test->tree,"/wrap");
+	int usb=of_path_offset(test->tree,"/wrap/usb@0");
 	if(wrap<0||usb<0){
 		check(test,false,"find wrapper metadata fixture");
 		return;

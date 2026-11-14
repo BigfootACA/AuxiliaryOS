@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include"../../drivers/sensors/adc/qcom-spmi-adc/qcom-spmi-adc.h"
+#include<kernel/core/of.h>
 #undef TAG
 #define TAG "qcom-adc-gen3-test"
 #include"qcom-pmic-fixture.h"
@@ -409,7 +410,7 @@ static int gen3_test_probe(void){
 		fdt_setprop_u32(tree,node,"#size-cells",0)||
 		(channel=fdt_add_subnode(tree,node,"channel@0"))<0)goto out;
 	if(fdt_setprop_u32(tree,channel,"reg",0))goto out;
-	if((intc=fdt_path_offset(tree,"/intc"))<0)goto out;
+	if((intc=of_path_offset(tree,"/intc"))<0)goto out;
 	root=irq_domain_create("adc-gen3-probe-intc",tree,intc,128,
 		&gen3_test_chip,&gen3_test_irq_ops,NULL,NULL,0);
 	if(!root||!(adc=zalloc(sizeof(*adc))))goto out;

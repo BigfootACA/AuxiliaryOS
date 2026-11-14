@@ -422,9 +422,9 @@ static unsigned int pd_sync_lifecycle(void)
 	memzero(&second, sizeof(second));
 	owner.driver = second.driver = &pd_leaf_driver;
 	first.driver = &pd_sync_driver;
-	owner.of = (of_node){.fdt = &tree, .node = fdt_path_offset(tree, "/supplier")};
-	first.of = (of_node){.fdt = &tree, .node = fdt_path_offset(tree, "/first")};
-	second.of = (of_node){.fdt = &tree, .node = fdt_path_offset(tree, "/second")};
+	owner.of = (of_node){.fdt = &tree, .node = of_path_offset(tree, "/supplier")};
+	first.of = (of_node){.fdt = &tree, .node = of_path_offset(tree, "/first")};
+	second.of = (of_node){.fdt = &tree, .node = of_path_offset(tree, "/second")};
 	strlcpy(owner.id, "sync-supplier", sizeof(owner.id));
 	strlcpy(first.id, "sync-first", sizeof(first.id));
 	strlcpy(second.id, "sync-second", sizeof(second.id));
@@ -524,19 +524,19 @@ static int pd_consumer_nodes(pd_test_fixture *fixture)
 		if (i == 3 && fdt_setprop_string(tree, node, "status", "disabled"))
 			return EINVAL;
 	}
-	node = fdt_path_offset(tree, "/gpu");
+	node = of_path_offset(tree, "/gpu");
 	if (fdt_setprop_u32(tree, node, "phandle", 3))
 		return EINVAL;
-	node = fdt_path_offset(tree, "/bridge");
+	node = of_path_offset(tree, "/bridge");
 	fdt32_t domains[] = {cpu_to_fdt32(1), cpu_to_fdt32(RPMHPD_CX),
 		cpu_to_fdt32(1), cpu_to_fdt32(RPMHPD_MX)};
 	if (fdt_setprop(tree, node, "power-domains", domains, sizeof(domains)) ||
 	    fdt_setprop_u32(tree, node, "qcom,gmu", 3))
 		return EINVAL;
-	node = fdt_add_subnode(tree, fdt_path_offset(tree, "/disabled"), "child");
+	node = fdt_add_subnode(tree, of_path_offset(tree, "/disabled"), "child");
 	if (node < 0 || fdt_setprop(tree, node, "power-domains", domain, sizeof(domain)))
 		return EINVAL;
-	fixture->node = fdt_path_offset(tree, "/rpmhpd");
+	fixture->node = of_path_offset(tree, "/rpmhpd");
 	return fixture->node < 0 ? EINVAL : 0;
 }
 
@@ -550,7 +550,7 @@ static int pd_register_client(pd_test_fixture *fixture, unsigned int index,
 	dev->driver = index == 2 ? &pd_leaf_driver : &pd_client_driver;
 	dev->data = &fixture->consumer[index];
 	dev->of = (of_node){.fdt = &fixture->tree,
-		.node = fdt_path_offset(fixture->tree, path)};
+		.node = of_path_offset(fixture->tree, path)};
 	strlcpy(dev->id, path + 1, sizeof(dev->id));
 	return device_register(drv_system, dev);
 }
@@ -757,10 +757,10 @@ static int qcom_rpmhpd_selftest(void)
 		check(!pd_remove(&fixture), "remove a fallback provider and partial links");
 	}
 	device_sync_test_fail(NULL, 0);
-	int malformed = fdt_path_offset(fixture.tree, "/client");
+	int malformed = of_path_offset(fixture.tree, "/client");
 	check(!fdt_setprop_u32(fixture.tree, malformed, "power-domains", 1),
 	      "create malformed consumer arguments");
-	fixture.node = fdt_path_offset(fixture.tree, "/rpmhpd");
+	fixture.node = of_path_offset(fixture.tree, "/rpmhpd");
 	check(!pd_probe(&fixture, &pd_test_match), "probe with malformed consumer arguments");
 	device_sync_flush();
 	check(pd_cx.state_synced && !pd_remove(&fixture),
@@ -772,7 +772,7 @@ static int qcom_rpmhpd_selftest(void)
 	}
 	check(!fdt_setprop(fixture.tree, malformed, "power-domains", oversized,
 			   sizeof(oversized)), "create an oversized reference property");
-	fixture.node = fdt_path_offset(fixture.tree, "/rpmhpd");
+	fixture.node = of_path_offset(fixture.tree, "/rpmhpd");
 	device_sync_test_counts(&builds_before, &edges_before, &calls_before);
 	check(!pd_probe(&fixture, &pd_test_match) && pd_cx.state_synced,
 	      "limit reference parsing and release boot floors through bounded fallback");

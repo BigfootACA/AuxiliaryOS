@@ -67,23 +67,23 @@ static int usb_role_test_build_fdt(fdt tree,size_t size,int*provider_node,int*wr
 	int r;
 	if(unlikely(!tree||!size||!provider_node||!wrapper_node||!dwc3_node))return EINVAL;
 	if((r=fdt_create_empty_tree(tree,(int)size))<0)return r;
-	if((root=fdt_path_offset(tree,"/"))<0)return root;
+	if((root=of_path_offset(tree,"/"))<0)return root;
 	if(fdt_add_subnode(tree,root,"ssusb@a600000")<0)return EIO;
 	if(fdt_add_subnode(tree,root,"qcom,usb-pdphy@1700")<0)return EIO;
-	*provider_node=fdt_path_offset(tree,"/qcom,usb-pdphy@1700");
-	*wrapper_node=fdt_path_offset(tree,"/ssusb@a600000");
+	*provider_node=of_path_offset(tree,"/qcom,usb-pdphy@1700");
+	*wrapper_node=of_path_offset(tree,"/ssusb@a600000");
 	if(*provider_node<0||*wrapper_node<0)return EIO;
 	if(
 		fdt_setprop_string(tree,*provider_node,"compatible","qcom,qpnp-pdphy")<0||
 		fdt_setprop_u32(tree,*provider_node,"phandle",0x100U)<0
 	)return EIO;
-	*wrapper_node=fdt_path_offset(tree,"/ssusb@a600000");
+	*wrapper_node=of_path_offset(tree,"/ssusb@a600000");
 	if(
 		*wrapper_node<0||fdt_setprop_string(tree,*wrapper_node,"compatible","qcom,dwc-usb3-msm")<0||
 		fdt_setprop(tree,*wrapper_node,"extcon",extcon,sizeof(extcon))<0||
 		fdt_add_subnode(tree,*wrapper_node,"dwc3@a600000")<0
 	)return EIO;
-	*dwc3_node=fdt_path_offset(tree,"/ssusb@a600000/dwc3@a600000");
+	*dwc3_node=of_path_offset(tree,"/ssusb@a600000/dwc3@a600000");
 	if(*dwc3_node<0||fdt_setprop_string(tree,*dwc3_node,"compatible","snps,dwc3")<0)return EIO;
 	return 0;
 }
@@ -103,7 +103,7 @@ static void usb_role_test_deferred(device*wrapper,device*child){
 		check(false,"isolate the connector lookup from wrapper hardware");
 		goto out;
 	}
-	child->of.node=fdt_path_offset(tree,"/ssusb@a600000/dwc3@a600000");
+	child->of.node=of_path_offset(tree,"/ssusb@a600000/dwc3@a600000");
 	child->res=&memory;
 	child->data=data;
 	spinlock_init(&child->lock);
@@ -118,7 +118,7 @@ static void usb_role_test_deferred(device*wrapper,device*child){
 		"a deferred connector releases the controller resources");
 	check(!fdt_setprop_string(tree,wrapper->of.node,"compatible","qcom,dwc-usb3-msm"),
 		"restore the Qualcomm wrapper binding");
-	child->of.node=fdt_path_offset(tree,"/ssusb@a600000/dwc3@a600000");
+	child->of.node=of_path_offset(tree,"/ssusb@a600000/dwc3@a600000");
 out:
 	child->res=NULL;
 	child->data=NULL;
@@ -289,7 +289,7 @@ static void test_dwc3_global_lpm(void)
 		goto out;
 	if (fdt_create_empty_tree(tree, 1024))
 		goto out;
-	dev.of.node = fdt_path_offset(tree, "/");
+	dev.of.node = of_path_offset(tree, "/");
 	for (unsigned int quirks = 0; quirks < 2; quirks++) {
 		check(usb_role_test_bool(tree, dev.of.node,
 					 "snps,dis-tx-ipgap-linecheck-quirk", quirks) &&
@@ -436,7 +436,7 @@ void test_usb_role_binding(void){
 	if(!usb_role_test_mode(tree,dwc3_node,NULL)||
 	   !usb_role_test_bool(tree,dwc3_node,"usb-role-switch",false)||
 	   !usb_role_test_delprop(tree,wrapper_node,"extcon"))goto malformed;
-	dwc3_node=fdt_path_offset(tree,"/ssusb@a600000/dwc3@a600000");
+	dwc3_node=of_path_offset(tree,"/ssusb@a600000/dwc3@a600000");
 	if(dwc3_node<0)goto malformed;
 	child.of.node=dwc3_node;
 	usb_role_test_expect(
@@ -486,7 +486,7 @@ void test_usb_role_binding(void){
 	if(!usb_role_test_mode(tree,dwc3_node,NULL)||
 	   !usb_role_test_bool(tree,dwc3_node,"usb-role-switch",false)||
 	   !usb_role_test_bool(tree,wrapper_node,"extcon",true))goto malformed;
-	dwc3_node=fdt_path_offset(tree,"/ssusb@a600000/dwc3@a600000");
+	dwc3_node=of_path_offset(tree,"/ssusb@a600000/dwc3@a600000");
 	if(dwc3_node<0)goto malformed;
 	child.of.node=dwc3_node;
 	usb_role_test_expect(

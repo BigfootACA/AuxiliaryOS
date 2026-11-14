@@ -8,6 +8,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <libfdt.h>
+#include <kernel/core/of.h>
 #include <kernel/core/driver.h>
 #include <kernel/core/log.h>
 #include <kernel/mm/memory.h>
@@ -472,10 +473,10 @@ static int pci_iommu_tree(struct pci_iommu_test *test)
 		    fdt_setprop_u32(test->tree, node, "qcom,iommu-group", 0x7f000011))
 			return EIO;
 	}
-	test->provider_node = fdt_path_offset(test->tree, "/iommu");
-	test->hosts[0].node = fdt_path_offset(test->tree, "/host");
-	test->hosts[1].node = fdt_path_offset(test->tree, "/host-negative");
-	test->function_node = fdt_path_offset(test->tree, "/host/function@0");
+	test->provider_node = of_path_offset(test->tree, "/iommu");
+	test->hosts[0].node = of_path_offset(test->tree, "/host");
+	test->hosts[1].node = of_path_offset(test->tree, "/host-negative");
+	test->function_node = of_path_offset(test->tree, "/host/function@0");
 	return test->provider_node < 0 || test->function_node < 0 ? EIO : 0;
 }
 

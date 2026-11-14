@@ -9,6 +9,7 @@
 #include<string.h>
 #include<libfdt.h>
 #include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
 #include<kernel/core/log.h>
 #include<kernel/core/driver.h>
 #include<kernel/soc/spmi.h>
@@ -102,11 +103,11 @@ static int enum_pair_test(void){
 		(absent=enum_add_node(tree,controller,"pmic@6","qcom,pm8998",6))<0||
 		(orphan=enum_add_node(tree,controller,"pmic@7","qcom,pm8998",7))<0)goto out;
 	/* libfdt inserts subnodes ahead of existing children; resolve offsets last. */
-	if((controller=fdt_path_offset(tree,"/spmi@0"))<0||
-		(base=fdt_subnode_offset(tree,controller,"pmic@2"))<0||
-		(function=fdt_subnode_offset(tree,controller,"pmic@3"))<0||
-		(absent=fdt_subnode_offset(tree,controller,"pmic@6"))<0||
-		(orphan=fdt_subnode_offset(tree,controller,"pmic@7"))<0)goto out;
+	if((controller=of_path_offset(tree,"/spmi@0"))<0||
+		(base=of_subnode_offset(tree,controller,"pmic@2"))<0||
+		(function=of_subnode_offset(tree,controller,"pmic@3"))<0||
+		(absent=of_subnode_offset(tree,controller,"pmic@6"))<0||
+		(orphan=of_subnode_offset(tree,controller,"pmic@7"))<0)goto out;
 	if(qcom_pmic_fixture_init(fixture,tree,controller,"pmic-enum-pair")||
 		qcom_pmic_fixture_register(fixture))goto out;
 	if(!(base_dev=enum_device(&tree,base,drv,"pmic-enum-base0"))||
@@ -155,20 +156,20 @@ static int enum_dual_bus_test(void){
 		!(first=zalloc(sizeof(*first)))||!(second=zalloc(sizeof(*second))))goto out;
 	if(fdt_create_empty_tree(tree,8192))goto out;
 	if((bus0=fdt_add_subnode(tree,0,"spmi@0"))<0)goto out;
-	if((bus0=fdt_path_offset(tree,"/spmi@0"))<0)goto out;
+	if((bus0=of_path_offset(tree,"/spmi@0"))<0)goto out;
 	if((first_base_node=enum_add_node(tree,bus0,"pmic@2","qcom,pm8998",2))<0||
 		(first_func_node=enum_add_node(tree,bus0,"pmic@3","qcom,pm8998",3))<0)goto out;
 	if((bus1=fdt_add_subnode(tree,0,"spmi@1"))<0)goto out;
-	if((bus1=fdt_path_offset(tree,"/spmi@1"))<0)goto out;
+	if((bus1=of_path_offset(tree,"/spmi@1"))<0)goto out;
 	if((second_base_node=enum_add_node(tree,bus1,"pmic@4","qcom,pm8998",4))<0||
 		(second_func_node=enum_add_node(tree,bus1,"pmic@5","qcom,pm8998",5))<0)goto out;
-	bus0=fdt_path_offset(tree,"/spmi@0");
-	bus1=fdt_path_offset(tree,"/spmi@1");
+	bus0=of_path_offset(tree,"/spmi@0");
+	bus1=of_path_offset(tree,"/spmi@1");
 	if(bus0<0||bus1<0||
-		(first_base_node=fdt_subnode_offset(tree,bus0,"pmic@2"))<0||
-		(first_func_node=fdt_subnode_offset(tree,bus0,"pmic@3"))<0||
-		(second_base_node=fdt_subnode_offset(tree,bus1,"pmic@4"))<0||
-		(second_func_node=fdt_subnode_offset(tree,bus1,"pmic@5"))<0)goto out;
+		(first_base_node=of_subnode_offset(tree,bus0,"pmic@2"))<0||
+		(first_func_node=of_subnode_offset(tree,bus0,"pmic@3"))<0||
+		(second_base_node=of_subnode_offset(tree,bus1,"pmic@4"))<0||
+		(second_func_node=of_subnode_offset(tree,bus1,"pmic@5"))<0)goto out;
 	if(qcom_pmic_fixture_init(first,tree,bus0,"pmic-enum-bus0")||
 		qcom_pmic_fixture_init(second,tree,bus1,"pmic-enum-bus1"))goto out;
 	if(qcom_pmic_fixture_register(first)||qcom_pmic_fixture_register(second))goto out;
@@ -219,9 +220,9 @@ static int enum_debug_test(void){
 		(debug=fdt_add_subnode(tree,0,"spmi-debug@1000"))<0||
 		fdt_setprop_string(tree,debug,"compatible","qcom,spmi-pmic-arb-debug")||
 		(pmic=enum_add_node(tree,debug,"pmic@0","qcom,spmi-pmic",0))<0)goto out;
-	if((controller=fdt_path_offset(tree,"/spmi@0"))<0||
-		(debug=fdt_path_offset(tree,"/spmi-debug@1000"))<0||
-		(pmic=fdt_subnode_offset(tree,debug,"pmic@0"))<0)goto out;
+	if((controller=of_path_offset(tree,"/spmi@0"))<0||
+		(debug=of_path_offset(tree,"/spmi-debug@1000"))<0||
+		(pmic=of_subnode_offset(tree,debug,"pmic@0"))<0)goto out;
 	if(qcom_pmic_fixture_init(fixture,tree,controller,"pmic-enum-debug")||
 		qcom_pmic_fixture_register(fixture))goto out;
 	if(!(dev=enum_device(&tree,pmic,drv,"pmic-enum-debug0")))goto out;
@@ -258,8 +259,8 @@ static int enum_generic_test(bool disabled_neighbor){
 		int neighbor=enum_add_node(tree,controller,"pmic@0","qcom,spmi-pmic",0);
 		if(neighbor<0||fdt_setprop_string(tree,neighbor,"status","disabled"))goto out;
 	}
-	if((controller=fdt_path_offset(tree,"/spmi@0"))<0||
-		(pmic=fdt_subnode_offset(tree,controller,"pmic@1"))<0)goto out;
+	if((controller=of_path_offset(tree,"/spmi@0"))<0||
+		(pmic=of_subnode_offset(tree,controller,"pmic@1"))<0)goto out;
 	if(qcom_pmic_fixture_init(fixture,tree,controller,"pmic-enum-generic")||
 		qcom_pmic_fixture_register(fixture))goto out;
 	if(enum_revision_page(fixture,1,PM660_SUBTYPE,2,5,0x30))goto out;
@@ -310,13 +311,13 @@ static int enum_fg_test(void){
 		(parent=enum_add_node(tree,bus,"pmic","qcom,spmi-pmic",2))<0||
 		(node=fdt_add_subnode(tree,parent,"fg"))<0||
 		fdt_setprop_string(tree,node,"compatible","qcom,fg-gen3"))goto out;
-	parent=fdt_path_offset(tree,"/spmi/pmic/fg");
+	parent=of_path_offset(tree,"/spmi/pmic/fg");
 	if((node=fdt_add_subnode(tree,parent,"soc"))<0||
 		fdt_setprop_u32(tree,node,"reg",0x4000))goto out;
-	parent=fdt_path_offset(tree,"/spmi/pmic/fg");
+	parent=of_path_offset(tree,"/spmi/pmic/fg");
 	if((node=fdt_add_subnode(tree,parent,"batt"))<0||
 		fdt_setprop_u32(tree,node,"reg",0x4100))goto out;
-	bus=fdt_path_offset(tree,"/spmi");
+	bus=of_path_offset(tree,"/spmi");
 	if(qcom_pmic_fixture_init(&f->pmic,tree,bus,"pmic-enum-fg"))goto out;
 	ops=*f->pmic.controller.ops;
 	ops.address_owned=enum_fg_owned;
@@ -327,8 +328,8 @@ static int enum_fg_test(void){
 	if(qcom_pmic_fixture_fill(&f->pmic,2,0x4005,&soc,1)||
 		qcom_pmic_fixture_fill(&f->pmic,2,0x4105,&batt,1)||
 		qcom_pmic_fixture_fill(&f->pmic,2,0x4009,capacity,sizeof(capacity)))goto out;
-	parent=fdt_path_offset(tree,"/spmi/pmic");
-	node=fdt_path_offset(tree,"/spmi/pmic/fg");
+	parent=of_path_offset(tree,"/spmi/pmic");
+	node=of_path_offset(tree,"/spmi/pmic/fg");
 	if(!(pmic=enum_device(&tree,parent,pmic_driver,"pmic-fg-parent"))||
 		driver_call_probe(pmic)||
 		!(gauge=enum_device(&tree,node,fg_driver,"pmic-fg-test")))goto out;

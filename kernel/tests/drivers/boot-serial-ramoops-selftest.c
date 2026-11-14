@@ -4,6 +4,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 #include<kernel/core/boot.h>
 #include<kernel/core/log.h>
 #include<kernel/core/driver.h>
@@ -46,25 +47,25 @@ static int boot_serial_ramoops_selftest(void){
 		  "add a nested qcom ramoops record"))goto done;
 	if(!check(!add_node(tree,reserved,"ramoops@b0000000","ramoops"),
 		  "add a direct generic ramoops record"))goto done;
-	if(!check(!fdt_setprop_u32(tree,fdt_path_offset(tree,"/reserved-memory/ramoops@b0000000"),
+	if(!check(!fdt_setprop_u32(tree,of_path_offset(tree,"/reserved-memory/ramoops@b0000000"),
 				  "console-size",0x40000),
 		  "give the direct record a console zone"))goto done;
 	node=-1;
 	if(check(!boot_serial_find_ramoops(tree,0,&node),
 		 "find a ramoops record below reserved-memory")){
-		check(node==fdt_path_offset(tree,"/reserved-memory/ramoops@b0000000"),
+		check(node==of_path_offset(tree,"/reserved-memory/ramoops@b0000000"),
 		      "prefer the record with a console zone");
 	}
-	if(!check(!fdt_setprop_string(tree,fdt_path_offset(tree,"/reserved-memory/ramoops@b0000000"),
+	if(!check(!fdt_setprop_string(tree,of_path_offset(tree,"/reserved-memory/ramoops@b0000000"),
 				     "status","disabled"),
 		  "disable the console record"))goto done;
 	node=-1;
 	if(check(!boot_serial_find_ramoops(tree,0,&node),
 		 "fall back to an enabled record without a console zone")){
-		check(node==fdt_path_offset(tree,"/reserved-memory/ramoops-container/ramoops@a0000000"),
+		check(node==of_path_offset(tree,"/reserved-memory/ramoops-container/ramoops@a0000000"),
 		      "skip disabled records and descend into containers");
 	}
-	if(!check(!fdt_setprop_string(tree,fdt_path_offset(tree,"/reserved-memory/ramoops-container/ramoops@a0000000"),
+	if(!check(!fdt_setprop_string(tree,of_path_offset(tree,"/reserved-memory/ramoops-container/ramoops@a0000000"),
 				     "status","disabled"),
 		  "disable the remaining record"))goto done;
 	check(boot_serial_find_ramoops(tree,0,&node)==ENOENT,

@@ -21,6 +21,7 @@
 #include<kernel/core/sections.h>
 #include<kernel/mm/memory.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 #include"../fixtures/initramfs-vectors.h"
 #include"../../fs/cpio/cpio-private.h"
 
@@ -392,7 +393,7 @@ static int physical_ranges(void){
 	   fdt_setprop(tree,node,"reg",range,sizeof(range)))goto out;
 	check(mm_fdt_check_initrd_range(tree,physical,1)==EACCES,
 		"reject no-map reserved RAM before reading it");
-	if(fdt_del_node(tree,fdt_path_offset(tree,"/reserved-memory")))goto out;
+	if(fdt_del_node(tree,of_path_offset(tree,"/reserved-memory")))goto out;
 	if(fdt_add_mem_rsv(tree,physical,PAGE_SIZE))goto out;
 	check(!mm_fdt_check_initrd_range(tree,physical,PAGE_SIZE),
 		"accept the firmware reservation covering the exact initrd range");
@@ -406,7 +407,7 @@ static int physical_ranges(void){
 	check(mm_fdt_check_initrd_range(tree,boundary,1)==EACCES,
 		"reject another reservation partially overlapping an initrd self-reservation");
 	if(fdt_del_mem_rsv(tree,0)||fdt_del_mem_rsv(tree,0))goto out;
-	memory=fdt_path_offset(tree,"/memory");
+	memory=of_path_offset(tree,"/memory");
 	/* Adjacent banks are valid; a gap between them is not. */
 	fdt64_t banks[]={cpu_to_fdt64(physical),cpu_to_fdt64(PAGE_SIZE),
 		cpu_to_fdt64(physical+PAGE_SIZE),cpu_to_fdt64(PAGE_SIZE)};

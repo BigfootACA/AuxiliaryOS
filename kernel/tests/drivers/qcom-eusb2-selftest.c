@@ -6,6 +6,7 @@
 #include<stdlib.h>
 #include<libfdt.h>
 #include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
 #include<kernel/core/driver.h>
 #include<kernel/tests/selftest.h>
 
@@ -88,20 +89,20 @@ static __attribute__((noinline)) void qcom_eusb2_lookup_test(unsigned*passed,uns
 	vendor=fdt_add_subnode(tree,0,"vendor-consumer");
 	none=fdt_add_subnode(tree,0,"no-consumer");
 	deferred=fdt_add_subnode(tree,0,"deferred-consumer");
-	rep=fdt_path_offset(tree,"/repeater");
+	rep=of_path_offset(tree,"/repeater");
 	ok=rep>=0&&fdt_setprop_u32(tree,rep,"phandle",0x14)==0&&
 		fdt_setprop_u32(tree,rep,"#phy-cells",0)==0;
-	main=fdt_path_offset(tree,"/main-consumer");
+	main=of_path_offset(tree,"/main-consumer");
 	ok=ok&&main>=0&&fdt_setprop_u32(tree,main,"phys",0x14)==0;
-	vendor=fdt_path_offset(tree,"/vendor-consumer");
+	vendor=of_path_offset(tree,"/vendor-consumer");
 	ok=ok&&vendor>=0&&fdt_setprop_u32(tree,vendor,"usb-repeater",0x14)==0;
-	deferred=fdt_path_offset(tree,"/deferred-consumer");
+	deferred=of_path_offset(tree,"/deferred-consumer");
 	ok=ok&&deferred>=0&&fdt_setprop_u32(tree,deferred,"phys",0x99)==0;
-	rep=fdt_path_offset(tree,"/repeater");
-	main=fdt_path_offset(tree,"/main-consumer");
-	vendor=fdt_path_offset(tree,"/vendor-consumer");
-	none=fdt_path_offset(tree,"/no-consumer");
-	deferred=fdt_path_offset(tree,"/deferred-consumer");
+	rep=of_path_offset(tree,"/repeater");
+	main=of_path_offset(tree,"/main-consumer");
+	vendor=of_path_offset(tree,"/vendor-consumer");
+	none=of_path_offset(tree,"/no-consumer");
+	deferred=of_path_offset(tree,"/deferred-consumer");
 	ok=ok&&rep>=0&&main>=0&&vendor>=0&&none>=0&&deferred>=0;
 	lookup_check(passed,failed,ok,
 		"describe mainline and vendor repeater references");

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"../../drivers/soc/interconnect/qcom/icc-rpmh/icc-rpmh.h"
+#include<kernel/core/of.h>
 #include"../../drivers/soc/interconnect/qcom/msm-bus.h"
 #include"../../drivers/soc/qcom/rpmh-rsc/rpmh-rsc.h"
 #include<kernel/soc/qcom/geni-se.h>
@@ -53,7 +54,7 @@ static int fixture_tree(icc_fixture*test){
 	if(!(test->tree=zalloc(16384)))return ENOMEM;
 	if(fdt_create_empty_tree(test->tree,16384))return EINVAL;
 	for(unsigned i=0;i<ARRAY_SIZE(roots);i++)if(fdt_add_subnode(test->tree,0,roots[i])<0)return EINVAL;
-	bus=fdt_path_offset(test->tree,"/bus");
+	bus=of_path_offset(test->tree,"/bus");
 	if(fdt_setprop_string(test->tree,bus,"compatible","qcom,msm-bus-device"))return EINVAL;
 	node=fdt_add_subnode(test->tree,bus,"fabric");
 	if(node<0||fdt_setprop_u32(test->tree,node,"phandle",0x100000)||fdt_setprop(test->tree,node,"qcom,fab-dev",NULL,0))return EINVAL;
@@ -88,11 +89,11 @@ static int fixture_tree(icc_fixture*test){
 	for(unsigned i=0;i<2;i++){
 		char name[32];
 		snprintf(name,sizeof(name),"/wrapper%u",i);
-		node=fdt_path_offset(test->tree,name);
+		node=of_path_offset(test->tree,name);
 		if(fdt_setprop_u32(test->tree,node,"qcom,bus-mas-id",i?84:86)||
 		fdt_setprop_u32(test->tree,node,"qcom,bus-slv-id",512))return EINVAL;
 	}
-	node=fdt_path_offset(test->tree,"/native");
+	node=of_path_offset(test->tree,"/native");
 	if(fdt_setprop_u32(test->tree,node,"phandle",0x100100)||fdt_setprop_u32(test->tree,node,"#interconnect-cells",2))return EINVAL;
 	fdt32_t native[18];
 	const uint32_t endpoints[]={1,4,0,4,1,3};
@@ -101,26 +102,26 @@ static int fixture_tree(icc_fixture*test){
 		native[i*3+1]=cpu_to_fdt32(endpoints[i]);
 		native[i*3+2]=cpu_to_fdt32(QCOM_ICC_TAG_ACTIVE_ONLY);
 	}
-	node=fdt_path_offset(test->tree,"/native-se");
+	node=of_path_offset(test->tree,"/native-se");
 	static const char names[]="qup-core\0qup-config\0qup-memory";
 	if(fdt_setprop(test->tree,node,"interconnects",native,sizeof(native))||
 		fdt_setprop(test->tree,node,"interconnect-names",names,sizeof(names)))return EINVAL;
-	test->bus.of=(of_node){.fdt=&test->tree,.node=fdt_path_offset(test->tree,"/bus")};
+	test->bus.of=(of_node){.fdt=&test->tree,.node=of_path_offset(test->tree,"/bus")};
 	test->bus.status=DEVICE_STARTED;
 	test->bus.data=&test->legacy;
 	test->bus.parent=&test->rsc_dev;
 	strlcpy(test->bus.id,"icc-test",sizeof(test->bus.id));
 	test->rsc_dev.of=(of_node){.fdt=&test->tree,.node=0};
-	test->native_dev.of=(of_node){.fdt=&test->tree,.node=fdt_path_offset(test->tree,"/native")};
+	test->native_dev.of=(of_node){.fdt=&test->tree,.node=of_path_offset(test->tree,"/native")};
 	test->native_dev.status=DEVICE_STARTED;
-	test->native_se_dev.of=(of_node){.fdt=&test->tree,.node=fdt_path_offset(test->tree,"/native-se")};
+	test->native_se_dev.of=(of_node){.fdt=&test->tree,.node=of_path_offset(test->tree,"/native-se")};
 	test->native_engine=(geni_se){.dev=&test->native_se_dev,.wrapper=&test->wrappers_data[0]};
 	for(unsigned i=0;i<2;i++){
 		char name[32];
 		snprintf(name,sizeof(name),"/wrapper%u",i);
-		test->wrappers[i].of=(of_node){.fdt=&test->tree,.node=fdt_path_offset(test->tree,name)};
+		test->wrappers[i].of=(of_node){.fdt=&test->tree,.node=of_path_offset(test->tree,name)};
 		snprintf(name,sizeof(name),"/se%u",i);
-		test->devices[i].of=(of_node){.fdt=&test->tree,.node=fdt_path_offset(test->tree,name)};
+		test->devices[i].of=(of_node){.fdt=&test->tree,.node=of_path_offset(test->tree,name)};
 		test->wrappers_data[i].dev=&test->wrappers[i];
 		test->engines[i].dev=&test->devices[i];
 		test->engines[i].wrapper=&test->wrappers_data[i];
@@ -135,7 +136,7 @@ static qcom_icc_node*fixture_node(icc_fixture*test,uint32_t id){
 }
 
 static int fixture_renumber(icc_fixture*test,uint32_t delta){
-	int bus=fdt_path_offset(test->tree,"/bus");
+	int bus=of_path_offset(test->tree,"/bus");
 	for(int node=fdt_first_subnode(test->tree,bus);node>=0;node=fdt_next_subnode(test->tree,node)){
 		int length;
 		const fdt32_t*id=fdt_getprop(test->tree,node,"cell-id",&length);
@@ -144,7 +145,7 @@ static int fixture_renumber(icc_fixture*test,uint32_t delta){
 	for(unsigned i=0;i<2;i++){
 		char name[32];
 		snprintf(name,sizeof(name),"/wrapper%u",i);
-		int node=fdt_path_offset(test->tree,name);
+		int node=of_path_offset(test->tree,name);
 		if(fdt_setprop_u32(test->tree,node,"qcom,bus-mas-id",(i?84:86)+delta)||
 			fdt_setprop_u32(test->tree,node,"qcom,bus-slv-id",512+delta))return EINVAL;
 	}
@@ -165,7 +166,7 @@ static int fixture_external(void){
 	qcom_icc_legacy_provider*provider=zalloc(sizeof(*provider));
 	if(!provider){r=ENOMEM;goto done;}
 	if(size<sizeof(struct fdt_header)||fdt_check_header(tree)||fdt_totalsize(tree)>size){r=EINVAL;goto done;}
-	int node=fdt_node_offset_by_compatible(tree,-1,"qcom,msm-bus-device");
+	int node=of_node_offset_by_compatible(tree,-1,"qcom,msm-bus-device");
 	device dev={.of={.fdt=&tree,.node=node}};
 	if(node<0){r=ENODEV;goto done;}
 	uint64_t started=timer_read_milliseconds();
@@ -184,7 +185,7 @@ done:
 
 static int fixture_bad_reference(icc_fixture*test){
 	qcom_icc_legacy_provider provider={0};
-	int node=fdt_path_offset(test->tree,"/bus/node84");
+	int node=of_path_offset(test->tree,"/bus/node84");
 	if(fdt_setprop_u32(test->tree,node,"qcom,bcms",0xdeadbeef))return EINVAL;
 	int r=qcom_icc_legacy_parse(&test->bus,&provider,&qcom_sdm845_legacy);
 	qcom_icc_legacy_free(&provider);

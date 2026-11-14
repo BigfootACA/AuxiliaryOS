@@ -226,7 +226,7 @@ static int reg_build_tree(reg_test_fixture *fixture)
 	    reg_add_child(fixture, fixture->parent, "bob1") ||
 	    reg_add_child(fixture, fixture->parent, "lvs1"))
 		return EINVAL;
-	node = fdt_path_offset(fixture->tree, "/regulators/bob1");
+	node = of_path_offset(fixture->tree, "/regulators/bob1");
 	if (node < 0 ||
 	    fdt_setprop(fixture->tree, node, "qcom,always-wait-for-ack",
 			NULL, 0) < 0)
@@ -250,7 +250,7 @@ static int reg_build_tree(reg_test_fixture *fixture)
 	if (empty < 0 ||
 	    fdt_setprop_string(fixture->tree, empty, "qcom,pmic-id", "c") < 0)
 		return EINVAL;
-	fixture->parent = fdt_path_offset(fixture->tree, "/regulators");
+	fixture->parent = of_path_offset(fixture->tree, "/regulators");
 	if (fixture->parent < 0)
 		return EINVAL;
 	return 0;
@@ -585,34 +585,34 @@ static int down_build_tree(down_test_fixture *fixture)
 	    down_child(fixture->tree, vrm, "rail1", "vdd1", 3, 1000000) < 0 ||
 	    down_child(fixture->tree, vrm, "rail2", "vdd2", 1, 900000) < 0 ||
 	    fdt_setprop_u32(fixture->tree,
-			    fdt_path_offset(fixture->tree, "/vrm/rail1"),
+			    of_path_offset(fixture->tree, "/vrm/rail1"),
 			    "qcom,init-enable", 1) < 0 ||
 	    fdt_setprop_u32(fixture->tree,
-			    fdt_path_offset(fixture->tree, "/vrm/rail1"),
+			    of_path_offset(fixture->tree, "/vrm/rail1"),
 			    "qcom,init-mode", 3) < 0)
 		return EINVAL;
 	arc = down_parent(fixture->tree, "arc", "qcom,rpmh-arc-regulator",
 			  "arc1", "pmic5-ldo");
 	if (arc < 0 || down_child(fixture->tree, arc, "cx", "vddcx", 3, -1) < 0 ||
 	    down_child(fixture->tree, arc, "cx2", "vddcx2", 3, -1) < 0 ||
-	    fdt_setprop_u32(fixture->tree, fdt_path_offset(fixture->tree, "/arc/cx"),
+	    fdt_setprop_u32(fixture->tree, of_path_offset(fixture->tree, "/arc/cx"),
 			    "qcom,init-voltage-level", 2) < 0 ||
 	    fdt_setprop_u32(fixture->tree,
-			    fdt_path_offset(fixture->tree, "/arc/cx2"),
+			    of_path_offset(fixture->tree, "/arc/cx2"),
 			    "qcom,init-voltage-level", 3) < 0)
 		return EINVAL;
 	node = down_parent(fixture->tree, "arc-noenable", "qcom,rpmh-arc-regulator",
 			   "arc2", "pmic5-ldo");
 	if (node < 0 || down_child(fixture->tree, node, "mm", "vddmm", 3, -1) < 0 ||
 	    fdt_setprop_u32(fixture->tree,
-			    fdt_path_offset(fixture->tree, "/arc-noenable/mm"),
+			    of_path_offset(fixture->tree, "/arc-noenable/mm"),
 			    "qcom,init-voltage-level", 1) < 0)
 		return EINVAL;
 	node = down_parent(fixture->tree, "bad-arc", "qcom,rpmh-arc-regulator",
 			   "arc1", "pmic5-ldo");
 	if (node < 0 || down_child(fixture->tree, node, "cx", "vddbad", 3, -1) < 0 ||
 	    fdt_setprop_u32(fixture->tree,
-			    fdt_path_offset(fixture->tree, "/bad-arc/cx"),
+			    of_path_offset(fixture->tree, "/bad-arc/cx"),
 			    "qcom,init-voltage-level", 99) < 0)
 		return EINVAL;
 	xob = down_parent(fixture->tree, "xob", "qcom,rpmh-xob-regulator",
@@ -731,7 +731,7 @@ static int reg_downstream_test(unsigned int *passed, unsigned int *failed)
 } while (0)
 
 	check(!down_fixture_init(&fixture) && !down_init_rsc(&fixture) &&
-	      !down_probe(&fixture, fdt_path_offset(fixture.tree, "/vrm")),
+	      !down_probe(&fixture, of_path_offset(fixture.tree, "/vrm")),
 	      "probe a downstream VRM with two voters");
 	data = fixture.dev.data;
 	rail_all = NULL;
@@ -819,7 +819,7 @@ static int reg_downstream_test(unsigned int *passed, unsigned int *failed)
 	      "hold the twentieth ARC boot corner until sync_state");
 	check(down_remove(&fixture) == 0, "remove the twenty-level ARC provider");
 
-	check(down_probe(&fixture, fdt_path_offset(fixture.tree, "/arc")) == 0,
+	check(down_probe(&fixture, of_path_offset(fixture.tree, "/arc")) == 0,
 	      "probe an ARC level regulator");
 	data = fixture.dev.data;
 	arc_first = arc_second = NULL;
@@ -853,7 +853,7 @@ static int reg_downstream_test(unsigned int *passed, unsigned int *failed)
 	      down_vote(&fixture, RPMH_ACTIVE_TCS, 0x31000, 1),
 	      "keep the released vote across another sync_state");
 	check(down_remove(&fixture) == 0, "remove the ARC provider");
-	check(down_probe(&fixture, fdt_path_offset(fixture.tree, "/arc-noenable")) == 0,
+	check(down_probe(&fixture, of_path_offset(fixture.tree, "/arc-noenable")) == 0,
 	      "probe an ARC rail without an enable request");
 	data = fixture.dev.data;
 	check(data && rpmh_downstream_sync(data) == EAGAIN &&
@@ -861,10 +861,10 @@ static int reg_downstream_test(unsigned int *passed, unsigned int *failed)
 	      !down_vote(&fixture, RPMH_ACTIVE_TCS, 0x32000, 0),
 	      "never send off for a rail that was not enabled");
 	check(down_remove(&fixture) == 0, "remove the unenabled ARC provider");
-	check(down_probe(&fixture, fdt_path_offset(fixture.tree, "/bad-arc")) == EINVAL,
+	check(down_probe(&fixture, of_path_offset(fixture.tree, "/bad-arc")) == EINVAL,
 	      "reject an ARC level outside the parsed table");
 
-	check(down_probe(&fixture, fdt_path_offset(fixture.tree, "/xob")) == 0,
+	check(down_probe(&fixture, of_path_offset(fixture.tree, "/xob")) == 0,
 	      "probe a fixed XOB regulator");
 	data = fixture.dev.data;
 	check(data && data->count == 1 && data->rails[0].desc.fixed_uV == 1800000 &&
@@ -873,7 +873,7 @@ static int reg_downstream_test(unsigned int *passed, unsigned int *failed)
 	      "enable an XOB in the enable register");
 	check(down_remove(&fixture) == 0, "remove the XOB provider");
 
-	check(down_probe(&fixture, fdt_path_offset(fixture.tree, "/pbs")) == 0,
+	check(down_probe(&fixture, of_path_offset(fixture.tree, "/pbs")) == 0,
 	      "probe a PBS trigger");
 	data = fixture.dev.data;
 	check(data && data->count == 1 &&
@@ -882,13 +882,13 @@ static int reg_downstream_test(unsigned int *passed, unsigned int *failed)
 	      "trigger a PBS sequence in register zero");
 	check(down_remove(&fixture) == 0, "remove the PBS provider");
 
-	check(down_probe(&fixture, fdt_path_offset(fixture.tree, "/bad-type")) == EINVAL,
+	check(down_probe(&fixture, of_path_offset(fixture.tree, "/bad-type")) == EINVAL,
 	      "reject an unknown downstream regulator type");
-	check(down_probe(&fixture, fdt_path_offset(fixture.tree, "/bad-set")) == EINVAL,
+	check(down_probe(&fixture, of_path_offset(fixture.tree, "/bad-set")) == EINVAL,
 	      "reject an empty downstream voter set");
-	check(down_probe(&fixture, fdt_path_offset(fixture.tree, "/bad-modes")) == EINVAL,
+	check(down_probe(&fixture, of_path_offset(fixture.tree, "/bad-modes")) == EINVAL,
 	      "reject non-increasing mode thresholds");
-	check(down_probe(&fixture, fdt_path_offset(fixture.tree, "/wrong-type")) == EINVAL,
+	check(down_probe(&fixture, of_path_offset(fixture.tree, "/wrong-type")) == EINVAL,
 	      "reject a mismatched Command DB resource type");
 done:
 	r = down_remove(&fixture);
@@ -1439,15 +1439,15 @@ static int qcom_rpmh_regulator_selftest(void)
 
 done:
 	check(reg_remove(&fixture) == 0, "remove the re-probed provider");
-	check(reg_probe(&fixture, fdt_path_offset(fixture.tree, "/bad-id")) == EINVAL,
+	check(reg_probe(&fixture, of_path_offset(fixture.tree, "/bad-id")) == EINVAL,
 	      "reject a missing qcom,pmic-id");
-	check(reg_probe(&fixture, fdt_path_offset(fixture.tree, "/long-id")) == EINVAL,
+	check(reg_probe(&fixture, of_path_offset(fixture.tree, "/long-id")) == EINVAL,
 	      "reject an over-long qcom,pmic-id");
-	check(reg_probe(&fixture, fdt_path_offset(fixture.tree, "/rollback")) == EINVAL &&
+	check(reg_probe(&fixture, of_path_offset(fixture.tree, "/rollback")) == EINVAL &&
 	      reg_probe(&fixture, fixture.parent) == 0,
 	      "roll back earlier rails when a later child is invalid");
 	check(reg_remove(&fixture) == 0 &&
-	      reg_probe(&fixture, fdt_path_offset(fixture.tree, "/empty")) == ENODEV,
+	      reg_probe(&fixture, of_path_offset(fixture.tree, "/empty")) == ENODEV,
 	      "reject a PMIC with no enabled rails");
 	r = reg_fixture_cleanup(&fixture);
 	check(r == 0, "restore Command DB and unregister the RSC");

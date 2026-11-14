@@ -2,6 +2,7 @@
 
 #define TAG "gunyah-backend-test"
 #include"../../virt/gunyah/gunyah-private.h"
+#include<kernel/core/of.h>
 #include<kernel/core/cmdline.h>
 #include<kernel/core/log.h>
 #include<kernel/fs/filesystem.h>
@@ -1475,7 +1476,7 @@ static void boot_bounds(void){
 	virt_boot boot={.address=UINT64_C(1)<<40,.entry=UINT64_C(1)<<40,.dtb_offset=0x10000,.dtb_size=16384};
 	check(!result&&gh_engine_ops.boot(vm,&boot)==EINVAL&&!m->assigned,"boot addresses must fit the VM's requested IPA width before SCM assignment");
 	result=aux_virt_guest_fdt(tree,16384,0x40000000,2*1024*1024,1);
-	int node=fdt_path_offset(tree,"/gunyah-vm-config/vcpus");
+	int node=of_path_offset(tree,"/gunyah-vm-config/vcpus");
 	if(!result)result=fdt_setprop_string(tree,node,"affinity","self");
 	if(!result)result=gh_engine_ops.copy_memory(vm,0x10000,tree,16384,true);
 	boot.address=boot.entry=0x40000000;

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"../../drivers/soc/clock/qcom/qcom-rpmh-clock/rpmh-clock.h"
+#include<kernel/core/of.h>
 #include<kernel/tests/selftest.h>
 
 static const rpmh_clock_profile*qcom_rpmh_clock_find_profile(const char*compatible){
@@ -56,7 +57,7 @@ static bool qcom_rpmh_clock_fixture_init(rpmh_clock_register_fixture*f){
 	f->node=fdt_add_subnode(f->tree,0,"clock-controller");
 	if(f->node<0||fdt_setprop_u32(f->tree,f->node,"phandle",1)<0||
 	   fdt_setprop_u32(f->tree,f->node,"#clock-cells",1)<0)return false;
-	f->consumer=fdt_path_offset(f->tree,"/clock-consumer");
+	f->consumer=of_path_offset(f->tree,"/clock-consumer");
 	if(f->consumer<0)return false;
 	clk_fixed_rate_init(&f->xo,"rpmh-test-xo",76800000ULL);
 	f->data.hws[RPMH_CXO_PAD_CLK]=clk_fixed_factor_init(

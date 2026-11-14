@@ -1,5 +1,6 @@
 #define TAG "glink-rpm-test"
 #include<defines.h>
+#include<kernel/core/of.h>
 #include<errno.h>
 #include<stdint.h>
 #include<stddef.h>
@@ -34,7 +35,7 @@ static int rpm_binding_test(void){
 	if(channel->channel_node_valid)goto out;
 	strlcpy(glink->label,"rpm",sizeof(glink->label));
 	glink_match_channel_node(channel);
-	if(!channel->channel_node_valid||channel->channel_node.node!=fdt_path_offset(tree,"/requests"))goto out;
+	if(!channel->channel_node_valid||channel->channel_node.node!=of_path_offset(tree,"/requests"))goto out;
 	int child=fdt_add_subnode(tree,edge.node,"requests");
 	if(child<0||fdt_setprop_string(tree,child,"qcom,glink-channels","rpm_requests"))goto out;
 	channel->channel_node_valid=false;

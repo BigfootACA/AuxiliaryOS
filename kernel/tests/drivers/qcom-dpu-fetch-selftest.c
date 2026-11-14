@@ -5,6 +5,7 @@
 #define TAG "qcom-dpu-fetch-test"
 #include <kernel/tests/selftest.h>
 #include <libfdt.h>
+#include <kernel/core/of.h>
 #include <stdlib.h>
 
 struct fetch_fixture {
@@ -238,7 +239,7 @@ static int resource_tests(struct fetch_fixture *f)
 	child = fdt_add_subnode(f->tree, 0, "child");
 	if (child < 0 || fdt_setprop_string(f->tree, child, "reg-names", "mdp"))
 		return EINVAL;
-	f->parent.of.node = fdt_path_offset(f->tree, "/display");
+	f->parent.of.node = of_path_offset(f->tree, "/display");
 	if (f->parent.of.node < 0)
 		return EINVAL;
 	f->dev.of.node = child;

@@ -9,6 +9,7 @@
 #include<stdio.h>
 #include<string.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 #include<kernel/bluetooth/hci_qca.h>
 #include<kernel/core/log.h>
 #include<kernel/tests/selftest.h>
@@ -1047,8 +1048,8 @@ static void test_bindings(bool legacy){
 	int aliases=r?-1:fdt_add_subnode(tree,0,"aliases");
 	if(!r)r=aliases<0?aliases:fdt_setprop_string(tree,aliases,"hsuart0","/uart");
 	if(!check(!r,"describe child or split Bluetooth and UART nodes"))goto done;
-	m->host.of=(of_node){.fdt=&m->tree,.node=fdt_path_offset(tree,"/uart")};
-	m->consumer.of=(of_node){.fdt=&m->tree,.node=fdt_path_offset(tree,legacy?"/bluetooth":"/uart/bluetooth")};
+	m->host.of=(of_node){.fdt=&m->tree,.node=of_path_offset(tree,"/uart")};
+	m->consumer.of=(of_node){.fdt=&m->tree,.node=of_path_offset(tree,legacy?"/bluetooth":"/uart/bluetooth")};
 	m->host.status=DEVICE_STARTED;
 	m->consumer.data=zalloc(drv->data_size);
 	if(!check(m->consumer.data!=NULL,"allocate QCA driver state"))goto done;
@@ -1068,7 +1069,7 @@ static void test_bindings(bool legacy){
 	if(legacy){
 		int second=fdt_add_subnode(tree,0,"other-bluetooth");
 		if(second>=0)r=fdt_setprop_string(tree,second,"compatible","qcom,peach-bt");
-		m->host.of.node=fdt_path_offset(tree,"/uart");
+		m->host.of.node=of_path_offset(tree,"/uart");
 		check(second>=0&&!r&&!qca_serdev_has_controller(&m->host),
 			"ambiguous split bindings cannot claim a UART by alias");
 	}

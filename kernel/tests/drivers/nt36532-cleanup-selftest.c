@@ -10,6 +10,7 @@
 #include <kernel/task/signal.h>
 #include <kernel/tests/selftest.h>
 #include <libfdt.h>
+#include <kernel/core/of.h>
 #include <stdio.h>
 
 struct cleanup_follower {
@@ -379,7 +380,7 @@ static void cleanup_cases(struct cleanup_fixture *f)
 
 		snprintf(path, sizeof(path), "/follower%u", i);
 		f->follower_dev[i].of = (of_node) {
-			.fdt = &f->tree, .node = fdt_path_offset(f->tree, path),
+			.fdt = &f->tree, .node = of_path_offset(f->tree, path),
 		};
 		follower->follower = (display_panel_follower) {
 			.dev = &f->follower_dev[i], .ops = &follower_ops, .private = follower,
@@ -598,19 +599,19 @@ static void cleanup_cases(struct cleanup_fixture *f)
 		      "tear down the panel after the lock failure test");
 	}
 	f->downstream_dev.of = (of_node) {
-		.fdt = &f->tree, .node = fdt_path_offset(f->tree, "/follower-downstream"),
+		.fdt = &f->tree, .node = of_path_offset(f->tree, "/follower-downstream"),
 	};
 	f->downstream.follower = (display_panel_follower) {
 		.dev = &f->downstream_dev, .ops = &follower_ops, .private = &f->downstream,
 	};
 	f->nested_dev.of = (of_node) {
-		.fdt = &f->tree, .node = fdt_path_offset(f->tree, "/follower-nested"),
+		.fdt = &f->tree, .node = of_path_offset(f->tree, "/follower-nested"),
 	};
 	f->nested.follower = (display_panel_follower) {
 		.dev = &f->nested_dev, .ops = &follower_ops, .private = &f->nested,
 	};
 	f->blocked_dev.of = (of_node) {
-		.fdt = &f->tree, .node = fdt_path_offset(f->tree, "/follower-blocked"),
+		.fdt = &f->tree, .node = of_path_offset(f->tree, "/follower-blocked"),
 	};
 	f->blocked.follower = (display_panel_follower) {
 		.dev = &f->blocked_dev, .ops = &follower_ops, .private = &f->blocked,
@@ -622,7 +623,7 @@ static void cleanup_cases(struct cleanup_fixture *f)
 
 		snprintf(path, sizeof(path), "/follower-fanout%u", i);
 		f->fanout_dev[i].of = (of_node) {
-			.fdt = &f->tree, .node = fdt_path_offset(f->tree, path),
+			.fdt = &f->tree, .node = of_path_offset(f->tree, path),
 		};
 		f->fanout[i].follower = (display_panel_follower) {
 			.dev = &f->fanout_dev[i], .ops = &follower_ops, .private = &f->fanout[i],
@@ -673,9 +674,9 @@ static void cleanup_cases(struct cleanup_fixture *f)
 	check(f->blocked.stops == 1 && !f->blocked.follower.prepared,
 	      "an already unprepared notification follower is not stopped twice");
 	of_node other_panel = (of_node) {
-		.fdt = &f->tree, .node = fdt_path_offset(f->tree, "/downstream"),
+		.fdt = &f->tree, .node = of_path_offset(f->tree, "/downstream"),
 	};
-	other_panel.node = fdt_path_offset(f->tree, "/follower0");
+	other_panel.node = of_path_offset(f->tree, "/follower0");
 	check(!display_panel_follower_notify_prepared(&other_panel) &&
 		f->downstream.starts == 1,
 	      "a notification for another panel leaves the follower idle");

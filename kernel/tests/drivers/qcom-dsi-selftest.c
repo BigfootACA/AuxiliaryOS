@@ -9,6 +9,7 @@
 #include<kernel/connections/pinctrl.h>
 #include<libfdt.h>
 #include<stdio.h>
+#include<kernel/core/of.h>
 
 struct qcom_dsi_follower_fixture {
 	unsigned int starts, stops;
@@ -121,7 +122,7 @@ static int qcom_dsi_add_timing(fdt tree,int panel){
 
 static int qcom_dsi_add_supply_config(fdt tree){
 	const fdt32_t supply_ref=cpu_to_fdt32(0x103);
-	int root=fdt_path_offset(tree,"/soc");
+	int root=of_path_offset(tree,"/soc");
 	int supply;
 	int entry;
 	int panel;
@@ -137,7 +138,7 @@ static int qcom_dsi_add_supply_config(fdt tree){
 		fdt_setprop_u32(tree,entry,"qcom,supply-disable-load",100)<0||
 		fdt_setprop_u32(tree,entry,"qcom,supply-post-on-sleep",20)<0
 	)return EIO;
-	panel=fdt_path_offset(tree,"/soc/panel");
+	panel=of_path_offset(tree,"/soc/panel");
 	if(
 		panel<0||
 		fdt_setprop(tree,panel,"qcom,panel-supply-entries",&supply_ref,sizeof(supply_ref))<0
@@ -162,28 +163,28 @@ static int qcom_dsi_build_downstream_tree(fdt tree,size_t size,int*controller){
 	};
 	int root,soc,phy,panel,display,node,r;
 	if((r=fdt_create_empty_tree(tree,(int)size))<0)return r;
-	root=fdt_path_offset(tree,"/");
+	root=of_path_offset(tree,"/");
 	if((soc=fdt_add_subnode(tree,root,"soc"))<0)return soc;
 	if((display=fdt_add_subnode(tree,soc,"qcom,dsi-display@6"))<0)return display;
 	if((panel=fdt_add_subnode(tree,soc,"panel"))<0)return panel;
 	if((phy=fdt_add_subnode(tree,soc,"qcom,mdss_dsi_phy0@ae96400"))<0)return phy;
 	if((*controller=fdt_add_subnode(tree,soc,"qcom,mdss_dsi_ctrl1@ae96000"))<0)return *controller;
-	panel=fdt_path_offset(tree,"/soc/panel");
+	panel=of_path_offset(tree,"/soc/panel");
 	if(panel<0)return panel;
 	if((r=qcom_dsi_add_timing(tree,panel))!=0)return r;
-	*controller=fdt_path_offset(tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000");
+	*controller=of_path_offset(tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000");
 	if(
 		fdt_setprop_string(tree,*controller,"compatible","qcom,dsi-ctrl-hw-v2.2")<0||
 		fdt_setprop_u32(tree,*controller,"phandle",0x100)<0||
 		fdt_setprop_u32(tree,*controller,"cell-index",1)<0
 	)return EIO;
-	phy=fdt_path_offset(tree,"/soc/qcom,mdss_dsi_phy0@ae96400");
+	phy=of_path_offset(tree,"/soc/qcom,mdss_dsi_phy0@ae96400");
 	if(
 		phy<0||
 		fdt_setprop_string(tree,phy,"compatible","qcom,dsi-phy-v3.0")<0||
 		fdt_setprop_u32(tree,phy,"phandle",0x101)<0
 	)return EIO;
-	panel=fdt_path_offset(tree,"/soc/panel");
+	panel=of_path_offset(tree,"/soc/panel");
 	if(
 		panel<0||
 		fdt_setprop_u32(tree,panel,"phandle",0x102)<0||
@@ -196,7 +197,7 @@ static int qcom_dsi_build_downstream_tree(fdt tree,size_t size,int*controller){
 		fdt_setprop(tree,panel,"qcom,mdss-dsi-reset-sequence",reset_sequence,sizeof(reset_sequence))<0||
 		fdt_setprop_string(tree,panel,"qcom,mdss-dsi-mode-sel-gpio-state","single_port")<0
 	)return EIO;
-	display=fdt_path_offset(tree,"/soc/qcom,dsi-display@6");
+	display=of_path_offset(tree,"/soc/qcom,dsi-display@6");
 	if(
 		display<0||
 		fdt_setprop_string(tree,display,"compatible","qcom,dsi-display")<0||
@@ -208,7 +209,7 @@ static int qcom_dsi_build_downstream_tree(fdt tree,size_t size,int*controller){
 	if((r=qcom_dsi_add_supply_config(tree))!=0)return r;
 	if((node=fdt_add_subnode(tree,soc,"follower"))<0||
 	   fdt_setprop(tree,node,"panel",&panel_ref,sizeof(panel_ref))<0)return EIO;
-	*controller=fdt_path_offset(tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000");
+	*controller=of_path_offset(tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000");
 	return *controller<0?*controller:0;
 }
 
@@ -218,7 +219,7 @@ static int qcom_dsi_build_cphy_tree(fdt tree,size_t size,int*controller){
 	const fdt32_t topology[]={cpu_to_fdt32(2),cpu_to_fdt32(2),cpu_to_fdt32(2)};
 	int soc,node,timing,r;
 	if((r=qcom_dsi_build_downstream_tree(tree,size,controller))!=0)return r;
-	soc=fdt_path_offset(tree,"/soc");
+	soc=of_path_offset(tree,"/soc");
 	node=fdt_add_subnode(tree,soc,"controller-peer");
 	if(node<0||
 	   fdt_setprop_string(tree,node,"compatible","qcom,dsi-ctrl-hw-v2.2")<0||
@@ -226,17 +227,17 @@ static int qcom_dsi_build_cphy_tree(fdt tree,size_t size,int*controller){
 	   fdt_setprop_u32(tree,node,"cell-index",0)<0)
 		return EIO;
 	if((node=fdt_add_subnode(tree,soc,"phy-peer"))<0||fdt_setprop_u32(tree,node,"phandle",0x106)<0)return EIO;
-	node=fdt_path_offset(tree,"/soc/qcom,dsi-display@6");
+	node=of_path_offset(tree,"/soc/qcom,dsi-display@6");
 	if(fdt_setprop(tree,node,"qcom,dsi-ctrl",controllers,sizeof(controllers))<0||
 	   fdt_setprop(tree,node,"qcom,dsi-phy",phys,sizeof(phys))<0)return EIO;
-	node=fdt_path_offset(tree,"/soc/panel");
+	node=of_path_offset(tree,"/soc/panel");
 	if(fdt_setprop(tree,node,"qcom,panel-cphy-mode",NULL,0)<0||
 	   fdt_setprop(tree,node,"qcom,mdss-dsi-lane-0-state",NULL,0)<0||
 	   fdt_setprop(tree,node,"qcom,mdss-dsi-lane-1-state",NULL,0)<0||
 	   fdt_setprop(tree,node,"qcom,mdss-dsi-lane-2-state",NULL,0)<0||
 	   fdt_setprop_u32(tree,node,"qcom,mdss-dsi-bpp",30)<0||
 	   fdt_setprop_string(tree,node,"qcom,mdss-dsi-panel-type","dsi_video_mode")<0)return EIO;
-	timing=fdt_path_offset(tree,"/soc/panel/qcom,mdss-dsi-display-timings/timing@0");
+	timing=of_path_offset(tree,"/soc/panel/qcom,mdss-dsi-display-timings/timing@0");
 	#define SET(_name,_value) do{if(fdt_setprop_u32(tree,timing,_name,_value)<0)return EIO;}while(0)
 	SET("qcom,mdss-dsi-panel-width",952);
 	SET("qcom,mdss-dsi-panel-height",3040);
@@ -254,7 +255,7 @@ static int qcom_dsi_build_cphy_tree(fdt tree,size_t size,int*controller){
 	SET("qcom,default-topology-index",0);
 	#undef SET
 	if(fdt_setprop(tree,timing,"qcom,display-topology",topology,sizeof(topology))<0)return EIO;
-	*controller=fdt_path_offset(tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000");
+	*controller=of_path_offset(tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000");
 	return *controller<0?*controller:0;
 }
 
@@ -274,10 +275,10 @@ static int qcom_dsi_supply_test(unsigned count,uint32_t voltage,int expected,con
 	if(!f)return ENOMEM;
 	f->tree=f->storage;
 	if((r=qcom_dsi_build_downstream_tree(f->tree,sizeof(f->storage),&controller))!=0)goto out;
-	node=fdt_path_offset(f->tree,"/soc");
+	node=of_path_offset(f->tree,"/soc");
 	if((node=fdt_add_subnode(f->tree,node,"rail"))<0||
 	   fdt_setprop_u32(f->tree,node,"phandle",0x104)||
-	   (node=fdt_path_offset(f->tree,"/soc/qcom,dsi-display@6"))<0||
+	   (node=of_path_offset(f->tree,"/soc/qcom,dsi-display@6"))<0||
 	   fdt_setprop_u32(f->tree,node,"ibb-supply",0x104)||
 	   (extra&&fdt_setprop_u32(f->tree,node,extra,0x104))||
 	   /* a panel that lists no supplies of its own */
@@ -285,11 +286,11 @@ static int qcom_dsi_supply_test(unsigned count,uint32_t voltage,int expected,con
 		r=EIO;
 		goto out;
 	}
-	f->provider.of=(of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/soc/rail")};
+	f->provider.of=(of_node){.fdt=&f->tree,.node=of_path_offset(f->tree,"/soc/rail")};
 	config.dev=&f->provider;
 	if(!(rail=regulator_register(&desc,&config))){r=errno?:EIO;goto out;}
 	f->consumer.of=(of_node){.fdt=&f->tree,
-		.node=fdt_path_offset(f->tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000")};
+		.node=of_path_offset(f->tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000")};
 	f->host.dev=&f->consumer;
 	f->host.variant=&variant;
 	f->host.raw_base=(uint8_t*)f->registers;
@@ -491,17 +492,17 @@ static int qcom_dsi_downstream_binding_selftest(void){
 	check(d->downstream_panel_valid&&d->mode_flags==MIPI_DSI_CLOCK_NON_CONTINUOUS&&
 		d->format==MIPI_DSI_FMT_RGB888,"parse command-mode RGB888 panel with a burst clock lane");
 	{
-		int panel=fdt_path_offset(tree,"/soc/panel");
+		int panel=of_path_offset(tree,"/soc/panel");
 
 		check(!fdt_setprop(tree,panel,"qcom,mdss-dsi-force-clock-lane-hs",NULL,0),
 			"request a forced HS clock lane");
-		dev.of.node=fdt_path_offset(tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000");
+		dev.of.node=of_path_offset(tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000");
 		check(!dsi_downstream_resolve(d)&&!(d->mode_flags&MIPI_DSI_CLOCK_NON_CONTINUOUS),
 			"honor the downstream forced-HS clock property");
-		panel=fdt_path_offset(tree,"/soc/panel");
+		panel=of_path_offset(tree,"/soc/panel");
 		check(!fdt_delprop(tree,panel,"qcom,mdss-dsi-force-clock-lane-hs"),
 			"restore the default clock-lane policy");
-		dev.of.node=fdt_path_offset(tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000");
+		dev.of.node=of_path_offset(tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000");
 		check(!dsi_downstream_resolve(d)&&(d->mode_flags&MIPI_DSI_CLOCK_NON_CONTINUOUS),
 			"an absent forced-HS property restores burst clocking");
 	}
@@ -589,7 +590,7 @@ static int qcom_dsi_downstream_binding_selftest(void){
 			.dev=&follower_dev,.ops=&qcom_dsi_follower_ops,.private=&fixture,
 		};
 
-		follower_dev.of=(of_node){.fdt=&holder,.node=fdt_path_offset(tree,"/soc/follower")};
+		follower_dev.of=(of_node){.fdt=&holder,.node=of_path_offset(tree,"/soc/follower")};
 		check(!display_panel_follower_register(&follower),"register a downstream panel follower");
 		d->downstream_panel_prepared=false;
 		check(!dsi_downstream_panel_prepare(d)&&d->downstream_panel_prepared&&
@@ -609,7 +610,7 @@ static int qcom_dsi_downstream_binding_selftest(void){
 			fdt_setprop_u32(tree,panel,"qcom,mdss-dsi-bl-max-level",2047)==0&&
 			fdt_setprop_u32(tree,panel,"qcom,mdss-brightness-max-level",2047)==0,
 			"describe downstream DCS backlight");
-		d->downstream_timing.node=fdt_subnode_offset(tree,panel,"qcom,mdss-dsi-display-timings");
+		d->downstream_timing.node=of_subnode_offset(tree,panel,"qcom,mdss-dsi-display-timings");
 		d->downstream_timing.node=fdt_first_subnode(tree,d->downstream_timing.node);
 		check(fdt_setprop(tree,d->downstream_timing.node,"qcom,mdss-dsi-post-panel-on-command",post,sizeof(post))==0&&
 			dsi_downstream_parse_commands(d)==0,"validate post-on command blob");
@@ -630,7 +631,7 @@ static int qcom_dsi_downstream_binding_selftest(void){
 		check(dsi_downstream_backlight_release(d)==0,"release DCS backlight");
 		check(fdt_setprop_string(tree,panel,"qcom,bl-update-flag","delay_until_first_frame")==0,
 			"describe first-frame backlight delay");
-		d->downstream_timing.node=fdt_subnode_offset(tree,panel,"qcom,mdss-dsi-display-timings");
+		d->downstream_timing.node=of_subnode_offset(tree,panel,"qcom,mdss-dsi-display-timings");
 		d->downstream_timing.node=fdt_first_subnode(tree,d->downstream_timing.node);
 		check(dsi_downstream_backlight_init(d)==0,"register delayed backlight");
 		transfer.count=0;
@@ -650,7 +651,7 @@ static int qcom_dsi_downstream_binding_selftest(void){
 			fdt_setprop_u32(tree,panel,"qcom,mdss-dsi-bl-max-level",3515)==0&&
 			fdt_setprop_u32(tree,panel,"qcom,mdss-brightness-max-level",4095)==0,
 			"describe an inverted DBV backlight with a scaled 12-bit range");
-		d->downstream_timing.node=fdt_subnode_offset(tree,panel,"qcom,mdss-dsi-display-timings");
+		d->downstream_timing.node=of_subnode_offset(tree,panel,"qcom,mdss-dsi-display-timings");
 		d->downstream_timing.node=fdt_first_subnode(tree,d->downstream_timing.node);
 		check(!dsi_downstream_backlight_init(d)&&!backlight_set_brightness(&d->backlight,2047),
 			"register and cache inverted DBV brightness");
@@ -666,7 +667,7 @@ static int qcom_dsi_downstream_binding_selftest(void){
 			"release inverted DBV backlight");
 		check(!fdt_delprop(tree,panel,"qcom,mdss-dsi-bl-inverted-dbv"),
 			"describe ordinary DCS brightness byte order");
-		d->downstream_timing.node=fdt_subnode_offset(tree,panel,"qcom,mdss-dsi-display-timings");
+		d->downstream_timing.node=of_subnode_offset(tree,panel,"qcom,mdss-dsi-display-timings");
 		d->downstream_timing.node=fdt_first_subnode(tree,d->downstream_timing.node);
 		check(!dsi_downstream_backlight_init(d)&&!backlight_set_brightness(&d->backlight,2047),
 			"register and cache ordinary DCS brightness");
@@ -679,8 +680,8 @@ static int qcom_dsi_downstream_binding_selftest(void){
 	}
 	{
 		uint8_t pps[128];
-		int panel=fdt_path_offset(tree,"/soc/panel");
-		int timing=fdt_path_offset(tree,"/soc/panel/qcom,mdss-dsi-display-timings/timing@0");
+		int panel=of_path_offset(tree,"/soc/panel");
+		int timing=of_path_offset(tree,"/soc/panel/qcom,mdss-dsi-display-timings/timing@0");
 
 		check(!fdt_setprop_u32(tree,panel,"qcom,mdss-dsi-bpp",30)&&
 			!fdt_setprop_u32(tree,timing,"qcom,mdss-dsi-panel-width",1116)&&
@@ -693,7 +694,7 @@ static int qcom_dsi_downstream_binding_selftest(void){
 			"describe a 10bpc 10bpp DSC command panel");
 		memzero(d,sizeof(*d));
 		d->dev=&dev;
-		dev.of.node=fdt_path_offset(tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000");
+		dev.of.node=of_path_offset(tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000");
 		r=dsi_downstream_resolve(d);
 		check(!r&&d->dsc&&d->dsc->initial_offset==5632&&d->dsc->initial_scale_value==25&&
 			d->dsc->scale_decrement_interval==10&&d->dsc->scale_increment_interval==446,
@@ -758,35 +759,35 @@ static int qcom_dsi_downstream_binding_selftest(void){
 			"restore the C-PHY fixture without a declared link rate");
 	}
 	check(dsi_downstream_panel_owner(d),"assign panel resources to the first bonded controller");
-	dev.of.node=fdt_path_offset(tree,"/soc/controller-peer");
+	dev.of.node=of_path_offset(tree,"/soc/controller-peer");
 	r=dsi_downstream_resolve(d);
 	check(!r&&d->downstream_controller_index==1&&!dsi_downstream_panel_owner(d),
 		"do not reacquire shared panel resources on the second controller");
 	{
 		const fdt32_t single[]={cpu_to_fdt32(1),cpu_to_fdt32(1),cpu_to_fdt32(1)};
 		const fdt32_t dual[]={cpu_to_fdt32(2),cpu_to_fdt32(2),cpu_to_fdt32(2)};
-		int panel=fdt_path_offset(tree,"/soc/panel");
+		int panel=of_path_offset(tree,"/soc/panel");
 		if(panel<0||fdt_setprop_u32(tree,panel,"qcom,dsi-ctrl-num",1)<0){
 			r=EIO;
 			goto out;
 		}
-		dev.of.node=fdt_path_offset(tree,"/soc/controller-peer");
+		dev.of.node=of_path_offset(tree,"/soc/controller-peer");
 		check(dsi_downstream_resolve(d)==ENODEV,"skip a controller absent from the selected panel list");
-		int timing=fdt_path_offset(tree,"/soc/panel/qcom,mdss-dsi-display-timings/timing@0");
+		int timing=of_path_offset(tree,"/soc/panel/qcom,mdss-dsi-display-timings/timing@0");
 		if(timing<0||fdt_setprop(tree,timing,"qcom,display-topology",single,sizeof(single))<0){
 			r=EIO;
 			goto out;
 		}
 		memzero(d,sizeof(*d));
 		d->dev=&dev;
-		dev.of.node=fdt_path_offset(tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000");
+		dev.of.node=of_path_offset(tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000");
 		check(!dsi_downstream_resolve(d)&&!d->bonded&&d->downstream_interfaces==1&&
 		      dsi_downstream_panel_owner(d),"assign single-interface panel resources by the panel controller list");
 		{
 			of_phandle_args*specs=NULL;
 			unsigned count=0;
 			fdt32_t clock[]={cpu_to_fdt32(0x120),cpu_to_fdt32(42)};
-			int node=fdt_path_offset(tree,"/soc");
+			int node=of_path_offset(tree,"/soc");
 			node=fdt_add_subnode(tree,node,"test-clock");
 			if(node<0||
 			   fdt_setprop_u32(tree,node,"phandle",0x120)<0||
@@ -794,35 +795,35 @@ static int qcom_dsi_downstream_binding_selftest(void){
 				r=EIO;
 				goto out;
 			}
-			node=fdt_path_offset(tree,"/soc/qcom,dsi-display@6");
+			node=of_path_offset(tree,"/soc/qcom,dsi-display@6");
 			if(fdt_setprop(tree,node,"clocks",clock,sizeof(clock))<0){
 				r=EIO;
 				goto out;
 			}
 			clock[1]=cpu_to_fdt32(43);
-			node=fdt_path_offset(tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000");
+			node=of_path_offset(tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000");
 			if(fdt_setprop(tree,node,"clocks",clock,sizeof(clock))<0){
 				r=EIO;
 				goto out;
 			}
 			clock[1]=cpu_to_fdt32(44);
-			node=fdt_path_offset(tree,"/soc/controller-peer");
+			node=of_path_offset(tree,"/soc/controller-peer");
 			if(fdt_setprop(tree,node,"clocks",clock,sizeof(clock))<0){
 				r=EIO;
 				goto out;
 			}
-			of_node source={.fdt=&holder,.node=fdt_path_offset(tree,"/soc/panel")};
+			of_node source={.fdt=&holder,.node=of_path_offset(tree,"/soc/panel")};
 			r=dsi_splash_clock_specs(&source,NULL,&specs,&count);
 			check(!r&&count==2&&specs&&specs[0].args[0]==42&&specs[1].args[0]==43,
 				"retain original display clocks and only the panel's selected controller clocks");
 			free(specs);
 		}
-		panel=fdt_path_offset(tree,"/soc/panel");
+		panel=of_path_offset(tree,"/soc/panel");
 		if(fdt_delprop(tree,panel,"qcom,dsi-ctrl-num")<0){
 			r=EIO;
 			goto out;
 		}
-		timing=fdt_path_offset(tree,"/soc/panel/qcom,mdss-dsi-display-timings/timing@0");
+		timing=of_path_offset(tree,"/soc/panel/qcom,mdss-dsi-display-timings/timing@0");
 		if(timing<0||fdt_setprop(tree,timing,"qcom,display-topology",dual,sizeof(dual))<0){
 			r=EIO;
 			goto out;
@@ -830,7 +831,7 @@ static int qcom_dsi_downstream_binding_selftest(void){
 	}
 	memzero(d,sizeof(*d));
 	d->dev=&dev;
-	controller=fdt_path_offset(tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000");
+	controller=of_path_offset(tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000");
 	dev.of.node=controller;
 	r=dsi_downstream_resolve(d);
 	check(!r&&d->dsc&&d->dsc->dsc_version_minor==2&&d->dsc->slice_chunk_size==476&&
@@ -851,31 +852,31 @@ static int qcom_dsi_downstream_binding_selftest(void){
 			"encode the DSC 1.2 version and 10-bit component depth in PPS");
 	}
 	{
-		int timing=fdt_path_offset(tree,"/soc/panel/qcom,mdss-dsi-display-timings/timing@0");
+		int timing=of_path_offset(tree,"/soc/panel/qcom,mdss-dsi-display-timings/timing@0");
 		if(fdt_setprop_u32(tree,timing,"qcom,mdss-dsc-version",0x112)<0){r=EIO;goto out;}
-		dev.of.node=fdt_path_offset(tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000");
+		dev.of.node=of_path_offset(tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000");
 		check(dsi_downstream_resolve(d)==ENOTSUP,"reject DSC version bits outside the encoded byte");
 		if(fdt_setprop_u32(tree,timing,"qcom,mdss-dsc-version",0x22)<0){r=EIO;goto out;}
-		dev.of.node=fdt_path_offset(tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000");
+		dev.of.node=of_path_offset(tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000");
 		check(dsi_downstream_resolve(d)==ENOTSUP,"reject an unsupported DSC major version");
 		if(fdt_setprop_u32(tree,timing,"qcom,mdss-dsc-version",0x12)<0){r=EIO;goto out;}
 	}
 	{
-		int panel=fdt_path_offset(tree,"/soc/panel");
+		int panel=of_path_offset(tree,"/soc/panel");
 		if(fdt_setprop_u32(tree,panel,"qcom,mdss-dsi-lane-1-state",0)<0){r=EIO;goto out;}
-		dev.of.node=fdt_path_offset(tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000");
+		dev.of.node=of_path_offset(tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000");
 		check(dsi_downstream_resolve(d)==EINVAL,"reject a non-Boolean data-lane state");
 		if(fdt_setprop(tree,panel,"qcom,mdss-dsi-lane-1-state",NULL,0)<0){r=EIO;goto out;}
 		if(fdt_setprop_string(tree,panel,"status","disabled")<0){r=EIO;goto out;}
-		dev.of.node=fdt_path_offset(tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000");
+		dev.of.node=of_path_offset(tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000");
 		check(dsi_downstream_resolve(d)==ENODEV,"reject a disabled downstream panel");
 		if(fdt_delprop(tree,panel,"status")<0){r=EIO;goto out;}
 		if(fdt_setprop(tree,panel,"qcom,mdss-dsi-lane-3-state",NULL,0)<0){r=EIO;goto out;}
-		dev.of.node=fdt_path_offset(tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000");
+		dev.of.node=of_path_offset(tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000");
 		check(dsi_downstream_resolve(d)==ENOTSUP,"reject a four-trio C-PHY panel");
 		if(fdt_delprop(tree,panel,"qcom,mdss-dsi-lane-3-state")<0||
 		   fdt_delprop(tree,panel,"qcom,mdss-dsi-lane-1-state")<0){r=EIO;goto out;}
-		dev.of.node=fdt_path_offset(tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000");
+		dev.of.node=of_path_offset(tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000");
 		check(dsi_downstream_resolve(d)==ENOTSUP,"reject sparse downstream lanes without a swap mapping");
 	}
 	{

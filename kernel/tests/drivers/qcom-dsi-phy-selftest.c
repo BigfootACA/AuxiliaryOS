@@ -4,6 +4,7 @@
 #include"../../drivers/soc/clock/qcom/qcom-gcc/core/qcom-gcc-private.h"
 #include<kernel/tests/selftest.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 
 static bool qcom_dsi_phy_test_v52_resources(bool downstream){
 	uint32_t storage[128];
@@ -174,20 +175,20 @@ static int qcom_dsi_phy_build_clock_tree(fdt tree,size_t size,int*phy_node,int*c
 	int r;
 	if(unlikely(!tree||!size||!phy_node||!consumer_node))return EINVAL;
 	if((r=fdt_create_empty_tree(tree,(int)size))<0)return r;
-	if((root=fdt_path_offset(tree,"/"))<0)return root;
+	if((root=of_path_offset(tree,"/"))<0)return root;
 	if(fdt_add_subnode(tree,root,"consumer")<0)return EIO;
 	if(fdt_add_subnode(tree,root,"qcom,mdss_dsi_phy0@ae96400")<0)return EIO;
 	if(fdt_add_subnode(tree,root,"qcom,mdss_dsi_pll@ae96a00")<0)return EIO;
-	pll=fdt_path_offset(tree,"/qcom,mdss_dsi_pll@ae96a00");
+	pll=of_path_offset(tree,"/qcom,mdss_dsi_pll@ae96a00");
 	if(
 		pll<0||fdt_setprop_string(tree,pll,"compatible","qcom,mdss_dsi_pll_10nm")<0||
 		fdt_setprop_u32(tree,pll,"cell-index",1)<0||fdt_setprop_u32(tree,pll,"#clock-cells",1)<0||
 		fdt_setprop_u32(tree,pll,"phandle",0x100)<0
 	)return EIO;
-	*consumer_node=fdt_path_offset(tree,"/consumer");
+	*consumer_node=of_path_offset(tree,"/consumer");
 	if(*consumer_node<0||fdt_setprop(tree,*consumer_node,"clocks",clocks,sizeof(clocks))<0)return EIO;
-	*phy_node=fdt_path_offset(tree,"/qcom,mdss_dsi_phy0@ae96400");
-	*consumer_node=fdt_path_offset(tree,"/consumer");
+	*phy_node=of_path_offset(tree,"/qcom,mdss_dsi_phy0@ae96400");
+	*consumer_node=of_path_offset(tree,"/consumer");
 	return *phy_node<0||*consumer_node<0?EIO:0;
 }
 

@@ -7,6 +7,7 @@
 #include<kernel/core/cmdline.h>
 #include<kernel/fs/filesystem.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 
 char qcom_pcie_fixture_dir[160];
 REGISTER_CMDLINE(qcom_pcie_fixtures){
@@ -72,7 +73,7 @@ static bool qcom_dt_name(fdt tree,int node,const char*a,const char*b){
 }
 
 static int qcom_dt_rc_resources(fdt tree,int node,const qcom_pcie_cfg*cfg){
-	int parent=fdt_parent_offset(tree,node);
+	int parent=of_parent_offset(tree,node);
 	int names=fdt_stringlist_count(tree,node,"reg-names");
 	int length;
 	const void*reg=fdt_getprop(tree,node,"reg",&length);
@@ -90,7 +91,7 @@ static int qcom_dt_rc_resources(fdt tree,int node,const qcom_pcie_cfg*cfg){
 }
 
 static int qcom_dt_phy_resources(fdt tree,int node){
-	int parent=fdt_parent_offset(tree,node);
+	int parent=of_parent_offset(tree,node);
 	int length;
 	const void*reg=fdt_getprop(tree,node,"reg",&length);
 	unsigned entry=(fdt_get_address_cells(tree,parent)+fdt_get_size_cells(tree,parent))*4U;
@@ -179,7 +180,7 @@ static unsigned qcom_dt_malformed(unsigned*passed,unsigned*failed){
 	if(!blob||!dev||!res||!pcie){check(false,"allocates malformed DT state");goto out;}
 	tree=blob;
 	if(fdt_create_empty_tree(blob,8192)){check(false,"creates the malformed DT");goto out;}
-	root=fdt_path_offset(tree,"/");
+	root=of_path_offset(tree,"/");
 	fdt_setprop_u32(tree,root,"#address-cells",2);
 	fdt_setprop_u32(tree,root,"#size-cells",2);
 	node=fdt_add_subnode(tree,root,"pcie@0");

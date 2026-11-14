@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #define TAG "qcom-pas-votes-test"
 #include<kernel/soc/interconnect.h>
+#include<kernel/core/of.h>
 #include<kernel/tests/selftest.h>
 #include"../../drivers/remoteproc/qcom-q6v5-pas/qcom-q6v5-pas.h"
 
@@ -84,8 +85,8 @@ static int fixture_init(struct vote_fixture*f){
 	if(n<0)return -n;
 	if((r=fdt_setprop(f->tree,n,"power-domains",domains,sizeof(domains)))||
 		(r=fdt_setprop(f->tree,n,"interconnects",paths,sizeof(paths))))return -r;
-	f->consumer.of=(of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/consumer")};
-	f->supplier.of=(of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/supplier")};
+	f->consumer.of=(of_node){.fdt=&f->tree,.node=of_path_offset(f->tree,"/consumer")};
+	f->supplier.of=(of_node){.fdt=&f->tree,.node=of_path_offset(f->tree,"/supplier")};
 	f->supplier.status=DEVICE_STARTED;
 	for(unsigned i=0;i<2;i++){
 		f->domains[i]=(power_domain){.id=i,.name=i?"mx":"cx",.ops=&power_ops,.private=f};

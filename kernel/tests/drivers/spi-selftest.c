@@ -230,9 +230,9 @@ static int spi_selftest(void){
 	check(!fdt_create_empty_tree(bus_tree=(fdt)bus_dt,sizeof(bus_dt))&&
 		fdt_add_subnode(bus_tree,0,"aliases")>=0,"create a device tree with SPI aliases");
 	check(fdt_add_subnode(bus_tree,0,"spi@3")>=0,"add a childless SPI controller node");
-	check(fdt_setprop_string(bus_tree,fdt_path_offset(bus_tree,"/aliases"),
+	check(fdt_setprop_string(bus_tree,of_path_offset(bus_tree,"/aliases"),
 		"spi1","/soc/spi@1")==0&&fdt_setprop_string(bus_tree,
-		fdt_path_offset(bus_tree,"/aliases"),"spi2","/soc/spi@2")==0,
+		of_path_offset(bus_tree,"/aliases"),"spi2","/soc/spi@2")==0,
 		"add sparse SPI bus aliases");
 	memzero(&dynamic,sizeof(dynamic));
 	strlcpy(dynamic.name,"spi-dynamic",sizeof(dynamic.name));
@@ -240,11 +240,11 @@ static int spi_selftest(void){
 	dynamic.bits_per_word_mask=SPI_BPW_MASK(8);
 	dynamic.max_speed_hz=5000000;
 	dynamic.data=&enumerated;
-	int child=fdt_add_subnode(bus_tree,fdt_path_offset(bus_tree,"/spi@3"),"sensor@0");
+	int child=fdt_add_subnode(bus_tree,of_path_offset(bus_tree,"/spi@3"),"sensor@0");
 	check(child>=0&&!fdt_setprop_u32(bus_tree,child,"reg",0)&&
 	      !fdt_setprop_string(bus_tree,child,"compatible","spi-test-default"),
 		"describe a child without a device-specific maximum clock");
-	bus_of=(of_node){.fdt=&bus_tree,.node=fdt_path_offset(bus_tree,"/spi@3")};
+	bus_of=(of_node){.fdt=&bus_tree,.node=of_path_offset(bus_tree,"/spi@3")};
 	dynamic.of_node=&bus_of;
 	check(spi_register_controller(&dynamic)==0&&dynamic.bus_num>=3,
 		"allocate a dynamic bus number above the highest SPI alias");

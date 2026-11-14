@@ -2,6 +2,7 @@
 #define TAG "qcom-rpmh-rsc-test"
 
 #include"../../drivers/soc/qcom/rpmh-rsc/rpmh-rsc.h"
+#include<kernel/core/of.h>
 #include<string.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/soc/qcom/icc-rpmh.h>
@@ -230,15 +231,15 @@ static void rsc_test_lazy(unsigned int *passed, unsigned int *failed)
 	}
 	fixture->owner = (device){.status = DEVICE_STARTED, .driver = fixture->driver};
 	fixture->owner.of = (of_node){.fdt = &fixture->tree,
-		.node = fdt_path_offset(fixture->tree, "/rsc")};
+		.node = of_path_offset(fixture->tree, "/rsc")};
 	fixture->owner.data = zalloc(fixture->driver->data_size);
 	fixture->voterdev = (device){.parent = &fixture->owner, .status = DEVICE_STARTED,
 		.driver = fixture->voter_driver};
 	fixture->voterdev.of = (of_node){.fdt = &fixture->tree,
-		.node = fdt_path_offset(fixture->tree, "/rsc/voter")};
+		.node = of_path_offset(fixture->tree, "/rsc/voter")};
 	fixture->voterdev.data = zalloc(fixture->voter_driver->data_size);
 	fixture->consumer.of = (of_node){.fdt = &fixture->tree,
-		.node = fdt_path_offset(fixture->tree, "/consumer")};
+		.node = of_path_offset(fixture->tree, "/consumer")};
 	if (!fixture->owner.data || !fixture->voterdev.data) {
 		check(false, "allocate on-demand RSC driver state");
 		goto done;
@@ -261,7 +262,7 @@ static void rsc_test_lazy(unsigned int *passed, unsigned int *failed)
 	if (r)
 		goto done;
 	fixture->provider = (clk_provider){.dev = &fixture->clockdev,
-		.of_fdt = fixture->tree, .of_node = fdt_path_offset(fixture->tree, "/clock"),
+		.of_fdt = fixture->tree, .of_node = of_path_offset(fixture->tree, "/clock"),
 		.of_node_valid = true, .clocks = &fixture->slot, .num_clocks = 1};
 	r = clk_provider_register(&fixture->provider);
 	check(!r, "publish the on-demand RSC interface clock");

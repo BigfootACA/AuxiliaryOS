@@ -9,6 +9,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <libfdt.h>
+#include <kernel/core/of.h>
 #include <linux/gpio.h>
 #include <kernel/core/driver.h>
 #include <kernel/core/log.h>
@@ -213,9 +214,9 @@ static int publication_tree(struct publication_test *test)
 		if (hog < 0 || fdt_setprop(test->tree, hog, "gpio-hog", NULL, 0))
 			return EIO;
 	}
-	provider = fdt_path_offset(test->tree, "/provider");
+	provider = of_path_offset(test->tree, "/provider");
 	test->consumer.of = (of_node) {
-		.fdt = &test->tree, .node = fdt_path_offset(test->tree, "/consumer"),
+		.fdt = &test->tree, .node = of_path_offset(test->tree, "/consumer"),
 	};
 	if (test->mode == PUBLISH_IN_PROBE || test->mode == PUBLISH_HOG_ALIAS) {
 		test->chip.of_node_valid = true;

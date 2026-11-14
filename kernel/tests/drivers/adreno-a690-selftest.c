@@ -4,6 +4,7 @@
 #include<kernel/fs/filesystem.h>
 #include<kernel/tests/selftest.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 
 typedef struct model{
 	adreno_exec exec;
@@ -218,8 +219,8 @@ static void bindings(void){
 		!adreno_dt_gmu_check(&binding.gmu),"associate mainline GPU with separate RSC and AOP PDC");
 	S("compatible","qcom,kgsl-3d0");C("qcom,chipid",0x06090000U);
 	F(fdt_delprop(tree,node,"qcom,gmu"));
-	F(node=fdt_path_offset(tree,"/gmu@3d6a000"));S("compatible","qcom,gmu");
-	gpu.node=fdt_path_offset(tree,"/gpu@3d00000");
+	F(node=of_path_offset(tree,"/gmu@3d6a000"));S("compatible","qcom,gmu");
+	gpu.node=of_path_offset(tree,"/gpu@3d00000");
 	check(!adreno_dt_parse(&gpu,&binding)&&binding.downstream&&
 		binding.rscc.address==0x3de0000U&&!binding.pdc_seq.size,
 		"parse KGSL chip identity with catalog-selected block resource layout");
@@ -249,7 +250,7 @@ static int external(void){
 	adreno_dt_level gx[15],cx[3];
 	unsigned ng,nc;
 	if(size<sizeof(struct fdt_header)||fdt_check_header(tree)||fdt_totalsize(tree)>size){error=EINVAL;goto out;}
-	of_node gpu={.fdt=&tree,.node=fdt_node_offset_by_compatible(tree,-1,"qcom,adreno-690.0")};
+	of_node gpu={.fdt=&tree,.node=of_node_offset_by_compatible(tree,-1,"qcom,adreno-690.0")};
 	if(gpu.node<0){error=ENODEV;goto out;}
 	if((error=adreno_dt_parse(&gpu,&binding))||
 		(error=adreno_dt_gmu_check(&binding.gmu))||

@@ -3,6 +3,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/boot.h>
@@ -58,10 +59,10 @@ static void remove_fixture(device*dev,bool registered){
 
 static void test_selection(fdt tree){
 	int node=-1;
-	int chosen=fdt_path_offset(tree,"/chosen");
-	int primary=fdt_path_offset(tree,"/serial-primary");
-	int auxiliary=fdt_path_offset(tree,"/serial-auxiliary");
-	int ramoops=fdt_path_offset(tree,"/reserved-memory/ramoops@3000");
+	int chosen=of_path_offset(tree,"/chosen");
+	int primary=of_path_offset(tree,"/serial-primary");
+	int auxiliary=of_path_offset(tree,"/serial-auxiliary");
+	int ramoops=of_path_offset(tree,"/reserved-memory/ramoops@3000");
 	check(!boot_serial_find_console(tree,NULL,NULL,&node)&&node==primary,
 		"stdout-path resolves an alias and its serial options");
 	check(!boot_serial_find_console(tree,"/soc/qcom_ramoops",NULL,&node)&&node==ramoops,
@@ -71,20 +72,20 @@ static void test_selection(fdt tree){
 	if(fdt_delprop(tree,chosen,"stdout-path")){
 		check(false,"remove stdout-path for fallback tests");return;
 	}
-	auxiliary=fdt_path_offset(tree,"/serial-auxiliary");
-	primary=fdt_path_offset(tree,"/serial-primary");
+	auxiliary=of_path_offset(tree,"/serial-auxiliary");
+	primary=of_path_offset(tree,"/serial-primary");
 	check(!boot_serial_find_console(tree,NULL,"msm_serial_dm,mmio32,0x2000",&node)&&node==auxiliary,
 		"an address-selected early console works without stdout-path");
 	check(!boot_serial_find_console(tree,NULL,NULL,&node)&&node==primary,
 		"serial0 remains the fallback when no earlycon address is specified");
-	check(!fdt_setprop_string(tree,fdt_path_offset(tree,"/chosen"),"stdout-path","serial-test:115200n8"),
+	check(!fdt_setprop_string(tree,of_path_offset(tree,"/chosen"),"stdout-path","serial-test:115200n8"),
 		"restore stdout-path for device-probe tests");
 	fdt other=malloc(4096);
 	if(!other){check(false,"allocate a second console tree");return;}
 	memcpy(other,tree,4096);
 	source_tree=tree;
 	check(!boot_serial_find_console(tree,"serial-test",NULL,&node)&&
-		node==fdt_path_offset(tree,"/serial-primary"),
+		node==of_path_offset(tree,"/serial-primary"),
 		"an explicit boot source selects its own console");
 	check(boot_serial_find_console(other,"serial-test",NULL,&node)==ENOENT,
 		"a boot source suppresses a matching console in another tree");
@@ -188,15 +189,15 @@ static int serial_console_selftest(void){
 	}
 	for(unsigned index=0;index<2;index++){
 		fdt32_t reg[]={cpu_to_fdt32(index?0x2000:0x1000),cpu_to_fdt32(0x100)};
-		node=fdt_path_offset(tree,index?"/serial-auxiliary":"/serial-primary");
+		node=of_path_offset(tree,index?"/serial-auxiliary":"/serial-primary");
 		if(fdt_setprop(tree,node,"reg",reg,sizeof(reg))){
 			check(false,"give fallback UARTs register addresses");goto done;
 		}
 	}
 	test_selection(tree);
 	auxiliary.tty=(serial_tty){.name_prefix="ttyConsoleTest",.major=240,.count=1};
-	nodes[0]=fdt_path_offset(tree,"/serial-primary");
-	nodes[1]=fdt_path_offset(tree,"/serial-auxiliary");
+	nodes[0]=of_path_offset(tree,"/serial-primary");
+	nodes[1]=of_path_offset(tree,"/serial-auxiliary");
 	for(unsigned index=0;index<2;index++){
 		of_node node={.fdt=&tree,.node=nodes[index]};
 		ports[index]=device_create_by_driver(index?&auxiliary.driver:&console_model.driver);

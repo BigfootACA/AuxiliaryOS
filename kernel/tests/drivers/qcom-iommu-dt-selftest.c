@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include"../../drivers/soc/iommu/arm-smmu/arm-smmu.h"
+#include<kernel/core/of.h>
 #include"../../drivers/soc/iommu/iommu-core.h"
 #include<kernel/tests/selftest.h>
 
@@ -54,7 +55,7 @@ static int fixture_profile(
 	const driver*drv;
 	int node,r;
 	if((r=fixture_tree(fixture,&tree))!=0)return r;
-	if((node=fdt_path_offset(tree,path))<0){
+	if((node=of_path_offset(tree,path))<0){
 		log_error("IOMMU fixture node missing: %s (%d)",path,node);
 		return ENOENT;
 	}
@@ -79,7 +80,7 @@ static int fixture_not_v2(
 	const driver*drv;
 	int node,r;
 	if((r=fixture_tree(fixture,&tree))!=0)return r;
-	if((node=fdt_path_offset(tree,path))<0){
+	if((node=of_path_offset(tree,path))<0){
 		log_error("IOMMU fixture node missing: %s (%d)",path,node);
 		return ENOENT;
 	}
@@ -96,7 +97,7 @@ static int fixture_stream(
 	of_phandle_args args={0};
 	int node,r;
 	if((r=fixture_tree(fixture,&tree))!=0)return r;
-	if((node=fdt_path_offset(tree,path))<0){
+	if((node=of_path_offset(tree,path))<0){
 		log_error("IOMMU stream fixture node missing: %s (%d)",path,node);
 		return ENOENT;
 	}
@@ -124,8 +125,8 @@ static int fixture_pci_map(
 	iommu_fwspec spec;
 	int node,expected_node,provider_node,r;
 	if((r=fixture_tree(fixture,&tree))!=0)return r;
-	if((node=fdt_path_offset(tree,path))<0||
-		(expected_node=fdt_path_offset(tree,provider_path))<0)return ENOENT;
+	if((node=of_path_offset(tree,path))<0||
+		(expected_node=of_path_offset(tree,provider_path))<0)return ENOENT;
 	r=iommu_parse_pci_map(tree,node,requester_id,&provider_node,&spec);
 	if(r||provider_node!=expected_node||spec.args_count!=count){
 		log_error("IOMMU PCI map %s RID %#x: error=%d cells=%u expected=%u",
@@ -144,7 +145,7 @@ static int fixture_bad_pci_map(
 	iommu_fwspec spec;
 	int node,provider_node,r;
 	if((r=fixture_tree(fixture,&tree))!=0)return r;
-	if((node=fdt_path_offset(tree,path))<0)return ENOENT;
+	if((node=of_path_offset(tree,path))<0)return ENOENT;
 	r=iommu_parse_pci_map(tree,node,requester_id,&provider_node,&spec);
 	return r?0:EINVAL;
 }
@@ -156,7 +157,7 @@ static int fixture_compatibles(
 	fdt tree;
 	int node,n,r;
 	if((r=fixture_tree(fixture,&tree))!=0)return r;
-	if((node=fdt_path_offset(tree,path))<0)return ENOENT;
+	if((node=of_path_offset(tree,path))<0)return ENOENT;
 	if((n=fdt_stringlist_count(tree,node,"compatible"))!=(int)count){
 		log_error("IOMMU compatible count %s: %d",path,n);
 		return EINVAL;
@@ -181,7 +182,7 @@ static int fixture_status(
 	const char*status;
 	int node,length,r;
 	if((r=fixture_tree(fixture,&tree))!=0)return r;
-	if((node=fdt_path_offset(tree,path))<0)return ENOENT;
+	if((node=of_path_offset(tree,path))<0)return ENOENT;
 	status=fdt_getprop(tree,node,"status",&length);
 	if(!status||length!=(int)strlen(expected)+1||strcmp(status,expected)){
 		log_error("IOMMU fixture status mismatch: %s",path);

@@ -5,6 +5,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <libfdt.h>
+#include <kernel/core/of.h>
 #include <kernel/mm/memory.h>
 #include <kernel/mm/cache.h>
 #include <kernel/mm/mmio.h>
@@ -607,13 +608,13 @@ static int tc_stack_tree(struct tc_stack_test *test)
 		    fdt_setprop_string(test->tree, node, "status", "disabled"))
 			return EIO;
 	}
-	test->host_node = fdt_path_offset(test->tree, "/host");
-	test->provider_node = fdt_path_offset(test->tree, "/provider");
-	test->function_node[0] = fdt_path_offset(test->tree, "/host/ethernet@0");
-	test->function_node[1] = fdt_path_offset(test->tree, "/host/ethernet@0,1");
-	test->gpio_node = fdt_node_offset_by_phandle(test->tree, 0x7f001001);
+	test->host_node = of_path_offset(test->tree, "/host");
+	test->provider_node = of_path_offset(test->tree, "/provider");
+	test->function_node[0] = of_path_offset(test->tree, "/host/ethernet@0");
+	test->function_node[1] = of_path_offset(test->tree, "/host/ethernet@0,1");
+	test->gpio_node = of_node_offset_by_phandle(test->tree, 0x7f001001);
 	test->consumer.of = (of_node) {
-		.fdt = &test->tree, .node = fdt_path_offset(test->tree, "/consumer"),
+		.fdt = &test->tree, .node = of_path_offset(test->tree, "/consumer"),
 	};
 	return test->host_node < 0 || test->provider_node < 0 ||
 		(test->mode != TC_STACK_MSIGEN_ANONYMOUS &&

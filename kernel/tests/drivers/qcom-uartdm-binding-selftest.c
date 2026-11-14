@@ -4,6 +4,7 @@
 #include<libfdt.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
 #include<kernel/core/log.h>
 #include<kernel/tests/selftest.h>
 #include"../../drivers/serial/msm-uartdm-private.h"
@@ -20,7 +21,7 @@ static bool check(bool success,const char*description){
 
 static bool add_serial(fdt tree,const char*name,const char*const*compatible,
 	unsigned count){
-	int parent=fdt_path_offset(tree,"/soc"),node;
+	int parent=of_path_offset(tree,"/soc"),node;
 	char buffer[128];
 	size_t used=0;
 	if(parent<0||(node=fdt_add_subnode(tree,parent,name))<0)return false;
@@ -34,13 +35,13 @@ static bool add_serial(fdt tree,const char*name,const char*const*compatible,
 }
 
 static const driver*resolve(fdt tree,const char*name){
-	int node=fdt_path_offset(tree,name);
+	int node=of_path_offset(tree,name);
 	of_match*match=NULL;
 	return node<0?NULL:driver_find_by_node(tree,node,&match);
 }
 
 static const of_match*resolve_match(fdt tree,const char*name){
-	int node=fdt_path_offset(tree,name);
+	int node=of_path_offset(tree,name);
 	of_match*match=NULL;
 	if(node<0)return NULL;
 	(void)driver_find_by_node(tree,node,&match);

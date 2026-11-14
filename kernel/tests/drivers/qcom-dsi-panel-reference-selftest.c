@@ -3,6 +3,7 @@
 #include "../../drivers/interaction/display/qcom/qcom-dsi/qcom-dsi-host.h"
 #include <kernel/tests/selftest.h>
 #include <libfdt.h>
+#include <kernel/core/of.h>
 
 #define DISPLAY_PATH "/soc/qcom,dsi-display-primary"
 #define CONTROLLER_PHANDLE 1U
@@ -76,7 +77,7 @@ static int add_panel(fdt tree, int parent, const char *name, uint32_t phandle)
 static int set_reference(fdt tree, const char *property, int length, uint32_t phandle)
 {
 	fdt32_t data[] = { cpu_to_fdt32(phandle), cpu_to_fdt32(phandle) };
-	int display = fdt_path_offset(tree, DISPLAY_PATH);
+	int display = of_path_offset(tree, DISPLAY_PATH);
 
 	if (length < 0)
 		return 0;
@@ -117,7 +118,7 @@ static int build_fixture(struct reference_fixture *f, const struct reference_cas
 		return EIO;
 	f->dev.of = (of_node) {
 		.fdt = &f->tree,
-		.node = fdt_node_offset_by_phandle(tree, CONTROLLER_PHANDLE),
+		.node = of_node_offset_by_phandle(tree, CONTROLLER_PHANDLE),
 	};
 	f->host = (qcom_dsi) { .dev = &f->dev };
 	return 0;
@@ -261,30 +262,30 @@ static int reference_selftest(void)
 	r = build_explicit_fixture(f);
 	if (r)
 		goto out;
-	panel = fdt_node_offset_by_phandle(f->tree, EXPLICIT_PANEL_PHANDLE);
+	panel = of_node_offset_by_phandle(f->tree, EXPLICIT_PANEL_PHANDLE);
 	if (panel < 0 || fdt_setprop_string(f->tree, panel, "status", "disabled")) {
 		r = EIO;
 		goto out;
 	}
-	f->dev.of.node = fdt_path_offset(f->tree, "/soc/dsi-controller");
+	f->dev.of.node = of_path_offset(f->tree, "/soc/dsi-controller");
 	r = dsi_downstream_resolve(&f->host);
 	check(r == ENODEV, "reject a disabled panel behind a DT reference");
 	r = build_explicit_fixture(f);
 	if (r)
 		goto out;
-	panel = fdt_node_offset_by_phandle(f->tree, EXPLICIT_PANEL_PHANDLE);
+	panel = of_node_offset_by_phandle(f->tree, EXPLICIT_PANEL_PHANDLE);
 	if (panel < 0 || fdt_setprop_u32(f->tree, panel, "qcom,mdss-dsi-lane-0-state", 0)) {
 		r = EIO;
 		goto out;
 	}
-	f->dev.of.node = fdt_path_offset(f->tree, "/soc/dsi-controller");
+	f->dev.of.node = of_path_offset(f->tree, "/soc/dsi-controller");
 	r = dsi_downstream_resolve(&f->host);
 	check(r == EINVAL, "reject a valued lane state behind a DT reference");
 	r = build_explicit_fixture(f);
 	if (r)
 		goto out;
-	panel = fdt_node_offset_by_phandle(f->tree, EXPLICIT_PANEL_PHANDLE);
-	timing = fdt_subnode_offset(f->tree, panel, "qcom,mdss-dsi-display-timings");
+	panel = of_node_offset_by_phandle(f->tree, EXPLICIT_PANEL_PHANDLE);
+	timing = of_subnode_offset(f->tree, panel, "qcom,mdss-dsi-display-timings");
 	timing = timing < 0 ? timing : fdt_first_subnode(f->tree, timing);
 	if (timing < 0 ||
 	    fdt_setprop_string(f->tree, timing, "qcom,compression-mode", "dsc") ||
@@ -292,7 +293,7 @@ static int reference_selftest(void)
 		r = EIO;
 		goto out;
 	}
-	f->dev.of.node = fdt_path_offset(f->tree, "/soc/dsi-controller");
+	f->dev.of.node = of_path_offset(f->tree, "/soc/dsi-controller");
 	r = dsi_downstream_resolve(&f->host);
 	check(r == ENOTSUP, "reject a truncated DSC version behind a DT reference");
 	r = independent_panels(f);

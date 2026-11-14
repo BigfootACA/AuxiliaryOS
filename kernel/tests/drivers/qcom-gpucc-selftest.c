@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"../../drivers/soc/clock/qcom/qcom-gcc/core/qcom-gcc-private.h"
+#include<kernel/core/of.h>
 #include<kernel/tests/selftest.h>
 
 struct supply_state{
@@ -234,7 +235,7 @@ static __attribute__((noinline)) int optional_domain_supply_test(void){
 		fdt_setprop_u32(tree,node,"phandle",1U)||
 		fdt_setprop_u32(tree,0,"gpucc-optional-supply",1U))goto out;
 	if(drv->probe(&dev)!=EPROBE_DEFER||data.banks||data.domain_provider.registered)goto out;
-	provider.of.fdt=&tree,provider.of.node=fdt_path_offset(tree,"/regulator");
+	provider.of.fdt=&tree,provider.of.node=of_path_offset(tree,"/regulator");
 	regulator_config config={.dev=&provider};
 	rdev=regulator_register(&rail,&config);
 	if(!rdev)goto out;

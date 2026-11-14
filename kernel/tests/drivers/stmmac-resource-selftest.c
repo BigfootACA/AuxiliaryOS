@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #define TAG "stmmac-resource-test"
 #include<kernel/tests/selftest.h>
+#include<kernel/core/of.h>
 #include "stmmac-resource-selftest.h"
 
 struct stmmac_test_data {
@@ -394,7 +395,7 @@ static struct stmmac_resources stmmac_test_resources(struct stmmac_test *test)
 		.dma_dev = test->dma_dev,
 		.dma_mask = test->mode == 14 ? UINT32_MAX : TEST_MASK,
 		.firmware = { .fdt = &test->tree,
-			      .node = fdt_path_offset(test->tree, "/mac") },
+			      .node = of_path_offset(test->tree, "/mac") },
 		.irq_count = 3,
 		.mac_address = mac,
 		.encode_dma = stmmac_test_encode,
@@ -476,8 +477,8 @@ static int stmmac_test_prepare(struct stmmac_test *test)
 	    fdt_setprop(test->tree, fixed, "full-duplex", NULL, 0))
 		return EIO;
 	if (test->mode == 6) {
-		provider = fdt_path_offset(test->tree, "/provider");
-		mac = fdt_path_offset(test->tree, "/mac");
+		provider = of_path_offset(test->tree, "/provider");
+		mac = of_path_offset(test->tree, "/mac");
 		if (fdt_setprop(test->tree, provider, "interrupt-controller",
 				NULL, 0) ||
 		    fdt_setprop_u32(test->tree, provider, "#interrupt-cells",
@@ -488,12 +489,12 @@ static int stmmac_test_prepare(struct stmmac_test *test)
 			return EIO;
 	}
 	if (test->mode == 9 &&
-	    fdt_setprop_string(test->tree, fdt_path_offset(test->tree, "/mac"),
+	    fdt_setprop_string(test->tree, of_path_offset(test->tree, "/mac"),
 			       "status", "disabled"))
 		return EIO;
 	if (test->mode == 10 &&
 	    fdt_setprop_string(test->tree,
-			       fdt_path_offset(test->tree, "/mac/fixed-link"),
+			       of_path_offset(test->tree, "/mac/fixed-link"),
 			       "status", "disabled"))
 		return EIO;
 	test->provider_dev =
@@ -512,16 +513,16 @@ static int stmmac_test_prepare(struct stmmac_test *test)
 		 test->serial);
 	test->provider_dev->of = (of_node) {
 		.fdt = &test->tree,
-		.node = fdt_path_offset(test->tree, "/provider"),
+		.node = of_path_offset(test->tree, "/provider"),
 	};
 	test->dma_dev->of = (of_node) {
 		.fdt = &test->tree,
-		.node = fdt_path_offset(test->tree, "/dma"),
+		.node = of_path_offset(test->tree, "/dma"),
 	};
 	if (test->mode == 6) {
 		test->mac_dev->of = (of_node) {
 			.fdt = &test->tree,
-			.node = fdt_path_offset(test->tree, "/mac"),
+			.node = of_path_offset(test->tree, "/mac"),
 		};
 		test->mac_dev->res = zalloc(sizeof(device_mem));
 		if (!test->mac_dev->res)

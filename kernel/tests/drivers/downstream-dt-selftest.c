@@ -2,6 +2,7 @@
 
 #define TAG "downstream-dt-test"
 #include"../../drivers/interaction/display/qcom/qcom-dsi/qcom-dsi-host.h"
+#include<kernel/core/of.h>
 #include"../../drivers/interaction/display/backlight/qcom-wled/qcom-wled.h"
 #include<kernel/fs/filesystem.h>
 #include<kernel/tests/selftest.h>
@@ -42,7 +43,7 @@ static int downstream_dt_test(void){
 	if(done!=length||fdt_check_header(tree)||fdt_totalsize(tree)>length){r=EINVAL;goto out;}
 	for(int node=fdt_next_node(tree,-1,&depth);node>=0;node=fdt_next_node(tree,node,&depth)){
 		bool enabled=true;
-		for(int at=node;at>=0;at=fdt_parent_offset(tree,at))if(!fdt_is_enabled(tree,at))enabled=false;
+		for(int at=node;at>=0;at=of_parent_offset(tree,at))if(!fdt_is_enabled(tree,at))enabled=false;
 		if(!enabled)continue;
 		for(unsigned i=0;i<ARRAY_SIZE(required);i++){
 			if(fdt_node_check_compatible(tree,node,required[i]))continue;

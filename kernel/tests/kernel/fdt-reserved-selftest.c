@@ -190,7 +190,7 @@ static int many_allocations(void){
 	int parent,node,r=EIO;
 	if(!tree)return ENOMEM;
 	if((node=reserved_tree(tree,2,16384))<0)goto out;
-	parent=fdt_parent_offset(tree,node);
+	parent=of_parent_offset(tree,node);
 	for(unsigned i=0;i<64;i++){
 		snprintf(name,sizeof(name),"region-%u",i);
 		if((node=fdt_add_subnode(tree,parent,name))<0||
@@ -199,13 +199,13 @@ static int many_allocations(void){
 	}
 	for(unsigned i=0;i<64;i++){
 		snprintf(name,sizeof(name),"region-%u",i);
-		node=fdt_subnode_offset(tree,parent,name);
+		node=of_subnode_offset(tree,parent,name);
 		check(fdt_set_reserved_alloc(tree,node,0x80000000+i*0x2000,0x1000),
 			"retain every placement beyond the early eight-entry limit");
 	}
 	for(unsigned i=0;i<64;i++){
 		snprintf(name,sizeof(name),"region-%u",i);
-		node=fdt_subnode_offset(tree,parent,name);
+		node=of_subnode_offset(tree,parent,name);
 		check(!fdt_get_reserved_reg(tree,node,0,&base,&size)&&
 		      base==0x80000000+i*0x2000&&size==0x1000,
 			"resolve each independently retained dynamic reservation");
@@ -369,7 +369,7 @@ static void boot_reservations(void){
 #endif
 	memory_map dynamic[8]={0};
 	size_t dynamic_count=0;
-	int parent=fdt_path_offset(fdt_address,"/reserved-memory"),node;
+	int parent=of_path_offset(fdt_address,"/reserved-memory"),node;
 	if(parent<0){check(false,"find boot reservation fixture");return;}
 	fdt_for_each_subnode(node,fdt_address,parent){
 		memory_map expected,actual;

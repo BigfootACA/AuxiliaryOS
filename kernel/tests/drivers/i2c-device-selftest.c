@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <libfdt.h>
+#include <kernel/core/of.h>
 #include <kernel/core/driver.h>
 #include <kernel/connections/i2c.h>
 #include <kernel/task/sync.h>
@@ -202,7 +203,7 @@ static int create_device(struct client_fixture *fixture, const driver *drv,
 	device *dev;
 	int parent_node, r;
 
-	node.node = fdt_path_offset(fixture->tree, path);
+	node.node = of_path_offset(fixture->tree, path);
 	if (node.node < 0)
 		return EINVAL;
 	dev = device_create_by_driver(drv);
@@ -212,7 +213,7 @@ static int create_device(struct client_fixture *fixture, const driver *drv,
 	data = dev->data;
 	data->fixture = fixture;
 	strlcpy(dev->id, drv->id, sizeof(dev->id));
-	parent_node = fdt_parent_offset(fixture->tree, node.node);
+	parent_node = of_parent_offset(fixture->tree, node.node);
 	r = device_fill_of_node_with_parent(dev, &node, parent_node);
 	if (r)
 		return r;
@@ -314,7 +315,7 @@ int i2c_device_selftest(void)
 		   fixture->client->of_node.node == fixture->child->of.node &&
 		   of_node_get_fdt(&fixture->client->of_node) == fixture->tree &&
 		   fixture->client->addr == 0x43 && fixture->child->data == child &&
-		   fdt_parent_offset(fixture->tree, fixture->child->of.node) ==
+		   of_parent_offset(fixture->tree, fixture->child->of.node) ==
 			fixture->bus->of.node,
 		   "a directed generic retry owns the exact OF client"))
 		goto cleanup;

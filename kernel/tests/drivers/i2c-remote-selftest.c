@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <libfdt.h>
+#include <kernel/core/of.h>
 #include <kernel/core/driver.h>
 #include <kernel/core/log.h>
 #include <kernel/connections/i2c.h>
@@ -189,7 +190,7 @@ static int remote_create(struct remote_test *test, const driver *drv, const char
 	dev->data = test;
 	snprintf(dev->id, sizeof(dev->id), "%s-%u", drv->id, test == &remote_tests[0] ? 0 :
 		 test == &remote_tests[1] ? 1 : 2);
-	dev->of = (of_node) {.fdt = &test->tree, .node = fdt_path_offset(test->tree, path)};
+	dev->of = (of_node) {.fdt = &test->tree, .node = of_path_offset(test->tree, path)};
 	return device_register(drv_system, dev);
 }
 

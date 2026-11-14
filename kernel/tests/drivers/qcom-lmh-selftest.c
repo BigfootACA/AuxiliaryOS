@@ -4,6 +4,7 @@
 #include<kernel/core/driver.h>
 #include<kernel/power/regulator.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 #include<stdlib.h>
 #include<string.h>
 
@@ -57,14 +58,14 @@ static int lmh_selftest(void){
 	   fdt_setprop(tree,node,"isens-vref-1p8-settings",settings0,sizeof(settings0))||
 	   fdt_setprop(tree,node,"isens-vref-0p8-settings",settings1,sizeof(settings1)))return EIO;
 	for(unsigned i=0;i<2;i++){
-		node=fdt_path_offset(tree,i?"/rail1":"/rail0");
+		node=of_path_offset(tree,i?"/rail1":"/rail0");
 		if(fdt_setprop_u32(tree,node,"phandle",i+1))return EIO;
 	}
-	dev.of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/limits")};
+	dev.of=(of_node){.fdt=&tree,.node=of_path_offset(tree,"/limits")};
 	if(!(dev.data=zalloc(drv->data_size)))return ENOMEM;
 	for(unsigned i=0;i<2;i++){
 		regulator_config config={.dev=&dev,.driver_data=&rails[i]};
-		nodes[i]=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,i?"/rail1":"/rail0")};
+		nodes[i]=(of_node){.fdt=&tree,.node=of_path_offset(tree,i?"/rail1":"/rail0")};
 		config.of_node=&nodes[i];
 		config.constraints.min_uV=config.constraints.max_uV=desc[i].fixed_uV;
 		if(!(providers[i]=regulator_register(&desc[i],&config)))goto out;

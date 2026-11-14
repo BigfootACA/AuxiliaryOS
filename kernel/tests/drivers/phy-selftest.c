@@ -112,27 +112,27 @@ static int prepare_fixture(struct phy_fixture *fixture)
 	    fdt_add_subnode(fixture->tree, 0, "consumer") < 0 ||
 	    fdt_add_subnode(fixture->tree, 0, "other") < 0)
 		return EIO;
-	node = fdt_path_offset(fixture->tree, "/provider");
+	node = of_path_offset(fixture->tree, "/provider");
 	if (fdt_setprop_u32(fixture->tree, node, "phandle", 1) ||
 	    fdt_setprop_u32(fixture->tree, node, "#phy-cells", 0))
 		return EIO;
-	node = fdt_path_offset(fixture->tree, "/consumer");
+	node = of_path_offset(fixture->tree, "/consumer");
 	if (fdt_setprop_u32(fixture->tree, node, "phys", 1))
 		return EIO;
-	node = fdt_path_offset(fixture->tree, "/other");
+	node = of_path_offset(fixture->tree, "/other");
 	if (fdt_setprop_u32(fixture->tree, node, "phys", 1))
 		return EIO;
 	fixture->owner.of = (of_node) {
 		.fdt = &fixture->tree,
-		.node = fdt_path_offset(fixture->tree, "/provider"),
+		.node = of_path_offset(fixture->tree, "/provider"),
 	};
 	fixture->consumer.of = (of_node) {
 		.fdt = &fixture->tree,
-		.node = fdt_path_offset(fixture->tree, "/consumer"),
+		.node = of_path_offset(fixture->tree, "/consumer"),
 	};
 	fixture->other.of = (of_node) {
 		.fdt = &fixture->tree,
-		.node = fdt_path_offset(fixture->tree, "/other"),
+		.node = of_path_offset(fixture->tree, "/other"),
 	};
 	fixture->owner.status = DEVICE_PROBING;
 	fixture->consumer.status = DEVICE_PROBING;

@@ -8,6 +8,7 @@
 #include<kernel/soc/mailbox.h>
 #include<kernel/tests/selftest.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 #include<stdlib.h>
 #include<string.h>
 
@@ -176,7 +177,7 @@ static int cpucp_selftest(void){
 	passed=failed=0;
 	for(unsigned i=0;i<ARRAY_SIZE(compatibles);i++){
 		if(!check(!make_tree(storage,sizeof(storage),compatibles[i],i==1),"build CPUCP resource fixture"))break;
-		check(!run_node(storage,fdt_path_offset(storage,"/cpucp")),"exercise CPUCP binding");
+		check(!run_node(storage,of_path_offset(storage,"/cpucp")),"exercise CPUCP binding");
 	}
 	if(test_dtb[0]){
 		file*handle=NULL;
@@ -191,7 +192,7 @@ static int cpucp_selftest(void){
 		if(handle)file_close(handle);
 		if(check(!r,"load runtime FDT fixture")){
 			unsigned nodes=0;
-			while((node=fdt_node_offset_by_compatible(tree,node,"qcom,cpucp-v2"))>=0){
+			while((node=of_node_offset_by_compatible(tree,node,"qcom,cpucp-v2"))>=0){
 				if(!fdt_is_enabled(tree,node))continue;
 				nodes++;
 				check(!run_node(tree,node),"exercise unmodified runtime CPUCP node");

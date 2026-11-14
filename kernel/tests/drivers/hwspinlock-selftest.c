@@ -130,7 +130,7 @@ static int hwspinlock_selftest(void){
 		failed++;
 		goto out;
 	}
-	root=fdt_path_offset(tree,"/");
+	root=of_path_offset(tree,"/");
 	provider_node=fdt_add_subnode(tree,root,"hwlock@1000");
 	if(provider_node<0||fdt_setprop_u32(tree,provider_node,"phandle",1)<0||
 		fdt_setprop_u32(tree,provider_node,"#hwlock-cells",1)<0){failed++;goto out;}
@@ -141,8 +141,8 @@ static int hwspinlock_selftest(void){
 	){
 		failed++;goto out;
 	}
-	provider_node=fdt_path_offset(tree,"/hwlock@1000");
-	consumer_node=fdt_path_offset(tree,"/consumer");
+	provider_node=of_path_offset(tree,"/hwlock@1000");
+	consumer_node=of_path_offset(tree,"/consumer");
 	provider.of=(of_node){.fdt=&holder,.node=provider_node};
 	provider.status=DEVICE_STARTED;
 	consumer=device_create_by_driver(&consumer_driver);

@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <libfdt.h>
+#include <kernel/core/of.h>
 #include <kernel/core/log.h>
 #include <kernel/tests/selftest.h>
 #include "../../drivers/pci/pwrctrl/tc9563.h"
@@ -123,7 +124,7 @@ static int make_tree(fdt tree, size_t size, bool legacy, bool reordered)
 static int parse(fdt tree, bool legacy, struct tc9563_plan *plan)
 {
 	of_node node = {.fdt = &tree,
-		.node = fdt_path_offset(tree, legacy ? "/host" : "/host/root/switch")};
+		.node = of_path_offset(tree, legacy ? "/host" : "/host/root/switch")};
 
 	return tc9563_parse(&node, plan);
 }
@@ -166,9 +167,9 @@ int tc9563_config_selftest(void)
 	}
 	if (!check(!make_tree(tree, 8192, false, false), "rebuild mainline parser input"))
 		goto out;
-	node = fdt_path_offset(tree, "/host/root/switch/port-c/function-zero");
+	node = of_path_offset(tree, "/host/root/switch/port-c/function-zero");
 	check(!fdt_setprop_u32(tree, node, "aspm-l0s-entry-delay-ns", 512), "set shared tuning");
-	node = fdt_path_offset(tree, "/host/root/switch/port-c/function-one");
+	node = of_path_offset(tree, "/host/root/switch/port-c/function-one");
 	check(!fdt_setprop_u32(tree, node, "aspm-l0s-entry-delay-ns", 1024) &&
 	      parse(tree, false, plan) == EINVAL, "conflicting shared function parameters are rejected");
 	check(!fdt_setprop_u32(tree, node, "aspm-l0s-entry-delay-ns", 512) &&
@@ -176,50 +177,50 @@ int tc9563_config_selftest(void)
 	      "equal shared function parameters merge into one hardware domain");
 	if (!check(!make_tree(tree, 8192, false, false), "rebuild mainline parser input"))
 		goto out;
-	node = fdt_path_offset(tree, "/host/root/switch");
+	node = of_path_offset(tree, "/host/root/switch");
 	other = bridge(tree, node, "unknown-port", 4 << 3, 2, false);
 	check(other >= 0 && parse(tree, false, plan) == ENOTSUP, "unknown physical slot is unsupported");
 	if (!check(!make_tree(tree, 8192, false, false), "rebuild mainline parser input"))
 		goto out;
-	node = fdt_path_offset(tree, "/host/root/switch");
+	node = of_path_offset(tree, "/host/root/switch");
 	other = bridge(tree, node, "duplicate-port", 1 << 3, 99, false);
 	check(other >= 0 && parse(tree, false, plan) == EEXIST,
 	      "duplicate devfn stays duplicate despite encoded bus differences");
 	if (!check(!make_tree(tree, 8192, false, false), "rebuild mainline parser input"))
 		goto out;
-	node = fdt_path_offset(tree, "/host/root/switch/port-a");
+	node = of_path_offset(tree, "/host/root/switch/port-a");
 	check(!fdt_setprop_string(tree, node, "status", "disabled") &&
 	      !parse(tree, false, plan) && plan->cfg[TC9563_DSP1].disabled,
 	      "only an explicit supported physical port disable is recorded");
-	node = fdt_path_offset(tree, "/host/root/switch/port-b");
+	node = of_path_offset(tree, "/host/root/switch/port-b");
 	check(!fdt_del_node(tree, node) && !parse(tree, false, plan) &&
 	      !(plan->port_mask & (1U << TC9563_DSP2)) && !plan->cfg[TC9563_DSP2].disabled,
 	      "missing physical ports are not automatically shut down");
 	if (!check(!make_tree(tree, 8192, false, false), "rebuild mainline parser input"))
 		goto out;
-	node = fdt_path_offset(tree, "/host/root/switch/port-c");
+	node = of_path_offset(tree, "/host/root/switch/port-c");
 	check(!fdt_setprop_string(tree, node, "status", "disabled") &&
 	      parse(tree, false, plan) == ENOTSUP, "unsupported shared-port shutdown is rejected");
 	if (!check(!make_tree(tree, 8192, false, false), "rebuild mainline parser input"))
 		goto out;
-	node = fdt_path_offset(tree, "/host/root/switch");
+	node = of_path_offset(tree, "/host/root/switch");
 	check(!fdt_delprop(tree, node, "resx-gpios") && !parse(tree, false, plan) &&
 	      !plan->has_reset, "mainline RESX is optional without changing the binding");
 	check(!fdt_delprop(tree, node, "vddc-supply") &&
 	      parse(tree, false, plan) == ENOTSUP, "mainline missing supply is not an empty successful profile");
 	if (!check(!make_tree(tree, 8192, true, false), "rebuild legacy parser input"))
 		goto out;
-	node = fdt_path_offset(tree, "/host");
+	node = of_path_offset(tree, "/host");
 	check(!fdt_setprop_u32(tree, node, "cell-index", 42) &&
 	      parse(tree, true, plan) == ENODEV, "domain equality cannot replace the real host index");
 	if (!check(!make_tree(tree, 8192, true, false), "rebuild legacy parser input"))
 		goto out;
-	node = fdt_path_offset(tree, "/i2c/control@77");
+	node = of_path_offset(tree, "/i2c/control@77");
 	check(!fdt_setprop_u32(tree, node, "ep-reset-gpio-mask", 3) &&
 	      parse(tree, true, plan) == ENOTSUP, "unreviewed legacy register profile is rejected");
 	if (!check(!make_tree(tree, 8192, true, false), "rebuild legacy parser input"))
 		goto out;
-	node = fdt_path_offset(tree, "/i2c/control@77");
+	node = of_path_offset(tree, "/i2c/control@77");
 	check(!fdt_setprop_u32(tree, node, "vddc-supply", 2) &&
 	      parse(tree, true, plan) == ENOTSUP, "partial legacy supplies are not guessed");
 	tc9563_encode_write(bytes, 0x801210, 0x12345678);

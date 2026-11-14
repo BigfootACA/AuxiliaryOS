@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include"../../drivers/connections/pinctrl/qcom/qcom-spmi-mpp/qcom-spmi-mpp.h"
+#include<kernel/core/of.h>
 #undef TAG
 #define TAG "qcom-spmi-mpp-test"
 #include"qcom-pmic-fixture.h"
@@ -346,7 +347,7 @@ static int qcom_spmi_mpp_test(void){
 		qcom_pmic_fixture_register(fixture))goto out;
 	if(mpp_test_populate(fixture,&state,pads))goto out;
 	if((r=mpp_layout_test(tree,drv)))goto out;
-	controller=fdt_path_offset(tree,"/spmi@0");
+	controller=of_path_offset(tree,"/spmi@0");
 	if(controller<0)goto out;
 	fixture->controller.node.node=controller;
 	fixture->dev.of.node=controller;

@@ -15,6 +15,7 @@
 #include<kernel/core/cmdline.h>
 #include<kernel/core/sections.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 #include<platform.h>
 #include"../../../uefi/execution/retained-binding-private.h"
 #include<kernel/firmware/efi-variable.h>
@@ -413,8 +414,8 @@ static int kexec_physical_selftest(void){
 		else if(!strcmp(fault,"overlap"))runtime_fault_mode=9;
 	}
 	fdt tree=fdt_virt_address;
-	int uart=tree?fdt_node_offset_by_compatible(tree,-1,"arm,pl011"):-1;
-	int psci=tree?fdt_node_offset_by_compatible(tree,-1,"arm,psci-0.2"):-1;
+	int uart=tree?of_node_offset_by_compatible(tree,-1,"arm,pl011"):-1;
+	int psci=tree?of_node_offset_by_compatible(tree,-1,"arm,psci-0.2"):-1;
 	uint64_t uart_base=0,uart_size=0;
 	if(uart<0||psci<0||!fdt_get_reg(tree,uart,0,&uart_base,&uart_size)||uart_size<0x100)return ENOTSUP;
 	int length=0;

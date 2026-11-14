@@ -9,6 +9,7 @@
 #include<kernel/firmware/acpi.h>
 #include<kernel/mm/memory.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 #include<stdlib.h>
 #include<string.h>
 #include<errno.h>
@@ -158,13 +159,13 @@ static int boot_info_selftest(void){
 	valid=fixture_create(fixture);
 	invalid=valid+1024;
 	fdt_virt_address=hardware;
-	check(boot_info_dt_is_hardware(fdt_path_offset(hardware,"/")),"a populated tree is hardware");
+	check(boot_info_dt_is_hardware(of_path_offset(hardware,"/")),"a populated tree is hardware");
 	fdt_virt_address=stub;
-	check(!boot_info_dt_is_hardware(fdt_path_offset(stub,"/")),"a chosen-only tree is a stub");
+	check(!boot_info_dt_is_hardware(of_path_offset(stub,"/")),"a chosen-only tree is a stub");
 	fdt_virt_address=transport;
-	check(!boot_info_dt_is_hardware(fdt_path_offset(transport,"/")),"a transport-only tree is a stub");
+	check(!boot_info_dt_is_hardware(of_path_offset(transport,"/")),"a transport-only tree is a stub");
 	fdt_virt_address=xen;
-	check(!boot_info_dt_is_hardware(fdt_path_offset(xen,"/")),"a Xen hypervisor tree is a stub");
+	check(!boot_info_dt_is_hardware(of_path_offset(xen,"/")),"a Xen hypervisor tree is a stub");
 	select_cases(valid,invalid,hardware,stub,transport);
 done:
 	boot_info=saved_info;

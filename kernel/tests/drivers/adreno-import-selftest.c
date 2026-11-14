@@ -2,6 +2,7 @@
 #define TAG "adreno-import-test"
 #include"../../drivers/gpu/adreno/gfx2d.h"
 #include"../../drivers/gpu/adreno/platform.h"
+#include<kernel/core/of.h>
 #include"../../drivers/soc/iommu/iommu-core.h"
 #include"../../drivers/soc/iommu/arm-smmu-pgtable.h"
 #include<kernel/tests/selftest.h>
@@ -87,7 +88,7 @@ static int model_init(import_model*m){
 	if(!(m->provider_dev=device_create_by_driver(&import_driver)))return ENOMEM;
 	*(import_model**)m->provider_dev->data=m;
 	strlcpy(m->provider_dev->id,import_driver.id,sizeof(m->provider_dev->id));
-	m->provider_dev->of=(of_node){.fdt=&m->tree,.node=fdt_path_offset(m->tree,"/iommu")};
+	m->provider_dev->of=(of_node){.fdt=&m->tree,.node=of_path_offset(m->tree,"/iommu")};
 	if((error=device_register(drv_system,m->provider_dev)))return error;
 	if((error=driver_call_probe(m->provider_dev)))return error;
 	return iommu_attach_device(&m->consumer);

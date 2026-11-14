@@ -4,6 +4,7 @@
 #include<defines.h>
 #include<errno.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 #include<stdlib.h>
 #include<string.h>
 #include<kernel/core/driver.h>
@@ -69,25 +70,25 @@ static int gx_tree(gx_fixture*test,bool downstream){
 	if(fdt_create_empty_tree(test->tree,sizeof(test->tree_data)))return EIO;
 	if(fdt_add_subnode(test->tree,0,"parent")<0||fdt_add_subnode(test->tree,0,"gx")<0||
 		fdt_add_subnode(test->tree,0,"consumer")<0||fdt_add_subnode(test->tree,0,"supply")<0)return EIO;
-	node=fdt_path_offset(test->tree,"/parent");
+	node=of_path_offset(test->tree,"/parent");
 	if(fdt_setprop_u32(test->tree,node,"phandle",1U)||fdt_setprop_u32(test->tree,node,"#power-domain-cells",1U))return EIO;
-	node=fdt_path_offset(test->tree,"/supply");
+	node=of_path_offset(test->tree,"/supply");
 	if(fdt_setprop_u32(test->tree,node,"phandle",3U))return EIO;
 	for(unsigned index=0;index<3U;index++){
 		parents[index*2U]=cpu_to_fdt32(1U);
 		parents[index*2U+1U]=cpu_to_fdt32(index);
 	}
-	node=fdt_path_offset(test->tree,"/gx");
+	node=of_path_offset(test->tree,"/gx");
 	if(fdt_setprop_string(test->tree,node,"compatible",compatible)||
 		fdt_setprop_u32(test->tree,node,"phandle",2U)||
 		fdt_setprop_u32(test->tree,node,"#power-domain-cells",1U)||
 		fdt_setprop(test->tree,node,"power-domains",parents,downstream?8:24))return EIO;
 	if(downstream&&fdt_setprop_u32(test->tree,node,"vdd_gx-supply",3U))return EIO;
-	node=fdt_path_offset(test->tree,"/consumer");
+	node=of_path_offset(test->tree,"/consumer");
 	if(fdt_setprop(test->tree,node,"power-domains",consumer,sizeof(consumer)))return EIO;
-	test->parent.of=(of_node){.fdt=&test->tree,.node=fdt_path_offset(test->tree,"/parent")};
-	test->dev.of=(of_node){.fdt=&test->tree,.node=fdt_path_offset(test->tree,"/gx")};
-	test->consumer.of=(of_node){.fdt=&test->tree,.node=fdt_path_offset(test->tree,"/consumer")};
+	test->parent.of=(of_node){.fdt=&test->tree,.node=of_path_offset(test->tree,"/parent")};
+	test->dev.of=(of_node){.fdt=&test->tree,.node=of_path_offset(test->tree,"/gx")};
+	test->consumer.of=(of_node){.fdt=&test->tree,.node=of_path_offset(test->tree,"/consumer")};
 	return 0;
 }
 
@@ -116,7 +117,7 @@ static int gx_case(bool downstream){
 	require(drv->probe(&test->dev)==ERANGE,"reject GX resources smaller than the selected GDSCR");
 	test->mem.length=downstream?8U:sizeof(test->regs);
 	if(downstream){
-		of_node node={.fdt=&test->tree,.node=fdt_path_offset(test->tree,"/supply")};
+		of_node node={.fdt=&test->tree,.node=of_path_offset(test->tree,"/supply")};
 		regulator_config config={.dev=&test->parent,.of_node=&node,.driver_data=test};
 		test->supply=regulator_register(&gx_reg_desc,&config);
 		require(test->supply,"register a private downstream GX regulator");

@@ -151,8 +151,8 @@ static const reset_controller_ops hs_reset_ops={
 };
 
 static int hs_node_offsets(fdt tree,int*phy_node,int*provider_node){
-	*phy_node=fdt_path_offset(tree,"/usb@1000/ulpi/phy");
-	*provider_node=fdt_path_offset(tree,"/reset-controller");
+	*phy_node=of_path_offset(tree,"/usb@1000/ulpi/phy");
+	*provider_node=of_path_offset(tree,"/reset-controller");
 	if(*phy_node<0||*provider_node<0)return EIO;
 	return 0;
 }

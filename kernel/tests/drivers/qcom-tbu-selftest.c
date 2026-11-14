@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 
 #include"../../drivers/soc/iommu/arm-smmu/arm-smmu.h"
+#include<kernel/core/of.h>
 #include"../../drivers/soc/iommu/qcom-tbu.h"
 #include"../../drivers/soc/iommu/qcom-qtb500.h"
 #include<kernel/tests/selftest.h>
@@ -29,20 +30,20 @@ static int tbu_case(bool qtb,bool no_halt){
 	t->profile=(arm_smmu_profile){.version=ARM_SMMU_V2,.qcom=true,.mmu500=true};
 	if(fdt_create_empty_tree(t->tree,sizeof(t->tree_data)))goto out;
 	if(fdt_add_subnode(t->tree,0,"smmu")<0||
-		fdt_add_subnode(t->tree,fdt_path_offset(t->tree,"/smmu"),"tbu")<0)goto out;
-	parent=fdt_path_offset(t->tree,"/smmu");
+		fdt_add_subnode(t->tree,of_path_offset(t->tree,"/smmu"),"tbu")<0)goto out;
+	parent=of_path_offset(t->tree,"/smmu");
 	if(fdt_setprop_string(t->tree,parent,"compatible","qcom,smmu-500"))goto out;
-	node=fdt_path_offset(t->tree,"/smmu/tbu");
+	node=of_path_offset(t->tree,"/smmu/tbu");
 	if(qtb){
 		if(fdt_setprop(t->tree,node,"compatible",qtb_compat,sizeof(qtb_compat)))goto out;
 	}else if(fdt_setprop_string(t->tree,node,"compatible","qcom,qsmmuv500-tbu"))goto out;
-	node=fdt_path_offset(t->tree,"/smmu/tbu");
+	node=of_path_offset(t->tree,"/smmu/tbu");
 	fdt32_t range[]={cpu_to_fdt32(0x1400U),cpu_to_fdt32(0x400U)};
 	if(fdt_setprop(t->tree,node,"qcom,stream-id-range",range,sizeof(range)))goto out;
-	node=fdt_path_offset(t->tree,"/smmu/tbu");
+	node=of_path_offset(t->tree,"/smmu/tbu");
 	if(no_halt&&fdt_setprop(t->tree,node,"qcom,no-qtb-atos-halt",NULL,0))goto out;
-	t->parent.of=(of_node){.fdt=&t->tree,.node=fdt_path_offset(t->tree,"/smmu")};
-	t->dev.of=(of_node){.fdt=&t->tree,.node=fdt_path_offset(t->tree,"/smmu/tbu")};
+	t->parent.of=(of_node){.fdt=&t->tree,.node=of_path_offset(t->tree,"/smmu")};
+	t->dev.of=(of_node){.fdt=&t->tree,.node=of_path_offset(t->tree,"/smmu/tbu")};
 	t->parent.driver=&t->smmu_driver,t->parent.data=&t->hw,t->parent.status=DEVICE_STARTED;
 	strlcpy(t->parent.id,"tbu-parent-fixture",sizeof(t->parent.id));
 	strlcpy(t->dev.id,"tbu-fixture",sizeof(t->dev.id));
@@ -62,8 +63,8 @@ static int tbu_case(bool qtb,bool no_halt){
 	if(qtb){
 		if(drv->probe(&t->dev)!=EINVAL)goto out;
 		if(fdt_setprop_u32(t->tree,t->dev.of.node,"qcom,num-qtb-ports",2U))goto out;
-		t->parent.of.node=fdt_path_offset(t->tree,"/smmu");
-		t->dev.of.node=fdt_path_offset(t->tree,"/smmu/tbu");
+		t->parent.of.node=of_path_offset(t->tree,"/smmu");
+		t->dev.of.node=of_path_offset(t->tree,"/smmu/tbu");
 		t->memory.length=0xc20U;
 		if(drv->probe(&t->dev)!=ERANGE)goto out;
 		t->memory.length=sizeof(t->registers);

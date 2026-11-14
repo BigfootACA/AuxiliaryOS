@@ -4,6 +4,7 @@
 #include<errno.h>
 #include<string.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 #include<kernel/core/log.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/mm/mmio.h>
@@ -396,13 +397,13 @@ static int add_fixture(femto_test*test){
 	test->min_dev.of.node=test->min_node;
 	test->min_dev.res=&test->min_mem;
 	for(unsigned i=0;i<CLK_COUNT;i++)
-		test->clk_node[i]=fdt_path_offset(test->tree,clock_paths[i]);
+		test->clk_node[i]=of_path_offset(test->tree,clock_paths[i]);
 	for(unsigned i=0;i<SUP_COUNT;i++)
-		test->reg_of[i].node=fdt_path_offset(test->tree,supply_paths[i]);
-	test->reset_node=fdt_path_offset(test->tree,"/reset-controller@5000");
-	test->main_node=fdt_path_offset(test->tree,"/usb@88e3000");
-	test->vendor_node=fdt_path_offset(test->tree,"/usb@1613000");
-	test->min_node=fdt_path_offset(test->tree,"/usb@162b000");
+		test->reg_of[i].node=of_path_offset(test->tree,supply_paths[i]);
+	test->reset_node=of_path_offset(test->tree,"/reset-controller@5000");
+	test->main_node=of_path_offset(test->tree,"/usb@88e3000");
+	test->vendor_node=of_path_offset(test->tree,"/usb@1613000");
+	test->min_node=of_path_offset(test->tree,"/usb@162b000");
 	if(test->reset_node<0||test->main_node<0||
 	   test->vendor_node<0||test->min_node<0){
 		log_error("femto fixture: node refresh %d/%d/%d/%d",

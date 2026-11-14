@@ -9,6 +9,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <libfdt.h>
+#include <kernel/core/of.h>
 #include <linux/gpio.h>
 #include <kernel/core/driver.h>
 #include <kernel/core/log.h>
@@ -134,7 +135,7 @@ static int regmap_test_probe(device *dev)
 		.dev = dev, .map = test->map, .ngpio = 16, .ngpio_per_reg = 8,
 		.reg_stride = 4, .reg_dat_base = GPIO_REGMAP_ADDR(0),
 		.reg_set_base = 0x10, .reg_dir_out_base = 0x30, .drvdata = test,
-		.of_fdt = test->tree, .of_node = fdt_path_offset(test->tree, "/provider"),
+		.of_fdt = test->tree, .of_node = of_path_offset(test->tree, "/provider"),
 		.of_node_valid = true,
 	};
 	if (test->mode == REGMAP_CLEAR)
@@ -238,7 +239,7 @@ static int regmap_test_tree(struct regmap_test *test)
 	    fdt_setprop_u32(test->tree, node, "#gpio-cells", 2))
 		return EIO;
 	test->consumer.of = (of_node) {
-		.fdt = &test->tree, .node = fdt_path_offset(test->tree, "/consumer"),
+		.fdt = &test->tree, .node = of_path_offset(test->tree, "/consumer"),
 	};
 	return 0;
 }

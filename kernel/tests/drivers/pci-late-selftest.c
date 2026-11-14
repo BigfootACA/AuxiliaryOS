@@ -188,7 +188,7 @@ int pci_late_endpoints_selftest(void)
 			late_test.tree = NULL;
 			return EIO;
 		}
-		late_test.node = fdt_path_offset(late_test.tree, "/host");
+		late_test.node = of_path_offset(late_test.tree, "/host");
 	}
 	memzero(&late_test.host, sizeof(late_test.host));
 	late_test.registered = false;

@@ -3,6 +3,7 @@
 #include"../../drivers/soc/phy/qcom/qcom-qusb2.h"
 #include<errno.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 #include<kernel/core/log.h>
 #include<kernel/storage/eeprom.h>
 #include<kernel/tests/selftest.h>
@@ -231,10 +232,10 @@ static int add_vendor_fixture(qusb2_test*test){
 		.size=sizeof(test->trim),.read_only=true,
 		.of_fdt=test->tree,.of_node_valid=true,
 	};
-	test->eeprom.of_node=fdt_path_offset(test->tree,"/eeprom");
+	test->eeprom.of_node=of_path_offset(test->tree,"/eeprom");
 	test->dev=(device){0};
 	test->dev.of.fdt=&test->tree;
-	test->dev.of.node=fdt_path_offset(test->tree,"/usb@88e2000");
+	test->dev.of.node=of_path_offset(test->tree,"/usb@88e2000");
 	test->mem=(device_mem){
 		.base=(uintptr_t)test->storage,.real=TEST_BASE,.length=TEST_SIZE,
 	};
@@ -283,7 +284,7 @@ static void test_matches(qusb2_test*test){
 static void test_vendor_fixture(qusb2_test*test){
 	qcom_qusb2_phy qphy={0};
 	qusb2_overrides*o;
-	int node=fdt_path_offset(test->tree,"/usb@88e2000");
+	int node=of_path_offset(test->tree,"/usb@88e2000");
 	int r;
 	bind_phy(&qphy,test,&qusb2_vendor_phy_cfg);
 	r=qusb2_read_downstream_sequence(&qphy);
@@ -334,7 +335,7 @@ static void test_vendor_requires_sequence(qusb2_test*test){
 	of_match*match=NULL;
 	qcom_qusb2_phy qphy={0};
 	device dev=test->dev;
-	int node=fdt_path_offset(test->tree,"/usb@88e2400");
+	int node=of_path_offset(test->tree,"/usb@88e2400");
 	driver=driver_find_by_compatible("qcom,qusb2phy",
 		sizeof("qcom,qusb2phy")-1,&match);
 	dev.of.node=node;
@@ -351,7 +352,7 @@ static void test_trim(qusb2_test*test){
 	qcom_qusb2_phy qphy={0};
 	uint32_t cell_reg[]={cpu_to_fdt32(0),cpu_to_fdt32(1)};
 	uint32_t reg[]={cpu_to_fdt32(0),cpu_to_fdt32(2)};
-	int cell=fdt_path_offset(test->tree,"/eeprom/nvmem-layout/hstx-trim@0");
+	int cell=of_path_offset(test->tree,"/eeprom/nvmem-layout/hstx-trim@0");
 	int r,trim_result;
 	bind_phy(&qphy,test,&qusb2_vendor_phy_cfg);
 	test->trim[0]=0x0b;

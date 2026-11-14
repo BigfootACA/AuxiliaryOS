@@ -10,6 +10,7 @@
 #include<efi/efi_spec.h>
 #include<kernel/core/fdt.h>
 #include<kernel/core/cmdline.h>
+#include<kernel/core/of.h>
 #include<kernel/core/irq.h>
 #include<kernel/core/log.h>
 #include<kernel/core/reboot.h>
@@ -244,7 +245,7 @@ static const eeprom_ops nvmem_ops={.read=nvmem_read,.write=nvmem_write};
 
 static int add_node(const char*parent_path,const char*name,const char*compatible){
 	int parent,node;
-	if((parent=fdt_path_offset(tree,parent_path))<0)return parent;
+	if((parent=of_path_offset(tree,parent_path))<0)return parent;
 	if((node=fdt_add_subnode(tree,parent,name))<0)return node;
 	if(fdt_setprop_string(tree,node,"compatible",compatible))return -1;
 	return node;
@@ -354,7 +355,7 @@ static int add_qpnp(const char*name,uint16_t base,uint16_t alarm_base,
 		fdt_setprop_u32(tree,node,"#address-cells",1)||
 		fdt_setprop_u32(tree,node,"#size-cells",0))return node;
 	if(writable&&fdt_setprop_u32(tree,node,"qcom,qpnp-rtc-write",1))return -1;
-	if((parent=fdt_path_offset(tree,path))<0)return parent;
+	if((parent=of_path_offset(tree,path))<0)return parent;
 	snprintf(child,sizeof(child),"rtc@%x",base);
 	if((node=fdt_add_subnode(tree,parent,child))<0||
 		add_reg(node,base,0,false))return -1;
@@ -373,7 +374,7 @@ static int add_qpnp_bad(const char*name,uint16_t base){
 		add_reg(node,base,0,false)||
 		fdt_setprop_u32(tree,node,"#address-cells",1)||
 		fdt_setprop_u32(tree,node,"#size-cells",0))return node;
-	if((parent=fdt_path_offset(tree,path))<0)return parent;
+	if((parent=of_path_offset(tree,path))<0)return parent;
 	snprintf(child,sizeof(child),"rtc@%x",base);
 	if((node=fdt_add_subnode(tree,parent,child))<0||
 		add_reg(node,base,0,false))return -1;
@@ -494,7 +495,7 @@ static int test_carry(void){
 	timespec time={0};
 	bool started=false;
 	int node,r=EIO;
-	if(!drv||(node=fdt_path_offset(tree,"/spmi@0/pmic@0/rtc-carry"))<0)goto out;
+	if(!drv||(node=of_path_offset(tree,"/spmi@0/pmic@0/rtc-carry"))<0)goto out;
 	if(fill8(RTC_CTRL,0x80)||fill32(RTC_READ,0x1000))goto out;
 	qcom_pmic_fixture_clear_events(fixture);
 	if(!(dev=new_dev(node,drv,"rtc-carry"))||drv->probe(dev)!=0)goto out;
@@ -548,7 +549,7 @@ static int test_pm8941(void){
 	size_t sources=wake_source_count();
 	bool started=false;
 	int node,r=EIO;
-	if(!drv||(node=fdt_path_offset(tree,"/spmi@0/pmic@0/rtc-main"))<0)goto out;
+	if(!drv||(node=of_path_offset(tree,"/spmi@0/pmic@0/rtc-main"))<0)goto out;
 	if(fill8(RTC_CTRL,0)||fill8(ALARM_CTRL,0x80)||fill8(ALARM_STS,1)||
 		fill32(RTC_READ,1000)||fill32(ALARM_RW,2000))goto out;
 	qcom_pmic_fixture_clear_events(fixture);
@@ -860,7 +861,7 @@ static int test_no_alarm(void){
 	bool started=false;
 	size_t sources=wake_source_count();
 	int node,r=EIO;
-	if(!drv||(node=fdt_path_offset(tree,"/spmi@0/pmic@0/rtc-no-alarm"))<0)goto out;
+	if(!drv||(node=of_path_offset(tree,"/spmi@0/pmic@0/rtc-no-alarm"))<0)goto out;
 	if(fill8(ALARM_CTRL,0x80)||fill32(ALARM_RW,1000))goto out;
 	if(!(dev=new_dev(node,drv,"rtc-no-alarm")))goto out;
 	check(drv->probe(dev)==0,"probe a PMK8350 RTC without an alarm");
@@ -882,7 +883,7 @@ static int test_nvmem_bad(void){
 	const driver*drv=driver_find_by_id("qcom-pm8xxx-rtc");
 	device*dev=NULL;
 	int node,r=EIO;
-	if(!drv||(node=fdt_path_offset(tree,"/spmi@0/pmic@0/rtc-offset-bad"))<0)goto out;
+	if(!drv||(node=of_path_offset(tree,"/spmi@0/pmic@0/rtc-offset-bad"))<0)goto out;
 	if(!(dev=new_dev(node,drv,"rtc-offset-bad")))goto out;
 	check(drv->probe(dev)==EINVAL,
 		"reject an nvmem offset cell that is not four bytes");
@@ -897,7 +898,7 @@ static int test_uefi(void){
 	const driver*drv=driver_find_by_id("qcom-pm8xxx-rtc");
 	device*dev=NULL;
 	int node,r=EIO;
-	if(!drv||(node=fdt_path_offset(tree,"/spmi@0/pmic@0/rtc-uefi"))<0)goto out;
+	if(!drv||(node=of_path_offset(tree,"/spmi@0/pmic@0/rtc-uefi"))<0)goto out;
 	if(!(dev=new_dev(node,drv,"rtc-uefi")))goto out;
 	if(efi_rt.rt){
 		log_debug("skip UEFI deferral test with active runtime services");
@@ -921,7 +922,7 @@ static int test_nvmem(void){
 	uint32_t value;
 	bool started=false;
 	int node,r=EIO;
-	if(!drv||(node=fdt_path_offset(tree,"/spmi@0/pmic@0/rtc-offset"))<0)goto out;
+	if(!drv||(node=of_path_offset(tree,"/spmi@0/pmic@0/rtc-offset"))<0)goto out;
 	if(fill8(RTC_CTRL,0x80)||fill8(ALARM_CTRL,0x80)||fill8(ALARM_STS,1)||
 		fill32(RTC_READ,1000)||fill32(ALARM_RW,2000))goto out;
 	nvmem_offset(500),nvmem.reads=nvmem.writes=0;
@@ -996,7 +997,7 @@ static int test_qpnp(void){
 	size_t sources=wake_source_count();
 	bool started=false,ro_started=false;
 	int node,alarm_path,r=EIO;
-	if(!drv||(node=fdt_path_offset(tree,"/spmi@0/pmic@0/qpnp-rtc@6000"))<0)
+	if(!drv||(node=of_path_offset(tree,"/spmi@0/pmic@0/qpnp-rtc@6000"))<0)
 		goto out;
 	if(fill8(0x6005,1)||fill8(0x6105,3)||fill8(RTC_CTRL,0x80)||
 		fill8(ALARM_CTRL,0x80)||fill32(RTC_READ,1000)||
@@ -1032,7 +1033,7 @@ static int test_qpnp(void){
 	check(pm8xxx_ops.set_alarm(dev,&alarm)==0&&
 		!read32(ALARM_RW,&value)&&
 		value==3000,"program a qpnp alarm through the alarm child");
-	alarm_path=fdt_path_offset(
+	alarm_path=of_path_offset(
 		tree,"/spmi@0/pmic@0/qpnp-rtc@6000/alarm@6100"
 	);
 	alarm_node=(of_node){.fdt=&tree,.node=alarm_path};
@@ -1057,7 +1058,7 @@ static int test_qpnp(void){
 
 	if(fill8(0x8005,1)||fill8(0x8105,3)||fill8(0x8046,0x80)||
 		fill8(0x8146,0x80)||fill32(0x8048,1000))goto out;
-	if((node=fdt_path_offset(tree,"/spmi@0/pmic@0/qpnp-rtc-ro@8000"))<0||
+	if((node=of_path_offset(tree,"/spmi@0/pmic@0/qpnp-rtc-ro@8000"))<0||
 		!(ro=new_dev(node,drv,"qpnp-rtc-ro")))goto out;
 	check(drv->probe(ro)==0,
 		"probe a qpnp RTC without the write permission");
@@ -1067,7 +1068,7 @@ static int test_qpnp(void){
 		"refuse to set time without qcom,qpnp-rtc-write or an offset");
 
 	if(fill8(0x7005,8))goto out;
-	if((node=fdt_path_offset(tree,"/spmi@0/pmic@0/qpnp-rtc-bad@7000"))<0||
+	if((node=of_path_offset(tree,"/spmi@0/pmic@0/qpnp-rtc-bad@7000"))<0||
 		!(bad=new_dev(node,drv,"qpnp-rtc-bad")))goto out;
 	check(drv->probe(bad)==EINVAL,
 		"reject an unknown qpnp child subtype");
@@ -1264,14 +1265,14 @@ static int qcom_pmic_rtc_test(void){
 	int controller,r=EIO;
 	bool eeprom_registered=false;
 	if(build_tree())goto out;
-	if((controller=fdt_path_offset(tree,"/spmi@0"))<0)goto out;
+	if((controller=of_path_offset(tree,"/spmi@0"))<0)goto out;
 	if(!(fixture=zalloc(sizeof(*fixture))))goto out;
 	if(qcom_pmic_fixture_init(fixture,tree,controller,"pmic-rtc-fixture"))
 		goto out;
 	fixture->controller.ops=&rtc_test_ops;
 	if(qcom_pmic_fixture_register(fixture))goto out;
 	if(!(root=irq_domain_create(
-		"rtc-test-intc",tree,fdt_path_offset(tree,"/intc"),
+		"rtc-test-intc",tree,of_path_offset(tree,"/intc"),
 		128,&rtc_test_chip,&rtc_test_irq_ops,NULL,NULL,0
 	)))goto out;
 	host_rtc=device_find_by_driver_id("arm-pl031");
@@ -1287,7 +1288,7 @@ static int qcom_pmic_rtc_test(void){
 	eeprom=(eeprom_device){
 		.name="pmic-rtc-nvmem",.ops=&nvmem_ops,
 		.size=sizeof(nvmem.data),.of_fdt=tree,
-		.of_node=fdt_path_offset(tree,"/eeprom"),.of_node_valid=true,
+		.of_node=of_path_offset(tree,"/eeprom"),.of_node_valid=true,
 	};
 	if((r=eeprom_register_device(&eeprom))!=0)goto out;
 	eeprom_registered=true;

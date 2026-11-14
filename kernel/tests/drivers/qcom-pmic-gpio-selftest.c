@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include"../../drivers/connections/pinctrl/qcom/qcom-spmi-gpio/qcom-spmi-gpio.h"
+#include<kernel/core/of.h>
 #undef TAG
 #define TAG "qcom-pmic-gpio-test"
 #include"qcom-pmic-fixture.h"
@@ -256,7 +257,7 @@ static int gpio_ownership_test(const driver*drv){
 		fdt_setprop_u32(tree,node,"reg",0x100)||
 		fdt_setprop_u32(tree,node,"interrupt-parent",1)||
 		gpio_test_states(tree,node))goto out;
-	bus=fdt_path_offset(tree,"/spmi");
+	bus=of_path_offset(tree,"/spmi");
 	if(qcom_pmic_fixture_init(&f->pmic,tree,bus,"pmic-gpio-owned"))goto out;
 	ops=*f->pmic.controller.ops;
 	ops.address_owned=gpio_test_owned;
@@ -266,7 +267,7 @@ static int gpio_ownership_test(const driver*drv){
 		gpio_test_page(&f->pmic,0x400,PMIC_GPIO_SUBTYPE_GPIO_4CH))goto out;
 	parent=irq_domain_create("pmic-gpio-test-intc",tree,bus,2048,&chip,&domain_ops,NULL,NULL,0);
 	if(!parent)goto out;
-	node=fdt_path_offset(tree,"/spmi/pmic/gpio");
+	node=of_path_offset(tree,"/spmi/pmic/gpio");
 	if(driver_find_by_node(tree,node,&match)!=drv||!match)goto out;
 	if(!(dev=device_create_by_driver(drv)))goto out;
 	of_node of={.fdt=&tree,.node=node,.match=match};

@@ -4,6 +4,7 @@
 #include <defines.h>
 #include <errno.h>
 #include <libfdt.h>
+#include <kernel/core/of.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -314,7 +315,7 @@ static int pwrctrl_test_create(struct pwrctrl_test_fixture *test)
 
 			snprintf(name, sizeof(name), "control@%u", i);
 			node = fdt_add_subnode(test->tree,
-					       fdt_path_offset(test->tree, "/host"), name);
+					       of_path_offset(test->tree, "/host"), name);
 			if (node < 0 ||
 			    fdt_setprop_string(test->tree, node, "compatible", "pci1,1") ||
 			    fdt_setprop(test->tree, node, "reg", reg, sizeof(reg)) ||
@@ -322,14 +323,14 @@ static int pwrctrl_test_create(struct pwrctrl_test_fixture *test)
 				return EIO;
 		}
 	}
-	test->nodes[0] = fdt_path_offset(test->tree, "/host/control@0");
-	test->nodes[1] = fdt_path_offset(test->tree, "/host/control@1");
-	test->host_node = fdt_path_offset(test->tree, "/host");
+	test->nodes[0] = of_path_offset(test->tree, "/host/control@0");
+	test->nodes[1] = of_path_offset(test->tree, "/host/control@1");
+	test->host_node = of_path_offset(test->tree, "/host");
 	test->fail_index = fdt_first_subnode(test->tree, test->host_node) == test->nodes[0] ? 1 : 0;
 	if (test->mode == PWRCTRL_BAD_BINDING &&
 	    fdt_setprop_u32(test->tree, test->nodes[0], "vdd-supply", 99))
 		return EIO;
-	test->host_node = fdt_path_offset(test->tree, "/host");
+	test->host_node = of_path_offset(test->tree, "/host");
 	test->host_dev = device_create_by_driver(&pwrctrl_test_host_driver);
 	if (!test->host_dev)
 		return ENOMEM;

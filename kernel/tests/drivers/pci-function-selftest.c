@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <list.h>
 #include <libfdt.h>
+#include <kernel/core/of.h>
 #include <kernel/core/driver.h>
 #include <kernel/core/device-snapshot.h>
 #include <kernel/core/log.h>
@@ -184,8 +185,8 @@ static int function_test_tree(struct function_test_fixture *test)
 		    fdt_setprop_string(test->tree, node, "status", "disabled"))
 			return EIO;
 	}
-	test->host_node = fdt_path_offset(test->tree, "/host");
-	test->function_node = fdt_path_offset(test->tree, "/host/function@0");
+	test->host_node = of_path_offset(test->tree, "/host");
+	test->function_node = of_path_offset(test->tree, "/host/function@0");
 	return test->host_node < 0 ? EIO : 0;
 }
 

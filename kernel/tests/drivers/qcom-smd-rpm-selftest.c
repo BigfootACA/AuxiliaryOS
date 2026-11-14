@@ -10,6 +10,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 #include<kernel/core/driver.h>
 #include<kernel/task/task-api.h>
 #include<kernel/task/sync.h>
@@ -267,10 +268,10 @@ static void rpm_test_of_addressing(void){
 		"create a separate RPM resource subtree");
 	check(!rpm_test_create(&first,"rpm-test-of-a")&&
 		!rpm_test_create(&second,"rpm-test-of-b"),"create both OF transports");
-	first.provider.of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/rpm-a")};
-	second.provider.of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/rpm-b")};
-	first.child.of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/rpm-a/regulators")};
-	second.child.of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/rpm-b/regulators")};
+	first.provider.of=(of_node){.fdt=&tree,.node=of_path_offset(tree,"/rpm-a")};
+	second.provider.of=(of_node){.fdt=&tree,.node=of_path_offset(tree,"/rpm-b")};
+	first.child.of=(of_node){.fdt=&tree,.node=of_path_offset(tree,"/rpm-a/regulators")};
+	second.child.of=(of_node){.fdt=&tree,.node=of_path_offset(tree,"/rpm-b/regulators")};
 	first.child.parent=second.child.parent=&first.unrelated;
 	rpm=qcom_smd_rpm_get(&first.child);
 	check(rpm&&rpm==first.rpm,"resolve an RPM child whose device parent skips the channel");
@@ -688,8 +689,8 @@ static void rpm_test_default_service(void){
 		}
 		check(!rpm_test_create(&fixture,"rpm-test-default"),"publish a default RPM service");
 		if(!fixture.rpm)break;
-		fixture.provider.of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/requests")};
-		fixture.child.of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/client")};
+		fixture.provider.of=(of_node){.fdt=&tree,.node=of_path_offset(tree,"/requests")};
+		fixture.child.of=(of_node){.fdt=&tree,.node=of_path_offset(tree,"/client")};
 		fixture.child.parent=&fixture.unrelated;
 		rpm=qcom_smd_rpm_get(&fixture.child);
 		check(rpm==fixture.rpm,"resolve a client outside the sole RPM request subtree");
@@ -700,22 +701,22 @@ static void rpm_test_default_service(void){
 			qcom_smd_rpm_destroy(fixture.rpm);
 			break;
 		}
-		fixture.provider.of.node=fdt_path_offset(tree,"/requests");
-		fixture.child.of.node=fdt_path_offset(tree,"/client");
+		fixture.provider.of.node=of_path_offset(tree,"/requests");
+		fixture.child.of.node=of_path_offset(tree,"/client");
 		rpm=qcom_smd_rpm_get(&fixture.child);
 		check(!rpm&&errno==ENODEV,"refuse an ambiguous default even before the second service probes");
 		qcom_smd_rpm_put(rpm);
-		fixture.child.of.node=fdt_path_offset(tree,"/requests/regulators");
+		fixture.child.of.node=of_path_offset(tree,"/requests/regulators");
 		rpm=qcom_smd_rpm_get(&fixture.child);
 		check(rpm==fixture.rpm,"explicit firmware descendants retain their owner");
 		qcom_smd_rpm_put(rpm);
-		fixture.child.of.node=fdt_path_offset(tree,"/second/regulators");
+		fixture.child.of.node=of_path_offset(tree,"/second/regulators");
 		rpm=qcom_smd_rpm_get(&fixture.child);
 		check(!rpm&&errno==ENODEV,"never redirect an unavailable request subtree to the default service");
 		qcom_smd_rpm_put(rpm);
-		check(!fdt_setprop_string(tree,fdt_path_offset(tree,"/second"),"status","disabled"),"disable the second RPM service");
-		fixture.provider.of.node=fdt_path_offset(tree,"/requests");
-		fixture.child.of.node=fdt_path_offset(tree,"/client");
+		check(!fdt_setprop_string(tree,of_path_offset(tree,"/second"),"status","disabled"),"disable the second RPM service");
+		fixture.provider.of.node=of_path_offset(tree,"/requests");
+		fixture.child.of.node=of_path_offset(tree,"/client");
 		rpm=qcom_smd_rpm_get(&fixture.child);
 		check(rpm==fixture.rpm,"disabled services do not make default ownership ambiguous");
 		qcom_smd_rpm_put(rpm);

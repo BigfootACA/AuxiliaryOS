@@ -538,7 +538,7 @@ static bool spmi_test_config_lookup(
 ){
 	int node;
 	if(!out||!path)return false;
-	if((node=fdt_path_offset(*tree,path))<0)return false;
+	if((node=of_path_offset(*tree,path))<0)return false;
 	out->fdt=tree;
 	out->node=node;
 	out->match=NULL;
@@ -568,7 +568,7 @@ static void spmi_test_config(void){
 		check(false,"build the SPMI config fixture");
 		return;
 	}
-	if((root=fdt_path_offset(tree,"/"))<0){
+	if((root=of_path_offset(tree,"/"))<0){
 		check(false,"find the SPMI config root");
 		return;
 	}
@@ -855,7 +855,7 @@ static int spmi_test_fixture_init(spmi_test_fixture*fixture){
 	if(fdt_create_empty_tree(fixture->storage,
 	   sizeof(fixture->storage))!=0)return ENOMEM;
 	fixture->tree=fixture->storage;
-	if((root=fdt_path_offset(fixture->tree,"/"))<0)return EINVAL;
+	if((root=of_path_offset(fixture->tree,"/"))<0)return EINVAL;
 	fixture->controller_node=fdt_add_subnode(fixture->tree,root,"spmi");
 	if(fixture->controller_node<0)return -fixture->controller_node;
 	if(fdt_setprop_string(fixture->tree,fixture->controller_node,
@@ -951,7 +951,7 @@ static struct spmi_regulator*spmi_test_rail(
 static void spmi_test_fixture_refresh(
 	spmi_test_fixture*fixture,device*dev,const char*path
 ){
-	int node=fdt_path_offset(fixture->tree,path);
+	int node=of_path_offset(fixture->tree,path);
 	if(node>=0)dev->of.node=node;
 }
 
@@ -1216,16 +1216,16 @@ static void spmi_test_probe_pm660(void){
 	if(!r)r=spmi_test_fixture_add_rail(&fixture,regs,"s1","pm660-s1",true);
 	if(!r)r=spmi_test_fixture_add_rail(&fixture,regs,"l1","pm660-l1",true);
 	if(!r)r=fdt_setprop_u32(fixture.tree,
-		fdt_path_offset(fixture.tree,"/spmi/pmic@9/regulators/s1"),
+		of_path_offset(fixture.tree,"/spmi/pmic@9/regulators/s1"),
 		"qcom,pin-ctrl-enable",0x01);
 	if(!r)r=fdt_setprop_u32(fixture.tree,
-		fdt_path_offset(fixture.tree,"/spmi/pmic@9/regulators/s1"),
+		of_path_offset(fixture.tree,"/spmi/pmic@9/regulators/s1"),
 		"qcom,pin-ctrl-hpm",0x02);
 	if(!r)r=fdt_setprop(fixture.tree,
-		fdt_path_offset(fixture.tree,"/spmi/pmic@9/regulators/s1"),
+		of_path_offset(fixture.tree,"/spmi/pmic@9/regulators/s1"),
 		"regulator-pull-down",NULL,0);
 	if(!r)r=fdt_setprop(fixture.tree,
-		fdt_path_offset(fixture.tree,"/spmi/pmic@9/regulators/s1"),
+		of_path_offset(fixture.tree,"/spmi/pmic@9/regulators/s1"),
 		"regulator-soft-start",NULL,0);
 	check(r==0,"add a configured PM660 rail");
 	if(r)goto out;
@@ -1281,7 +1281,7 @@ static void spmi_test_probe_pm660(void){
 	if(!r)r=spmi_test_fixture_add_rail(&fixture,regs2,"s1",
 		"pm660l-s1",true);
 	if(!r)r=fdt_setprop_u32(fixture.tree,
-		fdt_path_offset(fixture.tree,"/spmi/pmic@10/regulators/s1"),
+		of_path_offset(fixture.tree,"/spmi/pmic@10/regulators/s1"),
 		"qcom,pin-ctrl-enable",0x40);
 	check(r==0,"add a PM660L rail with an invalid property");
 	if(!r&&!spmi_test_fixture_controller(&fixture,&fake)){

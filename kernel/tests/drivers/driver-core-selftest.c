@@ -13,6 +13,7 @@
 #include<string.h>
 #include<libfdt.h>
 #include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
@@ -264,7 +265,7 @@ static int early_clock_defaults_selftest(void){
 	supplier=device_create_by_driver(&early_clock_supplier_driver);
 	if(!supplier)return ENOMEM;
 	strlcpy(supplier->id,"driver-selftest-clocks-supplier",sizeof(supplier->id));
-	supplier->of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/clock")};
+	supplier->of=(of_node){.fdt=&tree,.node=of_path_offset(tree,"/clock")};
 	if(device_register(drv_system,supplier)||driver_call_probe(supplier))goto out;
 	provider.dev=supplier;
 	provider.of_node_valid=true;
@@ -823,7 +824,7 @@ static int fdt_selftest(void){
 	uint32_t value=0;
 	int root,bus,node,r;
 	if((r=fdt_create_empty_tree(storage,sizeof(storage)))<0)goto fail;
-	root=fdt_path_offset(storage,"/");
+	root=of_path_offset(storage,"/");
 	if(root<0||(r=fdt_setprop_u32(storage,root,"#address-cells",2))<0||(r=fdt_setprop_u32(storage,root,"#size-cells",2))<0)goto fail;
 	if((bus=fdt_add_subnode(storage,root,"bus"))<0||(r=fdt_setprop_u32(
 		storage,bus,"#address-cells",1))<0||(r=fdt_setprop_u32(

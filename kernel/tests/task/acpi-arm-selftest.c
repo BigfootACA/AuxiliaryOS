@@ -2,6 +2,7 @@
 
 #define TAG "acpi-arm-test"
 #include<libfdt.h>
+#include<kernel/core/of.h>
 #include"acpi-generation-selftest/test-private.h"
 #include"../../drivers/base/acpi/description-private.h"
 #include"../../drivers/serial/pl01x-private.h"
@@ -491,7 +492,7 @@ static void parser_tests(void){
 	irq_domain*domain=irq_get_primary_domain();
 	if(!domain)return;
 	unsigned mappings=domain->map_count;
-	int node=fdt_node_offset_by_compatible(fdt_address,-1,"arm,pl011");
+	int node=of_node_offset_by_compatible(fdt_address,-1,"arm,pl011");
 	if(node<0)return;
 	of_node source={.fdt=&fdt_address,.node=node};
 	irq_fwspec spec={0};

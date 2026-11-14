@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include"../../drivers/sensors/adc/qcom-spmi-vadc/qcom-spmi-vadc.h"
+#include<kernel/core/of.h>
 #undef TAG
 #define TAG "qcom-spmi-vadc-test"
 #include"qcom-pmic-fixture.h"
@@ -456,7 +457,7 @@ static int vadc_scale_test(void){
 static int vadc_channel_node(vadc_test_env*env,const char*name){
 	char path[128];
 	snprintf(path,sizeof(path),"/spmi@0/pmic@0/adc@3100/%s",name);
-	return fdt_path_offset(env->tree,path);
+	return of_path_offset(env->tree,path);
 }
 
 static int vadc_parse_test(void){
@@ -651,7 +652,7 @@ static int vadc_probe_test(void){
 	vadc_test_env_free(env);
 	if(vadc_test_env_init(env,"vadc-probe-defer",true,true))goto out;
 	if(vadc_test_add_refs(env)||vadc_test_revision(env))goto out;
-	node=fdt_path_offset(env->tree,"/spmi@0/pmic@0/adc@3100");
+	node=of_path_offset(env->tree,"/spmi@0/pmic@0/adc@3100");
 	if(node<0)goto out;
 	env->adc=node;
 	{

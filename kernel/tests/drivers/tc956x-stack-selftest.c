@@ -2,6 +2,7 @@
 /* Exercise the real TC956x owner and GPIO child through native frameworks. */
 #define TAG "tc956x-stack-test"
 #include <stdlib.h>
+#include <kernel/core/of.h>
 #include <string.h>
 #include <stdio.h>
 #include <kernel/core/device-snapshot.h>
@@ -950,7 +951,7 @@ static int tc_stack_mac_reset(struct tc_stack_test *test, gpio_chip *chip)
 	of_node firmware[2] = {
 		test->consumer.of,
 		{.fdt = &test->tree,
-		 .node = fdt_path_offset(test->tree, "/consumer-legacy")},
+		 .node = of_path_offset(test->tree, "/consumer-legacy")},
 	};
 
 	for (unsigned int i = 0; i < ARRAYLEN(firmware); i++) {

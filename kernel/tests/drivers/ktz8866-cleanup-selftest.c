@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <libfdt.h>
+#include <kernel/core/of.h>
 #include <kernel/core/kernel.h>
 #include <kernel/core/log.h>
 #include <kernel/task/signal.h>
@@ -290,14 +291,14 @@ static int fixture_init(struct cleanup_fixture *f)
 	    fdt_add_subnode(f->tree, 0, "follower") < 0 ||
 	    fdt_add_subnode(f->tree, 0, "consumer") < 0)
 		return EIO;
-	node = fdt_path_offset(f->tree, "/primary");
+	node = of_path_offset(f->tree, "/primary");
 	if (node < 0 || fdt_setprop_u32(f->tree, node, "phandle", 1))
 		return EIO;
-	node = fdt_path_offset(f->tree, "/consumer");
+	node = of_path_offset(f->tree, "/consumer");
 	if (node < 0 || fdt_setprop_u32(f->tree, node, "backlight", 1))
 		return EIO;
 	f->consumer.of = (of_node) {
-		.fdt = &f->tree, .node = fdt_path_offset(f->tree, "/consumer"),
+		.fdt = &f->tree, .node = of_path_offset(f->tree, "/consumer"),
 	};
 	f->adapter = (i2c_adapter) {
 		.nr = -1, .algo = &memory_ops, .algo_data = f, .dev = &f->bus_dev,
@@ -314,7 +315,7 @@ static int fixture_init(struct cleanup_fixture *f)
 		client->addr = 0x10 + i;
 		client->of_node = (of_node) {
 			.fdt = &f->tree,
-			.node = fdt_path_offset(f->tree, i ? "/follower" : "/primary"),
+			.node = of_path_offset(f->tree, i ? "/follower" : "/primary"),
 		};
 		snprintf(client->name, sizeof(client->name), "ktz8866-cleanup-client%u", i);
 		r = i2c_register_client(client);

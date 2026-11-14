@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "../../drivers/soc/qcom/crm/internal.h"
+#include<kernel/core/of.h>
 #include "../../drivers/soc/interconnect/qcom/icc-rpmh/icc-rpmh.h"
 #include <kernel/core/regmap.h>
 #include <kernel/power/regulator.h>
@@ -99,12 +100,12 @@ static int make_tree(void){
 		fdt_setprop(tree,node,"qcom,collapse-vote",reg,sizeof(reg))||
 		fdt_setprop(tree,node,"qcom,support-cfg-gdscr",NULL,0)||
 		fdt_setprop(tree,node,"qcom,no-status-check-on-disable",NULL,0))return EIO;
-	node=fdt_path_offset(tree,"/host");
+	node=of_path_offset(tree,"/host");
 	if(fdt_setprop_u32(tree,node,"gdsc-supply",12))return EIO;
-	test.supplier.of=(of_node){.fdt=&test.tree,.node=fdt_path_offset(tree,"/crm")};
-	test.host.of=(of_node){.fdt=&test.tree,.node=fdt_path_offset(tree,"/host")};
-	test.native.of=(of_node){.fdt=&test.tree,.node=fdt_path_offset(tree,"/native")};
-	test.voter_dev.of=(of_node){.fdt=&test.tree,.node=fdt_path_offset(tree,"/voter")};
+	test.supplier.of=(of_node){.fdt=&test.tree,.node=of_path_offset(tree,"/crm")};
+	test.host.of=(of_node){.fdt=&test.tree,.node=of_path_offset(tree,"/host")};
+	test.native.of=(of_node){.fdt=&test.tree,.node=of_path_offset(tree,"/native")};
+	test.voter_dev.of=(of_node){.fdt=&test.tree,.node=of_path_offset(tree,"/voter")};
 	test.supplier.status=DEVICE_STARTED;
 	strlcpy(test.supplier.id,"crm-test-supplier",sizeof(test.supplier.id));
 	test.crm=(struct qcom_crm){.dev=&test.supplier,.layout=&qcom_crm_pcie_v2,
@@ -155,7 +156,7 @@ static int test_clocks(void){
 	clk_fixed_rate fixed;
 	clk_hw*hw=clk_fixed_rate_init(&fixed,"crm-test-explicit",19200000),*slots[]={hw};
 	clk_provider provider={.dev=&native_provider,.clocks=slots,.num_clocks=1,
-		.of_node_valid=true,.of_fdt=test.tree,.of_node=fdt_path_offset(test.tree,"/fixed")};
+		.of_node_valid=true,.of_fdt=test.tree,.of_node=of_path_offset(test.tree,"/fixed")};
 	clk*clock,*other;
 	int r;
 	check(clk_get_count(&test.host)==1&&!clk_get_index(&test.host,0)&&errno==EPROBE_DEFER,
@@ -332,7 +333,7 @@ static int test_gdsc(void){
 	static const regulator_ops ops={.enable=parent_enable,.disable=parent_disable};
 	regulator_desc desc={.name="crm-test-parent",.ops=&ops};
 	const driver*drv=driver_find_by_id("qcom-gdsc-regulator");
-	device parent={.of={.fdt=&test.tree,.node=fdt_path_offset(test.tree,"/parent")},.status=DEVICE_STARTED};
+	device parent={.of={.fdt=&test.tree,.node=of_path_offset(test.tree,"/parent")},.status=DEVICE_STARTED};
 	device*syscon=device_create_by_driver(&dummy),*gdsc=drv?device_create_by_driver(drv):NULL;
 	uint32_t vote=BIT(2)|BIT(7),registers[]={BIT(0)|BIT(31),BIT(16)};
 	device_mem mem={.base=(uintn_t)registers,.length=4};
@@ -344,7 +345,7 @@ static int test_gdsc(void){
 	regmap*map;
 	int r;
 	if(!syscon||!gdsc)return ENOMEM;
-	syscon->of=(of_node){.fdt=&test.tree,.node=fdt_path_offset(test.tree,"/collapse")};
+	syscon->of=(of_node){.fdt=&test.tree,.node=of_path_offset(test.tree,"/collapse")};
 	strlcpy(syscon->id,"crm-test-syscon",sizeof(syscon->id));
 	if((r=device_register(drv_system,syscon)))return r;
 	syscon->status=DEVICE_STARTED;
@@ -352,7 +353,7 @@ static int test_gdsc(void){
 	if(!map)return errno?:EIO;
 	rdev=regulator_register(&desc,&config);
 	if(!rdev)return errno?:EIO;
-	gdsc->of=(of_node){.fdt=&test.tree,.node=fdt_path_offset(test.tree,"/gdsc")};
+	gdsc->of=(of_node){.fdt=&test.tree,.node=of_path_offset(test.tree,"/gdsc")};
 	gdsc->res=&mem;
 	gdsc->status=DEVICE_STARTED;
 	if((r=drv->probe(gdsc)))return r;

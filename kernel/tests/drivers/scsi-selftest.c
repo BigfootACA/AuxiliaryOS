@@ -8,6 +8,7 @@
 #include<defines.h>
 #include<kernel/tests/selftest.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 #include<assert.h>
 #include<errno.h>
 #include<limits.h>
@@ -494,7 +495,7 @@ static void scsi_test_identity(unsigned int *passed, unsigned int *failed)
 		}
 		if (usb >= 0) {
 			usb_controller.of.fdt = &tree;
-			usb_controller.of.node = fdt_path_offset(tree, "/soc/usb@a600000");
+			usb_controller.of.node = of_path_offset(tree, "/soc/usb@a600000");
 			hosts[1].dev = &usb_controller;
 			scsi_host_set_usb_path(&hosts[1], "2.3", 1, 0);
 		}

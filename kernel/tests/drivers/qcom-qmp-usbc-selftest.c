@@ -6,6 +6,7 @@
 #include<stdint.h>
 #include<string.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 #include<kernel/core/log.h>
 #include<kernel/tests/selftest.h>
 
@@ -217,13 +218,13 @@ static void test_cfg_match(qcom_qmp_usbc_test*test){
 		&qmp_usbc_sdm660_cfg,"match the SDM660 compatible");
 	check(test,!qmp_usbc_cfg_for_compatible("qcom,qcm2290-qmp-usb3-phy"),
 		"do not claim the unported QCM2290 compatible");
-	node=fdt_path_offset(test->tree,"/usb3@c010000");
+	node=of_path_offset(test->tree,"/usb3@c010000");
 	check(test,qmp_usbc_cfg_for_node(test->tree,node)==&qmp_usbc_msm8998_cfg,
 		"resolve the MSM8998 configuration from a real node");
-	node=fdt_path_offset(test->tree,"/usb3@c020000");
+	node=of_path_offset(test->tree,"/usb3@c020000");
 	check(test,qmp_usbc_cfg_for_node(test->tree,node)==&qmp_usbc_sdm660_cfg,
 		"resolve the SDM660 configuration from a real node");
-	node=fdt_path_offset(test->tree,"/unmatched");
+	node=of_path_offset(test->tree,"/unmatched");
 	check(test,!qmp_usbc_cfg_for_node(test->tree,node),
 		"reject an unmatched PHY compatible");
 }
@@ -231,7 +232,7 @@ static void test_cfg_match(qcom_qmp_usbc_test*test){
 static void test_modern_binding(qcom_qmp_usbc_test*test){
 	qcom_qmp_usbc qmp={0};
 	of_node lane;
-	int node=fdt_path_offset(test->tree,"/usb3@c010000");
+	int node=of_path_offset(test->tree,"/usb3@c010000");
 	bind(test,&test->dev,node);
 	qmp.dev=&test->dev;
 	qmp.cfg=&qmp_usbc_msm8998_cfg;
@@ -253,8 +254,8 @@ static void test_modern_binding(qcom_qmp_usbc_test*test){
 static void test_legacy_binding(qcom_qmp_usbc_test*test){
 	qcom_qmp_usbc qmp={0};
 	of_node lane;
-	int node=fdt_path_offset(test->tree,"/usb3@c030000");
-	int child=fdt_path_offset(test->tree,"/usb3@c030000/phy");
+	int node=of_path_offset(test->tree,"/usb3@c030000");
+	int child=of_path_offset(test->tree,"/usb3@c030000/phy");
 	bind(test,&test->dev,node);
 	qmp.dev=&test->dev;
 	qmp.cfg=&qmp_usbc_msm8998_cfg;
@@ -284,7 +285,7 @@ static void test_rejects(qcom_qmp_usbc_test*test){
 	struct qmp_usbc_offsets bad_offsets;
 	struct qmp_usbc_cfg bad;
 	qcom_qmp_usbc qmp={0};
-	int node=fdt_path_offset(test->tree,"/usb3@c010000");
+	int node=of_path_offset(test->tree,"/usb3@c010000");
 	bind(test,&test->dev,node);
 	qmp.dev=&test->dev;
 	copy_cfg(&bad,&qmp_usbc_msm8998_cfg);
@@ -324,8 +325,8 @@ static void test_rejects(qcom_qmp_usbc_test*test){
 
 static void test_clock_dependencies(qcom_qmp_usbc_test*test){
 	qcom_qmp_usbc qmp={0};
-	int node=fdt_path_offset(test->tree,"/usb3@c010000");
-	int no_clocks=fdt_path_offset(test->tree,"/no-clocks");
+	int node=of_path_offset(test->tree,"/usb3@c010000");
+	int no_clocks=of_path_offset(test->tree,"/no-clocks");
 	bind(test,&test->dev,node);
 	qmp.dev=&test->dev;
 	qmp.provider_node=test->dev.of;
@@ -354,7 +355,7 @@ static void test_clock_dependencies(qcom_qmp_usbc_test*test){
 static int bind_lifecycle(
 	qcom_qmp_usbc_test*test,qcom_qmp_usbc*qmp,clk*hw_clk
 ){
-	int node=fdt_path_offset(test->tree,"/usb3@c010000");
+	int node=of_path_offset(test->tree,"/usb3@c010000");
 	if(node<0)return ENODEV;
 	memzero(qmp,sizeof(*qmp));
 	bind(test,&test->dev,node);
@@ -582,7 +583,7 @@ static void test_remove_retry(qcom_qmp_usbc_test*test){
 
 static void test_typec(qcom_qmp_usbc_test*test){
 	qcom_qmp_usbc qmp={0};
-	int node=fdt_path_offset(test->tree,"/usb3@c010000");
+	int node=of_path_offset(test->tree,"/usb3@c010000");
 	bind(test,&test->dev,node);
 	qmp.dev=&test->dev;
 	qmp.orientation=TYPEC_ORIENTATION_NORMAL;

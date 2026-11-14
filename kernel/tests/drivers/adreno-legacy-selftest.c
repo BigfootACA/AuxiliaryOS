@@ -3,6 +3,7 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/fs/filesystem.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 #include<stdio.h>
 
 extern const void*qcom_cmd_db_test_snapshot(size_t*size);
@@ -90,7 +91,7 @@ static int fixture(fdt tree){
 		char name[16];snprintf(name,sizeof(name),"level%u",i);
 		F(node=fdt_add_subnode(tree,parent,name));C("qcom,gmu-freq",cx[i]);
 	}
-	node=fdt_path_offset(tree,"/gmu");F(child=fdt_add_subnode(tree,node,"gmu_kernel"));node=child;
+	node=of_path_offset(tree,"/gmu");F(child=fdt_add_subnode(tree,node,"gmu_kernel"));node=child;
 	S("compatible","qcom,smmu-gmu-kernel-cb");F(cells(tree,node,"iommus",iommu,ARRAY_SIZE(iommu)));
 	F(node=fdt_add_subnode(tree,0,"smmu"));C("phandle",0x20U);C("#iommu-cells",1U);
 	F(node=fdt_add_subnode(tree,0,"gfxcc"));
@@ -118,7 +119,7 @@ static int external(void){
 	unsigned ng,nc;
 	uint32_t master,slave;
 	if(size<sizeof(struct fdt_header)||fdt_check_header(tree)||fdt_totalsize(tree)>size){error=EINVAL;goto out;}
-	of_node gpu={.fdt=&tree,.node=fdt_node_offset_by_compatible(tree,-1,"qcom,kgsl-3d0")},zap;
+	of_node gpu={.fdt=&tree,.node=of_node_offset_by_compatible(tree,-1,"qcom,kgsl-3d0")},zap;
 	if(gpu.node<0||(error=adreno_dt_parse(&gpu,&binding))||!binding.legacy){error=EINVAL;goto out;}
 	if((error=adreno_dt_legacy_levels(&gpu,true,binding.info->legacy_gx,gx,ARRAY_SIZE(gx),&ng))||
 		(error=adreno_dt_legacy_levels(&binding.gmu,false,binding.info->legacy_cx,cx,ARRAY_SIZE(cx),&nc))||
@@ -143,14 +144,14 @@ static int adreno_legacy_selftest(void){
 	require(tree!=NULL,"allocate legacy Adreno DT fixture");
 	int error=fixture(tree);
 	require(!error,"construct original-style GPU and GMU bindings");
-	of_node gpu={.fdt=&tree,.node=fdt_path_offset(tree,"/gpu")};
+	of_node gpu={.fdt=&tree,.node=of_path_offset(tree,"/gpu")};
 	check(!adreno_dt_parse(&gpu,&binding)&&binding.legacy&&binding.pdc.address==0xb280000U&&
 		binding.pdc_seq.address==0xb480000U&&binding.rscc.address==0x508d000U,
 		"derive legacy GMU, PDC and RSCC windows from the combined resource");
-	device gmu={.of={.fdt=&tree,.node=fdt_path_offset(tree,"/gmu")}};
+	device gmu={.of={.fdt=&tree,.node=of_path_offset(tree,"/gmu")}};
 	check(!adreno_dt_gmu_check(&gmu.of),"validate the legacy GMU's supported GPU owner");
 	check(!adreno_dt_gmu_iommu_sources(&gmu,nodes,ARRAY_SIZE(nodes),&count)&&count==1U&&
-		nodes[0].node==fdt_path_offset(tree,"/gmu/gmu_kernel"),"select the GMU kernel context child");
+		nodes[0].node==of_path_offset(tree,"/gmu/gmu_kernel"),"select the GMU kernel context child");
 	of_phandle_args args;
 	check(!of_parse_phandle_with_fixed_args(&nodes[0],"iommus",1U,0,&args)&&args.args[0]==5U,
 		"retain the stream ID from the GMU child binding");
@@ -163,16 +164,16 @@ static int adreno_legacy_selftest(void){
 		count==2U&&levels[0].level==48U&&levels[1].level==128U,"decode the separate GMU frequency table");
 	check(!adreno_dt_legacy_bus(&gpu,&master,&slave)&&master==26U&&slave==512U,
 		"retain firmware memory endpoint IDs");
-	check(!adreno_dt_legacy_zap(&gpu,&zap)&&zap.node==fdt_path_offset(tree,"/zap"),
+	check(!adreno_dt_legacy_zap(&gpu,&zap)&&zap.node==of_path_offset(tree,"/zap"),
 		"reuse the standalone PAS13 owner");
 	check(adreno_dt_legacy_levels(&gpu,true,info->legacy_gx,levels,2U,&count)==E2BIG,
 		"reject an undersized output table");
-	int node=fdt_path_offset(tree,"/gpu/qcom,gpu-pwrlevels/level2");
+	int node=of_path_offset(tree,"/gpu/qcom,gpu-pwrlevels/level2");
 	fdt_setprop_u32(tree,node,"qcom,gpu-freq",715000000U);
 	check(adreno_dt_legacy_levels(&gpu,true,info->legacy_gx,levels,ARRAY_SIZE(levels),&count)==ERANGE,
 		"reject rates above the sourced voltage ceilings");
 	fdt_setprop_u32(tree,node,"qcom,gpu-freq",515000000U);
-	node=fdt_path_offset(tree,"/gfxcc");
+	node=of_path_offset(tree,"/gfxcc");
 	fdt_setprop_u32(tree,node,"qcom,gpu_cc_gx_gfx3d_clk_src-opp-handle",0x11U);
 	check(adreno_dt_legacy_levels(&gpu,true,info->legacy_gx,levels,ARRAY_SIZE(levels),&count)==ENOENT,
 		"reject a clock table associated with another device");

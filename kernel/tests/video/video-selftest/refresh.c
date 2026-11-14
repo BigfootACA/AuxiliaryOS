@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"video-selftest-private.h"
+#include<kernel/core/of.h>
 #include<kernel/interaction/display/display-endpoint.h>
 
 typedef struct refresh_fixture{
@@ -12,7 +13,7 @@ typedef struct refresh_fixture{
 
 static int refresh_fixture_timing(refresh_fixture*f,bool vendor,const char*name,uint32_t fps,uint32_t phandle){
 	fdt tree=f->tree;
-	int parent=fdt_path_offset(tree,vendor?"/panel/qcom,mdss-dsi-display-timings":"/panel/display-timings");
+	int parent=of_path_offset(tree,vendor?"/panel/qcom,mdss-dsi-display-timings":"/panel/display-timings");
 	int node=fdt_add_subnode(tree,parent,name);
 	if(node<0)return EIO;
 #define SET(_key,_value) do{if(fdt_setprop_u32(tree,node,_key,_value))return EIO;}while(0)
@@ -44,7 +45,7 @@ static int refresh_fixture_init(refresh_fixture*f,bool vendor){
 	if((r=refresh_fixture_timing(f,vendor,"timing@0",60,1))!=0||
 		(r=refresh_fixture_timing(f,vendor,"timing@1",120,2))!=0||
 		(r=refresh_fixture_timing(f,vendor,"timing@2",144,3))!=0)return r;
-	f->panel=(of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/panel")};
+	f->panel=(of_node){.fdt=&f->tree,.node=of_path_offset(f->tree,"/panel")};
 	return 0;
 }
 
@@ -54,7 +55,7 @@ static int refresh_fixture_valid(const display_timing*timing,void*private){
 }
 
 static int refresh_fixture_parse(refresh_fixture*f){
-	f->panel.node=fdt_path_offset(f->tree,"/panel");
+	f->panel.node=of_path_offset(f->tree,"/panel");
 	return display_refresh_parse(&f->panel,&f->modes,refresh_fixture_valid,f);
 }
 
@@ -130,14 +131,14 @@ void test_display_refresh_modes(void){
 	mode=refresh_fixture_mode(f,120000);
 	check(mode&&mode->source==DISPLAY_REFRESH_DT&&mode->pixel_clock_hz==50400000&&
 		(mode->flags&DISPLAY_REFRESH_COMMAND),"vendor geometry and command mode normalize");
-	parent=fdt_path_offset(f->tree,"/panel");
+	parent=of_path_offset(f->tree,"/panel");
 	check(!fdt_setprop(f->tree,parent,"qcom,mdss-dsi-pan-enable-dynamic-fps",NULL,0)&&
 		!fdt_setprop_string(f->tree,parent,"qcom,mdss-dsi-pan-fps-update","dfps_custom"),"custom DFPS fixture");
-	parent=fdt_path_offset(f->tree,"/panel");
+	parent=of_path_offset(f->tree,"/panel");
 	check(!fdt_setprop(f->tree,parent,"qcom,dsi-supported-dfps-list",rates,sizeof(rates))&&
 		!refresh_fixture_parse(f)&&f->modes.update==DISPLAY_REFRESH_CUSTOM&&f->modes.dynamic,
 		"custom DFPS is distinct from supported VFP switching");
-	parent=fdt_path_offset(f->tree,"/panel");
+	parent=of_path_offset(f->tree,"/panel");
 	node=fdt_add_subnode(f->tree,parent,"qcom,dfps-timings");
 	if(node>=0)node=fdt_add_subnode(f->tree,node,"dtiming@0");
 	check(node>=0&&!fdt_setprop_u32(f->tree,node,"fps",120)&&
@@ -153,46 +154,46 @@ void test_display_refresh_modes(void){
 	check(refresh_fixture_parse(f)==ERANGE&&!f->modes.custom_count,
 		"hardware pixel clock bound is checked before publishing a custom tuple");
 	f->max_clock_khz=0;
-	node=fdt_path_offset(f->tree,"/panel/qcom,dfps-timings/dtiming@0");
+	node=of_path_offset(f->tree,"/panel/qcom,dfps-timings/dtiming@0");
 	check(!fdt_setprop_u32(f->tree,node,"htotal",800)&&refresh_fixture_parse(f)==EINVAL&&
 		!f->modes.custom_count,"custom horizontal total must equal active sync and both porches");
-	node=fdt_path_offset(f->tree,"/panel/qcom,dfps-timings/dtiming@0");
+	node=of_path_offset(f->tree,"/panel/qcom,dfps-timings/dtiming@0");
 	check(!fdt_setprop_u32(f->tree,node,"htotal",922)&&!fdt_setprop_u32(f->tree,node,"vtotal",525)&&
 		refresh_fixture_parse(f)==EINVAL&&!f->modes.custom_count,"custom vertical total includes sync and both porches");
-	node=fdt_path_offset(f->tree,"/panel/qcom,dfps-timings/dtiming@0");
+	node=of_path_offset(f->tree,"/panel/qcom,dfps-timings/dtiming@0");
 	check(!fdt_setprop_u32(f->tree,node,"vtotal",838)&&!fdt_setprop_u32(f->tree,node,"vfp",UINT32_MAX)&&
 		refresh_fixture_parse(f)==ERANGE&&!f->modes.custom_count,"custom porch overflow is rejected before publication");
-	node=fdt_path_offset(f->tree,"/panel/qcom,dfps-timings/dtiming@0");
+	node=of_path_offset(f->tree,"/panel/qcom,dfps-timings/dtiming@0");
 	check(!fdt_setprop_u32(f->tree,node,"vfp",26)&&!fdt_setprop_u32(f->tree,node,"fps",0)&&
 		refresh_fixture_parse(f)==ERANGE&&!f->modes.custom_count,"zero custom refresh is rejected");
-	node=fdt_path_offset(f->tree,"/panel/qcom,dfps-timings/dtiming@0");
+	node=of_path_offset(f->tree,"/panel/qcom,dfps-timings/dtiming@0");
 	check(!fdt_setprop_u32(f->tree,node,"fps",UINT32_MAX)&&refresh_fixture_parse(f)==ERANGE&&
 		!f->modes.custom_count,"custom refresh conversion overflow is rejected");
-	node=fdt_path_offset(f->tree,"/panel/qcom,dfps-timings/dtiming@0");
+	node=of_path_offset(f->tree,"/panel/qcom,dfps-timings/dtiming@0");
 	check(!fdt_setprop_u32(f->tree,node,"fps",120)&&!refresh_fixture_parse(f),"restore validated custom tuple");
-	node=fdt_path_offset(f->tree,"/panel/qcom,dfps-timings/dtiming@0");
+	node=of_path_offset(f->tree,"/panel/qcom,dfps-timings/dtiming@0");
 	check(!fdt_delprop(f->tree,node,"htotal")&&!fdt_delprop(f->tree,node,"vtotal")&&
 		!fdt_setprop_u32(f->tree,node,"vfp",1000000000)&&refresh_fixture_parse(f)==ERANGE&&
 		!f->modes.custom_count,"custom pixel clock arithmetic rejects hardware representation overflow");
-	node=fdt_path_offset(f->tree,"/panel/qcom,dfps-timings/dtiming@0");
+	node=of_path_offset(f->tree,"/panel/qcom,dfps-timings/dtiming@0");
 	check(!fdt_setprop_u32(f->tree,node,"vfp",26)&&!refresh_fixture_parse(f),"restore custom porch after overflow");
-	parent=fdt_path_offset(f->tree,"/panel");
+	parent=of_path_offset(f->tree,"/panel");
 	rates[1]=rates[0];
 	check(!fdt_setprop(f->tree,parent,"qcom,dsi-supported-dfps-list",rates,sizeof(rates))&&
 		refresh_fixture_parse(f)==EEXIST,"duplicate DFPS rates are rejected");
-	parent=fdt_path_offset(f->tree,"/panel");
+	parent=of_path_offset(f->tree,"/panel");
 	rates[1]=cpu_to_fdt32(120);
 	check(!fdt_setprop(f->tree,parent,"qcom,dsi-supported-dfps-list",rates,sizeof(rates)),"restore DFPS list");
-	parent=fdt_path_offset(f->tree,"/panel");
+	parent=of_path_offset(f->tree,"/panel");
 	check(!fdt_setprop_string(f->tree,parent,"qcom,mdss-dsi-pan-fps-update","dfps_future")&&
 		!refresh_fixture_parse(f)&&f->modes.update==DISPLAY_REFRESH_UNKNOWN,"unknown DFPS stays unknown");
 	check(f->modes.capability_count==3&&!f->modes.capabilities[0].transition_supported&&
 		!display_refresh_rate_supported(&f->modes,120000),"unknown DFPS metadata cannot authorize switching");
-	node=fdt_path_offset(f->tree,"/panel/qcom,mdss-dsi-display-timings/timing@0");
+	node=of_path_offset(f->tree,"/panel/qcom,mdss-dsi-display-timings/timing@0");
 	check(!fdt_setprop(f->tree,node,"qcom,mdss-dsi-timing-switch-command",command,sizeof(command))&&
 		!refresh_fixture_parse(f)&&(mode=refresh_fixture_mode(f,60000))&&
 		mode->command.length==sizeof(command)&&mode->command.low_power,"bounded timing command view survives parsing");
-	node=fdt_path_offset(f->tree,"/panel/qcom,mdss-dsi-display-timings/timing@0");
+	node=of_path_offset(f->tree,"/panel/qcom,mdss-dsi-display-timings/timing@0");
 	check(!fdt_setprop(f->tree,node,"qcom,mdss-dsi-timing-switch-command",command,sizeof(command)-1U)&&
 		refresh_fixture_parse(f)==EINVAL,"truncated command payload is rejected");
 	{
@@ -211,11 +212,11 @@ void test_display_refresh_modes(void){
 			"drop the flagged command");
 	}
 	check(!refresh_fixture_init(f,true),"reset vendor fixture");
-	node=fdt_path_offset(f->tree,"/panel/qcom,mdss-dsi-display-timings/timing@1");
+	node=of_path_offset(f->tree,"/panel/qcom,mdss-dsi-display-timings/timing@1");
 	check(!fdt_setprop_u32(f->tree,node,"qcom,mdss-dsi-panel-framerate",0)&&
 		refresh_fixture_parse(f)==ERANGE,"zero refresh is rejected");
 	check(!refresh_fixture_init(f,true),"reset overflow fixture");
-	node=fdt_path_offset(f->tree,"/panel/qcom,mdss-dsi-display-timings/timing@1");
+	node=of_path_offset(f->tree,"/panel/qcom,mdss-dsi-display-timings/timing@1");
 	check(!fdt_setprop_u32(f->tree,node,"qcom,mdss-dsi-panel-width",UINT32_MAX)&&
 		refresh_fixture_parse(f)==ERANGE,"raster total overflow is rejected");
 	check(!refresh_fixture_init(f,false)&&!refresh_fixture_parse(f)&&f->modes.count==3,
@@ -223,29 +224,29 @@ void test_display_refresh_modes(void){
 	mode=refresh_fixture_mode(f,120000);
 	check(mode&&mode->pixel_clock_hz==50400000&&mode->timing.htotal==800&&mode->timing.vtotal==525,
 		"mainline and vendor arithmetic agree");
-	parent=fdt_path_offset(f->tree,"/panel/display-timings");
+	parent=of_path_offset(f->tree,"/panel/display-timings");
 	check(!fdt_setprop_u32(f->tree,parent,"native-mode",2)&&!refresh_fixture_parse(f)&&
 		(mode=refresh_fixture_mode(f,120000))&&(mode->timing.flags&DISPLAY_TIMING_PREFERRED),
 		"native-mode chooses preference independently of child order");
-	parent=fdt_path_offset(f->tree,"/panel/display-timings");
+	parent=of_path_offset(f->tree,"/panel/display-timings");
 	check(!fdt_setprop_u32(f->tree,parent,"native-mode",99)&&refresh_fixture_parse(f)==EINVAL,
 		"foreign native-mode phandle is rejected");
 	check(!refresh_fixture_init(f,false),"reset range fixture");
-	node=fdt_path_offset(f->tree,"/panel/display-timings/timing@0");
+	node=of_path_offset(f->tree,"/panel/display-timings/timing@0");
 	check(!fdt_setprop(f->tree,node,"clock-frequency",range,sizeof(range))&&!refresh_fixture_parse(f)&&
 		refresh_fixture_mode(f,60000),"standard ranges choose the typical value");
-	node=fdt_path_offset(f->tree,"/panel/display-timings/timing@0");
+	node=of_path_offset(f->tree,"/panel/display-timings/timing@0");
 	check(!fdt_setprop(f->tree,node,"clock-frequency",range,sizeof(range)-1U)&&
 		refresh_fixture_parse(f)==EINVAL,"partial timing cells are rejected");
-	parent=fdt_path_offset(f->tree,"/panel");
-	check(!fdt_del_node(f->tree,fdt_subnode_offset(f->tree,parent,"display-timings"))&&
+	parent=of_path_offset(f->tree,"/panel");
+	check(!fdt_del_node(f->tree,of_subnode_offset(f->tree,parent,"display-timings"))&&
 		refresh_fixture_parse(f)==ENOENT,"missing DT timings do not invent driver modes");
 	check(!refresh_fixture_init(f,false),"reset single timing fixture");
-	parent=fdt_path_offset(f->tree,"/panel/display-timings");
-	node=fdt_subnode_offset(f->tree,parent,"timing@1");
+	parent=of_path_offset(f->tree,"/panel/display-timings");
+	node=of_subnode_offset(f->tree,parent,"timing@1");
 	check(node>=0&&!fdt_del_node(f->tree,node),"remove second timing");
-	parent=fdt_path_offset(f->tree,"/panel/display-timings");
-	node=fdt_subnode_offset(f->tree,parent,"timing@2");
+	parent=of_path_offset(f->tree,"/panel/display-timings");
+	node=of_subnode_offset(f->tree,parent,"timing@2");
 	check(node>=0&&!fdt_del_node(f->tree,node)&&!refresh_fixture_parse(f)&&f->modes.count==1&&
 		f->modes.rate_count==1&&!f->modes.dynamic,"single-mode panel retains a fixed rate");
 	refresh_capability_test(&f->modes);

@@ -2,6 +2,7 @@
 #define TAG "sdhci-work-test"
 #include"../../drivers/storage/mmc/sdhci-msm/sdhci-msm.h"
 #include"../../drivers/soc/qcom/ice/qcom-ice.h"
+#include<kernel/core/of.h>
 #include<kernel/mm/memory.h>
 #include<kernel/soc/cpu.h>
 #include<kernel/soc/iommu.h>
@@ -112,7 +113,7 @@ static int sdhci_test_dma_init(sdhci_test_dma*test){
 	if(!(test->provider_dev=device_create_by_driver(&sdhci_test_driver)))return ENOMEM;
 	*(sdhci_test_dma**)test->provider_dev->data=test;
 	strlcpy(test->provider_dev->id,"sdhci-work-iommu",sizeof(test->provider_dev->id));
-	test->provider_dev->of=(of_node){.fdt=&test->tree,.node=fdt_path_offset(test->tree,"/iommu")};
+	test->provider_dev->of=(of_node){.fdt=&test->tree,.node=of_path_offset(test->tree,"/iommu")};
 	if((r=device_register(drv_system,test->provider_dev))!=0)return r;
 	if((r=driver_call_probe(test->provider_dev))!=0)return r;
 	return iommu_attach_device(&test->consumer);

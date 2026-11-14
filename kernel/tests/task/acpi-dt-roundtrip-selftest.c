@@ -10,6 +10,7 @@
 #include<stdio.h>
 #include<kernel/core/boot-info.h>
 #include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
 #include<kernel/core/log.h>
 #include<kernel/firmware/acpi-generate.h>
 #include<kernel/firmware/acpi-input.h>
@@ -26,7 +27,7 @@ static void check(bool success,const char*description){
 }
 
 static uint64_t fdt_reg_base(const void*tree,int node){
-	int parent=fdt_parent_offset(tree,node);
+	int parent=of_parent_offset(tree,node);
 	int cells=parent>=0?fdt_address_cells(tree,parent):2;
 	int length=0;
 	const fdt32_t*reg=fdt_getprop(tree,node,"reg",&length);

@@ -215,9 +215,9 @@ static int pmu_tree(struct pmu_test*t,unsigned variant){
 	node=fdt_add_subnode(t->tree,0,"wlan");
 	if(node<0)return node;
 	if((r=fdt_setprop_u32(t->tree,node,"vddaon-supply",2)))return r;
-	t->gpio.of=(of_node){.fdt=&t->tree,.node=fdt_path_offset(t->tree,"/gpio")};
-	t->bt.of=(of_node){.fdt=&t->tree,.node=fdt_path_offset(t->tree,"/bluetooth")};
-	t->wlan.of=(of_node){.fdt=&t->tree,.node=fdt_path_offset(t->tree,variant==3?"/pmu":"/wlan")};
+	t->gpio.of=(of_node){.fdt=&t->tree,.node=of_path_offset(t->tree,"/gpio")};
+	t->bt.of=(of_node){.fdt=&t->tree,.node=of_path_offset(t->tree,"/bluetooth")};
+	t->wlan.of=(of_node){.fdt=&t->tree,.node=of_path_offset(t->tree,variant==3?"/pmu":"/wlan")};
 	return 0;
 }
 
@@ -233,13 +233,13 @@ static void test_pmu(unsigned variant){
 		.driver_data=t,.ngpio=2,.base=-1,.of_fdt=t->tree,.of_node=t->gpio.of.node,.of_node_valid=true};
 	if(!check(!gpiochip_add(&t->chip),"register the fixture's GPIO provider"))return;
 	if(variant==3){
-		of_node supply_node={.fdt=&t->tree,.node=fdt_path_offset(t->tree,"/pmu/regulators/aon")};
+		of_node supply_node={.fdt=&t->tree,.node=of_path_offset(t->tree,"/pmu/regulators/aon")};
 		regulator_config config={.dev=&t->gpio,.of_node=&supply_node,.driver_data=t};
 		t->supply_desc=(regulator_desc){.name="wcn-test-aon",.ops=&supply_ops,.fixed_uV=900000};
 		t->supply=regulator_register(&t->supply_desc,&config);
 		if(!check(t->supply!=NULL,"register the downstream shared input supply"))goto done;
 	}
-	node=fdt_path_offset(t->tree,"/pmu");
+	node=of_path_offset(t->tree,"/pmu");
 	const driver*drv=driver_find_by_node(t->tree,node,&match);
 	if(!check(drv&&match,"match the actual WCN PMU driver"))goto done;
 	t->pmu=device_create_by_driver(drv);

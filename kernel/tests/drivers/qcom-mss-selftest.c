@@ -2,6 +2,7 @@
 /* Qualcomm SDM845 modem boot-state-machine self test. */
 
 #include"../../drivers/remoteproc/qcom-q6v5-mss/qcom-q6v5-mss.h"
+#include<kernel/core/of.h>
 #include<kernel/tests/selftest.h>
 #include<stdlib.h>
 
@@ -304,11 +305,11 @@ static int mss_memory_test(void){
 		if(mpss<0||fdt_setprop_u32(tree,mpss,"phandle",2)||
 		   fdt_setprop(tree,mpss,"reg",reg,sizeof(reg)))goto out;
 		if(binding&2U){
-			mba=fdt_path_offset(tree,"/reserved-memory/mba");
+			mba=of_path_offset(tree,"/reserved-memory/mba");
 			if(fdt_delprop(tree,mba,"size")||
 			   fdt_setprop(tree,mba,"reg",mba_reg,sizeof(mba_reg)))goto out;
 		}else{
-			mpss=fdt_path_offset(tree,"/reserved-memory/mpss");
+			mpss=of_path_offset(tree,"/reserved-memory/mpss");
 			if(fdt_delprop(tree,mpss,"reg")||
 			   fdt_setprop_u64(tree,mpss,"size",0x100000)||
 			   fdt_setprop(tree,mpss,"alloc-ranges",mpss_ranges,sizeof(mpss_ranges)))goto out;
@@ -321,11 +322,11 @@ static int mss_memory_test(void){
 			child=fdt_add_subnode(tree,proc,"mpss");
 			if(child<0||fdt_setprop_u32(tree,child,"memory-region",2))goto out;
 		}else if(fdt_setprop(tree,proc,"memory-region",regions,sizeof(regions)))goto out;
-		dev.of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/remoteproc")};
+		dev.of=(of_node){.fdt=&tree,.node=of_path_offset(tree,"/remoteproc")};
 		if(!(binding&2U)){
 			if(mss_init_memory_regions(&mss)!=ENOENT)goto out;
-			mba=fdt_path_offset(tree,"/reserved-memory/mba");
-			mpss=fdt_path_offset(tree,"/reserved-memory/mpss");
+			mba=of_path_offset(tree,"/reserved-memory/mba");
+			mpss=of_path_offset(tree,"/reserved-memory/mpss");
 			if(!fdt_set_reserved_alloc(tree,mba,0x8dc00000,0x100000)||
 			   !fdt_set_reserved_alloc(tree,mpss,0x90000000,0x100000))goto out;
 		}

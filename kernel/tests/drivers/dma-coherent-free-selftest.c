@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <libfdt.h>
+#include <kernel/core/of.h>
 #include <platform.h>
 #include <kernel/core/driver.h>
 #include <kernel/core/log.h>
@@ -536,16 +537,16 @@ static int coherent_fixture(struct coherent_test *test)
 	if (test->peer) {
 		if (fdt_add_subnode(test->tree, 0, "provider-peer") < 0)
 			return EINVAL;
-		node = fdt_path_offset(test->tree, "/provider-peer");
+		node = of_path_offset(test->tree, "/provider-peer");
 		if (fdt_setprop_u32(test->tree, node, "phandle", 2) ||
 		    fdt_setprop_u32(test->tree, node, "#iommu-cells", 1))
 			return EINVAL;
 	}
-	node = fdt_path_offset(test->tree, "/provider");
+	node = of_path_offset(test->tree, "/provider");
 	if (fdt_setprop_u32(test->tree, node, "phandle", 1) ||
 	    fdt_setprop_u32(test->tree, node, "#iommu-cells", 1))
 		return EINVAL;
-	node = fdt_path_offset(test->tree, consumer_path);
+	node = of_path_offset(test->tree, consumer_path);
 	if (fdt_setprop(test->tree, node, "iommus", spec,
 			test->peer ? sizeof(spec) : 2 * sizeof(*spec)) ||
 	    (!test->uncached && fdt_setprop(test->tree, node, "dma-coherent", NULL, 0)))
@@ -658,10 +659,10 @@ static int coherent_fixture(struct coherent_test *test)
 		    fdt_setprop(test->tree, region, "iommu-addresses", property, length))
 			return EINVAL;
 	}
-	test->provider_node = fdt_path_offset(test->tree, "/provider");
-	test->consumer_node = fdt_path_offset(test->tree, consumer_path);
+	test->provider_node = of_path_offset(test->tree, "/provider");
+	test->consumer_node = of_path_offset(test->tree, consumer_path);
 	test->provider_owner_node = test->streaming == 4 ?
-		fdt_path_offset(test->tree, "/provider-owner") : -1;
+		of_path_offset(test->tree, "/provider-owner") : -1;
 	r = coherent_start_provider(test);
 	if (r)
 		return r;
@@ -672,7 +673,7 @@ static int coherent_fixture(struct coherent_test *test)
 	}
 	if (test->peer) {
 		test->peer->tree = test->tree;
-		test->peer->provider_node = fdt_path_offset(test->tree, "/provider-peer");
+		test->peer->provider_node = of_path_offset(test->tree, "/provider-peer");
 		r = coherent_start_provider(test->peer);
 		if (r)
 			return r;

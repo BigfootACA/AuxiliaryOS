@@ -6,6 +6,7 @@
 #include<string.h>
 #include<stdio.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 #undef TAG
 #define TAG "qcom-pmic-pon-test"
 #include"qcom-pmic-fixture.h"
@@ -43,7 +44,7 @@ static void check(bool ok,const char*what){
 
 static int add_node(const char*parent_path,const char*name,const char*compatible){
 	int parent,node;
-	if((parent=fdt_path_offset(tree,parent_path))<0)return parent;
+	if((parent=of_path_offset(tree,parent_path))<0)return parent;
 	if((node=fdt_add_subnode(tree,parent,name))<0)return node;
 	if(fdt_setprop_string(tree,node,"compatible",compatible))return -1;
 	return node;
@@ -65,7 +66,7 @@ static int build_tree(void){
 	int root_node,intc,controller,pmic,pon,node;
 	if(!(tree=zalloc(16384)))return ENOMEM;
 	if(fdt_create_empty_tree(tree,16384))return EIO;
-	root_node=fdt_path_offset(tree,"/");
+	root_node=of_path_offset(tree,"/");
 	if(root_node<0||(intc=fdt_add_subnode(tree,root_node,"intc"))<0)return EIO;
 	if(fdt_setprop_string(tree,intc,"compatible","test,intc")||
 		fdt_setprop(tree,intc,"interrupt-controller",NULL,0)||
@@ -123,8 +124,8 @@ static int build_tree(void){
 		add_reg(pon,0x1300,PON_PBS,true))return EIO;
 	if((node=add_node("/spmi@0/pmic@0/pon@1300","pwrkey","qcom,pmk8350-pwrkey"))<0||
 		add_irq(node,0x43,true))return EIO;
-	if((intc=fdt_path_offset(tree,"/intc"))<0||
-		(controller=fdt_path_offset(tree,"/spmi@0"))<0)return EIO;
+	if((intc=of_path_offset(tree,"/intc"))<0||
+		(controller=of_path_offset(tree,"/spmi@0"))<0)return EIO;
 	if(!(fixture=zalloc(sizeof(*fixture))))return ENOMEM;
 	if(qcom_pmic_fixture_init(fixture,tree,controller,"pon-test"))return EIO;
 	if(qcom_pmic_fixture_register(fixture))return EIO;
@@ -224,10 +225,10 @@ static int test_reason(void){
 	device*qpnp2=NULL,*qpnp1=NULL,*qpnp8=NULL,*fail=NULL;
 	uint8_t value;
 	int pmic,node,r=EIO;
-	if(!drv||(pmic=fdt_path_offset(tree,"/spmi@0/pmic@0"))<0)goto out;
+	if(!drv||(pmic=of_path_offset(tree,"/spmi@0/pmic@0"))<0)goto out;
 	if(fill8(0x801,0)||fill8(0x805,4)||fill8(0xb05,4)||
 		fill8(0xe05,1)||fill8(0xc05,8)||fill8(0xd01,0))goto out;
-	if((node=fdt_path_offset(tree,"/spmi@0/pmic@0/pon@800"))<0||
+	if((node=of_path_offset(tree,"/spmi@0/pmic@0/pon@800"))<0||
 		!(pm8998=new_dev(node,drv,"pon-pm8998")))goto out;
 	check(drv->probe(pm8998)==0,"probe a GEN2 PON provider");
 	if(fill8(0x88f,0x01))goto out;
@@ -246,7 +247,7 @@ static int test_reason(void){
 	notify_reason(pm8998,REBOOT_REBOOT_COLD,"broken");
 	check(!read8(0x88f,&value)&&value==0x07,
 		"ignore a reboot mode property with the wrong length");
-	if((node=fdt_path_offset(tree,"/spmi@0/pmic@0/pon@900"))<0||
+	if((node=of_path_offset(tree,"/spmi@0/pmic@0/pon@900"))<0||
 		!(pm8916=new_dev(node,drv,"pon-pm8916")))goto out;
 	check(drv->probe(pm8916)==0,"probe a GEN1 PON provider");
 	if(fill8(0x98f,0x03))goto out;
@@ -256,14 +257,14 @@ static int test_reason(void){
 	notify_reason(pm8916,REBOOT_REBOOT_COLD,"recovery");
 	check(!read8(0x98f,&value)&&value==0x07,
 		"store recovery in the GEN1 reason field");
-	if((node=fdt_path_offset(tree,"/spmi@0/pmic@0/pon@a00"))<0||
+	if((node=of_path_offset(tree,"/spmi@0/pmic@0/pon@a00"))<0||
 		!(pm8941=new_dev(node,drv,"pon-pm8941")))goto out;
 	check(drv->probe(pm8941)==0,"probe a PON provider without reason bits");
 	if(fill8(0xa8f,0xaa))goto out;
 	notify_reason(pm8941,REBOOT_REBOOT_COLD,"bootloader");
 	check(!read8(0xa8f,&value)&&value==0xaa,
 		"leave the spare register alone without a reason field");
-	if((node=fdt_path_offset(tree,"/spmi@0/pmic@0/pon@b00"))<0||
+	if((node=of_path_offset(tree,"/spmi@0/pmic@0/pon@b00"))<0||
 		!(qpnp2=new_dev(node,drv,"pon-qpnp-gen2")))goto out;
 	check(drv->probe(qpnp2)==0,
 		"derive the GEN2 reason shift from the qpnp subtype");
@@ -274,7 +275,7 @@ static int test_reason(void){
 	notify_reason(qpnp2,REBOOT_REBOOT_COLD,"keys-clear");
 	check(!read8(0xb8f,&value)&&value==0x0c,
 		"store a platform qpnp reason");
-	if((node=fdt_path_offset(tree,"/spmi@0/pmic@0/pon@e00"))<0||
+	if((node=of_path_offset(tree,"/spmi@0/pmic@0/pon@e00"))<0||
 		!(qpnp1=new_dev(node,drv,"pon-qpnp-gen1")))goto out;
 	check(drv->probe(qpnp1)==0,
 		"derive the GEN1 reason shift from the qpnp subtype");
@@ -282,11 +283,11 @@ static int test_reason(void){
 	notify_reason(qpnp1,REBOOT_REBOOT_COLD,"bootloader");
 	check(!read8(0xe8f,&value)&&value==0x08,
 		"store the qpnp GEN1 bootloader reason");
-	if((node=fdt_path_offset(tree,"/spmi@0/pmic@0/pon@c00"))<0||
+	if((node=of_path_offset(tree,"/spmi@0/pmic@0/pon@c00"))<0||
 		!(qpnp8=new_dev(node,drv,"pon-qpnp-gen3")))goto out;
 	check(drv->probe(qpnp8)==ENODEV,
 		"reject an unsupported qpnp PON subtype");
-	if((node=fdt_path_offset(tree,"/spmi@0/pmic@0/pon@d00"))<0||
+	if((node=of_path_offset(tree,"/spmi@0/pmic@0/pon@d00"))<0||
 		!(fail=new_dev(node,drv,"pon-fail")))goto out;
 	check(!kern_reboot_notify_register(
 		REBOOT_PRIO_EARLY,qcom_pon_reboot_mode_notify,fail->data),
@@ -329,7 +330,7 @@ static int test_key(void){
 	uint8_t value;
 	int node,r=EIO;
 	if(!drv)goto out;
-	if((node=fdt_path_offset(tree,"/spmi@0/pmic@0/pon@800/pwrkey-fail"))<0||
+	if((node=of_path_offset(tree,"/spmi@0/pmic@0/pon@800/pwrkey-fail"))<0||
 		!(fail=new_dev(node,drv,"pwrkey-fail")))goto out;
 	check(!kern_reboot_notify_register(
 		REBOOT_PRIO_PRE,pm8941_pwrkey_reboot_notify,fail->data),
@@ -347,7 +348,7 @@ static int test_key(void){
 
 	if(fill8(0x801,0)||fill8(0x805,4)||fill8(0x870,0)||
 		fill8(0x871,0)||fill8(0x810,0))goto out;
-	if((node=fdt_path_offset(tree,"/spmi@0/pmic@0/pon@800/pwrkey"))<0||
+	if((node=of_path_offset(tree,"/spmi@0/pmic@0/pon@800/pwrkey"))<0||
 		!(key=new_dev(node,drv,"pwrkey")))goto out;
 	check(drv->probe(key)==0,"probe a GEN2 power key");
 	check(of_irq_get(&key->of,0,&key_irq,&type)==0,"resolve the power-key IRQ");
@@ -371,7 +372,7 @@ static int test_key(void){
 			"report the power-key release after the debounce window");
 	}
 
-	if((node=fdt_path_offset(tree,"/spmi@0/pmic@0/pon@800/resin"))<0||
+	if((node=of_path_offset(tree,"/spmi@0/pmic@0/pon@800/resin"))<0||
 		!(resin=new_dev(node,drv,"resin")))goto out;
 	check(drv->probe(resin)==0,"probe a GEN2 resin key");
 	check(of_irq_get(&resin->of,0,&resin_irq,&type)==0,
@@ -391,10 +392,10 @@ static int test_key(void){
 		irq_dispatch_domain(root,0x42,0);
 	}
 
-	if((node=fdt_path_offset(tree,"/spmi@0/pmic@0/pon@800/pwrkey-bad0"))<0||
+	if((node=of_path_offset(tree,"/spmi@0/pmic@0/pon@800/pwrkey-bad0"))<0||
 		!(bad0=new_dev(node,drv,"pwrkey-bad0")))goto out;
 	check(drv->probe(bad0)==EINVAL,"reject a zero debounce time");
-	if((node=fdt_path_offset(tree,"/spmi@0/pmic@0/pon@800/pwrkey-bad1"))<0||
+	if((node=of_path_offset(tree,"/spmi@0/pmic@0/pon@800/pwrkey-bad1"))<0||
 		!(bad1=new_dev(node,drv,"pwrkey-bad1")))goto out;
 	check(drv->probe(bad1)==EINVAL,
 		"reject a debounce time above two seconds");
@@ -419,7 +420,7 @@ static int test_key(void){
 	if(fill8(0x1305,8)||fill8(0x1310,0)||
 		fill8(0x871,5)||fill8(0x1371,3))goto out;
 	qcom_pmic_fixture_clear_events(fixture);
-	if((node=fdt_path_offset(tree,"/spmi@0/pmic@0/pon@1300/pwrkey"))<0||
+	if((node=of_path_offset(tree,"/spmi@0/pmic@0/pon@1300/pwrkey"))<0||
 		!(gen3=new_dev(node,drv,"pwrkey-gen3")))goto out;
 	check(drv->probe(gen3)==0,"probe a gen3 power key");
 	check(saw_event(QCOM_PMIC_FIXTURE_READ,0x871)&&
@@ -484,7 +485,7 @@ out:
 static int qcom_pmic_pon_test(void){
 	int r=EIO;
 	if(build_tree())goto out;
-	tree=fdt_path_offset(tree,"/")>=0?tree:NULL;
+	tree=of_path_offset(tree,"/")>=0?tree:NULL;
 	if(!tree)goto out;
 	if((r=test_reason()))goto out;
 	if((r=test_key()))goto out;

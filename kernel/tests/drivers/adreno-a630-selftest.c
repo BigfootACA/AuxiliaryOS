@@ -6,6 +6,7 @@
 #include<kernel/soc/dma-buffer.h>
 #include<kernel/tests/selftest.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 
 typedef struct model{
 	adreno_exec exec;
@@ -893,8 +894,8 @@ static void bindings(void){
 		"resolve mainline SDM845 GMU, embedded RSC and separate PDC resources");
 	S("compatible","qcom,kgsl-3d0");C("qcom,chipid",0x06030002U);
 	F(fdt_delprop(tree,node,"qcom,gmu"));
-	F(node=fdt_path_offset(tree,"/gmu@506a000"));S("compatible","qcom,gmu");
-	gpu.node=fdt_path_offset(tree,"/gpu@5000000");
+	F(node=of_path_offset(tree,"/gmu@506a000"));S("compatible","qcom,gmu");
+	gpu.node=of_path_offset(tree,"/gpu@5000000");
 	check(!adreno_dt_parse(&gpu,&binding)&&binding.downstream&&
 		binding.rscc.address==0x508d000U,"resolve legacy KGSL identity and common GMU resource names");
 	S("reg-names","gmu\0missing\0gmu_pdc_seq");

@@ -5,6 +5,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/log.h>
 #include<kernel/tests/selftest.h>
@@ -1021,8 +1022,8 @@ static int sensor_core_selftest(void){
 	}
 	check(
 		dt->provider.node!=dt->consumer.node&&
-		fdt_path_offset(dt->tree,"/sensor-provider")==dt->provider.node&&
-		fdt_path_offset(dt->tree,"/sensor-consumer")==dt->consumer.node&&
+		of_path_offset(dt->tree,"/sensor-provider")==dt->provider.node&&
+		of_path_offset(dt->tree,"/sensor-consumer")==dt->consumer.node&&
 		fdt_get_phandle(dt->tree,dt->provider.node)==1,
 		"Device Tree resolves distinct provider and consumer nodes"
 	);

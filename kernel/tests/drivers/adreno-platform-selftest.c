@@ -413,7 +413,7 @@ static void resource_defer_tests(void){
 	F(cells(tree,node,"clocks",clocks,ARRAY_SIZE(clocks)));
 	F(fdt_setprop(tree,node,"clock-names","gmu_clk\0ahb_clk",16U));
 	gmu.of=(of_node){.fdt=&tree,.node=node};
-	provider.node=fdt_path_offset(tree,"/clock-provider");
+	provider.node=of_path_offset(tree,"/clock-provider");
 	strlcpy(dev.id,"adreno-probe-test",sizeof(dev.id));
 	strlcpy(gmu.id,"adreno-gmu-probe-test",sizeof(gmu.id));
 	spinlock_init(&dev.lock);spinlock_init(&gmu.lock);
@@ -566,7 +566,7 @@ static void binding_tests(void){
 	C("qcom,sku-codes",0U);C("#address-cells",1U);C("#size-cells",0U);
 	F(node=fdt_add_subnode(tree,node,"level@0"));
 	C("reg",0U);C("qcom,gpu-freq",600000000U);C("qcom,level",128U);C("qcom,bus-freq",5U);
-	F(node=fdt_path_offset(tree,"/gpu@3d00000/qcom,gpu-pwrlevel-bins"));
+	F(node=of_path_offset(tree,"/gpu@3d00000/qcom,gpu-pwrlevel-bins"));
 	F(node=fdt_add_subnode(tree,node,"qcom,gpu-pwrlevels-0"));
 	C("qcom,speed-bin",190U);C("qcom,sku-codes",2U);
 	C("#address-cells",1U);C("#size-cells",0U);C("qcom,initial-pwrlevel",10U);
@@ -580,16 +580,16 @@ static void binding_tests(void){
 	S("compatible","qcom,kgsl-smmu-v2");
 	F(node=fdt_add_subnode(tree,node,"gfx3d_secure"));
 	S("compatible","qcom,smmu-kgsl-cb");C("iommus",5U,2U,0U);
-	F(node=fdt_path_offset(tree,"/iommu-wrapper"));
+	F(node=of_path_offset(tree,"/iommu-wrapper"));
 	F(node=fdt_add_subnode(tree,node,"gfx3d_lpac"));
 	S("compatible","qcom,smmu-kgsl-cb");C("iommus",5U,1U,0U);
-	F(node=fdt_path_offset(tree,"/iommu-wrapper"));
+	F(node=of_path_offset(tree,"/iommu-wrapper"));
 	F(node=fdt_add_subnode(tree,node,"gfx3d_user"));
 	S("compatible","qcom,smmu-kgsl-cb");C("iommus",5U,0U,0U);
 	const char*paths[]={"/gpu@3d00000","/gmu@3d37000"};
 	for(unsigned i=0;i<ARRAY_SIZE(paths);i++){
 		of_match*match=NULL;
-		int offset=fdt_path_offset(tree,paths[i]);
+		int offset=of_path_offset(tree,paths[i]);
 		const driver*drv=driver_find_by_node(tree,offset,&match);
 		check(drv&&match&&!strcmp(drv->id,i?"adreno-gmu":"adreno"),"match downstream GPU and GMU bindings");
 		device dev={.of={.fdt=&tree,.node=offset},.driver=drv,.status=DEVICE_STOPPED};
@@ -600,7 +600,7 @@ static void binding_tests(void){
 		check((r!=ENOENT&&r!=ENXIO)||dev.status==DEVICE_FAILED,
 			"missing downstream GPU firmware leaves a terminal failed device");
 	}
-	of_node gpu={.fdt=&tree,.node=fdt_path_offset(tree,paths[0])};
+	of_node gpu={.fdt=&tree,.node=of_path_offset(tree,paths[0])};
 	adreno_dt_binding binding;
 	check(!adreno_dt_parse(&gpu,&binding)&&binding.downstream&&
 		binding.rscc.address==0x3d50000U&&binding.rscc.size==0x10000U&&
@@ -626,14 +626,14 @@ static void binding_tests(void){
 	}
 	check(streams,"GPU IOMMU aliases include user and LPAC streams but exclude the secure context");
 	check(!adreno_dt_gmu_check(&binding.gmu),"downstream GMU validates its supported GPU owner before DMA setup");
-	F(node=fdt_path_offset(tree,"/gpu@3d00000"));C("qcom,chipid",0x12345678U);
-	gpu.node=fdt_path_offset(tree,"/gpu@3d00000");
+	F(node=of_path_offset(tree,"/gpu@3d00000"));C("qcom,chipid",0x12345678U);
+	gpu.node=of_path_offset(tree,"/gpu@3d00000");
 	check(adreno_dt_parse(&gpu,&binding)==ENODEV,"reject a different GPU chip before preparing hardware resources");
 	const uint32_t unsupported[]={0x06050000U,0x07040001U,0x12345678U};
 	for(unsigned j=0;j<ARRAY_SIZE(unsupported);j++){
-		F(node=fdt_path_offset(tree,paths[0]));C("qcom,chipid",unsupported[j]);
+		F(node=of_path_offset(tree,paths[0]));C("qcom,chipid",unsupported[j]);
 		for(unsigned i=0;i<ARRAY_SIZE(paths);i++){
-			int offset=fdt_path_offset(tree,paths[i]);
+			int offset=of_path_offset(tree,paths[i]);
 			const driver*drv=driver_find_by_node(tree,offset,NULL);
 			device dev={.of={.fdt=&tree,.node=offset},.driver=drv,.status=DEVICE_STOPPED};
 			spinlock_init(&dev.lock);
@@ -672,7 +672,7 @@ static void mainline_binding_tests(void){
 	S("compatible","qcom,adreno-44050001\0qcom,adreno");C("qcom,gmu",7U);
 	C("reg",0U,0x3d00000U,0U,0x40000U);S("reg-names","kgsl_3d0_reg_memory");
 	C("operating-points-v2",8U);C("iommus",5U,0U,0U,5U,1U,0U);
-	of_node gpu={.fdt=&tree,.node=fdt_path_offset(tree,"/gpu@3d00000")};
+	of_node gpu={.fdt=&tree,.node=of_path_offset(tree,"/gpu@3d00000")};
 	const char*gpu_specific[]={"qcom,adreno-630.1","qcom,adreno-630.2",
 		"qcom,adreno-690.0","qcom,adreno-44050001","qcom,adreno-gpu-gen8-0-1",
 		"qcom,adreno-44050a01","qcom,adreno-gpu-gen8-2-1"};
@@ -699,11 +699,11 @@ static void mainline_binding_tests(void){
 			"platform matches every bare chip-specific GMU compatible");
 		F(fdt_del_node(tree,node));
 	}
-	F(node=fdt_path_offset(tree,"/gmu@3d37000"));
+	F(node=of_path_offset(tree,"/gmu@3d37000"));
 	S("compatible","qcom,adreno-gmu-830.1\0qcom,adreno-gmu");
-	F(node=fdt_path_offset(tree,"/gpu@3d00000"));
+	F(node=of_path_offset(tree,"/gpu@3d00000"));
 	S("compatible","qcom,adreno-44050001\0qcom,adreno");
-	gpu.node=fdt_path_offset(tree,"/gpu@3d00000");
+	gpu.node=of_path_offset(tree,"/gpu@3d00000");
 	adreno_dt_binding binding;
 	check(!adreno_dt_parse(&gpu,&binding)&&!binding.downstream&&binding.rscc.address==0x3d50000U&&
 		binding.rscc.size==0x1000U,"mainline DT retains its GMU-contained RSCC window with 64-bit reg cells");
@@ -719,7 +719,7 @@ static void mainline_binding_tests(void){
 	check(!adreno_dt_gmu_check(&binding.gmu),"mainline GMU validates its GPU phandle owner");
 	const char*paths[]={"/gpu@3d00000","/gmu@3d37000"};
 	for(unsigned i=0;i<ARRAY_SIZE(paths);i++){
-		int offset=fdt_path_offset(tree,paths[i]);
+		int offset=of_path_offset(tree,paths[i]);
 		const driver*drv=driver_find_by_node(tree,offset,NULL);
 		device dev={.of={.fdt=&tree,.node=offset},.driver=drv,.status=DEVICE_STOPPED};
 		spinlock_init(&dev.lock);
@@ -729,9 +729,9 @@ static void mainline_binding_tests(void){
 		check((r!=ENOENT&&r!=ENXIO)||dev.status==DEVICE_FAILED,
 			"missing mainline GPU firmware leaves a terminal failed device");
 	}
-	F(node=fdt_path_offset(tree,paths[0]));S("compatible","qcom,adreno-740.1\0qcom,adreno");
+	F(node=of_path_offset(tree,paths[0]));S("compatible","qcom,adreno-740.1\0qcom,adreno");
 	for(unsigned i=0;i<ARRAY_SIZE(paths);i++){
-		int offset=fdt_path_offset(tree,paths[i]);
+		int offset=of_path_offset(tree,paths[i]);
 		const driver*drv=driver_find_by_node(tree,offset,NULL);
 		device dev={.of={.fdt=&tree,.node=offset},.driver=drv,.status=DEVICE_STOPPED};
 		spinlock_init(&dev.lock);

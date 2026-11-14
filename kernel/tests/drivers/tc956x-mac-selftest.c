@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 #define TAG "tc956x-mac-test"
 #include "../../drivers/net/ethernet/stmmac/tc956x/tc956x.h"
+#include<kernel/core/of.h>
 #include "../../drivers/net/ethernet/stmmac/stmmac-core/stmmac-core.h"
 #include<kernel/tests/selftest.h>
 #include<kernel/core/cmdline.h>
@@ -203,7 +204,7 @@ static int tc_cell_test(struct tc_mac_test*t){
 	f->eeprom=(eeprom_device){
 		.name="tc956x-mac-cell-ram",.dev=&f->dev,.ops=&ops,.priv=f,
 		.size=sizeof(f->bytes),.read_only=true,.of_fdt=f->tree,
-		.of_node=fdt_path_offset(f->tree,"/eeprom"),.of_node_valid=true,
+		.of_node=of_path_offset(f->tree,"/eeprom"),.of_node_valid=true,
 	};
 	if((r=eeprom_register_device(&f->eeprom))!=0)goto out;
 	for(unsigned i=0;i<ARRAYLEN(cells);i++){
@@ -266,7 +267,7 @@ static int tc_cell_test(struct tc_mac_test*t){
 		    !ethernet_address_valid(f->mac.fallback_mac),
 		 "EEPROM transport errors do not invent blank data");
 	f->read_error=0;
-	cell=fdt_node_offset_by_phandle(f->tree,0x7f002001);
+	cell=of_node_offset_by_phandle(f->tree,0x7f002001);
 	reg[1]=cpu_to_fdt32(5);
 	if(fdt_setprop(f->tree,cell,"reg",reg,sizeof(reg))){r=EIO;goto out;}
 	unsigned reads=f->reads;

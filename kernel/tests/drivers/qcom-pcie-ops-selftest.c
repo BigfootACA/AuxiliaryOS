@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include"../../drivers/pci/qcom-dw/qcom-dw-pcie.h"
+#include<kernel/core/of.h>
 #undef TAG
 #define TAG "qcom-pcie-ops-test"
 #include<kernel/tests/selftest.h>
@@ -373,7 +374,7 @@ static int qcom_ops_topology_init(qcom_ops_topology*t){
 	fdt32_t phys=cpu_to_fdt32(1);
 	t->tree=t->storage;
 	if(fdt_create_empty_tree(t->tree,sizeof(t->storage)))return EIO;
-	root=fdt_path_offset(t->tree,"/");
+	root=of_path_offset(t->tree,"/");
 	if(root<0||fdt_setprop_u32(t->tree,root,"#address-cells",2)||
 	   fdt_setprop_u32(t->tree,root,"#size-cells",2))return EIO;
 	controller=fdt_add_subnode(t->tree,root,"pcie@0");
@@ -384,8 +385,8 @@ static int qcom_ops_topology_init(qcom_ops_topology*t){
 	if(phy_node<0||
 	   fdt_setprop_u32(t->tree,phy_node,"phandle",1)||
 	   fdt_setprop_u32(t->tree,phy_node,"#phy-cells",0))return EIO;
-	controller=fdt_path_offset(t->tree,"/pcie@0");
-	phy_node=fdt_path_offset(t->tree,"/phy@0");
+	controller=of_path_offset(t->tree,"/pcie@0");
+	phy_node=of_path_offset(t->tree,"/phy@0");
 	if(controller<0||phy_node<0)return EIO;
 	node=fdt_add_subnode(t->tree,controller,"pcie@0");
 	if(node<0||fdt_setprop_string(t->tree,node,"device_type","pci")||

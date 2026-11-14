@@ -3,6 +3,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/log.h>
 #include<kernel/soc/clock.h>
@@ -97,13 +98,13 @@ static int fixture_init(uartdm_fixture*fixture){
 	strlcpy(fixture->supplier->id,"uartdm-clock-supplier",sizeof(fixture->supplier->id));
 	fixture->supplier->of=(of_node){
 		.fdt=&fixture->tree,
-		.node=fdt_path_offset(fixture->tree,"/clock-provider"),
+		.node=of_path_offset(fixture->tree,"/clock-provider"),
 	};
 	if((error=device_register(drv_system,fixture->supplier)))return error;
 	if((error=driver_call_probe(fixture->supplier)))return error;
 	fixture->provider=(clk_provider){
 		.dev=fixture->supplier,.of_fdt=fixture->tree,
-		.of_node=fdt_path_offset(fixture->tree,"/clock-provider"),
+		.of_node=of_path_offset(fixture->tree,"/clock-provider"),
 		.of_node_valid=true,.clocks=fixture->slots,.num_clocks=2,.clock_cells=1,
 	};
 	if((error=clk_provider_register(&fixture->provider)))return error;

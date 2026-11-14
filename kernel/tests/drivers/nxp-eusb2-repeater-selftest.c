@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #define TAG "nxp-eusb2-test"
 #include "../../drivers/soc/phy/nxp/nxp-eusb2-repeater.h"
+#include<kernel/core/of.h>
 #include <kernel/core/log.h>
 #include <kernel/connections/gpio.h>
 #include <kernel/connections/i2c.h>
@@ -341,7 +342,7 @@ static int fixture_tree(struct nxp_fixture *fixture)
 	if (regulator_low < 0 ||
 	    fdt_setprop_u32(fixture->tree, regulator_low, "phandle", 12))
 		return EINVAL;
-	bus = fdt_path_offset(fixture->tree, "/i2c");
+	bus = of_path_offset(fixture->tree, "/i2c");
 	repeater = fdt_add_subnode(fixture->tree, bus, "repeater@4f");
 	if (repeater < 0 ||
 	    fdt_setprop_u32(fixture->tree, repeater, "reg", 0x4f) ||
@@ -374,7 +375,7 @@ static int fixture_device(struct nxp_fixture *fixture, const driver *drv,
 	device *dev;
 	int parent_node, r;
 
-	node.node = fdt_path_offset(fixture->tree, path);
+	node.node = of_path_offset(fixture->tree, path);
 	if (node.node < 0)
 		return EINVAL;
 	if (drv->of && driver_find_by_node(fixture->tree, node.node,
@@ -385,7 +386,7 @@ static int fixture_device(struct nxp_fixture *fixture, const driver *drv,
 		return ENOMEM;
 	*out = dev;
 	strlcpy(dev->id, drv->id, sizeof(dev->id));
-	parent_node = fdt_parent_offset(fixture->tree, node.node);
+	parent_node = of_parent_offset(fixture->tree, node.node);
 	r = device_fill_of_node_with_parent(dev, &node, parent_node);
 	if (r)
 		return r;
@@ -483,16 +484,16 @@ static int fixture_run_case(bool legacy)
 		.label = "nxp-eusb2-test-gpio", .dev = fixture->bus_dev,
 		.ops = &fixture_gpio_ops, .driver_data = fixture, .ngpio = 1,
 		.base = -1, .of_node_valid = true, .of_fdt = fixture->tree,
-		.of_node = fdt_path_offset(fixture->tree, "/gpio"),
+		.of_node = of_path_offset(fixture->tree, "/gpio"),
 	};
 	r = gpiochip_add(&fixture->gpio);
 	if (r)
 		goto cleanup;
 	high_node = (of_node) { .fdt = &fixture->tree,
-				.node = fdt_path_offset(fixture->tree,
+				.node = of_path_offset(fixture->tree,
 							"/regulator-high") };
 	low_node = (of_node) { .fdt = &fixture->tree,
-			       .node = fdt_path_offset(fixture->tree,
+			       .node = of_path_offset(fixture->tree,
 							"/regulator-low") };
 	descs[0] = (regulator_desc) {
 		.name = legacy ? "nxp-eusb2-test-vdd3" : "nxp-eusb2-test-vdd3v3",

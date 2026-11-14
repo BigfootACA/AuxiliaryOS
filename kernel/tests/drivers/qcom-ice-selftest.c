@@ -2,6 +2,7 @@
 #include"../../drivers/soc/qcom/ice/qcom-ice.h"
 #include<kernel/tests/selftest.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 
 static int qcom_ice_selftest(void){
 	qcom_ice ice={.provider=true,.ready=true,.hardware_supported=true};
@@ -33,12 +34,12 @@ static int qcom_ice_selftest(void){
 	errno=0;
 	check(!qcom_ice_get(&consumer)&&errno==EPROBE_DEFER,
 		"enabled ICE waits for its provider");
-	node=fdt_path_offset(tree,"/crypto");
+	node=of_path_offset(tree,"/crypto");
 	if(fdt_setprop_string(tree,node,"status","disabled")){
 		free(registers);
 		return EIO;
 	}
-	consumer.of.node=fdt_path_offset(tree,"/storage");
+	consumer.of.node=of_path_offset(tree,"/storage");
 	errno=0;
 	check(!qcom_ice_get(&consumer)&&errno==ENOENT,
 		"disabled optional ICE does not defer storage discovery");

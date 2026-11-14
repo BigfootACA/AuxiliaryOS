@@ -2,6 +2,7 @@
 /* Native host transfers with distinct coherent mappings and RAM completion. */
 #define TAG "qcom-dsi-sync-test"
 #include "../../drivers/interaction/display/qcom/qcom-dsi/qcom-dsi-host.h"
+#include<kernel/core/of.h>
 #include <kernel/soc/dma.h>
 #include <kernel/tests/selftest.h>
 #include <kernel/time/timer.h>
@@ -43,7 +44,7 @@ static int add_endpoint(fdt tree, int parent, unsigned int port_id, unsigned int
 	char name[24];
 	int ports, port, endpoint;
 
-	ports = fdt_subnode_offset(tree, parent, "ports");
+	ports = of_subnode_offset(tree, parent, "ports");
 	if (ports < 0)
 		ports = fdt_add_subnode(tree, parent, "ports");
 	if (ports < 0)
@@ -77,7 +78,7 @@ static int setup_graph(struct sync_fixture *fixture)
 		qcom_dsi *d = &fixture->hosts[i];
 		const char *path = i ? "/dsi1" : "/dsi0";
 
-		node = fdt_path_offset(tree, path);
+		node = of_path_offset(tree, path);
 		if (node < 0 || fdt_setprop(tree, node, "qcom,dual-dsi-mode", NULL, 0) ||
 		    fdt_setprop(tree, node, "qcom,sync-dual-dsi", NULL, 0) ||
 		    (!i && fdt_setprop(tree, node, "qcom,master-dsi", NULL, 0)))
@@ -85,7 +86,7 @@ static int setup_graph(struct sync_fixture *fixture)
 		r = add_endpoint(tree, node, 1, 0x10 + i, 0x20 + i);
 		if (r)
 			return r;
-		panel = fdt_path_offset(tree, "/panel");
+		panel = of_path_offset(tree, "/panel");
 		r = add_endpoint(tree, panel, i, 0x20 + i, 0x10 + i);
 		if (r)
 			return r;
@@ -96,7 +97,7 @@ static int setup_graph(struct sync_fixture *fixture)
 
 		d->dev->of = (of_node){
 		    .fdt = &fixture->holder,
-		    .node = fdt_path_offset(tree, i ? "/dsi1" : "/dsi0"),
+		    .node = of_path_offset(tree, i ? "/dsi1" : "/dsi0"),
 		};
 		d->bonded = dsi_property_present(&d->dev->of, "qcom,dual-dsi-mode");
 		d->bond_master = dsi_property_present(&d->dev->of, "qcom,master-dsi");

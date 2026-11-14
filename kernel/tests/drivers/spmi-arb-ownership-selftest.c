@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #define TAG "spmi-arb-test"
 #include"../../drivers/soc/spmi/qcom-spmi-pmic-arb/qcom-spmi-pmic-arb.h"
+#include<kernel/core/of.h>
 #include<kernel/tests/selftest.h>
 
 typedef struct arb_fixture{
@@ -220,7 +221,7 @@ static int arb_ownership_test(void){
 		check(spmi_device_init(&nested_dev,&spmi)==ENODEV);
 		check(fdt_delprop(tree,peripheral,"reg")==0);
 		check(spmi_device_init(&owned_dev,&spmi)==ENODEV);
-		nested_dev.of.node=fdt_path_offset(tree,"/spmi@0/pmic@0/peripheral/nested");
+		nested_dev.of.node=of_path_offset(tree,"/spmi@0/pmic@0/peripheral/nested");
 		check(spmi_device_init(&nested_dev,&spmi)==ENODEV);
 		check(fdt_setprop(tree,peripheral,"reg",NULL,0)==0);
 		check(spmi_device_init(&owned_dev,&spmi)==EINVAL);
@@ -233,7 +234,7 @@ static int arb_ownership_test(void){
 		check(fdt_setprop_u32(tree,peripheral,"reg",0x10000)==0);
 		check(spmi_device_init(&owned_dev,&spmi)==EINVAL);
 		composite_dev.of=(of_node){.fdt=&tree,
-			.node=fdt_path_offset(tree,"/spmi@0/pmic@0/composite")};
+			.node=of_path_offset(tree,"/spmi@0/pmic@0/composite")};
 		check(spmi_device_init(&composite_dev,&spmi)==ENODEV);
 		check(spmi_device_init_at(&composite_dev,&spmi,0x140)==ENODEV);
 		check(spmi_device_init_at(&composite_dev,&spmi,0x240)==ENODEV);
@@ -243,25 +244,25 @@ static int arb_ownership_test(void){
 		*(uint32_t*)((uint8_t*)f->rd+read_owned+PMIC_ARB_STATUS)=PMIC_ARB_STATUS_DONE;
 		*(uint32_t*)((uint8_t*)f->rd+read_owned+PMIC_ARB_RDATA0)=0xa5;
 		check(!spmi_read(&spmi,0x40,&read,1)&&read==0xa5);
-		nested_dev.of.node=fdt_path_offset(tree,"/spmi@0/pmic@0/composite/foreign@140");
+		nested_dev.of.node=of_path_offset(tree,"/spmi@0/pmic@0/composite/foreign@140");
 		check(spmi_device_init(&nested_dev,&spmi)==ENODEV);
-		nested_dev.of.node=fdt_path_offset(tree,
+		nested_dev.of.node=of_path_offset(tree,
 			"/spmi@0/pmic@0/composite/foreign@140/nested");
 		check(spmi_device_init(&nested_dev,&spmi)==ENODEV);
-		nested_dev.of.node=fdt_path_offset(tree,"/spmi@0/pmic@0/composite/unmapped@240");
+		nested_dev.of.node=of_path_offset(tree,"/spmi@0/pmic@0/composite/unmapped@240");
 		check(spmi_device_observe(&nested_dev,&spmi)==ENODEV);
 		check(spmi_device_init(&nested_dev,&spmi)==ENODEV);
-		nested_dev.of.node=fdt_path_offset(tree,"/spmi@0/pmic@0/composite/unresolved");
+		nested_dev.of.node=of_path_offset(tree,"/spmi@0/pmic@0/composite/unresolved");
 		check(spmi_device_init(&nested_dev,&spmi)==ENODEV);
-		nested_dev.of.node=fdt_path_offset(tree,"/spmi@0/pmic@0/composite/owned@40/nested");
+		nested_dev.of.node=of_path_offset(tree,"/spmi@0/pmic@0/composite/owned@40/nested");
 		check(!spmi_device_init(&nested_dev,&spmi)&&spmi.sid==0);
-		leaf=fdt_path_offset(tree,"/spmi@0/pmic@0/multi-address/peripheral");
+		leaf=of_path_offset(tree,"/spmi@0/pmic@0/multi-address/peripheral");
 		fdt32_t vendor_cells[]={cpu_to_fdt32(0x1700),cpu_to_fdt32(0x100)};
 
 		check(fdt_setprop(tree,leaf,"reg",vendor_cells,sizeof(vendor_cells))==0);
 		nested_dev.of.node=leaf;
 		check(!spmi_device_init(&nested_dev,&spmi)&&spmi.sid==0);
-		leaf=fdt_path_offset(tree,"/spmi@0/pmic@0/sized/peripheral");
+		leaf=of_path_offset(tree,"/spmi@0/pmic@0/sized/peripheral");
 		check(fdt_setprop(tree,leaf,"reg",cells,sizeof(cells))==0);
 		nested_dev.of.node=leaf;
 		check(!spmi_device_init(&nested_dev,&spmi)&&spmi.sid==0);

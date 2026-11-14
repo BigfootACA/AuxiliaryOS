@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #define TAG "scmi-cpufreq-test"
 #include"../../drivers/soc/firmware/scmi-smc/scmi-smc.h"
+#include<kernel/core/of.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/sensors/thermal.h>
 #include<kernel/task/task-api.h>
@@ -161,7 +162,7 @@ static int make_tree(void){
 			fdt_setprop(test.tree,n,"power-domain-names","psci\0perf",10))return EINVAL;
 	}
 	for(unsigned i=0;i<ARRAY_SIZE(test.cpus);i++){
-		test.cpus[i].of=(of_node){.fdt=&test.tree,.node=fdt_node_offset_by_phandle(test.tree,10+i)};
+		test.cpus[i].of=(of_node){.fdt=&test.tree,.node=of_node_offset_by_phandle(test.tree,10+i)};
 		test.cpus[i].index=ARRAY_SIZE(cpus_virt_map)-1-i;
 		test.cpus[i].status=CPU_RUNNING;
 		test.members[i]=&test.cpus[i];
@@ -203,7 +204,7 @@ static int setup(bool downstream,bool indexed){
 	test.v4=indexed;
 	r=make_tree();
 	if(r)return r;
-	return setup_transport(fdt_node_offset_by_phandle(test.tree,1));
+	return setup_transport(of_node_offset_by_phandle(test.tree,1));
 }
 
 static bool cleanup(void){
@@ -325,9 +326,9 @@ static void runtime_binding_tests(void){
 	if(!check(!r,"load unmodified runtime thermal/SCMI FDT")){free(tree);return;}
 	memzero(&test,sizeof(test));
 	test.tree=tree;test.downstream=true;
-	perf=fdt_path_offset(tree,"/soc/qcom,scmi/protocol@13");
+	perf=of_path_offset(tree,"/soc/qcom,scmi/protocol@13");
 	if(!check(perf>=0,"find downstream SCMI performance clocks")){free(tree);return;}
-	node=fdt_path_offset(tree,"/cpus");
+	node=of_path_offset(tree,"/cpus");
 	int child;
 	fdt_for_each_subnode(child,tree,node){
 		const char*type=fdt_getprop(tree,child,"device_type",NULL);
@@ -343,7 +344,7 @@ static void runtime_binding_tests(void){
 		!scmi_cpufreq_register(&test.data,test.members,cpus),"register runtime CPU SCMI domains and cooling"))goto out;
 	node=-1;
 	while(sensors<ARRAY_SIZE(runtime_sensors)&&
-		(node=fdt_node_offset_by_compatible(tree,node,"qcom,tsens-v2"))>=0){
+		(node=of_node_offset_by_compatible(tree,node,"qcom,tsens-v2"))>=0){
 		device*dev=&runtime_sensor_devs[sensors];
 		thermal_device*sensor=&runtime_sensors[sensors];
 		uint32_t channels;
@@ -416,14 +417,14 @@ static int scmi_cpufreq_selftest(void){
 	}
 	memzero(&test,sizeof(test));
 	test.tree=test.storage;test.v4=true;
-	if(check(!make_tree()&&!setup_transport(fdt_node_offset_by_phandle(test.tree,1)),
+	if(check(!make_tree()&&!setup_transport(of_node_offset_by_phandle(test.tree,1)),
 		"SCMI v4 non-indexed domains use sustained frequency scaling"))binding_tests();
 	if(!cleanup())goto out;
 	memzero(&test,sizeof(test));
 	test.tree=test.storage;test.indexed=true;test.v4=true;test.offline_cluster=true;
 	if(check(!make_tree(),"prepare an offline SCMI cluster")){
 		test.cpus[2].status=CPU_STOPPED;
-		if(check(!setup_transport(fdt_node_offset_by_phandle(test.tree,1)),
+		if(check(!setup_transport(of_node_offset_by_phandle(test.tree,1)),
 			"discover performance domains without reading offline CPU levels")){
 			check(!test.gets[0]&&!test.gets[1]&&!test.gets[2],
 				"protocol discovery only queries domain metadata and level tables");
@@ -477,7 +478,7 @@ static int scmi_cpu_online_selftest(void){
 	memzero(&test,sizeof(test));
 	test.tree=of_node_get_fdt(&secondary->of);
 	if(!test.tree)return EINVAL;
-	int node=fdt_path_offset(test.tree,"/scmi-perf-test");
+	int node=of_path_offset(test.tree,"/scmi-perf-test");
 	if(node<0)return EINVAL;
 	test.cpus[0].of=secondary->of;
 	r=setup_transport(node);

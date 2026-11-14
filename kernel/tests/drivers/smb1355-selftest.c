@@ -7,6 +7,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/log.h>
 #include<kernel/task/sync.h>
@@ -86,8 +87,8 @@ static int smb1355_test(void){
 	r=fdt_add_subnode(f->tree,0,"charger");
 	check(r>=0);
 	if(r<0)goto out;
-	int battery=fdt_path_offset(f->tree,"/battery");
-	int node=fdt_path_offset(f->tree,"/charger");
+	int battery=of_path_offset(f->tree,"/battery");
+	int node=of_path_offset(f->tree,"/charger");
 	if(fdt_setprop_u32(f->tree,battery,"phandle",1)||
 		fdt_setprop_u32(f->tree,battery,"constant-charge-current-max-microamp",1500000)||
 		fdt_setprop_u32(f->tree,battery,"constant-charge-voltage-max-microvolt",4400000))goto out;
@@ -175,7 +176,7 @@ static int smb1355_missing_limits_test(void){
 	if(!drv)goto out;
 	f->tree=f->dt;
 	if(fdt_create_empty_tree(f->tree,sizeof(f->dt))||fdt_add_subnode(f->tree,0,"charger")<0)goto out;
-	int node=fdt_path_offset(f->tree,"/charger");
+	int node=of_path_offset(f->tree,"/charger");
 	if(fdt_setprop_string(f->tree,node,"compatible","qcom,smb1355")||
 		fdt_setprop_u32(f->tree,node,"reg",0x1000))goto out;
 	f->dev.of=(of_node){.fdt=&f->tree,.node=node};

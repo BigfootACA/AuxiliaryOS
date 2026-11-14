@@ -183,11 +183,11 @@ static int rpmpd_test_build_tree(
 		if(fdt_setprop(fixture->tree,node,
 		   "power-domains",cells,sizeof(cells)))return EINVAL;
 	}
-	fixture->provider_node=fdt_path_offset(fixture->tree,"/power-controller");
+	fixture->provider_node=of_path_offset(fixture->tree,"/power-controller");
 	if(fixture->provider_node<0)return -fixture->provider_node;
 	for(size_t i=0;i<count;i++){
 		snprintf(name,sizeof(name),"/consumer%zu",i);
-		fixture->consumer_nodes[i]=fdt_path_offset(fixture->tree,name);
+		fixture->consumer_nodes[i]=of_path_offset(fixture->tree,name);
 		if(fixture->consumer_nodes[i]<0)return -fixture->consumer_nodes[i];
 		fixture->consumers[i]=(device){
 			.of={.fdt=&fixture->tree,.node=fixture->consumer_nodes[i]},

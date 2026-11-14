@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <libfdt.h>
+#include <kernel/core/of.h>
 #include <kernel/core/driver.h>
 #include <kernel/core/log.h>
 #include <kernel/soc/clock.h>
@@ -118,9 +119,9 @@ static int clock_handoff_selftest(void)
 	r = clk_firmware_binding_register(&handoff_binding);
 	check(!r || r == EEXIST);
 	r = EIO;
-	supplier = fdt_path_offset(test->tree, "/clock-provider");
-	consumer = fdt_path_offset(test->tree, "/console");
-	other = fdt_path_offset(test->tree, "/other");
+	supplier = of_path_offset(test->tree, "/clock-provider");
+	consumer = of_path_offset(test->tree, "/console");
+	other = of_path_offset(test->tree, "/other");
 	check(supplier >= 0 && consumer >= 0 && other >= 0);
 	strlcpy(test->supplier.id, "clock-handoff-supplier",
 		sizeof(test->supplier.id));

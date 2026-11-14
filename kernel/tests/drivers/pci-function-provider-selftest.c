@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <libfdt.h>
+#include <kernel/core/of.h>
 #include <sys/stat.h>
 #include <kernel/core/driver.h>
 #include <kernel/core/device-snapshot.h>
@@ -363,10 +364,10 @@ static int provider_prepare(struct provider_fixture *test)
 	    fdt_setprop_u32(test->tree, node, "phandle", 1) ||
 	    fdt_setprop_u32(test->tree, node, "#gpio-cells", 2))
 		return EIO;
-	test->function_node = fdt_path_offset(test->tree, "/host/function@0");
-	test->host_node = fdt_path_offset(test->tree, "/host");
+	test->function_node = of_path_offset(test->tree, "/host/function@0");
+	test->host_node = of_path_offset(test->tree, "/host");
 	test->consumer.of = (of_node) {
-		.fdt = &test->tree, .node = fdt_path_offset(test->tree, "/consumer"),
+		.fdt = &test->tree, .node = of_path_offset(test->tree, "/consumer"),
 	};
 	memcpy(test->config, &identity, sizeof(identity));
 	memcpy(test->config + 8, &class, sizeof(class));

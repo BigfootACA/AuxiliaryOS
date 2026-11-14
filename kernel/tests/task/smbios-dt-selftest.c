@@ -7,6 +7,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 #include<kernel/firmware/smbios-dt.h>
 #include"../../firmware/tables/smbios-schema.h"
 #ifndef SMBIOS_HOST
@@ -91,7 +92,7 @@ static void coverage_tests(void*dt){
 				if(!r&&type==44)r=fdt_setprop(dt,sub,"processor-specific-data",bytes,2);
 			}
 		}
-		node=fdt_path_offset(dt,"/smbios/table@1");
+		node=of_path_offset(dt,"/smbios/table@1");
 		if(!r&&type==42){uint8_t bytes[4]={0};r=fdt_setprop(dt,node,"interface-type-specific-data",bytes,4);}
 		smbios_dt_result result={0};
 		if(!r)r=build(dt,NULL,NULL,0,&result);
@@ -246,7 +247,7 @@ static void match_tests(void*dt){
 	description(dt,1,8);
 	int node=fdt_add_subnode(dt,0,"match-test");
 	check(node>=0&&!fdt_setprop_string(dt,node,"compatible","test,soc")&&!smbios_dt_match(dt,16384,root,NULL,NULL),"compatible matches any position of running root");
-	node=fdt_path_offset(dt,"/match-test");
+	node=of_path_offset(dt,"/match-test");
 	check(!fdt_setprop_string(dt,node,"model","exact")&&smbios_dt_match(dt,16384,root,NULL,NULL)==ENOENT,"every property of one match node is required");
 	check(!fdt_setprop_string(root,0,"model","exact")&&!smbios_dt_match(dt,16384,root,NULL,NULL),"model comparison is exact");
 	check(!fdt_setprop_string(dt,node,"compatible","test,missing")&&smbios_dt_match(dt,16384,root,NULL,NULL)==ENOENT,"reject a different compatible");

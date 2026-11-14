@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #define TAG "qcom-spmi-arb-test"
 #include"../../drivers/soc/spmi/qcom-spmi-pmic-arb/qcom-spmi-pmic-arb.h"
+#include<kernel/core/of.h>
 #include"qcom-pmic-fixture.h"
 #include<kernel/tests/selftest.h>
 
@@ -546,10 +547,10 @@ static int arb_identity_test(void){
 		if(fdt_setprop_string(tree,child,"compatible","qcom,spmi-pmic")||
 			fdt_setprop_u32(tree,child,"reg",(uint32_t)node)){r=EINVAL;goto out;}
 	}
-	controller=fdt_path_offset(tree,"/spmi@0");
-	if(controller<0||(first=fdt_subnode_offset(tree,controller,"pmic0@0"))<0||
-		(second=fdt_subnode_offset(tree,controller,"pmic1@1"))<0||
-		(third=fdt_subnode_offset(tree,controller,"pmic2@2"))<0){r=EINVAL;goto out;}
+	controller=of_path_offset(tree,"/spmi@0");
+	if(controller<0||(first=of_subnode_offset(tree,controller,"pmic0@0"))<0||
+		(second=of_subnode_offset(tree,controller,"pmic1@1"))<0||
+		(third=of_subnode_offset(tree,controller,"pmic2@2"))<0){r=EINVAL;goto out;}
 	if((r=qcom_pmic_fixture_init(fixture,tree,controller,"arb-identity")))goto out;
 	if((r=qcom_pmic_fixture_register(fixture)))goto out;
 	if(!(drv=driver_find_by_id("qcom-spmi-pmic"))){r=ENOTSUP;goto out;}

@@ -7,6 +7,7 @@
 #include<stdio.h>
 #include<libfdt.h>
 #include<platform.h>
+#include<kernel/core/of.h>
 #include<kernel/core/log.h>
 #include<kernel/core/irq.h>
 #include<kernel/soc/devfreq.h>
@@ -128,7 +129,7 @@ static int node(const char*name,unsigned phandle){
 }
 
 static int zone(const char*name,unsigned sensor,unsigned cooling,unsigned trip){
-	int zones=fdt_path_offset(test.tree,zones_path);
+	int zones=of_path_offset(test.tree,zones_path);
 	int z=fdt_add_subnode(test.tree,zones,name),n,t,m;
 	fdt32_t sensors[]={cpu_to_fdt32(4),cpu_to_fdt32(sensor)};
 	fdt32_t map[]={cpu_to_fdt32(cooling),cpu_to_fdt32(THERMAL_NO_LIMIT),cpu_to_fdt32(THERMAL_NO_LIMIT)};
@@ -162,13 +163,13 @@ static int setup(bool downstream){
 	if(fdt_add_subnode(test.tree,parent,"thermal-zones")<0||
 		zone("cpu",0,2,5)||zone("device",1,3,6))return EINVAL;
 	for(unsigned i=0;i<2;i++){
-		test.cpus[i].of=(of_node){.fdt=&trees[downstream],.node=fdt_node_offset_by_phandle(test.tree,i+1)};
+		test.cpus[i].of=(of_node){.fdt=&trees[downstream],.node=of_node_offset_by_phandle(test.tree,i+1)};
 		test.cpus[i].index=ARRAY_SIZE(cpus_virt_map)-1-i;
 		test.members[i]=&test.cpus[i];
 	}
-	test.dev.of=(of_node){.fdt=&trees[downstream],.node=fdt_node_offset_by_phandle(test.tree,3)};
+	test.dev.of=(of_node){.fdt=&trees[downstream],.node=of_node_offset_by_phandle(test.tree,3)};
 	strlcpy(test.dev.id,"dvfs-test",sizeof(test.dev.id));
-	test.sensor_dev.of=(of_node){.fdt=&trees[downstream],.node=fdt_node_offset_by_phandle(test.tree,4)};
+	test.sensor_dev.of=(of_node){.fdt=&trees[downstream],.node=of_node_offset_by_phandle(test.tree,4)};
 	strlcpy(test.sensor_dev.id,"dvfs-test-sensor",sizeof(test.sensor_dev.id));
 	test.sensor_dev.driver=&dvfs_sensor_driver;
 	test.sensor_dev.status=DEVICE_PROBING;
@@ -710,7 +711,7 @@ static int slow_setup(bool downstream){
 			fdt_setprop_string(slow.tree,trip,"type","passive"))return EINVAL;
 	}
 	for(unsigned i=0;i<SLOW_ZONES;i++){
-		slow.dev[i].of=(of_node){.fdt=&slow.trees[downstream],.node=fdt_node_offset_by_phandle(slow.tree,i+1)};
+		slow.dev[i].of=(of_node){.fdt=&slow.trees[downstream],.node=of_node_offset_by_phandle(slow.tree,i+1)};
 		snprintf(slow.dev[i].id,sizeof(slow.dev[i].id),"%s",slow.names[i]);
 		slow.dev[i].driver=&dvfs_sensor_driver;
 		slow.dev[i].status=DEVICE_PROBING;
@@ -920,7 +921,7 @@ static void firmware_limit_tests(void){
 	for(unsigned i=0;i<2;i++){
 		char path[16];
 		snprintf(path,sizeof(path),"/cpu%u",i);
-		cpus[i].of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,path)};
+		cpus[i].of=(of_node){.fdt=&tree,.node=of_path_offset(tree,path)};
 	}
 	dev.of=(of_node){.fdt=&tree,.node=0};
 	cpufreq_domain_config config={
@@ -945,7 +946,7 @@ static void firmware_limit_tests(void){
 	check(!cpufreq_domain_set_hw_limit(domain,0)&&test.index==1,
 		"releasing another limit preserves the firmware ceiling");
 	check(!cpufreq_domain_unregister(domain),"remove firmware limit domain");
-	int node=fdt_path_offset(tree,"/cpu0");
+	int node=of_path_offset(tree,"/cpu0");
 	check(!fdt_setprop_u32(tree,node,"max-frequency-khz",50000),"write a ceiling below all OPPs");
 	test.index=2;
 	unsigned sets=test.sets;
@@ -953,7 +954,7 @@ static void firmware_limit_tests(void){
 	check(!domain&&errno==ERANGE&&test.index==2&&test.sets==sets&&!cpufreq_cpu_get_domain(members[0]),
 		"reject ceilings below every OPP without changing hardware or publishing a policy");
 	if(domain)(void)cpufreq_domain_unregister(domain);
-	node=fdt_path_offset(tree,"/cpu0");
+	node=of_path_offset(tree,"/cpu0");
 	check(!fdt_setprop_u32(tree,node,"max-frequency-khz",LOW/1000),"write a ceiling equal to the lowest OPP");
 	domain=cpufreq_domain_register(&config);
 	cpufreq_policy policy;
@@ -973,10 +974,10 @@ static void firmware_limit_tests(void){
 	for(unsigned i=0;i<ARRAY_SIZE(cpus);i++){
 		char path[16];
 		snprintf(path,sizeof(path),"/cpu%u",i);
-		check(!fdt_delprop(tree,fdt_path_offset(tree,path),"max-frequency-khz"),"remove the firmware ceiling");
+		check(!fdt_delprop(tree,of_path_offset(tree,path),"max-frequency-khz"),"remove the firmware ceiling");
 	}
 	for(unsigned i=0;i<ARRAY_SIZE(cpus);i++)
-		cpus[i].of.node=fdt_path_offset(tree,i?"/cpu1":"/cpu0");
+		cpus[i].of.node=of_path_offset(tree,i?"/cpu1":"/cpu0");
 	test.index=2;
 	domain=cpufreq_domain_register(&config);
 	check(domain&&!cpufreq_policy_get(domain,&policy)&&policy.min==LOW&&policy.max==HIGH&&test.index==2,

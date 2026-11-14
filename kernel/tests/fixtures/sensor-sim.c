@@ -196,8 +196,8 @@ int sensor_sim_dt_init(struct sensor_sim_dt*fixture,struct sensor_sim*sim,bool z
 		fdt_setprop(fixture->tree,consumer,"io-channels",channel_data,channel_size)
 	)
 		goto fail;
-	provider=fdt_path_offset(fixture->tree,"/sensor-provider");
-	consumer=fdt_path_offset(fixture->tree,"/sensor-consumer");
+	provider=of_path_offset(fixture->tree,"/sensor-provider");
+	consumer=of_path_offset(fixture->tree,"/sensor-consumer");
 	if(provider<0||consumer<0||provider==consumer)
 		goto fail;
 	fixture->provider=(of_node){

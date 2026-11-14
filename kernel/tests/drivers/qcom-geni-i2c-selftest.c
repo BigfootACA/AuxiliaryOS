@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include "../../drivers/connections/i2c/qcom-geni-i2c/geni-i2c-private.h"
+#include<kernel/core/of.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/task/signal.h>
 
@@ -101,11 +102,11 @@ static int geni_i2c_test_supplier(unsigned cells,bool enabled,bool known){
 		args[at+3]=cpu_to_fdt32(3);
 		if(cells==5)args[at+4]=cpu_to_fdt32(64);
 	}
-	node=fdt_path_offset(tree,"/i2c");
+	node=of_path_offset(tree,"/i2c");
 	static const char names[]="tx\0rx";
 	if(fdt_setprop(tree,node,"dmas",args,2*(cells+1)*sizeof(*args))||
 		fdt_setprop(tree,node,"dma-names",names,sizeof(names)))goto out;
-	device dev={.of={.fdt=&tree,.node=fdt_path_offset(tree,"/i2c")}};
+	device dev={.of={.fdt=&tree,.node=of_path_offset(tree,"/i2c")}};
 	r=geni_i2c_probe_check(&dev);
 out:
 	free(tree);

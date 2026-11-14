@@ -4,6 +4,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/log.h>
 #include<kernel/soc/dma.h>
@@ -51,7 +52,7 @@ static int qcom_pil_info_selftest(void){
 	   (node=fdt_add_subnode(tree,imem,"pil-reloc@94c"))<0||
 	   fdt_setprop(tree,node,"reg",reg,sizeof(reg))){check(false,"build nested PIL relocation ranges");goto out;}
 	strlcpy(dev->id,"pil-info-model",sizeof(dev->id));
-	dev->of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/soc/imem@0/pil-reloc@94c")};
+	dev->of=(of_node){.fdt=&tree,.node=of_path_offset(tree,"/soc/imem@0/pil-reloc@94c")};
 	resource.base=(uintptr_t)decoy+0x94c;
 	dev->res=&resource;
 	result=driver->probe(dev);

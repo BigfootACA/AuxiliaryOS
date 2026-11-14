@@ -116,7 +116,7 @@ static unsigned qsd_reg_count(fdt tree,int node){
 }
 
 static bool qsd_effectively_enabled(fdt tree,int node){
-	for(int at=node;at>=0;at=fdt_parent_offset(tree,at))
+	for(int at=node;at>=0;at=of_parent_offset(tree,at))
 		if(!fdt_is_enabled(tree,at))return false;
 	return true;
 }
@@ -358,7 +358,7 @@ static void qsd_synthetic(qsd_context*ctx){
 		qsd_check(ctx,false,"create synthetic nodes");
 		goto out;
 	}
-#define QSD_NODE(_path) fdt_path_offset(tree,_path)
+#define QSD_NODE(_path) of_path_offset(tree,_path)
 	if(QSD_NODE("/storage")<0||
 		QSD_NODE("/bad-cells")<0||QSD_NODE("/overflow")<0||
 		QSD_NODE("/clock-provider")<0||QSD_NODE("/clock-user")<0||
@@ -595,7 +595,8 @@ static void qsd_strict_file(qsd_context*ctx,const char*path,const qsd_soc*soc){
 				soc->sdhci_compatible);
 			qsd_check(ctx,qsd_first_compatible(tree,node,soc->sdhci_compatible),what);
 		}
-		if(fdt_get_path(tree,node,what,sizeof(what))<0)
+		of_node path_node={.fdt=&tree,.node=node};
+		if(of_node_full_name(&path_node,what,sizeof(what))<0)
 			snprintf(what,sizeof(what),"%s:%s",path,qsd_kind_name(kind));
 		qsd_check_resources(ctx,what,tree,node,kind,driver,match);
 	}

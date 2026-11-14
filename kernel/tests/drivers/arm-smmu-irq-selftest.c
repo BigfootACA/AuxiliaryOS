@@ -1,5 +1,6 @@
 #define TAG "arm-smmu-irq-test"
 #include"../../drivers/soc/iommu/arm-smmu/arm-smmu.h"
+#include<kernel/core/of.h>
 #include<kernel/tests/selftest.h>
 
 typedef struct smmu_irq_fixture{
@@ -60,7 +61,7 @@ static int smmu_irq_fixture_init(smmu_irq_fixture*fixture,unsigned contexts,
 		interrupts[i*2U+1U]=cpu_to_fdt32(IRQ_TYPE_LEVEL_HIGH);
 	}
 	if(count&&fdt_setprop(fixture->tree,node,"interrupts",interrupts,count*2U*sizeof(*interrupts)))return EINVAL;
-	controller=fdt_path_offset(fixture->tree,"/interrupt-controller");
+	controller=of_path_offset(fixture->tree,"/interrupt-controller");
 	if(controller<0)return EINVAL;
 	fixture->chip=(irq_chip){.name="smmu-irq-model",.set_type=smmu_irq_set_type};
 	fixture->domain=irq_domain_create("smmu-irq-model",fixture->tree,controller,32,

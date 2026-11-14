@@ -3,6 +3,7 @@
 
 #define TAG "hcd-phy-test"
 #include <libfdt.h>
+#include <kernel/core/of.h>
 #include "../../drivers/usb/host/hcd-platform.h"
 #include <kernel/tests/selftest.h>
 
@@ -169,31 +170,31 @@ static int prepare_fixture(struct hcd_phy_fixture *fixture)
 	    fdt_add_subnode(fixture->tree, 0, "provider") < 0 ||
 	    fdt_add_subnode(fixture->tree, 0, "consumer") < 0)
 		return EIO;
-	node = fdt_path_offset(fixture->tree, "/provider");
+	node = of_path_offset(fixture->tree, "/provider");
 	if (fdt_setprop_u32(fixture->tree, node, "phandle", 1) ||
 	    fdt_setprop_u32(fixture->tree, node, "#phy-cells", 0) ||
 	    fdt_setprop_u32(fixture->tree, node, "#reset-cells", 1))
 		return EIO;
-	node = fdt_path_offset(fixture->tree, "/late");
+	node = of_path_offset(fixture->tree, "/late");
 	if (fdt_setprop_u32(fixture->tree, node, "phandle", 2) ||
 	    fdt_setprop_u32(fixture->tree, node, "#phy-cells", 0))
 		return EIO;
-	node = fdt_path_offset(fixture->tree, "/second");
+	node = of_path_offset(fixture->tree, "/second");
 	if (fdt_setprop_u32(fixture->tree, node, "phandle", 3) ||
 	    fdt_setprop_u32(fixture->tree, node, "#phy-cells", 0))
 		return EIO;
-	node = fdt_path_offset(fixture->tree, "/consumer");
+	node = of_path_offset(fixture->tree, "/consumer");
 	if (fdt_setprop(fixture->tree, node, "phys", phys, sizeof(phys)) ||
 	    fdt_setprop(fixture->tree, node, "resets", resets, sizeof(resets)) ||
 	    fdt_setprop(fixture->tree, node, "phy-names", phy_names, sizeof(phy_names)))
 		return EIO;
 	fixture->owner.of = (of_node) {
 		.fdt = &fixture->tree,
-		.node = fdt_path_offset(fixture->tree, "/provider"),
+		.node = of_path_offset(fixture->tree, "/provider"),
 	};
 	fixture->consumer.of = (of_node) {
 		.fdt = &fixture->tree,
-		.node = fdt_path_offset(fixture->tree, "/consumer"),
+		.node = of_path_offset(fixture->tree, "/consumer"),
 	};
 	fixture->owner.status = DEVICE_STARTED;
 	fixture->consumer.status = DEVICE_PROBING;
@@ -211,7 +212,7 @@ static int prepare_fixture(struct hcd_phy_fixture *fixture)
 		return r;
 	fixture->owner2.of = (of_node) {
 		.fdt = &fixture->tree,
-		.node = fdt_path_offset(fixture->tree, "/second"),
+		.node = of_path_offset(fixture->tree, "/second"),
 	};
 	fixture->owner2.status = DEVICE_STARTED;
 	fixture->lane2.ops = &fixture_ops2;
@@ -342,7 +343,7 @@ static void test_deferred_supplier(struct hcd_phy_fixture *fixture)
 	check(fixture->consumer.defer_reason &&
 	      !strcmp(fixture->consumer.defer_reason, "phys") &&
 	      of_node_get_fdt(&fixture->consumer.defer_node) == fixture->tree &&
-	      fixture->consumer.defer_node.node == fdt_path_offset(fixture->tree, "/late"),
+	      fixture->consumer.defer_node.node == of_path_offset(fixture->tree, "/late"),
 	      "deferred PHY discovery records its actual firmware supplier");
 	fixture->consumer.probe_running = false;
 	check(fixture->asserts == asserts && fixture->deasserts == deasserts &&

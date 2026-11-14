@@ -6,6 +6,7 @@
 #include <kernel/firmware/acpi-dt.h>
 #include <stdlib.h>
 #include <libfdt.h>
+#include <kernel/core/of.h>
 
 extern const unsigned char _binary_sm8550_downstream_dtb_start[];
 extern const unsigned char _binary_sm8550_downstream_dtb_end[];
@@ -189,14 +190,14 @@ static int qcom_display_dt_selftest(void)
 		return EINVAL;
 	}
 	memset(&fixture, 0, sizeof(fixture));
-	ctrl0 = fdt_path_offset(tree, "/soc/qcom,mdss_dsi_ctrl0@ae94000");
-	ctrl1 = fdt_path_offset(tree, "/soc/qcom,mdss_dsi_ctrl1@ae96000");
-	display = fdt_path_offset(tree, "/soc/qcom,dsi-display-primary");
-	mdss = fdt_path_offset(tree, "/soc/qcom,mdss_mdp@ae00000");
-	panel = fdt_path_offset(
+	ctrl0 = of_path_offset(tree, "/soc/qcom,mdss_dsi_ctrl0@ae94000");
+	ctrl1 = of_path_offset(tree, "/soc/qcom,mdss_dsi_ctrl1@ae96000");
+	display = of_path_offset(tree, "/soc/qcom,dsi-display-primary");
+	mdss = of_path_offset(tree, "/soc/qcom,mdss_mdp@ae00000");
+	panel = of_path_offset(
 		tree, "/soc/qcom,mdss_dsi_rm692h0_1116_2480_amoled_cmd");
-	phy0 = fdt_path_offset(tree, "/soc/qcom,mdss_dsi_phy0@ae95500");
-	phy1 = fdt_path_offset(tree, "/soc/qcom,mdss_dsi_phy1@ae97500");
+	phy0 = of_path_offset(tree, "/soc/qcom,mdss_dsi_phy0@ae95500");
+	phy1 = of_path_offset(tree, "/soc/qcom,mdss_dsi_phy1@ae97500");
 	good = ctrl0 >= 0 && ctrl1 >= 0 && display >= 0 && mdss >= 0 &&
 	       panel >= 0 && phy0 >= 0 && phy1 >= 0;
 	check(good, "find every downstream display node");

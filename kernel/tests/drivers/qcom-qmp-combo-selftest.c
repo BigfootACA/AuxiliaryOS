@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 #include"../../drivers/soc/phy/qcom/qcom-qmp-combo/qcom-qmp-combo.h"
+#include<kernel/core/of.h>
 #include"../../drivers/soc/phy/qcom/qcom-qmp-combo/hardware-data.h"
 #include"../../drivers/soc/qcom/pmic-glink-altmode/pmic-glink-altmode.h"
 #include<kernel/tests/selftest.h>
@@ -221,28 +222,28 @@ static int qcom_qmp_combo_run(
 			check(false,"create QMP combo comparison fixtures");
 			goto done;
 		}
-		mainline_node=fdt_path_offset(tree,"/phy@2");
+		mainline_node=of_path_offset(tree,"/phy@2");
 		if(mainline_node<0||
 		   fdt_setprop_string(tree,mainline_node,"compatible","qcom,kaanapali-qmp-usb3-dp-phy")<0){
 			check(false,"create QMP combo comparison fixtures");
 			goto done;
 		}
-		generic_node=fdt_path_offset(tree,"/phy@3");
+		generic_node=of_path_offset(tree,"/phy@3");
 		if(generic_node<0||
 		   fdt_setprop_string(tree,generic_node,"compatible","qcom,usb-ssphy-qmp-dp-combo")<0){
 			check(false,"create QMP combo comparison fixtures");
 			goto done;
 		}
-		sm8550_node=fdt_path_offset(tree,"/phy@6");
+		sm8550_node=of_path_offset(tree,"/phy@6");
 		if(sm8550_node<0||
 		   fdt_setprop_string(tree,sm8550_node,"compatible",
 			"qcom,sm8550-qmp-usb3-dp-phy")<0){
 			check(false,"create QMP combo comparison fixtures");
 			goto done;
 		}
-		mainline_node=fdt_path_offset(tree,"/phy@2");
-		generic_node=fdt_path_offset(tree,"/phy@3");
-		sm8550_node=fdt_path_offset(tree,"/phy@6");
+		mainline_node=of_path_offset(tree,"/phy@2");
+		generic_node=of_path_offset(tree,"/phy@3");
+		sm8550_node=of_path_offset(tree,"/phy@6");
 		if(mainline_node<0||generic_node<0||sm8550_node<0){
 			check(false,"locate QMP combo comparison fixtures");
 			goto done;
@@ -283,20 +284,20 @@ static int qcom_qmp_combo_run(
 			check(false,"create the Hawi and Maili combo fixtures");
 			goto done;
 		}
-		hawi_node=fdt_path_offset(tree,"/phy@4");
+		hawi_node=of_path_offset(tree,"/phy@4");
 		if(hawi_node<0||
 		   fdt_setprop_string(tree,hawi_node,"compatible","qcom,hawi-qmp-usb3-dp-phy")<0){
 			check(false,"set the Hawi combo compatible");
 			goto done;
 		}
-		maili_node=fdt_path_offset(tree,"/phy@5");
+		maili_node=of_path_offset(tree,"/phy@5");
 		if(maili_node<0||
 		   fdt_setprop(tree,maili_node,"compatible",maili_compat,sizeof(maili_compat))<0){
 			check(false,"create the Hawi and Maili combo fixtures");
 			goto done;
 		}
-		hawi_node=fdt_path_offset(tree,"/phy@4");
-		maili_node=fdt_path_offset(tree,"/phy@5");
+		hawi_node=of_path_offset(tree,"/phy@4");
+		maili_node=of_path_offset(tree,"/phy@5");
 		hawi=qcom_qmp_combo_match(tree,hawi_node,&hawi_match);
 		maili=qcom_qmp_combo_match(tree,maili_node,&maili_match);
 		check(hawi&&!hawi->downstream&&mainline&&hawi->cfg!=mainline->cfg&&

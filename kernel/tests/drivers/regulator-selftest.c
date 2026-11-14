@@ -321,7 +321,7 @@ static void test_parent_bindings(void){
 		if(rdev)check(!regulator_unregister(rdev),"release a rail with an unresolved supply");
 	}
 	if(fdt_setprop_u32(tree,0,"vin-supply",1))return;
-	parent.node=fdt_subnode_offset(tree,0,"parent");
+	parent.node=of_subnode_offset(tree,0,"parent");
 	rdev=regulator_register(&desc,&config);
 	if(!rdev){check(false,"register a rail with a pending supply");return;}
 	reg=regulator_get(NULL,desc.name);

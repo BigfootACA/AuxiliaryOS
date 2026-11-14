@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #define TAG "sdhci-binding-test"
 #include "../../drivers/storage/mmc/sdhci-msm/sdhci-msm.h"
+#include<kernel/core/of.h>
 #include <kernel/tests/selftest.h>
 
 typedef struct sdhci_binding_test {
@@ -57,7 +58,7 @@ static device *make_device(sdhci_binding_test *test, int node)
 
 static int add_node(sdhci_binding_test *test, const char *name)
 {
-	return fdt_add_subnode(test->tree, fdt_path_offset(test->tree, "/soc"),
+	return fdt_add_subnode(test->tree, of_path_offset(test->tree, "/soc"),
 			       name);
 }
 
@@ -157,7 +158,7 @@ static void test_resources(sdhci_binding_test *test)
 		      "v4 named host and core windows map independently");
 	}
 
-	node = fdt_add_subnode(test->tree, fdt_path_offset(test->tree, "/soc"),
+	node = fdt_add_subnode(test->tree, of_path_offset(test->tree, "/soc"),
 			       "mmc@2000");
 	if (node >= 0) {
 		set_strings(test, node, "compatible", v5, 2);
@@ -170,7 +171,7 @@ static void test_resources(sdhci_binding_test *test)
 		      "v5 host window also supplies vendor registers");
 	}
 
-	node = fdt_add_subnode(test->tree, fdt_path_offset(test->tree, "/soc"),
+	node = fdt_add_subnode(test->tree, of_path_offset(test->tree, "/soc"),
 			       "mmc@3000");
 	if (node >= 0) {
 		set_strings(test, node, "compatible", v4, 2);
@@ -183,7 +184,7 @@ static void test_resources(sdhci_binding_test *test)
 		      "v4 host and core follow reg order like Linux");
 	}
 
-	node = fdt_add_subnode(test->tree, fdt_path_offset(test->tree, "/soc"),
+	node = fdt_add_subnode(test->tree, of_path_offset(test->tree, "/soc"),
 			       "mmc@4000");
 	if (node >= 0) {
 		set_strings(test, node, "compatible", v4, 2);
@@ -194,7 +195,7 @@ static void test_resources(sdhci_binding_test *test)
 		      "v4 without a second reg window is rejected");
 	}
 
-	node = fdt_add_subnode(test->tree, fdt_path_offset(test->tree, "/soc"),
+	node = fdt_add_subnode(test->tree, of_path_offset(test->tree, "/soc"),
 			       "mmc@5000");
 	if (node >= 0) {
 		set_strings(test, node, "compatible", v4, 2);
@@ -205,7 +206,7 @@ static void test_resources(sdhci_binding_test *test)
 		      "a v4 host window shorter than the register set is rejected");
 	}
 
-	node = fdt_add_subnode(test->tree, fdt_path_offset(test->tree, "/soc"),
+	node = fdt_add_subnode(test->tree, of_path_offset(test->tree, "/soc"),
 			       "mmc@6000");
 	if (node >= 0) {
 		set_strings(test, node, "compatible", v5, 2);
@@ -216,7 +217,7 @@ static void test_resources(sdhci_binding_test *test)
 		      "a short v5 host window is rejected");
 	}
 
-	node = fdt_add_subnode(test->tree, fdt_path_offset(test->tree, "/soc"),
+	node = fdt_add_subnode(test->tree, of_path_offset(test->tree, "/soc"),
 			       "mmc@7000");
 	if (node >= 0) {
 		set_strings(test, node, "compatible", v5, 2);
@@ -229,7 +230,7 @@ static void test_resources(sdhci_binding_test *test)
 		      "v5 cqhci and ICE windows are not treated as core");
 	}
 
-	node = fdt_add_subnode(test->tree, fdt_path_offset(test->tree, "/soc"),
+	node = fdt_add_subnode(test->tree, of_path_offset(test->tree, "/soc"),
 			       "mmc@8000");
 	if (node >= 0) {
 		set_strings(test, node, "compatible", v4, 2);
@@ -242,7 +243,7 @@ static void test_resources(sdhci_binding_test *test)
 		      "an unknown reg-name still resolves by reg order");
 	}
 
-	node = fdt_add_subnode(test->tree, fdt_path_offset(test->tree, "/soc"),
+	node = fdt_add_subnode(test->tree, of_path_offset(test->tree, "/soc"),
 			       "mmc@d000");
 	if (node >= 0) {
 		set_strings(test, node, "compatible", v4, 2);
@@ -255,7 +256,7 @@ static void test_resources(sdhci_binding_test *test)
 		      "downstream hc_mem/core_mem windows map like Linux");
 	}
 
-	node = fdt_add_subnode(test->tree, fdt_path_offset(test->tree, "/soc"),
+	node = fdt_add_subnode(test->tree, of_path_offset(test->tree, "/soc"),
 			       "mmc@e000");
 	if (node >= 0) {
 		set_strings(test, node, "compatible", v5, 2);
@@ -269,7 +270,7 @@ static void test_resources(sdhci_binding_test *test)
 		      "downstream hc_mem host and named cqhci window resolve");
 	}
 
-	node = fdt_add_subnode(test->tree, fdt_path_offset(test->tree, "/soc"),
+	node = fdt_add_subnode(test->tree, of_path_offset(test->tree, "/soc"),
 			       "mmc@9000");
 	if (node >= 0) {
 		set_strings(test, node, "compatible", v4, 2);
@@ -281,7 +282,7 @@ static void test_resources(sdhci_binding_test *test)
 		      "v4 nodes without reg-names keep numeric windows");
 	}
 
-	node = fdt_add_subnode(test->tree, fdt_path_offset(test->tree, "/soc"),
+	node = fdt_add_subnode(test->tree, of_path_offset(test->tree, "/soc"),
 			       "mmc@a000");
 	if (node >= 0) {
 		set_strings(test, node, "compatible", msm8916, 2);
@@ -293,7 +294,7 @@ static void test_resources(sdhci_binding_test *test)
 		      "the msm8916 variant forces 32-bit ADMA");
 	}
 
-	node = fdt_add_subnode(test->tree, fdt_path_offset(test->tree, "/soc"),
+	node = fdt_add_subnode(test->tree, of_path_offset(test->tree, "/soc"),
 			       "mmc@d000");
 	if (node >= 0) {
 		static const char *const vendor[] = { "qcom,sdhci-msm" };
@@ -304,7 +305,7 @@ static void test_resources(sdhci_binding_test *test)
 		      "the vendor compatible resolves to the v4 register layout");
 	}
 
-	node = fdt_add_subnode(test->tree, fdt_path_offset(test->tree, "/soc"),
+	node = fdt_add_subnode(test->tree, of_path_offset(test->tree, "/soc"),
 			       "mmc@b000");
 	if (node >= 0) {
 		set_strings(test, node, "compatible", sdm845, 2);
@@ -316,7 +317,7 @@ static void test_resources(sdhci_binding_test *test)
 		      "a specific v5 variant keeps 64-bit ADMA and restore data");
 	}
 
-	node = fdt_add_subnode(test->tree, fdt_path_offset(test->tree, "/soc"),
+	node = fdt_add_subnode(test->tree, of_path_offset(test->tree, "/soc"),
 			       "mmc@c000");
 	if (node >= 0) {
 		set_strings(test, node, "compatible", v5, 2);
@@ -480,19 +481,19 @@ static void test_power(sdhci_binding_test *test)
 	fdt_add_subnode(test->tree,0,"reg-vdd");
 	fdt_add_subnode(test->tree,0,"sdhci-power");
 	/* Every property insertion moves later nodes, so look up each path. */
-	supply[0]=fdt_path_offset(test->tree,"/reg-vdd");
+	supply[0]=of_path_offset(test->tree,"/reg-vdd");
 	if(supply[0]>=0)fdt_setprop_u32(test->tree,supply[0],"phandle",3);
-	supply[1]=fdt_path_offset(test->tree,"/reg-vdd-io");
+	supply[1]=of_path_offset(test->tree,"/reg-vdd-io");
 	if(supply[1]>=0)fdt_setprop_u32(test->tree,supply[1],"phandle",4);
-	node=fdt_path_offset(test->tree,"/sdhci-power");
+	node=of_path_offset(test->tree,"/sdhci-power");
 	phandle=cpu_to_fdt32(3);
 	if(node>=0)fdt_setprop(test->tree,node,"vdd-supply",&phandle,sizeof(phandle));
-	node=fdt_path_offset(test->tree,"/sdhci-power");
+	node=of_path_offset(test->tree,"/sdhci-power");
 	phandle=cpu_to_fdt32(4);
 	if(node>=0)fdt_setprop(test->tree,node,"vdd-io-supply",&phandle,sizeof(phandle));
-	supply[0]=fdt_path_offset(test->tree,"/reg-vdd");
-	supply[1]=fdt_path_offset(test->tree,"/reg-vdd-io");
-	node=fdt_path_offset(test->tree,"/sdhci-power");
+	supply[0]=of_path_offset(test->tree,"/reg-vdd");
+	supply[1]=of_path_offset(test->tree,"/reg-vdd-io");
+	node=of_path_offset(test->tree,"/sdhci-power");
 	rdevs[0]=add_regulator(test,supply[0],"reg-vdd",&vmmc_on);
 	rdevs[1]=add_regulator(test,supply[1],"reg-vdd-io",&vqmmc_on);
 	if(node<0||!rdevs[0]||!rdevs[1]){
@@ -549,7 +550,7 @@ static void test_icc_votes(sdhci_binding_test *test)
 		fdt_setprop(test->tree,node,"opp-peak-kBps",short_peak,sizeof(short_peak));
 	}
 	fdt_setprop(test->tree,consumer,"operating-points-v2",one,sizeof(one));
-	dev=make_device(test,fdt_path_offset(test->tree,"/mmc-opp"));
+	dev=make_device(test,of_path_offset(test->tree,"/mmc-opp"));
 	if(!dev){
 		check(test,false,"create OPP vote consumer");
 		return;
@@ -563,7 +564,7 @@ static void test_icc_votes(sdhci_binding_test *test)
 	      "an unsupported OPP rate has no interconnect vote");
 	check(test,qcom_sdhci_get_icc_votes(dev,202000000,avg,peak,2)==EINVAL,
 	      "a short OPP bandwidth list is rejected");
-	fdt_delprop(test->tree,fdt_path_offset(test->tree,"/mmc-opp"),
+	fdt_delprop(test->tree,of_path_offset(test->tree,"/mmc-opp"),
 		    "operating-points-v2");
 	check(test,qcom_sdhci_get_icc_votes(dev,100000000,avg,peak,2)==ENOENT,
 	      "a consumer without an OPP table reports no table");

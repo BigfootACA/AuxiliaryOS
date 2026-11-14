@@ -7,6 +7,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
@@ -1247,10 +1248,10 @@ static device*object_device_firmware(device*parent,bool downstream){
 		if(off<0||fdt_setprop_string(tree,off,"compatible","test,ipcbus-identity"))return NULL;
 		off=fdt_add_subnode(tree,0,"ipcbus-downstream");
 		if(off<0||fdt_setprop_string(tree,off,"compatible","qcom,ipcbus-identity"))return NULL;
-		off=fdt_subnode_offset(tree,0,"ipcbus-mainline");
+		off=of_subnode_offset(tree,0,"ipcbus-mainline");
 		if(off<0)return NULL;
 		nodes[0]=(of_node){.fdt=&tree,.node=off};
-		off=fdt_subnode_offset(tree,0,"ipcbus-downstream");
+		off=of_subnode_offset(tree,0,"ipcbus-downstream");
 		if(off<0)return NULL;
 		nodes[1]=(of_node){.fdt=&tree,.node=off};
 	}

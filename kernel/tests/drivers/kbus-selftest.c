@@ -6,6 +6,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 #include<kernel/core/log.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/sections.h>
@@ -342,7 +343,7 @@ static int list_page_without_filter(const test_list_cursor*cursor){
 }
 
 static void supplier_lookup_tests(void){
-	int child=fdt_add_subnode(trees[0],fdt_path_offset(trees[0],"/supplier"),"child");
+	int child=fdt_add_subnode(trees[0],of_path_offset(trees[0],"/supplier"),"child");
 	bool built=child>=0&&!fdt_setprop_u32(trees[0],child,"phandle",3);
 	int exact=-1,ancestor=-1,other=-1,none=-1,gmu=-1,extcon=-1;
 	if(built){
@@ -371,13 +372,13 @@ static void supplier_lookup_tests(void){
 		built=extcon>=0&&!fdt_setprop(trees[0],extcon,"extcon",refs,sizeof(refs));
 	}
 	if(!check(built,"build supplier references including GMU and extcon"))return;
-	of_node supplier_of={.fdt=&trees[0],.node=fdt_path_offset(trees[0],"/supplier")};
-	of_node exact_of={.fdt=&trees[0],.node=fdt_path_offset(trees[0],"/kbus-exact-consumer")};
-	of_node ancestor_of={.fdt=&trees[0],.node=fdt_path_offset(trees[0],"/kbus-ancestor-consumer")};
-	of_node other_of={.fdt=&trees[1],.node=fdt_path_offset(trees[1],"/kbus-other-tree-consumer")};
-	of_node none_of={.fdt=&trees[0],.node=fdt_path_offset(trees[0],"/kbus-no-reference")};
-	of_node gmu_of={.fdt=&trees[0],.node=fdt_path_offset(trees[0],"/kbus-gmu-consumer")};
-	of_node extcon_of={.fdt=&trees[0],.node=fdt_path_offset(trees[0],"/kbus-extcon-consumer")};
+	of_node supplier_of={.fdt=&trees[0],.node=of_path_offset(trees[0],"/supplier")};
+	of_node exact_of={.fdt=&trees[0],.node=of_path_offset(trees[0],"/kbus-exact-consumer")};
+	of_node ancestor_of={.fdt=&trees[0],.node=of_path_offset(trees[0],"/kbus-ancestor-consumer")};
+	of_node other_of={.fdt=&trees[1],.node=of_path_offset(trees[1],"/kbus-other-tree-consumer")};
+	of_node none_of={.fdt=&trees[0],.node=of_path_offset(trees[0],"/kbus-no-reference")};
+	of_node gmu_of={.fdt=&trees[0],.node=of_path_offset(trees[0],"/kbus-gmu-consumer")};
+	of_node extcon_of={.fdt=&trees[0],.node=of_path_offset(trees[0],"/kbus-extcon-consumer")};
 	of_phandle_args parsed={0};
 	int parse=of_parse_phandle_with_fixed_args(&exact_of,"vdd-supply",0,0,&parsed);
 	if(parse||parsed.node.node!=supplier_of.node)log_error("supplier fixture parse %d node %d expected %d",parse,parsed.node.node,supplier_of.node);
@@ -533,8 +534,8 @@ static void scale_tests(void){
 		if(node<0||fdt_setprop_u32(trees[0],node,"vdd-supply",1))break;
 	}
 	if(!check(made==SCALE_DEVICES,"build 420 dependent firmware nodes"))goto done;
-	of_node supplier_of={.fdt=&trees[0],.node=fdt_path_offset(trees[0],"/supplier")};
-	of_node missing_of={.fdt=&trees[0],.node=fdt_path_offset(trees[0],"/kbus-missing-consumer")};
+	of_node supplier_of={.fdt=&trees[0],.node=of_path_offset(trees[0],"/supplier")};
+	of_node missing_of={.fdt=&trees[0],.node=of_path_offset(trees[0],"/kbus-missing-consumer")};
 	supplier=make_device_node(drv_system,"kbus-scale-supplier",0,&supplier_of);
 	if(!check(supplier!=NULL,"register the scale tree supplier"))goto done;
 	missing=make_device_node(drv_system,"kbus-scale-missing",0,&missing_of);
@@ -543,7 +544,7 @@ static void scale_tests(void){
 		char id[64],node_name[32];
 		snprintf(id,sizeof(id),"kbus-scale-%04u",made);
 		snprintf(node_name,sizeof(node_name),"kbus-scale-node-%04u",made);
-		of_node of={.fdt=&trees[0],.node=fdt_subnode_offset(trees[0],0,node_name)};
+		of_node of={.fdt=&trees[0],.node=of_subnode_offset(trees[0],0,node_name)};
 		if(of.node<0)break;
 		if(!(consumers[made]=make_device_node(drv_system,id,0,&of)))break;
 	}
@@ -596,7 +597,7 @@ static void scale_tests(void){
 		all,pages,(unsigned)ipcbus_view_count(found),r,len);
 	check(!r&&ipcbus_view_count(found)==SCALE_DEVICES,
 		"Consumers returns exact reverse links for a production-shaped phandle tree");
-	extra=make_device_node(drv_system,"kbus-scale-extra",0,&(of_node){.fdt=&trees[0],.node=fdt_path_offset(trees[0],"/kbus-exact-consumer")});
+	extra=make_device_node(drv_system,"kbus-scale-extra",0,&(of_node){.fdt=&trees[0],.node=of_path_offset(trees[0],"/kbus-exact-consumer")});
 	r=ipcbus_kproperty_get("/kernel/device/kbus-scale-supplier","Consumers",value,sizeof(value),&len,NULL);
 	check(extra&&!r&&ipcbus_view_count(ipcbus_view_root(value,len,NULL))==SCALE_DEVICES+1,
 		"a direct Consumers read refreshes a stale value without a watcher");
@@ -637,8 +638,8 @@ static void supplier_race_test(bool firmware){
 	device*p=make_device(drv_system,"kbus-race-supplier",0);
 	device*c=p?make_device(firmware?drv_system:p,"kbus-race-consumer",0):NULL;
 	if(firmware&&p&&c){
-		p->of=(of_node){.fdt=&trees[0],.node=fdt_path_offset(trees[0],"/supplier")};
-		c->of=(of_node){.fdt=&trees[0],.node=fdt_path_offset(trees[0],"/consumer")};
+		p->of=(of_node){.fdt=&trees[0],.node=of_path_offset(trees[0],"/supplier")};
+		c->of=(of_node){.fdt=&trees[0],.node=of_path_offset(trees[0],"/consumer")};
 		device_bus_event(p,"change");device_bus_event(c,"change");
 	}
 	if(!check(p&&c&&!driver_call_probe(p),"start a supplier for dependency reservation races"))goto done;
@@ -771,8 +772,8 @@ static void diagnostic_race_test(void){
 	if(!check(dev!=NULL,"allocate a diagnostic retry fixture"))return;
 	strlcpy(dev->id,"kbus-diagnostic",sizeof(dev->id));
 	diagnostic_race*r=dev->data;
-	r->nodes[0]=(of_node){.fdt=&trees[0],.node=fdt_path_offset(trees[0],"/supplier")};
-	r->nodes[1]=(of_node){.fdt=&trees[1],.node=fdt_path_offset(trees[1],"/consumer")};
+	r->nodes[0]=(of_node){.fdt=&trees[0],.node=of_path_offset(trees[0],"/supplier")};
+	r->nodes[1]=(of_node){.fdt=&trees[1],.node=of_path_offset(trees[1],"/consumer")};
 	if(!check(!device_register(drv_system,dev),"register alternating deferred suppliers")){free(dev->data);free(dev);return;}
 	device_bus_flush();
 	static uint64_t buf[2048];
@@ -1378,7 +1379,7 @@ static void link_watch_test(void){
 	ipcbus_kconn*conn=NULL;
 	ipcbus_ksub*subs[4]={0};
 	if(!check(p!=NULL,"register a supplier before its consumers"))goto done;
-	p->of=(of_node){.fdt=&trees[0],.node=fdt_path_offset(trees[0],"/supplier")};
+	p->of=(of_node){.fdt=&trees[0],.node=of_path_offset(trees[0],"/supplier")};
 	device_bus_event(p,"change");device_bus_flush();
 	if(!check(!ipcbus_kconn_create(256*1024,&conn)&&
 		!ipcbus_kconn_watch(conn,"/kernel/device/kbus-watch-supplier","Consumers",2,&subs[0])&&
@@ -1386,7 +1387,7 @@ static void link_watch_test(void){
 		"watch a supplier's reverse dependencies and Changed channel"))goto done;
 	link_events state={0};receive_links(conn,&state);
 	uint64_t before=state.consumers;
-	of_node of={.fdt=&trees[0],.node=fdt_path_offset(trees[0],"/consumer")};
+	of_node of={.fdt=&trees[0],.node=of_path_offset(trees[0],"/consumer")};
 	c=make_device_node(drv_system,"kbus-watch-consumer",0,&of);
 	if(!check(c!=NULL,"register the watched consumer"))goto done;
 	device_bus_flush();
@@ -1406,7 +1407,7 @@ static void link_watch_test(void){
 	device_bus_flush();state=(link_events){0};receive_links(conn,&state);
 	check(state.suppliers>before&&state.supplier_gone&&state.suppliers_changed,
 		"supplier disappearance publishes the missing identity to existing watches");
-	of=(of_node){.fdt=&trees[0],.node=fdt_path_offset(trees[0],"/supplier")};
+	of=(of_node){.fdt=&trees[0],.node=of_path_offset(trees[0],"/supplier")};
 	p=make_device_node(drv_system,"kbus-watch-supplier",0,&of);
 	if(!check(p!=NULL,"register a replacement supplier"))goto done;
 	before=state.suppliers;
@@ -1450,8 +1451,8 @@ static void binding_tests(void){
 		device*p=make_device(drv_system,extended?"kbus-supplier-ext":"kbus-supplier",0);
 		device*c=make_device(drv_system,extended?"kbus-consumer-ext":"kbus-consumer",0);
 		if(!check(p&&c,"register firmware dependency fixtures")){free_device(c);free_device(p);continue;}
-		p->of=(of_node){.fdt=&trees[extended],.node=fdt_path_offset(tree,"/supplier")};
-		c->of=(of_node){.fdt=&trees[extended],.node=fdt_path_offset(tree,"/consumer")};
+		p->of=(of_node){.fdt=&trees[extended],.node=of_path_offset(tree,"/supplier")};
+		c->of=(of_node){.fdt=&trees[extended],.node=of_path_offset(tree,"/consumer")};
 		device_bus_flush();
 		char path[256];
 		kobject_bus_path(path,sizeof(path),"/kernel/device",c->id);
@@ -1475,7 +1476,7 @@ static void binding_tests(void){
 		check(!r&&ipcbus_view_count(suppliers)==2,"one IRQ controller relation is reported per binding");
 		device*noirq=make_device(drv_system,extended?"kbus-noirq-ext":"kbus-noirq",0);
 		if(check(noirq!=NULL,"register a node inheriting interrupt-parent without IRQ specifiers")){
-			noirq->of=(of_node){.fdt=&trees[extended],.node=fdt_path_offset(tree,"/noirq")};
+			noirq->of=(of_node){.fdt=&trees[extended],.node=of_path_offset(tree,"/noirq")};
 			device_bus_event(noirq,"change");device_bus_flush();
 			kobject_bus_path(path,sizeof(path),"/kernel/device",noirq->id);
 			r=ipcbus_kproperty_get(path,"Suppliers",value,sizeof(value),&len,NULL);

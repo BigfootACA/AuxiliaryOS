@@ -4,6 +4,7 @@
 #include<kernel/tests/selftest.h>
 #include<errno.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 #include<string.h>
 
 typedef struct qcs6490_match_test{
@@ -62,7 +63,7 @@ static int qcs6490_binding_fixture_init(
 	int root,r;
 	f->tree=f->storage;
 	if((r=fdt_create_empty_tree(f->storage,sizeof(f->storage)))<0)return r;
-	if((root=fdt_path_offset(f->tree,"/"))<0)return root;
+	if((root=of_path_offset(f->tree,"/"))<0)return root;
 	if((f->node=fdt_add_subnode(f->tree,root,"device"))<0)return f->node;
 	return fdt_setprop(f->tree,f->node,"compatible",compatible,size);
 }
@@ -92,7 +93,7 @@ static int qcs6490_usb_fixture_init(qcs6490_usb_fixture*f,bool nested){
 	int root,soc,r;
 	f->tree=f->storage;
 	if((r=fdt_create_empty_tree(f->storage,sizeof(f->storage)))<0)return r;
-	if((root=fdt_path_offset(f->tree,"/"))<0)return root;
+	if((root=of_path_offset(f->tree,"/"))<0)return root;
 	if(
 		(r=fdt_setprop_u32(f->tree,root,"#address-cells",2))<0||
 		(r=fdt_setprop_u32(f->tree,root,"#size-cells",2))<0||

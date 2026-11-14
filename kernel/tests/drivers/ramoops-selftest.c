@@ -14,6 +14,7 @@
 #include<kernel/core/cmdline.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
 #include<kernel/mm/inventory.h>
 #include<kernel/mm/cache.h>
 #include<kernel/mm/fault.h>
@@ -174,7 +175,7 @@ static void ramoops_layout_test(void){
 		ramoops_parse_number("",&value)!=0,"reject overflow, negative and malformed parameters");
 	if(!check(ramoops_params_build(&params,storage,sizeof(storage))==0,"build a console from parameters"))return;
 	dev.of.fdt=&tree;
-	dev.of.node=fdt_path_offset(tree,"/reserved-memory/ramoops");
+	dev.of.node=of_path_offset(tree,"/reserved-memory/ramoops");
 	check(ramoops_console_layout(&dev,(size_t)params.mem_size,&offset,&size)==0&&
 		offset==0&&size==0x200000,"a zero-record console starts at the reserved base");
 	params.mem_size=0x100000,params.console_size=0x80000,params.pmsg_size=0x8000;
@@ -246,7 +247,7 @@ static void ramoops_resource_test(void){
 	if(!check(!ramoops_params_build(&params,storage,sizeof(storage)),
 		"build a pmsg-only reservation resource fixture"))return;
 	direct.of.fdt=&tree;
-	direct.of.node=fdt_path_offset(tree,"/reserved-memory/ramoops");
+	direct.of.node=of_path_offset(tree,"/reserved-memory/ramoops");
 	check(!ramoops_resolve_region(&direct,&physical,&total)&&
 	      physical==0x48000000&&total==0x400000,
 		"resolve a statically placed upstream ramoops node");
@@ -261,7 +262,7 @@ static void ramoops_resource_test(void){
 	   fdt_setprop_u32(tree,node,"memory-region",1))return;
 	consumer.of.fdt=&tree;
 	consumer.of.node=node;
-	direct.of.node=fdt_path_offset(tree,"/reserved-memory/ramoops");
+	direct.of.node=of_path_offset(tree,"/reserved-memory/ramoops");
 	check(ramoops_resolve_region(&direct,&physical,&total)==EPROBE_DEFER&&
 	      ramoops_resolve_region(&consumer,&physical,&total)==EPROBE_DEFER,
 		"both bindings defer until dynamic reserved memory has a placement");

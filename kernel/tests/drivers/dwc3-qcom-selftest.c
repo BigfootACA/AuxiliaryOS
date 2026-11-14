@@ -7,6 +7,7 @@
 #include<stdint.h>
 #include<stdio.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 #include<kernel/core/irq.h>
 #include<kernel/core/log.h>
 #include<kernel/mm/mmio.h>
@@ -164,41 +165,41 @@ static int test_fixture(dwc3_qcom_test*test){
 	int sdm660=test_node(test,"sdm660","qcom,sdm660-dwc3\0qcom,dwc3",
 		UINT32_MAX);
 	if(sdm660<0||test_child(test,sdm660,"usb@71000000",15)<0)return EIO;
-	intc=fdt_path_offset(test->tree,"/intc");
+	intc=of_path_offset(test->tree,"/intc");
 	if(intc<0)return intc;
 	test->chip=(irq_chip){.name="dwc3-qcom-test"};
 	test->domain=irq_domain_create("dwc3-qcom-test",test->tree,intc,64,
 		&test->chip,NULL,test,NULL,0);
 	if(!test->domain)return errno?:ENOMEM;
-	test_bind(&test->flat,test,fdt_path_offset(test->tree,"/flat"),&test->mem[0]);
-	test_bind(&test->truncated,test,fdt_path_offset(test->tree,"/truncated"),&test->mem[1]);
-	test_bind(&test->overflow,test,fdt_path_offset(test->tree,"/overflow"),&test->mem[2]);
-	test_bind(&test->no_irq,test,fdt_path_offset(test->tree,"/no-irq"),&test->mem[3]);
-	test_bind(&test->duplicate,test,fdt_path_offset(test->tree,"/duplicate"),&test->mem[4]);
-	test_bind(&test->deferred,test,fdt_path_offset(test->tree,"/deferred"),&test->mem[5]);
-	test_bind(&test->generic,test,fdt_path_offset(test->tree,"/generic"),NULL);
-	test_bind(&test->generic_child,test,fdt_path_offset(test->tree,"/generic/usb@600000"),NULL);
+	test_bind(&test->flat,test,of_path_offset(test->tree,"/flat"),&test->mem[0]);
+	test_bind(&test->truncated,test,of_path_offset(test->tree,"/truncated"),&test->mem[1]);
+	test_bind(&test->overflow,test,of_path_offset(test->tree,"/overflow"),&test->mem[2]);
+	test_bind(&test->no_irq,test,of_path_offset(test->tree,"/no-irq"),&test->mem[3]);
+	test_bind(&test->duplicate,test,of_path_offset(test->tree,"/duplicate"),&test->mem[4]);
+	test_bind(&test->deferred,test,of_path_offset(test->tree,"/deferred"),&test->mem[5]);
+	test_bind(&test->generic,test,of_path_offset(test->tree,"/generic"),NULL);
+	test_bind(&test->generic_child,test,of_path_offset(test->tree,"/generic/usb@600000"),NULL);
 	test->generic_child.parent=&test->generic;
-	test_bind(&test->legacy,test,fdt_path_offset(test->tree,"/legacy"),&test->mem[6]);
+	test_bind(&test->legacy,test,of_path_offset(test->tree,"/legacy"),&test->mem[6]);
 	test_bind(&test->legacy_child,test,
-		fdt_path_offset(test->tree,"/legacy/usb@21000000"),&test->mem[7]);
+		of_path_offset(test->tree,"/legacy/usb@21000000"),&test->mem[7]);
 	test->legacy_child.parent=&test->legacy;
-	test_bind(&test->vendor,test,fdt_path_offset(test->tree,"/vendor"),&test->mem[8]);
+	test_bind(&test->vendor,test,of_path_offset(test->tree,"/vendor"),&test->mem[8]);
 	test_bind(&test->vendor_child,test,
-		fdt_path_offset(test->tree,"/vendor/usb@31000000"),&test->mem[10]);
+		of_path_offset(test->tree,"/vendor/usb@31000000"),&test->mem[10]);
 	test->vendor_child.parent=&test->vendor;
-	test_bind(&test->twice,test,fdt_path_offset(test->tree,"/twice"),&test->mem[11]);
-	test_bind(&test->twice_child_a,test,fdt_path_offset(test->tree,"/twice/usb@41000000"),NULL);
-	test_bind(&test->twice_child_b,test,fdt_path_offset(test->tree,"/twice/usb@42000000"),NULL);
-	test_bind(&test->vendor_min,test,fdt_path_offset(test->tree,"/vendor-min"),&test->mem[12]);
+	test_bind(&test->twice,test,of_path_offset(test->tree,"/twice"),&test->mem[11]);
+	test_bind(&test->twice_child_a,test,of_path_offset(test->tree,"/twice/usb@41000000"),NULL);
+	test_bind(&test->twice_child_b,test,of_path_offset(test->tree,"/twice/usb@42000000"),NULL);
+	test_bind(&test->vendor_min,test,of_path_offset(test->tree,"/vendor-min"),&test->mem[12]);
 	test_bind(&test->vendor_min_child,test,
-		fdt_path_offset(test->tree,"/vendor-min/usb@51000000"),NULL);
+		of_path_offset(test->tree,"/vendor-min/usb@51000000"),NULL);
 	test->vendor_min_child.parent=&test->vendor_min;
-	test_bind(&test->opt_irq,test,fdt_path_offset(test->tree,"/opt-irq"),
+	test_bind(&test->opt_irq,test,of_path_offset(test->tree,"/opt-irq"),
 		&test->mem[13]);
-	test_bind(&test->legacy_nores,test,fdt_path_offset(test->tree,
+	test_bind(&test->legacy_nores,test,of_path_offset(test->tree,
 		"/legacy-nores"),NULL);
-	test_bind(&test->legacy_nores_child,test,fdt_path_offset(test->tree,
+	test_bind(&test->legacy_nores_child,test,of_path_offset(test->tree,
 		"/legacy-nores/usb@61000000"),NULL);
 	test->legacy_nores_child.parent=&test->legacy_nores;
 	test_bind(&test->sdm660,test,sdm660,&test->mem[9]);
@@ -389,9 +390,9 @@ static void test_eud_dependency(dwc3_qcom_test*test){
 	if(!consumer||!supplier)goto fail;
 	strlcpy(consumer->id,"dwc3-eud-consumer",sizeof(consumer->id));
 	strlcpy(supplier->id,"dwc3-eud-supplier",sizeof(supplier->id));
-	consumer->of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/usb")};
+	consumer->of=(of_node){.fdt=&tree,.node=of_path_offset(tree,"/usb")};
 	consumer->res=&mem;
-	supplier->of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/eud")};
+	supplier->of=(of_node){.fdt=&tree,.node=of_path_offset(tree,"/eud")};
 	mmio_write32((uint8_t*)supplier->data+0x1018U,1);
 	check(test,drv->probe(consumer)==EPROBE_DEFER&&
 		mmio_read32((uint8_t*)supplier->data+0x1018U)==1,

@@ -307,7 +307,7 @@ static int smd_test_init_compatible(
 	if(fdt_create_empty_tree(fixture->storage,
 	   sizeof(fixture->storage))!=0)return ENOMEM;
 	fixture->tree=fixture->storage;
-	root=fdt_path_offset(fixture->tree,"/");
+	root=of_path_offset(fixture->tree,"/");
 	if(root<0||smd_test_add_size_cells(fixture,root))return EINVAL;
 	fixture->provider_node=fdt_add_subnode(fixture->tree,root,"regulators");
 	if(fixture->provider_node<0)return -fixture->provider_node;
@@ -328,7 +328,7 @@ static int smd_test_init_compatible(
 static int smd_test_add_rail(
 	smd_test_fixture*fixture,const char*name,const char*regulator_name
 ){
-	int parent=fdt_path_offset(fixture->tree,"/regulators");
+	int parent=of_path_offset(fixture->tree,"/regulators");
 	int node;
 
 	if(parent<0)return -parent;
@@ -343,7 +343,7 @@ static int smd_test_add_rail(
 static int smd_test_set_node_prop(smd_test_fixture*fixture,
 	const char*path,const char*name,int value,bool empty
 ){
-	int node=fdt_path_offset(fixture->tree,path);
+	int node=of_path_offset(fixture->tree,path);
 	if(node<0)return -node;
 	if(empty)return fdt_setprop(fixture->tree,node,name,NULL,0)?EINVAL:0;
 	return fdt_setprop_u32(fixture->tree,node,name,(uint32_t)value)?EINVAL:0;
@@ -376,7 +376,7 @@ static const regulator_ops smd_test_supply_ops={
 
 static int smd_test_register_supply(smd_test_fixture*fixture){
 	regulator_config config;
-	int node=fdt_path_offset(fixture->tree,"/supply");
+	int node=of_path_offset(fixture->tree,"/supply");
 
 	if(node<0)return -node;
 	smd_test_supply.enabled=false;
@@ -401,7 +401,7 @@ static int smd_test_register_supply(smd_test_fixture*fixture){
 }
 
 static int smd_test_add_supply(smd_test_fixture*fixture,bool register_supply){
-	int root=fdt_path_offset(fixture->tree,"/");
+	int root=of_path_offset(fixture->tree,"/");
 	int supply;
 
 	if(root<0)return -root;
@@ -409,10 +409,10 @@ static int smd_test_add_supply(smd_test_fixture*fixture,bool register_supply){
 	if(supply<0)return -supply;
 	if(fdt_setprop_string(fixture->tree,supply,"regulator-name",
 	   "test-supply"))return EINVAL;
-	supply=fdt_path_offset(fixture->tree,"/supply");
+	supply=of_path_offset(fixture->tree,"/supply");
 	if(supply<0||fdt_setprop_u32(fixture->tree,supply,"phandle",10))
 		return EINVAL;
-	fixture->provider_node=fdt_path_offset(fixture->tree,"/regulators");
+	fixture->provider_node=of_path_offset(fixture->tree,"/regulators");
 	if(fixture->provider_node<0)return -fixture->provider_node;
 	if(fdt_setprop_u32(fixture->tree,fixture->provider_node,
 	   "vdd_l1_l2_l3-supply",10))return EINVAL;
@@ -432,7 +432,7 @@ static int smd_test_attach_rpm(smd_test_fixture*fixture,unsigned int index){
 }
 
 static int smd_test_probe(smd_test_fixture*fixture){
-	fixture->provider_node=fdt_path_offset(fixture->tree,"/regulators");
+	fixture->provider_node=of_path_offset(fixture->tree,"/regulators");
 	if(fixture->provider_node<0)return -fixture->provider_node;
 	fixture->provider_dev.of.node=fixture->provider_node;
 	int r=qcom_smd_regulator_core_probe(&fixture->provider_dev);
@@ -502,7 +502,7 @@ static void smd_test_behavior(void){
 	check(r==0,"add enabled S1, L1 and L4 rails");
 	if(!r)r=smd_test_add_rail(fixture,"l2","vdd-l2");
 	if(!r){
-		int node=fdt_path_offset(fixture->tree,"/regulators/l2");
+		int node=of_path_offset(fixture->tree,"/regulators/l2");
 		if(node<0||fdt_setprop_string(fixture->tree,node,"status",
 		   "disabled"))r=EINVAL;
 	}
@@ -1164,7 +1164,7 @@ static int smd_ds_tree_init(smd_ds_fixture*fixture){
 	if(fdt_create_empty_tree(fixture->storage,sizeof(fixture->storage))!=0)
 		return ENOMEM;
 	fixture->tree=fixture->storage;
-	root=fdt_path_offset(fixture->tree,"/");
+	root=of_path_offset(fixture->tree,"/");
 	if(root<0||fdt_setprop_u32(fixture->tree,root,"#address-cells",1)||
 	   fdt_setprop_u32(fixture->tree,root,"#size-cells",1))return EINVAL;
 	if(qcom_smd_rpm_fake_init(&smd_test_rpm[0],"smd-ds-rpm"))
@@ -1187,7 +1187,7 @@ static int smd_ds_set_bool(smd_ds_fixture*fixture,int node,const char*name){
 
 static int smd_ds_add_resource(smd_ds_fixture*fixture,const char*path,
 	const char*name,uint32_t id,uint32_t type){
-	int root=fdt_path_offset(fixture->tree,"/");
+	int root=of_path_offset(fixture->tree,"/");
 	int node;
 
 	if(root<0)return -root;
@@ -1309,9 +1309,9 @@ static void smd_test_downstream(void){
 	if(!r)r=(node_c=smd_ds_add_voter(&fixture,"voter-c",1))<0?-node_c:0;
 	if(!r)r=smd_ds_set_u32(&fixture,node_c,"qcom,init-frequency",7);
 	/* Later subnode insertions move earlier offsets. */
-	node_a=fdt_path_offset(fixture.tree,"/regs/voter-a");
-	node_b=fdt_path_offset(fixture.tree,"/regs/voter-b");
-	node_c=fdt_path_offset(fixture.tree,"/regs/voter-c");
+	node_a=of_path_offset(fixture.tree,"/regs/voter-a");
+	node_b=of_path_offset(fixture.tree,"/regs/voter-b");
+	node_c=of_path_offset(fixture.tree,"/regs/voter-c");
 	if(!r&&(node_a<0||node_b<0||node_c<0))r=EINVAL;
 	check(r==0,"add active, sleep and active-only voters");
 	if(r)goto out;

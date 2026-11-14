@@ -8,6 +8,7 @@
 #include<stdbool.h>
 #include<string.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
 #include<kernel/tests/selftest.h>
@@ -40,7 +41,7 @@ static int pmic_i2c_bus_selftest(void){
 	const driver*drv;
 	int root,debug,bus,plain,i2c,r;
 	if((r=fdt_create_empty_tree(tree,sizeof(storage)))<0)goto fail;
-	root=fdt_path_offset(tree,"/");
+	root=of_path_offset(tree,"/");
 	if(root<0||fdt_setprop_u32(tree,root,"#address-cells",1)||
 		fdt_setprop_u32(tree,root,"#size-cells",1))goto fdt_fail;
 
@@ -64,15 +65,15 @@ static int pmic_i2c_bus_selftest(void){
 		fdt_setprop_u32(tree,i2c,"#size-cells",0))goto fdt_fail;
 	if(pmic_i2c_test_node(tree,i2c,"smb1501@68","qcom,i2c-pmic",0x68)<0)goto fdt_fail;
 
-	if((drv=driver_find_by_node(tree,fdt_path_offset(tree,"/debug-bus/i2c@106/smb1501@68"),&match))){
+	if((drv=driver_find_by_node(tree,of_path_offset(tree,"/debug-bus/i2c@106/smb1501@68"),&match))){
 		log_error("FAIL: glink debug bus claimed by %s",drv->id);
 		return EIO;
 	}
-	if((drv=driver_find_by_node(tree,fdt_path_offset(tree,"/plain-bus/pmic@69"),&match))){
+	if((drv=driver_find_by_node(tree,of_path_offset(tree,"/plain-bus/pmic@69"),&match))){
 		log_error("FAIL: non-I2C bus claimed by %s",drv->id);
 		return EIO;
 	}
-	if(!(drv=driver_find_by_node(tree,fdt_path_offset(tree,"/i2c@9000/smb1501@68"),&match))||strcmp(drv->id,"qcom-i2c-pmic")){
+	if(!(drv=driver_find_by_node(tree,of_path_offset(tree,"/i2c@9000/smb1501@68"),&match))||strcmp(drv->id,"qcom-i2c-pmic")){
 		log_error("FAIL: PMIC below an owned I2C adapter was not matched");
 		return EIO;
 	}

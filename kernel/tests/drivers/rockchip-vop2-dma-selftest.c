@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #define TAG "vop2-dma-test"
 #include"../../drivers/interaction/display/rockchip/vop2/rockchip-vop2.h"
+#include<kernel/core/of.h>
 #include<kernel/soc/iommu.h>
 #include<kernel/tests/selftest.h>
 #include<stdlib.h>
@@ -111,13 +112,13 @@ static int vop2_dma_selftest(void){
 	fdt32_t spec[]={cpu_to_fdt32(1),0};
 	fdt_setprop(f->tree,node,"iommus",spec,sizeof(spec));
 	fdt_setprop(f->tree,node,"dma-coherent",NULL,0);
-	f->consumer.of=(of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/display")};
+	f->consumer.of=(of_node){.fdt=&f->tree,.node=of_path_offset(f->tree,"/display")};
 	f->provider_dev=device_create_by_driver(&provider_driver);
 	if(!f->provider_dev)goto out;
 	*(vop2_dma_fixture**)f->provider_dev->data=f;
 	strlcpy(f->provider_dev->id,"vop2-dma-provider",sizeof(f->provider_dev->id));
 	strlcpy(f->consumer.id,"vop2-dma-consumer",sizeof(f->consumer.id));
-	f->provider_dev->of=(of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/iommu")};
+	f->provider_dev->of=(of_node){.fdt=&f->tree,.node=of_path_offset(f->tree,"/iommu")};
 	if((r=device_register(drv_system,f->provider_dev)))goto out;
 	registered=true;
 	if((r=driver_call_probe(f->provider_dev))||(r=iommu_attach_device(&f->consumer)))goto out;

@@ -9,6 +9,7 @@
 #include<stdio.h>
 #include<libfdt.h>
 #include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
 #include"../../../mm/numa/numa-private.h"
 #include"../../../mm/numa/views-private.h"
 #include"../../../mm/numa/discovery/numa-source-private.h"
@@ -339,7 +340,7 @@ static int fixture_memory(
 		cpu_to_fdt32((uint32_t)(base>>32)),cpu_to_fdt32((uint32_t)base),
 		cpu_to_fdt32((uint32_t)(size>>32)),cpu_to_fdt32((uint32_t)size),
 	};
-	int node=fdt_add_subnode(tree,fdt_path_offset(tree,"/"),name);
+	int node=fdt_add_subnode(tree,of_path_offset(tree,"/"),name);
 	if(node<0||fdt_setprop_string(tree,node,"device_type","memory")<0||
 		fdt_setprop_u32(tree,node,"numa-node-id",nid)<0||
 		fdt_setprop(tree,node,"reg",reg,sizeof(reg))<0)return -1;
@@ -347,7 +348,7 @@ static int fixture_memory(
 }
 
 static int fixture_cpu(fdt tree,const char*name,uint32_t nid,uint32_t id){
-	int cpus=fdt_path_offset(tree,"/cpus");
+	int cpus=of_path_offset(tree,"/cpus");
 	if(cpus<0)return -1;
 	int node=fdt_add_subnode(tree,cpus,name);
 	if(node<0||fdt_setprop_string(tree,node,"device_type","cpu")<0||
@@ -357,7 +358,7 @@ static int fixture_cpu(fdt tree,const char*name,uint32_t nid,uint32_t id){
 }
 
 static bool fixture_distance(fdt tree,const fdt32_t*matrix,size_t bytes){
-	int node=fdt_add_subnode(tree,fdt_path_offset(tree,"/"),"distance-map");
+	int node=fdt_add_subnode(tree,of_path_offset(tree,"/"),"distance-map");
 	return node>=0&&fdt_setprop_string(
 		tree,node,"compatible","numa-distance-map-v1"
 	)>=0&&fdt_setprop(tree,node,"distance-matrix",matrix,(int)bytes)>=0;
@@ -366,7 +367,7 @@ static bool fixture_distance(fdt tree,const fdt32_t*matrix,size_t bytes){
 static bool fixture_start(fdt storage,size_t bytes){
 	int error=fdt_create_empty_tree(storage,bytes);
 	if(error<0){log_error("fdt create failed: %d",error);return false;}
-	int root=fdt_path_offset(storage,"/");
+	int root=of_path_offset(storage,"/");
 	int a=fdt_setprop_u32(storage,root,"#address-cells",2);
 	int b=fdt_setprop_u32(storage,root,"#size-cells",2);
 	int cpus=fdt_add_subnode(storage,root,"cpus");
@@ -720,7 +721,7 @@ static void test_of_discovery(void){
 	numa_builder_abort(builder);
 
 	check(fixture_start(tree,storage_size),"create a malformed-memory fixture");
-	int memory=fdt_add_subnode(tree,fdt_path_offset(tree,"/"),"memory");
+	int memory=fdt_add_subnode(tree,of_path_offset(tree,"/"),"memory");
 	check(memory>=0&&fdt_setprop_string(tree,memory,"device_type","memory")>=0&&
 		fdt_setprop_u32(tree,memory,"numa-node-id",0)>=0&&
 		fdt_setprop_u32(tree,memory,"reg",0)>=0,
@@ -740,10 +741,10 @@ static void test_of_discovery(void){
 	check(fixture_memory(tree,"memory@10000000",0,0x10000000,0x08000000)>=0&&
 		fixture_cpu(tree,"cpu@0",0,0)>=0,
 		"add an ordinary UMA description");
-	int node=fdt_path_offset(tree,"/memory@10000000");
+	int node=of_path_offset(tree,"/memory@10000000");
 	check(node>=0&&fdt_delprop(tree,node,"numa-node-id")>=0,
 		"remove the memory affinity");
-	node=fdt_path_offset(tree,"/cpus/cpu@0");
+	node=of_path_offset(tree,"/cpus/cpu@0");
 	check(node>=0&&fdt_delprop(tree,node,"numa-node-id")>=0,
 		"remove the CPU affinity");
 	check(numa_of_discover_tree(tree,&builder)==ENODEV&&!builder,
@@ -760,7 +761,7 @@ static void test_locality(void){
 	check(tree&&srat,"allocate locality fixtures");
 	if(!tree||!srat)goto out;
 	check(fixture_start(tree,tree_size),"create a locality tree");
-	int bus=fdt_add_subnode(tree,fdt_path_offset(tree,"/"),"bus");
+	int bus=fdt_add_subnode(tree,of_path_offset(tree,"/"),"bus");
 	check(bus>=0&&fdt_setprop_u32(tree,bus,"numa-node-id",0)>=0,
 		"add an ancestor locality property");
 	int device=bus>=0?fdt_add_subnode(tree,bus,"device"):-1;
@@ -785,7 +786,7 @@ static void test_locality(void){
 			"publish the locality topology for lookup tests");
 		check(numa_of_node_nid(tree,device)==0,
 			"a device inherits its nearest DT ancestor's node");
-		check(numa_of_node_nid(tree,fdt_path_offset(tree,"/"))==
+		check(numa_of_node_nid(tree,of_path_offset(tree,"/"))==
 			NUMA_NO_NODE,"an unaffiliated DT node reports an unknown node");
 		check(numa_node_from_pxm(9)==1,"PXM lookup uses the published map");
 		check(numa_pci_nid(0,0x1219)==1,

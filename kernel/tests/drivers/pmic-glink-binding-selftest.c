@@ -8,6 +8,7 @@
 #include<libfdt.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
 #include<kernel/power/power_supply.h>
 #include<kernel/tests/selftest.h>
 
@@ -75,7 +76,7 @@ static int pmic_glink_binding_selftest(void){
 	if((r=glink_test_tree(f))!=0)goto out;
 	for(unsigned i=0;i<ARRAY_SIZE(f->dev);i++){
 		device*dev=&f->dev[i];
-		dev->of=(of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,paths[i])};
+		dev->of=(of_node){.fdt=&f->tree,.node=of_path_offset(f->tree,paths[i])};
 		dev->driver=driver_find_by_node(f->tree,dev->of.node,&dev->of.match);
 		if(!dev->driver||strcmp(dev->driver->id,"qcom-pmic-glink")){r=ENODEV;goto out;}
 		if(!(dev->data=zalloc(dev->driver->data_size))){r=ENOMEM;goto out;}
@@ -94,9 +95,9 @@ static int pmic_glink_binding_selftest(void){
 		"retain implicit clients for mainline");
 	if((r=glink_test_remove(f,2))!=0)goto out;
 	if((r=glink_test_remove(f,1))!=0)goto out;
-	int node=fdt_path_offset(f->tree,"/mainline");
+	int node=of_path_offset(f->tree,"/mainline");
 	if(fdt_setprop(f->tree,node,"qcom,pmic-glink-channel","x",1)){r=EINVAL;goto out;}
-	f->dev[2].of.node=fdt_path_offset(f->tree,"/mainline");
+	f->dev[2].of.node=of_path_offset(f->tree,"/mainline");
 	check(glink_test_probe(f,2)==EINVAL&&!glink_test_battery(),
 		"reject an unterminated channel string");
 	log_info("PMIC GLINK binding self test: %u passed, %u failed",passed,failed);

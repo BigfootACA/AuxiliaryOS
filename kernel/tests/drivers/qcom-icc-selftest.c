@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"../../drivers/soc/interconnect/qcom/icc-rpmh/icc-rpmh.h"
+#include<kernel/core/of.h>
 #include"../../drivers/soc/interconnect/qcom/kaanapali-data.h"
 #include"../../drivers/soc/qcom/rpmh-rsc/rpmh-rsc.h"
 #include<errno.h>
@@ -97,8 +98,8 @@ static __attribute__((noinline)) void qcom_icc_voter_fixture(unsigned*passed,uns
 		goto done;
 	}
 	check(true,"construct a provider with one available and one unavailable voter");
-	voter_node=fdt_path_offset(tree,"/voter");
-	provider_node=fdt_path_offset(tree,"/provider");
+	voter_node=of_path_offset(tree,"/voter");
+	provider_node=of_path_offset(tree,"/provider");
 	if(voter_node<0||provider_node<0){
 		check(false,"resolve the unavailable-voter fixture nodes");
 		goto done;

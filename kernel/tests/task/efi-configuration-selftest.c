@@ -4,6 +4,7 @@
 #include"../../uefi/execution/execution-private.h"
 #include"../../uefi/domain/memory-arena.h"
 #include<libfdt.h>
+#include<kernel/core/of.h>
 #include<kernel/core/sections.h>
 #include<kernel/firmware/smbios.h>
 #include<kernel/core/reset-handoff.h>
@@ -379,7 +380,7 @@ static int efi_configuration_selftest(void){
 	check(fdt_a&&fdt_b&&fdt_a!=fdt_b,"every Runtime receives an independent FDT copy");
 	if(fdt_a&&fdt_b){
 		void*copy=(void*)mm_phys_to_virt(fdt_a);
-		int chosen=fdt_path_offset(copy,"/chosen");
+		int chosen=of_path_offset(copy,"/chosen");
 		check(chosen<0||!fdt_getprop(copy,chosen,"linux,initrd-start",NULL),"an EFI FDT copy does not advertise the host's old initrd start");
 		check(chosen<0||!fdt_getprop(copy,chosen,"linux,initrd-end",NULL),"an EFI FDT copy does not advertise the host's old initrd end");
 		check(crc32(fdt_address,fdt_totalsize(fdt_address))==host_checksum,"removing boot-specific initrd properties preserves every host FDT byte");

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include "../../drivers/connections/spi/qcom-geni-spi/geni-spi.h"
+#include<kernel/core/of.h>
 #undef TAG
 #include "../../drivers/connections/i2c/qcom-geni-i2c/geni-i2c-private.h"
 #undef TAG
@@ -433,7 +434,7 @@ static __attribute__((noinline)) int geni_i2c_dma_stream_test(void){
 		device*dev=f->devices[i]=device_create_by_driver(&geni_dma_driver);
 		if(!dev)goto out;
 		snprintf(dev->id,sizeof(dev->id),"geni-dma-stream-%u",serial++);
-		dev->of=(of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,path)};
+		dev->of=(of_node){.fdt=&f->tree,.node=of_path_offset(f->tree,path)};
 		if((r=device_register(drv_system,dev))||(r=driver_call_probe(dev)))goto out;
 		if(!i){
 			f->provider=(iommu_provider){.dev=dev,.ops=&geni_dma_ops,.iommu_cells=1};

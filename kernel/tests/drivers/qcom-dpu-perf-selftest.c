@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #define TAG "qcom-dpu-perf-test"
 #include <stdlib.h>
+#include <kernel/core/of.h>
 #include <string.h>
 #include <kernel/power/power_domain.h>
 #include <kernel/soc/interconnect.h>
@@ -184,7 +185,7 @@ static const clk_ops perf_clock_ops = {
 static int set_property(fdt tree, const char *path, const char *name,
 			const void *data, int length)
 {
-	int node = fdt_path_offset(tree, path);
+	int node = of_path_offset(tree, path);
 
 	return node < 0 ? node : fdt_setprop(tree, node, name, data, length);
 }
@@ -228,12 +229,12 @@ static int perf_tree(struct perf_fixture *test)
 	if (r)
 		return EINVAL;
 	for (unsigned int i = 0; i < 3; i++) {
-		parent = fdt_path_offset(test->tree, "/levels");
+		parent = of_path_offset(test->tree, "/levels");
 		node = fdt_add_subnode(test->tree, parent, entries[i]);
 		if (node < 0 || fdt_setprop_u32(test->tree, node, "phandle", 10 + i) ||
 		    fdt_setprop_u32(test->tree, node, "opp-level", levels[i]))
 			return EINVAL;
-		parent = fdt_path_offset(test->tree, "/opps");
+		parent = of_path_offset(test->tree, "/opps");
 		node = fdt_add_subnode(test->tree, parent, entries[i]);
 		rate = cpu_to_fdt64(rates[i]);
 		spec[0] = cpu_to_fdt32(10 + i);
@@ -288,13 +289,13 @@ static int perf_register(struct perf_fixture *test)
 		strlcpy(test->suppliers[i].id, supplier_ids[i],
 			sizeof(test->suppliers[i].id));
 		test->suppliers[i].of = (of_node) {
-			.fdt = &test->tree, .node = fdt_path_offset(test->tree, paths[i]),
+			.fdt = &test->tree, .node = of_path_offset(test->tree, paths[i]),
 		};
 	}
 	for (unsigned int i = 0; i < 2; i++) {
 		test->consumers[i].status = DEVICE_STARTED;
 		test->consumers[i].of = (of_node) {
-			.fdt = &test->tree, .node = fdt_path_offset(test->tree, consumers[i]),
+			.fdt = &test->tree, .node = of_path_offset(test->tree, consumers[i]),
 		};
 		test->clocks[i] = (clk_hw) {
 			.name = names[i], .ops = &perf_clock_ops, .private = test,
@@ -312,10 +313,10 @@ static int perf_register(struct perf_fixture *test)
 			test->dpus[i].pipes[j].dpu = &test->dpus[i];
 	}
 	test->mdss.of = (of_node) {
-		.fdt = &test->tree, .node = fdt_path_offset(test->tree, "/mdss"),
+		.fdt = &test->tree, .node = of_path_offset(test->tree, "/mdss"),
 	};
 	test->single.of = (of_node) {
-		.fdt = &test->tree, .node = fdt_path_offset(test->tree, "/memory-only"),
+		.fdt = &test->tree, .node = of_path_offset(test->tree, "/memory-only"),
 	};
 	test->clock_provider = (clk_provider) {
 		.dev = &test->suppliers[0], .clocks = test->clock_slots,

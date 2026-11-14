@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <libfdt.h>
+#include <kernel/core/of.h>
 #include <kernel/core/driver.h>
 #include <kernel/power/opp.h>
 #include <kernel/power/power_domain.h>
@@ -165,7 +166,7 @@ static const clk_ops opp_test_clock_ops = {
 static int property(fdt tree, const char *path, const char *name,
 		    const void *value, int length)
 {
-	int node = fdt_path_offset(tree, path);
+	int node = of_path_offset(tree, path);
 
 	return node < 0 ? node : fdt_setprop(tree, node, name, value, length);
 }
@@ -221,10 +222,10 @@ static int fixture_tree(struct opp_fixture *test)
 			     "operating-points-v2", sizeof("operating-points-v2"));
 		if (r)
 			return EINVAL;
-		node = fdt_path_offset(test->tree, tables[i]);
+		node = of_path_offset(test->tree, tables[i]);
 		if (node < 0 || fdt_add_subnode(test->tree, node, "opp-100") < 0)
 			return EINVAL;
-		node = fdt_path_offset(test->tree, tables[i]);
+		node = of_path_offset(test->tree, tables[i]);
 		if (node < 0 || fdt_add_subnode(test->tree, node, "opp-200") < 0)
 			return EINVAL;
 		if (!i) {
@@ -247,7 +248,7 @@ static int fixture_tree(struct opp_fixture *test)
 	refs[0] = cpu_to_fdt32(20);
 	refs[1] = cpu_to_fdt32(21);
 	r |= property(test->tree, high[0], "required-opps", refs, 2 * sizeof(*refs));
-	node = fdt_path_offset(test->tree, "/opps");
+	node = of_path_offset(test->tree, "/opps");
 	if (node < 0 || fdt_add_subnode(test->tree, node, "opp-4294967297") < 0)
 		return EINVAL;
 	hz = cpu_to_fdt64(UINT64_C(4294967297));
@@ -272,7 +273,7 @@ static int fixture_tree(struct opp_fixture *test)
 		if (r)
 			return EINVAL;
 	}
-	node = fdt_path_offset(test->tree, "/required-a");
+	node = of_path_offset(test->tree, "/required-a");
 	if (node < 0 || fdt_add_subnode(test->tree, node, "opp-disabled") < 0)
 		return EINVAL;
 	r = property_u32(test->tree, "/required-a/opp-disabled", "phandle", 30);
@@ -310,19 +311,19 @@ static int fixture_register(struct opp_fixture *test)
 		strlcpy(test->suppliers[i].id, supplier_ids[i],
 			sizeof(test->suppliers[i].id));
 		test->suppliers[i].of = (of_node) {
-			.fdt = &test->tree, .node = fdt_path_offset(test->tree, suppliers[i]),
+			.fdt = &test->tree, .node = of_path_offset(test->tree, suppliers[i]),
 		};
 	}
 	for (size_t i = 0; i < ARRAY_SIZE(boot_paths); i++) {
 		test->boot_consumers[i].status = DEVICE_STARTED;
 		test->boot_consumers[i].of = (of_node) {
-			.fdt = &test->tree, .node = fdt_path_offset(test->tree, boot_paths[i]),
+			.fdt = &test->tree, .node = of_path_offset(test->tree, boot_paths[i]),
 		};
 	}
 	for (unsigned int i = 0; i < 2; i++) {
 		test->consumers[i].status = DEVICE_STARTED;
 		test->consumers[i].of = (of_node) {
-			.fdt = &test->tree, .node = fdt_path_offset(test->tree, consumers[i]),
+			.fdt = &test->tree, .node = of_path_offset(test->tree, consumers[i]),
 		};
 		test->rates[i] = 50;
 		test->clocks[i] = (clk_hw) {
@@ -366,7 +367,7 @@ static bool reject_property(struct opp_fixture *test, const char *path,
 	if (copy && dev && !fdt_open_into(test->tree, copy, 8192) &&
 	    !property(copy, path, name, data, length)) {
 		dev->of = (of_node) {
-			.fdt = &copy, .node = fdt_path_offset(copy, "/consumer-a"),
+			.fdt = &copy, .node = of_path_offset(copy, "/consumer-a"),
 		};
 		r = device_opp_get(dev, NULL, &opp);
 	}
@@ -390,7 +391,7 @@ static int parse_bandwidth(struct opp_fixture *test, const fdt32_t *peak,
 	    (!avg || !property(copy, "/opps/opp-100", "opp-avg-kBps", avg,
 			       avg_length))) {
 		dev.of = (of_node) {
-			.fdt = &copy, .node = fdt_path_offset(copy, "/consumer-a"),
+			.fdt = &copy, .node = of_path_offset(copy, "/consumer-a"),
 		};
 		r = device_opp_parse(&dev, &opp);
 	}
@@ -487,7 +488,7 @@ static int device_opp_selftest(void)
 		device bare = {
 			.of = {
 				.fdt = &test->tree,
-				.node = fdt_path_offset(test->tree, "/clocks"),
+				.node = of_path_offset(test->tree, "/clocks"),
 			},
 		};
 		device_opp *absent = NULL;

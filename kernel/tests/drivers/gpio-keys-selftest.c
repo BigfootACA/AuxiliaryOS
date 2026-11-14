@@ -14,6 +14,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 #include<kernel/core/log.h>
 #include<kernel/tests/selftest.h>
 #include"../../drivers/interaction/input/button/gpio-keys.h"
@@ -25,7 +26,7 @@ static int gpio_keys_build_tree(void*tree,int*parent){
 	char name[32];
 	int child,root,r;
 	if((r=fdt_create_empty_tree(tree,GPIO_KEYS_TEST_FDT_SIZE))<0)return r;
-	root=fdt_path_offset(tree,"/");
+	root=of_path_offset(tree,"/");
 	if(root<0)return root;
 	if((*parent=fdt_add_subnode(tree,root,"gpio-keys"))<0)return *parent;
 	for(unsigned i=0;i<GPIO_KEYS_TEST_COUNT;i++){

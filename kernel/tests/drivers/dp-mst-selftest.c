@@ -939,11 +939,11 @@ static int graph_endpoint(fdt tree, const char *path, unsigned int id,
 			  uint32_t phandle, uint32_t remote)
 {
 	char name[16];
-	int node = fdt_path_offset(tree, path), ports, port, endpoint;
+	int node = of_path_offset(tree, path), ports, port, endpoint;
 
 	if (node < 0)
 		return EINVAL;
-	ports = fdt_subnode_offset(tree, node, "ports");
+	ports = of_subnode_offset(tree, node, "ports");
 	if (ports < 0)
 		ports = fdt_add_subnode(tree, node, "ports");
 	if (ports < 0 || fdt_setprop_u32(tree, ports, "#address-cells", 1) ||
@@ -1012,11 +1012,11 @@ static void graph_tests(void)
 	if (error)
 		goto out;
 	dev.of = (of_node) { .fdt = &tree,
-		.node = fdt_path_offset(tree, "/displayport") };
+		.node = of_path_offset(tree, "/displayport") };
 	dp->dev = &dev;
 	dp->variant = &variant;
 	dp->source_lanes = 4;
-	connector.node = fdt_path_offset(tree, "/usb-connector");
+	connector.node = of_path_offset(tree, "/usb-connector");
 	source = display_dp_event_source_register(&connector);
 	check(source && !qcom_dp_events_init(dp) && !dp->virtual_hpd && !dp->events,
 	      "stop at a fixed DP bridge without selecting a USB controller connector");
@@ -1025,11 +1025,11 @@ static void graph_tests(void)
 	if (source)
 		display_dp_event_source_unregister(source);
 	source = NULL;
-	endpoint = fdt_node_offset_by_phandle(tree, 3);
+	endpoint = of_node_offset_by_phandle(tree, 3);
 	check(!fdt_setprop_inplace_u32(tree, endpoint, "remote-endpoint", 9) &&
 	      qcom_dp_events_init(dp) == EPROBE_DEFER,
 	      "follow DP input two to physical output zero and defer for its provider");
-	connector.node = fdt_path_offset(tree, "/display-connector");
+	connector.node = of_path_offset(tree, "/display-connector");
 	source = display_dp_event_source_register(&connector);
 	check(source && !qcom_dp_events_init(dp) && dp->virtual_hpd && dp->events &&
 	      !display_dp_event_publish(source, &event) && qcom_dp_events_connected(dp) &&
@@ -1043,7 +1043,7 @@ static void graph_tests(void)
 	check(!fdt_setprop_inplace_u32(tree, endpoint, "remote-endpoint", 1) &&
 	      qcom_dp_events_init(dp) == ELOOP,
 	      "reject a malformed forward cycle back to the DP controller");
-	endpoint = fdt_node_offset_by_phandle(tree, 1);
+	endpoint = of_node_offset_by_phandle(tree, 1);
 	check(!fdt_setprop_inplace_u32(tree, endpoint, "remote-endpoint", 5) &&
 	      qcom_dp_events_init(dp) == EPROTO && !dp->events,
 	      "reject DP entering the combo PHY through its USB input");

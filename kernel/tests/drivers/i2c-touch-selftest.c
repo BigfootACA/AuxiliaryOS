@@ -4,6 +4,7 @@
 #include"../../drivers/interaction/input/touchscreen/i2c-touch.h"
 #include<kernel/tests/selftest.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 
 typedef struct touch_fixture{
 	i2c_adapter adapter;
@@ -331,8 +332,8 @@ static int touch_test(void){
 		check(provider_node>=0&&!fdt_setprop_u32(s->tree,provider_node,"phandle",0x221));
 		touch_node=fdt_add_subnode(s->tree,0,"touch");
 		check(touch_node>=0&&!fdt_setprop_u32(s->tree,touch_node,"vcc_i2c-supply",0x221));
-		provider_node=fdt_path_offset(s->tree,"/vcc_i2c");
-		touch_node=fdt_path_offset(s->tree,"/touch");
+		provider_node=of_path_offset(s->tree,"/vcc_i2c");
+		touch_node=of_path_offset(s->tree,"/touch");
 		check(provider_node>=0&&touch_node>=0);
 		s->provider.of=(of_node){.fdt=&s->tree,.node=provider_node};
 		s->config=(regulator_config){.dev=&s->provider,.of_node=&s->provider.of};

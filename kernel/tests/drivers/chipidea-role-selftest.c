@@ -5,6 +5,7 @@
 #include <kernel/tests/selftest.h>
 #include <stdio.h>
 #include <libfdt.h>
+#include <kernel/core/of.h>
 
 #define ROLE_EVENTS 32
 #define FDT_SIZE 4096
@@ -232,20 +233,20 @@ static int build_fdt(void *storage, size_t size, int *consumer, int *provider)
 
 	if (fdt_create_empty_tree(tree, (int)size) < 0)
 		return EIO;
-	root = fdt_path_offset(tree, "/");
+	root = of_path_offset(tree, "/");
 	if (root < 0)
 		return EIO;
 	if (fdt_add_subnode(tree, root, "usb@1000") < 0)
 		return EIO;
 	if (fdt_add_subnode(tree, root, "connector") < 0)
 		return EIO;
-	*provider = fdt_path_offset(tree, "/connector");
+	*provider = of_path_offset(tree, "/connector");
 	if (*provider < 0)
 		return EIO;
 	if (fdt_setprop_u32(tree, *provider, "phandle",
 			    PROVIDER_PHANDLE) < 0)
 		return EIO;
-	*consumer = fdt_path_offset(tree, "/usb@1000");
+	*consumer = of_path_offset(tree, "/usb@1000");
 	if (*consumer < 0)
 		return EIO;
 	if (fdt_setprop_string(tree, *consumer, "compatible",

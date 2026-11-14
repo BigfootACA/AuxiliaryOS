@@ -143,7 +143,7 @@ static int parse_manifest(const char*data,size_t length,unsigned*count){
 }
 
 static bool node_enabled(fdt tree,int node){
-	for(int at=node;at>=0;at=fdt_parent_offset(tree,at))
+	for(int at=node;at>=0;at=of_parent_offset(tree,at))
 		if(!fdt_is_enabled(tree,at))return false;
 	return true;
 }
@@ -327,7 +327,7 @@ static int check_phy_chain(fdt tree,int node,unsigned depth){
 			count++;
 			continue;
 		}
-		if((provider=fdt_node_offset_by_phandle(tree,phandle))<0)return ENOENT;
+		if((provider=of_node_offset_by_phandle(tree,phandle))<0)return ENOENT;
 		cells_prop=fdt_getprop(tree,provider,"#phy-cells",&provider_length);
 		if(!cells_prop||provider_length!=sizeof(*cells_prop))return ENXIO;
 		provider_cells=fdt32_to_cpu(*cells_prop);
@@ -482,7 +482,7 @@ static int qcom_usb_dt_check_ports(fdt tree,const qcom_usb_dt_row*row,int node){
 		return r;
 	}
 	if(kind==QCOM_DWC3_NODE_CHILD){
-		metadata=fdt_parent_offset(tree,node);
+		metadata=of_parent_offset(tree,node);
 		if(metadata<0){
 			log_error("%s has no wrapper parent",row->path);
 			check(false,"find the wrapper metadata node");
@@ -559,7 +559,7 @@ static int qcom_usb_dt_bind_real(fdt tree,int node,const qcom_usb_dt_row*row){
 	if(!child_count)return ENODEV;
 	dev.res=child_mem;
 	if(kind==QCOM_DWC3_NODE_CHILD){
-		parent_node=fdt_parent_offset(tree,node);
+		parent_node=of_parent_offset(tree,node);
 		if(parent_node<0)return ENOENT;
 		parent.of=(of_node){.fdt=&tree,.node=parent_node};
 		for(unsigned i=0;i<ARRAY_SIZE(parent_mem)&&
@@ -605,7 +605,8 @@ static void qcom_usb_dt_board_scan(fdt tree,const char*soc){
 		qcom_dwc3_node_kind kind;
 		if(qcom_dwc3_node_classify(tree,node,&kind)!=0)continue;
 		row.soc[0]=0;
-		if(fdt_get_path(tree,node,row.path,sizeof(row.path))){
+		of_node path_node={.fdt=&tree,.node=node};
+		if(of_node_full_name(&path_node,row.path,sizeof(row.path))){
 			log_error("%s board node has no path",soc);
 			check(false,"name a board DWC3 node");
 			continue;
@@ -665,7 +666,7 @@ static int test_group(fdt tree,unsigned first,unsigned last){
 	char path[QCOM_USB_PATH_MAX];
 	for(unsigned i=first;i<last;i++){
 		qcom_usb_dt_row*row=&rows[i];
-		int node=fdt_path_offset(tree,row->path);
+		int node=of_path_offset(tree,row->path);
 		if(node<0){
 			log_error("missing %s node %s",row->soc,row->path);
 			check(false,"manifest node exists");
@@ -768,7 +769,8 @@ static int test_group(fdt tree,unsigned first,unsigned last){
 		    node=fdt_next_node(tree,node,&depth)){
 			bool found=false;
 			if(!usb_node(tree,node))continue;
-			if(fdt_get_path(tree,node,path,sizeof(path)))return EIO;
+			of_node named={.fdt=&tree,.node=node};
+			if(of_node_full_name(&named,path,sizeof(path)))return EIO;
 			for(unsigned i=first;i<last;i++)
 				if(!strcmp(rows[i].path,path)){found=true;break;}
 			if(!found){

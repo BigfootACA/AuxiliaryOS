@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <libfdt.h>
+#include <kernel/core/of.h>
 #include <kernel/core/driver.h>
 #include <kernel/core/log.h>
 #include <kernel/connections/gpio.h>
@@ -441,7 +442,7 @@ static int stack_create(struct stack_fixture *test, const driver *drv, const cha
 	*out = dev;
 	dev->data = data;
 	snprintf(dev->id, sizeof(dev->id), "tc-stack-%u-%u", test->mode, index);
-	dev->of = (of_node) {.fdt = &test->tree, .node = fdt_path_offset(test->tree, path)};
+	dev->of = (of_node) {.fdt = &test->tree, .node = of_path_offset(test->tree, path)};
 	if (dev->of.node < 0)
 		return EINVAL;
 	return device_register(drv_system, dev);
@@ -546,8 +547,8 @@ static int stack_tree(struct stack_fixture *test)
 				return EIO;
 		}
 	}
-	test->host_node = fdt_path_offset(test->tree, "/host");
-	test->control_node = fdt_path_offset(test->tree,
+	test->host_node = of_path_offset(test->tree, "/host");
+	test->control_node = of_path_offset(test->tree,
 					     test->legacy ? "/i2c/control@77" :
 					     "/host/root/switch");
 	return test->host_node >= 0 && test->control_node >= 0 ? 0 : EIO;

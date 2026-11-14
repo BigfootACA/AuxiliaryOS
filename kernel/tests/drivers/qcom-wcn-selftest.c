@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <libfdt.h>
+#include <kernel/core/of.h>
 #include <kernel/core/driver.h>
 #include <kernel/core/log.h>
 #include <kernel/connections/gpio.h>
@@ -558,7 +559,7 @@ static int make_tree(struct wcn_test *test)
 			int state;
 
 			snprintf(name, sizeof(name), "state%u", i);
-			state = fdt_add_subnode(tree, fdt_path_offset(tree, "/gpio"), name);
+			state = fdt_add_subnode(tree, of_path_offset(tree, "/gpio"), name);
 			if (state < 0 || fdt_setprop_u32(tree, state, "phandle", 30 + i) ||
 			    fdt_setprop_u32(tree, state, "test-state", i))
 				return EIO;
@@ -682,7 +683,7 @@ static int publish(struct wcn_test *test, const driver *drv, void *data,
 	*out = dev;
 	dev->data = data;
 	snprintf(dev->id, sizeof(dev->id), "wcn-test-%u-%u", test->mode, index);
-	dev->of = (of_node) {.fdt = &test->tree, .node = fdt_path_offset(test->tree, path)};
+	dev->of = (of_node) {.fdt = &test->tree, .node = of_path_offset(test->tree, path)};
 	r = device_register(drv_system, dev);
 	return r ? r : probe(dev);
 }
@@ -700,7 +701,7 @@ static int run_mode(enum wcn_test_mode mode)
 	r = make_tree(test);
 	if (r)
 		return r;
-	source = (of_node) {.fdt = &test->tree, .node = fdt_path_offset(test->tree, "/pmu")};
+	source = (of_node) {.fdt = &test->tree, .node = of_path_offset(test->tree, "/pmu")};
 	check(test, !qcom_wcn_pmu_target(&source, &target) &&
 	      !qcom_wcn_pmu_for_target(&target, &resolved) && resolved.node == source.node,
 	      "both binding directions resolve the same PMU without modifying the DT");
@@ -727,7 +728,7 @@ static int run_mode(enum wcn_test_mode mode)
 	test->host_dev->data = test;
 	snprintf(test->host_dev->id, sizeof(test->host_dev->id), "wcn-host-%u", mode);
 	test->host_dev->of = (of_node) {.fdt = &test->tree,
-		.node = fdt_path_offset(test->tree, "/host")};
+		.node = of_path_offset(test->tree, "/host")};
 	test->host = (pci_host_bridge) {.dev = test->host_dev, .sysdata = test,
 		.of_fdt = test->tree, .of_node = test->host_dev->of.node,
 		.ops = {.read = config_read, .write = config_write}};
@@ -1012,7 +1013,7 @@ static int wcn_selftest(void)
 	if (r)
 		return r;
 	target = (of_node) {.fdt = &test->tree,
-		.node = fdt_path_offset(test->tree, "/host/wifi")};
+		.node = of_path_offset(test->tree, "/host/wifi")};
 	r = fdt_setprop_u32(test->tree, target.node, "vddaon-supply", 0xdead);
 	check(test, !r && qcom_wcn_pmu_for_target(&target, &pmu) == EINVAL,
 	      "dangling AON supplies are rejected");
@@ -1025,24 +1026,24 @@ static int wcn_selftest(void)
 	if (r)
 		return r;
 	target = (of_node) {.fdt = &test->tree,
-		.node = fdt_path_offset(test->tree, "/host")};
+		.node = of_path_offset(test->tree, "/host")};
 	check(test, !qcom_wcn_pmu_for_target(&target, &pmu),
 	      "downstream RC selection uses cell-index rather than the PCI domain");
 	node = fdt_add_subnode(test->tree, 0, "other-pmu");
 	if (node < 0 || fdt_setprop_string(test->tree, node, "compatible", "qcom,cnss-peach") ||
 	    fdt_setprop_u32(test->tree, node, "qcom,wlan-rc-num", 7))
 		return EIO;
-	target.node = fdt_path_offset(test->tree, "/host");
+	target.node = of_path_offset(test->tree, "/host");
 	check(test, qcom_wcn_pmu_for_target(&target, &pmu) == EEXIST,
 	      "ambiguous downstream power owners are rejected");
-	node = fdt_path_offset(test->tree, "/other-pmu");
+	node = of_path_offset(test->tree, "/other-pmu");
 	r = fdt_setprop_string(test->tree, node, "status", "disabled");
-	target.node = fdt_path_offset(test->tree, "/host");
+	target.node = of_path_offset(test->tree, "/host");
 	check(test, !r && !qcom_wcn_pmu_for_target(&target, &pmu),
 	      "disabled duplicate owners are ignored");
-	node = fdt_path_offset(test->tree, "/pmu");
+	node = of_path_offset(test->tree, "/pmu");
 	r = fdt_setprop(test->tree, node, "qcom,wlan-rc-num", "bad", 3);
-	target.node = fdt_path_offset(test->tree, "/host");
+	target.node = of_path_offset(test->tree, "/host");
 	check(test, !r && qcom_wcn_pmu_for_target(&target, &pmu) == EINVAL,
 	      "malformed downstream RC properties cannot bypass the power gate");
 	for (unsigned int i = 0; i < WCN_TEST_MODES; i++) {

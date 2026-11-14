@@ -591,7 +591,7 @@ static int driver_match_cases(fdt tree,of_node*rpm_edge){
 	int root,node,parent;
 	if(check(!fdt_create_empty_tree(small,sizeof(buffer)),
 		"create an empty driver matching tree")){
-		root=fdt_path_offset(small,"/");
+		root=of_path_offset(small,"/");
 		node=fdt_add_subnode(small,root,"smd");
 		check(node>=0&&!fdt_setprop_string(small,node,"compatible","qcom,smd"),
 			"describe a qcom,smd root");
@@ -611,7 +611,7 @@ static int driver_match_cases(fdt tree,of_node*rpm_edge){
 		check(found&&!strcmp(found->id,"qcom-rpm-proc"),
 			"qcom,rpm-proc matches the RPM processor driver");
 	}
-	if((parent=fdt_parent_offset(tree,rpm_edge->node))>=0){
+	if((parent=of_parent_offset(tree,rpm_edge->node))>=0){
 		found=driver_find_by_node(tree,parent,&match);
 		check(found&&!strcmp(found->id,"qcom-rpm-proc"),
 			"the real MSM8916 RPM node matches the RPM driver");

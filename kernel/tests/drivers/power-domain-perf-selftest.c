@@ -5,6 +5,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/log.h>
 #include<kernel/power/power_domain.h>
@@ -73,9 +74,9 @@ static int perf_init(struct perf_test*t){
 	if(node<0)return -node;
 	if((r=fdt_setprop(t->tree,node,"power-domains",boot,sizeof(boot)))||
 		(r=fdt_setprop_u32(t->tree,node,"required-opps",2)))return -r;
-	t->consumer.of=(of_node){.fdt=&t->tree,.node=fdt_path_offset(t->tree,"/consumer")};
-	t->boot_consumer.of=(of_node){.fdt=&t->tree,.node=fdt_path_offset(t->tree,"/boot-consumer")};
-	t->supplier.of=(of_node){.fdt=&t->tree,.node=fdt_path_offset(t->tree,"/domain")};
+	t->consumer.of=(of_node){.fdt=&t->tree,.node=of_path_offset(t->tree,"/consumer")};
+	t->boot_consumer.of=(of_node){.fdt=&t->tree,.node=of_path_offset(t->tree,"/boot-consumer")};
+	t->supplier.of=(of_node){.fdt=&t->tree,.node=of_path_offset(t->tree,"/domain")};
 	t->supplier.status=DEVICE_STARTED;
 	t->domains[0].ops=&perf_ops;
 	if((r=power_domain_add_parent(&t->domains[1],&t->domains[0]))||

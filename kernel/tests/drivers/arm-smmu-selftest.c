@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include"../../drivers/soc/iommu/iommu-core.h"
+#include<kernel/core/of.h>
 #include"../../drivers/soc/iommu/arm-smmu/arm-smmu.h"
 #include<kernel/tests/selftest.h>
 #include<stdio.h>
@@ -453,16 +454,16 @@ static int walk_attributes(void){
 	for(unsigned version=0;version<2U;version++){
 		profile.version=version?ARM_SMMU_V2:ARM_SMMU_V1;
 		for(unsigned mode=0;mode<4U;mode++){
-			int node=fdt_path_offset(tree,"/mmu");
+			int node=of_path_offset(tree,"/mmu");
 			if(node<0)goto out;
 			if(mode==1U&&fdt_setprop(tree,0,"dma-coherent",NULL,0))goto out;
 			if(mode==2U){
 				if(fdt_delprop(tree,0,"dma-coherent"))goto out;
-				node=fdt_path_offset(tree,"/mmu");
+				node=of_path_offset(tree,"/mmu");
 				if(node<0||fdt_setprop(tree,node,"dma-coherent",NULL,0))goto out;
 			}
 			if(mode==3U&&fdt_delprop(tree,node,"dma-coherent"))goto out;
-			owner.of.node=fdt_path_offset(tree,"/mmu");
+			owner.of.node=of_path_offset(tree,"/mmu");
 			if(owner.of.node<0||smmu_program_context(&domain))goto out;
 			uint32_t tcr=smmu_read(hw,smmu_context_base(hw,0)+SMMU_CB_TCR);
 			uint32_t expected=version?28U|SMMU_TCR_EPD1:SMMU_TCR_EAE|SMMU_TCR_EPD1;
@@ -569,12 +570,12 @@ static int adreno_context_banks(void){
 	if((r=fdt_create_empty_tree(tree,1024U))){log_error("adreno SMMU fdt create %d",r);goto out;}
 	if(fdt_add_subnode(tree,0,"smmu")<0||fdt_add_subnode(tree,0,"gpu")<0||
 		fdt_add_subnode(tree,0,"gmu")<0){log_error("adreno SMMU fdt nodes");goto out;}
-	r=fdt_setprop_string(tree,fdt_path_offset(tree,"/smmu"),"compatible","qcom,adreno-smmu")||
-		fdt_setprop_string(tree,fdt_path_offset(tree,"/gpu"),"compatible","qcom,adreno")||
-		fdt_setprop_string(tree,fdt_path_offset(tree,"/gmu"),"compatible","qcom,adreno-gmu");
-	provider_node=fdt_path_offset(tree,"/smmu");
-	gpu_node=fdt_path_offset(tree,"/gpu");
-	gmu_node=fdt_path_offset(tree,"/gmu");
+	r=fdt_setprop_string(tree,of_path_offset(tree,"/smmu"),"compatible","qcom,adreno-smmu")||
+		fdt_setprop_string(tree,of_path_offset(tree,"/gpu"),"compatible","qcom,adreno")||
+		fdt_setprop_string(tree,of_path_offset(tree,"/gmu"),"compatible","qcom,adreno-gmu");
+	provider_node=of_path_offset(tree,"/smmu");
+	gpu_node=of_path_offset(tree,"/gpu");
+	gmu_node=of_path_offset(tree,"/gmu");
 	r=r||provider_node<0||gpu_node<0||gmu_node<0?EINVAL:0;
 	if(r){log_error("adreno SMMU fdt nodes %d/%d/%d: %d",provider_node,gpu_node,gmu_node,r);goto out;}
 	owner.of=(of_node){.fdt=&tree,.node=provider_node};
@@ -772,10 +773,10 @@ static int display_domains(void){
 	fdt tree=test->tree;
 	if(fdt_create_empty_tree(tree,sizeof(test->tree))||
 		fdt_add_subnode(tree,0,"unsecure")<0||fdt_add_subnode(tree,0,"secure")<0||
-		fdt_setprop_string(tree,fdt_path_offset(tree,"/unsecure"),"compatible","qcom,smmu_sde_unsec")||
-		fdt_setprop_string(tree,fdt_path_offset(tree,"/secure"),"compatible","qcom,smmu_sde_sec"))goto out;
-	test->unsecure.of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/unsecure")};
-	test->secure.of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/secure")};
+		fdt_setprop_string(tree,of_path_offset(tree,"/unsecure"),"compatible","qcom,smmu_sde_unsec")||
+		fdt_setprop_string(tree,of_path_offset(tree,"/secure"),"compatible","qcom,smmu_sde_sec"))goto out;
+	test->unsecure.of=(of_node){.fdt=&tree,.node=of_path_offset(tree,"/unsecure")};
+	test->secure.of=(of_node){.fdt=&tree,.node=of_path_offset(tree,"/secure")};
 	mutex_init(&hw->lock,"smmu-display-test");
 	hw->dev=&test->owner,hw->num_context_banks=3U,hw->iova_bits=39U;
 	hw->pa_mask=UINT64_C(0x0000ffffffffffff);
@@ -860,8 +861,8 @@ typedef struct smmu_actlr_fixture{
 }smmu_actlr_fixture;
 
 static void actlr_nodes(smmu_actlr_fixture*test,fdt*tree){
-	test->owner.of=(of_node){.fdt=tree,.node=fdt_path_offset(*tree,"/smmu")};
-	test->consumer.of=(of_node){.fdt=tree,.node=fdt_path_offset(*tree,"/consumer")};
+	test->owner.of=(of_node){.fdt=tree,.node=of_path_offset(*tree,"/smmu")};
+	test->consumer.of=(of_node){.fdt=tree,.node=of_path_offset(*tree,"/consumer")};
 }
 
 static __attribute__((noinline)) int qcom_context_policy(void){
@@ -908,7 +909,7 @@ static __attribute__((noinline)) int qcom_context_policy(void){
 	arm_smmu_hw*hw=&test->hw;
 	if(fdt_create_empty_tree(tree,sizeof(test->tree))||fdt_add_subnode(tree,0,"smmu")<0||
 		fdt_add_subnode(tree,0,"consumer")<0)goto out;
-	if(fdt_setprop_string(tree,fdt_path_offset(tree,"/smmu"),"compatible","qcom,adreno-smmu"))goto out;
+	if(fdt_setprop_string(tree,of_path_offset(tree,"/smmu"),"compatible","qcom,adreno-smmu"))goto out;
 	actlr_nodes(test,&tree);
 	mutex_init(&hw->lock,"smmu-actlr-test");
 	hw->dev=&test->owner,hw->profile=&profile,hw->base=(uint8_t*)test->registers;
@@ -933,8 +934,8 @@ static __attribute__((noinline)) int qcom_context_policy(void){
 		smmu_domain_free(core),core=NULL;
 	}
 	if(fdt_setprop_string(tree,test->owner.of.node,"compatible","qcom,smmu-500")||
-		fdt_setprop(tree,fdt_path_offset(tree,"/smmu"),"qcom,actlr",rules,3U*sizeof(*rules))||
-		fdt_setprop_string(tree,fdt_path_offset(tree,"/consumer"),"compatible","qcom,adreno-gmu"))goto out;
+		fdt_setprop(tree,of_path_offset(tree,"/smmu"),"qcom,actlr",rules,3U*sizeof(*rules))||
+		fdt_setprop_string(tree,of_path_offset(tree,"/consumer"),"compatible","qcom,adreno-gmu"))goto out;
 	actlr_nodes(test,&tree);
 	test->consumer.driver=NULL;
 	if(smmu_qcom_parse_actlr(hw))goto out;
@@ -980,7 +981,7 @@ static __attribute__((noinline)) int qcom_context_policy(void){
 		!domain->has_actlr||domain->actlr||smmu_program_context(domain)||
 		smmu_read(hw,cb+SMMU_CB_ACTLR))goto out;
 	smmu_qcom_release_actlr(hw);
-	if(fdt_setprop_string(tree,fdt_path_offset(tree,"/consumer"),"compatible","qcom,adreno-gmu"))goto out;
+	if(fdt_setprop_string(tree,of_path_offset(tree,"/consumer"),"compatible","qcom,adreno-gmu"))goto out;
 	actlr_nodes(test,&tree);
 	profile.qcom=false;
 	domain->has_actlr=false;
@@ -1013,9 +1014,9 @@ static int attach_before_tbu(void){
 	fdt tree=test->tree;
 	if(fdt_create_empty_tree(tree,sizeof(test->tree))||fdt_add_subnode(tree,0,"smmu")<0||
 		fdt_add_subnode(tree,0,"consumer")<0)goto out;
-	node=fdt_path_offset(tree,"/smmu");
+	node=of_path_offset(tree,"/smmu");
 	if(fdt_add_subnode(tree,node,"tbu")<0)goto out;
-	node=fdt_path_offset(tree,"/smmu/tbu");
+	node=of_path_offset(tree,"/smmu/tbu");
 	if(fdt_setprop_string(tree,node,"compatible","qcom,qtb500")||
 		fdt_setprop(tree,node,"qcom,stream-id-range",range,sizeof(range)))goto out;
 	actlr_nodes(test,&tree);

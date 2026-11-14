@@ -9,6 +9,7 @@
 #include <kernel/core/driver.h>
 #include <kernel/soc/iommu.h>
 #include <kernel/core/fdt.h>
+#include <kernel/core/of.h>
 #include <kernel/core/irq.h>
 #include <kernel/core/log.h>
 #include <kernel/power/power_domain.h>
@@ -127,7 +128,7 @@ static int fixture_tree(struct mdss_fixture *fixture, const char *compatible)
 	if (node < 0 || fdt_setprop_u32(tree, node, "#interrupt-cells", 3) ||
 	    fdt_setprop_u32(tree, node, "phandle", 0x100))
 		return EIO;
-	node = fdt_path_offset(tree, "/display-controller");
+	node = of_path_offset(tree, "/display-controller");
 	if (node < 0 || fdt_setprop_string(tree, node, "compatible", compatible) ||
 	    fdt_setprop_u32(tree, node, "interrupt-parent", 0x100) ||
 	    fdt_setprop(tree, node, "interrupts", interrupts, sizeof(interrupts)) ||
@@ -139,13 +140,13 @@ static int fixture_tree(struct mdss_fixture *fixture, const char *compatible)
 	node = fdt_add_subnode(tree, node, "rotator");
 	if (node < 0 || fdt_setprop_u32(tree, node, "power-domains", 0x200))
 		return EIO;
-	node = fdt_add_subnode(tree, fdt_path_offset(tree, "/display-controller"), "dpu");
+	node = fdt_add_subnode(tree, of_path_offset(tree, "/display-controller"), "dpu");
 	if (node < 0 || fdt_setprop_u32(tree, node, "interrupt-parent", 0x200) ||
 	    fdt_setprop_u32(tree, node, "interrupts", 0))
 		return EIO;
 	fixture->tree = tree;
 	fixture->dev.of.fdt = &fixture->tree;
-	fixture->dev.of.node = fdt_path_offset(tree, "/display-controller");
+	fixture->dev.of.node = of_path_offset(tree, "/display-controller");
 	return 0;
 }
 
@@ -267,7 +268,7 @@ static int command_panel_case(struct mdss_fixture *fixture,
 	pipe->plane.private = pipe;
 	pipe->commit_nonblocking = true;
 	completion_init(&pipe->frame_done, "mdss-command-frame");
-	consumer.of.node = fdt_path_offset(fixture->tree, "/display-controller/dpu");
+	consumer.of.node = of_path_offset(fixture->tree, "/display-controller/dpu");
 	r = of_irq_get(&consumer.of, 0, &fixture->dpu_irq, &type);
 	require_panel(!r && type == IRQ_TYPE_LEVEL_HIGH &&
 		irq_get_data(fixture->parent)->hwirq == MDSS_TEST_PARENT &&
@@ -837,7 +838,7 @@ static int mdss_cascade_case(const char *compatible)
 	fixture->root_chip = (irq_chip) {
 		.name = "mdss-test-parent", .disable = parent_mask, .eoi = parent_eoi,
 	};
-	node = fdt_path_offset(fixture->tree, "/interrupt-controller");
+	node = of_path_offset(fixture->tree, "/interrupt-controller");
 	fixture->root = irq_domain_create("mdss-test-parent", fixture->tree, node, 128,
 					  &fixture->root_chip, &parent_ops, fixture, NULL, 0);
 	require(fixture->root, "register a private parent interrupt domain");
@@ -848,7 +849,7 @@ static int mdss_cascade_case(const char *compatible)
 		power_domain_handle *domain;
 
 		consumer.of.fdt = &fixture->tree;
-		consumer.of.node = fdt_path_offset(fixture->tree,
+		consumer.of.node = of_path_offset(fixture->tree,
 						   "/display-controller/rotator");
 		domain = power_domain_get_index(&consumer, 0);
 		require(domain, "publish the MDSS power domain");

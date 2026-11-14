@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #define TAG "bcl-lmh-test"
 #include"../../drivers/thermal/core/thermal-core.h"
+#include<kernel/core/of.h>
 #include"../../drivers/soc/cpu/cpufreq/cpufreq-domain.h"
 #include"../../drivers/soc/cpu/qcom-cpufreq-hw/qcom-cpufreq-hw.h"
 #include<kernel/soc/spmi.h>
@@ -120,14 +121,14 @@ static int limits_test(void){
 	if(node<0||fdt_setprop(f->tree,node,"interrupt-controller",NULL,0)||
 		fdt_setprop_u32(f->tree,node,"#interrupt-cells",2)||
 		fdt_setprop_u32(f->tree,node,"phandle",9))goto out;
-	node=fdt_path_offset(f->tree,"/fg");
+	node=of_path_offset(f->tree,"/fg");
 	if(fdt_setprop_string(f->tree,node,"compatible","qcom,fg-gen3"))goto out;
 	f->fg_of=(of_node){.fdt=&f->tree,.node=node};
-	node=fdt_path_offset(f->tree,"/spmi");
+	node=of_path_offset(f->tree,"/spmi");
 	if(fdt_add_subnode(f->tree,node,"pmic")<0)goto out;
-	node=fdt_path_offset(f->tree,"/spmi/pmic");
+	node=of_path_offset(f->tree,"/spmi/pmic");
 	if(fdt_setprop_u32(f->tree,node,"reg",2)||fdt_add_subnode(f->tree,node,"bcl")<0)goto out;
-	node=fdt_path_offset(f->tree,"/spmi/pmic/bcl");
+	node=of_path_offset(f->tree,"/spmi/pmic/bcl");
 	fdt32_t reg[]={cpu_to_fdt32(0x4200),cpu_to_fdt32(255),cpu_to_fdt32(0x4300),cpu_to_fdt32(255)};
 	static const char interrupt_names[]=
 		"bcl-high-ibat\0bcl-very-high-ibat\0bcl-low-vbat\0"
@@ -146,24 +147,24 @@ static int limits_test(void){
 		}
 		if(fdt_setprop(f->tree,node,"interrupts",interrupts,sizeof(interrupts)))goto out;
 	}
-	node=fdt_path_offset(f->tree,"/consumer");
+	node=of_path_offset(f->tree,"/consumer");
 	fdt32_t sensors[]={cpu_to_fdt32(1),cpu_to_fdt32(2)};
 	if(fdt_setprop(f->tree,node,"thermal-sensors",sensors,sizeof(sensors)))goto out;
-	node=fdt_path_offset(f->tree,"/cpu");
+	node=of_path_offset(f->tree,"/cpu");
 	if(fdt_setprop_u32(f->tree,node,"#cooling-cells",2))goto out;
 	f->irq_domain=irq_domain_create("bcl-test-intc",f->tree,
 		fdt_path_offset(f->tree,"/intc"),8,&bcl_test_irq_chip,
 		&bcl_test_irq_ops,NULL,NULL,0);
 	if(!f->irq_domain)goto out;
-	f->processor.of=(of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/cpu")};
+	f->processor.of=(of_node){.fdt=&f->tree,.node=of_path_offset(f->tree,"/cpu")};
 	f->processor.index=63;
-	f->consumer.of=(of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/consumer")};
-	f->dev.of=(of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/spmi/pmic/bcl")};
+	f->consumer.of=(of_node){.fdt=&f->tree,.node=of_path_offset(f->tree,"/consumer")};
+	f->dev.of=(of_node){.fdt=&f->tree,.node=of_path_offset(f->tree,"/spmi/pmic/bcl")};
 	(void)driver_find_by_node(f->tree,f->dev.of.node,&f->dev.of.match);
 	strcpy(f->dev.id,"bcl-test");
 	f->dev.data=zalloc(drv->data_size);
 	if(!f->dev.data){r=ENOMEM;goto out;}
-	f->spmi=(spmi_controller){.dev=&f->bus,.node={.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/spmi")},.ops=&spmi_ops,.private=f};
+	f->spmi=(spmi_controller){.dev=&f->bus,.node={.fdt=&f->tree,.node=of_path_offset(f->tree,"/spmi")},.ops=&spmi_ops,.private=f};
 	strcpy(f->spmi.name,"limits-test");
 	if((r=spmi_controller_register(&f->spmi))!=0)goto out;
 	f->regs[0x425c]=f->regs[0x425e]=90;

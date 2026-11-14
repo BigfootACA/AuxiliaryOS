@@ -90,7 +90,7 @@ static int ulpi_test_tree(fdt tree,uint8_t*blob,size_t size){
 	int root,usb,ulpi,child;
 	tree=blob;
 	if(fdt_create_empty_tree(blob,size))return EIO;
-	if((root=fdt_path_offset(tree,"/"))<0)return EIO;
+	if((root=of_path_offset(tree,"/"))<0)return EIO;
 	if((usb=fdt_add_subnode(tree,root,"usb@1000"))<0)return EIO;
 	if((ulpi=fdt_add_subnode(tree,usb,"ulpi"))<0)return EIO;
 	if((child=fdt_add_subnode(tree,ulpi,"disabled"))<0)return EIO;
@@ -111,8 +111,8 @@ static void test_of_match(void){
 	phy=ulpi_test_tree(tree,blob,sizeof(blob));
 	check(phy>=0,"build an ULPI child tree");
 	if(phy<0)return;
-	usb=fdt_parent_offset(tree,phy);
-	usb=fdt_parent_offset(tree,usb);
+	usb=of_parent_offset(tree,phy);
+	usb=of_parent_offset(tree,usb);
 	controller.of=(of_node){.fdt=&tree,.node=usb};
 	consumer.of=(of_node){.fdt=&tree,.node=phy};
 	interface=ulpi_register_interface(&controller,&ulpi_mock_ops,&mock);
@@ -407,16 +407,16 @@ static void test_reset_config(void){
 		.coherent_dma_mask=UINT32_MAX};
 	node=ulpi_test_tree(tree,blob,sizeof(blob));
 	check(node>=0,"create the controller reset topology");
-	node=fdt_path_offset(tree,"/usb@1000");
+	node=of_path_offset(tree,"/usb@1000");
 	if(node<0)return;
 	check(!fdt_setprop_u32(tree,node,"extcon",1),"describe external VBUS detection");
-	phy_node=fdt_path_offset(tree,"/usb@1000/ulpi/phy");
+	phy_node=of_path_offset(tree,"/usb@1000/ulpi/phy");
 	check(phy_node>=0&&!fdt_setprop_u32(tree,phy_node,"phandle",1)&&
 		!fdt_setprop_u32(tree,phy_node,"#phy-cells",0),"describe the generic PHY provider");
-	node=fdt_path_offset(tree,"/usb@1000");
+	node=of_path_offset(tree,"/usb@1000");
 	check(!fdt_setprop_u32(tree,node,"phys",1)&&
 		!fdt_setprop_string(tree,node,"phy-names","usb-phy"),"connect the controller to its PHY");
-	dev.of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/usb@1000")};
+	dev.of=(of_node){.fdt=&tree,.node=of_path_offset(tree,"/usb@1000")};
 	ci_io_init(&mock,(uint8_t*)memory,sizeof(memory));
 	memory[CI_CAP_OFFSET/4]=0x40;
 	check(!ci_hdrc_map(&ci)&&!ci_host_probe(&dev,&ci),"map the controller and PHY lifecycle");
@@ -425,7 +425,7 @@ static void test_reset_config(void){
 		"the viewport rejects ULPI access while the PHY is unpowered");
 	mock.unpowered_accesses=0;
 	lane=(phy){.dev=&dev,.ops=&ci_phy_ops,.private=&state,
-		.of_node=fdt_path_offset(tree,"/usb@1000/ulpi/phy"),.of_node_valid=true};
+		.of_node=of_path_offset(tree,"/usb@1000/ulpi/phy"),.of_node_valid=true};
 	provider=(phy_provider){.dev=&dev,.phys=lanes,.count=1,.cells=0};
 	check(!phy_provider_register(&provider)&&!ci_host_phy_prepare(&ci)&&
 		!state.inits&&!state.powers,"resolve the provider without powering the PHY");
@@ -467,12 +467,12 @@ static void test_reset_config(void){
 	intc=fdt_add_subnode(tree,0,"intc");
 	check(intc>=0&&!fdt_setprop_u32(tree,intc,"#interrupt-cells",1)&&
 		!fdt_setprop_u32(tree,intc,"phandle",2),"describe the mock EHCI interrupt domain");
-	node=fdt_path_offset(tree,"/usb@1000");
+	node=of_path_offset(tree,"/usb@1000");
 	check(!fdt_setprop(tree,node,"interrupts-extended",irq_cells,sizeof(irq_cells)),
 		"connect the real EHCI path to the mock interrupt");
 	dev.of.node=node;
-	lane.of_node=fdt_path_offset(tree,"/usb@1000/ulpi/phy");
-	intc=fdt_path_offset(tree,"/intc");
+	lane.of_node=of_path_offset(tree,"/usb@1000/ulpi/phy");
+	intc=of_path_offset(tree,"/intc");
 	domain=irq_domain_create("ci-ehci-test",tree,intc,8,&chip,NULL,NULL,NULL,0);
 	check(domain!=NULL,"create the mock EHCI interrupt domain");
 	if(domain){

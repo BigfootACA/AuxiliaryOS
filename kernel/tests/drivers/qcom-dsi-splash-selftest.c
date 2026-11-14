@@ -4,6 +4,7 @@
 #include"../../drivers/interaction/display/qcom/qcom-dsi/qcom-dsi-host.h"
 #include<kernel/tests/selftest.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 #include<stdlib.h>
 
 typedef struct splash_fixture{
@@ -57,13 +58,13 @@ static int splash_fixture_build(splash_fixture *f)
 	if(node<0||fdt_setprop_string(tree,node,"compatible","qcom,sde-kms")||
 	   fdt_setprop_u32(tree,node,"phandle",4))return EIO;
 	for(unsigned i=0;i<2;i++){
-		parent=fdt_path_offset(tree,"/soc");
+		parent=of_path_offset(tree,"/soc");
 		node=fdt_add_subnode(tree,parent,i?"controller@1":"controller@0");
 		if(node<0||fdt_setprop_string(tree,node,"compatible","qcom,dsi-ctrl-hw-v2.2")||
 		   fdt_setprop_u32(tree,node,"phandle",i?5:3)||
 		   fdt_setprop_u32(tree,node,"cell-index",i))return EIO;
 	}
-	parent=fdt_path_offset(tree,"/soc");
+	parent=of_path_offset(tree,"/soc");
 	node=fdt_add_subnode(tree,parent,"panel");
 	if(node<0||fdt_setprop_u32(tree,node,"phandle",2)||
 	   fdt_setprop_string(tree,node,"qcom,mdss-dsi-panel-type","dsi_cmd_mode"))return EIO;
@@ -71,7 +72,7 @@ static int splash_fixture_build(splash_fixture *f)
 	if(timing<0||(timing=fdt_add_subnode(tree,timing,"timing@0"))<0||
 	   fdt_setprop_u32(tree,timing,"qcom,mdss-dsi-panel-width",1080)||
 	   fdt_setprop_u32(tree,timing,"qcom,mdss-dsi-panel-height",2248))return EIO;
-	parent=fdt_path_offset(tree,"/soc");
+	parent=of_path_offset(tree,"/soc");
 	node=fdt_add_subnode(tree,parent,"display");
 	if(node<0||fdt_setprop_string(tree,node,"compatible","qcom,dsi-display")||
 	   fdt_setprop(tree,node,"qcom,dsi-display-active",NULL,0)||
@@ -134,7 +135,7 @@ static int splash_simplefb_fixture_build(splash_fixture *f)
 }
 
 static uint32_t splash_interfaces(splash_fixture*f){
-	f->mdss.of=(of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,"/soc/mdss")};
+	f->mdss.of=(of_node){.fdt=&f->tree,.node=of_path_offset(f->tree,"/soc/mdss")};
 	return qcom_dsi_firmware_scanout(&f->mdss);
 }
 
@@ -160,7 +161,7 @@ static int splash_selftest(void){
 	memzero(&host, sizeof(host));
 #define RESET() do{if((r=splash_fixture_build(f))!=0)goto out;}while(0)
 #define SET(_path,_property,_value) do{ \
-	node=fdt_path_offset(f->tree,_path); \
+	node=of_path_offset(f->tree,_path); \
 	if(node<0||(_value)){log_error("fixture property %s",_property);r=EIO;goto out;} \
 }while(0)
 	RESET();
@@ -218,7 +219,7 @@ static int splash_selftest(void){
 	}
 	RESET();
 	SET("/soc/display","label",fdt_setprop_string(f->tree,node,"label","primary"));
-	node=fdt_path_offset(f->tree,"/soc/mdss");
+	node=of_path_offset(f->tree,"/soc/mdss");
 	node=fdt_add_subnode(f->tree,node,"override-panel");
 	if(node<0||fdt_setprop_u32(f->tree,node,"phandle",6)||
 	   fdt_setprop_string(f->tree,node,"qcom,mdss-dsi-panel-type","dsi_cmd_mode")){
@@ -264,7 +265,7 @@ static int splash_selftest(void){
 	SET("/soc/display","qcom,dsi-ctrl",fdt_setprop(f->tree,node,"qcom,dsi-ctrl",controllers,sizeof(controllers)));
 	check(!splash_interfaces(f),"reject repeated controller identities in a bonded panel");
 	RESET();
-	node=fdt_path_offset(f->tree,"/soc");
+	node=of_path_offset(f->tree,"/soc");
 	node=fdt_add_subnode(f->tree,node,"display@1");
 	if(node<0){r=EIO;goto out;}
 	SET("/soc/display@1","compatible",

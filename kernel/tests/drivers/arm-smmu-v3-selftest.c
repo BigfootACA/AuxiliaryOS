@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include"../../drivers/soc/iommu/arm-smmu-v3/arm-smmu-v3.h"
+#include<kernel/core/of.h>
 #include<kernel/crypt/hwrng.h>
 #include<kernel/mm/memory.h>
 #include<kernel/tests/selftest.h>
@@ -198,7 +199,7 @@ static int smmuv3_test_dt(void){
 		&sc8280xp,_binary_sc8280xp_mainline_dtb_start,
 		_binary_sc8280xp_mainline_dtb_end
 	))return EINVAL;
-	node=fdt_path_offset(glymur,"/pcie-smmu@15480000");
+	node=of_path_offset(glymur,"/pcie-smmu@15480000");
 	if(node<0||smmuv3_test_reg_size(glymur,node,&size)||size!=0x20000U)return EINVAL;
 	if(smmuv3_page1_layout(size,false,&page1)||page1!=0x10000U)return EINVAL;
 	if(smmuv3_irq_layout(glymur,node,indices,&count,&combined)||
@@ -208,7 +209,7 @@ static int smmuv3_test_dt(void){
 		(SMMUV3_CR1_TABLE_SH_ISH|SMMUV3_CR1_TABLE_OC_WB|
 		SMMUV3_CR1_TABLE_IC_WB|SMMUV3_CR1_QUEUE_SH_ISH|
 		SMMUV3_CR1_QUEUE_OC_WB|SMMUV3_CR1_QUEUE_IC_WB))return EINVAL;
-	node=fdt_path_offset(sc8280xp,"/pcie-smmu@14f80000");
+	node=of_path_offset(sc8280xp,"/pcie-smmu@14f80000");
 	if(node<0||smmuv3_test_reg_size(sc8280xp,node,&size)||size!=0x80000U)return EINVAL;
 	if(smmuv3_page1_layout(size,false,&page1)||page1!=0x10000U)return EINVAL;
 	if(fdt_stringlist_search(sc8280xp,node,"status","reserved")<0)return EINVAL;
@@ -218,7 +219,7 @@ static int smmuv3_test_dt(void){
 	if(smmuv3_page1_layout(0x10000U+SMMUV3_REG_SIZE-1U,false,&page1)!=ERANGE||
 		smmuv3_page1_layout(SMMUV3_REG_SIZE,true,&page1)||page1)return EINVAL;
 	if(fdt_open_into(glymur,smmuv3_test_fdt,sizeof(smmuv3_test_fdt)))return EIO;
-	node=fdt_path_offset(smmuv3_test_fdt,"/pcie-smmu@15480000");
+	node=of_path_offset(smmuv3_test_fdt,"/pcie-smmu@15480000");
 	if(node<0)return EIO;
 	{
 		static const char invalid_names[]="eventq\0eventq\0";

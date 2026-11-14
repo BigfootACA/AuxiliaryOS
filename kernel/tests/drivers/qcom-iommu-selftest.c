@@ -7,6 +7,7 @@
 #include<string.h>
 #include<libfdt.h>
 #include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
 #include<kernel/core/log.h>
 #include<kernel/mm/mmio.h>
 #include<kernel/tests/selftest.h>
@@ -120,7 +121,7 @@ static int qcom_iommu_test_provider(
 	of_node provider={0};
 	const driver*drv;
 	int node,clock_node,r;
-	if((node=fdt_path_offset(tree,path))<0)return ENOENT;
+	if((node=of_path_offset(tree,path))<0)return ENOENT;
 	if((r=qcom_iommu_test_u32(tree,node,"#address-cells",1U))!=0||
 		(r=qcom_iommu_test_u32(tree,node,"#size-cells",1U))!=0||
 		(r=qcom_iommu_test_u32(tree,node,"#iommu-cells",1U))!=0||
@@ -142,7 +143,7 @@ static int qcom_iommu_test_provider(
 		strcmp(match->compatible,"qcom,msm8916-iommu"))return ENODEV;
 	provider.fdt=&tree,provider.node=node;
 	if(of_count_phandle_with_args(&provider,"clocks","#clock-cells")!=2||
-		(clock_node=fdt_path_offset(tree,"/clock-controller"))<0)return EINVAL;
+		(clock_node=of_path_offset(tree,"/clock-controller"))<0)return EINVAL;
 	for(unsigned i=0;i<ARRAY_SIZE(clock_names);i++){
 		int length;
 		const char*name=fdt_stringlist_get(tree,node,"clock-names",i,&length);
@@ -167,7 +168,7 @@ static int qcom_iommu_test_context(
 	uint64_t actual_base,size;
 	bool needs_secure,secured;
 	int offset,length,r;
-	if((offset=fdt_path_offset(tree,path))<0)return ENOENT;
+	if((offset=of_path_offset(tree,path))<0)return ENOENT;
 	node.fdt=&tree,node.node=offset;
 	if((r=qcom_iommu_context_resource(
 		&node,&actual_asid,&actual_base,&size
@@ -192,8 +193,8 @@ static int qcom_iommu_test_consumer(
 	of_node consumer={0};
 	of_phandle_args args={0};
 	int node,provider,r;
-	if((node=fdt_path_offset(tree,path))<0||
-		(provider=fdt_path_offset(tree,provider_path))<0)return ENOENT;
+	if((node=of_path_offset(tree,path))<0||
+		(provider=of_path_offset(tree,provider_path))<0)return ENOENT;
 	consumer.fdt=&tree,consumer.node=node;
 	if(of_count_phandle_with_args(&consumer,"iommus","#iommu-cells")!=(int)count)
 		return EINVAL;
@@ -270,7 +271,7 @@ static int qcom_iommu_test_malformed_reg(void){
 		_binary_msm8916_mainline_dtb_end
 	))!=0)return r;
 	if(fdt_open_into(source,malformed,sizeof(qcom_iommu_malformed_storage)))return EIO;
-	context=fdt_path_offset(malformed,"/apps-smmu/context@4000");
+	context=of_path_offset(malformed,"/apps-smmu/context@4000");
 	if(context<0||fdt_setprop(malformed,context,"reg",short_reg,sizeof(short_reg)))
 		return EIO;
 	node.fdt=&malformed,node.node=context;

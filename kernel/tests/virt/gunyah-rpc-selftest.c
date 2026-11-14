@@ -9,6 +9,7 @@
 #include<kernel/core/driver.h>
 #include<kernel/task/task-api.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>
@@ -1100,11 +1101,11 @@ static void device_tree(void){
 	uint64_t tx,rx;
 	check(!gh_rm_dt_caps(&node,&tx,&rx)&&tx==0x123456789ULL&&rx==0x23456789aULL,"upstream DT capabilities retain all64 bits without MMIO translation");
 	fdt_setprop_string(tree,parent,"compatible","qcom,gunyah-hypervisor");
-	child=fdt_subnode_offset(tree,parent,"resource-manager");
+	child=of_subnode_offset(tree,parent,"resource-manager");
 	node.node=child;
 	check(!gh_rm_dt_caps(&node,&tx,&rx),"downstream hypervisor parent uses the common capability binding");
 	fdt_setprop_u32(tree,parent,"#size-cells",1);
-	node.node=fdt_subnode_offset(tree,parent,"resource-manager");
+	node.node=of_subnode_offset(tree,parent,"resource-manager");
 	check(gh_rm_dt_caps(&node,&tx,&rx)==EINVAL,"reject MMIO-shaped reg tuples for capability IDs");
 }
 
@@ -1517,8 +1518,8 @@ static void duplicate_nodes(void){
 			fdt_setprop(tree,node,"reg",reg,sizeof(reg))||fdt_setprop(tree,node,"interrupts",irqs,sizeof(irqs)))goto bad;
 	}
 	static of_node first,second;
-	first=(of_node){.fdt=&tree,.node=fdt_subnode_offset(tree,parent,names[0])};
-	second=(of_node){.fdt=&tree,.node=fdt_subnode_offset(tree,parent,names[1])};
+	first=(of_node){.fdt=&tree,.node=of_subnode_offset(tree,parent,names[0])};
+	second=(of_node){.fdt=&tree,.node=of_subnode_offset(tree,parent,names[1])};
 	of_node runtime_parent={0};
 	if(of_irq_get_parent(&first,&runtime_parent))goto bad;
 	domain=irq_domain_create("gunyah-discovery-test",tree,runtime_parent.node,8192,
@@ -1581,6 +1582,7 @@ static void duplicate_nodes(void){
 	static fake_rm refusal,unknown,reserved,ambiguous_transport,oversized_transport;
 	refusal=(fake_rm){.mode=17};
 	init_fake(rm,&refusal);
+	first.node=of_subnode_offset(tree,parent,names[0]);
 	gh_rm_resource*items=NULL;
 	unsigned count=0;
 	check(gh_rm_query_resources(rm,&items,&count)==EPERM&&rm->reply_error_valid&&rm->reply_error==3,

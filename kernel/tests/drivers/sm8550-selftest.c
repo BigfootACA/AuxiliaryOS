@@ -9,18 +9,19 @@
 #include<kernel/core/driver.h>
 #include<kernel/tests/selftest.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 
 extern const of_match*sm8550_icc_of_match(void);
 extern const of_match*sm8750_icc_of_match(void);
 
 static int sm8550_downstream_fixture(uint64_t*storage,size_t size,bool v2,int*gcc,int*tlmm){
 	int root,node;
-	if(fdt_create_empty_tree(storage,size)||(root=fdt_path_offset(storage,"/"))<0)return EIO;
+	if(fdt_create_empty_tree(storage,size)||(root=of_path_offset(storage,"/"))<0)return EIO;
 	if((node=fdt_add_subnode(storage,root,"gcc"))<0||
 		fdt_setprop_string(storage,node,"compatible",v2?"qcom,kalama-gcc-v2":"qcom,kalama-gcc"))return EIO;
 	if((node=fdt_add_subnode(storage,root,"tlmm"))<0||
 		fdt_setprop_string(storage,node,"compatible",v2?"qcom,kalama-pinctrl-v2":"qcom,kalama-pinctrl"))return EIO;
-	if((*gcc=fdt_path_offset(storage,"/gcc"))<0||(*tlmm=fdt_path_offset(storage,"/tlmm"))<0)return EIO;
+	if((*gcc=of_path_offset(storage,"/gcc"))<0||(*tlmm=of_path_offset(storage,"/tlmm"))<0)return EIO;
 	return 0;
 }
 

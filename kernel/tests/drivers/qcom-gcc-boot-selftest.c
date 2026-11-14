@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #define TAG "qcom-gcc-boot-test"
 #include"../../drivers/soc/clock/qcom/qcom-gcc/core/qcom-gcc-private.h"
+#include<kernel/core/of.h>
 #include<kernel/core/cmdline.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/tests/selftest.h>
@@ -125,7 +126,7 @@ static int boot_camera_clocks(struct boot_fixture*f,unsigned*passed,unsigned*fai
 		"reject unsupported camera clock IDs");
 	if(test_consumer[0]){
 		device consumer={.status=DEVICE_STARTED};
-		consumer.of=(of_node){.fdt=&f->tree,.node=fdt_path_offset(f->tree,test_consumer)};
+		consumer.of=(of_node){.fdt=&f->tree,.node=of_path_offset(f->tree,test_consumer)};
 		f->dev.status=DEVICE_STARTED;
 		data->clock_provider.of_fdt=f->tree;
 		data->clock_provider.of_node=f->dev.of.node;
@@ -156,7 +157,7 @@ static int boot_exact_dt(unsigned*passed,unsigned*failed){
 	if(!(f->tree=malloc(length))){r=ENOMEM;goto out;}
 	if((r=file_read(handle,f->tree,length,&done))!=0)goto out;
 	if(done!=length||fdt_check_header(f->tree)||fdt_totalsize(f->tree)>length){r=EINVAL;goto out;}
-	if((node=fdt_path_offset(f->tree,test_node))<0){r=ENOENT;goto out;}
+	if((node=of_path_offset(f->tree,test_node))<0){r=ENOENT;goto out;}
 	f->driver=driver_find_by_node(f->tree,node,&f->dev.of.match);
 	if(!f->driver||strcmp(f->driver->id,"qcom-gcc")){r=ENODEV;goto out;}
 	f->dev.of.fdt=&f->tree;
@@ -257,7 +258,7 @@ static int boot_adopt_domain(void){
 	if(qcom_gdsc_initialize(&f->gdsc))goto out;
 	f->slot=&f->gdsc.domain;
 	f->provider=(power_domain_provider){.dev=&f->supplier,.domains=&f->slot,.num_domains=1,
-		.power_domain_cells=1,.of_fdt=f->tree,.of_node=fdt_subnode_offset(f->tree,0,"provider"),.of_node_valid=true};
+		.power_domain_cells=1,.of_fdt=f->tree,.of_node=of_subnode_offset(f->tree,0,"provider"),.of_node_valid=true};
 	if(power_domain_provider_register(&f->provider))goto out;
 	if(!(f->handle=power_domain_get_index(&f->consumer,0)))goto out;
 	if(!f->gdsc.domain.boot_hold||f->gdsc.configured)goto out;

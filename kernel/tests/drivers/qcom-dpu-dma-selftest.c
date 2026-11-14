@@ -5,6 +5,7 @@
 #include <kernel/soc/iommu.h>
 #include <kernel/tests/selftest.h>
 #include <libfdt.h>
+#include <kernel/core/of.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -222,7 +223,7 @@ static int fixture_start(struct dma_fixture *fixture)
 		return ENOMEM;
 	*(struct dma_fixture **)fixture->provider_dev->data = fixture;
 	fixture->provider_dev->of = (of_node) {
-		.fdt = &fixture->tree, .node = fdt_path_offset(fixture->tree, "/iommu"),
+		.fdt = &fixture->tree, .node = of_path_offset(fixture->tree, "/iommu"),
 	};
 	snprintf(fixture->provider_dev->id, sizeof(fixture->provider_dev->id),
 		 "dpu-dma-provider-%u", serial++);
@@ -232,10 +233,10 @@ static int fixture_start(struct dma_fixture *fixture)
 	fixture->provider_registered = true;
 	r = driver_call_probe(fixture->provider_dev);
 	fixture->parent.of = (of_node) {
-		.fdt = &fixture->tree, .node = fdt_path_offset(fixture->tree, "/mdss"),
+		.fdt = &fixture->tree, .node = of_path_offset(fixture->tree, "/mdss"),
 	};
 	fixture->child.of = (of_node) {
-		.fdt = &fixture->tree, .node = fdt_path_offset(fixture->tree, "/dpu"),
+		.fdt = &fixture->tree, .node = of_path_offset(fixture->tree, "/dpu"),
 	};
 	fixture->child.parent = &fixture->parent;
 	fixture->dpu.dev = &fixture->child;
@@ -252,7 +253,7 @@ static int fixture_start(struct dma_fixture *fixture)
 		if (!fixture->context_dev)
 			return ENOMEM;
 		fixture->context_dev->of = (of_node) {
-			.fdt = &fixture->tree, .node = fdt_path_offset(fixture->tree, "/unsecure"),
+			.fdt = &fixture->tree, .node = of_path_offset(fixture->tree, "/unsecure"),
 			.match = match,
 		};
 		snprintf(fixture->context_dev->id, sizeof(fixture->context_dev->id),
@@ -401,7 +402,7 @@ static int qcom_dpu_dma_selftest(void)
 		fixture->dpu.dma_dev == &fixture->parent && !stage(fixture) &&
 		!dpu_scanout_release(pipe), "embedded DPU uses the same MDSS DMA device");
 	fixture->dpu.dev = &fixture->child;
-	fixture->child.of.node = fdt_path_offset(fixture->tree, "/own-dpu");
+	fixture->child.of.node = of_path_offset(fixture->tree, "/own-dpu");
 	maps = fixture->domains[0].maps;
 	require(!iommu_attach_device(&fixture->child) &&
 		!dpu_configure_dma(&fixture->dpu, &fixture->parent) &&

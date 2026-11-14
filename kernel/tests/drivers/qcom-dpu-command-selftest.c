@@ -2,6 +2,7 @@
 /* Interface TE, distinct IRQ banks and checked command scanout retirement. */
 #define TAG "qcom-dpu-command-test"
 #include "../../drivers/interaction/display/qcom/dpu/catalog/catalog.h"
+#include<kernel/core/of.h>
 #include "../../drivers/interaction/display/qcom/dpu/internal.h"
 #include <kernel/tests/selftest.h>
 #include <stdlib.h>
@@ -67,7 +68,7 @@ static int source_tree(struct command_fixture *fixture)
 	fixture->holder = tree;
 	fixture->output.of = (of_node) {
 	    .fdt = &fixture->holder,
-	    .node = fdt_path_offset(tree, "/dsi"),
+	    .node = of_path_offset(tree, "/dsi"),
 	};
 	return 0;
 }
@@ -75,7 +76,7 @@ static int source_tree(struct command_fixture *fixture)
 static int set_source(struct command_fixture *fixture, const char *source)
 {
 	fdt tree = fixture->tree;
-	int endpoint = fdt_path_offset(tree, "/dsi/ports/port@1/endpoint");
+	int endpoint = of_path_offset(tree, "/dsi/ports/port@1/endpoint");
 
 	if (endpoint < 0)
 		return EIO;
@@ -106,7 +107,7 @@ static void source_tests(struct command_fixture *fixture)
 	if (!r)
 		r = dpu_parse_te_source(&fixture->dpu, &fixture->output, &source);
 	check(r == EINVAL, "reject a TE source outside the binding enumeration");
-	endpoint = fdt_path_offset(fixture->tree, "/dsi/ports/port@1/endpoint");
+	endpoint = of_path_offset(fixture->tree, "/dsi/ports/port@1/endpoint");
 	r = fdt_setprop(fixture->tree, endpoint, "qcom,te-source", malformed, sizeof(malformed));
 	if (!r)
 		r = dpu_parse_te_source(&fixture->dpu, &fixture->output, &source);

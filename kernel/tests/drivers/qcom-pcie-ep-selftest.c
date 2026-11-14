@@ -9,6 +9,7 @@
 #define TAG "qcom-pcie-ep-test"
 #include<kernel/tests/selftest.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 
 extern char qcom_pcie_fixture_dir[160];
 
@@ -91,7 +92,7 @@ static int qcom_ep_fixture_init(qcom_ep_fixture*f){
 	if(!f->regions)return ENOMEM;
 	f->tree=f->storage;
 	if(fdt_create_empty_tree(f->tree,sizeof(f->storage)))return EIO;
-	root=fdt_path_offset(f->tree,"/");
+	root=of_path_offset(f->tree,"/");
 	if(root<0||fdt_setprop_u32(f->tree,root,"#address-cells",2)||
 	   fdt_setprop_u32(f->tree,root,"#size-cells",2))return EIO;
 	clk=fdt_add_subnode(f->tree,root,"clock@0");
@@ -127,10 +128,10 @@ static int qcom_ep_fixture_init(qcom_ep_fixture*f){
 	   fdt_setprop(f->tree,node,"phys",&phys,sizeof(phys))||
 	   fdt_setprop_string(f->tree,node,"interrupt-names","global")||
 	   fdt_setprop(f->tree,node,"num-lanes",&lanes,sizeof(lanes)))return EIO;
-	clk=fdt_path_offset(f->tree,"/clock@0");
-	res=fdt_path_offset(f->tree,"/reset@0");
-	phy_node=fdt_path_offset(f->tree,"/phy@0");
-	node=fdt_path_offset(f->tree,"/pcie-ep@0");
+	clk=of_path_offset(f->tree,"/clock@0");
+	res=of_path_offset(f->tree,"/reset@0");
+	phy_node=of_path_offset(f->tree,"/phy@0");
+	node=of_path_offset(f->tree,"/pcie-ep@0");
 	if(clk<0||res<0||phy_node<0||node<0)return EIO;
 	f->dev=(device){.status=DEVICE_STARTED};
 	strlcpy(f->dev.id,"qcom-pcie-ep-fixture",sizeof(f->dev.id));
@@ -195,7 +196,7 @@ out:
 }
 
 static int ep_node(fdt tree){
-	return fdt_node_offset_by_compatible(tree,0,"qcom,sm8450-pcie-ep");
+	return of_node_offset_by_compatible(tree,0,"qcom,sm8450-pcie-ep");
 }
 
 static void ep_describe_cases(unsigned*passed,unsigned*failed){
@@ -253,7 +254,7 @@ static void ep_describe_cases(unsigned*passed,unsigned*failed){
 	free(tree);
 	if(ep_fdt_read("sm8450",&tree,&size)){check(false,"rereads the fixture");return;}
 	{
-		int rc=fdt_node_offset_by_compatible(tree,0,"qcom,pcie-sm8450-pcie1");
+		int rc=of_node_offset_by_compatible(tree,0,"qcom,pcie-sm8450-pcie1");
 		check(rc<0||qcom_pcie_ep_describe(tree,rc,ep)==EINVAL,
 			"refuses the root complex compatible on the endpoint path");
 	}
@@ -269,7 +270,7 @@ static void ep_role_cases(unsigned*passed,unsigned*failed){
 	#define check(ok,what) do{if(ok)(*passed)++;else{(*failed)++;log_error("FAIL: qcom-ep: %s",what);}}while(0)
 	if(ep_fdt_read("sm8450",&tree,&size)){check(false,"reads the role fixture");return;}
 	epn=ep_node(tree);
-	rcn=fdt_node_offset_by_compatible(tree,0,"qcom,pcie-sm8450-pcie1");
+	rcn=of_node_offset_by_compatible(tree,0,"qcom,pcie-sm8450-pcie1");
 	check(epn>=0&&rcn>=0,"finds the endpoint and root complex nodes");
 	if(epn<0||rcn<0){free(tree);return;}
 	check(qcom_pcie_ep_describe(tree,epn,ep)==0,

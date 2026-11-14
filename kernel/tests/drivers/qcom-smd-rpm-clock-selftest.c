@@ -10,6 +10,7 @@
 #include"../../drivers/soc/qcom/smd-rpm/smd-rpm.h"
 #include"qcom-smd-rpm-fake.h"
 #include<libfdt.h>
+#include<kernel/core/of.h>
 #include<dt-bindings/clock/qcom,rpmcc.h>
 #include<kernel/tests/selftest.h>
 
@@ -67,8 +68,8 @@ static bool rpm_clock_profile_test(const driver*drv){
 	node=fdt_add_subnode(tree,0,"clock-consumer");
 	if(node<0||fdt_setprop(tree,node,"clocks",clocks,sizeof(clocks))||
 	   fdt_setprop(tree,node,"clock-names",clock_names,sizeof(clock_names)))goto out;
-	dev.of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/clock-controller"),.match=&match};
-	consumer.of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/clock-consumer")};
+	dev.of=(of_node){.fdt=&tree,.node=of_path_offset(tree,"/clock-controller"),.match=&match};
+	consumer.of=(of_node){.fdt=&tree,.node=of_path_offset(tree,"/clock-consumer")};
 	if(qcom_smd_rpm_fake_init(&fake,"rpm-clock-profile-selftest"))goto out;
 	if(device_register(&fake.provider,&dev))goto out;
 	registered=true;

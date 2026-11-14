@@ -110,7 +110,7 @@ static int validate_extra_consumers(fdt tree, int provider,
 				    const struct extra_consumer *items, size_t count)
 {
 	for (size_t i = 0; i < count; i++) {
-		int consumer = fdt_path_offset(tree, items[i].path);
+		int consumer = of_path_offset(tree, items[i].path);
 		int r;
 		if (consumer < 0)
 			return ENOENT;
@@ -125,7 +125,7 @@ static int validate_legacy(fdt tree, const char *soc, const char *channel_proper
 			   const char *channel, const char *parent_compatible,
 			   const char *pd_compatible, uint32_t domain)
 {
-	int requests = fdt_node_offset_by_compatible(tree, -1, soc);
+	int requests = of_node_offset_by_compatible(tree, -1, soc);
 	int power, consumer, parent;
 	const char *value;
 	int r;
@@ -134,13 +134,13 @@ static int validate_legacy(fdt tree, const char *soc, const char *channel_proper
 		return ENODEV;
 	if (!property_equals(tree, requests, channel_property, channel))
 		return EINVAL;
-	parent = fdt_parent_offset(tree, requests);
+	parent = of_parent_offset(tree, requests);
 	if (parent < 0 || fdt_node_check_compatible(tree, parent, parent_compatible))
 		return EINVAL;
-	power = fdt_node_offset_by_compatible(tree, -1, pd_compatible);
+	power = of_node_offset_by_compatible(tree, -1, pd_compatible);
 	if (power < 0)
 		return ENODEV;
-	consumer = fdt_path_offset(tree, "/consumer");
+	consumer = of_path_offset(tree, "/consumer");
 	if (consumer < 0)
 		return ENOENT;
 	r = validate_power_domain_consumer(tree, consumer, power, domain);
@@ -180,7 +180,7 @@ static int malformed_tree(void)
 	requests = fdt_add_subnode(tree, 0, "requests");
 	if (requests < 0 || fdt_setprop_string(tree, requests, "compatible", "qcom,smd-rpm") ||
 	    fdt_getprop(tree, requests, "qcom,smd-channels", NULL) ||
-	    fdt_parent_offset(tree, requests) != 0)
+	    of_parent_offset(tree, requests) != 0)
 		return EINVAL;
 	return 0;
 }
@@ -217,7 +217,7 @@ static int check_legacy_fixtures(unsigned *passed, unsigned *failed)
 				    cases[i].channel, cases[i].parent, cases[i].pd,
 				    cases[i].domain);
 		check(!r, "distinguish SMD and GLINK-RPM and parse the consumer");
-		int rpmpd = fdt_node_offset_by_compatible(f.tree, -1, cases[i].pd);
+		int rpmpd = of_node_offset_by_compatible(f.tree, -1, cases[i].pd);
 		check(rpmpd >= 0 && fdt_getprop(f.tree, rpmpd, "#power-domain-cells", NULL),
 		      "require the RPM power-domain cell count");
 		if (!strcmp(cases[i].name, "msm8916")) {
@@ -248,22 +248,22 @@ static int check_legacy_fixtures(unsigned *passed, unsigned *failed)
 			      "parse sdm660 rwlc/rwlm and floor consumers");
 		}
 		if (!strcmp(cases[i].name, "msm8916")) {
-			int requests = fdt_node_offset_by_compatible(f.tree, -1, cases[i].soc);
+			int requests = of_node_offset_by_compatible(f.tree, -1, cases[i].soc);
 			int rails =
-				fdt_path_offset(f.tree, "/rpm/smd-edge/rpm-requests/regulators");
+				of_path_offset(f.tree, "/rpm/smd-edge/rpm-requests/regulators");
 			int l1 =
-				fdt_path_offset(f.tree, "/rpm/smd-edge/rpm-requests/regulators/l1");
+				of_path_offset(f.tree, "/rpm/smd-edge/rpm-requests/regulators/l1");
 			check(rails >= 0 &&
 				      !fdt_node_check_compatible(f.tree, rails,
 								 "qcom,rpm-pm8916-regulators") &&
 				      requests > 0 && l1 > 0 && fdt_is_enabled(f.tree, l1),
 			      "accept the mainline SMD regulator binding spelling");
 		}
-		int broken = fdt_path_offset(f.tree, "/broken-rpm-requests");
+		int broken = of_path_offset(f.tree, "/broken-rpm-requests");
 		if (broken >= 0) {
 			check(!property_equals(f.tree, broken, "qcom,smd-channels",
 					       "rpm_requests") &&
-				      fdt_parent_offset(f.tree, broken) == 0,
+				      of_parent_offset(f.tree, broken) == 0,
 			      "reject an RPM request node without a transport parent or channel");
 		}
 		fixture_free(&f);
@@ -287,11 +287,11 @@ static int check_rpmh_fixtures(unsigned *passed, unsigned *failed)
 	int r = fixture_load(&rsc, "rpmh-rsc");
 	check(!r, "load the RPMh RSC fixture");
 	if (!r) {
-		int cmd = fdt_node_offset_by_compatible(rsc.tree, -1, "qcom,cmd-db");
-		int controller = fdt_node_offset_by_compatible(rsc.tree, -1, "qcom,rpmh-rsc");
-		int pd = fdt_node_offset_by_compatible(rsc.tree, -1, "qcom,sm8550-rpmhpd");
-		int bcm = fdt_node_offset_by_compatible(rsc.tree, -1, "qcom,rpmh-bcm");
-		int consumer = fdt_path_offset(rsc.tree, "/consumer");
+		int cmd = of_node_offset_by_compatible(rsc.tree, -1, "qcom,cmd-db");
+		int controller = of_node_offset_by_compatible(rsc.tree, -1, "qcom,rpmh-rsc");
+		int pd = of_node_offset_by_compatible(rsc.tree, -1, "qcom,sm8550-rpmhpd");
+		int bcm = of_node_offset_by_compatible(rsc.tree, -1, "qcom,rpmh-bcm");
+		int consumer = of_path_offset(rsc.tree, "/consumer");
 		check(cmd >= 0 && fdt_getprop(rsc.tree, cmd, "reg", NULL) && controller >= 0 &&
 			      fdt_stringlist_count(rsc.tree, controller, "reg-names") == 3 &&
 			      fdt_getprop(rsc.tree, controller, "qcom,tcs-offset", NULL) &&
@@ -306,11 +306,11 @@ static int check_rpmh_fixtures(unsigned *passed, unsigned *failed)
 	check(!r, "load the RPMh regulator fixture");
 	if (!r) {
 		int pmic =
-			fdt_node_offset_by_compatible(reg.tree, -1, "qcom,pm8550-rpmh-regulators");
-		int ldo1 = fdt_path_offset(reg.tree, "/pmic/ldo1");
-		int ldo2 = fdt_path_offset(reg.tree, "/pmic/ldo2");
-		int bob = fdt_path_offset(reg.tree, "/pmic/bob1");
-		int parent_supply = fdt_path_offset(reg.tree, "/pmic");
+			of_node_offset_by_compatible(reg.tree, -1, "qcom,pm8550-rpmh-regulators");
+		int ldo1 = of_path_offset(reg.tree, "/pmic/ldo1");
+		int ldo2 = of_path_offset(reg.tree, "/pmic/ldo2");
+		int bob = of_path_offset(reg.tree, "/pmic/bob1");
+		int parent_supply = of_path_offset(reg.tree, "/pmic");
 		of_node node = node_at(&reg.tree, parent_supply);
 		of_phandle_args args;
 		check(pmic >= 0 && property_equals(reg.tree, pmic, "qcom,pmic-id", "a") &&
@@ -327,8 +327,8 @@ static int check_rpmh_fixtures(unsigned *passed, unsigned *failed)
 								&args) &&
 			      args.node.node == pmic,
 		      "resolve a rail supply from the PMIC parent node");
-		int vrm = fdt_path_offset(reg.tree, "/regulator-vrm1");
-		int smps2 = fdt_path_offset(reg.tree, "/regulator-vrm1/smps2");
+		int vrm = of_path_offset(reg.tree, "/regulator-vrm1");
+		int smps2 = of_path_offset(reg.tree, "/regulator-vrm1/smps2");
 		check(vrm >= 0 && smps2 >= 0 &&
 			      !fdt_node_check_compatible(reg.tree, vrm,
 							 "qcom,rpmh-vrm-regulator") &&
@@ -338,9 +338,9 @@ static int check_rpmh_fixtures(unsigned *passed, unsigned *failed)
 			      fdt_stringlist_count(reg.tree, vrm, "compatible") == 1 &&
 			      fdt_getprop(reg.tree, smps2, "qcom,set", NULL),
 		      "parse the downstream VRM resource, defaults and voters");
-		check(fdt_path_offset(reg.tree, "/regulator-arc1") >= 0 &&
-			      fdt_path_offset(reg.tree, "/regulator-xob1") >= 0 &&
-			      fdt_path_offset(reg.tree, "/regulator-pbs1") >= 0,
+		check(of_path_offset(reg.tree, "/regulator-arc1") >= 0 &&
+			      of_path_offset(reg.tree, "/regulator-xob1") >= 0 &&
+			      of_path_offset(reg.tree, "/regulator-pbs1") >= 0,
 		      "parse the downstream ARC, XOB and PBS entry bindings");
 		fixture_free(&reg);
 	}
@@ -364,12 +364,12 @@ static int check_regulator_fixtures(unsigned *passed, unsigned *failed)
 	check(!r, "load the SMD regulator fixture");
 	if (!r) {
 		int mainline =
-			fdt_node_offset_by_compatible(smd.tree, -1, "qcom,rpm-pm8916-regulators");
-		int resource = fdt_node_offset_by_compatible(smd.tree, -1,
+			of_node_offset_by_compatible(smd.tree, -1, "qcom,rpm-pm8916-regulators");
+		int resource = of_node_offset_by_compatible(smd.tree, -1,
 							     "qcom,rpm-smd-regulator-resource");
 		int voter = resource >= 0 ? fdt_first_subnode(smd.tree, resource) : -1;
-		int l1 = fdt_path_offset(smd.tree, "/mainline/l1");
-		int s1 = fdt_path_offset(smd.tree, "/mainline/s1");
+		int l1 = of_path_offset(smd.tree, "/mainline/l1");
+		int s1 = of_path_offset(smd.tree, "/mainline/s1");
 		check(mainline >= 0 && s1 >= 0 &&
 			      fdt_getprop(smd.tree, s1, "regulator-boot-on", NULL) && l1 >= 0 &&
 			      !fdt_is_enabled(smd.tree, l1),
@@ -387,12 +387,12 @@ static int check_regulator_fixtures(unsigned *passed, unsigned *failed)
 	r = fixture_load(&spmi, "spmi-regulator");
 	check(!r, "load the SPMI regulator fixture");
 	if (!r) {
-		int pmic0 = fdt_path_offset(spmi.tree, "/spmi/pmic@0");
-		int pmic1 = fdt_path_offset(spmi.tree, "/spmi/pmic@1");
+		int pmic0 = of_path_offset(spmi.tree, "/spmi/pmic@0");
+		int pmic1 = of_path_offset(spmi.tree, "/spmi/pmic@1");
 		int regulator =
-			fdt_node_offset_by_compatible(spmi.tree, -1, "qcom,pm660-regulators");
-		int l1 = fdt_path_offset(spmi.tree, "/spmi/pmic@0/regulators/l1");
-		int consumer = fdt_path_offset(spmi.tree, "/consumer");
+			of_node_offset_by_compatible(spmi.tree, -1, "qcom,pm660-regulators");
+		int l1 = of_path_offset(spmi.tree, "/spmi/pmic@0/regulators/l1");
+		int consumer = of_path_offset(spmi.tree, "/consumer");
 		of_node node = node_at(&spmi.tree, consumer);
 		of_phandle_args args;
 		uint32_t sid;
@@ -408,7 +408,7 @@ static int check_regulator_fixtures(unsigned *passed, unsigned *failed)
 			      !of_parse_phandle_with_fixed_args(&node, "vdd-cx-supply", 0, 0,
 								&args) &&
 			      args.node.node ==
-				      fdt_path_offset(spmi.tree, "/spmi/pmic@0/regulators/s1"),
+				      of_path_offset(spmi.tree, "/spmi/pmic@0/regulators/s1"),
 		      "resolve a direct SPMI regulator supply and skip disabled rails");
 		fixture_free(&spmi);
 	}
@@ -431,19 +431,19 @@ static int check_rpmhpd_fixture(unsigned *passed, unsigned *failed)
 	int r = fixture_load(&pd, "rpmhpd");
 	check(!r, "load the RPMh power-domain fixture");
 	if (!r) {
-		int sm8750 = fdt_node_offset_by_compatible(pd.tree, -1,
+		int sm8750 = of_node_offset_by_compatible(pd.tree, -1,
 							   "qcom,sm8750-rpmhpd");
-		int sm8650 = fdt_node_offset_by_compatible(pd.tree, -1,
+		int sm8650 = of_node_offset_by_compatible(pd.tree, -1,
 							   "qcom,sm8650-rpmhpd");
-		int sc8280xp = fdt_node_offset_by_compatible(pd.tree, -1,
+		int sc8280xp = of_node_offset_by_compatible(pd.tree, -1,
 							     "qcom,sc8280xp-rpmhpd");
-		int nord = fdt_node_offset_by_compatible(pd.tree, -1,
+		int nord = of_node_offset_by_compatible(pd.tree, -1,
 							 "qcom,nord-rpmhpd");
-		int gpu = fdt_path_offset(pd.tree, "/consumer-gpu");
-		int mm = fdt_path_offset(pd.tree, "/consumer-mm");
-		int nsp = fdt_path_offset(pd.tree, "/consumer-nsp");
-		int gfx1 = fdt_path_offset(pd.tree, "/consumer-gfx1");
-		int nsp3 = fdt_path_offset(pd.tree, "/consumer-nsp3");
+		int gpu = of_path_offset(pd.tree, "/consumer-gpu");
+		int mm = of_path_offset(pd.tree, "/consumer-mm");
+		int nsp = of_path_offset(pd.tree, "/consumer-nsp");
+		int gfx1 = of_path_offset(pd.tree, "/consumer-gfx1");
+		int nsp3 = of_path_offset(pd.tree, "/consumer-nsp3");
 
 		check(sm8750 >= 0 && sm8650 >= 0 && sc8280xp >= 0 && nord >= 0,
 		      "parse the RPMh power-domain platform compatibles");

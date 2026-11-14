@@ -201,8 +201,8 @@ static int mfd_test_tree(mfd_fixture*f,of_backend backend){
 	   of_get_child_by_name(&f->parent_node,"unwind-fail@4",&f->unwind_fail_node)||
 	   of_get_child_by_name(&f->parent_node,"parent-remove@5",&f->parent_remove_node))return EINVAL;
 	if(backend==OF_BACKEND_UNFLATTENED){
-		int name=fdt_path_offset(blob,"/mfd-parent/name-child@0");
-		int compat=fdt_path_offset(blob,"/mfd-parent/compat-child@1");
+		int name=of_path_offset(blob,"/mfd-parent/name-child@0");
+		int compat=of_path_offset(blob,"/mfd-parent/compat-child@1");
 		char*value=(char*)fdt_getprop(blob,compat,"compatible",NULL);
 		if(name<0||!value||fdt_set_name(blob,name,"xxxx-child@0"))return EINVAL;
 		*value='x';

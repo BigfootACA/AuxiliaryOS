@@ -13,6 +13,7 @@
 #include <kernel/video/pixel-ops.h>
 #include <kernel/video/window.h>
 #include <libfdt.h>
+#include <kernel/core/of.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -291,7 +292,7 @@ static int large_start(struct large_fixture *f)
 	r = driver_call_probe(f->provider_dev);
 	if (r)
 		return r;
-	f->dev.of = (of_node) { .fdt = &f->tree, .node = fdt_path_offset(f->tree, "/display") };
+	f->dev.of = (of_node) { .fdt = &f->tree, .node = of_path_offset(f->tree, "/display") };
 	f->dev.driver = &large_display_driver.driver;
 	f->dev.data = &f->output;
 	snprintf(f->dev.id, sizeof(f->dev.id), "dpu-large-display");

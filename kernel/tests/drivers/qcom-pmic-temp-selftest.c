@@ -126,7 +126,7 @@ static int fill_id(uint8_t type,uint8_t subtype,uint8_t major,uint8_t minor){
 
 static int add_node(const char*parent_name,const char*name,const char*compatible){
 	int parent,node;
-	if((parent=fdt_path_offset(tree,parent_name))<0)return parent;
+	if((parent=of_path_offset(tree,parent_name))<0)return parent;
 	if((node=fdt_add_subnode(tree,parent,name))<0)return node;
 	if(fdt_setprop_string(tree,node,"compatible",compatible))return -1;
 	return node;
@@ -148,7 +148,7 @@ static int add_sensor(const char*name,uint32_t phandle,uint32_t irq,
 static int add_zone(const char*name,uint32_t sensor,const temp_trip*trips,unsigned count){
 	int zones,zone,trips_node,trip;
 	char child[16];
-	if((zones=fdt_path_offset(tree,"/thermal-zones"))<0){
+	if((zones=of_path_offset(tree,"/thermal-zones"))<0){
 		if((zones=fdt_add_subnode(tree,0,"thermal-zones"))<0)return zones;
 	}
 	if((zone=fdt_add_subnode(tree,zones,name))<0)return zone;
@@ -260,12 +260,12 @@ static int build_tree(void){
 		if(add_sensor(sensors[i].name,sensors[i].phandle,sensors[i].irq,
 			compatible)<0)goto out;
 	}
-	if(set_io_channel(fdt_path_offset(tree,"/spmi@0/pmic@0/tm-adc"),ADC_PHANDLE,1,true)||
-		set_io_channel(fdt_path_offset(tree,"/spmi@0/pmic@0/tm-adc-defer"),MISSING_PHANDLE,0,true)||
-		set_io_channel(fdt_path_offset(tree,"/spmi@0/pmic@0/tm-adc-noname"),ADC_PHANDLE,0,false)||
-		set_vadc(fdt_path_offset(tree,"/spmi@0/pmic@0/tm-vadc"),ADC_PHANDLE,true)||
-		set_vadc(fdt_path_offset(tree,"/spmi@0/pmic@0/tm-vadc-nochan"),ADC_PHANDLE,false)||
-		set_vadc(fdt_path_offset(tree,"/spmi@0/pmic@0/tm-vadc-defer"),MISSING_PHANDLE,true))goto out;
+	if(set_io_channel(of_path_offset(tree,"/spmi@0/pmic@0/tm-adc"),ADC_PHANDLE,1,true)||
+		set_io_channel(of_path_offset(tree,"/spmi@0/pmic@0/tm-adc-defer"),MISSING_PHANDLE,0,true)||
+		set_io_channel(of_path_offset(tree,"/spmi@0/pmic@0/tm-adc-noname"),ADC_PHANDLE,0,false)||
+		set_vadc(of_path_offset(tree,"/spmi@0/pmic@0/tm-vadc"),ADC_PHANDLE,true)||
+		set_vadc(of_path_offset(tree,"/spmi@0/pmic@0/tm-vadc-nochan"),ADC_PHANDLE,false)||
+		set_vadc(of_path_offset(tree,"/spmi@0/pmic@0/tm-vadc-defer"),MISSING_PHANDLE,true))goto out;
 	if(add_zone("zone-v2",0x209,v2_trips,3)<0||
 		add_zone("zone-v2-bad",0x20a,v2_bad,3)<0||
 		add_zone("zone-v2-many",0x20b,v2_many,4)<0||
@@ -286,7 +286,7 @@ out:
 static int sensor_path(const char*name){
 	char path[96];
 	snprintf(path,sizeof(path),"/spmi@0/pmic@0/%s",name);
-	return fdt_path_offset(tree,path);
+	return of_path_offset(tree,path);
 }
 
 static device*new_dev(int node,const driver*drv,const char*id){
@@ -355,7 +355,7 @@ static driver adc_test_driver={
 
 static int adc_provider_start(void){
 	int node;
-	if((node=fdt_path_offset(tree,"/adc"))<0)return node;
+	if((node=of_path_offset(tree,"/adc"))<0)return node;
 	if(!(adc_dev=device_create_by_driver(&adc_test_driver)))return ENOMEM;
 	adc_dev->of=(of_node){.fdt=&tree,.node=node};
 	snprintf(adc_dev->id,sizeof(adc_dev->id),"temp-alarm-adc-dev");
@@ -1033,12 +1033,12 @@ static int qcom_pmic_temp_test(void){
 	int controller,r=EIO;
 	if(build_tree())goto out;
 	if(!(tm_driver=driver_find_by_id("qcom-spmi-temp-alarm")))goto out;
-	if((controller=fdt_path_offset(tree,"/spmi@0"))<0)goto out;
+	if((controller=of_path_offset(tree,"/spmi@0"))<0)goto out;
 	if(!(fixture=zalloc(sizeof(*fixture))))goto out;
 	if(qcom_pmic_fixture_init(fixture,tree,controller,"pmic-temp-fixture"))goto out;
 	if(qcom_pmic_fixture_register(fixture))goto out;
 	if(!(root=irq_domain_create(
-		"temp-test-intc",tree,fdt_path_offset(tree,"/intc"),
+		"temp-test-intc",tree,of_path_offset(tree,"/intc"),
 		128,&temp_test_chip,NULL,NULL,NULL,0
 	)))goto out;
 	if((r=test_kinds()))goto out;
