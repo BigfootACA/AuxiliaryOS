@@ -315,6 +315,7 @@ VALID_GROUPS="$VALID_GROUPS qcom-qmp-ufs"
 VALID_GROUPS="$VALID_GROUPS vmmgr-runtime"
 VALID_GROUPS="$VALID_GROUPS security"
 VALID_GROUPS="$VALID_GROUPS bootctrl"
+VALID_GROUPS="$VALID_GROUPS telegram-bot"
 
 case_dependencies(){
 	local group

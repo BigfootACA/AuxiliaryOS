@@ -64,6 +64,20 @@ static int security_set(const char*path,const ipcbus_value*value){
 
 static int authenticate_fixture(const char*name);
 
+static bool trust_key(const char*id,const char*file){
+	char pem[2048],path[80];
+	int fd=open(file,O_RDONLY|O_CLOEXEC);
+	ssize_t length=fd<0?-1:read(fd,pem,sizeof(pem)-1);
+	if(fd>=0)close(fd);
+	if(length<=0)return false;
+	pem[length]=0;
+	snprintf(path,sizeof(path),"/keys/%s",id);
+	ipcbus_value*key=ipcbus_value_string(pem);
+	bool ok=key&&security_set(path,key)==0;
+	ipcbus_value_free(key);
+	return ok;
+}
+
 static bool security_setup(void){
 	char signer[2048],apphost[2048],tzdata_pem[2048];
 	ssize_t signer_length,apphost_length,tzdata_length;
@@ -93,7 +107,7 @@ static bool security_setup(void){
 	ipcbus_value_free(key);ipcbus_value_free(apphost_key);
 	ipcbus_value_free(tzdata_key);ipcbus_value_free(allowed);
 	if(bus>=0)ipcbus_destroy(bus);
-	return result;
+	return result&&trust_key("telegram-bot","/tests/extpkg/fixtures/telegram-bot.pem");
 }
 
 static bool confd_available(void){
@@ -173,6 +187,7 @@ static void authenticity_tests(void){
 	check(invalid&&security_set("/keys/selftest",invalid)==0&&authenticate_fixture("hello-world.zip")<0,
 		"untrusted public key fails closed");
 	check(security_setup(),"restore the trusted public key");
+	check(authenticate_fixture("telegram-bot.zip")==0,"the telegram fixture authenticates with its own publisher key");
 	check(allowed&&security_set("/developer",allowed)==0&&authenticate_fixture("unsigned.zip")==0,
 		"explicit root developer policy permits unsigned packages");
 	check(authenticate_fixture("tampered-content.zip")<0,"developer policy still rejects invalid signatures");
@@ -2648,13 +2663,18 @@ int main(int argc,char**argv){
 		printf("apphost window ACL: %u checks, %u failures\n",checks,failures);
 		return failures?1:0;
 	}
+	if(argc==2&&!strcmp(argv[1],"--trust")){
+		bool ok=security_setup();
+		printf("pkgd selftest trust: %s\n",ok?"trusted":"failed");
+		return ok?0:1;
+	}
 	if(argc==2&&!strcmp(argv[1],"--boot")){
 		service_tests();
 		printf("pkgd service selftest: %u checks, %u failures\n",checks,failures);
 		return failures?1:0;
 	}
 	if(argc!=1&&(argc!=2||strcmp(argv[1],"--test"))){
-		fprintf(stderr,"Usage: pkgd-selftest [--test|--boot|--window-acl]\n");return 2;
+		fprintf(stderr,"Usage: pkgd-selftest [--test|--boot|--window-acl|--trust]\n");return 2;
 	}
 	manifest_tests();
 	fixture_tests();

@@ -1,0 +1,21 @@
+{
+	"schema": 1,
+	"id": "telegram-bot",
+	"version": {"name": "0.1", "code": 1},
+	"minimumFramework": 1,
+	"desktopEntry": "/telegram-bot.desktop",
+	"label": {"default": "Telegram Bot"},
+	"icon": "/assets/icon.svg",
+	"runtime": {"kind": "script", "engine": "lua"},
+	"permissions": {"uses": ["aux.permission.network"]},
+	"instances": {"supportsMultiple": false},
+	"activities": [{
+		"id": "telegram-bot.main",
+		"exported": true,
+		"entry": {"view": "/apps/main.xml"},
+		"filters": [{"actions": ["org.auxiliaryos.intent.action.MAIN"],
+			"categories": ["org.auxiliaryos.intent.category.LAUNCHER"], "data": []}]
+	}],
+	"services": [],
+	"receivers": []
+}

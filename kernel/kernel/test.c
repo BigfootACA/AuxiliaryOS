@@ -42,6 +42,10 @@ static const struct{
 	{"desktop_smoke_test","--desktop-smoke",false,true},
 	{"desktop_pressure_test","--desktop-pressure",false,true},
 	{"package_test","--package-test",false,true},
+	// telegram_bot_test=PORT:TOKEN:EXPECTED: the mock API server and the answer
+	{"telegram_bot_test","--telegram-bot-test",true,true},
+	// telegram_bot_security=EDGE,TLS,TLSBAD: the mock servers of the security test
+	{"telegram_bot_security","--telegram-bot-security-test",true,true},
 	// ktest_only=GROUP[,GROUP]...: those groups of ktest alone
 	{"poweroff_after_test","--test",false,true},
 };

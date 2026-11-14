@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Telegram Bot Probe
+Exec=/bin/pkgd pkg launch telegram-bot-noperm telegram-bot-noperm.main
+Icon=/assets/icon.svg
+MimeType=application/x-auxiliaryos-package;

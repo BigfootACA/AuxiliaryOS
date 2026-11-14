@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<SimpleInitGUI compatible="2">
+	<Code id="probe" src="/src/probe.lua" autorun="true"/>
+	<Code id="main" src="/src/main.lua" autorun="true"/>
+	<Label id="state" attr:x="8" attr:y="8" attr:text="probe"/>
+</SimpleInitGUI>

@@ -459,6 +459,148 @@ static char*const package_test_argv[]={
 	"package-test",NULL,
 };
 
+/*
+ * The Telegram Bot package against a mock API server. The kernel command
+ * line carries the port, the token and what the status has to say, as
+ * PORT:TOKEN:EXPECTED, and the package has to reach the server, answer
+ * with its status and stop there.
+ */
+static char*const telegram_bot_argv[]={
+	"/bin/sh","-c",
+	"echo 'telegram bot test start'; "
+	"port=$(echo $KTEST_ARG | cut -d: -f1) || exit 80; "
+	"token=$(echo $KTEST_ARG | cut -d: -f2) || exit 81; "
+	"expected=$(echo $KTEST_ARG | cut -d: -f3) || exit 82; "
+	"[ -n \"$port\" ] || exit 83; "
+	"[ -n \"$token\" ] || exit 84; "
+	"[ -n \"$expected\" ] || exit 85; "
+	"ip link set dev eth0 up || exit 86; "
+	"ip address add 10.0.2.15/24 dev eth0 2>/dev/null || "
+		"ip a show dev eth0 | grep -F 'inet 10.0.2.15/24 ' >/dev/null || exit 87; "
+	"ip route get to 10.0.2.2 >/dev/null || exit 88; "
+	"/bin/window-manager --display 0 --mode desktop >/dev/console 2>&1 & "
+	"wm_pid=$!; "
+	"{ busctl --timeout 30000 wait /desktop/wm/0 Workarea || exit 89; "
+	"/bin/desktop-shell --display 0 --mode desktop >/dev/console 2>&1 & "
+	"shell_pid=$!; "
+	"busctl --timeout 30000 wait /system/portal List || exit 89; }; "
+	"pkgd-selftest --trust || exit 90; "
+	"pkg install /tests/extpkg/fixtures/telegram-bot.zip || exit 91; "
+	"pkg list | grep -q '^telegram-bot' || exit 92; "
+	"i=0; while [ $i -lt 30 ]; do "
+		"confctl --ns security/pkgd set /net-allow/10.0.2.2 1 >/dev/null 2>&1 && break; "
+		"i=$((i + 1)); sleep 1; "
+	"done; "
+	"confctl --ns security/pkgd list /net-allow | grep -q '10.0.2.2' || exit 93; "
+	"confctl --ns security/pkgd set /grants/telegram-bot/aux.permission.network true"
+		" >/dev/null 2>&1 || exit 93; "
+	"confctl --ns app/telegram-bot set /token $token || exit 94; "
+	"confctl --ns app/telegram-bot set /server http://10.0.2.2:$port || exit 95; "
+	"pkg launch telegram-bot telegram-bot.main || exit 96; "
+	"i=0; status=''; "
+	"while [ $i -lt 60 ]; do "
+		"status=$(confctl --json --ns app/telegram-bot get /status 2>/dev/null); "
+		"[ -n \"$status\" ] && break; "
+		"i=$((i + 1)); sleep 1; "
+	"done; "
+	"echo \"TELEGRAM_STATUS: $status\"; "
+	"[ -n \"$status\" ] || exit 97; "
+	"echo \"$status\" | grep -q -F \"$expected\" || exit 98; "
+	"kill $shell_pid $wm_pid >/dev/null 2>&1; "
+	"wait $shell_pid >/dev/null 2>&1; wait $wm_pid >/dev/null 2>&1; "
+	"echo 'telegram bot test passed'; "
+	"echo TELEGRAM_BOT_OK",
+	"telegram-bot",NULL,
+};
+
+/*
+ * The security of the Telegram Bot package against the mock servers. The
+ * kernel command line carries the ports of the three servers as
+ * EDGE,TLS,TLSBAD, and the package has to reach the one the system allows
+ * and to be refused by the sandbox everywhere else. The package without
+ * the permission has to be refused everywhere.
+ */
+static char*const telegram_security_argv[]={
+	"/bin/sh","-c",
+	"echo 'telegram security test start'; "
+	"edge=$(echo $KTEST_ARG | cut -d, -f1) || exit 80; "
+	"tls=$(echo $KTEST_ARG | cut -d, -f2) || exit 81; "
+	"tlsbad=$(echo $KTEST_ARG | cut -d, -f3) || exit 82; "
+	"[ -n \"$edge\" ] || exit 83; "
+	"[ -n \"$tls\" ] || exit 84; "
+	"[ -n \"$tlsbad\" ] || exit 85; "
+	"ip link set dev eth0 up || exit 86; "
+	"ip address add 10.0.2.15/24 dev eth0 2>/dev/null || "
+		"ip a show dev eth0 | grep -F 'inet 10.0.2.15/24 ' >/dev/null || exit 87; "
+	"/bin/window-manager --display 0 --mode desktop >/dev/console 2>&1 & "
+	"wm_pid=$!; "
+	"{ busctl --timeout 30000 wait /desktop/wm/0 Workarea || exit 88; "
+	"/bin/desktop-shell --display 0 --mode desktop >/dev/console 2>&1 & "
+	"shell_pid=$!; "
+	"busctl --timeout 30000 wait /system/portal List || exit 88; }; "
+	"pkgd-selftest --trust || exit 89; "
+	"pkg install /tests/extpkg/fixtures/telegram-bot.zip || exit 90; "
+	"pkg install /tests/extpkg/fixtures/telegram-bot-noperm.zip || exit 91; "
+	"pkg install /tests/extpkg/fixtures/telegram-bot-nogrant.zip || exit 91; "
+	"i=0; while [ $i -lt 30 ]; do "
+		"confctl --ns security/pkgd set /net-allow/10.0.2.2 1 >/dev/null 2>&1 && break; "
+		"i=$((i + 1)); sleep 1; "
+	"done; "
+	"confctl --ns security/pkgd list /net-allow | grep -q '10.0.2.2' || exit 92; "
+	"confctl --ns security/pkgd set /grants/telegram-bot/aux.permission.network true"
+		" >/dev/null 2>&1 || exit 92; "
+	"cat /etc/ssl/certs/ca-certificates.crt "
+		"/tests/extpkg/fixtures/telegram-mock-tls.pem > /tmp/aux-trust.pem "
+		"|| exit 93; "
+	"rm /etc/ssl/certs/ca-certificates.crt || exit 94; "
+	"cp /tmp/aux-trust.pem /etc/ssl/certs/ca-certificates.crt || exit 95; "
+	"echo '10.99.0.9 private.test' > /etc/hosts || exit 96; "
+	"echo '169.254.169.254 metadata.test' >> /etc/hosts || exit 96; "
+	"echo '10.0.2.2 mock.test' >> /etc/hosts || exit 96; "
+	"ports=\"{\\\"edge\\\":$edge,\\\"tls\\\":$tls,\\\"tlsbad\\\":$tlsbad}\"; "
+	"confctl --ns app/telegram-bot set /ports \"$ports\" || exit 97; "
+	"confctl --ns app/telegram-bot-noperm set /ports \"$ports\" || exit 98; "
+	"confctl --ns app/telegram-bot-nogrant set /ports \"$ports\" || exit 98; "
+	"pkg launch telegram-bot telegram-bot.main || exit 99; "
+	"i=0; status=''; "
+	"while [ $i -lt 60 ]; do "
+		"status=$(confctl --json --ns app/telegram-bot get /status 2>/dev/null); "
+		"[ -n \"$status\" ] && break; "
+		"i=$((i + 1)); sleep 1; "
+	"done; "
+	/* The line is written in one piece, so a message of the kernel
+	 * that arrives at the same time does not end up inside it. */
+	"echo \"TELEGRAM_SECURITY: $status\n\"; "
+	"[ -n \"$status\" ] || exit 100; "
+	"pkg launch telegram-bot-noperm telegram-bot-noperm.main || exit 101; "
+	"i=0; status=''; "
+	"while [ $i -lt 60 ]; do "
+		"status=$(confctl --json --ns app/telegram-bot-noperm get /status 2>/dev/null); "
+		"[ -n \"$status\" ] && break; "
+		"i=$((i + 1)); sleep 1; "
+	"done; "
+	/* The line is written in one piece, so a message of the kernel
+	 * that arrives at the same time does not end up inside it. */
+	"echo \"TELEGRAM_NOPERM: $status\n\"; "
+	"[ -n \"$status\" ] || exit 102; "
+	"pkg launch telegram-bot-nogrant telegram-bot-nogrant.main || exit 103; "
+	"i=0; status=''; "
+	"while [ $i -lt 60 ]; do "
+		"status=$(confctl --json --ns app/telegram-bot-nogrant get /status 2>/dev/null); "
+		"[ -n \"$status\" ] && break; "
+		"i=$((i + 1)); sleep 1; "
+	"done; "
+	/* The line is written in one piece, so a message of the kernel
+	 * that arrives at the same time does not end up inside it. */
+	"echo \"TELEGRAM_NOGRANT: $status\n\"; "
+	"[ -n \"$status\" ] || exit 104; "
+	"kill $shell_pid $wm_pid >/dev/null 2>&1; "
+	"wait $shell_pid >/dev/null 2>&1; wait $wm_pid >/dev/null 2>&1; "
+	"echo 'telegram security test passed'; "
+	"echo TELEGRAM_SECURITY_OK",
+	"telegram-security",NULL,
+};
+
 /* The test the boot asked for, its exit status the test's: 2 when there is no such test. */
 int ktest_boot(void){
 	const char*mode=getenv("KTEST_MODE"),*arg=getenv("KTEST_ARG");
@@ -527,6 +669,14 @@ int ktest_boot(void){
 	if(!strcmp(mode,"--desktop-smoke"))return run("/bin/sh",desktop_smoke_argv);
 	if(!strcmp(mode,"--desktop-pressure"))return run("/bin/sh",desktop_pressure_argv);
 	if(!strcmp(mode,"--package-test"))return run("/bin/sh",package_test_argv);
+	if(!strcmp(mode,"--telegram-bot-test")){
+		wait_network();
+		return run("/bin/sh",telegram_bot_argv);
+	}
+	if(!strcmp(mode,"--telegram-bot-security-test")){
+		wait_network();
+		return run("/bin/sh",telegram_security_argv);
+	}
 	printf("ktest boot: no test %s\n",mode);
 	return 2;
 }

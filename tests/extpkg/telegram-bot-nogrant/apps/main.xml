@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<SimpleInitActivity compatible="2">
+	<Name>telegram-bot-nogrant.main</Name>
+	<Title>Telegram Bot Probe</Title>
+	<ShowApp>true</ShowApp>
+	<LayoutFile>/layout/main.xml</LayoutFile>
+</SimpleInitActivity>
