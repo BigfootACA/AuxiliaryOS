@@ -255,7 +255,7 @@ $(O)/user/ktests/bootmgrd-selftest.o:  $(O)/user/ktests/obj/user/bootmgrd/tests/
 	@$(call objcopy-applet,bootmgrd_selftest_main)
 ktests-aggregates += $(O)/user/ktests/bootmgrd-selftest.o
 
-$(O)/user/ktests/bcdedit-selftest.o:  $(O)/user/ktests/obj/user/bcdedit/tests/selftest.c.o
+$(O)/user/ktests/bcdedit-selftest.o:  $(O)/user/ktests/obj/user/bcdedit/tests/selftest.c.o $(O)/user/ktests/obj/user/libbcdedit/tests/selftest.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)

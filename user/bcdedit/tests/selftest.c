@@ -25,6 +25,8 @@
 
 static unsigned passed,failed;
 
+extern unsigned bcdedit_unit_selftest(const char*path);
+
 static void check(bool condition,const char*message){
 	printf("bcdedit selftest: %s: %s\n",condition?"ok":"FAIL",message);
 	if(condition)passed++;else failed++;
@@ -751,6 +753,7 @@ int main(void){
 	test_mbr_and_integers();
 	test_lists_and_enum();
 	test_string_creation();
+	failed+=bcdedit_unit_selftest(TEST_STORE);
 	unlink(TEST_STORE),unlink(TEST_OUTPUT);
 	printf("bcdedit selftest: %u passed, %u failed\n",passed,failed);
 	return failed?1:0;

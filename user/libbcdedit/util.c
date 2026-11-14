@@ -347,7 +347,8 @@ int bcd_element_set_device_text(bcd_element*element,const char*text){
 		const uint8_t*old=original->payload?:original->raw;
 		const uint8_t*plain=canonical.payload?:canonical.raw;
 		size_t prefix=original->type==BCD_DEVICE_DISK?0x8c:BCD_DEVICE_SIZE;
-		bool compatible=device.type==original->type;
+		bool same_type=device.type==original->type;
+		bool compatible=same_type;
 		if(compatible&&device.type==BCD_DEVICE_PARTITION)
 			compatible=device.partition_style==original->partition_style;
 		if(compatible&&device.type==BCD_DEVICE_DISK)
@@ -356,12 +357,15 @@ int bcd_element_set_device_text(bcd_element*element,const char*text){
 		if(original->length!=canonical.length||original->size!=canonical.size){
 			bcd_device_clear(&canonical);errno=ENOTSUP;goto done;
 		}
-		for(size_t index=0;index<prefix;index++)if(old[index]!=plain[index]){
-			if(!compatible){
-				bcd_device_clear(&canonical);errno=ENOTSUP;goto done;
-			}
-			raw[index]=old[index];
-		}
+		if(!compatible&&same_type)
+			for(size_t index=0;index<prefix;index++)
+				if(old[index]!=plain[index]){
+					bcd_device_clear(&canonical);errno=ENOTSUP;goto done;
+				}
+		if(compatible)
+			for(size_t index=0;index<prefix;index++)
+				if(old[index]!=plain[index]&&raw[index]==plain[index])
+					raw[index]=old[index];
 		bcd_device_clear(&canonical);
 	}
 	result=bcd_element_set_device(element,&device);
@@ -471,6 +475,9 @@ int bcd_set_value(
 	hive_set_value value;
 	if(!store||!store->hive||!node)return -(errno=EINVAL);
 	if(length&&!data)return -(errno=EINVAL);
+	if(store->test_fail_after&&
+		store->test_write_count++==store->test_fail_after-1)
+		return -(errno=EIO);
 	value.key=(char*)(name?name:"");
 	value.t=type,value.len=length,value.value=(char*)data;
 	if(hivex_node_set_value(store->hive,node,&value,0)<0){store->failed=true;return -1;}

@@ -280,6 +280,39 @@ char**bcd_element_strings(bcd_element*element){
 	return strings;
 }
 
+char*bcd_element_guid_list_text(bcd_element*element){
+	char**strings;
+	char*text,*output;
+	size_t count=0,length=1;
+	if(!element)return errno=EINVAL,NULL;
+	if(!(strings=bcd_element_strings(element)))return NULL;
+	while(strings[count]){
+		bcd_guid guid;
+		if(!bcd_guid_parse(strings[count++],&guid)){
+			while(count)free(strings[--count]);
+			free(strings),errno=EINVAL;
+			return NULL;
+		}
+		length+=strlen(strings[count-1])+(count>1);
+	}
+	if(!(output=malloc(length)))goto fail;
+	text=output;
+	for(size_t index=0;index<count;index++){
+		size_t size=strlen(strings[index]);
+		if(index)*text++='\n';
+		memcpy(text,strings[index],size),text+=size;
+	}
+	*text=0;
+	for(size_t index=0;index<count;index++)free(strings[index]);
+	free(strings);
+	return output;
+	fail:
+	output=NULL;
+	for(size_t index=0;index<count;index++)free(strings[index]);
+	free(strings);
+	return output;
+}
+
 uint64_t bcd_element_number(bcd_element*element,uint64_t fallback){
 	uint64_t value=0;
 	uint8_t*data;
@@ -470,6 +503,53 @@ int bcd_object_set_guid_list(bcd_object*object,uint32_t type,const bcd_guid*guid
 	result=object_set_value(object,type,hive_t_REG_MULTI_SZ,data,length);
 	saved=errno,free(data),errno=saved;
 	return result;
+}
+
+int bcd_object_set_guid_list_text(
+	bcd_object*object,uint32_t type,const char*text
+){
+	bcd_guid*guids=NULL;
+	size_t count=0;
+	int result=-1,saved;
+	if(!object||!text)return -(errno=EINVAL);
+	while(*text){
+		bcd_guid guid;
+		bcd_guid*next;
+		const char*start;
+		char*token;
+		while(*text&&(isspace((unsigned char)*text)||*text==','))text++;
+		if(!*text)break;
+		start=text;
+		while(*text&&!isspace((unsigned char)*text)&&*text!=',')text++;
+		if(!(token=strndup(start,(size_t)(text-start))))goto done;
+		bool valid=bcd_guid_parse(token,&guid);
+		free(token);
+		if(!valid){errno=EINVAL;goto done;}
+		if(!(next=realloc(guids,(count+1)*sizeof(*next))))goto done;
+		guids=next,guids[count++]=guid;
+	}
+	result=bcd_object_set_guid_list(object,type,guids,count);
+	done:
+	saved=errno,free(guids),errno=saved;
+	return result;
+}
+
+bool bcd_object_boolean(bcd_object*object,uint32_t type,bool fallback){
+	bcd_element*element;
+	bool value;
+	int saved=errno;
+	if(!(element=bcd_object_element_by_type(object,type)))value=fallback;
+	else value=bcd_element_number(element,fallback)!=0;
+	errno=saved;
+	return value;
+}
+
+int bcd_object_set_boolean(bcd_object*object,uint32_t type,bool value){
+	bcd_element*element;
+	if(!object||!object->store->write)return -(errno=EACCES);
+	if(!(element=bcd_object_element_by_type(object,type))&&
+		!(element=bcd_object_create_element(object,type)))return -1;
+	return bcd_element_set_number(element,value?1:0);
 }
 
 int bcd_element_set_device(bcd_element*element,const bcd_device*device){

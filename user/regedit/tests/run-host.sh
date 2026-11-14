@@ -21,7 +21,8 @@ gcc "${flags[@]}" "${hivex_flags[@]}" user/regedit/main.c user/regedit/core.c \
 gcc "${flags[@]}" user/bcdedit/main.c "${bcd[@]}" "${support[@]}" -lhivex -o "$winreg_host_dir/bcdedit"
 gcc "${flags[@]}" "${hivex_flags[@]}" user/regedit/tests/selftest.c user/regedit/core.c \
 	user/gui/tests/hive-fixture.c "${hivex_sources[@]}" -o "$winreg_host_dir/regedit-selftest"
-gcc "${flags[@]}" user/bcdedit/tests/selftest.c "${bcd[@]}" "${support[@]}" -lhivex -o "$winreg_host_dir/bcdedit-selftest"
+gcc "${flags[@]}" user/bcdedit/tests/selftest.c user/libbcdedit/tests/selftest.c \
+	"${bcd[@]}" "${support[@]}" -lhivex -o "$winreg_host_dir/bcdedit-selftest"
 gcc "${flags[@]}" -Ilibs/hivex -Ilibs/hivex/lib -Ilibs/hivex/gnulib/lib \
 	-Ilibs/hivex/compat -include libs/hivex/config.h \
 	user/regedit/tests/hive-parsing.c user/gui/tests/hive-fixture.c libs/hivex/lib/*.c \

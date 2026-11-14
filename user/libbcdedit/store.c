@@ -93,6 +93,11 @@ bool bcd_store_dirty(bcd_store*store){
 	return store&&store->dirty;
 }
 
+void bcd_store_test_fail_writes_after(bcd_store*store,unsigned count){
+	if(!store)return;
+	store->test_fail_after=count,store->test_write_count=0;
+}
+
 bcd_object*bcd_object_from_node(bcd_store*store,hive_node_h node){
 	char*name;
 	bcd_object*object;
@@ -146,6 +151,35 @@ bcd_object**bcd_store_objects(bcd_store*store){
 	}
 	free(children);
 	return objects;
+}
+
+bool bcd_object_is_app_item(bcd_object*object){
+	uint32_t type=bcd_object_type(object);
+	return object&&(((type>>20)&0xf)==BCD_CLASS_APPLICATION||
+		(type&0xf0000000)==BCD_OBJECT_INHERIT);
+}
+
+bcd_object**bcd_store_app_items(bcd_store*store){
+	bcd_object**all;
+	bcd_object**items;
+	size_t used=0;
+	if(!(all=bcd_store_objects(store)))return NULL;
+	if(!(items=calloc(1,sizeof(*items)))){free(all);return NULL;}
+	for(size_t index=0;all[index];index++){
+		bcd_object**next;
+		if(!bcd_object_is_app_item(all[index]))continue;
+		if(!(next=realloc(items,(used+2)*sizeof(*next)))){
+			free(items),free(all);
+			return NULL;
+		}
+		items=next,items[used++]=all[index],items[used]=NULL;
+	}
+	free(all);
+	return items;
+}
+
+bcd_object*bcd_store_boot_manager(bcd_store*store){
+	return bcd_store_object(store,"{bootmgr}");
 }
 
 bcd_object*bcd_store_default_object(bcd_store*store){

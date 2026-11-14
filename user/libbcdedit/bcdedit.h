@@ -115,6 +115,9 @@ extern bcd_object*bcd_store_copy_object(
 );
 extern int bcd_store_delete_object(bcd_store*store,bcd_object*object);
 extern bcd_object*bcd_store_default_object(bcd_store*store);
+extern bcd_object*bcd_store_boot_manager(bcd_store*store);
+extern bool bcd_object_is_app_item(bcd_object*object);
+extern bcd_object**bcd_store_app_items(bcd_store*store);
 extern int bcd_store_set_default(bcd_store*store,bcd_object*object);
 extern int bcd_store_timeout(bcd_store*store,uint32_t*value);
 extern int bcd_store_set_timeout(bcd_store*store,uint32_t value);
@@ -141,6 +144,15 @@ extern int bcd_object_set_strings(
 extern int bcd_object_set_guid_list(
 	bcd_object*object,uint32_t type,const bcd_guid*guids,size_t count
 );
+extern int bcd_object_set_guid_list_text(
+	bcd_object*object,uint32_t type,const char*text
+);
+extern bool bcd_object_boolean(
+	bcd_object*object,uint32_t type,bool fallback
+);
+extern int bcd_object_set_boolean(
+	bcd_object*object,uint32_t type,bool value
+);
 extern bcd_element**bcd_object_elements(bcd_object*object);
 extern bcd_element*bcd_object_element_by_type(bcd_object*object,uint32_t type);
 extern bcd_element*bcd_object_element(bcd_object*object,const char*name);
@@ -157,6 +169,7 @@ extern uint32_t bcd_element_subtype(bcd_element*element);
 extern void*bcd_element_data(bcd_element*element,size_t*length);
 extern char*bcd_element_string(bcd_element*element);
 extern char**bcd_element_strings(bcd_element*element);
+extern char*bcd_element_guid_list_text(bcd_element*element);
 extern uint64_t bcd_element_number(bcd_element*element,uint64_t fallback);
 extern bool bcd_element_guid(bcd_element*element,bcd_guid*guid);
 extern bcd_device*bcd_element_device(bcd_element*element);

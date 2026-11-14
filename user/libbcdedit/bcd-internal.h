@@ -6,6 +6,8 @@
 #include"bcdedit.h"
 #include<hivex.h>
 
+#define BCD_OBJECT_INHERIT 0x20000000U
+
 typedef struct bcd_object_type_entry{
 	uint32_t type;
 	const char*name;
@@ -27,6 +29,8 @@ struct bcd_store{
 	hive_node_h root;
 	hive_node_h objects;
 	bcd_object*object_list;
+	unsigned test_fail_after;
+	unsigned test_write_count;
 	bool write;
 	bool dirty;
 	bool failed;
@@ -93,5 +97,6 @@ extern bcd_object**bcd_object_array_from_strings(
 extern int bcd_set_object_strings(
 	bcd_object*bootmgr,const char*name,bcd_object*const*objects,size_t count
 );
+extern void bcd_store_test_fail_writes_after(bcd_store*store,unsigned count);
 
 #endif
