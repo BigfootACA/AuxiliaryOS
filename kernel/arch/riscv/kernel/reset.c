@@ -8,6 +8,7 @@
 #include<call.h>
 #include<platform.h>
 #include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
@@ -122,14 +123,14 @@ static int syscon_setup(fdt tree,const char*compatible,
 	uint32_t phandle=0,value=0,mask=0,offset=0;
 	int node,regmap,parent;
 	long error;
-	node=fdt_node_offset_by_compatible(tree,-1,compatible);
+	node=of_node_offset_by_compatible(tree,-1,compatible);
 	if(node<0||!fdt_is_enabled(tree,node))return 0;
 	error=fdt_getprop_u32(tree,node,"regmap",0,&phandle);
 	if(!error){
-		regmap=fdt_node_offset_by_phandle(tree,phandle);
+		regmap=of_node_offset_by_phandle(tree,phandle);
 		if(regmap>=0&&fdt_get_reg(tree,regmap,0,&reg_base,&reg_size))goto reg;
 	}
-	parent=fdt_parent_offset(tree,node);
+	parent=of_parent_offset(tree,node);
 	if(parent<0||!fdt_get_reg(tree,parent,0,&reg_base,&reg_size)){
 		syscon_fail(action,-FDT_ERR_NOTFOUND,0,0,0,0,0);
 		return 0;

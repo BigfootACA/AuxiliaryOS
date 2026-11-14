@@ -27,7 +27,7 @@ static uint64_t riscv_timebase(void){
 	of_node cpus;
 	uint32_t frequency=0;
 	cpus.fdt=&fdt_address;
-	cpus.node=fdt_address?fdt_path_offset(fdt_address,"/cpus"):-1;
+	cpus.node=fdt_address?of_path_offset(fdt_address,"/cpus"):-1;
 	if(cpus.node>=0&&of_read_u32(&cpus,"timebase-frequency",&frequency)==0&&
 		frequency)return frequency;
 	return 1000000000;
