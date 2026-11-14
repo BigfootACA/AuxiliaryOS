@@ -191,12 +191,18 @@ static int exec_dumpable(void){
  * walk; this test repeats the userspace COW and exit path twenty times.
  */
 int ktest_fork_large_mapping(void){
-	char*map=mmap(NULL,LARGE_MAPPING,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+	/* Fit the same sparse gigabyte around ILP32's interpreter and libraries. */
+	const size_t parts=sizeof(void*)==4?4:1,length=LARGE_MAPPING/parts;
+	char*map[4];
 	uint64_t start;
-	if(map==MAP_FAILED)return 1;
-	for(size_t at=0;at<LARGE_MAPPING;at+=LARGE_MAPPING/4)map[at]=1;
+	for(size_t i=0;i<parts;i++){
+		map[i]=mmap(parts==4?(void*)(uintptr_t)(0x02000000+i*0x20000000):NULL,
+			length,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+		if(map[i]==MAP_FAILED)return 1;
+	}
+	for(size_t at=0;at<LARGE_MAPPING;at+=LARGE_MAPPING/4)map[at/length][at%length]=1;
 	// and a part of it all touched, its pages shared copy-on-write each fork
-	for(size_t at=LARGE_MAPPING/8;at<LARGE_MAPPING/8+LARGE_TOUCHED;at+=4096)map[at]=1;
+	for(size_t at=LARGE_MAPPING/8;at<LARGE_MAPPING/8+LARGE_TOUCHED;at+=4096)map[at/length][at%length]=1;
 	uint64_t forking=0,waiting=0;
 	start=now_ms();
 	for(int i=0;i<LARGE_FORKS;i++){
@@ -205,7 +211,10 @@ int ktest_fork_large_mapping(void){
 		pid_t pid=fork();
 		if(pid<0)return 2;
 		// the child sees what was written before, and its own write is its own
-		if(!pid)_exit(map[0]==1&&(map[LARGE_MAPPING/2]=2,map[LARGE_MAPPING/2]==2)?0:1);
+		if(!pid){
+			char*middle=&map[(LARGE_MAPPING/2)/length][(LARGE_MAPPING/2)%length];
+			_exit(map[0][0]==1&&(*middle=2,*middle==2)?0:1);
+		}
 		forking+=now_ms()-before;
 		before=now_ms();
 		if(waitpid(pid,&status,0)!=pid||!WIFEXITED(status)||WEXITSTATUS(status))return 3;
@@ -229,7 +238,7 @@ int ktest_fork_large_mapping(void){
 		}
 		printf("  %zu mappings\n",maps);
 	}
-	if(map[LARGE_MAPPING/2]!=1)return 4;
+	if(map[(LARGE_MAPPING/2)/length][(LARGE_MAPPING/2)%length]!=1)return 4;
 	return 0;
 }
 

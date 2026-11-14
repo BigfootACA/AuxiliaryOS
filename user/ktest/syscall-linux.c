@@ -210,17 +210,6 @@ struct user_rlimit64{
 	uint64_t max;
 };
 
-struct wait_siginfo{
-	int32_t si_signo;
-	int32_t si_errno;
-	int32_t si_code;
-	int32_t pad0;
-	int32_t si_pid;
-	uint32_t si_uid;
-	int32_t si_status;
-	uint8_t rest[100];
-};
-
 struct clone_args{
 	uint64_t flags;
 	uint64_t pidfd;
@@ -238,8 +227,8 @@ struct clone_args{
 #define DIR_ "/tmp/ktest-syscall-linux"
 
 struct syscall_linux_dirent64{
-	unsigned long d_ino;
-	long d_off;
+	uint64_t d_ino;
+	int64_t d_off;
 	unsigned short d_reclen;
 	unsigned char d_type;
 	char d_name[];
@@ -894,7 +883,7 @@ static void process_calls(void){
 	struct kernel_itimerval it={0};
 	struct cap_header ch={0x20080522,0};
 	struct cap_data caps[2];
-	struct wait_siginfo wi;
+	siginfo_t wi;
 	struct clone_args ca={0};
 	struct iovec li,ri;
 	struct select_fdset rf;

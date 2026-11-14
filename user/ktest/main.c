@@ -62,6 +62,7 @@
 #include<sched.h>
 #include<syscall.h>
 #include<sys/syscall.h>
+#include"time-abi.h"
 #include<pthread.h>
 #include"../ktools/ipcbus-common.h"
 #include"../toolbox/bugreport-file.h"
@@ -6256,8 +6257,8 @@ static void test_fcntl(void){
  * test has to walk them the way a real readdir would.
  */
 struct dirent64{
-	unsigned long d_ino;
-	long d_off;
+	uint64_t d_ino;
+	int64_t d_off;
 	unsigned short d_reclen;
 	unsigned char d_type;
 	char d_name[];
@@ -6345,7 +6346,7 @@ static void test_getdents(void){
 				if(!strcmp(d->d_name,pid_name)){
 					found_pid=true;
 					inode_ok=stat(pid_path,&pid_stat)==0&&
-						d->d_ino==(unsigned long)pid_stat.st_ino;
+						d->d_ino==pid_stat.st_ino;
 				}
 				off+=d->d_reclen;
 			}
@@ -7296,7 +7297,7 @@ static void test_tombstone(void){
 // a signal cuts a sleep short, which is the whole point of EINTR
 static void test_signal_eintr(void){
 	struct k_sigaction act;
-	struct{ long sec,nsec; }req={2,0},rem={0,0};
+	struct{ int64_t sec,nsec; }req={2,0},rem={0,0};
 	intn_t pid=syscall(SYS_GETPID),r;
 	memset(&act,0,sizeof(act));
 	act.handler=(unsigned long)handler_plain;
@@ -7312,8 +7313,8 @@ static void test_signal_eintr(void){
 	 * task cannot signal itself while it is asleep.
 	 */
 	if(syscall(SYS_CLONE,0,0,0,0,0)==0){
-		struct{ long sec,nsec; }nap={0,30000000L};
-		syscall(SYS_NANOSLEEP,(uintn_t)&nap,0,0,0,0,0);
+		struct{ int64_t sec,nsec; }nap={0,30000000L};
+		ktest_nanosleep(&nap,NULL);
 		syscall(SYS_KILL,(uintn_t)pid,SIGUSR1,0,0,0,0);
 		syscall(SYS_EXIT,0);
 	}
@@ -7342,8 +7343,8 @@ static void test_signal_preempted(void){
 	sigaction_raw(SIGTERM,&act,NULL);
 	pid=syscall(SYS_GETPID);
 	if(syscall(SYS_CLONE,0,0,0,0,0)==0){
-		struct{ long sec,nsec; }nap={0,30000000L};
-		syscall(SYS_NANOSLEEP,(uintn_t)&nap,0,0,0,0,0);
+		struct{ int64_t sec,nsec; }nap={0,30000000L};
+		ktest_nanosleep(&nap,NULL);
 		syscall(SYS_KILL,(uintn_t)pid,SIGTERM,0,0,0,0);
 		syscall(SYS_EXIT,0);
 	}
@@ -7458,7 +7459,7 @@ static void test_pipe_blocking(void){
 		return;
 	}
 	if(syscall(SYS_CLONE,0,0,0,0,0)==0){
-		struct{ long sec,nsec; }nap={0,30000000L};
+		struct{ int64_t sec,nsec; }nap={0,30000000L};
 		// sleep first, so the parent is genuinely asleep in read when this lands
 		syscall(SYS_NANOSLEEP,(uintn_t)&nap,0,0,0,0,0);
 		syscall(SYS_WRITE,fds[1],(uintn_t)"woken",6);
@@ -7488,8 +7489,8 @@ static void test_pipe_eintr(void){
 	act.handler=(unsigned long)handler_plain;
 	sigaction_raw(SIGUSR1,&act,NULL);
 	if(syscall(SYS_CLONE,0,0,0,0,0)==0){
-		struct{ long sec,nsec; }nap={0,30000000L};
-		syscall(SYS_NANOSLEEP,(uintn_t)&nap,0,0,0,0,0);
+		struct{ int64_t sec,nsec; }nap={0,30000000L};
+		ktest_nanosleep(&nap,NULL);
 		syscall(SYS_KILL,(uintn_t)pid,SIGUSR1,0,0,0,0);
 		syscall(SYS_EXIT,0);
 	}
@@ -10290,7 +10291,11 @@ static void test_toolbox_extended(void){
 		"printf 'aa:bb\\n' | cut -sf2 -d:; printf 'xyz\\n' | cut -b1; "
 		"printf 'A\\nA\\nb\\n' | uniq -c; "
 		"printf 'x a\\nx a\\n' | uniq -cf1; "
+#if __SIZEOF_POINTER__==4
+		"printf 'a x\\nb y\\n' | uniq -f1 -s4294967295; "
+#else
 		"printf 'a x\\nb y\\n' | uniq -f1 -s18446744073709551615; "
+#endif
 		"printf 'A\\nA\\nb\\n' | uniq -du > /tmp/tbox2/uniq-none; "
 		"[ ! -s /tmp/tbox2/uniq-none ] || exit 55; "
 		"printf 'aaab12\\n' | tr -s 'a-z' 'A-Z'; "
@@ -10331,7 +10336,12 @@ static void test_toolbox_extended(void){
 		"printf 'Zg' | base64 -d >/dev/null 2>&1 || exit 71; "
 		"yes ok >/dev/full 2>/dev/null; [ $? -eq 1 ] || exit 72";
 	static const char expected[]=
-		ELF_NATIVE_MACHINE_NAME "\nZm9v\nYWJj\nZGVm\nAP8Q\nff\n"
+		#if defined(__arm__)
+		"armv7l"
+		#else
+		ELF_NATIVE_MACHINE_NAME
+		#endif
+		"\nZm9v\nYWJj\nZGVm\nAP8Q\nff\n"
 		"352441c2\n014a983e /tmp/tbox2/a\n"
 		"bar\n/bin/sh\none\ntwo\none\ntwo\n"
 		"/tmp/tbox2/a /tmp/tbox2/b differ: byte 2, line 1\n"
