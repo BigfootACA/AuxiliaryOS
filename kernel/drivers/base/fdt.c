@@ -16,6 +16,7 @@
 #include<string.h>
 #include<libfdt.h>
 #include<kernel/core/fdt.h>
+#include<kernel/core/of-tree.h>
 #include "path.h"
 
 static struct fdt_reserved_alloc{
@@ -128,7 +129,7 @@ int32_t fdt_get_address_cells(fdt fdt,int off){
 	do{
 		prop=fdt_getprop(fdt,parent,"#address-cells",&length);
 		if(prop)break;
-		parent=fdt_parent_offset(fdt,parent);
+		parent=of_parent_offset(fdt,parent);
 	}while(parent>=0);
 	if(prop&&length==4)ret=fdt32_to_cpu(*prop);
 	else if(length<0)ret=length;
@@ -143,7 +144,7 @@ int32_t fdt_get_size_cells(fdt fdt,int off){
 	do{
 		prop=fdt_getprop(fdt,parent,"#size-cells",&length);
 		if(prop)break;
-		parent=fdt_parent_offset(fdt,parent);
+		parent=of_parent_offset(fdt,parent);
 	}while(parent>=0);
 	if(prop&&length==4)ret=fdt32_to_cpu(*prop);
 	else if(length<0)ret=length;
@@ -198,7 +199,7 @@ bool fdt_get_reg_with_parent(fdt fdt,int off,int parent,int index,uint64_t*base,
 bool fdt_get_reg(fdt fdt,int off,int index,uint64_t*base,uint64_t*size){
 	int parent;
 	if(unlikely(!fdt||off<0||index<0))return false;
-	if((parent=fdt_parent_offset(fdt,off))<0)return false;
+	if((parent=of_parent_offset(fdt,off))<0)return false;
 	return fdt_get_reg_with_parent(fdt,off,parent,index,base,size);
 }
 
@@ -389,7 +390,7 @@ bool fdt_get_ranges(fdt fdt,int off,int index,uint64_t*base,uint64_t*target,uint
 	// load address cells and size cells
 	if(ac<=0)ac=fdt_get_address_cells(fdt,off);
 	if(sc<=0)sc=fdt_get_size_cells(fdt,off);
-	if((parent=fdt_parent_offset(fdt,off))>=0)
+	if((parent=of_parent_offset(fdt,off))>=0)
 		pc=fdt_get_address_cells(fdt,parent);
 
 	prop=fdt_getprop(fdt,off,"ranges",&len);
@@ -419,7 +420,7 @@ bool fdt_get_ranges(fdt fdt,int off,int index,uint64_t*base,uint64_t*target,uint
 bool fdt_get_memory(fdt fdt,int index,uint64_t*base,uint64_t*size){
 	int root,node;
 	if(unlikely(!fdt||index<0))return false;
-	root=fdt_path_offset(fdt,"/");
+	root=of_path_offset(fdt,"/");
 	if(unlikely(root<0))return false;
 	for(node=fdt_first_subnode(fdt,root);node>=0;node=fdt_next_subnode(fdt,node)){
 		const char*type;
@@ -467,7 +468,7 @@ bool fdt_get_initrd(fdt fdt,void**initrd,size_t*size){
 	int node;
 	uint64_t start=0,end=0;
 	if(unlikely(!fdt))return false;
-	node=fdt_path_offset(fdt,"/chosen");
+	node=of_path_offset(fdt,"/chosen");
 	if(unlikely(node<0))return false;
 	if(!fdt_get_initrd_addr(fdt,node,"linux,initrd-start",&start))return false;
 	if(!fdt_get_initrd_addr(fdt,node,"linux,initrd-end",&end))return false;
