@@ -84,7 +84,7 @@ static void uas_event_hook(void *arg, const char *event, usb_urb *urb)
 		state->disarm_seen = true;
 	else if (!strcmp(event, "usb_test_gate_done"))
 		state->gate_done_seen = true;
-	if (usb_test_gate_disarmed())
+	if (!usb_test_gate_disarmed())
 		state->gate_lock_taken = true;
 	__atomic_store_n(&state->seen, true, __ATOMIC_RELEASE);
 }
@@ -616,10 +616,10 @@ static int usb_uas_qemu_selftest(void)
 		      "hook unregister waits for its in-flight callback");
 		complete(&events.release);
 		(void)uas_watchdog_join(&hook_worker, &events.unregister_started,
-					&worker_result, 1000,
+					&worker_result, UAS_CLEANUP_TIMEOUT,
 					"hook unregister drain completes");
 		(void)uas_watchdog_join(&detach_worker, &detach.done,
-					&worker_result, 1000,
+					&worker_result, UAS_CLEANUP_TIMEOUT,
 					"detach worker completes");
 		worker = task_create_kernel_ex("uas-race-cancel", uas_cancel_worker,
 					      &race, TASK_PRIORITY_DEFAULT, false);
