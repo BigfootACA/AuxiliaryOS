@@ -40,6 +40,7 @@ create_disk(){
 	trap "$cleanup" EXIT
 	payload="$work/fixture.txt"
 	printf 'persistent ext filesystem fixture\n' >"$payload"
+	printf '%0300d' 0 >"$work/label"
 
 	truncate -s 52M "$disk"
 	printf '%s\n' \
@@ -65,6 +66,13 @@ create_disk(){
 		fi
 		mke2fs -q -F -t "$type" -O "$features" "$image"
 		debugfs -w -R "write $payload fixture.txt" "$image" >/dev/null 2>&1
+		if [ "$type" = ext4 ];then
+			debugfs -w -R 'ea_set fixture.txt security.auxlabel ext-label' "$image" >/dev/null 2>&1
+			debugfs -w -R "write $payload external.txt" "$image" >/dev/null 2>&1
+			debugfs -w -R "ea_set -f $work/label external.txt security.auxlabel" "$image" >/dev/null 2>&1
+			debugfs -R "ea_get -f $work/verify external.txt security.auxlabel" "$image" >/dev/null 2>&1
+			cmp "$work/label" "$work/verify"
+		fi
 		dd if="$image" of="$disk" bs=512 \
 			seek="${PARTITION_STARTS[$index]}" conv=notrunc status=none
 	done

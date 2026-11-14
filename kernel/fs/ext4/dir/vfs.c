@@ -271,7 +271,7 @@ static int ext_statfs_cb(filesystem*fs,struct statfs*st){
 	return 0;
 }
 
-#define EXT_DRIVER(_name) { \
+#define EXT_DRIVER(_name,_getxattr,_listxattr) { \
 	.name=_name, \
 	.sign=EXT_MAGIC, \
 	.requires_device=true, \
@@ -299,11 +299,13 @@ static int ext_statfs_cb(filesystem*fs,struct statfs*st){
 	.fs_set_metadata=ext_file_set_metadata, \
 	.fs_get_label=ext_get_label, \
 	.fs_set_label=ext_set_label, \
+	.fs_getxattr=_getxattr, \
+	.fs_listxattr=_listxattr, \
 }
 
-fs_driver ext4_driver=EXT_DRIVER("ext4");
-static fs_driver ext3_driver=EXT_DRIVER("ext3");
-static fs_driver ext2_driver=EXT_DRIVER("ext2");
+fs_driver ext4_driver=EXT_DRIVER("ext4",ext_file_getxattr,ext_file_listxattr);
+static fs_driver ext3_driver=EXT_DRIVER("ext3",NULL,NULL);
+static fs_driver ext2_driver=EXT_DRIVER("ext2",NULL,NULL);
 REGISTER_FILESYSTEM_DRIVER(ext4_driver);
 REGISTER_FILESYSTEM_DRIVER(ext3_driver);
 REGISTER_FILESYSTEM_DRIVER(ext2_driver);

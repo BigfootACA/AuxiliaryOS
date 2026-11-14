@@ -10,6 +10,8 @@
 #include <signal.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/xattr.h>
+#include <linux/posix_acl_xattr.h>
 #include <netinet/in.h>
 #include <ipcbus.h>
 #include <sys/wait.h>
@@ -90,6 +92,37 @@ static void receive_veto(const char *original,int type)
 	close(passed);close(pair[0]);close(pair[1]);
 }
 
+static void xattr_veto(const char *original)
+{
+	const char *path="/tmp/lsm-xattr-test";
+	char value[8];
+	unlink(path);
+	int fd=open(path,O_CREAT|O_EXCL|O_RDWR,0600);
+	ktest_check(fd>=0,"LSM xattr: create fixture");
+	if(fd<0)return;
+	ktest_check(fsetxattr(fd,"security.test","old",3,0)==0,"LSM xattr: initialize label");
+	prctl(PR_SET_NAME,"lsm-xattr-deny",0,0,0);
+	errno=0;
+	ktest_check(fsetxattr(fd,"security.test","new",3,0)==-1&&errno==EACCES,"LSM xattr: deny security label set");
+	errno=0;
+	ktest_check(fsetxattr(fd,XATTR_NAME_POSIX_ACL_ACCESS,"x",1,0)==-1&&errno==EACCES,"LSM xattr: deny ACL set");
+	errno=0;
+	ktest_check(fgetxattr(fd,"security.test",value,sizeof(value))==-1&&errno==EACCES,"LSM xattr: deny security label get");
+	errno=0;
+	ktest_check(fgetxattr(fd,XATTR_NAME_POSIX_ACL_ACCESS,value,sizeof(value))==-1&&errno==EACCES,"LSM xattr: deny ACL get");
+	errno=0;
+	ktest_check(flistxattr(fd,value,sizeof(value))==-1&&errno==EACCES,"LSM xattr: deny list");
+	errno=0;
+	ktest_check(fremovexattr(fd,"security.test")==-1&&errno==EACCES,"LSM xattr: deny security label removal");
+	errno=0;
+	ktest_check(fremovexattr(fd,XATTR_NAME_POSIX_ACL_ACCESS)==-1&&errno==EACCES,"LSM xattr: deny ACL removal");
+	prctl(PR_SET_NAME,original,0,0,0);
+	ktest_check(fgetxattr(fd,"security.test",value,sizeof(value))==3&&!memcmp(value,"old",3),"LSM xattr: denied mutations preserve label");
+	ktest_check(fremovexattr(fd,"security.test")==0,"LSM xattr: removal succeeds after veto");
+	close(fd);
+	unlink(path);
+}
+
 static void security_hooks(void)
 {
 	if (!denial_boot()) return;
@@ -108,6 +141,7 @@ static void security_hooks(void)
 	if(!call)ipcbus_result_release(bus,&reply);
 	ktest_check(prctl(PR_GET_NAME, original, 0, 0, 0) == 0,
 		"LSM: save caller name");
+	xattr_veto(original);
 	receive_veto(original,SOCK_STREAM);
 	receive_veto(original,SOCK_DGRAM);
 	receive_veto(original,SOCK_SEQPACKET);

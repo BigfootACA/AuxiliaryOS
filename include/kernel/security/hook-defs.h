@@ -75,6 +75,7 @@ SECURITY_HOOK(int, inode_getxattr, (struct file *file, const char *name), (file,
 SECURITY_HOOK(int, inode_listxattr, (struct file *file), (file))
 SECURITY_HOOK(int, inode_removexattr, (struct file *file, const char *name), (file, name))
 SECURITY_HOOK(void, inode_post_setxattr, (struct file *file, const char *name), (file, name))
+SECURITY_HOOK(void, inode_post_removexattr, (struct file *file, const char *name), (file, name))
 SECURITY_HOOK(int, inode_set_acl, (struct file *file, int type), (file, type))
 SECURITY_HOOK(int, inode_get_acl, (struct file *file, int type), (file, type))
 SECURITY_HOOK(int, sb_alloc, (struct filesystem *fs), (fs))

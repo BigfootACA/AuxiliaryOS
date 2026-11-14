@@ -1,6 +1,118 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"tmpfs-private.h"
+#include<sys/xattr.h>
+
+static tmpfs_xattr*tmpfs_find_xattr(tmpfs_node*n,const char*name){
+	for(tmpfs_xattr*attr=n->xattrs;attr;attr=attr->next)
+		if(!strcmp(attr->name,name))return attr;
+	return NULL;
+}
+
+int tmpfs_getxattr(file*fo,const char*name,void*value,size_t size,size_t*len){
+	tmpfs_super*sb=tmpfs_file_super(fo);
+	tmpfs_node*n=tmpfs_file_node(fo);
+	tmpfs_xattr*attr;
+	int r=0;
+	if(!sb||!n||!name||!len)return EINVAL;
+	spinlock_lock(&sb->lock);
+	attr=tmpfs_find_xattr(n,name);
+	if(!attr)r=ENODATA;
+	else if(value&&size<attr->size)r=ERANGE;
+	else{
+		*len=attr->size;
+		if(value&&attr->size)memcpy(value,attr->value,attr->size);
+	}
+	spinlock_unlock(&sb->lock);
+	return r;
+}
+
+int tmpfs_setxattr(file*fo,const char*name,const void*value,size_t size,int flags){
+	tmpfs_super*sb=tmpfs_file_super(fo);
+	tmpfs_node*n=tmpfs_file_node(fo);
+	tmpfs_xattr*attr,*fresh;
+	size_t name_size=strlen(name)+1,old_size=0;
+	int r=0;
+	if(!sb||!n)return EINVAL;
+	fresh=zalloc(sizeof(*fresh));
+	if(!fresh)return ENOMEM;
+	fresh->name=strdup(name);
+	if(fresh->name&&size)fresh->value=malloc(size);
+	if(!fresh->name||(size&&!fresh->value)){
+		free(fresh->name);
+		free(fresh);
+		return ENOMEM;
+	}
+	if(size)memcpy(fresh->value,value,size);
+	fresh->size=size;
+	spinlock_lock(&sb->lock);
+	attr=tmpfs_find_xattr(n,name);
+	if(attr)old_size=strlen(attr->name)+1+attr->size;
+	if(attr&&(flags&XATTR_CREATE))r=EEXIST;
+	else if(!attr&&(flags&XATTR_REPLACE))r=ENODATA;
+	else if(name_size+size>XATTR_SIZE_MAX-(n->xattr_bytes-old_size))r=ENOSPC;
+	else{
+		if(attr){
+			free(attr->value);
+			attr->value=fresh->value;
+			attr->size=size;
+			fresh->value=NULL;
+		}else{
+			fresh->next=n->xattrs;
+			n->xattrs=fresh;
+			fresh=NULL;
+		}
+		n->xattr_bytes=n->xattr_bytes-old_size+name_size+size;
+		tmpfs_node_touch(n,TMPFS_TIME_CHANGE);
+	}
+	spinlock_unlock(&sb->lock);
+	if(fresh){
+		free(fresh->value);
+		free(fresh->name);
+		free(fresh);
+	}
+	return r;
+}
+
+int tmpfs_listxattr(file*fo,char*list,size_t size,size_t*len){
+	tmpfs_super*sb=tmpfs_file_super(fo);
+	tmpfs_node*n=tmpfs_file_node(fo);
+	size_t total=0;
+	int r=0;
+	if(!sb||!n||!len)return EINVAL;
+	spinlock_lock(&sb->lock);
+	for(tmpfs_xattr*attr=n->xattrs;attr;attr=attr->next){
+		size_t count=strlen(attr->name)+1;
+		if(list&&count>size-total){r=ERANGE;break;}
+		if(list)memcpy(list+total,attr->name,count);
+		total+=count;
+	}
+	*len=total;
+	spinlock_unlock(&sb->lock);
+	return r;
+}
+
+int tmpfs_removexattr(file*fo,const char*name){
+	tmpfs_super*sb=tmpfs_file_super(fo);
+	tmpfs_node*n=tmpfs_file_node(fo);
+	tmpfs_xattr**link,*attr;
+	if(!sb||!n)return EINVAL;
+	spinlock_lock(&sb->lock);
+	for(link=&n->xattrs;*link&&strcmp((*link)->name,name);link=&(*link)->next);
+	attr=*link;
+	if(!attr){
+		spinlock_unlock(&sb->lock);
+		return ENODATA;
+	}
+	*link=attr->next;
+	n->xattr_bytes-=strlen(attr->name)+1+attr->size;
+	tmpfs_node_touch(n,TMPFS_TIME_CHANGE);
+	spinlock_unlock(&sb->lock);
+	free(attr->value);
+	free(attr->name);
+	free(attr);
+	return 0;
+}
 
 int tmpfs_get_metadata(file*fo,file_metadata*metadata){
 	tmpfs_super*sb=tmpfs_file_super(fo);

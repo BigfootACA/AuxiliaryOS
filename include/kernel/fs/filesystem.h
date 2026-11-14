@@ -378,6 +378,12 @@ struct fs_driver{
 	// a folder's default access list, referenced, NULL for none; NULL to remove
 	int(*fs_get_default_acl)(file*fo,struct perm_acl**acl);
 	int(*fs_set_default_acl)(file*fo,struct perm_acl*acl);
+	int (*fs_getxattr)(file *fo, const char *name, void *value, size_t size,
+			   size_t *len);
+	int (*fs_setxattr)(file *fo, const char *name, const void *value,
+			   size_t size, int flags);
+	int (*fs_listxattr)(file *fo, char *list, size_t size, size_t *len);
+	int (*fs_removexattr)(file *fo, const char *name);
 };
 #define HAVE_fs_driver
 

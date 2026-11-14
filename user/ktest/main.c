@@ -33,6 +33,7 @@
 #include<sys/mman.h>
 #include<sys/prctl.h>
 #include<sys/capability.h>
+#include <sys/xattr.h>
 #include<sys/shm.h>
 #include<termios.h>
 #include<pty.h>
@@ -6072,7 +6073,7 @@ static void test_ext_filesystems(void){
 	struct stat device,st;
 	struct statfs fsinfo;
 	char source[32],target[64],work[96],from[128],to[128],link[96];
-	char buffer[64];
+	char buffer[320];
 	int before_passed=passed,before_failed=failed;
 	int fd;
 
@@ -6133,6 +6134,37 @@ static void test_ext_filesystems(void){
 			close(fd);
 		}
 		if(fd>=0)close(fd);
+		if (index != 2) {
+			check(getxattr(from, "security.auxlabel", buffer,
+				       sizeof(buffer)) < 0 &&
+				      errno == EOPNOTSUPP,
+			      "unsupported ext variants reject security xattr reads");
+			goto security_xattr_done;
+		}
+		memset(buffer, 0, sizeof(buffer));
+		check(getxattr(from, "security.auxlabel", buffer,
+			       sizeof(buffer)) == 9 &&
+			      !memcmp(buffer, "ext-label", 9),
+		      "read a host-created ext security xattr");
+		snprintf(from, sizeof(from), "%s/external.txt", target);
+		check(getxattr(from, "security.auxlabel", NULL, 0) == 300,
+		      "read the length of an external ext security xattr");
+		memset(buffer, 0, sizeof(buffer));
+		check(getxattr(from, "security.auxlabel", buffer,
+			       sizeof(buffer)) == 300 &&
+			      strspn(buffer, "0") == 300,
+		      "read the external ext security xattr value");
+		check(listxattr(from, buffer, sizeof(buffer)) ==
+				      (ssize_t)sizeof("security.auxlabel") &&
+			      !strcmp(buffer, "security.auxlabel"),
+		      "list an external ext security xattr");
+		check(getxattr(from, "security.missing", NULL, 0) < 0 &&
+			      errno == ENODATA,
+		      "an absent external ext security xattr is not an empty value");
+		check(setxattr(from, "security.auxlabel", "x", 1, 0) < 0 &&
+			      errno == EOPNOTSUPP,
+		      "ext security xattr writes are not supported");
+security_xattr_done:
 
 		check(symlink("fixture.txt",link)==0,"create an ext symbolic link");
 		memset(buffer,0,sizeof(buffer));

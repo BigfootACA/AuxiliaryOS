@@ -507,6 +507,10 @@ static fs_driver tmpfs_driver={
 	.fs_set_perm=tmpfs_set_perm,
 	.fs_get_default_acl=tmpfs_get_default_acl,
 	.fs_set_default_acl=tmpfs_set_default_acl,
+	.fs_getxattr=tmpfs_getxattr,
+	.fs_setxattr=tmpfs_setxattr,
+	.fs_listxattr=tmpfs_listxattr,
+	.fs_removexattr=tmpfs_removexattr,
 };
 
 static fs_driver devtmpfs_driver={

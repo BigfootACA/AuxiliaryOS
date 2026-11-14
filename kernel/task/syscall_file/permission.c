@@ -21,6 +21,7 @@
 #include<kernel/task/fd.h>
 #include<kernel/task/perm.h>
 #include<kernel/ns/capable.h>
+#include<kernel/fs/perm.h>
 #include"syscall-file-private.h"
 
 /*
@@ -165,14 +166,51 @@ static intn_t sys_umask(uintn_t mask,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4
 // ------------------------------------------------------------- xattrs
 
 // which list a name is, 0 for a name there is nothing under
-static int acl_type(mm_struct*mm,uintn_t uname,int*type,char *name){
+static int xattr_name(mm_struct*mm,uintn_t uname,char*name,int*type){
 	int r;
 	if(!uname)return EFAULT;
-	if((r=mm_copy_str_from_user(mm,name,uname,XATTR_NAME_MAX+1)))return r==ENAMETOOLONG?ERANGE:r;
+	r=mm_copy_str_from_user(mm,name,uname,XATTR_NAME_MAX+1);
+	if(r)return r==ENAMETOOLONG?ERANGE:r;
 	if(!name[0])return ERANGE;
 	*type=!strcmp(name,XATTR_NAME_POSIX_ACL_ACCESS)?ACL_TYPE_ACCESS:
 		!strcmp(name,XATTR_NAME_POSIX_ACL_DEFAULT)?ACL_TYPE_DEFAULT:0;
 	return 0;
+}
+
+static bool security_name(const char*name){
+	return !strncmp(name,"security.",9)&&name[9];
+}
+
+static fs_driver*xattr_driver(file*fo){
+	return fo&&fo->fs?fo->fs->drv:NULL;
+}
+
+static int security_write(file*fo,const char*name){
+	file_perm perm;
+	task*t;
+	int r;
+	if(!security_name(name))return EOPNOTSUPP;
+	if(!strcmp(name,"security.capability")){
+		if(!ns_capable(NULL,NS_CAP_SETFCAP))return EPERM;
+		if((r=file_get_perm(fo,&perm)))return r;
+		t=task_current();
+		r=t&&(t->euid==perm.uid||ns_capable(NULL,NS_CAP_FOWNER))?0:EPERM;
+		file_perm_fini(&perm);
+		if(r)return r;
+	}else if(!ns_capable(NULL,NS_CAP_SYS_ADMIN))return EPERM;
+	if(fo->url_view||(fo->fs&&fo->fs->mount_flags&MS_RDONLY))return EROFS;
+	return 0;
+}
+
+static int acl_write(file*fo){
+	file_perm perm;
+	perm_cred cred;
+	int r=file_get_perm(fo,&perm);
+	if(r)return r;
+	perm_cred_current(&cred);
+	r=perm_is_owner(&cred,perm.uid)?0:EPERM;
+	file_perm_fini(&perm);
+	return r;
 }
 
 static bool has_acl(file*fo,int type){
@@ -183,19 +221,22 @@ static bool has_acl(file*fo,int type){
 static intn_t set_xattr(file*fo,uintn_t uname,uintn_t value,uintn_t size,uintn_t flags){
 	mm_struct*mm=syscall_file_mm();
 	void*buf=NULL;
-	int r,type;
 	char name[XATTR_NAME_MAX+1];
+	fs_driver*drv=xattr_driver(fo);
+	int r,type;
 	if(!mm)return -EFAULT;
 	if(flags&~(uintn_t)(XATTR_CREATE|XATTR_REPLACE))return -EINVAL;
-	if((r=acl_type(mm,uname,&type,name)))return -r;
-	if(!type)return -EOPNOTSUPP;
+	r=xattr_name(mm,uname,name,&type);
+	if(r)return -r;
+	if((r=type?acl_write(fo):security_write(fo,name)))return -r;
 	if(size>XATTR_SIZE_MAX)return -E2BIG;
 	if(size&&!(buf=malloc(size)))return -ENOMEM;
 	if(size&&mm_copy_from_user(mm,buf,value,size))r=EFAULT;
-	else if((flags&XATTR_CREATE)&&has_acl(fo,type))r=EEXIST;
-	else if((flags&XATTR_REPLACE)&&!has_acl(fo,type))r=ENODATA;
 	else if(!(r=security_inode_setxattr(fo,name,buf,size,flags))){
-		r=file_set_acl(fo,type,buf,size);
+		if(!type)r=drv&&drv->fs_setxattr?drv->fs_setxattr(fo,name,buf,size,(int)flags):EOPNOTSUPP;
+		else if((flags&XATTR_CREATE)&&has_acl(fo,type))r=EEXIST;
+		else if((flags&XATTR_REPLACE)&&!has_acl(fo,type))r=ENODATA;
+		else r=file_set_acl(fo,type,buf,size);
 		if(!r)security_inode_post_setxattr(fo,name);
 	}
 	free(buf);
@@ -206,14 +247,16 @@ static intn_t get_xattr(file*fo,uintn_t uname,uintn_t value,uintn_t size){
 	mm_struct*mm=syscall_file_mm();
 	size_t len=0,cap=MIN((size_t)size,(size_t)XATTR_SIZE_MAX);
 	void*buf=NULL;
-	int r,type;
 	char name[XATTR_NAME_MAX+1];
+	fs_driver*drv=xattr_driver(fo);
+	int r,type;
 	if(!mm)return -EFAULT;
-	if((r=acl_type(mm,uname,&type,name)))return -r;
+	if((r=xattr_name(mm,uname,name,&type)))return -r;
 	if((r=security_inode_getxattr(fo,name)))return -r;
-	if(!type)return -ENODATA;
+	if(!type&&(!security_name(name)||!drv||!drv->fs_getxattr))return -EOPNOTSUPP;
 	if(cap&&!(buf=malloc(cap)))return -ENOMEM;
-	if(!(r=file_get_acl(fo,type,buf,cap,&len))&&cap&&mm_copy_to_user(mm,value,buf,len))r=EFAULT;
+	r=type?file_get_acl(fo,type,buf,cap,&len):drv->fs_getxattr(fo,name,buf,cap,&len);
+	if(!r&&cap&&mm_copy_to_user(mm,value,buf,len))r=EFAULT;
 	free(buf);
 	return r?-r:(intn_t)len;
 }
@@ -222,31 +265,41 @@ static intn_t list_xattr(file*fo,uintn_t list,uintn_t size){
 	static const char*const names[]={XATTR_NAME_POSIX_ACL_ACCESS,XATTR_NAME_POSIX_ACL_DEFAULT};
 	static const int types[]={ACL_TYPE_ACCESS,ACL_TYPE_DEFAULT};
 	mm_struct*mm=syscall_file_mm();
-	char buf[sizeof(XATTR_NAME_POSIX_ACL_ACCESS)+sizeof(XATTR_NAME_POSIX_ACL_DEFAULT)];
-	size_t len=0;
+	char*buf;
+	fs_driver*drv=xattr_driver(fo);
+	size_t len=0,extra=0;
+	int r=0;
 	if(!mm)return -EFAULT;
-	int error=security_inode_listxattr(fo);
-	if(error)return -error;
+	if((r=security_inode_listxattr(fo)))return -r;
+	buf=malloc(XATTR_SIZE_MAX);
+	if(!buf)return -ENOMEM;
 	for(size_t i=0;i<ARRAY_SIZE(names);i++)if(has_acl(fo,types[i])){
 		size_t one=strlen(names[i])+1;
 		memcpy(buf+len,names[i],one);
 		len+=one;
 	}
-	if(!size)return (intn_t)len;
-	if(len>size)return -ERANGE;
-	return len&&mm_copy_to_user(mm,list,buf,len)?-EFAULT:(intn_t)len;
+	if(drv&&drv->fs_listxattr)r=drv->fs_listxattr(fo,buf+len,XATTR_SIZE_MAX-len,&extra);
+	len+=extra;
+	if(!r&&size&&len>size)r=ERANGE;
+	if(!r&&size&&len&&mm_copy_to_user(mm,list,buf,len))r=EFAULT;
+	free(buf);
+	return r?-r:(intn_t)len;
 }
 
 static intn_t remove_xattr(file*fo,uintn_t uname){
 	mm_struct*mm=syscall_file_mm();
-	int r,type;
 	char name[XATTR_NAME_MAX+1];
+	fs_driver*drv=xattr_driver(fo);
+	int r,type;
 	if(!mm)return -EFAULT;
-	if((r=acl_type(mm,uname,&type,name)))return -r;
+	if((r=xattr_name(mm,uname,name,&type)))return -r;
+	if((r=type?acl_write(fo):security_write(fo,name)))return -r;
 	if((r=security_inode_removexattr(fo,name)))return -r;
-	if(!type)return -EOPNOTSUPP;
-	if(!has_acl(fo,type))return -ENODATA;
-	return -file_set_acl(fo,type,NULL,0);
+	if(!type)r=drv&&drv->fs_removexattr?drv->fs_removexattr(fo,name):EOPNOTSUPP;
+	else if(!has_acl(fo,type))r=ENODATA;
+	else r=file_set_acl(fo,type,NULL,0);
+	if(!r)security_inode_post_removexattr(fo,name);
+	return -r;
 }
 
 // one of the path calls, its link followed unless nofollow

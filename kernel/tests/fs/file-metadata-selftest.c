@@ -424,6 +424,35 @@ out:
 	return r;
 }
 
+static void ext_xattr_suite(file*fo){
+	ext_super*sb=ext_file_super(fo);
+	ext_node*node=ext_file_node(fo);
+	uint8_t raw[256],saved[256];
+	uint64_t offset;
+	char value[8];
+	size_t length=0;
+	if(!check(!ext_inode_location(sb,node->ino,&offset,NULL,NULL)&&
+		!ext_raw_read(sb,offset,saved,sizeof(saved)),"read ext xattr test inode"))return;
+	memcpy(raw,saved,sizeof(raw));
+	ext_put_le32(raw+160,EXT_XATTR_MAGIC);
+	memzero(raw+164,92);
+	raw[164]=8,raw[165]=6;
+	ext_put_le16(raw+166,88);
+	ext_put_le32(raw+172,4);
+	memcpy(raw+180,"auxlabel",8);
+	memcpy(raw+252,"test",4);
+	if(!check(!ext_raw_write(sb,offset,raw,sizeof(raw)),"write ext xattr test inode"))return;
+	check(!ext_file_getxattr(fo,"security.auxlabel",value,sizeof(value),&length)&&
+		length==4&&!memcmp(value,"test",4),"read an inode security xattr");
+	raw[188]=3,raw[189]=6;
+	ext_put_le32(raw+196,1);
+	memcpy(raw+204,"bad",3);
+	check(!ext_raw_write(sb,offset,raw,sizeof(raw))&&
+		ext_file_getxattr(fo,"security.auxlabel",value,sizeof(value),&length)==EIO,
+		"reject an overlapping value in a later ext xattr");
+	check(!ext_raw_write(sb,offset,saved,sizeof(saved)),"restore ext xattr test inode");
+}
+
 static __attribute__((noinline)) int ext_suite(unsigned inode_size,unsigned fail_after){
 	fat_test_disk*disk=fixture_alloc(sizeof(*disk),&fail_after);
 	fat_test_mount*mount=fixture_alloc(sizeof(*mount),&fail_after);
@@ -443,6 +472,7 @@ static __attribute__((noinline)) int ext_suite(unsigned inode_size,unsigned fail
 	if(!check(ext_image(disk,inode_size)==0,"initialize ext metadata fixture with real inode layout"))goto out;
 	if(!check(mount_open(&ext4_driver,&disk->disk,mount)==0,"mount isolated ext metadata image"))goto out;
 	if(!check(file_create(mount->root,&fo,"metadata",FILE_RW,0666)==0,"create ext metadata inode"))goto out;
+	if(extended)ext_xattr_suite(fo);
 	check(file_pwrite(fo,7*1024+13,"x",1)==0,"create sparse ext metadata fixture");
 	check(
 		file_get_metadata(fo,actual)==0&&actual->allocated_size==1024&&actual->fields&FILE_METADATA_ALLOCATION,

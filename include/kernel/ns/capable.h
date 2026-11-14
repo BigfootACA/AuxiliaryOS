@@ -29,6 +29,7 @@ struct task;
 #define NS_CAP_SYS_NICE  23U
 #define NS_CAP_SYS_BOOT  22U
 #define NS_CAP_SYS_TIME  25U
+#define NS_CAP_SETFCAP   31U
 #define NS_CAP_SYSLOG    34U
 #define NS_CAP_LAST      40U
 /* Every capability this kernel models. */

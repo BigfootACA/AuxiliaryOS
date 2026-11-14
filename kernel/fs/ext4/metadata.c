@@ -2,6 +2,127 @@
 
 #include"ext4.h"
 #include<kernel/time/timer.h>
+#include<sys/xattr.h>
+
+static int ext_scan_xattrs(const uint8_t*raw,size_t size,size_t first,
+		size_t base,const char*name,void*value,size_t capacity,size_t*used){
+	size_t pos=first,end,nlen,entry_size,offset,value_size;
+	const uint8_t*entry;
+	int result=ENODATA;
+	while(true){
+		if(pos>size||size-pos<4)return EIO;
+		if(!ext_get_le32(raw+pos))break;
+		if(size-pos<16)return EIO;
+		entry=raw+pos;
+		nlen=entry[0];
+		entry_size=(16+nlen+3)&~(size_t)3;
+		if(entry_size>size-pos||memchr(entry+16,0,nlen))return EIO;
+		pos+=entry_size;
+	}
+	end=pos+4;
+	for(pos=first;pos+4<end;pos+=entry_size){
+		entry=raw+pos;
+		nlen=entry[0];
+		entry_size=(16+nlen+3)&~(size_t)3;
+		value_size=ext_get_le32(entry+8);
+		offset=ext_get_le16(entry+2);
+		if(value_size>XATTR_SIZE_MAX)return EIO;
+		if(!ext_get_le32(entry+4)&&value_size){
+			if(offset>size-base||base+offset<end||
+				value_size>size-base-offset||
+				((value_size+3)&~(size_t)3)>size-base-offset)
+				return EIO;
+		}
+	}
+	for(pos=first;pos+4<end;pos+=entry_size){
+		entry=raw+pos;
+		nlen=entry[0];
+		entry_size=(16+nlen+3)&~(size_t)3;
+		value_size=ext_get_le32(entry+8);
+		offset=ext_get_le16(entry+2);
+		if(entry[1]!=6||!nlen)continue;
+		if(name){
+			if(strlen(name)!=nlen||memcmp(entry+16,name,nlen))continue;
+			if(ext_get_le32(entry+4))return EOPNOTSUPP;
+			if(value&&capacity<value_size)return ERANGE;
+			if(value&&value_size)memcpy(value,raw+base+offset,value_size);
+			*used=value_size;
+			return 0;
+		}
+		if(*used>XATTR_SIZE_MAX-(9+nlen+1))return E2BIG;
+		if(value){
+			if(*used>capacity||9+nlen+1>capacity-*used)return ERANGE;
+			memcpy((char*)value+*used,"security.",9);
+			memcpy((char*)value+*used+9,entry+16,nlen);
+			((char*)value)[*used+9+nlen]=0;
+		}
+		*used+=9+nlen+1;
+		result=0;
+	}
+	return result;
+}
+
+static int ext_security_xattr(file*fo,const char*name,void*value,size_t size,
+		size_t*len){
+	ext_node*node=ext_file_node(fo);
+	ext_super*sb=ext_file_super(fo);
+	uint8_t*raw=NULL;
+	uint64_t offset;
+	size_t first;
+	int r=ENODATA,one;
+	if(!node||!sb||!len)return EINVAL;
+	*len=0;
+	mutex_lock(&sb->lock);
+	raw=malloc(sb->inode_size);
+	if(!raw){r=ENOMEM;goto out;}
+	r=ext_inode_location(sb,node->ino,&offset,NULL,NULL);
+	if(!r)r=ext_raw_read(sb,offset,raw,sb->inode_size);
+	if(r)goto out;
+	r=ENODATA;
+	if(sb->inode_size>132){
+		first=128+ext_get_le16(raw+128);
+		if(first>sb->inode_size||first%4){r=EIO;goto out;}
+		if(sb->inode_size-first>=4&&
+			ext_get_le32(raw+first)==EXT_XATTR_MAGIC){
+			if(sb->inode_size-first<8){r=EIO;goto out;}
+			r=ext_scan_xattrs(raw,sb->inode_size,first+4,first+4,
+				name,value,size,len);
+			if(r!=ENODATA&&name)goto out;
+			if(r!=ENODATA&&r)goto out;
+		}
+	}
+	if(node->file_acl){
+		free(raw);
+		raw=NULL;
+		if(node->file_acl<sb->first_data_block||
+			node->file_acl>=sb->blocks_count){r=EIO;goto out;}
+		raw=malloc(sb->block_size);
+		if(!raw){r=ENOMEM;goto out;}
+		r=ext_block_read(sb,node->file_acl,raw);
+		if(r)goto out;
+		if(ext_get_le32(raw)!=EXT_XATTR_MAGIC||
+			!ext_get_le32(raw+4)||ext_get_le32(raw+8)!=1){
+			r=EIO;
+			goto out;
+		}
+		one=ext_scan_xattrs(raw,sb->block_size,32,0,name,value,size,len);
+		r=one;
+	}
+	if(!name&&r==ENODATA)r=0;
+out:
+	free(raw);
+	mutex_unlock(&sb->lock);
+	return r;
+}
+
+int ext_file_getxattr(file*fo,const char*name,void*value,size_t size,size_t*len){
+	if(strncmp(name,"security.",9)||!name[9])return EOPNOTSUPP;
+	return ext_security_xattr(fo,name+9,value,size,len);
+}
+
+int ext_file_listxattr(file*fo,char*list,size_t size,size_t*len){
+	return ext_security_xattr(fo,NULL,list,size,len);
+}
 
 typedef enum ext_timestamp_offset{
 	EXT_INODE_ATIME=8,

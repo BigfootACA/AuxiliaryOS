@@ -87,6 +87,30 @@ static int deny_create(struct file *parent,const char *name,unsigned mode)
 	return selected(task_current())?EACCES:0;
 }
 
+static bool xattr_denied(void)
+{
+	struct task *task=task_current();
+	return task&&task->name&&!strcmp(task->name,"lsm-xattr-deny");
+}
+
+static int deny_setxattr(struct file *file,const char *name,const void *value,size_t size,unsigned flags)
+{
+	(void)file;(void)name;(void)value;(void)size;(void)flags;
+	return xattr_denied()?EACCES:0;
+}
+
+static int deny_getxattr(struct file *file,const char *name)
+{
+	(void)file;(void)name;
+	return xattr_denied()?EACCES:0;
+}
+
+static int deny_listxattr(struct file *file)
+{
+	(void)file;
+	return xattr_denied()?EACCES:0;
+}
+
 static int deny_init_security(struct file *file,struct file *parent)
 {
 	(void)parent;
@@ -222,6 +246,8 @@ static const struct security_operations test_ops = {
 	.id = 0xffff0001, .enabled = enabled, .capable = deny_capable,
 	.task_kill = deny_kill, .task_setnice = deny_nice, .cred_prepare = deny_cred,
 	.inode_create=deny_create,
+	.inode_setxattr=deny_setxattr,.inode_getxattr=deny_getxattr,
+	.inode_listxattr=deny_listxattr,.inode_removexattr=deny_getxattr,
 	.inode_init_security=deny_init_security,
 	.socket_bind=deny_bind,
 	.ipcbus_method_call=deny_method,

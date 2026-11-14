@@ -92,6 +92,13 @@ static void node_free(tmpfs_node*n){
 	perm_acl_put(n->dflt);
 	security_inode_free(n->security);
 	security_blob_free(n->security);
+	while (n->xattrs) {
+		tmpfs_xattr *attr = n->xattrs;
+		n->xattrs = attr->next;
+		free(attr->name);
+		free(attr->value);
+		free(attr);
+	}
 	free(n);
 }
 

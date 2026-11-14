@@ -1,10 +1,7 @@
 /*
  * SPDX-License-Identifier: LGPL-3.0-or-later
  *
- * Extended attributes, as Linux has them. The only ones there are a
- * file's access control lists, system.posix_acl_access and, on a folder,
- * system.posix_acl_default, see <linux/posix_acl_xattr.h>; asking for any
- * other name fails with ENOTSUP, or ENODATA when reading it.
+ * Extended attributes, as Linux has them.
  */
 
 #ifndef _SYS_XATTR_H

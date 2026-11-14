@@ -23,6 +23,7 @@
 #include<sys/stat.h>
 #include<sys/wait.h>
 #include<sys/xattr.h>
+#include <sys/capability.h>
 #include<linux/posix_acl_xattr.h>
 
 extern void ktest_check(bool ok,const char*what);
@@ -91,6 +92,75 @@ static bool opens(const char*path,int flags){
 
 static bool refused(int r,int error){
 	return r<0&&errno==error;
+}
+
+static int unprivileged_security_xattr(void)
+{
+	char value[5];
+	if (getxattr(DIR_ "/secret", "security.auxlabel", value,
+		     sizeof(value)) != 5 ||
+	    memcmp(value, "label", 5))
+		return 3;
+	if (!refused(setxattr(DIR_ "/secret", "security.auxlabel", "bad", 3, 0),
+		     EPERM))
+		return 1;
+	if (!refused(removexattr(DIR_ "/secret", "security.auxlabel"), EPERM))
+		return 2;
+	return 0;
+}
+
+static int stranger_reads_security_xattr(void)
+{
+	char value[5];
+	return getxattr(DIR_ "/secret", "security.auxlabel", value,
+			sizeof(value)) != 5 ||
+	       memcmp(value, "label", 5);
+}
+
+static int root_without_admin(void)
+{
+	struct __user_cap_header_struct header = { 0x20080522, 0 };
+	struct __user_cap_data_struct caps[2] = { { 0 } };
+	if (capset(&header, caps))
+		return 1;
+	if (!refused(setxattr(DIR_ "/secret", "security.auxlabel", "x", 1, 0),
+		     EPERM))
+		return 2;
+	if (!refused(removexattr(DIR_ "/secret", "security.auxlabel"), EPERM))
+		return 3;
+	return 0;
+}
+
+static bool security_xattr_limit(void)
+{
+	const char *name = "security.large";
+	size_t length = XATTR_SIZE_MAX - strlen(name) - 1;
+	char *value = malloc(length);
+	bool ok;
+	if (!value)
+		return false;
+	memset(value, 'x', length);
+	ok = setxattr(DIR_ "/narrow", name, value, length, 0) == 0 &&
+	     getxattr(DIR_ "/narrow", name, NULL, 0) == (ssize_t)length &&
+	     refused(setxattr(DIR_ "/narrow", "security.other", "x", 1, 0),
+		     ENOSPC) &&
+	     removexattr(DIR_ "/narrow", name) == 0;
+	free(value);
+	return ok;
+}
+
+static bool invalid_security_xattrs(void)
+{
+	char name[XATTR_NAME_MAX + 2];
+	memset(name, 'x', sizeof(name));
+	memcpy(name, "security.", 9);
+	name[sizeof(name) - 1] = 0;
+	return refused(setxattr(DIR_ "/secret", name, "x", 1, 0), ERANGE) &&
+	       refused(setxattr(DIR_ "/secret", "security.", "x", 1, 0),
+		       EOPNOTSUPP) &&
+	       refused(setxattr(DIR_ "/secret", "security.auxlabel", NULL, 1,
+				0),
+		       EFAULT);
 }
 
 // someone else: may not read, make, change or remove what is not theirs
@@ -397,6 +467,62 @@ void test_fsperm(void){
 	umask(022);
 	check(chmod(DIR_ "/secret",0600)==0&&mode_of(DIR_ "/secret")==0600,"root changes a mode");
 	check(chown(DIR_ "/secret",OWNER,OWNER)==0&&owned(DIR_ "/secret",OWNER,OWNER),"root gives a file away");
+	check(setxattr(DIR_ "/secret", "security.auxlabel", "label", 5, 0) == 0,
+	      "privileged caller sets a security label");
+	check(getxattr(DIR_ "/secret", "security.auxlabel", names,
+		       sizeof(names)) == 5 &&
+		      !memcmp(names, "label", 5),
+	      "security label reads back");
+	check_as(OWNER, unprivileged_security_xattr,
+		 "unprivileged owner cannot change a security label");
+	check_as(OTHER, stranger_reads_security_xattr,
+		 "security xattrs can be read without file data permission");
+	check(in_child(root_without_admin) == 0,
+	      "root without CAP_SYS_ADMIN cannot change a security label");
+	check(refused(setxattr(DIR_ "/secret", "security.auxlabel", "x", 1,
+			       XATTR_CREATE),
+		      EEXIST) &&
+		      refused(setxattr(DIR_ "/secret", "security.missing", "x",
+				       1, XATTR_REPLACE),
+			      ENODATA) &&
+		      refused(setxattr(DIR_ "/secret", "security.auxlabel", "x",
+				       1, XATTR_CREATE | XATTR_REPLACE),
+			      EEXIST) &&
+		      refused(setxattr(DIR_ "/secret", "security.missing", "x",
+				       1, XATTR_CREATE | XATTR_REPLACE),
+			      ENODATA),
+	      "security xattr create and replace flags are checked");
+	check(refused((int)getxattr(DIR_ "/secret", "security.auxlabel", names,
+				    1),
+		      ERANGE) &&
+		      getxattr(DIR_ "/secret", "security.auxlabel", NULL, 0) ==
+			      5,
+	      "security xattr size checks");
+	check(refused(setxattr(DIR_ "/secret", "security.auxlabel", "x",
+			       XATTR_SIZE_MAX + 1, 0),
+		      E2BIG),
+	      "oversized security xattrs are refused before copying");
+	check(security_xattr_limit(),
+	      "tmpfs enforces the per-inode xattr storage limit");
+	check(invalid_security_xattrs(),
+	      "security xattr names and value pointers are checked");
+	check(setxattr(DIR_ "/secret", "security.empty", NULL, 0, 0) == 0 &&
+		      getxattr(DIR_ "/secret", "security.empty", NULL, 0) ==
+			      0 &&
+		      removexattr(DIR_ "/secret", "security.empty") == 0,
+	      "empty security xattrs are distinct from absent ones");
+	check(setxattr(DIR_ "/secret", "security.auxlabel", "new", 3,
+		       XATTR_REPLACE) == 0 &&
+		      getxattr(DIR_ "/secret", "security.auxlabel", names,
+			       sizeof(names)) == 3 &&
+		      !memcmp(names, "new", 3),
+	      "security xattr replacement is visible");
+	len = listxattr(DIR_ "/secret", names, sizeof(names));
+	check(len > 0 && memmem(names, (size_t)len, "security.auxlabel",
+				sizeof("security.auxlabel")) != NULL,
+	      "security xattr appears in the list");
+	check(removexattr(DIR_ "/secret", "security.auxlabel") == 0,
+	      "privileged caller removes a security label");
 	check(mkdir(DIR_ "/private",0700)==0&&make_file(DIR_ "/private/inside",0644)==0,"a private folder");
 	check_as(OTHER,stranger,"others may not read, make, change, remove or search what is not theirs");
 	check_as(OWNER,owner,"its owner reads, writes and changes it, but cannot give it away");

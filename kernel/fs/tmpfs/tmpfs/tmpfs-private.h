@@ -32,6 +32,14 @@
 
 typedef struct tmpfs_node tmpfs_node;
 typedef struct tmpfs_super tmpfs_super;
+typedef struct tmpfs_xattr tmpfs_xattr;
+
+struct tmpfs_xattr{
+	tmpfs_xattr*next;
+	size_t size;
+	char*name;
+	void*value;
+};
 
 struct tmpfs_node{
 	void *security;
@@ -46,6 +54,8 @@ struct tmpfs_node{
 	gid_t gid;
 	perm_acl*acl;
 	perm_acl*dflt;
+	tmpfs_xattr*xattrs;
+	size_t xattr_bytes;
 	dev_t rdev;
 	uint64_t ino;
 	int refcnt;
@@ -111,6 +121,10 @@ extern int tmpfs_set_security(file *fo, void *blob);
 extern int tmpfs_set_perm(file*fo,unsigned what,const file_perm*perm);
 extern int tmpfs_get_default_acl(file*fo,perm_acl**acl);
 extern int tmpfs_set_default_acl(file*fo,perm_acl*acl);
+extern int tmpfs_getxattr(file*fo,const char*name,void*value,size_t size,size_t*len);
+extern int tmpfs_setxattr(file*fo,const char*name,const void*value,size_t size,int flags);
+extern int tmpfs_listxattr(file*fo,char*list,size_t size,size_t*len);
+extern int tmpfs_removexattr(file*fo,const char*name);
 extern int tmpfs_get_label(filesystem*fs,char*label,size_t capacity);
 extern int tmpfs_set_label(filesystem*fs,const char*label);
 
