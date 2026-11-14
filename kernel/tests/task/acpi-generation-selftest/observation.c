@@ -7,10 +7,12 @@
 #include<kernel/task/task.h>
 #include<kernel/task/handoff.h>
 #include<kernel/soc/cpu.h>
+#include<stdio.h>
 
 typedef struct observation_state{
 	unsigned descriptions;
 	unsigned removals;
+	unsigned uid;
 	bool looked_up;
 	bool removal_blocked;
 	bool guest;
@@ -40,10 +42,10 @@ static int fixture_describe(device*dev,const acpi_description_context*context,ac
 	task_msleep(1);
 	acpi_object_description object={
 		.kind=ACPI_OBJECT_UART,
-		.uid=999,
-		.name="TST0",
-		.uart={.type=ACPI_SERIAL_PL011,.width=ACPI_SERIAL_32BIT,.base=0x10100000,.size=0x1000,.gsi=33},
+		.uid=state->uid,
+		.uart={.type=ACPI_SERIAL_PL011,.width=ACPI_SERIAL_32BIT,.base=0x10100000+state->uid*0x1000,.size=0x1000,.gsi=33},
 	};
+	snprintf(object.name,sizeof(object.name),"TST%u",state->uid);
 	acpi_object_token token;
 	return acpi_description_add(builder,&object,&token);
 }
@@ -75,6 +77,7 @@ void acpi_observation_tests(void){
 	acpi_generation_check(dev!=NULL,"create a device with a separate ACPI description callback");
 	if(!dev)return;
 	strlcpy(dev->id,"acpi-observation-fixture",sizeof(dev->id));
+	((observation_state*)dev->data)->uid=0;
 	bool registered=device_register(drv_system,dev)==0;
 	acpi_generation_check(registered,"publish the description fixture through the real device registry");
 	if(!registered)goto free_device;
@@ -129,6 +132,50 @@ void acpi_observation_tests(void){
 		acpi_generation_check(acpi_description_count(builder)==1&&!acpi_description_seal(builder),"collect typed objects without a table database alias");
 		acpi_description_destroy(builder);
 	}else acpi_generation_check(false,"create a policy-filtered description transaction");
+	/* A second device shows the customer view against the physical view. */
+	device*other=device_create_by_driver(&fixture_driver);
+	acpi_generation_check(other!=NULL,"create a second device with its own description");
+	if(other){
+		strlcpy(other->id,"acpi-observation-fixture-b",sizeof(other->id));
+		((observation_state*)other->data)->uid=1;
+		bool registered=device_register(drv_system,other)==0;
+		acpi_generation_check(registered,"publish the second description fixture");
+		if(registered&&!driver_call_probe(other)){
+			acpi_description_context physical={
+				.view=ACPI_RESOURCE_VIEW_PHYSICAL,
+				.generation=3,
+				.major=6,
+				.minor=6,
+			};
+			acpi_description_builder*host=acpi_description_create(&physical);
+			if(host){
+				acpi_generation_check(!acpi_description_collect_drivers(host),"collect every device for the physical view");
+				acpi_generation_check(acpi_description_count(host)==2,"the physical view holds both described devices");
+				acpi_description_destroy(host);
+			}else acpi_generation_check(false,"create the physical view transaction");
+			acpi_description_context customer={
+				.view=ACPI_RESOURCE_VIEW_GUEST,
+				.generation=3,
+				.major=6,
+				.minor=6,
+				.device_allowed=allow_fixture,
+				.policy=dev,
+			};
+			acpi_description_builder*guest=acpi_description_create(&customer);
+			if(guest){
+				acpi_generation_check(!acpi_description_collect_drivers(guest),"collect the customer view with its own policy");
+				acpi_generation_check(acpi_description_count(guest)==1,"the customer view holds only the devices it owns");
+				acpi_object_token token=0;
+				acpi_generation_check(
+					!acpi_description_find(guest,ACPI_OBJECT_UART,0,&token)&&
+					acpi_description_find(guest,ACPI_OBJECT_UART,1,&token)==ENOENT,
+					"the customer view does not reference a host only device"
+				);
+				acpi_description_destroy(guest);
+			}else acpi_generation_check(false,"create the customer view transaction");
+			acpi_generation_check(!device_unregister(other),"release the second description fixture");
+		}
+	}
 	acpi_generation_check(!device_unregister(dev),"after all pins release the real unregister path runs");
 	acpi_generation_check(((observation_state*)dev->data)->removals==1,"run the removal callback once after its description completes");
 	if(dev->parent)return;

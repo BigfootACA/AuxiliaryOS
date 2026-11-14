@@ -290,6 +290,19 @@ static void console_tests(void){
 	acpi_snapshot_unref(snapshot);
 }
 
+static void guest_view_tests(void){
+	acpi_description_builder*builder=fixture(true,true,false);
+	check(builder!=NULL,"assemble a platform fixture for the guest view");
+	if(!builder)return;
+	acpi_snapshot*snapshot=acpi_arm_generate(builder);
+	acpi_description_destroy(builder);
+	check(snapshot!=NULL,"generate a table set for the guest view");
+	if(!snapshot)return;
+	unsigned failures=acpi_test_walk_tables(snapshot,0x63000000,check);
+	check(!failures,"the generated table set reads like a guest table set");
+	acpi_snapshot_unref(snapshot);
+}
+
 static void rollback_tests(void){
 	uint64_t generation=0;
 	acpi_snapshot*original=acpi_snapshot_get(&generation);
@@ -347,6 +360,7 @@ static int acpi_arm_selftest(void){
 	generated_tests(true, true, false);
 	generated_tests(true, false, true);
 	console_tests();
+	guest_view_tests();
 	rollback_tests();
 	parser_tests();
 	log_info("ARM ACPI self test done: %u passed, %u failed",passed,failed);

@@ -25,5 +25,9 @@ extern void acpi_description_tests(void);
 extern void acpi_observation_tests(void);
 extern int acpi_test_read_regions(void*context,uint64_t address,void*buffer,size_t size);
 extern void acpi_test_export_aml(const void*data,size_t size);
+/* Reports one table walk result and counts the failures. */
+typedef void (*acpi_test_check)(bool success,const char*description);
+/* Walks a table set the way a guest reads it; returns the failure count. */
+extern unsigned acpi_test_walk_tables(acpi_snapshot*snapshot,uint64_t physical,acpi_test_check check);
 
 #endif

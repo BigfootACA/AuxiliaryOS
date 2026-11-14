@@ -62,6 +62,8 @@ target-flags-kernel-tests-task-acpi-dt-roundtrip-selftest.c.o += \
 	-Wno-unused-function \
 	-Wno-unused-but-set-variable
 target-kernel-tests-task += $(O)/kernel/tests/task/acpi-arm-selftest.c.o
+target-kernel-tests-task += $(O)/kernel/tests/task/acpi-published-selftest.c.o
+target-kernel-tests-task += $(O)/kernel/tests/task/acpi-table-walk.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-configuration-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/mm-inventory-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/mm-pfn-span-selftest.c.o
