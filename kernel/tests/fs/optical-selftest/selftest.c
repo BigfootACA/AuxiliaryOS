@@ -1166,8 +1166,10 @@ static void iso_rock_name_limits_suite(void){
 	uint8_t*sp=record+ISO_RECORD_HEADER+record[32]+!(record[32]&1U);
 	sp[0]='S',sp[1]='P',sp[2]=7,sp[3]=1,sp[4]=0xbe,sp[5]=0xef,sp[6]=10;
 	volume.susp_skip=10;
-	check(iso_rock_parse(&super,(const iso_record*)record,result)==EIO,
-		"reject an SP skip that runs beyond its directory record");
+	memzero(result,sizeof(*result));
+	check(!iso_rock_parse(&super,(const iso_record*)record,result)&&!result->named&&
+		!result->linked&&!result->mode_valid,
+		"ignore SUSP entries after an SP skip exceeds the directory record");
 out:
 	if(fixture.data)optical_fixture_destroy(&fixture);
 	free(result);
