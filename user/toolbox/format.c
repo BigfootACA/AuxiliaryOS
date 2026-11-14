@@ -10,6 +10,8 @@
 
 static char format_output[FORMAT_OUTPUT_SIZE];
 static size_t format_output_used;
+static bool format_failed;
+static int error_output_error;
 
 static int hex_digit(int ch){
 	if(ch>='0'&&ch<='9')return ch-'0';
@@ -19,8 +21,12 @@ static int hex_digit(int ch){
 }
 
 static int flush_output(void){
+	size_t written;
 	if(!format_output_used)return 0;
-	if(full_write(1,format_output,format_output_used)<0){
+	if(full_write_with_progress(1,format_output,format_output_used,&written)<0){
+		format_output_used-=written;
+		if(format_output_used)memmove(format_output,format_output+written,format_output_used);
+		format_failed=true;
 		perror_msg(NULL);
 		return -1;
 	}
@@ -28,13 +34,33 @@ static int flush_output(void){
 	return 0;
 }
 
+static void report_error(const char*fmt,...){
+	va_list va;
+	char*message;
+	int n;
+	if(format_failed){
+		format_output_used=0;
+		format_failed=false;
+	}
+	(void)flush_output();
+	va_start(va,fmt);
+	n=vasprintf(&message,fmt,va);
+	va_end(va);
+	if(n>=0&&message)error_msg("%s",message);
+	free(message);
+}
+
+int error_output_last_error(void){return error_output_error;}
+
 static int write_output(const void*data,size_t length){
 	const char*input=data;
 	while(length){
 		size_t space;
 		if(!format_output_used&&length>=sizeof(format_output)){
-			if(full_write(1,input,length)<0){
-				perror_msg(NULL);
+			size_t written;
+			if(full_write_with_progress(1,input,length,&written)<0){
+				error_output_error=errno;
+				if(written)perror_msg(NULL);
 				return -1;
 			}
 			return 0;
@@ -68,7 +94,7 @@ static int emit_utf8(unsigned value){
 		output[2]=(unsigned char)(0x80|((value>>6)&0x3f));
 		output[3]=(unsigned char)(0x80|(value&0x3f));length=4;
 	}else{
-		error_msg("invalid Unicode character U+%X",value);return 1;
+		report_error("invalid Unicode character U+%X",value);return 1;
 	}
 	return write_output(output,length);
 }
@@ -109,7 +135,7 @@ static int emit_escape(
 			while(count<2&&(digit=hex_digit(*s))>=0){value=value*16+(unsigned)digit;s++;count++;}
 			if(!count){
 				if(extended){
-					error_msg("missing hexadecimal number in escape");*stop=true;return 1;
+					report_error("missing hexadecimal number in escape");*stop=true;return 1;
 				}
 				ch='x';break;
 			}
@@ -124,7 +150,7 @@ static int emit_escape(
 			for(int at=0;at<count;at++){
 				digit=hex_digit(*s++);
 				if(digit<0){
-					error_msg("missing hexadecimal number in escape");*stop=true;return 1;
+					report_error("missing hexadecimal number in escape");*stop=true;return 1;
 				}
 				value=value*16+(unsigned)digit;
 			}
@@ -178,16 +204,21 @@ int echo_main(int argc,char**argv){
 		if(!first&&write_output(" ",1)<0){status=1;break;}
 		if(escapes){
 			if(emit_escaped_string(argv[i],&stop,false,false)<0){
+				flush_output();
 				status=1;
 				break;
 			}
 		}else if(write_output(argv[i],strlen(argv[i]))<0){
+			flush_output();
 			status=1;
 			break;
 		}
 		first=false;
 	}
-	if(!status&&newline&&!stop&&write_output("\n",1)<0)status=1;
+	if(!status&&newline&&!stop&&write_output("\n",1)<0){
+		flush_output();
+		status=1;
+	}
 	if(flush_output()<0)status=1;
 	return status;
 }
@@ -200,7 +231,7 @@ static long long numeric_arg(const char*s,bool unsig,bool*valid){
 	if(unsig)n=(long long)strtoull(s,&end,0);
 	else n=strtoll(s,&end,0);
 	if(errno||end==s||*end){
-		error_msg("%s: expected a numeric value",s);
+		report_error("%s: expected a numeric value",s);
 		*valid=false;
 		return 0;
 	}
@@ -297,10 +328,10 @@ static int emit_conversion(
 	bool valid=true;
 	long long value;
 	int result;
-	if(length+4>=sizeof(spec)){error_msg("format is too long");return 1;}
+	if(length+4>=sizeof(spec)){report_error("format is too long");return 1;}
 	if(conversion=='b'){
 		if(strcmp(prefix,"%")){
-			error_msg("invalid conversion specification for %%b");return 1;
+			report_error("invalid conversion specification for %%b");return 1;
 		}
 		return emit_escaped_string(arg?:"",stop,false,true);
 	}
@@ -323,7 +354,7 @@ static int emit_conversion(
 		spec[length++]='s';spec[length]=0;
 		result=write_quoted(spec,arg?:"");
 	}else{
-		error_msg("invalid conversion specification '%%%c'",conversion);
+		report_error("invalid conversion specification '%%%c'",conversion);
 		return 1;
 	}
 	if(result<0)return -1;
@@ -333,7 +364,7 @@ static int emit_conversion(
 static int append_decimal(char*output,size_t size,size_t*length,long long value){
 	int written=snprintf(output+*length,size-*length,"%lld",value);
 	if(written<0||(size_t)written>=size-*length){
-		error_msg("format is too long");return -1;
+		report_error("format is too long");return -1;
 	}
 	*length+=(size_t)written;
 	return 0;
@@ -364,7 +395,7 @@ static int print_format(
 		}
 		prefix[length++]='%';p++;
 		while(is_flag(*p)){
-			if(length+1>=sizeof(prefix)){error_msg("format is too long");return 1;}
+			if(length+1>=sizeof(prefix)){report_error("format is too long");return 1;}
 			prefix[length++]=*p++;
 		}
 		if(*p=='*'){
@@ -374,14 +405,14 @@ static int print_format(
 			if(!valid)width_status=1;
 			if(width<0){
 				if(!memchr(prefix,'-',length))prefix[length++]='-';
-				if(width==LONG_LONG_MIN){error_msg("field width is too large");return 1;}
+				if(width==LONG_LONG_MIN){report_error("field width is too large");return 1;}
 				width=-width;
 			}
-			if(width>INT_MAX){error_msg("field width is too large");return 1;}
+			if(width>INT_MAX){report_error("field width is too large");return 1;}
 			if(append_decimal(prefix,sizeof(prefix),&length,width)<0)return 1;
 			p++;
 		}else while(isdigit((unsigned char)*p)){
-			if(length+1>=sizeof(prefix)){error_msg("format is too long");return 1;}
+					if(length+1>=sizeof(prefix)){report_error("format is too long");return 1;}
 			prefix[length++]=*p++;
 		}
 		if(*p=='.'){
@@ -393,21 +424,21 @@ static int print_format(
 				if(!valid)width_status=1;
 				if(precision>=0){
 					prefix[length++]='.';
-					if(precision>INT_MAX){error_msg("precision is too large");return 1;}
+					if(precision>INT_MAX){report_error("precision is too large");return 1;}
 					if(append_decimal(prefix,sizeof(prefix),&length,precision)<0)return 1;
 				}
 				p++;
 			}else{
 				prefix[length++]='.';
 				while(isdigit((unsigned char)*p)){
-					if(length+1>=sizeof(prefix)){error_msg("format is too long");return 1;}
+			if(length+1>=sizeof(prefix)){report_error("format is too long");return 1;}
 					prefix[length++]=*p++;
 				}
 			}
 		}
 		prefix[length]=0;
 		conversion=*p;
-		if(!conversion){error_msg("missing format character");return 1;}
+		if(!conversion){report_error("missing format character");return 1;}
 		p++;
 		*converted=true;
 		result=emit_conversion(prefix,conversion,*used<argc?argv[*used]:NULL,stop);
@@ -422,11 +453,11 @@ int printf_main(int argc,char**argv){
 	const char*format;
 	int used=2,status=0,before;
 	bool converted=false,stop=false;
-	if(argc<2){error_msg("usage: printf FORMAT [ARGUMENT]...");return 1;}
+	if(argc<2){report_error("usage: printf FORMAT [ARGUMENT]...");return 1;}
 	if(argc==2&&!strcmp(argv[1],"--help"))
 		return toolbox_print_help("printf")<0?1:0;
 	if(!strcmp(argv[1],"--")){
-		if(argc<3){error_msg("missing format operand");return 1;}
+		if(argc<3){report_error("missing format operand");return 1;}
 		format=argv[2];used=3;
 	}else format=argv[1];
 	do{

@@ -62,6 +62,13 @@ $(O)/user/ktests/libc-string-selftest.o:  $(O)/user/ktests/obj/user/libc/tests/s
 	@$(call objcopy-applet,libc_string_selftest_main)
 ktests-aggregates += $(O)/user/ktests/libc-string-selftest.o
 
+$(O)/user/ktests/toolbox-selftest.o: $(O)/user/ktests/obj/user/toolbox/tests/selftest.c.o $(O)/user/toolbox/common.c.o $(O)/user/toolbox/format.c.o $(O)/user/ktests/obj/user/toolbox/tests/write-wrapper.c.o
+	@mkdir -p $(@D)
+	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
+	@$(CCLD) -r -nostdlib -Wl,--wrap=write -o $@ $(filter %.o,$^)
+	@$(call objcopy-applet,toolbox_selftest_main)
+ktests-aggregates += $(O)/user/ktests/toolbox-selftest.o
+
 $(O)/user/ktests/efi-bus-selftest.o:  $(O)/user/ktests/obj/user/efi/tests/selftest.c.o $(O)/user/ktests/obj/user/efi/client.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"

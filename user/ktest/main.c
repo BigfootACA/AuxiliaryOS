@@ -89,6 +89,10 @@ extern void ktest_battstats(void(*check)(bool,const char*));
 extern int ktest_battstats_cli(void);
 
 extern char**environ;
+extern int toolbox_selftest_main(int argc,char**argv);
+static void test_toolbox_selftest(void){
+	(void)toolbox_selftest_main(0,NULL);
+}
 #ifndef CLOCK_MONOTONIC_RAW
 #define CLOCK_MONOTONIC_RAW 4
 #endif
@@ -19389,6 +19393,7 @@ int main(int argc,char**argv){
 			{"toolbox-dropbox",test_toolbox_dropbox},
 			{"toolbox-help",test_toolbox_help},
 			{"toolbox-grep",test_toolbox_grep_options},
+			{"toolbox-selftest",test_toolbox_selftest},
 			{"toolbox-tail",test_toolbox_tail_follow},
 			{"toolbox-getty",test_toolbox_getty_options},
 			{"procfs",test_procfs},

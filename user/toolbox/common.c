@@ -36,8 +36,9 @@ void perror_msg(const char*path){
 	else error_msg("%s",strerror(saved));
 }
 
-int full_write(int fd,const void*buf,size_t len){
+int full_write_with_progress(int fd,const void*buf,size_t len,size_t*written){
 	const char*p=buf;
+	if(written)*written=0;
 	while(len){
 		ssize_t n=write(fd,p,len);
 		if(n<0){
@@ -45,10 +46,15 @@ int full_write(int fd,const void*buf,size_t len){
 			return -1;
 		}
 		if(n==0){errno=EIO;return -1;}
+		if(written)*written+=(size_t)n;
 		p+=n;
 		len-=(size_t)n;
 	}
 	return 0;
+}
+
+int full_write(int fd,const void*buf,size_t len){
+	return full_write_with_progress(fd,buf,len,NULL);
 }
 
 int copy_fd(int in,int out){

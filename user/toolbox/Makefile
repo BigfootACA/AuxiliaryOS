@@ -80,3 +80,13 @@ target-user-toolbox += $(O)/user/toolbox/pager.c.o
 target-user-toolbox += $(sh-core) $(O)/user/sh/main.c.o
 $(O)/user/toolbox.elf: $(target-user-toolbox)
 target-user += $(O)/user/toolbox.stripped.elf
+
+target-user-toolbox-selftest += $(O)/user/toolbox/tests/selftest.c.o
+target-user-toolbox-selftest += $(O)/user/toolbox/format.c.o
+target-user-toolbox-selftest += $(O)/user/toolbox/common.c.o
+target-user-toolbox-selftest += $(O)/user/toolbox/tests/write-wrapper.c.o
+$(O)/user/toolbox-selftest.elf: $(target-user-toolbox-selftest)
+target-flags-user-toolbox-selftest.elf += -Wl,--wrap=write
+
+toolbox-selftest: $(O)/user/toolbox-selftest.elf
+.PHONY: toolbox-selftest

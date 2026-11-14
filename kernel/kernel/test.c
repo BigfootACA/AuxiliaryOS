@@ -80,7 +80,9 @@ bool kernel_test_kernel_only(void){
 
 bool kernel_test_init_args(char*argv[],size_t count,const char**mode){
 	static char value[256];
+	char init_path[128];
 	bool poweroff=cmdline_lookup("poweroff_after_test")>=0;
+	const char*direct_tests=cmdline_get_value(init_path,sizeof(init_path),"rdinit");
 	*mode="";
 	for(size_t index=0;index<ARRAY_SIZE(kernel_test_modes);index++){
 		if(cmdline_lookup(kernel_test_modes[index].option)<0)continue;
@@ -93,7 +95,10 @@ bool kernel_test_init_args(char*argv[],size_t count,const char**mode){
 		else if(count>3&&
 			!strcmp(kernel_test_modes[index].option,"poweroff_after_test")&&
 			cmdline_lookup("ktest_only")>=0){
-			argv[2]=(char*)cmdline_get_value(value,sizeof(value),"ktest_only");
+			const char*groups=cmdline_get_value(value,sizeof(value),"ktest_only");
+			if(direct_tests&&!strcmp(direct_tests,"/bin/ktests"))
+				argv[1]=(char*)"--only";
+			argv[2]=(char*)groups;
 		}
 	}
 	return poweroff;
