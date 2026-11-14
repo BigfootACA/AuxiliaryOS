@@ -32,7 +32,7 @@ static struct fixture{
 	devfreq*df;
 	thermal_device sensor;
 	unsigned index,sets,df_sets,fail_next,gets,fail_get,max_index;
-	uint64_t df_rate,load;
+	uint64_t df_rate,load,cpu_readback;
 	int temp[2];
 	bool bad_context,fail_restart;
 }test;
@@ -71,6 +71,13 @@ static int cpu_set(cpufreq_domain*d,unsigned index){
 	return 0;
 }
 
+static int cpu_read_rate(cpufreq_domain*d,uint64_t*freq){
+	(void)d;
+	if(!test.cpu_readback)return ENOTSUP;
+	*freq=test.cpu_readback;
+	return 0;
+}
+
 static int device_target(devfreq*df,uint64_t freq){
 	(void)df;
 	callback_context();
@@ -97,7 +104,7 @@ static int temperature(thermal_device*t,unsigned channel,int*temp){
 	return 0;
 }
 
-static const cpufreq_domain_ops mock_cpu_ops={.get_driver_index=cpu_get,.set_driver_index=cpu_set};
+static const cpufreq_domain_ops mock_cpu_ops={.get_driver_index=cpu_get,.set_driver_index=cpu_set,.read_rate=cpu_read_rate};
 static const thermal_ops sensor_ops={.get_temp=temperature};
 static driver dvfs_sensor_driver={
 	.id="dvfs-sensor",.name="DVFS sensor",.type=DRIVER_GENERIC,
@@ -326,6 +333,18 @@ static void cpu_tests(void){
 		"schedutil headroom raises a fully busy low OPP by one step");
 	check(!sugov_update_shared(&d->policy,160)&&d->policy.cur==HIGH,
 		"schedutil ramps again from the new current OPP");
+	check(!cpufreq_set_opp_locked(d,1),"select middle OPP before lower hardware readback");
+	test.cpu_readback=LOW;
+	cpufreq_policy_publish(d);
+	check(d->policy.cur==LOW,"CPU reports the lower observed hardware frequency");
+	check(!sugov_update_shared(&d->policy,180)&&test.index==2,
+		"schedutil ramps from its selected OPP despite lower hardware readback");
+	d->hw_limit=1;
+	cpufreq_policy_publish(d);
+	check(!sugov_update_shared(&d->policy,200)&&test.index==1,
+		"schedutil selected OPP feedback preserves the hardware ceiling");
+	d->hw_limit=d->opp_count-1;
+	test.cpu_readback=0;
 	check(!cpufreq_set_opp_locked(d,0),"reset low OPP for synthetic shared load");
 	d->samples[0]=(sugov_cpu){0};d->samples[1]=(sugov_cpu){0};
 	d->policy.last_update=100;

@@ -88,10 +88,11 @@ unsigned sugov_update_single(sugov_cpu*s,uint64_t now,uint64_t busy){
 
 static uint64_t sugov_frequency(cpufreq_policy*p){
 	unsigned util=0;
+	uint64_t frequency=p->domain->opps[p->domain->current_opp].frequency_hz;
 	for(size_t i=0;i<p->domain->cpu_count;i++)
 		util=MAX(util,p->domain->samples[i].util);
-	/* Busy-time utilisation needs current frequency plus headroom to ramp. */
-	return dvfs_scale(p->cur+p->cur/4,util,1024);
+	/* Hardware readback in cur must not reset the selected OPP's headroom. */
+	return dvfs_scale(frequency+frequency/4,util,1024);
 }
 
 static int sugov_limits(cpufreq_policy*p){
