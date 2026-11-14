@@ -21,6 +21,13 @@ static window_fake window_mock;
 static registry_editor_app app;
 static char long_name[400],deep_path[2000];
 static const uint16_t multi[]={'a',';',0,0,'b',0,0,0};
+static const uint8_t binary[]={0xde,0xad,0xbe,0xef};
+static const uint64_t qword=0x1122334455667788ULL;
+static const uint16_t edited_text[]={
+	'l','i','n','e',' ','o','n','e','\n','l','i','n','e',' ','t','w','o',0,
+};
+static const uint8_t edited_binary[]={1,2,0xff};
+static const uint16_t edited_multi[]={'o','n','e',0,0,'t','w','o',0,0};
 
 static void check(bool condition,const char*message){
 	if(condition)return;
@@ -45,6 +52,27 @@ static int prepare_hive(void){
 	ready=regedit_mkdir(&hive,"Branch\\Child")==0&&regedit_mkdir(&hive,deep_path)==0&&
 		regedit_mkdir(&hive,"Foo\\Nested\\Child")==0&&
 		regedit_set_text(&hive,"Foo\\Nested","Content",hive_t_REG_SZ,"before")==0&&
+		regedit_set_text(&hive,"Foo\\Nested","String",hive_t_REG_SZ,"edit me")==0&&
+		regedit_set_value(&hive,"Foo\\Nested","Bytes",hive_t_REG_BINARY,
+			binary,sizeof(binary))==0&&
+		regedit_set_value(&hive,"Foo\\Nested","Dword",hive_t_REG_DWORD,
+			&number,sizeof(number))==0&&
+		regedit_set_value(&hive,"Foo\\Nested","MultiString",hive_t_REG_MULTI_SZ,
+			multi,sizeof(multi))==0&&
+		regedit_set_text(&hive,"Foo\\Nested","Big",hive_t_REG_QWORD,
+			"0x1122334455667788")==0&&
+		regedit_set_text(&hive,"Foo\\Nested","CaseOnly",hive_t_REG_SZ,
+			"case")==0&&
+		regedit_set_text(&hive,"Foo\\Nested","CollideA",hive_t_REG_SZ,
+			"a")==0&&
+		regedit_set_text(&hive,"Foo\\Nested","CollideB",hive_t_REG_SZ,
+			"b")==0&&
+		regedit_set_text(&hive,"Foo\\Nested","EmptyRename",hive_t_REG_SZ,
+			"empty")==0&&
+		regedit_set_text(&hive,"Foo\\Nested","Rollback",hive_t_REG_SZ,
+			"original")==0&&
+		regedit_set_text(&hive,"Foo\\Nested","",hive_t_REG_SZ,
+			"default")==0&&
 		regedit_set_text(&hive,"",long_name,hive_t_REG_SZ,"long name")==0&&
 		regedit_set_value(&hive,"","Multi",hive_t_REG_MULTI_SZ,multi,sizeof(multi))==0&&
 		regedit_set_text(&hive,"","Default",hive_t_REG_SZ,"hello")==0&&
@@ -83,6 +111,78 @@ static lv_obj_t*value_row(size_t index){
 	return NULL;
 }
 
+static int value_index(const char*name){
+	for(size_t index=0;index<app.value_count;index++)
+		if(!strcmp(app.values[index].name,name))return (int)index;
+	return -1;
+}
+
+static bool open_value(aux_lv_window*window,const char*name){
+	int index=value_index(name);
+	if(index<0)return false;
+	app.selected_value=(size_t)index;
+	return activate(window,"Edit value");
+}
+
+static bool click_value(aux_lv_window*window,const char*name){
+	int index=value_index(name);
+	lv_obj_t*row=index<0?NULL:value_row((size_t)index);
+	if(!row)return false;
+	lv_obj_send_event(row,LV_EVENT_CLICKED,NULL);
+	return aux_lv_window_poll(window,250)==0;
+}
+
+static bool value_exact_name(const char*name){
+	hive_node_h node=regedit_node(&app.hive,"Foo\\Nested",false);
+	hive_value_h*values;
+	bool found=false;
+	if(!node||!(values=hivex_node_values(app.hive.hive,node)))return false;
+	for(size_t index=0;values[index];index++){
+		char*key=hivex_value_key(app.hive.hive,values[index]);
+		if(key&&!strcmp(key,name))found=true;
+		free(key);
+	}
+	free(values);
+	return found;
+}
+
+static bool utf16_is(const regedit_data*data,const char*text){
+	const uint8_t*bytes=data->data;
+	size_t length=strlen(text);
+	if(data->type!=hive_t_REG_SZ||data->length!=(length+1)*2)return false;
+	for(size_t index=0;index<length;index++)
+		if(bytes[index*2]!=(uint8_t)text[index]||bytes[index*2+1])return false;
+	return !bytes[length*2]&&!bytes[length*2+1];
+}
+
+static bool value_text_is(const char*name,const char*text){
+	regedit_data data={0};
+	bool result=regedit_get_value(&app.hive,"Foo\\Nested",name,&data)==0&&
+		utf16_is(&data,text);
+	regedit_data_free(&data);
+	return result;
+}
+
+static lv_obj_t*find_dropdown(lv_obj_t*parent){
+	if(lv_obj_check_type(parent,&lv_dropdown_class))return parent;
+	for(int32_t index=0;index<lv_obj_get_child_count(parent);index++){
+		lv_obj_t*found=find_dropdown(lv_obj_get_child(parent,index));
+		if(found)return found;
+	}
+	return NULL;
+}
+
+static void flush_window(aux_lv_window*window){
+	check(aux_lv_window_poll(window,250)==0,"window changes finish rendering");
+	aux_lv_tick(33);
+	aux_lv_timer_handler();
+}
+
+static void cancel_dialog(aux_lv_window*window){
+	if(app.dialog)(void)aux_lv_dialog_complete(app.dialog,AUX_LV_DIALOG_CANCEL);
+	check(aux_lv_window_poll(window,250)==0&&!app.dialog,"cancel the value dialog");
+}
+
 static void save_dialog(aux_lv_window*window){
 	lv_obj_t*content=aux_lv_dialog_content(app.dialog);
 	lv_obj_t*panel=content?lv_obj_get_parent(content):NULL;
@@ -91,6 +191,308 @@ static void save_dialog(aux_lv_window*window){
 	if(button)lv_obj_send_event(button,LV_EVENT_CLICKED,NULL);
 	if(app.input)lv_obj_send_event(app.input,LV_EVENT_READY,NULL);
 	check(aux_lv_window_poll(window,250)==0,"dialog changes finish rendering");
+}
+
+static void rebuild_nested(aux_lv_window*window,lv_obj_t*screen){
+	free(app.selected),app.selected=strdup("\\Foo\\Nested"),app.child_page=0;
+	registry_editor_build(screen,&app);
+	flush_window(window);
+}
+
+static void test_edit_value_flow(aux_lv_window*window,lv_obj_t*screen){
+	regedit_data value={0};
+	rebuild_nested(window,screen);
+	check(value_index("String")>=0&&value_index("Dword")>=0&&
+		value_index("Bytes")>=0&&value_index("Big")>=0&&
+		value_index("MultiString")>=0,
+		"the nested key exposes every value type to the editor");
+
+	check(click_value(window,"String"),"click a string value");
+	check(app.dialog&&app.dialog_kind==REGISTRY_DIALOG_EDIT_VALUE&&
+		app.input&&app.second_input,
+		"the edit-value flow separates the value name and string editor");
+	if(app.dialog&&app.input&&app.second_input){
+		check(!strcmp(lv_textarea_get_text(app.input),"String"),
+			"the edit-value flow keeps the value name");
+		check(!strcmp(lv_textarea_get_text(app.second_input),"edit me"),
+			"the string editor shows the current value");
+		check(!lv_textarea_get_one_line(app.second_input),
+			"string values use a multi-line editor");
+		lv_textarea_set_text(app.input,"Renamed");
+		lv_textarea_set_text(app.second_input,"line one\nline two");
+		save_dialog(window);
+		check(regedit_get_value(&app.hive,"Foo\\Nested","String",&value)<0&&
+			errno==ENOENT,"renaming a value removes the old name");
+		check(regedit_get_value(&app.hive,"Foo\\Nested","Renamed",&value)==0&&
+			value.type==hive_t_REG_SZ&&value.length==sizeof(edited_text)&&
+			!memcmp(value.data,edited_text,sizeof(edited_text)),
+			"the string editor saves multiline text under the new name");
+		regedit_data_free(&value);
+	}else if(app.dialog)cancel_dialog(window);
+
+	rebuild_nested(window,screen);
+	check(click_value(window,"Dword"),"click a DWORD value");
+	if(app.dialog&&app.input&&app.second_input){
+		check(!strcmp(lv_textarea_get_text(app.input),"Dword"),
+			"the DWORD editor keeps the value name");
+		check(!strcmp(lv_textarea_get_text(app.second_input),"42"),
+			"the DWORD editor starts in decimal");
+		check(lv_textarea_get_one_line(app.second_input),
+			"numeric values use a one-line editor");
+		lv_obj_t*dropdown=find_dropdown(aux_lv_dialog_content(app.dialog));
+		check(dropdown!=NULL,"numeric values expose a number base selector");
+		if(dropdown){
+			lv_dropdown_set_selected(dropdown,2);
+			lv_obj_send_event(dropdown,LV_EVENT_VALUE_CHANGED,NULL);
+			check(!strcmp(lv_textarea_get_text(app.second_input),"0x0000002a"),
+				"the hexadecimal base reformats the DWORD");
+			lv_dropdown_set_selected(dropdown,0);
+			lv_obj_send_event(dropdown,LV_EVENT_VALUE_CHANGED,NULL);
+			check(!strcmp(lv_textarea_get_text(app.second_input),"52"),
+				"the octal base reformats the DWORD");
+			lv_dropdown_set_selected(dropdown,1);
+			lv_obj_send_event(dropdown,LV_EVENT_VALUE_CHANGED,NULL);
+			check(!strcmp(lv_textarea_get_text(app.second_input),"42"),
+				"the decimal base restores the DWORD");
+		}
+		lv_textarea_set_text(app.second_input,"1000");
+		save_dialog(window);
+		uint32_t number=0;
+		check(regedit_get_value(&app.hive,"Foo\\Nested","Dword",&value)==0&&
+			value.type==hive_t_REG_DWORD&&value.length==sizeof(number)&&
+			(memcpy(&number,value.data,sizeof(number)),number==1000),
+			"the DWORD editor saves the selected base");
+		regedit_data_free(&value);
+	}else if(app.dialog)cancel_dialog(window);
+
+	rebuild_nested(window,screen);
+	check(click_value(window,"MultiString"),"click a multi-string value");
+	if(app.dialog&&app.input&&app.second_input){
+		check(!strcmp(lv_textarea_get_text(app.input),"MultiString"),
+			"the multi-string editor keeps the value name");
+		check(!strcmp(lv_textarea_get_text(app.second_input),"a;\n\nb\n"),
+			"the multi-string editor shows one string per line");
+		check(!lv_textarea_get_one_line(app.second_input),
+			"multi-string values use a multi-line editor");
+		save_dialog(window);
+		check(regedit_get_value(&app.hive,"Foo\\Nested","MultiString",&value)==0&&
+			value.length==sizeof(multi)&&!memcmp(value.data,multi,sizeof(multi)),
+			"unchanged multi-string save preserves empty entries and semicolons");
+		regedit_data_free(&value);
+	}else if(app.dialog)cancel_dialog(window);
+
+	rebuild_nested(window,screen);
+	check(click_value(window,"MultiString"),"click the multi-string value again");
+	if(app.dialog&&app.input&&app.second_input){
+		lv_textarea_set_text(app.second_input,"one\n\ntwo");
+		save_dialog(window);
+		check(regedit_get_value(&app.hive,"Foo\\Nested","MultiString",&value)==0,
+			"the multi-string editor saves empty entries");
+		if(value.data){
+			char*text=regedit_multi_text(value.data,value.length);
+			check(text&&!strcmp(text,"\"one\"\n\"\"\n\"two\"\n"),
+				"the multi-string editor writes empty entries");
+			free(text);
+		}
+		regedit_data_free(&value);
+	}else if(app.dialog)cancel_dialog(window);
+
+	rebuild_nested(window,screen);
+	check(click_value(window,"Bytes"),"click a binary value");
+	if(app.dialog&&app.input&&app.second_input){
+		check(!strcmp(lv_textarea_get_text(app.input),"Bytes"),
+			"the binary editor keeps the value name");
+		check(!strcmp(lv_textarea_get_text(app.second_input),"de ad be ef"),
+			"the binary editor shows hexadecimal bytes");
+		check(!lv_textarea_get_one_line(app.second_input),
+			"binary values use a multi-line editor");
+		lv_textarea_set_text(app.second_input,"01 02 ff");
+		save_dialog(window);
+		check(regedit_get_value(&app.hive,"Foo\\Nested","Bytes",&value)==0&&
+			value.type==hive_t_REG_BINARY&&value.length==sizeof(edited_binary)&&
+			!memcmp(value.data,edited_binary,sizeof(edited_binary)),
+			"the binary editor saves hexadecimal bytes");
+		regedit_data_free(&value);
+	}else if(app.dialog)cancel_dialog(window);
+
+	rebuild_nested(window,screen);
+	check(click_value(window,"Big"),"click a QWORD value");
+	if(app.dialog&&app.input&&app.second_input){
+		check(!strcmp(lv_textarea_get_text(app.input),"Big"),
+			"the QWORD editor keeps the value name");
+		check(!strcmp(lv_textarea_get_text(app.second_input),
+			"1234605616436508552"),"the QWORD editor starts in decimal");
+		lv_obj_t*dropdown=find_dropdown(aux_lv_dialog_content(app.dialog));
+		check(dropdown!=NULL,"QWORD values expose a number base selector");
+		if(dropdown){
+			lv_dropdown_set_selected(dropdown,2);
+			lv_obj_send_event(dropdown,LV_EVENT_VALUE_CHANGED,NULL);
+			check(!strcmp(lv_textarea_get_text(app.second_input),
+				"0x1122334455667788"),"the hexadecimal base reformats the QWORD");
+		}
+		save_dialog(window);
+		uint64_t number=0;
+		check(regedit_get_value(&app.hive,"Foo\\Nested","Big",&value)==0&&
+			value.type==hive_t_REG_QWORD&&value.length==sizeof(number)&&
+			(memcpy(&number,value.data,sizeof(number)),number==qword),
+			"the QWORD editor saves the selected base");
+		regedit_data_free(&value);
+	}else if(app.dialog)cancel_dialog(window);
+
+	rebuild_nested(window,screen);
+	app.selected_value=(size_t)value_index("Renamed");
+	check(activate(window,"Edit value"),
+		"the toolbar edit action opens the value dialog");
+	check(app.dialog&&app.dialog_kind==REGISTRY_DIALOG_EDIT_VALUE,
+		"the toolbar edit action uses the edit-value flow");
+	if(app.dialog)cancel_dialog(window);
+
+	free(app.selected),app.selected=strdup("\\"),app.child_page=0;
+	registry_editor_build(screen,&app);
+	flush_window(window);
+}
+
+static void test_rename_rules(aux_lv_window*window,lv_obj_t*screen){
+	rebuild_nested(window,screen);
+	check(open_value(window,"CaseOnly"),"open the case-only rename value");
+	if(app.dialog&&app.input&&app.second_input){
+		lv_textarea_set_text(app.input,"caseonly");
+		save_dialog(window);
+		check(value_exact_name("caseonly")&&!value_exact_name("CaseOnly")&&
+			value_text_is("caseonly","case"),
+			"a case-only rename updates the stored name without deleting the value");
+	}else if(app.dialog)cancel_dialog(window);
+
+	rebuild_nested(window,screen);
+	check(open_value(window,"CollideA"),"open the value for a rename collision");
+	if(app.dialog&&app.input&&app.second_input){
+		lv_textarea_set_text(app.input,"CollideB");
+		save_dialog(window);
+		check(app.dialog&&app.status[0],
+			"a rename collision keeps the dialog open and reports the conflict");
+		check(value_exact_name("CollideA")&&value_exact_name("CollideB")&&
+			value_text_is("CollideA","a")&&value_text_is("CollideB","b"),
+			"a rename collision leaves both values unchanged");
+		cancel_dialog(window);
+	}else if(app.dialog)cancel_dialog(window);
+
+	rebuild_nested(window,screen);
+	check(open_value(window,"EmptyRename"),"open the value for a default-name collision");
+	if(app.dialog&&app.input&&app.second_input){
+		lv_textarea_set_text(app.input,"");
+		save_dialog(window);
+		check(app.dialog&&app.status[0],
+			"renaming onto the default value reports a conflict");
+		check(value_exact_name("")&&value_exact_name("EmptyRename")&&
+			value_text_is("","default")&&value_text_is("EmptyRename","empty"),
+			"renaming onto the default value leaves both values unchanged");
+		cancel_dialog(window);
+	}else if(app.dialog)cancel_dialog(window);
+}
+
+static void test_edit_rollback(aux_lv_window*window,lv_obj_t*screen){
+	regedit_data value={0};
+	uint32_t number=0;
+	rebuild_nested(window,screen);
+	check(open_value(window,"Rollback"),"open the value for commit rollback");
+	if(app.dialog&&app.input&&app.second_input){
+		lv_textarea_set_text(app.input,"RollbackFailed");
+		lv_textarea_set_text(app.second_input,"failed");
+		app.hive.failed=true;
+		save_dialog(window);
+		check(app.dialog&&app.status[0],
+			"a failed commit keeps the edit dialog open");
+		check(!app.hive.dirty,"a failed commit leaves the model clean");
+		check(!value_exact_name("RollbackFailed")&&
+			value_text_is("Rollback","original"),
+			"a failed commit does not mutate the model");
+		app.hive.failed=false;
+		cancel_dialog(window);
+	}else if(app.dialog)cancel_dialog(window);
+
+	rebuild_nested(window,screen);
+	check(open_value(window,"Dword"),"open a value for a later commit");
+	if(app.dialog&&app.input&&app.second_input){
+		lv_textarea_set_text(app.second_input,"1001");
+		save_dialog(window);
+		check(regedit_get_value(&app.hive,"Foo\\Nested","Dword",&value)==0&&
+			value.type==hive_t_REG_DWORD&&value.length==sizeof(number)&&
+			(memcpy(&number,value.data,sizeof(number)),number==1001)&&
+			!value_exact_name("RollbackFailed")&&
+			value_text_is("Rollback","original"),
+			"a later commit never writes the failed edit");
+		regedit_data_free(&value);
+	}else if(app.dialog)cancel_dialog(window);
+
+	rebuild_nested(window,screen);
+	check(open_value(window,"Rollback"),"open the value for write rollback");
+	if(app.dialog&&app.input&&app.second_input){
+		lv_textarea_set_text(app.input,"RollbackWriteFailed");
+		lv_textarea_set_text(app.second_input,"write-failed");
+		app.hive.recovery=true;
+		save_dialog(window);
+		check(app.dialog&&app.status[0],
+			"a failed write keeps the edit dialog open");
+		check(!app.hive.dirty&&!value_exact_name("RollbackWriteFailed")&&
+			value_text_is("Rollback","original"),
+			"a failed write does not mutate the model");
+		app.hive.recovery=false;
+		cancel_dialog(window);
+	}else if(app.dialog)cancel_dialog(window);
+
+	rebuild_nested(window,screen);
+	check(open_value(window,"Rollback"),"open the value for cancel rollback");
+	if(app.dialog&&app.input&&app.second_input){
+		lv_textarea_set_text(app.input,"CanceledRename");
+		lv_textarea_set_text(app.second_input,"canceled");
+		cancel_dialog(window);
+		check(!app.hive.dirty&&!value_exact_name("CanceledRename")&&
+			value_text_is("Rollback","original"),
+			"cancel leaves the model unchanged");
+	}else if(app.dialog)cancel_dialog(window);
+}
+
+static void test_dialog_reentry(aux_lv_window*window,lv_obj_t*screen){
+	regedit_data value={0};
+	uint32_t number=0;
+	rebuild_nested(window,screen);
+	check(open_value(window,"Rollback"),"open the first value dialog");
+	aux_lv_dialog*first=app.dialog;
+	check(first!=NULL,"the first value dialog opens");
+	if(!first)return;
+	check(app.edit_button&&lv_obj_has_state(app.edit_button,LV_STATE_DISABLED),
+		"the edit action is disabled while a dialog is open");
+	(void)activate(window,"Edit value");
+	check(app.dialog==first,"the edit action cannot open a second dialog");
+	if(value_row(0))lv_obj_send_event(value_row(0),LV_EVENT_CLICKED,NULL);
+	check(aux_lv_window_poll(window,250)==0,
+		"click another value while the dialog is open");
+	check(app.dialog==first,"a value click cannot replace the open dialog");
+	if(app.dialog==first){
+		cancel_dialog(window);
+		check(app.dialog==NULL&&app.input==NULL&&app.second_input==NULL&&
+			app.edit_name==NULL&&app.edit_button&&
+			!lv_obj_has_state(app.edit_button,LV_STATE_DISABLED),
+			"closing the dialog clears only its own handles");
+		rebuild_nested(window,screen);
+		check(open_value(window,"Dword"),"reopen a value dialog after reentry");
+		if(app.dialog&&app.input&&app.second_input){
+			lv_textarea_set_text(app.second_input,"1002");
+			save_dialog(window);
+			check(regedit_get_value(&app.hive,"Foo\\Nested","Dword",&value)==0&&
+				value.type==hive_t_REG_DWORD&&value.length==sizeof(number)&&
+				(memcpy(&number,value.data,sizeof(number)),number==1002),
+				"a dialog opened after reentry saves normally");
+			regedit_data_free(&value);
+		}else if(app.dialog)cancel_dialog(window);
+	}else{
+		if(app.dialog&&app.dialog!=first)aux_lv_dialog_close(app.dialog);
+		aux_lv_dialog_close(first);
+		app.dialog=NULL,app.input=app.second_input=app.edit_base=NULL;
+		free(app.edit_name),app.edit_name=NULL;
+		app.dialog_kind=REGISTRY_DIALOG_NONE;
+		(void)aux_lv_window_poll(window,250);
+	}
 }
 
 static void test_window(void){
@@ -141,8 +543,13 @@ static void test_window(void){
 		"the key tree and value list show the hive");
 	check(find_button("Import registry file")&&find_button("Export registry file")&&
 		find_button("New key")&&find_button("New value")&&
-		find_button("Delete key")&&find_button("Delete selected value"),
+		find_button("Edit value")&&find_button("Delete key")&&
+		find_button("Delete selected value"),
 		"the toolbar actions have accessibility names");
+	test_edit_value_flow(window,screen);
+	test_dialog_reentry(window,screen);
+	test_rename_rules(window,screen);
+	test_edit_rollback(window,screen);
 	if(app.key_count>2){
 		lv_obj_t*target=lv_obj_get_child(app.tree,2);
 		char*expected=strdup(app.keys[2].path);
@@ -271,6 +678,36 @@ static void test_window(void){
 	check(regedit_node(&app.hive,"Foo\\Nested\\Child",false)&&
 		!regedit_node(&app.hive,"Foo\\Nested\\Foo",false),
 		"prefixed GUI import maps to the hive root without duplicating the selected path");
+	{
+		regedit_data data={0};
+		uint32_t number=0;
+		uint64_t big=0;
+		check(regedit_get_value(&app.hive,"Foo\\Nested","Renamed",&data)==0&&
+			data.type==hive_t_REG_SZ&&data.length==sizeof(edited_text)&&
+			!memcmp(data.data,edited_text,sizeof(edited_text)),
+			".reg round trip preserves the multiline string value");
+		regedit_data_free(&data);
+		check(regedit_get_value(&app.hive,"Foo\\Nested","Dword",&data)==0&&
+			data.type==hive_t_REG_DWORD&&data.length==sizeof(number)&&
+			(memcpy(&number,data.data,sizeof(number)),number==1001),
+			".reg round trip preserves the edited DWORD value");
+		regedit_data_free(&data);
+		check(regedit_get_value(&app.hive,"Foo\\Nested","Bytes",&data)==0&&
+			data.type==hive_t_REG_BINARY&&data.length==sizeof(edited_binary)&&
+			!memcmp(data.data,edited_binary,sizeof(edited_binary)),
+			".reg round trip preserves the edited binary value");
+		regedit_data_free(&data);
+		check(regedit_get_value(&app.hive,"Foo\\Nested","Big",&data)==0&&
+			data.type==hive_t_REG_QWORD&&data.length==sizeof(big)&&
+			(memcpy(&big,data.data,sizeof(big)),big==qword),
+			".reg round trip preserves the edited QWORD value");
+		regedit_data_free(&data);
+		check(regedit_get_value(&app.hive,"Foo\\Nested","MultiString",&data)==0&&
+			data.length==sizeof(edited_multi)&&
+			!memcmp(data.data,edited_multi,sizeof(edited_multi)),
+			".reg round trip preserves the edited multi-string value");
+		regedit_data_free(&data);
+	}
 	FILE*input=fopen(TEST_REG,"wb");
 	check(input!=NULL,"prepare a failed GUI import");
 	if(input){

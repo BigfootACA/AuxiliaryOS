@@ -36,6 +36,12 @@ typedef enum registry_dialog_kind{
 	REGISTRY_DIALOG_OPEN,
 }registry_dialog_kind;
 
+typedef enum registry_number_base{
+	REGISTRY_BASE_OCTAL,
+	REGISTRY_BASE_DECIMAL,
+	REGISTRY_BASE_HEXADECIMAL,
+}registry_number_base;
+
 typedef struct registry_editor_app{
 	regedit_hive hive;
 	bool open;
@@ -56,11 +62,15 @@ typedef struct registry_editor_app{
 	lv_obj_t*status_label;
 	aux_m3_vlist*value_vlist;
 	aux_lv_dialog*dialog;
+	void*dialog_context;
 	lv_obj_t*input;
 	lv_obj_t*second_input;
+	lv_obj_t*edit_base;
+	lv_obj_t*edit_button;
 	registry_dialog_kind dialog_kind;
 	char*edit_name;
 	hive_type edit_type;
+	registry_number_base edit_base_value;
 	bool pending;
 	bool lists_pending;
 }registry_editor_app;

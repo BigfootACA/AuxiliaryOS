@@ -58,8 +58,36 @@ msgid "Edit value"
 msgstr "编辑值"
 
 #: user/registry-editor/ui.c
-msgid "Quoted strings, one per line"
-msgstr "每行一个带引号的字符串"
+msgid "Cannot open value dialog"
+msgstr "无法打开值编辑对话框"
+
+#: user/registry-editor/ui.c
+msgid "Cannot open dialog"
+msgstr "无法打开对话框"
+
+#: user/registry-editor/ui.c
+msgid "Value name"
+msgstr "值名称"
+
+#: user/registry-editor/ui.c
+msgid "Number base"
+msgstr "数字进制"
+
+#: user/registry-editor/ui.c
+msgid "Octal"
+msgstr "八进制"
+
+#: user/registry-editor/ui.c
+msgid "Decimal"
+msgstr "十进制"
+
+#: user/registry-editor/ui.c
+msgid "Hexadecimal"
+msgstr "十六进制"
+
+#: user/registry-editor/ui.c
+msgid "Strings, one per line"
+msgstr "每行一个字符串"
 
 #: user/registry-editor/ui.c
 msgid "Cannot create key"
@@ -122,6 +150,22 @@ msgid "Cannot delete value"
 msgstr "无法删除值"
 
 #: user/registry-editor/ui.c
+msgid "Cannot rename value"
+msgstr "无法重命名值"
+
+#: user/registry-editor/ui.c
+msgid "Cannot find key"
+msgstr "找不到项"
+
+#: user/registry-editor/ui.c
+msgid "Value already exists"
+msgstr "值已存在"
+
+#: user/registry-editor/ui.c
+msgid "Cannot stage value"
+msgstr "无法准备值编辑"
+
+#: user/registry-editor/ui.c
 msgid "Open"
 msgstr "打开"
 
@@ -144,6 +188,10 @@ msgstr "导出注册表文件"
 #: user/registry-editor/ui.c
 msgid "Key"
 msgstr "项"
+
+#: user/registry-editor/ui.c
+msgid "Edit"
+msgstr "编辑"
 
 #: user/registry-editor/ui.c
 msgid "Delete key"
