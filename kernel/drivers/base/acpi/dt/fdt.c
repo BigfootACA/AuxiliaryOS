@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"acpi-dt.h"
+#include<kernel/core/of.h>
 #include<stdlib.h>
 
 #define DT_GIC_SPI 0
@@ -125,13 +126,13 @@ static int index_of(const void*fdt,int node){
 int acpi_dt_parent(const void*fdt,int node){
 	if(node<0)return -1;
 	int slot=index_of(fdt,node);
-	return slot>=0?index_cache.parent[slot]:fdt_parent_offset(fdt,node);
+	return slot>=0?index_cache.parent[slot]:of_parent_offset(fdt,node);
 }
 
 int acpi_dt_node_by_phandle(const void*fdt,uint32_t phandle){
 	if(index_cache.fdt==fdt&&phandle>0&&phandle<DT_INDEX_MAX_PHANDLE&&index_cache.phandle[phandle]>=0)
 		return index_cache.phandle[phandle];
-	return fdt_node_offset_by_phandle(fdt,phandle);
+	return of_node_offset_by_phandle(fdt,phandle);
 }
 
 const char*acpi_dt_compatible(const void*fdt,int node,int*length){
@@ -157,7 +158,7 @@ int acpi_dt_find_compatible(const void*fdt,const char*compatible){
 		}
 		return -FDT_ERR_NOTFOUND;
 	}
-	return fdt_node_offset_by_compatible(fdt,-1,compatible);
+	return of_node_offset_by_compatible(fdt,-1,compatible);
 }
 
 /*
@@ -208,7 +209,7 @@ const uint32_t*acpi_dt_gpio_at(const void*fdt,int node,const char*name,uint32_t 
 
 /* The next node after @after (-1 to start) compatible with @compatible, upstream compatibles lent included. */
 int acpi_dt_next_compatible(const void*fdt,int after,const char*compatible){
-	if(index_cache.fdt!=fdt)return fdt_node_offset_by_compatible(fdt,after,compatible);
+	if(index_cache.fdt!=fdt)return of_node_offset_by_compatible(fdt,after,compatible);
 	for(int node=fdt_next_node(fdt,after,NULL);node>=0;node=fdt_next_node(fdt,node,NULL))
 		if(acpi_dt_is_compatible(fdt,node,compatible))return node;
 	return -FDT_ERR_NOTFOUND;
@@ -454,14 +455,14 @@ int acpi_dt_get_integer(const void*fdt,int node,const char*name,uint64_t*value){
 
 int acpi_dt_node_by_alias(const void*fdt,const char*alias){
 	const char*path=fdt_get_alias(fdt,alias);
-	return path?fdt_path_offset(fdt,path):-FDT_ERR_NOTFOUND;
+	return path?of_path_offset(fdt,path):-FDT_ERR_NOTFOUND;
 }
 
 int acpi_dt_stdout_node(const void*fdt,const char**options){
 	char name[64];
 	int length;
 	if(options)*options=NULL;
-	int chosen=fdt_path_offset(fdt,"/chosen");
+	int chosen=of_path_offset(fdt,"/chosen");
 	if(chosen<0)return chosen;
 	const char*path=fdt_getprop(fdt,chosen,"stdout-path",&length);
 	if(!path)return -FDT_ERR_NOTFOUND;
@@ -470,5 +471,5 @@ int acpi_dt_stdout_node(const void*fdt,const char**options){
 	memcpy(name,path,used);
 	name[used]=0;
 	if(options&&path[used]==':')*options=path+used+1;
-	return name[0]=='/'?fdt_path_offset(fdt,name):acpi_dt_node_by_alias(fdt,name);
+	return name[0]=='/'?of_path_offset(fdt,name):acpi_dt_node_by_alias(fdt,name);
 }

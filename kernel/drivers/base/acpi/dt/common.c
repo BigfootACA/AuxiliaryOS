@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"acpi-dt.h"
+#include<kernel/core/of.h>
 
 bool dsdt_add_resource_device(aml_bytes*scope,acpi_dt_context*context,int node,const char*name){
 	aml_bytes device,resources;
@@ -49,7 +50,9 @@ void acpi_dt_common_begin(aml_bytes*scope,acpi_dt_context*context){
 
 void dsdt_add_tree_path(aml_bytes*device,const void*fdt,int node){
 	char path[DSDT_MAX_TREE_PATH];
-	if(fdt_get_path(fdt,node,path,sizeof(path))){
+	void*blob=(void*)fdt;
+	of_node path_node={.fdt=&blob,.node=node};
+	if(of_node_full_name(&path_node,path,sizeof(path))){
 		acpi_dt_warn("%s has no path that fits in %zu characters",fdt_get_name(fdt,node,NULL),sizeof(path));
 		return;
 	}
@@ -470,7 +473,7 @@ bool dsdt_add_serial_bus_controller(
 ){
 	aml_bytes device,resources;
 	char name[5];
-	const dsdt_serial_bus_part*part=serial_bus_part(context->fdt,fdt_path_offset(context->fdt,"/"),parts,part_count);
+	const dsdt_serial_bus_part*part=serial_bus_part(context->fdt,of_path_offset(context->fdt,"/"),parts,part_count);
 	if(!part)return false;
 	aml_bytes_init(&resources);
 	if(dsdt_add_dt_resources(&resources,context->fdt,node)){

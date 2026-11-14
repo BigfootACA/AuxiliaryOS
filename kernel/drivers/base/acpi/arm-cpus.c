@@ -8,7 +8,7 @@
 static uint8_t cluster_of(const cpu*processor){
 	fdt tree=of_node_get_fdt((of_node*)&processor->of);
 	int map,cluster,index=0;
-	if(!tree||processor->of.node<0||(map=fdt_path_offset(tree,"/cpus/cpu-map"))<0)return 0;
+	if(!tree||processor->of.node<0||(map=of_path_offset(tree,"/cpus/cpu-map"))<0)return 0;
 	uint32_t phandle=fdt_get_phandle(tree,processor->of.node);
 	if(!phandle)return 0;
 	fdt_for_each_subnode(cluster,tree,map){

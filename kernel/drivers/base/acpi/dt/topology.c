@@ -1,13 +1,14 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"acpi-dt.h"
+#include<kernel/core/of.h>
 #include<stdlib.h>
 
 static void read_clusters(const void*fdt,acpi_dt_topology*topology){
 	topology->cluster_count=1;
 	topology->clusters[0].node=-1;
 	topology->clusters[0].core_count=(uint32_t)topology->core_count;
-	int map=fdt_path_offset(fdt,"/cpus/cpu-map"),cluster;
+	int map=of_path_offset(fdt,"/cpus/cpu-map"),cluster;
 	if(map<0){
 		acpi_dt_warn("no cpu-map; one cluster of %zu cores",topology->core_count);
 		return;
@@ -51,7 +52,7 @@ int acpi_dt_topology_read(const void*fdt,acpi_dt_topology*topology){
 	int cpus,node;
 	size_t count=0;
 	memset(topology,0,sizeof(*topology));
-	if((cpus=fdt_path_offset(fdt,"/cpus"))<0)return ENOENT;
+	if((cpus=of_path_offset(fdt,"/cpus"))<0)return ENOENT;
 	fdt_for_each_subnode(node,fdt,cpus)if(is_cpu(fdt,node))count++;
 	if(!count)return ENOENT;
 	if(!(topology->cores=calloc(count,sizeof(*topology->cores))))return ENOMEM;

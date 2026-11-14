@@ -1,12 +1,13 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"description-private.h"
+#include<kernel/core/of.h>
 #include"../../serial/pl01x-private.h"
 
 static bool chosen_console(device*dev){
 	fdt tree=of_node_get_fdt(&dev->of);
 	if(!tree)return false;
-	int chosen=fdt_path_offset(tree,"/chosen"),length;
+	int chosen=of_path_offset(tree,"/chosen"),length;
 	if(chosen<0)return dev->features.early;
 	const char*stdout_path=fdt_getprop(tree,chosen,"stdout-path",&length);
 	if(!stdout_path)stdout_path=fdt_getprop(tree,chosen,"linux,stdout-path",&length);
@@ -17,7 +18,7 @@ static bool chosen_console(device*dev){
 	memcpy(name,stdout_path,size);
 	name[size]=0;
 	const char*path=name[0]=='/'?name:fdt_get_alias(tree,name);
-	return path&&fdt_path_offset(tree,path)==dev->of.node;
+	return path&&of_path_offset(tree,path)==dev->of.node;
 }
 
 static int describe_pl01x(device*dev,const acpi_description_context*context,acpi_description_builder*builder){
