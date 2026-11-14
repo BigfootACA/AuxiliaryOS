@@ -938,7 +938,7 @@ static void process_calls(void){
 	if(child==0){
 		struct cap_data keep[2]={{0}};
 
-		keep[0].permitted=keep[0].effective=1U<<13;
+		keep[0].permitted = keep[0].effective = (1U << 13) | (1U << 7);
 		if(syscall(NR_capset,(uintn_t)&ch,(uintn_t)keep,0,0,0,0)!=0)_exit(1);
 		if(prctl(PR_SET_KEEPCAPS,1,0,0,0)!=0)_exit(2);
 		if(prctl(7,0,0,0,0)!=1)_exit(6);
@@ -946,7 +946,8 @@ static void process_calls(void){
 		memset(keep,0,sizeof(keep));
 		if(syscall(NR_capget,(uintn_t)&ch,(uintn_t)keep,0,0,0,0)!=0)_exit(4);
 		if(prctl(PR_SET_KEEPCAPS,0,0,0,0)||prctl(7,0,0,0,0))_exit(7);
-		_exit(keep[0].permitted==(1U<<13)&&!keep[0].effective?0:5);
+		_exit(keep[0].permitted == ((1U << 13) | (1U << 7)) &&
+		      !keep[0].effective ? 0 : 5);
 	}
 	check(child>0&&waitpid(child,&status,0)==child&&
 		WIFEXITED(status)&&WEXITSTATUS(status)==0,
@@ -967,12 +968,22 @@ static void process_calls(void){
 		  WIFEXITED(status) && WEXITSTATUS(status) == 0 &&
 		  prctl(PR_CAPBSET_READ, 13, 0, 0, 0) == 1,
 	      "PR_CAPBSET_DROP lowers only the caller's bounding set");
-	memset(caps,0,sizeof(caps));
-	check(syscall(NR_capset,(uintn_t)&ch,(uintn_t)caps,0,0,0,0)==0,
-		"capset accepts the empty set");
-	check(syscall(NR_capget,(uintn_t)&ch,(uintn_t)caps,0,0,0,0)==0&&
-		!caps[0].effective&&!caps[0].permitted&&!caps[1].effective&&
-		!caps[1].permitted,"capget returns the empty set");
+	child = fork();
+	if (child == 0) {
+		memset(caps, 0, sizeof(caps));
+		if (syscall(NR_capset, (uintn_t)&ch, (uintn_t)caps, 0, 0, 0, 0) != 0)
+			_exit(1);
+		if (syscall(NR_capget, (uintn_t)&ch, (uintn_t)caps, 0, 0, 0, 0) != 0 ||
+		    caps[0].effective || caps[0].permitted || caps[1].effective ||
+		    caps[1].permitted)
+			_exit(2);
+		_exit(0);
+	}
+	status = 0;
+	int cap_wait = child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status);
+
+	check(cap_wait && WEXITSTATUS(status) != 1, "capset accepts the empty set");
+	check(cap_wait && WEXITSTATUS(status) == 0, "capget returns the empty set");
 	check(syscall(NR_personality,0xffffffffU,0,0,0,0,0)>=0,
 		"personality query succeeds");
 	check(syscall(NR_getitimer,0,(uintn_t)&it,0,0,0,0)==0,
@@ -1477,7 +1488,7 @@ static void cap_exec_sets_calls(void)
 				_exit(2);
 			caps[0].inheritable = (1U << 13) | (1U << 14);
 			if (mode == 2) {
-				caps[0].permitted = caps[0].effective = 1U << 13;
+				caps[0].permitted = caps[0].effective = (1U << 13) | (1U << 7);
 				caps[1].permitted = caps[1].effective = 0;
 			}
 			if (capset(&ch, caps) < 0 ||
@@ -1489,6 +1500,11 @@ static void cap_exec_sets_calls(void)
 				_exit(5);
 			if (mode == 2 && setresuid(12345, 12345, 12345) < 0)
 				_exit(6);
+			if (mode == 2) {
+				caps[0].permitted = caps[0].effective = 1U << 13;
+				if (capset(&ch, caps) < 0)
+					_exit(8);
+			}
 			execve(argv[0], argv, envp);
 			_exit(7);
 		}
@@ -1677,14 +1693,19 @@ static void cap_bounding_calls(void)
 
 	child = fork();
 	if (child == 0) {
+		struct __user_cap_data_struct setuid_only[2] = {{0}};
+
+		setuid_only[0].permitted = setuid_only[0].effective = 1U << 7;
 		if (prctl(PR_CAPBSET_DROP, 13, 0, 0, 0) < 0)
 			_exit(1);
 		if (prctl(PR_SET_KEEPCAPS, 1, 0, 0, 0) < 0)
 			_exit(2);
-		if (capset(&ch, none) < 0)
+		if (capset(&ch, setuid_only) < 0)
 			_exit(3);
 		if (setresuid(12345, 12345, 12345) < 0)
 			_exit(4);
+		if (capset(&ch, none) < 0)
+			_exit(8);
 		if (capget(&ch, caps) < 0)
 			_exit(5);
 		if (caps[0].permitted || caps[0].effective ||
@@ -1700,14 +1721,19 @@ static void cap_bounding_calls(void)
 
 	child = fork();
 	if (child == 0) {
+		struct __user_cap_data_struct setuid_only[2] = {{0}};
+
+		setuid_only[0].permitted = setuid_only[0].effective = 1U << 7;
 		if (prctl(PR_CAPBSET_DROP, 13, 0, 0, 0) < 0)
 			_exit(1);
 		if (prctl(PR_SET_KEEPCAPS, 1, 0, 0, 0) < 0)
 			_exit(2);
-		if (capset(&ch, none) < 0)
+		if (capset(&ch, setuid_only) < 0)
 			_exit(3);
 		if (setuid(12345) < 0)
 			_exit(4);
+		if (capset(&ch, none) < 0)
+			_exit(8);
 		if (capget(&ch, caps) < 0)
 			_exit(5);
 		if (caps[0].permitted || caps[0].effective)
@@ -1778,7 +1804,7 @@ static void cap_bounding_calls(void)
 
 	child = fork();
 	if (child == 0) {
-		caps[0].permitted = caps[0].effective = (1U << 13) | (1U << 8);
+		caps[0].permitted = caps[0].effective = (1U << 13) | (1U << 8) | (1U << 7);
 		caps[0].inheritable = 1U << 13;
 		caps[1].permitted = caps[1].effective = caps[1].inheritable = 0;
 		if (capset(&ch, caps) < 0)
