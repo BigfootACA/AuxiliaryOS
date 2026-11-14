@@ -9,6 +9,8 @@
 
 #define BCD_GUID_SIZE 16U
 #define BCD_DEVICE_SIZE 0x58U
+/* Windows LOCALE_NAME_MAX_LENGTH is 85 wide characters including the NUL. */
+#define BCD_LOCALE_MAX_LENGTH 84U
 
 typedef struct bcd_guid{
 	uint8_t bytes[BCD_GUID_SIZE];
@@ -141,6 +143,18 @@ extern int bcd_object_set_string(bcd_object*object,uint32_t type,const char*text
 extern int bcd_object_set_strings(
 	bcd_object*object,uint32_t type,const char*const*strings,size_t count
 );
+/* Validate a BCP 47 (RFC 5646) locale tag over an explicit byte length:
+   a primary language of 2-3 letters (or the reserved 5-8 letters), then
+   in order an optional 4 letter script, a 2 letter or 3 digit region,
+   5-8 alphanumeric variants (or 4 starting with a digit), extensions of
+   a unique non x singleton followed by 2-8 alphanumeric subtags, and a
+   final x private use sequence; every subtag holds 1-8 ASCII alphanumerics,
+   any NUL byte inside the range and any length above BCD_LOCALE_MAX_LENGTH
+   is rejected, and extlang or grandfathered forms are unsupported. */
+extern int bcd_locale_validate(const char*text,size_t length);
+/* Validate a raw UTF-16LE REG_SZ payload: even byte length, exactly one
+   terminating NUL code unit at the end and no data after it. */
+extern int bcd_locale_validate_utf16(const void*data,size_t length);
 extern int bcd_object_set_guid_list(
 	bcd_object*object,uint32_t type,const bcd_guid*guids,size_t count
 );

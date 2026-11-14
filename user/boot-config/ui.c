@@ -160,8 +160,14 @@ static void boot_open_dialog(
 	app->edit_object=boot_selected(app);
 	app->dialog=aux_m3_dialog(app->screen,title,NULL);
 	app->input=aux_m3_text_field_input(aux_m3_text_field(app->dialog,label,NULL));
+	lv_textarea_set_max_length(app->input,
+		kind==BOOT_CONFIG_DIALOG_LOCALE?BCD_LOCALE_MAX_LENGTH:65535);
 	if(initial)lv_textarea_set_text(app->input,initial);
-	lv_textarea_set_max_length(app->input,65535);
+	if(kind==BOOT_CONFIG_DIALOG_LOCALE){
+		app->dialog_error=aux_m3_text(app->dialog,AUX_M3_TEXT_BODY_SMALL,"");
+		lv_obj_set_style_text_color(app->dialog_error,
+			aux_m3_scheme_current()->error,0);
+	}
 }
 
 static void boot_dialog_save(lv_event_t*event);
@@ -682,6 +688,19 @@ static void boot_dialog_save(lv_event_t*event){
 	case BOOT_CONFIG_DIALOG_DEVICE:
 		if(object)result=bcd_object_set_device_text(object,0x11000001,value);
 	break;
+	case BOOT_CONFIG_DIALOG_LOCALE:
+		if(*value&&bcd_locale_validate(value,strlen(value))<0){
+			if(app->dialog_error)lv_label_set_text(
+				app->dialog_error,_("Invalid language tag"));
+			return;
+		}
+		if(*value){
+			if(object)result=bcd_object_set_string(object,0x12000005,value);
+		}else if(object){
+			bcd_element*element=bcd_object_element_by_type(object,0x12000005);
+			result=element?bcd_object_delete_element(object,element):0;
+		}
+	break;
 	case BOOT_CONFIG_DIALOG_TIMEOUT:{
 		char*end;
 		unsigned long timeout;
@@ -700,7 +719,7 @@ static void boot_dialog_save(lv_event_t*event){
 		return;
 	}
 	aux_m3_dialog_close(app->dialog);
-	app->dialog=NULL,app->input=NULL,app->edit_object=NULL;
+	app->dialog=NULL,app->input=NULL,app->dialog_error=NULL,app->edit_object=NULL;
 	app->dialog_kind=BOOT_CONFIG_DIALOG_NONE;
 	boot_schedule(app);
 }
@@ -800,6 +819,28 @@ static void boot_edit_device_clicked(lv_event_t*event){
 	free(text);
 }
 
+static void boot_edit_locale_clicked(lv_event_t*event){
+	boot_config_app*app=lv_event_get_user_data(event);
+	bcd_object*object=boot_selected(app);
+	bcd_element*element=object?bcd_object_element_by_type(object,0x12000005):NULL;
+	char*locale=NULL;
+	bool invalid=false;
+	if(element){
+		size_t length=0;
+		void*data=bcd_element_data(element,&length);
+		if(data&&bcd_locale_validate_utf16(data,length)==0)
+			locale=bcd_element_string(element);
+		free(data);
+		if(!locale||strlen(locale)>BCD_LOCALE_MAX_LENGTH)
+			free(locale),locale=NULL,invalid=true;
+	}
+	boot_open_edit_dialog(app,BOOT_CONFIG_DIALOG_LOCALE,_("Edit language"),
+		_("Language"),locale);
+	if(invalid&&app->dialog_error)lv_label_set_text(app->dialog_error,
+		_("Stored language is invalid"));
+	free(locale);
+}
+
 static void boot_timeout_clicked(lv_event_t*event){
 	boot_config_app*app=lv_event_get_user_data(event);
 	char text[32];
@@ -888,6 +929,8 @@ void boot_config_build(lv_obj_t*screen,void*opaque){
 	detail=aux_m3_list(panes);
 	lv_obj_set_height(detail,LV_PCT(100));
 	lv_obj_set_flex_grow(detail,1);
+	/* Rows past the bottom stay reachable: the pane scrolls to show them. */
+	lv_obj_add_flag(detail,LV_OBJ_FLAG_SCROLLABLE);
 	app->detail=detail;
 	selected=boot_selected(app);
 	if(selected){
@@ -908,12 +951,19 @@ void boot_config_build(lv_obj_t*screen,void*opaque){
 		item=aux_m3_list_item(detail,LV_SYMBOL_EDIT,_("Description"),
 			(text=bcd_object_description(selected))?text:_("Not set"));
 		free(text);
+		aux_lv_set_accessible_name(item,_("Edit description"));
 		lv_obj_add_event_cb(item,boot_edit_description_clicked,LV_EVENT_CLICKED,app);
 		item=aux_m3_list_item(detail,LV_SYMBOL_FILE,_("Path"),NULL);
 		aux_m3_list_item_chevron(item);
+		aux_lv_set_accessible_name(item,_("Edit path"));
 		lv_obj_add_event_cb(item,boot_edit_path_clicked,LV_EVENT_CLICKED,app);
+		item=aux_m3_list_item(detail,LV_SYMBOL_LIST,_("Language"),NULL);
+		aux_m3_list_item_chevron(item);
+		aux_lv_set_accessible_name(item,_("Edit language"));
+		lv_obj_add_event_cb(item,boot_edit_locale_clicked,LV_EVENT_CLICKED,app);
 		item=aux_m3_list_item(detail,LV_SYMBOL_DRIVE,_("Device"),NULL);
 		aux_m3_list_item_chevron(item);
+		aux_lv_set_accessible_name(item,_("Edit device"));
 		lv_obj_add_event_cb(item,boot_edit_device_clicked,LV_EVENT_CLICKED,app);
 	}
 	item=aux_m3_text(screen,AUX_M3_TEXT_BODY_SMALL,

@@ -110,7 +110,8 @@ const bcd_object_type_entry*bcd_object_type_find_name(const char*name){
 const bcd_element_type_entry*bcd_element_type_find_name(const char*name){
 	static const struct{const char*name;uint32_t type;}aliases[]={
 		{"device",0x11000001},{"path",0x12000002},
-		{"description",0x12000004},{"osdevice",0x21000001},
+		{"description",0x12000004},{"locale",0x12000005},
+		{"osdevice",0x21000001},
 		{"systemroot",0x22000002},{0,0},
 	};
 	if(!name)return NULL;

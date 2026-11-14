@@ -70,6 +70,31 @@ static bool activate(aux_lv_window*window,const char*name){
 	return aux_lv_window_dispatch_input(window)==0&&aux_lv_window_poll(window,250)==0;
 }
 
+static bool activate_list_item(aux_lv_window*window,const char*name){
+	size_t length;
+	const char*text;
+	if(aux_lv_window_poll(window,250)<0)return false;
+	length=strlen(name);
+	for(size_t index=0;index<window_mock.accessibility_count;index++){
+		const struct window_accessibility_node*node=
+			&window_mock.accessibility_nodes[index];
+		if((node->role!=WINDOW_ACCESSIBILITY_ROLE_LIST_ITEM&&
+			node->role!=WINDOW_ACCESSIBILITY_ROLE_BUTTON)||
+			node->name_length!=length)continue;
+		text=window_mock.accessibility_text+node->name_offset;
+		if((size_t)node->name_offset+length>
+			sizeof(window_mock.accessibility_text)||
+			memcmp(text,name,length))continue;
+		window_fake_accessibility_action(&window_mock,node->id,
+			WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
+		check(aux_lv_window_dispatch_input(window)==0&&
+			aux_lv_window_poll(window,250)==0,
+			"the language list item accepts an accessibility activation");
+		return true;
+	}
+	return false;
+}
+
 static void click_item(lv_obj_t*list,uint32_t index){
 	lv_obj_t*item=list?lv_obj_get_child(list,(int32_t)index):NULL;
 	if(item)lv_obj_send_event(item,LV_EVENT_CLICKED,NULL);
@@ -126,6 +151,157 @@ static bool timeout_is_binary(uint32_t expected){
 	return result;
 }
 
+static bool find_label_text(lv_obj_t*object,const char*text){
+	uint32_t count=object?lv_obj_get_child_count(object):0;
+	for(uint32_t index=0;index<count;index++){
+		lv_obj_t*child=lv_obj_get_child(object,(int32_t)index);
+		if(!child||lv_obj_check_type(child,&lv_textarea_class))continue;
+		if(lv_obj_check_type(child,&lv_label_class)&&
+			!strcmp(lv_label_get_text(child),text))return true;
+		if(find_label_text(child,text))return true;
+	}
+	return false;
+}
+
+static bool dialog_shows_text(const char*text){
+	return app.dialog&&text&&find_label_text(app.dialog,text);
+}
+
+static bool locale_raw_matches(const char*expected){
+	hive_h*hive;
+	hive_node_h objects,object,elements,element;
+	hive_value_h value;
+	hive_type type;
+	size_t length=0,units;
+	char*data;
+	bool result=false;
+	if(!(hive=hivex_open(TEST_STORE,0)))return false;
+	objects=hivex_node_get_child(hive,hivex_root(hive),"Objects");
+	object=objects?hivex_node_get_child(hive,objects,app.selected):0;
+	elements=object?hivex_node_get_child(hive,object,"Elements"):0;
+	element=elements?hivex_node_get_child(hive,elements,"12000005"):0;
+	value=element?hivex_node_get_value(hive,element,"Element"):0;
+	units=strlen(expected)+1;
+	if(value&&hivex_value_type(hive,value,&type,&length)==0&&
+		type==hive_t_REG_SZ&&length==units*2&&
+		(data=hivex_value_value(hive,value,NULL,NULL))){
+		result=true;
+		for(size_t index=0;result&&index<units;index++){
+			uint16_t unit=(uint16_t)((uint8_t)data[index*2]|
+				((uint16_t)(uint8_t)data[index*2+1]<<8));
+			uint16_t want=index+1<units?
+				(uint16_t)(uint8_t)expected[index]:0;
+			if(unit!=want)result=false;
+		}
+		free(data);
+	}
+	hivex_close(hive);
+	return result;
+}
+
+static bool locale_raw_absent(void){
+	hive_h*hive;
+	hive_node_h objects,object,elements;
+	bool result=false;
+	if(!(hive=hivex_open(TEST_STORE,0)))return false;
+	objects=hivex_node_get_child(hive,hivex_root(hive),"Objects");
+	object=objects?hivex_node_get_child(hive,objects,app.selected):0;
+	elements=object?hivex_node_get_child(hive,object,"Elements"):0;
+	result=elements&&!hivex_node_get_child(hive,elements,"12000005");
+	hivex_close(hive);
+	return result;
+}
+
+static bool inject_corrupt_locale(void){
+	static const char payload[]={
+		'e',0,'n',0,'-',0,'U',0,'S',0,0,0,
+		'd',0,'e',0,'-',0,'D',0,'E',0,0,0,
+	};
+	hive_set_value value={
+		.key=(char*)"Element",.t=hive_t_REG_SZ,
+		.len=sizeof(payload),.value=(char*)payload,
+	};
+	char temp[]="/tmp/boot-config-selftest-corrupt-XXXXXX";
+	hive_h*hive=hivex_open(TEST_STORE,HIVEX_OPEN_WRITE);
+	hive_node_h objects,object,elements,element;
+	int descriptor;
+	bool result=false;
+	if(!hive)return false;
+	objects=hivex_node_get_child(hive,hivex_root(hive),"Objects");
+	object=objects?hivex_node_get_child(hive,objects,app.selected):0;
+	elements=object?hivex_node_get_child(hive,object,"Elements"):0;
+	element=elements?hivex_node_get_child(hive,elements,"12000005"):0;
+	if(!element&&elements)element=hivex_node_add_child(hive,elements,"12000005");
+	if(element&&hivex_node_set_value(hive,element,&value,0)==0&&
+		(descriptor=mkstemp(temp))>=0){
+		close(descriptor);
+		result=hivex_commit(hive,temp,0)==0&&rename(temp,TEST_STORE)==0;
+		if(!result)unlink(temp);
+	}
+	hivex_close(hive);
+	return result;
+}
+
+static void test_locale_validation(void){
+	static const char embedded[]={'e','n',0,'U','S'};
+	static const uint8_t terminated[]={'e',0,'n',0,0,0};
+	static const uint8_t trailer[]={'e',0,0,0,'n',0,0,0};
+	static const uint8_t odd[]={'e',0,0};
+	/* Legal subtags packed to exactly the Windows length limit. */
+	static const char longest[]=
+		"en-Latn-US-abcdefgh-ijklmnop-qrstuvwx-yz012345"
+		"-67890abc-defghijk-lmnopqrs-u-01234567";
+	check(sizeof(longest)-1==BCD_LOCALE_MAX_LENGTH,
+		"the longest legal tag fills exactly the 84 character limit");
+	check(bcd_locale_validate("zh-TW",5)==0&&
+		bcd_locale_validate("en-US-u-ca-gregory",18)==0&&
+		bcd_locale_validate(longest,sizeof(longest)-1)==0,
+		"the locale validator accepts legal tags longer than 16 characters");
+	check(bcd_locale_validate(longest,sizeof(longest))<0,
+		"the locale validator enforces the 84 character Windows limit");
+	check(bcd_locale_validate("",0)<0&&bcd_locale_validate(NULL,0)<0,
+		"the locale validator rejects an empty tag");
+	check(bcd_locale_validate("-en",3)<0&&bcd_locale_validate("en-",3)<0,
+		"the locale validator rejects a leading or trailing hyphen");
+	check(bcd_locale_validate("en--US",6)<0,
+		"the locale validator rejects an empty subtag");
+	check(bcd_locale_validate("en US",5)<0&&
+		bcd_locale_validate("\xe4\xb8\xad\xe6\x96\x87",6)<0,
+		"the locale validator rejects non ASCII characters");
+	check(bcd_locale_validate(embedded,sizeof(embedded))<0,
+		"the locale validator rejects an embedded NUL");
+	check(bcd_locale_validate("a",1)<0&&
+		bcd_locale_validate("123",3)<0&&
+		bcd_locale_validate("abcd",4)<0&&
+		bcd_locale_validate("abcdefghi",9)<0,
+		"the locale validator rejects a primary subtag outside two to three or five to eight letters");
+	check(bcd_locale_validate("en-123456789",12)<0&&
+		bcd_locale_validate("en-abcdefghi",12)<0,
+		"the locale validator rejects a subtag longer than eight characters");
+	check(bcd_locale_validate("en-US-Latn",10)<0&&
+		bcd_locale_validate("zh-yue",6)<0&&
+		bcd_locale_validate("sl-rozaj-ROZAJ",14)<0,
+		"the locale validator rejects subtags out of order or unsupported");
+	check(bcd_locale_validate("en-u",4)<0&&
+		bcd_locale_validate("en-a-b",6)<0&&
+		bcd_locale_validate("en-u-x-private",14)<0&&
+		bcd_locale_validate("en-u-ca-u-co",12)<0&&
+		bcd_locale_validate("x",1)<0,
+		"the locale validator rejects malformed extensions and private use");
+	check(bcd_locale_validate("en-Latn-US",10)==0&&
+		bcd_locale_validate("de-DE-1901",10)==0&&
+		bcd_locale_validate("sl-rozaj-biske",14)==0,
+		"the locale validator accepts script region and variant subtags in order");
+	check(bcd_locale_validate("abcde",5)==0&&
+		bcd_locale_validate("x-private",9)==0&&
+		bcd_locale_validate("en-u-ca-x-private",17)==0,
+		"the locale validator accepts reserved primaries and private use");
+	check(bcd_locale_validate_utf16(terminated,sizeof(terminated))==0&&
+		bcd_locale_validate_utf16(trailer,sizeof(trailer))<0&&
+		bcd_locale_validate_utf16(odd,sizeof(odd))<0,
+		"the raw locale validator demands one NUL terminated UTF-16 string");
+}
+
 static void test_window(void){
 	struct aux_lv_window_create options={
 		.width=820,
@@ -167,7 +343,7 @@ static void test_window(void){
 	check(aux_lv_window_present(window)==0&&aux_lv_window_poll(window,0)==0,
 		"the boot configuration window presents");
 	check(app.order_count==1&&lv_obj_get_child_count(app.list)==1&&
-		lv_obj_get_child_count(app.detail)>=7,
+		lv_obj_get_child_count(app.detail)>=8,
 		"the entry list and details show the store");
 	check(find_button("New boot entry")&&find_button("Copy boot entry")&&
 		find_button("Delete boot entry")&&find_button("Set default boot entry")&&
@@ -208,7 +384,110 @@ static void test_window(void){
 		check(text&&!strcmp(text,"\\Windows\\loader.efi"),"the GUI creates and saves the complete path string");
 		free(text),bcd_store_close(reopened);
 	}
-	lv_obj_t*device_item=lv_obj_get_child(app.detail,6);
+	lv_obj_t*locale_item=lv_obj_get_child(app.detail,6);
+	if(locale_item)lv_obj_send_event(locale_item,LV_EVENT_CLICKED,NULL);
+	check(app.dialog&&app.dialog_kind==BOOT_CONFIG_DIALOG_LOCALE,
+		"the preferred locale opens for custom editing");
+	if(app.dialog&&app.input)
+		check(lv_textarea_get_max_length(app.input)==BCD_LOCALE_MAX_LENGTH,
+			"locale input accepts every legal tag up to the Windows limit");
+	{
+		static const char*const rejected[]={
+			"-en-US","en-US-","en--US","en US","en_US",
+			"\xe4\xb8\xad\xe6\x96\x87",
+		};
+		for(size_t index=0;index<sizeof(rejected)/sizeof(*rejected);index++){
+			if(!app.dialog||!app.input){
+				locale_item=lv_obj_get_child(app.detail,6);
+				if(locale_item)lv_obj_send_event(locale_item,
+					LV_EVENT_CLICKED,NULL);
+			}
+			if(!app.dialog||!app.input){
+				check(false,"the locale dialog reopens for the next input");
+				break;
+			}
+			lv_textarea_set_text(app.input,rejected[index]);
+			save_dialog(window);
+			check(app.dialog&&app.dialog_kind==BOOT_CONFIG_DIALOG_LOCALE,
+				"an invalid language tag keeps the dialog open");
+			check(dialog_shows_text(_("Invalid language tag")),
+				"an invalid language tag reports a locale specific error");
+			check(locale_raw_absent(),
+				"a rejected language tag never reaches the store");
+		}
+	}
+	if(!app.dialog||!app.input){
+		locale_item=lv_obj_get_child(app.detail,6);
+		if(locale_item)lv_obj_send_event(locale_item,LV_EVENT_CLICKED,NULL);
+	}
+	if(app.dialog&&app.input){
+		lv_textarea_set_text(app.input,"en-US-u-ca-gregory");
+		save_dialog(window);
+	}
+	check(!app.dialog,"a valid long language tag saves and closes the dialog");
+	check(locale_raw_matches("en-US-u-ca-gregory"),
+		"the long tag is stored as one NUL terminated REG_SZ string");
+	{
+		bcd_store*reopened=bcd_store_open(TEST_STORE,false);
+		bcd_object*object=reopened?bcd_store_object(reopened,app.selected):NULL;
+		bcd_element*element=object?bcd_object_element_by_type(object,0x12000005):NULL;
+		char*text=element?bcd_element_string(element):NULL;
+		check(text&&!strcmp(text,"en-US-u-ca-gregory"),
+			"the GUI creates and saves the custom preferred locale");
+		free(text),bcd_store_close(reopened);
+	}
+	locale_item=lv_obj_get_child(app.detail,6);
+	if(locale_item)lv_obj_send_event(locale_item,LV_EVENT_CLICKED,NULL);
+	check(app.dialog&&app.input&&
+		!strcmp(lv_textarea_get_text(app.input),"en-US-u-ca-gregory"),
+		"reopening the editor presents the stored custom preferred locale");
+	if(app.dialog)save_dialog(window);
+	locale_item=lv_obj_get_child(app.detail,6);
+	if(locale_item)lv_obj_scroll_to_view(locale_item,LV_ANIM_OFF);
+	check(activate_list_item(window,"Edit language"),
+		"the language row is reachable through accessibility");
+	check(app.dialog&&app.dialog_kind==BOOT_CONFIG_DIALOG_LOCALE,
+		"accessibility activation opens the locale dialog");
+	if(app.dialog)save_dialog(window);
+	check(locale_raw_matches("en-US-u-ca-gregory"),
+		"resaving the presented locale preserves every UTF-16 code unit");
+	locale_item=lv_obj_get_child(app.detail,6);
+	if(locale_item)lv_obj_send_event(locale_item,LV_EVENT_CLICKED,NULL);
+	if(app.dialog&&app.input){
+		lv_textarea_set_text(app.input,"");
+		save_dialog(window);
+	}
+	check(!app.dialog,"saving an empty language closes the dialog");
+	check(locale_raw_absent(),
+		"an empty language removes the element instead of an empty REG_SZ");
+	check(inject_corrupt_locale(),
+		"inject a corrupt locale with data after the terminator");
+	check(boot_config_open(&app,TEST_STORE)==0,
+		"the store reloads with the corrupt locale in place");
+	boot_config_build(screen,&app);
+	aux_lv_tick(33);
+	aux_lv_timer_handler();
+	{
+		lv_obj_t*row=lv_obj_get_child(app.list,1);
+		if(row)lv_obj_send_event(row,LV_EVENT_CLICKED,NULL);
+		aux_lv_tick(33);
+		aux_lv_timer_handler();
+	}
+	locale_item=lv_obj_get_child(app.detail,6);
+	if(locale_item)lv_obj_send_event(locale_item,LV_EVENT_CLICKED,NULL);
+	check(app.dialog&&app.dialog_kind==BOOT_CONFIG_DIALOG_LOCALE,
+		"a corrupt stored locale still opens the editor");
+	check(app.dialog&&app.input&&!lv_textarea_get_text(app.input)[0],
+		"a corrupt stored locale is not silently truncated into the editor");
+	check(dialog_shows_text(_("Stored language is invalid")),
+		"a corrupt stored locale reports a locale specific error");
+	if(app.dialog&&app.input){
+		lv_textarea_set_text(app.input,"zh-TW");
+		save_dialog(window);
+	}
+	check(locale_raw_matches("zh-TW"),
+		"a valid language replaces the corrupt stored locale");
+	lv_obj_t*device_item=lv_obj_get_child(app.detail,7);
 	if(device_item)lv_obj_send_event(device_item,LV_EVENT_CLICKED,NULL);
 	check(app.dialog&&app.dialog_kind==BOOT_CONFIG_DIALOG_DEVICE,"open an absent device for invalid editing");
 	if(app.dialog&&app.input){
@@ -228,7 +507,7 @@ static void test_window(void){
 			"later GUI saves never persist a device from rejected text");
 		bcd_store_close(reopened);
 	}
-	device_item=lv_obj_get_child(app.detail,6);
+	device_item=lv_obj_get_child(app.detail,7);
 	if(device_item)lv_obj_send_event(device_item,LV_EVENT_CLICKED,NULL);
 	check(app.dialog&&app.dialog_kind==BOOT_CONFIG_DIALOG_DEVICE,"entry device opens for editing");
 	if(app.dialog&&app.input){
@@ -253,7 +532,7 @@ static void test_window(void){
 		check(element&&bcd_element_set_binary(element,mbr,sizeof(mbr))==0&&
 			bcd_store_commit(app.store)==0,"prepare an independent MBR for the GUI");
 		boot_config_build(screen,&app);
-		device_item=lv_obj_get_child(app.detail,6);
+		device_item=lv_obj_get_child(app.detail,7);
 		if(device_item)lv_obj_send_event(device_item,LV_EVENT_CLICKED,NULL);
 		check(app.dialog&&app.input&&!strncmp(lv_textarea_get_text(app.input),"partition=mbr:",14),
 			"the GUI identifies MBR signature and offset instead of GPT GUIDs");
@@ -522,6 +801,7 @@ static void test_window(void){
 int main(void){
 	(void)textdomain("boot-config");
 	check(prepare_store()==0,"generate a BCD store fixture");
+	test_locale_validation();
 	test_window();
 	unlink(TEST_STORE);
 	if(failures){

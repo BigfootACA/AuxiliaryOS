@@ -467,6 +467,87 @@ int bcd_utf16_to_utf8(const void*data,size_t length,char**text){
 	return -1;
 }
 
+static bool locale_alnum(char c){
+	return (c>='0'&&c<='9')||(c>='a'&&c<='z')||(c>='A'&&c<='Z');
+}
+
+static bool locale_alpha(char c){
+	return (c>='a'&&c<='z')||(c>='A'&&c<='Z');
+}
+
+/* BCP 47 (RFC 5646): language ["-" script] ["-" region] *("-" variant)
+   *("-" extension) ["-" privateuse], every subtag 1-8 alphanumerics. States:
+   0 wants the primary language, 1-4 follow language, script, region and a
+   variant, 5 is inside an extension, 6 inside the private use sequence.
+   Extlang and irregular grandfathered tags are unsupported and rejected. */
+int bcd_locale_validate(const char*text,size_t length){
+	size_t at=0,variants=0;
+	unsigned state=0;
+	uint64_t singletons=0;
+	bool filled=false;
+	if(!text||!length||length>BCD_LOCALE_MAX_LENGTH)return -(errno=EINVAL);
+	for(size_t index=0;index<length;index++)
+		if(!text[index]||(!locale_alnum(text[index])&&text[index]!='-'))
+			return -(errno=EINVAL);
+	while(at<=length){
+		size_t end=at,alpha=0,digit=0,count;
+		while(end<length&&text[end]!='-')end++;
+		count=end-at;
+		if(!count||count>8)return -(errno=EINVAL);
+		for(size_t index=at;index<end;index++){
+			alpha+=locale_alpha(text[index]);
+			digit+=text[index]>='0'&&text[index]<='9';
+		}
+		if(count==1&&(text[at]=='x'||text[at]=='X')&&state!=6){
+			if(state==5&&!filled)return -(errno=EINVAL);
+			state=6,filled=false;
+		}else if(state==0){
+			if(alpha!=count||(count!=2&&count!=3&&count<5))
+				return -(errno=EINVAL);
+			state=1;
+		}else if(state==6){
+			filled=true;
+		}else if(count==1){
+			unsigned bit=text[at]<='9'?text[at]-'0':10+((text[at]|32)-'a');
+			if((state==5&&!filled)||(singletons>>bit&1))
+				return -(errno=EINVAL);
+			singletons|=1ULL<<bit,state=5,filled=false;
+		}else if(state==5){
+			filled=true;
+		}else if(count==4&&alpha==4&&state==1){
+			state=2;
+		}else if(((count==2&&alpha==2)||(count==3&&digit==3))&&state<=2){
+			state=3;
+		}else if(count>=5||(count==4&&text[at]>='0'&&text[at]<='9')){
+			if(state!=4)variants=at;
+			for(size_t previous=variants;previous<at;){
+				size_t end_previous=previous,matched=0;
+				while(end_previous<at&&text[end_previous]!='-')end_previous++;
+				if(end_previous-previous==count){
+					while(matched<count&&
+						(text[previous+matched]|32)==(text[at+matched]|32))matched++;
+					if(matched==count)return -(errno=EINVAL);
+				}
+				previous=end_previous+1;
+			}
+			state=4;
+		}else return -(errno=EINVAL);
+		at=end<length?end+1:length+1;
+	}
+	if((state==5||state==6)&&!filled)return -(errno=EINVAL);
+	return 0;
+}
+
+int bcd_locale_validate_utf16(const void*data,size_t length){
+	const uint8_t*input=data;
+	if(!data||length<2||(length%2))return -(errno=EINVAL);
+	for(size_t index=0;;index+=2){
+		uint16_t unit=get_le16(input+index);
+		if(index+2==length)return unit?-(errno=EINVAL):0;
+		if(!unit)return -(errno=EINVAL);
+	}
+}
+
 int bcd_set_value(
 	bcd_store*store,hive_node_h node,const char*name,hive_type type,
 	const void*data,size_t length
