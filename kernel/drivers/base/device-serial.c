@@ -93,7 +93,8 @@ static bool match_driver(const driver*drv,fdt*fdt,int off,int parent_node,struct
 	if(match->address.valid&&match_driver_address(fdt,off,parent_node,match->address.base))return true;
 	if(match->path.path){
 		if(match->path.len<=0)match->path.len=strlen(match->path.path);
-		if(fdt_get_path(fdt_address,off,curr,sizeof(curr))<0)return false;
+		of_node path_node={.fdt=&fdt_address,.node=off};
+		if(of_node_full_name(&path_node,curr,sizeof(curr))<0)return false;
 		curr_len=strlen(curr);
 		if(match->path.len==curr_len&&memcmp(match->path.path,curr,curr_len)==0)return true;
 	}
@@ -147,23 +148,25 @@ static device*scan_serial_driver(list_ext**lst,fdt*fdt,int off,int parent_node,s
 
 static void boot_serial_attach_parent(device*dev){
 	device*parent;
-	fdt tree;
-	int r,node;
+	int r;
+	of_node node;
 	if(!dev||dev->parent)return;
 	if(dev->acpi){
 		if(device_register(drv_system,dev)!=0)dev_warn(dev,"register device failed: %s",strerr);
 		return;
 	}
-	if((tree=of_node_get_fdt(&dev->of))==NULL)return;
-	node=fdt_parent_offset(tree,dev->of.node);
-	while(node>=0){
-		if((parent=device_find_by_node(tree,node))&&parent->status==DEVICE_STARTED){
+	if(!of_node_is_valid(&dev->of))return;
+	if(of_get_parent(&dev->of,&node)){
+		if((r=device_register(drv_system,dev))!=0)errno=r;
+		return;
+	}
+	do{
+		if((parent=device_find_by_of_node(&node))&&parent->status==DEVICE_STARTED){
 			if((r=device_register(parent,dev))==0)return;
 			errno=r;
 			break;
 		}
-		node=fdt_parent_offset(tree,node);
-	}
+	}while(!of_get_parent(&node,&node));
 	if((r=device_register(drv_system,dev))!=0)errno=r;
 }
 
@@ -201,7 +204,7 @@ int boot_serial_find_ramoops(fdt tree,int root,int*offset){
 	int console=-1,other=-1,memory;
 	if(!tree||root<0||!offset)return EINVAL;
 	*offset=-1;
-	if((memory=fdt_subnode_offset(tree,root,"reserved-memory"))<0)
+	if((memory=of_subnode_offset(tree,root,"reserved-memory"))<0)
 		return ENOENT;
 	scan_ramoops_children(tree,memory,&console,&other);
 	if(console>=0)*offset=console;
@@ -217,7 +220,7 @@ static int serial_path_node(fdt tree,const char*selection){
 	if(strlcpy(path,selection,sizeof(path))>=sizeof(path))return -1;
 	path[strcspn(path,":,")]=0;
 	resolved=path[0]=='/'?path:fdt_get_alias(tree,path);
-	return resolved?fdt_path_offset(tree,resolved):-1;
+	return resolved?of_path_offset(tree,resolved):-1;
 }
 
 bool boot_serial_ramoops_trace_enabled(void){
@@ -245,7 +248,7 @@ int boot_serial_find_console(fdt tree,const char*selection,const char*early,int*
 			return boot_serial_find_ramoops(tree,0,node);
 		return *node<0?ENOENT:0;
 	}
-	if((chosen=fdt_path_offset(tree,"/chosen"))>=0&&
+	if((chosen=of_path_offset(tree,"/chosen"))>=0&&
 	   (path=fdt_stringlist_get(tree,chosen,"stdout-path",0,&length))){
 		*node=serial_path_node(tree,path);
 		return *node<0?ENOENT:0;
@@ -267,7 +270,7 @@ int boot_serial_find_console(fdt tree,const char*selection,const char*early,int*
 		int offset=-1;
 		while((offset=fdt_next_node(tree,offset,NULL))>=0)
 			if(fdt_is_enabled(tree,offset)&&match_driver_address(
-				&tree,offset,fdt_parent_offset(tree,offset),(uint64_t)address)){
+				&tree,offset,of_parent_offset(tree,offset),(uint64_t)address)){
 				*node=offset;
 				return 0;
 			}
@@ -308,7 +311,7 @@ static bool do_scan_firmware_displays(list_ext**lst){
 	of_match*of=NULL;
 	bool found=false;
 	int chosen,off;
-	if((chosen=fdt_path_offset(fdt_address,"/chosen"))>=0)fdt_for_each_subnode(off,fdt_address,chosen){
+	if((chosen=of_path_offset(fdt_address,"/chosen"))>=0)fdt_for_each_subnode(off,fdt_address,chosen){
 		struct serial_match match={.node.off=off};
 		if(!fdt_is_enabled(fdt_address,off))continue;
 		if(!(drv=driver_find_by_node(fdt_address,off,&of))||drv->type!=DRIVER_DISPLAY||!drv->features.early)continue;
@@ -364,7 +367,7 @@ static bool do_scan_serial(list_ext**lst){
 		if((*lst=list_first_ext(*lst)))return true;
 	}
 	if(scan_serial_sources(lst))return true;
-	if(unlikely((root=fdt_path_offset(fdt_address,"/"))<0))return false;
+	if(unlikely((root=of_path_offset(fdt_address,"/"))<0))return false;
 	if(!bootserial[0]&&cmdline_get_value(console,sizeof(console),"console")){
 		match.node.off=serial_path_node(fdt_address,console);
 	}
@@ -475,7 +478,7 @@ void boot_serial_attach_ramoops(void){
 	device*d;
 	int root,node;
 	if(boot_info.source==BOOT_SOURCE_ACPI)return;
-	if((root=fdt_path_offset(fdt_address,"/"))<0)return;
+	if((root=of_path_offset(fdt_address,"/"))<0)return;
 	if(ramoops_trace[0]){
 		const driver*drv;
 		node=serial_path_node(fdt_address,ramoops_trace);
