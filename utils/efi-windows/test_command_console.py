@@ -4,6 +4,7 @@ import importlib.util
 import io
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -11,6 +12,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import test_command_result as results
+from result_disk import create, image_spec
 
 
 spec = importlib.util.spec_from_file_location('command_console', Path(__file__).with_name('command-console.py'))
@@ -18,6 +20,7 @@ command = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(command)
 
 
+@unittest.skipUnless(shutil.which('mkfs.fat') and shutil.which('mcopy'), 'FAT host tools required')
 class CommandConsoleTest(unittest.TestCase):
     def setUp(self):
         output = Path(os.environ.get('O', 'build-agent2'))
@@ -25,7 +28,9 @@ class CommandConsoleTest(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.directory = Path(temporary.name).resolve()
         self.image = self.directory / 'result.img'
-        self.image.touch()
+        case = self.directory / 'case.id'
+        case.write_text(results.CommandResultTest.case + '\n')
+        create(self.image, Path(__file__).with_name('accept.cmd'), case)
         self.now = 0
         self.addCleanup(patch.stopall)
         self.connection = patch.object(command, 'EfiInputQmp').start().return_value
@@ -64,6 +69,7 @@ class CommandConsoleTest(unittest.TestCase):
         self.assertEqual(deadline, 5)
         result = self.directory / ('windows-command-' + results.CommandResultTest.invocation + '.txt')
         self.assertEqual(result.read_bytes(), results.CommandResultTest.result)
+        self.assertEqual(self.copy.call_args.args[0][2], image_spec(self.image))
         self.connection.close.assert_called_once()
 
     def test_failed_readiness_retries_the_same_short_path_promptly(self):
