@@ -18,6 +18,7 @@
 #include<libfdt.h>
 #include<kernel/core/log.h>
 #include<kernel/core/of.h>
+#include<kernel/core/of-tree.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
@@ -173,8 +174,7 @@ static int ipa_enable_power(device*dev,const ipa_profile*profile,ipa_hw*ipa){
 	uint64_t rate;
 	int r;
 	if((r=ipa_clock_profile(ipa->version,&name,&rate)))return r;
-	if(profile->downstream_wrapper)ipa->core_clock=clk_get_by_name(dev,name);
-	else ipa->core_clock=clk_get(dev,"core");
+	ipa->core_clock = clk_get(dev, profile->downstream_wrapper ? name : "core");
 	if(!ipa->core_clock){
 		r=errno?:EPROBE_DEFER;
 		if(profile->downstream_wrapper&&r==ENOENT)r=EPROBE_DEFER;
@@ -244,6 +244,21 @@ static int ipa_configure(ipa_hw*ipa){
 int ipa_test_clock_profile(uint32_t version,const char**name,uint64_t*rate){
 	return ipa_clock_profile(version,name,rate);
 }
+
+int ipa_test_enable_power(device *dev, uint32_t version, bool downstream, clk_hw **selected)
+{
+	ipa_hw ipa = {.version = version};
+	ipa_profile profile = {.downstream_wrapper = downstream};
+	int r = ipa_enable_power(dev, &profile, &ipa);
+
+	if (!r) {
+		if (selected)
+			*selected = ipa.core_clock->hw;
+		clk_disable_unprepare(ipa.core_clock);
+		clk_put(ipa.core_clock);
+	}
+	return r;
+}
 #endif
 
 #ifdef CONFIG_FULL_SELFTEST
@@ -306,21 +321,61 @@ static int ipa_remove(device*dev){
 	return 0;
 }
 
-static int ipa_smmu_read_range(ipa_smmu_context*context){
-	uint32_t start,size;
-	int count;
-	count=of_count_u32(&context->dev->of,"qcom,iova-mapping");
-	if(count==-FDT_ERR_NOTFOUND)return context->profile->require_iova_range?EINVAL:0;
-	if(count!=2)return EINVAL;
-	if(
-		of_read_u32_index(&context->dev->of,"qcom,iova-mapping",0,&start)!=0||
-		of_read_u32_index(&context->dev->of,"qcom,iova-mapping",1,&size)!=0||
-		!size||start>UINT32_MAX-size
-	)return EINVAL;
-	context->iova_start=start;
-	context->iova_size=size;
+static int ipa_smmu_read_range(ipa_smmu_context *context)
+{
+	const char *property = "qcom,iova-mapping";
+	of_node parent;
+	uint64_t start = 0, size = 0;
+	uint32_t cell;
+	int count = of_count_u32(&context->dev->of, property);
+	int pool = of_count_u32(&context->dev->of, "qcom,iommu-dma-addr-pool");
+	int address_cells = 1, size_cells = 1;
+
+	if (count != -FDT_ERR_NOTFOUND && pool != -FDT_ERR_NOTFOUND)
+		return EINVAL;
+	if (count == -FDT_ERR_NOTFOUND) {
+		if (pool == -FDT_ERR_NOTFOUND)
+			return context->profile->require_iova_range ? EINVAL : 0;
+		property = "qcom,iommu-dma-addr-pool";
+		count = pool;
+		if (of_get_parent(&context->dev->of, &parent))
+			return EINVAL;
+		address_cells = of_get_address_cells(&parent);
+		size_cells = of_get_size_cells(&parent);
+	}
+	if (address_cells < 1 || address_cells > 2 || size_cells < 1 || size_cells > 2 ||
+	    count != address_cells + size_cells)
+		return EINVAL;
+	for (int index = 0; index < count; index++) {
+		if (of_read_u32_index(&context->dev->of, property, index, &cell))
+			return EINVAL;
+		if (index < address_cells)
+			start = (start << 32) | cell;
+		else
+			size = (size << 32) | cell;
+	}
+	if (!size || start > UINT64_MAX - (size - 1) ||
+	    (pool == -FDT_ERR_NOTFOUND && start > UINT32_MAX - size))
+		return EINVAL;
+	context->iova_start = start;
+	context->iova_size = size;
 	return 0;
 }
+
+#ifdef CONFIG_FULL_SELFTEST
+int ipa_test_smmu_range(device *dev, bool required, uint64_t *start, uint64_t *size)
+{
+	ipa_smmu_profile profile = {.require_iova_range = required};
+	ipa_smmu_context context = {.dev = dev, .profile = &profile};
+	int r = ipa_smmu_read_range(&context);
+
+	if (!r) {
+		*start = context.iova_start;
+		*size = context.iova_size;
+	}
+	return r;
+}
+#endif
 
 static int ipa_smmu_page_mapping(
 	uint32_t raw_iova,uint32_t raw_paddr,uint32_t raw_size,
@@ -390,10 +445,7 @@ static int ipa_smmu_probe(device*dev){
 	if((r=dma_set_mask_and_coherent(dev,UINT64_MAX))!=0)return r;
 	if((r=ipa_smmu_read_range(context))!=0)return r;
 	if((r=ipa_smmu_map_additional(context))!=0)return r;
-	dev_info(
-		dev,"Qualcomm IPA %s SMMU context ready%s",
-		profile->name,context->iova_size?" with private IOVA range":""
-	);
+	dev_info(dev, "Qualcomm IPA %s SMMU context ready", profile->name);
 	return 0;
 }
 
