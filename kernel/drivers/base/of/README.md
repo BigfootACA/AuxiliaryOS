@@ -32,14 +32,17 @@ lock protects publication, not reader reclamation. Boot seeds existing device
 slots before SMP. Runtime slot access uses the device registry lock, including
 removal and multiple devices sharing one node.
 
-The 24-byte legacy node fields and offset bridge remain during backend delivery
-(a) and the independently verified subsystem migrations (b). New operations
-and driver scan hot paths dispatch through the ops.
-Unwrapped temporary blobs use the reference ops, so mutable boot handoff blobs
-are never silently indexed. The final migration commit (c) MUST delete the
-legacy fields and bridges; they are not a compatibility ABI. Until then,
-unflattened trees also borrow the original blob solely for legacy readers, so
-callers must retain that blob despite the owned node/property storage.
+The 24-byte legacy node fields and offset bridges remain during backend delivery
+(a) and the independently verified subsystem migrations (b). `of_parent_offset`,
+`of_path_offset`, `of_subnode_offset`, `of_node_offset_by_compatible` and
+`of_node_offset_by_phandle` are drop-in libfdt replacements that dispatch through
+the selected backend. New operations and driver scan hot paths use the handle
+API. Mutable boot handoff blobs (UEFI loader, packed native Image copies) keep
+calling libfdt directly so they are never silently indexed. The final migration
+commit (c) MUST delete the legacy fields and bridges; they are not a
+compatibility ABI. Until then, unflattened trees also borrow the original blob
+solely for legacy readers, so callers must retain that blob despite the owned
+node/property storage.
 Runtime changesets and generation handling belong to later steps.
 
 Cell-width access keeps the existing inclusive ancestor lookup semantics.

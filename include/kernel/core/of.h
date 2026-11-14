@@ -147,4 +147,5 @@ extern int of_irq_get_array(of_node*node,unsigned*irqs,irq_type*types,unsigned c
 #ifdef __cplusplus
 }
 #endif
+#include<kernel/core/of-tree.h>
 #endif

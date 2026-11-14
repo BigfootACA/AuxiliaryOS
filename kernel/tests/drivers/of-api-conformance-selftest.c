@@ -89,12 +89,14 @@ static void check_node(fdt blob,of_tree*tree,of_tree*reference,int offset,int co
 		check(of_node_legacy_offset(&child)==child_offset,"child/sibling order");
 		const char*name=fdt_get_name(blob,child_offset,NULL);
 		check(!of_get_child_by_name(&node,name,&found)&&of_node_equal(&found,&child),"child by name");
+		check(of_subnode_offset(blob,offset,name)==child_offset,"subnode offset bridge");
 		child_offset=fdt_next_subnode(blob,child_offset);
 	}
 	check(child_offset<0&&r==ENOENT,"child end");
 	check(!fdt_get_path(blob,offset,expected,sizeof(expected))&&
 		!of_node_full_name(&node,actual,sizeof(actual))&&!strcmp(expected,actual),"path");
 	check(!of_find_node_by_path(&node,expected,&found)&&of_node_equal(&node,&found),"path lookup");
+	check(of_path_offset(blob,expected)==offset,"path offset bridge");
 	char*copy=of_get_name(&node,NULL);
 	check(offset==0?!copy:copy&&!strcmp(copy,fdt_get_name(blob,offset,NULL)),"allocated name");free(copy);
 	const char*name=of_node_name(&node,&length);
@@ -102,6 +104,8 @@ static void check_node(fdt blob,of_tree*tree,of_tree*reference,int offset,int co
 	check(backend==OF_BACKEND_UNFLATTENED?!in_blob(blob,name):name==fdt_get_name(blob,offset,NULL),"name ownership");
 	check(of_is_enabled(&node)==fdt_is_enabled(blob,offset),"enabled");
 	check(of_is_compatible(&node,"test,shape")==!fdt_node_check_compatible(blob,offset,"test,shape"),"compatible");
+	check(of_node_offset_by_compatible(blob,-1,"test,shape")==
+		fdt_node_offset_by_compatible(blob,-1,"test,shape"),"compatible offset bridge");
 	check(of_get_address_cells(&node)==fdt_get_address_cells(blob,offset),"address cells");
 	check(of_get_size_cells(&node)==fdt_get_size_cells(blob,offset),"size cells");
 	uint32_t phandle=fdt_get_phandle(blob,offset);
@@ -109,6 +113,7 @@ static void check_node(fdt blob,of_tree*tree,of_tree*reference,int offset,int co
 		int first=fdt_node_offset_by_phandle(blob,phandle);
 		check(!of_find_node_by_phandle(&node,phandle,&found)&&of_node_legacy_offset(&found)==first,"phandle");
 		check(!of_find_node_offset_by_phandle(blob,phandle,&po)&&po==first,"phandle offset bridge");
+		check(of_node_offset_by_phandle(blob,phandle)==first,"phandle offset value");
 	}
 	check(of_find_node_by_phandle(&node,0,&found)==EINVAL&&
 		of_find_node_by_phandle(&node,UINT32_MAX,&found)==ENOENT,"invalid phandle");

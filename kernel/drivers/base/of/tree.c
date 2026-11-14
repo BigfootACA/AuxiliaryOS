@@ -182,10 +182,46 @@ int of_get_parent(of_node*node,of_node*out){
 	return id?output_relative(node,tree,tree->ops->parent(tree,id),out):EINVAL;
 }
 
-int of_parent_offset(fdt blob,int offset){
-	of_node node={.fdt=&blob,.node=offset},parent;
+int of_parent_offset(const void*blob,int offset){
+	fdt tree=(fdt)(void*)blob;
+	of_node node={.fdt=&tree,.node=offset},parent;
 	int r=of_get_parent(&node,&parent);
 	return r?-FDT_ERR_NOTFOUND:of_node_legacy_offset(&parent);
+}
+
+int of_path_offset(const void*blob,const char*path){
+	fdt tree=(fdt)(void*)blob;
+	of_node from={.fdt=&tree,.node=0},found;
+	int r;
+	if(!blob||!path)return -FDT_ERR_BADPATH;
+	r=of_find_node_by_path(&from,path,&found);
+	return r?-FDT_ERR_NOTFOUND:of_node_legacy_offset(&found);
+}
+
+int of_subnode_offset(const void*blob,int parent,const char*name){
+	fdt tree=(fdt)(void*)blob;
+	of_node node={.fdt=&tree,.node=parent},child;
+	int r;
+	if(!blob||!name)return -FDT_ERR_BADVALUE;
+	r=of_get_child_by_name(&node,name,&child);
+	return r?-FDT_ERR_NOTFOUND:of_node_legacy_offset(&child);
+}
+
+int of_node_offset_by_compatible(const void*blob,int startoffset,const char*compatible){
+	fdt tree=(fdt)(void*)blob;
+	of_node from={.fdt=&tree,.node=0},previous,found;
+	int r;
+	if(!blob||!compatible)return -FDT_ERR_NOTFOUND;
+	if(startoffset>=0){
+		previous=(of_node){.fdt=&tree,.node=startoffset};
+		r=of_find_compatible_node(&from,&previous,compatible,&found);
+	}else r=of_find_compatible_node(&from,NULL,compatible,&found);
+	return r?-FDT_ERR_NOTFOUND:of_node_legacy_offset(&found);
+}
+
+int of_node_offset_by_phandle(const void*blob,uint32_t phandle){
+	int offset;
+	return of_find_node_offset_by_phandle((fdt)(void*)blob,phandle,&offset)?-FDT_ERR_NOTFOUND:offset;
 }
 
 int of_get_next_child(of_node*node,const of_node*previous,of_node*out){
