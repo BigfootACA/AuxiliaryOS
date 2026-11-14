@@ -6,6 +6,7 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<libfdt.h>
+#include<kernel/core/of.h>
 #include"qcom-smd.h"
 
 #define SMD_ALLOC_ENTRY_SIZE 32U
@@ -530,7 +531,7 @@ static int qcom_rpm_proc_probe(device*dev){
 	fdt tree;
 	int child,result;
 	if(unlikely(!dev||!state||!(tree=of_node_get_fdt(&dev->of))))return EINVAL;
-	child=fdt_subnode_offset(tree,dev->of.node,"smd-edge");
+	child=of_subnode_offset(tree,dev->of.node,"smd-edge");
 	if(child==-FDT_ERR_NOTFOUND)return 0;
 	if(child<0||!fdt_is_enabled(tree,child))return child<0?EINVAL:0;
 	node=(of_node){.fdt=dev->of.fdt,.node=child};

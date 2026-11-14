@@ -3,6 +3,7 @@
 
 #define TAG "qcom-q6v5-mss"
 #include"qcom-q6v5-mss.h"
+#include<kernel/core/of.h>
 
 int mss_enable_supplies(qcom_mss_supply*supplies,unsigned count){
 	qcom_mss_supply*supply=NULL;
@@ -97,7 +98,7 @@ static int mss_child_node(qcom_mss*mss,const char*name,of_node*out){
 	fdt tree=of_node_get_fdt(&mss->dev->of);
 	int node;
 	if(unlikely(!tree||!name||!out))return EINVAL;
-	node=fdt_subnode_offset(tree,mss->dev->of.node,name);
+	node=of_subnode_offset(tree,mss->dev->of.node,name);
 	if(node<0&&!strcmp(name,"mba"))fdt_for_each_subnode(node,tree,mss->dev->of.node)
 		if(!fdt_node_check_compatible(tree,node,"qcom,pil-mba-mem"))break;
 	if(node<0)return node==-FDT_ERR_NOTFOUND?ENOENT:EINVAL;

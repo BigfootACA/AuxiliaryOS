@@ -44,7 +44,7 @@ int qcom_smd_remoteproc_init(remoteproc*rproc,qcom_rproc_smd*subdevice){
 	if(unlikely(!rproc||!rproc->dev||!subdevice))return EINVAL;
 	if(subdevice->added||subdevice->subdev.added)return EEXIST;
 	if(!(tree=of_node_get_fdt(&rproc->dev->of)))return ENODEV;
-	child=fdt_subnode_offset(tree,rproc->dev->of.node,"smd-edge");
+	child=of_subnode_offset(tree,rproc->dev->of.node,"smd-edge");
 	if(child==-FDT_ERR_NOTFOUND)return 0;
 	if(child<0)return EINVAL;
 	if(!fdt_is_enabled(tree,child))return 0;

@@ -1,5 +1,6 @@
 #define TAG "qcom-glink"
 #include"protocol.h"
+#include<kernel/core/of.h>
 
 size_t glink_aligned(size_t value){
 	return value>SIZE_MAX-7U?0:round_up(value,8U);
@@ -393,7 +394,7 @@ void glink_match_channel_node(glink_channel*channel){
 		channel->channel_node_valid=true;
 		return;
 	}
-	int parent=fdt_parent_offset(tree,glink->node->node);
+	int parent=of_parent_offset(tree,glink->node->node);
 	if(parent<0)return;
 	fdt_for_each_subnode(child,tree,parent){
 		if(!fdt_is_enabled(tree,child)||

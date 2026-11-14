@@ -8,6 +8,7 @@
 
 #define TAG "qcom-q6v5-pas"
 #include "qcom-q6v5-pas.h"
+#include<kernel/core/of.h>
 #include<stdio.h>
 #include"../qcom-minidump.h"
 
@@ -531,7 +532,7 @@ static int qcom_pas_check_boot_dependency(qcom_pas*pas){
 		device*candidate=NULL;
 		bool started=false;
 		int node=-1;
-		while((node=fdt_node_offset_by_compatible(tree,node,compatible))>=0){
+		while((node=of_node_offset_by_compatible(tree,node,compatible))>=0){
 			device*dependency=device_find_by_node(tree,node);
 			if(!dependency)continue;
 			if(dependency->status==DEVICE_STARTED){

@@ -111,7 +111,7 @@ static int glink_find_downstream_edge(
 	if(out)*out=-FDT_ERR_NOTFOUND;
 	if(remote_pid)*remote_pid=0;
 	if(!tree||owner<0||!ssr_name||!out||!remote_pid)return EINVAL;
-	sibling=fdt_parent_offset(tree,owner);
+	sibling=of_parent_offset(tree,owner);
 	if(sibling<0)return ENOENT;
 	for(sibling=fdt_first_subnode(tree,sibling);sibling>=0;
 		sibling=fdt_next_subnode(tree,sibling)){
@@ -129,7 +129,7 @@ static int glink_find_downstream_edge(
 	if(edge&&length>0&&memchr(edge,0,(size_t)length))
 		strlcpy(edge_name,edge,sizeof(edge_name));
 	if(!edge_name[0])strlcpy(edge_name,ssr_name,sizeof(edge_name));
-	sibling=fdt_parent_offset(tree,owner);
+	sibling=of_parent_offset(tree,owner);
 	for(sibling=fdt_first_subnode(tree,sibling);sibling>=0;
 		sibling=fdt_next_subnode(tree,sibling)){
 		uint32_t pid=0;
@@ -158,7 +158,7 @@ int qcom_glink_remoteproc_init(
 	if(subdevice->added||subdevice->subdev.added)return EEXIST;
 	tree=of_node_get_fdt(&rproc->dev->of);
 	if(!tree)return ENODEV;
-	child=fdt_subnode_offset(tree,rproc->dev->of.node,"glink-edge");
+	child=of_subnode_offset(tree,rproc->dev->of.node,"glink-edge");
 	if(child==-FDT_ERR_NOTFOUND&&ssr_name)
 		r=glink_find_downstream_edge(
 			tree,rproc->dev->of.node,ssr_name,&child,&remote_pid

@@ -2,6 +2,7 @@
 /* FastRPC (ARPC), the NSP manager (NSPM) and the sensors client (SEN1). */
 
 #include<kernel/firmware/acpi-dt.h>
+#include<kernel/core/of.h>
 static const driver_acpi_ops fastrpc_acpi;
 #ifndef ACPI_DT_HOST
 #include<kernel/core/initdata.h>
@@ -70,7 +71,7 @@ static int fastrpc_smmu(const void*fdt,int node){
 	fdt_for_each_subnode(child,fdt,node){
 		if(!acpi_dt_is_compatible(fdt,child,FASTRPC_CB))continue;
 		cell=fdt_getprop(fdt,child,"iommus",&length);
-		if(cell&&length>=(int)sizeof(*cell))return fdt_node_offset_by_phandle(fdt,fdt32_to_cpu(*cell));
+		if(cell&&length>=(int)sizeof(*cell))return of_node_offset_by_phandle(fdt,fdt32_to_cpu(*cell));
 	}
 	return -1;
 }

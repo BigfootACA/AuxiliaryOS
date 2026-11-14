@@ -2,6 +2,7 @@
 /* Audio and compute DSPs (ADSP, CDSP), their loader, cooling device and audio children. */
 
 #include<kernel/firmware/acpi-dt.h>
+#include<kernel/core/of.h>
 
 #define ADSP_DEVICE_NAME "ADSP"
 #define ADSP_HID "QCOMF10E"
@@ -189,7 +190,7 @@ static int aucd_link_controller(const void*fdt,int codec,const char*property){
 	int length,device;
 	cell=fdt_getprop(fdt,codec,property,&length);
 	if(!cell||length<(int)sizeof(*cell))return -1;
-	device=fdt_node_offset_by_phandle(fdt,fdt32_to_cpu(*cell));
+	device=of_node_offset_by_phandle(fdt,fdt32_to_cpu(*cell));
 	if(device<0)return -1;
 	device=acpi_dt_parent(fdt,device);
 	if(device<0||!acpi_dt_is_enabled(fdt,device))return -1;
@@ -287,7 +288,7 @@ static void adsp_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
 		return;
 	}
 	cell=fdt_getprop(context->fdt,node,"iommus",&length);
-	smmu=cell&&length>=(int)sizeof(*cell)?fdt_node_offset_by_phandle(context->fdt,fdt32_to_cpu(*cell)):-1;
+	smmu=cell&&length>=(int)sizeof(*cell)?of_node_offset_by_phandle(context->fdt,fdt32_to_cpu(*cell)):-1;
 	dependencies[0]=smmu>=0?acpi_namespace_lookup(&context->namespace,smmu):NULL;
 	if(!dependencies[0]){
 		acpi_dt_warn("the audio stream SMMU is not published; %s not published",ADCM_DEVICE_NAME);
