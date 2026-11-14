@@ -443,7 +443,7 @@ unsigned input_count_typing_keyboards(void){
 int input_register_handler(input_handler*handler){
 	input_dev*dev;
 	uintn_t flags;
-	if(unlikely(!handler||!handler->event))RET(EINVAL);
+	if(unlikely(!handler||(!handler->event&&!handler->event_data)))RET(EINVAL);
 	flags=spinlock_lock_irqsave(&input_lock);
 	for(input_handler*it=input_handlers;it;it=it->next)if(it==handler){
 		spinlock_unlock_irqrestore(&input_lock,flags);
@@ -654,6 +654,7 @@ static int input_dispatch_event(input_dev*dev,input_handler*source,void*ff_owner
 		.type=(uint16_t)type,
 		.code=(uint16_t)code,
 		.value=value,
+		.synthetic=source!=NULL,
 	};
 	if(type==EV_ABS&&code<=ABS_MAX){
 		uintn_t abs_flags=spinlock_lock_irqsave(&dev->event_lock);
@@ -678,8 +679,10 @@ static int input_dispatch_event(input_dev*dev,input_handler*source,void*ff_owner
 	}
 	for(size_t i=0;i<handler_count;i++){
 		input_handler*handler=handlers[i];
-		if(handler_matches(handler,dev)&&(!grab||handler==grab))
-			handler->event(dev,type,code,value,handler->data);
+		if(handler_matches(handler,dev)&&(!grab||handler==grab)){
+			if(handler->event_data)handler->event_data(dev,&event,handler->data);
+			else handler->event(dev,type,code,value,handler->data);
+		}
 		input_handler_put(handler);
 	}
 	input_device_put(dev);

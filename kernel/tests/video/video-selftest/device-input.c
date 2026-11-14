@@ -402,6 +402,32 @@ void test_window_device_input(void){
 	);
 	target->event_tail=target->event_count=0;
 	other->event_tail=other->event_count=0;
+	source.input.type=EV_KEY;
+	source.input.code=KEY_1;
+	source.input.value=1;
+	source.input.synthetic=true;
+	target->secure_input=true;
+	window_device_seat_event(NULL,&source,&windowdev);
+	check(target->event_count==0&&other->event_count==0,
+		"synthetic input is not delivered to a secure window or the manager");
+	target->secure_input=false;
+	window_device_seat_event(NULL,&source,&windowdev);
+	check(target->event_count==1&&other->event_count==1&&
+		(target->events[target->event_tail].flags&WINDOW_EVENT_SYNTHETIC)&&
+		(other->events[other->event_tail].flags&WINDOW_EVENT_SYNTHETIC),
+		"synthetic input is marked when delivered to an ordinary window");
+	target->event_tail=target->event_count=0;
+	other->event_tail=other->event_count=0;
+	source.input.synthetic=false;
+	target->secure_input=true;
+	window_device_seat_event(NULL,&source,&windowdev);
+	check(target->event_count==1&&other->event_count==1&&
+		!(target->events[target->event_tail].flags&WINDOW_EVENT_SYNTHETIC),
+		"physical input still reaches a secure window");
+	target->secure_input=false;
+	target->event_tail=target->event_count=0;
+	other->event_tail=other->event_count=0;
+	source.input.code=KEY_A;
 	source.has_target=false;
 	window_device_seat_event(NULL,&source,&windowdev);
 	check(

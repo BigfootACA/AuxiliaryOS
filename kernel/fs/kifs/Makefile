@@ -2,7 +2,7 @@ TEST_FIXTURES ?=
 kifs-programs := adb-shell-guard esysmgr auxfs auxinstall busmgr confd logd pkgd apphost bootd ktools nettools desktopd \
 	calculator calendar log-viewer file-manager text-editor image-viewer \
 	terminal mount-manager settings confmgr bootmenu \
-	abootimg acpi boot-linux uefi-dxe-load bootctrl clipboard pointer-test \
+	abootimg acpi boot-linux uefi-dxe-load bootctrl clipboard pointer-test emulated-input \
 	system-monitor regedit registry-editor boot-config toolbox partmgr \
 	ldso scriptd confctl mediactl vmmgrd
 USERDATA_RESIZE ?=
@@ -17,6 +17,7 @@ kifs-libraries := libc libcoro libconf libcompress libimage libauxmedia libauxme
 	libnotification libhivex libbcdedit libinstall libgpt libbootctrl libpartmgr libscript libguiscript
 kifs-units := confd auxinstall sshd logd syslog getty bootmgrd pkgd portald desktop-tasks wallpaperd live-wallpaperd bluetoothd desktop-session netd ntpd \
 	dhcpd dnsd dnsd-socket modemd app-registry httpd vmmgrd bootctrl
+kifs-units += emulated-input
 kifs-test-units := role-probe test-role-service test-role-admin test-role-userns \
 	test-role-admin-drop test-role-untrusted test-role-pending-admin-drop \
 	test-role-accessibility test-role-accessibility-other \
@@ -26,6 +27,7 @@ kifs-test-units := role-probe test-role-service test-role-admin test-role-userns
 	handheld-shell-smoke-mobile handheld-shell-smoke-handheld \
 	test-role-app-events test-role-no-app-events test-role-app-events-hold
 kifs-test-programs := role-probe role-probe-other
+kifs-test-programs += emulated-input-selftest
 ifeq ($(TEST_PROVIDERS),1)
 kifs-programs += test-provider
 kifs-units += test-provider-display test-provider-topology test-provider-policy test-provider-input

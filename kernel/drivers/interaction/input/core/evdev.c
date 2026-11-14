@@ -339,11 +339,17 @@ static void evdev_event_callback(input_dev*input,unsigned type,unsigned code,int
 	evdev_device_put(device);
 }
 
+static void evdev_event_data_callback(input_dev*input,
+	const input_event_data*event,void*data){
+	if(event->synthetic)return;
+	evdev_event_callback(input,event->type,event->code,event->value,data);
+}
+
 input_handler evdev_handler={
 	.match=evdev_match,
 	.connect=evdev_connect,
 	.disconnect=evdev_disconnect,
-	.event=evdev_event_callback,
+	.event_data=evdev_event_data_callback,
 };
 
 int evdev_client_set_grab(evdev_client*client,bool grab){

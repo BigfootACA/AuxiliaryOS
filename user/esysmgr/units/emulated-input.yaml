@@ -1,0 +1,18 @@
+name: emulated-input
+type: service
+description: Keyboard event emulation
+after:
+  - system
+requires:
+  - confd
+conditions:
+  bus-object: /kernel/input
+  retry: 1
+service:
+  mode: foreground
+  security:
+    role: service
+  console: log
+  actions:
+    start:
+      command: /bin/emulated-input --display 0

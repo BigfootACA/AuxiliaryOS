@@ -868,6 +868,7 @@ int window_client_destroy_surface(window_client*client,bool event){
 			return r;
 		}
 		client->win=NULL;
+		client->secure_input=false;
 		window_device_accessibility_destroy(client,event);
 	}
 	/*

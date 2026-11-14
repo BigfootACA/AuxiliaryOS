@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Emulated Input
+Name[zh_CN]=模拟输入
+Name[zh_TW]=模擬輸入
+Exec=/kifs/bin/emulated-input
+Icon=emulated-input

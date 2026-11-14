@@ -130,6 +130,7 @@ static void shell_session_menu_update(shell_session_menu*menu){
 	bool confirming;
 	if(!menu||!menu->root)return;
 	confirming=menu->pending!=SHELL_SESSION_ACTION_NONE;
+	(void)aux_lv_window_set_secure_input(menu->window,confirming);
 	lv_label_set_text(
 		menu->title,confirming?shell_session_action_name(menu->pending):_("Session")
 	);
@@ -482,6 +483,7 @@ fail:
 void shell_session_menu_hide(shell_session_menu*menu){
 	if(!menu||!menu->window)return;
 	menu->active=false,menu->pending=SHELL_SESSION_ACTION_NONE;
+	(void)aux_lv_window_set_secure_input(menu->window,false);
 	menu->focused_id=GUI_ACCESSIBILITY_ID_NONE;
 	menu->accessibility_generation=0;
 	(void)gui_window_client_set_visible(

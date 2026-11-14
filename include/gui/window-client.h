@@ -480,6 +480,9 @@ extern int gui_window_client_set_border(
 extern int gui_window_client_set_visible(
 	gui_window_client*client,bool visible,uint64_t cookie
 );
+extern int gui_window_client_set_secure_input(
+	gui_window_client*client,bool secure,uint64_t cookie
+);
 extern int gui_window_client_set_opacity(
 	gui_window_client*client,uint8_t opacity,uint64_t cookie
 );

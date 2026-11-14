@@ -495,7 +495,7 @@ int window_method_create(window_request*request){
 	uint32_t capabilities=0;
 	uint32_t border=0,border_argb=0,opacity=UINT8_MAX,role=WINDOW_ROLE_NONE;
 	int64_t x=0,y=0;
-	bool visible=false,no_input=false,no_keyboard_focus=false,uncached=false,monitor_ui=false,activity=false;
+	bool visible=false,no_input=false,no_keyboard_focus=false,uncached=false,monitor_ui=false,activity=false,secure_input=false;
 	char application[WINDOW_APPLICATION_ID_MAX]={0};
 	window_config config;
 	window_info info;
@@ -528,6 +528,7 @@ int window_method_create(window_request*request){
 	if(role>WINDOW_ROLE_IME)return EINVAL;
 	if(!window_role_call_authorized(request,role))
 		return EACCES;
+	if((r=window_arg_bool(request,"secureInput",&secure_input))&&r!=ENOENT)return r;
 	if((r=window_format_from_value(format_value,&format))!=0)return r;
 	if(unlikely(!width||!height||opacity>UINT8_MAX||(activity&&visible)))RET(EINVAL);
 	if(client->win)RET(EBUSY);
@@ -544,6 +545,7 @@ int window_method_create(window_request*request){
 		.opacity=(uint8_t)opacity,
 		.visible=visible&&!window_app_under_manager(client),
 		.input_ignore=no_input,
+		.secure_input=secure_input,
 		.keyboard_focus_ignore=no_keyboard_focus,
 		.role=role,
 	};
@@ -559,6 +561,7 @@ int window_method_create(window_request*request){
 	}
 	client->win=win;
 	client->role=role;
+	client->secure_input=secure_input;
 	client->staging=staging;
 	client->uncached=uncached;
 	client->capabilities=capabilities;
@@ -649,6 +652,7 @@ int window_method_info(window_request*request){
 	window_reply_bool(request,"visible",info.config.visible);
 	window_reply_bool(request,"noInput",info.config.input_ignore);
 	window_reply_bool(request,"noKeyboardFocus",info.config.keyboard_focus_ignore);
+	window_reply_bool(request,"secureInput",info.config.secure_input);
 	window_seat_state seat={.keyboard_focus_id=WINDOW_UAPI_ID_AUTO};
 	window_reply_bool(request,"focused",request->device->seat&&
 		!window_seat_get_state(request->device->seat,&seat)&&seat.keyboard_focus_id==info.config.id);
@@ -762,6 +766,19 @@ int window_method_set_visible(window_request*request){
 	/* Without a manager, visibility also grants the active lifecycle state. */
 	if(client->activity&&(!visible||!window_output_has_manager(client->device))&&
 		(r=window_client_activity_update(client,visible,visible))!=0)return r;
+	if((r=window_client_queue_configure(client,window_request_cookie(request),0))!=0)return r;
+	window_surface_changed(client);
+	return 0;
+}
+
+int window_method_set_secure_input(window_request*request){
+	window_client*client=request->client;
+	bool secure;
+	int r;
+	if((r=window_arg_require(window_arg_bool(request,"secure",&secure))))return r;
+	if(!client->win)RET(ENODEV);
+	if((r=window_set_secure_input(client->win,secure))!=0)return r;
+	client->secure_input=secure;
 	if((r=window_client_queue_configure(client,window_request_cookie(request),0))!=0)return r;
 	window_surface_changed(client);
 	return 0;

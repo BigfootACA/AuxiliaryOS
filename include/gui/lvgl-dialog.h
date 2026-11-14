@@ -49,6 +49,7 @@ struct aux_lv_dialog_options{
 	uint64_t progress;
 	uint64_t progress_maximum;
 	bool cancellable;
+	bool secure_input;
 	aux_lv_dialog_build_fn build;
 	void*build_opaque;
 	aux_lv_dialog_submit_fn submit;

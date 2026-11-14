@@ -182,6 +182,7 @@ VALID_GROUPS="$VALID_GROUPS all-kernel"
 VALID_GROUPS="$VALID_GROUPS ufs-policy"
 VALID_GROUPS="$VALID_GROUPS anr-ui"
 VALID_GROUPS="$VALID_GROUPS activity-lifecycle"
+VALID_GROUPS="$VALID_GROUPS emulated-input"
 VALID_GROUPS="$VALID_GROUPS ff-idle-wakeups"
 VALID_GROUPS="$VALID_GROUPS activity-compat"
 VALID_GROUPS="$VALID_GROUPS dmabuf"
@@ -657,6 +658,7 @@ group_runs_case(){
 		bootctrl-manual|bootctrl-auto|bootctrl-single|bootctrl-bad-lun|bootctrl-bad-entry)group_matches_case bootctrl;;
 		bootctrl-*)group_matches_case bootctrl;;
 		partmgr-live|partmgr-flock|partmgr-rescan)group_matches_case partmgr;;
+		emulated-input)group_matches_case gui;;
 		*);;
 	esac
 	# Exact cases can name a producer. Follow that dependency direction only
@@ -1149,6 +1151,8 @@ run_case(){
 		extra="$extra -device usb-uas,bus=xhci.0,id=uas1-usb"
 		extra="$extra -device scsi-hd,bus=uas1-usb.0,drive=uas1,serial=AUX-UAS-OTHER"
 		qmp="$LOGDIR/uas-qmp.sock"
+	elif [ "$storage" = input ];then
+		extra="$extra -device virtio-keyboard-pci"
 	elif [ "$storage" = net ];then
 		extra="-m 512 -initrd $NET_INITRAMFS -netdev user,id=efi_net -device virtio-net-pci,netdev=efi_net"
 	elif [ "$storage" = ufs-write ];then
@@ -3575,6 +3579,11 @@ run_case "gui-rotation" 1 yes \
 expect_in "gui-rotation" "$LOGDIR/gui-rotation.log" \
 	'rotation selftest: all checks passed' \
 	'rotation lock gate keeps the shown orientation while locked'
+run_case "emulated-input" 1 yes \
+	"loglevel=6 rdinit=/bin/emulated-input-selftest poweroff_after_test" input
+expect_in "emulated-input" "$LOGDIR/emulated-input.log" \
+	'emulated-input selftest: [1-9][0-9]* passed, 0 failed' \
+	"keyboard events are injected through IPCBUS and non-root callers are refused"
 
 run_case "gui-accessibility" 1 yes \
 	"loglevel=6 rdinit=/bin/gui-accessibility-selftest poweroff_after_test"

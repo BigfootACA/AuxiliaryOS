@@ -295,6 +295,7 @@ static const window_method window_methods[]={
 	{"Resize",window_method_resize,0},
 	{"SetBorder",window_method_set_border,0},
 	{"SetVisible",window_method_set_visible,0},
+	{"SetSecureInput",window_method_set_secure_input,0},
 	{"SetOpacity",window_method_set_opacity,0},
 	{"Restack",window_method_restack,0},
 	{"Damage",window_method_damage,0},

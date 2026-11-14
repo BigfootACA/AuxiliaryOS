@@ -37,6 +37,7 @@ struct window{
 	bool input_ignore;
 	bool keyboard_focus_ignore;
 	uint32_t role;
+	bool secure_input;
 	bool system_cursor;
 	bool cpu_exposed;
 };

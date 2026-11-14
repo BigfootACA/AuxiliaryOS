@@ -11,10 +11,10 @@
 #include<kernel/interaction/input/input.h>
 #include<kernel/interaction/input/input-stream.h>
 #include<kernel/ipc/ipcbus.h>
-#include<kernel/task/sync.h>
-#include<kernel/task/task-api.h>
 #include<kernel/ns/capable.h>
 #include<kernel/task/perm.h>
+#include<kernel/task/sync.h>
+#include<kernel/task/task-api.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/tests/ipcbus-wait.h>
 #include<kernel/video/kiosk-guard.h>
@@ -158,7 +158,7 @@ static bool acl_denies_outside_uid(const char*path){
 typedef struct input_event_row{
 	int64_t sequence,type,code,value;
 	uint64_t timestamp_ns;
-	bool clocked;
+	bool clocked,synthetic;
 }input_event_row;
 
 static int recv_event(ipcbus_kconn*conn,input_event_row*out){
@@ -178,6 +178,8 @@ static int recv_event(ipcbus_kconn*conn,input_event_row*out){
 			   !ipcbus_view_int(ipcbus_view_get(view,"type"),&out->type)||
 			   !ipcbus_view_int(ipcbus_view_get(view,"code"),&out->code)||
 			   !ipcbus_view_int(ipcbus_view_get(view,"value"),&out->value)||
+				   !ipcbus_view_bool(ipcbus_view_get(view,"synthetic"),
+					&out->synthetic)||
 			   !ipcbus_view_int(stamp,&timestamp)?EBADMSG:0;
 			out->clocked=clock.at;
 			out->timestamp_ns=(uint64_t)timestamp;
@@ -811,7 +813,8 @@ static void input_tests(void){
 	input_sync(dev);
 	check(!recv_event(conn,&event)&&event.type==EV_KEY&&
 		event.code==KEY_A&&event.value==1&&!event.clocked&&
-		event.timestamp_ns>0,"deliver a key press with a monotonic timestamp");
+		event.timestamp_ns>0&&!event.synthetic,
+		"deliver a physical key press with a monotonic timestamp");
 	check(!recv_event(conn,&event)&&event.type==EV_SYN&&
 		event.code==SYN_REPORT,"preserve the SYN_REPORT frame boundary");
 	input_report_abs(dev,ABS_X,321);
@@ -860,7 +863,8 @@ static void input_tests(void){
 		!inject(second_conn,second,EV_SYN,SYN_REPORT,0),
 		"an authorized session injects a complete frame");
 	check(!recv_event(conn,&event)&&event.type==EV_KEY&&
-		event.code==KEY_1&&event.value==1,"injected keys reach other readers");
+		event.code==KEY_1&&event.value==1&&event.synthetic,
+		"injected keys reach other readers marked synthetic");
 	check(!recv_event(conn,&event)&&event.type==EV_SYN&&
 		event.code==SYN_REPORT,"injection preserves its frame boundary");
 	check(set_keycode(conn,session,0,0,false,false,KEY_A)==EINVAL,

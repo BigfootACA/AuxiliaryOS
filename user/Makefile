@@ -56,6 +56,7 @@ include $(TOPDIR)/user/acpi/Makefile
 include $(TOPDIR)/user/uefi-dxe-load/Makefile
 include $(TOPDIR)/user/clipboard/Makefile
 include $(TOPDIR)/user/pointer-test/Makefile
+include $(TOPDIR)/user/emulated-input/Makefile
 include $(TOPDIR)/user/lvgl-benchmark/Makefile
 include $(TOPDIR)/user/desktop-shell/Makefile
 include $(TOPDIR)/user/window-manager/Makefile

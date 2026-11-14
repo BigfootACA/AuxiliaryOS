@@ -1,0 +1,130 @@
+# Traditional Chinese messages for emulated-input.
+# SPDX-License-Identifier: LGPL-3.0-or-later
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: emulated-input\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-11-14 16:00+0800\n"
+"PO-Revision-Date: 2026-11-14 16:00+0800\n"
+"Last-Translator: Automatically generated\n"
+"Language-Team: none\n"
+"Language: zh_TW\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "Emulated Input"
+msgstr "模擬輸入"
+
+msgid "Keyboard input is ready"
+msgstr "鍵盤輸入已就緒"
+
+msgid "No keyboard input device"
+msgstr "沒有鍵盤輸入裝置"
+
+#, c-format
+msgid "Device: %s"
+msgstr "裝置：%s"
+
+msgid "Keys go through the input service; no device node is opened."
+msgstr "按鍵透過輸入服務注入，不開啟裝置節點。"
+
+msgid "Start the input service and allow this user to open a keyboard."
+msgstr "請啟動輸入服務並允許目前使用者開啟鍵盤。"
+
+msgid "Modifiers"
+msgstr "修飾鍵"
+
+msgid "Keys"
+msgstr "按鍵"
+
+msgid "Release modifiers"
+msgstr "釋放修飾鍵"
+
+msgid "Ctrl"
+msgstr "Ctrl"
+
+msgid "Shift"
+msgstr "Shift"
+
+msgid "Alt"
+msgstr "Alt"
+
+msgid "Super"
+msgstr "Super"
+
+msgid "Esc"
+msgstr "Esc"
+
+msgid "Tab"
+msgstr "Tab"
+
+msgid "Enter"
+msgstr "Enter"
+
+msgid "Backspace"
+msgstr "退格"
+
+msgid "Delete"
+msgstr "刪除"
+
+msgid "Insert"
+msgstr "插入"
+
+msgid "Home"
+msgstr "Home"
+
+msgid "End"
+msgstr "End"
+
+msgid "PgUp"
+msgstr "上一頁"
+
+msgid "PgDn"
+msgstr "下一頁"
+
+msgid "Left"
+msgstr "左"
+
+msgid "Up"
+msgstr "上"
+
+msgid "Down"
+msgstr "下"
+
+msgid "Right"
+msgstr "右"
+
+msgid "Space"
+msgstr "空格"
+
+msgid "Cannot inject key"
+msgstr "無法注入按鍵"
+
+msgid "Cannot inject modifier"
+msgstr "無法注入修飾鍵"
+
+msgid "Cannot release modifiers"
+msgstr "無法釋放修飾鍵"
+
+msgid "Modifiers released"
+msgstr "修飾鍵已釋放"
+
+#, c-format
+msgid "Sent %s"
+msgstr "已傳送 %s"
+
+#, c-format
+msgid "Pressed %s"
+msgstr "已按下 %s"
+
+#, c-format
+msgid "Released %s"
+msgstr "已釋放 %s"
+
+msgid "key"
+msgstr "按鍵"
+
+msgid "modifier"
+msgstr "修飾鍵"

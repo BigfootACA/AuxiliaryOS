@@ -22,6 +22,10 @@
 #define INPUT_BUS_PATH "/kernel/input"
 #define INPUT_SESSION_NAME "session"
 #define INPUT_SESSION_CAPACITY 256U
+#define INPUT_INJECT_UNIT "emulated-input"
+#define INPUT_INJECT_EVENTS_MAX 64U
+#define INPUT_INJECT_RATE 256U
+#define INPUT_INJECT_BURST 512U
 
 struct input_object;
 
@@ -50,18 +54,24 @@ struct input_session{
 	work_struct destroy_work;
 	mutex stream_lock;
 	mutex operation_lock;
+	mutex rate_lock;
+	mutex key_lock;
 	char path[64];
 	uint64_t instance;
 	uint64_t owner_bus;
 	clockid_t clock;
 	uint64_t*masks[EV_CNT];
+	uint64_t injected_keys[INPUT_BITMAP_WORDS(KEY_MAX)];
 	uint32_t types;
+	uint64_t rate_tokens;
+	uint64_t rate_last_ms;
 	unsigned refs;
 	bool grabbed;
 	bool closed;
 	bool stopping;
 	bool mask_active;
 	bool destroying;
+	bool rate_ready;
 	struct input_session*next;
 };
 
@@ -136,6 +146,64 @@ static bool type_added(input_dev*dev,unsigned type,unsigned code){
 		case EV_FF:return code<=FF_MAX&&bit(dev->ffbit,code);
 		default:return true;
 	}
+}
+
+static bool input_inject_authorized(const ipcbus_kcall*call){
+	pid_t pid=0;
+	if(!call)return false;
+	ipcbus_kcall_sender(call,&pid,NULL,NULL);
+	/* Kernel callers are internals and tests, not a userspace authority. */
+	if(!pid)return true;
+	return ipcbus_kcall_role(call)==AUX_ROLE_SERVICE&&
+		!strcmp(ipcbus_kcall_role_unit(call),INPUT_INJECT_UNIT);
+}
+
+static int input_session_rate_take(struct input_session*session,size_t count){
+	uint64_t now,elapsed,tokens;
+	if(!count)return 0;
+	mutex_lock_uninterruptible(&session->rate_lock);
+	now=timer_read_milliseconds();
+	if(!session->rate_ready){
+		session->rate_tokens=INPUT_INJECT_BURST;
+		session->rate_last_ms=now;
+		session->rate_ready=true;
+	}else{
+		elapsed=now-session->rate_last_ms;
+		session->rate_last_ms=now;
+		if(elapsed>UINT64_MAX/(uint64_t)INPUT_INJECT_RATE/1000U)
+			session->rate_tokens=INPUT_INJECT_BURST;
+		else session->rate_tokens=MIN((uint64_t)INPUT_INJECT_BURST,
+			session->rate_tokens+elapsed*(uint64_t)INPUT_INJECT_RATE/1000U);
+	}
+	tokens=session->rate_tokens;
+	if(tokens>=count)session->rate_tokens=tokens-count;
+	mutex_unlock(&session->rate_lock);
+	return tokens>=count?0:EAGAIN;
+}
+
+static void input_session_track_key(struct input_session*session,unsigned code,
+	int value){
+	if(code>KEY_MAX)return;
+	mutex_lock_uninterruptible(&session->key_lock);
+	if(value)session->injected_keys[code/64U]|=BIT(code%64U);
+	else session->injected_keys[code/64U]&=~BIT(code%64U);
+	mutex_unlock(&session->key_lock);
+}
+
+static void input_session_release_keys(struct input_session*session,input_dev*dev){
+	uint64_t keys[INPUT_BITMAP_WORDS(KEY_MAX)];
+	bool any=false;
+	if(!dev||!session->handler.registered)return;
+	mutex_lock_uninterruptible(&session->key_lock);
+	memcpy(keys,session->injected_keys,sizeof(keys));
+	memset(session->injected_keys,0,sizeof(session->injected_keys));
+	mutex_unlock(&session->key_lock);
+	for(unsigned code=0;code<=KEY_MAX;code++)
+		if(keys[code/64U]&BIT(code%64U)){
+			input_inject_event(dev,&session->handler,EV_KEY,code,0);
+			any=true;
+		}
+	if(any)input_inject_event(dev,&session->handler,EV_SYN,SYN_REPORT,0);
 }
 
 static unsigned max_code(unsigned type){
@@ -631,6 +699,8 @@ static void input_session_event_work(work_struct*work){
 			ipcbus_write_key(&w,"type");ipcbus_write_int(&w,events[i].type);
 			ipcbus_write_key(&w,"code");ipcbus_write_int(&w,events[i].code);
 			ipcbus_write_key(&w,"value");ipcbus_write_int(&w,events[i].value);
+			ipcbus_write_key(&w,"synthetic");
+			ipcbus_write_bool(&w,events[i].synthetic);
 			ipcbus_write_map_end(&w);
 			if(!ipcbus_writer_finish(&w,&data,&length)&&
 			   !kiosk_guard_input_check(false)&&session->events)
@@ -899,8 +969,11 @@ static int input_session_inject_call(ipcbus_kcall*call,void*priv){
 	ipcbus_view events=ipcbus_view_get(ipcbus_kcall_request(call),"events");
 	size_t count=ipcbus_view_count(events);
 	int r;
+	if(!input_inject_authorized(call))return -EACCES;
 	if((r=input_session_enter(session,call,&dev)))return -r;
 	if(!events.at||ipcbus_view_type(events)!=IPCBUS_TYPE_ARRAY){r=EINVAL;goto out;}
+	if(count>INPUT_INJECT_EVENTS_MAX){r=E2BIG;goto out;}
+	if((r=input_session_rate_take(session,count)))goto out;
 	for(size_t i=0;i<count;i++){
 		ipcbus_view event=ipcbus_view_at(events,i);
 		int64_t type,code,value;
@@ -913,6 +986,9 @@ static int input_session_inject_call(ipcbus_kcall*call,void*priv){
 		}
 		if((r=input_inject_event_owned(dev,&session->handler,session,
 			(unsigned)type,(unsigned)code,(int)value)))break;
+		if(type==EV_KEY&&(value==0||value==1)&&
+		   input_test_capability(dev,EV_KEY,(unsigned)code))
+			input_session_track_key(session,(unsigned)code,(int)value);
 	}
 out:
 	input_session_leave(session,dev);
@@ -1293,6 +1369,7 @@ static void input_session_destroy(struct input_session*session){
 	(void)cancel_work_sync(&session->wake_work);
 	input_session_masks_free(session->masks);
 	input_dev*dev=session->endpoint?input_endpoint_device(session->endpoint):NULL;
+	input_session_release_keys(session,dev);
 	if(session->grabbed&&dev){
 		(void)input_release_device(dev,&session->handler);
 		session->grabbed=false;
@@ -1387,6 +1464,8 @@ static int input_session_create(struct input_object*object,ipcbus_kcall*call){
 	INIT_WORK(&session->wake_work,input_session_event_work);
 	mutex_init(&session->stream_lock,"input-session");
 	mutex_init(&session->operation_lock,"input-session-operation");
+	mutex_init(&session->rate_lock,"input-session-rate");
+	mutex_init(&session->key_lock,"input-session-keys");
 	session->clock=CLOCK_MONOTONIC;
 	session->owner_bus=bus;
 	session->endpoint=input_endpoint_ref(object->endpoint);
@@ -1469,6 +1548,7 @@ static int input_object_open_call(ipcbus_kcall*call,void*priv){
 	struct input_object*object=priv;
 	int r;
 	if(kiosk_guard_input_check(false))return -EPERM;
+	if(!input_inject_authorized(call))return -EACCES;
 	if((r=input_session_create(object,call)))return r;
 	return 0;
 }

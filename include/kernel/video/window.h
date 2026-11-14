@@ -45,6 +45,8 @@ struct window_config{
 	bool input_ignore;
 	bool keyboard_focus_ignore;
 	uint32_t role;
+	/* Synthetic input is not delivered to this window. */
+	bool secure_input;
 };
 
 struct window_info{
@@ -124,6 +126,7 @@ extern int window_set_border(window*win,size_t width,color border_color);
 extern int window_set_visible(window*win,bool visible);
 /* Holds a visible window out of composition until its client presents; input is unaffected. */
 extern int window_set_content_pending(window*win,bool pending);
+extern int window_set_secure_input(window*win,bool secure);
 extern int window_set_modal(window*win,bool modal);
 extern int window_set_cursor(window*win,bool cursor);
 extern int window_set_opacity(window*win,uint8_t opacity);

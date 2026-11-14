@@ -148,6 +148,7 @@ struct aux_lv_window{
 	uint64_t present_at_ms;
 	bool present_at_valid;
 	uint64_t present_cookie;
+	bool secure_input;
 	lv_display_rotation_t rotation;
 	bool transparent;
 	uint8_t*partial;
@@ -850,6 +851,7 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 			(options->no_input?WINDOW_CREATE_NO_INPUT:0)|
 			(options->no_keyboard_focus?WINDOW_CREATE_NO_KEYBOARD_FOCUS:0)|
 			(options->activity?WINDOW_CREATE_ACTIVITY:0)|
+			(options->secure_input?WINDOW_CREATE_SECURE_INPUT:0)|
 			(uncached?WINDOW_CREATE_UNCACHED:0),
 		.id=WINDOW_UAPI_ID_AUTO,
 		.role=options->role,
@@ -916,6 +918,7 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 	lv_display_set_flush_wait_cb(window->display,aux_lv_flush_wait);
 	window->partial_flush=options->partial_flush;
 	window->eink_policy=options->eink_policy;
+	window->secure_input=options->secure_input;
 	if(!options->activity&&aux_lv_buffers(window)<0)goto fail;
 	lv_display_add_event_cb(window->display,aux_lv_resolution_changed,
 		LV_EVENT_RESOLUTION_CHANGED,window);
@@ -1033,6 +1036,16 @@ aux_lv_window*aux_lv_window_for_display(void*display){
 	for(aux_lv_window*window=aux_lv_windows;window;window=window->next)
 		if(window->display==display&&window->alive)return window;
 	return NULL;
+}
+
+int aux_lv_window_set_secure_input(aux_lv_window*window,bool secure){
+	if(!window||!window->alive){errno=EINVAL;return -1;}
+	if(window->secure_input==secure)return 0;
+	if(!window->client.created){window->secure_input=secure;return 0;}
+	if(gui_window_client_set_secure_input(&window->client,secure,0)<0)
+		return -1;
+	window->secure_input=secure;
+	return 0;
 }
 
 int aux_lv_window_set_transient(aux_lv_window*window,aux_lv_window*parent,bool modal){
@@ -2088,6 +2101,7 @@ static int aux_lv_dispatch_input_event(
 	if(window->client.activity&&!window_activity_accepts_input(window->client.activity)&&
 		aux_lv_event_is_input(event->type)&&!aux_lv_event_is_reset(event->type))return 0;
 	if(window->modal_children&&aux_lv_event_is_input(event->type))return 0;
+	if(window->secure_input&&(event->flags&WINDOW_EVENT_SYNTHETIC))return 0;
 	/* A held-back motion reaches LVGL before anything queued after it. */
 	if(!aux_lv_event_keeps_motion(window,event))aux_lv_flush_motion(window);
 	if(!window->input_enabled&&(aux_lv_event_is_input(event->type)||

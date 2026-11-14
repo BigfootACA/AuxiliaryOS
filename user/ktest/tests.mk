@@ -473,6 +473,14 @@ $(O)/user/ktests/pointer-test-selftest.o:  $(O)/user/ktests/obj/user/pointer-tes
 	@$(call objcopy-applet,pointer_test_selftest_main)
 ktests-aggregates += $(O)/user/ktests/pointer-test-selftest.o
 
+$(O)/user/ktests/emulated-input-selftest.o:  $(O)/user/ktests/obj/user/emulated-input/tests/selftest.c.o $(O)/user/ktests/obj/user/gui/tests/window-fake.c.o $(O)/user/ktests/obj/user/emulated-input/client.c.o $(O)/user/ktests/obj/user/emulated-input/model.c.o $(O)/user/ktests/obj/user/emulated-input/ui.c.o
+	@mkdir -p $(@D)
+	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
+	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
+	@$(call objcopy-applet,emulated_input_selftest_main)
+ktests-aggregates += $(O)/user/ktests/emulated-input-selftest.o
+ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
+
 $(O)/user/ktests/gui-xml-selftest.o:  $(O)/user/ktests/obj/user/gui/tests/xml-script-selftest.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"

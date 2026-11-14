@@ -222,6 +222,8 @@ struct window_client{
 	bool owner_listed;
 	bool has_window;
 	bool manager;
+	/* Synthetic seat input is not delivered while this is set. */
+	bool secure_input;
 	bool accessibility_owner;
 	struct window_accessibility_node*accessibility_nodes;
 	char*accessibility_text;
@@ -439,6 +441,7 @@ extern int window_method_move(window_request*request);
 extern int window_method_resize(window_request*request);
 extern int window_method_set_border(window_request*request);
 extern int window_method_set_visible(window_request*request);
+extern int window_method_set_secure_input(window_request*request);
 extern int window_method_set_opacity(window_request*request);
 extern int window_method_restack(window_request*request);
 extern int window_method_damage(window_request*request);
@@ -547,6 +550,7 @@ extern int window_device_clipboard_set_text(window_client*client,const void*text
 
 /* --------------------------------------------------------- outputs, input */
 extern void window_device_seat_event(window_seat*seat,const window_seat_event*event,void*data);
+extern void window_input_event_data(input_dev*device,const input_event_data*event,void*data);
 extern int window_device_registry_reserve(unsigned*index);
 extern void window_device_registry_release(unsigned index);
 extern int window_device_registry_publish(window_device*windowdev);

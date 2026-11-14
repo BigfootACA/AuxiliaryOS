@@ -1151,9 +1151,13 @@ static bool gui_window_parse_info(ipcbus_view value,void*result){
 	char mode[16];
 	ipcbus_view navigation=ipcbus_view_get(value,"Navigation");
 	ipcbus_view exclusions=ipcbus_view_get(value,"GestureExclusion");
+	bool secure_input=false;
+	ipcbus_view secure_view;
 	info->focused=false;
 	ipcbus_view focused=ipcbus_view_get(value,"focused");
 	if(focused.at&&!ipcbus_view_bool(focused,&info->focused))return false;
+	secure_view=ipcbus_view_get(value,"secureInput");
+	if(secure_view.at&&!ipcbus_view_bool(secure_view,&secure_input))return false;
 	if(!gui_window_get_u32(value,"id",&info->id)||
 		!gui_window_get_u32(value,"desktop",&info->desktop_id)||
 		!gui_window_get_int(value,"x",&info->x)||
@@ -1191,7 +1195,8 @@ static bool gui_window_parse_info(ipcbus_view value,void*result){
 	else return false;
 	info->capabilities=(uint32_t)capabilities;
 	info->flags=(visible?WINDOW_CREATE_VISIBLE:0)|(no_input?WINDOW_CREATE_NO_INPUT:0)|
-		(no_keyboard_focus?WINDOW_CREATE_NO_KEYBOARD_FOCUS:0);
+		(no_keyboard_focus?WINDOW_CREATE_NO_KEYBOARD_FOCUS:0)|
+		(secure_input?WINDOW_CREATE_SECURE_INPUT:0);
 	return true;
 }
 
@@ -1391,6 +1396,7 @@ int gui_window_client_create(
 	gui_window_arg_bool(&args,"noKeyboardFocus",(options->flags&WINDOW_CREATE_NO_KEYBOARD_FOCUS)!=0);
 	if(activity)gui_window_arg_bool(&args,"activity",true);
 	if(options->role)gui_window_arg_int(&args,"role",options->role);
+	gui_window_arg_bool(&args,"secureInput",(options->flags&WINDOW_CREATE_SECURE_INPUT)!=0);
 	gui_window_arg_int(&args,"cookie",(int64_t)options->cookie);
 	if((r=gui_window_call(client,"Create",&args,&answer))==0){
 		if(!gui_window_get_u32(answer.value,"id",&created)){errno=EPROTO;r=-1;}
@@ -1590,6 +1596,16 @@ int gui_window_client_set_visible(
 	gui_window_args(client,&args);
 	gui_window_arg_bool(&args,"visible",visible);
 	return gui_window_client_change(client,"SetVisible",&args,cookie);
+}
+
+int gui_window_client_set_secure_input(
+	gui_window_client*client,bool secure,uint64_t cookie
+){
+	ipcbus_writer args;
+	if(gui_window_client_require_window(client)<0)return -1;
+	gui_window_args(client,&args);
+	gui_window_arg_bool(&args,"secure",secure);
+	return gui_window_client_change(client,"SetSecureInput",&args,cookie);
 }
 
 int gui_window_client_set_opacity(

@@ -53,6 +53,7 @@ struct aux_lv_window_create{
 	bool no_input;
 	bool no_keyboard_focus;
 	bool monitor_ui;
+	bool secure_input;
 	bool start_hidden;
 	/* A desktop activity starts hidden and draws only while visible. */
 	bool activity;
@@ -88,6 +89,7 @@ extern aux_lv_window*aux_lv_window_for_display(void*display);
 extern int aux_lv_window_set_transient(
 	aux_lv_window*window,aux_lv_window*parent,bool modal
 );
+extern int aux_lv_window_set_secure_input(aux_lv_window*window,bool secure);
 extern int aux_lv_window_set_destroy_observer(
 	aux_lv_window*window,aux_lv_window_destroy_observer observer,void*opaque
 );

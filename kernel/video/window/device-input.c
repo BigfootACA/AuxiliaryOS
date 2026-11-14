@@ -62,6 +62,7 @@ static struct window_event window_device_translate_input(const window_seat_event
 			.ui_expires_ns=0,
 		},
 	};
+	if(source->input.synthetic)event.flags|=WINDOW_EVENT_SYNTHETIC;
 	if(source->type==WINDOW_SEAT_EVENT_GAMEPAD&&source->input.type==EV_SYN&&
 		source->input.code==SYN_DROPPED)event.type=WINDOW_EVENT_GAMEPAD_RESET;
 	if(source->type==WINDOW_SEAT_EVENT_GAMEPAD&&source->input.type==EV_ABS){
@@ -172,6 +173,14 @@ void window_device_seat_event(
 		windowdev->manager->listed&&window_client_get_locked(windowdev->manager))
 		manager=windowdev->manager;
 	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
+	if(target&&(event.flags&WINDOW_EVENT_SYNTHETIC)&&target->secure_input){
+		window_client_put(target);
+		target=NULL;
+		if(manager){
+			window_client_put(manager);
+			manager=NULL;
+		}
+	}
 	if(target){
 		if(source->type==WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_OUT||
 			source->type==WINDOW_SEAT_EVENT_POINTER_LEAVE||

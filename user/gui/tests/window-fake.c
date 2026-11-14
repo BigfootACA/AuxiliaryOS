@@ -250,6 +250,7 @@ static int window_fake_answer_info(window_fake*fake,gui_window_answer*answer){
 	window_fake_put_bool(writer,"visible",(info->flags&WINDOW_CREATE_VISIBLE)!=0);
 	window_fake_put_bool(writer,"noInput",(info->flags&WINDOW_CREATE_NO_INPUT)!=0);
 	window_fake_put_bool(writer,"noKeyboardFocus",(info->flags&WINDOW_CREATE_NO_KEYBOARD_FOCUS)!=0);
+	window_fake_put_bool(writer,"secureInput",(info->flags&WINDOW_CREATE_SECURE_INPUT)!=0);
 	window_fake_put_bool(writer,"focused",info->focused);
 	return gui_window_answer_finish(answer);
 }
@@ -274,6 +275,7 @@ static int window_fake_create(window_fake*fake,ipcbus_view args,gui_window_answe
 	if(window_fake_arg_bool(args,"visible",&flag)&&flag)fake->info.flags|=WINDOW_CREATE_VISIBLE;
 	if(window_fake_arg_bool(args,"noInput",&flag)&&flag)fake->info.flags|=WINDOW_CREATE_NO_INPUT;
 	if(window_fake_arg_bool(args,"noKeyboardFocus",&flag)&&flag)fake->info.flags|=WINDOW_CREATE_NO_KEYBOARD_FOCUS;
+	if(window_fake_arg_bool(args,"secureInput",&flag)&&flag)fake->info.flags|=WINDOW_CREATE_SECURE_INPUT;
 	window_fake_set_size(fake,(uint32_t)width,(uint32_t)height);
 	fake->info.generation=1;
 	fake->created=true,fake->live_windows++;
@@ -445,6 +447,12 @@ static int window_fake_handle(window_fake*fake,const char*method,ipcbus_view arg
 	if(!strcmp(method,"SetVisible")){
 		if(!window_fake_arg_bool(args,"visible",&flag)){errno=EINVAL;return -1;}
 		fake->info.flags=flag?fake->info.flags|WINDOW_CREATE_VISIBLE:fake->info.flags&~WINDOW_CREATE_VISIBLE;
+		return 0;
+	}
+	if(!strcmp(method,"SetSecureInput")){
+		if(!window_fake_arg_bool(args,"secure",&flag)){errno=EINVAL;return -1;}
+		fake->info.flags=flag?fake->info.flags|WINDOW_CREATE_SECURE_INPUT:
+			fake->info.flags&~WINDOW_CREATE_SECURE_INPUT;
 		return 0;
 	}
 	if(!strcmp(method,"SetOpacity")){

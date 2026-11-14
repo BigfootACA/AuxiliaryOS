@@ -1,0 +1,220 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"video-selftest-private.h"
+#include"../../../video/window/device-private.h"
+#include"../../../video/window/seat-private.h"
+#include"../../../video/window/window-private.h"
+#include<kernel/task/task-api.h>
+#include<kernel/time/timer.h>
+
+typedef struct window_secure_input_fixture{
+	display_device display;
+	display_mode mode;
+	device dev;
+	window_device windowdev;
+	uint8_t pixels[16*16*4];
+	window_desktop*desktop;
+	window*win;
+	window_client*client;
+	input_dev*input;
+	unsigned index;
+	bool display_registered;
+	bool index_reserved;
+	bool compositor_created;
+	bool seat_created;
+	bool output_added;
+	bool client_created;
+	bool input_registered;
+}window_secure_input_fixture;
+
+static int window_secure_input_flush(device*dev,const area*dirty){
+	(void)dev;(void)dirty;
+	return 0;
+}
+
+static const display_ops window_secure_input_ops={.flush=window_secure_input_flush};
+static display_driver window_secure_input_driver={
+	.driver={
+		.id="window-secure-input-selftest",
+		.name="Window secure input self test",
+		.type=DRIVER_DISPLAY,
+	},
+	.ops=&window_secure_input_ops,
+};
+
+static input_event_data window_secure_input_event(unsigned code,int value,
+	uint64_t sequence,bool synthetic){
+	return (input_event_data){
+		.timestamp_ms=timer_read_milliseconds(),
+		.sequence=sequence,
+		.type=EV_KEY,
+		.code=(uint16_t)code,
+		.value=value,
+		.synthetic=synthetic,
+	};
+}
+
+static bool window_secure_input_delivered(window_client*client){
+	return __atomic_load_n(&client->event_count,__ATOMIC_ACQUIRE)!=0;
+}
+
+static void window_secure_input_close(window_secure_input_fixture*f){
+	if(!f)return;
+	if(f->input_registered){
+		(void)input_unregister_device(f->input);
+		f->input_registered=false;
+	}
+	if(f->seat_created&&f->windowdev.seat)
+		(void)window_seat_set_keyboard_focus(f->windowdev.seat,NULL);
+	if(f->client_created&&f->client){
+		window_client_close(f->client);
+		f->client_created=false;
+		f->client=NULL;
+		f->win=NULL;
+	}
+	if(f->output_added){
+		window_input_remove_output(&f->windowdev);
+		f->output_added=false;
+	}
+	if(f->desktop){
+		window_desktop_put(f->desktop);
+		f->desktop=NULL;
+	}
+	if(f->seat_created&&f->windowdev.seat){
+		(void)window_seat_shutdown(f->windowdev.seat);
+		(void)window_seat_destroy(f->windowdev.seat);
+		f->windowdev.seat=NULL;
+		f->seat_created=false;
+	}
+	if(f->compositor_created&&f->windowdev.compositor){
+		(void)window_compositor_commit(f->windowdev.compositor);
+		(void)window_compositor_destroy(f->windowdev.compositor);
+		f->windowdev.compositor=NULL;
+		f->compositor_created=false;
+	}
+	window_device_clipboard_destroy(&f->windowdev);
+	if(f->index_reserved){
+		window_device_registry_remove(&f->windowdev);
+		window_device_registry_release(f->index);
+		f->index_reserved=false;
+	}
+	if(f->display_registered&&f->display.registered){
+		(void)display_device_unregister(&f->display);
+		f->display_registered=false;
+	}
+	free(f->input);
+	f->input=NULL;
+}
+
+void test_window_input_secure_tag(void){
+	window_secure_input_fixture*f=zalloc(sizeof(*f));
+	input_event_data synthetic,physical;
+	struct window_event event;
+	uintn_t flags;
+	unsigned count;
+	uint32_t event_flags;
+	uint16_t event_code;
+	int32_t event_value;
+	int r=0;
+	if(unlikely(!f)){
+		check(false,"window secure input test allocates its fixture");
+		return;
+	}
+	f->dev=(device){
+		.driver=&window_secure_input_driver.driver,
+		.data=&f->display,
+		.status=DEVICE_STARTED,
+	};
+	f->mode=(display_mode){
+		.width=16,
+		.height=16,
+		.stride=64,
+		.buffer_length=sizeof(f->pixels),
+		.format=FORMAT_RGBA8888,
+	};
+	if((r=display_device_init_private(&f->display,&f->dev,f->pixels,
+	   sizeof(f->pixels),&f->mode,1,0))!=0)goto out;
+	f->display_registered=true;
+	f->windowdev.display=&f->dev;
+	mutex_init(&f->windowdev.lock,"window-secure-input");
+	spinlock_init(&f->windowdev.clients_lock);
+	window_device_clipboard_init(&f->windowdev);
+	if((r=window_device_registry_reserve(&f->index))!=0)goto out;
+	f->index_reserved=true;
+	f->windowdev.index=f->index;
+	if((r=window_compositor_create(&f->dev,&f->windowdev.compositor))!=0)goto out;
+	f->compositor_created=true;
+	if((r=window_seat_create(f->windowdev.compositor,window_device_seat_event,
+	   &f->windowdev,&f->windowdev.seat))!=0)goto out;
+	f->seat_created=true;
+	if((r=window_device_registry_publish(&f->windowdev))!=0)goto out;
+	if((r=window_input_add_output(&f->windowdev))!=0)goto out;
+	f->output_added=true;
+	if((r=window_compositor_active_desktop(f->windowdev.compositor,
+	   &f->desktop))!=0)goto out;
+	if((r=window_client_create(&f->windowdev,0x5731,9001,9001,0,0,AUX_ROLE_NONE,
+		&f->client))!=0)goto out;
+	f->client_created=true;
+	window_config config={
+		.id=WINDOW_ID_AUTO,
+		.width=16,
+		.height=16,
+		.format=FORMAT_RGBA8888,
+		.opacity=255,
+		.visible=true,
+		.secure_input=true,
+	};
+	if((r=window_create_on_desktop(f->desktop,&config,&f->win))!=0)goto out;
+	window_client_bind_surface(f->client,f->win->id);
+	f->client->win=f->win;
+	f->client->secure_input=true;
+	if((r=window_compositor_commit(f->windowdev.compositor))!=0)goto out;
+	if((r=window_seat_set_keyboard_focus(f->windowdev.seat,f->win))!=0)goto out;
+	flags=spinlock_lock_irqsave(&f->client->event_lock);
+	f->client->event_tail=f->client->event_count=0;
+	spinlock_unlock_irqrestore(&f->client->event_lock,flags);
+	f->input=zalloc(sizeof(*f->input));
+	if(unlikely(!f->input)){
+		r=ENOMEM;
+		goto out;
+	}
+	f->input->name="window-secure-input-test";
+	f->input->phys="window-secure-input-test/0";
+	f->input->kind=INPUT_DEVICE_KEYBOARD;
+	if((r=input_set_capability(f->input,EV_KEY,KEY_A))!=0)goto out;
+	if((r=input_register_device(f->input))!=0)goto out;
+	f->input_registered=true;
+	synthetic=window_secure_input_event(KEY_A,1,101,true);
+	physical=window_secure_input_event(KEY_A,1,102,false);
+	/*
+	 * The injection callback runs on one CPU while this matching physical
+	 * event is already the device queue's newest entry, as an IRQ or another
+	 * CPU could have made it. The handler must use the event it was passed,
+	 * not look the newest matching queue entry up again.
+	 */
+	flags=spinlock_lock_irqsave(&f->input->event_lock);
+	f->input->events[0]=physical;
+	f->input->event_head=0;
+	f->input->event_count=1;
+	spinlock_unlock_irqrestore(&f->input->event_lock,flags);
+	window_input_event_data(f->input,&synthetic,NULL);
+	window_input_event_data(f->input,&physical,NULL);
+	selftest_wait_while(!window_secure_input_delivered(f->client))task_yield();
+	/* Let an incorrectly forwarded synthetic frame reach the client too. */
+	task_msleep(20);
+	flags=spinlock_lock_irqsave(&f->client->event_lock);
+	count=f->client->event_count;
+	event=f->client->events[f->client->event_tail];
+	spinlock_unlock_irqrestore(&f->client->event_lock,flags);
+	event_flags=count?event.flags:0;
+	event_code=count?event.input.input_code:0;
+	event_value=count?event.input.input_value:0;
+	check(count==1&&event.type==WINDOW_EVENT_KEYBOARD_KEY&&
+		!(event_flags&WINDOW_EVENT_SYNTHETIC)&&event_code==KEY_A&&
+		event_value==1,
+		"window input keeps the injected event's synthetic tag and delivers only the physical event to a secure window");
+out:
+	if(r)check(false,"window secure input fixture setup");
+	window_secure_input_close(f);
+	free(f);
+}

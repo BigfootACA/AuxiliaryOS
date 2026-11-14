@@ -32,3 +32,5 @@ Each is installed under the name AuxiliaryOS asks for:
 `bootmenu.svg` and `uefi.svg` are the Papirus-style `bootmgr` and `uefi`
 icons simple-init ships in `root/usr/share/pixmaps/simple-init`, under the
 same license.
+
+`emulated-input.svg` is AuxiliaryOS's own keyboard icon.

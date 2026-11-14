@@ -59,6 +59,7 @@ test-programs += bootctrl-selftest
 test-applets := app-launcher-selftest assistive-selftest \
 	abootimg-selftest acpi-selftest adb-peer-test auxinstall-selftest boot-linux-selftest \
 	clipboard-selftest pointer-test-selftest \
+	emulated-input-selftest \
 	ff-provider-display ff-provider-topology ff-provider-policy \
 	ff-provider-input ff-provider-reservation ff-lifetime-close \
 	bcdedit-compat-selftest bcdedit-selftest bluetoothd-backend-selftest \

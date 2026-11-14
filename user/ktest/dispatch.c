@@ -50,6 +50,7 @@ int wallpaperd_selftest_main(int argc,char**argv);
 int devctl_selftest_main(int argc,char**argv);
 int dlopen_selftest_main(int argc,char**argv);
 int efi_bus_selftest_main(int argc,char**argv);
+int emulated_input_selftest_main(int argc,char**argv);
 int file_manager_selftest_main(int argc,char**argv);
 #ifdef CONFIG_FUSE_FS
 int fuse_api_test_main(int argc,char**argv);
@@ -165,6 +166,7 @@ static const multicall_applet applets[]={
 	{"dlopen-selftest",dlopen_selftest_main},
 	{"efi-bus-selftest",efi_bus_selftest_main},
 	{"esysmgr-config-selftest",esysmgr_config_selftest_main},
+	{"emulated-input-selftest",emulated_input_selftest_main},
 	{"file-manager-selftest",file_manager_selftest_main},
 #ifdef CONFIG_FUSE_FS
 	{"fuse-api-test",fuse_api_test_main},

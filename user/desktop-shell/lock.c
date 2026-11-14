@@ -268,6 +268,7 @@ int shell_lock_open(
 		.title="Lock Screen",
 		.role=WINDOW_ROLE_SHELL,
 		.start_hidden=true,
+		.secure_input=true,
 	};
 	lock->window=aux_lv_window_create(&options);
 	if(!lock->window)return -1;

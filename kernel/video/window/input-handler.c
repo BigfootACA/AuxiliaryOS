@@ -20,7 +20,6 @@
 #include<kernel/interaction/input/input.h>
 #include<kernel/task/task.h>
 #include<kernel/task/handoff.h>
-#include<kernel/time/timer.h>
 #include<kernel/video/screen.h>
 #include<kernel/video/seat.h>
 #include<sys/window.h>
@@ -194,26 +193,6 @@ static void window_input_remove_source(input_dev*device){
 		window_input_generation++;
 	}
 	spinlock_unlock_irqrestore(&window_input_lock,flags);
-}
-
-static input_event_data window_input_snapshot(
-	input_dev*source,unsigned type,unsigned code,int value
-){
-	input_event_data event={
-		.timestamp_ms=timer_read_milliseconds(),
-		.type=(uint16_t)type,
-		.code=(uint16_t)code,
-		.value=value,
-	};
-	uintn_t flags=spinlock_lock_irqsave(&source->event_lock);
-	if(source->event_count){
-		unsigned index=(source->event_head+source->event_count-1U)%INPUT_EVENT_QUEUE_LEN;
-		const input_event_data*queued=&source->events[index];
-		if(queued->type==type&&queued->code==code&&queued->value==value)event=*queued;
-		else event.sequence=source->event_sequence?source->event_sequence-1U:0;
-	}
-	spinlock_unlock_irqrestore(&source->event_lock,flags);
-	return event;
 }
 
 static void window_input_update_contacts_locked(
@@ -548,20 +527,18 @@ static int window_input_worker(void*arg){
 	return 0;
 }
 
-static void window_input_event(
-	input_dev*device,unsigned type,unsigned code,int value,void*data
+void window_input_event_data(
+	input_dev*device,const input_event_data*event,void*data
 ){
-	input_event_data event;
 	window_input_source*source;
 	bool wake=false;
 	uintn_t flags;
 	(void)data;
-	if(unlikely(!device))return;
-	event=window_input_snapshot(device,type,code,value);
+	if(unlikely(!device||!event))return;
 	flags=spinlock_lock_irqsave(&window_input_lock);
 	if((source=window_input_find_source_locked(device))){
-		if(source->relative)wake=window_input_submit_relative_locked(source,&event);
-		else wake=window_input_submit_event_locked(source,&event);
+		if(source->relative)wake=window_input_submit_relative_locked(source,event);
+		else wake=window_input_submit_event_locked(source,event);
 	}
 	spinlock_unlock_irqrestore(&window_input_lock,flags);
 	if(wake)wait_queue_wake(&window_input_wait);
@@ -788,7 +765,7 @@ static input_handler window_input_handler={
 	.connect=window_input_connect,
 	.disconnect=window_input_disconnect,
 	.attach=window_input_attach,
-	.event=window_input_event,
+	.event_data=window_input_event_data,
 };
 
 #define WINDOW_INPUT_LED_DEVICES 16U

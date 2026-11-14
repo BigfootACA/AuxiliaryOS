@@ -41,6 +41,7 @@
 #include"../gui/lvgl-gfx2d.h"
 #include<gui/wm-client.h>
 #include<gui/window-configuration.h>
+#include<ipcbus.h>
 #include<sys/mman.h>
 #include<errno.h>
 #include<fcntl.h>
@@ -48,7 +49,6 @@
 #include<limits.h>
 #include<linux/input-event-codes.h>
 #include<lvgl.h>
-#include<ipcbus.h>
 #include<poll.h>
 #include<signal.h>
 #include<stdio.h>
@@ -133,6 +133,9 @@
 #define SHELL_DOCK_POLL_MS 200U
 #define SHELL_LAUNCHER_POLL_MS 100U
 #define SHELL_IME_POLL_MS 100U
+#define SHELL_EMULATED_INPUT_UNIT "emulated-input"
+/* Subscribed, the manager says when to look again; this only covers a notice that went astray. */
+#define SHELL_WM_FALLBACK_MS 2000U
 #define SHELL_WM_SUBSCRIBE_RETRY_MS 1000U
 #define SHELL_APP_SCOPE_MAX 32U
 #define SHELL_ESYSMGR_SESSIONS "/system/esysmgr/sessions"
@@ -2824,17 +2827,71 @@ static int shell_app_scope_create(shell_state*state,pid_t pid){
 	return 0;
 }
 
+static int shell_start_emulated_input(void){
+	ipcbus_value *args=ipcbus_value_map();
+	ipcbus_result result={0};
+	int bus=ipcbus_create(),status;
+	if(bus<0)return -errno;
+	if(!args){
+		ipcbus_destroy(bus);
+		return -ENOMEM;
+	}
+	if(ipcbus_value_set(args,"name",ipcbus_value_string(SHELL_EMULATED_INPUT_UNIT))<0){
+		ipcbus_value_free(args);
+		ipcbus_destroy(bus);
+		return -ENOMEM;
+	}
+	status=ipcbus_call_method(bus,"/system/esysmgr","Start",args,&result);
+	if(status<0)status=-errno;
+	else if(result.status<0)status=result.status;
+	else if(result.flags&IPCBUS_MSGF_ERROR)status=result.status?result.status:EIO;
+	else status=0;
+	ipcbus_result_release(bus,&result);
+	ipcbus_value_free(args);
+	ipcbus_destroy(bus);
+	return status;
+}
+
+static bool shell_is_emulated_input(const char*program){
+	return !strcmp(program,"/kifs/bin/emulated-input")||
+		!strcmp(program,"/bin/emulated-input")||
+		!strcmp(program,"/usr/bin/emulated-input");
+}
+
 static void shell_start_app(const char*program){
 	pid_t child;
 	char title[WINDOW_TITLE_MAX];
+	const desktop_shell_launcher_app*app=NULL;
 	uint32_t open;
 	uint64_t birth;
 	if(!program||!shell_main.wm_attached)return;
+	int status;
 	/* A phone keeps one of each: an application already open comes back to the front. */
 	if(shell_main.ui_mode==SHELL_MODE_MOBILE&&
 		(open=shell_open_app_window(program,title,sizeof(title),&birth))){
 		if(shell_activate_task_id(open,birth,title)==0)return;
 		fprintf(stderr,"desktop-shell: bring back %s: %s\n",program,strerror(errno));
+	}
+	if(shell_is_emulated_input(program)){
+		if((status=shell_start_emulated_input())<0){
+			errno=-status;
+			fprintf(stderr,"desktop-shell: start %s: %s\n",SHELL_EMULATED_INPUT_UNIT,
+				strerror(errno));
+			return;
+		}
+		fprintf(stdout,"desktop-shell: start unit %s\n",SHELL_EMULATED_INPUT_UNIT);
+		if(shell_main.ui_mode==SHELL_MODE_MOBILE){
+			for(size_t index=0;index<shell_main.apps.count;index++)
+				if(!strcmp(shell_main.apps.items[index].program,program)){
+					app=&shell_main.apps.items[index];
+					break;
+				}
+			if(shell_go_app(&shell_main,0,0,app?desktop_shell_launcher_app_title(app):
+			   "Emulated Input")<0)fprintf(stderr,"desktop-shell: mobile history: %s\n",
+				strerror(errno));
+		}
+		shell_chrome_dirty=true;
+		return;
 	}
 	child=fork();
 	if(child<0){

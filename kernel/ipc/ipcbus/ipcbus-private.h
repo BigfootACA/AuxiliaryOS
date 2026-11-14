@@ -156,6 +156,8 @@ typedef struct ipcbus_sender{
 	uint64_t caps;
 	// the bus it came from, 0 for the kernel
 	uint64_t bus;
+	// service unit of the sender, empty outside a trusted service role
+	char unit[64];
 }ipcbus_sender;
 
 // who owns a channel, method or property and what others may do, under its entry's lock

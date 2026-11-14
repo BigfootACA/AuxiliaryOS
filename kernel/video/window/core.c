@@ -273,6 +273,7 @@ int window_info_from_layer(
 			.input_ignore=win->input_ignore,
 			.keyboard_focus_ignore=win->keyboard_focus_ignore,
 			.role=win->role,
+			.secure_input=win->secure_input,
 		},
 		.z=layer->state.z,
 		.stride=win->content.stride,
@@ -473,6 +474,7 @@ static int window_create_internal(
 	win->input_ignore=config->input_ignore;
 	win->keyboard_focus_ignore=config->keyboard_focus_ignore;
 	win->role=config->role;
+	win->secure_input=config->secure_input;
 	win->registered=true;
 	win->next=compositor->windows;
 	compositor->windows=win;
@@ -927,6 +929,18 @@ int window_set_content_pending(window*win,bool pending){
 	/* A hidden window's layer is already off; showing it later applies the gate. */
 	if(!changed||!visible)return 0;
 	return window_set_visible(win,true);
+}
+
+int window_set_secure_input(window*win,bool secure){
+	window_compositor*owner=win?win->compositor:NULL;
+	uintn_t flags;
+	int r=0;
+	if(unlikely(!win||!owner))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&owner->lock);
+	if(unlikely(!owner->registered||!window_valid_locked(win,owner)))r=ENODEV;
+	else win->secure_input=secure;
+	spinlock_unlock_irqrestore(&owner->lock,flags);
+	return r;
 }
 
 int window_set_opacity(window*win,uint8_t opacity){

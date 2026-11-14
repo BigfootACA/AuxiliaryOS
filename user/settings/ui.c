@@ -75,6 +75,7 @@ typedef void(*settings_choose_fn)(uintptr_t value);
 typedef struct settings_ctx{
 	shell_prefs prefs;
 	settings_live_information information;
+	aux_lv_window*window;
 	lv_obj_t*screen;
 	/* The scrolling body of the page on screen, to keep its place on a redraw. */
 	lv_obj_t*content;
@@ -228,6 +229,9 @@ static void settings_open(settings_view_id page){
 	if(settings_main.page==SETTINGS_VIEW_WIFI_PASSWORD&&page!=SETTINGS_VIEW_WIFI_PASSWORD)
 		settings_password_clear();
 	settings_main.page=page;
+	if(settings_main.window)(void)aux_lv_window_set_secure_input(
+		settings_main.window,page==SETTINGS_VIEW_WIFI_PASSWORD||
+		page==SETTINGS_VIEW_PIN);
 	if(settings_main.render_pending)return;
 	settings_refresh_page(page);
 	settings_main.render_pending=true;
@@ -2146,7 +2150,12 @@ static void settings_render_async(void*unused){
 
 void settings_build(lv_obj_t*screen,void*opaque){
 	(void)opaque;
+	if(!settings_main.window)settings_main.window=
+		aux_lv_window_for_display(lv_obj_get_display(screen));
 	settings_main.screen=screen;
+	if(settings_main.window)(void)aux_lv_window_set_secure_input(
+		settings_main.window,settings_main.page==SETTINGS_VIEW_WIFI_PASSWORD||
+		settings_main.page==SETTINGS_VIEW_PIN);
 	lv_obj_remove_flag(screen,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_set_flex_flow(screen,LV_FLEX_FLOW_COLUMN);
 	if(!settings_main.clock_timer)settings_main.clock_timer=lv_timer_create(settings_clock_update,1000,NULL);
@@ -2261,6 +2270,7 @@ int settings_ui_init(const settings_ui_config*config){
 	shell_prefs_init(&settings_main.prefs);
 	settings_row_menu_init(&settings_main.menu);
 	settings_main.window_id=WINDOW_UAPI_ID_AUTO;
+	settings_main.window=NULL;
 	settings_main.page=SETTINGS_VIEW_HOME;
 	if(settings_preferences_wm_socket(
 		config->output,config->socket_override,settings_main.socket_path,

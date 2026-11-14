@@ -258,6 +258,9 @@ aux_lv_dialog*aux_lv_dialog_show(
 			.monitor_ui=aux_lv_window_ui_monitor(parent),
 		.partial_flush=true,
 		.start_hidden=true,
+		.secure_input=options->secure_input||
+			options->kind==AUX_LV_DIALOG_CONFIRM||
+			options->kind==AUX_LV_DIALOG_INPUT,
 		.event_observer=aux_lv_dialog_observe,
 		.event_opaque=dialog,
 		.ops=gui_window_client_poll_fd(parent_client)<0?parent_client->ops:NULL,
