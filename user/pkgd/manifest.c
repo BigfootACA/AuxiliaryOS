@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include<pkgd/manifest.h>
 #include<cJSON.h>
+#include<defines.h>
 #include<mxml.h>
 #include<errno.h>
 #include<limits.h>
@@ -204,11 +205,13 @@ static int check_string_list(const cJSON*array,size_t maximum,size_t item_size,
 	return 0;
 }
 
+static const char*const display_types[PKGD_DISPLAY_TYPE_MAX]={
+	"Watch","Phone","Tablet","Desktop","TV","Handheld","Car","Kiosk","E-ink",
+};
+
 static bool display_type_valid(const char*type){
-	static const char*const types[]={
-		"Watch","Phone","Tablet","Desktop","TV","Handheld","Car","Kiosk","E-ink",
-	};
-	for(size_t i=0;i<sizeof(types)/sizeof(types[0]);i++)if(!strcmp(type,types[i]))return true;
+	for(size_t i=0;i<ARRAY_SIZE(display_types);i++)
+		if(!strcmp(type,display_types[i]))return true;
 	return false;
 }
 
@@ -328,7 +331,7 @@ static int parse_window(pkgd_activity*activity,const cJSON*object){
 	if(resizable&&!boolean_value(resizable,&activity->resizable)){errno=EINVAL;return -1;}
 	if(types){
 		const cJSON*item;
-		if(!cJSON_IsArray(types)){errno=EINVAL;return -1;}
+		if(!cJSON_IsArray(types)||!types->child){errno=EINVAL;return -1;}
 		for(item=types->child;item;item=item->next){
 			const char*text;
 			if(activity->supported_type_count>=PKGD_DISPLAY_TYPE_MAX||!cJSON_IsString(item)||
@@ -340,6 +343,12 @@ static int parse_window(pkgd_activity*activity,const cJSON*object){
 		}
 	}
 	if(compatibility&&parse_compatibility(activity,compatibility)<0)return -1;
+	if(!activity->resizable||(activity->supported_type_count&&
+	   activity->supported_type_count<ARRAY_SIZE(display_types))){
+		if(!activity->has_compatibility||!strcmp(activity->compatibility_policy,"none")){
+			errno=EINVAL;return -1;
+		}
+	}
 	return 0;
 }
 

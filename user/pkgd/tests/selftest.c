@@ -190,6 +190,21 @@ static void rejects_manifest_errno(const char*message,const char*json,int expect
 	free(manifest);
 }
 
+static int parse_window(pkgd_manifest*manifest,const char*window){
+	char json[2048];int length=snprintf(json,sizeof(json),
+		"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
+		"\"desktopEntry\":\"/a.desktop\",\"activities\":[{\"id\":\"hello-world.main\","
+		"\"exported\":true,\"entry\":{\"view\":\"/apps/main.xml\"},\"window\":%s}]}",window);
+	if(length<0||(size_t)length>=sizeof(json)){errno=E2BIG;return -1;}
+	return pkgd_manifest_parse(manifest,json,(size_t)length);
+}
+
+static void rejects_window(const char*message,const char*window){
+	pkgd_manifest*manifest=calloc(1,sizeof(*manifest));
+	check(manifest&&parse_window(manifest,window)<0,message);
+	free(manifest);
+}
+
 static void manifest_tests(void){
 	pkgd_manifest*manifest=calloc(1,sizeof(*manifest));
 	check(manifest&&pkgd_manifest_parse(manifest,BASE_MANIFEST,strlen(BASE_MANIFEST))==0,
@@ -200,6 +215,34 @@ static void manifest_tests(void){
 		!strcmp(manifest->configs[0].launcher,"hello-world.main")&&
 		!strcmp(manifest->configs[0].entry,"/apps/main.xml"),
 		"canonical fields and the compatibility config are normalized");
+	check(manifest&&manifest->activities[0].minimum_width==240&&
+		manifest->activities[0].minimum_height==240&&
+		manifest->activities[0].preferred_width==720&&
+		manifest->activities[0].preferred_height==600&&manifest->activities[0].resizable&&
+		manifest->activities[0].supported_type_count==3&&
+		!strcmp(manifest->activities[0].supported_types[1],"Tablet")&&
+		manifest->activities[0].has_compatibility&&
+		!strcmp(manifest->activities[0].compatibility_policy,"letterbox"),
+		"window declarations and the compatibility fallback are normalized");
+	check(manifest&&parse_window(manifest,
+		"{\"minimumDp\":{\"width\":240,\"height\":240},"
+		"\"preferredDp\":{\"width\":720,\"height\":600},\"resizable\":true,"
+		"\"supportedTypes\":[\"Watch\",\"Phone\",\"Tablet\",\"Desktop\",\"TV\","
+		"\"Handheld\",\"Car\",\"Kiosk\",\"E-ink\"]}")==0,
+		"all declared desktop types fit without a compatibility fallback");
+	rejects_window("an empty supportedTypes declaration is rejected",
+		"{\"resizable\":true,\"supportedTypes\":[]}");
+	rejects_window("a desktop type subset requires a compatibility surface",
+		"{\"minimumDp\":{\"width\":240,\"height\":240},\"resizable\":true,"
+		"\"supportedTypes\":[\"Phone\"]}");
+	rejects_window("a nonresizable window requires a compatibility surface",
+		"{\"minimumDp\":{\"width\":240,\"height\":240},\"resizable\":false}");
+	rejects_window("a compatibility policy of none cannot cover missing types",
+		"{\"resizable\":true,\"supportedTypes\":[\"Phone\"],"
+		"\"compatibility\":{\"policy\":\"none\"}}");
+	rejects_window("the minimum window cannot exceed the preferred window",
+		"{\"minimumDp\":{\"width\":800,\"height\":240},"
+		"\"preferredDp\":{\"width\":720,\"height\":600},\"resizable\":true}");
 	{
 		static const char desktop[]=
 			"[Desktop Entry]\nType=Application\nName=Entry name\n"
