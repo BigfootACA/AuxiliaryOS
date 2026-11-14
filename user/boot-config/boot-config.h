@@ -17,8 +17,12 @@ typedef enum boot_config_dialog_kind{
 	BOOT_CONFIG_DIALOG_DESCRIPTION,
 	BOOT_CONFIG_DIALOG_PATH,
 	BOOT_CONFIG_DIALOG_DEVICE,
+	BOOT_CONFIG_DIALOG_LOCALE,
 	BOOT_CONFIG_DIALOG_TIMEOUT,
 	BOOT_CONFIG_DIALOG_OPEN,
+	BOOT_CONFIG_DIALOG_APP_ITEM,
+	BOOT_CONFIG_DIALOG_INFO,
+	BOOT_CONFIG_DIALOG_BOOT_DATA,
 }boot_config_dialog_kind;
 
 typedef struct boot_config_app{
@@ -34,8 +38,37 @@ typedef struct boot_config_app{
 	lv_obj_t*detail;
 	lv_obj_t*dialog;
 	lv_obj_t*input;
+	lv_obj_t*dialog_error;
+	lv_obj_t*app_item_select;
+	lv_obj_t*app_item_title;
+	lv_obj_t*app_item_path;
+	lv_obj_t*app_item_root;
+	lv_obj_t*app_item_language;
+	lv_obj_t*app_item_inherited;
+	lv_obj_t*app_item_pass_count;
+	lv_obj_t*app_item_failure_count;
+	lv_obj_t*app_item_resume_custom;
+	lv_obj_t*app_item_resume_debug;
+	lv_obj_t*info_description;
+	lv_obj_t*info_timeout;
+	lv_obj_t*info_language;
+	lv_obj_t*info_boot_menu;
+	lv_obj_t*info_integrity;
+	lv_obj_t*data_element;
+	lv_obj_t*data_type;
+	lv_obj_t*data_disk;
+	lv_obj_t*data_partition;
+	lv_obj_t*data_signature;
+	lv_obj_t*data_offset;
+	lv_obj_t*data_container;
+	lv_obj_t*data_path;
+	lv_obj_t*data_options;
 	boot_config_dialog_kind dialog_kind;
 	bcd_object*edit_object;
+	bcd_object**app_items;
+	size_t app_item_count;
+	bcd_object*app_item;
+	uint32_t data_element_type;
 	bool pending;
 }boot_config_app;
 
