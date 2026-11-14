@@ -13,7 +13,7 @@
 static fat_node*open_node_locked(fat_node*dir,const fat_dirent*de){
 	fat_node*node=fat_node_get_locked(dir->sb,de);
 	if(node&&node->parent_cluster!=de->parent_cluster)
-		node->parent_cluster=de->parent_cluster;
+		fat_node_relocate_locked(node,de->parent_cluster,node->dir_index);
 	return node;
 }
 
@@ -111,14 +111,9 @@ static int fat_readdir_cb(file*fo,size_t index,char*name,size_t len,file_dirent_
 	mutex_lock(&sb->lock);
 	r=fat_dir_nth(dir,index,&de);
 	if(!r){
-		fat_node*node=fat_node_get_locked(sb,&de);
-		if(!node)r=ENOMEM;
-		else{
-			strlcpy(name,de.name,len);
-			info->ino=node->ino;
-			info->type=node->directory?FILE_DT_DIR:FILE_DT_REG;
-			fat_node_unref_locked(node);
-		}
+		strlcpy(name,de.name,len);
+		info->ino=fat_dirent_ino_locked(sb,&de);
+		info->type=has_bit(de.attr,FAT_ATTR_DIRECTORY)?FILE_DT_DIR:FILE_DT_REG;
 	}
 	mutex_unlock(&sb->lock);
 	return r;

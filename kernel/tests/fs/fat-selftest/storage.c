@@ -69,6 +69,7 @@ static int fat_test_submit(gendisk*disk,bio*b){
 	int r;
 	if(unlikely(!td||!b))RET(EINVAL);
 	if(unlikely(b->op!=BIO_READ&&b->op!=BIO_WRITE))RET(EINVAL);
+	if(b->op==BIO_READ)td->reads++;
 	if(unlikely(b->sector>UINT64_MAX/BLOCK_SECTOR_SIZE))RET(EOVERFLOW);
 	off=b->sector*BLOCK_SECTOR_SIZE;
 	for(i=0;i<b->vec_count;i++){

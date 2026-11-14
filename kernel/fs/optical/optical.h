@@ -69,6 +69,7 @@ struct optical_node{
 	uint64_t ino;
 	unsigned depth;
 	mode_t mode;
+	dev_t rdev;
 	uid_t uid;
 	gid_t gid;
 	bool owner_valid;

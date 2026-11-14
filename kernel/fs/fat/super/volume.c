@@ -110,7 +110,7 @@ int fat_raw_read(fat_super*sb,uint64_t off,void*data,size_t len){
 int fat_raw_write(fat_super*sb,uint64_t off,const void*data,size_t len){
 	if(unlikely(sb&&sb->read_only))RET(EROFS);
 	/* Directory slots and table entries are both written here; the window may hold either. */
-	if(sb)sb->dir_window_valid=false;
+	if(sb)sb->dir_window_valid=false,sb->dir_version++;
 	return raw_io(sb,off,(void*)data,len,true);
 }
 
@@ -347,8 +347,90 @@ fat_node*fat_node_ref(fat_node*node){
 	return node;
 }
 
+static uint64_t location_ino(uint32_t parent,uint32_t index){
+	return (((uint64_t)parent<<32)|index)+2;
+}
+
+static size_t node_bucket(uint64_t key,size_t buckets){
+	key^=key>>33;
+	key*=0xff51afd7ed558ccdULL;
+	key^=key>>33;
+	return (size_t)key&(buckets-1);
+}
+
+static fat_node*node_find_location(fat_super*sb,uint32_t parent,uint32_t index){
+	if(!sb->node_buckets)return NULL;
+	size_t bucket=node_bucket(location_ino(parent,index),sb->node_buckets);
+	for(fat_node*node=sb->location_index[bucket];node;node=node->location_next)
+		if(!node->unlinked&&node->parent_cluster==parent&&node->dir_index==index)return node;
+	return NULL;
+}
+
+static bool node_ino_used(fat_super*sb,uint64_t ino){
+	size_t bucket=node_bucket(ino,sb->node_buckets);
+	for(fat_node*node=sb->inode_index[bucket];node;node=node->inode_next)
+		if(node->ino==ino)return true;
+	return false;
+}
+
+static void node_index_insert(fat_node*node){
+	fat_super*sb=node->sb;
+	size_t location=node_bucket(location_ino(node->parent_cluster,node->dir_index),sb->node_buckets);
+	size_t inode=node_bucket(node->ino,sb->node_buckets);
+	node->location_next=sb->location_index[location],sb->location_index[location]=node;
+	node->inode_next=sb->inode_index[inode],sb->inode_index[inode]=node;
+}
+
+static void node_location_remove(fat_node*node){
+	fat_super*sb=node->sb;
+	size_t bucket=node_bucket(location_ino(node->parent_cluster,node->dir_index),sb->node_buckets);
+	for(fat_node**at=&sb->location_index[bucket];*at;at=&(*at)->location_next)if(*at==node){
+		*at=node->location_next;
+		return;
+	}
+}
+
+static bool node_index_grow(fat_super*sb){
+	if(sb->node_buckets&&sb->node_count<sb->node_buckets*2)return true;
+	size_t buckets=sb->node_buckets?sb->node_buckets*2:64;
+	if(buckets<sb->node_buckets||buckets>SIZE_MAX/sizeof(fat_node*))return false;
+	fat_node**locations=zalloc(buckets*sizeof(*locations));
+	fat_node**inodes=zalloc(buckets*sizeof(*inodes));
+	if(!locations||!inodes){
+		free(locations),free(inodes);
+		return false;
+	}
+	free(sb->location_index),free(sb->inode_index);
+	sb->location_index=locations,sb->inode_index=inodes,sb->node_buckets=buckets;
+	for(fat_node*node=sb->nodes;node;node=node->next)if(!node->root)node_index_insert(node);
+	return true;
+}
+
+uint64_t fat_dirent_ino_locked(fat_super*sb,const fat_dirent*de){
+	fat_node*node=node_find_location(sb,de->parent_cluster,de->index);
+	return node?node->ino:location_ino(de->parent_cluster,de->index);
+}
+
+void fat_node_relocate_locked(fat_node*node,uint32_t parent,uint32_t index){
+	fat_super*sb=node->sb;
+	node_location_remove(node);
+	node->parent_cluster=parent,node->dir_index=index;
+	size_t bucket=node_bucket(location_ino(parent,index),sb->node_buckets);
+	node->location_next=sb->location_index[bucket],sb->location_index[bucket]=node;
+}
+
 static void node_unlink_cache(fat_node*node){
+	fat_super*sb=node->sb;
 	fat_node**at;
+	if(!node->root){
+		node_location_remove(node);
+		size_t bucket=node_bucket(node->ino,sb->node_buckets);
+		for(at=&sb->inode_index[bucket];*at;at=&(*at)->inode_next)if(*at==node){
+			*at=node->inode_next;
+			break;
+		}
+		sb->node_count--;
+	}
 	for(at=&node->sb->nodes;*at;at=&(*at)->next)if(*at==node){
 		*at=node->next;
 		return;
@@ -369,21 +451,25 @@ void fat_node_unref_locked(fat_node*node){
 }
 
 fat_node*fat_node_get_locked(fat_super*sb,const fat_dirent*de){
-	fat_node*n;
-	/* Directory-entry locations are stable until a rename. */
-	for(n=sb->nodes;n;n=n->next)if(
-		!n->unlinked&&!n->root&&n->dir_index==de->index&&n->parent_cluster==de->parent_cluster
-	)
-		return fat_node_ref(n);
+	fat_node*n=node_find_location(sb,de->parent_cluster,de->index);
+	if(n)return fat_node_ref(n);
+	if(unlikely(!node_index_grow(sb)))return NULL;
 	if(unlikely(!(n=zalloc(sizeof(*n)))))return NULL;
 	n->sb=sb,n->refs=1,n->attr=de->attr;
 	n->directory=has_bit(de->attr,FAT_ATTR_DIRECTORY);
 	n->start=de->start,n->size=de->size,n->dir_index=de->index;
 	n->lfn_count=de->lfn_count;
 	n->parent_cluster=de->parent_cluster;
-	n->ino=sb->next_ino++;
-	if(unlikely(sb->next_ino==0))sb->next_ino=2;
+	n->ino=location_ino(de->parent_cluster,de->index);
+	if(node_ino_used(sb,n->ino)){
+		do{
+			n->ino=sb->next_ino++;
+			if(!sb->next_ino)sb->next_ino=1ULL<<63;
+		}while(node_ino_used(sb,n->ino));
+	}
 	n->next=sb->nodes,sb->nodes=n;
+	sb->node_count++;
+	node_index_insert(n);
 	return n;
 }
 

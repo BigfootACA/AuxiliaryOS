@@ -131,7 +131,7 @@ int fat_dir_relocate(fat_node*node,fat_node*dir,const char*name){
 		fat_dir_delete(dir,&newde);
 		RET(r);
 	}
-	node->parent_cluster=newde.parent_cluster,node->dir_index=newde.index;
+	fat_node_relocate_locked(node,newde.parent_cluster,newde.index);
 	node->lfn_count=newde.lfn_count;
 	return 0;
 new_rollback:

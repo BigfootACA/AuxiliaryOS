@@ -20,6 +20,7 @@ struct fat_test_disk{
 	request_queue queue;
 	fat_test_sector*sectors;
 	unsigned flushes;
+	unsigned reads;
 };
 
 struct fat_test_mount{

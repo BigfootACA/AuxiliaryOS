@@ -3,6 +3,19 @@
 #include"iso9660.h"
 #include<ctype.h>
 
+static bool iso_mode_type(mode_t mode,file_type*type){
+	switch(mode&S_IFMT){
+		case S_IFREG:*type=FILE_NORMAL;return true;
+		case S_IFDIR:*type=FILE_FOLDER;return true;
+		case S_IFLNK:*type=FILE_SYMLINK;return true;
+		case S_IFCHR:*type=FILE_CHAR;return true;
+		case S_IFBLK:*type=FILE_BLOCK;return true;
+		case S_IFIFO:*type=FILE_PIPE;return true;
+		case S_IFSOCK:*type=FILE_SOCKET;return true;
+		default:return false;
+	}
+}
+
 static int record_valid(optical_super*super,const iso_record*record,uint64_t location){
 	if(record->length<ISO_RECORD_MINIMUM||!record->name_length||record->name_length>record->length-ISO_RECORD_HEADER)return EIO;
 	if(record->length>super->block_size-location%super->block_size)return EIO;
@@ -114,6 +127,10 @@ int iso_next(optical_node*directory,uint64_t*cursor,optical_entry*entry){
 			iso_rock_ridge rock={0};
 			if((error=iso_rock_parse(directory->super,record,&rock)))return error;
 			if(rock.relocated)continue;
+			if(rock.mode_valid){
+				file_type type;
+				entry->type=iso_mode_type(rock.mode,&type)?file_type_to_dtype(type):FILE_DT_UNKNOWN;
+			}
 			if(rock.linked)entry->type=FILE_DT_LNK;
 			if(rock.named){
 				if(!strcmp(rock.name,".")||!strcmp(rock.name,".."))continue;
@@ -187,7 +204,10 @@ int iso_load(optical_super*super,uint64_t location,optical_node**output){
 			if((error=extent_valid(super,block,size)))goto fail;
 			if((error=optical_node_extent(node,block*super->block_size,size,false)))goto fail;
 		}
-		if(rock.mode_valid)node->mode=rock.mode;
+		if(rock.mode_valid){
+			node->mode=rock.mode;
+			iso_mode_type(rock.mode,&node->type);
+		}
 		if(rock.owner_valid){
 			node->uid=rock.uid==UINT32_MAX?OPTICAL_OVERFLOW_ID:(uid_t)rock.uid;
 			node->gid=rock.gid==UINT32_MAX?OPTICAL_OVERFLOW_ID:(gid_t)rock.gid;
@@ -202,6 +222,13 @@ int iso_load(optical_super*super,uint64_t location,optical_node**output){
 			node->type=FILE_SYMLINK;
 			node->mode=(node->mode&07777)|S_IFLNK;
 			node->size=strlen(node->link);
+		}
+		if(node->type==FILE_CHAR||node->type==FILE_BLOCK){
+			if(!rock.device_valid){
+				error=EIO;
+				goto fail;
+			}
+			node->rdev=rock.rdev;
 		}
 	}
 	if(node->allocated>UINT64_MAX-(super->block_size-1)){

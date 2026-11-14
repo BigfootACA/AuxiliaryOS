@@ -17,8 +17,10 @@ static bool check(bool success,const char*description){
 static unsigned readdir_test_mode;
 
 static int invalid_readdir(file*fo,size_t index,char*name,size_t len,file_dirent_info*info){
-	(void)fo;(void)index;(void)info;
-	if(readdir_test_mode==0)strlcpy(name,"valid",len);
+	(void)fo;(void)index;
+	if(readdir_test_mode==4)info->ino=42,info->type=FILE_DT_DIR;
+	if(readdir_test_mode==5)info->type=255;
+	if(readdir_test_mode==0||readdir_test_mode>=4)strlcpy(name,"valid",len);
 	else if(readdir_test_mode==1)strlcpy(name,"bad/name",len);
 	else if(readdir_test_mode==2)name[0]=0;
 	else memset(name,'x',len);
@@ -30,6 +32,7 @@ static int selftest(void){
 	filesystem*fs=filesystem_new();
 	file*fo=file_new();
 	char name[FILE_NAME_MAX];
+	file_dirent_info info;
 	passed=failed=0;
 	if(!fs||!fo){
 		check(false,"readdir validation: allocate fixture");
@@ -53,6 +56,15 @@ static int selftest(void){
 	readdir_test_mode=3;
 	check(file_readdir(fo,0,name,sizeof(name))==EIO,
 		"an unterminated directory entry is rejected");
+	readdir_test_mode=4;
+	check(!file_readdir_info(fo,7,name,sizeof(name),&info)&&info.ino==42&&info.type==FILE_DT_DIR,
+		"directory metadata carries inode and type");
+	readdir_test_mode=0;
+	check(!file_readdir_info(fo,7,name,sizeof(name),&info)&&!info.ino&&info.type==FILE_DT_UNKNOWN,
+		"zero inode is preserved and metadata is cleared between calls");
+	readdir_test_mode=5;
+	check(!file_readdir_info(fo,0,name,sizeof(name),&info)&&info.type==FILE_DT_UNKNOWN,
+		"invalid directory entry type becomes unknown");
 	file_unref(fo);
 	filesystem_unref(fs);
 	log_info("dirent selftest done: %u passed, %u failed",passed,failed);

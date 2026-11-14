@@ -349,7 +349,11 @@ int file_readdir_info(file*fo,size_t index,char*name,size_t len,file_dirent_info
 	memzero(info,sizeof(*info));
 	int r=drv->fs_readdir(fo,index,name,len,info);
 	if(r)return r;
-	if(!info->ino)info->ino=index+1;
+	switch(info->type){
+		case FILE_DT_UNKNOWN:case FILE_DT_FIFO:case FILE_DT_CHR:case FILE_DT_DIR:
+		case FILE_DT_BLK:case FILE_DT_REG:case FILE_DT_LNK:case FILE_DT_SOCK:break;
+		default:info->type=FILE_DT_UNKNOWN;break;
+	}
 	if(!name[0]||strnlen(name,len)==len||strchr(name,'/'))RET(EIO);
 	return 0;
 }

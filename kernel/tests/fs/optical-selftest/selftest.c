@@ -182,6 +182,85 @@ static void iso_rock_name_suite(void){
 	optical_fixture_destroy(&fixture);
 }
 
+static void iso_rock_type_suite(void){
+	optical_fixture fixture={0};
+	iso_volume volume={.rock_ridge=true};
+	optical_super super={0};
+	optical_extent extent={0};
+	optical_entry*entry=NULL;
+	optical_format format={.next=iso_next,.load=iso_load};
+	fs_driver driver={.name="iso-rock-type-test",.fs_close=optical_close};
+	filesystem*fs=NULL;
+	file*parent=NULL,*opened=NULL;
+	uint64_t cursor=0;
+	static const mode_t modes[]={S_IFREG,S_IFDIR,S_IFLNK,S_IFCHR,S_IFBLK,S_IFIFO,S_IFSOCK};
+	static const unsigned types[]={FILE_DT_REG,FILE_DT_DIR,FILE_DT_LNK,FILE_DT_CHR,FILE_DT_BLK,FILE_DT_FIFO,FILE_DT_SOCK};
+	if(!check(!optical_fixture_init(&fixture,2048),"initialize a Rock Ridge type fixture"))return;
+	entry=calloc(1,sizeof(*entry));
+	if(!check(entry!=NULL,"allocate Rock Ridge directory entry")){
+		optical_fixture_destroy(&fixture);
+		return;
+	}
+	uint8_t*data=fixture.data+300U*OPTICAL_TEST_BLOCK;
+	size_t offset=0;
+	for(size_t index=0;index<ARRAYLEN(modes);index++){
+		const uint8_t*name=(const uint8_t*)(index==3?"D":index==4?"B":"X");
+		size_t length=iso_test_record(data+offset,310,0,0,name,1);
+		uint8_t*px=data+offset+length;
+		memzero(px,36);
+		px[0]='P',px[1]='X',px[2]=36,px[3]=1;
+		iso_test_both32(px+4,modes[index]|0444);
+		uint8_t*pn=px+36;
+		memzero(pn,20);
+		pn[0]='P',pn[1]='N',pn[2]=20,pn[3]=1;
+		iso_test_both32(pn+4,index==4?0:1),iso_test_both32(pn+12,index==4?0x103:3);
+		data[offset]=(uint8_t)(length+56);
+		offset+=length+56;
+	}
+	super.disk=&fixture.disk,super.bytes=fixture.size,super.blocks=OPTICAL_TEST_BLOCKS;
+	super.block_size=OPTICAL_TEST_BLOCK,super.private=&volume,super.format=&format;
+	optical_node directory={.super=&super,.type=FILE_FOLDER,.size=OPTICAL_TEST_BLOCK,.extents=&extent,.extent_count=1};
+	extent.offset=300U*OPTICAL_TEST_BLOCK,extent.length=OPTICAL_TEST_BLOCK;
+	for(size_t index=0;index<ARRAYLEN(modes);index++)
+		check(!iso_next(&directory,&cursor,entry)&&entry->type==types[index],"Rock Ridge mode supplies directory entry type");
+	for(size_t index=0;index<ARRAYLEN(modes);index++){
+		optical_node*node=NULL;
+		uint64_t location=300U*OPTICAL_TEST_BLOCK+index*(ISO_RECORD_HEADER+1U+56U);
+		int error=iso_load(&super,location,&node);
+		check(!error&&file_type_to_dtype(node->type)==types[index],"Rock Ridge mode supplies the opened inode type");
+		optical_node_put(node);
+	}
+	fs=filesystem_new(),parent=file_new();
+	if(check(fs&&parent,"allocate Rock Ridge device fixture")){
+		fs->drv=&driver,fs->anonymous=true;
+		parent->fs=filesystem_ref(fs),parent->type=FILE_FOLDER,parent->userdata=&directory;
+		int error=optical_open(parent,&opened,"d",FILE_READ);
+		check(!error&&opened->type==FILE_CHAR&&opened->rdev==makedev(1,3),
+			"Rock Ridge device entry preserves its device number");
+		if(opened)file_unref(opened),opened=NULL;
+		error=optical_open(parent,&opened,"b",FILE_READ);
+		check(!error&&opened->type==FILE_BLOCK&&opened->rdev==makedev(1,3),
+			"Rock Ridge decodes legacy packed device numbers");
+	}
+	if(opened)file_unref(opened);
+	if(parent)parent->userdata=NULL,file_unref(parent);
+	if(fs)filesystem_unref(fs);
+	uint8_t*record=data+3U*(ISO_RECORD_HEADER+1U+56U);
+	record[0]=ISO_RECORD_HEADER+1U+36U;
+	optical_node*malformed=NULL;
+	check(iso_load(&super,300U*OPTICAL_TEST_BLOCK+3U*(ISO_RECORD_HEADER+1U+56U),&malformed)==EIO,
+		"reject a Rock Ridge device without a device record");
+	optical_node_put(malformed),malformed=NULL;
+	record[0]=ISO_RECORD_HEADER+1U+56U;
+	uint8_t*bad=record+ISO_RECORD_HEADER+1U+36U;
+	bad[2]=19;
+	check(iso_load(&super,300U*OPTICAL_TEST_BLOCK+3U*(ISO_RECORD_HEADER+1U+56U),&malformed)==EIO,
+		"reject a truncated Rock Ridge device record");
+	optical_node_put(malformed);
+	free(entry);
+	optical_fixture_destroy(&fixture);
+}
+
 static void iso_continuation_suite(void){
 	optical_fixture fixture={0};
 	iso_volume volume={0};
@@ -758,6 +837,7 @@ static int run(void){
 	iso_extent_bound_suite();
 	iso_joliet_name_suite();
 	iso_rock_name_suite();
+	iso_rock_type_suite();
 	iso_continuation_suite();
 	exfat_malformed_suite();
 	exfat_dot_suite();

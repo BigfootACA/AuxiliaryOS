@@ -65,6 +65,8 @@ typedef struct iso_rock_ridge{
 	bool relocated;
 	bool mode_valid;
 	mode_t mode;
+	dev_t rdev;
+	bool device_valid;
 	uid_t uid;
 	gid_t gid;
 	bool owner_valid;

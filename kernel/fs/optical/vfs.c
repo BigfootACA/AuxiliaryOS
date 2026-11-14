@@ -21,6 +21,7 @@ static void attach(file*handle,optical_node*node){
 	handle->userdata=optical_node_get(node);
 	handle->type=node->type;
 	handle->mode=node->mode;
+	handle->rdev=node->rdev;
 	handle->ino=node->ino;
 }
 

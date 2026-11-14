@@ -62,6 +62,8 @@ typedef struct fat_dirent fat_dirent;
 
 struct fat_node{
 	fat_node*next;
+	fat_node*location_next;
+	fat_node*inode_next;
 	fat_super*sb;
 	unsigned refs;
 	bool root;
@@ -86,6 +88,10 @@ struct fat_node{
 	uint32_t dir_ordinal;
 	uint32_t dir_cluster;
 	uint64_t dir_chains;
+	uint64_t scan_version;
+	size_t scan_visible;
+	uint32_t scan_index;
+	bool scan_valid;
 };
 
 struct fat_super{
@@ -121,9 +127,14 @@ struct fat_super{
 	uint64_t volume_bytes;
 	uint64_t next_ino;
 	fat_node*nodes;
+	fat_node**location_index;
+	fat_node**inode_index;
+	size_t node_buckets;
+	size_t node_count;
 	fat_node*root;
 	/* Counts table writes: any of them may move a node's chain. */
 	uint64_t chains;
+	uint64_t dir_version;
 	uint64_t read_table_offset;
 	size_t read_table_valid;
 	uint8_t read_table[BLOCK_SECTOR_SIZE];
@@ -198,6 +209,8 @@ extern int fat_fsinfo_sync(fat_super*sb);
 extern fat_node*fat_node_ref(fat_node*node);
 extern void fat_node_unref_locked(fat_node*node);
 extern fat_node*fat_node_get_locked(fat_super*sb,const fat_dirent*de);
+extern uint64_t fat_dirent_ino_locked(fat_super*sb,const fat_dirent*de);
+extern void fat_node_relocate_locked(fat_node*node,uint32_t parent,uint32_t index);
 extern void fat_attach(file*fo,fat_node*node);
 
 extern int fat_dir_slot_read(fat_super*sb,fat_node*dir,uint32_t index,uint8_t raw[32]);

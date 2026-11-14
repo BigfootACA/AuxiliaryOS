@@ -10,6 +10,7 @@ typedef enum susp_signature{
 	SUSP_CONTINUE='C'|('E'<<8),
 	RR_NAME='N'|('M'<<8),
 	RR_PERMISSIONS='P'|('X'<<8),
+	RR_DEVICE='P'|('N'<<8),
 	RR_LINK='S'|('L'<<8),
 	RR_CHILD='C'|('L'<<8),
 	RR_RELOCATED='R'|('E'<<8),
@@ -154,6 +155,14 @@ static int scan(rr_parser*parser,const uint8_t*data,size_t size,unsigned depth){
 				rock->owner_valid=true;
 				rock->mode_valid=true;
 				break;
+			case RR_DEVICE:{
+				if(length<20)return EIO;
+				uint32_t high=optical_le32(entry+4),low=optical_le32(entry+12);
+				if(!high&&(low&~0xffU))high=low>>8,low&=0xffU;
+				rock->rdev=makedev(high,low);
+				rock->device_valid=true;
+				break;
+			}
 			case RR_LINK:
 				if(length<5)return EIO;
 				for(size_t offset=5;offset<length;){

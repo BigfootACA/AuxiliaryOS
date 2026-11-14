@@ -225,11 +225,14 @@ static bool name_equal(const char*a,const char*b){
 static int scan_dir(fat_node*dir,const char*want,size_t visible,fat_dirent*out){
 	uint16_t lfn[260],piece[13];
 	uint8_t raw[32],checksum=0,expected=0,count=0;
-	uint32_t index;
+	uint32_t index=0;
 	size_t seen=0,pos;
 	bool have_lfn=false;
 	int r;
-	for(index=0;;index++){
+	if(!want&&dir->scan_valid&&dir->scan_version==dir->sb->dir_version&&
+		dir->scan_visible!=SIZE_MAX&&visible==dir->scan_visible+1&&dir->scan_index!=UINT32_MAX)
+		index=dir->scan_index+1,seen=visible;
+	for(;;index++){
 		if(!dir->root&&dir->sb->kind==FAT_KIND_32&&
 			(uint64_t)index>=(uint64_t)dir->sb->data_clusters*
 			dir->sb->bytes_per_sector*dir->sb->sectors_per_cluster/FAT_DIRENT_SIZE)
@@ -282,7 +285,13 @@ static int scan_dir(fat_node*dir,const char*want,size_t visible,fat_dirent*out){
 			have_lfn=false,expected=count=0;
 			continue;
 		}
-		if((want&&name_equal(want,out->name))||(!want&&seen++==visible))return 0;
+		if((want&&name_equal(want,out->name))||(!want&&seen++==visible)){
+			if(!want){
+				dir->scan_valid=true,dir->scan_visible=visible,dir->scan_index=index;
+				dir->scan_version=dir->sb->dir_version;
+			}
+			return 0;
+		}
 		have_lfn=false,expected=count=0;
 	}
 }

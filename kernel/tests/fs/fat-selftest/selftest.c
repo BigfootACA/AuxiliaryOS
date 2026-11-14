@@ -25,6 +25,144 @@ static __attribute__((noinline)) bool fat_test_label_link(const char*label,const
 	}
 }
 
+static bool fat_test_node_index(fat_super*sb){
+	size_t locations=0,inodes=0;
+	for(size_t bucket=0;bucket<sb->node_buckets;bucket++){
+		for(fat_node*node=sb->location_index[bucket];node;node=node->location_next)
+			if(++locations>sb->node_count)return false;
+		for(fat_node*node=sb->inode_index[bucket];node;node=node->inode_next)
+			if(++inodes>sb->node_count)return false;
+	}
+	if(locations!=sb->node_count||inodes!=sb->node_count)return false;
+	for(fat_node*node=sb->nodes;node;node=node->next){
+		if(node->root)continue;
+		size_t seen=0;
+		for(size_t bucket=0;bucket<sb->node_buckets;bucket++)
+			for(fat_node*entry=sb->location_index[bucket];entry;entry=entry->location_next)
+				if(entry==node)seen++;
+		if(seen!=1)return false;
+		if(!node->unlinked){
+			fat_dirent de={0};
+			de.parent_cluster=node->parent_cluster,de.index=node->dir_index;
+			if(fat_dirent_ino_locked(sb,&de)!=node->ino)return false;
+		}
+	}
+	return true;
+}
+
+static int fat_test_relocate_index(fat_kind kind){
+	fat_test_disk*td=zalloc(sizeof(*td));
+	fat_test_mount mount={0};
+	fat_super*sb;
+	file*source=NULL,*folder=NULL,*lookup=NULL,*temporary=NULL;
+	file_dirent_info info;
+	char name[FILE_NAME_MAX];
+	bool found=false;
+	int r=ENOMEM;
+	if(!td)return r;
+	if((r=fat_test_disk_init(td,kind)))goto out;
+	if((r=fat_test_mount_open(td,&mount)))goto out;
+	sb=mount.fs->userdata;
+	if((r=fat_test_create(mount.root,"SOURCE.TXT",&source)))goto out;
+	if((r=file_create(mount.root,&folder,"DEST",FILE_RW|FILE_DIR,0700)))goto out;
+	fat_test_check(fat_file_node(source)->parent_cluster==0,"FAT fixed root records parent cluster zero");
+	if((r=file_rename(source,folder,"MOVED.TXT")))goto out;
+	if((r=file_lookup(folder,&lookup,"MOVED.TXT",FILE_READ)))goto out;
+	fat_test_check(fat_file_node(source)==fat_file_node(lookup)&&source->ino==lookup->ino,
+		"FAT relocation and lookup preserve the open node and inode");
+	for(size_t index=0;!file_readdir_info(folder,index,name,sizeof(name),&info);index++)
+		if(!strcmp(name,"MOVED.TXT")){found=info.ino==source->ino;break;}
+	fat_test_check(found,"FAT relocated directory entry reports the open inode");
+	for(unsigned index=0;index<140;index++){
+		snprintf(name,sizeof(name),"F%07u.TXT",index);
+		if((r=fat_test_create(folder,name,&temporary)))goto out;
+		file_unref(temporary),temporary=NULL;
+	}
+	mutex_lock(&sb->lock);
+	found=sb->node_buckets>64&&fat_test_node_index(sb);
+	mutex_unlock(&sb->lock);
+	fat_test_check(found,"FAT relocation index remains consistent after rehash");
+	if((r=file_remove(lookup)))goto out;
+	file_unref(lookup),lookup=NULL;
+	file_unref(source),source=NULL;
+	mutex_lock(&sb->lock);
+	found=fat_test_node_index(sb);
+	mutex_unlock(&sb->lock);
+	fat_test_check(found,"FAT relocation index remains consistent after unlink and final close");
+out:
+	if(temporary)file_unref(temporary);
+	if(lookup)file_unref(lookup);
+	if(source)file_unref(source);
+	if(folder)file_unref(folder);
+	if(mount.fs){int close_r=fat_test_mount_close(&mount);if(!r)r=close_r;}
+	fat_test_disk_destroy(td);
+	free(td);
+	return r;
+}
+
+static int fat_test_large_directory(void){
+	fat_test_disk*td=zalloc(sizeof(*td));
+	fat_test_mount mount={0};
+	fat_super view={0},*sb;
+	file_dirent_info info;
+	file*opened=NULL;
+	char name[FILE_NAME_MAX],expected[16],raw_name[12];
+	uint8_t sector[BLOCK_SECTOR_SIZE];
+	size_t count=0;
+	unsigned reads;
+	int r=ENOMEM;
+	if(!td)return r;
+	if((r=fat_test_disk_init(td,FAT_KIND_32)))goto out;
+	view.disk=&td->disk;
+	for(uint32_t cluster=2;cluster<66;cluster++){
+		if((r=fat_test_image_entry(td,FAT_KIND_32,cluster,cluster==65?0x0fffffff:cluster+1)))goto out;
+		memzero(sector,sizeof(sector));
+		for(unsigned slot=0;slot<16;slot++){
+			snprintf(raw_name,sizeof(raw_name),"F%07uTXT",(cluster-2)*16+slot);
+			memcpy(sector+slot*32,raw_name,11);
+			sector[slot*32+11]=FAT_ATTR_ARCHIVE;
+		}
+		if((r=fat_raw_write(&view,(1072U+cluster-2U)*BLOCK_SECTOR_SIZE,sector,sizeof(sector))))goto out;
+	}
+	if((r=fat_test_mount_open(td,&mount)))goto out;
+	sb=mount.fs->userdata;
+	reads=td->reads;
+	for(size_t index=0;index<1024;index++){
+		if((r=file_readdir_info(mount.root,index,name,sizeof(name),&info)))goto out;
+		snprintf(expected,sizeof(expected),"F%07u.TXT",(unsigned)index);
+		if(strcmp(name,expected)||info.type!=FILE_DT_REG){r=EIO;goto out;}
+	}
+	for(fat_node*node=sb->nodes;node;node=node->next)count++;
+	fat_test_check(count==1,"large FAT directory enumeration does not cache children");
+	fat_test_check(td->reads-reads<256,"large FAT directory enumeration reads a bounded number of sectors");
+	fat_test_check(!file_readdir_info(mount.root,10,name,sizeof(name),&info)&&!strcmp(name,"F0000010.TXT")&&
+		!file_readdir_info(mount.root,0,name,sizeof(name),&info)&&!strcmp(name,"F0000000.TXT")&&
+		!file_readdir_info(mount.root,1,name,sizeof(name),&info)&&!strcmp(name,"F0000001.TXT"),
+		"FAT directory cursor supports nonsequential and resumed reads");
+	if((r=file_readdir_info(mount.root,1023,name,sizeof(name),&info)))goto out;
+	if((r=file_lookup(mount.root,&opened,name,FILE_READ)))goto out;
+	fat_test_check(opened->ino==info.ino,"FAT directory inode matches lookup after enumeration");
+	file_unref(opened),opened=NULL;
+	for(size_t index=0;index<140;index++){
+		if((r=file_readdir_info(mount.root,index,name,sizeof(name),&info)))goto out;
+		if((r=file_lookup(mount.root,&opened,name,FILE_READ)))goto out;
+		if(opened->ino!=info.ino){r=EIO;goto out;}
+		file_unref(opened),opened=NULL;
+	}
+	fat_test_check(sb->node_count==141,"FAT node index grows while preserving directory inode identities");
+	if((r=file_lookup(mount.root,&opened,"F0000000.TXT",FILE_READ)))goto out;
+	if((r=file_readdir_info(mount.root,0,name,sizeof(name),&info)))goto out;
+	if((r=file_remove(opened)))goto out;
+	fat_test_check(!file_readdir_info(mount.root,1,name,sizeof(name),&info)&&!strcmp(name,"F0000002.TXT"),
+		"FAT directory mutation invalidates the enumeration cursor");
+out:
+	if(opened)file_unref(opened);
+	if(mount.fs)fat_test_mount_close(&mount);
+	fat_test_disk_destroy(td);
+	free(td);
+	return r;
+}
+
 static int fat_test_metadata32(bool end,bool invalid){
 	fat_test_disk*td=zalloc(sizeof(*td));
 	fat_super view={0};
@@ -89,11 +227,16 @@ static int fat_test_rename(file*root){
 	static const char old_name[]="before rename.txt";
 	static const char new_name[]="renamed result.txt";
 	static const char payload[]="rename-data";
-	file*fo=NULL,*check_file=NULL;
+	file*fo=NULL,*check_file=NULL,*replacement=NULL;
 	char data[sizeof(payload)];
+	char name[FILE_NAME_MAX];
+	file_dirent_info info;
+	bool found=false;
+	uint32_t old_index;
 	size_t done=0;
 	int r=0;
 	if(unlikely((r=fat_test_create(root,old_name,&fo))!=0))goto out;
+	old_index=fat_file_node(fo)->dir_index;
 	if(unlikely((r=file_write(fo,payload,sizeof(payload),&done))!=0)||done!=sizeof(payload))goto out;
 	fat_test_check(file_rename(fo,root,new_name)==0,"rename publishes the destination before deleting the source");
 	fat_test_check(file_lookup(root,&check_file,old_name,FILE_READ)==ENOENT,"rename removes the old long name");
@@ -107,7 +250,25 @@ static int fat_test_rename(file*root){
 			"rename preserves file contents"
 		);
 	}
+	for(size_t index=0;!file_readdir_info(root,index,name,sizeof(name),&info);index++)
+		if(!strcmp(name,new_name)){
+			found=info.ino==fo->ino;
+			break;
+		}
+	fat_test_check(found,"FAT enumeration preserves the renamed inode identity");
+	if(unlikely((r=fat_test_create(root,old_name,&replacement))!=0))goto out;
+	fat_test_check(fat_file_node(replacement)->dir_index==old_index,"FAT test reuses the renamed directory slot");
+	fat_test_check(replacement->ino!=fo->ino,"reusing a renamed FAT slot assigns a distinct inode");
+	found=false;
+	for(size_t index=0;!file_readdir_info(root,index,name,sizeof(name),&info);index++)
+		if(!strcmp(name,old_name)){
+			found=info.ino==replacement->ino;
+			break;
+		}
+	fat_test_check(found,"FAT enumeration reports the reused slot inode");
+	if((r=file_remove(replacement)))goto out;
 out:
+	if(replacement)file_unref(replacement);
 	if(check_file)file_unref(check_file);
 	if(fo)file_unref(fo);
 	return r;
@@ -586,6 +747,9 @@ int fat_selftest(void){
 	r32=fat_test_mount_smoke(FAT_KIND_32,"mount a synthetic FAT32 BPB","remount the persisted FAT32 image");
 	if(r32)log_error("FAT32 regression suite returned %s",strerror(r32));
 	fat_test_check(r32==0,"complete FAT32 cluster-root regression");
+	fat_test_check(fat_test_relocate_index(FAT_KIND_12)==0,"complete FAT12 relocation and rehash regression");
+	fat_test_check(fat_test_relocate_index(FAT_KIND_16)==0,"complete FAT16 relocation and rehash regression");
+	fat_test_check(fat_test_large_directory()==0,"complete large FAT directory regression");
 	url=fat_test_firmware_url();
 	for(unsigned iteration=0;!url&&iteration<7U;iteration++)url=fat_test_firmware_url();
 	if(url)log_error("FAT firmware URL regression returned %s",strerror(url));

@@ -155,7 +155,7 @@ int fat_mount_cb(filesystem*fs,file*root){
 	}
 	sb->root->sb=sb,sb->root->refs=1,sb->root->root=true;
 	sb->root->directory=true,sb->root->attr=FAT_ATTR_DIRECTORY;
-	sb->root->ino=1,sb->next_ino=2;
+	sb->root->ino=1,sb->next_ino=1ULL<<63;
 	sb->root->start=root_cluster;
 	sb->root->next=sb->nodes,sb->nodes=sb->root;
 	fs->userdata=sb;
@@ -168,6 +168,8 @@ int fat_mount_cb(filesystem*fs,file*root){
 	return 0;
 fail:
 	fat_release_claim(sb,fs);
+	free(sb->location_index);
+	free(sb->inode_index);
 	free(sb->dir_window);
 	free(sb);
 	return r;
@@ -197,6 +199,8 @@ static int fat_umount_cb(filesystem*fs){
 	}
 	mutex_unlock(&sb->lock);
 	fat_release_claim(sb,fs);
+	free(sb->location_index);
+	free(sb->inode_index);
 	free(sb->dir_window);
 	free(sb);
 	return r;
