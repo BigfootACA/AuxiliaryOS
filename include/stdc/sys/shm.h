@@ -23,7 +23,14 @@ struct shmid_ds{
 	pid_t shm_lpid;
 	shmatt_t shm_nattch;
 	unsigned long __unused[2];
-};
+}
+#if defined(__arm__)
+__attribute__((packed,aligned(4)))
+#endif
+;
+#if defined(__arm__)
+static_assert(sizeof(struct shmid_ds)==84,"ARM shmid64_ds ABI size mismatch");
+#endif
 
 #define SHM_RDONLY 010000
 #define SHM_RND    020000

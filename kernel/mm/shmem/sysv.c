@@ -55,20 +55,27 @@ typedef struct shm_ipc_perm{
 	uint32_t mode;
 	uint16_t seq;
 	uint16_t pad;
-	uint64_t unused[2];
+	uintn_t unused[2];
 }shm_ipc_perm;
 
 typedef struct shm_ds{
 	shm_ipc_perm perm;
-	uint64_t segsz;
+	uintn_t segsz;
 	int64_t atime;
 	int64_t dtime;
 	int64_t ctime;
 	int32_t cpid;
 	int32_t lpid;
-	uint64_t nattch;
-	uint64_t unused[2];
-}shm_ds;
+	uintn_t nattch;
+	uintn_t unused[2];
+}
+#if defined(__arm__)
+__attribute__((packed,aligned(4)))
+#endif
+shm_ds;
+#if defined(__arm__)
+static_assert(sizeof(shm_ds)==84,"ARM shmid64_ds ABI size mismatch");
+#endif
 
 typedef struct shm_segment{
 	int32_t key;
