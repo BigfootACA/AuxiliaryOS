@@ -105,8 +105,8 @@ static int arm64_timer_get_irq(arm_timer_irq_index index,unsigned*irq,irq_type*t
 	if(!irq_is_ready())return EPROBE_DEFER;
 	if(boot_info.source==BOOT_SOURCE_ACPI)return arm64_acpi_timer_irq(index,irq,type);
 	if(!fdt_address)return ENODEV;
-	int node=fdt_node_offset_by_compatible(fdt_address,-1,"arm,armv8-timer");
-	if(node<0)node=fdt_node_offset_by_compatible(fdt_address,-1,"arm,armv7-timer");
+	int node=of_node_offset_by_compatible(fdt_address,-1,"arm,armv8-timer");
+	if(node<0)node=of_node_offset_by_compatible(fdt_address,-1,"arm,armv7-timer");
 	if(node<0||!fdt_is_enabled(fdt_address,node))return ENODEV;
 	of_node timer={.fdt=&fdt_address,.node=node};
 	return of_irq_get(&timer,index,irq,type);
@@ -129,8 +129,8 @@ static uint64_t arm_timer_dt_frequency(void){
 	int node;
 	uint32_t frequency=0;
 	if(unlikely(!fdt_address))return 0;
-	node=fdt_node_offset_by_compatible(fdt_address,-1,"arm,armv8-timer");
-	if(node<0)node=fdt_node_offset_by_compatible(
+	node=of_node_offset_by_compatible(fdt_address,-1,"arm,armv8-timer");
+	if(node<0)node=of_node_offset_by_compatible(
 		fdt_address,-1,"arm,armv7-timer"
 	);
 	if(node<0||!fdt_is_enabled(fdt_address,node))return 0;
