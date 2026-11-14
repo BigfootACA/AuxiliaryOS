@@ -70,8 +70,11 @@ static void aux_lv_app_observe(
 	if(!state->host->event)return;
 	result=state->host->event(event,state->host->opaque);
 	if(result<0)state->error=errno?:EIO;
-	else if(result==AUX_LV_APP_EVENT_REDRAW)state->redraw=true;
-	else if(result==AUX_LV_APP_EVENT_QUIT)state->quit=true;
+	else if (result == AUX_LV_APP_EVENT_REDRAW) {
+		state->redraw = true;
+		aux_lv_window_consume_input(window);
+	} else if (result == AUX_LV_APP_EVENT_QUIT)
+		state->quit = true;
 }
 
 static void aux_lv_app_presented(

@@ -130,6 +130,7 @@ struct aux_lv_window{
 	aux_lv_gamepad_source gamepad_sources[AUX_LV_GAMEPAD_SOURCES];
 	bool caps_lock;
 	bool alive;
+	bool input_consumed;
 	bool needs_present;
 	bool refresh_requested;
 	bool input_enabled;
@@ -1612,19 +1613,27 @@ static bool aux_lv_window_semantic_key(
 	case KEY_LEFT:
 		if(text||command)return false;
 		if(focused&&lv_obj_has_class(focused,&lv_slider_class))return false;
+		if (focused && lv_obj_has_class(focused, &lv_buttonmatrix_class))
+			return false;
 		direction=GUI_ACCESSIBILITY_DIRECTION_LEFT;
 		break;
 	case KEY_RIGHT:
 		if(text||command)return false;
 		if(focused&&lv_obj_has_class(focused,&lv_slider_class))return false;
+		if (focused && lv_obj_has_class(focused, &lv_buttonmatrix_class))
+			return false;
 		direction=GUI_ACCESSIBILITY_DIRECTION_RIGHT;
 		break;
 	case KEY_UP:
 		if(text||command)return false;
+		if (focused && lv_obj_has_class(focused, &lv_buttonmatrix_class))
+			return false;
 		direction=GUI_ACCESSIBILITY_DIRECTION_UP;
 		break;
 	case KEY_DOWN:
 		if(text||command)return false;
+		if (focused && lv_obj_has_class(focused, &lv_buttonmatrix_class))
+			return false;
 		direction=GUI_ACCESSIBILITY_DIRECTION_DOWN;
 		break;
 	case KEY_SPACE:
@@ -2287,6 +2296,7 @@ static int aux_lv_dispatch_input_event(
 	bool down,cancel;
 	int handled;
 	if(!window||!event){errno=EINVAL;return -1;}
+	window->input_consumed = false;
 	if(event->flags&WINDOW_EVENT_OVERFLOW)window->ui_probe_resync=true;
 	if(event->type==WINDOW_EVENT_UI_PROBE){
 		window->ui_attachment=event->ui.attachment;
@@ -2345,6 +2355,8 @@ static int aux_lv_dispatch_input_event(
 	}
 	if(window->event_observer)
 		window->event_observer(window->event_opaque,window,event);
+	if (window->input_consumed)
+		return 0;
 	if(event->type==WINDOW_EVENT_ACCESSIBILITY_ACTION){
 		lv_obj_t*screen=window->display?lv_display_get_screen_active(window->display):NULL;
 		if(window->accessibility&&screen)
@@ -2595,7 +2607,11 @@ int aux_lv_window_wait_limit(const aux_lv_window*window,int timeout_ms){
 		timeout_ms=(int)AUX_LV_ACCESSIBILITY_PERIOD_MS;
 	return timeout_ms;
 }
-
+void aux_lv_window_consume_input(aux_lv_window *window)
+{
+	if (window)
+		window->input_consumed = true;
+}
 static int aux_lv_wait_ms(const aux_lv_window*window,uint32_t next_timer,int remaining){
 	int wait=next_timer==LV_NO_TIMER_READY?-1:(int)next_timer;
 	if(!window->client.activity&&wait<0)wait=AUX_LV_IDLE_WAIT_MS;

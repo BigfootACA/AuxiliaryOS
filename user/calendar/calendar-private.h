@@ -25,6 +25,7 @@ struct calendar_ui{
 	lv_obj_t*calendar;
 	lv_obj_t*detail;
 	lv_timer_t*clock_timer;
+	bool shift_left, shift_right;
 	calendar_date today;
 	calendar_date selected;
 	/* The day marked as chosen, which the calendar reads from here. */

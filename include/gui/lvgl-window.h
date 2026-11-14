@@ -125,6 +125,8 @@ extern int aux_lv_window_dispatch(aux_lv_window*window);
 extern int aux_lv_window_dispatch_input(aux_lv_window*window);
 /* Completes the current outer UI turn for one pending kernel probe. */
 extern int aux_lv_window_checkpoint(aux_lv_window*window);
+/* The event observer consumed this input; skip the window's later handling. */
+extern void aux_lv_window_consume_input(aux_lv_window *window);
 /* The same destroyed result as aux_lv_window_poll() is returned here. */
 extern int aux_lv_window_dispatch_transients(aux_lv_window*window);
 extern int aux_lv_window_present(aux_lv_window*window);
