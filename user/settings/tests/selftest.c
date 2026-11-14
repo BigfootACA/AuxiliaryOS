@@ -1826,8 +1826,12 @@ static void test_window(void){
 		window_fake_accessibility_find(&window_mock,"Network",WINDOW_ACCESSIBILITY_ROLE_BUTTON)&&
 		window_fake_accessibility_find(&window_mock,"Logging",WINDOW_ACCESSIBILITY_ROLE_BUTTON)&&
 		window_fake_accessibility_find(&window_mock,"About",WINDOW_ACCESSIBILITY_ROLE_BUTTON)&&
-		window_fake_accessibility_find(&window_mock,"Backlight",WINDOW_ACCESSIBILITY_ROLE_BUTTON)&&
-		window_fake_accessibility_find(&window_mock,"Pointer",WINDOW_ACCESSIBILITY_ROLE_BUTTON),
+		window_fake_accessibility_find(
+			&window_mock,"Backlight 100%",WINDOW_ACCESSIBILITY_ROLE_BUTTON
+		)&&
+		window_fake_accessibility_find(
+			&window_mock,"Pointer 100%",WINDOW_ACCESSIBILITY_ROLE_BUTTON
+		),
 		"the home page publishes its rows, each named by its headline and value");
 	check(press(window,"Theme Material 3 Dark")&&
 		window_fake_accessibility_find(&window_mock,"Material 3 Light",WINDOW_ACCESSIBILITY_ROLE_BUTTON)&&
@@ -1847,10 +1851,37 @@ static void test_window(void){
 			&window_mock,"Theme Material 3 Light",WINDOW_ACCESSIBILITY_ROLE_BUTTON
 		),
 		"escape goes back home, where the row shows the new choice");
-	check(press(window,"Backlight")&&label_contains("100%")&&escape_to_home(window),
-		"the backlight page shows the stored brightness and returns home");
-	check(press(window,"Pointer")&&label_contains("100%")&&escape_to_home(window),
-		"the pointer page shows the stored speed and returns home");
+	check(press(window,"Backlight 100%")&&label_contains("100%"),
+		"the backlight page shows the stored brightness");
+	check(press(window,"Remove")&&settings_ui_prefs()->brightness==95,
+		"the backlight page steps the brightness down");
+	check(preferences_mock.saved.brightness==95&&label_contains("95%"),
+		"the backlight page saves and redraws the stepped brightness");
+	check(press(window,"Add")&&settings_ui_prefs()->brightness==100,
+		"the backlight page steps the brightness up");
+	check(escape_to_home(window),"the backlight page returns home");
+	check(press(window,"Pointer 100%")&&label_contains("100%"),
+		"the pointer page shows the stored speed");
+	check(press(window,"Add")&&settings_ui_prefs()->pointer_speed==110,
+		"the pointer page steps the speed up");
+	check(preferences_mock.saved.pointer_speed==110&&label_contains("110%"),
+		"the pointer page saves and redraws the stepped speed");
+	check(escape_to_home(window)&&window_fake_accessibility_find(
+			&window_mock,"Pointer 110%",WINDOW_ACCESSIBILITY_ROLE_BUTTON
+		),
+		"the pointer page returns home with its value");
+	check(press(window,"Language English")&&
+		window_fake_accessibility_find(
+			&window_mock,"繁體中文",WINDOW_ACCESSIBILITY_ROLE_BUTTON
+		),
+		"the language page offers every locale");
+	check(press(window,"繁體中文")&&settings_ui_prefs()->language[0]&&
+		!strcmp(settings_ui_prefs()->language,"zh-TW")&&
+		!strcmp(preferences_mock.saved.language,"zh-TW"),
+		"the language page switches to Traditional Chinese and saves it");
+	check(press(window,"English")&&!strcmp(settings_ui_prefs()->language,"en"),
+		"the language page switches back to English and saves it");
+	check(escape_to_home(window),"the language page returns home");
 	check(press(window,"Network")&&label_contains("10.0.2.15")&&label_contains("eth0"),
 		"the network page shows what the backend reports");
 	check(escape_to_home(window),"the network page goes back home");

@@ -688,6 +688,54 @@ static void test_watch_ambient_owner_stop_restore(void){
 	if(bus>=0)ipcbus_destroy(bus);
 }
 
+static void test_direct_evdev_pointer(aux_lv_window*window){
+	struct input_event events[]={
+		{.type=EV_REL,.code=REL_X,.value=10},
+		{.type=EV_REL,.code=REL_Y,.value=10},
+		{.type=EV_SYN,.code=SYN_REPORT},
+	};
+	aux_lv_evdev input={
+		.fd=-1,
+		.width=320,
+		.height=240,
+		.pending_x=20,
+		.pending_y=20,
+		.has_rel=true,
+	};
+	int pipes[2],flags,x=0,y=0;
+	ssize_t written;
+
+	if(pipe(pipes)<0){check(false,"direct evdev pointer test creates an event pipe");return;}
+	flags=fcntl(pipes[0],F_GETFL,0);
+	if(flags<0||fcntl(pipes[0],F_SETFL,flags|O_NONBLOCK)<0){
+		check(false,"direct evdev pointer test configures nonblocking input");
+		close(pipes[0]);
+		close(pipes[1]);
+		return;
+	}
+	input.fd=pipes[0];
+	aux_lv_evdev_set_pointer_scale(&input,200);
+	written=write(pipes[1],events,sizeof(events));
+	check(written==(ssize_t)sizeof(events),"direct evdev pointer test queues one input frame");
+	check(aux_lv_evdev_poll(&input,window)==(int)(sizeof(events)/sizeof(events[0])),
+		"direct evdev pointer test consumes the input frame");
+	aux_lv_window_get_pointer(window,&x,&y,NULL);
+	check(x==40&&y==40,"200 percent pointer speed doubles relative motion");
+	aux_lv_evdev_set_pointer_scale(&input,50);
+	written=write(pipes[1],events,sizeof(events));
+	check(written==(ssize_t)sizeof(events),"direct evdev pointer test queues a second frame");
+	check(aux_lv_evdev_poll(&input,window)==(int)(sizeof(events)/sizeof(events[0])),
+		"direct evdev pointer test consumes the second frame");
+	aux_lv_window_get_pointer(window,&x,&y,NULL);
+	check(x==45&&y==45,"50 percent pointer speed halves relative motion");
+	aux_lv_evdev_set_pointer_scale(&input,1);
+	check(input.pointer_scale==20,"pointer speed clamps at the minimum");
+	aux_lv_evdev_set_pointer_scale(&input,500);
+	check(input.pointer_scale==200,"pointer speed clamps at the maximum");
+	aux_lv_evdev_close(&input);
+	close(pipes[1]);
+}
+
 static void button_clicked(lv_event_t*event){
 	(void)event;
 	button_clicks++;
@@ -2763,6 +2811,7 @@ int main(int argc,char**argv){
 	dispatch_window_key(window,KEY_CAPSLOCK,1);
 	dispatch_window_key(window,KEY_CAPSLOCK,0);
 	test_direct_evdev_key(window,textarea);
+	test_direct_evdev_pointer(window);
 	dispatch_window_key(window,KEY_LEFTSHIFT,1);
 	mock_input_event(&(struct window_event){
 		.version=WINDOW_ABI_VERSION,
