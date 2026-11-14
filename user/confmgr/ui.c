@@ -778,7 +778,7 @@ static void load_chooser_done(void*opaque,int error,const gui_file_chooser_resul
 }
 
 static void load_browse_clicked(lv_event_t*event){
-	static const char*const filters[]={"*.json","*"};
+	static const char*const filters[]={"\\.json$",".*"};
 	struct gui_file_chooser_options options={
 		.mode=GUI_FILE_CHOOSER_OPEN,.title=_("Load configuration"),
 		.current_folder="/run",.current_name="",.multiple=false,
@@ -824,7 +824,7 @@ static void save_chooser_done(void*opaque,int error,const gui_file_chooser_resul
 }
 
 static void save_browse_clicked(lv_event_t*event){
-	static const char*const filters[]={"*.json","*"};
+	static const char*const filters[]={"\\.json$",".*"};
 	struct gui_file_chooser_options options={
 		.mode=GUI_FILE_CHOOSER_SAVE,.title=_("Save configuration"),
 		.current_folder="/run",.current_name="config.json",.multiple=false,

@@ -4,6 +4,7 @@
 #include<errno.h>
 #include<fcntl.h>
 #include<poll.h>
+#include<regex.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
@@ -142,6 +143,8 @@ static int32_t file_chooser(int bus,ipcbus_call*call,const ipcbus_message*msg,vo
 			memcpy(item->filters[i],text,length);
 			item->filters[i][length]=0;
 		}
+		for(size_t i=0;i<item->filter_count;i++)
+			if(portal_filter_preflight(item->filters[i])<0)return -EINVAL;
 	}
 	if(portal_credential_resolve_groups(msg->uid,msg->gid,msg->groups,
 		msg->ngroups,&item->credential)<0)return -errno;
@@ -462,7 +465,10 @@ int portal_step(portal*s,int timeout){
 	}
 	for(size_t i=s->count;i>0;i--)if(now>=s->items[i-1].deadline)
 		portal_finish(s,i-1,0,false,"timeout");
-	if(s->count&&!s->window&&portal_ui_show(s)<0)portal_finish(s,0,0,false,"no-display");
+	if(s->count&&!s->window&&portal_ui_show(s)<0){
+		if(s->items[0].file_chooser)s->items[0].chooser_error=errno?:EIO;
+		portal_finish(s,0,0,false,"no-display");
+	}
 	if(s->window){
 		fds[count++]=(struct pollfd){.fd=gui_window_client_poll_fd(aux_lv_window_client(s->window)),.events=POLLIN};
 		if(timeout<0||timeout>16)timeout=16;

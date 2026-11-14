@@ -44,7 +44,7 @@ static char chooser_path[GUI_FILE_CHOOSER_PATH_MAX];
 static char chooser_private_path[GUI_FILE_CHOOSER_PATH_MAX];
 static portal_user_credential denied_credential={.uid=1001,.gid=1001,.groups={1001},.group_count=1};
 static portal_user_credential root_credential={.uid=0,.gid=0,.groups={0},.group_count=1};
-static const char*const chooser_filters[]={"*.txt"};
+static const char*const chooser_filters[]={".*\\.txt$", "^[a-z]+\\.json$"};
 
 static void check(bool ok,const char*message){
 	checks++;if(ok)return;
@@ -1500,6 +1500,185 @@ done:
 	return completed;
 }
 
+static void chooser_invalid_filter(void){
+	int bus=ipcbus_create();
+	const char*cases[]={"[","*","*.json"};
+	for(size_t i=0;i<sizeof(cases)/sizeof(cases[0]);i++){
+		memset(&chooser_result,0,sizeof(chooser_result));chooser_result.fd=-1;
+		struct gui_file_chooser_options options={
+			.mode=GUI_FILE_CHOOSER_OPEN,.title="Invalid filter",
+			.current_folder=chooser_directory,.filters=&cases[i],.filter_count=1,
+		};
+		gui_file_chooser_call*call=gui_file_chooser_request(
+			bus,&options,chooser_done,&chooser_result
+		);
+		check(call,"queue an invalid regular-expression filter");
+		for(unsigned n=0;n<20&&!chooser_result.done;n++)pump(bus);
+		check(chooser_result.done&&chooser_result.error==EINVAL&&
+			chooser_result.fd<0&&
+			!window_fake_accessibility_find(
+				&display,"Invalid filter",WINDOW_ACCESSIBILITY_ROLE_WINDOW
+			),"invalid regular-expression filters are rejected before showing");
+		if(call&&!chooser_result.done)gui_file_chooser_cancel(call);
+	}
+	ipcbus_destroy(bus);
+}
+
+static void chooser_filter_boundaries(void){
+	int bus=ipcbus_create();
+	char boundary[GUI_FILE_CHOOSER_FILTER_NAME_MAX];
+	const char*cases[4];
+	memset(boundary,'a',GUI_FILE_CHOOSER_FILTER_NAME_MAX-1U);
+	boundary[GUI_FILE_CHOOSER_FILTER_NAME_MAX-1U]=0;
+	cases[0]=boundary;
+	cases[1]="(a{255}){255}";
+	cases[2]="((a{255}){255}){255}";
+	cases[3]="[]";
+	for(size_t i=0;i<sizeof(cases)/sizeof(cases[0]);i++){
+		memset(&chooser_result,0,sizeof(chooser_result));chooser_result.fd=-1;
+		struct gui_file_chooser_options options={
+			.mode=GUI_FILE_CHOOSER_OPEN,.title="Filter boundary",
+			.current_folder=chooser_directory,.filters=&cases[i],.filter_count=1,
+		};
+		gui_file_chooser_call*call=gui_file_chooser_request(
+			bus,&options,chooser_done,&chooser_result
+		);
+		check(call,"queue a boundary filter");
+		for(unsigned n=0;n<20&&!chooser_result.done&&!service.count;n++)pump(bus);
+		check(i==0?(!chooser_result.done&&service.count==1):
+			(chooser_result.done&&chooser_result.error==EINVAL),
+			i==0?"63-byte filter boundary is accepted":
+				"invalid or excessive repetition is rejected");
+		if(call&&!chooser_result.done){gui_file_chooser_cancel(call);pump(bus);}
+	}
+	ipcbus_destroy(bus);
+}
+
+static void chooser_raw_filter_boundaries(void){
+	char too_long[GUI_FILE_CHOOSER_FILTER_NAME_MAX+1U];
+	const char*cases[]={"(a{255}){255}","((a{255}){255}){255}","[]",too_long};
+	int bus=ipcbus_create();
+	memset(too_long,'a',sizeof(too_long)-1U);
+	too_long[sizeof(too_long)-1U]=0;
+	for(size_t i=0;i<sizeof(cases)/sizeof(cases[0]);i++){
+		ipcbus_writer writer;
+		answer result={0};
+		ipcbus_writer_init(&writer,NULL,0);
+		ipcbus_write_map_begin(&writer);
+		ipcbus_write_key(&writer,"mode");ipcbus_write_string(&writer,"open");
+		ipcbus_write_key(&writer,"title");ipcbus_write_string(&writer,"Raw filter");
+		ipcbus_write_key(&writer,"currentFolder");
+		ipcbus_write_string(&writer,chooser_directory);
+		ipcbus_write_key(&writer,"filters");ipcbus_write_array_begin(&writer);
+		ipcbus_write_string(&writer,cases[i]);
+		ipcbus_write_array_end(&writer);ipcbus_write_map_end(&writer);
+		int result_code=ipcbus_call_method_async_writer(
+			bus,service.path,"FileChooser",&writer,0,answered,&result
+		);
+		ipcbus_writer_fini(&writer);
+		for(unsigned n=0;n<20&&!result.done;n++)pump(bus);
+		check(result_code>=0&&result.done&&result.error==EINVAL,
+			"raw ipc bypass rejects an invalid or oversized filter");
+	}
+	ipcbus_destroy(bus);
+}
+
+static lv_obj_t*chooser_find_class(lv_obj_t*parent,const lv_obj_class_t*class){
+	if(lv_obj_has_class(parent,class))return parent;
+	for(size_t i=0;i<lv_obj_get_child_count(parent);i++){
+		lv_obj_t*found=chooser_find_class(lv_obj_get_child(parent,(int32_t)i),class);
+		if(found)return found;
+	}
+	return NULL;
+}
+
+static bool chooser_has_text(lv_obj_t*parent,const char*text){
+	if(lv_obj_has_class(parent,&lv_label_class)&&strstr(lv_label_get_text(parent),text))return true;
+	for(size_t i=0;i<lv_obj_get_child_count(parent);i++)
+		if(chooser_has_text(lv_obj_get_child(parent,(int32_t)i),text))return true;
+	return false;
+}
+
+static void chooser_confmgr_filters(int bus){
+	static const char*const filters[]={"\\.json$",".*"};
+	for(int mode=GUI_FILE_CHOOSER_OPEN;mode<=GUI_FILE_CHOOSER_SAVE;mode++){
+		memset(&chooser_result,0,sizeof(chooser_result));chooser_result.fd=-1;
+		struct gui_file_chooser_options options={
+			.mode=mode,.title="Config chooser",.current_folder=chooser_directory,
+			.current_name=mode==GUI_FILE_CHOOSER_SAVE?"config.json":"",
+			.filters=filters,.filter_count=2,
+		};
+		gui_file_chooser_call*call=gui_file_chooser_request(
+			bus,&options,chooser_done,&chooser_result
+		);
+		check(call,"queue a configuration chooser");
+		for(unsigned i=0;i<20&&!service.window&&!chooser_result.done;i++)pump(bus);
+		lv_obj_t*screen=service.window?aux_lv_window_screen(service.window):NULL;
+		lv_obj_t*dropdown=screen?chooser_find_class(screen,&lv_dropdown_class):NULL;
+		check(dropdown&&lv_dropdown_get_option_count(dropdown)==2&&
+			!strcmp(lv_dropdown_get_options(dropdown),"\\.json$\n.*"),
+			"filter dropdown contains exactly the requested labels");
+		if(dropdown){
+			char label[GUI_FILE_CHOOSER_FILTER_NAME_MAX];
+			lv_dropdown_get_selected_str(dropdown,label,(uint32_t)sizeof(label));
+			check(!strcmp(label,"\\.json$"),"first filter label matches its regex");
+			lv_dropdown_set_selected(dropdown,1);
+			lv_obj_send_event(dropdown,LV_EVENT_VALUE_CHANGED,NULL);
+			pump(bus);
+			lv_dropdown_get_selected_str(dropdown,label,(uint32_t)sizeof(label));
+			check(!strcmp(label,".*"),"second filter label matches its regex");
+			check(chooser_has_text(screen,"example.txt"),
+				"selecting the second filter shows all file types");
+			lv_dropdown_set_selected(dropdown,0);
+			lv_obj_send_event(dropdown,LV_EVENT_VALUE_CHANGED,NULL);
+			pump(bus);
+			check(!chooser_has_text(screen,"example.txt"),
+				"selecting the first filter restores JSON-only results");
+		}
+		check(screen&&!chooser_result.done&&chooser_has_text(screen,"README.JSON")&&
+			!chooser_has_text(screen,"example.txt"),
+			mode==GUI_FILE_CHOOSER_OPEN?"load chooser lists JSON with ERE filters":
+				"save chooser lists JSON with ERE filters");
+		if(call&&!chooser_result.done)gui_file_chooser_cancel(call);
+		pump(bus);
+	}
+}
+
+static void chooser_multiline_filter_labels(int bus){
+	static const char*const filters[]={"^alpha\nomega$","^target$"};
+	gui_file_chooser_call*call;
+	char label[GUI_FILE_CHOOSER_FILTER_NAME_MAX*2U];
+	memset(&chooser_result,0,sizeof(chooser_result));chooser_result.fd=-1;
+	struct gui_file_chooser_options options={
+		.mode=GUI_FILE_CHOOSER_OPEN,.title="Multiline filter",
+		.current_folder=chooser_directory,.filters=filters,.filter_count=2,
+	};
+	call=gui_file_chooser_request(bus,&options,chooser_done,&chooser_result);
+	check(call,"queue a chooser with a newline filter");
+	for(unsigned i=0;i<20&&!service.window&&!chooser_result.done;i++)pump(bus);
+	lv_obj_t*screen=service.window?aux_lv_window_screen(service.window):NULL;
+	lv_obj_t*dropdown=screen?chooser_find_class(screen,&lv_dropdown_class):NULL;
+	check(dropdown&&lv_dropdown_get_option_count(dropdown)==2&&
+		!strcmp(lv_dropdown_get_options(dropdown),"^alpha\\nomega$\n^target$"),
+		"newline filter is escaped as one dropdown label and keeps its index");
+	if(dropdown){
+		lv_dropdown_get_selected_str(dropdown,label,(uint32_t)sizeof(label));
+		check(!strcmp(label,"^alpha\\nomega$"),
+			"the newline filter has one escaped selected label");
+		check(chooser_has_text(screen,"alpha\nomega")&&!chooser_has_text(screen,"target"),
+			"the first dropdown index selects the newline regex");
+		lv_dropdown_set_selected(dropdown,1);
+		lv_obj_send_event(dropdown,LV_EVENT_VALUE_CHANGED,NULL);
+		pump(bus);
+		lv_dropdown_get_selected_str(dropdown,label,(uint32_t)sizeof(label));
+		check(!strcmp(label,"^target$"),"the second filter keeps its label index");
+		check(!chooser_has_text(screen,"alpha\nomega")&&chooser_has_text(screen,"target"),
+			"the second dropdown index selects its matching regex");
+	}
+	if(call&&!chooser_result.done)gui_file_chooser_cancel(call);
+	pump(bus);
+	}
+
 static void file_chooser(void){
 	static int fd,bus;
 	char task[GUI_TASK_ID_MAX]={0};
@@ -1507,7 +1686,12 @@ static void file_chooser(void){
 	static struct gui_file_chooser_options options;
 	static const struct window_accessibility_node*file,*open_button;
 	static char other_path[GUI_FILE_CHOOSER_PATH_MAX];
+	static char multiline_path[GUI_FILE_CHOOSER_PATH_MAX];
+	static char target_path[GUI_FILE_CHOOSER_PATH_MAX];
 	static char save_path[GUI_FILE_CHOOSER_PATH_MAX];
+	static char uppercase_path[GUI_FILE_CHOOSER_PATH_MAX];
+	static char json_path[GUI_FILE_CHOOSER_PATH_MAX];
+	static char hidden_path[GUI_FILE_CHOOSER_PATH_MAX];
 	memset(&chooser_result,0,sizeof(chooser_result));
 	if(snprintf(chooser_directory,sizeof(chooser_directory),"/tmp/portal-chooser-%d",getpid())<0||
 		mkdir(chooser_directory,0700)<0){check(false,"create chooser fixture directory");return;}
@@ -1518,6 +1702,21 @@ static void file_chooser(void){
 	snprintf(other_path,sizeof(other_path),"%s/image.png",chooser_directory);
 	fd=open(other_path,O_WRONLY|O_CREAT|O_TRUNC,0600);
 	if(fd>=0)close(fd);
+	snprintf(uppercase_path,sizeof(uppercase_path),"%s/UPPER.TXT",chooser_directory);
+	snprintf(json_path,sizeof(json_path),"%s/README.JSON",chooser_directory);
+	snprintf(hidden_path,sizeof(hidden_path),"%s/.hidden.txt",chooser_directory);
+	snprintf(multiline_path,sizeof(multiline_path),"%s/alpha\nomega",chooser_directory);
+	snprintf(target_path,sizeof(target_path),"%s/target",chooser_directory);
+	fd=open(uppercase_path,O_WRONLY|O_CREAT|O_EXCL,0600);check(fd>=0,"create uppercase fixture");
+	if(fd>=0)close(fd);
+	fd=open(json_path,O_WRONLY|O_CREAT|O_EXCL,0600);check(fd>=0,"create JSON fixture");
+	if(fd>=0)close(fd);
+	fd=open(hidden_path,O_WRONLY|O_CREAT|O_EXCL,0600);check(fd>=0,"create hidden fixture");
+	if(fd>=0)close(fd);
+	fd=open(multiline_path,O_WRONLY|O_CREAT|O_EXCL,0600);check(fd>=0,"create newline-name fixture");
+	if(fd>=0)close(fd);
+	fd=open(target_path,O_WRONLY|O_CREAT|O_EXCL,0600);check(fd>=0,"create target-name fixture");
+	if(fd>=0)close(fd);
 	bus=ipcbus_create();
 	pid_t confd=uri_start_service(bus,"/bin/confd",NULL,CONF_SECRET_BUS_PATH,"Status");
 	pid_t desktop=uri_start_service(bus,"/bin/desktopd","tasks",GUI_TASK_PATH,"Snapshot");
@@ -1527,11 +1726,13 @@ static void file_chooser(void){
 		"pkgd installs the signed grant test package");
 	int lease=uri_admit(bus,getpid(),0,"system")<0?-1:gui_task_bind(bus,task);
 	check(lease>=0,"bind the chooser to its desktop task");
+	chooser_confmgr_filters(bus);
+	chooser_multiline_filter_labels(bus);
 	memset(&chooser_result,0,sizeof(chooser_result));chooser_result.fd=-1;
 	options=(struct gui_file_chooser_options){
 		.mode=GUI_FILE_CHOOSER_OPEN,.title="Choose fixture",
 		.current_folder=chooser_directory,.package=lease>=0?"system":NULL,.task=task,
-		.filters=chooser_filters,.filter_count=1,
+		.filters=chooser_filters,.filter_count=2,
 	};
 	call=gui_file_chooser_request(bus,&options,chooser_done,&chooser_result);
 	check(call,"queue a file chooser request");
@@ -1540,6 +1741,18 @@ static void file_chooser(void){
 	file=window_fake_accessibility_find(
 		&display,"example.txt",WINDOW_ACCESSIBILITY_ROLE_BUTTON);
 	check(file!=NULL,"chooser lists files through accessibility");
+	check(!window_fake_accessibility_find(
+		&display,"image.png",WINDOW_ACCESSIBILITY_ROLE_BUTTON
+	),"file chooser applies regular-expression filters");
+	lv_obj_t*screen=service.window?aux_lv_window_screen(service.window):NULL;
+	check(screen&&chooser_has_text(screen,"UPPER.TXT")&&
+		!chooser_has_text(screen,".hidden.txt")&&!chooser_has_text(screen,"README.JSON"),
+		"filter is case-insensitive and does not expose hidden or unmatched files");
+	check(!window_fake_accessibility_find(
+		&display,".",WINDOW_ACCESSIBILITY_ROLE_BUTTON
+	)&&!window_fake_accessibility_find(
+		&display,"..",WINDOW_ACCESSIBILITY_ROLE_BUTTON
+	),"chooser never lists dot or dot-dot");
 	if(file)window_fake_accessibility_action(&display,file->id,
 		WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
 	pump(bus);
@@ -1569,6 +1782,31 @@ static void file_chooser(void){
 	if(chooser_result.fd>=0)close(chooser_result.fd),chooser_result.fd=-1;
 	if(service.count)portal_finish(&service,0,0,false,"selftest");
 	pump(bus);
+	memset(&chooser_result,0,sizeof(chooser_result));chooser_result.fd=-1;
+	call=gui_file_chooser_request(bus,&options,chooser_done,&chooser_result);
+	check(call!=NULL,"queue a chooser for filter switching");
+	for(unsigned i=0;i<20&&!service.window;i++)pump(bus);
+	screen=service.window?aux_lv_window_screen(service.window):NULL;
+	lv_obj_t*dropdown=screen?chooser_find_class(screen,&lv_dropdown_class):NULL;
+	check(dropdown!=NULL,"chooser exposes the filter selector");
+	if(dropdown){
+		lv_dropdown_set_selected(dropdown,1);
+		lv_obj_send_event(dropdown,LV_EVENT_VALUE_CHANGED,NULL);
+		check(chooser_has_text(screen,"README.JSON")&&!chooser_has_text(screen,"UPPER.TXT"),
+			"switching filters compiles and applies the second expression");
+		lv_dropdown_set_selected(dropdown,0);
+		lv_obj_send_event(dropdown,LV_EVENT_VALUE_CHANGED,NULL);
+		check(chooser_has_text(screen,"UPPER.TXT")&&!chooser_has_text(screen,"README.JSON"),
+			"switching back restores the first expression");
+		strcpy(service.items[0].filters[1],"[");
+		lv_dropdown_set_selected(dropdown,1);
+		lv_obj_send_event(dropdown,LV_EVENT_VALUE_CHANGED,NULL);
+		for(unsigned i=0;i<20&&!chooser_result.done;i++)pump(bus);
+		check(chooser_result.done&&chooser_result.error==EINVAL,
+			"filter compilation failure reaches the requester");
+	}
+	if(call&&!chooser_result.done)gui_file_chooser_cancel(call);
+	pump(bus);
 	snprintf(save_path,sizeof(save_path),"%s/saved.txt",chooser_directory);
 	chooser_run(bus,GUI_FILE_CHOOSER_SAVE,"saved.txt","Save",save_path,false);
 	check(access(save_path,F_OK)<0&&errno==ENOENT,
@@ -1592,8 +1830,12 @@ static void file_chooser(void){
 	chooser_cancel(bus);
 	chooser_contract(bus);
 	chooser_disconnect(bus);
+	chooser_invalid_filter();
+	chooser_filter_boundaries();
+	chooser_raw_filter_boundaries();
 	chooser_peer_denied(bus);
 	ipcbus_destroy(bus);unlink(chooser_path);unlink(other_path);unlink(save_path);
+	unlink(uppercase_path);unlink(json_path);unlink(hidden_path);
 	rmdir(chooser_private_path);rmdir(chooser_directory);
 }
 

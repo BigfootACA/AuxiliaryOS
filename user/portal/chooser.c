@@ -10,6 +10,7 @@
 #include<errno.h>
 #include<fcntl.h>
 #include<linux/input-event-codes.h>
+#include<regex.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
@@ -21,6 +22,31 @@
 #define PORTAL_CHOOSER_BUFFER 4096U
 #define PORTAL_CHOOSER_VOLUMES 16U
 #define PORTAL_CHOOSER_RECENT_USERS 8U
+
+static void portal_chooser_filter_label(
+	const char*filter,char*label
+){
+	size_t length=0;
+	for(const unsigned char*at=(const unsigned char*)filter;*at;at++){
+		if(*at=='\n'||*at=='\r'){
+			label[length++]='\\';
+			label[length++]=*at=='\n'?'n':'r';
+		}else label[length++]=(char)*at;
+	}
+	label[length]=0;
+}
+
+int portal_filter_preflight(const char*text){
+	regex_t expression;
+	if(!text||!*text||strnlen(text,GUI_FILE_CHOOSER_FILTER_NAME_MAX)>=
+		GUI_FILE_CHOOSER_FILTER_NAME_MAX||strchr(text,'{')||
+		regcomp(&expression,text,REG_ICASE|REG_NOSUB|REG_EXTENDED)!=0){
+		errno=EINVAL;
+		return -1;
+	}
+	regfree(&expression);
+	return 0;
+}
 
 typedef struct portal_chooser_entry{
 	char name[GUI_FILE_MANAGER_NAME_MAX];
@@ -58,6 +84,8 @@ typedef struct portal_chooser{
 	bool show_hidden;
 	bool grid_view,sort_descending;
 	size_t selected_filter;
+	regex_t filter_expression;
+	bool filter_compiled;
 	char recent[16][GUI_FILE_CHOOSER_PATH_MAX];
 	size_t recent_count;
 	char volumes[PORTAL_CHOOSER_VOLUMES][GUI_FILE_CHOOSER_PATH_MAX];
@@ -72,6 +100,17 @@ typedef struct portal_chooser{
 	size_t selected_indices[GUI_FILE_CHOOSER_FILES_MAX];
 	int overwrite_fd;
 }portal_chooser;
+
+static int portal_chooser_compile_filter(portal_chooser*c){
+	portal_item*item=&c->service->items[0];
+	if(c->filter_compiled){regfree(&c->filter_expression);c->filter_compiled=false;}
+	if(!item->filter_count)return 0;
+	if(c->selected_filter>=item->filter_count){errno=EINVAL;return -1;}
+	if(regcomp(&c->filter_expression,item->filters[c->selected_filter],
+		REG_ICASE|REG_NOSUB|REG_EXTENDED)!=0){errno=EINVAL;return -1;}
+	c->filter_compiled=true;
+	return 0;
+}
 
 static int portal_chooser_render(portal_chooser*c);
 
@@ -298,20 +337,17 @@ static int portal_chooser_order(const portal_chooser_entry*a,const portal_choose
 }
 
 static bool portal_chooser_matches(portal_chooser*c,const char*name){
-	portal_item*item=&c->service->items[0];
-	const char*pattern;
-	size_t length;
-	if(!item->filter_count)return true;
-	pattern=item->filters[c->selected_filter];
-	if(!strcmp(pattern,"*"))return true;
-	if(pattern[0]!='*'||pattern[1]!='.')return !strcmp(pattern,name);
-	length=strlen(pattern+1);
-	return strlen(name)>=length&&!strcasecmp(name+strlen(name)-length,pattern+1);
+	if(!c->filter_compiled)return true;
+	return regexec(&c->filter_expression,name,0,NULL,0)==0;
 }
 
 static void portal_chooser_filter_changed(lv_event_t*event){
 	portal_chooser*c=lv_event_get_user_data(event);
 	c->selected_filter=lv_dropdown_get_selected(c->filter);
+	if(portal_chooser_compile_filter(c)<0){
+		c->error=errno,c->service->choice=0,c->service->answer=true;
+		return;
+	}
 	portal_chooser_render(c);
 }
 
@@ -587,6 +623,7 @@ int portal_chooser_show(portal*s){
 	gui_window_client probe;gui_window_caps caps;
 	if(!c)return -1;
 	c->service=s;c->overwrite_fd=-1,c->dir_fd=-1;
+	if(portal_chooser_compile_filter(c)<0)goto fail;
 	const char*start=item->current_folder[0]?item->current_folder:item->credential.home;
 	if(gui_file_manager_path_normalize(start,c->current,sizeof(c->current))<0)strcpy(c->current,"/");
 	gui_window_client_init(&probe);
@@ -655,8 +692,12 @@ int portal_chooser_show(portal*s){
 	}
 	if(item->filter_count){
 		c->filter=lv_dropdown_create(panel);
-		for(size_t i=0;i<item->filter_count;i++)
-			lv_dropdown_add_option(c->filter,item->filters[i],LV_DROPDOWN_POS_LAST);
+		lv_dropdown_clear_options(c->filter);
+		for(size_t i=0;i<item->filter_count;i++){
+			char label[GUI_FILE_CHOOSER_FILTER_NAME_MAX*2U];
+			portal_chooser_filter_label(item->filters[i],label);
+			lv_dropdown_add_option(c->filter,label,LV_DROPDOWN_POS_LAST);
+		}
 		lv_dropdown_set_selected(c->filter,0);
 		lv_obj_add_event_cb(c->filter,portal_chooser_filter_changed,LV_EVENT_VALUE_CHANGED,c);
 	}
@@ -672,6 +713,7 @@ int portal_chooser_show(portal*s){
 	s->chooser=c;s->window=c->window;
 	return 0;
 fail:
+	if(c->filter_compiled)regfree(&c->filter_expression);
 	if(c->overwrite_fd>=0)close(c->overwrite_fd),c->overwrite_fd=-1;
 	c->overwrite_name[0]=0;
 	if(c->dir_fd>=0)close(c->dir_fd),c->dir_fd=-1;
@@ -684,6 +726,7 @@ void portal_chooser_close(portal*s){
 	portal_chooser*c=s?s->chooser:NULL;
 	if(!c)return;
 	s->chooser=NULL;
+	if(c->filter_compiled)regfree(&c->filter_expression);
 	if(c->overwrite_fd>=0)close(c->overwrite_fd),c->overwrite_fd=-1;
 	c->overwrite_name[0]=0;
 	if(c->dir_fd>=0)close(c->dir_fd),c->dir_fd=-1;
@@ -699,7 +742,8 @@ int portal_chooser_reply(portal*s,portal_item*item,bool accepted){
 	int fds[GUI_FILE_CHOOSER_FILES_MAX];
 	char(*uris)[GUI_FILE_CHOOSER_URI_MAX]=NULL;
 	size_t count=0;
-	if(accepted&&c&&c->error){errno=c->error;return -1;}
+	if(item->chooser_error){errno=item->chooser_error;return -1;}
+	if(c&&item==&s->items[0]&&c->error){errno=c->error;return -1;}
 	if(accepted){
 		if(item->chooser_mode==GUI_FILE_CHOOSER_OPEN){
 			if(!c||!c->selected_count||c->selected_count>GUI_FILE_CHOOSER_FILES_MAX){

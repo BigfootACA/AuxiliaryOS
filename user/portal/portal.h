@@ -47,6 +47,7 @@ typedef struct portal_item{
 	pid_t pid;
 	bool file_chooser,multiple;
 	unsigned chooser_mode;
+	int chooser_error;
 	char filters[GUI_FILE_CHOOSER_FILTERS_MAX][GUI_FILE_CHOOSER_FILTER_NAME_MAX];
 	size_t filter_count;
 	portal_user_credential credential;
@@ -158,4 +159,5 @@ extern int portal_uri_revoke_method(int bus,ipcbus_call*call,
 	const ipcbus_message*msg,void*opaque);
 extern int portal_uri_finish_task_method(int bus,ipcbus_call*call,
 	const ipcbus_message*msg,void*opaque);
+int portal_filter_preflight(const char*text);
 #endif

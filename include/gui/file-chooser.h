@@ -51,8 +51,11 @@ struct gui_file_chooser_options{
 	const char*task;
 	bool multiple;
 	/*
-	 * Filters are case-sensitive exact names, "*", or a case-insensitive
-	 * "*.suffix" glob such as "*.txt". MIME types are not supported.
+	 * Filters are case-insensitive POSIX extended regular expressions
+	 * matched against each filename. Filters cannot contain '{'; counted
+	 * repetitions are excluded to bound compilation. Newlines and carriage
+	 * returns are escaped as `\n` and `\r` in the filter menu. MIME types
+	 * are unsupported.
 	 */
 	const char*const*filters;
 	size_t filter_count;
