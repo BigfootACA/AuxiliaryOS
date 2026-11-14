@@ -37,7 +37,29 @@ files(){
 		*)git -C "$topdir" ls-files -- .;;
 		esac
 	else
-		(cd "$topdir"&&find . -type f -print)|sed 's|^\./||'
+		case $1 in
+		source)
+			find "$topdir" \
+				-type d \( -name .git -o -name libs -o -name 'build-*' \
+				-o -name .cache \) -prune -o \
+				-type f \( -name '*.c' -o -name '*.h' -o -name '*esysmgr*' \) \
+				-print|sed "s|^$topdir/||";;
+		unit)
+			find "$topdir" \
+				-type d \( -name .git -o -name libs -o -name 'build-*' \
+				-o -name .cache \) -prune -o -type f -print|
+				sed "s|^$topdir/||"|while IFS= read -r file;do
+				case $file in
+				*/units/*|*esysmgr*|*/units.*|units.*)
+					printf '%s\n' "$file";;
+				esac
+			done;;
+		*)
+			find "$topdir" \
+				-type d \( -name .git -o -name libs -o -name 'build-*' \
+				-o -name .cache \) -prune -o -type f -print|
+				sed "s|^$topdir/||";;
+		esac
 	fi
 }
 
@@ -45,6 +67,32 @@ scan_files(){
 	pattern=$1
 	kind=$2
 	skip_network=$3
+	if [ "$repo" = 0 ];then
+		list=$(mktemp)
+		files "$kind"|while IFS= read -r file;do
+			[ "$file" != utils/check-esysmgr-network-ownership.sh ]||continue
+			if [ "$kind" = source ];then
+				case $file in
+				*.c|*.h|*esysmgr*) ;;
+				*)continue;;
+				esac
+			elif [ "$kind" = unit ];then
+				case $file in
+				*/units/*|*esysmgr*|*/units.*|units.*) ;;
+				*)continue;;
+				esac
+			fi
+			if [ "$skip_network" = 1 ];then
+				case $file in
+				kernel/network/*|kernel/tests/*|user/ktest/link.c|user/nettools/*)continue;;
+				esac
+			fi
+			printf '%s\n' "$file"
+		done >"$list"
+		(cd "$topdir"&&xargs -r -d '\n' -n 100 grep -nI -E "$pattern") <"$list" 2>/dev/null||true
+		rm -f "$list"
+		return
+	fi
 	while IFS= read -r file;do
 		[ "$file" != utils/check-esysmgr-network-ownership.sh ]||continue
 		if [ "$kind" = source ];then
