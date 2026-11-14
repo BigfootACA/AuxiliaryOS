@@ -147,6 +147,13 @@ static size_t iso_test_sl(uint8_t*data,const char*target){
 	return bytes;
 }
 
+static size_t iso_test_pn(uint8_t*data,uint32_t high,uint32_t low){
+	data[0]='P',data[1]='N',data[2]=20,data[3]=1;
+	optical_test_le32(data+4,high);
+	optical_test_le32(data+12,low);
+	return 20;
+}
+
 static size_t udf_test_identifier(uint8_t*data,const uint8_t*name,size_t length){
 	size_t size=(UDF_FID_HEADER+length+3U)&~(size_t)3;
 	memzero(data,size);
@@ -1049,7 +1056,8 @@ static void iso_rock_metadata_suite(void){
 	iso_volume volume={.rock_ridge=true};
 	optical_node*node=NULL;
 	uint8_t*record=zalloc(ISO_RECORD_MAXIMUM);
-	if(!check(record&&!optical_fixture_init(&fixture,OPTICAL_TEST_BLOCK),
+	iso_rock_ridge*rock=zalloc(sizeof(*rock));
+	if(!check(record&&rock&&!optical_fixture_init(&fixture,OPTICAL_TEST_BLOCK),
 		"initialize Rock Ridge inode metadata fixtures"))goto out;
 	super.disk=&fixture.disk,super.bytes=fixture.size;
 	super.block_size=OPTICAL_TEST_BLOCK,super.blocks=OPTICAL_TEST_BLOCKS;
@@ -1078,6 +1086,22 @@ static void iso_rock_metadata_suite(void){
 		check(iso_load(&super,300U*OPTICAL_TEST_BLOCK,&node)==EIO&&!node,
 			"reject an unsupported Rock Ridge PX file type");
 	}
+	iso_test_record(record,310,1,0,(const uint8_t*)"P",1);
+	record[0]=(uint8_t)(record[0]+iso_test_pn(record+record[0],0,0x1234));
+	memcpy(fixture.data+300U*OPTICAL_TEST_BLOCK,record,record[0]);
+	check(!iso_rock_parse(&super,(const iso_record*)(fixture.data+300U*OPTICAL_TEST_BLOCK),rock)&&
+		rock->device_valid&&rock->rdev==makedev(0x12,0x34),
+		"decode the Rock Ridge PN device number");
+	iso_test_record(record,310,1,0,(const uint8_t*)"C",1);
+	iso_test_px(record,S_IFCHR|0600);
+	record[0]=(uint8_t)(record[0]+iso_test_pn(record+record[0],0,0x1234));
+	memcpy(fixture.data+300U*OPTICAL_TEST_BLOCK,record,record[0]);
+	check(!iso_load(&super,300U*OPTICAL_TEST_BLOCK,&node)&&node&&
+		node->type==FILE_CHAR&&S_ISCHR(node->mode),
+		"load a Rock Ridge character device mode");
+	check(node&&node->rdev==makedev(0x12,0x34),
+		"preserve the PN device number in the optical VFS node");
+	optical_node_put(node),node=NULL;
 	iso_test_record(record,310,1,ISO_RECORD_DIRECTORY,(const uint8_t*)"D",1);
 	record[0]=(uint8_t)(record[0]+iso_test_sl(record+record[0],"target"));
 	memcpy(fixture.data+300U*OPTICAL_TEST_BLOCK,record,record[0]);
@@ -1100,6 +1124,7 @@ static void iso_rock_metadata_suite(void){
 out:
 	optical_node_put(node);
 	if(fixture.data)optical_fixture_destroy(&fixture);
+	free(rock);
 	free(record);
 }
 
