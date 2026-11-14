@@ -380,8 +380,8 @@ static int xgmac_run(unsigned int mode, unsigned int *checks)
 		require(*xgmac_register(test, XGMAC_PACKET_FILTER) == 0x491,
 			"promiscuous and all-multicast filter modes compose");
 		ops->set_filter(priv, 0);
-		require(*xgmac_register(test, XGMAC_PACKET_FILTER) == 0x480,
-			"normal filtering retains perfect address matches after promiscuous mode");
+		require(*xgmac_register(test, XGMAC_PACKET_FILTER) == 0x400,
+			"normal filtering retains address matches and rejects MAC control frames");
 		for (unsigned int i = 0; i < ARRAY_SIZE(speeds); i++) {
 			*xgmac_register(test, XGMAC_TX_CONFIG) = XGMAC_TX_JD | XGMAC_TX_ENABLE;
 			require(!ops->set_link_checked(priv, speeds[i], DUPLEX_FULL) &&

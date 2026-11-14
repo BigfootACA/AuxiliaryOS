@@ -43,10 +43,10 @@ static void dwxgmac_set_mac(stmmac_priv *priv, const uint8_t mac[ETH_ALEN])
 
 static void dwxgmac_set_filter(stmmac_priv *priv, uint32_t flags)
 {
-	uint32_t value = XGMAC_FILTER_PCF | XGMAC_FILTER_HPF;
+	uint32_t value = XGMAC_FILTER_HPF;
 
 	if (flags & NETDEV_F_PROMISC)
-		value |= XGMAC_FILTER_PR;
+		value |= XGMAC_FILTER_PR | XGMAC_FILTER_PCF;
 	if (flags & NETDEV_F_ALLMULTI)
 		value |= XGMAC_FILTER_PM;
 	stmmac_write(priv, XGMAC_PACKET_FILTER, value);
