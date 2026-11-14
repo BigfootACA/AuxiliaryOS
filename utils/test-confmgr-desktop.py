@@ -19,7 +19,7 @@ from test_wait import GuestWaitMixin, Wait, wait_process, wait_thread
 from qemu_test_guard import guest_running, watch_guest
 
 DIALOG_NONE, DIALOG_MENU, DIALOG_LOAD, DIALOG_FLUSH, DIALOG_EDIT, \
-    DIALOG_ADD, DIALOG_DELETE, DIALOG_EXPORT, DIALOG_IMPORT = range(9)
+    DIALOG_ADD, DIALOG_DELETE, DIALOG_SAVE, DIALOG_IMPORT = range(9)
 
 TEST_LOG = re.compile(r"confmgr-test: [^\r\n]*\r?\n")
 
@@ -236,7 +236,7 @@ class Desktop(GuestWaitMixin):
             raise RuntimeError(f"{field} did not clear: {state}")
         return state
 
-    def select_portal_file(self, path, title="System request"):
+    def wait_portal_file_chooser(self, name, title="System request"):
         try:
             for _ in Wait('portal file chooser presented', 30).poll(
                     self.wait_diagnostics):
@@ -251,18 +251,24 @@ class Desktop(GuestWaitMixin):
                 if chooser is not None and int(chooser["frame"]) > 0:
                     break
         except TimeoutError:
-            self.screenshot("load-file-picker-missing")
+            self.screenshot(f"{name}-missing")
             raise
         time.sleep(2)
-        self.screenshot("load-file-picker")
-        self.click(624, 255)
-        time.sleep(0.2)
+        self.screenshot(name)
+
+    def select_portal_file(self, path, title="System request"):
+        self.wait_portal_file_chooser("load-file-picker", title)
+        self.click(512, 525)
+        self.type_text(path.rsplit("/", 1)[-1])
+        time.sleep(2)
         self.screenshot("load-file-selection")
-        selected = self.ocr_region("load-file-selection", (100, 590, 800, 70))
-        if selected is not None:
-            assert "1 selected" in selected
         self.click(297, 626)
         self.wait_marker(f"load file selected path={path}")
+
+    def save_portal_file(self, path, title="System request"):
+        self.wait_portal_file_chooser("save-file-picker", title)
+        self.click(297, 626)
+        self.wait_marker(f"save file selected path={path}")
 
     def screenshot(self, name):
         path = self.output / f"{name}.ppm"
@@ -854,19 +860,50 @@ def main():
         assert guest.call("/system/config", "Get", {"path": "/imported/value"}) == 7
         guest.click(760, 88)
         guest.wait_dialog("dialog menu")
-        guest.screenshot("export-menu")
+        guest.screenshot("save-menu")
         guest.click(500, 425)
-        guest.wait_dialog("dialog export")
+        guest.wait_dialog("dialog save path=/")
         state = guest.sync_state()
-        assert state["dialog"] == DIALOG_EXPORT
-        guest.screenshot("export-dialog")
-        exported = guest.call("/system/config", "Export", {"path": "/", "format": "json"})
-        assert "imported" in exported
-        assert "confmgr-secret-canary" not in exported
-        guest.click(664, 563)
+        assert state["dialog"] == DIALOG_SAVE
+        assert state["name_len"] == 1
+        guest.screenshot("save-dialog")
+        guest.click(500, 504)
+        guest.wait_marker("save chooser opened")
+        guest.save_portal_file("/run/config.json")
+        guest.wait_render()
+        state = guest.sync_state()
+        assert state["value_len"] == len("/run/config.json")
+        guest.screenshot("save-confirmation")
+        guest.click(662, 504)
+        guest.wait_marker("file save saved path=/run/config.json")
         guest.wait_dialog_closed()
-        guest.screenshot("export-closed")
-        print("PASS: JSON import replaces the tree and export omits secrets", flush=True)
+        guest.screenshot("saved-file")
+        guest.command("test -s /run/config.json")
+        guest.command("grep -q '\"imported\"' /run/config.json")
+        guest.command(f"needle=$(printf %s {encoded_canary} | base64 -d); "
+                      "! grep -q \"$needle\" /run/config.json")
+        guest.command(f"! grep -q {encoded_canary} /run/config.json")
+        print("PASS: JSON import replaces the tree and a file save omits secrets", flush=True)
+
+        guest.click(760, 88)
+        guest.wait_dialog("dialog menu")
+        guest.click(500, 425)
+        guest.wait_dialog("dialog save path=/")
+        guest.click(500, 365)
+        guest.clear_text("name_len")
+        state = guest.type_field("/confmgr-selftest/token", "name_len")
+        assert state["name_len"] == len("/confmgr-selftest/token")
+        guest.click(500, 444)
+        guest.clear_text()
+        state = guest.type_field("/run/confmgr-secret-save.json")
+        assert state["value_len"] == len("/run/confmgr-secret-save.json")
+        guest.click(662, 504)
+        guest.wait_marker("dialog error operation=Save file failed")
+        guest.command("test ! -e /run/confmgr-secret-save.json")
+        guest.screenshot("secret-save-refused")
+        guest.key("esc")
+        guest.wait_dialog_closed()
+        print("PASS: a secret save is refused without creating the destination", flush=True)
 
         guest.click(780, 55)
         guest.wait_marker("destroyed")

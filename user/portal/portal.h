@@ -81,6 +81,12 @@ extern int portal_credential_open(const portal_user_credential*credential,
 	const char*path,int flags,mode_t mode);
 extern int portal_credential_openat(const portal_user_credential*credential,
 	int dirfd,const char*name,int flags,mode_t mode);
+extern int portal_credential_save_path(const portal_user_credential*credential,
+	const char*path,const void*data,size_t size,bool*committed);
+extern int portal_credential_save_at(const portal_user_credential*credential,
+	int dirfd,const char*name,const void*data,size_t size,bool*committed);
+/* Test-only: fail the directory fsync after a successful rename. */
+extern void portal_credential_save_test_fsync_dir(bool failed);
 extern int portal_chooser_show(portal*s);
 extern void portal_chooser_close(portal*s);
 extern int portal_chooser_reply(portal*s,portal_item*item,bool accepted);

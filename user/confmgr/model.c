@@ -2,6 +2,7 @@
 
 #include"model.h"
 #include<cJSON.h>
+#include<gui/file-chooser.h>
 #include<ctype.h>
 #include<errno.h>
 #include<fcntl.h>
@@ -835,6 +836,44 @@ static int load_file(int fd,char**text,size_t*length){
 	buffer[used]=0;*text=buffer;*length=used;return 0;
 fail:
 	free(buffer);errno=saved;return -1;
+}
+
+static int export_text(confmgr_model*model,int bus,const char*path,char**text,size_t*length){
+	char*value=NULL;
+	if(path_secret(model,path)){errno=EACCES;return -1;}
+	if(confmgr_model_export(model,bus,path,"json",&value)<0)return -1;
+	*length=strlen(value);
+	if(*length>CONFMGR_FILE_MAX){
+		free(value);errno=EFBIG;return -1;
+	}
+	*text=value;
+	return 0;
+}
+
+int confmgr_model_save_at(confmgr_model*model,int bus,const char*path,
+	int dirfd,const char*name){
+	char*text=NULL;
+	size_t length;
+	int r=-1,saved;
+	if(!model||!path||dirfd<0||!name){errno=EINVAL;return -1;}
+	if(export_text(model,bus,path,&text,&length)<0)return -1;
+	r=gui_file_chooser_save_at(bus,dirfd,name,text,length);
+	saved=errno;free(text);errno=saved;
+	return r;
+}
+
+int confmgr_model_save_file(confmgr_model*model,int bus,const char*path,
+	const char*file){
+	char*text=NULL;
+	size_t length;
+	int r=-1,saved;
+	if(!model||!path||!file||!file[0]){errno=EINVAL;return -1;}
+	if(file_path_check(file)<0)return -1;
+	if(export_text(model,bus,path,&text,&length)<0)return -1;
+	r=gui_file_chooser_save_path(bus,file,text,length);
+	saved=errno;
+	free(text);errno=saved;
+	return r;
 }
 
 int confmgr_model_load_file(confmgr_model*model,int bus,int fd,const char*path){

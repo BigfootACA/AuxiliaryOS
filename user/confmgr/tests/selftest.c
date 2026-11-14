@@ -6,6 +6,7 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/mount.h>
 #include<sys/stat.h>
 #include<sys/wait.h>
 #include<unistd.h>
@@ -36,6 +37,65 @@ static int fixture_data(const char*path,const void*data,size_t length){
 
 static int fixture(const char*path,const char*text){
 	return fixture_data(path,text,strlen(text));
+}
+
+static int fixture_writable(const char*path,const char*text){
+	int fd=open(path,O_RDWR|O_CREAT|O_TRUNC|O_CLOEXEC,0600);
+	size_t length=strlen(text),offset=0;
+	if(fd<0)return -1;
+	while(offset<length){
+		ssize_t written=write(fd,text+offset,length-offset);
+		if(written<=0){int saved=errno?:EIO;close(fd);errno=saved;return -1;}
+		offset+=(size_t)written;
+	}
+	if(lseek(fd,0,SEEK_SET)<0){int saved=errno;close(fd);errno=saved;return -1;}
+	return fd;
+}
+
+static char* fixture_read(const char*path){
+	struct stat status;
+	char*buffer;
+	size_t offset=0;
+	int fd;
+	if((fd=open(path,O_RDONLY|O_CLOEXEC))<0)return NULL;
+	if(fstat(fd,&status)<0||status.st_size<0||
+		!(buffer=malloc((size_t)status.st_size+1U))){close(fd);return NULL;}
+	while(offset<(size_t)status.st_size){
+		ssize_t count=read(fd,buffer+offset,(size_t)status.st_size-offset);
+		if(count<0&&errno==EINTR)continue;
+		if(count<=0){free(buffer);close(fd);errno=errno?:EIO;return NULL;}
+		offset+=(size_t)count;
+	}
+	buffer[offset]=0;
+	close(fd);
+	return buffer;
+}
+
+static bool save_test_account(uid_t*uid,gid_t*gid){
+	FILE*file=fopen("/etc/passwd","r");
+	char*line=NULL;
+	size_t capacity=0;
+	bool found=false;
+	if(!file)return false;
+	while(!found&&getline(&line,&capacity,file)>=0){
+		char*fields[7],*at=line,*end;
+		unsigned long user,group;
+		bool complete=false;
+		for(unsigned i=0;i<7;i++){
+			fields[i]=at;
+			char*colon=strchr(at,':');
+			if(i<6){if(!colon)break;*colon=0;at=colon+1;}
+			else{if(colon)*colon=0;complete=true;}
+		}
+		if(!complete)continue;
+		errno=0;user=strtoul(fields[2],&end,10);
+		if(errno||*end)continue;
+		errno=0;group=strtoul(fields[3],&end,10);
+		if(errno||*end||!user)continue;
+		*uid=(uid_t)user;*gid=(gid_t)group;found=true;
+	}
+	free(line);fclose(file);
+	return found;
 }
 
 #define TEST_NESTED_DEPTH 33U
@@ -215,6 +275,10 @@ static void test_secret(int bus){
 		"seed a secret owned by the non-root test account");
 	check(conf_set(bus,CONF_NAMESPACE_SYSTEM,"/confmgr-selftest/message",ipcbus_value_string("visible"))==0,
 		"seed ordinary configuration beside secrets");
+	check(conf_set(bus,CONF_NAMESPACE_SYSTEM,"/confmgr-selftest/private",
+		ipcbus_value_string("root-only"))==0&&
+		set_mode(bus,"/confmgr-selftest/private",0600),
+		"seed a root-owned configuration node readable only by root");
 	check(set_mode(bus,"/confmgr-selftest",0755)&&
 		set_mode(bus,"/confmgr-selftest/message",0644),
 		"make the ordinary tree readable by the non-root test account");
@@ -241,6 +305,36 @@ static void test_secret(int bus){
 		if(fd>=0)close(fd);
 		(void)unlink(file);
 	}
+	{
+		static const char*const fd_file="/run/confmgr-selftest-save-secret-fd.json";
+		static const char*const path_file="/run/confmgr-selftest-save-secret-path.json";
+		static const char*const whole_file="/run/confmgr-selftest-save-whole.json";
+		char data[8]={0},*saved;
+		int fd=fixture_writable(fd_file,"sentinel"),dir;
+		dir=open("/run",O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+		check(dir>=0&&confmgr_model_save_at(&model,bus,secret_path,dir,
+			"confmgr-selftest-save-secret-fd.json")<0&&
+			errno==EACCES,"directory saves cannot target a secret node");
+		if(dir>=0)close(dir);
+		if(fd>=0){
+			check(lseek(fd,0,SEEK_SET)==0&&read(fd,data,sizeof(data))==8&&
+				!memcmp(data,"sentinel",8),
+				"a refused secret save leaves the destination untouched");
+			close(fd);
+		}
+		(void)unlink(path_file);
+		check(confmgr_model_save_file(&model,bus,secret_path,path_file)<0&&
+			errno==EACCES,"path saves refuse a secret node before opening the file");
+		check(access(path_file,F_OK)<0&&errno==ENOENT,
+			"a refused secret path save creates no file");
+		check(confmgr_model_save_file(&model,bus,"/",whole_file)==0,
+			"save the whole configuration tree");
+		saved=fixture_read(whole_file);
+		check(saved&&!strstr(saved,secret_canary),
+			"whole-tree file saves contain no secret values");
+		free(saved);
+		(void)unlink(fd_file);(void)unlink(whole_file);
+	}
 	check(confmgr_model_import(&model,bus,"/confmgr-selftest/token/child","json","{}")<0&&
 		errno==EACCES,"a path below a secret cannot be an import destination");
 	check(conf_export(bus,CONF_NAMESPACE_SYSTEM,"/","json",&exported)==0,"export the whole configuration");
@@ -260,6 +354,7 @@ static void test_secret_acl(void){
 		confmgr_node*node;
 		char text[32];
 		bool own=false,root_hidden=false,ordinary=false,status_ok=false,ok=false;
+		bool private_hidden=false;
 		int bus;
 		if(setgroups(0,NULL)<0||setgid(1001)<0||setuid(1001)<0||
 			(bus=ipcbus_create())<0)_exit(1);
@@ -272,23 +367,31 @@ static void test_secret_acl(void){
 		root_hidden=!confmgr_model_node(&model,secret_path);
 		node=confmgr_model_node(&model,"/confmgr-selftest/message");
 		ordinary=node&&confmgr_node_text(node,text,sizeof(text))>0&&!strcmp(text,"visible");
-		if(!(ok&&status_ok&&own&&root_hidden&&ordinary))
+		{
+			char*exported=NULL;
+			private_hidden=confmgr_model_export(&model,bus,
+				"/confmgr-selftest/private","json",&exported)<0&&
+				(errno==EACCES||errno==ENOENT)&&!exported;
+		}
+		if(!(ok&&status_ok&&own&&root_hidden&&ordinary&&private_hidden))
 			printf("confmgr selftest: secret ACL load=%d error=%d own=%d root_hidden=%d ordinary=%d\n",
 				ok,model.secret_error,own,root_hidden,ordinary);
 		confmgr_model_destroy(&model);
 		ipcbus_destroy(bus);
-		_exit(ok?status_ok?own?root_hidden?ordinary?0:6:5:4:3:2);
+		_exit(ok?status_ok?own?root_hidden?ordinary?private_hidden?0:7:6:5:4:3:2);
 	}
 	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&
 		!WEXITSTATUS(status),
-		"a non-root peer lists only its permitted secret and keeps the ordinary tree");
+		"a non-root peer keeps its permitted secret and hides root-only data");
 	if(child>0&&WIFEXITED(status)&&WEXITSTATUS(status))
 		printf("confmgr selftest: secret ACL child status %d\n",WEXITSTATUS(status));
 }
 
 static void test_secret_error(int bus){
+	static const char*const degraded_file="/run/confmgr-hy4-degraded.json";
 	confmgr_model model;
 	confmgr_node*node;
+	char*saved;
 	int prior;
 	if(!secret_available)return;
 	check(rename(secret_key,secret_key_away)==0,"hide the secret store key");
@@ -301,6 +404,12 @@ static void test_secret_error(int bus){
 	prior=model.secret_error;
 	check(confmgr_model_load(&model,-1)<0&&model.secret_error==prior,
 		"a failed refresh preserves the previous secret-list status");
+	check(confmgr_model_save_file(&model,bus,"/",degraded_file)==0,
+		"the ordinary tree still saves while the secret store is unavailable");
+	saved=fixture_read(degraded_file);
+	check(saved&&!strstr(saved,secret_canary),
+		"a degraded secret store still exports no secret values");
+	free(saved);(void)unlink(degraded_file);
 	check(rename(secret_key_away,secret_key)==0,"restore the secret store key");
 	check(confmgr_model_load(&model,bus)==0&&model.secret_error==0&&
 		confmgr_model_node(&model,secret_path),
@@ -312,11 +421,14 @@ static void test_import_acl(int bus){
 	static const char*const file="/run/confmgr-selftest-acl.json";
 	static const char*const target="/confmgr-selftest/message";
 	ipcbus_value*value=NULL;
+	ipcbus_value*seed;
 	const char*text=NULL;
 	pid_t child;
 	int fd,status=0;
-	check(conf_set(bus,CONF_NAMESPACE_SYSTEM,target,ipcbus_value_string("visible"))==0,
+	seed=ipcbus_value_string("visible");
+	check(seed&&conf_set(bus,CONF_NAMESPACE_SYSTEM,target,seed)==0,
 		"seed an ordinary value for import ACL checks");
+	ipcbus_value_free(seed);
 	check(set_mode(bus,"/confmgr-selftest",0755)&&set_mode(bus,target,0644),
 		"make the ordinary value readable but not writable by the test account");
 	fd=fixture(file,"{\"replacement\":true}");
@@ -366,9 +478,12 @@ static void test_load_paths(int bus){
 	static const char*const load_dotdot="/run/confmgr-hy4-dir/../confmgr-hy4-load.json";
 	static const char*const system_load="/etc/confmgr-hy4-load.json";
 	confmgr_model model;
+	int fd;
 	(void)mkdir(directory,0700);
-	fixture(load_file,"{\"path\":true}");
-	fixture(system_load,"{\"system\":true}");
+	fd=fixture(load_file,"{\"path\":true}");
+	if(fd>=0)close(fd);
+	fd=fixture(system_load,"{\"system\":true}");
+	if(fd>=0)close(fd);
 	unlink(load_link);symlink(load_file,load_link);
 	confmgr_model_init(&model);
 	check(confmgr_model_load(&model,bus)==0,"load the tree for file path checks");
@@ -382,6 +497,112 @@ static void test_load_paths(int bus){
 	unlink(load_file);unlink(load_link);unlink(system_load);
 	rmdir(directory);
 	(void)conf_delete(bus,CONF_NAMESPACE_SYSTEM,"/confmgr-hy4");
+}
+
+static void test_save_paths(int bus){
+	static const char*const directory="/run/confmgr-hy4-dir";
+	static const char*const full_directory="/run/confmgr-hy4-full";
+	static const char*const save_file="/run/confmgr-hy4-save.json";
+	static const char*const save_dotdot="/run/confmgr-hy4-dir/../confmgr-hy4-save.json";
+	static const char*const system_save="/etc/confmgr-hy4-save.json";
+	static const char*const save_link="/run/confmgr-hy4-save-link.json";
+	static const char*const save_victim="/run/confmgr-hy4-save-victim.json";
+	static const char*const save_limited="/run/confmgr-hy4-full/save.json";
+	confmgr_model model;
+	char*content,*value;
+	int fd,mounted=0;
+	(void)mkdir(directory,0700);
+	(void)mkdir(full_directory,0700);
+	if(mount(NULL,full_directory,"tmpfs",0,"size=4096")==0)mounted=1;
+	check(mounted,"mount a small tmpfs for the failed atomic save");
+	fd=fixture(save_victim,"victim");
+	if(fd>=0)close(fd);
+	unlink(save_link);symlink(save_victim,save_link);
+	if(mounted){
+		fd=fixture(save_limited,"sentinel-original");
+		if(fd>=0)close(fd);
+	}
+	{
+		ipcbus_value*seed;
+		value=malloc(4081);
+		check(value!=NULL,"allocate a large value for the save limit");
+		if(!value)return;
+		memset(value,'x',4080);value[4080]=0;
+		seed=ipcbus_value_string(value);
+		check(seed&&conf_set(bus,CONF_NAMESPACE_SYSTEM,"/confmgr-hy4/value",seed)==0,
+			"seed a value large enough to exceed the write limit");
+		ipcbus_value_free(seed);
+		free(value);
+	}
+	confmgr_model_init(&model);
+	check(confmgr_model_load(&model,bus)==0,"load the tree for save path checks");
+	check(confmgr_model_save_file(&model,bus,"/",save_dotdot)<0&&
+		errno==EINVAL,"file saving rejects a parent traversal component");
+	check(confmgr_model_save_file(&model,bus,"/",system_save)<0&&
+		errno==EACCES,"file saving rejects a system path");
+	check(confmgr_model_save_file(&model,bus,"/",save_link)<0&&
+		errno==ELOOP,"file saving refuses a symlink target");
+	content=fixture_read(save_victim);
+	check(content&&!strcmp(content,"victim"),"a refused symlink save keeps its victim");
+	free(content);
+	if(mounted){
+		check(confmgr_model_save_file(&model,bus,"/",save_limited)<0&&errno==ENOSPC,
+			"a failed atomic save reports the write error");
+		content=fixture_read(save_limited);
+		check(content&&!strcmp(content,"sentinel-original"),
+			"a failed atomic save preserves the previous destination");
+		free(content);
+	}
+	check(confmgr_model_save_file(&model,bus,"/",save_file)==0,
+		"file saving succeeds for an ordinary path");
+	content=fixture_read(save_file);
+	check(content&&strstr(content,"confmgr-hy4"),
+		"a successful save writes the exported configuration");
+	free(content);
+	fd=open(save_file,O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+	check(fd>=0,"the atomic save leaves a readable final file");
+	if(fd>=0)close(fd);
+	confmgr_model_destroy(&model);
+	unlink(save_file);unlink(save_dotdot);unlink(system_save);
+	unlink(save_link);unlink(save_victim);unlink(save_limited);
+	rmdir(directory);
+	if(mounted)umount(full_directory);
+	rmdir(full_directory);
+	(void)conf_delete(bus,CONF_NAMESPACE_SYSTEM,"/confmgr-hy4");
+}
+
+static void test_save_acl(int bus){
+	static const char*const directory="/run/confmgr-save-acl";
+	static const char*const path="/run/confmgr-save-acl/value.json";
+	uid_t uid=0;
+	gid_t gid=0;
+	int status=0;
+	pid_t child;
+	check(save_test_account(&uid,&gid),"resolve a non-root save account");
+	(void)rmdir(directory);(void)unlink(path);
+	check(mkdir(directory,0555)==0,"create a root-owned non-writable save directory");
+	child=fork();
+	if(!child){
+		confmgr_model model;
+		int bus_fd,error=0;
+		if(setgroups(0,NULL)<0||setgid(gid)<0||setuid(uid)<0||
+			(bus_fd=ipcbus_create())<0)_exit(1);
+		confmgr_model_init(&model);
+		if(confmgr_model_load(&model,bus_fd)<0)error=2;
+		else if(confmgr_model_save_file(&model,bus_fd,"/",path)>=0||
+			errno!=EACCES)error=3;
+		else if(access(path,F_OK)==0)error=4;
+		confmgr_model_destroy(&model);ipcbus_destroy(bus_fd);
+		_exit(error);
+	}
+	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&
+		!WEXITSTATUS(status),"non-root save cannot create in a caller-unwritable directory");
+	if(child>0&&WIFEXITED(status)&&WEXITSTATUS(status))
+		printf("confmgr selftest: save ACL child status %d\n",WEXITSTATUS(status));
+	(void)unlink(path);
+	(void)chmod(directory,0755);
+	(void)rmdir(directory);
+	(void)conf_delete(bus,CONF_NAMESPACE_SYSTEM,"/confmgr-save-acl");
 }
 
 static void file_import_refreshes(int bus,confmgr_model*model){
@@ -408,6 +629,7 @@ static void test_bus(int bus){
 	char text[64],nested[2U*TEST_NESTED_DEPTH+1U],deep[2U*TEST_NESTED_DEPTH+8U];
 	char*unsupported=NULL;
 	char*exported=NULL;
+	char*expected=NULL,*saved=NULL;
 	size_t length;
 	check(bus>=0,"connect to confd");
 	if(bus<0)return;
@@ -539,6 +761,38 @@ static void test_bus(int bus){
 		if(fd>=0)close(fd);
 		unlink(file);
 	}
+	{
+		static const char*const fd_file="/run/confmgr-selftest-save-fd.json";
+		static const char*const path_file="/run/confmgr-selftest-save-path.json";
+		int fd,dir;
+		check(confmgr_model_export(&model,bus,"/confmgr-selftest","json",&expected)==0,
+			"export the subtree before file saves");
+		fd=fixture_writable(fd_file,"stale");
+		if(fd>=0)close(fd);
+		dir=open("/run",O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+		check(dir>=0&&confmgr_model_save_at(&model,bus,"/confmgr-selftest",dir,
+			"confmgr-selftest-save-fd.json")==0,
+			"save a configuration node through a destination directory");
+		if(dir>=0)close(dir);
+		saved=fixture_read(fd_file);
+		check(saved&&expected&&!strcmp(saved,expected),
+			"file descriptor saves replace the complete JSON document");
+		free(saved);saved=NULL;
+		check(confmgr_model_save_file(&model,bus,"/confmgr-selftest",path_file)==0,
+			"save a configuration node by file path");
+		saved=fixture_read(path_file);
+		check(saved&&expected&&!strcmp(saved,expected),
+			"path saves write the complete JSON document");
+		free(saved);saved=NULL;
+		fd=open(fd_file,O_RDONLY|O_CLOEXEC);
+		check(fd>=0&&confmgr_model_save_at(&model,bus,"/confmgr-selftest",fd,
+			"unused")<0&&errno==EINVAL,"file saves require a destination directory");
+		if(fd>=0)close(fd);
+		check(confmgr_model_save_file(&model,bus,"/confmgr-selftest/missing",
+			path_file)<0&&errno==ENOENT,"a missing node cannot be saved");
+		unlink(fd_file);unlink(path_file);
+	}
+	free(expected);expected=NULL;
 	check(confmgr_model_delete(&model,bus,"/confmgr-selftest/count")==0&&
 		!confmgr_model_node(&model,"/confmgr-selftest/count"),"delete a key through the model");
 	check(confmgr_model_load(&model,-1)<0,"a missing bus fails the refresh");
@@ -561,6 +815,8 @@ int main(int argc,char**argv){
 			test_bus(bus);
 			test_import_acl(bus);
 			test_load_paths(bus);
+			test_save_paths(bus);
+			test_save_acl(bus);
 			test_secret(bus);
 			test_secret_acl();
 			test_secret_error(bus);

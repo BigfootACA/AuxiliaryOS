@@ -13,6 +13,7 @@ struct gui_file_chooser_call{
 	gui_file_chooser_done_fn done;
 	void*opaque;
 	int handle;
+	gui_file_chooser_mode mode;
 	struct gui_file_chooser_call*next;
 };
 
@@ -43,17 +44,38 @@ static void gui_file_chooser_answer(int bus,int handle,const ipcbus_message*msg,
 			ipcbus_view item=ipcbus_view_at(files,i),path=ipcbus_view_get(item,"path");
 			const char*text;
 			size_t length;
-			int fd=ipcbus_view_fd(ipcbus_view_get(item,"fd"));
+			int fd=-1,dirfd=-1,owned=-1,owned_dir=-1;
+			result.files[i].fd=-1;
+			result.files[i].dirfd=-1;
 			if(!(text=ipcbus_view_string(path,&length))||!length||
-				length>=sizeof(result.files[i].path)||fd<0||
-				(result.files[i].fd=fcntl(fd,F_DUPFD_CLOEXEC,3))<0){error=EPROTO;break;}
+				length>=sizeof(result.files[i].path)){error=EPROTO;break;}
+			if(call->mode==GUI_FILE_CHOOSER_SAVE){
+				const char*name;
+				size_t name_length;
+				ipcbus_view target=ipcbus_view_get(item,"name");
+				dirfd=ipcbus_view_fd(ipcbus_view_get(item,"dirfd"));
+				if(!(name=ipcbus_view_string(target,&name_length))||!name_length||
+					name_length>=sizeof(result.files[i].name)||
+					strchr(name,'/')||!strcmp(name,".")||!strcmp(name,"..")||dirfd<0||
+					(owned_dir=fcntl(dirfd,F_DUPFD_CLOEXEC,3))<0){error=EPROTO;break;}
+				memcpy(result.files[i].name,name,name_length);
+				result.files[i].name[name_length]=0;
+				result.files[i].dirfd=owned_dir;
+			}else{
+				fd=ipcbus_view_fd(ipcbus_view_get(item,"fd"));
+				if(fd<0||(owned=fcntl(fd,F_DUPFD_CLOEXEC,3))<0){error=EPROTO;break;}
+				result.files[i].fd=owned;
+			}
 			memcpy(result.files[i].path,text,length);
 			result.files[i].path[length]=0;
 			result.count++;
 		}
 		if(!error&&!accepted)error=ECANCELED;
 	}
-	if(error)for(size_t i=0;i<result.count;i++)close(result.files[i].fd);
+	if(error)for(size_t i=0;i<result.count;i++){
+		if(result.files[i].fd>=0)close(result.files[i].fd);
+		if(result.files[i].dirfd>=0)close(result.files[i].dirfd);
+	}
 	if(call->done)call->done(call->opaque,error,error?NULL:&result);
 	free(result.files);
 	free(call);
@@ -71,7 +93,7 @@ gui_file_chooser_call*gui_file_chooser_request(
 		options->filter_count>GUI_FILE_CHOOSER_FILTERS_MAX||
 		(options->filter_count&&!options->filters)){errno=EINVAL;return NULL;}
 	if(!(call=calloc(1,sizeof(*call))))return NULL;
-	call->done=done,call->opaque=opaque;
+	call->done=done,call->opaque=opaque,call->mode=options->mode;
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer,"mode");ipcbus_write_string(&writer,modes[options->mode]);
@@ -132,4 +154,58 @@ done:
 	ipcbus_writer_fini(&writer);
 	errno=saved;
 	return fd;
+}
+
+static int gui_file_chooser_save_call(int bus,const char*path,int dirfd,
+	const char*name,const char*text,size_t length){
+	ipcbus_writer writer;
+	ipcbus_result result={0};
+	bool committed=false,durable=false;
+	int r=-1,saved;
+	int64_t error=0;
+	if(bus<0||!text||length>GUI_FILE_CHOOSER_SAVE_MAX||memchr(text,0,length)){
+		errno=EINVAL;return -1;
+	}
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	if(path){
+		ipcbus_write_key(&writer,"path");ipcbus_write_string(&writer,path);
+	}else{
+		ipcbus_write_key(&writer,"dirfd");ipcbus_write_fd(&writer,dirfd);
+		ipcbus_write_key(&writer,"name");ipcbus_write_string(&writer,name);
+	}
+	ipcbus_write_key(&writer,"data");ipcbus_write_string(&writer,text);
+	ipcbus_write_map_end(&writer);
+	if(writer.error){errno=writer.error;goto done;}
+	if(ipcbus_call_method_writer(bus,GUI_FILE_CHOOSER_BUS_PATH,
+		path?"SavePath":"SaveAt",&writer,&result)<0)goto done;
+	if(result.status<0){errno=-result.status;goto done;}
+	if(!ipcbus_view_int(ipcbus_view_get(result.value,"error"),&error)||
+		!ipcbus_view_bool(ipcbus_view_get(result.value,"committed"),&committed)||
+		!ipcbus_view_bool(ipcbus_view_get(result.value,"durable"),&durable)){
+		errno=EPROTO;goto done;
+	}
+	if(!error&&committed&&durable)r=0;
+	else if(error&&committed&&!durable)errno=ENOTRECOVERABLE;
+	else if(error)errno=error;
+	else errno=EPROTO;
+done:
+	saved=errno;
+	ipcbus_result_release(bus,&result);
+	ipcbus_writer_fini(&writer);
+	errno=saved;
+	return r;
+}
+
+int gui_file_chooser_save_path(int bus,const char*path,const char*text,
+	size_t length){
+	if(!path||path[0]!='/'){errno=EINVAL;return -1;}
+	return gui_file_chooser_save_call(bus,path,-1,NULL,text,length);
+}
+
+int gui_file_chooser_save_at(int bus,int dirfd,const char*name,
+	const char*text,size_t length){
+	if(dirfd<0||!name||!name[0]||strchr(name,'/')||
+		!strcmp(name,".")||!strcmp(name,"..")){errno=EINVAL;return -1;}
+	return gui_file_chooser_save_call(bus,NULL,dirfd,name,text,length);
 }

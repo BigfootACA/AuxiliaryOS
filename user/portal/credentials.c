@@ -2,11 +2,14 @@
 
 #include"portal.h"
 #include<errno.h>
+#include<fcntl.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/random.h>
 #include<unistd.h>
 #include<sys/socket.h>
+#include<sys/stat.h>
 #include<sys/wait.h>
 
 static int portal_credential_number(const char*text,uint32_t*number){
@@ -110,14 +113,14 @@ int portal_credential_resolve(uid_t uid,gid_t gid,pid_t pid,portal_user_credenti
 }
 
 typedef int(*portal_credential_action)(
-	const portal_user_credential*credential,void*opaque
+	const portal_user_credential*credential,void*opaque,uint32_t*stage
 );
 
-static int portal_credential_run(
+static int portal_credential_run_stage(
 	const portal_user_credential*credential,portal_credential_action action,
-	void*opaque
+	void*opaque,uint32_t*stage,bool expect_fd
 ){
-	struct{int error;}reply={0};
+	struct{int error;uint32_t stage;}reply={0};
 	struct iovec vector={.iov_base=&reply,.iov_len=sizeof(reply)};
 	union{struct cmsghdr align;char bytes[CMSG_SPACE(sizeof(int))];}control;
 	struct msghdr message={.msg_iov=&vector,.msg_iovlen=1,
@@ -126,7 +129,9 @@ static int portal_credential_run(
 	int pair[2],file=-1,received=-1,status;
 	pid_t child;
 	ssize_t length;
+	uint32_t action_stage=0;
 	if(!credential||!action){errno=EINVAL;return -1;}
+	if(stage)*stage=0;
 	if(socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0,pair)<0)return -1;
 	child=fork();
 	if(child<0){int saved=errno;close(pair[0]);close(pair[1]);errno=saved;return -1;}
@@ -136,11 +141,14 @@ static int portal_credential_run(
 			setresgid(credential->gid,credential->gid,credential->gid)<0||
 			setresuid(credential->uid,credential->uid,credential->uid)<0){
 			reply.error=errno;
-		}else if((file=action(credential,opaque))<0)reply.error=errno;
-		else reply.error=0;
+		}else if((file=action(credential,opaque,&action_stage))<0){
+			reply.error=errno;reply.stage=action_stage;
+		}else{
+			reply.error=0;reply.stage=action_stage;
+		}
 		memset(&control,0,sizeof(control));
 		message.msg_controllen=0;
-		if(file>=0){
+		if(expect_fd&&file>=0){
 			message.msg_control=control.bytes;
 			message.msg_controllen=sizeof(control.bytes);
 			header=CMSG_FIRSTHDR(&message);
@@ -159,8 +167,9 @@ static int portal_credential_run(
 	do length=recvmsg(pair[0],&message,MSG_CMSG_CLOEXEC);
 	while(length<0&&errno==EINTR);
 	if(length==(ssize_t)sizeof(reply)&&!(message.msg_flags&MSG_CTRUNC)){
+		if(stage)*stage=reply.stage;
 		header=CMSG_FIRSTHDR(&message);
-		if(!reply.error&&header&&header->cmsg_level==SOL_SOCKET&&
+		if(expect_fd&&!reply.error&&header&&header->cmsg_level==SOL_SOCKET&&
 			header->cmsg_type==SCM_RIGHTS&&header->cmsg_len>=CMSG_LEN(sizeof(int)))
 			memcpy(&received,CMSG_DATA(header),sizeof(received));
 	}
@@ -169,12 +178,19 @@ static int portal_credential_run(
 		int saved=errno;if(received>=0)close(received);errno=saved;return -1;
 	}
 	if(length!=(ssize_t)sizeof(reply)||!WIFEXITED(status)||WEXITSTATUS(status)||
-		(reply.error==0&&received<0)){
+		(expect_fd&&reply.error==0&&received<0)){
 		if(received>=0)close(received);
 		errno=reply.error?:EPROTO;
 		return -1;
 	}
-	return received;
+	return expect_fd?received:0;
+}
+
+static int portal_credential_run(
+	const portal_user_credential*credential,portal_credential_action action,
+	void*opaque
+){
+	return portal_credential_run_stage(credential,action,opaque,NULL,true);
 }
 
 typedef struct portal_credential_path{
@@ -184,13 +200,14 @@ typedef struct portal_credential_path{
 }portal_credential_path;
 
 static int portal_credential_path_open(
-	const portal_user_credential*credential,void*opaque
+	const portal_user_credential*credential,void*opaque,uint32_t*stage
 ){
 	portal_credential_path*request=opaque;
 	const char*path=request->path;
 	char component[GUI_FILE_MANAGER_NAME_MAX];
 	int dir=-1,next=-1;
 	(void)credential;
+	(void)stage;
 	if(!path||path[0]!='/'){errno=EINVAL;return -1;}
 	if((dir=open("/",O_RDONLY|O_DIRECTORY|O_CLOEXEC))<0)return -1;
 	for(;;){
@@ -233,10 +250,11 @@ typedef struct portal_credential_at{
 }portal_credential_at;
 
 static int portal_credential_open_at(
-	const portal_user_credential*credential,void*opaque
+	const portal_user_credential*credential,void*opaque,uint32_t*stage
 ){
 	portal_credential_at*request=opaque;
 	(void)credential;
+	(void)stage;
 	if(request->dirfd<0||!request->name||!request->name[0]||
 		strchr(request->name,'/')||!strcmp(request->name,".")||
 		!strcmp(request->name,"..")){errno=EINVAL;return -1;}
@@ -252,4 +270,145 @@ int portal_credential_openat(
 		.dirfd=dirfd,.name=name,.flags=flags,.mode=mode,
 	};
 	return portal_credential_run(credential,portal_credential_open_at,&request);
+}
+
+static bool portal_save_fsync_dir_failed;
+
+void portal_credential_save_test_fsync_dir(bool failed){
+	portal_save_fsync_dir_failed=failed;
+}
+
+static int portal_save_write(int fd,const void*data,size_t size){
+	const unsigned char*bytes=data;
+	size_t done=0;
+	while(done<size){
+		ssize_t written=write(fd,bytes+done,size-done);
+		if(written<0&&errno==EINTR)continue;
+		if(written<=0){if(!written)errno=EIO;return -1;}
+		done+=(size_t)written;
+	}
+	return fsync(fd);
+}
+
+static int portal_save_at_fd(int dirfd,const char*name,const void*data,
+	size_t size,bool*committed,uint32_t*stage){
+	char temporary[40]={0};
+	unsigned char random[12];
+	struct stat status;
+	int fd=-1,r=-1,saved;
+	if(committed)*committed=false;
+	if(stage)*stage=0;
+	if(dirfd<0||!name||!name[0]||strchr(name,'/')||
+		!strcmp(name,".")||!strcmp(name,"..")){errno=EINVAL;return -1;}
+	if(fstat(dirfd,&status)<0)return -1;
+	if(!S_ISDIR(status.st_mode)){errno=EINVAL;return -1;}
+	if(fstatat(dirfd,name,&status,AT_SYMLINK_NOFOLLOW)==0){
+		if(S_ISLNK(status.st_mode)){errno=ELOOP;return -1;}
+		if(!S_ISREG(status.st_mode)){errno=EINVAL;return -1;}
+	}else if(errno!=ENOENT)return -1;
+	if(getentropy(random,sizeof(random))<0)return -1;
+	strlcpy(temporary,".confmgr-",sizeof(temporary));
+	for(size_t i=0;i<sizeof(random);i++)
+		snprintf(temporary+9+i*2,3,"%02x",random[i]);
+	if((fd=openat(dirfd,temporary,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|
+		O_CLOEXEC,0600))<0)goto done;
+	if(portal_save_write(fd,data,size)<0)goto done;
+	if(close(fd)<0){fd=-1;goto done;}
+	fd=-1;
+	if(renameat(dirfd,temporary,dirfd,name)<0)goto done;
+	temporary[0]=0;
+	if(committed)*committed=true;
+	if(stage)*stage=1;
+	if(portal_save_fsync_dir_failed){errno=EIO;goto done;}
+	if(fsync(dirfd)<0)goto done;
+	r=0;
+done:
+	saved=errno?:EIO;
+	if(fd>=0)close(fd);
+	if(temporary[0])unlinkat(dirfd,temporary,0);
+	errno=saved;
+	return r;
+}
+
+typedef struct portal_credential_save{
+	const char*path;
+	bool by_dirfd;
+	int dirfd;
+	const char*name;
+	const void*data;
+	size_t size;
+}portal_credential_save;
+
+static int portal_credential_parent(const char*path,char*name,size_t size){
+	const char*component,*slash;
+	int dir=-1,next=-1,saved;
+	size_t length;
+	if(!path||path[0]!='/'){errno=EINVAL;return -1;}
+	if((dir=open("/",O_RDONLY|O_DIRECTORY|O_CLOEXEC))<0)return -1;
+	for(component=path+1;;component=slash+1){
+		slash=strchr(component,'/');
+		length=slash?(size_t)(slash-component):strlen(component);
+		if(!length||(length==1U&&component[0]=='.')||
+			(length==2U&&component[0]=='.'&&component[1]=='.')){errno=EINVAL;goto fail;}
+		if(length>=size){errno=ENAMETOOLONG;goto fail;}
+		memcpy(name,component,length);name[length]=0;
+		if(!slash)return dir;
+		if((next=openat(dir,name,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW))<0)
+			goto fail;
+		close(dir);dir=next;next=-1;
+	}
+fail:
+	saved=errno;
+	if(next>=0)close(next);
+	if(dir>=0)close(dir);
+	errno=saved;return -1;
+}
+
+static int portal_credential_save_action(
+	const portal_user_credential*credential,void*opaque,uint32_t*stage
+){
+	portal_credential_save*request=opaque;
+	char name[GUI_FILE_CHOOSER_NAME_MAX];
+	bool committed=false;
+	int dir=-1,r,saved;
+	(void)credential;
+	if(request->by_dirfd)
+		r=portal_save_at_fd(request->dirfd,request->name,request->data,
+			request->size,&committed,stage);
+	else{
+		if((dir=portal_credential_parent(request->path,name,sizeof(name)))<0)return -1;
+		r=portal_save_at_fd(dir,name,request->data,request->size,&committed,stage);
+		saved=errno;close(dir);errno=saved;
+	}
+	if(committed)*stage=1;
+	return r;
+}
+
+static int portal_credential_save_common(
+	const portal_user_credential*credential,portal_credential_save*request,
+	bool*committed
+){
+	int r;
+	uint32_t stage=0;
+	if(committed)*committed=false;
+	r=portal_credential_run_stage(credential,portal_credential_save_action,
+		request,&stage,false);
+	if(committed&&(stage&1U))*committed=true;
+	return r;
+}
+
+int portal_credential_save_path(const portal_user_credential*credential,
+	const char*path,const void*data,size_t size,bool*committed){
+	portal_credential_save request={
+		.path=path,.data=data,.size=size,
+	};
+	return portal_credential_save_common(credential,&request,committed);
+}
+
+int portal_credential_save_at(const portal_user_credential*credential,
+	int dirfd,const char*name,const void*data,size_t size,bool*committed){
+	portal_credential_save request={
+		.by_dirfd=true,.dirfd=dirfd,.name=name,.data=data,.size=size,
+	};
+	return portal_credential_save_common(credential,&request,committed);
 }

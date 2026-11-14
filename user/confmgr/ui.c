@@ -22,7 +22,7 @@ typedef enum confmgr_dialog_kind{
 	CONFMGR_DIALOG_EDIT,
 	CONFMGR_DIALOG_ADD,
 	CONFMGR_DIALOG_DELETE,
-	CONFMGR_DIALOG_EXPORT,
+	CONFMGR_DIALOG_SAVE,
 	CONFMGR_DIALOG_IMPORT,
 }confmgr_dialog_kind;
 
@@ -38,13 +38,15 @@ typedef struct confmgr_ui_state{
 	lv_obj_t*dialog_type;
 	lv_timer_t*poll_timer;
 	gui_file_chooser_call*chooser;
-	int load_fd;
+	int chooser_fd;
+	int chooser_dirfd;
 	char selected[CONF_PATH_MAX];
 	char socket_path[UNIX_PATH_MAX];
 	char status[192];
 	char dialog_path[CONF_PATH_MAX];
 	char dialog_parent[CONF_PATH_MAX];
 	char file_path[GUI_FILE_CHOOSER_PATH_MAX];
+	char chooser_name[CONFMGR_FILE_NAME_MAX];
 	confmgr_kind dialog_value_kind;
 	confmgr_dialog_kind dialog_kind;
 	int bus;
@@ -148,24 +150,28 @@ static void test_state(void){
 static void render_async(void*opaque);
 static void poll_bus(lv_timer_t*timer);
 static void changed(int bus,int sub,const ipcbus_message*message,void*userdata);
-static void export_open(void);
+static void save_open(void);
 static void import_open(void);
 static void file_open(bool load);
 static void add_open(void);
 static void delete_open(void);
 static void menu_open(void);
 static void load_chooser_done(void*opaque,int error,const gui_file_chooser_result*result);
+static void save_chooser_done(void*opaque,int error,const gui_file_chooser_result*result);
 
-static void load_chooser_cancel(void){
+static void chooser_cancel(void){
 	gui_file_chooser_call*call=confmgr.chooser;
 	if(!call)return;
 	confmgr.chooser=NULL;
 	(void)gui_file_chooser_cancel(call);
 }
 
-static void load_file_close(void){
-	if(confmgr.load_fd>=0)close(confmgr.load_fd);
-	confmgr.load_fd=-1;
+static void file_close(void){
+	if(confmgr.chooser_fd>=0)close(confmgr.chooser_fd);
+	confmgr.chooser_fd=-1;
+	if(confmgr.chooser_dirfd>=0)close(confmgr.chooser_dirfd);
+	confmgr.chooser_dirfd=-1;
+	confmgr.chooser_name[0]=0;
 	confmgr.file_path[0]=0;
 }
 
@@ -233,8 +239,8 @@ static void focus_changed(lv_event_t*event){
 }
 
 static void dialog_close(void){
-	load_chooser_cancel();
-	load_file_close();
+	chooser_cancel();
+	file_close();
 	if(!confmgr.dialog)return;
 	aux_m3_dialog_close(confmgr.dialog);
 	confmgr.dialog=NULL;
@@ -719,10 +725,10 @@ static void menu_import_clicked(lv_event_t*event){
 	import_open();
 }
 
-static void menu_export_clicked(lv_event_t*event){
+static void menu_save_clicked(lv_event_t*event){
 	(void)event;
 	dialog_close();
-	export_open();
+	save_open();
 }
 
 static void menu_delete_clicked(lv_event_t*event){
@@ -763,8 +769,8 @@ static void load_chooser_done(void*opaque,int error,const gui_file_chooser_resul
 	if(asprintf(&help,_("Load configuration from '%s'?"),path)<0){
 		error=errno?:ENOMEM;close(fd);dialog_help_error(_("Choose file failed"),error);return;
 	}
-	load_file_close();
-	confmgr.load_fd=fd;
+	file_close();
+	confmgr.chooser_fd=fd;
 	copy_text(confmgr.file_path,sizeof(confmgr.file_path),path);
 	lv_textarea_set_text(confmgr.dialog_value,path);
 	dialog_help_text(help);
@@ -788,6 +794,121 @@ static void load_browse_clicked(lv_event_t*event){
 	else test_notify("load chooser opened");
 }
 
+static void save_chooser_done(void*opaque,int error,const gui_file_chooser_result*result){
+	char*help;
+	const char*path;
+	int dirfd;
+	(void)opaque;
+	confmgr.chooser=NULL;
+	if(error==ECANCELED)return;
+	if(error){dialog_help_error(_("Choose file failed"),error);return;}
+	if(!result||result->count!=1||!(path=result->files[0].path)[0]){
+		dialog_help_error(_("Choose file failed"),EPROTO);return;
+	}
+	dirfd=result->files[0].dirfd;
+	if(!confmgr_file_path_valid(path)||dirfd<0||!result->files[0].name[0]){
+		error=errno?:EPROTO;
+		if(dirfd>=0)close(dirfd);
+		dialog_help_error(_("Choose file failed"),error);return;
+	}
+	if(asprintf(&help,_("Save configuration to '%s'?"),path)<0){
+		error=errno?:ENOMEM;close(dirfd);dialog_help_error(_("Choose file failed"),error);return;
+	}
+	file_close();
+	confmgr.chooser_dirfd=dirfd;
+	copy_text(confmgr.chooser_name,sizeof(confmgr.chooser_name),result->files[0].name);
+	copy_text(confmgr.file_path,sizeof(confmgr.file_path),path);
+	lv_textarea_set_text(confmgr.dialog_value,path);
+	dialog_help_text(help);
+	free(help);
+	test_notify_path("save file selected",path);
+	test_render();
+}
+
+static void save_browse_clicked(lv_event_t*event){
+	static const char*const filters[]={"*.json","*"};
+	struct gui_file_chooser_options options={
+		.mode=GUI_FILE_CHOOSER_SAVE,.title=_("Save configuration"),
+		.current_folder="/run",.current_name="config.json",.multiple=false,
+		.filters=filters,.filter_count=2,
+	};
+	(void)event;
+	if(confmgr.chooser)return;
+	if(connect_bus()<0){dialog_help_error(_("Choose file failed"),errno);return;}
+	confmgr.chooser=gui_file_chooser_request(confmgr.bus,&options,save_chooser_done,NULL);
+	if(!confmgr.chooser)dialog_help_error(_("Choose file failed"),errno);
+	else test_notify("save chooser opened");
+}
+
+static void save_commit(lv_event_t*event){
+	const char*file=lv_textarea_get_text(confmgr.dialog_value);
+	const char*target=confmgr.dialog_name?lv_textarea_get_text(confmgr.dialog_name):NULL;
+	int result=0,error=0;
+	(void)event;
+	if(!target||!target[0]||!file[0])error=EINVAL;
+	else if(!confmgr_file_path_valid(file))error=errno?:EACCES;
+	else if(connect_bus()<0)error=errno?:EIO;
+	else if(confmgr.chooser_dirfd>=0&&!strcmp(file,confmgr.file_path))
+		result=confmgr_model_save_at(&confmgr.model,confmgr.bus,target,
+			confmgr.chooser_dirfd,confmgr.chooser_name);
+	else result=confmgr_model_save_file(&confmgr.model,confmgr.bus,target,file);
+	if(!error&&result<0)error=errno?:EIO;
+	if(error==ENOTRECOVERABLE){
+		test_notify_path("file save durability unconfirmed",file);
+		file_close();
+		dialog_help_text(_("Configuration written, but persistence could not be confirmed"));
+		test_notify_error("file save durability unconfirmed",error);
+		return;
+	}
+	if(error){
+		file_close();
+		dialog_help_error(_("Save file failed"),error);
+		return;
+	}
+	test_notify_path("file save saved",file);
+	file_close();
+	dialog_close();
+	set_status(_("Configuration saved"),0);
+	schedule_render();
+}
+
+static void save_open(void){
+	char target[CONF_PATH_MAX];
+	confmgr_node*node=NULL;
+	file_close();
+	if(confmgr.selected[0])node=confmgr_model_node(&confmgr.model,confmgr.selected);
+	copy_text(target,sizeof(target),node?node->path:"/");
+	dialog_close();
+	confmgr.dialog_kind=CONFMGR_DIALOG_SAVE;
+	confmgr.dialog=aux_m3_dialog(NULL,_("Save configuration file"),NULL);
+	lv_obj_t*content=dialog_content();
+	confmgr.dialog_help=aux_m3_text(content,AUX_M3_TEXT_BODY_SMALL,
+		_("Export a configuration node to a JSON file."));
+	aux_m3_text_set_variant(confmgr.dialog_help);
+	lv_obj_t*field=aux_m3_text_field(content,_("Destination"),"/");
+	confmgr.dialog_name=aux_m3_text_field_input(field);
+	lv_textarea_set_text(confmgr.dialog_name,target);
+	lv_obj_add_event_cb(confmgr.dialog_name,focus_changed,LV_EVENT_FOCUSED,NULL);
+	lv_obj_add_event_cb(confmgr.dialog_name,focus_changed,LV_EVENT_DEFOCUSED,NULL);
+	lv_obj_t*button=aux_m3_dialog_action(confmgr.dialog,_("Choose file"));
+	lv_obj_add_event_cb(button,save_browse_clicked,LV_EVENT_CLICKED,NULL);
+	lv_obj_t*note=aux_m3_text(content,AUX_M3_TEXT_BODY_SMALL,
+		_("Secrets are never exported."));
+	aux_m3_text_set_variant(note);
+	field=aux_m3_text_field(content,_("File path"),NULL);
+	confmgr.dialog_value=aux_m3_text_field_input(field);
+	lv_obj_add_event_cb(confmgr.dialog_value,focus_changed,LV_EVENT_FOCUSED,NULL);
+	lv_obj_add_event_cb(confmgr.dialog_value,focus_changed,LV_EVENT_DEFOCUSED,NULL);
+	lv_group_focus_obj(confmgr.dialog_name);
+	button=aux_m3_dialog_action(confmgr.dialog,_("Cancel"));
+	lv_obj_add_event_cb(button,dialog_close_clicked,LV_EVENT_CLICKED,NULL);
+	button=aux_m3_dialog_action(confmgr.dialog,_("Save"));
+	lv_obj_add_event_cb(button,save_commit,LV_EVENT_CLICKED,NULL);
+	sync_ime();
+	test_notify_path("dialog save",target);
+	test_render();
+}
+
 static void file_commit(lv_event_t*event){
 	const char*path=lv_textarea_get_text(confmgr.dialog_value);
 	const char*target=confmgr.dialog_name?lv_textarea_get_text(confmgr.dialog_name):NULL;
@@ -797,8 +918,8 @@ static void file_commit(lv_event_t*event){
 	if(!path[0])error=EINVAL;
 	else if(!confmgr_file_path_valid(path))error=errno?:EACCES;
 	else if(connect_bus()<0)error=errno?:EIO;
-	else if(load&&confmgr.load_fd>=0&&!strcmp(path,confmgr.file_path))
-		result=confmgr_model_load_file(&confmgr.model,confmgr.bus,confmgr.load_fd,target);
+	else if(load&&confmgr.chooser_fd>=0&&!strcmp(path,confmgr.file_path))
+		result=confmgr_model_load_file(&confmgr.model,confmgr.bus,confmgr.chooser_fd,target);
 	else if(load){
 		int fd=gui_file_chooser_open_path(confmgr.bus,path),saved;
 		if(fd<0)result=-1;
@@ -810,12 +931,12 @@ static void file_commit(lv_event_t*event){
 	else result=conf_save(confmgr.bus,CONF_NAMESPACE_SYSTEM,path,NULL);
 	if(!error&&result<0)error=errno?:EIO;
 	if(error){
-		load_file_close();
+		file_close();
 		dialog_help_error(load?_("Load file failed"):_("Flush failed"),error);
 		return;
 	}
 	test_notify_path(load?"file load saved":"file flush saved",path);
-	load_file_close();
+	file_close();
 	dialog_close();
 	confmgr.selected[0]=0;
 	confmgr.dirty=false;
@@ -830,7 +951,7 @@ static void file_commit(lv_event_t*event){
 static void file_open(bool load){
 	char target[CONF_PATH_MAX];
 	confmgr_node*node=NULL;
-	load_file_close();
+	file_close();
 	if(load&&confmgr.selected[0])node=confmgr_model_node(&confmgr.model,confmgr.selected);
 	if(!node||node->kind==CONFMGR_DIRECTORY)copy_text(target,sizeof(target),node?node->path:"/");
 	else if(confmgr_parent_path(target,sizeof(target),node->path)<0)copy_text(target,sizeof(target),"/");
@@ -891,34 +1012,10 @@ static void menu_open(void){
 	menu_item(list,LV_SYMBOL_UPLOAD,_("Load file"),menu_load_clicked);
 	menu_item(list,LV_SYMBOL_SAVE,_("Flush"),menu_flush_clicked);
 	menu_item(list,LV_SYMBOL_DOWNLOAD,_("Import"),menu_import_clicked);
-	menu_item(list,LV_SYMBOL_COPY,_("Export"),menu_export_clicked);
+	menu_item(list,LV_SYMBOL_SAVE,_("Save file"),menu_save_clicked);
 	menu_item(list,LV_SYMBOL_TRASH,_("Delete key"),menu_delete_clicked);
 	menu_item(list,LV_SYMBOL_CLOSE,_("Close"),dialog_close_clicked);
 	test_notify("dialog menu");
-	test_render();
-}
-
-static void export_open(void){
-	char*text=NULL;
-	if(connect_bus()<0||confmgr_model_export(&confmgr.model,confmgr.bus,"/","json",&text)<0){
-		set_status(_("Export failed"),errno?:EIO);schedule_render();return;
-	}
-	dialog_close();
-	confmgr.dialog_kind=CONFMGR_DIALOG_EXPORT;
-	confmgr.dialog=aux_m3_dialog(NULL,_("Export configuration"),NULL);
-	lv_obj_t*content=dialog_content();
-	confmgr.dialog_help=aux_m3_text(content,AUX_M3_TEXT_BODY_SMALL,_("Secrets are never exported."));
-	aux_m3_text_set_variant(confmgr.dialog_help);
-	lv_obj_t*value=lv_textarea_create(content);
-	lv_obj_set_width(value,LV_PCT(100));
-	lv_obj_set_height(value,aux_m3_dp(260));
-	lv_textarea_set_one_line(value,false);
-	lv_textarea_set_text(value,text);
-	lv_obj_remove_flag(value,LV_OBJ_FLAG_CLICKABLE);
-	free(text);
-	lv_obj_t*button=aux_m3_dialog_action(confmgr.dialog,_("Close"));
-	lv_obj_add_event_cb(button,dialog_close_clicked,LV_EVENT_CLICKED,NULL);
-	test_notify("dialog export");
 	test_render();
 }
 
@@ -1012,7 +1109,7 @@ int confmgr_event(const struct window_event*event,void*opaque){
 	case WINDOW_EVENT_KEYBOARD_KEY:
 		if(event->input.input_type!=EV_KEY||event->input.input_value!=1||!confmgr.focused)break;
 		if(event->input.input_code==KEY_ESC){
-			if(confmgr.chooser)load_chooser_cancel();
+			if(confmgr.chooser)chooser_cancel();
 			else if(confmgr.dialog)dialog_close();
 			else if(confmgr.search&&lv_textarea_get_text(confmgr.search)[0]){
 				lv_textarea_set_text(confmgr.search,"");
@@ -1047,7 +1144,8 @@ int confmgr_ui_init(unsigned output){
 	confmgr.window_id=WINDOW_UAPI_ID_AUTO;
 	confmgr.output=output;
 	confmgr.bus=-1;
-	confmgr.load_fd=-1;
+	confmgr.chooser_fd=-1;
+	confmgr.chooser_dirfd=-1;
 	confmgr_model_init(&confmgr.model);
 	if(gui_wm_client_path(output,confmgr.socket_path,sizeof(confmgr.socket_path))<0)return -1;
 	if(connect_bus()==0&&confmgr_model_load(&confmgr.model,confmgr.bus)<0)
@@ -1056,8 +1154,8 @@ int confmgr_ui_init(unsigned output){
 }
 
 void confmgr_ui_destroy(void){
-	load_chooser_cancel();
-	load_file_close();
+	chooser_cancel();
+	file_close();
 	if(confmgr.ime_visible)(void)gui_wm_client_ime_hide(confmgr.socket_path);
 	confmgr.ime_visible=false;
 	if(confmgr.dialog)aux_m3_dialog_close(confmgr.dialog);

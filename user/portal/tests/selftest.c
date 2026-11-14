@@ -31,8 +31,9 @@ typedef struct answer{bool done,remember;int64_t choice;int error;}answer;
 typedef struct chooser_answer{
 	bool done;
 	unsigned calls;
-	int error,fd;
+	int error,fd,dirfd;
 	char path[GUI_FILE_CHOOSER_PATH_MAX];
+	char name[GUI_FILE_CHOOSER_NAME_MAX];
 }chooser_answer;
 static chooser_answer chooser_result;
 static char chooser_directory[GUI_FILE_CHOOSER_PATH_MAX];
@@ -134,6 +135,99 @@ static open_path_answer chooser_open_path_peer(int bus,const char*path,
 	return answer;
 }
 
+typedef struct save_answer{int result,error;}save_answer;
+
+static save_answer chooser_save_peer(int bus,const char*path,int dirfd,
+	const char*name,const char*text,bool drop,uid_t uid,gid_t gid,
+	bool fsync_fail){
+	save_answer answer={0};
+	struct pollfd ready;
+	int pipefd[2],status,client=-1,result;
+	pid_t child;
+	if(pipe(pipefd)<0){answer.error=errno;return answer;}
+	portal_credential_save_test_fsync_dir(fsync_fail);
+	if((child=fork())<0){
+		answer.error=errno;close(pipefd[0]);close(pipefd[1]);return answer;
+	}
+	if(!child){
+		close(pipefd[0]);
+		if(drop&&(setgroups(0,NULL)<0||setgid(gid)<0||setuid(uid)<0)){
+			answer.error=errno;
+			(void)write(pipefd[1],&answer,sizeof(answer));_exit(1);
+		}
+		if((client=ipcbus_create())<0){
+			answer.error=errno;
+			(void)write(pipefd[1],&answer,sizeof(answer));_exit(2);
+		}
+		ipcbus_set_timeout(client,TEST_WAIT_MS);
+		result=path?gui_file_chooser_save_path(client,path,text,strlen(text)):
+			gui_file_chooser_save_at(client,dirfd,name,text,strlen(text));
+		answer.result=result;
+		answer.error=result<0?errno:0;
+		ipcbus_destroy(client);
+		(void)write(pipefd[1],&answer,sizeof(answer));
+		_exit(0);
+	}
+	close(pipefd[1]);
+	ready=(struct pollfd){.fd=pipefd[0],.events=POLLIN};
+	test_wait_while(!ready.revents){
+		pump(bus);
+		if(poll(&ready,1,0)<0)break;
+	}
+	if(poll(&ready,1,0)<0)ready.revents=0;
+	if(ready.revents&&read(pipefd[0],&answer,sizeof(answer))!=(ssize_t)sizeof(answer))
+		answer.error=EPROTO;
+	close(pipefd[0]);
+	while(waitpid(child,&status,0)<0&&errno==EINTR);
+	portal_credential_save_test_fsync_dir(false);
+	return answer;
+}
+
+static void chooser_save_restricted(int bus){
+	static char directory[GUI_FILE_CHOOSER_PATH_MAX];
+	static char path[GUI_FILE_CHOOSER_PATH_MAX];
+	static char contents[16]={0};
+	uid_t uid=0;
+	gid_t gid=0;
+	int dirfd,fd;
+	save_answer answer;
+	check(portal_test_account(&uid,&gid),"resolve a non-root save test account");
+	if(snprintf(directory,sizeof(directory),"/tmp/portal-save-%d",getpid())<0||
+		mkdir(directory,0555)<0){check(false,"create the save permission directory");return;}
+	snprintf(path,sizeof(path),"%s/value.json",directory);
+	answer=chooser_save_peer(bus,path,-1,NULL,"new",true,uid,gid,false);
+	check(answer.result<0&&answer.error==EACCES,
+		"typed save uses the caller credential for directory writes");
+	check(access(path,F_OK)<0&&errno==ENOENT,
+		"a denied typed save creates no destination");
+	dirfd=open(directory,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+	check(dirfd>=0,"open the save permission directory");
+	if(dirfd>=0){
+		answer=chooser_save_peer(bus,NULL,dirfd,"value.json","new",
+			true,uid,gid,false);
+		check(answer.result<0&&answer.error==EACCES,
+			"directory-fd save uses the caller credential for file creation");
+		close(dirfd);
+	}
+	check(chmod(directory,0755)==0,"make the save test directory writable");
+	answer=chooser_save_peer(bus,path,-1,NULL,"first",false,0,0,false);
+	check(answer.result==0&&answer.error==0,"portal save writes a permitted file");
+	fd=open(path,O_RDONLY|O_CLOEXEC);
+	check(fd>=0&&read(fd,contents,sizeof(contents)-1U)==5&&
+		!memcmp(contents,"first",5),"portal save writes the requested data");
+	if(fd>=0)close(fd);
+	answer=chooser_save_peer(bus,path,-1,NULL,"second",false,0,0,true);
+	check(answer.result<0&&answer.error==ENOTRECOVERABLE,
+		"directory fsync failure reports an unconfirmed commit");
+	memset(contents,0,sizeof(contents));
+	fd=open(path,O_RDONLY|O_CLOEXEC);
+	check(fd>=0&&read(fd,contents,sizeof(contents)-1U)==6&&
+		!memcmp(contents,"second",6),
+		"a directory fsync failure leaves the committed data visible");
+	if(fd>=0)close(fd);
+	unlink(path);rmdir(directory);
+}
+
 static void chooser_open_path(int bus){
 	static char path[GUI_FILE_CHOOSER_PATH_MAX];
 	static char link[GUI_FILE_CHOOSER_PATH_MAX];
@@ -173,10 +267,12 @@ static void chooser_open_path(int bus){
 
 static void chooser_done(void*opaque,int error,const gui_file_chooser_result*result){
 	chooser_answer*a=opaque;
-	a->done=true,a->calls++,a->error=error,a->fd=-1;
+	a->done=true,a->calls++,a->error=error,a->fd=-1,a->dirfd=-1;a->name[0]=0;
 	if(error||!result||!result->count)return;
 	strlcpy(a->path,result->files[0].path,sizeof(a->path));
+	strlcpy(a->name,result->files[0].name,sizeof(a->name));
 	a->fd=result->files[0].fd;
+	a->dirfd=result->files[0].dirfd;
 }
 
 static void chooser_run(
@@ -191,6 +287,7 @@ static void chooser_run(
 	gui_file_chooser_call*call;
 	memset(&chooser_result,0,sizeof(chooser_result));
 	chooser_result.fd=-1;
+	chooser_result.dirfd=-1;
 	call=gui_file_chooser_request(bus,&options,chooser_done,&chooser_result);
 	check(call,"queue a file chooser request");
 	for(unsigned i=0;i<20&&!service.window;i++)pump(bus);
@@ -202,14 +299,26 @@ static void chooser_run(
 		WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
 	for(unsigned i=0;i<8&&!chooser_result.done;i++)pump(bus);
 	check(chooser_result.done&&chooser_result.calls==1&&!chooser_result.error&&
-		chooser_result.fd>=0&&
-		!strcmp(chooser_result.path,expected),"chooser returns the requested path and descriptor");
-	if(chooser_result.fd>=0){
+		!strcmp(chooser_result.path,expected),"chooser returns the requested path");
+	if(mode==GUI_FILE_CHOOSER_SAVE){
+		const char*base=strrchr(expected,'/');
+		check(chooser_result.fd<0&&chooser_result.dirfd>=0&&
+			!strcmp(chooser_result.name,base?base+1:expected),
+			"save chooser returns the destination directory and name");
+		if(chooser_result.dirfd>=0){
+			struct stat status;
+			check(fstat(chooser_result.dirfd,&status)==0&&S_ISDIR(status.st_mode),
+				"save chooser descriptor is the destination directory");
+			close(chooser_result.dirfd);
+			chooser_result.dirfd=-1;
+		}
+	}else if(chooser_result.fd>=0){
 		struct stat status;
 		check(fstat(chooser_result.fd,&status)==0&&
 			(directory?S_ISDIR(status.st_mode):S_ISREG(status.st_mode)),
 			"chooser descriptor has the selected file type");
 		close(chooser_result.fd);
+		chooser_result.fd=-1;
 	}
 	if(service.count)portal_finish(&service,0,0,false,"selftest");
 	pump(bus);
@@ -286,6 +395,7 @@ static void chooser_symlink_swap(int bus){
 		read(chooser_result.fd,data,4)==4&&!memcmp(data,"safe",4),
 		"result opens from the browsed directory descriptor after a symlink swap");
 	if(chooser_result.fd>=0)close(chooser_result.fd);
+	if(chooser_result.dirfd>=0)close(chooser_result.dirfd);
 	if(service.count)portal_finish(&service,0,0,false,"selftest");
 	pump(bus);
 	unlink(race);unlink(saved_file);unlink(secret);
@@ -301,13 +411,14 @@ static void chooser_overwrite(int bus){
 	const struct window_accessibility_node*button;
 	struct stat status;
 	char data[16]={0};
-	int fd,before=chooser_fd_count();
+	int fd,oldfd,before=chooser_fd_count();
 	gui_file_chooser_call*call;
 	snprintf(path,sizeof(path),"%s/overwrite.txt",chooser_directory);
 	fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,0600);
 	check(fd>=0&&write(fd,"original",8)==8,"create the overwrite fixture");
 	if(fd>=0)close(fd);
-	memset(&chooser_result,0,sizeof(chooser_result));chooser_result.fd=-1;
+	memset(&chooser_result,0,sizeof(chooser_result));
+	chooser_result.fd=-1;chooser_result.dirfd=-1;
 	call=gui_file_chooser_request(bus,&options,chooser_done,&chooser_result);
 	for(unsigned i=0;i<20&&!service.window;i++)pump(bus);
 	check(call&&service.window,"queue an overwrite confirmation request");
@@ -318,6 +429,8 @@ static void chooser_overwrite(int bus){
 	for(unsigned i=0;i<40&&display.accessibility_sets==sets;i++){aux_lv_tick(20);pump(bus);}
 	check(service.count==1&&window_fake_accessibility_find(&display,"Replace",
 		WINDOW_ACCESSIBILITY_ROLE_BUTTON),"overwrite confirmation is a nested modal");
+	oldfd=open(path,O_RDONLY|O_CLOEXEC);
+	check(oldfd>=0,"keep the inode the user confirmed");
 	unlink(path);
 	fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,0600);
 	check(fd>=0&&write(fd,"replacement",11)==11,"replace the Save target while confirmation is open");
@@ -329,11 +442,14 @@ static void chooser_overwrite(int bus){
 	if(button)window_fake_accessibility_action(&display,button->id,
 		WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
 	for(unsigned i=0;i<12&&!chooser_result.done;i++){aux_lv_tick(20);pump(bus);}
-	check(chooser_result.done&&!chooser_result.error&&chooser_result.fd>=0&&
-		!strcmp(chooser_result.path,path)&&fstat(chooser_result.fd,&status)==0&&
-		!status.st_size,
-		"confirmed Save truncates the inode the user confirmed");
-	if(chooser_result.fd>=0)close(chooser_result.fd);
+	check(chooser_result.done&&!chooser_result.error&&chooser_result.fd<0&&
+		chooser_result.dirfd>=0&&!strcmp(chooser_result.path,path)&&
+		!strcmp(chooser_result.name,"overwrite.txt")&&
+		fstat(oldfd,&status)==0&&status.st_size==8,
+		"confirmed Save leaves the inode the user confirmed intact");
+	if(chooser_result.dirfd>=0)close(chooser_result.dirfd);
+	chooser_result.dirfd=-1;
+	if(oldfd>=0)close(oldfd);
 	fd=open(path,O_RDONLY);
 	check(fd>=0&&read(fd,data,11)==11&&!memcmp(data,"replacement",11),
 		"a replacement at the Save path is not truncated");
@@ -384,6 +500,47 @@ static void chooser_overwrite_escape(int bus){
 	check(chooser_result.calls==1,"overwrite cancellation completes the request once");
 	chooser_fd_check(before,"overwrite cancellation closes chooser descriptors once");
 	unlink(path);
+}
+
+static void chooser_save_symlink(int bus){
+	static char path[GUI_FILE_CHOOSER_PATH_MAX];
+	static char victim[GUI_FILE_CHOOSER_PATH_MAX];
+	struct gui_file_chooser_options options={
+		.mode=GUI_FILE_CHOOSER_SAVE,.title="Choose fixture",
+		.current_folder=chooser_directory,.current_name="save-link.txt",
+	};
+	const struct window_accessibility_node*button;
+	char data[8]={0};
+	int fd,before=chooser_fd_count();
+	gui_file_chooser_call*call;
+	snprintf(path,sizeof(path),"%s/save-link.txt",chooser_directory);
+	snprintf(victim,sizeof(victim),"%s/save-victim.txt",chooser_directory);
+	fd=open(victim,O_WRONLY|O_CREAT|O_TRUNC,0600);
+	check(fd>=0&&write(fd,"victim",6)==6,"create the save symlink victim");
+	if(fd>=0)close(fd);
+	unlink(path);
+	check(symlink(victim,path)==0,"create the save symlink fixture");
+	memset(&chooser_result,0,sizeof(chooser_result));
+	chooser_result.fd=-1;chooser_result.dirfd=-1;
+	call=gui_file_chooser_request(bus,&options,chooser_done,&chooser_result);
+	check(call!=NULL,"queue a save symlink chooser request");
+	for(unsigned i=0;i<20&&!service.window;i++)pump(bus);
+	button=window_fake_accessibility_find(&display,"Save",WINDOW_ACCESSIBILITY_ROLE_BUTTON);
+	if(button)window_fake_accessibility_action(&display,button->id,
+		WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
+	for(unsigned i=0;i<12&&!chooser_result.done;i++)pump(bus);
+	check(chooser_result.done&&chooser_result.error==ELOOP&&
+		chooser_result.fd<0&&chooser_result.dirfd<0,
+		"save chooser refuses a symlink target");
+	fd=open(victim,O_RDONLY|O_CLOEXEC);
+	check(fd>=0&&read(fd,data,6)==6&&!memcmp(data,"victim",6),
+		"a refused save symlink leaves its target untouched");
+	if(fd>=0)close(fd);
+	if(service.count)portal_finish(&service,0,0,false,"selftest");
+	pump(bus);
+	check(chooser_result.calls==1,"refused save symlink completes the request once");
+	chooser_fd_check(before,"refused save symlink closes chooser descriptors once");
+	unlink(path);unlink(victim);
 }
 
 static void chooser_confirm_cancel(int bus){
@@ -797,16 +954,19 @@ static void file_chooser(void){
 	pump(bus);
 	snprintf(save_path,sizeof(save_path),"%s/saved.txt",chooser_directory);
 	chooser_run(bus,GUI_FILE_CHOOSER_SAVE,"saved.txt","Save",save_path,false);
-	check(access(save_path,F_OK)==0,"save chooser creates the selected file");
+	check(access(save_path,F_OK)<0&&errno==ENOENT,
+		"save chooser defers creating the selected file");
 	chooser_run(bus,GUI_FILE_CHOOSER_FOLDER,NULL,"Select folder",chooser_directory,true);
 	snprintf(chooser_private_path,sizeof(chooser_private_path),"%s/private",chooser_directory);
 	check(mkdir(chooser_private_path,0700)==0,"create a caller-private directory");
 	chooser_open_path(bus);
+	chooser_save_restricted(bus);
 	fd=portal_credential_open(&denied_credential,chooser_private_path,O_RDONLY|O_DIRECTORY,0);
 	check(fd<0&&errno==EACCES,"chooser directory opens respect caller permissions");
 	if(fd>=0)close(fd);
 	chooser_symlink_swap(bus);
 	chooser_overwrite(bus);
+	chooser_save_symlink(bus);
 	chooser_overwrite_escape(bus);
 	chooser_confirm_cancel(bus);
 	chooser_confirm_race(bus);

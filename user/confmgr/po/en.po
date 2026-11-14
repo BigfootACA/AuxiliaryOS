@@ -168,6 +168,30 @@ msgstr "Export configuration"
 msgid "Secrets are never exported."
 msgstr "Secrets are never exported."
 
+msgid "Save file"
+msgstr "Save file"
+
+msgid "Save configuration"
+msgstr "Save configuration"
+
+msgid "Save configuration file"
+msgstr "Save configuration file"
+
+msgid "Export a configuration node to a JSON file."
+msgstr "Export a configuration node to a JSON file."
+
+msgid "Save configuration to '%s'?"
+msgstr "Save configuration to '%s'?"
+
+msgid "Save file failed"
+msgstr "Save file failed"
+
+msgid "Configuration saved"
+msgstr "Configuration saved"
+
+msgid "Configuration written, but persistence could not be confirmed"
+msgstr "Configuration written, but persistence could not be confirmed"
+
 msgid "Import failed"
 msgstr "Import failed"
 

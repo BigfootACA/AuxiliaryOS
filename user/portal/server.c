@@ -193,6 +193,75 @@ static int32_t open_path(int bus,ipcbus_call*call,const ipcbus_message*msg,void*
 	return r<0?-errno:0;
 }
 
+static int32_t save_reply(ipcbus_call*call,int error,bool committed,bool durable){
+	ipcbus_writer writer;
+	int saved;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"error");ipcbus_write_int(&writer,error);
+	ipcbus_write_key(&writer,"committed");ipcbus_write_bool(&writer,committed);
+	ipcbus_write_key(&writer,"durable");ipcbus_write_bool(&writer,durable);
+	ipcbus_write_map_end(&writer);
+	int result=writer.error?-1:ipcbus_reply_writer(call,0,&writer);
+	saved=writer.error?:errno;
+	ipcbus_writer_fini(&writer);
+	errno=saved;
+	return result<0?-errno:0;
+}
+
+static int32_t save_path(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
+	portal_user_credential*credential=NULL;
+	const char*path,*data;
+	size_t length,data_length;
+	bool committed=false;
+	int error,saved;
+	(void)bus;(void)opaque;
+	if(msg->flags&IPCBUS_MSGF_NOREPLY)return -EINVAL;
+	if(ipcbus_view_type(msg->value)!=IPCBUS_TYPE_MAP)return -EINVAL;
+	path=ipcbus_view_string(ipcbus_view_get(msg->value,"path"),&length);
+	if(!path||memchr(path,0,length)||!open_path_allowed(path,length))return -EACCES;
+	data=ipcbus_view_string(ipcbus_view_get(msg->value,"data"),&data_length);
+	if(!data||memchr(data,0,data_length)||data_length>GUI_FILE_CHOOSER_SAVE_MAX)
+		return -EFBIG;
+	if(!(credential=malloc(sizeof(*credential))))return -ENOMEM;
+	if(portal_credential_resolve(msg->uid,msg->gid,msg->tgid,credential)<0){
+		saved=errno;free(credential);return -saved;
+	}
+	if(portal_credential_save_path(credential,path,data,data_length,&committed)<0)
+		error=errno;
+	else error=0;
+	free(credential);
+	return save_reply(call,error,committed,!error);
+}
+
+static int32_t save_at(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
+	portal_user_credential*credential=NULL;
+	const char*name,*data;
+	size_t length,data_length;
+	bool committed=false;
+	int dirfd,error,saved;
+	(void)bus;(void)opaque;
+	if(msg->flags&IPCBUS_MSGF_NOREPLY)return -EINVAL;
+	if(ipcbus_view_type(msg->value)!=IPCBUS_TYPE_MAP)return -EINVAL;
+	dirfd=ipcbus_view_fd(ipcbus_view_get(msg->value,"dirfd"));
+	name=ipcbus_view_string(ipcbus_view_get(msg->value,"name"),&length);
+	if(dirfd<0||!name||!length||length>=GUI_FILE_CHOOSER_NAME_MAX||
+		memchr(name,0,length)||strchr(name,'/')||!strcmp(name,".")||
+		!strcmp(name,".."))return -EINVAL;
+	data=ipcbus_view_string(ipcbus_view_get(msg->value,"data"),&data_length);
+	if(!data||memchr(data,0,data_length)||data_length>GUI_FILE_CHOOSER_SAVE_MAX)
+		return -EFBIG;
+	if(!(credential=malloc(sizeof(*credential))))return -ENOMEM;
+	if(portal_credential_resolve(msg->uid,msg->gid,msg->tgid,credential)<0){
+		saved=errno;free(credential);return -saved;
+	}
+	if(portal_credential_save_at(credential,dirfd,name,data,data_length,&committed)<0)
+		error=errno;
+	else error=0;
+	free(credential);
+	return save_reply(call,error,committed,!error);
+}
+
 static void canceled(int bus,int handle,const ipcbus_message*msg,void*opaque){
 	portal*s=opaque;
 	(void)bus;(void)handle;
@@ -308,6 +377,8 @@ int portal_open(portal*s,const char*path){
 		(method=ipcbus_create_method_ex(s->bus,s->path,"FileChooser",IPCBUS_REG_CANCEL,file_chooser,s))<0||
 		ipcbus_method_on_cancel(method,canceled)<0||
 		ipcbus_create_method(s->bus,s->path,"OpenPath",open_path,s)<0||
+		ipcbus_create_method(s->bus,s->path,"SavePath",save_path,s)<0||
+		ipcbus_create_method(s->bus,s->path,"SaveAt",save_at,s)<0||
 		ipcbus_create_method(s->bus,s->path,"Cancel",cancel,s)<0||
 		ipcbus_create_method(s->bus,s->path,"List",list,s)<0)goto fail;
 	if(ipcbus_subscribe_prefix(s->bus,"/kernel/usb/adb",adb_event,s)<0||

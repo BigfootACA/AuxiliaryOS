@@ -168,6 +168,30 @@ msgstr "匯出設定"
 msgid "Secrets are never exported."
 msgstr "機密項目永不匯出。"
 
+msgid "Save file"
+msgstr "儲存檔案"
+
+msgid "Save configuration"
+msgstr "儲存設定"
+
+msgid "Save configuration file"
+msgstr "儲存設定檔"
+
+msgid "Export a configuration node to a JSON file."
+msgstr "將設定節點匯出為 JSON 檔案。"
+
+msgid "Save configuration to '%s'?"
+msgstr "將設定儲存到「%s」？"
+
+msgid "Save file failed"
+msgstr "儲存檔案失敗"
+
+msgid "Configuration saved"
+msgstr "設定已儲存"
+
+msgid "Configuration written, but persistence could not be confirmed"
+msgstr "設定已寫入，但無法確認已持久化。"
+
 msgid "Import failed"
 msgstr "匯入失敗"
 

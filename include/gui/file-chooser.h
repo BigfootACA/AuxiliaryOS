@@ -13,6 +13,7 @@
 #define GUI_FILE_CHOOSER_FILTERS_MAX 16U
 #define GUI_FILE_CHOOSER_FILTER_NAME_MAX 64U
 #define GUI_FILE_CHOOSER_NAME_MAX 256U
+#define GUI_FILE_CHOOSER_SAVE_MAX (1024U*1024U)
 
 typedef enum gui_file_chooser_mode{
 	GUI_FILE_CHOOSER_OPEN,
@@ -22,7 +23,10 @@ typedef enum gui_file_chooser_mode{
 
 typedef struct gui_file_chooser_file{
 	char path[GUI_FILE_CHOOSER_PATH_MAX];
+	/* Open and folder results own fd; save results own dirfd and name. */
 	int fd;
+	int dirfd;
+	char name[GUI_FILE_CHOOSER_NAME_MAX];
 }gui_file_chooser_file;
 
 typedef struct gui_file_chooser_result{
@@ -66,6 +70,10 @@ extern gui_file_chooser_call*gui_file_chooser_request(
 extern int gui_file_chooser_cancel(gui_file_chooser_call*call);
 /* Opens a regular file through portal with the caller's kernel-stamped ids. */
 extern int gui_file_chooser_open_path(int bus,const char*path);
+extern int gui_file_chooser_save_path(int bus,const char*path,const char*text,
+	size_t length);
+extern int gui_file_chooser_save_at(int bus,int dirfd,const char*name,
+	const char*text,size_t length);
 /* The callback owns each returned fd and must close it. */
 
 #endif
