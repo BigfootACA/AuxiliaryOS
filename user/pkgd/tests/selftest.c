@@ -190,6 +190,25 @@ static void rejects_manifest_errno(const char*message,const char*json,int expect
 	free(manifest);
 }
 
+static void rejects_manifest_context_errno(const char*message,const char*json,
+	const pkgd_manifest_context*context,int expected
+){
+	pkgd_manifest*manifest=calloc(1,sizeof(*manifest));int result;
+	errno=0;result=manifest?pkgd_manifest_parse_context(
+		manifest,json,strlen(json),context):-1;
+	check(result<0&&errno==expected,message);
+	free(manifest);
+}
+
+static int write_test_file(const char*path,const char*text){
+	size_t length=strlen(text);ssize_t written;int fd,saved;
+	if((fd=open(path,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0600))<0)return -1;
+	written=write(fd,text,length);
+	saved=errno;if(close(fd)<0&&written==(ssize_t)length){saved=errno;written=-1;}
+	if(written!=(ssize_t)length){errno=saved;return -1;}
+	return 0;
+}
+
 static int parse_window(pkgd_manifest*manifest,const char*window){
 	char json[2048];int length=snprintf(json,sizeof(json),
 		"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
@@ -203,6 +222,16 @@ static void rejects_window(const char*message,const char*window){
 	pkgd_manifest*manifest=calloc(1,sizeof(*manifest));
 	check(manifest&&parse_window(manifest,window)<0,message);
 	free(manifest);
+}
+
+static bool text_file_contains(const char*path,const char*text){
+	char buffer[4096];ssize_t length;bool found=false;
+	int fd=open(path,O_RDONLY|O_CLOEXEC);
+	if(fd<0)return false;
+	length=read(fd,buffer,sizeof(buffer)-1U);close(fd);
+	if(length<=0)return false;
+	buffer[length]=0;found=strstr(buffer,text)!=NULL;
+	return found;
 }
 
 static void manifest_tests(void){
@@ -243,6 +272,114 @@ static void manifest_tests(void){
 	rejects_window("the minimum window cannot exceed the preferred window",
 		"{\"minimumDp\":{\"width\":800,\"height\":240},"
 		"\"preferredDp\":{\"width\":720,\"height\":600},\"resizable\":true}");
+	rejects_manifest_errno("an undeclared permission fails installation",
+		"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
+		"\"desktopEntry\":\"/a.desktop\",\"permissions\":{\"uses\":"
+		"[\"aux.permission.missing\"],\"declares\":[],\"bus\":[]}}",ENOENT);
+	rejects_manifest_errno("a package cannot shadow a system permission",
+		"{\"schema\":1,\"id\":\"aux\",\"version\":{\"code\":1},"
+		"\"desktopEntry\":\"/a.desktop\",\"permissions\":{\"uses\":[],"
+		"\"declares\":[\"aux.permission.camera\"],\"bus\":[]}}",EEXIST);
+	rejects_manifest_errno("a declared permission must belong to the package",
+		"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
+		"\"desktopEntry\":\"/a.desktop\",\"permissions\":{\"uses\":[],"
+		"\"declares\":[\"other.permission.SYNC\"],\"bus\":[]}}",EINVAL);
+	check(manifest&&pkgd_manifest_parse(manifest,
+		"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
+		"\"desktopEntry\":\"/a.desktop\",\"permissions\":{\"uses\":"
+		"[\"hello-world.permission.SYNC\"],\"declares\":"
+		"[\"hello-world.permission.SYNC\"],\"bus\":[]}}",strlen(
+		"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
+		"\"desktopEntry\":\"/a.desktop\",\"permissions\":{\"uses\":"
+		"[\"hello-world.permission.SYNC\"],\"declares\":"
+		"[\"hello-world.permission.SYNC\"],\"bus\":[]}}"))==0&&
+		manifest->permission_use_count==1&&manifest->permission_declare_count==1,
+		"a package may use a permission it declares itself");
+	check(!text_file_contains(PKGD_PERMISSION_TABLE,"/kernel")&&
+		!text_file_contains(PKGD_PERMISSION_TABLE,"*"),
+		"the shipped permission table has no kernel or wildcard bindings");
+	rejects_manifest_errno("an ordinary package cannot use a system permission",
+		"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
+		"\"desktopEntry\":\"/a.desktop\",\"permissions\":{\"uses\":"
+		"[\"aux.permission.install\"],\"declares\":[],\"bus\":[]}}",EACCES);
+	rejects_manifest_errno("manifest buses cannot bind kernel names",
+		"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
+		"\"desktopEntry\":\"/a.desktop\",\"permissions\":{\"uses\":[],"
+		"\"declares\":[],\"bus\":[\"/kernel/camera/Preview:x\"]}}",EINVAL);
+	check(manifest&&pkgd_manifest_parse(manifest,
+		"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
+		"\"desktopEntry\":\"/a.desktop\",\"permissions\":{\"uses\":[],"
+		"\"declares\":[],\"bus\":[\"/system/camera/Preview:x\"]}}",strlen(
+		"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
+		"\"desktopEntry\":\"/a.desktop\",\"permissions\":{\"uses\":[],"
+		"\"declares\":[],\"bus\":[\"/system/camera/Preview:x\"]}}"))==0,
+		"manifest buses accept exact system bindings");
+	{
+		static const char table_path[]="/tmp/pkgd-permissions-test";
+		static const char privapp_path[]="/tmp/pkgd-privapp-permissions-test";
+		static const char signature_manifest[]=
+			"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
+			"\"desktopEntry\":\"/a.desktop\",\"permissions\":{\"uses\":"
+			"[\"hello-world.permission.SECURE\"],\"declares\":[],\"bus\":[]}}";
+		static const char system_manifest[]=
+			"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
+			"\"desktopEntry\":\"/a.desktop\",\"permissions\":{\"uses\":"
+			"[\"aux.permission.install\"],\"declares\":[],\"bus\":[]}}";
+		static const char camera_manifest[]=
+			"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
+			"\"desktopEntry\":\"/a.desktop\",\"permissions\":{\"uses\":"
+			"[\"aux.permission.camera\"],\"declares\":[],\"bus\":[]}}";
+		pkgd_manifest_context context={0};
+		context.permission_table=table_path;
+		context.signer="publisher";
+		check(write_test_file(table_path,
+			"hello-world.permission.SECURE signature signer=publisher\n")==0&&
+			pkgd_manifest_parse_context(manifest,signature_manifest,
+			strlen(signature_manifest),&context)==0,
+			"a matching signer receives a signature permission");
+		context.signer="other";
+		rejects_manifest_context_errno("a different signer cannot use a signature permission",
+			signature_manifest,&context,EACCES);
+		context.signer=NULL;
+		rejects_manifest_context_errno("an unsigned package cannot use a signature permission",
+			signature_manifest,&context,EACCES);
+		check(write_test_file(table_path,
+			"aux.permission.install system bus=/system/pkgd/Install:x\n")==0&&
+			write_test_file(privapp_path,"aux.permission.install hello-world\n")==0,
+			"write system permission fixtures");
+		context.privapp_permissions=privapp_path;
+		context.system_package=true;
+		check(pkgd_manifest_parse_context(manifest,system_manifest,
+			strlen(system_manifest),&context)==0,
+			"a whitelisted system package receives a system permission");
+		context.system_package=false;
+		rejects_manifest_context_errno("a non-system package cannot use a system permission",
+			system_manifest,&context,EACCES);
+		context.system_package=true;
+		check(write_test_file(privapp_path,"aux.permission.install other.package\n")==0,"write negative whitelist");
+		rejects_manifest_context_errno("a system permission outside the whitelist is rejected",
+			system_manifest,&context,EACCES);
+		check(write_test_file(table_path,
+			"aux.permission.camera dangerous bus=/kernel/camera/Preview:x\n")==0,
+			"write kernel table fixture");
+		rejects_manifest_context_errno("permission tables cannot bind kernel names",
+			camera_manifest,&context,EINVAL);
+		check(write_test_file(table_path,
+			"aux.permission.camera dangerous bus=/system/camera/*:x\n")==0,
+			"write wildcard table fixture");
+		rejects_manifest_context_errno("permission tables cannot bind wildcard names",
+			camera_manifest,&context,EINVAL);
+		check(write_test_file(table_path,
+			"aux.permission.camera dangerous gid=bad/gid\n")==0,
+			"write malformed gid fixture");
+		rejects_manifest_context_errno("permission tables reject malformed gid attributes",
+			camera_manifest,&context,EINVAL);
+		check(write_test_file(table_path,"aux.permission.camera dangerous gid=camera\n")==0&&
+			pkgd_manifest_parse_context(manifest,camera_manifest,
+			strlen(camera_manifest),&context)==0,
+			"permission tables accept gid attributes");
+		unlink(table_path);unlink(privapp_path);
+	}
 	{
 		static const char desktop[]=
 			"[Desktop Entry]\nType=Application\nName=Entry name\n"

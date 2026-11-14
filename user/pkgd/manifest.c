@@ -7,9 +7,12 @@
 #include<limits.h>
 #include<math.h>
 #include<stdint.h>
+#include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
 #include<sys/stat.h>
+
+static bool permission_bus_valid(const char*path);
 
 static bool utf8_valid(const char*text,size_t length){
 	for(size_t at=0;at<length;){
@@ -490,8 +493,178 @@ static int parse_permissions(pkgd_manifest*out,const cJSON*object){
 	for(size_t i=0;i<out->permission_declare_count;i++)
 		if(!pkgd_identifier_valid(out->permission_declares[i])){errno=EINVAL;return -1;}
 	for(size_t i=0;i<out->permission_bus_count;i++)
-		if(!pkgd_identifier_valid(out->permission_bus[i])){errno=EINVAL;return -1;}
+		if(!permission_bus_valid(out->permission_bus[i])){errno=EINVAL;return -1;}
 	return 0;
+}
+
+typedef struct pkgd_permission_entry{
+	char name[PKGD_PERMISSION_NAME_MAX];
+	char level[16];
+	char gid[PKGD_ACTIVITY_ID_MAX];
+	char bus[PKGD_PERMISSION_NAME_MAX];
+	char signer[65];
+}pkgd_permission_entry;
+
+static bool permission_level_valid(const char*level){
+	static const char*const levels[]={"normal","dangerous","signature","system"};
+	for(size_t i=0;i<ARRAY_SIZE(levels);i++)if(!strcmp(level,levels[i]))return true;
+	return false;
+}
+
+static bool permission_bus_valid(const char*path){
+	const char*colon,*slash;size_t length,path_length;
+	if(!path||!path[0]||strlen(path)>=PKGD_PERMISSION_NAME_MAX||path[0]!='/')return false;
+	if(!strncmp(path,"/kernel",7)&&(path[7]==0||path[7]=='/'))return false;
+	if(strstr(path,"..")||strstr(path,"//")||strpbrk(path,"*?[]\\ \t\r\n"))return false;
+	for(const unsigned char*p=(const void*)path;*p;p++)
+		if(*p<'!'||*p>126)return false;
+	colon=strrchr(path,':');
+	path_length=colon?(size_t)(colon-path):strlen(path);
+	if(colon){
+		if(strchr(path,':')!=colon||!colon[1])return false;
+		for(const char*access=colon+1;*access;access++)
+			if(*access!='r'&&*access!='w'&&*access!='x')return false;
+	}
+	if(path_length<3||path[path_length-1]=='/')return false;
+	length=path_length;slash=NULL;
+	for(size_t i=0;i<length;i++)if(path[i]=='/')slash=path+i;
+	return slash&&slash!=path&&slash+1<path+path_length;
+}
+
+static int permission_attributes(pkgd_permission_entry*entry,char*attributes){
+	char*save=NULL;
+	for(char*token=strtok_r(attributes," \t\r\n",&save);token;
+	    token=strtok_r(NULL," \t\r\n",&save)){
+		char*value=strchr(token,'=');
+		if(!value||value==token||!value[1]){errno=EINVAL;return -1;}
+		*value++=0;
+		if(!strcmp(token,"gid")){
+			if(entry->gid[0]||strlen(value)>=sizeof(entry->gid)||
+			   !pkgd_identifier_valid(value)){errno=EINVAL;return -1;}
+			strcpy(entry->gid,value);
+		}else if(!strcmp(token,"bus")){
+			if(entry->bus[0]||!permission_bus_valid(value)){errno=EINVAL;return -1;}
+			strcpy(entry->bus,value);
+		}else if(!strcmp(token,"signer")){
+			if(entry->signer[0]||strlen(value)>=sizeof(entry->signer)||
+			   !pkgd_identifier_valid(value)){errno=EINVAL;return -1;}
+			strcpy(entry->signer,value);
+		}else{errno=EINVAL;return -1;}
+	}
+	if(!strcmp(entry->level,"signature")?!entry->signer[0]:!!entry->signer[0]){
+		errno=EINVAL;return -1;
+	}
+	return 0;
+}
+
+static int permission_table_load(
+	const char*path,pkgd_permission_entry*entries,size_t*count
+){
+	FILE*file;char line[512],name[PKGD_PERMISSION_NAME_MAX],level[16];
+	size_t used=0;
+	if(!path||!entries||!count){errno=EINVAL;return -1;}
+	file=fopen(path,"r");
+	if(!file)return -1;
+	while(fgets(line,sizeof(line),file)){
+		size_t length=strlen(line);char*text=line,*save=NULL,*name_field,*level_field;
+		if(length==sizeof(line)-1U&&line[length-1]!='\n'){errno=EINVAL;goto fail;}
+		while(*text==' '||*text=='\t')text++;
+		if(!*text||*text=='\n'||*text=='\r'||*text=='#')continue;
+		name_field=strtok_r(text," \t\r\n",&save);
+		level_field=name_field?strtok_r(NULL," \t\r\n",&save):NULL;
+		if(used>=PKGD_PERMISSION_MAX||!name_field||!level_field||
+		   strlen(name_field)>=sizeof(name)||strlen(level_field)>=sizeof(level)||
+		   !pkgd_identifier_valid(name_field)||!permission_level_valid(level_field)){
+			errno=EINVAL;goto fail;
+		}
+		strcpy(name,name_field);strcpy(level,level_field);
+		memset(entries+used,0,sizeof(*entries));
+		strcpy(entries[used].name,name);strcpy(entries[used].level,level);
+		if(permission_attributes(entries+used,save?save:"")<0)goto fail;
+		for(size_t i=0;i<used;i++)
+			if(!strcmp(entries[i].name,name)){errno=EEXIST;goto fail;}
+		used++;
+	}
+	if(ferror(file)){errno=EIO;goto fail;}
+	fclose(file);*count=used;return 0;
+fail:
+	fclose(file);*count=0;return -1;
+}
+
+static const pkgd_permission_entry*permission_table_find(
+	const pkgd_permission_entry*entries,size_t count,const char*name
+){
+	for(size_t i=0;i<count;i++)if(!strcmp(entries[i].name,name))return entries+i;
+	return NULL;
+}
+
+static int privapp_permission_allowed(
+	const char*path,const char*permission,const char*package
+){
+	FILE*file;char line[512],allowed_permission[PKGD_PERMISSION_NAME_MAX];
+	char allowed_package[128];int result=0;
+	if(!path||!permission||!package){errno=EINVAL;return -1;}
+	file=fopen(path,"r");
+	if(!file)return -1;
+	while(fgets(line,sizeof(line),file)){
+		size_t length=strlen(line);char*text=line;
+		if(length==sizeof(line)-1U&&line[length-1]!='\n'){errno=EINVAL;result=-1;break;}
+		while(*text==' '||*text=='\t')text++;
+		if(!*text||*text=='\n'||*text=='\r'||*text=='#')continue;
+		if(sscanf(text,"%159s %127s",allowed_permission,allowed_package)!=2||
+		   !pkgd_identifier_valid(allowed_permission)||
+		   !pkgd_identifier_valid(allowed_package)){errno=EINVAL;result=-1;break;}
+		if(!strcmp(allowed_permission,permission)&&!strcmp(allowed_package,package)){
+			result=1;break;
+		}
+	}
+	if(result>=0&&ferror(file)){errno=EIO;result=-1;}
+	fclose(file);return result;
+}
+
+static int validate_permissions(const pkgd_manifest*out,const pkgd_manifest_context*context){
+	const char*table=context&&context->permission_table?
+		context->permission_table:PKGD_PERMISSION_TABLE;
+	const char*privapp=context&&context->privapp_permissions?
+		context->privapp_permissions:PKGD_PRIVAPP_PERMISSIONS;
+	const char*signer=context&&context->signer?context->signer:"";
+	pkgd_permission_entry*entries;
+	size_t count=0;int result=-1;
+	if(!out->permission_use_count&&!out->permission_declare_count)return 0;
+	if(!(entries=calloc(PKGD_PERMISSION_MAX,sizeof(*entries)))){errno=ENOMEM;return -1;}
+	if(permission_table_load(table,entries,&count)<0)goto done;
+	for(size_t i=0;i<out->permission_declare_count;i++){
+		if(!prefixed_id(out->permission_declares[i],out->id)){errno=EINVAL;goto done;}
+		if(permission_table_find(entries,count,out->permission_declares[i])){
+			errno=EEXIST;goto done;
+		}
+	}
+	for(size_t i=0;i<out->permission_use_count;i++){
+		const pkgd_permission_entry*entry=
+			permission_table_find(entries,count,out->permission_uses[i]);
+		if(!entry){
+			bool declared=false;
+			for(size_t j=0;j<out->permission_declare_count;j++)
+				if(!strcmp(out->permission_uses[i],
+				   out->permission_declares[j]))declared=true;
+			if(!declared){errno=ENOENT;goto done;}
+			continue;
+		}
+		if(!strcmp(entry->level,"signature")){
+			if(!signer[0]||strcmp(signer,entry->signer)){errno=EACCES;goto done;}
+		}else if(!strcmp(entry->level,"system")){
+			int allowed;
+			if(!context||!context->system_package){errno=EACCES;goto done;}
+			allowed=privapp_permission_allowed(privapp,entry->name,out->id);
+			if(allowed<0||!allowed){
+				if(!allowed)errno=EACCES;
+				goto done;
+			}
+		}
+	}
+	result=0;
+done:
+	free(entries);return result;
 }
 
 static int parse_service(pkgd_service_entry*service,const cJSON*object,const char*package){
@@ -633,7 +806,9 @@ const char*pkgd_manifest_title(const pkgd_manifest*manifest,const char*locale){
 		manifest->localized_label_count,locale);
 }
 
-int pkgd_manifest_parse(pkgd_manifest*out,const char*json,size_t length){
+int pkgd_manifest_parse_context(pkgd_manifest*out,const char*json,size_t length,
+	const pkgd_manifest_context*context
+){
 	static const char*const root_keys[]={"schema","id","version","minimumFramework",
 		"desktopEntry","label","icon","runtime","instances","shellPolicy","permissions",
 		"tzdata","activities","services","receivers"};
@@ -701,11 +876,15 @@ int pkgd_manifest_parse(pkgd_manifest*out,const char*json,size_t length){
 				if(!strcmp(out->receivers[i].name,out->receivers[out->receiver_count-1].name)){errno=EEXIST;goto fail;}
 		}
 	}
-	if(validate_shell_policy(out)<0||derive_config(out)<0||
+	if(validate_permissions(out,context)<0||validate_shell_policy(out)<0||derive_config(out)<0||
 	   pkgd_manifest_validate_paths(out)<0)goto fail;
 	cJSON_Delete(root);return 0;
 fail:
 	cJSON_Delete(root);memset(out,0,sizeof(*out));return -1;
+}
+
+int pkgd_manifest_parse(pkgd_manifest*out,const char*json,size_t length){
+	return pkgd_manifest_parse_context(out,json,length,NULL);
 }
 
 int pkgd_instance_policy_init(pkgd_instance_policy*policy,uint64_t memory_bytes,uint32_t revision){

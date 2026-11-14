@@ -15,6 +15,8 @@ initramfs-deps := $(initramfs-icons) \
 	$(wildcard $(TOPDIR)/data/httpd/api/*) \
 	$(wildcard $(TOPDIR)/data/httpd/www/*) \
 	$(wildcard $(TOPDIR)/data/mime/packages/*.xml) \
+	$(TOPDIR)/data/security/permissions \
+	$(TOPDIR)/data/security/privapp-permissions \
 	$(filter-out $(TOPDIR)/user/touch-test/% $(TOPDIR)/user/screen-test/% \
 		$(TOPDIR)/user/lvgl-benchmark/% $(TOPDIR)/user/xml-demo/%,\
 		$(wildcard $(TOPDIR)/user/*/*.desktop)) \
@@ -197,6 +199,7 @@ endif
 	@mkdir -p $(INITRAMFS_DIR)/usr/share/icons/auxiliaryos
 	@mkdir -p $(INITRAMFS_DIR)/usr/share/auxiliaryos/apps $(INITRAMFS_DIR)/usr/share/locale
 	@mkdir -p $(INITRAMFS_DIR)/usr/share/mime/packages
+	@mkdir -p $(INITRAMFS_DIR)/usr/share/auxiliaryos/security
 	@mkdir -p $(INITRAMFS_DIR)/usr/share/httpd/api $(INITRAMFS_DIR)/usr/share/httpd/www
 ifeq ($(TEST_PROVIDERS),1)
 	@mkdir -p $(INITRAMFS_DIR)/etc/esysmgr/units
@@ -216,6 +219,10 @@ else
 endif
 	@cp $(initramfs-icons) $(INITRAMFS_DIR)/usr/share/icons/auxiliaryos/
 	@cp $(wildcard $(TOPDIR)/data/mime/packages/*.xml) $(INITRAMFS_DIR)/usr/share/mime/packages/
+	@install -m 0444 $(TOPDIR)/data/security/permissions \
+		$(INITRAMFS_DIR)/usr/share/auxiliaryos/security/permissions
+	@install -m 0444 $(TOPDIR)/data/security/privapp-permissions \
+		$(INITRAMFS_DIR)/usr/share/auxiliaryos/security/privapp-permissions
 	@cp $(wildcard $(TOPDIR)/data/httpd/api/*) $(INITRAMFS_DIR)/usr/share/httpd/api/
 	@cp $(wildcard $(TOPDIR)/data/httpd/www/*) $(INITRAMFS_DIR)/usr/share/httpd/www/
 ifneq ($(tcc-target),)

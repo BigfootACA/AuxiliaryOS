@@ -95,6 +95,8 @@ extern int pkgd_test_tzdata_settle(int bus);
 #endif
 
 extern int pkgd_archive_validate(const void*data,size_t length,pkgd_manifest*manifest,char hash[65]);
+extern int pkgd_archive_validate_context(const void*data,size_t length,pkgd_manifest*manifest,
+	char hash[65],const pkgd_manifest_context*context);
 extern int pkgd_read_archive(const char*path,pkgd_manifest*manifest,char hash[65]);
 extern int pkgd_archive_extract(const void*data,size_t length,const char*entry,int directory);
 extern int pkgd_security_init(int bus);

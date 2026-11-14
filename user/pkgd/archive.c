@@ -178,7 +178,9 @@ static bool linked_entry(zip_t*archive,zip_uint64_t index){
 	return extra&&length>12;
 }
 
-int pkgd_archive_validate(const void*data,size_t length,pkgd_manifest*manifest,char hash[65]){
+int pkgd_archive_validate_context(const void*data,size_t length,pkgd_manifest*manifest,
+	char hash[65],const pkgd_manifest_context*context
+){
 	archive_entries entries={0};
 	zip_source_t*source=NULL;zip_t*archive=NULL;zip_error_t error;
 	char*manifest_data=NULL;size_t manifest_length=0;
@@ -214,9 +216,15 @@ int pkgd_archive_validate(const void*data,size_t length,pkgd_manifest*manifest,c
 	}
 	if(entry_find(&entries,"manifest.json",true)==0){
 		if(manifest_read(archive,"manifest.json",&manifest_data,&manifest_length)<0){errno=EINVAL;goto done;}
-		if(pkgd_manifest_parse(manifest,manifest_data,manifest_length)<0)goto done;
-		if(manifest->desktop_entry[0]&&(desktop_read(archive,manifest->desktop_entry,
-		   &manifest->desktop)<0||desktop_fallback(manifest)<0))goto done;
+<<<<<<< HEAD
+		if(pkgd_manifest_parse_context(manifest,manifest_data,manifest_length,context)<0)goto done;
+		if(!manifest->desktop_entry[0]||desktop_read(archive,manifest->desktop_entry,&manifest->desktop)<0||
+		   desktop_fallback(manifest)<0)goto done;
+=======
+		if(pkgd_manifest_parse_context(manifest,manifest_data,manifest_length,context)<0)goto done;
+		if(!manifest->desktop_entry[0]||desktop_read(archive,manifest->desktop_entry,&manifest->desktop)<0||
+		   desktop_fallback(manifest)<0)goto done;
+>>>>>>> 2189afd14 (pkgd: validate manifest permission uses)
 		for(size_t i=0;i<manifest->activity_count;i++)if(manifest->activities[i].desktop_entry[0]){
 			gui_desktop_entry entry={0};
 			if(desktop_read(archive,manifest->activities[i].desktop_entry,&entry)<0)goto done;
@@ -239,6 +247,10 @@ done:
 	if(source)zip_source_free(source);
 	zip_error_fini(&error);
 	return result;
+}
+
+int pkgd_archive_validate(const void*data,size_t length,pkgd_manifest*manifest,char hash[65]){
+	return pkgd_archive_validate_context(data,length,manifest,hash,NULL);
 }
 
 int pkgd_read_archive(const char*path,pkgd_manifest*manifest,char hash[65]){

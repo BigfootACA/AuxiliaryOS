@@ -15,6 +15,8 @@
 #define PKGD_RECEIVER_MAX 32
 #define PKGD_PERMISSION_MAX 64
 #define PKGD_PERMISSION_NAME_MAX 160
+#define PKGD_PERMISSION_TABLE "/usr/share/auxiliaryos/security/permissions"
+#define PKGD_PRIVAPP_PERMISSIONS "/usr/share/auxiliaryos/security/privapp-permissions"
 #define PKGD_PATH_MAX 256
 #define PKGD_PATH_DEPTH_MAX 8
 #define PKGD_ACTIVITY_ID_MAX 128
@@ -93,6 +95,14 @@ typedef struct pkgd_instance_policy{
 	pkgd_memory_class memory_class;
 }pkgd_instance_policy;
 
+typedef struct pkgd_manifest_context{
+	const char*signer;
+	const char*permission_table;
+	const char*privapp_permissions;
+	/* Only the immutable system-image installer may set this. */
+	bool system_package;
+}pkgd_manifest_context;
+
 typedef struct pkgd_manifest{
 	int version,code,minimum_framework;
 	char id[128],name[128],version_text[64],author[128];
@@ -126,6 +136,8 @@ typedef struct pkgd_manifest{
 extern bool pkgd_path_valid(const char*path);
 extern bool pkgd_identifier_valid(const char*text);
 extern int pkgd_manifest_parse(pkgd_manifest*out,const char*json,size_t length);
+extern int pkgd_manifest_parse_context(pkgd_manifest*out,const char*json,size_t length,
+	const pkgd_manifest_context*context);
 extern int pkgd_manifest_legacy_icon(pkgd_manifest*out,const char*xml,size_t length,const char*archive);
 extern int pkgd_manifest_validate_paths(const pkgd_manifest*manifest);
 extern const char*pkgd_config_type_name(pkgd_config_type type);

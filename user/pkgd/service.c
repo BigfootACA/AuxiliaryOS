@@ -538,6 +538,7 @@ static int record_from_json(const cJSON*object,pkgd_record*record){
 	int64_t code,owner_number=0,group_number=0,runtime;
 	const char*type;
 	int result=-1;
+	pkgd_manifest_context context={0};
 	if(!cJSON_IsObject(object)||!json_int(object,"code",1,INT32_MAX,&code)||
 	   copy_json_string(object,"id",record->manifest.id,sizeof(record->manifest.id),true)<0||
 	   copy_json_string(object,"name",record->manifest.name,sizeof(record->manifest.name),false)<0||
@@ -564,7 +565,9 @@ static int record_from_json(const cJSON*object,pkgd_record*record){
 	if(!cJSON_IsObject(canonical))return -1;
 	if(!(parsed=calloc(1,sizeof(*parsed))))return -1;
 	if(!(text=cJSON_PrintUnformatted(canonical)))goto done;
-	if(pkgd_manifest_parse(parsed,text,strlen(text))<0||strcmp(parsed->id,record->manifest.id)||
+	context.signer=record->signer;
+	if(pkgd_manifest_parse_context(parsed,text,strlen(text),&context)<0||
+	   strcmp(parsed->id,record->manifest.id)||
 	   parsed->code!=code||!root_valid(record->root)||!hash_valid(record->hash)||
 	   pkgd_manifest_validate_paths(parsed)<0)goto done;
 	type=json_string(object,"type");
@@ -1428,6 +1431,7 @@ static int install_fd(int bus,uid_t uid,gid_t gid,int fd,bool override){
 	char old_root[PKGD_ROOT_MAX]={0};
 	char*json=NULL;char*descriptor=NULL;
 	pkgd_transaction transaction={0};
+	pkgd_manifest_context context={0};
 	if(!pkgd_installer(bus,uid)){errno=EACCES;goto done;}
 	if(override&&uid){errno=EPERM;goto done;}
 	if(!record){errno=ENOMEM;goto done;}
@@ -1435,8 +1439,9 @@ static int install_fd(int bus,uid_t uid,gid_t gid,int fd,bool override){
 	if(snapshot_fd(fd,&data,&length)<0)goto done;
 	STAGE("authenticate");
 	if(pkgd_archive_authenticate(bus,data,length,record->signer)<0)goto done;
+	context.signer=record->signer;
 	STAGE("validate");
-	if(pkgd_archive_validate(data,length,&record->manifest,record->hash)<0)goto done;
+	if(pkgd_archive_validate_context(data,length,&record->manifest,record->hash,&context)<0)goto done;
 	record->owner=uid;record->group=gid;
 	STAGE("index-load");
 	if(index_load(&records,&count)<0)goto done;
