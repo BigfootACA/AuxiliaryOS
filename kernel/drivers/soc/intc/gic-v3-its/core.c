@@ -9,6 +9,7 @@
 
 #define TAG "gic-its"
 #include"gic-v3-its-internal.h"
+#include<kernel/time/timer.h>
 
 static spinlock lpi_alloc_lock=spinlock_initiator;
 static uint64_t lpi_used[(IRQ_COUNT-IRQ_LPI_BASE+63)/64];
@@ -66,11 +67,23 @@ int its_wait_ctlr(gic_its*its,unsigned mask,bool set){
 	return ETIMEDOUT;
 }
 
-static int its_wait_queue(gic_its*its,unsigned target){
-	for(unsigned timeout=0;timeout<1000000;timeout++){
+int its_wait_queue(gic_its*its,unsigned from,unsigned target){
+	from&=(GITS_CMDQ_SIZE-1)&~(sizeof(its_cmd)-1);
+	unsigned remaining=(target-from)&(GITS_CMDQ_SIZE-1);
+	uint64_t started=timer_read_milliseconds();
+	bool timed=timer_is_initialized();
+	unsigned polls=1000000;
+	for(;;){
 		unsigned read=(unsigned)mmio_read64((uint8_t*)its->base+GITS_CREADR);
-		if((read&(GITS_CMDQ_SIZE-1))==target)return 0;
-		mem_barrier();
+		unsigned progress;
+		read&=(GITS_CMDQ_SIZE-1)&~(sizeof(its_cmd)-1);
+		progress=(read-from)&(GITS_CMDQ_SIZE-1);
+		/* Another producer may already have advanced past our final command. */
+		if(progress>=remaining)return 0;
+		remaining-=progress;
+		from=read;
+		if(timed?timer_read_milliseconds()-started>=1000:!--polls)break;
+		cpu_relax();
 	}
 	return ETIMEDOUT;
 }
@@ -81,7 +94,8 @@ static int its_send(gic_its*its,const its_cmd*first,const its_cmd*second){
 	int r;
 	flags=spinlock_lock_irqsave(&its->lock);
 	start=its->cmd_write;
-	read=(unsigned)mmio_read64((uint8_t*)its->base+GITS_CREADR)&(GITS_CMDQ_SIZE-1);
+	read=(unsigned)mmio_read64((uint8_t*)its->base+GITS_CREADR)&
+		((GITS_CMDQ_SIZE-1)&~(sizeof(its_cmd)-1));
 	next=(start+needed*sizeof(its_cmd))&(GITS_CMDQ_SIZE-1);
 	if(next==read){
 		spinlock_unlock_irqrestore(&its->lock,flags);
@@ -102,7 +116,7 @@ static int its_send(gic_its*its,const its_cmd*first,const its_cmd*second){
 	its->cmd_write=next;
 	mmio_write64((uint8_t*)its->base+GITS_CWRITER,next);
 	spinlock_unlock_irqrestore(&its->lock,flags);
-	r=its_wait_queue(its,next);
+	r=its_wait_queue(its,read,next);
 	return r;
 }
 

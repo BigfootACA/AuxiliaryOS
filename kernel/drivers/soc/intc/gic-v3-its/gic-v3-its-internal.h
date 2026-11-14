@@ -141,6 +141,7 @@ typedef struct gic_its{
 }gic_its;
 
 extern int its_wait_ctlr(gic_its*its,unsigned mask,bool set);
+extern int its_wait_queue(gic_its*its,unsigned from,unsigned target);
 extern int its_map_collection(gic_its*its,unsigned index);
 extern uint64_t its_ack(irq_chip*chip);
 extern void its_eoi(irq_data*data,uint64_t token);

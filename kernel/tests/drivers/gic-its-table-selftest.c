@@ -35,6 +35,20 @@ static int its_table_selftest(void){
 	check(its_device_table_layout(33,8,SIZE_64KB,&size,&limit)==EINVAL);
 	check(its_device_table_layout(20,0,SIZE_64KB,&size,&limit)==EINVAL);
 	check(its_device_table_layout(20,8,12288,&size,&limit)==EINVAL);
+	{
+		uint64_t registers[(GITS_CREADR+sizeof(uint64_t))/sizeof(uint64_t)]={0};
+		its.base=registers;
+		mmio_write64((uint8_t*)its.base+GITS_CREADR,0x180);
+		check(!its_wait_queue(&its,0x100,0x140));
+		mmio_write64((uint8_t*)its.base+GITS_CREADR,0x40);
+		check(!its_wait_queue(&its,GITS_CMDQ_SIZE-0x40,0x20));
+		mmio_write64((uint8_t*)its.base+GITS_CREADR,0x140);
+		check(!its_wait_queue(&its,0x100,0x140));
+		mmio_write64((uint8_t*)its.base+GITS_CREADR,0x120);
+		check(its_wait_queue(&its,0x100,0x140)==ETIMEDOUT);
+		mmio_write64((uint8_t*)its.base+GITS_CREADR,0x121);
+		check(its_wait_queue(&its,0x101,0x140)==ETIMEDOUT);
+	}
 	log_info("GIC ITS table self-test: %u checks passed",checks);
 	#undef check
 	return 0;
