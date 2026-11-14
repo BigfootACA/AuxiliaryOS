@@ -42,5 +42,10 @@ static int collect_cpus(const acpi_description_context*context,acpi_description_
 	return count?0:ENODEV;
 }
 
-static const acpi_driver_description cpu_description={.source=ACPI_DESCRIPTION_PLATFORM,.collect=collect_cpus};
+static const acpi_driver_description cpu_description={
+	.source=ACPI_DESCRIPTION_PLATFORM,
+	.driver_id="cpu",
+	.collect=collect_cpus,
+	.order=0,
+};
 INITDATA(cpu_description,INITDATA_ACPI_DESCRIPTION,&cpu_description);

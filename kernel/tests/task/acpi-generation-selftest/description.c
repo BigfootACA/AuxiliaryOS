@@ -1,9 +1,26 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"test-private.h"
+#include"../../../firmware/acpi/description-private.h"
+
+static void provider_order_tests(void){
+	acpi_driver_description providers[4]={
+		{.source=ACPI_DESCRIPTION_PLATFORM,.driver_id="device-tree",.order=10},
+		{.source=ACPI_DESCRIPTION_PLATFORM,.driver_id="cpu",.order=0},
+		{.source=ACPI_DESCRIPTION_PLATFORM,.driver_id="alpha",.order=10},
+		{.source=ACPI_DESCRIPTION_PLATFORM,.driver_id="beta",.order=5},
+	};
+	acpi_description_sort_providers(providers,ARRAY_SIZE(providers));
+	acpi_generation_check(
+		!strcmp(providers[0].driver_id,"cpu")&&!strcmp(providers[1].driver_id,"beta")&&
+		!strcmp(providers[2].driver_id,"alpha")&&!strcmp(providers[3].driver_id,"device-tree"),
+		"collect the platform providers by their declared order, not by registration"
+	);
+}
 
 void acpi_description_tests(void){
 	const acpi_description_context context={.view=ACPI_RESOURCE_VIEW_PHYSICAL,.generation=1,.major=6,.minor=6};
+	provider_order_tests();
 	acpi_description_builder*builder=acpi_description_create(&context);
 	acpi_generation_check(builder!=NULL,"create an independent typed platform object repository");
 	if(!builder)return;

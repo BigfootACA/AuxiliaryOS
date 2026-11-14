@@ -27,4 +27,6 @@ struct acpi_description_builder{
 
 extern int acpi_description_check_object(const acpi_description_builder*builder,acpi_object_token token,const acpi_object_description*object);
 extern int acpi_description_check_links(const acpi_description_builder*builder);
+/* Orders the platform providers by their declared order. */
+extern void acpi_description_sort_providers(acpi_driver_description*providers,size_t count);
 #endif

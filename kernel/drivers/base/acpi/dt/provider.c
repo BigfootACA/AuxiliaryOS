@@ -178,5 +178,10 @@ static void provider_initialize(void){
 }
 KERNEL_CONSTRUCTOR(provider_initialize);
 
-static const acpi_driver_description provider_description={.source=ACPI_DESCRIPTION_PLATFORM,.collect=collect};
+static const acpi_driver_description provider_description={
+	.source=ACPI_DESCRIPTION_PLATFORM,
+	.driver_id="device-tree",
+	.collect=collect,
+	.order=10,
+};
 INITDATA(provider_description,INITDATA_ACPI_DESCRIPTION,&provider_description);

@@ -8,6 +8,7 @@
 #include<stdbool.h>
 
 struct device;
+struct acpi_object_description;
 struct acpi_dt_context;
 struct acpi_dt_console;
 struct acpi_dt_services;
@@ -218,6 +219,9 @@ typedef struct acpi_driver_description{
 	const char*driver_id;
 	const driver_acpi_ops*ops;
 	int(*collect)(const acpi_description_context*context,acpi_description_builder*builder);
+	/* Platform providers collect in ascending order, so the collected
+	 * objects do not depend on the registration order of the providers. */
+	int order;
 }acpi_driver_description;
 
 extern acpi_description_builder*acpi_description_create(const acpi_description_context*context);
