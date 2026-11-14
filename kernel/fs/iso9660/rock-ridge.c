@@ -124,7 +124,8 @@ static int scan(rr_parser*parser,const uint8_t*data,size_t size,unsigned depth){
 			case SUSP_CONTINUE:{
 				if(length<28)return EIO;
 				uint64_t block=optical_le32(entry+4),offset=optical_le32(entry+12),count=optical_le32(entry+20);
-				if(block>=parser->super->blocks||offset>=parser->super->block_size||!count||count>ISO_CONTINUATION_LIMIT)return EIO;
+				if(block>=parser->super->blocks||offset>parser->super->block_size-4U||!count||
+					count>ISO_CONTINUATION_LIMIT||count>parser->super->block_size-offset)return EIO;
 				uint64_t location=block*parser->super->block_size+offset;
 				for(unsigned i=0;i<depth;i++)if(parser->visited[i]==location)return ELOOP;
 				if(depth>=ISO_SUSP_DEPTH)return ELOOP;
@@ -176,7 +177,7 @@ static int scan(rr_parser*parser,const uint8_t*data,size_t size,unsigned depth){
 				break;
 			case RR_CHILD:
 				if(length<12)return EIO;
-				rock->child=optical_le32(entry+4);
+				rock->child=optical_le32(entry+4),rock->child_valid=true;
 				break;
 			case RR_RELOCATED:rock->relocated=true;break;
 			case RR_TIME:error=times(parser,entry,length);break;

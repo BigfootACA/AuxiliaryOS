@@ -8,6 +8,20 @@ int64_t iso_timestamp(const uint8_t*timestamp){
 	return optical_time(timestamp[0]+1900U,timestamp[1],timestamp[2],timestamp[3],timestamp[4],timestamp[5],zone*15);
 }
 
+static int iso_root_record(optical_super*super,const uint8_t*descriptor,uint64_t*offset){
+	const iso_record*root=(const iso_record*)(descriptor+ISO_VOLUME_ROOT);
+	if(root->length!=ISO_RECORD_MINIMUM||root->name_length!=1||root->name[0]||
+		root->unit||root->gap||!(root->flags&ISO_RECORD_DIRECTORY)||
+		(root->flags&ISO_RECORD_MULTI_EXTENT))return EIO;
+	uint64_t block=(uint64_t)optical_le32(root->extent)+root->attributes;
+	uint64_t size=optical_le32(root->size);
+	if(block>=super->blocks||size<ISO_RECORD_MINIMUM||
+		size>(super->blocks-block)*super->block_size)return EIO;
+	if(block>UINT64_MAX/super->block_size)return EIO;
+	*offset=block*super->block_size;
+	return 0;
+}
+
 static int iso_probe(optical_super*super){
 	uint8_t*descriptor=malloc(ISO_SECTOR_SIZE);
 	iso_volume*volume=zalloc(sizeof(*volume));
@@ -53,12 +67,15 @@ static int iso_probe(optical_super*super){
 		error=EINVAL;
 		goto out;
 	}
-	const iso_record*root=(const iso_record*)(descriptor+ISO_VOLUME_ROOT);
-	if(root->length<ISO_RECORD_MINIMUM||!(root->flags&ISO_RECORD_DIRECTORY)){
+	uint64_t root_offset;
+	if((error=iso_root_record(super,descriptor,&root_offset)))goto out;
+	uint32_t root_size=optical_le32(((const iso_record*)(descriptor+ISO_VOLUME_ROOT))->size);
+	uint8_t root_length;
+	if((error=optical_read(super,root_offset,&root_length,1)))goto out;
+	if(root_length>root_size){
 		error=EIO;
 		goto out;
 	}
-	uint64_t root_offset=((uint64_t)optical_le32(root->extent)+root->attributes)*super->block_size;
 	uint8_t first[ISO_RECORD_MAXIMUM];
 	if((error=iso_record_read(super,root_offset,first)))goto out;
 	const iso_record*dot=(const iso_record*)first;
@@ -93,6 +110,7 @@ static int iso_probe(optical_super*super){
 	}
 	size_t length=strlen(super->label);
 	while(length&&super->label[length-1]==' ')super->label[--length]=0;
+	if((error=iso_root_record(super,descriptor,&root_offset)))goto out;
 	error=iso_load(super,selected+ISO_VOLUME_ROOT,&super->root);
 	if(!error)super->root->ino=1;
 out:

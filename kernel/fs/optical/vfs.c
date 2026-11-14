@@ -12,6 +12,8 @@ static int optical_lookup_budget(file*parent){
 		if(!ancestor||ancestor->type!=FILE_FOLDER)continue;
 		if(ancestor->inline_size>UINT64_MAX-total)return EFBIG;
 		total+=ancestor->inline_size;
+		if(ancestor->extent_capacity>(UINT64_MAX-total)/sizeof(*ancestor->extents))return EFBIG;
+		total+=ancestor->extent_capacity*sizeof(*ancestor->extents);
 		if(total>OPTICAL_LOOKUP_BYTES)return EFBIG;
 	}
 	return 0;

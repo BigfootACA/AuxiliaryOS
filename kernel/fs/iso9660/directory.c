@@ -136,13 +136,15 @@ int iso_next(optical_node*directory,uint64_t*cursor,optical_entry*entry){
 		iso_record*record=(iso_record*)raw;
 		*cursor+=record->length;
 		memcpy(previous,raw,record->length);
-		unsigned parts=0;
+		unsigned parts=1;
 		while(record->flags&ISO_RECORD_MULTI_EXTENT){
-			if(++parts>ISO_CONTINUATION_LIMIT)return ELOOP;
+			if(parts>=ISO_MULTI_EXTENT_LIMIT)return ELOOP;
 			uint64_t next_location;
 			if((error=directory_record(directory,cursor,raw,&next_location)))return error==ENOENT?EIO:error;
 			const iso_record*first=(const iso_record*)previous;
-			if(record->name_length!=first->name_length||memcmp(record->name,first->name,first->name_length))return EIO;
+			if(record->name_length!=first->name_length||memcmp(record->name,first->name,first->name_length)||
+				((record->flags^first->flags)&ISO_RECORD_DIRECTORY))return EIO;
+			parts++;
 			*cursor+=record->length;
 		}
 		record=(iso_record*)previous;
@@ -234,7 +236,7 @@ static int iso_load_bounded(optical_super*super,optical_node*parent,
 	node->birth=node->times.modify;
 	unsigned parts=0;
 	for(;;){
-		if(++parts>ISO_CONTINUATION_LIMIT){
+		if(++parts>ISO_MULTI_EXTENT_LIMIT){
 			error=ELOOP;
 			goto fail;
 		}
@@ -256,7 +258,8 @@ static int iso_load_bounded(optical_super*super,optical_node*parent,
 		}else if((error=root_continuation(super,base,&location,raw)))goto fail;
 		const iso_record*initial=(const iso_record*)first;
 		record=(iso_record*)raw;
-		if(record->name_length!=initial->name_length||memcmp(record->name,initial->name,initial->name_length)){
+		if(record->name_length!=initial->name_length||memcmp(record->name,initial->name,initial->name_length)||
+			((record->flags^initial->flags)&ISO_RECORD_DIRECTORY)){
 			error=EIO;
 			goto fail;
 		}
@@ -265,8 +268,8 @@ static int iso_load_bounded(optical_super*super,optical_node*parent,
 	if(volume->rock_ridge){
 		iso_rock_ridge rock={.times=node->times,.birth=node->birth};
 		if((error=iso_rock_parse(super,(const iso_record*)first,&rock)))goto fail;
-		if(rock.child){
-			if(rock.child>=super->blocks){
+		if(rock.child_valid){
+			if(!rock.child||rock.child>=super->blocks){
 				error=EIO;
 				goto fail;
 			}
@@ -281,6 +284,8 @@ static int iso_load_bounded(optical_super*super,optical_node*parent,
 			node->extents=NULL;
 			node->extent_count=node->extent_capacity=0;
 			node->size=node->allocated=0;
+			node->type=FILE_FOLDER;
+			node->mode=S_IFDIR|0555;
 			uint64_t block=(uint64_t)optical_le32(relocated->extent)+relocated->attributes;
 			uint32_t size=optical_le32(relocated->size);
 			if((error=extent_valid(super,block,size)))goto fail;
@@ -288,7 +293,10 @@ static int iso_load_bounded(optical_super*super,optical_node*parent,
 		}
 		if(rock.mode_valid){
 			node->mode=rock.mode;
-			iso_mode_type(rock.mode,&node->type);
+			if(!iso_mode_type(rock.mode,&node->type)){
+				error=EIO;
+				goto fail;
+			}
 		}
 		if(rock.owner_valid){
 			node->uid=rock.uid==UINT32_MAX?OPTICAL_OVERFLOW_ID:(uid_t)rock.uid;
@@ -297,6 +305,10 @@ static int iso_load_bounded(optical_super*super,optical_node*parent,
 		}
 		if(rock.times_valid)node->times=rock.times,node->birth=rock.birth;
 		if(rock.linked){
+			if(node->type!=FILE_SYMLINK){
+				error=EIO;
+				goto fail;
+			}
 			if(!(node->link=strdup(rock.link))){
 				error=ENOMEM;
 				goto fail;
@@ -304,6 +316,9 @@ static int iso_load_bounded(optical_super*super,optical_node*parent,
 			node->type=FILE_SYMLINK;
 			node->mode=(node->mode&07777)|S_IFLNK;
 			node->size=strlen(node->link);
+		}else if(node->type==FILE_SYMLINK){
+			error=EIO;
+			goto fail;
 		}
 		if(node->type==FILE_CHAR||node->type==FILE_BLOCK){
 			if(!rock.device_valid){
