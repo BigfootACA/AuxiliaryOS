@@ -88,6 +88,11 @@ static void process(wire_peer*p,const fuse_in_header*in){
 			reply(p,in->unique,0,&out,sizeof(out));break;
 		}
 		case FUSE_LOOKUP:{
+			if(p->policy==16){
+				p->count.lookups++;
+				fuse_entry_out out={.nodeid=2,.generation=1,.attr=attr(p,2)};
+				reply(p,in->unique,0,&out,sizeof(out));break;
+			}
 			if(!p->created||strcmp(body,"file")){reply(p,in->unique,ENOENT,NULL,0);break;}
 			fuse_entry_out out={.nodeid=2,.generation=1,.attr=attr(p,2),.attr_valid=p->policy>=3?600:0};
 			if(p->policy==11)out.nodeid=0;
@@ -123,6 +128,20 @@ static void process(wire_peer*p,const fuse_in_header*in){
 		}
 		case FUSE_READDIR:
 			if(((const fuse_read_in*)body)->size>4096)p->count.bad++;
+			if(p->policy==16){
+				const fuse_read_in*read=body;
+				uint8_t*buffer=calloc(1,4096);size_t used=0;
+				if(!buffer){reply(p,in->unique,ENOMEM,NULL,0);break;}
+				for(uint64_t index=read->offset;index<5000;index++){
+					char name[16];int length=snprintf(name,sizeof(name),"entry-%04lu",(unsigned long)index);
+					size_t size=FUSE_REC_ALIGN(FUSE_NAME_OFFSET+(size_t)length);
+					if(size>read->size-used||size>4096-used)break;
+					fuse_dirent*entry=(void*)(buffer+used);
+					*entry=(fuse_dirent){.ino=index+100,.off=index+1,.namelen=(uint32_t)length,.type=8};
+					memcpy(entry->name,name,length);used+=size;
+				}
+				p->count.dirs++;reply(p,in->unique,0,buffer,used);free(buffer);break;
+			}
 			p->count.dirs++;reply(p,in->unique,0,NULL,0);break;
 		case FUSE_READDIRPLUS:{
 			uint8_t buffer[512]={0};fuse_direntplus*entry=(void*)buffer;
@@ -730,6 +749,41 @@ out:
 	if(b>=0)close(b);
 	stop(&p);
 }
+struct enumeration_dirent{
+	uint64_t ino,off;
+	uint16_t reclen;
+	uint8_t type;
+	char name[];
+};
+
+static void enumeration_without_lookup(void){
+	peer p=start(true,false,0,16);
+	check(p.pid>0,"start large directory peer");if(p.pid<0)return;
+	int fd=open(TARGET,O_RDONLY|O_DIRECTORY);
+	check(fd>=0,"open large directory");
+	peer_stats before=snapshot(&p);
+	char*buffer=malloc(4096);
+	unsigned count=0;bool valid=fd>=0&&buffer,metadata=true;ssize_t length=0;
+	while(valid&&(length=getdents64(fd,buffer,4096))>0){
+		for(size_t offset=0;offset<(size_t)length;){
+			struct enumeration_dirent*entry=(void*)(buffer+offset);
+			char name[16];snprintf(name,sizeof(name),"entry-%04u",count);
+			if((size_t)length-offset<offsetof(struct enumeration_dirent,name)+1||
+				entry->reclen<offsetof(struct enumeration_dirent,name)+1||
+				entry->reclen>(size_t)length-offset||
+				!memchr(entry->name,0,entry->reclen- offsetof(struct enumeration_dirent,name))){valid=false;break;}
+			if(strcmp(entry->name,name)||entry->ino!=count+100||entry->type!=8)metadata=false;
+			count++;offset+=entry->reclen;
+		}
+	}
+	check(valid&&metadata&&length==0&&count==5000,"getdents returns 5000 directory names, inode numbers and types");
+	peer_stats after=snapshot(&p);
+	check(after.lookups==before.lookups,"getdents does not look up directory children");
+	free(buffer);
+	if(fd>=0)close(fd);
+	stop(&p);
+}
+
 static void stat_interrupt(void){
 	peer p=start(true,false,0,3);check(p.pid>0,"start interruptible stat peer");if(p.pid<0)return;
 	int fd=open(TARGET "/file",O_RDWR);if(fd>=0&&fchown(fd,0,0))fd=-1;
@@ -762,5 +816,5 @@ void test_fuse_regressions(void){
 	ignored_signal();unsent_signal(false);unsent_signal(true);
 	flush_interrupt();unsent_flush();release_background();attribute_aliases();
 	write_privileges();dynamic_flags();mappings();malformed_replies();
-	writer_serialization();stat_interrupt();unmount_without_destroy();rmdir(TARGET);
+	writer_serialization();stat_interrupt();enumeration_without_lookup();unmount_without_destroy();rmdir(TARGET);
 }

@@ -156,7 +156,7 @@ static int tmpfs_get_size(file*fo,size_t*size){
 	return 0;
 }
 
-static int tmpfs_readdir(file*fo,size_t index,char*name,size_t len){
+static int tmpfs_readdir(file*fo,size_t index,char*name,size_t len,file_dirent_info*info){
 	list*l;
 	size_t i;
 	tmpfs_node*n;
@@ -185,6 +185,8 @@ static int tmpfs_readdir(file*fo,size_t index,char*name,size_t len){
 			continue;
 		}
 		strlcpy(name,c->name,len);
+		info->ino=c->ino;
+		info->type=file_type_to_dtype(c->type);
 		// remember this position for the next index along
 		n->iter_at=l;
 		n->iter_index=i;

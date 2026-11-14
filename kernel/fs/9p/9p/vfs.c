@@ -473,7 +473,7 @@ static int p9_readlink_rpc(p9_file*state,char*target,size_t capacity,size_t*used
 	return r;
 }
 
-static int p9_readdir_one(p9_file*file,char*name,size_t length){
+static int p9_readdir_one(p9_file*file,char*name,size_t length,file_dirent_info*info){
 	uint8_t*request=NULL,*response=NULL;
 	p9_packet packet;
 	size_t response_length,offset=7,name_length,record_end;
@@ -502,6 +502,12 @@ static int p9_readdir_one(p9_file*file,char*name,size_t length){
 	if(r==0&&name_length>=length)r=ENAMETOOLONG;
 	if(r==0){
 		memcpy(name,text,name_length),name[name_length]=0;
+		info->ino=qid.path;
+		switch(type){
+			case FILE_DT_FIFO:case FILE_DT_CHR:case FILE_DT_DIR:case FILE_DT_BLK:
+			case FILE_DT_REG:case FILE_DT_LNK:case FILE_DT_SOCK:info->type=type;break;
+			default:info->type=FILE_DT_UNKNOWN;break;
+		}
 		file->dir_offset=next_offset;
 	}
 	free(response),free(request);
@@ -763,7 +769,7 @@ static int p9_truncate_file(file*fo,size_t size){
 	return p9_truncate_rpc(state,size);
 }
 
-static int p9_readdir(file*fo,size_t index,char*name,size_t length){
+static int p9_readdir(file*fo,size_t index,char*name,size_t length,file_dirent_info*info){
 	p9_file*state=fo?fo->userdata:NULL;
 	int r;
 	if(unlikely(!state||!(state->qid.type&P9_QTDIR)))RET(ENOTDIR);
@@ -771,7 +777,7 @@ static int p9_readdir(file*fo,size_t index,char*name,size_t length){
 		state->dir_index=0,state->dir_offset=0;
 	}
 	while(state->dir_index<=index){
-		r=p9_readdir_one(state,name,length);
+		r=p9_readdir_one(state,name,length,info);
 		if(r)return r;
 		state->dir_index++;
 	}

@@ -163,14 +163,6 @@ struct linux_dirent64{
 	char d_name[];
 };
 
-#define DT_UNKNOWN 0
-#define DT_CHR     2
-#define DT_DIR     4
-#define DT_BLK     6
-#define DT_FIFO    1
-#define DT_REG     8
-#define DT_LNK     10
-
 #ifdef CONFIG_MM_SELFTEST
 static void(*getdents_test_hook)(int fd);
 
@@ -179,21 +171,10 @@ void mm_getdents_test_set_hook(void(*hook)(int fd)){
 }
 #endif
 
-static uint8_t file_dtype(file_type type){
-	switch(type){
-		case FILE_PIPE:return DT_FIFO;
-		case FILE_CHAR:return DT_CHR;
-		case FILE_FOLDER:return DT_DIR;
-		case FILE_BLOCK:return DT_BLK;
-		case FILE_SYMLINK:return DT_LNK;
-		case FILE_NORMAL:return DT_REG;
-		default:return DT_UNKNOWN;
-	}
-}
-
 static intn_t sys_getdents64(uintn_t fd,uintn_t buf,uintn_t len,uintn_t a3,uintn_t a4,uintn_t a5){
 	mm_struct*mm;
-	file*fo,*child=NULL;
+	file*fo;
+	file_dirent_info info;
 	struct fd_snapshot snapshot={0};
 	size_t done=0,reclen,pos;
 	char name[FILE_NAME_MAX];
@@ -231,7 +212,7 @@ static intn_t sys_getdents64(uintn_t fd,uintn_t buf,uintn_t len,uintn_t a3,uintn
 	pos=snapshot.dir_pos;
 	for(;;){
 		size_t nlen;
-		r=file_readdir(fo,pos,name,sizeof(name));
+		r=file_readdir_info(fo,pos,name,sizeof(name),&info);
 		if(r==ENOENT)break;
 		if(r){
 			result=done?(intn_t)done:-r;
@@ -248,16 +229,10 @@ static intn_t sys_getdents64(uintn_t fd,uintn_t buf,uintn_t len,uintn_t a3,uintn
 			break;
 		}
 		memzero(rec,reclen);
-		d->d_ino=pos+1;
+		d->d_ino=info.ino;
 		d->d_off=(int64_t)(pos+1);
 		d->d_reclen=(uint16_t)reclen;
-		d->d_type=DT_UNKNOWN;
-		// the only way to learn the type is to open it, so do that
-		if(file_open_retry(fo,&child,name,FILE_PATH|FILE_NOFOLLOW)==0){
-			d->d_type=file_dtype(child->type);
-			d->d_ino=child->ino;
-			file_unref(child),child=NULL;
-		}
+		d->d_type=info.type;
 		memcpy(d->d_name,name,nlen);
 		if(mm_copy_to_user(mm,buf+done,rec,reclen)!=0){
 			result=done>0?(intn_t)done:-EFAULT;

@@ -690,6 +690,47 @@ static int proc_readdir(file*fo,size_t index,char*name,size_t len){
 	}
 }
 
+static int proc_readdir_info(file*fo,size_t index,char*name,size_t len,file_dirent_info*info){
+	proc_node*parent=fo->userdata;
+	proc_kind kind;
+	pid_t pid=0;
+	uint16_t domain=0;
+	uint8_t bus=0,devfn=0;
+	int r=proc_readdir(fo,index,name,len);
+	if(r)return r;
+	switch(parent->kind){
+		case PROC_ROOT:
+			if(index<ARRAYLEN(root_entries))kind=root_entries[index].kind;
+			else{
+				kind=PROC_PID_DIR;
+				if(!parse_decimal_pid(name,&pid))return EIO;
+			}
+			break;
+		case PROC_BUS:kind=PROC_PCI_ROOT;break;
+		case PROC_NET:kind=net_entries[index].kind;break;
+		case PROC_PCI_ROOT:
+			if(!strcmp(name,"devices"))kind=PROC_PCI_DEVICES;
+			else{
+				kind=PROC_PCI_BUS;
+				if(!parse_bus(name,&domain,&bus))return EIO;
+			}
+			break;
+		case PROC_PCI_BUS:
+			kind=PROC_PCI_CONFIG;domain=parent->domain;bus=parent->bus;
+			if(!parse_function(name,&devfn))return EIO;
+			break;
+		case PROC_PID_DIR:kind=pid_entries[index].kind;pid=parent->pid;break;
+		case PROC_PID_NS:kind=PROC_PID_NS_LINK;pid=parent->pid;break;
+		default:return EIO;
+	}
+	info->ino=((uint64_t)kind+1)<<56;
+	if(kind==PROC_PCI_BUS||kind==PROC_PCI_CONFIG)
+		info->ino|=(uint64_t)domain<<32|(uint64_t)bus<<8|devfn;
+	else info->ino|=(uint32_t)pid;
+	info->type=file_type_to_dtype(kind_type(kind));
+	return 0;
+}
+
 static int proc_open_link(struct file*link,struct file**out){
 	proc_node*n;
 	task*tsk;
@@ -730,7 +771,7 @@ fs_driver proc_driver={
 	.fs_write=proc_write,
 	.fs_truncate=proc_truncate,
 	.fs_ioctl=proc_ioctl,
-	.fs_readdir=proc_readdir,
+	.fs_readdir=proc_readdir_info,
 	.fs_check_pos=proc_check_pos,
 	.fs_get_size=proc_get_size,
 };

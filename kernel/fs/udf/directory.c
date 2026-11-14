@@ -61,7 +61,10 @@ int udf_next(optical_node*directory,uint64_t*cursor,optical_entry*entry){
 			const udf_long_ad*icb=(const udf_long_ad*)(record+20);
 			if(!error){
 				if((optical_le32(icb->length)>>30)!=UDF_EXTENT_RECORDED)error=EIO;
-				else entry->location=udf_location(optical_le32(icb->block),optical_le16(icb->partition));
+				else{
+					entry->location=udf_location(optical_le32(icb->block),optical_le16(icb->partition));
+					entry->type=header[18]&UDF_FID_DIRECTORY?FILE_DT_DIR:FILE_DT_UNKNOWN;
+				}
 			}
 		}
 		free(record);

@@ -223,10 +223,11 @@ static int sysfs_close(file*fo){
 	return 0;
 }
 
-static int sysfs_readdir(file*fo,size_t index,char*name,size_t len){
+static int sysfs_readdir(file*fo,size_t index,char*name,size_t len,file_dirent_info*info){
 	const sysfs_node*parent,*node;
 	const char*child;
 	size_t count=0;
+	int r;
 	if(unlikely(!fo||!name||!len))RET(EINVAL);
 	if(unlikely(!(parent=fo->userdata)))RET(EBADF);
 	if(unlikely(parent->type!=FILE_FOLDER))RET(ENOTDIR);
@@ -236,9 +237,21 @@ static int sysfs_readdir(file*fo,size_t index,char*name,size_t len){
 		if(count++!=index)continue;
 		child=strrchr(node->path,'/')+1;
 		if(unlikely(strlcpy(name,child,len)>=len))RET(ENAMETOOLONG);
+		info->ino=(uint64_t)(node-sysfs_nodes)+1;
+		info->type=file_type_to_dtype(node->type);
 		return 0;
 	}
-	return sysfs_attribute_child(parent->path,index-count,name,len);
+	r=sysfs_attribute_child(parent->path,index-count,name,len,info);
+	if(!r&&info->type==FILE_DT_DIR){
+		char path[FILE_PATH_MAX];
+		if((r=sysfs_build_path(parent,name,path,sizeof(path))))return r;
+		node=sysfs_node_by_path(path);
+		if(node){
+			info->ino=(uint64_t)(node-sysfs_nodes)+1;
+			info->type=file_type_to_dtype(node->type);
+		}else info->ino=sysfs_path_ino(path);
+	}
+	return r;
 }
 
 static int sysfs_get_size(file*fo,size_t*size){

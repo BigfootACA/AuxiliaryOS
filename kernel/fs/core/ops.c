@@ -339,17 +339,24 @@ int file_ioctl(
 	return drv->fs_ioctl(fo,action,value,mm,result);
 }
 
-int file_readdir(file*fo,size_t index,char*name,size_t len){
+int file_readdir_info(file*fo,size_t index,char*name,size_t len,file_dirent_info*info){
 	fs_driver*drv;
-	if(unlikely(!fo||!name||len==0))RET(EINVAL);
+	if(unlikely(!fo||!name||!info||len==0))RET(EINVAL);
 	if(unlikely(fo->type!=FILE_FOLDER))RET(ENOTDIR);
 	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
 	if(unlikely(!drv->fs_readdir))RET(ENOTSUP);
 	memset(name,0,len);
-	int r=drv->fs_readdir(fo,index,name,len);
+	memzero(info,sizeof(*info));
+	int r=drv->fs_readdir(fo,index,name,len,info);
 	if(r)return r;
+	if(!info->ino)info->ino=index+1;
 	if(!name[0]||strnlen(name,len)==len||strchr(name,'/'))RET(EIO);
 	return 0;
+}
+
+int file_readdir(file*fo,size_t index,char*name,size_t len){
+	file_dirent_info info;
+	return file_readdir_info(fo,index,name,len,&info);
 }
 
 int file_create(file*parent,file**out,const char*name,file_flag flag,mode_t mode){

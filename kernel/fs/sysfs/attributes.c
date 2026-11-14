@@ -286,7 +286,7 @@ bool sysfs_attribute_directory(const char *path)
 	return found;
 }
 
-int sysfs_attribute_child(const char*parent,size_t index,char*name,size_t size){
+int sysfs_attribute_child(const char*parent,size_t index,char*name,size_t size,file_dirent_info*info){
 	if(!parent||!name||!size)return EINVAL;
 	uintn_t flags=spinlock_lock_irqsave(&attributes_lock);
 	int error=ENOENT;
@@ -314,6 +314,11 @@ int sysfs_attribute_child(const char*parent,size_t index,char*name,size_t size){
 		}
 		memcpy(name, child, length);
 		name[length] = 0;
+		if(child[length]=='/')info->type=FILE_DT_DIR;
+		else{
+			info->type=FILE_DT_REG;
+			info->ino=(uint64_t)(uintptr_t)&at->attribute;
+		}
 		error = 0;
 		break;
 	}

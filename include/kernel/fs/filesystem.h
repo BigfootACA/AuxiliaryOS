@@ -37,6 +37,7 @@ typedef struct file_times file_times;
 typedef struct file_metadata file_metadata;
 typedef struct file_read_guard file_read_guard;
 typedef struct file_perm file_perm;
+typedef struct file_dirent_info file_dirent_info;
 typedef struct mnt_namespace mnt_namespace;
 struct file_access_entry;
 struct mount_entry;
@@ -74,6 +75,29 @@ enum file_type{
 	FILE_PIPE,
 };
 #define HAVE_file_type
+
+struct file_dirent_info{
+	uint64_t ino;
+	uint8_t type;
+};
+
+enum file_dirent_type{
+	FILE_DT_UNKNOWN=0,FILE_DT_FIFO=1,FILE_DT_CHR=2,FILE_DT_DIR=4,
+	FILE_DT_BLK=6,FILE_DT_REG=8,FILE_DT_LNK=10,FILE_DT_SOCK=12,
+};
+
+header_func uint8_t file_type_to_dtype(file_type type){
+	switch(type){
+		case FILE_NORMAL:return FILE_DT_REG;
+		case FILE_FOLDER:return FILE_DT_DIR;
+		case FILE_SYMLINK:return FILE_DT_LNK;
+		case FILE_CHAR:return FILE_DT_CHR;
+		case FILE_BLOCK:return FILE_DT_BLK;
+		case FILE_SOCKET:return FILE_DT_SOCK;
+		case FILE_PIPE:return FILE_DT_FIFO;
+		default:return FILE_DT_UNKNOWN;
+	}
+}
 
 enum file_flag{
 	FILE_READ   = 0x01,
@@ -305,7 +329,7 @@ struct fs_driver{
 	);
 	uint32_t(*fs_poll)(file*fo,struct poll_table*table);
 	// name of entry number index inside the folder fo, ENOENT when done
-	int(*fs_readdir)(file*fo,size_t index,char*name,size_t len);
+	int(*fs_readdir)(file*fo,size_t index,char*name,size_t len,file_dirent_info*info);
 	// set the file length, growing with zeroes or discarding the tail
 	int(*fs_truncate)(file*fo,size_t size);
 	// optional, the core keeps a position in file.pos when these are absent
@@ -655,6 +679,7 @@ extern int file_read_all(file*fo,void**data,size_t*len);
 
 // kernel/fs/core/ops.c: name of entry number index in a folder
 extern int file_readdir(file*fo,size_t index,char*name,size_t len);
+extern int file_readdir_info(file*fo,size_t index,char*name,size_t len,file_dirent_info*info);
 
 // kernel/fs/core/ops.c: create a file or, with FILE_DIR, a folder
 extern int file_create(file*parent,file**out,const char*name,file_flag flag,mode_t mode);

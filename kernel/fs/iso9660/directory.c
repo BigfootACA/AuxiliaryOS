@@ -109,10 +109,12 @@ int iso_next(optical_node*directory,uint64_t*cursor,optical_entry*entry){
 		if(record->name_length==1&&record->name[0]<2)continue;
 		if(record->flags&ISO_RECORD_ASSOCIATED)continue;
 		entry->location=location;
+		entry->type=record->flags&ISO_RECORD_DIRECTORY?FILE_DT_DIR:FILE_DT_REG;
 		if(volume->rock_ridge){
 			iso_rock_ridge rock={0};
 			if((error=iso_rock_parse(directory->super,record,&rock)))return error;
 			if(rock.relocated)continue;
+			if(rock.linked)entry->type=FILE_DT_LNK;
 			if(rock.named){
 				if(!strcmp(rock.name,".")||!strcmp(rock.name,".."))continue;
 				strlcpy(entry->name,rock.name,sizeof(entry->name));

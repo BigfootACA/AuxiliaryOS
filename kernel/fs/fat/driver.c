@@ -102,7 +102,7 @@ static int fat_close_cb(file*fo){
 	return 0;
 }
 
-static int fat_readdir_cb(file*fo,size_t index,char*name,size_t len){
+static int fat_readdir_cb(file*fo,size_t index,char*name,size_t len,file_dirent_info*info){
 	fat_super*sb=fat_file_super(fo);
 	fat_node*dir=fat_file_node(fo);
 	fat_dirent de;
@@ -110,7 +110,16 @@ static int fat_readdir_cb(file*fo,size_t index,char*name,size_t len){
 	if(unlikely(!fo||!name||!len||!sb||!dir))RET(EINVAL);
 	mutex_lock(&sb->lock);
 	r=fat_dir_nth(dir,index,&de);
-	if(!r)strlcpy(name,de.name,len);
+	if(!r){
+		fat_node*node=fat_node_get_locked(sb,&de);
+		if(!node)r=ENOMEM;
+		else{
+			strlcpy(name,de.name,len);
+			info->ino=node->ino;
+			info->type=node->directory?FILE_DT_DIR:FILE_DT_REG;
+			fat_node_unref_locked(node);
+		}
+	}
 	mutex_unlock(&sb->lock);
 	return r;
 }

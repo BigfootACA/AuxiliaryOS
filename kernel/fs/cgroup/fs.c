@@ -197,17 +197,24 @@ static int cg_close(file*fo){
 	return 0;
 }
 
-static int cg_readdir(file*fo,size_t index,char*name,size_t len){
+static int cg_readdir(file*fo,size_t index,char*name,size_t len,file_dirent_info*info){
 	cg_handle*h=handle_of(fo);
 	size_t i=0;
 	int r=ENOENT;
 	if(!h||h->kind!=CG_DIR)return ENOTDIR;
-	if(index<CG_KINDS-1)return strlcpy(name,cg_files[index+1].name,len)>=len?ENAMETOOLONG:0;
+	if(index<CG_KINDS-1){
+		info->ino=h->cg->id*CG_KINDS+index+1;
+		info->type=FILE_DT_REG;
+		return strlcpy(name,cg_files[index+1].name,len)>=len?ENAMETOOLONG:0;
+	}
 	index-=CG_KINDS-1;
 	spinlock_lock(&cgroup_lock);
 	for(list*l=h->cg->children.head;l;l=list_next(l),i++){
 		if(i!=index)continue;
-		r=strlcpy(name,container_of(l,cgroup,sibling)->name,len)>=len?ENAMETOOLONG:0;
+		cgroup*child=container_of(l,cgroup,sibling);
+		r=strlcpy(name,child->name,len)>=len?ENAMETOOLONG:0;
+		info->ino=child->id*CG_KINDS+CG_DIR;
+		info->type=FILE_DT_DIR;
 		break;
 	}
 	spinlock_unlock(&cgroup_lock);

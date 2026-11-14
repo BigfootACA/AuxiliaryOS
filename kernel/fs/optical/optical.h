@@ -31,6 +31,8 @@ typedef struct optical_extent{
 typedef struct optical_entry{
 	char name[FILE_NAME_MAX];
 	uint64_t location;
+	uint64_t ino;
+	uint8_t type;
 }optical_entry;
 
 typedef struct optical_format{
@@ -127,7 +129,7 @@ extern int optical_mount(filesystem*fs,file*root,const optical_format*format);
 extern int optical_umount(filesystem*fs);
 extern int optical_open(file*parent,file**output,const char*name,file_flag flags);
 extern int optical_close(file*node);
-extern int optical_readdir(file*directory,size_t index,char*name,size_t capacity);
+extern int optical_readdir(file*directory,size_t index,char*name,size_t capacity,file_dirent_info*info);
 extern int optical_file_read(
 	file*node,void*data,size_t length,size_t*done,off_t*pos
 );

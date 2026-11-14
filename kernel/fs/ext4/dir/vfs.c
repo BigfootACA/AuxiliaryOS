@@ -14,7 +14,7 @@ static int ext_close_cb(file*fo){
 	return 0;
 }
 
-static int ext_readdir_cb(file*fo,size_t index,char*name,size_t len){
+static int ext_readdir_cb(file*fo,size_t index,char*name,size_t len,file_dirent_info*info){
 	ext_super*sb=ext_file_super(fo);
 	ext_node*dir=ext_file_node(fo);
 	ext_dirloc loc;
@@ -22,7 +22,20 @@ static int ext_readdir_cb(file*fo,size_t index,char*name,size_t len){
 	if(unlikely(!fo||!name||!len||!sb||!dir))RET(EINVAL);
 	mutex_lock(&sb->lock);
 	r=ext_dir_nth(dir,index,&loc);
-	if(!r)strlcpy(name,loc.name,len);
+	if(!r){
+		strlcpy(name,loc.name,len);
+		info->ino=loc.ino;
+		switch(loc.file_type){
+			case EXT_FT_REG_FILE:info->type=FILE_DT_REG;break;
+			case EXT_FT_DIR:info->type=FILE_DT_DIR;break;
+			case EXT_FT_CHRDEV:info->type=FILE_DT_CHR;break;
+			case EXT_FT_BLKDEV:info->type=FILE_DT_BLK;break;
+			case EXT_FT_FIFO:info->type=FILE_DT_FIFO;break;
+			case EXT_FT_SOCK:info->type=FILE_DT_SOCK;break;
+			case EXT_FT_SYMLINK:info->type=FILE_DT_LNK;break;
+			default:break;
+		}
+	}
 	mutex_unlock(&sb->lock);
 	return r;
 }

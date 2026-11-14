@@ -259,6 +259,8 @@ int exfat_next(optical_node*directory,uint64_t*cursor,optical_entry*entry){
 			}
 			strlcpy(entry->name,parsed.name,sizeof(entry->name));
 			entry->location=location;
+			entry->ino=exfat_ino_for_entry(directory,location);
+			entry->type=file_type_to_dtype(parsed.type);
 			return 0;
 		}
 	}

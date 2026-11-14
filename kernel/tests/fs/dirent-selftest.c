@@ -16,8 +16,8 @@ static bool check(bool success,const char*description){
 
 static unsigned readdir_test_mode;
 
-static int invalid_readdir(file*fo,size_t index,char*name,size_t len){
-	(void)fo;(void)index;
+static int invalid_readdir(file*fo,size_t index,char*name,size_t len,file_dirent_info*info){
+	(void)fo;(void)index;(void)info;
 	if(readdir_test_mode==0)strlcpy(name,"valid",len);
 	else if(readdir_test_mode==1)strlcpy(name,"bad/name",len);
 	else if(readdir_test_mode==2)name[0]=0;

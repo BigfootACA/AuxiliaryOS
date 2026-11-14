@@ -262,7 +262,7 @@ static int zipfs_mount_url_strict(filesystem*fs,file*root,file*backing,const cha
 	return zipfs_mount_url_mode(fs,root,backing,description,length,true);
 }
 
-static int zipfs_readdir(file*fo,size_t index,char*name,size_t length){
+static int zipfs_readdir(file*fo,size_t index,char*name,size_t length,file_dirent_info*info){
 	zipfs_state*state;
 	zipfs_node*node,*child;
 	size_t at=0;
@@ -274,7 +274,11 @@ static int zipfs_readdir(file*fo,size_t index,char*name,size_t length){
 	if((r=zipfs_state_check(state))!=0)goto done;
 	for(child=node->children;child&&at<index;child=child->next)at++;
 	if(!child)r=ENOENT;
-	else strlcpy(name,child->name,length);
+	else{
+		strlcpy(name,child->name,length);
+		info->ino=child->ino;
+		info->type=file_type_to_dtype(child->type);
+	}
 done:
 	mutex_unlock(&state->lock);
 	return r;

@@ -562,7 +562,7 @@ static int fuse_fill_dir(file*fo){
 	return used==sizeof(fuse_out_header)?ENOENT:0;
 }
 
-static int fuse_readdir(file*fo,size_t index,char*name,size_t capacity){
+static int fuse_readdir(file*fo,size_t index,char*name,size_t capacity,file_dirent_info*info){
 	fuse_file*state=fo->userdata;
 	if(index==0||index<state->dir_index){
 		state->dir_index=0;state->dir_offset=0;state->dir_pos=state->dir_used=0;
@@ -584,6 +584,12 @@ static int fuse_readdir(file*fo,size_t index,char*name,size_t capacity){
 		if(size>state->dir_used-state->dir_pos||entry->off==state->dir_offset)return EPROTO;
 		if(memchr(entry->name,'/',entry->namelen)||memchr(entry->name,0,entry->namelen))return EPROTO;
 		memcpy(name,entry->name,entry->namelen);name[entry->namelen]=0;
+		info->ino=entry->ino;
+		switch(entry->type){
+			case FILE_DT_FIFO:case FILE_DT_CHR:case FILE_DT_DIR:case FILE_DT_BLK:
+			case FILE_DT_REG:case FILE_DT_LNK:case FILE_DT_SOCK:info->type=entry->type;break;
+			default:info->type=FILE_DT_UNKNOWN;break;
+		}
 		state->dir_offset=entry->off;
 		state->dir_pos+=size;
 		state->dir_index++;

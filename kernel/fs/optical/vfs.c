@@ -133,18 +133,21 @@ int optical_open(file*parent,file**output,const char*name,file_flag flags){
 	return error;
 }
 
-int optical_readdir(file*handle,size_t index,char*name,size_t capacity){
+int optical_readdir(file*handle,size_t index,char*name,size_t capacity,file_dirent_info*info){
 	if(!handle||!handle->userdata||!name||!capacity)return EINVAL;
 	optical_node*directory=handle->userdata;
 	if(directory->type!=FILE_FOLDER)return ENOTDIR;
 	uint64_t cursor=0;
 	optical_entry entry;
 	for(size_t ordinal=0;;ordinal++){
+		memzero(&entry,sizeof(entry));
 		int error=directory->super->format->next(directory,&cursor,&entry);
 		if(error)return error;
 		if(ordinal!=index)continue;
 		if(strlen(entry.name)>=capacity)return ENAMETOOLONG;
 		strlcpy(name,entry.name,capacity);
+		info->ino=entry.ino?:entry.location+2;
+		info->type=entry.type;
 		return 0;
 	}
 }

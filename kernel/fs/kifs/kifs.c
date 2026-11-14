@@ -120,7 +120,7 @@ static int kifs_get_size(file*fo,size_t*size){
 	return 0;
 }
 
-static int kifs_readdir(file*fo,size_t index,char*name,size_t len){
+static int kifs_readdir(file*fo,size_t index,char*name,size_t len,file_dirent_info*info){
 	const kifs_node*node=fo?fo->userdata:NULL;
 	size_t n=0;
 	if(!node||!name)RET(EINVAL);
@@ -130,6 +130,8 @@ static int kifs_readdir(file*fo,size_t index,char*name,size_t len){
 		if(!child||node_seen_before(i,child->path)||
 			!is_direct_child(node->path,child->path)||n++!=index)continue;
 		if(strlcpy(name,strrchr(child->path,'/')+1,len)>=len)RET(ENAMETOOLONG);
+		info->ino=i+1;
+		info->type=file_type_to_dtype(child->type);
 		return 0;
 	}
 	RET(ENOENT);
