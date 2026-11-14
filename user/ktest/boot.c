@@ -11,6 +11,7 @@
 
 #include<tests/wait.h>
 #include<errno.h>
+#include<fcntl.h>
 #include<stddef.h>
 #include<stdbool.h>
 #include<stdint.h>
@@ -51,6 +52,65 @@ static int run(const char*path,char*const argv[]){
 	return child_status(status);
 }
 
+static int write_text(const char*path,const char*text){
+	int fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,0600);
+	size_t length=strlen(text),done=0;
+	if(fd<0)return -1;
+	while(done<length){
+		ssize_t written=write(fd,text+done,length-done);
+		if(written<0){
+			if(errno==EINTR)continue;
+			close(fd);
+			return -1;
+		}
+		done+=(size_t)written;
+	}
+	return close(fd);
+}
+
+static const char ntp_service_script[]=
+	"#!/bin/sh\n"
+	"esysctl stop netd >/dev/null 2>&1 || true\n"
+	"sleep 1\n"
+	"busctl serve /system/network State "
+		"'{\"online4\":true,\"online6\":false}' "
+		">/tmp/network-fake.log 2>&1 &\n"
+	"fake=$!\n"
+	"sleep 1\n"
+	"esysctl stop ntpd >/dev/null 2>&1 || true\n"
+	"printf '7 MD5 auxiliary-ntp\\n' >/tmp/ntp.keys || exit 32\n"
+	"ntpd -n -l -w -k /tmp/ntp.keys >/tmp/ntp-server.log 2>&1 &\n"
+	"server=$!\n"
+	"sleep 1\n"
+	"ntpd -q -w -k /tmp/ntp.keys -p keyno:7:127.0.0.1 "
+		">/tmp/ntp-client.log 2>&1; rc=$?\n"
+	"[ $rc -eq 0 ] || { cat /tmp/ntp-client.log; exit 33; }\n"
+	"grep -F 'reply from 127.0.0.1' /tmp/ntp-client.log >/dev/null || exit 34\n"
+	"echo 'network NTP authentication test passed'\n"
+	"ntpd --service -k /tmp/ntp.keys -p keyno:7:127.0.0.1 "
+		">/tmp/ntp-service.log 2>&1 &\n"
+	"service=$!\n"
+	"i=0; status=1\n"
+	"while [ $i -lt 50 ]; do\n"
+	"  if busctl --json get /system/time State 2>/dev/null | "
+		"grep -F '\"state\":\"unverified\"' >/dev/null; then\n"
+	"    status=0; break\n"
+	"  fi\n"
+	"  sleep 0.1; i=$((i+1))\n"
+	"done\n"
+	"busctl --json get /system/time State 2>/dev/null | "
+		"grep -F '\"synchronized\":false' >/dev/null || status=2\n"
+	"busctl --json get /system/time State 2>/dev/null | "
+		"grep -F '\"verified\":false' >/dev/null || status=2\n"
+	"[ $status -eq 0 ] || { cat /tmp/ntp-service.log; "
+		"busctl --json get /system/time State; "
+		"busctl --json get /system/network State; "
+		"cat /tmp/network-fake.log; }\n"
+	"kill $service $server $fake >/dev/null 2>&1 || true\n"
+	"wait $service 2>/dev/null; wait $server 2>/dev/null; wait $fake 2>/dev/null\n"
+	"[ $status -eq 0 ] || exit 41\n"
+	"echo 'network NTP service test passed'\n";
+
 static void on_network(int bus,int sub,const ipcbus_message*msg,void*ud){
 	(void)bus;(void)sub;(void)msg;(void)ud;
 }
@@ -84,36 +144,7 @@ static char*const network_argv[]={
 		"nslookup ntpd ping pscan route telnet telnetd tftp wget whois; do "
 		"$cmd --help >/tmp/network-help 2>&1 || exit 35; "
 		"grep -F 'Usage:' /tmp/network-help >/dev/null || exit 36; done; "
-	"esysctl stop ntpd >/dev/null 2>&1 || true; "
-	"printf '7 MD5 auxiliary-ntp\\n' >/tmp/ntp.keys || exit 32; "
-	"ntpd -n -l -w -k /tmp/ntp.keys >/tmp/ntp-server.log 2>&1 & "
-	"ntp_pid=$!; sleep 1; "
-	"ntpd -q -w -k /tmp/ntp.keys -p keyno:7:127.0.0.1 "
-		">/tmp/ntp-client.log 2>&1; ntp_status=$?; "
-	"[ $ntp_status -eq 0 ] || exit 33; "
-	"grep -F 'reply from 127.0.0.1' /tmp/ntp-client.log "
-		">/dev/null || exit 34; "
-	"echo 'network NTP authentication test passed'; "
-	"ntpd --service -k /tmp/ntp.keys -p keyno:7:127.0.0.1 "
-		">/tmp/ntp-service.log 2>&1 & ntp_service_pid=$!; "
-	"i=0; ntp_service_status=1; "
-	"while [ $i -lt 50 ]; do "
-		"if busctl --json get /system/time State 2>/dev/null | "
-			"grep -F '\"state\":\"unverified\"' >/dev/null; then "
-			"ntp_service_status=0; break; fi; "
-		"sleep 0.1; i=$((i+1)); done; "
-	"busctl --json get /system/time State 2>/dev/null | "
-		"grep -F '\"synchronized\":false' >/dev/null || ntp_service_status=2; "
-	"busctl --json get /system/time State 2>/dev/null | "
-		"grep -F '\"verified\":false' >/dev/null || ntp_service_status=2; "
-	"kill $ntp_service_pid >/dev/null 2>&1; "
-	"wait $ntp_service_pid >/dev/null 2>&1; "
-	"kill $ntp_pid >/dev/null 2>&1; wait $ntp_pid >/dev/null 2>&1; "
-	"[ $ntp_service_status -eq 0 ] || { "
-		"cat /tmp/ntp-service.log; "
-		"busctl --json get /system/time State; "
-		"exit 41; }; "
-	"echo 'network NTP service test passed'; "
+	"/bin/sh /tmp/ntp-service-test.sh || exit 41; "
 	"ip link set dev eth0 up || exit 10; "
 	"ip address add 10.0.2.15/24 dev eth0 2>/dev/null || "
 		"ip a show dev eth0 | grep -F 'inet 10.0.2.15/24 ' >/dev/null || "
@@ -468,7 +499,13 @@ int ktest_boot(void){
 		char*const stress_argv[]={"/bin/ipcbus-stress",(char*)arg,NULL};
 		return run("/bin/ipcbus-stress",stress_argv);
 	}
-	if(!strcmp(mode,"--network-test"))return run("/bin/sh",network_argv);
+	if(!strcmp(mode,"--network-test")){
+		if(write_text("/tmp/ntp-service-test.sh",ntp_service_script)<0){
+			printf("ktest boot: write ntp script: %s\n",strerror(errno));
+			return 2;
+		}
+		return run("/bin/sh",network_argv);
+	}
 	if(!strcmp(mode,"--network-stress-test"))return run("/bin/sh",network_stress_argv);
 	if(!strcmp(mode,"--network-peer-server"))return run("/bin/sh",network_peer_server_argv);
 	if(!strcmp(mode,"--network-peer-client"))return run("/bin/sh",network_peer_client_argv);

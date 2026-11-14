@@ -57,6 +57,7 @@ target-user-nettools-selftest += $(O)/user/nettools/netd/tool-commands.c.o
 target-user-nettools-selftest += $(O)/user/nettools/netd/tether.c.o
 target-user-nettools-selftest += $(O)/user/nettools/netd/wifi.c.o
 target-user-nettools-selftest += $(O)/user/nettools/netctl/parse.c.o
+target-user-nettools-selftest += $(O)/user/nettools/ntpd.c.o
 target-user-nettools-selftest += $(O)/user/libconf.so $(O)/user/libcjson.so \
 	$(O)/user/libcoro.so $(O)/libs/monocypher/builtin.a \
 	$(O)/libs/mbedtls/builtin.a

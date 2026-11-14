@@ -19,6 +19,9 @@
 #include<generated/build-info.h>
 #include<mbedtls/md5.h>
 #include<mbedtls/sha1.h>
+#ifdef CONFIG_SELFTEST
+#include"tests/tests.h"
+#endif
 
 #define NTP_PORT "123"
 #define NTP_BUS_PATH "/system/time"
@@ -420,11 +423,22 @@ static bool ntp_restep_ready(unsigned*rounds){
 	return true;
 }
 
+#ifdef CONFIG_SELFTEST
+static bool ntpd_test_rtc_override;
+static time_t ntpd_test_rtc_override_value;
+#endif
+
 static bool ntp_read_rtc(time_t*value){
 	char text[64];
 	size_t length=0;
 	char*end;
 	long long epoch;
+#ifdef CONFIG_SELFTEST
+	if(ntpd_test_rtc_override){
+		*value=ntpd_test_rtc_override_value;
+		return true;
+	}
+#endif
 	if(net_read_file("/sys/class/rtc/rtc0/since_epoch",
 	   text,sizeof(text),&length)<0||length>=sizeof(text)-1)return false;
 	errno=0;
@@ -928,7 +942,14 @@ static int ntp_run_script(const char*program){
 	return WIFEXITED(status)?WEXITSTATUS(status):1;
 }
 
+#ifdef CONFIG_SELFTEST
+static unsigned ntpd_test_clock_steps;
+#endif
+
 static int ntp_set_realtime(const timespec*target){
+#ifdef CONFIG_SELFTEST
+	ntpd_test_clock_steps++;
+#endif
 	return clock_settime(CLOCK_REALTIME,target);
 }
 
@@ -1128,6 +1149,10 @@ static void ntp_service_network_event(
 	ntp_service_network_view(service,message->value);
 }
 
+#ifdef CONFIG_SELFTEST
+static unsigned ntpd_test_open_failures;
+#endif
+
 static void ntp_service_error(ntp_options*options,int error){
 	ntp_service*service=&options->service;
 	if(service->state_prop<0)return;
@@ -1159,6 +1184,14 @@ static int ntp_service_open(ntp_options*options){
 		return -1;
 	}
 	ntp_service_load_rtc_anchor(service,(time_t)CONFIG_BUILD_TIMESTAMP);
+#ifdef CONFIG_SELFTEST
+	if(ntpd_test_open_failures){
+		ntpd_test_open_failures--;
+		ntp_service_error(options,EIO);
+		errno=EIO;
+		return -1;
+	}
+#endif
 	if(service->network_watch<0){
 		service->network_watch=ipcbus_watch_property(service->bus,
 			service->network_path,"State",ntp_service_network_event,
@@ -1222,6 +1255,378 @@ static void ntp_startup_ready(int*fd){
 	close(*fd);*fd=-1;
 }
 
+#ifdef CONFIG_SELFTEST
+static void ntpd_test_open_retry(struct test_result*r){
+	char state_path[64],network_path[64];
+	ntp_options*options=calloc(1,sizeof(*options));
+	ipcbus_result res={0};
+	const char*state=NULL;
+	int result;
+	if(!options||snprintf(state_path,sizeof(state_path),
+	   "/test/ntpd-open-state-%d",(int)getpid())<0||
+	   snprintf(network_path,sizeof(network_path),
+	   "/test/ntpd-open-network-%d",(int)getpid())<0){
+		free(options);
+		test_check(r,false,"allocate the service open fixture");
+		return;
+	}
+	options->service.bus=options->service.state_prop=-1;
+	options->service.network_watch=-1;
+	options->service.state_path=state_path;
+	options->service.network_path=network_path;
+	ntpd_test_open_failures=1;
+	result=ntp_service_open(options);
+	test_check(r,result<0,"a failed service open returns -1");
+	if(options->service.bus>=0&&
+	   ipcbus_read_property(options->service.bus,state_path,"State",&res)==0&&
+	   res.status>=0)state=ipcbus_view_string(
+		ipcbus_view_get(res.value,"state"),NULL);
+	test_check(r,state&&!strcmp(state,"error"),
+		"a failed service open publishes an error state");
+	ipcbus_result_release(options->service.bus,&res);
+	result=ntp_service_open(options);
+	test_check(r,result==0&&options->service.state_prop>=0&&
+		options->service.network_watch>=0,
+		"a service open retries after a transient failure");
+	ntp_service_close(&options->service);
+	free(options);
+}
+
+static void ntpd_test_network_events(struct test_result*r){
+	char state_path[64],network_path[64];
+	ntp_options*options=calloc(1,sizeof(*options));
+	ipcbus_writer writer;
+	ipcbus_message lost={.type=IPCBUS_MSG_LOST};
+	int owner_bus=-1,property=-1,result;
+	if(!options||snprintf(state_path,sizeof(state_path),
+	   "/test/ntpd-event-state-%d",(int)getpid())<0||
+	   snprintf(network_path,sizeof(network_path),
+	   "/test/ntpd-event-network-%d",(int)getpid())<0){
+		free(options);
+		test_check(r,false,"allocate the service network fixture");
+		return;
+	}
+	options->service.bus=options->service.state_prop=-1;
+	options->service.network_watch=-1;
+	options->service.state_path=state_path;
+	options->service.network_path=network_path;
+	owner_bus=ipcbus_create();
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"online4");
+	ipcbus_write_bool(&writer,true);
+	ipcbus_write_key(&writer,"online6");
+	ipcbus_write_bool(&writer,false);
+	ipcbus_write_map_end(&writer);
+	if(owner_bus>=0)property=ipcbus_create_property_writer(owner_bus,
+		network_path,"State",IPCBUS_PROP_READONLY,&writer,NULL,NULL);
+	ipcbus_writer_fini(&writer);
+	test_check(r,owner_bus>=0&&property>=0,
+		"create the service network fixture");
+	if(owner_bus<0||property<0)goto done;
+	result=ntp_service_open(options);
+	test_check(r,result==0,"open a service around a live network state");
+	ipcbus_poll(options->service.bus,100);
+	test_check(r,options->service.network_known&&options->service.online,
+		"the service observes the initial network state");
+	options->service.online=false;
+	ntp_service_network_event(options->service.bus,0,&lost,&options->service);
+	test_check(r,options->service.network_known&&options->service.online,
+		"a lost subscription rereads the current network state");
+	ipcbus_close(property);property=-1;
+	for(int i=0;i<50&&options->service.network_known;i++)
+		ipcbus_poll(options->service.bus,10);
+	test_check(r,!options->service.network_known,
+		"a network HANGUP clears the cached state");
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"online4");
+	ipcbus_write_bool(&writer,true);
+	ipcbus_write_key(&writer,"online6");
+	ipcbus_write_bool(&writer,false);
+	ipcbus_write_map_end(&writer);
+	property=ipcbus_create_property_writer(owner_bus,network_path,
+		"State",IPCBUS_PROP_READONLY,&writer,NULL,NULL);
+	ipcbus_writer_fini(&writer);
+	for(int i=0;i<50&&!options->service.network_known;i++)
+		ipcbus_poll(options->service.bus,10);
+	test_check(r,property>=0&&options->service.network_known&&
+		options->service.online,
+		"a returning network state resumes synchronization");
+	done:
+	if(property>=0)ipcbus_close(property);
+	if(owner_bus>=0)ipcbus_destroy(owner_bus);
+	ntp_service_close(&options->service);
+	free(options);
+}
+
+static ntp_offset_action ntpd_test_decision(
+	int64_t offset,bool service_mode,bool synchronized,bool verified,
+	bool rtc_valid,time_t rtc,time_t now,time_t build,bool allow_restep,
+	bool*unverified
+){
+	ntp_policy policy={
+		.service_mode=service_mode,
+		.synchronized=synchronized,
+		.verified=verified,
+		.rtc_valid=rtc_valid,
+		.allow_restep=allow_restep,
+		.now=now,
+		.build=build,
+		.rtc=rtc,
+	};
+	return ntp_offset_decision(offset,&policy,unverified);
+}
+
+static ntp_offset_action ntpd_test_decision_simple(
+	int64_t offset,bool service_mode,bool synchronized,bool verified,
+	time_t now,time_t build,bool*unverified
+){
+	return ntpd_test_decision(offset,service_mode,synchronized,verified,
+		false,0,now,build,false,unverified);
+}
+
+static void ntpd_test_offset_policy(struct test_result*r){
+	time_t build=1700000000;
+	int64_t ten_years=INT64_C(315360000000000000);
+	int64_t one_hour=INT64_C(3600000000000);
+	int64_t one_day=INT64_C(86400000000000);
+	int64_t over=INT64_C(900000000);
+	int64_t tiny=INT64_C(400000000);
+	int64_t epoch_to_build=INT64_C(1700000000000000000);
+	int64_t far_future=NTP_BUILD_WINDOW_AFTER_NS+one_day;
+	ntp_sample samples[2],selected;
+	bool verified=false,unverified=false;
+	unsigned rounds=0;
+	test_check(r,!ntp_build_window_contains(0,build),
+		"an epoch RTC is outside the build window");
+	test_check(r,ntp_build_window_contains(ntp_seconds_to_ns(build),build),
+		"the build time is inside the build window");
+	samples[0]=(ntp_sample){.offset_ns=one_hour,.delay_ns=1000000,
+		.stratum=2,.reference_id=1,.peer="a",.address="192.0.2.1"};
+	samples[1]=(ntp_sample){.offset_ns=one_hour+INT64_C(100000000),
+		.delay_ns=1000000,.stratum=2,.reference_id=2,
+		.peer="b",.address="192.0.2.2"};
+	test_check(r,ntp_select_sample(samples,2,&selected,&verified)==0&&verified,
+		"two independent agreeing sources verify a large step");
+	test_check(r,ntpd_test_decision_simple(selected.offset_ns,true,false,
+		verified,build,build,&unverified)==NTP_OFFSET_STEP,
+		"the first verified large sample is stepped");
+	samples[0].offset_ns=one_hour;
+	samples[1].offset_ns=one_hour+INT64_C(100000000);
+	samples[1].reference_id=samples[0].reference_id;
+	test_check(r,ntp_select_sample(samples,2,&selected,&verified)==0&&!verified,
+		"two addresses with the same reference id are not independent");
+	samples[1].reference_id=2;
+	strlcpy(samples[1].address,samples[0].address,
+		sizeof(samples[1].address));
+	test_check(r,ntp_select_sample(samples,2,&selected,&verified)==0&&!verified,
+		"the same address is not an independent source");
+	strlcpy(samples[1].address,"192.0.2.2",sizeof(samples[1].address));
+	samples[0].offset_ns=0;
+	samples[1].offset_ns=INT64_C(1200000000);
+	samples[0].delay_ns=samples[1].delay_ns=INT64_C(800000000);
+	test_check(r,ntp_select_sample(samples,2,&selected,&verified)==0&&verified,
+		"delay-adjusted residual verifies independent sources");
+	samples[0].delay_ns=samples[1].delay_ns=1000000;
+	test_check(r,ntpd_test_decision(ten_years,true,false,true,true,build,
+		build,build,false,&unverified)==NTP_OFFSET_REJECT,
+		"a ten-year verified target conflicts with a valid RTC anchor");
+	test_check(r,ntpd_test_decision(one_hour,true,false,true,true,
+		build+3600,build,build,false,&unverified)==NTP_OFFSET_STEP,
+		"a verified target inside the build and RTC window is accepted");
+	test_check(r,ntpd_test_decision(epoch_to_build,true,false,true,
+		false,0,0,build,false,&unverified)==NTP_OFFSET_STEP,
+		"an epoch clock can recover to the build era");
+	test_check(r,ntpd_test_decision(-epoch_to_build,true,false,true,
+		false,0,build,build,false,&unverified)==NTP_OFFSET_REJECT,
+		"a verified target at 1970 is rejected");
+	test_check(r,ntpd_test_decision(far_future,true,false,true,
+		false,0,build,build,false,&unverified)==NTP_OFFSET_REJECT,
+		"a verified target beyond the build window is rejected");
+	test_check(r,ntpd_test_decision(2*one_day,true,false,true,
+		true,build,build,build,false,&unverified)==NTP_OFFSET_REJECT,
+		"an RTC anchor conflict rejects a verified step");
+	test_check(r,ntpd_test_decision(one_day,true,false,true,
+		true,build,build,build,false,&unverified)==NTP_OFFSET_STEP,
+		"a verified target one day from the RTC anchor is accepted");
+	test_check(r,ntpd_test_decision(one_hour,true,true,true,
+		false,0,build,build,false,&unverified)==NTP_OFFSET_REJECT,
+		"a synchronized verified large offset needs sustained quorum");
+	test_check(r,ntpd_test_decision(one_hour,true,true,true,
+		false,0,build,build,true,&unverified)==NTP_OFFSET_STEP,
+		"a sustained verified quorum may re-step inside the window");
+	test_check(r,ntpd_test_decision(2*one_day,true,true,true,
+		true,build,build,build,true,&unverified)==NTP_OFFSET_REJECT,
+		"a sustained quorum still respects the RTC anchor");
+	test_check(r,!ntp_restep_ready(&rounds),
+		"the first verified large round does not re-step");
+	test_check(r,!ntp_restep_ready(&rounds),
+		"the second verified large round does not re-step");
+	test_check(r,ntp_restep_ready(&rounds)&&rounds==0,
+		"the third consecutive verified large round allows a re-step");
+	samples[0].offset_ns=one_hour;
+	samples[1].offset_ns=-one_hour;
+	test_check(r,ntp_select_sample(samples,2,&selected,&verified)==0&&!verified,
+		"two disagreeing sources do not verify a large step");
+	test_check(r,ntpd_test_decision_simple(selected.offset_ns,true,false,
+		verified,build,build,&unverified)==NTP_OFFSET_REJECT,
+		"a disagreeing large first sample is rejected");
+	test_check(r,ntpd_test_decision_simple(one_hour,true,true,true,
+		build,build,&unverified)==NTP_OFFSET_REJECT,
+		"a synchronized service rejects a large offset without a re-step");
+	test_check(r,ntpd_test_decision_simple(over,true,true,true,
+		build,build,&unverified)==NTP_OFFSET_REJECT,
+		"a synchronized service rejects an offset above the slew limit");
+	test_check(r,ntpd_test_decision_simple(tiny,true,true,true,
+		build,build,&unverified)==NTP_OFFSET_SLEW,
+		"a synchronized service slews an offset within the slew limit");
+	test_check(r,ntpd_test_decision_simple(one_hour,true,false,false,
+		build,build,&unverified)==NTP_OFFSET_REJECT,
+		"a single large source is rejected on the first sync");
+	test_check(r,ntpd_test_decision_simple(over,true,false,false,
+		build,build,&unverified)==NTP_OFFSET_REJECT,
+		"an unverified 0.9 second offset cannot step or write the RTC");
+	test_check(r,ntpd_test_decision_simple(tiny,true,false,false,
+		build,build,&unverified)==NTP_OFFSET_SLEW&&unverified,
+		"an unverified 0.4 second offset is slew-only");
+	{
+		bool never_step=true;
+		for(unsigned i=0;i<8;i++)
+			if(ntpd_test_decision_simple(over,true,false,false,
+			   build,build,&unverified)==NTP_OFFSET_STEP)
+				never_step=false;
+		test_check(r,never_step,
+			"repeated unverified samples never accumulate into a step");
+	}
+	test_check(r,ntpd_test_decision_simple(ten_years,true,true,true,
+		build-1,build,&unverified)==NTP_OFFSET_REJECT,
+		"a synchronized clock cannot use the build-time exception");
+	{
+		bool latched=ntp_sync_latched(false,false,false,true);
+		test_check(r,!latched&&ntpd_test_decision_simple(one_hour,
+			true,latched,true,build,build,
+		&unverified)==NTP_OFFSET_STEP,
+			"an unverified sample does not block a later verified step");
+	}
+}
+
+static void ntpd_test_metrics(struct test_result*r){
+	int64_t delay=0,offset=0;
+	test_check(r,!ntp_sample_metrics(0,100,90,200,&delay,&offset),
+		"reject a reply whose transmit precedes its receive time");
+	test_check(r,!ntp_sample_metrics(0,10,190,100,&delay,&offset),
+		"reject a reply with negative round-trip time");
+	test_check(r,!ntp_sample_metrics(100,110,120,90,&delay,&offset),
+		"reject a reply whose local receive precedes its send time");
+	test_check(r,ntp_sample_metrics(0,100,110,210,&delay,&offset)&&
+		delay==INT64_C(200)&&offset==0,
+		"accept ordered timestamps and compute metrics");
+}
+
+static void ntpd_test_no_rtc_write(struct test_result*r){
+	ntp_options options={.service_mode=true};
+	ntp_sample sample={
+		.offset_ns=INT64_C(900000000),
+		.delay_ns=1000000,
+		.stratum=2,
+		.peer="local",
+	};
+	bool unverified=false;
+	int result;
+	ntpd_test_clock_steps=0;
+	result=ntp_adjust_clock(&sample,&options,false,&unverified);
+	test_check(r,result<0&&ntpd_test_clock_steps==0,
+		"an unverified correction never calls clock_settime");
+}
+
+static void ntpd_test_rtc_anchor(struct test_result*r){
+	time_t build=1700000000;
+	int64_t ten_years=INT64_C(315360000000000000);
+	int64_t one_day=INT64_C(86400000000000);
+	ntp_options options={.service_mode=true};
+	ntp_policy policy;
+	bool unverified=false;
+	ntpd_test_rtc_override=true;
+
+	ntpd_test_rtc_override_value=0;
+	ntp_service_load_rtc_anchor(&options.service,build);
+	test_check(r,!options.service.rtc_anchor_valid,
+		"an invalid boot RTC is not used as an anchor");
+	ntpd_test_rtc_override_value=build+ten_years/INT64_C(1000000000);
+	ntp_service_load_rtc_anchor(&options.service,build);
+	test_check(r,!options.service.rtc_anchor_valid,
+		"a later RTC write does not replace an invalid boot anchor");
+	policy=(ntp_policy){
+		.service_mode=true,.synchronized=true,.verified=true,
+		.allow_restep=true,.now=build+ten_years/INT64_C(1000000000),
+		.build=build,.rtc_valid=options.service.rtc_anchor_valid,
+		.rtc=options.service.rtc_anchor,
+	};
+	test_check(r,ntp_offset_decision(-ten_years,&policy,&unverified)==
+		NTP_OFFSET_STEP,
+		"an invalid boot anchor lets a persistent quorum correct the step");
+
+	options=(ntp_options){.service_mode=true};
+	ntpd_test_rtc_override_value=build;
+	ntp_service_load_rtc_anchor(&options.service,build);
+	test_check(r,options.service.rtc_anchor_valid&&
+		options.service.rtc_anchor==build,
+		"a valid boot RTC is captured once");
+	ntpd_test_rtc_override_value=build+86400;
+	ntp_service_load_rtc_anchor(&options.service,build);
+	test_check(r,options.service.rtc_anchor==build,
+		"a later RTC write does not move the boot anchor");
+	policy=(ntp_policy){
+		.service_mode=true,.synchronized=true,.verified=true,
+		.allow_restep=true,.rtc_valid=options.service.rtc_anchor_valid,
+		.rtc=options.service.rtc_anchor,
+		.now=build+86400,.build=build,
+	};
+	test_check(r,ntp_offset_decision(-one_day,&policy,&unverified)==
+		NTP_OFFSET_STEP,
+		"honest quorum can return a stepped clock to the boot anchor");
+	test_check(r,ntp_offset_decision(one_day,&policy,&unverified)==
+		NTP_OFFSET_REJECT,
+		"a restep cannot leave the boot anchor by more than one day");
+
+	{
+		ntp_service service={.rtc_pending=true};
+		test_check(r,!ntp_service_confirm(&service,true)&&
+			!ntp_service_confirm(&service,true)&&
+			ntp_service_confirm(&service,true),
+			"three consecutive verified rounds confirm an RTC write");
+	}
+	ntpd_test_rtc_override=false;
+}
+
+static void ntpd_test_sync_latch(struct test_result*r){
+	test_check(r,!ntp_sync_verified(false,false,true),
+		"an unverified correction does not latch synchronized");
+	test_check(r,!ntp_sync_verified(true,true,false),
+		"query-only mode does not latch synchronized");
+	test_check(r,ntp_sync_verified(false,true,false),
+		"a verified correction latches synchronized");
+	test_check(r,ntp_sync_latched(true,false,false,false),
+		"a later unverified sample keeps synchronization");
+	test_check(r,!ntp_sync_latched(false,false,false,true),
+		"an unverified first sample stays unlatched");
+}
+
+int ntpd_selftest(void){
+	struct test_result r={0};
+	ntpd_test_open_retry(&r);
+	ntpd_test_network_events(&r);
+	ntpd_test_offset_policy(&r);
+	ntpd_test_metrics(&r);
+	ntpd_test_no_rtc_write(&r);
+	ntpd_test_rtc_anchor(&r);
+	ntpd_test_sync_latch(&r);
+	printf("ntpd service self test: %u passed, %u failed\n",
+		r.passed,r.failed);
+	return (int)r.failed;
+}
+#endif
 
 static int ntp_query_round(
 	const ntp_options*options,ntp_sample*selected,bool*verified

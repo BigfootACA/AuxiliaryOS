@@ -25,6 +25,7 @@ int main(void){
 		{"dns-scope",test_dns_scope},
 		{"dns-bus",test_dns_bus},
 		{"http",test_http},
+		{"ntp-service",ntpd_selftest},
 	};
 	unsigned passed=0,failed=0;
 	for(size_t i=0;i<sizeof(suites)/sizeof(suites[0]);i++){
