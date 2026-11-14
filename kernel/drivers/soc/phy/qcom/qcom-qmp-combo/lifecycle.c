@@ -3,6 +3,17 @@
 #include"qcom-qmp-combo.h"
 #include<kernel/task/wait-event.h>
 
+static void qmp_trace(struct qmp_combo *qmp, const char *fmt, ...)
+{
+	va_list arguments;
+
+	if (!device_trace_probe_enabled(qmp->dev))
+		return;
+	va_start(arguments, fmt);
+	dev_vprintf(qmp->dev, LOG_INFO, fmt, arguments);
+	va_end(arguments);
+}
+
 static int qmp_v456_configure_dp_phy(struct qmp_combo*qmp){
 	const struct qmp_phy_cfg*cfg=qmp->cfg;
 	int r;
@@ -133,7 +144,7 @@ static int qmp_combo_enable_regulators(struct qmp_combo*qmp){
 
 static void qmp_combo_assert_resets(struct qmp_combo*qmp){
 	for(unsigned step=0;step<qmp->num_resets;step++){
-		unsigned i=qmp->downstream?qmp->num_resets-1U-step:step;
+		unsigned int i = step;
 		(void)reset_control_assert(qmp->resets[i]);
 	}
 }
@@ -141,8 +152,9 @@ static void qmp_combo_assert_resets(struct qmp_combo*qmp){
 static int qmp_combo_set_resets(struct qmp_combo*qmp,bool asserted){
 	int r;
 	for(unsigned step=0;step<qmp->num_resets;step++){
-		unsigned i=asserted&&qmp->downstream?qmp->num_resets-1U-step:step;
+		unsigned int i = asserted ? step : qmp->num_resets - 1U - step;
 		dev_verbose(qmp->dev,"QMP combo init: reset %u %s begin",i,asserted?"assert":"deassert");
+		qmp_trace(qmp, "QMP reset %u %s begin", i, asserted ? "assert" : "deassert");
 		if(asserted)r=reset_control_assert(qmp->resets[i]);
 		else r=reset_control_deassert(qmp->resets[i]);
 		if(r){
@@ -150,6 +162,7 @@ static int qmp_combo_set_resets(struct qmp_combo*qmp,bool asserted){
 			return r;
 		}
 		dev_verbose(qmp->dev,"QMP combo init: reset %u %s complete",i,asserted?"assert":"deassert");
+		qmp_trace(qmp, "QMP reset %u %s complete", i, asserted ? "assert" : "deassert");
 	}
 	return 0;
 }
@@ -165,14 +178,17 @@ static int qmp_combo_common_get(struct qmp_combo*qmp){
 	dev_verbose(qmp->dev,"QMP combo init: regulators begin");
 	if((r=qmp_combo_enable_regulators(qmp))!=0)return r;
 	dev_verbose(qmp->dev,"QMP combo init: regulators complete");
+	qmp_trace(qmp, "QMP regulators/GDSC enabled");
 	if((r=qmp_combo_set_resets(qmp,true))!=0)goto fail_vregs;
 	if((r=qmp_combo_set_resets(qmp,false))!=0)goto fail_vregs;
 	dev_verbose(qmp->dev,"QMP combo init: common clocks begin");
 	if((r=qmp_combo_enable_clocks(qmp))!=0)goto fail_resets;
 	dev_verbose(qmp->dev,"QMP combo init: common clocks complete");
+	qmp_trace(qmp, "QMP common clocks enabled");
 	dev_verbose(qmp->dev,"QMP combo init: pipe clock begin");
 	if((r=clk_prepare_enable(qmp->pipe_clk))!=0)goto fail_clocks;
 	dev_verbose(qmp->dev,"QMP combo init: pipe clock complete");
+	qmp_trace(qmp, "QMP pipe clock enabled");
 	dev_verbose(qmp->dev,"QMP combo init: common registers begin");
 	if((r=qmp_update(&qmp->com,QPHY_V3_DP_COM_POWER_DOWN_CTRL,SW_PWRDN,SW_PWRDN))!=0)goto fail_pipe;
 	r=qmp_update(
@@ -215,6 +231,7 @@ static int qmp_combo_common_get(struct qmp_combo*qmp){
 	if((r=qmp_update(&qmp->pcs,cfg->regs[QPHY_PCS_POWER_DOWN_CONTROL],SW_PWRDN,SW_PWRDN))!=0)goto fail_pipe;
 	qmp->common_users=1;
 	dev_verbose(qmp->dev,"QMP combo init: common registers complete");
+	qmp_trace(qmp, "QMP common registers ready");
 	return 0;
 fail_pipe:
 	clk_disable_unprepare(qmp->pipe_clk);
@@ -271,6 +288,7 @@ static int qmp_combo_usb_power_on_locked(struct qmp_combo*qmp){
 		return EBUSY;
 	cfg=qmp->cfg;
 	dev_verbose(qmp->dev,"QMP combo power on: register tables begin");
+	qmp_trace(qmp, "QMP USB register tables begin");
 #define WRITE_TABLE(_region,_table,_count,_mask) do{ \
 	r=qmp_write_table(&qmp->_region,cfg->_table,(unsigned)cfg->_count,_mask); \
 	if(r)return r; \
@@ -285,18 +303,27 @@ static int qmp_combo_usb_power_on_locked(struct qmp_combo*qmp){
 	WRITE_TABLE(pcs_usb,pcs_usb_tbl,pcs_usb_tbl_num,0xff);
 #undef WRITE_TABLE
 	dev_verbose(qmp->dev,"QMP combo power on: register tables complete");
+	qmp_trace(qmp, "QMP USB register tables complete");
 	if(cfg->has_pwrdn_delay)usleep(15);
 	if((r=qmp_update(&qmp->pcs,cfg->regs[QPHY_SW_RESET],SW_RESET,0))!=0)return r;
+	qmp_trace(qmp, "QMP USB SW_RESET cleared");
 	if((r=qmp_update(&qmp->pcs,cfg->regs[QPHY_START_CTRL],SERDES_START|PCS_START,SERDES_START|PCS_START))!=0)return r;
+	qmp_trace(qmp, "QMP USB START_CTRL set");
 	if((r=qmp_poll_clear(&qmp->pcs,cfg->regs[QPHY_PCS_STATUS],PHYSTATUS))!=0){
 		uint32_t status=0;
 		(void)qmp_read(&qmp->pcs,cfg->regs[QPHY_PCS_STATUS],&status);
+		qmp_trace(qmp, "QMP USB PHYSTATUS timeout status=%#x", status);
 		dev_err(
 			qmp->dev,"QMP combo USB PHY initialization timed out: "
 			"status %#x pipe clock %llu Hz",status,
 			(unsigned long long)clk_get_rate(qmp->pipe_clk)
 		);
 		return r;
+	}
+	{
+		u32 status = 0;
+		(void)qmp_read(&qmp->pcs, cfg->regs[QPHY_PCS_STATUS], &status);
+		qmp_trace(qmp, "QMP USB PHYSTATUS clear status=%#x", status);
 	}
 	qmp->usb_powered=true;
 	dev_verbose(qmp->dev,"QMP combo power on: PHY ready");
