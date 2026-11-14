@@ -157,8 +157,50 @@ static int place(
 	return EADDRNOTAVAIL;
 }
 
+static int read_firmware_fdt(void**bytes,size_t*length){
+	unsigned char*data;
+	size_t used=0;
+	int descriptor,error;
+	*bytes=NULL;
+	*length=0;
+	descriptor=open("/sys/firmware/fdt",O_RDONLY|O_NONBLOCK|O_CLOEXEC);
+	if(descriptor<0)return errno;
+	data=malloc(BOOT_FDT_MAX_SIZE+1U);
+	if(!data){
+		close(descriptor);
+		return ENOMEM;
+	}
+	for(;;){
+		ssize_t count=read(descriptor,data+used,BOOT_FDT_MAX_SIZE+1U-used);
+		if(count<0){
+			if(errno==EINTR)continue;
+			error=errno;
+			goto fail;
+		}
+		if(!count)break;
+		used+=(size_t)count;
+		if(used>BOOT_FDT_MAX_SIZE){
+			error=E2BIG;
+			goto fail;
+		}
+	}
+	close(descriptor);
+	if(used<sizeof(struct fdt_header)||fdt_check_full(data,used)||fdt_totalsize(data)!=used){
+		free(data);
+		return EINVAL;
+	}
+	*bytes=data;
+	*length=used;
+	return 0;
+fail:
+	close(descriptor);
+	free(data);
+	return error;
+}
+
 int ktool_kexec_raw_load(const kexec_options*options){
-	void*kernel=NULL,*initrd=NULL,*original=NULL,*tree=NULL,*bridge=NULL;
+	void*kernel=NULL,*initrd=NULL,*owned_dtb=NULL,*tree=NULL,*bridge=NULL;
+	const void*original=NULL;
 	size_t kernel_length=0,initrd_length=0,original_length=0,tree_length=0;
 	range_list ram={0},reserved={0};
 	int error=0,result=-1;
@@ -196,9 +238,15 @@ int ktool_kexec_raw_load(const kexec_options*options){
 		error=EINVAL;
 		goto done;
 	}
-	if(ktool_kexec_read(options->dtb?:"/sys/firmware/fdt",&original,&original_length)){
-		error=errno;
-		goto done;
+	if(options->dtb_bytes&&options->dtb_length){
+		original=options->dtb_bytes;
+		original_length=options->dtb_length;
+	}else if(options->dtb){
+		if((error=boot_fdt_load_file(options->dtb,&owned_dtb,&original_length)))goto done;
+		original=owned_dtb;
+	}else{
+		if((error=read_firmware_fdt(&owned_dtb,&original_length)))goto done;
+		original=owned_dtb;
 	}
 	if((error=memory_ranges(original,original_length,&ram,&reserved)))goto done;
 	error=boot_fdt_native_copy(
@@ -239,7 +287,7 @@ int ktool_kexec_raw_load(const kexec_options*options){
 done:
 	free(bridge);
 	free(tree);
-	free(original);
+	free(owned_dtb);
 	free(initrd);
 	free(kernel);
 	free(ram.ranges);

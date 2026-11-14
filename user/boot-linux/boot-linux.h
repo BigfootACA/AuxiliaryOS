@@ -12,29 +12,33 @@
 #define LINUX_BOOT_ERROR_MAX 160U
 
 /*
- * What a direct boot loads. The device tree is the running one: the kernel's
- * file loader takes it from the live tree and cannot replace it.
+ * What a direct boot loads. Without a device tree of its own the boot uses the
+ * running tree; a named DTB file replaces it through segment loading.
  */
 typedef struct linux_boot_config{
 	char kernel[LINUX_BOOT_PATH_MAX];
 	char initrd[LINUX_BOOT_PATH_MAX];
+	char dtb[LINUX_BOOT_PATH_MAX];
 	char commandline[LINUX_BOOT_CMDLINE_MAX];
 	bool use_initrd;
+	bool use_dtb;
 }linux_boot_config;
-
-/* The running tree is the only source of the device tree for this boot. */
-#define LINUX_BOOT_DTB_REPLACEABLE false
 
 extern void linux_boot_config_init(linux_boot_config*config);
 extern int linux_boot_set_paths(
 	linux_boot_config*config,const char*kernel,const char*initrd,
 	char*error,size_t length
 );
+extern int linux_boot_set_dtb(
+	linux_boot_config*config,const char*dtb,char*error,size_t length
+);
 /* Empty paths are a null string and a boot must name a kernel. */
 extern int linux_boot_validate(const linux_boot_config*config,char*error,size_t length);
 /* An arm64 Linux Image carries ARM64_IMAGE_MAGIC in its header. */
 extern bool linux_boot_kernel_header(const void*data,size_t size,uint64_t*image_size);
 extern int linux_boot_check_kernel(const char*path,char*error,size_t length);
+/* A DTB file must be a complete, well-formed tree before it joins a boot. */
+extern int linux_boot_check_dtb(const char*path,char*error,size_t length);
 /* A command line the kernel takes: no embedded NUL and bounded. */
 extern int linux_boot_set_commandline(
 	linux_boot_config*config,const char*text,char*error,size_t length

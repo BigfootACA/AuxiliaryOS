@@ -28,10 +28,13 @@ static void boot_linux_dialog_cancel(lv_event_t*event){
 static int boot_linux_collect(boot_linux_ui*ui,char*error,size_t length){
 	const char*kernel=lv_textarea_get_text(ui->kernel);
 	const char*initrd=lv_textarea_get_text(ui->initrd);
+	const char*dtb=lv_textarea_get_text(ui->dtb);
 	const char*cmdline=lv_textarea_get_text(ui->cmdline);
 	linux_boot_config_init(&ui->config);
 	if(linux_boot_set_paths(&ui->config,kernel,initrd,error,length)<0)return -1;
 	ui->config.use_initrd=lv_obj_has_state(ui->use_initrd,LV_STATE_CHECKED);
+	if(linux_boot_set_dtb(&ui->config,dtb,error,length)<0)return -1;
+	ui->config.use_dtb=lv_obj_has_state(ui->use_dtb,LV_STATE_CHECKED);
 	if(linux_boot_set_commandline(&ui->config,cmdline,error,length)<0)return -1;
 	return linux_boot_validate(&ui->config,error,length);
 }
@@ -69,8 +72,13 @@ static void boot_linux_boot_clicked(lv_event_t*event){
 	snprintf(text,sizeof(text),
 		_("Boot %s? The machine will restart."),ui->config.kernel);
 	ui->dialog=aux_m3_dialog(ui->screen,_("Boot Linux"),text);
-	ui->dialog_error=aux_m3_text(ui->dialog,AUX_M3_TEXT_BODY_SMALL,
-		_("The running device tree is used; it cannot be replaced here."));
+	if(ui->config.use_dtb){
+		char note[LINUX_BOOT_PATH_MAX+96U];
+		snprintf(note,sizeof(note),
+			_("The device tree %s replaces the running tree."),ui->config.dtb);
+		ui->dialog_error=aux_m3_text(ui->dialog,AUX_M3_TEXT_BODY_SMALL,note);
+	}else ui->dialog_error=aux_m3_text(ui->dialog,AUX_M3_TEXT_BODY_SMALL,
+		_("The running device tree is used."));
 	button=aux_m3_dialog_action(ui->dialog,_("Cancel"));
 	lv_obj_add_event_cb(button,boot_linux_dialog_cancel,LV_EVENT_CLICKED,ui);
 	button=aux_m3_dialog_action(ui->dialog,_("Boot"));
@@ -81,6 +89,12 @@ static void boot_linux_use_initrd_changed(lv_event_t*event){
 	boot_linux_ui*ui=lv_event_get_user_data(event);
 	bool use=lv_obj_has_state(ui->use_initrd,LV_STATE_CHECKED);
 	lv_obj_set_style_opa(ui->initrd,use?LV_OPA_COVER:LV_OPA_50,0);
+}
+
+static void boot_linux_use_dtb_changed(lv_event_t*event){
+	boot_linux_ui*ui=lv_event_get_user_data(event);
+	bool use=lv_obj_has_state(ui->use_dtb,LV_STATE_CHECKED);
+	lv_obj_set_style_opa(ui->dtb,use?LV_OPA_COVER:LV_OPA_50,0);
 }
 
 void boot_linux_ui_init(boot_linux_ui*ui){
@@ -123,14 +137,21 @@ void boot_linux_ui_build(lv_obj_t*screen,void*opaque){
 	ui->use_initrd=aux_m3_chip(page,NULL,_("Use ramdisk"),true);
 	lv_obj_add_event_cb(ui->use_initrd,boot_linux_use_initrd_changed,
 		LV_EVENT_VALUE_CHANGED,ui);
+	aux_m3_section(page,_("Device tree"));
+	field=aux_m3_text_field(page,_("Device tree blob"),"/boot/devicetree.dtb");
+	ui->dtb=aux_m3_text_field_input(field);
+	lv_obj_set_width(ui->dtb,LV_PCT(100));
+	(void)aux_lv_set_accessible_name(ui->dtb,_("Device tree blob"));
+	ui->use_dtb=aux_m3_chip(page,NULL,_("Use device tree"),false);
+	lv_obj_add_event_cb(ui->use_dtb,boot_linux_use_dtb_changed,
+		LV_EVENT_VALUE_CHANGED,ui);
+	lv_obj_set_style_opa(ui->dtb,LV_OPA_50,0);
 	aux_m3_section(page,_("Command line"));
 	field=aux_m3_text_field(page,NULL,"console=ttyAMA0 root=/dev/ram0");
 	ui->cmdline=aux_m3_text_field_input(field);
 	lv_obj_set_width(ui->cmdline,LV_PCT(100));
 	lv_textarea_set_one_line(ui->cmdline,false);
 	(void)aux_lv_set_accessible_name(ui->cmdline,_("Command line"));
-	aux_m3_text(page,AUX_M3_TEXT_BODY_SMALL,
-		_("The running device tree is used; it cannot be replaced here."));
 	footer=lv_obj_create(screen);
 	lv_obj_remove_style_all(footer);
 	lv_obj_set_size(footer,LV_PCT(100),LV_SIZE_CONTENT);

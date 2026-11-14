@@ -1,10 +1,13 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"boot-linux.h"
+#include"../ktools/kexec-private.h"
+#include<boot-fdt.h>
 #include<errno.h>
 #include<fcntl.h>
 #include<reference/arm64-image.h>
 #include<stdio.h>
+#include<stdlib.h>
 #include<string.h>
 #include<sys/kexec.h>
 #include<sys/reboot.h>
@@ -41,6 +44,25 @@ int linux_boot_set_paths(
 	}
 	memcpy(config->kernel,kernel,kernel_length+1U);
 	memcpy(config->initrd,initrd,initrd_length+1U);
+	return 0;
+}
+
+int linux_boot_set_dtb(
+	linux_boot_config*config,const char*dtb,char*error,size_t length
+){
+	size_t dtb_length;
+	if(!config||!dtb){
+		errno=EINVAL;
+		set_error(error,length,"No boot configuration or path");
+		return -1;
+	}
+	dtb_length=strnlen(dtb,sizeof(config->dtb));
+	if(dtb_length>=sizeof(config->dtb)){
+		errno=ENAMETOOLONG;
+		set_error(error,length,"The device tree path is too long");
+		return -1;
+	}
+	memcpy(config->dtb,dtb,dtb_length+1U);
 	return 0;
 }
 
@@ -91,6 +113,17 @@ int linux_boot_validate(const linux_boot_config*config,char*error,size_t length)
 		set_error(error,length,"Enter a ramdisk or turn the ramdisk off");
 		return -1;
 	}
+	if(config->dtb[0]&&
+	   strnlen(config->dtb,sizeof(config->dtb))>=sizeof(config->dtb)){
+		errno=ENAMETOOLONG;
+		set_error(error,length,"The device tree path is not terminated");
+		return -1;
+	}
+	if(config->use_dtb&&!config->dtb[0]){
+		errno=EINVAL;
+		set_error(error,length,"Enter a device tree or turn the device tree off");
+		return -1;
+	}
 	if(strnlen(config->commandline,sizeof(config->commandline))>=
 	   sizeof(config->commandline)){
 		errno=EINVAL;
@@ -138,6 +171,26 @@ int linux_boot_check_kernel(const char*path,char*error,size_t length){
 	return 0;
 }
 
+int linux_boot_check_dtb(const char*path,char*error,size_t length){
+	void*tree;
+	size_t size;
+	int result;
+	if(!path||!path[0]){
+		errno=EINVAL;
+		set_error(error,length,"Enter a device tree blob to load");
+		return -1;
+	}
+	if((result=boot_fdt_load_file(path,&tree,&size))){
+		errno=result;
+		set_error(error,length,result==EINVAL?
+			"The device tree blob is not a valid FDT":
+			"Cannot read the device tree blob");
+		return -1;
+	}
+	free(tree);
+	return 0;
+}
+
 int linux_boot_run(const linux_boot_config*config,char*error,size_t length){
 	int kernel_fd,initrd_fd=-1,result;
 	size_t commandline_length;
@@ -145,6 +198,35 @@ int linux_boot_run(const linux_boot_config*config,char*error,size_t length){
 	if(linux_boot_privilege(error,length)<0||
 	   linux_boot_validate(config,error,length)<0)return -1;
 	if(linux_boot_check_kernel(config->kernel,error,length)<0)return -1;
+	if(config->use_dtb){
+		kexec_options options={.maximum=UINT64_MAX};
+		void*dtb_bytes=NULL;
+		size_t dtb_length=0;
+		if((result=boot_fdt_load_file(config->dtb,&dtb_bytes,&dtb_length))){
+			errno=result;
+			set_error(error,length,result==EINVAL?
+				"The device tree blob is not a valid FDT":
+				"Cannot read the device tree blob");
+			return -1;
+		}
+		options.kernel=config->kernel;
+		options.initrd=config->use_initrd?config->initrd:NULL;
+		options.dtb_bytes=dtb_bytes;
+		options.dtb_length=dtb_length;
+		options.commandline=config->commandline;
+		options.api=KEXEC_API_SEGMENTS;
+		result=ktool_kexec_raw_load(&options);
+		free(dtb_bytes);
+		if(result<0){
+			set_error(error,length,"The kernel refused the image");
+			return -1;
+		}
+		if(reboot(RB_KEXEC)<0){
+			set_error(error,length,"Starting the loaded kernel failed");
+			return -1;
+		}
+		return 0;
+	}
 	if((kernel_fd=open(config->kernel,O_RDONLY|O_CLOEXEC))<0){
 		set_error(error,length,"Cannot open the kernel image");
 		return -1;

@@ -16,8 +16,10 @@ struct boot_linux_ui{
 	lv_obj_t*status;
 	lv_obj_t*kernel;
 	lv_obj_t*initrd;
+	lv_obj_t*dtb;
 	lv_obj_t*cmdline;
 	lv_obj_t*use_initrd;
+	lv_obj_t*use_dtb;
 	lv_obj_t*dialog;
 	lv_obj_t*dialog_error;
 	linux_boot_config config;

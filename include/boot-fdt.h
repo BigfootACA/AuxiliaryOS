@@ -19,4 +19,10 @@ extern int boot_fdt_native_copy(
  * Its size must match the original copy; the packed blob size stays unchanged. */
 extern int boot_fdt_native_initrd(void*tree,uint64_t address,size_t size);
 
+#ifdef USER
+/* Read a DTB file into an owned buffer, rejecting anything that is not a
+ * complete, well-formed tree whose declared size matches the file. */
+extern int boot_fdt_load_file(const char*path,void**out,size_t*out_size);
+#endif
+
 #endif

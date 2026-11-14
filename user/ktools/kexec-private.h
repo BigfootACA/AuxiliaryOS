@@ -16,6 +16,8 @@ typedef struct kexec_options{
 	const char*kernel;
 	const char*initrd;
 	const char*dtb;
+	const void*dtb_bytes;
+	size_t dtb_length;
 	const char*commandline;
 	uint64_t minimum;
 	uint64_t maximum;

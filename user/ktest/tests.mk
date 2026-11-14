@@ -360,12 +360,19 @@ $(O)/user/ktests/acpi-selftest.o:  $(O)/user/ktests/obj/user/acpi/tests/selftest
 	@$(call objcopy-applet,acpi_selftest_main)
 ktests-aggregates += $(O)/user/ktests/acpi-selftest.o
 
-$(O)/user/ktests/boot-linux-selftest.o:  $(O)/user/ktests/obj/user/boot-linux/tests/selftest.c.o $(O)/user/ktests/obj/user/boot-linux/boot.c.o
+boot-linux-kexec-objs := $(O)/user/ktests/obj/user/ktools/kexec-raw.c.o
+boot-linux-kexec-objs += $(O)/user/ktests/obj/user/ktools/kexec-buffer.c.o
+ifeq ($(ARCH),arm64)
+boot-linux-kexec-objs += $(O)/user/ktests/obj/user/ktools/kexec-purgatory.S.o
+endif
+
+$(O)/user/ktests/boot-linux-selftest.o:  $(O)/user/ktests/obj/user/boot-linux/tests/selftest.c.o $(O)/user/ktests/obj/user/boot-linux/boot.c.o $(boot-linux-kexec-objs)
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
 	@$(call objcopy-applet,boot_linux_selftest_main)
 ktests-aggregates += $(O)/user/ktests/boot-linux-selftest.o
+ktests-libs += $(boot-fdt-user-libs)
 
 $(O)/user/ktests/clipboard-selftest.o:  $(O)/user/ktests/obj/user/clipboard/tests/selftest.c.o $(O)/user/ktests/obj/user/clipboard/model.c.o
 	@mkdir -p $(@D)

@@ -24,7 +24,7 @@ static void boot_linux_cleanup(void*opaque){
 static void boot_linux_usage(const char*name){
 	printf(
 		"Usage: %s [OPTION]...\n"
-		"Boot a Linux kernel with the running device tree.\n\n"
+		"Boot a Linux kernel with an optional device tree.\n\n"
 		"  -d, --display=INDEX  use output INDEX (default: 0)\n"
 		"      --once           render once and exit\n"
 		"  -h, --help           display this help and exit\n",

@@ -69,5 +69,5 @@ target-user-ktools += $(O)/user/ktools/blkid.c.o
 target-user-ktools += $(O)/user/ktools/clk.c.o
 target-user-ktools += $(O)/user/ktools/regulator.c.o
 target-flags-user-ktools += -I$(TOPDIR)/libs/cjson/upstream
-$(O)/user/ktools.elf: $(target-user-ktools) $(O)/user/libboot-fdt.a $(O)/libs/libfdt/builtin.a
+$(O)/user/ktools.elf: $(target-user-ktools) $(boot-fdt-user-libs)
 target-user += $(O)/user/ktools.stripped.elf
