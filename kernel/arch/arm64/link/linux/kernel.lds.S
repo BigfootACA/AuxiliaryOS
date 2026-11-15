@@ -34,6 +34,11 @@ SECTIONS {
 		. = ALIGN(0x1000);
 		_hyp_rodata_end = .;
 		KEEP(*(.rodata .rodata.*))
+		. = ALIGN(0x1000);
+		_security_ro_start = .;
+		KEEP(*(.data.security_ro))
+		. = ALIGN(0x1000);
+		_security_ro_end = .;
 	)
 	DECL_SECTION_ALIGN(.dyndbg,dyndbg,8,KEEP(*(.dyndbg)))
 	DECL_SECTION_ALIGN(.data,data,0x1000,KEEP(*(.data .data.*)))

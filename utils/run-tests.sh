@@ -308,6 +308,7 @@ VALID_GROUPS="$VALID_GROUPS splitwin"
 VALID_GROUPS="$VALID_GROUPS task-misc"
 VALID_GROUPS="$VALID_GROUPS qcom-qmp-ufs"
 VALID_GROUPS="$VALID_GROUPS vmmgr-runtime"
+VALID_GROUPS="$VALID_GROUPS security"
 
 case_dependencies(){
 	local group
@@ -610,6 +611,7 @@ group_runs_case(){
 		gui-cutout-window)group_matches_case gui-cutout;;
 		bootmgrd-*)group_matches_case bootmgrd;;
 		vmmgr-runtime-oom)group_matches_case vmmgr-runtime; return;;
+		security-*)group_matches_case security;;
 		*);;
 	esac
 	# Exact cases can name a producer. Follow that dependency direction only
@@ -2081,6 +2083,10 @@ if group_selected ufs-write;then
 		'SCSI rescan partition self test: [1-9][0-9]* passed, 0 failed' \
 		"rescan preserves bounded partition lengths"
 fi
+run_case "security-core" 1 no \
+	"loglevel=6 driver_selftest=security-core security_test=yes kernel_only_test" none
+expect_in "security-core" "$LOGDIR/security-core.log" \
+	'Security hook core passed' "security hook denial reaches the caller"
 
 run_case "qcom-scm-dload-default-smp1" 1 yes \
 	"loglevel=7 driver_selftest=qcom-scm-dload,qcom-scm,qcom-scm-boot kernel_only_test"

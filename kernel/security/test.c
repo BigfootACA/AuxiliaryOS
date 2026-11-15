@@ -1,0 +1,120 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include <errno.h>
+#include <kernel/core/cmdline.h>
+#include <kernel/core/log.h>
+#include <kernel/core/irq.h>
+#include <kernel/security/security.h>
+#include <kernel/task/task.h>
+#include <kernel/tests/selftest.h>
+#include <kernel/time/clocksource.h>
+#include <kernel/mm/memory.h>
+#include <mmu.h>
+
+static bool test_enabled;
+static _Atomic(const struct task *) denied_task;
+static unsigned calls;
+static unsigned before_calls, after_calls;
+
+REGISTER_CMDLINE(security_test) {
+	.key = "security_test=", .type = cmd_cb_bool,
+	.target.boolean = &test_enabled, .val_len = sizeof(test_enabled),
+};
+
+static bool enabled(void) { return test_enabled; }
+
+static int deny_capable(const struct task *task, unsigned cap)
+{
+	(void)cap;
+	if (task != denied_task) return 0;
+	calls++;
+	return EACCES;
+}
+
+static const struct security_operations test_ops = {
+	.id = 0xffff0001, .enabled = enabled, .capable = deny_capable,
+};
+static const struct security_blob_sizes test_blobs = {
+	.size[SECURITY_BLOB_TASK] = 17,
+};
+REGISTER_SECURITY_MODULE(ktest, 1000, &test_ops, &test_blobs);
+
+static int before_capable(const struct task *task, unsigned cap)
+{
+	(void)cap;
+	if (task == denied_task) before_calls++;
+	return 0;
+}
+
+static int after_capable(const struct task *task, unsigned cap)
+{
+	(void)cap;
+	if (task == denied_task) after_calls++;
+	return 0;
+}
+
+static const struct security_operations before_ops = {
+	.id = 0xffff0002, .enabled = enabled, .capable = before_capable,
+};
+static const struct security_operations after_ops = {
+	.id = 0xffff0003, .enabled = enabled, .capable = after_capable,
+};
+REGISTER_SECURITY_MODULE(ktest_before, 999, &before_ops, &test_blobs);
+REGISTER_SECURITY_MODULE(ktest_after, 1001, &after_ops, &test_blobs);
+
+static int security_empty_bench(void)
+{
+	clocksource *source = clocksource_get_current();
+	if (!source || !source->frequency) return EIO;
+	const unsigned iterations = 1U << 22;
+	unsigned result = 0;
+	uintn_t flags = irq_save();
+	uint64_t start = source->read(source);
+	for (unsigned i = 0; i < iterations; i++)
+		__asm__ volatile("" ::: "memory");
+	uint64_t baseline = (source->read(source) - start) & source->mask;
+	start = source->read(source);
+	for (unsigned i = 0; i < iterations; i++) {
+		__asm__ volatile("" ::: "memory");
+		result |= security_locked_down(0);
+	}
+	uint64_t elapsed = (source->read(source) - start) & source->mask;
+	irq_restore(flags);
+	uint64_t scale = source->frequency * iterations;
+	log_info("security empty: iterations=%u baseline=%llu ps hook=%llu ps delta=%llu ps",
+		iterations, (unsigned long long)(baseline * 1000000000000ULL / scale),
+		(unsigned long long)(elapsed * 1000000000000ULL / scale),
+		(unsigned long long)((elapsed > baseline ? elapsed - baseline : 0) *
+			1000000000000ULL / scale));
+	return result ? EIO : 0;
+}
+
+static int security_core_test(void)
+{
+	uint8_t level;
+	uintn_t address = (uintn_t)&security_hook_table;
+	table_desc *mapping = mmu_lookup_map(address, &level);
+	if (!mapping || mmu_leaf_writable(mapping)) return EIO;
+	address = mm_phys_to_virt(mm_virt_to_phys(address));
+	mapping = mmu_lookup_map(address, &level);
+	if (!mapping || mmu_leaf_writable(mapping)) return EIO;
+	if (!test_enabled) return security_empty_bench();
+	void *blob = NULL;
+	if (security_blob_alloc(SECURITY_BLOB_TASK, &blob)) return ENOMEM;
+	unsigned char *part = security_blob_get(blob, SECURITY_BLOB_TASK, &test_ops);
+	unsigned char *before = security_blob_get(blob, SECURITY_BLOB_TASK, &before_ops);
+	unsigned char *after = security_blob_get(blob, SECURITY_BLOB_TASK, &after_ops);
+	bool valid = part && before && after && ((uintptr_t)part & 15) == 0 &&
+		part - before == 32 && after - part == 32;
+	if (valid) for (unsigned i = 0; i < 17; i++) if (part[i]) valid = false;
+	security_blob_free(blob);
+	if (!valid) return EIO;
+	denied_task = task_current();
+	calls = 0;
+	int result = security_capable(denied_task, 0);
+	denied_task = NULL;
+	if (result != EACCES || calls != 1 || before_calls != 1 || after_calls) return EIO;
+	log_info("security core: blob and denial propagation passed");
+	return 0;
+}
+REGISTER_DRIVER_SELFTEST(security_core, "security-core", "Security hook core",
+	security_core_test, SELFTEST_DEFAULT);

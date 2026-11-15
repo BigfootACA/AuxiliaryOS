@@ -54,6 +54,7 @@
 #include<kernel/time/timer.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/security/security.h>
 #include<kernel/task/cgroup.h>
 #include<kernel/soc/cpu.h>
 #include<kernel/interaction/display/display.h>
@@ -354,6 +355,7 @@ void kernel_main(void){
 		log_info("Command line: %s",cmdline_get());
 
 	cmdline_call_setup(INITDATA_CMDLINE);
+	security_init();
 
 	// probe cpu features
 	cpu_feature_init();
@@ -402,6 +404,7 @@ void kernel_main(void){
 
 	// init platform mmu
 	mm_mmu_init();
+	security_freeze();
 
 	// setup cpu
 	arch_cpu_setup();

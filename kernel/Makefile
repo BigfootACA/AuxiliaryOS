@@ -9,6 +9,7 @@ include $(TOPDIR)/kernel/fs/Makefile
 include $(TOPDIR)/kernel/tty/Makefile
 include $(TOPDIR)/kernel/task/Makefile
 include $(TOPDIR)/kernel/ns/Makefile
+include $(TOPDIR)/kernel/security/Makefile
 include $(TOPDIR)/kernel/ipc/Makefile
 include $(TOPDIR)/kernel/exec/Makefile
 include $(TOPDIR)/kernel/mm/Makefile

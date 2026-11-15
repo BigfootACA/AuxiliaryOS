@@ -47,7 +47,12 @@ SECTIONS {
 	DECL_SECTION_NORMAL_ALIGN(.setup.data,setupdata,0x1000)
 	DECL_SECTION_NORMAL_ALIGN(.setup.code,setupcode,0x1000)
 	DECL_SECTION_ALIGN(.text,text,0x1000,KEEP(*(.text .text.*)))
-	DECL_SECTION_ALIGN(.rodata,rodata,0x1000,KEEP(*(.rodata .rodata.*)))
+	DECL_SECTION_ALIGN(.rodata,rodata,0x1000,
+		KEEP(*(.rodata .rodata.*))
+		. = ALIGN(0x1000); _security_ro_start = .;
+		KEEP(*(.data.security_ro))
+		. = ALIGN(0x1000); _security_ro_end = .;
+	)
 	DECL_SECTION_ALIGN(.dyndbg,dyndbg,8,KEEP(*(.dyndbg)))
 	DECL_SECTION_ALIGN(.data,data,0x1000,KEEP(*(.data .data.*)))
 	DECL_SECTION_NORMAL_ALIGN(.init.data,initdata,0x1000)
