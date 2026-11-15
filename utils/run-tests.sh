@@ -156,6 +156,7 @@ VALID_GROUPS="$VALID_GROUPS all-smp4 arm64-register"
 VALID_GROUPS="$VALID_GROUPS nomap display-present"
 VALID_GROUPS="$VALID_GROUPS display-rate"
 VALID_GROUPS="$VALID_GROUPS nomap ufs-write"
+VALID_GROUPS="$VALID_GROUPS efi-storage-passthru"
 VALID_GROUPS="$VALID_GROUPS all-kernel"
 VALID_GROUPS="$VALID_GROUPS anr-ui"
 VALID_GROUPS="$VALID_GROUPS activity-lifecycle"
@@ -968,7 +969,7 @@ run_case(){
 		*driver_selftest=all*)extra="-initrd $DRIVER_INITRAMFS";;
 	esac
 	[ "$name" != all-smp1 ]||extra="-initrd $DRIVER_INITRAMFS"
-	case "$name" in efi-nv-smp1|efi-el1-vhe-smp4)extra="-initrd $DRIVER_INITRAMFS";;esac
+	case "$name" in efi-nv-smp1|efi-el1-vhe-smp4|efi-storage-passthru)extra="-initrd $DRIVER_INITRAMFS";;esac
 	if [ "$name" = all-kernel-smp1 ];then
 		rofs_disk="$LOGDIR/$name.rofs.img"
 		ext_disk="$LOGDIR/$name.ext.img"
@@ -978,6 +979,22 @@ run_case(){
 			FAILURES=$((FAILURES+1))
 			return 1
 		fi
+	fi
+	if [ "$name" = efi-storage-passthru ];then
+		local scsi_disk="$LOGDIR/$name.efi-scsi.img"
+		local nvme_disk="$LOGDIR/$name.efi-nvme.img"
+		if ! cp --reflink=auto "$EXT_DISK" "$scsi_disk"||
+		   ! cp --reflink=auto "$EXT_DISK" "$nvme_disk";then
+			echo "FAIL $name: cannot create EFI storage fixtures"
+			FAILURES=$((FAILURES+1))
+			return 1
+		fi
+		extra="$extra -device virtio-scsi-pci,id=efi-scsi"
+		extra="$extra -drive if=none,id=efi-scsi-disk,file=$scsi_disk,format=raw,readonly=on"
+		extra="$extra -device scsi-hd,drive=efi-scsi-disk"
+		extra="$extra -drive if=none,id=efi-nvme-disk,file=$nvme_disk,format=raw,readonly=on"
+		extra="$extra -device nvme,id=efi-nvme,serial=efi-test"
+		extra="$extra -device nvme-ns,drive=efi-nvme-disk,nsid=1"
 	fi
 	if [ "$storage" = rofs ]||[ "$storage" = ext-rofs ];then
 		extra="$extra -drive if=none,file=$rofs_disk,format=raw,id=rofsdisk"
@@ -1600,7 +1617,8 @@ if group_selected driver;then
 	record_group_check driver
 fi
 if group_selected driver||group_runs_case all-smp1||
-	group_runs_case all-kernel-smp1||group_selected efi-nv||group_selected efi-el1;then
+	group_runs_case all-kernel-smp1||group_selected efi-nv||
+	group_selected efi-el1||group_selected efi-storage-passthru;then
 	DRIVER_INITRAMFS="$LOGDIR/driver-initramfs.cpio"
 	if [ "${PREBUILT_TEST_IMAGES:-0}" = 1 ];then
 		DRIVER_INITRAMFS="$BUILD_DIR/driver-initramfs.cpio"
@@ -1648,7 +1666,8 @@ fi
 
 # The complete userspace boot gets a partitioned ext2/ext3/ext4 disk. Create
 # it only after a successful build so compile failures stay on the fast path.
-if group_selected ext||group_runs_case all-smp1||group_runs_case all-kernel-smp1;then
+if group_selected ext||group_selected efi-storage-passthru||
+	group_runs_case all-smp1||group_runs_case all-kernel-smp1;then
 	if ! "$TOPDIR/utils/ext-test-image.sh" create "$EXT_DISK" \
 		>"$LOGDIR/ext-image.log" 2>&1;then
 		echo "FAIL: create ext regression disk"
@@ -3049,6 +3068,17 @@ if group_runs_case all-smp1;then
 		cat "$LOGDIR/all-smp1.log" >>"$FULL_BEHAVIOR_LOG"
 		mv "$FULL_BEHAVIOR_LOG" "$LOGDIR/all-smp1.log"
 	fi
+fi
+
+if group_selected efi-storage-passthru;then
+	run_case "efi-storage-passthru" 1 no \
+		"loglevel=6 driver_selftest=efi-storage-passthru kernel_only_test"
+	expect_in "efi-storage-passthru" "$LOGDIR/efi-storage-passthru.log" \
+		'EFI storage pass-through self test done: 1 passed, 0 failed' \
+		"SCSI and NVMe raw write attempts are rejected"
+	expect_in "efi-storage-passthru" "$LOGDIR/efi-storage-passthru.log" \
+		'EFI storage pass-through probe passed' \
+		"whole-disk protocols pass INQUIRY and Identify on partitioned media"
 fi
 
 # Without an initrd, which is a different root filesystem entirely. One and

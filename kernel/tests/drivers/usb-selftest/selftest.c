@@ -22,6 +22,7 @@
 #include<kernel/task/sync.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/mm/vma.h>
+#include<kernel/storage/scsi.h>
 #include<kernel/usb/usb.h>
 #include<kernel/storage/block-registry.h>
 #include"../../../drivers/usb/core/usb-internal.h"
@@ -340,6 +341,8 @@ static __attribute__((noinline)) void test_usb_strings(usb_test_state*state,usb_
 		disk->identity=identity;
 		spinlock_unlock(&disk->lifetime_lock);
 		identity=NULL;
+		check(!scsi_disk_device(disk),
+			"synthetic SCSI identity does not expose SCSI pass-through");
 		blk_disk_notify_policy_change(disk);
 		snprintf(target,sizeof(target),"/dev/%s",disk->name);
 		selftest_wait_loop_state("USB by-id symlink matches its disk","target=%s matches=0",target){
