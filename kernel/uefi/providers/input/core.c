@@ -89,6 +89,22 @@ static efi_status invoke_input(efi_domain*domain,void*data,unsigned method,const
 	return status;
 }
 
+bool efi_input_keyboard_present(efi_input_state*state){
+	if(!state)return false;
+	bool present=false;
+	mutex_lock_uninterruptible(&state->devices_lock);
+	for(list*l=list_first(state->devices);l;l=list_next(l)){
+		container_val(device,l,efi_input_device,node);
+		if(__atomic_load_n(&device->keyboard,__ATOMIC_ACQUIRE)&&
+			__atomic_load_n(&device->present,__ATOMIC_ACQUIRE)){
+			present=true;
+			break;
+		}
+	}
+	mutex_unlock(&state->devices_lock);
+	return present;
+}
+
 static int create_input(efi_domain*domain,void**output){
 	efi_input_state*state=zalloc(sizeof(*state));
 	if(!state)return ENOMEM;

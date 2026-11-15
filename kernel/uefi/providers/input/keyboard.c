@@ -115,6 +115,37 @@ static efi_status read_key(efi_input_device*device,uintn_t output,bool extended)
 	return EFI_SUCCESS;
 }
 
+efi_status efi_input_keyboard_pop(efi_input_state*state,efi_key_data*key){
+	if(!state||!key)return EFI_INVALID_PARAMETER;
+	mutex_lock_uninterruptible(&state->devices_lock);
+	efi_status status=EFI_NOT_READY;
+	for(list*l=list_first(state->devices);l;l=list_next(l)){
+		container_val(device,l,efi_input_device,node);
+		if(!__atomic_load_n(&device->keyboard,__ATOMIC_ACQUIRE)||
+			!__atomic_load_n(&device->present,__ATOMIC_ACQUIRE))continue;
+		mutex_lock_uninterruptible(&device->lock);
+		unsigned count=__atomic_load_n(&device->key_count,__ATOMIC_ACQUIRE);
+		if(!count)status=EFI_NOT_READY;
+		else if(__atomic_load_n(&device->keyboard_error,__ATOMIC_ACQUIRE)){
+			__atomic_store_n(&device->keyboard_error,false,__ATOMIC_RELEASE);
+			status=EFI_DEVICE_ERROR;
+		}
+		else{
+			*key=device->keys[device->key_head];
+			device->key_head=(device->key_head+1)%EFI_INPUT_KEY_CAPACITY;
+			__atomic_store_n(&device->key_count,count-1,__ATOMIC_RELEASE);
+			unsigned basic=__atomic_load_n(&device->basic_count,__ATOMIC_ACQUIRE);
+			if((key->key.scan_code||key->key.unicode_char)&&basic)
+				__atomic_store_n(&device->basic_count,basic-1,__ATOMIC_RELEASE);
+			status=EFI_SUCCESS;
+		}
+		mutex_unlock(&device->lock);
+		if(status!=EFI_NOT_READY)break;
+	}
+	mutex_unlock(&state->devices_lock);
+	return status;
+}
+
 static efi_status set_state(efi_input_device*device,uintn_t address){
 	efi_key_toggle_state toggle;
 	if(mm_copy_from_user(device->state->domain->mm,&toggle,address,sizeof(toggle)))return EFI_INVALID_PARAMETER;

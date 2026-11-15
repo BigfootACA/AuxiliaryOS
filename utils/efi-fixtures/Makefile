@@ -505,6 +505,14 @@ $(O)/utils/efi-fixtures/ifr-variable-probe.c.o: $(TOPDIR)/utils/efi-fixtures/ifr
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
 
+$(O)/utils/efi-fixtures/form-browser-probe.c.o: $(TOPDIR)/utils/efi-fixtures/form-browser-probe.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
+$(O)/utils/efi-fixtures/form-browser-callback-probe.c.o: $(TOPDIR)/utils/efi-fixtures/form-browser-probe.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DFORM_BROWSER_CALLBACK_PROBE -c $< -o $@
+
 $(O)/utils/efi-fixtures/font-render-probe.c.o: $(TOPDIR)/utils/efi-fixtures/font-render-probe.c
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@

@@ -2334,6 +2334,9 @@ if [ "$QEMU_ACCEL" = kvm ];then
 	expect_in "all-kernel-smp1" "$LOGDIR/all-kernel-smp1.log" \
 		'EFI VM self test done: [1-9][0-9]* passed, 0 failed' "unsupported VM probing preserves the KVM host"
 fi
+expect_in "all-kernel-smp1" "$LOGDIR/all-kernel-smp1.log" \
+	'EFI FormBrowser2 self test done: [1-9][0-9]* passed, 0 failed' \
+	"FormBrowser2 executes in the full suite"
 if group_runs_case all-smp1;then
 	FULL_BEHAVIOR_LOG="$LOGDIR/all-smp1.combined.log"
 	awk '/INFO: init: starting /{exit}{print}' "$LOGDIR/all-kernel-smp1.log" >"$FULL_BEHAVIOR_LOG"

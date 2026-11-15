@@ -18,8 +18,9 @@ def run():
     parser.add_argument("--pid", type=int, required=True)
     parser.add_argument("--qmp", required=True)
     parser.add_argument("--display-only", action="store_true")
+    parser.add_argument("--form-browser-only", action="store_true")
     args = parser.parse_args()
-    checkpoints = (
+    physical_checkpoints = (
         (b"EFI console input ready", b"a"),
         (b"EFI console first key received", b"\x1b[A\t\xc3\xa9\r"),
         (b"EFI console notify ready", b"b"),
@@ -39,8 +40,16 @@ def run():
         (b"EFI GOP scanout ready", None),
         (b"EFI GOP framebuffer service probe passed", b""),
     )
-    if args.display_only:
-        checkpoints = checkpoints[-2:]
+    form_browser_checkpoints = (
+        (b"EFI FormBrowser2 edit ready", None),
+        (b"EFI FormBrowser2 defaults ready", None),
+    )
+    if args.form_browser_only:
+        checkpoints = form_browser_checkpoints
+    elif args.display_only:
+        checkpoints = physical_checkpoints[-2:]
+    else:
+        checkpoints = physical_checkpoints + form_browser_checkpoints
     deadline = time.monotonic() + 170
     connection = None
     log = None
@@ -97,7 +106,7 @@ def run():
                 print(f"PASS: {gate.decode()} ({source})", flush=True)
                 checkpoint += 1
             if checkpoint == len(checkpoints):
-                if not args.display_only and accumulated.count(b"EFI serial raw output\r\n") != 1:
+                if not args.display_only and not args.form_browser_only and accumulated.count(b"EFI serial raw output\r\n") != 1:
                     raise RuntimeError("physical SerialIo output did not preserve a single raw CR/LF pair")
                 return 0
             try:

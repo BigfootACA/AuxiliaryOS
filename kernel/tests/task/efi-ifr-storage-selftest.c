@@ -3,7 +3,11 @@
 #define TAG "efi-ifr-storage-test"
 #include"../../uefi/providers/hii/ifr-private.h"
 #include"../../uefi/providers/hii/config-private.h"
+#include"../../uefi/providers/hii/form-browser-private.h"
+#include"../../uefi/providers/input/input-private.h"
 #include<kernel/firmware/efi-variable.h>
+#include<kernel/core/cmdline.h>
+#include<kernel/task/task.h>
 #include<kernel/tests/selftest.h>
 
 static unsigned passed,failed;
@@ -23,13 +27,14 @@ typedef struct ifr_fixture{
 }ifr_fixture;
 
 static const efi_guid fixture_guid={0x84277712,0x0981,0x4cca,{0x9e,0x65,0xd5,0x10,0x71,0xab,0x19,0x22}};
+static const efi_guid browser_guid=EFI_FORM_BROWSER2_PROTOCOL_GUID;
 
 static void append(ifr_fixture*fixture,const void*data,size_t size){
 	memcpy(fixture->bytes+fixture->at,data,size);
 	fixture->at+=size;
 }
 
-static void begin(ifr_fixture*fixture){
+static void begin_store(ifr_fixture*fixture,uint16_t size){
 	memzero(fixture,sizeof(*fixture));
 	efi_hii_package_list_header list={.guid=fixture_guid};
 	append(fixture,&list,sizeof(list));
@@ -46,10 +51,14 @@ static void begin(ifr_fixture*fixture){
 		.id=1,
 		.guid=fixture_guid,
 		.attributes=EFI_VARIABLE_BOOTSERVICE_ACCESS,
-		.size=6,
+		.size=size,
 	};
 	append(fixture,&store,sizeof(store));
 	append(fixture,"Config",sizeof("Config"));
+}
+
+static void begin(ifr_fixture*fixture){
+	begin_store(fixture,6);
 }
 
 static void end(ifr_fixture*fixture){
@@ -68,6 +77,408 @@ static bool rejected(ifr_fixture*fixture){
 	efi_status status=efi_hii_ifr_parse(fixture->bytes,fixture->at,&ifr);
 	efi_hii_ifr_free(&ifr);
 	return status==EFI_INVALID_PARAMETER;
+}
+
+static void form_begin(ifr_fixture*fixture,efi_form_id id){
+	efi_ifr_form form={.header={EFI_IFR_FORM_OP,sizeof(form),1},.id=id,.title=4};
+	append(fixture,&form,sizeof(form));
+}
+
+static void opcode_end(ifr_fixture*fixture){
+	static const efi_ifr_op_header close={EFI_IFR_END_OP,sizeof(close),0};
+	append(fixture,&close,sizeof(close));
+}
+
+static void question_start(
+	ifr_fixture*fixture,uint8_t opcode,uint8_t extra,bool scope,uint16_t id,uint16_t store,uint16_t offset
+){
+	efi_ifr_op_header header={.opcode=opcode,.length=sizeof(efi_ifr_op_header)+sizeof(efi_ifr_question_header)+extra,.scope=scope};
+	efi_ifr_question_header question={
+		.header={3,4},.question_id=id,.varstore_id=store,
+		.varstore_info.var_offset=offset,
+	};
+	append(fixture,&header,sizeof(header));
+	append(fixture,&question,sizeof(question));
+}
+
+static void append_numeric(
+	ifr_fixture*fixture,uint8_t opcode,uint16_t id,uint16_t offset,uint8_t width,uint8_t flags,
+	uint64_t minimum,uint64_t maximum,uint64_t step,bool scope
+){
+	question_start(fixture,opcode,1+width*3,scope,id,1,offset);
+	append(fixture,&flags,1);
+	append(fixture,&minimum,width);
+	append(fixture,&maximum,width);
+	append(fixture,&step,width);
+}
+
+static void append_checkbox(ifr_fixture*fixture,uint16_t id,uint16_t offset,uint8_t flags){
+	question_start(fixture,EFI_IFR_CHECKBOX_OP,1,false,id,1,offset);
+	append(fixture,&flags,1);
+}
+
+static void append_string(ifr_fixture*fixture,uint16_t id,uint16_t offset,uint8_t minimum,uint8_t maximum){
+	question_start(fixture,EFI_IFR_STRING_OP,3,false,id,1,offset);
+	append(fixture,&minimum,1);
+	append(fixture,&maximum,1);
+	static const uint8_t flags=0;
+	append(fixture,&flags,1);
+}
+
+static void append_password(ifr_fixture*fixture,uint16_t id,uint16_t offset,uint16_t minimum,uint16_t maximum){
+	question_start(fixture,EFI_IFR_PASSWORD_OP,4,false,id,1,offset);
+	append(fixture,&minimum,sizeof(minimum));
+	append(fixture,&maximum,sizeof(maximum));
+}
+
+static void append_action(ifr_fixture*fixture,uint16_t id){
+	question_start(fixture,EFI_IFR_ACTION_OP,2,false,id,1,0);
+	static const efi_string_id config=1;
+	append(fixture,&config,sizeof(config));
+}
+
+static void append_ref(ifr_fixture*fixture,uint16_t id,efi_form_id form){
+	question_start(fixture,EFI_IFR_REF_OP,2,false,id,0,0);
+	append(fixture,&form,sizeof(form));
+}
+
+static void append_option(ifr_fixture*fixture,uint16_t title,uint8_t flags,uint8_t type,uint64_t value,uint8_t width){
+	efi_ifr_op_header header={.opcode=EFI_IFR_ONE_OF_OPTION_OP,.length=6+width};
+	append(fixture,&header,sizeof(header));
+	append(fixture,&title,sizeof(title));
+	append(fixture,&flags,1);
+	append(fixture,&type,1);
+	append(fixture,&value,width);
+}
+
+static void append_default(ifr_fixture*fixture,uint8_t type,uint64_t value,uint8_t width){
+	efi_ifr_op_header header={.opcode=EFI_IFR_DEFAULT_OP,.length=5+width};
+	append(fixture,&header,sizeof(header));
+	static const uint16_t standard=0;
+	append(fixture,&standard,sizeof(standard));
+	append(fixture,&type,1);
+	append(fixture,&value,width);
+}
+
+static void questions(void){
+	ifr_fixture fixture;
+	begin_store(&fixture,64);
+	form_begin(&fixture,7);
+	append_numeric(&fixture,EFI_IFR_ONE_OF_OP,1,0,1,EFI_IFR_NUMERIC_SIZE_1,10,12,1,true);
+	append_option(&fixture,5,0,EFI_IFR_TYPE_NUM_SIZE_8,10,1);
+	append_option(&fixture,6,EFI_IFR_OPTION_DEFAULT,EFI_IFR_TYPE_NUM_SIZE_8,11,1);
+	append_default(&fixture,EFI_IFR_TYPE_NUM_SIZE_8,11,1);
+	opcode_end(&fixture);
+	append_numeric(&fixture,EFI_IFR_NUMERIC_OP,2,1,2,EFI_IFR_NUMERIC_SIZE_2,0x0100,0x0200,2,true);
+	append_default(&fixture,EFI_IFR_TYPE_NUM_SIZE_16,0x0123,2);
+	opcode_end(&fixture);
+	append_checkbox(&fixture,3,4,EFI_IFR_CHECKBOX_DEFAULT);
+	append_string(&fixture,4,8,1,8);
+	append_password(&fixture,5,24,1,4);
+	append_action(&fixture,6);
+	append_ref(&fixture,7,8);
+	opcode_end(&fixture);
+	form_begin(&fixture,8);
+	append_numeric(&fixture,EFI_IFR_NUMERIC_OP,8,40,1,EFI_IFR_NUMERIC_SIZE_1,0,9,1,false);
+	opcode_end(&fixture);
+	end(&fixture);
+	efi_hii_ifr ifr={0};
+	if(check(efi_hii_ifr_parse(fixture.bytes,fixture.at,&ifr)==EFI_SUCCESS,"parse scoped editable questions, options and defaults")){
+		container_val(set,list_first(ifr.sets),efi_hii_ifr_set,node);
+		container_val(page,list_first(set->forms),efi_hii_ifr_form,node);
+		efi_hii_ifr_question*one_of=efi_hii_ifr_question_find(set,1);
+		efi_hii_ifr_question*numeric=efi_hii_ifr_question_find(set,2);
+		efi_hii_ifr_question*checkbox=efi_hii_ifr_question_find(set,3);
+		efi_hii_ifr_question*text=efi_hii_ifr_question_find(set,4);
+		efi_hii_ifr_question*password=efi_hii_ifr_question_find(set,5);
+		efi_hii_ifr_question*action=efi_hii_ifr_question_find(set,6);
+		efi_hii_ifr_question*ref=efi_hii_ifr_question_find(set,7);
+		size_t options=0,count=0;
+		for(list*l=list_first(page?page->questions:NULL);l;l=list_next(l))count++;
+		for(list*l=list_first(one_of?one_of->options:NULL);l;l=list_next(l))options++;
+		check(one_of&&one_of->width==1&&options==2&&one_of->has_default&&one_of->default_value==11,
+			"one-of owns complete option values and their standard default");
+		check(numeric&&numeric->width==2&&numeric->minimum==0x100&&numeric->maximum==0x200&&
+			numeric->step==2&&numeric->default_value==0x123,"wide numeric fields retain exact bounds and default");
+		check(checkbox&&checkbox->default_value==1,"checkbox default flag is retained");
+		check(text&&text->width==18&&text->min_units==1&&text->max_units==8&&text->text,
+			"string question reserves UTF16 storage including terminator");
+		check(password&&password->width==10&&password->max_units==4&&password->text,
+			"password question owns bounded UTF16 storage");
+		check(action&&action->width==0&&ref&&ref->navigation==8&&count==7,
+			"action and reference questions remain navigable without storage bytes");
+	}
+	efi_hii_ifr_free(&ifr);
+	check(!ifr.sets&&!ifr.metadata,"question metadata teardown releases UTF16 storage");
+	begin(&fixture);
+	form_begin(&fixture,7);
+	append_option(&fixture,5,0,EFI_IFR_TYPE_NUM_SIZE_8,10,1);
+	opcode_end(&fixture);
+	end(&fixture);
+	check(rejected(&fixture),"one-of options require an enclosing question scope");
+	begin(&fixture);
+	form_begin(&fixture,7);
+	append_default(&fixture,EFI_IFR_TYPE_NUM_SIZE_8,10,1);
+	opcode_end(&fixture);
+	end(&fixture);
+	check(rejected(&fixture),"defaults require an enclosing question scope");
+	begin(&fixture);
+	form_begin(&fixture,7);
+	append_checkbox(&fixture,1,0,0);
+	append_checkbox(&fixture,1,1,0);
+	opcode_end(&fixture);
+	end(&fixture);
+	check(rejected(&fixture),"question IDs remain unique across all forms in a formset");
+	begin(&fixture);
+	form_begin(&fixture,7);
+	append_numeric(&fixture,EFI_IFR_NUMERIC_OP,1,5,2,EFI_IFR_NUMERIC_SIZE_2,0,9,1,false);
+	opcode_end(&fixture);
+	end(&fixture);
+	check(rejected(&fixture),"editable questions cannot cross their varstore bounds");
+}
+
+typedef struct browser_send_context{
+	efi_form_browser_state*browser;
+	uint64_t args[7];
+	efi_status status;
+}browser_send_context;
+
+static int browser_send_worker(void*data){
+	browser_send_context*context=data;
+	context->status=efi_hii_browser_method(context->browser,EFI_FORM_BROWSER_SEND_FORM,context->args);
+	return 0;
+}
+
+static bool browser_ready(efi_form_browser_state*browser){
+	for(unsigned i=0;i<2000;i++){
+		if(efi_hii_browser_ready(browser))return true;
+		task_msleep(1);
+	}
+	return false;
+}
+
+static bool keyboard_ready(efi_form_browser_state*browser){
+	efi_input_state*input=efi_provider_state(browser->hii->domain,EFI_PROVIDER_INPUT);
+	for(unsigned i=0;i<2000;i++){
+		if(efi_input_keyboard_present(input))return true;
+		task_msleep(1);
+	}
+	return false;
+}
+
+static task*browser_start(browser_send_context*context){
+	task*worker=task_create_kernel_ex("efi-form-browser",browser_send_worker,context,TASK_PRIORITY_DEFAULT,false);
+	if(!worker)return NULL;
+	if(task_start(worker)){
+		task_free(worker);
+		return NULL;
+	}
+	return worker;
+}
+
+static bool browser_finish(task*worker,browser_send_context*context){
+	if(!worker)return false;
+	int code=-1;
+	bool joined=!task_join(worker,&code)&&!code;
+	return check(joined&&context->status==EFI_SUCCESS,"SendForm blocks until the interactive session ends");
+}
+
+static void browser_fixture(ifr_fixture*fixture){
+	begin(fixture);
+	uint16_t store_size=64;
+	memcpy(fixture->bytes+fixture->store+offsetof(efi_ifr_varstore_efi,size),&store_size,sizeof(store_size));
+	form_begin(fixture,7);
+	append_numeric(fixture,EFI_IFR_NUMERIC_OP,1,0,1,EFI_IFR_NUMERIC_SIZE_1,1,20,1,true);
+	append_default(fixture,EFI_IFR_TYPE_NUM_SIZE_8,2,1);
+	opcode_end(fixture);
+	append_checkbox(fixture,2,1,0);
+	append_numeric(fixture,EFI_IFR_ONE_OF_OP,3,2,1,EFI_IFR_NUMERIC_SIZE_1,20,22,1,true);
+	append_option(fixture,5,0,EFI_IFR_TYPE_NUM_SIZE_8,20,1);
+	append_option(fixture,6,0,EFI_IFR_TYPE_NUM_SIZE_8,21,1);
+	append_option(fixture,7,0,EFI_IFR_TYPE_NUM_SIZE_8,22,1);
+	append_default(fixture,EFI_IFR_TYPE_NUM_SIZE_8,20,1);
+	opcode_end(fixture);
+	append_string(fixture,4,4,1,4);
+	append_password(fixture,5,16,1,4);
+	append_action(fixture,6);
+	append_ref(fixture,7,8);
+	opcode_end(fixture);
+	form_begin(fixture,8);
+	append_numeric(fixture,EFI_IFR_NUMERIC_OP,8,40,1,EFI_IFR_NUMERIC_SIZE_1,0,9,1,false);
+	opcode_end(fixture);
+	end(fixture);
+}
+
+static bool browser_setup(
+	efi_hii_database**out_state,efi_form_browser_state**out_browser,efi_domain**out_domain,
+	efi_hii_list**out_record,uintn_t*out_local,uintn_t*out_handles
+){
+	efi_domain*domain=efi_domain_create(10,EFI_EXECUTION_EL0);
+	if(!check(domain!=NULL,"create FormBrowser Runtime"))return false;
+	if(!check(!efi_execution_tables_create(domain),"publish FormBrowser2 with HII provider"))goto fail;
+	efi_form_browser_state*browser=efi_provider_state(domain,EFI_PROVIDER_FORM_BROWSER);
+	efi_hii_database*state=browser?browser->hii:NULL;
+	if(!check(browser&&state&&browser->interface,"locate FormBrowser2 provider state"))goto fail;
+	ifr_fixture fixture;
+	browser_fixture(&fixture);
+	efi_hii_list*record=zalloc(sizeof(*record));
+	uint8_t*bytes=NULL;
+	uintn_t local=0;
+	if(!check(!efi_domain_allocate_owned(domain,efi_bs_data,1,VM_READ|VM_WRITE,&local)&&record&&
+		(bytes=malloc(fixture.at))!=NULL,"allocate browser fixture buffers"))goto fail;
+	memcpy(bytes,fixture.bytes,fixture.at);
+	memcpy((void*)mm_phys_to_virt(local+528),&fixture_guid,sizeof(fixture_guid));
+	memcpy((void*)mm_phys_to_virt(local+560),L"Config",sizeof(L"Config"));
+	efi_protocol_view view={0};
+	check(efi_protocol_view_get(domain,browser->handle,&browser_guid,&view)==EFI_SUCCESS&&
+		view.interface==browser->interface,"FormBrowser2 is installed as its own protocol");
+	efi_hii_ifr probe={0};
+	check(efi_hii_ifr_parse(bytes,fixture.at,&probe)==EFI_SUCCESS,"browser fixture parses into a formset");
+	efi_hii_ifr_free(&probe);
+	record->handle=efi_hii_handle_new();
+	record->bytes=bytes;
+	record->size=fixture.at;
+	record->live=true;
+	list_obj_add(&state->lists,&record->node);
+	uintn_t handle=record->handle;
+	memcpy((void*)mm_phys_to_virt(local),&handle,sizeof(handle));
+	*out_state=state;
+	*out_browser=browser;
+	*out_domain=domain;
+	*out_record=record;
+	*out_local=local;
+	*out_handles=local;
+	return true;
+fail:
+	if(domain){
+		(void)efi_domain_terminate(domain);
+		efi_domain_unref(domain);
+	}
+	return false;
+}
+
+static void browser_teardown(efi_domain*domain,efi_form_browser_state*browser,efi_hii_list*record){
+	efi_hii_database*state=browser->hii;
+	efi_hii_browser_clear(browser);
+	if(record){
+		list_obj_strip(&state->lists,&record->node);
+		free(record->bytes);
+		free(record);
+	}
+	if(domain){
+		(void)efi_domain_terminate(domain);
+		efi_domain_unref(domain);
+	}
+}
+
+static void browser_callback(void){
+	efi_hii_database*state=NULL;
+	efi_form_browser_state*browser=NULL;
+	efi_domain*domain=NULL;
+	efi_hii_list*record=NULL;
+	uintn_t local=0,handles=0;
+	if(!browser_setup(&state,&browser,&domain,&record,&local,&handles))return;
+	browser_send_context context={.browser=browser,.args={
+		browser->interface,handles,1,local+528,7,0,local+520
+	}};
+	task*worker=browser_start(&context);
+	if(!check(worker!=NULL,"start an interactive SendForm worker"))goto done;
+	if(!check(browser_ready(browser),"SendForm publishes its active browser session"))goto stop;
+	uintn_t size=0;
+	memcpy((void*)mm_phys_to_virt(local+512),&size,sizeof(size));
+	memcpy((void*)mm_phys_to_virt(local+600),
+		L"OFFSET=0&WIDTH=1&VALUE=0c&OFFSET=4&WIDTH=a&VALUE=00000000000000000061"
+		L"&OFFSET=10&WIDTH=a&VALUE=00000000000000000070",
+		sizeof(L"OFFSET=0&WIDTH=1&VALUE=0c&OFFSET=4&WIDTH=a&VALUE=00000000000000000061"
+			L"&OFFSET=10&WIDTH=a&VALUE=00000000000000000070"));
+	uint64_t callback[]={browser->interface,local+512,local+600,false,local+528,local+560};
+	efi_status callback_status=efi_hii_browser_method(browser,EFI_FORM_BROWSER_BROWSER_CALLBACK,callback);
+	check(callback_status==EFI_SUCCESS,"BrowserCallback updates uncommitted numeric state by config body");
+	size=512;
+	memcpy((void*)mm_phys_to_virt(local+512),&size,sizeof(size));
+	memcpy((void*)mm_phys_to_virt(local+600),L"\0",sizeof(L"\0"));
+	callback[3]=true;
+	callback_status=efi_hii_browser_method(browser,EFI_FORM_BROWSER_BROWSER_CALLBACK,callback);
+	check(callback_status==EFI_SUCCESS&&
+		wcsstr((char16*)mm_phys_to_virt(local+600),L"OFFSET=0&WIDTH=1&VALUE=0c")!=NULL,
+		"BrowserCallback retrieves the updated uncommitted value");
+	efi_key_data submit={.key={.scan_code=SCAN_F10}};
+	check(!efi_hii_browser_key(browser,&submit),"queue an interactive submit key");
+	bool completed=browser_finish(worker,&context);
+	worker=NULL;
+	if(!completed)goto done;
+	check(efi_hii_browser_request(browser)==EFI_BROWSER_ACTION_REQUEST_SUBMIT,
+		"submit records the browser action request");
+	check(browser->session&&efi_hii_ifr_question_find(browser->session->set,1)->value.u64==12,
+		"BrowserCallback and submit preserve the edited numeric value");
+stop:
+	if(worker){
+		efi_key_data cancel={.key={.scan_code=SCAN_ESC}};
+		(void)efi_hii_browser_key(browser,&cancel);
+		(void)browser_finish(worker,&context);
+	}
+done:
+	browser_teardown(domain,browser,record);
+}
+
+static void browser_interactive(void){
+	efi_hii_database*state=NULL;
+	efi_form_browser_state*browser=NULL;
+	efi_domain*domain=NULL;
+	efi_hii_list*record=NULL;
+	uintn_t local=0,handles=0;
+	if(!browser_setup(&state,&browser,&domain,&record,&local,&handles))return;
+	browser_send_context context={.browser=browser,.args={
+		browser->interface,handles,1,local+528,7,0,local+520
+	}};
+	task*worker=browser_start(&context);
+	if(!check(worker!=NULL,"start the QMP-driven SendForm worker"))goto done;
+	if(!check(browser_ready(browser)&&keyboard_ready(browser),"wait for the browser and physical keyboard"))goto stop;
+	log_info("EFI FormBrowser2 edit ready");
+	bool completed=browser_finish(worker,&context);
+	worker=NULL;
+	if(!completed)goto done;
+	efi_hii_ifr_question*numeric=efi_hii_ifr_question_find(browser->session->set,1);
+	efi_hii_ifr_question*checkbox=efi_hii_ifr_question_find(browser->session->set,2);
+	efi_hii_ifr_question*one_of=efi_hii_ifr_question_find(browser->session->set,3);
+	efi_hii_ifr_question*string=efi_hii_ifr_question_find(browser->session->set,4);
+	efi_hii_ifr_question*password=efi_hii_ifr_question_find(browser->session->set,5);
+	efi_hii_ifr_question*action=efi_hii_ifr_question_find(browser->session->set,6);
+	check(numeric&&numeric->changed&&numeric->value.u64==3,"QMP plus edits a numeric question");
+	check(checkbox&&checkbox->changed&&checkbox->value.b,"QMP space toggles a checkbox");
+	check(one_of&&one_of->changed&&one_of->value.u64==21,"QMP right cycles a one-of option");
+	check(string&&string->changed&&!wcscmp(string->text,L"ab"),"QMP edits a bounded UTF16 string");
+	check(password&&password->changed&&!wcscmp(password->text,L"xy"),"QMP edits a bounded password");
+	check(action&&action->changed,"QMP Enter activates an action question");
+	check(browser->session->form&&browser->session->form->id==8,"QMP Enter follows a reference form");
+	check(efi_hii_browser_request(browser)==EFI_BROWSER_ACTION_REQUEST_SUBMIT,
+		"QMP F10 submits the edited form");
+	efi_hii_browser_clear(browser);
+	context=(browser_send_context){.browser=browser,.args={
+		browser->interface,handles,1,local+528,7,0,local+520
+	}};
+	worker=browser_start(&context);
+	if(!check(worker!=NULL&&browser_ready(browser),"restart SendForm for defaults and cancellation"))goto done;
+	log_info("EFI FormBrowser2 defaults ready");
+	completed=browser_finish(worker,&context);
+	worker=NULL;
+	if(!completed)goto done;
+	numeric=efi_hii_ifr_question_find(browser->session->set,1);
+	checkbox=efi_hii_ifr_question_find(browser->session->set,2);
+	one_of=efi_hii_ifr_question_find(browser->session->set,3);
+	string=efi_hii_ifr_question_find(browser->session->set,4);
+	password=efi_hii_ifr_question_find(browser->session->set,5);
+	check(numeric&&numeric->value.u64==2&&!checkbox->value.b&&one_of&&one_of->value.u64==20&&
+		string&&!string->text[0]&&password&&!password->text[0],"QMP F9 restores every form default");
+	check(efi_hii_browser_request(browser)==EFI_BROWSER_ACTION_REQUEST_EXIT,"QMP Escape cancels the form");
+stop:
+	if(worker){
+		efi_key_data cancel={.key={.scan_code=SCAN_ESC}};
+		(void)efi_hii_browser_key(browser,&cancel);
+		(void)browser_finish(worker,&context);
+	}
+done:
+	browser_teardown(domain,browser,record);
 }
 
 static void parser(void){
@@ -293,14 +704,119 @@ done:
 	efi_domain_unref(domain);
 }
 
+static void release_domain(void*data){
+	efi_domain_unref(data);
+}
+
+static task*guest_start(efi_domain*domain,const char*path){
+	char*argv[]={(char*)path,NULL};
+	task*child=user_task_create_format_args(
+		"efi-form-browser-guest",path,argv,NULL,"efi-arm64",efi_domain_ref(domain),release_domain
+	);
+	if(child&&task_start(child)){
+		user_task_discard(child);
+		child=NULL;
+	}
+	return child;
+}
+
+static bool guest_ready(efi_form_browser_state*browser,task*child){
+	task*pin=task_get(child);
+	bool ready=false;
+	for(unsigned i=0;i<5000;i++){
+		if(efi_hii_browser_ready(browser)){
+			ready=true;
+			break;
+		}
+		if(pin->state==TASK_ZOMBIE)break;
+		task_msleep(1);
+	}
+	task_put(pin);
+	return ready;
+}
+
+static void guest_cross_runtime(efi_hii_database*source){
+	if(!source||!list_first(source->lists))return;
+	efi_hii_list*record=container_of(list_first(source->lists),efi_hii_list,node);
+	uintn_t handle=record->handle;
+	efi_domain*foreign=efi_domain_create(2,EFI_EXECUTION_EL0);
+	if(!check(foreign!=NULL,"create a second FormBrowser2 Runtime"))return;
+	if(!check(!efi_execution_tables_create(foreign),"publish FormBrowser2 in the second Runtime"))goto done;
+	efi_form_browser_state*browser=efi_provider_state(foreign,EFI_PROVIDER_FORM_BROWSER);
+	efi_hii_database*hii=browser?browser->hii:NULL;
+	uintn_t local=0;
+	if(!check(browser&&hii&&!efi_domain_allocate_owned(
+		foreign,efi_bs_data,1,VM_READ|VM_WRITE,&local
+	),"allocate a second-Runtime handle array"))goto done;
+	memcpy((void*)mm_phys_to_virt(local),&handle,sizeof(handle));
+	uint64_t send[]={browser->interface,local,1,0,0,0,0};
+	check(efi_hii_browser_method(browser,EFI_FORM_BROWSER_SEND_FORM,send)==EFI_INVALID_PARAMETER,
+		"a package-list handle from another Runtime is rejected");
+	uint64_t capacity=0,name=0;
+	uint64_t callback[]={browser->interface,(uint64_t)(uintn_t)&capacity,local,false,0,name};
+	check(efi_hii_browser_method(browser,EFI_FORM_BROWSER_BROWSER_CALLBACK,callback)==EFI_NOT_READY,
+		"BrowserCallback is not ready in a Runtime without an active SendForm");
+done:
+	(void)efi_domain_terminate(foreign);
+	efi_domain_unref(foreign);
+}
+
+static void guest(void){
+	efi_domain*domain=efi_domain_create(10,EFI_EXECUTION_EL0);
+	if(!check(domain!=NULL,"create a guest FormBrowser2 Runtime"))return;
+	if(!check(!efi_execution_tables_create(domain),"publish FormBrowser2 for guest fixtures"))goto done;
+	efi_form_browser_state*browser=efi_provider_state(domain,EFI_PROVIDER_FORM_BROWSER);
+	efi_hii_database*hii=browser?browser->hii:NULL;
+	if(!check(browser&&hii&&browser->interface,"locate the guest FormBrowser2 state"))goto done;
+	task*sender=guest_start(domain,"/efi/form-browser-probe.efi");
+	if(!check(sender!=NULL,"start the guest ABI SendForm fixture"))goto done;
+	bool ready=guest_ready(browser,sender);
+	check(ready,"guest SendForm reaches the active browser through the published protocol");
+	guest_cross_runtime(hii);
+	task*worker=NULL;
+	bool callback_ok=false;
+	if(ready){
+		worker=guest_start(domain,"/efi/form-browser-callback-probe.efi");
+		check(worker!=NULL,"start the guest ABI BrowserCallback fixture");
+		if(worker){
+			task*pin=task_get(worker);
+			int code=-1;
+			callback_ok=!task_join(worker,&code)&&!code&&pin->image_status_valid&&
+				pin->image_status==EFI_SUCCESS;
+			task_put(pin);
+			check(callback_ok,"guest BrowserCallback handles reentrancy, malformed bodies and package removal");
+		}
+	}
+	efi_key_data key={.key={.scan_code=callback_ok?SCAN_F10:SCAN_ESC}};
+	check(efi_hii_browser_key(browser,&key)==EFI_SUCCESS,"release the guest SendForm with a queued key");
+	task*pin=task_get(sender);
+	int code=-1;
+	bool joined=!task_join(sender,&code);
+	check(joined&&!code&&pin->image_status_valid&&pin->image_status==EFI_SUCCESS,
+		"the guest SendForm fixture exits with EFI_SUCCESS");
+	task_put(pin);
+	check(efi_hii_browser_request(browser)==EFI_BROWSER_ACTION_REQUEST_SUBMIT,
+		"guest SendForm returns the submitted action request");
+	efi_hii_browser_clear(browser);
+done:
+	(void)efi_domain_terminate(domain);
+	efi_domain_unref(domain);
+}
+
 static int ifr_storage_selftest(void){
 	file*f=NULL;
 	if(file_open(NULL,&f,"/efi/ifr-variable-probe.efi",FILE_ROX))return ENODEV;
 	file_unref(f);
 	passed=failed=0;
 	parser();
+	questions();
+	browser_callback();
+	char qmp[8];
+	if(cmdline_get_value(qmp,sizeof(qmp),"form_browser_qmp"))browser_interactive();
 	transactions();
+	guest();
 	native();
+	log_info("EFI FormBrowser2 self test done: %u passed, %u failed",passed,failed);
 	log_info("EFI IFR storage self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

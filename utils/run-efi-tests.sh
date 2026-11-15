@@ -164,6 +164,7 @@ summary_pattern+='|EFI FontEx self test done:'
 summary_pattern+='|EFI UnicodeCollation self test done:'
 summary_pattern+='|EFI ConfigRouting self test done:'
 summary_pattern+='|EFI IFR storage self test done:'
+summary_pattern+='|EFI FormBrowser2 self test done:'
 summary_pattern+='|EFI firmware volume self test done:'
 summary_pattern+='|EFI FV2 self test done:'
 summary_pattern+='|EFI extraction self test done:'
@@ -240,6 +241,8 @@ build_targets+=("$BUILD_DIR/utils/efi-fixtures/font-ex-image-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/config-routing-probe.efi" "$BUILD_DIR/utils/efi-fixtures/config-routing-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/config-routing-route-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/ifr-variable-probe.efi")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/form-browser-probe.efi")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/form-browser-callback-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/fv-sample.fv")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/fv2-probe.efi" "$BUILD_DIR/utils/efi-fixtures/fv2-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/fv-extract.fv" "$BUILD_DIR/utils/efi-fixtures/codec-tiano.bin")
@@ -354,6 +357,8 @@ cp "$BUILD_DIR/utils/efi-fixtures/"{font-render-probe,font-render-fault}.efi "$L
 cp "$BUILD_DIR/utils/efi-fixtures/"{font-ex-probe,font-ex-fault,font-ex-image-fault}.efi "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/"{config-routing-probe,config-routing-fault,config-routing-route-fault}.efi "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/ifr-variable-probe.efi" "$LOGDIR/initramfs/efi/"
+cp "$BUILD_DIR/utils/efi-fixtures/"{form-browser-probe,form-browser-callback-probe}.efi "$LOGDIR/initramfs/efi/"
+chmod 755 "$LOGDIR/initramfs/efi/"{form-browser-probe,form-browser-callback-probe}.efi
 cp "$BUILD_DIR/utils/efi-fixtures/fv-sample.fv" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/"{fv2-probe,fv2-fault}.efi "$LOGDIR/initramfs/efi/"
 chmod 755 "$LOGDIR/initramfs/efi/"{fv2-probe,fv2-fault}.efi
@@ -510,6 +515,11 @@ run_case(){
 		input_pid=$!
 		qemu_test_register_child "$input_pid"
 	fi
+	if [ "$checks" = form_browser ];then
+		python3 utils/efi-console-input.py --socket "$uart" --qmp "$qmp" --log "$log" --pid "$vm_pid" --form-browser-only >"$LOGDIR/$name-console-input.log" 2>&1 &
+		input_pid=$!
+		qemu_test_register_child "$input_pid"
+	fi
 	if [ "$checks" = xhci ];then
 		python3 utils/efi-windows/xhci-console.py --socket "$uart" --log "$log" --pid "$vm_pid" >"$LOGDIR/$name-console-input.log" 2>&1 &
 		input_pid=$!
@@ -595,6 +605,16 @@ run_case(){
 		if [ "${EFI_DXE_NATIVE_EL1:-0}" = 1 ];then grep -aq 'EFI DXE native execution: el1' "$log";fi
 		printf 'PASS: %s (%s, %s vCPUs)\n' "$name" "$QEMU_ACCEL" "$cpus"
 		grep -aE 'EFI DXE.*(passed|self test done:|native execution:)' "$log"
+		return
+	fi
+	if [ "$checks" = form_browser ];then
+		grep -aEq 'EFI IFR storage self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		grep -aq 'EFI IFR variable storage probe passed' "$log"
+		grep -aq 'PASS: EFI FormBrowser2 edit ready (acknowledged QMP input)' "$LOGDIR/$name-console-input.log"
+		grep -aq 'PASS: EFI FormBrowser2 defaults ready (acknowledged QMP input)' "$LOGDIR/$name-console-input.log"
+		printf 'PASS: %s (%s, %s vCPUs, QMP keyboard)\n' "$name" "$QEMU_ACCEL" "$cpus"
+		grep -aE 'EFI IFR storage self test done:|EFI IFR variable storage probe passed' "$log"
+		grep -aE 'EFI FormBrowser2 (edit|defaults) ready' "$LOGDIR/$name-console-input.log"
 		return
 	fi
 	if [ "$checks" = memory_attribute ];then
@@ -978,6 +998,13 @@ fi
 if [ "${EFI_DXE_ONLY:-0}" = 1 ];then
 	run_case dxe-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-dxe kernel_only_test" dxe
 	run_case dxe-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-dxe kernel_only_test" dxe
+	exit
+fi
+if [ "${EFI_FORM_BROWSER_ONLY:-0}" = 1 ];then
+	run_case form-browser-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-ifr-storage kernel_only_test form_browser_qmp=1" form_browser
+	run_case form-browser-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-ifr-storage kernel_only_test form_browser_qmp=1" form_browser
+	GIC_VERSION=3 run_case form-browser-smp1-gic3 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-ifr-storage kernel_only_test form_browser_qmp=1" form_browser
+	GIC_VERSION=3 run_case form-browser-smp4-gic3 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-ifr-storage kernel_only_test form_browser_qmp=1" form_browser
 	exit
 fi
 if [ "${EFI_TE_ONLY:-0}" = 1 ];then

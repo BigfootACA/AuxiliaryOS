@@ -140,6 +140,8 @@ extern bool efi_input_keyboard_initialize(efi_input_device*device);
 extern void efi_input_keyboard_event(efi_input_device*device,const input_event_data*event);
 extern void efi_input_keyboard_resync(efi_input_device*device);
 extern efi_status efi_input_keyboard(efi_input_device*device,efi_input_method method,const uint64_t*args);
+extern bool efi_input_keyboard_present(efi_input_state*state);
+extern efi_status efi_input_keyboard_pop(efi_input_state*state,efi_key_data*key);
 /* Pointer methods/event helpers run with device->lock held; readiness predicates read release-published fields. */
 extern void efi_input_pointer_initialize(efi_input_device*device);
 extern void efi_input_pointer_event(efi_input_device*device,const input_event_data*event);
