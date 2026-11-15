@@ -262,6 +262,7 @@ out:
 	mutex_unlock(&media_lock);
 	if(start_virtual){
 		r=mtcodec_media_init();
+		if(!r&&mtcam_media_init)r=mtcam_media_init();
 		if(r){
 			mutex_lock_uninterruptible(&media_lock);
 			media_virtual_started=false;

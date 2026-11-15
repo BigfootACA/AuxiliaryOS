@@ -2,5 +2,6 @@
 target-kernel-media += $(O)/kernel/media/core.c.o
 target-kernel-media += $(O)/kernel/media/session.c.o
 target-kernel-media += $(O)/kernel/media/mtcodec.c.o
+target-kernel-media += $(O)/kernel/media/mtcam.c.o
 $(O)/kernel/media/builtin.a: $(target-kernel-media)
 target-kernel += $(O)/kernel/media/builtin.a

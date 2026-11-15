@@ -14,6 +14,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ipcbus-pci-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ipcbus-rtc-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/media-core-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/mtcodec-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/mtcam-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ipcbus-backlight-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ipcbus-regulator-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ipcbus-supply-selftest.c.o
