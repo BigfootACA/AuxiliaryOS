@@ -158,8 +158,8 @@ static int file_manager_posix_directory_read(
 		return -1;
 	}
 	while(produced<capacity){
-		const char*name;
-		uint64_t inode;
+		const char*name=NULL;
+		uint64_t inode=0;
 		int result=file_manager_posix_next_name(directory,&name,&inode);
 		if(result<0)return -1;
 		if(!result)break;
