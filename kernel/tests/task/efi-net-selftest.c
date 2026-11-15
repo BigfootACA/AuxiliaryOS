@@ -14,6 +14,7 @@
 #include<stdio.h>
 
 static unsigned passed,failed;
+static const efi_guid removal_borrowed_guid = {0x8237a004, 1, 2, {3}};
 
 typedef struct child_removal_test{
 	efi_domain*domain;
@@ -240,7 +241,7 @@ static void test_nic_removal(bool fail_tables){
 	efi_net_state*state=NULL;
 	efi_net_child*held=NULL;
 	efi_net_request*request=NULL;
-	uintn_t token=0,event=0;
+	uintn_t token=0,event=0,borrowed=0;
 	bool removed=false;
 	if(!check(dev!=NULL,"create a removable EFI network test NIC"))return;
 	dev->type=ARPHRD_ETHER;
@@ -271,9 +272,17 @@ static void test_nic_removal(bool fail_tables){
 		sizeof(efi_udp4_completion_token),&token),
 		"allocate a removal completion token"))goto unregister;
 	memset((void*)mm_phys_to_virt(token),0,sizeof(efi_udp4_completion_token));
+	efi_protocol_binding unrelated = {removal_borrowed_guid, token};
+
+	if (!check(!efi_protocol_install_many(domain, &borrowed, &unrelated, 1,
+		true, false, NULL, NULL), "create a borrowed child handle"))
+		goto unregister;
+	*(uintn_t *)mm_phys_to_virt(token) = borrowed;
 	if(!check(!efi_net_create_child(domain,nic,EFI_NET_CHILD_UDP4,token),
 		"create an actual provider child for removal"))goto unregister;
 	efi_net_child*child=container_of(list_first(nic->children),efi_net_child,node);
+	check(child->handle == borrowed && *(uintn_t *)mm_phys_to_virt(token) == borrowed,
+		"CreateChild installs its protocol on the requested borrowed handle");
 	uintn_t backing=child->backing;
 	held=efi_net_child_get(state,backing);
 	if(!check(held!=NULL,"retain the pending child during NIC removal"))goto unregister;
@@ -313,6 +322,14 @@ static void test_nic_removal(bool fail_tables){
 	check(removed_status==EFI_SUCCESS&&completion->status==EFI_ABORTED&&
 		!efi_net_request_pending(&held->rx_queue),
 		"real NIC removal aborts and signals its pending token");
+	uintn_t unrelated_interface = 0;
+
+	check(efi_protocol_lookup(domain, borrowed, &removal_borrowed_guid,
+		&unrelated_interface) == EFI_SUCCESS && unrelated_interface == token,
+		"NIC removal preserves unrelated protocols on a borrowed child");
+	check(efi_protocol_lookup(domain, borrowed, &gEfiUdp4ProtocolGuid,
+		&unrelated_interface) == EFI_UNSUPPORTED,
+		"NIC removal withdraws the UDP protocol from a borrowed child");
 	efi_net_child*stale=efi_net_child_get(state,backing);
 	check(!stale,"removed NIC child interfaces are stale");
 	if(stale)efi_net_child_put(domain,state,stale);
@@ -324,6 +341,8 @@ unregister:
 	if(domain){
 		if(held)efi_net_child_put(domain,state,held);
 		if(event)(void)efi_event_close(domain,event);
+		if (borrowed)
+			efi_protocol_remove_handle(domain, borrowed);
 		if(token)check(!efi_domain_free_pool(domain,token),
 			"release the removal completion token");
 		destroy_domain(domain);

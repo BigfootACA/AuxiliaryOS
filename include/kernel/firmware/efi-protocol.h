@@ -60,6 +60,8 @@ extern efi_status efi_protocol_install(efi_domain*domain,uintn_t*handle,const ef
 extern efi_status efi_protocol_lookup(efi_domain*domain,uintn_t handle,const efi_guid*guid,uintn_t*interface);
 extern efi_status efi_protocol_modify(efi_domain*domain,uintn_t handle,const efi_guid*guid,uintn_t old,uintn_t replacement,bool remove);
 extern void efi_protocol_remove_handle(efi_domain*domain,uintn_t handle);
+extern void efi_protocol_remove_binding(efi_domain *domain, uintn_t handle,
+					const efi_protocol_binding *pair);
 extern efi_status efi_protocol_first(efi_domain*domain,const efi_guid*guid,uintn_t*interface);
 /* A GUID has at most one interface per handle; NULL counts every installed interface. */
 extern size_t efi_protocol_count(efi_domain*domain,const efi_guid*guid);

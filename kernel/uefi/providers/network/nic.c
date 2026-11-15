@@ -192,10 +192,11 @@ static void fill_child_protocol(efi_net_state*state,efi_net_child_kind kind,efi_
 
 static efi_status add_child(
 	efi_domain*domain,efi_net_nic*nic,efi_net_child_kind kind,task*owner,
-	uintn_t guest_token,uintn_t*handle,efi_net_child**output
+	uintn_t guest_token, uintn_t requested_handle, uintn_t *handle, efi_net_child **output
 ){
 	efi_net_child*child=zalloc(sizeof(*child));
 	if(!child)return EFI_OUT_OF_RESOURCES;
+	child->handle = requested_handle;
 	__atomic_store_n(&child->refs,1,__ATOMIC_RELEASE);
 	__atomic_add_fetch(&nic->refs,1,__ATOMIC_RELAXED);
 	child->nic=nic;
@@ -239,7 +240,7 @@ efi_status efi_net_create_child(efi_domain*domain,efi_net_nic*nic,efi_net_child_
 		return EFI_INVALID_PARAMETER;
 	if(mm_copy_from_user(domain->mm,&token,(uintn_t)address,sizeof(token)))return EFI_INVALID_PARAMETER;
 	efi_net_child*child=NULL;
-	return add_child(domain,nic,kind,task_current(),(uintn_t)address,NULL,&child);
+	return add_child(domain, nic, kind, task_current(), (uintn_t)address, token, NULL, &child);
 }
 
 efi_status efi_net_tcp_add_child(
@@ -247,7 +248,7 @@ efi_status efi_net_tcp_add_child(
 	uint32_t remote_address,uint16_t remote_port,uintn_t*handle
 ){
 	efi_net_child*child=NULL;
-	efi_status status=add_child(domain,nic,EFI_NET_CHILD_TCP4,owner,0,handle,&child);
+	efi_status status = add_child(domain, nic, EFI_NET_CHILD_TCP4, owner, 0, 0, handle, &child);
 	if(status!=EFI_SUCCESS)return status;
 	child->file=file;
 	child->sock=socket_from_file(file);
@@ -691,7 +692,11 @@ void efi_net_children_clear(efi_domain*domain,efi_net_nic*nic){
 				efi_net_wake(nic->state);
 		}
 		list_obj_strip(&nic->children,&child->node);
-		efi_protocol_remove_handle(domain,child->handle);
+		efi_protocol_binding binding = {*child_guid(child->kind), child->backing};
+
+		efi_protocol_remove_binding(domain, child->handle, &binding);
+		(void)efi_protocol_close(domain, nic->handle, child_binding_guid(child->kind),
+					 nic->handle, child->handle);
 		efi_net_child_put(domain,nic->state,child);
 	}
 }
