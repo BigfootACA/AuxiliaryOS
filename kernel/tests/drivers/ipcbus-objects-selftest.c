@@ -278,6 +278,7 @@ static void trust_tests(void){
 	if(check(self&&probe_mm,"prepare a userspace policy probe")){
 		mm_struct*saved_mm=self->mm;
 		uid_t saved_euid=self->euid;
+		uint8_t saved_role=self->aux_role;
 		self->mm=probe_mm;
 		self->euid = 0;
 		self->cap_effective = 0;
@@ -296,14 +297,22 @@ static void trust_tests(void){
 		check(log_access_root(),
 		      "non-root CAP_SYSLOG can access the kernel log");
 		self->euid=1234;
+		self->aux_role=AUX_ROLE_NONE;
 		check(!ipcbus_policy_allows("/kernel/device/late")&&
 			!ipcbus_policy_allows("/kernel/driver/late")&&ipcbus_policy_allows("/kernelx/late"),
 			"userspace cannot squat on reserved names before lazy publication");
+		check(!ipcbus_policy_may_activate("/desktop/wm"),
+			"an ordinary caller cannot start a service under another owner's prefix");
+		self->aux_role=AUX_ROLE_MANAGER;
+		check(ipcbus_policy_may_activate("/desktop/wm")&&
+			!ipcbus_policy_may_activate("/kernel/device/late"),
+			"the manager can register declared user activators but not kernel prefixes");
 		self->euid=0;
 		check(!ipcbus_policy_allows("/kernel/device/root"),
 			"host root cannot publish under a kernel-reserved name");
 		self->mm=saved_mm;
 		self->euid=saved_euid;
+		self->aux_role=saved_role;
 	}
 	mm_unref(probe_mm);
 	check(!kobject_bus_register("/kernel/test/ipcbus-trust",&desc,NULL,&bus),"register a restricted object");

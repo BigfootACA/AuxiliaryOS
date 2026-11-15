@@ -196,7 +196,7 @@ static intn_t do_register(uintn_t busfd,uintn_t uargs,reg_kind kind){
 	if(mode==IPCBUS_SUB_NAME)r=ipcbus_copy_names(mm,(uintn_t)a.path,(uintn_t)a.name,path,name);
 	else r=ipcbus_copy_path(mm,(uintn_t)a.path,path);
 	if(r)return -r;
-	if(kind==REG_SUBSCRIBE&&(mode==IPCBUS_SUB_ACTIVATOR?!ipcbus_policy_allows(path):
+	if(kind==REG_SUBSCRIBE&&(mode==IPCBUS_SUB_ACTIVATOR?!ipcbus_policy_may_activate(path):
 		mode==IPCBUS_SUB_MONITOR&&!ipcbus_policy_may_monitor(path)))
 		return -EACCES;
 	if(!(bus=bus_get((intn_t)busfd,&conn,&r)))return -r;

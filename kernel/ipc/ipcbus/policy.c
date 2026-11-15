@@ -72,6 +72,14 @@ bool ipcbus_policy_allows(const char*path){
 	return allowed(path);
 }
 
+bool ipcbus_policy_may_activate(const char*path){
+	task*t=task_current();
+	bool kernel=!t||!t->mm;
+	if(!ipcbus_policy_path_allowed(path,kernel))return false;
+	if(kernel||t->aux_role==AUX_ROLE_MANAGER)return true;
+	return allowed(path);
+}
+
 bool ipcbus_policy_may_monitor(const char*prefix){
 	return allowed(prefix);
 }

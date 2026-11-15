@@ -1124,6 +1124,7 @@ extern int ipcbus_method_create_service(const char*path,const char*name,const ch
 
 // policy.c: whether the current task may make names under path, or monitor a prefix
 extern bool ipcbus_policy_allows(const char*path);
+extern bool ipcbus_policy_may_activate(const char*path);
 // kernel-owned names cannot be taken, replaced or given away by user policy
 // the current caller's authority for a property value read on its behalf
 extern void ipcbus_read_current(ipcbus_kread*read,const ipcbus_conn*bus);
