@@ -748,9 +748,9 @@ static int task_signal_method(ipcbus_kcall*call,void*data){
 	task_namespace_put(ns);
 	if(r)return r;
 	task*sender=sender_pid>0?task_find_get(sender_pid):task_get(task_current());
-	bool allowed=sender&&signal_may_send(sender,t,(int)signal);
+	int allowed=sender?signal_check_permission(sender,t,(int)signal):EPERM;
 	task_put(sender);
-	if(!allowed)r=EPERM;
+	if(allowed)r=allowed;
 	else if(!signal)r=0;
 	else r=signal_send(t,(int)signal,SI_USER,0);
 	task_put(t);

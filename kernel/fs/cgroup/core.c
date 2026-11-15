@@ -11,6 +11,7 @@
 #include<kernel/ns/cgroup.h>
 #include<kernel/task/signal.h>
 #include"../../task/signal/signal-group.h"
+#include<kernel/security/security.h>
 
 spinlock cgroup_lock=spinlock_initiator;
 cgroup cgroup_root={.refs=1,.children=list_queue_initiator,.id=1,.name=""};
@@ -308,7 +309,8 @@ int cgroup_attach(cgroup*cg,pid_t pid,bool thread){
 		return r?:ESRCH;
 	}
 	// a process moves only as one may signal it
-	for(size_t i=0;i<n&&!r;i++)if(!signal_may_send(cur,tasks[i],0))r=EPERM;
+	for(size_t i=0;i<n&&!r;i++)r=signal_check_permission(cur,tasks[i],0);
+	for(size_t i=0;i<n&&!r;i++)r=security_cgroup_attach(tasks[i],cg);
 	// the groups the tasks leave, let go of with the lock dropped
 	if(!r&&!(old=zalloc(n*sizeof(*old))))r=ENOMEM;
 	spinlock_lock(&cgroup_lock);
@@ -353,7 +355,7 @@ int cgroup_signal(cgroup*cg,int sig){
 	if(sig<=0||sig>=NSIG)return EINVAL;
 	n=collect(0,false,cg,&tasks,&r);
 	for(size_t i=0;i<n&&!r;i++)
-		if(!signal_may_send(current,tasks[i],sig))r=EPERM;
+		r=signal_check_permission(current,tasks[i],sig);
 	for(size_t i=0;i<n;i++){
 		if(!r&&tasks[i]->tgid!=1)
 			(void)signal_send(tasks[i],sig,SI_USER,0);

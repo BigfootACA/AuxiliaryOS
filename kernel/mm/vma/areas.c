@@ -11,6 +11,7 @@
 #define TAG "vma"
 #include"vma-private.h"
 #include<kernel/mm/cache.h>
+#include<kernel/security/security.h>
 
 static spinlock mm_ref_lock=spinlock_initiator;
 static spinlock mm_registry_lock=spinlock_initiator;
@@ -234,6 +235,15 @@ mm_struct*mm_new(void){
 		free(mm);
 		EPRET(ENOMEM);
 	}
+	int error=security_blob_alloc(SECURITY_BLOB_MM,&mm->security);
+	if(!error)error=security_mm_alloc(mm);
+	if(error){
+		security_mm_free(mm);
+		security_blob_free(mm->security);
+		mmu_free_tbl(mm->root);
+		free(mm);
+		EPRET(error);
+	}
 	mm->stack_top=VIRT_USER_STACK_TOP;
 	spinlock_lock(&mm_registry_lock);
 	list_obj_insert(&mm_registry,&mm->registry);
@@ -263,7 +273,7 @@ void mm_object_put(mm_struct*mm){
 	uintn_t flags=spinlock_lock_irqsave(&mm_ref_lock);
 	bool last=!--mm->object_refs;
 	spinlock_unlock_irqrestore(&mm_ref_lock,flags);
-	if(last)free(mm);
+	if(last){security_mm_free(mm);security_blob_free(mm->security);free(mm);}
 }
 
 // pages mapped one after another, unmapped in one call at most

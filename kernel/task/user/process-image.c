@@ -223,14 +223,22 @@ static int exec_prepare_ids(task*t,const exec_image*image,struct security_cred*n
 	}
 	next->suid=next->euid;
 	next->sgid=next->egid;
-	int result=security_bprm_creds_from_file(next,&old,&effective_image);
+	int result=security_cred_duplicate(next,&old);
+	if(!result){
+		result=security_bprm_creds_for_exec(t,&effective_image);
+		if(!result)result=security_bprm_creds_from_file(next,&old,&effective_image);
+		if(!result)result=security_bprm_check_security(t,&effective_image,next);
+		if(result)security_cred_abort(next);
+	}
 	sched_lock_release();
 	return result;
 }
 
-static bool exec_set_ids(task*t,const exec_image*image,const struct security_cred*next){
+static bool exec_set_ids(task*t,const exec_image*image,struct security_cred*next){
 	uint32_t euid=t->euid,egid=t->egid;
-	security_cred_install(t,next);
+	security_bprm_committing_creds(t);
+	security_cred_commit(t,next);
+	security_bprm_committed_creds(t);
 	// what it became is not sent the signal its parent's death was to send
 	if(t->euid!=euid||t->egid!=egid)t->pdeath_signal=0;
 	return image->nondumpable||image->mm->nondumpable||t->euid!=euid||t->egid!=egid;
@@ -242,7 +250,8 @@ static bool exec_set_ids(task*t,const exec_image*image,const struct security_cre
  */
 int user_task_entry(void*arg){
 	int r;
-	struct security_cred next_creds;
+	struct security_cred next_creds={0};
+	bool creds_ready=false;
 	char*task_cmdline=NULL;
 	task_environment*old_environ=NULL;
 	size_t task_cmdline_len=0;
@@ -280,6 +289,7 @@ int user_task_entry(void*arg){
 	if (r)
 		goto fail;
 	if((r=exec_prepare_ids(t,&image,&next_creds)))goto fail;
+	creds_ready=true;
 	mm=image.mm;
 	task_cmdline=flatten_strings(info->argv,&task_cmdline_len);
 	if(unlikely(!task_cmdline)){
@@ -365,6 +375,7 @@ int user_task_entry(void*arg){
 	exec_task_resume(t,&context);
 	arch_user_return(&context);
 fail:
+	if(creds_ready)security_cred_abort(&next_creds);
 	if(t)t->exec_error=r;
 	free(task_cmdline);
 	if(t&&t->mm==mm)t->mm=NULL;
@@ -377,7 +388,8 @@ intn_t task_execve(
 	const char*path,char*const argv[],char*const envp[],uint32_t file_flags
 ){
 	int r;
-	struct security_cred next_creds;
+	struct security_cred next_creds={0};
+	bool creds_ready=false;
 	char*name,*oldname,*cmdline=NULL,*oldcmdline;
 	task_environment*environ=NULL,*old_environ=NULL;
 	size_t cmdline_len=0;
@@ -401,6 +413,7 @@ intn_t task_execve(
 	if (r)
 		goto fail;
 	if((r=exec_prepare_ids(t,&image,&next_creds)))goto fail;
+	creds_ready=true;
 	mm=image.mm;
 	if(image.type!=EXEC_EFI&&unlikely((r=signal_setup_mm(mm))!=0))goto fail;
 	cmdline=flatten_strings(argv,&cmdline_len);
@@ -488,6 +501,7 @@ intn_t task_execve(
 	return (intn_t)image.args[0];
 #endif
 fail:
+	if(creds_ready)security_cred_abort(&next_creds);
 	nsproxy_put(exec_namespaces);
 	free(cmdline);
 	task_environment_put(environ);

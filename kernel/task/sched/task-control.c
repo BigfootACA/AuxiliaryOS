@@ -346,6 +346,8 @@ int task_set_nice(task*t,int nice_value){
 	int priority;
 	if(unlikely(!t||nice_value<-20||nice_value>19))RET(EINVAL);
 	if(unlikely(t->is_idle))RET(EPERM);
+	int error=security_task_setnice(t,nice_value);
+	if(error)return error;
 	priority=((nice_value+20)*32)/40;
 	if(priority>TASK_PRIORITY_LOWEST)priority=TASK_PRIORITY_LOWEST;
 	sched_lock_acquire();
@@ -429,6 +431,8 @@ int task_set_pgid(task*t,pid_t pgid){
 	if(unlikely(!cur))RET(ESRCH);
 	if(unlikely(t!=cur&&t->ppid!=cur->pid))RET(EPERM);
 	if(pgid==0)pgid=t->pid;
+	int error=security_task_setpgid(t,(uint32_t)pgid);
+	if(error)return error;
 	sched_lock_acquire();
 	if(unlikely(t->sid!=cur->sid)||unlikely(t->sid==t->pid)){
 		sched_lock_release();

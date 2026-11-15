@@ -16,6 +16,7 @@
 #ifdef CONFIG_SCHED_SELFTEST
 #include"signal-lock-test.h"
 #endif
+#include<kernel/security/security.h>
 
 static spinlock signal_handlers_ref_lock=spinlock_initiator;
 
@@ -533,11 +534,17 @@ int signal_send_pgrp(int pgid,int sig){
 	return sent?0:last;
 }
 
-bool signal_may_send(const task*sender,const task*t,int sig){
+static bool signal_dac_allows(const task*sender,const task*t,int sig){
 	if(!sender||!sender->euid)return true;
 	if(sender->euid==t->uid||sender->euid==t->suid||sender->uid==t->uid||sender->uid==t->suid)return true;
 	// a session's processes may always wake each other
 	return sig==SIGCONT&&sender->sid==t->sid;
+}
+
+int signal_check_permission(const task*sender,const task*t,int sig){
+	if(!t)return ESRCH;
+	if(!signal_dac_allows(sender,t,sig))return EPERM;
+	return security_task_kill(sender,t,sig);
 }
 
 int signal_kill_many(pid_t pgid,int sig,task*sender){
@@ -569,12 +576,13 @@ int signal_kill_many(pid_t pgid,int sig,task*sender){
 	for(i=0;i<n;i++){
 		task*t=task_find_get(pids[i]);
 		if(!t)continue;
-		if(!signal_may_send(sender,t,sig))denied++;
+		int error=signal_check_permission(sender,t,sig);
+		if(error)denied=error;
 		else if(!sig||!signal_send(t,sig,SI_USER,0))sent++;
 		task_put(t);
 	}
 	free(pids);
-	return sent?0:denied?EPERM:ESRCH;
+	return sent?0:denied?:ESRCH;
 }
 
 int signal_raise(int sig,int code,uint64_t addr){

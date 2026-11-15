@@ -23,6 +23,7 @@ struct devfs_entry;
 struct security_cred;
 struct exec_image;
 struct task_ptrace_creds;
+struct mm_struct;
 
 #define SECURITY_MAX_MODULES 8
 
@@ -47,7 +48,7 @@ struct security_blob_sizes {
 struct security_operations {
 	uint64_t id;
 	bool (*enabled)(void);
-#define SECURITY_HOOK(name, params, args) int (*name) params;
+#define SECURITY_HOOK(ret, name, params, args) ret (*name) params;
 #include <kernel/security/hook-defs.h>
 #undef SECURITY_HOOK
 };
@@ -66,8 +67,8 @@ struct security_module {
 	INITDATA(security_##name, INITDATA_SECURITY_MODULE, &security_module_##name)
 
 struct security_hook_heads {
-#define SECURITY_HOOK(name, params, args) \
-	struct { unsigned count; int (*hooks[SECURITY_MAX_MODULES]) params; } name;
+#define SECURITY_HOOK(ret, name, params, args) \
+	struct { unsigned count; ret (*hooks[SECURITY_MAX_MODULES]) params; } name;
 #include <kernel/security/hook-defs.h>
 #undef SECURITY_HOOK
 };
@@ -77,7 +78,7 @@ extern const struct security_hook_heads *const security_hooks;
 extern struct security_hook_heads security_hook_table __attribute__((visibility("hidden")));
 #include <kernel/security/branch.h>
 
-#define SECURITY_HOOK(name, params, args) \
+#define SECURITY_DISPATCH_int(name, params, args) \
 	static inline int security_##name params { \
 		if (!security_hook_active(name)) return 0; \
 		const struct security_hook_heads *heads = security_hooks; \
@@ -87,10 +88,19 @@ extern struct security_hook_heads security_hook_table __attribute__((visibility(
 		} \
 		return 0; \
 	}
-#define SECURITY_CAPABLE_HOOK(name, params, args)
+#define SECURITY_DISPATCH_void(name, params, args) \
+	static inline void security_##name params { \
+		if (!security_hook_active(name)) return; \
+		for (unsigned i = 0; i < security_hooks->name.count; i++) \
+			security_hooks->name.hooks[i] args; \
+	}
+#define SECURITY_HOOK(ret, name, params, args) SECURITY_DISPATCH_##ret(name, params, args)
+#define SECURITY_CAPABLE_HOOK(ret, name, params, args)
 #include <kernel/security/hook-defs.h>
 #undef SECURITY_CAPABLE_HOOK
 #undef SECURITY_HOOK
+#undef SECURITY_DISPATCH_int
+#undef SECURITY_DISPATCH_void
 
 static inline int security_capable(const struct task *task, unsigned cap)
 {

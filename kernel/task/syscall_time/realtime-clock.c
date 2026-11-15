@@ -19,6 +19,7 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/task/syscall.h>
+#include<kernel/security/security.h>
 #include<kernel/time/timer.h>
 #include<kernel/time/rtc.h>
 #include<kernel/core/spinlock.h>
@@ -254,6 +255,7 @@ int syscall_time_set(const timespec*value){
 	uint64_t frequency;
 	int r;
 	if(unlikely(!realtime_time_valid(value)))RET(EINVAL);
+	if((r=security_settime()))return r;
 	frequency=timer_read_freq();
 	if(unlikely(!frequency))RET(ENODEV);
 	spinlock_lock(&realtime_lock);
@@ -413,6 +415,7 @@ int syscall_time_adjust(time_discipline_request*request){
 	int64_t offset_ns=0,legacy_offset=0;
 	timespec current;
 	if(unlikely(!request))RET(EINVAL);
+	if(request->modes&&(r=security_settime()))return -r;
 	if((r=realtime_ensure())!=0)return -r;
 	modes=request->modes;
 	spinlock_lock(&realtime_lock);

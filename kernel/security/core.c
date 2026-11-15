@@ -102,7 +102,7 @@ void security_init(void)
 			offsets[i][k] = total;
 			if (size) blob_sizes[k] = total + size;
 		}
-#define SECURITY_HOOK(name, params, args) \
+#define SECURITY_HOOK(ret, name, params, args) \
 		if (module->ops->name) \
 			security_hook_table.name.hooks[security_hook_table.name.count++] = module->ops->name;
 #include <kernel/security/hook-defs.h>

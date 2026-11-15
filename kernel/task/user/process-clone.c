@@ -9,6 +9,7 @@
 #include<kernel/ns/nsproxy.h>
 #include<kernel/ns/mnt.h>
 #include<kernel/ns/capable.h>
+#include<kernel/security/security.h>
 #include<kernel/task/fs.h>
 #include<kernel/task/task-api.h>
 #include<kernel/task/pidfd.h>
@@ -100,6 +101,7 @@ intn_t task_clone(
 	if(unlikely((r=ns_flags_supported(nsflags))!=0))return -r;
 	if(unlikely((flags&CLONE_FS)&&(flags&(CLONE_NEWNS|CLONE_NEWUSER))))return -EINVAL;
 	if(unlikely(nsflags&&!ns_capable(NULL,NS_CAP_SYS_ADMIN)))return -EPERM;
+	if(nsflags&&(r=security_namespace_unshare(nsflags)))return -r;
 	if(unlikely((flags&CLONE_NEWTIME)&&(flags&CLONE_VM)))return -EINVAL;
 	if(unlikely((flags&CLONE_NEWUSER)&&(flags&(CLONE_THREAD|CLONE_VM))))return -EINVAL;
 	if(unlikely(nsflags&&(flags&CLONE_THREAD)))return -EINVAL;
@@ -194,7 +196,7 @@ intn_t task_clone(
 	child->ppid=(flags&CLONE_THREAD)?parent->ppid:parent->tgid;
 	child->pgid=parent->pgid;
 	child->sid=parent->sid;
-	task_creds_copy(child,parent);
+	if((r=task_creds_copy(child,parent)))goto fail;
 	if (flags & CLONE_NEWUSER) {
 		child->aux_role = AUX_ROLE_NONE;
 		child->aux_role_instance = 0;

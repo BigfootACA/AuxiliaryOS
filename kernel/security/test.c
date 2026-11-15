@@ -23,21 +23,46 @@ REGISTER_CMDLINE(security_test) {
 
 static bool enabled(void) { return test_enabled; }
 
+static bool selected(const struct task *task)
+{
+	return task && task->name && !strcmp(task->name,"lsm-deny");
+}
+
 static int deny_capable(const struct task *task, unsigned cap)
 {
 	(void)cap;
 	if (task != denied_task) {
-		return task && task->name && !strcmp(task->name,"lsm-deny") ? EACCES : 0;
+		return selected(task) ? EACCES : 0;
 	}
 	calls++;
 	return EACCES;
 }
 
+static int deny_kill(const struct task *sender, const struct task *target, int signal)
+{
+	(void)target; (void)signal;
+	return selected(sender) ? EACCES : 0;
+}
+
+static int deny_nice(struct task *task, int nice)
+{
+	(void)nice;
+	return selected(task) ? EACCES : 0;
+}
+
+static int deny_cred(struct security_cred *next, const struct security_cred *old)
+{
+	(void)next; (void)old;
+	return selected(task_current()) ? EACCES : 0;
+}
+
 static const struct security_operations test_ops = {
 	.id = 0xffff0001, .enabled = enabled, .capable = deny_capable,
+	.task_kill = deny_kill, .task_setnice = deny_nice, .cred_prepare = deny_cred,
 };
 static const struct security_blob_sizes test_blobs = {
 	.size[SECURITY_BLOB_TASK] = 17,
+	.size[SECURITY_BLOB_CRED] = 17,
 };
 REGISTER_SECURITY_MODULE(ktest, 1000, &test_ops, &test_blobs);
 

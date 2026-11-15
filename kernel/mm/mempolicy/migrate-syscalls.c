@@ -15,6 +15,7 @@
 #include<kernel/task/syscall.h>
 #include<kernel/mm/page.h>
 #include<kernel/mm/vma.h>
+#include<kernel/security/security.h>
 #include<kernel/mm/numa.h>
 #include<kernel/mm/mempolicy.h>
 #include<kernel/task/cgroup.h>
@@ -43,11 +44,15 @@ static int target_mm(pid_t pid,mm_struct**out,nodemask_t*memory){
 	if(!pid){
 		t=current;
 		if(!t||!t->mm)RET(EINVAL);
+		int error=security_task_movememory(t);
+		if(error)return error;
 		task_memory_mask(t,memory);
 		*out=mm_ref(t->mm);
 		return *out?0:EINVAL;
 	}
 	if(!(t=task_find_vpid_get(pid)))RET(ESRCH);
+	int error=security_task_movememory(t);
+	if(error){task_put(t);return error;}
 	int access=task_ptrace_mm_get(t,TASK_PTRACE_REALCREDS,out);
 	if(access){
 		task_put(t);

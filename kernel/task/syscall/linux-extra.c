@@ -162,6 +162,8 @@ static int sched_target_permission(task*t,bool raise_priority){
 
 static int sched_policy_permission(task*t,uint32_t old_policy,uint32_t policy,bool raise_priority){
 	task*cur=task_current();
+	int error=security_task_setscheduler(t,policy);
+	if(error)return error;
 	if(policy==SCHED_IDLE)return sched_target_permission(t,false);
 	if(old_policy==SCHED_IDLE&&policy!=SCHED_IDLE)
 		return task_capable(cur,NS_CAP_SYS_NICE)?0:EPERM;
@@ -424,8 +426,12 @@ static intn_t sys_capset(
 	sched_lock_acquire();
 	struct security_cred old=security_cred_read(t),next=old;
 	next.permitted=permitted,next.effective=effective,next.inheritable=inheritable;
-	int error=security_capset(&next,&old);
-	if(!error)security_cred_install(t,&next);
+	int error=security_cred_duplicate(&next,&old);
+	if(!error){
+		error=security_capset(&next,&old);
+		if(!error)security_cred_commit(t,&next);
+		else security_cred_abort(&next);
+	}
 	sched_lock_release();
 	if(error)return -error;
 	return 0;
@@ -576,7 +582,7 @@ static intn_t sys_pidfd_send_signal(
 		file_unref(fo);
 		return -ESRCH;
 	}
-	if(!signal_may_send(task_current(),t,(int)sig))r=EPERM;
+	if((r=signal_check_permission(task_current(),t,(int)sig))){}
 	else if(sig==0)r=0;
 	else r=signal_send(t,(int)sig,SI_USER,0);
 	task_put(t);

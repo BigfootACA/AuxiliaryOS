@@ -1,5 +1,6 @@
 #define TAG "vma"
 #include"vma-private.h"
+#include<kernel/security/security.h>
 #include<kernel/mm/cache.h>
 #include<kernel/mm/mempolicy.h>
 #include<kernel/mm/oom.h>
@@ -769,6 +770,8 @@ mm_struct*mm_clone(mm_struct*src){
 	mm_invalidation range={0};
 	if(unlikely(!src))EPRET(EINVAL);
 	if(unlikely(!(dst=mm_new())))return NULL;
+	int error=security_mm_clone(dst,src);
+	if(error){mm_unref(dst);EPRET(error);}
 	dst->nondumpable=__atomic_load_n(&src->nondumpable,__ATOMIC_RELAXED);
 	spinlock_lock(&src->lock);
 	dst->brk_start=src->brk_start;

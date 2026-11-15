@@ -416,6 +416,8 @@ struct task{
 	 */
 	uid_t uid,euid,suid;
 	gid_t gid,egid,sgid;
+	void *security;
+	void *cred_security;
 	/*
 	 * Phase 1 system-role credential.  The pending role is inherited by
 	 * fork and becomes active only for a trusted kifs image.

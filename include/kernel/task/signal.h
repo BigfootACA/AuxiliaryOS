@@ -240,7 +240,7 @@ extern spinlock signal_readers_lock;
  * Whether sender may signal t, as POSIX says: root, a process of the same
  * real or effective user as t's real or saved one, or SIGCONT in its session.
  */
-extern bool signal_may_send(const struct task*sender,const struct task*t,int sig);
+extern int signal_check_permission(const struct task*sender,const struct task*t,int sig);
 
 /*
  * kill(2) for groups: every process in pgid, or with pgid 0 every one but

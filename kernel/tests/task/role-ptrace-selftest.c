@@ -6,6 +6,7 @@
 #include<kernel/core/log.h>
 #include<kernel/mm/vma.h>
 #include<kernel/ns/capable.h>
+#include<kernel/security/security.h>
 #include<kernel/task/task.h>
 #include<kernel/task/task-api.h>
 #include<kernel/task/syscall.h>
@@ -20,7 +21,8 @@ static int role_ptrace_selftest(void){
 	if(!subject)return ENOMEM;
 	if(!(subject->mm=mm_new())){free(subject);return ENOMEM;}
 	strlcpy(unit,caller->aux_role_unit,sizeof(unit));
-	task_creds_copy(subject,caller);
+	int error=task_creds_copy(subject,caller);
+	if(error){mm_unref(subject->mm);free(subject);return error;}
 	subject->tgid=caller->tgid+123;
 	caller->cap_effective=caller->cap_permitted=NS_CAP_FULL;
 	caller->aux_role=AUX_ROLE_NONE;
@@ -58,6 +60,8 @@ static int role_ptrace_selftest(void){
 	caller->cap_effective=effective;
 	caller->cap_permitted=permitted;
 	mm_unref(subject->mm);
+	struct security_cred cred=security_cred_read(subject);
+	security_cred_abort(&cred);
 	free(subject);
 	log_info("role ptrace self test: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;

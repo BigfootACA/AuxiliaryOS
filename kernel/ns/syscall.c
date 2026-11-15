@@ -18,6 +18,7 @@
 #include<kernel/ns/nsproxy.h>
 #include<kernel/ns/nsfs.h>
 #include<kernel/ns/capable.h>
+#include<kernel/security/security.h>
 #include<kernel/ns/pid.h>
 #include<kernel/ns/mnt.h>
 #include<kernel/task/fs.h>
@@ -42,6 +43,7 @@ static intn_t sys_unshare(uintn_t flags,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t
 	if((r=ns_flags_supported(nsflags))!=0)return -r;
 	if((nsflags&CLONE_NEWUSER)&&!task_is_single_threaded(tsk))return -EINVAL;
 	if(nsflags&&!ns_capable(NULL,NS_CAP_SYS_ADMIN))return -EPERM;
+	if((r=security_namespace_unshare(flags)))return -r;
 	if(flags&CLONE_FS){
 		fs_context*old=task_fs_get(tsk);
 		fsc=fs_context_clone(old);
@@ -138,6 +140,10 @@ static intn_t sys_setns(uintn_t fd,uintn_t nstype,uintn_t a2,uintn_t a3,uintn_t 
 	if(type->index==NS_USER&&!task_is_single_threaded(tsk)){
 		ns_put(ns);
 		return -EINVAL;
+	}
+	if((r=security_namespace_install(type->clone_flag))!=0){
+		ns_put(ns);
+		return -r;
 	}
 	if((r=nsproxy_replace(tsk->nsproxy,type->index,ns,&proxy))!=0){
 		ns_put(ns);

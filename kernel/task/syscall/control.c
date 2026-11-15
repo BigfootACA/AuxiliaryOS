@@ -20,6 +20,7 @@
 #include<kernel/task/signal.h>
 #include<kernel/mm/vma.h>
 #include<kernel/ns/capable.h>
+#include<kernel/security/security.h>
 #include<kernel/ns/pid.h>
 #include<kernel/fs/filesystem.h>
 #if defined(__aarch64__)
@@ -204,6 +205,8 @@ static intn_t sys_prctl(uintn_t option,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t 
 	intn_t r=0;
 	(void)a5;
 	if(!t)return -ESRCH;
+	int error=security_task_prctl(t,option,a1,a2,a3,a4);
+	if(error)return -error;
 	switch(option){
 #if defined(__aarch64__)
 		case PR_SVE_SET_VL:
@@ -355,12 +358,15 @@ static int do_prlimit(task*target,unsigned resource,const struct user_rlimit64*i
 	struct task_rlimit*l;
 	list*lh;
 	if(resource>=TASK_RLIMITS)return EINVAL;
+	int error=security_task_prlimit(target,resource,in!=NULL);
+	if(error)return error;
 	l=&target->rlimits[resource];
 	if(out)*out=(struct user_rlimit64){l->cur,l->max};
 	if(!in)return 0;
 	if(in->cur>in->max)return EINVAL;
 	if(in->max>l->max&&cur&&cur->euid)return EPERM;
 	if(resource==TASK_RLIMIT_NOFILE&&in->max>RLIMIT_NOFILE_MAX)return EPERM;
+	if((error=security_task_setrlimit(target,resource,in->cur,in->max)))return error;
 	// a process's limit, kept in each of its threads, so every one of them takes it
 	sched_lock_acquire();
 	if((lh=list_first(sched_tasks)))do{

@@ -243,7 +243,7 @@ static intn_t sys_kill(uintn_t pid,uintn_t sig,uintn_t a2,uintn_t a3,uintn_t a4,
 	if(!target)
 		return -ESRCH;
 	// signal 0 is the existence check, and must post nothing
-	if(!signal_may_send(cur,target,(int)sig))r=EPERM;
+	if((r=signal_check_permission(cur,target,(int)sig))){}
 	else if(sig==0)r=0;
 	else r=signal_send_process(target,(int)sig,SI_USER,0);
 	task_put(target);
@@ -261,7 +261,7 @@ static intn_t sys_tkill(uintn_t pid,uintn_t sig,uintn_t a2,uintn_t a3,uintn_t a4
 	pid_ns_put(ns);
 	if(!target)
 		return -ESRCH;
-	if(!signal_may_send(task_current(),target,(int)sig))r=EPERM;
+	if((r=signal_check_permission(task_current(),target,(int)sig))){}
 	else if(sig==0)r=0;
 	else r=signal_send(target,(int)sig,SI_USER,0);
 	task_put(target);
@@ -282,7 +282,7 @@ static intn_t sys_tgkill(uintn_t tgid,uintn_t pid,uintn_t sig,uintn_t a3,uintn_t
 		return -ESRCH;
 	}
 	if(task_tgid_nr(target,ns)!=(uint32_t)tgid)r=ESRCH;
-	else if(!signal_may_send(task_current(),target,(int)sig))r=EPERM;
+	else if((r=signal_check_permission(task_current(),target,(int)sig))){}
 	else if(sig==0)r=0;
 	else r=signal_send(target,(int)sig,SI_USER,0);
 	pid_ns_put(ns);

@@ -30,6 +30,7 @@
 #include<kernel/task/cgroup.h>
 #include<kernel/ns/pid.h>
 #include<kernel/ns/capable.h>
+#include<kernel/security/security.h>
 #include<kernel/mm/mempolicy.h>
 #include<kernel/mm/numa.h>
 #include<kernel/mm/vma.h>
@@ -269,6 +270,17 @@ static task*task_alloc(void){
 	spinlock_init(&t->mempolicy_lock);
 	spinlock_init(&t->mems_lock);
 	t->nsproxy=nsproxy_initial();
+	struct security_cred cred=security_cred_read(t);
+	int error=security_blob_alloc(SECURITY_BLOB_TASK,&t->security);
+	if(!error)error=security_blob_alloc(SECURITY_BLOB_CRED,&cred.security);
+	if(!error)error=security_cred_alloc_blank(&cred);
+	t->cred_security=cred.security;
+	if(!error)error=security_task_alloc(t,task_current());
+	if(error){
+		task_put(t);
+		SETERR(error);
+		return NULL;
+	}
 	return t;
 }
 
@@ -278,7 +290,7 @@ task*task_new(void){
 	pid_t pid;
 	if(unlikely(!(t=task_alloc())))return NULL;
 	if(unlikely((pid=task_assign_pid())<=0)){
-		free(t);
+		task_put(t);
 		EPRET(EAGAIN);
 	}
 	t->pid=pid;
@@ -316,6 +328,10 @@ static void task_destroy(task*t){
 	/* The scheduler owner is gone, so only a final reference gets here. */
 	PANIC_IF(__atomic_load_n(&t->refs,__ATOMIC_ACQUIRE)!=0,
 		"destroying task with %d references",t->refs);
+	security_task_free(t);
+	struct security_cred cred=security_cred_read(t);
+	security_cred_abort(&cred);
+	security_blob_free(t->security);
 	/*
 	 * Per process resources go here rather than in task_exit(), because
 	 * task_exit() is still running on this task's own stack and because

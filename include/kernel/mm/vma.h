@@ -141,6 +141,7 @@ struct mm_struct{
 	list registry;
 	/* Stable order for operations that must lock several address spaces. */
 	uint64_t id;
+	void *security;
 	/*
 	 * The TTBR0 root, a kernel pointer; the hardware gets its physical
 	 * form. Declared through an incomplete struct so that a caller does

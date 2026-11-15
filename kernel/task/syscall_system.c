@@ -22,6 +22,7 @@
 #include<kernel/core/reboot.h>
 #include<kernel/core/kexec-linux.h>
 #include<kernel/ns/capable.h>
+#include<kernel/security/security.h>
 #include<sys/reboot.h>
 #include<kernel/core/log.h>
 #include<kernel/core/spinlock.h>
@@ -177,6 +178,7 @@ static intn_t sys_syslog(
 	if((int)type!=SYSLOG_ACTION_SIZE_BUFFER&&
 		(int)type!=SYSLOG_ACTION_READ_ALL&&
 		!task_capable(task_current(),NS_CAP_SYSLOG))return -EPERM;
+	if((result=security_syslog(type)))return -result;
 	switch((int)type){
 		case SYSLOG_ACTION_CLOSE:case SYSLOG_ACTION_OPEN:return 0;
 		case SYSLOG_ACTION_READ:

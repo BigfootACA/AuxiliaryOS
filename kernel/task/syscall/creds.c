@@ -32,23 +32,12 @@
 // what -1 means for each id: leave it as it is
 #define KEEP ((uint32_t)-1)
 
-void task_creds_copy(task*child,const task*parent){
-	child->uid=parent->uid;
-	child->euid=parent->euid;
-	child->suid=parent->suid;
-	child->gid=parent->gid;
-	child->egid=parent->egid;
-	child->sgid=parent->sgid;
+int task_creds_copy(task*child,const task*parent){
+	struct security_cred old=security_cred_read(parent),next=old;
+	int error=security_cred_duplicate(&next,&old);
+	if(error)return error;
 	child->ngroups=parent->ngroups;
 	memcpy(child->groups,parent->groups,sizeof(child->groups));
-	child->cap_permitted=parent->cap_permitted;
-	child->cap_effective=parent->cap_effective;
-	child->cap_inheritable=parent->cap_inheritable;
-	child->cap_bounding=parent->cap_bounding;
-	child->cap_ambient=parent->cap_ambient;
-	child->securebits=parent->securebits;
-	child->keep_caps=parent->keep_caps;
-	child->no_new_privs=parent->no_new_privs;
 	child->aux_role = parent->aux_role;
 	child->aux_role_instance = parent->aux_role_instance;
 	child->aux_role_service_uid = parent->aux_role_service_uid;
@@ -61,6 +50,8 @@ void task_creds_copy(task*child,const task*parent){
 	child->aux_role_grant_admin = parent->aux_role_grant_admin;
 	child->aux_role_grant_accessibility = parent->aux_role_grant_accessibility;
 	memcpy(child->rlimits,parent->rlimits,sizeof(child->rlimits));
+	security_cred_commit(child,&next);
+	return 0;
 }
 
 void task_aux_role_install(task *t, uint8_t role, const char *unit,
@@ -211,8 +202,15 @@ static intn_t ids_set(task*t,uint32_t old_uid,uint32_t old_euid,
 	uint32_t _egid=(t)->egid; \
 	struct security_cred _old=security_cred_read(t),_ids=_old; \
 	int _r=(call); \
-	if(!_r)_r=security_task_fix_setuid(&_ids,&_old); \
-	if(!_r)security_cred_install(t,&_ids); \
+	if(!_r){ \
+		_r=security_cred_duplicate(&_ids,&_old); \
+		if(!_r){ \
+			_r=security_task_fix_setuid(&_ids,&_old); \
+			if(!_r)_r=security_task_fix_setgid(&_ids,&_old); \
+			if(!_r)security_cred_commit(t,&_ids); \
+			else security_cred_abort(&_ids); \
+		} \
+	} \
 	intn_t _result=_r?-_r:ids_set((t),_uid,_euid,_suid,_egid,0); \
 	bool _changed=!_r&&((t)->euid!=_euid||(t)->egid!=_egid); \
 	if(_changed) \
@@ -300,8 +298,18 @@ static intn_t sys_setgroups(uintn_t size,uintn_t list,uintn_t a2,uintn_t a3,uint
 	if(t->euid)return -EPERM;
 	if(size>TASK_NGROUPS)return -EINVAL;
 	if(size&&(r=mm_copy_from_user(t->mm,groups,list,size*sizeof(groups[0]))))return -r;
-	memcpy(t->groups,groups,size*sizeof(groups[0]));
-	t->ngroups=(uint32_t)size;
+	sched_lock_acquire();
+	struct security_cred old=security_cred_read(t),next=old;
+	next.ngroups=(uint32_t)size;
+	memcpy(next.groups,groups,size*sizeof(groups[0]));
+	r=security_cred_duplicate(&next,&old);
+	if(!r){
+		r=security_task_fix_setgroups(&next,&old);
+		if(!r)security_cred_commit(t,&next);
+		else security_cred_abort(&next);
+	}
+	sched_lock_release();
+	if(r)return -r;
 	if(t->aux_role==AUX_ROLE_SERVICE||t->aux_role==AUX_ROLE_ACCESSIBILITY||
 		t->aux_role_pending==AUX_ROLE_SERVICE||
 		t->aux_role_pending==AUX_ROLE_ACCESSIBILITY){

@@ -7,11 +7,17 @@
 #include <kernel/task/task.h>
 #include <kernel/task/ptrace.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 struct security_cred {
+	void *security;
 	uint32_t uid, euid, suid, gid, egid, sgid;
 	uint64_t permitted, effective, inheritable, bounding, ambient;
 	uint32_t securebits;
 	bool keep_caps, no_new_privs;
+	uint32_t ngroups, groups[TASK_NGROUPS];
 };
 
 static inline int cap_capable(const struct task *task, unsigned cap)
@@ -22,14 +28,18 @@ static inline int cap_capable(const struct task *task, unsigned cap)
 
 static inline struct security_cred security_cred_read(const struct task *task)
 {
-	return (struct security_cred) {
+	struct security_cred cred = {
+		.security = task->cred_security,
 		.uid = task->uid, .euid = task->euid, .suid = task->suid,
 		.gid = task->gid, .egid = task->egid, .sgid = task->sgid,
 		.permitted = task->cap_permitted, .effective = task->cap_effective,
 		.inheritable = task->cap_inheritable, .bounding = task->cap_bounding,
 		.ambient = task->cap_ambient, .securebits = task->securebits,
 		.keep_caps = task->keep_caps, .no_new_privs = task->no_new_privs,
+		.ngroups = task->ngroups,
 	};
+	for (unsigned i = 0; i < cred.ngroups; i++) cred.groups[i] = task->groups[i];
+	return cred;
 }
 
 static inline void security_cred_install(struct task *task,
@@ -49,6 +59,16 @@ static inline void security_cred_install(struct task *task,
 	task->securebits = cred->securebits;
 	task->keep_caps = cred->keep_caps;
 	task->no_new_privs = cred->no_new_privs;
+	task->ngroups = cred->ngroups;
+	for (unsigned i = 0; i < cred->ngroups; i++) task->groups[i] = cred->groups[i];
 }
 
+extern int security_cred_duplicate(struct security_cred *next,
+	const struct security_cred *old);
+extern void security_cred_abort(struct security_cred *cred);
+extern void security_cred_commit(struct task *task, struct security_cred *cred);
+
+#ifdef __cplusplus
+}
+#endif
 #endif

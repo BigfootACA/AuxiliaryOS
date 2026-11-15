@@ -6,6 +6,8 @@
 #include <time.h>
 #include <unistd.h>
 #include <sys/prctl.h>
+#include <sys/resource.h>
+#include <signal.h>
 #include "access.h"
 
 extern void ktest_check(bool ok, const char *what);
@@ -27,21 +29,36 @@ static void security_hooks(void)
 	if (!denial_boot()) return;
 	char original[16] = {0};
 	struct timespec time;
+	int nice=getpriority(PRIO_PROCESS,0);
+	uid_t uid=getuid(),euid=geteuid();
 	ktest_check(prctl(PR_GET_NAME, original, 0, 0, 0) == 0,
 		"LSM: save caller name");
 	ktest_check(clock_gettime(CLOCK_REALTIME, &time) == 0,
 		"LSM: read clock for capability denial");
 	ktest_check(clock_settime(CLOCK_REALTIME, &time) == 0,
 		"LSM: clock mutation is permitted before the veto");
+	ktest_check(kill(getpid(),0)==0 && setpriority(PRIO_PROCESS,0,nice)==0 &&
+		setuid(uid)==0,"LSM: task operations are permitted before veto");
 	ktest_check(prctl(PR_SET_NAME, "lsm-deny", 0, 0, 0) == 0,
 		"LSM: select ktest denial identity");
 	errno = 0;
 	ktest_check(clock_settime(CLOCK_REALTIME, &time) == -1 && errno == EPERM,
 		"LSM: capable veto reaches clock_settime");
+	errno=0;
+	ktest_check(kill(getpid(),0)==-1 && errno==EACCES,
+		"LSM: task_kill veto reaches kill");
+	errno=0;
+	ktest_check(setpriority(PRIO_PROCESS,0,nice)==-1 && errno==EACCES &&
+		getpriority(PRIO_PROCESS,0)==nice,"LSM: setnice veto preserves priority");
+	errno=0;
+	ktest_check(setuid(uid)==-1 && errno==EACCES && getuid()==uid && geteuid()==euid,
+		"LSM: credential veto preserves identity");
 	ktest_check(prctl(PR_SET_NAME, original, 0, 0, 0) == 0,
 		"LSM: restore caller name");
 	ktest_check(clock_settime(CLOCK_REALTIME, &time) == 0,
 		"LSM: clock mutation is permitted after the veto");
+	ktest_check(kill(getpid(),0)==0 && setpriority(PRIO_PROCESS,0,nice)==0 &&
+		setuid(uid)==0,"LSM: task operations recover after veto");
 }
 
 KTEST_ACCESS(security_hooks_test, "security-hooks", security_hooks);
