@@ -467,6 +467,7 @@ static intn_t sys_ipcbus_property_set_many(uintn_t uargs,uintn_t a1,uintn_t a2,u
 	struct ipcbus_prop_many_args a;
 	mm_struct*mm=current_mm();
 	size_t n=0;
+	perm_cred cred;
 	int r;
 	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!mm)return -ENOMEM;
@@ -485,7 +486,10 @@ static intn_t sys_ipcbus_property_set_many(uintn_t uargs,uintn_t a1,uintn_t a2,u
 		ipcbus_src src={.mm=mm,.uaddr=(uintn_t)items[n].data,.len=items[n].len};
 		r=ipcbus_pvalue_new(&src,&who,&values[n]);
 	}
-	if(!r)r=ipcbus_property_write_many(props,values,n);
+	if(!r){
+		perm_cred_current(&cred);
+		r=ipcbus_property_write_many(props,values,&cred,n);
+	}
 	else for(size_t i=0;i<a.count;i++)ipcbus_pvalue_put(values[i]);
 	for(size_t i=0;i<a.count;i++){
 		ipcbus_property_put(props[i]);
@@ -507,6 +511,7 @@ static int find_method(const char*path,const char*name,const perm_cred*cred,uint
 		*m=NULL;
 		r=EACCES;
 	}
+	if(!r&&(r=security_ipcbus_method_call(cred,(*m)->entry))){ipcbus_method_put(*m);*m=NULL;}
 	return r;
 }
 
@@ -566,6 +571,10 @@ static void kernel_request_done(uint64_t*stack,ipcbus_kcall*kc){
  */
 static int reply_files(mm_struct*mm,struct ipcbus_call_args*a,file**files,uint16_t*nfiles){
 	int32_t fds[IPCBUS_MAX_FDS];
+	for(size_t i=0;i<*nfiles;i++){
+		int error=security_file_receive(files[i]);
+		if(error){ipcbus_files_put(files,*nfiles);*nfiles=0;return error;}
+	}
 	size_t n=ipcbus_files_reserve(MIN((size_t)*nfiles,(size_t)a->reply_fds_cap),fds);
 	int r=0;
 	if(n&&(r=mm_copy_to_user(mm,(uintn_t)a->reply_fds,fds,n*sizeof(fds[0])))){

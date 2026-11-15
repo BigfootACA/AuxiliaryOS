@@ -588,6 +588,7 @@ int ipcbus_property_lookup_read(const char*path,const char*name,const perm_cred*
 	if(value)*value=NULL;
 	if((r=ipcbus_namespace_prepare(path)))return r;
 	if((r=ipcbus_entry_get(IPCBUS_KIND_PROPERTY,path,name,false,&e)))return r;
+	if(((want&PERM_READ)||value)&&(r=security_ipcbus_property_read(cred,e))){ipcbus_entry_put(e);return r;}
 	spinlock_lock(&e->lock);
 	if(!e->prop)r=ENOENT;
 	else if(want&&!property_allows(e->prop,cred,want))r=EACCES;
@@ -645,7 +646,8 @@ static void value_msg(ipcbus_entry*e,ipcbus_msg*msg){
 	ipcbus_pvalue_msg(e->prop->value,msg);
 }
 
-int ipcbus_property_write_many(ipcbus_property**props,ipcbus_pvalue**values,size_t n){
+int ipcbus_property_write_many(ipcbus_property**props,ipcbus_pvalue**values,
+	const perm_cred*cred,size_t n){
 	ipcbus_entry*entries[IPCBUS_PROP_MANY_MAX];
 	void*along[IPCBUS_PROP_MANY_MAX];
 	ipcbus_property*which[IPCBUS_PROP_MANY_MAX];
@@ -655,6 +657,7 @@ int ipcbus_property_write_many(ipcbus_property**props,ipcbus_pvalue**values,size
 	for(size_t i=0;i<n&&!r;i++){
 		if(props[i]->scoped){r=EINVAL;break;}
 		entries[i]=props[i]->entry;
+		r=security_ipcbus_property_write(cred,entries[i]);
 		along[i]=values[i];
 	}
 	if(!r){
@@ -732,6 +735,7 @@ int ipcbus_property_read_path(const char*path,const perm_cred*cred,const ipcbus_
 	// writes of several hold all their wlocks, so this sees all of one or none
 	if(!(r=lock_all(found,kept,&locked)))for(size_t i=0;i<kept;i++){
 		ipcbus_property*prop;
+		if((r=security_ipcbus_property_read(cred,found[i])))break;
 		spinlock_lock(&found[i]->lock);
 		prop=found[i]->prop;
 		// one the caller may not read is not there for it
@@ -801,6 +805,7 @@ int ipcbus_property_write(ipcbus_property*prop,ipcbus_pvalue*value,bool owner,co
 	int r=0;
 	*status=0;
 	*version=0;
+	if((r=security_ipcbus_property_write(cred,e))){ipcbus_pvalue_put(value);return r;}
 	if(owner)return store(prop,value,false,version);
 	spinlock_lock(&e->lock);
 	if(e->prop!=prop)r=ENOENT;

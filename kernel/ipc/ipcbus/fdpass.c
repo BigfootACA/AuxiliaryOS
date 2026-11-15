@@ -192,6 +192,7 @@ int ipcbus_prepare(uint8_t*data,size_t len,file*const*files,uint16_t nfiles,file
 	for(;done<nfiles;done++){
 		uint32_t bit=UINT32_C(1)<<done;
 		file*fo;
+		if((r=security_ipcbus_fd_pass(files[done])))break;
 		if(info.shm&bit){
 			uint8_t*at=data+info.shm_at[done];
 			uint64_t offset,size,inner;

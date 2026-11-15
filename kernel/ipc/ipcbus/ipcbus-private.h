@@ -78,6 +78,7 @@
 #include<kernel/task/workqueue.h>
 #include<kernel/task/poll.h>
 #include<kernel/task/perm.h>
+#include<kernel/security/security.h>
 #include<kernel/ipc/ipcbus.h>
 
 // queued events a subscription may have before more are dropped as LOST
@@ -294,6 +295,7 @@ struct ipcbus_conn{
 	list_queue leases;
 	list registry_node;
 	bool registered;
+	void *lsm_security;
 };
 
 typedef struct ipcbus_path_security{
@@ -383,6 +385,7 @@ struct ipcbus_entry{
 	ipcbus_path_security*security;
 	const char*name;
 	size_t keylen;
+	void *lsm_security;
 	// "path\0name\0", a path's node having no name
 	char key[];
 };
@@ -1021,7 +1024,8 @@ extern int ipcbus_property_write(ipcbus_property*prop,ipcbus_pvalue*value,bool o
  * a MAP's keys and values, with how many in *count, leaving out those cred
  * may not read.
  */
-extern int ipcbus_property_write_many(ipcbus_property**props,ipcbus_pvalue**values,size_t n);
+extern int ipcbus_property_write_many(ipcbus_property**props,ipcbus_pvalue**values,
+	const perm_cred*cred,size_t n);
 extern int ipcbus_property_read_path(const char*path,const perm_cred*cred,const ipcbus_kread*read,ipcbus_writer*w,int*count);
 /*
  * A value too long for the reader's buffer, put in its pool as a CHANGED

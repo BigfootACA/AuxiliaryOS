@@ -493,6 +493,9 @@ int ipcbus_sub_create(ipcbus_conn*conn,file*bus,uint8_t kind,const char*path,con
 		ipcbus_name_uncharge(&charged);
 		return r;
 	}
+	if((r=security_ipcbus_channel_subscribe(conn,e,0))){
+		ipcbus_entry_put(e);ipcbus_name_uncharge(&charged);return r;
+	}
 	if(!(sub=ipcbus_sub_new(conn,e,cookie))){
 		ipcbus_entry_put(e);
 		ipcbus_name_uncharge(&charged);
@@ -584,6 +587,7 @@ int ipcbus_sub_create_prefix(ipcbus_conn*conn,file*bus,uint8_t mode,uint8_t kind
 	int r;
 	*out=NULL;
 	if(mode!=IPCBUS_SUB_ACTIVATOR&&(r=ipcbus_namespace_prepare(prefix)))return r;
+	if((r=security_ipcbus_monitor(conn,prefix,mode)))return r;
 	if(mode==IPCBUS_SUB_NAME)return EINVAL;
 	// counted against its user as one name holds, and more, see IPCBUS_PREFIX_WEIGHT
 	if((r=ipcbus_name_charge(!conn->kernel,prefix,&charged)))return r;
@@ -1032,6 +1036,8 @@ void ipcbus_entry_send_batch(ipcbus_entry*const*entries,size_t n,void(*msg_of)(i
 }
 
 int ipcbus_channel_send(ipcbus_channel*ch,const ipcbus_msg*msg){
+	int error=security_ipcbus_channel_send(ch->entry);
+	if(error)return error;
 	send_target stack[SEND_STACK],*to;
 	ipcbus_msg copy=*msg;
 	ipcbus_entry*e;

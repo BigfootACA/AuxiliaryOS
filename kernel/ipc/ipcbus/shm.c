@@ -103,6 +103,8 @@ const file_operations ipcbus_shm_ops={
  * rights asked for checked.
  */
 int ipcbus_shm_resolve(file*fo,uint64_t offset,uint64_t size,bool writable,file**backing,uint64_t*start){
+	int error=security_ipcbus_shm_map(fo,offset,size,writable);
+	if(error)return error;
 	shm_window*src=NULL;
 	uint64_t limit;
 	size_t object;

@@ -72,6 +72,7 @@ int ipcbus_perm_change(ipcbus_entry*e,ipcbus_perm*perm,const perm_cred*cred,uint
 	bool from_acl=false;
 	uint32_t acl_mode=0;
 	int r=0;
+	if((r=security_ipcbus_setperm(cred,e)))return r;
 	if(flags&~PERM_FLAGS)return EINVAL;
 	if((flags&IPCBUS_PERM_MODE)&&(mode&~PERM_MODE_BITS))return EINVAL;
 	if((flags&IPCBUS_PERM_ACL)&&len){

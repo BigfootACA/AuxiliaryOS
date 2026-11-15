@@ -382,9 +382,9 @@ static size_t make_key(char*key,const char*path,const char*name){
 	return plen+nlen+2;
 }
 
-static ipcbus_entry*entry_new(uint8_t kind,const char*key,size_t keylen,size_t plen){
+static ipcbus_entry*entry_new(uint8_t kind,const char*key,size_t keylen,size_t plen,int *result){
 	ipcbus_entry*e=zalloc(sizeof(*e)+keylen);
-	if(!e)return NULL;
+	if(!e){*result=ENOMEM;return NULL;}
 	memcpy(e->key,key,keylen);
 	e->keylen=keylen;
 	e->name=e->key+plen+1;
@@ -395,7 +395,17 @@ static ipcbus_entry*entry_new(uint8_t kind,const char*key,size_t keylen,size_t p
 	e->appear=wait_queue_initiator("ipcbus-activate");
 	e->subs=list_queue_initiator;
 	e->below=list_queue_initiator;
+	int error=security_blob_alloc(SECURITY_BLOB_IPCBUS_ENTRY,&e->lsm_security);
+	if(!error)error=security_ipcbus_entry_alloc(e);
+	if(error){security_ipcbus_entry_free(e);security_blob_free(e->lsm_security);free(e);*result=error;return NULL;}
 	return e;
+}
+
+static void entry_free(ipcbus_entry *entry){
+	if(!entry)return;
+	security_ipcbus_entry_free(entry);
+	security_blob_free(entry->lsm_security);
+	free(entry);
 }
 
 // the most components a path has, and its nodes with "/"
@@ -485,13 +495,14 @@ int ipcbus_entry_get(uint8_t kind,const char*path,const char*name,bool create,ip
 		}
 		if(!fresh||short_of){
 			spinlock_unlock(&ipcbus_ns_lock);
-			if(!fresh&&!(fresh=entry_new(kind,key,keylen,plen)))r=ENOMEM;
+			if(!fresh&&(r=security_ipcbus_name_create(path,name,kind)))break;
+			if(!fresh)fresh=entry_new(kind,key,keylen,plen,&r);
 			// the nodes of the leading parts that had none, as they will hang
 			for(size_t i=0;i<ncut&&!r;i++)if(needed[i]&&!pool[i]){
 				char dkey[IPCBUS_PATH_MAX+2];
 				memcpy(dkey,path,cut[i]);
 				dkey[cut[i]]=dkey[cut[i]+1]=0;
-				if(!(pool[i]=entry_new(IPCBUS_KIND_PATH,dkey,cut[i]+2,cut[i])))r=ENOMEM;
+				pool[i]=entry_new(IPCBUS_KIND_PATH,dkey,cut[i]+2,cut[i],&r);
 			}
 			if(r)break;
 			continue;
@@ -522,9 +533,9 @@ int ipcbus_entry_get(uint8_t kind,const char*path,const char*name,bool create,ip
 		break;
 	}
 	// a table that lost the race, or the one a grow replaced, and nodes not needed after all
-	free(fresh);
+	entry_free(fresh);
 	vfree(buckets);
-	for(size_t i=0;i<ncut;i++)free(pool[i]);
+	for(size_t i=0;i<ncut;i++)entry_free(pool[i]);
 	if(r)return r;
 	*out=e;
 	return 0;
@@ -558,7 +569,7 @@ void ipcbus_entry_put(ipcbus_entry*e){
 		}
 	}
 	spinlock_unlock(&ipcbus_ns_lock);
-	while(n)free(gone[--n]);
+	while(n)entry_free(gone[--n]);
 }
 
 size_t ipcbus_entry_count(void){
@@ -725,6 +736,7 @@ int ipcbus_call_lookup(const char*path,const char*name,const perm_cred*cred,ipcb
 		spinlock_unlock(&e->lock);
 	}
 	spinlock_unlock(&ipcbus_ns_lock);
+	if(!r&&(r=security_ipcbus_method_call(cred,m->entry))){ipcbus_method_put(m);m=NULL;}
 	*out=m;
 	return r;
 }

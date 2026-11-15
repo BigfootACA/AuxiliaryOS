@@ -88,6 +88,15 @@ ipcbus_conn*ipcbus_conn_new(uint32_t pool_size,bool kernel,int*error){
 	conn->refs=1;
 	conn->id=__atomic_add_fetch(&last_id,1,__ATOMIC_RELAXED);
 	conn->kernel=kernel;
+	r=security_blob_alloc(SECURITY_BLOB_IPCBUS_CONN,&conn->lsm_security);
+	if(!r)r=security_ipcbus_conn_alloc(conn);
+	if(r){
+		security_ipcbus_conn_free(conn);
+		security_blob_free(conn->lsm_security);
+		pool_uncharge(conn->pool_uid,conn->pool_charged);
+		ipcbus_pool_fini(&conn->pool);hashmap_free(&conn->calls);free(conn);
+		*error=r;return NULL;
+	}
 	ipcbus_path_register(conn);
 	__atomic_add_fetch(&ipcbus_alive_conns,1,__ATOMIC_RELAXED);
 	return conn;
@@ -100,6 +109,8 @@ ipcbus_conn*ipcbus_conn_get(ipcbus_conn*conn){
 
 void ipcbus_conn_put(ipcbus_conn*conn){
 	if(!conn||__atomic_sub_fetch(&conn->refs,1,__ATOMIC_ACQ_REL))return;
+	security_ipcbus_conn_free(conn);
+	security_blob_free(conn->lsm_security);
 	ipcbus_path_unregister(conn);
 	// what a kernel connection was given and never released still holds descriptors
 	for(uint32_t i=0;i<conn->pool.ndesc;i++){
@@ -624,6 +635,15 @@ int ipcbus_conn_recv_as(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,
 		if(batch){
 			batch->items[i]=d;
 			batch->count++;
+		}
+		if(!conn->kernel)for(size_t j=0;j<d->nfiles;j++){
+			int error=security_file_receive(d->files[j]);
+			if(error){
+				for(size_t k=i+1;k<ntaken;k++)batch->items[batch->count++]=taken[k];
+				ipcbus_conn_recv_finish(batch,false);
+				for(size_t k=0;k<nput;k++)ipcbus_pending_put(put[k]);
+				return error;
+			}
 		}
 		// kernel code has no table: they stay with the message, for ipcbus_kconn_file, until it is released
 		if(!d->nfiles||conn->kernel)continue;

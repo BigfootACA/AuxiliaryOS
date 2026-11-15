@@ -10,6 +10,8 @@
 #include <signal.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
+#include <ipcbus.h>
+#include <sys/wait.h>
 #include "access.h"
 
 extern void ktest_check(bool ok, const char *what);
@@ -26,6 +28,20 @@ static bool denial_boot(void)
 	return strstr(line, "security_test=yes") != NULL;
 }
 
+static int busctl_call(const char *method)
+{
+	pid_t child=fork();
+	if(child<0)return -1;
+	if(!child){
+		char *args[]={"busctl","call","/ktest/security",(char*)method,NULL};
+		execv("/bin/busctl",args);
+		_exit(127);
+	}
+	int status;
+	if(waitpid(child,&status,0)!=child||!WIFEXITED(status))return -1;
+	return WEXITSTATUS(status);
+}
+
 static void security_hooks(void)
 {
 	if (!denial_boot()) return;
@@ -36,6 +52,12 @@ static void security_hooks(void)
 	int sock=socket(AF_INET,SOCK_DGRAM,0);
 	struct sockaddr_in address={.sin_family=AF_INET};
 	ktest_check(sock>=0,"LSM: create socket for bind veto");
+	int bus=ipcbus_create();
+	ktest_check(bus>=0,"LSM: create bus for method veto");
+	ipcbus_result reply={0};
+	int call=ipcbus_call_method(bus,"/bus","Ping",NULL,&reply);
+	ktest_check(call==0,"LSM: method allowed before veto");
+	if(!call)ipcbus_result_release(bus,&reply);
 	ktest_check(prctl(PR_GET_NAME, original, 0, 0, 0) == 0,
 		"LSM: save caller name");
 	ktest_check(clock_gettime(CLOCK_REALTIME, &time) == 0,
@@ -73,6 +95,10 @@ static void security_hooks(void)
 	errno=0;
 	ktest_check(bind(sock,(struct sockaddr*)&address,sizeof(address))==-1&&errno==EACCES,
 		"LSM: socket_bind veto reaches bind");
+	errno=0;
+	call=ipcbus_call_method(bus,"/bus","Ping",NULL,&reply);
+	ktest_check(call==-1&&errno==EACCES,"LSM: method veto reaches ipcbus caller");
+	if(!call)ipcbus_result_release(bus,&reply);
 	ktest_check(prctl(PR_SET_NAME, original, 0, 0, 0) == 0,
 		"LSM: restore caller name");
 	ktest_check(clock_settime(CLOCK_REALTIME, &time) == 0,
@@ -86,6 +112,12 @@ static void security_hooks(void)
 	ktest_check(bind(sock,(struct sockaddr*)&address,sizeof(address))==0,
 		"LSM: denied bind leaves socket unbound");
 	if(sock>=0)close(sock);
+	call=ipcbus_call_method(bus,"/bus","Ping",NULL,&reply);
+	ktest_check(call==0,"LSM: method recovers after veto");
+	if(!call)ipcbus_result_release(bus,&reply);
+	if(bus>=0)ipcbus_destroy(bus);
+	ktest_check(busctl_call("Allowed")==0,"LSM: busctl control method succeeds");
+	ktest_check(busctl_call("Denied")==1,"LSM: method veto reaches busctl call");
 }
 
 KTEST_ACCESS(security_hooks_test, "security-hooks", security_hooks);

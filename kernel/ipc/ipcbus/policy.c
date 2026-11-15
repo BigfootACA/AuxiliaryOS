@@ -120,6 +120,7 @@ int ipcbus_policy_set(const char*prefix,uint32_t uid,int64_t gid){
 	ipcbus_rule*fresh,*old=NULL;
 	int r;
 	if((r=ipcbus_check_path(prefix)))return r;
+	if((r=security_ipcbus_name_policy(prefix,uid,gid)))return r;
 	if(gid<-1||gid>UINT32_MAX)return EINVAL;
 	if(!(fresh=zalloc(sizeof(*fresh)+len+1)))return ENOMEM;
 	fresh->uid=uid;
@@ -143,6 +144,8 @@ int ipcbus_policy_set(const char*prefix,uint32_t uid,int64_t gid){
 }
 
 int ipcbus_policy_remove(const char*prefix){
+	int error=security_ipcbus_name_policy(prefix,0,-1);
+	if(error)return error;
 	ipcbus_rule*found=NULL;
 	spinlock_lock(&policy_lock);
 	for(list*l=rules.head;l;l=list_next(l)){

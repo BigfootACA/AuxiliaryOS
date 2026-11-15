@@ -201,11 +201,13 @@ void ipcbus_kproperty_set_per_caller(ipcbus_kproperty*prop,bool per_caller){
 
 int ipcbus_kproperty_read(ipcbus_kproperty*prop,ipcbus_writer*w){
 	if(!prop||!w)return EINVAL;
+	int r=security_ipcbus_property_read(NULL,prop->entry);
+	if(r)return r;
 	spinlock_lock(&prop->entry->lock);
 	ipcbus_pvalue*value=ipcbus_pvalue_get(prop->value);
 	spinlock_unlock(&prop->entry->lock);
 	if(!value)return ENOENT;
-	int r=ipcbus_property_refresh(prop,&value,NULL);
+	r=ipcbus_property_refresh(prop,&value,NULL);
 	if(!r)r=ipcbus_write_view(w,ipcbus_view_root(value->data,value->len,NULL));
 	ipcbus_pvalue_put(value);
 	return r;
@@ -271,7 +273,7 @@ int ipcbus_kproperty_set_many(ipcbus_kproperty*const*props,const void*const*data
 		if(!(owned[i]=props[i]))r=EINVAL;
 		else r=kernel_value(data[i],len[i],&values[i]);
 	}
-	if(!r)return ipcbus_property_write_many(owned,values,n);
+	if(!r)return ipcbus_property_write_many(owned,values,NULL,n);
 	for(size_t i=0;i<n;i++)ipcbus_pvalue_put(values[i]);
 	return r;
 }
@@ -409,6 +411,7 @@ int ipcbus_kcall_reply_stage(ipcbus_kcall*call,const void*buf,size_t len,file*co
 	/* Every staged descriptor must reach the caller: a truncated set would
 	 * leave the answer describing files it never installed. */
 	if(nfiles>call->fds_cap)return EMSGSIZE;
+	for(size_t i=0;i<nfiles;i++)if((r=security_file_receive(files[i])))return r;
 	if(!(copy=malloc(len?len:1)))return ENOMEM;
 	memcpy(copy,buf,len);
 	if((r=ipcbus_prepare(copy,len,files,(uint16_t)nfiles,call->reply_files))){

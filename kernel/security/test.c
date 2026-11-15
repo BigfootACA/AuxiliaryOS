@@ -10,6 +10,7 @@
 #include <kernel/time/clocksource.h>
 #include <kernel/mm/memory.h>
 #include <mmu.h>
+#include "../ipc/ipcbus/ipcbus-private.h"
 
 static bool test_enabled;
 static _Atomic(const struct task *) denied_task;
@@ -68,11 +69,35 @@ static int deny_bind(struct socket *socket,const struct socket_address *address)
 	return selected(task_current())?EACCES:0;
 }
 
+static int deny_method(const struct perm_cred *sender,struct ipcbus_entry *entry)
+{
+	(void)sender;
+	if(!strcmp(entry->key,"/ktest/security")&&!strcmp(entry->name,"Denied"))return EACCES;
+	return selected(task_current())?EACCES:0;
+}
+
+static int fixture_method(ipcbus_kcall *call,void *data)
+{
+	(void)call;(void)data;
+	return 0;
+}
+
+static void security_test_methods(void)
+{
+	if(!test_enabled)return;
+	ipcbus_kmethod *method;
+	int error=ipcbus_kmethod_create("/ktest/security","Allowed",fixture_method,NULL,&method);
+	if(!error)error=ipcbus_kmethod_create("/ktest/security","Denied",fixture_method,NULL,&method);
+	PANIC_IF(error,"cannot create security method fixtures");
+}
+REGISTER_TASK_INIT(security_test_methods);
+
 static const struct security_operations test_ops = {
 	.id = 0xffff0001, .enabled = enabled, .capable = deny_capable,
 	.task_kill = deny_kill, .task_setnice = deny_nice, .cred_prepare = deny_cred,
 	.inode_create=deny_create,
 	.socket_bind=deny_bind,
+	.ipcbus_method_call=deny_method,
 };
 static const struct security_blob_sizes test_blobs = {
 	.size[SECURITY_BLOB_TASK] = 17,
