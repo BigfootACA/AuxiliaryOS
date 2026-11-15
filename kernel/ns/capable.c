@@ -3,11 +3,12 @@
 #include<errno.h>
 #include<kernel/ns/capable.h>
 #include<kernel/ns/namespace.h>
+#include<kernel/security/security.h>
 #include"../task/task.h"
 
 bool task_capable(const task*t,uint32_t cap){
 	if(!t||cap>NS_CAP_LAST)return false;
-	return (t->cap_effective&(1ULL<<cap))!=0;
+	return security_capable(t,cap)==0;
 }
 
 bool ns_capable(const ns_common*ns,uint32_t cap){

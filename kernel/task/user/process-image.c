@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"user-private.h"
+#include<kernel/security/security.h>
+#include<kernel/security/commoncap.h>
 #include<kernel/task/exec.h>
 #include<kernel/ns/nsproxy.h>
 #include<kernel/ns/capable.h>
@@ -202,43 +204,33 @@ static bool shares_state(task*t){
  * ids follow the effective ones either way, as POSIX has it, so a process
  * that gave up root for a while does not hand it to what it runs.
  */
-static bool exec_set_ids(task*t,const exec_image*image){
-	uint32_t euid=t->euid,egid=t->egid;
-	uint64_t permitted = t->cap_permitted;
-	bool set_id=false;
-	if((image->set_uid||image->set_gid)&&shares_state_locked(t))
+static int exec_prepare_ids(task*t,const exec_image*image,struct security_cred*next){
+	sched_lock_acquire();
+	struct security_cred old=security_cred_read(t);
+	exec_image effective_image=*image;
+	*next=old;
+	if((image->set_uid||image->set_gid)&&shares_state_locked(t)){
 		log_info("task %"FMT_64": %s shares its state, set-id ignored",(int64_t)t->pid,t->name?:"?");
-	else if ((image->set_uid || image->set_gid) && t->no_new_privs)
+		effective_image.set_uid=effective_image.set_gid=false;
+	}else if ((image->set_uid || image->set_gid) && t->no_new_privs){
 		log_info("task %" FMT_64
 			 ": %s cannot gain privileges, set-id ignored",
 			 (int64_t)t->pid, t->name ?: "?");
-	else{
-		if(image->set_uid)t->euid=image->uid;
-		if(image->set_gid)t->egid=image->gid;
-		set_id=image->set_uid||image->set_gid;
+		effective_image.set_uid=effective_image.set_gid=false;
+	}else{
+		if(image->set_uid)next->euid=image->uid;
+		if(image->set_gid)next->egid=image->gid;
 	}
-	if(set_id)t->cap_ambient=0;
-	t->suid=t->euid;
-	t->sgid=t->egid;
-	/*
-	 * No image has file capabilities. Root combines the bounding and
-	 * inheritable sets with ambient; other users carry only ambient.
-	 */
-	if (!(t->securebits & SECBIT_NOROOT) && (!t->uid || !t->euid)) {
-		t->cap_permitted = t->cap_bounding | t->cap_inheritable |
-				   t->cap_ambient;
-		t->cap_effective = !t->euid ? t->cap_permitted : t->cap_ambient;
-	} else {
-		t->cap_permitted = t->cap_ambient;
-		t->cap_effective = t->cap_ambient;
-	}
-	if (t->no_new_privs) {
-		t->cap_permitted &= permitted;
-		t->cap_effective &= t->cap_permitted;
-	}
-	t->cap_ambient &= t->cap_permitted & t->cap_inheritable;
-	t->securebits &= ~SECBIT_KEEP_CAPS;
-	t->keep_caps=false;
+	next->suid=next->euid;
+	next->sgid=next->egid;
+	int result=security_bprm_creds_from_file(next,&old,&effective_image);
+	sched_lock_release();
+	return result;
+}
+
+static bool exec_set_ids(task*t,const exec_image*image,const struct security_cred*next){
+	uint32_t euid=t->euid,egid=t->egid;
+	security_cred_install(t,next);
 	// what it became is not sent the signal its parent's death was to send
 	if(t->euid!=euid||t->egid!=egid)t->pdeath_signal=0;
 	return image->nondumpable||image->mm->nondumpable||t->euid!=euid||t->egid!=egid;
@@ -250,6 +242,7 @@ static bool exec_set_ids(task*t,const exec_image*image){
  */
 int user_task_entry(void*arg){
 	int r;
+	struct security_cred next_creds;
 	char*task_cmdline=NULL;
 	task_environment*old_environ=NULL;
 	size_t task_cmdline_len=0;
@@ -286,6 +279,7 @@ int user_task_entry(void*arg){
 	r = exec_role_validate(t, &image);
 	if (r)
 		goto fail;
+	if((r=exec_prepare_ids(t,&image,&next_creds)))goto fail;
 	mm=image.mm;
 	task_cmdline=flatten_strings(info->argv,&task_cmdline_len);
 	if(unlikely(!task_cmdline)){
@@ -346,7 +340,7 @@ int user_task_entry(void*arg){
 	if((r=exec_task_adopt(t,&image)))goto fail;
 	log_verb("%s entry 0x%"FMT_HN" stack 0x%"FMT_HN,info->path,image.entry,image.stack);
 	sched_lock_acquire();
-	mm->nondumpable=exec_set_ids(t,&image);
+	mm->nondumpable=exec_set_ids(t,&image,&next_creds);
 	exec_role_install(t,&image);
 	mm->nondumpable|=t->aux_role!=AUX_ROLE_NONE;
 	t->mm=mm;
@@ -383,6 +377,7 @@ intn_t task_execve(
 	const char*path,char*const argv[],char*const envp[],uint32_t file_flags
 ){
 	int r;
+	struct security_cred next_creds;
 	char*name,*oldname,*cmdline=NULL,*oldcmdline;
 	task_environment*environ=NULL,*old_environ=NULL;
 	size_t cmdline_len=0;
@@ -405,6 +400,7 @@ intn_t task_execve(
 	r = exec_role_validate(t, &image);
 	if (r)
 		goto fail;
+	if((r=exec_prepare_ids(t,&image,&next_creds)))goto fail;
 	mm=image.mm;
 	if(image.type!=EXEC_EFI&&unlikely((r=signal_setup_mm(mm))!=0))goto fail;
 	cmdline=flatten_strings(argv,&cmdline_len);
@@ -451,7 +447,7 @@ intn_t task_execve(
 	exec_namespaces=NULL;
 	// the new image runs with the ids it is given, now that the others are gone
 	sched_lock_acquire();
-	mm->nondumpable=exec_set_ids(t,&image);
+	mm->nondumpable=exec_set_ids(t,&image,&next_creds);
 	exec_role_install(t,&image);
 	mm->nondumpable|=t->aux_role!=AUX_ROLE_NONE;
 	old=t->mm;

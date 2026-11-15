@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include <errno.h>
+#include <string.h>
 #include <kernel/core/cmdline.h>
 #include <kernel/core/log.h>
 #include <kernel/core/irq.h>
@@ -25,7 +26,9 @@ static bool enabled(void) { return test_enabled; }
 static int deny_capable(const struct task *task, unsigned cap)
 {
 	(void)cap;
-	if (task != denied_task) return 0;
+	if (task != denied_task) {
+		return task && task->name && !strcmp(task->name,"lsm-deny") ? EACCES : 0;
+	}
 	calls++;
 	return EACCES;
 }

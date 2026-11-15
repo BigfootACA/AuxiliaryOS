@@ -2087,6 +2087,14 @@ run_case "security-core" 1 no \
 	"loglevel=6 driver_selftest=security-core security_test=yes kernel_only_test" none
 expect_in "security-core" "$LOGDIR/security-core.log" \
 	'Security hook core passed' "security hook denial reaches the caller"
+run_case "security-user" 1 yes \
+	"loglevel=6 security_test=yes poweroff_after_test ktest_only=security-hooks" none
+expect_in "security-user" "$LOGDIR/security-user.log" \
+	'ktest: [1-9][0-9]* passed, 0 failed' "security veto reaches userspace"
+run_case "security-capability" 1 yes \
+	"loglevel=6 poweroff_after_test ktest_only=security-p0,security-p0-ptrace,security-p0-net,creds,role" none
+expect_in "security-capability" "$LOGDIR/security-capability.log" \
+	'ktest: [1-9][0-9]* passed, 0 failed' "capability and credential regressions"
 
 run_case "qcom-scm-dload-default-smp1" 1 yes \
 	"loglevel=7 driver_selftest=qcom-scm-dload,qcom-scm,qcom-scm-boot kernel_only_test"

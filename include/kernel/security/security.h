@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <kernel/core/initdata.h>
+#include <kernel/security/commoncap.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -19,6 +20,9 @@ struct socket;
 struct ipcbus_entry;
 struct ipcbus_conn;
 struct devfs_entry;
+struct security_cred;
+struct exec_image;
+struct task_ptrace_creds;
 
 #define SECURITY_MAX_MODULES 8
 
@@ -83,8 +87,21 @@ extern struct security_hook_heads security_hook_table __attribute__((visibility(
 		} \
 		return 0; \
 	}
+#define SECURITY_CAPABLE_HOOK(name, params, args)
 #include <kernel/security/hook-defs.h>
+#undef SECURITY_CAPABLE_HOOK
 #undef SECURITY_HOOK
+
+static inline int security_capable(const struct task *task, unsigned cap)
+{
+	int result = cap_capable(task, cap);
+	if (result || !security_hook_active(capable)) return result;
+	for (unsigned i = 0; i < security_hooks->capable.count; i++) {
+		result = security_hooks->capable.hooks[i](task, cap);
+		if (result) return result;
+	}
+	return 0;
+}
 
 extern void security_init(void);
 extern void security_freeze(void);

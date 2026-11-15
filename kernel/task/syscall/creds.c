@@ -22,6 +22,8 @@
 #include <kernel/core/sections.h>
 #include <kernel/mm/vma.h>
 #include <kernel/ns/capable.h>
+#include <kernel/security/commoncap.h>
+#include <kernel/security/security.h>
 #include <kernel/task/syscall.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -198,16 +200,7 @@ static intn_t ids_set(task*t,uint32_t old_uid,uint32_t old_euid,
 		}
 		t->aux_role_grant_accessibility=false;
 	}
-	if(t->securebits&SECBIT_NO_SETUID_FIXUP)return 0;
-	if((!old_uid||!old_euid||!old_suid)&&t->uid&&t->euid&&t->suid){
-		if(!t->keep_caps){
-			t->cap_permitted=0;
-			t->cap_effective=0;
-		}
-		t->cap_ambient=0;
-	}
-	if(t->euid&&!old_euid)t->cap_effective=0;
-	if(!t->euid&&old_euid)t->cap_effective=t->cap_permitted;
+	(void)old_uid;(void)old_suid;
 	return 0;
 }
 
@@ -215,8 +208,12 @@ static intn_t ids_set(task*t,uint32_t old_uid,uint32_t old_euid,
 #define SET_IDS(t,call) ({ \
 	sched_lock_acquire(); \
 	uint32_t _uid=(t)->uid,_euid=(t)->euid,_suid=(t)->suid; \
-	uint32_t _egid=(t)->egid;int _r=(call); \
-	intn_t _result=ids_set((t),_uid,_euid,_suid,_egid,_r); \
+	uint32_t _egid=(t)->egid; \
+	struct security_cred _old=security_cred_read(t),_ids=_old; \
+	int _r=(call); \
+	if(!_r)_r=security_task_fix_setuid(&_ids,&_old); \
+	if(!_r)security_cred_install(t,&_ids); \
+	intn_t _result=_r?-_r:ids_set((t),_uid,_euid,_suid,_egid,0); \
 	bool _changed=!_r&&((t)->euid!=_euid||(t)->egid!=_egid); \
 	if(_changed) \
 		__atomic_store_n(&(t)->mm->nondumpable,true,__ATOMIC_RELEASE); \
@@ -230,42 +227,42 @@ static intn_t sys_setuid(uintn_t id,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,
 	task*t=current_user();
 	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!t)return -ESRCH;
-	return SET_IDS(t,set_id(&t->uid,&t->euid,&t->suid,(uint32_t)id,t->euid==0));
+	return SET_IDS(t,set_id(&_ids.uid,&_ids.euid,&_ids.suid,(uint32_t)id,t->euid==0));
 }
 
 static intn_t sys_setgid(uintn_t id,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	task*t=current_user();
 	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!t)return -ESRCH;
-	return SET_IDS(t,set_id(&t->gid,&t->egid,&t->sgid,(uint32_t)id,t->euid==0));
+	return SET_IDS(t,set_id(&_ids.gid,&_ids.egid,&_ids.sgid,(uint32_t)id,t->euid==0));
 }
 
 static intn_t sys_setreuid(uintn_t r,uintn_t e,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	task*t=current_user();
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!t)return -ESRCH;
-	return SET_IDS(t,set_re(&t->uid,&t->euid,&t->suid,(uint32_t)r,(uint32_t)e,t->euid==0));
+	return SET_IDS(t,set_re(&_ids.uid,&_ids.euid,&_ids.suid,(uint32_t)r,(uint32_t)e,t->euid==0));
 }
 
 static intn_t sys_setregid(uintn_t r,uintn_t e,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	task*t=current_user();
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!t)return -ESRCH;
-	return SET_IDS(t,set_re(&t->gid,&t->egid,&t->sgid,(uint32_t)r,(uint32_t)e,t->euid==0));
+	return SET_IDS(t,set_re(&_ids.gid,&_ids.egid,&_ids.sgid,(uint32_t)r,(uint32_t)e,t->euid==0));
 }
 
 static intn_t sys_setresuid(uintn_t r,uintn_t e,uintn_t s,uintn_t a3,uintn_t a4,uintn_t a5){
 	task*t=current_user();
 	(void)a3;(void)a4;(void)a5;
 	if(!t)return -ESRCH;
-	return SET_IDS(t,set_res(&t->uid,&t->euid,&t->suid,(uint32_t)r,(uint32_t)e,(uint32_t)s,t->euid==0));
+	return SET_IDS(t,set_res(&_ids.uid,&_ids.euid,&_ids.suid,(uint32_t)r,(uint32_t)e,(uint32_t)s,t->euid==0));
 }
 
 static intn_t sys_setresgid(uintn_t r,uintn_t e,uintn_t s,uintn_t a3,uintn_t a4,uintn_t a5){
 	task*t=current_user();
 	(void)a3;(void)a4;(void)a5;
 	if(!t)return -ESRCH;
-	return SET_IDS(t,set_res(&t->gid,&t->egid,&t->sgid,(uint32_t)r,(uint32_t)e,(uint32_t)s,t->euid==0));
+	return SET_IDS(t,set_res(&_ids.gid,&_ids.egid,&_ids.sgid,(uint32_t)r,(uint32_t)e,(uint32_t)s,t->euid==0));
 }
 
 static intn_t sys_getresuid(uintn_t r,uintn_t e,uintn_t s,uintn_t a3,uintn_t a4,uintn_t a5){

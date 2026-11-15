@@ -1,0 +1,47 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+#include <sys/prctl.h>
+#include "access.h"
+
+extern void ktest_check(bool ok, const char *what);
+
+static bool denial_boot(void)
+{
+	char line[1024];
+	int fd = open("/proc/cmdline", O_RDONLY);
+	if (fd < 0) return false;
+	ssize_t length = read(fd, line, sizeof(line) - 1);
+	close(fd);
+	if (length <= 0) return false;
+	line[length] = 0;
+	return strstr(line, "security_test=yes") != NULL;
+}
+
+static void security_hooks(void)
+{
+	if (!denial_boot()) return;
+	char original[16] = {0};
+	struct timespec time;
+	ktest_check(prctl(PR_GET_NAME, original, 0, 0, 0) == 0,
+		"LSM: save caller name");
+	ktest_check(clock_gettime(CLOCK_REALTIME, &time) == 0,
+		"LSM: read clock for capability denial");
+	ktest_check(clock_settime(CLOCK_REALTIME, &time) == 0,
+		"LSM: clock mutation is permitted before the veto");
+	ktest_check(prctl(PR_SET_NAME, "lsm-deny", 0, 0, 0) == 0,
+		"LSM: select ktest denial identity");
+	errno = 0;
+	ktest_check(clock_settime(CLOCK_REALTIME, &time) == -1 && errno == EPERM,
+		"LSM: capable veto reaches clock_settime");
+	ktest_check(prctl(PR_SET_NAME, original, 0, 0, 0) == 0,
+		"LSM: restore caller name");
+	ktest_check(clock_settime(CLOCK_REALTIME, &time) == 0,
+		"LSM: clock mutation is permitted after the veto");
+}
+
+KTEST_ACCESS(security_hooks_test, "security-hooks", security_hooks);

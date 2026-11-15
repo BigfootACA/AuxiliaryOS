@@ -3,6 +3,7 @@
 #include<kernel/soc/cpufreq.h>
 #include<kernel/ns/pid.h>
 #include<kernel/ns/capable.h>
+#include<kernel/security/security.h>
 #include<kernel/mm/vma.h>
 #include"handoff-private.h"
 
@@ -23,7 +24,7 @@ void task_ptrace_creds_current(task_ptrace_creds*out){
 	sched_lock_release();
 }
 
-static bool ptrace_access_as_locked(const task*target,task_ptrace_mode mode,const task_ptrace_creds*caller){
+static bool ptrace_dac_as_locked(const task*target,task_ptrace_mode mode,const task_ptrace_creds*caller){
 	uid_t uid;
 	gid_t gid;
 	if(!target||!caller||!caller->valid)return false;
@@ -48,10 +49,12 @@ static bool ptrace_access_as_locked(const task*target,task_ptrace_mode mode,cons
 		return privileged;
 	if(target->mm&&__atomic_load_n(&target->mm->nondumpable,__ATOMIC_ACQUIRE))
 		return privileged;
-	uint64_t caps=mode==TASK_PTRACE_FSCREDS?caller->effective:caller->permitted;
-	if(target->cap_permitted&~caps)
-		return privileged;
 	return true;
+}
+
+static bool ptrace_access_as_locked(const task*target,task_ptrace_mode mode,const task_ptrace_creds*caller){
+	return ptrace_dac_as_locked(target,mode,caller)&&
+		security_ptrace_access_check(target,mode,caller)==0;
 }
 
 static bool ptrace_may_access_locked(const task*target,task_ptrace_mode mode){
