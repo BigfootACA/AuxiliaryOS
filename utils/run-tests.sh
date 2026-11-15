@@ -533,6 +533,7 @@ run_case(){
 		all-smp1|all-kernel-smp1)memory=512;;
 		esysmgr|fork-stress)memory=512;;
 		fuse)memory=256;;
+		registry-editor)memory=512;;
 		nettools|nettools-smp2)memory=1024;;
 	esac
 	case "$args" in *driver_selftest=all*)memory=512;;esac
