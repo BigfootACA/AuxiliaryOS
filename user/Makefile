@@ -67,7 +67,7 @@ include $(TOPDIR)/user/mediactl/Makefile
 include $(TOPDIR)/user/kexec-test/Makefile
 include $(TOPDIR)/user/kvm-test/Makefile
 include $(TOPDIR)/user/kvm-linux-test/Makefile
-include $(TOPDIR)/user/virt-vmm/Makefile
+include $(TOPDIR)/user/vmmgrd/Makefile
 include $(TOPDIR)/user/vm-host/Makefile
 include $(TOPDIR)/user/efi/Makefile
 include $(TOPDIR)/user/perf/Makefile

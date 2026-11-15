@@ -267,6 +267,22 @@ static virt_console_link*console_link_new(virt_console*c,file**out){
 	return l;
 }
 
+int virt_console_from_stream(file *stream, virt_console **out)
+{
+	if (!stream || !out || !stream->fs ||
+	    stream->fs->drv != &console_driver || !stream->userdata)
+		return ENOTTY;
+	virt_console_link *link = stream->userdata;
+	virt_console *c = link->console;
+	virt_console_ref(c);
+	if (virt_console_ended(c)) {
+		virt_console_put(c);
+		return ESHUTDOWN;
+	}
+	*out = c;
+	return 0;
+}
+
 /*
  * --------------------------------------------------------------- lifecycle
  *
@@ -321,9 +337,10 @@ static void console_work(work_struct*work){
 
 /* Only a task context may fall back to running it here; a handler queues. */
 static void console_retire(virt_console*c){
-	if(virt_bus_queue_work(&c->work))
+	int error = virt_bus_queue_work(&c->work);
+	if (error && error != EALREADY)
 		log_warning("cannot queue console %llu teardown: %d",
-			(unsigned long long)c->id,errno);
+			    (unsigned long long)c->id, error);
 }
 
 void virt_console_put(virt_console*console){

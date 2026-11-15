@@ -36,6 +36,8 @@ struct arm64_native_vcpu{
 #endif
 	/* VM.lock guards eligibility for grants checked before memory publication. */
 	bool memory_entry_ready;
+	bool frontend_mmio;
+	uint64_t frontend_esr;
 	arm64_native_vm*vm;
 	mm_pinned_region*context;
 	arm64_hyp_space*space;

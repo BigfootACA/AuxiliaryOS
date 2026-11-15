@@ -52,6 +52,8 @@ extern int virt_vm_doorbell(virt_vm*vm,unsigned label,uint64_t flags);
  * controller to route it through. */
 extern int virt_vm_irq_level(virt_vm*vm,unsigned intid,bool asserted);
 extern int virt_vcpu_complete_mmio(virt_vcpu*vcpu,uint64_t data,bool fault);
+extern int virt_vcpu_boot(virt_vcpu *vcpu, const virt_boot *boot);
+extern int virt_vcpu_frontend_exit(virt_vcpu *vcpu, virt_exit *exit);
 
 extern virt_vcpu*virt_vcpu_create(virt_vm*vm,unsigned id);
 extern virt_vm*virt_vcpu_vm(virt_vcpu*vcpu);

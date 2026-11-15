@@ -29,6 +29,10 @@ endif
 test-programs := ktests confd-test confctl display-refresh-test ff-focus-buttons
 test-programs += gui-anr-ui-selftest gui-app-host-selftest
 test-programs += ipcbus-death-selftest
+test-programs += vmmgrd-owner-selftest
+ifeq ($(ARCH),arm64)
+test-programs += vmmgrd-runtime-selftest
+endif
 test-programs += console-scrollback-input
 test-programs += desktop-output-gate
 test-programs += activity-lifecycle-selftest
@@ -61,7 +65,7 @@ test-applets := app-launcher-selftest assistive-selftest \
 	image-viewer-selftest imaged-selftest ipcbus-bench \
 	ipcbus-stress kexec-test ktest kvm-linux-test kvm-test \
 	libc-string-selftest libc-tz-selftest log-viewer-selftest \
-	logd-selftest lvgl-benchmark mount-manager-selftest \
+	logd-selftest vmmgrd-selftest lvgl-benchmark mount-manager-selftest \
 	notification-selftest pkgd-selftest pkgd-window-selftest \
 	portal-overlay-test portal-selftest regedit-selftest \
 	registry-editor-selftest screen-test screen-test-selftest \
@@ -78,7 +82,7 @@ ifeq ($(CONFIG_SELFTEST),y)
 test-programs += nettools-selftest
 endif
 ifeq ($(ARCH),arm64)
-	test-programs += virt-vmm
+	test-applets += virt-vmm
 	test-programs += vm-host-selftest
 endif
 test-units := $(filter-out $(addprefix $(TOPDIR)/user/esysmgr/units/,\

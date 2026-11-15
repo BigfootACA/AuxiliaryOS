@@ -107,6 +107,7 @@ struct virt_bus_vm{
 	virt_bus_state state;
 	uint64_t generation;
 	mutex control;
+	mutex devices_control;
 	bool configured,allocated,booted;
 	uint64_t ram_base,ram_size,shared_base,shared_size;
 	unsigned ipa_bits,cpu_count,cpu_objects;

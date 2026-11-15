@@ -7,6 +7,8 @@
 #include<kernel/virt/guest-services.h>
 #include<arch/arm64/platform.h>
 #include<errno.h>
+#include <arch/arm64/virt-fault.h>
+#include "native-objects.h"
 
 /* The guest layout this provider maps: a GICv3 window with one
  * redistributor pair per vCPU below the device aperture, and RAM at the
@@ -144,6 +146,104 @@ static int native_set_state(void*backend,const void*state){
 	return arm64_native_vcpu_set_state(backend,state);
 }
 
+static int native_boot_vcpu(void *backend, const virt_boot *boot)
+{
+	arm64_native_state state = { 0 };
+	arm64_native_vcpu *cpu = backend;
+	state.pc = boot->entry;
+	state.x[0] = boot->address + boot->dtb_offset;
+	state.pstate = ARM64_NATIVE_PSTATE_EL1H | 0x3c0;
+	state.sys[NATIVE_SCTLR] = 0x30d00800;
+	state.sys[NATIVE_MPIDR] = (UINT64_C(1) << 31) | cpu->id;
+	cpu->frontend_mmio = false;
+	return arm64_native_vcpu_set_state(cpu, &state);
+}
+
+static uint64_t native_bus_value(uint64_t value, unsigned width, bool big)
+{
+	if (!big)
+		return value;
+	switch (width) {
+	case 2:
+		return __builtin_bswap16(value);
+	case 4:
+		return __builtin_bswap32(value);
+	case 8:
+		return __builtin_bswap64(value);
+	default:
+		return value & 255;
+	}
+}
+
+static int native_frontend_exit(void *backend, virt_exit *exit)
+{
+	arm64_native_vcpu *cpu = backend;
+	arm64_native_state state;
+	uint64_t esr = exit->arm64.esr, address;
+	if (exit->reason != VIRT_EXIT_FAULT && exit->reason != VIRT_EXIT_MMIO &&
+	    exit->reason != VIRT_EXIT_HVC && exit->reason != VIRT_EXIT_SMC)
+		return 0;
+	int error = arm64_native_vcpu_get_state(cpu, &state);
+	if (error)
+		return error;
+	if (exit->reason == VIRT_EXIT_HVC || exit->reason == VIRT_EXIT_SMC) {
+		if ((uint32_t)state.x[0] == 0x84000008) {
+			exit->reason = VIRT_EXIT_SHUTDOWN;
+			return 0;
+		}
+		return ENOTSUP;
+	}
+	if ((esr >> 26) != 0x24 || !(esr & (UINT64_C(1) << 24)))
+		return 0;
+	error = arm64_guest_fault_ipa(&state, cpu->vm->memory, esr,
+				      exit->arm64.far, exit->arm64.hpfar,
+				      &address);
+	if (error)
+		return error;
+	unsigned reg = (esr >> 16) & 31, width = 1U << ((esr >> 22) & 3);
+	bool big = state.sys[NATIVE_SCTLR] &
+		   (UINT64_C(1) << ((state.pstate & 31) == 0 ? 24 : 25));
+	cpu->frontend_mmio = true;
+	cpu->frontend_esr = esr;
+	exit->reason = VIRT_EXIT_MMIO;
+	exit->mmio.address = address;
+	exit->mmio.size = width;
+	exit->mmio.write = !!(esr & 64);
+	exit->mmio.data =
+		native_bus_value(reg == 31 ? 0 : state.x[reg], width, big);
+	return 0;
+}
+
+static int native_complete_mmio(void *backend, uint64_t data, bool fault)
+{
+	arm64_native_vcpu *cpu = backend;
+	arm64_native_state state;
+	if (!cpu->frontend_mmio || fault)
+		return EINVAL;
+	int error = arm64_native_vcpu_get_state(cpu, &state);
+	if (error)
+		return error;
+	uint64_t esr = cpu->frontend_esr;
+	unsigned reg = (esr >> 16) & 31, width = 1U << ((esr >> 22) & 3);
+	if (!(esr & 64) && reg != 31) {
+		bool big =
+			state.sys[NATIVE_SCTLR] &
+			(UINT64_C(1) << ((state.pstate & 31) == 0 ? 24 : 25));
+		data = native_bus_value(data, width, big);
+		unsigned shift = 64 - width * 8;
+		data = (data << shift) >> shift;
+		if (esr & (UINT64_C(1) << 21))
+			data = (int64_t)(data << shift) >> shift;
+		state.x[reg] = esr & (UINT64_C(1) << 15) ? data :
+							   (uint32_t)data;
+	}
+	state.pc += 4;
+	error = arm64_native_vcpu_set_state(cpu, &state);
+	if (!error)
+		cpu->frontend_mmio = false;
+	return error;
+}
+
 static int native_run_flags(void*backend,unsigned budget_us,unsigned flags,virt_exit*exit){
 	arm64_native_exit native;
 	int result=arm64_native_vcpu_run_flags(backend,budget_us,flags,&native);
@@ -191,23 +291,27 @@ static int native_interrupt(void*backend,virt_cpu_line line,bool asserted){
 	return arm64_native_vcpu_set_interrupt(backend,line,asserted);
 }
 
-#define NATIVE_ENGINE_OPS(_probe) { \
-	.probe=_probe, \
-	.create_vm=native_create_vm, \
-	.destroy_vm=native_destroy_vm, \
-	.replace_memory=native_replace_memory, \
-	.invalidate_memory=native_invalidate_memory, \
-	.create_vcpu=native_create_vcpu, \
-	.destroy_vcpu=native_destroy_vcpu, \
-	.get_state=native_get_state, \
-	.set_state=native_set_state, \
-	.get_state_group=native_get_state_group, \
-	.set_state_group=native_set_state_group, \
-	.run=native_run, \
-	.run_flags=native_run_flags, \
-	.stop=native_stop, \
-	.set_interrupt=native_interrupt, \
-}
+#define NATIVE_ENGINE_OPS(_probe)                              \
+	{                                                      \
+		.probe = _probe,                               \
+		.create_vm = native_create_vm,                 \
+		.destroy_vm = native_destroy_vm,               \
+		.replace_memory = native_replace_memory,       \
+		.invalidate_memory = native_invalidate_memory, \
+		.create_vcpu = native_create_vcpu,             \
+		.destroy_vcpu = native_destroy_vcpu,           \
+		.get_state = native_get_state,                 \
+		.set_state = native_set_state,                 \
+		.boot_vcpu = native_boot_vcpu,                 \
+		.frontend_exit = native_frontend_exit,         \
+		.complete_mmio = native_complete_mmio,         \
+		.get_state_group = native_get_state_group,     \
+		.set_state_group = native_set_state_group,     \
+		.run = native_run,                             \
+		.run_flags = native_run_flags,                 \
+		.stop = native_stop,                           \
+		.set_interrupt = native_interrupt,             \
+	}
 
 static const virt_engine_ops native_ops=NATIVE_ENGINE_OPS(native_probe);
 const virt_engine_ops arm64_vhe_ops=NATIVE_ENGINE_OPS(vhe_probe);

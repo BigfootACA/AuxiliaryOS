@@ -228,6 +228,9 @@ typedef struct virt_engine_ops{
 	void(*destroy_vcpu)(void*backend);
 	int(*get_state)(void*backend,void*state);
 	int(*set_state)(void*backend,const void*state);
+	/* Optional native boot and trap decoding for the managed bus frontend. */
+	int (*boot_vcpu)(void *backend, const virt_boot *boot);
+	int (*frontend_exit)(void *backend, virt_exit *exit);
 	int(*get_state_group)(void*backend,virt_state_group group,void*state,size_t size);
 	int(*set_state_group)(void*backend,virt_state_group group,const void*state,size_t size);
 	int(*run)(void*backend,unsigned budget_us,virt_exit*exit);

@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: LGPL-3.0-or-later
+name: vmmgrd
+type: service
+description: VM lifecycle and ownership service
+wanted-by: [daemon]
+restart:
+  mode: failed
+  delay: 1
+  limit: 3
+service:
+  mode: foreground
+  security:
+    role: service
+  startup-pipe: true
+  console: log
+  bus-activate:
+    - /system/vmmgrd
+  actions:
+    start:
+      command: /bin/vmmgrd

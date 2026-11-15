@@ -1,0 +1,604 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+#include <errno.h>
+#include <fcntl.h>
+#include <ipcbus.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#define SERVICE "/system/vmmgrd"
+extern const unsigned char vmmgr_guest_start[], vmmgr_guest_end[];
+static unsigned int passed, failed;
+static uint64_t epoch, instance, revision;
+static char vm[192], life[128], operation[192];
+static int serial = -1;
+static bool removed, stopped;
+
+static void check(bool ok, const char *name)
+{
+	printf("vmmgrd runtime: %s: %s\n", ok ? "PASS" : "FAIL", name);
+	if (ok)
+		passed++;
+	else
+		failed++;
+}
+
+static int alive(int bus, ipcbus_call *call, const ipcbus_message *msg,
+		 void *data)
+{
+	(void)bus;
+	(void)call;
+	(void)msg;
+	(void)data;
+	return 0;
+}
+
+static int invoke(int bus, const char *path, const char *method,
+		  ipcbus_value *args, ipcbus_result *result)
+{
+	result->timeout_ms = 15000;
+	if (ipcbus_call_method(bus, path, method, args, result) < 0)
+		return -errno;
+	return result->status;
+}
+
+static int action(int bus, const char *method, const char *request)
+{
+	ipcbus_value *args = ipcbus_value_map();
+	ipcbus_result result = { 0 };
+
+	ipcbus_value_set(args, "epoch", ipcbus_value_int(epoch));
+	ipcbus_value_set(args, "instance", ipcbus_value_int(instance));
+	ipcbus_value_set(args, "request", ipcbus_value_string(request));
+	if (!strcmp(method, "Start"))
+		ipcbus_value_set(args, "expected_revision",
+				 ipcbus_value_int(revision));
+	int status = invoke(bus, vm, method, args, &result);
+	const char *op = ipcbus_view_string(
+		ipcbus_view_get(result.value, "operation"), NULL);
+
+	if (op && strlen(op) < sizeof(operation))
+		strcpy(operation, op);
+	if (status)
+		printf("vmmgrd runtime: %s status=%d\n", method, status);
+
+	if (!status && !strcmp(method, "Console"))
+		serial = ipcbus_view_take_fd(
+			ipcbus_view_get(result.value, "stream"));
+	ipcbus_result_release(bus, &result);
+	ipcbus_value_free(args);
+	return status;
+}
+
+static bool state(int bus, const char *wanted)
+{
+	ipcbus_result result = { 0 };
+	bool ok = false;
+	int64_t value;
+
+	if (!ipcbus_read_property(bus, vm, "Status", &result)) {
+		const char *s = ipcbus_view_string(
+			ipcbus_view_get(result.value, "state"), NULL);
+
+		ok = s && !strcmp(s, wanted);
+		if (ipcbus_view_int(ipcbus_view_get(result.value, "revision"),
+				    &value))
+			revision = value;
+		ipcbus_result_release(bus, &result);
+	}
+	return ok;
+}
+
+static int64_t reserved(int bus)
+{
+	ipcbus_value *args = ipcbus_value_map();
+	ipcbus_result result = { 0 };
+	int64_t value = -1;
+
+	if (!invoke(bus, SERVICE, "GetLimits", args, &result))
+		ipcbus_view_int(ipcbus_view_get(ipcbus_view_get(result.value,
+								"reserved"),
+						"vms"),
+				&value);
+	ipcbus_result_release(bus, &result);
+	ipcbus_value_free(args);
+	return value;
+}
+
+static int create(int bus, int image, const char *lease_path,
+		  const char *request)
+{
+	ipcbus_value *args = ipcbus_value_map(), *config = ipcbus_value_map();
+	ipcbus_value *images = ipcbus_value_map(),
+		     *lifetime = ipcbus_value_map();
+	ipcbus_result result = { 0 };
+	int64_t value;
+
+	ipcbus_value_set(args, "version", ipcbus_value_int(1));
+	ipcbus_value_set(args, "request", ipcbus_value_string(request));
+	ipcbus_value_set(args, "platform_generation", ipcbus_value_int(1));
+	ipcbus_value_set(args, "name", ipcbus_value_string("runtime"));
+	ipcbus_value_set(config, "architecture", ipcbus_value_string("arm64"));
+	ipcbus_value_set(config, "cpus", ipcbus_value_int(1));
+	ipcbus_value_set(config, "memory_bytes", ipcbus_value_int(2 * 1048576));
+	ipcbus_value_set(config, "memory_model", ipcbus_value_string("host"));
+	ipcbus_value_set(config, "format", ipcbus_value_string("raw"));
+	ipcbus_value_set(config, "cmdline", ipcbus_value_string(""));
+	ipcbus_value *device = ipcbus_value_map(),
+		     *devices = ipcbus_value_array();
+
+	ipcbus_value_set(device, "type", ipcbus_value_string("pl011"));
+	ipcbus_value_set(device, "backend", ipcbus_value_string("console"));
+	ipcbus_value_append(devices, device);
+	ipcbus_value_set(config, "devices", devices);
+	ipcbus_value_set(args, "config", config);
+	ipcbus_value_set(args, "resources", ipcbus_value_map());
+	ipcbus_value_set(images, "kernel", ipcbus_value_fd(image));
+	ipcbus_value_set(args, "images", images);
+	ipcbus_value_set(lifetime, "path", ipcbus_value_string(lease_path));
+	ipcbus_value_set(lifetime, "member", ipcbus_value_string("Lifetime"));
+	ipcbus_value_set(args, "lifetime", lifetime);
+	int status = invoke(bus, SERVICE, "Create", args, &result);
+	const char *op = ipcbus_view_string(
+		ipcbus_view_get(result.value, "operation"), NULL);
+
+	if (op && strlen(op) < sizeof(operation))
+		strcpy(operation, op);
+
+	if (!status) {
+		const char *path = ipcbus_view_string(
+			ipcbus_view_get(result.value, "vm"), NULL);
+
+		if (!path || strlen(path) >= sizeof(vm) ||
+		    !ipcbus_view_int(ipcbus_view_get(result.value, "epoch"),
+				     &value))
+			status = -EPROTO;
+		else {
+			strcpy(vm, path);
+			epoch = value;
+			if (ipcbus_view_int(ipcbus_view_get(result.value,
+							    "instance"),
+					    &value))
+				instance = value;
+			else
+				status = -EPROTO;
+		}
+	}
+	ipcbus_result_release(bus, &result);
+	ipcbus_value_free(args);
+	return status;
+}
+
+static bool text(const char *expected)
+{
+	char buf[256] = { 0 };
+	size_t used = 0;
+
+	while (serial >= 0 && used < sizeof(buf) - 1) {
+		struct pollfd fd = { serial, POLLIN, 0 };
+
+		if (poll(&fd, 1, 10000) <= 0)
+			return false;
+		ssize_t n = read(serial, buf + used, sizeof(buf) - 1 - used);
+
+		if (n <= 0)
+			return false;
+		used += n;
+		if (strstr(buf, expected))
+			return true;
+	}
+	return false;
+}
+
+static void observe(int bus, int sub, const ipcbus_message *msg, void *data)
+{
+	(void)bus;
+	(void)sub;
+	(void)data;
+	if (msg->type == IPCBUS_MSG_HANGUP)
+		removed = true;
+	if (msg->type == IPCBUS_MSG_CHANGED) {
+		const char *state = ipcbus_view_string(
+			ipcbus_view_get(msg->value, "state"), NULL);
+
+		if (state && !strcmp(state, "destroyed"))
+			removed = true;
+		if (state && !strcmp(state, "stopped"))
+			stopped = true;
+	}
+}
+
+static void expired(int bus, int sub, const ipcbus_message *msg, void *data)
+{
+	(void)bus;
+	(void)sub;
+	if (msg->type == IPCBUS_MSG_HANGUP)
+		*(bool *)data = true;
+}
+
+static void failed_operation(int bus)
+{
+	uint64_t valid = revision;
+
+	revision = 0;
+	check(action(bus, "Start", "stale-start") == -ESTALE,
+	      "stale revision rejects Start before changing VM");
+	revision = valid;
+	ipcbus_value *args = ipcbus_value_map();
+	ipcbus_result result = { 0 };
+
+	ipcbus_value_set(args, "request", ipcbus_value_string("stale-start"));
+	const char *path = NULL;
+	int status = invoke(bus, SERVICE, "FindRequest", args, &result);
+
+	if (!status)
+		path = ipcbus_view_string(
+			ipcbus_view_get(result.value, "operation"), NULL);
+	check(!status && path && !strcmp(path, operation),
+	      "FindRequest recovers failed operation metadata");
+	ipcbus_result_release(bus, &result);
+	if (!ipcbus_read_property(bus, operation, "Status", &result)) {
+		const char *s = ipcbus_view_string(
+			ipcbus_view_get(result.value, "state"), NULL);
+
+		check(s && !strcmp(s, "failed"),
+		      "retained operation preserves failure status");
+	} else {
+		check(false, "retained operation preserves failure status");
+	}
+	ipcbus_result_release(bus, &result);
+	ipcbus_value_free(args);
+	check(state(bus, "stopped") && reserved(bus) == 1,
+	      "failed Start changes no state or reservation");
+}
+
+struct identity {
+	uint64_t epoch, instance, revision;
+	char path[192];
+	char operation[192];
+};
+
+static void denied(uid_t uid, int image)
+{
+	int status, results[2], channel[2];
+
+	if (pipe(channel)) {
+		check(false, "permission child result pipe");
+		return;
+	}
+	pid_t child = fork();
+
+	if (!child) {
+		close(channel[0]);
+		passed = failed = 0;
+		if (setgid(uid) || setuid(uid))
+			_exit(2);
+		int bus = ipcbus_create();
+		static const char *const methods[] = { "Start", "Stop",
+						       "Destroy", "Console" };
+
+		for (unsigned int i = 0; i < ARRAY_SIZE(methods); i++)
+			check(action(bus, methods[i], "foreign") == -EACCES,
+			      "another uid cannot control VM or acquire console");
+		ipcbus_result result = { 0 };
+
+		static const char *const properties[] = { "Identity", "Status",
+							  "Configuration",
+							  "Limits", "Usage" };
+
+		for (unsigned int i = 0; i < ARRAY_SIZE(properties); i++) {
+			check(ipcbus_read_property(bus, vm, properties[i],
+						   &result) < 0 &&
+				      errno == EACCES,
+			      "another uid cannot read private property");
+			check(ipcbus_watch_property(bus, vm, properties[i],
+						    observe, NULL) < 0 &&
+				      errno == EACCES,
+			      "another uid cannot watch private property");
+		}
+		check(ipcbus_subscribe(bus, vm, "Events", observe, NULL) < 0 &&
+			      errno == EACCES,
+		      "another uid cannot subscribe private events");
+		check(ipcbus_read_property(bus, operation, "Status", &result) <
+				      0 &&
+			      errno == EACCES,
+		      "another uid cannot read private operation");
+		check(ipcbus_watch_property(bus, operation, "Status", observe,
+					    NULL) < 0 &&
+			      errno == EACCES,
+		      "another uid cannot watch private operation");
+		ipcbus_value *cancel = ipcbus_value_map();
+
+		ipcbus_value_set(cancel, "epoch", ipcbus_value_int(epoch));
+		ipcbus_value_set(cancel, "instance",
+				 ipcbus_value_int(instance));
+		check(invoke(bus, operation, "Cancel", cancel, &result) ==
+			      -EACCES,
+		      "another uid cannot cancel private operation");
+		ipcbus_result_release(bus, &result);
+		ipcbus_value_free(cancel);
+		check(create(bus, image, life, "forged-lifetime") == -EACCES,
+		      "caller cannot claim another connection's lifetime");
+		ipcbus_value *raw = ipcbus_value_map();
+
+		ipcbus_value_set(raw, "version", ipcbus_value_int(1));
+		ipcbus_value_set(raw, "platform-generation",
+				 ipcbus_value_int(1));
+		ipcbus_value_set(raw, "name", ipcbus_value_string("bypass"));
+		check(invoke(bus, "/kernel/virt", "Create", raw, &result) ==
+			      -EACCES,
+		      "unprivileged client cannot bypass manager through kernel virt");
+		ipcbus_result_release(bus, &result);
+		ipcbus_value_free(raw);
+		ipcbus_destroy(bus);
+		results[0] = passed;
+		results[1] = failed;
+		write(channel[1], results, sizeof(results));
+		_exit(failed ? 1 : 0);
+	}
+	close(channel[1]);
+	bool got = read(channel[0], results, sizeof(results)) ==
+		   sizeof(results);
+
+	check(child > 0 && got && waitpid(child, &status, 0) == child &&
+		      WIFEXITED(status) && !WEXITSTATUS(status),
+	      "isolated uid rejects unauthorized calls");
+	if (got) {
+		passed += results[0];
+		failed += results[1];
+	}
+	close(channel[0]);
+}
+
+static void client_death(int image, bool disconnect)
+{
+	int information[2], gate[2], status;
+	struct identity id;
+
+	if (pipe(information) || pipe(gate)) {
+		check(false, "lease client pipes");
+		return;
+	}
+	pid_t client = fork();
+
+	if (!client) {
+		close(information[0]);
+		close(gate[1]);
+		if (setgid(1001) || setuid(1001))
+			_exit(2);
+		int bus = ipcbus_create();
+
+		snprintf(life, sizeof(life), "/test/vmmgrd/owner/%d", getpid());
+		int member = ipcbus_create_method(bus, life, "Lifetime", alive,
+						  NULL);
+
+		if (member < 0 || create(bus, image, life, "owned-create") ||
+		    !state(bus, "stopped") ||
+		    action(bus, "Console", "owned-console") ||
+		    action(bus, "Start", "owned-start") ||
+		    !text("VMMGR_GUEST_READY\n"))
+			_exit(3);
+		id = (struct identity){ .epoch = epoch,
+					.instance = instance,
+					.revision = revision };
+		strcpy(id.path, vm);
+		strcpy(id.operation, operation);
+		if (write(information[1], &id, sizeof(id)) != sizeof(id))
+			_exit(4);
+		char command;
+
+		if (read(gate[0], &command, 1) != 1)
+			_exit(5);
+		if (disconnect) {
+			ipcbus_close(member);
+			if (read(gate[0], &command, 1) != 1)
+				_exit(6);
+		}
+		_exit(0);
+	}
+	close(information[1]);
+	close(gate[0]);
+	struct pollfd fd = { information[0], POLLIN | POLLHUP, 0 };
+	bool created = client > 0 && poll(&fd, 1, 15000) > 0 &&
+		       read(information[0], &id, sizeof(id)) == sizeof(id);
+
+	check(created, "authorized nonroot uid creates and runs its own VM");
+	close(information[0]);
+	if (created) {
+		epoch = id.epoch;
+		instance = id.instance;
+		revision = id.revision;
+		strcpy(vm, id.path);
+		strcpy(operation, id.operation);
+		int bus = ipcbus_create();
+
+		check(action(bus, "Stop", "root-foreign") == -EACCES,
+		      "root public control has no cross-uid override");
+		denied(1002, image);
+		removed = false;
+		int sub =
+			ipcbus_watch_property(bus, vm, "Status", observe, NULL);
+
+		write(gate[1], "x", 1);
+		while (!removed && ipcbus_poll(bus, 15000) > 0) {
+		}
+		check(sub >= 0 && removed,
+		      disconnect ?
+			      "closing creator lifetime reclaims a running VM" :
+			      "client process death reclaims a running VM");
+		if (sub >= 0)
+			ipcbus_close(sub);
+		if (disconnect)
+			write(gate[1], "x", 1);
+		ipcbus_destroy(bus);
+	} else if (client > 0) {
+		kill(client, SIGKILL);
+	}
+	close(gate[1]);
+	check(client > 0 && waitpid(client, &status, 0) == client &&
+		      WIFEXITED(status) && !WEXITSTATUS(status),
+	      "creator client exits without orphan VM");
+}
+
+int main(void)
+{
+	int ready[2], status, image;
+	pid_t daemon;
+
+	if (pipe(ready))
+		return 1;
+	daemon = fork();
+	if (!daemon) {
+		char fd[24];
+		char *const args[] = { "vmmgrd",      "--allow-uid", "1001",
+				       "--allow-uid", "1002",	     NULL };
+
+		close(ready[0]);
+		snprintf(fd, sizeof(fd), "%d", ready[1]);
+		setenv("ESYSMGR_STARTUP_FD", fd, 1);
+		execv("/bin/vmmgrd", args);
+		_exit(2);
+	}
+	close(ready[1]);
+	struct pollfd p = { ready[0], POLLIN, 0 };
+	char answer[3];
+	bool started = daemon > 0 && poll(&p, 1, 15000) > 0 &&
+		       read(ready[0], answer, 3) == 3 &&
+		       !memcmp(answer, "OK\n", 3);
+
+	check(started, "production daemon startup");
+	close(ready[0]);
+	int bus = ipcbus_create();
+
+	snprintf(life, sizeof(life), "/test/vmmgrd/runtime/%d", getpid());
+	int member = ipcbus_create_method(bus, life, "Lifetime", alive, NULL);
+
+	image = memfd_create("guest", MFD_CLOEXEC);
+	check(image >= 0 && write(image, vmmgr_guest_start,
+				  vmmgr_guest_end - vmmgr_guest_start) ==
+				    vmmgr_guest_end - vmmgr_guest_start,
+	      "prepare real guest image descriptor");
+	int error = started ? create(bus, image, life, "create-1") : -ENOTSUP;
+
+	printf("vmmgrd runtime: Create status=%d\n", error);
+	check(!error && state(bus, "stopped"),
+	      "create commits real VM stopped");
+	uint64_t original = instance;
+
+	check(!error && !create(bus, image, life, "create-1") &&
+		      instance == original && reserved(bus) == 1,
+	      "repeated Create returns one VM and one reservation");
+	int other_image = memfd_create("other", MFD_CLOEXEC);
+
+	if (other_image >= 0)
+		write(other_image, vmmgr_guest_start,
+		      vmmgr_guest_end - vmmgr_guest_start);
+	check(!error && create(bus, other_image, life, "create-1") == -EEXIST,
+	      "request identity cannot be reused with a different image");
+	if (other_image >= 0)
+		close(other_image);
+	const unsigned int invalid_instruction = 0;
+
+	check(!error && pwrite(image, &invalid_instruction, 4, 0) == 4,
+	      "mutate original source after immutable capture");
+	if (!error)
+		failed_operation(bus);
+	if (!error)
+		denied(1003, image);
+	check(!error && !action(bus, "Console", "console-1") && serial >= 0,
+	      "console returns only a data stream");
+	struct pollfd console = { serial, POLLIN, 0 };
+
+	check(!error && poll(&console, 1, 0) == 0,
+	      "created VM does not execute before Start");
+	check(!error && !action(bus, "Start", "start-1") &&
+		      state(bus, "running"),
+	      "start boots the native VM");
+	check(!error && text("VMMGR_GUEST_READY\n"),
+	      "guest executes and writes console");
+	check(!error && write(serial, "z", 1) == 1 && text("z"),
+	      "console input reaches guest and echoes");
+	check(!error && !action(bus, "Stop", "stop-1") && state(bus, "stopped"),
+	      "stop drains the kernel VM");
+	char byte;
+
+	check(!error && read(serial, &byte, 1) == 0,
+	      "stopped console reaches EOF");
+	if (serial >= 0) {
+		close(serial);
+		serial = -1;
+	}
+	check(!error && !action(bus, "Console", "console-2") &&
+		      !action(bus, "Start", "start-2") &&
+		      text("VMMGR_GUEST_READY\n"),
+	      "start after stop cold boots retained snapshot");
+	stopped = false;
+	int sub = ipcbus_watch_property(bus, vm, "Status", observe, NULL);
+
+	check(!error && write(serial, "q", 1) == 1 && text("q"),
+	      "guest requests PSCI shutdown");
+	while (!stopped && ipcbus_poll(bus, 15000) > 0) {
+	}
+	check(sub >= 0 && stopped && state(bus, "stopped"),
+	      "guest shutdown updates authoritative Status");
+	if (sub >= 0)
+		ipcbus_close(sub);
+	if (serial >= 0) {
+		close(serial);
+		serial = -1;
+	}
+	check(!action(bus, "Console", "console-3") &&
+		      !action(bus, "Start", "start-3") &&
+		      text("VMMGR_GUEST_READY\n"),
+	      "cold restart after natural shutdown");
+	check(!error && !action(bus, "Destroy", "destroy-1"),
+	      "destroy drains all resources");
+	check(!error && reserved(bus) == 0,
+	      "destroy releases admission exactly once");
+	bool operation_expired = false, tombstone_expired = false;
+	int op_watch = ipcbus_watch_property(bus, operation, "Status", expired,
+					     &operation_expired);
+	int vm_watch = ipcbus_watch_property(bus, vm, "Status", expired,
+					     &tombstone_expired);
+	if (serial >= 0)
+		close(serial);
+	if (!error) {
+		pwrite(image, vmmgr_guest_start,
+		       vmmgr_guest_end - vmmgr_guest_start, 0);
+		client_death(image, true);
+		client_death(image, false);
+	} else {
+		check(false, "closing creator lifetime reclaims a running VM");
+		check(false, "client process death reclaims a running VM");
+		check(false, "uid and permission boundaries");
+	}
+	while ((!operation_expired || !tombstone_expired) &&
+	       ipcbus_poll(bus, 65000) > 0) {
+	}
+	check(op_watch >= 0 && operation_expired,
+	      "idle operation expires without another request");
+	check(vm_watch >= 0 && tombstone_expired,
+	      "idle destroyed tombstone expires without another request");
+	if (op_watch >= 0)
+		ipcbus_close(op_watch);
+	if (vm_watch >= 0)
+		ipcbus_close(vm_watch);
+	if (member >= 0)
+		ipcbus_close(member);
+	if (image >= 0)
+		close(image);
+	ipcbus_destroy(bus);
+	if (daemon > 0) {
+		kill(daemon, started ? SIGTERM : SIGKILL);
+		check(waitpid(daemon, &status, 0) == daemon &&
+			      WIFEXITED(status) && !WEXITSTATUS(status),
+		      "daemon shuts down cleanly");
+	}
+	printf("vmmgrd runtime: %u passed, %u failed\n", passed, failed);
+	return failed ? 1 : 0;
+}

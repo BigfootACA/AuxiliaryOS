@@ -183,11 +183,43 @@ int virt_vcpu_run_flags(virt_vcpu*vcpu,unsigned budget_us,unsigned run_flags,vir
 
 int virt_vcpu_complete_mmio(virt_vcpu*vcpu,uint64_t data,bool fault){
 	if(!vcpu)return EINVAL;
-	if(virt_vm_capability(vcpu->vm,VIRT_CAP_MMIO_COMPLETION))return ENOTSUP;
+	if (virt_vm_capability(vcpu->vm, VIRT_CAP_MMIO_COMPLETION) &&
+	    !vcpu->vm->engine->ops->frontend_exit)
+		return ENOTSUP;
+	if (!vcpu->vm->engine->ops->complete_mmio)
+		return ENOTSUP;
 	if(!take_cpu(vcpu))return EBUSY;
 	int result=vcpu->vm->engine->ops->complete_mmio(vcpu->backend,data,fault);
 	__atomic_store_n(&vcpu->busy,0,__ATOMIC_RELEASE);
 	return result;
+}
+
+int virt_vcpu_boot(virt_vcpu *vcpu, const virt_boot *boot)
+{
+	if (!vcpu || !boot)
+		return EINVAL;
+	const virt_engine_ops *ops = vcpu->vm->engine->ops;
+	if (!ops->boot_vcpu)
+		return ENOTSUP;
+	if (!take_cpu(vcpu))
+		return EBUSY;
+	int error = ops->boot_vcpu(vcpu->backend, boot);
+	__atomic_store_n(&vcpu->busy, 0, __ATOMIC_RELEASE);
+	return error;
+}
+
+int virt_vcpu_frontend_exit(virt_vcpu *vcpu, virt_exit *exit)
+{
+	if (!vcpu || !exit)
+		return EINVAL;
+	const virt_engine_ops *ops = vcpu->vm->engine->ops;
+	if (!ops->frontend_exit)
+		return 0;
+	if (!take_cpu(vcpu))
+		return EBUSY;
+	int error = ops->frontend_exit(vcpu->backend, exit);
+	__atomic_store_n(&vcpu->busy, 0, __ATOMIC_RELEASE);
+	return error;
 }
 
 void virt_vcpu_stop(virt_vcpu*vcpu){

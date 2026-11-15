@@ -1123,6 +1123,7 @@ static virt_bus_vm*vm_alloc(uint64_t id,const char*name,size_t name_len,
 	vm->generation=1;
 	vm->state=VIRT_BUS_CONFIGURED;
 	mutex_init(&vm->control,"virt-bus-vm");
+	mutex_init(&vm->devices_control, "virt-bus-devices");
 	vm->platform=virt_bus_platform;
 	spinlock_init(&vm->lock);
 	spinlock_init(&vm->ioevent_lock);
@@ -1363,7 +1364,9 @@ int virt_bus_request_bool(ipcbus_view req,const char*key,bool*out){
 }
 
 int virt_bus_queue_work(work_struct*work){
-	return virt_bus_wq?queue_work(virt_bus_wq,work):ENODEV;
+	if (!virt_bus_wq)
+		return ENODEV;
+	return queue_work(virt_bus_wq, work) ? 0 : EALREADY;
 }
 
 virt_bus_vm*virt_bus_vm_from_owner(ipcbus_kcall*call,ipcbus_view req,

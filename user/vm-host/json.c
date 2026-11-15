@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"vm-host.h"
 #include<errno.h>
-#include<stdarg.h>
 #include<stdlib.h>
 #include<string.h>
 #include<ctype.h>
@@ -9,14 +8,6 @@
 
 #define JSON_LIMIT (1U<<20)
 #define JSON_NUMBER_MAX UINT64_C(9007199254740991)
-
-void vm_error(char*err,size_t size,const char*fmt,...){
-	va_list ap;
-	if(!err||!size)return;
-	va_start(ap,fmt);
-	vsnprintf(err,size,fmt,ap);
-	va_end(ap);
-}
 
 int vm_read_file(const char*path,size_t limit,void**data,size_t*len,char*err,size_t errsize){
 	FILE*f=fopen(path,"rb");

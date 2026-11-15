@@ -14,6 +14,7 @@
 #include<kernel/virt/device.h>
 #include<kernel/core/log.h>
 #include<kernel/time/timer.h>
+#include <kernel/task/cgroup.h>
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>
@@ -222,6 +223,11 @@ static int execute(virt_bus_cpu*cpu,const cpu_request*req,virt_exit*exit){
 	unsigned dispatches=0;
 	int r;
 	for(;;){
+		if (++dispatches >= CPU_DISPATCH_LIMIT) {
+			dispatches = 0;
+			task_yield();
+			update_counters(cpu->vm);
+		}
 		unsigned budget=req->budget;
 		if(continuous&&cpu->vm->engine.run_model==VIRT_RUN_BOUNDED){
 			budget=CPU_SLICE_US;
@@ -234,6 +240,8 @@ static int execute(virt_bus_cpu*cpu,const cpu_request*req,virt_exit*exit){
 		}
 		uint64_t started=monotonic_ns();
 		r=virt_vcpu_run_flags(cpu->vcpu,budget,0,exit);
+		if (!r)
+			r = virt_vcpu_frontend_exit(cpu->vcpu, exit);
 		uint64_t ended=monotonic_ns();
 		if(r)return r;
 		if(ended>started)cpu->execution_ns+=ended-started;
@@ -261,11 +269,6 @@ static int execute(virt_bus_cpu*cpu,const cpu_request*req,virt_exit*exit){
 			}
 		}
 		if(!continuous||!internal_exit(exit->reason))return 0;
-		if(++dispatches>=CPU_DISPATCH_LIMIT){
-			dispatches=0;
-			task_yield();
-			update_counters(cpu->vm);
-		}
 	}
 }
 
@@ -555,7 +558,24 @@ static virt_bus_cpu*cpu_build(virt_bus_vm*vm,unsigned id){
 	if((r=eventfd_subscribe(cpu->submit,&cpu->kick)))goto fail;
 	if(!(cpu->worker=task_create_kernel_ex("virt-vcpu",cpu_worker,cpu,
 		TASK_PRIORITY_DEFAULT,false))){r=errno?:ENOMEM;goto fail;}
-	if((r=task_start(cpu->worker)))goto fail;
+	task *parent = task_current();
+	cgroup_forked placed = { 0 };
+	bool accounted = parent && parent->mm;
+	if (accounted)
+		cgroup_task_fork(cpu->worker, parent, &placed);
+	r = task_start(cpu->worker);
+	if (accounted) {
+		if (r) {
+			cgroup_task_exit(cpu->worker);
+			cgroup_forked_release(&placed);
+		} else
+			cgroup_task_started(cpu->worker, parent, &placed);
+	}
+	if (r) {
+		task_free(cpu->worker);
+		cpu->worker = NULL;
+		goto fail;
+	}
 	return cpu;
 fail:
 	if(cpu->submit&&cpu->kick.attached)eventfd_unsubscribe(cpu->submit,&cpu->kick);
@@ -684,7 +704,15 @@ int virt_bus_boot_method(ipcbus_kcall*call,void*priv){
 	virt_boot boot={.address=vm->ram_base,.entry=start,.dtb_offset=dtb-vm->ram_base,
 		.dtb_size=size,.lend=false};
 	r=virt_vm_boot(vm->vm,&boot);
-	if(r==ENOTSUP&&!(vm->engine.capabilities&VIRT_CAP_IMAGE_BOOT))r=0;
+	if (r == ENOTSUP && !(vm->engine.capabilities & VIRT_CAP_IMAGE_BOOT)) {
+		virt_bus_cpu *cpu;
+
+		for (cpu = vm->cpus; cpu; cpu = cpu->next) {
+			r = virt_vcpu_boot(cpu->vcpu, &boot);
+			if (r)
+				break;
+		}
+	}
 	if(r){
 		mutex_unlock(&vm->control);
 		return -r;
@@ -837,6 +865,11 @@ int virt_bus_cpus_stop(virt_bus_vm*vm,uint64_t timeout_ms){
 	}
 	for(virt_bus_cpu*cpu=vm->cpus;cpu;cpu=cpu->next){
 		while(cpu_outstanding(cpu)){
+			if (__atomic_load_n(&cpu->exited, __ATOMIC_ACQUIRE)) {
+				cpu_answer_outstanding(cpu);
+				if (!cpu_outstanding(cpu))
+					break;
+			}
 			uint64_t now=timer_read_milliseconds();
 			uint64_t remaining=now<deadline?deadline-now:0;
 			if(!remaining)return ETIMEDOUT;

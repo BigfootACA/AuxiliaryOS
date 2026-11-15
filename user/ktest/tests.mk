@@ -278,7 +278,31 @@ $(O)/user/ktests/logd-selftest.o:  $(O)/user/ktests/obj/user/logd/tests/selftest
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
 	@$(call objcopy-applet,logd_selftest_main)
 ktests-aggregates += $(O)/user/ktests/logd-selftest.o
+
+$(O)/user/ktests/vmmgrd-selftest.o: \
+	$(O)/user/ktests/obj/user/vmmgrd/tests/service.c.o \
+	$(O)/user/ktests/obj/user/vmmgrd/core.c.o \
+	$(O)/user/ktests/obj/user/vmmgrd/bus.c.o \
+	$(O)/user/ktests/obj/user/vmmgrd/cgroup.c.o \
+	$(addprefix $(O)/user/ktests/obj/user/vmmgrd/,$(addsuffix .c.o,worker native request lifecycle operations)) \
+	$(O)/user/ktests/obj/user/vm-host/dtb.c.o \
+	$(O)/user/ktests/obj/user/vm-host/error.c.o
+	@mkdir -p $(@D)
+	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
+	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
+	@$(call objcopy-applet,vmmgrd_selftest_main)
+ktests-aggregates += $(O)/user/ktests/vmmgrd-selftest.o
 ktests-libs += $(O)/user/libcjson.so
+
+ifeq ($(ARCH),arm64)
+$(O)/user/ktests/virt-vmm-fixture.o: \
+	$(O)/user/ktests/obj/user/vmmgrd/tests/compat.c.o \
+	$(O)/user/ktests/obj/user/vmmgrd/tests/compat-guest.S.o
+	@mkdir -p $(@D)
+	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
+	@$(call objcopy-applet,virt_vmm_fixture_main)
+ktests-aggregates += $(O)/user/ktests/virt-vmm-fixture.o
+endif
 
 $(O)/user/ktests/desktop-shell-battery-selftest.o:  $(O)/user/ktests/obj/user/desktop-shell/tests/battery-selftest.c.o $(O)/user/ktests/obj/user/desktop-shell/battery.c.o
 	@mkdir -p $(@D)

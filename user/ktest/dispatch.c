@@ -80,6 +80,10 @@ int libc_string_selftest_main(int argc,char**argv);
 int libc_tz_selftest_main(int argc,char**argv);
 int log_viewer_selftest_main(int argc,char**argv);
 int logd_selftest_main(int argc,char**argv);
+int vmmgrd_selftest_main(int argc, char **argv);
+#ifdef __aarch64__
+int virt_vmm_fixture_main(int argc, char **argv);
+#endif
 int lvgl_benchmark_main(int argc,char**argv);
 int mount_manager_selftest_main(int argc,char**argv);
 int notification_selftest_main(int argc,char**argv);
@@ -182,6 +186,10 @@ static const multicall_applet applets[]={
 	{"libc-tz-selftest",libc_tz_selftest_main},
 	{"log-viewer-selftest",log_viewer_selftest_main},
 	{"logd-selftest",logd_selftest_main},
+	{ "vmmgrd-selftest", vmmgrd_selftest_main },
+#ifdef __aarch64__
+	{ "virt-vmm", virt_vmm_fixture_main },
+#endif
 	{"lvgl-benchmark",lvgl_benchmark_main},
 	{"mount-manager-selftest",mount_manager_selftest_main},
 	{"abootimg-selftest",abootimg_selftest_main},

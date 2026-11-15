@@ -23,9 +23,22 @@ to a client. `Console` takes the same epoch/instance/request identity as VM
 controls and returns `{stream:FD}`; the descriptor carries only serial data.
 
 Create adds `lifetime:{path:S,member:S}`. It must name a method owned by the
-kernel-stamped calling bus. The common #149 `ipcbus_link_to_death` helper
-subscribes before checking that owner; the manager also checks authoritative
-ownership around worker preparation and before controls. Removing the member
+kernel-stamped calling bus. The common #149 lifetime implementation
+subscribes before checking that owner. Its asynchronous registration and
+refresh use 100 ms List deadlines; the manager reads the shared owner state
+around worker preparation and before controls. UP refreshes that state;
+HANGUP or authoritative absence/replacement establishes death. Failed,
+negative or malformed List replies leave ownership unknown. Controls return
+EAGAIN without changing VM state or revision; no lease is revoked. Create
+defers its own reply while querying, and EAGAIN retains its request and lease
+for retry. Unknown during either core owner check retains `creating`, its
+instance and all reservations. An in-flight lookup keeps the deferred reply
+until its callback; a completed unknown lookup returns EAGAIN. Recovery
+resumes the same instance, preparing and publishing each resource once.
+Authoritative death rolls back the reservation. Abandoned pending VMs and
+leases expire with their bounded operation records after 60 seconds. Pending
+and prepared leases share the two-per-uid and eight-global admission bounds.
+Other clients continue to be dispatched while a query waits. Removing the member
 or closing its connection destroys its VMs. Ordinary creator process exit
 closes those resources and is tested. A same-uid control connection cannot
 renew or replace the creator's lease.

@@ -15,6 +15,7 @@
 #include<kernel/ipc/ipcbus.h>
 
 typedef struct virt_console virt_console;
+struct file;
 
 /* One read or write is bounded by these rings, never by a host stream. */
 #define VIRT_CONSOLE_INPUT_SIZE 4096U
@@ -26,6 +27,8 @@ extern void virt_console_ref(virt_console*console);
 extern void virt_console_put(virt_console*console);
 /* A retained endpoint by id, or NULL once it has ended. */
 extern virt_console*virt_console_lookup(uint64_t id);
+/* Resolve the model side of a stream capability, retained on success. */
+extern int virt_console_from_stream(struct file *stream, virt_console **out);
 /*
  * Bytes the clients typed, for the model. 0 with *read 0 is end of file,
  * EAGAIN when nonblock and there is nothing, ETIMEDOUT for a wait that

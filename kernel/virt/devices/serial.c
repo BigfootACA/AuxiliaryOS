@@ -77,6 +77,11 @@ int virt_uart_parse_backend(const virt_device_open*open,
 		if(ipcbus_view_count(value)!=1)return EINVAL;
 		if((r=take_file(stream,open->files,open->nfiles,&in,
 			FILE_READ|FILE_WRITE)))return r;
+		r = virt_console_from_stream(in, &backend->console);
+		if (r != ENOTTY) {
+			file_unref(in);
+			return r;
+		}
 		out=file_ref(in);
 	}else{
 		if(ipcbus_view_count(value)>2)return EINVAL;
@@ -218,7 +223,7 @@ static int backend_read(virt_uart*uart,uint8_t*data,size_t size,size_t*read,
 	if(uart->backend.console){
 		r=virt_console_read(uart->backend.console,data,size,read,true,0);
 		*eof=virt_console_ended(uart->backend.console);
-		return r;
+		return r == EAGAIN || r == EINTR ? 0 : r;
 	}
 	if(!uart->backend.input)return 0;
 	mask=file_poll(uart->backend.input,NULL);
