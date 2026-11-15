@@ -90,7 +90,8 @@ run_case(){
 		grep -aq 'EFI_EL1_BRIDGE_PASS' "$serial"
 		grep -aq 'EFI_EL1_SPIN_READY' "$serial"
 		grep -aEq 'EFI identity table self test done: [1-9][0-9]* passed, 0 failed' "$serial"
-		grep -aEq 'EFI translation lease self test done: [1-9][0-9]* passed, 0 failed' "$serial"
+		grep -aEq 'EFI translation lease self test done: [1-9][0-9]* passed, 0 failed' \
+			"$serial"
 	elif [ "$EFI_EL1_SUITE" = large ];then grep -aq 'EFI_EL1_LARGE_MEMORY_PASS' "$serial"
 	else
 		grep -aEq 'ARM64 Stage1 NV registers self test done: [1-9][0-9]* passed, 0 failed' "$serial"
@@ -98,6 +99,8 @@ run_case(){
 		grep -aq 'EFI_EL2_BANKS_PASS:' "$serial"
 		grep -aq 'EFI_HVC_CALLBACKS_PASS:' "$serial"
 		grep -aq 'EFI_HVC_BOOT_EXIT_CONTEXT_PASS:' "$serial"
+		grep -aEq 'EFI translation lease self test done: [1-9][0-9]* passed, 0 failed' \
+			"$serial"
 	fi
 	grep -aq 'kernel-only tests finished, powering off' "$serial"
 	if grep -aEq 'PANIC|FAIL:|Unexpected kernel behavior|Alloc mmu table failed' "$serial";then return 1;fi

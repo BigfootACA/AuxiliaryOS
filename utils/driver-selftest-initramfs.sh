@@ -13,7 +13,7 @@ root="${output%.cpio}.dir"
 fixtures=(probe error fault hold runtime boot-exit-probe callback callback-fault
 	memory-growth-probe rtc protocol font-package-probe file-probe block-probe
 	watchdog-probe watchdog-cancel watchdog-bad-data load-source-probe
-	load-source-fault)
+	load-source-fault nv-fault nv-spin nv-readonly nv-vector nv-foreign el2-context)
 targets=()
 for fixture in "${fixtures[@]}";do
 	targets+=("$BUILD_DIR/utils/efi-fixtures/$fixture.efi")

@@ -54,6 +54,7 @@ class Groups(unittest.TestCase):
     def test_aliases(self):
         for group, case in [('memtest', 'memtestdbg'), ('uefi', 'uefi-smp4'),
                             ('nomap', 'nomap-smp1'), ('nomap', 'nomap-smp4'),
+                            ('efi-nv', 'efi-nv-smp1'),
                             ('dvfs', 'dvfs-smp4'), ('gunyah', 'gunyah-backend-smp4')]:
             with self.subTest(group=group):
                 self.run_shell(f'RUN_GROUP_LIST=({group}); group_runs_case {case} && '
@@ -99,7 +100,8 @@ class Runner(unittest.TestCase):
         self.output = self.directory / 'output'
         self.output.mkdir()
         for name in ('kernel.kern', 'initramfs.cpio', 'test-initramfs.cpio',
-                     'test-initramfs-concat.cpio', 'user/esysmgr.elf', 'user/ldso.elf'):
+                     'test-initramfs-concat.cpio', 'driver-initramfs.cpio',
+                     'user/esysmgr.elf', 'user/ldso.elf'):
             target = self.output / name
             target.parent.mkdir(exist_ok=True)
             target.write_text('fixture\n')
@@ -149,6 +151,14 @@ if 'driver_selftest=kconf' in cmdline:
     text += f'kconf self test done: {passed} passed, 0 failed\n'
 elif 'rdinit=/bin/nettools-selftest' in cmdline:
     text += 'nettools self test done: 10 suites passed, 0 failed\n'
+elif 'driver_selftest=arm64-stage1-nv,efi-nv,efi-translation-lease' in cmdline:
+    text += 'ARM64 Stage1 NV registers self test done: 1 passed, 0 failed\n'
+    text += 'EFI native EL2 self test done: 84 passed, 0 failed\n'
+    if os.environ.get('FAKE_NV_WAIT_EXPIRED'):
+        text += 'PANIC: selftest wait expired\n'
+    elif not os.environ.get('FAKE_MISSING_SUITE'):
+        text += 'EFI translation lease self test done: 1 passed, 0 failed\n'
+    text += 'kernel-only tests finished, powering off\n'
 else:
     text += 'DVFS self test done: 1 passed, 0 failed\n'
     if not os.environ.get('FAKE_MISSING_SUITE'):
@@ -227,6 +237,32 @@ output.write_text(text + 'Powering off\n')
         self.assertEqual(len(nettools_boots), 2)
         self.assertEqual(sorted(int(args[args.index('-smp') + 1])
                                 for args in nettools_boots), [1, 2])
+
+    def test_real_runner_executes_nv_smp1_under_tcg(self):
+        import json
+        # The NV guest must override the ordinary suite's KVM/host defaults.
+        self.env.update(QEMU_ACCEL='kvm', QEMU_CPU='host')
+        result = self.run_runner('efi-nv')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        boots = [json.loads(line) for line in self.boots.read_text().splitlines()]
+        self.assertEqual(len(boots), 1)
+        args = boots[0]
+        for option, value in [('-accel', 'tcg'), ('-cpu', 'max,sve=off,sme=off'),
+                              ('-smp', '1')]:
+            self.assertEqual(args[args.index(option) + 1], value)
+        self.assertIn('virtualization=on', args[args.index('-machine') + 1])
+        self.assertEqual(args[args.index('-initrd') + 1],
+                         str(self.output / 'driver-initramfs.cpio'))
+        self.assertIn('virt_test_engine=nvhe', args[args.index('-append') + 1])
+
+    def test_real_runner_requires_translation_after_nv(self):
+        result = self.run_runner('efi-nv', missing=True)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('FAIL efi-nv-smp1', result.stdout)
+        self.env['FAKE_NV_WAIT_EXPIRED'] = '1'
+        result = self.run_runner('efi-nv')
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('PANIC: selftest wait expired', result.stdout)
 
 
 if __name__ == '__main__':

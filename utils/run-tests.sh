@@ -103,7 +103,7 @@ VALID_GROUPS="$VALID_GROUPS of-api uefi all-smp1 memtest initrd irq logger drive
 VALID_GROUPS="$VALID_GROUPS riscv-task-irq smccc irq-action-race"
 VALID_GROUPS="$VALID_GROUPS signal pipe mmap poweroff bootmgrd sshd ext rofs backtrace"
 VALID_GROUPS="$VALID_GROUPS boot window sched socket serial init plain debug verbose maxcpus"
-VALID_GROUPS="$VALID_GROUPS efi-net bluetooth netdevice nettools image"
+VALID_GROUPS="$VALID_GROUPS efi-net efi-nv bluetooth netdevice nettools image"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4"
 VALID_GROUPS="$VALID_GROUPS all-smp4 arm64-register"
 VALID_GROUPS="$VALID_GROUPS nomap"
@@ -255,6 +255,7 @@ group_runs_case(){
 		anr-ui-progress)group_runs_case anr-ui;;
 		memtestdbg)group_runs_case memtest;;
 		uefi-smp4)group_runs_case uefi;;
+		efi-nv-smp1)group_runs_case efi-nv;;
 		*)return 1;;
 	esac
 }
@@ -504,6 +505,7 @@ run_case(){
 	arm64-pan)cpu_override=cortex-a710;;
 	arm64-pan-feat0)cpu_override=cortex-a53;;
 	arm64-register-no-pmu)cpu_override=cortex-a53,pmu=off;;
+	efi-nv-smp1)cpu_override=max,sve=off,sme=off;;
 	esac
 	if [ -n "$cpu_override" ];then
 		machine=(-machine "virt,virtualization=on,gic-version=3,its=off" -accel tcg -cpu "$cpu_override"
@@ -520,6 +522,7 @@ run_case(){
 	case "$name" in
 		of-api-high-*)memory=2048;;
 		of-api-*|gunyah-*)memory=512;;
+		efi-nv-smp1)memory=256;;
 		all-smp1|all-kernel-smp1)memory=512;;
 		esysmgr|fork-stress)memory=512;;
 		fuse)memory=256;;
@@ -548,6 +551,7 @@ run_case(){
 		*driver_selftest=all*)extra="-initrd $DRIVER_INITRAMFS";;
 	esac
 	[ "$name" != all-smp1 ]||extra="-initrd $DRIVER_INITRAMFS"
+	[ "$name" != efi-nv-smp1 ]||extra="-initrd $DRIVER_INITRAMFS"
 	if [ "$name" = all-kernel-smp1 ];then
 		rofs_disk="$LOGDIR/$name.rofs.img"
 		ext_disk="$LOGDIR/$name.ext.img"
@@ -1073,7 +1077,8 @@ if [ "$BACKTRACE_ONLY" = 1 ];then
 	exit $?
 fi
 
-if group_selected driver||group_runs_case all-smp1||group_runs_case all-kernel-smp1;then
+if group_selected driver||group_runs_case all-smp1||
+	group_runs_case all-kernel-smp1||group_selected efi-nv;then
 	DRIVER_INITRAMFS="$LOGDIR/driver-initramfs.cpio"
 	if [ "${PREBUILT_TEST_IMAGES:-0}" = 1 ];then
 		DRIVER_INITRAMFS="$BUILD_DIR/driver-initramfs.cpio"
@@ -1260,6 +1265,22 @@ expect_in "efi-net" "$LOGDIR/efi-net.log" \
 	'EFI network probe passed' "native EFI network traffic succeeds"
 expect_in "efi-net" "$LOGDIR/efi-net.log" \
 	'started 3/3 secondary cpus' "EFI network boot brings all four CPUs online"
+
+# NV needs the emulated max CPU and EL2 even when the other guests use KVM.
+run_case "efi-nv-smp1" 1 yes \
+	"loglevel=6 driver_selftest=arm64-stage1-nv,efi-nv,efi-translation-lease virt_test_engine=nvhe kernel_only_test"
+expect_in "efi-nv-smp1" "$LOGDIR/efi-nv-smp1.log" \
+	'ARM64 Stage1 NV registers self test done: [1-9][0-9]* passed, 0 failed' \
+	"native NV translation controls execute"
+expect_in "efi-nv-smp1" "$LOGDIR/efi-nv-smp1.log" \
+	'EFI native EL2 self test done: [1-9][0-9]* passed, 0 failed' \
+	"native EFI NV banks and isolation execute on one CPU"
+expect_in "efi-nv-smp1" "$LOGDIR/efi-nv-smp1.log" \
+	'EFI translation lease self test done: [1-9][0-9]* passed, 0 failed' \
+	"translation publishers and readers complete after native NV execution"
+expect_in "efi-nv-smp1" "$LOGDIR/efi-nv-smp1.log" \
+	'kernel-only tests finished, powering off' \
+	"NV and translation lease tests reach orderly shutdown"
 
 for cpus in 1 4;do
 	queue_case "nomap-smp$cpus" "$cpus" yes \

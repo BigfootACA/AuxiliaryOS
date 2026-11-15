@@ -61,18 +61,26 @@ static task*start_worker(const char*name,translation_worker*worker){
 	return child;
 }
 
-static bool wait_for_queue(task*child,wait_queue*queue){
-	{
-		selftest_wait _do_wait=selftest_wait_begin("loop exit when waiting",__FILE__,__LINE__);
-		do{
-			sched_lock_acquire();
-			bool waiting=child->waiting==queue&&child->state==TASK_SLEEP;
-			sched_lock_release();
-			if(waiting)return true;
-			task_msleep(1);
-		}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+static bool wait_for_queue(task *child, wait_queue *queue, task_state expected)
+{
+	selftest_wait wait = selftest_wait_begin("translation worker queue", __FILE__, __LINE__);
+
+	for (;;) {
+		task_state state;
+		wait_queue *actual;
+
+		sched_lock_acquire();
+		state = child->state;
+		actual = child->waiting;
+		sched_lock_release();
+		if (actual == queue && state == expected)
+			return true;
+		selftest_wait_check(&wait, true,
+			"task=%s state=%u expected=%u queue=%s expected=%s",
+			child->name, (unsigned int)state, (unsigned int)expected,
+			actual ? actual->name : "none", queue->name);
+		task_msleep(1);
 	}
-	return false;
 }
 
 static void paired_cases(efi_domain*domain){
@@ -92,13 +100,16 @@ static void paired_cases(efi_domain*domain){
 	task*writer=start_worker("efi-pair-lower-writer",&lower_write),*later=NULL,*reader=NULL;
 	bool lower_held=true,upper_held=true;
 	if(!check(writer!=NULL,"start a lower writer behind the paired lease"))goto release;
-	check(wait_for_queue(writer,&lower->translation_idle),"the lower writer waits for its leased bank");
+	check(wait_for_queue(writer, &lower->translation_idle, TASK_SLEEP),
+	      "the lower writer waits for its leased bank");
 	later=start_worker("efi-pair-upper-writer",&upper_write);
 	if(!check(later!=NULL,"start an upper writer behind the lower publisher"))goto release;
-	check(wait_for_queue(later,&domain->lifecycle_lock.wait),"the upper writer cannot split an in-progress paired snapshot");
+	check(wait_for_queue(later, &domain->lifecycle_lock.wait, TASK_UNINTERRUPT),
+	      "the upper writer cannot split an in-progress paired snapshot");
 	reader=start_worker("efi-pair-reader",&pair_read);
 	if(!check(reader!=NULL,"start a later atomic two-bank exporter"))goto release;
-	check(wait_for_queue(reader,&domain->lifecycle_lock.wait),"the two-bank exporter waits without retaining a partial lease");
+	check(wait_for_queue(reader, &domain->lifecycle_lock.wait, TASK_UNINTERRUPT),
+	      "the two-bank exporter waits without retaining a partial lease");
 	efi_arm64_cpu_run_release(upper);
 	upper_held=false;
 	task_msleep(1);
@@ -145,10 +156,12 @@ static int translation_lease_selftest(void){
 	efi_arm64_cpu_end(state);
 	writer=start_worker("efi-translation-writer",&write);
 	if(!check(writer!=NULL,"start a writer while two native run snapshots are leased"))goto done;
-	check(wait_for_queue(writer,&state->translation_idle),"the writer sleeps on the translation drain queue");
+	check(wait_for_queue(writer, &state->translation_idle, TASK_SLEEP),
+	      "the writer sleeps on the translation drain queue");
 	reader=start_worker("efi-translation-reader",&read);
 	if(!check(reader!=NULL,"start a later snapshot reader behind the writer"))goto done;
-	check(wait_for_queue(reader,&domain->lifecycle_lock.wait),"the waiting writer prevents later readers overtaking publication");
+	check(wait_for_queue(reader, &domain->lifecycle_lock.wait, TASK_UNINTERRUPT),
+	      "the waiting writer prevents later readers overtaking publication");
 	efi_arm64_cpu_run_release(state);
 	leases--;
 	task_msleep(1);
