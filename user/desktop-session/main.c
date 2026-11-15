@@ -2,6 +2,8 @@
 
 #include"session.h"
 #include"saved-state.h"
+#include<gui/app-registry.h>
+#include"../desktopd/activity-internal.h"
 #include<aux-log.h>
 #include<gui/image-protocol.h>
 #include<gui/session.h>
@@ -23,6 +25,9 @@
 
 static volatile sig_atomic_t desktop_session_received_signal;
 static desktop_saved_state_store desktop_session_saved_state={.bus=-1};
+static desktop_activity_wm_cache desktop_session_wm_cache={
+	.bus=-1,.activity_watch=-1,.scene_watch=-1
+};
 
 static void desktop_session_signal_handler(int signal_number){
 	desktop_session_received_signal=signal_number;
@@ -127,6 +132,10 @@ static int32_t desktop_session_on_logout(int bus,ipcbus_call*call,const ipcbus_m
 
 static volatile sig_atomic_t desktop_session_menu_continued;
 static int desktop_session_shown_property=-1;
+static gui_activity_catalog desktop_session_catalog;
+static gui_activity_session*desktop_session_activity;
+static struct desktop_activity_bus desktop_session_activity_bus;
+static int desktop_session_identity_bus=-1;
 
 #ifdef CONFIG_SELFTEST
 static void desktop_session_test_watch(int bus,int handle,
@@ -166,6 +175,15 @@ static int32_t desktop_session_on_test_app(int bus,ipcbus_call*call,
 }
 #endif
 
+static int desktop_session_wm_state(
+	void*opaque,pid_t tgid,bool*background,bool*user_interaction
+){
+	(void)opaque;
+	return desktop_activity_wm_state(
+		&desktop_session_wm_cache,tgid,background,user_interaction
+	);
+}
+
 /* The boot menu chose the desktop and stays up until a shell shows, so the screen never goes empty. */
 static int32_t desktop_session_on_continue(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	(void)bus,(void)userdata;
@@ -191,17 +209,71 @@ static int32_t desktop_session_on_shown(int bus,ipcbus_call*call,const ipcbus_me
  * DesktopShown between the boot menu and the shells. -1 and errno without
  * it, which leaves the session running as before.
  */
+static int desktop_session_catalog_load(void){
+	gui_app_registry registry={0};
+	int result=-1,saved=0;
+	if(gui_app_registry_query(&registry)<0&&
+		gui_app_registry_load_dir(&registry,GUI_APP_REGISTRY_DIRECTORY)<0){
+		saved=errno;
+		goto done;
+	}
+	for(size_t i=0;i<registry.count;i++){
+		if(gui_activity_catalog_import_entry(&desktop_session_catalog,
+			&registry.items[i])<0){
+			saved=errno;
+			gui_activity_catalog_clear(&desktop_session_catalog);
+			gui_activity_catalog_init(&desktop_session_catalog);
+			goto done;
+		}
+	}
+	result=0;
+done:
+	gui_app_registry_clear(&registry);
+	if(result<0)errno=saved;
+	return result;
+}
+
 static int desktop_session_bus_open(void){
 	ipcbus_value*initial;
 	int bus,saved;
 	if((bus=ipcbus_create())<0)return -1;
-	if(!(initial=ipcbus_value_int(0))){
+	desktop_session_identity_bus=bus;
+	desktop_session_activity_bus.method=-1;
+	if(desktop_activity_wm_cache_open(&desktop_session_wm_cache,bus)<0){
 		saved=errno;
+		desktop_session_identity_bus=-1;
 		(void)ipcbus_destroy(bus);
 		errno=saved;
 		return -1;
 	}
-	if(ipcbus_set_mode(bus,0500)<0||
+	gui_activity_catalog_init(&desktop_session_catalog);
+	if(desktop_session_catalog_load()<0)
+		aux_log(AUX_LOG_WARN,"desktop-session","load activity catalog: %s",strerror(errno));
+	if(!(desktop_session_activity=desktop_activity_session_create())){
+		saved=errno;
+		desktop_activity_wm_cache_close(&desktop_session_wm_cache);
+		gui_activity_catalog_clear(&desktop_session_catalog);
+		desktop_session_identity_bus=-1;
+		(void)ipcbus_destroy(bus);
+		errno=saved;
+		return -1;
+	}
+	if(!(initial=ipcbus_value_int(0))){
+		saved=errno;
+		desktop_activity_wm_cache_close(&desktop_session_wm_cache);
+		desktop_activity_session_destroy(desktop_session_activity);
+		desktop_session_activity=NULL;
+		gui_activity_catalog_clear(&desktop_session_catalog);
+		desktop_session_identity_bus=-1;
+		(void)ipcbus_destroy(bus);
+		errno=saved;
+		return -1;
+	}
+	if(ipcbus_set_mode(bus,0500)<0||desktop_activity_bus_open(
+		&desktop_session_activity_bus,bus,GUI_SESSION_PATH,&desktop_session_catalog,
+		desktop_session_activity,desktop_activity_pkgd_identity,desktop_session_wm_state,
+		&desktop_session_identity_bus
+	)<0||
 		ipcbus_create_method(bus,GUI_SESSION_PATH,"Logout",desktop_session_on_logout,NULL)<0||
 		ipcbus_create_method(bus,GUI_SESSION_PATH,"Continue",desktop_session_on_continue,NULL)<0||
 		ipcbus_create_method(bus,GUI_SESSION_PATH,"Shown",desktop_session_on_shown,NULL)<0||
@@ -214,6 +286,13 @@ static int desktop_session_bus_open(void){
 			bus,GUI_SESSION_PATH,"DesktopShown",0,initial,NULL,NULL
 		))<0||desktop_saved_state_open(&desktop_session_saved_state,bus)<0){
 		saved=errno;
+		desktop_activity_bus_close(&desktop_session_activity_bus);
+		desktop_activity_session_destroy(desktop_session_activity);
+		desktop_session_activity=NULL;
+		gui_activity_catalog_clear(&desktop_session_catalog);
+		desktop_session_identity_bus=-1;
+		desktop_saved_state_close(&desktop_session_saved_state);
+		desktop_activity_wm_cache_close(&desktop_session_wm_cache);
 		ipcbus_value_free(initial);
 		(void)ipcbus_destroy(bus);
 		errno=saved;
@@ -221,6 +300,18 @@ static int desktop_session_bus_open(void){
 	}
 	ipcbus_value_free(initial);
 	return bus;
+}
+
+static void desktop_session_bus_close(int bus){
+	if(bus<0)return;
+	desktop_saved_state_close(&desktop_session_saved_state);
+	desktop_activity_bus_close(&desktop_session_activity_bus);
+	desktop_activity_wm_cache_close(&desktop_session_wm_cache);
+	desktop_activity_session_destroy(desktop_session_activity);
+	desktop_session_activity=NULL;
+	gui_activity_catalog_clear(&desktop_session_catalog);
+	desktop_session_identity_bus=-1;
+	(void)ipcbus_destroy(bus);
 }
 
 static int desktop_session_main_bus=-1;
@@ -373,13 +464,13 @@ int desktop_session_main(int argc,char**argv){
 	if(automatic&&(bus<0||ipcbus_subscribe(bus,"/kernel/window","OutputsChanged",
 		desktop_session_outputs_watch,NULL)<0)){
 		aux_log(AUX_LOG_ERR,"desktop-session","watch outputs: %s",strerror(errno));
-		if(bus>=0)(void)ipcbus_destroy(bus);
+		desktop_session_bus_close(bus);
 		desktop_session_options_destroy(&options);
 		return 1;
 	}
 	if(desktop_session_discover_displays(&options,NULL,NULL)<0){
 		aux_log(AUX_LOG_ERR,"desktop-session","discover displays: %s",strerror(errno));
-		if(bus>=0)(void)ipcbus_destroy(bus);
+		desktop_session_bus_close(bus);
 		desktop_session_options_destroy(&options);
 		return 1;
 	}
@@ -388,7 +479,7 @@ int desktop_session_main(int argc,char**argv){
 		&desktop_session_posix_clock,NULL
 	)<0){
 		aux_log(AUX_LOG_ERR,"desktop-session","start: %s",strerror(errno));
-		if(bus>=0)(void)ipcbus_destroy(bus);
+		desktop_session_bus_close(bus);
 		desktop_session_destroy(&session);
 		desktop_session_options_destroy(&options);
 		return 1;
@@ -396,7 +487,7 @@ int desktop_session_main(int argc,char**argv){
 	if(desktop_session_start(&session)<0){
 		aux_log(AUX_LOG_ERR,"desktop-session","start: %s",strerror(errno));
 		(void)desktop_session_shutdown(&session);
-		if(bus>=0)(void)ipcbus_destroy(bus);
+		desktop_session_bus_close(bus);
 		desktop_session_destroy(&session);
 		desktop_session_options_destroy(&options);
 		return 1;
@@ -436,8 +527,7 @@ int desktop_session_main(int argc,char**argv){
 		}
 	}
 	result=desktop_session_shutdown(&session);
-	desktop_saved_state_close(&desktop_session_saved_state);
-	if(bus>=0)(void)ipcbus_destroy(bus);
+	desktop_session_bus_close(bus);
 	desktop_session_destroy(&session);
 	desktop_session_options_destroy(&options);
 	return result<0?1:result;

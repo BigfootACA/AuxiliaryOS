@@ -95,6 +95,12 @@ that role, and cannot use the human owner's Install, Remove or Clear rights.
 Apphost starts with no new privileges, an empty environment and default
 SIGPIPE handling.
 
+desktopd's StartActivity handler takes the runtime UID from the ipcbus
+sender credential and asks the root-only QueryIdentity method to map it to
+the package. The reply carries committed permission grants, not manifest
+requests. Until the F18 grant writer exists that list is empty, so protected
+activities fail closed instead of treating a declaration as an approval.
+
 The Lua host exposes base, table, string, utf8 and coroutine libraries, with
 file loading disabled. It has no io, os, package, debug or native module
 loader. Restricted scripts can call only the GUI host's registered app APIs;

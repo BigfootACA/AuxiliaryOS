@@ -476,6 +476,7 @@ void wm_state_note_activity(
 	state->last_activity_ms=gui_activity_merge(
 		state->last_activity_ms,timestamp_ms
 	);
+	state->activity_events++;
 }
 
 int wm_frame_reserve(wm_state*state,size_t needed){
@@ -5101,6 +5102,7 @@ static void wm_bus_activity(ipcbus_writer*writer,const wm_state*state){
 	ipcbus_writer_init(writer,NULL,0);
 	ipcbus_write_map_begin(writer);
 	wm_bus_int(writer,"timestamp",(int64_t)state->last_activity_ms);
+	wm_bus_int(writer,"events",(int64_t)state->activity_events);
 	ipcbus_write_map_end(writer);
 }
 
@@ -5408,6 +5410,7 @@ int wm_bus_open(wm_state*state){
 		ipcbus_writer_fini(&writer);
 		if(state->activity_property<0)return -1;
 		state->activity_shown_ms=state->last_activity_ms;
+		state->activity_shown_events=state->activity_events;
 		wm_bus_ime_status(&writer,state);
 		state->ime_property=ipcbus_create_property_writer(
 			state->bus,state->bus_path,"ImeStatus",IPCBUS_PROP_READONLY,
@@ -5474,10 +5477,12 @@ static void wm_bus_notify(wm_state*state){
 	};
 	wm_bus_ime_update(state);
 	if(state->activity_property>=0&&
-		state->activity_shown_ms!=state->last_activity_ms){
+		(state->activity_shown_ms!=state->last_activity_ms||
+		 state->activity_shown_events!=state->activity_events)){
 		wm_bus_activity(&writer,state);
 		if(ipcbus_property_set_writer(state->activity_property,&writer)==0)
-			state->activity_shown_ms=state->last_activity_ms;
+			state->activity_shown_ms=state->last_activity_ms,
+			state->activity_shown_events=state->activity_events;
 		ipcbus_writer_fini(&writer);
 	}
 	if(state->navigation_property>=0&&

@@ -658,6 +658,11 @@ done:
 static int index_read(cJSON**out){
 	void*data=NULL;size_t length=0;cJSON*root,*history;int64_t version,code,runtime;
 	*out=NULL;
+	/*
+	 * index_store publishes with write-to-temp and rename. One open/read here
+	 * therefore observes either the old or the new complete index, never a
+	 * partial update, so concurrent readers need no lock.
+	 */
 	if(read_small_file(PKGD_INDEX,&data,&length,PKGD_INDEX_MAX)<0)return errno==ENOENT?0:-1;
 	root=cJSON_ParseWithLength(data,length);free(data);
 	history=cJSON_GetObjectItem(root,"history");
@@ -2325,6 +2330,42 @@ done:
 	free(records);return result;
 }
 
+/*
+ * Runtime identity for desktopd's StartActivity handler. Only root may look
+ * up runtime identities; every non-root caller is refused. The ipcbus ABI
+ * carries the sender's effective UID but not capabilities, so the euid test
+ * stays until #225 makes a capability-aware sender check available. Portal
+ * grants are not committed by this service yet, so permissions stays empty
+ * until the F18 grant writer lands.
+ */
+static int32_t query_identity(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
+	pkgd_record*records=NULL,*found=NULL;size_t count=0;int64_t uid;int32_t result;
+	ipcbus_writer writer;(void)bus;(void)opaque;
+	if(!call||!msg)return -EINVAL;
+	if(msg->uid)return -EACCES;
+	if(!ipcbus_view_int(ipcbus_view_get(msg->value,"uid"),&uid)||
+	   uid<(int64_t)PKGD_APP_UID_BASE||uid>=(int64_t)PKGD_APP_UID_END)return -EINVAL;
+	if(index_load(&records,&count)<0){free(records);return -errno;}
+	for(size_t i=0;i<count;i++){
+		pkgd_record*record=&records[i];
+		if(record->runtime!=(uid_t)uid||!record_app(record))continue;
+		if(found){free(records);return -EEXIST;}
+		found=record;
+	}
+	if(!found){free(records);return -ENOENT;}
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"id");ipcbus_write_string(&writer,found->manifest.id);
+	ipcbus_write_key(&writer,"generation");ipcbus_write_int(&writer,found->manifest.code);
+	ipcbus_write_key(&writer,"permissions");ipcbus_write_array_begin(&writer);ipcbus_write_array_end(&writer);
+	ipcbus_write_key(&writer,"permissionsRevision");ipcbus_write_int(&writer,0);
+	ipcbus_write_map_end(&writer);
+	result=ipcbus_reply_writer(call,0,&writer)<0?-errno:0;
+	ipcbus_writer_fini(&writer);
+	free(records);
+	return result;
+}
+
 static int32_t apps_register_locked(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
 	pkgd_record*records=NULL,*record=NULL;char id[PKGD_ACTIVITY_ID_MAX],descriptor[PKGD_PATH_MAX],expected[PKGD_PATH_MAX];
 	size_t count=0;int32_t result=0;(void)bus;(void)call;(void)opaque;
@@ -2772,6 +2813,7 @@ int pkgd_service(volatile int*stop){
 	}
 	if(republish_grants(bus)<0||mutation_method(bus,"Install",PKGD_METHOD_INSTALL)<0||
 	   ipcbus_create_method(bus,PKGD_PATH,"List",method,(void*)(uintptr_t)PKGD_METHOD_LIST)<0||
+	   ipcbus_create_method(bus,PKGD_PATH,"QueryIdentity",query_identity,NULL)<0||
 	   mutation_method(bus,"Remove",PKGD_METHOD_REMOVE)<0||
 	   ipcbus_create_method(bus,PKGD_PATH,"Launch",method,(void*)(uintptr_t)PKGD_METHOD_LAUNCH)<0||
 	   ipcbus_create_method(bus,PKGD_PATH,"CheckDrivingActivity",method,(void*)(uintptr_t)PKGD_METHOD_CHECK_DRIVING)<0||

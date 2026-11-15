@@ -1222,6 +1222,27 @@ static int launch_status(const char*id,const char*activity){
 	ipcbus_writer_fini(&writer);return status;
 }
 
+static int identity_status(uid_t uid,char*id,size_t size,bool*empty){
+	int bus=ipcbus_create(),status=-1;ipcbus_writer writer;ipcbus_result reply={.timeout_ms=PKGD_CALL_TIMEOUT};
+	const char*text;int64_t revision;
+	if(bus<0)return -errno;
+	ipcbus_writer_init(&writer,NULL,0);ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"uid");ipcbus_write_int(&writer,(int64_t)uid);
+	ipcbus_write_map_end(&writer);
+	if(ipcbus_call_method_writer(bus,PKGD_PATH,"QueryIdentity",&writer,&reply)<0){status=-errno;goto done;}
+	if(reply.status<0){status=reply.status;goto done;}
+	text=ipcbus_view_string(ipcbus_view_get(reply.value,"id"),NULL);
+	if(!text||!text[0]||strlen(text)>=size||
+	   !ipcbus_view_int(ipcbus_view_get(reply.value,"permissionsRevision"),&revision)||revision!=0){
+		status=-EINVAL;goto done;
+	}
+	if(id)strcpy(id,text);
+	if(empty)*empty=ipcbus_view_count(ipcbus_view_get(reply.value,"permissions"))==0;
+	status=0;
+done:
+	ipcbus_result_release(bus,&reply);ipcbus_writer_fini(&writer);ipcbus_destroy(bus);return status;
+}
+
 static bool published_policy(void){
 	int bus=ipcbus_create();ipcbus_result version={0},policy={0};
 	int64_t value;const char*memory_class;bool result=false;
@@ -1539,6 +1560,7 @@ static void authorization_tests(const char*source,bool installed){
 		ok=ok&&fd>=0&&service_install_fd(fd)<0;
 		if(fd>=0)close(fd);
 		ok=ok&&package_status("Remove","hello-world")==-EACCES;
+			ok=ok&&identity_status(PKGD_APP_UID_BASE,NULL,0,NULL)==-EACCES;
 		if(installed)ok=ok&&launch_status("hello-world","hello-world.main")==-EACCES&&
 			package_status("Stop","hello-world")==-EACCES&&
 			package_status("Clear","hello-world")==-EACCES&&
@@ -2841,6 +2863,11 @@ static void service_tests(void){
 	check(descriptor_contains(descriptor,"Name[zh_CN]=你好世界"),
 		"installed descriptor keeps the supplied localized Name");
 	check(published_policy(),"framework version and instance policy are published");
+	uid_t runtime=pkgd_test_runtime();char identity[128]={0};bool empty=false;
+	check(identity_status(runtime,identity,sizeof(identity),&empty)==0&&!strcmp(identity,"hello-world")&&empty,
+		"a runtime uid resolves to its package with no grants before F18");
+	check(identity_status(PKGD_APP_UID_END-1,NULL,0,NULL)==-ENOENT,
+		"an unknown runtime uid has no package identity");
 	check(apps_status("Unregister","hello-world",NULL)==0,"root can unregister an application");
 	if(lifecycle)check(!namespace_exists("app/hello-world"),
 		"unregistering an application removes its configuration namespace");

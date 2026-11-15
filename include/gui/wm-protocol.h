@@ -37,7 +37,7 @@
  *   SetCutoutExtend {id, extend}
  *                              the caller's window may draw into the cutout
  *   SafeArea                   {left, top, right, bottom}, as last set
- *   Activity                   {timestamp, launcherRequests}
+ *   Activity                   {timestamp, events}
  *   EnterKiosk, ExitKiosk     administrator-only policy changes
  *   KioskStatus               {active, id}
  *   Snapshot {id, birth, width, height}

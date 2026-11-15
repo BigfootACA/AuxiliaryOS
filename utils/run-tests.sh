@@ -515,6 +515,7 @@ validate_group_registry(){
 		case "$base" in
 			memtestdbg)base=memtest;;
 			wallpaperd)base=wallpaper;;
+			desktopd-wm-state)base=desktop-session;;
 		esac
 		found=0
 		for group in $VALID_GROUPS;do

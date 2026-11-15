@@ -426,6 +426,8 @@ struct wm_state{
 	gui_safe_insets safe_area_shown;
 	int activity_property;
 	uint64_t activity_shown_ms;
+	uint64_t activity_events;
+	uint64_t activity_shown_events;
 	int ime_property;
 	uint32_t ime_shown_target;
 	uint64_t ime_shown_birth;
