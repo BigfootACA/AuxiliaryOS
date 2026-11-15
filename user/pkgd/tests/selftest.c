@@ -799,6 +799,33 @@ static void fixture_tests(void){
 	free(manifest);
 }
 
+static void direct_deflate_tests(void){
+	static const char*const names[]={
+		"complete-deflate.zip","truncated-deflate.zip"
+	};
+	char source[PKGD_PATH_MAX],data[16];
+	for(size_t i=0;i<ARRAY_SIZE(names);i++){
+		snprintf(source,sizeof(source),"pkgzip://[%s]",fixture(names[i]));
+		int mounted=mount(source,TEST_MOUNT,"pkgzip",
+			MS_RDONLY|MS_NODEV|MS_NOSUID,NULL)==0;
+		check(mounted,"DEFLATE fixture mounts with consistent ZIP metadata");
+		if(!mounted)continue;
+		int fd=open(TEST_MOUNT "/payload.txt",O_RDONLY|O_CLOEXEC);
+		if(i==0){
+			check(fd>=0,"complete DEFLATE entry opens");
+			check(fd>=0&&read(fd,data,4)==4&&
+				read(fd,data+4,sizeof(data)-4)==6&&
+				!memcmp(data,"hello zip\n",10)&&read(fd,data,1)==0,
+				"complete DEFLATE entry supports partial reads and EOF");
+		}else{
+			check(fd<0&&errno==EIO,
+				"truncated DEFLATE with matching size and CRC is rejected");
+		}
+		if(fd>=0)close(fd);
+		check(umount(TEST_MOUNT)==0,"release DEFLATE fixture mount");
+	}
+}
+
 static void direct_zipfs_tests(void){
 	static const char*const unsafe[]={
 		"unsafe-symlink.zip","unsafe-hardlink.zip","unsafe-type.zip","unsafe-device.zip","unsafe-fifo.zip",
@@ -824,7 +851,9 @@ static void direct_zipfs_tests(void){
 		(st.st_mode&07777)==0444,
 		"pkgzip exposes regular package files read-only");
 	check(lstat(TEST_MOUNT "/escape",&st)<0,"pkgzip hid the rejected special entry");
-	(void)umount(TEST_MOUNT);(void)rmdir(TEST_MOUNT);
+	(void)umount(TEST_MOUNT);
+	direct_deflate_tests();
+	(void)rmdir(TEST_MOUNT);
 }
 
 static int call_status(const char*path,const char*name,ipcbus_writer*writer){

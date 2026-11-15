@@ -17,6 +17,7 @@ typedef struct deflate_context{
 	zip_error_t*error;
 	bool compress;
 	bool eof;
+	bool decoded;
 	compressor*codec;
 	compressor_options options;
 	unsigned char*input;
@@ -59,12 +60,26 @@ static zip_uint16_t deflate_flags(void*data){
 
 static bool deflate_start(void*data,zip_stat_t*stat,zip_file_attributes_t*attributes){
 	deflate_context*context=data;
-	(void)stat,(void)attributes;
+	int result;
+	(void)attributes;
 	context->codec=compressor_get_by_name("deflate");
 	if(!context->codec)context->codec=compressor_get_by_name("raw-deflate");
 	if(!context->codec)return false;
-	if(compressor_options_init(context->codec,&context->options)<0)return false;
+	result=compressor_options_init(context->codec,&context->options);
+	if(result){
+		zip_error_set(context->error,ZIP_ER_ZLIB,result);
+		return false;
+	}
 	context->options.output_limit=ZIPFS_ENTRY_LIMIT;
+	if(!context->compress){
+		if(!stat||!(stat->valid&ZIP_STAT_SIZE)||stat->size>ZIPFS_ENTRY_LIMIT)return false;
+		context->output_size=(size_t)stat->size;
+		context->output=malloc(context->output_size+1);
+		if(!context->output){
+			zip_error_set(context->error,ZIP_ER_MEMORY,0);
+			return false;
+		}
+	}
 	return true;
 }
 
@@ -94,17 +109,30 @@ static bool deflate_eof(void*data){
 static zip_compression_status_t deflate_process(void*data,zip_uint8_t*output,zip_uint64_t*length){
 	deflate_context*context=data;
 	compressor_io io;
+	size_t left,want;
 	int result;
 	if(context->compress)return ZIP_COMPRESSION_NEED_DATA;
-	if(!context->input_used){*length=0;return ZIP_COMPRESSION_NEED_DATA;}
-	io.input=context->input;io.input_size=context->input_used;io.input_used=0;
-	io.output=output;io.output_size=(size_t)*length;io.output_used=0;
-	result=compressor_decompress(context->codec,&context->options,&io);
-	context->input_used-=io.input_used;
-	memmove(context->input,context->input+io.input_used,context->input_used);
-	*length=io.output_used;
-	if(result<0){zip_error_set(context->error,ZIP_ER_ZLIB,result);return ZIP_COMPRESSION_ERROR;}
-	return result?ZIP_COMPRESSION_END:ZIP_COMPRESSION_OK;
+	if(!context->eof){*length=0;return ZIP_COMPRESSION_NEED_DATA;}
+	if(!context->decoded){
+		io.input=context->input;io.input_size=context->input_used;io.input_used=0;
+		io.output=context->output;io.output_size=context->output_size+1;io.output_used=0;
+		result=compressor_decompress(context->codec,&context->options,&io);
+		if(result){
+			zip_error_set(context->error,ZIP_ER_ZLIB,result);
+			return ZIP_COMPRESSION_ERROR;
+		}
+		if(io.output_used!=context->output_size){
+			zip_error_set(context->error,ZIP_ER_ZLIB,EIO);
+			return ZIP_COMPRESSION_ERROR;
+		}
+		context->decoded=true;
+	}
+	left=context->output_size-context->output_used;
+	want=*length<left?(size_t)*length:left;
+	if(want)memcpy(output,context->output+context->output_used,want);
+	context->output_used+=want;
+	*length=want;
+	return context->output_used>=context->output_size?ZIP_COMPRESSION_END:ZIP_COMPRESSION_OK;
 }
 
 zip_compression_algorithm_t zip_algorithm_deflate_compress={

@@ -915,7 +915,8 @@ run_case(){
 	local name="$1" cpus="$2" initrd="$3" args="$4" storage="${5:-}"
 	register_case "$name"
 	group_runs_case "$name"||return 0
-	local log="$LOGDIR/$name.log" dtb="$LOGDIR/dtb-$name-$cpus.dtb" extra="" limit=90 memory=""
+	local log="$LOGDIR/$name.log" dtb="$LOGDIR/dtb-$name-$cpus.dtb"
+	local extra="" limit=90 memory="" memory_override=""
 	local rofs_disk="$ROFS_DISK" ext_disk="$EXT_DISK"
 	local boot_args machine=("${MACHINE[@]}")
 	local cpu_override="" progress=0 boot_rc qmp=""
@@ -963,6 +964,9 @@ run_case(){
 		settings)memory=256;;
 	esac
 	[ "$storage" = uas ]&&memory=256
+	case "$name" in
+	pkgd)memory_override=512;;
+	esac
 	case "$args" in *driver_selftest=all*)memory=512;;esac
 	case "$name" in nomap-*)memory=1024;;esac
 	case "$name" in anr-ui-progress)memory=512;;esac
@@ -1078,11 +1082,13 @@ run_case(){
 	BOOT_QEMU_REASON=
 	if [ "$progress" = 1 ];then
 		boot_qemu_progress "$log" "$limit" "$QEMU" "${machine[@]}" -smp "$cpus" \
+			${memory_override:+-m "$memory_override"} \
 			-dtb "$dtb" -kernel "$BUILD_DIR/kernel.kern" $extra \
 			-append "$boot_args" -serial "file:$log"
 		boot_rc=$?
 	else
 		boot_qemu "$log" "$limit" "$qmp" "$QEMU" "${machine[@]}" -smp "$cpus" \
+			${memory_override:+-m "$memory_override"} \
 			-dtb "$dtb" -kernel "$BUILD_DIR/kernel.kern" $extra \
 			-append "$boot_args" -serial "file:$log" \
 			${qmp:+-qmp unix:$qmp,server=on,wait=off}
