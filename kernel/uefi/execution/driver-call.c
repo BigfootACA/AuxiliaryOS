@@ -8,6 +8,8 @@ efi_status efi_guest_upcall_begin_arguments(
 	uintn_t function,const uintn_t*args,unsigned count,const efi_guest_call_ops*ops,void*data
 ){
 #if defined(HAVE_cpu_context_aarch64)
+	if (!image || !image->domain || !record || record->domain != image->domain)
+		return EFI_INVALID_PARAMETER;
 	if(!ops||!ops->complete||!args||count>EFI_GUEST_ARGUMENTS_MAX)return EFI_INVALID_PARAMETER;
 	if(image->call_depth>=EFI_IMAGE_CALL_DEPTH)return EFI_OUT_OF_RESOURCES;
 	if(!efi_guest_address_valid(image->domain->mm,function))return EFI_INVALID_PARAMETER;

@@ -133,6 +133,56 @@ static void parameter_bounds(void){
 	check(!efi_controller_child_buffer_fits(SIZE_MAX),"child handle byte counts are checked for arithmetic overflow");
 }
 
+#if defined(HAVE_cpu_context_aarch64)
+static void management_complete(efi_execution *image, task *owner, cpu_context *context,
+				void *data, efi_status status)
+{
+	(void) image;
+	(void) owner;
+	(void) context;
+	(void) data;
+	(void) status;
+}
+
+static void management_isolation(void)
+{
+	efi_domain *domain = efi_domain_create(4, EFI_EXECUTION_EL0);
+	efi_domain *foreign = efi_domain_create(4, EFI_EXECUTION_EL0);
+	efi_execution *execution = zalloc(sizeof(*execution));
+	const efi_guest_call_ops ops = { .complete = management_complete };
+	uintn_t args[1] = { 0 };
+	efi_image_record local = { .domain = domain }, other = { .domain = foreign };
+
+	check(domain && foreign && execution, "create two Runtimes for guest management isolation");
+	if (!domain || !foreign || !execution)
+		goto done;
+	execution->domain = domain;
+	execution->call_depth = EFI_IMAGE_CALL_DEPTH;
+	check(efi_guest_upcall_begin_arguments(execution, NULL, NULL, &local, 0,
+		args, 1, &ops, NULL) ==
+		EFI_OUT_OF_RESOURCES,
+		"a same-Runtime guest call observes the call-depth limit");
+	check(efi_guest_upcall_begin_arguments(execution, NULL, NULL, &other, 0,
+		args, 1, &ops, NULL) ==
+		EFI_INVALID_PARAMETER,
+		"a foreign image is rejected before guest-call execution");
+	check(efi_guest_upcall_begin_arguments(execution, NULL, NULL, NULL, 0,
+		args, 1, &ops, NULL) ==
+		EFI_INVALID_PARAMETER,
+		"a missing image is rejected before guest-call execution");
+done:
+	free(execution);
+	if (domain) {
+		efi_domain_destroy(domain);
+		efi_domain_unref(domain);
+	}
+	if (foreign) {
+		efi_domain_destroy(foreign);
+		efi_domain_unref(foreign);
+	}
+}
+#endif
+
 static void native_test(void){
 	efi_domain*domain=efi_domain_default_get();
 	efi_domain_info before={0},after={0};
@@ -161,6 +211,9 @@ static void native_test(void){
 
 static int efi_controller_selftest(void){
 	passed=failed=0;
+#if defined(HAVE_cpu_context_aarch64)
+	management_isolation();
+#endif
 	parameter_bounds();
 	if(failed)goto done;
 	registry_tests();
