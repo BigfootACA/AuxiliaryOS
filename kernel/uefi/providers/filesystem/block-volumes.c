@@ -39,7 +39,13 @@ static int probe_volume(const blk_disk_record*record,fs_driver**matched,bool*ret
 		bool alias=false;
 		for(size_t j=0;j<i;j++)if(drivers[j]->fs_mount==driver->fs_mount)alias=true;
 		if(alias)continue;
-		gendisk*disk=blk_disk_get_by_id(record->id);
+		/*
+		 * Looking at a disk to find out what is on it is a probe, not
+		 * a use: the disk is being read, not being worked on. A probe
+		 * delays a removal until it is done; it does not keep the disk
+		 * from being removed, the way an open handle does.
+		 */
+		gendisk*disk=blk_disk_probe_get_by_id(record->id);
 		if(!disk){
 			*retry=true;
 			r=ENODEV;
@@ -47,7 +53,7 @@ static int probe_volume(const blk_disk_record*record,fs_driver**matched,bool*ret
 		}
 		bool match=false;
 		r=driver->fs_probe(disk,&match);
-		blk_disk_put(disk);
+		blk_disk_probe_put(disk);
 		if(r==ENOMEM)break;
 		if(r||!match){
 			if(r==ESTALE||r==ENOMEDIUM||r==ENODEV)*retry=true;
