@@ -1,0 +1,454 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"thermal.h"
+#include<errno.h>
+#include<limits.h>
+#include<stdlib.h>
+#include<string.h>
+
+#define THERMAL_ZONE_ROOT "/kernel/thermal"
+
+static bool integer(ipcbus_view value,const char*key,int64_t*number){
+	ipcbus_view item=ipcbus_view_get(value,key);
+	return ipcbus_view_type(item)==IPCBUS_TYPE_INTEGER&&ipcbus_view_int(item,number);
+}
+
+
+static bool duplicate(const thermal_snapshot*snapshot,const char*path){
+	for(size_t index=0;index<snapshot->count;index++)
+		if(!strcmp(snapshot->zones[index].path,path))return true;
+	return false;
+}
+
+static bool zone_path(const char*path,const char*source){
+	char prefix[THERMAL_PATH_MAX];
+	size_t length;
+	const char*owner,*leaf,*index;
+	size_t owner_length;
+	if(!path||!source||source[0]!='/')return false;
+	length=strlen(source);
+	if(length+sizeof("/zone/")>sizeof(prefix))return false;
+	memcpy(prefix,source,length);
+	memcpy(prefix+length,"/zone/",sizeof("/zone/"));
+	if(strncmp(path,prefix,strlen(prefix)))return false;
+	owner=path+strlen(prefix);
+	owner_length=strcspn(owner,"/");
+	if(!owner_length||owner[owner_length]!='/')return false;
+	leaf=owner+owner_length+1;
+	index=strstr(leaf,"zone");
+	if(index!=leaf||index[4]=='\0')return false;
+	index+=4;
+	if(*index<'0'||*index>'9')return false;
+	while(*index){
+		if(*index<'0'||*index>'9')return false;
+		index++;
+	}
+	return true;
+}
+
+static int read_trip(ipcbus_view trips,size_t index,thermal_trip_info*trip){
+	ipcbus_view value;
+	const char*type;
+	int64_t number;
+	size_t length;
+	if(index>=ipcbus_view_count(trips))return EPROTO;
+	value=ipcbus_view_at(trips,index);
+	type=ipcbus_view_string(ipcbus_view_get(value,"type"),&length);
+	if(!type||!length||length>=sizeof(trip->type)||
+	   !integer(value,"index",&number)||number!=(int64_t)index||
+	   !integer(value,"temperature_mc",&number)||
+	   !ipcbus_view_bool(ipcbus_view_get(value,"tripped"),&trip->tripped))
+		return EPROTO;
+	memcpy(trip->type,type,length);
+	trip->type[length]=0;
+	trip->temperature_mc=number;
+	return 0;
+}
+
+static bool status_order(const thermal_status*left,const thermal_status*right){
+	if(left->level!=right->level)return left->level<right->level;
+	return strcmp(left->path,right->path)<0;
+}
+
+static int discover(int bus,const char*source,thermal_snapshot*snapshot){
+	ipcbus_result listing={0};
+	memset(snapshot,0,sizeof(*snapshot));
+	snapshot->level=THERMAL_LEVEL_NONE;
+	int result;
+	result=ipcbus_list(bus,source,&listing);
+	if(result<0)return -1;
+	if(result>0){errno=result;return -1;}
+	if(listing.status<0){
+		result=-listing.status;
+		ipcbus_result_release(bus,&listing);
+		errno=result;
+		return -1;
+	}
+	for(size_t index=0;index<ipcbus_view_count(listing.value);index++){
+		ipcbus_view entry=ipcbus_view_at(listing.value,index);
+		const char*path=ipcbus_view_string(ipcbus_view_get(entry,"path"),NULL);
+		const char*name=ipcbus_view_string(ipcbus_view_get(entry,"name"),NULL);
+		ipcbus_view info,temperature,trips;
+		ipcbus_result result_info={0},result_temperature={0},result_trips={0};
+		const char*type;
+		int64_t kind,error=0;
+		size_t length;
+		if(!path||!name||strcmp(name,"Info")||
+		   !integer(entry,"kind",&kind)||kind!=IPCBUS_OBJ_PROPERTY||
+		   !zone_path(path,source))continue;
+		if(ipcbus_read_property(bus,path,"Info",&result_info)){
+			ipcbus_result_release(bus,&result_trips);
+			ipcbus_result_release(bus,&result_temperature);
+			ipcbus_result_release(bus,&result_info);
+			continue;
+		}
+		info=result_info.value;
+		if(ipcbus_read_property(bus,path,"Temperature",&result_temperature)||
+		   ipcbus_read_property(bus,path,"Trips",&result_trips)){
+			ipcbus_result_release(bus,&result_trips);
+			ipcbus_result_release(bus,&result_temperature);
+			ipcbus_result_release(bus,&result_info);
+			continue;
+		}
+		temperature=result_temperature.value,trips=result_trips.value;
+		type=ipcbus_view_string(ipcbus_view_get(info,"type"),&length);
+		if(!type||!length||length>=sizeof(snapshot->zones[0].zone)||
+		   !integer(temperature,"error",&error)||error<INT_MIN||error>INT_MAX||
+		   ipcbus_view_type(ipcbus_view_get(temperature,"value_mc"))!=
+		   IPCBUS_TYPE_INTEGER){
+			ipcbus_result_release(bus,&result_trips);
+			ipcbus_result_release(bus,&result_temperature);
+			ipcbus_result_release(bus,&result_info);
+			continue;
+		}
+		thermal_status candidate,*status;
+		status=snapshot->count<THERMAL_STATUS_MAX?
+			&snapshot->zones[snapshot->count]:&candidate;
+		memset(status,0,sizeof(*status));
+		strlcpy(status->path,path,sizeof(status->path));
+		memcpy(status->zone,type,length);
+		status->zone[length]=0;
+		status->available=!error&&ipcbus_view_int(
+			ipcbus_view_get(temperature,"value_mc"),&status->temperature_mc);
+		for(size_t trip_index=0;trip_index<ipcbus_view_count(trips)&&status->available;trip_index++){
+			thermal_trip_info trip;
+			uint32_t level;
+			if(read_trip(trips,trip_index,&trip)||!trip.tripped)continue;
+			level=thermal_level_from_trip(trip.type);
+			if(level<=status->level)continue;
+			status->level=level;
+			strlcpy(status->trip,trip.type,sizeof(status->trip));
+			status->trip_index=trip_index;
+		}
+			if(duplicate(snapshot,path)){
+				ipcbus_result_release(bus,&result_trips);
+				ipcbus_result_release(bus,&result_temperature);
+				ipcbus_result_release(bus,&result_info);
+				continue;
+			}
+			status->throttled=status->level>=THERMAL_LEVEL_THROTTLED;
+			if(status->level>snapshot->level)snapshot->level=status->level;
+			snapshot->total++;
+		if(snapshot->count<THERMAL_STATUS_MAX)snapshot->count++;
+		else snapshot->truncated=true;
+		ipcbus_result_release(bus,&result_trips);
+		ipcbus_result_release(bus,&result_temperature);
+		ipcbus_result_release(bus,&result_info);
+	}
+	for(size_t left=1;left<snapshot->count;left++)
+		for(size_t right=left;right&&status_order(
+			&snapshot->zones[right],&snapshot->zones[right-1]);right--){
+			thermal_status swap=snapshot->zones[right];
+			snapshot->zones[right]=snapshot->zones[right-1];
+			snapshot->zones[right-1]=swap;
+		}
+	snapshot->revision++;
+	if(snapshot->total>THERMAL_TOTAL_MAX){
+		snapshot->total=THERMAL_TOTAL_MAX;
+		snapshot->truncated=true;
+	}
+	{
+		int saved=errno;
+		ipcbus_result_release(bus,&listing);
+		errno=saved;
+	}
+	return 0;
+}
+
+static int publish(int property,const thermal_snapshot*snapshot){
+	ipcbus_writer writer;
+	int result;
+	if(property<0){errno=EBADF;return -1;}
+	ipcbus_writer_init(&writer,NULL,0);
+	result=thermal_snapshot_write(&writer,snapshot);
+	if(result<0)return result;
+	if(result>0){
+		errno=result;
+		return -1;
+	}
+	result=ipcbus_property_set_writer(property,&writer);
+	{
+		int saved=errno;
+		ipcbus_writer_fini(&writer);
+		if(result)errno=saved;
+	}
+	if(result>0){
+		errno=result;
+		return -1;
+	}
+	return result;
+}
+
+static int notify(int channel,const thermal_status*status){
+	ipcbus_writer writer;
+	int result;
+	ipcbus_writer_init(&writer,NULL,0);
+	result=thermal_status_write(&writer,status);
+	if(!result)result=ipcbus_send_channel_writer(channel,&writer);
+	{
+		int saved=errno;
+		ipcbus_writer_fini(&writer);
+		if(result)errno=saved;
+	}
+	return result;
+}
+
+static const thermal_status*find_zone(const thermal_snapshot*snapshot,
+	const char*path){
+	for(size_t index=0;index<snapshot->count;index++)
+		if(!strcmp(snapshot->zones[index].path,path))
+			return &snapshot->zones[index];
+	return NULL;
+}
+
+static struct thermal_notify_state*find_notification(thermal_service*service,
+	const char*path){
+	if(!service->notified)return NULL;
+	for(size_t index=0;index<THERMAL_STATUS_MAX;index++)
+		if(!strcmp(service->notified[index].path,path))
+			return &service->notified[index];
+	for(size_t index=0;index<THERMAL_STATUS_MAX;index++)
+		if(!service->notified[index].path[0]){
+			strlcpy(service->notified[index].path,path,
+				sizeof(service->notified[index].path));
+			return &service->notified[index];
+		}
+	return NULL;
+}
+
+static void reconcile_notifications(thermal_service*service){
+	if(!service->notified)return;
+	for(size_t index=0;index<THERMAL_STATUS_MAX;index++){
+		struct thermal_notify_state*notified=&service->notified[index];
+		const thermal_status*status;
+		if(!notified->path[0])continue;
+		status=find_zone(service->snapshot,notified->path);
+		if(!status||!status->available){
+			memset(notified,0,sizeof(*notified));
+			continue;
+		}
+		if(status->level<notified->level)
+			notified->level=status->level;
+	}
+}
+
+static void reconcile_lost_events(thermal_service*service){
+	if(!service->active||!service->notified||!service->snapshot)return;
+	for(size_t index=0;index<service->snapshot->count;index++){
+		const thermal_status*status=&service->snapshot->zones[index];
+		struct thermal_notify_state*notified;
+		if(!status->available)continue;
+		notified=find_notification(service,status->path);
+		if(!notified)continue;
+		if(status->level<THERMAL_LEVEL_THROTTLED){
+			notified->level=THERMAL_LEVEL_NONE;
+			continue;
+		}
+		if(status->level<=notified->level)continue;
+		if(notify(service->changed,status)==0)
+			notified->level=status->level;
+	}
+}
+
+static void kernel_event(int bus,int subscription,const ipcbus_message*message,void*userdata){
+	thermal_service*service=userdata;
+	const thermal_status*status;
+	int64_t temperature,trip;
+	const char*direction,*type,*zone;
+	(void)bus;(void)subscription;
+	if(!service||!service->active)return;
+	if(message->type==IPCBUS_MSG_LOST){
+		if(thermal_service_refresh(service)==0)reconcile_lost_events(service);
+		return;
+	}
+	if(message->type!=IPCBUS_MSG_EVENT)return;
+	direction=ipcbus_view_string(ipcbus_view_get(message->value,"direction"),NULL);
+	type=ipcbus_view_string(ipcbus_view_get(message->value,"trip_type"),NULL);
+	zone=ipcbus_view_string(ipcbus_view_get(message->value,"zone_name"),NULL);
+	if(!integer(message->value,"trip",&trip)||trip<0||trip>UINT32_MAX||
+	   !integer(message->value,"temperature_mc",&temperature)||
+		   !direction||(strcmp(direction,"rising")&&strcmp(direction,"falling"))||
+	   !type||!zone||
+	   !zone_path(message->path,service->source))return;
+	(void)trip;(void)temperature;(void)zone;(void)type;
+	if(thermal_service_refresh(service))return;
+	status=find_zone(service->snapshot,message->path);
+	if(!status||!status->available)return;
+	if(!strcmp(direction,"falling")){
+		struct thermal_notify_state*notified=find_notification(service,message->path);
+		if(notified&&status->level<notified->level)
+			notified->level=status->level;
+		return;
+	}
+	{
+		struct thermal_notify_state*notified=find_notification(service,message->path);
+		if(!notified)return;
+		if(status->level<THERMAL_LEVEL_THROTTLED){
+			notified->level=THERMAL_LEVEL_NONE;
+			return;
+		}
+		if(status->level<=notified->level)return;
+		if(notify(service->changed,status)==0)notified->level=status->level;
+	}
+}
+
+void thermal_service_kernel_event(thermal_service*service,const ipcbus_message*message){
+	kernel_event(-1,-1,message,service);
+}
+
+int thermal_service_open_source(thermal_service*service,const char*path,
+	const char*source){
+	ipcbus_writer initial;
+	int result=EINVAL;
+	if(!service||!path||path[0]!='/'||!source||source[0]!='/'){
+		errno=EINVAL;
+		return -1;
+	}
+	memset(service,0,sizeof(*service));
+	service->bus=-1;
+	service->events=-1;
+	service->changed=-1;
+	service->status=-1;
+	strlcpy(service->path,path,sizeof(service->path));
+	strlcpy(service->source,source,sizeof(service->source));
+	service->snapshot=calloc(1,sizeof(*service->snapshot));
+	if(!service->snapshot){
+		errno=ENOMEM;
+		return -1;
+	}
+	service->notified=calloc(THERMAL_STATUS_MAX,sizeof(*service->notified));
+	if(!service->notified){
+		free(service->snapshot);
+		service->snapshot=NULL;
+		errno=ENOMEM;
+		return -1;
+	}
+	service->bus=ipcbus_create();
+	if(service->bus<0)goto fail;
+	if(ipcbus_set_mode(service->bus,0555)<0||
+	   ipcbus_set_policy(service->bus,service->path,0,-1)<0)goto fail;
+	service->events=ipcbus_subscribe_prefix(service->bus,service->source,
+		kernel_event,service);
+	if(service->events<0)goto fail;
+	service->changed=ipcbus_create_channel(service->bus,service->path,"Changed");
+	if(service->changed<0||
+	   ipcbus_chmod(service->changed,0444)<0)goto fail;
+	ipcbus_writer_init(&initial,NULL,0);
+	ipcbus_write_map_begin(&initial);
+	ipcbus_write_key(&initial,"level");
+	ipcbus_write_string(&initial,thermal_level_name(THERMAL_LEVEL_NONE));
+	ipcbus_write_key(&initial,"revision");ipcbus_write_int(&initial,0);
+	ipcbus_write_key(&initial,"total");ipcbus_write_int(&initial,0);
+	ipcbus_write_key(&initial,"truncated");ipcbus_write_bool(&initial,false);
+	ipcbus_write_key(&initial,"zones");ipcbus_write_array_begin(&initial);
+	ipcbus_write_array_end(&initial);
+	ipcbus_write_map_end(&initial);
+	if(initial.error)result=initial.error;
+	else result=ipcbus_create_property_writer(service->bus,service->path,"Status",
+		IPCBUS_PROP_READONLY,&initial,NULL,NULL);
+	ipcbus_writer_fini(&initial);
+	if(result<0)goto fail;
+	service->status=result;
+	if(ipcbus_chmod(service->status,0444)<0)goto fail;
+	service->active=true;
+	service->status_dirty=true;
+	if(discover(service->bus,service->source,service->snapshot))goto fail;
+	result=publish(service->status,service->snapshot);
+	if(result<0)goto fail;
+	return 0;
+fail:
+	{
+		int saved=errno;
+		thermal_service_close(service);
+		errno=saved;
+	}
+	return -1;
+}
+
+int thermal_service_open(thermal_service*service,const char*path){
+	return thermal_service_open_source(service,path,THERMAL_ZONE_ROOT);
+}
+
+int thermal_service_poll(thermal_service*service,int timeout_ms){
+	if(!service||!service->active){
+		errno=EINVAL;
+		return -1;
+	}
+	return ipcbus_poll(service->bus,timeout_ms);
+}
+
+int thermal_service_refresh(thermal_service*service){
+	int result;
+	thermal_snapshot*next;
+	bool changed;
+	if(!service||!service->active){
+		errno=EINVAL;
+		return -1;
+	}
+	next=calloc(1,sizeof(*next));
+	if(!next)return -1;
+	result=discover(service->bus,service->source,next);
+	if(result){
+		free(next);
+		if(result>0){errno=result;return -1;}
+		return result;
+	}
+	changed=memcmp(next,service->snapshot,sizeof(*next))!=0||
+		service->status_dirty;
+	if(changed){
+		result=publish(service->status,next);
+		if(result<0){
+			service->status_dirty=true;
+			free(next);
+				return result;
+		}
+		service->status_dirty=false;
+	}
+	memcpy(service->snapshot,next,sizeof(*next));
+	reconcile_notifications(service);
+	free(next);
+	return 0;
+}
+
+int thermal_service_close(thermal_service*service){
+	int saved=0;
+	if(!service){
+		errno=EINVAL;
+		return -1;
+	}
+	service->active=false;
+	if(service->status>=0&&ipcbus_close(service->status)<0)saved=errno;
+	if(service->changed>=0&&ipcbus_close(service->changed)<0)saved=errno;
+	if(service->events>=0&&ipcbus_close(service->events)<0)saved=errno;
+	if(service->bus>=0&&ipcbus_destroy(service->bus)<0)saved=errno;
+	service->status=-1;
+	service->changed=-1;
+	service->events=-1;
+	service->bus=-1;
+	free(service->snapshot);
+	service->snapshot=NULL;
+	free(service->notified);
+	service->notified=NULL;
+	if(saved){errno=saved;return -1;}
+	return 0;
+}

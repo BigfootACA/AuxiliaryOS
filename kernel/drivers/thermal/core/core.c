@@ -483,8 +483,18 @@ failed:
 		thermal_trip*trip=&zone->trips[i];
 		bool was_tripped=trip->tripped;
 		bool active=thermal_update_trip(trip,temperature,zone->tracks_low);
-		if(active!=was_tripped)
-			thermal_zone_bus_event(zone,i,active,temperature);
+		if(active!=was_tripped){
+			const char*type;
+			type="unknown";
+			switch(trip->type){
+			case THERMAL_TRIP_ACTIVE:type="active";break;
+			case THERMAL_TRIP_PASSIVE:type="passive";break;
+			case THERMAL_TRIP_HOT:type="hot";break;
+			case THERMAL_TRIP_CRITICAL:type="critical";break;
+			default:break;
+			}
+			thermal_zone_bus_event(zone,i,active,temperature,type);
+		}
 		if(active&&trip->type==THERMAL_TRIP_PASSIVE)passive=true;
 		if(active&&trip->type==THERMAL_TRIP_CRITICAL){
 			if(!trip->critical_reported){

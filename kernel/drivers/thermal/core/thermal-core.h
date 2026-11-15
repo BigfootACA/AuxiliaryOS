@@ -120,7 +120,7 @@ extern int thermal_zone_sysfs_add(thermal_zone*zone);
 extern int thermal_zone_bus_add(thermal_zone*zone);
 extern void thermal_zone_bus_remove(thermal_zone*zone);
 extern void thermal_zone_bus_event(thermal_zone*zone,unsigned trip,
-	bool rising,int temperature);
+	bool rising,int temperature,const char*type);
 extern int thermal_zone_sysfs_remove(thermal_zone*zone);
 extern int thermal_cooling_sysfs_add(thermal_cooling_device*cooling);
 extern int thermal_cooling_sysfs_remove(thermal_cooling_device*cooling);

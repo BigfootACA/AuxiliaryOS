@@ -11,6 +11,7 @@
 #include<kernel/tests/ipcbus-wait.h>
 #include<kernel/task/task-api.h>
 #include<kernel/task/sync.h>
+#include"../../ipc/ipcbus/ipcbus-private.h"
 #include<stdio.h>
 #include"../../drivers/base/bus-private.h"
 #include"../fixtures/sensor-sim.h"
@@ -279,6 +280,20 @@ static int call(const char*path,const char*name,ipcbus_writer*w){
 	return r?:status<0?-status:0;
 }
 
+static int list_mode(const char*path,const char*name,unsigned*mode){
+	ipcbus_entry*entry=NULL;
+	const ipcbus_perm*perm;
+	int r=ipcbus_entry_get(IPCBUS_KIND_METHOD,path,name,false,&entry);
+	if(r)return r;
+	spinlock_lock(&entry->lock);
+	perm=ipcbus_entry_perm_locked(entry);
+	if(perm)*mode=perm->mode;
+	else r=ENOENT;
+	spinlock_unlock(&entry->lock);
+	ipcbus_entry_put(entry);
+	return r;
+}
+
 static int set_cooling(const char*path,int64_t state){
 	ipcbus_writer w;
 	int r;
@@ -328,6 +343,10 @@ static int recv_event(ipcbus_kconn*conn,const char*zone,unsigned trip,
 			NULL);
 		const char*direction=ipcbus_view_string(ipcbus_view_get(view,
 			"direction"),NULL);
+		const char*trip_type=ipcbus_view_string(ipcbus_view_get(view,
+			"trip_type"),NULL);
+		const char*zone_name=ipcbus_view_string(ipcbus_view_get(view,
+			"zone_name"),NULL);
 		int64_t number,sequence,monotonic;
 		r=ipcbus_view_int(ipcbus_view_get(view,"trip"),&number)&&
 			number==(int64_t)trip&&
@@ -337,7 +356,9 @@ static int recv_event(ipcbus_kconn*conn,const char*zone,unsigned trip,
 			&sequence)&&sequence>0&&
 			ipcbus_view_int(ipcbus_view_get(view,"monotonic_ns"),
 			&monotonic)&&monotonic>=0&&name&&!strcmp(name,zone)&&
-			direction&&!strcmp(direction,rising?"rising":"falling")?
+			direction&&!strcmp(direction,rising?"rising":"falling")&&
+			trip_type&&!strcmp(trip_type,"passive")&&
+			zone_name&&!strcmp(zone_name,"ipcbus-thermal")?
 			0:EBADMSG;
 		if(ent.off!=IPCBUS_OFF_NONE){
 			uint32_t handle=ent.handle;
@@ -511,6 +532,7 @@ static int thermal_bus_test(void){
 	int node,high_node,zones_node,zone_node,trips_node,trip_node,r;
 	bool published=false,cooling_published=false,writable,sensor_registered=false;
 	bool sensor_dev_registered=false,high_only_registered=false,high_only_dev_registered=false;
+	unsigned mode;
 	#define no_threshold (*no_threshold_p)
 	property_value=zalloc(8192);
 	reply_data=zalloc(1024*sizeof(*reply_data));
@@ -681,6 +703,10 @@ static int thermal_bus_test(void){
 	}
 	snprintf(cooling_path+strlen(cooling_path),
 		sizeof(cooling_path)-strlen(cooling_path),"/cooling0");
+	check(!list_mode(zone_path,"SetTrip",&mode)&&mode==0500,
+		"SetTrip publishes an explicit owner-only method mode");
+	check(!list_mode(cooling_path,"SetCooling",&mode)&&mode==0500,
+		"SetCooling publishes an explicit owner-only method mode");
 	if(!check(!get(zone_path,"Info",&value),"read zone Info"))goto out;
 	check(ipcbus_view_string(ipcbus_view_get(value,"type"),NULL)&&
 		!strcmp(ipcbus_view_string(ipcbus_view_get(value,"type"),NULL),
@@ -716,6 +742,9 @@ static int thermal_bus_test(void){
 	check(ipcbus_view_bool(ipcbus_view_get(ipcbus_view_at(value,0),
 		"writable"),&writable)&&!writable,
 		"Trips reports immutable provider trips");
+	check(ipcbus_view_bool(ipcbus_view_get(ipcbus_view_at(value,0),
+		"tripped"),&writable)&&!writable,
+		"Trips reports the authoritative initial trip state");
 	if(!check(!get(zone_path,"CoolingBindings",&value),
 	   "read CoolingBindings"))goto out;
 	check(ipcbus_view_count(value)==1,"CoolingBindings lists the map");
@@ -752,6 +781,10 @@ static int thermal_bus_test(void){
 		"high-tracking clear threshold is one unit below hysteresis equality");
 	check(!recv_event(conn,zone_path,0,true,86000),
 		"a rising trip crossing publishes the typed event");
+	check(!get(zone_path,"Trips",&value)&&
+	      ipcbus_view_bool(ipcbus_view_get(ipcbus_view_at(value,0),
+	      "tripped"),&writable)&&writable,
+		"Trips reports the held trip state after hysteresis");
 	check(cooling.governor_target==2,
 		"the tripped cooling map raises the safety target");
 	if(!check(!get(cooling_path,"State",&value),"reread cooling State"))

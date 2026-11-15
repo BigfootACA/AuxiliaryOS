@@ -1,0 +1,1238 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"../thermal.h"
+#include<errno.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+
+#define TEST_PATH "/test/power"
+#define TEST_SOURCE TEST_PATH
+#define TEST_ZONE_PATH TEST_SOURCE "/zone/test-owner/zone0"
+#define MALFORMED_ZONE_PATH TEST_SOURCE "/zone/test-owner/zone1"
+
+static char test_path[64];
+
+
+static unsigned passed,failed;
+
+typedef struct thermal_test_order thermal_test_order;
+typedef struct thermal_test_event thermal_test_event;
+
+struct thermal_test_event{
+	unsigned count;
+	int64_t temperature_mc;
+	int64_t status_temperature_mc;
+	uint32_t trip_index;
+	uint32_t level;
+	char zone[64];
+	char trip[32];
+	bool throttled;
+	int status_revision;
+	int status_level;
+	thermal_service*service;
+	thermal_test_order*order;
+	int client;
+};
+
+typedef struct thermal_test_source thermal_test_source;
+
+struct thermal_test_source{
+	int bus;
+	int info;
+	int temperature;
+	int trips;
+};
+
+struct thermal_test_order{
+	unsigned status_changed;
+	unsigned event_changed;
+	int64_t status_revision;
+	int64_t status_temperature_mc;
+	int status_read;
+};
+
+static void status_order_callback(int bus,int subscription,
+	const ipcbus_message*message,void*userdata){
+	thermal_test_order*order=userdata;
+	thermal_snapshot*snapshot=calloc(1,sizeof(*snapshot));
+	(void)bus;(void)subscription;
+	if(!snapshot)return;
+	if(message->type==IPCBUS_MSG_CHANGED){
+		order->status_changed++;
+		order->status_read=thermal_client_status(bus,test_path,snapshot);
+		order->status_revision=(int64_t)snapshot->revision;
+		order->status_temperature_mc=snapshot->count?
+			snapshot->zones[0].temperature_mc:INT64_MIN;
+		free(snapshot);
+	}
+}
+
+static void check(bool condition,const char*what){
+	if(condition)passed++;
+	else failed++,printf("FAIL: %s\n",what);
+}
+
+static int open_service_path(thermal_service*service,unsigned test_id){
+	(void)test_id;
+	strlcpy(test_path,TEST_PATH,sizeof(test_path));
+	return thermal_service_open_source(service,test_path,TEST_SOURCE);
+}
+
+static void check_mode(int bus,const char*path,const char*name,
+	unsigned kind,mode_t expected,const char*what){
+	ipcbus_result listing={0};
+	bool found=false;
+	if(ipcbus_list(bus,path,&listing)<0){
+		check(false,what);
+		return;
+	}
+	for(size_t index=0;index<ipcbus_view_count(listing.value);index++){
+		ipcbus_view row=ipcbus_view_at(listing.value,index);
+		const char*row_path=ipcbus_view_string(ipcbus_view_get(row,"path"),NULL);
+		const char*row_name=ipcbus_view_string(ipcbus_view_get(row,"name"),NULL);
+		int64_t row_kind,mode;
+		if(!row_path||!row_name||strcmp(row_path,path)||strcmp(row_name,name))
+			continue;
+		found=ipcbus_view_int(ipcbus_view_get(row,"kind"),&row_kind)&&
+			row_kind==kind&&
+			ipcbus_view_int(ipcbus_view_get(row,"mode"),&mode)&&
+			mode==expected;
+		break;
+	}
+	ipcbus_result_release(bus,&listing);
+	check(found,what);
+}
+
+static int create_property(int bus,const char*path,const char*name,
+	const char*key,const char*text){
+	ipcbus_writer writer;
+	int result;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,key);ipcbus_write_string(&writer,text);
+	ipcbus_write_map_end(&writer);
+	result=ipcbus_create_property_writer(bus,path,name,IPCBUS_PROP_READONLY,
+		&writer,NULL,NULL);
+	ipcbus_writer_fini(&writer);
+	return result;
+}
+
+static int create_overlong_type(int bus,const char*path){
+	char type[80];
+	memset(type,'x',sizeof(type)-1);
+	type[sizeof(type)-1]=0;
+	return create_property(bus,path,"Info","type",type);
+}
+
+static int write_temperature(int prop,int64_t value){
+	ipcbus_writer writer;
+	int result;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"value_mc");ipcbus_write_int(&writer,value);
+	ipcbus_write_key(&writer,"sample_ns");ipcbus_write_int(&writer,1);
+	ipcbus_write_key(&writer,"error");ipcbus_write_int(&writer,0);
+	ipcbus_write_map_end(&writer);
+	result=ipcbus_property_set_writer(prop,&writer);
+	ipcbus_writer_fini(&writer);
+	return result;
+}
+
+static int create_temperature(int bus,const char*path,int64_t value){
+	int prop=ipcbus_create_property(bus,path,"Temperature",IPCBUS_PROP_READONLY,
+		NULL,NULL,NULL);
+	if(prop<0)return -1;
+	if(write_temperature(prop,value)<0){
+		ipcbus_close(prop);
+		return -1;
+	}
+	return prop;
+}
+
+static int write_trips(int prop,const char*const*types,
+	const int64_t*temperatures,const bool*tripped,size_t count){
+	ipcbus_writer writer;
+	int result;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_array_begin(&writer);
+	for(size_t index=0;index<count;index++){
+		ipcbus_write_map_begin(&writer);
+		ipcbus_write_key(&writer,"index");ipcbus_write_int(&writer,index);
+		ipcbus_write_key(&writer,"type");ipcbus_write_string(&writer,types[index]);
+		ipcbus_write_key(&writer,"temperature_mc");
+		ipcbus_write_int(&writer,temperatures[index]);
+		ipcbus_write_key(&writer,"hysteresis_mc");ipcbus_write_int(&writer,5000);
+		ipcbus_write_key(&writer,"tripped");ipcbus_write_bool(&writer,tripped[index]);
+		ipcbus_write_key(&writer,"writable");ipcbus_write_bool(&writer,false);
+		ipcbus_write_map_end(&writer);
+	}
+	ipcbus_write_array_end(&writer);
+	result=ipcbus_property_set_writer(prop,&writer);
+	ipcbus_writer_fini(&writer);
+	return result;
+}
+
+static int create_trips(int bus,const char*path,const char*const*types,
+	const int64_t*temperatures,const bool*tripped,size_t count){
+	int prop=ipcbus_create_property(bus,path,"Trips",IPCBUS_PROP_READONLY,
+		NULL,NULL,NULL);
+	if(prop<0)return -1;
+	if(write_trips(prop,types,temperatures,tripped,count)<0){
+		ipcbus_close(prop);
+		return -1;
+	}
+	return prop;
+}
+
+static int create_single_trip(int bus,const char*path,const char*type,
+	int64_t temperature,bool tripped){
+	const char*const types[]={type};
+	const int64_t temperatures[]={temperature};
+	const bool states[]={tripped};
+	return create_trips(bus,path,types,temperatures,states,1);
+}
+
+static int source_open_named(thermal_test_source*source,const char*path,
+	const char*zone_name,int64_t temperature,const char*const*types,
+	const int64_t*trip_temperatures,const bool*states,size_t trip_count){
+	memset(source,0,sizeof(*source));
+	source->bus=source->info=source->temperature=source->trips=-1;
+	source->bus=ipcbus_create();
+	if(source->bus<0)return -1;
+	source->info=create_property(source->bus,path,"Info","type",zone_name);
+	source->temperature=create_temperature(source->bus,path,temperature);
+	source->trips=create_trips(source->bus,path,types,
+		trip_temperatures,states,trip_count);
+	if(source->info<0||source->temperature<0||source->trips<0)return -1;
+	return 0;
+}
+
+static int source_open(thermal_test_source*source,int64_t temperature,
+	const char*const*types,const int64_t*trip_temperatures,
+	const bool*states,size_t trip_count){
+	return source_open_named(source,TEST_ZONE_PATH,"event-zone",temperature,
+		types,trip_temperatures,states,trip_count);
+}
+
+static void source_close(thermal_test_source*source){
+	if(source->trips>=0)ipcbus_close(source->trips);
+	if(source->temperature>=0)ipcbus_close(source->temperature);
+	if(source->info>=0)ipcbus_close(source->info);
+	if(source->bus>=0)ipcbus_destroy(source->bus);
+	memset(source,0,sizeof(*source));
+	source->bus=source->info=source->temperature=source->trips=-1;
+}
+
+static int source_inject(thermal_test_source*source,thermal_service*service,
+	const char*trip_type,unsigned trip_index,int64_t temperature,
+	uint64_t sequence){
+	ipcbus_message message={.type=IPCBUS_MSG_EVENT,.path=TEST_ZONE_PATH};
+	ipcbus_writer writer;
+	const void*data;
+	size_t length;
+	(void)source;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"trip");ipcbus_write_int(&writer,trip_index);
+	ipcbus_write_key(&writer,"direction");ipcbus_write_string(&writer,"rising");
+	ipcbus_write_key(&writer,"trip_type");ipcbus_write_string(&writer,trip_type);
+	ipcbus_write_key(&writer,"zone_name");ipcbus_write_string(&writer,"event-zone");
+	ipcbus_write_key(&writer,"temperature_mc");ipcbus_write_int(&writer,temperature);
+	ipcbus_write_key(&writer,"sequence");ipcbus_write_int(&writer,sequence);
+	ipcbus_write_key(&writer,"monotonic_ns");ipcbus_write_int(&writer,sequence);
+	ipcbus_write_map_end(&writer);
+	if(ipcbus_writer_finish(&writer,&data,&length)){
+		ipcbus_writer_fini(&writer);
+		return -1;
+	}
+	message.value=ipcbus_view_root(data,length,NULL);
+	thermal_service_kernel_event(service,&message);
+	ipcbus_writer_fini(&writer);
+	return 0;
+}
+
+static int inject_event_direct(thermal_service*service,const char*path,
+	const char*zone_name,const char*trip_type,unsigned trip_index,
+	int64_t temperature,uint64_t sequence,const char*direction){
+	ipcbus_message message={.type=IPCBUS_MSG_EVENT,.path=path};
+	ipcbus_writer writer;
+	const void*data;
+	size_t length;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"trip");ipcbus_write_int(&writer,trip_index);
+	ipcbus_write_key(&writer,"direction");ipcbus_write_string(&writer,direction);
+	ipcbus_write_key(&writer,"trip_type");ipcbus_write_string(&writer,trip_type);
+	ipcbus_write_key(&writer,"zone_name");ipcbus_write_string(&writer,zone_name);
+	ipcbus_write_key(&writer,"temperature_mc");ipcbus_write_int(&writer,temperature);
+	ipcbus_write_key(&writer,"sequence");ipcbus_write_int(&writer,sequence);
+	ipcbus_write_key(&writer,"monotonic_ns");ipcbus_write_int(&writer,sequence);
+	ipcbus_write_map_end(&writer);
+	if(ipcbus_writer_finish(&writer,&data,&length)){
+		ipcbus_writer_fini(&writer);
+		return -1;
+	}
+	message.value=ipcbus_view_root(data,length,NULL);
+	thermal_service_kernel_event(service,&message);
+	ipcbus_writer_fini(&writer);
+	return 0;
+}
+
+static void wait_for_changed(thermal_test_event*event,unsigned count){
+	unsigned attempt;
+	for(attempt=0;attempt<8&&event->count<count;attempt++)
+		(void)ipcbus_poll(event->client,100);
+	while(ipcbus_poll(event->client,0)==1);
+}
+
+static int inject_lost(thermal_service*service,const char*path,uint64_t lost){
+	ipcbus_message message={.type=IPCBUS_MSG_LOST,.path=path,.lost=lost};
+	thermal_service_kernel_event(service,&message);
+	return 0;
+}
+
+static int source_inject_path(thermal_test_source*source,thermal_service*service,
+	const char*path,const char*zone_name,const char*trip_type,
+	unsigned trip_index,int64_t temperature,uint64_t sequence){
+	(void)source;
+	return inject_event_direct(service,path,zone_name,trip_type,trip_index,
+		temperature,sequence,"rising");
+}
+
+static void test_event(int bus,int subscription,const ipcbus_message*message,
+	void*userdata);
+
+static int prepare_event_source(thermal_test_source*source,
+	thermal_service*service,int client,thermal_test_event*event,unsigned test_id){
+	static const char*const types[]={"passive"};
+	const int64_t temperatures[]={95000};
+	const bool states[]={true};
+	int handle;
+	if(source_open(source,85000,types,temperatures,states,1))return -1;
+	if(open_service_path(service,test_id))return -1;
+	handle=thermal_client_subscribe(client,test_path,test_event,event);
+	if(handle<0)return -1;
+	check(ipcbus_poll(client,100)==1,"the App observes the subscription");
+	return handle;
+}
+
+static void close_event_source(thermal_test_source*source,
+	thermal_service*service,int handle,int client){
+	if(handle>=0)ipcbus_close(handle);
+	source_close(source);
+	if(client>=0)ipcbus_destroy(client);
+	check(thermal_service_close(service)==0,"the event source service closes");
+}
+
+static void test_event_ordering(void){
+	thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,.active=true};
+	thermal_test_source source={.bus=-1,.info=-1,.temperature=-1,.trips=-1};
+	thermal_test_order order={0};
+	thermal_test_event event={.service=&service,.order=&order};
+	int client=-1,handle=-1,status_watch=-1;
+	client=ipcbus_create();
+	check(client>=0,"the ordering App client opens");
+	event.client=client;
+	if(client<0)goto close_event_source;
+	handle=prepare_event_source(&source,&service,client,&event,6);
+	check(handle>=0,"the source starts below threshold before the event");
+	if(handle<0)goto close_event_source;
+	status_watch=ipcbus_watch_property(client,test_path,"Status",
+		status_order_callback,&order);
+	check(status_watch>=0,"the App watches Status for ordering");
+	if(status_watch<0)goto close_event_source;
+	while(ipcbus_poll(client,0)==1);
+	order.status_changed=0;
+	order.event_changed=0;
+	check(write_temperature(source.temperature,95000)==0,
+		"the source rises from 85000 mC after service startup");
+	check(source_inject(&source,&service,"passive",0,95000,7)==0,
+		"the passive event injects after the source update");
+	for(unsigned attempt=0;attempt<6&&
+	    (!order.status_changed||!event.count);attempt++)
+		(void)ipcbus_poll(client,100);
+	check(event.count==1&&event.temperature_mc==95000&&
+	      event.level==THERMAL_LEVEL_THROTTLED&&event.trip_index==0&&
+	      event.throttled&&!strcmp(event.trip,"passive")&&
+	      event.status_temperature_mc==95000&&
+	      order.status_changed==1&&order.event_changed==1&&
+	      order.status_read==0&&order.status_revision==1&&
+	      order.status_temperature_mc==95000,
+		"the Changed payload equals the refreshed Status before delivery");
+close_event_source:
+	if(status_watch>=0)ipcbus_close(status_watch);
+	close_event_source(&source,&service,handle,client);
+}
+
+static void test_batched_dts_events(void){
+	static const char*const types[]={"passive","hot","critical",
+		"active","active","active"};
+	static const int64_t temperatures[]={95000,120000,125000,
+		55000,65000,75000};
+	static const bool states[]={true,true,true,true,true,true};
+	thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,.active=true};
+	thermal_test_source source={.bus=-1,.info=-1,.temperature=-1,.trips=-1};
+	thermal_test_event event={.service=&service};
+	int client=-1,handle=-1,initial_count=0;
+	client=ipcbus_create();
+	check(client>=0,"the DTS-order App client opens");
+	event.client=client;
+	if(client<0)goto close_event_source;
+	if(source_open(&source,26500,types,temperatures,states,6)||
+	   open_service_path(&service,7)){
+		check(false,"the DTS-order source and service open");
+		goto close_event_source;
+	}
+	handle=thermal_client_subscribe(client,test_path,test_event,&event);
+	check(handle>=0,"the DTS-order App subscribes to Changed");
+	if(handle<0)goto close_event_source;
+	check(ipcbus_poll(client,100)==1,"the DTS-order subscription is observed");
+	check(write_temperature(source.temperature,125000)==0,
+		"all six DTS trips rise in one sample");
+	for(size_t index=0;index<6;index++)
+		check(source_inject(&source,&service,types[index],index,
+			temperatures[index],index+1)==0,
+			"a DTS-order trip event injects");
+	for(unsigned attempt=0;attempt<6&&event.count<1;attempt++)
+		(void)ipcbus_poll(client,100);
+	initial_count=event.count;
+	check(initial_count==1&&event.level==THERMAL_LEVEL_CRITICAL&&
+	      event.status_level==THERMAL_LEVEL_CRITICAL&&!strcmp(event.trip,"critical")&&
+	      event.throttled,
+		"one throttling Changed equals the final critical Status");
+close_event_source:
+	close_event_source(&source,&service,handle,client);
+}
+
+static void test_notification_severity(void){
+	static const char*const warning_types[]={"active"};
+	static const int64_t warning_temperatures[]={75000};
+	static const bool warning_states[]={true};
+	static const char*const throttled_types[]={"passive"};
+	static const int64_t throttled_temperatures[]={95000};
+	static const bool throttled_states[]={true};
+	thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,.active=true};
+	thermal_test_source source={.bus=-1,.info=-1,.temperature=-1,.trips=-1};
+	thermal_test_event event={.service=&service};
+	int client=-1,handle=-1;
+	unsigned attempt;
+	client=ipcbus_create();
+	check(client>=0,"the notification App client opens");
+	event.client=client;
+	if(client<0)goto close_event_source;
+	if(source_open(&source,26500,warning_types,warning_temperatures,
+	   warning_states,1)||open_service_path(&service,8)){
+		check(false,"the warning source and service open");
+		goto close_event_source;
+	}
+	handle=thermal_client_subscribe(client,test_path,test_event,&event);
+	check(handle>=0,"the App subscribes to throttling Changed");
+	if(handle<0)goto close_event_source;
+	check(ipcbus_poll(client,100)==1,"the notification subscription is observed");
+	check(write_temperature(source.temperature,75000)==0,
+		"the warning source rises");
+	check(source_inject(&source,&service,"active",0,75000,1)==0,
+		"the warning event injects");
+	for(attempt=0;attempt<6&&event.count<1;attempt++)
+		(void)ipcbus_poll(client,100);
+	while(ipcbus_poll(client,0)==1);
+	check(event.count==0,"a warning-only rise emits no Changed");
+	check(write_trips(source.trips,throttled_types,throttled_temperatures,
+		throttled_states,1)==0,"the zone enters throttled severity");
+	check(write_temperature(source.temperature,95000)==0,
+		"the throttled source rises");
+	check(source_inject(&source,&service,"passive",0,95000,2)==0,
+		"the throttled event injects");
+	for(attempt=0;attempt<6&&event.count<2;attempt++)
+		(void)ipcbus_poll(client,100);
+	while(ipcbus_poll(client,0)==1);
+	check(event.count==1&&event.level==THERMAL_LEVEL_THROTTLED,
+		"a throttled rise emits one Changed");
+	check(write_temperature(source.temperature,95001)==0,
+		"the throttled temperature changes without a new severity");
+	check(source_inject(&source,&service,"passive",0,95001,3)==0,
+		"the repeated throttled event injects");
+	for(attempt=0;attempt<6&&event.count<2;attempt++)
+		(void)ipcbus_poll(client,100);
+	while(ipcbus_poll(client,0)==1);
+	check(event.count==1,"an unchanged throttled severity does not repeat Changed");
+close_event_source:
+	close_event_source(&source,&service,handle,client);
+}
+
+static void test_second_zone_notification(void){
+	thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,.active=true};
+	thermal_test_source first={.bus=-1,.info=-1,.temperature=-1,.trips=-1};
+	thermal_test_source second={.bus=-1,.info=-1,.temperature=-1,.trips=-1};
+	thermal_test_event event={.service=&service};
+	int client=-1,handle=-1;
+	unsigned attempt;
+	char second_path[128];
+	static const char*const first_types[]={"passive"};
+	static const int64_t first_temperatures[]={95000};
+	static const bool first_states[]={true};
+	static const char*const second_types[]={"passive"};
+	static const int64_t second_temperatures[]={95000};
+	static const bool second_states[]={true};
+	snprintf(second_path,sizeof(second_path),"%s/zone/test-owner/zone1",
+		TEST_SOURCE);
+	client=ipcbus_create();
+	check(client>=0,"the second-zone App client opens");
+	if(client<0)goto close_event_source;
+	if(source_open_named(&first,TEST_ZONE_PATH,"event-zone",85000,
+	   first_types,first_temperatures,first_states,1)||
+	   source_open_named(&second,second_path,"second-zone",85000,
+	   second_types,second_temperatures,second_states,1)||
+	   open_service_path(&service,9)){
+		check(false,"the two-zone source and service open");
+		goto close_event_source;
+	}
+	handle=thermal_client_subscribe(client,test_path,test_event,&event);
+	check(handle>=0,"the App subscribes to the second zone");
+	if(handle<0)goto close_event_source;
+	check(ipcbus_poll(client,100)==1,"the second-zone subscription is observed");
+	check(write_temperature(first.temperature,95000)==0,
+		"the first throttled zone rises");
+	check(source_inject(&first,&service,"passive",0,95000,1)==0,
+		"the first throttled event injects");
+	for(attempt=0;attempt<6&&event.count<2;attempt++)
+		(void)ipcbus_poll(client,100);
+	while(ipcbus_poll(client,0)==1);
+	check(event.count==1,"the first zone emits one Changed");
+	check(write_temperature(second.temperature,95000)==0,
+		"the second throttled zone rises");
+	check(source_inject_path(&second,&service,second_path,"event-zone",
+		"passive",0,95000,2)==0,"the second throttled event injects");
+	for(attempt=0;attempt<6&&event.count<3;attempt++)
+		(void)ipcbus_poll(client,100);
+	while(ipcbus_poll(client,0)==1);
+	check(event.count==2,"a distinct throttled zone emits one Changed");
+	check(write_temperature(second.temperature,95001)==0,
+		"the second zone changes without a new severity");
+	check(source_inject_path(&second,&service,second_path,"event-zone",
+		"passive",0,95001,3)==0,"the repeated second-zone event injects");
+	for(attempt=0;attempt<6&&event.count<2;attempt++)
+		(void)ipcbus_poll(client,100);
+	check(event.count==2,"the second zone does not repeat Changed");
+close_event_source:
+	if(handle>=0)ipcbus_close(handle);
+	if(client>=0)ipcbus_destroy(client);
+	if(service.active)check(thermal_service_close(&service)==0,
+		"the second-zone service closes");
+	else thermal_service_close(&service);
+	source_close(&first);
+	source_close(&second);
+}
+
+static void test_notification_zone_lifecycle(void){
+	thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,.active=true};
+	thermal_test_source first={.bus=-1,.info=-1,.temperature=-1,.trips=-1};
+	thermal_test_source second={.bus=-1,.info=-1,.temperature=-1,.trips=-1};
+	thermal_test_event event={.service=&service};
+	int client=-1,handle=-1;
+	unsigned attempt;
+	char second_path[128];
+	static const char*const passive_types[]={"passive"};
+	static const int64_t passive_temperatures[]={95000};
+	static const bool passive_states[]={true};
+	static const char*const critical_types[]={"passive","critical"};
+	static const int64_t critical_temperatures[]={95000,125000};
+	static const bool critical_states[]={true,true};
+	snprintf(second_path,sizeof(second_path),"%s/zone/test-owner/zone1",
+		TEST_SOURCE);
+	client=ipcbus_create();
+	check(client>=0,"the notification lifecycle App client opens");
+	event.client=client;
+	if(client<0)goto close_event_source;
+	if(source_open_named(&first,TEST_ZONE_PATH,"event-zone",85000,
+	   passive_types,passive_temperatures,passive_states,1)||
+	   source_open_named(&second,second_path,"second-zone",85000,
+		   critical_types,critical_temperatures,critical_states,2)||
+	   open_service_path(&service,17)){
+		check(false,"the lifecycle sources and service open");
+		goto close_event_source;
+	}
+	handle=thermal_client_subscribe(client,test_path,test_event,&event);
+	check(handle>=0,"the App subscribes to lifecycle Changed");
+	if(handle<0)goto close_event_source;
+	check(ipcbus_poll(client,100)==1,"the lifecycle subscription is observed");
+	check(write_temperature(first.temperature,95000)==0,
+		"the first zone enters throttled severity");
+	check(source_inject(&first,&service,"passive",0,95000,1)==0,
+		"the first zone rising event injects");
+	for(attempt=0;attempt<6&&event.count<3;attempt++)
+		(void)ipcbus_poll(client,100);
+	check(event.count==1,"the first zone emits its first Changed");
+	check(write_temperature(second.temperature,125000)==0,
+		"the second zone enters critical severity");
+	check(inject_event_direct(&service,second_path,"second-zone",
+		"critical",1,125000,2,"rising")==0,
+		"the second zone critical event injects");
+	(void)ipcbus_poll(client,100);
+	check(event.count==2&&event.level==THERMAL_LEVEL_CRITICAL,
+		"the second zone emits its critical Changed");
+	check(source_inject(&first,&service,"passive",0,95000,3)==0,
+		"the first zone repeats its throttled event");
+	(void)ipcbus_poll(client,100);
+	check(event.count==2,"alternating zones do not repeat Changed");
+	check(write_trips(second.trips,critical_types,critical_temperatures,
+		(const bool[]){true,false},2)==0,"the second critical trip clears");
+	check(write_temperature(second.temperature,95000)==0,
+		"the second zone falls from critical to passive");
+	check(inject_event_direct(&service,second_path,"second-zone",
+		"critical",1,95000,3,"falling")==0,
+		"the second zone critical falling event injects");
+	(void)ipcbus_poll(client,100);
+	check(event.count==2,"critical falling emits no Changed");
+	check(write_trips(second.trips,critical_types,critical_temperatures,
+		critical_states,2)==0,"the second critical trip rises again");
+	check(write_temperature(second.temperature,125000)==0,
+		"the second zone rises back to critical");
+	check(inject_event_direct(&service,second_path,"second-zone",
+		"critical",1,125000,4,"rising")==0,
+		"the second zone critical re-rise event injects");
+	(void)ipcbus_poll(client,100);
+	check(event.count==3&&event.level==THERMAL_LEVEL_CRITICAL,
+		"critical 3-to-2-to-3 re-arms Changed");
+	check(write_trips(first.trips,passive_types,passive_temperatures,
+		(const bool[]){false},1)==0,"the first zone trip clears");
+	check(write_temperature(first.temperature,26500)==0,
+		"the first zone falls below threshold");
+	check(inject_event_direct(&service,TEST_ZONE_PATH,"event-zone",
+		"passive",0,26500,5,"falling")==0,
+		"the first zone falling event injects");
+	(void)ipcbus_poll(client,100);
+	check(event.count==3,"falling events emit no Changed");
+	check(write_trips(first.trips,passive_types,passive_temperatures,
+		passive_states,1)==0,"the first zone trip rises again");
+	check(write_temperature(first.temperature,95000)==0,
+		"the first zone rises again after falling");
+	check(inject_event_direct(&service,TEST_ZONE_PATH,"event-zone",
+		"passive",0,95000,6,"rising")==0,
+		"the first zone re-rises event injects");
+	(void)ipcbus_poll(client,100);
+	check(event.count==4,"fall then rise emits a new Changed");
+	close_event_source:
+	if(handle>=0)ipcbus_close(handle);
+	if(client>=0)ipcbus_destroy(client);
+	if(service.active)check(thermal_service_close(&service)==0,
+		"the lifecycle service closes");
+	source_close(&first);
+	source_close(&second);
+}
+
+static void test_notification_provider_reappear(void){
+	thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,.active=true};
+	thermal_test_source source={.bus=-1,.info=-1,.temperature=-1,.trips=-1};
+	thermal_test_event event={.service=&service};
+	int client=-1,handle=-1;
+	unsigned attempt;
+	static const char*const types[]={"passive"};
+	static const int64_t temperatures[]={95000};
+	static const bool states[]={true};
+	client=ipcbus_create();
+	check(client>=0,"the provider-reappear App client opens");
+	event.client=client;
+	if(client<0)goto close_event_source;
+	if(source_open_named(&source,TEST_ZONE_PATH,"event-zone",85000,
+	   types,temperatures,states,1)||open_service_path(&service,18)){
+		check(false,"the provider source and service open");
+		goto close_event_source;
+	}
+	handle=thermal_client_subscribe(client,test_path,test_event,&event);
+	check(handle>=0,"the App subscribes to provider lifecycle Changed");
+	if(handle<0)goto close_event_source;
+	check(ipcbus_poll(client,100)==1,"the provider subscription is observed");
+	check(write_temperature(source.temperature,95000)==0,
+		"the provider zone enters throttled severity");
+	check(source_inject(&source,&service,"passive",0,95000,1)==0,
+		"the provider first rising event injects");
+	(void)ipcbus_poll(client,100);
+	check(event.count==1,"the provider emits its first Changed");
+	check(ipcbus_destroy(source.bus)==0,
+		"the provider bus withdraws");
+	source.bus=source.info=source.temperature=source.trips=-1;
+	check(thermal_service_refresh(&service)==0,
+		"the service refreshes after provider disappearance");
+	check(source_open_named(&source,TEST_ZONE_PATH,"event-zone",85000,
+	   types,temperatures,states,1)==0,"the provider re-registers");
+	check(thermal_service_refresh(&service)==0,
+		"the service refreshes after provider re-registration");
+	check(write_temperature(source.temperature,95000)==0,
+		"the re-registered provider rises");
+	check(source_inject(&source,&service,"passive",0,95000,2)==0,
+		"the re-registered provider rising event injects");
+	for(attempt=0;attempt<6&&event.count<2;attempt++)
+		(void)ipcbus_poll(client,100);
+	while(ipcbus_poll(client,0)==1);
+	check(event.count==2,"provider re-registration emits a new Changed");
+close_event_source:
+	if(handle>=0)ipcbus_close(handle);
+	if(client>=0)ipcbus_destroy(client);
+	if(service.active)check(thermal_service_close(&service)==0,
+		"the provider-reappear service closes");
+	source_close(&source);
+}
+
+static void test_refresh_downgrade_and_lost(void){
+	thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,.active=true};
+	thermal_test_source source={.bus=-1,.info=-1,.temperature=-1,.trips=-1};
+	thermal_test_event event={.service=&service};
+	static const char*const critical_types[]={"passive","critical"};
+	static const int64_t critical_temperatures[]={95000,125000};
+	static const bool critical_states[]={true,true};
+	int client=-1,handle=-1;
+
+	client=ipcbus_create();
+	check(client>=0,"the refresh-reconcile App client opens");
+	event.client=client;
+	if(client<0)goto close_event_source;
+	if(source_open(&source,125000,critical_types,critical_temperatures,
+	   critical_states,2)||open_service_path(&service,19)){
+		check(false,"the refresh-reconcile source and service open");
+		goto close_event_source;
+	}
+	handle=thermal_client_subscribe(client,test_path,test_event,&event);
+	check(handle>=0,"the App subscribes to refresh-reconcile Changed");
+	if(handle<0)goto close_event_source;
+	check(ipcbus_poll(client,100)==1,"the refresh-reconcile subscription is observed");
+	check(source_inject(&source,&service,"critical",1,125000,1)==0,
+		"the critical rising event injects");
+	wait_for_changed(&event,1);
+	check(event.count==1&&event.level==THERMAL_LEVEL_CRITICAL,
+		"the initial critical event emits Changed");
+	check(write_trips(source.trips,critical_types,critical_temperatures,
+		(const bool[]){true,false},2)==0,"the critical trip clears");
+	check(thermal_service_refresh(&service)==0,
+		"a refresh observes the downgrade without a falling event");
+	wait_for_changed(&event,2);
+	check(event.count==1,"a refresh-only downgrade does not emit Changed");
+	check(write_trips(source.trips,critical_types,critical_temperatures,
+		(const bool[]){true,true},2)==0,"the critical trip rises again");
+	check(inject_event_direct(&service,TEST_ZONE_PATH,"event-zone",
+		"critical",1,125000,2,"rising")==0,
+		"the critical event after refresh downgrade injects");
+	wait_for_changed(&event,2);
+	check(event.count==2&&event.level==THERMAL_LEVEL_CRITICAL,
+		"a refresh-observed downgrade re-arms Changed");
+	check(inject_lost(&service,TEST_ZONE_PATH,7)==0,
+		"an event loss notification injects");
+	wait_for_changed(&event,3);
+	check(event.count==2,"a reconciling LOST does not duplicate Changed");
+	check(write_trips(source.trips,critical_types,critical_temperatures,
+		(const bool[]){true,false},2)==0,
+		"the critical trip clears for the missed-event case");
+	check(thermal_service_refresh(&service)==0,
+		"a refresh observes the passive state");
+	check(write_trips(source.trips,critical_types,critical_temperatures,
+		critical_states,2)==0,"the critical trip rises without an event");
+	check(inject_lost(&service,TEST_ZONE_PATH,11)==0,
+		"the missed-event loss notification injects");
+	wait_for_changed(&event,3);
+	check(event.count==3&&event.level==THERMAL_LEVEL_CRITICAL,
+		"a LOST event refresh reconciles and emits the missed Changed");
+close_event_source:
+	if(handle>=0)ipcbus_close(handle);
+	if(client>=0)ipcbus_destroy(client);
+	if(service.active)check(thermal_service_close(&service)==0,
+		"the refresh-reconcile service closes");
+	source_close(&source);
+}
+
+static void test_refresh_failure(void){
+	thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,.active=true};
+	thermal_test_source source={.bus=-1,.info=-1,.temperature=-1,.trips=-1};
+	thermal_test_event event={.service=&service};
+	int client=-1,handle=-1,initial_count=0;
+	client=ipcbus_create();
+	check(client>=0,"the refresh-failure App client opens");
+	event.client=client;
+	if(client<0)goto close_event_source;
+	handle=prepare_event_source(&source,&service,client,&event,10);
+	check(handle>=0,"the refresh-failure service opens");
+	if(handle<0)goto close_event_source;
+	check(write_temperature(source.temperature,95000)==0,
+		"the source rises before refresh fails");
+	check(ipcbus_destroy(source.bus)==0,
+		"the source bus withdraws to force refresh failure");
+	source.bus=source.info=source.temperature=source.trips=-1;
+	check(source_inject(&source,&service,"passive",0,95000,9)==0,
+		"the event injects while refresh will fail");
+	initial_count=event.count;
+	check(ipcbus_poll(client,100)==0&&initial_count==0,
+		"refresh failure suppresses Changed");
+close_event_source:
+	close_event_source(&source,&service,handle,client);
+}
+
+static void test_publish_retry(void){
+	thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1};
+	thermal_snapshot*snapshot=calloc(1,sizeof(*snapshot));
+	static const char*const types[]={"passive"};
+	const int64_t temperatures[]={95000};
+	const bool states[]={true};
+	int client=-1,info=-1,temperature=-1,trips=-1,opened=0;
+	client=ipcbus_create();
+	check(client>=0,"the publish-retry App client opens");
+	if(client<0)goto close_service;
+	info=create_property(client,TEST_ZONE_PATH,"Info","type","retry-zone");
+	temperature=create_temperature(client,TEST_ZONE_PATH,85000);
+	trips=create_trips(client,TEST_ZONE_PATH,types,temperatures,states,1);
+	check(info>=0&&temperature>=0&&trips>=0,"the publish-retry fixture publishes");
+	if(info<0||temperature<0||trips<0)goto close_service;
+	opened=open_service_path(&service,11)==0;
+	check(opened,"the publish-retry service opens");
+	if(!opened)goto close_service;
+	check(write_temperature(temperature,95000)==0,"the retry source rises");
+	{
+		int saved_status=service.status;
+		service.status=-1;
+		check(thermal_service_refresh(&service)<0,
+			"a failed Status publish preserves the prior snapshot");
+		service.status=saved_status;
+	}
+	check(snapshot&&thermal_client_status(service.bus,test_path,snapshot)==0&&
+	      snapshot->count==1&&snapshot->zones[0].temperature_mc==85000,
+		"the public Status remains the last published value after failure");
+	check(thermal_service_refresh(&service)==0,
+		"an unchanged snapshot retries a previously failed publish");
+	check(snapshot&&thermal_client_status(service.bus,test_path,snapshot)==0&&
+	      snapshot->count==1&&snapshot->zones[0].temperature_mc==95000,
+		"the retry publishes the new Status");
+close_service:
+	if(trips>=0)ipcbus_close(trips);
+	if(temperature>=0)ipcbus_close(temperature);
+	if(info>=0)ipcbus_close(info);
+	if(opened)check(thermal_service_close(&service)==0,
+		"the publish-retry service closes");
+	else thermal_service_close(&service);
+	if(client>=0)ipcbus_destroy(client);
+	free(snapshot);
+}
+
+static void test_malformed_zone(void){
+	thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1};
+	thermal_snapshot*snapshot=calloc(1,sizeof(*snapshot));
+	int fixture=-1,valid_info=-1,valid_temperature=-1,valid_trips=-1;
+	int malformed_info=-1,malformed_temperature=-1,malformed_trips=-1,opened=0;
+	fixture=ipcbus_create();
+	check(fixture>=0,"the malformed-zone fixture bus opens");
+	if(fixture<0)goto close_service;
+	valid_info=create_property(fixture,TEST_ZONE_PATH,"Info","type","valid-zone");
+	valid_temperature=create_temperature(fixture,TEST_ZONE_PATH,26500);
+	valid_trips=create_single_trip(fixture,TEST_ZONE_PATH,"active",75000,false);
+	check(valid_info>=0&&valid_temperature>=0&&valid_trips>=0,
+		"the valid malformed-zone neighbor publishes");
+	if(valid_info<0||valid_temperature<0||valid_trips<0)goto close_service;
+	malformed_info=create_overlong_type(fixture,MALFORMED_ZONE_PATH);
+	malformed_temperature=create_temperature(fixture,MALFORMED_ZONE_PATH,26500);
+	malformed_trips=create_single_trip(fixture,MALFORMED_ZONE_PATH,"active",75000,false);
+	check(malformed_info>=0&&malformed_temperature>=0&&malformed_trips>=0,
+		"the malformed zone publishes an oversized type and missing value");
+	if(malformed_info<0||malformed_temperature<0||malformed_trips<0)goto close_service;
+	opened=open_service_path(&service,14)==0;
+	check(opened,"the malformed zone does not stall service discovery");
+	if(!opened)goto close_service;
+	check(thermal_service_refresh(&service)==0,
+		"refreshing with a malformed zone keeps the service healthy");
+	check(snapshot&&thermal_client_status(service.bus,test_path,snapshot)==0&&
+	      snapshot->count==1&&snapshot->total==1&&!snapshot->truncated&&
+	      snapshot->zones[0].temperature_mc==26500,
+		"the malformed zone is skipped without changing the snapshot invariant");
+close_service:
+	if(malformed_trips>=0)ipcbus_close(malformed_trips);
+	if(malformed_temperature>=0)ipcbus_close(malformed_temperature);
+	if(malformed_info>=0)ipcbus_close(malformed_info);
+	if(valid_trips>=0)ipcbus_close(valid_trips);
+	if(valid_temperature>=0)ipcbus_close(valid_temperature);
+	if(valid_info>=0)ipcbus_close(valid_info);
+	if(opened)check(thermal_service_close(&service)==0,
+		"the malformed-zone service closes");
+	else thermal_service_close(&service);
+	if(fixture>=0)ipcbus_destroy(fixture);
+	free(snapshot);
+}
+
+static void test_event(int bus,int subscription,const ipcbus_message*message,void*userdata){
+	thermal_test_event*event=userdata;
+	const char*zone;
+	int64_t trip,temperature,level;
+	const char*trip_text;
+	(void)bus;(void)subscription;
+	if(message->type!=IPCBUS_MSG_EVENT)return;
+	zone=ipcbus_view_string(ipcbus_view_get(message->value,"zone"),NULL);
+	trip_text=ipcbus_view_string(ipcbus_view_get(message->value,"trip"),NULL);
+	if(!ipcbus_view_int(ipcbus_view_get(message->value,"trip_index"),&trip)||
+	   !ipcbus_view_int(ipcbus_view_get(message->value,"temperature_mc"),&temperature)||
+	   !ipcbus_view_int(ipcbus_view_get(message->value,"level"),&level)||
+		   !zone||!trip_text||
+	   strlen(zone)>=sizeof(event->zone))return;
+	event->count++;
+	if(event->order&&message->type==IPCBUS_MSG_EVENT){
+		event->order->event_changed++;
+	}
+	event->trip_index=(uint32_t)trip;
+	event->temperature_mc=temperature;
+	event->level=(uint32_t)level;
+	strcpy(event->zone,zone);
+	strlcpy(event->trip,trip_text,sizeof(event->trip));
+	event->throttled=ipcbus_view_bool(
+		ipcbus_view_get(message->value,"throttled"),&event->throttled)&&
+		event->throttled;
+	if(event->service){
+		thermal_snapshot*status=calloc(1,sizeof(*status));
+		if(status&&thermal_client_status(event->service->bus,test_path,status)==0){
+			event->status_temperature_mc=status->count?
+				status->zones[0].temperature_mc:INT64_MIN;
+			event->status_revision=(int)status->revision;
+			event->status_level=(int)status->level;
+		}
+		free(status);
+	}
+}
+
+static void write_zone(ipcbus_writer*writer,const char*path,const char*zone,
+	bool available,bool throttled,int64_t temperature,
+	const char*trip,uint32_t trip_index){
+	ipcbus_write_map_begin(writer);
+	ipcbus_write_key(writer,"path");ipcbus_write_string(writer,path);
+	ipcbus_write_key(writer,"zone");ipcbus_write_string(writer,zone);
+	ipcbus_write_key(writer,"level");ipcbus_write_int(writer,
+		thermal_level_from_trip(trip));
+	ipcbus_write_key(writer,"available");ipcbus_write_bool(writer,available);
+	ipcbus_write_key(writer,"throttled");ipcbus_write_bool(writer,throttled);
+	ipcbus_write_key(writer,"temperature_mc");ipcbus_write_int(writer,temperature);
+	ipcbus_write_key(writer,"trip");ipcbus_write_string(writer,trip);
+	ipcbus_write_key(writer,"trip_index");ipcbus_write_int(writer,trip_index);
+	ipcbus_write_key(writer,"sequence");ipcbus_write_int(writer,7);
+	ipcbus_write_key(writer,"monotonic_ns");ipcbus_write_int(writer,8);
+	ipcbus_write_map_end(writer);
+}
+
+static void test_levels(void){
+	check(!strcmp(thermal_level_name(THERMAL_LEVEL_NONE),"normal")&&
+	      !strcmp(thermal_level_name(THERMAL_LEVEL_WARNING),"warning")&&
+	      !strcmp(thermal_level_name(THERMAL_LEVEL_THROTTLED),"throttled")&&
+	      !strcmp(thermal_level_name(THERMAL_LEVEL_CRITICAL),"critical"),
+		"all thermal levels have stable names");
+	check(thermal_level_from_trip("active")==THERMAL_LEVEL_WARNING&&
+	      thermal_level_from_trip("passive")==THERMAL_LEVEL_THROTTLED&&
+	      thermal_level_from_trip("hot")==THERMAL_LEVEL_THROTTLED&&
+	      thermal_level_from_trip("critical")==THERMAL_LEVEL_CRITICAL&&
+	      thermal_level_from_trip("unknown")==THERMAL_LEVEL_NONE,
+		"provider trip types map to bounded user levels");
+}
+
+static void test_values(void){
+	thermal_snapshot*source=calloc(1,sizeof(*source)),*decoded=NULL;
+	thermal_status event={.path="/kernel/thermal/zone1",.zone="cpu",
+		.level=THERMAL_LEVEL_THROTTLED,.available=true,.throttled=true,
+		.temperature_mc=95000,.trip="passive",.trip_index=2,
+		.sequence=11,.monotonic_ns=12};
+	thermal_status*decoded_event;
+	ipcbus_writer writer;
+	const void*data;
+	size_t length;
+	ipcbus_view view;
+	decoded=calloc(1,sizeof(*decoded));
+	decoded_event=calloc(1,sizeof(*decoded_event));
+	if(!source||!decoded||!decoded_event){
+		free(source);free(decoded);free(decoded_event);
+		check(false,"the value fixtures allocate their snapshots");
+		return;
+	}
+	source->count=2;
+	source->total=2;
+	source->level=THERMAL_LEVEL_THROTTLED;
+	source->revision=9;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"level");
+	ipcbus_write_string(&writer,thermal_level_name(source->level));
+	ipcbus_write_key(&writer,"revision");ipcbus_write_int(&writer,(int64_t)source->revision);
+	ipcbus_write_key(&writer,"total");ipcbus_write_int(&writer,source->total);
+	ipcbus_write_key(&writer,"truncated");ipcbus_write_bool(&writer,false);
+	ipcbus_write_key(&writer,"zones");ipcbus_write_array_begin(&writer);
+	write_zone(&writer,source->zones[0].path,"cpu",true,false,
+		70000,"active",0);
+	source->zones[0].level=THERMAL_LEVEL_WARNING;
+	source->zones[0].available=true;
+	source->zones[0].temperature_mc=70000;
+	strlcpy(source->zones[0].trip,"active",sizeof(source->zones[0].trip));
+	write_zone(&writer,source->zones[1].path,"gpu",true,true,
+		90000,"passive",1);
+	source->zones[1].level=THERMAL_LEVEL_THROTTLED;
+	source->zones[1].available=true;
+	source->zones[1].throttled=true;
+	source->zones[1].temperature_mc=90000;
+	strlcpy(source->zones[1].trip,"passive",sizeof(source->zones[1].trip));
+	ipcbus_write_array_end(&writer);
+	ipcbus_write_map_end(&writer);
+	check(!ipcbus_writer_finish(&writer,&data,&length)&&
+	      (view=ipcbus_view_root(data,length,NULL)).at&&
+	      thermal_snapshot_read(view,decoded)==0&&
+		      decoded->count==2&&decoded->total==2&&
+		      decoded->level==source->level&&
+	      decoded->revision==source->revision&&
+	      !strcmp(decoded->zones[1].zone,"gpu")&&decoded->zones[1].throttled,
+		"a status snapshot round-trips every zone");
+	ipcbus_writer_fini(&writer);
+	ipcbus_writer_init(&writer,NULL,0);
+	check(thermal_status_write(&writer,&event)==0&&
+	      ipcbus_writer_finish(&writer,&data,&length)==0&&
+	      (view=ipcbus_view_root(data,length,NULL)).at&&
+	      thermal_event_read(view,decoded_event)==0&&
+	      !strcmp(decoded_event->path,event.path)&&
+	      decoded_event->level==event.level&&
+	      decoded_event->temperature_mc==event.temperature_mc,
+		"a throttling event round-trips its zone and level");
+	ipcbus_writer_fini(&writer);
+	free(source);
+	free(decoded);
+	free(decoded_event);
+}
+
+static void test_snapshot_validation(void){
+	thermal_snapshot*snapshot=calloc(1,sizeof(*snapshot));
+	ipcbus_writer writer;
+	const void*data;
+	size_t length;
+	ipcbus_view view;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"level");ipcbus_write_string(&writer,"bogus");
+	ipcbus_write_key(&writer,"revision");ipcbus_write_int(&writer,1);
+	ipcbus_write_key(&writer,"zones");ipcbus_write_array_begin(&writer);
+	ipcbus_write_array_end(&writer);
+	ipcbus_write_map_end(&writer);
+	check(!ipcbus_writer_finish(&writer,&data,&length),
+		"snapshot writer finishes");
+	view=ipcbus_view_root(data,length,NULL);
+	check(view.at,"snapshot view is valid");
+	check(snapshot&&thermal_snapshot_read(view,snapshot)==EPROTO,
+		"an unknown severity cannot become a valid snapshot");
+	ipcbus_writer_fini(&writer);
+	free(snapshot);
+}
+
+static void test_snapshot_capacity(void){
+	thermal_snapshot*snapshot=calloc(1,sizeof(*snapshot));
+	ipcbus_writer writer;
+	const void*data;
+	size_t length;
+	ipcbus_view view;
+	if(!snapshot){check(false,"snapshot capacity fixture allocates");return;}
+	snapshot->count=THERMAL_STATUS_MAX;
+	snapshot->total=65;
+	snapshot->truncated=true;
+	snapshot->count=0;
+	ipcbus_writer_init(&writer,NULL,0);
+	check(thermal_snapshot_write(&writer,snapshot)==0,
+		"a snapshot explicitly reports truncation beyond its capacity");
+	ipcbus_writer_fini(&writer);
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"level");ipcbus_write_string(&writer,"normal");
+	ipcbus_write_key(&writer,"revision");ipcbus_write_int(&writer,1);
+	ipcbus_write_key(&writer,"total");ipcbus_write_int(&writer,THERMAL_TOTAL_MAX+1);
+	ipcbus_write_key(&writer,"truncated");ipcbus_write_bool(&writer,true);
+	ipcbus_write_key(&writer,"zones");ipcbus_write_array_begin(&writer);
+	ipcbus_write_array_end(&writer);
+	ipcbus_write_map_end(&writer);
+	check(!ipcbus_writer_finish(&writer,&data,&length),
+		"the truncated snapshot fixture finishes");
+	view=ipcbus_view_root(data,length,NULL);
+	check(thermal_snapshot_read(view,snapshot)==EPROTO,
+		"a total beyond the explicit protocol limit is rejected");
+	ipcbus_writer_fini(&writer);
+	free(snapshot);
+}
+
+static void test_capacity_aggregation(void){
+	thermal_snapshot*snapshot=calloc(1,sizeof(*snapshot));
+	ipcbus_writer writer;
+	const void*data;
+	size_t length;
+	ipcbus_view view;
+	if(!snapshot){check(false,"capacity aggregate fixture allocates");return;}
+	snapshot->level=THERMAL_LEVEL_NONE;
+	for(size_t index=0;index<THERMAL_STATUS_MAX;index++){
+		snapshot->zones[index].level=index?THERMAL_LEVEL_WARNING:
+			THERMAL_LEVEL_CRITICAL;
+		snapshot->zones[index].throttled=index==0;
+		snapshot->zones[index].available=true;
+	}
+	snapshot->count=48;
+	snapshot->total=48;
+	snapshot->truncated=false;
+	snapshot->level=THERMAL_LEVEL_CRITICAL;
+	ipcbus_writer_init(&writer,NULL,0);
+	check(thermal_snapshot_write(&writer,snapshot)==0,
+		"a 48-zone snapshot fits the explicit storage limit");
+	ipcbus_writer_fini(&writer);
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"level");ipcbus_write_string(&writer,"critical");
+	ipcbus_write_key(&writer,"revision");ipcbus_write_int(&writer,1);
+	ipcbus_write_key(&writer,"total");ipcbus_write_int(&writer,48);
+	ipcbus_write_key(&writer,"truncated");ipcbus_write_bool(&writer,false);
+	ipcbus_write_key(&writer,"zones");ipcbus_write_array_begin(&writer);
+	ipcbus_write_array_end(&writer);
+	ipcbus_write_map_end(&writer);
+	check(!ipcbus_writer_finish(&writer,&data,&length),
+		"the capacity aggregate fixture finishes");
+	view=ipcbus_view_root(data,length,NULL);
+	check(thermal_snapshot_read(view,snapshot)==EPROTO,
+		"a 48-zone aggregate without retained zones is rejected");
+	ipcbus_writer_fini(&writer);
+	free(snapshot);
+}
+
+static void test_discovery_capacity(void){
+	thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1};
+	thermal_snapshot*snapshot=calloc(1,sizeof(*snapshot));
+	char path[128];
+	int handles[65][3];
+	int fixture=-1,opened=0;
+	memset(handles,0xff,sizeof(handles));
+	check(snapshot!=NULL,"discovery capacity snapshot allocates");
+	fixture=ipcbus_create();
+	check(fixture>=0,"the capacity fixture bus opens");
+	if(fixture<0)goto close_service;
+	for(size_t index=0;index<65;index++){
+		int info,temperature,trips;
+		snprintf(path,sizeof(path),TEST_SOURCE "/zone/capacity-owner/zone%zu",index);
+		info=create_property(fixture,path,"Info","type",index==0?"critical-zone":
+			index==1?"held-zone":"normal-zone");
+		temperature=create_temperature(fixture,path,index==1?95000:26500);
+		if(index==0){
+			static const char*const types[]={"passive","critical","active"};
+			const int64_t temperatures[]={95000,125000,75000};
+			const bool states[]={true,true,true};
+			trips=create_trips(fixture,path,types,temperatures,states,3);
+		}else if(index==1){
+			trips=create_single_trip(fixture,path,"passive",100000,true);
+		}else{
+			trips=create_single_trip(fixture,path,"active",75000,false);
+		}
+		if(info<0||temperature<0||trips<0){
+			handles[index][0]=info;
+			handles[index][1]=temperature;
+			handles[index][2]=trips;
+			check(false,"capacity fixture zones publish");
+			goto close_service;
+		}
+		handles[index][0]=info;
+		handles[index][1]=temperature;
+		handles[index][2]=trips;
+	}
+	opened=open_service_path(&service,15)==0;
+	check(opened,"the service discovers 65 real-format zones");
+	if(!opened)goto close_service;
+	check(thermal_client_status(service.bus,test_path,snapshot)==0,
+		"the capacity snapshot reads");
+	check(snapshot->count==THERMAL_STATUS_MAX&&snapshot->total==65&&
+	      snapshot->truncated&&snapshot->level==THERMAL_LEVEL_CRITICAL,
+		"capacity is explicit and the folded level includes every zone");
+	{
+		thermal_status*critical=NULL,*held=NULL;
+		for(size_t index=0;index<snapshot->count;index++){
+			if(!strcmp(snapshot->zones[index].path,
+			   TEST_SOURCE "/zone/capacity-owner/zone0"))
+				critical=&snapshot->zones[index];
+			if(!strcmp(snapshot->zones[index].path,
+			   TEST_SOURCE "/zone/capacity-owner/zone1"))
+				held=&snapshot->zones[index];
+		}
+	check(critical&&critical->level==THERMAL_LEVEL_CRITICAL,
+		"the highest-severity trip wins regardless of array order");
+	check(held&&!strcmp(held->trip,"passive")&&
+	      held->level==THERMAL_LEVEL_THROTTLED,
+		"authoritative trip state preserves hysteresis below threshold");
+	}
+close_service:
+	for(size_t index=0;index<65;index++)
+		for(size_t field=0;field<3;field++)
+			if(handles[index][field]>=0)
+				ipcbus_close(handles[index][field]);
+	if(opened)check(thermal_service_close(&service)==0,
+		"the capacity service closes");
+	else thermal_service_close(&service);
+	if(fixture>=0)ipcbus_destroy(fixture);
+	free(snapshot);
+}
+
+static void test_service(void){
+	thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1};
+	thermal_snapshot*snapshot=calloc(1,sizeof(*snapshot));
+	ipcbus_result result={0};
+	int fixture=-1,info=-1,temperature=-1,trips=-1;
+	int client=-1;
+	check(snapshot!=NULL,"snapshot allocates");
+	fixture=ipcbus_create();
+	client=ipcbus_create();
+	check(fixture>=0&&client>=0,"the thermal fixture and client buses open");
+	if(fixture<0||client<0)goto close_service;
+	info=create_property(fixture,TEST_ZONE_PATH,"Info","type","test-owner-zone");
+	temperature=create_temperature(fixture,TEST_ZONE_PATH,95000);
+	trips=create_single_trip(fixture,TEST_ZONE_PATH,"passive",95000,true);
+	check(info>=0&&temperature>=0&&trips>=0,
+		"the real two-segment zone fixture publishes");
+	check(open_service_path(&service,16)==0,"the service opens");
+	check(thermal_client_status(service.bus,test_path,snapshot)==0,
+		"the service status reads");
+	check(snapshot->revision>0&&snapshot->count==1&&snapshot->total==1&&
+	      snapshot->level==THERMAL_LEVEL_THROTTLED&&
+	      !strcmp(snapshot->zones[0].path,TEST_ZONE_PATH)&&
+	      !strcmp(snapshot->zones[0].zone,"test-owner-zone"),
+		"the service accepts the real zone path and reports its tripped level");
+	check(thermal_service_poll(&service,0)==0,
+		"an idle service poll does not fail");
+	check(ipcbus_read_property(service.bus,test_path,"Status",&result)==0,
+		"the Status property reads");
+	check(result.status>=0&&ipcbus_view_type(result.value)==IPCBUS_TYPE_MAP,
+		"an app can read the public Status property");
+	ipcbus_result_release(service.bus,&result);
+	check_mode(service.bus,test_path,"Changed",IPCBUS_OBJ_CHANNEL,0444,
+		"Changed declares an explicit read-only channel mode");
+	check_mode(service.bus,test_path,"Status",IPCBUS_OBJ_PROPERTY,0444,
+		"Status declares an explicit read-only property mode");
+	free(snapshot);
+	check(thermal_service_close(&service)==0&&service.bus<0,
+		"the service withdraws its bus objects");
+close_service:
+	if(trips>=0)ipcbus_close(trips);
+	if(temperature>=0)ipcbus_close(temperature);
+	if(info>=0)ipcbus_close(info);
+	if(fixture>=0)ipcbus_destroy(fixture);
+	if(client>=0)ipcbus_destroy(client);
+}
+
+int main(int argc,char**argv){
+	int result;
+	(void)argc;(void)argv;
+	passed=0;
+	failed=0;
+	test_levels();
+	test_values();
+	test_snapshot_validation();
+	test_snapshot_capacity();
+	test_capacity_aggregation();
+	test_discovery_capacity();
+	test_service();
+	test_event_ordering();
+	test_batched_dts_events();
+	test_refresh_failure();
+	test_publish_retry();
+	test_malformed_zone();
+	test_notification_severity();
+	test_second_zone_notification();
+	test_notification_zone_lifecycle();
+	test_notification_provider_reappear();
+	test_refresh_downgrade_and_lost();
+	result=printf("thermal status selftest: %u passed, %u failed\n",
+		passed,failed);
+	if(result<0||fflush(stdout)||result<0)return 1;
+	return failed?1:0;
+}

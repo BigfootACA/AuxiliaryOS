@@ -1,0 +1,43 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef AUXILIARYOS_USER_THERMAL_H
+#define AUXILIARYOS_USER_THERMAL_H
+
+#include"protocol.h"
+#include<errno.h>
+
+typedef struct thermal_service thermal_service;
+typedef struct thermal_trip_info thermal_trip_info;
+struct thermal_notify_state{
+	char path[THERMAL_PATH_MAX];
+	uint32_t level;
+};
+
+struct thermal_trip_info{
+	char type[32];
+	int64_t temperature_mc;
+	bool tripped;
+};
+
+struct thermal_service{
+	thermal_snapshot* snapshot;
+	char path[THERMAL_PATH_MAX];
+	char source[THERMAL_PATH_MAX];
+	int bus;
+	int events;
+	int changed;
+	int status;
+	bool active;
+	bool status_dirty;
+	struct thermal_notify_state*notified;
+};
+
+extern int thermal_service_open(thermal_service*service,const char*path);
+extern int thermal_service_open_source(thermal_service*service,const char*path,
+	const char*source);
+extern void thermal_service_kernel_event(thermal_service*service,const ipcbus_message*message);
+extern int thermal_service_poll(thermal_service*service,int timeout_ms);
+extern int thermal_service_refresh(thermal_service*service);
+extern int thermal_service_close(thermal_service*service);
+
+#endif

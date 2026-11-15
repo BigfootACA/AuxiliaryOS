@@ -1,0 +1,22 @@
+name: thermal-status
+type: service
+description: Aggregated thermal severity for applications
+wanted-by:
+  - system
+after:
+  - base
+restart:
+  mode: always
+  delay: 1
+  limit: 0
+service:
+  mode: foreground
+  security:
+    role: service
+  startup-pipe: true
+  console: log
+  bus-activate:
+    - /system/power
+  actions:
+    start:
+      command: /bin/thermal-status

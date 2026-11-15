@@ -237,6 +237,8 @@ static int thermal_zone_trips_read(ipcbus_writer*w,const ipcbus_kread*read,
 		ipcbus_write_int(w,trip->temperature);
 		ipcbus_write_key(w,"hysteresis_mc");
 		ipcbus_write_int(w,trip->hysteresis);
+		ipcbus_write_key(w,"tripped");
+		ipcbus_write_bool(w,trip->tripped);
 		ipcbus_write_key(w,"writable");ipcbus_write_bool(w,false);
 		ipcbus_write_map_end(w);
 	}
@@ -288,7 +290,7 @@ static int thermal_zone_set_trip_method(ipcbus_kcall*call,void*priv){
 }
 
 void thermal_zone_bus_event(thermal_zone*zone,unsigned trip,bool rising,
-	int temperature){
+	int temperature,const char*type){
 	struct thermal_zone_bus*object=thermal_zone_object(zone);
 	const void*data;
 	size_t length;
@@ -300,9 +302,12 @@ void thermal_zone_bus_event(thermal_zone*zone,unsigned trip,bool rising,
 	ipcbus_write_int(&w,MIN(__atomic_add_fetch(&object->sequence,1,
 		__ATOMIC_ACQ_REL),(uint64_t)INT64_MAX));
 	ipcbus_write_key(&w,"zone");ipcbus_write_string(&w,object->path);
+	ipcbus_write_key(&w,"zone_name");
+	ipcbus_write_string(&w,object->zone->name?: "unnamed");
 	ipcbus_write_key(&w,"trip");ipcbus_write_int(&w,trip);
 	ipcbus_write_key(&w,"direction");
 	ipcbus_write_string(&w,rising?"rising":"falling");
+	ipcbus_write_key(&w,"trip_type");ipcbus_write_string(&w,type);
 	ipcbus_write_key(&w,"temperature_mc");ipcbus_write_int(&w,temperature);
 	ipcbus_write_key(&w,"monotonic_ns");
 	ipcbus_write_int(&w,MIN(system_sample_ns(),(uint64_t)INT64_MAX));
