@@ -979,7 +979,8 @@ out:
 	if(session)media_session_close(session);
 	if(ring)file_unref(ring);
 	if(mm)mm_unref(mm);
-	if(old_files){task_current()->files=old_files;old_files=NULL;}
+	task_current()->files=old_files;
+	old_files=NULL;
 	if(files)fdtable_unref(files);
 	if(test_dev){
 		media_device_unregister(test_dev);
