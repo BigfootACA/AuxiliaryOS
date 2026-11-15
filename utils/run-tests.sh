@@ -103,7 +103,7 @@ VALID_GROUPS="$VALID_GROUPS of-api uefi all-smp1 memtest initrd irq logger drive
 VALID_GROUPS="$VALID_GROUPS riscv-task-irq smccc irq-action-race"
 VALID_GROUPS="$VALID_GROUPS signal pipe mmap poweroff bootmgrd sshd ext rofs backtrace"
 VALID_GROUPS="$VALID_GROUPS boot window sched socket serial init plain debug verbose maxcpus"
-VALID_GROUPS="$VALID_GROUPS efi-net efi-nv bluetooth netdevice nettools image"
+VALID_GROUPS="$VALID_GROUPS efi-net efi-nv efi-el1 bluetooth netdevice nettools image"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4"
 VALID_GROUPS="$VALID_GROUPS all-smp4 arm64-register"
 VALID_GROUPS="$VALID_GROUPS nomap"
@@ -256,6 +256,7 @@ group_runs_case(){
 		memtestdbg)group_runs_case memtest;;
 		uefi-smp4)group_runs_case uefi;;
 		efi-nv-smp1)group_runs_case efi-nv;;
+		efi-el1-vhe-smp4)group_runs_case efi-el1;;
 		*)return 1;;
 	esac
 }
@@ -506,6 +507,7 @@ run_case(){
 	arm64-pan-feat0)cpu_override=cortex-a53;;
 	arm64-register-no-pmu)cpu_override=cortex-a53,pmu=off;;
 	efi-nv-smp1)cpu_override=max,sve=off,sme=off;;
+	efi-el1-vhe-smp4)cpu_override=max;;
 	esac
 	if [ -n "$cpu_override" ];then
 		machine=(-machine "virt,virtualization=on,gic-version=3,its=off" -accel tcg -cpu "$cpu_override"
@@ -523,6 +525,7 @@ run_case(){
 		of-api-high-*)memory=2048;;
 		of-api-*|gunyah-*)memory=512;;
 		efi-nv-smp1)memory=256;;
+		efi-el1-vhe-smp4)memory=256;limit=180;;
 		all-smp1|all-kernel-smp1)memory=512;;
 		esysmgr|fork-stress)memory=512;;
 		fuse)memory=256;;
@@ -551,7 +554,7 @@ run_case(){
 		*driver_selftest=all*)extra="-initrd $DRIVER_INITRAMFS";;
 	esac
 	[ "$name" != all-smp1 ]||extra="-initrd $DRIVER_INITRAMFS"
-	[ "$name" != efi-nv-smp1 ]||extra="-initrd $DRIVER_INITRAMFS"
+	case "$name" in efi-nv-smp1|efi-el1-vhe-smp4)extra="-initrd $DRIVER_INITRAMFS";;esac
 	if [ "$name" = all-kernel-smp1 ];then
 		rofs_disk="$LOGDIR/$name.rofs.img"
 		ext_disk="$LOGDIR/$name.ext.img"
@@ -1078,7 +1081,7 @@ if [ "$BACKTRACE_ONLY" = 1 ];then
 fi
 
 if group_selected driver||group_runs_case all-smp1||
-	group_runs_case all-kernel-smp1||group_selected efi-nv;then
+	group_runs_case all-kernel-smp1||group_selected efi-nv||group_selected efi-el1;then
 	DRIVER_INITRAMFS="$LOGDIR/driver-initramfs.cpio"
 	if [ "${PREBUILT_TEST_IMAGES:-0}" = 1 ];then
 		DRIVER_INITRAMFS="$BUILD_DIR/driver-initramfs.cpio"
@@ -1281,6 +1284,24 @@ expect_in "efi-nv-smp1" "$LOGDIR/efi-nv-smp1.log" \
 expect_in "efi-nv-smp1" "$LOGDIR/efi-nv-smp1.log" \
 	'kernel-only tests finished, powering off' \
 	"NV and translation lease tests reach orderly shutdown"
+
+run_case "efi-el1-vhe-smp4" 4 yes \
+	"loglevel=6 driver_selftest=efi-el1,efi-identity,efi-translation-lease kernel_only_test"
+expect_in "efi-el1-vhe-smp4" "$LOGDIR/efi-el1-vhe-smp4.log" \
+	'VHE host uses EL2 with E2H/TGE' "EFI EL1 executes under a VHE host"
+expect_in "efi-el1-vhe-smp4" "$LOGDIR/efi-el1-vhe-smp4.log" \
+	'EFI_EL1_BRIDGE_PASS' "EL1 service bridging executes"
+expect_in "efi-el1-vhe-smp4" "$LOGDIR/efi-el1-vhe-smp4.log" \
+	'EFI EL1 self test done: [1-9][0-9]* passed, 0 failed' \
+	"EL1 images and isolation finish on four CPUs"
+expect_in "efi-el1-vhe-smp4" "$LOGDIR/efi-el1-vhe-smp4.log" \
+	'EFI identity table self test done: [1-9][0-9]* passed, 0 failed' \
+	"identity tables complete after VHE EL1 execution"
+expect_in "efi-el1-vhe-smp4" "$LOGDIR/efi-el1-vhe-smp4.log" \
+	'EFI translation lease self test done: [1-9][0-9]* passed, 0 failed' \
+	"translation leases complete after VHE EL1 execution"
+expect_in "efi-el1-vhe-smp4" "$LOGDIR/efi-el1-vhe-smp4.log" \
+	'kernel-only tests finished, powering off' "VHE EL1 tests reach orderly shutdown"
 
 for cpus in 1 4;do
 	queue_case "nomap-smp$cpus" "$cpus" yes \

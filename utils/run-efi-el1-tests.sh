@@ -22,7 +22,7 @@ case "$EFI_EL1_SUITE" in
 esac
 EFI_EL1_CASE="${EFI_EL1_CASE:-}"
 case "$EFI_EL1_SUITE:$EFI_EL1_CASE" in
-	core:|core:armv8-smp1|core:armv8-smp4|core:armv9-smp4|large:|large:armv9-large|nv:|nv:native-nv-smp1|nv:native-nv-smp4);;
+	core:|core:armv8-smp1|core:armv8-smp4|core:armv9-smp4|core:vhe-smp1|core:vhe-smp4|large:|large:armv9-large|nv:|nv:native-nv-smp1|nv:native-nv-smp4);;
 	*)echo 'EFI_EL1_CASE must name a profile in EFI_EL1_SUITE' >&2;exit 2;;
 esac
 EFI_EL1_TIMEOUT="${EFI_EL1_TIMEOUT:-$default_timeout}"
@@ -152,4 +152,5 @@ fi
 run_case armv8-smp1 cortex-a53 1
 run_case armv8-smp4 cortex-a53 4
 run_case armv9-smp4 cortex-a710 4
+run_case vhe-smp1 max 1
 run_case vhe-smp4 max 4

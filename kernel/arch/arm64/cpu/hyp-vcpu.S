@@ -206,9 +206,16 @@ hyp_vcpu_run_common:
 	ubfx x1, x23, #24, #4
 	cbz x1, .Lvcpu_no_sme
 	/* Existing host SME is never discarded or silently converted. */
-	mrs x1, S3_3_C4_C2_2
-	cbnz x1, .Lvcpu_busy
 	orr x22, x22, #NFEAT_SME
+	mrs x2, cptr_el2
+	mov x1, x2
+	hyp_vector_access x1, x22
+	msr cptr_el2, x1
+	isb
+	mrs x1, S3_3_C4_C2_2
+	msr cptr_el2, x2
+	isb
+	cbnz x1, .Lvcpu_busy
 .Lvcpu_no_sme:
 	ubfx x1, x23, #8, #4
 	/* MTE1 supplies instructions only; the control/tag-fault bank needs MTE2. */

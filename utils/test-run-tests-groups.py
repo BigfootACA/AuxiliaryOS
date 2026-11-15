@@ -55,6 +55,7 @@ class Groups(unittest.TestCase):
         for group, case in [('memtest', 'memtestdbg'), ('uefi', 'uefi-smp4'),
                             ('nomap', 'nomap-smp1'), ('nomap', 'nomap-smp4'),
                             ('efi-nv', 'efi-nv-smp1'),
+                            ('efi-el1', 'efi-el1-vhe-smp4'),
                             ('dvfs', 'dvfs-smp4'), ('gunyah', 'gunyah-backend-smp4')]:
             with self.subTest(group=group):
                 self.run_shell(f'RUN_GROUP_LIST=({group}); group_runs_case {case} && '
@@ -159,6 +160,14 @@ elif 'driver_selftest=arm64-stage1-nv,efi-nv,efi-translation-lease' in cmdline:
     elif not os.environ.get('FAKE_MISSING_SUITE'):
         text += 'EFI translation lease self test done: 1 passed, 0 failed\n'
     text += 'kernel-only tests finished, powering off\n'
+elif 'driver_selftest=efi-el1,efi-identity,efi-translation-lease' in cmdline:
+    text += 'VHE host uses EL2 with E2H/TGE\nEFI_EL1_BRIDGE_PASS\n'
+    if not os.environ.get('FAKE_EL1_STALL'):
+        text += 'EFI EL1 self test done: 37 passed, 0 failed\n'
+        text += 'EFI identity table self test done: 18 passed, 0 failed\n'
+        if not os.environ.get('FAKE_MISSING_SUITE'):
+            text += 'EFI translation lease self test done: 27 passed, 0 failed\n'
+        text += 'kernel-only tests finished, powering off\n'
 else:
     text += 'DVFS self test done: 1 passed, 0 failed\n'
     if not os.environ.get('FAKE_MISSING_SUITE'):
@@ -263,6 +272,30 @@ output.write_text(text + 'Powering off\n')
         result = self.run_runner('efi-nv')
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn('PANIC: selftest wait expired', result.stdout)
+
+    def test_real_runner_executes_vhe_smp4_under_tcg(self):
+        import json
+        self.env.update(QEMU_ACCEL='kvm', QEMU_CPU='host')
+        result = self.run_runner('efi-el1')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        boots = [json.loads(line) for line in self.boots.read_text().splitlines()]
+        self.assertEqual(len(boots), 1)
+        args = boots[0]
+        for option, value in [('-accel', 'tcg'), ('-cpu', 'max'), ('-smp', '4')]:
+            self.assertEqual(args[args.index(option) + 1], value)
+        self.assertIn('virtualization=on', args[args.index('-machine') + 1])
+        self.assertEqual(args[args.index('-initrd') + 1],
+                         str(self.output / 'driver-initramfs.cpio'))
+        self.assertEqual(args[args.index('-append') + 1].count('usb_gadget_functions=adb'), 1)
+
+    def test_real_runner_requires_all_vhe_suites(self):
+        result = self.run_runner('efi-el1', missing=True)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('FAIL efi-el1-vhe-smp4', result.stdout)
+        self.env['FAKE_EL1_STALL'] = '1'
+        result = self.run_runner('efi-el1')
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('FAIL efi-el1-vhe-smp4', result.stdout)
 
 
 if __name__ == '__main__':
