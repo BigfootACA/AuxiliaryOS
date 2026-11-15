@@ -1,4 +1,5 @@
 #include "unix-private.h"
+#include<kernel/security/security.h>
 #include<kernel/time/timer.h>
 #include<kernel/task/handoff.h>
 
@@ -177,6 +178,7 @@ int unix_sendmsg(
 	if((r=unix_control_import(message,&files,&file_count))!=0)goto done;
 	destination=unix_send_target(source,message,&r);
 	if(r)goto done;
+	if((r=security_unix_may_send(sock,destination)))goto done;
 	nonblock=has_bit(message->flags,MSG_DONTWAIT);
 	timeout=socket_send_timeout_ms(sock);
 	if(timeout){
@@ -279,6 +281,7 @@ static int unix_recv_packet(
 	if(endpoint->type==SOCK_SEQPACKET)message->result_flags|=MSG_EOR;
 	if(message->has_name)message->name=packet->source;
 	spinlock_unlock(&endpoint->lock);
+	if((r=unix_control_check(packet))!=0)goto unlocked;
 	if(take){
 		r=socket_message_write(message,0,packet->data+packet->offset,take);
 		if(unlikely(r)){
@@ -349,6 +352,7 @@ static int unix_recv_stream(
 		take=MIN(message->length-done,packet->length-packet->offset);
 		if(done==0&&message->has_name)message->name=packet->source;
 		spinlock_unlock(&endpoint->lock);
+		if(done==0&&(r=unix_control_check(packet))!=0)break;
 		if(take){
 			r=socket_message_write(message,done,packet->data+packet->offset,take);
 			if(unlikely(r)){

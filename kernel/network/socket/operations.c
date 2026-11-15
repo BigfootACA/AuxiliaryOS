@@ -17,6 +17,7 @@
 #include<net/if.h>
 #include<kernel/net/netdevice.h>
 #include<kernel/net/socket.h>
+#include<kernel/security/security.h>
 
 int socket_getname(socket*sock,socket_address*address,bool peer){
 	int r;
@@ -49,6 +50,7 @@ int socket_sendmsg(socket*sock,socket_message*message,size_t*sent){
 	if(sent)*sent=0;
 	if(unlikely(!sock))RET(EINVAL);
 	if((r=socket_message_validate(message))!=0)return r;
+	if((r=security_socket_sendmsg(sock,message)))return r;
 	if(unlikely(!sock->ops||!sock->ops->sendmsg))RET(EOPNOTSUPP);
 	r=sock->ops->sendmsg(sock,message,&done);
 	if(unlikely(done>message->length)){
@@ -67,6 +69,7 @@ int socket_recvmsg(socket*sock,socket_message*message,size_t*received){
 	if(received)*received=0;
 	if(unlikely(!sock))RET(EINVAL);
 	if((r=socket_message_validate(message))!=0)return r;
+	if((r=security_socket_recvmsg(sock,message)))return r;
 	spinlock_lock(&sock->lock);
 	if(sock->error){
 		r=sock->error;
@@ -176,6 +179,7 @@ int socket_setsockopt(socket*sock,int level,int option,const socket_buffer*value
 	uint64_t timeout=0;
 	struct linger linger;
 	if(unlikely(!sock||!value))RET(EINVAL);
+	if((r=security_socket_setsockopt(sock,level,option)))return r;
 	if(level==SOL_SOCKET&&option==SO_LINGER){
 		if((r=socket_option_read_linger(value,&linger))!=0)return r;
 		spinlock_lock(&sock->lock);

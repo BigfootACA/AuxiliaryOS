@@ -27,6 +27,7 @@
 #include<kernel/net/socket.h>
 #include<kernel/task/task.h>
 #include<kernel/ns/capable.h>
+#include<kernel/security/security.h>
 
 static spinlock family_lock=spinlock_initiator;
 static socket_family*families;
@@ -96,6 +97,7 @@ static socket*socket_alloc(int domain,int type,int protocol,bool create){
 	int r;
 	if(unlikely(domain<0||domain>=AF_MAX))EPRET(EAFNOSUPPORT);
 	if(unlikely(type<=0||type>SOCK_PACKET))EPRET(EINVAL);
+	if(create&&(r=security_socket_create(domain,type,protocol)))EPRET(r);
 	spinlock_lock(&family_lock);
 	for(family=families;family&&family->family!=domain;family=family->next);
 	if(!family){
@@ -120,10 +122,16 @@ static socket*socket_alloc(int domain,int type,int protocol,bool create){
 		sock->creator_pid=task_current()->tgid;
 		sock->creator_uid=task_current()->euid;
 	}
+	r=security_blob_alloc(SECURITY_BLOB_SOCKET,&sock->security);
+	if(!r)r=security_socket_alloc(sock);
+	if(r){security_socket_free(sock);security_blob_free(sock->security);family_put(family);free(sock);EPRET(r);}
 	if(!create)return sock;
 	r=family->create(sock,protocol);
+	if(!r)r=security_socket_post_create(sock);
 	if(unlikely(r!=0||!sock->ops)){
 		if(!r)r=EPROTONOSUPPORT;
+		security_socket_free(sock);
+		security_blob_free(sock->security);
 		if(sock->ops&&sock->ops->release)sock->ops->release(sock);
 		family_put(family);
 		free(sock);
@@ -136,6 +144,8 @@ static socket*socket_alloc(int domain,int type,int protocol,bool create){
 static void socket_release(socket*sock){
 	socket_family*family;
 	if(!sock)return;
+	security_socket_free(sock);
+	security_blob_free(sock->security);
 	if(sock->ops&&sock->ops->release)sock->ops->release(sock);
 	family=sock->family;
 	sock->family=NULL;
@@ -492,6 +502,8 @@ int socket_pair_files(
 
 int socket_bind(socket*sock,const socket_address*address){
 	if(unlikely(!sock||!address||address->length>sizeof(address->data)))RET(EINVAL);
+	int error=security_socket_bind(sock,address);
+	if(error)return error;
 	if(unlikely(!sock->ops||!sock->ops->bind))RET(EOPNOTSUPP);
 	if(sock->domain==AF_INET&&address->length>=sizeof(struct sockaddr_in)){
 		struct sockaddr_in in;
@@ -516,6 +528,7 @@ int socket_connect(socket*sock,const socket_address*address,int flags){
 	int r;
 	socket_state previous;
 	if(unlikely(!sock||!address||address->length>sizeof(address->data)))RET(EINVAL);
+	if((r=security_socket_connect(sock,address)))return r;
 	if(unlikely(!sock->ops||!sock->ops->connect))RET(EOPNOTSUPP);
 	spinlock_lock(&sock->lock);
 	previous=sock->state;
@@ -535,6 +548,7 @@ int socket_listen(socket*sock,int backlog){
 	int r;
 	if(unlikely(!sock))RET(EINVAL);
 	if(unlikely(!sock->ops||!sock->ops->listen))RET(EOPNOTSUPP);
+	if((r=security_socket_listen(sock,backlog)))return r;
 	r=sock->ops->listen(sock,backlog);
 	if(!r){
 		spinlock_lock(&sock->lock);
@@ -573,6 +587,7 @@ int socket_accept(socket*sock,int flags,socket_address*peer,file**accepted){
 		socket_release(child);
 		RET(r);
 	}
+	if((r=security_socket_accept(sock,child))){file_unref(fo);return r;}
 	if(peer)memzero(peer,sizeof(*peer));
 	if(unlikely((r=sock->ops->accept(sock,child,flags,peer))!=0)){
 		file_unref(fo);

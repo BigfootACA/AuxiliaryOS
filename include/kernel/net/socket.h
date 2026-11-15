@@ -102,6 +102,7 @@ struct socket_family{
 
 struct socket{
 	spinlock lock;
+	void *security;
 	socket_family*family;
 	const socket_operations*ops;
 	struct file*file;

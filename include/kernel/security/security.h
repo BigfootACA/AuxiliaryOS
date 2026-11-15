@@ -25,6 +25,8 @@ struct exec_image;
 struct task_ptrace_creds;
 struct mm_struct;
 struct perm_cred;
+struct socket_address;
+struct socket_message;
 
 #define SECURITY_MAX_MODULES 8
 

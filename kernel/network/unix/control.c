@@ -154,10 +154,6 @@ int unix_control_emit(unix_endpoint*receiver,socket_message*message,const unix_p
 	uint32_t fdflags;
 	int fd,r;
 	if(unlikely(!receiver||!message||!packet))RET(EINVAL);
-	for(size_t i=0;i<packet->file_count;i++){
-		int error=security_file_receive(packet->files[i]);
-		if(error)return error;
-	}
 	message->control_length=0;
 	if(__atomic_load_n(&receiver->passcred,__ATOMIC_ACQUIRE)){
 		if(CMSG_SPACE(sizeof(packet->credentials))>message->control.length-used)message->result_flags|=MSG_CTRUNC;
@@ -227,4 +223,14 @@ int unix_control_emit(unix_endpoint*receiver,socket_message*message,const unix_p
 	free(values);
 	free(passing);
 	return SETERR(r);
+}
+
+int unix_control_check(const unix_packet*packet){
+	if(!packet)return EINVAL;
+	if(packet->control_consumed)return 0;
+	for(size_t i=0;i<packet->file_count;i++){
+		int error=security_file_receive(packet->files[i]);
+		if(error)return error;
+	}
+	return 0;
 }

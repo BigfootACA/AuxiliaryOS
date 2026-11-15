@@ -1,4 +1,5 @@
 #include "unix-private.h"
+#include<kernel/security/security.h>
 #include<kernel/time/timer.h>
 #include<kernel/task/handoff.h>
 
@@ -87,8 +88,10 @@ static void unix_connecting_set(unix_endpoint*endpoint,bool value){
 }
 
 static int unix_connect_connection(
-	unix_endpoint*source,unix_endpoint*listener,int flags
+	socket *sock,unix_endpoint*source,unix_endpoint*listener,int flags
 ){
+	int security_error=security_unix_stream_connect(sock,listener);
+	if(security_error)return security_error;
 	unix_endpoint*server=NULL,*existing;
 	socket_address listener_name,source_name;
 	struct ucred listener_credentials;
@@ -241,7 +244,7 @@ static int unix_connect(
 			spinlock_unlock(&source->lock);
 			unix_peer_replace(source,destination);
 		}
-	}else r=unix_connect_connection(source,destination,flags);
+	}else r=unix_connect_connection(sock,source,destination,flags);
 	done:
 	unix_endpoint_put(destination);
 	if(r)return SETERR(r);

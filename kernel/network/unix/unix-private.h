@@ -177,6 +177,7 @@ extern int unix_control_import(
 	const socket_message*message,file***files_out,size_t*count_out
 );
 extern int unix_control_emit(unix_endpoint*receiver,socket_message*message,const unix_packet*packet);
+extern int unix_control_check(const unix_packet*packet);
 extern int unix_packet_charge(
 	file*const*files,size_t file_count,size_t length,size_t*charge_out
 );
