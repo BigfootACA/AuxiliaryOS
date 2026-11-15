@@ -396,6 +396,7 @@ int portal_open(portal*s,const char*path){
 	ipcbus_set_timeout(s->backend,1000);
 	if(ipcbus_set_policy(s->bus,s->path,geteuid(),-1)<0)goto fail;
 	if((s->events=ipcbus_create_channel(s->bus,s->path,"Requests"))<0)goto fail;
+	if(ipcbus_set_mode(s->bus,0555)<0)goto fail;
 	if((method=ipcbus_create_method_ex(s->bus,s->path,"Request",IPCBUS_REG_CANCEL,request,s))<0||
 		ipcbus_method_on_cancel(method,canceled)<0||
 		(method=ipcbus_create_method_ex(s->bus,s->path,"FileChooser",IPCBUS_REG_CANCEL,file_chooser,s))<0||
@@ -422,10 +423,9 @@ int portal_open(portal*s,const char*path){
 	if(ipcbus_subscribe_prefix(s->bus,"/kernel/usb/adb",adb_event,s)<0||
 		ipcbus_watch_names(s->bus,"/kernel/usb/adb",adb_event,s)<0)goto fail;
 	if(test_enabled()){
-		if((method=ipcbus_create_method(s->bus,s->path,"TestInspect",test_inspect,s))<0||
-			ipcbus_chmod(method,0600)<0)goto fail;
-		if((method=ipcbus_create_method(s->bus,s->path,"TestAnswer",test_answer,s))<0||
-			ipcbus_chmod(method,0600)<0)goto fail;
+		if(ipcbus_set_mode(s->bus,0700)<0)goto fail;
+		if(ipcbus_create_method(s->bus,s->path,"TestInspect",test_inspect,s)<0)goto fail;
+		if(ipcbus_create_method(s->bus,s->path,"TestAnswer",test_answer,s)<0)goto fail;
 	}
 	s->adb_dirty=true;
 	s->last_tick=portal_now();

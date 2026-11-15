@@ -1455,28 +1455,28 @@ static void input_session_handler_event(input_dev*dev,unsigned type,
 static int input_session_methods_create(struct input_session*session){
 	int r;
 	uint64_t bus=session->owner_bus;
-	if((r=ipcbus_kmethod_create_mode_bus(session->path,"Grab",0,0600,bus,
+	if((r=ipcbus_kmethod_create_group_bus(session->path,"Grab",0,0,0600,bus,
 	   input_session_grab_call,session,&session->grab)))return r;
-	if((r=ipcbus_kmethod_create_mode_bus(session->path,"Inject",0,0600,bus,
+	if((r=ipcbus_kmethod_create_group_bus(session->path,"Inject",0,0,0600,bus,
 	   input_session_inject_call,session,&session->inject)))return r;
-	if((r=ipcbus_kmethod_create_mode_bus(session->path,"SetRepeat",0,0600,bus,
+	if((r=ipcbus_kmethod_create_group_bus(session->path,"SetRepeat",0,0,0600,bus,
 	   input_session_repeat_call,session,&session->set_repeat)))return r;
-	if((r=ipcbus_kmethod_create_mode_bus(session->path,"SetAxis",0,0600,bus,
+	if((r=ipcbus_kmethod_create_group_bus(session->path,"SetAxis",0,0,0600,bus,
 	   input_session_axis_call,session,&session->set_axis)))return r;
-	if((r=ipcbus_kmethod_create_mode_bus(session->path,"SetKeycode",0,0600,bus,
+	if((r=ipcbus_kmethod_create_group_bus(session->path,"SetKeycode",0,0,0600,bus,
 	   input_session_keycode_call,session,&session->set_keycode)))return r;
-	if((r=ipcbus_kmethod_create_mode_bus(session->path,"Resync",0,0600,bus,
+	if((r=ipcbus_kmethod_create_group_bus(session->path,"Resync",0,0,0600,bus,
 	   input_session_resync_call,session,&session->resync)))return r;
-	if((r=ipcbus_kmethod_create_mode_bus(session->path,"UploadEffect",0,0600,bus,
+	if((r=ipcbus_kmethod_create_group_bus(session->path,"UploadEffect",0,0,0600,bus,
 	   input_session_upload_effect_call,session,&session->upload_effect)))
 		return r;
-	if((r=ipcbus_kmethod_create_mode_bus(session->path,"EraseEffect",0,0600,bus,
+	if((r=ipcbus_kmethod_create_group_bus(session->path,"EraseEffect",0,0,0600,bus,
 	   input_session_erase_effect_call,session,&session->erase_effect)))
 		return r;
-	if((r=ipcbus_kmethod_create_mode_bus(session->path,"PlayEffect",0,0600,bus,
+	if((r=ipcbus_kmethod_create_group_bus(session->path,"PlayEffect",0,0,0600,bus,
 	   input_session_play_effect_call,session,&session->play_effect)))
 		return r;
-	return ipcbus_kmethod_create_mode_bus(session->path,"Revoke",0,0600,bus,
+	return ipcbus_kmethod_create_group_bus(session->path,"Revoke",0,0,0600,bus,
 		input_session_revoke_call,session,&session->revoke);
 }
 
@@ -1705,7 +1705,7 @@ static int input_object_create(const input_record*record){
 #undef CREATE_PROP
 	if(!r)r=ipcbus_kchannel_create_mode(object->path,"Changed",0400,
 		&object->changed);
-	if(!r)r=ipcbus_kmethod_create_mode(object->path,"Snapshot",0,0500,
+	if(!r)r=ipcbus_kmethod_create_group(object->path,"Snapshot",0,0,0500,
 		input_object_snapshot_call,object,&object->snapshot);
 	if(!r)r=ipcbus_kmethod_create_mode(object->path,"Open",0,0610,
 		input_object_open_call,object,&object->open);

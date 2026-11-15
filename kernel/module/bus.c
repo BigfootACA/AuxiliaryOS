@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #define TAG "module"
+#include<kernel/ns/capable.h>
 #include"private.h"
 #include<fnmatch.h>
 #include<libfdt.h>
@@ -100,9 +101,7 @@ static int autoload(void){
 static int module_method(ipcbus_kcall*call,void*private){
 	ipcbus_view request=ipcbus_kcall_request(call);
 	uintptr_t operation=(uintptr_t)private;
-	uid_t uid;
-	ipcbus_kcall_creds(call,&uid,NULL);
-	if(operation&&uid)return -EPERM;
+	if(operation&&!ipcbus_kcall_capable(call,NS_CAP_SYS_MODULE))return -EPERM;
 	if(!operation){
 		uint64_t*buffer=malloc(65536);
 		if(!buffer)return -ENOMEM;
@@ -153,8 +152,8 @@ static void module_bus_init(void){
 	static const char*names[]={"List","Load","Remove","Probe","Autoload"};
 	for(size_t i=0;i<ARRAY_SIZE(names);i++){
 		ipcbus_kmethod*method;
-		int r=ipcbus_kmethod_create("/kernel/modules",names[i],module_method,(void*)(uintptr_t)i,&method);
-		if(!r&&i)r=ipcbus_kmethod_set_perm(method,0,0,0600,NULL,0);
+		int r=ipcbus_kmethod_create_group("/kernel/modules",names[i],0,0,i?0700:0555,
+			module_method,(void*)(uintptr_t)i,&method);
 		if(r)log_error("register module method %s: %s",names[i],strerror(r));
 	}
 	int r=ipcbus_kchannel_create("/kernel/modules","Alias",&alias_channel);

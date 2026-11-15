@@ -7,6 +7,7 @@
  */
 #define TAG "ipcbus"
 #include"ipcbus-private.h"
+#include<kernel/ns/capable.h>
 #include<kernel/task/handoff.h>
 
 ipcbus_kpublication*ipcbus_kpublication_new(const char*service,mm_struct*mm){
@@ -158,19 +159,29 @@ int ipcbus_kmethod_create(const char*path,const char*name,ipcbus_kmethod_fn fn,v
 }
 
 int ipcbus_kmethod_create_ex(const char*path,const char*name,uint32_t flags,ipcbus_kmethod_fn fn,void*priv,ipcbus_kmethod**out){
-	return ipcbus_kmethod_create_mode(path,name,flags,0555,fn,priv,out);
+	return ipcbus_kmethod_create_mode(path,name,flags,0700,fn,priv,out);
 }
 
 int ipcbus_kmethod_create_mode_bus(const char*path,const char*name,uint32_t flags,uint32_t mode,uint64_t owner_bus,ipcbus_kmethod_fn fn,void*priv,ipcbus_kmethod**out){
+	return ipcbus_kmethod_create_group_bus(path,name,flags,0,mode,owner_bus,fn,priv,out);
+}
+
+int ipcbus_kmethod_create_group_bus(const char*path,const char*name,uint32_t flags,gid_t gid,
+	uint32_t mode,uint64_t owner_bus,ipcbus_kmethod_fn fn,void*priv,ipcbus_kmethod**out){
 	int r;
 	if(!out||!fn)return EINVAL;
 	*out=NULL;
 	if((r=ipcbus_check_names(path,name)))return r;
-	return ipcbus_method_create(NULL,NULL,path,name,0,flags,mode,owner_bus,fn,priv,out);
+	return ipcbus_method_create_group(NULL,NULL,path,name,0,flags,mode,gid,owner_bus,fn,priv,out);
 }
 
 int ipcbus_kmethod_create_mode(const char*path,const char*name,uint32_t flags,uint32_t mode,ipcbus_kmethod_fn fn,void*priv,ipcbus_kmethod**out){
 	return ipcbus_kmethod_create_mode_bus(path,name,flags,mode,0,fn,priv,out);
+}
+
+int ipcbus_kmethod_create_group(const char*path,const char*name,uint32_t flags,gid_t gid,
+	uint32_t mode,ipcbus_kmethod_fn fn,void*priv,ipcbus_kmethod**out){
+	return ipcbus_kmethod_create_group_bus(path,name,flags,gid,mode,0,fn,priv,out);
 }
 
 void ipcbus_kmethod_destroy(ipcbus_kmethod*m){
@@ -755,6 +766,10 @@ void ipcbus_kcall_read(const ipcbus_kcall*call,ipcbus_kread*out){
 void ipcbus_kcall_creds(const ipcbus_kcall*call,uid_t*uid,gid_t*gid){
 	if(uid)*uid=call->who.uid;
 	if(gid)*gid=call->who.gid;
+}
+
+bool ipcbus_kcall_capable(const ipcbus_kcall*call,uint32_t cap){
+	return call&&cap<=NS_CAP_LAST&&(!call->cred||(call->cred->caps&(1ULL<<cap)));
 }
 
 struct mm_struct*ipcbus_kcall_mm(const ipcbus_kcall*call){

@@ -17,6 +17,8 @@
 #include<kernel/task/syscall.h>
 #include<kernel/task/task.h>
 #include<kernel/task/task-api.h>
+#include "../../task/sched/sched-private.h"
+#include<kernel/soc/cpu.h>
 #include<kernel/tests/selftest.h>
 
 #undef TAG
@@ -31,6 +33,18 @@ extern spinlock cgroup_lock;
 static task*cpuset_target;
 static mm_struct*cpuset_pinned;
 static bool cpuset_visited;
+
+typedef struct setgroups_atomic_result{
+	unsigned before,after;
+	bool seen;
+}setgroups_atomic_result;
+
+static void setgroups_atomic_capture(void*opaque,unsigned before,unsigned after){
+	setgroups_atomic_result*result=opaque;
+	result->before=before;
+	result->after=after;
+	result->seen=true;
+}
 
 #define FUTEX_WAIT 0
 
@@ -47,6 +61,26 @@ static int misc_result(const char*name,unsigned checks,unsigned failures){
 	log_debug("%s: %u checks, %u failures",name,checks,failures);
 	return failures?EIO:0;
 }
+
+static int misc_run_user_probe(const char*name,const char*mode);
+
+static int misc_setgroups_atomic_test(void){
+	setgroups_atomic_result observed={0};
+	int result;
+	syscall_setgroups_test_set_hook(setgroups_atomic_capture,&observed);
+	result=misc_run_user_probe("review-misc-setgroups-atomic","--setgroups-atomic");
+	syscall_setgroups_test_set_hook(NULL,NULL);
+	if(result||!observed.seen||observed.before!=observed.after){
+		log_error("FAIL: setgroups changed atomic depth (seen %u, %u -> %u, result %d)",
+			observed.seen,observed.before,observed.after,result);
+		return misc_result("setgroups atomic depth",1,1);
+	}
+	return misc_result("setgroups atomic depth",1,0);
+}
+
+REGISTER_DRIVER_SELFTEST(misc_setgroups_atomic,"review-misc-setgroups-atomic",
+	"setgroups restores the caller atomic depth on SMP",misc_setgroups_atomic_test,
+	SELFTEST_DEFAULT);
 
 static int misc_run_user_probe(const char*name,const char*mode){
 	char*argv[]={"/usr/bin/ktest",(char*)mode,NULL};
@@ -97,6 +131,7 @@ static int cpuset_releasing_mm_test(void){
 	cpuset_pinned=NULL;
 	sched_lock_acquire();
 	list_obj_add(&sched_tasks,&t->all);
+	sched_task_index_add_locked(t);
 	sched_lock_release();
 	spinlock_lock(&cgroup_lock);
 	cgroup_cpuset_test_mm=cpuset_capture_mm;
@@ -139,7 +174,10 @@ out:
 	spinlock_unlock(&cgroup_lock);
 	if(t){
 		sched_lock_acquire();
-		if(t->all.prev||t->all.next)list_obj_strip(&sched_tasks,&t->all);
+		if(t->all.prev||t->all.next){
+			sched_task_index_remove_locked(t);
+			list_obj_strip(&sched_tasks,&t->all);
+		}
 		sched_lock_release();
 		t->mm_releasing=false;
 		task_free(t);

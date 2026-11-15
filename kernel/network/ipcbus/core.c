@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #define TAG "net-bus"
+#include<kernel/ns/capable.h>
 #include<defines.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
@@ -790,11 +791,7 @@ int net_bus_owner_check(ipcbus_kcall*call,const char*owner){
 }
 
 bool net_bus_admin(ipcbus_kcall*call){
-	uid_t uid;
-	gid_t gid;
-	ipcbus_kcall_creds(call,&uid,&gid);
-	(void)gid;
-	return uid==0;
+	return ipcbus_kcall_capable(call,NS_CAP_NET_ADMIN);
 }
 
 uint64_t net_bus_owner_token(const char*owner){
@@ -925,15 +922,15 @@ static int net_bus_init(void){
 		&net_bus_events));
 	NET_BUS_CREATE("Events permission",ipcbus_kchannel_set_perm(
 		net_bus_events,0,0,0444,NULL,0));
-	NET_BUS_CREATE("Snapshot",ipcbus_kmethod_create(NET_BUS_PATH,"Snapshot",
+	NET_BUS_CREATE("Snapshot",ipcbus_kmethod_create_group(NET_BUS_PATH,"Snapshot",0,0,0555,
 		net_bus_snapshot_call,NULL,&net_bus_snapshot_method));
-	NET_BUS_CREATE("Sockets",ipcbus_kmethod_create(NET_BUS_PATH,"Sockets",
+	NET_BUS_CREATE("Sockets",ipcbus_kmethod_create_group(NET_BUS_PATH,"Sockets",0,0,0555,
 		net_bus_sockets,NULL,&net_bus_sockets_method));
-	NET_BUS_CREATE("AcquireOwner",ipcbus_kmethod_create(NET_BUS_PATH,
-		"AcquireOwner",net_bus_acquire_call,NULL,&net_bus_acquire_method));
-	NET_BUS_CREATE("ReleaseOwner",ipcbus_kmethod_create(NET_BUS_PATH,
-		"ReleaseOwner",net_bus_release_call,NULL,&net_bus_release_method));
-	NET_BUS_CREATE("RouteGet",ipcbus_kmethod_create(NET_BUS_PATH,"RouteGet",
+	NET_BUS_CREATE("AcquireOwner",ipcbus_kmethod_create_group(NET_BUS_PATH,"AcquireOwner",0,
+		IPCBUS_GROUP_NETADMIN,0750,net_bus_acquire_call,NULL,&net_bus_acquire_method));
+	NET_BUS_CREATE("ReleaseOwner",ipcbus_kmethod_create_group(NET_BUS_PATH,"ReleaseOwner",0,
+		IPCBUS_GROUP_NETADMIN,0750,net_bus_release_call,NULL,&net_bus_release_method));
+	NET_BUS_CREATE("RouteGet",ipcbus_kmethod_create_group(NET_BUS_PATH,"RouteGet",0,0,0555,
 		net_bus_route_get,NULL,&net_bus_route_method));
 	NET_BUS_CREATE("links",net_bus_links_init());
 	net_bus_prepared=true;

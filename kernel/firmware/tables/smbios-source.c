@@ -393,11 +393,11 @@ static const kobject_bus_property smbios_properties[]={
 	{.name="Capabilities",.type=IPCBUS_TYPE_MAP,.id=SMBIOS_PROP_CAPABILITIES,.mode=0444,.lazy=true,.get=smbios_property_read},
 };
 static const kobject_bus_method smbios_methods[]={
-	{.name="Load",.call=load_call,.mode=0700},
-	{.name="LoadSnapshot",.call=load_snapshot_call,.mode=0700},
-	{.name="Clear",.call=clear_call,.mode=0700},
-	{.name="Show",.call=show_call,.mode=0555},
-	{.name="Snapshot",.call=snapshot_call,.mode=0500},
+	{.name="Load",.call=load_call,.mode=0700,.group=0},
+	{.name="LoadSnapshot",.call=load_snapshot_call,.mode=0700,.group=0},
+	{.name="Clear",.call=clear_call,.mode=0700,.group=0},
+	{.name="Show",.call=show_call,.mode=0555,.group=0},
+	{.name="Snapshot",.call=snapshot_call,.mode=0500,.group=0},
 };
 static const kobject_bus_desc smbios_desc={
 	.properties=smbios_properties,.nproperties=ARRAY_SIZE(smbios_properties),

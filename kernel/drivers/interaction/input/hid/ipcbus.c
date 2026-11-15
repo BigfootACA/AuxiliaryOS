@@ -657,14 +657,13 @@ static void hid_session_wake_work(work_struct*work){
 
 static int hid_session_methods_create(struct hid_session*session){
 	int r;
-	if((r=ipcbus_kmethod_create_mode(session->path,"GetReport",0,0600,
-	   hid_session_get_report_call,session,&session->get_report)))return r;
-	if((r=ipcbus_kmethod_create_mode(session->path,"SetReport",0,0600,
-	   hid_session_set_report_call,session,&session->set_report)))return r;
-	if((r=ipcbus_kmethod_create_mode(session->path,"Write",0,0600,
-	   hid_session_write_call,session,&session->write)))return r;
-	return ipcbus_kmethod_create_mode(session->path,"Close",0,0600,
-		hid_session_close_call,session,&session->close);
+	r=ipcbus_kmethod_create_group(session->path,"GetReport",0,0,0700,hid_session_get_report_call,session,&session->get_report);
+	if(r)return r;
+	r=ipcbus_kmethod_create_group(session->path,"SetReport",0,0,0700,hid_session_set_report_call,session,&session->set_report);
+	if(r)return r;
+	r=ipcbus_kmethod_create_group(session->path,"Write",0,0,0700,hid_session_write_call,session,&session->write);
+	if(r)return r;
+	return ipcbus_kmethod_create_group(session->path,"Close",0,0,0700,hid_session_close_call,session,&session->close);
 }
 
 static int hid_session_create(struct hid_ipcbus_object*object,
@@ -957,9 +956,9 @@ static int hid_object_create(hid_device*hid){
 		&object->capabilities);
 	if(!r)r=ipcbus_kchannel_create_mode(object->path,"Changed",0400,
 		&object->changed);
-	if(!r)r=ipcbus_kmethod_create_mode(object->path,"Snapshot",0,0500,
+	if(!r)r=ipcbus_kmethod_create_group(object->path,"Snapshot",0,0,0500,
 		hid_object_snapshot_call,object,&object->snapshot);
-	if(!r)r=ipcbus_kmethod_create_mode(object->path,"Open",0,0600,
+	if(!r)r=ipcbus_kmethod_create_group(object->path,"Open",0,0,0600,
 		hid_object_open_call,object,&object->open);
 	if(r)goto fail;
 	if((r=ipcbus_collection_add(&hid_root,object->path,

@@ -449,10 +449,8 @@ void rtc_ipcbus_register(device*dev){
 		&object->changed);
 	if(!r)r=ipcbus_kchannel_create_mode(object->path,"AlarmEvents",0400,
 		&object->alarms);
-	if(!r)r=ipcbus_kmethod_create_mode(object->path,"SetTime",0,0600,
-		rtc_set_time_call,object,&object->set_time);
-	if(!r)r=ipcbus_kmethod_create_mode(object->path,"SetAlarm",0,0600,
-		rtc_set_alarm_call,object,&object->set_alarm);
+	if(!r)r=ipcbus_kmethod_create_group(object->path,"SetTime",0,0,0700,rtc_set_time_call,object,&object->set_time);
+	if(!r)r=ipcbus_kmethod_create_group(object->path,"SetAlarm",0,0,0700,rtc_set_alarm_call,object,&object->set_alarm);
 	if(r)goto fail;
 	if((r=ipcbus_collection_add(&rtc_root,object->path,
 	   (uint32_t)MIN(object->instance,(uint64_t)UINT32_MAX))))goto fail;

@@ -8,6 +8,7 @@
  */
 
 #define TAG "virt-bus"
+#include<kernel/ns/capable.h>
 #include"bus-private.h"
 #include"vm-objects.h"
 #include<kernel/virt/bus.h>
@@ -654,7 +655,7 @@ static int pub_method(virt_bus_vm*vm){
 		{"Destroy",vm_destroy_method,VM_METHOD_DESTROY},
 	};
 	for(unsigned i=0;i<ARRAY_SIZE(methods);i++){
-		int r=ipcbus_kmethod_create(vm->path,methods[i].name,methods[i].fn,vm,
+		int r=ipcbus_kmethod_create_group(vm->path,methods[i].name,0,0,0,methods[i].fn,vm,
 			&vm->methods[methods[i].slot]);
 		if(r)return r;
 	}
@@ -1351,7 +1352,7 @@ static int virt_bus_create(ipcbus_kcall*call,void*priv){
 	(void)priv;
 	if((r=request_keys(request,keys,3)))return -r;
 	ipcbus_kcall_creds(call,&uid,&gid);
-	if(uid!=0)return -EACCES;
+	if(!ipcbus_kcall_capable(call,NS_CAP_SYS_ADMIN))return -EACCES;
 	if((r=request_int(request,"version",&version)))return -r;
 	if((r=request_int(request,"platform-generation",&since)))return -r;
 	if((r=request_string(request,"name",&name,&name_len)))return -r;
@@ -1515,15 +1516,12 @@ retry:
 	if(r)goto fail;
 	if((r=ipcbus_kchannel_create(VIRT_BUS_ROOT,"Events",&virt_bus_events)))goto fail;
 	if((r=ipcbus_kchannel_set_perm(virt_bus_events,0,0,0500,NULL,0)))goto fail;
-	r=ipcbus_kmethod_create(VIRT_BUS_ROOT,"Create",virt_bus_create,NULL,&virt_bus_create_method);
+	r=ipcbus_kmethod_create_group(VIRT_BUS_ROOT,"Create",0,0,0700,virt_bus_create,NULL,&virt_bus_create_method);
 	if(r)goto fail;
-	if((r=ipcbus_kmethod_set_perm(virt_bus_create_method,0,0,0700,NULL,0)))goto fail;
 	/* Console endpoints serve every model, so they hang off the root. */
-	r=ipcbus_kmethod_create(VIRT_BUS_ROOT,"ConsoleOpen",
+	r=ipcbus_kmethod_create_group(VIRT_BUS_ROOT,"ConsoleOpen",0,0,0700,
 		virt_console_open_method,NULL,&virt_bus_console_method);
 	if(r)goto fail;
-	if((r=ipcbus_kmethod_set_perm(virt_bus_console_method,0,0,0700,NULL,0)))
-		goto fail;
 	virt_bus_prepared=true;
 	virt_bus_provider_lost=false;
 	mutex_unlock(&virt_bus_lock);

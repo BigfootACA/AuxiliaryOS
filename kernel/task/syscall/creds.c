@@ -25,12 +25,25 @@
 #include <kernel/security/commoncap.h>
 #include <kernel/security/security.h>
 #include <kernel/task/syscall.h>
+#include <kernel/soc/cpu.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
 
 // what -1 means for each id: leave it as it is
 #define KEEP ((uint32_t)-1)
+
+#ifdef CONFIG_FULL_SELFTEST
+static void(*setgroups_test_hook)(void*,unsigned,unsigned);
+static void*setgroups_test_context;
+
+void syscall_setgroups_test_set_hook(
+	void(*hook)(void*,unsigned,unsigned),void*context
+){
+	setgroups_test_hook=hook;
+	setgroups_test_context=context;
+}
+#endif
 
 int task_creds_copy(task*child,const task*parent){
 	struct security_cred old=security_cred_read(parent),next=old;
@@ -306,11 +319,22 @@ static intn_t sys_setgroups(uintn_t size,uintn_t list,uintn_t a2,uintn_t a3,uint
 	gid_t groups[TASK_NGROUPS];
 	task*t=current_user();
 	int r;
+#ifdef CONFIG_FULL_SELFTEST
+	unsigned test_depth=0;
+	bool observe_depth=false;
+#endif
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!t)return -ESRCH;
 	if(!task_capable(t,NS_CAP_SETGID))return -EPERM;
 	if(size>TASK_NGROUPS)return -EINVAL;
 	if(size&&(r=mm_copy_from_user(t->mm,groups,list,size*sizeof(groups[0]))))return -r;
+#ifdef CONFIG_FULL_SELFTEST
+	if(setgroups_test_hook){
+		cpu_atomic_enter();
+		test_depth=cpu_get_current()->atomic_depth;
+		observe_depth=true;
+	}
+#endif
 	sched_lock_acquire();
 	struct security_cred old=security_cred_read(t),next=old;
 	next.ngroups=(uint32_t)size;
@@ -322,7 +346,16 @@ static intn_t sys_setgroups(uintn_t size,uintn_t list,uintn_t a2,uintn_t a3,uint
 		else security_cred_abort(&next);
 	}
 	sched_lock_release();
-	if(r)return -r;
+	if(r){
+#ifdef CONFIG_FULL_SELFTEST
+		if(observe_depth){
+			setgroups_test_hook(setgroups_test_context,test_depth,
+				cpu_get_current()->atomic_depth);
+			cpu_atomic_exit();
+		}
+#endif
+		return -r;
+	}
 	if(t->aux_role==AUX_ROLE_SERVICE||t->aux_role==AUX_ROLE_ACCESSIBILITY||
 		t->aux_role_pending==AUX_ROLE_SERVICE||
 		t->aux_role_pending==AUX_ROLE_ACCESSIBILITY){
@@ -337,6 +370,13 @@ static intn_t sys_setgroups(uintn_t size,uintn_t list,uintn_t a2,uintn_t a3,uint
 	t->aux_role_grant_admin=false;
 	t->aux_role_grant_accessibility=false;
 	task_note_change(t);
+#ifdef CONFIG_FULL_SELFTEST
+	if(observe_depth){
+		setgroups_test_hook(setgroups_test_context,test_depth,
+			cpu_get_current()->atomic_depth);
+		cpu_atomic_exit();
+	}
+#endif
 	return 0;
 }
 

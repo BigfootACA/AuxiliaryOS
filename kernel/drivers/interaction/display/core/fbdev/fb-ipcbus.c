@@ -698,22 +698,21 @@ static void fb_session_gone(uint64_t bus,void*priv){
 
 static int fb_session_methods_create(struct fb_session*session){
 	int r;
-	if((r=ipcbus_kmethod_create_mode(session->path,"SetMode",0,0600,
-	   fb_session_set_mode_call,session,&session->set_mode)))return r;
-	if((r=ipcbus_kmethod_create_mode(session->path,"Pan",0,0600,
-	   fb_session_pan_call,session,&session->pan)))return r;
-	if((r=ipcbus_kmethod_create_mode(session->path,"Blank",0,0600,
-	   fb_session_blank_call,session,&session->blank)))return r;
-	if((r=ipcbus_kmethod_create_mode(session->path,"ReadPixels",0,0600,
-	   fb_session_read_pixels_call,session,&session->read_pixels)))return r;
-	if((r=ipcbus_kmethod_create_mode(session->path,"WritePixels",0,0600,
-	   fb_session_write_pixels_call,session,&session->write_pixels)))return r;
-	if((r=ipcbus_kmethod_create_mode(session->path,"Map",0,0600,
-	   fb_session_map_call,session,&session->map)))return r;
-	if((r=ipcbus_kmethod_create_mode(session->path,"WaitVblank",0,0600,
-	   fb_session_wait_vblank_call,session,&session->wait_vblank)))return r;
-	return ipcbus_kmethod_create_mode(session->path,"Close",0,0600,
-		fb_session_close_call,session,&session->close);
+	r=ipcbus_kmethod_create_group(session->path,"SetMode",0,0,0700,fb_session_set_mode_call,session,&session->set_mode);
+	if(r)return r;
+	r=ipcbus_kmethod_create_group(session->path,"Pan",0,0,0700,fb_session_pan_call,session,&session->pan);
+	if(r)return r;
+	r=ipcbus_kmethod_create_group(session->path,"Blank",0,0,0700,fb_session_blank_call,session,&session->blank);
+	if(r)return r;
+	r=ipcbus_kmethod_create_group(session->path,"ReadPixels",0,0,0700,fb_session_read_pixels_call,session,&session->read_pixels);
+	if(r)return r;
+	r=ipcbus_kmethod_create_group(session->path,"WritePixels",0,0,0700,fb_session_write_pixels_call,session,&session->write_pixels);
+	if(r)return r;
+	r=ipcbus_kmethod_create_group(session->path,"Map",0,0,0700,fb_session_map_call,session,&session->map);
+	if(r)return r;
+	r=ipcbus_kmethod_create_group(session->path,"WaitVblank",0,0,0700,fb_session_wait_vblank_call,session,&session->wait_vblank);
+	if(r)return r;
+	return ipcbus_kmethod_create_group(session->path,"Close",0,0,0700,fb_session_close_call,session,&session->close);
 }
 
 static int fb_session_create(struct fb_ipcbus_object*object,ipcbus_kcall*call){
@@ -859,8 +858,7 @@ static int fb_object_create(fbdev*fb){
 	if(!r)r=ipcbus_kproperty_create_lazy(object->path,"Capabilities",
 		IPCBUS_PROP_READONLY,0444,NULL,fb_object_capabilities_read,object,
 		&object->capabilities);
-	if(!r)r=ipcbus_kmethod_create_mode(object->path,"Acquire",0,0600,
-		fb_object_acquire_call,object,&object->acquire);
+	if(!r)r=ipcbus_kmethod_create_group(object->path,"Acquire",0,0,0700,fb_object_acquire_call,object,&object->acquire);
 	if(r)goto fail;
 	if((r=ipcbus_collection_add(&fb_root,object->path,
 	   (uint32_t)instance)))goto fail;

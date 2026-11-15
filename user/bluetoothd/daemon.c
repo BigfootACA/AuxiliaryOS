@@ -449,6 +449,7 @@ int bluetoothd_run(void){
 	if(m->state<0||(m->events=ipcbus_create_channel(m->bus,"/system/bluetooth","Events"))<0)goto done;
 	if(ipcbus_chmod(m->state,0600)<0)goto done;
 	const char*methods[]={"SetPowered","StartDiscovery","StopDiscovery","Connect","Disconnect","Pair","UserConfirmReply","ConnectProfile","SetBlocked","SetConnectable"};
+	if(ipcbus_set_mode(m->bus,0700)<0)goto done;
 	for(unsigned i=0;i<sizeof(methods)/sizeof(*methods);i++){
 		m->methods[i]=(struct proxy_method){m,methods[i]};
 		if(ipcbus_create_method(m->bus,"/system/bluetooth",methods[i],proxy,&m->methods[i])<0)goto done;

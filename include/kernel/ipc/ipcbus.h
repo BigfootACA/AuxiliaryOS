@@ -28,6 +28,10 @@
 #include<sys/ipcbus.h>
 #include<ipcbus-value.h>
 
+/* Service groups shared with the initial account database. */
+#define IPCBUS_GROUP_VIDEO 44U
+#define IPCBUS_GROUP_NETADMIN 3005U
+
 typedef struct ipcbus_namespace{
 	const char*prefix;
 	int(*prepare)(void);
@@ -136,6 +140,10 @@ extern int ipcbus_kmethod_create_ex(const char*path,const char*name,uint32_t fla
 extern int ipcbus_kmethod_create_mode(const char*path,const char*name,uint32_t flags,uint32_t mode,ipcbus_kmethod_fn fn,void*priv,ipcbus_kmethod**out);
 // created bound to owner_bus before the name appears
 extern int ipcbus_kmethod_create_mode_bus(const char*path,const char*name,uint32_t flags,uint32_t mode,uint64_t owner_bus,ipcbus_kmethod_fn fn,void*priv,ipcbus_kmethod**out);
+extern int ipcbus_kmethod_create_group_bus(const char*path,const char*name,uint32_t flags,
+	gid_t gid,uint32_t mode,uint64_t owner_bus,ipcbus_kmethod_fn fn,void*priv,ipcbus_kmethod**out);
+extern int ipcbus_kmethod_create_group(const char*path,const char*name,uint32_t flags,
+	gid_t gid,uint32_t mode,ipcbus_kmethod_fn fn,void*priv,ipcbus_kmethod**out);
 // never blocks on a subscriber; one whose queue is full gets a LOST
 extern int ipcbus_kchannel_send(ipcbus_kchannel*ch,const void*data,size_t len);
 extern int ipcbus_kchannel_send_checked(ipcbus_kchannel*ch,const void*data,size_t len,
@@ -290,6 +298,7 @@ typedef struct ipcbus_kshm{
 extern int ipcbus_kcall_shm(ipcbus_kcall*call,ipcbus_view v,ipcbus_kshm*out);
 // the caller's effective ids, 0 for the kernel
 extern void ipcbus_kcall_creds(const ipcbus_kcall*call,uid_t*uid,gid_t*gid);
+extern bool ipcbus_kcall_capable(const ipcbus_kcall*call,uint32_t cap);
 extern void ipcbus_kcall_read(const ipcbus_kcall*call,ipcbus_kread*out);
 // the caller's address space, NULL for kernel code
 struct mm_struct;

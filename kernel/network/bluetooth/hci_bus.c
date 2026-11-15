@@ -71,8 +71,7 @@ static int property(struct hci_dev*hdev,const char*name,ipcbus_writer*w,ipcbus_k
 }
 
 static int method(struct hci_dev*hdev,const char*name,ipcbus_kmethod_fn fn,ipcbus_kmethod**out){
-	int r=ipcbus_kmethod_create(hdev->path,name,fn,hdev,out);
-	if(!r)r=ipcbus_kmethod_set_perm(*out,0,0,0700,NULL,0);
+	int r=ipcbus_kmethod_create_group(hdev->path,name,0,0,0700,fn,hdev,out);
 	return r;
 }
 

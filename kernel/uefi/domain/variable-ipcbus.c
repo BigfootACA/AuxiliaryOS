@@ -270,11 +270,7 @@ static int variable_list(ipcbus_kcall*call,void*priv){
 }
 
 static int create_method(const char*name,ipcbus_kmethod_fn function,ipcbus_kmethod**out){
-	int r=ipcbus_kmethod_create(EFI_VARIABLE_BUS_PATH,name,function,NULL,out);
-	if(!r&&(r=ipcbus_kmethod_set_perm(*out,0,0,0600,NULL,0))){
-		ipcbus_kmethod_destroy(*out);
-		*out=NULL;
-	}
+	int r=ipcbus_kmethod_create_group(EFI_VARIABLE_BUS_PATH,name,0,0,0700,function,NULL,out);
 	return r;
 }
 

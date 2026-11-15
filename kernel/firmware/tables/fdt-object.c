@@ -158,7 +158,7 @@ static const kobject_bus_property fdt_properties[]={
 	PROP("Info",FDT_PROP_INFO),PROP("Blob",FDT_PROP_BLOB),
 };
 static const kobject_bus_method fdt_methods[]={
-	{.name="Snapshot",.call=fdt_snapshot,.mode=0500},
+	{.name="Snapshot",.call=fdt_snapshot,.mode=0500,.group=0},
 };
 static const kobject_bus_desc fdt_desc={
 	.properties=fdt_properties,.nproperties=ARRAY_SIZE(fdt_properties),

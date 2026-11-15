@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+#include <kernel/ns/capable.h>
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -265,11 +266,9 @@ static int adb_auth_authorize(ipcbus_kcall *call, void *priv)
 	ipcbus_view value = ipcbus_kcall_request(call);
 	int64_t id;
 	bool allow;
-	uid_t uid;
 	uintn_t flags;
 
-	ipcbus_kcall_creds(call, &uid, NULL);
-	if (uid)
+	if (!ipcbus_kcall_capable(call, NS_CAP_SYS_ADMIN))
 		return -EACCES;
 	if (!ipcbus_view_int(ipcbus_view_get(value, "id"), &id) || id <= 0 ||
 	    !ipcbus_view_bool(ipcbus_view_get(value, "allow"), &allow))
@@ -312,17 +311,11 @@ int adb_auth_init(adb_state *state)
 		 __atomic_add_fetch(&adb_auth_instance, 1, __ATOMIC_RELAXED));
 	r = ipcbus_kchannel_create(path, "Changed", &state->auth_events);
 	if (!r)
-		r = ipcbus_kmethod_create(path, "Pending", adb_auth_pending, state,
-					 &state->auth_pending_method);
+		r = ipcbus_kmethod_create_group(path, "Pending", 0, 0, 0700, adb_auth_pending,
+						state, &state->auth_pending_method);
 	if (!r)
-		r = ipcbus_kmethod_create(path, "Authorize", adb_auth_authorize,
-					 state, &state->auth_authorize_method);
-	if (!r)
-		r = ipcbus_kmethod_set_perm(state->auth_pending_method, 0, 0,
-					   0600, NULL, 0);
-	if (!r)
-		r = ipcbus_kmethod_set_perm(state->auth_authorize_method, 0, 0,
-					   0600, NULL, 0);
+		r = ipcbus_kmethod_create_group(path, "Authorize", 0, 0, 0700, adb_auth_authorize,
+						state, &state->auth_authorize_method);
 	return r;
 }
 

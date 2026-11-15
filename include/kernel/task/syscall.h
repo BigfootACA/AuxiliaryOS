@@ -385,6 +385,11 @@ extern intn_t syscall_dispatch_arm_eabi(
 
 // kernel/task/syscall.c: how many syscalls have been serviced
 extern uint64_t syscall_count(void);
+#ifdef CONFIG_FULL_SELFTEST
+extern void syscall_setgroups_test_set_hook(
+	void(*hook)(void*context,unsigned before,unsigned after),void*context
+);
+#endif
 #endif
 
 #if defined(HAVE_cpu_context)&&defined(HAVE_bool)

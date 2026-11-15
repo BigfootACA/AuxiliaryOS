@@ -20,6 +20,7 @@
 #include<kernel/task/signal.h>
 #include<kernel/task/task.h>
 #include<kernel/task/task-api.h>
+#include "../../task/sched/sched-private.h"
 #include<kernel/tests/selftest.h>
 
 #undef TAG
@@ -125,6 +126,7 @@ static pid_t reaper_test_zombie(pid_t ppid,nsproxy*proxy,task*ns_parent){
 	z->state=TASK_ZOMBIE;
 	sched_lock_acquire();
 	list_obj_add(&sched_tasks,&z->all);
+	sched_task_index_add_locked(z);
 	__atomic_add_fetch(&sched_zombie_count,1,__ATOMIC_RELEASE);
 	sched_lock_release();
 	return pid;

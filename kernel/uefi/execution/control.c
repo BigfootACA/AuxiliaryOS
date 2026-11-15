@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #define TAG "efi-control"
+#include<kernel/ns/capable.h>
 #include"execution-private.h"
 #include"loadfile2-source.h"
 #include<kernel/core/initdata.h>

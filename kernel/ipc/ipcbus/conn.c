@@ -100,6 +100,7 @@ ipcbus_conn*ipcbus_conn_new(uint32_t pool_size,bool kernel,int*error){
 		ipcbus_pool_fini(&conn->pool);hashmap_free(&conn->calls);free(conn);
 		*error=r;return NULL;
 	}
+	if(!kernel)perm_cred_current(&conn->ceiling);
 	ipcbus_path_register(conn);
 	__atomic_add_fetch(&ipcbus_alive_conns,1,__ATOMIC_RELAXED);
 	return conn;
@@ -541,6 +542,23 @@ static int wait_locked(ipcbus_conn*conn,int timeout_ms){
 	return 0;
 }
 
+static bool subscription_authorized(const ipcbus_sub*sub,const char*path){
+	if(!ipcbus_sub_may_see(sub,path))return false;
+	if(sub->conn->kernel)return true;
+	perm_cred receiver;
+	perm_cred_current(&receiver);
+	return ipcbus_policy_may_see_path(path,&receiver);
+}
+
+static bool descriptor_authorized(ipcbus_conn*conn,ipcbus_desc*d){
+	ipcbus_sub*sub=d->sub;
+	if(!sub||(sub->mode!=IPCBUS_SUB_MONITOR&&sub->mode!=IPCBUS_SUB_ACTIVATOR))return true;
+	const struct ipcbus_msg_hdr*hdr=(const void*)(conn->pool.base+d->off);
+	if(!hdr->name_len||hdr->name_off>=d->size||hdr->name_len>d->size-hdr->name_off)return false;
+	const char*path=(const char*)hdr+hdr->name_off;
+	return memchr(path,0,hdr->name_len)&&subscription_authorized(sub,path);
+}
+
 int ipcbus_conn_recv_as(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,struct ipcbus_recv_ent*ents,size_t cap,int timeout_ms,uint32_t flags,const perm_cred*caller,size_t*count,ipcbus_recv_batch*batch){
 	ipcbus_desc*taken[IPCBUS_RECV_BATCH];
 	ipcbus_pending*put[IPCBUS_RECV_BATCH];
@@ -580,6 +598,12 @@ int ipcbus_conn_recv_as(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,
 				c->bits=0;
 				continue;
 			}
+			ipcbus_sub*sub=c->sub;
+			if(sub&&(sub->mode==IPCBUS_SUB_MONITOR||sub->mode==IPCBUS_SUB_ACTIVATOR)){
+				if(!subscription_authorized(sub,sub->prefix)){
+					c->bits=0;c->lost=0;
+				}
+			}
 			// it stays at the head until it has said everything
 			if(c->bits&&emit_sub(c,&ents[n++]))continue;
 			list_queue_pop(&conn->queue);
@@ -588,8 +612,10 @@ int ipcbus_conn_recv_as(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,
 		}
 		if(q->kind==IPCBUS_Q_NAME){
 			ipcbus_method*m=container_of(q,ipcbus_method,nctl);
-			if(ipcbus_entry_sensitive(m->entry)&&caller&&
-			   !same_subscriber(&m->cred,caller)){
+			perm_cred owner;
+			if(caller&&(!m->conn||
+				!ipcbus_cred_live(m->conn,&m->principal,&owner)||
+				!same_subscriber(&owner,caller))){
 				list_queue_pop(&conn->queue);
 				q->queued=false;
 				m->nbits=0;
@@ -615,6 +641,11 @@ int ipcbus_conn_recv_as(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,
 			continue;
 		}
 		ipcbus_desc*d=container_of(q,ipcbus_desc,q);
+		if(!descriptor_authorized(conn,d)){
+			memzero(conn->pool.base+d->off,d->size);
+			ipcbus_conn_discard_locked(conn,d,&trash);
+			continue;
+		}
 		ipcbus_pending*p=d->pending;
 		if(d->sub&&ipcbus_entry_sensitive(d->sub->entry)&&caller&&
 		   !same_subscriber(&d->sub->cred,caller)){
@@ -646,7 +677,7 @@ int ipcbus_conn_recv_as(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,
 		taken[ntaken++]=d;
 	}
 	spinlock_unlock(&conn->lock);
-	if(!list_queue_empty(&trash))ipcbus_conn_flush(conn,&trash);
+	ipcbus_conn_flush(conn,&trash);
 	for(size_t i=0;i<ntaken;i++){
 		ipcbus_desc*d=taken[i];
 		if(batch){
@@ -762,11 +793,16 @@ static int bus_map(file*fo,mm_struct*mm,uintn_t address,off_t offset,size_t leng
 	perm_cred_current(&cred);
 	if(!conn->kernel&&__atomic_load_n(&conn->sensitive,__ATOMIC_ACQUIRE)&&
 		(cred.uid!=conn->pool_uid||cred.gid!=conn->pool_gid))return EACCES;
+	if(!conn->kernel&&(cred.uid!=conn->ceiling.uid||
+		(cred.caps&conn->ceiling.caps)!=conn->ceiling.caps||
+		!perm_cred_in_group(&cred,conn->ceiling.gid)))return EACCES;
+	for(uint32_t i=0;!conn->kernel&&i<conn->ceiling.ngroups;i++)
+		if(!perm_cred_in_group(&cred,conn->ceiling.groups[i]))return EACCES;
 	size=round_up(length,PAGE_SIZE);
 	if(offset||!length||size>conn->pool.size||!(flags&VM_SHARED))return EINVAL;
 	if(prot&(VM_WRITE|VM_EXEC))return EACCES;
 	return mm_map_pinned_flags(mm,address,conn->pool.region,0,size,prot,
-		VM_NOWRITE|VM_CRED_REVOKE|(flags&VM_FIXED));
+		VM_NOWRITE|VM_CRED_REVOKE|VM_NOINHERIT|(flags&VM_FIXED));
 }
 
 const file_operations ipcbus_bus_ops={

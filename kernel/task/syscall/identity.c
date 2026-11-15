@@ -232,7 +232,8 @@ static int identity_ipcbus_init(void){
 		"/kernel/system",properties[i].name,IPCBUS_PROP_READONLY,
 		0444,NULL,uts_property_read,properties[i].property,&prop
 	)))log_error("register /kernel/system %s failed: %s",properties[i].name,strerror(r));
-	if((r=ipcbus_kmethod_create("/kernel/task","List",task_list,NULL,&method)))
+	r=ipcbus_kmethod_create_group("/kernel/task","List",0,0,0555,task_list,NULL,&method);
+	if(r)
 		log_error("register /kernel/task List failed: %s",strerror(r));
 	return 0;
 }

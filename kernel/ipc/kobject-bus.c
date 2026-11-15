@@ -104,10 +104,11 @@ static int call_method(ipcbus_kcall*call,void*data){
 	if(!enter(m->bus))return -ENODEV;
 	ipcbus_kread read;
 	ipcbus_kcall_read(call,&read);
-	bool group=read.gid==m->desc->gid;
-	for(size_t i=0;!group&&i<read.ngroups;i++)group=read.groups[i]==m->desc->gid;
+	gid_t gid=m->desc->gid?:m->desc->group;
+	bool group=read.gid==gid;
+	for(size_t i=0;!group&&i<read.ngroups;i++)group=read.groups[i]==gid;
 	bool allowed=!read.uid||(m->desc->mode&0001)||
-		(m->desc->gid&&group&&(m->desc->mode&0010));
+		(gid&&group&&(m->desc->mode&0010));
 	int r=allowed?m->desc->call(call,m->bus->data):-EACCES;
 	leave(m->bus);
 	return r;
@@ -219,7 +220,8 @@ int kobject_bus_register(const char*path,const kobject_bus_desc*desc,void*data,k
 		*m=(bus_method){.bus=bus,.desc=&desc->methods[i]};
 			r=ipcbus_kmethod_create_mode(path,m->desc->name,m->desc->flags,
 				m->desc->mode?:0600,call_method,m,&m->method);
-		if(!r)r=ipcbus_kmethod_set_perm(m->method,0,m->desc->gid,
+		if(!r)r=ipcbus_kmethod_set_perm(m->method,0,
+			m->desc->gid?:m->desc->group,
 			m->desc->mode?:0600,NULL,0);
 	}
 	if(r)kobject_bus_unregister(bus);

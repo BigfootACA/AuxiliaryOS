@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
+#include<kernel/ns/capable.h>
 #include<kernel/mm/shmem.h>
 #include<kernel/time/timer.h>
 #include<kernel/crypt/crypto.h>
@@ -233,10 +234,8 @@ static int cfg80211_bus_call(ipcbus_kcall*call,void*priv,enum cfg80211_bus_op op
 	ipcbus_view req=ipcbus_kcall_request(call);
 	ipcbus_kwatch*cancel=NULL;
 	uint64_t bus=ipcbus_kcall_bus(call);
-	uid_t uid;
 	int r=0;
-	ipcbus_kcall_creds(call,&uid,NULL);
-	if(op!=BUS_RESULTS&&op!=BUS_STATUS&&uid)return EACCES;
+	if(op!=BUS_RESULTS&&op!=BUS_STATUS&&!ipcbus_kcall_capable(call,NS_CAP_NET_ADMIN))return EACCES;
 	if(!ipcbus_view_is_null(req)&&ipcbus_view_type(req)!=IPCBUS_TYPE_MAP)return EINVAL;
 	mutex_lock_uninterruptible(&p->lock);
 	if(p->closing){r=ENODEV;goto out;}
@@ -459,8 +458,9 @@ int cfg80211_bus_register(struct wiphy*p){
 	   &d->rfkill_prop)))goto out;
 	if((r=ipcbus_kchannel_create(d->path,"Events",&d->events)))goto out;
 	for(size_t i=0;i<sizeof(methods)/sizeof(methods[0]);i++){
-		if((r=ipcbus_kmethod_create_ex(d->path,methods[i].name,methods[i].flags,
-			methods[i].fn,d,&d->methods[d->n_methods])))goto out;
+		r=ipcbus_kmethod_create_group(d->path,methods[i].name,methods[i].flags,IPCBUS_GROUP_NETADMIN,
+			(methods[i].fn==bus_results||methods[i].fn==bus_status)?0555:0750,methods[i].fn,d,&d->methods[d->n_methods]);
+		if(r)goto out;
 		d->n_methods++;
 	}
 out:

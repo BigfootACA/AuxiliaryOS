@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #define TAG "usb-objects"
+#include<kernel/ns/capable.h>
 #include<defines.h>
 #include<errno.h>
 #include<limits.h>
@@ -483,7 +484,6 @@ static int usb_leaf_snapshot_call(ipcbus_kcall*call,void*priv){
 	uint8_t*configurations=NULL,*bos=NULL;
 	size_t configuration_length=0,bos_length=0;
 	usb_device_descriptor descriptor;
-	uid_t uid;
 	ipcbus_writer w;
 	const void*data;
 	size_t len;
@@ -501,11 +501,10 @@ static int usb_leaf_snapshot_call(ipcbus_kcall*call,void*priv){
 	if((r=usb_blob_append(&blob,&descriptor,sizeof(descriptor))))goto out;
 	if((r=usb_blob_append(&blob,configurations,configuration_length)))goto out;
 	if((r=usb_blob_append(&blob,bos,bos_length)))goto out;
-	ipcbus_kcall_creds(call,&uid,NULL);
 	usb_blob_append_string(object->udev,0,&blob);
 	usb_blob_append_string(object->udev,descriptor.iManufacturer,&blob);
 	usb_blob_append_string(object->udev,descriptor.iProduct,&blob);
-	if(!uid)usb_blob_append_string(object->udev,descriptor.iSerialNumber,&blob);
+	if(ipcbus_kcall_capable(call,NS_CAP_SYS_ADMIN))usb_blob_append_string(object->udev,descriptor.iSerialNumber,&blob);
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_blob(&w,blob.data,blob.length);
 	r=w.error;
@@ -1195,23 +1194,23 @@ static int usb_session_close_call(ipcbus_kcall*call,void*priv){
 
 static int usb_session_objects_methods_create(struct usb_session*session){
 	int r;
-	if((r=ipcbus_kmethod_create_mode_bus(session->path,"SetAlternate",0,
-	   0555,session->owner_bus,usb_session_set_alternate_call,session,
-	   &session->set_alternate)))return r;
-	if((r=ipcbus_kmethod_create_mode_bus(session->path,"Control",0,0555,
-	   session->owner_bus,usb_session_control_call,session,
-	   &session->control)))return r;
-	if((r=ipcbus_kmethod_create_mode_bus(session->path,"Transfer",0,0555,
-	   session->owner_bus,usb_session_transfer_call,session,
-	   &session->transfer)))return r;
-	if((r=ipcbus_kmethod_create_mode_bus(session->path,"ClearHalt",0,0555,
-	   session->owner_bus,usb_session_clear_halt_call,session,
-	   &session->clear_halt)))return r;
-	if((r=ipcbus_kmethod_create_mode_bus(session->path,"ResetEndpoint",0,
-	   0555,session->owner_bus,usb_session_reset_endpoint_call,session,
-	   &session->reset_endpoint)))return r;
-	return ipcbus_kmethod_create_mode_bus(session->path,"Close",0,0555,
-		session->owner_bus,usb_session_close_call,session,&session->close);
+	r=ipcbus_kmethod_create_group_bus(session->path,"SetAlternate",0,0,0555,session->owner_bus,
+		usb_session_set_alternate_call,session,&session->set_alternate);
+	if(r)return r;
+	r=ipcbus_kmethod_create_group_bus(session->path,"Control",0,0,0555,session->owner_bus,
+		usb_session_control_call,session,&session->control);
+	if(r)return r;
+	r=ipcbus_kmethod_create_group_bus(session->path,"Transfer",0,0,0555,session->owner_bus,
+		usb_session_transfer_call,session,&session->transfer);
+	if(r)return r;
+	r=ipcbus_kmethod_create_group_bus(session->path,"ClearHalt",0,0,0555,session->owner_bus,
+		usb_session_clear_halt_call,session,&session->clear_halt);
+	if(r)return r;
+	r=ipcbus_kmethod_create_group_bus(session->path,"ResetEndpoint",0,0,0555,session->owner_bus,
+		usb_session_reset_endpoint_call,session,&session->reset_endpoint);
+	if(r)return r;
+	return ipcbus_kmethod_create_group_bus(session->path,"Close",0,0,0555,session->owner_bus,
+		usb_session_close_call,session,&session->close);
 }
 
 static int usb_object_instance_read(ipcbus_writer*w,const ipcbus_kread*read,
@@ -1308,25 +1307,19 @@ static int usb_object_create(struct usb_object*object){
 	USB_OBJECT_CREATE("Capabilities",ipcbus_kproperty_create_lazy(
 		object->path,"Capabilities",IPCBUS_PROP_READONLY,0444,NULL,
 		usb_object_capabilities_read,object,&object->capabilities));
-	USB_OBJECT_CREATE("Snapshot",ipcbus_kmethod_create_mode(object->path,
-		"Snapshot",0,0555,usb_leaf_snapshot_call,object,&object->snapshot));
-	USB_OBJECT_CREATE("Reset",ipcbus_kmethod_create_mode(object->path,
-		"Reset",0,0600,usb_leaf_reset_call,object,&object->reset));
-	USB_OBJECT_CREATE("SetConfiguration",ipcbus_kmethod_create_mode(
-		object->path,"SetConfiguration",0,0600,
-		usb_leaf_set_configuration_call,object,
-		&object->set_configuration));
-	USB_OBJECT_CREATE("ClaimInterface",ipcbus_kmethod_create_mode(
-		object->path,"ClaimInterface",0,0600,
+	USB_OBJECT_CREATE("Snapshot",ipcbus_kmethod_create_group(object->path,"Snapshot",0,0,0555,
+		usb_leaf_snapshot_call,object,&object->snapshot));
+	USB_OBJECT_CREATE("Reset",ipcbus_kmethod_create_group(object->path,"Reset",0,0,0700,
+		usb_leaf_reset_call,object,&object->reset));
+	USB_OBJECT_CREATE("SetConfiguration",ipcbus_kmethod_create_group(object->path,"SetConfiguration",0,0,0700,
+		usb_leaf_set_configuration_call,object,&object->set_configuration));
+	USB_OBJECT_CREATE("ClaimInterface",ipcbus_kmethod_create_group(object->path,"ClaimInterface",0,0,0700,
 		usb_leaf_claim_interface_call,object,&object->claim_interface));
-	USB_OBJECT_CREATE("DisconnectClaim",ipcbus_kmethod_create_mode(
-		object->path,"DisconnectClaim",0,0600,
+	USB_OBJECT_CREATE("DisconnectClaim",ipcbus_kmethod_create_group(object->path,"DisconnectClaim",0,0,0700,
 		usb_leaf_disconnect_claim_call,object,&object->disconnect_claim));
-	USB_OBJECT_CREATE("DisconnectDriver",ipcbus_kmethod_create_mode(
-		object->path,"DisconnectDriver",0,0600,
+	USB_OBJECT_CREATE("DisconnectDriver",ipcbus_kmethod_create_group(object->path,"DisconnectDriver",0,0,0700,
 		usb_leaf_disconnect_driver_call,object,&object->disconnect_driver));
-	USB_OBJECT_CREATE("ConnectDriver",ipcbus_kmethod_create_mode(
-		object->path,"ConnectDriver",0,0600,
+	USB_OBJECT_CREATE("ConnectDriver",ipcbus_kmethod_create_group(object->path,"ConnectDriver",0,0,0700,
 		usb_leaf_connect_driver_call,object,&object->connect_driver));
 	USB_OBJECT_CREATE("Changed",ipcbus_kchannel_create_mode(object->path,
 		"Changed",0444,&object->changed));

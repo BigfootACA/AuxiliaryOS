@@ -28,6 +28,7 @@
 #include<kernel/task/syscall.h>
 #include<kernel/task/task.h>
 #include<kernel/task/task-api.h>
+#include "../../task/sched/sched-private.h"
 #include<kernel/tests/selftest.h>
 #if defined(HAVE_cpu_context_aarch64)
 #include"../../task/signal/frame-aarch64.h"
@@ -752,6 +753,7 @@ static int b10_waitid_nohang_test(void){
 	state.fake->oncpu=(struct cpu*)1;
 	sched_lock_acquire();
 	list_obj_add(&sched_tasks,&state.fake->all);
+	sched_task_index_add_locked(state.fake);
 	__atomic_add_fetch(&sched_zombie_count,1,__ATOMIC_RELEASE);
 	sched_lock_release();
 	fake_linked=true;
@@ -781,6 +783,7 @@ out:
 	else if(clearer)task_free(clearer);
 	if(fake_linked&&!state.reaped){
 		sched_lock_acquire();
+		sched_task_index_remove_locked(state.fake);
 		list_obj_strip(&sched_tasks,&state.fake->all);
 		__atomic_sub_fetch(&sched_zombie_count,1,__ATOMIC_RELEASE);
 		sched_lock_release();
@@ -1206,8 +1209,10 @@ static int b10_pid_stale_reparent_test(void){
 	reaper->tgid_numbers[0].nr=1;
 	sched_lock_acquire();
 	list_obj_add(&sched_tasks,&zombie->all);
+	sched_task_index_add_locked(zombie);
 	zombie_linked=true;
 	list_obj_add(&sched_tasks,&reaper->all);
+	sched_task_index_add_locked(reaper);
 	reaper_linked=true;
 	__atomic_add_fetch(&sched_zombie_count,1,__ATOMIC_RELEASE);
 	sched_lock_release();
@@ -1234,6 +1239,7 @@ out:
 	}
 	if(zombie_linked){
 		sched_lock_acquire();
+		sched_task_index_remove_locked(zombie);
 		list_obj_strip(&sched_tasks,&zombie->all);
 		if(likely(__atomic_load_n(&sched_zombie_count,__ATOMIC_RELAXED)>0))
 			__atomic_sub_fetch(&sched_zombie_count,1,__ATOMIC_RELEASE);
@@ -1241,6 +1247,7 @@ out:
 	}
 	if(reaper_linked){
 		sched_lock_acquire();
+		sched_task_index_remove_locked(reaper);
 		list_obj_strip(&sched_tasks,&reaper->all);
 		sched_lock_release();
 	}

@@ -133,6 +133,7 @@ int sched_init_cpu(void){
 	__atomic_store_n(&c->task,idle,__ATOMIC_RELEASE);
 	sched_lock_acquire();
 	list_obj_add(&sched_tasks,&idle->all);
+	sched_task_index_add_locked(idle);
 	sched_lock_release();
 	log_verb("cpu %"FMT_UN" idle task is pid 0",c->index);
 	return 0;

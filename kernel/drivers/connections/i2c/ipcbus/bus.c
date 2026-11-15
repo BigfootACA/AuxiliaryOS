@@ -542,12 +542,9 @@ path_done:
 	I2C_CREATE("Capabilities",ipcbus_kproperty_create_lazy(bus->path,
 		"Capabilities",0,0444,NULL,i2c_bus_capabilities_read,bus,
 		&bus->capabilities));
-	I2C_CREATE("Snapshot",ipcbus_kmethod_create_mode(bus->path,"Snapshot",
-		0,0555,i2c_bus_snapshot,bus,&bus->snapshot));
-	I2C_CREATE("Transfer",ipcbus_kmethod_create_mode(bus->path,"Transfer",
-		0,0600,i2c_bus_transfer,bus,&bus->transfer));
-	I2C_CREATE("Smbus",ipcbus_kmethod_create_mode(bus->path,"Smbus",
-		0,0600,i2c_bus_smbus,bus,&bus->smbus));
+	I2C_CREATE("Snapshot",ipcbus_kmethod_create_group(bus->path,"Snapshot",0,0,0555,i2c_bus_snapshot,bus,&bus->snapshot));
+	I2C_CREATE("Transfer",ipcbus_kmethod_create_group(bus->path,"Transfer",0,0,0700,i2c_bus_transfer,bus,&bus->transfer));
+	I2C_CREATE("Smbus",ipcbus_kmethod_create_group(bus->path,"Smbus",0,0,0700,i2c_bus_smbus,bus,&bus->smbus));
 	I2C_CREATE("Changed",ipcbus_kchannel_create_mode(bus->path,"Changed",
 		0444,&bus->changed));
 	mutex_lock_uninterruptible(&i2c_bus_lock);

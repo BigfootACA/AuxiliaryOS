@@ -797,10 +797,10 @@ static int task_set_comm_method(ipcbus_kcall*call,void*data){
 }
 
 static const kobject_bus_method task_methods[]={
-	{.name="Snapshot",.call=task_snapshot_method,.mode=0555},
-	{.name="ReadMemory",.call=task_read_memory_method,.mode=0555},
-	{.name="Signal",.call=task_signal_method,.mode=0555},
-	{.name="SetComm",.call=task_set_comm_method,.mode=0555},
+	{.name="Snapshot",.call=task_snapshot_method,.mode=0555,.group=0},
+	{.name="ReadMemory",.call=task_read_memory_method,.mode=0555,.group=0},
+	{.name="Signal",.call=task_signal_method,.mode=0555,.group=0},
+	{.name="SetComm",.call=task_set_comm_method,.mode=0555,.group=0},
 };
 static const kobject_bus_desc task_desc={
 	.properties=task_properties,.nproperties=ARRAY_SIZE(task_properties),
@@ -1007,8 +1007,8 @@ static const kobject_bus_property task_root_properties[]={
 	RPROP("Capabilities",MAP,TASK_ROOT_PROP_CAPABILITIES),
 };
 static const kobject_bus_method task_root_methods[]={
-	{.name="ListPage",.call=task_root_list_page,.mode=0555},
-	{.name="Self",.call=task_root_self,.mode=0555},
+	{.name="ListPage",.call=task_root_list_page,.mode=0555,.group=0},
+	{.name="Self",.call=task_root_self,.mode=0555,.group=0},
 };
 static const kobject_bus_desc task_root_desc={
 	.properties=task_root_properties,.nproperties=ARRAY_SIZE(task_root_properties),

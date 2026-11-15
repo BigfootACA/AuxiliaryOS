@@ -205,7 +205,8 @@ extern int ipcbus_release_path(int bus,const char*path,const char*unit,uint64_t 
 extern int ipcbus_bind_path(int bus,const char*path,int recipient,uint64_t lease_bus,uint64_t generation);
 /*
  * The permission bits, 0777 at most, of the channels, methods and
- * properties made on bus from now on, -1 for the kernel's default 0777.
+ * properties made on bus from now on, -1 for the kernel defaults:
+ * method 0700, property 0444 and channel 0444 (only its owner sends).
  */
 extern int ipcbus_set_mode(int bus,int mode);
 /*

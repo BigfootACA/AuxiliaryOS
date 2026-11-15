@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include<kernel/ns/capable.h>
 #include<defines.h>
 #include<errno.h>
 #include<stdlib.h>
@@ -720,9 +721,7 @@ done:
 
 static int trigger(ipcbus_kcall*call,void*data){
 	(void)data;
-	uid_t uid;
-	ipcbus_kcall_creds(call,&uid,NULL);
-	if(uid)return -EACCES;
+	if(!ipcbus_kcall_capable(call,NS_CAP_SYS_ADMIN))return -EACCES;
 	ipcbus_type type=ipcbus_view_type(ipcbus_kcall_request(call));
 	if(type!=IPCBUS_TYPE_INVALID&&type!=IPCBUS_TYPE_NULL)return -EINVAL;
 	size_t count;
@@ -1320,14 +1319,14 @@ static const kobject_bus_property driver_root_properties[]={
 
 static void device_bus_init(void){
 	static const kobject_bus_method list_methods[]={
-		{.name="List",.call=list_devices,.mode=0555},
-		{.name="ListPage",.call=list_devices_page,.mode=0555},
+		{.name="List",.call=list_devices,.mode=0555,.group=0},
+		{.name="ListPage",.call=list_devices_page,.mode=0555,.group=0},
 	};
 	static const kobject_bus_method driver_methods[]={
-		{.name="List",.call=list_drivers,.mode=0555},
-		{.name="ListPage",.call=list_drivers_page,.mode=0555},
+		{.name="List",.call=list_drivers,.mode=0555,.group=0},
+		{.name="ListPage",.call=list_drivers_page,.mode=0555,.group=0},
 	};
-	static const kobject_bus_method event_methods[]={{.name="Trigger",.call=trigger,.mode=0600}};
+	static const kobject_bus_method event_methods[]={{.name="Trigger",.call=trigger,.mode=0700,.group=0}};
 	static const kobject_bus_desc list_desc={
 		.properties=device_root_properties,.nproperties=ARRAY_SIZE(device_root_properties),
 		.methods=list_methods,.nmethods=ARRAY_SIZE(list_methods),

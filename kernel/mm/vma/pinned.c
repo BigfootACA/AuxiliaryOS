@@ -161,7 +161,7 @@ int mm_map_pinned_flags(mm_struct*mm,uintn_t address,mm_pinned_region*region,siz
 	if(offset>mm_pinned_size(region)||size>mm_pinned_size(region)-offset)return EINVAL;
 	if(address<VIRT_USER_START||address>=VIRT_USER_END||size>VIRT_USER_END-address)return EINVAL;
 	if(prot&~(VM_READ|VM_WRITE|VM_EXEC))return EINVAL;
-	if(flags&~(VM_NOWRITE|VM_FIXED|VM_CRED_REVOKE))return EINVAL;
+	if(flags&~(VM_NOWRITE|VM_FIXED|VM_CRED_REVOKE|VM_NOINHERIT))return EINVAL;
 	if((flags&VM_NOWRITE)&&(prot&VM_WRITE))return EACCES;
 	end=address+size;
 	/* Also callable under another mm's lock by mm_clone; never reclaim. */
@@ -169,7 +169,7 @@ int mm_map_pinned_flags(mm_struct*mm,uintn_t address,mm_pinned_region*region,siz
 	a->start=address;
 	a->end=end;
 	a->prot=prot;
-	a->flags=VM_SHARED|VM_PINNED|(flags&(VM_NOWRITE|VM_CRED_REVOKE));
+	a->flags=VM_SHARED|VM_PINNED|(flags&(VM_NOWRITE|VM_CRED_REVOKE|VM_NOINHERIT));
 	a->offset=offset;
 	a->pinned=mm_pinned_ref(region);
 	spinlock_lock(&mm->lock);

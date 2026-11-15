@@ -238,7 +238,7 @@ static int kernel_init_task(void*arg){
 	kernel_init_root();
 	mac_bootstrap();
 	kernel_boot_state("starting");
-	PANIC_IF((r=ipcbus_kmethod_create("/kernel/boot","CoreReady",kernel_core_ready,NULL,&ready)),
+	PANIC_IF((r=ipcbus_kmethod_create_group("/kernel/boot","CoreReady",0,0,0700,kernel_core_ready,NULL,&ready)),
 		"publish core handshake: %s",strerror(r));
 	initdata_run_task_init();
 	poweroff=kernel_test_init_args(init_argv,ARRAY_SIZE(init_argv),&init_mode);

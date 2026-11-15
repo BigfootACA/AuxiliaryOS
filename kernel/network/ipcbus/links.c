@@ -172,12 +172,12 @@ int net_bus_link_objects_add(struct net_bus_link*link){
 	if((r=ipcbus_kproperty_create_lazy(link->path,"RaDns",
 		IPCBUS_PROP_READONLY,0444,NULL,net_bus_link_ra_dns_read,link,
 		&link->ra_dns)))goto fail;
-	if((r=ipcbus_kmethod_create(link->path,"SetLink",net_bus_set_link,
-		link,&link->set_link)))goto fail;
-	if((r=ipcbus_kmethod_create(link->path,"SetIpv6",net_bus_set_ipv6,
-		link,&link->set_ipv6)))goto fail;
-	if((r=ipcbus_kmethod_create(link->path,"Release",net_bus_release,
-		link,&link->release)))goto fail;
+	r=ipcbus_kmethod_create_group(link->path,"SetLink",0,IPCBUS_GROUP_NETADMIN,0750,net_bus_set_link,link,&link->set_link);
+	if(r)goto fail;
+	r=ipcbus_kmethod_create_group(link->path,"SetIpv6",0,IPCBUS_GROUP_NETADMIN,0750,net_bus_set_ipv6,link,&link->set_ipv6);
+	if(r)goto fail;
+	r=ipcbus_kmethod_create_group(link->path,"Release",0,IPCBUS_GROUP_NETADMIN,0750,net_bus_release,link,&link->release);
+	if(r)goto fail;
 	if((r=net_bus_addresses_add(link)))goto fail;
 	if((r=net_bus_routes_add(link)))goto fail;
 	if((r=net_bus_neighbours_add(link)))goto fail;

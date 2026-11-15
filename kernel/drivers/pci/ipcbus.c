@@ -541,10 +541,8 @@ static int pci_claim_call(ipcbus_kcall*call,void*priv){
 	if(!r)r=ipcbus_kproperty_create_mode(session->path,"OwnerBus",
 		IPCBUS_PROP_READONLY,0400,data,length,NULL,NULL,&session->owner_bus);
 	ipcbus_writer_fini(&owner);
-	if(!r)r=ipcbus_kmethod_create_mode(session->path,"WriteConfig",0,0600,
-		pci_write_config_call,session,&session->write_config);
-	if(!r)r=ipcbus_kmethod_create_mode(session->path,"Close",0,0600,
-		pci_close_call,session,&session->close);
+	if(!r)r=ipcbus_kmethod_create_group(session->path,"WriteConfig",0,0,0700,pci_write_config_call,session,&session->write_config);
+	if(!r)r=ipcbus_kmethod_create_group(session->path,"Close",0,0,0700,pci_close_call,session,&session->close);
 	if(r)goto fail;
 	ipcbus_kproperty_set_owner_bus(session->owner_bus,bus);
 	ipcbus_kmethod_set_owner_bus(session->write_config,bus);
@@ -648,12 +646,9 @@ int pci_ipcbus_device_add(pci_dev*dev){
 		&object->capabilities);
 	if(!r)r=ipcbus_kchannel_create_mode(object->path,"Changed",0444,
 		&object->changed);
-	if(!r)r=ipcbus_kmethod_create_mode(object->path,"ReadConfig",0,0600,
-		pci_read_config_call,object,&object->read_config);
-	if(!r)r=ipcbus_kmethod_create_mode(object->path,"Claim",0,0600,
-		pci_claim_call,object,&object->claim);
-	if(!r)r=ipcbus_kmethod_create_mode(object->path,"Reset",0,0600,
-		pci_reset_call,object,&object->reset);
+	if(!r)r=ipcbus_kmethod_create_group(object->path,"ReadConfig",0,0,0700,pci_read_config_call,object,&object->read_config);
+	if(!r)r=ipcbus_kmethod_create_group(object->path,"Claim",0,0,0700,pci_claim_call,object,&object->claim);
+	if(!r)r=ipcbus_kmethod_create_group(object->path,"Reset",0,0,0700,pci_reset_call,object,&object->reset);
 	if(r)goto fail;
 	if((r=ipcbus_collection_add(&pci_root,object->path,
 	   (uint32_t)MIN(instance,(uint64_t)UINT32_MAX))))goto fail;

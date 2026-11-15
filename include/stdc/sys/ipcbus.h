@@ -267,7 +267,7 @@ struct ipcbus_recv_ent{
 #define IPCBUS_REG_QUEUE         0x80U
 /*
  * ipcbus_channel, ipcbus_method and ipcbus_property: the object's
- * permission bits are mode, 0777 at most, rather than 0777.
+ * permission bits are mode, 0777 at most, rather than the type default.
  */
 #define IPCBUS_REG_MODE          0x200U
 /* Method calls and answers are excluded from monitors. */

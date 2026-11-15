@@ -255,7 +255,7 @@ static const kobject_bus_property mount_ns_properties[]={
 	PROP("Capabilities",MAP,MOUNT_NS_PROP_CAPABILITIES),
 };
 static const kobject_bus_method mount_ns_methods[]={
-	{.name="Snapshot",.call=mount_ns_snapshot,.mode=0555},
+	{.name="Snapshot",.call=mount_ns_snapshot,.mode=0555,.group=0},
 };
 static const kobject_bus_desc mount_ns_desc={
 	.properties=mount_ns_properties,.nproperties=ARRAY_SIZE(mount_ns_properties),
@@ -361,8 +361,8 @@ static const kobject_bus_property mounts_properties[]={
 	MPROP("Capabilities",MAP,MOUNTS_PROP_CAPABILITIES),
 };
 static const kobject_bus_method mounts_methods[]={
-	{.name="ForTask",.call=mounts_for_task,.mode=0555},
-	{.name="Self",.call=mounts_self,.mode=0555},
+	{.name="ForTask",.call=mounts_for_task,.mode=0555,.group=0},
+	{.name="Self",.call=mounts_self,.mode=0555,.group=0},
 };
 static const kobject_bus_desc mounts_desc={
 	.properties=mounts_properties,.nproperties=ARRAY_SIZE(mounts_properties),

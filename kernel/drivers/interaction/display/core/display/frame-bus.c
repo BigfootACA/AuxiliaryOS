@@ -496,7 +496,7 @@ static int frame_present_add(frame_bus*output,const char*name){
 	frame_present_method*method=zalloc(sizeof(*method));
 	if(!method)return ENOMEM;
 	method->output=output,method->name=name;
-	int r=ipcbus_kmethod_create(output->path,name,frame_present_call,method,&method->method);
+	int r=ipcbus_kmethod_create_group(output->path,name,0,IPCBUS_GROUP_VIDEO,0770,frame_present_call,method,&method->method);
 	if(r){free(method);return r;}
 	method->next=output->present_methods,output->present_methods=method;
 	return 0;
@@ -552,7 +552,8 @@ static int frame_bus_add(device*dev){
 	completion_init(&output->clients_idle,"display-bus-clients");
 	snprintf(output->path,sizeof(output->path),"/kernel/display/output%llu",(unsigned long long)output->id);
 	r=ipcbus_kchannel_create(output->path,"events",&output->events);
-#define METHOD(_field,_name,_fn) do{if(!r)r=ipcbus_kmethod_create(output->path,_name,_fn,output,&output->_field);}while(0)
+#define METHOD(_field,_name,_fn) do{if(!r)r=ipcbus_kmethod_create_group( \
+	output->path,_name,0,IPCBUS_GROUP_VIDEO,0770,_fn,output,&output->_field);}while(0)
 	METHOD(open,"Open",frame_bus_open);
 	METHOD(close,"Close",frame_bus_close);
 	METHOD(state,"GetState",frame_bus_state);
@@ -613,7 +614,7 @@ void display_frame_bus_remove(device*dev){
 static display_client frame_bus_client_driver={.added=frame_bus_add};
 
 static void frame_bus_init(void){
-	int r=ipcbus_kmethod_create("/kernel/display","Outputs",frame_bus_outputs,NULL,&frame_outputs_method);
+	int r=ipcbus_kmethod_create_group("/kernel/display","Outputs",0,0,0555,frame_bus_outputs,NULL,&frame_outputs_method);
 	if(!r)r=display_client_register(&frame_bus_client_driver);
 	if(r)log_warn("display events registration: %s",strerror(r));
 }

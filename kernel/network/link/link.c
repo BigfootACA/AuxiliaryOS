@@ -525,13 +525,10 @@ static void link_bus_init(void){
 	for(size_t i=0;i<sizeof(methods)/sizeof(*methods);i++){
 		ipcbus_kmethod*m;
 		int r;
-		if((r=ipcbus_kmethod_create(LINK_BUS_PATH,methods[i].name,methods[i].fn,NULL,&m)))
+		r=ipcbus_kmethod_create_group(LINK_BUS_PATH,methods[i].name,0,methods[i].root?IPCBUS_GROUP_NETADMIN:0,
+			methods[i].root?0750:0555,methods[i].fn,NULL,&m);
+		if(r)
 			log_error("register %s %s failed: %s",LINK_BUS_PATH,methods[i].name,strerror(r));
-		// root's alone, or not there at all, rather than open to everyone
-		else if(methods[i].root&&(r=ipcbus_kmethod_set_perm(m,0,0,0700,NULL,0))){
-			log_error("register %s %s failed: %s",LINK_BUS_PATH,methods[i].name,strerror(r));
-			ipcbus_kmethod_destroy(m);
-		}
 	}
 }
 REGISTER_TASK_INIT(link_bus_init);

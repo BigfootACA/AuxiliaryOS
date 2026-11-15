@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #define TAG "adb-tcp"
+#include <kernel/ns/capable.h>
 #include "adb.h"
 #include <errno.h>
 #include <stdlib.h>
@@ -391,9 +392,7 @@ static int adb_tcp_configure(ipcbus_kcall *call, void *priv)
 	int64_t port;
 	int r = 0;
 	bool start = priv != NULL;
-	uid_t uid;
-	ipcbus_kcall_creds(call, &uid, NULL);
-	if (uid)
+	if (!ipcbus_kcall_capable(call, NS_CAP_SYS_ADMIN))
 		return -EACCES;
 	if (start) {
 		interface = ipcbus_view_string(ipcbus_view_get(value, "interface"), NULL);
@@ -442,10 +441,10 @@ static void adb_tcp_init(void)
 				      &null, sizeof(null), NULL, NULL, &tcp_status);
 	if (r)
 		return;
-	if (!ipcbus_kmethod_create("/kernel/adb", "TcpStart", adb_tcp_configure, (void *)1, &method))
-		(void)ipcbus_kmethod_set_perm(method, 0, 0, 0600, NULL, 0);
-	if (!ipcbus_kmethod_create("/kernel/adb", "TcpStop", adb_tcp_configure, NULL, &method))
-		(void)ipcbus_kmethod_set_perm(method, 0, 0, 0600, NULL, 0);
+	(void)ipcbus_kmethod_create_group("/kernel/adb", "TcpStart", 0, 0, 0700, adb_tcp_configure,
+					  (void *)1, &method);
+	(void)ipcbus_kmethod_create_group("/kernel/adb", "TcpStop", 0, 0, 0700, adb_tcp_configure,
+					  NULL, &method);
 #ifndef CONFIG_AUXINSTALL_ENFORCING
 	char text[16];
 

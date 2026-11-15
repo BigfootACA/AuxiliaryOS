@@ -10,8 +10,38 @@
 #define TAG "ipcbus"
 #include"ipcbus-private.h"
 #include<kernel/ns/capable.h>
+#include<kernel/task/task-api.h>
 
 #define PERM_FLAGS (IPCBUS_PERM_OWNER|IPCBUS_PERM_GROUP|IPCBUS_PERM_MODE|IPCBUS_PERM_ACL)
+
+void ipcbus_principal_current(ipcbus_principal*principal){
+	task*t=task_current();
+	*principal=(ipcbus_principal){.pid=t?t->pid:0,.start_ns=t?task_start_ns(t):0};
+}
+
+static bool credential_live(const ipcbus_conn*conn,const ipcbus_principal*principal,perm_cred*cred,task_ptrace_creds*ptrace){
+	if(conn->kernel){
+		*cred=(perm_cred){.bus=conn->id,.caps=NS_CAP_FULL};
+		return true;
+	}
+	if(!perm_cred_lookup(principal->pid,principal->start_ns,cred,ptrace))return false;
+	cred->bus=conn->id;
+	return true;
+}
+
+bool ipcbus_cred_live(const ipcbus_conn*conn,const ipcbus_principal*principal,perm_cred*cred){
+	return credential_live(conn,principal,cred,NULL);
+}
+
+bool ipcbus_read_live(const ipcbus_sub*sub,ipcbus_kread*read){
+	perm_cred cred;
+	*read=sub->read_ctx;
+	if(!credential_live(sub->conn,&sub->principal,&cred,&read->ptrace))return false;
+	if(sub->conn->kernel)return true;
+	read->uid=cred.uid;read->gid=cred.gid;read->ngroups=cred.ngroups;
+	memcpy(read->groups,cred.groups,cred.ngroups*sizeof(read->groups[0]));
+	return true;
+}
 
 void ipcbus_perm_init(ipcbus_perm*perm,const ipcbus_sender*who,uint32_t mode){
 	*perm=(ipcbus_perm){
@@ -51,11 +81,13 @@ bool ipcbus_perm_allows_locked(const ipcbus_perm*perm,const perm_cred*cred,uint3
 		return devfs_acl_allows(perm->device_acl,cred,device_want);
 	}
 	subject = *cred;
-	if (cred->caps & (1ULL << NS_CAP_IPC_OWNER))
+	if(cred->caps&(1ULL<<NS_CAP_IPC_OWNER))
 		want &= ~(PERM_READ|PERM_WRITE|PERM_EXEC);
+	if((cred->caps&(1ULL<<NS_CAP_DAC_OVERRIDE))&&(perm->mode&0111))
+		want&=~PERM_EXEC;
 	subject.caps = 0;
-	return !perm_check(&subject, perm->uid, perm->gid, perm->mode,
-			   perm->acl, want);
+	return !perm_check(&subject,perm->uid,perm->gid,perm->mode,
+		perm->acl,want);
 }
 
 bool ipcbus_perm_allows(ipcbus_entry*e,const ipcbus_perm*perm,const perm_cred*cred,uint32_t want){
@@ -106,10 +138,11 @@ int ipcbus_perm_change(ipcbus_entry*e,ipcbus_perm*perm,const perm_cred*cred,uint
 	spinlock_lock(&e->lock);
 	if(perm->device_acl)r=EPERM;
 	else if(cred&&ipcbus_kernel_name(e->key))r=EPERM;
-	else if(cred&&!perm_is_owner(cred,perm->uid))r=EPERM;
-	// only root gives an object away, an owner only to a group it is in
-	else if(cred&&(flags&IPCBUS_PERM_OWNER)&&cred->uid&&uid!=perm->uid)r=EPERM;
-	else if(cred&&(flags&IPCBUS_PERM_GROUP)&&gid!=perm->gid&&!perm_may_chgrp(cred,gid))r=EPERM;
+	else if(cred&&cred->uid!=perm->uid&&!(cred->caps&(1ULL<<NS_CAP_IPC_OWNER)))r=EPERM;
+	// Giving away ownership requires IPC_OWNER; owners may use their groups.
+	else if(cred&&(flags&IPCBUS_PERM_OWNER)&&uid!=perm->uid&&!(cred->caps&(1ULL<<NS_CAP_IPC_OWNER)))r=EPERM;
+	else if(cred&&(flags&IPCBUS_PERM_GROUP)&&gid!=perm->gid&&
+		!perm_cred_in_group(cred,gid)&&!(cred->caps&(1ULL<<NS_CAP_IPC_OWNER)))r=EPERM;
 	else{
 		if(flags&IPCBUS_PERM_OWNER)perm->uid=uid;
 		if(flags&IPCBUS_PERM_GROUP)perm->gid=gid;

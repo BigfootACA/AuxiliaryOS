@@ -691,8 +691,8 @@ int hci_mgmt_init(struct hci_dev*hdev){
 	const char*names[]={"Connect","Disconnect","Pair","UserConfirmReply","LoadLinkKeys","LoadLTKs","ConnectProfile","OpenProfileChannel","GetConnections","GetKeys","ResolveAddress"};
 	ipcbus_kmethod_fn methods[]={connect_call,disconnect_call,pair_call,confirm_call,load_call,load_call,profile_call,profile_channel_call,snapshot_call,keys_call,resolve_call};
 	for(unsigned i=0;i<ARRAY_SIZE(names);i++){
-		if((r=ipcbus_kmethod_create(hdev->path,names[i],methods[i],m,&m->methods[i]))||
-			(r=ipcbus_kmethod_set_perm(m->methods[i],0,0,0700,NULL,0)))goto fail;
+		r=ipcbus_kmethod_create_group(hdev->path,names[i],0,0,0700,methods[i],m,&m->methods[i]);
+		if(r)goto fail;
 	}
 	queue_delayed_work(m->wq,&m->timeout,1000);
 	return 0;

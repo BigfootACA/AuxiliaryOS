@@ -411,14 +411,13 @@ static void rmtfs_session_queue_destroy(struct rmtfs_session*session){
 
 static int rmtfs_session_methods_create(struct rmtfs_session*session){
 	int r;
-	if((r=ipcbus_kmethod_create_mode(session->path,"Read",0,0600,
-	   rmtfs_session_read_call,session,&session->read)))return r;
-	if((r=ipcbus_kmethod_create_mode(session->path,"Write",0,0600,
-	   rmtfs_session_write_call,session,&session->write)))return r;
-	if((r=ipcbus_kmethod_create_mode(session->path,"Map",0,0600,
-	   rmtfs_session_map_call,session,&session->map)))return r;
-	return ipcbus_kmethod_create_mode(session->path,"Close",0,0600,
-		rmtfs_session_close_call,session,&session->close);
+	r=ipcbus_kmethod_create_group(session->path,"Read",0,0,0700,rmtfs_session_read_call,session,&session->read);
+	if(r)return r;
+	r=ipcbus_kmethod_create_group(session->path,"Write",0,0,0700,rmtfs_session_write_call,session,&session->write);
+	if(r)return r;
+	r=ipcbus_kmethod_create_group(session->path,"Map",0,0,0700,rmtfs_session_map_call,session,&session->map);
+	if(r)return r;
+	return ipcbus_kmethod_create_group(session->path,"Close",0,0,0700,rmtfs_session_close_call,session,&session->close);
 }
 
 static void rmtfs_session_destroy(struct rmtfs_session*session){
@@ -573,8 +572,7 @@ static int rmtfs_object_create(qcom_rmtfs_mem*mem){
 	if(!r)r=ipcbus_kproperty_create_lazy(object->path,"Capabilities",
 		IPCBUS_PROP_READONLY,0400,NULL,rmtfs_capabilities_read,object,
 		&object->capabilities);
-	if(!r)r=ipcbus_kmethod_create_mode(object->path,"Open",0,0600,
-		rmtfs_open_call,object,&object->open);
+	if(!r)r=ipcbus_kmethod_create_group(object->path,"Open",0,0,0700,rmtfs_open_call,object,&object->open);
 	if(r)goto fail;
 	if((r=ipcbus_collection_add(&rmtfs_root,object->path,
 	   (uint32_t)instance)))goto fail;

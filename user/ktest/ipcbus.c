@@ -1642,17 +1642,17 @@ static void on_own(int bus,int sub,const ipcbus_message*msg,void*ud){
 
 // a child of uid 1001, which owns nothing: 0 when every check held
 static int as_stranger(void){
-	int bus,ch;
+	int bus;
 	if(setuid(1001))return 1;
 	if((bus=new_bus())<0)return 2;
 	if(ipcbus_create_channel(bus,OWNED "/x","Mine")>=0||errno!=EACCES)return 3;
 	if(ipcbus_create_method(bus,OWNED,"Mine",srv_echo,NULL)>=0||errno!=EACCES)return 4;
 	if(ipcbus_create_property(bus,OWNED,"Mine",0,NULL,NULL,NULL)>=0||errno!=EACCES)return 5;
-	if((ch=ipcbus_create_channel(bus,"/ktest/free","Mine"))<0)return 6;
+	if(ipcbus_create_channel(bus,"/ktest/free","Mine")>=0||errno!=EACCES)return 6;
 	if(ipcbus_monitor(bus,"/",on_own,NULL)>=0||errno!=EACCES)return 7;
 	if(ipcbus_set_policy(bus,"/ktest/free",1001,-1)>=0||errno!=EPERM)return 8;
 	// what would outlive it, kept by the kernel for good, is not a stranger's to leave
-	if(ipcbus_create_property(bus,"/ktest/free","Kept",IPCBUS_PROP_PERSISTENT,NULL,NULL,NULL)>=0||errno!=EPERM)return 9;
+	if(ipcbus_create_property(bus,"/ktest/free","Kept",IPCBUS_PROP_PERSISTENT,NULL,NULL,NULL)>=0||errno!=EACCES)return 9;
 	ipcbus_destroy(bus);
 	return 0;
 }
@@ -1711,7 +1711,7 @@ static void test_policy_queue(int bus){
 	int holder=ipcbus_create_method(bus,QUEUED,"Q",srv_echo,NULL),status=0,r=-1;
 	pid_t pid;
 	char c;
-	bool ready=holder>=0&&!pipe(queue_to_child)&&!pipe(queue_from_child);
+	bool ready=holder>=0&&!ipcbus_set_policy(bus,QUEUED,1001,-1)&&!pipe(queue_to_child)&&!pipe(queue_from_child);
 	check(ready,"a name held, with one to wait in line for it");
 	if(!ready)return;
 	queue_holder=holder;
@@ -1739,6 +1739,25 @@ static int run_as(int(*fn)(void)){
 	if(!pid)_exit(fn());
 	if(pid<0||waitpid(pid,&status,0)!=pid||!WIFEXITED(status))return -1;
 	return WEXITSTATUS(status);
+}
+
+static void test_default_modes(int bus){
+	const char*path="/ktest/default-mode";
+	int method,channel,property;
+	mode_t mode;
+
+	method=ipcbus_create_method(bus,path,"Act",srv_echo,NULL);
+	channel=ipcbus_create_channel(bus,path,"Events");
+	property=ipcbus_create_property(bus,path,"State",0,NULL,NULL,NULL);
+	check(method>=0&&!ipcbus_get_perm(method,NULL,NULL,&mode,NULL,NULL)&&mode==0700,
+		"a method defaults to owner-only execution");
+	check(channel>=0&&!ipcbus_get_perm(channel,NULL,NULL,&mode,NULL,NULL)&&mode==0444,
+		"a channel defaults to read-only events");
+	check(property>=0&&!ipcbus_get_perm(property,NULL,NULL,&mode,NULL,NULL)&&mode==0444,
+		"a property defaults to read-only state");
+	if(method>=0)ipcbus_close(method);
+	if(channel>=0)ipcbus_close(channel);
+	if(property>=0)ipcbus_close(property);
 }
 
 static void test_policy(int bus){
@@ -2194,50 +2213,17 @@ static void poll_for(int bus,int timeout_ms){
 	for(uint64_t end=ms()+(uint64_t)timeout_ms;ms()<end;)ipcbus_poll(bus,10);
 }
 
-/*
- * A child that makes objects as root, then becomes STRANGER and uses them:
- * 0 when every check held, else where it failed.
- */
-static int perm_child(void){
-	uint8_t acl[256],back[256];
-	size_t len=sizeof(back);
+/* The parent keeps serving with the credentials that mapped the server pool. */
+static int perm_stranger(int locked,int shared,ipcbus_value*v){
 	ipcbus_result res={0};
-	ipcbus_value*v;
-	int srv,cli,locked,shared,secret,mine;
-	mode_t mode=0;
-	uid_t uid=1;
-	if((srv=new_bus())<0||(cli=new_bus())<0)return 1;
-	ipcbus_set_mode(srv,0700);
-	locked=ipcbus_create_method(srv,PERM,"Locked",srv_echo,NULL);
-	shared=ipcbus_create_method(srv,PERM,"Shared",srv_echo,NULL);
-	secret=ipcbus_create_channel(srv,PERM,"Secret");
-	ipcbus_set_mode(srv,0600);
-	v=ipcbus_value_int(1);
-	if(ipcbus_create_property(srv,PERM,"Hidden",0,v,NULL,NULL)<0)return 2;
-	ipcbus_set_mode(srv,0644);
-	if(ipcbus_create_property(srv,PERM,"Value",0,v,NULL,NULL)<0)return 3;
-	if(locked<0||shared<0||secret<0)return 4;
-	if(ipcbus_set_acl(shared,acl,shared_acl(acl)))return 5;
-	// the mask stands for the group bits
-	if(ipcbus_get_perm(shared,&uid,NULL,&mode,back,&len)||uid||mode!=0710||len!=shared_acl(acl))return 6;
-	len=4;
-	if(ipcbus_get_perm(shared,NULL,NULL,NULL,back,&len)>=0||errno!=ERANGE||len!=shared_acl(acl))return 7;
-	if(ipcbus_list(srv,PERM,&res))return 8;
-	{
-		ipcbus_view one=listed(res.value,"Locked");
-		int64_t m=0;
-		if(!ipcbus_view_int(ipcbus_view_get(one,"mode"),&m)||m!=0700)return 9;
-		one=listed(res.value,"Shared");
-		if(ipcbus_view_count(ipcbus_view_get(one,"acl"))!=6)return 10;
-	}
-	ipcbus_result_release(srv,&res);
-	if(setgroups(0,NULL)||setresgid(STRANGER,STRANGER,STRANGER)||setresuid(STRANGER,STRANGER,STRANGER))return 11;
-
+	int cli,mine;
+	if(setgroups(0,NULL)||setresgid(STRANGER,STRANGER,STRANGER)||
+		setresuid(STRANGER,STRANGER,STRANGER))return 11;
+	if((cli=new_bus())<0)return 12;
 	if(ipcbus_call_method(cli,PERM,"Locked",NULL,&res)>=0||errno!=EACCES)return 12;
 	if(ipcbus_call_method_async(cli,PERM,"Locked",NULL,0,on_perm_done,NULL)>=0||errno!=EACCES)return 13;
 	if(ipcbus_call_method_async(cli,PERM,"Shared",v,0,on_perm_done,NULL)<0)return 14;
 	test_wait_while(!perm_done){
-		ipcbus_poll(srv,5);
 		ipcbus_poll(cli,5);
 	}
 	if(!perm_done||perm_status<0)return 15;
@@ -2275,6 +2261,73 @@ static int perm_child(void){
 	if(perm_changes!=1)return 39;
 	ipcbus_value_free(v);
 	return 0;
+}
+
+/*
+ * A child uses root-owned objects as STRANGER while the parent polls their
+ * server bus, whose pool mapping must retain the credentials that made it.
+ */
+static int perm_child(void){
+	uint8_t acl[256],back[256];
+	size_t len=sizeof(back);
+	ipcbus_result res={0};
+	ipcbus_value*v;
+	int srv,locked,shared,secret,status=0;
+	mode_t mode=0;
+	uid_t uid=1;
+	pid_t child;
+	if((srv=new_bus())<0)return 1;
+	ipcbus_set_mode(srv,0700);
+	locked=ipcbus_create_method(srv,PERM,"Locked",srv_echo,NULL);
+	shared=ipcbus_create_method(srv,PERM,"Shared",srv_echo,NULL);
+	secret=ipcbus_create_channel(srv,PERM,"Secret");
+	ipcbus_set_mode(srv,0600);
+	v=ipcbus_value_int(1);
+	if(ipcbus_create_property(srv,PERM,"Hidden",0,v,NULL,NULL)<0)return 2;
+	ipcbus_set_mode(srv,0644);
+	if(ipcbus_create_property(srv,PERM,"Value",0,v,NULL,NULL)<0)return 3;
+	if(locked<0||shared<0||secret<0)return 4;
+	if(ipcbus_set_acl(shared,acl,shared_acl(acl)))return 5;
+	// the mask stands for the group bits
+	if(ipcbus_get_perm(shared,&uid,NULL,&mode,back,&len)||uid||mode!=0710||len!=shared_acl(acl))return 6;
+	len=4;
+	if(ipcbus_get_perm(shared,NULL,NULL,NULL,back,&len)>=0||errno!=ERANGE||len!=shared_acl(acl))return 7;
+	if(ipcbus_list(srv,PERM,&res))return 8;
+	{
+		ipcbus_view one=listed(res.value,"Locked");
+		int64_t m=0;
+		if(!ipcbus_view_int(ipcbus_view_get(one,"mode"),&m)||m!=0700)return 9;
+		one=listed(res.value,"Shared");
+		if(ipcbus_view_count(ipcbus_view_get(one,"acl"))!=6)return 10;
+	}
+	ipcbus_result_release(srv,&res);
+	// Give the child only this test path so its own-object checks remain valid.
+	if(ipcbus_set_policy(srv,PERM "/mine",STRANGER,-1))return 40;
+	if((child=fork())<0){
+		(void)ipcbus_remove_policy(srv,PERM "/mine");
+		return 41;
+	}
+	if(!child)_exit(perm_stranger(locked,shared,v));
+	for(;;){
+		pid_t got=waitpid(child,&status,WNOHANG);
+		if(got==child)break;
+		if(got<0&&errno!=EINTR){
+			(void)ipcbus_remove_policy(srv,PERM "/mine");
+			return 42;
+		}
+		if(ipcbus_poll(srv,5)<0&&errno!=EINTR){
+			(void)ipcbus_remove_policy(srv,PERM "/mine");
+			return 43;
+		}
+	}
+	if(!WIFEXITED(status)){
+		(void)ipcbus_remove_policy(srv,PERM "/mine");
+		return 44;
+	}
+	int result=WEXITSTATUS(status);
+	if(ipcbus_remove_policy(srv,PERM "/mine"))return 45;
+	ipcbus_value_free(v);
+	return result;
 }
 
 static void test_perm(int bus){
@@ -2563,7 +2616,9 @@ static void test_pool_share(void){
 	int server=new_bus(),status,first=-9,second=-9;
 	pid_t pid;
 	// a server that never reads what comes: what callers send stays in its pool
-	check(server>=0&&ipcbus_create_method(server,SHARE_PATH,"Hold",on_hold,NULL)>=0,"a server that reads nothing");
+	int method=ipcbus_create_method(server,SHARE_PATH,"Hold",on_hold,NULL);
+
+	check(server>=0&&method>=0&&!ipcbus_chmod(method,0555),"a server that reads nothing");
 	if((pid=fork())==0)_exit(share_caller(1011));
 	if(pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status))first=WEXITSTATUS(status);
 	if((pid=fork())==0)_exit(share_caller(1012));
@@ -2662,6 +2717,13 @@ void test_ipcbus(void){
 	if(ready)test_oneway(bus);
 	test_property_many(bus);
 	test_property_batch_ends(bus);
+	test_default_modes(bus);
+	check(!ipcbus_set_policy(bus,"/ktest/perm/mine",STRANGER,-1),
+		"grant the permission fixture its private creation prefix");
+	check(!ipcbus_set_policy(bus,BYTES_PATH,1008,-1),
+		"grant the property-quota fixture its creation prefix");
+	check(!ipcbus_set_policy(bus,"/ktest/hoard",1001,-1)&&!ipcbus_set_policy(bus,"/ktest/pass",1002,-1),
+		"grant descriptor-quota fixtures separate creation prefixes");
 	test_policy(bus);
 	test_policy_queue(bus);
 	test_busctl(bus);

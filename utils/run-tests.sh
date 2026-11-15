@@ -2687,7 +2687,12 @@ if group_selected runner-groups;then
 	TESTS=$((TESTS+1))
 	if env -u QEMU_CPU O="$BUILD_DIR" \
 		python3 "$TOPDIR/utils/test-run-tests-groups.py" \
-		>"$LOGDIR/runner-groups.log" 2>&1;then
+		>"$LOGDIR/runner-groups.log" 2>&1&&
+		python3 "$TOPDIR/utils/test-ipcbus-method-policy-checker.py" >>"$LOGDIR/runner-groups.log" 2>&1&&
+		O="$BUILD_DIR" python3 "$TOPDIR/utils/test-ipcbus-window-policy.py" >>"$LOGDIR/runner-groups.log" 2>&1&&
+		O="$BUILD_DIR" python3 "$TOPDIR/utils/test-ipcbus-session-policy.py" >>"$LOGDIR/runner-groups.log" 2>&1&&
+		O="$BUILD_DIR" python3 "$TOPDIR/utils/test-ipcbus-vm-policy.py" >>"$LOGDIR/runner-groups.log" 2>&1&&
+		python3 "$TOPDIR/utils/test-ipcbus-method-policy.py" >>"$LOGDIR/runner-groups.log" 2>&1;then
 		say "  ok   runner-groups: test selection and prebuilt fixtures"
 	else
 		echo "FAIL runner-groups"

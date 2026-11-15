@@ -2,6 +2,7 @@
 /* FUSE connections and control state on ipcbus. */
 
 #define TAG "fuse-ipcbus"
+#include<kernel/ns/capable.h>
 #include<defines.h>
 #include<errno.h>
 #include<limits.h>
@@ -202,7 +203,7 @@ static int fuse_abort_call(ipcbus_kcall*call,void*priv){
 	size_t length;
 	int r;
 	ipcbus_kcall_creds(call,&uid,NULL);
-	if(uid&&uid!=object->owner_uid)return -EACCES;
+	if(uid!=object->owner_uid&&!ipcbus_kcall_capable(call,NS_CAP_SYS_ADMIN))return -EACCES;
 	if((r=fuse_connection_abort_by_id(object->id)))return -r;
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);ipcbus_write_map_end(&w);
@@ -246,8 +247,7 @@ void fuse_ipcbus_connection_add(void**slot,uint64_t id,
 		&object->capabilities);
 	if(!r)r=ipcbus_kchannel_create_mode(object->path,"Changed",0400,
 		&object->changed);
-	if(!r)r=ipcbus_kmethod_create_mode(object->path,"Abort",0,0600,
-		fuse_abort_call,object,&object->abort);
+	if(!r)r=ipcbus_kmethod_create_group(object->path,"Abort",0,0,0700,fuse_abort_call,object,&object->abort);
 	if(r)goto fail;
 	if(object->owner_uid){
 		ipcbus_kproperty_set_perm(object->info,object->owner_uid,0,0400,NULL,0);

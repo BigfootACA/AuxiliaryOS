@@ -395,14 +395,14 @@ static int loop_leaf_init(struct loop_leaf*leaf,unsigned index){
 	LOOP_OBJECT_CREATE("Capabilities",ipcbus_kproperty_create_lazy(leaf->path,
 		"Capabilities",0,0444,NULL,loop_leaf_capabilities_read,leaf,
 		&leaf->capabilities));
-	LOOP_OBJECT_CREATE("Configure",ipcbus_kmethod_create_mode(leaf->path,
-		"Configure",0,0600,loop_leaf_configure_call,leaf,&leaf->configure));
-	LOOP_OBJECT_CREATE("Detach",ipcbus_kmethod_create_mode(leaf->path,
-		"Detach",0,0600,loop_leaf_detach_call,leaf,&leaf->detach));
-	LOOP_OBJECT_CREATE("Resize",ipcbus_kmethod_create_mode(leaf->path,
-		"Resize",0,0600,loop_leaf_resize_call,leaf,&leaf->resize));
-	LOOP_OBJECT_CREATE("SetFlags",ipcbus_kmethod_create_mode(leaf->path,
-		"SetFlags",0,0600,loop_leaf_set_flags_call,leaf,&leaf->set_flags));
+	LOOP_OBJECT_CREATE("Configure",ipcbus_kmethod_create_group(leaf->path,"Configure",0,0,0700,
+		loop_leaf_configure_call,leaf,&leaf->configure));
+	LOOP_OBJECT_CREATE("Detach",ipcbus_kmethod_create_group(leaf->path,"Detach",0,0,0700,
+		loop_leaf_detach_call,leaf,&leaf->detach));
+	LOOP_OBJECT_CREATE("Resize",ipcbus_kmethod_create_group(leaf->path,"Resize",0,0,0700,
+		loop_leaf_resize_call,leaf,&leaf->resize));
+	LOOP_OBJECT_CREATE("SetFlags",ipcbus_kmethod_create_group(leaf->path,"SetFlags",0,0,0700,
+		loop_leaf_set_flags_call,leaf,&leaf->set_flags));
 	LOOP_OBJECT_CREATE("Changed",ipcbus_kchannel_create_mode(leaf->path,
 		"Changed",0444,&leaf->changed));
 	return 0;
@@ -428,8 +428,8 @@ static int loop_objects_init(void){
 	if((r=ipcbus_kproperty_create_lazy(LOOP_OBJECT_PATH,"Capabilities",0,
 	   0444,NULL,loop_root_capabilities_read,NULL,&loop_root_capabilities)))
 		goto fail;
-	if((r=ipcbus_kmethod_create_mode(LOOP_OBJECT_PATH,"Create",0,0600,
-	   loop_create_call,NULL,&loop_create)))goto fail;
+	r=ipcbus_kmethod_create_group(LOOP_OBJECT_PATH,"Create",0,0,0700,loop_create_call,NULL,&loop_create);
+	if(r)goto fail;
 	if((r=ipcbus_collection_init(&loop_root,LOOP_OBJECT_PATH)))goto fail;
 	loop_objects_ready=true;
 out:

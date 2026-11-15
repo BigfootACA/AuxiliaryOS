@@ -109,13 +109,18 @@ static int desktop_session_posix_sleep(void*opaque,unsigned milliseconds){
 	return 0;
 }
 
-/* Logout ends the session as SIGTERM does; only its own user, or root, may ask. */
+static bool desktop_session_authorized(const ipcbus_message*message,ipcbus_call*call){
+	if(message->uid!=geteuid()){
+		(void)ipcbus_reply_error(call,-EACCES,DESKTOP_SESSION_ERROR "AccessDenied",strerror(EACCES));
+		return false;
+	}
+	return true;
+}
+
+/* Only the session's user may change its lifecycle. */
 static int32_t desktop_session_on_logout(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	(void)bus,(void)userdata;
-	if(message->uid&&message->uid!=geteuid()){
-		(void)ipcbus_reply_error(call,-EACCES,DESKTOP_SESSION_ERROR "AccessDenied",strerror(EACCES));
-		return -EACCES;
-	}
+	if(!desktop_session_authorized(message,call))return -EACCES;
 	desktop_session_received_signal=SIGTERM;
 	return 0;
 }
@@ -163,7 +168,8 @@ static int32_t desktop_session_on_test_app(int bus,ipcbus_call*call,
 
 /* The boot menu chose the desktop and stays up until a shell shows, so the screen never goes empty. */
 static int32_t desktop_session_on_continue(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
-	(void)bus,(void)call,(void)message,(void)userdata;
+	(void)bus,(void)userdata;
+	if(!desktop_session_authorized(message,call))return -EACCES;
 	desktop_session_menu_continued=1;
 	return 0;
 }
@@ -172,7 +178,8 @@ static int32_t desktop_session_on_continue(int bus,ipcbus_call*call,const ipcbus
 static int32_t desktop_session_on_shown(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	ipcbus_value*shown;
 	int r;
-	(void)bus,(void)call,(void)message,(void)userdata;
+	(void)bus,(void)userdata;
+	if(!desktop_session_authorized(message,call))return -EACCES;
 	if(!(shown=ipcbus_value_int(1)))return -errno;
 	r=ipcbus_property_set(desktop_session_shown_property,shown);
 	ipcbus_value_free(shown);
@@ -194,13 +201,15 @@ static int desktop_session_bus_open(void){
 		errno=saved;
 		return -1;
 	}
-	if(ipcbus_create_method(bus,GUI_SESSION_PATH,"Logout",desktop_session_on_logout,NULL)<0||
+	if(ipcbus_set_mode(bus,0500)<0||
+		ipcbus_create_method(bus,GUI_SESSION_PATH,"Logout",desktop_session_on_logout,NULL)<0||
 		ipcbus_create_method(bus,GUI_SESSION_PATH,"Continue",desktop_session_on_continue,NULL)<0||
 		ipcbus_create_method(bus,GUI_SESSION_PATH,"Shown",desktop_session_on_shown,NULL)<0||
 	#ifdef CONFIG_SELFTEST
 		ipcbus_create_method(bus,GUI_SESSION_PATH,"TestAppRead",
 			desktop_session_on_test_app,NULL)<0||
 	#endif
+		ipcbus_set_mode(bus,0444)<0||
 		(desktop_session_shown_property=ipcbus_create_property(
 			bus,GUI_SESSION_PATH,"DesktopShown",0,initial,NULL,NULL
 		))<0||desktop_saved_state_open(&desktop_session_saved_state,bus)<0){

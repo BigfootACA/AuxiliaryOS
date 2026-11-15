@@ -30,6 +30,7 @@
  *          how many
  */
 #define TAG "ipcbus"
+#include<kernel/ns/capable.h>
 #include"ipcbus-private.h"
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
@@ -284,7 +285,7 @@ static int policy(ipcbus_kcall*call,void*priv){
 	if(prefix){
 		bool remove=false;
 		int64_t uid=-1,gid=-1;
-		if(call->who.uid)return -EPERM;
+		if(!ipcbus_kcall_capable(call,NS_CAP_IPC_OWNER))return -EPERM;
 		(void)ipcbus_view_bool(ipcbus_view_get(request,"remove"),&remove);
 		if(remove)r=ipcbus_policy_remove(prefix);
 		else if(!ipcbus_view_int(ipcbus_view_get(request,"uid"),&uid)||uid<0||uid>UINT32_MAX)r=EINVAL;
@@ -305,15 +306,20 @@ static void ipcbus_builtin_init(void){
 	ipcbus_kmethod*m;
 	int r;
 	ipcbus_pending_cache_init();
-	if((r=ipcbus_kmethod_create(BUS_PATH,"Ping",ping,NULL,&m)))
+	r=ipcbus_kmethod_create_group(BUS_PATH,"Ping",0,0,0555,ping,NULL,&m);
+	if(r)
 		log_error("register " BUS_PATH " Ping failed: %s",strerror(r));
-	if((r=ipcbus_kmethod_create(KERNEL_PATH,"Stats",stats,NULL,&m)))
+	r=ipcbus_kmethod_create_group(KERNEL_PATH,"Stats",0,0,0555,stats,NULL,&m);
+	if(r)
 		log_error("register " KERNEL_PATH " Stats failed: %s",strerror(r));
-	if((r=ipcbus_kmethod_create(BUS_PATH,"List",list_names,NULL,&m)))
+	r=ipcbus_kmethod_create_group(BUS_PATH,"List",0,0,0555,list_names,NULL,&m);
+	if(r)
 		log_error("register " BUS_PATH " List failed: %s",strerror(r));
-	if((r=ipcbus_kmethod_create(BUS_PATH,"Properties",properties,NULL,&m)))
+	r=ipcbus_kmethod_create_group(BUS_PATH,"Properties",0,0,0555,properties,NULL,&m);
+	if(r)
 		log_error("register " BUS_PATH " Properties failed: %s",strerror(r));
-	if((r=ipcbus_kmethod_create(KERNEL_PATH,"Policy",policy,NULL,&m)))
+	r=ipcbus_kmethod_create_group(KERNEL_PATH,"Policy",0,0,0555,policy,NULL,&m);
+	if(r)
 		log_error("register " KERNEL_PATH " Policy failed: %s",strerror(r));
 }
 

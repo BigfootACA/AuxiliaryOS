@@ -324,6 +324,7 @@ int task_start(task*t){
 	priority=t->priority;
 	strlcpy(name,t->name?:"(unnamed)",sizeof(name));
 	list_obj_add(&sched_tasks,&t->all);
+	sched_task_index_add_locked(t);
 	if(t->mm&&t->mm->reclaiming){
 		/* Join an in-flight address-space pin without becoming runnable. */
 		t->state=TASK_READY;

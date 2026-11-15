@@ -569,12 +569,12 @@ static int session_objects_add(struct gpio_bus_session*session){
 	   &session->capabilities)))return r;
 	if((r=ipcbus_kchannel_create_mode(session->path,"Events",0444,
 	   &session->events)))return r;
-	if((r=ipcbus_kmethod_create_mode(session->path,"SetValues",0,0555,
-	   session_set_values_call,session,&session->set_values)))return r;
-	if((r=ipcbus_kmethod_create_mode(session->path,"Reconfigure",0,0555,
-	   session_reconfigure_call,session,&session->reconfigure)))return r;
-	if((r=ipcbus_kmethod_create_mode(session->path,"Close",0,0555,
-	   session_close_call,session,&session->close)))return r;
+	r=ipcbus_kmethod_create_group(session->path,"SetValues",0,0,0555,session_set_values_call,session,&session->set_values);
+	if(r)return r;
+	r=ipcbus_kmethod_create_group(session->path,"Reconfigure",0,0,0555,session_reconfigure_call,session,&session->reconfigure);
+	if(r)return r;
+	r=ipcbus_kmethod_create_group(session->path,"Close",0,0,0555,session_close_call,session,&session->close);
+	if(r)return r;
 	ipcbus_kproperty_set_owner_bus(session->owner_bus_prop,
 		session->owner_bus);
 	ipcbus_kproperty_set_owner_bus(session->state,session->owner_bus);

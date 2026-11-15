@@ -637,9 +637,9 @@ static const kobject_bus_property node_properties[]={
 #undef NODE_PROP
 
 static const kobject_bus_method root_methods[]={
-	{.name="Snapshot",.call=snapshot,.mode=0444},
-	{.name="ListPage",.call=list_page,.mode=0444},
-	{.name="Describe",.call=describe,.mode=0444},
+	{.name="Snapshot",.call=snapshot,.mode=0555,.group=0},
+	{.name="ListPage",.call=list_page,.mode=0555,.group=0},
+	{.name="Describe",.call=describe,.mode=0555,.group=0},
 };
 static const kobject_bus_desc root_desc={
 	.properties=root_properties,.nproperties=ARRAY_SIZE(root_properties),

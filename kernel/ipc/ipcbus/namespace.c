@@ -211,7 +211,7 @@ uint64_t ipcbus_siphash(const uint64_t key[2],const void*data,size_t len){
 void ipcbus_read_current(ipcbus_kread*read,const ipcbus_conn*bus){
 	task*t=task_current();
 	*read=(ipcbus_kread){.bus=bus?bus->id:0};
-	if(!t||!t->mm){
+	if((bus&&bus->kernel)||!t||!t->mm){
 		read->kernel=true;
 		return;
 	}

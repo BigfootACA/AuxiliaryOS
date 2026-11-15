@@ -618,7 +618,7 @@ static int ipcbus_hid_selftest(void){
 		"session State is owner-only");
 	check(!list_mode(session,"Events",IPCBUS_OBJ_CHANNEL,&mode)&&mode==0400,
 		"session Events is owner-only");
-	check(!list_mode(session,"Write",IPCBUS_OBJ_METHOD,&mode)&&mode==0600,
+	check(!list_mode(session,"Write",IPCBUS_OBJ_METHOD,&mode)&&mode==0700,
 		"session Write requires output authority");
 	check(!ipcbus_kconn_subscribe(conn,session,"Events",1,&subscription),
 		"subscribe to private HID reports");

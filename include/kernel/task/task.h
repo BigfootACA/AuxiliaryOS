@@ -194,6 +194,8 @@ struct task{
 	bool timed_queued;
 	// linkage into the global task list
 	list all;
+	/* Hash linkage for scheduler-protected PID lookup. */
+	list pid_hash;
 	pid_t pid;
 	/* Per-thread errno, kept out of CPU storage used by interrupt handlers. */
 	int errno_value;

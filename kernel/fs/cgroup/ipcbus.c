@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
+#include<kernel/ns/capable.h>
 #include"cgroup-private.h"
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/task/task-api.h>
@@ -59,9 +60,7 @@ void cgroup_ipcbus_events(void){
 }
 
 static int cgroup_root_only(ipcbus_kcall*call){
-	uid_t uid=0;
-	ipcbus_kcall_creds(call,&uid,NULL);
-	return uid?EACCES:0;
+	return ipcbus_kcall_capable(call,NS_CAP_SYS_ADMIN)?0:EACCES;
 }
 
 static int cgroup_write_group(ipcbus_kcall*call,const char*path){
@@ -203,11 +202,9 @@ static int cgroup_objects_init(void){
 	int r=0;
 	mutex_lock_uninterruptible(&objects_lock);
 	if(objects_ready){mutex_unlock(&objects_lock);return 0;}
-	for(size_t i=0;i<ARRAY_SIZE(methods)&&!r;i++)r=ipcbus_kmethod_create(
-		CGROUP_BUS_PATH,methods[i].name,methods[i].fn,NULL,&created[i]);
 	for(size_t i=0;i<ARRAY_SIZE(methods)&&!r;i++)
-		r=ipcbus_kmethod_set_perm(created[i],0,0,
-			!strcmp(methods[i].name,"Self")?0555:0500,NULL,0);
+		r=ipcbus_kmethod_create_group(CGROUP_BUS_PATH,methods[i].name,0,0,
+			!strcmp(methods[i].name,"Self")?0555:0500,methods[i].fn,NULL,&created[i]);
 	if(!r)r=ipcbus_kchannel_create(CGROUP_BUS_PATH,"Events",&channel);
 	if(!r)r=ipcbus_kchannel_set_perm(channel,0,0,0444,NULL,0);
 	if(r){

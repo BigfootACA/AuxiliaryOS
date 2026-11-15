@@ -233,8 +233,7 @@ void storage_control_init(void){
 	if(!r)r=ipcbus_kchannel_create_mode(STORAGE_BUS_PATH,"Changed",0444,
 		&changed_channel);
 	for(unsigned i=0;!r&&i<ARRAY_SIZE(names);i++){
-		r=ipcbus_kmethod_create(STORAGE_BUS_PATH,names[i],methods[i],NULL,&objects[i]);
-		if(!r)r=ipcbus_kmethod_set_perm(objects[i],0,0,0600,NULL,0);
+		r=ipcbus_kmethod_create_group(STORAGE_BUS_PATH,names[i],0,0,0700,methods[i],NULL,&objects[i]);
 	}
 	if(!r){usb_composite_switch_notify(publish_switch);publish_switch();return;}
 	for(unsigned i=0;i<ARRAY_SIZE(names);i++)ipcbus_kmethod_destroy(objects[i]);

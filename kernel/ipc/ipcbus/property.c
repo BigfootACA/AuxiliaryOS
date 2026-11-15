@@ -192,7 +192,6 @@ static int review_kernel(ipcbus_kcall*kc,void*priv){
 
 static int property_create_inner(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,uint32_t mode,uint64_t owner_bus,ipcbus_kpublication*pub,ipcbus_pvalue*value,ipcbus_kproperty_review_fn fn,ipcbus_kproperty_read_fn read,void*priv,bool per_caller,ipcbus_property**out){
 	ipcbus_property*prop,*dropped=NULL;
-	perm_cred cred;
 	ipcbus_entry*e;
 	ipcbus_msg msg;
 	uint32_t kept;
@@ -237,7 +236,6 @@ static int property_create_inner(ipcbus_conn*conn,file*bus,const char*path,const
 	ipcbus_perm_init(&prop->perm,conn?&prop->owner:NULL,mode);
 	prop->perm.owner_bus=owner_bus;
 	prop->perm.publication=ipcbus_kpublication_get(pub);
-	perm_cred_current(&cred);
 	// given back when it goes, left behind or not, as ipcbus_property_put does
 	if((r=ipcbus_name_charge(conn&&!conn->kernel,path,&prop->charged))||(r=ipcbus_charge_grow(&prop->charged,ipcbus_value_weight(value)))||
 		(r=ipcbus_entry_get(IPCBUS_KIND_PROPERTY,path,name,true,&prop->entry))){
@@ -255,7 +253,7 @@ static int property_create_inner(ipcbus_conn*conn,file*bus,const char*path,const
 	if(prop->review)prop->review->call_type=IPCBUS_MSG_SET;
 	(void)mutex_lock_uninterruptible(&e->wlock);
 	spinlock_lock(&e->lock);
-	if(e->prop&&e->prop->orphaned&&conn&&(prop->scoped||!perm_is_owner(&cred,e->prop->perm.uid))){
+	if(e->prop&&e->prop->orphaned&&conn&&(prop->scoped||!ipcbus_policy_owns(path))){
 		spinlock_unlock(&e->lock);
 		mutex_unlock(&e->wlock);
 		ipcbus_pvalue_put(value);
@@ -279,6 +277,8 @@ static int property_create_inner(ipcbus_conn*conn,file*bus,const char*path,const
 		old->desc=NULL;
 		prop->perm=old->perm;
 		old->perm=unused;
+		prop->perm.uid=prop->owner.uid;
+		prop->perm.gid=prop->owner.gid;
 		e->prop=prop;
 		// weighed while nothing can write it over and free what is weighed
 		kept=ipcbus_value_weight(prop->value)+ipcbus_value_weight(prop->desc);

@@ -517,16 +517,16 @@ static const kobject_bus_property block_object_properties[]={
 	PROP("State",MAP,BLK_PROP_STATE),PROP("Statistics",MAP,BLK_PROP_STATISTICS),
 };
 static const kobject_bus_method block_object_methods[]={
-	{.name="Rescan",.call=block_object_rescan,.mode=0500},
-	{.name="Flush",.call=block_object_flush,.mode=0500},
-	{.name="SetReadOnly",.call=block_object_set_read_only,.mode=0500},
-	{.name="Snapshot",.call=block_object_snapshot,.mode=0555},
-	{.name="UfsBootLunRead",.call=block_object_ufs_boot_lun_read,.mode=0500},
-	{.name="UfsBootLunWrite",.call=block_object_ufs_boot_lun_write,.mode=0500},
-	{.name="ClaimRange",.call=block_object_claim_range,.mode=0600},
-	{.name="ReleaseRange",.call=block_object_release_range,.mode=0600},
-	{.name="DowngradeRange",.call=block_object_downgrade_range,.mode=0600},
-	{.name="UpgradeRange",.call=block_object_upgrade_range,.mode=0600},
+	{.name="Rescan",.call=block_object_rescan,.mode=0500,.group=0},
+	{.name="Flush",.call=block_object_flush,.mode=0500,.group=0},
+	{.name="SetReadOnly",.call=block_object_set_read_only,.mode=0500,.group=0},
+	{.name="Snapshot",.call=block_object_snapshot,.mode=0555,.group=0},
+	{.name="UfsBootLunRead",.call=block_object_ufs_boot_lun_read,.mode=0500,.group=0},
+	{.name="UfsBootLunWrite",.call=block_object_ufs_boot_lun_write,.mode=0500,.group=0},
+	{.name="ClaimRange",.call=block_object_claim_range,.mode=0600,.group=0},
+	{.name="ReleaseRange",.call=block_object_release_range,.mode=0600,.group=0},
+	{.name="DowngradeRange",.call=block_object_downgrade_range,.mode=0600,.group=0},
+	{.name="UpgradeRange",.call=block_object_upgrade_range,.mode=0600,.group=0},
 };
 static const kobject_bus_desc block_object_desc={
 	.properties=block_object_properties,.nproperties=ARRAY_SIZE(block_object_properties),
@@ -856,8 +856,8 @@ static void block_objects_init(void){
 	if(!r)r=ipcbus_kproperty_create_lazy(BLOCK_PATH,"AllowRawWriteWhileMounted",
 		IPCBUS_PROP_REVIEW,0600,block_raw_write_review,block_raw_write_read,
 		NULL,&raw_write);
-	if(!r)r=ipcbus_kmethod_create_mode(BLOCK_PATH,"BlockListPage",0,0555,block_list_page,NULL,&list_page);
-	if(!r)r=ipcbus_kmethod_create_mode(BLOCK_PATH,"PartitionEdit",0,0500,block_partition_edit,NULL,&edit);
+	if(!r)r=ipcbus_kmethod_create_group(BLOCK_PATH,"BlockListPage",0,0,0555,block_list_page,NULL,&list_page);
+	if(!r)r=ipcbus_kmethod_create_group(BLOCK_PATH,"PartitionEdit",0,0,0500,block_partition_edit,NULL,&edit);
 	if(r){
 		ipcbus_kmethod_destroy(list_page);
 		ipcbus_kmethod_destroy(edit);

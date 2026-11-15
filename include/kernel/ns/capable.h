@@ -11,6 +11,7 @@ extern "C"{
 #endif
 struct ns_common;
 struct task;
+#define NS_CAP_DAC_OVERRIDE 1U
 
 /* The capabilities this kernel models, numbered as Linux does. */
 #define NS_CAP_CHOWN 0U
@@ -26,6 +27,7 @@ struct task;
 #define NS_CAP_NET_RAW   13U
 #define NS_CAP_IPC_LOCK  14U
 #define NS_CAP_IPC_OWNER 15U
+#define NS_CAP_SYS_MODULE 16U
 #define NS_CAP_SYS_PTRACE 19U
 #define NS_CAP_SYS_ADMIN 21U
 #define NS_CAP_SYS_NICE  23U

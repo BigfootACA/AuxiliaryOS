@@ -128,8 +128,9 @@ void net_bus_write_neighbours(
 
 int net_bus_neighbours_add(struct net_bus_link*link){
 	int r;
-	if((r=ipcbus_kmethod_create(link->path,"SetNeighbour",
-		net_bus_set_neighbour,link,&link->set_neighbour)))return r;
-	return ipcbus_kmethod_create(link->path,"DeleteNeighbour",
+	r=ipcbus_kmethod_create_group(link->path,"SetNeighbour",0,IPCBUS_GROUP_NETADMIN,0750,
+		net_bus_set_neighbour,link,&link->set_neighbour);
+	if(r)return r;
+	return ipcbus_kmethod_create_group(link->path,"DeleteNeighbour",0,IPCBUS_GROUP_NETADMIN,0750,
 		net_bus_delete_neighbour,link,&link->delete_neighbour);
 }

@@ -40,6 +40,8 @@ typedef struct sched_cpu{
 }sched_cpu;
 
 extern list_queue sched_ready[SCHED_PRIORITY_COUNT];
+extern void sched_task_index_add_locked(task*t);
+extern void sched_task_index_remove_locked(task*t);
 extern uint64_t sched_ready_map;
 extern size_t sched_ready_count;
 extern size_t sched_unbound_ready;

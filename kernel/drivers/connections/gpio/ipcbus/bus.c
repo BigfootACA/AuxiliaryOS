@@ -344,10 +344,10 @@ static int gpio_chip_members_add(struct gpio_bus*bus){
 #undef GPIO_CHIP_PROP
 	if((r=ipcbus_kchannel_create_mode(bus->path,"Changed",0444,
 	   &bus->changed)))goto fail;
-	if((r=ipcbus_kmethod_create_mode(bus->path,"Snapshot",0,0555,
-	   gpio_chip_snapshot_call,bus,&bus->snapshot)))goto fail;
-	if((r=ipcbus_kmethod_create_mode(bus->path,"Request",0,0700,
-	   gpio_chip_request_call,bus,&bus->request)))goto fail;
+	r=ipcbus_kmethod_create_group(bus->path,"Snapshot",0,0,0555,gpio_chip_snapshot_call,bus,&bus->snapshot);
+	if(r)goto fail;
+	r=ipcbus_kmethod_create_group(bus->path,"Request",0,0,0700,gpio_chip_request_call,bus,&bus->request);
+	if(r)goto fail;
 	return 0;
 fail:
 	return r;
@@ -615,8 +615,8 @@ static int gpio_root_init(void){
 		gpio_root_capabilities_read,NULL,&gpio_root_capabilities));
 	GPIO_ROOT_CREATE("Changed",ipcbus_kchannel_create_mode(GPIO_BUS_PATH,
 		"Changed",0444,&gpio_root_changed));
-	GPIO_ROOT_CREATE("ListPage",ipcbus_kmethod_create_mode(GPIO_BUS_PATH,
-		"ListPage",0,0555,gpio_root_list_page_call,NULL,&gpio_root_list_page));
+	GPIO_ROOT_CREATE("ListPage",ipcbus_kmethod_create_group(GPIO_BUS_PATH,"ListPage",0,0,0555,
+		gpio_root_list_page_call,NULL,&gpio_root_list_page));
 	gpio_root_ready=true;
 done:
 	mutex_unlock(&gpio_root_init_lock);

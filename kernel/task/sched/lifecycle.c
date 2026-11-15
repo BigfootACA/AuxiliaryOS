@@ -10,8 +10,54 @@
 #include<kernel/mm/vma.h>
 #include<kernel/ns/nsproxy.h>
 #include<kernel/security/seccomp.h>
+#include<kernel/task/perm.h>
 
 static unsigned task_maps_rows_live;
+
+#define TASK_PID_HASH_BITS 10U
+#define TASK_PID_HASH_SIZE (1U<<TASK_PID_HASH_BITS)
+static list_queue task_pid_hash[TASK_PID_HASH_SIZE];
+
+static unsigned task_pid_hash_bucket(pid_t pid){
+	uint32_t value=(uint32_t)pid*2654435761U;
+	return value>>(32U-TASK_PID_HASH_BITS);
+}
+
+void sched_task_index_add_locked(task*t){
+	if(!t||t->pid<=0)return;
+	list_queue_push(&task_pid_hash[task_pid_hash_bucket(t->pid)],&t->pid_hash);
+}
+
+void sched_task_index_remove_locked(task*t){
+	list_queue*bucket;
+	if(!t||t->pid<=0)return;
+	bucket=&task_pid_hash[task_pid_hash_bucket(t->pid)];
+	if(t->pid_hash.prev||t->pid_hash.next||bucket->head==&t->pid_hash)
+		list_queue_remove(bucket,&t->pid_hash);
+}
+
+bool perm_cred_lookup(pid_t pid,uint64_t start_ns,perm_cred*cred,task_ptrace_creds*ptrace){
+	task*t;
+	bool found=false;
+	memzero(cred,sizeof(*cred));
+	if(!(t=task_find_start(pid,start_ns)))return false;
+	sched_lock_acquire();
+	if(t->mm&&t->state<TASK_ZOMBIE){
+		cred->uid=t->euid;cred->gid=t->egid;cred->caps=t->cap_effective;
+		cred->ngroups=MIN(t->ngroups,(uint32_t)TASK_NGROUPS);
+		memcpy(cred->groups,t->groups,cred->ngroups*sizeof(cred->groups[0]));
+		if(ptrace){
+			*ptrace=(task_ptrace_creds){.uid=t->uid,.euid=t->euid,.gid=t->gid,.egid=t->egid,
+				.tgid=t->tgid,.instance=t->instance,.mm_id=t->mm->id,.effective=t->cap_effective,
+				.permitted=t->cap_permitted,.role=t->aux_role,.valid=true};
+			strlcpy(ptrace->unit,t->aux_role_unit,sizeof(ptrace->unit));
+		}
+		found=true;
+	}
+	sched_lock_release();
+	task_put(t);
+	return found;
+}
 
 size_t task_thread_count(pid_t tgid){
 	list*l;
@@ -570,6 +616,8 @@ void task_exec_kill_threads(task*self){
 		if(!alive&&offcpu&&leader!=self){
 			pid_t tid=self->pid;
 			uint64_t start=leader->start_ns;
+			sched_task_index_remove_locked(self);
+			sched_task_index_remove_locked(leader);
 			for(size_t index=0;index<PID_NS_MAX;index++){
 				uint32_t swap=self->pid_numbers[index].nr;
 				self->pid_numbers[index].nr=leader->pid_numbers[index].nr;
@@ -587,6 +635,7 @@ void task_exec_kill_threads(task*self){
 			self->ns_sid=leader->ns_sid;
 			self->start_ns=start;
 			self->detached=false;
+			sched_task_index_add_locked(self);
 			list_obj_strip(&sched_tasks,&leader->all);
 			leader->reaped=true;
 			if(likely(__atomic_load_n(&sched_zombie_count,__ATOMIC_RELAXED)>0))
@@ -725,6 +774,7 @@ static bool task_wait_child_locked(
 }
 
 static void task_wait_reap_locked(task*t){
+	sched_task_index_remove_locked(t);
 	list_obj_strip(&sched_tasks,&t->all);
 	t->reaped=true;
 	if(likely(__atomic_load_n(&sched_zombie_count,__ATOMIC_RELAXED)>0))
@@ -918,6 +968,7 @@ intn_t task_wait4(pid_t pid,int*status,int options){
 			// a process ended as a whole has the status it ended by, not its leader's own
 			if(t->group_exited)st=t->group_exit_signal?(t->group_exit_signal&0x7f):((t->group_exit_code&0xff)<<8);
 			else st=t->exit_signal?(t->exit_signal&0x7f):((t->exit_code&0xff)<<8);
+			sched_task_index_remove_locked(t);
 			list_obj_strip(&sched_tasks,&t->all);
 			t->reaped=true;
 			if(likely(__atomic_load_n(
@@ -1028,6 +1079,7 @@ static int join_task(task*t,int*code,bool handoff){
 		RET(ESRCH);
 	}
 	if(code)*code=t->exit_code;
+	sched_task_index_remove_locked(t);
 	list_obj_strip(&sched_tasks,&t->all);
 	t->reaped=true;
 	if(likely(__atomic_load_n(&sched_zombie_count,__ATOMIC_RELAXED)>0))
@@ -1096,6 +1148,7 @@ static bool reap_one(void){
 		if(!t->detached)continue;
 		// still switching off its stack
 		if(t->oncpu)continue;
+		sched_task_index_remove_locked(t);
 		list_obj_strip(&sched_tasks,&t->all);
 		t->reaped=true;
 		if(likely(__atomic_load_n(
@@ -1164,19 +1217,17 @@ static void sched_reaper_start(void){
 REGISTER_TASK_INIT(sched_reaper_start);
 
 /*
- * Look a task up by pid. Declared since the scheduler was written but never
- * implemented, so anything that wanted to name a task by number had nothing
- * to call. A task that has exited but not yet been reaped is still on the
- * list and is deliberately still findable, which is what lets a waiter see
- * the exit code.
+ * Find a task in the PID hash. The scheduler lock protects each bucket and
+ * the task's PID, and a zombie stays indexed until it is reaped.
  */
 task*task_find(pid_t pid){
 	list*l;
 	task*found=NULL;
 	if(unlikely(pid<=0))return NULL;
 	sched_lock_acquire();
-	if((l=list_first(sched_tasks)))do{
-		container_val(t,l,task,all);
+	list_queue*bucket=&task_pid_hash[task_pid_hash_bucket(pid)];
+	if((l=list_first(bucket->head)))do{
+		container_val(t,l,task,pid_hash);
 		if(t->pid!=pid)continue;
 		found=t;
 		break;
@@ -1190,8 +1241,9 @@ task*task_find_get(pid_t pid){
 	task*found=NULL;
 	if(unlikely(pid<=0))return NULL;
 	sched_lock_acquire();
-	if((l=list_first(sched_tasks)))do{
-		container_val(t,l,task,all);
+	list_queue*bucket=&task_pid_hash[task_pid_hash_bucket(pid)];
+	if((l=list_first(bucket->head)))do{
+		container_val(t,l,task,pid_hash);
 		if(t->pid!=pid)continue;
 		found=task_get(t);
 		break;

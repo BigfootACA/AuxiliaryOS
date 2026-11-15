@@ -17615,6 +17615,7 @@ int main(int argc,char**argv){
 		return ktest_pid_ppid_probe();
 	// which user it runs as, for a set-user-id copy of ktest
 	if(argc==2&&!strcmp(argv[1],"--euid-probe"))return (int)(geteuid()&0xFF);
+	if(argc==2&&!strcmp(argv[1],"--setgroups-atomic"))return setgroups(0,NULL)?1:0;
 	if(argc==2&&!strcmp(argv[1],"--secure-probe"))return secure_probe();
 	if (argc == 3 && !strcmp(argv[1], "--role-probe"))
 		return role_probe_main(argc, argv);

@@ -639,7 +639,8 @@ static int do_serve(const char*path,const char*name,const char*value){
 	}
 	answer_text=value;
 	target=(named){path,name};
-	if(ipcbus_create_method(bus,path,name,on_serve,&target)<0)return failed(name,errno);
+	if(ipcbus_set_mode(bus,0700)<0||ipcbus_create_method(bus,path,name,on_serve,&target)<0)
+		return failed(name,errno);
 	return run(NULL,-1)?0:1;
 }
 

@@ -95,7 +95,7 @@ int coro_bus_diagnostics(coro_bus*b,const char*path){
 	if(count>=16)return __coro_fail(EAGAIN);
 	int method=ipcbus_create_method(bus,path,"DumpCoroutines",dump,l);
 	if(method<0)return -1;
-	if(ipcbus_chmod(method,0600)<0){int error=errno;ipcbus_close(method);return __coro_fail(error);}
+	if(ipcbus_chmod(method,0700)<0){int error=errno;ipcbus_close(method);return __coro_fail(error);}
 	coro_diag*d=calloc(1,sizeof(*d));
 	if(!d){ipcbus_close(method);return -1;}
 	ipcbus_writer w;

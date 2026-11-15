@@ -562,14 +562,13 @@ static int console_publish(virt_console*c){
 		0444,NULL,read_epoch,c,&c->props[2])))return r;
 	if((r=ipcbus_kproperty_create_lazy(c->path,"Counters",IPCBUS_PROP_READONLY,
 		0444,NULL,read_counters,c,&c->props[3])))return r;
-	if((r=ipcbus_kmethod_create(c->path,"Attach",virt_console_attach_method,c,
-		&c->attach_method)))return r;
-	if((r=ipcbus_kmethod_create(c->path,"Stop",virt_console_stop_method,c,
-		&c->stop_method)))return r;
+	r=ipcbus_kmethod_create_group(c->path,"Attach",0,0,0700,virt_console_attach_method,c,&c->attach_method);
+	if(r)return r;
+	r=ipcbus_kmethod_create_group(c->path,"Stop",0,0,0700,virt_console_stop_method,c,&c->stop_method);
+	if(r)return r;
 	for(i=0;i<ARRAY_SIZE(c->props);i++)
 		if((r=ipcbus_kproperty_set_perm(c->props[i],0,0,0500,NULL,0)))return r;
-	if((r=ipcbus_kmethod_set_perm(c->attach_method,0,0,0700,NULL,0)))return r;
-	return ipcbus_kmethod_set_perm(c->stop_method,0,0,0700,NULL,0);
+	return 0;
 }
 
 /*

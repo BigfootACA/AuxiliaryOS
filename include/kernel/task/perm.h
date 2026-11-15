@@ -62,6 +62,8 @@ typedef struct perm_cred{
 // kernel/task/perm.c: the current task's, root's for no task
 extern void perm_cred_current(perm_cred*cred);
 extern void perm_cred_task(perm_cred*cred,const task*t);
+/* A live task with the same start identity, copied under the scheduler lock. */
+extern bool perm_cred_lookup(pid_t pid,uint64_t start_ns,perm_cred*cred,task_ptrace_creds*ptrace);
 extern bool perm_cred_in_group(const perm_cred*cred,uint32_t gid);
 
 header_func bool perm_capable(const perm_cred*cred,unsigned cap){
@@ -73,6 +75,8 @@ header_func bool perm_capable(const perm_cred*cred,unsigned cap){
  * what uid and gid own with mode and acl, which may be NULL: 0 or EACCES.
  */
 extern int perm_check(const perm_cred*cred,uint32_t uid,uint32_t gid,uint32_t mode,const perm_acl*acl,uint32_t want);
+/* DAC bits and ACLs only, without privileged overrides. */
+extern int perm_check_dac(const perm_cred*cred,uint32_t uid,uint32_t gid,uint32_t mode,const perm_acl*acl,uint32_t want);
 
 // whether cred owns the inode or holds CAP_FOWNER
 extern bool perm_is_owner(const perm_cred*cred,uint32_t uid);

@@ -587,10 +587,9 @@ void rc_ipcbus_scancode(rc_dev*rc,uint64_t sequence,uint64_t monotonic_ns,
 
 static int rc_session_methods_create(struct rc_session*session){
 	int r;
-	if((r=ipcbus_kmethod_create_mode(session->path,"Transmit",0,0600,
-	   rc_session_transmit_call,session,&session->transmit)))return r;
-	return ipcbus_kmethod_create_mode(session->path,"Close",0,0600,
-		rc_session_close_call,session,&session->close);
+	r=ipcbus_kmethod_create_group(session->path,"Transmit",0,0,0700,rc_session_transmit_call,session,&session->transmit);
+	if(r)return r;
+	return ipcbus_kmethod_create_group(session->path,"Close",0,0,0700,rc_session_close_call,session,&session->close);
 }
 
 static int rc_session_create(struct rc_ipcbus_object*object,ipcbus_kcall*call){
@@ -722,8 +721,7 @@ static int rc_object_create(rc_dev*rc){
 	if(!r)r=ipcbus_kproperty_create_lazy(object->path,"Capabilities",
 		IPCBUS_PROP_READONLY,0444,NULL,rc_object_capabilities_read,object,
 		&object->capabilities);
-	if(!r)r=ipcbus_kmethod_create_mode(object->path,"Open",0,0600,
-		rc_object_open_call,object,&object->open);
+	if(!r)r=ipcbus_kmethod_create_group(object->path,"Open",0,0,0700,rc_object_open_call,object,&object->open);
 	if(r)goto fail;
 	if((r=ipcbus_collection_add(&rc_root,object->path,
 	   (uint32_t)instance)))goto fail;

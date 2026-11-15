@@ -174,7 +174,8 @@ typedef struct ipcbus_perm{
 }ipcbus_perm;
 
 // what an object's permission bits are unless it is made with others
-#define IPCBUS_MODE_DEFAULT 0777U
+#define IPCBUS_MODE_DEFAULT 0444U
+#define IPCBUS_METHOD_MODE_DEFAULT 0700U
 
 // what a node on a conn's receive queue is
 enum ipcbus_qkind{
@@ -276,6 +277,8 @@ struct ipcbus_conn{
 	uint64_t lease_bus;
 	bool closed;
 	bool kernel;
+	/* Mapping authority is a ceiling, never a substitute for live credentials. */
+	perm_cred ceiling;
 	bool fair_calls;
 	/* received privileged sensor or uevent data, so a pool remap needs the maker's ids */
 	bool sensitive;
@@ -460,6 +463,11 @@ enum ipcbus_sub_mode{
 	IPCBUS_SUB_ACTIVATOR,
 };
 
+typedef struct ipcbus_principal{
+	pid_t pid;
+	uint64_t start_ns;
+}ipcbus_principal;
+
 struct ipcbus_sub{
 	unsigned refs;
 	// never reused while the system runs, as its address may be
@@ -477,6 +485,9 @@ struct ipcbus_sub{
 	// kernel subscriptions carry their caller identity here
 	perm_cred cred;
 	uint64_t read_guard;
+	ipcbus_principal principal;
+	/* Trusted kernel connections may supply a synthetic reader identity. */
+	perm_cred kernel_cred;
 	// the caller a per-reader property value is made for
 	ipcbus_kread read_ctx;
 	// under ipcbus_prefix_lock, for one to a prefix
@@ -518,8 +529,9 @@ struct ipcbus_method{
 	uint16_t call_type;
 	// who made it, 0 for the kernel, and what it says it is, under entry->lock
 	ipcbus_sender owner;
-	// its maker's ids, groups and all, root's for the kernel: what a name handed to it is checked against
+	/* Captured for queued calls; principal refreshes policy ownership live. */
 	perm_cred cred;
+	ipcbus_principal principal;
 	ipcbus_pvalue*desc;
 	// execute: to call it, while it has the name
 	ipcbus_perm perm;
@@ -792,8 +804,8 @@ struct ipcbus_kcall{
 	bool noreply;
 	// a kernel property's review: the value being written, the request's own bytes
 	ipcbus_pvalue*value;
-	// the method's name, for monitors
-	const ipcbus_entry*about;
+	// the live method entry, used by monitor delivery when answering
+	ipcbus_entry*about;
 	// the caller's ids, NULL for the kernel, which may see everything
 	const perm_cred*cred;
 	// the caller a caller-sensitive property value is made for
@@ -938,6 +950,10 @@ extern void ipcbus_perm_init(ipcbus_perm*perm,const ipcbus_sender*who,uint32_t m
 extern void ipcbus_perm_fini(ipcbus_perm*perm);
 // whether cred, NULL for the kernel, may do want (PERM_*) to an object with perm, its entry's lock held
 extern bool ipcbus_perm_allows_locked(const ipcbus_perm*perm,const perm_cred*cred,uint32_t want);
+extern void ipcbus_principal_current(ipcbus_principal*principal);
+extern bool ipcbus_cred_live(const ipcbus_conn*conn,const ipcbus_principal*principal,perm_cred*cred);
+extern bool ipcbus_read_live(const ipcbus_sub*sub,ipcbus_kread*read);
+extern bool ipcbus_sub_may_see(const ipcbus_sub*sub,const char*path);
 // the same, taking the lock of e, the entry of the object
 extern bool ipcbus_perm_allows(ipcbus_entry*e,const ipcbus_perm*perm,const perm_cred*cred,uint32_t want);
 // the permissions of the object e names, e->lock held, NULL while there is none
@@ -971,7 +987,7 @@ extern int ipcbus_sub_create_prefix(ipcbus_conn*conn,file*bus,uint8_t mode,uint8
 extern void ipcbus_entry_changed_locked(ipcbus_entry*e,bool up);
 extern void ipcbus_entry_changed_perm_locked(ipcbus_entry*e,bool up,const ipcbus_perm*perm);
 // a copy of a call or answer about e, whose payload is in kernel memory, for every monitor of it
-extern void ipcbus_monitor(const ipcbus_entry*e,const ipcbus_msg*msg,const void*payload);
+extern void ipcbus_monitor(ipcbus_entry*e,const ipcbus_msg*msg,const void*payload);
 /*
  * Have a method nobody serves started by the activator over it, and wait
  * for it up to timeout_ms: the method, referenced, or ENOENT when there is
@@ -1055,6 +1071,9 @@ extern int ipcbus_pvalue_spill(ipcbus_conn*conn,const ipcbus_pvalue*value,ipcbus
 // method.c
 // flags are IPCBUS_REG_ALLOW_REPLACE, REPLACE and QUEUE, for a bus's method
 extern int ipcbus_method_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,uint32_t mode,uint64_t owner_bus,ipcbus_kmethod_fn fn,void*priv,ipcbus_method**out);
+extern int ipcbus_method_create_group(ipcbus_conn*conn,file*bus,const char*path,const char*name,
+	uint64_t cookie,uint32_t flags,uint32_t mode,gid_t gid,uint64_t owner_bus,
+	ipcbus_kmethod_fn fn,void*priv,ipcbus_method**out);
 // whether a method has its name, rather than waiting for it or having lost it
 extern bool ipcbus_method_owns(ipcbus_method*m);
 // one in no namespace, for e, which only whoever holds it can call
@@ -1108,11 +1127,13 @@ extern int ipcbus_path_observe(ipcbus_conn*connection,const char*path);
 extern void ipcbus_path_disconnect(ipcbus_conn*connection);
 extern void ipcbus_path_register(ipcbus_conn*connection);
 extern void ipcbus_path_unregister(ipcbus_conn*connection);
+extern bool ipcbus_policy_path_allowed(const char*path,bool kernel);
 extern bool ipcbus_policy_may_monitor(const char*prefix);
 // whether the current task may keep what outlives it under path: root, or whom the rule over it lets in
 extern bool ipcbus_policy_owns(const char*path);
 // whether a monitor made with cred is shown what goes on at e: what the rule over e's path lets in
 extern bool ipcbus_policy_may_see(const ipcbus_entry*e,const perm_cred*cred);
+extern bool ipcbus_policy_may_see_path(const char*path,const perm_cred*cred);
 // whether one with cred may have e's name now, as ipcbus_policy_allows says of the current task
 extern bool ipcbus_policy_may_hold(const ipcbus_entry*e,const perm_cred*cred);
 // a rule that only uid, and members of gid unless it is -1, may make names under prefix

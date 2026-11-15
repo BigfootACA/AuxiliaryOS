@@ -111,6 +111,8 @@ struct mm_notifier;
 #define VM_DONTFORK_LOCKED BIT(23)
 /* A driver validated the VMA's whole extent and disallows growth. */
 #define VM_NOEXPAND BIT(24)
+/* Trusted receive pools require a fresh authorized mapping in each process. */
+#define VM_NOINHERIT BIT(25)
 
 // PROT_* and MAP_* as userspace passes them to mmap
 #define PROT_NONE   0x0

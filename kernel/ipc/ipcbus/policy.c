@@ -1,25 +1,16 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /*
- * IPCBUS policy: who may make names where
+ * Only an explicit prefix rule or CAP_SYS_ADMIN permits publication.
+ * The longest matching rule selects its owning user and optional group.
+ * /kernel publication, activation and monitoring are reserved for the kernel.
  *
- * The namespace is open until root says otherwise. A rule gives a path
- * prefix to a user, and to the members of a group if it names one: only
- * they, and root, may make channels, methods and properties under it.
- * Among rules over one path the longest prefix decides, so a rule can
- * hand part of another's space to someone else. Names made before a rule
- * was are left alone.
- *
- * A persistent property outlives its process and holds kernel memory for
- * good, so like monitoring it takes root, or a rule over its path.
- *
- * Monitoring a prefix shows every message under it, so it takes root, or
- * the right to make names there; and what is under a longer prefix handed
- * to someone else is not shown, as that right does not reach it.
- *
- * Kernel code is trusted, and its own names are not checked.
+ * CAP_SYS_ADMIN may publish, see and hold names outside /kernel. UID zero
+ * without it still needs an explicit prefix rule; /kernel stays reserved.
+ * Kernel tasks and connections retain their trusted path.
  */
 #define TAG "ipcbus"
 #include"ipcbus-private.h"
+#include<kernel/ns/capable.h>
 
 typedef struct ipcbus_rule{
 	list node;
@@ -52,36 +43,41 @@ static bool let_in(const ipcbus_rule*r,const task*t){
 	return t->euid==r->uid||(r->gid>=0&&task_in_group(t,(gid_t)r->gid));
 }
 
-/*
- * Whether the current task may make names under path: root may, and so
- * may anyone where no rule is, else whom the rule lets in. With strict, a
- * path no rule is over is root's alone.
- */
-static bool allowed(const char*path,bool strict){
+static bool policy_admin(bool sysadmin){
+	return sysadmin;
+}
+
+bool ipcbus_policy_path_allowed(const char*path,bool kernel){
+	return kernel||!ipcbus_kernel_name(path);
+}
+
+/* A missing rule never grants an unprivileged caller publication rights. */
+static bool allowed(const char*path){
 	task*t=task_current();
 	ipcbus_rule*r;
 	bool ok;
-	// kernel tasks have no user to be
-	if(!t||!t->mm||!t->euid)return true;
-	// the kernel owns /kernel: only its own and host root may name there
+	// Kernel tasks retain trusted access; root and SYS_ADMIN use the same exception.
+	if(!t||!t->mm)return true;
 	if(ipcbus_kernel_name(path))return false;
+	if(policy_admin(task_capable(t,NS_CAP_SYS_ADMIN)))
+		return true;
 	spinlock_lock(&policy_lock);
 	r=rule_over_locked(path);
-	ok=r?let_in(r,t):!strict;
+	ok=r&&let_in(r,t);
 	spinlock_unlock(&policy_lock);
 	return ok;
 }
 
 bool ipcbus_policy_allows(const char*path){
-	return allowed(path,false);
+	return allowed(path);
 }
 
 bool ipcbus_policy_may_monitor(const char*prefix){
-	return allowed(prefix,true);
+	return allowed(prefix);
 }
 
 bool ipcbus_policy_owns(const char*path){
-	return allowed(path,true);
+	return allowed(path);
 }
 
 static bool cred_in_group(const perm_cred*cred,uint32_t gid){
@@ -90,13 +86,34 @@ static bool cred_in_group(const perm_cred*cred,uint32_t gid){
 	return false;
 }
 
+bool ipcbus_policy_has_grant(const char *path, const perm_cred *cred)
+{
+	ipcbus_rule *rule;
+	bool allowed;
+
+	if (!ipcbus_policy_path_allowed(path, false))
+		return false;
+	spinlock_lock(&policy_lock);
+	rule = rule_over_locked(path);
+	allowed = rule && (cred->uid == rule->uid ||
+		(rule->gid >= 0 && cred_in_group(cred, (uint32_t)rule->gid)));
+	spinlock_unlock(&policy_lock);
+	return allowed;
+}
+
 bool ipcbus_policy_may_see(const ipcbus_entry*e,const perm_cred*cred){
+	return ipcbus_policy_may_see_path(e->key,cred);
+}
+
+bool ipcbus_policy_may_see_path(const char*path,const perm_cred*cred){
 	ipcbus_rule*r;
 	bool ok;
-	if(!cred->uid)return true;
+	if(!ipcbus_policy_path_allowed(path,false))return false;
+	if(policy_admin(perm_capable(cred,NS_CAP_SYS_ADMIN)))return true;
 	spinlock_lock(&policy_lock);
-	// key starts with the path, ended by its NUL
-	r=rule_over_locked(e->key);
+	// A delegated path is visible only to its owner or group; policy
+	// administrators returned above do not depend on a path owner.
+	r=rule_over_locked(path);
 	ok=r&&(cred->uid==r->uid||(r->gid>=0&&cred_in_group(cred,(uint32_t)r->gid)));
 	spinlock_unlock(&policy_lock);
 	return ok;
@@ -105,12 +122,11 @@ bool ipcbus_policy_may_see(const ipcbus_entry*e,const perm_cred*cred){
 bool ipcbus_policy_may_hold(const ipcbus_entry*e,const perm_cred*cred){
 	ipcbus_rule*r;
 	bool ok;
-	if(!cred->uid)return true;
-	if(ipcbus_kernel_name(e->key))return false;
+	if(!ipcbus_policy_path_allowed(e->key,false))return false;
+	if(policy_admin(perm_capable(cred,NS_CAP_SYS_ADMIN)))return true;
 	spinlock_lock(&policy_lock);
-	// anyone where no rule is, else whom the rule lets in
 	r=rule_over_locked(e->key);
-	ok=!r||cred->uid==r->uid||(r->gid>=0&&cred_in_group(cred,(uint32_t)r->gid));
+	ok=r&&(cred->uid==r->uid||(r->gid>=0&&cred_in_group(cred,(uint32_t)r->gid)));
 	spinlock_unlock(&policy_lock);
 	return ok;
 }

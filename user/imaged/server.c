@@ -10,6 +10,7 @@
 #include<ipcbus.h>
 #include<poll.h>
 #include<string.h>
+#include<unistd.h>
 
 static int32_t imaged_reply_error(ipcbus_call*call,int error){
 	const char*name;
@@ -122,13 +123,15 @@ static int32_t imaged_on_icon(int bus,ipcbus_call*call,const ipcbus_message*mess
 
 static int32_t imaged_on_file(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	(void)bus;
+	if(message->uid!=geteuid())return imaged_reply_error(call,EACCES);
 	return imaged_answer(call,message,userdata,"path",IMAGED_REQUEST_FILE);
 }
 
 static int32_t imaged_on_stats(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	struct imaged_stats stats={0};
 	ipcbus_writer writer;
-	(void)bus,(void)message;
+	(void)bus;
+	if(message->uid!=geteuid())return imaged_reply_error(call,EACCES);
 	imaged_cache_stats(userdata,&stats);
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
@@ -145,7 +148,9 @@ static int32_t imaged_on_stats(int bus,ipcbus_call*call,const ipcbus_message*mes
 
 int imaged_open(int bus,const char*path,imaged_cache*cache){
 	if(bus<0||!path||path[0]!='/'||!cache){errno=EINVAL;return -1;}
-	if(ipcbus_create_method(bus,path,"Icon",imaged_on_icon,cache)<0||
+	if(ipcbus_set_mode(bus,0555)<0||
+		ipcbus_create_method(bus,path,"Icon",imaged_on_icon,cache)<0||
+		ipcbus_set_mode(bus,0500)<0||
 		ipcbus_create_method(bus,path,"File",imaged_on_file,cache)<0||
 		ipcbus_create_method(bus,path,"Stats",imaged_on_stats,cache)<0)return -1;
 	return 0;

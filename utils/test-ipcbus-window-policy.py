@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LGPL-3.0-or-later
+"""Compile actual window handlers against a fake output and exercise caller UIDs."""
+from pathlib import Path
+import os
+import subprocess
+
+source=(Path(__file__).resolve().parent.parent/'user/window-manager/manager.c').read_text()
+def function(name):
+    start=source.index(name+'(')
+    start=source.rfind('\n',0,start)+1
+    brace=source.index('{',start)
+    depth=1
+    end=brace+1
+    while depth:
+        depth+=(source[end]=='{')-(source[end]=='}')
+        end+=1
+    return source[start:end]+'\n'
+
+code=r'''
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <errno.h>
+#include <stdio.h>
+typedef struct {uint32_t uid,tgid;} ipcbus_message;
+typedef int ipcbus_call;
+typedef int ipcbus_writer;
+typedef struct {uint32_t owner_uid,owner_pid;} gui_window_manager_window;
+typedef struct {uint32_t id;ipcbus_call*call;} wm_show_request;
+typedef struct {int manager;uint32_t ime_target,raised_focus_id;bool ime_visible;
+ size_t show_count;wm_show_request shows[4];} wm_state;
+typedef struct {bool visible,minimized;} wm_frame;
+#define WINDOW_QUERY_BY_ID 1
+#define WM_SHOW_QUEUE_MAX 4U
+#define WM_FRAME_REQUEST_MINIMIZE 1
+#define WM_FRAME_REQUEST_TOGGLE_MAXIMIZE 2
+#define WM_FRAME_REQUEST_SNAP_LEFT 3
+#define WM_FRAME_REQUEST_SNAP_RIGHT 4
+#define WM_FRAME_REQUEST_RESTORE_OR_MINIMIZE 5
+#define WM_RESTORE_RESULT_MINIMIZED 0
+static uint32_t target;
+static unsigned edits;
+static unsigned geteuid(void){return 0;}
+static int wm_bus_window(const ipcbus_message*m,uint32_t*id){(void)m;*id=target;return 0;}
+static int32_t wm_bus_error(ipcbus_call*c,int error){(void)c;return -error;}
+static int gui_window_client_manager_window(int*m,int f,int i,uint32_t id,int g,gui_window_manager_window*w){
+ (void)m;(void)f;(void)i;(void)g;
+ if(!id){errno=ENOENT;return -1;}
+ *w=(gui_window_manager_window){.owner_uid=id==1?1000:1001,.owner_pid=id+20};return 0;
+}
+static void wm_set_ime(wm_state*s,bool visible,uint32_t id){edits++;s->ime_visible=visible;s->ime_target=id;}
+static wm_frame*wm_find_frame(wm_state*s,uint32_t id){(void)s;(void)id;return NULL;}
+static int wm_frame_restore(wm_state*s,wm_frame*f){(void)s;(void)f;edits++;return 0;}
+static int wm_frame_set_visible(wm_state*s,wm_frame*f,bool v){(void)s;(void)f;(void)v;edits++;return 0;}
+static int wm_manager_set_visible(wm_state*s,uint32_t id,bool v){(void)s;(void)id;(void)v;edits++;return 0;}
+static int wm_manager_activate(wm_state*s,uint32_t id,bool v){(void)s;(void)id;(void)v;edits++;return 0;}
+static int gui_window_client_manager_close_window(int*m,uint32_t id){(void)m;(void)id;edits++;return 0;}
+static int wm_dispatch_frame_request(wm_state*s,uint32_t type,uint32_t id){(void)s;(void)type;(void)id;edits++;return 0;}
+static void ipcbus_writer_init(ipcbus_writer*w,void*p,int n){(void)w;(void)p;(void)n;}
+static void ipcbus_write_map_begin(ipcbus_writer*w){(void)w;}
+static void ipcbus_write_map_end(ipcbus_writer*w){(void)w;}
+static void wm_bus_bool(ipcbus_writer*w,const char*k,bool b){(void)w;(void)k;(void)b;}
+static int32_t wm_bus_reply(ipcbus_call*c,ipcbus_writer*w){(void)c;(void)w;return 0;}
+static ipcbus_call*ipcbus_defer(ipcbus_call*c){(void)c;edits++;return (void*)1;}
+static int wm_show_fullscreen_window(wm_state*s,uint32_t id){(void)s;(void)id;edits++;return 0;}
+'''
+if 'wm_bus_owned(' in source:
+    code+=function('wm_bus_owned')
+for name in ['wm_frame_call','wm_on_ime_show','wm_on_ime_hide','wm_on_activate','wm_on_close',
+             'wm_on_show','wm_on_show_fullscreen','wm_on_minimize','wm_on_toggle_maximize',
+             'wm_on_snap_left','wm_on_snap_right','wm_on_restore_or_minimize']:
+    code+=function(name)
+code+=r'''
+static unsigned failed;
+static void check(bool good,const char*name){if(!good){failed++;fprintf(stderr,"FAIL %s\n",name);}}
+int main(void){
+ ipcbus_message owner={.uid=1000},other={.uid=1001},system={0};
+ int32_t(*handlers[])(int,ipcbus_call*,const ipcbus_message*,void*)={wm_on_ime_show,wm_on_ime_hide,
+ wm_on_activate,wm_on_close,wm_on_show,wm_on_show_fullscreen,wm_on_minimize,wm_on_toggle_maximize,
+ wm_on_snap_left,wm_on_snap_right,wm_on_restore_or_minimize};
+ unsigned count=sizeof(handlers)/sizeof(handlers[0]);
+ for(unsigned i=0;i<count;i++){
+  wm_state state={.ime_target=1};target=1;edits=0;
+  check(handlers[i](0,NULL,&owner,&state)==0&&edits,"own UID changes its window");
+  state=(wm_state){.ime_target=1};edits=0;
+  check(handlers[i](0,NULL,&other,&state)==-EACCES&&!edits&&!state.show_count,"another UID cannot change the window");
+  state=(wm_state){.ime_target=2};target=2;edits=0;
+  check(handlers[i](0,NULL,&system,&state)==0,"service UID manages windows");
+ }
+ printf("WM actual handler ownership: %u failures in %u scenarios\n",failed,3*count);return !!failed;
+}
+'''
+out=Path(os.environ['O'])
+out.mkdir(exist_ok=True)
+probe=out/'wm-security.c'
+probe.write_text(code)
+binary=out/'wm-security'
+subprocess.run(['cc','-std=gnu11','-Wall','-Wextra','-Wno-unused-function','-Werror',str(probe),'-o',str(binary)],check=True)
+raise SystemExit(subprocess.run([str(binary)]).returncode)

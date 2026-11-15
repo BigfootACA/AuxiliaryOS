@@ -29,6 +29,7 @@ typedef struct kobject_bus_method{
 	uint32_t mode;
 	uint32_t gid;
 	uint32_t flags;
+	gid_t group;
 }kobject_bus_method;
 
 typedef struct kobject_bus_desc{

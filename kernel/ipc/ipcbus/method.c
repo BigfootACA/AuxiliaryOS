@@ -48,6 +48,7 @@ ipcbus_method*ipcbus_method_new(ipcbus_conn*conn,ipcbus_entry*e,uint64_t cookie,
 	m->refs=1;
 	m->entry=ipcbus_entry_ref(e);
 	m->conn=ipcbus_conn_get(conn);
+	if(conn&&!conn->kernel)ipcbus_principal_current(&m->principal);
 	m->cookie=cookie;
 	m->call_type=IPCBUS_MSG_CALL;
 	m->fn=fn;
@@ -111,7 +112,10 @@ bool ipcbus_method_owns(ipcbus_method*m){
 	return owns;
 }
 
-static int method_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,uint32_t mode,uint64_t owner_bus,const char*service,ipcbus_kpublication*pub,ipcbus_kmethod_fn fn,void*priv,ipcbus_method**out){
+static int method_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,
+		uint64_t cookie,uint32_t flags,uint32_t mode,gid_t gid,uint64_t owner_bus,
+	const char*service,
+		ipcbus_kpublication*pub,ipcbus_kmethod_fn fn,void*priv,ipcbus_method**out){
 	ipcbus_method*m;
 	ipcbus_entry*e;
 	ipcbus_charge charged;
@@ -143,6 +147,7 @@ static int method_create(ipcbus_conn*conn,file*bus,const char*path,const char*na
 	ipcbus_perm_init(&m->perm,conn?&m->owner:NULL,mode);
 	m->perm.owner_bus=owner_bus;
 	m->perm.publication=ipcbus_kpublication_get(pub);
+	if(!conn)m->perm.gid=gid;
 	if(service)strlcpy(m->perm.service,service,sizeof(m->perm.service));
 	spinlock_lock(&e->lock);
 	if(e->m){
@@ -173,18 +178,25 @@ static int method_create(ipcbus_conn*conn,file*bus,const char*path,const char*na
 }
 
 int ipcbus_method_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,uint32_t mode,uint64_t owner_bus,ipcbus_kmethod_fn fn,void*priv,ipcbus_method**out){
+	return ipcbus_method_create_group(conn,bus,path,name,cookie,flags,mode,0,owner_bus,fn,priv,out);
+}
+
+int ipcbus_method_create_group(ipcbus_conn*conn,file*bus,const char*path,const char*name,
+	uint64_t cookie,uint32_t flags,uint32_t mode,gid_t gid,uint64_t owner_bus,
+	ipcbus_kmethod_fn fn,void*priv,ipcbus_method**out){
 	int r;
 	*out=NULL;
 	(void)mutex_lock_uninterruptible(&ipcbus_publication_lock);
 	r=conn&&!conn->kernel?ipcbus_path_claim(conn,path):0;
-	if(!r)r=method_create(conn,bus,path,name,cookie,flags,mode,owner_bus,NULL,NULL,fn,priv,out);
+	if(!r)r=method_create(conn,bus,path,name,cookie,flags,mode,gid,owner_bus,NULL,NULL,fn,priv,out);
 	mutex_unlock(&ipcbus_publication_lock);
 	return r;
 }
 
-int ipcbus_method_create_service(const char*path,const char*name,const char*service,ipcbus_kmethod_fn fn,void*priv,ipcbus_method**out){
+int ipcbus_method_create_service(const char*path,const char*name,const char*service,
+	ipcbus_kmethod_fn fn,void*priv,ipcbus_method**out){
 	mutex_lock_uninterruptible(&ipcbus_publication_lock);
-	int r=method_create(NULL,NULL,path,name,0,0,0555,0,service,NULL,fn,priv,out);
+	int r=method_create(NULL,NULL,path,name,0,0,0555,0,0,service,NULL,fn,priv,out);
 	mutex_unlock(&ipcbus_publication_lock);
 	return r;
 }
@@ -195,7 +207,7 @@ int ipcbus_kpublication_method(ipcbus_kpublication*pub,const char*path,const cha
 	int error=ipcbus_check_names(path,name);
 	if(error)return error;
 	mutex_lock_uninterruptible(&ipcbus_publication_lock);
-	error=method_create(NULL,NULL,path,name,0,IPCBUS_REG_SECRET,0555,bus,NULL,pub,fn,priv,out);
+	error=method_create(NULL,NULL,path,name,0,IPCBUS_REG_SECRET,0555,0,bus,NULL,pub,fn,priv,out);
 	if(!error)ipcbus_kpublication_add(pub,(*out)->entry);
 	mutex_unlock(&ipcbus_publication_lock);
 	return error;
@@ -226,7 +238,8 @@ void ipcbus_method_destroy(ipcbus_method*m){
 		 */
 		for(l=e->waiting.head;l&&!next;l=list_next(l)){
 			ipcbus_method*w=container_of(l,ipcbus_method,wnode);
-			if(ipcbus_policy_may_hold(e,&w->cred))next=w;
+			perm_cred cred;
+			if(ipcbus_cred_live(w->conn,&w->principal,&cred)&&ipcbus_policy_may_hold(e,&cred))next=w;
 		}
 		if(next){
 			list_queue_remove(&e->waiting,&next->wnode);

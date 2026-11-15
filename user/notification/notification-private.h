@@ -49,6 +49,7 @@ struct notification_poll_map{
 
 struct notification_item{
 	notification_message message;
+	uid_t owner_uid;
 	uint64_t created_ms;
 	uint64_t expires_ms;
 	uint64_t sequence;

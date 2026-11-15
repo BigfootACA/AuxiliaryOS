@@ -181,15 +181,13 @@ static int ivshmem_shared_method(ipcbus_kcall*call,void*data){
 }
 
 static int ivshmem_create_doorbell(ivshmem_device*device){
-	int r=ipcbus_kmethod_create(device->path,"Doorbell",ivshmem_doorbell_method,
-		device,&device->doorbell);
-	return r?r:ipcbus_kmethod_set_perm(device->doorbell,0,0,0600,NULL,0);
+	int r=ipcbus_kmethod_create_group(device->path,"Doorbell",0,0,0700,ivshmem_doorbell_method,device,&device->doorbell);
+	return r;
 }
 
 static int ivshmem_create_shared(ivshmem_device*device){
-	int r=ipcbus_kmethod_create(device->path,"SharedMemory",ivshmem_shared_method,
-		device,&device->shared_memory);
-	return r?r:ipcbus_kmethod_set_perm(device->shared_memory,0,0,0600,NULL,0);
+	int r=ipcbus_kmethod_create_group(device->path,"SharedMemory",0,0,0700,ivshmem_shared_method,device,&device->shared_memory);
+	return r;
 }
 
 static void ivshmem_irq_work(work_struct*work);

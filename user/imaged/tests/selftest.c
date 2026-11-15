@@ -608,6 +608,21 @@ static void test_server(void){
 	gui_image_client_detach_animation(&animated);
 	check(!animated.image.pixels&&!animated.frames&&!animated.frame_count,
 		"detaching an animation view releases its mapping and frame table");
+	pid_t app=fork();
+	if(!app){
+		struct imaged_stats private;
+		gui_image_view icon;
+		if(setgid(1000)||setuid(1000))_exit(1);
+		if(gui_image_client_attach(SELFTEST_PATH,IMAGED_REQUEST_ICON,"terminal",16,&icon)<0)_exit(2);
+		gui_image_client_detach(&icon);
+		if(gui_image_client_attach(SELFTEST_PATH,IMAGED_REQUEST_FILE,SELFTEST_FILE ".png",0,&icon)==0||
+			errno!=EACCES)_exit(3);
+		if(gui_image_client_stats(SELFTEST_PATH,&private)==0||errno!=EACCES)_exit(4);
+		_exit(0);
+	}
+	int app_status=0;
+	check(app>0&&waitpid(app,&app_status,0)==app&&WIFEXITED(app_status)&&!WEXITSTATUS(app_status),
+		"another UID can decode theme icons but cannot read session files or private cache statistics");
 	(void)kill(child,SIGTERM);
 	check(waitpid(child,&status,0)==child&&WIFEXITED(status)&&WEXITSTATUS(status)==0,"the daemon stops on SIGTERM");
 	check(first.pixels[0]==second.pixels[0],"mapped pixels outlive the daemon");

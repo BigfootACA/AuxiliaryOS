@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #define TAG "mtd-objects"
+#include<kernel/ns/capable.h>
 #include<defines.h>
 #include<errno.h>
 #include<limits.h>
@@ -505,22 +506,30 @@ static int mtd_session_objects_create(struct mtd_session*session){
 	if((r=ipcbus_kproperty_create_lazy_bus(session->path,"Capabilities",
 	   IPCBUS_PROP_READONLY,0444,session->owner_bus,NULL,
 	   mtd_session_capabilities_read,session,&session->capabilities_prop)))return r;
-	if((r=ipcbus_kmethod_create_mode_bus(session->path,"Read",0,0555,
-	   session->owner_bus,mtd_session_read_call,session,&session->read)))return r;
-	if((r=ipcbus_kmethod_create_mode_bus(session->path,"Write",0,0555,
-	   session->owner_bus,mtd_session_write_call,session,&session->write)))return r;
-	if((r=ipcbus_kmethod_create_mode_bus(session->path,"Erase",0,0555,
-	   session->owner_bus,mtd_session_erase_call,session,&session->erase)))return r;
-	if((r=ipcbus_kmethod_create_mode_bus(session->path,"Lock",0,0555,
-	   session->owner_bus,mtd_session_lock_call,session,&session->lock)))return r;
-	if((r=ipcbus_kmethod_create_mode_bus(session->path,"BadBlock",0,0555,
-	   session->owner_bus,mtd_session_bad_block_call,session,&session->bad_block)))return r;
-	if((r=ipcbus_kmethod_create_mode_bus(session->path,"MarkBad",0,0555,
-	   session->owner_bus,mtd_session_mark_bad_call,session,&session->mark_bad)))return r;
-	if((r=ipcbus_kmethod_create_mode_bus(session->path,"Sync",0,0555,
-	   session->owner_bus,mtd_session_sync_call,session,&session->sync)))return r;
-	if((r=ipcbus_kmethod_create_mode_bus(session->path,"Close",0,0555,
-	   session->owner_bus,mtd_session_close_call,session,&session->close)))return r;
+	r=ipcbus_kmethod_create_group_bus(session->path,"Read",0,0,0555,session->owner_bus,
+		mtd_session_read_call,session,&session->read);
+	if(r)return r;
+	r=ipcbus_kmethod_create_group_bus(session->path,"Write",0,0,0555,session->owner_bus,
+		mtd_session_write_call,session,&session->write);
+	if(r)return r;
+	r=ipcbus_kmethod_create_group_bus(session->path,"Erase",0,0,0555,session->owner_bus,
+		mtd_session_erase_call,session,&session->erase);
+	if(r)return r;
+	r=ipcbus_kmethod_create_group_bus(session->path,"Lock",0,0,0555,session->owner_bus,
+		mtd_session_lock_call,session,&session->lock);
+	if(r)return r;
+	r=ipcbus_kmethod_create_group_bus(session->path,"BadBlock",0,0,0555,session->owner_bus,
+		mtd_session_bad_block_call,session,&session->bad_block);
+	if(r)return r;
+	r=ipcbus_kmethod_create_group_bus(session->path,"MarkBad",0,0,0555,session->owner_bus,
+		mtd_session_mark_bad_call,session,&session->mark_bad);
+	if(r)return r;
+	r=ipcbus_kmethod_create_group_bus(session->path,"Sync",0,0,0555,session->owner_bus,
+		mtd_session_sync_call,session,&session->sync);
+	if(r)return r;
+	r=ipcbus_kmethod_create_group_bus(session->path,"Close",0,0,0555,session->owner_bus,
+		mtd_session_close_call,session,&session->close);
+	if(r)return r;
 	return 0;
 }
 
@@ -533,15 +542,13 @@ static int mtd_session_open_call(ipcbus_kcall*call,void*priv){
 	bool read_only=true,present;
 	char path[256];
 	uint64_t token;
-	uid_t uid;
 	mtd_info*mtd;
 	ipcbus_writer w;
 	const void*data;
 	size_t len;
 	int r;
 	if(!request.at||ipcbus_view_type(request)!=IPCBUS_TYPE_MAP)return -EINVAL;
-	ipcbus_kcall_creds(call,&uid,NULL);
-	if(uid)return -EACCES;
+	if(!ipcbus_kcall_capable(call,NS_CAP_SYS_ADMIN))return -EACCES;
 	if((r=mtd_check_keys(request,keys,ARRAY_SIZE(keys))))return -r;
 	if(ipcbus_view_get(request,"read_only").at&&
 	   (r=mtd_arg_bool(request,"read_only",&read_only,&present)))return -r;
@@ -947,16 +954,14 @@ static int mtd_object_create(struct mtd_object*object,mtd_info*mtd,
 	MTD_OBJECT_CREATE("Capabilities",ipcbus_kproperty_create_lazy(
 		object->path,"Capabilities",IPCBUS_PROP_READONLY,0444,NULL,
 		mtd_object_capabilities_read,object,&object->capabilities));
-	MTD_OBJECT_CREATE("Open",ipcbus_kmethod_create_mode(object->path,
-		"Open",0,0600,mtd_session_open_call,object,&object->open));
-	MTD_OBJECT_CREATE("Snapshot",ipcbus_kmethod_create_mode(object->path,
-		"Snapshot",0,0555,mtd_snapshot_call,object,&object->snapshot));
-	MTD_OBJECT_CREATE("AddPartition",ipcbus_kmethod_create_mode(
-		object->path,"AddPartition",0,0600,mtd_partition_add_call,object,
-		&object->add_partition));
-	MTD_OBJECT_CREATE("RemovePartition",ipcbus_kmethod_create_mode(
-		object->path,"RemovePartition",0,0600,mtd_partition_remove_call,
-		object,&object->remove_partition));
+	MTD_OBJECT_CREATE("Open",ipcbus_kmethod_create_group(object->path,"Open",0,0,0700,
+		mtd_session_open_call,object,&object->open));
+	MTD_OBJECT_CREATE("Snapshot",ipcbus_kmethod_create_group(object->path,"Snapshot",0,0,0555,
+		mtd_snapshot_call,object,&object->snapshot));
+	MTD_OBJECT_CREATE("AddPartition",ipcbus_kmethod_create_group(object->path,"AddPartition",0,0,0700,
+		mtd_partition_add_call,object,&object->add_partition));
+	MTD_OBJECT_CREATE("RemovePartition",ipcbus_kmethod_create_group(object->path,"RemovePartition",0,0,0700,
+		mtd_partition_remove_call,object,&object->remove_partition));
 	MTD_OBJECT_CREATE("Changed",ipcbus_kchannel_create_mode(object->path,
 		"Changed",0444,&object->changed));
 	return 0;

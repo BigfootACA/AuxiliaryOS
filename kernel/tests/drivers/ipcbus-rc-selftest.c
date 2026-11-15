@@ -328,7 +328,7 @@ static int rc_selftest(void){
 		"Info is public metadata");
 	check(!list_mode(path,"Configuration",IPCBUS_OBJ_PROPERTY,&mode)&&
 		mode==0640,"Configuration needs input authority");
-	check(!list_mode(path,"Open",IPCBUS_OBJ_METHOD,&mode)&&mode==0600,
+	check(!list_mode(path,"Open",IPCBUS_OBJ_METHOD,&mode)&&mode==0700,
 		"Open requires raw input authority");
 	if(!check(!get(path,"Info",&value),"read the IR Info property"))goto out;
 	check(!strcmp(ipcbus_view_string(ipcbus_view_get(value,"name"),NULL),
@@ -354,7 +354,7 @@ static int rc_selftest(void){
 	   "subscribe to the private event channel"))goto out;
 	check(!list_mode(session,"Events",IPCBUS_OBJ_CHANNEL,&mode)&&mode==0400,
 		"session events are private");
-	check(!list_mode(session,"Transmit",IPCBUS_OBJ_METHOD,&mode)&&mode==0600,
+	check(!list_mode(session,"Transmit",IPCBUS_OBJ_METHOD,&mode)&&mode==0700,
 		"Transmit needs the session grant");
 	{
 		static const uint32_t pulses[]={9000,4500,560,1690,560,560};
