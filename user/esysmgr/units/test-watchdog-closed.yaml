@@ -1,0 +1,15 @@
+name: test-watchdog-closed
+type: service
+description: Closing the heartbeat fd fails the watchdog
+restart:
+  mode: always
+  delay: 0.1
+  limit: 2
+  interval: 10
+service:
+  mode: foreground
+  console: log
+  watchdog: 0.5
+  actions:
+    start:
+      command: /bin/ktests ktest --esysmgr-watchdog-close

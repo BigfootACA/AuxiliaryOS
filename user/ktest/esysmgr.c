@@ -351,6 +351,44 @@ static bool gone(pid_t pid){
 	}
 }
 
+// a bounded status wait, so a missing transition fails instead of holding the suite
+static bool wait_status(const char*name,const char*status,int timeout_ms){
+	char got[32];
+	uint64_t end=now_ms()+(uint64_t)timeout_ms;
+	for(;;){
+		get_field(name,"status",got,sizeof(got));
+		if(!strcmp(got,status))return true;
+		if(now_ms()>=end){
+			printf("  %s did not reach %s within %d ms (is %s)\n",
+				name,status,timeout_ms,got);
+			return false;
+		}
+		sleep_ms(20);
+	}
+}
+
+static bool wait_new_pid(const char*name,pid_t before,int timeout_ms,pid_t*out){
+	uint64_t end=now_ms()+(uint64_t)timeout_ms;
+	for(;;){
+		pid_t pid=main_pid(name);
+		if(pid>0&&pid!=before){
+			if(out)*out=pid;
+			return true;
+		}
+		if(now_ms()>=end)return false;
+		sleep_ms(20);
+	}
+}
+
+static bool wait_pid_gone(pid_t pid,int timeout_ms){
+	uint64_t end=now_ms()+(uint64_t)timeout_ms;
+	for(;;){
+		if(kill(pid,0)<0&&errno==ESRCH)return true;
+		if(now_ms()>=end)return false;
+		sleep_ms(10);
+	}
+}
+
 #define SESSIONS "/system/esysmgr/sessions"
 
 static int write_file(const char *path, const char *text);
@@ -1218,6 +1256,65 @@ static void test_restart_and_reload(void){
 	check(reaches("test-sleep","running",100),"leaving what runs running");
 	call("Stop","test-sleep");
 	reaches("test-sleep","stopped",3000);
+}
+
+static void test_watchdog(void){
+	char reason[160];
+	pid_t healthy,first=0,second=0,third=0;
+	uint64_t started,elapsed;
+	check(!call("Start","test-watchdog-healthy")&&
+		wait_status("test-watchdog-healthy","running",2000),"a watchdog service starts");
+	healthy=main_pid("test-watchdog-healthy");
+	sleep_ms(2600);
+	check(healthy==main_pid("test-watchdog-healthy")&&
+		field_is("test-watchdog-healthy","status","running"),"heartbeats keep it running");
+	check(!call("Stop","test-watchdog-healthy")&&
+		wait_status("test-watchdog-healthy","stopped",3000),"and it stops");
+	check(!call("Start","test-watchdog")&&
+		wait_status("test-watchdog","running",2000),"a service with a watchdog runs");
+	first=main_pid("test-watchdog");
+	check(wait_new_pid("test-watchdog",first,4000,&second)&&wait_pid_gone(first,2000),
+		"a missed heartbeat restarts it");
+	check(wait_new_pid("test-watchdog",second,4000,&third)&&wait_pid_gone(second,2000),
+		"and it is restarted again");
+	check(wait_status("test-watchdog","stopped",6000)&&
+		field_is("test-watchdog","result","failed")&&
+		field_has("test-watchdog","reason","given up")&&wait_pid_gone(third,2000),
+		"until its restart limit is reached");
+	check(!call("Start","test-watchdog-closed")&&
+		wait_status("test-watchdog-closed","running",2000),"a service that closes its heartbeat fd runs");
+	first=main_pid("test-watchdog-closed");
+	check(wait_new_pid("test-watchdog-closed",first,3000,&second)&&
+		wait_pid_gone(first,2000),"a closed heartbeat pipe fails closed and restarts");
+	check(wait_new_pid("test-watchdog-closed",second,3000,&third)&&
+		wait_pid_gone(second,2000),"the closed heartbeat pipe reaches the restart limit");
+	check(wait_status("test-watchdog-closed","stopped",4000)&&
+		field_is("test-watchdog-closed","result","failed")&&
+		field_has("test-watchdog-closed","reason","given up")&&
+		wait_pid_gone(third,2000),"a closed heartbeat pipe cannot disable supervision");
+	check(!call("Start","test-watchdog-exit")&&
+		wait_status("test-watchdog-exit","stopped",3000)&&
+		field_is("test-watchdog-exit","result","success"),
+		"a service that closes its heartbeat and ends normally is not restarted");
+	get_field("test-watchdog-exit","reason",reason,sizeof(reason));
+	check(!strstr(reason,"watchdog timed out"),"and is not reported as a watchdog timeout");
+	check(!call("Start","test-watchdog-none")&&
+		wait_status("test-watchdog-none","running",2000),"a watchdog with restart none runs");
+	first=main_pid("test-watchdog-none");
+	check(wait_status("test-watchdog-none","stopped",3000)&&
+		field_is("test-watchdog-none","result","failed")&&
+		field_has("test-watchdog-none","reason","watchdog timed out")&&
+		wait_pid_gone(first,2000),"restart none leaves a watchdog failure stopped");
+	started=now_ms();
+	check(!call("Start","test-watchdog-delay")&&
+		wait_status("test-watchdog-delay","running",2000),"a delayed watchdog service runs");
+	first=main_pid("test-watchdog-delay");
+	bool changed=wait_new_pid("test-watchdog-delay",first,5000,&second);
+	elapsed=now_ms()-started;
+	check(changed&&wait_pid_gone(first,2000),"and it restarts after its timeout");
+	check(elapsed>=1500,"the watchdog restart waits for its restart delay");
+	check(!call("Stop","test-watchdog-delay")&&
+		wait_status("test-watchdog-delay","stopped",3000),"and it stops");
 }
 
 static size_t file_size(const char*path){
@@ -2491,6 +2588,7 @@ void test_esysmgr(void){
 	test_whoami();
 	test_activation();
 	test_restart_and_reload();
+	test_watchdog();
 	test_read_file();
 	test_unit_directory_loading();
 	test_stopping();
@@ -2656,4 +2754,45 @@ int esysmgr_serve(void){
 	int b=ipcbus_create();
 	if(b<0||ipcbus_create_method(b,"/test/esysmgr","Ping",pong,NULL)<0)return 1;
 	for(;;)ipcbus_poll(b,-1);
+}
+
+static int watchdog_fd(void){
+	const char*n=getenv("ESYSMGR_WATCHDOG_FD");
+	int fd=n?atoi(n):-1;
+	return fd>=3?fd:-1;
+}
+
+int esysmgr_watchdog(void){
+	int fd=watchdog_fd();
+	if(fd<3)return 1;
+	if(write(fd,"x",1)!=1)return 2;
+	sleep_ms(100);
+	if(write(fd,"x",1)!=1)return 3;
+	for(;;)pause();
+}
+
+int esysmgr_watchdog_ping(void){
+	int fd=watchdog_fd();
+	if(fd<0)return 1;
+	for(;;){
+		if(write(fd,"x",1)!=1)return 2;
+		sleep_ms(50);
+	}
+}
+
+int esysmgr_watchdog_close(void){
+	int fd=watchdog_fd();
+	if(fd<0)return 1;
+	if(write(fd,"x",1)!=1)return 2;
+	close(fd);
+	for(;;)pause();
+}
+
+int esysmgr_watchdog_exit(void){
+	int fd=watchdog_fd();
+	if(fd<0)return 1;
+	if(write(fd,"x",1)!=1)return 2;
+	if(close(fd))return 3;
+	sleep_ms(100);
+	return 0;
 }

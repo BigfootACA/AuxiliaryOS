@@ -778,7 +778,6 @@ static bool restart_due(unit*u,unit_result result){
 	return true;
 }
 
-
 void unit_set_stopped(unit*u,unit_result result,const char*reason){
 	bool failing=u->failing,again_start=u->restart_after_stop,restart;
 	if(u->status==STAT_STOPPED&&result==RES_NONE)return;
@@ -799,7 +798,8 @@ void unit_set_stopped(unit*u,unit_result result,const char*reason){
 	 * as systemd's Restart= is not, and starting it again and again would
 	 * only start what it requires again with it, its own reason lost.
 	 */
-	restart=!again_start&&u->status!=STAT_START_WAITING&&u->wanted&&u->loaded&&!shutting_down()&&restart_due(u,u->result);
+	restart=!again_start&&u->status!=STAT_START_WAITING&&u->wanted&&u->loaded&&
+		!shutting_down()&&restart_due(u,u->result);
 	u->restart_after_stop=again_start;
 	u->restarting=restart;
 	// and that, coming back by neither, it is no longer wanted

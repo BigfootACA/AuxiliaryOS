@@ -4,6 +4,7 @@
  *
  *   service:
  *     mode: once | daemon | foreground      (required)
+ *     watchdog: seconds                    restarts it if no heartbeat arrives
  *     startup-pipe: bool                    ready once it writes "OK\n" to
  *                                           the descriptor ESYSMGR_STARTUP_FD
  *     console: null | log | path | /a/path  where its output goes; log is
@@ -115,6 +116,7 @@ typedef struct service{
 	bool grants_accessibility;
 	bool grants_app_events;
 	bool startup_pipe;
+	uint64_t watchdog;
 	svc_console console;
 	char*console_path;
 	char**environ;
@@ -169,12 +171,15 @@ typedef struct service{
 	bool up;
 	int ready_fd;
 	watch*ready_w;
+	int watchdog_fd;
+	watch*watchdog_w;
 	char ready_buf[8];
 	size_t ready_len;
 	int log_write[2];
 	mgr_timer kill_timer;
 	// while what is left is told to go, telling what forked as it was, once each
 	mgr_timer term_timer;
+	mgr_timer watchdog_timer;
 	pid_t*told;
 	size_t ntold,told_cap;
 }service;
@@ -195,6 +200,9 @@ enum {
 
 #define SVC(u) ((service*)(u)->data)
 
+static void close_watchdog_pipe(service*s);
+static void close_watchdog(service*s);
+
 static void action_free(svc_action*a){
 	if(!a)return;
 	strv_free(a->argv);
@@ -209,6 +217,7 @@ static void service_free(unit*u){
 	// down by now, its timers cancelled when it stopped; never left to fire on what is freed
 	timer_cancel(&s->kill_timer);
 	timer_cancel(&s->term_timer);
+	close_watchdog(s);
 	if(s->stage_exec_fd>=0)close(s->stage_exec_fd);
 	if(s->main_exec_fd>=0)close(s->main_exec_fd);
 	free(s->told);
@@ -367,6 +376,7 @@ static int service_parse(unit*u,const cfg*c,char*error,size_t len){
 	u->data=s;
 	s->stage=ST_NONE;
 	s->ready_fd=s->log_write[0]=s->log_write[1]=-1;
+	s->watchdog_fd=-1;
 	s->stage_exec_fd=s->main_exec_fd=-1;
 	s->main_status=-1;
 	s->kill_timer.ctx=u;
@@ -381,6 +391,9 @@ static int service_parse(unit*u,const cfg*c,char*error,size_t len){
 		if(!strcmp(key,"mode"))continue;
 		if(!strcmp(key,"startup-pipe")){
 			if(!cfg_bool(v,&s->startup_pipe))FAIL("%s: startup-pipe is true or false",u->name);
+		}else if(!strcmp(key,"watchdog")){
+			if(!cfg_seconds(v,&s->watchdog)||(s->watchdog&&s->watchdog<100))
+				FAIL("%s: watchdog is zero or at least 0.1 seconds",u->name);
 		}else if(!strcmp(key,"console")){
 			const char*con=cfg_str(v);
 			if(v->kind==CFG_NULL||(con&&!strcmp(con,"null")))s->console=CON_NULL;
@@ -677,7 +690,8 @@ bool service_session_scopes(const char*path){
 /* -------------------------------------------------------------- processes */
 
 // the environment a process of u starts with
-static char**environment(unit*u,service*s,const char*home,const char*user,int nfds,int startup_fd){
+static char**environment(unit*u,service*s,const char*home,const char*user,int nfds,
+	int startup_fd,int watchdog_fd){
 	char entry[64];
 	char**env=calloc(1,sizeof(char*));
 	for(size_t i=0;env&&base_environ&&base_environ[i];i++)
@@ -699,6 +713,15 @@ static char**environment(unit*u,service*s,const char*home,const char*user,int nf
 	if(env&&startup_fd>=0){
 		snprintf(entry,sizeof(entry),"ESYSMGR_STARTUP_FD=%d",startup_fd);
 		env=strv_add(env,entry);
+	}
+	if(env&&watchdog_fd>=0){
+		snprintf(entry,sizeof(entry),"ESYSMGR_WATCHDOG_FD=%d",watchdog_fd);
+		env=strv_add(env,entry);
+		if(env){
+			snprintf(entry,sizeof(entry),"ESYSMGR_WATCHDOG_MS=%llu",
+				(unsigned long long)s->watchdog);
+			env=strv_add(env,entry);
+		}
 	}
 	return env;
 }
@@ -791,7 +814,8 @@ static int apply_capabilities(uint64_t capabilities)
 }
 
 // in the child: become what the action says and run it; on failure the errno goes to err
-static void child_run(unit*u,service*s,svc_action*a,int err,int*fds,int nfds,int startup_fd){
+static void child_run(unit*u,service*s,svc_action*a,int err,int*fds,int nfds,
+	int startup_fd,int watchdog_fd){
 	char procs[600],*home=NULL;
 	char**env;
 	const char*user=a->user;
@@ -828,7 +852,7 @@ static void child_run(unit*u,service*s,svc_action*a,int err,int*fds,int nfds,int
 	 * one is put there, which also clears its close-on-exec.
 	 */
 	{
-		int base=3+nfds+1;
+		int base=3+nfds+2;
 		if((fd=fcntl(err,F_DUPFD_CLOEXEC,base))<0){
 			e=errno;
 			goto fail;
@@ -839,6 +863,10 @@ static void child_run(unit*u,service*s,svc_action*a,int err,int*fds,int nfds,int
 			goto fail;
 		}
 		if(startup_fd>=0&&(startup_fd=fcntl(startup_fd,F_DUPFD_CLOEXEC,base))<0){
+			e=errno;
+			goto fail;
+		}
+		if(watchdog_fd>=0&&(watchdog_fd=fcntl(watchdog_fd,F_DUPFD_CLOEXEC,base))<0){
 			e=errno;
 			goto fail;
 		}
@@ -859,6 +887,13 @@ static void child_run(unit*u,service*s,svc_action*a,int err,int*fds,int nfds,int
 		}
 		startup_fd=3+nfds;
 	}
+	if(watchdog_fd>=0){
+		if(dup2(watchdog_fd,3+nfds+1)<0){
+			e=errno;
+			goto fail;
+		}
+		watchdog_fd=3+nfds+1;
+	}
 	fd=open(s->console==CON_PATH?s->console_path:"/dev/null",O_RDWR|O_NOCTTY|O_CLOEXEC);
 	if(fd<0){
 		e=errno;
@@ -876,7 +911,9 @@ static void child_run(unit*u,service*s,svc_action*a,int err,int*fds,int nfds,int
 	{
 		struct rlimit nofile;
 		int top=getrlimit(RLIMIT_NOFILE,&nofile)==0&&nofile.rlim_cur<=65536?(int)nofile.rlim_cur:65536;
-		for(int i=3+nfds+(startup_fd>=0);i<top;i++)if(i!=err)close(i);
+		int first=3+nfds+(startup_fd>=0);
+		for(int i=first;i<top;i++)
+			if(i!=err&&i!=watchdog_fd)close(i);
 	}
 	if(s->has_umask)umask(s->umask);
 	for(size_t i=0;i<s->nlimits;i++)if(setrlimit(s->limits[i].resource,&s->limits[i].limit)<0){
@@ -925,7 +962,7 @@ static void child_run(unit*u,service*s,svc_action*a,int err,int*fds,int nfds,int
 			goto fail;
 		}
 	}
-	if(!(env=environment(u,s,home,user,nfds,startup_fd))){
+	if(!(env=environment(u,s,home,user,nfds,startup_fd,watchdog_fd))){
 		e=ENOMEM;
 		goto fail;
 	}
@@ -1037,7 +1074,8 @@ static int exec_outcome(int fd){
 static int spawn(unit*u,int stage,bool main){
 	service*s=SVC(u);
 	svc_action*a=s->actions[stage];
-	int err[2],ready[2]={-1,-1},*fds=NULL,nfds=0,conn=-1,e=0;
+	int err[2],ready[2]={-1,-1},heartbeat[2]={-1,-1};
+	int*fds=NULL,nfds=0,conn=-1,e=0;
 	int output[2]={-1,-1},publication=-1;
 	pid_t pid=-1;
 	bool exec_failed=false;
@@ -1067,8 +1105,15 @@ static int spawn(unit*u,int stage,bool main){
 		close(err[1]);
 		goto out;
 	}
+	if(main&&s->watchdog&&pipe2(heartbeat,O_CLOEXEC)<0){
+		e=errno;
+		close(err[0]);close(err[1]);
+		close(ready[0]);close(ready[1]);
+		goto out;
+	}
 	// read until there is no more, by init, which never waits on it; the service's end blocks as it should
 	if(ready[0]>=0)(void)fcntl(ready[0],F_SETFL,O_NONBLOCK);
+	if(heartbeat[0]>=0)(void)fcntl(heartbeat[0],F_SETFL,O_NONBLOCK);
 	if(s->console==CON_LOG){
 		if(log_service_streams(u->name,output)==0)
 			s->log_write[0]=output[0],s->log_write[1]=output[1];
@@ -1078,7 +1123,8 @@ static int spawn(unit*u,int stage,bool main){
 	}else if(!pid){
 		close(err[0]);
 		if(ready[0]>=0)close(ready[0]);
-		child_run(u,s,a,err[1],fds,nfds,ready[1]);
+		if(heartbeat[0]>=0)close(heartbeat[0]);
+		child_run(u,s,a,err[1],fds,nfds,ready[1],heartbeat[1]);
 	}
 	for(unsigned i=0;i<2;i++)if(output[i]>=0)close(output[i]);
 	s->log_write[0]=s->log_write[1]=-1;
@@ -1088,7 +1134,9 @@ static int spawn(unit*u,int stage,bool main){
 	free(fds);
 	fds=NULL;
 	if(ready[1]>=0)close(ready[1]);
-	// exec closes the other end; an errno before that says why it did not happen
+	if(heartbeat[1]>=0)close(heartbeat[1]);
+	heartbeat[1]=-1;
+	// exec closes the other end; an errno before that says why it did not happen, read once it has ended
 	if(pid>0){
 		int*keep=main?&s->main_exec_fd:&s->stage_exec_fd;
 		int*said=main?&s->main_exec_error:&s->stage_exec_error;
@@ -1119,6 +1167,8 @@ static int spawn(unit*u,int stage,bool main){
 	free(fds);
 	if(e){
 		if(ready[0]>=0)close(ready[0]);
+		if(heartbeat[0]>=0)close(heartbeat[0]);
+		if(heartbeat[1]>=0)close(heartbeat[1]);
 		if(exec_failed){
 			// what it could not run is why it is not up
 			if(stage==ST_START)unit_set_reason(u,"it could not run %s: %s",a->argv[0],strerror(e));
@@ -1136,9 +1186,11 @@ static int spawn(unit*u,int stage,bool main){
 	if(main){
 		s->main_pid=pid;
 		s->ready_fd=ready[0];
+		s->watchdog_fd=heartbeat[0];
 	}else{
 		s->stage=stage;
 		s->stage_pid=pid;
+		if(heartbeat[0]>=0)close(heartbeat[0]);
 	}
 	child_watch(pid,on_child,u);
 	mgr_log(LOG_DEBUG,"%s: %s is %d",u->name,stage_names[stage],(int)pid);
@@ -1176,6 +1228,18 @@ static void close_ready(service*s){
 	s->ready_w=NULL;
 	if(s->ready_fd>=0)close(s->ready_fd);
 	s->ready_fd=-1;
+}
+
+static void close_watchdog_pipe(service*s){
+	unwatch(s->watchdog_w);
+	s->watchdog_w=NULL;
+	if(s->watchdog_fd>=0)close(s->watchdog_fd);
+	s->watchdog_fd=-1;
+}
+
+static void close_watchdog(service*s){
+	timer_cancel(&s->watchdog_timer);
+	close_watchdog_pipe(s);
 }
 
 static void fail_start(unit*u){
@@ -1222,10 +1286,82 @@ static void on_ready(void*ctx,uint32_t ev){
 	fail_start(u);
 }
 
+static void watchdog_fire(unit*u);
+static void on_watchdog(void*ctx,uint32_t events);
+
+// 1 for a heartbeat, 0 for none yet, -1 once the pipe has ended or failed
+static int watchdog_read(service*s){
+	char buf[64];
+	bool got=false;
+	for(;;){
+		ssize_t n=read(s->watchdog_fd,buf,sizeof(buf));
+		if(n>0){got=true;continue;}
+		if(n<0&&errno==EINTR)continue;
+		if(n<0&&errno==EAGAIN)return got?1:0;
+		return -1;
+	}
+}
+
+static bool watchdog_arm(unit*u){
+	service*s=SVC(u);
+	if(s->watchdog_fd<0)return true;
+	s->watchdog_w=watch_fd(s->watchdog_fd,EPOLLIN|EPOLLHUP|EPOLLERR,
+		on_watchdog,u);
+	if(!s->watchdog_w)return false;
+	timer_arm_in(&s->watchdog_timer,s->watchdog);
+	return true;
+}
+
+static void on_watchdog(void*ctx,uint32_t events){
+	unit*u=ctx;
+	service*s=SVC(u);
+	int got=watchdog_read(s);
+	if(got<0||(events&(EPOLLHUP|EPOLLERR))){
+		close_watchdog_pipe(s);
+		return;
+	}
+	if(got)timer_arm_in(&s->watchdog_timer,s->watchdog);
+}
+
+static void watchdog_deadline(mgr_timer*t){
+	unit*u=t->ctx;
+	if(u->status!=STAT_STARTING&&u->status!=STAT_RUNNING)return;
+	service*s=SVC(u);
+	int got=watchdog_read(s);
+	if(got>0){
+		timer_arm_in(&s->watchdog_timer,s->watchdog);
+		return;
+	}
+	if(got<0)
+		mgr_log(LOG_WARN,"%s: watchdog heartbeat pipe ended",u->name);
+	watchdog_fire(u);
+}
+
+static void watchdog_fire(unit*u){
+	service*s=SVC(u);
+	if(shutting_down()||(u->status!=STAT_STARTING&&u->status!=STAT_RUNNING))return;
+	close_watchdog(s);
+	mgr_log(LOG_WARN,"%s: watchdog timed out",u->name);
+	unit_set_reason(u,"watchdog timed out after %llu ms",
+		(unsigned long long)s->watchdog);
+	// a failed stop lets the unit's own restart mode, delay and limit decide
+	s->outcome=RES_FAILED;
+	u->failing=true;
+	s->stopping=true;
+	unit_set_stopping(u);
+	stop_continue(u);
+}
+
 static int start_main(unit*u){
 	service*s=SVC(u);
 	int e=spawn(u,ST_START,true);
 	if(e){
+		fail_start(u);
+		return e;
+	}
+	if(s->watchdog_fd>=0&&!watchdog_arm(u)){
+		e=errno?errno:ENOMEM;
+		close_watchdog(s);
 		fail_start(u);
 		return e;
 	}
@@ -1437,6 +1573,7 @@ static void stop_finish(unit*u){
 	s->client_bus=0;
 	timer_cancel(&s->kill_timer);
 	timer_cancel(&s->term_timer);
+	close_watchdog(s);
 	close_ready(s);
 	// what the children said about their exec is of no use to a service that is down
 	if(s->stage_exec_fd>=0)close(s->stage_exec_fd);
@@ -1534,6 +1671,8 @@ static void main_exited(unit*u,int status,int exec_e){
 			break;
 		case MODE_DAEMON:
 		case MODE_ONCE:
+			if(ok&&s->mode==MODE_ONCE&&u->status==STAT_STARTING)
+				close_watchdog(s);
 			/*
 			 * Waiting to be stopped meanwhile: it is not started on, but what
 			 * it did is there to undo, so stop still runs.
@@ -1620,6 +1759,8 @@ static int service_start(unit*u){
 	s->kill_timer.ctx=u;
 	s->term_timer.fn=term_fire;
 	s->term_timer.ctx=u;
+	s->watchdog_timer.fn=watchdog_deadline;
+	s->watchdog_timer.ctx=u;
 	if(!s->cg)s->cg=cgroup_open(u->name,NULL,on_empty,u);
 	if(!s->cg)mgr_log(LOG_WARN,"%s: runs without a control group",u->name);
 	// what an earlier run left behind does not belong to this one
@@ -1639,6 +1780,7 @@ static void service_stop(unit*u){
 	service*s=SVC(u);
 	uint64_t client=s->client_bus;
 	if(!strcmp(u->name,"confd"))config_flush();
+	timer_cancel(&s->watchdog_timer);
 	s->lease_bus=0;
 	s->client_bus=0;
 	if(client&&!service_client_bound(client))bus_client_unlink(client);

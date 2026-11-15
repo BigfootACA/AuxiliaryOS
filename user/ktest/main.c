@@ -328,6 +328,10 @@ extern int esysmgr_service_whoami(void);
 extern int esysmgr_whoami_child(int argc,char**argv);
 extern int esysmgr_listeners(void);
 extern int esysmgr_serve(void);
+extern int esysmgr_watchdog(void);
+extern int esysmgr_watchdog_close(void);
+extern int esysmgr_watchdog_exit(void);
+extern int esysmgr_watchdog_ping(void);
 // boot.c: the test a test boot asked for
 extern int ktest_boot(void);
 static void run_toolbox_regression(
@@ -17734,6 +17738,13 @@ int main(int argc,char**argv){
 		return cap_no_new_privs_probe();
 	if(argc==2&&!strcmp(argv[1],"--esysmgr-listeners"))return esysmgr_listeners();
 	if(argc==2&&!strcmp(argv[1],"--esysmgr-serve"))return esysmgr_serve();
+	if(argc==2&&!strcmp(argv[1],"--esysmgr-watchdog"))return esysmgr_watchdog();
+	if(argc==2&&!strcmp(argv[1],"--esysmgr-watchdog-close"))
+		return esysmgr_watchdog_close();
+	if(argc==2&&!strcmp(argv[1],"--esysmgr-watchdog-exit"))
+		return esysmgr_watchdog_exit();
+	if(argc==2&&!strcmp(argv[1],"--esysmgr-watchdog-ping"))
+		return esysmgr_watchdog_ping();
 	if(argc==2&&!strcmp(argv[1],"--argv0-probe")){
 		puts(argv[0]);
 		return 0;

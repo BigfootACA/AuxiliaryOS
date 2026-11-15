@@ -1,0 +1,15 @@
+name: test-watchdog-delay
+type: service
+description: A watchdog restart waits for restart delay
+restart:
+  mode: always
+  delay: 2
+  limit: 1
+  interval: 10
+service:
+  mode: foreground
+  console: log
+  watchdog: 0.5
+  actions:
+    start:
+      command: /bin/ktests ktest --esysmgr-watchdog

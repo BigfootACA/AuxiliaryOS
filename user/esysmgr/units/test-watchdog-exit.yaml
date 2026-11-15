@@ -1,0 +1,15 @@
+name: test-watchdog-exit
+type: service
+description: A service closes its heartbeat and ends normally
+restart:
+  mode: failed
+  delay: 0.1
+  limit: 2
+  interval: 10
+service:
+  mode: foreground
+  console: log
+  watchdog: 0.5
+  actions:
+    start:
+      command: /bin/ktests ktest --esysmgr-watchdog-exit
