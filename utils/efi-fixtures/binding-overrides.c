@@ -8,6 +8,8 @@ static efi_handle platform_handle;
 static bool family_installed[2],bus_installed;
 static binding_driver_id platform_choice=BINDING_PLATFORM,bus_choice=BINDING_BUS;
 static unsigned platform_cursor,bus_cursor;
+static bool platform_cycle, bus_cycle, platform_error;
+static unsigned int cycle_calls;
 static uint32_t family_high=BINDING_VERSION_HIGH,family_low=BINDING_VERSION_LOW;
 static const efi_guid platform_guid=EFI_PLATFORM_DRIVER_OVERRIDE_PROTOCOL_GUID;
 static const efi_guid family_guid=EFI_DRIVER_FAMILY_OVERRIDE_PROTOCOL_GUID;
@@ -27,6 +29,14 @@ static efi_status next_driver(efi_handle*image,unsigned*cursor,binding_driver_id
 
 static efi_status platform_get_driver(efi_platform_driver_override_protocol*protocol,efi_handle controller,efi_handle*image){
 	if(protocol!=&platform||controller!=*fixture->root)return EFI_NOT_FOUND;
+	if (platform_error)
+		return EFI_DEVICE_ERROR;
+	if (platform_cycle) {
+		if (!image)
+			return EFI_INVALID_PARAMETER;
+		*image = fixture->drivers[cycle_calls++ % 2 ? BINDING_LOW : BINDING_PLATFORM].image;
+		return EFI_SUCCESS;
+	}
 	return next_driver(image,&platform_cursor,platform_choice);
 }
 
@@ -56,6 +66,12 @@ static uint32_t family_get_version(efi_driver_family_override_protocol*protocol)
 
 static efi_status bus_get_driver(efi_bus_specific_driver_override_protocol*protocol,efi_handle*image){
 	if(protocol!=&bus)return EFI_INVALID_PARAMETER;
+	if (bus_cycle) {
+		if (!image)
+			return EFI_INVALID_PARAMETER;
+		*image = fixture->drivers[cycle_calls++ % 2 ? BINDING_LOW : BINDING_BUS].image;
+		return EFI_SUCCESS;
+	}
 	return next_driver(image,&bus_cursor,bus_choice);
 }
 
@@ -114,6 +130,25 @@ bool binding_override_tests(binding_parent_api*api){
 	*api->phase=L"dynamic platform override update skips duplicate and unknown image handles";
 	platform_choice=BINDING_LOW;
 	if(!connect_winner(BINDING_LOW,NULL))return false;
+	*api->phase = L"cyclic platform override stops before exhausting the protocol quota";
+	platform_cycle = true;
+	cycle_calls = 0;
+	if (!api->status_is(api->boot->connect_controller(*api->root, NULL, NULL, false),
+		EFI_DEVICE_ERROR))
+		return false;
+	platform_cycle = false;
+	if (!api->valid(cycle_calls <= 4, L"override cycle was not detected promptly"))
+		return false;
+	if (!api->root_disconnected())
+		return false;
+	*api->phase = L"platform override failure is propagated without starting a driver";
+	platform_error = true;
+	if (!api->status_is(api->boot->connect_controller(*api->root, NULL, NULL, false),
+		EFI_DEVICE_ERROR))
+		return false;
+	platform_error = false;
+	if (!api->root_disconnected())
+		return false;
 	if(!api->status_is(api->boot->uninstall_proto_interface(platform_handle,&platform_guid,&platform),EFI_SUCCESS))return false;
 	platform_handle=NULL;
 	*api->phase=L"family GetVersion descending rank precedes bus and Binding Version";
@@ -132,6 +167,17 @@ bool binding_override_tests(binding_parent_api*api){
 	*api->phase=L"dynamic bus override skips duplicate and unknown image handles";
 	bus_choice=BINDING_LOW;
 	if(!connect_winner(BINDING_LOW,NULL))return false;
+	*api->phase = L"cyclic bus override stops before exhausting the protocol quota";
+	bus_cycle = true;
+	cycle_calls = 0;
+	if (!api->status_is(api->boot->connect_controller(*api->root, NULL, NULL, false),
+		EFI_DEVICE_ERROR))
+		return false;
+	bus_cycle = false;
+	if (!api->valid(cycle_calls <= 4, L"bus override cycle was not detected promptly"))
+		return false;
+	if (!api->root_disconnected())
+		return false;
 	if(!api->status_is(api->boot->uninstall_proto_interface(*api->root,&bus_guid,&bus),EFI_SUCCESS))return false;
 	bus_installed=false;
 	*api->phase=L"Binding Version fallback after all override protocols are removed";

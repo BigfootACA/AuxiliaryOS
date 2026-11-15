@@ -29,9 +29,17 @@ static efi_status next_override(
 	efi_execution*image,task*owner,cpu_context*context,efi_controller_operation*operation,bool platform,bool*pending
 ){
 	uintn_t handle=0;
-	if(operation->last&MAX_BIT)return EFI_SUCCESS;
+	if (operation->last == EFI_NOT_FOUND)
+		return EFI_SUCCESS;
+	if (operation->last & MAX_BIT)
+		return operation->last;
 	if(mm_copy_from_user(image->domain->mm,&handle,operation->parameters,sizeof(handle)))return EFI_INVALID_PARAMETER;
 	if(operation->override_count>=EFI_PROTOCOL_LIMIT)return EFI_DEVICE_ERROR;
+	for (size_t index = 0; index + 1 < operation->override_count; index++) {
+		if (operation->override_handles[index] == handle)
+			return EFI_DEVICE_ERROR;
+	}
+	operation->override_handles[operation->override_count] = handle;
 	rank_image(operation,handle,platform?EFI_DRIVER_PLATFORM:EFI_DRIVER_BUS,operation->override_count++);
 	uintn_t controller=operation->jobs[operation->job_index].controller;
 	uintn_t args[]={operation->override_interface,platform?controller:operation->parameters,platform?operation->parameters:0,0};
