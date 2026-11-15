@@ -100,6 +100,19 @@ struct fat_super{
 	mutex lock;
 	fat_kind kind;
 	bool read_only;
+	/*
+	 * The owner of the files on the media, as the mount asked for it:
+	 * FAT keeps no owners of its own, so the mount names one.
+	 */
+	uid_t uid;
+	gid_t gid;
+	/*
+	 * The bits the media's own permissions are narrowed by: the file
+	 * mask for the files, the directory mask for the directories. The
+	 * media says everybody may write; the mask says who may.
+	 */
+	uint32_t fmask;
+	uint32_t dmask;
 	bool mirror_fats;
 	bool was_dirty;
 	bool dirty;
@@ -187,6 +200,9 @@ header_func fat_super*fat_file_super(file*fo){
 header_func fat_node*fat_file_node(file*fo){
 	return fo?fo->userdata:NULL;
 }
+
+extern int fat_get_perm(file*fo,file_perm*perm);
+extern mode_t fat_node_mode(const fat_node*node);
 
 extern uint64_t fat_cluster_offset(fat_super*sb,uint32_t cluster);
 extern bool fat_cluster_valid(fat_super*sb,uint32_t cluster);

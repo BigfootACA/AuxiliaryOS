@@ -308,6 +308,7 @@ static int fat_statfs_cb(filesystem*fs,struct statfs*st){
 	.name=_name, \
 	.sign=0x4d44, \
 	.requires_device=true, \
+	.accepts_options=true, \
 	.case_insensitive=true, \
 	.fs_probe=fat_probe, \
 	.fs_probe_metadata=fat_probe_metadata, \
@@ -328,6 +329,7 @@ static int fat_statfs_cb(filesystem*fs,struct statfs*st){
 	.fs_truncate=fat_file_truncate, \
 	.fs_get_size=fat_file_get_size, \
 	.fs_get_metadata=fat_file_get_metadata, \
+	.fs_get_perm=fat_get_perm, \
 	.fs_check_metadata=fat_file_check_metadata, \
 	.fs_set_metadata=fat_file_set_metadata, \
 	.fs_get_label=fat_get_label, \

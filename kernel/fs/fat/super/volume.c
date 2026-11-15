@@ -477,8 +477,5 @@ void fat_attach(file*fo,fat_node*node){
 	fo->userdata=fat_node_ref(node);
 	fo->type=node->directory?FILE_FOLDER:FILE_NORMAL;
 	fo->ino=node->ino;
-	fo->mode=S_IRUSR|S_IRGRP|S_IROTH;
-	if(node->directory)fo->mode|=S_IXUSR|S_IXGRP|S_IXOTH;
-	if(!node->sb->read_only&&!has_bit(node->attr,FAT_ATTR_READ_ONLY))
-		fo->mode|=S_IWUSR|S_IWGRP|S_IWOTH;
+	fo->mode=fat_node_mode(node);
 }

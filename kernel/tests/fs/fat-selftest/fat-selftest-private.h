@@ -35,6 +35,9 @@ extern void fat_test_disk_destroy(fat_test_disk*td);
 extern int fat_test_disk_init(fat_test_disk*td,fat_kind kind);
 extern int fat_test_image_entry(fat_test_disk*td,fat_kind kind,uint32_t cluster,uint32_t value);
 extern int fat_test_mount_open(fat_test_disk*td,fat_test_mount*mount);
+extern int fat_test_mount_open_options(
+	fat_test_disk*td,fat_test_mount*mount,const char*options
+);
 extern int fat_test_mount_close(fat_test_mount*mount);
 extern int fat_test_create(file*root,const char*name,file**out);
 extern uint8_t fat_test_pattern(size_t i);
@@ -46,5 +49,6 @@ extern int fat_test_lfn(file*root);
 extern int fat_test_unlink_open(file*root);
 extern int fat_selftest(void);
 extern int fat_test_truncated(void);
+extern int fat_test_options(void);
 
 #endif

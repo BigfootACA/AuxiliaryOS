@@ -238,13 +238,17 @@ static void fat_test_mount_cleanup(fat_test_mount*mount){
 	if(mount->fs)filesystem_unref(mount->fs),mount->fs=NULL;
 }
 
-int fat_test_mount_open(fat_test_disk*td,fat_test_mount*mount){
+int fat_test_mount_open_options(
+	fat_test_disk*td,fat_test_mount*mount,const char*options
+){
 	int r;
 	if(unlikely(!td||!mount))RET(EINVAL);
 	memzero(mount,sizeof(*mount));
 	if(unlikely(!(mount->fs=filesystem_new())))RET(ENOMEM);
 	mount->fs->drv=&fat_driver,mount->fs->source=&td->disk;
 	strlcpy(mount->fs->name,td->disk.name,sizeof(mount->fs->name));
+	if(options)
+		strlcpy(mount->fs->mount_options,options,sizeof(mount->fs->mount_options));
 	if(unlikely(!(mount->root=file_new()))){
 		filesystem_unref(mount->fs),mount->fs=NULL;
 		RET(ENOMEM);
@@ -256,6 +260,10 @@ int fat_test_mount_open(fat_test_disk*td,fat_test_mount*mount){
 		return r;
 	}
 	return 0;
+}
+
+int fat_test_mount_open(fat_test_disk*td,fat_test_mount*mount){
+	return fat_test_mount_open_options(td,mount,NULL);
 }
 
 int fat_test_mount_close(fat_test_mount*mount){

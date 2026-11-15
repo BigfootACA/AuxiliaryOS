@@ -773,6 +773,7 @@ int fat_selftest(void){
 	fat_test_check(fat_test_metadata32(true,false)==0,"complete FAT32 directory end regression");
 	fat_test_check(fat_test_metadata32(false,true)==0,"complete invalid FAT32 active index regression");
 	fat_test_check(fat_test_truncated()==0,"complete trimmed read-only FAT image regressions");
+	fat_test_check(fat_test_options()==0,"complete FAT mount option regressions");
 	fat_test_check(
 		fat_test_firmware_autoboot_failure() == 0,
 		"complete firmware autoboot failure regression"

@@ -50,10 +50,36 @@ static int encode_stamp(int64_t seconds,uint64_t nanoseconds,uint16_t*date,uint1
 	return 0;
 }
 
-static mode_t node_mode(const fat_node*node){
-	mode_t mode=node->directory?0555:0444;
-	if(!(node->attr&FAT_ATTR_READ_ONLY)&&!node->sb->read_only)mode|=0222;
-	return mode;
+/*
+ * The permissions a node on the media has. The media's own bits say
+ * everybody may read and everybody may write; the mount's masks say
+ * which of those bits are taken away.
+ */
+mode_t fat_node_mode(const fat_node*node){
+	fat_super*sb;
+	mode_t mode,mask;
+	if(unlikely(!node))return 0;
+	sb=node->sb;
+	mode=node->directory?0555:0444;
+	if(!(node->attr&FAT_ATTR_READ_ONLY)&&!sb->read_only)mode|=0222;
+	mask=node->directory?sb->dmask:sb->fmask;
+	return mode&~(mode_t)(mask&0777U);
+}
+
+/*
+ * Who owns a file on the media: FAT keeps no owners of its own, so the
+ * owner is the one the mount named, and the mode is the one the media
+ * itself gives.
+ */
+int fat_get_perm(file*fo,file_perm*perm){
+	fat_super*sb=fat_file_super(fo);
+	if(unlikely(!fo||!perm))RET(EINVAL);
+	memzero(perm,sizeof(*perm));
+	if(unlikely(!sb))RET(EINVAL);
+	perm->uid=sb->uid;
+	perm->gid=sb->gid;
+	perm->mode=fo->mode&07777;
+	return 0;
 }
 
 typedef struct fat_allocation_reader{
@@ -179,7 +205,7 @@ int fat_file_get_metadata(file*fo,file_metadata*metadata){
 	memzero(metadata,sizeof(*metadata));
 	metadata->fields=FILE_METADATA_MODE|FILE_METADATA_ATTRIBUTES|FILE_METADATA_ALLOCATION;
 	if((r=node_allocation(node,&metadata->allocated_size)))goto out;
-	metadata->mode=node_mode(node);
+	metadata->mode=fat_node_mode(node);
 	if(node->attr&FAT_ATTR_READ_ONLY)metadata->attributes|=FILE_ATTRIBUTE_READ_ONLY;
 	if(node->attr&FAT_ATTR_HIDDEN)metadata->attributes|=FILE_ATTRIBUTE_HIDDEN;
 	if(node->attr&FAT_ATTR_SYSTEM)metadata->attributes|=FILE_ATTRIBUTE_SYSTEM;
@@ -260,7 +286,7 @@ int fat_file_set_metadata(file*fo,const file_metadata*metadata){
 	}
 	r=fat_dir_slot_write(sb,&parent,node->dir_index,raw);
 	if(r)sb->read_only=true;
-	else node->attr=attr,fo->mode=node_mode(node);
+	else node->attr=attr,fo->mode=fat_node_mode(node);
 out:
 	mutex_unlock(&sb->lock);
 	return r;

@@ -1,5 +1,111 @@
 #include"../fat.h"
 
+/*
+ * The options the mount may give the filesystem: the character set the
+ * names are in, the kind of short names, and who owns the files on the
+ * media. FAT keeps no owners of its own, so the mount names one; an
+ * option nobody knows is refused rather than read as something else.
+ */
+/*
+ * A number in an option is one or more digits and nothing else: no
+ * spaces, no signs, no empty value. Anything else is not a number, and
+ * an option that is not a number is refused rather than guessed at.
+ */
+static int fat_option_number(const char*option,const char*name,uint32_t*out){
+	size_t length=strlen(name);
+	const char*at;
+	uint64_t value=0;
+	if(strncmp(option,name,length)||option[length]!='=')return 0;
+	at=option+length+1;
+	if(!*at)return -1;
+	for(;*at;at++){
+		if(*at<'0'||*at>'9')return -1;
+		value=value*10U+(uint64_t)(*at-'0');
+		if(value>UINT32_MAX)return -1;
+	}
+	*out=(uint32_t)value;
+	return 1;
+}
+
+/*
+ * A mask in an option is written the way a shell writes it: the digits
+ * are octal, so 0022 takes the write bits away from everybody else. A
+ * digit that is not an octal one is not a mask.
+ */
+static int fat_option_mask(const char*option,const char*name,uint32_t*out){
+	size_t length=strlen(name);
+	const char*at;
+	uint32_t value=0;
+	if(strncmp(option,name,length)||option[length]!='=')return 0;
+	at=option+length+1;
+	if(!*at)return -1;
+	for(;*at;at++){
+		if(*at<'0'||*at>'7')return -1;
+		value=(value<<3)|(uint32_t)(*at-'0');
+		/* The bits below the media's own bits are the ones that count. */
+		if(value>07777U)return -1;
+	}
+	*out=value&0777U;
+	return 1;
+}
+
+static int fat_option_apply(fat_super*sb,const char*option){
+	uint32_t number=0;
+	int r;
+	if((r=fat_option_number(option,"uid",&number))!=0){
+		if(r<0)return EINVAL;
+		sb->uid=(uid_t)number;
+		return 0;
+	}
+	if((r=fat_option_number(option,"gid",&number))!=0){
+		if(r<0)return EINVAL;
+		sb->gid=(gid_t)number;
+		return 0;
+	}
+	/* The bits the media's own permissions are narrowed by. */
+	if((r=fat_option_mask(option,"fmask",&number))!=0){
+		if(r<0)return EINVAL;
+		sb->fmask=number;
+		return 0;
+	}
+	if((r=fat_option_mask(option,"dmask",&number))!=0){
+		if(r<0)return EINVAL;
+		sb->dmask=number;
+		return 0;
+	}
+	/* The names are read as UTF-8, and matched regardless of case. */
+	if(!strcmp(option,"utf8")||!strcmp(option,"utf8=1"))return 0;
+	if(
+		!strcmp(option,"shortname")||!strcmp(option,"shortname=win")||
+		!strcmp(option,"shortname=unix")||!strcmp(option,"shortname=dos")
+	)return 0;
+	return EINVAL;
+}
+
+static int fat_parse_options(fat_super*sb,const char*options){
+	const char*at;
+	if(!sb)return EINVAL;
+	sb->uid=0;
+	sb->gid=0;
+	/* The media is not everybody's to write unless the mount says so. */
+	sb->fmask=0022U;
+	sb->dmask=0022U;
+	if(!options||!options[0])return 0;
+	for(at=options;;){
+		const char*comma=strchr(at,',');
+		size_t length=comma?(size_t)(comma-at):strlen(at);
+		char option[64];
+		int r;
+		if(length>=sizeof(option))return EINVAL;
+		memcpy(option,at,length);
+		option[length]=0;
+		if((r=fat_option_apply(sb,option))!=0)return r;
+		if(!comma)break;
+		at=comma+1;
+	}
+	return 0;
+}
+
 static void fat_release_claim(fat_super*sb,filesystem*fs){
 	if(unlikely(!sb||!sb->claimed))return;
 	if(sb->claim_count)blk_release_range(sb->disk,sb,sb->claim_start,sb->claim_count);
@@ -28,6 +134,8 @@ int fat_mount_cb(filesystem*fs,file*root){
 	fs->dev=disk->dev;
 	if(unlikely(disk->capacity>UINT64_MAX/BLOCK_SECTOR_SIZE))RET(EOVERFLOW);
 	if(unlikely(!(sb=zalloc(sizeof(*sb)))))RET(ENOMEM);
+	/* The options are read before the media is touched at all. */
+	if(unlikely((r=fat_parse_options(sb,fs->mount_options))!=0))goto fail;
 	sb->disk=disk;
 	sb->media_generation=blk_disk_media_generation(disk);
 	sb->read_only=blk_disk_read_only(disk)||has_bit(fs->mount_flags,MS_RDONLY);
