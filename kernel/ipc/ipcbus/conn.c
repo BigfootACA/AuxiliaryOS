@@ -10,6 +10,7 @@
  */
 #define TAG "ipcbus"
 #include"ipcbus-private.h"
+#include<kernel/task/handoff.h>
 
 unsigned ipcbus_alive_conns;
 static uint64_t last_id;
@@ -475,17 +476,22 @@ static void release_locked(ipcbus_conn*conn,const uint32_t*release,size_t nrelea
  * 0 and nothing is, ETIMEDOUT when the wait ran out, or EINTR.
  */
 static int wait_locked(ipcbus_conn*conn,int timeout_ms){
-	uint64_t deadline=0,now;
+	uint64_t deadline=0,now,wait_ms;
 	int r;
 	if(timeout_ms>0)deadline=timer_read_milliseconds()+(uint64_t)timeout_ms;
 	while(list_queue_empty(&conn->queue)){
 		if(conn->closed)return EPIPE;
 		if(!timeout_ms)return EAGAIN;
-		if(timeout_ms<0)r=wait_queue_wait_guarded(&conn->rq,&conn->lock);
+		if(timeout_ms<0)r=sched_handoff_wait(&conn->rq,&conn->lock,NULL,0);
 		else{
 			if((now=timer_read_milliseconds())>=deadline)return ETIMEDOUT;
-			r=wait_queue_wait_guarded_timeout(&conn->rq,&conn->lock,deadline-now);
+			wait_ms=deadline-now;
+			r=sched_handoff_wait(&conn->rq,&conn->lock,NULL,wait_ms);
 		}
+		if(r==ENOTSUP)
+			r=timeout_ms<0?
+				wait_queue_wait_guarded(&conn->rq,&conn->lock):
+				wait_queue_wait_guarded_timeout(&conn->rq,&conn->lock,wait_ms);
 		if(r==ETIMEDOUT)continue;
 		if(r)return r;
 	}

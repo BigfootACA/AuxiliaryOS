@@ -18,6 +18,7 @@
 #define TAG "ipcbus"
 #include"ipcbus-private.h"
 #include<kernel/crypt/hwrng.h>
+#include<kernel/task/handoff.h>
 
 #define SEND_STACK 16
 
@@ -839,12 +840,12 @@ static bool asked_still_activator_locked(ipcbus_entry*e){
 }
 
 int ipcbus_activate(const char*path,const char*name,int timeout_ms,ipcbus_method**out){
-	uint64_t deadline,now;
+	uint64_t deadline,now,wait_ms;
 	ipcbus_charge charged;
 	ipcbus_entry*e;
 	bool waited=false;
 	uint32_t gen;
-	int r=0;
+	int r=0,wait_result;
 	*out=NULL;
 	if(!__atomic_load_n(&prefix_activators,__ATOMIC_RELAXED))return ENOENT;
 	if(timeout_ms<=0||timeout_ms>IPCBUS_ACTIVATE_TIMEOUT_MS)timeout_ms=IPCBUS_ACTIVATE_TIMEOUT_MS;
@@ -900,7 +901,11 @@ int ipcbus_activate(const char*path,const char*name,int timeout_ms,ipcbus_method
 		}
 		waited=true;
 		// woken by the method or a failure; looking again now and then for activators that came or went
-		if(wait_queue_wait_guarded_timeout(&e->appear,&e->lock,MIN(deadline-now,(uint64_t)IPCBUS_ACTIVATE_RECHECK_MS))==EINTR){
+		wait_ms=MIN(deadline-now,(uint64_t)IPCBUS_ACTIVATE_RECHECK_MS);
+		wait_result=sched_handoff_wait(&e->appear,&e->lock,NULL,wait_ms);
+		if(wait_result==ENOTSUP)
+			wait_result=wait_queue_wait_guarded_timeout(&e->appear,&e->lock,wait_ms);
+		if(wait_result==EINTR){
 			r=EINTR;
 			break;
 		}
