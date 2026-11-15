@@ -26,6 +26,19 @@ efi_status efi_provider_invoke(efi_domain*domain,uint64_t type,uint64_t method,c
 	return status;
 }
 
+efi_status efi_provider_invoke_result(efi_domain*domain,uint64_t type,uint64_t method,
+	const uint64_t*args,uintn_t*result){
+	if(result)*result=0;
+	if(!domain||!args||!result||type>=EFI_PROVIDER_COUNT||method>UINT_MAX)return EFI_UNSUPPORTED;
+	efi_provider_instance*instance=efi_provider_call_get(domain,(efi_provider_type)type,EFI_PROVIDER_CALL_INVOKE);
+	if(!instance)return efi_event_live(domain)?EFI_UNSUPPORTED:EFI_ABORTED;
+	efi_status status=instance->ops->invoke_result?
+		instance->ops->invoke_result(domain,instance->state,(unsigned)method,args,result):
+		EFI_UNSUPPORTED;
+	efi_provider_call_put(domain,instance);
+	return status;
+}
+
 static efi_status capture(efi_domain*domain,efi_provider_instance*instance,unsigned method,const uint64_t*registers,uintn_t stack,uint64_t*args){
 	unsigned count=0;
 	if(instance->ops->argument_count)count=instance->ops->argument_count(method);
@@ -135,6 +148,7 @@ bool efi_provider_service(efi_execution*image,task*owner,cpu_context*context){
 	efi_domain*domain=image->domain;
 	uint64_t type=cpu->x9,method=cpu->x10;
 	uintn_t result=0;
+	bool has_result=type==EFI_PROVIDER_DEVICE_PATH_UTILITIES;
 	efi_status status=EFI_UNSUPPORTED;
 	if(type>=EFI_PROVIDER_COUNT||method>UINT_MAX)goto done;
 	efi_provider_instance*instance=efi_provider_call_get(domain,(efi_provider_type)type,EFI_PROVIDER_CALL_CONTEXT);
@@ -142,14 +156,19 @@ bool efi_provider_service(efi_execution*image,task*owner,cpu_context*context){
 		status=efi_event_live(domain)?EFI_UNSUPPORTED:EFI_ABORTED;
 		goto done;
 	}
+	if(instance->ops->invoke_result&&instance->ops->returns_value&&
+		instance->ops->returns_value((unsigned)method))has_result=true;
 	uint64_t args[EFI_PROVIDER_ARGUMENTS_MAX];
 	status=capture(domain,instance,(unsigned)method,cpu->gregs,cpu->sp,args);
 	bool contextual=instance->ops->begin!=NULL;
 	if(status==EFI_SUCCESS&&contextual&&instance->ops->needs_context)contextual=instance->ops->needs_context((unsigned)method,args);
 	if(status!=EFI_SUCCESS||!contextual){
 		if(status==EFI_SUCCESS){
-			if(type==EFI_PROVIDER_DEVICE_PATH_UTILITIES)status=efi_device_path_call(domain,(unsigned)method,args,&result);
-			else if(instance->ops->invoke)status=instance->ops->invoke(domain,instance->state,(unsigned)method,args);
+			if(type==EFI_PROVIDER_DEVICE_PATH_UTILITIES){
+				status=efi_device_path_call(domain,(unsigned)method,args,&result);
+			}else if(has_result){
+				status=instance->ops->invoke_result(domain,instance->state,(unsigned)method,args,&result);
+			}else if(instance->ops->invoke)status=instance->ops->invoke(domain,instance->state,(unsigned)method,args);
 			else status=EFI_UNSUPPORTED;
 		}
 		efi_provider_call_put(domain,instance);
@@ -174,7 +193,7 @@ bool efi_provider_service(efi_execution*image,task*owner,cpu_context*context){
 	}
 	finish(call);
 done:
-	cpu->x0=type==EFI_PROVIDER_DEVICE_PATH_UTILITIES?(status==EFI_SUCCESS?result:0):status;
+	cpu->x0=has_result?(status==EFI_SUCCESS?result:0):status;
 #else
 	(void)image;
 	(void)owner;

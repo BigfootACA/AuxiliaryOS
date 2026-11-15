@@ -32,6 +32,7 @@ typedef enum efi_provider_type{
 	EFI_PROVIDER_DEVICE_PATH_TO_TEXT,
 	EFI_PROVIDER_DEVICE_PATH_FROM_TEXT,
 	EFI_PROVIDER_CPU_ARCH,
+	EFI_PROVIDER_TIMESTAMP,
 	EFI_PROVIDER_COUNT,
 }efi_provider_type;
 
@@ -86,6 +87,8 @@ typedef struct efi_provider_ops{
 	/* Fixed scalar ARM64 method arity, including This; zero means unsupported. */
 	unsigned(*argument_count)(unsigned method);
 	efi_status(*invoke)(efi_domain*domain,void*state,unsigned method,const uint64_t*args);
+	efi_status(*invoke_result)(efi_domain*domain,void*state,unsigned method,const uint64_t*args,uintn_t*result);
+	bool(*returns_value)(unsigned method);
 	efi_status(*begin)(efi_provider_call*call,efi_domain*domain,void*state,unsigned method,const uint64_t*args);
 	/* Pure methods bypass continuation allocation even when another method suspends. */
 	bool(*needs_context)(unsigned method,const uint64_t*args);
@@ -112,6 +115,7 @@ extern void efi_providers_quiesce(efi_domain*domain);
 extern void efi_providers_image_remove(efi_domain*domain,struct efi_image_record*image);
 extern int efi_providers_foreground(efi_domain*domain);
 extern efi_status efi_provider_invoke(efi_domain*domain,uint64_t type,uint64_t method,const uint64_t*args);
+extern efi_status efi_provider_invoke_result(efi_domain*domain,uint64_t type,uint64_t method,const uint64_t*args,uintn_t*result);
 extern efi_status efi_provider_capture_arguments(
 	mm_struct*mm,unsigned count,const uint64_t*registers,uintn_t stack,uint64_t*arguments
 );

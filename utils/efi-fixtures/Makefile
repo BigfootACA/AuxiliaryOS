@@ -62,11 +62,11 @@ $(O)/utils/efi-fixtures/net-probe.c.o: $(TOPDIR)/utils/efi-fixtures/net-probe.c 
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
 
-$(O)/utils/efi-fixtures/metronome-probe.c.o: $(TOPDIR)/utils/efi-fixtures/metronome-probe.c $(TOPDIR)/utils/efi-fixtures/metronome-contract.h
+$(O)/utils/efi-fixtures/metronome-probe.c.o: $(TOPDIR)/utils/efi-fixtures/metronome-probe.c $(TOPDIR)/utils/efi-fixtures/metronome-contract.h $(TOPDIR)/include/efi/protocols/timestamp.h
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
 
-$(O)/utils/efi-fixtures/metronome-hold.c.o: $(TOPDIR)/utils/efi-fixtures/metronome-probe.c $(TOPDIR)/utils/efi-fixtures/metronome-contract.h
+$(O)/utils/efi-fixtures/metronome-hold.c.o: $(TOPDIR)/utils/efi-fixtures/metronome-probe.c $(TOPDIR)/utils/efi-fixtures/metronome-contract.h $(TOPDIR)/include/efi/protocols/timestamp.h
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -DEFI_METRONOME_HOLD -c $< -o $@
 

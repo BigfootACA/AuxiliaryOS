@@ -19,6 +19,7 @@ include $(TOPDIR)/kernel/uefi/providers/security/Makefile
 include $(TOPDIR)/kernel/uefi/providers/metronome/Makefile
 include $(TOPDIR)/kernel/uefi/providers/cpu-arch/Makefile
 include $(TOPDIR)/kernel/uefi/providers/timer/Makefile
+include $(TOPDIR)/kernel/uefi/providers/timestamp/Makefile
 include $(TOPDIR)/kernel/uefi/providers/unicode-collation/Makefile
 include $(TOPDIR)/kernel/uefi/providers/mp-services/Makefile
 include $(TOPDIR)/kernel/uefi/providers/wifi/Makefile

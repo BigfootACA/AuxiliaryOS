@@ -1,9 +1,13 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"metronome-contract.h"
+#include<efi/protocols/timestamp.h>
 
 static const efi_guid metronome_guid=EFI_METRONOME_ARCH_PROTOCOL_GUID;
 static const efi_guid control_guid=METRONOME_CONTROL_GUID;
+#ifndef EFI_METRONOME_HOLD
+static const efi_guid timestamp_guid=EFI_TIMESTAMP_PROTOCOL_GUID;
+#endif
 static metronome_control control;
 #ifndef EFI_METRONOME_HOLD
 static efi_metronome_wait_for_tick original;
@@ -50,6 +54,18 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	uint64_t frequency;
 	__asm__ volatile("mrs %0,cntfrq_el0":"=r"(frequency));
 	if(!frequency)return EFI_DEVICE_ERROR;
+	efi_timestamp_protocol*timestamp=NULL;
+	efi_timestamp_properties properties={0};
+	if(boot->locate_proto(&timestamp_guid,NULL,(void**)&timestamp)!=EFI_SUCCESS||!timestamp||
+		!timestamp->get_timestamp||!timestamp->get_properties||
+		timestamp->get_properties(NULL)!=EFI_INVALID_PARAMETER||
+		timestamp->get_properties(&properties)!=EFI_SUCCESS||properties.frequency!=frequency||
+		properties.end_value!=((UINT64_C(1)<<56)-1))return EFI_COMPROMISED_DATA;
+	uint64_t stamp=timestamp->get_timestamp();
+	if(stamp>properties.end_value)return EFI_COMPROMISED_DATA;
+	if(boot->stall(100)!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
+	uint64_t later=timestamp->get_timestamp();
+	if(((later-stamp)&properties.end_value)<frequency/20000)return EFI_TIMEOUT;
 	if(protocol->wait_for_tick((void*)1,1)!=EFI_INVALID_PARAMETER||protocol->wait_for_tick(protocol,0)!=EFI_SUCCESS)
 		return EFI_COMPROMISED_DATA;
 	uint32_t period=protocol->tick_period;

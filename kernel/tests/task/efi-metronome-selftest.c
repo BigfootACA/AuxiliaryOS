@@ -9,10 +9,13 @@
 #include"../../../utils/efi-fixtures/metronome-contract.h"
 #include<kernel/tests/selftest.h>
 #include<kernel/fs/filesystem.h>
+#include<efi/protocols/timestamp.h>
+#include"../../uefi/providers/timestamp/timestamp-private.h"
 
 static unsigned passed,failed;
 static const efi_guid metronome_guid=EFI_METRONOME_ARCH_PROTOCOL_GUID;
 static const efi_guid control_guid=METRONOME_CONTROL_GUID;
+static const efi_guid timestamp_guid=EFI_TIMESTAMP_PROTOCOL_GUID;
 
 static bool check(bool success,const char*message){
 	if(success)passed++;
@@ -60,6 +63,27 @@ static void metadata(void){
 	efi_domain*a=efi_domain_create(10,EFI_EXECUTION_EL0),*b=efi_domain_create(10,EFI_EXECUTION_EL0);
 	if(!check(a&&b&&!efi_execution_tables_create(a)&&!efi_execution_tables_create(b),"prepare two independent calibrated-clock Runtimes"))goto done;
 	uintn_t first=0,second=0;
+	uintn_t timestamp=0;
+	uintn_t properties_page=0;
+	check(efi_protocol_first(a,&timestamp_guid,&timestamp)==EFI_SUCCESS&&timestamp,
+		"calibrated Runtime publishes the EFI Timestamp protocol");
+	check(!efi_domain_allocate_owned(a,efi_bs_data,1,VM_READ|VM_WRITE,&properties_page),
+		"allocate EFI Timestamp properties buffer");
+	if(properties_page){
+		efi_timestamp_properties properties={0};
+		uint64_t empty[]={0},args[]={properties_page};
+		uintn_t sample=0;
+		check(efi_provider_invoke_result(a,EFI_PROVIDER_TIMESTAMP,EFI_TIMESTAMP_GET,empty,&sample)==EFI_SUCCESS,
+			"Timestamp GetTimestamp returns a scalar counter");
+		check(efi_provider_invoke(a,EFI_PROVIDER_TIMESTAMP,EFI_TIMESTAMP_GET_PROPERTIES,args)==EFI_SUCCESS&&
+			!mm_copy_from_user(a->mm,&properties,properties_page,sizeof(properties))&&
+			properties.frequency&&properties.end_value==((UINT64_C(1)<<56)-1),
+			"Timestamp GetProperties reports the calibrated counter contract");
+		args[0]=0;
+		check(efi_provider_invoke(a,EFI_PROVIDER_TIMESTAMP,EFI_TIMESTAMP_GET_PROPERTIES,args)==EFI_INVALID_PARAMETER,
+			"Timestamp GetProperties rejects a null pointer");
+		(void)efi_domain_free_owned(a,properties_page,1);
+	}
 	if(!check(efi_protocol_first(a,&metronome_guid,&first)==EFI_SUCCESS&&efi_protocol_first(b,&metronome_guid,&second)==EFI_SUCCESS&&first!=second,
 		"actual Metronome protocols use distinct Runtime backing"))goto done;
 	uint64_t args[]={first,0};
