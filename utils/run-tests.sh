@@ -57,6 +57,28 @@ while getopts "qkbj:" opt;do
 		*)echo "usage: $0 [-q] [-k] [-b] [-j JOBS]";exit 2;;
 	esac
 done
+
+RUNNER_SLOT_FDS=()
+for fd_path in /proc/$$/fd/*;do
+	fd_target=$(readlink "$fd_path" 2>/dev/null)||continue
+	case "$fd_target" in
+		/tmp/aux-slot.*)RUNNER_SLOT_FDS+=("${fd_path##*/}");;
+	esac
+done
+if [ "${#RUNNER_SLOT_FDS[@]}" -gt 0 ];then
+	if ! read -r RUNNER_SLOT_KEEPER < <(
+		python3 "$TOPDIR/utils/run-tests-isolate.py" --hold-slot "$$"
+	);then
+		echo 'cannot transfer the runner slot lock' >&2
+		exit 2
+	fi
+	case "$RUNNER_SLOT_KEEPER" in
+		''|*[!0-9]*)echo 'invalid runner slot keeper' >&2;exit 2;;
+	esac
+	for fd in "${RUNNER_SLOT_FDS[@]}";do
+		eval "exec $fd>&-"
+	done
+fi
 if [ "${ARCH:-arm64}" = x86_64 ];then
 	exec bash "$TOPDIR/utils/run-tests-x86_64.sh" "$@"
 fi
@@ -181,6 +203,10 @@ FAILURES=0
 CASE_REGISTRY=()
 
 say(){ [ "$QUIET" = 1 ]||echo "$@"; }
+
+run_background(){
+	python3 "$TOPDIR/utils/run-tests-isolate.py" "$@" &
+}
 
 register_case(){
 	local name="$1" group case_group
@@ -398,7 +424,7 @@ boot_qemu(){
 	local started=$SECONDS
 	local hook_pid="" hook_rc=0 hook_limit=120
 	shift 3
-	timeout --foreground -k 5 "$limit" "$@" >/dev/null 2>&1 &
+	run_background timeout --foreground -k 5 "$limit" "$@" >/dev/null 2>&1
 	pid=$!
 	if [ -n "$qmp" ];then
 		: >"$log"
@@ -446,10 +472,8 @@ boot_qemu(){
 stop_qemu(){
 	local pid="$1" killer
 	if kill -TERM "$pid" 2>/dev/null;then
-		(
-			sleep 2
-			kill -KILL "$pid" 2>/dev/null||true
-		)&
+		run_background bash -c \
+			'sleep 2; kill -KILL "$1" 2>/dev/null||true' runner-killer "$pid"
 		killer=$!
 		wait "$pid" 2>/dev/null||true
 		kill -TERM "$killer" 2>/dev/null||true
@@ -464,7 +488,7 @@ boot_qemu_progress_run(){
 	local last_change=0 scan_offset=0 scan_from powered_off=0
 	shift 2
 	BOOT_QEMU_REASON=
-	"$@" >/dev/null 2>&1 &
+	run_background "$@" >/dev/null 2>&1
 	pid=$!
 	start=$SECONDS
 	while kill -0 "$pid" 2>/dev/null;do
@@ -832,9 +856,9 @@ run_early_panic_case(){
 	# A fixed boot deadline kills QEMU under load before the architecture
 	# reset fallback can print. Follow log progress instead; only a stalled
 	# log or a successful boot is a failure.
-	"$QEMU" "${MACHINE[@]}" -smp 1 \
+	run_background "$QEMU" "${MACHINE[@]}" -smp 1 \
 		-dtb "$dtb" -kernel "$BUILD_DIR/kernel.kern" \
-		-append "$boot_args" -serial "file:$log" >/dev/null 2>&1 &
+		-append "$boot_args" -serial "file:$log" >/dev/null 2>&1
 	local panic_pid=$! panic_size last_size=-1 stalled=0
 	while kill -0 "$panic_pid" 2>/dev/null;do
 		grep -aq "$reset_marker" "$log" 2>/dev/null&&break
@@ -951,8 +975,16 @@ flush_cases(){
 	CASE_NAMES=()
 }
 
+finish_queued_case(){
+	local status=$? watchdog="$1" id="$2" case_pid="$3"
+	kill "$watchdog" 2>/dev/null||true
+	wait "$watchdog" 2>/dev/null||true
+	printf "%s %s %s\n" "$id" "$case_pid" "$status" >&"$CASE_EVENT_FD"
+	return "$status"
+}
+
 queue_case(){
-	local name="$1" result pid id
+	local name="$1" result pid id watchdog case_pid runner_pid=$$
 	register_case "$name"
 	group_runs_case "$name"||return 0
 	if [ "$JOBS" = 1 ];then
@@ -966,7 +998,11 @@ queue_case(){
 	set -m
 	(
 		set +m
-		trap 'status=$?; printf "%s %s %s\n" "$id" "$BASHPID" "$status" >&"$CASE_EVENT_FD"' EXIT
+		case_pid=$BASHPID
+		python3 "$TOPDIR/utils/run-tests-isolate.py" --watch-parent \
+			"$runner_pid" "$case_pid" &
+		watchdog=$!
+		trap 'finish_queued_case "$watchdog" "$id" "$case_pid"' EXIT
 		run_case "$@" >"$result" 2>&1
 	)&
 	pid=$!
@@ -1160,7 +1196,8 @@ if group_selected efi-net;then
 		exit 1
 	fi
 	[ -s "$NET_PROBE" ]||{ echo 'FAIL: missing EFI network fixture';exit 1; }
-	python3 utils/network-echo-server.py --tcp-port 0 --udp-port 0 >"$LOGDIR/network-echo.log" 2>&1 &
+	run_background python3 utils/network-echo-server.py \
+		--tcp-port 0 --udp-port 0 >"$LOGDIR/network-echo.log" 2>&1
 	NETWORK_ECHO_PID=$!
 	for attempt in $(seq 1 100);do
 		grep -aq 'network echo server ready' "$LOGDIR/network-echo.log"&&break

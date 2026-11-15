@@ -4,13 +4,67 @@
 from pathlib import Path
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 RUNNER = Path(__file__).with_name('run-tests.sh').resolve()
 SOURCE = RUNNER.read_text()
+
+
+def process_stat(pid):
+    try:
+        stat = (Path('/proc') / str(pid) / 'stat').read_text()
+        fields = stat.rpartition(')')[2].split()
+        return fields[0], int(fields[19])
+    except (FileNotFoundError, ProcessLookupError, ValueError, IndexError):
+        return None
+
+
+def process_identity(pid):
+    stat = process_stat(pid)
+    return None if stat is None or stat[0] == 'Z' else stat[1]
+
+
+def process_descendants(pid):
+    found = []
+    pending = [pid]
+    while pending:
+        parent = pending.pop()
+        try:
+            children = (Path('/proc') / str(parent) / 'task' / str(parent) /
+                        'children').read_text().split()
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        for child in map(int, children):
+            found.append(child)
+            pending.append(child)
+    return found
+
+
+def process_command(pid):
+    try:
+        command = (Path('/proc') / str(pid) / 'cmdline').read_bytes()
+        return command.replace(b'\0', b' ')
+    except (FileNotFoundError, ProcessLookupError):
+        return b''
+
+
+def process_fds(pid):
+    directory = Path('/proc') / str(pid) / 'fd'
+    try:
+        links = []
+        for fd in directory.iterdir():
+            try:
+                links.append(f'{fd.name}->{fd.resolve(strict=False)}')
+            except OSError:
+                pass
+        return ' '.join(sorted(links))
+    except (FileNotFoundError, ProcessLookupError):
+        return ''
 
 
 def definitions():
@@ -96,6 +150,8 @@ class Runner(unittest.TestCase):
         self.runner.symlink_to(RUNNER)
         (self.runner.parent / 'qemu-dumpdtb.sh').symlink_to(
             RUNNER.with_name('qemu-dumpdtb.sh'))
+        (self.runner.parent / 'run-tests-isolate.py').symlink_to(
+            RUNNER.with_name('run-tests-isolate.py'))
         ownership = self.runner.parent / 'check-esysmgr-network-ownership.sh'
         ownership.write_text('#!/bin/sh\nexit 0\n')
         ownership.chmod(0o755)
@@ -103,15 +159,28 @@ class Runner(unittest.TestCase):
         self.output.mkdir()
         for name in ('kernel.kern', 'initramfs.cpio', 'test-initramfs.cpio',
                      'test-initramfs-concat.cpio', 'driver-initramfs.cpio',
-                     'user/esysmgr.elf', 'user/ldso.elf'):
+                     'user/esysmgr.elf', 'user/ldso.elf',
+                     'utils/efi-fixtures/net-probe.efi'):
             target = self.output / name
-            target.parent.mkdir(exist_ok=True)
+            target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text('fixture\n')
         binary = self.directory / 'bin'
         binary.mkdir()
-        for name in ('aarch64-linux-gnu-gcc', 'cpio', 'readelf'):
+        for name in ('aarch64-linux-gnu-gcc', 'cpio', 'dtc', 'readelf'):
             target = binary / name
-            target.write_text('#!/bin/sh\nexit 0\n')
+            if name == 'dtc':
+                target.write_text(
+                    '#!/bin/sh\n'
+                    'while [ "$#" -gt 0 ]; do\n'
+                    '    if [ "$1" = -o ]; then\n'
+                    '        shift\n'
+                    '        printf "\\001" >"$1"\n'
+                    '    fi\n'
+                    '    shift\n'
+                    'done\n'
+                )
+            else:
+                target.write_text('#!/bin/sh\nexit 0\n')
             target.chmod(0o755)
         python = binary / 'python3'
         python.write_text(f'#!{sys.executable}\n' + r'''
@@ -122,6 +191,8 @@ name = Path(sys.argv[1]).name
 if name in ('test-kconfig.py', 'test-kconfig-host.py', 'test-dtb-compatibles.py'):
     sys.exit(0)
 if name in ('test-netctl-renew.py', 'test-netd-carrier.py'):
+    sys.exit(1)
+if name == 'test-netd-carrier.py':
     sys.exit(1)
 if name == 'test-run-tests-groups.py':
     print('runner fixture host checks')
@@ -274,6 +345,216 @@ output.write_text(text + 'Powering off\n')
         self.assertEqual(len(nettools_logs), 1)
         self.assertIn('nettools self test done: 16 suites passed, 0 failed',
                       nettools_logs[0].read_text())
+
+    def test_slot_keeper_rejects_dead_runner(self):
+        isolate = self.runner.parent / 'run-tests-isolate.py'
+        for parent in ('1', str(os.getppid())):
+            with self.subTest(parent=parent):
+                result = subprocess.run(
+                    [sys.executable, str(isolate), '--hold-slot', parent],
+                    capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, 1,
+                                 result.stdout + result.stderr)
+
+    def test_runner_sigkill_releases_slot_and_helpers(self):
+        lock = (Path('/tmp') /
+                f'aux-slot.runner-test-{os.getpid()}-{time.monotonic_ns()}')
+        wrapper = self.directory / 'locked-runner.sh'
+        wrapper.write_text('#!/bin/sh\n'
+                           'exec 9>"$1"\n'
+                           'flock -n 9 || exit 99\n'
+                           'shift\n'
+                           'exec "$@"\n')
+        wrapper.chmod(0o755)
+        logs = set(self.output.glob('kernel-tests.*'))
+        runner = subprocess.Popen(
+            [str(wrapper), str(lock), 'bash', str(RUNNER), '-k'],
+            env=dict(self.env, RUN_TEST_GROUPS='efi-net'), cwd=self.directory,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        owned = {}
+        try:
+            deadline = time.monotonic() + 90
+            echo_pid = None
+            echo_log = None
+            while (time.monotonic() < deadline and
+                   (echo_pid is None or echo_log is None)):
+                for log in set(self.output.glob('kernel-tests.*')) - logs:
+                    candidate = log / 'network-echo.log'
+                    try:
+                        ready = 'network echo server ready' in candidate.read_text(
+                            errors='replace')
+                    except FileNotFoundError:
+                        ready = False
+                    if ready:
+                        echo_log = candidate
+                        break
+                for pid in process_descendants(runner.pid):
+                    if b'network-echo-server.py' in process_command(pid):
+                        echo_pid = pid
+                        break
+                if runner.poll() is not None:
+                    detail = '\n'.join(
+                        f'--- {path}\n{path.read_text(errors="replace")}'
+                        for log in set(self.output.glob('kernel-tests.*')) - logs
+                        for path in sorted(log.iterdir()) if path.is_file())
+                    self.fail(f'runner exited before starting the echo helper: '
+                              f'{runner.stdout.read()}\n{detail}')
+                time.sleep(.02)
+            self.assertIsNotNone(echo_pid, 'network echo helper did not start')
+            self.assertIsNotNone(
+                echo_log, 'network echo helper did not publish readiness')
+            runner.send_signal(signal.SIGSTOP)
+            time.sleep(.05)
+            for pid in [runner.pid, *process_descendants(runner.pid)]:
+                identity = process_identity(pid)
+                if identity is not None:
+                    owned[pid] = identity
+            self.assertIn(echo_pid, owned,
+                          'echo helper disappeared before the trap fired')
+
+            os.kill(runner.pid, signal.SIGKILL)
+            runner.wait(timeout=5)
+            slot_deadline = time.monotonic() + 3
+            slot_free = False
+            while time.monotonic() < slot_deadline:
+                probe = subprocess.run(['flock', '-n', str(lock), 'true'],
+                                       stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL)
+                if probe.returncode == 0:
+                    slot_free = True
+                    break
+                time.sleep(.02)
+            helper_deadline = time.monotonic() + 3
+            survivors = list(owned)
+            while time.monotonic() < helper_deadline:
+                survivors = [pid for pid, identity in owned.items()
+                             if process_identity(pid) == identity]
+                if not survivors:
+                    break
+                time.sleep(.02)
+            detail = ', '.join(
+                f'pid {pid} identity {owned[pid]} cmd {process_command(pid)!r} '
+                f'fds [{process_fds(pid)}]' for pid in survivors)
+            self.assertTrue(slot_free and not survivors,
+                            f'slot_free={slot_free} surviving helpers: '
+                            f'{detail or "none"}')
+        finally:
+            if runner.poll() is None:
+                runner.kill()
+                runner.wait(timeout=5)
+            for pid, identity in owned.items():
+                if process_identity(pid) == identity:
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+            try:
+                lock.unlink()
+            except FileNotFoundError:
+                pass
+            if runner.stdout is not None:
+                runner.stdout.close()
+
+    def test_runner_sigterm_keeps_slot_until_qemu_teardown(self):
+        lock = (Path('/tmp') /
+                f'aux-slot.runner-test-{os.getpid()}-{time.monotonic_ns()}')
+        pidfile = self.directory / 'slow-qemu.pid'
+        slow_qemu = self.directory / 'slow-qemu'
+        slow_qemu.write_text(f'#!{sys.executable}\n' + r'''
+import os
+from pathlib import Path
+import signal
+import sys
+import time
+
+for arg in sys.argv[1:]:
+    if arg.startswith('dumpdtb='):
+        Path(arg.split('=', 1)[1]).write_bytes(b'\0')
+        raise SystemExit
+
+for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    signal.signal(number, lambda _number, _frame: None)
+Path(os.environ['SLOW_QEMU_PID']).write_text(str(os.getpid()))
+while True:
+    time.sleep(1)
+''')
+        slow_qemu.chmod(0o755)
+        wrapper = self.directory / 'locked-runner.sh'
+        wrapper.write_text('#!/bin/sh\n'
+                           'exec 9>"$1"\n'
+                           'flock -n 9 || exit 99\n'
+                           'shift\n'
+                           'exec "$@"\n')
+        wrapper.chmod(0o755)
+        env = dict(self.env, RUN_TEST_GROUPS='nettools', QEMU=str(slow_qemu),
+                   SLOW_QEMU_PID=str(pidfile))
+        env.pop('QEMU_CPU', None)
+        runner = None
+        runner_pgid = None
+        qemu_pid = None
+        qemu_start = None
+
+        def slot_free():
+            probe = subprocess.run(
+                ['flock', '-n', str(lock), 'true'],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return probe.returncode == 0
+
+        try:
+            runner = subprocess.Popen(
+                [str(wrapper), str(lock), 'bash', str(RUNNER), '-k'],
+                env=env, cwd=self.directory, preexec_fn=os.setsid,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            runner_pgid = os.getpgid(runner.pid)
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline and not pidfile.exists():
+                if runner.poll() is not None:
+                    output = runner.stdout.read() if runner.stdout is not None else ''
+                    self.fail('runner exited before starting slow QEMU:\n' + output)
+                time.sleep(.02)
+            self.assertTrue(pidfile.exists(), 'slow QEMU did not start')
+            qemu_pid = int(pidfile.read_text())
+            qemu_stat = process_stat(qemu_pid)
+            self.assertIsNotNone(qemu_stat, 'slow QEMU exited before the signal')
+            qemu_start = qemu_stat[1]
+            self.assertFalse(slot_free(), 'runner slot was not transferred')
+
+            os.killpg(runner_pgid, signal.SIGTERM)
+            observed_qemu = False
+            while True:
+                stat = process_stat(qemu_pid)
+                if stat is None or stat[1] != qemu_start:
+                    break
+                observed_qemu = True
+                self.assertFalse(slot_free(),
+                                 'runner slot released before QEMU teardown')
+                time.sleep(.02)
+            self.assertTrue(observed_qemu, 'slow QEMU exited before SIGTERM')
+            runner.wait(timeout=10)
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline and not slot_free():
+                time.sleep(.02)
+            self.assertTrue(slot_free(), 'runner slot remained held after teardown')
+        finally:
+            if runner is not None and runner.poll() is None:
+                try:
+                    os.killpg(runner_pgid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                runner.wait(timeout=5)
+            if qemu_pid is not None:
+                stat = process_stat(qemu_pid)
+                if stat is not None and stat[1] == qemu_start:
+                    try:
+                        os.kill(qemu_pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+            try:
+                lock.unlink()
+            except FileNotFoundError:
+                pass
+            if runner is not None and runner.stdout is not None:
+                runner.stdout.close()
 
     def test_real_runner_executes_nv_smp1_under_tcg(self):
         import json
