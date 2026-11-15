@@ -38,6 +38,7 @@
 #include<kernel/task/task-api.h>
 #include<kernel/core/system-state.h>
 #include<config.h>
+#include<kernel/security/attrs.h>
 
 #define PROC_SUPER_MAGIC        0x9fa0
 #define LINUX_PCIIOC_CONTROLLER ('P'<<24|'C'<<16|'I'<<8)
@@ -99,6 +100,9 @@ typedef enum proc_kind{
 	PROC_PID_NS,
 	PROC_PID_NS_LINK,
 	PROC_PID_NUMA_MAPS,
+	PROC_PID_ATTR_DIR,
+	PROC_PID_ATTR_MODULE,
+	PROC_PID_ATTR_VALUE,
 }proc_kind;
 
 typedef struct proc_node{
@@ -121,6 +125,8 @@ typedef struct proc_node{
 	/* Namespace magic link: registry index and for_children alias. */
 	uint8_t ns_type;
 	bool ns_for_children;
+	uint64_t lsm_id;
+	unsigned lsm_attr;
 }proc_node;
 
 typedef struct text_buffer{

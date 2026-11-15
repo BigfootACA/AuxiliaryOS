@@ -51,6 +51,13 @@ struct security_blob_sizes {
 struct security_operations {
 	uint64_t id;
 	bool (*enabled)(void);
+	/* size is capacity on entry and required length on success or E2BIG.
+	 * A NULL value with zero capacity queries the length. Attribute callbacks
+	 * run with sched_lock held and must not sleep.
+	 */
+	int (*getselfattr)(const struct task *task,unsigned attr,void *value,size_t *size,uint64_t *flags);
+	int (*setselfattr)(struct task *task,unsigned attr,const void *value,size_t size,uint64_t flags);
+	int (*getpeersec)(struct socket *socket,void *value,size_t *size);
 #define SECURITY_HOOK(ret, name, params, args) ret (*name) params;
 #include <kernel/security/hook-defs.h>
 #undef SECURITY_HOOK
@@ -98,9 +105,15 @@ extern struct security_hook_heads security_hook_table __attribute__((visibility(
 			security_hooks->name.hooks[i] args; \
 	}
 #define SECURITY_HOOK(ret, name, params, args) SECURITY_DISPATCH_##ret(name, params, args)
+#define SECURITY_FREE_HOOK(ret, name, params, args) \
+	static inline void security_call_##name params { \
+		for (unsigned i = 0; i < security_hooks->name.count; i++) \
+			security_hooks->name.hooks[i] args; \
+	}
 #define SECURITY_CAPABLE_HOOK(ret, name, params, args)
 #include <kernel/security/hook-defs.h>
 #undef SECURITY_CAPABLE_HOOK
+#undef SECURITY_FREE_HOOK
 #undef SECURITY_HOOK
 #undef SECURITY_DISPATCH_int
 #undef SECURITY_DISPATCH_void
@@ -127,6 +140,25 @@ extern void *security_blob_get(void *blob, enum security_blob_kind kind,
 	const struct security_operations *ops);
 extern int security_inode_ensure(struct file *file);
 extern void *security_inode_blob(struct file *file);
+
+/* A failed shared-blob allocation never entered the module alloc hooks.
+ * Modules with no storage still receive their matching free callbacks.
+ */
+#define SECURITY_FREE(name, kind, blob, args) do { \
+	if (security_hook_active(name) && \
+		((blob) || !security_blob_size(SECURITY_BLOB_##kind))) \
+		security_call_##name args; \
+} while (0)
+#define security_cred_free(cred) SECURITY_FREE(cred_free, CRED, (cred)->security, (cred))
+#define security_task_free(task) SECURITY_FREE(task_free, TASK, (task)->security, (task))
+#define security_mm_free(mm) SECURITY_FREE(mm_free, MM, (mm)->security, (mm))
+#define security_file_free(file) SECURITY_FREE(file_free, FILE, (file)->security, (file))
+#define security_inode_free(blob) SECURITY_FREE(inode_free, INODE, blob, (blob))
+#define security_sb_free(fs) SECURITY_FREE(sb_free, SUPERBLOCK, (fs)->security, (fs))
+#define security_socket_free(sock) SECURITY_FREE(socket_free, SOCKET, (sock)->security, (sock))
+#define security_ipcbus_conn_free(conn) SECURITY_FREE(ipcbus_conn_free, IPCBUS_CONN, (conn)->lsm_security, (conn))
+#define security_ipcbus_entry_free(entry) SECURITY_FREE(ipcbus_entry_free, IPCBUS_ENTRY, (entry)->lsm_security, (entry))
+#define security_devfs_node_free(entry) SECURITY_FREE(devfs_node_free, DEVFS, devfs_security_blob(entry), (entry))
 
 #ifdef __cplusplus
 }

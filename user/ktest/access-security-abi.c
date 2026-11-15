@@ -1,0 +1,138 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include <errno.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <stdc/syscall.h>
+#include <sys/prctl.h>
+#include <sys/socket.h>
+#include <linux/lsm.h>
+#include <ipcbus.h>
+#include "access.h"
+
+extern void ktest_check(bool ok,const char *what);
+
+static void security_abi(void)
+{
+	uint64_t ids[8]={0};
+	uint32_t size=0;
+	ktest_check(syscall(SYS_lsm_list_modules,ids,&size,1,0,0,0)==-EINVAL,"LSM ABI: list rejects flags");
+	ktest_check(syscall(SYS_lsm_list_modules,ids,&size,0,0,0,0)==-E2BIG&&size>=8,"LSM ABI: list reports required bytes");
+	ktest_check(syscall(SYS_lsm_list_modules,ids,NULL,0,0,0,0)==-EFAULT,"LSM ABI: list rejects inaccessible size");
+	size=sizeof(ids);
+	intn_t count=syscall(SYS_lsm_list_modules,ids,&size,0,0,0,0);
+	ktest_check(count>=1&&size==(uint32_t)count*8&&ids[0]==LSM_ID_CAPABILITY,"LSM ABI: list begins with capability");
+	bool fixture=false;
+	for(intn_t i=0;i<count;i++)if(ids[i]==0xffff0001)fixture=true;
+	union{uint64_t align;char bytes[256];}storage={0};
+	struct lsm_ctx *context=(struct lsm_ctx*)storage.bytes;
+	size=sizeof(storage);
+	ktest_check(syscall(SYS_lsm_get_self_attr,0,context,&size,0,0,0)==-EINVAL,"LSM ABI: get rejects undefined attribute");
+	ktest_check(syscall(SYS_lsm_get_self_attr,LSM_ATTR_CURRENT,context,NULL,0,0,0)==-EINVAL,"LSM ABI: get requires size");
+	ktest_check(syscall(SYS_lsm_get_self_attr,LSM_ATTR_CURRENT,context,&size,2,0,0)==-EINVAL,"LSM ABI: get rejects unknown flags");
+	context->id=LSM_ID_CAPABILITY;
+	ktest_check(syscall(SYS_lsm_get_self_attr,LSM_ATTR_CURRENT,context,&size,LSM_FLAG_SINGLE,0,0)==-EOPNOTSUPP&&size==0,
+		"LSM ABI: capability has no fabricated label");
+	ktest_check(syscall(SYS_lsm_set_self_attr,LSM_ATTR_CURRENT,context,31,0,0,0)==-EINVAL,"LSM ABI: set rejects short header");
+	ktest_check(syscall(SYS_lsm_set_self_attr,LSM_ATTR_CURRENT,context,4097,0,0,0)==-E2BIG,"LSM ABI: set bounds copied input");
+	context->len=32;context->ctx_len=UINT64_MAX;
+	ktest_check(syscall(SYS_lsm_set_self_attr,LSM_ATTR_CURRENT,context,32,0,0,0)==-EINVAL,"LSM ABI: set rejects overflowing lengths");
+	int pair[2];
+	ktest_check(socketpair(AF_UNIX,SOCK_STREAM,0,pair)==0,"LSM ABI: socketpair for peer context");
+	char peer[64]={0};
+	socklen_t length=1;
+	errno=0;
+	int result=getsockopt(pair[0],SOL_SOCKET,SO_PEERSEC,peer,&length);
+	if(fixture){
+		ktest_check(result==-1&&errno==ERANGE&&length==sizeof("ktest-peer"),"LSM ABI: peer context reports required size on ERANGE");
+		length=sizeof(peer);
+		ktest_check(getsockopt(pair[0],SOL_SOCKET,SO_PEERSEC,peer,&length)==0&&!strcmp(peer,"ktest-peer"),"LSM ABI: peer context provider invoked");
+	}else ktest_check(result==-1&&errno==ENOPROTOOPT,"LSM ABI: peer context needs a provider");
+	close(pair[0]);close(pair[1]);
+	if(!fixture)return;
+	size=0;
+	ktest_check(syscall(SYS_lsm_get_self_attr,LSM_ATTR_CURRENT,NULL,&size,0,0,0)==-E2BIG&&size==40,"LSM ABI: get reports aligned context size");
+	size=sizeof(storage);memset(storage.bytes,0xa5,sizeof(storage));
+	ktest_check(syscall(SYS_lsm_get_self_attr,LSM_ATTR_CURRENT,context,&size,0,0,0)==1&&
+		context->id==0xffff0001&&context->len==40&&context->ctx_len==6&&!strcmp((char*)context->ctx,"ktest")&&storage.bytes[39]==0,
+		"LSM ABI: get returns context and zero padding");
+	context->len=40;context->ctx_len=6;memcpy(context->ctx,"first",6);
+	ktest_check(syscall(SYS_lsm_set_self_attr,LSM_ATTR_CURRENT,context,40,0,0,0)==0,"LSM ABI: set invokes selected provider");
+	int fd=open("/proc/self/attr/ktest/current",O_RDWR);
+	char label[32]={0};
+	ktest_check(fd>=0&&read(fd,label,sizeof(label))==6&&!strcmp(label,"first"),"LSM ABI: proc reads syscall attribute");
+	if(fd>=0){
+		lseek(fd,0,SEEK_SET);
+		ktest_check(write(fd,"second",7)==7,"LSM ABI: proc writes selected attribute");
+		close(fd);
+	}
+	size=sizeof(storage);context->id=0xffff0001;
+	ktest_check(syscall(SYS_lsm_get_self_attr,LSM_ATTR_CURRENT,context,&size,LSM_FLAG_SINGLE,0,0)==1&&
+		!strcmp((char*)context->ctx,"second"),"LSM ABI: syscall reads proc attribute");
+	int bus=ipcbus_create();
+	ipcbus_writer writer;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"id");ipcbus_write_int(&writer,0xffff0001);
+	ipcbus_write_key(&writer,"attr");ipcbus_write_int(&writer,LSM_ATTR_CURRENT);
+	ipcbus_write_map_end(&writer);
+	ipcbus_result reply={0};
+	int call=ipcbus_call_method_writer(bus,"/kernel/security","GetSelfAttr",&writer,&reply);
+	size_t bytes=0;
+	const char *blob=call?NULL:ipcbus_view_blob(reply.value,&bytes);
+	ktest_check(!call&&reply.status==0&&blob&&bytes==7&&!memcmp(blob,"second",7),"LSM ABI: IPCBUS shares attribute provider");
+	if(!call)ipcbus_result_release(bus,&reply);
+	ipcbus_writer_fini(&writer);
+	if(bus>=0)ipcbus_destroy(bus);
+	char original[16]={0};prctl(PR_GET_NAME,original,0,0,0);
+	prctl(PR_SET_NAME,"lsm-attr-deny",0,0,0);
+	size=sizeof(storage);
+	ktest_check(syscall(SYS_lsm_get_self_attr,LSM_ATTR_CURRENT,context,&size,0,0,0)==-EACCES,"LSM ABI: get veto reaches syscall");
+	ktest_check(syscall(SYS_lsm_set_self_attr,LSM_ATTR_CURRENT,context,context->len,0,0,0)==-EACCES,"LSM ABI: set veto reaches syscall");
+	fd=open("/proc/self/attr/current",O_RDWR);
+	errno=0;
+	ktest_check(fd>=0&&read(fd,label,sizeof(label))==-1&&errno==EACCES,"LSM ABI: get veto reaches proc read");
+	errno=0;
+	ktest_check(fd>=0&&write(fd,"third",6)==-1&&errno==EACCES,"LSM ABI: set veto reaches proc write");
+	if(fd>=0)close(fd);
+	prctl(PR_SET_NAME,original,0,0,0);
+	size=sizeof(storage);
+	context->id=0xffff0001;
+	ktest_check(syscall(SYS_lsm_get_self_attr,LSM_ATTR_EXEC,context,&size,LSM_FLAG_SINGLE,0,0)==-E2BIG&&size==4136,
+		"LSM MF-2: provider E2BIG reports required aligned size");
+	struct lsm_ctx *large=malloc(4136);
+	if(large){
+		size=4136;large->id=0xffff0001;
+		ktest_check(syscall(SYS_lsm_get_self_attr,LSM_ATTR_EXEC,large,&size,LSM_FLAG_SINGLE,0,0)==1&&
+			size==4136&&large->ctx_len==4097&&large->ctx[0]=='x'&&large->ctx[4096]==0,
+			"LSM MF-2: context larger than a page succeeds on retry");
+		free(large);
+	}else ktest_check(false,"LSM MF-2: allocate large context");
+	size=0;
+	ktest_check(syscall(SYS_lsm_get_self_attr,LSM_ATTR_EXEC,NULL,&size,0,0,0)==-E2BIG&&size==4176,
+		"LSM MF-2: provider E2BIG accumulates every aligned context");
+	size=sizeof(storage);
+	ktest_check(syscall(SYS_lsm_get_self_attr,LSM_ATTR_FSCREATE,context,&size,0,0,0)==-EOVERFLOW,
+		"LSM MF-2: provider length overflow is rejected");
+	prctl(PR_SET_NAME,"lsm-peer-large",0,0,0);
+	int peer_pair[2];
+	ktest_check(socketpair(AF_UNIX,SOCK_STREAM,0,peer_pair)==0,"LSM ABI: large peer socketpair");
+	length=1;errno=0;
+	ktest_check(getsockopt(peer_pair[0],SOL_SOCKET,SO_PEERSEC,peer,&length)==-1&&errno==ERANGE&&length==4097,
+		"LSM MF-2: peer E2BIG reports required length");
+	char *large_peer=malloc(4097);
+	if(large_peer){
+		length=4097;
+		ktest_check(getsockopt(peer_pair[0],SOL_SOCKET,SO_PEERSEC,large_peer,&length)==0&&
+			length==4097&&large_peer[0]=='p'&&large_peer[4096]==0,
+			"LSM MF-2: large peer context succeeds on retry");
+		free(large_peer);
+	}else ktest_check(false,"LSM MF-2: allocate large peer context");
+	close(peer_pair[0]);close(peer_pair[1]);
+	prctl(PR_SET_NAME,original,0,0,0);
+}
+
+KTEST_ACCESS(security_abi_test,"security-abi",security_abi);

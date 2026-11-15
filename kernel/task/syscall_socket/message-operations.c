@@ -345,7 +345,7 @@ static intn_t sys_getsockopt(
 	r=socket_getsockopt(
 		sock,(int)(uint32_t)level,(int)(uint32_t)option,&value,&actual
 	);
-	if(r)goto done;
+	if(r&&!(r==ERANGE&&(int)level==SOL_SOCKET&&(int)option==SO_PEERSEC))goto done;
 	if(unlikely(actual>INT_MAX)){
 		r=EOVERFLOW;
 		goto done;

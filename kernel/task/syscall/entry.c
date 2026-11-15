@@ -238,6 +238,9 @@ static long x86_64_syscall_number(uintn_t nr){
 		case 452:return SYS_fchmodat2;
 		case 457:return SYS_statmount;
 		case 458:return SYS_listmount;
+		case 459:return SYS_lsm_get_self_attr;
+		case 460:return SYS_lsm_set_self_attr;
+		case 461:return SYS_lsm_list_modules;
 		default:return -ENOSYS;
 	}
 }

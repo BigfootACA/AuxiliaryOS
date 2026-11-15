@@ -7,6 +7,7 @@
 
 #ifndef _SYS_SOCKET_H
 #define _SYS_SOCKET_H
+#define SO_PEERSEC 31
 #include<stddef.h>
 #include<stdint.h>
 #include<limits.h>

@@ -41,6 +41,7 @@ static const proc_named_node net_entries[]={
 };
 
 static const proc_named_node pid_entries[]={
+	{"attr",PROC_PID_ATTR_DIR},
 	{"cgroup",PROC_PID_CGROUP},
 	{"cmdline",PROC_PID_CMDLINE},
 	{"comm",PROC_PID_COMM},
@@ -160,6 +161,7 @@ static proc_node*new_node(
 
 task*proc_task_get(const proc_node*n){
 	if(!n||!n->pid_ns||n->pid<=0)return NULL;
+	if(n->task)return task_get(n->task);
 	return task_find_ns_get(n->pid_ns,(uint32_t)n->pid,false);
 }
 
@@ -204,7 +206,8 @@ static int ensure_pids(proc_node*n){
 file_type kind_type(proc_kind kind){
 	switch(kind){
 		case PROC_ROOT:case PROC_NET:case PROC_BUS:case PROC_PCI_ROOT:case PROC_PCI_BUS:
-		case PROC_PID_DIR:case PROC_PID_NS:return FILE_FOLDER;
+		case PROC_PID_DIR:case PROC_PID_NS:case PROC_PID_ATTR_DIR:
+		case PROC_PID_ATTR_MODULE:return FILE_FOLDER;
 		case PROC_MOUNTS_LINK:case PROC_SELF_LINK:case PROC_PID_NS_LINK:return FILE_SYMLINK;
 		default:return FILE_NORMAL;
 	}
@@ -215,6 +218,7 @@ static mode_t kind_mode(proc_kind kind){
 	if(kind_type(kind)==FILE_SYMLINK)return 0777;
 	if(kind==PROC_PCI_CONFIG)return 0644;
 	if(kind==PROC_PID_TIMENS_OFFSETS)return 0644;
+	if(kind==PROC_PID_ATTR_VALUE)return 0666;
 	if(kind==PROC_SYSRQ_TRIGGER)return 0200;
 	if(kind==PROC_PID_MEM)return 0400;
 	return 0444;
@@ -365,10 +369,24 @@ static int proc_open(file*parent,file**out,const char*name,file_flag flag){
 			if(n)n->ns_type=type->index,n->ns_for_children=children;
 			break;
 		}
+		case PROC_PID_ATTR_DIR:case PROC_PID_ATTR_MODULE:{
+			if(!task_exists(p->pid_ns,p->pid))RET(ENOENT);
+			unsigned attr=security_attr_id(name);
+			const struct security_module*module=NULL;
+			if(!attr&&p->kind==PROC_PID_ATTR_DIR)module=security_module_named(name);
+			if(!attr&&!module)RET(ENOENT);
+			n=new_node(attr?PROC_PID_ATTR_VALUE:PROC_PID_ATTR_MODULE,p->pid,0,0,0,p->pid_ns);
+			if(n){
+				n->lsm_attr=attr;n->lsm_id=module?module->ops->id:p->lsm_id;
+				n->task=proc_task_get(p);
+			}
+			break;
+		}
 		default:RET(ENOTDIR);
 	}
 	if(unlikely(!n))RET(ENOMEM);
 	if(unlikely(!(fo=make_child(parent,name,n)))){
+		if(n->task)task_put(n->task);
 		if(n->pid_ns)ns_put(&n->pid_ns->ns);
 		free(n);
 		RET(ENOMEM);
@@ -450,6 +468,13 @@ static int proc_read(file*fo,void*buffer,size_t count,size_t*done,off_t*pos){
 	if(unlikely(!fo||!buffer||!done||(n=fo->userdata)==NULL))RET(EINVAL);
 	if(unlikely(off<0))RET(EINVAL);
 	CHKRET(proc_check_dumpable(n));
+	if(n->kind==PROC_PID_ATTR_VALUE){
+		task*target=proc_task_get(n);
+		if(!target)return ESRCH;
+		bool allowed=task_ptrace_may_access(target,TASK_PTRACE_FSCREDS);
+		task_put(target);
+		if(!allowed)return EACCES;
+	}
 	if(n->kind==PROC_PCI_CONFIG){
 		if(unlikely(!(dev=find_pci_device(n->domain,n->bus,n->devfn))))RET(ENODEV);
 		r=pci_user_config_read(dev,(size_t)off,buffer,count,&copy);
@@ -562,6 +587,15 @@ static int proc_write(
 		if(fo->pos)RET(EINVAL);
 		return write_timens_offsets(n,buffer,count,done);
 	}
+	if(n->kind==PROC_PID_ATTR_VALUE){
+		if(off||count>PAGE_SIZE)return EINVAL;
+		task*target=proc_task_get(n);
+		if(!target)return ESRCH;
+		r=security_attr_set(target,n->lsm_id,n->lsm_attr,buffer,count,0);
+		task_put(target);
+		if(!r){*done=count;file_io_advance(fo,pos,count);}
+		return r;
+	}
 	if(unlikely(n->kind!=PROC_PCI_CONFIG))
 		RET(kind_type(n->kind)==FILE_FOLDER?EISDIR:EPERM);
 	if(unlikely(!(dev=find_pci_device(n->domain,n->bus,n->devfn))))RET(ENODEV);
@@ -581,7 +615,7 @@ static int proc_truncate(file*fo,size_t size){
 	(void)size;
 	if(unlikely(!fo||(n=fo->userdata)==NULL))RET(EINVAL);
 	if(n->kind==PROC_SYSRQ_TRIGGER||n->kind==PROC_PCI_CONFIG||
-		n->kind==PROC_PID_TIMENS_OFFSETS)return 0;
+		n->kind==PROC_PID_TIMENS_OFFSETS||n->kind==PROC_PID_ATTR_VALUE)return 0;
 	RET(kind_type(n->kind)==FILE_FOLDER?EISDIR:EPERM);
 }
 
@@ -690,6 +724,16 @@ static int proc_readdir(file*fo,size_t index,char*name,size_t len){
 			if(!task_exists(n->pid_ns,n->pid))RET(ENOENT);
 			return named_readdir(pid_entries,ARRAYLEN(pid_entries),index,name,len);
 		case PROC_PID_NS:return ns_readdir(index,name,len);
+		case PROC_PID_ATTR_DIR:case PROC_PID_ATTR_MODULE:{
+			if(index<6){
+				const char*attr=security_attr_name(LSM_ATTR_CURRENT+index);
+				return strlcpy(name,attr,len)>=len?ENAMETOOLONG:0;
+			}
+			if(n->kind==PROC_PID_ATTR_MODULE)return ENOENT;
+			const struct security_module*module=security_module_at(index-6);
+			if(!module)return ENOENT;
+			return strlcpy(name,module->name,len)>=len?ENAMETOOLONG:0;
+		}
 		default:RET(ENOTDIR);
 	}
 }

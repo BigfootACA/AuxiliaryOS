@@ -18,6 +18,8 @@
 #include<kernel/net/netdevice.h>
 #include<kernel/net/socket.h>
 #include<kernel/security/security.h>
+#include<kernel/security/attrs.h>
+#include<stdlib.h>
 
 int socket_getname(socket*sock,socket_address*address,bool peer){
 	int r;
@@ -266,6 +268,20 @@ int socket_getsockopt(socket*sock,int level,int option,socket_buffer*value,sockl
 	if(unlikely(!sock||!value||!length))RET(EINVAL);
 	if(level==SOL_SOCKET){
 		switch(option){
+			case SO_PEERSEC:{
+				void*context=NULL;
+				size_t size=*length;
+				int error=security_peer_get(sock,&context,&size);
+				if(size>UINT32_MAX)error=EOVERFLOW;
+				if(error==E2BIG){*length=(socklen_t)size;error=ERANGE;}
+				if(!error){
+					if(*length<size)error=ERANGE;
+					else if(socket_buffer_write(value,0,context,size))error=EFAULT;
+					*length=(socklen_t)size;
+				}
+				free(context);
+				return error;
+			}
 			case SO_LINGER:
 				spinlock_lock(&sock->lock);
 				linger.l_onoff=sock->linger_on?1:0;

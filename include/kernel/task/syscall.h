@@ -299,6 +299,9 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_process_madvise 440
 #define SYS_memfd_secret 447
 #define SYS_futex_waitv  449
+#define SYS_lsm_get_self_attr 459
+#define SYS_lsm_set_self_attr 460
+#define SYS_lsm_list_modules 461
 
 /*
  * Internal dispatch ids for foreign 32 bit ABIs. They are not native syscall
