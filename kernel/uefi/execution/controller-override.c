@@ -29,14 +29,14 @@ static efi_status next_override(
 	efi_execution*image,task*owner,cpu_context*context,efi_controller_operation*operation,bool platform,bool*pending
 ){
 	uintn_t handle=0;
-	if (operation->last == EFI_NOT_FOUND)
+	if(operation->last==EFI_NOT_FOUND)
 		return EFI_SUCCESS;
-	if (operation->last & MAX_BIT)
+	if(operation->last&MAX_BIT)
 		return operation->last;
 	if(mm_copy_from_user(image->domain->mm,&handle,operation->parameters,sizeof(handle)))return EFI_INVALID_PARAMETER;
 	if(operation->override_count>=EFI_PROTOCOL_LIMIT)return EFI_DEVICE_ERROR;
-	for (size_t index = 0; index + 1 < operation->override_count; index++) {
-		if (operation->override_handles[index] == handle)
+	for(size_t index=0;index+1<operation->override_count;index++){
+		if(operation->override_handles[index]==handle)
 			return EFI_DEVICE_ERROR;
 	}
 	operation->override_handles[operation->override_count] = handle;

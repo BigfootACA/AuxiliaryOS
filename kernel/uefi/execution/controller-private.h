@@ -79,6 +79,7 @@ typedef struct efi_controller_operation{
 	size_t candidate_count;
 	size_t candidate_index;
 	size_t binding_handle_count;
+	uint64_t binding_sequence;
 	efi_override_phase override_phase;
 	uintn_t override_interface;
 	uintn_t override_function;
