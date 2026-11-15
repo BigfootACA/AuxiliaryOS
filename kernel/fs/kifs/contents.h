@@ -3,6 +3,11 @@
 #include <adb/service.h>
 #include <kernel/fs/device-groups.h>
 #include <aux/permissions.h>
+#include<kernel/fs/accounts.h>
+#ifndef KIFS_STR
+#define KIFS_STR_I(value) #value
+#define KIFS_STR(value) KIFS_STR_I(value)
+#endif
 #ifdef linux
 #undef linux
 #endif

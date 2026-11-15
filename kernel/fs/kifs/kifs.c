@@ -19,6 +19,7 @@
 #include<kernel/ns/file-cap.h>
 #include<kernel/fs/fs-config.h>
 #include<kernel/task/perm.h>
+#include<kernel/fs/accounts.h>
 #include"kifs-source.h"
 
 static const kifs_source*primary;
@@ -256,7 +257,9 @@ static int root_alias(file*root,const kifs_node*node){
 }
 
 int kifs_init(void){
-	static const char*const dirs[]={"kifs","usr","dev","proc","sys","run","tmp","var"};
+	static const char*const dirs[]={
+		"kifs","usr","dev","proc","sys","run","tmp","var","media"
+	};
 	file*root=filesystem_get_root(),*mount=NULL,*run=NULL;
 	const kifs_node*node;
 	int r;
@@ -274,6 +277,20 @@ int kifs_init(void){
 	}
 	CHKRET(filesystem_mount(root,"tmpfs","rootfs",NULL,NULL));
 	for(size_t i=0;i<ARRAYLEN(dirs);i++)CHKRET(file_mkdir(root,NULL,dirs[i],!strcmp(dirs[i],"tmp")?01777:0755));
+	/*
+	 * The media root is the storage service's: it is the one that
+	 * mounts the volumes, and it is the one that names their mount
+	 * points. Nobody else may put anything there.
+	 */
+	{
+		file*media=NULL;
+		if((r=file_open(root,&media,"media",FILE_READ))){
+			RET(r);
+		}
+		r=file_chown(media,AUX_ACCOUNT_STORAGED_UID,AUX_GROUP_STORAGED_GID);
+		file_unref(media);
+		if(r)RET(r);
+	}
 	CHKRET(file_open(root,&mount,"kifs",FILE_READ));
 	r=filesystem_mount_ex(mount,"kifs","kifs",NULL,MS_RDONLY,NULL,NULL);
 	file_unref(mount);

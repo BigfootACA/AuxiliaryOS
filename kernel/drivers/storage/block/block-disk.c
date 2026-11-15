@@ -14,6 +14,7 @@
 #include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
 #include<kernel/fs/device-groups.h>
+#include<kernel/fs/accounts.h>
 #include<kernel/mm/vma.h>
 #include<kernel/ns/capable.h>
 #include"block-registry-private.h"
@@ -468,9 +469,19 @@ int add_disk(gendisk*d){
 	d->stat_io_ticks=0,d->stat_time_in_queue=0;
 	if((r=blk_disk_stats_publish(d)))return r;
 	blk_disk_device(d,&item);
-	r=devfs_register_owned(
-		item.name,item.type,item.rdev,item.mode,item.ops,item.data,item.uid,item.gid
-	);
+	/*
+	 * The removable media belong to the storage service: it is the one
+	 * that writes to them, so that a program that only talks to the
+	 * service cannot write to the disks themselves. The fixed disks stay
+	 * root's, and everyone may read them.
+	 */
+	if(d->removable){
+		item.mode=S_IRUSR|S_IWUSR;
+		item.uid=AUX_ACCOUNT_STORAGED_UID;
+		item.gid=AUX_GROUP_STORAGED_GID;
+	}
+	r=devfs_register_owned(item.name,item.type,item.rdev,item.mode,
+		item.ops,item.data,item.uid,item.gid);
 	if(unlikely(r!=0)){
 		blk_disk_stats_unpublish(d);
 		return r;
