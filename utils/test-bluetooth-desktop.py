@@ -10,11 +10,15 @@ import shlex
 import time
 from test_wait import Wait, condition_name
 
+SNAPSHOT_INTERVAL = 0.1
+SNAPSHOT_MIN_INTERVAL = 0.25
+
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--build", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--smp", type=int, choices=(1, 2, 4), default=2)
     args = parser.parse_args()
     spec = importlib.util.spec_from_file_location(
         "desktop_fixture", Path(__file__).with_name("test-confd-desktop.py"))
@@ -23,9 +27,12 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     guest = fixture.Desktop.__new__(fixture.Desktop)
 
+    def clean_guest_output(output):
+        return re.sub(r"\[\s*\d+\.\d+\]\s+[A-Z]+: [^\r\n]*\r?\n", "", output)
+
     def state():
-        output = guest.command("busctl --json get /system/bluetooth State || true")
-        output = re.sub(r"\[\s*\d+\.\d+\]\s+[A-Z]+: [^\r\n]*\r?\n", "", output)
+        output = clean_guest_output(
+            guest.command("busctl --json get /system/bluetooth State || true"))
         for line in output.splitlines():
             if line.startswith('{"version":'):
                 return json.loads(line)["value"]
@@ -41,31 +48,200 @@ def main():
             if "Adapters" in value and "Devices" in value and predicate(value):
                 return value
 
+    def call(path, method, value=None):
+        args = "" if value is None else " " + shlex.quote(json.dumps(value))
+        output = clean_guest_output(guest.command(
+            f"busctl --json --timeout 300000 call {path} {method}{args}"))
+        for line in output.splitlines():
+            if line.startswith('{"status":'):
+                reply = json.loads(line)
+                if reply.get("status", 0) < 0 or "value" not in reply:
+                    raise RuntimeError(reply)
+                return reply["value"]
+        raise RuntimeError(output)
+
+    guest.call = call
+
     def key(name):
         guest.control("send-key", {"keys": [{"type": "qcode", "data": name}],
                                    "hold-time": 100})
         time.sleep(0.15)
 
-    def focus():
-        output = guest.command("grep ' focused ' /tmp/bluetooth-a11y.log | tail -n 1")
-        return next((line for line in output.splitlines() if line.startswith("window ")), "")
+    def accessibility_snapshot(timeout=None):
+        try:
+            output = clean_guest_output(guest.command(
+                "assistive --print --once", timeout))
+            if "Resource temporarily unavailable" in output:
+                return "", "assistive resource unavailable"
+        except RuntimeError as error:
+            return "", f"assistive failed: {error}"
+        except TimeoutError:
+            return "", "assistive one-shot timed out"
+        if not output.strip():
+            return "", "assistive returned an empty snapshot"
+        return output, None
+
+    def snapshot_summary(output, error):
+        if error:
+            return error
+        lines = output.splitlines()
+        settings = any(
+            re.match(r'^window \d+ node 1 window "Settings"$', line)
+            for line in lines)
+        focused = next(
+            (line for line in lines if " focused " in line), "")
+        return (f"lines={len(lines)} settings_window={settings} "
+                f"focused={focused or 'none'}")
+
+    snapshot = ""
+    snapshot_error = None
+    snapshot_summary_text = "no snapshot taken"
+    snapshot_ready_at = 0.0
+    snapshot_attempt_at = 0.0
+    snapshot_generation = -1
+    snapshot_settings = ""
+    snapshot_focus_line = ""
+    snapshot_focus_key = None
+
+    def refresh_accessibility_snapshot(force=False):
+        nonlocal snapshot, snapshot_error, snapshot_summary_text
+        nonlocal snapshot_ready_at, snapshot_attempt_at
+        nonlocal snapshot_generation, snapshot_settings, snapshot_focus_key
+        nonlocal snapshot_focus_line
+        now = time.monotonic()
+        if now - snapshot_attempt_at < SNAPSHOT_INTERVAL:
+            time.sleep(SNAPSHOT_INTERVAL - (now - snapshot_attempt_at))
+            now = time.monotonic()
+        snapshot_attempt_at = now
+        if snapshot and not snapshot_error and not force and \
+                now - snapshot_ready_at < SNAPSHOT_MIN_INTERVAL:
+            return snapshot
+        for _ in range(3):
+            snapshot, snapshot_error = accessibility_snapshot(30)
+            if not snapshot_error:
+                break
+            snapshot_summary_text = snapshot_error
+            snapshot_ready_at = 0.0
+            time.sleep(SNAPSHOT_MIN_INTERVAL)
+        if snapshot_error:
+            raise RuntimeError(snapshot_error + f"; {snapshot_summary_text}")
+        snapshot_ready_at = time.monotonic()
+        snapshot_summary_text = snapshot_summary(snapshot, snapshot_error)
+        snapshot_generation = -1
+        snapshot_settings = ""
+        snapshot_focus_line = ""
+        snapshot_focus_key = None
+        lines = snapshot.splitlines()
+        window_id = ""
+        for line in lines:
+            window = re.match(r'^window (\d+) node 1 window "Settings"$', line)
+            if window:
+                window_id = window[1]
+                break
+        if window_id:
+            header = re.compile(
+                rf"window {window_id} pid \d+ nodes \d+ snapshot (\d+)$")
+            node_prefix = f"window {window_id} node "
+            for line in lines:
+                match = header.match(line)
+                if match:
+                    snapshot_generation = int(match[1])
+                if line.startswith(node_prefix):
+                    if " focused " in line and snapshot_focus_key is None:
+                        snapshot_focus_line = line
+                        snapshot_focus_key = focus_identity(line)
+        snapshot_settings = window_id
+        return snapshot
+
+    def focus_state():
+        output = refresh_accessibility_snapshot()
+        if snapshot_generation >= 0 and snapshot_settings:
+            return (snapshot_generation,
+                    snapshot_focus_line,
+                    snapshot_focus_key, output)
+        lines = output.splitlines()
+        window_id = ""
+        for line in lines:
+            window = re.match(r'^window (\d+) node 1 window "Settings"$', line)
+            if window:
+                window_id = window[1]
+                break
+        if not window_id:
+            return 0, "", None, output
+        header = re.compile(
+            rf"window {window_id} pid \d+ nodes \d+ snapshot (\d+)$")
+        node_prefix = f"window {window_id} node "
+        generation = 0
+        focus_line = ""
+        focus_key = None
+        node_index = 0
+        for line in lines:
+            match = header.match(line)
+            if match:
+                generation = int(match[1])
+            if line.startswith(node_prefix):
+                if " focused " in line and not focus_line:
+                    focus_line = line
+                node_index += 1
+        return generation, focus_line, focus_key, output
+
+    def focus_identity(line):
+        match = re.match(r"^window (\d+) node (\d+) ", line)
+        if not match:
+            return None
+        role = re.search(r'(?:group|label|button|text field|list item) "([^"]*)"', line)
+        return (match[2], role[1] if role else "")
 
     def await_focus(predicate):
         line = ""
         for _ in Wait("Bluetooth focus: " + condition_name(predicate)).poll(
-                lambda: {"focus": line, **guest.wait_diagnostics()}):
-            line = focus()
+                lambda: {"focus": line,
+                         "snapshot_summary": snapshot_summary_text,
+                         "snapshot_error": snapshot_error,
+                         **guest.wait_diagnostics()}):
+            _, line, _, _ = focus_state()
             if predicate(line):
                 return line
 
+    def await_focus_after(previous_generation, previous_focus):
+        line = ""
+        for _ in Wait("Bluetooth focus after key").poll(
+                lambda: {"focus": line,
+                         "snapshot_summary": snapshot_summary_text,
+                         "snapshot_error": snapshot_error,
+                         **guest.wait_diagnostics()}):
+            generation, line, focus_key, _ = focus_state()
+            if generation != previous_generation and line and \
+                    focus_key != previous_focus:
+                return line
+
+    def await_accessibility(text):
+        output = refresh_accessibility_snapshot(force=True)
+        for _ in Wait("Bluetooth accessibility: " + text).poll(
+                lambda: {"contains": text in output,
+                         "snapshot_summary": snapshot_summary_text,
+                         "snapshot_error": snapshot_error,
+                         **guest.wait_diagnostics()}):
+            if text in output:
+                return
+            output = refresh_accessibility_snapshot(force=True)
+
     def next_focus():
-        previous = focus()
+        generation, _, previous, _ = focus_state()
         key("tab")
-        return await_focus(lambda line: line and line != previous)
+        return await_focus_after(generation, previous)
 
     try:
         guest.__init__(args.build.resolve(), args.output.resolve(),
-                       cmdline="loglevel=6 bluetooth_vhci", initrd="test-initramfs.cpio")
+                       cmdline="loglevel=6 bluetooth_vhci", initrd="test-initramfs.cpio",
+                       smp=args.smp)
+        selftest = None
+        for _ in Wait("vm-host self test completion").poll(guest.wait_diagnostics):
+            selftest = re.search(
+                r"vm-host self test: ([0-9]+) passed, ([0-9]+) failed", guest.history)
+            if selftest:
+                assert int(selftest[1]) > 0 and int(selftest[2]) == 0, selftest.group(0)
+                break
         initial = await_state(lambda s: bool(s.get("Adapters")))
         assert initial["StoreError"]
         guest.command("bluetoothd-selftest")
@@ -123,7 +299,6 @@ def main():
         for _ in Wait("replacement desktop shown").poll(guest.wait_diagnostics):
             if '"value":1' in guest.command("busctl --json get /desktop/session DesktopShown || true"):
                 break
-        guest.command("assistive --print >/tmp/bluetooth-a11y.log 2>&1 &")
         guest.command("settings >/tmp/bluetooth-settings.log 2>&1 &")
         await_focus(lambda line: 'button focused "Theme' in line)
         guest.control("screendump", {"filename": str(args.output.resolve() / "home.ppm")})
@@ -144,8 +319,9 @@ def main():
         guest.call("/system/bluetooth", "Pair", {"Adapter": adapter, "Arguments": {"Handle": handle, "Connection": connection, "MITM": True}})
         pending = await_state(lambda s: any(d["Prompt"] == "UserConfirmRequest" for d in s["Devices"]))
         assert next(d for d in pending["Devices"] if d["Connection"] == connection)["Value"] == 123456
+        await_accessibility("Confirm pairing")
         for _ in range(30):
-            if 'button focused "Confirm pairing' in next_focus():
+            if re.search(r'button focused "Confirm pairing', next_focus()):
                 guest.control("screendump", {"filename": str(args.output.resolve() / "pairing.ppm")})
                 key("ret")
                 break
@@ -162,6 +338,8 @@ def main():
         connection = device["Connection"]
         guest.call("/system/bluetooth", "Pair", {"Adapter": adapter, "Arguments": {"Handle": handle, "Connection": connection, "MITM": True}})
         await_state(lambda s: any(d["Prompt"] == "UserPasskeyRequest" for d in s["Devices"]))
+        await_accessibility("Confirm pairing")
+        await_accessibility("text field")
         for _ in range(40):
             if 'text field focused' in next_focus():
                 break
@@ -175,7 +353,7 @@ def main():
         guest.call("/system/bluetooth", "StartDiscovery", {"Adapter": adapter})
         guest.call("/system/bluetooth", "SetConnectable", {"Adapter": adapter, "Arguments": False})
         time.sleep(2)
-        line = focus()
+        line = focus_state()[1]
         assert 'text field focused' in line and 'value "123"' in line, "State refresh lost the passkey draft or focus"
         for digit in "456":
             key(digit)
