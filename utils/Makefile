@@ -131,6 +131,11 @@ smbios-edk2-check: $(O)/utils/smbios-edk2-check
 	@$<
 
 utils: dump-log gen-symtab print-folder smbios-from-dt
+
+.PHONY: kernel-image-size-selftest
+kernel-image-size-selftest:
+	@python3 -B $(TOPDIR)/utils/test-kernel-image-size.py $(O)
+
 include $(TOPDIR)/utils/efi-fixtures/Makefile
 
 $(O)/utils/test-efi-image-return: $(TOPDIR)/utils/test-efi-image-return.c $(TOPDIR)/kernel/uefi/execution/image-return.h

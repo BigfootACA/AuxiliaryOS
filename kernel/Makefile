@@ -97,11 +97,20 @@ $(O)/kernel.elf: $(O)/kernel.thin.elf $(O)/kernel.a \
 	@mv -f $@.tmp $@
 	@size $@
 
-$(O)/kernel.kern: $(O)/kernel.elf
+kernel-image-check := $(TOPDIR)/utils/check-kernel-image-size.py
+$(O)/kernel.kern: $(O)/kernel.elf $(KCONFIG_AUTOCONFIG) $(kernel-image-check)
 	@mkdir -p $$(dirname $@)
 	@echo "  OBJCOPY $$(realpath --relative-to=$(O) $@)"
 	@$(OBJCOPY) -O binary -S $< $@
+	@python3 -B $(kernel-image-check) $@ $(KCONFIG_AUTOCONFIG) || { rm -f $@; exit 1; }
 	@ls -lh $@
+
+.PHONY: check-kernel-image-size
+check-kernel-image-size: $(O)/kernel.kern
+	@python3 -B $(kernel-image-check) $< $(KCONFIG_AUTOCONFIG)
+
+all kernel.kern kernel: check-kernel-image-size
+$(O)/kernel.kern.gz: | check-kernel-image-size
 
 $(O)/ksymtab.bin: $(O)/kernel.thin.elf $(O)/utils/gen-symtab
 	@mkdir -p $$(dirname $@)

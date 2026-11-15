@@ -42,6 +42,32 @@ config DEBUG_MUTEX
 	  Track mutex owners and report unlocks by a different task.
 
 source "user/script/Kconfig"
+
+menu "Boot image budget"
+
+config KERNEL_IMAGE_MAX_SIZE
+	hex "Maximum uncompressed kernel image size in bytes"
+	default 0
+	help
+	  Set the bootloader's decompression output buffer size. Zero disables
+	  the check for loaders without a fixed image limit.
+
+config KERNEL_IMAGE_HEADROOM
+	int "Reserved space below the kernel image limit in bytes"
+	range 0 2147483647
+	default 4194304
+	help
+	  Leave room for future image growth inside the bootloader buffer.
+
+config KERNEL_IMAGE_LIMIT_SOURCE
+	string "Source of the bootloader image limit"
+	default "bootloader-build-configuration"
+	help
+	  Identify the loader calculation or memory layout that sets the limit.
+	  Use a shell-safe token; this text is included in build failures.
+
+endmenu
+
 source "kernel/module/Kconfig"
 source "kernel/lib/Kconfig"
 source "kernel/fs/Kconfig"
