@@ -777,6 +777,16 @@ static bool range_bounds(gendisk*d,sector_t*start,sector_t count){
 	return *start<=UINT64_MAX-count;
 }
 
+bool blk_range_claimed_locked(gendisk*root,gendisk*d){
+	sector_t start=0,count;
+	if(unlikely(!root||!d))return false;
+	count=d->capacity;
+	if(unlikely(!count||!range_bounds(d,&start,count)))return false;
+	for(blk_range_claim*claim=root->range_claims;claim;claim=claim->next)
+		if(start<claim->end&&start+count>claim->start)return true;
+	return false;
+}
+
 bool blk_range_claimed(gendisk*d,sector_t start,sector_t count){
 	gendisk*root=whole_disk(d);
 	bool claimed=false;
@@ -821,6 +831,24 @@ void blk_write_fence_clear(gendisk*d,void*owner){
 	spinlock_lock(&root->claim_lock);
 	fence_clear_locked(d,root,owner);
 	spinlock_unlock(&root->claim_lock);
+}
+
+bool blk_range_claim_partial_locked(gendisk*root){
+	sector_t covered=0;
+	bool grown=true;
+	if(unlikely(!root||!root->capacity))return false;
+	while(grown&&covered<root->capacity){
+		grown=false;
+		for(blk_range_claim*claim=root->range_claims;claim;claim=claim->next)
+			if(claim->start<=covered&&claim->end>covered){
+				covered=claim->end;
+				grown=true;
+			}
+	}
+	if(covered>=root->capacity)return false;
+	for(blk_range_claim*claim=root->range_claims;claim;claim=claim->next)
+		if(claim->end>claim->start)return true;
+	return false;
 }
 
 static bool write_protected_range_owner(
@@ -872,7 +900,7 @@ static int claim_range(gendisk*d,void*holder,sector_t start,sector_t count,bool 
 	end=start+count;
 	if(unlikely(!(claim=malloc(sizeof(*claim)))))RET(ENOMEM);
 	spinlock_lock(&root->claim_lock);
-	if(root->rescan_active||
+	if(root->rescan_active||root->raw_owner||
 	   (root->claim_holder&&(shared||root->claim_holder!=holder))||
 	   (!shared&&root->shared_claim_count))r=EBUSY;
 	if(!r)for(blk_range_claim*cur=root->range_claims;cur;cur=cur->next)

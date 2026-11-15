@@ -122,6 +122,12 @@ extern bool blk_raw_write_while_mounted_allowed(void);
 extern void blk_raw_write_set_while_mounted_allowed(bool allowed);
 extern bool blk_raw_write_is_unprotected(gendisk*disk,void*token);
 extern bool blk_write_protected_range(gendisk*disk,sector_t start,sector_t count);
+/*
+ * Whether the disk is only partly claimed, for the caller that holds
+ * the disk's claim lock: a disk that is claimed as a whole may still
+ * be opened, and a disk that is only partly claimed may not.
+ */
+extern bool blk_range_claim_partial_locked(gendisk*root);
 extern bool blk_write_protected_range_owner(gendisk*disk,sector_t start,sector_t count,void*owner);
 extern int blk_disk_set_read_only(gendisk*disk,bool read_only);
 
@@ -133,6 +139,8 @@ extern int blk_disk_set_read_only(gendisk*disk,bool read_only);
  */
 extern int blk_raw_write_begin(gendisk*disk,void*token);
 extern int blk_raw_erase_begin(gendisk*disk,void*token);
+extern bool blk_range_claimed_locked(gendisk*root,gendisk*disk);
+extern void blk_raw_write_set_test_hook(void(*hook)(gendisk*,void*),void*context);
 extern void blk_raw_write_end(gendisk*disk,void*token);
 
 #endif

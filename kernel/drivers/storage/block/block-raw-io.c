@@ -36,6 +36,14 @@ static bool raw_transaction_match(
 		root->transaction_disk==disk&&root->transaction_raw_token==token;
 }
 
+static void(*blk_raw_write_test_hook)(gendisk*,void*);
+static void*blk_raw_write_test_context;
+
+void blk_raw_write_set_test_hook(void(*hook)(gendisk*,void*),void*context){
+	blk_raw_write_test_hook=hook;
+	blk_raw_write_test_context=context;
+}
+
 bool blk_raw_write_protected(gendisk*disk){
 	gendisk*root=whole_disk(disk);
 	bool protected;
@@ -76,6 +84,8 @@ static int raw_begin(
 		bool allowed=blk_raw_write_while_mounted_allowed();
 		bool mounted;
 		bool current_nested;
+		if(blk_raw_write_test_hook)
+			blk_raw_write_test_hook(disk,blk_raw_write_test_context);
 		spinlock_lock(&root->claim_lock);
 		mounted=root->claim_holder||root->shared_claim_count||root->range_claims;
 		current_nested=raw_transaction_match(root,disk,owner,token)&&
@@ -88,7 +98,7 @@ static int raw_begin(
 			root->raw_write_claim=false;
 			root->raw_write_unprotected=true;
 			r=0;
-		}else if(root->shared_claim_count)r=EBUSY;
+		}else if(root->shared_claim_count||blk_range_claim_partial_locked(root))r=EBUSY;
 		else if(!current_nested&&owner==token&&root->partition_editor==token){
 			root->raw_owner=token;
 			root->raw_claim_token=token;

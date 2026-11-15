@@ -1636,6 +1636,8 @@ static void block_object_tests(void){
 		check(!range_writer.error&&!identity_method_files_as(0,path,"ClaimRange",
 			range_data,range_len,&range_file,1,&rlen),
 			"ClaimRange uses the writable block FD");
+		check(!file_open(NULL,&other_file,"/dev/ipcbus-block",FILE_RW),
+			"open a second writable block FD while a partial range is claimed");
 		check(!range_writer.error&&!identity_method_files_as(0,path,"DowngradeRange",
 			range_data,range_len,&range_file,1,&rlen),
 			"DowngradeRange converts the held claim");
@@ -1645,9 +1647,7 @@ static void block_object_tests(void){
 		check(!range_writer.error&&identity_method_files_as(0,path,"ClaimRange",
 			range_data,range_len,&read_file,1,&rlen)==EBADF,
 			"ClaimRange rejects a read-only block FD");
-		check(!file_open(NULL,&other_file,"/dev/ipcbus-block",FILE_RW),
-			"open a second writable block FD for holder checks");
-		if(other_file)check(identity_method_files_as(0,path,"ReleaseRange",range_data,
+		check(other_file&&identity_method_files_as(0,path,"ReleaseRange",range_data,
 			range_len,&other_file,1,&rlen)==ENOENT,
 			"ReleaseRange rejects a different holder");
 		check(!range_writer.error&&!identity_method_files_as(0,path,"ReleaseRange",
