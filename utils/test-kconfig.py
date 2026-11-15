@@ -78,12 +78,17 @@ config DRIVER
     default m
     help
       A module needs its common core.
+config SOURCE
+    string "Source"
+    default "/tmp/source with space"
 ''')
     run(directory, fixture, "--alldefconfig")
     run(directory, fixture, "--syncconfig")
     text = (directory / ".config").read_text()
     assert "CONFIG_DRIVER=m" in text and "CONFIG_CORE=y" in text
     assert "CONFIG_DRIVER_MODULE 1" in (directory / "include/generated/autoconf.h").read_text()
+    make = (directory / "include/config/auto.conf").read_text()
+    assert 'CONFIG_SOURCE=/tmp/source with space' in make
     (directory / ".config").write_text("CONFIG_MODULES=y\n# CONFIG_BUS is not set\nCONFIG_DRIVER=m\n")
     run(directory, fixture, "--olddefconfig")
     text = (directory / ".config").read_text()
