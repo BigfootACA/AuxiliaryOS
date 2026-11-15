@@ -196,7 +196,7 @@ $(O)/user/%.elf: $(user-dynamic-deps)
 		$${FLAGS} \
 		-Wl,-e,user_start \
 		$(sort $(filter-out %.a,$(filter-out $(O)/user/libc.so,$(filter-out %.so,$^)))) \
-		$(sort $(filter %.a,$^)) \
+		$(filter %.a,$^) \
 		-L$(O)/user -Wl,--rpath-link,$(O)/user \
 		$(foreach so,$(filter-out $(O)/user/libc.so,$(filter $(O)/user/lib%.so,$^)),$(patsubst $(O)/user/lib%.so,-l%,$(so))) \
 		$(if $(filter $(O)/user/libc.so,$^),$(O)/user/libc.so) \
