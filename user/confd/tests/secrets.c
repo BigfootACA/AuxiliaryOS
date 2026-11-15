@@ -57,6 +57,62 @@ done:
 	return ok;
 }
 
+static bool global_attempt_outcome(int bus,uid_t uid,int outcome,int*error){
+	uint64_t storage[128];
+	ipcbus_writer writer;
+	ipcbus_result reply={.timeout_ms=TEST_WAIT_MS};
+	int64_t value=0;
+	bool ok=false;
+	ipcbus_writer_init(&writer,storage,sizeof(storage));
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"path");
+	ipcbus_write_string(&writer,"/test-global-attempt");
+	ipcbus_write_key(&writer,"uid");ipcbus_write_int(&writer,uid);
+	ipcbus_write_key(&writer,"outcome");ipcbus_write_int(&writer,outcome);
+	ipcbus_write_map_end(&writer);
+	if(writer.error)goto done;
+	int call=ipcbus_call_method_writer(bus,CONF_SECRET_BUS_PATH,"Status",
+		&writer,&reply);
+	if(call<0)goto done;
+	if(reply.status<0)goto release;
+	ok=ipcbus_view_int(reply.value,&value);
+	if(ok){
+		ok=!value;
+		*error=ok?0:(int)-value;
+	}
+release:
+	ipcbus_result_release(bus,&reply);
+done:
+	ipcbus_writer_fini(&writer);
+	return ok;
+}
+
+static bool global_attempt(int bus,uid_t uid,int*error){
+	return global_attempt_outcome(bus,uid,1,error);
+}
+
+static bool test_status(int bus,const char*path,int64_t*value){
+	uint64_t storage[128];
+	ipcbus_writer writer;
+	ipcbus_result reply={.timeout_ms=TEST_WAIT_MS};
+	bool ok=false;
+	ipcbus_writer_init(&writer,storage,sizeof(storage));
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"path");ipcbus_write_string(&writer,path);
+	ipcbus_write_map_end(&writer);
+	if(writer.error)goto done;
+	int call=ipcbus_call_method_writer(bus,CONF_SECRET_BUS_PATH,"Status",
+		&writer,&reply);
+	if(call<0)goto done;
+	if(reply.status<0)goto release;
+	ok=ipcbus_view_int(reply.value,value);
+release:
+	ipcbus_result_release(bus,&reply);
+done:
+	ipcbus_writer_fini(&writer);
+	return ok;
+}
+
 static bool get(int bus,const char*path,const char*wanted){
 	conf_secret_buffer buffer={0};
 	bool ok=conf_secret_get(bus,path,&buffer)==0&&buffer.size==strlen(wanted)&&!memcmp(buffer.data,wanted,buffer.size);
@@ -413,6 +469,9 @@ void confd_test_secrets(int bus,void(*check)(bool,const char*)){
 			"a caller without a free slot is rejected before hashing");
 	}
 	bool flood_table_filled=true;
+	int64_t reset_value=-1;
+	check(test_status(bus,"/test-reset-rates",&reset_value)&&!reset_value,
+		"reset the per-caller flood state");
 	for(unsigned i=0;i<32;i++){
 		flooded=flood_tags(2000+i,2000+i,evict_paths[0],0,1,1,
 			&accepted,&limit_error);
@@ -422,6 +481,85 @@ void confd_test_secrets(int bus,void(*check)(bool,const char*)){
 	flooded=flood_tags(3000,3000,evict_paths[0],0,1,1,&accepted,&limit_error);
 	check(flooded&&accepted==1&&!limit_error,
 		"a new caller is not blocked by other callers' flood entries");
+	int64_t test_value=-1;
+	bool reset=test_status(bus,"/test-root-fill",&test_value)&&!test_value;
+	check(reset,"inject a full active root fallback table");
+	int root_verify=conf_secret_verify(bus,evict_paths[0],"root",password,
+		&root_match);
+	int64_t reuse_slots=-1,victim_rate=-1,victim_path=-1;
+	int64_t reserved_rate=-1,reserved_path=-1;
+	bool root_state=test_status(bus,"/test-root-reuse-slots",&reuse_slots)&&
+		test_status(bus,"/test-root-victim-rate",&victim_rate)&&
+		test_status(bus,"/test-root-victim-path",&victim_path)&&
+		test_status(bus,"/test-root-reserved-rate",&reserved_rate)&&
+		test_status(bus,"/test-root-reserved-path",&reserved_path);
+	check(root_verify==0&&root_match&&root_state&&reuse_slots>=2,
+		"root verification uses both zero-attempt reuse slots");
+	check(victim_rate==1&&victim_path==1&&reserved_rate==1&&reserved_path==1,
+		"root verification never clears active caller attempts");
+	reset=test_status(bus,"/test-reset-rates",&test_value)&&!test_value;
+	check(reset,"reset the global verification window");
+	bool global_full=true;
+	for(unsigned i=0;i<CONFD_SECRET_FLOOD_ATTEMPTS;i++){
+		uid_t uid=5000U+(i&1U);
+		bool attempted=global_attempt(bus,uid,&limit_error);
+		if(!global_full||!attempted||limit_error)
+			printf("confd selftest: global attempt %u accepted=%u error=%d\n",
+				i,attempted,limit_error);
+		global_full=global_full&&attempted&&!limit_error;
+	}
+	int64_t flood_attempts=-1;
+	check(global_full&&test_status(bus,"/test-flood-attempts",&flood_attempts)&&
+		flood_attempts==CONFD_SECRET_FLOOD_ATTEMPTS,
+		"the shared flood budget reaches its exact bound");
+	bool exhausted=global_attempt(bus,5000,&limit_error);
+	check(!exhausted&&limit_error==EAGAIN,
+		"an exhausted caller remains blocked after the shared budget fills");
+	unsigned fresh_hashes_before=0,fresh_hashes_after=0;
+	bool fresh_counted=hash_calls(bus,&fresh_hashes_before);
+	bool fresh_blocked=true;
+	for(uid_t uid=5128;uid<5132;uid++){
+		flooded=flood_tags(uid,uid,evict_paths[0],0,1,1,
+			&accepted,&limit_error);
+		fresh_blocked=fresh_blocked&&flooded&&accepted==0&&
+			limit_error==EAGAIN;
+	}
+	fresh_counted=fresh_counted&&hash_calls(bus,&fresh_hashes_after);
+	check(fresh_blocked,
+		"every fresh caller is blocked after the shared budget fills");
+	check(fresh_counted&&fresh_hashes_before==fresh_hashes_after,
+		"fresh callers blocked by the shared budget are rejected before hashing");
+	check(test_status(bus,"/test-flood-attempts",&flood_attempts)&&
+		flood_attempts==CONFD_SECRET_FLOOD_ATTEMPTS,
+		"rejected fresh callers do not extend the shared budget");
+	root_verify=conf_secret_verify(bus,evict_paths[0],"root",password,
+		&root_match);
+	check(root_verify==0&&root_match,
+		"the global flood limit does not deny root verification");
+	check(test_status(bus,"/test-flood-attempts",&flood_attempts)&&
+		flood_attempts==CONFD_SECRET_FLOOD_ATTEMPTS,
+		"root verification does not consume the ordinary flood budget");
+	int64_t shared_table=-1;
+	check(test_status(bus,"/test-fill-shared",&shared_table)&&!shared_table,
+		"fill the shared verification tables with active callers");
+	bool reserved=global_attempt_outcome(bus,6500,0,&limit_error);
+	check(reserved&&!limit_error,
+		"a fresh caller gets a reserved slot after the tables fill");
+	for(uid_t uid=6501;uid<6509;uid++)
+		(void)global_attempt_outcome(bus,uid,0,&limit_error);
+	unsigned hashes_before=0,hashes_after=0;
+	bool counted=hash_calls(bus,&hashes_before);
+	flooded=flood_tags(6600,6600,evict_paths[0],0,1,1,&accepted,&limit_error);
+	counted=counted&&hash_calls(bus,&hashes_after);
+	check(flooded&&accepted==0&&limit_error==EAGAIN&&counted&&
+		hashes_after==hashes_before,
+		"a caller without a slot is rejected before hashing");
+	root_verify=conf_secret_verify(bus,evict_paths[0],"root",password,
+		&root_match);
+	check(root_verify==0&&root_match,
+		"root verification survives a full shared table");
+	reset=test_status(bus,"/test-reset-rates",&test_value)&&!test_value;
+	check(reset,"reset the full-table verification state");
 	check(stat(SECRET_FILE,&st)==0&&(st.st_mode&0777)==0600&&stat(SECRET_KEY,&st)==0&&(st.st_mode&0777)==0600,
 		"secret store and separate key have private modes");
 	void*file=NULL;

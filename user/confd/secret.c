@@ -420,7 +420,7 @@ static int password_hash(const char*password,struct crypt_data*hash){
 }
 
 #ifdef CONFD_SECRET_TEST
-unsigned confd_secret_hash_calls;
+unsigned confd_secret_hash_calls,confd_secret_root_reuse_slots;
 #endif
 
 static char*verify_crypt(const char*password,const char*stored,struct crypt_data*hash){
@@ -430,38 +430,49 @@ static char*verify_crypt(const char*password,const char*stored,struct crypt_data
 	return crypt_r(password,stored,hash);
 }
 
-static confd_secret_rate*rate_find(confd_secrets*s,uid_t uid,const char*path,
-	const char*tag,uint64_t stamp,unsigned*free_slot,unsigned*reuse_slot,
-	unsigned*uid_slots){
+static confd_secret_rate*rate_find(
+	confd_secrets*s,uid_t uid,const char*path,const char*tag,uint64_t stamp,
+	unsigned*free_slot,unsigned*reuse_slot,unsigned*uid_slots
+){
 	confd_secret_rate*rate=NULL;
 	*free_slot=CONFD_SECRET_RATES;*reuse_slot=CONFD_SECRET_RATES;*uid_slots=0;
 	for(unsigned i=0;i<CONFD_SECRET_RATES;i++){
 		confd_secret_rate*item=&s->rates[i];
-		if(item->window&&stamp-item->window>=60)*item=(confd_secret_rate){0};
+		if(item->window&&stamp-item->window>=60){
+			*item=(confd_secret_rate){0};
+		}
+		if(item->window&&!item->attempts&&
+		   *reuse_slot==CONFD_SECRET_RATES)*reuse_slot=i;
 		if(item->window&&item->uid==uid){
 			(*uid_slots)++;
-			if(!item->attempts&&*reuse_slot==CONFD_SECRET_RATES)*reuse_slot=i;
 		}
 		if(item->window&&item->uid==uid&&!strcmp(item->name,path)&&!strcmp(item->tag,tag))
 			rate=item;
-		if(!item->window)*free_slot=i;
+		if(!item->window&&*free_slot==CONFD_SECRET_RATES)
+			*free_slot=i;
 	}
 	return rate;
 }
 
-static confd_secret_path*path_find(confd_secrets*s,uid_t uid,const char*path,
-	uint64_t stamp,unsigned*free_slot,unsigned*reuse_slot,unsigned*uid_slots){
+static confd_secret_path*path_find(
+	confd_secrets*s,uid_t uid,const char*path,uint64_t stamp,
+	unsigned*free_slot,unsigned*reuse_slot,unsigned*uid_slots
+){
 	confd_secret_path*found=NULL;
 	*free_slot=CONFD_SECRET_PATHS;*reuse_slot=CONFD_SECRET_PATHS;*uid_slots=0;
 	for(unsigned i=0;i<CONFD_SECRET_PATHS;i++){
 		confd_secret_path*item=&s->paths[i];
-		if(item->window&&stamp-item->window>=60)*item=(confd_secret_path){0};
+		if(item->window&&stamp-item->window>=60){
+			*item=(confd_secret_path){0};
+		}
+		if(item->window&&!item->attempts&&
+		   *reuse_slot==CONFD_SECRET_PATHS)*reuse_slot=i;
 		if(item->window&&item->uid==uid){
 			(*uid_slots)++;
-			if(!item->attempts&&*reuse_slot==CONFD_SECRET_PATHS)*reuse_slot=i;
 		}
 		if(item->window&&item->uid==uid&&!strcmp(item->name,path))found=item;
-		if(!item->window)*free_slot=i;
+		if(!item->window&&*free_slot==CONFD_SECRET_PATHS)
+			*free_slot=i;
 	}
 	return found;
 }
@@ -483,35 +494,144 @@ static confd_secret_flood*flood_find(confd_secrets*s,uid_t uid,bool create){
 	return floods;
 }
 
-static bool rate_available(unsigned free_slot,unsigned reuse_slot,unsigned uid_slots){
-	return (free_slot!=CONFD_SECRET_RATES&&uid_slots<CONFD_SECRET_UID_SLOTS)||
+static bool rate_available(unsigned free_slot,unsigned reuse_slot,
+	unsigned uid_slots,bool privileged){
+	if(privileged)return free_slot!=CONFD_SECRET_RATES||
 		reuse_slot!=CONFD_SECRET_RATES;
+	if(uid_slots>=CONFD_SECRET_UID_SLOTS)return false;
+	if(free_slot!=CONFD_SECRET_RATES&&
+	   free_slot<(uid_slots?CONFD_SECRET_RATES-CONFD_SECRET_UID_SLOTS-
+		CONFD_SECRET_FRESH_SLOTS:CONFD_SECRET_RATES-
+			CONFD_SECRET_UID_SLOTS))return true;
+	return reuse_slot!=CONFD_SECRET_RATES&&
+		reuse_slot<CONFD_SECRET_RATES-CONFD_SECRET_UID_SLOTS;
 }
 
-static bool path_available(unsigned free_slot,unsigned reuse_slot,unsigned uid_slots){
-	return (free_slot!=CONFD_SECRET_PATHS&&uid_slots<CONFD_SECRET_UID_SLOTS)||
+static bool path_available(unsigned free_slot,unsigned reuse_slot,
+	unsigned uid_slots,bool privileged){
+	if(privileged)return free_slot!=CONFD_SECRET_PATHS||
 		reuse_slot!=CONFD_SECRET_PATHS;
+	if(uid_slots>=CONFD_SECRET_UID_SLOTS)return false;
+	if(free_slot!=CONFD_SECRET_PATHS&&
+	   free_slot<(uid_slots?CONFD_SECRET_PATHS-CONFD_SECRET_UID_SLOTS-
+		CONFD_SECRET_FRESH_SLOTS:CONFD_SECRET_PATHS-
+			CONFD_SECRET_UID_SLOTS))return true;
+	return reuse_slot!=CONFD_SECRET_PATHS&&
+		reuse_slot<CONFD_SECRET_PATHS-CONFD_SECRET_UID_SLOTS;
 }
 
-static bool rate_slot(confd_secrets*s,unsigned free_slot,unsigned reuse_slot,
-	unsigned uid_slots,confd_secret_rate**result){
+static bool rate_slot(
+	confd_secrets*s,unsigned free_slot,unsigned reuse_slot,unsigned uid_slots,
+	 bool privileged,confd_secret_rate**result
+){
 	unsigned index;
-	if(!rate_available(free_slot,reuse_slot,uid_slots)){errno=EAGAIN;return false;}
-	index=free_slot!=CONFD_SECRET_RATES&&uid_slots<CONFD_SECRET_UID_SLOTS?free_slot:reuse_slot;
+	if(!privileged&&uid_slots>=CONFD_SECRET_UID_SLOTS){
+		errno=EAGAIN;
+		return false;
+	}
+	if(privileged)index=free_slot!=CONFD_SECRET_RATES?free_slot:reuse_slot;
+	else if(free_slot!=CONFD_SECRET_RATES&&
+		free_slot<(uid_slots?CONFD_SECRET_RATES-CONFD_SECRET_UID_SLOTS-
+			CONFD_SECRET_FRESH_SLOTS:CONFD_SECRET_RATES-
+				CONFD_SECRET_UID_SLOTS))index=free_slot;
+	else index=reuse_slot;
+	if(!privileged&&index>=CONFD_SECRET_RATES-CONFD_SECRET_UID_SLOTS){
+		errno=EAGAIN;
+		return false;
+	}
+	if(index>=CONFD_SECRET_RATES){errno=EAGAIN;return false;}
+#ifdef CONFD_SECRET_TEST
+	if(privileged&&index==reuse_slot)confd_secret_root_reuse_slots++;
+#endif
 	*result=&s->rates[index];
 	explicit_bzero(*result,sizeof(**result));
 	return true;
 }
 
-static bool path_slot(confd_secrets*s,unsigned free_slot,unsigned reuse_slot,
-	unsigned uid_slots,confd_secret_path**result){
+static bool path_slot(
+	confd_secrets*s,unsigned free_slot,unsigned reuse_slot,unsigned uid_slots,
+	 bool privileged,confd_secret_path**result
+){
 	unsigned index;
-	if(!path_available(free_slot,reuse_slot,uid_slots)){errno=EAGAIN;return false;}
-	index=free_slot!=CONFD_SECRET_PATHS&&uid_slots<CONFD_SECRET_UID_SLOTS?free_slot:reuse_slot;
+	if(!privileged&&uid_slots>=CONFD_SECRET_UID_SLOTS){
+		errno=EAGAIN;
+		return false;
+	}
+	if(privileged)index=free_slot!=CONFD_SECRET_PATHS?free_slot:reuse_slot;
+	else if(free_slot!=CONFD_SECRET_PATHS&&
+		free_slot<(uid_slots?CONFD_SECRET_PATHS-CONFD_SECRET_UID_SLOTS-
+			CONFD_SECRET_FRESH_SLOTS:CONFD_SECRET_PATHS-
+				CONFD_SECRET_UID_SLOTS))index=free_slot;
+	else index=reuse_slot;
+	if(!privileged&&index>=CONFD_SECRET_PATHS-CONFD_SECRET_UID_SLOTS){
+		errno=EAGAIN;
+		return false;
+	}
+	if(index>=CONFD_SECRET_PATHS){errno=EAGAIN;return false;}
+#ifdef CONFD_SECRET_TEST
+	if(privileged&&index==reuse_slot)confd_secret_root_reuse_slots++;
+#endif
 	*result=&s->paths[index];
 	explicit_bzero(*result,sizeof(**result));
 	return true;
 }
+
+static int rate(confd_secrets*s,const ipcbus_message*m,const char*path,
+	const char*tag,int outcome);
+
+#ifdef CONFD_SECRET_TEST
+static void test_reset(confd_secrets*s){
+	if(s->rates)explicit_bzero(s->rates,
+		sizeof(*s->rates)*CONFD_SECRET_RATES);
+	if(s->paths)explicit_bzero(s->paths,
+		sizeof(*s->paths)*CONFD_SECRET_PATHS);
+	if(s->floods)explicit_bzero(s->floods,
+		sizeof(*s->floods)*s->flood_capacity);
+	s->flood_count=0;s->flood_window=s->flood_attempts=0;
+	confd_secret_root_reuse_slots=0;
+}
+
+static int test_fill_root(confd_secrets*s){
+	struct timespec now;
+	uint64_t stamp;
+	if(clock_gettime(CLOCK_MONOTONIC,&now)<0)return -1;
+	stamp=(uint64_t)now.tv_sec+1;
+	test_reset(s);
+	for(unsigned i=0;i<CONFD_SECRET_RATES;i++){
+		s->rates[i].window=stamp;
+		s->rates[i].uid=10000U+i;
+		s->rates[i].attempts=1;
+		snprintf(s->rates[i].name,sizeof(s->rates[i].name),
+			"/root-fallback/%u",i);
+		snprintf(s->rates[i].tag,sizeof(s->rates[i].tag),"tag-%u",i);
+	}
+	for(unsigned i=0;i<CONFD_SECRET_PATHS;i++){
+		s->paths[i].window=stamp;
+		s->paths[i].uid=10000U+i;
+		s->paths[i].attempts=1;
+		snprintf(s->paths[i].name,sizeof(s->paths[i].name),
+			"/root-fallback/%u",i);
+	}
+	s->rates[CONFD_SECRET_RATES-1].attempts=0;
+	s->paths[CONFD_SECRET_PATHS-1].attempts=0;
+	return 0;
+}
+
+static int test_fill_shared(confd_secrets*s){
+	char path[64];
+	test_reset(s);
+	for(unsigned uid=7000;uid<7032;uid++)for(unsigned slot=0;slot<
+		CONFD_SECRET_UID_SLOTS;slot++){
+		ipcbus_message message={.uid=uid};
+		snprintf(path,sizeof(path),"/shared/%u/%u",uid,slot);
+		(void)rate(s,&message,path,"fill",0);
+		s->flood_window=s->flood_attempts=s->flood_count=0;
+		if(s->floods)explicit_bzero(s->floods,
+			sizeof(*s->floods)*s->flood_capacity);
+	}
+	return 0;
+}
+#endif
 
 static int rate(confd_secrets*s,const ipcbus_message*m,const char*path,const char*tag,
 	int outcome){
@@ -522,6 +642,7 @@ static int rate(confd_secrets*s,const ipcbus_message*m,const char*path,const cha
 	confd_secret_rate*rate;
 	confd_secret_path*aggregate;
 	confd_secret_flood*flood;
+	bool privileged=!m->uid;
 	if(clock_gettime(CLOCK_MONOTONIC,&now)<0)return -1;
 	seconds=now.tv_sec;stamp=seconds+1;
 	if(!s->flood_window||stamp-s->flood_window>=60){
@@ -529,22 +650,31 @@ static int rate(confd_secrets*s,const ipcbus_message*m,const char*path,const cha
 		s->flood_count=0;
 		if(s->floods)explicit_bzero(s->floods,sizeof(*s->floods)*s->flood_capacity);
 	}
-	if(s->flood_attempts>=CONFD_SECRET_FLOOD_ATTEMPTS){errno=EAGAIN;return -1;}
+	if(!privileged&&s->flood_attempts>=CONFD_SECRET_FLOOD_ATTEMPTS){
+		errno=EAGAIN;return -1;
+	}
 	flood=flood_find(s,m->uid,false);
-	if(flood&&flood->attempts>=CONFD_SECRET_UID_FLOOD_ATTEMPTS){errno=EAGAIN;return -1;}
-	rate=rate_find(s,m->uid,path,tag,stamp,&free_rate,&reuse_rate,&rate_slots);
-	aggregate=path_find(s,m->uid,path,stamp,&free_path,&reuse_path,&path_slots);
+	if(!privileged&&flood&&flood->attempts>=CONFD_SECRET_UID_FLOOD_ATTEMPTS){
+		errno=EAGAIN;return -1;
+	}
+	rate=rate_find(s,m->uid,path,tag,stamp,
+		&free_rate,&reuse_rate,&rate_slots);
+	aggregate=path_find(s,m->uid,path,stamp,
+		&free_path,&reuse_path,&path_slots);
 	if(aggregate&&aggregate->attempts>=CONFD_SECRET_PATH_ATTEMPTS){errno=EAGAIN;return -1;}
 	if(rate&&rate->attempts>=CONFD_SECRET_TAG_ATTEMPTS){errno=EAGAIN;return -1;}
 	if(outcome<0){
-		if((!rate&&!rate_available(free_rate,reuse_rate,rate_slots))||
-			(!aggregate&&!path_available(free_path,reuse_path,path_slots))){
+		if((!rate&&!rate_available(free_rate,reuse_rate,rate_slots,
+		   privileged))||(!aggregate&&!path_available(free_path,
+		   reuse_path,path_slots,privileged))){
 			errno=EAGAIN;return -1;
 		}
 		return 0;
 	}
-	if(!rate&&!rate_slot(s,free_rate,reuse_rate,rate_slots,&rate))return -1;
-	if(!aggregate&&!path_slot(s,free_path,reuse_path,path_slots,&aggregate))return -1;
+	if(!rate&&!rate_slot(s,free_rate,reuse_rate,rate_slots,privileged,&rate))
+		return -1;
+	if(!aggregate&&!path_slot(s,free_path,reuse_path,path_slots,privileged,
+	   &aggregate))return -1;
 	if(!flood&&!(flood=flood_find(s,m->uid,true)))return -1;
 	if(!rate->window){
 		*rate=(confd_secret_rate){.window=stamp,.uid=m->uid};
@@ -555,7 +685,7 @@ static int rate(confd_secrets*s,const ipcbus_message*m,const char*path,const cha
 		*aggregate=(confd_secret_path){.window=stamp,.uid=m->uid};
 		strlcpy(aggregate->name,path,sizeof(aggregate->name));
 	}
-	s->flood_attempts++;
+	if(!privileged)s->flood_attempts++;
 	flood->attempts++;
 	if(outcome){rate->attempts=0;aggregate->attempts=0;}
 	else{rate->attempts++;aggregate->attempts++;}
@@ -589,6 +719,41 @@ static int32_t dispatch(int bus,ipcbus_call*call,const ipcbus_message*m,void*use
 	if(!strcmp(method,"Status")){
 #ifdef CONFD_SECRET_TEST
 		if(path&&!strcmp(path,"/hash-calls"))ipcbus_write_int(&w,confd_secret_hash_calls);
+		else if(path&&!strcmp(path,"/test-reset-rates")){
+			test_reset(s);ipcbus_write_int(&w,0);
+		}else if(path&&!strcmp(path,"/test-flood-attempts"))
+			ipcbus_write_int(&w,s->flood_attempts);
+		else if(path&&!strcmp(path,"/test-root-fill"))
+			ipcbus_write_int(&w,test_fill_root(s));
+		else if(path&&!strcmp(path,"/test-fill-shared"))
+			ipcbus_write_int(&w,test_fill_shared(s));
+		else if(path&&!strcmp(path,"/test-root-reuse-slots"))
+			ipcbus_write_int(&w,confd_secret_root_reuse_slots);
+		else if(path&&!strcmp(path,"/test-root-victim-rate"))
+			ipcbus_write_int(&w,s->rates[0].attempts);
+		else if(path&&!strcmp(path,"/test-root-victim-path"))
+			ipcbus_write_int(&w,s->paths[0].attempts);
+		else if(path&&!strcmp(path,"/test-root-reserved-rate"))
+			ipcbus_write_int(&w,
+				s->rates[CONFD_SECRET_RATES-CONFD_SECRET_UID_SLOTS].attempts);
+		else if(path&&!strcmp(path,"/test-root-reserved-path"))
+			ipcbus_write_int(&w,
+				s->paths[CONFD_SECRET_PATHS-CONFD_SECRET_UID_SLOTS].attempts);
+		else if(path&&!strcmp(path,"/test-global-attempt")){
+			int64_t uid;
+			int64_t outcome=1;
+			if(!ipcbus_view_int(ipcbus_view_get(m->value,"uid"),&uid)||
+			   uid<=0||uid>UINT32_MAX){errno=EINVAL;goto done;}
+			ipcbus_view_int(ipcbus_view_get(m->value,"outcome"),&outcome);
+			if(outcome<0||outcome>1){errno=EINVAL;goto done;}
+			ipcbus_message call=*m;
+			call.uid=(uid_t)uid;
+			char attempt_path[64];
+			snprintf(attempt_path,sizeof(attempt_path),
+				"/global/%lld",uid);
+			int attempt=rate(s,&call,attempt_path,"test",(int)outcome);
+			ipcbus_write_int(&w,attempt<0?-errno:0);
+		}
 		else ipcbus_write_int(&w,s->error);
 #else
 		ipcbus_write_int(&w,s->error);

@@ -13,6 +13,7 @@ typedef struct confd_secret_method{
 #define CONFD_SECRET_TAG_ATTEMPTS 5U
 #define CONFD_SECRET_PATH_ATTEMPTS 16U
 #define CONFD_SECRET_UID_SLOTS 8U
+#define CONFD_SECRET_FRESH_SLOTS 8U
 #define CONFD_SECRET_FLOOD_ATTEMPTS 128U
 #define CONFD_SECRET_UID_FLOOD_ATTEMPTS 64U
 #define CONFD_SECRET_SLOTS (2U*CONFD_SECRET_FLOOD_ATTEMPTS)
@@ -21,6 +22,7 @@ typedef struct confd_secret_method{
 
 #ifdef CONFD_SECRET_TEST
 extern unsigned confd_secret_hash_calls;
+extern unsigned confd_secret_root_reuse_slots;
 #endif
 
 typedef struct confd_secret_rate{
