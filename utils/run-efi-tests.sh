@@ -1012,10 +1012,13 @@ if [ "${EFI_UEFI_DISPLAY_ONLY:-0}" = 1 ];then
 	SKIP_USERSPACE=1
 fi
 if [ "${EFI_STORAGE_PASSTHRU_ONLY:-0}" = 1 ];then
-	truncate -s 64M "$LOGDIR/efi-scsi.img" "$LOGDIR/efi-nvme.img"
+	"$TOPDIR/utils/ext-test-image.sh" create "$LOGDIR/efi-scsi.img"
+	"$TOPDIR/utils/ext-test-image.sh" create "$LOGDIR/efi-nvme.img"
 	run_case storage-passthru 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-storage-passthru kernel_only_test" storage_passthru
 	grep -aEq 'EFI storage pass-through self test done: 1 passed, 0 failed' "$LOGDIR/storage-passthru.log"
 	grep -aq 'EFI storage pass-through probe passed' "$LOGDIR/storage-passthru.log"
+	grep -aEq 'EFI storage pass-through SCSI partitions checked: [1-9][0-9]*' "$LOGDIR/storage-passthru.log"
+	grep -aEq 'EFI storage pass-through NVMe partitions checked: [1-9][0-9]*' "$LOGDIR/storage-passthru.log"
 	echo 'PASS: EFI SCSI and NVMe pass-through QEMU fixture'
 	exit
 fi

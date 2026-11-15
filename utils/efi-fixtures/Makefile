@@ -969,6 +969,7 @@ $(O)/utils/efi-fixtures/block-probe.elf: $(efi-block-probe-objects) $(EDK2_DIR)/
 		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
 
 $(O)/utils/efi-fixtures/storage-passthru-probe.c.o: $(TOPDIR)/utils/efi-fixtures/storage-passthru-probe.c \
+	$(TOPDIR)/include/efi/protocols/block_io.h \
 	$(TOPDIR)/include/efi/protocols/ext_scsi_pass_thru.h $(TOPDIR)/include/efi/protocols/nvm_express_pass_thru.h
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@

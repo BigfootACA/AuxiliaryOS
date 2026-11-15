@@ -13,6 +13,7 @@ static uint8_t inquiry_large[255];
 static uint8_t identify[4096];
 static uint8_t scsi_read_buffer[128U*1024U];
 static uintn_t scsi_failure_status;
+static unsigned scsi_partitions,nvme_partitions;
 
 static void output_status(efi_system_table*system,efi_status status){
 	static const char16 digits[]=L"0123456789abcdef";
@@ -26,21 +27,79 @@ static bool check(bool value){
 	return value;
 }
 
+static void output_uint(efi_system_table*system,unsigned value){
+	char16 text[12];
+	unsigned index=sizeof(text)/sizeof(text[0]);
+	text[--index]=0;
+	do text[--index]=(char16)(L'0'+value%10),value/=10; while(value);
+	(void)system->con_stdout->output_string(system->con_stdout,text+index);
+}
+
+static void output_partition_count(
+	efi_system_table*system,char16*name,unsigned count
+){
+	(void)system->con_stdout->output_string(system->con_stdout,L"EFI storage pass-through ");
+	(void)system->con_stdout->output_string(system->con_stdout,name);
+	(void)system->con_stdout->output_string(system->con_stdout,L" partitions checked: ");
+	output_uint(system,count);
+	(void)system->con_stdout->output_string(system->con_stdout,L"\r\n");
+}
+
+static efi_status partition_probe(
+	efi_boot_services*boot,const efi_guid*guid,unsigned*checked
+){
+	efi_handle*handles=NULL;
+	uintn_t count=0;
+	unsigned partitions=0;
+	if(checked)*checked=0;
+	efi_status status=boot->locate_handle_buffer(search_by_protocol,&block_guid,NULL,&count,&handles);
+	if(status!=EFI_SUCCESS)return status;
+	if(!count)return EFI_SUCCESS;
+	for(uintn_t i=0;i<count;i++){
+		efi_block_io*block=NULL;
+		status=boot->handle_proto(handles[i],&block_guid,(void**)&block);
+		if(status!=EFI_SUCCESS||!block||!block->media){
+			(void)boot->free_pool(handles);
+			return EFI_COMPROMISED_DATA;
+		}
+		if(!block->media->logical_partition)continue;
+		partitions++;
+		void*protocol=NULL;
+		status=boot->handle_proto(handles[i],guid,&protocol);
+		if(status!=EFI_UNSUPPORTED){
+			(void)boot->free_pool(handles);
+			return EFI_SECURITY_VIOLATION;
+		}
+	}
+	(void)boot->free_pool(handles);
+	if(checked)*checked=partitions;
+	return EFI_SUCCESS;
+}
+
 static efi_status scsi_probe(efi_boot_services*boot){
 	efi_handle*handles=NULL;
 	uintn_t count=0;
-	efi_status status=boot->locate_handle_buffer(search_by_protocol,&scsi_guid,NULL,&count,&handles);
+	efi_status status=partition_probe(boot,&scsi_guid,&scsi_partitions);
+	if(status!=EFI_SUCCESS)return status;
+	status=boot->locate_handle_buffer(search_by_protocol,&scsi_guid,NULL,&count,&handles);
 	if(status!=EFI_SUCCESS||!count)return EFI_NOT_FOUND;
 	bool found=false;
-	efi_status failure=EFI_DEVICE_ERROR;
+	efi_status failure=EFI_SUCCESS;
 	for(uintn_t i=0;i<count;i++){
 		efi_ext_scsi_pass_thru*protocol=NULL;
 		status=boot->handle_proto(handles[i],&scsi_guid,(void**)&protocol);
-		if(status!=EFI_SUCCESS||!protocol||!protocol->pass_thru||!protocol->get_next_target_lun)continue;
+		if(status!=EFI_SUCCESS||!protocol||!protocol->pass_thru||!protocol->get_next_target_lun){
+			failure=EFI_COMPROMISED_DATA;
+			continue;
+		}
 		efi_block_io*block=NULL;
 		status=boot->handle_proto(handles[i],&block_guid,(void**)&block);
-		if(status!=EFI_SUCCESS||!block||!block->media||block->media->logical_partition){
-			failure=EFI_ACCESS_DENIED;
+		if(status!=EFI_SUCCESS||!block||!block->media){
+			failure=EFI_COMPROMISED_DATA;
+			continue;
+		}
+		if(block->media->logical_partition){
+			failure=EFI_SECURITY_VIOLATION;
 			continue;
 		}
 		uint8_t target_buffer[EFI_EXT_SCSI_TARGET_BYTES];
@@ -158,6 +217,17 @@ static efi_status scsi_probe(efi_boot_services*boot){
 			failure=EFI_SECURITY_VIOLATION;
 			continue;
 		}
+		uint8_t edge_cdb[10]={0x28,0,0xff,0xff,0xff,0xff,0,0,1,0};
+		uint8_t edge_buffer[512];
+		packet=(efi_ext_scsi_request_packet){
+			.in_data_buffer=edge_buffer,.in_transfer_length=sizeof(edge_buffer),.cdb=edge_cdb,
+			.cdb_length=sizeof(edge_cdb),.data_direction=EFI_EXT_SCSI_DATA_DIRECTION_READ,
+		};
+		scsi_failure_status=protocol->pass_thru(protocol,target,lun,&packet,NULL);
+		if(scsi_failure_status!=EFI_INVALID_PARAMETER){
+			failure=EFI_SECURITY_VIOLATION;
+			continue;
+		}
 		uint32_t length=0;
 		for(size_t j=8;j<36;j++)length|=inquiry[j];
 		if(!length){failure=EFI_COMPROMISED_DATA;continue;}
@@ -254,29 +324,40 @@ static efi_status scsi_probe(efi_boot_services*boot){
 			continue;
 		}
 		found=true;
-		break;
 	}
 	(void)boot->free_pool(handles);
-	return check(found)?EFI_SUCCESS:failure;
+	return check(found&&failure==EFI_SUCCESS)?EFI_SUCCESS:failure?:EFI_DEVICE_ERROR;
 }
 
 static efi_status nvme_probe(efi_boot_services*boot){
 	efi_handle*handles=NULL;
 	uintn_t count=0;
-	efi_status status=boot->locate_handle_buffer(search_by_protocol,&nvme_guid,NULL,&count,&handles);
+	efi_status status=partition_probe(boot,&nvme_guid,&nvme_partitions);
+	if(status!=EFI_SUCCESS)return status;
+	status=boot->locate_handle_buffer(search_by_protocol,&nvme_guid,NULL,&count,&handles);
 	if(status!=EFI_SUCCESS||!count)return EFI_NOT_FOUND;
 	bool found=false;
 	efi_status failure=EFI_SUCCESS;
 	for(uintn_t i=0;i<count;i++){
 		efi_nvm_express_pass_thru*protocol=NULL;
 		status=boot->handle_proto(handles[i],&nvme_guid,(void**)&protocol);
-		if(status!=EFI_SUCCESS||!protocol||!protocol->pass_thru||!protocol->get_next_namespace)continue;
+		if(status!=EFI_SUCCESS||!protocol||!protocol->pass_thru||!protocol->get_next_namespace){
+			(void)boot->free_pool(handles);
+			return EFI_COMPROMISED_DATA;
+		}
 		efi_block_io*block=NULL;
 		status=boot->handle_proto(handles[i],&block_guid,(void**)&block);
-		if(status!=EFI_SUCCESS||!block||!block->media||block->media->logical_partition)continue;
+		if(status!=EFI_SUCCESS||!block||!block->media){
+			(void)boot->free_pool(handles);
+			return EFI_COMPROMISED_DATA;
+		}
+		if(block->media->logical_partition){
+			failure=EFI_SECURITY_VIOLATION;
+			continue;
+		}
 		uint32_t nsid=UINT32_MAX;
 		status=protocol->get_next_namespace(protocol,&nsid);
-		if(status!=EFI_SUCCESS||!nsid)continue;
+		if(status!=EFI_SUCCESS||!nsid){failure=status?:EFI_NOT_FOUND;continue;}
 		efi_nvm_express_command command={0};
 		efi_nvm_express_completion completion={0};
 		command.cdw0=0x06;
@@ -367,7 +448,6 @@ static efi_status nvme_probe(efi_boot_services*boot){
 		}
 		if(!opcode_matrix_ok){failure=EFI_SECURITY_VIOLATION;continue;}
 		found=true;
-		break;
 	}
 	(void)boot->free_pool(handles);
 	return check(found&&failure==EFI_SUCCESS)?EFI_SUCCESS:failure?:EFI_DEVICE_ERROR;
@@ -376,6 +456,7 @@ static efi_status nvme_probe(efi_boot_services*boot){
 efi_status efi_entry(efi_handle image,efi_system_table*system){
 	(void)image;
 	if(!system||!system->boot_services)return EFI_LOAD_ERROR;
+	scsi_failure_status=EFI_SUCCESS;
 	efi_status scsi=scsi_probe(system->boot_services);
 	if(scsi!=EFI_SUCCESS){
 		if(system->con_stdout){
@@ -385,6 +466,7 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 		}
 		return EFI_DEVICE_ERROR;
 	}
+	if(system->con_stdout)output_partition_count(system,L"SCSI",scsi_partitions);
 	efi_status nvme=nvme_probe(system->boot_services);
 	if(nvme!=EFI_SUCCESS){
 		if(system->con_stdout){
@@ -394,6 +476,7 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 		}
 		return EFI_DEVICE_ERROR;
 	}
+	if(system->con_stdout)output_partition_count(system,L"NVMe",nvme_partitions);
 	if(system->con_stdout)(void)system->con_stdout->output_string(system->con_stdout,L"EFI storage pass-through probe passed\r\n");
 	return EFI_SUCCESS;
 }
