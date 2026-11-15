@@ -52,6 +52,7 @@ include $(TOPDIR)/user/file-manager/Makefile
 include $(TOPDIR)/user/text-editor/Makefile
 include $(TOPDIR)/user/image-viewer/Makefile
 include $(TOPDIR)/user/mount-manager/Makefile
+include $(TOPDIR)/user/storaged/Makefile
 include $(TOPDIR)/user/abootimg/Makefile
 include $(TOPDIR)/user/android-images/Makefile
 include $(TOPDIR)/user/fastbootd/Makefile

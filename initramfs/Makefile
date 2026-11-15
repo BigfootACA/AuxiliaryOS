@@ -97,6 +97,7 @@ test-applets := apphost-input app-launcher-selftest assistive-selftest \
 	ipcbus-stress kexec-test ktest kvm-linux-test kvm-test \
 	libc-string-selftest libc-tz-selftest log-viewer-selftest \
 	logd-selftest vmmgrd-selftest lvgl-benchmark mount-manager-selftest \
+	storaged-selftest storaged-usb-test \
 	notification-selftest pkgd-selftest pkgd-window-selftest \
 	portal-overlay-test portal-selftest widget-activity-selftest widget-desktop-selftest \
 	widget-activation-selftest regedit-selftest \

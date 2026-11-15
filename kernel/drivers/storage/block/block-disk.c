@@ -472,8 +472,8 @@ int add_disk(gendisk*d){
 	/*
 	 * The removable media belong to the storage service: it is the one
 	 * that writes to them, so that a program that only talks to the
-	 * service cannot write to the disks themselves. The fixed disks stay
-	 * root's, and everyone may read them.
+	 * service cannot write to the disks themselves. Fixed disks stay
+	 * root:disk with the default 0660 mode.
 	 */
 	if(d->removable){
 		item.mode=S_IRUSR|S_IWUSR;

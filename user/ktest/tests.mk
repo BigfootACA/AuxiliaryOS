@@ -452,6 +452,20 @@ $(O)/user/ktests/mount-manager-selftest.o:  $(O)/user/ktests/obj/user/mount-mana
 	@$(call objcopy-applet,mount_manager_selftest_main)
 ktests-aggregates += $(O)/user/ktests/mount-manager-selftest.o
 
+$(O)/user/ktests/storaged-selftest.o:  $(O)/user/ktests/obj/user/storaged/tests/selftest.c.o $(O)/user/ktests/obj/user/storaged/tests/service.c.o $(O)/user/ktests/obj/user/storaged/volume.c.o $(O)/user/ktests/obj/user/storaged/policy.c.o $(O)/user/ktests/obj/user/storaged/format.c.o $(O)/user/ktests/obj/user/storaged/server.c.o $(O)/user/ktests/obj/user/storaged/group.c.o $(O)/user/ktests/obj/user/toolbox/mount_table.c.o
+	@mkdir -p $(@D)
+	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
+	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
+	@$(call objcopy-applet,storaged_selftest_main)
+ktests-aggregates += $(O)/user/ktests/storaged-selftest.o
+
+$(O)/user/ktests/storaged-usb-test.o:  $(O)/user/ktests/obj/user/storaged/tests/usb.c.o $(O)/user/ktests/obj/user/storaged/volume.c.o $(O)/user/ktests/obj/user/storaged/policy.c.o $(O)/user/ktests/obj/user/storaged/format.c.o $(O)/user/ktests/obj/user/storaged/server.c.o $(O)/user/ktests/obj/user/storaged/group.c.o $(O)/user/ktests/obj/user/toolbox/mount_table.c.o
+	@mkdir -p $(@D)
+	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
+	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
+	@$(call objcopy-applet,storaged_usb_test_main)
+ktests-aggregates += $(O)/user/ktests/storaged-usb-test.o
+
 $(O)/user/ktests/abootimg-selftest.o:  $(O)/user/ktests/obj/user/abootimg/tests/selftest.c.o $(O)/user/ktests/obj/user/abootimg/image.c.o $(O)/user/ktests/obj/user/abootimg/modern.c.o $(O)/user/ktests/obj/user/atomic-write.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"

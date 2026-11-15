@@ -2,7 +2,7 @@ TEST_FIXTURES ?=
 kifs-programs := adb-shell-guard esysmgr auxfs auxinstall busmgr confd logd pkgd apphost bootd ktools nettools desktopd \
 	thermal-status \
 	calculator calendar log-viewer file-manager text-editor image-viewer \
-	terminal mount-manager settings confmgr bootmenu \
+	terminal mount-manager storaged settings confmgr bootmenu \
 	abootimg android-images fastbootd acpi boot-linux uefi-dxe-load bootctrl clipboard pointer-test emulated-input \
 	system-monitor regedit registry-editor boot-config toolbox partmgr \
 	ldso scriptd confctl mediactl vmmgrd
@@ -13,7 +13,7 @@ target-flags-kernel-fs-kifs += -DKIFS_USERDATA_RESIZE
 endif
 kifs-libraries := libc libcoro libconf libcompress libimage libauxmedia libauxmedia-gst liblvgl libgui libmxml libmime libtsm libyaml libcjson \
 	libnotification libhivex libbcdedit libinstall libgpt libbootctrl libpartmgr libscript libguiscript libandroidimg
-kifs-units := confd auxinstall sshd logd syslog getty bootmgrd pkgd portald desktop-tasks wallpaperd live-wallpaperd bluetoothd desktop-session netd ntpd dropbox dropbox-storage-ready \
+kifs-units := confd auxinstall sshd logd syslog getty bootmgrd storaged pkgd portald desktop-tasks wallpaperd live-wallpaperd bluetoothd desktop-session netd ntpd dropbox dropbox-storage-ready \
 	dhcpd dnsd dnsd-socket modemd app-registry thermal-status httpd vmmgrd bootctrl mount-manager
 kifs-units += emulated-input
 	kifs-units += file-chooser-activity input-activity message-activity

@@ -281,6 +281,38 @@ static __attribute__((noinline)) int secure_exec_test(unsigned mode)
 	return error?:restored;
 }
 
+static bool storaged_domain_test(void)
+{
+	uint32_t storaged,executable,init,block,uevent,bus,transitioned=0;
+	if(mac_context_to_sid("system_u:system_r:storaged_t:s0",&storaged)||
+		mac_context_to_sid("system_u:object_r:storaged_exec_t:s0",&executable)||
+		mac_context_to_sid("system_u:system_r:init_t:s0",&init)||
+		mac_context_to_sid("system_u:object_r:storaged_block_t:s0",&block)||
+		mac_context_to_sid("system_u:object_r:storaged_uevent_t:s0",&uevent)||
+		mac_context_to_sid("system_u:object_r:storaged_bus_t:s0",&bus))
+		return expect(false,"storaged has a dedicated MAC domain");
+	bool valid=expect(mac_match_label(3,"kifs:/bin/storaged",MAC_SID_FILE)==executable,
+		"storaged executable has its own label");
+	valid&=expect(!mac_transition(2,init,executable,NULL,NULL,&transitioned)&&
+		transitioned==storaged,"storaged starts in its restricted domain");
+	valid&=expect(!mac_check(storaged,storaged,"capability","sys_admin")&&
+		mac_check(storaged,storaged,"capability","sys_boot")==EACCES,
+		"storaged receives only its required capability");
+	valid&=expect(!mac_check(storaged,block,"ipcbus_method","call")&&
+		!mac_check(storaged,block,"ipcbus_property","read")&&
+		!mac_check(storaged,uevent,"ipcbus_channel","subscribe")&&
+		mac_check(storaged,MAC_SID_BUS,"ipcbus_method","call")==EACCES,
+		"storaged can use storage IPCBUS paths only");
+	valid&=expect(!mac_check(storaged,bus,"ipcbus_name","create")&&
+		!mac_check(storaged,bus,"ipcbus_property","write")&&
+		!mac_check(storaged,bus,"ipcbus_channel","send"),
+		"storaged can publish only its storage service objects");
+	valid&=expect(!mac_check(storaged,MAC_SID_FILE,"filesystem","mount")&&
+		!mac_check(storaged,MAC_SID_FILE,"filesystem","unmount"),
+		"storaged can mount and unmount managed volumes");
+	return valid;
+}
+
 static int mac_enforcement_test(void)
 {
 	if(!requested)return EOPNOTSUPP;
@@ -338,6 +370,7 @@ static int mac_enforcement_test(void)
 	}
 	if(error)goto out;
 	valid&=expect(!mac_set_mode(2),"enter enforcing");
+	valid&=storaged_domain_test();
 	struct mac_cred *cred=mac_task_cred(task_current());
 	uint32_t saved=cred->sid;
 	cred->sid=denied;

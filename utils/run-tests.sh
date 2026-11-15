@@ -215,6 +215,7 @@ VALID_GROUPS="$VALID_GROUPS jobsched"
 VALID_GROUPS="$VALID_GROUPS resqual"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4 uas"
+VALID_GROUPS="$VALID_GROUPS storage usb"
 VALID_GROUPS="$VALID_GROUPS all-smp4 arm64-register"
 VALID_GROUPS="$VALID_GROUPS irq-route"
 VALID_GROUPS="$VALID_GROUPS cgroup-smp4"
@@ -924,6 +925,7 @@ KLOG_FOREIGN_DISK="$LOGDIR/klog-logfs-foreign-fill.img"
 ANDROID_FIXTURE_DISK="$LOGDIR/android-fixtures.img"
 ANDROID_FIXTURE_ROOT="$LOGDIR/android-fixtures"
 ANDROID_FIXTURE_TOOL="$TOPDIR/user/android-images/tests/fixture-disk.sh"
+USB_DISK="$LOGDIR/usb-storage.img"
 
 # ---------------------------------------------------------------- device tree
 #
@@ -1106,7 +1108,7 @@ run_case(){
 	group_runs_case "$name"||return 0
 	local log="$LOGDIR/$name.log" dtb="$LOGDIR/dtb-$name-$cpus.dtb"
 	local extra="" limit=90 memory=256 memory_override=""
-	local rofs_disk="$ROFS_DISK" ext_disk="$EXT_DISK" fat_disk="$FAT_DISK"
+	local rofs_disk="$ROFS_DISK" ext_disk="$EXT_DISK" fat_disk="$FAT_DISK" usb_disk="$USB_DISK"
 	local boot_args machine=("${MACHINE[@]}")
 	local cpu_override="" progress=0 boot_rc qmp="" smp="$cpus"
 	# KVM guests inherit the host CPU, which may predate FEAT_PAN and make
@@ -1186,6 +1188,13 @@ run_case(){
 		bootmenu|desktop-session)memory=512;;
 		ktools-sensor-native|sensor-credential-drop)memory=512;;
 		nettools|nettools-smp2)memory=1024;;
+		storage)memory=512;;
+	# The bugreport group collects the diagnostics of the whole system
+	# and then forks a toolbox that runs a few dozen helpers over them.
+	# The default guest leaves the kernel a heap of about 59 MiB once
+	# the kernel image and the initramfs have taken their share of the
+	# memory, and the group needs more room than that to finish.
+	bugreport)memory=256;;
 		settings)memory=256;;
 		gui-shell-prefs)memory=512;;
 		system-monitor)memory=256;;
@@ -1336,6 +1345,13 @@ run_case(){
 		extra="$extra -device virtio-blk-pci,drive=fatpada"
 		extra="$extra -drive if=none,file=$LOGDIR/fat-pad-b.img,format=raw,id=fatpadb"
 		extra="$extra -device virtio-blk-pci,drive=fatpadb"
+	fi
+	if [ "$storage" = usb ];then
+		# The disk the removable-media path is tested on: it comes up on a
+		# USB controller and the kernel is told that it can be taken away.
+		extra="$extra -drive if=none,file=$usb_disk,format=raw,id=usbdisk"
+		extra="$extra -device qemu-xhci,id=usb-xhci"
+		extra="$extra -device usb-storage,bus=usb-xhci.0,drive=usbdisk,removable=on"
 	fi
 	if [ "$storage" = gpu ];then
 		extra="$extra -device virtio-gpu-pci,xres=1024,yres=768"
@@ -2376,6 +2392,14 @@ if group_selected dropbox;then
 		"$DROPBOX_DISK" >"$LOGDIR/dropbox-image.log" 2>&1;then
 		echo "FAIL: create Dropbox ext4 regression disk"
 		tail -30 "$LOGDIR/dropbox-image.log"
+		exit 1
+	fi
+fi
+if group_selected usb;then
+	if ! "$TOPDIR/utils/usb-storage-test-image.sh" create "$USB_DISK" \
+		>"$LOGDIR/usb-image.log" 2>&1;then
+		echo "FAIL: create the USB storage fixture disk"
+		tail -30 "$LOGDIR/usb-image.log"
 		exit 1
 	fi
 fi
@@ -4534,6 +4558,14 @@ expect_in "jobsched" "$LOGDIR/jobsched.log" \
 	"policy, ticket lifetime, and bounded quota accounting pass"
 run_case "confd" 1 yes "loglevel=6 rdinit=/bin/confd-selftest poweroff_after_test"
 run_case "savedstate" 1 yes "loglevel=6 rdinit=/bin/confd-selftest poweroff_after_test"
+run_case "storage" 1 yes "loglevel=6 rdinit=/bin/storaged-selftest poweroff_after_test"
+expect_in "storage" "$LOGDIR/storage.log" \
+	'storaged selftest: all checks passed' \
+	"the storage policy, the formatter and the service on the bus pass"
+run_case "usb" 1 yes "loglevel=6 rdinit=/bin/storaged-usb-test poweroff_after_test" usb
+expect_in "usb" "$LOGDIR/usb.log" \
+	'storaged usb test: all checks passed' \
+	"a removable USB disk is formatted, mounted without suid or device files, and read and written"
 run_case "httpd" 2 yes "loglevel=6 rdinit=/bin/httpd-selftest poweroff_after_test"
 expect_in "httpd" "$LOGDIR/httpd.log" \
 	'httpd selftest: [1-9][0-9]* passed, 0 failed' \

@@ -99,6 +99,8 @@ int virt_vmm_fixture_main(int argc, char **argv);
 #endif
 int lvgl_benchmark_main(int argc,char**argv);
 int mount_manager_selftest_main(int argc,char**argv);
+int storaged_selftest_main(int argc,char**argv);
+int storaged_usb_test_main(int argc,char**argv);
 int notification_selftest_main(int argc,char**argv);
 int pkgd_selftest_main(int argc,char**argv);
 int pkgd_window_selftest_main(int argc,char**argv);
@@ -228,6 +230,8 @@ static const multicall_applet applets[]={
 #endif
 	{"lvgl-benchmark",lvgl_benchmark_main},
 	{"mount-manager-selftest",mount_manager_selftest_main},
+	{"storaged-selftest",storaged_selftest_main},
+	{"storaged-usb-test",storaged_usb_test_main},
 	{"abootimg-selftest",abootimg_selftest_main},
 	{"acpi-selftest",acpi_selftest_main},
 	{"boot-linux-selftest",boot_linux_selftest_main},

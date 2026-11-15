@@ -145,6 +145,7 @@ KIFS_BIN(log_viewer,log-viewer)
 KIFS_DESKTOP(log_viewer,log-viewer)
 KIFS_BIN(mount_manager,mount-manager)
 KIFS_DESKTOP(mount_manager,mount-manager)
+KIFS_BIN(storaged,storaged)
 KIFS_BIN(abootimg,abootimg)
 KIFS_BIN(android_images, android-images)
 KIFS_BIN(fastbootd,fastbootd)
@@ -249,6 +250,7 @@ KIFS_UNIT(unit_getty,getty)
 KIFS_UNIT(unit_bootmgrd,bootmgrd)
 KIFS_UNIT(unit_mount_manager,mount-manager)
 KIFS_UNIT(unit_bootctrl,bootctrl)
+KIFS_UNIT(unit_storaged,storaged)
 KIFS_UNIT(unit_bluetoothd,bluetoothd)
 KIFS_UNIT(unit_wallpaperd, wallpaperd)
 KIFS_UNIT(unit_live_wallpaperd,live-wallpaperd)
@@ -314,7 +316,7 @@ KIFS_TEXT(group,"/etc/group","root:x:0:\n"
 	"modemd:x:991:\ndnsd:x:992:\ndhcpd:x:993:\nntpd:x:994:\n"
 	"storaged:x:" KIFS_STR(AUX_GROUP_STORAGED_GID) ":\n"
 	"adb:x:" KIFS_STR(AUX_GROUP_ADB_GID) ":\n"
-	"storage:x:" KIFS_STR(AUX_GROUP_STORAGE_GID) ":\n"
+	"storage:x:" KIFS_STR(AUX_GROUP_STORAGE_GID) ":session-app\n"
 	"thermal:x:1017:\n")
 KIFS_TEXT(issue,"/etc/issue","\\s \\r (\\n)\n\n")
 KIFS_TEXT(profile,"/etc/profile","PATH=/usr/bin\nHOME=/\nTERM=linux\n")

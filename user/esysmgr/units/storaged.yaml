@@ -1,0 +1,28 @@
+name: storaged
+type: service
+description: Keeps the volumes of the system in order, mounted and formatted
+require-by:
+  - core
+restart:
+  mode: always
+  delay: 1
+  limit: 5
+  interval: 60
+service:
+  mode: foreground
+  security:
+    role: service
+  # running once the first list of volumes is published
+  startup-pipe: true
+  console: log
+  bus-activate:
+    - /system/storage
+  # Mounts and block controls share SYS_ADMIN; MAC confines IPCBUS access.
+  # No narrower capability or mount broker is available in this tree.
+  capabilities: [sys_admin]
+  no-new-privileges: true
+  actions:
+    start:
+      command: /bin/storaged
+      user: storaged
+      group: storaged
