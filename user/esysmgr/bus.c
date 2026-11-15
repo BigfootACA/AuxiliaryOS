@@ -14,7 +14,10 @@
  *   Enable, Disable {name}     root: links it as its install: says, and loads
  *   DaemonReload               root: reads the unit files again
  *   Shutdown {action}          root: poweroff, reboot or halt
+ *   WatchClient {path, member, ownerEpoch}
+ *                              root: watch one client's lifetime method
  *   UnitChanged                a channel: {name, status, result} on every change
+ *   ClientDeath                a channel: {bus} when that client is gone
  *
  * Every answer's status is 0 or a negative errno; a failure is an error
  * answer named org.auxiliaryos.esysmgr.Error.*, with a message for people.
@@ -71,11 +74,77 @@ typedef struct activation{
 
 // how many times a unit that ended well without serving what it was started for is started again for it
 #define ACTIVATION_AGAIN_MAX 2
+#define CLIENT_LINK_MAX 16
 
 static int bus=-1;
 static int changed=-1;
+static int client_deaths=-1;
 static list_queue activators=list_queue_initiator;
 static list_queue activations=list_queue_initiator;
+
+/* One link per authenticated client bus, its cleanup run exactly once. */
+typedef struct client_link{
+	list node;
+	uint64_t bus;
+	int watch;
+}client_link;
+
+static list_queue client_links=list_queue_initiator;
+static size_t client_link_count;
+static void client_gone(void*userdata);
+
+static client_link*find_client_link(uint64_t owner){
+	for(list*l=client_links.head;l;l=list_next(l)){
+		client_link*link=container_of(l,client_link,node);
+		if(link->bus==owner)return link;
+	}
+	return NULL;
+}
+
+static void remove_client_link(client_link*link){
+	list_queue_remove(&client_links,&link->node);
+	client_link_count--;
+}
+
+bool bus_client_watched(uint64_t owner){return find_client_link(owner)!=NULL;}
+
+/* A normal stop releases the link: the client may bind a fresh one later. */
+void bus_client_unlink(uint64_t owner){
+	client_link*link=find_client_link(owner);
+	if(!link)return;
+	remove_client_link(link);
+	if(link->watch>=0)ipcbus_unlink_to_death(link->watch);
+	free(link);
+}
+
+void bus_test_client_gone(uint64_t owner){
+	client_link*link=find_client_link(owner);
+	if(link)client_gone(link);
+}
+
+/*
+ * A watched registration bus is gone: exactly one cleanup, then the link
+ * is closed so a later owner of the same name cannot fire it again. The
+ * event goes before the units are stopped, while their states still change.
+ */
+static void client_gone(void*userdata){
+	client_link*link=userdata;
+	uint64_t owner=link->bus;
+	ipcbus_writer w;
+	remove_client_link(link);
+	if(link->watch>=0)ipcbus_unlink_to_death(link->watch);
+	if(client_deaths>=0){
+		ipcbus_writer_init(&w,NULL,0);
+		ipcbus_write_map_begin(&w);
+		ipcbus_write_key(&w,"bus");
+		ipcbus_write_int(&w,(int64_t)owner);
+		ipcbus_write_map_end(&w);
+		if(!w.error)(void)ipcbus_send_channel_writer(client_deaths,&w);
+		ipcbus_writer_fini(&w);
+	}
+	service_client_died(owner);
+	free(link);
+}
 
 /* ---------------------------------------------------------------- answers */
 
@@ -91,6 +160,7 @@ static int32_t reply_error(ipcbus_call*call,int e,const char*message){
 		case EBUSY:name=ERROR_PREFIX "Busy";break;
 		case ESHUTDOWN:name=ERROR_PREFIX "ShuttingDown";break;
 		case ENOMEM:name=ERROR_PREFIX "NoMemory";break;
+		case ENOSPC:name=ERROR_PREFIX "ResourceExhausted";break;
 		default:name=ERROR_PREFIX "Failed";break;
 	}
 	ipcbus_reply_error(call,-e,name,message&&*message?message:strerror(e));
@@ -242,6 +312,43 @@ static int32_t on_start_bound(int connection,ipcbus_call*call,const ipcbus_messa
 	if(ipcbus_view_count(msg->value)!=1)return reply_error(call,EINVAL,"the lease comes from the caller connection");
 	error=service_start_bound(target,msg->bus);
 	return error?reply_error(call,error,strerror(error)):0;
+}
+
+/*
+ * Link an authenticated client bus to the loss of its lifetime method.
+ * The owner epoch must be exactly the caller's bus; a caller cannot name
+ * another connection, and the method's owner is checked again by the link.
+ */
+static int32_t on_watch_client(int connection,ipcbus_call*call,const ipcbus_message*msg,void*userdata){
+	const char*path,*member;
+	int64_t epoch;
+	client_link*link;
+	int watch;
+	(void)connection;(void)userdata;
+	if(!from_root(call,msg))return 0;
+	if(ipcbus_view_count(msg->value)!=3||
+		!(path=ipcbus_view_string(ipcbus_view_get(msg->value,"path"),NULL))||!*path||
+		!(member=ipcbus_view_string(ipcbus_view_get(msg->value,"member"),NULL))||!*member||
+		!ipcbus_view_int(ipcbus_view_get(msg->value,"ownerEpoch"),&epoch)||epoch<=0||
+		(uint64_t)epoch!=msg->bus)
+		return reply_error(call,EINVAL,"WatchClient takes {path, member, ownerEpoch} of the caller");
+	if(find_client_link(msg->bus)){
+		return reply_error(call,EBUSY,"that client is watched already");
+	}
+	if(client_link_count>=CLIENT_LINK_MAX)
+		return reply_error(call,ENOSPC,"too many client lifetime watches");
+	if(!(link=calloc(1,sizeof(*link))))return reply_error(call,ENOMEM,NULL);
+	link->bus=msg->bus;
+	watch=ipcbus_link_to_death(bus,path,member,msg->bus,client_gone,link);
+	if(watch<0){
+		int error=errno;
+		free(link);
+		return reply_error(call,error,strerror(error));
+	}
+	link->watch=watch;
+	list_queue_push(&client_links,&link->node);
+	client_link_count++;
+	return 0;
 }
 
 static int32_t on_job(int b,ipcbus_call*call,const ipcbus_message*msg,void*ud){
@@ -810,10 +917,21 @@ int bus_init(void){
 		mgr_log(LOG_ERR,"cannot send %s UnitChanged: %s",ESYSMGR_BUS_PATH,strerror(e));
 		goto fail;
 	}
+	if((client_deaths=ipcbus_create_channel(bus,ESYSMGR_BUS_PATH,"ClientDeath"))<0){
+		e=errno;
+		mgr_log(LOG_ERR,"cannot send %s ClientDeath: %s",ESYSMGR_BUS_PATH,strerror(e));
+		goto fail;
+	}
+	if(ipcbus_chmod(client_deaths,0700)<0){
+		e=errno;
+		mgr_log(LOG_ERR,"cannot protect %s ClientDeath: %s",ESYSMGR_BUS_PATH,strerror(e));
+		goto fail;
+	}
 	// the kernel refuses these to anyone but root
 	ipcbus_set_mode(bus,0700);
 	for(size_t i=0;i<sizeof(jobs)/sizeof(*jobs);i++)if((e=method(jobs[i].method,on_job,(void*)&jobs[i])))goto fail;
 	if((e=method("StartBound",on_start_bound,NULL)))goto fail;
+	if((e=method("WatchClient",on_watch_client,NULL)))goto fail;
 	if((e=method("Enable",on_enable,(void*)&enabling[1]))||(e=method("Disable",on_enable,(void*)&enabling[0]))||
 		(e=method("DaemonReload",on_daemon_reload,NULL))||(e=method("Shutdown",on_shutdown,NULL)))goto fail;
 	if(test_boot||test_mode){
@@ -830,6 +948,6 @@ int bus_init(void){
 	return 0;
 	fail:
 	ipcbus_destroy(bus);
-	bus=changed=-1;
+	bus=changed=client_deaths=-1;
 	return e;
 }

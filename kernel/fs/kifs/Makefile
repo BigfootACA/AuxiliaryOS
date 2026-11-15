@@ -15,7 +15,8 @@ kifs-units := confd sshd logd syslog getty bootmgrd portald wallpaperd live-wall
 kifs-test-units := role-probe test-role-service test-role-admin test-role-userns \
 	test-role-admin-drop test-role-untrusted test-role-pending-admin-drop \
 	test-role-accessibility test-role-accessibility-other \
-	test-role-missing-user
+	test-role-missing-user \
+	test-client-death-two test-client-death
 kifs-test-programs := role-probe role-probe-other
 ifeq ($(TEST_PROVIDERS),1)
 kifs-programs += test-provider

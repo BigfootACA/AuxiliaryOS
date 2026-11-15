@@ -40,6 +40,7 @@ typedef enum rec_kind{
 	REC_METHOD,
 	REC_ASYNC,
 	REC_PROPERTY,
+	REC_DEATH,
 }rec_kind;
 
 typedef struct ipcbus_lib ipcbus_lib;
@@ -66,6 +67,11 @@ typedef struct ipcbus_rec{
 	char*name;
 	// what the kernel echoes back for it: its slot, and the slot's generation above
 	uint64_t cookie;
+	// a death link: the owner to watch, its cleanup, and whether it ran
+	uint64_t owner_epoch;
+	ipcbus_death_cb death;
+	bool fired;
+	int owner_status,owner_query;
 }ipcbus_rec;
 
 struct ipcbus_lib{
@@ -496,6 +502,11 @@ int ipcbus_close(int handle){
 	ipcbus_lib*lib;
 	ipcbus_rec*rec=find_rec(handle,&lib);
 	if(!rec)return -1;
+	if(rec->kind==REC_DEATH&&rec->owner_query>=0){
+		int query=rec->owner_query;
+		rec->owner_query=-1;
+		ipcbus_close(query);
+	}
 	kill_rec(rec);
 	close(rec->fd);
 	sweep(lib);
@@ -611,6 +622,146 @@ static int subscribe_flags(int bus,const char*path,const char*name,uint32_t flag
 		return -1;
 	}
 	return do_register(bus,path,name,REC_SUB,flags,(void*)cb,userdata);
+}
+
+/* A death link's cleanup, once: it is the caller's to unlink afterwards. */
+static void death_fire(ipcbus_rec*rec){
+	if(rec->fired)return;
+	rec->fired=true;
+	rec->death(rec->userdata);
+}
+
+/* Only a complete, successful list can establish absence or replacement. */
+static int death_owner(ipcbus_rec*rec,int error,int status,ipcbus_view value){
+	int64_t owner=0,kind=0;
+	if(error||status<0||ipcbus_view_type(value)!=IPCBUS_TYPE_ARRAY)return EAGAIN;
+	for(size_t index=0;index<ipcbus_view_count(value);index++){
+		ipcbus_view entry=ipcbus_view_at(value,index);
+		const char*path=ipcbus_view_string(ipcbus_view_get(entry,"path"),NULL);
+		const char*name=ipcbus_view_string(ipcbus_view_get(entry,"name"),NULL);
+		if(!path||!name||!ipcbus_view_int(ipcbus_view_get(entry,"kind"),&kind)||
+			!ipcbus_view_int(ipcbus_view_get(entry,"bus"),&owner))return EAGAIN;
+		if(!strcmp(path,rec->path)&&!strcmp(name,rec->name)&&kind==IPCBUS_OBJ_METHOD)
+			return (uint64_t)owner==rec->owner_epoch?0:ESRCH;
+	}
+	return ESRCH;
+}
+
+static void death_checked(int bus,int query,const ipcbus_message*msg,void*userdata){
+	ipcbus_rec*rec=userdata;
+	(void)bus;(void)query;
+	rec->owner_query=-1;
+	if(rec->dead||rec->fired)return;
+	rec->owner_status=death_owner(rec,msg->error,msg->status,msg->value);
+	if(rec->owner_status==ESRCH)death_fire(rec);
+}
+
+int ipcbus_death_refresh(int link){
+	ipcbus_lib*lib;
+	ipcbus_rec*rec=find_rec(link,&lib);
+	if(!rec||rec->kind!=REC_DEATH)return EINVAL;
+	if(rec->fired)return ESRCH;
+	if(rec->owner_query>=0)return EINPROGRESS;
+	rec->owner_status=EAGAIN;
+	ipcbus_value*args=ipcbus_value_map();
+	if(!args||ipcbus_value_set(args,"prefix",ipcbus_value_string(rec->path))){
+		ipcbus_value_free(args);
+		return EAGAIN;
+	}
+	rec->owner_query=ipcbus_call_method_async(lib->fd,"/bus","List",args,100,death_checked,rec);
+	ipcbus_value_free(args);
+	return rec->owner_query<0?EAGAIN:EINPROGRESS;
+}
+
+int ipcbus_death_status(int link){
+	ipcbus_lib*lib;
+	ipcbus_rec*rec=find_rec(link,&lib);
+	if(!rec||rec->kind!=REC_DEATH)return EINVAL;
+	if(rec->fired)return ESRCH;
+	if(rec->owner_query>=0)return EINPROGRESS;
+	return rec->owner_status;
+}
+
+/*
+ * HANGUP and LOST are the owner's loss. An UP rechecks the owner: the same
+ * bus is alive, a different or absent owner is a death, not a resurrection.
+ */
+static void death_dispatch(ipcbus_lib*lib,ipcbus_rec*rec,const ipcbus_message*msg){
+	if(rec->fired)return;
+	if(msg->type==IPCBUS_MSG_HANGUP||msg->type==IPCBUS_MSG_LOST)death_fire(rec);
+	else if(msg->type==IPCBUS_MSG_UP){
+		if(rec->owner_query>=0){
+			int query=rec->owner_query;
+			rec->owner_query=-1;
+			ipcbus_close(query);
+		}
+		(void)ipcbus_death_refresh(rec->fd);
+	}
+	(void)lib;
+}
+
+static int death_link(int bus,const char*path,const char*member,
+	uint64_t owner_epoch,ipcbus_death_cb cleanup,void*userdata,bool async){
+	struct ipcbus_reg_args a={
+		.path=(uintptr_t)path,.name=(uintptr_t)member,
+		.flags=IPCBUS_CLOEXEC|IPCBUS_REG_METHOD,
+	};
+	ipcbus_lib*lib=find_bus(bus);
+	ipcbus_rec*rec;
+	int fd;
+	if(!lib||!path||!*path||!member||!*member||!cleanup||!owner_epoch){
+		errno=EINVAL;
+		return -1;
+	}
+	if(!(rec=new_rec(lib,REC_DEATH,userdata))){
+		errno=ENOMEM;
+		return -1;
+	}
+	a.cookie=rec->cookie;
+	rec->death=cleanup;
+	rec->owner_epoch=owner_epoch;
+	rec->owner_status=EAGAIN;
+	rec->owner_query=-1;
+	if(!(rec->path=strdup(path))||!(rec->name=strdup(member))){
+		drop_rec(rec);
+		errno=ENOMEM;
+		return -1;
+	}
+	/* Subscribe before reading the owner: a loss in between is not missed. */
+	if((fd=rec_handle(rec,ipcbus_sys_subscribe(bus,&a)))<0)return -1;
+	if(async){
+		(void)ipcbus_death_refresh(fd);
+		return fd;
+	}
+	ipcbus_result reply={.timeout_ms=100};
+	int error=ipcbus_list(bus,path,&reply)<0?errno:0;
+	rec->owner_status=death_owner(rec,error,reply.status,reply.value);
+	ipcbus_result_release(bus,&reply);
+	if(rec->owner_status){
+		error=rec->owner_status;
+		ipcbus_close(fd);
+		errno=error==ESRCH?ECONNRESET:EAGAIN;
+		return -1;
+	}
+	return fd;
+}
+
+int ipcbus_link_to_death(int bus,const char*path,const char*member,
+	uint64_t owner_epoch,ipcbus_death_cb cleanup,void*userdata){
+	return death_link(bus,path,member,owner_epoch,cleanup,userdata,false);
+}
+
+int ipcbus_link_to_death_async(int bus,const char*path,const char*member,
+	uint64_t owner_epoch,ipcbus_death_cb cleanup,void*userdata){
+	return death_link(bus,path,member,owner_epoch,cleanup,userdata,true);
+}
+
+void ipcbus_unlink_to_death(int link){
+	ipcbus_lib*lib;
+	ipcbus_rec*rec=find_rec(link,&lib);
+	if(!rec||rec->kind!=REC_DEATH)return;
+	rec->fired=true;
+	ipcbus_close(link);
 }
 
 int ipcbus_watch_property(int bus,const char*path,const char*name,ipcbus_event_cb cb,void*userdata){
@@ -1336,6 +1487,7 @@ static void dispatch(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent){
 		break;
 		default:
 			if(!rec||rec->dead)break;
+			if(rec->kind==REC_DEATH){death_dispatch(lib,rec,&msg);break;}
 			// what someone else wrote to a property of ours
 			if(rec->kind==REC_PROPERTY){
 				if(rec->cb.property)(void)rec->cb.property(lib->fd,rec->fd,NULL,&msg,rec->userdata);

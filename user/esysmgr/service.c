@@ -48,8 +48,14 @@
 #include<sys/resource.h>
 #include<sys/stat.h>
 #include<sys/wait.h>
+#include<unistd.h>
 #include<ipcbus-value.h>
 #include"esysmgr.h"
+
+#define LIFETIME_READY "/run/esysmgr-lifetime-ready"
+#define LIFETIME_GO "/run/esysmgr-lifetime-go"
+#define LIFETIME_ACK "/run/esysmgr-lifetime-ack"
+static bool lifetime_hook_done;
 
 typedef enum svc_mode{
 	MODE_ONCE,
@@ -121,6 +127,8 @@ typedef struct service{
 	char**bus_own;
 	bool bus_lease;
 	uint64_t lease_bus;
+	/* The authenticated client bus that keeps this bound service alive. */
+	uint64_t client_bus;
 	svc_action*actions[ST_COUNT];
 
 	// what it is doing
@@ -518,11 +526,67 @@ int service_start_bound(unit*target,uint64_t lease_bus){
 	service*state=target->type==UNIT_SERVICE?SVC(target):NULL;
 	int result=EINVAL;
 	if(!state||!state->bus_lease||!lease_bus)return EINVAL;
+	if(!bus_client_watched(lease_bus))return EACCES;
 	if(!unit_inactive(target)||state->lease_bus)return EBUSY;
+	service_test_before_start_bound(lease_bus);
+	if(!bus_client_watched(lease_bus))return EACCES;
 	state->lease_bus=lease_bus;
+	state->client_bus=lease_bus;
 	result=unit_start(target);
-	if(result)state->lease_bus=0;
+	if(result)state->lease_bus=state->client_bus=0;
 	return result;
+}
+
+/*
+ * A test-only interleave point: the manager waits here for the test to
+ * destroy the client before it starts the bound unit. It is never armed
+ * outside a test boot.
+ */
+void service_test_before_start_bound(uint64_t lease_bus){
+	uint64_t deadline;
+	int fd,ack;
+	if(!test_boot&&!test_mode)return;
+	if(lifetime_hook_done)return;
+	deadline=now_ms()+5000;
+	do{
+		if((fd=open(LIFETIME_READY,O_RDONLY|O_CLOEXEC))>=0){
+			close(fd);
+			ack=open(LIFETIME_ACK,O_CREAT|O_WRONLY|O_TRUNC|O_CLOEXEC,0600);
+			if(ack>=0)close(ack);
+			lifetime_hook_done=true;
+			break;
+		}
+		if(errno!=ENOENT||now_ms()>=deadline){
+			lifetime_hook_done=true;
+			return;
+		}
+		usleep(1000);
+	}while(1);
+	deadline=now_ms()+5000;
+	do{
+		if((fd=open(LIFETIME_GO,O_RDONLY|O_CLOEXEC))>=0){
+			close(fd);
+			bus_test_client_gone(lease_bus);
+			return;
+		}
+		if(errno!=ENOENT||now_ms()>=deadline)return;
+		usleep(1000);
+	}while(1);
+}
+
+/* A watched client connection closed: stop every unit it still keeps bound. */
+void service_client_died(uint64_t bus){
+	for(;;){
+		unit*found=NULL;
+		for(list*l=units.head;l;l=list_next(l)){
+			unit*u=container_of(l,unit,node);
+			service*s=u->type==UNIT_SERVICE?SVC(u):NULL;
+			if(s&&s->client_bus==bus){found=u;break;}
+		}
+		if(!found)return;
+		SVC(found)->client_bus=0;
+		(void)unit_stop(found);
+	}
 }
 
 int service_exit_code(unit*u){
@@ -1296,6 +1360,7 @@ static void stop_finish(unit*u){
 	service*s=SVC(u);
 	unit_result result=s->outcome?:RES_SUCCESS;
 	s->lease_bus=0;
+	s->client_bus=0;
 	timer_cancel(&s->kill_timer);
 	timer_cancel(&s->term_timer);
 	close_ready(s);
@@ -1450,6 +1515,15 @@ static void on_child(void*ctx,pid_t pid,int status){
 	else if(pid==s->stage_pid)stage_exited(u,status,exec_error(&s->stage_exec_fd));
 }
 
+static bool service_client_bound(uint64_t owner){
+	for(list*l=units.head;l;l=list_next(l)){
+		unit*u=container_of(l,unit,node);
+		service*s=u->type==UNIT_SERVICE?SVC(u):NULL;
+		if(s&&s->client_bus==owner)return true;
+	}
+	return false;
+}
+
 /* ---------------------------------------------------------------- the ops */
 
 static int service_start(unit*u){
@@ -1480,9 +1554,13 @@ static int service_start(unit*u){
 }
 
 static void service_stop(unit*u){
+	service*s=SVC(u);
+	uint64_t client=s->client_bus;
 	if(!strcmp(u->name,"confd"))config_flush();
-	SVC(u)->lease_bus=0;
-	SVC(u)->stopping=true;
+	s->lease_bus=0;
+	s->client_bus=0;
+	if(client&&!service_client_bound(client))bus_client_unlink(client);
+	s->stopping=true;
 	stop_continue(u);
 }
 

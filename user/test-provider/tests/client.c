@@ -56,6 +56,25 @@ static int manager_call(struct provider_test*test,const char*method){
 	return status;
 }
 
+/* The manager watches this connection's lifetime method before it is bound. */
+static int watch_client(struct provider_test*test){
+	char path[96];
+	ipcbus_value*args=ipcbus_value_map();
+	ipcbus_result reply={0};
+	int status;
+	snprintf(path,sizeof(path),"/tests/desktop-lease/%llu",
+		(unsigned long long)ipcbus_bus_id(test->bus));
+	if(!args)return -ENOMEM;
+	ipcbus_value_set(args,"path",ipcbus_value_string(path));
+	ipcbus_value_set(args,"member",ipcbus_value_string("Lifetime"));
+	ipcbus_value_set(args,"ownerEpoch",ipcbus_value_int((int64_t)ipcbus_bus_id(test->bus)));
+	status=ipcbus_call_method(test->bus,"/system/esysmgr","WatchClient",args,&reply);
+	if(status>=0)status=reply.status;
+	ipcbus_result_release(test->bus,&reply);
+	ipcbus_value_free(args);
+	return status;
+}
+
 static void start_denials(struct provider_test*test){
 	ipcbus_value*args=ipcbus_value_map();
 	ipcbus_result reply={0};
@@ -107,6 +126,7 @@ int provider_test_open(struct provider_test*test,const char*kind){
 	start_denials(test);
 	snprintf(lease_path,sizeof(lease_path),"/tests/desktop-lease/%llu",(unsigned long long)ipcbus_bus_id(test->bus));
 	if((test->lifetime=ipcbus_create_method(test->bus,lease_path,"Lifetime",lifetime,test))<0)return -1;
+	if(watch_client(test)<0)return -1;
 	if(manager_call(test,"StartBound")<0)return -1;
 	test_wait_while(!test->ready)
 		if(ipcbus_poll(test->bus,100)<0&&errno!=EINTR)return -1;

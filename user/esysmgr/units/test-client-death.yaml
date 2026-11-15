@@ -1,0 +1,15 @@
+# A bound service for the ff-lifetime-close ktest. StartBound binds it to the
+# authenticated caller connection; esysmgr stops it when that connection dies.
+# A normal boot never starts it.
+name: test-client-death
+type: service
+description: A bound service stopped when its client connection closes
+service:
+  mode: foreground
+  security:
+    role: service
+  bus-own: [/system/ff-lifetime-close]
+  bus-lease: true
+  actions:
+    start:
+      command: /bin/sleep 1000

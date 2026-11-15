@@ -143,6 +143,25 @@ extern int ipcbus_poll(int bus,int timeout_ms);
  */
 extern int ipcbus_timeout(int bus);
 extern int ipcbus_close(int handle);
+/* One cleanup when a published lifetime member loses its owner. */
+typedef void(*ipcbus_death_cb)(void*userdata);
+/*
+ * Link to the {path,member} owned by ownerEpoch, a nonzero bus id. The
+ * subscription is made before the owner is read, so an owner lost in
+ * between is not missed; cleanup runs exactly once, on HANGUP/LOST of that
+ * owner or when a later UP names a different owner. ipcbus_unlink_to_death
+ * closes the link without running cleanup. A failed owner lookup returns
+ * EAGAIN without reporting death; this synchronous form waits at most 100ms.
+ */
+extern int ipcbus_link_to_death(int bus,const char*path,const char*member,
+	uint64_t owner_epoch,ipcbus_death_cb cleanup,void*userdata);
+extern void ipcbus_unlink_to_death(int link);
+/* Nonblocking registration; dispatch completes its bounded owner lookup. */
+extern int ipcbus_link_to_death_async(int bus,const char*path,const char*member,
+	uint64_t owner_epoch,ipcbus_death_cb cleanup,void*userdata);
+/* 0 alive, ESRCH dead, EAGAIN unknown, EINPROGRESS querying. No waiting. */
+extern int ipcbus_death_status(int link);
+extern int ipcbus_death_refresh(int link);
 
 // this bus's id, which its messages carry and ipcbus_send_channel_to takes
 extern uint64_t ipcbus_bus_id(int bus);

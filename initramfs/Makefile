@@ -28,6 +28,7 @@ initramfs-deps += $(module-binaries) $(module-aliases) $(module-symbols)
 endif
 test-programs := ktests confd-test confctl display-refresh-test ff-focus-buttons
 test-programs += gui-anr-ui-selftest gui-app-host-selftest
+test-programs += ipcbus-death-selftest
 test-programs += console-scrollback-input
 test-programs += desktop-output-gate
 test-programs += activity-lifecycle-selftest
@@ -38,7 +39,7 @@ test-applets := app-launcher-selftest assistive-selftest \
 	abootimg-selftest acpi-selftest boot-linux-selftest \
 	clipboard-selftest pointer-test-selftest \
 	ff-provider-display ff-provider-topology ff-provider-policy \
-	ff-provider-input ff-provider-reservation \
+	ff-provider-input ff-provider-reservation ff-lifetime-close \
 	bcdedit-compat-selftest bcdedit-selftest bluetoothd-backend-selftest \
 	bluetoothd-secret-selftest bluetoothd-selftest boot-config-selftest \
 	bootmenu-selftest \

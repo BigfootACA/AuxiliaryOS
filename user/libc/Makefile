@@ -121,3 +121,10 @@ target-user-riscv-fork-selftest += $(O)/user/libc/tests/riscv-fork-selftest.c.o
 $(O)/user/riscv-fork-selftest.elf: $(target-user-riscv-fork-selftest)
 riscv-fork-selftest: $(O)/user/riscv-fork-selftest.elf
 .PHONY: riscv-fork-selftest
+
+target-user-ipcbus-death-selftest += $(O)/user/libc/tests/ipcbus-death-selftest.c.o
+target-user-ipcbus-death-selftest += $(O)/user/libc/ipcbus-client.c.o
+target-flags-user-ipcbus-death-selftest.elf += -Wl,--wrap=ipcbus_sys_call,--wrap=ipcbus_sys_call_async
+$(O)/user/ipcbus-death-selftest.elf: $(target-user-ipcbus-death-selftest)
+ipcbus-death-selftest: $(O)/user/ipcbus-death-selftest.elf
+.PHONY: ipcbus-death-selftest

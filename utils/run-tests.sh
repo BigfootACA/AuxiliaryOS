@@ -95,7 +95,8 @@ FAILURE_PATTERN='PANIC|Unhandled CPU Exception|Alloc mmu table failed|'\
 'Unexpected kernel behavior|FAIL'
 mkdir -p "$BUILD_DIR"&&LOGDIR="$(mktemp -d "$BUILD_DIR/kernel-tests.XXXXXX")"||{ echo "cannot create log directory in $BUILD_DIR" >&2;exit 2; }
 VALID_GROUPS="all arm64 arm64-mitigation dvfs gunyah panic early-panic reboot-no-action runner-groups"
-VALID_GROUPS="$VALID_GROUPS virtio ramfb video fork product fileio private busctl"
+VALID_GROUPS="$VALID_GROUPS virtio ramfb video fork product fileio private busctl ff-lifetime-close"
+VALID_GROUPS="$VALID_GROUPS ipcbus-death"
 VALID_GROUPS="$VALID_GROUPS compress adb kconf esysmgr early-userspace confd httpd pkgd"
 VALID_GROUPS="$VALID_GROUPS sh script dlopen gui ff settings regedit bcdedit boot-config hive"
 VALID_GROUPS="$VALID_GROUPS gui-window-configuration"
@@ -1915,6 +1916,18 @@ run_case "ff-focus-buttons" 1 yes \
 expect_in "ff-focus-buttons" "$LOGDIR/ff-focus-buttons.log" \
 	'ff-focus-buttons: [1-9][0-9]* passed, 0 failed' \
 	'keyboard, D-pad and button focus reach every sample action'
+
+run_case "ff-lifetime-close" 1 yes \
+	"loglevel=6 poweroff_after_test ktest_only=applet:ff-lifetime-close"
+expect_in "ff-lifetime-close" "$LOGDIR/ff-lifetime-close.log" \
+	'ff-lifetime-close: [1-9][0-9]* checks, 0 failures' \
+	'one cleanup fires and bound client resources are released'
+
+run_case "ipcbus-death" 1 yes \
+	"loglevel=6 rdinit=/bin/ipcbus-death-selftest poweroff_after_test"
+expect_in "ipcbus-death" "$LOGDIR/ipcbus-death.log" \
+	'ipcbus death: [1-9][0-9]* passed, 0 failed' \
+	'unknown owner lookups preserve lifetime links and recover safely'
 
 run_case "gui-gfx2d" 2 yes "loglevel=6 rdinit=/bin/gui-gfx2d-selftest poweroff_after_test"
 expect_in "gui-gfx2d" "$LOGDIR/gui-gfx2d.log" \

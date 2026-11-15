@@ -10,11 +10,14 @@ selftest configuration. KIFS always keeps the production confd; its test
 variant is `/usr/bin/confd-test` in the test archive only.
 
 The test command creates its own ipcbus connection and a `Lifetime` method at
-`/tests/desktop-lease/<connection-id>`. It calls esysmgr `StartBound` with the
-unit name. The manager uses the authenticated sender connection ID and stores
-it in the kernel binding of the service's publication connection. Callers
-cannot supply another connection as a lease. Bus descriptors remain forbidden
-in queued messages, preventing reference cycles.
+`/tests/desktop-lease/<connection-id>`. It calls esysmgr `WatchClient` with
+that path, member and its own connection ID, then `StartBound` with the unit
+name. The manager watches the lifetime method before binding, so a client that
+disappears between the two cannot leave a bound service behind. The manager
+uses the authenticated sender connection ID and stores it in the kernel
+binding of the service's publication connection. Callers cannot supply another
+connection as a lease. Bus descriptors remain forbidden in queued messages,
+preventing reference cycles.
 
 The manager creates a separate publication connection and binds the declared
 path nodes to that exact connection before executing the provider. It passes

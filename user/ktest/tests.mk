@@ -8,6 +8,7 @@ objcopy-applet = $(OBJCOPY) --globalize-symbol=main $@ && \
 	$(OBJCOPY) --keep-global-symbol=$(1) $@
 
 ktests-aggregates += $(O)/user/ktests/obj/user/test-provider/tests/contracts.c.o
+ktests-aggregates += $(O)/user/ktests/obj/user/ktest/lifetime-close.c.o
 ktests-aggregates += $(O)/user/ktests/obj/user/test-provider/tests/client.c.o
 ktests-aggregates += $(O)/user/ktests/obj/user/test-provider/tests/display.c.o
 ktests-aggregates += $(O)/user/ktests/obj/user/test-provider/tests/topology.c.o

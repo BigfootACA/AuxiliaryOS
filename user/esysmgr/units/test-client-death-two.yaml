@@ -1,0 +1,14 @@
+# A second bound service for shared-client lifetime cleanup tests.
+# A normal boot never starts it.
+name: test-client-death-two
+type: service
+description: A second bound service stopped when its client connection closes
+service:
+  mode: foreground
+  security:
+    role: service
+  bus-own: [/system/ff-lifetime-close-two]
+  bus-lease: true
+  actions:
+    start:
+      command: /bin/sleep 1000
