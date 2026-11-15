@@ -11,6 +11,7 @@
 #define LINUX_BOOT_PATH_MAX 512U
 #define LINUX_BOOT_CMDLINE_MAX 1024U
 #define LINUX_BOOT_ERROR_MAX 160U
+#define LINUX_BOOT_DEFAULT_INITRD "/boot/ramdisk"
 
 /*
  * What a direct boot loads. Without a device tree of its own the boot uses the

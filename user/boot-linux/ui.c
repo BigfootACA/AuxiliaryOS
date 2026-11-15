@@ -172,10 +172,10 @@ void boot_linux_ui_build(lv_obj_t *screen, void *opaque)
 	lv_obj_set_width(ui->kernel, LV_PCT(100));
 	lv_textarea_set_text(ui->kernel, "/boot/Image");
 	(void)aux_lv_set_accessible_name(ui->kernel, _("Kernel image"));
-	field = aux_m3_text_field(card, _("Ramdisk"), "/boot/initrd");
+	field = aux_m3_text_field(card, _("Ramdisk"), LINUX_BOOT_DEFAULT_INITRD);
 	ui->initrd = aux_m3_text_field_input(field);
 	lv_obj_set_width(ui->initrd, LV_PCT(100));
-	lv_textarea_set_text(ui->initrd, "/boot/initrd");
+	lv_textarea_set_text(ui->initrd, LINUX_BOOT_DEFAULT_INITRD);
 	(void)aux_lv_set_accessible_name(ui->initrd, _("Ramdisk"));
 	ui->use_initrd = aux_m3_chip(card, LV_SYMBOL_OK, _("Use ramdisk"), true);
 	lv_obj_add_state(ui->use_initrd, LV_STATE_CHECKED);

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Create Ramdisk
+Name[zh_CN]=创建内存盘
+Name[zh_TW]=建立記憶體磁碟
+Exec=/kifs/bin/ramdisk-create
+Icon=ramdisk-create

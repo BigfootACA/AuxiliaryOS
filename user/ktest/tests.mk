@@ -535,6 +535,18 @@ $(O)/user/ktests/boot-linux-selftest.o:  $(O)/user/ktests/obj/user/boot-linux/te
 ktests-aggregates += $(O)/user/ktests/boot-linux-selftest.o
 ktests-libs += $(boot-fdt-user-libs)
 
+$(O)/user/ktests/ramdisk-create-selftest.o: \
+	$(O)/user/ktests/obj/user/ramdisk-create/tests/selftest.c.o \
+	$(O)/user/ktests/obj/user/ramdisk-create/create.c.o \
+	$(O)/user/ktests/obj/user/ramdisk-create/ui.c.o \
+	$(O)/user/ktests/obj/user/gui/tests/window-fake.c.o
+	@mkdir -p $(@D)
+	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
+	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
+	@$(call objcopy-applet,ramdisk_create_selftest_main)
+ktests-aggregates += $(O)/user/ktests/ramdisk-create-selftest.o
+ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
+
 $(O)/user/ktests/uefi-dxe-load-selftest.o: \
 	$(O)/user/ktests/obj/user/uefi-dxe-load/tests/selftest.c.o \
 	$(O)/user/ktests/obj/user/uefi-dxe-load/tests/ui-selftest.c.o \

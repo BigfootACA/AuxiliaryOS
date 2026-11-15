@@ -3,7 +3,7 @@ kifs-programs := adb-shell-guard esysmgr auxfs auxinstall busmgr confd logd pkgd
 	thermal-status \
 	calculator calendar log-viewer file-manager text-editor image-viewer \
 	terminal mount-manager storaged settings confmgr bootmenu \
-	abootimg android-images fastbootd acpi boot-linux uefi-dxe-load bootctrl clipboard pointer-test emulated-input \
+	abootimg android-images fastbootd acpi boot-linux ramdisk-create uefi-dxe-load bootctrl clipboard pointer-test emulated-input \
 	system-monitor regedit registry-editor boot-config toolbox partmgr \
 	ldso scriptd confctl mediactl vmmgrd deviced standbyd standbyctl usbd fastboot-installd powerd
 ifeq ($(ARCH),arm64)

@@ -19,6 +19,7 @@ int abootimg_selftest_main(int argc,char**argv);
 int acpi_selftest_main(int argc,char**argv);
 int adb_peer_test_main(int argc,char**argv);
 int boot_linux_selftest_main(int argc,char**argv);
+int ramdisk_create_selftest_main(int argc,char**argv);
 int clipboard_selftest_main(int argc,char**argv);
 int pointer_test_selftest_main(int argc,char**argv);
 int assistive_selftest_main(int argc,char**argv);
@@ -272,6 +273,7 @@ static const multicall_applet applets[]={
 	{"alarmd-selftest",alarmd_selftest_main},
 	{"acpi-selftest",acpi_selftest_main},
 	{"boot-linux-selftest",boot_linux_selftest_main},
+	{"ramdisk-create-selftest",ramdisk_create_selftest_main},
 	{"clipboard-selftest",clipboard_selftest_main},
 	{"pointer-test-selftest",pointer_test_selftest_main},
 	{"notification-selftest",notification_selftest_main},

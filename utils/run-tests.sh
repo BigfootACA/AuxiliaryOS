@@ -6515,6 +6515,11 @@ run_case "desktopd-wm-state" 1 yes \
 expect_in "desktopd-wm-state" "$LOGDIR/desktopd-wm-state.log" \
 	'ff-launch-entry: [1-9][0-9]* checks, 0 failures' \
 	'desktopd derives foreground launch policy from the scene'
+run_case "ramdisk-create" 1 yes \
+	"loglevel=6 rdinit=/bin/ramdisk-create-selftest poweroff_after_test"
+expect_in "ramdisk-create" "$LOGDIR/ramdisk-create.log" \
+	'ramdisk-create selftest: all checks passed' \
+	'ramdisk creation, image loading and size checks pass'
 
 # Preserve the combined behaviour log used by every existing assertion.
 # profile-times.tsv retains the two guests' separate wall times.
