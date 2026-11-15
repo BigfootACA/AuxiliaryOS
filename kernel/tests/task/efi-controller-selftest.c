@@ -151,6 +151,8 @@ static void management_isolation(void)
 	efi_execution *execution = zalloc(sizeof(*execution));
 	const efi_guest_call_ops ops = { .complete = management_complete };
 	uintn_t args[1] = { 0 };
+	task *owner = task_current();
+	cpu_context context = {0};
 	efi_image_record local = { .domain = domain }, other = { .domain = foreign };
 
 	check(domain && foreign && execution, "create two Runtimes for guest management isolation");
@@ -158,18 +160,21 @@ static void management_isolation(void)
 		goto done;
 	execution->domain = domain;
 	execution->call_depth = EFI_IMAGE_CALL_DEPTH;
-	check(efi_guest_upcall_begin_arguments(execution, NULL, NULL, &local, 0,
+	check(efi_guest_upcall_begin_arguments(execution, owner, &context, &local, 0,
 		args, 1, &ops, NULL) ==
 		EFI_OUT_OF_RESOURCES,
 		"a same-Runtime guest call observes the call-depth limit");
-	check(efi_guest_upcall_begin_arguments(execution, NULL, NULL, &other, 0,
+	check(efi_guest_upcall_begin_arguments(execution, owner, &context, &other, 0,
 		args, 1, &ops, NULL) ==
 		EFI_INVALID_PARAMETER,
 		"a foreign image is rejected before guest-call execution");
-	check(efi_guest_upcall_begin_arguments(execution, NULL, NULL, NULL, 0,
+	check(efi_guest_upcall_begin_arguments(execution, owner, &context, NULL, 0,
 		args, 1, &ops, NULL) ==
 		EFI_INVALID_PARAMETER,
 		"a missing image is rejected before guest-call execution");
+	check(efi_guest_upcall_begin_arguments(execution, NULL, &context, &local, 0,
+		args, 1, &ops, NULL) == EFI_INVALID_PARAMETER,
+		"a missing guest-call owner is rejected before execution");
 done:
 	free(execution);
 	if (domain) {

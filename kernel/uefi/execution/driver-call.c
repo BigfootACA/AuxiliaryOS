@@ -8,11 +8,16 @@ efi_status efi_guest_upcall_begin_arguments(
 	uintn_t function,const uintn_t*args,unsigned count,const efi_guest_call_ops*ops,void*data
 ){
 #if defined(HAVE_cpu_context_aarch64)
-	if (!image || !image->domain || !record || record->domain != image->domain)
+	if(!image||!image->domain||!owner||!context||!record||record->domain!=image->domain)
 		return EFI_INVALID_PARAMETER;
 	if(!ops||!ops->complete||!args||count>EFI_GUEST_ARGUMENTS_MAX)return EFI_INVALID_PARAMETER;
 	if(image->call_depth>=EFI_IMAGE_CALL_DEPTH)return EFI_OUT_OF_RESOURCES;
 	if(!efi_guest_address_valid(image->domain->mm,function))return EFI_INVALID_PARAMETER;
+	efi_image_record*code_owner=efi_image_code_owner_get(image->domain,function);
+	if(!code_owner)return EFI_INVALID_PARAMETER;
+	bool same_image=code_owner==record;
+	efi_image_unref(code_owner);
+	if(!same_image)return EFI_INVALID_PARAMETER;
 	if(!efi_image_callback_pin(record))return EFI_ACCESS_DENIED;
 	uintn_t stack=0;
 	efi_status status=efi_domain_allocate_owned(image->domain,efi_bs_data,EFI_IMAGE_STACK_PAGES,VM_READ|VM_WRITE,&stack);
