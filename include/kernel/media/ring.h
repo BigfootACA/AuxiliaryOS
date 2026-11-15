@@ -25,6 +25,9 @@ extern "C"{
 #define AUX_MEDIA_CQ_ENTRIES_DEFAULT 256
 #define AUX_MEDIA_PARAM_SIZE_DEFAULT (256*1024)
 #define AUX_MEDIA_META_SIZE_DEFAULT (64*1024)
+#define AUX_MEDIA_FENCE_SLOTS 16
+/* int32 fd, written before the CQE that carries the same fd in aux32. */
+#define AUX_MEDIA_FENCE_OFFSET(seq) (((seq)%AUX_MEDIA_FENCE_SLOTS)*sizeof(int32_t))
 
 /* The kernel keeps this many completion slots for its own events. */
 #define AUX_MEDIA_RING_RESERVED_EVENTS 8
@@ -59,6 +62,7 @@ extern "C"{
 #define AUX_CQE_KEYFRAME 0x10U
 #define AUX_CQE_OUT_FENCE 0x20U
 #define AUX_CQE_SLOT_RELEASED 0x40U
+#define AUX_CQE_REQUEST_DONE 0x80U
 
 #define AUX_RING_FAILED 0x01U
 #define AUX_RING_RECONFIG 0x02U

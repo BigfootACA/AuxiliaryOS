@@ -7,6 +7,8 @@
 #include<string.h>
 #include<sys/mman.h>
 #include<kernel/core/log.h>
+#include<kernel/dma/fence.h>
+#include<kernel/dma/sync-file.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/mm/shmem.h>
 #include<kernel/mm/vma.h>
@@ -60,13 +62,55 @@ static void media_unaccount_bytes(uint64_t*account,uint64_t size){
 	spinlock_unlock_irqrestore(&media_account_lock,flags);
 }
 
+typedef struct media_timeline_fence{
+	dma_fence base;
+	spinlock lock;
+}media_timeline_fence;
+
+static const char*fence_driver(dma_fence*f){
+	(void)f;
+	return "aux-media";
+}
+
+static const char*fence_timeline(dma_fence*f){
+	(void)f;
+	return "media-job";
+}
+
+static void fence_release(dma_fence*f){
+	free(container_of(f,media_timeline_fence,base));
+}
+
+static const dma_fence_ops media_fence_ops={
+	.get_driver_name=fence_driver,
+	.get_timeline_name=fence_timeline,
+	.release=fence_release,
+};
+
+static dma_fence*media_fence_new(uint64_t seq){
+	media_timeline_fence*f=zalloc(sizeof(*f));
+	if(!f)return NULL;
+	spinlock_init(&f->lock);
+	dma_fence_init(&f->base,&media_fence_ops,&f->lock,0,seq);
+	return &f->base;
+}
+
+static void job_fence_signal(media_job*job,int result){
+	if(!job->out_fence)return;
+	if(result<0)dma_fence_set_error(job->out_fence,result);
+	dma_fence_signal(job->out_fence);
+	dma_fence_put(job->out_fence);
+	job->out_fence=NULL;
+}
+
 static void session_get(media_session*session){
 	__atomic_add_fetch(&session->refs,1,__ATOMIC_RELAXED);
 }
 
 void media_session_put(media_session*session){
-	if(session&&__atomic_sub_fetch(&session->refs,1,__ATOMIC_ACQ_REL)==0)
-		session_release(session);
+	if(!session)return;
+	unsigned refs=__atomic_sub_fetch(&session->refs,1,__ATOMIC_ACQ_REL);
+	if(!refs)session_release(session);
 }
 
 bool media_session_closing(const media_session*session){
@@ -201,8 +245,22 @@ static media_job*job_new(media_session*session,const aux_media_sqe*sqe){
 			sqe->param_size);
 		job->param_len=sqe->param_size;
 	}
+	uint64_t seq=session->accepted_seq+1;
+	dma_fence*fence=media_fence_new(seq);
+	if(!fence){
+		if(job->param_accounted)media_unaccount_bytes(
+			&media_account_params,job->param_len);
+		free(job->param);
+		free(job);
+		return NULL;
+	}
 	job->seq=++session->accepted_seq;
-	session->active_jobs++;
+	job->out_fence=fence;
+	unsigned slot=seq%AUX_MEDIA_FENCE_SLOTS;
+	if(session->timeline[slot])dma_fence_put(session->timeline[slot]);
+	session->timeline[slot]=dma_fence_get(fence);
+	__atomic_add_fetch(&session->active_jobs,1,__ATOMIC_RELEASE);
+	session_get(session);
 	return job;
 }
 
@@ -220,6 +278,20 @@ static void job_fail_locked(media_session*session,const aux_media_sqe*sqe,
 	cqe_write_locked(session,sqe->user_data,-error,0,sqe->pts,
 		AUX_MEDIA_SLOT_NONE,0,0);
 	job_seq_done_locked(session,session->accepted_seq);
+}
+
+static void job_reject_locked(media_session*session,media_job*job,int error){
+	cqe_write_locked(session,job->sqe.user_data,-error,0,job->sqe.pts,
+		AUX_MEDIA_SLOT_NONE,0,0);
+	job_seq_done_locked(session,job->seq);
+	unsigned active=__atomic_load_n(&session->active_jobs,__ATOMIC_ACQUIRE);
+	if(active)__atomic_sub_fetch(&session->active_jobs,1,__ATOMIC_ACQ_REL);
+	free(job->param);
+	if(job->param_accounted)
+		media_unaccount_bytes(&media_account_params,job->param_len);
+	job_fence_signal(job,error);
+	free(job);
+	media_session_put(session);
 }
 
 static bool slot_index_valid(const media_session*session,uint16_t index){
@@ -291,12 +363,44 @@ static void job_accept_locked(media_session*session,
 		job_fail_locked(session,sqe,ENOMEM);
 		return;
 	}
+	if(sqe->flags&AUX_SQE_OUT_FENCE){
+		file*out=sync_file_create(job->out_fence);
+		int fd=out?fd_install(out,0,FD_CLOEXEC):-ENOMEM;
+		if(fd<0){
+			if(out)file_unref(out);
+			job_reject_locked(session,job,fd?:ENOMEM);
+			return;
+		}
+		job->out_fd=fd;
+		if((uint64_t)AUX_MEDIA_FENCE_OFFSET(job->seq)+sizeof(fd)<=
+		   session->meta_size)
+			memcpy((uint8_t*)session->meta+AUX_MEDIA_FENCE_OFFSET(
+				job->seq),&fd,sizeof(fd));
+	}
 	for(unsigned i=0;i<sqe->nr_slots;i++){
 		uint16_t index=sqe->slots[i];
 		if(index!=AUX_MEDIA_SLOT_NONE)session->slots[index].inflight++;
 	}
 	job_queue_locked(session,job);
 	wait_queue_wake_all(&session->queue_wait);
+}
+
+static int sqe_wait_fence(media_session*session,const aux_media_sqe*sqe){
+	const uint8_t known=AUX_SQE_IN_FENCE|AUX_SQE_OUT_FENCE|
+		AUX_SQE_LINK_PRESENT|AUX_SQE_CONTINUE|AUX_SQE_EOS|
+		AUX_SQE_KEYFRAME|AUX_SQE_DISCARD;
+	if(sqe->flags&~known)return EINVAL;
+	if(!(sqe->flags&AUX_SQE_IN_FENCE))return 0;
+	if(sqe->in_fence_fd<0)return EINVAL;
+	file*fence=fd_get(sqe->in_fence_fd);
+	if(!fence)return EBADF;
+	if(!sync_file_is_file(fence)){
+		file_unref(fence);
+		return EINVAL;
+	}
+	int r=sync_file_wait(fence,session->in_fence_timeout_ms);
+	file_unref(fence);
+	return r<0?-r:r;
 }
 
 static int ring_doorbell(media_session*session,mm_struct*mm,uintn_t buff,
@@ -319,15 +423,22 @@ static int ring_doorbell(media_session*session,mm_struct*mm,uintn_t buff,
 	unsigned processed=0;
 	int result=0;
 	while(processed<count&&head!=tail){
-		if(session_reserved(session)+AUX_MEDIA_RING_RESERVED_EVENTS+1>
-		   session->cq_entries){result=EBUSY;break;}
 		aux_media_sqe sqe;
 		memcpy(&sqe,(const uint8_t*)session->sq+(uint64_t)(head&
 			(entries-1))*AUX_MEDIA_SQE_SIZE,sizeof(sqe));
-		job_accept_locked(session,&sqe);
+		unsigned extra=sqe.opcode==AUX_MEDIA_OP_CAPTURE&&sqe.nr_slots?
+			sqe.nr_slots-1:0;
+		if(session_reserved(session)+AUX_MEDIA_RING_RESERVED_EVENTS+1+
+		   extra>session->cq_entries){result=EBUSY;break;}
 		head++;
 		session->ring_sq_head=head;
 		__atomic_store_n(&session->hdr->sq_head,head,__ATOMIC_RELEASE);
+		mutex_unlock(&session->lock);
+		int fence_error=sqe_wait_fence(session,&sqe);
+		mutex_lock_uninterruptible(&session->lock);
+		if(session->closed)break;
+		if(fence_error)job_fail_locked(session,&sqe,fence_error);
+		else job_accept_locked(session,&sqe);
 		processed++;
 	}
 	mutex_unlock(&session->lock);
@@ -444,10 +555,18 @@ static int media_worker(void*arg){
 		mutex_unlock(&session->lock);
 		int error=0;
 		if(job->sqe.opcode==AUX_MEDIA_OP_DRAIN){
-			mutex_lock_uninterruptible(&session->lock);
-			while(session->active_jobs>1&&!session->worker_exit)
+			for(;;){
+				mutex_lock_uninterruptible(&session->lock);
+				bool ready=session->active_jobs<=1||session->worker_exit;
+				mutex_unlock(&session->lock);
+				if(ready)break;
 				wait_event(&session->queue_wait,
-					session->active_jobs<=1||session->worker_exit);
+					__atomic_load_n(&session->active_jobs,
+						__ATOMIC_ACQUIRE)<=1||
+					__atomic_load_n(&session->worker_exit,
+						__ATOMIC_ACQUIRE));
+			}
+			mutex_lock_uninterruptible(&session->lock);
 			bool closed=session->worker_exit;
 			mutex_unlock(&session->lock);
 			if(closed)
@@ -471,8 +590,10 @@ void media_job_complete(media_job*job,int result,uint32_t flags,
 	uint64_t pts,uint16_t slot,uint16_t aux16,uint32_t aux32){
 	if(!job)return;
 	media_session*session=job->session;
-	for(unsigned i=0;i<job->nmaps;i++)
+	for(unsigned i=0;i<job->nmaps;i++){
 		if(job->maps[i].map)shmem_kunmap(job->maps[i].map);
+		media_session_put(session);
+	}
 	job->nmaps=0;
 	free(job->param),job->param=NULL;
 	if(job->param_accounted){
@@ -481,10 +602,12 @@ void media_job_complete(media_job*job,int result,uint32_t flags,
 	}
 	mutex_lock_uninterruptible(&session->lock);
 	cqe_write_locked(session,job->sqe.user_data,
-		result<0?result:-result,flags,pts,slot,aux16,aux32);
+		result<0?result:-result,flags,pts,slot,aux16,
+		job->out_fd?(uint32_t)job->out_fd:aux32);
 	job_seq_done_locked(session,job->seq);
 	if(job->owned)session->owned--;
-	if(session->active_jobs)session->active_jobs--;
+	unsigned active=__atomic_load_n(&session->active_jobs,__ATOMIC_ACQUIRE);
+	if(active)__atomic_sub_fetch(&session->active_jobs,1,__ATOMIC_ACQ_REL);
 	for(unsigned i=0;i<job->sqe.nr_slots;i++){
 		uint16_t index=job->sqe.slots[i];
 		if(index==AUX_MEDIA_SLOT_NONE)continue;
@@ -502,10 +625,23 @@ void media_job_complete(media_job*job,int result,uint32_t flags,
 		}
 	}
 	mutex_unlock(&session->lock);
+	job_fence_signal(job,result);
 	wait_queue_wake_all(&session->queue_wait);
 	poll_wake(session);
 	free(job);
 	media_session_put(session);
+}
+
+void media_job_cqe(media_job*job,int result,uint32_t flags,uint64_t pts,
+	uint16_t slot,uint16_t aux16,uint32_t aux32){
+	if(!job)return;
+	media_session*session=job->session;
+	mutex_lock_uninterruptible(&session->lock);
+	if(!session->closed)
+		cqe_write_locked(session,job->sqe.user_data,result,flags,pts,slot,
+			aux16,aux32);
+	mutex_unlock(&session->lock);
+	poll_wake(session);
 }
 
 int media_job_slot_map(media_job*job,uint16_t slot,bool writable,
@@ -532,6 +668,21 @@ int media_job_slot_map(media_job*job,uint16_t slot,bool writable,
 		job->maps[job->nmaps++].map=map;
 		session_get(session);
 	}
+	mutex_unlock(&session->lock);
+	return r;
+}
+
+int media_job_slot_size(media_job*job,uint16_t slot,uint64_t*size){
+	if(!job||!size||!job->session)return EINVAL;
+	media_session*session=job->session;
+	bool used=false;
+	for(unsigned i=0;i<job->sqe.nr_slots;i++)
+		if(job->sqe.slots[i]==slot)used=true;
+	if(!used||slot>=AUX_MEDIA_SLOT_MAX)return EINVAL;
+	mutex_lock_uninterruptible(&session->lock);
+	media_slot*mslot=&session->slots[slot];
+	int r=mslot->registered&&mslot->file?0:EINVAL;
+	if(!r)*size=mslot->size;
 	mutex_unlock(&session->lock);
 	return r;
 }
@@ -735,47 +886,48 @@ static int register_call(ipcbus_kcall*call,void*priv){
 	for(size_t i=0;!r&&i<count;i++){
 		ipcbus_view entry=ipcbus_view_at(slots,(uint32_t)i);
 		ipcbus_view role,index,fd,size;
-		int64_t value;
+		int64_t index_value,size_value;
 		if(!entry.at||ipcbus_view_type(entry)!=IPCBUS_TYPE_MAP){r=EINVAL;break;}
 		role=ipcbus_view_get(entry,"role");
 		index=ipcbus_view_get(entry,"index");
 		fd=ipcbus_view_get(entry,"fd");
 		size=ipcbus_view_get(entry,"size");
 		if(!role.at||!ipcbus_view_string(role,NULL)||
-		   !index.at||!ipcbus_view_int(index,&value)||value<0||
-		   value>=AUX_MEDIA_SLOT_MAX||
+		   !index.at||!ipcbus_view_int(index,&index_value)||index_value<0||
+		   index_value>=AUX_MEDIA_SLOT_MAX||
 		   !fd.at||ipcbus_view_type(fd)!=IPCBUS_TYPE_FD||
-		   !size.at||!ipcbus_view_int(size,&value)||value<=0){
+		   !size.at||!ipcbus_view_int(size,&size_value)||size_value<=0){
 			r=EINVAL;break;
 		}
-		parsed[i].index=(uint16_t)value;
+		parsed[i].index=(uint16_t)index_value;
+		parsed[i].size=(uint64_t)size_value;
 		if(!role_for_index(ipcbus_view_string(role,NULL),parsed[i].index,
 			&parsed[i].role)){r=EINVAL;break;}
 		size_t object=0;
-		parsed[i].size=(uint64_t)value;
 		parsed[i].file=ipcbus_kcall_file(call,fd);
 		if(!parsed[i].file||!shmem_file_is(parsed[i].file)||
 		   file_get_size(parsed[i].file,&object)||object<parsed[i].size){
 			r=EINVAL;break;
 		}
+		for(size_t j=0;j<i;j++)
+			if(parsed[j].index==parsed[i].index){r=EEXIST;break;}
+		if(r)break;
 		ipcbus_view layout=ipcbus_view_get(entry,"layout");
 		if(layout.at){
 			ipcbus_view w=ipcbus_view_get(layout,"width");
 			ipcbus_view h=ipcbus_view_get(layout,"height");
 			ipcbus_view s=ipcbus_view_get(layout,"stride");
+			int64_t width,height,stride;
 			if(ipcbus_view_type(layout)!=IPCBUS_TYPE_MAP||!w.at||
-			   !ipcbus_view_int(w,&value)||value<=0||value>UINT32_MAX||
-			   !h.at||!ipcbus_view_int(h,&value)||value<=0||
-			   value>UINT32_MAX||!s.at||!ipcbus_view_int(s,&value)||
-			   value<=0||value>UINT32_MAX){
+			   !ipcbus_view_int(w,&width)||width<=0||width>UINT32_MAX||
+			   !h.at||!ipcbus_view_int(h,&height)||height<=0||
+			   height>UINT32_MAX||!s.at||!ipcbus_view_int(s,&stride)||
+			   stride<=0||stride>UINT32_MAX){
 				r=EINVAL;break;
 			}
-			parsed[i].width=(uint32_t)value;
-			parsed[i].height=0;
-			if(!ipcbus_view_int(h,&value)){r=EINVAL;break;}
-			parsed[i].height=(uint32_t)value;
-			if(!ipcbus_view_int(s,&value)||value<=0){r=EINVAL;break;}
-			parsed[i].stride=(uint32_t)value;
+			parsed[i].width=(uint32_t)width;
+			parsed[i].height=(uint32_t)height;
+			parsed[i].stride=(uint32_t)stride;
 			if((uint64_t)parsed[i].height*parsed[i].stride>
 			   parsed[i].size){r=EINVAL;break;}
 		}
@@ -927,7 +1079,41 @@ static int close_call(ipcbus_kcall*call,void*priv){
 	return r?r:ipcbus_kcall_reply(call,data,len);
 }
 
+static int export_fence_call(ipcbus_kcall*call,void*priv){
+	media_session*session=priv;
+	if(!caller_owns(call,session))return -EACCES;
+	ipcbus_view request=ipcbus_kcall_request(call);
+	int64_t seq=0;
+	if(!ipcbus_view_int(ipcbus_view_get(request,"seq"),&seq)||seq<=0)
+		return -EINVAL;
+	mutex_lock_uninterruptible(&session->lock);
+	unsigned slot=(unsigned)seq%AUX_MEDIA_FENCE_SLOTS;
+	dma_fence*fence=session->timeline[slot];
+	bool found=fence&&fence->seqno==(uint64_t)seq;
+	if(found)dma_fence_get(fence);
+	mutex_unlock(&session->lock);
+	if(!found)return -ENOENT;
+	file*out=sync_file_create(fence);
+	dma_fence_put(fence);
+	if(!out)return -ENOMEM;
+	ipcbus_writer w;
+	const void*data;
+	size_t len;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"fence");ipcbus_write_fd(&w,0);
+	ipcbus_write_key(&w,"seq");ipcbus_write_int(&w,seq);
+	ipcbus_write_map_end(&w);
+	int r=ipcbus_writer_finish(&w,&data,&len);
+	if(!r)r=ipcbus_kcall_reply_stage(call,data,len,&out,1);
+	ipcbus_writer_fini(&w);
+	if(!r)ipcbus_kcall_reply_commit(call);
+	else file_unref(out);
+	return r;
+}
+
 static void session_objects_destroy(media_session*session){
+	ipcbus_kmethod_destroy(session->export_m),session->export_m=NULL;
 	ipcbus_kmethod_destroy(session->close_m),session->close_m=NULL;
 	ipcbus_kmethod_destroy(session->flush_m),session->flush_m=NULL;
 	ipcbus_kmethod_destroy(session->unregister_m),session->unregister_m=NULL;
@@ -966,20 +1152,31 @@ static int session_objects_create(media_session*session){
 		session->owner_bus,flush_call,session,&session->flush_m);
 	if(!r)r=ipcbus_kmethod_create_mode_bus(session->path,"Close",0,0666,
 		session->owner_bus,close_call,session,&session->close_m);
+	if(!r)r=ipcbus_kmethod_create_mode_bus(session->path,"ExportFence",0,
+		0666,session->owner_bus,export_fence_call,session,
+		&session->export_m);
 	if(r)session_objects_destroy(session);
 	return r;
 }
 
 void media_session_close(media_session*session){
 	if(!session)return;
+	session_get(session);
+	mm_struct*owner_mm=NULL;
 	mutex_lock_uninterruptible(&session->lock);
-	if(session->closed){mutex_unlock(&session->lock);return;}
+	if(session->closed){
+		mutex_unlock(&session->lock);
+		media_session_put(session);
+		return;
+	}
 	session->closed=true;
 	session->state=MEDIA_SESSION_CLOSED;
 	if(session->global_accounted){
 		session->global_accounted=false;
 		media_unaccount_session();
 	}
+	owner_mm=session->owner_mm;
+	session->owner_mm=NULL;
 	media_job*queue=session->queue_head;
 	session->queue_head=session->queue_tail=NULL;
 	session->queued=0;
@@ -987,9 +1184,16 @@ void media_session_close(media_session*session){
 	ipcbus_kwatch*watch=session->bus_watch;
 	session->bus_watch=NULL;
 	mutex_unlock(&session->lock);
+	if(owner_mm)mm_unref(owner_mm);
 	wait_queue_wake_all(&session->queue_wait);
 	poll_wake(session);
 	if(watch)ipcbus_kwatch_cancel(watch);
+	task*worker=session->worker;
+	session->worker=NULL;
+	if(worker&&worker!=task_current()){
+		int code=0;
+		(void)task_join(worker,&code);
+	}
 	while(queue){
 		media_job*next=queue->next;
 		media_job_complete(queue,-ECANCELED,0,queue->sqe.pts,
@@ -998,6 +1202,14 @@ void media_session_close(media_session*session){
 	}
 	const media_device_ops*ops=session->device->desc.ops;
 	if(ops&&ops->close)ops->close(session);
+	if(session->ring_ref_held){
+		session->ring_ref_held=false;
+		file_unref(session->ring);
+	}
+	/* The session's own lifetime reference, dropped exactly once here. */
+	media_session_put(session);
+	/* The temporary reference held across this close. */
+	media_session_put(session);
 }
 
 void media_session_bus_gone(uint64_t bus,void*priv){
@@ -1080,6 +1292,8 @@ void media_session_fail(media_session*session,int error){
 static void session_release(media_session*session){
 	media_device*device=session->device;
 	session_objects_destroy(session);
+	for(unsigned i=0;i<AUX_MEDIA_FENCE_SLOTS;i++)
+		if(session->timeline[i])dma_fence_put(session->timeline[i]);
 	for(unsigned i=0;i<AUX_MEDIA_SLOT_MAX;i++)
 		if(session->slots[i].registered||session->slots[i].pending){
 			if(session->slots[i].accounted)
@@ -1121,7 +1335,18 @@ int media_session_create(media_device*device,const char*codec,
 	}
 	*session=(media_session){.device=device,.refs=1,.generation=1,
 		.owner_bus=owner_bus,.owner_pid=owner_pid,.owner_tgid=owner_tgid,
-		.owner_mm=owner_mm,.global_accounted=true};
+		.owner_mm=owner_mm,.in_fence_timeout_ms=2000,
+		.global_accounted=true};
+	strlcpy(session->codec,codec,sizeof(session->codec));
+	strlcpy(session->direction,direction,sizeof(session->direction));
+	ipcbus_view config_view=ipcbus_view_root(config,config_len,NULL);
+	ipcbus_view timeout=ipcbus_view_get(config_view,"in_fence_timeout_ms");
+	int64_t timeout_ms=0;
+	if(timeout.at&&ipcbus_view_int(timeout,&timeout_ms)){
+		if(timeout_ms<0)timeout_ms=0;
+		if(timeout_ms>10000)timeout_ms=10000;
+		session->in_fence_timeout_ms=(uint32_t)timeout_ms;
+	}
 	mutex_lock_uninterruptible(&device->lock);
 	int r=device->removing?EPIPE:device->nsessions>=
 		(device->desc.max_sessions?:1)?EBUSY:0;
@@ -1145,7 +1370,6 @@ int media_session_create(media_device*device,const char*codec,
 	session->config=malloc(config_len);
 	if(!session->config){
 		media_session_close(session);
-		media_session_put(session);
 		return ENOMEM;
 	}
 	memcpy(session->config,config,config_len);
@@ -1175,7 +1399,6 @@ int media_session_create(media_device*device,const char*codec,
 		&session->ring_map,(void**)&session->hdr);
 	if(r){
 		media_session_close(session);
-		media_session_put(session);
 		return r;
 	}
 	*session->hdr=(aux_media_ring_hdr){
@@ -1194,7 +1417,6 @@ int media_session_create(media_device*device,const char*codec,
 	session->ring=file_new();
 	if(!session->ring){
 		media_session_close(session);
-		media_session_put(session);
 		return ENOMEM;
 	}
 	session->ring->ops=&media_ring_ops;
@@ -1202,6 +1424,8 @@ int media_session_create(media_device*device,const char*codec,
 	session->ring->type=FILE_NORMAL;
 	session->ring->mode=S_IRUSR|S_IWUSR;
 	session->ring->flags=FILE_READ|FILE_WRITE;
+	session->ring_ref_held=true;
+	session_get(session);   /* the ring's reference */
 	snprintf(session->ring->name,sizeof(session->ring->name),
 		"media-ring:%s/%llu",device->desc.name,
 		(unsigned long long)session->id);
@@ -1211,14 +1435,12 @@ int media_session_create(media_device*device,const char*codec,
 	if(!session->worker){
 		media_session_put(session);
 		media_session_close(session);
-		media_session_put(session);
 		return ENOMEM;
 	}
 	r=session_objects_create(session);
 	if(!r)r=task_start(session->worker);
 	if(r){
 		media_session_close(session);
-		media_session_put(session);
 		return r;
 	}
 	*out=session;
@@ -1226,7 +1448,27 @@ int media_session_create(media_device*device,const char*codec,
 }
 
 void*media_session_priv(media_session*session){
-	return session?session->device->desc.priv:NULL;
+	return session?session->priv:NULL;
+}
+
+void media_session_set_priv(media_session*session,void*priv){
+	if(session)session->priv=priv;
+}
+
+media_device*media_session_device(media_session*session){
+	return session?session->device:NULL;
+}
+
+const char*media_session_codec(media_session*session){
+	return session?session->codec:NULL;
+}
+
+const char*media_session_direction(media_session*session){
+	return session?session->direction:NULL;
+}
+
+bool media_session_reconfiguring(media_session*session){
+	return session&&session->state==MEDIA_SESSION_RECONFIG;
 }
 
 ipcbus_view media_session_config(media_session*session){

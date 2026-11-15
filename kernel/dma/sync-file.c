@@ -9,6 +9,7 @@
 #include<kernel/mm/vma.h>
 #include<kernel/task/fd.h>
 #include<kernel/task/poll.h>
+#include<kernel/task/wait-event.h>
 
 #define SYNC_FILE_MAX_FENCES 1024U
 
@@ -52,7 +53,7 @@ static int fence_info(dma_fence*f,struct sync_fence_info*info){
 	return info->status;
 }
 
-static int sync_file_status(sync_file*s){
+static int sync_file_leaf_status(sync_file*s){
 	int error=0;
 	bool pending=false;
 	for(unsigned i=0;i<s->count;i++){
@@ -63,10 +64,24 @@ static int sync_file_status(sync_file*s){
 	return pending?0:error?:1;
 }
 
+int sync_file_status(file*fo){
+	if(!sync_file_is_file(fo))return -EINVAL;
+	return sync_file_leaf_status(fo->private);
+}
+
+int sync_file_wait(file*fo,uint64_t timeout_ms){
+	if(!sync_file_is_file(fo))return -EINVAL;
+	sync_file*s=fo->private;
+	int r=wait_event_timeout(&s->wait,sync_file_leaf_status(s),timeout_ms);
+	if(r)return r;
+	r=sync_file_leaf_status(s);
+	return r<0?r:0;
+}
+
 static uint32_t sync_file_poll(file*fo,poll_table*table){
 	sync_file*s=fo->private;
 	poll_wait_key(fo,&s->wait,table,POLLIN);
-	return sync_file_status(s)?POLLIN:0;
+	return sync_file_leaf_status(s)?POLLIN:0;
 }
 
 static int sync_file_ioctl(file*fo,uint64_t action,uint64_t value,mm_struct*mm,intn_t*result);
@@ -160,7 +175,7 @@ static int ioctl_info(sync_file*s,uintn_t value,mm_struct*mm){
 		free(details);
 		if(r)return EFAULT;
 	}
-	info.status=sync_file_status(s);
+	info.status=sync_file_leaf_status(s);
 	info.num_fences=s->count;
 	strlcpy(info.name,s->name,sizeof(info.name));
 	return mm_copy_to_user(mm,value,&info,sizeof(info))?EFAULT:0;

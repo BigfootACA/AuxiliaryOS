@@ -101,10 +101,18 @@ typedef struct media_device_desc{
 extern int media_device_register(const media_device_desc*desc,
 	struct media_device**out);
 extern void media_device_unregister(struct media_device*dev);
+extern struct media_device*media_device_find(const char*name);
+extern int media_device_create_session(struct media_device*dev,
+	ipcbus_kcall*call);
 
 /* Device helpers, valid from the callbacks above. */
 extern void*media_session_priv(struct media_session*session);
+extern void media_session_set_priv(struct media_session*session,void*priv);
+extern struct media_device*media_session_device(struct media_session*session);
+extern const char*media_session_codec(struct media_session*session);
+extern const char*media_session_direction(struct media_session*session);
 extern ipcbus_view media_session_config(struct media_session*session);
+extern bool media_session_reconfiguring(struct media_session*session);
 extern struct media_session*media_job_session(media_job*job);
 extern const aux_media_sqe*media_job_sqe(media_job*job);
 extern const void*media_job_param(media_job*job,size_t*size);
@@ -115,7 +123,11 @@ extern const void*media_job_param(media_job*job,size_t*size);
  */
 extern int media_job_slot_map(media_job*job,uint16_t slot,bool writable,
 	void**addr);
+extern int media_job_slot_size(media_job*job,uint16_t slot,uint64_t*size);
 extern void media_job_complete(media_job*job,int result,uint32_t flags,
+	uint64_t pts,uint16_t slot,uint16_t aux16,uint32_t aux32);
+/* Extra stream/request CQEs before the final media_job_complete(). */
+extern void media_job_cqe(media_job*job,int result,uint32_t flags,
 	uint64_t pts,uint16_t slot,uint16_t aux16,uint32_t aux32);
 
 /* Device-originated state transitions, valid from submit/flush/close. */
@@ -127,6 +139,10 @@ extern void media_session_fail(struct media_session*session,int error);
 extern uint32_t media_session_generation(struct media_session*session);
 extern void media_device_fail(struct media_device*dev,int error);
 extern void media_device_recover(struct media_device*dev);
+
+/* Built-in QEMU media devices; media core calls these once. */
+extern int mtcodec_media_init(void);
+extern int mtcam_media_init(void);
 
 #ifdef __cplusplus
 }

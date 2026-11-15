@@ -9,10 +9,13 @@
 #include<kernel/task/wait-event.h>
 #include"core-internal.h"
 
+extern int mtcam_media_init(void) __attribute__((weak));
+
 static mutex media_lock=mutex_initiator("media-core");
 static media_device*media_devices;
 static ipcbus_kproperty*media_devices_prop,*media_version_prop;
 static bool media_root_ready;
+static bool media_virtual_started;
 
 static int write_str_list(ipcbus_writer*w,const char*const*list){
 	if(!list){ipcbus_write_null(w);return w->error;}
@@ -147,8 +150,7 @@ static const media_caps*device_find_caps(const media_device*dev,
 	return NULL;
 }
 
-static int create_session_call(ipcbus_kcall*call,void*priv){
-	media_device*dev=priv;
+int media_device_create_session(media_device*dev,ipcbus_kcall*call){
 	ipcbus_view request=ipcbus_kcall_request(call);
 	if(!request.at||ipcbus_view_type(request)!=IPCBUS_TYPE_MAP)return -EINVAL;
 	const char*codec=ipcbus_view_string(ipcbus_view_get(request,"codec"),NULL);
@@ -202,6 +204,10 @@ static int create_session_call(ipcbus_kcall*call,void*priv){
 	return 0;
 }
 
+static int create_session_call(ipcbus_kcall*call,void*priv){
+	return media_device_create_session(priv,call);
+}
+
 static int devices_read(ipcbus_writer*w,const ipcbus_kread*read,void*priv){
 	(void)read;(void)priv;
 	mutex_lock_uninterruptible(&media_lock);
@@ -229,17 +235,39 @@ static void devices_publish(void){
 int media_root_prepare(void){
 	static const int64_t version=AUX_MEDIA_ABI_VERSION;
 	int r=0;
+	bool start_virtual=false;
 	mutex_lock_uninterruptible(&media_lock);
 	if(!media_root_ready){
-		r=ipcbus_kproperty_create_mode("/kernel/media","Version",
-			IPCBUS_PROP_READONLY,0444,&version,sizeof(version),NULL,NULL,
+		ipcbus_writer w;
+		const void*data;
+		size_t len;
+		ipcbus_writer_init(&w,NULL,0);
+		ipcbus_write_int(&w,version);
+		r=ipcbus_writer_finish(&w,&data,&len);
+		if(!r)r=ipcbus_kproperty_create_mode("/kernel/media","Version",
+			IPCBUS_PROP_READONLY,0444,data,len,NULL,NULL,
 			&media_version_prop);
+		ipcbus_writer_fini(&w);
+		if(r)goto out;
 		if(!r)r=ipcbus_kproperty_create_lazy("/kernel/media","Devices",
 			IPCBUS_PROP_READONLY,0444,NULL,devices_read,NULL,
 			&media_devices_prop);
 		if(!r)media_root_ready=true;
 	}
+out:
+	if(!r&&!media_virtual_started){
+		media_virtual_started=true;
+		start_virtual=true;
+	}
 	mutex_unlock(&media_lock);
+	if(start_virtual){
+		r=mtcodec_media_init();
+		if(r){
+			mutex_lock_uninterruptible(&media_lock);
+			media_virtual_started=false;
+			mutex_unlock(&media_lock);
+		}
+	}
 	return r;
 }
 
@@ -328,6 +356,16 @@ void media_device_unregister(media_device*dev){
 			continue;
 	}
 	device_release(dev);
+}
+
+media_device*media_device_find(const char*name){
+	if(!name)return NULL;
+	media_device*found=NULL;
+	mutex_lock_uninterruptible(&media_lock);
+	for(media_device*dev=media_devices;dev;dev=dev->next)
+		if(!strcmp(dev->desc.name,name)){found=dev;break;}
+	mutex_unlock(&media_lock);
+	return found;
 }
 
 void media_device_fail(media_device*dev,int error){

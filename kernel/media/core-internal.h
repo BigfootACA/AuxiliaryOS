@@ -36,6 +36,8 @@ struct media_job{
 	bool owned;                    /* a worker handed it to the device */
 	void*param;
 	size_t param_len;
+	struct dma_fence*out_fence;
+	int out_fd;
 	media_slot_map maps[8];
 	unsigned nmaps;
 	bool param_accounted;
@@ -67,6 +69,7 @@ struct media_session{
 
 	file*backing;
 	file*ring;
+	bool ring_ref_held;
 	shmem_kmapping*ring_map;
 	aux_media_ring_hdr*hdr;
 	void *sq,*cq,*param,*meta;
@@ -86,6 +89,8 @@ struct media_session{
 
 	void*config;
 	size_t config_len;
+	char codec[32],direction[16];
+	void*priv;
 	media_format format;
 	bool global_accounted;
 
@@ -101,11 +106,14 @@ struct media_session{
 	unsigned queued;              /* accepted jobs not yet owned */
 	unsigned owned;               /* jobs a device or the worker owns */
 	unsigned active_jobs;         /* accepted media jobs not completed */
+	uint32_t in_fence_timeout_ms;
+	struct dma_fence*timeline[AUX_MEDIA_FENCE_SLOTS];
 	bool worker_exit;
 	task*worker;
 
 	ipcbus_kproperty *config_prop,*format_prop,*state_prop;
 	ipcbus_kmethod *configure_m,*register_m,*unregister_m,*flush_m,*close_m;
+	ipcbus_kmethod*export_m;
 	ipcbus_kchannel*events;
 	media_session*next,*prev;
 };
