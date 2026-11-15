@@ -146,8 +146,13 @@ static void release_claim(efi_domain*domain,efi_wifi_station*station,bool held){
 static void destroy_station(efi_domain*domain,efi_wifi_station*station){
 	while(station->children){
 		container_val(child,list_first(station->children),efi_wifi_child,node);
+		efi_protocol_binding binding = {gEfiSupplicantProtocolGuid, child->supplicant};
+
 		list_obj_strip(&station->children,&child->node);
-		efi_protocol_remove_handle(domain,child->handle);
+		efi_protocol_remove_binding(domain, child->handle, &binding);
+		(void)efi_protocol_close(domain, station->handle,
+					 &gEfiSupplicantServiceBindingProtocolGuid,
+					 station->handle, child->handle);
 		efi_wifi_child_put(domain,station->state,child);
 	}
 	if(station->handle)efi_protocol_remove_handle(domain,station->handle);
@@ -467,7 +472,11 @@ static efi_status emit_child(uintn_t handle,void*context){
 }
 
 efi_status efi_wifi_create_child(efi_domain*domain,efi_wifi_station*station,uint64_t output){
+	uintn_t handle = 0;
+
 	if(output>UINTN_MAX||!efi_provider_user_range(domain->mm,output,sizeof(uintn_t),VM_READ|VM_WRITE))
+		return EFI_INVALID_PARAMETER;
+	if (mm_copy_from_user(domain->mm, &handle, output, sizeof(handle)))
 		return EFI_INVALID_PARAMETER;
 	efi_wifi_child*child=zalloc(sizeof(*child));
 	if(!child)return EFI_OUT_OF_RESOURCES;
@@ -483,7 +492,6 @@ efi_status efi_wifi_create_child(efi_domain*domain,efi_wifi_station*station,uint
 	};
 	memcpy((void*)mm_phys_to_virt(child->supplicant),&supplicant,sizeof(supplicant));
 	child_output emit={domain,output};
-	uintn_t handle=0;
 	efi_wifi_state*state=station->state;
 	mutex_lock_uninterruptible(&state->lock);
 	if(state->stopping||station->removed){

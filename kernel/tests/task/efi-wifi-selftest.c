@@ -29,6 +29,7 @@ static efi_domain*domain;
 static uintn_t scratch;
 static uintn_t wifi_controller,wifi,supplicant,adapter;
 static struct wireless_peer*efi_wifi_peer;
+static const efi_guid borrowed_wifi_guid = {0x8237a005, 1, 2, {3}};
 
 static bool check(bool success,const char*description){
 	if(success)passed++;
@@ -800,6 +801,7 @@ static bool supplicant_binding(void){
 		domain,wifi_controller,&gEfiSupplicantServiceBindingProtocolGuid,&binding
 	)||!binding)return false;
 	uint64_t args[2]={binding,scratch+OFF_DATA+0x400};
+	*(uintn_t *)at(OFF_DATA + 0x400) = 0;
 	if(invoke(EFI_WIFI_SUPPLICANT_CREATE_CHILD,args))return false;
 	child=*(uintn_t*)at(OFF_DATA+0x400);
 	uintn_t interface=0;
@@ -808,6 +810,55 @@ static bool supplicant_binding(void){
 	args[1]=child;
 	if(invoke(EFI_WIFI_SUPPLICANT_DESTROY_CHILD,args))return false;
 	return status==EFI_SUCCESS&&interface&&child!=wifi;
+}
+
+static bool supplicant_borrowed_child(void)
+{
+	uintn_t binding = 0, borrowed = 0, actual = 0, interface = 0;
+	efi_protocol_binding other = {borrowed_wifi_guid, scratch};
+	bool success = false;
+
+	if (efi_protocol_lookup(domain, wifi_controller,
+		&gEfiSupplicantServiceBindingProtocolGuid, &binding) ||
+		efi_protocol_install_many(domain, &borrowed, &other, 1, true, false, NULL, NULL))
+		return false;
+	*(uintn_t *)at(OFF_DATA + 0x400) = borrowed;
+	uint64_t args[2] = {binding, scratch + OFF_DATA + 0x400};
+
+	if (invoke(EFI_WIFI_SUPPLICANT_CREATE_CHILD, args) == EFI_SUCCESS) {
+		actual = *(uintn_t *)at(OFF_DATA + 0x400);
+		success = actual == borrowed &&
+			efi_protocol_lookup(domain, actual, &gEfiSupplicantProtocolGuid,
+					    &interface) == EFI_SUCCESS;
+		args[1] = actual;
+		if (invoke(EFI_WIFI_SUPPLICANT_DESTROY_CHILD, args) != EFI_SUCCESS)
+			success = false;
+	}
+	if (efi_protocol_lookup(domain, borrowed, &borrowed_wifi_guid, &interface) ||
+		interface != scratch)
+		success = false;
+	efi_protocol_remove_handle(domain, borrowed);
+	return success;
+}
+
+static uintn_t supplicant_borrowed_for_removal(void)
+{
+	uintn_t binding = 0, borrowed = 0;
+	efi_protocol_binding other = {borrowed_wifi_guid, scratch};
+
+	if (efi_protocol_lookup(domain, wifi_controller,
+		&gEfiSupplicantServiceBindingProtocolGuid, &binding) ||
+		efi_protocol_install_many(domain, &borrowed, &other, 1, true, false, NULL, NULL))
+		return 0;
+	*(uintn_t *)at(OFF_DATA + 0x400) = borrowed;
+	uint64_t args[2] = {binding, scratch + OFF_DATA + 0x400};
+
+	if (invoke(EFI_WIFI_SUPPLICANT_CREATE_CHILD, args) != EFI_SUCCESS ||
+		*(uintn_t *)at(OFF_DATA + 0x400) != borrowed) {
+		efi_protocol_remove_handle(domain, borrowed);
+		return 0;
+	}
+	return borrowed;
 }
 
 typedef struct wifi_child_race{
@@ -829,6 +880,7 @@ static int wifi_child_race_worker(void*data){
 	wifi_child_race*race=data;
 	for(unsigned i=0;i<64;i++){
 		uint64_t args[2]={race->binding,race->output};
+		*(uintn_t *)mm_phys_to_virt(race->output) = 0;
 		efi_status status=invoke(EFI_WIFI_SUPPLICANT_CREATE_CHILD,args);
 		if(status!=EFI_SUCCESS){
 			if(race->first_created&&(status==EFI_INVALID_PARAMETER||status==EFI_ABORTED))break;
@@ -973,6 +1025,7 @@ static bool child_method_removal_lifetime(void){
 		domain,wifi,&gEfiSupplicantServiceBindingProtocolGuid,&binding
 	)||!binding)return false;
 	uint64_t create_args[2]={binding,scratch+OFF_DATA+0x400};
+	*(uintn_t *)at(OFF_DATA + 0x400) = 0;
 	if(invoke(EFI_WIFI_SUPPLICANT_CREATE_CHILD,create_args)!=EFI_SUCCESS)return false;
 	handle=*(uintn_t*)at(OFF_DATA+0x400);
 	if(!handle||efi_protocol_lookup(domain,handle,&gEfiSupplicantProtocolGuid,&interface)||!interface){
@@ -1049,6 +1102,7 @@ static bool create_test_child(wifi_child_fixture*fixture){
 		domain,wifi,&gEfiSupplicantServiceBindingProtocolGuid,&binding
 	)||!binding)return false;
 	uint64_t args[2]={binding,scratch+OFF_DATA+0x400};
+	*(uintn_t *)at(OFF_DATA + 0x400) = 0;
 	if(invoke(EFI_WIFI_SUPPLICANT_CREATE_CHILD,args)!=EFI_SUCCESS)return false;
 	fixture->handle=*(uintn_t*)at(OFF_DATA+0x400);
 	if(!fixture->handle||efi_protocol_lookup(
@@ -1538,7 +1592,54 @@ static bool stale_scan_done_ignored(void){
 	return held&&pending&&found;
 }
 
+#ifdef CONFIG_FULL_SELFTEST
+static bool cancelled_scan_stops_backend(void)
+{
+	efi_wifi_state *state = efi_provider_state(domain, EFI_PROVIDER_WIFI);
+	efi_80211_get_networks_token *token = at(OFF_TOKEN);
+	struct wiphy *wiphy = hw->wiphy;
+	uintn_t event = make_event();
+	uint64_t cookie = 0;
+	bool stopped;
+
+	if (!event || !state || !wait_idle(state))
+		return false;
+	ieee80211_test_hold_scan(hw);
+	memzero(token, sizeof(*token));
+	token->event = (efi_event)event;
+	token->status = EFI_NOT_READY;
+	uint64_t args[2] = {wifi, scratch + OFF_TOKEN};
+
+	if (invoke(EFI_WIFI_GET_NETWORKS, args) != EFI_SUCCESS) {
+		ieee80211_test_hold_scan(NULL);
+		(void)efi_event_close(domain, event);
+		return false;
+	}
+	selftest_wait_loop("controlled backend scan starts") {
+		mutex_lock_uninterruptible(&wiphy->lock);
+		if (wiphy->scanning)
+			cookie = wiphy->scan_cookie;
+		mutex_unlock(&wiphy->lock);
+		if (cookie)
+			break;
+		task_yield();
+	}
+	(void)efi_event_close(domain, event);
+	(void)wait_idle(state);
+	mutex_lock_uninterruptible(&wiphy->lock);
+	stopped = !wiphy->scanning;
+	if (wiphy->scanning)
+		wiphy->ops->abort_scan(wiphy);
+	mutex_unlock(&wiphy->lock);
+	ieee80211_test_hold_scan(NULL);
+	ieee80211_scan_completed(hw, cookie, false);
+	return stopped && token->status == EFI_ABORTED;
+}
+#endif
+
 static int wifi_selftest(void){
+	uintn_t borrowed_for_removal = 0;
+
 	passed=failed=0;
 	domain=NULL;
 	hw=NULL;
@@ -1608,6 +1709,7 @@ static int wifi_selftest(void){
 	check(invalid_ranges&4,"GetNetworks rejects a truncated variable-length SSID list");
 	if(!check(supplicant_lists(),"Supplicant exports the supported WPA2 and WPA3 AKM suites"))goto out;
 	if(!check(supplicant_binding(),"Supplicant service binding creates and destroys a child"))goto out;
+	check(supplicant_borrowed_child(), "Supplicant honors borrowed child handles");
 	check(
 		child_uninstall_failure_retains_owner(),
 		"busy child uninstall preserves its owner and permits a later retry"
@@ -1677,6 +1779,9 @@ static int wifi_selftest(void){
 	if(!check(set_credential("password"),"Supplicant stores the SAE passphrase"))goto out;
 	if(!check(connect_network(8,20,true,NULL),"WPA3-SAE connect completes"))goto out;
 	if(!check(disconnect_network(),"WPA3-SAE disconnect completes"))goto out;
+#ifdef CONFIG_FULL_SELFTEST
+	check(cancelled_scan_stops_backend(), "cancelled scan stops its held backend");
+#endif
 	check(
 		cancelled_scan_releases_resources(WIFI_CANCEL_EVENT),
 		"closing an in-flight scan releases its token, event, station and operation"
@@ -1700,6 +1805,17 @@ static int wifi_selftest(void){
 	check(second_runtime_waits_for_owner(),"a second Runtime neither steals nor starves the station's owner");
 	check(waiting_runtime_takes_over_failed_start(),"a failed start releases the station to a waiting Runtime");
 	check(failing_runtimes_settle(),"two Runtimes that fail every start do not kick each other forever");
+	borrowed_for_removal = supplicant_borrowed_for_removal();
+	check(borrowed_for_removal != 0, "prepare a borrowed Supplicant child for station removal");
+	check(child_removal_race(),"concurrent child create/destroy survives runtime station removal");
+	if (borrowed_for_removal) {
+		uintn_t retained = 0;
+
+		check(efi_protocol_lookup(domain, borrowed_for_removal, &borrowed_wifi_guid,
+			&retained) == EFI_SUCCESS && retained == scratch,
+			"station removal preserves unrelated protocols on a borrowed child");
+		efi_protocol_remove_handle(domain, borrowed_for_removal);
+	}
 out:
 	if(domain){
 		check(!efi_domain_destroy(domain),"destroy the WiFi Runtime with every station released");

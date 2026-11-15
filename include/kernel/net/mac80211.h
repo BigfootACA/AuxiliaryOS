@@ -110,4 +110,7 @@ extern void ieee80211_rx_irqsafe(struct ieee80211_hw*hw,struct sk_buff*skb);
 extern void ieee80211_flush_queues(struct ieee80211_hw*hw);
 /* Queues completion in mac80211 task context; cookie rejects stale events. */
 extern void ieee80211_scan_completed(struct ieee80211_hw*hw,uint64_t cookie,bool aborted);
+#ifdef CONFIG_FULL_SELFTEST
+extern void ieee80211_test_hold_scan(struct ieee80211_hw *hw);
+#endif
 #endif

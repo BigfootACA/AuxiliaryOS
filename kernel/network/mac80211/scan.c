@@ -2,6 +2,15 @@
 #include<kernel/time/timer.h>
 #include"ieee80211_i.h"
 
+#ifdef CONFIG_FULL_SELFTEST
+static struct ieee80211_hw *held_scan;
+
+void ieee80211_test_hold_scan(struct ieee80211_hw *hw)
+{
+	__atomic_store_n(&held_scan, hw, __ATOMIC_RELEASE);
+}
+#endif
+
 static int ieee80211_probe(struct ieee80211_local*l){
 	static const uint8_t broadcast[]={255,255,255,255,255,255};
 	static const uint8_t rates[]={1,8,0x82,0x84,0x8b,0x96,12,24,48,108};
@@ -34,6 +43,10 @@ int ieee80211_scan(struct wiphy*p,struct cfg80211_scan_request*req){
 		}
 		return r;
 	}
+	#ifdef CONFIG_FULL_SELFTEST
+	if (__atomic_load_n(&held_scan, __ATOMIC_ACQUIRE) == &l->hw)
+		return 0;
+	#endif
 	mod_delayed_work(l->workqueue,&l->scan_work,0);
 	return 0;
 }

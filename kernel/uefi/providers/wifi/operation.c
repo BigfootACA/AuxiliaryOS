@@ -105,13 +105,13 @@ unsigned efi_wifi_test_scan_joins,efi_wifi_test_stale_scan_events;
 
 /* A nonzero cookie accepts only the events of that scan; a cancelled scan's late ScanDone is dropped. */
 static bool event_wait(
-	efi_wifi_operation*operation,const char*type,const char*second,int64_t cookie,unsigned timeout_ms,
-	int*event_status,bool*was_second
+	efi_wifi_operation*operation,const char*type,const char*second,unsigned timeout_ms,
+	int*event_status,bool*was_second,uint64_t scan_cookie,bool drain
 ){
 	uint64_t deadline=timer_read_milliseconds()+timeout_ms;
 	*was_second=false;
 	for(;;){
-		if(efi_wifi_operation_cancelled(operation))return false;
+		if(!drain&&efi_wifi_operation_cancelled(operation))return false;
 		uint64_t now=timer_read_milliseconds();
 		if(now>=deadline)return false;
 		struct ipcbus_recv_ent ents[8];
@@ -125,13 +125,15 @@ static bool event_wait(
 		for(size_t i=0;i<count;i++){
 			ipcbus_view value=ipcbus_kconn_value(operation->station->bus,&ents[i]);
 			const char*name=ipcbus_view_string(ipcbus_view_get(value,"type"),NULL);
-			int64_t status=0,scan=0;
+			int64_t status=0,event_cookie=0;
 			if(!name||(strcmp(name,type)&&(!second||strcmp(name,second)))){
 				release[nrelease++]=ents[i].handle;
 				continue;
 			}
-			if(cookie&&(!ipcbus_view_int(ipcbus_view_get(value,"scan_cookie"),&scan)||scan!=cookie)){
-				log_debug("wifi: dropping %s of scan %lld, waiting for %lld",name,(long long)scan,(long long)cookie);
+			if(scan_cookie&&(!ipcbus_view_int(ipcbus_view_get(value,"scan_cookie"),&event_cookie)||
+				(uint64_t)event_cookie!=scan_cookie)){
+				log_debug("wifi: dropping %s of scan %lld, waiting for %llu",name,
+					(long long)event_cookie,(unsigned long long)scan_cookie);
 				scan_test_count(efi_wifi_test_stale_scan_events);
 			}else{
 				(void)ipcbus_view_int(ipcbus_view_get(value,"status"),&status);
@@ -147,6 +149,21 @@ static bool event_wait(
 		}
 		if(matched)return true;
 	}
+}
+
+static int cancel_scan(efi_wifi_operation*operation,uint64_t cookie){
+	ipcbus_writer writer;
+
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"cookie");
+	ipcbus_write_int(&writer,cookie);
+	ipcbus_write_map_end(&writer);
+	int status=station_call(operation->station->bus,operation->station->path,
+		"CancelScan",&writer,NULL,0,NULL);
+
+	ipcbus_writer_fini(&writer);
+	return status;
 }
 
 typedef enum scan_ie_search_status{
@@ -620,9 +637,21 @@ static efi_status scan_networks(efi_wifi_operation*operation){
 		}
 		int event=0;
 		bool second=false;
-		if(!event_wait(operation,"ScanDone",NULL,cookie,EFI_WIFI_SCAN_TIMEOUT_MS,&event,&second)){
+		if(!event_wait(operation,"ScanDone",NULL,EFI_WIFI_SCAN_TIMEOUT_MS,&event,&second,
+			(uint64_t)cookie,false)){
 			log_warn("wifi: ScanDone wait failed");
-			return efi_wifi_operation_cancelled(operation)?EFI_ABORTED:EFI_TIMEOUT;
+			efi_status result=efi_wifi_operation_cancelled(operation)?EFI_ABORTED:EFI_TIMEOUT;
+			int cancel_status=cancel_scan(operation,(uint64_t)cookie);
+			if(cancel_status==EINPROGRESS){
+				int drain_event=0;
+				bool drain_second=false;
+				if(!event_wait(operation,"ScanDone",NULL,UINT_MAX,&drain_event,&drain_second,
+					(uint64_t)cookie,true))return EFI_DEVICE_ERROR;
+			}else if(cancel_status&&cancel_status!=ENODEV&&cancel_status!=EACCES){
+				log_warn("wifi: CancelScan failed: %s",strerror(cancel_status));
+				return EFI_DEVICE_ERROR;
+			}
+			return result;
 		}
 		if(event){
 			log_warn("wifi: ScanDone status %d",event);
@@ -667,7 +696,7 @@ static int operation_worker(void*data){
 		}
 		int event=0;
 		bool failed=false;
-		if(!event_wait(operation,"Connected","ConnectFailed",0,operation->timeout_ms,&event,&failed)){
+		if(!event_wait(operation,"Connected","ConnectFailed",operation->timeout_ms,&event,&failed,0,false)){
 			log_warn("wifi: connect wait failed");
 			result.result=efi_wifi_operation_cancelled(operation)?connect_failed_reason_unspecified:connect_failure_timeout;
 			goto done;
@@ -679,7 +708,7 @@ static int operation_worker(void*data){
 		else{
 			int event=0;
 			bool second=false;
-			if(!event_wait(operation,"Disconnected",NULL,0,EFI_WIFI_DISCONNECT_TIMEOUT_MS,&event,&second)&&
+			if(!event_wait(operation,"Disconnected",NULL,EFI_WIFI_DISCONNECT_TIMEOUT_MS,&event,&second,0,false)&&
 					!efi_wifi_operation_cancelled(operation)){
 				log_warn("wifi: Disconnected wait failed");
 				result.status=EFI_TIMEOUT;

@@ -107,7 +107,7 @@ struct wireless_dev{
 	ipcbus_kproperty*state_prop;
 	ipcbus_kproperty*device_prop,*instance_prop;
 	ipcbus_kproperty*interface_prop,*rfkill_prop;
-	ipcbus_kmethod*methods[16];
+	ipcbus_kmethod*methods[17];
 	size_t n_methods;
 	char path[64];
 	uint8_t assoc_ie[CFG80211_MAX_IE_LEN];

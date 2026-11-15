@@ -171,7 +171,7 @@ out:
 enum cfg80211_bus_op{
 	BUS_CLAIM,BUS_RELEASE,BUS_SCAN,BUS_RESULTS,BUS_AUTH,BUS_ASSOC,BUS_CONNECT,
 	BUS_DISCONNECT,BUS_NEW_KEY,BUS_DEL_KEY,BUS_STATION,BUS_CONTROL,BUS_FRAME,
-	BUS_STATUS,BUS_COUNTRY,BUS_INDOOR,
+	BUS_STATUS,BUS_COUNTRY,BUS_INDOOR,BUS_CANCEL_SCAN,
 };
 
 static int cfg80211_bus_mlme(struct wireless_dev*d,ipcbus_view req,enum cfg80211_bus_op op){
@@ -267,6 +267,19 @@ static int cfg80211_bus_call(ipcbus_kcall*call,void*priv,enum cfg80211_bus_op op
 		goto out;
 	}
 	if((d->owner&&d->owner!=bus)||(!d->owner&&op!=BUS_SCAN&&op!=BUS_CONNECT&&op!=BUS_DISCONNECT)){r=EACCES;goto out;}
+	if(op==BUS_CANCEL_SCAN){
+		int64_t cookie;
+
+		if(!cfg80211_arg_int(req,"cookie",1,INT64_MAX,&cookie))r=EINVAL;
+		else if(p->scanning&&p->scan_req.cookie==(uint64_t)cookie){
+			if(!p->ops->abort_scan)r=EOPNOTSUPP;
+			else{
+				p->ops->abort_scan(p);
+				if(p->scanning)r=EINPROGRESS;
+			}
+		}
+		goto out;
+	}
 	if(op==BUS_CONNECT&&!d->owner&&!ipcbus_view_get(req,"ssid").at){r=EACCES;goto out;}
 	if(op==BUS_RELEASE){
 		cancel=d->watch;
@@ -331,6 +344,7 @@ out:
 BUS_HANDLER(claim,BUS_CLAIM)
 BUS_HANDLER(release,BUS_RELEASE)
 BUS_HANDLER(scan,BUS_SCAN)
+BUS_HANDLER(cancel_scan, BUS_CANCEL_SCAN)
 BUS_HANDLER(results,BUS_RESULTS)
 BUS_HANDLER(status,BUS_STATUS)
 BUS_HANDLER(auth,BUS_AUTH)
@@ -405,6 +419,7 @@ static int rfkill_property(const char*path,struct wiphy*p,ipcbus_kproperty**out)
 int cfg80211_bus_register(struct wiphy*p){
 	static const struct{const char*name;ipcbus_kmethod_fn fn;uint32_t flags;}methods[]={
 		{"Claim",bus_claim,0},{"Release",bus_release,0},{"Scan",bus_scan,0},
+		{"CancelScan",bus_cancel_scan,0},
 		{"ScanResults",bus_results,0},{"Status",bus_status,0},
 		{"Authenticate",bus_auth,0},{"Associate",bus_assoc,0},
 		{"Connect",bus_connect,IPCBUS_REG_SECRET},{"Disconnect",bus_disconnect,0},
@@ -414,6 +429,7 @@ int cfg80211_bus_register(struct wiphy*p){
 		{"SetIndoor",bus_indoor,0},
 	};
 	struct wireless_dev*d=p->wdev;
+	static_assert(ARRAY_SIZE(methods)<=ARRAY_SIZE(d->methods),"wireless method capacity");
 	ipcbus_writer w;
 	char path[64];
 	int r;
