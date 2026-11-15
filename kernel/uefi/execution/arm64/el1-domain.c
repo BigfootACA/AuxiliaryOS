@@ -35,11 +35,21 @@ static efi_el1_domain*prepare_domain(efi_domain*owner){
 	efi_el1_domain*domain=zalloc(sizeof(*domain));
 	if(!domain)return NULL;
 	virt_engine_info info;
-	int error=virt_engine_query(VIRT_ENGINE_AUTO,&info);
+	int error=virt_engine_query(owner->engine,&info);
 	if(error)goto fail;
+	if(info.kind!=owner->engine){
+		error=EPROTO;
+		goto fail;
+	}
 	domain->vm=virt_vm_create(info.kind,MIN(info.max_ipa_bits,48));
 	if(!domain->vm){
 		error=errno?:ENOTSUP;
+		goto fail;
+	}
+	error=virt_vm_get_info(domain->vm,&info);
+	if(error)goto fail;
+	if(info.kind!=owner->engine){
+		error=EPROTO;
 		goto fail;
 	}
 	domain->memory=virt_identity_memory_create(owner->physical_mm,domain->vm);

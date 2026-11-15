@@ -16,6 +16,7 @@
 #include<kernel/mm/vma.h>
 #include<kernel/mm/pinned.h>
 #include<kernel/firmware/efi-domain.h>
+#include<kernel/virt/engine.h>
 #include<efi/efi_types.h>
 #include<efi/boot_services.h>
 #include<kernel/mm/inventory.h>
@@ -116,6 +117,7 @@ struct efi_domain{
 	uint64_t generation;
 	efi_domain_state state;
 	efi_execution_level execution;
+	virt_engine_kind engine;
 	mutex lifecycle_lock;
 	mutex lock;
 	mutex protocol_lock;

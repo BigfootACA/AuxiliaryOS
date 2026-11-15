@@ -55,7 +55,8 @@ static efi_domain*create_domain(unsigned reserve_order,efi_execution_level execu
 	efi_domain*domain;
 	if(sizeof(uintn_t)!=8)EPRET(ENOTSUP);
 	efi_execution_level selected;
-	int selected_error=efi_execution_select_level(execution,&selected);
+	virt_engine_kind engine;
+	int selected_error=efi_execution_select_level(execution,&selected,&engine);
 	if(selected_error)EPRET(selected_error);
 	if(reserve_order>=MAX_ORDER)EPRET(EINVAL);
 	int prepared=efi_map_capture_prepare();
@@ -64,6 +65,7 @@ static efi_domain*create_domain(unsigned reserve_order,efi_execution_level execu
 	domain->refs=1;
 	domain->runtime_phase=EFI_DOMAIN_BOOT_SERVICES;
 	domain->execution=selected;
+	domain->engine=engine;
 	domain->pages=(size_t)1<<reserve_order;
 	domain->free_pages=domain->pages;
 	domain->memory_generation=1;

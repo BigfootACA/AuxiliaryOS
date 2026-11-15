@@ -34,6 +34,7 @@ target-kernel-tests-task += $(O)/kernel/tests/task/execmem-selftest.c.o \
 	$(O)/kernel/tests/task/execmem-selftest.S.o
 target-kernel-tests-task += $(O)/kernel/tests/task/arm64-backtrace-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-el1-selftest.c.o
+target-kernel-tests-task += $(O)/kernel/tests/task/efi-service-bridge-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-nv-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-el1-translation-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-el1-large-selftest.c.o

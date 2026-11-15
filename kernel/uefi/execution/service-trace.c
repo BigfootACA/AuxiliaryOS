@@ -10,6 +10,7 @@
 #include<platform.h>
 #if defined(__aarch64__)
 #include"arm64/cpu-state.h"
+#include"arm64/el1-private.h"
 #endif
 
 #if defined(HAVE_cpu_context_aarch64)
@@ -80,8 +81,19 @@ static efi_service_trace_record snapshot(efi_execution*image,task*owner,const cp
 		.image=image->current?image->current->base:0,
 		.pc=cpu->elr,
 		.lr=cpu->lr,
+		.pstate=cpu->spsr,
+		.esr=cpu->esr,
 		.service=(efi_service_id)cpu->x8,
 	};
+#if defined(__aarch64__)
+	if(image->el1){
+		record.pstate=image->el1->state.pstate;
+		if(!image->el1->native){
+			virt_engine_info info;
+			if(!virt_vm_get_info(image->el1->domain->vm,&info))record.engine=info.kind;
+		}
+	}
+#endif
 	memcpy(record.arguments,cpu->gregs,sizeof(record.arguments));
 	return record;
 }
@@ -380,6 +392,26 @@ int efi_service_trace_latest_handoff(efi_service_trace_record*record){
 	if(handoff_trace_sequence){
 		*record=handoff_trace_records[(handoff_trace_sequence-1)%EFI_HANDOFF_TRACE_CAPACITY];
 		error=0;
+	}
+	spinlock_unlock_irqrestore(&trace_lock,flags);
+	return error;
+#else
+	return ENOTSUP;
+#endif
+}
+
+int efi_service_trace_latest_call(uint64_t domain,pid_t task,efi_service_trace_record*record){
+	if(!record||!domain||task<=0)return EINVAL;
+#if defined(HAVE_cpu_context_aarch64)
+	uintn_t flags=spinlock_lock_irqsave(&trace_lock);
+	uint64_t first=trace_sequence>EFI_SERVICE_TRACE_CAPACITY?trace_sequence-EFI_SERVICE_TRACE_CAPACITY:0;
+	int error=ENOENT;
+	for(uint64_t sequence=trace_sequence;sequence>first;sequence--){
+		const volatile efi_service_trace_record*entry=&trace_records[(sequence-1)%EFI_SERVICE_TRACE_CAPACITY];
+		if(entry->domain!=domain||entry->task!=(uint64_t)task||entry->phase==EFI_SERVICE_TRACE_HANDOFF)continue;
+		*record=*entry;
+		error=0;
+		break;
 	}
 	spinlock_unlock_irqrestore(&trace_lock,flags);
 	return error;

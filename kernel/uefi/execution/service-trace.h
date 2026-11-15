@@ -9,6 +9,7 @@
 #include<context.h>
 #include<kernel/task/context.h>
 #include<kernel/task/handoff.h>
+#include<kernel/virt/engine.h>
 #include"service-id.h"
 
 struct efi_execution;
@@ -59,6 +60,10 @@ typedef struct efi_service_trace_record{
 	uint64_t image;
 	uint64_t pc;
 	uint64_t lr;
+	/* Physical exception origin, independent of emulated CurrentEL. */
+	uint64_t pstate;
+	uint64_t esr;
+	virt_engine_kind engine;
 	uint64_t arguments[11];
 	efi_service_id service;
 	efi_service_trace_phase phase;
@@ -109,5 +114,6 @@ extern void efi_service_trace_handoff_scheduler(struct efi_execution*image,sched
 /* Critical checkpoints are retained even when ordinary service tracing is off.
  * Return a consistent latest completed record without allocating or logging. */
 extern int efi_service_trace_latest_handoff(efi_service_trace_record*record);
+extern int efi_service_trace_latest_call(uint64_t domain,pid_t task,efi_service_trace_record*record);
 
 #endif

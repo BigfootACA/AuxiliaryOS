@@ -64,6 +64,9 @@ typedef enum virt_engine_feature{
 	VIRT_ENGINE_ARM64_NV_AT_TRANSLATION_FAULTS=1U<<16,
 	VIRT_ENGINE_ARM64_NV_CONTEXT=1U<<17,
 	VIRT_ENGINE_ARM64_NV_LOWER_CONTROLS=1U<<18,
+	/* Guest HVC exits expose the immediate and the complete register bank.
+	 * Proxy engines must not advertise forwarding they do not implement. */
+	VIRT_ENGINE_HVC_EXIT=1U<<19,
 }virt_engine_feature;
 
 /* Optional architecture groups supplement, rather than resize, the base

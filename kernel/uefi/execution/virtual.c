@@ -3,12 +3,16 @@
 #include<kernel/virt/engine.h>
 #include<kernel/soc/cpu.h>
 #include<errno.h>
+#if defined(__aarch64__)
+#include<arch/arm64/native-virt.h>
+#endif
 
-int efi_execution_select_level(efi_execution_level requested,efi_execution_level*selected){
-	if(!selected)return EINVAL;
+int efi_execution_select_level(efi_execution_level requested,efi_execution_level*selected,virt_engine_kind*engine){
+	if(!selected||!engine)return EINVAL;
 	if(requested!=EFI_EXECUTION_AUTO&&requested!=EFI_EXECUTION_EL0&&requested!=EFI_EXECUTION_EL1&&
 		requested!=EFI_EXECUTION_NATIVE)return EINVAL;
 	*selected=EFI_EXECUTION_EL0;
+	*engine=VIRT_ENGINE_AUTO;
 	if(requested==EFI_EXECUTION_EL0)return 0;
 #if defined(__aarch64__)
 	if(requested==EFI_EXECUTION_NATIVE){
@@ -25,9 +29,12 @@ int efi_execution_select_level(efi_execution_level requested,efi_execution_level
 #if defined(__aarch64__)
 	virt_engine_info info;
 	unsigned required=VIRT_ENGINE_BOUNDED_RUN|VIRT_ENGINE_SHARED_TRANSLATION|VIRT_ENGINE_REPLACE_MEMORY|
-		VIRT_ENGINE_INVALIDATE_MEMORY|VIRT_ENGINE_FP_STATE;
-	if(!virt_engine_query(VIRT_ENGINE_AUTO,&info)&&info.architecture==VIRT_ARCH_ARM64&&(info.features&required)==required){
+		VIRT_ENGINE_INVALIDATE_MEMORY|VIRT_ENGINE_FP_STATE|VIRT_ENGINE_HVC_EXIT;
+	if(!virt_engine_query(VIRT_ENGINE_AUTO,&info)&&info.architecture==VIRT_ARCH_ARM64&&
+		(info.features&required)==required&&(info.capabilities&VIRT_CAP_STATE)&&
+		info.state_size==sizeof(arm64_native_state)&&info.run_model==VIRT_RUN_BOUNDED&&info.max_budget_us){
 		*selected=EFI_EXECUTION_EL1;
+		*engine=info.kind;
 		return 0;
 	}
 #endif
