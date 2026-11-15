@@ -62,7 +62,7 @@ static efi_status memory_attributes_locked(efi_domain*domain){
 	efi_memory_descriptor*descriptors;
 	for(unsigned attempt=0;attempt<4;attempt++){
 		size_t count=0;
-		efi_status status=efi_domain_memory_snapshot_locked(domain,NULL,&count,&generation);
+		efi_status status=efi_domain_runtime_memory_snapshot_locked(domain,NULL,&count,&generation);
 		if(status!=EFI_SUCCESS&&status!=EFI_BUFFER_TOO_SMALL)return status;
 		if(count>(SIZE_MAX-sizeof(*table)-PAGE_SIZE)/sizeof(*descriptors)-4)return EFI_OUT_OF_RESOURCES;
 		capacity=domain->memory_attributes_pages?
@@ -71,7 +71,8 @@ static efi_status memory_attributes_locked(efi_domain*domain){
 			size_t bytes=sizeof(*table)+(count+4)*sizeof(*descriptors);
 			size_t allocated=round_up(bytes,PAGE_SIZE)/PAGE_SIZE;
 			uintn_t address=0;
-			status=efi_allocate_locked(domain,allocate_any_pages,efi_rs_data,allocated,
+			/* Keep metadata outside the runtime ranges it describes. */
+			status=efi_allocate_locked(domain,allocate_any_pages,efi_bs_data,allocated,
 				EFI_ALLOCATION_OWNED,VM_READ|VM_WRITE,&address);
 			if(status!=EFI_SUCCESS)return status;
 			if(domain->memory_attributes_table)(void)efi_release_owned_locked(
@@ -84,13 +85,12 @@ static efi_status memory_attributes_locked(efi_domain*domain){
 		table=(void*)mm_phys_to_virt(domain->memory_attributes_table);
 		descriptors=(void*)(table+1);
 		actual=capacity;
-		status=efi_domain_memory_snapshot_locked(domain,descriptors,&actual,&generation);
+		status=efi_domain_runtime_memory_snapshot_locked(domain,descriptors,&actual,&generation);
 		if(status!=EFI_SUCCESS)return status;
 		if(generation!=domain->memory_generation)return EFI_NOT_READY;
 		*table=(efi_memory_attributes_table){.version=EFI_MEMORY_ATTRIBUTES_TABLE_VERSION,
 			.entry_count=0,.descriptor_size=sizeof(efi_memory_descriptor),.flags=0};
 		for(size_t index=0;index<actual;index++){
-			if(descriptors[index].type!=efi_rs_code&&descriptors[index].type!=efi_rs_data)continue;
 			descriptors[index].attribute&=EFI_MEMORY_RO|EFI_MEMORY_XP|EFI_MEMORY_RUNTIME;
 			descriptors[table->entry_count++]=descriptors[index];
 		}

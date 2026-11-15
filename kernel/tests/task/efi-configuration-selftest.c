@@ -2,6 +2,7 @@
 
 #define TAG "efi-config-test"
 #include"../../uefi/execution/execution-private.h"
+#include"../../uefi/domain/memory-arena.h"
 #include<libfdt.h>
 #include<kernel/core/sections.h>
 #include<kernel/firmware/smbios.h>
@@ -144,9 +145,32 @@ static uintn_t config_address(efi_domain*domain,const efi_guid*guid){
 	return 0;
 }
 
+static bool attributes_boot_data(efi_domain*domain){
+	efi_arena_view view;
+	if(!efi_arena_find_locked(domain,domain->memory_attributes_table,&view))return false;
+	size_t first=(domain->memory_attributes_table-mm_pinned_phys(view.memory))/PAGE_SIZE;
+	for(size_t page=0;page<domain->memory_attributes_pages;page++){
+		efi_page_record*record=efi_arena_record(&view,first+page);
+		if(record->source!=EFI_ALLOCATION_OWNED||record->type!=efi_bs_data)return false;
+	}
+	return true;
+}
+
+static bool attributes_separate(efi_domain*domain){
+	efi_memory_attributes_table*table=(void*)mm_phys_to_virt(domain->memory_attributes_table);
+	uintn_t first=domain->memory_attributes_table,end=first+domain->memory_attributes_pages*PAGE_SIZE;
+	for(size_t index=0;index<table->entry_count;index++){
+		efi_memory_descriptor descriptor;
+		memcpy(&descriptor,(uint8_t*)(table+1)+index*table->descriptor_size,sizeof(descriptor));
+		uintn_t start=descriptor.physical_start.uintn,last=start+descriptor.pages*PAGE_SIZE;
+		if(first<last&&start<end)return false;
+	}
+	return true;
+}
+
 static void memory_attributes_tests(efi_domain*domain,efi_domain*other){
 	const efi_guid guid=EFI_MEMORY_ATTRIBUTES_TABLE_GUID;
-	uintn_t allocation=0,foreign=0,growth=0;
+	uintn_t allocation=0,foreign=0,growth=0,boot=0;
 	if(!check(efi_domain_allocate_owned(domain,efi_rs_data,3,VM_READ|VM_WRITE,&allocation)==EFI_SUCCESS,
 		"allocate new runtime descriptors after table publication"))return;
 	check(efi_domain_protect_owned(domain,allocation+PAGE_SIZE,1,efi_rs_data,VM_READ)==EFI_SUCCESS,
@@ -157,6 +181,10 @@ static void memory_attributes_tests(efi_domain*domain,efi_domain*other){
 		domain->memory_attributes_generation==domain->memory_generation,
 		"refresh attributes against one locked stable generation");
 	efi_memory_attributes_table*table=(void*)mm_phys_to_virt(config_address(domain,&guid));
+	mutex_lock_uninterruptible(&domain->lock);
+	check(attributes_boot_data(domain),"memory attributes metadata remains boot-services data outside runtime mappings");
+	check(attributes_separate(domain),"runtime attribute ranges never describe the table being consumed");
+	mutex_unlock(&domain->lock);
 	size_t count=domain->pages+64;
 	efi_memory_descriptor*map=calloc(count,sizeof(*map));
 	uint64_t generation;
@@ -183,7 +211,18 @@ static void memory_attributes_tests(efi_domain*domain,efi_domain*other){
 	check(efi_configuration_refresh_memory_attributes(domain)==EFI_SUCCESS&&domain->memory_generation==before,
 		"refresh without map changes neither allocates nor invalidates GetMemoryMap keys");
 	free(map);
+	uintn_t previous_table=domain->memory_attributes_table;
 	size_t previous_pages=domain->memory_attributes_pages;
+	uint32_t previous_count=table->entry_count;
+	if(check(efi_domain_allocate_owned(domain,efi_bs_data,160,VM_READ|VM_WRITE,&boot)==EFI_SUCCESS,
+		"fragment boot-services storage after publishing runtime attributes")){
+		bool protected=true;
+		for(size_t index=0;index<160;index+=2)if(efi_domain_protect_owned(
+			domain,boot+index*PAGE_SIZE,1,efi_bs_data,VM_READ)!=EFI_SUCCESS)protected=false;
+		check(protected&&efi_configuration_refresh_memory_attributes(domain)==EFI_SUCCESS&&
+			domain->memory_attributes_table==previous_table&&domain->memory_attributes_pages==previous_pages&&
+			table->entry_count==previous_count,"boot-services fragmentation never relocates a live runtime attributes table");
+	}
 	if(check(efi_domain_allocate_owned(domain,efi_rs_data,160,VM_READ|VM_WRITE,&growth)==EFI_SUCCESS,
 		"create enough runtime protection boundaries to outgrow one attributes page")){
 		bool protected=true;
@@ -192,9 +231,14 @@ static void memory_attributes_tests(efi_domain*domain,efi_domain*other){
 		check(protected&&efi_configuration_refresh_memory_attributes(domain)==EFI_SUCCESS&&
 			domain->memory_attributes_pages>previous_pages&&domain->memory_attributes_generation==domain->memory_generation,
 			"bounded regeneration grows descriptor capacity and publishes the new stable generation");
+		mutex_lock_uninterruptible(&domain->lock);
+		check(attributes_boot_data(domain),"grown memory attributes metadata keeps its boot-services allocation type");
+		check(attributes_separate(domain),"growing the table does not add a self-referential runtime descriptor");
+		mutex_unlock(&domain->lock);
 	}
 done:
 	if(growth)efi_domain_free_owned(domain,growth,160);
+	if(boot)efi_domain_free_owned(domain,boot,160);
 	if(foreign)efi_domain_free_owned(other,foreign,1);
 	efi_domain_free_owned(domain,allocation,3);
 }

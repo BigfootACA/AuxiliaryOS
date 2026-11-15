@@ -100,7 +100,7 @@ extern efi_status efi_domain_free_owned(efi_domain*domain,uintn_t address,size_t
 extern efi_status efi_domain_protect_owned(efi_domain*domain,uintn_t address,size_t pages,efi_memory_type type,uint32_t prot);
 /* Ordered allocation-arena overlay; GetMemoryMap reports the whole machine. */
 extern efi_status efi_domain_memory_snapshot(efi_domain*domain,efi_memory_descriptor*map,size_t*count,uint64_t*generation);
-extern efi_status efi_domain_memory_snapshot_locked(
+extern efi_status efi_domain_runtime_memory_snapshot_locked(
 	efi_domain*domain,efi_memory_descriptor*map,size_t*count,uint64_t*generation
 );
 typedef int(*efi_memory_map_emit)(const efi_memory_descriptor*descriptor,size_t index,void*data);

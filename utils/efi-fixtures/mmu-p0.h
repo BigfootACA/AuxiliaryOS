@@ -16,7 +16,7 @@ static void*p0_table(efi_system_table*system,const efi_guid*guid){
 	return NULL;
 }
 
-static bool p0_reserved(const void*map,uintn_t bytes,uintn_t stride,uintn_t address,uintn_t length){
+static bool p0_backing(const void*map,uintn_t bytes,uintn_t stride,uintn_t address,uintn_t length,efi_memory_type type){
 	if(!address||!length||address>UINTPTR_MAX-length||stride<sizeof(efi_memory_descriptor))return false;
 	while(length){
 		uintn_t covered=0;
@@ -26,7 +26,7 @@ static bool p0_reserved(const void*map,uintn_t bytes,uintn_t stride,uintn_t addr
 			if(descriptor->pages>UINTPTR_MAX/4096)return false;
 			uintn_t size=descriptor->pages*4096;
 			if(address<start||address-start>=size)continue;
-			if(descriptor->type!=efi_rs_data||!(descriptor->attribute&EFI_MEMORY_RUNTIME)||
+			if(descriptor->type!=type||!!(descriptor->attribute&EFI_MEMORY_RUNTIME)!=(type==efi_rs_data)||
 				!(descriptor->attribute&EFI_MEMORY_XP))return false;
 			covered=size-(address-start);
 			if(covered>length)covered=length;
@@ -37,6 +37,10 @@ static bool p0_reserved(const void*map,uintn_t bytes,uintn_t stride,uintn_t addr
 		length-=covered;
 	}
 	return true;
+}
+
+static bool p0_reserved(const void*map,uintn_t bytes,uintn_t stride,uintn_t address,uintn_t length){
+	return p0_backing(map,bytes,stride,address,length,efi_rs_data);
 }
 
 static bool p0_after_exit(efi_system_table*system,const void*map,uintn_t bytes,uintn_t stride){
@@ -50,7 +54,8 @@ static bool p0_after_exit(efi_system_table*system,const void*map,uintn_t bytes,u
 	if(!p0_reserved(map,bytes,stride,(uintn_t)system,sizeof(*system))||
 		!p0_reserved(map,bytes,stride,(uintn_t)system->cfg_table,system->entries*sizeof(*system->cfg_table))||
 		!p0_reserved(map,bytes,stride,(uintn_t)properties,sizeof(*properties))||
-		!p0_reserved(map,bytes,stride,(uintn_t)attributes,sizeof(*attributes)+attributes->entry_count*attributes->descriptor_size)||
+		!p0_backing(map,bytes,stride,(uintn_t)attributes,
+			sizeof(*attributes)+attributes->entry_count*attributes->descriptor_size,efi_bs_data)||
 		!p0_reserved(map,bytes,stride,(uintn_t)debug,sizeof(*debug))||
 		!p0_reserved(map,bytes,stride,debug->efi_debug_image_info_table,4096))return false;
 	if(attributes->descriptor_size!=sizeof(efi_memory_descriptor)||!attributes->entry_count||
