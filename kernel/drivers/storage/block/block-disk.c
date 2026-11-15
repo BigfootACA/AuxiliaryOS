@@ -510,6 +510,17 @@ void blk_disk_device(gendisk*d,devfs_register_item*item){
 	*item=(devfs_register_item){.name=d->name,.type=FILE_BLOCK,.rdev=d->dev,
 		.mode=S_IRUSR|S_IWUSR|S_IRGRP|S_IWGRP,
 		.gid=DEVICE_GID_DISK,.ops=&disk_fops,.data=d};
+	/*
+	 * The removable media belong to the storage service: it is the one
+	 * that writes to them, so that a program that only talks to the
+	 * service cannot write to the disks themselves. Fixed disks stay
+	 * root:disk with the default 0660 mode.
+	 */
+	if(d->removable){
+		item->mode=S_IRUSR|S_IWUSR;
+		item->uid=AUX_ACCOUNT_STORAGED_UID;
+		item->gid=AUX_GROUP_STORAGED_GID;
+	}
 }
 
 blk_disk_identity*blk_disk_identity_get(gendisk*disk){
@@ -541,17 +552,6 @@ int add_disk(gendisk*d){
 	}
 	d->mapping_registered=true;
 	blk_disk_device(d,&item);
-	/*
-	 * The removable media belong to the storage service: it is the one
-	 * that writes to them, so that a program that only talks to the
-	 * service cannot write to the disks themselves. Fixed disks stay
-	 * root:disk with the default 0660 mode.
-	 */
-	if(d->removable){
-		item.mode=S_IRUSR|S_IWUSR;
-		item.uid=AUX_ACCOUNT_STORAGED_UID;
-		item.gid=AUX_GROUP_STORAGED_GID;
-	}
 	r=devfs_register_owned(item.name,item.type,item.rdev,item.mode,
 		item.ops,item.data,item.uid,item.gid);
 	if(unlikely(r!=0)){

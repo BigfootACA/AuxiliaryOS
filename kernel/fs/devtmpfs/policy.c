@@ -32,6 +32,11 @@ static const devfs_policy_rule default_rules[]={
 	{"/dev/fuse",0666,0,0,"fuse","fuse_device_t",true,false,false},
 	{"/dev/input/event*",0,0,0,"input","input_device_t",false,false,false},
 	{"/dev/hidraw*",0600,0,0,"hidraw","hidraw_device_t",true,false,false},
+	/*
+	 * Block nodes keep the permissions their driver registered: fixed
+	 * disks are 0660 disk, removable media is 0600 storaged. These rules
+	 * only classify and label them.
+	 */
 	{"/dev/block/*",0,0,0,"block","block_device_t",false,false,false},
 	{"/dev/vd*",0,0,0,"block","block_device_t",false,false,false},
 	{"/dev/sd*",0,0,0,"block","block_device_t",false,false,false},

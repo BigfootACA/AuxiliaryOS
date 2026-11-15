@@ -12,7 +12,6 @@
 #define AUX_EFI_RESET_DATA_MAX 256U
 #define AUX_EFI_VM_RAM_ORDER_MAX 19U
 #define AUX_EFI_VM_BOOT_DISK_MAX 256U
-#define AUX_EFI_BOOT_GID 900U
 
 typedef enum aux_efi_domain_state{
 	AUX_EFI_DOMAIN_LIVE=0,
