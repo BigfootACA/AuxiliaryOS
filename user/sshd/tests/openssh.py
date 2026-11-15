@@ -215,9 +215,24 @@ def connect(password=None, user="root", key=None):
 
 def execute(client, command):
     _, stdout, stderr = client.exec_command(command)
-    out = stdout.read() + stderr.read()
-    check(stdout.channel.recv_exit_status() == 0, "SSH command completed: " + command)
-    return out
+    channel = stdout.channel
+    channel.settimeout(30)
+    out = bytearray()
+    err = bytearray()
+    deadline = time.monotonic() + 30
+    while True:
+        if channel.recv_ready():
+            out.extend(channel.recv(65536))
+        if channel.recv_stderr_ready():
+            err.extend(channel.recv_stderr(65536))
+        if (channel.exit_status_ready() and not channel.recv_ready()
+                and not channel.recv_stderr_ready()):
+            break
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"SSH command timed out: {command}")
+        time.sleep(0.01)
+    check(channel.recv_exit_status() == 0, "SSH command completed: " + command)
+    return bytes(out) + bytes(err)
 
 
 def wait_listener():
