@@ -109,6 +109,9 @@ def main():
                                        "key": {"type": "qcode", "data": name}}
             }]}, timeout=timeout)
 
+    def focus_identity(line):
+        return re.sub(r"^window (\d+) node \d+ ", r"window \1 ", line)
+
     def await_focus(predicate, budget=None):
         def match_focus(line):
             if re.match(r'^window \d+ node \d+ \S.* focused "', line):
@@ -125,9 +128,10 @@ def main():
         if predicate(current_focus):
             return current_focus
         for _ in range(40):
-            previous = current_focus
+            previous = focus_identity(current_focus)
             key("tab", budget)
-            line = await_focus(lambda current: current != previous, budget)
+            line = await_focus(
+                lambda current: focus_identity(current) != previous, budget)
             if predicate(line):
                 return line
         raise AssertionError("unreachable Settings control: " + condition_name(predicate))
