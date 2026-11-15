@@ -258,6 +258,9 @@ static int run_image(ipcbus_kcall*call,void*priv){
 	ipcbus_write_bool(&w,pin->image_status_valid);
 	ipcbus_write_key(&w,"exit_code");
 	ipcbus_write_int(&w,pin->exit_code);
+	write_integer(&w,"exit_data_size",pin->image_exit_data_size);
+	ipcbus_write_key(&w,"exit_data");
+	ipcbus_write_blob(&w,pin->image_exit_data,pin->image_exit_data_size);
 	ipcbus_write_map_end(&w);
 	r=reply_writer(call,&w);
 	ipcbus_writer_fini(&w);

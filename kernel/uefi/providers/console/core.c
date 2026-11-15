@@ -123,6 +123,7 @@ static void quiesce_console(efi_domain*domain,void*data){
 	efi_console_state*state=data;
 	efi_console_worker_stop(state);
 	mutex_lock_uninterruptible(&state->devices_lock);
+	efi_console_quiesce_inputs(state);
 	for(list*l=list_first(state->devices);l;l=list_next(l)){
 		container_val(device,l,efi_console_device,node);
 		if(device->keys_rx){
@@ -157,6 +158,10 @@ static void remove_image(efi_domain*domain,void*data,efi_image_record*image){
 	efi_console_state*state=data;
 	mutex_lock_uninterruptible(&state->devices_lock);
 	for(list*l=list_first(state->devices);l;l=list_next(l)){
+		container_val(device,l,efi_console_device,node);
+		efi_key_notifications_remove_image(&device->notifications,image);
+	}
+	for(list*l=list_first(state->inputs);l;l=list_next(l)){
 		container_val(device,l,efi_console_device,node);
 		efi_key_notifications_remove_image(&device->notifications,image);
 	}

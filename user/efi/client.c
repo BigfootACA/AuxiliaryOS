@@ -175,12 +175,23 @@ int aux_efi_run_streams(int bus,aux_efi_run_request*request,const int streams[3]
 	if(call(bus,"Run",&w,&result)<0)return -1;
 	uint64_t exit_code;
 	bool status_valid;
+	uint64_t exit_data_size;
+	const void*exit_data;
+	size_t exit_data_length;
 	bool valid=read_integer(result.value,"id",&request->id)&&
 		read_integer(result.value,"generation",&request->generation)&&
 		read_integer(result.value,"status",&request->status)&&
 		read_integer(result.value,"exit_code",&exit_code)&&
-		ipcbus_view_bool(ipcbus_view_get(result.value,"status_valid"),&status_valid);
-	if(valid){request->exit_code=(int32_t)exit_code;request->status_valid=status_valid;}
+		ipcbus_view_bool(ipcbus_view_get(result.value,"status_valid"),&status_valid)&&
+		read_integer(result.value,"exit_data_size",&exit_data_size)&&exit_data_size<=sizeof(request->exit_data)&&
+		(exit_data=ipcbus_view_blob(ipcbus_view_get(result.value,"exit_data"),&exit_data_length))&&
+		exit_data_length==exit_data_size;
+	if(valid){
+		request->exit_code=(int32_t)exit_code;
+		request->status_valid=status_valid;
+		request->exit_data_size=(uint32_t)exit_data_size;
+	}
+	if(valid&&exit_data_size)memcpy(request->exit_data,exit_data,(size_t)exit_data_size);
 	ipcbus_result_release(bus,&result);
 	if(!valid){errno=EPROTO;return -1;}
 	return 0;

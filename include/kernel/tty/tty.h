@@ -22,6 +22,7 @@ extern int pty_init(void);
 extern int pty_selftest(void);
 struct file;
 extern int pty_open_pair(struct file **master, struct file **slave, bool raw);
+extern bool pty_is_slave(const struct file*file);
 extern int pty_bind_session(struct file *slave, pid_t session, pid_t group);
 extern int pty_set_window(struct file *master, unsigned int rows, unsigned int columns);
 #if defined(HAVE_pid_t)

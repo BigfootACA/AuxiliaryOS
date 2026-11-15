@@ -86,6 +86,33 @@ smbios-edk2-check: $(O)/utils/smbios-edk2-check
 
 utils: dump-log gen-symtab print-folder smbios-from-dt
 include $(TOPDIR)/utils/efi-fixtures/Makefile
+
+$(O)/utils/test-efi-image-return: $(TOPDIR)/utils/test-efi-image-return.c $(TOPDIR)/kernel/uefi/execution/image-return.h
+	@mkdir -p $(@D)
+	$(HOSTCC) -std=gnu11 -O2 -Wall -Wextra -Werror $< -o $@
+
+efi-image-return-selftest: $(O)/utils/test-efi-image-return
+	$<
+	O="$(O)" HOSTCC="$(HOSTCC)" python3 $(TOPDIR)/utils/test-efi-image-finish.py
+
+efi-console-binding-selftest:
+	@mkdir -p "$(O)"
+	O="$(O)" HOSTCC="$(HOSTCC)" python3 $(TOPDIR)/utils/test-efi-console-binding.py
+
+.PHONY: efi-console-binding-selftest
+
+.PHONY: efi-image-return-selftest
+
+$(O)/utils/test-efi-client: $(TOPDIR)/utils/test-efi-client.c $(TOPDIR)/user/efi/client.c $(TOPDIR)/libc/extend/ipcbus-value.c
+	@mkdir -p $(@D)
+	$(HOSTCC) -std=gnu11 -O2 -Wall -Wextra -Werror -DUSER -ffunction-sections -fdata-sections \
+		-idirafter $(TOPDIR)/include -idirafter $(TOPDIR)/include/stdc \
+		-Wl,--gc-sections $^ -o $@
+
+efi-client-selftest: $(O)/utils/test-efi-client
+	$<
+
+.PHONY: efi-client-selftest
 include $(TOPDIR)/utils/libc-memory/Makefile
 include $(TOPDIR)/utils/launcher-xml/Makefile
 include $(TOPDIR)/utils/zipfs/Makefile

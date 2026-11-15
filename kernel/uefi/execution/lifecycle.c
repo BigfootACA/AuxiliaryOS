@@ -117,6 +117,8 @@ static int attach(exec_binding*binding,task*owner){
 done:
 	mutex_unlock(&domain->lock);
 	if(!r&&image->kind==EFI_EXECUTION_IMAGE){
+		r=efi_console_bind_input(image);
+		if(r)return r;
 		int foreground=efi_providers_foreground(domain);
 		if(foreground)log_warn("Runtime %"FMT_U64" foreground device activation failed: %s",domain->id,strerror(foreground));
 	}
@@ -124,6 +126,7 @@ done:
 #if defined(__aarch64__)
 	if(!r)r=efi_el1_bind(image);
 #endif
+	if(r)efi_console_unbind_input(image);
 	return r;
 }
 
@@ -148,6 +151,7 @@ static void release(exec_binding*binding,task*owner){
 	efi_el1_release(image);
 #endif
 	efi_execution_callbacks_release(image);
+	efi_console_unbind_input(image);
 	if(image->tpl_registered){
 		efi_event_tpl_change(domain,image->tpl,0);
 		image->tpl_registered=false;

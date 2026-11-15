@@ -59,6 +59,7 @@ struct efi_console_device{
 	tty_record record;
 	tty_endpoint*endpoint;
 	tty_rx_subscription*keys_rx;
+	file*stream;
 	tty_rx_subscription*serial_rx;
 	uintn_t backing;
 	uintn_t handle;
@@ -90,6 +91,7 @@ struct efi_console_device{
 	size_t serial_path_offset;
 	int serial_error;
 	bool input_error;
+	bool stream_ready;
 	bool present;
 	bool serial_supported;
 };
@@ -97,6 +99,7 @@ struct efi_console_device{
 struct efi_console_state{
 	efi_domain*domain;
 	list*devices;
+	list*inputs;
 	mutex devices_lock;
 	uintn_t stubs;
 	uint64_t inventory_generation;
@@ -129,6 +132,8 @@ extern void efi_console_worker_stop(efi_console_state*state);
 extern void efi_console_rx_wake(void*context);
 extern void efi_console_process_input(efi_console_device*device,uint64_t now);
 extern bool efi_console_input_ready(void*context);
+extern efi_console_device*efi_console_select_input(efi_console_device*device);
+extern void efi_console_quiesce_inputs(efi_console_state*state);
 extern efi_status efi_console_register_key(efi_console_device*device,const uint64_t*args);
 extern efi_status efi_console_unregister_key(efi_console_device*device,uintn_t handle);
 extern void efi_console_notify_key(efi_console_device*device,const efi_key_data*key);

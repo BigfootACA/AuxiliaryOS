@@ -2,6 +2,7 @@
 
 #define TAG "efi-image"
 #include"execution-private.h"
+#include"image-return.h"
 #include"../domain/memory-arena.h"
 #include<platform.h>
 
@@ -180,11 +181,12 @@ static efi_status finish_call(efi_execution*image,task*owner,cpu_context*context
 
 static efi_status finish_image(efi_execution*image,task*owner,cpu_context*context,efi_service_id service,bool*transitioned){
 	cpu_context_aarch64*cpu=&context->arm64;
-	efi_status result=service==EFI_SVC_EXIT?cpu->x1:cpu->x0;
+	efi_image_return arguments=efi_image_return_decode(cpu->gregs,service==EFI_SVC_EXIT);
+	efi_status result=arguments.status;
 	void*data=NULL;
 	size_t size=0;
 	if(service==EFI_SVC_EXIT){
-		efi_image_record*record=efi_image_find_get(image->domain,cpu->x0);
+		efi_image_record*record=efi_image_find_get(image->domain,arguments.handle);
 		if(!record)return EFI_INVALID_PARAMETER;
 		mutex_lock_uninterruptible(&image->domain->lock);
 		bool unstarted=record->state==EFI_IMAGE_LOADED;
@@ -198,11 +200,10 @@ static efi_status finish_image(efi_execution*image,task*owner,cpu_context*contex
 		bool current=record==image->current;
 		efi_image_unref(record);
 		if(!current)return EFI_INVALID_PARAMETER;
-		if(!(result&MAX_BIT)||!cpu->x3)size=0;
-		else{
-			size=cpu->x2;
-			efi_status status=exit_snapshot(image,cpu->x3,size,&data);
+		if(arguments.size&&arguments.data){
+			efi_status status=exit_snapshot(image,arguments.data,arguments.size,&data);
 			if(status!=EFI_SUCCESS)return status;
+			size=arguments.size;
 		}
 	}
 	if(image->call_depth){
@@ -216,10 +217,18 @@ static efi_status finish_image(efi_execution*image,task*owner,cpu_context*contex
 		free(data);
 		return status;
 	}
-	free(data);
-	if(!image->root||image->current!=image->root)return EFI_INVALID_PARAMETER;
+	if(!image->root||image->current!=image->root){free(data);return EFI_INVALID_PARAMETER;}
 	owner->image_status=result;
 	owner->image_status_valid=true;
+	owner->image_exit_data_size=0;
+	if(data&&size){
+		bool truncated=size>sizeof(owner->image_exit_data);
+		if(size>sizeof(owner->image_exit_data))size=sizeof(owner->image_exit_data);
+		memcpy(owner->image_exit_data,data,size);
+		if(truncated)memset(owner->image_exit_data+size-sizeof(char16),0,sizeof(char16));
+		owner->image_exit_data_size=(uint16_t)size;
+	}
+	free(data);
 	image->returned=true;
 	finish_record(image->root,result,false);
 	log_info("image 0x%"FMT_HN" returned status 0x%"FMT_H64,image->root->metadata,(uint64_t)result);

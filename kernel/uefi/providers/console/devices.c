@@ -199,6 +199,7 @@ void efi_console_destroy_device(efi_console_device*device){
 	efi_console_state*state=device->state;
 	if(device->keys_rx)tty_rx_unsubscribe(device->keys_rx);
 	if(device->serial_rx)tty_rx_unsubscribe(device->serial_rx);
+	file_unref(device->stream);
 	free(device->serial_loop);
 	efi_console_notifications_clear(device);
 	for(efi_console_wait_kind wait=0;wait<EFI_CONSOLE_WAIT_COUNT;wait++){

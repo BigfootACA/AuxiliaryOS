@@ -1185,3 +1185,15 @@ $(O)/utils/efi-fixtures/shell-load-driver.c.o: $(TOPDIR)/utils/efi-fixtures/shel
 
 $(O)/utils/efi-fixtures/shell-load-driver.efi: $(O)/utils/efi-fixtures/shell-load-driver.elf $(efi-basetools-stamp)
 	"$(efi-basetools)/bin/GenFw" -e UEFI_DRIVER -o $@ $<
+
+$(O)/utils/efi-fixtures/uefi-app-result.c.o: $(TOPDIR)/utils/efi-fixtures/uefi-app-result.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -fno-stack-protector -c $< -o $@
+
+$(O)/utils/efi-fixtures/conin-probe.c.o: $(TOPDIR)/utils/efi-fixtures/conin-probe.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
+$(O)/utils/efi-fixtures/uefi-app-error.c.o: $(TOPDIR)/utils/efi-fixtures/uefi-app-error.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -fno-stack-protector -c $< -o $@

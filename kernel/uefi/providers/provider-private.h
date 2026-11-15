@@ -133,6 +133,9 @@ extern efi_status efi_provider_image_source(
 );
 extern efi_status efi_provider_file_path(efi_domain*domain,struct file*f,void**path,size_t*size,uintn_t*device,size_t*matched);
 extern bool efi_provider_user_range(mm_struct*mm,uintn_t address,size_t size,uint32_t permissions);
+struct efi_execution;
+extern int efi_console_bind_input(struct efi_execution*image);
+extern void efi_console_unbind_input(struct efi_execution*image);
 extern efi_status efi_provider_device(
 	efi_domain*domain,efi_provider_device_kind kind,uint64_t id,uintn_t*handle,void**path,size_t*size
 );

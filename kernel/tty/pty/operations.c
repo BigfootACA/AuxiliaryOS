@@ -353,6 +353,10 @@ static const file_operations pty_slave_ops = {
 	.get_size = pty_stream_get_size,
 };
 
+bool pty_is_slave(const file*fo){
+	return fo&&fo->ops==&pty_slave_ops;
+}
+
 static int pty_pair_publish(pty_pair*p){
 	char name[32];
 	int r;

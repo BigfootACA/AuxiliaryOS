@@ -10,8 +10,8 @@
 
 #define UEFI_DXE_PATH_MAX AUX_EFI_PATH_MAX
 #define UEFI_DXE_ARGUMENT_BYTES AUX_EFI_ARGUMENT_BYTES
-#define UEFI_DXE_ERROR_MAX 160U
-#define UEFI_DXE_RESULT_MAX 160U
+#define UEFI_DXE_ERROR_MAX 192U
+#define UEFI_DXE_RESULT_MAX 256U
 #define UEFI_DXE_LINE_MAX 160U
 /* A composed line: the longest path, the longest result and their words. */
 #define UEFI_DXE_TEXT_MAX (UEFI_DXE_PATH_MAX+UEFI_DXE_RESULT_MAX+96U)
@@ -33,6 +33,8 @@ typedef struct uefi_dxe_result{
 	uint64_t status;
 	int32_t exit_code;
 	bool status_valid;
+	uint32_t exit_data_size;
+	char exit_data[UEFI_DXE_RESULT_MAX];
 }uefi_dxe_result;
 
 extern void uefi_dxe_config_init(uefi_dxe_config*config);

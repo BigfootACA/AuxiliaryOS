@@ -4,6 +4,7 @@
 #define AUXILIARYOS_USER_UEFI_DXE_LOAD_PRIVATE_H
 
 #include"uefi-dxe-load.h"
+#include<gui/file-chooser.h>
 #include<gui/lvgl-material.h>
 #include<lvgl.h>
 #include<sys/window.h>
@@ -17,10 +18,12 @@ struct uefi_dxe_ui{
 	const char*title;
 	char initial_path[UEFI_DXE_PATH_MAX];
 	int bus;
+	pid_t shell_pid;
 	lv_obj_t*screen;
 	lv_obj_t*status;
 	lv_obj_t*list;
 	lv_obj_t*path;
+	lv_obj_t*browse_button;
 	lv_obj_t*dialog;
 	lv_obj_t*dialog_error;
 	lv_obj_t*load_button;
@@ -34,6 +37,7 @@ struct uefi_dxe_ui{
 	lv_timer_t*jobs;
 	uefi_dxe_job*load_job;
 	uefi_dxe_job*unload_job;
+	gui_file_chooser_call*chooser;
 	aux_efi_domain_info runtimes[UEFI_DXE_RUNTIMES_MAX];
 };
 

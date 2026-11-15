@@ -143,6 +143,7 @@ typedef struct efi_execution{
 	efi_domain*domain;
 	task*owner;
 	device_dma_handoff_mode dma_handoff;
+	struct efi_console_device*console_input;
 	efi_image_record*root;
 	efi_image_record*current;
 	uint64_t handle_key;

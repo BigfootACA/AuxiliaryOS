@@ -2,10 +2,13 @@
 
 #include"uefi-dxe-load.h"
 #include<efi/efi_status.h>
+#include<fcntl.h>
 #include<errno.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/stat.h>
+#include<unistd.h>
 
 static void set_error(char*error,size_t length,const char*text){
 	if(!error||!length)return;
@@ -176,18 +179,33 @@ const char* uefi_dxe_status_name(uint64_t status){
 
 void uefi_dxe_format_result(const uefi_dxe_result*result,char*out,size_t length){
 	const char*name;
+	char exit_text[UEFI_DXE_RESULT_MAX];
+	const char*exit_value="(none)";
 	if(!out||!length)return;
 	*out=0;
 	if(!result)return;
-	if(!result->status_valid){
-		snprintf(out,length,"no EFI_STATUS, exit code %d",result->exit_code);
-		return;
-	}
+	if(result->exit_data_size>=sizeof(uint16_t)){
+		size_t at=0;
+		while(at+1U<result->exit_data_size&&at+1U<sizeof(exit_text)){
+			uint16_t unit;
+			memcpy(&unit,result->exit_data+at,sizeof(unit));
+			if(!unit)break;
+			exit_text[at/2U]=unit>=0x80?'?':(char)unit;
+			at+=sizeof(unit);
+		}
+		exit_text[at/2U]=0;
+		exit_value=exit_text;
+	}else if(result->exit_data[0])exit_value=result->exit_data;
 	name=uefi_dxe_status_name(result->status);
-	if(name)snprintf(out,length,"EFI_STATUS=%s (0x%016llx), exit code %d",
-		name,(unsigned long long)result->status,result->exit_code);
-	else snprintf(out,length,"EFI_STATUS=0x%016llx, exit code %d",
-		(unsigned long long)result->status,result->exit_code);
+	if(!result->status_valid)
+		snprintf(out,length,"no EFI_STATUS, exit code %d, ExitData=%s",
+			result->exit_code,exit_value);
+	else if(name)snprintf(out,length,"EFI_STATUS=%s (0x%016llx), exit code %d, ExitData=%s",
+		name,(unsigned long long)result->status,result->exit_code,
+		exit_value);
+	else snprintf(out,length,"EFI_STATUS=0x%016llx, exit code %d, ExitData=%s",
+		(unsigned long long)result->status,result->exit_code,
+		exit_value);
 }
 
 static const char*execution_text(uint32_t execution){
@@ -260,6 +278,51 @@ int uefi_dxe_load(
 	}
 	memset(result,0,sizeof(*result));
 	if(uefi_dxe_validate(config,error,length)<0)return -1;
+	{
+		struct stat st;
+		if(stat(config->path,&st)<0){
+			saved=errno;
+			set_error_errno(error,length,"Cannot open the EFI image",saved);
+			errno=saved;
+			return -1;
+		}
+		int image=open(config->path,O_RDONLY|O_CLOEXEC);
+		if(image<0){
+			saved=errno;
+			set_error_errno(error,length,"Cannot open the EFI image",saved);
+			errno=saved;
+			return -1;
+		}
+		uint8_t header[64];
+		ssize_t got=read(image,header,sizeof(header));
+		close(image);
+		if(got<0||(size_t)got<sizeof(header)||
+		   (header[0]!='M'||header[1]!='Z')){
+			errno=ENOEXEC;
+			set_error(error,length,"Not a PE/COFF EFI image");
+			return -1;
+		}
+		if(sizeof(header)<sizeof(uint32_t))return -1;
+		uint32_t pe_offset;
+		memcpy(&pe_offset,header+60,sizeof(pe_offset));
+		image=open(config->path,O_RDONLY|O_CLOEXEC);
+		if(image<0){set_error_errno(error,length,"Cannot inspect the EFI image",errno);return -1;}
+		uint8_t pe_header[8];
+		got=image<0?-1:pread(image,pe_header,sizeof(pe_header),pe_offset);
+		close(image);
+		if(got!=(ssize_t)sizeof(pe_header)||memcmp(pe_header,"PE\0\0",4)){
+			errno=ENOEXEC;
+			set_error(error,length,"Not a PE/COFF EFI image");
+			return -1;
+		}
+		uint16_t machine;
+		memcpy(&machine,pe_header+4,sizeof(machine));
+		if(machine!=0xaa64){
+			errno=ENOEXEC;
+			set_error(error,length,"EFI image architecture does not match this platform");
+			return -1;
+		}
+	}
 	if(!(request=calloc(1,sizeof(*request)))){
 		set_error_errno(error,length,"Load failed",errno);
 		return -1;
@@ -281,6 +344,8 @@ int uefi_dxe_load(
 	result->status=request->status;
 	result->exit_code=request->exit_code;
 	result->status_valid=request->status_valid;
+	result->exit_data_size=request->exit_data_size;
+	if(request->exit_data_size)memcpy(result->exit_data,request->exit_data,request->exit_data_size);
 	free(request);
 	return 0;
 }

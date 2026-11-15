@@ -2,6 +2,7 @@
 
 #include"uefi-dxe-load-private.h"
 #include<gui/i18n.h>
+#include<gui/file-chooser.h>
 #include<gui/lvgl-app-host.h>
 #include<errno.h>
 #include<ipcbus.h>
@@ -10,6 +11,20 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<unistd.h>
+#include<sys/wait.h>
+
+static void uefi_dxe_shell_clicked(lv_event_t*event){
+	uefi_dxe_ui*ui=lv_event_get_user_data(event);
+	if(ui->shell_pid>0)return;
+	pid_t child=fork();
+	if(!child){
+		char*arguments[]={"/kifs/bin/uefi-dxe-load","--shell",NULL};
+		execv(arguments[0],arguments);
+		_exit(127);
+	}
+	if(child>0)ui->shell_pid=child;
+}
 
 static void uefi_dxe_set_status(uefi_dxe_ui*ui,const char*text,bool error){
 	if(!ui->status)return;
@@ -73,6 +88,35 @@ static void uefi_dxe_clear_rows(uefi_dxe_ui*ui){
 }
 
 static void uefi_dxe_row_clicked(lv_event_t*event);
+
+static void uefi_dxe_chooser_done(
+	void*opaque,int error,const gui_file_chooser_result*result
+){
+	uefi_dxe_ui*ui=opaque;
+	char text[UEFI_DXE_TEXT_MAX];
+	ui->chooser=NULL;
+	if(error){uefi_dxe_set_status(ui,error==ECANCELED?_("File selection canceled"):strerror(error),error!=ECANCELED);return;}
+	if(!result||result->count!=1){uefi_dxe_set_status(ui,_("Select one EFI image"),true);return;}
+	snprintf(text,sizeof(text),"%s",result->files[0].path);
+	if(lv_textarea_get_text(ui->path))lv_textarea_set_text(ui->path,text);
+	if(result->files[0].fd>=0)close(result->files[0].fd);
+	uefi_dxe_set_status(ui,_("Selected an EFI image"),false);
+}
+
+static void uefi_dxe_browse_clicked(lv_event_t*event){
+	uefi_dxe_ui*ui=lv_event_get_user_data(event);
+	static const char*const filters[]={"*.efi"};
+	struct gui_file_chooser_options options={
+		.mode=GUI_FILE_CHOOSER_OPEN,
+		.title=_("Choose an EFI image"),
+		.current_folder="/efi",
+		.filters=filters,
+		.filter_count=sizeof(filters)/sizeof(*filters),
+	};
+	if(ui->chooser)return;
+	ui->chooser=gui_file_chooser_request(ui->bus,&options,uefi_dxe_chooser_done,ui);
+	if(!ui->chooser)uefi_dxe_set_status(ui,strerror(errno),true);
+}
 
 static int uefi_dxe_collect(uefi_dxe_ui*ui,uefi_dxe_config*config,char*error,size_t length){
 	uint64_t id=UEFI_DXE_DEFAULT_RUNTIME,generation=0;
@@ -284,6 +328,7 @@ static void uefi_dxe_jobs_poll(lv_timer_t*timer){
 	uefi_dxe_ui*ui=lv_timer_get_user_data(timer);
 	uefi_dxe_job*job;
 	bool done=false;
+	if(ui->shell_pid>0&&waitpid(ui->shell_pid,NULL,WNOHANG)==ui->shell_pid)ui->shell_pid=0;
 	if((job=uefi_dxe_job_take(&ui->load_job))){
 		uefi_dxe_apply_load(ui,job);
 		uefi_dxe_job_free(job);
@@ -404,6 +449,8 @@ void uefi_dxe_ui_init(uefi_dxe_ui*ui){
 
 void uefi_dxe_ui_destroy(uefi_dxe_ui*ui){
 	if(!ui)return;
+	if(ui->chooser)gui_file_chooser_cancel(ui->chooser);
+	ui->chooser=NULL;
 	if(ui->jobs)lv_timer_delete(ui->jobs);
 	ui->jobs=NULL;
 	uefi_dxe_job_abandon(&ui->load_job);
@@ -411,7 +458,7 @@ void uefi_dxe_ui_destroy(uefi_dxe_ui*ui){
 	uefi_dxe_dialog_close(ui);
 	uefi_dxe_clear_rows(ui);
 	/* The window owns the widgets; a second destroy must not touch them. */
-	ui->screen=NULL,ui->status=NULL,ui->list=NULL,ui->path=NULL;
+	ui->screen=NULL,ui->status=NULL,ui->list=NULL,ui->path=NULL,ui->browse_button=NULL;
 	ui->load_button=NULL;
 	if(ui->bus>=0)ipcbus_destroy(ui->bus);
 	ui->bus=-1;
@@ -427,7 +474,7 @@ void uefi_dxe_ui_build(lv_obj_t*screen,void*opaque){
 	uefi_dxe_ui*ui=opaque;
 	lv_obj_t*bar,*page,*footer,*button,*field;
 	ui->screen=screen;
-	ui->status=NULL,ui->list=NULL,ui->path=NULL,ui->load_button=NULL;
+	ui->status=NULL,ui->list=NULL,ui->path=NULL,ui->browse_button=NULL,ui->load_button=NULL;
 	lv_obj_remove_flag(screen,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_set_flex_flow(screen,LV_FLEX_FLOW_COLUMN);
 	bar=aux_m3_app_bar(screen,NULL,ui->title);
@@ -443,14 +490,19 @@ void uefi_dxe_ui_build(lv_obj_t*screen,void*opaque){
 	aux_m3_section(page,_("Runtime"));
 	ui->list=aux_m3_list(page);
 	lv_obj_set_width(ui->list,LV_PCT(100));
-	aux_m3_section(page,_("Driver image"));
-	field=aux_m3_text_field(page,_("DXE file"),"/efi/driver.efi");
+	aux_m3_section(page,_("EFI image"));
+	field=aux_m3_text_field(page,_("EFI image"),"/efi/app.efi");
 	ui->path=aux_m3_text_field_input(field);
 	lv_obj_set_width(ui->path,LV_PCT(100));
 	if(ui->initial_path[0])lv_textarea_set_text(ui->path,ui->initial_path);
-	(void)aux_lv_set_accessible_name(ui->path,_("DXE file"));
+	(void)aux_lv_set_accessible_name(ui->path,_("EFI image"));
+	button=aux_m3_button(page,AUX_M3_BUTTON_OUTLINED,_("Browse"),NULL);
+	lv_obj_add_event_cb(button,uefi_dxe_browse_clicked,LV_EVENT_CLICKED,ui);
+	ui->browse_button=button;
+	button=aux_m3_button(page,AUX_M3_BUTTON_OUTLINED,_("UEFI Shell"),NULL);
+	lv_obj_add_event_cb(button,uefi_dxe_shell_clicked,LV_EVENT_CLICKED,ui);
 	aux_m3_text(page,AUX_M3_TEXT_BODY_SMALL,
-		_("The EFI runtime isolates the image; this tool only loads and unloads."));
+		_("Choose an EFI image or open the UEFI Shell."));
 	footer=lv_obj_create(screen);
 	lv_obj_remove_style_all(footer);
 	lv_obj_set_size(footer,LV_PCT(100),LV_SIZE_CONTENT);

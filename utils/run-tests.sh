@@ -1671,17 +1671,24 @@ fi
 # so it boots an initramfs that carries the fixtures it names.
 if group_selected dxe-load;then
 	if [ "${PREBUILT_TEST_IMAGES:-0}" != 1 ]&&
+		! O="$BUILD_DIR" bash utils/build-efi-shell.sh >"$LOGDIR/shell-build.log" 2>&1;then
+		echo 'FAIL: build EFI Shell';tail -30 "$LOGDIR/shell-build.log";exit 1
+	fi
+	[ -s "$BUILD_DIR/shell.efi" ]||{ echo 'FAIL: missing EFI Shell';exit 1; }
+	if [ "${PREBUILT_TEST_IMAGES:-0}" != 1 ]&&
 		! make O="$BUILD_DIR" ARCH=arm64 -j"$BUILD_JOBS" TEST_FIXTURES=1 \
 			"$BUILD_DIR/utils/efi-fixtures/error.efi" \
 			"$BUILD_DIR/utils/efi-fixtures/args.efi" \
 			"$BUILD_DIR/utils/efi-fixtures/hold.efi" \
+			"$BUILD_DIR/utils/efi-fixtures/uefi-app-result.efi" \
+			"$BUILD_DIR/utils/efi-fixtures/uefi-app-error.efi" \
 			>"$LOGDIR/dxe-fixtures-build.log" 2>&1;then
 		echo 'FAIL: build EFI DXE load fixtures'
 		tail -30 "$LOGDIR/dxe-fixtures-build.log"
 		exit 1
 	fi
 	mkdir -p "$LOGDIR/dxe-root/efi"
-	for fixture in error args hold;do
+	for fixture in error args hold uefi-app-result uefi-app-error;do
 		[ -s "$BUILD_DIR/utils/efi-fixtures/$fixture.efi" ]||{
 			echo "FAIL: missing EFI DXE load fixture $fixture.efi";exit 1; }
 		cp "$BUILD_DIR/utils/efi-fixtures/$fixture.efi" \
@@ -3079,6 +3086,19 @@ run_case "dxe-load" 1 dxe \
 expect_in "dxe-load" "$LOGDIR/dxe-load.log" \
 	'UEFI DXE load self test done: [1-9][0-9]* passed, 0 failed' \
 	'DXE loading, unloading and error reporting pass against the live service'
+
+if group_selected dxe-load;then
+	TESTS=$((TESTS+1))
+	if QEMU="$QEMU" QEMU_MACHINE="$QEMU_MACHINE" QEMU_ACCEL="$QEMU_ACCEL" QEMU_CPU="$QEMU_CPU" \
+		python3 "$TOPDIR/utils/run-uefi-app-launch.py" --build "$BUILD_DIR" \
+		--output "$LOGDIR/uefi-app-launch" >"$LOGDIR/uefi-app-launch.log" 2>&1;then
+		say "  ok   uefi-app-launch: app, shell and error paths report results"
+	else
+		echo "FAIL uefi-app-launch: app/shell/error paths"
+		tail -30 "$LOGDIR/uefi-app-launch.log"
+		FAILURES=$((FAILURES+1))
+	fi
+fi
 
 # Preserve the combined behaviour log used by every existing assertion.
 # profile-times.tsv retains the two guests' separate wall times.

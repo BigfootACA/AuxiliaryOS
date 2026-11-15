@@ -76,6 +76,8 @@ typedef struct aux_efi_run_request{
 	uint64_t status;
 	int32_t exit_code;
 	uint32_t status_valid;
+	uint32_t exit_data_size;
+	char exit_data[256];
 	char path[AUX_EFI_PATH_MAX];
 	char arguments[AUX_EFI_ARGUMENT_BYTES];
 }aux_efi_run_request;

@@ -303,6 +303,8 @@ struct task{
 	struct exec_binding*exec_binding;
 	uint64_t image_status;
 	bool image_status_valid;
+	uint8_t image_exit_data[256];
+	uint16_t image_exit_data_size;
 	int exec_error;
 	/*
 	 * Open file descriptors, NULL for a kernel only task. Declared through

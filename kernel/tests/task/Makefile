@@ -106,6 +106,7 @@ target-kernel-tests-task += $(O)/kernel/tests/task/efi-discovery-fixture.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-discovery-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-discovery-lifecycle-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-console-selftest.c.o
+target-kernel-tests-task += $(O)/kernel/tests/task/efi-console-binding-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-serial-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-rng-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-net-selftest.c.o

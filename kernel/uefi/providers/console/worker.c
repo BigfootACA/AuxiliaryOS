@@ -39,10 +39,11 @@ static int console_worker(void*context){
 		uint64_t now=timer_read_milliseconds();
 		delay=0;
 		mutex_lock_uninterruptible(&state->devices_lock);
-		for(list*l=list_first(state->devices);l;l=list_next(l)){
+		for(unsigned source=0;source<2;source++)for(list*l=list_first(source?state->inputs:state->devices);l;l=list_next(l)){
 			container_val(device,l,efi_console_device,node);
-			if(!device->keys_rx)continue;
+			if(!device->keys_rx&&!device->stream)continue;
 			efi_console_process_input(device,now);
+			if(device->stream&&(!delay||delay>10))delay=10;
 			spinlock_lock(&device->key_lock);
 			if(device->decoder.escape!=EFI_TERMINAL_ESCAPE_NONE){
 				uint64_t remaining=device->decoder.escape_deadline>now?device->decoder.escape_deadline-now:1;
@@ -73,11 +74,12 @@ int efi_console_worker_start(efi_console_state*state){
 	bool present=state->worker_present;
 	spinlock_unlock_irqrestore(&state->worker_lock,flags);
 	if(present)return 0;
-	bool input=false;
+	bool input;
 	mutex_lock_uninterruptible(&state->devices_lock);
+	input=state->inputs!=NULL;
 	for(list*l=list_first(state->devices);l;l=list_next(l)){
 		container_val(device,l,efi_console_device,node);
-		if(device->keys_rx)input=true;
+		if(device->keys_rx||device->stream)input=true;
 	}
 	mutex_unlock(&state->devices_lock);
 	if(!input)return 0;

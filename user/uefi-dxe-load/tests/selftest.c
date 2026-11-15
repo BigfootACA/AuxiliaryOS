@@ -10,6 +10,7 @@
 #include<stdio.h>
 #include<string.h>
 #include<unistd.h>
+#include<fcntl.h>
 
 static unsigned passed,failed;
 static uint64_t watched;
@@ -18,6 +19,10 @@ static bool running;
 static void check(bool good,const char*message){
 	if(good)passed++;
 	else{failed++;printf("FAIL: %s (errno=%d)\n",message,errno);}
+}
+static void load_check(bool good,const char*message,const char*error){
+	if(!good)printf("DETAIL: %s: %s\n",message,error);
+	check(good,message);
 }
 
 static void changed(int bus,int handle,const ipcbus_message*message,void*priv){
@@ -109,18 +114,24 @@ static void test_status_names(void){
 }
 
 static void test_format_result(void){
-	uefi_dxe_result result={.status=EFI_OUT_OF_RESOURCES,.exit_code=1,.status_valid=true};
+	uefi_dxe_result result={0};
+	result.status=EFI_OUT_OF_RESOURCES,result.exit_code=1,result.status_valid=true;
+	static const uint16_t exit_data16[]={'E','x','i','t','D','a','t','a',0};
+	memcpy(result.exit_data,exit_data16,sizeof(exit_data16));
+	result.exit_data_size=sizeof(exit_data16);
 	char text[UEFI_DXE_RESULT_MAX];
 	uefi_dxe_format_result(&result,text,sizeof(text));
-	check(!strcmp(text,"EFI_STATUS=OUT_OF_RESOURCES (0x8000000000000009), exit code 1"),
+	check(!strcmp(text,"EFI_STATUS=OUT_OF_RESOURCES (0x8000000000000009), exit code 1, ExitData=ExitData"),
 		"a named status formats with its value and exit code");
 	result.status=UINT64_C(0x80000000000000ff),result.exit_code=0;
+	result.exit_data[0]=0;
+	result.exit_data_size=0;
 	uefi_dxe_format_result(&result,text,sizeof(text));
-	check(!strcmp(text,"EFI_STATUS=0x80000000000000ff, exit code 0"),
+	check(!strcmp(text,"EFI_STATUS=0x80000000000000ff, exit code 0, ExitData=(none)"),
 		"an unnamed status formats as a value");
 	result.status_valid=false,result.exit_code=3;
 	uefi_dxe_format_result(&result,text,sizeof(text));
-	check(!strcmp(text,"no EFI_STATUS, exit code 3"),
+	check(!strcmp(text,"no EFI_STATUS, exit code 3, ExitData=(none)"),
 		"a plain exit formats without a status");
 	uefi_dxe_format_result(NULL,text,sizeof(text));
 	check(!*text,"a missing result formats as an empty string");
@@ -193,20 +204,22 @@ static void test_live(int bus){
 		"create a runtime to load into");
 	check(scan_has(bus,domain.id),"a created runtime shows up in the scan");
 	uefi_dxe_config_init(&config);
-	check(!uefi_dxe_set_path(&config,"/efi/args.efi",error,sizeof(error))&&
+	check(!uefi_dxe_set_path(&config,"/efi/uefi-app-result.efi",error,sizeof(error))&&
 		!uefi_dxe_add_argument(&config,"one",error,sizeof(error))&&
 		!uefi_dxe_add_argument(&config,"two words",error,sizeof(error))&&
 		!uefi_dxe_add_argument(&config,"名称",error,sizeof(error))&&
 		!uefi_dxe_add_argument(&config,"",error,sizeof(error)),
 		"name the success fixture with its load options");
-	check(!uefi_dxe_load(bus,&config,&result,error,sizeof(error))&&
-		result.status_valid&&!result.status&&!result.exit_code,
-		"load a clean image in the default runtime");
-	check(!uefi_dxe_set_path(&config,"/efi/error.efi",error,sizeof(error)),
+	load_check(!uefi_dxe_load(bus,&config,&result,error,sizeof(error))&&
+		result.status_valid&&result.status==EFI_ABORTED&&result.exit_code==1&&
+		result.exit_data_size==sizeof(u"UEFI-APP-EXIT")&&
+		!memcmp(result.exit_data,u"UEFI-APP-EXIT",sizeof(u"UEFI-APP-EXIT")),
+		"load a clean image in the default runtime",error);
+	check(!uefi_dxe_set_path(&config,"/efi/uefi-app-error.efi",error,sizeof(error)),
 		"name the failing fixture");
-	check(!uefi_dxe_load(bus,&config,&result,error,sizeof(error))&&
+	load_check(!uefi_dxe_load(bus,&config,&result,error,sizeof(error))&&
 		result.status_valid&&result.status==EFI_OUT_OF_RESOURCES&&result.exit_code,
-		"a failing image keeps its full EFI status and exit code");
+		"a failing image keeps its full EFI status and exit code",error);
 	uefi_dxe_format_result(&result,text,sizeof(text));
 	check(!!strstr(text,"OUT_OF_RESOURCES"),"the failure text names the status");
 	check(!uefi_dxe_set_path(&config,"/efi/absent.efi",error,sizeof(error)),
@@ -215,8 +228,16 @@ static void test_live(int bus){
 	check(uefi_dxe_load(bus,&config,&result,error,sizeof(error))<0&&
 		errno==ENOENT&&*error,
 		"loading an absent file reports the error with a message");
+	load_check(!uefi_dxe_set_path(&config,"/efi/not-pe.efi",error,sizeof(error))&&
+		uefi_dxe_load(bus,&config,&result,error,sizeof(error))<0&&
+		errno==ENOEXEC&&strstr(error,"Not a PE/COFF"),
+		"a non-PE image reports a clear load error",error);
+	load_check(!uefi_dxe_set_path(&config,"/efi/wrong.efi",error,sizeof(error))&&
+		uefi_dxe_load(bus,&config,&result,error,sizeof(error))<0&&
+		errno==ENOEXEC&&strstr(error,"architecture"),
+		"a wrong image architecture reports a clear load error",error);
 	config.runtime=domain.id,config.generation=domain.generation+1;
-	check(!uefi_dxe_set_path(&config,"/efi/args.efi",error,sizeof(error)),
+	check(!uefi_dxe_set_path(&config,"/efi/uefi-app-result.efi",error,sizeof(error)),
 		"name the success fixture again");
 	check(uefi_dxe_load(bus,&config,&result,error,sizeof(error))<0&&errno==ESTALE,
 		"a stale runtime generation refuses the load");
@@ -264,6 +285,25 @@ static void test_live(int bus){
 extern void uefi_dxe_ui_tests(int bus,unsigned*passed,unsigned*failed);
 
 int main(void){
+	static unsigned char dos[64]={ 'M','Z' };
+	static unsigned char pe[8]={ 'P','E',0,0,0x86,0x64,0,0 };
+	int fixture=open("/efi/args.efi",O_RDONLY|O_CLOEXEC);
+	if(fixture>=0){
+		int copy=open("/efi/valid.efi",O_WRONLY|O_CREAT|O_TRUNC,0755);
+	static char buffer[4096];
+		ssize_t length;
+		if(copy>=0){while((length=read(fixture,buffer,sizeof(buffer)))>0)(void)write(copy,buffer,(size_t)length);close(copy);}
+		close(fixture);
+	}
+	fixture=open("/efi/not-pe.efi",O_WRONLY|O_CREAT|O_TRUNC,0755);
+	if(fixture>=0){(void)write(fixture,"not pe",6);close(fixture);}
+	fixture=open("/efi/wrong.efi",O_WRONLY|O_CREAT|O_TRUNC,0755);
+	if(fixture>=0){
+		dos[60]=64;
+		(void)write(fixture,dos,sizeof(dos));
+		(void)write(fixture,pe,sizeof(pe));
+		close(fixture);
+	}
 	test_config();
 	test_status_names();
 	test_format_result();

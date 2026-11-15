@@ -10,7 +10,7 @@ case "$BUILD_DIR" in
 esac
 output="$1"
 root="${output%.cpio}.dir"
-fixtures=(probe error fault hold runtime boot-exit-probe callback callback-fault
+fixtures=(probe error fault hold runtime boot-exit-probe callback callback-fault conin-probe
 	memory-growth-probe rtc protocol font-package-probe file-probe block-probe
 	storage-passthru-probe watchdog-probe watchdog-cancel watchdog-bad-data load-source-probe
 	load-source-fault nv-fault nv-spin nv-readonly nv-vector nv-foreign el2-context

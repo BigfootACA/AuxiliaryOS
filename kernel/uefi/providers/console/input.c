@@ -2,10 +2,94 @@
 
 #include"console-private.h"
 #include"keyboard-route.h"
+#include<kernel/task/poll.h>
+#include<kernel/tty/tty.h>
+
+int efi_console_bind_input(efi_execution*image){
+	efi_domain*domain=image->domain;
+	if(image->console_input)return EBUSY;
+	file*stream=fd_get(EFI_CONSOLE_FD_INPUT);
+	if(!stream)return 0;
+	if(!pty_is_slave(stream)){file_unref(stream);return 0;}
+	efi_console_state*state=efi_provider_state(domain,EFI_PROVIDER_CONSOLE);
+	if(!state||!state->standard_input){file_unref(stream);return ENODEV;}
+	efi_console_device*device=zalloc(sizeof(*device));
+	if(!device){file_unref(stream);return ENOMEM;}
+	device->state=state;
+	device->source=EFI_CONSOLE_SOURCE_STANDARD_INPUT;
+	device->stream=stream;
+	device->present=true;
+	mutex_init(&device->input_lock,"efi-owner-input");
+	spinlock_init(&device->key_lock);
+	efi_key_notifications_init(&device->notifications,domain);
+	mutex_lock_uninterruptible(&state->devices_lock);
+	if(!efi_event_live(domain)){
+		mutex_unlock(&state->devices_lock);
+		file_unref(stream);
+		free(device);
+		return ECANCELED;
+	}
+	for(unsigned i=0;i<EFI_CONSOLE_WAIT_COUNT;i++)device->wait_events[i]=state->standard_input->wait_events[i];
+	list_obj_add(&state->inputs,&device->node);
+	spinlock_lock(&domain->event_lock);
+	image->console_input=device;
+	spinlock_unlock(&domain->event_lock);
+	mutex_unlock(&state->devices_lock);
+	int result=efi_console_worker_start(state);
+	if(result){efi_console_unbind_input(image);return result;}
+	efi_console_rx_wake(state);
+	return 0;
+}
+
+void efi_console_unbind_input(efi_execution*image){
+	efi_console_device*device=image->console_input;
+	if(!device)return;
+	efi_console_state*state=device->state;
+	mutex_lock_uninterruptible(&state->devices_lock);
+	spinlock_lock(&image->domain->event_lock);
+	image->console_input=NULL;
+	spinlock_unlock(&image->domain->event_lock);
+	list_obj_strip(&state->inputs,&device->node);
+	mutex_unlock(&state->devices_lock);
+	efi_console_notifications_clear(device);
+	file_unref(device->stream);
+	free(device);
+}
+
+/* Called after stopping the worker, with devices_lock held. Images own the allocations. */
+void efi_console_quiesce_inputs(efi_console_state*state){
+	for(list*l=list_first(state->inputs);l;l=list_next(l)){
+		container_val(device,l,efi_console_device,node);
+		mutex_lock_uninterruptible(&device->input_lock);
+		file*stream=device->stream;
+		device->stream=NULL;
+		__atomic_store_n(&device->stream_ready,false,__ATOMIC_RELEASE);
+		__atomic_store_n(&device->present,false,__ATOMIC_RELEASE);
+		__atomic_store_n(&device->input_error,true,__ATOMIC_RELEASE);
+		mutex_unlock(&device->input_lock);
+		file_unref(stream);
+		efi_console_notifications_clear(device);
+	}
+}
+
+efi_console_device*efi_console_select_input(efi_console_device*device){
+	if(device!=device->state->standard_input)return device;
+	task*owner=task_current();
+	if(!owner||!owner->exec_binding||owner->exec_binding->ops!=&efi_execution_ops)return device;
+	efi_execution*image=container_of(owner->exec_binding,efi_execution,binding);
+	if(image->domain!=device->state->domain||!image->console_input)return device;
+	return image->console_input;
+}
+
+static bool input_ready(efi_console_device*device){
+	return __atomic_load_n(&device->key_count,__ATOMIC_ACQUIRE)||
+		!__atomic_load_n(&device->present,__ATOMIC_ACQUIRE)||
+		__atomic_load_n(&device->input_error,__ATOMIC_ACQUIRE)||
+		__atomic_load_n(&device->stream_ready,__ATOMIC_ACQUIRE);
+}
 
 bool efi_console_input_ready(void*context){
-	efi_console_device*device=context;
-	return __atomic_load_n(&device->key_count,__ATOMIC_ACQUIRE)||__atomic_load_n(&device->input_error,__ATOMIC_ACQUIRE);
+	return input_ready(efi_console_select_input(context));
 }
 
 static void publish_keys(efi_console_device*device,const efi_key_data*keys,unsigned count){
@@ -22,7 +106,7 @@ static void publish_keys(efi_console_device*device,const efi_key_data*keys,unsig
 		spinlock_unlock(&device->key_lock);
 		efi_console_notify_key(device,&keys[i]);
 	}
-	if(efi_console_input_ready(device))for(efi_console_wait_kind wait=0;wait<EFI_CONSOLE_WAIT_COUNT;wait++)
+	if(input_ready(device))for(efi_console_wait_kind wait=0;wait<EFI_CONSOLE_WAIT_COUNT;wait++)
 		if(device->wait_events[wait])(void)efi_event_signal_pin(device->state->domain,device->wait_events[wait]);
 }
 
@@ -39,6 +123,17 @@ void efi_console_route_key(efi_domain*domain,const efi_key_data*key){
 
 void efi_console_process_input(efi_console_device*device,uint64_t now){
 	mutex_lock_uninterruptible(&device->input_lock);
+	if(device->stream){
+		bool ready=(file_poll(device->stream,NULL)&(POLLIN|POLLHUP|POLLERR))!=0;
+		__atomic_store_n(&device->stream_ready,ready,__ATOMIC_RELEASE);
+		efi_key_data keys[EFI_TERMINAL_KEY_EMIT_LIMIT];
+		spinlock_lock(&device->key_lock);
+		unsigned count=efi_terminal_key_expire(&device->decoder,now,keys);
+		spinlock_unlock(&device->key_lock);
+		publish_keys(device,keys,count);
+		mutex_unlock(&device->input_lock);
+		return;
+	}
 	tty_rx_state status;
 	if(tty_rx_status(device->keys_rx,&status)){
 		mutex_unlock(&device->input_lock);
@@ -87,10 +182,37 @@ static efi_status reset_input(efi_console_device*device){
 	return r?EFI_DEVICE_ERROR:EFI_SUCCESS;
 }
 
+static void read_stream(efi_console_device*device){
+	mutex_lock_uninterruptible(&device->input_lock);
+	if(device->stream){
+		uint8_t bytes[128];
+		size_t count=0;
+		poll_mask_t ready=file_poll(device->stream,NULL);
+		/* PTY reads must run in the foreground EFI task, not the console worker. */
+		if(!__atomic_load_n(&device->key_count,__ATOMIC_ACQUIRE)&&(ready&(POLLIN|POLLHUP|POLLERR))){
+			int r=file_read(device->stream,bytes,sizeof(bytes),&count);
+			if((r&&r!=EAGAIN)||(!r&&!count))
+				__atomic_store_n(&device->input_error,true,__ATOMIC_RELEASE);
+			uint64_t now=timer_read_milliseconds();
+			for(size_t i=0;i<count;i++){
+				efi_key_data keys[EFI_TERMINAL_KEY_EMIT_LIMIT];
+				spinlock_lock(&device->key_lock);
+				unsigned emitted=efi_terminal_key_feed(&device->decoder,bytes[i],now,keys);
+				spinlock_unlock(&device->key_lock);
+				publish_keys(device,keys,emitted);
+			}
+		}
+		ready=file_poll(device->stream,NULL);
+		__atomic_store_n(&device->stream_ready,(ready&(POLLIN|POLLHUP|POLLERR))!=0,__ATOMIC_RELEASE);
+	}
+	mutex_unlock(&device->input_lock);
+}
+
 static efi_status read_key(efi_console_device*device,uintn_t address,bool extended){
 	efi_domain*domain=device->state->domain;
 	size_t size=extended?sizeof(efi_key_data):sizeof(efi_input_key);
 	if(!efi_service_protocol_output(domain->mm,address,size))return EFI_INVALID_PARAMETER;
+	read_stream(device);
 	efi_key_data key={0};
 	efi_status status=EFI_SUCCESS;
 	spinlock_lock(&device->key_lock);
@@ -116,6 +238,7 @@ static efi_status read_key(efi_console_device*device,uintn_t address,bool extend
 }
 
 efi_status efi_console_input(efi_console_device*device,efi_console_method method,const uint64_t*args){
+	device=efi_console_select_input(device);
 	switch(method){
 		case EFI_CONSOLE_INPUT_RESET:case EFI_CONSOLE_INPUT_EX_RESET:return reset_input(device);
 		case EFI_CONSOLE_INPUT_READ:return read_key(device,args[1],false);

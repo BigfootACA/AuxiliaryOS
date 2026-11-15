@@ -47,6 +47,7 @@ test-programs += desktop-output-gate
 test-programs += activity-lifecycle-selftest
 test-programs += activity-compat-selftest
 test-programs += bootmgrd-startup-test bootmgrd-efi-error-test
+test-programs += uefi-shell-selftest
 test-programs += image-selftest
 test-programs += libinstall-selftest
 test-applets := app-launcher-selftest assistive-selftest \

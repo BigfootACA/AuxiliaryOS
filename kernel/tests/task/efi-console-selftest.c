@@ -2,7 +2,10 @@
 
 #define TAG "efi-console-test"
 #include"../../uefi/providers/console/console-private.h"
+#include"../../uefi/providers/console/keyboard-route.h"
 #include<kernel/tests/selftest.h>
+#include<kernel/task/poll.h>
+#include<kernel/tty/tty.h>
 
 static unsigned passed,failed;
 
@@ -81,6 +84,59 @@ static void release_context(void*context){
 	efi_domain_unref(context);
 }
 
+static void redirected_input_test(void){
+	efi_domain*domain=efi_domain_create(10,EFI_EXECUTION_EL0);
+	file*master=NULL,*slave=NULL;
+	task*current=task_current();
+	exec_binding*saved_binding=current->exec_binding;
+	efi_execution*execution=NULL;
+	fd_table*original=current->files,*descriptors=NULL;
+	uintn_t buffer=0;
+	if(!domain){check(false,"create a redirected console runtime");return;}
+	execution=zalloc(sizeof(*execution));
+	if(!execution){check(false,"create redirected execution context");goto done;}
+	execution->domain=domain;
+	execution->binding.ops=&efi_execution_ops;
+	bool prepared=!efi_execution_tables_create(domain)&&!efi_providers_refresh(domain)&&
+		!pty_open_pair(&master,&slave,true);
+	check(prepared,"prepare a real PTY for redirected EFI console input");
+	if(!prepared)goto done;
+	descriptors=fdtable_new();
+	if(!descriptors){check(false,"create redirected console descriptor table");goto done;}
+	current->files=descriptors;
+	file*input=file_ref(slave);
+	if(fd_install_at(0,input,0)<0){file_unref(input);goto done;}
+	int bound=efi_console_bind_input(execution);
+	current->exec_binding=&execution->binding;
+	current->files=original;
+	check(!bound,"bind standard EFI input to the calling task's PTY");
+	if(bound)goto done;
+	efi_console_state*state=efi_provider_state(domain,EFI_PROVIDER_CONSOLE);
+	if(efi_domain_allocate_pool(domain,efi_bs_data,sizeof(efi_input_key),&buffer))goto done;
+	uint64_t arguments[]={state->standard_input->input_address,buffer};
+	efi_key_data physical={.key.unicode_char=L'z'};
+	efi_console_route_key(domain,&physical);
+	check(call(domain,EFI_CONSOLE_INPUT_READ,arguments)==EFI_NOT_READY,"redirected EFI input excludes the physical keyboard route");
+	size_t written=0;
+	check(!file_write(master,"x",1,&written)&&written==1,"send an actual terminal byte to EFI");
+	selftest_wait_while(!efi_console_input_ready(state->standard_input))task_msleep(1);
+	check((file_poll(slave,NULL)&POLLIN)!=0,"console worker leaves redirected bytes for the foreground reader");
+	efi_status status=call(domain,EFI_CONSOLE_INPUT_READ,arguments);
+	efi_input_key key={0};
+	int copied=mm_copy_from_user(domain->mm,&key,buffer,sizeof(key));
+	check(!status&&!copied&&key.unicode_char==L'x',"EFI ReadKeyStroke receives redirected terminal input");
+done:
+	if(execution)efi_console_unbind_input(execution);
+	current->exec_binding=saved_binding;
+	free(execution);
+	current->files=original;
+	fdtable_unref(descriptors);
+	file_unref(master);
+	file_unref(slave);
+	(void)efi_domain_destroy(domain);
+	efi_domain_unref(domain);
+}
+
 static void native_test(void){
 	efi_domain*domain=efi_domain_create(10,EFI_EXECUTION_EL0);
 	if(!domain){
@@ -118,13 +174,20 @@ static int console_selftest(void){
 	if(file_open(NULL,&f,"/efi/console-probe.efi",FILE_ROX))return ENODEV;
 	file_unref(f);
 	passed=failed=0;
+	redirected_input_test();
 	isolated_interfaces_test();
 	native_test();
 	log_info("EFI console self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }
 
-REGISTER_DRIVER_SELFTEST(
-	efi_console,"efi-console","EFI console and actual serial RX self test",
-	console_selftest,SELFTEST_ALLOW_ENODEV|SELFTEST_EXPLICIT
-);
+static int redirected_console_selftest(void){
+	passed=failed=0;
+	redirected_input_test();
+	log_info("EFI redirected input self test done: %u passed, %u failed",passed,failed);
+	return failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(efi_console_redirect,"efi-console-redirect","EFI redirected console input self test",redirected_console_selftest,0);
+
+REGISTER_DRIVER_SELFTEST(efi_console,"efi-console","EFI console and actual serial RX self test",console_selftest,SELFTEST_ALLOW_ENODEV|SELFTEST_EXPLICIT);
