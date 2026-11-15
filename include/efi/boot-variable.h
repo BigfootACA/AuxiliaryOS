@@ -8,6 +8,14 @@
 #include<errno.h>
 
 #define EFI_BOOT_DATA_MAX (64U*1024U)
+#define EFI_LOAD_OPTION_ACTIVE 0x00000001U
+#define EFI_LOAD_OPTION_FORCE_RECONNECT 0x00000002U
+#define EFI_LOAD_OPTION_HIDDEN 0x00000008U
+#define EFI_LOAD_OPTION_CATEGORY 0x00001f00U
+#define EFI_LOAD_OPTION_CATEGORY_BOOT 0x00000000U
+#define EFI_LOAD_OPTION_CATEGORY_APP 0x00000100U
+#define EFI_LOAD_OPTION_MASK (EFI_LOAD_OPTION_ACTIVE|EFI_LOAD_OPTION_FORCE_RECONNECT|\
+	EFI_LOAD_OPTION_HIDDEN|EFI_LOAD_OPTION_CATEGORY)
 
 static inline bool efi_boot_indexed(const char*name,const char*prefix){
 	size_t length=strlen(prefix);
@@ -49,6 +57,11 @@ static inline int efi_boot_variable_payload(const char*name,const void*bytes,siz
 	if(!strcmp(name,"BootNext")||!strcmp(name,"Timeout"))return size==2?0:-EINVAL;
 	if(!strcmp(name,"OsIndications"))return size==8?0:-EINVAL;
 	if(size<12)return -EINVAL;
+	uint32_t attributes=(uint32_t)efi_boot_u16(data)|((uint32_t)efi_boot_u16(data+2)<<16);
+	uint32_t category=attributes&EFI_LOAD_OPTION_CATEGORY;
+	if(attributes&~EFI_LOAD_OPTION_MASK)return -EINVAL;
+	if(efi_boot_indexed(name,"Boot")&&category!=EFI_LOAD_OPTION_CATEGORY_BOOT&&
+		category!=EFI_LOAD_OPTION_CATEGORY_APP)return -EINVAL;
 	size_t path=efi_boot_u16(data+4),offset=6;
 	while(offset+2<=size&&efi_boot_u16(data+offset))offset+=2;
 	if(offset+2>size)return -EINVAL;

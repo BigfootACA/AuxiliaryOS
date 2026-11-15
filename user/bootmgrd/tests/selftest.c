@@ -1201,6 +1201,27 @@ static void test_payloads(void){
 	uint8_t bytes[32];
 	efi_write write={.name="Boot1234",.guid=global_guid,.guid_len=16,
 		.data=bytes,.attributes=7,.has_attributes=true};
+	static const struct { const char *name; uint32_t attributes; bool valid; } attribute_cases[] = {
+		{"Boot1234", 0xffffffffU, false}, {"Boot1234", 0x00000004U, false},
+		{"Boot1234", 0x80000000U, false}, {"Boot1234", 0x00000200U, false},
+		{"Boot1234", 0x00001f00U, false}, {"Boot1234", 0x00000000U, true},
+		{"Boot1234", 0x0000010bU, true}, {"Driver1234", 0x00000100U, true},
+		{"Driver1234", 0x00000200U, true}, {"Driver1234", 0x00001f00U, true},
+		{"Driver1234", 0x80000000U, false}, {"Driver1234", 0x0000000bU, true},
+	};
+	for(size_t index=0;index<sizeof(attribute_cases)/sizeof(*attribute_cases);index++){
+		uint32_t attributes=attribute_cases[index].attributes;
+		memcpy(bytes,load_option,sizeof(load_option));
+		for(size_t byte=0;byte<4;byte++)bytes[byte]=(uint8_t)(attributes>>(byte*8));
+		write.name=attribute_cases[index].name;
+		write.data_len=sizeof(load_option);
+		if(attribute_cases[index].valid){
+			set_variable[0]=0;
+			check(set_efi(&write).status==0&&!strcmp(set_variable,write.name),
+				"a defined load option category and attributes reach the backend");
+		}else rejected(&write,-EINVAL,"invalid load option attributes never reach the backend");
+	}
+	write.name="Boot1234";
 	for(size_t size=1;size<sizeof(load_option);size++){
 		memcpy(bytes,load_option,sizeof(load_option));
 		write.data_len=size;
