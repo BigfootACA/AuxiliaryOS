@@ -17,9 +17,11 @@
 #include<stdbool.h>
 #include<stddef.h>
 #include<stdlib.h>
+#include<stdio.h>
 #include<string.h>
 #include<kernel/core/log.h>
 #include<kernel/fs/filesystem.h>
+#include<kernel/fs/fs-config.h>
 #include<kernel/fs/cpio.h>
 #include"cpio-private.h"
 
@@ -45,11 +47,12 @@ struct cpio_parser{
 	size_t name_len,name_need;
 	size_t pad_left,data_left;
 	uint32_t filesize,mode,uid,gid,rdevmajor,rdevminor;
+	int error;
 	file*dir,*cur;
 	char*target;
 	size_t target_len;
 	const char*base;
-	bool skip,continuous,trailer,name_pad;
+	bool skip,continuous,trailer,name_pad,use_fs_config;
 	size_t entries,archives;
 };
 
@@ -91,16 +94,61 @@ static int make_parents(file*root,const char*path){
 	return 0;
 }
 
+static int policy_name(char*name){
+	char*src=name,*dst=name;
+	while(*src){
+		char*part;
+		size_t len;
+		while(*src=='/')src++;
+		part=src;
+		while(*src&&*src!='/')src++;
+		len=src-part;
+		if(!len)break;
+		if(len==1&&part[0]=='.')continue;
+		if(len==2&&part[0]=='.'&&part[1]=='.')return EINVAL;
+		if(dst!=name)*dst++='/';
+		memmove(dst,part,len);
+		dst+=len;
+	}
+	*dst=0;
+	return 0;
+}
+
+static int policy_parent(file*root,const char*path,file**out){
+	file*cur=file_ref(root),*next;
+	const char*part=path,*sep;
+	char name[FILE_NAME_MAX];
+	int r;
+	while((sep=strchr(part,'/'))){
+		size_t len=sep-part;
+		if(len>=sizeof(name)){file_unref(cur);return ENAMETOOLONG;}
+		memcpy(name,part,len);name[len]=0;
+		r=file_lookup(cur,&next,name,FILE_READ);
+		if(r==ENOENT)r=file_create(cur,&next,name,FILE_DIR|FILE_READ,0755);
+		if(r){file_unref(cur);return r;}
+		if(next->type!=FILE_FOLDER){
+			r=next->type==FILE_SYMLINK?ELOOP:ENOTDIR;
+			file_unref(next);file_unref(cur);return r;
+		}
+		file_unref(cur);cur=next;part=sep+1;
+	}
+	*out=cur;
+	return 0;
+}
+
 static const char*basename_of(const char*path){
 	const char*s=strrchr(path,'/');
 	return s?s+1:path;
 }
 
-static void own(file*fo,uid_t uid,gid_t gid,mode_t mode){
-	if(!fo||(!uid&&!gid))return;
-	if(file_chown(fo,uid,gid))return;
-	if(fo->type!=FILE_SYMLINK&&(mode&(S_ISUID|S_ISGID)))
-		(void)file_chmod(fo,mode&07777);
+static int own(file*fo,uid_t uid,gid_t gid,mode_t mode,bool policy){
+	int r;
+	if(!fo||(!policy&&!uid&&!gid))return 0;
+	r=file_chown(fo,uid,gid);
+	if(r)return r;
+	if(fo->type!=FILE_SYMLINK&&(policy||(mode&(S_ISUID|S_ISGID))))
+		return file_chmod(fo,mode&07777);
+	return 0;
 }
 
 static int remove_existing(file*dir,const char*base){
@@ -127,13 +175,17 @@ static void entry_finish(struct cpio_parser*p){
 			r=file_symlink(p->dir,&fo,p->base,p->target);
 			if(r)log_warn("extract %s failed: %s",p->name,strerror(r));
 			else{
-				own(fo,p->uid,p->gid,p->mode);
-				p->entries++;
+				r=own(fo,p->uid,p->gid,p->mode,p->use_fs_config);
+				if(r&&p->use_fs_config){p->error=r;(void)file_remove(fo);}
+				else p->entries++;
 				file_unref(fo);
 			}
 		}else if(p->cur){
-			own(p->cur,p->uid,p->gid,p->mode);
-			p->entries++;
+			int r=own(p->cur,p->uid,p->gid,p->mode,p->use_fs_config);
+			if(r&&p->use_fs_config){
+				p->error=r;
+				if(p->cur->type!=FILE_FOLDER)(void)file_remove(p->cur);
+			}else p->entries++;
 		}
 	}
 	if(p->cur)file_unref(p->cur);
@@ -159,14 +211,24 @@ static void entry_begin(struct cpio_parser*p){
 	p->dir=NULL;
 	p->target=NULL;
 	p->target_len=0;
+	if(p->use_fs_config&&(r=policy_name(p->name))){p->error=r;p->skip=true;return;}
 	while(name[0]=='/')name++;
 	if(name[0]=='.'&&name[1]=='/')name+=2;
 	if(!name[0]||!strcmp(name,".")){p->skip=true;return;}
+	if(p->use_fs_config){
+		char path[FILE_PATH_MAX];
+		mode_t mode=p->mode;
+		if(snprintf(path,sizeof(path),"/%s",name)>=(int)sizeof(path)){p->skip=true;return;}
+		fs_config_apply(path,&p->uid,&p->gid,&mode);
+		p->mode=mode;
+	}
 	p->base=basename_of(name);
 	plen=p->base-name;
 	if(unlikely(plen>=sizeof(parent))){p->skip=true;return;}
-	if((r=make_parents(p->root,name))){p->skip=true;return;}
-	if(plen==0)p->dir=file_ref(p->root);
+	if(p->use_fs_config){
+		if((r=policy_parent(p->root,name,&p->dir))){p->error=r;p->skip=true;return;}
+	}else if((r=make_parents(p->root,name))){p->skip=true;return;}
+	else if(plen==0)p->dir=file_ref(p->root);
 	else{
 		memcpy(parent,name,plen);
 		parent[plen]=0;
@@ -177,7 +239,11 @@ static void entry_begin(struct cpio_parser*p){
 	}
 	if(!p->base[0]||!strcmp(p->base,".")){p->skip=true;return;}
 	if(S_ISDIR(p->mode)){
-		r=file_open(p->dir,&fo,p->base,FILE_READ);
+		r=p->use_fs_config?file_lookup(p->dir,&fo,p->base,FILE_READ):
+			file_open(p->dir,&fo,p->base,FILE_READ);
+		if(!r&&p->use_fs_config&&fo->type==FILE_SYMLINK){
+			file_unref(fo);p->error=ELOOP;p->skip=true;return;
+		}
 		if(r==0&&fo->type!=FILE_FOLDER){
 			file_unref(fo);
 			fo=NULL;
@@ -267,6 +333,10 @@ cpio_parser*cpio_parser_create(file*root){
 	return p;
 }
 
+void cpio_parser_use_fs_config(cpio_parser*p){
+	if(p)p->use_fs_config=true;
+}
+
 void cpio_parser_destroy(cpio_parser*p){
 	if(!p)return;
 	if(p->base||p->skip)entry_finish(p);
@@ -288,6 +358,7 @@ int cpio_parser_begin(cpio_parser*p,bool continuous){
 	p->continuous=continuous;
 	p->trailer=false;
 	p->skip=false;
+	p->error=0;
 	return 0;
 }
 
@@ -297,6 +368,7 @@ bool cpio_parser_complete(const cpio_parser*p){
 
 int cpio_parser_end(cpio_parser*p,size_t*entries){
 	if(!p)return EINVAL;
+	if(p->error)return p->error;
 	if(p->state!=CPIO_STATE_DONE&&p->state!=CPIO_STATE_HEADER)return EINVAL;
 	if(p->state==CPIO_STATE_HEADER&&p->header_len)return EINVAL;
 	if(!p->archives)return EINVAL;
@@ -458,6 +530,7 @@ int cpio_parser_feed(cpio_parser*p,const void*buff,size_t len,size_t*used){
 				if(used)*used=done;
 				return 0;
 		}
+		if(p->error)return p->error;
 	}
 	if(used)*used=done;
 	return 0;

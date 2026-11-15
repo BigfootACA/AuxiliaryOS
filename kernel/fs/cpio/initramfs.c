@@ -190,6 +190,7 @@ int initramfs_extract(file*root,const void*image,size_t size,size_t*entries){
 	if(!root||(!image&&size))return EINVAL;
 	if(entries)*entries=0;
 	if(!(parser=cpio_parser_create(root)))return ENOMEM;
+	cpio_parser_use_fs_config(parser);
 	while(off<size){
 		size_t padding=0,count=0,consumed=0,remaining;
 		const cpio_variant*variant;

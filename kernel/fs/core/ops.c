@@ -415,7 +415,7 @@ int file_create(file*parent,file**out,const char*name,file_flag flag,mode_t mode
 	*out=NULL;
 	if(unlikely(!(drv=file_driver(parent))))RET(EBADF);
 	if(unlikely(file_mount_flags(parent)&MS_RDONLY))RET(EROFS);
-	if(unlikely(!drv->fs_create))RET(ENOTSUP);
+	if(unlikely(!drv->fs_create&&!drv->fs_create_with_perm))RET(ENOTSUP);
 	// refuse rather than silently reopening something that already exists
 	if((r=file_permission(parent,PERM_EXEC)))return r;
 	if(drv->fs_open&&drv->fs_open(parent,&fo,name,FILE_READ)==0){
@@ -427,9 +427,16 @@ int file_create(file*parent,file**out,const char*name,file_flag flag,mode_t mode
 		security_inode_create(parent,name,mode);
 	if(r)return r;
 	if((r=file_create_begin(parent,flag,mode,has_bit(flag,FILE_DIR),&fn)))return r;
-	r=drv->fs_create(parent,&fo,name,flag&~FILE_UMASK,fn.perm.mode);
-	file_create_run_failed_test(fo);
-	file_create_end(r?NULL:fo,&fn);
+	if(drv->fs_create_with_perm){
+		fn.perm.mode|=fn.setid;
+		r=drv->fs_create_with_perm(parent,&fo,name,flag&~FILE_UMASK,&fn.perm);
+		file_create_run_failed_test(fo);
+		file_create_end(NULL,&fn);
+	}else{
+		r=drv->fs_create(parent,&fo,name,flag&~FILE_UMASK,fn.perm.mode);
+		file_create_run_failed_test(fo);
+		file_create_end(r?NULL:fo,&fn);
+	}
 	if(unlikely(r!=0)){
 		if(fo)file_unref(fo);
 		RET(r);
@@ -467,30 +474,39 @@ int file_create_owner(
 	if(unlikely(!strcmp(name,".")||!strcmp(name,"..")))RET(EINVAL);
 	if(unlikely(!(drv=file_driver(parent))))RET(EBADF);
 	if(unlikely(file_mount_flags(parent)&MS_RDONLY))RET(EROFS);
-	if(unlikely(!drv->fs_create||!drv->fs_set_perm))RET(ENOTSUP);
+	if(unlikely((!drv->fs_create&&!drv->fs_create_with_perm)||
+		(!drv->fs_set_perm&&!drv->fs_create_with_perm)))RET(ENOTSUP);
 	if((r=filesystem_mount_move_path_create_check(parent,name)))RET(r);
 	if(drv->fs_open&&drv->fs_open(parent,&fo,name,FILE_PATH)==0){
 		file_unref(fo);
 		RET(EEXIST);
 	}
 	mode&=07777;
-	if((r=drv->fs_create(parent,&fo,name,flag&~FILE_UMASK,mode))!=0)RET(r);
-	if(unlikely(!fo))RET(EIO);
 	perm=(file_perm){.uid=uid,.gid=gid,.mode=mode};
-	what=FILE_PERM_MODE;
-	if(uid)what|=FILE_PERM_OWNER;
-	if(gid)what|=FILE_PERM_GROUP;
-	if(unlikely(!(change=file_perm_change_begin(fo)))){
-		(void)drv->fs_remove(fo);
-		file_unref(fo);
-		RET(ENOMEM);
-	}
-	r=drv->fs_set_perm(fo,what,&perm);
-	file_perm_change_end(change);
-	if(unlikely(r!=0)){
-		(void)drv->fs_remove(fo);
-		file_unref(fo);
+	if(drv->fs_create_with_perm)
+		r=drv->fs_create_with_perm(parent,&fo,name,flag&~FILE_UMASK,&perm);
+	else r=drv->fs_create(parent,&fo,name,flag&~FILE_UMASK,mode);
+	if(r){
+		if(fo)file_unref(fo);
 		RET(r);
+	}
+	if(unlikely(!fo))RET(EIO);
+	if(!drv->fs_create_with_perm){
+		what=FILE_PERM_MODE;
+		if(uid)what|=FILE_PERM_OWNER;
+		if(gid)what|=FILE_PERM_GROUP;
+		if(unlikely(!(change=file_perm_change_begin(fo)))){
+			(void)drv->fs_remove(fo);
+			file_unref(fo);
+			RET(ENOMEM);
+		}
+		r=drv->fs_set_perm(fo,what,&perm);
+		file_perm_change_end(change);
+		if(unlikely(r!=0)){
+			(void)drv->fs_remove(fo);
+			file_unref(fo);
+			RET(r);
+		}
 	}
 	fo->flags=flag&FILE_ACCESS;
 	if((r=file_write_access_track(fo))){
@@ -555,13 +571,18 @@ int file_symlink(file*parent,file**out,const char*name,const char*target){
 	if(unlikely(parent->type!=FILE_FOLDER))RET(ENOTDIR);
 	if(unlikely(!(drv=file_driver(parent))))RET(EBADF);
 	if(unlikely(file_mount_flags(parent)&MS_RDONLY))RET(EROFS);
-	if(unlikely(!drv->fs_symlink))RET(ENOTSUP);
+	if(unlikely(!drv->fs_symlink&&!drv->fs_symlink_with_perm))RET(ENOTSUP);
 	if((r=security_inode_symlink(parent,name,target)))return r;
 	// a link's own mode means nothing, but its owner does in a sticky folder
 	file_create_perm fn;
 	if((r=file_create_begin(parent,0,0777,false,&fn)))return r;
-	r=drv->fs_symlink(parent,&fo,name,target);
-	file_create_end(r?NULL:fo,&fn);
+	if(drv->fs_symlink_with_perm){
+		r=drv->fs_symlink_with_perm(parent,&fo,name,target,&fn.perm);
+		file_create_end(NULL,&fn);
+	}else{
+		r=drv->fs_symlink(parent,&fo,name,target);
+		file_create_end(r?NULL:fo,&fn);
+	}
 	if(unlikely(r!=0))RET(r);
 	if(unlikely(!fo))RET(EIO);
 	if((r=security_inode_ensure(fo))||(r=security_inode_init_security(fo,parent))){

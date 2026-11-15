@@ -17,6 +17,7 @@
 #include<kernel/mm/memory.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/ns/file-cap.h>
+#include<kernel/fs/fs-config.h>
 #include<kernel/task/perm.h>
 #include"kifs-source.h"
 
@@ -91,6 +92,7 @@ static int kifs_open(file*parent,file**out,const char*name,file_flag flag){
 	if(!(node=node_by_path(path)))RET(ENOENT);
 	if(!(fo=file_new_child(parent,name,node->type)))RET(ENOMEM);
 	fo->mode=node->mode;
+	fs_config_apply(node->path,NULL,NULL,&fo->mode);
 	fo->ino=node_ino(node);
 	fo->userdata=(void*)node;
 	*out=fo;
@@ -149,6 +151,7 @@ static int kifs_get_perm(file*fo,file_perm*perm){
 	perm->uid=node->uid;
 	perm->gid=node->gid;
 	perm->mode=node->mode&07777;
+	fs_config_apply(node->path,&perm->uid,&perm->gid,&perm->mode);
 	return 0;
 }
 
@@ -219,7 +222,11 @@ static int root_alias(file*root,const kifs_node*node){
 	char path[FILE_PATH_MAX],target[FILE_PATH_MAX];
 	file*parent=NULL;
 	char*base;
+	uid_t uid=node->uid;
+	gid_t gid=node->gid;
+	mode_t mode=node->mode;
 	int r;
+	fs_config_apply(node->path,&uid,&gid,&mode);
 	/* /usr/bin and /usr/lib stay writable for optional test archives. */
 	snprintf(path,sizeof(path),"%s%s",strncmp(node->path,"/etc",4)?"/usr":"",node->path);
 	base=strrchr(path,'/');
@@ -227,16 +234,18 @@ static int root_alias(file*root,const kifs_node*node){
 	if((r=file_open(root,&parent,*path?path:"/",FILE_READ)))return r;
 	if(node->type==FILE_FOLDER)r=file_mkdir(parent,NULL,base,0755);
 	else if(node->type==FILE_SYMLINK)r=file_symlink(parent,NULL,base,node->data);
-	else if(node->root_mask||(node->mode&0222)){
+	else if(node->root_mask||(mode&0222)){
 		file*fo=NULL;
 		size_t wrote=0,size=node->root_mask?0:node_size(node);
 		/* Writable defaults must also support O_NOFOLLOW consumers. */
-		r=file_create(parent,&fo,base,FILE_WRITE,node->root_mask?0644:node->mode);
+		r=file_create(parent,&fo,base,FILE_WRITE,node->root_mask?0644:mode);
 		if(!r)
 			r=file_write(fo,node->data,size,&wrote);
 		if(!r&&wrote!=size)
 			r=EIO;
-		file_unref(fo);
+		if(!r)r=file_chown(fo,uid,gid);
+		if(!r)r=file_chmod(fo,node->root_mask?0644:mode);
+		if(fo)file_unref(fo);
 	}
 	else{
 		snprintf(target,sizeof(target),"/kifs%s",node->path);

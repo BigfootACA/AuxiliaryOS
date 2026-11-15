@@ -4,6 +4,7 @@
 
 from fnmatch import fnmatch
 import importlib.util
+import json
 from pathlib import Path
 import sys
 
@@ -35,6 +36,8 @@ def policies(path):
             raise SystemExit(f"{path}:{line_number}: {error}") from error
         if caps != "-":
             raise SystemExit(f"{path}:{line_number}: unapproved file capabilities")
+        if label != "-":
+            raise SystemExit(f"{path}:{line_number}: unsupported security label")
         result.append((pattern, uid, gid, mode, caps, label))
     if not result:
         raise SystemExit(f"{path}: empty policy")
@@ -53,8 +56,9 @@ for raw in Path(sys.argv[2]).read_text().splitlines():
     path, kind, source, mode = fields
     entries.append((path, kind, mode))
 
+optional = set(sys.argv[4:]) if len(sys.argv) > 3 else set()
 for rule in rules:
-    if not any(fnmatch(path, rule[0]) for path, _, _ in entries):
+    if rule[0] not in optional and not any(fnmatch(path, rule[0]) for path, _, _ in entries):
         raise SystemExit(f"fs_config rule matches no KIFS path: {rule[0]}")
 
 for path, kind, mode_text in entries:
@@ -70,3 +74,12 @@ for path, kind, mode_text in entries:
             raise SystemExit(f"unapproved set-id file: {path}")
 
 print(f"fs_config: {len(entries)} KIFS entries covered")
+if len(sys.argv) > 3:
+    output = Path(sys.argv[3])
+    lines = []
+    for pattern, uid, gid, mode, _, _ in rules:
+        values = ["UINT32_MAX" if value == "-" else str(int(value, base))
+                  for value, base in ((uid, 10), (gid, 10), (mode, 8))]
+        lines.append("{" + ", ".join([json.dumps(pattern), *values]) + "},\n")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text("".join(lines))

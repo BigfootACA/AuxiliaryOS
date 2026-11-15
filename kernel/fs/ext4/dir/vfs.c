@@ -327,12 +327,12 @@ static int ext_statfs_cb(filesystem*fs,struct statfs*st){
 	.fs_sync=ext_sync_cb, \
 	.fs_statfs=ext_statfs_cb, \
 	.fs_open=ext_open_cb, \
-	.fs_create=ext_create_cb, \
+	.fs_create_with_perm=ext_create_cb, \
 	.fs_close=ext_close_cb, \
 	.fs_remove=ext_remove_cb, \
-	.fs_symlink=ext_symlink_cb, \
 	.fs_link=ext_link_cb, \
 	.fs_get_nlink=ext_get_nlink, \
+	.fs_symlink_with_perm=ext_symlink_cb, \
 	.fs_readlink=ext_readlink_cb, \
 	.fs_move=ext_move_cb, \
 	.fs_rename=ext_rename_cb, \

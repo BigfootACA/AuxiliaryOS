@@ -1,2 +1,3 @@
 # path uid gid mode caps label
 /* 0 0 - - -
+/etc/adb/adb_keys 0 999 0640 - -

@@ -328,10 +328,12 @@ struct fs_driver{
 	int(*fs_open_file)(file*path,file**out,file_flag flag);
 	// create a normal file, or a folder when flag has FILE_DIR
 	int(*fs_create)(file*parent,file**out,const char*name,file_flag flag,mode_t mode);
+	int(*fs_create_with_perm)(file*parent,file**out,const char*name,file_flag flag,const file_perm*perm);
 	int(*fs_mknod)(file*parent,file**out,const char*name,file_type type,mode_t mode,dev_t rdev);
 	int(*fs_symlink)(file*parent,file**out,const char*name,const char*target);
 	int(*fs_link)(file*source,file*parent,const char*name);
 	int(*fs_get_nlink)(file*fo,unsigned*links);
+	int(*fs_symlink_with_perm)(file*parent,file**out,const char*name,const char*target,const file_perm*perm);
 	/*
 	 * A magic symlink may open as an object of its own instead of being
 	 * followed.  Returns 1 when it produced a handle, 0 to follow normally.

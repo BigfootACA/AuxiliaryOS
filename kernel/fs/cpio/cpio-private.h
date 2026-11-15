@@ -51,6 +51,8 @@ extern int initramfs_validate(const void*image,size_t size,size_t expected_size,
 extern int initramfs_payload_size(const void*image,size_t size,size_t*payload);
 extern int initramfs_bootconfig_text(const void*image,size_t size,const char**text,size_t*length);
 extern int initramfs_map_payload(void*phys,size_t size,const void**image,size_t*payload);
+struct cpio_parser;
+extern void cpio_parser_use_fs_config(struct cpio_parser*parser);
 
 #if defined(INITDATA)&&defined(HAVE_initdata_type)
 #define REGISTER_CPIO_VARIANT(_variant) \

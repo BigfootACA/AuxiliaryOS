@@ -103,9 +103,11 @@ ifeq ($(TEST_FIXTURES),1)
 target-flags-kernel-fs-kifs += -DKIFS_TEST_CONTENTS
 target-flags-kernel-fs-kifs += -DKIFS_PKG_FIXTURES
 endif
-$(O)/.kifs-fs-config-check: $(kifs-manifest) $(kifs-fs-config) \
+$(O)/include/generated/fs-config.h: $(kifs-manifest) $(kifs-fs-config) \
 		$(TOPDIR)/utils/check-fs-config.py
-	@python3 -B $(TOPDIR)/utils/check-fs-config.py $(kifs-fs-config) $(kifs-manifest)
+	@python3 -B $(TOPDIR)/utils/check-fs-config.py $(kifs-fs-config) $(kifs-manifest) $@ \
+		$(if $(strip $(ADB_KEYS)),,/etc/adb/adb_keys)
+$(O)/.kifs-fs-config-check: $(O)/include/generated/fs-config.h
 	@touch $@
 $(O)/kernel/fs/kifs/builtin.S.o: $(O)/.kifs-fs-config-check
 target-kernel-fs-kifs += $(O)/kernel/fs/kifs/builtin.S.o

@@ -207,7 +207,7 @@ static int file_lookup_mode(
 		if(must_dir)RET(EISDIR);
 		if(parent->url_view)RET(EROFS);
 		if(unlikely(file_mount_flags(parent)&MS_RDONLY))RET(EROFS);
-		if(unlikely(!drv->fs_create))RET(ENOTSUP);
+		if(unlikely(!drv->fs_create&&!drv->fs_create_with_perm))RET(ENOTSUP);
 		if((r=filesystem_mount_move_path_create_check(parent,name))!=0)return r;
 		if(file_create_test)file_create_test(file_create_test_context);
 		if(file_create_conflict_test)
@@ -217,10 +217,18 @@ static int file_lookup_mode(
 		if(r)return r;
 		file_create_perm fn;
 		if((r=file_create_begin(parent,flag,mode,has_bit(flag,FILE_DIR),&fn)))return r;
-		r=drv->fs_create(parent,&fo,name,flag&~FILE_UMASK,fn.perm.mode);
-		if(file_create_failed_test)
-			file_create_failed_test(file_create_failed_test_context,fo);
-		file_create_end(r?NULL:fo,&fn);
+		if(drv->fs_create_with_perm){
+			fn.perm.mode|=fn.setid;
+			r=drv->fs_create_with_perm(parent,&fo,name,flag&~FILE_UMASK,&fn.perm);
+			if(file_create_failed_test)
+				file_create_failed_test(file_create_failed_test_context,fo);
+			file_create_end(NULL,&fn);
+		}else{
+			r=drv->fs_create(parent,&fo,name,flag&~FILE_UMASK,fn.perm.mode);
+			if(file_create_failed_test)
+				file_create_failed_test(file_create_failed_test_context,fo);
+			file_create_end(r?NULL:fo,&fn);
+		}
 		if(unlikely(r!=0)){
 			if(fo)file_unref(fo);
 			RET(r);

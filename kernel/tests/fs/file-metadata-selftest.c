@@ -10,6 +10,7 @@
 #include<kernel/tests/fixture-alloc.h>
 #include<kernel/mm/writeback.h>
 #include<kernel/task/perm.h>
+#include<kernel/ns/capable.h>
 #include<kernel/fs/disk-acl.h>
 
 static unsigned passed,failed;
@@ -99,6 +100,11 @@ static __attribute__((noinline)) int allocation_read_suite(fat_kind kind,unsigne
 	if(kind==FAT_KIND_12&&!check(!enlarge_fat12_fixture(&fixture->backing),"prepare FAT12 entry crossing the read-window boundary"))goto out;
 	if(!check(!fat_test_mount_open(&fixture->backing,mount),"mount allocation read-count fixture"))goto out;
 	if(!check(!fat_test_create(mount->root,"chain.bin",&fo),"create allocation-chain metadata fixture"))goto out;
+	size_t acl_len=0;
+	check(file_get_acl(fo,ACL_TYPE_ACCESS,NULL,0,&acl_len)==EOPNOTSUPP,
+		"FAT reports access ACLs as unsupported");
+	check(file_get_acl(mount->root,ACL_TYPE_DEFAULT,NULL,0,&acl_len)==EOPNOTSUPP,
+		"FAT reports default ACLs as unsupported");
 	fat_node*node=fat_file_node(fo);
 	fat_super*sb=node->sb;
 	uint32_t first=kind==FAT_KIND_12?2730:kind==FAT_KIND_16?2047:3;
@@ -226,6 +232,48 @@ static void invalid_requests(file*fo){
 	invalid.fields=FILE_METADATA_ALLOCATION;
 	invalid.allocated_size=PAGE_SIZE;
 	expect_unchanged(fo,&invalid,ENOTSUP,"allocated storage size is read-only metadata");
+}
+
+static void acl_cap_suite(void){
+	struct{
+		struct posix_acl_xattr_header header;
+		struct posix_acl_xattr_entry entries[5];
+	}acl={.header={.a_version=POSIX_ACL_XATTR_VERSION},.entries={
+		{ACL_USER_OBJ,6,ACL_UNDEFINED_ID},{ACL_USER,4,2000},
+		{ACL_GROUP_OBJ,0,ACL_UNDEFINED_ID},{ACL_MASK,4,ACL_UNDEFINED_ID},
+		{ACL_OTHER,0,ACL_UNDEFINED_ID},
+	}};
+	fat_test_mount mount={0};
+	file*fo=NULL;
+	task*t=task_current();
+	uid_t uid=t->euid;
+	uint64_t caps=t->cap_effective;
+	size_t len=0;
+	fs_driver*driver=fs_driver_lookup("tmpfs");
+	if(!check(driver&&!mount_open(driver,NULL,&mount),"open ACL capability fixture"))goto out;
+	if(!check(!file_create(mount.root,&fo,"acl-caps",FILE_RW,0600)&&
+		!file_chown(fo,1000,1000),"create ACL fixture with different owner"))goto out;
+	t->euid=0;t->cap_effective=0;
+	int denied=file_set_acl(fo,ACL_TYPE_ACCESS,&acl,sizeof(acl));
+	t->euid=1234;t->cap_effective=1ULL<<NS_CAP_FOWNER;
+	int allowed=file_set_acl(fo,ACL_TYPE_ACCESS,&acl,sizeof(acl));
+	int read_result=file_get_acl(fo,ACL_TYPE_ACCESS,NULL,0,&len);
+	t->euid=0;t->cap_effective=0;
+	int read_denied=file_permission(fo,PERM_READ);
+	int remove_denied=file_set_acl(fo,ACL_TYPE_ACCESS,NULL,0);
+	t->euid=1234;t->cap_effective=1ULL<<NS_CAP_DAC_OVERRIDE;
+	int read_allowed=file_permission(fo,PERM_READ);
+	t->euid=1234;t->cap_effective=1ULL<<NS_CAP_FOWNER;
+	int remove_allowed=file_set_acl(fo,ACL_TYPE_ACCESS,NULL,0);
+	t->euid=uid;t->cap_effective=caps;
+	check(denied==EPERM&&remove_denied==EPERM,"uid zero without CAP_FOWNER cannot set or remove another owner's ACL");
+	check(read_denied==EACCES&&!read_allowed,"ACL reads require DAC permission or CAP_DAC_OVERRIDE");
+	check(!allowed&&!read_result&&len==sizeof(acl)&&!remove_allowed,
+		"non-owner CAP_FOWNER can set and remove an ACL");
+out:
+	t->euid=uid;t->cap_effective=caps;
+	if(fo)file_unref(fo);
+	mount_close(&mount);
 }
 
 static void tmpfs_suite(void){
@@ -456,6 +504,116 @@ out:
 	return r;
 }
 
+typedef struct ext_create_watch{
+	fat_test_disk backing;
+	const block_device_operations*backend;
+	bool published;
+	uint16_t uid,gid;
+}ext_create_watch;
+
+static int ext_create_watch_submit(gendisk*disk,bio*request){
+	ext_create_watch*watch=container_of((fat_test_disk*)disk->private,ext_create_watch,backing);
+	static const char name[]="atomic-owner";
+	if(request->op==BIO_WRITE){
+		for(size_t vec=0;vec<request->vec_count;vec++){
+			uint8_t*data=request->vecs[vec].data;
+			for(size_t pos=8;pos+sizeof(name)-1<=request->vecs[vec].len;pos++){
+				uint32_t ino;
+				uint64_t offset;
+				fat_test_sector*sector;
+				if(data[pos-2]!=sizeof(name)-1||memcmp(data+pos,name,sizeof(name)-1))continue;
+				ino=ext_get_le32(data+pos-8);
+				if(!ino||ino>32)continue;
+				offset=5*1024+(uint64_t)(ino-1)*256;
+				for(sector=watch->backing.sectors;sector;sector=sector->next)
+					if(sector->sector==offset/BLOCK_SECTOR_SIZE)break;
+				if(!sector)continue;
+				watch->uid=ext_get_le16(sector->data+offset%BLOCK_SECTOR_SIZE+2);
+				watch->gid=ext_get_le16(sector->data+offset%BLOCK_SECTOR_SIZE+24);
+				watch->published=true;
+			}
+		}
+	}
+	return watch->backend->submit(disk,request);
+}
+
+static const block_device_operations ext_create_watch_ops={.submit=ext_create_watch_submit};
+
+static void ext_create_owner_suite(void){
+		ext_create_watch *watch=zalloc(sizeof(*watch));
+	fat_test_mount mount={0};
+	file*fo=NULL;
+	task*current=task_current();
+	uid_t saved_uid;
+	gid_t saved_gid;
+	int r;
+	if(!check(watch!=NULL,"allocate ext creator fixture"))return;
+	if(!check(current!=NULL,"obtain creator credentials")){free(watch);return;}
+	if(!check(!ext_image(&watch->backing,256),"prepare ext creator fixture"))goto out;
+	if(!check(!mount_open(&ext4_driver,&watch->backing.disk,&mount),"mount ext creator fixture"))goto out;
+	if(!check(!file_chmod(mount.root,0777),"allow unprivileged ext creation"))goto out;
+	watch->backend=watch->backing.disk.ops;
+	watch->backing.disk.ops=&ext_create_watch_ops;
+	saved_uid=current->euid;
+	saved_gid=current->egid;
+	current->euid=1000;
+	current->egid=1001;
+	r=file_create(mount.root,&fo,"atomic-owner",FILE_RW,0644);
+	current->euid=saved_uid;
+	current->egid=saved_gid;
+	watch->backing.disk.ops=watch->backend;
+	check(!r&&watch->published&&watch->uid==1000&&watch->gid==1001,
+		"ext publishes new inode with final owner and group");
+	if(fo){
+		check(!file_remove(fo),"remove ext creator fixture");
+		file_unref(fo);
+		fo=NULL;
+	}
+	watch->published=false;
+	watch->backing.disk.ops=&ext_create_watch_ops;
+	current->euid=1000;
+	current->egid=1001;
+	r=file_symlink(mount.root,&fo,"atomic-owner","target");
+	current->euid=saved_uid;
+	current->egid=saved_gid;
+	watch->backing.disk.ops=watch->backend;
+	check(!r&&watch->published&&watch->uid==1000&&watch->gid==1001,
+		"ext publishes a symlink with final owner and group");
+	if(fo){
+		check(!file_remove(fo),"remove ext symlink fixture");
+		file_unref(fo);
+		fo=NULL;
+	}
+	watch->published=false;
+	watch->backing.disk.ops=&ext_create_watch_ops;
+	current->euid=1000;
+	current->egid=1001;
+	r=file_create(mount.root,&fo,"atomic-owner",FILE_DIR|FILE_READ,0755);
+	current->euid=saved_uid;
+	current->egid=saved_gid;
+	watch->backing.disk.ops=watch->backend;
+	check(!r&&watch->published&&watch->uid==1000&&watch->gid==1001,
+		"ext publishes a directory with final owner and group");
+	if(fo){
+		check(!file_remove(fo),"remove ext directory fixture");
+		file_unref(fo);
+		fo=NULL;
+	}
+	ext_put_le32(ext_file_super(mount.root)->raw_super+72,1);
+	current->euid=70000;
+	r=file_create(mount.root,&fo,"atomic-owner",FILE_RW,0644);
+	current->euid=saved_uid;
+	ext_put_le32(ext_file_super(mount.root)->raw_super+72,0);
+	check(r==EOVERFLOW&&!fo&&file_lookup(mount.root,&fo,"atomic-owner",FILE_READ)==ENOENT,
+		"unrepresentable ext owner fails without publishing a name");
+out:
+	if(fo)file_unref(fo);
+	mount_close(&mount);
+	fat_test_disk_destroy(&watch->backing);
+	free(watch);
+}
+
+
 static __attribute__((noinline)) void ext_xattr_suite(file*fo){
 	ext_super*sb=ext_file_super(fo);
 	ext_node*node=ext_file_node(fo);
@@ -498,12 +656,14 @@ static __attribute__((noinline)) void ext_xattr_suite(file*fo){
 	if (check(!ext_raw_write(sb, offset, raw, sizeof(raw)),
 		  "write ext access ACL fixture")) {
 		file_metadata metadata = {.fields = FILE_METADATA_MODE, .mode = 0600};
+		uint8_t after[sizeof(raw)];
 		uint16_t original_mode = node->mode;
 		int preflight = ext_file_check_metadata(fo, &metadata);
 		int result = ext_file_set_metadata(fo, &metadata);
-
-		check(preflight == EOPNOTSUPP && result == EOPNOTSUPP,
-		      "metadata mode changes cannot desynchronize an ext ACL");
+		check(preflight==EOPNOTSUPP&&result==EOPNOTSUPP&&node->mode==original_mode&&
+		      fo->mode==(original_mode&07777)&&!ext_raw_read(sb,offset,after,sizeof(after))&&
+		      !memcmp(raw,after,2)&&!memcmp(raw+160,after+160,sizeof(raw)-160),
+		      "ext chmod rejects access ACL changes without modifying mode or ACL");
 		node->mode = original_mode;
 		fo->mode = original_mode & 07777;
 	}
@@ -598,6 +758,7 @@ static int metadata_selftest(void){
 			"read-count metadata partial allocation reports ENOMEM");
 	}
 	disk_acl_suite();
+	acl_cap_suite();
 	tmpfs_suite();
 	check(!fat_suite(FAT_KIND_12,0),"allocate FAT12 metadata fixture");
 	check(!fat_suite(FAT_KIND_16,0),"allocate FAT16 metadata fixture");
@@ -607,6 +768,7 @@ static int metadata_selftest(void){
 	check(!allocation_read_suite(FAT_KIND_32,0),"allocate FAT32 read-count fixture");
 	check(!ext_suite(128,0),"allocate ext metadata fixture");
 	check(!ext_suite(256,0),"allocate extended ext metadata fixture");
+	ext_create_owner_suite();
 	log_info("file metadata self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

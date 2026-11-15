@@ -360,8 +360,8 @@ extern int ext_dir_empty(ext_node*dir);
 extern int ext_dir_set_parent(ext_node*dir,uint32_t parent);
 extern uint8_t ext_node_file_type(ext_node*node);
 extern int ext_open_cb(file*parent,file**out,const char*name,file_flag flag);
-extern int ext_create_cb(file*parent,file**out,const char*name,file_flag flag,mode_t mode);
-extern int ext_symlink_cb(file*parent,file**out,const char*name,const char*target);
+extern int ext_create_cb(file*parent,file**out,const char*name,file_flag flag,const file_perm*perm);
+extern int ext_symlink_cb(file*parent,file**out,const char*name,const char*target,const file_perm*perm);
 extern int ext_readlink_cb(file*fo,char*target,size_t len,size_t*used);
 
 extern fs_driver ext4_driver;

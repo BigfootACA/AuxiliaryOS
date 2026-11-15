@@ -977,7 +977,14 @@ void test_fsperm(void){
 	char names[128];
 	ssize_t len;
 	mode_t old;
+	struct stat kifs_keys,root_keys;
 	printf("ktest: file permissions\n");
+	if(stat("/kifs/etc/adb/adb_keys",&kifs_keys)==0){
+		check(stat("/etc/adb/adb_keys",&root_keys)==0&&
+			kifs_keys.st_uid==0&&kifs_keys.st_gid==999&&(kifs_keys.st_mode&07777)==0640&&
+			root_keys.st_uid==0&&root_keys.st_gid==999&&(root_keys.st_mode&07777)==0640,
+			"KIFS and its root alias apply the adb key policy");
+	}
 	rm_rf(DIR_);
 	old=umask(022);
 	check(mkdir(DIR_,0777)==0&&mode_of(DIR_)==0755,"the umask takes bits from a new folder");

@@ -424,14 +424,39 @@ out:
 	return r;
 }
 
-int ext_symlink_cb(file*parent,file**out,const char*name,const char*target){
+static int ext_create_owner(ext_node*node,const file_perm*perm){
+	ext_super*sb=node->sb;
+	uint8_t*raw;
+	uint64_t offset;
+	int r;
+	if(perm->acl)return EOPNOTSUPP;
+	if(ext_get_le32(sb->raw_super+72)&&(perm->uid>UINT16_MAX||perm->gid>UINT16_MAX))return EOVERFLOW;
+	raw=malloc(sb->inode_size);
+	if(!raw)return ENOMEM;
+	r=ext_inode_location(sb,node->ino,&offset,NULL,NULL);
+	if(!r)r=ext_raw_read(sb,offset,raw,sb->inode_size);
+	if(!r){
+		ext_put_le16(raw+2,(uint16_t)perm->uid);
+		ext_put_le16(raw+24,(uint16_t)perm->gid);
+		if(!ext_get_le32(sb->raw_super+72)){
+			ext_put_le16(raw+120,(uint16_t)(perm->uid>>16));
+			ext_put_le16(raw+122,(uint16_t)(perm->gid>>16));
+		}
+		r=ext_raw_write(sb,offset,raw,sb->inode_size);
+		if(r)sb->read_only=true;
+	}
+	free(raw);
+	return r;
+}
+
+int ext_symlink_cb(file*parent,file**out,const char*name,const char*target,const file_perm*perm){
 	ext_super*sb=ext_file_super(parent);
 	ext_node*dir=ext_file_node(parent),*node=NULL;
 	ext_dirloc found;
 	file*fo=NULL;
 	bool invalid;
 	int r;
-	invalid=!parent||!out||!name||!name[0]||!target||!target[0]||!sb||!dir;
+	invalid=!parent||!out||!name||!name[0]||!target||!target[0]||!sb||!dir||!perm;
 	if(unlikely(invalid))RET(EINVAL);
 	*out=NULL;
 	mutex_lock(&sb->lock);
@@ -455,9 +480,11 @@ int ext_symlink_cb(file*parent,file**out,const char*name,const char*target){
 	}
 	if(unlikely((r=ext_inode_alloc(sb,S_IFLNK|0777,dir->ino,name,&node))!=0))goto done;
 	if((r=ext_crypt_inherit(dir,node)))goto rollback;
+	r=ext_create_owner(node,perm);
+	if(unlikely(r!=0))goto rollback;
 	r=node->flags&EXT_ENCRYPT_FL?ext_symlink_encrypt(node,target):
 		ext_symlink_store(node,target,strlen(target));
-	if(r)goto rollback;
+	if(unlikely(r!=0))goto rollback;
 	if(unlikely((r=ext_dir_add(dir,name,node->ino,EXT_FT_SYMLINK,NULL))!=0))goto rollback;
 	ext_attach(fo,node),*out=fo,fo=NULL,r=0;
 	goto done;
@@ -578,15 +605,16 @@ static int init_new_directory(ext_node*node,uint32_t parent){
 	return ext_inode_sync(node);
 }
 
-int ext_create_cb(file*parent,file**out,const char*name,file_flag flag,mode_t mode){
+int ext_create_cb(file*parent,file**out,const char*name,file_flag flag,const file_perm*perm){
 	ext_super*sb=ext_file_super(parent);
 	ext_node*dir=ext_file_node(parent),*node=NULL;
 	ext_dirloc found;
 	file*fo=NULL;
 	bool directory=has_bit(flag,FILE_DIR);
-	uint16_t disk_mode=(uint16_t)((mode&07777)|(directory?S_IFDIR:S_IFREG));
+	uint16_t disk_mode;
 	int r;
-	if(unlikely(!parent||!out||!name||!name[0]||!sb||!dir))RET(EINVAL);
+	if(unlikely(!parent||!out||!name||!name[0]||!sb||!dir||!perm))RET(EINVAL);
+	disk_mode=(uint16_t)((perm->mode&07777)|(directory?S_IFDIR:S_IFREG));
 	*out=NULL;
 	mutex_lock(&sb->lock);
 	if(unlikely(sb->read_only)){
@@ -612,6 +640,8 @@ int ext_create_cb(file*parent,file**out,const char*name,file_flag flag,mode_t mo
 	}
 	if(unlikely((r=ext_inode_alloc(sb,disk_mode,dir->ino,name,&node))!=0))goto done;
 	if((r=ext_crypt_inherit(dir,node)))goto rollback;
+	r=ext_create_owner(node,perm);
+	if(unlikely(r!=0))goto rollback;
 	if(directory&&unlikely((r=init_new_directory(node,dir->ino))!=0))goto rollback;
 	if(unlikely((r=ext_dir_add(dir,name,node->ino,ext_node_file_type(node),NULL))!=0))goto rollback;
 	if(directory){

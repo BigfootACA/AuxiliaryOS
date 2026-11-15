@@ -7,10 +7,12 @@
 #include<stddef.h>
 #include<stdbool.h>
 #include<stdlib.h>
+#include<stdio.h>
 #include<string.h>
 #include<kernel/core/log.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/fs/filesystem.h>
+#include<kernel/fs/fs-config.h>
 #include<kernel/fs/cpio.h>
 #include<kernel/core/fdt.h>
 #include<kernel/core/cmdline.h>
@@ -70,6 +72,114 @@ static bool expect_file(file*root,const char*name,const char*content){
 	r=file_read(fo,buff,sizeof(buff),&len);
 	file_unref(fo);
 	return !r&&len==strlen(content)&&!memcmp(buff,content,len);
+}
+
+static int policy_owner(void){
+	uint8_t image[INITRAMFS_ONE_SIZE];
+	file*root=new_root(),*fo=NULL;
+	file_perm perm;
+	int r;
+	uid_t uid=123;
+	gid_t gid=456;
+	mode_t mode=0600;
+	fs_config_apply("/etc/adb/adb_keys",&uid,&gid,&mode);
+	if(uid||gid!=999||mode!=0640)return EIO;
+	if(!root)return ENOMEM;
+	memcpy(image,initramfs_one,sizeof(image));
+	memcpy(image+22,"000003e8",8);
+	memcpy(image+30,"000003e9",8);
+	r=initramfs_extract(root,image,sizeof(image),NULL);
+	if(!r)r=file_open(root,&fo,"a",FILE_READ);
+	if(!r){
+		r=file_get_perm(fo,&perm);
+		if(!r){
+			if(perm.uid||perm.gid)r=EIO;
+			file_perm_fini(&perm);
+		}
+	}
+	if(fo)file_unref(fo);
+	file_unref(root);
+	return r;
+}
+
+static int policy_path_case(const char*name,int reject){
+	uint8_t bytes[512]={0},header[110];
+	struct image image={.data=bytes};
+	file*root=new_root(),*fo=NULL;
+	file_perm perm;
+	char number[9];
+	size_t namesize=strlen(name)+1;
+	int r;
+	if(!root)return ENOMEM;
+	if(reject==ELOOP){
+		r=file_create(root,&fo,"etc",FILE_DIR|FILE_READ,0755);
+		if(r)goto out;
+		file_unref(fo);fo=NULL;
+		r=file_symlink(root,&fo,"alias","etc");
+		if(r)goto out;
+		file_unref(fo);fo=NULL;
+	}
+	memcpy(header,initramfs_one,sizeof(header));
+	memcpy(header+14,"000081b6",8);
+	snprintf(number,sizeof(number),"%08x",(unsigned)namesize);
+	memcpy(header+94,number,8);
+	add(&image,header,sizeof(header));
+	add(&image,(const uint8_t*)name,namesize);
+	pad(&image,(4-image.len%4)%4);
+	add(&image,initramfs_one+112,6);
+	pad(&image,(4-image.len%4)%4);
+	add(&image,initramfs_one+120,INITRAMFS_ONE_SIZE-120);
+	r=initramfs_extract(root,bytes,image.len,NULL);
+	if(reject){
+		if(r!=reject)r=EIO;
+		else r=0;
+	}else{
+		if(!r)r=file_open(root,&fo,"etc/adb/adb_keys",FILE_READ);
+		if(!r){
+			r=file_get_perm(fo,&perm);
+			if(!r){
+				if(perm.uid||perm.gid!=999||(perm.mode&07777)!=0640)r=EIO;
+				file_perm_fini(&perm);
+			}
+		}
+	}
+out:
+	if(fo)file_unref(fo);
+	file_unref(root);
+	return r;
+}
+
+static int policy_paths(void){
+	int r=policy_path_case("alias/adb/adb_keys",ELOOP);
+	if(r)return r;
+	r=policy_path_case("etc//adb/adb_keys",0);
+	if(r)return r;
+	r=policy_path_case("./etc/./adb/adb_keys",0);
+	if(r)return r;
+	return policy_path_case("etc/../etc/adb/adb_keys",EINVAL);
+}
+
+static int policy_owner_denied(file*fo,unsigned what,const file_perm*perm){
+	(void)fo;
+	(void)what;
+	(void)perm;
+	return EIO;
+}
+
+static int policy_failure(void){
+	file*root=new_root(),*fo=NULL;
+	fs_driver driver;
+	int r;
+	if(!root)return ENOMEM;
+	driver=*root->fs->drv;
+	driver.fs_set_perm=policy_owner_denied;
+	root->fs->drv=&driver;
+	r=initramfs_extract(root,initramfs_one,INITRAMFS_ONE_SIZE,NULL);
+	if(r!=EIO||file_lookup(root,&fo,"a",FILE_READ)!=ENOENT)r=EINVAL;
+	else r=0;
+	if(fo)file_unref(fo);
+	file_unref(root);
+	return r;
 }
 
 static int mixed_codecs(void){
@@ -376,6 +486,12 @@ static int initramfs_selftest(void){
 	if(initramfs_validate(initramfs_one,INITRAMFS_ONE_SIZE,0,"xyz")!=EINVAL)return EIO;
 	if(initramfs_validate(NULL,SIZE_MAX,INITRAMFS_ONE_SIZE,NULL)!=ESTALE)return EIO;
 	log_info("initramfs self test: payload size/magic validation passed");
+	r=policy_owner();
+	if(r)return r;
+	r=policy_paths();
+	if(r)return r;
+	r=policy_failure();
+	if(r)return r;
 	if((r=mixed_codecs()))return r;
 	if((r=plain_concatenation()))return r;
 	if((r=legacy_followed_by_gzip()))return r;
