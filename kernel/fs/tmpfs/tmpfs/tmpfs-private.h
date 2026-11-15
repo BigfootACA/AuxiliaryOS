@@ -34,6 +34,7 @@ typedef struct tmpfs_node tmpfs_node;
 typedef struct tmpfs_super tmpfs_super;
 
 struct tmpfs_node{
+	void *security;
 	list node;
 	list hnode;
 	tmpfs_node*parent;
@@ -105,6 +106,8 @@ extern int tmpfs_readlink(file*fo,char*target,size_t len,size_t*used);
 extern int tmpfs_get_metadata(file*fo,file_metadata*metadata);
 extern int tmpfs_set_metadata(file*fo,const file_metadata*metadata);
 extern int tmpfs_get_perm(file*fo,file_perm*perm);
+extern void *tmpfs_get_security(file *fo);
+extern int tmpfs_set_security(file *fo, void *blob);
 extern int tmpfs_set_perm(file*fo,unsigned what,const file_perm*perm);
 extern int tmpfs_get_default_acl(file*fo,perm_acl**acl);
 extern int tmpfs_set_default_acl(file*fo,perm_acl*acl);

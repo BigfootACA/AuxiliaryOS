@@ -201,11 +201,19 @@ static int file_lookup_mode(
 		if(unlikely(!drv->fs_create))RET(ENOTSUP);
 		if((r=filesystem_mount_move_path_create_check(parent,name))!=0)return r;
 		if(file_create_test)file_create_test(file_create_test_context);
+		r=has_bit(flag,FILE_DIR)?security_inode_mkdir(parent,name,mode):
+			security_inode_create(parent,name,mode);
+		if(r)return r;
 		file_create_perm fn;
 		if((r=file_create_begin(parent,flag,mode,has_bit(flag,FILE_DIR),&fn)))return r;
 		r=drv->fs_create(parent,&fo,name,flag&~FILE_UMASK,fn.perm.mode);
 		file_create_end(r?NULL:fo,&fn);
 		if(unlikely(r!=0))RET(r);
+		if((r=security_inode_ensure(fo))||(r=security_inode_init_security(fo,parent))){
+			if(drv->fs_remove)drv->fs_remove(fo);
+			file_unref(fo);
+			return r;
+		}
 		if(created)*created=true;
 		created_now=true;
 	}else if(unlikely(has_bit(flag,FILE_EXCL)&&has_bit(flag,FILE_CREATE))){
@@ -477,6 +485,7 @@ int file_open_mode(
 		r=file_noatime_permission(fo);
 		if(r){file_unref(fo);return r;}
 	}
+	if((r=security_file_open(fo,flag))){file_unref(fo);return r;}
 	fs_driver*drv=file_driver(fo);
 	if(!has_bit(flag,FILE_PATH)&&drv&&drv->fs_open_file){
 		file*opened=NULL;

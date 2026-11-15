@@ -56,6 +56,8 @@ int file_permission_cred(file*fo,const perm_cred*cred,uint32_t want){
 	fs_driver*drv;
 	int r;
 	if(unlikely(!fo||!cred))RET(EINVAL);
+	if((r=security_inode_ensure(fo)))return r;
+	if((r=security_inode_permission(fo,cred,want)))return r;
 	// a folder is searched, never run
 	if(fo->type==FILE_FOLDER)want&=~PERM_RUN;
 	else if(want&PERM_EXEC)want|=PERM_RUN;
@@ -69,7 +71,21 @@ int file_permission_cred(file*fo,const perm_cred*cred,uint32_t want){
 }
 
 int file_permission(file*fo,uint32_t want){
+	task*t=task_current();
+	fs_driver*drv;
 	perm_cred cred;
+	if(unlikely(!fo))RET(EINVAL);
+	if(security_hook_active(inode_permission)){
+		perm_cred_current(&cred);
+		return file_permission_cred(fo,&cred,want);
+	}
+	if(fo->type==FILE_FOLDER)want&=~PERM_RUN;
+	if((drv=file_driver(fo))&&drv->fs_permission){
+		perm_cred_current(&cred);
+		return drv->fs_permission(fo,&cred,want);
+	}
+	// every lookup asks, so root is let through before its ids are copied
+	if((!t||!t->euid)&&!(want&PERM_RUN))return 0;
 	perm_cred_current(&cred);
 	return file_permission_cred(fo,&cred,want);
 }
@@ -120,6 +136,7 @@ int file_chmod(file*fo,mode_t mode){
 	file_perm_change*change;
 	int r;
 	if(unlikely(mode&~07777))RET(EINVAL);
+	if((r=security_inode_setattr(fo,FILE_PERM_MODE)))return r;
 	if((r=writable(fo,&drv)))return r;
 	perm_cred_current(&cred);
 	if(!(change=file_perm_change_begin(fo)))return ENOMEM;
@@ -149,6 +166,7 @@ int file_chown(file*fo,uid_t uid,gid_t gid){
 	fs_driver*drv;
 	file_perm_change*change;
 	int r;
+	if((r=security_inode_setattr(fo,FILE_PERM_OWNER|FILE_PERM_GROUP)))return r;
 	if((r=writable(fo,&drv)))return r;
 	perm_cred_current(&cred);
 	if(!(change=file_perm_change_begin(fo)))return ENOMEM;
@@ -193,6 +211,7 @@ int file_get_acl(file*fo,int type,void*buf,size_t cap,size_t*len){
 	uint32_t mode;
 	int r;
 	if(unlikely(!fo||!len))RET(EINVAL);
+	if((r=security_inode_get_acl(fo,type)))return r;
 	*len=0;
 	if(type==ACL_TYPE_ACCESS){
 		if((r=file_get_perm(fo,&perm)))return r;
@@ -216,6 +235,7 @@ int file_set_acl(file*fo,int type,const void*data,size_t len){
 	fs_driver*drv;
 	file_perm_change*change;
 	int r;
+	if((r=security_inode_set_acl(fo,type)))return r;
 	if((r=writable(fo,&drv)))return r;
 	if(unlikely(type!=ACL_TYPE_ACCESS&&type!=ACL_TYPE_DEFAULT))RET(EINVAL);
 	if(len&&(r=perm_acl_parse(data,len,&acl)))return r;

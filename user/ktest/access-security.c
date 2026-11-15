@@ -39,6 +39,13 @@ static void security_hooks(void)
 		"LSM: clock mutation is permitted before the veto");
 	ktest_check(kill(getpid(),0)==0 && setpriority(PRIO_PROCESS,0,nice)==0 &&
 		setuid(uid)==0,"LSM: task operations are permitted before veto");
+	char path[80];
+	snprintf(path,sizeof(path),"/tmp/lsm-create-%u",(unsigned)getpid());
+	unlink(path);
+	int file=open(path,O_CREAT|O_EXCL|O_RDWR,0600);
+	ktest_check(file>=0,"LSM: file creation permitted before veto");
+	if(file>=0)close(file);
+	unlink(path);
 	ktest_check(prctl(PR_SET_NAME, "lsm-deny", 0, 0, 0) == 0,
 		"LSM: select ktest denial identity");
 	errno = 0;
@@ -53,12 +60,21 @@ static void security_hooks(void)
 	errno=0;
 	ktest_check(setuid(uid)==-1 && errno==EACCES && getuid()==uid && geteuid()==euid,
 		"LSM: credential veto preserves identity");
+	errno=0;
+	file=open(path,O_CREAT|O_EXCL|O_RDWR,0600);
+	ktest_check(file==-1&&errno==EACCES,"LSM: inode_create veto reaches open O_CREAT");
+	if(file>=0)close(file);
+	ktest_check(access(path,F_OK)==-1&&errno==ENOENT,"LSM: denied creation leaves no inode");
 	ktest_check(prctl(PR_SET_NAME, original, 0, 0, 0) == 0,
 		"LSM: restore caller name");
 	ktest_check(clock_settime(CLOCK_REALTIME, &time) == 0,
 		"LSM: clock mutation is permitted after the veto");
 	ktest_check(kill(getpid(),0)==0 && setpriority(PRIO_PROCESS,0,nice)==0 &&
 		setuid(uid)==0,"LSM: task operations recover after veto");
+	file=open(path,O_CREAT|O_EXCL|O_RDWR,0600);
+	ktest_check(file>=0,"LSM: file creation recovers after veto");
+	if(file>=0)close(file);
+	unlink(path);
 }
 
 KTEST_ACCESS(security_hooks_test, "security-hooks", security_hooks);

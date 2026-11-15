@@ -18,6 +18,7 @@
  */
 
 #include"tmpfs-private.h"
+#include<kernel/security/security.h>
 
 extern size_t total_pages_count;
 
@@ -89,6 +90,8 @@ static void node_free(tmpfs_node*n){
 	if(n->target)free(n->target);
 	perm_acl_put(n->acl);
 	perm_acl_put(n->dflt);
+	security_inode_free(n->security);
+	security_blob_free(n->security);
 	free(n);
 }
 

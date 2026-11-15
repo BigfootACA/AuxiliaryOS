@@ -74,6 +74,19 @@ int tmpfs_get_perm(file*fo,file_perm*perm){
 	return 0;
 }
 
+void *tmpfs_get_security(file *fo){
+	tmpfs_node *node=tmpfs_file_node(fo);
+	return node?__atomic_load_n(&node->security,__ATOMIC_ACQUIRE):NULL;
+}
+
+int tmpfs_set_security(file *fo,void *blob){
+	tmpfs_node *node=tmpfs_file_node(fo);
+	if(!node)return EINVAL;
+	void *expected=NULL;
+	return __atomic_compare_exchange_n(&node->security,&expected,blob,false,
+		__ATOMIC_RELEASE,__ATOMIC_ACQUIRE)?0:EEXIST;
+}
+
 int tmpfs_set_perm(file*fo,unsigned what,const file_perm*perm){
 	tmpfs_super*sb=tmpfs_file_super(fo);
 	tmpfs_node*n=tmpfs_file_node(fo);

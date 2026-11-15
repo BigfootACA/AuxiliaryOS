@@ -43,6 +43,7 @@ int file_read_at(
 	int r;
 	if(unlikely(!fo||!buff))RET(EINVAL);
 	if(native_iter(fo,false))return buffer_iter_io(fo,buff,to_read,reads,&off,false);
+	if((r=security_file_permission(fo,FILE_READ)))return r;
 	if(unlikely(off<0))RET(EINVAL);
 	if(unlikely(fo->type==FILE_FOLDER))RET(EISDIR);
 	if(unlikely(!has_bit(fo->flags,FILE_READ)))RET(EACCES);
@@ -67,6 +68,7 @@ int file_write_at(
 	int r;
 	if(unlikely(!fo||!buff))RET(EINVAL);
 	if(native_iter(fo,true))return buffer_iter_io(fo,(void*)buff,to_write,writes,&off,true);
+	if((r=security_file_permission(fo,FILE_WRITE)))return r;
 	if(unlikely(off<0))RET(EINVAL);
 	if(unlikely(fo->type==FILE_FOLDER))RET(EISDIR);
 	if(unlikely(!has_bit(fo->flags,FILE_WRITE)))RET(EACCES);
@@ -125,6 +127,7 @@ int file_read(file*fo,void*buff,size_t to_read,size_t*reads){
 	fs_driver*drv;
 	if(unlikely(!fo||!buff))RET(EINVAL);
 	if(native_iter(fo,false))return buffer_iter_io(fo,buff,to_read,reads,NULL,false);
+	if((ret=security_file_permission(fo,FILE_READ)))return ret;
 	if(reads)*reads=0;
 	if(unlikely(to_read==0))return 0;
 	if(unlikely(fo->type==FILE_FOLDER))RET(EISDIR);
@@ -152,6 +155,7 @@ int file_read_user(
 	size_t vreads=0;
 	int r;
 	if(unlikely(!fo||!mm))RET(EINVAL);
+	if((r=security_file_permission(fo,FILE_READ)))return r;
 	if(unlikely(!buff))RET(EFAULT);
 	if(reads)*reads=0;
 	if(unlikely(!to_read))return 0;
@@ -171,6 +175,7 @@ int file_write(file*fo,const void*buff,size_t to_write,size_t*writes){
 	fs_driver*drv;
 	if(unlikely(!fo||!buff))RET(EINVAL);
 	if(native_iter(fo,true))return buffer_iter_io(fo,(void*)buff,to_write,writes,NULL,true);
+	if((ret=security_file_permission(fo,FILE_WRITE)))return ret;
 	if(writes)*writes=0;
 	if(unlikely(to_write==0))return 0;
 	if(unlikely(fo->type==FILE_FOLDER))RET(EISDIR);
@@ -218,6 +223,7 @@ int file_write_user(
 	size_t vwrites=0;
 	int r;
 	if(unlikely(!fo||!mm))RET(EINVAL);
+	if((r=security_file_permission(fo,FILE_WRITE)))return r;
 	if(unlikely(!buff))RET(EFAULT);
 	if(writes)*writes=0;
 	if(unlikely(!to_write))return 0;
@@ -238,6 +244,9 @@ int file_tee(file*in,file*out,size_t len,size_t*copied){
 	fs_driver*drv;
 	if(copied)*copied=0;
 	if(unlikely(!in||!out))RET(EINVAL);
+	int error=security_file_permission(in,FILE_READ);
+	if(!error)error=security_file_permission(out,FILE_WRITE);
+	if(error)return error;
 	if(unlikely(!(drv=file_driver(out))||!drv->is_pipe||file_driver(in)!=drv))
 		RET(EINVAL);
 	if(unlikely(!has_bit(in->flags,FILE_READ)||

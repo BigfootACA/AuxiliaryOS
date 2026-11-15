@@ -29,6 +29,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/fs/devtmpfs.h>
+#include<kernel/security/security.h>
 
 // the driver a handle should be routed through, NULL when it has none
 header_func fs_driver*file_driver(file*fo){

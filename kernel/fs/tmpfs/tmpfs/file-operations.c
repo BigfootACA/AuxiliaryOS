@@ -503,6 +503,7 @@ static fs_driver tmpfs_driver={
 	.fs_map=tmpfs_map,
 	.fs_map_ref=tmpfs_map_ref,
 	.fs_get_perm=tmpfs_get_perm,
+	.fs_get_security=tmpfs_get_security,.fs_set_security=tmpfs_set_security,
 	.fs_set_perm=tmpfs_set_perm,
 	.fs_get_default_acl=tmpfs_get_default_acl,
 	.fs_set_default_acl=tmpfs_set_default_acl,
@@ -533,6 +534,7 @@ static fs_driver devtmpfs_driver={
 	.fs_map_ref=tmpfs_map_ref,
 	// device nodes are given to users and groups like any file
 	.fs_get_perm=tmpfs_get_perm,
+	.fs_get_security=tmpfs_get_security,.fs_set_security=tmpfs_set_security,
 	.fs_set_perm=tmpfs_set_perm,
 };
 

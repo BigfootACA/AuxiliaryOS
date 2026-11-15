@@ -1,4 +1,5 @@
 #include "unix-private.h"
+#include<kernel/security/security.h>
 #include<kernel/ipc/ipcbus.h>
 
 void unix_file_array_free(file **files, size_t count, uid_t owner)
@@ -153,6 +154,10 @@ int unix_control_emit(unix_endpoint*receiver,socket_message*message,const unix_p
 	uint32_t fdflags;
 	int fd,r;
 	if(unlikely(!receiver||!message||!packet))RET(EINVAL);
+	for(size_t i=0;i<packet->file_count;i++){
+		int error=security_file_receive(packet->files[i]);
+		if(error)return error;
+	}
 	message->control_length=0;
 	if(__atomic_load_n(&receiver->passcred,__ATOMIC_ACQUIRE)){
 		if(CMSG_SPACE(sizeof(packet->credentials))>message->control.length-used)message->result_flags|=MSG_CTRUNC;

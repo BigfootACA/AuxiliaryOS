@@ -13,6 +13,7 @@
 #include<kernel/task/syscall.h>
 #include<kernel/task/fd.h>
 #include<kernel/fs/filesystem.h>
+#include<kernel/security/security.h>
 #include<kernel/fs/tmpfs.h>
 #include"../../mm/vma/vma-private.h"
 
@@ -116,6 +117,7 @@ static intn_t sys_mmap(uintn_t addr,uintn_t len,uintn_t prot,uintn_t flags,uintn
 			if(!mapped)vmflags|=VM_NOWRITE;
 		}
 	}
+	if((r=security_mmap_file(backing,prot,flags))){file_unref(backing);return -r;}
 	vmflags|=has_bit(flags,MAP_SHARED)?VM_SHARED:VM_PRIVATE;
 	// what could not be mapped writable cannot be made writable later either
 	if(backing&&has_bit(flags,MAP_SHARED)&&!has_bit(backing->flags,FILE_WRITE))vmflags|=VM_NOWRITE;
@@ -167,6 +169,7 @@ static intn_t sys_mprotect(uintn_t addr,uintn_t len,uintn_t prot,uintn_t a3,uint
 	(void)a3;(void)a4;(void)a5;
 	if(!(mm=current_mm()))return -ENOMEM;
 	if(len==0||addr%PAGE_SIZE)return -EINVAL;
+	if((r=security_file_mprotect(mm,addr,len,prot)))return -r;
 	r=mm_protect_area(mm,addr,len,prot_of(prot));
 	return r==0?0:-r;
 }

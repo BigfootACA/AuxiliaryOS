@@ -4,6 +4,8 @@
 #include<kernel/fs/metadata.h>
 
 int file_get_metadata(file*fo,file_metadata*metadata){
+	int error=security_inode_getattr(fo);
+	if(error)return error;
 	fs_driver*drv;
 	int r;
 	if(unlikely(!fo||!metadata))RET(EINVAL);
@@ -53,6 +55,7 @@ int file_check_metadata(file*fo,const file_metadata*metadata){
 int file_set_metadata(file*fo,const file_metadata*metadata){
 	int r;
 	if(fo&&fo->url_view)RET(EROFS);
+	if((r=security_inode_setattr(fo,metadata?metadata->fields:0)))return r;
 	if((r=file_check_metadata(fo,metadata)))return r;
 	if(!metadata->fields)return 0;
 	return fo->fs->drv->fs_set_metadata(fo,metadata);

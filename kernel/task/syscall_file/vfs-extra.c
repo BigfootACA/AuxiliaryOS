@@ -27,6 +27,7 @@
 #include <kernel/fs/file-lock.h>
 #include<kernel/ns/capable.h>
 #include"syscall-file-private.h"
+#include<kernel/security/security.h>
 
 extern int syscall_time_read(timespec*result);
 
@@ -547,7 +548,8 @@ static intn_t sys_flock(
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if((unsigned int)operation&FILE_LOCK_MAND)return 0;
 	if(!(fo=fd_get((int)fd)))return -EBADF;
-	error = file_flock(fo, (unsigned int)operation);
+	error=security_file_lock(fo,operation);
+	if(!error)error=file_flock(fo,(unsigned int)operation);
 	file_unref(fo);
 	return -error;
 }

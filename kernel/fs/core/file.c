@@ -80,6 +80,8 @@ void file_unref(file*f){
 	if(left!=0)return;
 	file_flock_release(f);
 	file_record_release(f);
+	security_file_free(f);
+	security_blob_free(f->security);
 	// give the driver a chance to release fo->userdata before we go
 	/* ops owns state for this open; alias_of only protects shared state below */
 	if(f->ops&&f->ops->close)f->ops->close(f);
@@ -114,6 +116,9 @@ file*file_new(void){
 	file*f;
 	if(unlikely(!(f=mm_mem_alloc(sizeof(file)))))EPRET(ENOMEM);
 	memset(f,0,sizeof(file));
+	int error=security_blob_alloc(SECURITY_BLOB_FILE,&f->security);
+	if(!error)error=security_file_alloc(f);
+	if(error){security_file_free(f);security_blob_free(f->security);mm_mem_free(f);EPRET(error);}
 	mutex_init(&f->pos_lock,"file-position");
 	f->f_ra.ra_pages=FILE_RA_MAX_PAGES;
 	f->type=FILE_NORMAL;

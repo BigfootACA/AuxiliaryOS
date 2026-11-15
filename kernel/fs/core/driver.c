@@ -1872,6 +1872,7 @@ int filesystem_pivot_root(file*new_root,file*put_old){
 	task*tsk=task_current();
 	int r=0;
 	if(unlikely(!new_root||!put_old||!tsk))RET(EINVAL);
+	if((r=security_sb_pivotroot(new_root,put_old)))return r;
 	if(unlikely(new_root->type!=FILE_FOLDER||put_old->type!=FILE_FOLDER))
 		RET(ENOTDIR);
 	if(unlikely(!(ns=mnt_ns_current())))RET(ENOENT);
@@ -2055,6 +2056,7 @@ static int filesystem_mount_ex_ns(
 	strlcpy(fs->name,name?:driver,sizeof(fs->name));
 	strlcpy(fs->source_name,name?:driver,sizeof(fs->source_name));
 	if(options)strlcpy(fs->mount_options,options,sizeof(fs->mount_options));
+	if((r=security_sb_set_mnt_opts(fs,options))){filesystem_unref(fs);free(e);return r;}
 	e->fs=fs,e->mounting=true,e->owner=true;
 	e->flags=flags;
 	e->target_dev=at->fs?at->fs->dev:0;
@@ -2145,6 +2147,7 @@ int filesystem_mount_ex(
 ){
 	mnt_namespace*ns;
 	int r;
+	if((r=security_sb_mount(at,driver,flags,options)))return r;
 	if((r=filesystem_mount_path_begin())!=0)return r;
 	if(unlikely(!(ns=mnt_ns_current()))){
 		filesystem_mount_path_end();
@@ -2272,6 +2275,7 @@ done:
 int filesystem_umount(file*at){
 	mnt_namespace*ns;
 	int r;
+	if((r=security_sb_umount(at?at->fs:NULL,0)))return r;
 	if(unlikely(!(ns=mnt_ns_current())))RET(ENOENT);
 	r=filesystem_umount_ns(ns,at,false);
 	ns_put(&ns->ns);
@@ -2294,6 +2298,7 @@ int filesystem_umount2(file*at,unsigned flags){
 	int r;
 	if(unlikely(!at||flags&~((unsigned)MNT_FORCE|MNT_DETACH|MNT_EXPIRE|
 		UMOUNT_NOFOLLOW)))RET(EINVAL);
+	if((r=security_sb_umount(at->fs,flags)))return r;
 	if (unlikely(flags & MNT_FORCE))
 		RET(EOPNOTSUPP);
 	if(unlikely(!(ns=mnt_ns_current())))RET(ENOENT);

@@ -263,6 +263,8 @@ typedef struct fs_volume_metadata{
 }fs_volume_metadata;
 
 struct fs_driver{
+	void *(*fs_get_security)(file *file);
+	int (*fs_set_security)(file *file, void *blob);
 	char name[FILE_NAME_MAX];
 	uint64_t sign;
 	/* Device-backed formats omit Linux's "nodev" /proc/filesystems prefix. */
@@ -381,6 +383,7 @@ struct fs_driver{
 
 struct filesystem{
 	int refcnt;
+	void *security;
 	fs_driver*drv;
 	/* Anonymous URL filesystems never participate in the global mount table. */
 	bool anonymous;
@@ -411,6 +414,7 @@ struct filesystem{
 
 struct file{
 	int refcnt;
+	void *security;
 	/* Installed descriptors plus SCM_RIGHTS references in transit. */
 	unsigned fd_refs;
 	bool flock_hook_used;

@@ -14,6 +14,7 @@
 #include<kernel/core/initdata.h>
 #include<kernel/task/syscall.h>
 #include<kernel/task/fd.h>
+#include<kernel/security/security.h>
 #include"syscall-file-private.h"
 
 int syscall_file_stat(file*fo,struct stat*status){
@@ -22,6 +23,7 @@ int syscall_file_stat(file*fo,struct stat*status){
 	size_t size=0;
 	int r;
 	if(unlikely(!fo||!status))RET(EINVAL);
+	if((r=security_inode_getattr(fo)))return r;
 	memzero(status,sizeof(*status));
 	if((r=file_get_perm(fo,&perm)))return r;
 	if((fo->type==FILE_NORMAL||fo->type==FILE_SYMLINK)&&file_get_size(fo,&size)!=0)size=0;

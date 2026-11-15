@@ -24,6 +24,7 @@ struct security_cred;
 struct exec_image;
 struct task_ptrace_creds;
 struct mm_struct;
+struct perm_cred;
 
 #define SECURITY_MAX_MODULES 8
 
@@ -122,6 +123,8 @@ extern int security_blob_alloc(enum security_blob_kind kind, void **blob);
 extern void security_blob_free(void *blob);
 extern void *security_blob_get(void *blob, enum security_blob_kind kind,
 	const struct security_operations *ops);
+extern int security_inode_ensure(struct file *file);
+extern void *security_inode_blob(struct file *file);
 
 #ifdef __cplusplus
 }

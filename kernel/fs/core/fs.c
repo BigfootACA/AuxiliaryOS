@@ -47,6 +47,8 @@ void filesystem_unref(filesystem*f){
 	 * superblock data.
 	 */
 	drv=f->drv;
+	security_sb_free(f);
+	security_blob_free(f->security);
 	if(drv&&drv->fs_umount&&f->userdata)drv->fs_umount(f);
 	filesystem_block_volume_end_release(f);
 	source_release=f->source_release;
@@ -69,6 +71,9 @@ filesystem*filesystem_new(void){
 	uint32_t minor;
 	if(unlikely(!(f=mm_mem_alloc(sizeof(filesystem)))))EPRET(ENOMEM);
 	memset(f,0,sizeof(filesystem));
+	int error=security_blob_alloc(SECURITY_BLOB_SUPERBLOCK,&f->security);
+	if(!error)error=security_sb_alloc(f);
+	if(error){security_sb_free(f);security_blob_free(f->security);mm_mem_free(f);EPRET(error);}
 	filesystem_ref(f);
 	/* Major zero is Linux's anonymous-device namespace for pseudo filesystems. */
 	spinlock_lock(&fs_lock);

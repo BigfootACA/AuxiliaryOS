@@ -56,9 +56,16 @@ static int deny_cred(struct security_cred *next, const struct security_cred *old
 	return selected(task_current()) ? EACCES : 0;
 }
 
+static int deny_create(struct file *parent,const char *name,unsigned mode)
+{
+	(void)parent;(void)name;(void)mode;
+	return selected(task_current())?EACCES:0;
+}
+
 static const struct security_operations test_ops = {
 	.id = 0xffff0001, .enabled = enabled, .capable = deny_capable,
 	.task_kill = deny_kill, .task_setnice = deny_nice, .cred_prepare = deny_cred,
+	.inode_create=deny_create,
 };
 static const struct security_blob_sizes test_blobs = {
 	.size[SECURITY_BLOB_TASK] = 17,

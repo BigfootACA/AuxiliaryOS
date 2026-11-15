@@ -129,6 +129,8 @@ int file_remove(file*fo){
 	if(unlikely(fo->fs->mount==fo||fo->alias_of||is_mount_root(fo)||
 		filesystem_has_mount_below(fo)))r=EBUSY;
 	else if((r=file_may_delete(fo->parent,fo)))goto done;
+	else if((r=fo->type==FILE_FOLDER?security_inode_rmdir(fo->parent,fo):
+		security_inode_unlink(fo->parent,fo)))goto done;
 	else if(!file_get_path(fo,path,sizeof(path)))r=ENAMETOOLONG;
 	else r=filesystem_mount_path_remove_begin(fo,path,&remove_slot);
 done:
@@ -177,6 +179,7 @@ static int may_move(file*fo,file*folder,const char*name){
 	fs_driver*drv=file_driver(folder);
 	file*old=NULL;
 	int r;
+	if((r=security_inode_rename(fo,folder,name?:fo->name)))return r;
 	if((r=file_may_delete(fo->parent,fo)))return r;
 	if((r=file_permission(folder,PERM_WRITE|PERM_EXEC)))return r;
 	if(fo->type==FILE_FOLDER&&fo->parent&&fo->parent->ino!=folder->ino&&(r=file_permission(fo,PERM_WRITE)))return r;
@@ -343,6 +346,8 @@ int file_ioctl(
 ){
 	fs_driver*drv;
 	if(unlikely(!fo||!result))RET(EINVAL);
+	int error=security_file_ioctl(fo,action,value);
+	if(error)return error;
 	*result=0;
 	if(fo->ops){
 		if(unlikely(!fo->ops->ioctl))RET(ENOTTY);
@@ -400,11 +405,18 @@ int file_create(file*parent,file**out,const char*name,file_flag flag,mode_t mode
 		file_unref(fo);
 		RET(EEXIST);
 	}
+	r=has_bit(flag,FILE_DIR)?security_inode_mkdir(parent,name,mode):
+		security_inode_create(parent,name,mode);
+	if(r)return r;
 	if((r=file_create_begin(parent,flag,mode,has_bit(flag,FILE_DIR),&fn)))return r;
 	r=drv->fs_create(parent,&fo,name,flag&~FILE_UMASK,fn.perm.mode);
 	file_create_end(r?NULL:fo,&fn);
 	if(unlikely(r!=0))RET(r);
 	if(unlikely(!fo))RET(EIO);
+	if((r=security_inode_ensure(fo))||(r=security_inode_init_security(fo,parent))){
+		if(drv->fs_remove)drv->fs_remove(fo);
+		file_unref(fo);return r;
+	}
 	fo->flags=flag&FILE_ACCESS;
 	if((r=file_write_access_track(fo))){
 		file_unref(fo);
@@ -494,12 +506,18 @@ int file_mknod(
 	if(unlikely(!drv->fs_mknod))RET(ENOTSUP);
 	// a device node opens a device, which only root may give anyone
 	if(type!=FILE_SOCKET&&task_current()&&task_current()->euid)RET(EPERM);
+	if((r=security_inode_mknod(parent,name,mode,rdev)))return r;
 	file_create_perm fn;
 	if((r=file_create_begin(parent,0,mode,false,&fn)))return r;
 	r=drv->fs_mknod(parent,&fo,name,type,fn.perm.mode,rdev);
 	file_create_end(r?NULL:fo,&fn);
 	if(unlikely(r!=0))RET(r);
 	if(unlikely(!fo))RET(EIO);
+	if((r=security_inode_ensure(fo))||(r=security_inode_init_security(fo,parent))){
+		if(drv->fs_remove)drv->fs_remove(fo);
+		file_unref(fo);
+		return r;
+	}
 	fo->flags=FILE_RW;
 	if(out)*out=fo;
 	else file_unref(fo);
@@ -518,6 +536,7 @@ int file_symlink(file*parent,file**out,const char*name,const char*target){
 	if(unlikely(!(drv=file_driver(parent))))RET(EBADF);
 	if(unlikely(file_mount_flags(parent)&MS_RDONLY))RET(EROFS);
 	if(unlikely(!drv->fs_symlink))RET(ENOTSUP);
+	if((r=security_inode_symlink(parent,name,target)))return r;
 	// a link's own mode means nothing, but its owner does in a sticky folder
 	file_create_perm fn;
 	if((r=file_create_begin(parent,0,0777,false,&fn)))return r;
@@ -525,6 +544,11 @@ int file_symlink(file*parent,file**out,const char*name,const char*target){
 	file_create_end(r?NULL:fo,&fn);
 	if(unlikely(r!=0))RET(r);
 	if(unlikely(!fo))RET(EIO);
+	if((r=security_inode_ensure(fo))||(r=security_inode_init_security(fo,parent))){
+		if(drv->fs_remove)drv->fs_remove(fo);
+		file_unref(fo);
+		return r;
+	}
 	fo->flags=FILE_READ;
 	if(out)*out=fo;
 	else file_unref(fo);
@@ -561,6 +585,7 @@ int file_truncate(file*fo,size_t size){
 	file_perm_change*change;
 	int r;
 	if(unlikely(!fo))RET(EINVAL);
+	if((r=security_inode_setattr(fo,0)))return r;
 	if(fo->url_view)RET(EROFS);
 	if(unlikely(fo->type==FILE_FOLDER))RET(EISDIR);
 	if(fo->ops){
