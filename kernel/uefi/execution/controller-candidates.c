@@ -49,7 +49,6 @@ efi_status efi_controller_candidates_load(efi_controller_operation*operation){
 	if(!capacity){
 		operation->binding_handle_count=0;
 		efi_controller_candidates_clear(operation);
-		operation->binding_sequence=efi_protocol_sequence_get(operation->domain);
 		return EFI_SUCCESS;
 	}
 	uintn_t*handles=malloc(capacity*sizeof(*handles));
@@ -87,10 +86,10 @@ efi_status efi_controller_candidates_load(efi_controller_operation*operation){
 	efi_controller_candidates_clear(operation);
 	operation->candidates=candidates;
 	operation->candidate_count=used;
-	operation->binding_sequence=efi_protocol_sequence_get(operation->domain);
 	return EFI_SUCCESS;
 }
 
 bool efi_controller_candidates_added(efi_controller_operation*operation){
-	return efi_protocol_sequence_get(operation->domain)!=operation->binding_sequence;
+	size_t count=efi_protocol_count(operation->domain,&gEfiDriverBindingProtocolGuid);
+	return count>operation->binding_handle_count;
 }
