@@ -140,6 +140,10 @@ static void protocol_tests(void){
 	check(invoke(a,EFI_HASH2_CREATE_CHILD,other->backing,memory+256,0,0,0)==EFI_INVALID_PARAMETER,"foreign service-binding This is rejected");
 	check(invoke(a,EFI_HASH2_CREATE_CHILD,state->backing,foreign,0,0,0)==EFI_INVALID_PARAMETER,"CreateChild cannot change a foreign handle pointer");
 	check(invoke(a,EFI_HASH2_CREATE_CHILD,state->backing,state->stubs,0,0,0)==EFI_INVALID_PARAMETER,"CreateChild cannot overwrite RX stubs");
+	check(invoke(a, EFI_HASH2_DESTROY_CHILD, state->backing, other->handle, 0, 0, 0) ==
+		EFI_INVALID_PARAMETER, "DestroyChild rejects a foreign Runtime handle");
+	check(invoke(a, EFI_HASH2_DESTROY_CHILD, state->backing, state->handle, 0, 0, 0) ==
+		EFI_UNSUPPORTED, "DestroyChild rejects a valid unrelated handle as unsupported");
 	if(!check(!invoke(a,EFI_HASH2_CREATE_CHILD,state->backing,memory+256,0,0,0),"create a child through the actual provider dispatcher"))goto done;
 	(void)mm_copy_from_user(a->mm,&handle,memory+256,sizeof(handle));
 	if(!check(!efi_protocol_lookup(a,handle,&gEfiHash2ProtocolGuid,&instance)&&instance,"lookup the child's standard Hash2 interface"))goto done;
@@ -155,7 +159,8 @@ static void protocol_tests(void){
 	check(!efi_protocol_close(a,handle,&gEfiHash2ProtocolGuid,state->handle,handle),"close the child consumer");
 	check(!invoke(a,EFI_HASH2_DESTROY_CHILD,state->backing,handle,0,0,0),"DestroyChild removes its owned child");
 	check(invoke(a,EFI_HASH2_INIT,instance,memory,0,0,0)==EFI_INVALID_PARAMETER,"stale child This cannot invoke freed state");
-	check(invoke(a,EFI_HASH2_DESTROY_CHILD,state->backing,handle,0,0,0)==EFI_UNSUPPORTED,"destroying a removed child is unsupported");
+	check(invoke(a, EFI_HASH2_DESTROY_CHILD, state->backing, handle, 0, 0, 0) ==
+		EFI_INVALID_PARAMETER, "destroying a removed child rejects a stale handle");
 	check(invoke(a,EFI_HASH2_DESTROY_CHILD,state->backing,0,0,0,0)==EFI_INVALID_PARAMETER,"NULL child handles are invalid");
 	/* Leave a child with a live stream for the Runtime teardown test. */
 	handle=0;

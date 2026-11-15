@@ -67,7 +67,7 @@ efi_status efi_hash2_destroy_child(efi_domain*domain,efi_hash2_state*state,uint6
 		free_child(domain,child);
 		return EFI_SUCCESS;
 	}
-	return EFI_UNSUPPORTED;
+	return efi_protocol_handle_valid(domain, handle) ? EFI_UNSUPPORTED : EFI_INVALID_PARAMETER;
 }
 
 void efi_hash2_clear_children(efi_domain*domain,efi_hash2_state*state){
