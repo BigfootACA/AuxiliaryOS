@@ -3,6 +3,8 @@
 #include<kernel/ns/time.h>
 #include<kernel/mm/vma.h>
 #include<kernel/core/sysrq.h>
+#include<kernel/security/security.h>
+#include<kernel/security/read-file.h>
 
 typedef struct proc_named_node{
 	const char*name;
@@ -563,6 +565,7 @@ static int proc_write(
 	if(unlikely(n->kind!=PROC_PCI_CONFIG))
 		RET(kind_type(n->kind)==FILE_FOLDER?EISDIR:EPERM);
 	if(unlikely(!(dev=find_pci_device(n->domain,n->bus,n->devfn))))RET(ENODEV);
+	if((r=security_locked_down(LOCKDOWN_PCI_ACCESS)))return r;
 	r=pci_user_config_write(dev,(size_t)off,buffer,count,&wrote);
 	if(r==0)file_io_advance(fo,pos,wrote);
 	*done=wrote;

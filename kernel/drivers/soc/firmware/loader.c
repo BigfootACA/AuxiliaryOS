@@ -26,6 +26,8 @@
 #include<kernel/firmware/firmware.h>
 #include<kernel/mm/memory.h>
 #include<kernel/task/sync.h>
+#include<kernel/security/security.h>
+#include<kernel/security/read-file.h>
 
 static char firmware_custom_path[FILE_PATH_MAX];
 static completion firmware_root=completion_initiator("firmware-root");
@@ -160,7 +162,7 @@ int request_firmware(const firmware**out,const char*name,device*dev){
 	*out=NULL;
 	firmware_log_loading(dev,name);
 	if((r=firmware_open(&fo,name,path))!=0)goto fail;
-	if(unlikely((r=file_read_all(fo,&data,&size))!=0))goto fail;
+	if(unlikely((r=security_read_file_all(fo,READING_FIRMWARE,&data,&size))!=0))goto fail;
 	if(unlikely(!(fw=zalloc(sizeof(*fw)))||!(fw->name=strdup(path)))){
 		r=ENOMEM;
 		goto fail;
@@ -201,12 +203,15 @@ static int request_firmware_into_buf_common(
 	char path[FILE_PATH_MAX];
 	firmware*fw=NULL;
 	file*fo=NULL;
+	file_read_guard*guard=NULL;
+	void*staging=NULL;
 	size_t size=0;
 	int r;
 	if(unlikely(!out||!buffer||!capacity))return EINVAL;
 	*out=NULL;
 	firmware_log_loading(dev,name);
 	if((r=firmware_open_relative(&fo,reference,name,path))!=0)goto fail;
+	if((r=file_read_guard_acquire(fo,&guard))!=0)goto fail;
 	if(unlikely((r=file_get_size(fo,&size))!=0))goto fail;
 	if(unlikely(!size)){
 		r=ENODATA;
@@ -216,16 +221,24 @@ static int request_firmware_into_buf_common(
 		r=EFBIG;
 		goto fail;
 	}
-	if(unlikely((r=file_pread(fo,0,buffer,size))!=0))goto fail;
+	if(!(staging=mm_mem_alloc(size))){r=ENOMEM;goto fail;}
+	if((r=security_kernel_read_file(fo,READING_FIRMWARE,true)))goto fail;
+	if(unlikely((r=file_pread(fo,0,staging,size))!=0))goto fail;
+	if((r=security_kernel_post_read_file(fo,staging,size,READING_FIRMWARE)))goto fail;
 	if(unlikely(!(fw=zalloc(sizeof(*fw)))||!(fw->name=strdup(path)))){
 		r=ENOMEM;
 		goto fail;
 	}
+	memcpy(buffer,staging,size);
 	fw->data=buffer,fw->size=size,fw->source=fo;
 	fo=NULL;
 	*out=fw;
+	mm_mem_free(staging);staging=NULL;
+	file_read_guard_release(guard);guard=NULL;
 	return 0;
 fail:
+	if(guard)file_read_guard_release(guard);
+	if(staging)mm_mem_free(staging);
 	if(fw)free(fw);
 	if(fo)file_unref(fo);
 	if(dev&&!firmware_missing(r))dev_error(dev,"failed to load firmware %s: %s",name?:"(null)",strerror(r));

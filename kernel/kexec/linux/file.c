@@ -15,7 +15,7 @@ int kexec_linux_build_file(
 	size_t kernel_length=0,initrd_length=0,tree_length=0;
 	kexec_linux_image*image=NULL;
 	*out=NULL;
-	int error=kexec_linux_input_open(kernel_fd,&kernel);
+	int error=kexec_linux_input_open(kernel_fd,READING_KEXEC_IMAGE,&kernel);
 	if(error)goto done;
 	kernel_length=kernel.size;
 	if(kernel_length<sizeof(arm64_image_header)){
@@ -28,7 +28,7 @@ int kexec_linux_build_file(
 		error=ENOEXEC;
 		goto done;
 	}
-	if(!(flags&KEXEC_FILE_NO_INITRAMFS)&&(error=kexec_linux_input_open(initrd_fd,&initrd)))goto done;
+	if(!(flags&KEXEC_FILE_NO_INITRAMFS)&&(error=kexec_linux_input_open(initrd_fd,READING_KEXEC_INITRAMFS,&initrd)))goto done;
 	initrd_length=initrd.size;
 	if(commandline_length){
 		if(commandline_length>kexec_plan_staging_limit()){

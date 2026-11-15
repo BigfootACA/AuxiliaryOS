@@ -35,10 +35,12 @@
 #include<kernel/task/task.h>
 #include<kernel/task/task-api.h>
 #include<kernel/task/workqueue.h>
+#include<kernel/security/security.h>
 
 #define DEVICES_BUS_PATH "/kernel/devices"
 
 typedef struct devfs_entry{
+	void*security;
 	char name[FILE_PATH_MAX];
 	char target[FILE_PATH_MAX];
 	file_type type;
@@ -54,6 +56,21 @@ typedef struct devfs_entry{
 	bool unregistering;
 	bool remove_active;
 }devfs_entry;
+
+void*devfs_security_blob(const devfs_entry*entry){return entry->security;}
+const char*devfs_entry_name(const devfs_entry*entry){return entry->name;}
+dev_t devfs_entry_rdev(const devfs_entry*entry){return entry->rdev;}
+
+static int devfs_entry_init(devfs_entry*entry){
+	int r=security_blob_alloc(SECURITY_BLOB_DEVFS,&entry->security);
+	return r?r:security_devfs_node_init(entry);
+}
+
+static void devfs_entry_free(devfs_entry*entry){
+	security_devfs_node_free(entry);
+	security_blob_free(entry->security);
+	free(entry);
+}
 
 static list_ext*devices=NULL;
 static spinlock devices_lock=spinlock_initiator;
@@ -311,13 +328,14 @@ int devfs_register_owned(
 	strlcpy(e->name,name,sizeof(e->name));
 	e->type=type,e->rdev=rdev,e->mode=mode,e->ops=ops,e->data=data;
 	e->uid=uid,e->gid=gid;
+	if((r=devfs_entry_init(e))){devfs_entry_free(e);return r;}
 	spinlock_lock(&devices_lock);
 	if(lookup_name_locked(name))r=EEXIST;
 	else if(list_obj_add_new(&devices,e)!=0)r=errno?:ENOMEM;
 	if(!r)devfs_event(e,"add");
 	spinlock_unlock(&devices_lock);
 	if(unlikely(r!=0)){
-		free(e);
+		devfs_entry_free(e);
 		RET(r);
 	}
 	if(dev_root&&unlikely((r=populate_one(e))!=0)){
@@ -326,7 +344,7 @@ int devfs_register_owned(
 		list_obj_del_data(&devices,e,NULL);
 		devfs_event(e,"remove");
 		spinlock_unlock(&devices_lock);
-		free(e);
+		devfs_entry_free(e);
 		RET(r);
 	}
 	return 0;
@@ -407,7 +425,7 @@ int devfs_unregister_reserved(const char*name,file_type type,dev_t rdev,void*own
 	list_obj_del_data(&devices,e,NULL);
 	devfs_event(e,"remove");
 	spinlock_unlock(&devices_lock);
-	free(e);
+	devfs_entry_free(e);
 	return 0;
 fail:
 	spinlock_lock(&devices_lock);
@@ -540,6 +558,7 @@ int devfs_symlink(const char*name,const char*target){
 	strlcpy(e->name,name,sizeof(e->name));
 	strlcpy(e->target,target,sizeof(e->target));
 	e->type=FILE_SYMLINK,e->mode=S_IRWXU|S_IRWXG|S_IRWXO;
+	if((r=devfs_entry_init(e)))goto fail;
 	spinlock_lock(&devices_lock);
 	if(lookup_name_locked(name))r=EEXIST;
 	else if(list_obj_add_new(&devices,e)!=0)r=errno?:ENOMEM;
@@ -554,7 +573,7 @@ int devfs_symlink(const char*name,const char*target){
 	}
 	return 0;
 fail:
-	free(e);
+	devfs_entry_free(e);
 	RET(r);
 }
 
@@ -573,24 +592,26 @@ int devfs_mkdir(const char*name){
 		spinlock_unlock(&devices_lock);
 		return r;
 	}
-	if(unlikely(!(e=zalloc(sizeof(devfs_entry))))){
-		spinlock_unlock(&devices_lock);
-		RET(ENOMEM);
-	}
+	spinlock_unlock(&devices_lock);
+	if(unlikely(!(e=zalloc(sizeof(devfs_entry)))))RET(ENOMEM);
 	strlcpy(e->name,name,sizeof(e->name));
 	e->type=FILE_FOLDER,e->mode=S_IRWXU|S_IRGRP|S_IXGRP|S_IROTH|S_IXOTH;
-	if(list_obj_add_new(&devices,e)!=0)r=errno?:ENOMEM;
+	if((r=devfs_entry_init(e))){devfs_entry_free(e);return r;}
+	spinlock_lock(&devices_lock);
+	devfs_entry*existing=lookup_name_locked(name);
+	if(existing)r=existing->type==FILE_FOLDER?0:EEXIST;
+	else if(list_obj_add_new(&devices,e)!=0)r=errno?:ENOMEM;
 	spinlock_unlock(&devices_lock);
-	if(r){
-		free(e);
-		RET(r);
+	if(r||existing){
+		devfs_entry_free(e);
+		return r;
 	}
 	if(dev_root&&unlikely((r=populate_one(e))!=0)){
 		log_warn("create /dev/%s failed: %s",name,strerror(r));
 		spinlock_lock(&devices_lock);
 		list_obj_del_data(&devices,e,NULL);
 		spinlock_unlock(&devices_lock);
-		free(e);
+		devfs_entry_free(e);
 	}
 	return r;
 }
@@ -664,7 +685,7 @@ int devfs_unlink(const char*name,const char*target){
 	}
 	list_obj_del_data(&devices,e,NULL);
 	spinlock_unlock(&devices_lock);
-	free(e);
+	devfs_entry_free(e);
 	return 0;
 fail:
 	if(node)file_unref(node);
@@ -689,11 +710,13 @@ int devfs_bind(file*fo){
 	else e=NULL;
 	spinlock_unlock(&devices_lock);
 	if(unlikely(!e))RET(ENXIO);
-	fo->ops=ops;
-	fo->private=data;
-	if(fo->ops->open&&unlikely((r=fo->ops->open(fo,data))!=0)){
-		fo->ops=NULL;
-		fo->private=NULL;
+	if(!(r=security_device_open(fo,e))){
+		fo->ops=ops;
+		fo->private=data;
+		if(ops->open&&unlikely((r=ops->open(fo,data))!=0)){
+			fo->ops=NULL;
+			fo->private=NULL;
+		}
 	}
 	spinlock_lock(&devices_lock);
 	WARN_ON(!e->binders);

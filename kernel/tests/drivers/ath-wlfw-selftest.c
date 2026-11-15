@@ -168,6 +168,8 @@ static int snoc_test(unsigned absent,unsigned bad,bool rejected,bool host_not_su
 	CHECK(!file_open(NULL,&fo,absent&2?"/tmp/bdwlan.bin":"/tmp/ath-wlfw-selftest.bin",FILE_CREATE|FILE_RW));
 	CHECK(!file_truncate(fo,0));
 	CHECK(!file_write(fo,image,7000,&written)&&written==7000);
+	file_unref(fo);fo=NULL;
+	CHECK(!file_open(NULL,&fo,absent&2?"/tmp/bdwlan.bin":"/tmp/ath-wlfw-selftest.bin",FILE_READ));
 	CHECK(!fdt_create_empty_tree(tree,sizeof(tree)));
 	CHECK(!fdt_setprop_u32(tree,0,"#address-cells",2));
 	CHECK(!fdt_setprop_u32(tree,0,"#size-cells",2));
@@ -352,6 +354,8 @@ static int ath11k_test(bool fixed,unsigned absent,unsigned bad,bool rejected,boo
 		size_t written;
 		CHECK(!file_open(NULL,&files[i],names[i],FILE_CREATE|FILE_RW));
 		CHECK(!file_truncate(files[i],0)&&!file_write(files[i],image,sizeof(image),&written)&&written==sizeof(image));
+		file_unref(files[i]);files[i]=NULL;
+		CHECK(!file_open(NULL,&files[i],names[i],FILE_READ));
 	}
 	p.ep=(qrtr_endpoint){.xmit=peer_xmit,.priv=&p};
 	CHECK(!qrtr_endpoint_register(&p.ep,27));

@@ -247,6 +247,8 @@ static int mhi_selftest(void){
 	if((r=file_open(NULL,&fo,path,FILE_CREATE|FILE_RW)))goto out;
 	if((r=file_truncate(fo,0))||(r=file_write(fo,image,sizeof(image),&written)))goto out;
 	if(written!=sizeof(image)){r=EIO;goto out;}
+	file_unref(fo);fo=NULL;
+	if((r=file_open(NULL,&fo,path,FILE_READ)))goto out;
 	if((r=mhi_test_reset(&t->cntrl))||(r=mhi_register_controller(&t->cntrl,&config)))goto out;
 	if((r=mhi_test_boot(t)))goto out;
 	h=t->cntrl.host;

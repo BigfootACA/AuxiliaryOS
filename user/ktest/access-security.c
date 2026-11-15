@@ -12,6 +12,8 @@
 #include <netinet/in.h>
 #include <ipcbus.h>
 #include <sys/wait.h>
+#include <stdc/syscall.h>
+#include <linux/kexec.h>
 #include "access.h"
 
 extern void ktest_check(bool ok, const char *what);
@@ -118,6 +120,29 @@ static void security_hooks(void)
 	if(bus>=0)ipcbus_destroy(bus);
 	ktest_check(busctl_call("Allowed")==0,"LSM: busctl control method succeeds");
 	ktest_check(busctl_call("Denied")==1,"LSM: method veto reaches busctl call");
+	ktest_check(prctl(PR_SET_NAME,"lsm-device-deny",0,0,0)==0,"LSM: select device veto");
+	errno=0;
+	file=open("/dev/null",O_RDONLY);
+	ktest_check(file==-1&&errno==EACCES,"LSM: device_open veto reaches open");
+	if(file>=0)close(file);
+	prctl(PR_SET_NAME,original,0,0,0);
+	file=open("/dev/null",O_RDONLY);
+	ktest_check(file>=0,"LSM: device open recovers after veto");
+	if(file>=0)close(file);
+#ifdef __aarch64__
+	file=open(path,O_CREAT|O_EXCL|O_RDWR,0600);
+	char image[64]={0};
+	ktest_check(file>=0&&write(file,image,sizeof(image))==sizeof(image),"LSM: create invalid kexec input");
+	if(file>=0)close(file);
+	file=open(path,O_RDONLY);
+	ktest_check(syscall(294,file,-1,0,0,KEXEC_FILE_NO_INITRAMFS,0)==-ENOEXEC,"LSM: kexec control reaches image parser");
+	prctl(PR_SET_NAME,"lsm-read-deny",0,0,0);
+	ktest_check(syscall(294,file,-1,0,0,KEXEC_FILE_NO_INITRAMFS,0)==-EACCES,"LSM: kernel_read_file veto reaches kexec_file_load");
+	prctl(PR_SET_NAME,original,0,0,0);
+	ktest_check(syscall(294,file,-1,0,0,KEXEC_FILE_NO_INITRAMFS,0)==-ENOEXEC,"LSM: kexec read recovers after veto");
+	if(file>=0)close(file);
+	unlink(path);
+#endif
 }
 
 KTEST_ACCESS(security_hooks_test, "security-hooks", security_hooks);

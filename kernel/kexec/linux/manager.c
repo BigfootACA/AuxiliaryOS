@@ -87,7 +87,10 @@ int kexec_linux_load(mm_struct*mm,uintn_t entry,size_t count,uintn_t segments,ui
 	if(flags&~KEXEC_ARCH_MASK)return ENOTSUP;
 	if(!count)return kexec_linux_unload();
 	if(!mm||!segments)return EFAULT;
-	int error=mutex_trylock(&image_lock);
+	int error=security_locked_down(LOCKDOWN_KEXEC);
+	if(!error)error=security_kernel_load_data(READING_KEXEC_IMAGE,NULL,0);
+	if(error)return error;
+	error=mutex_trylock(&image_lock);
 	if(error)return EBUSY;
 	kexec_linux_image*replacement=NULL;
 	error=kexec_linux_build_segments(mm,entry,count,segments,&replacement);
@@ -102,7 +105,9 @@ int kexec_linux_file_load(mm_struct*mm,int kernel_fd,int initrd_fd,size_t comman
 	if(flags&~KEXEC_LINUX_FILE_FLAGS)return EINVAL;
 	if(flags&KEXEC_FILE_ON_CRASH)return ENOTSUP;
 	if(flags&KEXEC_FILE_UNLOAD)return kexec_linux_unload();
-	int error=mutex_trylock(&image_lock);
+	int error=security_locked_down(LOCKDOWN_KEXEC);
+	if(error)return error;
+	error=mutex_trylock(&image_lock);
 	if(error)return EBUSY;
 	kexec_linux_image*replacement=NULL;
 	error=kexec_linux_build_file(mm,kernel_fd,initrd_fd,commandline_length,commandline,flags,&replacement);

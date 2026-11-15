@@ -5,6 +5,7 @@
 #include <kernel/core/log.h>
 #include <kernel/core/irq.h>
 #include <kernel/security/security.h>
+#include <kernel/security/read-file.h>
 #include <kernel/task/task.h>
 #include <kernel/tests/selftest.h>
 #include <kernel/time/clocksource.h>
@@ -76,6 +77,21 @@ static int deny_method(const struct perm_cred *sender,struct ipcbus_entry *entry
 	return selected(task_current())?EACCES:0;
 }
 
+static int deny_read_file(struct file *file,unsigned id,bool contents)
+{
+	(void)file;(void)contents;
+	struct task *task=task_current();
+	return id==READING_KEXEC_IMAGE&&task&&task->name&&
+		!strcmp(task->name,"lsm-read-deny")?EACCES:0;
+}
+
+static int deny_device(struct file *file,const struct devfs_entry *entry)
+{
+	(void)file;(void)entry;
+	struct task *task=task_current();
+	return task&&task->name&&!strcmp(task->name,"lsm-device-deny")?EACCES:0;
+}
+
 static int fixture_method(ipcbus_kcall *call,void *data)
 {
 	(void)call;(void)data;
@@ -98,6 +114,7 @@ static const struct security_operations test_ops = {
 	.inode_create=deny_create,
 	.socket_bind=deny_bind,
 	.ipcbus_method_call=deny_method,
+	.kernel_read_file=deny_read_file,.device_open=deny_device,
 };
 static const struct security_blob_sizes test_blobs = {
 	.size[SECURITY_BLOB_TASK] = 17,

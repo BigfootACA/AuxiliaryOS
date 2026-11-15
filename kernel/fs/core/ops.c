@@ -348,6 +348,8 @@ int file_ioctl(
 	if(unlikely(!fo||!result))RET(EINVAL);
 	int error=security_file_ioctl(fo,action,value);
 	if(error)return error;
+	if((fo->type==FILE_CHAR||fo->type==FILE_BLOCK)&&
+		(error=security_device_ioctl(fo,action)))return error;
 	*result=0;
 	if(fo->ops){
 		if(unlikely(!fo->ops->ioctl))RET(ENOTTY);

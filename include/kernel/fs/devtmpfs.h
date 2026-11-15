@@ -16,6 +16,10 @@ extern size_t devfs_uevent_trigger(void);
 #endif
 
 #if defined(HAVE_file_operations)&&defined(HAVE_file_type)&&defined(HAVE_mode_t)&&defined(HAVE_dev_t)
+struct devfs_entry;
+extern void*devfs_security_blob(const struct devfs_entry*entry);
+extern const char*devfs_entry_name(const struct devfs_entry*entry);
+extern dev_t devfs_entry_rdev(const struct devfs_entry*entry);
 typedef struct devfs_unregister_item{
 	const char*name;
 	file_type type;

@@ -16,6 +16,8 @@
 #include<string.h>
 #include<limits.h>
 #include<reference/arm64-image.h>
+#include<kernel/security/security.h>
+#include<kernel/security/read-file.h>
 
 #define KEXEC_LINUX_FILE_FLAGS (KEXEC_FILE_UNLOAD|KEXEC_FILE_ON_CRASH|KEXEC_FILE_NO_INITRAMFS|KEXEC_FILE_DEBUG|KEXEC_FILE_NO_CMA|KEXEC_FILE_FORCE_DTB)
 
@@ -40,6 +42,7 @@ typedef struct kexec_linux_layout{
 typedef struct kexec_linux_input{
 	file*fo;
 	file_read_guard*guard;
+	void*data;
 	size_t size;
 }kexec_linux_input;
 
@@ -49,7 +52,7 @@ extern int kexec_linux_build_segments(mm_struct*mm,uintn_t entry,size_t count,ui
 extern int kexec_linux_build_file(
 	mm_struct*mm,int kernel_fd,int initrd_fd,size_t commandline_length,uintn_t commandline,uintn_t flags,kexec_linux_image**out
 );
-extern int kexec_linux_input_open(int descriptor,kexec_linux_input*out);
+extern int kexec_linux_input_open(int descriptor,unsigned id,kexec_linux_input*out);
 extern void kexec_linux_input_close(kexec_linux_input*input);
 extern int kexec_linux_input_read(void*input,size_t offset,void*buffer,size_t length);
 extern int kexec_linux_find_layout(const arm64_image_header*header,size_t initrd,size_t dtb,kexec_linux_layout*out);

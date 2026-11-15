@@ -4,6 +4,8 @@
 #include"variable-store.h"
 #include<kernel/fs/filesystem.h>
 #include<kernel/firmware/efi-variable.h>
+#include<kernel/security/security.h>
+#include<kernel/security/read-file.h>
 
 #define EFI_VARIABLE_STORE_DIRECTORY "/var/lib/efi"
 #define EFI_VARIABLE_STORE_BASENAME "variables"
@@ -195,6 +197,7 @@ efi_status efi_variable_set(efi_domain*domain,const char16*name,const efi_guid*g
 	efi_status attach_status=EFI_SUCCESS;
 	efi_status status;
 	if(!domain||!guid||name_size<=sizeof(char16)||size>EFI_VARIABLE_DATA_MAX||(size&&!data))return EFI_INVALID_PARAMETER;
+	if(security_locked_down(LOCKDOWN_EFI_TEST))return EFI_SECURITY_VIOLATION;
 	if((status=attribute_status(attributes,deleting))!=EFI_SUCCESS)return status;
 	if(!deleting&&(attributes&EFI_VARIABLE_NON_VOLATILE)&&!domain->variable_store&&domain->id==1)
 		attach_status=efi_variables_attach_default_store(domain);

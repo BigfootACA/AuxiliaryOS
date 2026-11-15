@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #define TAG "module"
 #include"private.h"
+#include<kernel/security/security.h>
+#include<kernel/security/read-file.h>
 
 module*modules;
 mutex module_lock=mutex_initiator("module");
@@ -170,6 +172,8 @@ int module_load_locked(const char*name,const void*image,size_t size,const char*a
 	if(!module_name_valid(name)||!image||!size)return EINVAL;
 	if(size>MODULE_MAX_SIZE||(args&&strlen(args)>=1024))return E2BIG;
 	if(depth>MODULE_MAX_DEPTH)return ELOOP;
+	if((r=security_locked_down(LOCKDOWN_MODULE_SIGNATURE)))return r;
+	if((r=security_kernel_load_data(READING_MODULE,image,size)))return r;
 	if((m=module_find(name)))return m->state==MODULE_LIVE?EEXIST:ELOOP;
 	if(!(m=zalloc(sizeof(*m))))return ENOMEM;
 	strcpy(m->name,name);
@@ -232,9 +236,11 @@ static int module_load_file_locked(const char*path,const char*args,unsigned dept
 	if((r=file_open_retry(NULL,&f,path,FILE_READ)))return r;
 	if((r=file_get_size(f,&size)))goto done;
 	if(!size||size>MODULE_MAX_SIZE){r=E2BIG;goto done;}
+	if((r=security_kernel_read_file(f,READING_MODULE,true)))goto done;
 	if(!(image=malloc(size))){r=ENOMEM;goto done;}
 	if((r=file_read(f,image,size,&used)))goto done;
 	if(used!=size){r=EIO;goto done;}
+	if((r=security_kernel_post_read_file(f,image,size,READING_MODULE)))goto done;
 	r=module_load_locked(name,image,size,args,depth);
 done:
 	free(image);
@@ -254,6 +260,8 @@ int module_request_locked(const char*name,const char*args,unsigned depth){
 	char path[128];
 	module*m;
 	if(!module_name_valid(name))return EINVAL;
+	int error=security_kernel_module_request(name);
+	if(error)return error;
 	if((m=module_find(name)))return m->state==MODULE_LIVE?0:ELOOP;
 	snprintf(path,sizeof(path),"/lib/modules/%s.ko",name);
 	return module_load_file_locked(path,args,depth);
