@@ -28,6 +28,14 @@ under that key. Launch also compares the installed archive to its indexed
 hash. Existing unsigned installations require signing or explicit developer
 policy before they can launch.
 
+A signed package may declare `tzdata.entry` as a directory of TZif files.
+pkgd permits one such package, copies that directory from the immutable archive
+to `/var/lib/auxiliaryos/tzdata/` and publishes it as the `zoneinfo` symlink;
+libc searches that overlay for zone names when `TZDIR` is unset. Installation,
+replacement and removal update the copy and symlink from the package index.
+Before using or refreshing the overlay, pkgd reauthenticates the stored archive
+and compares its signer, digest and manifest with the committed index entry.
+
 Only the bounded central-directory and content processing needed for the
 signature transcript precedes authentication. Full archive consistency,
 manifest, XML and desktop parsing follows authentication. Entry names must

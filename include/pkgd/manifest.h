@@ -37,6 +37,7 @@ typedef enum pkgd_config_type{
 	PKGD_CONFIG_APP,
 	PKGD_CONFIG_ICON_THEME,
 	PKGD_CONFIG_THEME,
+	PKGD_CONFIG_TZDATA,
 }pkgd_config_type;
 
 typedef struct pkgd_config{

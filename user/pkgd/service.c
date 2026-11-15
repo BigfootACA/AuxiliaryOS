@@ -22,6 +22,7 @@
 #include<sys/wait.h>
 #include<poll.h>
 #include<time.h>
+#include<tzdata.h>
 #include<unistd.h>
 
 #define PKGD_INDEX_MAX (4U*1024U*1024U)
@@ -88,6 +89,7 @@ static bool namespace_reconcile_startup;
 #ifdef PKGD_TEST
 static int namespace_reconcile_error;
 #endif
+static bool tzdata_reconcile_pending,tzdata_reconcile_reported;
 static int admitted;
 static volatile int*service_stop;
 static int service_bus=-1;
@@ -116,6 +118,8 @@ static bool request_alive(void){
 static int format(char*out,size_t size,const char*fmt,...);
 static void report_error(const char*step,int error);
 static const pkgd_config*record_app(const pkgd_record*record);
+static const pkgd_config*record_tzdata(const pkgd_record*record);
+static const pkgd_config*manifest_tzdata(const pkgd_manifest*manifest);
 static int package_stop(const char*id,bool force);
 
 static void app_child_signal(int number){
@@ -456,6 +460,14 @@ static cJSON* manifest_json(const pkgd_manifest*manifest){
 		   !add_string_array(object,"bus",manifest->permission_bus[0],
 		   sizeof(manifest->permission_bus[0]),manifest->permission_bus_count)||
 		   !cJSON_AddItemToObject(root,"permissions",object)){cJSON_Delete(object);goto fail;}
+	}
+	for(size_t i=0;i<manifest->config_count;i++){
+		const pkgd_config*config=manifest->configs+i;
+		if(config->type!=PKGD_CONFIG_TZDATA)continue;
+		object=cJSON_CreateObject();
+		if(!object||!cJSON_AddStringToObject(object,"entry",config->entry)||
+		   !cJSON_AddItemToObject(root,"tzdata",object)){cJSON_Delete(object);goto fail;}
+		break;
 	}
 	array=cJSON_CreateArray();
 	if(!array)goto fail;
@@ -879,6 +891,155 @@ static int mount_root(const pkgd_record*record){
 	return mount_root_name(record->root);
 }
 
+static int tzdata_parent(void){
+	struct stat st;int fd;
+	if((fd=ensure_store())<0)return -1;
+	if(close(fd)<0)return -1;
+	if(mkdir(TZDATA_DIR,0755)<0&&errno!=EEXIST)return -1;
+	if((fd=open(TZDATA_DIR,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC))<0)return -1;
+	if(fstat(fd,&st)<0||st.st_uid||(st.st_mode&022)){close(fd);errno=EACCES;return -1;}
+	return fd;
+}
+
+static int tzdata_copy_path(const pkgd_record*record,char*path,size_t size){
+	return format(path,size,"%s/%s",TZDATA_DIR,record->root);
+}
+
+static int tzdata_source_path(const pkgd_record*record,char*path,size_t size){
+	return format(path,size,"%s/%s/archive.zip",PKGD_STORE,record->root);
+}
+
+static bool tzdata_copy_ready(const char*path){
+	struct stat st;int fd=open(path,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+	bool ready=fd>=0&&fstat(fd,&st)==0&&S_ISDIR(st.st_mode)&&!st.st_uid&&!(st.st_mode&022);
+	if(fd>=0)close(fd);
+	return ready;
+}
+
+static int tzdata_copy_record(const pkgd_record*record,const char*copy,
+	const void*data,size_t length)
+{
+	const pkgd_config*config=record_tzdata(record);
+	char temp[PKGD_PATH_MAX];
+	int parent=-1,dirfd=-1,result=-1,failure=0;
+	if(!config){errno=EINVAL;return -1;}
+	if(format(temp,sizeof(temp),"%s/.copy-%u",TZDATA_DIR,(unsigned)getpid())<0)return -1;
+	(void)remove_tree_path(temp);
+	if(remove_tree_path(copy)<0)return -1;
+	if(mkdir(temp,0755)<0)return -1;
+	if((dirfd=open(temp,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC))<0)goto done;
+	if(pkgd_archive_extract(data,length,config->entry,dirfd)<0)goto done;
+	if(fchmod(dirfd,0555)<0||fsync(dirfd)<0)goto done;
+	if(close(dirfd)<0){dirfd=-1;goto done;}
+	dirfd=-1;
+	if(rename(temp,copy)<0)goto done;
+	if((parent=tzdata_parent())<0)goto done;
+	if(fsync(parent)<0)goto done;
+	result=0;
+done:
+	if(result<0&&!failure)failure=errno?errno:EIO;
+	if(parent>=0)close(parent);
+	if(dirfd>=0)close(dirfd);
+	if(result<0){remove_tree_path(temp);errno=failure;}
+	return result;
+}
+
+static void tzdata_cleanup(const pkgd_record*record){
+	char buffer[4096],path[PKGD_PATH_MAX];ssize_t length;
+	int fd=open(TZDATA_DIR,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+	if(fd<0)return;
+	while((length=getdents64(fd,buffer,sizeof(buffer)))>0)
+		for(size_t at=0;at<(size_t)length;){
+			pkgd_dir_entry*entry=(pkgd_dir_entry*)(buffer+at);
+			bool stale;
+			if(!entry->record_length||at+entry->record_length>(size_t)length)goto done;
+			at+=entry->record_length;
+			if(!strncmp(entry->name,"zoneinfo.tmp.",13)){
+				if(format(path,sizeof(path),"%s/%s",TZDATA_DIR,entry->name)>=0)unlink(path);
+				continue;
+			}
+			stale=!strncmp(entry->name,".copy-",6)||
+				(!strncmp(entry->name,"pkg-",4)&&
+				 (!record||strcmp(entry->name,record->root)));
+			if(!stale||format(path,sizeof(path),"%s/%s",TZDATA_DIR,entry->name)<0)
+				continue;
+			(void)remove_tree_path(path);
+		}
+done:
+	close(fd);
+}
+
+static int tzdata_publish(const pkgd_record*record){
+	char target[PKGD_PATH_MAX],temp[PKGD_PATH_MAX];
+	int dir=-1,result=-1,failure=0;
+	if((dir=tzdata_parent())<0)return -1;
+	if(record){
+		if(tzdata_copy_path(record,target,sizeof(target))<0||format(temp,sizeof(temp),
+		   "%s.tmp.%u",TZDATA_OVERLAY,(unsigned)getpid())<0)goto done;
+		(void)unlink(temp);
+		if(symlink(target,temp)<0){failure=errno;goto done;}
+		if(rename(temp,TZDATA_OVERLAY)<0){failure=errno;unlink(temp);goto done;}
+	}else if(unlink(TZDATA_OVERLAY)<0&&errno!=ENOENT){failure=errno;goto done;}
+	result=fsync(dir);
+done:
+	if(result<0&&!failure)failure=errno?errno:EIO;
+	if(dir>=0)close(dir);
+	if(result<0)errno=failure;
+	return result;
+}
+
+static int tzdata_reconcile(int bus){
+	pkgd_record*records=NULL;const pkgd_record*record=NULL;
+	char archive[PKGD_PATH_MAX],copy[PKGD_PATH_MAX],hash[65],signer[65];
+	pkgd_manifest*verified=NULL;void*data=NULL;size_t length=0,count=0;
+	int result=-1,failure=0;
+	if(index_load(&records,&count)<0){
+		if(errno!=ENOENT)goto done;
+		count=0;
+	}
+	for(size_t i=0;i<count;i++)if(record_tzdata(records+i)){record=records+i;break;}
+	if(record){
+		const pkgd_config*config=record_tzdata(record),*checked;
+		if(!config||tzdata_source_path(record,archive,sizeof(archive))<0)goto done;
+		if(read_small_file(archive,&data,&length,PKGD_ARCHIVE_MAX)<0||
+		   pkgd_archive_authenticate(bus,data,length,signer)<0||
+		   strcmp(signer,record->signer)||
+		   !(verified=calloc(1,sizeof(*verified)))||
+		   pkgd_archive_validate(data,length,verified,hash)<0||
+		   strcmp(hash,record->hash)||strcmp(verified->id,record->manifest.id)||
+		   !(checked=manifest_tzdata(verified))||strcmp(checked->entry,config->entry)){
+			errno=EKEYREJECTED;goto done;
+		}
+		if(tzdata_copy_path(record,copy,sizeof(copy))<0)goto done;
+		if(!tzdata_copy_ready(copy)&&tzdata_copy_record(record,copy,data,length)<0)goto done;
+	}
+	if(tzdata_publish(record)<0)goto done;
+	tzdata_cleanup(record);
+	result=0;
+done:
+	failure=result<0?errno:0;
+	free(data);free(verified);
+	free(records);
+	if(result<0)errno=failure;
+	return result;
+}
+
+static int tzdata_settle(int bus){
+	if(!tzdata_reconcile_pending)return 0;
+	if(tzdata_reconcile(bus)<0){
+		int saved=errno;
+		if(!tzdata_reconcile_reported)report_error("reconcile time zone data",saved);
+		tzdata_reconcile_reported=true;errno=saved;return -1;
+	}
+	tzdata_reconcile_pending=tzdata_reconcile_reported=false;
+	return 0;
+}
+
+static void tzdata_kick(int bus){
+	tzdata_reconcile_pending=true;
+	(void)tzdata_settle(bus);
+}
+
 static void report_error(const char*step,int error){
 	if(error)fprintf(stderr,"pkgd: %s: %s\n",step,strerror(error));
 }
@@ -1204,6 +1365,16 @@ static const pkgd_config*record_app(const pkgd_record*record){
 	return NULL;
 }
 
+static const pkgd_config*record_tzdata(const pkgd_record*record){
+	return manifest_tzdata(&record->manifest);
+}
+
+static const pkgd_config*manifest_tzdata(const pkgd_manifest*manifest){
+	for(size_t i=0;i<manifest->config_count;i++)
+		if(manifest->configs[i].type==PKGD_CONFIG_TZDATA)return manifest->configs+i;
+	return NULL;
+}
+
 typedef struct prompt_result{bool done;int error;int64_t choice;}prompt_result;
 
 static void prompt_done(int bus,int handle,const ipcbus_message*msg,void*opaque){
@@ -1248,7 +1419,7 @@ static int install_fd(int bus,uid_t uid,gid_t gid,int fd,bool override){
 	pkgd_record*records=NULL,*record=calloc(1,sizeof(*record)),*existing=NULL;
 	size_t count=0,next_count,replace=0;
 	void*data=NULL;size_t length=0;int dirfd=-1,result=-1,failure=0;
-	bool begun=false,replacing=false,publisher_changed=false;
+	bool begun=false,replacing=false,publisher_changed=false,was_tzdata=false;
 	char stage_path[PKGD_PATH_MAX],root_path[PKGD_PATH_MAX],old_path[PKGD_PATH_MAX],trash[PKGD_PATH_MAX];
 	char old_root[PKGD_ROOT_MAX]={0};
 	char*json=NULL;char*descriptor=NULL;
@@ -1265,7 +1436,12 @@ static int install_fd(int bus,uid_t uid,gid_t gid,int fd,bool override){
 	record->owner=uid;record->group=gid;
 	STAGE("index-load");
 	if(index_load(&records,&count)<0)goto done;
+	if(record_tzdata(record))for(size_t i=0;i<count;i++)
+		if(strcmp(records[i].manifest.id,record->manifest.id)&&record_tzdata(records+i)){
+			errno=EBUSY;goto done;
+		}
 	if(record_find(records,count,record->manifest.id,&existing)==0){
+		was_tzdata=record_tzdata(existing)!=NULL;
 		if(uid&&existing->owner!=uid){errno=EACCES;goto done;}
 		if(!strcmp(existing->hash,record->hash)){errno=EEXIST;goto done;}
 		if(existing->owner!=uid){record->owner=existing->owner;record->group=existing->group;}
@@ -1338,6 +1514,7 @@ static int install_fd(int bus,uid_t uid,gid_t gid,int fd,bool override){
 	if(old_root[0]&&(FAULT(PKGD_FAULT_OLD_REMOVE)||remove_tree_path(trash)<0))goto done;
 	result=transaction_finish();
 	if(!result&&record_app(record))app_namespaces_kick(bus);
+	if(!result&&(record_tzdata(record)||was_tzdata))tzdata_kick(bus);
 done:
 	if(result<0){
 		failure=errno?errno:EIO;
@@ -1369,10 +1546,11 @@ static int remove_id(int bus,uid_t uid,const char*id){
 	pkgd_record*records=NULL,*record=NULL;size_t count=0,index=0;
 	char root_path[PKGD_PATH_MAX],trash[PKGD_PATH_MAX];int result=-1,failure=0;
 	int64_t generation=0;
-	bool begun=false;
+	bool begun=false,was_tzdata=false;
 	pkgd_transaction transaction={0};
 	if(!pkgd_installer(bus,uid)){errno=EACCES;goto done;}
 	if(index_load(&records,&count)<0||record_find(records,count,id,&record)<0)goto done;
+	was_tzdata=record_tzdata(record)!=NULL;
 	if(uid&&record->owner!=uid){errno=EACCES;goto done;}
 	if(uid){
 		char subject[512];
@@ -1403,6 +1581,7 @@ static int remove_id(int bus,uid_t uid,const char*id){
 	if(FAULT(PKGD_FAULT_REMOVE_TRASH)||remove_tree_path(trash)<0)goto done;
 	result=transaction_finish();
 	if(!result)app_namespaces_kick(bus);
+	if(!result&&was_tzdata)tzdata_kick(bus);
 done:
 	if(result<0){
 		failure=errno?errno:EIO;
@@ -2009,6 +2188,10 @@ int pkgd_test_namespaces_settle(int bus){
 	namespace_reconcile_pending=true;
 	return app_namespaces_settle(bus);
 }
+int pkgd_test_tzdata_settle(int bus){
+	tzdata_reconcile_pending=true;
+	return tzdata_settle(bus);
+}
 int pkgd_test_namespaces_pending(void){return namespace_reconcile_pending;}
 int pkgd_test_namespaces_error(void){return namespace_reconcile_error;}
 int pkgd_test_pending(void){return access(PKGD_TXN,F_OK)==0;}
@@ -2104,6 +2287,11 @@ int pkgd_service(volatile int*stop){
 	if(publish_policy(bus)<0){ipcbus_destroy(bus);return -1;}
 	if(transaction_recover()<0){ipcbus_destroy(bus);return -1;}
 	if(pkgd_security_init(bus)<0){ipcbus_destroy(bus);return -1;}
+	tzdata_reconcile_pending=true;
+	for(unsigned attempt=0;attempt<100;attempt++){
+		if(tzdata_settle(bus)==0)break;
+		if(usleep(10000)<0)break;
+	}
 	namespace_reconcile_startup=true;
 	namespace_reconcile_pending=true;
 	for(unsigned attempt=0;attempt<100;attempt++){
@@ -2138,6 +2326,7 @@ int pkgd_service(volatile int*stop){
 		if(admit()){
 			if(app_child_event||app_children)app_children_reap(bus);
 			if(namespace_reconcile_pending)(void)app_namespaces_settle(bus);
+			if(tzdata_reconcile_pending)(void)tzdata_settle(bus);
 			release();
 		}
 		if(ipcbus_poll(bus,1000)<0&&errno!=EINTR)break;

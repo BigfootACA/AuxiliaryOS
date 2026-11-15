@@ -527,9 +527,21 @@ static int parse_receiver(pkgd_receiver*receiver,const cJSON*object,const char*p
 	return 0;
 }
 
+static int parse_tzdata(pkgd_manifest*out,const cJSON*object){
+	static const char*const keys[]={"entry"};
+	pkgd_config*config=&out->configs[0];
+	if(out->config_count||object_keys(object,keys,sizeof(keys)/sizeof(keys[0]))<0||
+	   optional_string(config->entry,sizeof(config->entry),object,"entry",true)<0||
+	   !pkgd_path_valid(config->entry)){errno=EINVAL;return -1;}
+	config->type=PKGD_CONFIG_TZDATA;
+	out->config_count=1;
+	return 0;
+}
+
 static int derive_config(pkgd_manifest*out){
 	const pkgd_activity*launcher=NULL;
 	if(!out->activity_count)return 0;
+	if(out->config_count){errno=EINVAL;return -1;}
 	for(size_t i=0;i<out->activity_count;i++)if(out->activities[i].launcher){launcher=&out->activities[i];break;}
 	if(!launcher)launcher=&out->activities[0];
 	pkgd_config*config=&out->configs[0];
@@ -598,6 +610,7 @@ const char*pkgd_config_type_name(pkgd_config_type type){
 	case PKGD_CONFIG_APP:return "app";
 	case PKGD_CONFIG_ICON_THEME:return "icon-theme";
 	case PKGD_CONFIG_THEME:return "theme";
+	case PKGD_CONFIG_TZDATA:return "tzdata";
 	default:return "none";
 	}
 }
@@ -614,7 +627,7 @@ const char*pkgd_manifest_title(const pkgd_manifest*manifest,const char*locale){
 int pkgd_manifest_parse(pkgd_manifest*out,const char*json,size_t length){
 	static const char*const root_keys[]={"schema","id","version","minimumFramework",
 		"desktopEntry","label","icon","runtime","instances","shellPolicy","permissions",
-		"activities","services","receivers"};
+		"tzdata","activities","services","receivers"};
 	cJSON*root;const cJSON*value,*array;int64_t schema,framework;
 	if(!out||!json||!length||memchr(json,0,length)){errno=EINVAL;return -1;}
 	memset(out,0,sizeof(*out));
@@ -647,6 +660,8 @@ int pkgd_manifest_parse(pkgd_manifest*out,const char*json,size_t length){
 	if(value&&parse_shell_policy(out,value)<0)goto fail;
 	value=cJSON_GetObjectItem(root,"permissions");
 	if(value&&parse_permissions(out,value)<0)goto fail;
+	value=cJSON_GetObjectItem(root,"tzdata");
+	if(value&&parse_tzdata(out,value)<0)goto fail;
 	array=cJSON_GetObjectItem(root,"activities");
 	if(array){
 		const cJSON*item;

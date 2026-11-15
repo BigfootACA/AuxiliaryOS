@@ -97,6 +97,13 @@ static int entry_find(const archive_entries*entries,const char*path,bool regular
 	return -1;
 }
 
+static int entry_directory(const archive_entries*entries,const char*path){
+	const char*name=path[0]=='/'?path+1:path;
+	for(size_t i=0;i<entries->count;i++)
+		if(!strcmp(entries->path[i],name))return entries->directory[i]?0:-1;
+	return -1;
+}
+
 static int check_type(zip_uint8_t opsys,zip_uint32_t attributes,bool directory){
 	zip_uint32_t mode=attributes>>16;
 	if(opsys!=ZIP_OPSYS_UNIX)return -1;
@@ -122,7 +129,9 @@ static int manifest_check(const pkgd_manifest*manifest,const archive_entries*ent
 		   (manifest->receivers[i].entry[0]&&entry_find(entries,manifest->receivers[i].entry,true)<0))return -1;
 	for(size_t i=0;i<manifest->config_count;i++){
 		const pkgd_config*config=manifest->configs+i;
-		if(config->entry[0]&&entry_find(entries,config->entry,true)<0)return -1;
+		if(config->type==PKGD_CONFIG_TZDATA){
+			if(!config->entry[0]||entry_directory(entries,config->entry)<0)return -1;
+		}else if(config->entry[0]&&entry_find(entries,config->entry,true)<0)return -1;
 		if(config->type==PKGD_CONFIG_APP)
 			for(size_t j=0;j<config->activity_count;j++)
 				if(entry_find(entries,config->activities[j],true)<0)return -1;
@@ -206,8 +215,8 @@ int pkgd_archive_validate(const void*data,size_t length,pkgd_manifest*manifest,c
 	if(entry_find(&entries,"manifest.json",true)==0){
 		if(manifest_read(archive,"manifest.json",&manifest_data,&manifest_length)<0){errno=EINVAL;goto done;}
 		if(pkgd_manifest_parse(manifest,manifest_data,manifest_length)<0)goto done;
-		if(!manifest->desktop_entry[0]||desktop_read(archive,manifest->desktop_entry,&manifest->desktop)<0||
-		   desktop_fallback(manifest)<0)goto done;
+		if(manifest->desktop_entry[0]&&(desktop_read(archive,manifest->desktop_entry,
+		   &manifest->desktop)<0||desktop_fallback(manifest)<0))goto done;
 		for(size_t i=0;i<manifest->activity_count;i++)if(manifest->activities[i].desktop_entry[0]){
 			gui_desktop_entry entry={0};
 			if(desktop_read(archive,manifest->activities[i].desktop_entry,&entry)<0)goto done;
@@ -237,4 +246,114 @@ int pkgd_read_archive(const char*path,pkgd_manifest*manifest,char hash[65]){
 	if(read_file(path,&data,&length)<0)return -1;
 	result=pkgd_archive_validate(data,length,manifest,hash);
 	free(data);return result;
+}
+
+static int archive_mkdir_parents(int directory,const char*path){
+	char parent[ZIPFS_NAME_MAX];size_t length=strlen(path);
+	if(length>=sizeof(parent)){errno=ENAMETOOLONG;return -1;}
+	memcpy(parent,path,length+1U);
+	for(char*at=parent;*at;at++)if(*at=='/'){
+		*at=0;
+		if(mkdirat(directory,parent,0755)<0&&errno!=EEXIST)return -1;
+		*at='/';
+	}
+	return 0;
+}
+
+static int archive_write(int fd,const void*data,size_t length){
+	size_t used=0;
+	while(used<length){
+		ssize_t wrote=write(fd,(const char*)data+used,length-used);
+		if(wrote<0&&errno==EINTR)continue;
+		if(wrote<=0)return -1;
+		used+=(size_t)wrote;
+	}
+	return 0;
+}
+
+static int archive_extract_entry(zip_t*archive,zip_uint64_t index,
+	const char*path,bool directory,int destination,size_t*total)
+{
+	zip_stat_t status;zip_file_t*file=NULL;
+	zip_uint8_t opsys=0;zip_uint32_t attributes=0;
+	unsigned char buffer[4096];int fd=-1,result=-1,failure=0;bool created=false;
+	if(zip_stat_index(archive,index,ZIP_FL_UNCHANGED,&status)<0||
+	   !(status.valid&ZIP_STAT_SIZE)||status.size>PKGD_ENTRY_MAX||
+	   status.size>PKGD_EXPANDED_MAX-*total||
+	   zip_file_get_external_attributes(archive,index,ZIP_FL_UNCHANGED,&opsys,&attributes)<0||
+	   linked_entry(archive,index)||check_type(opsys,attributes,directory)<0){
+		errno=EINVAL;return -1;
+	}
+	if(archive_mkdir_parents(destination,path)<0)return -1;
+	if(directory){
+		if(mkdirat(destination,path,0755)<0&&errno!=EEXIST)return -1;
+		*total+=(size_t)status.size;
+		return 0;
+	}
+	if((fd=openat(destination,path,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0444))<0)
+		return -1;
+	created=true;
+	if(!(file=zip_fopen_index(archive,index,0))){failure=errno?errno:EIO;goto done;}
+	for(;;){
+		zip_int64_t got=zip_fread(file,buffer,sizeof(buffer));
+		if(got<0||(got>0&&archive_write(fd,buffer,(size_t)got)<0)){
+			failure=errno?errno:EIO;goto done;
+		}
+		if(!got)break;
+	}
+	if(zip_fclose(file)!=0){file=NULL;failure=EIO;goto done;}
+	file=NULL;
+	if(fchmod(fd,0444)<0||fsync(fd)<0){failure=errno;goto done;}
+	*total+=(size_t)status.size;result=0;
+done:
+	if(result<0&&!failure)failure=EIO;
+	if(file)zip_fclose(file);
+	if(fd>=0)close(fd);
+	if(result<0){
+		if(created)unlinkat(destination,path,0);
+		errno=failure;
+	}
+	return result;
+}
+
+int pkgd_archive_extract(const void*data,size_t length,const char*entry,int directory){
+	zip_t*archive=NULL;zip_source_t*source=NULL;zip_error_t error;
+	size_t prefix,total=0;bool found=false;
+	int result=-1,failure=0;
+	if(!data||!length||!entry||entry[0]!='/'||!entry[1]){errno=EINVAL;return -1;}
+	prefix=strlen(entry+1);
+	if(prefix>=ZIPFS_NAME_MAX){errno=ENAMETOOLONG;return -1;}
+	zip_error_init(&error);
+	if(!(source=zip_source_buffer_create(data,length,0,&error))){errno=EINVAL;goto done;}
+	if(!(archive=zip_open_from_source(source,ZIP_RDONLY|ZIP_CHECKCONS,&error))){
+		zip_source_free(source);source=NULL;errno=EINVAL;goto done;
+	}
+	source=NULL;
+	zip_int64_t count=zip_get_num_entries(archive,0);
+	if(count<=0||count>PKGD_ENTRY_COUNT_MAX){errno=EFBIG;goto done;}
+	for(zip_uint64_t i=0;i<(zip_uint64_t)count;i++){
+		const char*name=zip_get_name(archive,i,ZIP_FL_ENC_RAW),*relative;
+		char normalized[ZIPFS_NAME_MAX];bool is_directory;
+		if(!name||zipfs_name_normalize(name,strlen(name),normalized,sizeof(normalized),
+		   &is_directory)!=0||!path_depth_ok(normalized)){errno=EINVAL;goto done;}
+		if(strncmp(normalized,entry+1,prefix))continue;
+		if(normalized[prefix]==0){
+			if(!is_directory){errno=EINVAL;goto done;}
+			found=true;continue;
+		}
+		if(normalized[prefix]!='/')continue;
+		relative=normalized+prefix+1U;
+		if(!*relative){errno=EINVAL;goto done;}
+		if(archive_extract_entry(archive,i,relative,is_directory,directory,&total)<0)
+			goto done;
+	}
+	if(!found){errno=ENOENT;goto done;}
+	result=0;
+done:
+	failure=result<0?errno:0;
+	if(archive)zip_discard(archive);
+	if(source)zip_source_free(source);
+	zip_error_fini(&error);
+	if(result<0)errno=failure;
+	return result;
 }

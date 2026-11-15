@@ -18,6 +18,7 @@
 #include<sys/window.h>
 #include<poll.h>
 #include<time.h>
+#include<tzdata.h>
 #include<unistd.h>
 
 #define TEST_UID 1001U
@@ -62,24 +63,33 @@ static int security_set(const char*path,const ipcbus_value*value){
 static int authenticate_fixture(const char*name);
 
 static bool security_setup(void){
-	char signer[2048],apphost[2048];ssize_t signer_length,apphost_length;
+	char signer[2048],apphost[2048],tzdata_pem[2048];
+	ssize_t signer_length,apphost_length,tzdata_length;
 	int fd=open("/tests/extpkg/fixtures/signer.pem",O_RDONLY|O_CLOEXEC);
 	signer_length=fd<0?-1:read(fd,signer,sizeof(signer)-1);
 	if(fd>=0)close(fd);
 	fd=open("/tests/extpkg/fixtures/apphost.pem",O_RDONLY|O_CLOEXEC);
 	apphost_length=fd<0?-1:read(fd,apphost,sizeof(apphost)-1);
 	if(fd>=0)close(fd);
-	if(signer_length<=0)return false;
+	fd=open("/tests/extpkg/fixtures/tzdata.pem",O_RDONLY|O_CLOEXEC);
+	tzdata_length=fd<0?-1:read(fd,tzdata_pem,sizeof(tzdata_pem)-1);
+	if(fd>=0)close(fd);
+	if(signer_length<=0||tzdata_length<=0)return false;
 	signer[signer_length]=0;
 	if(apphost_length>0)apphost[apphost_length]=0;
+	tzdata_pem[tzdata_length]=0;
 	ipcbus_value*key=ipcbus_value_string(signer),*apphost_key=
 		apphost_length>0?ipcbus_value_string(apphost):NULL;
+	ipcbus_value*tzdata_key=ipcbus_value_string(tzdata_pem);
 	ipcbus_value*allowed=ipcbus_value_bool(true);int bus=ipcbus_create();
-	bool result=bus>=0&&pkgd_security_init(bus)==0&&key&&allowed&&
+	bool result=bus>=0&&pkgd_security_init(bus)==0&&key&&
+		tzdata_key&&allowed&&
 		conf_set(bus,PKGD_SECURITY_NS,"/keys/selftest",key)==0&&
 		(!apphost_key||conf_set(bus,PKGD_SECURITY_NS,"/keys/apphost",apphost_key)==0)&&
+		conf_set(bus,PKGD_SECURITY_NS,"/keys/tzdata",tzdata_key)==0&&
 		conf_set(bus,PKGD_SECURITY_NS,"/installers/1001",allowed)==0;
-	ipcbus_value_free(key);ipcbus_value_free(apphost_key);ipcbus_value_free(allowed);
+	ipcbus_value_free(key);ipcbus_value_free(apphost_key);
+	ipcbus_value_free(tzdata_key);ipcbus_value_free(allowed);
 	if(bus>=0)ipcbus_destroy(bus);
 	return result;
 }
@@ -267,6 +277,21 @@ static void manifest_tests(void){
 	rejects_manifest("package identifier characters are bounded",
 		"{\"schema\":1,\"id\":\"hello/world\",\"version\":{\"code\":1},"
 		"\"desktopEntry\":\"/a.desktop\"}");
+	{
+		static const char timezone[]=
+			"{\"schema\":1,\"id\":\"tzdata-selftest\",\"version\":{\"code\":1},"
+			"\"label\":{\"default\":\"Time zone data\"},"
+			"\"tzdata\":{\"entry\":\"/zoneinfo\"}}";
+		pkgd_manifest*parsed=calloc(1,sizeof(*parsed));
+		check(parsed&&pkgd_manifest_parse(parsed,timezone,strlen(timezone))==0&&
+			parsed->config_count==1&&!strcmp(parsed->configs[0].entry,"/zoneinfo")&&
+			!strcmp(pkgd_config_type_name(parsed->configs[0].type),"tzdata"),
+			"a time zone data package parses into its overlay entry");
+		free(parsed);
+	}
+	rejects_manifest("time zone data requires an entry",
+		"{\"schema\":1,\"id\":\"tzdata-selftest\",\"version\":{\"code\":1},"
+		"\"tzdata\":{}}");
 	rejects_manifest("Car candidates must be declared and exported",
 		"{\"schema\":1,\"id\":\"hello-world\",\"version\":{\"code\":1},"
 		"\"desktopEntry\":\"/a.desktop\",\"shellPolicy\":{\"car\":{\"supported\":true,"
@@ -407,6 +432,94 @@ static int stored_archive_matches(const char*hash){
 	free(manifest);return result;
 }
 
+static bool local_offset(time_t value,long offset,const char*name){
+	struct tm local;
+	bool result;
+	if(!localtime_r(&value,&local)){printf("local time failed\n");return false;}
+	result=local.tm_gmtoff==offset&&local.tm_zone&&!strcmp(local.tm_zone,name);
+	if(!result)printf("local time: offset %ld name %s\n",local.tm_gmtoff,
+		local.tm_zone?local.tm_zone:"(null)");
+	return result;
+}
+
+static bool overlay_link(char*target,size_t size){
+	ssize_t length=readlink("/var/lib/auxiliaryos/tzdata/zoneinfo",target,size-1U);
+	if(length<=0||(size_t)length>=size)return false;
+	target[length]=0;
+	return strstr(target,"/tzdata/pkg-")!=NULL;
+}
+
+static int copy_file(const char*source,const char*destination);
+
+static void tzdata_tests(void){
+	char target[512],before[512],archive[PKGD_PATH_MAX],backup[]=TZDATA_DIR "/.archive-test";
+	char hash[65];time_t zero=0;int fd,bus=-1;
+	unlink("/var/lib/auxiliaryos/tzdata/zoneinfo");
+	unsetenv("TZDIR");
+	setenv("TZ",":Test/Zone",1);
+	check(local_offset(zero,0,"UTC"),"a time zone package starts without an overlay");
+	fd=open(fixture("tzdata-tampered.zip"),O_RDONLY|O_CLOEXEC);
+	check(fd>=0&&pkgd_test_install(fd)<0&&errno==EKEYREJECTED,
+		"a time zone package with a bad signature is rejected");
+	if(fd>=0)close(fd);
+	fd=open(fixture("tzdata-v1.zip"),O_RDONLY|O_CLOEXEC);
+	int installed=fd<0?-1:pkgd_test_install(fd),install_error=errno;
+	check(installed==0,"the first signed time zone package installs");
+	if(installed<0)printf("time zone package install: %s at %s\n",
+		strerror(install_error),pkgd_test_stage());
+	if(fd>=0)close(fd);
+	check(overlay_link(target,sizeof(target)),
+		"installing the package publishes its zoneinfo overlay");
+	fd=open("/var/lib/auxiliaryos/tzdata/zoneinfo/Test/Zone",O_RDONLY|O_CLOEXEC);
+	check(fd>=0,"the overlay exposes time zone files");
+	if(fd<0)printf("time zone overlay open: %s\n",strerror(errno));
+	if(fd>=0){
+		char copied[256],fixture_zone[256];
+		ssize_t copied_length=read(fd,copied,sizeof(copied));
+		int fixture_fd=open("/tests/tzdata/Test/Zone",O_RDONLY|O_CLOEXEC);
+		ssize_t fixture_length=fixture_fd<0?-1:read(fixture_fd,fixture_zone,
+			sizeof(fixture_zone));
+		if(fixture_fd>=0)close(fixture_fd);
+		check(copied_length>0&&copied_length==fixture_length&&
+			!memcmp(copied,fixture_zone,(size_t)copied_length),
+			"the overlay copy matches the package time zone file");
+		close(fd);
+	}
+	check(!getenv("TZDIR")&&getenv("TZ")&&!strcmp(getenv("TZ"),":Test/Zone"),
+		"the time zone test environment selects the overlay");
+	check(local_offset(zero,3600,"TST"),
+		"the overlay changes localtime in the installing process");
+	check(pkgd_test_entry("tzdata-selftest",NULL,hash)==0&&
+		snprintf(archive,sizeof(archive),PKGD_STORE "/pkg-%.16s/archive.zip",hash)<
+		(int)sizeof(archive),"locate the installed time zone archive");
+	check(overlay_link(before,sizeof(before))&&copy_file(archive,backup)==0,
+		"back up the installed time zone archive");
+	check(copy_file(fixture("tzdata-v2.zip"),archive)==0,
+		"replace the installed archive without updating the index");
+	bus=ipcbus_create();
+	check(bus>=0&&pkgd_test_tzdata_settle(bus)<0&&errno==EKEYREJECTED,
+		"reconcile rejects an archive that differs from the index");
+	check(local_offset(zero,3600,"TST")&&overlay_link(target,sizeof(target))&&
+		!strcmp(before,target),"a rejected archive leaves the overlay unchanged");
+	check(copy_file(backup,archive)==0&&pkgd_test_tzdata_settle(bus)==0,
+		"the original archive restores the verified overlay");
+	unlink(backup);
+	if(bus>=0){ipcbus_destroy(bus);bus=-1;}
+	fd=open(fixture("tzdata-v2.zip"),O_RDONLY|O_CLOEXEC);
+	installed=fd<0?-1:pkgd_test_install(fd),install_error=errno;
+	check(installed==0,"a newer signed time zone package replaces it");
+	if(installed<0)printf("time zone package update: %s at %s\n",
+		strerror(install_error),pkgd_test_stage());
+	if(fd>=0)close(fd);
+	check(local_offset(zero,7200,"TST"),"updating the package changes localtime again");
+	check(pkgd_test_remove("tzdata-selftest")==0&&
+		readlink("/var/lib/auxiliaryos/tzdata/zoneinfo",target,sizeof(target))<0&&
+		errno==ENOENT,
+		"removing the package withdraws the overlay");
+	check(local_offset(zero,0,"UTC"),"local time returns to UTC after package removal");
+	unsetenv("TZ");
+}
+
 static int copy_file(const char*source,const char*destination){
 	char buffer[4096];struct stat st;int in=-1,out=-1,result=-1;size_t used=0;
 	if((in=open(source,O_RDONLY|O_CLOEXEC))<0||fstat(in,&st)<0||st.st_size<0||
@@ -486,6 +599,15 @@ static void fixture_tests(void){
 	check(manifest&&load(fixture("sweat-smile-theme.zip"),manifest)==0&&manifest->config_count==1&&
 	      manifest->configs[0].type==PKGD_CONFIG_ICON_THEME&&!strcmp(manifest->id,"legacy-sweat-smile")&&
 	      !strcmp(manifest->name,"Sweat Smile Theme"),"second legacy icon-theme archive is synthesized");
+	{
+		char hash[65];
+		int result=manifest?pkgd_read_archive(fixture("tzdata-v1.zip"),manifest,hash):-1;
+		if(result<0)printf("time zone archive validation: %s\n",strerror(errno));
+		check(result==0&&
+			manifest->config_count==1&&manifest->configs[0].type==PKGD_CONFIG_TZDATA&&
+			!strcmp(manifest->configs[0].entry,"/zoneinfo"),
+			"a signed time zone archive validates its overlay directory");
+	}
 	{
 		const char*unknown=fixture("unknown-layout.zip");FILE*file=fopen(unknown,"wb");
 		static const unsigned char empty_zip[]={0x50,0x4b,0x05,0x06,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0};
@@ -1578,6 +1700,8 @@ static void service_tests(void){
 	free(manifest);
 	bool lifecycle=confd_available();
 	check(security_setup(),"provision isolated root-controlled package trust policy");
+	check(!store_state(0),"time zone package tests start clean");
+	tzdata_tests();
 	authenticity_tests();
 	authorization_tests(install_path,false);
 	check(package_status("Clear",".")==-EINVAL&&package_status("Clear","..")==-EINVAL,

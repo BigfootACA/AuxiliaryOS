@@ -106,6 +106,7 @@ test-initramfs-deps += $(wildcard $(TOPDIR)/tests/extpkg/fixtures/*.zip)
 test-initramfs-deps += $(wildcard $(TOPDIR)/tests/extpkg/fixtures/*.pem)
 test-initramfs-deps += $(TOPDIR)/tests/extpkg/apphost-lifecycle.sh
 test-initramfs-deps += $(shell find $(TOPDIR)/tests/extpkg/fixtures/hello-world -type f 2>/dev/null)
+test-initramfs-deps += $(wildcard $(TOPDIR)/tests/tzdata/Test/*)
 test-initramfs-deps += $(O)/user/pkgd.stripped.elf
 test-initramfs-deps += $(O)/user/apphost.stripped.elf
 test-initramfs-deps += $(O)/user/confd-test.stripped.elf
@@ -241,8 +242,11 @@ $(O)/test-initramfs.cpio: $(O)/initramfs.cpio $(test-initramfs-deps) $(TOPDIR)/i
 	@mkdir -p $(TEST_INITRAMFS_DIR)/tests/extpkg/fixtures
 	@cp $(TOPDIR)/tests/extpkg/apphost-lifecycle.sh $(TEST_INITRAMFS_DIR)/tests/extpkg/
 	@cp -r $(TOPDIR)/tests/extpkg/fixtures/hello-world $(TEST_INITRAMFS_DIR)/tests/extpkg/fixtures/
+	@mkdir -p $(TEST_INITRAMFS_DIR)/tests/tzdata/Test
 	@mkdir -p $(TEST_INITRAMFS_DIR)/tests/qcom-remoteproc
 	@cp $(filter %.zip %.pem,$(test-initramfs-deps)) $(TEST_INITRAMFS_DIR)/tests/extpkg/fixtures/
+	@cp $(filter $(TOPDIR)/tests/tzdata/%,$(test-initramfs-deps)) \
+		$(TEST_INITRAMFS_DIR)/tests/tzdata/Test/
 	@mkdir -p $(TEST_INITRAMFS_DIR)/qcom-power
 	@mkdir -p $(TEST_INITRAMFS_DIR)/fdt-shape
 	@cp $(fdt-shape-dtbs) $(TEST_INITRAMFS_DIR)/fdt-shape/

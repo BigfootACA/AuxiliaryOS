@@ -78,10 +78,12 @@ extern int pkgd_test_running(const char*id);
 extern int pkgd_test_install_as(uid_t uid,gid_t gid,int fd);
 extern int pkgd_test_remove_as(uid_t uid,const char*id);
 extern uid_t pkgd_test_runtime(void);
+extern int pkgd_test_tzdata_settle(int bus);
 #endif
 
 extern int pkgd_archive_validate(const void*data,size_t length,pkgd_manifest*manifest,char hash[65]);
 extern int pkgd_read_archive(const char*path,pkgd_manifest*manifest,char hash[65]);
+extern int pkgd_archive_extract(const void*data,size_t length,const char*entry,int directory);
 extern int pkgd_security_init(int bus);
 extern bool pkgd_installer(int bus,uid_t uid);
 extern bool pkgd_driving_approved(int bus,const char*hash,const char*activity);

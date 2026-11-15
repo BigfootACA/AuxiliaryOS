@@ -1,9 +1,12 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include<stdbool.h>
+#include<fcntl.h>
 #include<stdio.h>
 #include<string.h>
+#include<sys/wait.h>
 #include<time.h>
+#include<unistd.h>
 
 extern char**environ;
 
@@ -17,7 +20,8 @@ static void check(bool condition,const char*message){
 
 static void use_zone(const char*setting){
 	static char entry[128];
-	static char*environment[2]={entry,NULL};
+	static char directory[]="TZDIR=/tests/tzdata";
+	static char*environment[3]={entry,directory,NULL};
 	snprintf(entry,sizeof(entry),"TZ=%s",setting);
 	environ=environment;
 	tzset();
@@ -27,6 +31,21 @@ static bool local_is(time_t value,int hour,int minute,long offset,const char*nam
 	struct tm time;
 	return localtime_r(&value,&time)&&time.tm_hour==hour&&time.tm_min==minute&&
 		time.tm_gmtoff==offset&&time.tm_zone&&!strcmp(time.tm_zone,name)&&time.tm_isdst==dst;
+}
+
+static bool copy_zone(const char*source,const char*destination){
+	char buffer[512];ssize_t length;int input,output;bool result=true;
+	if((input=open(source,O_RDONLY|O_CLOEXEC))<0)return false;
+	if((output=open(destination,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0600))<0){
+		close(input);return false;
+	}
+	while((length=read(input,buffer,sizeof(buffer)))>0)
+		if(write(output,buffer,(size_t)length)!=length){result=false;break;}
+	if(length<0)result=false;
+	if(close(output)<0)result=false;
+	if(close(input)<0)result=false;
+	if(!result)unlink(destination);
+	return result;
 }
 
 static void test_fixed(void){
@@ -75,11 +94,81 @@ static void test_mktime(void){
 	check(mktime(&time)==1782921600&&time.tm_isdst==1,"mktime finds summer time on its own");
 }
 
+static void test_zoneinfo(void){
+	use_zone(":Test/Zone");
+	check(local_is(0,1,0,3600,"TST",0),"a zoneinfo file supplies its local time");
+	use_zone("Test/Zone");
+	check(local_is(0,1,0,3600,"TST",0),"a zone name falls back to zoneinfo");
+	use_zone(":Test/Transitions");
+	check(local_is(0,1,0,3600,"TST",0),
+		"the first transition type applies before the first change");
+	check(local_is(1750000000,17,6,7200,"TSTDST",1),
+		"a transition selects its own offset and name");
+	use_zone(":Test/Missing");
+	check(local_is(0,0,0,0,"UTC",0),"an absent zoneinfo file reads as UTC");
+}
+
+static void test_hostile(void){
+	use_zone(":Test/NoFooter");
+	check(local_is(0,0,0,0,"UTC",0),"a v2 file without a footer is rejected");
+	use_zone(":Test/BadTail");
+	check(local_is(0,0,0,0,"UTC",0),"an invalid POSIX tail is rejected");
+	use_zone(":Test/BadIndex");
+	check(local_is(0,0,0,0,"UTC",0),"a transition type outside the table is rejected");
+	use_zone(":Test/BadAbbrev");
+	check(local_is(0,0,0,0,"UTC",0),"an abbreviation without a terminator is rejected");
+	use_zone(":Test/BadCounts");
+	check(local_is(0,0,0,0,"UTC",0),"an oversized TZif count is rejected");
+	use_zone(":/tests/tzdata/Test/Zone");
+	check(local_is(0,0,0,0,"UTC",0),"an absolute zone path is rejected");
+	use_zone(":../Test/Zone");
+	check(local_is(0,0,0,0,"UTC",0),"a parent component in a zone name is rejected");
+	unlink("/tests/tzdata/Test/Link");
+	if(symlink("Zone","/tests/tzdata/Test/Link")==0){
+		use_zone(":Test/Link");
+		check(local_is(0,0,0,0,"UTC",0),"a zoneinfo symlink is rejected");
+		unlink("/tests/tzdata/Test/Link");
+	}
+	use_zone(":Test/DstNoTransitions");
+	check(local_is(1750000000,17,6,7200,"TSTDST",1),
+		"a tail rule applies when a v2 file has no transitions");
+}
+
+static void test_reload(void){
+	const char*path="/tests/tzdata/Test/Reload";
+	check(copy_zone("/tests/tzdata/Test/Zone",path),"create a reloadable zone file");
+	use_zone(":Test/Reload");
+	check(local_is(0,1,0,3600,"TST",0),"the reloadable zone starts at its first offset");
+	check(copy_zone("/tests/tzdata/Test/Zone2",path),"replace the reloadable zone file");
+	check(local_is(0,2,0,7200,"TST",0),"localtime reloads a replaced zone file");
+	unlink(path);
+}
+
+static void test_secure(void){
+	pid_t child=fork();
+	int status=0;
+	if(!child){
+		char*environment[]={"TZ=:Test/Zone","TZDIR=/tests/tzdata",NULL};
+		struct tm local;
+		time_t value=0;
+		environ=environment;
+		if(seteuid(65534)<0)_exit(2);
+		if(!localtime_r(&value,&local))_exit(3);
+		_exit(local.tm_gmtoff==0&&local.tm_zone&&!strcmp(local.tm_zone,"UTC")?0:1);
+	}
+	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&
+		WEXITSTATUS(status)==0,"a secure process ignores caller TZDIR and TZ");
+}
+
 int main(void){
 	test_fixed();
 	test_northern();
 	test_southern();
 	test_mktime();
+	test_zoneinfo();
+	test_hostile();
+	test_reload();
+	test_secure();
 	printf("libc time zone self test: %u failed\n",failures);
 	return failures?1:0;
 }

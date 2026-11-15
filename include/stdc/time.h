@@ -63,7 +63,8 @@ extern struct tm*gmtime_r(const time_t*time,struct tm*result);
 extern struct tm*localtime_r(const time_t*time,struct tm*result);
 extern struct tm*gmtime(const time_t*time);
 extern struct tm*localtime(const time_t*time);
-/* The local zone is the POSIX TZ string in TZ, else in /etc/TZ, else UTC. */
+/* The local zone is TZ, else /etc/TZ, else /etc/localtime, else UTC.
+ * Privileged processes ignore TZ and only use system configuration. */
 extern char*tzname[2];
 extern void tzset(void);
 extern time_t mktime(struct tm*time);
