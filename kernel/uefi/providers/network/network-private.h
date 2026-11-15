@@ -227,6 +227,8 @@ typedef struct efi_net_child{
 
 typedef void(*efi_net_child_call_hook)(void*);
 extern void efi_net_test_set_child_call_hook(efi_net_child_call_hook hook,void*data);
+typedef void(*efi_net_nic_removal_hook)(void*,struct efi_net_nic*);
+extern void efi_net_test_set_nic_removal_hook(efi_net_nic_removal_hook hook,void*data);
 
 typedef struct efi_net_notify{
 	efi_domain_event*event;

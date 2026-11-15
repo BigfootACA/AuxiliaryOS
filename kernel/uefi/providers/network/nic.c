@@ -471,6 +471,19 @@ static void child_abort(efi_domain*domain,efi_net_child*child){
 	}
 }
 
+static efi_net_nic_removal_hook nic_removal_hook;
+static void*nic_removal_hook_data;
+
+void efi_net_test_set_nic_removal_hook(efi_net_nic_removal_hook hook,void*data){
+	if(!hook){
+		__atomic_store_n(&nic_removal_hook,NULL,__ATOMIC_RELEASE);
+		__atomic_store_n(&nic_removal_hook_data,NULL,__ATOMIC_RELAXED);
+		return;
+	}
+	__atomic_store_n(&nic_removal_hook_data,data,__ATOMIC_RELAXED);
+	__atomic_store_n(&nic_removal_hook,hook,__ATOMIC_RELEASE);
+}
+
 void efi_net_child_put(efi_domain*domain,efi_net_state*state,efi_net_child*child){
 	if(!child)return;
 	efi_net_nic*nic=child->nic;
@@ -533,6 +546,8 @@ efi_status efi_net_destroy_child(efi_domain*domain,efi_net_nic*nic,uint64_t hand
 }
 
 void efi_net_nic_destroy(efi_domain*domain,efi_net_state*state,efi_net_nic*nic){
+	efi_net_nic_removal_hook hook=__atomic_load_n(&nic_removal_hook,__ATOMIC_ACQUIRE);
+	if(hook)hook(__atomic_load_n(&nic_removal_hook_data,__ATOMIC_RELAXED),nic);
 	__atomic_store_n(&nic->dying,true,__ATOMIC_RELEASE);
 	efi_net_children_clear(domain,nic);
 	efi_net_nic_put(domain,state,nic);
