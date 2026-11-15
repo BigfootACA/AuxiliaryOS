@@ -5,6 +5,7 @@ include $(TOPDIR)/user/libconf/Makefile
 include $(TOPDIR)/user/libfuse/Makefile
 include $(TOPDIR)/user/libcompress/Makefile
 include $(TOPDIR)/user/libimage/Makefile
+include $(TOPDIR)/user/libauxmedia/Makefile
 include $(TOPDIR)/user/libmath/Makefile
 include $(TOPDIR)/user/libboot-fdt/Makefile
 include $(TOPDIR)/user/libbcdedit/Makefile
@@ -61,6 +62,7 @@ include $(TOPDIR)/user/hbtp-hw-check/Makefile
 include $(TOPDIR)/user/smbiosctl/Makefile
 include $(TOPDIR)/user/ktest/Makefile
 include $(TOPDIR)/user/ktools/Makefile
+include $(TOPDIR)/user/mediactl/Makefile
 include $(TOPDIR)/user/kexec-test/Makefile
 include $(TOPDIR)/user/kvm-test/Makefile
 include $(TOPDIR)/user/kvm-linux-test/Makefile

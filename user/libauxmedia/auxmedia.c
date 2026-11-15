@@ -1,0 +1,185 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include<errno.h>
+#include<defines.h>
+#include<poll.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<unistd.h>
+#include<sys/mman.h>
+#include<auxmedia.h>
+#include<ipcbus.h>
+
+static int call(aux_media_session*session,const char*name,ipcbus_writer*w,
+	ipcbus_result*result){
+	memset(result,0,sizeof(*result));
+	int r=ipcbus_call_method_writer(session->bus,session->path,name,w,
+		result);
+	ipcbus_writer_fini(w);
+	if(r<0)return -1;
+	if(result->status<0){errno=-result->status;return -1;}
+	return 0;
+}
+
+int aux_media_open(aux_media_session*session,const char*device,
+	const char*codec,const char*direction,uint32_t width,uint32_t height){
+	if(!session||!device||!codec||!direction)return errno=EINVAL,-1;
+	memset(session,0,sizeof(*session));
+	session->ring_fd=-1;
+	session->bus=ipcbus_create();
+	if(session->bus<0)return -1;
+	ipcbus_writer writer;
+	ipcbus_result result;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"codec");ipcbus_write_string(&writer,codec);
+	ipcbus_write_key(&writer,"direction");
+	ipcbus_write_string(&writer,direction);
+	ipcbus_write_key(&writer,"width");ipcbus_write_int(&writer,width);
+	ipcbus_write_key(&writer,"height");ipcbus_write_int(&writer,height);
+	ipcbus_write_map_end(&writer);
+	memset(&result,0,sizeof(result));
+	if(ipcbus_call_method_writer(session->bus,device,"CreateSession",
+	   &writer,&result)<0||result.status<0){
+		if(result.status<0)errno=-result.status;
+		ipcbus_result_release(session->bus,&result);
+		ipcbus_writer_fini(&writer);
+		ipcbus_destroy(session->bus);
+		session->bus=-1;
+		return -1;
+	}
+	const char*path=ipcbus_view_string(ipcbus_view_get(result.value,"path"),
+		NULL);
+	int64_t size=0;
+	if(!path||strlen(path)>=sizeof(session->path)||
+	   !ipcbus_view_int(ipcbus_view_get(result.value,"ring_size"),&size)||
+	   size<=0){
+		ipcbus_result_release(session->bus,&result);
+		ipcbus_writer_fini(&writer);
+		ipcbus_destroy(session->bus);
+		session->bus=-1;
+		return errno=EPROTO,-1;
+	}
+	strcpy(session->path,path);
+	session->ring_size=(size_t)size;
+	session->ring_fd=ipcbus_view_take_fd(ipcbus_view_get(result.value,
+		"ring"));
+	ipcbus_result_release(session->bus,&result);
+	ipcbus_writer_fini(&writer);
+	if(session->ring_fd<0){
+		ipcbus_destroy(session->bus);
+		session->bus=-1;
+		return errno=EPROTO,-1;
+	}
+	session->ring=mmap(NULL,session->ring_size,PROT_READ|PROT_WRITE,
+		MAP_SHARED,session->ring_fd,0);
+	if(session->ring==MAP_FAILED){
+		int saved=errno;
+		aux_media_close(session);
+		return errno=saved,-1;
+	}
+	session->hdr=session->ring;
+	session->generation=1;
+	if(session->hdr->magic!=AUX_MEDIA_RING_MAGIC||
+	   session->hdr->abi_version!=AUX_MEDIA_ABI_VERSION){
+		aux_media_close(session);
+		return errno=EPROTO,-1;
+	}
+	return 0;
+}
+
+int aux_media_configure(aux_media_session*session,uint32_t generation){
+	ipcbus_writer writer;
+	ipcbus_result result;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"generation");
+	ipcbus_write_int(&writer,generation);
+	ipcbus_write_map_end(&writer);
+	int r=call(session,"Configure",&writer,&result);
+	ipcbus_result_release(session->bus,&result);
+	if(!r)session->generation=generation;
+	return r;
+}
+
+int aux_media_register(aux_media_session*session,uint16_t index,
+	const char*role,int fd,uint64_t size){
+	ipcbus_writer writer;
+	ipcbus_result result;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"slots");
+	ipcbus_write_array_begin(&writer);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"index");ipcbus_write_int(&writer,index);
+	ipcbus_write_key(&writer,"role");ipcbus_write_string(&writer,role);
+	ipcbus_write_key(&writer,"fd");ipcbus_write_fd(&writer,fd);
+	ipcbus_write_key(&writer,"size");ipcbus_write_int(&writer,(int64_t)size);
+	ipcbus_write_map_end(&writer);
+	ipcbus_write_array_end(&writer);
+	ipcbus_write_map_end(&writer);
+	int r=call(session,"RegisterBuffers",&writer,&result);
+	ipcbus_result_release(session->bus,&result);
+	return r;
+}
+
+int aux_media_unregister(aux_media_session*session,uint16_t index){
+	ipcbus_writer writer;
+	ipcbus_result result;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"indices");
+	ipcbus_write_array_begin(&writer);
+	ipcbus_write_int(&writer,index);
+	ipcbus_write_array_end(&writer);
+	ipcbus_write_map_end(&writer);
+	int r=call(session,"UnregisterBuffers",&writer,&result);
+	ipcbus_result_release(session->bus,&result);
+	return r;
+}
+
+int aux_media_submit(aux_media_session*session,const aux_media_sqe*sqe){
+	if(!session||!sqe)return errno=EINVAL,-1;
+	uint32_t tail=__atomic_load_n(&session->hdr->sq_tail,__ATOMIC_ACQUIRE);
+	uint32_t head=__atomic_load_n(&session->hdr->sq_head,__ATOMIC_ACQUIRE);
+	if((uint32_t)(tail-head)>=session->hdr->sq_entries)
+		return errno=EBUSY,-1;
+	memcpy((uint8_t*)session->ring+PAGE_SIZE+
+		(uint64_t)(tail&(session->hdr->sq_entries-1))*AUX_MEDIA_SQE_SIZE,
+		sqe,sizeof(*sqe));
+	__atomic_store_n(&session->hdr->sq_tail,tail+1,__ATOMIC_RELEASE);
+	uint32_t count=1;
+	if(write(session->ring_fd,&count,sizeof(count))!=sizeof(count))return -1;
+	return 0;
+}
+
+int aux_media_wait(aux_media_session*session,aux_media_cqe*cqe,int timeout_ms){
+	if(!session||!cqe)return errno=EINVAL,-1;
+	for(;;){
+		uint32_t head=__atomic_load_n(&session->hdr->cq_head,__ATOMIC_ACQUIRE);
+		uint32_t tail=__atomic_load_n(&session->hdr->cq_tail,__ATOMIC_ACQUIRE);
+		if(head!=tail){
+			memcpy(cqe,(uint8_t*)session->ring+PAGE_SIZE+
+				(uint64_t)session->hdr->sq_entries*AUX_MEDIA_SQE_SIZE+
+				(uint64_t)(head&(session->hdr->cq_entries-1))*
+				AUX_MEDIA_CQE_SIZE,sizeof(*cqe));
+			__atomic_store_n(&session->hdr->cq_head,head+1,__ATOMIC_RELEASE);
+			return 0;
+		}
+		struct pollfd pfd={.fd=session->ring_fd,.events=POLLIN};
+		int r=poll(&pfd,1,timeout_ms);
+		if(r<0&&errno==EINTR)continue;
+		if(r<0)return -1;
+		if(!r)return errno=ETIMEDOUT,-1;
+	}
+}
+
+void aux_media_close(aux_media_session*session){
+	if(!session)return;
+	if(session->ring&&session->ring!=MAP_FAILED&&session->ring_size)
+		munmap(session->ring,session->ring_size);
+	if(session->ring_fd>=0)close(session->ring_fd);
+	if(session->bus>=0)ipcbus_destroy(session->bus);
+	memset(session,0,sizeof(*session));
+	session->bus=session->ring_fd=-1;
+}
