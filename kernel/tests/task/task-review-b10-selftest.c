@@ -5,6 +5,7 @@
 #include<defines.h>
 #include<errno.h>
 #include<stdint.h>
+#include<stdlib.h>
 #include<stdbool.h>
 #include<string.h>
 #include<kernel/core/log.h>
