@@ -238,9 +238,9 @@ static void tsens_add_virtual_zone(
 	acpi_dt_info(
 		"%s is %s uid %u, passive %d, critical %d, active %d %s, %u cooling devices",
 		name,hid,(unsigned)uid,
-		trips?(int)trips->passive:TSENS_NO_TRIP,
-		trips?(int)trips->critical:TSENS_NO_TRIP,
-		trips?(int)trips->active:TSENS_NO_TRIP,
+		(int)(trips?trips->passive:TSENS_NO_TRIP),
+		(int)(trips?trips->critical:TSENS_NO_TRIP),
+		(int)(trips?trips->active:TSENS_NO_TRIP),
 		trips&&trips->active_path?trips->active_path:"-",
 		(unsigned)cooling_count
 	);
