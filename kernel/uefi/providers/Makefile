@@ -10,6 +10,7 @@ include $(TOPDIR)/kernel/uefi/providers/input/Makefile
 include $(TOPDIR)/kernel/uefi/providers/display/Makefile
 include $(TOPDIR)/kernel/uefi/providers/hii/Makefile
 include $(TOPDIR)/kernel/uefi/providers/rng/Makefile
+include $(TOPDIR)/kernel/uefi/providers/smbios/Makefile
 include $(TOPDIR)/kernel/uefi/providers/hash2/Makefile
 include $(TOPDIR)/kernel/uefi/providers/hash/Makefile
 include $(TOPDIR)/kernel/uefi/providers/reset-notification/Makefile

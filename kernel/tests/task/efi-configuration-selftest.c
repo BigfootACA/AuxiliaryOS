@@ -50,10 +50,11 @@ static void configuration_tables(efi_domain*domain){
 	const efi_guid memory_guid=EFI_MEMORY_ATTRIBUTES_TABLE_GUID;
 	const efi_guid debug_guid=EFI_DEBUG_IMAGE_INFO_TABLE_GUID;
 	efi_execution_tables*tables=(void*)mm_phys_to_virt(domain->tables);
+	efi_configuration_table*configuration=(void*)mm_phys_to_virt((uintn_t)tables->system.cfg_table);
 	size_t count=tables->system.entries;
 	bool rt=false,memory=false,debug=false;
 	for(size_t i=0;i<count;i++){
-		if(!memcmp(&tables->configuration[i].guid,&rt_guid,sizeof(rt_guid))){
+		if(!memcmp(&configuration[i].guid,&rt_guid,sizeof(rt_guid))){
 			efi_rt_properties_table value={0};
 			reset_handoff_state reset={0};
 			bool reset_supported=!reset_handoff_capture(&reset)&&efi_configuration_reset_supported(&reset);
@@ -61,7 +62,7 @@ static void configuration_tables(efi_domain*domain){
 				EFI_RT_SUPPORTED_GET_NEXT_VARIABLE_NAME|EFI_RT_SUPPORTED_GET_NEXT_HIGH_MONOTONIC_COUNT|
 				EFI_RT_SUPPORTED_QUERY_VARIABLE_INFO;
 			if(reset_supported)expected|=EFI_RT_SUPPORTED_RESET_SYSTEM;
-			check(!mm_copy_from_user(domain->mm,&value,(uintn_t)tables->configuration[i].table,sizeof(value))&&
+			check(!mm_copy_from_user(domain->mm,&value,(uintn_t)configuration[i].table,sizeof(value))&&
 				value.version==EFI_RT_PROPERTIES_TABLE_VERSION&&value.length==sizeof(value),"publish runtime properties table");
 			check(!(value.runtime_services_supported&(EFI_RT_SUPPORTED_SET_VIRTUAL_ADDRESS_MAP|
 				EFI_RT_SUPPORTED_CONVERT_POINTER|(!reset_supported?EFI_RT_SUPPORTED_RESET_SYSTEM:0)|
@@ -69,16 +70,16 @@ static void configuration_tables(efi_domain*domain){
 				value.runtime_services_supported==expected,
 				"advertise only callable runtime services");
 			rt=true;
-		}else if(!memcmp(&tables->configuration[i].guid,&memory_guid,sizeof(memory_guid))){
+		}else if(!memcmp(&configuration[i].guid,&memory_guid,sizeof(memory_guid))){
 			efi_memory_attributes_table value={0};
-			bool copied=!mm_copy_from_user(domain->mm,&value,(uintn_t)tables->configuration[i].table,sizeof(value));
+			bool copied=!mm_copy_from_user(domain->mm,&value,(uintn_t)configuration[i].table,sizeof(value));
 			check(copied&&value.version==EFI_MEMORY_ATTRIBUTES_TABLE_VERSION&&
 				value.descriptor_size==sizeof(efi_memory_descriptor),"publish memory attributes table");
 			if(copied&&value.entry_count&&value.entry_count<=domain->pages){
 				size_t bytes=value.entry_count*sizeof(efi_memory_descriptor);
 				efi_memory_descriptor*descriptors=malloc(bytes);
 				bool valid=descriptors&&!mm_copy_from_user(
-					domain->mm,descriptors,(uintn_t)tables->configuration[i].table+sizeof(value),bytes
+					domain->mm,descriptors,(uintn_t)configuration[i].table+sizeof(value),bytes
 				);
 				for(size_t j=0;valid&&j<value.entry_count;j++)valid=
 					(descriptors[j].type==efi_rs_code||descriptors[j].type==efi_rs_data)&&
@@ -88,9 +89,9 @@ static void configuration_tables(efi_domain*domain){
 				free(descriptors);
 			}else check(false,"memory attributes include runtime descriptors");
 			memory=true;
-		}else if(!memcmp(&tables->configuration[i].guid,&debug_guid,sizeof(debug_guid))){
+		}else if(!memcmp(&configuration[i].guid,&debug_guid,sizeof(debug_guid))){
 			efi_debug_image_info_table_header value={0};
-			check(!mm_copy_from_user(domain->mm,&value,(uintn_t)tables->configuration[i].table,sizeof(value))&&
+			check(!mm_copy_from_user(domain->mm,&value,(uintn_t)configuration[i].table,sizeof(value))&&
 				value.update_status==0&&value.table_size==0,"publish empty debug image info table");
 			debug=true;
 		}
@@ -196,8 +197,9 @@ static void boot_table_tests(void){
 
 static uintn_t config_address(efi_domain*domain,const efi_guid*guid){
 	efi_execution_tables*tables=(void*)mm_phys_to_virt(domain->tables);
-	for(size_t i=0;i<tables->system.entries;i++)if(!memcmp(&tables->configuration[i].guid,guid,sizeof(*guid)))
-		return (uintn_t)tables->configuration[i].table;
+	efi_configuration_table*configuration=(void*)mm_phys_to_virt((uintn_t)tables->system.cfg_table);
+	for(size_t i=0;i<tables->system.entries;i++)if(!memcmp(&configuration[i].guid,guid,sizeof(*guid)))
+		return (uintn_t)configuration[i].table;
 	return 0;
 }
 
@@ -349,8 +351,11 @@ static int efi_configuration_selftest(void){
 	acpi_tests(a,b);
 	efi_execution_tables*first=(void*)mm_phys_to_virt(a->tables);
 	efi_execution_tables*second=(void*)mm_phys_to_virt(b->tables);
+	efi_configuration_table entry;
 	check(
-		first->system.cfg_table==(void*)(a->tables+offsetof(efi_execution_tables,configuration)),
+		first->system.cfg_table==(void*)a->configuration_view&&
+		!mm_copy_from_user(a->mm,&entry,(uintn_t)first->system.cfg_table,sizeof(entry))&&
+		mm_copy_from_user(b->mm,&entry,(uintn_t)first->system.cfg_table,sizeof(entry))==EFAULT,
 		"configuration array pointers use actual physical identity addresses"
 	);
 	check(efi_check_st(&first->system)&&efi_check_st(&second->system),"system table CRCs include populated configuration entries");

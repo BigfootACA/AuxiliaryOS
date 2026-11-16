@@ -11,6 +11,8 @@
 #include"vm-handoff.h"
 #endif
 
+#define EFI_CONFIGURATION_VIEW_LIMIT 64U
+
 static int remove_host_initrd(void*tree){
 	int chosen=fdt_path_offset(tree,"/chosen");
 	if(chosen==-FDT_ERR_NOTFOUND)return 0;
@@ -113,15 +115,64 @@ static efi_status memory_attributes_locked(efi_domain*domain){
 efi_status efi_configuration_refresh_memory_attributes(efi_domain*domain){
 	if(!domain)return EFI_INVALID_PARAMETER;
 	mutex_lock_uninterruptible(&domain->lock);
-	efi_status status=memory_attributes_locked(domain);
-	if(status==EFI_SUCCESS&&domain->tables){
-		efi_execution_tables*tables=(void*)mm_phys_to_virt(domain->tables);
-		for(size_t index=0;index<domain->configuration_count;index++){
-			if(memcmp(&domain->configuration_guids[index],&memory_attributes_guid,sizeof(memory_attributes_guid)))continue;
-			domain->configuration_addresses[index]=domain->memory_attributes_table;
-			tables->configuration[index].table=(void*)domain->memory_attributes_table;
-		}
+	efi_status status=EFI_SUCCESS;
+	if(!domain->tables){status=memory_attributes_locked(domain);goto done;}
+	if(domain->memory_attributes_generation==domain->memory_generation)goto done;
+	size_t count=0;
+	uint64_t generation;
+	status=efi_domain_memory_snapshot_locked(domain,NULL,&count,&generation);
+	if(status!=EFI_SUCCESS&&status!=EFI_BUFFER_TOO_SMALL)goto done;
+	if(count>(SIZE_MAX-sizeof(efi_memory_attributes_table)-PAGE_SIZE)/sizeof(efi_memory_descriptor)-8){
+		status=EFI_OUT_OF_RESOURCES;
+		goto done;
 	}
+	size_t view_bytes=round_up(EFI_CONFIGURATION_CAPACITY*sizeof(efi_configuration_table),16);
+	size_t capacity=count+8;
+	size_t attribute_bytes=sizeof(efi_memory_attributes_table)+capacity*sizeof(efi_memory_descriptor);
+	size_t bytes=round_up(view_bytes+attribute_bytes,16);
+	if(bytes>domain->configuration_snapshot_capacity-domain->configuration_snapshot_used){
+		size_t pages=MAX((size_t)16,round_up(bytes,PAGE_SIZE)/PAGE_SIZE);
+		uintn_t pool=0;
+		status=efi_allocate_locked(domain,allocate_any_pages,efi_rs_data,pages,
+			EFI_ALLOCATION_OWNED,VM_READ|VM_WRITE,&pool);
+		if(status!=EFI_SUCCESS)goto done;
+		domain->configuration_snapshot_pool=pool;
+		domain->configuration_snapshot_capacity=pages*PAGE_SIZE;
+		domain->configuration_snapshot_used=0;
+	}
+	uintn_t view=domain->configuration_snapshot_pool+domain->configuration_snapshot_used;
+	uintn_t address=view+view_bytes;
+	efi_memory_attributes_table*table=(void*)mm_phys_to_virt(address);
+	efi_memory_descriptor*descriptors=(void*)(table+1);
+	size_t actual=capacity;
+	status=efi_domain_memory_snapshot_locked(domain,descriptors,&actual,&generation);
+	if(status!=EFI_SUCCESS)goto done;
+	if(generation!=domain->memory_generation){status=EFI_NOT_READY;goto done;}
+	*table=(efi_memory_attributes_table){.version=EFI_MEMORY_ATTRIBUTES_TABLE_VERSION,
+		.entry_count=0,.descriptor_size=sizeof(efi_memory_descriptor),.flags=0};
+	for(size_t index=0;index<actual;index++){
+		if(descriptors[index].type!=efi_rs_code&&descriptors[index].type!=efi_rs_data)continue;
+		descriptors[index].attribute&=EFI_MEMORY_RO|EFI_MEMORY_XP|EFI_MEMORY_RUNTIME;
+		descriptors[table->entry_count++]=descriptors[index];
+	}
+	memzero(descriptors+table->entry_count,(capacity-table->entry_count)*sizeof(*descriptors));
+	efi_execution_tables*tables=(void*)mm_phys_to_virt(domain->tables);
+	efi_configuration_table*configuration=(void*)mm_phys_to_virt(view);
+	for(size_t index=0;index<domain->configuration_count;index++){
+		if(!memcmp(&domain->configuration_guids[index],&memory_attributes_guid,sizeof(memory_attributes_guid)))
+			domain->configuration_addresses[index]=address;
+		configuration[index]=(efi_configuration_table){.guid=domain->configuration_guids[index],
+			.table=(void*)domain->configuration_addresses[index]};
+	}
+	domain->configuration_snapshot_used+=bytes;
+	domain->memory_attributes_table=address;
+	domain->memory_attributes_pages=round_up(attribute_bytes,PAGE_SIZE)/PAGE_SIZE;
+	domain->memory_attributes_generation=generation;
+	domain->configuration_view=view;
+	__atomic_store_n(&tables->system.cfg_table,(void*)view,__ATOMIC_RELEASE);
+	tables->system.header.crc32=0;
+	tables->system.header.crc32=crc32(&tables->system,sizeof(tables->system));
+done:
 	mutex_unlock(&domain->lock);
 	return status;
 }
@@ -337,8 +388,72 @@ int efi_configuration_populate_locked(efi_domain*domain,efi_execution_tables*tab
 		domain->configuration_addresses[i]=(uintn_t)entries[i].table;
 	}
 	tables->system.entries=count;
-	tables->system.cfg_table=(void*)(physical+offsetof(efi_execution_tables,configuration));
+	domain->configuration_view=physical+offsetof(efi_execution_tables,configuration);
+	tables->system.cfg_table=(void*)domain->configuration_view;
 	return 0;
+}
+
+efi_status efi_configuration_replace_many(efi_domain*domain,const efi_guid*guids,
+	const uintn_t*expected,const uintn_t*addresses,size_t count){
+	size_t indices[EFI_CONFIGURATION_CAPACITY];
+	efi_status status=EFI_SUCCESS;
+	uint8_t byte;
+	if(!domain||!guids||!expected||!addresses||!count||count>ARRAY_SIZE(indices))return EFI_INVALID_PARAMETER;
+	mutex_lock_uninterruptible(&domain->lock);
+	if(domain->state!=EFI_DOMAIN_LIVE||!domain->tables){
+		status=EFI_ABORTED;
+		goto done;
+	}
+	for(size_t i=0;i<count;i++){
+		if(!addresses[i]||mm_copy_from_user(domain->mm,&byte,addresses[i],sizeof(byte))){
+			status=EFI_INVALID_PARAMETER;
+			goto done;
+		}
+		for(size_t j=0;j<i;j++)if(!memcmp(&guids[i],&guids[j],sizeof(guids[i]))){
+			status=EFI_INVALID_PARAMETER;
+			goto done;
+		}
+		for(indices[i]=0;indices[i]<domain->configuration_count;indices[i]++)
+			if(!memcmp(&guids[i],&domain->configuration_guids[indices[i]],sizeof(guids[i])))break;
+		if(indices[i]==domain->configuration_count){
+			status=EFI_NOT_FOUND;
+			goto done;
+		}
+		if(domain->configuration_addresses[indices[i]]!=expected[i]){
+			status=EFI_ABORTED;
+			goto done;
+		}
+	}
+	if(domain->configuration_view_count>=EFI_CONFIGURATION_VIEW_LIMIT){
+		status=EFI_OUT_OF_RESOURCES;
+		goto done;
+	}
+	uintn_t view=0;
+	_Static_assert(EFI_CONFIGURATION_CAPACITY*sizeof(efi_configuration_table)<=PAGE_SIZE,
+		"configuration view fits in one page");
+	status=efi_allocate_locked(domain,allocate_any_pages,efi_rs_data,1,
+		EFI_ALLOCATION_OWNED,VM_READ|VM_WRITE,&view);
+	if(status!=EFI_SUCCESS)goto done;
+	for(size_t i=0;i<count;i++)domain->configuration_addresses[indices[i]]=addresses[i];
+	efi_execution_tables*tables=(void*)mm_phys_to_virt(domain->tables);
+	efi_configuration_table*configuration=(void*)mm_phys_to_virt(view);
+	memset(configuration,0,PAGE_SIZE);
+	for(size_t i=0;i<domain->configuration_count;i++)configuration[i]=(efi_configuration_table){
+		.guid=domain->configuration_guids[i],
+		.table=(void*)domain->configuration_addresses[i],
+	};
+	domain->configuration_view=view;
+	domain->configuration_view_count++;
+	__atomic_store_n(&tables->system.cfg_table,(void*)view,__ATOMIC_RELEASE);
+	tables->system.header.crc32=0;
+	tables->system.header.crc32=crc32(&tables->system,sizeof(tables->system));
+	mm_inventory_write_begin();
+	domain->memory_generation++;
+	mm_inventory_write_end();
+done:
+	mutex_unlock(&domain->lock);
+	if(status==EFI_SUCCESS)for(size_t i=0;i<count;i++)efi_events_signal_group(domain,&guids[i]);
+	return status;
 }
 
 efi_status efi_configuration_install(efi_domain*domain,const efi_guid*input,uintn_t address){
@@ -348,7 +463,7 @@ efi_status efi_configuration_install(efi_domain*domain,const efi_guid*input,uint
 	uint8_t byte;
 	efi_status status=EFI_SUCCESS;
 	mutex_lock_uninterruptible(&domain->lock);
-	if(domain->state!=EFI_DOMAIN_LIVE){
+	if(domain->state!=EFI_DOMAIN_LIVE||!domain->tables){
 		status=EFI_ABORTED;
 		goto done;
 	}
@@ -357,35 +472,44 @@ efi_status efi_configuration_install(efi_domain*domain,const efi_guid*input,uint
 		goto done;
 	}
 	for(index=0;index<domain->configuration_count;index++)if(!memcmp(&guid,&domain->configuration_guids[index],sizeof(guid)))break;
+	if(!address&&index==domain->configuration_count){
+		status=EFI_NOT_FOUND;
+		goto done;
+	}
+	if(address&&index==domain->configuration_count&&index==EFI_CONFIGURATION_CAPACITY){
+		status=EFI_OUT_OF_RESOURCES;
+		goto done;
+	}
+	if(address&&domain->configuration_view_count>=EFI_CONFIGURATION_VIEW_LIMIT){
+		status=EFI_OUT_OF_RESOURCES;
+		goto done;
+	}
+	uintn_t view=0;
+	status=efi_allocate_locked(domain,allocate_any_pages,efi_rs_data,1,
+		EFI_ALLOCATION_OWNED,VM_READ|VM_WRITE,&view);
+	if(status!=EFI_SUCCESS)goto done;
 	if(!address){
-		if(index==domain->configuration_count){
-			status=EFI_NOT_FOUND;
-			goto done;
-		}
 		for(size_t i=index+1;i<domain->configuration_count;i++){
 			domain->configuration_guids[i-1]=domain->configuration_guids[i];
 			domain->configuration_addresses[i-1]=domain->configuration_addresses[i];
 		}
 		domain->configuration_count--;
 	}else{
-		if(index==domain->configuration_count){
-			if(index==EFI_CONFIGURATION_CAPACITY){
-				status=EFI_OUT_OF_RESOURCES;
-				goto done;
-			}
+		if(index==domain->configuration_count)
 			domain->configuration_count++;
-		}
 		domain->configuration_guids[index]=guid;
 		domain->configuration_addresses[index]=address;
 	}
-	/* The writable table is a published view, never the authority for objects. */
 	efi_execution_tables*tables=(void*)mm_phys_to_virt(domain->tables);
-	memset(tables->configuration,0,sizeof(tables->configuration));
-	for(size_t i=0;i<domain->configuration_count;i++)tables->configuration[i]=(efi_configuration_table){
+	efi_configuration_table*configuration=(void*)mm_phys_to_virt(view);
+	memset(configuration,0,PAGE_SIZE);
+	for(size_t i=0;i<domain->configuration_count;i++)configuration[i]=(efi_configuration_table){
 		.guid=domain->configuration_guids[i],
 		.table=(void*)domain->configuration_addresses[i],
 	};
-	tables->system.cfg_table=(void*)(domain->tables+offsetof(efi_execution_tables,configuration));
+	domain->configuration_view=view;
+	domain->configuration_view_count++;
+	__atomic_store_n(&tables->system.cfg_table,(void*)domain->configuration_view,__ATOMIC_RELEASE);
 	tables->system.entries=domain->configuration_count;
 	tables->system.header.crc32=0;
 	tables->system.header.crc32=crc32(&tables->system,sizeof(tables->system));

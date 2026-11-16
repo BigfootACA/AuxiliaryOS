@@ -271,6 +271,11 @@ struct efi_domain{
 	size_t memory_attributes_pages;
 	uint64_t memory_attributes_generation;
 	size_t configuration_count;
+	uintn_t configuration_view;
+	size_t configuration_view_count;
+	uintn_t configuration_snapshot_pool;
+	size_t configuration_snapshot_used;
+	size_t configuration_snapshot_capacity;
 	efi_guid configuration_guids[16];
 	uintn_t configuration_addresses[16];
 };

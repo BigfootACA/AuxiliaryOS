@@ -1050,6 +1050,10 @@ $(O)/utils/efi-fixtures/rng-probe.c.o: $(TOPDIR)/utils/efi-fixtures/rng-probe.c 
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
 
+$(O)/utils/efi-fixtures/smbios-probe.c.o: $(TOPDIR)/utils/efi-fixtures/smbios-probe.c $(TOPDIR)/include/efi/protocols/smbios.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
 $(O)/utils/efi-fixtures/hash2-probe.c.o: $(TOPDIR)/utils/efi-fixtures/hash2-probe.c $(TOPDIR)/include/efi/protocols/hash2.h \
 	$(TOPDIR)/include/efi/protocols/service_binding.h $(TOPDIR)/kernel/tests/fixtures/hash-vectors.h
 	@mkdir -p $(@D)
