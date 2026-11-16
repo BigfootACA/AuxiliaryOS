@@ -89,6 +89,9 @@ extern efi_status efi_protocol_install_child(
 extern efi_status efi_protocol_locate_path(
 	efi_domain*domain,const efi_guid*guid,const void*path,size_t size,uintn_t*handle,size_t*matched
 );
+extern efi_status efi_protocol_locate_path_excluding(
+	efi_domain*domain,const efi_guid*guid,const void*path,size_t size,uintn_t excluded,uintn_t*handle,size_t*matched
+);
 extern efi_status efi_protocol_read_path(efi_domain*domain,uintn_t address,void**path,size_t*size);
 /* Internal kernel emitter; successful output commits the notification cursor. */
 typedef efi_status(*efi_protocol_notify_emit)(uintn_t handle,uintn_t interface,void*context);

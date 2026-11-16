@@ -39,6 +39,7 @@ endif
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/service-console.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/configuration.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/control.c.o
+target-kernel-uefi-execution += $(O)/kernel/uefi/execution/loadfile2-source.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/path.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/service-protocol.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/service-protocol-open.c.o

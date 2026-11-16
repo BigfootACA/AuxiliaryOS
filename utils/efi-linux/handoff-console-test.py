@@ -103,7 +103,11 @@ class FailureOwnershipTest(unittest.TestCase):
             self.assertEqual(start.call_count, 1)
             self.assertEqual(events, ['observer-start', 'observer-close', 'trace', 'selector-close'])
             self.assertTrue(guest.stdin.sent.endswith(b'poweroff -f\n'))
-            self.assertIn(b'efi run --runtime 2 /efi/Linux.efi ', guest.stdin.sent)
+            self.assertIn(
+                b'efi run --runtime 2 --initrd /efi/linux-initramfs.cpio /efi/Linux.efi ',
+                guest.stdin.sent,
+            )
+            self.assertNotIn(b'initrd=', guest.stdin.sent)
             if timer_driver:
                 self.assertIn(b'efi run --runtime 2 /efi/timer-arch-driver.efi\n', guest.stdin.sent)
             self.assertTrue(guest.stdin.closed and guest.stdout.closed)

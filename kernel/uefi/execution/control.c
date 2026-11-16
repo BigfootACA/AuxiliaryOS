@@ -2,6 +2,7 @@
 
 #define TAG "efi-control"
 #include"execution-private.h"
+#include"loadfile2-source.h"
 #include<kernel/core/initdata.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/ipc/ipcbus.h>
@@ -197,6 +198,7 @@ static int run_image(ipcbus_kcall*call,void*priv){
 	ipcbus_view yield=ipcbus_view_get(request,"debug_yield");
 	bool debug_yield=false,yielded=false;
 	device_dma_handoff_mode mode=DEVICE_DMA_HANDOFF_DEFAULT;
+	ipcbus_view initrd=ipcbus_view_get(request,"initrd");
 	char*argv[65]={0};
 	char*envp[]={"PATH=/bin:/sbin","TERM=linux",NULL};
 	uint64_t id,generation;
@@ -205,6 +207,7 @@ static int run_image(ipcbus_kcall*call,void*priv){
 	efi_domain*domain=NULL;
 	task*child=NULL;
 	task*pin=NULL;
+	efi_initrd_source source={0};
 	int r=check_request(call);
 	(void)priv;
 	if(r)return -r;
@@ -224,6 +227,13 @@ static int run_image(ipcbus_kcall*call,void*priv){
 	if(ipcbus_kcall_cancelled(call))return -ECANCELED;
 	if(!task_capable(task_current(),NS_CAP_SYS_BOOT))return -EPERM;
 	if(!(domain=request_domain(id,generation)))return -(errno?:ENOENT);
+	if(initrd.at){
+		file*input=ipcbus_kcall_file(call,initrd);
+		if(!input){r=EINVAL;goto done;}
+		r=efi_initrd_prepare(&source,input);
+		file_unref(input);
+		if(r)goto done;
+	}
 	efi_domain_info info={0};
 	efi_domain_query(domain,&info);
 	child=user_task_create_format_args_with_flags(
@@ -250,6 +260,7 @@ static int run_image(ipcbus_kcall*call,void*priv){
 	/* A boot debugger in the image takes the USB debug port itself: let go of it first. */
 	if(debug_yield)yielded=device_debug_yield_begin()>0;
 	pin=task_get(child);
+	if(initrd.at)efi_initrd_attach(domain,&source,pin);
 	if((r=task_start(child))){user_task_discard(child);goto done;}
 	notify_change("Running",domain);
 	int waited=ipcbus_kcall_wait(call,&pin->exited,run_finished,pin);
@@ -293,6 +304,7 @@ static int run_image(ipcbus_kcall*call,void*priv){
 done:
 	if(yielded)device_debug_yield_end();
 	if(r)log_warn("efi run %s: %s",path,strerror(r));
+	efi_initrd_release(domain,&source);
 	if(pin)task_put(pin);
 	notify_change("Run",domain);
 	efi_domain_unref(domain);

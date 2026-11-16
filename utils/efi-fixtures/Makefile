@@ -1050,6 +1050,40 @@ $(O)/utils/efi-fixtures/rng-probe.c.o: $(TOPDIR)/utils/efi-fixtures/rng-probe.c 
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
 
+$(O)/utils/efi-fixtures/loadfile2-initrd-probe.c.o: $(TOPDIR)/utils/efi-fixtures/loadfile2-initrd-probe.c $(TOPDIR)/include/efi/protocols/load_file.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
+$(O)/utils/efi-fixtures/loadfile2-initrd-absent.c.o: $(TOPDIR)/utils/efi-fixtures/loadfile2-initrd-probe.c $(TOPDIR)/include/efi/protocols/load_file.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_INITRD_EXPECT_ABSENT -c $< -o $@
+
+$(O)/utils/efi-fixtures/loadfile2-initrd-peer.c.o: $(TOPDIR)/utils/efi-fixtures/loadfile2-initrd-probe.c $(TOPDIR)/include/efi/protocols/load_file.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_INITRD_ALTERNATE -c $< -o $@
+
+$(O)/utils/efi-fixtures/loadfile2-denied-probe.c.o: $(TOPDIR)/utils/efi-fixtures/loadfile2-denied-probe.c $(TOPDIR)/include/efi/protocols/load_file.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
+$(O)/utils/efi-fixtures/loadfile2-initrd-probe.elf: $(O)/utils/efi-fixtures/loadfile2-initrd-probe.c.o $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
+	+$(CC) -flto=jobserver -ffixed-x18 -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+		-Wl,-u,memcpy,-u,memset -Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
+		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
+
+$(O)/utils/efi-fixtures/loadfile2-nested.c.o: $(TOPDIR)/utils/efi-fixtures/loadfile2-nested.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
+$(O)/utils/efi-fixtures/loadfile2-initrd-probe.bin.o: $(O)/utils/efi-fixtures/loadfile2-initrd-probe.efi
+	cd $(@D) && $(OBJCOPY) -I binary -O elf64-littleaarch64 -B aarch64 $(notdir $<) $(notdir $@)
+
+$(O)/utils/efi-fixtures/loadfile2-nested.elf: $(O)/utils/efi-fixtures/loadfile2-nested.c.o \
+	$(O)/utils/efi-fixtures/loadfile2-initrd-probe.bin.o $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
+	+$(CC) -flto=jobserver -ffixed-x18 -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+		-Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
+		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
+
 $(O)/utils/efi-fixtures/smbios-probe.c.o: $(TOPDIR)/utils/efi-fixtures/smbios-probe.c $(TOPDIR)/include/efi/protocols/smbios.h
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@

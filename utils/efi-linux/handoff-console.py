@@ -59,9 +59,9 @@ def run():
         nonlocal state, handoff_start
         handoff_start = len(output)
         send(
-            f"efi run --runtime {runtime} /efi/Linux.efi "
+            f"efi run --runtime {runtime} --initrd /efi/linux-initramfs.cpio /efi/Linux.efi "
             "earlycon=pl011,0x9000000 console=ttyAMA0 rdinit=/init "
-            "'initrd=\\efi\\linux-initramfs.cpio' nokaslr usb_gadget_functions=adb "
+            "nokaslr usb_gadget_functions=adb "
             f"acpi={'off' if args.mode == 'dt' else 'force'}\n"
         )
         state = "handoff"

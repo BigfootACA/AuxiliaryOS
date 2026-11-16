@@ -38,8 +38,8 @@ done:
 	return status;
 }
 
-efi_status efi_protocol_locate_path(
-	efi_domain*domain,const efi_guid*guid,const void*path,size_t size,uintn_t*handle,size_t*matched
+efi_status efi_protocol_locate_path_excluding(
+	efi_domain*domain,const efi_guid*guid,const void*path,size_t size,uintn_t excluded,uintn_t*handle,size_t*matched
 ){
 	size_t validated;
 	bool multiple;
@@ -64,6 +64,7 @@ efi_status efi_protocol_locate_path(
 	}
 	for(list*l=list_first(domain->protocols);l;l=list_next(l)){
 		container_val(entry,l,efi_protocol_entry,node);
+		if(entry->handle==excluded)continue;
 		if(!entry->path_size||!efi_protocol_find_locked(domain,entry->handle,guid))continue;
 		size_t length=entry->path_size-sizeof(efi_device_path_protocol);
 		if(length>instance||length<best)continue;
@@ -80,4 +81,10 @@ efi_status efi_protocol_locate_path(
 done:
 	mutex_unlock(&domain->protocol_lock);
 	return status;
+}
+
+efi_status efi_protocol_locate_path(
+	efi_domain*domain,const efi_guid*guid,const void*path,size_t size,uintn_t*handle,size_t*matched
+){
+	return efi_protocol_locate_path_excluding(domain,guid,path,size,0,handle,matched);
 }

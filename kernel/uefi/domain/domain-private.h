@@ -246,6 +246,8 @@ struct efi_domain{
 	uintn_t last_memory_map_key;
 	efi_domain_runtime_phase runtime_phase;
 	list*images;
+	list*initrd_sources;
+	uintn_t initrd_handle;
 	list*loaded_images;
 	size_t image_count;
 	size_t active;

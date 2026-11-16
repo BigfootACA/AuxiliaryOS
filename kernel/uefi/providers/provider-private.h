@@ -36,6 +36,7 @@ typedef enum efi_provider_type{
 	EFI_PROVIDER_HASH,
 	EFI_PROVIDER_RESET_NOTIFICATION,
 	EFI_PROVIDER_SMBIOS,
+	EFI_PROVIDER_INITRD,
 	EFI_PROVIDER_COUNT,
 }efi_provider_type;
 
@@ -130,6 +131,7 @@ extern efi_status efi_provider_call_bind(efi_provider_call*call,const efi_provid
 /* Complete one continuation before starting another under the same provider activity. */
 extern efi_status efi_provider_call_unbind(efi_provider_call*call);
 extern bool efi_provider_call_pending(const efi_provider_call*call);
+extern task*efi_provider_call_owner(efi_provider_call*call);
 extern struct efi_image_record*efi_provider_call_image_get(efi_provider_call*call,uintn_t function);
 extern efi_status efi_provider_call_upcall(
 	efi_provider_call*call,struct efi_image_record*record,uintn_t function,const uintn_t*args,unsigned count

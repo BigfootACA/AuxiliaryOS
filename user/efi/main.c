@@ -7,6 +7,7 @@
 #include<string.h>
 #include<errno.h>
 #include<unistd.h>
+#include<fcntl.h>
 #include<getopt.h>
 #include<ipcbus.h>
 #include<aux/efi.h>
@@ -19,7 +20,7 @@ static void help(void){
 	puts("       efi info ID");
 	puts("       efi destroy ID");
 	puts("       efi terminate ID");
-	puts("       efi run [--runtime ID] FILE [ARG...]");
+	puts("       efi run [--runtime ID] [--initrd FILE] FILE [ARG...]");
 	puts("\nManage EFI execution domains and run native EFI applications.");
 	puts("\n  -p, --pages PAGES      reserve this many pages, rounded to a power of two");
 	puts("  -e, --execution LEVEL choose the execution level for a new Runtime;");
@@ -28,6 +29,7 @@ static void help(void){
 	puts("  -t, --timeout MS     maximum VM lifetime after EBS (default 300000)");
 	puts("                         native runs trusted firmware at EL1 on CPU0");
 	puts("  -r, --runtime ID       select the Runtime for run (default: 1)");
+	puts("  -i, --initrd FILE      provide an initrd to the EFI image");
 	puts("  -h, --help             display this help and exit");
 	puts("\nRun options precede FILE. Remaining arguments become UTF-16 LoadOptions.");
 	puts("Terminate stops all applications in the selected Runtime.");
@@ -154,6 +156,7 @@ static int create(int fd,int argc,char**argv){
 static int run(int fd,int argc,char**argv){
 	static const struct option options[]={
 		{"runtime",required_argument,NULL,'r'},
+		{"initrd",required_argument,NULL,'i'},
 		{"help",no_argument,NULL,'h'},
 		{0,0,0,0},
 	};
@@ -162,13 +165,18 @@ static int run(int fd,int argc,char**argv){
 	if(!request)return -1;
 	request->id=1;
 	optind=1;
-	while((option=getopt_long(argc,argv,"+r:h",options,NULL))!=-1){
+	while((option=getopt_long(argc,argv,"+r:i:h",options,NULL))!=-1){
 		if(option=='h'){
 			help();
 			result=0;
 			goto done;
 		}
-		if(option!='r'||!number(optarg,&request->id)){
+		if(option=='i'){
+			if(request->has_initrd){errno=EINVAL;goto done;}
+			request->initrd_fd=open(optarg,O_RDONLY);
+			if(request->initrd_fd<0)goto done;
+			request->has_initrd=1;
+		}else if(option!='r'||!number(optarg,&request->id)){
 			errno=EINVAL;
 			goto done;
 		}
@@ -197,6 +205,7 @@ static int run(int fd,int argc,char**argv){
 	);
 	result=request->exit_code?1:0;
 done:
+	if(request->has_initrd)close(request->initrd_fd);
 	free(request);
 	return result;
 }

@@ -165,6 +165,10 @@ int aux_efi_run_streams(int bus,aux_efi_run_request*request,const int streams[3]
 		else ipcbus_write_fd(&w,streams[fd]);
 	}
 	ipcbus_write_array_end(&w);
+	if(request->has_initrd){
+		ipcbus_write_key(&w,"initrd");
+		ipcbus_write_fd(&w,request->initrd_fd);
+	}
 	ipcbus_write_key(&w,"arguments");
 	ipcbus_write_array_begin(&w);
 	while(at<request->arguments_size){
