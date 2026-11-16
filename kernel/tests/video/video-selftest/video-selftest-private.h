@@ -94,6 +94,7 @@ extern void test_window_borders(void);
 extern void test_window_dynamic_layers(void);
 extern void test_window_desktops(void);
 extern void test_window_update_retry(void);
+extern void test_window_visible_busy_state(void);
 extern void test_window_clipboard(void);
 extern void test_window_accessibility(void);
 extern void test_window_device_input(void);

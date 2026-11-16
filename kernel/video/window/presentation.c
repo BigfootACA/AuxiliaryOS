@@ -84,6 +84,7 @@ int window_begin_commit(
 }
 
 void window_end_commit(window_compositor*compositor){
+	window_apply_pending_layer_states(compositor);
 	uintn_t flags=spinlock_lock_irqsave(&compositor->lock);
 	compositor->committing=false;
 	spinlock_unlock_irqrestore(&compositor->lock,flags);

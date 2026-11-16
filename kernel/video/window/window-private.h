@@ -15,6 +15,7 @@
 #include<kernel/interaction/display/display.h>
 #include<kernel/video/window.h>
 #include<kernel/interaction/display/gfx2d.h>
+#include<kernel/task/task-api.h>
 
 struct window_seat;
 
@@ -24,6 +25,8 @@ struct window{
 	window_desktop*desktop;
 	window*next;
 	display_layer*layer;
+	bool layer_visible_pending;
+	bool layer_visible_target;
 	void*buffer;
 	gfx_bo*bo;
 	size_t buffer_size;
@@ -91,6 +94,7 @@ extern window_desktop*window_desktop_get_locked(
 extern int window_begin_update(window*win,window_compositor**result);
 extern void window_end_update(window_compositor*compositor);
 extern void window_end_scene_update(window_compositor*compositor);
+extern void window_apply_pending_layer_states(window_compositor*compositor);
 extern int window_layer_mapped_area(window*win,area*mapped);
 extern int window_refresh_transition(window*win,const area*old_area);
 extern void window_discard_deferred(window_compositor*compositor);

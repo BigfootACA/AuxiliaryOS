@@ -1232,6 +1232,53 @@ static void activity_value(ipcbus_writer*writer,int64_t timestamp){
 	ipcbus_write_int(writer,timestamp);
 	ipcbus_write_map_end(writer);
 }
+
+static void ime_value(
+	ipcbus_writer*writer,uint32_t id,bool visible,bool touch,bool field,bool keyboard
+){
+	ipcbus_writer_init(writer,NULL,0);
+	ipcbus_write_map_begin(writer);
+	ipcbus_write_key(writer,"id");
+	ipcbus_write_int(writer,id);
+	ipcbus_write_key(writer,"visible");
+	ipcbus_write_bool(writer,visible);
+	ipcbus_write_key(writer,"touch");
+	ipcbus_write_bool(writer,touch);
+	ipcbus_write_key(writer,"field");
+	ipcbus_write_bool(writer,field);
+	ipcbus_write_key(writer,"keyboard");
+	ipcbus_write_bool(writer,keyboard);
+	ipcbus_write_map_end(writer);
+}
+
+static void test_ime_status_property(void){
+	char path[64];
+	gui_wm_ime_status status={0};
+	ipcbus_writer writer;
+	int owner=ipcbus_create();
+	check(owner>=0,"open the IME snapshot owner");
+	if(owner<0)return;
+	snprintf(path,sizeof(path),"/test/wm-ime-%d",getpid());
+	ime_value(&writer,23,true,false,true,true);
+	int property=ipcbus_create_property_writer(
+		owner,path,"ImeStatus",IPCBUS_PROP_READONLY,&writer,NULL,NULL
+	);
+	ipcbus_writer_fini(&writer);
+	check(property>=0,"publish a cached read-only IME snapshot");
+	if(property<0)goto out;
+	check(gui_wm_client_ime_status(path,&status)==0&&status.window_id==23&&
+		status.visible&&status.field&&status.keyboard&&!status.touch,
+		"IME status reads finish without polling the manager's bus");
+	ime_value(&writer,37,false,true,false,false);
+	check(ipcbus_property_set_writer(property,&writer)==0,"update the IME snapshot");
+	ipcbus_writer_fini(&writer);
+	check(gui_wm_client_ime_status(path,&status)==0&&status.window_id==37&&
+		status.touch&&!status.visible&&!status.field&&!status.keyboard,
+		"IME readers observe the latest cached snapshot");
+out:
+	(void)ipcbus_destroy(owner);
+}
+
 static void test_activity_property(void){
 	char path[64];
 	ipcbus_writer writer;
@@ -4007,6 +4054,7 @@ int main(int argc,char**argv){
 	test_back_timeout_target();
 	test_gesture_claim_ealready();
 	test_back_begin_serialization();
+	test_ime_status_property();
 	test_idle_poll_policy();
 	test_cursor_restack_contention();
 	test_frameless_birth_pin();

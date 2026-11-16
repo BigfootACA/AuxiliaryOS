@@ -434,6 +434,12 @@ struct wm_state{
 	bool navigation_handle_visible;
 	bool navigation_back_handler;
 	wm_gesture_extra*gesture_extra;
+	int ime_property;
+	uint32_t ime_shown_target;
+	bool ime_shown_visible;
+	bool ime_shown_touch;
+	bool ime_shown_field;
+	bool ime_shown_keyboard;
 	aux_lv_window*cursor_window;
 	lv_obj_t*cursor_image;
 	uint32_t cursor_id;

@@ -27,6 +27,16 @@ static int window_content_release_worker(void*arg){
 	return 0;
 }
 
+static int window_update_release_for_visibility_worker(void*arg){
+	window_compositor*compositor=arg;
+	uintn_t flags;
+	task_msleep(5);
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	compositor->updating=false;
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	return 0;
+}
+
 static __attribute__((noinline)) void test_display_row_alias(void){
 	uint8_t storage[68],expected[64];
 	display_layer*row_alias=NULL;
@@ -1123,5 +1133,68 @@ out:
 		(void)window_compositor_commit(compositor);
 		(void)window_compositor_destroy(compositor);
 	}
+	display_test_release(&test.display);
+}
+
+void test_window_visible_busy_state(void){
+	uint8_t output[64]={0};
+	window_compositor*compositor=NULL;
+	window*win=NULL;
+	task*worker=NULL;
+	display_test_state test={
+		.modes={{
+			.id=0,
+			.width=4,
+			.height=4,
+			.stride=16,
+			.buffer_length=64,
+			.format=FORMAT_RGBA8888,
+			.flags=DISPLAY_MODE_PREFERRED,
+		}},
+	};
+	device dev={.driver=&display_test_driver.driver,.data=&test};
+	window_config config={
+		.id=402,
+		.width=2,
+		.height=2,
+		.format=FORMAT_RGB888,
+		.opacity=255,
+		.visible=true,
+	};
+	uintn_t flags;
+	check(
+		display_device_init(&test.display,&dev,output,sizeof(output),test.modes,1,0)==0&&
+		window_compositor_create(&dev,&compositor)==0&&
+		window_create(compositor,&config,&win)==0,
+		"busy visibility fixture initializes"
+	);
+	if(!win)goto out;
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	compositor->updating=true;
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	worker=task_create_kernel_ex(
+		"window-visibility-release",window_update_release_for_visibility_worker,compositor,
+		TASK_PRIORITY_DEFAULT,false
+	);
+	if(!worker||task_start(worker)!=0){
+		if(worker)task_free(worker);
+		worker=NULL;
+		flags=spinlock_lock_irqsave(&compositor->lock);
+		compositor->updating=false;
+		spinlock_unlock_irqrestore(&compositor->lock,flags);
+		check(false,"busy visibility worker starts");
+		goto out;
+	}
+	check(window_set_visible(win,false)==0&&!win->visible,
+		"visibility accepts a state request while a compositor transaction owns the scene");
+	check(task_join(worker,NULL)==0,
+		"visibility request completes after the compositor transaction releases");
+	worker=NULL;
+	check(window_compositor_commit(compositor)==0&&!win->layer_visible_pending,
+		"pending visibility applies with the next committed scene");
+out:
+	if(worker)(void)task_join(worker,NULL);
+	if(win)(void)window_destroy(win);
+	if(compositor)(void)window_compositor_destroy(compositor);
 	display_test_release(&test.display);
 }

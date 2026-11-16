@@ -89,11 +89,29 @@ static void window_finish_update(window_compositor*compositor,bool scene_changed
 	if(batch.seat)window_seat_dispatch(batch.seat,&batch);
 }
 
+void window_apply_pending_layer_states(window_compositor*compositor){
+	window*win;
+	if(!compositor)return;
+	spinlock_lock(&compositor->lock);
+	for(win=compositor->windows;win;win=win->next){
+		display_layer_info info;
+		display_layer_state state;
+		if(!win->registered||!win->layer_visible_pending||
+			display_layer_get_info(win->layer,&info))continue;
+		state=info.state;
+		state.visible=win->layer_visible_target;
+		if(!display_layer_set_state(win->layer,&state))
+			win->layer_visible_pending=false;
+	}
+	spinlock_unlock(&compositor->lock);
+}
+
 void window_end_update(window_compositor*compositor){
 	window_finish_update(compositor,false);
 }
 
 void window_end_scene_update(window_compositor*compositor){
+	window_apply_pending_layer_states(compositor);
 	window_finish_update(compositor,true);
 }
 
@@ -910,8 +928,8 @@ int window_set_visible(window*win,bool visible){
 	if(r)return r;
 	/*
 	 * begin_update and display_layer_set_state both return EBUSY while the
-	 * output is composing. Returning 0 without applying the layer left the
-	 * overlay on screen while hit-testing already treated it as hidden.
+	 * output is composing. Store the request there and let the next commit
+	 * apply it with the same scene snapshot.
 	 */
 	spins=0;
 	for(;;){
@@ -925,11 +943,26 @@ int window_set_visible(window*win,bool visible){
 				state.visible=shown;
 				r=display_layer_set_state(win->layer,&state);
 				if(r)need_flush=false;
+			}else{
+				state=(display_layer_state){0};
 			}
 			if(r)window_end_update(transaction);
 			else window_end_scene_update(transaction);
 		}
-		if(r!=EBUSY||!sched_is_enabled()||spins>=WINDOW_TRANSACTION_RETRY_LIMIT)break;
+		if(r!=EBUSY)break;
+		if(transaction){
+			flags=spinlock_lock_irqsave(&owner->lock);
+			if(window_valid_locked(win,owner)){
+				win->layer_visible_target=visible&&win->desktop==transaction->active_desktop;
+				win->layer_visible_pending=true;
+				r=0;
+			}
+			spinlock_unlock_irqrestore(&owner->lock,flags);
+			window_end_update(transaction);
+			transaction=NULL;
+			break;
+		}
+		if(!sched_is_enabled()||spins>=WINDOW_TRANSACTION_RETRY_LIMIT)break;
 		task_msleep(1);
 		spins++;
 	}
