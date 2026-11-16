@@ -140,7 +140,13 @@ extern int blk_disk_set_read_only(gendisk*disk,bool read_only);
 extern int blk_raw_write_begin(gendisk*disk,void*token);
 extern int blk_raw_erase_begin(gendisk*disk,void*token);
 extern bool blk_range_claimed_locked(gendisk*root,gendisk*disk);
+#ifdef CONFIG_FULL_SELFTEST
+/*
+ * A hook the self test uses: it stands for another holder that takes a
+ * range of the disk at the moment a raw write is about to decide.
+ */
 extern void blk_raw_write_set_test_hook(void(*hook)(gendisk*,void*),void*context);
+#endif
 extern void blk_raw_write_end(gendisk*disk,void*token);
 
 #endif

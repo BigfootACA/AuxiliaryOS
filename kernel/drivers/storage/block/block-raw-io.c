@@ -36,6 +36,12 @@ static bool raw_transaction_match(
 		root->transaction_disk==disk&&root->transaction_raw_token==token;
 }
 
+#ifdef CONFIG_FULL_SELFTEST
+/*
+ * A hook the self test uses: it stands for another holder that takes a
+ * range of the disk at the very moment a raw write decides whether it may
+ * have the disk. It runs after work outside the disk claim lock.
+ */
 static void(*blk_raw_write_test_hook)(gendisk*,void*);
 static void*blk_raw_write_test_context;
 
@@ -43,7 +49,7 @@ void blk_raw_write_set_test_hook(void(*hook)(gendisk*,void*),void*context){
 	blk_raw_write_test_hook=hook;
 	blk_raw_write_test_context=context;
 }
-
+#endif
 bool blk_raw_write_protected(gendisk*disk){
 	gendisk*root=whole_disk(disk);
 	bool protected;
@@ -84,8 +90,10 @@ static int raw_begin(
 		bool allowed=blk_raw_write_while_mounted_allowed();
 		bool mounted;
 		bool current_nested;
+#ifdef CONFIG_FULL_SELFTEST
 		if(blk_raw_write_test_hook)
 			blk_raw_write_test_hook(disk,blk_raw_write_test_context);
+#endif
 		spinlock_lock(&root->claim_lock);
 		mounted=root->claim_holder||root->shared_claim_count||root->range_claims;
 		current_nested=raw_transaction_match(root,disk,owner,token)&&
