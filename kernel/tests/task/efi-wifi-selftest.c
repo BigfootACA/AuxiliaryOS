@@ -1655,6 +1655,89 @@ out:
 	return ok;
 }
 
+static bool active_scan_survives_device_removal(void)
+{
+	efi_domain *saved_domain = domain;
+	uintn_t saved_scratch = scratch, saved_wifi = wifi, saved_controller = wifi_controller;
+	uintn_t saved_supplicant = supplicant, saved_adapter = adapter, event = 0;
+	struct ieee80211_hw *fixture = NULL;
+	efi_wifi_state *state = NULL;
+	efi_80211_get_networks_token *token = NULL;
+	uint64_t cookie = 0;
+	bool started = false, held = false, destroyed = false, result = false;
+
+	domain = efi_domain_create(10, EFI_EXECUTION_EL0);
+	wifi = wifi_controller = supplicant = adapter = scratch = 0;
+	if (!domain || efi_execution_tables_create(domain)) goto out;
+	state = efi_provider_state(domain, EFI_PROVIDER_WIFI);
+	if (!state) goto out;
+	task *owner = task_current();
+	if (owner && state->owner != owner) {
+		if (state->owner) task_put(state->owner);
+		state->owner = task_get(owner);
+	}
+	fixture = mac80211_hwsim_create((uint8_t[]){2, 0, 0, 0, 0, 9});
+	if (!fixture || !wait_wifi_protocols() ||
+		efi_domain_allocate_owned(domain, efi_bs_data, SCRATCH_PAGES, VM_READ | VM_WRITE, &scratch)) goto out;
+	event = make_event();
+	if (!event) goto out;
+	token = at(OFF_TOKEN);
+	memzero(token, sizeof(*token));
+	token->event = (efi_event)event;
+	token->status = EFI_NOT_READY;
+	ieee80211_test_hold_hardware_scan(fixture);
+	efi_wifi_test_hold_scan_drain(true);
+	efi_wifi_test_fail_scan_reply();
+	uint64_t args[2] = {wifi, scratch + OFF_TOKEN};
+	if (invoke(EFI_WIFI_GET_NETWORKS, args) != EFI_SUCCESS) goto out;
+	started = true;
+	selftest_wait_loop("scan drain reaches removal barrier") {
+		mutex_lock_uninterruptible(&state->lock);
+		bool busy = state->operation_count != 0;
+		mutex_unlock(&state->lock);
+		if (!busy || efi_wifi_test_scan_drain_held()) {
+			held = busy && token->status == EFI_NOT_READY && !signaled(event);
+			break;
+		}
+		task_yield();
+	}
+	mutex_lock_uninterruptible(&fixture->wiphy->lock);
+	if (fixture->wiphy->scanning) cookie = fixture->wiphy->scan_cookie;
+	mutex_unlock(&fixture->wiphy->lock);
+	if (!held || !cookie) goto out;
+	cfg80211_test_drop_scan_event(fixture->wiphy);
+	ieee80211_scan_completed(fixture, cookie, true);
+	ieee80211_flush_queues(fixture);
+	cfg80211_test_drop_scan_event(NULL);
+	ieee80211_test_hold_hardware_scan(NULL);
+	mac80211_hwsim_destroy(fixture);
+	fixture = NULL;
+	destroyed = true;
+	if (token->status != EFI_NOT_READY || signaled(event)) goto out;
+	efi_wifi_test_hold_scan_drain(false);
+	if (!wait_idle(state)) goto out;
+	result = signaled(event) && (token->status == EFI_DEVICE_ERROR || token->status == EFI_ABORTED);
+out:
+	cfg80211_test_drop_scan_event(NULL);
+	if (fixture && cookie) {
+		ieee80211_scan_completed(fixture, cookie, true);
+		ieee80211_flush_queues(fixture);
+	}
+	ieee80211_test_hold_hardware_scan(NULL);
+	efi_wifi_test_hold_scan_drain(false);
+	if (started && state) (void)wait_idle(state);
+	if (event) (void)efi_event_close(domain, event);
+	if (domain) {
+		if (efi_domain_destroy(domain)) result = false;
+		efi_domain_unref(domain);
+	}
+	if (fixture) mac80211_hwsim_destroy(fixture);
+	domain = saved_domain;
+	scratch = saved_scratch; wifi = saved_wifi; wifi_controller = saved_controller;
+	supplicant = saved_supplicant; adapter = saved_adapter;
+	return result && held && destroyed;
+}
+
 static bool failed_scan_reply_retains_token(void)
 {
 	efi_wifi_state *state = efi_provider_state(domain, EFI_PROVIDER_WIFI);
@@ -1903,6 +1986,9 @@ static bool cancelled_scan_stops_backend(void)
 
 static int wifi_selftest(void){
 	uintn_t borrowed_for_removal = 0;
+#ifdef CONFIG_FULL_SELFTEST
+	bool run_removal = false;
+#endif
 
 	passed=failed=0;
 	domain=NULL;
@@ -2084,6 +2170,9 @@ static int wifi_selftest(void){
 			"station removal preserves unrelated protocols on a borrowed child");
 		efi_protocol_remove_handle(domain, borrowed_for_removal);
 	}
+#ifdef CONFIG_FULL_SELFTEST
+	run_removal = true;
+#endif
 out:
 	if(domain){
 		check(!efi_domain_destroy(domain),"destroy the WiFi Runtime with every station released");
@@ -2091,6 +2180,12 @@ out:
 	}
 	if(hw)mac80211_hwsim_destroy(hw);
 	if(efi_wifi_peer)wireless_peer_destroy(efi_wifi_peer);
+#ifdef CONFIG_FULL_SELFTEST
+	domain = NULL;
+	hw = NULL;
+	if (run_removal)
+		check(active_scan_survives_device_removal(), "active scan drains after its device is destroyed");
+#endif
 	log_info("EFI WiFi self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

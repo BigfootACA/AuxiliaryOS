@@ -32,6 +32,7 @@ static void drop_operation(efi_domain*domain,efi_wifi_operation*operation);
 #ifdef CONFIG_FULL_SELFTEST
 static bool fail_scan_cancel;
 static bool fail_scan_reply;
+static bool hold_scan_drain,scan_drain_held;
 static unsigned scan_cancel_attempts;
 
 void efi_wifi_test_fail_scan_cancel(bool fail){
@@ -44,6 +45,8 @@ unsigned efi_wifi_test_scan_cancel_attempts(void){
 }
 
 void efi_wifi_test_fail_scan_reply(void){__atomic_store_n(&fail_scan_reply,true,__ATOMIC_RELEASE);}
+void efi_wifi_test_hold_scan_drain(bool hold){__atomic_store_n(&hold_scan_drain,hold,__ATOMIC_RELEASE);}
+bool efi_wifi_test_scan_drain_held(void){return __atomic_load_n(&scan_drain_held,__ATOMIC_ACQUIRE);}
 #endif
 
 bool efi_wifi_operation_cancelled(efi_wifi_operation*operation){
@@ -666,6 +669,13 @@ static int operation_worker(void*data){
 				log_warn("wifi: ScanDone wait failed");
 				result.status=efi_wifi_operation_cancelled(operation)?EFI_ABORTED:EFI_TIMEOUT;
 drain_scan:
+				#ifdef CONFIG_FULL_SELFTEST
+				if(__atomic_load_n(&hold_scan_drain,__ATOMIC_ACQUIRE)){
+					__atomic_store_n(&scan_drain_held,true,__ATOMIC_RELEASE);
+					while(__atomic_load_n(&hold_scan_drain,__ATOMIC_ACQUIRE))task_yield();
+					__atomic_store_n(&scan_drain_held,false,__ATOMIC_RELEASE);
+				}
+				#endif
 				while(!cfg80211_scan_tracker_completed(station->scan_tracker,(uint64_t)cookie)){
 					int cancel_status=cancel_scan(operation,(uint64_t)cookie);
 					if(cancel_status&&cancel_status!=EINPROGRESS)result.status=EFI_DEVICE_ERROR;

@@ -169,6 +169,8 @@ extern bool efi_wifi_operation_cancelled(efi_wifi_operation*operation);
 extern void efi_wifi_test_fail_scan_cancel(bool fail);
 extern unsigned efi_wifi_test_scan_cancel_attempts(void);
 extern void efi_wifi_test_fail_scan_reply(void);
+extern void efi_wifi_test_hold_scan_drain(bool hold);
+extern bool efi_wifi_test_scan_drain_held(void);
 #endif
 extern efi_wifi_scan_ie_status efi_wifi_parse_scan_ies(
 	const uint8_t*ies,size_t length,efi_wifi_scan_security*security
