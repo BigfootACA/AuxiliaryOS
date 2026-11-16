@@ -34,11 +34,13 @@
 #define TELNET_BUFFER 8192
 #define TELNET_CHUNK 1024
 #define TELNET_MAX_CLIENTS 128U
+#define TELNET_LISTEN_BACKLOG (TELNET_MAX_CLIENTS+1U)
 #define TELNET_STACK_SIZE (96U*1024U)
 #define TELNET_RELAY_STACK_SIZE (48U*1024U)
-#define TELNET_TASKS_PER_SESSION 6U
+#define TELNET_TASKS_PER_SESSION 7U
+/* The session, relay tasks, and process reaper each reserve live stacks. */
 #define TELNET_STACK_PER_SESSION \
-	(TELNET_STACK_SIZE+TELNET_RELAY_STACK_SIZE*5+CORO_STACK_DEFAULT)
+	(TELNET_STACK_SIZE*2+TELNET_RELAY_STACK_SIZE*5)
 
 static int telnet_fail(int error){
 	errno=error;
@@ -462,6 +464,7 @@ typedef struct telnet_connection{
 	int fd;
 	coro_fd*socket;
 	const telnetd_options*options;
+	coro_channel*released;
 }telnet_connection;
 
 static int telnet_server_session(void*arg){
@@ -492,6 +495,7 @@ static int telnet_session_task(void*arg){
 		TELNET_IAC,TELNET_DO,TELOPT_NAWS,
 	};
 	telnet_connection*connection=arg;
+	coro_channel*released=connection->released;
 	const telnetd_options*options=connection->options;
 	telnet_session*session=calloc(1,sizeof(*session));
 	int slave=-1,status=1;
@@ -548,6 +552,10 @@ done:
 		free(session);
 	}
 	free(connection);
+	if(released){
+		uint8_t token=0;
+		(void)coro_channel_send(released,&token,CORO_NEVER);
+	}
 	return status;
 }
 
@@ -594,7 +602,7 @@ static int telnet_listener(const telnetd_options*options){
 		if(fd<0){saved=errno;continue;}
 		(void)setsockopt(fd,SOL_SOCKET,SO_REUSEADDR,&one,sizeof(one));
 		if(bind(fd,address->ai_addr,address->ai_addrlen)==0&&
-		   listen(fd,TELNET_MAX_CLIENTS)==0)break;
+		   listen(fd,TELNET_LISTEN_BACKLOG)==0)break;
 		saved=errno;
 		close(fd),fd=-1;
 	}
@@ -657,15 +665,27 @@ static int telnet_server_root(void*arg){
 	};
 	telnet_server*server=arg;
 	coro_fd*listener=NULL;
+	coro_channel*released=NULL;
 	coro_scope*sessions=coro_scope_open(CORO_NEVER);
+	unsigned active=0;
 	int result=1;
 	if(!sessions)goto done;
+	released=coro_channel_create(TELNET_MAX_CLIENTS,sizeof(uint8_t));
+	if(!released)goto done;
 	if(telnet_adopt_listener(server,&listener)<0)goto done;
 	for(;;){
 		telnet_connection*connection=NULL;
 		coro_fd*connected=NULL;
 		struct sockaddr_storage peer={0};
 		socklen_t peer_length=sizeof(peer);
+		while(active>=TELNET_MAX_CLIENTS){
+			uint8_t token;
+			if(coro_channel_receive(released,&token,CORO_NEVER)<0){
+				if(errno==ECANCELED)result=0;
+				goto done;
+			}
+			active--;
+		}
 		if(coro_accept(listener,(struct sockaddr*)&peer,&peer_length,
 		   CORO_NEVER,&connected)<0){
 			if(server->options->debug)net_error("accept failed: %s",strerror(errno));
@@ -691,11 +711,12 @@ static int telnet_server_root(void*arg){
 		connection->fd=connected_fd;
 		connection->socket=connected;
 		connection->options=server->options;
+		connection->released=released;
 		if(coro_spawn(sessions,&session_options,telnet_server_session,
 		   connection,NULL)<0){
 			if(server->options->debug)net_error("session spawn failed: %s",strerror(errno));
 			coro_fd_close(connected);free(connection);
-		}
+		}else active++;
 	}
 done:
 	if(sessions){
@@ -703,6 +724,7 @@ done:
 		if(coro_scope_join(sessions)<0)result=1;
 		if(coro_scope_close(sessions)<0)result=1;
 	}
+	if(released)coro_channel_destroy(released);
 	if(server->listener>=0){
 		close(server->listener);
 		server->listener=-1;

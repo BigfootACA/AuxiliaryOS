@@ -77,10 +77,23 @@ static int send_marker(int fd,const char*text,size_t length){
 	return 0;
 }
 
+static unsigned markers_pending(const telnet_marker*markers,unsigned count,
+	unsigned*first,size_t*matched){
+	unsigned pending=0;
+	*first=count,*matched=0;
+	for(unsigned i=0;i<count;i++){
+		const telnet_marker*m=&markers[i];
+		if(m->done||m->failed)continue;
+		if(pending++==0)*first=i;
+		if(m->matched>*matched)*matched=m->matched;
+	}
+	return pending;
+}
+
 static int clients_ready(int*clients,unsigned count,unsigned generation,
 	const char*description,struct test_result*r){
 	telnet_marker*markers=calloc(TELNET_TEST_CLIENTS,sizeof(*markers));
-	unsigned remaining=count;
+	unsigned remaining=count,failed=0,last_remaining=count+1;
 	if(!markers)return -1;
 	for(unsigned i=0;i<count;i++){
 		markers[i].fd=clients[i];
@@ -88,9 +101,21 @@ static int clients_ready(int*clients,unsigned count,unsigned generation,
 			"TELNET-%u-%03u\r\n",generation,i);
 		markers[i].length=strlen(markers[i].text);
 		if(send_marker(clients[i],markers[i].text,markers[i].length)<0)
-			markers[i].failed=true,remaining--;
+			markers[i].failed=true,remaining--,failed++;
 	}
-	test_wait_while(remaining){
+	test_wait wait=test_wait_begin("telnet session progress",__FILE__,__LINE__);
+	unsigned first=0;
+	size_t matched=0;
+	for(;;){
+		remaining=markers_pending(markers,count,&first,&matched);
+		/* Completed sessions reset the stall guard, not a total budget. */
+		if(remaining!=last_remaining){
+			last_remaining=remaining;
+			wait.start=test_wait_now();
+		}
+		if(!test_wait_check(&wait,remaining,
+		   "pending=%u failed=%u first=%u fd=%d matched=%zu",remaining,
+		   failed,first,first<count?markers[first].fd:-1,matched))break;
 		struct pollfd events[TELNET_TEST_CLIENTS];
 		unsigned active=0;
 		for(unsigned i=0;i<count;i++){
@@ -107,7 +132,7 @@ static int clients_ready(int*clients,unsigned count,unsigned generation,
 			if(got<=0){
 				for(unsigned i=0;i<count;i++)if(markers[i].fd==events[n].fd&&
 				   !markers[i].done&&!markers[i].failed){
-					markers[i].failed=true;remaining--;
+					markers[i].failed=true;remaining--;failed++;
 				}
 				continue;
 			}
@@ -124,9 +149,9 @@ static int clients_ready(int*clients,unsigned count,unsigned generation,
 			}
 		}
 	}
-	test_check(r,remaining==0,description);
+	test_check(r,remaining==0&&failed==0,description);
 	free(markers);
-	return remaining?-1:0;
+	return remaining||failed?-1:0;
 }
 
 static int listener_cleanup_root(void*arg){
