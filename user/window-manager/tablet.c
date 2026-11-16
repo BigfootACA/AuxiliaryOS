@@ -335,8 +335,8 @@ int wm_tablet_float_begin(wm_state*state,uint32_t client_id){
 	if(wm_tablet_rect_geometry(
 		&layout.bounds,frame->client_border_width,&target
 	)<0)return -1;
-	wm_tablet_split_forget(state,client_id);
 	if(wm_frame_apply_geometry(state,frame,&target)<0)return -1;
+	wm_tablet_split_forget(state,client_id);
 	frame->maximized=false;
 	frame->snap=WM_FRAME_SNAP_NONE;
 	wm_frame_capture_normal(frame);
