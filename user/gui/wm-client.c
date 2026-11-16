@@ -272,6 +272,31 @@ int gui_wm_client_restore_or_minimize(
 	return 0;
 }
 
+int gui_wm_client_split(
+	const char*path,uint32_t left_id,uint32_t right_id,uint32_t ratio
+){
+	ipcbus_writer writer;
+	if(!left_id||!right_id||left_id==right_id||
+		ratio>=GUI_TABLET_SPLIT_RATIO_SCALE){errno=EINVAL;return -1;}
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"left");ipcbus_write_int(&writer,left_id);
+	ipcbus_write_key(&writer,"right");ipcbus_write_int(&writer,right_id);
+	ipcbus_write_key(&writer,"ratio");ipcbus_write_int(&writer,ratio);
+	ipcbus_write_map_end(&writer);
+	return wm_call(path,"Split",&writer,NULL,WM_CLIENT_ACTION_TIMEOUT_MS);
+}
+
+int gui_wm_client_set_split_ratio(const char*path,uint32_t ratio){
+	ipcbus_writer writer;
+	if(ratio>=GUI_TABLET_SPLIT_RATIO_SCALE){errno=EINVAL;return -1;}
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"ratio");ipcbus_write_int(&writer,ratio);
+	ipcbus_write_map_end(&writer);
+	return wm_call(path,"SetSplitRatio",&writer,NULL,WM_CLIENT_ACTION_TIMEOUT_MS);
+}
+
 int gui_wm_client_show_desktop(const char*path){
 	return wm_call(path,"ShowDesktop",NULL,NULL,WM_CLIENT_ACTION_TIMEOUT_MS);
 }

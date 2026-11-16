@@ -203,6 +203,7 @@ VALID_GROUPS="$VALID_GROUPS userdata-key"
 VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fuse-dcache fat fat-write-crash fd exec mm file-reclaim file-reclaim-numa writeback"
 VALID_GROUPS="$VALID_GROUPS dcache tmpfs zipfs"
 VALID_GROUPS="$VALID_GROUPS ff-tablet-policy"
+VALID_GROUPS="$VALID_GROUPS ff-tablet-split"
 VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fat fd exec mm"
 VALID_GROUPS="$VALID_GROUPS libinstall"
 VALID_GROUPS="$VALID_GROUPS auxfs-floor"
@@ -764,6 +765,7 @@ group_runs_case(){
 		video-memory)group_matches_case video;;
 		bootlogo-handoff)group_matches_case bootlogo;;
 		window-manager|window-caps|window-seat-ime)group_matches_case window;;
+		ff-tablet-split)group_matches_case window;return;;
 		ff-handheld-smoke)group_matches_case ff-handheld;;
 		all-smp1)group_matches_case boot;;
 		all-kernel-smp1)group_matches_case all-smp1||group_matches_case all-kernel;;
@@ -5455,6 +5457,11 @@ run_case "gui-resource-qualifier" 1 yes \
 expect_in "gui-resource-qualifier" "$LOGDIR/gui-resource-qualifier.log" \
 	'gui resource qualifier selftest: [1-9][0-9]* checks, all passed' \
 	'locale, width, appearance and resource catalog selection pass'
+run_case "ff-tablet-split" 1 yes \
+	"loglevel=6 rdinit=/bin/ff-tablet-split poweroff_after_test"
+expect_in "ff-tablet-split" "$LOGDIR/ff-tablet-split.log" \
+	'ff-tablet-split: all checks passed' \
+	'split placement resizes both applications and narrow panes stay compact'
 
 run_case "gui-accessibility" 1 yes \
 	"loglevel=6 rdinit=/bin/gui-accessibility-selftest poweroff_after_test"

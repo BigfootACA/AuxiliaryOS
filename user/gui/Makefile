@@ -31,6 +31,7 @@ target-user-gui-lvgl += $(O)/user/gui/eink.c.o
 target-user-gui-lvgl += $(O)/user/gui/watch-ambient.c.o
 target-user-gui-lvgl += $(O)/user/gui/watch-ambient-lvgl.c.o
 target-user-gui-lvgl += $(O)/user/gui/rotation-lock.c.o
+target-user-gui-lvgl += $(O)/user/gui/tablet-shell.c.o
 target-user-gui-lvgl += $(O)/user/gui/i18n.c.o
 target-user-gui-lvgl += $(O)/user/gui/lvgl-fonts.c.o
 target-user-gui-lvgl += $(O)/user/gui/lvgl-material.c.o

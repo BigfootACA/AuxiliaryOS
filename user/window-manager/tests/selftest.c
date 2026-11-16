@@ -1422,6 +1422,14 @@ static bool wm_mock_mobile_geometry(
 	return resized&&moved;
 }
 
+static bool wm_mock_saw_resize(
+	const wm_action_mock*mock,uint32_t id,uint32_t width,uint32_t height
+){
+	for(size_t index=0;index<mock->count;index++)
+		if(wm_mock_resize(mock,index,id,width,height))return true;
+	return false;
+}
+
 static void test_frame_capacity(void){
 	static wm_state state={0};
 	for(size_t index=0;index<64U;index++){
@@ -3667,6 +3675,198 @@ static void test_configuration_retry_path(void){
 out:
 	wm_configuration_test_clear(&state);
 	if(owner>=0)ipcbus_destroy(owner);
+}
+static void test_tablet_split_layout(void){
+	gui_tablet_split_layout layout;
+	gui_rect workspace={.x=20,.y=30,.width=1200,.height=700};
+	uint32_t ratio;
+	check(gui_tablet_split_layout_make(
+		&workspace,12,5000,320,320,&layout
+	)==0&&layout.left.x==20&&layout.left.width==594&&
+		layout.divider.x==614&&layout.divider.width==12&&
+		layout.right.x==626&&layout.right.width==594,
+		"tablet split geometry divides the available width around one divider");
+	check(gui_tablet_split_ratio_at(&workspace,12,20,320,320,&ratio)==0&&
+		ratio==2694,"a drag at the left inset clamps to the left minimum");
+	check(gui_tablet_split_ratio_at(&workspace,12,1220,320,320,&ratio)==0&&
+		ratio==7306,"a drag at the right inset clamps to the right minimum");
+	errno=0;
+	check(gui_tablet_split_layout_make(
+		&workspace,12,5000,700,700,&layout
+	)<0&&errno==ENOSPC,
+		"a split that cannot fit both minimum panes is refused");
+}
+
+static void test_tablet_split_manager(void){
+	wm_state state;
+	static wm_action_mock mock;
+	wm_frame left={
+		.client_id=11,.frame_id=21,.alive=true,.visible=true,
+		.client_x=10,.client_y=80,.client_width=300,.client_height=300,
+		.client_border_width=WM_BORDER_WIDTH,
+	};
+	wm_frame right={
+		.client_id=12,.frame_id=22,.alive=true,.visible=true,
+		.client_x=700,.client_y=80,.client_width=300,.client_height=300,
+		.client_border_width=WM_BORDER_WIDTH,
+	};
+	wm_frame other_left={
+		.client_id=13,.frame_id=23,.alive=true,.visible=true,
+		.client_x=40,.client_y=80,.client_width=300,.client_height=300,
+		.client_border_width=WM_BORDER_WIDTH,
+	};
+	wm_frame other_right={
+		.client_id=14,.frame_id=24,.alive=true,.visible=true,
+		.client_x=640,.client_y=80,.client_width=300,.client_height=300,
+		.client_border_width=WM_BORDER_WIDTH,
+	};
+	wm_frame*frames[]={&left,&right,&other_left,&other_right};
+	wm_frame_geometry workspace;
+	gui_tablet_split_layout layout;
+	gui_layout_metrics metrics;
+	struct window_event down={
+		.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.input_code=BTN_LEFT,.input_value=1,.slot=UINT32_MAX,.global_x=600,.global_y=300},
+	},motion={
+		.type=WINDOW_EVENT_POINTER_MOTION,
+		.input={.slot=UINT32_MAX,.global_x=690,.global_y=300},
+	},up={
+		.type=WINDOW_EVENT_POINTER_BUTTON,
+		.input={.input_code=BTN_LEFT,.input_value=0,.slot=UINT32_MAX,.global_x=690,.global_y=300},
+	};
+	uint32_t old_count,split_width,split_ratio;
+	wm_frame_geometry left_before,right_before;
+	wm_mock_state_init(&state,&mock);
+	state.output_width=1200;
+	state.output_height=800;
+	state.prefs.mode=SHELL_PREFS_MODE_TABLET;
+	state.tablet_layout=true;
+	gui_form_factor_policy_init(&state.form_policy,GUI_FORM_FACTOR_TABLET);
+	state.frames=frames;
+	state.frame_count=4;
+	check(wm_tablet_split_begin(&state,11,12,5000)==0&&
+		state.tablet_split.active&&wm_frame_workspace_geometry(&state,&workspace)==0&&
+		left.snap==WM_FRAME_SNAP_LEFT&&right.snap==WM_FRAME_SNAP_RIGHT&&
+		left.client_x==workspace.x&&
+		gui_tablet_split_layout_make(
+			&(gui_rect){.x=workspace.x,.y=workspace.y,
+				.width=workspace.width,.height=workspace.height},
+			WM_TABLET_SPLIT_DIVIDER,5000,
+			wm_frame_outer_width(&left),wm_frame_outer_width(&right),&layout
+		)==0&&right.client_x==layout.right.x&&
+		left.client_width+right.client_width+WM_TABLET_SPLIT_DIVIDER+
+			left.client_border_width*2U+right.client_border_width*2U==workspace.width&&
+		left.client_height==workspace.height-left.client_border_width*2U&&
+		right.client_height==workspace.height-right.client_border_width*2U&&mock.count>0,
+		"the manager places both split clients and sends them their new sizes");
+	check(wm_frame_restore_placement(&state,&left)==0&&
+		!state.tablet_split.active&&left.snap==WM_FRAME_SNAP_NONE&&
+		right.snap==WM_FRAME_SNAP_NONE&&left.client_x==left.normal.x&&
+		right.client_x==right.normal.x,
+		"restoring one split pane returns both panes to normal placement");
+	check(wm_tablet_split_begin(&state,11,12,5000)==0,
+		"a split can start again after restoring a pane");
+	check(wm_frame_toggle_snap(&state,&left,WM_FRAME_SNAP_LEFT)==0&&
+		!state.tablet_split.active&&left.snap==WM_FRAME_SNAP_NONE&&
+		right.snap==WM_FRAME_SNAP_NONE&&left.client_x==left.normal.x&&
+		right.client_x==right.normal.x,
+		"snapping a split pane back restores both panes");
+	check(wm_tablet_split_begin(&state,11,12,5000)==0,
+		"a split can start again after snapping a pane back");
+	split_width=left.client_width;
+	old_count=mock.count;
+	check(wm_tablet_split_set_ratio(&state,7000)==0&&
+		left.client_width>split_width&&right.client_width<split_width&&
+		mock.count>old_count&&
+		wm_mock_saw_resize(&mock,11,left.client_width,left.client_height)&&
+		wm_mock_saw_resize(&mock,12,right.client_width,right.client_height),
+		"changing the split ratio resizes both applications");
+	split_ratio=state.tablet_split.ratio;
+	errno=0;
+	check(wm_tablet_split_begin(&state,13,14,6000)<0&&errno==EBUSY&&
+		state.tablet_split.active&&state.tablet_split.left_id==11&&
+		state.tablet_split.right_id==12&&state.tablet_split.ratio==split_ratio,
+		"a second split cannot replace a live pair");
+	down.input.global_x=(int64_t)left.client_x+left.client_width+
+		WM_TABLET_SPLIT_DIVIDER/2;
+	motion.input.global_x=down.input.global_x+80;
+	up.input.global_x=motion.input.global_x;
+	old_count=mock.count;
+	check(wm_tablet_split_input(&state,&down)&&state.tablet_split.dragging&&
+		wm_tablet_split_input(&state,&motion)&&
+		wm_tablet_split_input(&state,&up)&&!state.tablet_split.dragging&&
+		state.tablet_split.ratio>7000&&mock.count>old_count,
+		"dragging the divider updates both application sizes and commits on release");
+	split_ratio=state.tablet_split.ratio;
+	check(wm_state_set_workarea(&state,52,128)==0&&
+		state.tablet_split.active&&state.tablet_split.ratio==split_ratio&&
+		wm_frame_workspace_geometry(&state,&workspace)==0&&
+		left.client_x==workspace.x&&
+		right.client_x==workspace.x+
+			(int32_t)(((uint64_t)(workspace.width-WM_TABLET_SPLIT_DIVIDER)*
+				split_ratio)/GUI_TABLET_SPLIT_RATIO_SCALE)+
+			(int32_t)WM_TABLET_SPLIT_DIVIDER,
+		"a workarea change preserves the split ratio and pane positions");
+	check(gui_layout_measure(right.client_width,right.client_height,200,&metrics)==0&&
+		metrics.width_class==GUI_SIZE_CLASS_COMPACT,
+		"a narrow split pane on a large panel keeps the compact size class");
+	left_before=(wm_frame_geometry){
+		.x=left.client_x,.y=left.client_y,
+		.width=left.client_width,.height=left.client_height,
+	};
+	right_before=(wm_frame_geometry){
+		.x=right.client_x,.y=right.client_y,
+		.width=right.client_width,.height=right.client_height,
+	};
+	state.output_width=200;
+	errno=0;
+	check(wm_tablet_split_set_ratio(&state,6000)<0&&errno==ENOSPC&&
+		state.tablet_split.active&&state.tablet_split.ratio==split_ratio&&
+		left.client_x==left_before.x&&left.client_width==left_before.width&&
+		right.client_x==right_before.x&&right.client_width==right_before.width,
+		"a failed split resize preserves the active pair and geometry");
+	state.output_width=1200;
+	state.output_height=800;
+	wm_state_apply_layout(&state);
+	check(state.tablet_split.active&&state.tablet_split.ratio==split_ratio,
+		"restoring the original output keeps the live split");
+	state.output_width=1600;
+	state.output_height=900;
+	wm_state_apply_layout(&state);
+	check(state.tablet_split.active&&state.tablet_split.ratio==split_ratio&&
+		wm_frame_workspace_geometry(&state,&workspace)==0&&
+		left.client_x==workspace.x&&right.client_x>left.client_x,
+		"rotation reapplies the split with the saved ratio");
+	state.prefs.mode=SHELL_PREFS_MODE_DESKTOP;
+	wm_state_apply_layout(&state);
+	check(!state.tablet_split.active&&!state.tablet_split.dragging&&
+		left.snap==WM_FRAME_SNAP_NONE&&right.snap==WM_FRAME_SNAP_NONE&&
+		left.client_x==left.normal.x&&right.client_x==right.normal.x,
+		"leaving Tablet reconciles the split and restores both peers");
+	state.prefs.mode=SHELL_PREFS_MODE_TABLET;
+	state.output_width=1600;
+	state.output_height=900;
+	wm_state_apply_layout(&state);
+	check(wm_tablet_split_begin(&state,11,12,6000)==0,
+		"a split can start again after leaving Tablet");
+	state.output_width=0;
+	wm_state_apply_layout(&state);
+	check(!state.tablet_split.active&&left.snap==WM_FRAME_SNAP_NONE&&
+		right.snap==WM_FRAME_SNAP_NONE,
+		"a removed display tears down the split without dangling panes");
+}
+
+int window_manager_tablet_split_selftest_main(int argc,char**argv){
+	(void)argc;(void)argv;
+	failures=0;
+	test_tablet_split_layout();
+	test_tablet_split_manager();
+	if(failures){
+		printf("ff-tablet-split: %u failure(s)\n",failures);
+		return 1;
+	}
+	puts("ff-tablet-split: all checks passed");
+	return 0;
 }
 
 static void test_kiosk_policy(void){

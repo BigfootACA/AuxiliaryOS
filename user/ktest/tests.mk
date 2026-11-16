@@ -5,7 +5,9 @@
 # GNU objcopy cannot combine --redefine-sym with --keep-global-symbol.
 objcopy-applet = $(OBJCOPY) --globalize-symbol=main $@ && \
 	$(OBJCOPY) --redefine-sym main=$(1) $@ && \
-	$(OBJCOPY) --keep-global-symbol=$(1) $@
+	$(OBJCOPY) --keep-global-symbol=$(1) \
+		$(if $(2),--keep-global-symbol=$(2)) \
+		$(if $(3),--keep-global-symbol=$(3)) $@
 
 ktests-aggregates += $(O)/user/ktests/obj/user/test-provider/tests/contracts.c.o
 ktests-aggregates += $(O)/user/ktests/obj/user/ktest/lifetime-close.c.o
@@ -927,7 +929,7 @@ ktests-aggregates += $(O)/user/ktests/gui-activity-selftest.o
 
 window-manager-selftest-src := $(addprefix user/window-manager/, \
 	tests/selftest.c tests/scene-ipc.c main.c manager.c scene.c trust.c frame-state.c border-input.c gesture-input.c \
-	resize-preview.c snapshot.c icon-pool.c kiosk-policy.c) \
+	resize-preview.c snapshot.c icon-pool.c kiosk-policy.c tablet.c) \
 	user/gui/tests/window-fake.c user/atomic-write.c
 window-manager-selftest-objects := $(addprefix $(O)/user/ktests/obj/,$(addsuffix .o,$(window-manager-selftest-src)))
 
@@ -935,10 +937,7 @@ $(O)/user/ktests/window-manager-selftest.o: $(window-manager-selftest-objects)
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -Wl,--wrap=wm_state_open,--wrap=wm_state_close -o $@ $(filter %.o,$^)
-	@$(OBJCOPY) --globalize-symbol=main $@ && \
-		$(OBJCOPY) --redefine-sym main=window_manager_selftest_main $@ && \
-		$(OBJCOPY) --keep-global-symbol=window_manager_selftest_main \
-			--keep-global-symbol=window_manager_activation_selftest_main $@
+	@$(call objcopy-applet,window_manager_selftest_main,window_manager_activation_selftest_main,window_manager_tablet_split_selftest_main)
 ktests-aggregates += $(O)/user/ktests/window-manager-selftest.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
 

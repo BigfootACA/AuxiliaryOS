@@ -13,6 +13,7 @@ target-user-window-manager += $(O)/user/window-manager/border-input.c.o
 target-user-window-manager += $(O)/user/window-manager/gesture-input.c.o
 target-user-window-manager += $(O)/user/window-manager/resize-preview.c.o
 target-user-window-manager += $(O)/user/window-manager/snapshot.c.o
+target-user-window-manager += $(O)/user/window-manager/tablet.c.o
 target-user-window-manager += $(O)/user/window-manager/icon-pool.c.o
 target-user-window-manager += $(O)/user/window-manager/kiosk-policy.c.o
 target-user-window-manager += $(O)/user/atomic-write.c.o

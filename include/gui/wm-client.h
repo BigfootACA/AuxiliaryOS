@@ -9,6 +9,7 @@
  */
 
 #include<gui/wm-protocol.h>
+#include<gui/tablet-shell.h>
 #include<ipcbus.h>
 #include<stdbool.h>
 #include<stddef.h>
@@ -44,6 +45,11 @@ extern int gui_wm_client_snap_right(const char*path,uint32_t window_id,uint64_t 
 extern int gui_wm_client_restore_or_minimize(
 	const char*path,uint32_t window_id,uint64_t birth,bool*minimized
 );
+/* Place two windows side by side; ratio is the left pane in 1/10000. */
+extern int gui_wm_client_split(
+	const char*path,uint32_t left_id,uint32_t right_id,uint32_t ratio
+);
+extern int gui_wm_client_set_split_ratio(const char*path,uint32_t ratio);
 extern int gui_wm_client_show_desktop(const char*path);
 extern int gui_wm_client_enter_kiosk(const char*path,uint32_t window_id);
 extern int gui_wm_client_exit_kiosk(const char*path);

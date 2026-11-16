@@ -148,7 +148,7 @@ static void wm_frame_set_current(
 	frame->client_height=geometry->height;
 }
 
-static int wm_frame_apply_geometry(
+int wm_frame_apply_geometry(
 	wm_state*state,wm_frame*frame,const wm_frame_geometry*geometry
 );
 
@@ -470,7 +470,7 @@ int wm_frame_resize_border(
 	return 0;
 }
 
-static int wm_frame_apply_geometry(
+int wm_frame_apply_geometry(
 	wm_state*state,wm_frame*frame,const wm_frame_geometry*geometry
 ){
 	wm_frame_geometry old,target;
@@ -562,11 +562,13 @@ static int wm_state_update_workarea(
 	for(applied=0;applied<count;applied++){
 		wm_frame_geometry target;
 		wm_frame*frame=frames[applied].frame;
+		if(wm_tablet_split_contains(state,frame->client_id))continue;
 		if(wm_frame_workarea_geometry(state,frame,&target)<0||
 			wm_frame_apply_geometry(state,frame,&target)<0)goto rollback;
 		if(!frame->maximized&&frame->snap==WM_FRAME_SNAP_NONE)
 			wm_frame_capture_normal(frame);
 	}
+	if(state->tablet_split.active&&wm_tablet_split_apply(state)<0)goto rollback;
 	free(frames);
 	return 0;
 rollback:
@@ -622,6 +624,7 @@ int wm_frame_set_visible(wm_state*state,wm_frame*frame,bool visible){
 int wm_frame_minimize(wm_state*state,wm_frame*frame){
 	if(!state||!frame){errno=EINVAL;return -1;}
 	if(frame->minimized)return 0;
+	wm_tablet_split_forget(state,frame->client_id);
 	if(wm_frame_set_visible(state,frame,false)<0)return -1;
 	frame->minimized=true;
 	return 0;
@@ -636,6 +639,7 @@ int wm_frame_restore(wm_state*state,wm_frame*frame){
 
 int wm_frame_restore_placement(wm_state*state,wm_frame*frame){
 	if(!state||!frame){errno=EINVAL;return -1;}
+	wm_tablet_split_forget(state,frame->client_id);
 	if(!frame->maximized&&frame->snap==WM_FRAME_SNAP_NONE)return 0;
 	if(!frame->normal_valid){errno=EINVAL;return -1;}
 	if(wm_frame_apply_geometry(state,frame,&frame->normal)<0)return -1;
@@ -681,6 +685,7 @@ int wm_frame_toggle_maximize(wm_state*state,wm_frame*frame){
 	if(!state||!frame){errno=EINVAL;return -1;}
 	if(frame->minimized){errno=EBUSY;return -1;}
 	if(frame->maximized)return wm_frame_restore_placement(state,frame);
+	wm_tablet_split_forget(state,frame->client_id);
 	preserve_normal=frame->snap!=WM_FRAME_SNAP_NONE;
 	if(preserve_normal&&!frame->normal_valid){errno=EINVAL;return -1;}
 	current=wm_frame_current(frame);
@@ -710,6 +715,7 @@ int wm_frame_toggle_snap(
 	}
 	if(frame->minimized){errno=EBUSY;return -1;}
 	if(frame->snap==snap)return wm_frame_restore_placement(state,frame);
+	wm_tablet_split_forget(state,frame->client_id);
 	preserve_normal=frame->maximized||frame->snap!=WM_FRAME_SNAP_NONE;
 	if(preserve_normal&&!frame->normal_valid){errno=EINVAL;return -1;}
 	current=wm_frame_current(frame);

@@ -134,6 +134,7 @@ int wifi_test_main(int argc,char**argv);
 int window_manager_selftest_main(int argc,char**argv);
 int window_manager_activation_selftest_main(int argc,char**argv);
 int window_latency_main(int argc,char**argv);
+int window_manager_tablet_split_selftest_main(int argc,char**argv);
 int xml_demo_main(int argc,char**argv);
 int xml_demo_selftest_main(int argc,char**argv);
 int desktop_smoke_authorization_main(int argc, char **argv);
@@ -285,6 +286,7 @@ static const multicall_applet applets[]={
 	{"window-manager-selftest",window_manager_selftest_main},
 	{"window-manager-activation-selftest",window_manager_activation_selftest_main},
 	{"window-latency",window_latency_main},
+	{"ff-tablet-split",window_manager_tablet_split_selftest_main},
 	{"xml-demo",xml_demo_main},
 	{"xml-demo-selftest",xml_demo_selftest_main},
 	{NULL,NULL},

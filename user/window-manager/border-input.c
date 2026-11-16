@@ -184,6 +184,7 @@ int wm_handle_global_input(wm_state*state,const struct window_event*event){
 	}
 	if(state->modal_id&&event->type!=WINDOW_EVENT_KEYBOARD_KEY&&
 		event->type!=WINDOW_EVENT_GESTURE)return 0;
+	if(wm_tablet_split_input(state,event))return 0;
 	switch(event->type){
 	case WINDOW_EVENT_GESTURE:
 		if(state->mobile_layout&&state->prefs.nav==SHELL_PREFS_NAV_GESTURES)

@@ -11,6 +11,7 @@
 #include<gui/gesture.h>
 #include<gui/lvgl-window.h>
 #include<gui/shell-prefs.h>
+#include<gui/tablet-shell.h>
 #include<gui/window-configuration.h>
 #include<gui/wm-protocol.h>
 #include<ipcbus.h>
@@ -76,6 +77,8 @@ enum wm_frame_request{
 #define WM_RESIZE_PREVIEW_LINE_WIDTH shell_prefs_px(2U)
 #define WM_APPS_LAUNCHER_TITLE "Apps Launcher"
 #define WM_RESIZE_PREVIEW_TITLE "Resize Preview"
+#define WM_TABLET_SPLIT_DIVIDER shell_prefs_px(12U)
+#define WM_TABLET_SPLIT_RATIO_DEFAULT 5000U
 #define WM_TITLEBAR_OVERLAP WM_BORDER_WIDTH
 #define WM_TITLEBAR_CLIENT_OFFSET (WM_TITLEBAR_HEIGHT-WM_TITLEBAR_OVERLAP)
 #define WM_TITLEBAR_CAP_HEIGHT (WM_TITLEBAR_RADIUS*2U)
@@ -95,6 +98,7 @@ typedef struct wm_icon_pool wm_icon_pool;
 typedef struct wm_frame_geometry wm_frame_geometry;
 typedef struct wm_border_drag wm_border_drag;
 typedef struct wm_snapshot wm_snapshot;
+typedef struct wm_tablet_split wm_tablet_split;
 typedef struct wm_window_ref wm_window_ref;
 
 struct wm_window_ref{
@@ -216,6 +220,16 @@ struct wm_border_drag{
 	bool active;
 };
 
+struct wm_tablet_split{
+	uint32_t left_id;
+	uint32_t right_id;
+	uint32_t ratio;
+	uint32_t drag_slot;
+	uint32_t drag_origin_ratio;
+	int64_t drag_x;
+	bool active;
+	bool dragging;
+};
 struct wm_frame{
 	int32_t owner_pid;
 	uint32_t client_id;
@@ -376,6 +390,7 @@ struct wm_state{
 	uint32_t lock_id,lock_return_id;
 	uint32_t modal_id,modal_return_id;
 	wm_border_drag border_drag;
+	wm_tablet_split tablet_split;
 	wm_gesture_state*gesture;
 	aux_lv_window*resize_preview_window;
 	uint32_t resize_preview_id;
@@ -626,6 +641,20 @@ extern int wm_frame_snap_at_edge(
 extern int wm_frame_resize_border(
 	wm_state*state,wm_frame*frame,const wm_frame_geometry*origin,
 	uint32_t region,int64_t delta_x,int64_t delta_y
+);
+extern int wm_frame_apply_geometry(
+	wm_state*state,wm_frame*frame,const wm_frame_geometry*geometry
+);
+extern int wm_tablet_split_begin(
+	wm_state*state,uint32_t left_id,uint32_t right_id,uint32_t ratio
+);
+extern int wm_tablet_split_set_ratio(wm_state*state,uint32_t ratio);
+extern int wm_tablet_split_apply(wm_state*state);
+extern bool wm_tablet_split_contains(const wm_state*state,uint32_t client_id);
+extern void wm_tablet_split_reconcile(wm_state*state);
+extern void wm_tablet_split_forget(wm_state*state,uint32_t client_id);
+extern bool wm_tablet_split_input(
+	wm_state*state,const struct window_event*event
 );
 extern int wm_frame_resize_geometry(
 	const wm_state*state,const wm_frame*frame,

@@ -1162,6 +1162,7 @@ static void wm_recompute_layout(wm_state*state){
 		state->nav_chrome_h=0;
 		state->ime_h=0;
 	}
+	wm_tablet_split_reconcile(state);
 }
 
 static bool wm_eink_mode(const wm_state*state){
@@ -2837,6 +2838,7 @@ static void wm_destroy_frame(wm_state*state,wm_frame*frame){
 	size_t index;
 	if(!state||!frame||!frame->alive)return;
 	frame->alive=false;
+	wm_tablet_split_forget(state,frame->client_id);
 	if(state->border_drag.active&&
 		state->border_drag.client_id==frame->client_id)
 		wm_border_resize_cancel(state,state->border_drag.slot);
@@ -4556,6 +4558,29 @@ static int32_t wm_on_restore_or_minimize(int bus,ipcbus_call*call,const ipcbus_m
 	return wm_frame_call(call,message,userdata,WM_FRAME_REQUEST_RESTORE_OR_MINIMIZE);
 }
 
+static int32_t wm_on_split(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	wm_state*state=userdata;
+	uint32_t left,right,ratio=WM_TABLET_SPLIT_RATIO_DEFAULT;
+	(void)bus;
+	if(wm_bus_number(message,"left",UINT32_MAX,&left)<0||
+		wm_bus_number(message,"right",UINT32_MAX,&right)<0)
+		return wm_bus_error(call,errno);
+	if(ipcbus_view_get(message->value,"ratio").at&&
+		wm_bus_number(message,"ratio",GUI_TABLET_SPLIT_RATIO_SCALE-1U,&ratio)<0)
+		return wm_bus_error(call,errno);
+	return wm_tablet_split_begin(state,left,right,ratio)<0?
+		wm_bus_error(call,errno):0;
+}
+
+static int32_t wm_on_set_split_ratio(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	uint32_t ratio;
+	(void)bus;
+	if(wm_bus_number(message,"ratio",GUI_TABLET_SPLIT_RATIO_SCALE-1U,&ratio)<0)
+		return wm_bus_error(call,errno);
+	return wm_tablet_split_set_ratio(userdata,ratio)<0?
+		wm_bus_error(call,errno):0;
+}
+
 static int32_t wm_on_show_desktop(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	(void)bus;
 	if(wm_require_shell_authority(userdata,message)<0)return wm_bus_error(call,errno);
@@ -5411,6 +5436,8 @@ int wm_bus_open(wm_state*state){
 		{"HandheldLifecycleAck",wm_on_handheld_lifecycle_ack,false,false,5},
 		{"SetSafeArea",wm_on_set_safe_area,false,true,5},
 		{"SetCutoutExtend",wm_on_set_cutout_extend,false,false,2},
+		{"Split",wm_on_split,false,true,3},
+		{"SetSplitRatio",wm_on_set_split_ratio,false,true,1},
 	};
 	wm_bus_method*bindings;
 	gid_t gid=getegid();

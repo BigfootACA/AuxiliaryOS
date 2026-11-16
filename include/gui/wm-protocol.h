@@ -18,10 +18,12 @@
  *   HandheldLifecycle {id, method, channel, contract, generation}
  *                              {accepted, method, channel, contract, generation}
  *                              and a matching HandheldLifecycle channel event
-	*   HandheldLifecycleAck {id, method, channel, contract, generation}
+ *   HandheldLifecycleAck {id, method, channel, contract, generation}
  *   SetTransient {id, parent, modal}
  *   LockSurface {id, enabled}: lease this output to the caller's lock window.
  *   RestoreOrMinimize {id}     {minimized}
+ *   Split {left,right,ratio}   place two tasks side by side
+ *   SetSplitRatio {ratio}      resize the active split divider
  *   ShowDesktop, ImeHide {id?}
  *   ShowModal, HideModal {id}   root-owned system dialog, above the lock
  *   ImeShow {id}
