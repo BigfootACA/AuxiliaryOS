@@ -21,6 +21,9 @@
 
 #define VIRTIO_SCSI_CDB_SIZE   32U
 #define VIRTIO_SCSI_SENSE_SIZE 96U
+#define VIRTIO_SCSI_T_TMF 0U
+#define VIRTIO_SCSI_T_TMF_ABORT_TASK 0U
+#define VIRTIO_SCSI_T_TMF_LOGICAL_UNIT_RESET 5U
 
 #define VIRTIO_SCSI_F_HOTPLUG 1U
 #define VIRTIO_SCSI_F_CHANGE  2U
@@ -35,6 +38,7 @@
 #define VIRTIO_SCSI_S_TARGET_FAILURE    7U
 #define VIRTIO_SCSI_S_NEXUS_FAILURE     8U
 #define VIRTIO_SCSI_S_FAILURE           9U
+#define VIRTIO_SCSI_S_FUNCTION_SUCCEEDED 10U
 #define VIRTIO_SCSI_S_INCORRECT_LUN     12U
 
 #define VIRTIO_SCSI_S_SIMPLE 0U
@@ -73,6 +77,17 @@ typedef struct virtio_scsi_event{
 	uint32_t reason;
 }cdecl_attr_packed virtio_scsi_event;
 
+typedef struct virtio_scsi_ctrl_tmf_request{
+	uint32_t type;
+	uint32_t subtype;
+	uint8_t lun[8];
+	uint64_t tag;
+}cdecl_attr_packed virtio_scsi_ctrl_tmf_request;
+
+typedef struct virtio_scsi_ctrl_tmf_response{
+	uint8_t response;
+}cdecl_attr_packed virtio_scsi_ctrl_tmf_response;
+
 typedef struct virtio_scsi_config{
 	uint32_t num_queues;
 	uint32_t segment_max;
@@ -90,5 +105,7 @@ static_assert(sizeof(virtio_scsi_cmd_request)==51,"VirtIO SCSI command request s
 static_assert(sizeof(virtio_scsi_cmd_response)==108,"VirtIO SCSI command response size mismatch");
 static_assert(sizeof(virtio_scsi_event)==16,"VirtIO SCSI event size mismatch");
 static_assert(sizeof(virtio_scsi_config)==36,"VirtIO SCSI configuration size mismatch");
+static_assert(sizeof(virtio_scsi_ctrl_tmf_request)==24,"VirtIO SCSI TMF request size mismatch");
+static_assert(sizeof(virtio_scsi_ctrl_tmf_response)==1,"VirtIO SCSI TMF response size mismatch");
 
 #endif

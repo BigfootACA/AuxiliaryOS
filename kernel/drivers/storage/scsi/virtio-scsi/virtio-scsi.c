@@ -29,7 +29,7 @@
 
 #define VIRTIO_SCSI_EVENT_BUFFERS 8U
 #define VSCSI_REQUEST_TIMEOUT_MS 5000U
-#define VSCSI_REQUEST_TIMEOUT_SPINS (VSCSI_REQUEST_TIMEOUT_MS*200000U)
+#define VSCSI_REQUEST_MAX_TIMEOUT_MS 30000U
 
 typedef struct virtio_scsi virtio_scsi;
 
@@ -52,6 +52,9 @@ struct virtio_scsi{
 	virtio_scsi_cmd_response response;
 	virtio_scsi_event_node event_nodes[VIRTIO_SCSI_EVENT_BUFFERS];
 	uint64_t next_tag;
+	uint64_t active_tag;
+	virtio_scsi_ctrl_tmf_request tmf_request;
+	virtio_scsi_ctrl_tmf_response tmf_response;
 	uint32_t used_length;
 	unsigned event_count;
 	int completion_error;
@@ -131,18 +134,22 @@ static bool vscsi_request_irq(virtio_queue*queue){
 	return vscsi_drain_request_queue(scsi);
 }
 
-static int vscsi_wait_request(virtio_scsi*scsi){
+static int vscsi_wait_request_complete(virtio_scsi*scsi,unsigned timeout_ms){
 	uint64_t start=timer_is_initialized()?timer_read_milliseconds():0;
-	unsigned spins=VSCSI_REQUEST_TIMEOUT_SPINS;
-	bool timed=start!=0;
+	uint64_t spins;
+	bool timed=timer_is_initialized();
 	int r;
+	if(!timeout_ms)timeout_ms=VSCSI_REQUEST_TIMEOUT_MS;
+	else if(timeout_ms>VSCSI_REQUEST_MAX_TIMEOUT_MS)
+		timeout_ms=VSCSI_REQUEST_MAX_TIMEOUT_MS;
+	spins=(uint64_t)timeout_ms*200000U;
 	while(!__atomic_load_n(&scsi->completed,__ATOMIC_ACQUIRE)){
 		(void)vscsi_drain_request_queue(scsi);
 		if(__atomic_load_n(&scsi->completed,__ATOMIC_ACQUIRE))break;
 		if(timed){
-			if(vscsi_request_expired(start,timer_read_milliseconds(),
-				VSCSI_REQUEST_TIMEOUT_MS))goto timeout;
-		}else if(!spins--)goto timeout;
+			if(vscsi_request_expired(start,timer_read_milliseconds(),timeout_ms))
+				return ETIMEDOUT;
+		}else if(!spins--)return ETIMEDOUT;
 		if(!sched_is_enabled()){
 			cpu_relax();
 			continue;
@@ -152,11 +159,81 @@ static int vscsi_wait_request(virtio_scsi*scsi){
 		if(r==ENOTSUP)task_yield();
 	}
 	return scsi->completion_error;
-	timeout:
+}
+
+static int vscsi_send_tmf(virtio_scsi*scsi,scsi_device*device,
+	uint32_t subtype,uint64_t tag){
+	virtio_sg sg[2];
+	uint64_t start=timer_is_initialized()?timer_read_milliseconds():0;
+	uint64_t spins=(uint64_t)VSCSI_REQUEST_TIMEOUT_MS*200000U;
+	uint32_t used=0;
+	bool timed=timer_is_initialized();
+	int r;
+	if(!scsi||!device||!scsi->control_queue)return EINVAL;
+	memzero(&scsi->tmf_request,sizeof(scsi->tmf_request));
+	memzero(&scsi->tmf_response,sizeof(scsi->tmf_response));
+	scsi->tmf_request.type=vscsi_le32(VIRTIO_SCSI_T_TMF);
+	scsi->tmf_request.subtype=vscsi_le32(subtype);
+	vscsi_lun(scsi->tmf_request.lun,device->target,device->lun);
+	scsi->tmf_request.tag=vscsi_le64(tag);
+	sg[0]=(virtio_sg){.addr=&scsi->tmf_request,.length=sizeof(scsi->tmf_request)};
+	sg[1]=(virtio_sg){.addr=&scsi->tmf_response,
+		.length=sizeof(scsi->tmf_response),.device_writes=true};
+	if((r=virtio_queue_add(scsi->control_queue,sg,ARRAY_SIZE(sg),scsi))!=0)return r;
+	if((r=virtio_queue_kick(scsi->control_queue))!=0)return r;
+	for(;;){
+		void*cookie=virtio_queue_get_buf(scsi->control_queue,&used);
+		if(cookie){
+			if(cookie!=scsi||used<sizeof(scsi->tmf_response))return EPROTO;
+			return scsi->tmf_response.response==VIRTIO_SCSI_S_OK||
+				scsi->tmf_response.response==VIRTIO_SCSI_S_FUNCTION_SUCCEEDED?0:EIO;
+		}
+		if(timed){
+			if(vscsi_request_expired(start,timer_read_milliseconds(),
+				VSCSI_REQUEST_TIMEOUT_MS))return ETIMEDOUT;
+		}else if(!spins--)return ETIMEDOUT;
+		if(sched_is_enabled())task_yield();
+		else cpu_relax();
+	}
+}
+
+typedef struct vscsi_timeout_context{
+	virtio_scsi*scsi;
+	scsi_device*device;
+	uint64_t tag;
+}vscsi_timeout_context;
+
+static int vscsi_abort_timed_out(void*argument){
+	vscsi_timeout_context*context=argument;
+	return vscsi_send_tmf(context->scsi,context->device,
+		VIRTIO_SCSI_T_TMF_ABORT_TASK,context->tag);
+}
+
+static bool vscsi_drain_timed_out(void*argument){
+	vscsi_timeout_context*context=argument;
+	return vscsi_drain_request_queue(context->scsi)&&
+		!context->scsi->completion_error&&
+	__atomic_load_n(&context->scsi->completed,__ATOMIC_ACQUIRE);
+}
+
+static int vscsi_reset_timed_out_lun(void*argument){
+	vscsi_timeout_context*context=argument;
+	return vscsi_send_tmf(context->scsi,context->device,
+		VIRTIO_SCSI_T_TMF_LOGICAL_UNIT_RESET,0);
+}
+
+static int vscsi_wait_request(virtio_scsi*scsi,scsi_command*command,unsigned timeout_ms){
+	int r=vscsi_wait_request_complete(scsi,timeout_ms);
+	if(r!=ETIMEDOUT)return r;
+	vscsi_timeout_context context={
+		.scsi=scsi,.device=command->device,.tag=scsi->active_tag,
+	};
+	if(!vscsi_timeout_recover(&context,vscsi_abort_timed_out,
+		vscsi_drain_timed_out,vscsi_reset_timed_out_lun))return ETIMEDOUT;
 	__atomic_store_n(&scsi->stopping,true,__ATOMIC_RELEASE);
 	virtio_reset_device(scsi->vdev);
 	virtio_synchronize_interrupts(scsi->vdev);
-	return ETIMEDOUT;
+	return EIO;
 }
 
 static int vscsi_response_error(uint8_t response){
@@ -194,6 +271,7 @@ static int vscsi_complete_command(virtio_scsi*scsi,scsi_command*command){
 	command->resid=residual;
 	command->sense_len=MIN((size_t)sense_length,sizeof(command->sense));
 	if(command->sense_len)memcpy(command->sense,scsi->response.sense,command->sense_len);
+	command->status=scsi->response.status;
 	if((r=vscsi_response_error(scsi->response.response))!=0)return r;
 	return vscsi_status_error(scsi->response.status);
 }
@@ -213,7 +291,8 @@ static int vscsi_queuecommand(scsi_command*command){
 	vscsi_lun(scsi->request.lun,command->device->target,command->device->lun);
 	scsi->next_tag++;
 	if(!scsi->next_tag)scsi->next_tag++;
-	scsi->request.tag=vscsi_le64(scsi->next_tag);
+	scsi->active_tag=scsi->next_tag;
+	scsi->request.tag=vscsi_le64(scsi->active_tag);
 	scsi->request.task_attr=VIRTIO_SCSI_S_SIMPLE;
 	memcpy(scsi->request.cdb,command->cdb,command->cdb_len);
 	sg[count++]=(virtio_sg){.addr=&scsi->request,.length=sizeof(scsi->request)};
@@ -228,7 +307,9 @@ static int vscsi_queuecommand(scsi_command*command){
 	__atomic_store_n(&scsi->completed,false,__ATOMIC_RELEASE);
 	if((r=virtio_queue_add(scsi->request_queue,sg,count,scsi))!=0)return r;
 	(void)virtio_queue_kick(scsi->request_queue);
-	r=vscsi_wait_request(scsi);
+	r=vscsi_wait_request(
+		scsi,command,command->timeout_ms?:command->device->host->template->timeout_ms
+	);
 	if(!r)r=vscsi_complete_command(scsi,command);
 	command->result=r;
 	return 0;
@@ -236,6 +317,9 @@ static int vscsi_queuecommand(scsi_command*command){
 
 static const scsi_host_template vscsi_host_template={
 	.name="virtio-scsi",
+	.supports_readonly_passthru=true,
+	.timeout_ms=VSCSI_REQUEST_TIMEOUT_MS,
+	.timeout_max_ms=VSCSI_REQUEST_MAX_TIMEOUT_MS,
 	.queuecommand=vscsi_queuecommand,
 };
 

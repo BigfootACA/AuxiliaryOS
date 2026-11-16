@@ -19,6 +19,7 @@
 #include<kernel/pci/pci.h>
 #include<kernel/soc/dma.h>
 #include<kernel/storage/block.h>
+#include"nvme-timeout.h"
 
 #ifdef __cplusplus
 extern "C"{
@@ -40,6 +41,7 @@ extern "C"{
 #define NVME_CC_IOSQES_SHIFT 16U
 #define NVME_CC_IOCQES_SHIFT 20U
 #define NVME_ADMIN_IDENTIFY 0x06U
+#define NVME_ADMIN_ABORT 0x08U
 #define NVME_ADMIN_CREATE_SQ 0x01U
 #define NVME_ADMIN_CREATE_CQ 0x05U
 #define NVME_ADMIN_SET_FEATURES 0x09U
@@ -55,7 +57,6 @@ extern "C"{
 #define NVME_IO_DEPTH 64U
 #define NVME_PRP_ENTRIES (NVME_PAGE_SIZE/sizeof(uint64_t))
 #define NVME_BOUNCE_SIZE (128U*1024U)
-#define NVME_TIMEOUT_MS 5000U
 #define NVME_MAX_NAMESPACES 64U
 #define NVME_MAJOR 259U
 
@@ -238,6 +239,7 @@ struct nvme_controller{
 	mutex controller_lock;
 	bool enabled;
 	bool failed;
+	bool recovering;
 };
 
 extern int nvme_controller_start(nvme_controller*controller);
@@ -250,11 +252,19 @@ extern void nvme_namespace_identity(
 extern int nvme_namespace_read_identity(nvme_namespace*n,const nvme_id_namespace*identify,
 	blk_disk_identity*identity
 );
+extern int nvme_disk_passthru_identify(
+	gendisk*disk,uint32_t namespace_id,uint8_t cns,void*buffer,size_t length,
+	uint32_t completion[4],uint32_t*version,uint32_t timeout_ms
+);
+extern uint32_t nvme_disk_version(gendisk*disk);
 extern int nvme_io_transfer(nvme_namespace*namespace,bio*bio);
 extern int nvme_io_flush(nvme_namespace*namespace);
 extern const block_device_operations nvme_block_ops;
 extern int nvme_queue_command(
 	nvme_queue*queue,nvme_command*command,nvme_completion*result
+);
+extern int nvme_queue_command_timeout(
+	nvme_queue*queue,nvme_command*command,nvme_completion*result,uint32_t timeout_ms
 );
 
 #ifdef __cplusplus

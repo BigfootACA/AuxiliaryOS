@@ -14,7 +14,10 @@ static efi_block_device*find_id(efi_block_state*state,uint64_t id){
 efi_block_device*efi_block_find(efi_block_state*state,uintn_t interface,efi_block_interface type){
 	for(list*l=list_first(state->devices);l;l=list_next(l)){
 		container_val(device,l,efi_block_device,node);
-		if(efi_block_address(device,type)==interface)return device;
+		if(efi_block_address(device,type)!=interface)continue;
+		if(type==EFI_MEDIA_SCSI_PASS_THRU&&!device->scsi_passthru)continue;
+		if(type==EFI_MEDIA_NVM_EXPRESS_PASS_THRU&&!device->nvme_passthru)continue;
+		return device;
 	}
 	return NULL;
 }
@@ -50,7 +53,9 @@ void efi_block_media_update(efi_block_device*device,gendisk*disk,const blk_disk_
 	backing->media=media;
 }
 
-static void initialize_interfaces(efi_block_state*state,efi_block_device*device){
+static void initialize_interfaces(
+	efi_block_state*state,efi_block_device*device,gendisk*disk
+){
 	efi_block_backing*backing=(void*)mm_phys_to_virt(device->backing);
 	uintn_t media=device->backing+offsetof(efi_block_backing,media);
 	backing->block.revision=EFI_BLOCK_IO_PROTOCOL_REVISION3;
@@ -72,6 +77,55 @@ static void initialize_interfaces(efi_block_state*state,efi_block_device*device)
 	backing->disk2.read_disk_ex=(void*)efi_block_stub(state,EFI_DISK_READ_EX);
 	backing->disk2.write_disk_ex=(void*)efi_block_stub(state,EFI_DISK_WRITE_EX);
 	backing->disk2.flush_disk_ex=(void*)efi_block_stub(state,EFI_DISK_FLUSH_EX);
+	if(device->scsi_passthru){
+		backing->scsi_mode=(efi_ext_scsi_pass_thru_mode){
+			.adapter_id=0,.attributes=EFI_EXT_SCSI_ATTRIBUTES_PHYSICAL,.io_align=1,
+		};
+		backing->scsi=(efi_ext_scsi_pass_thru){
+			.mode=(void*)(device->backing+offsetof(efi_block_backing,scsi_mode)),
+			.pass_thru=(void*)efi_block_stub(state,EFI_EXT_SCSI_PASS_THRU),
+			.get_next_target_lun=(void*)efi_block_stub(state,EFI_EXT_SCSI_GET_NEXT_TARGET_LUN),
+			.build_device_path=(void*)efi_block_stub(state,EFI_EXT_SCSI_BUILD_DEVICE_PATH),
+			.get_target_lun=(void*)efi_block_stub(state,EFI_EXT_SCSI_GET_TARGET_LUN),
+			.reset_channel=(void*)efi_block_stub(state,EFI_EXT_SCSI_RESET_CHANNEL),
+			.reset_target_lun=(void*)efi_block_stub(state,EFI_EXT_SCSI_RESET_TARGET_LUN),
+			.get_next_target=(void*)efi_block_stub(state,EFI_EXT_SCSI_GET_NEXT_TARGET),
+		};
+	}else if(device->nvme_passthru){
+		backing->nvme_mode=(efi_nvm_express_mode){
+			.attributes=EFI_NVM_EXPRESS_ATTRIBUTES_PHYSICAL|EFI_NVM_EXPRESS_ATTRIBUTES_CMD_SET_NVM,
+			.io_align=1,.nvme_version=nvme_disk_version(disk),
+		};
+		backing->nvme=(efi_nvm_express_pass_thru){
+			.mode=(void*)(device->backing+offsetof(efi_block_backing,nvme_mode)),
+			.pass_thru=(void*)efi_block_stub(state,EFI_NVM_EXPRESS_PASS_THRU),
+			.get_next_namespace=(void*)efi_block_stub(state,EFI_NVM_EXPRESS_GET_NEXT_NAMESPACE),
+			.build_device_path=(void*)efi_block_stub(state,EFI_NVM_EXPRESS_BUILD_DEVICE_PATH),
+			.get_namespace=(void*)efi_block_stub(state,EFI_NVM_EXPRESS_GET_NAMESPACE),
+		};
+	}
+}
+
+static efi_status install_device_handle(efi_domain*domain,efi_block_device*device){
+	efi_protocol_binding pairs[8]={
+		{gEfiBlockIoProtocolGuid,efi_block_address(device,EFI_MEDIA_BLOCK)},
+		{gEfiBlockIo2ProtocolGuid,efi_block_address(device,EFI_MEDIA_BLOCK2)},
+		{gEfiDiskIoProtocolGuid,efi_block_address(device,EFI_MEDIA_DISK)},
+		{gEfiDiskIo2ProtocolGuid,efi_block_address(device,EFI_MEDIA_DISK2)},
+		{gEfiDevicePathProtocolGuid,device->backing+offsetof(efi_block_backing,path)},
+		{gEfiPartitionInfoProtocolGuid,device->backing+offsetof(efi_block_backing,partition)},
+	};
+	size_t pair_count=device->record.parent_id?6U:5U;
+	if(device->scsi_passthru)
+		pairs[pair_count++]=(efi_protocol_binding){
+			gEfiExtScsiPassThruProtocolGuid,efi_block_address(device,EFI_MEDIA_SCSI_PASS_THRU),
+		};
+	else if(device->nvme_passthru)
+		pairs[pair_count++]=(efi_protocol_binding){
+			gEfiNvmExpressPassThruProtocolGuid,efi_block_address(device,EFI_MEDIA_NVM_EXPRESS_PASS_THRU),
+		};
+	uintn_t handle=device->backing;
+	return efi_protocol_install_many(domain,&handle,pairs,pair_count,false,true,NULL,NULL);
 }
 
 static int publish_device(efi_domain*domain,efi_block_state*state,gendisk*disk,const blk_disk_record*record){
@@ -83,26 +137,23 @@ static int publish_device(efi_domain*domain,efi_block_state*state,gendisk*disk,c
 	device->id=record->id;
 	device->root_id=parent?parent->root_id:record->id;
 	device->media_id=1;
+	if(!parent&&record->identity.scsi_valid){
+		scsi_device*scsi=scsi_disk_device(disk);
+		device->scsi_passthru=scsi&&scsi->host&&scsi->host->template&&
+			scsi->host->template->supports_readonly_passthru;
+	}
+	if(!parent)device->nvme_passthru=nvme_disk_version(disk)!=0;
 	efi_status status=efi_domain_allocate_owned(domain,efi_bs_data,1,VM_READ|VM_WRITE,&device->backing);
 	if(status!=EFI_SUCCESS){
 		free(device);
 		return ENOMEM;
 	}
-	initialize_interfaces(state,device);
+	initialize_interfaces(state,device,disk);
 	efi_block_media_update(device,disk,record);
 	int r=efi_block_device_path(device,parent);
 	if(r)goto fail;
 	efi_block_partition_info(device);
-	efi_protocol_binding pairs[]={
-		{gEfiBlockIoProtocolGuid,efi_block_address(device,EFI_MEDIA_BLOCK)},
-		{gEfiBlockIo2ProtocolGuid,efi_block_address(device,EFI_MEDIA_BLOCK2)},
-		{gEfiDiskIoProtocolGuid,efi_block_address(device,EFI_MEDIA_DISK)},
-		{gEfiDiskIo2ProtocolGuid,efi_block_address(device,EFI_MEDIA_DISK2)},
-		{gEfiDevicePathProtocolGuid,device->backing+offsetof(efi_block_backing,path)},
-		{gEfiPartitionInfoProtocolGuid,device->backing+offsetof(efi_block_backing,partition)},
-	};
-	uintn_t handle=device->backing;
-	status=efi_protocol_install_many(domain,&handle,pairs,record->parent_id?ARRAY_SIZE(pairs):ARRAY_SIZE(pairs)-1,false,true,NULL,NULL);
+	status=install_device_handle(domain,device);
 	if(status!=EFI_SUCCESS){
 		r=status==EFI_OUT_OF_RESOURCES?ENOMEM:EIO;
 		goto fail;
@@ -157,6 +208,15 @@ static int refresh_devices(efi_domain*domain,void*data,efi_provider_refresh_kind
 			}
 			if(device){
 				efi_block_media_update(device,disk,&records[i]);
+				if(!device->present){
+					efi_status status=install_device_handle(domain,device);
+					if(status!=EFI_SUCCESS){
+						r=status==EFI_OUT_OF_RESOURCES?ENOMEM:EIO;
+						blk_disk_put(disk);
+						goto done;
+					}
+					device->present=true;
+				}
 				device->seen=true;
 				r=0;
 			}else r=publish_device(domain,state,disk,&records[i]);
@@ -242,6 +302,17 @@ static unsigned block_argument_count(unsigned method){
 		[EFI_DISK_READ_EX]=6,
 		[EFI_DISK_WRITE_EX]=6,
 		[EFI_DISK_FLUSH_EX]=2,
+		[EFI_EXT_SCSI_PASS_THRU]=5,
+		[EFI_EXT_SCSI_GET_NEXT_TARGET_LUN]=3,
+		[EFI_EXT_SCSI_BUILD_DEVICE_PATH]=4,
+		[EFI_EXT_SCSI_GET_TARGET_LUN]=4,
+		[EFI_EXT_SCSI_RESET_CHANNEL]=1,
+		[EFI_EXT_SCSI_RESET_TARGET_LUN]=3,
+		[EFI_EXT_SCSI_GET_NEXT_TARGET]=2,
+		[EFI_NVM_EXPRESS_PASS_THRU]=4,
+		[EFI_NVM_EXPRESS_GET_NEXT_NAMESPACE]=2,
+		[EFI_NVM_EXPRESS_BUILD_DEVICE_PATH]=3,
+		[EFI_NVM_EXPRESS_GET_NAMESPACE]=3,
 	};
 	return method<ARRAY_SIZE(counts)?counts[method]:0;
 }

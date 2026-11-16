@@ -271,6 +271,7 @@ build_targets+=("$BUILD_DIR/utils/efi-fixtures/memory-growth-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/boot-exit-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/file-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/block-probe.efi")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/storage-passthru-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/watchdog-probe.efi" "$BUILD_DIR/utils/efi-fixtures/watchdog-cancel.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/watchdog-bad-data.efi")
 if [ "${SKIP_BUILD:-0}" != 1 ];then
@@ -417,6 +418,8 @@ chmod 755 "$LOGDIR/initramfs/efi/ifr-variable-probe.efi"
 chmod 755 "$LOGDIR/initramfs/efi/HelloWorld.efi"
 chmod 755 "$LOGDIR/initramfs/efi/file-probe.efi"
 chmod 755 "$LOGDIR/initramfs/efi/block-probe.efi"
+cp "$BUILD_DIR/utils/efi-fixtures/storage-passthru-probe.efi" "$LOGDIR/initramfs/efi/"
+chmod 755 "$LOGDIR/initramfs/efi/storage-passthru-probe.efi"
 start_network_echo
 printf '%s %s\n' "$NET_UDP_PORT" "$NET_TCP_PORT" >"$LOGDIR/initramfs/efi/net-ports"
 chmod 755 "$LOGDIR/initramfs/efi/net-ports"
@@ -495,6 +498,14 @@ run_case(){
 	machine+=(-device virtio-keyboard-pci,id=efi_keyboard -device virtio-mouse-pci,id=efi_mouse -device virtio-tablet-pci,id=efi_tablet
 		-device "$DISPLAY_DEVICE")
 	if [ "$checks" = xhci ];then machine+=(-device qemu-xhci -device usb-kbd -device usb-tablet);fi
+	if [ "$checks" = storage_passthru ];then
+		machine+=(-device virtio-scsi-pci,id=efi-scsi
+			-drive "if=none,id=efi-scsi-disk,file=$LOGDIR/efi-scsi.img,format=raw,readonly=on"
+			-device scsi-hd,drive=efi-scsi-disk
+			-drive "if=none,id=efi-nvme-disk,file=$LOGDIR/efi-nvme.img,format=raw,readonly=on"
+			-device nvme,id=efi-nvme,serial=efi-test
+			-device nvme-ns,drive=efi-nvme-disk,nsid=1)
+	fi
 	if [ "$checks" = foundation ]||[ "$checks" = net ];then
 		start_network_echo
 		machine+=(-netdev user,id=efi-net -device virtio-net-pci,netdev=efi-net,mac=52:54:00:12:34:56)
@@ -533,6 +544,13 @@ run_case(){
 	if [ "$checks" = sdboot ];then
 		grep -aEq 'Powering off|reboot: Power down' "$log"
 	else grep -aq 'Powering off' "$log";fi
+	if [ "$checks" = storage_passthru ];then
+		grep -aEq 'EFI storage pass-through self test done: 1 passed, 0 failed' "$log"
+		grep -aq 'EFI storage pass-through probe passed' "$log"
+		printf 'PASS: %s (%s, %s vCPUs)\n' "$name" "$QEMU_ACCEL" "$cpus"
+		grep -aE 'EFI storage pass-through (probe passed|self test done:)' "$log"
+		return
+	fi
 	if [ "$checks" = timer_arch ];then
 		grep -aEq 'EFI Timer architectural self test done: [1-9][0-9]* passed, 0 failed' "$log"
 		grep -aq 'EFI Timer periodic and software IRQs, masks and producer lifetime passed' "$log"
@@ -992,6 +1010,14 @@ if [ "${EFI_UEFI_DISPLAY_ONLY:-0}" = 1 ];then
 	if [ "$DISPLAY_DEVICE" != ramfb ];then selectors+=',efi-edid-consumer';fi
 	SKIP_DIRECT=1
 	SKIP_USERSPACE=1
+fi
+if [ "${EFI_STORAGE_PASSTHRU_ONLY:-0}" = 1 ];then
+	truncate -s 64M "$LOGDIR/efi-scsi.img" "$LOGDIR/efi-nvme.img"
+	run_case storage-passthru 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-storage-passthru kernel_only_test" storage_passthru
+	grep -aEq 'EFI storage pass-through self test done: 1 passed, 0 failed' "$LOGDIR/storage-passthru.log"
+	grep -aq 'EFI storage pass-through probe passed' "$LOGDIR/storage-passthru.log"
+	echo 'PASS: EFI SCSI and NVMe pass-through QEMU fixture'
+	exit
 fi
 if [ "${EFI_MEMORY_ATTRIBUTE_ONLY:-0}" = 1 ];then
 	permission_tests='pinned-protection,pinned-views,efi-memory-attribute'

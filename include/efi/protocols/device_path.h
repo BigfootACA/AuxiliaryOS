@@ -50,6 +50,18 @@ typedef struct mac_addr_device_path{
 	efi_mac_address          mac;
 	uint8_t                  type;
 }mac_addr_device_path;
+#define MSG_SCSI_DP               0x02
+typedef struct scsi_device_path{
+	efi_device_path_protocol header;
+	uint16_t pun;
+	uint16_t lun;
+}scsi_device_path;
+#define MSG_NVME_NAMESPACE_DP     0x17
+typedef struct nvme_namespace_device_path{
+	efi_device_path_protocol header;
+	uint32_t namespace_id;
+	uint64_t namespace_uuid;
+}nvme_namespace_device_path;
 #define MSG_VLAN_DP               0x14
 typedef struct vlan_device_path{
 	efi_device_path_protocol header;

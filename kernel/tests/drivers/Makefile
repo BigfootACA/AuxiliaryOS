@@ -176,6 +176,7 @@ endif
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/scsi-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/storage-write-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/virtio-scsi-timeout-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/nvme-timeout-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pvscsi-protocol-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ufs-qcom-protocol-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ufs-qcom-mcq-selftest.c.o

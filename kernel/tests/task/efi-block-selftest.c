@@ -174,6 +174,45 @@ static void partition_identity_test(efi_block_fixture*fixture,efi_domain*domain)
 		!memcmp(&info.info.mbr,partition->partition.mbr_entry,sizeof(info.info.mbr)),
 		"preserve the real MBR entry and ESP marker in EFI PartitionInfo"
 	);
+	uintn_t passthru=0;
+	efi_block_test_check(
+		efi_protocol_lookup(domain,handle,&gEfiExtScsiPassThruProtocolGuid,&passthru)==EFI_UNSUPPORTED&&
+		efi_protocol_lookup(domain,handle,&gEfiNvmExpressPassThruProtocolGuid,&passthru)==EFI_UNSUPPORTED,
+		"partition handles do not publish SCSI or NVMe pass-through"
+	);
+}
+
+static void reappearance_test(efi_block_fixture*fixture,efi_domain*domain){
+	efi_block_state*state=efi_provider_state(domain,EFI_PROVIDER_BLOCK);
+	gendisk*disk=fixture->disks[BLOCK_PARENT_512];
+	efi_block_device*device=NULL;
+	uintn_t interface=0,handle=0;
+	if(!state||!disk){
+		(void)efi_block_test_check(false,"prepare a live media handle for reappearance");
+		return;
+	}
+	mutex_lock_uninterruptible(&state->devices_lock);
+	for(list*l=list_first(state->devices);l;l=list_next(l)){
+		container_val(found,l,efi_block_device,node);
+		if(found->id==disk->registry_id){
+			device=found;
+			break;
+		}
+	}
+	if(device){
+		handle=device->backing;
+		device->present=false;
+		device->seen=false;
+		state->generation=0;
+	}
+	mutex_unlock(&state->devices_lock);
+	if(device)efi_protocol_remove_handle(domain,handle);
+	int r=device?efi_providers_refresh(domain):ENOENT;
+	efi_block_test_check(
+		!r&&device->present&&
+		!efi_protocol_lookup(domain,handle,&gEfiBlockIoProtocolGuid,&interface)&&interface,
+		"a returning disk restores present state and reinstalls its EFI handle"
+	);
 }
 
 static __attribute__((noinline)) void gpt_partition_identity_test(
@@ -226,6 +265,7 @@ static int efi_block_selftest(void){
 	domain=efi_domain_create(10,EFI_EXECUTION_EL0);
 	if(!efi_block_test_check(domain&&!efi_execution_tables_create(domain),"initialize all media providers before filesystem providers"))goto done;
 	native_test(fixture,domain);
+	reappearance_test(fixture,domain);
 	ownership_test(fixture,domain);
 	partition_identity_test(fixture,domain);
 	gpt_partition_identity_test(fixture,domain);

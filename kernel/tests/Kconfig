@@ -62,4 +62,11 @@ config FULL_SELFTEST
 	  Integration tests use the complete driver set. Reduced configurations
 	  keep memory and scheduler tests and skip these integration tests.
 
+config EFI_STORAGE_PASSTHRU_SELFTEST
+	bool "EFI storage pass-through selftest"
+	depends on SELFTEST && QEMU
+	default y
+	help
+	  Build the focused EFI storage protocol QEMU fixture in reduced QEMU profiles.
+
 endmenu

@@ -18,6 +18,7 @@
 #include<kernel/mm/mmio.h>
 #include<kernel/time/timer.h>
 #include<kernel/soc/dma.h>
+#include<kernel/storage/nvme.h>
 #include<platform.h>
 #include"nvme.h"
 
@@ -89,56 +90,144 @@ static void nvme_ring_completion(nvme_queue*q){
 	nvme_write32(c,offset,q->completion_head);
 }
 
-int nvme_queue_command(nvme_queue*q,nvme_command*command,nvme_completion*result){
-	nvme_controller*c=q?q->controller:NULL;
+static int nvme_controller_reinitialize(nvme_controller*c);
+
+static bool nvme_queue_pop_completion(nvme_queue*q,nvme_completion*result){
 	nvme_completion*completion;
+	uint16_t status;
+	dma_sync_single_for_cpu(q->controller->dma_device,q->completion_dma,
+		q->depth*sizeof(*q->completion),DMA_FROM_DEVICE);
+	completion=&q->completion[q->completion_head];
+	status=nvme_le16(completion->status);
+	if((status&1U)!=q->completion_phase)return false;
+	*result=*completion;
+	q->completion_head=(q->completion_head+1U)%q->depth;
+	if(!q->completion_head)q->completion_phase^=1U;
+	nvme_ring_completion(q);
+	return true;
+}
+
+static int nvme_queue_submit_locked(
+	nvme_queue*q,nvme_command*command,nvme_completion*result,uint32_t timeout_ms,
+	uint16_t ignore_id,bool*ignored,uint16_t*submitted_id
+){
+	nvme_controller*c=q->controller;
+	nvme_completion completion;
 	uint16_t command_id;
 	uint64_t deadline;
-	unsigned spins=20000000U;
-	int r;
-	if(unlikely(!q||!c||!command||!result))return EINVAL;
-	if(unlikely(c->failed))return EIO;
-	if((r=mutex_lock_uninterruptible(&q->lock))!=0)return r;
+	uint64_t spins=(uint64_t)timeout_ms*4000U;
 	command_id=q->command_id++;
 	if(!command_id)command_id=q->command_id++;
+	if(submitted_id)*submitted_id=command_id;
 	command->command_id=nvme_le16(command_id);
 	q->submission[q->submission_tail]=*command;
-	dma_sync_single_for_device(c->dma_device,q->submission_dma+q->submission_tail*sizeof(*command),sizeof(*command),DMA_TO_DEVICE);
+	dma_sync_single_for_device(c->dma_device,
+		q->submission_dma+q->submission_tail*sizeof(*command),sizeof(*command),DMA_TO_DEVICE);
 	q->submission_tail=(q->submission_tail+1U)%q->depth;
 	nvme_ring_submission(q);
-	deadline=timer_is_initialized()?timer_read_milliseconds()+NVME_TIMEOUT_MS:0;
+	deadline=timer_is_initialized()?timer_read_milliseconds()+timeout_ms:0;
 	for(;;){
-		dma_sync_single_for_cpu(c->dma_device,q->completion_dma,q->depth*sizeof(*q->completion),DMA_FROM_DEVICE);
-		completion=&q->completion[q->completion_head];
-		if(((nvme_le16(completion->status)>>0)&1U)==q->completion_phase){
-			uint16_t status=nvme_le16(completion->status);
-			q->completion_head=(q->completion_head+1U)%q->depth;
-			if(!q->completion_head)q->completion_phase^=1U;
-			nvme_ring_completion(q);
-			if(nvme_le16(completion->command_id)!=command_id){
-				c->failed=true;
-				r=EIO;
-				break;
+		if(nvme_queue_pop_completion(q,&completion)){
+			uint16_t completion_id=nvme_le16(completion.command_id);
+			uint16_t status=nvme_le16(completion.status);
+			if(completion_id==command_id){
+				*result=completion;
+				return (status&0xfffeU)?EIO:0;
 			}
-			*result=*completion;
-			r=(status&0xfffeU)?EIO:0;
+			if(ignore_id&&completion_id==ignore_id){
+				if(ignored)*ignored=true;
+				continue;
+			}
+			return EPROTO;
+		}
+		if(timer_is_initialized()){
+			if(timer_read_milliseconds()>=deadline)return ETIMEDOUT;
+		}else if(!spins--)return ETIMEDOUT;
+		cpu_relax();
+	}
+}
+
+static int nvme_queue_command_raw(
+	nvme_queue*q,nvme_command*command,nvme_completion*result,uint32_t timeout_ms,
+	uint16_t ignore_id,bool*ignored,uint16_t*submitted_id
+){
+	int r;
+	if(!q||!q->controller||!command||!result)return EINVAL;
+	if(!timeout_ms)timeout_ms=NVME_TIMEOUT_MS;
+	else if(timeout_ms>NVME_TIMEOUT_MAX_MS)timeout_ms=NVME_TIMEOUT_MAX_MS;
+	if((r=mutex_lock_uninterruptible(&q->lock))!=0)return r;
+	r=nvme_queue_submit_locked(q,command,result,timeout_ms,ignore_id,ignored,submitted_id);
+	mutex_unlock(&q->lock);
+	return r;
+}
+
+static int nvme_queue_wait_existing(nvme_queue*q,uint16_t command_id,uint32_t timeout_ms){
+	nvme_completion completion;
+	uint64_t deadline;
+	uint64_t spins=(uint64_t)timeout_ms*4000U;
+	int r;
+	if(!q||!q->controller||!command_id)return EINVAL;
+	if(!timeout_ms)timeout_ms=NVME_TIMEOUT_MS;
+	else if(timeout_ms>NVME_TIMEOUT_MAX_MS)timeout_ms=NVME_TIMEOUT_MAX_MS;
+	if((r=mutex_lock_uninterruptible(&q->lock))!=0)return r;
+	deadline=timer_is_initialized()?timer_read_milliseconds()+timeout_ms:0;
+	for(;;){
+		if(nvme_queue_pop_completion(q,&completion)){
+			r=nvme_le16(completion.command_id)==command_id?0:EPROTO;
 			break;
 		}
 		if(timer_is_initialized()){
-			if(timer_read_milliseconds()>=deadline){
-				c->failed=true;
-				r=ETIMEDOUT;
-				break;
-			}
-		}else if(!--spins){
-			c->failed=true;
-			r=ETIMEDOUT;
-			break;
-		}
+			if(timer_read_milliseconds()>=deadline){r=ETIMEDOUT;break;}
+		}else if(!spins--){r=ETIMEDOUT;break;}
 		cpu_relax();
 	}
 	mutex_unlock(&q->lock);
 	return r;
+}
+
+static int nvme_abort_timed_out(void*argument,uint16_t queue_id,uint16_t command_id){
+	nvme_controller*c=argument;
+	nvme_queue*q;
+	nvme_command command={0};
+	nvme_completion completion={0};
+	bool target_completed=false;
+	int r;
+	if(!c||queue_id>1U)return EINVAL;
+	q=queue_id?&c->io:&c->admin;
+	command.opcode=NVME_ADMIN_ABORT;
+	command.admin.cdw10=nvme_le32(((uint32_t)command_id<<16)|queue_id);
+	r=nvme_queue_command_raw(&c->admin,&command,&completion,NVME_TIMEOUT_MS,
+		queue_id?0:command_id,&target_completed,NULL);
+	if(r)return r;
+	if(target_completed)return 0;
+	return nvme_queue_wait_existing(q,command_id,NVME_TIMEOUT_MS);
+}
+
+static int nvme_reset_timed_out(void*argument){
+	return nvme_controller_reinitialize(argument);
+}
+
+int nvme_queue_command_timeout(
+	nvme_queue*q,nvme_command*command,nvme_completion*result,uint32_t timeout_ms
+){
+	nvme_controller*c=q?q->controller:NULL;
+	uint16_t command_id=0;
+	int r;
+	if(unlikely(!q||!c||!command||!result))return EINVAL;
+	if(unlikely(c->failed&&!c->recovering))return EIO;
+	r=nvme_queue_command_raw(q,command,result,timeout_ms,0,NULL,&command_id);
+	if(r==ETIMEDOUT||r==EPROTO){
+		if(c->namespace_count&&!c->recovering){
+			int recovery=nvme_timeout_recover(&c->failed,&c->recovering,c,
+				nvme_abort_timed_out,nvme_reset_timed_out,q->id,command_id);
+			if(recovery)c->failed=true;
+		}else c->failed=true;
+	}
+	return r;
+}
+
+int nvme_queue_command(nvme_queue*q,nvme_command*command,nvme_completion*result){
+	return nvme_queue_command_timeout(q,command,result,NVME_TIMEOUT_MS);
 }
 
 static int nvme_disable(nvme_controller*c){
@@ -220,6 +309,45 @@ static int nvme_create_io_queues(nvme_controller*c){
 	return nvme_admin(c,&command,NULL,0,&completion);
 }
 
+static void nvme_queue_reset(nvme_queue*q){
+	nvme_controller*c=q->controller;
+	memset(q->submission,0,q->depth*sizeof(*q->submission));
+	memset(q->completion,0,q->depth*sizeof(*q->completion));
+	memset(q->prp_list,0,NVME_PAGE_SIZE);
+	q->submission_tail=0,q->completion_head=0,q->completion_phase=1,q->command_id=0;
+	dma_sync_single_for_device(c->dma_device,q->submission_dma,
+		q->depth*sizeof(*q->submission),DMA_TO_DEVICE);
+	dma_sync_single_for_device(c->dma_device,q->completion_dma,
+		q->depth*sizeof(*q->completion),DMA_FROM_DEVICE);
+	dma_sync_single_for_device(c->dma_device,q->prp_list_dma,NVME_PAGE_SIZE,DMA_TO_DEVICE);
+}
+
+static int nvme_controller_reinitialize(nvme_controller*c){
+	int r;
+	if(!c||!c->bar||!c->admin.submission||!c->admin.completion||
+		!c->io.submission||!c->io.completion)return EINVAL;
+	if((r=nvme_disable(c))!=0)goto failed;
+	c->enabled=false;
+	nvme_queue_reset(&c->admin);
+	nvme_queue_reset(&c->io);
+	nvme_write32(c,NVME_REG_AQA,
+		((c->admin.depth-1U)<<16)|(c->admin.depth-1U));
+	mmio_write64(c->bar+NVME_REG_ASQ,nvme_le64(c->admin.submission_dma));
+	mmio_write64(c->bar+NVME_REG_ACQ,nvme_le64(c->admin.completion_dma));
+	if((r=nvme_enable(c))!=0)goto failed;
+	c->enabled=true;
+	if((r=nvme_set_queue_count(c))!=0)goto failed;
+	if((r=nvme_create_io_queues(c))!=0)goto failed;
+	return 0;
+failed:
+	if(c->enabled){
+		(void)nvme_disable(c);
+		c->enabled=false;
+	}
+	c->failed=true;
+	return r;
+}
+
 int nvme_controller_start(nvme_controller*c){
 	uint64_t cap;
 	uint16_t admin_depth;
@@ -259,6 +387,55 @@ int nvme_controller_start(nvme_controller*c){
 	return 0;
 fail:
 	(void)nvme_controller_stop(c);
+	return r;
+}
+
+uint32_t nvme_disk_version(gendisk*disk){
+	nvme_namespace*n=disk?disk->private:NULL;
+	if(!disk||disk->ops!=&nvme_block_ops||!n||!n->controller||!n->controller->bar)return 0;
+	return nvme_read32(n->controller,NVME_REG_VS);
+}
+
+int nvme_disk_passthru_identify(
+	gendisk*disk,uint32_t namespace_id,uint8_t cns,void*buffer,size_t length,
+	uint32_t result[4],uint32_t*version,uint32_t timeout_ms
+){
+	nvme_namespace*n=disk?disk->private:NULL;
+	nvme_controller*c=n?n->controller:NULL;
+	nvme_command command={0};
+	nvme_completion completion={0};
+	int r;
+	if(!disk||disk->ops!=&nvme_block_ops||!n||!c||!buffer||!result||!version||
+		length!=NVME_PAGE_SIZE)return EINVAL;
+	if(cns==NVME_IDENTIFY_CONTROLLER){
+		if(namespace_id)return EINVAL;
+	}else if(cns==NVME_IDENTIFY_NAMESPACE){
+		if(namespace_id!=n->id)return EINVAL;
+	}else return ENOTSUP;
+	if((r=mutex_lock_uninterruptible(&c->controller_lock))!=0)return r;
+	if(c->failed||!c->enabled){
+		mutex_unlock(&c->controller_lock);
+		return ENODEV;
+	}
+	memzero(c->data_buffer,NVME_PAGE_SIZE);
+	command.opcode=NVME_ADMIN_IDENTIFY;
+	command.nsid=nvme_le32(namespace_id);
+	command.admin.cdw10=nvme_le32(cns);
+	command.prp1=nvme_le64(c->data_dma);
+	dma_sync_single_for_device(c->dma_device,c->data_dma,NVME_PAGE_SIZE,DMA_FROM_DEVICE);
+	r=nvme_queue_command_timeout(&c->admin,&command,&completion,timeout_ms);
+	if(!r){
+		dma_sync_single_for_cpu(c->dma_device,c->data_dma,NVME_PAGE_SIZE,DMA_FROM_DEVICE);
+		memcpy(buffer,c->data_buffer,NVME_PAGE_SIZE);
+		result[0]=nvme_le32((uint32_t)completion.result);
+		result[1]=nvme_le32((uint32_t)(completion.result>>32));
+		result[2]=(uint32_t)nvme_le16(completion.sq_head)|
+			(uint32_t)nvme_le16(completion.sq_id)<<16;
+		result[3]=(uint32_t)nvme_le16(completion.command_id)|
+			(uint32_t)nvme_le16(completion.status)<<16;
+		*version=nvme_read32(c,NVME_REG_VS);
+	}
+	mutex_unlock(&c->controller_lock);
 	return r;
 }
 

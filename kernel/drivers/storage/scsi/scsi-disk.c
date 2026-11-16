@@ -185,6 +185,13 @@ static const block_device_operations scsi_disk_ops={
 	.boot_lun_write=scsi_disk_boot_lun_write,
 };
 
+scsi_device*scsi_disk_device(gendisk*disk){
+	if(!disk||disk->ops!=&scsi_disk_ops)return NULL;
+	scsi_device*device=disk->private;
+	if(!device||&device->disk!=disk)return NULL;
+	return device;
+}
+
 static void scsi_controller_name(device*dev,char*out,size_t size){
 	char*path=NULL,*base,*at,*next,*parent;
 	char component[FILE_NAME_MAX];

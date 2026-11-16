@@ -233,18 +233,31 @@ static int storage_readonly_selftest(void){
 		if(cdb[0]==0x88)cdb[9]=9,cdb[13]=2;
 		unsigned direction=cases[i].bytes?SCSI_DATA_FROM_DEVICE:SCSI_DATA_NONE;
 		check(!scsi_readonly_validate(cdb,cases[i].size,direction,cases[i].bytes,4096,&lba,&blocks),"exact discovery and read CDB shape");
-		check(scsi_readonly_validate(cdb,cases[i].size,SCSI_DATA_TO_DEVICE,cases[i].bytes,4096,&lba,&blocks)==EROFS,"every TO_DEVICE direction refused");
-		check(scsi_readonly_validate(cdb,cases[i].size,direction,cases[i].bytes+1,4096,&lba,&blocks)==EROFS,"allocation mismatch refused");
+		check(scsi_readonly_validate(cdb,cases[i].size,SCSI_DATA_TO_DEVICE,cases[i].bytes,4096,&lba,&blocks)==ENOTSUP,"a read CDB cannot forge an output direction");
+		check(scsi_readonly_validate(cdb,cases[i].size,direction,cases[i].bytes+1,4096,&lba,&blocks)==ENOTSUP,"allocation mismatch refused");
 		cdb[cases[i].size-1]=1;
-		check(scsi_readonly_validate(cdb,cases[i].size,direction,cases[i].bytes,4096,&lba,&blocks)==EROFS,"CDB control bytes refused");
+		check(scsi_readonly_validate(cdb,cases[i].size,direction,cases[i].bytes,4096,&lba,&blocks)==ENOTSUP,"CDB control bytes refused");
+	}
+	static const uint8_t write_opcodes[]={
+		0x0a,0x2a,0xaa,0x8a,0x41,0x93,0x42,0x04,0x15,0x55,0xa1,0x85,
+	};
+	for(unsigned i=0;i<ARRAY_SIZE(write_opcodes);i++){
+		memzero(cdb,sizeof(cdb));
+		cdb[0]=write_opcodes[i];
+		check(scsi_readonly_is_write_opcode(cdb[0])&&
+			scsi_readonly_validate(cdb,16,SCSI_DATA_FROM_DEVICE,0,4096,&lba,&blocks)==EROFS,
+			"recognized write CDB is write protected independent of its forged direction");
 	}
 	for(unsigned op=0;op<256;op++){
 		bool allowed=false;
 		for(unsigned i=0;i<ARRAY_SIZE(cases);i++)allowed|=op==cases[i].op;
 		if(allowed)continue;
 		memzero(cdb,sizeof(cdb));cdb[0]=op;
-		for(unsigned dir=0;dir<3;dir++)check(scsi_readonly_validate(cdb,10,dir,0,4096,&lba,&blocks)==EROFS,
-			"all other opcodes refused even with false direction and zero data");
+		for(unsigned dir=0;dir<3;dir++){
+			int expected=scsi_readonly_is_write_opcode((uint8_t)op)?EROFS:ENOTSUP;
+			check(scsi_readonly_validate(cdb,10,dir,0,4096,&lba,&blocks)==expected,
+				"write opcodes are protected and other opcodes are unsupported");
+		}
 	}
 	for(unsigned op=BIO_WRITE;op<=BIO_RESET;op++){
 		check(!init(f),"initialize isolated RO crypto view");

@@ -84,6 +84,7 @@ struct scsi_command{
 	void*data;
 	size_t data_len;
 	size_t resid;
+	uint32_t timeout_ms;
 	scsi_data_direction direction;
 	uint8_t sense[SCSI_SENSE_SIZE];
 	size_t sense_len;
@@ -97,6 +98,11 @@ struct scsi_command{
 
 /* The template carries a transport snapshot callback in this tree. */
 #define SCSI_HAS_MODE_SENSE_SNAPSHOT 1
+typedef struct scsi_result{
+	uint8_t status;
+	size_t transferred;
+	size_t sense_len;
+}scsi_result;
 struct scsi_host_template{
 	/* UFS requires MODE SENSE(10), while older transports use (6) first. */
 	bool use_10_for_ms;
@@ -108,6 +114,9 @@ struct scsi_host_template{
 	void(*mode_sense_failure)(scsi_device*device,const uint8_t*cdb,
 		unsigned cdb_len,const uint8_t*sense,int error);
 	const char*name;
+	bool supports_readonly_passthru;
+	uint32_t timeout_ms;
+	uint32_t timeout_max_ms;
 	int(*queuecommand)(scsi_command*command);
 	int(*host_reset)(scsi_host*host);
 	/* Optional controller-specific facts, queried after discovery. */
@@ -204,10 +213,22 @@ extern int scsi_remove_target(scsi_host*host,unsigned target,unsigned lun);
 extern scsi_device*scsi_device_lookup(scsi_host*host,unsigned target,unsigned lun);
 extern scsi_device*scsi_device_get(scsi_device*device);
 extern void scsi_device_put(scsi_device*device);
+/* The disk must remain pinned; returns NULL for non-SCSI disks. */
+extern scsi_device*scsi_disk_device(gendisk*disk);
 
 extern int scsi_execute(
 	scsi_device*device,const void*cdb,unsigned cdb_len,
 	scsi_data_direction direction,void*data,size_t data_len,uint8_t*sense
+);
+extern int scsi_execute_timeout(
+	scsi_device*device,const void*cdb,unsigned cdb_len,
+	scsi_data_direction direction,void*data,size_t data_len,uint8_t*sense,
+	uint32_t timeout_ms
+);
+extern int scsi_execute_timeout_result(
+	scsi_device*device,const void*cdb,unsigned cdb_len,
+	scsi_data_direction direction,void*data,size_t data_len,uint8_t*sense,
+	uint32_t timeout_ms,bool short_ok,scsi_result*result
 );
 extern int scsi_execute_crypt(
 	scsi_device*device,const void*cdb,unsigned cdb_len,

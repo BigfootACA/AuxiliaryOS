@@ -47,6 +47,9 @@ ifneq ($(filter riscv64 riscv32,$(ARCH)),)
 target-kernel-tests += $(O)/kernel/tests/kernel/riscv-reset-selftest.c.o
 endif
 endif
+ifeq ($(CONFIG_EFI_STORAGE_PASSTHRU_SELFTEST),y)
+target-kernel-tests += $(O)/kernel/tests/task/efi-storage-passthru-selftest.c.o
+endif
 target-kernel-tests += $(if $(CONFIG_FULL_SELFTEST),$(target-kernel-tests-network))
 ifeq ($(CONFIG_MM_SELFTEST),y)
 target-kernel-tests += $(target-kernel-tests-mm)

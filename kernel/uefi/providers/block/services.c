@@ -49,6 +49,7 @@ efi_status efi_block_invoke(efi_domain*domain,void*data,unsigned number,const ui
 	if(number>=EFI_BLOCK_METHOD_COUNT)return EFI_UNSUPPORTED;
 	efi_block_method method=(efi_block_method)number;
 	efi_block_state*state=data;
+	if(method>=EFI_EXT_SCSI_PASS_THRU)return efi_block_passthru_invoke(domain,state,number,args);
 	efi_block_interface type=method_interface(method);
 	mutex_lock_uninterruptible(&state->devices_lock);
 	efi_block_device*device=efi_block_find(state,args[0],type);

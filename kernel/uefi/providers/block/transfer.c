@@ -12,6 +12,7 @@ efi_status efi_block_errno(int error){
 		case ENODEV:case ENOMEDIUM:return EFI_NO_MEDIA;
 		case ESTALE:return EFI_MEDIA_CHANGED;
 		case ECANCELED:return EFI_ABORTED;
+		case ETIMEDOUT:return EFI_TIMEOUT;
 		case EINVAL:case EFAULT:case EOVERFLOW:case ERANGE:return EFI_INVALID_PARAMETER;
 		case ENOTSUP:return EFI_UNSUPPORTED;
 		default:return EFI_DEVICE_ERROR;

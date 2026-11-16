@@ -374,7 +374,9 @@ static void selftest_run_requested(void){
 	selftest_failed=0;
 
 #ifndef CONFIG_FULL_SELFTEST
+#ifndef CONFIG_EFI_STORAGE_PASSTHRU_SELFTEST
 	if(have_drivers)log_info("unavailable driver integration selftests skipped: disabled in configuration");
+#endif
 	if(fs_selftest_requested)log_info("filesystem selftests skipped: disabled in configuration");
 #endif
 #ifndef CONFIG_MM_SELFTEST

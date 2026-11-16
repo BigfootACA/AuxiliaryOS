@@ -251,6 +251,7 @@ void scsi_device_put(scsi_device*d){
 static void scsi_request_sense_locked(scsi_command*cmd){
 	scsi_command request={0};
 	request.device=cmd->device,request.cdb_len=6;
+	request.timeout_ms=cmd->timeout_ms;
 	request.cdb[0]=SCSI_OP_REQUEST_SENSE,request.cdb[4]=SCSI_FIXED_SENSE_SIZE;
 	request.data=cmd->sense,request.data_len=SCSI_FIXED_SENSE_SIZE;
 	request.direction=SCSI_DATA_FROM_DEVICE,request.resid=request.data_len;
@@ -261,10 +262,11 @@ static void scsi_request_sense_locked(scsi_command*cmd){
 	cmd->sense_len=request.data_len-MIN(request.resid,request.data_len);
 }
 
-int scsi_execute_crypt_flags(
+static int scsi_execute_crypt_flags_timeout(
 	scsi_device*d,const void*cdb,unsigned cdb_len,scsi_data_direction dir,
 	void*data,size_t data_len,uint8_t*sense,const bio_crypt_ctx*crypt_ctx,
-	blk_crypto_keyslot*crypt_keyslot,bool short_ok,size_t*transferred
+	blk_crypto_keyslot*crypt_keyslot,bool short_ok,size_t*transferred,uint32_t timeout_ms,
+	scsi_result*result
 ){
 	scsi_command cmd={0};
 	bio_crypt_ctx last;
@@ -285,7 +287,7 @@ int scsi_execute_crypt_flags(
 	}else if(unlikely(crypt_keyslot))RET(EINVAL);
 	if(unlikely(!d->online||!d->host->online))RET(ENODEV);
 	cmd.device=d,cmd.cdb_len=cdb_len,cmd.data=data,cmd.data_len=data_len;
-	cmd.direction=dir,cmd.resid=data_len;
+	cmd.direction=dir,cmd.resid=data_len,cmd.timeout_ms=timeout_ms;
 	if(crypt_ctx){
 		cmd.crypt_key=crypt_ctx->bc_key,cmd.crypt_keyslot=crypt_keyslot;
 		memcpy(cmd.crypt_dun,crypt_ctx->bc_dun,sizeof(cmd.crypt_dun));
@@ -309,7 +311,21 @@ int scsi_execute_crypt_flags(
 		((const uint8_t*)cdb)[0]==SCSI_OP_MAINTENANCE_IN)))r=EIO;
 	if(!r&&transferred)*transferred=data_len-MIN(cmd.resid,data_len);
 	if(sense)memcpy(sense,cmd.sense,sizeof(cmd.sense));
+	if(result){
+		result->status=cmd.status;
+		result->sense_len=cmd.sense_len;
+		result->transferred=!r?data_len-MIN(cmd.resid,data_len):0;
+	}
 	return r;
+}
+
+int scsi_execute_crypt_flags(
+	scsi_device*d,const void*cdb,unsigned cdb_len,scsi_data_direction dir,
+	void*data,size_t data_len,uint8_t*sense,const bio_crypt_ctx*crypt_ctx,
+	blk_crypto_keyslot*crypt_keyslot,bool short_ok,size_t*transferred
+){
+	return scsi_execute_crypt_flags_timeout(d,cdb,cdb_len,dir,data,data_len,sense,
+		crypt_ctx,crypt_keyslot,short_ok,transferred,0,NULL);
 }
 
 int scsi_execute_crypt(
@@ -326,4 +342,21 @@ int scsi_execute(
 	void*data,size_t data_len,uint8_t*sense
 ){
 	return scsi_execute_crypt(d,cdb,cdb_len,dir,data,data_len,sense,NULL,NULL);
+}
+
+int scsi_execute_timeout(
+	scsi_device*d,const void*cdb,unsigned cdb_len,scsi_data_direction dir,
+	void*data,size_t data_len,uint8_t*sense,uint32_t timeout_ms
+){
+	return scsi_execute_crypt_flags_timeout(d,cdb,cdb_len,dir,data,data_len,sense,
+		NULL,NULL,false,NULL,timeout_ms,NULL);
+}
+
+int scsi_execute_timeout_result(
+	scsi_device*d,const void*cdb,unsigned cdb_len,scsi_data_direction dir,
+	void*data,size_t data_len,uint8_t*sense,uint32_t timeout_ms,
+	bool short_ok,scsi_result*result
+){
+	return scsi_execute_crypt_flags_timeout(d,cdb,cdb_len,dir,data,data_len,sense,
+		NULL,NULL,short_ok,NULL,timeout_ms,result);
 }
