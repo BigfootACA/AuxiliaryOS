@@ -12,13 +12,20 @@
 #include<kernel/net/socket.h>
 #include<kernel/tests/selftest.h>
 
+#define ALG_CONTROL_SIZE 256
+#define ALG_CMSG_HEADER_SIZE CMSG_SPACE(0)
+
 typedef struct alg_control{
 	struct cmsghdr first;
-	uint8_t first_data[224];
+	uint8_t first_data[ALG_CONTROL_SIZE-2*ALG_CMSG_HEADER_SIZE];
 	struct cmsghdr second;
 }alg_control;
 
-_Static_assert(sizeof(alg_control)==256,"AF_ALG control fixture layout");
+_Static_assert(sizeof(alg_control)==ALG_CONTROL_SIZE,
+	"AF_ALG control fixture must fill the kernel control buffer");
+_Static_assert(offsetof(alg_control,second)==
+	CMSG_SPACE(sizeof(((alg_control*)0)->first_data)),
+	"AF_ALG trailing header must follow the aligned first message");
 
 static unsigned checks,failures;
 
