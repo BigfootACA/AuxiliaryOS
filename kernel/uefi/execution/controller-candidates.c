@@ -5,23 +5,33 @@
 void efi_controller_candidates_clear(efi_controller_operation*operation){
 	for(size_t i=0;i<operation->candidate_count;i++)efi_image_unref(operation->candidates[i].record);
 	free(operation->candidates);
+	free(operation->binding_views);
 	operation->candidates=NULL;
+	operation->binding_views=NULL;
+	operation->binding_view_count=0;
 	operation->candidate_count=operation->candidate_index=0;
 }
 
 efi_status efi_controller_candidate_refresh(efi_domain*domain,efi_binding_candidate*candidate){
-	uintn_t interface=0;
-	efi_status status=efi_protocol_lookup(domain,candidate->handle,&gEfiDriverBindingProtocolGuid,&interface);
-	if(status!=EFI_SUCCESS||!interface)return EFI_INVALID_PARAMETER;
+	efi_protocol_view before,after;
+	efi_status status=efi_protocol_view_get(domain,candidate->handle,&gEfiDriverBindingProtocolGuid,&before);
+	if(status!=EFI_SUCCESS||!before.interface||
+		(candidate->sequence&&before.sequence!=candidate->sequence))return EFI_INVALID_PARAMETER;
 	efi_driver_binding_protocol binding;
-	if(mm_copy_from_user(domain->mm,&binding,interface,sizeof(binding)))return EFI_INVALID_PARAMETER;
+	if(mm_copy_from_user(domain->mm,&binding,before.interface,sizeof(binding)))return EFI_INVALID_PARAMETER;
 	if((uintn_t)binding.driver_binding!=candidate->handle||!binding.image)return EFI_INVALID_PARAMETER;
 	efi_image_record*record=efi_image_find_get(domain,(uintn_t)binding.image);
 	if(!record)return EFI_INVALID_PARAMETER;
+	status=efi_protocol_view_get(domain,candidate->handle,&gEfiDriverBindingProtocolGuid,&after);
+	if(status!=EFI_SUCCESS||before.sequence!=after.sequence||before.interface!=after.interface){
+		efi_image_unref(record);
+		return EFI_INVALID_PARAMETER;
+	}
 	efi_image_unref(candidate->record);
 	candidate->record=record;
 	candidate->binding=binding;
-	candidate->interface=interface;
+	candidate->interface=before.interface;
+	candidate->sequence=before.sequence;
 	return EFI_SUCCESS;
 }
 
@@ -45,28 +55,31 @@ void efi_controller_candidates_sort(efi_controller_operation*operation){
 }
 
 efi_status efi_controller_candidates_load(efi_controller_operation*operation){
-	size_t capacity=efi_protocol_count(operation->domain,&gEfiDriverBindingProtocolGuid);
-	if(!capacity){
-		operation->binding_handle_count=0;
-		efi_controller_candidates_clear(operation);
-		return EFI_SUCCESS;
-	}
-	uintn_t*handles=malloc(capacity*sizeof(*handles));
-	if(!handles)return EFI_OUT_OF_RESOURCES;
-	size_t count=efi_protocol_handles(operation->domain,&gEfiDriverBindingProtocolGuid,handles,capacity);
+	size_t count=0;
+	efi_protocol_view*views=malloc(EFI_PROTOCOL_LIMIT*sizeof(*views));
+	if(!views)return EFI_OUT_OF_RESOURCES;
+	efi_status status=efi_protocol_views(operation->domain,&gEfiDriverBindingProtocolGuid,views,EFI_PROTOCOL_LIMIT,&count);
+	if(status!=EFI_SUCCESS){free(views);return status;}
 	efi_binding_candidate*candidates=count?zalloc(count*sizeof(*candidates)):NULL;
 	if(count&&!candidates){
-		free(handles);
+		free(views);
 		return EFI_OUT_OF_RESOURCES;
 	}
-	operation->binding_handle_count=count;
 	size_t used=0;
 	for(size_t i=0;i<count;i++){
-		efi_binding_candidate candidate={.handle=handles[i],.precedence=EFI_DRIVER_BINDING,.priority=0};
+		efi_binding_candidate candidate={.handle=views[i].handle,.sequence=views[i].sequence,
+			.precedence=EFI_DRIVER_BINDING,.priority=0};
 		if(efi_controller_candidate_refresh(operation->domain,&candidate)!=EFI_SUCCESS)continue;
+		efi_protocol_view current;
+		if(efi_protocol_view_get(operation->domain,candidate.handle,&gEfiDriverBindingProtocolGuid,&current)!=EFI_SUCCESS||
+			current.sequence!=candidate.sequence||current.interface!=candidate.interface){
+			efi_image_unref(candidate.record);
+			continue;
+		}
 		for(size_t j=0;j<operation->candidate_count;j++){
 			efi_binding_candidate*old=&operation->candidates[j];
-			if(old->handle==candidate.handle&&old->record==candidate.record)candidate.consumed=old->consumed;
+			if(old->handle==candidate.handle&&old->record==candidate.record&&old->sequence==candidate.sequence)
+				candidate.consumed=old->consumed;
 		}
 		if(operation->jobs[operation->job_index].root)for(size_t j=0;j<operation->context_count;j++){
 			if(operation->context_handles[j]!=candidate.handle&&operation->context_handles[j]!=(uintn_t)candidate.binding.image)continue;
@@ -82,14 +95,24 @@ efi_status efi_controller_candidates_load(efi_controller_operation*operation){
 		candidates[position]=candidate;
 		used++;
 	}
-	free(handles);
 	efi_controller_candidates_clear(operation);
 	operation->candidates=candidates;
 	operation->candidate_count=used;
+	operation->binding_views=views;
+	operation->binding_view_count=count;
 	return EFI_SUCCESS;
 }
 
 bool efi_controller_candidates_added(efi_controller_operation*operation){
-	size_t count=efi_protocol_count(operation->domain,&gEfiDriverBindingProtocolGuid);
-	return count>operation->binding_handle_count;
+	size_t count=0;
+	efi_protocol_view*views=malloc(EFI_PROTOCOL_LIMIT*sizeof(*views));
+	if(!views)return true;
+	efi_status status=efi_protocol_views(operation->domain,&gEfiDriverBindingProtocolGuid,views,EFI_PROTOCOL_LIMIT,&count);
+	bool changed=status!=EFI_SUCCESS||count!=operation->binding_view_count;
+	for(size_t i=0;!changed&&i<count;i++)
+		changed=views[i].handle!=operation->binding_views[i].handle||
+			views[i].sequence!=operation->binding_views[i].sequence||
+			views[i].interface!=operation->binding_views[i].interface;
+	free(views);
+	return changed;
 }

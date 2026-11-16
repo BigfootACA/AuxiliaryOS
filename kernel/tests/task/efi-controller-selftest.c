@@ -126,6 +126,30 @@ done:
 	if(foreign)efi_domain_destroy(foreign),efi_domain_unref(foreign);
 }
 
+static void binding_snapshot_tests(void){
+	efi_domain*domain=efi_domain_create(4,EFI_EXECUTION_EL0);
+	efi_controller_operation*operation=zalloc(sizeof(*operation));
+	uintn_t first=0,second=0,unrelated=0;
+	static const efi_guid other={0x9FB909BE,0x271C,0x49C4,{0xA0,0xA9,0xFA,0x10,0x84,0xC6,0xE2,0x11}};
+	check(domain&&operation,"create binding snapshot fixture");
+	if(!domain||!operation)goto out;
+	operation->domain=domain;
+	check(!efi_protocol_install(domain,&first,&gEfiDriverBindingProtocolGuid,0,true),"install first binding");
+	check(!efi_controller_candidates_load(operation),"capture binding snapshot");
+	check(!efi_protocol_install(domain,&unrelated,&other,0,true)&&!efi_controller_candidates_added(operation),
+		"unrelated protocol mutation does not restart binding selection");
+	efi_protocol_remove_handle(domain,first);
+	check(!efi_protocol_install(domain,&second,&gEfiDriverBindingProtocolGuid,0,true),"replace binding at the same count");
+	check(efi_controller_candidates_added(operation),"same-count binding replacement refreshes candidates");
+	check(!efi_controller_candidates_load(operation),"capture replacement binding snapshot");
+	check(!efi_protocol_modify(domain,second,&gEfiDriverBindingProtocolGuid,0,0,false),
+		"reinstall binding on the same handle");
+	check(efi_controller_candidates_added(operation),"same-handle binding reinstall refreshes candidates");
+out:
+	if(operation){efi_controller_candidates_clear(operation);free(operation);}
+	if(domain){efi_domain_destroy(domain);efi_domain_unref(domain);}
+}
+
 static void parameter_bounds(void){
 	size_t capacity=(PAGE_SIZE-EFI_CONTROLLER_CHILD_BUFFER_OFFSET)/sizeof(uintn_t);
 	check(efi_controller_child_buffer_fits(capacity),"the controller parameter buffer bounds fit its page");
@@ -297,6 +321,7 @@ static int efi_controller_selftest(void){
 	parameter_bounds();
 	if(failed)goto done;
 	registry_tests();
+	binding_snapshot_tests();
 	file*f=NULL;
 	if(!file_open(NULL,&f,"/efi/binding-parent.efi",FILE_ROX)){
 		file_unref(f);

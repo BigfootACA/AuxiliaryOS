@@ -43,6 +43,7 @@ typedef enum efi_controller_phase{
 typedef struct efi_binding_candidate{
 	uintn_t handle;
 	uintn_t interface;
+	uint64_t sequence;
 	efi_driver_binding_protocol binding;
 	efi_image_record*record;
 	efi_driver_precedence precedence;
@@ -78,7 +79,9 @@ typedef struct efi_controller_operation{
 	efi_binding_candidate*candidates;
 	size_t candidate_count;
 	size_t candidate_index;
-	size_t binding_handle_count;
+	efi_protocol_view*binding_views;
+	size_t binding_view_count;
+	unsigned binding_restarts;
 	efi_override_phase override_phase;
 	uintn_t override_interface;
 	uintn_t override_function;

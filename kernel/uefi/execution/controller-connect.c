@@ -56,6 +56,7 @@ bool efi_controller_connect_advance(efi_execution*image,task*owner,cpu_context*c
 				return false;
 			}
 			operation->initialized=true;
+			operation->binding_restarts=0;
 			operation->node_started=false;
 			operation->override_phase=EFI_OVERRIDE_BEGIN;
 		}
@@ -68,6 +69,7 @@ bool efi_controller_connect_advance(efi_execution*image,task*owner,cpu_context*c
 				return false;
 			}
 			if(efi_controller_candidates_added(operation)){
+				if(++operation->binding_restarts>64){operation->status=EFI_ABORTED;operation->done=true;return false;}
 				operation->status=efi_controller_candidates_load(operation);
 				if(operation->status!=EFI_SUCCESS){
 					operation->done=true;
@@ -100,6 +102,7 @@ bool efi_controller_connect_advance(efi_execution*image,task*owner,cpu_context*c
 			operation->phase=EFI_CONTROLLER_SELECT;
 		}
 		if(operation->phase==EFI_CONTROLLER_SELECT&&efi_controller_candidates_added(operation)){
+			if(++operation->binding_restarts>64){operation->status=EFI_ABORTED;operation->done=true;return false;}
 			operation->status=efi_controller_candidates_load(operation);
 			if(operation->status!=EFI_SUCCESS){
 				operation->done=true;
