@@ -4,6 +4,7 @@
 #define KERNEL_UEFI_HII_CONFIG_PRIVATE_H
 
 #include"database-private.h"
+#include"ifr-private.h"
 #include<efi/protocols/hii_config_routing.h>
 #include<efi/protocols/hii_config_access.h>
 
@@ -55,6 +56,10 @@ extern efi_status efi_hii_config_variable(
 	efi_hii_config_buffer*result,size_t*error
 );
 extern efi_status efi_hii_config_variable_export(efi_hii_database*state,efi_hii_config_buffer*result,size_t*count);
+extern efi_status efi_hii_config_variable_write(
+	efi_hii_database*state,const efi_hii_ifr_store*store,const char16*text,size_t units,
+	const void*initial,size_t initial_size
+);
 extern efi_status efi_hii_config_block(efi_hii_database*state,unsigned method,const uint64_t*args);
 extern efi_status efi_hii_config_alt(efi_hii_database*state,const uint64_t*args);
 extern efi_status efi_hii_config_method(efi_provider_call*call,efi_hii_database*state,unsigned method,const uint64_t*args);

@@ -20,6 +20,7 @@ typedef enum efi_form_browser_method{
 
 typedef struct efi_hii_browser_session{
 	efi_hii_ifr ifr;
+	efi_hii_database*hii;
 	efi_hii_ifr_set*set;
 	efi_hii_ifr_form*form;
 	size_t cursor;

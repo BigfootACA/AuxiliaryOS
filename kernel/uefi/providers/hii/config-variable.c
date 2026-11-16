@@ -3,6 +3,7 @@
 #include"config-private.h"
 #include"ifr-private.h"
 #include<kernel/firmware/efi-variable.h>
+#include<kernel/crypt/crypto.h>
 
 static const uint8_t*record_path(const efi_hii_list*record,size_t*size){
 	for(size_t at=sizeof(efi_hii_package_list_header);at<record->size-sizeof(uint32_t);at+=efi_hii_package_size(record->bytes+at)){
@@ -147,6 +148,39 @@ efi_status efi_hii_config_variable(
 		efi_hii_ifr_free(&ifr);
 	}
 	return EFI_NOT_FOUND;
+}
+
+efi_status efi_hii_config_variable_write(
+	efi_hii_database*state,const efi_hii_ifr_store*store,const char16*text,size_t units,
+	const void*initial,size_t initial_size
+){
+	if(!state||!store||!text||!units||store->kind!=EFI_HII_VARSTORE_EFI||!store->name||!store->size)
+		return EFI_INVALID_PARAMETER;
+	efi_hii_config_header header={
+		.guid=store->guid,
+		.name=store->name,
+		.end=units,
+	};
+	efi_hii_config_buffer result={0};
+	size_t error=0;
+	efi_status status=process(state,store,text,0,&header,true,&result,&error);
+	if(status==EFI_NOT_FOUND){
+		if(!initial||initial_size!=store->size)status=EFI_BAD_BUFFER_SIZE;
+		else{
+			uint8_t*copy=malloc(store->size);
+			if(!copy)return EFI_OUT_OF_RESOURCES;
+			memcpy(copy,initial,store->size);
+			variable_patch patch={text,&header};
+			status=apply_variable(copy,store->size,&patch);
+			if(status==EFI_SUCCESS)
+				status=efi_variable_set(state->domain,store->name,&store->guid,store->attributes,store->size,copy);
+			crypto_memzero(copy,store->size);
+			free(copy);
+		}
+	}
+	if(result.text)crypto_memzero(result.text,result.units*sizeof(char16));
+	free(result.text);
+	return status;
 }
 
 static efi_status bytes_append(efi_hii_config_buffer*buffer,const uint8_t*bytes,size_t size){

@@ -7,6 +7,7 @@ target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/form-browser.
 target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/form-browser-provider.c.o
 target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/config-variable.c.o
 target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/ifr-parse.c.o
+target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/ifr-expr.c.o
 target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/packages.c.o
 target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/notifications.c.o
 target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/keyboard.c.o
