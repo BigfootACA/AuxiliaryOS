@@ -46,6 +46,8 @@ struct perm_cred;
 struct poll_table;
 struct page;
 struct iov_iter;
+struct fd_snapshot;
+struct record_request;
 typedef enum file_type file_type;
 typedef enum file_flag file_flag;
 struct mm_struct;
@@ -166,6 +168,9 @@ struct file_times{
 struct file_operations{
 	int(*open)(file*fo,void*data);
 	int(*close)(file*fo);
+	int (*flock)(file *fo, unsigned int operation);
+	int (*record_lock)(file *fo, void *process, struct fd_snapshot *snapshot,
+			   struct record_request *request, unsigned int operation);
 	/* Last installed descriptor closed, while active operations may remain. */
 	void(*last_fd)(file*fo);
 	/*
@@ -315,6 +320,9 @@ struct fs_driver{
 	int(*fs_readlink)(file*fo,char*target,size_t len,size_t*used);
 	// release whatever fs_open attached to fo->userdata
 	int(*fs_close)(file*fo);
+	int (*fs_flock)(file *fo, unsigned int operation);
+	int (*fs_record_lock)(file *fo, void *process, struct fd_snapshot *snapshot,
+			      struct record_request *request, unsigned int operation);
 	int(*fs_remove)(file*fo);
 	int(*fs_move)(file*fo,file*folder);
 	int(*fs_rename)(file*fo,file*folder,const char*name,file*target,unsigned flags);
@@ -401,6 +409,7 @@ struct file{
 	int refcnt;
 	/* Installed descriptors plus SCM_RIGHTS references in transit. */
 	unsigned fd_refs;
+	bool flock_hook_used;
 	/* Counts the writable description until its final close, including VMAs. */
 	struct file_access_entry*write_access;
 	/* Whether pread/pwrite and their vector forms may use this description. */
@@ -775,6 +784,7 @@ extern int file_pwrite(file*fo,off_t off,const void*buff,size_t to_write);
 extern int file_set_pos(file*fo,off_t pos);
 extern int file_add_pos(file*fo,int64_t pos);
 extern int file_get_pos(file*fo,off_t*pos);
+extern int file_get_pos_snapshot(file *fo, off_t *pos);
 extern int file_get_size(file*fo,size_t*pos);
 extern int file_get_times(file*fo,file_times*times);
 extern int file_seek(file*fo,off_t off,int whence,off_t*pos);

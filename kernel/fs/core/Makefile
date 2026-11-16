@@ -1,4 +1,7 @@
 target-kernel-fs-core += $(O)/kernel/fs/core/file.c.o
+target-kernel-fs-core += $(O)/kernel/fs/core/file-lock.c.o
+target-kernel-fs-core += $(O)/kernel/fs/core/lock-quota.c.o
+target-kernel-fs-core += $(O)/kernel/fs/core/record-lock.c.o
 target-kernel-fs-core += $(O)/kernel/fs/core/read-guard.c.o
 target-kernel-fs-core += $(O)/kernel/fs/core/fs.c.o
 target-kernel-fs-core += $(O)/kernel/fs/core/block-volume.c.o

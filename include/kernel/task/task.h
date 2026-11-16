@@ -136,6 +136,7 @@ struct task_info_snapshot{
 #define TASK_RLIMITS 16
 #define TASK_RLIMIT_NOFILE 7
 #define TASK_RLIMIT_MEMLOCK 8
+#define TASK_RLIMIT_LOCKS 10
 
 // Linux-compatible OOM adjustment range; the minimum disables selection
 #define OOM_SCORE_ADJ_MIN (-1000)

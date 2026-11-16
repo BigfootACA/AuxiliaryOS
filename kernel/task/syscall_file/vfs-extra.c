@@ -24,6 +24,7 @@
 #include<kernel/task/fd.h>
 #include<kernel/task/perm.h>
 #include<kernel/fs/metadata.h>
+#include <kernel/fs/file-lock.h>
 #include<kernel/ns/capable.h>
 #include"syscall-file-private.h"
 
@@ -35,10 +36,6 @@ extern int syscall_time_read(timespec*result);
 #define AT_NO_AUTOMOUNT 0x800
 #define CLOSE_RANGE_UNSHARE 2
 #define CLOSE_RANGE_CLOEXEC 4
-#define LOCK_SH 1
-#define LOCK_EX 2
-#define LOCK_NB 4
-#define LOCK_UN 8
 #define SYNC_FILE_RANGE_WAIT_BEFORE 1
 #define SYNC_FILE_RANGE_WRITE 2
 #define SYNC_FILE_RANGE_WAIT_AFTER 4
@@ -468,6 +465,7 @@ static intn_t sys_close_range(
 ){
 	task*t=task_current();
 	fd_table*fresh;
+	bool shared;
 	unsigned i,end;
 	int r=0;
 	(void)a3;(void)a4;(void)a5;
@@ -475,7 +473,10 @@ static intn_t sys_close_range(
 	if(first>(uint32_t)-1||last>(uint32_t)-1)return -EINVAL;
 	if(first>last)return 0;
 	if(!t||!t->files)return -EBADF;
-	if(flags&CLOSE_RANGE_UNSHARE){
+	spinlock_lock(&t->files->lock);
+	shared=t->files->owners>1;
+	spinlock_unlock(&t->files->lock);
+	if((flags&CLOSE_RANGE_UNSHARE)&&shared){
 		if(!(fresh=fdtable_clone(t->files)))return -ENOMEM;
 		fdtable_unref(t->files);
 		t->files=fresh;
@@ -542,13 +543,13 @@ static intn_t sys_flock(
 	uintn_t fd,uintn_t operation,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5
 ){
 	file*fo;
+	int error;
 	(void)a2;(void)a3;(void)a4;(void)a5;
+	if((unsigned int)operation&FILE_LOCK_MAND)return 0;
 	if(!(fo=fd_get((int)fd)))return -EBADF;
+	error = file_flock(fo, (unsigned int)operation);
 	file_unref(fo);
-	if(operation==LOCK_UN)return 0;
-	if(operation&~(uintn_t)(LOCK_SH|LOCK_EX|LOCK_NB))return -EINVAL;
-	if((operation&(LOCK_SH|LOCK_EX))==(LOCK_SH|LOCK_EX))return -EINVAL;
-	return -EOPNOTSUPP;
+	return -error;
 }
 
 static intn_t sys_linkat(

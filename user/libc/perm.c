@@ -35,7 +35,11 @@
 #define SYS_getxattr     8
 #define SYS_lgetxattr    9
 #define SYS_fgetxattr    10
+#if defined(__arm__)
+#define SYS_listxattr    232
+#else
 #define SYS_listxattr    11
+#endif
 #define SYS_llistxattr   12
 #define SYS_flistxattr   13
 #define SYS_removexattr  14
@@ -58,7 +62,11 @@
 #endif
 #define SYS_fchmodat     53
 #define SYS_fchownat     54
+#if defined(__arm__)
+#define SYS_fchown       207
+#else
 #define SYS_fchown       55
+#endif
 #define SYS_umask        166
 #endif
 #if defined(__x86_64__)

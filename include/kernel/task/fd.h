@@ -66,6 +66,7 @@ struct fd_entry{
 struct fd_table{
 	spinlock lock;
 	int refcnt;
+	int owners;
 	fd_entry fds[FD_MAX];
 };
 #define HAVE_fd_table

@@ -97,7 +97,11 @@
 #define SYS_setuid     213
 #define SYS_setgid     214
 #define SYS_clone      220
+#if defined(__arm__)
+#define SYS_execve     11
+#else
 #define SYS_execve     221
+#endif
 #define SYS_wait4      260
 #define SYS_waitid     95
 #define SYS_unshare    97
@@ -241,6 +245,10 @@
 #define SYS_unshare    97
 #define SYS_setns      268
 #define SYS_perf_event_open 241
+#endif
+
+#if defined(__riscv) && __riscv_xlen == 32
+_Static_assert(SYS_execve == 221, "riscv32 execve syscall ABI");
 #endif
 
 extern char**environ;
@@ -401,6 +409,11 @@ int fcntl(int fd,int cmd,...){
 	if(cmd==F_DUPFD||cmd==F_DUPFD_CLOEXEC||cmd==F_SETFD||cmd==F_SETFL||cmd==F_ADD_SEALS){
 		va_start(va,cmd);
 		arg=va_arg(va,uintn_t);
+		va_end(va);
+	} else if (cmd == F_GETLK || cmd == F_SETLK || cmd == F_SETLKW || cmd == F_OFD_GETLK ||
+		   cmd == F_OFD_SETLK || cmd == F_OFD_SETLKW) {
+		va_start(va, cmd);
+		arg = (uintn_t)va_arg(va, void *);
 		va_end(va);
 	}
 	return (int)sysret(syscall(

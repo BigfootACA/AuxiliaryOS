@@ -9,6 +9,8 @@
  */
 
 #include"fs.h"
+#include <kernel/fs/file-lock.h>
+#include <kernel/fs/record-lock.h>
 
 static uint64_t next_file_ino=1;
 
@@ -50,7 +52,9 @@ void file_fd_unref(file*f){
 	}
 	last=--f->fd_refs==0;
 	spinlock_unlock(&fs_lock);
-	if(last)epoll_release_file(f);
+	if (last) {
+		epoll_release_file(f);
+	}
 	if(last&&f->ops&&f->ops->last_fd)f->ops->last_fd(f);
 }
 
@@ -73,6 +77,8 @@ void file_unref(file*f){
 	spinlock_unlock(&fs_lock);
 	if(ref_changed)ref_changed();
 	if(left!=0)return;
+	file_flock_release(f);
+	file_record_release(f);
 	// give the driver a chance to release fo->userdata before we go
 	if(!f->alias_of&&f->ops&&f->ops->close)f->ops->close(f);
 	if(!f->alias_of&&(drv=file_driver(f))&&drv->fs_close)drv->fs_close(f);

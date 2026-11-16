@@ -278,6 +278,7 @@ extern void test_console(void);
 extern int ktest_fork_large_mapping(void);
 extern int ktest_reaped_on_sigchld(void);
 extern void test_threads(void);
+extern void test_file_lock(void);
 extern void test_creds(void);
 extern void test_fsperm(void);
 extern void test_vfs_parity(void);
@@ -13596,6 +13597,7 @@ int main(int argc,char**argv){
 			{"console",test_console},{"links",test_links},
 			{"syscall-linux",test_syscall_linux},
 			{"ipcbus",test_ipcbus},{"cgroup",test_cgroup},{"threads",test_threads},
+			{"file-lock", test_file_lock},
 			{"namespace",test_namespace},{"numa",test_numa},
 			{"role", test_roles},
 			{"creds",test_creds},{"fsperm",test_fsperm},{"toolbox-ps",test_toolbox_ps_fields},
@@ -13780,6 +13782,7 @@ int main(int argc,char**argv){
 	RUN_TEST(test_signal_basic);
 	RUN_TEST(test_signal_kill_stopped);
 	RUN_TEST(test_threads);
+	RUN_TEST(test_file_lock);
 	RUN_TEST(test_creds);
 	RUN_TEST(test_security_p0_priv);
 	RUN_TEST(test_security_p0_ptrace);

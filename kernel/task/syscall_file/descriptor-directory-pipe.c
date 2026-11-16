@@ -14,6 +14,8 @@
 #include<kernel/task/syscall.h>
 #include<kernel/task/fd.h>
 #include<kernel/fs/pipe.h>
+#include <kernel/fs/record-lock.h>
+#include <kernel/ns/pid.h>
 #include<kernel/mm/shmem.h>
 #include"syscall-file-private.h"
 
@@ -83,13 +85,178 @@ static intn_t sys_dup3(uintn_t old,uintn_t new,uintn_t flags,uintn_t a3,uintn_t 
 	return r;
 }
 
-static intn_t sys_fcntl(uintn_t fd,uintn_t cmd,uintn_t arg,uintn_t a3,uintn_t a4,uintn_t a5){
+struct flock32 {
+	int16_t type, whence;
+	int32_t start, length, pid;
+};
+
+static intn_t sys_fcntl_lock(file*fo,int descriptor,int command,uintn_t arg,bool compat32){
+	{
+		struct flock lock;
+		struct fd_snapshot snapshot={0};
+		record_request request={0};
+		bool get=command==F_GETLK||command==F_OFD_GETLK;
+		bool wait=command==F_SETLKW||command==F_OFD_SETLKW;
+		bool ofd=command==F_OFD_GETLK||command==F_OFD_SETLK||command==F_OFD_SETLKW;
+		if(compat32){
+			struct flock32 old;
+			if(mm_copy_from_user(syscall_file_mm(),&old,arg,sizeof(old))){
+				file_unref(fo);
+				return -EFAULT;
+			}
+			lock=(struct flock){
+				.l_type=old.type,.l_whence=old.whence,.l_start=old.start,
+				.l_len=old.length,.l_pid=old.pid,
+			};
+		}else if(mm_copy_from_user(syscall_file_mm(),&lock,arg,sizeof(lock))){
+			file_unref(fo);
+			return -EFAULT;
+		}
+		if(lock.l_type!=F_RDLCK&&lock.l_type!=F_WRLCK&&lock.l_type!=F_UNLCK){
+			file_unref(fo);
+			return -EINVAL;
+		}
+		if(get&&!ofd&&lock.l_type==F_UNLCK){
+			file_unref(fo);
+			return -EINVAL;
+		}
+		if(ofd&&lock.l_pid){
+			file_unref(fo);
+			return -EINVAL;
+		}
+		if((fo->flags&FILE_PATH)||(!get&&lock.l_type==F_RDLCK&&!(fo->flags&FILE_READ))){
+			file_unref(fo);
+			return -EBADF;
+		}
+		if(!get&&lock.l_type==F_WRLCK&&!(fo->flags&FILE_WRITE)){
+			file_unref(fo);
+			return -EBADF;
+		}
+		int64_t start=0;
+		if(lock.l_whence==SEEK_SET)
+			start=lock.l_start;
+		else if(lock.l_whence==SEEK_CUR){
+			int err=file_get_pos_snapshot(fo,(off_t*)&start);
+			if(err){
+				file_unref(fo);
+				return -err;
+			}
+			if(__builtin_add_overflow(start,lock.l_start,&start)){
+				file_unref(fo);
+				return -EOVERFLOW;
+			}
+		}else if(lock.l_whence==SEEK_END){
+			size_t size;
+			int err=file_get_size(fo,&size);
+			if(err){
+				file_unref(fo);
+				return -err;
+			}
+#if WORD_SIZE == 8
+			if(size>INT64_MAX){
+				file_unref(fo);
+				return -EOVERFLOW;
+			}
+#endif
+			start=(int64_t)size;
+			if(__builtin_add_overflow(start,lock.l_start,&start)){
+				file_unref(fo);
+				return -EOVERFLOW;
+			}
+		}else{
+			file_unref(fo);
+			return -EINVAL;
+		}
+		if(start<0){
+			file_unref(fo);
+			return -EINVAL;
+		}
+		int64_t end;
+		if(lock.l_len==0)
+			end=INT64_MAX;
+		else if(lock.l_len>0){
+			if(lock.l_len-1>INT64_MAX-start){
+				file_unref(fo);
+				return -EOVERFLOW;
+			}
+			end=start+lock.l_len-1;
+		}else{
+			int64_t old=start;
+			if(__builtin_add_overflow(start,lock.l_len,&start)||start<0){
+				file_unref(fo);
+				return -EINVAL;
+			}
+			end=old-1;
+		}
+		request=(record_request){
+			.type=lock.l_type,.start=start,.end=end,.ofd=ofd,
+		};
+		if(get){
+			pid_namespace*ns=pid_ns_active_get(task_current());
+			request.query_namespace=ns?ns->ns.instance:0;
+			pid_ns_put(ns);
+		}else if(!ofd){
+			for(unsigned index=0;index<PID_NS_MAX;index++){
+				struct task_pid_number*number=&task_current()->tgid_numbers[index];
+				if(!number->ns)
+					continue;
+				request.pid_numbers[index].instance=number->ns->instance;
+				request.pid_numbers[index].pid=number->nr;
+			}
+		}
+		if(get){
+			request.type=lock.l_type;
+			int error=file_record_test(fo,task_current()->files,&request);
+			if(error){
+				file_unref(fo);
+				return -error;
+			}
+			lock.l_type=request.type;
+			if(request.type!=F_UNLCK){
+				lock.l_whence=SEEK_SET;
+				lock.l_start=request.start;
+				lock.l_len=request.end==INT64_MAX?0:request.end-request.start+1;
+				lock.l_pid=request.pid;
+			}
+			int result;
+			if(compat32){
+				if(lock.l_start>INT32_MAX||lock.l_start<INT32_MIN){
+					file_unref(fo);
+					return -EOVERFLOW;
+				}
+				if(lock.l_len>INT32_MAX)lock.l_len=INT32_MAX;
+				struct flock32 old={
+					.type=lock.l_type,.whence=lock.l_whence,.start=lock.l_start,
+					.length=lock.l_len,.pid=lock.l_pid,
+				};
+				result=mm_copy_to_user(syscall_file_mm(),arg,&old,sizeof(old))?-EFAULT:0;
+			}else
+				result=mm_copy_to_user(syscall_file_mm(),arg,&lock,sizeof(lock))?-EFAULT:0;
+			file_unref(fo);
+			return result;
+		}
+		if(fd_snapshot_get(descriptor,&snapshot)){
+			file_unref(fo);
+			return -EBADF;
+		}
+		if(snapshot.file!=fo){
+			fd_snapshot_put(&snapshot);
+			file_unref(fo);
+			return -EBADF;
+		}
+		int result=file_record_set(&snapshot,&request,wait);
+		fd_snapshot_put(&snapshot);
+		file_unref(fo);
+		return result?-result:0;
+	}
+}
+
+static intn_t sys_fcntl_common(uintn_t fd,uintn_t cmd,uintn_t arg,bool compat32){
 	int r;
 	int command=(int)(uint32_t)cmd;
 	int descriptor=(int)(uint32_t)fd;
 	file*fo=NULL;
 	uint32_t flags;
-	(void)a3;(void)a4;(void)a5;
 	if(command==F_DUPFD||command==F_DUPFD_CLOEXEC){
 		int minimum=(int)(uint32_t)arg;
 		if(!(fo=fd_get_inflight(descriptor)))return -EBADF;
@@ -103,6 +270,13 @@ static intn_t sys_fcntl(uintn_t fd,uintn_t cmd,uintn_t arg,uintn_t a3,uintn_t a4
 	}
 	if(command!=F_GETFD&&command!=F_SETFD&&!(fo=fd_get(descriptor)))return -EBADF;
 	switch(command){
+		case F_GETLK:
+		case F_OFD_GETLK:
+		case F_SETLK:
+		case F_SETLKW:
+		case F_OFD_SETLK:
+		case F_OFD_SETLKW:
+			return sys_fcntl_lock(fo,descriptor,command,arg,compat32);
 		case F_GETFD:
 			r=fd_get_flags(descriptor,&flags);
 			return r?-r:(intn_t)(flags&FD_CLOEXEC);
@@ -146,6 +320,41 @@ static intn_t sys_fcntl(uintn_t fd,uintn_t cmd,uintn_t arg,uintn_t a3,uintn_t a4
 			file_unref(fo);
 			return -EINVAL;
 	}
+}
+
+static intn_t sys_fcntl(uintn_t fd, uintn_t cmd, uintn_t arg, uintn_t a3, uintn_t a4, uintn_t a5)
+{
+	(void)a3;
+	(void)a4;
+	(void)a5;
+	return sys_fcntl_common(fd, cmd, arg, false);
+}
+
+static intn_t sys_fcntl32(uintn_t fd, uintn_t cmd, uintn_t arg, uintn_t a3, uintn_t a4, uintn_t a5)
+{
+	(void)a3;
+	(void)a4;
+	(void)a5;
+	if (cmd == F_OFD_GETLK || cmd == F_OFD_SETLK || cmd == F_OFD_SETLKW) {
+		file *fo = fd_get((int)(uint32_t)fd);
+		if (!fo)
+			return -EBADF;
+		file_unref(fo);
+		return -EINVAL;
+	}
+	return sys_fcntl_common(fd, cmd, arg, true);
+}
+
+static intn_t sys_fcntl64(uintn_t fd, uintn_t cmd, uintn_t arg, uintn_t a3, uintn_t a4, uintn_t a5)
+{
+	(void)a3;
+	(void)a4;
+	(void)a5;
+	if (cmd >= 12 && cmd <= 14)
+		return sys_fcntl_common(fd, cmd - 7, arg, false);
+	if (cmd == F_OFD_GETLK || cmd == F_OFD_SETLK || cmd == F_OFD_SETLKW)
+		return sys_fcntl_common(fd, cmd, arg, false);
+	return sys_fcntl_common(fd, cmd, arg, true);
 }
 
 // ---------------------------------------------------------------- directories
@@ -300,5 +509,7 @@ REGISTER_SYSCALL(ftruncate,SYS_ftruncate,"ftruncate",sys_ftruncate);
 REGISTER_SYSCALL(dup,SYS_dup,"dup",sys_dup);
 REGISTER_SYSCALL(dup3,SYS_dup3,"dup3",sys_dup3);
 REGISTER_SYSCALL(fcntl,SYS_fcntl,"fcntl",sys_fcntl);
+REGISTER_SYSCALL_INTERNAL(fcntl32, SYS_compat_fcntl32, "fcntl32", sys_fcntl32);
+REGISTER_SYSCALL_INTERNAL(fcntl64, SYS_compat_fcntl64, "fcntl64", sys_fcntl64);
 REGISTER_SYSCALL_NORESTART(getdents64,SYS_getdents64,"getdents64",sys_getdents64);
 REGISTER_SYSCALL(pipe2,SYS_pipe2,"pipe2",sys_pipe2);

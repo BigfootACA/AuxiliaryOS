@@ -16,6 +16,20 @@
 #define SYSLOG_ACTION_CLEAR 5
 #define SYSLOG_ACTION_SIZE_UNREAD 9
 #define SYSLOG_ACTION_SIZE_BUFFER 10
+#define SYS_reboot 142
+#if defined(__arm__)
+#define SYS_kexec_load 347
+#define SYS_kexec_file_load 401
+#else
+#define SYS_kexec_load 104
+#define SYS_kexec_file_load 294
+#endif
+#define SYS_adjtimex 171
+#define SYS_syslog 116
+#define SYS_sched_setscheduler 119
+#define SYS_sched_setattr 274
+#define SYS_capset 91
+#define SYS_capget 90
 #define REBOOT_CAD_OFF 0
 #define CAP_VERSION 0x20080522U
 #define SCHED_OTHER 0

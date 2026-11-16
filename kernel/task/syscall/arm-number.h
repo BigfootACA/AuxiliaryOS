@@ -3,7 +3,7 @@
 #define _ARM_SYSCALL_NUMBER_H
 
 #include<stdint.h>
-#include<arm-syscall-nr.h>
+#include<arch/arm/arm-syscall-nr.h>
 #include<kernel/task/syscall.h>
 
 /* The tagged aliases select native handlers and retain their argument ABI. */
@@ -21,6 +21,8 @@ static uint32_t arm_eabi_syscall_number(uint32_t nr)
 		}
 	}
 	switch (nr) {
+	case 11:
+		return SYS_execve;
 	case 347:
 		return SYS_kexec_load;
 	case 401:
@@ -41,6 +43,12 @@ static uint32_t arm_eabi_syscall_number(uint32_t nr)
 		return SYS_sync;
 	case 52:
 		return SYS_umount2;
+	case 55:
+		return SYS_compat_fcntl32;
+	case 143:
+		return SYS_flock;
+	case 221:
+		return SYS_compat_fcntl64;
 		// the generic number is umount2's on ARM
 	case 94:
 		return SYS_fchmod;
@@ -52,6 +60,8 @@ static uint32_t arm_eabi_syscall_number(uint32_t nr)
 		return SYS_reboot;
 	case 103:
 		return SYS_syslog;
+	case 104:
+		return SYS_compat_setitimer32;
 	case 26:
 		return SYS_ptrace;
 	case 118:
@@ -167,6 +177,12 @@ static uint32_t arm_eabi_syscall_number(uint32_t nr)
 		return SYS_getgroups;
 	case 206:
 		return SYS_setgroups;
+	case 207:
+		return SYS_fchown;
+	case 219:
+		return SYS_mincore;
+	case 232:
+		return SYS_listxattr;
 	case 208:
 		return SYS_setresuid;
 	case 209:

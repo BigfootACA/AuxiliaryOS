@@ -319,6 +319,9 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_compat_gettimeofday32 65549
 #define SYS_compat_settimeofday32 65550
 #define SYS_compat_recvmmsg_time32 65551
+#define SYS_compat_fcntl32 65567
+#define SYS_compat_fcntl64 65568
+#define SYS_compat_setitimer32 65569
 // the message bus, see include/stdc/sys/ipcbus.h
 #define SYS_ipcbus_create 65552
 #define SYS_ipcbus_channel 65553
@@ -363,6 +366,12 @@ extern intn_t syscall_dispatch(
 /* Dispatch an entry selected by an ABI translator, never by native number. */
 extern intn_t syscall_dispatch_internal(
 	uintn_t nr,
+	uintn_t a0,uintn_t a1,uintn_t a2,
+	uintn_t a3,uintn_t a4,uintn_t a5
+);
+/* Translate and dispatch a 32-bit ARM EABI syscall number. */
+extern intn_t syscall_dispatch_arm_eabi(
+	uint32_t nr,
 	uintn_t a0,uintn_t a1,uintn_t a2,
 	uintn_t a3,uintn_t a4,uintn_t a5
 );

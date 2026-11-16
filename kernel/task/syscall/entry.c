@@ -14,6 +14,7 @@
 #include<platform.h>
 #include<kernel/task/syscall.h>
 #include<kernel/task/exec.h>
+#include"arm-number.h"
 
 #if defined(HAVE_cpu_context_x86_64)
 static long x86_64_syscall_number(uintn_t nr){
@@ -241,9 +242,21 @@ static long x86_64_syscall_number(uintn_t nr){
 }
 #endif
 
-#if defined(HAVE_cpu_context_arm)
-#include"arm-number.h"
-#endif
+static bool arm_eabi_internal_syscall(uintn_t nr){
+	return (nr>=SYS_compat_socket_send&&nr<=SYS_compat_recvmmsg_time32)||
+		nr==SYS_compat_fcntl32||nr==SYS_compat_fcntl64||
+		nr==SYS_compat_setitimer32;
+}
+
+intn_t syscall_dispatch_arm_eabi(
+	uint32_t nr,uintn_t a0,uintn_t a1,uintn_t a2,
+	uintn_t a3,uintn_t a4,uintn_t a5
+){
+	uintn_t translated=arm_eabi_syscall_number(nr);
+	if(arm_eabi_internal_syscall(translated))
+		return syscall_dispatch_internal(translated,a0,a1,a2,a3,a4,a5);
+	return syscall_dispatch(translated,a0,a1,a2,a3,a4,a5);
+}
 
 bool syscall_handle(cpu_context*ctx){
 	task*current;
@@ -273,12 +286,8 @@ bool syscall_handle(cpu_context*ctx){
 #if defined(HAVE_cpu_context_aarch64)
 	cpu->x0=(uint64_t)syscall_dispatch(cpu->x8,cpu->x0,cpu->x1,cpu->x2,cpu->x3,cpu->x4,cpu->x5);
 #elif defined(HAVE_cpu_context_arm)
-	{
-		uintn_t nr=arm_eabi_syscall_number(cpu->r7);
-		cpu->r0=(uint32_t)(nr>=SYS_compat_socket_send&&nr<=SYS_compat_recvmmsg_time32?
-			syscall_dispatch_internal(nr,cpu->r0,cpu->r1,cpu->r2,cpu->r3,cpu->r4,cpu->r5):
-			syscall_dispatch(nr,cpu->r0,cpu->r1,cpu->r2,cpu->r3,cpu->r4,cpu->r5));
-	}
+	cpu->r0=(uint32_t)syscall_dispatch_arm_eabi(cpu->r7,cpu->r0,cpu->r1,
+		cpu->r2,cpu->r3,cpu->r4,cpu->r5);
 #elif defined(HAVE_cpu_context_x86_64)
 	{
 		long nr=x86_64_syscall_number(cpu->rax);

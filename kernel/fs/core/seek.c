@@ -53,6 +53,20 @@ int file_get_pos(file*fo,off_t*pos){
 	return 0;
 }
 
+int file_get_pos_snapshot(file *fo, off_t *pos)
+{
+	if (!fo || !pos)
+		RET(EINVAL);
+	bool locked = file_has_generic_pos(fo);
+	int result = locked ? mutex_lock(&fo->pos_lock) : 0;
+	if (result)
+		return result;
+	result = file_get_pos(fo, pos);
+	if (locked)
+		mutex_unlock(&fo->pos_lock);
+	return result;
+}
+
 int file_get_size(file*fo,size_t*size){
 	fs_driver*drv;
 	if(unlikely(!fo||!size))RET(EINVAL);

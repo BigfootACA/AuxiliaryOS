@@ -32,6 +32,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/task/context.h>
 #include<kernel/fs/filesystem.h>
+#include <kernel/fs/record-lock.h>
 #include<kernel/task/task.h>
 #include<kernel/task/fd.h>
 
@@ -52,6 +53,7 @@ fd_table*fdtable_new(void){
 	if(unlikely(!(t=zalloc(sizeof(fd_table)))))EPRET(ENOMEM);
 	t->lock=(spinlock)spinlock_initiator;
 	t->refcnt=1;
+	t->owners=1;
 	return t;
 }
 
@@ -59,6 +61,7 @@ fd_table*fdtable_ref(fd_table*t){
 	if(unlikely(!t))return NULL;
 	spinlock_lock(&t->lock);
 	t->refcnt++;
+	t->owners++;
 	spinlock_unlock(&t->lock);
 	return t;
 }
@@ -68,7 +71,15 @@ static int fd_flush(file*f){
 	return 0;
 }
 
-void fdtable_unref(fd_table*t){
+static fd_table*fdtable_pin(fd_table*t){
+	if(unlikely(!t))return NULL;
+	spinlock_lock(&t->lock);
+	t->refcnt++;
+	spinlock_unlock(&t->lock);
+	return t;
+}
+
+static void fdtable_drop(fd_table*t,bool owner){
 	int i,left;
 	file**dead;
 	if(unlikely(!t))return;
@@ -79,10 +90,11 @@ void fdtable_unref(fd_table*t){
 		 * after releasing each file under the lock release window.
 		 */
 		spinlock_lock(&t->lock);
-		if(WARN_ON(t->refcnt<=0)){
+		if(WARN_ON(t->refcnt<=0||(owner&&t->owners<=0))){
 			spinlock_unlock(&t->lock);
 			return;
 		}
+		if(owner)t->owners--;
 		left=--t->refcnt;
 		spinlock_unlock(&t->lock);
 		if(left!=0)return;
@@ -92,6 +104,7 @@ void fdtable_unref(fd_table*t){
 			t->fds[i].reserved=false;
 			if(f){
 				(void)fd_flush(f);
+				file_record_close(f, t);
 				file_fd_unref(f);
 				file_unref(f);
 			}
@@ -100,11 +113,12 @@ void fdtable_unref(fd_table*t){
 		return;
 	}
 	spinlock_lock(&t->lock);
-	if(WARN_ON(t->refcnt<=0)){
+	if(WARN_ON(t->refcnt<=0||(owner&&t->owners<=0))){
 		spinlock_unlock(&t->lock);
 		free(dead);
 		return;
 	}
+	if(owner)t->owners--;
 	left=--t->refcnt;
 	if(left==0){
 		/*
@@ -124,11 +138,16 @@ void fdtable_unref(fd_table*t){
 	}
 	for(i=0;i<FD_MAX;i++)if(dead[i]){
 		(void)fd_flush(dead[i]);
+		file_record_close(dead[i], t);
 		file_fd_unref(dead[i]);
 		file_unref(dead[i]);
 	}
 	free(dead);
 	free(t);
+}
+
+void fdtable_unref(fd_table*t){
+	fdtable_drop(t,true);
 }
 
 void fdtable_close_exec(fd_table*t){
@@ -147,6 +166,7 @@ void fdtable_close_exec(fd_table*t){
 		spinlock_unlock(&t->lock);
 		if(!dead)continue;
 		(void)fd_flush(dead);
+		file_record_close(dead, t);
 		file_fd_unref(dead);
 		file_unref(dead);
 	}
@@ -221,7 +241,7 @@ int fd_snapshot_get(int fd,struct fd_snapshot*out){
 	file*f;
 	if(!out||fd<0||fd>=FD_MAX)RET(EBADF);
 	memzero(out,sizeof(*out));
-	if(!current||!(table=fdtable_ref(current->files)))RET(EBADF);
+	if(!current||!(table=fdtable_pin(current->files)))RET(EBADF);
 	spinlock_lock(&table->lock);
 	fd_entry*entry=&table->fds[fd];
 	f=entry->f?file_ref(entry->f):NULL;
@@ -235,7 +255,7 @@ int fd_snapshot_get(int fd,struct fd_snapshot*out){
 	}
 	spinlock_unlock(&table->lock);
 	if(!f){
-		fdtable_unref(table);
+		fdtable_drop(table,false);
 		RET(EBADF);
 	}
 	return 0;
@@ -259,7 +279,7 @@ int fd_snapshot_set_dir_pos(struct fd_snapshot*snapshot,size_t dir_pos){
 void fd_snapshot_put(struct fd_snapshot*snapshot){
 	if(!snapshot)return;
 	if(snapshot->file)file_unref(snapshot->file);
-	if(snapshot->table)fdtable_unref(snapshot->table);
+	if(snapshot->table)fdtable_drop(snapshot->table,false);
 	memzero(snapshot,sizeof(*snapshot));
 }
 
@@ -471,6 +491,7 @@ int fd_install_at(int fd,file*f,uint32_t flags){
 	// outside the lock, see the note at the top
 	if(old){
 		(void)fd_flush(old);
+		file_record_close(old, t);
 		file_fd_unref(old);
 		file_unref(old);
 	}
@@ -495,6 +516,7 @@ int fd_close(int fd){
 	t->fds[fd].dir_pos=0;
 	spinlock_unlock(&t->lock);
 	r=fd_flush(f);
+	file_record_close(f, t);
 	file_fd_unref(f);
 	file_unref(f);
 	return r;
@@ -523,6 +545,7 @@ int fd_close_exact(int fd,file*expected){
 	t->fds[fd].dir_pos=0;
 	spinlock_unlock(&t->lock);
 	r=fd_flush(f);
+	file_record_close(f, t);
 	file_fd_unref(f);
 	file_unref(f);
 	return r;

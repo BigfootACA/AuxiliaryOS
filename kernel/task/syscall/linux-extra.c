@@ -115,6 +115,10 @@ struct kernel_itimerval{
 	struct timeval it_value;
 };
 
+struct kernel_itimerval32{
+	struct { int32_t tv_sec,tv_usec; } it_interval,it_value;
+};
+
 struct wait_siginfo{
 	int32_t si_signo;
 	int32_t si_errno;
@@ -484,18 +488,22 @@ static intn_t sys_getitimer(
 	return mm_copy_to_user(mm,value,&out,sizeof(out))?-EFAULT:0;
 }
 
-static intn_t sys_setitimer(
-	uintn_t which,uintn_t value,uintn_t old,uintn_t a3,uintn_t a4,uintn_t a5
-){
+static intn_t setitimer_common(uintn_t which,uintn_t value,uintn_t old,bool compat){
 	struct kernel_itimerval in,previous;
+	struct kernel_itimerval32 in32;
 	mm_struct*mm=current_mm();
 	task*t=task_current();
 	uint64_t ms,interval;
 	uintn_t flags;
-	(void)a3;(void)a4;(void)a5;
 	if(!mm||!t)return -EFAULT;
 	if(which!=ITIMER_REAL||!value)return -EINVAL;
-	if(mm_copy_from_user(mm,&in,value,sizeof(in)))return -EFAULT;
+	if(compat){
+		if(mm_copy_from_user(mm,&in32,value,sizeof(in32)))return -EFAULT;
+		in.it_interval.tv_sec=in32.it_interval.tv_sec;
+		in.it_interval.tv_usec=in32.it_interval.tv_usec;
+		in.it_value.tv_sec=in32.it_value.tv_sec;
+		in.it_value.tv_usec=in32.it_value.tv_usec;
+	}else if(mm_copy_from_user(mm,&in,value,sizeof(in)))return -EFAULT;
 	if(in.it_value.tv_sec<0||in.it_interval.tv_sec<0||
 		in.it_value.tv_usec<0||in.it_value.tv_usec>=1000000||
 		in.it_interval.tv_usec<0||in.it_interval.tv_usec>=1000000)
@@ -514,8 +522,28 @@ static intn_t sys_setitimer(
 		ktimer_arm(&t->itimer,timer_deadline(timer_read_milliseconds(),ms));
 	}
 	spinlock_unlock_irqrestore(&t->itimer_lock,flags);
-	if(old&&mm_copy_to_user(mm,old,&previous,sizeof(previous)))return -EFAULT;
+	if(old&&compat){
+		in32.it_interval.tv_sec=(int32_t)previous.it_interval.tv_sec;
+		in32.it_interval.tv_usec=(int32_t)previous.it_interval.tv_usec;
+		in32.it_value.tv_sec=(int32_t)previous.it_value.tv_sec;
+		in32.it_value.tv_usec=(int32_t)previous.it_value.tv_usec;
+		if(mm_copy_to_user(mm,old,&in32,sizeof(in32)))return -EFAULT;
+	}else if(old&&mm_copy_to_user(mm,old,&previous,sizeof(previous)))return -EFAULT;
 	return 0;
+}
+
+static intn_t sys_setitimer(
+	uintn_t which,uintn_t value,uintn_t old,uintn_t a3,uintn_t a4,uintn_t a5
+){
+	(void)a3;(void)a4;(void)a5;
+	return setitimer_common(which,value,old,false);
+}
+
+static intn_t sys_compat_setitimer32(
+	uintn_t which,uintn_t value,uintn_t old,uintn_t a3,uintn_t a4,uintn_t a5
+){
+	(void)a3;(void)a4;(void)a5;
+	return setitimer_common(which,value,old,true);
 }
 
 static intn_t sys_pidfd_open(
@@ -772,6 +800,7 @@ REGISTER_SYSCALL(capset,SYS_capset,"capset",sys_capset);
 REGISTER_SYSCALL(personality,SYS_personality,"personality",sys_personality);
 REGISTER_SYSCALL(getitimer,SYS_getitimer,"getitimer",sys_getitimer);
 REGISTER_SYSCALL(setitimer,SYS_setitimer,"setitimer",sys_setitimer);
+REGISTER_SYSCALL_INTERNAL(setitimer32,SYS_compat_setitimer32,"setitimer32",sys_compat_setitimer32);
 REGISTER_SYSCALL(pidfd_open,SYS_pidfd_open,"pidfd_open",sys_pidfd_open);
 REGISTER_SYSCALL(pidfd_send_signal,SYS_pidfd_send_signal,"pidfd_send_signal",sys_pidfd_send_signal);
 REGISTER_SYSCALL(pidfd_getfd,SYS_pidfd_getfd,"pidfd_getfd",sys_pidfd_getfd);
