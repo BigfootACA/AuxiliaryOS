@@ -5,6 +5,8 @@ include $(TOPDIR)/kernel/task/sched/Makefile
 target-kernel-task += $(target-kernel-task-sched)
 target-kernel-task += $(O)/kernel/task/wait.c.o
 target-kernel-task += $(O)/kernel/task/sync.c.o
+target-kernel-task += $(O)/kernel/task/rwsem.c.o
+target-kernel-task += $(O)/kernel/task/wait-bit.c.o
 include $(TOPDIR)/kernel/task/user/Makefile
 target-kernel-task += $(target-kernel-task-user)
 target-kernel-task += $(O)/kernel/task/fd.c.o
