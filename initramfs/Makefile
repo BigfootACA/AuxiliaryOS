@@ -90,7 +90,8 @@ test-applets := apphost-input app-launcher-selftest assistive-selftest \
 	devctl-selftest dlopen-selftest efi-bus-selftest esysmgr-config-selftest \
 	file-manager-selftest \
 	gfx2d-scene gui-accessibility-selftest \
-	gui-activity-selftest gui-css-selftest gui-freetype-selftest \
+	gui-activity-selftest gui-css-selftest gui-form-factor-selftest \
+	gui-freetype-selftest \
 	gui-gfx2d-bench gui-gfx2d-selftest gui-i18n-selftest \
 	gui-cutout-selftest gui-image-animation-selftest \
 	gui-lvgl-selftest gui-resource-qualifier-selftest \

@@ -74,6 +74,8 @@ enum window_pixel_format{
 #define WINDOW_FEATURE_SAFE_AREA UINT32_C(0x00040000)
 #define WINDOW_FEATURE_EINK          UINT32_C(0x00080000)
 #define WINDOW_FEATURE_INPUT_MODES UINT32_C(0x00100000)
+#define WINDOW_FEATURE_TOUCH_INPUT    UINT32_C(0x00200000)
+#define WINDOW_FEATURE_STYLUS_INPUT  UINT32_C(0x00400000)
 
 /* Firmware form-factor policy supplied by the output device tree. */
 #define WINDOW_FORM_FACTOR_UNKNOWN 0U

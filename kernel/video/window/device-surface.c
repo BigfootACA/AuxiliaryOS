@@ -366,6 +366,10 @@ int window_method_caps(window_request*request){
 	if(!safe_area.invalid&&!display_safe_area_empty(&safe_area))
 		features|=WINDOW_FEATURE_SAFE_AREA;
 	else display_safe_area_clear(&safe_area);
+	if(windowdev->seat&&window_seat_has_touch(windowdev->seat))
+		features|=WINDOW_FEATURE_TOUCH_INPUT;
+	if(windowdev->seat&&window_seat_has_stylus(windowdev->seat))
+		features|=WINDOW_FEATURE_STYLUS_INPUT;
 	window_reply_uint(request,"features",features);
 	window_reply_uint(request,"output",windowdev->index);
 	window_reply_uint(request,"formats",

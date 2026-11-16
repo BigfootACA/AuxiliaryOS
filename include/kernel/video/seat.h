@@ -181,6 +181,9 @@ extern int window_seat_inject_pointer_input(
 extern int window_seat_inject_key_to_window(
 	window_seat*seat,window*target,uint32_t keycode,bool pressed
 );
+/* Input capabilities for this display, used to select its shell policy. */
+extern bool window_seat_has_touch(window_seat*seat);
+extern bool window_seat_has_stylus(window_seat*seat);
 /* TOUCH_CANCEL for every touch on win, whose rest then goes nowhere. */
 extern int window_seat_cancel_touches(window_seat*seat,window*win);
 extern int window_seat_set_pointer_position(window_seat*seat,int64_t x,int64_t y);

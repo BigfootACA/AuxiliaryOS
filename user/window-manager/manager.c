@@ -1119,14 +1119,19 @@ static bool wm_ime_wanted(const wm_state*state){
 }
 
 static void wm_recompute_layout(wm_state*state){
+	gui_display_info info;
 	uint32_t status,nav,gap;
 	if(!state)return;
-	state->mobile_layout=shell_prefs_output_is_mobile(
-		(shell_prefs_form_factor)state->form_factor,
-		state->output_width,state->output_height,
-		state->output_width_mm,state->output_height_mm,state->prefs.mode
-	);
-	if(state->mobile_layout){
+	info=state->display_info;
+	info.width=state->output_width;
+	info.height=state->output_height;
+	info.dpi=state->output_dpi;
+	state->display_info=info;
+	state->form_factor=gui_form_factor_select(state->prefs.mode,&state->display_info);
+	gui_form_factor_policy_init(&state->form_policy,state->form_factor);
+	state->mobile_layout=state->form_factor==GUI_FORM_FACTOR_PHONE;
+	state->tablet_layout=state->form_factor==GUI_FORM_FACTOR_TABLET;
+	if(state->mobile_layout||state->tablet_layout){
 		status=shell_prefs_scale(WM_MOBILE_STATUS_HEIGHT_BASE,state->prefs.dpi);
 		nav=state->prefs.nav==SHELL_PREFS_NAV_GESTURES?
 			shell_prefs_scale(8,state->prefs.dpi):
@@ -1138,7 +1143,6 @@ static void wm_recompute_layout(wm_state*state){
 			state->status_h=status+(state->safe_top?state->safe_top+gap:0);
 			state->nav_h=nav+(state->safe_bottom?state->safe_bottom+gap:0);
 		}else{
-			/* Keep the persisted override usable until the shell publishes DT data. */
 			shell_prefs_safe_area(
 				&state->prefs,state->output_width,state->output_height,
 				state->rotation,&state->status_h,&state->nav_h
@@ -1468,22 +1472,32 @@ static int wm_prepare_output_reflow(wm_state*state){
 int wm_refresh_output(wm_state*state){
 	gui_window_caps caps;
 	uint32_t output_dpi=0;
-	bool was_mobile=state->mobile_layout;
-	uint32_t old_width,old_height,old_dpi,old_prefs_dpi;
+	uint64_t now=wm_now_ms();
+	bool was_mobile=state->mobile_layout||state->tablet_layout;
+	uint32_t old_width,old_height,old_width_mm,old_height_mm;
+	uint32_t old_dpi,old_prefs_dpi,old_features;
 	uint64_t old_generation;
 	bool old_mobile;
+	gui_display_info old_display_info;
+	if(now<state->output_check_ms)return 0;
+	state->output_check_ms=now+250U;
 	if(gui_window_client_get_caps(&state->manager,&caps)<0)return -1;
 	if(gui_window_caps_dpi(&caps,&output_dpi)<0)output_dpi=0;
 	if(caps.output_generation==state->output_generation&&
 		caps.width==state->output_width&&caps.height==state->output_height&&
 		output_dpi==state->output_dpi&&caps.width_mm==state->output_width_mm&&
-		caps.height_mm==state->output_height_mm)return 0;
+		caps.height_mm==state->output_height_mm&&
+		caps.features==state->output_features)return 0;
 	old_width=state->output_width;
 	old_height=state->output_height;
 	old_generation=state->output_generation;
 	old_dpi=state->output_dpi;
 	old_prefs_dpi=state->prefs.dpi;
+	old_width_mm=state->output_width_mm;
+	old_height_mm=state->output_height_mm;
+	old_features=state->output_features;
 	old_mobile=state->mobile_layout;
+	old_display_info=state->display_info;
 	state->output_generation=caps.output_generation;
 	wm_gesture_abort(state);
 	state->output_width=caps.width,state->output_height=caps.height;
@@ -1491,8 +1505,11 @@ int wm_refresh_output(wm_state*state){
 	state->output_width_mm=caps.width_mm;
 	state->output_height_mm=caps.height_mm;
 	state->prefs.dpi=shell_prefs_resolve_dpi(state->configured_dpi,state->output_dpi);
+	state->output_features=caps.features;
+	(void)gui_form_factor_display_info(&state->display_info,&caps);
 	wm_state_apply_layout(state);
-	if(was_mobile&&!state->mobile_layout&&wm_gesture_clear_layout(state)<0)return -1;
+	if(was_mobile&&!state->mobile_layout&&!state->tablet_layout&&
+		wm_gesture_clear_layout(state)<0)return -1;
 	if(wm_gesture_apply_config(state)<0)return -1;
 	if(state->manager.manager_claimed&&wm_gesture_apply_regions(state)<0)return -1;
 	state->changes|=WM_CHANGE_WINDOWS;
@@ -1522,8 +1539,12 @@ int wm_refresh_output(wm_state*state){
 restore_output:
 	state->output_width=old_width;
 	state->output_height=old_height;
+	state->output_width_mm=old_width_mm;
+	state->output_height_mm=old_height_mm;
 	state->output_generation=old_generation;
 	state->output_dpi=old_dpi;
+	state->output_features=old_features;
+	state->display_info=old_display_info;
 	state->prefs.dpi=old_prefs_dpi;
 	state->mobile_layout=old_mobile;
 	wm_recompute_layout(state);
@@ -5884,18 +5905,8 @@ int wm_state_open(
 	if(!(caps.features&WINDOW_FEATURE_MANAGER)){errno=ENOTSUP;goto fail;}
 	state->output_width=caps.width;
 	state->output_height=caps.height;
-	state->form_factor=caps.form_factor;
-	if(state->form_factor==WINDOW_FORM_FACTOR_UNKNOWN){
-		shell_prefs_form_factor detected=shell_prefs_form_factor_from_output(
-			caps.width,caps.height,caps.width_mm,caps.height_mm
-		);
-		if(detected==SHELL_FORM_FACTOR_DESKTOP)
-			state->form_factor=WINDOW_FORM_FACTOR_DESKTOP;
-		else if(detected==SHELL_FORM_FACTOR_HANDHELD)
-			state->form_factor=WINDOW_FORM_FACTOR_HANDHELD;
-		else if(detected==SHELL_FORM_FACTOR_TABLET)
-			state->form_factor=WINDOW_FORM_FACTOR_TABLET;
-	}
+	state->output_features=caps.features;
+	(void)gui_form_factor_display_info(&state->display_info,&caps);
 	state->output_generation=caps.output_generation;
 	state->output_check_pending=true;
 	if(gui_window_caps_dpi(&caps,&state->output_dpi)<0)state->output_dpi=0;

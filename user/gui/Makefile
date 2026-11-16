@@ -275,13 +275,13 @@ $(O)/user/ff-eink.elf: $(target-user-gui-eink-selftest)
 target-user += $(O)/user/ff-eink.stripped.elf
 ff-eink: $(O)/user/ff-eink.elf
 .PHONY: ff-eink
-target-user-gui-rotation-selftest += \
-	$(O)/user/gui/tests/rotation-selftest.c.o
-target-user-gui-rotation-selftest += $(O)/user/gui/rotation-lock.c.o
-$(O)/user/gui-rotation-selftest.elf: $(target-user-gui-rotation-selftest)
+target-user-gui-form-factor-selftest += \
+	$(O)/user/gui/tests/form-factor-selftest.c.o
+target-user-gui-form-factor-selftest += $(O)/user/gui/form-factor.c.o
+$(O)/user/gui-form-factor-selftest.elf: $(target-user-gui-form-factor-selftest)
 
-gui-rotation-selftest: $(O)/user/gui-rotation-selftest.elf
-.PHONY: gui-rotation-selftest
+gui-form-factor-selftest: $(O)/user/gui-form-factor-selftest.elf
+.PHONY: gui-form-factor-selftest
 
 target-user-gui-rotation-selftest += \
 	$(O)/user/gui/tests/rotation-selftest.c.o

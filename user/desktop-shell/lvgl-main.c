@@ -168,6 +168,7 @@ typedef enum shell_mode_kind{
 	SHELL_MODE_MOBILE,
 	SHELL_MODE_HANDHELD,
 	SHELL_MODE_EINK,
+	SHELL_MODE_TABLET,
 }shell_mode_kind;
 
 typedef enum shell_theme_kind{
@@ -1767,7 +1768,7 @@ static void shell_usage(const char*name){
 		"  -i, --input=DEVICE       evdev touch/keyboard device (repeatable)\n"
 		"      --input-display=DISPLAY:DEVICE bind input to one display\n"
 		"  -a, --app=NAME=PROGRAM   add or replace an application (repeatable)\n"
-		"  -m, --mode=MODE          auto, desktop, mobile, handheld, or eink\n"
+		"  -m, --mode=MODE          auto, desktop, mobile, handheld, tablet, or eink\n"
 		"  -t, --theme=THEME        dark, light, or high-contrast\n"
 		"      --nav=MODE           buttons or gestures\n"
 		"      --dpi=N              display DPI (default from prefs)\n"
@@ -1822,6 +1823,7 @@ static int shell_parse_mode(const char*text,shell_mode_kind*mode){
 	else if(!strcmp(text,"mobile"))*mode=SHELL_MODE_MOBILE;
 	else if(!strcmp(text,"handheld"))*mode=SHELL_MODE_HANDHELD;
 	else if(!strcmp(text,"eink"))*mode=SHELL_MODE_EINK;
+	else if(!strcmp(text,"tablet"))*mode=SHELL_MODE_TABLET;
 	else return -1;
 	return 0;
 }
@@ -1839,6 +1841,7 @@ static shell_prefs_mode shell_mode_to_prefs(shell_mode_kind mode){
 	if(mode==SHELL_MODE_MOBILE)return SHELL_PREFS_MODE_MOBILE;
 	if(mode==SHELL_MODE_HANDHELD)return SHELL_PREFS_MODE_HANDHELD;
 	if(mode==SHELL_MODE_EINK)return SHELL_PREFS_MODE_EINK;
+	if(mode==SHELL_MODE_TABLET)return SHELL_PREFS_MODE_TABLET;
 	return SHELL_PREFS_MODE_AUTO;
 }
 
@@ -1857,6 +1860,8 @@ static void shell_sync_from_prefs(shell_state*state){
 		state->requested_mode=SHELL_MODE_HANDHELD;
 	else if(state->prefs.mode==SHELL_PREFS_MODE_EINK)
 		state->requested_mode=SHELL_MODE_EINK;
+	else if(state->prefs.mode==SHELL_PREFS_MODE_TABLET)
+		state->requested_mode=SHELL_MODE_TABLET;
 	else state->requested_mode=SHELL_MODE_AUTO;
 	if(state->prefs.theme==SHELL_PREFS_THEME_LIGHT)
 		state->theme_kind=SHELL_THEME_LIGHT;

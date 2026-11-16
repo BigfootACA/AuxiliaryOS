@@ -700,6 +700,12 @@ $(O)/user/ktests/gui-rotation-selftest.o:  $(O)/user/ktests/obj/user/gui/tests/r
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
 	@$(call objcopy-applet,gui_rotation_selftest_main)
 ktests-aggregates += $(O)/user/ktests/gui-rotation-selftest.o
+$(O)/user/ktests/gui-form-factor-selftest.o:  $(O)/user/ktests/obj/user/gui/tests/form-factor-selftest.c.o $(O)/user/ktests/obj/user/gui/form-factor.c.o
+	@mkdir -p $(@D)
+	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
+	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
+	@$(call objcopy-applet,gui_form_factor_selftest_main)
+ktests-aggregates += $(O)/user/ktests/gui-form-factor-selftest.o
 
 $(O)/user/ktests/gui-css-selftest.o:  $(O)/user/ktests/obj/user/gui/tests/css-selftest.c.o
 	@mkdir -p $(@D)

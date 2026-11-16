@@ -7,6 +7,7 @@
 
 #include<gui/image.h>
 #include<gui/image-client.h>
+#include<gui/form-factor.h>
 #include<gui/gesture.h>
 #include<gui/lvgl-window.h>
 #include<gui/shell-prefs.h>
@@ -302,7 +303,7 @@ struct wm_state{
 	uint64_t last_activity_ms;
 	uint32_t output_width;
 	uint32_t output_height;
-	uint32_t form_factor;
+	uint32_t output_features;
 	uint64_t output_generation;
 	uint32_t rotation;
 	/* While the user locks it, a requested rotation waits here for the unlock. */
@@ -320,6 +321,9 @@ struct wm_state{
 	/* Stored preference value before automatic output-density resolution. */
 	uint32_t configured_dpi;
 	shell_prefs prefs;
+	gui_display_info display_info;
+	gui_form_factor form_factor;
+	gui_form_factor_policy form_policy;
 	uint32_t status_h;
 	uint32_t nav_h;
 	uint32_t status_chrome_h;
@@ -331,6 +335,7 @@ struct wm_state{
 	bool safe_area_published;
 	uint32_t ime_h;
 	bool mobile_layout;
+	bool tablet_layout;
 	bool ime_visible;
 	uint32_t ime_target;
 	uint64_t ime_target_birth;

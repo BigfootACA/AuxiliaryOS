@@ -202,6 +202,8 @@ VALID_GROUPS="$VALID_GROUPS charger-mode"
 VALID_GROUPS="$VALID_GROUPS userdata-key"
 VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fuse-dcache fat fat-write-crash fd exec mm file-reclaim file-reclaim-numa writeback"
 VALID_GROUPS="$VALID_GROUPS dcache tmpfs zipfs"
+VALID_GROUPS="$VALID_GROUPS ff-tablet-policy"
+VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fat fd exec mm"
 VALID_GROUPS="$VALID_GROUPS libinstall"
 VALID_GROUPS="$VALID_GROUPS auxfs-floor"
 VALID_GROUPS="$VALID_GROUPS file-lock-kernel filemap-selftest i2c-selftest"
@@ -773,7 +775,7 @@ group_runs_case(){
 		arm64-register-smp1|arm64-register-smp4|arm64-register-no-pmu)group_matches_case arm64-register;;
 		nomap-smp1|nomap-smp4)group_matches_case nomap;;
 		kexec-unusable-smp1|kexec-unusable-marker|kexec-unusable-badcrc)group_matches_case kexec-unusable;;
-		gui-lvgl|gui-window-client|gui-accessibility|ff-focus-buttons|gui-gfx2d|gui-xml|gui-rotation|gui-cutout)group_matches_case gui;;
+		gui-lvgl|gui-window-client|gui-accessibility|ff-focus-buttons|gui-gfx2d|gui-xml|gui-rotation|gui-cutout|ff-tablet-policy)group_matches_case gui;;
 		activity-widgets-portal|activity-widgets-portal-operator|activity-widgets-core|activity-widgets-gui|activity-widgets-activation)group_matches_case activity-widgets;;
 		fork-stress)group_matches_case fork;;
 		gunyah-rpc-smp4|gunyah-backend-smp4)group_matches_case gunyah;;
@@ -5363,6 +5365,11 @@ run_case "gui-rotation" 1 yes \
 expect_in "gui-rotation" "$LOGDIR/gui-rotation.log" \
 	'rotation selftest: all checks passed' \
 	'rotation lock gate keeps the shown orientation while locked'
+run_case "ff-tablet-policy" 1 yes \
+	"loglevel=6 rdinit=/bin/gui-form-factor-selftest poweroff_after_test"
+expect_in "ff-tablet-policy" "$LOGDIR/ff-tablet-policy.log" \
+	'form-factor selftest: all checks passed' \
+	'display and input capabilities select a shared Phone or Tablet policy'
 
 run_case "desktop-shell-network" 1 yes \
 	"loglevel=6 rdinit=/bin/desktop-shell-network-selftest poweroff_after_test"

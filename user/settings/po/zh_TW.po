@@ -182,6 +182,10 @@ msgid "Mode: E-ink"
 msgstr "模式：電子紙"
 
 #: user/settings/ui.c
+msgid "Mode: Tablet"
+msgstr "模式：平板"
+
+#: user/settings/ui.c
 msgid "Mode: Auto"
 msgstr "模式：自動"
 

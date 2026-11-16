@@ -66,6 +66,7 @@ int gui_accessibility_selftest_main(int argc,char**argv);
 int gui_activity_selftest_main(int argc,char**argv);
 int gui_css_selftest_main(int argc,char**argv);
 int gui_cutout_selftest_main(int argc,char**argv);
+int gui_form_factor_selftest_main(int argc,char**argv);
 int gui_freetype_selftest_main(int argc,char**argv);
 int gui_gfx2d_bench_main(int argc,char**argv);
 int gui_gfx2d_selftest_main(int argc,char**argv);
@@ -204,6 +205,7 @@ static const multicall_applet applets[]={
 	{"gui-activity-selftest",gui_activity_selftest_main},
 	{"gui-css-selftest",gui_css_selftest_main},
 	{"gui-cutout-selftest",gui_cutout_selftest_main},
+	{"gui-form-factor-selftest",gui_form_factor_selftest_main},
 	{"gui-freetype-selftest",gui_freetype_selftest_main},
 	{"gui-gfx2d-bench",gui_gfx2d_bench_main},
 	{"gui-gfx2d-selftest",gui_gfx2d_selftest_main},
