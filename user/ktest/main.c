@@ -8846,6 +8846,11 @@ static void test_gpio_dev(void){
 
 static void test_ktools(void){
 	static const char script[]=
+#ifdef CONFIG_MODULES
+		"module_applets='insmod lsmod modprobe rmmod '; "
+#else
+		"module_applets=''; "
+#endif
 		"applets1='blkid busctl brightnessctl clk cpupower devfreq devctl "
 		"eeprog flash_erase flash_eraseall flashcp fusermount3 gpio-event-mon "
 		"gpio-hammer gpio-watch gpiodetect gpioget gpioinfo gpiomon gpionotify "
@@ -8853,14 +8858,16 @@ static void test_ktools(void){
 		"lsgpio lsmtd lspci lsscsi lsusb mmio mtd_debug mtdinfo mtdpart pcilmr'; "
 		"applets2='perf regulator sensors setpci smbiosctl thermal upower "
 		"usb-devices usb-tree usbctl usbhid-dump usbreset write-image'; "
-		"printf '%s %s\\n' \"$applets1\" \"$applets2\" > /tmp/ktools-expected; "
+		"printf '%s%s %s\\n' \"$module_applets\" \"$applets1\" \"$applets2\" "
+		"> /tmp/ktools-expected; "
 		"/bin/ktools --list > /tmp/ktools-list || exit 100; "
 		"cmp -s /tmp/ktools-expected /tmp/ktools-list || { "
 		"echo ktools-expected:; cat /tmp/ktools-expected; "
 		"echo ktools-actual:; cat /tmp/ktools-list; exit 100; }; "
 		"/bin/ktools --help > /tmp/ktools-main-help || exit 114; "
 		"printf 'ktools\\n' > /tmp/ktools-link-expected; "
-		"for app in blkid busctl brightnessctl clk cpupower devfreq devctl "
+		"for app in $module_applets blkid busctl brightnessctl clk cpupower "
+		"devfreq devctl "
 		"eeprog flash_erase flash_eraseall flashcp fusermount3 gpio-event-mon "
 		"gpio-hammer gpio-watch gpiodetect gpioget gpioinfo gpiomon gpionotify "
 		"gpioset hexdump i2cdetect i2cdump i2cget i2cset i2ctransfer kexec losetup lsblk "

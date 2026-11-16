@@ -31,6 +31,14 @@ int modules_main(int argc,char**argv){
 	bool remove=!strcmp(ktool_name,"rmmod");
 	bool probe=!strcmp(ktool_name,"modprobe");
 	bool watch=probe&&argc==2&&!strcmp(argv[1],"--watch");
+	for(int i=1;i<argc&&strcmp(argv[i],"--");i++){
+		if(!strcmp(argv[i],"--help")||!strcmp(argv[i],"-h")){
+			printf("Usage: %s%s\n",ktool_name,listing?"":remove?" NAME":" NAME [PARAM=VALUE ...]");
+			if(probe)puts("       modprobe --watch");
+			puts("  -h, --help  display this help");
+			return 0;
+		}
+	}
 	if((listing&&argc!=1)||(!listing&&!watch&&argc<2)||(remove&&argc!=2)){
 		fprintf(stderr,"usage: %s%s\n",ktool_name,listing?"":remove?" NAME":" NAME [PARAM=VALUE ...]");
 		return 2;
