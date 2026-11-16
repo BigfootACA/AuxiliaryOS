@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"binding-concurrent.h"
+#include<efi/protocols/component_name2.h>
 
 typedef struct binding_record{
 	efi_handle controller;
@@ -11,6 +12,7 @@ typedef struct binding_record{
 static efi_boot_services*boot;
 static binding_driver_config*config;
 static efi_driver_binding_protocol binding;
+static efi_component_name2_protocol component_name2;
 static binding_record records[EFI_BINDING_CHILDREN];
 static binding_endpoint entry_root={.signature=EFI_BINDING_FIXTURE_SIGNATURE};
 static const efi_guid loaded_guid=EFI_LOADED_IMAGE_PROTOCOL_GUID;
@@ -20,6 +22,11 @@ static const efi_guid bus_guid=EFI_BINDING_BUS_PROTOCOL_GUID;
 static const efi_guid owner_guid=EFI_BINDING_OWNER_PROTOCOL_GUID;
 static const efi_guid device_guid=EFI_BINDING_DEVICE_PROTOCOL_GUID;
 static const efi_guid side_guid=EFI_BINDING_SIDE_PROTOCOL_GUID;
+static const efi_guid component_name2_guid=EFI_COMPONENT_NAME2_PROTOCOL_GUID;
+static const char8 component_languages[]="en-US";
+static const char16 component_driver_name[]=L"EFI Binding Fixture";
+static const char16 component_controller_name[]=L"Binding Controller";
+static const char16 component_child_name[]=L"Binding Child";
 
 void*memcpy(void*destination,const void*source,size_t size){
 	volatile uint8_t*output=destination;
@@ -96,6 +103,40 @@ static efi_status supported(efi_driver_binding_protocol*protocol,efi_handle cont
 static binding_record*find_record(efi_handle controller){
 	for(size_t i=0;i<EFI_BINDING_CHILDREN;i++)if(records[i].controller==controller)return &records[i];
 	return NULL;
+}
+
+static bool component_language(char8*language){
+	static const char8 expected[]="en-US";
+	if(!language)return false;
+	for(size_t i=0;i<sizeof(expected);i++)if(language[i]!=expected[i])return false;
+	return true;
+}
+
+static efi_status get_driver_name(
+	efi_component_name2_protocol*protocol,char8*language,char16**name
+){
+	if(protocol!=&component_name2||!language||!name)return EFI_INVALID_PARAMETER;
+	if(!component_language(language))return EFI_UNSUPPORTED;
+	*name=(char16*)component_driver_name;
+	return EFI_SUCCESS;
+}
+
+static efi_status get_controller_name(
+	efi_component_name2_protocol*protocol,efi_handle controller,efi_handle child,
+	char8*language,char16**name
+){
+	binding_record*record;
+	if(protocol!=&component_name2||!controller||!language||!name)return EFI_INVALID_PARAMETER;
+	if(!component_language(language))return EFI_UNSUPPORTED;
+	record=find_record(controller);
+	if(!record)return EFI_UNSUPPORTED;
+	if(child){
+		for(size_t i=0;i<EFI_BINDING_CHILDREN;i++)
+			if(record->output.children[i]==child){*name=(char16*)component_child_name;return EFI_SUCCESS;}
+		return EFI_UNSUPPORTED;
+	}
+	*name=(char16*)component_controller_name;
+	return EFI_SUCCESS;
 }
 
 static efi_status create_child(binding_record*record,unsigned index){
@@ -221,6 +262,8 @@ static efi_status unload(efi_handle image){
 	if(image!=config->image)return EFI_INVALID_PARAMETER;
 	for(size_t i=0;i<EFI_BINDING_CHILDREN;i++)if(records[i].controller)return EFI_ACCESS_DENIED;
 	if(config->created_root)return EFI_ACCESS_DENIED;
+	if(boot->uninstall_proto_interface(config->image,&component_name2_guid,&component_name2)!=EFI_SUCCESS)
+		return EFI_DEVICE_ERROR;
 	return boot->uninstall_proto_interface(binding.driver_binding,&binding_guid,&binding);
 }
 
@@ -234,6 +277,13 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	if(config->signature!=EFI_BINDING_FIXTURE_SIGNATURE||!config->shared||config->shared->signature!=EFI_BINDING_FIXTURE_SIGNATURE)
 		return EFI_COMPROMISED_DATA;
 	config->image=image;
+	component_name2=(efi_component_name2_protocol){
+		.get_driver_name=get_driver_name,
+		.get_controller_name=get_controller_name,
+		.supported_languages=(char8*)component_languages,
+	};
+	efi_status status=boot->install_proto_interface(&image,&component_name2_guid,efi_native_interface,&component_name2);
+	if(status!=EFI_SUCCESS)return status;
 	binding=(efi_driver_binding_protocol){
 		.supported=supported,
 		.start=start,
@@ -242,7 +292,7 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 		.image=image,
 	};
 	efi_handle handle=NULL;
-	efi_status status=boot->install_proto_interface(&handle,&binding_guid,efi_native_interface,&binding);
+	status=boot->install_proto_interface(&handle,&binding_guid,efi_native_interface,&binding);
 	if(status!=EFI_SUCCESS)return status;
 	binding.driver_binding=handle;
 	config->binding=handle;

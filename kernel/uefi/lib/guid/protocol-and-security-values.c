@@ -11,6 +11,7 @@
 #include<efi/protocols/absolute_pointer.h>
 #include<efi/protocols/block_io.h>
 #include<efi/protocols/component_name.h>
+#include<efi/protocols/component_name2.h>
 #include<efi/protocols/device_path.h>
 #include<efi/protocols/device_path_utils.h>
 #include<efi/protocols/disk_info.h>

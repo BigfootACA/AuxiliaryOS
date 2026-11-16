@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"binding-parent.h"
+#include<efi/protocols/component_name2.h>
 
 extern const uint8_t _binary_binding_driver_efi_start[],_binary_binding_driver_efi_end[];
 
@@ -15,10 +16,12 @@ static const efi_guid binding_guid=EFI_DRIVER_BINDING_PROTOCOL_GUID;
 static const efi_guid root_guid=EFI_BINDING_ROOT_PROTOCOL_GUID;
 static const efi_guid owner_guid=EFI_BINDING_OWNER_PROTOCOL_GUID;
 static const efi_guid device_guid=EFI_BINDING_DEVICE_PROTOCOL_GUID;
+static const efi_guid component_name2_guid=EFI_COMPONENT_NAME2_PROTOCOL_GUID;
 static const efi_guid rival_guid={0xAA308317,0x03B2,0x4C49,{0xAF,0x31,0x62,0x88,0x1A,0xB9,0xE0,0x32}};
 static const char16*phase=L"initialization";
 static const char16*failure=L"unexpected service status";
 static efi_status actual_status=EFI_COMPROMISED_DATA,expected_status=EFI_SUCCESS;
+static bool root_disconnected(void);
 
 void*memcpy(void*destination,const void*source,size_t size){
 	volatile uint8_t*output=destination;
@@ -120,6 +123,42 @@ static bool load_drivers(void){
 static bool get_owner(binding_driver_id id,binding_endpoint**owner){
 	if(!status_is(boot->handle_proto(root_handle,&owner_guid,(void**)owner),EFI_SUCCESS))return false;
 	return valid(*owner&&(*owner)->signature==EFI_BINDING_FIXTURE_SIGNATURE&&(*owner)->owner==id,L"unexpected controller owner");
+}
+
+static bool text_is(char16*actual,const char16*expected){
+	if(!actual||!expected)return false;
+	for(size_t i=0;;i++){
+		if(actual[i]!=expected[i])return false;
+		if(!expected[i])return true;
+	}
+}
+
+static bool component_name_tests(void){
+	efi_component_name2_protocol*protocol=NULL;
+	char8 language[]="en-US",unsupported[]="eng";
+	char16*name=NULL;
+	binding_endpoint*owner=NULL;
+	efi_handle controller,child;
+	phase=L"Component Name2 validates language and managed controller relationships";
+	if(!status_is(boot->handle_proto(drivers[BINDING_HIGH].image,&component_name2_guid,(void**)&protocol),EFI_SUCCESS)||!protocol)
+		return false;
+	if(!status_is(protocol->get_driver_name(protocol,language,&name),EFI_SUCCESS)||
+		!text_is(name,L"EFI Binding Fixture"))return false;
+	if(!status_is(protocol->get_driver_name(protocol,unsupported,&name),EFI_UNSUPPORTED)||
+		!status_is(protocol->get_driver_name(protocol,NULL,&name),EFI_INVALID_PARAMETER)||
+		!status_is(protocol->get_driver_name(protocol,language,NULL),EFI_INVALID_PARAMETER))return false;
+	if(!status_is(boot->connect_controller(root_handle,NULL,NULL,true),EFI_SUCCESS)||!get_owner(BINDING_HIGH,&owner))return false;
+	controller=owner->controller;
+	child=owner->children[0];
+	if(!status_is(protocol->get_controller_name(protocol,controller,NULL,language,&name),EFI_SUCCESS)||
+		!text_is(name,L"Binding Controller"))return false;
+	if(!status_is(protocol->get_controller_name(protocol,controller,child,language,&name),EFI_SUCCESS)||
+		!text_is(name,L"Binding Child"))return false;
+	if(!status_is(protocol->get_controller_name(protocol,controller,(efi_handle)1,language,&name),EFI_UNSUPPORTED)||
+		!status_is(protocol->get_controller_name(protocol,controller,NULL,unsupported,&name),EFI_UNSUPPORTED)||
+		!status_is(protocol->get_controller_name(protocol,controller,NULL,language,NULL),EFI_INVALID_PARAMETER))return false;
+	if(!status_is(boot->disconnect_controller(root_handle,NULL,NULL),EFI_SUCCESS)||!root_disconnected())return false;
+	return status_is(protocol->get_controller_name(protocol,controller,NULL,language,&name),EFI_UNSUPPORTED);
 }
 
 static bool root_open_records(binding_driver_id id,unsigned children,bool managed){
@@ -351,7 +390,8 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 		.handle_count=handle_count,
 		.code_page_count=code_page_count,
 	};
-	if(!handle_count(&before)||!code_page_count(&pages_before)||!load_drivers()||!validation_tests()||!priority_tests()||!remaining_path_test()||
+	if(!handle_count(&before)||!code_page_count(&pages_before)||!load_drivers()||!component_name_tests()||
+		!validation_tests()||!priority_tests()||!remaining_path_test()||
 		!recursive_stop_test()||!child_stop_test()||!denied_stop_test()||!exclusive_test()||!binding_override_tests(&api)||
 		!binding_mutation_tests(&api)||!binding_auto_connect_test(&api)||!cleanup()||!handle_count(&after)||
 		!code_page_count(&pages_after)||!valid(before==after&&pages_before==pages_after&&!shared.child_pools,
