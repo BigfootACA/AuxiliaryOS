@@ -154,7 +154,8 @@ static bool component_name_tests(void){
 		!text_is(name,L"Binding Controller"))return false;
 	if(!status_is(protocol->get_controller_name(protocol,controller,child,language,&name),EFI_SUCCESS)||
 		!text_is(name,L"Binding Child"))return false;
-	if(!status_is(protocol->get_controller_name(protocol,controller,(efi_handle)1,language,&name),EFI_UNSUPPORTED)||
+	if(!status_is(protocol->get_controller_name(protocol,controller,(efi_handle)1,language,&name),EFI_INVALID_PARAMETER)||
+		!status_is(protocol->get_controller_name(protocol,controller,rival_handle,language,&name),EFI_UNSUPPORTED)||
 		!status_is(protocol->get_controller_name(protocol,controller,NULL,unsupported,&name),EFI_UNSUPPORTED)||
 		!status_is(protocol->get_controller_name(protocol,controller,NULL,language,NULL),EFI_INVALID_PARAMETER))return false;
 	if(!status_is(boot->disconnect_controller(root_handle,NULL,NULL),EFI_SUCCESS)||!root_disconnected())return false;

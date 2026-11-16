@@ -128,6 +128,14 @@ static efi_status get_controller_name(
 	binding_record*record;
 	if(protocol!=&component_name2||!controller||!language||!name)return EFI_INVALID_PARAMETER;
 	if(!component_language(language))return EFI_UNSUPPORTED;
+	if(child){
+		efi_guid**protocols=NULL;
+		uintn_t count=0;
+		efi_status status=boot->proto_per_handle(child,&protocols,&count);
+		if(status!=EFI_SUCCESS)return status;
+		status=boot->free_pool(protocols);
+		if(status!=EFI_SUCCESS)return status;
+	}
 	record=find_record(controller);
 	if(!record)return EFI_UNSUPPORTED;
 	if(child){
