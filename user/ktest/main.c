@@ -1768,8 +1768,9 @@ static void test_tcp_reuseport_distribution(void){
 	};
 	struct pollfd ready[2];
 	socklen_t length;
+	const int attempts=32;
 	int listeners[2]={-1,-1},accepted=-1,client=-1;
-	int one=1,accepted_count[2]={0,0};
+	int one=1,accepted_count[2]={0,0},connections=0;
 	bool listening=false;
 	listeners[0]=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK,IPPROTO_TCP);
 	listeners[1]=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK,IPPROTO_TCP);
@@ -1790,9 +1791,10 @@ static void test_tcp_reuseport_distribution(void){
 	}
 	check(listening,"create a pair of TCP SO_REUSEPORT listeners");
 	if(!listening)goto done;
-	for(unsigned attempt=0;attempt<8;attempt++){
+	for(int attempt=0;attempt<attempts;attempt++){
 		client=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK,IPPROTO_TCP);
 		if(client<0||!test_tcp_connect_nonblocking(client,&address))break;
+		connections++;
 		ready[0]=(struct pollfd){.fd=listeners[0],.events=POLLIN};
 		ready[1]=(struct pollfd){.fd=listeners[1],.events=POLLIN};
 		if(poll(ready,2,NETWORK_LOCAL_TIMEOUT_MS)!=1)break;
@@ -1803,7 +1805,8 @@ static void test_tcp_reuseport_distribution(void){
 		close(accepted),accepted=-1;
 		close(client),client=-1;
 	}
-	check(accepted_count[0]>0&&accepted_count[1]>0,
+	check(connections==attempts&&accepted_count[0]+accepted_count[1]==connections&&
+	      accepted_count[0]>0&&accepted_count[1]>0,
 		"TCP SO_REUSEPORT hashes connections across all listeners");
 	done:
 	if(accepted>=0)close(accepted);
