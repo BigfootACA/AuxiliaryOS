@@ -134,7 +134,9 @@ static int vop2_dma_selftest(void){
 	for(unsigned iteration=0;iteration<9;iteration++){
 		unsigned count=iteration<5?1:4;
 		for(unsigned i=0;i<count;i++)layers[i]=(display_layer_view){
-			.buffer=(void*)(((uintptr_t)f->buffers+PAGE_SIZE-1)&~(uintptr_t)(PAGE_SIZE-1))+(iteration*4+i)*PAGE_SIZE,
+			.buffer=(void*)(uintptr_t)(
+				((uintptr_t)f->buffers+PAGE_SIZE-1)&
+				~((uintptr_t)PAGE_SIZE-1))+(iteration*4+i)*PAGE_SIZE,
 			.info={.format=FORMAT_BGRA8888,.width=8,.height=8,.stride=32,.buffer_size=256,
 				.state={.x=i*8,.visible=true,.opaque=true,.opacity=255}},
 		};
