@@ -86,10 +86,11 @@ shutil.copyfile(fixture / ".ssh/authorized_keys", fixture / "home/tester/.ssh/au
     # replaces it, and the boot's service units name them.
     "modemd:x:991:991:Modem service:/:/bin/false\n"
     "dnsd:x:992:992:DNS service:/:/bin/false\n"
-    "dhcpd:x:993:993:DHCP service:/:/bin/false\n")
+    "dhcpd:x:993:993:DHCP service:/:/bin/false\n"
+    "ntpd:x:994:994:Network time service:/:/bin/false\n")
 (fixture / "sshd-group").write_text(
     "tester:x:1001:\nstaff:x:2000:tester\n"
-    "modemd:x:991:\ndnsd:x:992:\ndhcpd:x:993:\n")
+    "modemd:x:991:\ndnsd:x:992:\ndhcpd:x:993:\nntpd:x:994:\n")
 (fixture / "etc").mkdir(exist_ok=True)
 shutil.copyfile(fixture / "sshd-passwd", fixture / "etc/passwd")
 shutil.copyfile(fixture / "sshd-group", fixture / "etc/group")
