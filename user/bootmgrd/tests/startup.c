@@ -21,7 +21,8 @@ extern int __wrap_ipcbus_create_method(int bus,const char*path,const char*name,
 int __wrap_ipcbus_create_method(int bus,const char*path,const char*name,
 	ipcbus_method_cb fn,void*data){
 	int handle=__real_ipcbus_create_method(bus,path,name,fn,data);
-	unsigned phase=!strcmp(name,"Boot")?1:!strcmp(name,"EfiSetVariable")?2:0;
+	unsigned phase=!strcmp(name,"Boot")?1:
+		!strcmp(name,"EfiSetVariable")||!strcmp(name,"EfiSetVariables")?2:0;
 	if(handle>=0&&phase&&!strcmp(path,TEST_PATH)){
 		mode_t mode=0;
 		size_t len=0;
@@ -86,8 +87,8 @@ static int attacker(void){
 				ipcbus_write_blob(&writer,"\1\0",2);
 			}
 			ipcbus_write_map_end(&writer);
-			(void)ipcbus_call_method_async_writer(bus,TEST_PATH,
-				phase==1?"Boot":"EfiSetVariable",&writer,0,reply,NULL);
+				(void)ipcbus_call_method_async_writer(bus,TEST_PATH,
+					phase==1?"Boot":"EfiSetVariable",&writer,0,reply,NULL);
 			ipcbus_writer_fini(&writer);
 			__atomic_add_fetch(&shared->attempts,1,__ATOMIC_RELEASE);
 		}

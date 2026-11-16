@@ -29,6 +29,8 @@ static char set_variable[32];
 static int64_t set_attributes;
 static char set_data[16];
 static size_t set_data_len;
+static unsigned set_calls;
+static unsigned set_failure;
 static bootmgrd server;
 static int client=-1;
 static int devices=-1;
@@ -136,6 +138,8 @@ static int fake_set_variable(int bus,ipcbus_writer*writer){
 	ipcbus_view value=ipcbus_view_root(writer->buf,writer->len,NULL);
 	const char*name=ipcbus_view_string(ipcbus_view_get(value,"Name"),NULL);
 	(void)bus;(void)writer;
+	set_calls++;
+	if(set_calls==set_failure)return -EIO;
 	if(!name)return -EINVAL;
 	snprintf(set_variable,sizeof(set_variable),"%s",name);
 	(void)ipcbus_view_int(ipcbus_view_get(value,"Attributes"),&set_attributes);
@@ -414,6 +418,38 @@ static call_reply set_efi(const efi_write*write){
 	return reply;
 }
 
+static call_reply set_efi_batch(const efi_write*first,const efi_write*second){
+	call_reply reply={0};
+	ipcbus_writer writer;
+	int r;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"Variables");
+	ipcbus_write_array_begin(&writer);
+	for(const efi_write*write=first;write;write=write==first?second:NULL){
+		ipcbus_write_map_begin(&writer);
+		ipcbus_write_key(&writer,"Name");
+		ipcbus_write_string(&writer,write->name);
+		ipcbus_write_key(&writer,"Guid");
+		ipcbus_write_blob(&writer,write->guid,write->guid_len);
+		ipcbus_write_key(&writer,"Attributes");
+		ipcbus_write_int(&writer,write->attributes);
+		ipcbus_write_key(&writer,"Data");
+		ipcbus_write_blob(&writer,write->data,write->data_len);
+		ipcbus_write_map_end(&writer);
+	}
+	ipcbus_write_array_end(&writer);
+	ipcbus_write_map_end(&writer);
+	r=ipcbus_call_method_async_writer(client,TEST_PATH,"EfiSetVariables",&writer,0,on_reply,&reply);
+	ipcbus_writer_fini(&writer);
+	if(r<0)reply.done=true,reply.status=-errno;
+	test_wait_while(!reply.done){
+		(void)bootmgrd_step(&server,20);
+		(void)ipcbus_poll(client,0);
+	}
+	return reply;
+}
+
 static void rejected(const efi_write*write,int status,const char*what){
 	call_reply reply;
 	set_variable[0]=0;
@@ -535,6 +571,11 @@ static void test_malformed_runtime(void){
 
 static void test_efi_api(void){
 	test_malformed_runtime();
+	static const uint8_t load_option[]={
+		0x01,0x00,0x00,0x00,0x04,0x00,
+		'X',0,0,0,
+		0x04,0x00,0x04,0x00,
+	};
 	static const uint8_t other_guid[16]={1};
 	static uint8_t large[64U*1024U+1U];
 	static char long_name[257]={"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -555,6 +596,28 @@ static void test_efi_api(void){
 	check(reply.done&&reply.status==0&&!strcmp(set_variable,"Boot0000")&&
 		set_attributes==7&&set_data_len==sizeof(load_option)&&!memcmp(set_data,load_option,sizeof(load_option)),
 		"bootmgrd forwards the validated EFI boot variable write");
+	{
+		efi_write first={.name="Boot0001",.guid=global_guid,
+			.guid_len=sizeof(global_guid),.data=load_option,
+			.data_len=sizeof(load_option),.attributes=7,.has_attributes=true};
+		efi_write second={.name="Boot0002",.guid=global_guid,
+			.guid_len=sizeof(global_guid),.data="bad",.data_len=3,
+			.attributes=7,.has_attributes=true};
+		reply=set_efi_batch(&first,&second);
+		check(reply.done&&reply.status==-EINVAL,
+			"malformed batch fails before forwarding");
+	}
+	write.name="Boot0003";
+	write.data=load_option;
+	write.data_len=sizeof(load_option);
+	reply=set_efi_batch(&write,&write);
+	check(reply.done&&reply.status==0,
+		"valid batch writes use the same guarded backend");
+	set_calls=0,set_failure=2;
+	reply=set_efi_batch(&write,&write);
+	check(reply.done&&reply.status==-EIO&&set_calls==2,
+		"backend batch failure is reported after both writes");
+	set_failure=0;
 
 	write.name="ChosenVar";
 	rejected(&write,-EACCES,"a variable outside the boot policy is refused");

@@ -918,11 +918,26 @@ static void test_window(void){
 	check(timeout_is_binary(15),"the timeout is stored as a binary eight-byte integer");
 }
 
+static void test_extra_data_validation(void){
+	static boot_config_memory_region region={.base=UINT64_MAX,.size=1};
+	static boot_config_efi_data efi;
+	static boot_config_linux_data linux_data={.initrd_count=1};
+	check(boot_config_memory_region_validate(&region)<0&&errno==EOVERFLOW,
+		"memory regions reject overflowing ranges");
+	strcpy(efi.path,"\\EFI\\Linux\\kernel.efi");
+	strcpy(efi.firmware_volume_guid,"{12345678-1234-1234-1234-123456789abc}");
+	check(boot_config_efi_data_validate(&efi)<0,
+		"EFI extra data rejects conflicting path and firmware GUID");
+	check(boot_config_linux_data_validate(&linux_data)<0,
+		"Linux extra data rejects an empty initrd member");
+}
+
 int main(void){
 	(void)textdomain("boot-config");
 	check(prepare_store()==0,"generate a BCD store fixture");
 	test_locale_validation();
 	test_window();
+	test_extra_data_validation();
 	unlink(TEST_STORE);
 	if(failures){
 		printf("boot-config selftest: %u failure(s)\n",failures);

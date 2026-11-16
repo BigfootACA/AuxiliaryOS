@@ -808,6 +808,7 @@ $(O)/user/ktests/boot-config-selftest.o:  $(O)/user/ktests/obj/user/boot-config/
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
 	@$(call objcopy-applet,boot_config_selftest_main)
 ktests-aggregates += $(O)/user/ktests/boot-config-selftest.o
+$(O)/user/ktests/boot-config-selftest.o: $(O)/user/ktests/obj/user/boot-config/extra-data.c.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so $(O)/user/libbcdedit.so $(O)/user/libhivex.so
 
 ifeq ($(CONFIG_FUSE_FS),y)

@@ -1,4 +1,5 @@
 target-user-boot-config-core += $(O)/user/boot-config/ui.c.o
+target-user-boot-config-core += $(O)/user/boot-config/extra-data.c.o
 
 target-flags-user-boot-config += \
 	-DLV_CONF_INCLUDE_SIMPLE \

@@ -240,6 +240,20 @@ static int32_t bootmgrd_on_efi_set_variable(int bus,ipcbus_call*call,const ipcbu
 	return 0;
 }
 
+static int32_t bootmgrd_on_efi_set_variables(
+	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
+){
+	bootmgrd*state=userdata;
+	ipcbus_view values=ipcbus_view_get(message->value,"Variables");
+	int r;
+	(void)bus;
+	if(message->uid)return bootmgrd_reply_error(call,EACCES);
+	if(!state->ops->efi_set_variable)return bootmgrd_reply_error(call,EOPNOTSUPP);
+	r=bootmgrd_efi_set_variables_from_view(state->ops,state->bus,values);
+	if(r<0)return bootmgrd_reply_error(call,-r);
+	return 0;
+}
+
 /* The image returned, or the child died: answer the call that waits. */
 static void bootmgrd_boot_done(bootmgrd*state){
 	bootmgrd_result result={.error=EIO};
@@ -300,7 +314,11 @@ int bootmgrd_open(bootmgrd*state,const char*path,const bootmgrd_ops*ops){
 		(method=ipcbus_create_method(
 			state->bus,state->path,"EfiSetVariable",bootmgrd_on_efi_set_variable,state
 		))<0||
-		bootmgrd_restrict(method,0510)<0)goto fail;
+		bootmgrd_restrict(method,0510)<0||
+		(method=ipcbus_create_method(
+			state->bus,state->path,"EfiSetVariables",bootmgrd_on_efi_set_variables,state
+		))<0||
+		ipcbus_chmod(method,0500)<0)goto fail;
 	/* A runtime made or destroyed later changes what the menu may use. */
 	if((state->runtimes_watch=ipcbus_subscribe(
 		state->bus,state->ops->efi,"Changed",bootmgrd_on_efi,state

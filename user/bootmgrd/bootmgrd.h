@@ -30,6 +30,7 @@ typedef struct bootmgrd_ops{
 	int(*efi_variables)(int bus,ipcbus_writer*writer);
 	int(*efi_set_variable)(int bus,ipcbus_writer*writer);
 	int(*dma_survey)(bootmgrd_dma_survey*survey);
+	int(*efi_set_variables)(int bus,const ipcbus_message*const*messages,size_t count);
 	const char*efi;
 	const char*devices;
 }bootmgrd_ops;
@@ -47,6 +48,12 @@ extern int bootmgrd_efi_runtimes_at(int bus,const char*path,ipcbus_writer*writer
 /* Apply the EFI write policy and serialize exactly what a backend may receive. */
 extern int bootmgrd_efi_check_variable(const ipcbus_message*message,ipcbus_writer*writer);
 extern int bootmgrd_efi_set_variable(int bus,ipcbus_writer*writer);
+extern int bootmgrd_efi_set_variables_checked(
+	const ipcbus_message*const*messages,size_t count
+);
+extern int bootmgrd_efi_set_variables_from_view(
+	const bootmgrd_ops*ops,int bus,ipcbus_view values
+);
 
 typedef struct bootmgrd{
 	const bootmgrd_ops*ops;
