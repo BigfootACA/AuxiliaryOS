@@ -244,6 +244,7 @@ expect_in irq-smp4 "$LOGDIR/all-smp4.log" '[0-9]+ interrupts serviced, 0 spuriou
     def test_aliases(self):
         for group, case in [('memtest', 'memtestdbg'), ('uefi', 'uefi-smp4'),
                             ('product', 'product-programs'),
+                            ('of-api', 'of-api-high-index-smp4'),
                             ('nomap', 'nomap-smp1'), ('nomap', 'nomap-smp4'),
                             ('efi-nv', 'efi-nv-smp1'),
                             ('efi-el1', 'efi-el1-vhe-smp4'),

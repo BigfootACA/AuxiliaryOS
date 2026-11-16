@@ -614,6 +614,7 @@ group_runs_case(){
 		vmmgr-runtime-oom)group_matches_case vmmgr-runtime; return;;
 		security-*)group_matches_case security;;
 		product-programs)group_matches_case product;;
+		of-api-*)group_matches_case of-api;;
 		*);;
 	esac
 	# Exact cases can name a producer. Follow that dependency direction only
