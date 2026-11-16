@@ -133,6 +133,13 @@ extern int portal_credential_save_at(const portal_user_credential*credential,
 	int dirfd,const char*name,const void*data,size_t size,bool*committed);
 /* Test-only: fail the directory fsync after a successful rename. */
 extern void portal_credential_save_test_fsync_dir(bool failed);
+typedef struct portal_credential_test_caps{
+	uint32_t effective[2],permitted[2],inheritable[2];
+	bool no_new_privs;
+}portal_credential_test_caps;
+/* Test-only: report the hardened child's capability state. */
+extern int portal_credential_test_state(const portal_user_credential*credential,
+	portal_credential_test_caps*state);
 extern int portal_chooser_show(portal*s);
 extern void portal_chooser_close(portal*s);
 extern int portal_chooser_reply(portal*s,portal_item*item,bool accepted);

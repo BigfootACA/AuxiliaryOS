@@ -6,6 +6,9 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/capability.h>
+#include<sys/mman.h>
+#include<sys/prctl.h>
 #include<sys/random.h>
 #include<unistd.h>
 #include<sys/socket.h>
@@ -116,6 +119,13 @@ typedef int(*portal_credential_action)(
 	const portal_user_credential*credential,void*opaque,uint32_t*stage
 );
 
+static int portal_credential_harden(void){
+	struct __user_cap_header_struct header={_LINUX_CAPABILITY_VERSION_3,0};
+	struct __user_cap_data_struct caps[2]={{0}};
+	if(capset(&header,caps)<0)return -1;
+	return prctl(PR_SET_NO_NEW_PRIVS,1UL,0UL,0UL,0UL)<0?-1:0;
+}
+
 static int portal_credential_run_stage(
 	const portal_user_credential*credential,portal_credential_action action,
 	void*opaque,uint32_t*stage,bool expect_fd
@@ -139,7 +149,8 @@ static int portal_credential_run_stage(
 		close(pair[0]);
 		if(setgroups(credential->group_count,credential->groups)<0||
 			setresgid(credential->gid,credential->gid,credential->gid)<0||
-			setresuid(credential->uid,credential->uid,credential->uid)<0){
+			setresuid(credential->uid,credential->uid,credential->uid)<0||
+			portal_credential_harden()<0){
 			reply.error=errno;
 		}else if((file=action(credential,opaque,&action_stage))<0){
 			reply.error=errno;reply.stage=action_stage;
@@ -191,6 +202,45 @@ static int portal_credential_run(
 	void*opaque
 ){
 	return portal_credential_run_stage(credential,action,opaque,NULL,true);
+}
+
+static int portal_credential_capture_state(
+	const portal_user_credential*credential,void*opaque,uint32_t*stage
+){
+	portal_credential_test_caps*state=opaque;
+	struct __user_cap_header_struct header={_LINUX_CAPABILITY_VERSION_3,0};
+	struct __user_cap_data_struct caps[2]={{0}};
+	int no_new_privs;
+	(void)credential;
+	(void)stage;
+	if(capget(&header,caps)<0)return -1;
+	if((no_new_privs=prctl(PR_GET_NO_NEW_PRIVS,0UL,0UL,0UL,0UL))<0)return -1;
+	for(unsigned i=0;i<2;i++){
+		state->effective[i]=caps[i].effective;
+		state->permitted[i]=caps[i].permitted;
+		state->inheritable[i]=caps[i].inheritable;
+	}
+	state->no_new_privs=no_new_privs!=0;
+	return 0;
+}
+
+int portal_credential_test_state(const portal_user_credential*credential,
+	portal_credential_test_caps*state
+){
+	portal_credential_test_caps*shared;
+	void*mapping;
+	int r;
+	if(!credential||!state){errno=EINVAL;return -1;}
+	mapping=mmap(NULL,sizeof(*shared),PROT_READ|PROT_WRITE,
+		MAP_SHARED|MAP_ANONYMOUS,-1,0);
+	if(mapping==MAP_FAILED)return -1;
+	shared=mapping;
+	memset(shared,0,sizeof(*shared));
+	r=portal_credential_run_stage(credential,
+		portal_credential_capture_state,shared,NULL,false);
+	if(!r)memcpy(state,shared,sizeof(*shared));
+	munmap(shared,sizeof(*shared));
+	return r;
 }
 
 typedef struct portal_credential_path{

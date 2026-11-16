@@ -42,6 +42,7 @@ static char chooser_directory[GUI_FILE_CHOOSER_PATH_MAX];
 static char chooser_path[GUI_FILE_CHOOSER_PATH_MAX];
 static char chooser_private_path[GUI_FILE_CHOOSER_PATH_MAX];
 static portal_user_credential denied_credential={.uid=1001,.gid=1001,.groups={1001},.group_count=1};
+static portal_user_credential root_credential={.uid=0,.gid=0,.groups={0},.group_count=1};
 static const char*const chooser_filters[]={"*.txt"};
 
 static void check(bool ok,const char*message){
@@ -943,6 +944,22 @@ static void ui(void){
 	ipcbus_destroy(bus);
 }
 
+static bool credential_caps_empty(const portal_credential_test_caps*state){
+	return !state->effective[0]&&!state->effective[1]&&
+		!state->permitted[0]&&!state->permitted[1]&&
+		!state->inheritable[0]&&!state->inheritable[1];
+}
+
+static void credential_child_state(void){
+	portal_credential_test_caps state;
+	int r=portal_credential_test_state(&root_credential,&state);
+	check(r==0&&credential_caps_empty(&state)&&state.no_new_privs,
+		"credential child drops root capabilities and sets no_new_privs");
+	r=portal_credential_test_state(&denied_credential,&state);
+	check(r==0&&credential_caps_empty(&state)&&state.no_new_privs,
+		"credential child drops non-root capabilities and sets no_new_privs");
+}
+
 typedef struct uri_wait_result{
 	bool done;
 	int error,fd;
@@ -1765,7 +1782,8 @@ int main(void){
 	display.caps.features|=WINDOW_FEATURE_ACCESSIBILITY;
 	service.ops=&window_fake_ops;service.ops_opaque=&display;
 	if(portal_open(&service,PORTAL_PATH)<0){perror("portal open");return 1;}
-	operator_access();protocol();requester_exit();ui();file_chooser();storage();secret_storage();notification();system_notices();
+	operator_access();protocol();requester_exit();ui();credential_child_state();file_chooser();storage();secret_storage();notification();
+	system_notices();
 	portal_close(&service);window_fake_fini(&display);
 	printf("portal selftest: %u checks, %u failures\n",checks,failures);
 	return failures?1:0;
