@@ -383,7 +383,12 @@ static int scan(struct ieee80211_hw*hw,struct cfg80211_scan_request*request){
 		request->ssid,request->ssid_len,request->active)))return error;
 	trace_scan(r,&command,"start",hw->wiphy->country);
 	r->scan_id=id,r->scan_cookie=request->cookie,r->scan_deadline=timer_read_milliseconds()+25000;
+	r->scan_cancelled=false;
 	error=ath12k_transport_command(r->ar,&command,NULL);
+	if(error&&!ath12k_transport_ready(r->ar)){
+		__atomic_store_n(&r->failed,true,__ATOMIC_RELEASE);
+		return 0;
+	}
 	if(error)r->scan_cookie=0;
 	return error;
 }
@@ -391,10 +396,17 @@ static int scan(struct ieee80211_hw*hw,struct cfg80211_scan_request*request){
 static void cancel_scan(struct ieee80211_hw*hw){
 	struct ath12k_radio*r=hw->priv;
 	uint32_t words[]={0xa001,r->scan_id,0,0,r->pdev};
-	if(!r->scan_cookie)return;
-	fixed(r,ATH12K_WMI_SCAN_STOP,ATH12K_WMI_TAG_SCAN_STOP,words,5,NULL);
-	r->scan_cookie=0;
+	if(!r->scan_cookie||r->scan_cancelled)return;
+	r->scan_cancelled=true;
+	r->scan_deadline=timer_read_milliseconds()+5000;
+	int error=fixed(r,ATH12K_WMI_SCAN_STOP,ATH12K_WMI_TAG_SCAN_STOP,words,5,NULL);
+	if(error)__atomic_store_n(&r->failed,true,__ATOMIC_RELEASE);
 }
+
+#ifdef CONFIG_FULL_SELFTEST
+void ath12k_radio_test_cancel_scan(struct ieee80211_hw*hw){cancel_scan(hw);}
+int ath12k_radio_test_start_scan(struct ieee80211_hw*hw,struct cfg80211_scan_request*request){return scan(hw,request);}
+#endif
 
 static int set_country(struct ieee80211_hw*hw,const uint8_t alpha2[2]){
 	struct ath12k_radio*r=hw->priv;
@@ -680,7 +692,7 @@ static int event(struct ath12k_radio*r,const struct sk_buff*skb){
 			(get32(data)&(BIT(1)|BIT(4)|BIT(5)|BIT(6)))){
 			cookie=r->scan_cookie;
 			r->scan_cookie=0;
-			aborted=get32(data+4)!=0||!(get32(data)&BIT(1));
+			aborted=r->scan_cancelled||get32(data+4)!=0||!(get32(data)&BIT(1));
 		}
 		mutex_unlock(&r->hw->wiphy->lock);
 		if(cookie)ieee80211_scan_completed(r->hw,cookie,aborted);
@@ -727,10 +739,13 @@ void ath12k_radio_events(work_struct*work){
 		queue_delayed_work(r->events_queue,&r->events_work,1);
 }
 
+#ifdef CONFIG_FULL_SELFTEST
+int ath12k_radio_test_event(struct ath12k_radio*radio,const struct sk_buff*skb){return event(radio,skb);}
+#endif
+
 static void radio_work(work_struct*work){
 	struct ath12k_radio*r=container_of(to_delayed_work(work),struct ath12k_radio,work);
 	struct sk_buff*skb;
-	uint64_t cookie=0;
 	int error;
 	if(__atomic_load_n(&r->stopping,__ATOMIC_ACQUIRE))return;
 	if(!r->registered){
@@ -751,11 +766,11 @@ static void radio_work(work_struct*work){
 	if((error=update_regulatory(r)))goto fail;
 	mutex_lock_uninterruptible(&r->hw->wiphy->lock);
 	if(r->scan_cookie&&timer_read_milliseconds()>=r->scan_deadline){
-		cookie=r->scan_cookie;
-		cancel_scan(r->hw);
+		if(r->scan_cancelled)error=ETIMEDOUT;
+		else cancel_scan(r->hw);
 	}
 	mutex_unlock(&r->hw->wiphy->lock);
-	if(cookie)ieee80211_scan_completed(r->hw,cookie,true);
+	if(error)goto fail;
 again:
 	if(!__atomic_load_n(&r->stopping,__ATOMIC_ACQUIRE))queue_delayed_work(r->queue,&r->work,10);
 	return;
@@ -786,18 +801,39 @@ int ath12k_radio_schedule(struct ath12k_pci*ar){
 	return 0;
 }
 
-void ath12k_radio_stop(struct ath12k_pci*ar){
+void ath12k_radio_quiesce(struct ath12k_pci*ar){
 	struct ath12k_radio*r=ar->radio;
 	if(!r)return;
+	if(r->registered){
+		mutex_lock_uninterruptible(&r->hw->wiphy->lock);
+		r->hw->wiphy->closing=true;
+		mutex_unlock(&r->hw->wiphy->lock);
+	}
 	__atomic_store_n(&r->stopping,true,__ATOMIC_RELEASE);
 	cancel_delayed_work_sync(&r->work);
 	cancel_delayed_work_sync(&r->events_work);
 	ath12k_transport_rx(ar,NULL,NULL);
-	if(r->registered)ieee80211_unregister_hw(r->hw);
+}
+
+int ath12k_radio_stop(struct ath12k_pci*ar){
+	struct ath12k_radio*r=ar->radio;
+	int error;
+	if(!r)return 0;
+	if(r->registered){
+		mutex_lock_uninterruptible(&r->hw->wiphy->lock);
+		uint64_t cookie=r->scan_cookie;
+		r->scan_cookie=0;
+		mutex_unlock(&r->hw->wiphy->lock);
+		if(cookie)ieee80211_scan_completed(r->hw,cookie,true);
+		ieee80211_flush_queues(r->hw);
+		error=ieee80211_unregister_hw(r->hw);
+		if(error)return error;
+	}
 	ieee80211_free_hw(r->hw);
 	struct sk_buff*skb;
 	while((skb=skb_dequeue(&r->state_events)))kfree_skb(skb);
 	destroy_workqueue(r->events_queue);
 	destroy_workqueue(r->queue);
 	free(r),ar->radio=NULL;
+	return 0;
 }

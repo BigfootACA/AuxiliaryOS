@@ -4,10 +4,23 @@
 
 #ifdef CONFIG_FULL_SELFTEST
 static struct ieee80211_hw *held_scan;
+static struct ieee80211_hw *held_hardware_scan;
+static bool held_hardware_cancelled;
 
 void ieee80211_test_hold_scan(struct ieee80211_hw *hw)
 {
 	__atomic_store_n(&held_scan, hw, __ATOMIC_RELEASE);
+}
+
+void ieee80211_test_hold_hardware_scan(struct ieee80211_hw *hw)
+{
+	__atomic_store_n(&held_hardware_cancelled, false, __ATOMIC_RELEASE);
+	__atomic_store_n(&held_hardware_scan, hw, __ATOMIC_RELEASE);
+}
+
+bool ieee80211_test_hardware_scan_cancelled(void)
+{
+	return __atomic_load_n(&held_hardware_cancelled, __ATOMIC_ACQUIRE);
 }
 #endif
 
@@ -31,11 +44,16 @@ int ieee80211_scan(struct wiphy*p,struct cfg80211_scan_request*req){
 	l->scan_channel=0;
 	l->scan_due=0;
 	l->scan_cookie=req->cookie;
-	if(l->ops->hw_scan){
+	bool hardware=l->ops->hw_scan!=NULL;
+	#ifdef CONFIG_FULL_SELFTEST
+	bool held=__atomic_load_n(&held_hardware_scan,__ATOMIC_ACQUIRE)==&l->hw;
+	hardware|=held;
+	#endif
+	if(hardware){
 		uintn_t flags=spinlock_lock_irqsave(&l->scan_lock);
-		l->hw_scanning=true,l->scan_complete=l->scan_aborted=false;
+		l->hw_scanning=true,l->scan_complete=l->scan_aborted=l->scan_cancelled=false;
 		spinlock_unlock_irqrestore(&l->scan_lock,flags);
-		int r=l->ops->hw_scan(&l->hw,req);
+		int r=l->ops->hw_scan?l->ops->hw_scan(&l->hw,req):0;
 		if(r){
 			flags=spinlock_lock_irqsave(&l->scan_lock);
 			l->hw_scanning=false;
@@ -53,12 +71,23 @@ int ieee80211_scan(struct wiphy*p,struct cfg80211_scan_request*req){
 
 void ieee80211_abort_scan(struct wiphy*p){
 	struct ieee80211_local*l=p->priv;
-	cancel_delayed_work(&l->scan_work);
 	uintn_t flags=spinlock_lock_irqsave(&l->scan_lock);
 	bool hardware=l->hw_scanning;
-	l->hw_scanning=l->scan_complete=false;
+	bool cancel=hardware&&!l->scan_cancelled&&!l->scan_complete;
+	if(hardware)l->scan_cancelled=l->scan_aborted=true;
 	spinlock_unlock_irqrestore(&l->scan_lock,flags);
-	if(hardware&&l->ops->cancel_hw_scan)l->ops->cancel_hw_scan(&l->hw);
+	if(hardware){
+		if(cancel){
+			#ifdef CONFIG_FULL_SELFTEST
+			if(__atomic_load_n(&held_hardware_scan,__ATOMIC_ACQUIRE)==&l->hw)
+				__atomic_store_n(&held_hardware_cancelled,true,__ATOMIC_RELEASE);
+			else
+			#endif
+				l->ops->cancel_hw_scan(&l->hw);
+		}
+		return;
+	}
+	cancel_delayed_work(&l->scan_work);
 	if(p->scanning)cfg80211_scan_done(p,l->scan_cookie,true);
 }
 
@@ -66,7 +95,7 @@ void ieee80211_scan_completed(struct ieee80211_hw*hw,uint64_t cookie,bool aborte
 	struct ieee80211_local*l=hw_to_local(hw);
 	uintn_t flags=spinlock_lock_irqsave(&l->scan_lock);
 	if(l->hw_scanning&&l->scan_cookie==cookie&&!l->scan_complete){
-		l->scan_complete=true,l->scan_aborted=aborted;
+		l->scan_complete=true,l->scan_aborted=aborted||l->scan_cancelled;
 		mod_delayed_work(l->workqueue,&l->scan_work,0);
 	}
 	spinlock_unlock_irqrestore(&l->scan_lock,flags);
@@ -78,12 +107,13 @@ void ieee80211_scan_work(work_struct*work){
 	uint64_t now=timer_read_milliseconds();
 	bool aborted=false;
 	mutex_lock_uninterruptible(&p->lock);
-	if(!p->scanning||p->closing||!l->started)goto out;
+	if(!p->scanning)goto out;
 	uintn_t flags=spinlock_lock_irqsave(&l->scan_lock);
 	bool hardware=l->hw_scanning,complete=l->scan_complete;
 	if(hardware&&complete)l->hw_scanning=false,aborted=l->scan_aborted;
 	spinlock_unlock_irqrestore(&l->scan_lock,flags);
 	if(hardware){if(complete)goto done;goto out;}
+	if(p->closing||!l->started)goto out;
 	if(now<l->scan_due){
 		mod_delayed_work(l->workqueue,&l->scan_work,l->scan_due-now);
 		goto out;

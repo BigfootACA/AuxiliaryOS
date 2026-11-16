@@ -57,12 +57,22 @@ void cfg80211_update_state(struct wireless_dev*d){
 	ipcbus_writer_fini(&w);
 }
 
+#ifdef CONFIG_FULL_SELFTEST
+static struct wiphy*drop_scan_event;
+void cfg80211_test_drop_scan_event(struct wiphy*wiphy){
+	__atomic_store_n(&drop_scan_event,wiphy,__ATOMIC_RELEASE);
+}
+#endif
+
 void cfg80211_event(struct wireless_dev*d,const char*type,int status,const void*frame,size_t len,bool private){
 	ipcbus_writer w;
 	const void*data;
 	size_t size;
 	d->sequence++;
 	cfg80211_update_state(d);
+	#ifdef CONFIG_FULL_SELFTEST
+	if(!strcmp(type,"ScanDone")&&__atomic_load_n(&drop_scan_event,__ATOMIC_ACQUIRE)==d->wiphy)return;
+	#endif
 	if(!d->events||(private&&!d->owner))return;
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
@@ -239,7 +249,14 @@ static int cfg80211_bus_call(ipcbus_kcall*call,void*priv,enum cfg80211_bus_op op
 	if(op!=BUS_RESULTS&&op!=BUS_STATUS&&!ipcbus_kcall_capable(call,NS_CAP_NET_ADMIN))return EACCES;
 	if(!ipcbus_view_is_null(req)&&ipcbus_view_type(req)!=IPCBUS_TYPE_MAP)return EINVAL;
 	mutex_lock_uninterruptible(&p->lock);
-	if(p->closing){r=ENODEV;goto out;}
+	if(p->closing&&op!=BUS_CANCEL_SCAN){r=ENODEV;goto out;}
+	if(op==BUS_SCAN||op==BUS_CANCEL_SCAN){
+		ipcbus_view instance=ipcbus_view_get(req,"instance");
+		int64_t value;
+		if(instance.at&&(!ipcbus_view_int(instance,&value)||value!=(int64_t)p->index+1)){
+			r=ENODEV;goto out;
+		}
+	}
 	if(op==BUS_CLAIM){
 		if(!bus){r=EINVAL;goto out;}
 		if(d->owner){r=d->owner==bus?0:EBUSY;goto out;}
@@ -272,7 +289,8 @@ static int cfg80211_bus_call(ipcbus_kcall*call,void*priv,enum cfg80211_bus_op op
 
 		if(!cfg80211_arg_int(req,"cookie",1,INT64_MAX,&cookie))r=EINVAL;
 		else if(p->scanning&&p->scan_req.cookie==(uint64_t)cookie){
-			if(!p->ops->abort_scan)r=EOPNOTSUPP;
+			if(p->closing)r=EINPROGRESS;
+			else if(!p->ops->abort_scan)r=EOPNOTSUPP;
 			else{
 				p->ops->abort_scan(p);
 				if(p->scanning)r=EINPROGRESS;

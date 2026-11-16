@@ -89,6 +89,9 @@ enum ath12k_pci_shutdown_step{
 };
 /* Called before each step, so a test sees the hardware state in between. */
 extern void(*ath12k_pci_shutdown_trace)(struct ath12k_pci*ar,enum ath12k_pci_shutdown_step step);
+#ifdef CONFIG_FULL_SELFTEST
+extern int ath12k_pci_test_failed_reset(struct ath12k_pci*ar);
+extern int ath12k_pci_test_stop(struct ath12k_pci*ar);
 #endif
 
 struct ath12k_pci_snapshot{

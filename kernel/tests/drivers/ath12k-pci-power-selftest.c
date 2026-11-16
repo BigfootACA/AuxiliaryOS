@@ -7,7 +7,9 @@
 #include<kernel/core/log.h>
 #include<kernel/core/reboot.h>
 #include<kernel/tests/selftest.h>
+#include"../../network/wireless/core.h"
 #include"../../drivers/net/wireless/ath/ath12k/pci.h"
+#include"../../drivers/net/wireless/ath/ath12k/radio-internal.h"
 #include"../../drivers/bus/mhi/host/internal.h"
 
 enum power_mode{COLD,RESET_PENDING,SYSERR,WARM,ABSENT,ZERO_BHI,COMMAND_REFUSED,MSI_REFUSED,RESET_REFUSED,
@@ -25,6 +27,10 @@ struct power_test{
 	enum power_mode mode;
 	unsigned resets,ctrl_reads,soc_resets;
 	bool downloaded,bad_order,config_error,warm_written;
+#ifdef CONFIG_FULL_SELFTEST
+	struct cfg80211_scan_tracker*tracker;
+	bool scan_completed_at_reset;
+#endif
 };
 
 static unsigned checks;
@@ -99,6 +105,9 @@ static int write_reg(mhi_controller*c,uint32_t off,uint32_t value){
 static int reset(mhi_controller*c){
 	struct power_test*t=c->priv;
 	t->resets++;
+#ifdef CONFIG_FULL_SELFTEST
+	if(t->tracker)t->scan_completed_at_reset=cfg80211_scan_tracker_completed(t->tracker,52);
+#endif
 	if(t->mode>=TARGET_COLD&&t->soc_resets!=2)t->bad_order=true;
 	if(t->mode==RESET_REFUSED)return EBUSY;
 	t->regs[MHICTRL/4]=0;
@@ -112,6 +121,88 @@ static int reset(mhi_controller*c){
 static bool mhi_recovery(enum power_mode mode){
 	return mode==RESET_PENDING||mode==SYSERR||mode==WARM;
 }
+#ifdef CONFIG_FULL_SELFTEST
+static int scan_start(struct ieee80211_hw*hw){(void)hw;return 0;}
+static void scan_stop(struct ieee80211_hw*hw){(void)hw;}
+static int scan_config(struct ieee80211_hw*hw,uint32_t freq){(void)hw;(void)freq;return 0;}
+static int scan_tx(struct ieee80211_hw*hw,struct ieee80211_vif*vif,struct sk_buff*skb){
+	(void)hw;(void)vif;(void)skb;return EINVAL;
+}
+static void scan_work(work_struct*work){(void)work;}
+
+static int scan_reset_case(void){
+	static const struct ieee80211_channel channel={.center_freq=2412,.max_power=20};
+	static const struct ieee80211_ops ops={.start=scan_start,.stop=scan_stop,.config=scan_config,.tx=scan_tx};
+	static const mhi_channel_config channels[]={
+		{.num=0,.name="IPCR",.num_elements=8,.dir=DMA_TO_DEVICE,.ee_mask=BIT(MHI_EE_AMSS)},
+	};
+	static const mhi_event_config events[]={{.num_elements=8}};
+	static const mhi_controller_config config={.max_channels=1,.num_channels=1,.ch_cfg=channels,
+		.num_events=1,.event_cfg=events};
+	struct power_test*t=zalloc(sizeof(*t));
+	struct ath12k_radio*radio=NULL;
+	int r=ENOMEM;
+	if(!t)return r;
+	t->host=(pci_host_bridge){.sysdata=t,.ops={.read=config_read,.write=config_write}};
+	t->host.domain.host=&t->host,t->bus.domain=&t->host.domain;
+	t->pci=(pci_dev){.bus=&t->bus,.dev=&t->dev};
+	t->config[PCI_COMMAND]=PCI_COMMAND_MASTER;
+	t->ar.pdev=&t->pci,t->ar.qmi.dev=&t->dev;
+	t->ar.mhi=(mhi_controller){.cntrl_dev=&t->dev,.reg_len=sizeof(t->regs),.iova_stop=UINT64_MAX,
+		.read_reg=read_reg,.write_reg=write_reg,.reset=reset,.priv=t};
+	CHECK(!mhi_register_controller(&t->ar.mhi,&config));
+	t->ar.mhi.host->started=true;
+	CHECK((radio=zalloc(sizeof(*radio))));
+	radio->ar=&t->ar;
+	skb_queue_head_init(&radio->state_events);
+	CHECK((radio->hw=ieee80211_alloc_hw(0,&ops)));
+	radio->hw->wiphy->channels=&channel,radio->hw->wiphy->n_channels=1;
+	memcpy(radio->hw->wiphy->perm_addr,"\x02\x03\x04\x05\x06\x08",6);
+	CHECK((radio->queue=alloc_ordered_workqueue("ath12k-reset-test",0)));
+	INIT_DELAYED_WORK(&radio->work,scan_work);
+	CHECK((radio->events_queue=alloc_ordered_workqueue("ath12k-reset-events",0)));
+	INIT_DELAYED_WORK(&radio->events_work,scan_work);
+	CHECK(!ieee80211_register_hw(radio->hw));
+	radio->registered=true,t->ar.radio=radio;
+	t->tracker=radio->hw->wiphy->scan_tracker;
+	__atomic_add_fetch(&t->tracker->refs,1,__ATOMIC_RELAXED);
+	ieee80211_test_hold_hardware_scan(radio->hw);
+	struct wiphy*p=radio->hw->wiphy;
+	struct cfg80211_scan_request request={.n_channels=1,.freqs={2412},.active=true};
+	mutex_lock_uninterruptible(&p->lock);
+	p->scan_cookie=51;
+	int scan_error=cfg80211_start_scan(p,&request);
+	mutex_unlock(&p->lock);
+	CHECK(!scan_error&&p->scanning&&p->scan_cookie==52);
+	radio->scan_cookie=52;
+	int stop_error=ath12k_pci_test_stop(&t->ar);
+	if(!t->ar.radio)radio=NULL;
+	if(stop_error||radio||t->resets!=1||t->scan_completed_at_reset)
+		log_error("scan reset: error %d radio %u resets %u early %u",stop_error,
+			radio!=NULL,t->resets,t->scan_completed_at_reset);
+	CHECK(!stop_error&&!radio&&t->resets==1&&!t->scan_completed_at_reset);
+	CHECK(!(get16(t->config+PCI_COMMAND)&PCI_COMMAND_MASTER));
+	CHECK(cfg80211_scan_tracker_completed(t->tracker,52));
+	r=0;
+out:
+	ieee80211_test_hold_hardware_scan(NULL);
+	if(radio){
+		if(radio->registered){
+			ieee80211_scan_completed(radio->hw,52,true);
+			ieee80211_flush_queues(radio->hw);
+			(void)ieee80211_unregister_hw(radio->hw);
+		}
+		if(radio->hw)ieee80211_free_hw(radio->hw);
+		if(radio->events_queue)destroy_workqueue(radio->events_queue);
+		if(radio->queue)destroy_workqueue(radio->queue);
+		free(radio);
+	}
+	if(t->ar.mhi.host)(void)mhi_unregister_controller(&t->ar.mhi);
+	cfg80211_scan_tracker_put(t->tracker);
+	free(t);
+	return r;
+}
+#endif
 
 static int run_case(enum power_mode mode){
 	static const uint8_t image[]={1,2,3,4};
@@ -275,6 +366,10 @@ out:
 static int ath12k_pci_power_selftest(void){
 	int r;
 	if((r=reboot_publish_case()))return r;
+#ifdef CONFIG_FULL_SELFTEST
+	r=scan_reset_case();
+	if(r)return r;
+#endif
 	for(unsigned i=COLD;i<=TARGET_RESET_READ_REFUSED;i++)if((r=run_case(i)))return r;
 	if((r=reboot_detach_case()))return r;
 	log_info("ath12k PCI power self-test: %u checks passed",checks);

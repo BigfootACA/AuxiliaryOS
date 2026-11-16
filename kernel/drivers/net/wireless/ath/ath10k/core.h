@@ -30,7 +30,7 @@ struct ath10k_core{
 	mutex io;
 	uint32_t frequency,request,vdev_status;
 	bool vdev_created,vdev_started,vdev_done,associated,pmf;
-	bool scan_active;
+	bool scan_active,scan_cancelled;
 	uint32_t scan_id;
 	uint64_t scan_cookie,scan_deadline;
 	void*base;
@@ -53,7 +53,10 @@ extern int ath10k_power_off(struct ath10k_core*ar);
 extern int ath10k_power_put(struct ath10k_core*ar);
 extern int ath10k_pump(struct ath10k_core*ar,uint64_t now);
 extern int ath10k_radio_register(struct ath10k_core*ar);
-extern void ath10k_radio_unregister(struct ath10k_core*ar);
+extern int ath10k_radio_unregister(struct ath10k_core*ar);
+#ifdef CONFIG_FULL_SELFTEST
+extern int ath10k_test_stop(struct ath10k_core*ar);
+#endif
 extern void ath10k_radio_event(void*priv,unsigned id,const void*data,size_t len);
 extern void ath10k_radio_poll(struct ath10k_core*ar,uint64_t now);
 #endif

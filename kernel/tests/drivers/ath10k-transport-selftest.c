@@ -210,12 +210,12 @@ static int firmware_command(struct firmware_peer*f,const uint8_t*p,size_t n){
 		}
 		case 0x3001:{
 			if(!f->domain||!f->channels||!f->vdev||tag!=77||size!=100||n!=172||
-				wire32(v)!=0xa02b||wire32(v+4)!=0xa001||wire32(v+16)!=0x1ff||
+				(wire32(v)&0xf000)!=0xa000||wire32(v+4)!=0xa001||wire32(v+16)!=0x1ff||
 				wire32(v+20)!=40||wire32(v+24)!=120||wire32(v+56)!=0x3c||
 				wire32(v+64)!=1||wire32(p+108)!=0x00100004||wire32(p+112)!=2412||
 				wire32(p+116)!=0x00130024||wire32(p+156)!=0x00130008||
 				memcmp(p+160,"\xff\xff\xff\xff\xff\xff\0\0",8)||wire32(p+168)!=0x00110000)return EPROTO;
-			uint32_t event[]={htole32(BIT(3)),0,htole32(2412),htole32(0xa001),htole32(0xa02b),0};
+			uint32_t event[]={htole32(BIT(3)),0,htole32(2412),htole32(0xa001),htole32(wire32(v)),0};
 			f->scans++;
 			return queue_event(f,0x3001,36,event,sizeof(event));
 		}
@@ -395,9 +395,9 @@ out:
 	return r;
 }
 
-struct scan_test_context{bool immediate;unsigned cancelled;};
+struct scan_test_context{bool immediate;unsigned cancelled,stopped;};
 static int scan_start(struct ieee80211_hw*hw){(void)hw;return 0;}
-static void scan_stop(struct ieee80211_hw*hw){(void)hw;}
+static void scan_stop(struct ieee80211_hw*hw){((struct scan_test_context*)hw->priv)->stopped++;}
 static int scan_config(struct ieee80211_hw*hw,uint32_t freq){(void)hw;(void)freq;return 0;}
 static int scan_tx(struct ieee80211_hw*hw,struct ieee80211_vif*vif,struct sk_buff*skb){
 	(void)hw;(void)vif;kfree_skb(skb);return 0;
@@ -450,11 +450,61 @@ static int scan_completion_test(void){
 	mutex_lock_uninterruptible(&hw->wiphy->lock);
 	hw->wiphy->ops->abort_scan(hw->wiphy);
 	mutex_unlock(&hw->wiphy->lock);
-	ieee80211_scan_completed(hw,46,false);
+	CHECK(((struct scan_test_context*)hw->priv)->cancelled==1);
+	CHECK(scan_pending(hw));
+	ieee80211_scan_completed(hw,47,true);
+	CHECK(scan_pending(hw));
+	ieee80211_scan_completed(hw,46,true);
 	selftest_wait_while(scan_pending(hw))task_msleep(2);
 	CHECK(!scan_pending(hw)&&((struct scan_test_context*)hw->priv)->cancelled==1);
+	CHECK(!scan_begin(hw,48));
+	CHECK(netdev_set_up(hw->wiphy->wdev->netdev,false)==EBUSY);
+	CHECK(scan_pending(hw)&&!((struct scan_test_context*)hw->priv)->stopped);
+	int unregister_status=ieee80211_unregister_hw(hw);
+	if(unregister_status!=EBUSY)hw=NULL;
+	CHECK(unregister_status==EBUSY);
+	ieee80211_scan_completed(hw,48,true);
+	selftest_wait_while(scan_pending(hw))task_msleep(2);
+	CHECK(!scan_pending(hw));
+	CHECK(!netdev_set_up(hw->wiphy->wdev->netdev,false));
+	CHECK(((struct scan_test_context*)hw->priv)->stopped==1);
 out:
-	ieee80211_unregister_hw(hw),ieee80211_free_hw(hw);
+	if(hw)ieee80211_unregister_hw(hw),ieee80211_free_hw(hw);
+	return r;
+}
+
+static int scan_reset_test(void){
+	static const struct ieee80211_channel channel={.center_freq=2412,.max_power=20};
+	static const struct ieee80211_ops ops={.start=scan_start,.stop=scan_stop,.config=scan_config,.tx=scan_tx,
+		.hw_scan=scan_submit,.cancel_hw_scan=scan_cancel};
+	struct ath10k_core*ar=zalloc(sizeof(*ar));
+	struct cfg80211_scan_tracker*tracker=NULL;
+	device dev={0};
+	int r=ENOMEM;
+	if(!ar)return r;
+	mutex_init(&ar->io,"ath10k-reset-test");
+	ar->ce.dev=&dev,ar->snoc.stopped=true;
+	CHECK((ar->hw=ieee80211_alloc_hw(sizeof(struct scan_test_context),&ops)));
+	ar->hw->wiphy->channels=&channel,ar->hw->wiphy->n_channels=1;
+	memcpy(ar->hw->wiphy->perm_addr,"\x02\x03\x04\x05\x06\x07",6);
+	CHECK(!ieee80211_register_hw(ar->hw));
+	ar->htt.hw=ar->hw;
+	CHECK(!scan_begin(ar->hw,52)&&scan_pending(ar->hw));
+	ar->scan_active=true,ar->scan_cookie=52;
+	tracker=ar->hw->wiphy->scan_tracker;
+	__atomic_add_fetch(&tracker->refs,1,__ATOMIC_RELAXED);
+	CHECK(!ath10k_test_stop(ar)&&!ar->hw);
+	CHECK(cfg80211_scan_tracker_completed(tracker,52));
+	r=0;
+out:
+	if(ar->hw){
+		ieee80211_scan_completed(ar->hw,52,true);
+		ieee80211_flush_queues(ar->hw);
+		ieee80211_unregister_hw(ar->hw);
+		ieee80211_free_hw(ar->hw);
+	}
+	cfg80211_scan_tracker_put(tracker);
+	free(ar);
 	return r;
 }
 
@@ -560,6 +610,28 @@ static int radio_test(void){
 	CHECK(!queue_event(f,0x3001,36,scan,sizeof(scan))&&!radio_step(f));
 	selftest_wait_while(scan_pending(ar->hw))task_msleep(2);
 	CHECK(!scan_pending(ar->hw)&&!ar->scan_active);
+	CHECK(!scan_begin(ar->hw,43)&&!radio_step(f)&&scan_pending(ar->hw));
+	mutex_lock_uninterruptible(&ar->hw->wiphy->lock);
+	ar->hw->wiphy->ops->abort_scan(ar->hw->wiphy);
+	mutex_unlock(&ar->hw->wiphy->lock);
+	CHECK(ar->scan_active&&scan_pending(ar->hw));
+	CHECK(ath10k_radio_unregister(ar)==EBUSY&&ar->hw&&ar->htt.hw==ar->hw);
+	ar->snoc.wlan_requested=true;
+	CHECK(ath10k_test_stop(ar)==ENOTCONN);
+	CHECK(ar->hw&&ar->scan_active&&scan_pending(ar->hw));
+	CHECK(ar->hw->wiphy->closing);
+	mutex_lock_uninterruptible(&ar->hw->wiphy->lock);
+	struct cfg80211_scan_request closing_request={.n_channels=1,.freqs={2412},.active=true};
+	int closing_scan=cfg80211_start_scan(ar->hw->wiphy,&closing_request);
+	ar->hw->wiphy->closing=false;
+	mutex_unlock(&ar->hw->wiphy->lock);
+	CHECK(closing_scan==ENODEV);
+	ar->snoc.wlan_requested=false;
+	scan[0]=htole32(BIT(4)),scan[4]=htole32(ar->scan_id);
+	CHECK(!queue_event(f,0x3001,36,scan,sizeof(scan))&&!radio_step(f));
+	selftest_wait_while(scan_pending(ar->hw))task_msleep(2);
+	CHECK(!scan_pending(ar->hw)&&!ar->scan_active);
+	CHECK(!netdev_set_up(ar->hw->wiphy->wdev->netdev,true));
 	CHECK(!radio_connect(f,ap)&&ar->associated&&f->creates==1&&f->associations==1);
 	CHECK(!netdev_set_up(ar->hw->wiphy->wdev->netdev,false)&&!radio_step(f));
 	CHECK(!f->peer&&!f->vdev&&ar->htt.peer_state==ATH10K_PEER_NONE&&!ar->vdev_created);
@@ -597,7 +669,8 @@ static int ath10k_transport_selftest(void){
 	int r=parser_test();
 	if(!r)r=transport_test();
 	if(!r)r=radio_test();
-	return r?:scan_completion_test();
+	if(!r)r=scan_completion_test();
+	return r?:scan_reset_test();
 }
 
 REGISTER_DRIVER_SELFTEST(ath10k_transport,"ath10k-transport","WCN3990 transport self test",ath10k_transport_selftest,SELFTEST_DEFAULT);

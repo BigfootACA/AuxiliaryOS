@@ -243,7 +243,7 @@ static int hardware_scan(struct ieee80211_hw*hw,struct cfg80211_scan_request*sca
 		(r=ath_tlv_put(data,sizeof(data),&used,17,NULL,0)))return r;
 	mutex_lock_uninterruptible(&ar->io);
 	if(ar->scan_active||!ar->vdev_started){r=EBUSY;goto out;}
-	ar->scan_cookie=scan->cookie,ar->scan_id=le32toh(req.id),ar->scan_active=true;
+	ar->scan_cookie=scan->cookie,ar->scan_id=le32toh(req.id),ar->scan_active=true,ar->scan_cancelled=false;
 	ar->scan_deadline=timer_read_milliseconds()+22000;
 	r=ath10k_wmi_command(&ar->wmi,0x3001,data,used);
 	if(r)ar->scan_active=false;
@@ -254,8 +254,11 @@ out:
 
 static void cancel_scan_locked(struct ath10k_core*ar){
 	uint32_t req[]={htole32(0xa001),htole32(ar->scan_id),0,0};
-	command(ar,0x3002,78,req,sizeof(req));
-	ar->scan_active=false,ar->htt.frequency=ar->frequency;
+	if(ar->scan_cancelled)return;
+	ar->scan_cancelled=true;
+	ar->scan_deadline=timer_read_milliseconds()+5000;
+	int r=command(ar,0x3002,78,req,sizeof(req));
+	if(r)ar->wmi.error=r;
 }
 
 static void cancel_hardware_scan(struct ieee80211_hw*hw){
@@ -267,8 +270,8 @@ static void cancel_hardware_scan(struct ieee80211_hw*hw){
 
 void ath10k_radio_poll(struct ath10k_core*ar,uint64_t now){
 	if(ar->scan_active&&now>=ar->scan_deadline){
-		cancel_scan_locked(ar);
-		if(ar->hw)ieee80211_scan_completed(ar->hw,ar->scan_cookie,true);
+		if(ar->scan_cancelled)ar->wmi.error=ETIMEDOUT;
+		else cancel_scan_locked(ar);
 	}
 }
 
@@ -290,7 +293,8 @@ void ath10k_radio_event(void*priv,unsigned id,const void*data,size_t len){
 			if(type&(BIT(2)|BIT(8)))ar->htt.frequency=ar->frequency;
 			if(type&(BIT(1)|BIT(4)|BIT(6))){
 				ar->scan_active=false,ar->htt.frequency=ar->frequency;
-				if(ar->hw)ieee80211_scan_completed(ar->hw,ar->scan_cookie,get32(tlv.data+4)||!(type&BIT(1)));
+				if(ar->hw)ieee80211_scan_completed(ar->hw,ar->scan_cookie,
+					ar->scan_cancelled||get32(tlv.data+4)||!(type&BIT(1)));
 			}
 		}else if(id==0x5001&&tlv.tag==40){
 			if(tlv.size<16||get32(tlv.data)||get32(tlv.data+4)!=ar->request){ar->wmi.error=EBADMSG;return;}
@@ -403,10 +407,19 @@ int ath10k_radio_register(struct ath10k_core*ar){
 	return 0;
 }
 
-void ath10k_radio_unregister(struct ath10k_core*ar){
-	if(!ar->hw)return;
+int ath10k_radio_unregister(struct ath10k_core*ar){
+	if(!ar->hw)return 0;
 	mutex_lock_uninterruptible(&ar->io);
-	ar->htt.hw=NULL,ar->reported=false;
+	ar->htt.hw=NULL;
 	mutex_unlock(&ar->io);
-	ieee80211_unregister_hw(ar->hw),ieee80211_free_hw(ar->hw),ar->hw=NULL;
+	int r=ieee80211_unregister_hw(ar->hw);
+	if(r){
+		mutex_lock_uninterruptible(&ar->io);
+		ar->htt.hw=ar->hw;
+		mutex_unlock(&ar->io);
+		return r;
+	}
+	ar->reported=false;
+	ieee80211_free_hw(ar->hw),ar->hw=NULL;
+	return 0;
 }

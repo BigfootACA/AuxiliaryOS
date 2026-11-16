@@ -6,6 +6,7 @@
 #include"../provider-private.h"
 #include"../../domain/event-private.h"
 #include<kernel/ipc/ipcbus.h>
+#include<kernel/net/cfg80211.h>
 #include<kernel/firmware/efi-protocol.h>
 #include<kernel/mm/memory.h>
 #include<kernel/mm/shmem.h>
@@ -128,6 +129,7 @@ struct efi_wifi_station{
 	bool removed;
 	ipcbus_kconn*bus;
 	ipcbus_ksub*events;
+	struct cfg80211_scan_tracker*scan_tracker;
 	efi_wifi_credential credential;
 	list*children;
 	bool busy;
@@ -163,6 +165,11 @@ extern void efi_wifi_cancel_station(efi_wifi_state*state,efi_wifi_station*statio
 extern void efi_wifi_credential_clear(efi_wifi_station*station);
 extern void efi_wifi_operation_scrub(efi_wifi_operation*operation);
 extern bool efi_wifi_operation_cancelled(efi_wifi_operation*operation);
+#ifdef CONFIG_FULL_SELFTEST
+extern void efi_wifi_test_fail_scan_cancel(bool fail);
+extern unsigned efi_wifi_test_scan_cancel_attempts(void);
+extern void efi_wifi_test_fail_scan_reply(void);
+#endif
 extern efi_wifi_scan_ie_status efi_wifi_parse_scan_ies(
 	const uint8_t*ies,size_t length,efi_wifi_scan_security*security
 );

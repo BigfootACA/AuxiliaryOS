@@ -29,6 +29,23 @@ void efi_wifi_operation_scrub(efi_wifi_operation*operation){
 
 static void drop_operation(efi_domain*domain,efi_wifi_operation*operation);
 
+#ifdef CONFIG_FULL_SELFTEST
+static bool fail_scan_cancel;
+static bool fail_scan_reply;
+static unsigned scan_cancel_attempts;
+
+void efi_wifi_test_fail_scan_cancel(bool fail){
+	if(fail)__atomic_store_n(&scan_cancel_attempts,0,__ATOMIC_RELEASE);
+	__atomic_store_n(&fail_scan_cancel,fail,__ATOMIC_RELEASE);
+}
+
+unsigned efi_wifi_test_scan_cancel_attempts(void){
+	return __atomic_load_n(&scan_cancel_attempts,__ATOMIC_ACQUIRE);
+}
+
+void efi_wifi_test_fail_scan_reply(void){__atomic_store_n(&fail_scan_reply,true,__ATOMIC_RELEASE);}
+#endif
+
 bool efi_wifi_operation_cancelled(efi_wifi_operation*operation){
 	if(__atomic_load_n(&operation->cancelled,__ATOMIC_ACQUIRE))return true;
 	efi_wifi_state*state=operation->station->state;
@@ -118,7 +135,7 @@ static bool event_wait(
 		size_t count=0;
 		unsigned wait=deadline-now>EFI_WIFI_POLL_MS?EFI_WIFI_POLL_MS:(unsigned)(deadline-now);
 		int r=ipcbus_kconn_recv(operation->station->bus,NULL,0,ents,ARRAY_SIZE(ents),wait,&count);
-		if(r)continue;
+		if(r){task_msleep(1);continue;}
 		uint32_t release[8];
 		size_t nrelease=0;
 		bool matched=false;
@@ -154,10 +171,18 @@ static bool event_wait(
 static int cancel_scan(efi_wifi_operation*operation,uint64_t cookie){
 	ipcbus_writer writer;
 
+	#ifdef CONFIG_FULL_SELFTEST
+	if(__atomic_load_n(&fail_scan_cancel,__ATOMIC_ACQUIRE)){
+		__atomic_add_fetch(&scan_cancel_attempts,1,__ATOMIC_RELEASE);
+		return EIO;
+	}
+	#endif
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer,"cookie");
 	ipcbus_write_int(&writer,cookie);
+	ipcbus_write_key(&writer,"instance");
+	ipcbus_write_int(&writer,cfg80211_scan_tracker_instance(operation->station->scan_tracker));
 	ipcbus_write_map_end(&writer);
 	int status=station_call(operation->station->bus,operation->station->path,
 		"CancelScan",&writer,NULL,0,NULL);
@@ -591,78 +616,6 @@ static void drop_operation(efi_domain*domain,efi_wifi_operation*operation){
 	free(operation);
 }
 
-static int scan_state(efi_wifi_station*station,bool*scanning,int64_t*cookie){
-	uint8_t storage[1024];
-	size_t length=0;
-	int r=ipcbus_kproperty_get(station->path,"State",storage,sizeof(storage),&length,NULL);
-	if(r)return r;
-	ipcbus_view view=ipcbus_view_root(storage,length,NULL);
-	return ipcbus_view_bool(ipcbus_view_get(view,"scanning"),scanning)&&
-		ipcbus_view_int(ipcbus_view_get(view,"scan_cookie"),cookie)?0:EPROTO;
-}
-
-/* A busy radio may be running a scan nobody waits for any more, such as one a cancelled */
-/* request left behind: join it instead of failing. A hidden SSID still needs its own scan. */
-static efi_status scan_networks(efi_wifi_operation*operation){
-	efi_wifi_station*station=operation->station;
-	for(unsigned attempt=0;attempt<EFI_WIFI_SCAN_ATTEMPTS;attempt++){
-		if(efi_wifi_operation_cancelled(operation))return EFI_ABORTED;
-		ipcbus_writer w;
-		uint64_t reply[4];
-		size_t length=0;
-		int64_t cookie=0;
-		bool scanning=false;
-		ipcbus_writer_init(&w,NULL,0);
-		if(operation->hidden_count){
-			ipcbus_write_map_begin(&w);
-			ipcbus_write_key(&w,"ssid");
-			ipcbus_write_blob(&w,operation->hidden[0],operation->hidden_len[0]);
-			ipcbus_write_map_end(&w);
-		}
-		int r=station_call(station->bus,station->path,"Scan",&w,reply,sizeof(reply),&length);
-		ipcbus_writer_fini(&w);
-		bool joined=r==EBUSY;
-		if(joined){
-			r=scan_state(station,&scanning,&cookie);
-			if(!r&&!scanning)continue;
-		}else if(!r&&!ipcbus_view_int(ipcbus_view_root(reply,length,NULL),&cookie))r=EPROTO;
-		if(!r&&cookie<=0)r=EPROTO;
-		if(r){
-			log_warn("wifi: Scan failed: %s",strerror(r));
-			return EFI_DEVICE_ERROR;
-		}
-		if(joined){
-			log_debug("wifi: joining scan %lld",(long long)cookie);
-			scan_test_count(efi_wifi_test_scan_joins);
-		}
-		int event=0;
-		bool second=false;
-		if(!event_wait(operation,"ScanDone",NULL,EFI_WIFI_SCAN_TIMEOUT_MS,&event,&second,
-			(uint64_t)cookie,false)){
-			log_warn("wifi: ScanDone wait failed");
-			efi_status result=efi_wifi_operation_cancelled(operation)?EFI_ABORTED:EFI_TIMEOUT;
-			int cancel_status=cancel_scan(operation,(uint64_t)cookie);
-			if(cancel_status==EINPROGRESS){
-				int drain_event=0;
-				bool drain_second=false;
-				if(!event_wait(operation,"ScanDone",NULL,UINT_MAX,&drain_event,&drain_second,
-					(uint64_t)cookie,true))return EFI_DEVICE_ERROR;
-			}else if(cancel_status&&cancel_status!=ENODEV&&cancel_status!=EACCES){
-				log_warn("wifi: CancelScan failed: %s",strerror(cancel_status));
-				return EFI_DEVICE_ERROR;
-			}
-			return result;
-		}
-		if(event){
-			log_warn("wifi: ScanDone status %d",event);
-			return EFI_DEVICE_ERROR;
-		}
-		if(!joined||!operation->hidden_count)return EFI_SUCCESS;
-	}
-	log_warn("wifi: Scan stayed busy");
-	return EFI_DEVICE_ERROR;
-}
-
 static int operation_worker(void*data){
 	efi_wifi_operation*operation=data;
 	efi_wifi_station*station=operation->station;
@@ -672,8 +625,63 @@ static int operation_worker(void*data){
 		result.status=EFI_ABORTED;
 		goto done;
 	}
-	if(operation->kind==EFI_WIFI_OPERATION_SCAN)result.status=scan_networks(operation);
-	else if(operation->kind==EFI_WIFI_OPERATION_CONNECT){
+	if(operation->kind==EFI_WIFI_OPERATION_SCAN){
+		ipcbus_writer w;
+		uint64_t reply[16];
+		size_t reply_size = 0;
+		int64_t cookie = 0;
+		uint64_t before=cfg80211_scan_tracker_started(station->scan_tracker),started;
+		int event=0;
+		bool second=false;
+		ipcbus_writer_init(&w,NULL,0);
+		ipcbus_write_map_begin(&w);
+		ipcbus_write_key(&w,"instance");
+		ipcbus_write_int(&w,cfg80211_scan_tracker_instance(station->scan_tracker));
+		if(operation->hidden_count){
+			ipcbus_write_key(&w,"ssid");
+			ipcbus_write_blob(&w,operation->hidden[0],operation->hidden_len[0]);
+		}
+		ipcbus_write_map_end(&w);
+		status=station_call(station->bus,station->path,"Scan",&w,reply,sizeof(reply),&reply_size);
+		#ifdef CONFIG_FULL_SELFTEST
+		if(__atomic_exchange_n(&fail_scan_reply,false,__ATOMIC_ACQ_REL))status=EIO;
+		#endif
+		ipcbus_writer_fini(&w);
+		started=cfg80211_scan_tracker_started(station->scan_tracker);
+		if(status){
+			log_warn("wifi: Scan failed: %s",strerror(status));
+			result.status=EFI_DEVICE_ERROR;
+			if(started>before){cookie=(int64_t)started;goto drain_scan;}
+		}
+		else{
+			if(!ipcbus_view_int(ipcbus_view_root(reply,reply_size,NULL),&cookie)||cookie<=0||
+				started<=before||(uint64_t)cookie!=started){
+				log_error("wifi: invalid scan cookie");
+				result.status=EFI_DEVICE_ERROR;
+				if(started>before){cookie=(int64_t)started;goto drain_scan;}
+				goto done;
+			}
+			if(!event_wait(operation,"ScanDone",NULL,EFI_WIFI_SCAN_TIMEOUT_MS,&event,&second,
+				(uint64_t)cookie,false)){
+				log_warn("wifi: ScanDone wait failed");
+				result.status=efi_wifi_operation_cancelled(operation)?EFI_ABORTED:EFI_TIMEOUT;
+drain_scan:
+				while(!cfg80211_scan_tracker_completed(station->scan_tracker,(uint64_t)cookie)){
+					int cancel_status=cancel_scan(operation,(uint64_t)cookie);
+					if(cancel_status&&cancel_status!=EINPROGRESS)result.status=EFI_DEVICE_ERROR;
+					if(cfg80211_scan_tracker_completed(station->scan_tracker,(uint64_t)cookie))break;
+					(void)event_wait(operation,"ScanDone",NULL,EFI_WIFI_POLL_MS,&event,&second,
+						(uint64_t)cookie,true);
+				}
+			}else if(!cfg80211_scan_tracker_completed(station->scan_tracker,(uint64_t)cookie)){
+				result.status=EFI_DEVICE_ERROR;
+				goto drain_scan;
+			}else if(event){
+				log_warn("wifi: ScanDone status %d",event);
+				result.status=EFI_DEVICE_ERROR;
+			}
+		}
+	}else if(operation->kind==EFI_WIFI_OPERATION_CONNECT){
 		ipcbus_writer w;
 		ipcbus_writer_init(&w,NULL,0);
 		ipcbus_write_map_begin(&w);

@@ -13,6 +13,8 @@ struct progress{
 	int error;
 };
 
+static void idle_work(work_struct*work){(void)work;}
+
 static void progress_work(work_struct*work){
 	struct progress*p=container_of(to_delayed_work(work),struct progress,work);
 	struct ath12k_transport*t=p->t;
@@ -272,6 +274,33 @@ static int transport_selftest(void){
 		check((radio->hw=ieee80211_alloc_hw(0,&test_ops)));
 		check((radio->events_queue=alloc_ordered_workqueue("ath12k-event-test",0)));
 		INIT_DELAYED_WORK(&radio->events_work,ath12k_radio_events);
+		radio->hw->priv=radio;
+		radio->scan_cookie=42,radio->scan_id=0xa02b,radio->pdev=1;
+		t->endpoint[2].credits=12;
+		ath12k_radio_test_cancel_scan(radio->hw);
+		check(radio->scan_cookie==42&&radio->scan_cancelled&&!radio->failed);
+		uint32_t scan_event[]={htole32(0x3001),htole32((ATH12K_WMI_TAG_SCAN<<16)|28),
+			htole32(BIT(4)),0,0,htole32(0xa001),htole32(0xa02c),0,0};
+		check((skb=alloc_skb(sizeof(scan_event),0)));
+		skb_put_data(skb,scan_event,sizeof(scan_event));
+		check(!ath12k_radio_test_event(radio,skb)&&radio->scan_cookie==42);
+		((uint32_t*)skb->data)[6]=htole32(0xa02b);
+		check(!ath12k_radio_test_event(radio,skb)&&!radio->scan_cookie);
+		kfree_skb(skb),skb=NULL;
+		*(uint32_t*)t->pipes[3].tx.remote.cpu=htole32(t->pipes[3].tx.position);
+		check(!ath12k_ce_poll(t));
+		struct cfg80211_scan_request request={.cookie=43,.n_channels=1,.freqs={2412},.active=true};
+		radio->created=true;
+		size_t bar_size=ar.bar_size;
+		uint64_t completed=t->pipes[3].completed;
+		ar.bar_size=0;
+		int scan_error=ath12k_radio_test_start_scan(radio->hw,&request);
+		ar.bar_size=bar_size;
+		check(!scan_error&&radio->scan_cookie==43&&radio->failed&&t->failed);
+		radio->scan_cookie=0,radio->failed=false,radio->created=false,t->failed=false;
+		*(uint32_t*)t->pipes[3].tx.remote.cpu=htole32(t->pipes[3].tx.position);
+		check(!ath12k_ce_poll(t));
+		t->pipes[3].completed=completed;
 		mutex_lock_uninterruptible(&radio->hw->wiphy->lock),state_locked=true;
 		for(unsigned i=0;i<=ATH12K_EVENT_LIMIT;i++)check(!ath12k_htc_receive(t,mgmt,sizeof(mgmt)));
 		check(t->overflow&&t->queued==ATH12K_EVENT_LIMIT);
@@ -506,6 +535,19 @@ static int transport_selftest(void){
 	check(!ath12k_transport_quiesce(&ar,true)&&!t->published&&!t->dp&&!t->management);
 	check(!ath12k_transport_destroy(&ar)&&!ar.transport);
 	t=NULL;
+	check((radio=zalloc(sizeof(*radio))));
+	radio->ar=&ar,radio->scan_cookie=42;
+	skb_queue_head_init(&radio->state_events);
+	check((radio->hw=ieee80211_alloc_hw(0,&test_ops)));
+	check((radio->queue=alloc_ordered_workqueue("ath12k-reset-test",0)));
+	INIT_DELAYED_WORK(&radio->work,idle_work);
+	check((radio->events_queue=alloc_ordered_workqueue("ath12k-reset-events",0)));
+	INIT_DELAYED_WORK(&radio->events_work,idle_work);
+	ar.radio=radio;
+	int reset_error=ath12k_pci_test_failed_reset(&ar);
+	if(!ar.radio)radio=NULL;
+	check(reset_error==EIO&&radio&&ar.radio==radio&&radio->scan_cookie==42);
+	ar.radio=NULL;
 	log_info("ath12k transport self-test: %u checks passed",checks);
 	r=0;
 out:
@@ -521,6 +563,7 @@ out:
 			cancel_delayed_work_sync(&radio->events_work);
 			destroy_workqueue(radio->events_queue);
 		}
+		if(radio->queue){cancel_delayed_work_sync(&radio->work);destroy_workqueue(radio->queue);}
 		if(state_locked)mutex_unlock(&radio->hw->wiphy->lock);
 		while((skb=skb_dequeue(&radio->state_events)))kfree_skb(skb);
 		if(radio->hw)ieee80211_free_hw(radio->hw);

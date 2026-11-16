@@ -38,7 +38,7 @@ struct ieee80211_local{
 	size_t scan_channel;
 	uint64_t scan_cookie,scan_due,mlme_deadline;
 	spinlock scan_lock;
-	bool hw_scanning,scan_complete,scan_aborted;
+	bool hw_scanning,scan_complete,scan_aborted,scan_cancelled;
 	struct ieee80211_key keys[9];
 	uint64_t rx_results[IEEE80211_RX_RESULT_COUNT];
 	unsigned rx_logged[2][3];

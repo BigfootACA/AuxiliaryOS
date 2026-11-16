@@ -24,6 +24,10 @@ static int ieee80211_stop(net_device*dev){
 	struct ieee80211_local*l=dev->private;
 	mutex_lock_uninterruptible(&l->hw.wiphy->lock);
 	ieee80211_abort_scan(l->hw.wiphy);
+	if(l->hw.wiphy->scanning){
+		mutex_unlock(&l->hw.wiphy->lock);
+		return EBUSY;
+	}
 	ieee80211_mgd_deauth(l->hw.wiphy,&l->wdev,3);
 	if(l->added&&l->ops->remove_interface)l->ops->remove_interface(&l->hw,&l->vif);
 	l->added=false;
@@ -94,13 +98,17 @@ fail:
 	return r;
 }
 
-void ieee80211_unregister_hw(struct ieee80211_hw*hw){
+int ieee80211_unregister_hw(struct ieee80211_hw*hw){
 	struct ieee80211_local*l=hw_to_local(hw);
+	int r;
+	if(l->wdev.netdev&&l->wdev.netdev->registered){
+		r=netdev_unregister(l->wdev.netdev);
+		if(r)return r;
+	}
 	wiphy_unregister(hw->wiphy);
 	uintn_t flags=spinlock_lock_irqsave(&l->rx_queue.lock);
 	l->accepting=false;
 	spinlock_unlock_irqrestore(&l->rx_queue.lock,flags);
-	if(l->wdev.netdev&&l->wdev.netdev->registered)netdev_unregister(l->wdev.netdev);
 	cancel_delayed_work_sync(&l->scan_work);
 	cancel_delayed_work_sync(&l->mlme_work);
 	cancel_work_sync(&l->rx_work);
@@ -111,6 +119,7 @@ void ieee80211_unregister_hw(struct ieee80211_hw*hw){
 	l->wdev.netdev=NULL;
 	free(l->vif.drv_priv);
 	l->vif.drv_priv=NULL;
+	return 0;
 }
 
 void ieee80211_free_hw(struct ieee80211_hw*hw){

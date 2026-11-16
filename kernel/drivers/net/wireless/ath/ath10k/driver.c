@@ -47,7 +47,29 @@ static bool ath10k_irq(unsigned irq,void*priv){
 
 static int stop(struct ath10k_core*ar){
 	int r;
-	ath10k_radio_unregister(ar);
+	uint64_t cookie=0;
+	if(ar->hw){
+		mutex_lock_uninterruptible(&ar->hw->wiphy->lock);
+		ar->hw->wiphy->closing=true;
+		mutex_unlock(&ar->hw->wiphy->lock);
+	}
+	mutex_lock_uninterruptible(&ar->io);
+	bool scan_active=ar->hw&&ar->scan_active;
+	mutex_unlock(&ar->io);
+	if(scan_active){
+		for(unsigned i=0;i<ar->n_irq;i++)irq_disable(ar->irqs[i]);
+		if(ar->ce.published){r=ath10k_ce_interrupts(&ar->ce,false);if(r)return r;}
+		r=ath10k_snoc_shutdown(&ar->snoc);
+		if(r)return r;
+		mutex_lock_uninterruptible(&ar->io);
+		if(ar->scan_active)cookie=ar->scan_cookie,ar->scan_active=false;
+		ar->wmi.error=ENODEV;
+		mutex_unlock(&ar->io);
+		if(cookie)ieee80211_scan_completed(ar->hw,cookie,true);
+	}
+	if(ar->hw)ieee80211_flush_queues(ar->hw);
+	r=ath10k_radio_unregister(ar);
+	if(r)return r;
 	for(unsigned i=0;i<ar->n_irq;i++)irq_disable(ar->irqs[i]);
 	if(ar->ce.published&&(r=ath10k_ce_interrupts(&ar->ce,false)))return r;
 	if((r=ath10k_snoc_shutdown(&ar->snoc)))return r;
@@ -58,6 +80,10 @@ static int stop(struct ath10k_core*ar){
 	if((r=ath10k_snoc_deinit(&ar->snoc)))return r;
 	return ath10k_power_off(ar);
 }
+
+#ifdef CONFIG_FULL_SELFTEST
+int ath10k_test_stop(struct ath10k_core*ar){return stop(ar);}
+#endif
 
 int ath10k_pump(struct ath10k_core*ar,uint64_t now){
 	int r;

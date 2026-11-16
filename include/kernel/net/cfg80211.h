@@ -116,6 +116,7 @@ struct wireless_dev{
 	uint64_t mic_failure_ms,tkip_blocked_ms;
 };
 
+struct cfg80211_scan_tracker;
 struct wiphy{
 	mutex lock;
 	const struct cfg80211_ops*ops;
@@ -141,6 +142,7 @@ struct wiphy{
 	size_t n_bss;
 	struct cfg80211_scan_request scan_req;
 	uint64_t scan_cookie,scan_generation;
+	struct cfg80211_scan_tracker*scan_tracker;
 	ipcbus_kproperty*info,*regulatory;
 	ipcbus_kproperty*device_prop,*instance_prop;
 	ipcbus_kproperty*interface_prop,*rfkill_prop;
@@ -157,6 +159,14 @@ extern bool cfg80211_valid_ies(const uint8_t*ies,size_t len);
 extern int cfg80211_inform_bss(struct wiphy*wiphy,uint32_t freq,int32_t signal,const uint8_t*bssid,uint16_t capability,uint16_t interval,const uint8_t*ies,size_t len);
 extern struct cfg80211_bss*cfg80211_get_bss(struct wiphy*wiphy,const uint8_t*bssid,uint32_t freq);
 extern void cfg80211_scan_done(struct wiphy*wiphy,uint64_t cookie,bool aborted);
+extern int cfg80211_scan_tracker_get(const char*path,ipcbus_kconn*owner,struct cfg80211_scan_tracker**out);
+extern void cfg80211_scan_tracker_put(struct cfg80211_scan_tracker*tracker);
+extern uint64_t cfg80211_scan_tracker_instance(struct cfg80211_scan_tracker*tracker);
+extern uint64_t cfg80211_scan_tracker_started(struct cfg80211_scan_tracker*tracker);
+extern bool cfg80211_scan_tracker_completed(struct cfg80211_scan_tracker*tracker,uint64_t cookie);
+#ifdef CONFIG_FULL_SELFTEST
+extern void cfg80211_test_drop_scan_event(struct wiphy*wiphy);
+#endif
 extern bool cfg80211_netdev_is_wireless(net_device*netdev);
 extern void cfg80211_rx_auth(struct wireless_dev*wdev,const uint8_t*frame,size_t len,uint16_t status,bool complete);
 extern void cfg80211_rx_assoc_resp(struct wireless_dev*wdev,const uint8_t*frame,size_t len,uint16_t status);

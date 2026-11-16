@@ -160,7 +160,7 @@ void mac80211_hwsim_destroy(struct ieee80211_hw*hw){
 	/* A selftest may temporarily replace wiphy->radio with its own object. */
 	r = hw->priv;
 	(void)rfkill_unregister(&r->rfkill);
-	ieee80211_unregister_hw(hw);
+	if(ieee80211_unregister_hw(hw))return;
 	hwsim_remove(hw->priv);
 	ieee80211_free_hw(hw);
 }

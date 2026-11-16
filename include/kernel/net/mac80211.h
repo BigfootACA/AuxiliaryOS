@@ -103,7 +103,7 @@ struct ieee80211_hw{
 
 extern struct ieee80211_hw*ieee80211_alloc_hw(size_t priv_size,const struct ieee80211_ops*ops);
 extern int ieee80211_register_hw(struct ieee80211_hw*hw);
-extern void ieee80211_unregister_hw(struct ieee80211_hw*hw);
+extern int ieee80211_unregister_hw(struct ieee80211_hw*hw);
 extern void ieee80211_free_hw(struct ieee80211_hw*hw);
 extern struct ieee80211_hw*wiphy_to_ieee80211_hw(struct wiphy*wiphy);
 extern void ieee80211_rx_irqsafe(struct ieee80211_hw*hw,struct sk_buff*skb);
@@ -112,5 +112,7 @@ extern void ieee80211_flush_queues(struct ieee80211_hw*hw);
 extern void ieee80211_scan_completed(struct ieee80211_hw*hw,uint64_t cookie,bool aborted);
 #ifdef CONFIG_FULL_SELFTEST
 extern void ieee80211_test_hold_scan(struct ieee80211_hw *hw);
+extern void ieee80211_test_hold_hardware_scan(struct ieee80211_hw *hw);
+extern bool ieee80211_test_hardware_scan_cancelled(void);
 #endif
 #endif

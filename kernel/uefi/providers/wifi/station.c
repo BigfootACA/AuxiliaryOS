@@ -159,6 +159,7 @@ static void destroy_station(efi_domain*domain,efi_wifi_station*station){
 	if(station->bus)release_claim(domain,station,true);
 	if(station->events)ipcbus_ksub_destroy(station->events);
 	if(station->bus)ipcbus_kconn_destroy(station->bus);
+	cfg80211_scan_tracker_put(station->scan_tracker);
 	if(station->backing)efi_domain_free_owned(domain,station->backing,1);
 	if(station->stubs)efi_domain_free_owned(domain,station->stubs,1);
 	efi_wifi_credential_clear(station);
@@ -228,6 +229,8 @@ static int start_station(efi_domain*domain,efi_wifi_state*state,const char*path,
 	int(*hook)(efi_domain*)=__atomic_load_n(&test_claimed,__ATOMIC_ACQUIRE);
 	if(hook&&(r=hook(domain)))goto release;
 #endif
+	r=cfg80211_scan_tracker_get(path,station->bus,&station->scan_tracker);
+	if(r)goto release;
 	r=ipcbus_kconn_subscribe(station->bus,path,"Events",1,&station->events);
 	if(r)goto release;
 	r=prepare_protocols(domain,station);
@@ -254,6 +257,7 @@ fail:
 	if(station->stubs)efi_domain_free_owned(domain,station->stubs,1);
 	if(station->events)ipcbus_ksub_destroy(station->events);
 	if(station->bus)ipcbus_kconn_destroy(station->bus);
+	cfg80211_scan_tracker_put(station->scan_tracker);
 	efi_wifi_credential_clear(station);
 	crypto_memzero(station,sizeof(*station));
 	free(station);

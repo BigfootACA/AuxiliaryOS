@@ -147,6 +147,10 @@ static bool ath12k_irq(unsigned irq,void*arg){
 	return true;
 }
 
+#ifdef CONFIG_FULL_SELFTEST
+static struct ath12k_pci*test_failed_reset;
+#endif
+
 /*
  * Linux ath12k_mhi_stop: mhi_power_down(graceful) for a running firmware. A
  * device in RDDM or SYS_ERR does not complete MHI reset; pm.c skips it there,
@@ -170,10 +174,17 @@ static int stop_mhi(struct ath12k_pci*ar){
 static int stop_transport(struct ath12k_pci*ar){
 	int r=ath12k_transport_quiesce(ar,false);
 	if(r&&r!=EBUSY)return r;
-	ath12k_radio_stop(ar);
+	ath12k_radio_quiesce(ar);
 	SHUTDOWN_STEP(ar,MHI_STOP);
-	if((r=stop_mhi(ar)))return r;
+	#ifdef CONFIG_FULL_SELFTEST
+	r=ar==__atomic_load_n(&test_failed_reset,__ATOMIC_ACQUIRE)?EIO:stop_mhi(ar);
+	#else
+	r=stop_mhi(ar);
+	#endif
+	if(r)return r;
 	if((r=pci_clear_master_checked(ar->pdev)))return r;
+	r=ath12k_radio_stop(ar);
+	if(r)return r;
 	if((r=ath12k_transport_quiesce(ar,true)))return r;
 	if(ar->qrtr){
 		if((r=qrtr_mhi_remove(ar->qrtr)))return r;
@@ -183,6 +194,17 @@ static int stop_transport(struct ath12k_pci*ar){
 	if(ar->qmi.dev&&(r=ath12k_qmi_deinit(&ar->qmi,true)))return r;
 	return pci_clear_master_checked(ar->pdev);
 }
+
+#ifdef CONFIG_FULL_SELFTEST
+int ath12k_pci_test_stop(struct ath12k_pci*ar){return stop_transport(ar);}
+
+int ath12k_pci_test_failed_reset(struct ath12k_pci*ar){
+	__atomic_store_n(&test_failed_reset,ar,__ATOMIC_RELEASE);
+	int r=stop_transport(ar);
+	__atomic_store_n(&test_failed_reset,NULL,__ATOMIC_RELEASE);
+	return r;
+}
+#endif
 
 static int free_vectors(pci_dev*pdev){
 	if(pdev->msi_checked)return pci_free_irq_vectors_checked(pdev);

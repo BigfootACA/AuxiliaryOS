@@ -111,8 +111,8 @@ fail:
 static void aic8800_disconnect(usb_interface*interface){
 	aic8800*dev=usb_get_intfdata(interface);
 	if(!dev)return;
+	if(dev->hw){if(ieee80211_unregister_hw(dev->hw))return;ieee80211_free_hw(dev->hw);}
 	usb_set_intfdata(interface,NULL);
-	if(dev->hw){ieee80211_unregister_hw(dev->hw);ieee80211_free_hw(dev->hw);}
 	if(dev->firmware)release_firmware(dev->firmware);
 	if(dev->claimed)usb_release_interface_claim(interface,dev);
 	free(dev);

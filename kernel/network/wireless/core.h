@@ -3,6 +3,11 @@
 #define _WIRELESS_CORE_H
 #include<kernel/net/cfg80211.h>
 
+struct cfg80211_scan_tracker{
+	unsigned refs;
+	uint64_t instance,started,completed;
+};
+
 extern int cfg80211_bus_register(struct wiphy*wiphy);
 extern void cfg80211_bus_unregister(struct wiphy*wiphy);
 extern void cfg80211_event(struct wireless_dev*wdev,const char*type,int status,const void*frame,size_t len,bool private);

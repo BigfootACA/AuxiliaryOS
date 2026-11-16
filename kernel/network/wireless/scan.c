@@ -59,7 +59,9 @@ struct cfg80211_bss*cfg80211_get_bss(struct wiphy*p,const uint8_t*bssid,uint32_t
 int cfg80211_start_scan(struct wiphy*p,const struct cfg80211_scan_request*req){
 	int r;
 	if(!p->ops->scan)return EOPNOTSUPP;
+	if(p->closing)return ENODEV;
 	if(p->reg_pending||p->scanning||p->wdev->state!=CFG80211_IDLE)return EBUSY;
+	if(p->scan_cookie>=INT64_MAX)return EOVERFLOW;
 	if(!req->n_channels||req->n_channels>CFG80211_MAX_CHANNELS||
 		req->ssid_len>IEEE80211_MAX_SSID_LEN)return EINVAL;
 	for(size_t i=0;i<req->n_channels;i++){
@@ -68,9 +70,13 @@ int cfg80211_start_scan(struct wiphy*p,const struct cfg80211_scan_request*req){
 	}
 	p->scan_req=*req;
 	p->scan_req.cookie=++p->scan_cookie;
+	__atomic_store_n(&p->scan_tracker->started,p->scan_cookie,__ATOMIC_RELEASE);
 	p->scanning=true;
 	r=p->ops->scan(p,&p->scan_req);
-	if(r)p->scanning=false;
+	if(r){
+		p->scanning=false;
+		__atomic_store_n(&p->scan_tracker->completed,p->scan_cookie,__ATOMIC_RELEASE);
+	}
 	cfg80211_update_state(p->wdev);
 	return r;
 }
@@ -78,6 +84,7 @@ int cfg80211_start_scan(struct wiphy*p,const struct cfg80211_scan_request*req){
 void cfg80211_scan_done(struct wiphy*p,uint64_t cookie,bool aborted){
 	if(!p->scanning||cookie!=p->scan_req.cookie)return;
 	p->scanning=false;
+	__atomic_store_n(&p->scan_tracker->completed,cookie,__ATOMIC_RELEASE);
 	p->scan_generation++;
 	cfg80211_event(p->wdev,"ScanDone",aborted?ECANCELED:0,NULL,0,false);
 	cfg80211_rsn_scan_done(p->wdev,aborted);

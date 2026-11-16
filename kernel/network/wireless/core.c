@@ -47,6 +47,9 @@ struct wiphy*wiphy_new(const struct cfg80211_ops*ops,size_t priv_size){
 	struct wiphy*p;
 	if(!ops||priv_size>SIZE_MAX-sizeof(*p))return NULL;
 	if(!(p=zalloc(sizeof(*p)+priv_size)))return NULL;
+	p->scan_tracker=zalloc(sizeof(*p->scan_tracker));
+	if(!p->scan_tracker){free(p);return NULL;}
+	p->scan_tracker->refs=1;
 	mutex_init(&p->lock,"wiphy");
 	p->ops=ops;
 	p->auth_types=1;
@@ -75,6 +78,7 @@ int wiphy_register(struct wiphy*p){
 	if(!phy_events&&(r=ipcbus_kchannel_create("/kernel/wireless","Events",&phy_events)))goto out;
 	if(next_index==UINT32_MAX){r=ENOSPC;goto out;}
 	p->index=next_index++;
+	p->scan_tracker->instance=(uint64_t)p->index+1;
 	snprintf(p->name,sizeof(p->name),"phy%u",p->index);
 	p->wdev->wiphy=p;
 	if(!p->dev)p->dev=p->wdev->netdev->parent;
@@ -108,7 +112,38 @@ void wiphy_unregister(struct wiphy*p){
 }
 
 void wiphy_free(struct wiphy*p){
-	if(p&&!p->registered)free(p);
+	if(p&&!p->registered){cfg80211_scan_tracker_put(p->scan_tracker);free(p);}
+}
+
+int cfg80211_scan_tracker_get(const char*path,ipcbus_kconn*owner,struct cfg80211_scan_tracker**out){
+	int r=ENODEV;
+	uint64_t id=ipcbus_kconn_id(owner);
+	if(!path||!id||!out)return EINVAL;
+	*out=NULL;
+	mutex_lock_uninterruptible(&cfg80211_mutex);
+	for(struct wiphy*p=wiphys;p;p=p->next){
+		mutex_lock_uninterruptible(&p->lock);
+		if(!p->closing&&p->registered&&p->wdev&&p->wdev->owner==id&&!strcmp(p->wdev->path,path)){
+			__atomic_add_fetch(&p->scan_tracker->refs,1,__ATOMIC_RELAXED);
+			*out=p->scan_tracker,r=0;
+		}
+		mutex_unlock(&p->lock);
+		if(!r)break;
+	}
+	mutex_unlock(&cfg80211_mutex);
+	return r;
+}
+
+void cfg80211_scan_tracker_put(struct cfg80211_scan_tracker*tracker){
+	if(tracker&&__atomic_sub_fetch(&tracker->refs,1,__ATOMIC_ACQ_REL)==0)free(tracker);
+}
+
+uint64_t cfg80211_scan_tracker_instance(struct cfg80211_scan_tracker*tracker){return tracker?tracker->instance:0;}
+uint64_t cfg80211_scan_tracker_started(struct cfg80211_scan_tracker*tracker){
+	return tracker?__atomic_load_n(&tracker->started,__ATOMIC_ACQUIRE):0;
+}
+bool cfg80211_scan_tracker_completed(struct cfg80211_scan_tracker*tracker,uint64_t cookie){
+	return tracker&&cookie&&__atomic_load_n(&tracker->completed,__ATOMIC_ACQUIRE)>=cookie;
 }
 
 const struct ieee80211_channel*ieee80211_get_channel(struct wiphy*p,uint32_t freq){

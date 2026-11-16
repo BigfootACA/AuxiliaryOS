@@ -362,6 +362,7 @@ extern int ipcbus_kconn_create(size_t pool_size,ipcbus_kconn**out);
 extern void ipcbus_kconn_shutdown(ipcbus_kconn*conn);
 /* A connection for the window subsystem's trusted internal broker calls. */
 extern int ipcbus_kconn_create_window(size_t pool_size, ipcbus_kconn **out);
+extern uint64_t ipcbus_kconn_id(ipcbus_kconn*conn);
 extern void ipcbus_kconn_destroy(ipcbus_kconn*conn);
 extern int ipcbus_kconn_subscribe(ipcbus_kconn*conn,const char*path,const char*name,uint64_t cookie,ipcbus_ksub**out);
 // UP and the property's value first if it exists, then every new one

@@ -27,9 +27,14 @@ struct ath12k_radio{
 	struct ath12k_peer_map peer;
 	uint64_t reorder[ATH12K_DP_PEER_TIDS];
 	bool peer_created,up,assoc_confirm,indoor;
-	bool authorized;
+	bool authorized,scan_cancelled;
 	bool created,started,registered,stopping,failed,described,checked;
 };
 
 extern void ath12k_radio_events(work_struct*work);
+#ifdef CONFIG_FULL_SELFTEST
+extern void ath12k_radio_test_cancel_scan(struct ieee80211_hw*hw);
+extern int ath12k_radio_test_start_scan(struct ieee80211_hw*hw,struct cfg80211_scan_request*request);
+extern int ath12k_radio_test_event(struct ath12k_radio*radio,const struct sk_buff*skb);
+#endif
 #endif

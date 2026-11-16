@@ -965,6 +965,7 @@ int ipcbus_kconn_create_window(size_t pool_size, ipcbus_kconn **out)
 		(*out)->internal_trust = 1;
 	return r;
 }
+uint64_t ipcbus_kconn_id(ipcbus_kconn*conn){return conn?conn->id:0;}
 
 void ipcbus_kconn_destroy(ipcbus_kconn*conn){
 	if(!conn)return;
