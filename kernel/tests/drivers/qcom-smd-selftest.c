@@ -5,6 +5,7 @@
 #include<defines.h>
 #include<errno.h>
 #include<stdint.h>
+#include<stdatomic.h>
 #include<stdlib.h>
 #include<string.h>
 #include<kernel/core/log.h>
@@ -128,9 +129,9 @@ static int send_wait_worker(void*private){
 
 static int destroy_worker(void*private){
 	smd_race*race=private;
-	__atomic_store_n(&race->destroy_started,1,__ATOMIC_RELEASE);
+	atomic_store_explicit(&race->destroy_started,1,memory_order_release);
 	(void)qcom_smd_channel_destroy(race->channel);
-	__atomic_store_n(&race->destroy_done,1,__ATOMIC_RELEASE);
+	atomic_store_explicit(&race->destroy_done,1,memory_order_release);
 	return 0;
 }
 
@@ -149,7 +150,7 @@ static int race_callback(
 static int rx_owner_worker(void*private){
 	smd_race*race=private;
 	int r=qcom_smd_channel_rx(race->channel,race_callback,race);
-	__atomic_store_n(&race->rx_result,r,__ATOMIC_RELEASE);
+	atomic_store_explicit(&race->rx_result,r,memory_order_release);
 	return 0;
 }
 
@@ -483,7 +484,7 @@ static int smd_lifecycle_cases(void){
 		destroy=start_task("smd-destroy",destroy_worker,&race);
 		if(check(destroy!=NULL,"start removal during the callback")){
 			for(unsigned i=0;i<TEST_TIMEOUT_MS;i++){
-				if(__atomic_load_n(&race.destroy_started,__ATOMIC_ACQUIRE))break;
+				if(atomic_load_explicit(&race.destroy_started,memory_order_acquire))break;
 				task_msleep(1);
 			}
 			for(unsigned i=0;i<TEST_TIMEOUT_MS;i++){
@@ -493,7 +494,7 @@ static int smd_lifecycle_cases(void){
 			}
 			check(send_result==ENODEV,
 				"removal rejects new channel operations while a callback runs");
-			check(!__atomic_load_n(&race.destroy_done,__ATOMIC_ACQUIRE),
+			check(!atomic_load_explicit(&race.destroy_done,memory_order_acquire),
 				"removal waits for the active callback to return");
 		}else r=EIO;
 	}else r=EIO;
@@ -508,7 +509,7 @@ static int smd_lifecycle_cases(void){
 		failed++;
 		log_error("FAIL: RX owner task exits cleanly");
 	}
-	check(__atomic_load_n(&race.destroy_done,__ATOMIC_ACQUIRE),
+	check(atomic_load_explicit(&race.destroy_done,memory_order_acquire),
 		"removal completes after callback draining");
 	if(!destroy&&channel)qcom_smd_channel_destroy(channel);
 	return r;

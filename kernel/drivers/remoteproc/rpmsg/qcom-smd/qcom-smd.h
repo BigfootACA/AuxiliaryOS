@@ -8,6 +8,7 @@
 #include<stdbool.h>
 #include<stddef.h>
 #include<stdint.h>
+#include<stdatomic.h>
 #include<stdlib.h>
 #include<string.h>
 #include<kernel/task/sync.h>
