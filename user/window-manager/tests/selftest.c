@@ -3444,6 +3444,7 @@ static void test_scene_owner(void){
 	check(!wm_owner_matches(&caller,&surface),"a client without a live surface cannot authorize an action");
 }
 
+<<<<<<< HEAD
 static void test_kernel_owned_gesture_route(void){
 	wm_state state;
 	wm_action_mock mock;
@@ -3588,6 +3589,40 @@ static void test_claimed_back_progress_survives_resolve(void){
 	wm_test_window_fixture=false;
 }
 
+static void test_safe_area_geometry(void){
+	wm_state state={0};
+	gui_window_manager_window window={
+		.id=11,.width=480,.height=800,.title="Application",
+	};
+	wm_frame_geometry geometry;
+	state.output_width=480;
+	state.output_height=800;
+	state.mobile_layout=true;
+	state.status_h=32;
+	state.nav_h=48;
+	state.safe_left=10;
+	state.safe_top=30;
+	state.safe_right=12;
+	state.safe_bottom=8;
+	check(wm_safe_area_window_geometry(&state,&window,false,&geometry)==0&&
+		geometry.x==10&&geometry.y==40&&geometry.width==458&&geometry.height==704,
+		"a normal window keeps its chrome and all four cutout insets");
+	check(wm_safe_area_window_geometry(&state,&window,true,&geometry)==0&&
+		geometry.x==10&&geometry.y==30&&geometry.width==458&&geometry.height==762,
+		"a fullscreen window keeps only the cutout insets");
+	state.cutout_extend_ids[state.cutout_extend_count++]=window.id;
+	check(wm_safe_area_window_geometry(&state,&window,false,&geometry)==0&&
+		geometry.x==0&&geometry.y==32&&geometry.width==480&&geometry.height==720,
+		"an extending normal window ignores the cutout but not the shell chrome");
+	check(wm_safe_area_window_geometry(&state,&window,true,&geometry)==0&&
+		geometry.x==0&&geometry.y==0&&geometry.width==480&&geometry.height==800,
+		"an extending fullscreen window covers the output");
+	state.safe_left=state.safe_right=state.safe_top=state.safe_bottom=0;
+	state.mobile_layout=false;
+	check(wm_safe_area_window_geometry(&state,&window,false,&geometry)==1,
+		"desktop windows keep their own placement when no fullscreen policy asks");
+}
+
 int main(int argc,char**argv){
 	if(argc==2&&!strcmp(argv[1],"--scene-ipc"))return wm_test_scene_ipc(0);
 	if(argc==3&&!strcmp(argv[1],"--scene-shell"))return wm_test_scene_shell((unsigned)strtoul(argv[2],NULL,10));
@@ -3647,6 +3682,7 @@ int main(int argc,char**argv){
 	test_resize_preview_deferred_present();
 	test_resize_preview_present_path();
 	test_claimed_back_progress_survives_resolve();
+	test_safe_area_geometry();
 	if(failures){
 		printf("window-manager selftest: %u failure(s)\n",failures);
 		return 1;

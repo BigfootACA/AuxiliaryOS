@@ -640,6 +640,64 @@ int gui_wm_client_workarea(const char*path,uint32_t*top,uint32_t*bottom){
 	return r;
 }
 
+int gui_wm_client_set_safe_area(
+	const char*path,uint32_t window_id,
+	uint32_t left,uint32_t top,uint32_t right,uint32_t bottom
+){
+	ipcbus_writer writer;
+	if(!window_id||window_id==WINDOW_UAPI_ID_AUTO){errno=EINVAL;return -1;}
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"id");
+	ipcbus_write_int(&writer,window_id);
+	ipcbus_write_key(&writer,"left");
+	ipcbus_write_int(&writer,left);
+	ipcbus_write_key(&writer,"top");
+	ipcbus_write_int(&writer,top);
+	ipcbus_write_key(&writer,"right");
+	ipcbus_write_int(&writer,right);
+	ipcbus_write_key(&writer,"bottom");
+	ipcbus_write_int(&writer,bottom);
+	ipcbus_write_map_end(&writer);
+	return wm_call(path,"SetSafeArea",&writer,NULL,WM_CLIENT_ACTION_TIMEOUT_MS);
+}
+
+int gui_wm_client_safe_area(const char*path,gui_safe_insets*insets){
+	ipcbus_result result={.timeout_ms=WM_CLIENT_TIMEOUT_MS};
+	int64_t left,top,right,bottom;
+	int bus,r=0;
+	if(!insets){errno=EINVAL;return -1;}
+	if((bus=gui_bus())<0)return -1;
+	if(ipcbus_read_property(bus,path?:WM_BUS_PATH,"SafeArea",&result)<0)return -1;
+	if(!wm_number(result.value,"left",0,UINT32_MAX,&left)||
+		!wm_number(result.value,"top",0,UINT32_MAX,&top)||
+		!wm_number(result.value,"right",0,UINT32_MAX,&right)||
+		!wm_number(result.value,"bottom",0,UINT32_MAX,&bottom)){
+		errno=EPROTO;
+		r=-1;
+	}else *insets=(gui_safe_insets){
+		.left=(uint32_t)left,.top=(uint32_t)top,
+		.right=(uint32_t)right,.bottom=(uint32_t)bottom,
+	};
+	ipcbus_result_release(bus,&result);
+	return r;
+}
+
+int gui_wm_client_set_cutout_extend(
+	const char*path,uint32_t window_id,bool extend
+){
+	ipcbus_writer writer;
+	if(!window_id||window_id==WINDOW_UAPI_ID_AUTO){errno=EINVAL;return -1;}
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"id");
+	ipcbus_write_int(&writer,window_id);
+	ipcbus_write_key(&writer,"extend");
+	ipcbus_write_bool(&writer,extend);
+	ipcbus_write_map_end(&writer);
+	return wm_call(path,"SetCutoutExtend",&writer,NULL,WM_CLIENT_ACTION_TIMEOUT_MS);
+}
+
 /*
  * The pixels a snapshot or screenshot answered, mapped: their description
  * in *info, the mapping in *map of *map_size bytes. -1 and errno with

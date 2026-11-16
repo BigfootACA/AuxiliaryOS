@@ -139,6 +139,17 @@ extern int gui_wm_client_set_workarea(
 extern int gui_wm_client_set_rotation_lock(const char*path,uint32_t window_id,bool locked);
 /* The insets the manager keeps windows clear of: the shell's bars, or its defaults. */
 extern int gui_wm_client_workarea(const char*path,uint32_t*top,uint32_t*bottom);
+/* Publish the shell's cutout-safe insets for its window. */
+extern int gui_wm_client_set_safe_area(
+	const char*path,uint32_t window_id,
+	uint32_t left,uint32_t top,uint32_t right,uint32_t bottom
+);
+/* The shell's cutout-safe insets, zero until the shell publishes them. */
+extern int gui_wm_client_safe_area(const char*path,gui_safe_insets*insets);
+/* Let window_id draw under the cutout; ordinary windows stay inside the safe area. */
+extern int gui_wm_client_set_cutout_extend(
+	const char*path,uint32_t window_id,bool extend
+);
 extern int gui_wm_client_snapshot(
 	const char*path,uint32_t window_id,uint64_t birth,uint32_t width,uint32_t height,
 	void*pixels,size_t capacity,struct wm_snapshot_info*result

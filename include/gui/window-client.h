@@ -21,6 +21,7 @@
 #include<gui/accessibility.h>
 #include<gui/eink.h>
 #include<gui/geometry.h>
+#include<gui/safe-area.h>
 #include<gui/window-configuration.h>
 #include<gui/safe-area.h>
 

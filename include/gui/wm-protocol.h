@@ -6,6 +6,7 @@
 #include<stdint.h>
 #include<sys/window.h>
 #include<gui/shell-prefs.h>
+#include<gui/safe-area.h>
 
 /*
  * The window manager of display N, on IPCBUS at WM_BUS_PREFIX "N":
@@ -27,6 +28,11 @@
  *   InjectKey {code, pressed}
  *   SetWorkarea {id, top, bottom}
  *                              the shell's window only
+ *   SetSafeArea {id, left, top, right, bottom}
+ *                              the shell's window only
+ *   SetCutoutExtend {id, extend}
+ *                              the caller's window may draw into the cutout
+ *   SafeArea                   {left, top, right, bottom}, as last set
  *   Activity                   {timestamp, launcherRequests}
  *   EnterKiosk, ExitKiosk     administrator-only policy changes
  *   KioskStatus               {active, id}
@@ -72,7 +78,8 @@
 #define WM_CHANGE_PREFS    UINT32_C(0x00000008)
 #define WM_CHANGE_KIOSK    UINT32_C(0x00000010)
 #define WM_CHANGE_SCENE    UINT32_C(0x00000020)
-#define WM_CHANGE_ALL      UINT32_C(0x0000003f)
+#define WM_CHANGE_SAFEAREA UINT32_C(0x00000040)
+#define WM_CHANGE_ALL      UINT32_C(0x0000007f)
 #define WM_SCENE_TASK_MAX 64U
 
 #define WM_LAYOUT_MODE_SPLIT 1U

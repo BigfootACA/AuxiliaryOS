@@ -224,10 +224,18 @@ typedef struct shell_state{
 	/* Firmware form-factor policy; preferences may only refine this policy. */
 	uint32_t form_factor;
 	bool eink_mode;
+	/* The panel's native cutout geometry; the current rotation turns it into insets. */
+	gui_safe_area output_safe_area;
+	gui_safe_insets safe_insets;
 	/* prefs.dpi was resolved from the output; save writes it back as automatic. */
 	bool dpi_auto;
 	uint32_t status_h;
 	uint32_t nav_h;
+	uint32_t published_safe_left;
+	uint32_t published_safe_top;
+	uint32_t published_safe_right;
+	uint32_t published_safe_bottom;
+	bool safe_area_published;
 	shell_lock lock;
 	shell_session_menu session_menu;
 	shell_ime ime;
@@ -2303,17 +2311,61 @@ static void shell_read_rotation(shell_state*state){
 	state->rotation=configuration.rotation;
 }
 
+static void shell_publish_safe_area(shell_state*state){
+	uint32_t id;
+	if(!state||!state->window)return;
+	id=aux_lv_window_id(state->window);
+	if(!id)return;
+	if(state->safe_area_published&&
+		state->published_safe_left==state->safe_insets.left&&
+		state->published_safe_top==state->safe_insets.top&&
+		state->published_safe_right==state->safe_insets.right&&
+		state->published_safe_bottom==state->safe_insets.bottom)return;
+	if(gui_wm_client_set_safe_area(
+		state->wm_path,id,state->safe_insets.left,state->safe_insets.top,
+		state->safe_insets.right,state->safe_insets.bottom
+	)<0)return;
+	state->published_safe_left=state->safe_insets.left;
+	state->published_safe_top=state->safe_insets.top;
+	state->published_safe_right=state->safe_insets.right;
+	state->published_safe_bottom=state->safe_insets.bottom;
+	state->safe_area_published=true;
+}
+
 static void shell_update_safe_area(shell_state*state){
+	gui_safe_area area;
+	uint32_t status,nav,gap;
+	if(!state)return;
+	area=state->output_safe_area;
+	if(gui_safe_area_empty(&area)&&state->prefs.cutout_w&&state->prefs.cutout_h&&
+		state->prefs.cutout_x>=0&&state->prefs.cutout_y>=0)
+		(void)gui_safe_area_add_cutout(
+			&area,(uint32_t)state->prefs.cutout_x,(uint32_t)state->prefs.cutout_y,
+			state->prefs.cutout_w,state->prefs.cutout_h
+		);
+	if(gui_safe_area_insets(
+		&area,state->rotation_lock.rotation,state->width,state->height,
+		&state->safe_insets
+	)<0)memset(&state->safe_insets,0,sizeof(state->safe_insets));
+	status=shell_prefs_scale(WM_MOBILE_STATUS_HEIGHT_BASE,state->prefs.dpi);
+	nav=state->prefs.nav==SHELL_PREFS_NAV_GESTURES?
+		shell_prefs_scale(8,state->prefs.dpi):
+		shell_prefs_scale(WM_MOBILE_NAV_HEIGHT_BASE,state->prefs.dpi);
+	gap=shell_prefs_scale(4,state->prefs.dpi);
+	state->status_h=status+(state->safe_insets.top?state->safe_insets.top+gap:0);
+	state->nav_h=nav+(state->safe_insets.bottom?state->safe_insets.bottom+gap:0);
+	if(state->status_h+state->nav_h>=state->height){
+		state->status_h=state->height/5;
+		state->nav_h=state->height/6;
+		memset(&state->safe_insets,0,sizeof(state->safe_insets));
+	}
+	shell_read_rotation(state);
+	(void)gui_rotation_lock_event(&state->rotation_lock,state->rotation);
 	if(shell_is_handheld(state)){
 		state->status_h=0;
 		state->nav_h=0;
-		return;
 	}
-	shell_read_rotation(state);
-	shell_prefs_safe_area(
-		&state->prefs,state->width,state->height,state->rotation,
-		&state->status_h,&state->nav_h
-	);
+	shell_publish_safe_area(state);
 }
 
 static uint32_t shell_ime_height(const shell_state*state){
@@ -6018,8 +6070,18 @@ static void shell_build_status_chrome(shell_state*state){
 	lv_obj_t*bar=state->mobile_status,*trail;
 	bool cutout_left=shell_prefs_cutout_left(&state->prefs,state->width,state->height,
 		state->rotation);
-	lv_obj_set_style_pad_hor(bar,(int32_t)shell_prefs_scale(SHELL_MOBILE_EDGE+4U,dpi),0);
-	lv_obj_set_style_pad_ver(bar,0,0);
+	uint32_t gap=shell_prefs_scale(4,dpi);
+	lv_obj_set_style_pad_left(
+		bar,(int32_t)(shell_prefs_scale(SHELL_MOBILE_EDGE+4U,dpi)+state->safe_insets.left),0
+	);
+	lv_obj_set_style_pad_right(
+		bar,(int32_t)(shell_prefs_scale(SHELL_MOBILE_EDGE+4U,dpi)+
+			state->safe_insets.right),0
+	);
+	lv_obj_set_style_pad_top(
+		bar,(int32_t)(state->safe_insets.top?state->safe_insets.top+gap:0),0
+	);
+	lv_obj_set_style_pad_bottom(bar,0,0);
 	lv_obj_set_flex_flow(bar,cutout_left?LV_FLEX_FLOW_ROW_REVERSE:LV_FLEX_FLOW_ROW);
 	lv_obj_set_flex_align(bar,LV_FLEX_ALIGN_SPACE_BETWEEN,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
 	state->clock_label=lv_label_create(bar);
@@ -6061,20 +6123,25 @@ static void shell_build_mobile_nav_buttons(shell_state*state){
 }
 
 static void shell_build_mobile_ui(shell_state*state,lv_obj_t*screen){
-	uint32_t workspace_y;
+	uint32_t workspace_x,workspace_y,workspace_w;
 	uint32_t workspace_h,shade_height,shade_limit;
 	shell_update_safe_area(state);
 	if(shell_is_handheld(state)){
-		state->status_h=0;
-		state->nav_h=0;
+		workspace_x=state->safe_insets.left;
+		workspace_y=state->safe_insets.top;
+		workspace_w=state->width>workspace_x+state->safe_insets.right?
+			state->width-workspace_x-state->safe_insets.right:1;
+		workspace_h=state->height>workspace_y+state->safe_insets.bottom?
+			state->height-workspace_y-state->safe_insets.bottom:1;
 		state->mobile_status=NULL;
 		state->mobile_nav=NULL;
 		state->mobile_workspace=lv_obj_create(screen);
 		if(!state->mobile_workspace)return;
 		lv_obj_set_size(
-			state->mobile_workspace,(int32_t)state->width,(int32_t)state->height
+			state->mobile_workspace,(int32_t)workspace_w,(int32_t)workspace_h
 		);
-		lv_obj_align(state->mobile_workspace,LV_ALIGN_TOP_LEFT,0,0);
+		lv_obj_align(state->mobile_workspace,LV_ALIGN_TOP_LEFT,
+			(int32_t)workspace_x,(int32_t)workspace_y);
 		lv_obj_set_style_bg_color(state->mobile_workspace,state->theme.background,0);
 		lv_obj_set_style_bg_opa(state->mobile_workspace,LV_OPA_TRANSP,0);
 		lv_obj_set_style_border_width(state->mobile_workspace,0,0);
@@ -6085,8 +6152,8 @@ static void shell_build_mobile_ui(shell_state*state,lv_obj_t*screen){
 		lv_obj_add_flag(state->mobile_workspace,LV_OBJ_FLAG_CLICKABLE);
 		lv_obj_add_event_cb(state->mobile_workspace,shell_gesture_event,LV_EVENT_ALL,NULL);
 		shell_harden_chrome(state->mobile_workspace);
-		state->shade_limit=(int32_t)state->height;
-		state->shade_height=(int32_t)state->height;
+		state->shade_limit=(int32_t)workspace_h;
+		state->shade_height=(int32_t)workspace_h;
 		state->mobile_shade=shell_create_shade_panel(state,screen);
 		shell_filter_apps(state);
 		shell_refresh_mobile_workspace(state);
@@ -6098,7 +6165,10 @@ static void shell_build_mobile_ui(shell_state*state,lv_obj_t*screen){
 		shell_refresh_handheld_overlay(state);
 		return;
 	}
+	workspace_x=state->safe_insets.left;
 	workspace_y=state->status_h;
+	workspace_w=state->width>state->safe_insets.left+state->safe_insets.right?
+		state->width-state->safe_insets.left-state->safe_insets.right:1;
 	workspace_h=state->height>state->status_h+state->nav_h?
 		state->height-state->status_h-state->nav_h:1;
 	shade_limit=state->height>workspace_y?state->height-workspace_y:0;
@@ -6139,14 +6209,24 @@ static void shell_build_mobile_ui(shell_state*state,lv_obj_t*screen){
 		lv_obj_clear_flag(indicator,LV_OBJ_FLAG_CLICKABLE);
 		lv_obj_center(indicator);
 	}else shell_build_mobile_nav_buttons(state);
+	lv_obj_set_style_pad_left(state->mobile_nav,(int32_t)state->safe_insets.left,0);
+	lv_obj_set_style_pad_right(state->mobile_nav,(int32_t)state->safe_insets.right,0);
+	lv_obj_set_style_pad_bottom(
+		state->mobile_nav,
+		(int32_t)(state->safe_insets.bottom?
+			state->safe_insets.bottom+shell_prefs_scale(4,state->prefs.dpi):0),0
+	);
 	/* Off the bar's row, at its right end as Android places its keyboard switch. */
 	if((state->ime_button=shell_create_ime_button(state->mobile_nav,(int32_t)state->nav_h))){
 		lv_obj_add_flag(state->ime_button,LV_OBJ_FLAG_IGNORE_LAYOUT);
 		lv_obj_align(state->ime_button,LV_ALIGN_RIGHT_MID,0,0);
 	}
 	state->mobile_workspace=lv_obj_create(screen);
-	lv_obj_set_size(state->mobile_workspace,(int32_t)state->width,(int32_t)workspace_h);
-	lv_obj_align(state->mobile_workspace,LV_ALIGN_TOP_LEFT,0,(int32_t)workspace_y);
+	lv_obj_set_size(state->mobile_workspace,(int32_t)workspace_w,(int32_t)workspace_h);
+	lv_obj_align(
+		state->mobile_workspace,LV_ALIGN_TOP_LEFT,
+		(int32_t)workspace_x,(int32_t)workspace_y
+	);
 	lv_obj_set_style_bg_color(state->mobile_workspace,state->theme.background,0);
 	lv_obj_set_style_bg_opa(state->mobile_workspace,LV_OPA_TRANSP,0);
 	lv_obj_set_style_border_width(state->mobile_workspace,0,0);
@@ -7601,6 +7681,8 @@ static int shell_open(shell_state*state){
 	/* The kernel shows the wordmark while the desktop gets ready; nothing once the boot menu took it. */
 	(void)gui_window_output_boot_logo(state->output,WINDOW_BOOT_LOGO_REVEAL,0,0,0);
 	if(gui_window_caps_dpi(&caps,&state->output_dpi)<0)state->output_dpi=0;
+	if(gui_window_caps_safe_area(&caps,&state->output_safe_area)<0)
+		gui_safe_area_clear(&state->output_safe_area);
 	shell_resolve_dpi(state);
 	state->eink_mode=state->prefs.mode==SHELL_PREFS_MODE_EINK;
 	gui_rotation_lock_init(&state->rotation_lock,0,state->prefs.rotation_locked);

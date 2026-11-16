@@ -19,6 +19,7 @@ target-user-gui-lvgl += $(O)/user/gui/gfx2d-client.c.o
 target-user-gui-lvgl += $(O)/user/gui/lvgl-app-host.c.o
 target-user-gui-lvgl += $(O)/user/gui/shell-prefs.c.o
 target-user-gui-lvgl += $(O)/user/gui/rotation-lock.c.o
+target-user-gui-lvgl += $(O)/user/gui/safe-area.c.o
 target-user-gui-lvgl += $(O)/user/gui/form-factor.c.o
 target-user-gui-lvgl += $(O)/user/gui/window-configuration.c.o
 target-user-gui-lvgl += $(O)/user/gui/wallpaper-client.c.o
@@ -256,6 +257,13 @@ $(O)/user/gui-rotation-selftest.elf: $(target-user-gui-rotation-selftest)
 
 gui-rotation-selftest: $(O)/user/gui-rotation-selftest.elf
 .PHONY: gui-rotation-selftest
+
+target-user-gui-cutout-selftest += $(O)/user/gui/tests/cutout-selftest.c.o
+target-user-gui-cutout-selftest += $(O)/user/gui/safe-area.c.o
+$(O)/user/gui-cutout-selftest.elf: $(target-user-gui-cutout-selftest)
+
+gui-cutout-selftest: $(O)/user/gui-cutout-selftest.elf
+.PHONY: gui-cutout-selftest
 
 target-user-gui-window-client-selftest += $(O)/user/gui/tests/window-client-selftest.c.o
 target-user-gui-window-client-selftest += $(O)/user/gui/tests/window-fake.c.o

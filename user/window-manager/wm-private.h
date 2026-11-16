@@ -48,6 +48,7 @@ enum wm_frame_request{
 #define WM_BOTTOM_EDGE_REVEAL 2
 #define WM_DESKTOP_LIST_MAX 16U
 #define WM_FULLSCREEN_MAX 8U
+#define WM_CUTOUT_EXTEND_MAX 16U
 #define WM_TRANSIENT_MAX 64U
 #define WM_ICON_POOL_ENTRIES 24U
 #define WM_ICON_DEFAULT_SIZE shell_prefs_px(16U)
@@ -317,6 +318,13 @@ struct wm_state{
 	shell_prefs prefs;
 	uint32_t status_h;
 	uint32_t nav_h;
+	uint32_t status_chrome_h;
+	uint32_t nav_chrome_h;
+	uint32_t safe_left;
+	uint32_t safe_top;
+	uint32_t safe_right;
+	uint32_t safe_bottom;
+	bool safe_area_published;
 	uint32_t ime_h;
 	bool mobile_layout;
 	bool ime_visible;
@@ -381,6 +389,8 @@ struct wm_state{
 	/* Clients that asked for the whole output: no frame, no inset, over the chrome. */
 	wm_window_ref fullscreen_refs[WM_FULLSCREEN_MAX];
 	size_t fullscreen_count;
+	uint32_t cutout_extend_ids[WM_CUTOUT_EXTEND_MAX];
+	size_t cutout_extend_count;
 	struct wm_transient transients[WM_TRANSIENT_MAX];
 	size_t transient_count;
 	/* Process groups stopped by HandheldLifecycle, released on every owner loss. */
@@ -406,6 +416,8 @@ struct wm_state{
 	int workarea_property;
 	uint32_t workarea_shown_top;
 	uint32_t workarea_shown_bottom;
+	int safe_area_property;
+	gui_safe_insets safe_area_shown;
 	int activity_property;
 	uint64_t activity_shown_ms;
 	int navigation_property;
@@ -518,6 +530,14 @@ extern int wm_state_reset_workarea(wm_state*state);
 extern int wm_state_reflow_output(wm_state*state);
 /* The insets windows keep clear of now: the shell's, or the defaults until it says. */
 extern void wm_state_workarea(const wm_state*state,uint32_t*top,uint32_t*bottom);
+extern int wm_state_set_safe_area(wm_state*state,const gui_safe_insets*insets);
+extern int wm_state_set_cutout_extend(wm_state*state,uint32_t id,bool extend);
+extern bool wm_state_cutout_extended(const wm_state*state,uint32_t id);
+/* The target rectangle for a normal window, or a fullscreen one. 1 means leave it alone. */
+extern int wm_safe_area_window_geometry(
+	const wm_state*state,const gui_window_manager_window*window,bool fullscreen,
+	wm_frame_geometry*geometry
+);
 extern int wm_frame_reserve(wm_state*state,size_t needed);
 extern int wm_dispatch_frame_request(wm_state*state,uint32_t type,uint32_t id);
 extern int wm_frame_compute_geometry(
