@@ -297,6 +297,10 @@ int gui_wm_client_set_split_ratio(const char*path,uint32_t ratio){
 	return wm_call(path,"SetSplitRatio",&writer,NULL,WM_CLIENT_ACTION_TIMEOUT_MS);
 }
 
+int gui_wm_client_float(const char*path,uint32_t window_id){
+	return wm_call_window(path,"Float",window_id,NULL);
+}
+
 int gui_wm_client_show_desktop(const char*path){
 	return wm_call(path,"ShowDesktop",NULL,NULL,WM_CLIENT_ACTION_TIMEOUT_MS);
 }

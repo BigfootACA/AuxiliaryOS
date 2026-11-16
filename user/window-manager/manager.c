@@ -4813,6 +4813,15 @@ static int32_t wm_on_set_split_ratio(int bus,ipcbus_call*call,const ipcbus_messa
 		wm_bus_error(call,errno):0;
 }
 
+static int32_t wm_on_float(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	uint32_t id;
+	(void)bus;
+	if(wm_bus_window(message,&id)<0||
+		wm_authorize_window_control(userdata,message,id)<0)
+		return wm_bus_error(call,errno);
+	return wm_tablet_float_begin(userdata,id)<0?wm_bus_error(call,errno):0;
+}
+
 static int32_t wm_on_show_desktop(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	(void)bus;
 	if(wm_require_shell_authority(userdata,message)<0)return wm_bus_error(call,errno);
@@ -5677,6 +5686,7 @@ int wm_bus_open(wm_state*state){
 		{"SetCutoutExtend",wm_on_set_cutout_extend,false,false,2},
 		{"Split",wm_on_split,false,true,3},
 		{"SetSplitRatio",wm_on_set_split_ratio,false,true,1},
+		{"Float",wm_on_float,false,true,1},
 	};
 	wm_bus_method*bindings;
 	gid_t gid=getegid();

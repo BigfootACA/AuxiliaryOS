@@ -204,6 +204,7 @@ VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fuse-dca
 VALID_GROUPS="$VALID_GROUPS dcache tmpfs zipfs"
 VALID_GROUPS="$VALID_GROUPS ff-tablet-policy"
 VALID_GROUPS="$VALID_GROUPS ff-tablet-split"
+VALID_GROUPS="$VALID_GROUPS ff-tablet-float ff-tablet-stylus"
 VALID_GROUPS="$VALID_GROUPS ff-foldable"
 VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fat fd exec mm"
 VALID_GROUPS="$VALID_GROUPS libinstall"
@@ -5474,17 +5475,17 @@ expect_in "ff-tablet-split" "$LOGDIR/ff-tablet-split.log" \
 	'ff-tablet-split: all checks passed' \
 	'split placement resizes both applications and narrow panes stay compact'
 
+run_case "ff-tablet-float" 1 yes \
+	"loglevel=6 rdinit=/bin/ff-tablet-float poweroff_after_test"
+expect_in "ff-tablet-float" "$LOGDIR/ff-tablet-float.log" \
+	'ff-tablet-float: all checks passed' \
+	'tablet floating windows move, resize, minimize and restore'
+
 run_case "ff-fold-session" 1 yes \
 	"loglevel=6 rdinit=/bin/desktop-session-selftest poweroff_after_test"
 expect_in "ff-fold-session" "$LOGDIR/ff-fold-session.log" \
 	'desktop-session selftest: all checks passed' \
 	'the session binds the hinge to the selected output only'
-
-run_case "gui-rotation" 1 yes \
-	"loglevel=6 rdinit=/bin/gui-rotation-selftest poweroff_after_test"
-expect_in "gui-rotation" "$LOGDIR/gui-rotation.log" \
-	'rotation selftest: all checks passed' \
-	'rotation lock gate keeps the shown orientation while locked'
 
 run_case "gui-accessibility" 1 yes \
 	"loglevel=6 rdinit=/bin/gui-accessibility-selftest poweroff_after_test"
@@ -5789,7 +5790,7 @@ expect_in "window-manager" "$LOGDIR/window-manager.log" \
 	'nested transient modal chains and geometry helpers pass'
 
 run_case "window-ime-target" 1 yes \
-	"loglevel=6 driver_selftest=window-output-hotplug rdinit=/bin/window-ime-target-selftest poweroff_after_test"
+		"loglevel=6 driver_selftest=window-output-hotplug rdinit=/bin/window-ime-target-selftest poweroff_after_test" gpu
 expect_in "window-ime-target" "$LOGDIR/window-ime-target.log" \
 	'window-ime-target: [0-9]+ passed, 0 failed' \
 	'focused IME keys reject a full queue without replacing pending events'

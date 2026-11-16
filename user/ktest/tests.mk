@@ -943,7 +943,7 @@ $(O)/user/ktests/window-manager-selftest.o: $(window-manager-selftest-objects)
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -Wl,--wrap=wm_state_open,--wrap=wm_state_close -o $@ $(filter %.o,$^)
-	@$(call objcopy-applet,window_manager_selftest_main,window_manager_activation_selftest_main,window_manager_tablet_split_selftest_main)
+	@$(call objcopy-applet,window_manager_selftest_main,window_manager_activation_selftest_main,window_manager_tablet_split_selftest_main,window_manager_tablet_float_selftest_main)
 ktests-aggregates += $(O)/user/ktests/window-manager-selftest.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
 

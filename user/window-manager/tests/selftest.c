@@ -4366,6 +4366,109 @@ int window_manager_tablet_split_selftest_main(int argc,char**argv){
 	return 0;
 }
 
+static void test_tablet_float_layout(void){
+	gui_tablet_float_layout layout;
+	gui_rect workspace={.x=0,.y=0,.width=1200,.height=700};
+	check(gui_tablet_float_layout_make(
+		&workspace,0,200,200,&layout
+	)==0&&layout.bounds.width==800&&layout.bounds.height==525&&
+		layout.bounds.x==200&&layout.bounds.y==87,
+		"tablet floating geometry centres a two-thirds workspace window");
+	check(gui_tablet_float_layout_make(
+		&workspace,1,200,200,&layout
+	)==0&&layout.inset==32&&layout.bounds.x==232&&layout.bounds.y==119,
+		"successive floating windows cascade without leaving the workspace");
+	errno=0;
+	check(gui_tablet_float_layout_make(
+		&workspace,0,1201,200,&layout
+	)<0&&errno==ENOSPC,
+		"a floating window larger than the workspace is refused");
+}
+
+static void test_tablet_float_manager(void){
+	wm_state state;
+	static wm_action_mock mock;
+	wm_frame frame={
+		.client_id=31,.frame_id=41,.alive=true,.visible=true,
+		.client_x=10,.client_y=80,.client_width=200,.client_height=150,
+		.client_border_width=WM_BORDER_WIDTH,
+	};
+	wm_frame peer={
+		.client_id=32,.frame_id=42,.alive=true,.visible=true,
+		.client_x=800,.client_y=80,.client_width=300,.client_height=300,
+		.client_border_width=WM_BORDER_WIDTH,
+	};
+	wm_frame*frames[]={&frame,&peer};
+	wm_frame_geometry origin;
+	wm_frame_geometry peer_origin;
+	uint32_t width,height;
+	wm_mock_state_init(&state,&mock);
+	state.output_width=1200;
+	state.output_height=800;
+	state.tablet_layout=true;
+	gui_form_factor_policy_init(&state.form_policy,GUI_FORM_FACTOR_TABLET);
+	state.frames=frames;
+	state.frame_count=1;
+	check(wm_tablet_float_begin(&state,31)==0&&frame.visible&&!frame.minimized&&
+		frame.snap==WM_FRAME_SNAP_NONE&&!frame.maximized&&mock.count>0&&
+		frame.client_width>=WM_MIN_CLIENT_WIDTH&&frame.normal_valid,
+		"tablet floating placement restores a normal decorated window");
+	width=frame.client_width;
+	height=frame.client_height;
+	check(wm_move_frame(&state,&frame,100,120)==0&&
+		frame.client_x==100&&frame.client_y==120,
+		"a tablet floating window can be moved");
+	origin=(wm_frame_geometry){
+		.x=frame.client_x,.y=frame.client_y,
+		.width=frame.client_width,.height=frame.client_height,
+	};
+	check(wm_frame_resize_border(
+		&state,&frame,&origin,
+		WINDOW_INPUT_REGION_BORDER_RIGHT|WINDOW_INPUT_REGION_BORDER_BOTTOM,
+		60,40
+	)==0&&frame.client_width==width+60&&frame.client_height==height+40,
+		"a tablet floating window can be resized from its border");
+	check(wm_frame_minimize(&state,&frame)==0&&frame.minimized&&!frame.visible,
+		"a tablet floating window can be minimized");
+	check(wm_frame_restore(&state,&frame)==0&&!frame.minimized&&frame.visible,
+		"a minimized tablet floating window can be restored");
+	state.frame_count=2;
+	check(wm_tablet_split_begin(&state,31,32,6000)==0&&
+		state.tablet_split.active,
+		"a floating window can start from a live split");
+	peer_origin=(wm_frame_geometry){
+		.x=peer.client_x,.y=peer.client_y,
+		.width=peer.client_width,.height=peer.client_height,
+	};
+	mock.transient_action=WM_TEST_RESIZE;
+	mock.transient_id=31;
+	mock.transient_failures=1;
+	mock.transient_error=EIO;
+	errno=0;
+	check(wm_tablet_float_begin(&state,31)<0&&errno==EIO&&
+		state.tablet_split.active&&
+		peer.client_x==peer_origin.x&&peer.client_y==peer_origin.y&&
+		peer.client_width==peer_origin.width&&peer.client_height==peer_origin.height,
+		"a failed float leaves the split and its peer unchanged");
+	mock.transient_failures=0;
+	check(wm_tablet_float_begin(&state,31)==0&&!state.tablet_split.active&&
+		frame.snap==WM_FRAME_SNAP_NONE&&peer.snap==WM_FRAME_SNAP_NONE,
+		"a successful float tears down the split only after placement");
+}
+
+int window_manager_tablet_float_selftest_main(int argc,char**argv){
+	(void)argc;(void)argv;
+	failures=0;
+	test_tablet_float_layout();
+	test_tablet_float_manager();
+	if(failures){
+		printf("ff-tablet-float: %u failure(s)\n",failures);
+		return 1;
+	}
+	puts("ff-tablet-float: all checks passed");
+	return 0;
+}
+
 static void test_kiosk_policy(void){
 	wm_kiosk_policy policy={0};
 	static wm_state state={0};

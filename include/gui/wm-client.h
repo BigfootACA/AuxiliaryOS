@@ -50,6 +50,7 @@ extern int gui_wm_client_split(
 	const char*path,uint32_t left_id,uint32_t right_id,uint32_t ratio
 );
 extern int gui_wm_client_set_split_ratio(const char*path,uint32_t ratio);
+extern int gui_wm_client_float(const char*path,uint32_t window_id);
 extern int gui_wm_client_show_desktop(const char*path);
 extern int gui_wm_client_enter_kiosk(const char*path,uint32_t window_id);
 extern int gui_wm_client_exit_kiosk(const char*path);

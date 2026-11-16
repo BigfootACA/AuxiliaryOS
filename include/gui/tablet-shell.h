@@ -14,6 +14,11 @@ typedef struct gui_tablet_split_layout{
 	gui_rect divider;
 }gui_tablet_split_layout;
 
+typedef struct gui_tablet_float_layout{
+	gui_rect bounds;
+	uint32_t inset;
+}gui_tablet_float_layout;
+
 extern int gui_tablet_split_layout_make(
 	const gui_rect*workspace,uint32_t divider_width,uint32_t ratio,
 	uint32_t minimum_left_width,uint32_t minimum_right_width,
@@ -23,6 +28,10 @@ extern int gui_tablet_split_ratio_at(
 	const gui_rect*workspace,uint32_t divider_width,int64_t x,
 	uint32_t minimum_left_width,uint32_t minimum_right_width,
 	uint32_t*ratio
+);
+extern int gui_tablet_float_layout_make(
+	const gui_rect*workspace,uint32_t cascade,uint32_t minimum_width,
+	uint32_t minimum_height,gui_tablet_float_layout*layout
 );
 
 #endif

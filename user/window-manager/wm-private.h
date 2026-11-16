@@ -685,6 +685,7 @@ extern int wm_tablet_split_apply(wm_state*state);
 extern bool wm_tablet_split_contains(const wm_state*state,uint32_t client_id);
 extern void wm_tablet_split_reconcile(wm_state*state);
 extern void wm_tablet_split_forget(wm_state*state,uint32_t client_id);
+extern int wm_tablet_float_begin(wm_state*state,uint32_t client_id);
 extern bool wm_tablet_split_input(
 	wm_state*state,const struct window_event*event
 );

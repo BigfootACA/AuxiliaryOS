@@ -309,6 +309,42 @@ void wm_tablet_split_forget(wm_state*state,uint32_t client_id){
 	wm_tablet_split_restore(state,other);
 }
 
+static uint32_t wm_tablet_frame_index(const wm_state*state,const wm_frame*frame){
+	for(size_t index=0;index<state->frame_count;index++)
+		if(state->frames[index]==frame)return (uint32_t)index;
+	return 0;
+}
+
+int wm_tablet_float_begin(wm_state*state,uint32_t client_id){
+	wm_frame*frame;
+	gui_rect workspace;
+	gui_tablet_float_layout layout;
+	wm_frame_geometry target;
+	uint64_t border;
+	if(!state||!client_id||!state->form_policy.floating){errno=EINVAL;return -1;}
+	frame=wm_tablet_find(state,client_id);
+	if(!frame){errno=ENOENT;return -1;}
+	if(!frame->visible||frame->minimized){errno=EBUSY;return -1;}
+	if(wm_tablet_split_workspace(state,&workspace)<0)return -1;
+	border=(uint64_t)frame->client_border_width*2U;
+	if(gui_tablet_float_layout_make(
+		&workspace,wm_tablet_frame_index(state,frame),
+		wm_tablet_minimum_width(frame),WM_MIN_CLIENT_HEIGHT+(uint32_t)border,
+		&layout
+	)<0)return -1;
+	if(wm_tablet_rect_geometry(
+		&layout.bounds,frame->client_border_width,&target
+	)<0)return -1;
+	wm_tablet_split_forget(state,client_id);
+	if(wm_frame_apply_geometry(state,frame,&target)<0)return -1;
+	frame->maximized=false;
+	frame->snap=WM_FRAME_SNAP_NONE;
+	wm_frame_capture_normal(frame);
+	frame->chrome_pending=true;
+	state->changes|=WM_CHANGE_WINDOWS;
+	return 0;
+}
+
 static bool wm_tablet_split_divider_hit(
 	wm_state*state,int64_t x,int64_t y,gui_tablet_split_layout*layout
 ){

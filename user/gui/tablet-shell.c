@@ -3,6 +3,7 @@
 #include<gui/tablet-shell.h>
 #include<errno.h>
 #include<limits.h>
+#include<sys/param.h>
 
 int gui_tablet_split_layout_make(
 	const gui_rect*workspace,uint32_t divider_width,uint32_t ratio,
@@ -66,5 +67,39 @@ int gui_tablet_split_ratio_at(
 	if(position<minimum)position=minimum;
 	if(position>maximum)position=maximum;
 	*ratio=(uint32_t)position;
+	return 0;
+}
+
+int gui_tablet_float_layout_make(
+	const gui_rect*workspace,uint32_t cascade,uint32_t minimum_width,
+	uint32_t minimum_height,gui_tablet_float_layout*layout
+){
+	uint32_t width,height,inset,step,x,y;
+	if(!workspace||!layout||!workspace->width||!workspace->height){
+		errno=EINVAL;
+		return -1;
+	}
+	if(minimum_width>workspace->width||minimum_height>workspace->height){
+		errno=ENOSPC;
+		return -1;
+	}
+	width=MIN(workspace->width,(uint32_t)((uint64_t)workspace->width*2U/3U));
+	height=MIN(workspace->height,(uint32_t)((uint64_t)workspace->height*3U/4U));
+	if(width<minimum_width)width=minimum_width;
+	if(height<minimum_height)height=minimum_height;
+	step=MIN(workspace->width/32U,32U);
+	inset=(uint32_t)(((uint64_t)step*cascade)%(step*4U+1U));
+	x=workspace->x+(workspace->width-width)/2U+inset;
+	y=workspace->y+(workspace->height-height)/2U+inset;
+	if(x+(int32_t)width>workspace->x+workspace->width){
+		x=workspace->x+workspace->width-width;
+	}else if(x<workspace->x)x=workspace->x;
+	if(y+(int32_t)height>workspace->y+workspace->height){
+		y=workspace->y+workspace->height-height;
+	}else if(y<workspace->y)y=workspace->y;
+	*layout=(gui_tablet_float_layout){
+		.bounds={.x=x,.y=y,.width=width,.height=height},
+		.inset=inset,
+	};
 	return 0;
 }
