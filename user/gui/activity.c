@@ -19,6 +19,9 @@ bool gui_window_event_is_activity(const struct window_event*event){
 	case WINDOW_EVENT_TOUCH_DOWN:
 	case WINDOW_EVENT_TOUCH_MOTION:
 	case WINDOW_EVENT_TOUCH_UP:
+	case WINDOW_EVENT_STYLUS_DOWN:
+	case WINDOW_EVENT_STYLUS_MOTION:
+	case WINDOW_EVENT_STYLUS_UP:
 	case WINDOW_EVENT_ACCESSIBILITY_ACTION:
 		return true;
 	case WINDOW_EVENT_ROTARY:
@@ -30,6 +33,7 @@ bool gui_window_event_is_activity(const struct window_event*event){
 uint64_t gui_window_event_activity_ms(const struct window_event*event){
 	if(!gui_window_event_is_activity(event)||
 		event->type==WINDOW_EVENT_ACCESSIBILITY_ACTION)return 0;
+	if(WINDOW_EVENT_IS_STYLUS(event->type))return event->stylus.timestamp_ms;
 	return event->input.timestamp_ms;
 }
 

@@ -5546,6 +5546,12 @@ expect_in "ff-tablet-policy" "$LOGDIR/ff-tablet-policy.log" \
 	'form-factor selftest: all checks passed' \
 	'display and input capabilities select a shared Phone or Tablet policy'
 
+run_case "ff-tablet-stylus" 1 yes \
+	"loglevel=6 rdinit=/bin/gui-stylus-selftest poweroff_after_test"
+expect_in "ff-tablet-stylus" "$LOGDIR/ff-tablet-stylus.log" \
+	'ff-tablet-stylus: all checks passed' \
+	'applications receive pressure, tilt and eraser state apart from touch'
+
 run_case "desktop-shell-network" 1 yes \
 	"loglevel=6 rdinit=/bin/desktop-shell-network-selftest poweroff_after_test"
 expect_in "desktop-shell-network" "$LOGDIR/desktop-shell-network.log" \

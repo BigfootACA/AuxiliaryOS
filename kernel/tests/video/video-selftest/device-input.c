@@ -367,6 +367,61 @@ void test_window_device_input(void){
 	target->activity=WINDOW_ACTIVITY_RESUMED;
 	target->event_tail=target->event_count=0;
 	other->event_tail=other->event_count=0;
+	target->activity=WINDOW_ACTIVITY_PAUSED;
+	source.type=WINDOW_SEAT_EVENT_STYLUS_CANCEL;
+	target->ui_budget_ns=1000000000U;
+	target->ui_state=WINDOW_UI_PROBE_PENDING;
+	target->ui_due_ns=UINT64_MAX;
+	window_device_seat_event(NULL,&source,&windowdev);
+	check(target->event_count==1&&
+		target->events[target->event_tail].type==WINDOW_EVENT_STYLUS_CANCEL&&
+		target->ui_state==WINDOW_UI_PROBE_CANCELLED,
+		"stylus cancel reaches a paused client and cancels its pending UI probe");
+	{
+		bool manager_cancel=false;
+		for(unsigned index=0;index<other->event_count;index++){
+			unsigned event_index=(other->event_tail+index)%WINDOW_EVENT_QUEUE_SIZE;
+			if(other->events[event_index].type==WINDOW_EVENT_STYLUS_CANCEL&&
+				(other->events[event_index].flags&WINDOW_EVENT_GLOBAL))
+				manager_cancel=true;
+		}
+		check(manager_cancel,
+			"a stylus cancel reaches the manager global input stream");
+	}
+
+	target->activity=WINDOW_ACTIVITY_RESUMED;
+	target->event_tail=target->event_count=0;
+	other->event_tail=other->event_count=0;
+	target->ui_budget_ns=0;
+	target->ui_state=WINDOW_UI_PROBE_IDLE;
+	target->ui_due_ns=0;
+	source.type=WINDOW_SEAT_EVENT_STYLUS_DOWN;
+	source.slot=7;
+	source.source_kind=INPUT_DEVICE_TABLET;
+	source.stylus_flags=WINDOW_STYLUS_TIP|WINDOW_STYLUS_IN_RANGE|WINDOW_STYLUS_ERASER;
+	source.stylus_pressure=50000;
+	source.stylus_tilt_x=12000;
+	source.stylus_tilt_y=-8000;
+	source.input.type=EV_KEY;
+	source.input.code=BTN_TOUCH;
+	source.input.value=1;
+	window_device_seat_event(NULL,&source,&windowdev);
+	check(
+		target->event_count==1&&other->event_count==1&&
+		target->events[target->event_tail].type==WINDOW_EVENT_STYLUS_DOWN&&
+		other->events[other->event_tail].type==WINDOW_EVENT_STYLUS_DOWN&&
+		target->events[target->event_tail].stylus.slot==7&&
+		target->events[target->event_tail].stylus.source_kind==INPUT_DEVICE_TABLET&&
+		target->events[target->event_tail].stylus.flags==
+			(WINDOW_STYLUS_TIP|WINDOW_STYLUS_IN_RANGE|WINDOW_STYLUS_ERASER)&&
+		target->events[target->event_tail].stylus.pressure==50000&&
+		target->events[target->event_tail].stylus.tilt_x==12000&&
+		target->events[target->event_tail].stylus.tilt_y==-8000&&
+		target->events[target->event_tail].stylus.target_frame==47,
+		"stylus events preserve pressure, tilt, eraser state and remain distinct from touch"
+	);
+	target->event_tail=target->event_count=0;
+	other->event_tail=other->event_count=0;
 	source.type=WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_IN;
 	window_device_seat_event(NULL,&source,&windowdev);
 	check(

@@ -151,9 +151,11 @@ struct window_seat_source{
 	input_dev*device;
 	uint64_t source_instance;
 	window_seat_touch touches[WINDOW_SEAT_MAX_TOUCH_SLOTS];
+	window_info stylus_target_info;
 	input_event_data buttons[WINDOW_SEAT_MAX_BUTTON_EVENTS];
 	input_event_data pointer_change;
 	input_event_data touchpad_change;
+	input_event_data stylus_change;
 	input_event_data dial_change;
 	int64_t dial_steps;
 	int absolute_dial_value;
@@ -178,7 +180,14 @@ struct window_seat_source{
 	uint64_t source_generation;
 	int absolute_x;
 	int absolute_y;
+	int64_t stylus_x;
+	int64_t stylus_y;
 	uint32_t pressed_buttons;
+	uint32_t stylus_pressure;
+	uint32_t stylus_target_id;
+	uint32_t stylus_region;
+	int32_t stylus_tilt_x;
+	int32_t stylus_tilt_y;
 	uint32_t gesture_quarantine_slots;
 	uint32_t gesture_replay_slots;
 	uint32_t touchpad_scroll_mask;
@@ -194,6 +203,8 @@ struct window_seat_source{
 	unsigned current_slot;
 	bool absolute_x_changed;
 	bool absolute_y_changed;
+	bool stylus_x_valid;
+	bool stylus_y_valid;
 	bool pointer_changed;
 	bool direct;
 	bool trusted_direct;
@@ -205,6 +216,17 @@ struct window_seat_source{
 	bool touchpad_tap_tracking;
 	bool touchpad_tap_possible;
 	bool gamepad;
+	bool stylus;
+	bool stylus_in_range;
+	bool stylus_tip;
+	bool stylus_eraser;
+	bool stylus_barrel;
+	bool stylus_changed;
+	bool stylus_down_pending;
+	bool stylus_up_pending;
+	bool stylus_cancel_pending;
+	bool stylus_target_valid;
+	bool stylus_delivered;
 	bool used;
 	uint32_t ime_roles;
 	uint64_t ime_id;
@@ -361,6 +383,10 @@ extern void window_seat_pointer_cancel_locked(
 );
 extern void window_seat_pointer_leave_locked(
 	window_seat*seat,input_dev*source,
+	const input_event_data*input,window_seat_batch*batch
+);
+extern void window_seat_validate_stylus_locked(
+	window_seat*seat,bool desktop_changed,
 	const input_event_data*input,window_seat_batch*batch
 );
 extern void window_seat_cancel_touch_locked(

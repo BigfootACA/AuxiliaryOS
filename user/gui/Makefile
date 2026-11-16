@@ -306,6 +306,12 @@ $(O)/user/gui-form-factor-selftest.elf: $(target-user-gui-form-factor-selftest)
 gui-form-factor-selftest: $(O)/user/gui-form-factor-selftest.elf
 .PHONY: gui-form-factor-selftest
 
+target-user-gui-stylus-selftest += $(O)/user/gui/tests/stylus-selftest.c.o
+$(O)/user/gui-stylus-selftest.elf: $(target-user-gui-stylus-selftest)
+
+gui-stylus-selftest: $(O)/user/gui-stylus-selftest.elf
+.PHONY: gui-stylus-selftest
+
 target-user-gui-rotation-selftest += \
 	$(O)/user/gui/tests/rotation-selftest.c.o
 target-user-gui-rotation-selftest += $(O)/user/gui/rotation-lock.c.o

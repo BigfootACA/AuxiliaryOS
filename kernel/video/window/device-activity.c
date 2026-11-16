@@ -214,6 +214,8 @@ static int window_client_activity_set(window_client*client,enum window_activity_
 			WINDOW_EVENT_HAS_TARGET,client->activity_revision,0);
 		window_client_queue_event(client,WINDOW_EVENT_TOUCH_CANCEL,
 			WINDOW_EVENT_HAS_TARGET,client->activity_revision,0);
+		window_client_queue_event(client,WINDOW_EVENT_STYLUS_CANCEL,
+			WINDOW_EVENT_HAS_TARGET,client->activity_revision,0);
 		window_client_queue_event(client,WINDOW_EVENT_KEYBOARD_RESET,
 			WINDOW_EVENT_HAS_TARGET,client->activity_revision,0);
 	}

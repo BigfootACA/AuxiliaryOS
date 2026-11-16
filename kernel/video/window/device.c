@@ -33,6 +33,7 @@
 
 _Static_assert(sizeof(struct window_event) == 152, "window event layout");
 _Static_assert(sizeof(struct window_event_input)==120,"window input event layout");
+_Static_assert(sizeof(struct window_event_stylus)==96,"window stylus event layout");
 /* locks took the padding before target_frame; every other field kept its offset. */
 _Static_assert(offsetof(struct window_event_input,locks)==76,"window input event lock state");
 _Static_assert(offsetof(struct window_event_input,target_frame)==80,"window input event layout");
@@ -182,8 +183,13 @@ static bool window_event_same_source(
 	const struct window_event*previous,const struct window_event*event
 ){
 	uint32_t source_flags=WINDOW_EVENT_HAS_SOURCE;
+	bool stylus=event->type==WINDOW_EVENT_STYLUS_DOWN||
+		event->type==WINDOW_EVENT_STYLUS_MOTION||
+		event->type==WINDOW_EVENT_STYLUS_UP||
+		event->type==WINDOW_EVENT_STYLUS_CANCEL;
 	if((previous->flags&source_flags)!=(event->flags&source_flags))return false;
 	if(!(event->flags&source_flags))return true;
+	if(stylus)return previous->stylus.source_kind==event->stylus.source_kind;
 	return previous->input.source_kind==event->input.source_kind&&
 		previous->input.source_bustype==event->input.source_bustype&&
 		previous->input.source_vendor==event->input.source_vendor&&
@@ -200,6 +206,10 @@ static bool window_event_should_replace(
 ){
 	if(previous->type!=event->type)return false;
 	if(event->type==WINDOW_EVENT_POINTER_MOTION||event->type==WINDOW_EVENT_POINTER_ENTER)return true;
+	if(event->type==WINDOW_EVENT_STYLUS_MOTION)
+		return previous->window_id==event->window_id&&
+			previous->stylus.slot==event->stylus.slot&&
+			window_event_same_source(previous,event);
 	if(event->type!=WINDOW_EVENT_TOUCH_MOTION)return false;
 	return previous->window_id==event->window_id&&
 		previous->input.slot==event->input.slot&&

@@ -79,6 +79,7 @@ int gui_lvgl_selftest_main(int argc,char**argv);
 int gui_resource_qualifier_selftest_main(int argc,char**argv);
 int gui_rotation_selftest_main(int argc,char**argv);
 int gui_shell_prefs_selftest_main(int argc,char**argv);
+int gui_stylus_selftest_main(int argc,char**argv);
 int ff_eink_main(int argc,char**argv);
 int gui_watch_ambient_selftest_main(int argc,char**argv);
 int gui_simd_selftest_main(int argc,char**argv);
@@ -223,6 +224,7 @@ static const multicall_applet applets[]={
 	{"gui-resource-qualifier-selftest",gui_resource_qualifier_selftest_main},
 	{"gui-rotation-selftest",gui_rotation_selftest_main},
 	{"gui-shell-prefs-selftest",gui_shell_prefs_selftest_main},
+	{"gui-stylus-selftest",gui_stylus_selftest_main},
 	{"ff-eink",ff_eink_main},
 	{"gui-watch-ambient-selftest",gui_watch_ambient_selftest_main},
 	{"gui-simd-selftest",gui_simd_selftest_main},

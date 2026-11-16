@@ -158,6 +158,15 @@ static inline bool window_activity_accepts_input(enum window_activity_state stat
 #define WINDOW_EVENT_TOUCH_MOTION       0x31U
 #define WINDOW_EVENT_TOUCH_UP           0x32U
 #define WINDOW_EVENT_TOUCH_CANCEL       0x33U
+#define WINDOW_EVENT_STYLUS_DOWN        0x34U
+#define WINDOW_EVENT_STYLUS_MOTION      0x35U
+#define WINDOW_EVENT_STYLUS_UP          0x36U
+#define WINDOW_EVENT_STYLUS_CANCEL      0x37U
+
+#define WINDOW_EVENT_IS_TOUCH(type) \
+	((type)>=WINDOW_EVENT_TOUCH_DOWN&&(type)<=WINDOW_EVENT_TOUCH_CANCEL)
+#define WINDOW_EVENT_IS_STYLUS(type) \
+	((type)>=WINDOW_EVENT_STYLUS_DOWN&&(type)<=WINDOW_EVENT_STYLUS_CANCEL)
 #define WINDOW_EVENT_MANAGER_ADDED       0x40U
 #define WINDOW_EVENT_MANAGER_REMOVED     0x41U
 #define WINDOW_EVENT_MANAGER_CHANGED     0x42U
@@ -200,6 +209,11 @@ static inline bool window_activity_accepts_input(enum window_activity_state stat
 #define WINDOW_LOCK_CAPS   UINT32_C(0x00000001)
 #define WINDOW_LOCK_NUM    UINT32_C(0x00000002)
 #define WINDOW_LOCK_SCROLL UINT32_C(0x00000004)
+
+#define WINDOW_STYLUS_TIP      UINT32_C(0x00000001)
+#define WINDOW_STYLUS_ERASER   UINT32_C(0x00000002)
+#define WINDOW_STYLUS_BARREL   UINT32_C(0x00000004)
+#define WINDOW_STYLUS_IN_RANGE UINT32_C(0x00000008)
 
 #define WINDOW_EVENT_OVERFLOW   UINT32_C(0x00000001)
 #define WINDOW_EVENT_HAS_SOURCE UINT32_C(0x00000002)
@@ -478,6 +492,25 @@ struct window_event_gesture{
 	__aligned_u64 source_generation;
 };
 
+struct window_event_stylus{
+	__aligned_u64 timestamp_ms;
+	__aligned_u64 sequence;
+	__aligned_s64 local_x;
+	__aligned_s64 local_y;
+	__aligned_s64 global_x;
+	__aligned_s64 global_y;
+	__aligned_u64 target_frame;
+	__aligned_u64 seat_serial;
+	__u32 region;
+	__u32 slot;
+	__u32 flags;
+	__u32 pressure;
+	__s32 tilt_x;
+	__s32 tilt_y;
+	__u32 source_kind;
+	__u32 reserved;
+};
+
 struct window_event{
 	__u32 version;
 	__u32 type;
@@ -503,6 +536,7 @@ struct window_event{
 		struct window_event_activity activity;
 		struct window_event_gesture gesture;
 		struct window_event_ime_key ime_key;
+		struct window_event_stylus stylus;
 		__aligned_u64 payload[12];
 	};
 };

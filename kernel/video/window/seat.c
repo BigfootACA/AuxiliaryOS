@@ -385,6 +385,7 @@ void window_seat_validate_targets_locked(
 			}else touch->target_info=info;
 		}
 	}
+	window_seat_validate_stylus_locked(seat,desktop_changed,input,batch);
 }
 
 void window_seat_pointer_update_locked(

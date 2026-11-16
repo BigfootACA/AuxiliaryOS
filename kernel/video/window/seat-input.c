@@ -537,6 +537,8 @@ static void window_seat_source_init(
 	if(!source->source_generation)
 		source->source_generation=++seat->next_source_generation;
 	source->direct=(device->properties&INPUT_PROP_DIRECT)||device->kind==INPUT_DEVICE_TOUCHSCREEN;
+	source->stylus=window_seat_device_has_stylus(device);
+	if(source->stylus)source->direct=false;
 	source->trusted_direct=(device->properties&INPUT_PROP_DIRECT)&&
 		device->kind==INPUT_DEVICE_TOUCHSCREEN;
 	source->multitouch=source->direct&&
@@ -1662,6 +1664,221 @@ static void window_seat_touch_tracking_locked(
 	touch->change=*input;
 }
 
+static uint32_t window_seat_stylus_pressure(
+	input_dev*device,unsigned code,int value
+){
+	return (uint32_t)window_seat_map_axis(device,code,value,65536U);
+}
+
+static int32_t window_seat_stylus_tilt(input_dev*device,unsigned code,int value){
+	input_absinfo*info=&device->absinfo[code];
+	int64_t minimum=info->minimum,maximum=info->maximum,limit;
+	if(maximum<=minimum)return 0;
+	if(value<minimum)value=(int)minimum;
+	if(value>maximum)value=(int)maximum;
+	if(minimum<0){
+		limit=MAX(-minimum,maximum);
+		if(!limit)return 0;
+		return (int32_t)((int64_t)value*90000/limit);
+	}
+	return (int32_t)(((int64_t)value-minimum)*90000/(maximum-minimum));
+}
+
+static uint32_t window_seat_stylus_flags(const window_seat_source*source){
+	uint32_t flags=0;
+	if(source->stylus_tip||source->stylus_down_pending)flags|=WINDOW_STYLUS_TIP;
+	if(source->stylus_eraser)flags|=WINDOW_STYLUS_ERASER;
+	if(source->stylus_barrel)flags|=WINDOW_STYLUS_BARREL;
+	if(source->stylus_in_range)flags|=WINDOW_STYLUS_IN_RANGE;
+	return flags;
+}
+
+static void window_seat_stylus_clear_contact(window_seat_source*source){
+	source->stylus_pressure=0;
+	source->stylus_tilt_x=0;
+	source->stylus_tilt_y=0;
+}
+
+static void window_seat_stylus_clear_position(window_seat_source*source){
+	source->stylus_x=0;
+	source->stylus_y=0;
+	source->stylus_x_valid=false;
+	source->stylus_y_valid=false;
+}
+
+static void window_seat_stylus_clear_stroke(window_seat_source*source){
+	source->stylus_target_valid=false;
+	source->stylus_target_id=WINDOW_SEAT_TARGET_NONE;
+	source->stylus_region=0;
+	source->stylus_delivered=false;
+	source->stylus_tip=false;
+	window_seat_stylus_clear_contact(source);
+}
+
+static bool window_seat_stylus_hit_locked(
+	window_seat*seat,window_seat_source*source
+){
+	window_hit_info hit;
+	if(!source->stylus_x_valid||!source->stylus_y_valid)return false;
+	if(window_hit_test_locked(
+		seat->compositor,source->stylus_x,source->stylus_y,NULL,&hit
+	)!=0)return false;
+	source->stylus_target_info=hit.window;
+	source->stylus_target_id=hit.window.config.id;
+	source->stylus_region=hit.region;
+	source->stylus_target_valid=true;
+	return true;
+}
+
+static void window_seat_stylus_event_locked(
+	window_seat*seat,window_seat_source*source,
+	window_seat_event_type type,window_seat_batch*batch
+){
+	window_seat_event event;
+	if(type==WINDOW_SEAT_EVENT_STYLUS_CANCEL){
+		if(!source->stylus_delivered)return;
+	}else if(!source->stylus_target_valid)return;
+	event=window_seat_event_create(seat,type,source->device,&source->stylus_change);
+	event.stylus_flags=window_seat_stylus_flags(source);
+	event.stylus_pressure=source->stylus_pressure;
+	event.stylus_tilt_x=source->stylus_tilt_x;
+	event.stylus_tilt_y=source->stylus_tilt_y;
+	window_seat_fill_target(
+		&event,&source->stylus_target_info,
+		source->stylus_x,source->stylus_y,source->stylus_region
+	);
+	(void)window_seat_batch_add(batch,&event);
+}
+
+static void window_seat_stylus_flush_locked(
+	window_seat*seat,window_seat_source*source,window_seat_batch*batch
+){
+	window_seat_event_type type=0;
+	if(source->stylus_cancel_pending){
+		if(source->stylus_delivered)type=WINDOW_SEAT_EVENT_STYLUS_CANCEL;
+	}else if(source->stylus_down_pending){
+		if(window_seat_stylus_hit_locked(seat,source)){
+			window_seat_focus_locked(
+				seat,&source->stylus_target_info,source->device,
+				&source->stylus_change,batch
+			);
+			source->stylus_delivered=true;
+			type=WINDOW_SEAT_EVENT_STYLUS_DOWN;
+		}
+	}else if(source->stylus_up_pending){
+		if(source->stylus_delivered)type=WINDOW_SEAT_EVENT_STYLUS_UP;
+	}else if(source->stylus_changed&&source->stylus_in_range){
+		if(source->stylus_delivered||(!source->stylus_tip&&
+			window_seat_stylus_hit_locked(seat,source)))
+			type=WINDOW_SEAT_EVENT_STYLUS_MOTION;
+	}
+	if(type)window_seat_stylus_event_locked(seat,source,type,batch);
+	if(source->stylus_up_pending||source->stylus_cancel_pending)
+		window_seat_stylus_clear_stroke(source);
+	source->stylus_changed=false;
+	source->stylus_down_pending=false;
+	source->stylus_up_pending=false;
+	source->stylus_cancel_pending=false;
+}
+
+void window_seat_validate_stylus_locked(
+	window_seat*seat,bool desktop_changed,
+	const input_event_data*input,window_seat_batch*batch
+){
+	window_info info;
+	for(size_t index=0;index<seat->source_capacity;index++){
+		window_seat_source*source=&seat->sources[index];
+		if(!source->used||!source->stylus)continue;
+		if(source->stylus_delivered){
+			if(!desktop_changed){
+				if(source->stylus_target_id==WINDOW_SEAT_TARGET_NONE||
+					window_seat_window_info_locked(
+						seat,source->stylus_target_id,&info
+					)!=0){
+					source->stylus_cancel_pending=true;
+					if(input)source->stylus_change=*input;
+					window_seat_stylus_flush_locked(seat,source,batch);
+					continue;
+				}
+				source->stylus_target_info=info;
+				continue;
+			}
+			source->stylus_cancel_pending=true;
+			if(input)source->stylus_change=*input;
+			window_seat_stylus_flush_locked(seat,source,batch);
+		}else if(source->stylus_target_valid){
+			if(desktop_changed||window_seat_window_info_locked(
+				seat,source->stylus_target_id,&info
+			)!=0)source->stylus_target_valid=false;
+			else source->stylus_target_info=info;
+		}
+	}
+}
+
+int window_seat_cancel_stylus(window_seat*seat,window*win){
+	window_compositor*compositor=seat?seat->compositor:NULL;
+	window_seat_batch batch={.seat=seat};
+	uintn_t flags;
+	int r=0;
+	if(unlikely(!compositor||!win))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	if(unlikely(!window_seat_valid_locked(seat)||seat->stopping))r=ENODEV;
+	else if(!window_valid_locked(win,compositor))r=ENOENT;
+	else for(size_t index=0;index<seat->source_capacity;index++){
+		window_seat_source*source=&seat->sources[index];
+		if(!source->used||!source->stylus)continue;
+		if(source->stylus_delivered&&source->stylus_target_id==win->id){
+			source->stylus_cancel_pending=true;
+			window_seat_stylus_flush_locked(seat,source,&batch);
+		}else if(source->stylus_target_valid&&source->stylus_target_id==win->id)
+			source->stylus_target_valid=false;
+	}
+	window_seat_batch_arm_locked(seat,&batch);
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	window_seat_dispatch(seat,&batch);
+	if(!r&&batch.overflow)r=EOVERFLOW;
+	return r;
+}
+
+static void window_seat_stylus_key_locked(
+	window_seat_source*source,const input_event_data*input
+){
+	bool value=input->value!=0;
+	switch(input->code){
+	case BTN_TOOL_PEN:
+		source->stylus_in_range=value;
+		if(value)source->stylus_eraser=false;
+		else if(source->stylus_tip||source->stylus_down_pending)
+			source->stylus_cancel_pending=true;
+		source->stylus_changed=true;
+		break;
+	case BTN_TOOL_RUBBER:
+		source->stylus_in_range=value;
+		if(value)source->stylus_eraser=true;
+		else if(source->stylus_tip||source->stylus_down_pending)
+			source->stylus_cancel_pending=true;
+		source->stylus_changed=true;
+		break;
+	case BTN_TOUCH:
+		if(value&&!source->stylus_tip){
+			source->stylus_tip=true;
+			source->stylus_in_range=true;
+			source->stylus_down_pending=true;
+		}else if(!value&&source->stylus_tip){
+			source->stylus_tip=false;
+			source->stylus_up_pending=true;
+		}
+		source->stylus_changed=true;
+		break;
+	case BTN_STYLUS:
+		source->stylus_barrel=value;
+		source->stylus_changed=true;
+		break;
+	default:return;
+	}
+	source->stylus_change=*input;
+}
+
 static void window_seat_source_reset_locked(
 	window_seat*seat,window_seat_source*source,
 	const input_event_data*input,window_seat_batch*batch
@@ -1670,6 +1887,21 @@ static void window_seat_source_reset_locked(
 	input_event_data reset={.type=EV_SYN,.code=SYN_DROPPED};
 	if(seat->gesture.active&&window_seat_gesture_source_locked(seat,source))
 		window_seat_gesture_reset_locked(seat,batch);
+	if(source->stylus&&(source->stylus_delivered||source->stylus_target_valid)){
+		source->stylus_cancel_pending=true;
+		if(input)source->stylus_change=*input;
+		window_seat_stylus_flush_locked(seat,source,batch);
+	}
+	window_seat_stylus_clear_stroke(source);
+	window_seat_stylus_clear_position(source);
+	memzero(&source->stylus_change,sizeof(source->stylus_change));
+	source->stylus_in_range=false;
+	source->stylus_eraser=false;
+	source->stylus_barrel=false;
+	source->stylus_changed=false;
+	source->stylus_down_pending=false;
+	source->stylus_up_pending=false;
+	source->stylus_cancel_pending=false;
 	for(unsigned slot=0;slot<ARRAY_SIZE(source->touches);slot++){
 		window_seat_cancel_touch_locked(seat,source,slot,input,batch);
 		memzero(&source->touches[slot],sizeof(source->touches[slot]));
@@ -1772,6 +2004,34 @@ static int window_seat_route_abs_locked(
 		window_seat_gamepad_event_locked(seat,source,input,batch);
 		return 0;
 	}
+	if(source->stylus){
+		screen_info output;
+		if(input->code==ABS_X||input->code==ABS_Y){
+			if(window_seat_output_info(seat,&output)!=0)return 0;
+			if(input->code==ABS_X)source->stylus_x=window_seat_map_axis(
+				source->device,ABS_X,input->value,output.width
+			),source->stylus_x_valid=true;
+			else source->stylus_y=window_seat_map_axis(
+				source->device,ABS_Y,input->value,output.height
+			),source->stylus_y_valid=true;
+			source->stylus_changed=true;
+			source->stylus_change=*input;
+		}else if(input->code==ABS_PRESSURE||input->code==ABS_MT_PRESSURE){
+			source->stylus_pressure=window_seat_stylus_pressure(
+				source->device,input->code,input->value
+			);
+			source->stylus_changed=true;
+			source->stylus_change=*input;
+		}else if(input->code==ABS_TILT_X||input->code==ABS_TILT_Y){
+			if(input->code==ABS_TILT_X)source->stylus_tilt_x=
+				window_seat_stylus_tilt(source->device,input->code,input->value);
+			else source->stylus_tilt_y=
+				window_seat_stylus_tilt(source->device,input->code,input->value);
+			source->stylus_changed=true;
+			source->stylus_change=*input;
+		}
+		return 0;
+	}
 	if(!window_seat_source_is_pointer(source))return 0;
 	if(source->touchpad_multitouch){
 		int r=window_seat_touchpad_route_abs(source,input);
@@ -1795,6 +2055,13 @@ static int window_seat_route_key_locked(
 	window_seat*seat,window_seat_source*source,
 	const input_event_data*input,window_seat_batch*batch
 ){
+	if(source->stylus&&(
+		input->code==BTN_TOOL_PEN||input->code==BTN_TOOL_RUBBER||
+		input->code==BTN_TOUCH||input->code==BTN_STYLUS
+	)){
+		window_seat_stylus_key_locked(source,input);
+		return 0;
+	}
 	if(source->direct){
 		if(
 			!source->multitouch&&
@@ -1887,6 +2154,8 @@ int window_seat_route_input(
 					else r=window_seat_pointer_flush_locked(seat,source,&batch);
 					if(!r&&source->gamepad)
 						window_seat_gamepad_event_locked(seat,source,input,&batch);
+					if(source->stylus)
+						window_seat_stylus_flush_locked(seat,source,&batch);
 				}
 			break;
 			case EV_KEY:r=window_seat_route_key_locked(seat,source,input,&batch);break;

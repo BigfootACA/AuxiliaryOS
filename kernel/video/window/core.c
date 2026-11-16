@@ -711,6 +711,8 @@ int window_destroy(window*win){
 		window_end_update(compositor);
 		return r;
 	}
+	if(compositor->seat)
+		(void)window_seat_cancel_stylus(compositor->seat,win);
 	flags=spinlock_lock_irqsave(&compositor->lock);
 	if(likely(*entry==win)){
 		*entry=win->next;

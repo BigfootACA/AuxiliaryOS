@@ -1320,6 +1320,29 @@ static __attribute__((noinline)) void test_long_press_and_repress(
 	(void)aux_lv_window_dispatch_input(window);
 	check(long_press_events>0,"a long press event fires while held");
 	check(button_clicks==before,"a long press does not click on release");
+	long_press_events=0;
+	before=button_clicks;
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_STYLUS_DOWN,
+		.stylus={.local_x=170,.local_y=190,.slot=17,
+			.flags=WINDOW_STYLUS_TIP|WINDOW_STYLUS_IN_RANGE},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	aux_lv_tick(500);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_STYLUS_MOTION,
+		.stylus={.local_x=170,.local_y=190,.slot=17,
+			.flags=WINDOW_STYLUS_TIP|WINDOW_STYLUS_IN_RANGE},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_STYLUS_UP,
+		.stylus={.local_x=170,.local_y=190,.slot=17},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	check(long_press_events>0,"a stylus long press event fires while held");
+	check(button_clicks==before,
+		"a stylus long press releases without also activating a click");
 	lv_obj_delete(button);
 	before=button_clicks;
 	mock_input_event(&(struct window_event){
@@ -3864,6 +3887,27 @@ int main(int argc,char**argv){
 	mock_input(WINDOW_EVENT_TOUCH_UP,0,160,120,9,0,BTN_TOUCH,0);
 	check(aux_lv_window_dispatch_input(window)==0&&button_clicks==5,
 		"touch cancellation suppresses activation from the matching slot");
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_STYLUS_DOWN,
+		.stylus={.local_x=160,.local_y=120,.slot=10,
+			.flags=WINDOW_STYLUS_TIP|WINDOW_STYLUS_IN_RANGE},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_STYLUS_CANCEL,
+		.stylus={.local_x=160,.local_y=120,.slot=10,
+			.flags=WINDOW_STYLUS_IN_RANGE},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_STYLUS_UP,
+		.stylus={.local_x=160,.local_y=120,.slot=10},
+	});
+	check(aux_lv_window_dispatch_input(window) == 0 && button_clicks == 5,
+		"stylus cancellation releases the LVGL press without activation");
 	group=lv_obj_get_group(button);
 	check(group&&lv_obj_get_group(textarea)==group,
 		"interactive LVGL controls join the window input group");

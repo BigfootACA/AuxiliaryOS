@@ -298,6 +298,10 @@ extern "C"{
 #define ABS_HAT0X          0x10
 #define ABS_HAT0Y          0x11
 #define ABS_PRESSURE       0x18
+#define ABS_DISTANCE       0x19
+#define ABS_TILT_X         0x1a
+#define ABS_TILT_Y         0x1b
+#define ABS_TOOL_WIDTH     0x1c
 #define ABS_VOLUME         0x20
 #define ABS_MISC           0x28
 #define ABS_MT_SLOT        0x2f

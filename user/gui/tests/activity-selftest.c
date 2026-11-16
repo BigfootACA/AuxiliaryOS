@@ -41,6 +41,11 @@ static void test_event_classification(void){
 	check(gui_window_event_is_activity(&event),"touch motion counts as activity");
 	event.type=WINDOW_EVENT_TOUCH_UP;
 	check(gui_window_event_is_activity(&event),"touch up counts as activity");
+	event.type=WINDOW_EVENT_STYLUS_DOWN;
+	event.stylus.timestamp_ms=1200;
+	check(gui_window_event_is_activity(&event)&&
+		gui_window_event_activity_ms(&event)==1200,
+		"stylus input counts as activity with its own timestamp");
 	event.type=WINDOW_EVENT_ACCESSIBILITY_ACTION;
 	check(gui_window_event_is_activity(&event)&&
 		gui_window_event_activity_ms(&event)==0,

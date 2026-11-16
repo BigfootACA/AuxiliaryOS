@@ -43,6 +43,10 @@ enum window_seat_event_type{
 	WINDOW_SEAT_EVENT_TOUCH_MOTION,
 	WINDOW_SEAT_EVENT_TOUCH_UP,
 	WINDOW_SEAT_EVENT_TOUCH_CANCEL,
+	WINDOW_SEAT_EVENT_STYLUS_DOWN,
+	WINDOW_SEAT_EVENT_STYLUS_MOTION,
+	WINDOW_SEAT_EVENT_STYLUS_UP,
+	WINDOW_SEAT_EVENT_STYLUS_CANCEL,
 	WINDOW_SEAT_EVENT_ROTARY,
 	WINDOW_SEAT_EVENT_DEVICE_INPUT,
 	/* A private manager stream; never translated to an application event. */
@@ -87,6 +91,10 @@ struct window_seat_event{
 	uint32_t slot;
 	/* WINDOW_LOCK_* of the seat when the event was made. */
 	uint32_t locks;
+	uint32_t stylus_flags;
+	uint32_t stylus_pressure;
+	int32_t stylus_tilt_x;
+	int32_t stylus_tilt_y;
 	uint64_t gesture;
 	uint64_t gesture_generation;
 	uint64_t gesture_revision;
@@ -188,6 +196,7 @@ extern bool window_seat_has_touch(window_seat*seat);
 extern bool window_seat_has_stylus(window_seat*seat);
 /* TOUCH_CANCEL for every touch on win, whose rest then goes nowhere. */
 extern int window_seat_cancel_touches(window_seat*seat,window*win);
+extern int window_seat_cancel_stylus(window_seat*seat,window*win);
 extern int window_seat_set_pointer_position(window_seat*seat,int64_t x,int64_t y);
 /* Assign only the source's classified IME roles; ordinary input is unchanged. */
 extern int window_seat_assign_input_role(

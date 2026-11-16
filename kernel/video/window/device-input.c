@@ -70,10 +70,21 @@ static uint32_t window_device_input_type(window_seat_event_type type){
 		case WINDOW_SEAT_EVENT_TOUCH_MOTION:return WINDOW_EVENT_TOUCH_MOTION;
 		case WINDOW_SEAT_EVENT_TOUCH_UP:return WINDOW_EVENT_TOUCH_UP;
 		case WINDOW_SEAT_EVENT_TOUCH_CANCEL:return WINDOW_EVENT_TOUCH_CANCEL;
+		case WINDOW_SEAT_EVENT_STYLUS_DOWN:return WINDOW_EVENT_STYLUS_DOWN;
+		case WINDOW_SEAT_EVENT_STYLUS_MOTION:return WINDOW_EVENT_STYLUS_MOTION;
+		case WINDOW_SEAT_EVENT_STYLUS_UP:return WINDOW_EVENT_STYLUS_UP;
+		case WINDOW_SEAT_EVENT_STYLUS_CANCEL:return WINDOW_EVENT_STYLUS_CANCEL;
 		case WINDOW_SEAT_EVENT_GESTURE:return WINDOW_EVENT_GESTURE;
 		case WINDOW_SEAT_EVENT_DEVICE_INPUT:return WINDOW_EVENT_DEVICE_INPUT;
 	}
 	return 0;
+}
+
+static bool window_device_stylus_type(uint32_t type){
+	return type==WINDOW_EVENT_STYLUS_DOWN||
+		type==WINDOW_EVENT_STYLUS_MOTION||
+		type==WINDOW_EVENT_STYLUS_UP||
+		type==WINDOW_EVENT_STYLUS_CANCEL;
 }
 
 struct window_event window_device_translate_input(const window_seat_event*source){
@@ -81,7 +92,25 @@ struct window_event window_device_translate_input(const window_seat_event*source
 		.version=WINDOW_ABI_VERSION,
 		.type=window_device_input_type(source->type),
 		.window_id=WINDOW_UAPI_ID_AUTO,
-		.input={
+	};
+	if(window_device_stylus_type(event.type))event.stylus=(struct window_event_stylus){
+			.timestamp_ms=source->input.timestamp_ms,
+			.sequence=source->input.sequence,
+			.local_x=source->local_x,
+			.local_y=source->local_y,
+			.global_x=source->global_x,
+			.global_y=source->global_y,
+			.region=source->region,
+			.slot=source->slot,
+			.source_kind=source->source_kind,
+			.target_frame=source->target.frame,
+			.seat_serial=source->serial,
+			.flags=source->stylus_flags,
+			.pressure=source->stylus_pressure,
+			.tilt_x=source->stylus_tilt_x,
+			.tilt_y=source->stylus_tilt_y,
+	};
+	else event.input=(struct window_event_input){
 			.timestamp_ms=source->input.timestamp_ms,
 			.sequence=source->input.sequence,
 			.local_x=source->local_x,
@@ -99,7 +128,6 @@ struct window_event window_device_translate_input(const window_seat_event*source
 			.seat_serial=source->type==WINDOW_SEAT_EVENT_GAMEPAD&&source->source_instance?
 				source->source_instance:source->serial,
 			.ui_expires_ns=0,
-		},
 	};
 	if(source->input.synthetic)event.flags|=WINDOW_EVENT_SYNTHETIC;
 	if(source->type==WINDOW_SEAT_EVENT_GAMEPAD&&source->input.type==EV_SYN&&
@@ -110,12 +138,14 @@ struct window_event window_device_translate_input(const window_seat_event*source
 	}
 	if(source->has_source){
 		event.flags|=WINDOW_EVENT_HAS_SOURCE;
-		event.input.source_bustype=source->source_id.bustype;
-		event.input.source_vendor=source->source_id.vendor;
-		event.input.source_product=source->source_id.product;
-		event.input.source_version=source->source_id.version;
-		event.input.source_instance=source->source_instance;
-		event.input.source_generation=source->source_generation;
+		if(!window_device_stylus_type(event.type)){
+			event.input.source_bustype=source->source_id.bustype;
+			event.input.source_vendor=source->source_id.vendor;
+			event.input.source_product=source->source_id.product;
+			event.input.source_version=source->source_id.version;
+			event.input.source_instance=source->source_instance;
+			event.input.source_generation=source->source_generation;
+		}
 	}
 	if(source->has_target){
 		event.flags|=WINDOW_EVENT_HAS_TARGET;
@@ -129,7 +159,7 @@ static bool window_device_input_reset(uint32_t type){
 	return type==WINDOW_EVENT_KEYBOARD_FOCUS_OUT||
 		type==WINDOW_EVENT_KEYBOARD_RESET||
 		type==WINDOW_EVENT_POINTER_CANCEL||
-		type==WINDOW_EVENT_TOUCH_CANCEL;
+		type==WINDOW_EVENT_TOUCH_CANCEL||type==WINDOW_EVENT_STYLUS_CANCEL;
 }
 
 static struct window_event window_device_translate_gesture(
@@ -224,7 +254,8 @@ void window_device_seat_event(
 		if(source->type==WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_OUT||
 			source->type==WINDOW_SEAT_EVENT_POINTER_LEAVE||
 			source->type==WINDOW_SEAT_EVENT_POINTER_CANCEL||
-			source->type==WINDOW_SEAT_EVENT_TOUCH_CANCEL)
+				source->type==WINDOW_SEAT_EVENT_TOUCH_CANCEL||
+				source->type==WINDOW_SEAT_EVENT_STYLUS_CANCEL)
 			window_client_ui_cancel(target);
 		queued=window_client_queue_input_event(target,&event,window_device_input_reset(event.type));
 		window_client_put(target);
