@@ -613,6 +613,7 @@ group_runs_case(){
 		bootmgrd-*)group_matches_case bootmgrd;;
 		vmmgr-runtime-oom)group_matches_case vmmgr-runtime; return;;
 		security-*)group_matches_case security;;
+		product-programs)group_matches_case product;;
 		*);;
 	esac
 	# Exact cases can name a producer. Follow that dependency direction only
