@@ -12,6 +12,7 @@ target-kernel-drivers-crypt-crypto-aes += $(O)/kernel/drivers/crypt/crypto/aes/a
 target-kernel-drivers-crypt-crypto-aes += $(O)/kernel/drivers/crypt/crypto/aes/arm64-dispatch.c.o
 endif
 target-kernel-drivers-crypt-crypto-aes += $(O)/kernel/drivers/crypt/crypto/aes/mbedtls/aes.c.o
+target-kernel-drivers-crypt-crypto-aes += $(O)/kernel/drivers/crypt/crypto/aes/mbedtls/ctr_drbg.c.o
 target-kernel-drivers-crypt-crypto-aes += $(O)/kernel/drivers/crypt/crypto/aes/mbedtls/ccm.c.o
 target-kernel-drivers-crypt-crypto-aes += $(O)/kernel/drivers/crypt/crypto/aes/mbedtls/gcm.c.o
 target-kernel-drivers-crypt-crypto-aes += $(O)/kernel/drivers/crypt/crypto/aes/mbedtls/block_cipher.c.o

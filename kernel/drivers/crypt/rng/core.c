@@ -158,19 +158,43 @@ static int hwrng_reader_put(hwrng_device*rng,int error){
 	return error;
 }
 
-int hwrng_read_raw(void*buffer,size_t length,bool nonblock){
-	if(!buffer&&length)RET(EINVAL);
-	if(!length)return 0;
+bool hwrng_raw_quality_ready(unsigned int minimum_quality)
+{
+	bool ready;
+	hwrng_device *rng;
+
 	spinlock_lock(&hwrng_lock);
-	hwrng_device*rng=hwrng_best_locked();
-	if(!rng){
+	rng = hwrng_best_locked();
+	ready = rng && rng->quality >= minimum_quality;
+	spinlock_unlock(&hwrng_lock);
+	return ready;
+}
+
+int hwrng_read_raw_quality(void *buffer, size_t length, bool nonblock,
+	unsigned int minimum_quality)
+{
+	hwrng_device *rng;
+	int result;
+
+	if (!buffer && length)
+		RET(EINVAL);
+	if (!length)
+		return 0;
+	spinlock_lock(&hwrng_lock);
+	rng = hwrng_best_locked();
+	if (!rng || rng->quality < minimum_quality) {
 		spinlock_unlock(&hwrng_lock);
 		RET(EAGAIN);
 	}
 	rng->readers++;
 	spinlock_unlock(&hwrng_lock);
-	int r=hwrng_read_selected(rng,buffer,length,nonblock);
-	return hwrng_reader_put(rng,r);
+	result = hwrng_read_selected(rng, buffer, length, nonblock);
+	return hwrng_reader_put(rng, result);
+}
+
+int hwrng_read_raw(void *buffer, size_t length, bool nonblock)
+{
+	return hwrng_read_raw_quality(buffer, length, nonblock, 0);
 }
 
 static uint32_t crng_load32(const uint8_t*value){

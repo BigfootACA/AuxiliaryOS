@@ -18,6 +18,8 @@ typedef struct device device;
 typedef struct hwrng_device hwrng_device;
 typedef struct hwrng_ops hwrng_ops;
 
+#define HWRNG_QUALITY_FULL 1024U
+
 struct hwrng_ops{
 	int(*read)(hwrng_device*rng,void*buffer,size_t maximum,size_t*actual);
 	int(*read_nonblock)(hwrng_device*rng,void*buffer,size_t maximum,size_t*actual);
@@ -50,6 +52,9 @@ extern void crng_selftest_generate(uint32_t domain,const void*data,size_t length
  * registration. Nonblocking IO never waits for the device mutex or invokes
  * a blocking-only backend; short source output is reported as EAGAIN. */
 extern int hwrng_read_raw(void*buffer,size_t length,bool nonblock);
+extern bool hwrng_raw_quality_ready(unsigned int minimum_quality);
+extern int hwrng_read_raw_quality(void *buffer, size_t length, bool nonblock,
+	unsigned int minimum_quality);
 
 typedef void(*hwrng_observer)(void);
 /* Task-context notification after inventory publication and outside locks. */
