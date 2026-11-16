@@ -459,6 +459,21 @@ int mm_copy_from_user_nofault(mm_struct*mm,void*dst,uintn_t src,size_t len){
 	return 0;
 }
 
+int mm_fault_in_user(mm_struct*mm,uintn_t addr,bool write){
+	uint32_t permissions=write?VM_WRITE:VM_READ;
+	int r;
+	if(unlikely(!mm))RET(EINVAL);
+	if(unlikely(addr<VIRT_USER_START||addr>=VIRT_USER_END))RET(EFAULT);
+	r=prepare_user_access(mm,addr,permissions);
+	if(r)return r;
+	spinlock_lock(&mm->lock);
+	vm_area*a=find_area_locked(mm,addr);
+	bool ready=a&&area_has_permissions(a,permissions)&&
+		user_page_kaddr_locked(mm,a,addr,write);
+	spinlock_unlock(&mm->lock);
+	return ready?0:EFAULT;
+}
+
 int mm_copy_from_user(mm_struct*mm,void*dst,uintn_t src,size_t len){
 	if(unlikely(!mm||!dst))RET(EINVAL);
 	exec_memory_access access={.operation=EXEC_MEMORY_READ,.address=src,.buffer=dst,.size=len,.permissions=VM_READ};

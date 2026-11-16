@@ -2394,6 +2394,13 @@ queue_case "memtest"   1 yes "loglevel=6 memtest=512K kernel_only_test"
 queue_case "memtestdbg" 1 yes "loglevel=6 memtest kernel_only_test"
 flush_cases
 
+expect_in "bare-smp4" "$LOGDIR/bare-smp4.log" \
+	'iov_iter self test done: [1-9][0-9]* passed, 0 failed' \
+	'buffer iterators cover user faults and page boundaries'
+expect_in "bare-smp4" "$LOGDIR/bare-smp4.log" \
+	'cache sync self test done: [1-9][0-9]* passed, 0 failed \(rwsem loops=20\)' \
+	'cache synchronization completes twenty SMP reader and writer rounds'
+
 TESTS=$((TESTS+1))
 if ! group_selected ext;then
 	TESTS=$((TESTS-1))

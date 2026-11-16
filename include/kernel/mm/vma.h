@@ -239,6 +239,8 @@ extern int mm_unmap_area(mm_struct*mm,uintn_t start,size_t len);
 // kernel/mm/vma.c: map one page of a region, used by the fault handler
 extern int mm_populate_page(mm_struct*mm,vm_area*area,uintn_t addr);
 extern int mm_populate_user(mm_struct*mm,uintn_t addr);
+/* Validate and fault one page for user access without changing its contents. */
+extern int mm_fault_in_user(mm_struct*mm,uintn_t addr,bool write);
 
 /*
  * kernel/mm/vma.c: copy bytes into a user region, allocating pages as it
