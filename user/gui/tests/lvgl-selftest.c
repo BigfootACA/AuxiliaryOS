@@ -688,7 +688,9 @@ static void test_watch_ambient_owner_stop_restore(void){
 	if(bus>=0)ipcbus_destroy(bus);
 }
 
-static void test_direct_evdev_pointer(aux_lv_window*window){
+static __attribute__((noinline)) void test_direct_evdev_pointer(
+	aux_lv_window*window
+){
 	struct input_event events[]={
 		{.type=EV_REL,.code=REL_X,.value=10},
 		{.type=EV_REL,.code=REL_Y,.value=10},
