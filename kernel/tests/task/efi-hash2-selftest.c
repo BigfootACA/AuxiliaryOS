@@ -128,6 +128,10 @@ static void protocol_tests(void){
 	uintn_t memory=0,foreign=0;
 	if(!check(a&&b,"create two independent Hash2 Runtime address spaces"))goto done;
 	if(!check(!efi_execution_tables_create(a)&&!efi_execution_tables_create(b),"create actual Hash2 service binding providers"))goto done;
+	const efi_guid hash_binding={0x42881c98,0xa4f3,0x44b0,{0xa3,0x9d,0xdf,0xa1,0x86,0x67,0xd8,0xcd}};
+	uintn_t hash_interface=0;
+	check(efi_protocol_first(a,&hash_binding,&hash_interface)==EFI_SUCCESS&&hash_interface,
+		"Runtime publishes the Hash v1 service binding");
 	efi_hash2_state*state=efi_provider_state(a,EFI_PROVIDER_HASH2),*other=efi_provider_state(b,EFI_PROVIDER_HASH2);
 	if(!check(state&&other&&state->backing!=other->backing,"each Runtime exposes its own writable service binding"))goto done;
 	if(!check(
