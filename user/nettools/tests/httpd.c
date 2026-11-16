@@ -2537,16 +2537,38 @@ static void test_write_progress(int bus){
 	check(config_with_extra(bus,false),"restore response write deadlines");
 }
 
+static size_t blocked_script_body_size(void){
+	enum{LIMIT=512*1024};
+	int sockets[2]={-1,-1};
+	char*data=calloc(1,LIMIT);
+	size_t used=0;
+	bool full=false;
+	if(!data||socketpair(AF_UNIX,SOCK_STREAM,0,sockets)<0)goto done;
+	while(used<LIMIT){
+		ssize_t sent=send(sockets[0],data,LIMIT-used,MSG_DONTWAIT|MSG_NOSIGNAL);
+		if(sent>0){used+=(size_t)sent;continue;}
+		if(sent<0&&errno==EINTR)continue;
+		full=sent<0&&(errno==EAGAIN||errno==EWOULDBLOCK);
+		break;
+	}
+done:
+	if(sockets[0]>=0)close(sockets[0]);
+	if(sockets[1]>=0)close(sockets[1]);
+	free(data);
+	return full&&used<LIMIT?used+1:0;
+}
+
 static void test_script_write_deadline(int bus){
-	enum{BODY=256*1024};
+	size_t body=blocked_script_body_size();
 	char file[128],header[256];
 	int master=-1,slave=-1;
+	if(!body){check(false,"measure the blocked worker socket capacity");return;}
 	bool pty=openpty(&master,&slave,file,NULL,NULL)==0;
 	if(!pty)printf("httpd selftest: blocked script pty: %s\n",strerror(errno));
 	int header_length=snprintf(header,sizeof(header),
-		"GET /fifo HTTP/1.1\r\nHost: test\r\nContent-Length: %u\r\n"
-		"Connection: close\r\n\r\n",BODY);
-	char*request=header_length>0?malloc((size_t)header_length+BODY+1):NULL;
+		"GET /fifo HTTP/1.1\r\nHost: test\r\nContent-Length: %zu\r\n"
+		"Connection: close\r\n\r\n",body);
+	char*request=header_length>0?malloc((size_t)header_length+body+1):NULL;
 	if(!pty||!request){
 		check(false,"a blocked script worker write obeys the request deadline");
 		if(master>=0)close(master);
@@ -2555,10 +2577,10 @@ static void test_script_write_deadline(int bus){
 		return;
 	}
 	memcpy(request,header,(size_t)header_length);
-	memset(request+header_length,'x',BODY);request[header_length+BODY]=0;
+	memset(request+header_length,'x',body);request[header_length+body]=0;
 	check(config_blocked_script(bus,file),"publish a script route whose worker blocks");
 	int fd=connect_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT);
-	bool sent=fd>=0&&send_all(fd,request,(size_t)header_length+BODY);
+	bool sent=fd>=0&&send_all(fd,request,(size_t)header_length+body);
 	exchange_reader=(test_reader){.fd=fd};
 	bool timed_out=sent&&read_response(&exchange_reader,false,&response_a)==0&&
 		response_a.status==504;
