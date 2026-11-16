@@ -445,7 +445,7 @@ done:
 
 typedef struct umount_detach_case{
 	file*mountpoint;
-	volatile bool entered;
+	completion entered;
 	volatile bool released;
 	int result;
 	filesystem*fs;
@@ -453,7 +453,7 @@ typedef struct umount_detach_case{
 
 static int umount_detach_mount(filesystem*fs,file*root){
 	umount_detach_case*test=fs->source;
-	__atomic_store_n(&test->entered,true,__ATOMIC_RELEASE);
+	complete(&test->entered);
 	while(!__atomic_load_n(&test->released,__ATOMIC_ACQUIRE))task_yield();
 	root->type=FILE_FOLDER,root->mode=0755;
 	return 0;
@@ -489,6 +489,7 @@ void test_umount_detach_race(void){
 	task*thread=NULL;
 	int status=EIO,detach=EINVAL;
 	bool started=false,entered=false;
+	completion_init(&test.entered,"umount-detach-entered");
 	if(file_open(NULL,&test.mountpoint,"/usr/lib",FILE_READ)!=0){
 		check(false,"detach race: open a mount point");
 		return;
@@ -505,13 +506,7 @@ void test_umount_detach_race(void){
 		goto done;
 	}
 	started=true;
-	for(unsigned i=0;i<10000;i++){
-		if(__atomic_load_n(&test.entered,__ATOMIC_ACQUIRE)){
-			entered=true;
-			break;
-		}
-		task_yield();
-	}
+	entered=wait_for_completion_timeout(&test.entered,1000)==0;
 	if(entered)detach=filesystem_umount2(test.mountpoint,MNT_DETACH);
 	__atomic_store_n(&test.released,true,__ATOMIC_RELEASE);
 	if(started){
