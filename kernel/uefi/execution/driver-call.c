@@ -15,13 +15,21 @@ efi_status efi_guest_upcall_begin_arguments(
 	if(!efi_guest_address_valid(image->domain->mm,function))return EFI_INVALID_PARAMETER;
 	efi_image_record*code_owner=efi_image_code_owner_get(image->domain,function);
 	if(!code_owner)return EFI_INVALID_PARAMETER;
-	bool same_image=code_owner==record;
+	if(!efi_image_callback_pin(record)){
+		efi_image_unref(code_owner);
+		return EFI_ACCESS_DENIED;
+	}
+	efi_image_record*code_pin=code_owner!=record?efi_image_callback_pin(code_owner):NULL;
+	bool code_unavailable=code_owner!=record&&!code_pin;
 	efi_image_unref(code_owner);
-	if(!same_image)return EFI_INVALID_PARAMETER;
-	if(!efi_image_callback_pin(record))return EFI_ACCESS_DENIED;
+	if(code_unavailable){
+		efi_image_call_put(record);
+		return EFI_ACCESS_DENIED;
+	}
 	uintn_t stack=0;
 	efi_status status=efi_domain_allocate_owned(image->domain,efi_bs_data,EFI_IMAGE_STACK_PAGES,VM_READ|VM_WRITE,&stack);
 	if(status!=EFI_SUCCESS){
+		efi_image_call_put(code_pin);
 		efi_image_call_put(record);
 		return status;
 	}
@@ -29,6 +37,7 @@ efi_status efi_guest_upcall_begin_arguments(
 	efi_guest_save(image,owner,context,&call->guest);
 	call->type=EFI_IMAGE_CALL_GUEST;
 	call->target=record;
+	call->code_target=code_pin;
 	call->callback_depth=image->callback_depth;
 	call->stack=stack;
 	call->ops=ops;

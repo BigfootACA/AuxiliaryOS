@@ -104,6 +104,7 @@ typedef struct efi_guest_call_ops{
 typedef struct efi_image_call{
 	efi_guest_frame guest;
 	efi_image_record*target;
+	efi_image_record*code_target;
 	efi_image_call_type type;
 	unsigned callback_depth;
 	uintn_t exit_size;

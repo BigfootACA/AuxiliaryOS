@@ -186,6 +186,80 @@ done:
 		efi_domain_unref(foreign);
 	}
 }
+
+static void management_cross_image(void)
+{
+	efi_domain *domain = efi_domain_create(4, EFI_EXECUTION_EL0);
+	efi_domain *foreign = efi_domain_create(4, EFI_EXECUTION_EL0);
+	efi_execution *execution = zalloc(sizeof(*execution));
+	efi_image_record producer = { .domain = domain, .refs = 1, .state = EFI_IMAGE_RESIDENT };
+	efi_image_record code = { .domain = domain, .refs = 1, .state = EFI_IMAGE_RESIDENT };
+	efi_image_record other = { .domain = foreign, .refs = 1, .state = EFI_IMAGE_RESIDENT };
+	const efi_guest_call_ops ops = { .complete = management_complete };
+	uintn_t address = 0, args[1] = { 0 };
+	task *owner = task_current();
+	cpu_context context = {0};
+	bool registered = false;
+
+	check(domain && foreign && execution, "create management callback Runtime fixtures");
+	if (!domain || !foreign || !execution) goto out;
+	if (efi_domain_allocate_owned(domain, efi_bs_code, 1, VM_READ | VM_EXEC, &address)) goto out;
+	code.allocation = code.base = address;
+	code.pages = 1;
+	mutex_lock_uninterruptible(&domain->lock);
+	list_obj_add(&domain->loaded_images, &code.node);
+	mutex_unlock(&domain->lock);
+	registered = true;
+	execution->domain = domain;
+	check(efi_guest_upcall_begin_arguments(execution, owner, &context, &other, address,
+		args, 1, &ops, NULL) == EFI_INVALID_PARAMETER && !other.calls && !code.calls,
+		"foreign producer cannot invoke local callback code");
+	code.state = EFI_IMAGE_UNLOADING;
+	check(efi_guest_upcall_begin_arguments(execution, owner, &context, &producer, address,
+		args, 1, &ops, NULL) == EFI_ACCESS_DENIED && !producer.calls && !code.calls,
+		"unloading callback image rejects the upcall without a producer pin leak");
+	code.state = EFI_IMAGE_RESIDENT;
+	efi_status status = efi_guest_upcall_begin_arguments(execution, owner, &context, &producer,
+		address, args, 1, &ops, NULL);
+	check(status == EFI_SUCCESS, "same-Runtime producer can use another image's callback");
+	if (status == EFI_SUCCESS) {
+		check(producer.calls == 1 && code.calls == 1, "cross-image upcall pins producer and callback code");
+		efi_execution *attempt = zalloc(sizeof(*attempt));
+		if (attempt) {
+			attempt->domain = domain;
+			attempt->tpl = TPL_APPLICATION;
+			producer.metadata = address + 4;
+			code.metadata = address + 8;
+			mutex_lock_uninterruptible(&domain->lock);
+			list_obj_add(&domain->loaded_images, &producer.node);
+			mutex_unlock(&domain->lock);
+			context.arm64.x0 = code.metadata;
+			(void)efi_service_image(attempt, owner, EFI_SVC_UNLOAD_IMAGE, &context);
+			bool code_blocked = context.arm64.x0 == EFI_ACCESS_DENIED;
+			context.arm64.x0 = producer.metadata;
+			(void)efi_service_image(attempt, owner, EFI_SVC_UNLOAD_IMAGE, &context);
+			check(code_blocked && context.arm64.x0 == EFI_ACCESS_DENIED,
+				"unload refuses both images during a cross-image upcall");
+			mutex_lock_uninterruptible(&domain->lock);
+			list_obj_strip(&domain->loaded_images, &producer.node);
+			mutex_unlock(&domain->lock);
+			free(attempt);
+		} else check(false, "allocate concurrent unload fixture");
+		efi_guest_restore(execution, owner, &context, &execution->calls[0].guest);
+		efi_execution_images_release(execution);
+		check(!producer.calls && !code.calls, "upcall teardown releases both image pins");
+	}
+out:
+	if (registered) {
+		mutex_lock_uninterruptible(&domain->lock);
+		list_obj_strip(&domain->loaded_images, &code.node);
+		mutex_unlock(&domain->lock);
+	}
+	if (address) (void)efi_domain_free_owned(domain, address, 1);
+	free(execution);
+	if (domain) { efi_domain_destroy(domain); efi_domain_unref(domain); }
+	if (foreign) { efi_domain_destroy(foreign); efi_domain_unref(foreign); }
+}
 #endif
 
 static void native_test(void){
@@ -218,6 +292,7 @@ static int efi_controller_selftest(void){
 	passed=failed=0;
 #if defined(HAVE_cpu_context_aarch64)
 	management_isolation();
+	management_cross_image();
 #endif
 	parameter_bounds();
 	if(failed)goto done;
