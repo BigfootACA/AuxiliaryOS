@@ -16,11 +16,11 @@ target-flags-user-file-manager += \
 	-I$(TOPDIR)/libs/lvgl/src
 
 target-user-file-manager-app += $(O)/user/file-manager/main.c.o
+target-user-file-manager-app += $(O)/user/file-manager/builtin.a
 # Not the canvas archive: a second copy of the preferences, locale or FreeType
 # in the program would take over libgui.so's own calls to them.
 $(O)/user/file-manager.elf: \
 	$(target-user-file-manager-app) \
-	$(O)/user/file-manager/builtin.a \
 	$(O)/user/app-launcher/builtin.a \
 	$(O)/user/libgui.so \
 	$(O)/user/liblvgl.so \

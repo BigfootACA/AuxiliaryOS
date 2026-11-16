@@ -13,12 +13,14 @@ target-flags-user-app-launcher-main.c.o += \
 $(O)/user/app-launcher/builtin.a: $(target-user-app-launcher)
 
 target-user-open += $(O)/user/app-launcher/main.c.o
+target-user-open += $(O)/user/app-launcher/builtin.a
 $(O)/user/open.elf: $(target-user-open) $(O)/user/app-launcher/builtin.a \
 	$(O)/user/libgui.so $(O)/user/liblvgl.so $(O)/user/libmxml.so $(O)/user/libmime.so
 
 target-user-app-registry += $(O)/user/app-registry/main.c.o
+target-user-app-registry += $(O)/user/app-launcher/builtin.a
 $(O)/user/app-registry.elf: $(target-user-app-registry) \
-	$(O)/user/app-launcher/builtin.a $(O)/user/libmxml.so $(O)/user/libmime.so
+	$(O)/user/libmxml.so $(O)/user/libmime.so
 
 target-user-app-launcher-selftest += $(O)/user/app-launcher/tests/selftest.c.o
 $(O)/user/app-launcher-selftest.elf: \
