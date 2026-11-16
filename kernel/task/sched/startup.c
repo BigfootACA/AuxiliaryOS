@@ -1,4 +1,5 @@
 #include"sched-private.h"
+#include<kernel/core/driver.h>
 
 void sched_dump(void){
 	list*l;
@@ -169,6 +170,9 @@ noreturn void sched_idle_loop(void){
 	log_verb("cpu %"FMT_UN" entered the scheduler idle loop",c->index);
 	/* The interrupt controller, timer and idle context are ready here. */
 	arch_enable_exceptions();
+	/* A CPU reaching its scheduler is a non-device condition some driver
+	 * probes defer on (e.g. the PMU); retry those deferred devices. */
+	device_schedule_deferred_probe();
 	while(kernel_running){
 		runnable_t*todo;
 		uintn_t flags;

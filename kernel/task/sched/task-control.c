@@ -1,4 +1,5 @@
 #include"sched-private.h"
+#include<kernel/core/driver.h>
 #include<kernel/soc/cpufreq.h>
 #include<kernel/ns/pid.h>
 #include<kernel/ns/capable.h>
@@ -258,6 +259,9 @@ void sched_tick(void){
 	sched_handoff_tick();
 	if(unlikely(!(sc=sched_cpu_get(cpu_get_current()))))return;
 	sc->ticks++;
+	/* A CPU's first scheduler tick is the non-device condition the PMU probe
+	 * gates on; retry deferred devices when it becomes available. */
+	if(sc->ticks==1)device_schedule_deferred_probe();
 	if(unlikely(!(t=task_current())))return;
 	sched_account_busy(sc,timer_read_milliseconds(),!t->is_idle);
 	if(!t->is_idle)cpufreq_sched_update(sc->owner);

@@ -441,6 +441,70 @@ static int driver_lifecycle_selftest(void){
 	return 0;
 }
 
+/* A driver that defers on a plain software condition, not on another
+ * device. The driver core must still retry it once the condition changes
+ * and device_schedule_deferred_probe() is called, even when no other
+ * device starts in the retry pass. */
+typedef struct deferred_condition_state{
+	unsigned probes;
+	bool ready;
+}deferred_condition_state;
+
+static int deferred_condition_probe(device*dev){
+	deferred_condition_state*state=dev?dev->data:NULL;
+	if(!state)return EINVAL;
+	state->probes++;
+	return state->ready?0:EPROBE_DEFER;
+}
+
+static const driver deferred_condition_mock={
+	.id="driver-deferred-condition-selftest",
+	.name="Deferred condition self test",
+	.type=DRIVER_GENERIC,
+	.data_size=sizeof(deferred_condition_state),
+	.probe=deferred_condition_probe,
+};
+
+static device*deferred_condition_device(const char*id){
+	device*dev=device_create_by_driver(&deferred_condition_mock);
+	if(dev)strlcpy(dev->id,id,sizeof(dev->id));
+	return dev;
+}
+
+static int deferred_condition_selftest(void){
+	device*dev=NULL;
+	deferred_condition_state*state;
+	int failed=0;
+	#define check(condition,message) do{ \
+		if(!(condition)){ \
+			failed++; \
+			log_error("driver self-test: %s",message); \
+		} \
+	}while(0)
+	dev=deferred_condition_device("driver-selftest-deferred-condition");
+	check(dev!=NULL,"allocate the deferred condition device");
+	if(!dev)goto out;
+	check(device_register(drv_system,dev)==0,"register the deferred condition device");
+	state=dev->data;
+	check(driver_call_probe(dev)==EPROBE_DEFER&&
+		dev->status==DEVICE_DEFERRED&&state->probes==1,
+		"the first probe defers on the unset condition");
+	/* No other device exists in this pass: a retry can only come from the
+	 * explicit trigger, not from another device having started. */
+	state->ready=true;
+	device_schedule_deferred_probe();
+	device_flush_deferred_probe();
+	check(dev->status==DEVICE_STARTED&&state->probes==2,
+		"the changed condition triggers exactly one retry that starts the device");
+out:
+	if(dev)(void)device_unregister(dev);
+	if(dev){free(dev->data);free(dev);}
+	#undef check
+	if(failed)return EIO;
+	log_info("deferred condition self-test: all checks passed");
+	return 0;
+}
+
 static int fdt_selftest(void){
 	uint64_t storage[128];
 	fdt32_t reg[]={cpu_to_fdt32(0x12340000),cpu_to_fdt32(0x1000)};
@@ -471,7 +535,8 @@ static int fdt_selftest(void){
 	)
 		goto bad;
 	if(driver_lifecycle_selftest()!=0||driver_describe_only_selftest()!=0||
-	   driver_scan_fallback_selftest()!=0||early_clock_defaults_selftest()!=0)return EIO;
+	   driver_scan_fallback_selftest()!=0||early_clock_defaults_selftest()!=0||
+	   deferred_condition_selftest()!=0)return EIO;
 	log_info("FDT self-test: all checks passed");
 	return 0;
 bad:

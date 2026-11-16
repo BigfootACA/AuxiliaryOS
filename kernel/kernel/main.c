@@ -257,11 +257,16 @@ static int kernel_init_task(void*arg){
 	PANIC_IF(!irq_is_ready(),"no interrupt controller was enumerated after probing");
 	console_populate();
 	PANIC_IF(tty_populate()!=0,"populate tty devices failed: %s",strerr);
+	/* A CPU, IRQ domain or clocksource may have become ready after the last
+	 * probe pass; converge deferred devices before the boot inventory. */
+	device_schedule_deferred_probe();
+	device_flush_deferred_probe();
 	initdata_run_probe_init();
 	kernel_boot_state("completed");
 	__atomic_store_n(&boot_completed_ms,timer_read_milliseconds(),__ATOMIC_RELEASE);
 	__atomic_store_n(&boot_completed,true,__ATOMIC_RELEASE);
 	wait_queue_wake_all(&boot_wait);
+	device_schedule_deferred_probe();
 	log_verb("root filesystem contents:");
 	list_root();
 	sched_dump();

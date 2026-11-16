@@ -40,6 +40,7 @@
 #include"observation-private.h"
 #include"bus-private.h"
 #include<kernel/task/task.h>
+#include<kernel/task/workqueue.h>
 
 list_ext*drv_devices=NULL;
 static spinlock devs_lock=spinlock_initiator;
@@ -824,13 +825,15 @@ static size_t retry_deferred_buses(void){
 	return bound;
 }
 
-size_t device_probe_all_locked(void){
+/* One convergence pass over devices that were stopped or deferred. A pass
+ * repeats while some device actually started, so a supplier brought up by
+ * this pass can unblock a consumer in the next one. */
+static size_t probe_pass(bool include_stopped,size_t*started){
 	device**devices=NULL;
 	size_t total=0;
 	size_t cnt=0;
 	size_t bound;
 	bool cont=false;
-	log_verbose("starting all devices");
 	do{
 		cont=false;
 		free(devices);
@@ -838,7 +841,8 @@ size_t device_probe_all_locked(void){
 		for(size_t i=0;i<total;i++){
 			device*dev=devices[i];
 			if(unlikely(!dev||!dev->driver))continue;
-			if(dev->status!=DEVICE_STOPPED&&dev->status!=DEVICE_DEFERRED)continue;
+			if(dev->status!=DEVICE_DEFERRED&&
+				!(include_stopped&&dev->status==DEVICE_STOPPED))continue;
 			if(probe_one(dev))cont=true,cnt++;
 		}
 		attach_deferred_domains(devices,total);
@@ -853,9 +857,40 @@ size_t device_probe_all_locked(void){
 		if((bound=retry_deferred_buses()))cont=true,cnt+=bound;
 	}while(cont);
 	free(devices);
+	*started=cnt;
+	return cnt;
+}
+
+size_t device_probe_all_locked(void){
+	size_t cnt=0;
+	log_verbose("starting all devices");
+	probe_pass(true,&cnt);
 	log_info("started %zu devices",cnt);
 	device_report_not_started();
 	return cnt;
+}
+
+/* A condition that is not a device (a CPU reaching its scheduler, a
+ * clocksource, an IRQ domain) can become ready after every device probe
+ * pass has finished. Nothing in the boot sequence would retry the devices
+ * that deferred on it, so re-run the deferred list from a work item once
+ * such an event happens. Queuing is idempotent: one pending pass covers
+ * every trigger that arrived while it had not run yet, and a trigger that
+ * arrives while it runs queues exactly one more pass. */
+static void deferred_probe_workfn(work_struct*work){
+	size_t cnt=0;
+	(void)work;
+	probe_pass(false,&cnt);
+	if(cnt)log_verbose("deferred probe retry started %zu devices",cnt);
+}
+static DECLARE_WORK(deferred_probe_work,deferred_probe_workfn);
+
+void device_schedule_deferred_probe(void){
+	schedule_work(&deferred_probe_work);
+}
+
+void device_flush_deferred_probe(void){
+	flush_work(&deferred_probe_work);
 }
 
 static bool probe_with_parents(device*dev){
