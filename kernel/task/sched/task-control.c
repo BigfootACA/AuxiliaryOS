@@ -148,9 +148,17 @@ int task_ptrace_frame_copy(task*target,mm_struct*mm,cpu_context*out){
 	sched_lock_acquire();
 	if(!ptrace_may_access_locked(target,TASK_PTRACE_FSCREDS)||target->mm!=mm)
 		result=EACCES;
+	else if(target==task_current()&&target->trap_ctx){
+		memzero(out,sizeof(*out));
+		memcpy(out,target->trap_ctx,CPU_CONTEXT_FRAME_SIZE);
+		result=0;
+	}
+	else if(target->oncpu)
+		result=EBUSY;
 	else if(target->scope==TASK_USER&&target->user_frame&&
 		target->state!=TASK_ZOMBIE&&target->state!=TASK_DEAD){
-		*out=*target->user_frame;
+		memzero(out,sizeof(*out));
+		memcpy(out,target->user_frame,CPU_CONTEXT_FRAME_SIZE);
 		result=0;
 	}
 	sched_lock_release();

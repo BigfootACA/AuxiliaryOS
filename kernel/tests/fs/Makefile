@@ -40,6 +40,7 @@ target-kernel-tests-fs += $(O)/kernel/tests/fs/sysfs-attributes-selftest.c.o
 target-kernel-tests-fs += $(O)/kernel/tests/fs/block-stat-selftest.c.o
 target-kernel-tests-fs += $(O)/kernel/tests/fs/file-read-guard-selftest.c.o
 target-kernel-tests-fs += $(O)/kernel/tests/fs/file-lock-selftest.c.o
+target-kernel-tests-fs += $(O)/kernel/tests/fs/procfs-shared-selftest.c.o
 target-kernel-tests-fs += $(O)/kernel/tests/fs/dirent-selftest.c.o
 target-kernel-tests-fs += $(O)/kernel/tests/fs/tmpfs-lifetime-selftest.c.o
 target-kernel-tests-fs += $(O)/kernel/tests/fs/initramfs-selftest.c.o

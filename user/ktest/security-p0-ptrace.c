@@ -466,6 +466,15 @@ int ktest_security_p0_exec_probe(const char*ready_arg,const char*stop_arg){
 	return read(stop,&byte,1)==1?0:121;
 }
 
+static ssize_t proc_read_retry(int fd,void*buffer,size_t size){
+	for(unsigned attempt=0;attempt<32;attempt++){
+		ssize_t result=read(fd,buffer,size);
+		if(result>=0||errno!=EBUSY||attempt==31)return result;
+		usleep(1000);
+	}
+	return -1;
+}
+
 static bool proc_exec_probe(const char*node){
 	int ready[2],stop[2],fd=-1,fresh=-1;
 	char byte,path[64],buffer[256];
@@ -500,26 +509,26 @@ static bool proc_exec_probe(const char*node){
 	if(mem_node){
 		unsigned value=0;
 		if(lseek(fd,(off_t)old_address,SEEK_SET)<0||
-			read(fd,&value,sizeof(value))!=(ssize_t)sizeof(value)||
+			proc_read_retry(fd,&value,sizeof(value))!=(ssize_t)sizeof(value)||
 			value!=marker_value)goto done;
 	}else{
-		if(read(fd,buffer,sizeof(buffer))<=0||lseek(fd,0,SEEK_SET)<0)goto done;
+		if(proc_read_retry(fd,buffer,sizeof(buffer))<=0||lseek(fd,0,SEEK_SET)<0)goto done;
 	}
 	if(write(stop[1],"x",1)!=1||read(ready[0],&byte,1)!=1)goto done;
 	if(mem_node){
 		unsigned value=0;
 		ssize_t result;
 		if(lseek(fd,(off_t)old_address,SEEK_SET)<0)goto done;
-		result=read(fd,&value,sizeof(value));
+		result=proc_read_retry(fd,&value,sizeof(value));
 		if(result!=0)goto done;
 		fresh=open(path,O_RDONLY);
 		if(fresh<0)goto done;
 	}else{
-		ssize_t result=read(fd,buffer,sizeof(buffer));
+		ssize_t result=proc_read_retry(fd,buffer,sizeof(buffer));
 		if(result!=0)goto done;
 		fresh=open(path,O_RDONLY);
 		if(fresh<0)goto done;
-		result=read(fresh,buffer,sizeof(buffer));
+		result=proc_read_retry(fresh,buffer,sizeof(buffer));
 		if(!strcmp(node,"environ")){
 			static const char expected[]="SECURITY_P0_EXEC=other";
 			if(result!=(ssize_t)sizeof(expected)||memcmp(buffer,expected,sizeof(expected)))goto done;

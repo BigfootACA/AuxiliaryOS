@@ -13,6 +13,8 @@ extern "C"{
 extern void tombstone_capture(
 	cpu_context*ctx,int sig,int code,uintn_t address,bool self
 );
+/* Capture a live task's bounded register and stack sample. */
+extern int tombstone_trace(task*t);
 /* Open the fixed directory after the initramfs and mounts have settled. */
 extern void tombstone_init(void);
 
