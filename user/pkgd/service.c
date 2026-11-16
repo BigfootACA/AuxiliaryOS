@@ -797,17 +797,17 @@ static int app_namespaces_settle(int bus){
 	if(!namespace_reconcile_pending)return 0;
 	if(app_namespaces_reconcile(bus)<0){
 		int saved=errno;
-	#ifdef PKGD_TEST
+#ifdef PKGD_TEST
 		namespace_reconcile_error=saved;
-	#endif
+#endif
 		if(!namespace_reconcile_reported&&!namespace_reconcile_startup)
 			report_error("reconcile application namespaces",saved);
 		namespace_reconcile_reported=true;errno=saved;return -1;
 	}
 	namespace_reconcile_pending=namespace_reconcile_reported=false;
-	#ifdef PKGD_TEST
+#ifdef PKGD_TEST
 	namespace_reconcile_error=0;
-	#endif
+#endif
 	return 0;
 }
 
