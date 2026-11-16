@@ -22,6 +22,7 @@
 #include<kernel/task/perm.h>
 #include<kernel/ns/capable.h>
 #include<kernel/fs/perm.h>
+#include<kernel/ns/file-cap.h>
 #include"syscall-file-private.h"
 
 /*
@@ -190,7 +191,7 @@ static int security_write(file*fo,const char*name){
 	task*t;
 	int r;
 	if(!security_name(name))return EOPNOTSUPP;
-	if(!strcmp(name,"security.capability")){
+	if(!strcmp(name,FILE_CAP_XATTR)){
 		if(!ns_capable(NULL,NS_CAP_SETFCAP))return EPERM;
 		if((r=file_get_perm(fo,&perm)))return r;
 		t=task_current();
@@ -223,6 +224,9 @@ static intn_t set_xattr(file*fo,uintn_t uname,uintn_t value,uintn_t size,uintn_t
 	void*buf=NULL;
 	char name[XATTR_NAME_MAX+1];
 	fs_driver*drv=xattr_driver(fo);
+	file_perm_change*change=NULL;
+	file_read_guard*guard=NULL;
+	file_capabilities caps;
 	int r,type;
 	if(!mm)return -EFAULT;
 	if(flags&~(uintn_t)(XATTR_CREATE|XATTR_REPLACE))return -EINVAL;
@@ -233,7 +237,18 @@ static intn_t set_xattr(file*fo,uintn_t uname,uintn_t value,uintn_t size,uintn_t
 	if(size&&!(buf=malloc(size)))return -ENOMEM;
 	if(size&&mm_copy_from_user(mm,buf,value,size))r=EFAULT;
 	else if(!(r=security_inode_setxattr(fo,name,buf,size,flags))){
-		if(!type)r=drv&&drv->fs_setxattr?drv->fs_setxattr(fo,name,buf,size,(int)flags):EOPNOTSUPP;
+		if(!type){
+			if(!drv||!drv->fs_setxattr)r=EOPNOTSUPP;
+			if(!r&&!strcmp(name,FILE_CAP_XATTR))r=file_read_guard_acquire(fo,&guard);
+			if(!r&&!(change=file_perm_change_begin(fo)))r=ENOMEM;
+			if(!r&&!strcmp(name,FILE_CAP_XATTR)){
+				r=file_cap_decode(buf,size,&caps);
+				if(!r&&fo->type!=FILE_NORMAL)r=EINVAL;
+			}
+			if(!r)r=drv->fs_setxattr(fo,name,buf,size,(int)flags);
+			if(change)file_perm_change_end(change);
+			file_read_guard_release(guard);
+		}
 		else if((flags&XATTR_CREATE)&&has_acl(fo,type))r=EEXIST;
 		else if((flags&XATTR_REPLACE)&&!has_acl(fo,type))r=ENODATA;
 		else r=file_set_acl(fo,type,buf,size);
@@ -295,7 +310,13 @@ static intn_t remove_xattr(file*fo,uintn_t uname){
 	if((r=xattr_name(mm,uname,name,&type)))return -r;
 	if((r=type?acl_write(fo):security_write(fo,name)))return -r;
 	if((r=security_inode_removexattr(fo,name)))return -r;
-	if(!type)r=drv&&drv->fs_removexattr?drv->fs_removexattr(fo,name):EOPNOTSUPP;
+	if(!type){
+		file_perm_change*change=NULL;
+		if(!drv||!drv->fs_removexattr)r=EOPNOTSUPP;
+		else if(!(change=file_perm_change_begin(fo)))r=ENOMEM;
+		else r=drv->fs_removexattr(fo,name);
+		if(change)file_perm_change_end(change);
+	}
 	else if(!has_acl(fo,type))r=ENODATA;
 	else r=file_set_acl(fo,type,NULL,0);
 	if(!r)security_inode_post_removexattr(fo,name);

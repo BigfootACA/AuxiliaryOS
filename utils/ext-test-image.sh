@@ -34,13 +34,17 @@ extract_partition(){
 }
 
 create_disk(){
-	local disk="$1" work cleanup payload image index type features
+	local disk="$1" work cleanup payload image index type features block blocksize sectors
 	work="$(mktemp -d "$(dirname "$disk")/test1-ext-image.XXXXXX")"
 	printf -v cleanup 'rm -rf -- %q' "$work"
 	trap "$cleanup" EXIT
 	payload="$work/fixture.txt"
 	printf 'persistent ext filesystem fixture\n' >"$payload"
 	printf '%0300d' 0 >"$work/label"
+	printf '%048d' 0 >"$work/padding"
+	printf '\001\000\000\002\000\040\000\000\000\000\000\000\000\000\000\000\000\000\000\000' >"$work/capability"
+	printf '\001\000\000\004\000\040\000\000\000\000\000\000\000\000\000\000\000\000\000\000' >"$work/capability-revision"
+	printf '\001\000\000\002' >"$work/capability-short"
 
 	truncate -s 52M "$disk"
 	printf '%s\n' \
@@ -67,6 +71,56 @@ create_disk(){
 		mke2fs -q -F -t "$type" -O "$features" "$image"
 		debugfs -w -R "write $payload fixture.txt" "$image" >/dev/null 2>&1
 		if [ "$type" = ext4 ];then
+			if [ -s "${O:-}/user/ktests.stripped.elf" ];then
+				debugfs -w -R "write $O/user/ktests.stripped.elf caps-exec" "$image" >/dev/null 2>&1
+				debugfs -w -R 'sif caps-exec mode 0100755' "$image" >/dev/null 2>&1
+				debugfs -w -R "ea_set -f $work/capability caps-exec security.capability" "$image" >/dev/null 2>&1
+				debugfs -R "ea_get -f $work/capability-verify caps-exec security.capability" "$image" >/dev/null 2>&1
+				cmp "$work/capability" "$work/capability-verify"
+				for file in caps-write caps-chown caps-chown-same;do
+					debugfs -w -R "write $payload $file" "$image" >/dev/null 2>&1
+					debugfs -w -R "ea_set -f $work/capability $file security.capability" "$image" >/dev/null 2>&1
+				done
+				debugfs -w -R 'ea_set caps-write security.auxlabel keep' "$image" >/dev/null 2>&1
+				debugfs -w -R "write $payload caps-external" "$image" >/dev/null 2>&1
+				debugfs -w -R "ea_set -f $work/padding caps-external security.padding" "$image" >/dev/null 2>&1
+				debugfs -w -R "ea_set -f $work/label caps-external security.auxlabel" "$image" >/dev/null 2>&1
+				debugfs -w -R "ea_set -f $work/capability caps-external security.capability" "$image" >/dev/null 2>&1
+				block="$(debugfs -R 'stat caps-external' "$image" 2>/dev/null | awk '/File ACL:/ {print $3}')"
+				blocksize="$(dumpe2fs -h "$image" 2>/dev/null | awk '/^Block size:/ {print $3}')"
+				[ "$block" -gt 0 ] && [ "$blocksize" -gt 0 ]
+				debugfs -w -R "write $payload caps-shared" "$image" >/dev/null 2>&1
+				sectors="$(debugfs -R 'stat caps-shared' "$image" 2>/dev/null | awk '/Blockcount:/ {print $4}')"
+				debugfs -w -R "sif caps-shared file_acl $block" "$image" >/dev/null 2>&1
+				debugfs -w -R "sif caps-shared blocks $((sectors+blocksize/512))" "$image" >/dev/null 2>&1
+				printf '\002\000\000\000' | dd of="$image" bs=1 seek="$((block*blocksize+4))" conv=notrunc status=none
+				[ "$(debugfs -R 'stat caps-shared' "$image" 2>/dev/null | awk '/File ACL:/ {print $3}')" = "$block" ]
+				: >"$work/capability-verify"
+				debugfs -R "ea_get -f $work/capability-verify caps-shared security.capability" "$image" >/dev/null 2>&1
+				cmp "$work/capability" "$work/capability-verify"
+				e2fsck -fn "$image" >/dev/null 2>&1
+				debugfs -w -R "write $payload caps-duplicate" "$image" >/dev/null 2>&1
+				debugfs -w -R 'sif caps-duplicate mode 0100755' "$image" >/dev/null 2>&1
+				debugfs -w -R "ea_set -f $work/capability caps-duplicate security.capability" "$image" >/dev/null 2>&1
+				[ "$(debugfs -R 'stat caps-duplicate' "$image" 2>/dev/null | awk '/File ACL:/ {print $3}')" = 0 ]
+				: >"$work/capability-verify"
+				debugfs -R "ea_get -f $work/capability-verify caps-duplicate security.capability" "$image" >/dev/null 2>&1
+				cmp "$work/capability" "$work/capability-verify"
+				sectors="$(debugfs -R 'stat caps-duplicate' "$image" 2>/dev/null | awk '/Blockcount:/ {print $4}')"
+				debugfs -w -R "sif caps-duplicate file_acl $block" "$image" >/dev/null 2>&1
+				debugfs -w -R "sif caps-duplicate blocks $((sectors+blocksize/512))" "$image" >/dev/null 2>&1
+				printf '\003\000\000\000' | dd of="$image" bs=1 seek="$((block*blocksize+4))" conv=notrunc status=none
+				: >"$work/capability-verify"
+				debugfs -R "ea_get -f $work/capability-verify caps-duplicate security.capability" "$image" >/dev/null 2>&1
+				cmp "$work/capability" "$work/capability-verify"
+				for invalid in revision short;do
+					debugfs -w -R "write $payload caps-$invalid" "$image" >/dev/null 2>&1
+					debugfs -w -R "sif caps-$invalid mode 0100755" "$image" >/dev/null 2>&1
+					debugfs -w -R "ea_set -f $work/capability-$invalid caps-$invalid security.capability" "$image" >/dev/null 2>&1
+					debugfs -R "ea_get -f $work/capability-verify caps-$invalid security.capability" "$image" >/dev/null 2>&1
+					cmp "$work/capability-$invalid" "$work/capability-verify"
+				done
+			fi
 			debugfs -w -R 'ea_set fixture.txt security.auxlabel ext-label' "$image" >/dev/null 2>&1
 			debugfs -w -R "write $payload external.txt" "$image" >/dev/null 2>&1
 			debugfs -w -R "ea_set -f $work/label external.txt security.auxlabel" "$image" >/dev/null 2>&1
@@ -102,6 +156,7 @@ need mktemp
 case "$1" in
 	create)
 		need debugfs
+		need dumpe2fs
 		need mke2fs
 		need sfdisk
 		need truncate

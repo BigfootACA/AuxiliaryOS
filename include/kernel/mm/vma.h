@@ -189,6 +189,7 @@ struct mm_struct{
 	// one OOM event already selected this shared address space
 	bool oom_victim;
 	bool nondumpable;
+	file_read_guard*exec_guard;
 	/* MCL_FUTURE: regions mapped later are born locked. */
 	bool lock_future;
 	/* MCL_ONFAULT: those regions lock their pages as they are faulted. */

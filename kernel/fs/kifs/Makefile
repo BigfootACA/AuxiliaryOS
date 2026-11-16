@@ -65,6 +65,7 @@ kifs-user-files := \
 ifeq ($(TEST_FIXTURES),1)
 kifs-user-files += $(addprefix $(TOPDIR)/user/esysmgr/units/,$(addsuffix .yaml,$(kifs-test-units)))
 kifs-user-files += $(addprefix $(O)/user/,$(addsuffix .stripped.elf,$(kifs-test-programs)))
+kifs-user-files += $(O)/user/ktests.stripped.elf
 endif
 $(O)/kernel/fs/kifs/builtin.S.o: $(if $(filter y,$(CONFIG_KIFS_BUILTIN)),$(kifs-user-files))
 target-flags-kernel-fs-kifs += -DOUTDIR=$(O) -DUNITDIR=$(TOPDIR)/user/esysmgr/units -DSRCDIR=$(TOPDIR)

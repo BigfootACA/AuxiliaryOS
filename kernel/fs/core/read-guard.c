@@ -14,6 +14,7 @@ typedef struct file_access_entry{
 struct file_read_guard{
 	file*fo;
 	file_access_entry*entry;
+	unsigned refs;
 };
 
 static spinlock access_lock=spinlock_initiator;
@@ -77,7 +78,7 @@ void file_write_access_drop(file*fo){
 int file_read_guard_acquire(file*fo,file_read_guard**out){
 	if(!fo||!out)return EINVAL;
 	*out=NULL;
-	if(!(fo->flags&FILE_READ))return EBADF;
+	if(!(fo->flags&(FILE_READ|FILE_PATH)))return EBADF;
 	if(fo->type!=FILE_NORMAL)return EINVAL;
 	if(fo->flags&FILE_WRITE)return ETXTBSY;
 	file_read_guard*guard=zalloc(sizeof(*guard));
@@ -88,6 +89,7 @@ int file_read_guard_acquire(file*fo,file_read_guard**out){
 		return ENOMEM;
 	}
 	guard->fo=file_ref(fo);
+	guard->refs=1;
 	uintn_t flags=spinlock_lock_irqsave(&access_lock);
 	file_access_entry*entry=find(fo,spare),*idle=NULL;
 	int error=0;
@@ -108,8 +110,14 @@ int file_read_guard_acquire(file*fo,file_read_guard**out){
 	return error;
 }
 
+file_read_guard*file_read_guard_ref(file_read_guard*guard){
+	if(guard)__atomic_add_fetch(&guard->refs,1,__ATOMIC_RELAXED);
+	return guard;
+}
+
 void file_read_guard_release(file_read_guard*guard){
 	if(!guard)return;
+	if(__atomic_sub_fetch(&guard->refs,1,__ATOMIC_ACQ_REL))return;
 	uintn_t flags=spinlock_lock_irqsave(&access_lock);
 	file_access_entry*entry=guard->entry;
 	PANIC_IF(!entry->readers,"unbalanced file read guard");

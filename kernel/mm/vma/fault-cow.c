@@ -773,6 +773,7 @@ mm_struct*mm_clone(mm_struct*src){
 	int error=security_mm_clone(dst,src);
 	if(error){mm_unref(dst);EPRET(error);}
 	dst->nondumpable=__atomic_load_n(&src->nondumpable,__ATOMIC_RELAXED);
+	dst->exec_guard=file_read_guard_ref(src->exec_guard);
 	spinlock_lock(&src->lock);
 	dst->brk_start=src->brk_start;
 	dst->brk_end=src->brk_end;

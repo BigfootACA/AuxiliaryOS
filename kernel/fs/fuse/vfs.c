@@ -615,7 +615,12 @@ static int fuse_setattr(file*fo,fuse_setattr_in*in){
 
 static int fuse_truncate(file*fo,size_t size){
 	fuse_setattr_in in={.valid=FATTR_SIZE,.size=size};
-	return fuse_setattr(fo,&in);
+	fuse_file*state=fo->userdata;
+	task*t=task_current();
+	int r=0;
+	if(t&&t->mm&&t->euid){fuse_inode_invalidate(state->node);r=file_drop_privs_locked(fo);}
+	if(!r)r=fuse_setattr(fo,&in);
+	return r;
 }
 
 static int fuse_get_size(file*fo,size_t*out){

@@ -29,6 +29,9 @@ KIFS_TEST_UNIT(unit_test_role_no_app_events,test-role-no-app-events,test-role-no
 KIFS_TEST_UNIT(unit_test_role_app_events_hold,test-role-app-events-hold,test-role-app-events-hold)
 KIFS_TEST_BIN(role_probe,role-probe,role-probe)
 KIFS_TEST_BIN(role_probe_other,role-probe-other,role-probe)
+#ifdef CONFIG_KIFS_BUILTIN
+KIFS_CAP_FILE(file_cap_probe,"/bin/file-cap-probe",OUTDIR,/user/ktests.stripped.elf,0555,8192ULL,0ULL,1)
+#endif
 
 #undef KIFS_TEST_UNIT
 #undef KIFS_TEST_MASKED_UNIT

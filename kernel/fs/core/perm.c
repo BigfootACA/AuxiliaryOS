@@ -13,6 +13,7 @@
 #include"fs.h"
 #include<kernel/fs/metadata.h>
 #include<kernel/fs/perm.h>
+#include<kernel/ns/file-cap.h>
 #include<kernel/task/task-api.h>
 #include<kernel/task/perm.h>
 #include<kernel/ns/capable.h>
@@ -95,6 +96,19 @@ int file_permission(file*fo,uint32_t want){
  * one change at a time, so a chmod checked against an owner a chown is
  * changing does not land after it, as a set-user-id file of the new owner.
  */
+int file_remove_caps_locked(file*fo){
+	fs_driver*drv=file_driver(fo);
+	size_t size;
+	int r;
+	if(!drv||!drv->fs_getxattr)return 0;
+	r=drv->fs_getxattr(fo,FILE_CAP_XATTR,NULL,0,&size);
+	if(r==ENODATA||r==EOPNOTSUPP)return 0;
+	if(r)return r;
+	if(!drv->fs_removexattr)return EOPNOTSUPP;
+	r=drv->fs_removexattr(fo,FILE_CAP_XATTR);
+	return r==ENODATA?0:r;
+}
+
 static mode_t drop_sgid(const perm_cred*cred,gid_t gid,mode_t mode){
 	if(!(mode&S_ISGID))return 0;
 	if(mode&S_IXGRP)return S_ISGID;
@@ -108,6 +122,7 @@ int file_drop_privs_locked(file*fo){
 	file_perm cur,perm={0};
 	mode_t drop;
 	int r;
+	if((r=file_remove_caps_locked(fo)))return r;
 	if(!t||task_capable(t,NS_CAP_FSETID)||fo->type!=FILE_NORMAL||
 		!(drv=file_driver(fo))||!drv->fs_get_perm||!drv->fs_set_perm)return 0;
 	if(!(r=file_get_perm(fo,&cur))){
@@ -181,6 +196,7 @@ int file_chown(file*fo,uid_t uid,gid_t gid){
 	else if(uid==cur.uid&&gid==cur.gid&&!drv->fs_set_perm)r=0;
 	else if(!drv->fs_set_perm)r=EPERM;
 	else{
+		if(fo->type!=FILE_FOLDER&&(r=file_remove_caps_locked(fo)))goto out;
 		perm.uid=uid;
 		perm.gid=gid;
 		perm.mode=cur.mode;
@@ -189,6 +205,7 @@ int file_chown(file*fo,uid_t uid,gid_t gid){
 		r=drv->fs_set_perm(fo,FILE_PERM_OWNER|FILE_PERM_GROUP|FILE_PERM_MODE,&perm);
 		if(!r)fo->mode=perm.mode;
 	}
+out:
 	file_perm_change_end(change);
 	file_perm_fini(&cur);
 	return r;

@@ -273,6 +273,7 @@ extern int ext_raw_read(ext_super*sb,uint64_t off,void*data,size_t len);
 extern int ext_file_getxattr(file *fo, const char *name, void *value,
 			     size_t size, size_t *len);
 extern int ext_file_listxattr(file *fo, char *list, size_t size, size_t *len);
+extern int ext_file_removexattr(file *fo, const char *name);
 extern int ext_raw_write(ext_super*sb,uint64_t off,const void*data,size_t len);
 extern int ext_check_media(ext_super*sb);
 extern int ext_flush_media(ext_super*sb);

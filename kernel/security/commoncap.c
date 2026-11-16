@@ -40,24 +40,6 @@ static int cap_capget(const struct task *task, uint64_t *effective,
 	return 0;
 }
 
-static int cap_bprm_creds_from_file(struct security_cred *new,
-	const struct security_cred *old, const struct exec_image *image)
-{
-	if (image->set_uid || image->set_gid) new->ambient = 0;
-	if (!(new->securebits & SECBIT_NOROOT) && (!new->uid || !new->euid)) {
-		new->permitted = new->bounding | new->inheritable | new->ambient;
-		new->effective = !new->euid ? new->permitted : new->ambient;
-	} else new->permitted = new->effective = new->ambient;
-	if (new->no_new_privs) {
-		new->permitted &= old->permitted;
-		new->effective &= new->permitted;
-	}
-	new->ambient &= new->permitted & new->inheritable;
-	new->securebits &= ~SECBIT_KEEP_CAPS;
-	new->keep_caps = false;
-	return 0;
-}
-
 static int cap_ptrace_access_check(const struct task *target, unsigned mode,
 	const struct task_ptrace_creds *caller)
 {
@@ -72,7 +54,6 @@ static const struct security_operations capability_ops = {
 	.id = 100,
 	.task_fix_setuid = cap_task_fix_setuid,
 	.capget = cap_capget, .capset = cap_capset,
-	.bprm_creds_from_file = cap_bprm_creds_from_file,
 	.ptrace_access_check = cap_ptrace_access_check,
 };
 REGISTER_SECURITY_MODULE(capability, 0, &capability_ops, NULL);

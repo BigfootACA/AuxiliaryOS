@@ -20,9 +20,14 @@
 #include<string.h>
 #include<unistd.h>
 #include<sys/mount.h>
+#include<sys/mman.h>
+#include<sys/auxv.h>
+#include<sys/prctl.h>
+#include<sys/socket.h>
 #include<sys/stat.h>
 #include<sys/wait.h>
 #include<sys/xattr.h>
+#include<syscall.h>
 #include <sys/capability.h>
 #include<linux/posix_acl_xattr.h>
 
@@ -313,6 +318,467 @@ static bool copy_file(const char*from,const char*to,mode_t mode){
 	return ok&&n==0;
 }
 
+static int in_child(int(*fn)(void));
+static const uint32_t file_caps[] = { 0x02000001, 1U << CAP_NET_RAW, 0, 0, 0 };
+
+int ktest_file_caps_probe(void)
+{
+	int fd = socket(AF_PACKET, SOCK_RAW, 0);
+	if (fd < 0)
+		return errno == EPERM ? 1 : 2;
+	close(fd);
+	return 0;
+}
+
+int ktest_file_caps_limited_probe(void)
+{
+	struct __user_cap_header_struct header = { _LINUX_CAPABILITY_VERSION_3, 0 };
+	struct __user_cap_data_struct caps[2];
+	if (geteuid() != 0 || capget(&header, caps) ||
+	    caps[0].effective != (1U << CAP_NET_RAW) ||
+	    caps[0].permitted != (1U << CAP_NET_RAW) ||
+	    caps[1].effective || caps[1].permitted)
+		return 1;
+	return ktest_file_caps_probe();
+}
+
+int ktest_root_caps_probe(int mode)
+{
+	struct __user_cap_header_struct header = { _LINUX_CAPABILITY_VERSION_3, 0 };
+	struct __user_cap_data_struct caps[2];
+	uint32_t raw = 1U << CAP_NET_RAW;
+	if (geteuid() || capget(&header, caps)) return 1;
+	if (mode == 0)
+		return caps[0].effective || caps[0].permitted ||
+		       caps[1].effective || caps[1].permitted;
+	if (mode == 1)
+		return caps[0].effective != raw || caps[0].permitted != raw ||
+		       caps[1].effective || caps[1].permitted;
+	return !(caps[0].effective & raw) || !(caps[0].permitted & raw) ||
+	       !(caps[0].effective & (1U << CAP_SETFCAP));
+}
+
+static int root_caps_exec_child(void *arg)
+{
+	char *const argv[] = { "/bin/ktest", (char *)arg, NULL };
+	char *const envp[] = { NULL };
+	execve(argv[0], argv, envp);
+	return 255;
+}
+
+static int root_caps_exec(bool shared, bool retain_raw)
+{
+	int status;
+	pid_t pid = fork();
+	if (!pid) {
+		struct __user_cap_header_struct header = { _LINUX_CAPABILITY_VERSION_3, 0 };
+		struct __user_cap_data_struct caps[2] = { { 0 }, { 0 } };
+		void *stack;
+		pid_t child;
+		if (retain_raw)
+			caps[0].effective = caps[0].permitted = 1U << CAP_NET_RAW;
+		if (capset(&header, caps)) _exit(250);
+		if (!shared) _exit(root_caps_exec_child("--root-caps-full"));
+		stack = malloc(65536);
+		if (!stack) _exit(251);
+		child = __clone(root_caps_exec_child, (char *)stack + 65536,
+				CLONE_FS | SIGCHLD,
+				retain_raw ? "--root-caps-only-raw" : "--root-caps-empty",
+				NULL, NULL, NULL);
+		if (child < 0 || waitpid(child, &status, 0) != child || !WIFEXITED(status))
+			_exit(252);
+		_exit(WEXITSTATUS(status));
+	}
+	if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status)) return 254;
+	return WEXITSTATUS(status);
+}
+
+static int root_file_caps_exec(const char *path, bool noroot)
+{
+	int status;
+	pid_t pid = fork();
+	if (!pid) {
+		struct __user_cap_header_struct header = { _LINUX_CAPABILITY_VERSION_3, 0 };
+		struct __user_cap_data_struct caps[2] = { { 0 }, { 0 } };
+		char *const argv[] = { (char *)path, noroot ? "--root-caps-only-raw" : "--root-caps-full", NULL };
+		char *const envp[] = { NULL };
+		if ((noroot && prctl(PR_SET_SECUREBITS, SECBIT_NOROOT, 0, 0, 0)) ||
+		    capset(&header, caps)) _exit(250);
+		execve(path, argv, envp);
+		_exit(255);
+	}
+	if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status)) return 254;
+	return WEXITSTATUS(status);
+}
+
+static int file_caps_uid_fixup(const char *path, bool no_fixup)
+{
+	int status;
+	pid_t pid = fork();
+	if (!pid) {
+		struct __user_cap_header_struct header = { _LINUX_CAPABILITY_VERSION_3, 0 };
+		struct __user_cap_data_struct caps[2];
+		char *const argv[] = { (char *)path, "--file-caps-probe", NULL };
+		char *const envp[] = { NULL };
+		if ((no_fixup && prctl(PR_SET_SECUREBITS, SECBIT_NO_SETUID_FIXUP, 0, 0, 0)) ||
+		    setresgid(OWNER, OWNER, OWNER) || setresuid(OWNER, OWNER, OWNER) ||
+		    capget(&header, caps)) _exit(250);
+		if (!!(caps[0].effective & (1U << CAP_NET_RAW)) != no_fixup ||
+		    !!(caps[0].permitted & (1U << CAP_NET_RAW)) != no_fixup) _exit(251);
+		execve(path, argv, envp);
+		_exit(255);
+	}
+	if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status)) return 254;
+	return WEXITSTATUS(status);
+}
+
+int ktest_file_caps_secure_probe(void)
+{
+	return getauxval(AT_SECURE) == 1 &&
+	       prctl(PR_GET_DUMPABLE, 0, 0, 0, 0) == 0 ? 0 : 1;
+}
+
+int ktest_file_caps_effective_probe(const char *mode)
+{
+	struct __user_cap_header_struct header = { _LINUX_CAPABILITY_VERSION_3, 0 };
+	struct __user_cap_data_struct caps[2];
+	int signal = -1;
+	if (capget(&header, caps) || caps[0].permitted != (1U << CAP_NET_RAW) ||
+	    caps[0].effective != (1U << CAP_NET_RAW) || caps[1].permitted || caps[1].effective)
+		return 1;
+	if (!strcmp(mode, "secure")) return getauxval(AT_SECURE) != 1;
+	if (!strcmp(mode, "pdeath")) return prctl(PR_GET_PDEATHSIG, &signal) || signal != 0;
+	if (!strcmp(mode, "dumpable")) return prctl(PR_GET_DUMPABLE, 0, 0, 0, 0) != 1;
+	return 1;
+}
+
+static int execute_effective_only(const char *path, const char *mode)
+{
+	int status;
+	pid_t pid = fork();
+	if (!pid) {
+		struct __user_cap_header_struct header = { _LINUX_CAPABILITY_VERSION_3, 0 };
+		struct __user_cap_data_struct caps[2] = { { 0 }, { 0 } };
+		char *const argv[] = { (char *)path, "--file-caps-effective-probe", (char *)mode, NULL };
+		char *const envp[] = { NULL };
+		if (prctl(PR_SET_KEEPCAPS, 1, 0, 0, 0) ||
+		    setresgid(OWNER, OWNER, OWNER) || setresuid(OWNER, OWNER, OWNER)) _exit(250);
+		caps[0].permitted = 1U << CAP_NET_RAW;
+		if (capset(&header, caps) || prctl(PR_SET_DUMPABLE, 1, 0, 0, 0) ||
+		    prctl(PR_SET_PDEATHSIG, SIGUSR1, 0, 0, 0)) _exit(251);
+		execve(path, argv, envp);
+		_exit(255);
+	}
+	if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status)) return 254;
+	return WEXITSTATUS(status);
+}
+
+static int execute_file_caps_mode(const char *path, bool no_new_privs, const char *mode)
+{
+	int status;
+	pid_t pid = fork();
+	if (!pid) {
+		char *const argv[] = { (char *)path, (char *)mode, NULL };
+		char *const envp[] = { NULL };
+		if (setresgid(OWNER, OWNER, OWNER) || setresuid(OWNER, OWNER, OWNER))
+			_exit(252);
+		if (no_new_privs && prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0))
+			_exit(253);
+		execve(path, argv, envp);
+		_exit(255);
+	}
+	if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status))
+		return 254;
+	return WEXITSTATUS(status);
+}
+
+int ktest_execute_file_caps(const char *path, bool no_new_privs)
+{
+	return execute_file_caps_mode(path, no_new_privs, "--file-caps-probe");
+}
+
+#define execute_file_caps ktest_execute_file_caps
+
+static int no_setfcap(void)
+{
+	struct __user_cap_header_struct header = { _LINUX_CAPABILITY_VERSION_3, 0 };
+	struct __user_cap_data_struct caps[2];
+	if (capget(&header, caps))
+		return 1;
+	caps[0].effective &= ~(1U << CAP_SETFCAP);
+	caps[0].permitted &= ~(1U << CAP_SETFCAP);
+	if (capset(&header, caps))
+		return 2;
+	return refused(setxattr(DIR_ "/cap-probe", "security.capability",
+				file_caps, sizeof(file_caps), 0), EPERM) ? 0 : 3;
+}
+
+static int ambient_exec_child(void *arg)
+{
+	const char *path = arg;
+	char *const argv[] = { (char *)path, "--file-caps-probe", NULL };
+	char *const envp[] = { NULL };
+	execve(path, argv, envp);
+	return 255;
+}
+
+static int execute_with_ambient(const char *path, bool no_new_privs, bool shared)
+{
+	struct __user_cap_header_struct header = { _LINUX_CAPABILITY_VERSION_3, 0 };
+	struct __user_cap_data_struct caps[2];
+	int status;
+	pid_t pid = fork();
+	if (!pid) {
+		if (prctl(PR_SET_KEEPCAPS, 1, 0, 0, 0) ||
+		    setresgid(OWNER, OWNER, OWNER) || setresuid(OWNER, OWNER, OWNER) ||
+		    capget(&header, caps))
+			_exit(250);
+		caps[0].inheritable |= 1U << CAP_NET_RAW;
+		if (capset(&header, caps) ||
+		    prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_RAISE, CAP_NET_RAW, 0, 0) ||
+		    (no_new_privs && prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)))
+			_exit(251);
+		if (shared) {
+			void *stack = malloc(65536);
+			pid_t child;
+			int child_status;
+			if (!stack) _exit(252);
+			child = __clone(ambient_exec_child, (char *)stack + 65536,
+					CLONE_FS | SIGCHLD, (void *)path, NULL, NULL, NULL);
+			if (child < 0 || waitpid(child, &child_status, 0) != child ||
+			    !WIFEXITED(child_status)) _exit(253);
+			_exit(WEXITSTATUS(child_status));
+		}
+		_exit(ambient_exec_child((void *)path));
+	}
+	if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status))
+		return 254;
+	return WEXITSTATUS(status);
+}
+
+static int execute_with_inheritable(const char *path, bool include_cap)
+{
+	struct __user_cap_header_struct header = { _LINUX_CAPABILITY_VERSION_3, 0 };
+	struct __user_cap_data_struct caps[2];
+	int status;
+	pid_t pid = fork();
+	if (!pid) {
+		char *const argv[] = { (char *)path, "--file-caps-probe", NULL };
+		char *const envp[] = { NULL };
+		if (prctl(PR_SET_KEEPCAPS, 1, 0, 0, 0) ||
+		    setresgid(OWNER, OWNER, OWNER) || setresuid(OWNER, OWNER, OWNER) ||
+		    capget(&header, caps)) _exit(250);
+		if (include_cap) caps[0].inheritable |= 1U << CAP_NET_RAW;
+		else caps[0].inheritable &= ~(1U << CAP_NET_RAW);
+		if (capset(&header, caps)) _exit(251);
+		execve(path, argv, envp);
+		_exit(255);
+	}
+	if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status)) return 254;
+	return WEXITSTATUS(status);
+}
+
+static int execute_without_bounding(const char *path)
+{
+	int status;
+	pid_t pid = fork();
+	if (!pid) {
+		char *const argv[] = { (char *)path, "--file-caps-probe", NULL };
+		char *const envp[] = { NULL };
+		if (prctl(PR_CAPBSET_DROP, CAP_NET_RAW, 0, 0, 0) ||
+		    setresgid(OWNER, OWNER, OWNER) || setresuid(OWNER, OWNER, OWNER)) _exit(250);
+		execve(path, argv, envp);
+		_exit(errno == EPERM ? 0 : 1);
+	}
+	if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status)) return 254;
+	return WEXITSTATUS(status);
+}
+
+static int shared_map_write(bool protect_first)
+{
+	int fd = open(DIR_ "/cap-probe", O_RDWR);
+	volatile char *map;
+	if (fd < 0) return 1;
+	map = mmap(NULL, 4096, PROT_READ | (protect_first ? 0 : PROT_WRITE), MAP_SHARED, fd, 0);
+	close(fd);
+	if (map == MAP_FAILED) return 2;
+	if (protect_first && mprotect((void *)map, 4096, PROT_READ | PROT_WRITE)) return 3;
+	map[0] = map[0];
+	if (munmap((void *)map, 4096)) return 4;
+	return 0;
+}
+
+static int shared_map_direct(void) { return shared_map_write(false); }
+static int shared_map_protect(void) { return shared_map_write(true); }
+
+static bool mapped_writer_blocks_caps(const char *path)
+{
+	int fd = open(path, O_RDWR);
+	void *map;
+	bool blocked;
+	if (fd < 0) return false;
+	map = mmap(NULL, 4096, PROT_READ, MAP_SHARED, fd, 0);
+	close(fd);
+	if (map == MAP_FAILED) return false;
+	blocked = refused(setxattr(path, "security.capability", file_caps, sizeof(file_caps), 0), ETXTBSY);
+	return munmap(map, 4096) == 0 && blocked;
+}
+
+static bool private_map_preserves_caps(const char *path)
+{
+	int fd = open(path, O_RDONLY);
+	volatile char *map;
+	bool preserved;
+	if (fd < 0) return false;
+	map = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
+	close(fd);
+	if (map == MAP_FAILED) return false;
+	map[0] = map[0];
+	preserved = getxattr(path, "security.capability", NULL, 0) == sizeof(file_caps);
+	return munmap((void *)map, 4096) == 0 && preserved;
+}
+
+static bool transfer_clears_caps(const char *path, bool send)
+{
+	int input = open("/bin/ktest", O_RDONLY), output = open(path, O_WRONLY);
+	intn_t result = -1;
+	if (input >= 0 && output >= 0) {
+#if defined(__x86_64__)
+		result = send ? syscall(40, output, input, 0, 1, 0, 0) :
+			syscall(326, input, 0, output, 0, 1, 0);
+#else
+		result = send ? syscall(71, output, input, 0, 1, 0, 0) :
+			syscall(285, input, 0, output, 0, 1, 0);
+#endif
+	}
+	if (input >= 0) close(input);
+	if (output >= 0) close(output);
+	return result == 1 && getxattr(path, "security.capability", NULL, 0) < 0 && errno == ENODATA;
+}
+
+static void test_file_caps(void)
+{
+	const char *path = DIR_ "/cap-probe";
+	const char *mounted = DIR_ "/cap-mount";
+	const char *nosuid_path = DIR_ "/cap-mount/probe";
+	uint32_t malformed[] = { 0x04000001, 1U << CAP_NET_RAW, 0, 0, 0 };
+	uint32_t version3[] = { 0x03000001, 1U << CAP_NET_RAW, 0, 0, 0, 0 };
+	uint32_t empty_caps[] = { 0x02000000, 0, 0, 0, 0 };
+	uint32_t nonempty_caps[] = { 0x02000000, 1U << CAP_NET_BIND_SERVICE, 0, 0, 0 };
+	uint32_t inheritable_caps[] = { 0x02000001, 0, 1U << CAP_NET_RAW, 0, 0 };
+	int fd;
+	bool prepared = copy_file("/bin/ktest", path, 0755);
+	check(prepared, "prepare a file capabilities executable");
+#ifdef CONFIG_KIFS_BUILTIN
+	check(getxattr("/bin/file-cap-probe", "security.capability", NULL, 0) == sizeof(file_caps) &&
+	      execute_file_caps("/bin/file-cap-probe", false) == 0,
+	      "kifs executable supplies immutable file capabilities");
+#endif
+	check(in_child(no_setfcap) == 0, "setting file capabilities requires CAP_SETFCAP");
+	check(refused(setxattr(path, "security.capability", file_caps,
+			       sizeof(file_caps) - 1, 0), EINVAL) &&
+	      refused(setxattr(path, "security.capability", malformed,
+			       sizeof(malformed), 0), EINVAL),
+	      "reject malformed file capability values");
+	check(setxattr(path, "security.capability", file_caps, sizeof(file_caps), 0) == 0,
+	      "set cap_net_raw on an executable");
+	check(root_caps_exec(false, false) == 0, "unshared root exec restores capabilities");
+	check(root_caps_exec(true, false) == 0, "CLONE_FS root exec cannot restore dropped capabilities");
+	check(root_caps_exec(true, true) == 0, "CLONE_FS root exec retains only previously permitted capabilities");
+	check(root_file_caps_exec(path, false) == 0, "root override includes capabilities beyond file caps");
+	check(root_file_caps_exec(path, true) == 0, "SECURE_NOROOT limits root exec to file capabilities");
+	check(file_caps_uid_fixup(path, false) == 0, "setuid fixup drops capabilities before file caps exec");
+	check(file_caps_uid_fixup(path, true) == 0, "NO_SETUID_FIXUP preserves capabilities before file caps exec");
+	check(execute_file_caps(path, false) == 0,
+	      "file capabilities permit uid 1000 to open AF_PACKET");
+	check(execute_without_bounding(path) == 0,
+	      "effective file capability outside bounding set rejects exec with EPERM");
+	check(setxattr(path, "security.capability", inheritable_caps, sizeof(inheritable_caps), 0) == 0 &&
+	      execute_with_inheritable(path, true) == 0 && execute_with_inheritable(path, false) == 1 &&
+	      setxattr(path, "security.capability", file_caps, sizeof(file_caps), 0) == 0,
+	      "file inheritable capabilities require intersection with process inheritable");
+	check(execute_file_caps_mode(path, false, "--file-caps-secure-probe") == 0,
+	      "file capability elevation sets AT_SECURE and clears dumpability");
+	check(execute_effective_only(path, "secure") == 0,
+	      "effective-only file capability sets AT_SECURE");
+	check(execute_effective_only(path, "pdeath") == 0,
+	      "effective-only file capability clears parent-death signal");
+	check(execute_effective_only(path, "dumpable") == 0,
+	      "effective-only file capability retains dumpability");
+	check(getxattr(path, "security.capability", NULL, 0) == sizeof(file_caps) &&
+	      execute_file_caps(path, true) == 1,
+	      "no_new_privs prevents file capabilities from elevating");
+	check(mkdir(mounted, 0755) == 0 &&
+	      mount("tmpfs", mounted, "tmpfs", MS_NOSUID, NULL) == 0 &&
+	      copy_file("/bin/ktest", nosuid_path, 0755) &&
+	      setxattr(nosuid_path, "security.capability", file_caps, sizeof(file_caps), 0) == 0 &&
+	      execute_file_caps(nosuid_path, false) == 1,
+	      "nosuid prevents file capabilities from elevating");
+	check(umount(mounted) == 0, "unmount file capabilities fixture");
+	fd = open(path, O_WRONLY | O_APPEND);
+	check(fd >= 0 && getxattr(path, "security.capability", NULL, 0) == sizeof(file_caps) &&
+	      write(fd, "x", 1) == 1 &&
+	      getxattr(path, "security.capability", NULL, 0) < 0 && errno == ENODATA,
+	      "writing a file clears its capabilities");
+	if (fd >= 0)
+		close(fd);
+	check(copy_file("/bin/ktest", path, 0755) && chmod(path, 0777) == 0 &&
+	      setxattr(path, "security.capability", file_caps, sizeof(file_caps), 0) == 0 &&
+	      private_map_preserves_caps(path), "private mmap writes preserve file capabilities");
+	check(mapped_writer_blocks_caps(path),
+	      "shared writable-capable mapping blocks capability installation until unmap");
+	check(setxattr(path, "security.capability", file_caps, sizeof(file_caps), 0) == 0 &&
+	      as(OWNER, OWNER, shared_map_direct) == 0 &&
+	      getxattr(path, "security.capability", NULL, 0) < 0 && errno == ENODATA &&
+	      execute_file_caps(path, false) == 1,
+	      "unprivileged shared mmap write clears capabilities and prevents elevation");
+	check(setxattr(path, "security.capability", file_caps, sizeof(file_caps), 0) == 0 &&
+	      as(OWNER, OWNER, shared_map_protect) == 0 &&
+	      getxattr(path, "security.capability", NULL, 0) < 0 && errno == ENODATA &&
+	      execute_file_caps(path, false) == 1,
+	      "shared mmap made writable by mprotect clears capabilities");
+	check(setxattr(path, "security.capability", file_caps, sizeof(file_caps), 0) == 0 &&
+	      truncate(path, 4096) == 0 &&
+	      getxattr(path, "security.capability", NULL, 0) < 0 && errno == ENODATA,
+	      "truncate clears file capabilities");
+	check(setxattr(path, "security.capability", file_caps, sizeof(file_caps), 0) == 0 &&
+	      transfer_clears_caps(path, false), "copy_file_range clears destination capabilities");
+	check(setxattr(path, "security.capability", file_caps, sizeof(file_caps), 0) == 0 &&
+	      transfer_clears_caps(path, true), "sendfile clears destination capabilities");
+	check(chmod(path, 0755) == 0, "restore file capability fixture mode");
+	check(copy_file("/bin/ktest", path, 0755) &&
+	      setxattr(path, "security.capability", version3, sizeof(version3), 0) == 0 &&
+	      execute_file_caps(path, false) == 0,
+	      "revision 3 rootid zero grants file capabilities");
+	version3[5] = 1000;
+	check(setxattr(path, "security.capability", version3, sizeof(version3), 0) == 0 &&
+	      execute_file_caps(path, false) == 1,
+	      "revision 3 rootid outside the initial namespace root is ignored");
+	check(setxattr(path, "security.capability", file_caps, sizeof(file_caps), 0) == 0 &&
+	      chmod(path, 04755) == 0 &&
+	      execute_file_caps_mode(path, false, "--file-caps-limited-probe") == 0,
+	      "setuid root with file capabilities uses only the file capability set");
+	check(chmod(path, 0755) == 0 &&
+	      setxattr(path, "security.capability", empty_caps, sizeof(empty_caps), 0) == 0 &&
+	      execute_with_ambient(path, false, false) == 1 &&
+	      execute_with_ambient(path, true, false) == 1,
+	      "file capabilities clear ambient capabilities even with no_new_privs");
+	check(execute_with_ambient(path, false, true) == 1,
+	      "shared exec clears ambient capabilities for empty file capabilities");
+	check(setxattr(path, "security.capability", nonempty_caps, sizeof(nonempty_caps), 0) == 0 &&
+	      execute_with_ambient(path, false, true) == 1,
+	      "shared exec clears ambient capabilities for nonempty file capabilities");
+	check(removexattr(path, "security.capability") == 0 &&
+	      chmod(path, 04755) == 0 && execute_with_ambient(path, true, false) == 1,
+	      "ignored setuid clears ambient capabilities with no_new_privs");
+	check(execute_with_ambient(path, false, true) == 1,
+	      "ignored setuid clears ambient capabilities with shared state");
+	check(setxattr(path, "security.capability", file_caps, sizeof(file_caps), 0) == 0 &&
+	      chown(path, OWNER, OWNER) == 0 &&
+	      getxattr(path, "security.capability", NULL, 0) < 0 && errno == ENODATA,
+	      "changing ownership clears file capabilities");
+}
+
 static bool replace_interpreter(const char*replacement,char*original,size_t capacity){
 #if __SIZEOF_POINTER__==8
 	Elf64_Ehdr header;
@@ -463,6 +929,7 @@ void test_fsperm(void){
 	old=umask(022);
 	check(mkdir(DIR_,0777)==0&&mode_of(DIR_)==0755,"the umask takes bits from a new folder");
 	check(make_file(DIR_ "/secret",0666)==0&&mode_of(DIR_ "/secret")==0644,"and from a new file");
+	test_file_caps();
 	check(umask(077)==022&&make_file(DIR_ "/narrow",0666)==0&&mode_of(DIR_ "/narrow")==0600,"umask says what it was");
 	umask(022);
 	check(chmod(DIR_ "/secret",0600)==0&&mode_of(DIR_ "/secret")==0600,"root changes a mode");

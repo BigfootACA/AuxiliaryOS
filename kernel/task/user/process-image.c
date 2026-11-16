@@ -208,8 +208,12 @@ static int exec_prepare_ids(task*t,const exec_image*image,struct security_cred*n
 	sched_lock_acquire();
 	struct security_cred old=security_cred_read(t);
 	exec_image effective_image=*image;
+	uint64_t new_permitted=0;
+	bool effective=false;
+	bool shared=shares_state_locked(t);
+	bool file_caps=image->has_file_caps;
 	*next=old;
-	if((image->set_uid||image->set_gid)&&shares_state_locked(t)){
+	if((image->set_uid||image->set_gid)&&shared){
 		log_info("task %"FMT_64": %s shares its state, set-id ignored",(int64_t)t->pid,t->name?:"?");
 		effective_image.set_uid=effective_image.set_gid=false;
 	}else if ((image->set_uid || image->set_gid) && t->no_new_privs){
@@ -226,6 +230,28 @@ static int exec_prepare_ids(task*t,const exec_image*image,struct security_cred*n
 	int result=security_cred_duplicate(next,&old);
 	if(!result){
 		result=security_bprm_creds_for_exec(t,&effective_image);
+		if(!result){
+			if(image->has_setid||image->set_uid||image->set_gid||file_caps)next->ambient=0;
+			if(file_caps){
+				new_permitted=(next->bounding&image->file_caps.permitted)|
+					(next->inheritable&image->file_caps.inheritable);
+				effective=image->file_caps.effective;
+			}
+			if(!(next->securebits&SECBIT_NOROOT)&&
+			   !(file_caps&&next->uid&&!next->euid)&&(!next->uid||!next->euid)){
+				new_permitted=next->bounding|next->inheritable;
+				if(!next->euid)effective=true;
+			}
+			next->permitted=new_permitted|next->ambient;
+			next->effective=effective?next->permitted:next->ambient;
+			if(next->no_new_privs||shared){
+				next->permitted&=old.permitted;
+				next->effective&=next->permitted;
+			}
+			next->ambient&=next->permitted&next->inheritable;
+			next->securebits&=~SECBIT_KEEP_CAPS;
+			next->keep_caps=false;
+		}
 		if(!result)result=security_bprm_creds_from_file(next,&old,&effective_image);
 		if(!result)result=security_bprm_check_security(t,&effective_image,next);
 		if(result)security_cred_abort(next);
@@ -235,13 +261,17 @@ static int exec_prepare_ids(task*t,const exec_image*image,struct security_cred*n
 }
 
 static bool exec_set_ids(task*t,const exec_image*image,struct security_cred*next){
-	uint32_t euid=t->euid,egid=t->egid;
+	struct security_cred old=security_cred_read(t);
 	security_bprm_committing_creds(t);
 	security_cred_commit(t,next);
 	security_bprm_committed_creds(t);
-	// what it became is not sent the signal its parent's death was to send
-	if(t->euid!=euid||t->egid!=egid)t->pdeath_signal=0;
-	return image->nondumpable||image->mm->nondumpable||t->euid!=euid||t->egid!=egid;
+	struct security_cred current=security_cred_read(t);
+	bool changed=current.euid!=old.euid||current.egid!=old.egid||
+		(current.permitted&~old.permitted)!=0;
+	bool secure=image->caps_secure||image->role_secure||
+		(current.effective&~old.effective)!=0;
+	if(changed||secure)t->pdeath_signal=0;
+	return image->nondumpable||image->mm->nondumpable||changed;
 }
 
 /*

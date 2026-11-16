@@ -478,6 +478,7 @@ void mm_unref(mm_struct*mm){
 	* themselves. The hardware root level is architecture-defined.
 	*/
 	if(root)mmu_free_tbl_rec(root,MMU_ROOT_LEVEL);
+	file_read_guard_release(mm->exec_guard);
 	free(buckets);
 	mm_swap_drop_mm(mm);
 	// a full flush, the address space this ASID described is gone

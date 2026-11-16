@@ -15,6 +15,7 @@
 #include<kernel/core/initdata.h>
 #include<kernel/mm/memory.h>
 #include<kernel/fs/filesystem.h>
+#include<kernel/ns/file-cap.h>
 #include"kifs-source.h"
 
 static const kifs_source*primary;
@@ -120,6 +121,16 @@ static int kifs_get_size(file*fo,size_t*size){
 	return 0;
 }
 
+static int kifs_getxattr(file*fo,const char*name,void*value,size_t size,size_t*len){
+	const kifs_node*node=fo?fo->userdata:NULL;
+	if(!node||!name||!len)return EINVAL;
+	if(strcmp(name,FILE_CAP_XATTR)||!node->capability)return ENODATA;
+	*len=node->capability_size;
+	if(value&&size<*len)return ERANGE;
+	if(value)memcpy(value,node->capability,*len);
+	return 0;
+}
+
 static int kifs_readdir(file*fo,size_t index,char*name,size_t len,file_dirent_info*info){
 	const kifs_node*node=fo?fo->userdata:NULL;
 	size_t n=0;
@@ -177,7 +188,7 @@ static fs_driver kifs_driver={
 	.fs_mount=kifs_mount,
 	.fs_statfs=kifs_statfs,.fs_open=kifs_open,.fs_readlink=kifs_readlink,
 	.fs_close=kifs_close,.fs_read=kifs_read,.fs_readdir=kifs_readdir,
-	.fs_get_size=kifs_get_size,.fs_map=kifs_map,
+	.fs_get_size=kifs_get_size,.fs_map=kifs_map,.fs_getxattr=kifs_getxattr,
 };
 REGISTER_FILESYSTEM_DRIVER(kifs_driver);
 

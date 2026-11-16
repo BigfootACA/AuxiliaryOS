@@ -14,6 +14,8 @@
 #include<kernel/core/initdata.h>
 #include<kernel/task/exec.h>
 #include<kernel/task/perm.h>
+#include<kernel/ns/capable.h>
+#include<kernel/ns/file-cap.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/mm/vma.h>
 
@@ -136,22 +138,69 @@ void exec_image_discard(exec_image*image){
 	memset(image,0,sizeof(*image));
 }
 
-static void exec_image_set_ids(file*f,exec_image*image);
+static void exec_image_set_ids(file*f,exec_image*image,bool no_set_id);
 
 static bool file_is_kifs(file *f)
 {
 	return f && f->fs && f->fs->drv && !strcmp(f->fs->drv->name, "kifs");
 }
 
+static int exec_file_caps(file *f, exec_image *image, file_read_guard **guard)
+{
+	fs_driver *drv = f->fs ? f->fs->drv : NULL;
+	task *current = task_current();
+	uint8_t data[24];
+	size_t size = 0;
+	uint64_t permitted;
+	uid_t euid;
+	int r;
+	if (!current || f->type != FILE_NORMAL || f->url_view ||
+	    (f->fs && (f->fs->mount_flags & MS_NOSUID)) || !drv || !drv->fs_getxattr)
+		return 0;
+	r = file_read_guard_acquire(f, guard);
+	if (r)
+		return r;
+	r = drv->fs_getxattr(f, FILE_CAP_XATTR, data, sizeof(data), &size);
+	if (r == ENODATA || r == EOPNOTSUPP) {
+		file_read_guard_release(*guard);
+		*guard = NULL;
+		return 0;
+	}
+	if (r == ERANGE)
+		return EINVAL;
+	if (r || (r = file_cap_decode(data, size, &image->file_caps)))
+		return r;
+	if (image->file_caps.rootid) {
+		file_read_guard_release(*guard);
+		*guard = NULL;
+		return 0;
+	}
+	image->has_file_caps = true;
+	permitted = (current->cap_bounding & image->file_caps.permitted) |
+		    (current->cap_inheritable & image->file_caps.inheritable);
+	if (image->file_caps.effective && (image->file_caps.permitted & ~permitted))
+		return EPERM;
+	euid = image->set_uid ? image->uid : current->euid;
+	if (!(current->securebits & SECBIT_NOROOT) &&
+	    !(current->uid && !euid) && (!current->uid || !euid))
+		permitted = current->cap_bounding | current->cap_inheritable;
+	image->caps_secure = current->uid &&
+		(image->file_caps.effective || permitted != 0);
+	return 0;
+}
+
 int exec_image_prepare_file(file*f,const exec_request*request,exec_image*image){
 	int r;
 	exec_loader*loader;
 	task *current;
+	file_read_guard *guard = NULL;
 	if(unlikely(!f||!request||!request->path||!image))RET(EINVAL);
 	memset(image,0,sizeof(*image));
 	image->nondumpable=file_permission(f,PERM_READ)!=0;
 	// settled first: what the image is told of the ids it runs with, AT_SECURE among them, goes by them
-	if(!request->no_set_id)exec_image_set_ids(f,image);
+	exec_image_set_ids(f,image,request->no_set_id);
+	r=exec_file_caps(f,image,&guard);
+	if(r){file_read_guard_release(guard);return r;}
 	image->kifs_ino = file_is_kifs(f) ? f->ino : 0;
 	current = task_current();
 	image->role_secure = current &&
@@ -168,17 +217,23 @@ int exec_image_prepare_file(file*f,const exec_request*request,exec_image*image){
 			if(!r)r=exec_loader_load_file(loader,f);
 			if(r){
 				exec_loader_unref(loader);
+				file_read_guard_release(guard);
 				RET(r);
 			}
 		}
 	}else loader=exec_loader_new_file(f);
-	if(unlikely(!loader))RET(errno?:ENOEXEC);
+	if(unlikely(!loader)){file_read_guard_release(guard);RET(errno?:ENOEXEC);}
 	if(!loader->hand->prepare)r=ENOEXEC;
 	else r=loader->hand->prepare(loader,request,image);
 	exec_loader_unref(loader);
 	if(r!=0){
+		file_read_guard_release(guard);
 		exec_image_discard(image);
 		RET(r);
+	}
+	if(guard){
+		if(!image->mm){file_read_guard_release(guard);return EINVAL;}
+		image->mm->exec_guard=guard;
 	}
 	return 0;
 }
@@ -193,14 +248,20 @@ int exec_image_prepare(const char*path,char*const argv[],char*const envp[],exec_
  * its filesystem is mounted nosuid, or keeps no owners: there every file
  * reads as root's, and anyone who may write one could make it run as root.
  */
-static void exec_image_set_ids(file*f,exec_image*image){
+static void exec_image_set_ids(file*f,exec_image*image,bool no_set_id){
 	task*t=task_current();
 	file_perm perm;
 	// nor for a process that gave up gaining privileges
 	if(t&&t->no_new_privs)return;
-	if(f->url_view||(file_mount_flags(f)&MS_NOSUID)||
+	if(f->url_view||(f->fs&&(f->fs->mount_flags&MS_NOSUID))||
 		file_get_perm(f,&perm))return;
 	if(!perm.owned){
+		file_perm_fini(&perm);
+		return;
+	}
+	image->has_setid=(perm.mode&S_ISUID)||
+		(perm.mode&(S_ISGID|S_IXGRP))==(S_ISGID|S_IXGRP);
+	if(no_set_id||(t&&t->no_new_privs)){
 		file_perm_fini(&perm);
 		return;
 	}

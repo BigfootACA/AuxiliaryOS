@@ -792,6 +792,7 @@ extern int file_pread(file*fo,off_t off,void*buff,size_t to_read);
 /* Refuse existing writers and block new writable opens until release. The
  * guard owns a file reference; callbacks/IO run without access-table locks. */
 extern int file_read_guard_acquire(file*fo,file_read_guard**out);
+extern file_read_guard*file_read_guard_ref(file_read_guard*guard);
 extern void file_read_guard_release(file_read_guard*guard);
 extern int file_write(file*fo,const void*buff,size_t to_write,size_t*writes);
 extern int file_write_at(

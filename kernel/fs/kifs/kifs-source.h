@@ -15,6 +15,8 @@ typedef struct kifs_node{
 	size_t size;
 	mode_t mode;
 	bool root_mask;
+	const uint8_t*capability;
+	size_t capability_size;
 }kifs_node;
 
 static inline size_t kifs_node_size(const kifs_node*node){

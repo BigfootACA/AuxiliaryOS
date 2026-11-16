@@ -14,6 +14,7 @@
 #include<kernel/task/fd.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/security/security.h>
+#include<kernel/fs/perm.h>
 #include<kernel/fs/tmpfs.h>
 #include"../../mm/vma/vma-private.h"
 
@@ -121,6 +122,14 @@ static intn_t sys_mmap(uintn_t addr,uintn_t len,uintn_t prot,uintn_t flags,uintn
 	vmflags|=has_bit(flags,MAP_SHARED)?VM_SHARED:VM_PRIVATE;
 	// what could not be mapped writable cannot be made writable later either
 	if(backing&&has_bit(flags,MAP_SHARED)&&!has_bit(backing->flags,FILE_WRITE))vmflags|=VM_NOWRITE;
+	if(backing&&!has_bit(flags,MAP_ANONYMOUS)&&has_bit(flags,MAP_SHARED)&&
+		has_bit(backing->flags,FILE_WRITE)&&backing->type==FILE_NORMAL){
+		file_perm_change*change=file_perm_change_begin(backing);
+		if(!change){file_unref(backing);return -ENOMEM;}
+		r=file_remove_caps_locked(backing);
+		file_perm_change_end(change);
+		if(r){file_unref(backing);return -r;}
+	}
 	if(has_bit(flags,MAP_FIXED))vmflags|=VM_FIXED;
 	if(backing&&backing->ops&&backing->ops->map_user){
 		if((r=mm_future_lock_check(mm,len))!=0){

@@ -6067,13 +6067,34 @@ static void test_readonly_filesystems(void){
 	printf("  rofs: %d passed, %d failed\n",passed-before_passed,failed-before_failed);
 }
 
+static bool exec_rejects_file_caps_with(const char *path,int error){
+	int status;
+	pid_t pid=fork();
+	if(!pid){
+		char *const argv[]={(char *)path,NULL};
+		char *const envp[]={NULL};
+		execve(path,argv,envp);
+		_exit(errno==error?0:1);
+	}
+	return pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&WEXITSTATUS(status)==0;
+}
+
+static bool exec_rejects_file_caps(const char *path){
+	return exec_rejects_file_caps_with(path,EINVAL);
+}
+
 static void test_ext_filesystems(void){
+	extern int ktest_execute_file_caps(const char *path, bool no_new_privs);
 	static const char*const types[]={"ext2","ext3","ext4"};
 	static const char fixture[]="persistent ext filesystem fixture\n";
 	struct stat device,st;
 	struct statfs fsinfo;
 	char source[32],target[64],work[96],from[128],to[128],link[96];
 	char buffer[320];
+	char capability[20], shared_capability[20];
+	ssize_t duplicate_size, duplicate_after;
+	int duplicate_error;
+	struct stat owner_before, owner_after;
 	int before_passed=passed,before_failed=failed;
 	int fd;
 
@@ -6164,6 +6185,75 @@ static void test_ext_filesystems(void){
 		check(setxattr(from, "security.auxlabel", "x", 1, 0) < 0 &&
 			      errno == EOPNOTSUPP,
 		      "ext security xattr writes are not supported");
+		snprintf(from, sizeof(from), "%s/caps-exec", target);
+		check(getxattr(from, "security.capability", buffer, sizeof(buffer)) == 20 &&
+		      ktest_execute_file_caps(from, false) == 0 &&
+		      ktest_execute_file_caps(from, true) == 1,
+		      "ext4 file capabilities grant AF_PACKET unless no_new_privs is set");
+		snprintf(from, sizeof(from), "%s/caps-revision", target);
+		check(exec_rejects_file_caps(from), "reject an on-disk unknown capability revision");
+		snprintf(from, sizeof(from), "%s/caps-short", target);
+		check(exec_rejects_file_caps(from), "reject an on-disk short capability value");
+		snprintf(from, sizeof(from), "%s/caps-write", target);
+		fd = open(from, O_WRONLY | O_APPEND);
+		check(fd >= 0 && write(fd, "x", 1) == 1 &&
+		      getxattr(from, "security.capability", NULL, 0) < 0 && errno == ENODATA &&
+		      getxattr(from, "security.auxlabel", buffer, sizeof(buffer)) == 4 &&
+		      !memcmp(buffer, "keep", 4),
+		      "writing ext4 clears capabilities and preserves other xattrs");
+		if (fd >= 0) close(fd);
+		snprintf(from, sizeof(from), "%s/caps-chown", target);
+		check(stat(from, &owner_before) == 0 &&
+		      getxattr(from, "security.capability", capability, sizeof(capability)) == sizeof(capability) &&
+		      chown(from, 1000, 1000) < 0 && errno == EPERM &&
+		      stat(from, &owner_after) == 0 &&
+		      owner_before.st_uid == owner_after.st_uid && owner_before.st_gid == owner_after.st_gid &&
+		      getxattr(from, "security.capability", shared_capability, sizeof(shared_capability)) == sizeof(shared_capability) &&
+		      !memcmp(capability, shared_capability, sizeof(capability)),
+		      "ext4 rejects unsupported chown without changing ownership or capabilities");
+		check(chown(from, -1, -1) == 0 &&
+		      getxattr(from, "security.capability", NULL, 0) < 0 && errno == ENODATA,
+		      "ext4 no-change chown clears capabilities");
+		snprintf(from, sizeof(from), "%s/caps-chown-same", target);
+		check(stat(from, &owner_before) == 0 &&
+		      chown(from, owner_before.st_uid, owner_before.st_gid) == 0 &&
+		      getxattr(from, "security.capability", NULL, 0) < 0 && errno == ENODATA,
+		      "ext4 same-owner chown clears capabilities");
+		snprintf(from, sizeof(from), "%s/caps-duplicate", target);
+		duplicate_size = getxattr(from, "security.capability", capability, sizeof(capability));
+		duplicate_error = errno;
+		check(getxattr(from, "security.capability", buffer, sizeof(buffer)) < 0 && errno == EIO,
+		      "ext4 rejects duplicate inode and external capability on get");
+		check(exec_rejects_file_caps_with(from, EIO),
+		      "ext4 rejects duplicate inode and external capability on exec");
+		fd = open(from, O_RDWR);
+		check(fd >= 0 && write(fd, "x", 1) < 0 && errno == EIO &&
+		      lseek(fd, 0, SEEK_SET) == 0 &&
+		      read(fd, buffer, sizeof(buffer)) == (ssize_t)sizeof(fixture) - 1 &&
+		      !memcmp(buffer, fixture, sizeof(fixture) - 1) &&
+		      (duplicate_after = getxattr(from, "security.capability", shared_capability,
+						 sizeof(shared_capability))) == duplicate_size &&
+		      (duplicate_after < 0 ? errno == duplicate_error :
+		       !memcmp(capability, shared_capability, (size_t)duplicate_size)) &&
+		      getxattr(from, "security.auxlabel", NULL, 0) == 300,
+		      "ext4 duplicate capability rejects write without changing content or other xattrs");
+		if (fd >= 0) close(fd);
+		check(unlink(from) == 0, "remove corrupt ext4 duplicate capability fixture");
+		snprintf(to, sizeof(to), "%s/caps-shared", target);
+		check(getxattr(to, "security.capability", shared_capability, sizeof(shared_capability)) == sizeof(shared_capability),
+		      "shared ext4 xattr block initially contains capabilities");
+		snprintf(from, sizeof(from), "%s/caps-external", target);
+		fd = open(from, O_WRONLY | O_APPEND);
+		check(fd >= 0 && write(fd, "x", 1) == 1 &&
+		      getxattr(from, "security.capability", NULL, 0) < 0 && errno == ENODATA &&
+		      getxattr(from, "security.auxlabel", NULL, 0) == 300 &&
+		      getxattr(from, "security.padding", NULL, 0) == 48,
+		      "ext4 capability removal preserves external xattrs");
+		if (fd >= 0) close(fd);
+		check(getxattr(to, "security.capability", buffer, sizeof(buffer)) == sizeof(shared_capability) &&
+		      !memcmp(buffer, shared_capability, sizeof(shared_capability)) &&
+		      getxattr(to, "security.auxlabel", NULL, 0) == 300,
+		      "clearing one shared ext4 xattr block preserves the other inode");
 security_xattr_done:
 
 		check(symlink("fixture.txt",link)==0,"create an ext symbolic link");
@@ -6200,6 +6290,18 @@ security_xattr_done:
 		if(mount_retry(source,target,types[index])!=0){
 			check(false,"remount an ext2/ext3/ext4 partition");
 			continue;
+		}
+		if (index == 2) {
+			snprintf(from, sizeof(from), "%s/caps-shared", target);
+			check(getxattr(from, "security.capability", buffer, sizeof(buffer)) == sizeof(shared_capability) &&
+			      !memcmp(buffer, shared_capability, sizeof(shared_capability)) &&
+			      getxattr(from, "security.auxlabel", NULL, 0) == 300,
+			      "shared ext4 xattr block remains intact after remount");
+			snprintf(from, sizeof(from), "%s/caps-write", target);
+			check(getxattr(from, "security.capability", NULL, 0) < 0 && errno == ENODATA &&
+			      getxattr(from, "security.auxlabel", buffer, sizeof(buffer)) == 4 &&
+			      !memcmp(buffer, "keep", 4),
+			      "ext4 capability removal persists after remount");
 		}
 		check(stat(to,&st)==0&&st.st_size==4098,
 			"the ext rename and truncated size survive remount");
@@ -14020,6 +14122,11 @@ static int cap_no_new_privs_probe(void)
 }
 
 int main(int argc,char**argv){
+	extern int ktest_file_caps_probe(void);
+	extern int ktest_root_caps_probe(int mode);
+	extern int ktest_file_caps_limited_probe(void);
+	extern int ktest_file_caps_secure_probe(void);
+	extern int ktest_file_caps_effective_probe(const char *mode);
 	extern int ktest_security_p0_exec_probe(const char*ready,const char*stop);
 	extern int ktest_exec_clear_tid_parent(void);
 	extern int ktest_exec_clear_tid_child(const char*path,const char*address);
@@ -14030,6 +14137,22 @@ int main(int argc,char**argv){
 	extern int ktest_time_ns_absolute_sleep(void);
 	extern int ktest_pid_orphan_probe(void);
 	extern int ktest_pid_ppid_probe(void);
+	if(argc==2&&!strcmp(argv[1],"--file-caps-probe"))
+		return ktest_file_caps_probe();
+	if(argc==2&&!strcmp(argv[1],"--root-caps-empty"))
+		return ktest_root_caps_probe(0);
+	if(argc==2&&!strcmp(argv[1],"--root-caps-only-raw"))
+		return ktest_root_caps_probe(1);
+	if(argc==2&&!strcmp(argv[1],"--root-caps-full"))
+		return ktest_root_caps_probe(2);
+	if(argc==2&&!strcmp(argv[1],"--file-caps-limited-probe"))
+		return ktest_file_caps_limited_probe();
+	if(argc==2&&!strcmp(argv[1],"--file-caps-secure-probe"))
+		return ktest_file_caps_secure_probe();
+	if(argc==3&&!strcmp(argv[1],"--file-caps-effective-probe"))
+		return ktest_file_caps_effective_probe(argv[2]);
+	if(argc==4&&!strcmp(argv[1],"--security-p0-exec-probe"))
+		return ktest_security_p0_exec_probe(argv[2],argv[3]);
 	const char*base=strrchr(argv[0],'/');
 	if(argc==2&&!strcmp(argv[1],"--tombstone-setid-child")){
 		tombstone_crash_child();
