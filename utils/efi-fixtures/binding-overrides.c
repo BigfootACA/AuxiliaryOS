@@ -9,11 +9,14 @@ static bool family_installed[2],bus_installed;
 static binding_driver_id platform_choice=BINDING_PLATFORM,bus_choice=BINDING_BUS;
 static unsigned platform_cursor,bus_cursor;
 static bool platform_cycle, bus_cycle, platform_error;
+static bool platform_reinstall,platform_churn;
+static unsigned platform_rounds;
 static unsigned int cycle_calls;
 static uint32_t family_high=BINDING_VERSION_HIGH,family_low=BINDING_VERSION_LOW;
 static const efi_guid platform_guid=EFI_PLATFORM_DRIVER_OVERRIDE_PROTOCOL_GUID;
 static const efi_guid family_guid=EFI_DRIVER_FAMILY_OVERRIDE_PROTOCOL_GUID;
 static const efi_guid bus_guid=EFI_BUS_SPECIFIC_DRIVER_OVERRIDE_PROTOCOL_GUID;
+static const efi_guid binding_guid=EFI_DRIVER_BINDING_PROTOCOL_GUID;
 static efi_platform_driver_override_protocol platform;
 static efi_driver_family_override_protocol families[2];
 static efi_bus_specific_driver_override_protocol bus;
@@ -29,6 +32,17 @@ static efi_status next_driver(efi_handle*image,unsigned*cursor,binding_driver_id
 
 static efi_status platform_get_driver(efi_platform_driver_override_protocol*protocol,efi_handle controller,efi_handle*image){
 	if(protocol!=&platform||controller!=*fixture->root)return EFI_NOT_FOUND;
+	if(image&&!*image){
+		platform_rounds++;
+		if(platform_reinstall||platform_churn){
+			efi_handle handle=fixture->drivers[BINDING_LOW].binding;
+			void*binding=NULL;
+			efi_status status=fixture->boot->handle_proto(handle,&binding_guid,&binding);
+			if(status==EFI_SUCCESS)status=fixture->boot->reinstall_proto_interface(handle,&binding_guid,binding,binding);
+			if(status!=EFI_SUCCESS)return status;
+			platform_reinstall=false;
+		}
+	}
 	if (platform_error)
 		return EFI_DEVICE_ERROR;
 	if (platform_cycle) {
@@ -130,6 +144,18 @@ bool binding_override_tests(binding_parent_api*api){
 	*api->phase=L"dynamic platform override update skips duplicate and unknown image handles";
 	platform_choice=BINDING_LOW;
 	if(!connect_winner(BINDING_LOW,NULL))return false;
+	*api->phase=L"same-count binding replacement restarts override ordering";
+	platform_reinstall=true;
+	platform_rounds=0;
+	if(!connect_winner(BINDING_LOW,NULL)||!api->valid(platform_rounds==2,
+		L"binding replacement did not restart override enumeration"))return false;
+	*api->phase=L"repeated binding replacement has a finite retry limit";
+	platform_churn=true;
+	platform_rounds=0;
+	efi_status churn_status=api->boot->connect_controller(*api->root,NULL,NULL,false);
+	platform_churn=false;
+	if(!api->status_is(churn_status,EFI_ABORTED)||!api->valid(platform_rounds==65,
+		L"binding replacement did not stop at the retry limit")||!api->root_disconnected())return false;
 	*api->phase = L"cyclic platform override stops before exhausting the protocol quota";
 	platform_cycle = true;
 	cycle_calls = 0;
