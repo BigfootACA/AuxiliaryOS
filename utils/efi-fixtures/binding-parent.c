@@ -140,7 +140,7 @@ static bool component_name_tests(void){
 	binding_endpoint*owner=NULL;
 	efi_handle controller,child;
 	phase=L"Component Name2 validates language and managed controller relationships";
-	if(!status_is(boot->handle_proto(drivers[BINDING_HIGH].image,&component_name2_guid,(void**)&protocol),EFI_SUCCESS)||!protocol)
+	if(!status_is(boot->handle_proto(drivers[BINDING_HIGH].binding,&component_name2_guid,(void**)&protocol),EFI_SUCCESS)||!protocol)
 		return false;
 	if(!status_is(protocol->get_driver_name(protocol,language,&name),EFI_SUCCESS)||
 		!text_is(name,L"EFI Binding Fixture"))return false;
@@ -159,7 +159,16 @@ static bool component_name_tests(void){
 		!status_is(protocol->get_controller_name(protocol,controller,NULL,unsupported,&name),EFI_UNSUPPORTED)||
 		!status_is(protocol->get_controller_name(protocol,controller,NULL,language,NULL),EFI_INVALID_PARAMETER))return false;
 	if(!status_is(boot->disconnect_controller(root_handle,NULL,NULL),EFI_SUCCESS)||!root_disconnected())return false;
-	return status_is(protocol->get_controller_name(protocol,controller,NULL,language,&name),EFI_UNSUPPORTED);
+	if(!status_is(protocol->get_controller_name(protocol,controller,NULL,language,&name),EFI_UNSUPPORTED))return false;
+	phase=L"failed driver unload preserves Component Name2";
+	void*binding_interface=NULL;
+	if(!status_is(boot->open_proto(drivers[BINDING_HIGH].binding,&binding_guid,&binding_interface,
+		parent_handle,NULL,EFI_OPEN_PROTOCOL_EXCLUSIVE),EFI_SUCCESS))return false;
+	if(!status_is(boot->unload_image(drivers[BINDING_HIGH].image),EFI_ACCESS_DENIED))return false;
+	efi_component_name2_protocol*retained=NULL;
+	if(!status_is(boot->handle_proto(drivers[BINDING_HIGH].binding,&component_name2_guid,(void**)&retained),EFI_SUCCESS)||
+		!valid(retained==protocol,L"failed unload removed Component Name2"))return false;
+	return status_is(boot->close_proto(drivers[BINDING_HIGH].binding,&binding_guid,parent_handle,NULL),EFI_SUCCESS);
 }
 
 static bool root_open_records(binding_driver_id id,unsigned children,bool managed){

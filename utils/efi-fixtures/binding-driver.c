@@ -270,9 +270,10 @@ static efi_status unload(efi_handle image){
 	if(image!=config->image)return EFI_INVALID_PARAMETER;
 	for(size_t i=0;i<EFI_BINDING_CHILDREN;i++)if(records[i].controller)return EFI_ACCESS_DENIED;
 	if(config->created_root)return EFI_ACCESS_DENIED;
-	if(boot->uninstall_proto_interface(config->image,&component_name2_guid,&component_name2)!=EFI_SUCCESS)
-		return EFI_DEVICE_ERROR;
-	return boot->uninstall_proto_interface(binding.driver_binding,&binding_guid,&binding);
+	efi_status status=boot->uninstall_multiple_proto_interfaces(
+		binding.driver_binding,&binding_guid,&binding,&component_name2_guid,&component_name2,NULL
+	);
+	return status==EFI_INVALID_PARAMETER?EFI_ACCESS_DENIED:status;
 }
 
 efi_status efi_entry(efi_handle image,efi_system_table*system){
@@ -290,8 +291,6 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 		.get_controller_name=get_controller_name,
 		.supported_languages=(char8*)component_languages,
 	};
-	efi_status status=boot->install_proto_interface(&image,&component_name2_guid,efi_native_interface,&component_name2);
-	if(status!=EFI_SUCCESS)return status;
 	binding=(efi_driver_binding_protocol){
 		.supported=supported,
 		.start=start,
@@ -300,7 +299,9 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 		.image=image,
 	};
 	efi_handle handle=NULL;
-	status=boot->install_proto_interface(&handle,&binding_guid,efi_native_interface,&binding);
+	efi_status status=boot->install_multiple_proto_interfaces(
+		&handle,&binding_guid,&binding,&component_name2_guid,&component_name2,NULL
+	);
 	if(status!=EFI_SUCCESS)return status;
 	binding.driver_binding=handle;
 	config->binding=handle;
@@ -308,7 +309,9 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	if(config->entry_mode==BINDING_ENTRY_CREATE_ROOT){
 		status=boot->install_proto_interface(&config->created_root,&root_guid,efi_native_interface,&entry_root);
 		if(status!=EFI_SUCCESS){
-			(void)boot->uninstall_proto_interface(binding.driver_binding,&binding_guid,&binding);
+			(void)boot->uninstall_multiple_proto_interfaces(
+				binding.driver_binding,&binding_guid,&binding,&component_name2_guid,&component_name2,NULL
+			);
 			config->binding=NULL;
 			loaded->unload=NULL;
 			return status;
