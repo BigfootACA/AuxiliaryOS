@@ -39,6 +39,9 @@ typedef struct page page;
 struct address_space;
 typedef struct kmem_cache kmem_cache;
 typedef struct mm_shrinker mm_shrinker;
+typedef struct mm_page_counts{
+	size_t total,free;
+}mm_page_counts;
 struct mm_struct;
 typedef bool(*page_memory_reclaim_fn)(struct page*page,bool from_cache);
 /*
@@ -230,6 +233,15 @@ extern size_t mm_page_free_count(void);
 
 // kernel/mm/page_alloc.c: how many pages the allocator manages in total
 extern size_t mm_page_total_count(void);
+
+// kernel/mm/page_alloc.c: coherent total/free counters for one sample
+extern void mm_page_counts_get(mm_page_counts*counts);
+
+#ifdef CONFIG_FULL_SELFTEST
+typedef void(*mm_page_counts_test_hook_fn)(void*data);
+// arm a one-shot hook for the calling task; NULL unarms and waits for callers
+extern void mm_page_counts_set_test_hook(mm_page_counts_test_hook_fn hook,void*data);
+#endif
 
 #if defined(HAVE_mm_page_watermarks)
 // current min/low/high free-page reserves

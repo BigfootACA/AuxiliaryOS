@@ -167,7 +167,7 @@ int build_filesystems(text_buffer*b){
 
 int build_meminfo(text_buffer*b){
 	system_memory memory;
-	system_memory_get(&memory);
+	system_memory_snapshot(&memory);
 	uint64_t total=memory.total_bytes/1024;
 	uint64_t free=memory.free_bytes/1024;
 	uint64_t available=(memory.have_available?memory.available_bytes:0)/1024;

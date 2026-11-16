@@ -31,6 +31,7 @@
 #include<list.h>
 #include<kernel/core/log.h>
 #include<kernel/core/kernel.h>
+#include<platform.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/cmdline.h>
@@ -78,6 +79,40 @@ static uint64_t page_pressure_generation;
 /* Observation wrap is not reachable during any practical system lifetime. */
 static uint64_t page_pressure_observation;
 static uint64_t min_free_pages=0;
+#ifdef CONFIG_FULL_SELFTEST
+typedef struct mm_page_counts_test_hook{
+	mm_page_counts_test_hook_fn fn;
+	void*data;
+	task*owner;
+	unsigned int in_flight;
+}mm_page_counts_test_hook;
+
+static mm_page_counts_test_hook mm_page_counts_test_hook_slot;
+static mm_page_counts_test_hook*mm_page_counts_test_hook_active;
+
+void mm_page_counts_set_test_hook(mm_page_counts_test_hook_fn hook,void*data){
+	uintn_t flags;
+	if(hook){
+		while(__atomic_load_n(&mm_page_counts_test_hook_slot.in_flight,
+				__ATOMIC_ACQUIRE))cpu_relax();
+		flags=spinlock_lock_irqsave(&page_lock);
+		mm_page_counts_test_hook_slot.fn=hook;
+		mm_page_counts_test_hook_slot.data=data;
+		mm_page_counts_test_hook_slot.owner=task_current();
+		__atomic_store_n(&mm_page_counts_test_hook_slot.in_flight,0,
+			__ATOMIC_RELAXED);
+		mm_page_counts_test_hook_active=&mm_page_counts_test_hook_slot;
+		spinlock_unlock_irqrestore(&page_lock,flags);
+		return;
+	}
+	flags=spinlock_lock_irqsave(&page_lock);
+	if(mm_page_counts_test_hook_active==&mm_page_counts_test_hook_slot)
+		mm_page_counts_test_hook_active=NULL;
+	spinlock_unlock_irqrestore(&page_lock,flags);
+	while(__atomic_load_n(&mm_page_counts_test_hook_slot.in_flight,
+			__ATOMIC_ACQUIRE))cpu_relax();
+}
+#endif
 
 REGISTER_EARLY_CMDLINE(min_free_pages){
 	.key="min_free_pages=",
@@ -200,10 +235,36 @@ size_t mm_page_free_count(void){
 
 size_t mm_page_total_count(void){
 	size_t n;
+#ifdef CONFIG_FULL_SELFTEST
+	mm_page_counts_test_hook*hook=NULL;
+#endif
 	uintn_t flags=spinlock_lock_irqsave(&page_lock);
 	n=total_pages_count;
+#ifdef CONFIG_FULL_SELFTEST
+	mm_page_counts_test_hook*candidate=mm_page_counts_test_hook_active;
+	if(candidate&&candidate->fn&&candidate->owner==task_current()){
+		__atomic_add_fetch(&candidate->in_flight,1,__ATOMIC_ACQ_REL);
+		mm_page_counts_test_hook_active=NULL;
+		hook=candidate;
+	}
+#endif
 	spinlock_unlock_irqrestore(&page_lock,flags);
+#ifdef CONFIG_FULL_SELFTEST
+	if(hook){
+		hook->fn(hook->data);
+		__atomic_sub_fetch(&hook->in_flight,1,__ATOMIC_RELEASE);
+	}
+#endif
 	return n;
+}
+
+void mm_page_counts_get(mm_page_counts*counts){
+	uintn_t flags;
+	if(!counts)return;
+	flags=spinlock_lock_irqsave(&page_lock);
+	counts->total=total_pages_count;
+	counts->free=free_pages_count;
+	spinlock_unlock_irqrestore(&page_lock,flags);
 }
 
 void update_watermarks_locked(void){

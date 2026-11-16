@@ -63,7 +63,7 @@ static int system_write_identity(ipcbus_writer*w){
 
 static int system_write_memory(ipcbus_writer*w){
 	system_memory memory;
-	system_memory_get(&memory);
+	system_memory_snapshot(&memory);
 	ipcbus_write_map_begin(w);
 	ipcbus_write_key(w,"sample_ns");ipcbus_write_int(w,memory.sample_ns);
 	ipcbus_write_key(w,"total_bytes");ipcbus_write_int(w,memory.total_bytes);

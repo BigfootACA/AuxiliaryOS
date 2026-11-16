@@ -102,7 +102,7 @@ void system_identity_get(kernel_identity*out){
 	kernel_identity_get(out);
 }
 
-void system_memory_get(system_memory*out){
+static void system_memory_snapshot_hooked(system_memory*out){
 	if(!out)return;
 	if(memory_test_hook){
 		memory_test_hook(out,memory_test_data);
@@ -119,8 +119,10 @@ void system_memory_get(system_memory*out){
 	mutex_unlock(&state_lock);
 #endif
 	memzero(out,sizeof(*out));
+	mm_page_counts pages;
+	mm_page_counts_get(&pages);
 	/* reusable pools drivers hold count as used memory, as CMA does on Linux */
-	size_t total=mm_page_total_count()+of_reserved_memory_held_pages(),free=mm_page_free_count();
+	size_t total=pages.total+of_reserved_memory_held_pages(),free=pages.free;
 	out->sample_ns=system_sample_ns();
 	out->total_bytes=(uint64_t)total*PAGE_SIZE;
 	out->free_bytes=(uint64_t)free*PAGE_SIZE;
@@ -130,6 +132,14 @@ void system_memory_get(system_memory*out){
 	out->have_swap=true;
 	out->swap_total_bytes=(uint64_t)mm_swap_capacity()*PAGE_SIZE;
 	out->swap_free_bytes=(uint64_t)(mm_swap_capacity()-mm_swap_used())*PAGE_SIZE;
+}
+
+void system_memory_snapshot(system_memory*out){
+	system_memory_snapshot_hooked(out);
+}
+
+void system_memory_get(system_memory*out){
+	system_memory_snapshot_hooked(out);
 }
 
 void system_uptime_get(system_uptime*out){

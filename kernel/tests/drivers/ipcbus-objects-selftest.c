@@ -8,8 +8,10 @@
 #include<string.h>
 #include<libfdt.h>
 #include<kernel/core/driver.h>
+#include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
 #include<kernel/core/system-state.h>
+#include<kernel/core/of.h>
 #include<kernel/core/sysrq.h>
 #include<kernel/core/reboot.h>
 #include<kernel/time/timer.h>
@@ -30,6 +32,9 @@
 #include<kernel/task/fd.h>
 #include<linux/loop.h>
 #include<install/block-target.h>
+#include<kernel/mm/page.h>
+#include<kernel/mm/hotplug.h>
+#include<kernel/mm/memory.h>
 #include<kernel/mm/shmem.h>
 #include<kernel/mm/lmk.h>
 #include<kernel/mm/vma.h>
@@ -1833,6 +1838,48 @@ static int system_memory_fixture_worker(void*data){
 	return 0;
 }
 
+typedef struct memory_hotplug_interleave{
+	mm_page_hotplug*range;
+	bool transitioned;
+	unsigned int calls;
+}memory_hotplug_interleave;
+
+static bool memory_hotplug_test_phys(uintn_t*phys){
+	memory_map item;
+	uintn_t candidate;
+	size_t count;
+	if(!phys||VIRT_MEMORY_SIZE<PAGE_SIZE)return false;
+	candidate=round_down(VIRT_MEMORY_SIZE-PAGE_SIZE,PAGE_SIZE);
+	count=mm_get_phy_map_count();
+	for(size_t index=count;index>0;index--){
+		uintn_t end;
+		if(!mm_get_phy_map_item(&item,MEM_UNKNOWN,index-1))return false;
+		if(item.size>UINTN_MAX-item.base)return false;
+		end=item.base+item.size;
+		if(candidate>=end)break;
+		if(item.base>=candidate+PAGE_SIZE)continue;
+		candidate=round_down(item.base,PAGE_SIZE);
+		if(candidate<PAGE_SIZE)return false;
+		candidate-=PAGE_SIZE;
+	}
+	if(mm_phy_range_conflicts(candidate,PAGE_SIZE))return false;
+	*phys=candidate;
+	return true;
+}
+
+static void memory_hotplug_interleave_hook(void*data){
+	memory_hotplug_interleave*interleave=data;
+	interleave->calls++;
+	if(interleave->range&&mm_page_hotplug_offline(interleave->range)==0)
+		interleave->transitioned=true;
+}
+
+static int memory_total_worker(void*data){
+	size_t*total=data;
+	*total=mm_page_total_count();
+	return 0;
+}
+
 static void system_memory_object_tests(void){
 	system_memory live,memory;
 	system_memory sample={
@@ -1897,6 +1944,74 @@ static void system_memory_object_tests(void){
 	system_memory_get(&memory);
 	check(memory.total_bytes==live.total_bytes&&memory.sample_ns!=sample.sample_ns,
 		"memory accounting resumes live sampling after the fixture");
+	{
+		mm_page_counts before,after;
+		system_memory snapshot;
+		memory_hotplug_interleave interleave={0};
+		memory_hotplug_interleave snapshot_interleave={0};
+		mm_page_hotplug*range=NULL;
+		uintn_t phys=0;
+		size_t held=of_reserved_memory_held_pages();
+		bool have_phys=memory_hotplug_test_phys(&phys);
+		check(have_phys,"memory counter fixture finds an unused physical page");
+		if(have_phys){
+			range=mm_page_hotplug_register(phys,PAGE_SIZE);
+			check(range!=NULL,"memory counter fixture registers one page");
+		}
+		int online_r=range?mm_page_hotplug_online(range):-1;
+		if(!range||online_r!=0){
+			check(false,"memory counter fixture onlines one page");
+		}else{
+			mm_page_counts_get(&before);
+			interleave.range=range;
+			mm_page_counts_set_test_hook(memory_hotplug_interleave_hook,&interleave);
+			size_t worker_total=0;
+			task*reader=task_create_kernel_ex("memory-total-reader",memory_total_worker,
+				&worker_total,TASK_PRIORITY_DEFAULT,false);
+			bool reader_started=reader&&!task_start(reader);
+			int reader_code=-1;
+			check(reader_started&&!task_join(reader,&reader_code)&&!reader_code&&
+				worker_total==before.total,
+				"an unrelated task reads the total page count");
+			if(reader&&!reader_started)task_free(reader);
+			check(!interleave.transitioned&&interleave.calls==0,
+				"an unrelated task cannot consume the memory counter test hook");
+			(void)mm_page_total_count();
+			check(interleave.transitioned&&interleave.calls==1,
+				"the installing task consumes the one-shot memory counter hook");
+			mm_page_counts_set_test_hook(NULL,NULL);
+			int reonline_r=mm_page_hotplug_online(range);
+			check(reonline_r==0,"memory counter fixture onlines the page again");
+			if(reonline_r==0){
+				mm_page_counts_get(&before);
+				snapshot_interleave.range=range;
+				mm_page_counts_set_test_hook(memory_hotplug_interleave_hook,
+					&snapshot_interleave);
+				system_memory_snapshot(&snapshot);
+				mm_page_counts_set_test_hook(NULL,NULL);
+				mm_page_counts_get(&after);
+				bool before_match=
+					snapshot.total_bytes==(uint64_t)(before.total+held)*PAGE_SIZE&&
+					snapshot.free_bytes==(uint64_t)before.free*PAGE_SIZE;
+				bool after_match=
+					snapshot.total_bytes==(uint64_t)(after.total+held)*PAGE_SIZE&&
+					snapshot.free_bytes==(uint64_t)after.free*PAGE_SIZE;
+				check(snapshot_interleave.transitioned?after_match:before_match,
+					"memory snapshot samples one page-count instant across a hotplug change");
+				check(snapshot_interleave.calls==
+					(snapshot_interleave.transitioned?1U:0U),
+					"the snapshot interleave hook is claimed exactly once");
+			}
+		}
+		if(range){
+			int offline_r=mm_page_hotplug_offline(range);
+			check(offline_r==0||offline_r==EALREADY,
+				"memory counter fixture leaves the page offline");
+			int unregister_r=mm_page_hotplug_unregister(range);
+			check(unregister_r==0,
+				"memory counter fixture unregisters the offline page");
+		}
+	}
 }
 
 static int recv_reclaim_event(ipcbus_kconn*conn,int64_t*sequence,

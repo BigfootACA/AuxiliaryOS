@@ -68,6 +68,7 @@ extern uint64_t system_generation(void);
 /* A mutable part of the uname identity, the host name, changed. */
 extern void system_note_identity_change(void);
 extern void system_identity_get(kernel_identity*out);
+extern void system_memory_snapshot(system_memory*out);
 extern void system_memory_get(system_memory*out);
 typedef void(*system_memory_test_hook)(system_memory*out,void*data);
 extern void system_memory_set_test_hook(system_memory_test_hook hook,void*data);
