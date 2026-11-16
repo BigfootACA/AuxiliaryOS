@@ -2,6 +2,12 @@
 
 #include"controller-private.h"
 
+static bool override_unchanged(efi_controller_operation*operation,const efi_guid*guid){
+	efi_protocol_view current;
+	return efi_protocol_view_get(operation->domain,operation->override_view.handle,guid,&current)==EFI_SUCCESS&&
+		current.interface==operation->override_view.interface&&current.sequence==operation->override_view.sequence;
+}
+
 static efi_status override_call(
 	efi_execution*image,task*owner,cpu_context*context,efi_controller_operation*operation,const uintn_t*args
 ){
@@ -29,6 +35,8 @@ static efi_status next_override(
 	efi_execution*image,task*owner,cpu_context*context,efi_controller_operation*operation,bool platform,bool*pending
 ){
 	uintn_t handle=0;
+	const efi_guid*guid=platform?&gEfiPlatformDriverOverrideProtocolGuid:&gEfiBusSpecificDriverOverrideProtocolGuid;
+	if(!override_unchanged(operation,guid))return EFI_ABORTED;
 	if(operation->last==EFI_NOT_FOUND)
 		return EFI_SUCCESS;
 	if(operation->last&MAX_BIT)
@@ -51,20 +59,24 @@ static efi_status next_override(
 static efi_status begin_override(
 	efi_execution*image,task*owner,cpu_context*context,efi_controller_operation*operation,bool platform,bool*pending
 ){
-	uintn_t interface=0,function=0;
+	uintn_t function=0;
+	efi_protocol_view view;
 	efi_status status;
-	if(platform)status=efi_protocol_first(image->domain,&gEfiPlatformDriverOverrideProtocolGuid,&interface);
-	else status=efi_protocol_lookup(
-		image->domain,operation->jobs[operation->job_index].controller,&gEfiBusSpecificDriverOverrideProtocolGuid,&interface
+	const efi_guid*guid=platform?&gEfiPlatformDriverOverrideProtocolGuid:&gEfiBusSpecificDriverOverrideProtocolGuid;
+	if(platform)status=efi_protocol_view_first(image->domain,guid,&view);
+	else status=efi_protocol_view_get(
+		image->domain,operation->jobs[operation->job_index].controller,guid,&view
 	);
-	if(status!=EFI_SUCCESS||!interface)return EFI_SUCCESS;
-	if(mm_copy_from_user(image->domain->mm,&function,interface,sizeof(function)))return EFI_INVALID_PARAMETER;
-	operation->override_interface=interface;
+	if(status!=EFI_SUCCESS||!view.interface)return EFI_SUCCESS;
+	operation->override_view=view;
+	if(mm_copy_from_user(image->domain->mm,&function,view.interface,sizeof(function)))return EFI_INVALID_PARAMETER;
+	if(!override_unchanged(operation,guid))return EFI_ABORTED;
+	operation->override_interface=view.interface;
 	operation->override_function=function;
 	operation->override_count=0;
 	uintn_t initial=0,controller=operation->jobs[operation->job_index].controller;
 	if(mm_copy_to_user(image->domain->mm,operation->parameters,&initial,sizeof(initial)))return EFI_INVALID_PARAMETER;
-	uintn_t args[]={interface,platform?controller:operation->parameters,platform?operation->parameters:0,0};
+	uintn_t args[]={view.interface,platform?controller:operation->parameters,platform?operation->parameters:0,0};
 	status=override_call(image,owner,context,operation,args);
 	*pending=status==EFI_SUCCESS;
 	return status;
@@ -79,16 +91,18 @@ static efi_status begin_family(
 			operation->override_index++;
 			continue;
 		}
-		uintn_t interface=0;
-		efi_status status=efi_protocol_lookup(image->domain,(uintn_t)candidate->binding.image,&gEfiDriverFamilyOverrideProtocolGuid,&interface);
-		if(status!=EFI_SUCCESS)status=efi_protocol_lookup(image->domain,candidate->handle,&gEfiDriverFamilyOverrideProtocolGuid,&interface);
-		if(status!=EFI_SUCCESS||!interface){
+		efi_protocol_view view;
+		efi_status status=efi_protocol_view_get(image->domain,(uintn_t)candidate->binding.image,&gEfiDriverFamilyOverrideProtocolGuid,&view);
+		if(status!=EFI_SUCCESS)status=efi_protocol_view_get(image->domain,candidate->handle,&gEfiDriverFamilyOverrideProtocolGuid,&view);
+		if(status!=EFI_SUCCESS||!view.interface){
 			operation->override_index++;
 			continue;
 		}
-		if(mm_copy_from_user(image->domain->mm,&operation->override_function,interface,sizeof(uintn_t)))return EFI_INVALID_PARAMETER;
-		operation->override_interface=interface;
-		uintn_t args[]={interface,0,0,0};
+		operation->override_view=view;
+		if(mm_copy_from_user(image->domain->mm,&operation->override_function,view.interface,sizeof(uintn_t)))return EFI_INVALID_PARAMETER;
+		if(!override_unchanged(operation,&gEfiDriverFamilyOverrideProtocolGuid))return EFI_ABORTED;
+		operation->override_interface=view.interface;
+		uintn_t args[]={view.interface,0,0,0};
 		operation->override_phase=EFI_OVERRIDE_FAMILY_RETURN;
 		status=override_call(image,owner,context,operation,args);
 		*pending=status==EFI_SUCCESS;
@@ -121,6 +135,7 @@ efi_status efi_controller_override_advance(efi_execution*image,task*owner,cpu_co
 				if(*pending||status!=EFI_SUCCESS)return status;
 				break;
 			case EFI_OVERRIDE_FAMILY_RETURN:{
+				if(!override_unchanged(operation,&gEfiDriverFamilyOverrideProtocolGuid))return EFI_ABORTED;
 				efi_binding_candidate*candidate=&operation->candidates[operation->override_index++];
 				candidate->precedence=EFI_DRIVER_FAMILY;
 				candidate->family_version=(uint32_t)operation->last;

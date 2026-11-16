@@ -10,6 +10,9 @@ static binding_driver_id platform_choice=BINDING_PLATFORM,bus_choice=BINDING_BUS
 static unsigned platform_cursor,bus_cursor;
 static bool platform_cycle, bus_cycle, platform_error;
 static bool platform_reinstall,platform_churn;
+static bool platform_remove;
+static unsigned int platform_remove_calls;
+static bool family_remove;
 static unsigned platform_rounds;
 static unsigned int cycle_calls;
 static uint32_t family_high=BINDING_VERSION_HIGH,family_low=BINDING_VERSION_LOW;
@@ -32,6 +35,13 @@ static efi_status next_driver(efi_handle*image,unsigned*cursor,binding_driver_id
 
 static efi_status platform_get_driver(efi_platform_driver_override_protocol*protocol,efi_handle controller,efi_handle*image){
 	if(protocol!=&platform||controller!=*fixture->root)return EFI_NOT_FOUND;
+	if(platform_remove){
+		platform_remove_calls++;
+		if(platform_remove_calls==1){
+			efi_status status=fixture->boot->uninstall_proto_interface(platform_handle,&platform_guid,&platform);
+			if(status!=EFI_SUCCESS)return status;
+		}
+	}
 	if(image&&!*image){
 		platform_rounds++;
 		if(platform_reinstall||platform_churn){
@@ -72,6 +82,13 @@ static efi_status platform_loaded(
 }
 
 static uint32_t family_get_version(efi_driver_family_override_protocol*protocol){
+	if(family_remove&&protocol==&families[0]){
+		efi_status status=fixture->boot->uninstall_proto_interface(
+			fixture->drivers[BINDING_FAMILY_HIGH].binding,&family_guid,&families[0]
+		);
+		if(status!=EFI_SUCCESS)fixture->shared->failed=true;
+		else family_installed[0]=false;
+	}
 	if(protocol==&families[0])return family_high;
 	if(protocol==&families[1])return family_low;
 	fixture->shared->failed=true;
@@ -167,6 +184,15 @@ bool binding_override_tests(binding_parent_api*api){
 		return false;
 	if (!api->root_disconnected())
 		return false;
+	*api->phase=L"removed platform override cannot be called again";
+	platform_remove=true;
+	platform_remove_calls=0;
+	efi_status removed_status=api->boot->connect_controller(*api->root,NULL,NULL,false);
+	platform_remove=false;
+	platform_handle=NULL;
+	if(!api->status_is(removed_status,EFI_ABORTED)||!api->valid(platform_remove_calls==1,
+		L"removed platform override was invoked again")||!api->root_disconnected())return false;
+	if(!api->status_is(api->boot->install_proto_interface(&platform_handle,&platform_guid,efi_native_interface,&platform),EFI_SUCCESS))return false;
 	*api->phase = L"platform override failure is propagated without starting a driver";
 	platform_error = true;
 	if (!api->status_is(api->boot->connect_controller(*api->root, NULL, NULL, false),
@@ -177,6 +203,15 @@ bool binding_override_tests(binding_parent_api*api){
 		return false;
 	if(!api->status_is(api->boot->uninstall_proto_interface(platform_handle,&platform_guid,&platform),EFI_SUCCESS))return false;
 	platform_handle=NULL;
+	*api->phase=L"removed family override result cannot affect selection";
+	family_remove=true;
+	efi_status family_status=api->boot->connect_controller(*api->root,NULL,NULL,false);
+	family_remove=false;
+	if(!api->status_is(family_status,EFI_ABORTED)||!api->valid(!family_installed[0],
+		L"family override did not remove itself")||!api->root_disconnected())return false;
+	if(!api->status_is(api->boot->install_proto_interface(&api->drivers[BINDING_FAMILY_HIGH].binding,
+		&family_guid,efi_native_interface,&families[0]),EFI_SUCCESS))return false;
+	family_installed[0]=true;
 	*api->phase=L"family GetVersion descending rank precedes bus and Binding Version";
 	if(!connect_winner(BINDING_FAMILY_HIGH,NULL))return false;
 	*api->phase=L"dynamic family GetVersion changes selection independently of Binding Version";

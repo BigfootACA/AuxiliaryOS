@@ -85,6 +85,7 @@ typedef struct efi_controller_operation{
 	efi_override_phase override_phase;
 	uintn_t override_interface;
 	uintn_t override_function;
+	efi_protocol_view override_view;
 	size_t override_index;
 	size_t override_count;
 	uintn_t override_handles[EFI_PROTOCOL_LIMIT];
