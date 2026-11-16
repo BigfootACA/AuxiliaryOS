@@ -49,7 +49,7 @@ extern int bootmgrd_efi_runtimes_at(int bus,const char*path,ipcbus_writer*writer
 extern int bootmgrd_efi_check_variable(const ipcbus_message*message,ipcbus_writer*writer);
 extern int bootmgrd_efi_set_variable(int bus,ipcbus_writer*writer);
 extern int bootmgrd_efi_set_variables_checked(
-	const ipcbus_message*const*messages,size_t count
+	int bus,const ipcbus_message*const*messages,size_t count
 );
 extern int bootmgrd_efi_set_variables_from_view(
 	const bootmgrd_ops*ops,int bus,ipcbus_view values

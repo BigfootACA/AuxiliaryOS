@@ -31,6 +31,8 @@ static char set_data[16];
 static size_t set_data_len;
 static unsigned set_calls;
 static unsigned set_failure;
+static char set_names[32][16];
+static unsigned set_names_count;
 static bootmgrd server;
 static int client=-1;
 static int devices=-1;
@@ -141,6 +143,8 @@ static int fake_set_variable(int bus,ipcbus_writer*writer){
 	set_calls++;
 	if(set_calls==set_failure)return -EIO;
 	if(!name)return -EINVAL;
+	if(set_names_count<32U)
+		snprintf(set_names[set_names_count++],sizeof(set_names[0]),"%s",name);
 	snprintf(set_variable,sizeof(set_variable),"%s",name);
 	(void)ipcbus_view_int(ipcbus_view_get(value,"Attributes"),&set_attributes);
 	data=ipcbus_view_blob(ipcbus_view_get(value,"Data"),&set_data_len);
@@ -576,6 +580,10 @@ static void test_efi_api(void){
 		'X',0,0,0,
 		0x04,0x00,0x04,0x00,
 	};
+	static const uint8_t invalid_load_option[]={
+		0x01,0x00,0x00,0x00,0x04,0x00,
+		'X',0,0,0,
+	};
 	static const uint8_t other_guid[16]={1};
 	static uint8_t large[64U*1024U+1U];
 	static char long_name[257]={"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -596,6 +604,10 @@ static void test_efi_api(void){
 	check(reply.done&&reply.status==0&&!strcmp(set_variable,"Boot0000")&&
 		set_attributes==7&&set_data_len==sizeof(load_option)&&!memcmp(set_data,load_option,sizeof(load_option)),
 		"bootmgrd forwards the validated EFI boot variable write");
+	write.name="Boot0001";
+	write.data=invalid_load_option;
+	write.data_len=sizeof(invalid_load_option);
+	rejected(&write,-EINVAL,"truncated load options are refused");
 	{
 		efi_write first={.name="Boot0001",.guid=global_guid,
 			.guid_len=sizeof(global_guid),.data=load_option,
@@ -614,6 +626,7 @@ static void test_efi_api(void){
 	check(reply.done&&reply.status==0,
 		"valid batch writes use the same guarded backend");
 	set_calls=0,set_failure=2;
+	set_names_count=0;
 	reply=set_efi_batch(&write,&write);
 	check(reply.done&&reply.status==-EIO&&set_calls==2,
 		"backend batch failure is reported after both writes");

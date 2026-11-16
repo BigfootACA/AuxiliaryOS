@@ -802,7 +802,7 @@ $(O)/user/ktests/app-launcher-selftest.o:  $(O)/user/ktests/obj/user/app-launche
 ktests-aggregates += $(O)/user/ktests/app-launcher-selftest.o
 ktests-libs += $(O)/user/app-launcher/builtin.a $(O)/user/libmxml.so $(O)/user/libmime.so
 
-$(O)/user/ktests/boot-config-selftest.o:  $(O)/user/ktests/obj/user/boot-config/tests/selftest.c.o $(O)/user/ktests/obj/user/gui/tests/window-fake.c.o $(O)/user/ktests/obj/user/gui/tests/hive-fixture.c.o $(O)/user/ktests/obj/user/boot-config/ui.c.o
+$(O)/user/ktests/boot-config-selftest.o:  $(O)/user/ktests/obj/user/boot-config/tests/selftest.c.o $(O)/user/ktests/obj/user/gui/tests/window-fake.c.o $(O)/user/ktests/obj/user/gui/tests/hive-fixture.c.o $(O)/user/ktests/obj/user/boot-config/ui.c.o $(O)/user/ktests/obj/user/boot-config/extra-data.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)

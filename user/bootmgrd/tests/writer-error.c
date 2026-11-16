@@ -19,8 +19,6 @@ static int writer_test(void){
 	static ipcbus_writer request,writer,batch;
 	ipcbus_message message={0};
 	const ipcbus_message*messages[]={&message};
-	static ipcbus_message invalid_message={0};
-	static ipcbus_writer invalid;
 	int r;
 	bool clean;
 	ipcbus_writer_init(&request,NULL,0);
@@ -36,22 +34,8 @@ static int writer_test(void){
 	ipcbus_write_map_end(&request);
 	if(request.error)return 1;
 	message.value=ipcbus_view_root(request.buf,request.len,NULL);
-	clean=bootmgrd_efi_set_variables_checked(messages,1)==0;
+	clean=bootmgrd_efi_set_variables_checked(0,messages,1)==0;
 	if(!clean)puts("EFI writer error: FAIL");
-	ipcbus_writer_init(&invalid,NULL,0);
-	ipcbus_write_map_begin(&invalid);
-	ipcbus_write_key(&invalid,"Name");
-	ipcbus_write_string(&invalid,"Boot0001");
-	ipcbus_write_key(&invalid,"Guid");
-	ipcbus_write_blob(&invalid,guid,sizeof(guid));
-	ipcbus_write_key(&invalid,"Attributes");
-	ipcbus_write_int(&invalid,7);
-	ipcbus_write_key(&invalid,"Data");
-	ipcbus_write_blob(&invalid,"entry",5);
-	ipcbus_write_map_end(&invalid);
-	invalid_message.value=ipcbus_view_root(invalid.buf,invalid.len,NULL);
-	clean=clean&&bootmgrd_efi_check_variable(&invalid_message,&writer)<0;
-	ipcbus_writer_fini(&writer);
 	ipcbus_writer_init(&batch,NULL,0);
 	ipcbus_write_array_begin(&batch);
 	ipcbus_write_map_begin(&batch);
@@ -63,7 +47,6 @@ static int writer_test(void){
 		NULL,0,ipcbus_view_root(batch.buf,batch.len,NULL)
 	)<0;
 	ipcbus_writer_fini(&batch);
-	ipcbus_writer_fini(&invalid);
 	fail_write=true;
 	r=bootmgrd_efi_check_variable(&message,&writer);
 	fail_write=false;
