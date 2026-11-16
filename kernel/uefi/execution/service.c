@@ -3,6 +3,7 @@
 #define TAG "efi-exec"
 #include"execution-private.h"
 #include"../providers/provider-private.h"
+#include"../providers/reset-notification/reset-notification-private.h"
 #include"service-trace.h"
 #include"service-delay.h"
 #if defined(HAVE_cpu_context_aarch64)
@@ -118,9 +119,7 @@ static bool dispatch_service(exec_binding*binding,task*owner,cpu_context*context
 			status=efi_service_protocol_multiple(image,service,context);
 			break;
 		case EFI_SVC_RESET_SYSTEM:
-			efi_domain_record_reset(image->domain,image->domain->mm,cpu->gregs);
-			efi_execution_abort(image,cpu->elr,"ResetSystem");
-			task_exit(0);
+			return efi_reset_notification_begin(image, owner, context, cpu->gregs);
 		case EFI_SVC_CREATE_EVENT:
 		case EFI_SVC_SET_TIMER:
 		case EFI_SVC_WAIT_FOR_EVENT:

@@ -11,6 +11,7 @@
 #include<kernel/fs/filesystem.h>
 #include<efi/protocols/timestamp.h>
 #include"../../uefi/providers/timestamp/timestamp-private.h"
+#include"../../uefi/providers/reset-notification/reset-notification-private.h"
 
 static unsigned passed,failed;
 static const efi_guid metronome_guid=EFI_METRONOME_ARCH_PROTOCOL_GUID;
@@ -63,6 +64,22 @@ static void metadata(void){
 	efi_domain*a=efi_domain_create(10,EFI_EXECUTION_EL0),*b=efi_domain_create(10,EFI_EXECUTION_EL0);
 	if(!check(a&&b&&!efi_execution_tables_create(a)&&!efi_execution_tables_create(b),"prepare two independent calibrated-clock Runtimes"))goto done;
 	uintn_t first=0,second=0;
+	const efi_guid reset_guid = {
+	    0x9da34ae0, 0xeaf9, 0x4bbf, {0x8e, 0xc3, 0xfd, 0x60, 0x22, 0x6c, 0x44, 0xbe}};
+	uintn_t reset = 0;
+	check(efi_protocol_first(a, &reset_guid, &reset) == EFI_SUCCESS && reset,
+	      "Runtime publishes the ResetNotification protocol");
+	efi_reset_notification_state *reset_state =
+	    efi_provider_state(a, EFI_PROVIDER_RESET_NOTIFICATION);
+	uint64_t reset_args[] = {reset_state ? reset_state->backing : 0, 0};
+	check(reset_state && efi_provider_invoke(a, EFI_PROVIDER_RESET_NOTIFICATION,
+						 EFI_RESET_NOTIFICATION_REGISTER,
+						 reset_args) == EFI_INVALID_PARAMETER,
+	      "ResetNotification rejects a null callback");
+	check(efi_provider_invoke(a, EFI_PROVIDER_RESET_NOTIFICATION,
+				  EFI_RESET_NOTIFICATION_UNREGISTER,
+				  reset_args) == EFI_INVALID_PARAMETER,
+	      "ResetNotification rejects a null unregister");
 	uintn_t timestamp=0;
 	uintn_t properties_page=0;
 	check(efi_protocol_first(a,&timestamp_guid,&timestamp)==EFI_SUCCESS&&timestamp,
@@ -169,3 +186,67 @@ static int metronome_selftest(void){
 }
 
 REGISTER_DRIVER_SELFTEST(efi_metronome,"efi-metronome","PI Metronome, calibrated Stall and cancellable long waits",metronome_selftest,SELFTEST_ALLOW_ENODEV);
+
+static int reset_action_selftest(void)
+{
+	efi_domain *domain = efi_domain_create(10, EFI_EXECUTION_AUTO);
+	if (!domain)
+		return ENOMEM;
+	if (efi_execution_tables_create(domain)) {
+		efi_domain_unref(domain);
+		return EIO;
+	}
+	char *argv[] = {"/efi/reset-action.efi", NULL};
+	task *child = user_task_create_format_args("efi-reset-action", argv[0], argv, NULL,
+						   "efi-arm64", efi_domain_ref(domain), release);
+	if (!child) {
+		cleanup(domain);
+		return ENODEV;
+	}
+	if (task_start(child)) {
+		user_task_discard(child);
+		cleanup(domain);
+		return EIO;
+	}
+	int code = -1;
+	int result = task_join(child, &code);
+	cleanup(domain);
+	return result ?: EIO;
+}
+
+REGISTER_DRIVER_SELFTEST(efi_reset_action, "efi-reset-action",
+			 "EFI reset notification and shutdown", reset_action_selftest,
+			 SELFTEST_EXPLICIT);
+
+static int reset_denied_selftest(void)
+{
+	efi_domain *domain = efi_domain_create(10, EFI_EXECUTION_AUTO);
+	if (!domain)
+		return ENOMEM;
+	if (efi_execution_tables_create(domain)) {
+		efi_domain_unref(domain);
+		return EIO;
+	}
+	char *argv[] = {"/efi/reset-action.efi", NULL};
+	task *child = user_task_create_format_args("efi-reset-denied", argv[0], argv, NULL,
+						   "efi-arm64", efi_domain_ref(domain), release);
+	if (!child) {
+		cleanup(domain);
+		return ENODEV;
+	}
+	child->uid = child->euid = 1000;
+	child->cap_effective = child->cap_permitted = child->cap_inheritable = child->cap_bounding =
+	    0;
+	if (task_start(child)) {
+		user_task_discard(child);
+		cleanup(domain);
+		return EIO;
+	}
+	int code = 0;
+	int result = task_join(child, &code);
+	cleanup(domain);
+	return !result && code ? 0 : EIO;
+}
+
+REGISTER_DRIVER_SELFTEST(efi_reset_denied, "efi-reset-denied", "unprivileged EFI reset is denied",
+			 reset_denied_selftest, SELFTEST_EXPLICIT);

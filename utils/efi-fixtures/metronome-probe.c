@@ -2,16 +2,26 @@
 
 #include"metronome-contract.h"
 #include<efi/protocols/timestamp.h>
+#include<efi/protocols/reset_notification.h>
 
 static const efi_guid metronome_guid=EFI_METRONOME_ARCH_PROTOCOL_GUID;
 static const efi_guid control_guid=METRONOME_CONTROL_GUID;
 #ifndef EFI_METRONOME_HOLD
 static const efi_guid timestamp_guid=EFI_TIMESTAMP_PROTOCOL_GUID;
+static const efi_guid reset_guid = EFI_RESET_NOTIFICATION_PROTOCOL_GUID;
 #endif
 static metronome_control control;
 #ifndef EFI_METRONOME_HOLD
 static efi_metronome_wait_for_tick original;
 static unsigned patched_calls;
+
+static void efiapi reset_notify(efi_reset_type type, efi_status status, uintn_t size, void *data)
+{
+	(void)type;
+	(void)status;
+	(void)size;
+	(void)data;
+}
 #endif
 
 void*memcpy(void*destination,const void*source,size_t size){
@@ -51,6 +61,15 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	(void)protocol->wait_for_tick(protocol,UINT32_MAX);
 	return EFI_ABORTED;
 #else
+	efi_reset_notification_protocol *reset = NULL;
+	if (boot->locate_proto(&reset_guid, NULL, (void **)&reset) != EFI_SUCCESS || !reset ||
+	    !reset->register_reset_notify || !reset->unregister_reset_notify ||
+	    reset->register_reset_notify(reset, NULL) != EFI_INVALID_PARAMETER ||
+	    reset->register_reset_notify(reset, reset_notify) != EFI_SUCCESS ||
+	    reset->register_reset_notify(reset, reset_notify) != EFI_ALREADY_STARTED ||
+	    reset->unregister_reset_notify(reset, reset_notify) != EFI_SUCCESS ||
+	    reset->unregister_reset_notify(reset, reset_notify) != EFI_INVALID_PARAMETER)
+		return EFI_COMPROMISED_DATA;
 	uint64_t frequency;
 	__asm__ volatile("mrs %0,cntfrq_el0":"=r"(frequency));
 	if(!frequency)return EFI_DEVICE_ERROR;
