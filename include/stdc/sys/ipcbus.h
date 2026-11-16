@@ -13,24 +13,34 @@
  * receive queue), a channel, a subscription, a method, a property and an
  * asynchronous call. A child handle keeps its bus open.
  *
- * Anyone may take a name nobody holds, unless root has given the path it
- * is under to someone: /kernel/ipcbus Policy keeps rules that only a user,
- * or members of a group, may make channels, methods and properties under
- * a prefix, the longest prefix deciding, and root always may; others get
- * EACCES. Monitoring a prefix takes root, or the right to make names
- * under it. Every message says the sender's effective user and group.
+ * Publication requires CAP_IPC_OWNER or an explicit prefix grant:
+ * /kernel/ipcbus Policy delegates prefixes to a user or group, with the
+ * longest matching prefix deciding. Missing grants deny publication.
+ * /kernel publication, activation and monitoring are reserved for the kernel.
+ * Userspace monitors never receive /kernel messages, including monitors
+ * of /. Capabilities and prefix grants do not override this boundary.
+ * Other monitors require prefix ownership or CAP_IPC_OWNER. Every message
+ * says the sender's effective user and group.
  *
  * Each channel, method and property has an owning user and group, its
- * maker's effective ones, and permission bits, 0777 unless it was made
- * with others (IPCBUS_REG_MODE), and may have a POSIX access control list
- * as well, which are checked as a file's are, root passing every check.
+ * maker's effective ones, and permission bits: methods default to 0700,
+ * properties and channels to 0444, unless overridden by IPCBUS_REG_MODE
+ * or the bus mode. A POSIX access control list may further control access.
+ * CAP_IPC_OWNER bypasses read/write checks after bus ownership checks;
+ * CAP_DAC_OVERRIDE permits method execution only while an execute bit is set.
  * Read permission on a channel is to receive its events, on a property to
  * read its value and watch it; write permission on a property is to write
  * it as someone other than its owner; execute permission on a method is
- * to call it. A subscription is checked with the ids its maker had, both
+ * to call it. Delayed delivery and queued name acquisition recheck the
+ * live creator's credentials and current prefix policy, failing closed
+ * when the creator has exited. Receiving monitors and activators also
+ * checks the receiver. A receive pool mapping cannot survive fork, and
+ * importing it requires its original UID, groups and capabilities.
+ * A subscription is checked with the maker's current ids, both
  * when it is made and for each message it would get, so taking a right
- * away stops what it delivers at once. Its owner, or root, changes them
- * with IPCBUS_CTL_SET_PERM through the object's descriptor.
+ * away stops what it delivers at once. Its owner, or CAP_IPC_OWNER, changes
+ * them with IPCBUS_CTL_SET_PERM through the object's descriptor; userspace
+ * cannot change permissions of kernel objects.
  *
  * A property's owner always writes it. Anyone else may too, unless the
  * owner made it IPCBUS_PROP_READONLY; with IPCBUS_PROP_REVIEW their write
@@ -284,8 +294,8 @@ struct ipcbus_reg_args{
  * told of writes or reviews them any more: a reviewed write fails with
  * ECONNRESET, others are as before. Whoever makes it again takes it over
  * from the kernel, value and all, the value and mode it was made with
- * going unused; only its owning user or root may. To be rid of it, take
- * it over, clear this flag and close it.
+ * going unused; prefix ownership is required. To be rid of it, take it
+ * over, clear this flag and close it.
  */
 #define IPCBUS_PROP_PERSISTENT 0x4U
 /* A read-only, nonpersistent property with one process-and-bus reader. */
@@ -490,8 +500,9 @@ struct ipcbus_prop_many_args{
 // on a channel, method or property: who owns it and what they may do, struct ipcbus_perm_args
 #define IPCBUS_CTL_GET_PERM 6
 /*
- * The same, changed by its owning user or root: only root gives it to
- * another user, and its owner only to a group it is in. A list sets the
+ * The same, changed by its owner or CAP_IPC_OWNER; userspace cannot change
+ * kernel objects. Changing its owning user requires CAP_IPC_OWNER, and its
+ * owner may select only a group it is in without that capability. A list sets the
  * permission bits it stands for, its mask the group's, and a new mode
  * given with it then sets them again; a list of only the three base
  * entries is kept as the mode alone.

@@ -183,9 +183,12 @@ extern int ipcbus_kproperty_describe(ipcbus_kproperty*prop,const void*data,size_
 
 /*
  * Who owns an object and what others may do with it, as IPCBUS_CTL_SET_PERM
- * sets them: owner, group and permission bits, 0777 when it was made, or an
- * access control list in its extended attribute form, acl_len bytes, which
- * sets the bits itself; acl_len 0 for none. Kernel callers pass every check.
+ * sets them: owner, group and permission bits, or an access control list
+ * in its extended attribute form, acl_len bytes, which sets the bits itself;
+ * acl_len 0 for none. Kernel helpers default methods to 0700, channels to
+ * 0444 and properties to 0644 (0444 when read-only). Userspace registration
+ * defaults properties to 0444, unless REG_MODE or a bus mode overrides it.
+ * Kernel callers pass every check.
  */
 extern int ipcbus_kchannel_set_perm(ipcbus_kchannel*ch,uid_t uid,gid_t gid,uint32_t mode,const void*acl,size_t acl_len);
 extern int ipcbus_kmethod_set_perm(ipcbus_kmethod*m,uid_t uid,gid_t gid,uint32_t mode,const void*acl,size_t acl_len);

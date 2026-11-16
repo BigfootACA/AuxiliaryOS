@@ -190,9 +190,9 @@ extern int ipcbus_list_page(int bus,const char*prefix,ipcbus_list_cursor*cursor,
 /* unavailable lists failed namespace providers, valid until result release. */
 extern int ipcbus_list_page_ex(int bus,const char*prefix,ipcbus_list_cursor*cursor,ipcbus_result*result,ipcbus_view*unavailable);
 /*
- * Root's: only uid, and members of gid unless it is -1, may make names
- * under prefix from now on; or anyone again. 0, else -1 and errno, EPERM
- * for anyone but root.
+ * CAP_IPC_OWNER delegates publication under prefix to uid and members of
+ * gid unless it is -1. Removing a rule restores strict prefix ownership.
+ * Returns 0, else -1 and errno; EPERM without CAP_IPC_OWNER.
  */
 extern int ipcbus_set_policy(int bus,const char*prefix,uid_t uid,int64_t gid);
 /* Recheck a received call against current method permissions and saved credentials. */
