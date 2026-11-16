@@ -6971,7 +6971,7 @@ static void tombstone_crash_now(const volatile char*marker){
 }
 
 static void tombstone_crash_child(void){
-	static const char text[]="tombstone-stack-marker";
+	static const char text[]="tombstone-stack-marker|";
 	volatile char marker[32];
 	for(size_t index=0;index<sizeof(text);index++)marker[index]=text[index];
 	asm volatile(""::"r"(marker):"memory");
@@ -7073,8 +7073,9 @@ static bool __attribute__((noinline)) tombstone_stack_contains(
 		if(!newline)break;
 		if(newline[1]!=' '||newline[2]!=' ')break;
 		bar=strchr(newline+1,'|');
-		end=bar?strchr(bar+1,'|'):NULL;
-		if(!bar||!end||end[1]!='\n')break;
+		end=bar?strchr(bar+1,'\n'):NULL;
+		if(!bar||!end||end-bar!=18||end[-1]!='|')break;
+		end--;
 		for(const char*at=bar+1;at<end&&length<sizeof(printable)-1;at++)
 			printable[length++]=*at;
 		line=end+1;
@@ -7438,7 +7439,7 @@ static void test_tombstone(void){
 		strstr(text,"pc: 0x")!=NULL,
 		"the tombstone records the signal and program counter");
 	check(length>0&&strstr(text,"stack:")!=NULL&&
-		tombstone_stack_contains(text,"tombstone-stack-marker"),
+		tombstone_stack_contains(text,"tombstone-stack-marker|"),
 		"the tombstone contains the captured user stack");
 	check(tombstone_access_as(path,1000,true),
 		"the crashing user can read its own tombstone");
