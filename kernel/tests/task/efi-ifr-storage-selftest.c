@@ -613,7 +613,7 @@ typedef struct browser_send_context{
 
 static int browser_send_worker(void*data){
 	browser_send_context*context=data;
-	context->status=efi_hii_browser_method(context->browser,EFI_FORM_BROWSER_SEND_FORM,context->args);
+	context->status=efi_hii_browser_method(NULL,context->browser,EFI_FORM_BROWSER_SEND_FORM,context->args);
 	return 0;
 }
 
@@ -648,6 +648,8 @@ static bool browser_finish(task*worker,browser_send_context*context){
 	if(!worker)return false;
 	int code=-1;
 	bool joined=!task_join(worker,&code)&&!code;
+	if(!joined||context->status!=EFI_SUCCESS)
+		log_error("SendForm worker returned code %d, status %#lx",code,(unsigned long)context->status);
 	return check(joined&&context->status==EFI_SUCCESS,"SendForm blocks until the interactive session ends");
 }
 
@@ -666,8 +668,8 @@ static void browser_fixture(ifr_fixture*fixture){
 	append_option(fixture,7,0,EFI_IFR_TYPE_NUM_SIZE_8,22,1);
 	append_default(fixture,EFI_IFR_TYPE_NUM_SIZE_8,20,1);
 	opcode_end(fixture);
-	append_string(fixture,4,4,1,4);
-	append_password(fixture,5,16,1,4);
+	append_string(fixture,4,4,0,4);
+	append_password(fixture,5,16,0,4);
 	append_action(fixture,6);
 	append_ref(fixture,7,8);
 	opcode_end(fixture);
@@ -771,13 +773,13 @@ static void browser_callback(void){
 		sizeof(L"OFFSET=0&WIDTH=1&VALUE=0c&OFFSET=4&WIDTH=a&VALUE=00000000000000000061"
 			L"&OFFSET=10&WIDTH=a&VALUE=00000000000000000070"));
 	uint64_t callback[]={browser->interface,local+512,local+600,false,local+528,local+560};
-	efi_status callback_status=efi_hii_browser_method(browser,EFI_FORM_BROWSER_BROWSER_CALLBACK,callback);
+	efi_status callback_status=efi_hii_browser_method(NULL,browser,EFI_FORM_BROWSER_BROWSER_CALLBACK,callback);
 	check(callback_status==EFI_SUCCESS,"BrowserCallback updates uncommitted numeric state by config body");
 	size=512;
 	memcpy((void*)mm_phys_to_virt(local+512),&size,sizeof(size));
 	memcpy((void*)mm_phys_to_virt(local+600),L"\0",sizeof(L"\0"));
 	callback[3]=true;
-	callback_status=efi_hii_browser_method(browser,EFI_FORM_BROWSER_BROWSER_CALLBACK,callback);
+	callback_status=efi_hii_browser_method(NULL,browser,EFI_FORM_BROWSER_BROWSER_CALLBACK,callback);
 	check(callback_status==EFI_SUCCESS&&
 		wcsstr((char16*)mm_phys_to_virt(local+600),L"OFFSET=0&WIDTH=1&VALUE=0c")!=NULL,
 		"BrowserCallback retrieves the updated uncommitted value");
@@ -823,12 +825,12 @@ static void browser_interactive(void){
 	efi_hii_ifr_question*string=efi_hii_ifr_question_find(browser->session->set,4);
 	efi_hii_ifr_question*password=efi_hii_ifr_question_find(browser->session->set,5);
 	efi_hii_ifr_question*action=efi_hii_ifr_question_find(browser->session->set,6);
-	check(numeric&&numeric->changed&&numeric->value.u64==3,"QMP plus edits a numeric question");
-	check(checkbox&&checkbox->changed&&checkbox->value.b,"QMP space toggles a checkbox");
-	check(one_of&&one_of->changed&&one_of->value.u64==21,"QMP right cycles a one-of option");
-	check(string&&string->changed&&!wcscmp(string->text,L"ab"),"QMP edits a bounded UTF16 string");
-	check(password&&password->changed&&!wcscmp(password->text,L"xy"),"QMP edits a bounded password");
-	check(action&&action->changed,"QMP Enter activates an action question");
+	check(numeric&&!numeric->changed&&numeric->value.u64==3,"QMP submits a numeric edit");
+	check(checkbox&&!checkbox->changed&&checkbox->value.b,"QMP submits a checkbox edit");
+	check(one_of&&!one_of->changed&&one_of->value.u64==21,"QMP submits a one-of edit");
+	check(string&&!string->changed&&!wcscmp(string->text,L"ab"),"QMP submits a UTF16 string");
+	check(password&&!password->changed&&!wcscmp(password->text,L"xy"),"QMP submits a password");
+	check(action&&!action->changed,"QMP submits the activated action question");
 	check(browser->session->form&&browser->session->form->id==8,"QMP Enter follows a reference form");
 	check(efi_hii_browser_request(browser)==EFI_BROWSER_ACTION_REQUEST_SUBMIT,
 		"QMP F10 submits the edited form");
@@ -837,7 +839,7 @@ static void browser_interactive(void){
 		browser->interface,handles,1,local+528,7,0,local+520
 	}};
 	worker=browser_start(&context);
-	if(!check(worker!=NULL&&browser_ready(browser),"restart SendForm for defaults and cancellation"))goto done;
+	if(!check(worker!=NULL&&browser_ready(browser),"restart SendForm for defaults"))goto done;
 	log_info("EFI FormBrowser2 defaults ready");
 	completed=browser_finish(worker,&context);
 	worker=NULL;
@@ -849,6 +851,19 @@ static void browser_interactive(void){
 	password=efi_hii_ifr_question_find(browser->session->set,5);
 	check(numeric&&numeric->value.u64==2&&!checkbox->value.b&&one_of&&one_of->value.u64==20&&
 		string&&!string->text[0]&&password&&!password->text[0],"QMP F9 restores every form default");
+	check(efi_hii_browser_request(browser)==EFI_BROWSER_ACTION_REQUEST_SUBMIT,"QMP submits the restored defaults");
+	efi_hii_browser_clear(browser);
+	context=(browser_send_context){.browser=browser,.args={
+		browser->interface,handles,1,local+528,7,0,local+520
+	}};
+	worker=browser_start(&context);
+	if(!check(worker!=NULL&&browser_ready(browser),"restart SendForm for cancellation"))goto done;
+	log_info("EFI FormBrowser2 cancel ready");
+	completed=browser_finish(worker,&context);
+	worker=NULL;
+	if(!completed)goto done;
+	numeric=efi_hii_ifr_question_find(browser->session->set,1);
+	check(numeric&&numeric->value.u64==2&&!numeric->changed,"QMP Escape discards the numeric edit");
 	check(efi_hii_browser_request(browser)==EFI_BROWSER_ACTION_REQUEST_EXIT,"QMP Escape cancels the form");
 stop:
 	if(worker){
@@ -1069,7 +1084,7 @@ static void browser_ordered(void){
 	uintn_t size=512;
 	memcpy((void*)mm_phys_to_virt(local+512),&size,sizeof(size));
 	uint64_t callback[]={browser->interface,local+512,local+600,true,local+528,local+560};
-	check(efi_hii_browser_method(browser,EFI_FORM_BROWSER_BROWSER_CALLBACK,callback)==EFI_SUCCESS&&
+	check(efi_hii_browser_method(NULL,browser,EFI_FORM_BROWSER_BROWSER_CALLBACK,callback)==EFI_SUCCESS&&
 		wcsstr((char16*)mm_phys_to_virt(local+600),L"OFFSET=0&WIDTH=4&VALUE=00040003")!=NULL,
 		"ordered-list retrieval encodes the complete buffer");
 	efi_key_data submit={.key={.scan_code=SCAN_F10}};
@@ -1495,11 +1510,11 @@ static void guest_cross_runtime(efi_hii_database*source){
 	),"allocate a second-Runtime handle array"))goto done;
 	memcpy((void*)mm_phys_to_virt(local),&handle,sizeof(handle));
 	uint64_t send[]={browser->interface,local,1,0,0,0,0};
-	check(efi_hii_browser_method(browser,EFI_FORM_BROWSER_SEND_FORM,send)==EFI_INVALID_PARAMETER,
+	check(efi_hii_browser_method(NULL,browser,EFI_FORM_BROWSER_SEND_FORM,send)==EFI_INVALID_PARAMETER,
 		"a package-list handle from another Runtime is rejected");
 	uint64_t capacity=0,name=0;
 	uint64_t callback[]={browser->interface,(uint64_t)(uintn_t)&capacity,local,false,0,name};
-	check(efi_hii_browser_method(browser,EFI_FORM_BROWSER_BROWSER_CALLBACK,callback)==EFI_NOT_READY,
+	check(efi_hii_browser_method(NULL,browser,EFI_FORM_BROWSER_BROWSER_CALLBACK,callback)==EFI_NOT_READY,
 		"BrowserCallback is not ready in a Runtime without an active SendForm");
 done:
 	(void)efi_domain_terminate(foreign);

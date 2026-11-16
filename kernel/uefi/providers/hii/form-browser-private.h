@@ -5,6 +5,7 @@
 
 #include"database-private.h"
 #include"ifr-private.h"
+#include<kernel/firmware/efi-protocol.h>
 #include<efi/protocols/form_browser2.h>
 #include<efi/protocols/simple_text_input_ex.h>
 
@@ -21,8 +22,12 @@ typedef enum efi_form_browser_method{
 typedef struct efi_hii_browser_session{
 	efi_hii_ifr ifr;
 	efi_hii_database*hii;
+	struct efi_hii_browser_session*parent;
+	task*owner;
 	efi_hii_ifr_set*set;
 	efi_hii_ifr_form*form;
+	efi_hii_ifr_form*navigation_form;
+	size_t navigation_cursor;
 	size_t cursor;
 	efi_browser_action_request request;
 	mutex lock;
@@ -33,6 +38,21 @@ typedef struct efi_hii_browser_session{
 	bool active;
 	bool ready;
 	bool closing;
+	bool callbacks_started;
+	bool submit_close;
+	efi_status callback_failure;
+	unsigned callback_action;
+	size_t callback_cursor;
+	efi_hii_ifr_question*callback_question;
+	efi_protocol_view callback_access;
+	efi_memory_region*callback_value;
+	efi_memory_region*callback_request;
+	efi_ifr_type_value callback_before;
+	uint64_t callback_revision;
+	uint8_t*callback_before_buffer;
+	size_t callback_before_size;
+	bool callback_before_valid;
+	bool callback_before_changed;
 }efi_hii_browser_session;
 
 typedef struct efi_form_browser_state{
@@ -44,7 +64,9 @@ typedef struct efi_form_browser_state{
 	efi_hii_browser_session*session;
 }efi_form_browser_state;
 
-extern efi_status efi_hii_browser_method(efi_form_browser_state*state,unsigned method,const uint64_t*args);
+extern efi_status efi_hii_browser_method(
+	efi_provider_call*call,efi_form_browser_state*state,unsigned method,const uint64_t*args
+);
 extern efi_status efi_hii_browser_key(efi_form_browser_state*state,const efi_key_data*key);
 extern bool efi_hii_browser_ready(efi_form_browser_state*state);
 extern efi_browser_action_request efi_hii_browser_request(efi_form_browser_state*state);

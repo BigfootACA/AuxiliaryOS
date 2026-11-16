@@ -1,6 +1,100 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"string-private.h"
+#include<kernel/crypt/crypto.h>
+#include<kernel/firmware/efi-variable.h>
+
+static void browser_strings_free(efi_hii_strings*strings){
+	for(list*l=list_first(strings->packages);l;l=list_next(l)){
+		container_val(package,l,efi_hii_string_package,node);
+		for(size_t i=0;i<package->capacity;i++)if(package->entries[i].text)
+			crypto_memzero(package->entries[i].text,package->entries[i].allocation);
+	}
+	efi_hii_strings_free(strings);
+}
+
+efi_status efi_hii_browser_string_write(
+	efi_hii_database*state,uintn_t handle,efi_string_id*id,const char16*text,size_t capacity
+){
+	if(!id||!text||!capacity)return EFI_INVALID_PARAMETER;
+	size_t units=wcsnlen(text,capacity);
+	if(units==capacity)return EFI_INVALID_PARAMETER;
+	units++;
+	efi_hii_list*record=efi_hii_list_find(state,handle);
+	if(!record)return EFI_NOT_FOUND;
+	if(record->mutation)return EFI_ACCESS_DENIED;
+	efi_hii_strings strings={0};
+	efi_status status=efi_hii_strings_parse(record->bytes,record->size,&strings);
+	uint8_t*bytes=NULL;
+	size_t size=0;
+	if(status!=EFI_SUCCESS)goto done;
+	if(!strings.packages){status=EFI_NOT_FOUND;goto done;}
+	unsigned target=*id;
+	if(!target){
+		if(strings.maximum>=UINT16_MAX){status=EFI_OUT_OF_RESOURCES;goto done;}
+		target=strings.maximum+1;
+	}else if(target>strings.maximum){status=EFI_NOT_FOUND;goto done;}
+	for(list*l=list_first(strings.packages);l;l=list_next(l)){
+		container_val(package,l,efi_hii_string_package,node);
+		status=efi_hii_string_entries_reserve(package,target);
+		if(status!=EFI_SUCCESS)goto done;
+		efi_hii_string_entry*entry=&package->entries[target-1];
+		char16*copy=malloc(units*sizeof(*copy));
+		if(!copy){status=EFI_OUT_OF_RESOURCES;goto done;}
+		memcpy(copy,text,units*sizeof(*copy));
+		strings.decoded_bytes-=entry->allocation;
+		if(!efi_hii_strings_charge(&strings,units*sizeof(*copy))){
+			crypto_memzero(copy,units*sizeof(*copy));
+			free(copy);
+			status=EFI_OUT_OF_RESOURCES;
+			goto done;
+		}
+		if(entry->text)crypto_memzero(entry->text,entry->allocation);
+		free(entry->text);
+		*entry=(efi_hii_string_entry){.text=copy,.units=units,.allocation=units*sizeof(*copy)};
+		package->count=MAX(package->count,target);
+	}
+	status=efi_hii_strings_serialize(record,&strings,&bytes,&size);
+	if(status==EFI_SUCCESS)status=efi_hii_publish_packages(
+		NULL,state,record,&bytes,size,NULL,0,EFI_HII_SET_STRING
+	);
+	if(status==EFI_SUCCESS)*id=target;
+done:
+	if(bytes){crypto_memzero(bytes,size);free(bytes);}
+	browser_strings_free(&strings);
+	return status;
+}
+
+efi_status efi_hii_browser_string_read(
+	efi_hii_database*state,uintn_t handle,efi_string_id id,char16*text,size_t capacity
+){
+	if(!id||!text||!capacity)return EFI_INVALID_PARAMETER;
+	efi_hii_list*record=efi_hii_list_find(state,handle);
+	if(!record)return EFI_NOT_FOUND;
+	static const efi_guid global={0x8be4df61,0x93ca,0x11d2,{0xaa,0x0d,0x00,0xe0,0x98,0x03,0x2b,0x8c}};
+	char language[256];
+	uintn_t language_size=sizeof(language);
+	efi_status status=efi_variable_get(state->domain,L"PlatformLang",&global,NULL,&language_size,language);
+	if(status==EFI_NOT_FOUND)memcpy(language,"en-US",sizeof("en-US"));
+	else if(status!=EFI_SUCCESS)return status;
+	else if(!language_size||language[language_size-1]||memchr(language,0,language_size-1))
+		return EFI_INVALID_LANGUAGE;
+	if(!efi_hii_language_valid(language,false))return EFI_INVALID_LANGUAGE;
+	efi_hii_strings strings={0};
+	status=efi_hii_strings_parse(record->bytes,record->size,&strings);
+	if(status==EFI_SUCCESS){
+		efi_hii_string_package*package=efi_hii_string_language(&strings,language,true);
+		efi_hii_string_entry*entry=package?efi_hii_string_resolve(package,id):NULL;
+		if(!entry)status=EFI_NOT_FOUND;
+		else if(!entry->units||entry->units>capacity)status=EFI_BUFFER_TOO_SMALL;
+		else{
+			memzero(text,capacity*sizeof(*text));
+			memcpy(text,entry->text,entry->units*sizeof(*text));
+		}
+	}
+	browser_strings_free(&strings);
+	return status;
+}
 
 static efi_status language_read(efi_hii_database*state,uintn_t address,char**out){
 	if(!address)return EFI_INVALID_PARAMETER;

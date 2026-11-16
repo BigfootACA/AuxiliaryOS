@@ -128,18 +128,22 @@ typedef struct efi_hii_ifr_question{
 	bool has_default;
 	bool changed;
 	bool name_value;
+	uint64_t revision;
 	efi_ifr_type_value value;
 	list*options;
 	list*defaults;
 	list*conditions;
 	char16*var_name;
 	char16*text;
+	efi_string_id browser_token;
 	uint8_t*buffer;
 	size_t buffer_size;
 }efi_hii_ifr_question;
 
 typedef struct efi_hii_ifr_set{
 	list node;
+	uintn_t driver;
+	uintn_t hii_handle;
 	efi_guid guid;
 	efi_string_id title;
 	efi_string_id help;

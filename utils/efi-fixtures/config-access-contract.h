@@ -11,6 +11,7 @@
 #define CONFIG_FIXTURE_GUID_TEXT L"GUID=443322116655887799aabbccddeeff00&NAME=0054006500730074&PATH="
 #define CONFIG_FIXTURE_HEADER_A CONFIG_FIXTURE_GUID_TEXT L"0101060000017fff0400"
 #define CONFIG_FIXTURE_HEADER_B CONFIG_FIXTURE_GUID_TEXT L"0101060000027fff0400"
+#define CONFIG_BROWSER_FORMSET_GUID {0x84277712,0x0981,0x4cca,{0x9e,0x65,0xd5,0x10,0x71,0xab,0x19,0x22}}
 
 typedef enum config_access_mode{
 	CONFIG_ACCESS_NORMAL,
@@ -24,6 +25,8 @@ typedef enum config_access_mode{
 	CONFIG_ACCESS_PATH_MUTATION,
 	CONFIG_ACCESS_NON_POOL_RESULT,
 	CONFIG_ACCESS_UNTERMINATED_RESULT,
+	CONFIG_ACCESS_BROWSER_REQUEST,
+	CONFIG_ACCESS_BROWSER_STRING,
 }config_access_mode;
 
 typedef struct config_access_contract{
@@ -32,8 +35,22 @@ typedef struct config_access_contract{
 	efi_hii_handle lists[2];
 	unsigned extracts[2];
 	unsigned routes[2];
+	unsigned callbacks[6];
+	unsigned callback_questions[3][6];
+	uint8_t callback_events[32];
+	unsigned callback_event_count;
+	uint8_t callback_change_values[2];
+	efi_status nested_status;
+	efi_browser_action_request browser_request;
+	efi_string_id browser_tokens[2];
+	efi_event browser_events[2];
+	uint8_t callback_value;
+	uint8_t close_first_value;
 	unsigned unloads;
 	bool failed;
+	bool callback_failed;
+	bool browser_remove;
+	bool browser_concurrent;
 	config_access_mode mode;
 }config_access_contract;
 

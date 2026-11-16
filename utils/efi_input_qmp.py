@@ -129,6 +129,9 @@ class EfiInputQmp:
             self._events([event for code in sequence for event in (self._key(code, True), self._key(code, False))])
         elif gate == b"EFI FormBrowser2 defaults ready":
             self._events([self._key("f9", True), self._key("f9", False)])
+            self._events([self._key("f10", True), self._key("f10", False)])
+        elif gate == b"EFI FormBrowser2 cancel ready":
+            self._events([self._key("kp_add", True), self._key("kp_add", False)])
             self._events([self._key("esc", True), self._key("esc", False)])
         elif gate == b"EFI GOP scanout ready":
             self._framebuffer()

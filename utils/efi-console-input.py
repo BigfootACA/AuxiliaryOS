@@ -43,6 +43,7 @@ def run():
     form_browser_checkpoints = (
         (b"EFI FormBrowser2 edit ready", None),
         (b"EFI FormBrowser2 defaults ready", None),
+        (b"EFI FormBrowser2 cancel ready", None),
     )
     if args.form_browser_only:
         checkpoints = form_browser_checkpoints

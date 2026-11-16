@@ -77,5 +77,11 @@ extern efi_status efi_hii_strings_font(efi_hii_database*state,efi_hii_string_pac
 extern bool efi_hii_language_valid(const char*language,bool array);
 extern efi_hii_string_package*efi_hii_string_language(efi_hii_strings*strings,const char*language,bool fallback);
 extern efi_status efi_hii_string_method(efi_provider_call*call,efi_hii_database*state,unsigned method,const uint64_t*args);
+extern efi_status efi_hii_browser_string_write(
+	efi_hii_database*state,uintn_t handle,efi_string_id*id,const char16*text,size_t capacity
+);
+extern efi_status efi_hii_browser_string_read(
+	efi_hii_database*state,uintn_t handle,efi_string_id id,char16*text,size_t capacity
+);
 
 #endif

@@ -2,8 +2,11 @@
 
 #include"form-browser-private.h"
 #include"config-private.h"
+#include"string-private.h"
 #include"../input/input-private.h"
 #include"../call-private.h"
+#include"../../execution/execution-private.h"
+#include<kernel/firmware/efi-protocol.h>
 #include<kernel/task/task.h>
 #include<kernel/firmware/efi-variable.h>
 #include<kernel/crypt/crypto.h>
@@ -53,6 +56,14 @@ static size_t question_count(const efi_hii_ifr_form*form){
 	for(list*l=list_first(form->questions);l;l=list_next(l))count++;
 	return count;
 }
+
+static size_t question_size(const efi_hii_ifr_question*question);
+static void callback_regions_release(efi_hii_browser_session*session);
+static efi_status browser_request(
+	efi_provider_call*call,efi_hii_browser_session*session,
+	efi_browser_action_request request,efi_hii_ifr_question*question
+);
+static efi_status browser_discard(efi_hii_browser_session*session,efi_hii_ifr_form*only_form);
 
 static efi_hii_ifr_eval eval_init(efi_hii_browser_session*session,const efi_hii_ifr_question*question){
 	efi_hii_ifr_eval eval={
@@ -124,6 +135,310 @@ static bool cursor_move(efi_hii_browser_session*session,bool forward){
 		return true;
 	}
 	return false;
+}
+
+static bool callback_question(const efi_hii_ifr_question*question){
+	return question&&(question->flags&EFI_IFR_FLAG_CALLBACK);
+}
+
+static uint8_t callback_type(const efi_hii_ifr_question*question){
+	if(question->opcode==EFI_IFR_CHECKBOX_OP)return EFI_IFR_TYPE_BOOLEAN;
+	if(question->opcode==EFI_IFR_STRING_OP||question->opcode==EFI_IFR_PASSWORD_OP)
+		return EFI_IFR_TYPE_STRING;
+	if(question->opcode==EFI_IFR_ORDERED_LIST_OP)return EFI_IFR_TYPE_BUFFER;
+	if(question->opcode==EFI_IFR_ACTION_OP)return EFI_IFR_TYPE_ACTION;
+	if(question->opcode==EFI_IFR_REF_OP)return EFI_IFR_TYPE_REF;
+	if(question->opcode==EFI_IFR_NUMERIC_OP||question->opcode==EFI_IFR_ONE_OF_OP){
+		switch(question->width){
+			case 1:return EFI_IFR_TYPE_NUM_SIZE_8;
+			case 2:return EFI_IFR_TYPE_NUM_SIZE_16;
+			case 4:return EFI_IFR_TYPE_NUM_SIZE_32;
+			case 8:return EFI_IFR_TYPE_NUM_SIZE_64;
+			default:return EFI_IFR_TYPE_UNDEFINED;
+		}
+	}
+	return EFI_IFR_TYPE_UNDEFINED;
+}
+
+static size_t callback_value_size(const efi_hii_ifr_question*question,uint8_t type){
+	return type==EFI_IFR_TYPE_BUFFER?question_size(question):sizeof(efi_ifr_type_value);
+}
+
+static void*question_value(const efi_hii_ifr_question*question){
+	return question->text?(void*)question->text:question->buffer?
+		(void*)question->buffer:(void*)&question->value;
+}
+
+static efi_status callback_value_copy(
+	efi_hii_browser_session*session,efi_hii_ifr_question*question,uint8_t type,bool from_guest
+){
+	if(!session->callback_value)return EFI_INVALID_PARAMETER;
+	size_t size=callback_value_size(question,type);
+	void*value=mm_pinned_data(session->callback_value->memory);
+	efi_status status=EFI_SUCCESS;
+	mutex_lock_uninterruptible(&session->lock);
+	if(from_guest&&question->revision!=session->callback_revision)goto done;
+	if(!from_guest)session->callback_revision=question->revision;
+	if(type==EFI_IFR_TYPE_STRING){
+		efi_provider_instance*instance=efi_provider_call_get(
+			session->hii->domain,EFI_PROVIDER_HII_DATABASE,EFI_PROVIDER_CALL_CONTEXT
+		);
+		if(!instance){status=EFI_NOT_READY;goto done;}
+		if(from_guest){
+			efi_string_id id=((efi_ifr_type_value*)value)->string;
+			status=efi_hii_browser_string_read(session->hii,session->set->hii_handle,
+				id,question->text,question->width/sizeof(char16));
+		}else{
+			status=efi_hii_browser_string_write(session->hii,session->set->hii_handle,
+				&question->browser_token,question->text,question->width/sizeof(char16));
+			if(status==EFI_SUCCESS)((efi_ifr_type_value*)value)->string=question->browser_token;
+		}
+		efi_provider_call_put(session->hii->domain,instance);
+		goto done;
+	}
+	if(from_guest){
+		if(type==EFI_IFR_TYPE_BUFFER)memcpy(question_value(question),value,size);
+		else memcpy(&question->value,value,MIN(size,sizeof(question->value)));
+	}else if(type==EFI_IFR_TYPE_BUFFER)memcpy(value,question_value(question),size);
+	else memcpy(value,&question->value,sizeof(question->value));
+done:
+	mutex_unlock(&session->lock);
+	return status;
+}
+
+static efi_hii_ifr_question*callback_question_at(
+	efi_hii_browser_session*session,size_t index
+){
+	efi_hii_ifr_question*question=question_at(session->form,index);
+	if(!callback_question(question))return NULL;
+	if(efi_hii_ifr_question_state(&(efi_hii_ifr_eval){
+		.set=session->set,.form=session->form,.current=question,.budget=EFI_HII_IFR_EXPR_LIMIT,
+	},question)==EFI_HII_IFR_DISPLAY_DISABLE)return NULL;
+	return question;
+}
+
+static const efi_guid config_access_guid=EFI_HII_CONFIG_ACCESS_PROTOCOL_GUID;
+
+static efi_status callback_begin(
+	efi_provider_call*call,efi_hii_browser_session*session,efi_browser_action action,
+	efi_hii_ifr_question*question
+){
+	if(!call||!session->set->driver)return EFI_UNSUPPORTED;
+	efi_protocol_view access;
+	if(efi_protocol_view_get(session->hii->domain,session->set->driver,&config_access_guid,&access)!=EFI_SUCCESS)
+		return EFI_UNSUPPORTED;
+	efi_hii_config_access_protocol protocol;
+	if(mm_copy_from_user(session->hii->domain->mm,&protocol,access.interface,sizeof(protocol)))
+		return EFI_INVALID_PARAMETER;
+	if(!protocol.callback||!efi_guest_address_valid(session->hii->domain->mm,(uintn_t)protocol.callback))
+		return EFI_UNSUPPORTED;
+	uint8_t type=callback_type(question);
+	if(type==EFI_IFR_TYPE_UNDEFINED)return EFI_UNSUPPORTED;
+	size_t size=callback_value_size(question,type);
+	callback_regions_release(session);
+	efi_status status=efi_domain_allocate_region(
+		session->hii->domain,efi_bs_data,size,VM_READ|VM_WRITE,&session->callback_value
+	);
+	if(status!=EFI_SUCCESS)return status;
+	status=efi_domain_allocate_region(
+		session->hii->domain,efi_bs_data,sizeof(efi_browser_action_request),VM_READ|VM_WRITE,
+		&session->callback_request
+	);
+	if(status!=EFI_SUCCESS){
+		callback_regions_release(session);
+		return status;
+	}
+	status=callback_value_copy(session,question,type,false);
+	if(status!=EFI_SUCCESS){
+		callback_regions_release(session);
+		return status;
+	}
+	efi_browser_action_request request=EFI_BROWSER_ACTION_REQUEST_NONE;
+	memcpy(mm_pinned_data(session->callback_request->memory),&request,sizeof(request));
+	uintn_t function=(uintn_t)protocol.callback;
+	efi_image_record*record=efi_provider_call_image_get(call,function);
+	if(!record){
+		callback_regions_release(session);
+		return EFI_ACCESS_DENIED;
+	}
+	session->callback_action=action;
+	session->callback_question=question;
+	session->callback_access=access;
+	uintn_t args[]={
+		access.interface,action,question->id,type,
+		mm_pinned_phys(session->callback_value->memory),
+		mm_pinned_phys(session->callback_request->memory),
+	};
+	status=efi_provider_call_upcall(call,record,function,args,ARRAY_SIZE(args));
+	efi_image_unref(record);
+	if(status!=EFI_SUCCESS){
+		callback_regions_release(session);
+		return status;
+	}
+	return EFI_NOT_READY;
+}
+
+static efi_status callback_next(efi_provider_call*call,efi_hii_browser_session*session);
+static efi_status callback_start(
+	efi_provider_call*call,efi_hii_browser_session*session,efi_browser_action action
+);
+
+static efi_status callback_action_done(efi_provider_call*call,efi_hii_browser_session*session){
+	unsigned action=session->callback_action;
+	efi_status failure=session->callback_failure;
+	session->callback_failure=EFI_SUCCESS;
+	session->callback_action=0;
+	session->callback_question=NULL;
+	session->callback_cursor=0;
+	if(action==EFI_BROWSER_ACTION_FORM_OPEN){
+		session->callback_action=EFI_BROWSER_ACTION_RETRIEVE;
+		return callback_next(call,session);
+	}
+	if(action==EFI_BROWSER_ACTION_SUBMITTED&&session->submit_close){
+		session->submit_close=false;
+		return callback_start(call,session,EFI_BROWSER_ACTION_FORM_CLOSE);
+	}
+	if(action==EFI_BROWSER_ACTION_FORM_CLOSE){
+		if(session->navigation_form&&failure==EFI_SUCCESS){
+			mutex_lock_uninterruptible(&session->lock);
+			session->form=session->navigation_form;
+			session->cursor=session->navigation_cursor;
+			session->navigation_form=NULL;
+			cursor_normalize(session);
+			bool visible=question_visible_at(session,session->cursor)!=NULL;
+			mutex_unlock(&session->lock);
+			if(!visible){
+				__atomic_store_n(&session->active,false,__ATOMIC_RELEASE);
+				return EFI_NOT_FOUND;
+			}
+			return callback_start(call,session,EFI_BROWSER_ACTION_FORM_OPEN);
+		}
+		session->navigation_form=NULL;
+		__atomic_store_n(&session->active,false,__ATOMIC_RELEASE);
+		return failure;
+	}
+	return EFI_SUCCESS;
+}
+
+static efi_status callback_fail(
+	efi_provider_call*call,efi_hii_browser_session*session,efi_status failure
+){
+	if(session->callback_action==EFI_BROWSER_ACTION_FORM_CLOSE){
+		callback_regions_release(session);
+		session->callback_action=0;
+		session->callback_question=NULL;
+		session->callback_cursor=0;
+		__atomic_store_n(&session->active,false,__ATOMIC_RELEASE);
+		return failure;
+	}
+	callback_regions_release(session);
+	session->callback_action=0;
+	session->callback_question=NULL;
+	session->callback_cursor=0;
+	session->callback_failure=failure;
+	efi_status status=callback_start(call,session,EFI_BROWSER_ACTION_FORM_CLOSE);
+	if(status==EFI_NOT_READY)return status;
+	if(status==EFI_SUCCESS)return failure;
+	session->callback_failure=EFI_SUCCESS;
+	__atomic_store_n(&session->active,false,__ATOMIC_RELEASE);
+	return status;
+}
+
+static efi_status callback_next(efi_provider_call*call,efi_hii_browser_session*session){
+	while(session->callback_cursor<question_count(session->form)){
+		efi_hii_ifr_question*question=callback_question_at(session,session->callback_cursor++);
+		if(!question)continue;
+		efi_status status=callback_begin(call,session,session->callback_action,question);
+		if(status==EFI_UNSUPPORTED)continue;
+		if(status!=EFI_NOT_READY)return callback_fail(call,session,status);
+		return status;
+	}
+	return callback_action_done(call,session);
+}
+
+static efi_status callback_start(
+	efi_provider_call*call,efi_hii_browser_session*session,efi_browser_action action
+){
+	session->callback_action=action;
+	session->callback_cursor=0;
+	return callback_next(call,session);
+}
+
+static efi_status callback_restore(efi_hii_browser_session*session){
+	efi_hii_ifr_question*question=session->callback_question;
+	if(!question||!session->callback_before_valid)return EFI_INVALID_PARAMETER;
+	mutex_lock_uninterruptible(&session->lock);
+	if(question->revision==session->callback_revision){
+		if(question->buffer||question->text)
+			memcpy(question_value(question),session->callback_before_buffer,session->callback_before_size);
+		else memcpy(question_value(question),&session->callback_before,sizeof(session->callback_before));
+		question->changed=session->callback_before_changed;
+	}
+	mutex_unlock(&session->lock);
+	return EFI_SUCCESS;
+}
+
+static efi_status callback_resume(
+	efi_provider_call*call,efi_hii_browser_session*session,efi_status status
+){
+	if(__atomic_load_n(&session->closing,__ATOMIC_ACQUIRE)){
+		callback_regions_release(session);
+		session->callback_question=NULL;
+		return EFI_ABORTED;
+	}
+	unsigned action=session->callback_action;
+	efi_hii_ifr_question*question=session->callback_question;
+	efi_protocol_view access;
+	if(efi_protocol_view_get(session->hii->domain,session->callback_access.handle,
+		&config_access_guid,&access)!=EFI_SUCCESS||access.interface!=session->callback_access.interface||
+		access.sequence!=session->callback_access.sequence){
+		callback_regions_release(session);
+		session->callback_action=0;
+		session->callback_question=NULL;
+		session->callback_cursor=0;
+		__atomic_store_n(&session->active,false,__ATOMIC_RELEASE);
+		return EFI_MEDIA_CHANGED;
+	}
+	bool unsupported=status==EFI_UNSUPPORTED;
+	if(unsupported)status=EFI_SUCCESS;
+	if(status!=EFI_SUCCESS){
+		if(action==EFI_BROWSER_ACTION_CHANGING){
+			(void)callback_restore(session);
+			callback_regions_release(session);
+			session->callback_action=0;
+			session->callback_question=NULL;
+			return EFI_SUCCESS;
+		}
+		return callback_fail(call,session,status);
+	}
+	if(action==EFI_BROWSER_ACTION_CHANGING){
+		if(!unsupported){
+			status=callback_value_copy(session,question,callback_type(question),true);
+			if(status!=EFI_SUCCESS)return callback_fail(call,session,status);
+		}
+		callback_regions_release(session);
+		session->callback_action=0;
+		session->callback_question=NULL;
+		return callback_begin(call,session,EFI_BROWSER_ACTION_CHANGED,question);
+	}
+	if(action==EFI_BROWSER_ACTION_CHANGED){
+		if(!unsupported){
+			status=callback_value_copy(session,question,callback_type(question),true);
+			if(status!=EFI_SUCCESS)return callback_fail(call,session,status);
+		}
+		efi_browser_action_request request=EFI_BROWSER_ACTION_REQUEST_NONE;
+		memcpy(&request,mm_pinned_data(session->callback_request->memory),sizeof(request));
+		callback_regions_release(session);
+		session->callback_action=0;
+		session->callback_question=NULL;
+		return browser_request(call,session,request,question);
+	}
+	if(action==EFI_BROWSER_ACTION_RETRIEVE&&!unsupported){
+		status=callback_value_copy(session,question,callback_type(question),true);
+		if(status!=EFI_SUCCESS)return callback_fail(call,session,status);
+	}
+	callback_regions_release(session);
+	return callback_next(call,session);
 }
 
 static efi_hii_ifr_default*question_default(const efi_hii_ifr_question*question,uint16_t id){
@@ -205,7 +520,24 @@ static bool session_active(const efi_hii_browser_session*session){
 	return session&&__atomic_load_n(&session->active,__ATOMIC_ACQUIRE);
 }
 
-static efi_status browser_commit(efi_hii_browser_session*session);
+static efi_status browser_commit(
+	efi_hii_browser_session*session,efi_hii_ifr_form*only_form,efi_hii_ifr_question*only_question
+);
+
+static void callback_regions_release(efi_hii_browser_session*session){
+	if(session->callback_value){
+		(void)efi_domain_release_region(session->hii->domain,session->callback_value);
+		session->callback_value=NULL;
+	}
+	if(session->callback_request){
+		(void)efi_domain_release_region(session->hii->domain,session->callback_request);
+		session->callback_request=NULL;
+	}
+	free(session->callback_before_buffer);
+	session->callback_before_buffer=NULL;
+	session->callback_before_size=0;
+	session->callback_before_valid=false;
+}
 
 static void session_get(efi_hii_browser_session*session){
 	__atomic_add_fetch(&session->refs,1,__ATOMIC_ACQ_REL);
@@ -213,8 +545,11 @@ static void session_get(efi_hii_browser_session*session){
 
 static void session_release(efi_hii_browser_session*session){
 	if(__atomic_sub_fetch(&session->refs,1,__ATOMIC_ACQ_REL))return;
+	efi_hii_browser_session*parent=session->parent;
+	callback_regions_release(session);
 	efi_hii_ifr_free(&session->ifr);
 	free(session);
+	if(parent)session_release(parent);
 }
 
 static efi_hii_browser_session*session_peek(efi_form_browser_state*state){
@@ -235,18 +570,37 @@ static efi_hii_browser_session*session_get_active(efi_form_browser_state*state){
 	return session;
 }
 
-static efi_status session_install(efi_form_browser_state*state,efi_hii_browser_session*session){
+static efi_status session_install(
+	efi_form_browser_state*state,efi_hii_browser_session*session,efi_provider_call*call
+){
 	mutex_lock_uninterruptible(&state->lock);
 	efi_hii_browser_session*previous=state->session;
 	if(previous&&session_active(previous)){
-		mutex_unlock(&state->lock);
-		return EFI_ACCESS_DENIED;
+		if(!call||previous->owner!=task_current()||!previous->callback_question){
+			mutex_unlock(&state->lock);
+			return EFI_ACCESS_DENIED;
+		}
+		session_get(previous);
+		session->parent=previous;
 	}
+	session->owner=call?task_current():NULL;
 	session_get(session);
 	state->session=session;
 	mutex_unlock(&state->lock);
 	if(previous)session_release(previous);
 	return EFI_SUCCESS;
+}
+
+static void session_restore(efi_form_browser_state*state,efi_hii_browser_session*session){
+	bool restored=false;
+	mutex_lock_uninterruptible(&state->lock);
+	if(state->session==session&&session->parent){
+		session_get(session->parent);
+		state->session=session->parent;
+		restored=true;
+	}
+	mutex_unlock(&state->lock);
+	if(restored)session_release(session);
 }
 
 static efi_status question_reset(efi_hii_browser_session*session,efi_hii_ifr_question*question){
@@ -292,8 +646,9 @@ static efi_status question_load(efi_hii_browser_session*session,efi_hii_ifr_ques
 	efi_hii_ifr_store*store=question->store?
 		efi_hii_ifr_store_find(session->set,question->store):NULL;
 	size_t width=question_size(question);
+	size_t store_size=store?store->size:0;
 	if(!store||store->kind==EFI_HII_VARSTORE_NAME_VALUE||!store->data||!store->loaded||
-		!width||question->offset>store->size||width>store->size-question->offset){
+		!width||question->offset>store_size||width>store_size-question->offset){
 		efi_status status=question_default_apply(
 			session,question,EFI_HII_DEFAULT_CLASS_STANDARD
 		);
@@ -334,9 +689,9 @@ void efi_hii_browser_clear(efi_form_browser_state*state){
 	mutex_lock_uninterruptible(&state->lock);
 	efi_hii_browser_session*session=state->session;
 	state->session=NULL;
-	if(session){
-		__atomic_store_n(&session->closing,true,__ATOMIC_RELEASE);
-		__atomic_store_n(&session->active,false,__ATOMIC_RELEASE);
+	for(efi_hii_browser_session*current=session;current;current=current->parent){
+		__atomic_store_n(&current->closing,true,__ATOMIC_RELEASE);
+		__atomic_store_n(&current->active,false,__ATOMIC_RELEASE);
 	}
 	mutex_unlock(&state->lock);
 	if(session)session_release(session);
@@ -512,32 +867,55 @@ static size_t question_index(const efi_hii_ifr_form*form,const efi_hii_ifr_quest
 	return 0;
 }
 
-static efi_status apply_key(efi_hii_browser_session*session,const efi_key_data*key){
+static efi_status apply_key(
+	efi_provider_call*call,efi_hii_browser_session*session,const efi_key_data*key
+){
 	efi_status status=EFI_UNSUPPORTED;
 	uint16_t scan=key->key.scan_code;
 	char16 character=key->key.unicode_char;
+	bool changed=false;
 	mutex_lock_uninterruptible(&session->lock);
 	efi_hii_ifr_form*form=session->form;
 	cursor_normalize(session);
 	efi_hii_ifr_question*question=question_at(form,session->cursor);
 	if(scan==SCAN_ESC){
+		status=browser_discard(session,NULL);
+		if(status!=EFI_SUCCESS){
+			mutex_unlock(&session->lock);
+			return status;
+		}
 		session->request=EFI_BROWSER_ACTION_REQUEST_EXIT;
-		__atomic_store_n(&session->active,false,__ATOMIC_RELEASE);
-		status=EFI_SUCCESS;
-		goto done;
+		mutex_unlock(&session->lock);
+		return callback_start(call,session,EFI_BROWSER_ACTION_FORM_CLOSE);
 	}
 	if(scan==SCAN_F10){
 		status=submit_validate_set(session);
-		if(status==EFI_SUCCESS)status=browser_commit(session);
+		if(status==EFI_SUCCESS)status=browser_commit(session,NULL,NULL);
 		if(status==EFI_SUCCESS){
 			session->request=EFI_BROWSER_ACTION_REQUEST_SUBMIT;
-			__atomic_store_n(&session->active,false,__ATOMIC_RELEASE);
+			session->submit_close=true;
+			mutex_unlock(&session->lock);
+			return callback_start(call,session,EFI_BROWSER_ACTION_SUBMITTED);
 		}
-		goto done;
+		mutex_unlock(&session->lock);
+		return status;
 	}
 	if(!question||!question_visible(session,question)){
-		status=EFI_NOT_READY;
-		goto done;
+		mutex_unlock(&session->lock);
+		return EFI_NOT_READY;
+	}
+	efi_ifr_type_value before=question->value;
+	bool before_changed=question->changed;
+	size_t before_size=0;
+	uint8_t*before_buffer=NULL;
+	if(callback_question(question)&&(question->buffer||question->text)){
+		before_size=question_size(question);
+		before_buffer=malloc(before_size);
+		if(!before_buffer){
+			mutex_unlock(&session->lock);
+			return EFI_OUT_OF_RESOURCES;
+		}
+		memcpy(before_buffer,question_value(question),before_size);
 	}
 	if(scan==SCAN_UP){
 		cursor_move(session,false);
@@ -557,49 +935,74 @@ static efi_status apply_key(efi_hii_browser_session*session,const efi_key_data*k
 			if(!next&&target)next=question_form(session->set,target);
 			if(!next||!question_count(next))status=EFI_NOT_FOUND;
 			else{
-				session->form=next;
-				session->cursor=target?question_index(next,target):0;
-				cursor_normalize(session);
-				status=question_visible_at(session,session->cursor)?EFI_SUCCESS:EFI_NOT_FOUND;
+				session->navigation_form=next;
+				session->navigation_cursor=target?question_index(next,target):0;
+				mutex_unlock(&session->lock);
+				return callback_start(call,session,EFI_BROWSER_ACTION_FORM_CLOSE);
 			}
 		}else if(question->opcode==EFI_IFR_ACTION_OP){
 			question->changed=true;
 			status=EFI_SUCCESS;
-		}else if(question->opcode==EFI_IFR_ONE_OF_OP)status=cycle_one_of(question,true);
-		else status=EFI_UNSUPPORTED;
+			changed=true;
+		}else if(question->opcode==EFI_IFR_ONE_OF_OP){
+			status=cycle_one_of(question,true);
+			changed=status==EFI_SUCCESS;
+		}else status=EFI_UNSUPPORTED;
 	}else if(character==CHAR_BACKSPACE){
 		if(!question_editable(session,question)||(question->flags&EFI_IFR_FLAG_READ_ONLY))
 			status=EFI_ACCESS_DENIED;
-		else status=text_backspace(question);
+		else status=text_backspace(question),changed=status==EFI_SUCCESS;
 	}else if(scan==SCAN_LEFT||scan==SCAN_RIGHT){
 		if(question->opcode!=EFI_IFR_ONE_OF_OP)status=EFI_UNSUPPORTED;
 		else if(!question_editable(session,question)||(question->flags&EFI_IFR_FLAG_READ_ONLY))
 			status=EFI_ACCESS_DENIED;
-		else status=cycle_one_of(question,scan==SCAN_RIGHT);
+		else status=cycle_one_of(question,scan==SCAN_RIGHT),changed=status==EFI_SUCCESS;
 	}else if(!question_editable(session,question)||(question->flags&EFI_IFR_FLAG_READ_ONLY)){
 		status=EFI_ACCESS_DENIED;
 	}else if(character==' '&&question->opcode==EFI_IFR_CHECKBOX_OP){
 		question->value.b=!question->value.b;
 		question->changed=true;
 		status=EFI_SUCCESS;
+		changed=true;
 	}else if(character==' '&&question->opcode==EFI_IFR_ONE_OF_OP){
 		status=cycle_one_of(question,true);
+		changed=status==EFI_SUCCESS;
 	}else if(character=='+'&&question->opcode==EFI_IFR_NUMERIC_OP){
 		status=numeric_step(question,true);
+		changed=status==EFI_SUCCESS;
 	}else if(character=='-'&&question->opcode==EFI_IFR_NUMERIC_OP){
 		status=numeric_step(question,false);
+		changed=status==EFI_SUCCESS;
 	}else if(character&&question->text){
 		status=insert_text(question,character);
+		changed=status==EFI_SUCCESS;
 	}
 	if(session_active(session))cursor_normalize(session);
-done:
 	mutex_unlock(&session->lock);
+	if(status==EFI_SUCCESS&&changed&&callback_question(question)){
+		session->callback_action=EFI_BROWSER_ACTION_CHANGING;
+		status=callback_begin(call,session,EFI_BROWSER_ACTION_CHANGING,question);
+		if(status==EFI_NOT_READY){
+			session->callback_before=before;
+			session->callback_before_buffer=before_buffer;
+			session->callback_before_size=before_size;
+			session->callback_before_valid=true;
+			session->callback_before_changed=before_changed;
+			return status;
+		}
+		free(before_buffer);
+		if(status==EFI_UNSUPPORTED)return EFI_SUCCESS;
+		return callback_fail(call,session,status);
+	}
+	free(before_buffer);
 	return status;
 }
 
-static void merge_ifr(efi_hii_ifr*session,efi_hii_ifr*parsed){
+static void merge_ifr(efi_hii_ifr*session,efi_hii_ifr*parsed,uintn_t driver,uintn_t handle){
 	while(parsed->sets){
 		container_val(set,list_first(parsed->sets),efi_hii_ifr_set,node);
+		set->driver=driver;
+		set->hii_handle=handle;
 		list_obj_strip(&parsed->sets,&set->node);
 		list_obj_add(&session->sets,&set->node);
 	}
@@ -608,20 +1011,96 @@ static void merge_ifr(efi_hii_ifr*session,efi_hii_ifr*parsed){
 	memzero(parsed,sizeof(*parsed));
 }
 
-static efi_status browser_run(efi_hii_database*hii,efi_hii_browser_session*session){
+static void browser_tokens_clear(efi_hii_browser_session*session){
+	efi_provider_instance*instance=efi_provider_call_get(
+		session->hii->domain,EFI_PROVIDER_HII_DATABASE,EFI_PROVIDER_CALL_CONTEXT
+	);
+	if(!instance)return;
+	for(list*sets=list_first(session->ifr.sets);sets;sets=list_next(sets)){
+		container_val(set,sets,efi_hii_ifr_set,node);
+		for(list*forms=list_first(set->forms);forms;forms=list_next(forms)){
+			container_val(form,forms,efi_hii_ifr_form,node);
+			for(list*questions=list_first(form->questions);questions;questions=list_next(questions)){
+				container_val(question,questions,efi_hii_ifr_question,node);
+				if(question->browser_token){
+					(void)efi_hii_browser_string_write(session->hii,set->hii_handle,
+						&question->browser_token,L"",1);
+					question->browser_token=0;
+				}
+			}
+		}
+	}
+	efi_provider_call_put(session->hii->domain,instance);
+}
+
+static efi_status browser_run(
+	efi_provider_call*call,efi_hii_database*hii,efi_hii_browser_session*session
+){
+	if(__atomic_load_n(&session->closing,__ATOMIC_ACQUIRE))return EFI_ABORTED;
 	efi_input_state*input=efi_provider_state(hii->domain,EFI_PROVIDER_INPUT);
 	if(input)(void)efi_input_worker_start(input);
+	if(!session->callbacks_started){
+		session->callbacks_started=true;
+		efi_status status=callback_start(call,session,EFI_BROWSER_ACTION_FORM_OPEN);
+		if(status!=EFI_SUCCESS)return status;
+	}
 	while(session_active(session)){
 		if(!efi_event_live(hii->domain))return EFI_ABORTED;
 		efi_key_data key;
-		if(pop_queued_key(session,&key))(void)apply_key(session,&key);
-		else if(input&&efi_input_keyboard_pop(input,&key)==EFI_SUCCESS)(void)apply_key(session,&key);
+		efi_status status=EFI_SUCCESS;
+		if(pop_queued_key(session,&key))status=apply_key(call,session,&key);
+		else if(input&&efi_input_keyboard_pop(input,&key)==EFI_SUCCESS)
+			status=apply_key(call,session,&key);
 		else task_msleep(1);
+		if(call&&efi_provider_call_pending(call))return EFI_NOT_READY;
+		if(status!=EFI_SUCCESS&&!session_active(session))
+			return status;
 	}
-	return EFI_SUCCESS;
+	return __atomic_load_n(&session->closing,__ATOMIC_ACQUIRE)?EFI_ABORTED:EFI_SUCCESS;
 }
 
-static efi_status send_form(efi_form_browser_state*state,const uint64_t*args){
+typedef struct efi_hii_browser_call{
+	efi_hii_browser_session*session;
+	uintn_t request;
+}efi_hii_browser_call;
+
+static void browser_call_release(efi_domain*domain,void*data,void*context){
+	(void)domain;
+	efi_form_browser_state*state=data;
+	efi_hii_browser_call*operation=context;
+	if(operation){
+		browser_tokens_clear(operation->session);
+		session_restore(state,operation->session);
+		session_release(operation->session);
+		free(operation);
+	}
+}
+
+static efi_status browser_call_resume(
+	efi_provider_call*call,void*data,void*context,efi_status status
+){
+	efi_form_browser_state*state=data;
+	efi_hii_database*hii=state->hii;
+	efi_hii_browser_call*operation=context;
+	if(operation->session->callback_question){
+		status=callback_resume(call,operation->session,status);
+		if(status!=EFI_SUCCESS)return status;
+	}
+	status=browser_run(call,hii,operation->session);
+	if(status==EFI_SUCCESS&&operation->request&&mm_copy_to_user(
+		hii->domain->mm,operation->request,&operation->session->request,sizeof(efi_browser_action_request)
+	))return EFI_INVALID_PARAMETER;
+	return status;
+}
+
+static const efi_provider_continuation_ops browser_call_ops={
+	.resume=browser_call_resume,
+	.release=browser_call_release,
+};
+
+static efi_status send_form(
+	efi_provider_call*call,efi_form_browser_state*state,const uint64_t*args
+){
 	efi_hii_database*hii=state->hii;
 	mm_struct*mm=hii->domain->mm;
 	if(args[0]!=state->interface||!args[1]||!args[2]||args[2]>32||
@@ -669,7 +1148,7 @@ static efi_status send_form(efi_form_browser_state*state,const uint64_t*args){
 			efi_hii_ifr_free(&parsed);
 			break;
 		}
-		merge_ifr(&session->ifr,&parsed);
+		merge_ifr(&session->ifr,&parsed,record->driver,record->handle);
 	}
 	efi_provider_call_put(hii->domain,hii_instance);
 	if(status==EFI_SUCCESS)status=select_form(session,args[3]?&formset:NULL,args[4]);
@@ -681,9 +1160,34 @@ static efi_status send_form(efi_form_browser_state*state,const uint64_t*args){
 			goto done;
 		}
 	}
-	status=session_install(state,session);
+	status=session_install(state,session,call);
 	if(status!=EFI_SUCCESS)goto done;
-	status=browser_run(hii,session);
+	efi_hii_browser_call*operation=NULL;
+	if(call){
+		operation=zalloc(sizeof(*operation));
+		if(!operation){
+			if(session->parent)session_restore(state,session);
+			else efi_hii_browser_clear(state);
+			status=EFI_OUT_OF_RESOURCES;
+			goto done;
+		}
+		operation->session=session;
+		operation->request=args[6];
+		session_get(session);
+		status=efi_provider_call_bind(call,&browser_call_ops,operation);
+		if(status!=EFI_SUCCESS){
+			session_release(session);
+			free(operation);
+			if(session->parent)session_restore(state,session);
+			else efi_hii_browser_clear(state);
+			goto done;
+		}
+	}
+	status=browser_run(call,hii,session);
+	if(status==EFI_NOT_READY&&call&&efi_provider_call_pending(call)){
+		session_release(session);
+		return status;
+	}
 	if(status==EFI_SUCCESS&&args[6]&&mm_copy_to_user(mm,args[6],&session->request,sizeof(session->request)))
 		status=EFI_INVALID_PARAMETER;
 	session_release(session);
@@ -740,9 +1244,10 @@ static efi_status append_hex(efi_hii_config_buffer*buffer,uintn_t value){
 static efi_status question_stage(efi_hii_ifr_question*question,efi_hii_ifr_store*store){
 	if(question->store!=store->id)return EFI_SUCCESS;
 	size_t width=question_size(question);
+	size_t store_size=store->size;
 	if(!width)return EFI_SUCCESS;
 	if(!store->data)return EFI_NOT_READY;
-	if(question->offset>store->size||width>store->size-question->offset)return EFI_DEVICE_ERROR;
+	if(question->offset>store_size||width>store_size-question->offset)return EFI_DEVICE_ERROR;
 	uint8_t*target=store->data+question->offset;
 	if(question->text)memcpy(target,question->text,width);
 	else if(question->buffer)memcpy(target,question->buffer,width);
@@ -765,42 +1270,178 @@ static efi_status store_request(efi_hii_config_buffer*request,const efi_hii_ifr_
 	return status;
 }
 
-static efi_status browser_commit(efi_hii_browser_session*session){
+static bool commit_selected(
+	const efi_hii_ifr_form*form,const efi_hii_ifr_question*question,
+	const efi_hii_ifr_form*only_form,const efi_hii_ifr_question*only_question
+){
+	return (!only_form||form==only_form)&&(!only_question||question==only_question);
+}
+
+static efi_status browser_commit(
+	efi_hii_browser_session*session,efi_hii_ifr_form*only_form,efi_hii_ifr_question*only_question
+){
 	efi_hii_ifr_eval eval=eval_init(session,NULL);
 	for(list*f=list_first(session->set->forms);f;f=list_next(f)){
 		container_val(form,f,efi_hii_ifr_form,node);
-		eval.form=form;
 		for(list*q=list_first(form->questions);q;q=list_next(q)){
 			container_val(question,q,efi_hii_ifr_question,node);
+			if(!commit_selected(form,question,only_form,only_question))continue;
 			efi_hii_ifr_store*store=question->store?
 				efi_hii_ifr_store_find(session->set,question->store):NULL;
 			if(question->changed&&store&&store->kind!=EFI_HII_VARSTORE_EFI)
 				return EFI_UNSUPPORTED;
-			efi_hii_ifr_display_state state=efi_hii_ifr_question_state(&eval,question);
-			if(state==EFI_HII_IFR_DISPLAY_SUPPRESS||state==EFI_HII_IFR_DISPLAY_DISABLE)continue;
-			if(store&&store->kind==EFI_HII_VARSTORE_EFI){
-				efi_status status=question_stage(question,store);
-				if(status!=EFI_SUCCESS)return status;
-			}
 		}
 	}
 	for(list*l=list_first(session->set->stores);l;l=list_next(l)){
 		container_val(store,l,efi_hii_ifr_store,node);
 		if(store->kind!=EFI_HII_VARSTORE_EFI)continue;
+		bool selected=!only_form&&!only_question;
+		for(list*f=list_first(session->set->forms);f&&!selected;f=list_next(f)){
+			container_val(form,f,efi_hii_ifr_form,node);
+			for(list*q=list_first(form->questions);q;q=list_next(q)){
+				container_val(question,q,efi_hii_ifr_question,node);
+				if(question->store==store->id&&commit_selected(form,question,only_form,only_question)){
+					selected=true;
+					break;
+				}
+			}
+		}
+		if(!selected)continue;
 		if(!store->data){
 			efi_status status=store_prepare(session,store);
 			if(status!=EFI_SUCCESS)return status;
 		}
+		uint8_t*staged=malloc(store->size);
+		if(!staged)return EFI_OUT_OF_RESOURCES;
+		memcpy(staged,store->data,store->size);
+		efi_hii_ifr_store shadow=*store;
+		shadow.data=staged;
+		efi_status status=EFI_SUCCESS;
+		for(list*f=list_first(session->set->forms);f&&status==EFI_SUCCESS;f=list_next(f)){
+			container_val(form,f,efi_hii_ifr_form,node);
+			eval.form=form;
+			for(list*q=list_first(form->questions);q;q=list_next(q)){
+				container_val(question,q,efi_hii_ifr_question,node);
+				if(question->store!=store->id||!commit_selected(form,question,only_form,only_question))continue;
+				efi_hii_ifr_display_state state=efi_hii_ifr_question_state(&eval,question);
+				if(state==EFI_HII_IFR_DISPLAY_SUPPRESS||state==EFI_HII_IFR_DISPLAY_DISABLE)continue;
+				status=question_stage(question,&shadow);
+				if(status!=EFI_SUCCESS)break;
+			}
+		}
 		efi_hii_config_buffer request={0};
-		efi_status status=store_request(&request,store);
+		if(status==EFI_SUCCESS)status=store_request(&request,&shadow);
 		if(status==EFI_SUCCESS)status=efi_hii_config_variable_write(
-			session->hii,store,request.text,request.units,store->data,store->size
+			session->hii,store,request.text,request.units,staged,store->size
 		);
 		if(request.text)crypto_memzero(request.text,request.units*sizeof(char16));
 		free(request.text);
+		if(status==EFI_SUCCESS)memcpy(store->data,staged,store->size);
+		crypto_memzero(staged,store->size);
+		free(staged);
 		if(status!=EFI_SUCCESS)return status;
 		store->loaded=true;
+		for(list*f=list_first(session->set->forms);f;f=list_next(f)){
+			container_val(form,f,efi_hii_ifr_form,node);
+			for(list*q=list_first(form->questions);q;q=list_next(q)){
+				container_val(question,q,efi_hii_ifr_question,node);
+				if(question->store==store->id&&commit_selected(form,question,only_form,only_question))
+					question->changed=false;
+			}
+		}
 	}
+	return EFI_SUCCESS;
+}
+
+typedef struct browser_discard_snapshot{
+	struct browser_discard_snapshot*next;
+	efi_hii_ifr_question*question;
+	efi_ifr_type_value value;
+	uint64_t revision;
+	bool changed;
+	size_t size;
+	uint8_t data[];
+}browser_discard_snapshot;
+
+static efi_status browser_discard(efi_hii_browser_session*session,efi_hii_ifr_form*only_form){
+	browser_discard_snapshot*snapshots=NULL;
+	efi_status status=EFI_SUCCESS;
+	for(list*f=list_first(session->set->forms);f;f=list_next(f)){
+		container_val(form,f,efi_hii_ifr_form,node);
+		for(list*q=list_first(form->questions);q;q=list_next(q)){
+			container_val(question,q,efi_hii_ifr_question,node);
+			size_t size=(question->text||question->buffer)?question_size(question):0;
+			browser_discard_snapshot*snapshot=malloc(sizeof(*snapshot)+size);
+			if(!snapshot){status=EFI_OUT_OF_RESOURCES;goto done;}
+			*snapshot=(browser_discard_snapshot){
+				.next=snapshots,.question=question,.value=question->value,
+				.revision=question->revision,.changed=question->changed,.size=size,
+			};
+			if(size)memcpy(snapshot->data,question_value(question),size);
+			snapshots=snapshot;
+		}
+	}
+	for(list*f=list_first(session->set->forms);f;f=list_next(f)){
+		container_val(form,f,efi_hii_ifr_form,node);
+		if(only_form&&form!=only_form)continue;
+		for(list*q=list_first(form->questions);q;q=list_next(q)){
+			efi_hii_ifr_question*question=container_of(q,efi_hii_ifr_question,node);
+			status=question_load(session,question);
+			if(status!=EFI_SUCCESS)goto done;
+		}
+	}
+done:
+	while(snapshots){
+		browser_discard_snapshot*snapshot=snapshots;
+		snapshots=snapshot->next;
+		if(status!=EFI_SUCCESS){
+			snapshot->question->value=snapshot->value;
+			snapshot->question->revision=snapshot->revision;
+			snapshot->question->changed=snapshot->changed;
+			if(snapshot->size)memcpy(question_value(snapshot->question),snapshot->data,snapshot->size);
+		}
+		free(snapshot);
+	}
+	return status;
+}
+
+static efi_status browser_request(
+	efi_provider_call*call,efi_hii_browser_session*session,
+	efi_browser_action_request request,efi_hii_ifr_question*question
+){
+	bool submit=request==EFI_BROWSER_ACTION_REQUEST_SUBMIT||
+		request==EFI_BROWSER_ACTION_REQUEST_FORM_SUBMIT_EXIT||
+		request==EFI_BROWSER_ACTION_REQUEST_FORM_APPLY||
+		request==EFI_BROWSER_ACTION_REQUEST_QUESTION_APPLY;
+	bool discard=request==EFI_BROWSER_ACTION_REQUEST_EXIT||request==EFI_BROWSER_ACTION_REQUEST_RESET||
+		request==EFI_BROWSER_ACTION_REQUEST_FORM_DISCARD_EXIT||request==EFI_BROWSER_ACTION_REQUEST_FORM_DISCARD;
+	bool form=request==EFI_BROWSER_ACTION_REQUEST_FORM_SUBMIT_EXIT||
+		request==EFI_BROWSER_ACTION_REQUEST_FORM_DISCARD_EXIT||
+		request==EFI_BROWSER_ACTION_REQUEST_FORM_APPLY||request==EFI_BROWSER_ACTION_REQUEST_FORM_DISCARD||
+		request==EFI_BROWSER_ACTION_REQUEST_QUESTION_APPLY;
+	bool exit=request==EFI_BROWSER_ACTION_REQUEST_SUBMIT||request==EFI_BROWSER_ACTION_REQUEST_EXIT||
+		request==EFI_BROWSER_ACTION_REQUEST_RESET||request==EFI_BROWSER_ACTION_REQUEST_FORM_SUBMIT_EXIT||
+		request==EFI_BROWSER_ACTION_REQUEST_FORM_DISCARD_EXIT;
+	mutex_lock_uninterruptible(&session->lock);
+	efi_status status=EFI_SUCCESS;
+	if(discard)status=browser_discard(session,form?session->form:NULL);
+	if(submit){
+		status=form?submit_validate(session,session->form):submit_validate_set(session);
+		if(status==EFI_SUCCESS)status=browser_commit(
+			session,form?session->form:NULL,
+			request==EFI_BROWSER_ACTION_REQUEST_QUESTION_APPLY?question:NULL
+		);
+	}
+	if(status==EFI_SUCCESS)session->request=request;
+	if(submit&&status==EFI_SUCCESS)session->submit_close=exit;
+	mutex_unlock(&session->lock);
+	if(status!=EFI_SUCCESS){
+		__atomic_store_n(&session->active,false,__ATOMIC_RELEASE);
+		return status;
+	}
+	if(submit&&request!=EFI_BROWSER_ACTION_REQUEST_QUESTION_APPLY)
+		return callback_start(call,session,EFI_BROWSER_ACTION_SUBMITTED);
+	if(exit)return callback_start(call,session,EFI_BROWSER_ACTION_FORM_CLOSE);
 	return EFI_SUCCESS;
 }
 
@@ -874,6 +1515,7 @@ static efi_status callback_ranges(
 				(void*)&question->value;
 			value[index]=efi_hii_config_value_byte(text,&ranges[i],j);
 			question->changed=true;
+			question->revision++;
 			if(question->text){
 				bool found=false;
 				for(size_t n=0;n<text_count;n++)if(texts[n]==question)found=true;
@@ -921,8 +1563,9 @@ static efi_status browser_callback(efi_form_browser_state*state,const uint64_t*a
 			for(list*q=list_first(form->questions);status==EFI_SUCCESS&&q;q=list_next(q)){
 				efi_hii_ifr_question*question=container_of(q,efi_hii_ifr_question,node);
 				size_t width=question_size(question);
-				if(question->store!=store->id||!width||question->offset>store->size||
-					width>store->size-question->offset)continue;
+				size_t store_size=store->size;
+				if(question->store!=store->id||!width||question->offset>store_size||
+					width>store_size-question->offset)continue;
 				status=append_question(&body,question,first);
 				first=false;
 			}
@@ -957,8 +1600,10 @@ invalid:
 	return EFI_INVALID_PARAMETER;
 }
 
-efi_status efi_hii_browser_method(efi_form_browser_state*state,unsigned method,const uint64_t*args){
-	if(method==EFI_FORM_BROWSER_SEND_FORM)return send_form(state,args);
+efi_status efi_hii_browser_method(
+	efi_provider_call*call,efi_form_browser_state*state,unsigned method,const uint64_t*args
+){
+	if(method==EFI_FORM_BROWSER_SEND_FORM)return send_form(call,state,args);
 	if(method==EFI_FORM_BROWSER_BROWSER_CALLBACK)return browser_callback(state,args);
 	return EFI_UNSUPPORTED;
 }

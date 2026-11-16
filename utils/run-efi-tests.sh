@@ -239,6 +239,7 @@ build_targets+=("$BUILD_DIR/utils/efi-fixtures/font-render-probe.efi" "$BUILD_DI
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/font-ex-probe.efi" "$BUILD_DIR/utils/efi-fixtures/font-ex-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/font-ex-image-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/config-routing-probe.efi" "$BUILD_DIR/utils/efi-fixtures/config-routing-fault.efi")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/config-browser-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/config-routing-route-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/ifr-variable-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/form-browser-probe.efi")
@@ -357,9 +358,10 @@ cp "$BUILD_DIR/utils/efi-fixtures/font-package-probe.efi" "$LOGDIR/initramfs/efi
 cp "$BUILD_DIR/utils/efi-fixtures/"{font-render-probe,font-render-fault}.efi "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/"{font-ex-probe,font-ex-fault,font-ex-image-fault}.efi "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/"{config-routing-probe,config-routing-fault,config-routing-route-fault}.efi "$LOGDIR/initramfs/efi/"
+cp "$BUILD_DIR/utils/efi-fixtures/config-browser-probe.efi" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/ifr-variable-probe.efi" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/"{form-browser-probe,form-browser-callback-probe}.efi "$LOGDIR/initramfs/efi/"
-chmod 755 "$LOGDIR/initramfs/efi/"{form-browser-probe,form-browser-callback-probe}.efi
+chmod 755 "$LOGDIR/initramfs/efi/"{config-browser-probe,form-browser-probe,form-browser-callback-probe}.efi
 cp "$BUILD_DIR/utils/efi-fixtures/fv-sample.fv" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/"{fv2-probe,fv2-fault}.efi "$LOGDIR/initramfs/efi/"
 chmod 755 "$LOGDIR/initramfs/efi/"{fv2-probe,fv2-fault}.efi
@@ -638,6 +640,7 @@ run_case(){
 		grep -aq 'EFI IFR variable storage probe passed' "$log"
 		grep -aq 'PASS: EFI FormBrowser2 edit ready (acknowledged QMP input)' "$LOGDIR/$name-console-input.log"
 		grep -aq 'PASS: EFI FormBrowser2 defaults ready (acknowledged QMP input)' "$LOGDIR/$name-console-input.log"
+		grep -aq 'PASS: EFI FormBrowser2 cancel ready (acknowledged QMP input)' "$LOGDIR/$name-console-input.log"
 		printf 'PASS: %s (%s, %s vCPUs, QMP keyboard)\n' "$name" "$QEMU_ACCEL" "$cpus"
 		grep -aE 'EFI IFR storage self test done:|EFI IFR variable storage probe passed' "$log"
 		grep -aE 'EFI FormBrowser2 (edit|defaults) ready' "$LOGDIR/$name-console-input.log"
@@ -973,6 +976,7 @@ selectors+=',efi-font-render'
 selectors+=',efi-font-ex-basis'
 selectors+=',efi-font-ex'
 selectors+=',efi-config-routing'
+selectors+=',efi-configaccess'
 selectors+=',efi-ifr-storage'
 selectors+=',efi-firmware'
 selectors+=',efi-fv2'

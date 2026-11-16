@@ -67,7 +67,7 @@ static efi_status begin_form_browser(
 	efi_form_browser_state*state=data;
 	if(method>=EFI_FORM_BROWSER_METHOD_COUNT||args[0]!=state->interface)
 		return EFI_INVALID_PARAMETER;
-	return efi_hii_browser_method(state,method,args);
+	return efi_hii_browser_method(call,state,method,args);
 }
 
 static const efi_provider_ops form_browser_provider={
