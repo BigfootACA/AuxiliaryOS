@@ -112,17 +112,18 @@ static int peer_forget(fuse_super*super,const void*input,size_t size){
 	return 0;
 }
 
-static void peer_put(fuse_transport*transport){(void)transport;}
+static void peer_put(fuse_transport*transport){free(transport);}
 
 static void transport_checks(const char*driver){
-	fuse_transport transport={.rpc=peer_rpc,.forget=peer_forget,.put=peer_put};
+	fuse_transport*transport=zalloc(sizeof(*transport));
 	filesystem*fs=filesystem_new();
 	file*root=file_new(),*a=NULL,*b=NULL;
 	fuse_super*super=zalloc(sizeof(*super));
-	if(!fs||!root||!super){check(false,"allocate cache peer");goto out;}
+	if(!fs||!root||!super||!transport){check(false,"allocate cache peer");goto out;}
+	*transport=(fuse_transport){.rpc=peer_rpc,.forget=peer_forget,.put=peer_put};
 	fs->drv=fs_driver_lookup(driver);fs->userdata=super;
 	root->fs=filesystem_ref(fs);root->type=FILE_FOLDER;
-	super->transport=&transport;super->next_unique=1;super->max_read=FUSE_MAX_READ;
+	super->transport=transport;super->next_unique=1;super->max_read=FUSE_MAX_READ;
 	lookups=positive_lookups=forgets=0;entry_seconds=negative_seconds=opened_node=0;
 	missing=invalidate_lookup=invalidate_getattr=invalidate_setattr=changed=replaced=false;
 	if(!check(!fuse_start_init(super)&&!fs->drv->fs_mount(fs,root),
@@ -244,8 +245,8 @@ static void transport_checks(const char*driver){
 	check(forgets==positive_lookups,"every positive server LOOKUP is forgotten exactly once");
 out:
 	file_unref(a);file_unref(b);file_unref(root);
-	if(fs&&fs->userdata==super)super=NULL;
-	filesystem_unref(fs);free(super);
+	if(fs&&super&&fs->userdata==super){super=NULL;transport=NULL;}
+	filesystem_unref(fs);free(super);free(transport);
 }
 
 static int fuse_dcache_selftest(void){
