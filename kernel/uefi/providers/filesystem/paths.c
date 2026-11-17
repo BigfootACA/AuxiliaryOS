@@ -79,7 +79,7 @@ int efi_file_utf16_encode(const char*input,char16*output,size_t capacity,size_t*
 
 static bool at_root(file*root,file*f){
 	if(root==f)return true;
-	if(root->ino&&f->ino)return root->fs==f->fs&&root->ino==f->ino;
+	if((root->f_inode&&f->f_inode)||(root->ino&&f->ino))return file_same_inode(root,f);
 	char a[FILE_PATH_MAX],b[FILE_PATH_MAX];
 	return file_get_path(root,a,sizeof(a))&&file_get_path(f,b,sizeof(b))&&!strcmp(a,b);
 }

@@ -9,6 +9,7 @@
  */
 
 #include"fs.h"
+#include<kernel/fs/inode.h>
 #include<kernel/fs/mount-generation.h>
 #include<kernel/ns/mnt.h>
 #include<kernel/task/fs.h>
@@ -440,13 +441,14 @@ static bool mount_entry_matches_file_locked(mount_entry*entry,file*fo){
 	if(entry->alias&&fo->mount!=entry)
 		return fo->mount_id==entry->id&&
 			entry->target_dev==(fo->fs?fo->fs->dev:0)&&
-			entry->target_ino==fo->ino&&entry->target_type==fo->type;
+		entry->target_ino==file_inode_number(fo)&&entry->target_type==fo->type;
 	if(unlikely(!entry->fs||entry->fs!=fo->fs))return false;
 	if(fo->mount_id&&fo->mount_id!=entry->id)return false;
 	entry_root=mount_entry_root_locked(entry);
 	file_root=fo->alias_of?:fo;
 	return entry_root&&file_root&&entry_root->fs==file_root->fs&&
-		entry_root->ino==file_root->ino&&entry_root->type==file_root->type;
+		file_inode_number(entry_root)==file_inode_number(file_root)&&
+		entry_root->type==file_root->type;
 }
 
 /* Move a handle onto the copied edge with the same path in a new namespace. */
@@ -702,8 +704,7 @@ bool filesystem_mount_move_path_has_mounts(file*at,const char*from){
 		if((l=list_first(ns->mounts)))do{
 			container_val(entry,l,mount_entry,list);
 			if(mount_path_contains(from,entry->path)||
-				(entry->alias&&entry->alias->fs==at->fs&&
-				entry->alias->ino==at->ino)){
+				file_same_inode(entry->alias,at)){
 				found=true;
 				break;
 			}
@@ -760,7 +761,7 @@ int filesystem_mount_path_still_valid(file*at,const char*path,bool nofollow){
 	filesystem_mount_restart_block_end();
 	if(r!=0)
 		return r;
-	if(check->fs!=at->fs||check->ino!=at->ino||check->type!=at->type)r=EBUSY;
+	if(!file_same_inode(check,at)||check->type!=at->type)r=EBUSY;
 	file_unref(check);
 	return r;
 }
@@ -837,7 +838,7 @@ int filesystem_mount_move_prepare(
 	if(unlikely(!(current=mnt_ns_current())))RET(ENOENT);
 	if(unlikely(!(plan=zalloc(sizeof(*plan))))){r=ENOMEM;goto fail;}
 	plan->target_parent_dev=folder->fs?folder->fs->dev:0;
-	plan->target_parent_ino=folder->ino;
+	plan->target_parent_ino=file_inode_number(folder);
 	strlcpy(plan->target_name,name,sizeof(plan->target_name));
 	if(unlikely((r=mnt_ns_snapshot(&plan->namespaces,
 		&plan->namespace_count))!=0))goto fail;
@@ -968,10 +969,11 @@ bool filesystem_has_mount_below(file*fo){
 		mnt_namespace*ns=namespaces[index];
 		for(list*l=list_first(ns->mounts);l;l=list_next(l)){
 			mount_entry*entry=container_of(l,mount_entry,list);
-			if(entry->target_type!=fo->type||entry->target_ino!=fo->ino)continue;
+			if(entry->target_type!=fo->type||
+			   entry->target_ino!=file_inode_number(fo))continue;
 			if(!fo->fs||entry->target_dev!=fo->fs->dev)continue;
 			if(fo->parent&&(entry->target_parent_dev!=fo->parent->fs->dev||
-				entry->target_parent_ino!=fo->parent->ino||
+				entry->target_parent_ino!=file_inode_number(fo->parent)||
 				strncmp(entry->target_name,fo->name,sizeof(entry->target_name))))
 				continue;
 			found=true;
@@ -1129,10 +1131,11 @@ static bool mount_remove_file_blocked_locked(file*fo){
 	for(size_t index=0;index<MOUNT_REMOVE_MAX;index++){
 		mount_remove_guard*guard=&mount_remove_guards[index];
 		if(!guard->active)continue;
-		if(guard->dev!=fo->fs->dev||guard->ino!=fo->ino||guard->type!=fo->type)
+		if(guard->dev!=fo->fs->dev||guard->ino!=file_inode_number(fo)||
+		   guard->type!=fo->type)
 			continue;
 		if(!fo->parent||(guard->parent_dev==fo->parent->fs->dev&&
-			guard->parent_ino==fo->parent->ino&&
+			guard->parent_ino==file_inode_number(fo->parent)&&
 			!strncmp(guard->name,fo->name,sizeof(guard->name))))return true;
 	}
 	return false;
@@ -1188,10 +1191,10 @@ int filesystem_mount_path_remove_begin(
 	guard->owner=current;
 	strlcpy(guard->path,path,sizeof(guard->path));
 	guard->dev=fo->fs?fo->fs->dev:0;
-	guard->ino=fo->ino;
+	guard->ino=file_inode_number(fo);
 	guard->type=fo->type;
 	guard->parent_dev=fo->parent&&fo->parent->fs?fo->parent->fs->dev:0;
-	guard->parent_ino=fo->parent?fo->parent->ino:0;
+	guard->parent_ino=fo->parent?file_inode_number(fo->parent):0;
 	strlcpy(guard->name,fo->name,sizeof(guard->name));
 	*slot=(int)(guard-mount_remove_guards);
 	spinlock_unlock(&mount_lock);
@@ -1342,7 +1345,7 @@ static void mount_tree_snapshot_fill(
 		entry->alias_of=source->alias->alias_of;
 		entry->alias_borrowed=source->alias->fs_borrowed;
 		entry->alias_users=source->alias->alias_users;
-		entry->alias_ino=source->alias->ino;
+		entry->alias_ino=file_inode_number(source->alias);
 		entry->alias_type=source->alias->type;
 		entry->alias_mode=source->alias->mode;
 		entry->alias_flags=source->alias->flags;
@@ -1354,7 +1357,7 @@ static void mount_tree_snapshot_fill(
 		strlcpy(entry->fs_name,source->fs->name,sizeof(entry->fs_name));
 		entry->fs_mount=source->fs->mount;
 		if(entry->fs_mount){
-			entry->fs_mount_ino=entry->fs_mount->ino;
+			entry->fs_mount_ino=file_inode_number(entry->fs_mount);
 			entry->fs_mount_type=entry->fs_mount->type;
 		}
 	}
@@ -1771,10 +1774,10 @@ static __attribute__((noinline)) int bind_descendant_mounts(
 		e->alias=alias,alias=NULL;
 		e->flags=flags;
 		e->target_dev=node->fs?node->fs->dev:0;
-		e->target_ino=node->ino;
+		e->target_ino=file_inode_number(node);
 		e->target_type=node->type;
 		e->target_parent_dev=parent->fs?parent->fs->dev:0;
-		e->target_parent_ino=parent->ino;
+		e->target_parent_ino=file_inode_number(parent);
 		strlcpy(e->target_name,leaf,sizeof(e->target_name));
 		e->mounting=true;
 		e->activating_owner=task_current();
@@ -1907,10 +1910,10 @@ int filesystem_bind(file*source,file*target,bool recursive){
 	e->alias=alias;
 	e->flags=file_mount_flags(source);
 	e->target_dev=target->fs?target->fs->dev:0;
-	e->target_ino=target->ino;
+	e->target_ino=file_inode_number(target);
 	e->target_type=target->type;
 	e->target_parent_dev=target->parent&&target->parent->fs?target->parent->fs->dev:0;
-	e->target_parent_ino=target->parent?target->parent->ino:0;
+	e->target_parent_ino=target->parent?file_inode_number(target->parent):0;
 	strlcpy(e->target_name,target->name,sizeof(e->target_name));
 	e->propagation=MS_PRIVATE;
 	e->mounting=true;
@@ -2087,10 +2090,10 @@ int filesystem_move(file*source,file*target){
 	old_target_parent_ino=e->target_parent_ino;
 	strlcpy(old_target_name,e->target_name,sizeof(old_target_name));
 	e->target_dev=target->fs?target->fs->dev:0;
-	e->target_ino=target->ino;
+	e->target_ino=file_inode_number(target);
 	e->target_type=target->type;
 	e->target_parent_dev=target->parent&&target->parent->fs?target->parent->fs->dev:0;
-	e->target_parent_ino=target->parent?target->parent->ino:0;
+	e->target_parent_ino=target->parent?file_inode_number(target->parent):0;
 	strlcpy(e->target_name,target->name,sizeof(e->target_name));
 	for(size_t index=0;index<update_count;index++){
 		mount_entry*entry=updates[index].entry;
@@ -2382,6 +2385,10 @@ static int filesystem_mount_ex_ns(
 	int r;
 	filesystem*fs,*old;
 	void*old_data;
+	struct inode*old_inode;
+	uint64_t old_ino,old_time;
+	mode_t old_mode;
+	dev_t old_rdev;
 	uint64_t old_mount_id;
 	fs_driver*drv;
 	mount_entry*e;
@@ -2449,10 +2456,10 @@ static int filesystem_mount_ex_ns(
 	e->fs=fs,e->mounting=true,e->owner=true;
 	e->flags=flags;
 	e->target_dev=at->fs?at->fs->dev:0;
-	e->target_ino=at->ino;
+	e->target_ino=file_inode_number(at);
 	e->target_type=at->type;
 	e->target_parent_dev=at->parent&&at->parent->fs?at->parent->fs->dev:0;
-	e->target_parent_ino=at->parent?at->parent->ino:0;
+	e->target_parent_ino=at->parent?file_inode_number(at->parent):0;
 	strlcpy(e->target_name,at->name,sizeof(e->target_name));
 	spinlock_lock(&mount_lock);
 	if(unlikely(mount_lookup_locked(ns,e->path)||mount_remove_file_blocked_locked(at)||
@@ -2490,6 +2497,9 @@ static int filesystem_mount_ex_ns(
 		file_mount_put(e);
 		RET(EBUSY);
 	}
+	old_inode=at->f_inode;old_ino=at->ino;old_mode=at->mode;old_rdev=at->rdev;old_time=at->cache_time;
+	at->f_inode=NULL;
+	at->cache_time=0;
 	at->fs=fs;
 	at->mount_id=e->id;
 	at->userdata=NULL;
@@ -2505,9 +2515,12 @@ static int filesystem_mount_ex_ns(
 		}
 	}
 	if(unlikely(r!=0)){
+		iput(at->f_inode);
 		at->fs=old;
 		at->mount_id=old_mount_id;
 		at->userdata=old_data;
+		at->f_inode=old_inode;at->ino=old_ino;at->mode=old_mode;at->rdev=old_rdev;
+		at->type=FILE_FOLDER;at->cache_time=old_time;
 		spinlock_lock(&mount_lock);
 		list_obj_strip(&ns->mounts,&e->list);
 		spinlock_unlock(&mount_lock);
@@ -2520,13 +2533,15 @@ static int filesystem_mount_ex_ns(
 		if(old->drv&&old->drv->fs_close&&old_data){
 			void*keep=at->userdata;
 			filesystem*keepfs=at->fs;
+			struct inode*keep_inode=at->f_inode;
 			// let the old driver release the state it attached
-			at->fs=old,at->userdata=old_data;
+			at->fs=old,at->userdata=old_data,at->f_inode=old_inode;
 			old->drv->fs_close(at);
-			at->fs=keepfs,at->userdata=keep;
+			at->fs=keepfs,at->userdata=keep,at->f_inode=keep_inode;
 		}
+		iput(old_inode);
 		filesystem_unref(old);
-	}
+	}else iput(old_inode);
 	// the table holds a reference of its own, independent of any handle
 	filesystem_ref(fs);
 	fs->mount=file_ref(at);

@@ -81,12 +81,33 @@ int fuse_open_inode(file*parent,file**out,const char*name,struct inode*node,file
 
 void fuse_cache_invalidate(fuse_super*super){
 	uintn_t flags=spinlock_lock_irqsave(&super->attr_lock);
+	uint64_t version=super->invalidate_version=++super->attr_version;
 	for(size_t i=0;i<super->nodes.table.nbuckets;i++)
 		for(list*l=super->nodes.table.buckets[i];l;l=list_next(l)){
 			container_val(entry,l,fs_node_entry,hash);
 			fuse_inode*node=entry->value;
-			node->until=0;node->version=++super->attr_version;
+			node->until=0;node->version=version;
 		}
+	/* Mark old names unusable before new attribute queries can start. */
+	size_t count=dcache_invalidate_begin(super->fs);
 	spinlock_unlock_irqrestore(&super->attr_lock,flags);
-	dcache_invalidate(super->fs);
+	shrink_dcache_sb(super->fs,count);
+}
+
+void fuse_cache_invalidate_inode(fuse_super*super,uint64_t nodeid,
+	int64_t offset,int64_t length
+){
+	uintn_t flags=spinlock_lock_irqsave(&super->attr_lock);
+	fuse_inode*node=fs_node_find(&super->nodes,nodeid);
+	if(node)node->refs++;
+	spinlock_unlock_irqrestore(&super->attr_lock,flags);
+	fuse_cache_invalidate(super);
+	if(!node)return;
+	if(offset>=0){
+		uint64_t start=(uint64_t)offset,end;
+		if(length<=0||(uint64_t)length>UINT64_MAX-start)end=UINT64_MAX;
+		else end=start+(uint64_t)length;
+		(void)filemap_invalidate_range(&node->mapping,start,end);
+	}
+	fuse_inode_put(node);
 }

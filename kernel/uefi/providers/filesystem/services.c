@@ -221,7 +221,7 @@ efi_status efi_file_invoke(efi_domain*domain,void*data,unsigned method,const uin
 		}
 		if(!r)for(list*l=list_first(state->files);l;l=list_next(l)){
 			container_val(other,l,efi_file_object,node);
-			if(!other->closed&&other->volume==object->volume&&other->file->ino==object->file->ino)other->deleted=true;
+			if(!other->closed&&other->volume==object->volume&&file_same_inode(other->file,object->file))other->deleted=true;
 		}
 		efi_file_close_object(object);
 		return r?EFI_WARN_DELETE_FAILURE:EFI_SUCCESS;

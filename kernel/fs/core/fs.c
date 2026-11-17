@@ -23,6 +23,15 @@ filesystem*filesystem_ref(filesystem*f){
 	return f;
 }
 
+filesystem*filesystem_ref_live(filesystem*f){
+	if(!f)return NULL;
+	spinlock_lock(&fs_lock);
+	bool live=f->refcnt>0;
+	if(live)f->refcnt++;
+	spinlock_unlock(&fs_lock);
+	return live?f:NULL;
+}
+
 static void filesystem_put(filesystem*f,bool cached){
 	int left;
 	file*mount;

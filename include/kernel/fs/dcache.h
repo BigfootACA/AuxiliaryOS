@@ -6,7 +6,11 @@
 /* Namespace lock precedes driver locks; cache spinlocks never cover callbacks. */
 extern int dcache_lookup(file*parent,file**out,const char*name,file_flag flags);
 extern void dcache_invalidate(filesystem*sb);
+/* Publish invalidation before reclaiming the returned number of entries. */
+extern size_t dcache_invalidate_begin(filesystem*sb);
 extern size_t shrink_dcache_sb(filesystem*sb,size_t target);
+/* Reclaims dentry storage without sleeping; inode eviction is deferred. */
+extern size_t shrink_dcache_memory(size_t target);
 extern size_t dcache_count(filesystem*sb);
 extern void dcache_init(void);
 extern int dcache_mutation_begin(filesystem*sb);

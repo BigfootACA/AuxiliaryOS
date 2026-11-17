@@ -54,6 +54,8 @@ header_func bool file_has_generic_pos(file*fo){
 extern spinlock fs_lock;
 extern filesystem*filesystem_cache_ref(filesystem*fs);
 extern void filesystem_cache_unref(filesystem*fs);
+/* Consumes one inode reference and one filesystem_cache_ref. */
+extern void iput_deferred(struct inode*node);
 extern int file_write_access_track(file*fo);
 extern void file_write_access_drop(file*fo);
 extern bool filesystem_has_mount_below(file*fo);

@@ -73,7 +73,7 @@ int fuse_inode_apply(fuse_inode*node,const fuse_attr*attr,uint64_t seconds,
 	uint64_t until=seconds>(UINT64_MAX-now-1000)/1000?UINT64_MAX:now+seconds*1000+nsec/1000000;
 	fuse_super*super=node->super;
 	uintn_t flags=spinlock_lock_irqsave(&super->attr_lock);
-	bool accept=force||(!node->busy&&node->version<=version);
+	bool accept=version>=super->invalidate_version&&(force||(!node->busy&&node->version<=version));
 	if(accept){
 		node->attr=*attr;node->until=until;node->version=++super->attr_version;
 	}

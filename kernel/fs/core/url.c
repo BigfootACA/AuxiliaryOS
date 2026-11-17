@@ -163,8 +163,7 @@ static file*file_url_find_locked(fs_driver*driver,gendisk*disk,file*backing){
 	for(file_url_entry*entry=file_url_entries;entry;entry=entry->next)
 		if((entry->driver==driver||(disk&&entry->driver->fs_mount==driver->fs_mount&&
 			entry->driver->fs_umount==driver->fs_umount))&&(disk?entry->disk==disk:
-			entry->backing&&backing&&entry->backing->fs==backing->fs&&
-			entry->backing->ino==backing->ino))return file_ref(entry->root);
+			file_same_inode(entry->backing,backing)))return file_ref(entry->root);
 	return NULL;
 }
 

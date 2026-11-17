@@ -4,6 +4,7 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/core/log.h>
 #include<kernel/task/task-api.h>
+#include<kernel/fs/dcache.h>
 #include<stdlib.h>
 #include<string.h>
 #include<sys/stat.h>
@@ -148,6 +149,37 @@ static int protocol_test(void){
 		"reject overflowing request lengths before allocation");
 	return 0;
 }
+
+static void notification_test(file*device,fuse_super*super){
+	filesystem*fs=filesystem_new();
+	file*root=file_new(),*missing=NULL;
+	if(!fs||!root){check(false,"allocate notification cache fixture");goto out;}
+	fs->drv=fs_driver_lookup("tmpfs");fs->anonymous=true;
+	root->fs=filesystem_ref(fs);root->type=FILE_FOLDER;root->flags=FILE_READ;
+	if(!check(fs->drv&&!fs->drv->fs_mount(fs,root),"mount notification cache fixture"))goto out;
+	super->fs=fs;
+	check(file_lookup(root,&missing,"lost",FILE_READ)==ENOENT&&dcache_count(fs),"cache a name before a daemon notification");
+	struct{fuse_out_header header;fuse_notify_inval_inode_out body;}inode={
+		.header={.len=sizeof(inode),.error=FUSE_NOTIFY_INVAL_INODE},.body={.ino=1,.off=-1},
+	};
+	size_t written=0;
+	check(!file_write(device,&inode,sizeof(inode),&written)&&written==sizeof(inode)&&!dcache_count(fs),
+		"the FUSE device accepts INVAL_INODE and clears cached names");
+	check(file_lookup(root,&missing,"lost",FILE_READ)==ENOENT,"repopulate a notified name");
+	struct{fuse_out_header header;fuse_notify_inval_entry_out body;char name[5];}entry={
+		.header={.len=sizeof(fuse_out_header)+sizeof(fuse_notify_inval_entry_out)+5,.error=FUSE_NOTIFY_INVAL_ENTRY},
+		.body={.parent=1,.namelen=4},.name="lost",
+	};
+	check(!file_write(device,&entry,entry.header.len,&written)&&written==entry.header.len&&!dcache_count(fs),
+		"the FUSE device accepts INVAL_ENTRY and clears cached names");
+	check(file_lookup(root,&missing,"lost",FILE_READ)==ENOENT,"repopulate before malformed notification");
+	entry.header.len--;
+	check(file_write(device,&entry,entry.header.len,&written)==EINVAL&&!written&&dcache_count(fs),
+		"malformed device notifications leave cached names intact");
+out:
+	super->fs=NULL;file_unref(missing);file_unref(root);filesystem_unref(fs);
+}
+
 static int abort_test(void){
 	file*device=NULL;
 	fuse_transport*transport=NULL;
@@ -206,6 +238,7 @@ static int abort_test(void){
 	if(lookup)r=selftest_wait_completion(&test->call.done);
 	check(lookup&&!r&&test->call.result==ENOENT,"the queued foreground request completes normally");
 	if(worker){int code;r=task_join(worker,&code);worker=NULL;if(!r)r=code==ENOENT?0:code;}
+	if(!r)notification_test(device,&test->super);
 	completion_reinit(&test->call.done);test->call.result=0;
 	worker=task_create_kernel_ex("fuse-pending",call_worker,&test->call,TASK_PRIORITY_DEFAULT,false);
 	if(!worker){r=ENOMEM;goto out;}

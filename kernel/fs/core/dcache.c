@@ -11,7 +11,7 @@ struct dentry{
 	filesystem*sb;
 	struct inode*parent,*node;
 	struct dentry*hash_next,*prev,*next,*sb_prev,*sb_next;
-	uint64_t hash,time;
+	uint64_t hash,time,generation;
 	unsigned refs;
 	bool hashed;
 	char name[FILE_NAME_MAX];
@@ -83,13 +83,24 @@ size_t shrink_dcache_sb(filesystem*sb,size_t target){
 	return count;
 }
 
-void dcache_invalidate(filesystem*sb){
-	if(!sb)return;
+size_t dcache_invalidate_begin(filesystem*sb){
+	if(!sb)return 0;
 	spinlock_lock(&d_lock);
 	sb->cache_generation++;
 	size_t count=sb->dentry_count;
 	spinlock_unlock(&d_lock);
-	shrink_dcache_sb(sb,count);
+	return count;
+}
+
+void dcache_invalidate(filesystem*sb){
+	shrink_dcache_sb(sb,dcache_invalidate_begin(sb));
+}
+
+static uint64_t dcache_generation(filesystem*sb){
+	spinlock_lock(&d_lock);
+	uint64_t generation=sb->cache_generation;
+	spinlock_unlock(&d_lock);
+	return generation;
 }
 
 int dcache_mutation_begin(filesystem*sb){
@@ -107,7 +118,7 @@ static struct dentry*dlookup(struct inode*parent,const char*name){
 	spinlock_lock(&d_lock);
 	struct dentry*d=d_hash[hash&(DENTRY_BUCKETS-1)];
 	for(;d;d=d->hash_next){
-		if(d->hash!=hash||d->parent!=parent)continue;
+		if(d->hash!=hash||d->parent!=parent||d->generation!=parent->i_sb->cache_generation)continue;
 		if(parent->i_sb->drv->case_insensitive?strcasecmp(d->name,name):strcmp(d->name,name))continue;
 		d->refs++;unlink_lru(d);link_lru(d);break;
 	}
@@ -115,12 +126,14 @@ static struct dentry*dlookup(struct inode*parent,const char*name){
 	return d;
 }
 
-static void dadd(file*parent,file*fo,const char*name,uint64_t generation){
+static void dadd(file*parent,file*fo,const char*name,uint64_t generation,
+	uint64_t negative_until){
 	struct dentry*d=zalloc(sizeof(*d));
 	if(!d)return;
 	d->sb=parent->fs;d->parent=igrab(parent->f_inode);
 	d->node=fo?igrab(fo->f_inode):NULL;
-	d->time=fo?fo->cache_time:0;d->refs=1;d->hashed=true;
+	d->time=fo?fo->cache_time:negative_until;d->refs=1;d->hashed=true;
+	d->generation=generation;
 	d->hash=name_hash(d->parent,name);
 	strlcpy(d->name,name,sizeof(d->name));
 	strlcpy(d->path_name,fo?fo->name:name,sizeof(d->path_name));
@@ -136,24 +149,16 @@ static void dadd(file*parent,file*fo,const char*name,uint64_t generation){
 	if(excess)shrink_dcache_sb(parent->fs,1);
 }
 
-int dcache_lookup(file*parent,file**out,const char*name,file_flag flags){
+static int dcache_lookup_locked(file*parent,file**out,const char*name,file_flag flags,uint64_t generation){
 	fs_driver*drv=parent->fs->drv;
 	int r;
-	*out=NULL;
-	if(!drv->fs_open_inode)return drv->fs_open(parent,out,name,flags);
-	if((r=file_attach_inode(parent)))return r;
-	if((r=mutex_lock_uninterruptible(&parent->fs->namespace_lock)))return r;
-	spinlock_lock(&d_lock);
-	uint64_t generation=parent->fs->cache_generation;
-	spinlock_unlock(&d_lock);
 	struct dentry*d=dlookup(parent->f_inode,name);
 	if(d){
 		bool valid=!drv->fs_d_revalidate||drv->fs_d_revalidate(parent,d->node,d->time);
 		if(valid){
 			r=d->node?drv->fs_open_inode(parent,out,d->path_name,d->node,flags):ENOENT;
 			if(!r)r=file_attach_inode(*out);
-			if(r&&*out){file_unref(*out);*out=NULL;}
-			dput(d);mutex_unlock(&parent->fs->namespace_lock);
+			dput(d);
 			return r;
 		}
 		spinlock_lock(&d_lock);
@@ -163,14 +168,36 @@ int dcache_lookup(file*parent,file**out,const char*name,file_flag flags){
 		if(hashed)dput(d);
 		dput(d);
 	}
-	r=drv->fs_open(parent,out,name,flags);
-	if(!r){
-		r=file_attach_inode(*out);
-		if(r){file_unref(*out);*out=NULL;}
+	uint64_t negative_until=0;
+	r=drv->fs_open_cached?
+		drv->fs_open_cached(parent,out,name,flags,&negative_until):
+		drv->fs_open(parent,out,name,flags);
+	if(!r)r=file_attach_inode(*out);
+	if(!r||r==ENOENT){
+		struct inode*node=!r?(*out)->f_inode:NULL;
+		uint64_t time=!r?(*out)->cache_time:negative_until;
+		if(!drv->fs_d_revalidate||drv->fs_d_revalidate(parent,node,time))
+			dadd(parent,r?NULL:*out,name,generation,negative_until);
 	}
-	if(!r||r==ENOENT)dadd(parent,*out,name,generation);
-	mutex_unlock(&parent->fs->namespace_lock);
 	return r;
+}
+
+int dcache_lookup(file*parent,file**out,const char*name,file_flag flags){
+	filesystem*sb=parent->fs;
+	int r;
+	*out=NULL;
+	if(!sb->drv->fs_open_inode)return sb->drv->fs_open(parent,out,name,flags);
+	if((r=file_attach_inode(parent)))return r;
+	for(unsigned attempt=0;attempt<4;attempt++){
+		if((r=mutex_lock_uninterruptible(&sb->namespace_lock)))return r;
+		uint64_t generation=dcache_generation(sb);
+		r=dcache_lookup_locked(parent,out,name,flags,generation);
+		bool current=dcache_generation(sb)==generation;
+		mutex_unlock(&sb->namespace_lock);
+		if(r||!current){file_unref(*out);*out=NULL;}
+		if(current)return r;
+	}
+	return ESTALE;
 }
 
 static size_t dcache_shrink_count(void*private){
@@ -178,20 +205,21 @@ static size_t dcache_shrink_count(void*private){
 	return dcache_count(NULL);
 }
 
-static size_t dcache_shrink_scan(void*private,size_t target){
-	(void)private;
+size_t shrink_dcache_memory(size_t target){
 	if(!system_wq)return 0;
 	size_t count=0;
 	while(count<target){
 		spinlock_lock(&d_lock);
 		struct dentry*d=lru_tail;
-		if(!d){spinlock_unlock(&d_lock);break;}
 		/* Final superblock teardown purges under d_lock before freeing sb. */
-		spinlock_lock(&fs_lock);
-		bool live=d->sb->refcnt>0;
-		if(live){d->sb->refcnt++;d->sb->cache_refs++;}
-		spinlock_unlock(&fs_lock);
-		if(!live){spinlock_unlock(&d_lock);break;}
+		for(;d;d=d->prev){
+			spinlock_lock(&fs_lock);
+			bool live=d->sb->refcnt>0;
+			if(live){d->sb->refcnt++;d->sb->cache_refs++;}
+			spinlock_unlock(&fs_lock);
+			if(live)break;
+		}
+		if(!d){spinlock_unlock(&d_lock);break;}
 		unhash(d);
 		bool dead=!--d->refs;
 		struct inode*parent=dead?d->parent:igrab(d->parent);
@@ -204,6 +232,11 @@ static size_t dcache_shrink_scan(void*private,size_t target){
 		count++;
 	}
 	return count;
+}
+
+static size_t dcache_shrink_scan(void*private,size_t target){
+	(void)private;
+	return shrink_dcache_memory(target);
 }
 
 static mm_shrinker dcache_shrinker={

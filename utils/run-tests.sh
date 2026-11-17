@@ -5726,6 +5726,23 @@ fi
 expect_in "all-kernel-smp1" "$LOGDIR/all-kernel-smp1.log" \
 	'EFI FormBrowser2 self test done: [1-9][0-9]* passed, 0 failed' \
 	"FormBrowser2 executes in the full suite"
+expect_in "all-kernel-smp1" "$LOGDIR/all-kernel-smp1.log" \
+	'inode self test done: [1-9][0-9]* passed, 0 failed' \
+	'inode identity and final-reference eviction pass'
+expect_in "all-kernel-smp1" "$LOGDIR/all-kernel-smp1.log" \
+	'dcache-test:.*dcache self test done: [1-9][0-9]* passed, 0 failed' \
+	'positive and negative path caches preserve namespace changes'
+expect_in "all-kernel-smp1" "$LOGDIR/all-kernel-smp1.log" \
+	'dcache race self test done: 300 mutations, [1-9][0-9]* reads, [0-9]+ reclaimed, 0 failures' \
+	'lookup races safely with rename, unlink and reclaim'
+expect_in "all-kernel-smp1" "$LOGDIR/all-kernel-smp1.log" \
+	'node index self test done: [1-9][0-9]* passed, 0 failed' \
+	'private inode indexes avoid linear lookup'
+if [ "${CONFIG_FUSE_FS:-n}" = y ];then
+	expect_in "all-kernel-smp1" "$LOGDIR/all-kernel-smp1.log" \
+		'fuse dcache self test done: [1-9][0-9]* passed, 0 failed' \
+		'FUSE TTL, notifications and server lookup references pass'
+fi
 if group_runs_case all-smp1;then
 	if [ ! -s "$LOGDIR/all-kernel-smp1.log" ];then
 		echo "FAIL: missing all-kernel-smp1 producer log"

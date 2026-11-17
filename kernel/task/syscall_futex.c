@@ -19,6 +19,7 @@
 #include<kernel/task/syscall.h>
 #include<kernel/mm/vma.h>
 #include<kernel/time/timer.h>
+#include<kernel/fs/inode.h>
 
 #define FUTEX_WAIT         0
 #define FUTEX_WAKE         1
@@ -75,10 +76,11 @@ static void futex_key_for_locked(
 		file*backing=area->backing;
 		while(backing->alias_of)backing=backing->alias_of;
 		/* An inode number is only unique within one filesystem. */
-		if(backing->ino){
+		uint64_t ino=file_inode_number(backing);
+		if(backing->f_inode||ino){
 			key->shared=true;
 			key->fs=backing->fs;
-			key->object=backing->ino;
+			key->object=ino;
 			key->offset=area->offset+(off_t)(addr-area->start);
 		}
 	}

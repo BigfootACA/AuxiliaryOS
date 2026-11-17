@@ -128,7 +128,7 @@ static file*file_resolution_root(file*fo){
 }
 
 static bool file_same_identity(const file*left,const file*right){
-	return file_same_mount(left,right)&&left->ino==right->ino;
+	return file_same_inode(left,right);
 }
 
 static bool file_beneath_root(file*root,file*fo){

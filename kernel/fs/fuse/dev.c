@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Linux /dev/fuse records, with connection-owned request storage. */
 #define TAG "fuse"
-#include"fuse-private.h"
+#include"cache-private.h"
 #include<limits.h>
 #include<stdio.h>
 #include<stdlib.h>
@@ -43,6 +43,8 @@ typedef struct fuse_connection{
 	wait_queue writable;
 	fuse_request*requests;
 	fuse_super*super;
+	completion notify_idle;
+	unsigned notifying;
 	unsigned refs;
 	unsigned pending;
 	uint64_t id;
@@ -106,7 +108,15 @@ static void fuse_connection_put(fuse_transport*core){
 	if(release){fuse_ipcbus_connection_remove(&c->ipcbus);fuse_abort(c);free(c);}
 }
 
-static void fuse_dev_disconnect(fuse_transport*core){fuse_abort(core->private);}
+static void fuse_dev_disconnect(fuse_transport*core){
+	fuse_connection*c=core->private;
+	spinlock_lock(&c->lock);
+	c->aborted=true;c->super=NULL;
+	bool wait=c->notifying!=0;
+	spinlock_unlock(&c->lock);
+	fuse_abort(c);
+	if(wait)(void)wait_for_completion_uninterruptible(&c->notify_idle);
+}
 
 static fuse_request*fuse_request_new(const void*in,size_t size,size_t capacity,bool no_reply){
 	fuse_request*req=zalloc(sizeof(*req));
@@ -183,7 +193,9 @@ static int fuse_dev_rpc(fuse_super*super,const void*in,size_t size,
 	bool force=fuse_force(header->opcode),removed=false;
 	int r;
 	if(!req)return ENOMEM;
-	c->super=super;
+	spinlock_lock(&c->lock);
+	if(!c->aborted)c->super=super;
+	spinlock_unlock(&c->lock);
 	if((r=fuse_enqueue(c,req))){fuse_request_free(req);return r;}
 	if(force&&header->opcode!=FUSE_FLUSH)r=wait_for_completion_uninterruptible(&req->done);
 	else for(;;){
@@ -233,6 +245,7 @@ static int fuse_dev_open(file*fo,void*data){
 	spinlock_init(&c->lock);
 	c->readable=wait_queue_initiator("fuse-read");
 	c->writable=wait_queue_initiator("fuse-space");
+	completion_init(&c->notify_idle,"fuse-notify");
 	spinlock_lock(&connections_lock);
 	c->id=next_connection++;
 	c->next=connections;connections=c;
@@ -425,6 +438,22 @@ static int fuse_dev_read(
 	}
 }
 
+static int fuse_dev_notify(fuse_connection*c,const fuse_out_header*out,size_t size,size_t*done){
+	spinlock_lock(&c->lock);
+	fuse_super*super=c->aborted?NULL:c->super;
+	filesystem*fs=super?filesystem_ref_live(super->fs):NULL;
+	if(fs&&!c->notifying++)completion_reinit(&c->notify_idle);
+	spinlock_unlock(&c->lock);
+	if(!fs)return ENODEV;
+	int r=fuse_cache_notify(super,out,size);
+	spinlock_lock(&c->lock);
+	if(!--c->notifying)complete_all(&c->notify_idle);
+	spinlock_unlock(&c->lock);
+	filesystem_unref(fs);
+	if(!r)*done=size;
+	return r;
+}
+
 static int fuse_dev_write(
 	file*fo,const void*buffer,size_t size,size_t*done,off_t*pos
 ){
@@ -433,9 +462,9 @@ static int fuse_dev_write(
 	fuse_request*req;
 	(void)pos;
 	*done=0;
-	if(size<sizeof(*out)||size>FUSE_MAX_REQUEST||out->len!=size||
-		out->error>0||out->error<-4095||(out->error&&size!=sizeof(*out)))return EINVAL;
-	if(!out->unique)return ENOSYS;
+	if(size<sizeof(*out)||size>FUSE_MAX_REQUEST||out->len!=size)return EINVAL;
+	if(!out->unique)return fuse_dev_notify(c,out,size,done);
+	if(out->error>0||out->error<-4095||(out->error&&size!=sizeof(*out)))return EINVAL;
 	spinlock_lock(&c->lock);
 	if(c->aborted){spinlock_unlock(&c->lock);return ENOENT;}
 	for(req=c->requests;req;req=req->next){

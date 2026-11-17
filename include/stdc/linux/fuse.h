@@ -27,6 +27,20 @@
 #define FATTR_MTIME_NOW (1U<<8)
 #define FUSE_GETATTR_FH (1U<<0)
 #define FUSE_MIN_READ_BUFFER 8192U
+#define FUSE_NOTIFY_INVAL_INODE 2
+#define FUSE_NOTIFY_INVAL_ENTRY 3
+
+typedef struct fuse_notify_inval_inode_out{
+	uint64_t ino;
+	int64_t off;
+	int64_t len;
+}fuse_notify_inval_inode_out;
+
+typedef struct fuse_notify_inval_entry_out{
+	uint64_t parent;
+	uint32_t namelen;
+	uint32_t flags;
+}fuse_notify_inval_entry_out;
 
 enum fuse_opcode{
 	FUSE_LOOKUP=1,

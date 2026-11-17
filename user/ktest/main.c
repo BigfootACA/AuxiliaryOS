@@ -7805,6 +7805,24 @@ security_xattr_done:
 				acl_len==(ssize_t)sizeof(acl)&&acl_after_len==acl_len&&!memcmp(acl,acl_after,sizeof(acl)),
 				"ext chmod rejects access ACL changes without modifying mode or ACL");
 		}
+		if(index==2){
+			snprintf(from,sizeof(from),"%s/hardlink-source",target);
+			snprintf(to,sizeof(to),"%s/hardlink-alias",target);
+			fd=open(from,O_RDWR|O_CREAT|O_TRUNC,0600);
+			check(fd>=0,"create an ext4 hardlink source");
+			if(fd>=0)close(fd);
+			check(do_open(to,O_RDONLY)==-ENOENT,
+				"cache a negative ext4 hardlink name");
+			check(linkat(AT_FDCWD,from,AT_FDCWD,to,0)==0,
+				"create an ext4 hardlink after a negative lookup");
+			int alias_fd=do_open(to,O_RDONLY);
+			check(alias_fd>=0&&stat(from,&owner_before)==0&&
+				stat(to,&owner_after)==0&&owner_before.st_ino==owner_after.st_ino,
+				"hardlink creation invalidates the negative dentry");
+			if(alias_fd>=0)close(alias_fd);
+			check(unlink(to)==0&&unlink(from)==0,
+				"remove the ext4 hardlink fixtures");
+		}
 
 		check(symlink("fixture.txt",link)==0,"create an ext symbolic link");
 		memset(buffer,0,sizeof(buffer));

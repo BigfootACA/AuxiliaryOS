@@ -3,7 +3,9 @@
 The kernel uses Linux FUSE protocol 7.31 over `/dev/fuse` (major 10,
 minor 229). The shared client also serves virtio-fs. INIT negotiates the
 daemon's minor version, with a minimum of 7.9. No writeback-cache, splice,
-locking, xattr, notification, or device-cloning features are advertised.
+locking, xattr, or device-cloning features are advertised. The kernel accepts
+Linux INVAL_ENTRY and INVAL_INODE notifications to expire cached names and
+attributes; the native library does not yet provide notification helpers.
 Mounting starts an independent INIT request. Client signals and rejected
 access attempts do not cancel connection initialization. Negotiated page
 limits apply to each read, write and directory request.

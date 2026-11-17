@@ -49,7 +49,7 @@ struct fuse_super{
 	mutex lock;
 	spinlock attr_lock;
 	fs_node_index nodes;
-	uint64_t attr_version;
+	uint64_t attr_version,invalidate_version;
 	completion init_done;
 	task*init_task;
 	uint64_t next_unique;

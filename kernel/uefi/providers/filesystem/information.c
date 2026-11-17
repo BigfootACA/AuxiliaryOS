@@ -86,7 +86,7 @@ efi_status efi_file_get_information(efi_domain*domain,efi_file_object*object,con
 		mm_copy_from_user(domain->mm,&capacity,args[2],sizeof(capacity))||
 		mm_copy_from_user(domain->mm,&guid,args[1],sizeof(guid)))return EFI_INVALID_PARAMETER;
 	int r;
-	if(!memcmp(&guid,&gEfiFileInfoGuid,sizeof(guid)))r=efi_file_build_info(object->file,object->file->ino==object->root->ino,&buffer,&size);
+	if(!memcmp(&guid,&gEfiFileInfoGuid,sizeof(guid)))r=efi_file_build_info(object->file,file_same_inode(object->file,object->root),&buffer,&size);
 	else if(!memcmp(&guid,&gEfiFileSystemInfoGuid,sizeof(guid)))r=volume_info(object,false,&buffer,&size);
 	else if(!memcmp(&guid,&gEfiFileSystemVolumeLabelInfoIdGuid,sizeof(guid)))r=volume_info(object,true,&buffer,&size);
 	else return EFI_UNSUPPORTED;
@@ -121,7 +121,7 @@ static int rename_file(efi_file_object*object,const char*name){
 	if(!path)return ENOMEM;
 	int r=0;
 	if(!name[0]||!strcmp(name,f->name))goto done;
-	if(f->ino==object->root->ino){
+	if(file_same_inode(f,object->root)){
 		r=EACCES;
 		goto done;
 	}

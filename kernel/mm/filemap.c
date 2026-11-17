@@ -371,6 +371,19 @@ int filemap_invalidate(struct address_space*m){
 	return error;
 }
 
+int filemap_invalidate_range(struct address_space*m,uint64_t start,uint64_t end){
+	if(!m)return EINVAL;
+	if(end<=start)return 0;
+	uint64_t first=start>>PAGE_SIZE_BITS,last=(end-1)>>PAGE_SIZE_BITS;
+	int error=down_write(&m->invalidate_lock);
+	if(error)return error;
+	unmap_mapping_range(m,first,last,false);
+	error=discard_range(m,first,last);
+	up_write(&m->invalidate_lock);
+	filemap_write_test_pause();
+	return error;
+}
+
 int filemap_truncate_lock(struct address_space*m){
 	return m?down_write(&m->invalidate_lock):EINVAL;
 }

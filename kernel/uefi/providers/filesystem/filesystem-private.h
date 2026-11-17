@@ -6,6 +6,7 @@
 #include"../provider-private.h"
 #include"../../execution/execution-private.h"
 #include<kernel/fs/filesystem.h>
+#include<kernel/fs/inode.h>
 #include<kernel/fs/metadata.h>
 #include<kernel/fs/mount-generation.h>
 #include<kernel/storage/block-registry.h>

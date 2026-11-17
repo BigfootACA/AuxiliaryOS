@@ -359,6 +359,7 @@ static int fuse_mount(filesystem*fs,file*root){
 	int r;
 	if(created){
 		if(!(super=zalloc(sizeof(*super))))return ENOMEM;
+		super->fs=fs;
 		super->next_unique=1;
 		super->max_read=FUSE_MAX_READ;
 		super->rootmode=S_IFDIR|0755;
@@ -756,10 +757,11 @@ static int fuse_setattr(file*fo,fuse_setattr_in*in,bool mapping_locked){
 	int r;
 	if(state->opened){in->valid|=FATTR_FH;in->fh=state->fh;}
 	fuse_inode_change(state->node,true);
+	uint64_t version=fuse_attr_version(state->super);
 	r=fuse_call(state->super,FUSE_SETATTR,state->nodeid,in,sizeof(*in),NULL,0,&out,sizeof(out),&used);
 	if(!r){
 		if(used!=sizeof(out))r=EPROTO;
-		else r=fuse_apply(fo,&out.body.attr,out.body.attr_valid,out.body.attr_valid_nsec,0,true,mapping_locked);
+		else r=fuse_apply(fo,&out.body.attr,out.body.attr_valid,out.body.attr_valid_nsec,version,true,mapping_locked);
 	}
 	fuse_inode_change(state->node,false);
 	return r;

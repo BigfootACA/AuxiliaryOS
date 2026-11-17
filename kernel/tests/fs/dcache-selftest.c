@@ -4,6 +4,7 @@
 #include<kernel/fs/filesystem.h>
 #include<kernel/fs/dcache.h>
 #include<kernel/core/log.h>
+#include<kernel/task/task-api.h>
 #include<stdlib.h>
 #include<string.h>
 #include<errno.h>
@@ -72,6 +73,18 @@ static int dcache_selftest(void){
 	}
 	check(lookups-before==1,"10000 negative lookups call the driver once");
 	check(dcache_count(fs)>=2,"positive and negative entries reside in the cache");
+	size_t target=dcache_count(NULL);
+	spinlock reclaim_lock=spinlock_initiator;
+	spinlock_lock(&reclaim_lock);
+	size_t reclaimed=shrink_dcache_memory(target);
+	spinlock_unlock(&reclaim_lock);
+	check(reclaimed>=2&&!dcache_count(fs),
+		"memory shrinker discards names without sleeping");
+	selftest_wait_while(__atomic_load_n(&fs->cache_refs,__ATOMIC_ACQUIRE))task_yield();
+	check(!__atomic_load_n(&fs->cache_refs,__ATOMIC_ACQUIRE),"deferred inode eviction releases superblock references");
+	check(!file_lookup(root,&handle,"present",FILE_READ),"positive lookup survives deferred eviction");
+	file_unref(handle);handle=NULL;
+	check(file_lookup(root,&handle,"absent",FILE_READ)==ENOENT,"negative lookup survives deferred eviction");
 	check(shrink_dcache_sb(fs,SIZE_MAX)>=2&&!dcache_count(fs),"shrinker discards cached names");
 	before=lookups;
 	check(file_lookup(root,&handle,"absent",FILE_READ)==ENOENT&&lookups==before+1,
@@ -85,14 +98,7 @@ static int dcache_selftest(void){
 	check(!file_lookup(root,&handle,"renamed",FILE_READ)&&handle->f_inode==anchor->f_inode,
 		"renamed inode retains its identity");
 	file_unref(handle);handle=NULL;
-	check(file_lookup(root,&handle,"hardlink",FILE_READ)==ENOENT,
-		"cache a negative hardlink name");
-	check(!file_link(anchor,root,"hardlink"),
-		"create a hardlink after a negative lookup");
-	check(!file_lookup(root,&handle,"hardlink",FILE_READ)&&
-		handle->f_inode==anchor->f_inode,
-		"hardlink creation invalidates its negative dentry");
-	file_unref(handle);handle=NULL;
+	/* tmpfs has no fs_link callback; ext4 covers hardlink cache invalidation. */
 	check(!file_remove(anchor)&&file_lookup(root,&handle,"renamed",FILE_READ)==ENOENT,
 		"unlink invalidates the destination");
 	file*dir=NULL;

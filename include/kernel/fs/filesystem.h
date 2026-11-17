@@ -635,6 +635,7 @@ extern file*filesystem_get_root(void);
 
 // kernel/fs/core/fs.c: reference counting
 extern filesystem*filesystem_ref(filesystem*f);
+extern filesystem*filesystem_ref_live(filesystem*f);
 extern void filesystem_unref(filesystem*f);
 extern filesystem*filesystem_new(void);
 extern file*file_ref(file*f);

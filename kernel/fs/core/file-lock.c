@@ -2,6 +2,7 @@
 #include "fs.h"
 #include "lock-quota.h"
 #include <kernel/fs/file-lock.h>
+#include <kernel/fs/inode.h>
 #include <kernel/task/task.h>
 #include <kernel/task/wait-event.h>
 
@@ -98,7 +99,8 @@ int file_flock(file *owner, unsigned int operation)
 		}
 		if (!already && type != FILE_LOCK_UN) {
 			for (flock_entry *entry = flock_entries; entry; entry = entry->next) {
-				if (entry->filesystem != owner->fs || entry->ino != owner->ino)
+				if (entry->filesystem != owner->fs ||
+				    entry->ino != file_inode_number(owner))
 					continue;
 				if (type == FILE_LOCK_EX || entry->type == FILE_LOCK_EX) {
 					conflict = true;
@@ -110,7 +112,7 @@ int file_flock(file *owner, unsigned int operation)
 					allocate = true;
 				else {
 					spare->filesystem = owner->fs;
-					spare->ino = owner->ino;
+					spare->ino = file_inode_number(owner);
 					spare->owner = owner;
 					spare->type = type;
 					spare->next = flock_entries;

@@ -222,7 +222,7 @@ static int may_move(file*fo,file*folder,const char*name){
 	if((r=security_inode_rename(fo,folder,name?:fo->name)))return r;
 	if((r=file_may_delete(fo->parent,fo)))return r;
 	if((r=file_permission(folder,PERM_WRITE|PERM_EXEC)))return r;
-	if(fo->type==FILE_FOLDER&&fo->parent&&fo->parent->ino!=folder->ino&&(r=file_permission(fo,PERM_WRITE)))return r;
+	if(fo->type==FILE_FOLDER&&fo->parent&&!file_same_inode(fo->parent,folder)&&(r=file_permission(fo,PERM_WRITE)))return r;
 	if(name&&drv&&drv->fs_open&&!drv->fs_open(folder,&old,name,FILE_READ)){
 		r=file_may_delete(folder,old);
 		file_unref(old);
@@ -233,7 +233,7 @@ static int may_move(file*fo,file*folder,const char*name){
 static bool is_mount_root(file*fo){
 	file*root=fo&&fo->fs?fo->fs->mount:NULL;
 	if(fo&&fo->mount)return !file_same_mount(fo,fo->parent);
-	return root&&fo!=filesystem_get_root()&&fo->fs==root->fs&&fo->ino==root->ino;
+	return root&&fo!=filesystem_get_root()&&file_same_inode(fo,root);
 }
 
 static int mount_move_paths(file*fo,file*folder,const char*name,char*paths){
@@ -353,10 +353,10 @@ int file_rename_flags(file*fo,file*folder,const char*name,unsigned flags){
 	if(target){
 		if(flags&FILE_RENAME_NOREPLACE){r=EEXIST;goto done;}
 		if((flags&FILE_RENAME_TARGET_DIR)&&target->type!=FILE_FOLDER){r=ENOTDIR;goto done;}
-		if(fo->ino==target->ino&&(!drv->fs_rename_case||exchange||!strcmp(fo->name,name))){r=0;goto done;}
+		if(file_same_inode(fo,target)&&(!drv->fs_rename_case||exchange||!strcmp(fo->name,name))){r=0;goto done;}
 	}
 	if((r=security_inode_rename(fo,folder,name)))goto done;
-	cross=fo->parent->ino!=folder->ino;
+	cross=!file_same_inode(fo->parent,folder);
 	if((r=file_may_delete(fo->parent,fo)))goto done;
 	if(target){
 		if((r=file_may_delete(folder,target)))goto done;

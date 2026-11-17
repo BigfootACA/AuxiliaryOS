@@ -10,6 +10,17 @@ static struct inode*retired;
 static void inode_reap(work_struct*work);
 static DECLARE_WORK(reaper,inode_reap);
 
+uint64_t file_inode_number(const file*fo){
+	if(!fo)return 0;
+	if(fo->f_inode&&fo->f_inode->i_sb==fo->fs)return fo->f_inode->i_ino;
+	fs_driver*drv=fo->fs?fo->fs->drv:NULL;
+	return drv&&drv->fs_inode_number?drv->fs_inode_number((file*)fo):fo->ino;
+}
+
+bool file_same_inode(const file*left,const file*right){
+	return left&&right&&left->fs==right->fs&&file_inode_number(left)==file_inode_number(right);
+}
+
 static unsigned inode_bucket(filesystem*sb,uint64_t ino){
 	uint64_t key=ino^((uintptr_t)sb>>4);
 	key^=key>>33;key*=UINT64_C(0xff51afd7ed558ccd);key^=key>>33;

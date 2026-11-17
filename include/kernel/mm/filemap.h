@@ -80,6 +80,9 @@ extern void filemap_write_end_range(struct address_space*m,uint64_t start,
 	uint64_t end);
 /* Drop cached data without changing the backing file's size. */
 extern int filemap_invalidate(struct address_space*m);
+/* Drop cached data and mappings covering [start,end) without changing size. */
+extern int filemap_invalidate_range(struct address_space*m,uint64_t start,
+	uint64_t end);
 /* Nonblocking cache lookup. A hit is pinned but may still be under I/O. */
 extern int filemap_get_folio(struct address_space*m,uint64_t index,folio**out);
 /* Returns a locked, referenced order-0 folio. No mm spinlock may be held.

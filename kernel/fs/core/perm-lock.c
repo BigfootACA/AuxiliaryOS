@@ -23,12 +23,13 @@ file_perm_change*file_perm_change_begin(file*fo){
 		return spare;
 	}
 	mutex_init(&spare->lock,"file-perm");
+	uint64_t ino=file_inode_number(fo);
 	uintn_t flags=spinlock_lock_irqsave(&perm_lock);
 	for(entry=perm_changes;entry;entry=entry->next)
-		if(entry->fs==fo->fs&&entry->ino==fo->ino)break;
+		if(entry->fs==fo->fs&&entry->ino==ino)break;
 	if(!entry){
 		entry=spare;spare=NULL;
-		entry->fs=fo->fs;entry->ino=fo->ino;
+		entry->fs=fo->fs;entry->ino=ino;
 		entry->next=perm_changes;perm_changes=entry;
 	}
 	entry->refs++;

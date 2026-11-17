@@ -2,6 +2,7 @@
 #include "fs.h"
 #include "lock-quota.h"
 #include <kernel/fs/record-lock.h>
+#include <kernel/fs/inode.h>
 #include <kernel/task/fd.h>
 #include <kernel/task/task.h>
 #include <kernel/task/wait-event.h>
@@ -49,7 +50,7 @@ static bool same_owner(record_entry *entry, void *owner, bool ofd)
 
 static bool same_inode(record_entry *entry, file *fo)
 {
-	return entry->filesystem == fo->fs && entry->ino == fo->ino;
+	return entry->filesystem == fo->fs && entry->ino == file_inode_number(fo);
 }
 
 static record_entry *find_conflict(file *fo, void *owner, record_request *request)
@@ -214,7 +215,7 @@ static bool replace_range(file *fo, void *owner, record_request *request, int64_
 		uint32_t uid = entry->quota_uid;
 		*entry = (record_entry){
 		    .filesystem = fo->fs,
-		    .ino = fo->ino,
+		    .ino = file_inode_number(fo),
 		    .owner = owner,
 		    .start = start,
 		    .end = end,

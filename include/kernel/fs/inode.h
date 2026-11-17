@@ -14,10 +14,11 @@ struct inode{
 	unsigned deferred_puts;
 };
 
+/* Raw inode references require the caller to keep i_sb referenced. */
 extern struct inode*ilookup(filesystem*sb,uint64_t ino);
 extern struct inode*igrab(struct inode*node);
 extern void iput(struct inode*node);
-/* Consumes one inode reference and one reference to its superblock. */
-extern void iput_deferred(struct inode*node);
 extern int file_attach_inode(file*fo);
+extern uint64_t file_inode_number(const file*fo);
+extern bool file_same_inode(const file*left,const file*right);
 #endif

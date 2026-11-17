@@ -25,6 +25,7 @@
 #include<kernel/task/perm.h>
 #include<kernel/fs/metadata.h>
 #include <kernel/fs/file-lock.h>
+#include<kernel/fs/inode.h>
 #include<kernel/ns/capable.h>
 #include"syscall-file-private.h"
 #include<kernel/security/security.h>
@@ -325,7 +326,7 @@ static intn_t sys_copy_file_range(
 		r=EOVERFLOW;goto done;
 	}
 	if(in->fs!=out->fs){r=EXDEV;goto done;}
-	if(in->ino==out->ino&&in_start<out_start+(off_t)len&&
+	if(file_same_inode(in,out)&&in_start<out_start+(off_t)len&&
 		out_start<in_start+(off_t)len){r=EINVAL;goto done;}
 	if(!(buf=malloc(PAGE_SIZE))){r=ENOMEM;goto done;}
 	while(done<(size_t)len){

@@ -22,10 +22,11 @@ static spinlock access_lock=spinlock_initiator;
 static file_access_entry*entries;
 
 static file_access_entry*find(file*fo,file_access_entry*spare){
+	uint64_t ino=file_inode_number(fo);
 	for(file_access_entry*entry=entries;entry;entry=entry->next)
-		if(entry->owner==fo||(entry->fs==fo->fs&&entry->ino==fo->ino))return entry;
+		if(entry->owner==fo||(entry->fs==fo->fs&&entry->ino==ino))return entry;
 	spare->fs=fo->fs;
-	spare->ino=fo->ino;
+	spare->ino=ino;
 	spare->owner=fo;
 	spare->next=entries;
 	entries=spare;
