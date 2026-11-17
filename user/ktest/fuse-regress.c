@@ -613,10 +613,13 @@ static void dynamic_flags(void){
 		check(read(fd,&byte,1)==1&&write(fd,"x",1)==1,"ordinary read and write reach the wire peer");
 		peer_stats stats=snapshot(&p);
 		check(stats.read_flags==flags&&stats.write_flags==flags,"READ and WRITE carry the current shared description flags");
-		check(pread(fd,&byte,1,7)==1&&pwrite(copy,"x",1,11)==1,"positioned I/O uses explicit offsets after F_SETFL");
+		struct stat st={0};off_t position=lseek(fd,0,SEEK_CUR);
+		check(fstat(fd,&st)==0&&position>=0,"capture EOF and shared position before positioned I/O");
+		check(pread(fd,&byte,1,7)==1&&pwrite(copy,"x",1,11)==1,"positioned I/O completes after F_SETFL");
 		stats=snapshot(&p);
-		check(stats.read_flags==flags&&stats.write_flags==flags&&stats.read_offset==7&&stats.write_offset==11,
-			"positioned READ and WRITE carry current flags and explicit offsets");
+		uint64_t offset=flags&O_APPEND?(uint64_t)st.st_size:11;
+		check(stats.read_flags==flags&&stats.write_flags==flags&&stats.read_offset==7&&stats.write_offset==offset&&
+			lseek(fd,0,SEEK_CUR)==position,"positioned I/O carries current flags, honors APPEND and preserves position");
 	}
 	int read_only=open(TARGET "/file",O_RDONLY);struct iovec vec={.iov_base="x",.iov_len=1};
 	check(read_only>=0&&writev(read_only,&vec,1)<0&&errno==EBADF,"writev reports EBADF for a read-only descriptor");

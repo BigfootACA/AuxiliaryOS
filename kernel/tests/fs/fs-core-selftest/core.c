@@ -1333,6 +1333,7 @@ typedef struct exec_retry_race{
 	completion rename_entered;
 	completion rename_release;
 	completion retry_seen;
+	completion retry_resume;
 	completion exec_done;
 	file*parent;
 	file*folder;
@@ -1341,7 +1342,7 @@ typedef struct exec_retry_race{
 	int rename_result;
 	int exec_result;
 	unsigned retry_count;
-	bool image_ok;
+	bool image_ok,persistent;
 }exec_retry_race;
 
 static int exec_retry_write(file*f,bool dynamic,const char*interp){
@@ -1417,7 +1418,10 @@ static int exec_retry_rename_worker(void*data){
 
 static void exec_retry_observed(void*data){
 	exec_retry_race*race=data;
-	if(race->retry_count++==0)complete(&race->retry_seen);
+	if(race->retry_count++==0){
+		complete(&race->retry_seen);
+		if(!race->persistent)(void)wait_for_completion(&race->retry_resume);
+	}
 }
 
 static int exec_retry_exec_worker(void*data){
@@ -1445,7 +1449,7 @@ static void exec_retry_case(
 	file*d,const char*tag,bool interpreter,bool persistent
 ){
 	file*base=NULL,*parent=NULL,*child=NULL,*mountpoint=NULL,*fixture=NULL;
-	exec_retry_race race={0};
+	exec_retry_race race={.persistent=persistent};
 	static retry_deadline_observation observed;
 	task*rename_task=NULL,*exec_task=NULL;
 	char mount_path[FILE_PATH_MAX],exec_path[FILE_PATH_MAX];
@@ -1457,6 +1461,7 @@ static void exec_retry_case(
 	completion_init(&race.rename_entered,"exec-rename-entered");
 	completion_init(&race.rename_release,"exec-rename-release");
 	completion_init(&race.retry_seen,"exec-retry-seen");
+	completion_init(&race.retry_resume,"exec-retry-resume");
 	completion_init(&race.exec_done,"exec-done");
 	snprintf(mount_path,sizeof(mount_path),"/usr/lib/%s/x/b/mnt",tag);
 	if(interpreter)
@@ -1521,6 +1526,7 @@ static void exec_retry_case(
 		retried=wait_for_completion_timeout(&race.retry_seen,2000)==0;
 		if(!released){complete(&race.rename_release);released=true;}
 		if(task_join(rename_task,&code)==0&&code==0)rename_joined=true;
+		complete(&race.retry_resume);
 		if(task_join(exec_task,&code)==0&&code==0)exec_joined=true;
 		rename_task=NULL,exec_task=NULL;
 		check(retried,"exec lookup retries during an active mount move");
@@ -1552,6 +1558,7 @@ done:
 	filesystem_set_mount_restart_expired_test_hook(NULL,NULL);
 	filesystem_set_mount_move_commit_test_hook(NULL,NULL);
 	if(!released){complete(&race.rename_release);released=true;}
+	complete(&race.retry_resume);
 	if(rename_task)task_join(rename_task,NULL);
 	if(exec_task)task_join(exec_task,NULL);
 	if(fixture)file_unref(fixture);

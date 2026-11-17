@@ -10,6 +10,22 @@
 
 #include"fs.h"
 #include<kernel/fs/perm.h>
+#include<kernel/fs/uio.h>
+
+static bool native_iter(file*fo,bool write){
+	fs_driver*drv=file_driver(fo);
+	if(fo->ops)return write?fo->ops->write_iter!=NULL:fo->ops->read_iter!=NULL;
+	return drv&&(write?drv->fs_write_iter!=NULL:drv->fs_read_iter!=NULL);
+}
+
+static int buffer_iter_io(file*fo,void*buffer,size_t length,size_t*used,off_t*pos,bool write){
+	struct kvec vec={buffer,length};
+	struct iov_iter iter;
+	iov_iter_kvec(&iter,write?ITER_SOURCE:ITER_DEST,&vec,1,length);
+	int r=write?file_write_iter(fo,&iter,pos):file_read_iter(fo,&iter,pos);
+	if(used)*used=length-iov_iter_count(&iter);
+	return r;
+}
 
 static int file_write_sync(file*fo,size_t written,int result){
 	int r;
@@ -26,6 +42,7 @@ int file_read_at(
 	fs_driver*drv;
 	int r;
 	if(unlikely(!fo||!buff))RET(EINVAL);
+	if(native_iter(fo,false))return buffer_iter_io(fo,buff,to_read,reads,&off,false);
 	if(unlikely(off<0))RET(EINVAL);
 	if(unlikely(fo->type==FILE_FOLDER))RET(EISDIR);
 	if(unlikely(!has_bit(fo->flags,FILE_READ)))RET(EACCES);
@@ -49,6 +66,7 @@ int file_write_at(
 	file_perm_change*change=NULL;
 	int r;
 	if(unlikely(!fo||!buff))RET(EINVAL);
+	if(native_iter(fo,true))return buffer_iter_io(fo,(void*)buff,to_write,writes,&off,true);
 	if(unlikely(off<0))RET(EINVAL);
 	if(unlikely(fo->type==FILE_FOLDER))RET(EISDIR);
 	if(unlikely(!has_bit(fo->flags,FILE_WRITE)))RET(EACCES);
@@ -106,6 +124,7 @@ int file_read(file*fo,void*buff,size_t to_read,size_t*reads){
 	size_t vreads=0;
 	fs_driver*drv;
 	if(unlikely(!fo||!buff))RET(EINVAL);
+	if(native_iter(fo,false))return buffer_iter_io(fo,buff,to_read,reads,NULL,false);
 	if(reads)*reads=0;
 	if(unlikely(to_read==0))return 0;
 	if(unlikely(fo->type==FILE_FOLDER))RET(EISDIR);
@@ -151,6 +170,7 @@ int file_write(file*fo,const void*buff,size_t to_write,size_t*writes){
 	size_t vwrites=0;
 	fs_driver*drv;
 	if(unlikely(!fo||!buff))RET(EINVAL);
+	if(native_iter(fo,true))return buffer_iter_io(fo,(void*)buff,to_write,writes,NULL,true);
 	if(writes)*writes=0;
 	if(unlikely(to_write==0))return 0;
 	if(unlikely(fo->type==FILE_FOLDER))RET(EISDIR);

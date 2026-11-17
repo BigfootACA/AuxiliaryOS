@@ -2,6 +2,8 @@ include $(TOPDIR)/kernel/tests/fs/fat-selftest/Makefile
 include $(TOPDIR)/kernel/tests/fs/fs-core-selftest/Makefile
 include $(TOPDIR)/kernel/tests/fs/optical-selftest/Makefile
 target-kernel-tests-fs += $(O)/kernel/tests/fs/iov-iter-selftest.c.o
+target-kernel-tests-fs += $(O)/kernel/tests/fs/read-write-iter-selftest.c.o
+target-kernel-tests-fs += $(O)/kernel/tests/fixtures/fs-iter-count.c.o
 target-kernel-tests-fs += $(if $(CONFIG_F2FS_FS),$(O)/kernel/tests/fs/f2fs-readonly-selftest.c.o)
 target-kernel-tests-fs += $(O)/kernel/tests/fs/file-metadata-selftest.c.o
 target-kernel-tests-fs += $(O)/kernel/tests/fs/fscrypt-context-selftest.c.o

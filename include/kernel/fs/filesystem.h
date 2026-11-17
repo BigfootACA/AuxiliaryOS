@@ -45,6 +45,7 @@ struct perm_acl;
 struct perm_cred;
 struct poll_table;
 struct page;
+struct iov_iter;
 typedef enum file_type file_type;
 typedef enum file_flag file_flag;
 struct mm_struct;
@@ -174,6 +175,8 @@ struct file_operations{
 	 */
 	int(*read)(file*fo,void*buff,size_t to_read,size_t*reads,off_t*pos);
 	int(*write)(file*fo,const void*buff,size_t to_write,size_t*writes,off_t*pos);
+	int(*read_iter)(file*fo,struct iov_iter*iter,off_t*pos);
+	int(*write_iter)(file*fo,struct iov_iter*iter,off_t*pos);
 	int(*read_user)(
 		file*fo,struct mm_struct*mm,uintn_t buff,
 		size_t to_read,size_t*reads
@@ -322,6 +325,9 @@ struct fs_driver{
 	int(*fs_map_ref)(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag,struct page**ref);
 	int(*fs_read)(file*fo,void*buff,size_t to_read,size_t*reads,off_t*pos);
 	int(*fs_write)(file*fo,const void*buff,size_t to_write,size_t*writes,off_t*pos);
+	/* Advance iter and pos only by bytes transferred; NULL pos uses file.pos. */
+	int(*fs_read_iter)(file*fo,struct iov_iter*iter,off_t*pos);
+	int(*fs_write_iter)(file*fo,struct iov_iter*iter,off_t*pos);
 	int(*fs_tee)(file*in,file*out,size_t len,size_t*copied);
 	int(*fs_ioctl)(
 		file*fo,uint64_t action,uint64_t value,
@@ -743,6 +749,8 @@ extern int file_truncate(file*fo,size_t size);
 extern bool file_mapping_uncached(file*fo);
 
 extern int file_read(file*fo,void*buff,size_t to_read,size_t*reads);
+extern int file_read_iter(file*fo,struct iov_iter*iter,off_t*pos);
+extern int file_write_iter(file*fo,struct iov_iter*iter,off_t*pos);
 extern int file_read_at(
 	file*fo,off_t off,void*buff,size_t to_read,size_t*reads
 );
