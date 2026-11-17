@@ -217,6 +217,31 @@ static int drop_bounding(int cap)
 	return r;
 }
 
+// what the manager holds: how many descriptors, and of what kind
+struct fd_census{
+	int total,sockets,pipes,other;
+};
+
+// how many descriptors the manager holds, -1 when it does not say
+static int fd_usage(struct fd_census*census){
+	ipcbus_result res={0};
+	int64_t total=-1;
+	if(census)memset(census,0,sizeof(*census));
+	if(!ipcbus_call_method(bus,MGR,"TestFdUsage",NULL,&res)){
+		if(!res.status){
+			(void)ipcbus_view_int(ipcbus_view_get(res.value,"total"),&total);
+			if(census){
+				int64_t n;
+				if(ipcbus_view_int(ipcbus_view_get(res.value,"socket"),&n))census->sockets=(int)n;
+				if(ipcbus_view_int(ipcbus_view_get(res.value,"pipe"),&n))census->pipes=(int)n;
+				if(ipcbus_view_int(ipcbus_view_get(res.value,"other"),&n))census->other=(int)n;
+			}
+		}
+		ipcbus_result_release(bus,&res);
+	}
+	return (int)total;
+}
+
 // a field of Get's answer as text, "" when it has none
 static void get_field(const char*name,const char*field,char*out,size_t len){
 	ipcbus_value*args=ipcbus_value_map();
@@ -2130,6 +2155,57 @@ static void test_scale(void){
 	check(ok&&!call("DaemonReload",NULL),"and go again");
 }
 
+/*
+ * Many services at once: each of them costs the manager a bounded number of
+ * descriptors, so that it does not run out of them and leave a service that
+ * could not be started.
+ */
+static void test_fd_budget(void){
+	enum{UNITS=80};
+	char name[64],path[128],text[256];
+	struct fd_census was,now;
+	int before,after;
+	bool ok=true;
+	mkdir("/run/esysmgr",0755);
+	mkdir("/run/esysmgr/units",0755);
+	for(unsigned i=0;i<UNITS&&ok;i++){
+		snprintf(name,sizeof(name),"test-fd-%u",i);
+		snprintf(path,sizeof(path),"/run/esysmgr/units/%s.yaml",name);
+		snprintf(text,sizeof(text),"name: %s\ntype: service\nservice:\n  mode: foreground\n  console: log\n"
+			"  actions:\n    start:\n      command: /bin/sleep 1000\n",name);
+		ok=write_file(path,text)==0;
+	}
+	check(ok&&!call("DaemonReload",NULL),"eighty services are read");
+	before=fd_usage(&was);
+	printf("  the manager holds %d descriptors before: %d sockets, %d pipes, %d other\n",
+		before,was.sockets,was.pipes,was.other);
+	for(unsigned i=0;i<UNITS&&ok;i++){
+		snprintf(name,sizeof(name),"test-fd-%u",i);
+		if(call("Start",name))ok=false;
+		if((i+1)%20==0){
+			int held=fd_usage(NULL);
+			printf("  %u services cost the manager %d descriptors\n",i+1,held-before);
+		}
+	}
+	for(unsigned i=0;i<UNITS&&ok;i++){
+		snprintf(name,sizeof(name),"test-fd-%u",i);
+		if(!reaches(name,"running",10000))ok=false;
+	}
+	after=fd_usage(&now);
+	printf("  the manager holds %d descriptors after: %d sockets, %d pipes, %d other\n",
+		after,now.sockets,now.pipes,now.other);
+	printf("  eighty services cost it %d descriptors\n",after-before);
+	check(ok,"eighty services run at once");
+	check(before>0&&after-before<=UNITS*4,"each of them costs the manager at most four descriptors");
+	for(unsigned i=0;i<UNITS;i++){
+		snprintf(name,sizeof(name),"test-fd-%u",i);
+		call("Stop",name);
+		snprintf(path,sizeof(path),"/run/esysmgr/units/%s.yaml",name);
+		unlink(path);
+	}
+	check(!call("DaemonReload",NULL),"and go again");
+}
+
 static void test_cycle(void){
 	check(!call("Start","test-cycle-a")&&reaches("test-cycle-a","running",3000)&&reaches("test-cycle-b","running",100),
 		"units that wait on each other to start start all the same");
@@ -2375,6 +2451,7 @@ void test_esysmgr(void){
 	test_live_wallpaper_service();
 	test_reload_leak();
 	test_scale();
+	test_fd_budget();
 	test_esysctl();
 	test_sessions();
 	check(!access("/kifs/etc/esysmgr/units/test-role-missing-user.yaml",R_OK),

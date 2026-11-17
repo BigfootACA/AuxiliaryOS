@@ -37,6 +37,7 @@
  */
 #include<errno.h>
 #include<fcntl.h>
+#include<poll.h>
 #include<signal.h>
 #include<stdio.h>
 #include<stdlib.h>
@@ -85,6 +86,14 @@ enum stage{
 static const char*const stage_names[ST_COUNT]={
 	"start-pre","start","start-post","stop-pre","stop","stop-post","restart","reload",
 };
+
+/*
+ * How long the manager waits for a child to exec: it is told at once why it
+ * could not, and the descriptor it would wait for is not kept for a service
+ * that is up. A child that does not get that far, stopped before it execs,
+ * is heard of when it ends.
+ */
+#define EXEC_WAIT_MS 500
 
 typedef struct svc_action{
 	char**argv;
@@ -144,6 +153,11 @@ typedef struct service{
 	 * it runs as, would otherwise hold the manager still.
 	 */
 	int stage_exec_fd,main_exec_fd;
+	/*
+	 * What a child said on that pipe, kept so that a child that has already
+	 * said it is told of again when it is reaped.
+	 */
+	int stage_exec_error,main_exec_error;
 	unit_result outcome;
 	bool stopping;
 	// what is left was told to stop, with stop-sig
@@ -842,7 +856,7 @@ static void child_run(unit*u,service*s,svc_action*a,int err,int*fds,int nfds,int
 		}
 		startup_fd=3+nfds;
 	}
-	fd=open(s->console==CON_PATH?s->console_path:"/dev/null",O_RDWR|O_NOCTTY);
+	fd=open(s->console==CON_PATH?s->console_path:"/dev/null",O_RDWR|O_NOCTTY|O_CLOEXEC);
 	if(fd<0){
 		e=errno;
 		goto fail;
@@ -992,6 +1006,26 @@ static int socket_handover(unit*u,int**out,int*count,int*conn){
 	return 0;
 }
 
+/*
+ * What the child says when it could not exec: the errno it wrote, 0 when it
+ * did exec. The pipe ends at the exec, so a short wait tells it at once; a
+ * child that does not get that far is heard of when it has ended.
+ */
+static int exec_outcome(int fd){
+	struct pollfd p={.fd=fd,.events=POLLIN|POLLHUP};
+	int e=0;
+	ssize_t n;
+	for(;;){
+		int r=poll(&p,1,EXEC_WAIT_MS);
+		if(r<0&&errno==EINTR)continue;
+		if(r<=0)return -ETIMEDOUT;
+		break;
+	}
+	do n=read(fd,&e,sizeof(e));while(n<0&&errno==EINTR);
+	if(n!=(ssize_t)sizeof(e))e=0;
+	return e;
+}
+
 // start the action of stage, as the main process with main; 0, or an errno
 static int spawn(unit*u,int stage,bool main){
 	service*s=SVC(u);
@@ -1046,12 +1080,24 @@ static int spawn(unit*u,int stage,bool main){
 	free(fds);
 	fds=NULL;
 	if(ready[1]>=0)close(ready[1]);
-	// exec closes the other end; an errno before that says why it did not happen, read once it has ended
+	// exec closes the other end; an errno before that says why it did not happen
 	if(pid>0){
 		int*keep=main?&s->main_exec_fd:&s->stage_exec_fd;
-		(void)fcntl(err[0],F_SETFL,O_NONBLOCK);
-		if(*keep>=0)close(*keep);
-		*keep=err[0];
+		int*said=main?&s->main_exec_error:&s->stage_exec_error;
+		int outcome=exec_outcome(err[0]);
+		if(outcome==-ETIMEDOUT){
+			// it has not execed yet: what it says is heard when it has ended
+			(void)fcntl(err[0],F_SETFL,O_NONBLOCK);
+			if(*keep>=0)close(*keep);
+			*keep=err[0];
+			*said=0;
+		}else{
+			// it has execed, or could not: the pipe has told all it will
+			if(*keep>=0)close(*keep);
+			*keep=-1;
+			*said=outcome;
+			close(err[0]);
+		}
 	}else close(err[0]);
 	out:
 	if(publication>=0)close(publication);
@@ -1364,6 +1410,11 @@ static void stop_finish(unit*u){
 	timer_cancel(&s->kill_timer);
 	timer_cancel(&s->term_timer);
 	close_ready(s);
+	// what the children said about their exec is of no use to a service that is down
+	if(s->stage_exec_fd>=0)close(s->stage_exec_fd);
+	if(s->main_exec_fd>=0)close(s->main_exec_fd);
+	s->stage_exec_fd=s->main_exec_fd=-1;
+	s->stage_exec_error=s->main_exec_error=0;
 	cgroup_close(s->cg);
 	s->cg=NULL;
 	s->stage=ST_NONE;
@@ -1395,16 +1446,19 @@ static void on_empty(void*ctx){
 }
 
 /*
- * Why the child that ended could not exec, 0 when it did, from the pipe it
- * had: ended, it has written all it will or closed it at exec, so this does
- * not wait. The pipe is closed either way.
+ * Why the child that ended could not exec, 0 when it did: from the pipe it
+ * had, or from what it already said on it. Ended, it has written all it
+ * will or closed it at exec, so this does not wait. The pipe is closed
+ * either way.
  */
-static int exec_error(int*fd){
+static int exec_error(int*fd,int*said){
 	int e=0;
-	if(*fd<0)return 0;
-	if(read(*fd,&e,sizeof(e))!=(ssize_t)sizeof(e))e=0;
-	close(*fd);
-	*fd=-1;
+	if(*fd>=0){
+		if(read(*fd,&e,sizeof(e))!=(ssize_t)sizeof(e))e=0;
+		close(*fd);
+		*fd=-1;
+	}else e=*said;
+	*said=0;
 	return e;
 }
 
@@ -1511,8 +1565,8 @@ static void stage_exited(unit*u,int status,int exec_e){
 static void on_child(void*ctx,pid_t pid,int status){
 	unit*u=ctx;
 	service*s=SVC(u);
-	if(pid==s->main_pid)main_exited(u,status,exec_error(&s->main_exec_fd));
-	else if(pid==s->stage_pid)stage_exited(u,status,exec_error(&s->stage_exec_fd));
+	if(pid==s->main_pid)main_exited(u,status,exec_error(&s->main_exec_fd,&s->main_exec_error));
+	else if(pid==s->stage_pid)stage_exited(u,status,exec_error(&s->stage_exec_fd,&s->stage_exec_error));
 }
 
 static bool service_client_bound(uint64_t owner){

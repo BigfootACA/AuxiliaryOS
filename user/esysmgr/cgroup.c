@@ -23,11 +23,11 @@
  * cgroup.events twice over: a read takes what it says as seen by the
  * handle it is read through, so a change looked at through the one the
  * loop waits on would never wake it. Asking what it says now goes through
- * probe instead.
+ * a handle of its own, opened for the asking and closed after it.
  */
 struct cgroup_watch{
 	char path[CGROUP_PATH_MAX];
-	int events,probe;
+	int events;
 	watch*w;
 	bool populated;
 	cgroup_empty_fn empty;
@@ -73,13 +73,6 @@ cgroup_watch*cgroup_open(const char*name,int*error,cgroup_empty_fn empty,void*ct
 		free(cg);
 		return NULL;
 	}
-	if((cg->probe=open(events,O_RDONLY|O_CLOEXEC))<0){
-		r=errno;
-		if(error)*error=r;
-		close(cg->events);
-		free(cg);
-		return NULL;
-	}
 	cg->empty=empty;
 	cg->ctx=ctx;
 	cg->populated=read_populated(cg,cg->events);
@@ -91,7 +84,6 @@ void cgroup_close(cgroup_watch*cg){
 	if(!cg)return;
 	unwatch(cg->w);
 	close(cg->events);
-	close(cg->probe);
 	// a group something is still in stays, and is used again next time
 	(void)rmdir(cg->path);
 	free(cg);
@@ -108,7 +100,15 @@ const char*cgroup_path(const cgroup_watch*cg){
  * would hear the group is empty.
  */
 bool cgroup_populated(cgroup_watch*cg){
-	return cg&&read_populated(cg,cg->probe);
+	char events[CGROUP_PATH_MAX+32];
+	int fd;
+	bool populated;
+	if(!cg)return false;
+	snprintf(events,sizeof(events),"%s/cgroup.events",cg->path);
+	if((fd=open(events,O_RDONLY|O_CLOEXEC))<0)return cg->populated;
+	populated=read_populated(cg,fd);
+	close(fd);
+	return populated;
 }
 
 int cgroup_join(cgroup_watch*cg,pid_t pid){

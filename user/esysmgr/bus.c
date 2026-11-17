@@ -37,6 +37,8 @@
 #include<unistd.h>
 #include<sys/epoll.h>
 #include<sys/prctl.h>
+#include<sys/resource.h>
+#include<sys/stat.h>
 #include<ipcbus.h>
 #include"esysmgr.h"
 
@@ -301,6 +303,37 @@ static int32_t on_test_drop_bounding(int b,ipcbus_call*call,
 	if(prctl(PR_CAPBSET_DROP,(unsigned long)cap,0,0,0)<0)
 		return reply_error(call,errno,NULL);
 	return 0;
+}
+
+/*
+ * What the manager holds: how many descriptors, and of what kind, so that
+ * what a service costs it can be seen, and kept small.
+ */
+static int32_t on_test_fd_usage(int b,ipcbus_call*call,
+	const ipcbus_message*msg,void*ud){
+	struct rlimit limit;
+	struct stat statbuf;
+	ipcbus_writer writer;
+	int total=0,sockets=0,pipes=0,other=0;
+	(void)b;(void)ud;(void)msg;
+	if(!from_root(call,msg))return 0;
+	if(getrlimit(RLIMIT_NOFILE,&limit)<0)return reply_error(call,errno,NULL);
+	if(limit.rlim_cur>65536)return reply_error(call,EOVERFLOW,NULL);
+	for(int fd=0;fd<(int)limit.rlim_cur;fd++){
+		if(fstat(fd,&statbuf)<0)continue;
+		total++;
+		if(S_ISSOCK(statbuf.st_mode))sockets++;
+		else if(S_ISFIFO(statbuf.st_mode))pipes++;
+		else other++;
+	}
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"total");ipcbus_write_int(&writer,total);
+	ipcbus_write_key(&writer,"socket");ipcbus_write_int(&writer,sockets);
+	ipcbus_write_key(&writer,"pipe");ipcbus_write_int(&writer,pipes);
+	ipcbus_write_key(&writer,"other");ipcbus_write_int(&writer,other);
+	ipcbus_write_map_end(&writer);
+	return reply_writer(call,&writer);
 }
 
 static int32_t on_start_bound(int connection,ipcbus_call*call,const ipcbus_message*msg,void*userdata){
@@ -950,6 +983,8 @@ int bus_init(void){
 		(e=method("Suspend",on_suspend,NULL)))goto fail;
 	if(test_boot||test_mode){
 		e=method("TestDropBounding",on_test_drop_bounding,NULL);
+		if(e)goto fail;
+		e=method("TestFdUsage",on_test_fd_usage,NULL);
 		if(e)goto fail;
 	}
 	if((e=sessions_init(bus)))goto fail;
