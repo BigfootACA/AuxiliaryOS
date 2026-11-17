@@ -150,23 +150,30 @@ static void client_gone(void*userdata){
 
 /* ---------------------------------------------------------------- answers */
 
-static int32_t reply_error(ipcbus_call*call,int e,const char*message){
-	const char*name;
+// what an error is called
+static const char*error_name(int e){
 	switch(e){
-		case ENOENT:name=ERROR_PREFIX "NoSuchUnit";break;
-		case EINVAL:name=ERROR_PREFIX "InvalidArguments";break;
+		case ENOENT:return ERROR_PREFIX "NoSuchUnit";
+		case EINVAL:return ERROR_PREFIX "InvalidArguments";
 		case EACCES:
-		case EPERM:name=ERROR_PREFIX "AccessDenied";break;
-		case ENOTSUP:name=ERROR_PREFIX "NotSupported";break;
-		case EAGAIN:name=ERROR_PREFIX "NotActive";break;
-		case EBUSY:name=ERROR_PREFIX "Busy";break;
-		case ESHUTDOWN:name=ERROR_PREFIX "ShuttingDown";break;
-		case ENOMEM:name=ERROR_PREFIX "NoMemory";break;
-		case ENOSPC:name=ERROR_PREFIX "ResourceExhausted";break;
-		default:name=ERROR_PREFIX "Failed";break;
+		case EPERM:return ERROR_PREFIX "AccessDenied";
+		case ENOTSUP:return ERROR_PREFIX "NotSupported";
+		case EAGAIN:return ERROR_PREFIX "NotActive";
+		case EBUSY:return ERROR_PREFIX "Busy";
+		case ESHUTDOWN:return ERROR_PREFIX "ShuttingDown";
+		case ENOMEM:return ERROR_PREFIX "NoMemory";
+		case ENOSPC:return ERROR_PREFIX "ResourceExhausted";
+		default:return ERROR_PREFIX "Failed";
 	}
+}
+
+static int32_t reply_error_as(ipcbus_call*call,int e,const char*name,const char*message){
 	ipcbus_reply_error(call,-e,name,message&&*message?message:strerror(e));
 	return -e;
+}
+
+static int32_t reply_error(ipcbus_call*call,int e,const char*message){
+	return reply_error_as(call,e,error_name(e),message);
 }
 
 static int32_t reply_writer(ipcbus_call*call,ipcbus_writer*w){
@@ -396,7 +403,11 @@ static int32_t on_job(int b,ipcbus_call*call,const ipcbus_message*msg,void*ud){
 	if(!(e=j->fn(u)))return 0;
 	snprintf(text,sizeof(text),"%s: %s",name,
 		e==EAGAIN?"it is not active":e==ENOTSUP?"it cannot be reloaded":strerror(e));
-	return reply_error(call,e,text);
+	/*
+	 * A unit that could not run what it says is not a unit that is not
+	 * there: it is, and what it runs is not.
+	 */
+	return reply_error_as(call,e,e==ENOENT?ERROR_PREFIX "Failed":error_name(e),text);
 }
 
 // what Disable and Enable pass unit_enable

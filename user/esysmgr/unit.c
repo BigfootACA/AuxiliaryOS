@@ -295,6 +295,10 @@ static void unit_timers(unit*u){
 
 static void mark_start(unit*u,unsigned depth);
 
+// the unit whose start is being asked for, and what it failed with
+static unit*starting;
+static int starting_error;
+
 // each mark_start or mark_stop from outside is a walk of its own
 static unsigned walk_serial;
 
@@ -394,11 +398,16 @@ static void mark_start(unit*u,unsigned depth){
 }
 
 int unit_start(unit*u){
+	unit*prev=starting;
+	int prev_error=starting_error,e;
 	if(!u)return ENOENT;
 	if(shutting_down()&&u->type!=UNIT_ACTION)return ESHUTDOWN;
+	starting=u,starting_error=0;
 	mark_start(u,0);
 	unit_dispatch();
-	return 0;
+	e=starting_error;
+	starting=prev,starting_error=prev_error;
+	return e;
 }
 
 int unit_stop(unit*u){
@@ -663,10 +672,15 @@ static bool try_start(unit*u){
 	ring_said(u);
 	set_status(u,STAT_STARTING);
 	if(u->timeout_start)timer_arm_in(&u->timeout_timer,u->timeout_start);
-	if(u->ops->start&&u->ops->start(u)){
-		if(u->status==STAT_STARTING){
-			if(!u->reason)unit_set_reason(u,"it could not be started");
-			unit_set_stopped(u,RES_FAILED,NULL);
+	{
+		int e=u->ops->start?u->ops->start(u):0;
+		if(e){
+			if(u->status==STAT_STARTING){
+				if(!u->reason)unit_set_reason(u,"it could not be started");
+				unit_set_stopped(u,RES_FAILED,NULL);
+			}
+			// what it failed with is told to whoever asked for it to start
+			if(u==starting)starting_error=e;
 		}
 	}
 	return true;

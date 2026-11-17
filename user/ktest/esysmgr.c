@@ -155,7 +155,7 @@ static void test_roles(void)
 	stopped = reaches("test-role-untrusted", "stopped", 3000);
 	get_field("test-role-untrusted", "result", result, sizeof(result));
 	get_field("test-role-untrusted", "reason", reason, sizeof(reason));
-	check(!status && stopped && !strcmp(result, "failed") &&
+	check(status == -EPERM && stopped && !strcmp(result, "failed") &&
 		strstr(reason, "Operation not permitted"),
 		"a pending service role cannot execute a writable test image");
 }
@@ -979,10 +979,10 @@ static void test_requires(void){
 		field_is("test-needs-broken","result","failed")&&field_has("test-needs-broken","reason","test-broken"),
 		"a unit whose required unit fails fails too, rather than waiting for good");
 	check(field_is("test-broken","result","failed"),"as the required unit did");
-	// the manager never waits for the child to exec: it hears why it could not once the child has ended
-	check(!call("Start","test-no-exec")&&reaches("test-no-exec","stopped",3000)&&
+	// the manager waits for the child to exec, so what it could not run is told at once
+	check(call("Start","test-no-exec")==-ENOENT&&reaches("test-no-exec","stopped",3000)&&
 		field_is("test-no-exec","result","failed")&&field_has("test-no-exec","reason","could not run /nonexistent/test-no-exec"),
-		"a command that is not there fails, and says why");
+		"a command that is not there fails, and the call that asked for it says so");
 }
 
 static char*read_file(const char*path);
@@ -2358,7 +2358,7 @@ static void expect_start_failure(const char *name)
 	snprintf(path, sizeof(path), "%s/%s-ran",
 		 strstr(name, "-identity") ? "/tmp" : "/run", name);
 	unlink(path);
-	check(!call("Start", name) && reaches(name, "stopped", 3000) &&
+	check(call("Start", name) == -EPERM && reaches(name, "stopped", 3000) &&
 		  field_is(name, "result", "failed") &&
 		  field_has(name, "reason", "Operation not permitted") &&
 		  access(path, F_OK) != 0,

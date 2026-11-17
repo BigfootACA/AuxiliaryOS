@@ -1033,6 +1033,7 @@ static int spawn(unit*u,int stage,bool main){
 	int err[2],ready[2]={-1,-1},*fds=NULL,nfds=0,conn=-1,e=0;
 	int output[2]={-1,-1},publication=-1;
 	pid_t pid=-1;
+	bool exec_failed=false;
 	if(main&&(e=socket_handover(u,&fds,&nfds,&conn))){
 		unit_set_reason(u,"cannot gather its sockets: %s",strerror(e));
 		return e;
@@ -1097,6 +1098,11 @@ static int spawn(unit*u,int stage,bool main){
 			*keep=-1;
 			*said=outcome;
 			close(err[0]);
+			if(outcome&&stage<=ST_START_POST){
+				// it could not exec: what it says is told at once
+				exec_failed=true;
+				e=outcome;
+			}
 		}
 	}else close(err[0]);
 	out:
@@ -1106,7 +1112,18 @@ static int spawn(unit*u,int stage,bool main){
 	free(fds);
 	if(e){
 		if(ready[0]>=0)close(ready[0]);
-		unit_set_reason(u,"%s: %s: %s",stage_names[stage],a->argv[0],strerror(e));
+		if(exec_failed){
+			// what it could not run is why it is not up
+			if(stage==ST_START)unit_set_reason(u,"it could not run %s: %s",a->argv[0],strerror(e));
+			else unit_set_reason(u,"%s could not run %s: %s",stage_names[stage],a->argv[0],strerror(e));
+		}else{
+			unit_set_reason(u,"%s: %s: %s",stage_names[stage],a->argv[0],strerror(e));
+		}
+		// a child that could not exec is still there to be reaped
+		if(pid>0){
+			if(main)s->main_pid=pid;else{s->stage=stage;s->stage_pid=pid;}
+			child_watch(pid,on_child,u);
+		}
 		return e;
 	}
 	if(main){
@@ -1136,14 +1153,15 @@ static void describe_status(char*buf,size_t len,int status){
 
 /* ------------------------------------------------------------- the stages */
 
-static void start_main(unit*u);
-static void start_done(unit*u);
+static int start_main(unit*u);
+static int start_done(unit*u);
 static void stop_continue(unit*u);
 static void stop_finish(unit*u);
 
-// run stage, or go straight on when the service has no such action; false when it could not start
-static bool run_stage(unit*u,int stage){
-	return !SVC(u)->actions[stage]||!spawn(u,stage,false);
+// run stage, or go straight on when the service has no such action; what it failed with
+static int run_stage(unit*u,int stage){
+	if(!SVC(u)->actions[stage])return 0;
+	return spawn(u,stage,false);
 }
 
 static void close_ready(service*s){
@@ -1197,19 +1215,20 @@ static void on_ready(void*ctx,uint32_t ev){
 	fail_start(u);
 }
 
-static void start_main(unit*u){
+static int start_main(unit*u){
 	service*s=SVC(u);
-	if(spawn(u,ST_START,true)){
+	int e=spawn(u,ST_START,true);
+	if(e){
 		fail_start(u);
-		return;
+		return e;
 	}
-	if(s->mode!=MODE_FOREGROUND)return;
+	if(s->mode!=MODE_FOREGROUND)return 0;
 	if(s->ready_fd>=0){
 		s->ready_len=0;
 		if(!(s->ready_w=watch_fd(s->ready_fd,EPOLLIN|EPOLLHUP,on_ready,u)))close_ready(s);
-		return;
+		return 0;
 	}
-	start_done(u);
+	return start_done(u);
 }
 
 // starting is all done: the unit is up, but for a daemon that left nothing running
@@ -1226,13 +1245,15 @@ static void now_up(unit*u){
 }
 
 // start ran as it should: start-post, then the unit is up
-static void start_done(unit*u){
+static int start_done(unit*u){
 	service*s=SVC(u);
 	if(s->actions[ST_START_POST]){
-		if(!run_stage(u,ST_START_POST))fail_start(u);
-		return;
+		int e=run_stage(u,ST_START_POST);
+		if(e)fail_start(u);
+		return e;
 	}
 	now_up(u);
+	return 0;
 }
 
 /*
@@ -1597,14 +1618,14 @@ static int service_start(unit*u){
 	// what an earlier run left behind does not belong to this one
 	else if(cgroup_populated(s->cg))(void)cgroup_kill_all(s->cg);
 	if(s->actions[ST_START_PRE]){
-		if(!run_stage(u,ST_START_PRE)){
+		int e=run_stage(u,ST_START_PRE);
+		if(e){
 			fail_start(u);
-			return 0;
+			return e;
 		}
 		return 0;
 	}
-	start_main(u);
-	return 0;
+	return start_main(u);
 }
 
 static void service_stop(unit*u){
