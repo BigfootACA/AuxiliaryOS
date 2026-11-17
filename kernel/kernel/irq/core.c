@@ -558,6 +558,14 @@ int irq_domain_resolve(const irq_fwspec*spec,unsigned*irq,irq_type*type){
 	return r;
 }
 
+int irq_domain_get_affinity(const irq_fwspec*spec,cpumask_t*mask){
+	irq_domain*d;
+	if(unlikely(!spec||!mask))RET(EINVAL);
+	if(unlikely(!(d=irq_domain_find(spec->fdt,spec->node))))RET(EPROBE_DEFER);
+	if(!d->ops||!d->ops->get_affinity)return ENOTSUP;
+	return d->ops->get_affinity(d,spec,mask);
+}
+
 int irq_set_primary_domain(irq_domain*d){
 	uintn_t state;
 	if(unlikely(!d||!d->chip||d->parent))RET(EINVAL);

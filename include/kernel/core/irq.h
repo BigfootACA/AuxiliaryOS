@@ -12,6 +12,7 @@
 #include<stdbool.h>
 #include<stdint.h>
 #include<limits.h>
+#include<kernel/task/cpumask.h>
 
 #ifdef __cplusplus
 extern "C"{
@@ -119,6 +120,7 @@ struct irq_chip{
 
 struct irq_domain_ops{
 	int(*translate)(irq_domain*domain,const irq_fwspec*spec,uint64_t*hwirq,irq_type*type);
+	int(*get_affinity)(irq_domain*domain,const irq_fwspec*spec,cpumask_t*mask);
 	int(*map)(irq_domain*domain,irq_data*data);
 	void(*unmap)(irq_domain*domain,irq_data*data);
 };
@@ -176,6 +178,7 @@ extern int irq_domain_translate(
 	irq_domain*domain,const irq_fwspec*spec,uint64_t*hwirq,irq_type*type
 );
 extern int irq_domain_resolve(const irq_fwspec*spec,unsigned*irq,irq_type*type);
+extern int irq_domain_get_affinity(const irq_fwspec*spec,cpumask_t*mask);
 extern bool irq_dispatch_domain(irq_domain*domain,uint64_t hwirq,uint64_t token);
 extern int irq_set_primary_domain(irq_domain*domain);
 extern irq_domain*irq_get_primary_domain(void);

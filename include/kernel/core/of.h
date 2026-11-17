@@ -139,6 +139,7 @@ extern int of_parse_phandle_with_args_by_name(
 #if defined(HAVE_irq_type)
 extern int of_irq_get_parent(of_node*node,of_node*parent);
 extern int of_irq_get(of_node*node,int index,unsigned*irq,irq_type*type);
+extern int of_irq_get_affinity(of_node*node,int index,cpumask_t*mask);
 extern int of_irq_get_array(of_node*node,unsigned*irqs,irq_type*types,unsigned capacity,unsigned*count);
 #endif
 #endif

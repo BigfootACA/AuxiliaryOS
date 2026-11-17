@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include <kernel/core/driver.h>
 #include <kernel/perf/perf.h>
+#include <kernel/soc/cpu.h>
 
 #define ARMV8_PMU_MAX_GENERAL 31
 #define ARMV8_PMU_CYCLE_INDEX 32
@@ -33,18 +34,40 @@ typedef enum armv8_pmu_model{
 	ARMV8_PMU_VULCAN,
 }armv8_pmu_model;
 
-extern bool arm_pmu_present;
-extern unsigned arm_pmu_counters;
-extern unsigned arm_pmu_cycle_width;
-extern armv8_pmu_model arm_pmu_model;
-extern uint64_t arm_pmu_supported_events;
-extern perf_pmu arm_pmu_perf;
+#define ARMV8_PMU_MAX_IRQS CPU_MAX_COUNT
+
+typedef struct arm_pmu_cpu_state{
+	unsigned counters;
+	unsigned cycle_width;
+	uint64_t supported_events;
+	uint64_t used;
+	perf_event*events[ARMV8_PMU_CYCLE_INDEX+1];
+	bool ready;
+}arm_pmu_cpu_state;
+
+typedef struct arm_pmu_irq_entry{
+	struct arm_pmu_instance*pmu;
+	unsigned irq;
+	irq_type type;
+	cpumask_t cpus;
+	bool registered;
+}arm_pmu_irq_entry;
+
+typedef struct arm_pmu_instance{
+	perf_pmu perf;
+	armv8_pmu_model model;
+	cpumask_t cpus;
+	arm_pmu_cpu_state cpu[CPUMASK_MAX_CPUS];
+	arm_pmu_irq_entry irqs[ARMV8_PMU_MAX_IRQS];
+	unsigned irq_count;
+}arm_pmu_instance;
+
+extern arm_pmu_instance*arm_pmu_current(void);
 extern const perf_pmu_ops armv8_perf_ops;
 
 extern unsigned arm_pmu_current_counters(void);
 extern unsigned arm_pmu_current_cycle_width(void);
 extern uint64_t arm_pmu_current_events(void);
-extern void arm_pmu_reset_cpu_states(void);
 extern uint64_t pmu_read_pmcr(void);
 extern void pmu_write_pmcr(uint64_t value);
 extern void pmu_write_cycle_filter(uint64_t value);
@@ -58,10 +81,9 @@ extern void pmu_disable_irq_mask(uint64_t mask);
 extern uint64_t pmu_read_counter(unsigned index);
 extern void pmu_write_counter(unsigned index,uint64_t value);
 extern void pmu_write_type(unsigned index,uint64_t value);
-extern void armv8_reset_events(void);
-extern int arm_pmu_register_irqs(device*dev);
-extern void arm_pmu_unregister_irqs(void);
-extern void arm_pmu_enable_irqs(void);
-extern bool arm_pmu_has_irqs(void);
+extern int arm_pmu_register_irqs(device*dev,arm_pmu_instance*pmu);
+extern int arm_pmu_irq_cpus(device*dev,unsigned index,bool per_cpu,cpumask_t*mask,bool*specified);
+extern void arm_pmu_unregister_irqs(arm_pmu_instance*pmu);
+extern int arm_pmu_enable_irqs(void);
 
 #endif

@@ -3,6 +3,7 @@
 #include<kernel/core/kexec.h>
 #include<kernel/mm/cache.h>
 #include<kernel/mm/fault.h>
+#include<kernel/core/of-tree.h>
 
 static uint64_t gicv3_read_iar(void){
 	uint64_t value;
@@ -381,8 +382,36 @@ static int gic_v3_domain_map(irq_domain*domain,irq_data*data){
 	return 0;
 }
 
+static int gic_v3_get_affinity(irq_domain*domain,const irq_fwspec*spec,cpumask_t*mask){
+	gic_v3*gic=domain->host_data;
+	of_node controller=gic->dev->of;
+	of_node partitions,partition,parent,target;
+	int count,r;
+	if(spec->param_count!=4||!spec->param[3]||
+	   (spec->param[0]!=1&&spec->param[0]!=3))return ENOTSUP;
+	if((r=of_get_child_by_name(&controller,"ppi-partitions",&partitions))!=0)return r;
+	if((r=of_find_node_by_phandle(&controller,spec->param[3],&partition))!=0)return r;
+	if((r=of_get_parent(&partition,&parent))!=0)return r;
+	if(!of_node_equal(&parent,&partitions))return EINVAL;
+	count=of_count_u32(&partition,"affinity");
+	if(count<=0)return EINVAL;
+	cpumask_zero(mask);
+	for(int index=0;index<count;index++){
+		uint32_t phandle;
+		unsigned cpu_index;
+		if(of_read_u32_index(&partition,"affinity",index,&phandle)<0)return EINVAL;
+		if((r=of_find_node_by_phandle(&controller,phandle,&target))!=0)return r;
+		for(cpu_index=0;cpu_index<CPU_MAX_COUNT;cpu_index++)
+			if(cpus_virt_map[cpu_index]&&of_node_equal(&cpus_virt_map[cpu_index]->of,&target))break;
+		if(cpu_index==CPU_MAX_COUNT)return EPROBE_DEFER;
+		cpumask_set(mask,cpu_index);
+	}
+	return 0;
+}
+
 const irq_domain_ops gic_v3_domain_ops={
 	.translate=gic_irq_domain_translate,
+	.get_affinity=gic_v3_get_affinity,
 	.map=gic_v3_domain_map,
 };
 

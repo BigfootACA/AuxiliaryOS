@@ -50,10 +50,6 @@
 #define CACHE_EVENT(_cache,_op,_result) \
 	[PERF_COUNT_HW_CACHE_##_cache][PERF_COUNT_HW_CACHE_OP_##_op][PERF_COUNT_HW_CACHE_RESULT_##_result]
 
-static perf_event *arm_pmu_events[PAGE_SIZE/sizeof(cpu*)][ARMV8_PMU_CYCLE_INDEX+1];
-static uint64_t arm_pmu_used[PAGE_SIZE/sizeof(cpu*)];
-static volatile uint64_t arm_pmu_overflows;
-
 static uint16_t armv8_a53_cache_event(unsigned cache,unsigned op,unsigned result){
 	if(cache==PERF_COUNT_HW_CACHE_L1D&&op==PERF_COUNT_HW_CACHE_OP_PREFETCH&&result==PERF_COUNT_HW_CACHE_RESULT_MISS)
 		return ARMV8_A53_PREF_LINEFILL;
@@ -112,8 +108,8 @@ static uint16_t armv8_vulcan_cache_event(unsigned cache,unsigned op,unsigned res
 	return 0;
 }
 
-static uint16_t armv8_model_cache_event(unsigned cache,unsigned op,unsigned result){
-	switch(arm_pmu_model){
+static uint16_t armv8_model_cache_event(armv8_pmu_model model,unsigned cache,unsigned op,unsigned result){
+	switch(model){
 		case ARMV8_PMU_A53:return armv8_a53_cache_event(cache,op,result);
 		case ARMV8_PMU_A57:return armv8_a57_cache_event(cache,op,result);
 		case ARMV8_PMU_A73:return armv8_a73_cache_event(cache,op,result);
@@ -177,7 +173,7 @@ static int armv8_map_event(perf_event*event){
 	result=(unsigned)((config>>16)&0xff);
 	if(cache>=PERF_COUNT_HW_CACHE_MAX||op>=PERF_COUNT_HW_CACHE_OP_MAX||result>=PERF_COUNT_HW_CACHE_RESULT_MAX)RET(EINVAL);
 	event->config=cache_map[cache][op][result];
-	model_event=armv8_model_cache_event(cache,op,result);
+	model_event=armv8_model_cache_event(((arm_pmu_instance*)event->pmu->private)->model,cache,op,result);
 	if(model_event)event->config=model_event;
 	if(!event->config)RET(EOPNOTSUPP);
 filters:
@@ -204,7 +200,7 @@ static uint64_t armv8_event_width_mask(const perf_event*event){
 static uint64_t armv8_event_read_locked(perf_event*event){
 	cpu*c=cpu_get_current();
 	uint64_t now,delta;
-	if(!c||c->index>=ARRAYLEN(arm_pmu_events)||event->index<0)return event->count;
+	if(!c||c->index>=CPUMASK_MAX_CPUS||event->index<0)return event->count;
 	now=pmu_read_counter((unsigned)event->index);
 	if(event->index==ARMV8_PMU_CYCLE_INDEX)delta=(now-event->last_count)&armv8_event_width_mask(event);
 	else delta=(uint32_t)now-(uint32_t)event->last_count;
@@ -215,9 +211,9 @@ static uint64_t armv8_event_read_locked(perf_event*event){
 
 static uint64_t armv8_event_read(perf_event*event){
 	uint64_t value;
-	uintn_t flags=spinlock_lock_irqsave(&arm_pmu_perf.lock);
+	uintn_t flags=spinlock_lock_irqsave(&event->pmu->lock);
 	value=armv8_event_read_locked(event);
-	spinlock_unlock_irqrestore(&arm_pmu_perf.lock,flags);
+	spinlock_unlock_irqrestore(&event->pmu->lock,flags);
 	return value;
 }
 
@@ -227,26 +223,29 @@ static int armv8_event_init(perf_event*event){
 
 static int armv8_event_add(perf_event*event,unsigned flags){
 	cpu*c=cpu_get_current();
+	arm_pmu_instance*pmu=event->pmu->private;
+	arm_pmu_cpu_state*state;
 	unsigned i,end=arm_pmu_current_counters();
 	uintn_t irq_flags;
 	(void)flags;
-	if(!c||c->index>=ARRAYLEN(arm_pmu_events))RET(ENODEV);
-	irq_flags=spinlock_lock_irqsave(&arm_pmu_perf.lock);
+	if(!c||c->index>=CPUMASK_MAX_CPUS||arm_pmu_current()!=pmu)RET(ENODEV);
+	state=&pmu->cpu[c->index];
+	irq_flags=spinlock_lock_irqsave(&event->pmu->lock);
 	if(event->hw_flags&PERF_EVENT_HW_CYCLE){
-		if(arm_pmu_used[c->index]&BIT(ARMV8_PMU_CYCLE_INDEX)){
-			spinlock_unlock_irqrestore(&arm_pmu_perf.lock,irq_flags);
+		if(state->used&BIT(ARMV8_PMU_CYCLE_INDEX)){
+			spinlock_unlock_irqrestore(&event->pmu->lock,irq_flags);
 			RET(EBUSY);
 		}
 		i=ARMV8_PMU_CYCLE_INDEX;
 	}else{
-		for(i=0;i<end;i++)if(!(arm_pmu_used[c->index]&BIT(i)))break;
+		for(i=0;i<end;i++)if(!(state->used&BIT(i)))break;
 		if(i==end){
-			spinlock_unlock_irqrestore(&arm_pmu_perf.lock,irq_flags);
+			spinlock_unlock_irqrestore(&event->pmu->lock,irq_flags);
 			RET(EBUSY);
 		}
 	}
-	arm_pmu_used[c->index]|=BIT(i);
-	arm_pmu_events[c->index][i]=event;
+	state->used|=BIT(i);
+	state->events[i]=event;
 	event->index=(int)i;
 	event->cpu=c->index;
 	pmu_disable_mask(armv8_counter_mask(i));
@@ -255,28 +254,31 @@ static int armv8_event_add(perf_event*event,unsigned flags){
 	pmu_write_type(i,event->config);
 	pmu_write_counter(i,0);
 	event->last_count=0;
-	spinlock_unlock_irqrestore(&arm_pmu_perf.lock,irq_flags);
+	spinlock_unlock_irqrestore(&event->pmu->lock,irq_flags);
 	return 0;
 }
 
 static void armv8_event_del(perf_event*event,unsigned flags){
 	cpu*c=cpu_get_current();
+	arm_pmu_instance*pmu=event->pmu->private;
+	arm_pmu_cpu_state*state;
 	uintn_t irq_flags;
 	(void)flags;
-	if(!c||event->index<0||c->index>=ARRAYLEN(arm_pmu_events))return;
-	irq_flags=spinlock_lock_irqsave(&arm_pmu_perf.lock);
+	if(!c||event->index<0||c->index>=CPUMASK_MAX_CPUS)return;
+	state=&pmu->cpu[c->index];
+	irq_flags=spinlock_lock_irqsave(&event->pmu->lock);
 	pmu_disable_mask(armv8_counter_mask((unsigned)event->index));
 	pmu_disable_irq_mask(armv8_counter_mask((unsigned)event->index));
 	pmu_clear_overflow(armv8_counter_mask((unsigned)event->index));
-	arm_pmu_events[c->index][event->index]=NULL;
-	arm_pmu_used[c->index]&=~BIT((unsigned)event->index);
+	state->events[event->index]=NULL;
+	state->used&=~BIT((unsigned)event->index);
 	if(event->index==ARMV8_PMU_CYCLE_INDEX)pmu_enable_cycle();
-	spinlock_unlock_irqrestore(&arm_pmu_perf.lock,irq_flags);
+	spinlock_unlock_irqrestore(&event->pmu->lock,irq_flags);
 }
 
 static void armv8_event_start(perf_event*event,unsigned flags){
 	uint64_t mask=armv8_counter_mask((unsigned)event->index);
-	uintn_t irq_flags=spinlock_lock_irqsave(&arm_pmu_perf.lock);
+	uintn_t irq_flags=spinlock_lock_irqsave(&event->pmu->lock);
 	(void)flags;
 	if(event->index==ARMV8_PMU_CYCLE_INDEX)pmu_write_cycle_filter(event->config);
 	else pmu_write_type((unsigned)event->index,event->config);
@@ -289,42 +291,41 @@ static void armv8_event_start(perf_event*event,unsigned flags){
 	}
 	if(event->index==ARMV8_PMU_CYCLE_INDEX)pmu_enable_cycle();
 	else pmu_enable_mask(mask);
-	spinlock_unlock_irqrestore(&arm_pmu_perf.lock,irq_flags);
+	spinlock_unlock_irqrestore(&event->pmu->lock,irq_flags);
 }
 
 static void armv8_event_stop(perf_event*event,unsigned flags){
 	uint64_t mask=armv8_counter_mask((unsigned)event->index);
-	uintn_t irq_flags=spinlock_lock_irqsave(&arm_pmu_perf.lock);
+	uintn_t irq_flags=spinlock_lock_irqsave(&event->pmu->lock);
 	(void)flags;
 	pmu_disable_mask(mask);
 	pmu_disable_irq_mask(mask);
 	pmu_clear_overflow(mask);
 	armv8_event_read_locked(event);
-	spinlock_unlock_irqrestore(&arm_pmu_perf.lock,irq_flags);
+	spinlock_unlock_irqrestore(&event->pmu->lock,irq_flags);
 }
 
 static void armv8_event_reset(perf_event*event){
-	uintn_t flags=spinlock_lock_irqsave(&arm_pmu_perf.lock);
+	uintn_t flags=spinlock_lock_irqsave(&event->pmu->lock);
 	if(event->index>=0)pmu_write_counter((unsigned)event->index,0);
 	event->count=0;
 	event->last_count=0;
-	spinlock_unlock_irqrestore(&arm_pmu_perf.lock,flags);
+	spinlock_unlock_irqrestore(&event->pmu->lock,flags);
 }
 
 static bool armv8_perf_irq(perf_pmu*pmu){
 	cpu*c=cpu_get_current();
+	arm_pmu_instance*instance=pmu->private;
 	perf_event *pending[ARMV8_PMU_CYCLE_INDEX+1];
 	uint64_t status;
 	unsigned i,pending_count=0;
-	(void)pmu;
+	if(!c||c->index>=CPUMASK_MAX_CPUS||arm_pmu_current()!=instance)return false;
 	status=pmu_read_overflow();
 	if(!status)return false;
 	pmu_clear_overflow(status);
-	__atomic_add_fetch(&arm_pmu_overflows,1,__ATOMIC_RELAXED);
-	if(!c||c->index>=ARRAYLEN(arm_pmu_events))return true;
-	spinlock_lock(&arm_pmu_perf.lock);
+	spinlock_lock(&pmu->lock);
 	for(i=0;i<=ARMV8_PMU_CYCLE_INDEX;i++){
-		perf_event*event=arm_pmu_events[c->index][i];
+		perf_event*event=instance->cpu[c->index].events[i];
 		uint64_t preload;
 		if(!event||(status&armv8_counter_mask(i))==0)continue;
 		armv8_event_read_locked(event);
@@ -335,12 +336,19 @@ static bool armv8_perf_irq(perf_pmu*pmu){
 		}
 		pending[pending_count++]=event;
 	}
-	spinlock_unlock(&arm_pmu_perf.lock);
+	spinlock_unlock(&pmu->lock);
 	for(i=0;i<pending_count;i++)perf_event_overflow(pending[i]);
 	return true;
 }
 
+static bool armv8_supports_cpu(perf_pmu*pmu,unsigned cpu_index){
+	arm_pmu_instance*instance=pmu->private;
+	return cpu_index<CPUMASK_MAX_CPUS&&cpumask_test(&instance->cpus,cpu_index)&&
+		instance->cpu[cpu_index].ready;
+}
+
 const perf_pmu_ops armv8_perf_ops={
+	.supports_cpu=armv8_supports_cpu,
 	.event_init=armv8_event_init,
 	.add=armv8_event_add,
 	.del=armv8_event_del,
@@ -350,9 +358,3 @@ const perf_pmu_ops armv8_perf_ops={
 	.reset=armv8_event_reset,
 	.handle_irq=armv8_perf_irq,
 };
-
-void armv8_reset_events(void){
-	memzero(arm_pmu_events,sizeof(arm_pmu_events));
-	memzero(arm_pmu_used,sizeof(arm_pmu_used));
-	arm_pmu_overflows=0;
-}

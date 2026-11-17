@@ -15,7 +15,7 @@
 typedef struct task task;
 #include <kernel/soc/cpu.h>
 
-#define PERF_MAX_PMUS 8
+#define PERF_MAX_PMUS (CPU_MAX_COUNT+8U)
 
 static perf_pmu *perf_pmus[PERF_MAX_PMUS];
 static unsigned perf_pmu_used;
@@ -71,9 +71,16 @@ int perf_pmu_unregister(perf_pmu *pmu){
 }
 
 perf_pmu *perf_pmu_default(void){
-	perf_pmu *pmu;
+	perf_pmu *pmu=NULL;
+	cpu*current=cpu_get_current();
 	uintn_t lock_flags=spinlock_lock_irqsave(&perf_registry_lock);
-	pmu=perf_pmu_used?perf_pmus[0]:NULL;
+	for(unsigned index=0;index<perf_pmu_used;index++){
+		perf_pmu*candidate=perf_pmus[index];
+		if(candidate->ops->supports_cpu&&
+		   (!current||!candidate->ops->supports_cpu(candidate,current->index)))continue;
+		pmu=candidate;
+		break;
+	}
 	spinlock_unlock_irqrestore(&perf_registry_lock,lock_flags);
 	return pmu;
 }
@@ -115,6 +122,7 @@ int perf_event_init(
 ){
 	int r;
 	cpu *current;
+	bool automatic=!pmu;
 	size_t attr_size;
 	if(unlikely(!event))RET(EINVAL);
 	if((r=perf_attr_validate(attr))!=0)return r;
@@ -122,6 +130,7 @@ int perf_event_init(
 	if(unlikely(!pmu||!pmu->registered||!pmu->ops))RET(ENODEV);
 	memzero(event,sizeof(*event));
 	event->pmu=pmu;
+	event->automatic_pmu=automatic;
 	attr_size=attr->size?attr->size:sizeof(*attr);
 	memcpy(&event->attr,attr,attr_size);
 	if(!event->attr.size)event->attr.size=sizeof(*attr);
@@ -130,16 +139,38 @@ int perf_event_init(
 	event->period=event->attr.sample_period;
 	current=cpu_get_current();
 	event->cpu=current?current->index:0;
+	if(pmu->ops->supports_cpu&&
+	   (!current||!pmu->ops->supports_cpu(pmu,current->index)))RET(EXDEV);
 	if(pmu->ops->event_init&&(r=pmu->ops->event_init(event))!=0)return r;
 	return 0;
 }
 
 int perf_event_add(perf_event *event,unsigned flags){
 	uintn_t lock_flags;
+	cpu*current;
 	int r;
 	if(unlikely(!event||!event->pmu||!event->pmu->ops))RET(EINVAL);
 	if(unlikely(!perf_event_on_cpu(event)))RET(EXDEV);
 	if(unlikely(event->added))RET(EALREADY);
+	current=cpu_get_current();
+	if(event->automatic_pmu){
+		perf_pmu*pmu=perf_pmu_default();
+		if(!pmu)RET(ENODEV);
+		if(pmu!=event->pmu||(current&&current->index!=event->cpu)){
+			perf_pmu*previous=event->pmu;
+			uint64_t config=event->config;
+			uint32_t hw_flags=event->hw_flags;
+			event->pmu=pmu;
+			if(pmu->ops->event_init&&(r=pmu->ops->event_init(event))!=0){
+				event->pmu=previous;
+				event->config=config;
+				event->hw_flags=hw_flags;
+				return r;
+			}
+		}
+	}
+	if(event->pmu->ops->supports_cpu&&
+	   (!current||!event->pmu->ops->supports_cpu(event->pmu,current->index)))RET(EXDEV);
 	if(unlikely(event->pmu->ops->add==NULL))RET(EOPNOTSUPP);
 	/* Hold a short PMU reference while the backend reserves hardware. This
 	 * avoids taking registry_lock while holding the PMU's hardware lock. */

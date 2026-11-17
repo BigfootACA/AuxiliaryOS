@@ -33,6 +33,7 @@ typedef struct perf_task_event perf_task_event;
 typedef void (*perf_overflow_fn)(perf_event *event, void *arg);
 
 struct perf_pmu_ops {
+	bool (*supports_cpu)(perf_pmu *pmu, unsigned cpu);
 	int (*event_init)(perf_event *event);
 	int (*add)(perf_event *event, unsigned flags);
 	void (*del)(perf_event *event, unsigned flags);
@@ -68,6 +69,7 @@ struct perf_event {
 	uint32_t hw_flags;
 	bool added;
 	bool enabled;
+	bool automatic_pmu;
 	perf_overflow_fn overflow;
 	void *overflow_arg;
 	void *private;

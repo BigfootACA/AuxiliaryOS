@@ -49,17 +49,14 @@ int of_irq_get_parent(of_node*node,of_node*parent){
 	return ELOOP;
 }
 
-int of_irq_get(of_node*node,int index,unsigned*irq,irq_type*type_out){
+static int of_irq_get_spec(of_node*node,int index,irq_fwspec*spec){
 	const fdt32_t*cell_prop;
 	const fdt32_t*extended;
 	of_node parent;
 	of_phandle_args args;
-	irq_fwspec spec={0};
 	uint32_t cells;
 	int count,len,r;
-	if(irq)*irq=IRQ_SPURIOUS;
-	if(type_out)*type_out=IRQ_TYPE_NONE;
-	if(unlikely(!irq||index<0||!of_node_is_valid(node)))return EINVAL;
+	if(unlikely(!spec||index<0||!of_node_is_valid(node)))return EINVAL;
 	extended=of_get_property(node,"interrupts-extended",&len);
 	if(extended){
 		r=of_parse_phandle_with_args(
@@ -69,7 +66,7 @@ int of_irq_get(of_node*node,int index,unsigned*irq,irq_type*type_out){
 		parent=args.node;
 		cells=(uint32_t)args.args_count;
 		if(!cells||cells>IRQ_FWSPEC_CELLS)return ENOTSUP;
-		for(len=0;len<(int)cells;len++)spec.param[len]=args.args[len];
+		for(len=0;len<(int)cells;len++)spec->param[len]=args.args[len];
 	}else{
 		if(len!=-FDT_ERR_NOTFOUND)return EINVAL;
 		if((r=of_irq_get_parent(node,&parent)))return r;
@@ -83,13 +80,31 @@ int of_irq_get(of_node*node,int index,unsigned*irq,irq_type*type_out){
 		if((size_t)index>=(size_t)count/cells)return ENOENT;
 		for(len=0;len<(int)cells;len++){
 			r=of_read_u32_index(
-				node,"interrupts",index*(int)cells+len,&spec.param[len]
+				node,"interrupts",index*(int)cells+len,&spec->param[len]
 			);
 			if(r<0)return EINVAL;
 		}
 	}
-	spec.fdt=of_node_get_fdt(&parent),spec.node=of_node_legacy_offset(&parent),spec.param_count=cells;
+	spec->fdt=of_node_get_fdt(&parent),spec->node=of_node_legacy_offset(&parent),spec->param_count=cells;
+	return 0;
+}
+
+int of_irq_get(of_node*node,int index,unsigned*irq,irq_type*type_out){
+	irq_fwspec spec={0};
+	int r;
+	if(irq)*irq=IRQ_SPURIOUS;
+	if(type_out)*type_out=IRQ_TYPE_NONE;
+	if(unlikely(!irq))return EINVAL;
+	if((r=of_irq_get_spec(node,index,&spec))!=0)return r;
 	return irq_domain_resolve(&spec,irq,type_out);
+}
+
+int of_irq_get_affinity(of_node*node,int index,cpumask_t*mask){
+	irq_fwspec spec={0};
+	int r;
+	if(unlikely(!mask))return EINVAL;
+	if((r=of_irq_get_spec(node,index,&spec))!=0)return r;
+	return irq_domain_get_affinity(&spec,mask);
 }
 
 static int of_irq_resolve_cells(

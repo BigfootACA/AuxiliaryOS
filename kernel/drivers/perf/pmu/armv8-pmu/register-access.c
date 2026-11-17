@@ -10,38 +10,26 @@
 #include <kernel/soc/cpu.h>
 #include "armv8-pmu.h"
 
-typedef struct arm_pmu_cpu_state{
-	unsigned counters;
-	unsigned cycle_width;
-	uint64_t supported_events;
-	bool ready;
-}arm_pmu_cpu_state;
-
-static arm_pmu_cpu_state arm_pmu_cpu[PAGE_SIZE/sizeof(cpu*)];
-
 static arm_pmu_cpu_state*arm_pmu_current_state(void){
 	cpu*c=cpu_get_current();
-	if(!c||c->index>=ARRAYLEN(arm_pmu_cpu))return NULL;
-	return &arm_pmu_cpu[c->index];
+	arm_pmu_instance*pmu=arm_pmu_current();
+	if(!c||!pmu||c->index>=ARRAYLEN(pmu->cpu))return NULL;
+	return &pmu->cpu[c->index];
 }
 
 unsigned arm_pmu_current_counters(void){
 	arm_pmu_cpu_state*state=arm_pmu_current_state();
-	return state&&state->ready?state->counters:arm_pmu_counters;
+	return state&&state->ready?state->counters:0;
 }
 
 unsigned arm_pmu_current_cycle_width(void){
 	arm_pmu_cpu_state*state=arm_pmu_current_state();
-	return state&&state->ready?state->cycle_width:arm_pmu_cycle_width;
+	return state&&state->ready?state->cycle_width:32;
 }
 
 uint64_t arm_pmu_current_events(void){
 	arm_pmu_cpu_state*state=arm_pmu_current_state();
-	return state&&state->ready?state->supported_events:arm_pmu_supported_events;
-}
-
-void arm_pmu_reset_cpu_states(void){
-	memzero(arm_pmu_cpu,sizeof(arm_pmu_cpu));
+	return state&&state->ready?state->supported_events:0;
 }
 
 uint64_t pmu_read_pmcr(void){
@@ -155,24 +143,27 @@ void pmu_write_type(unsigned index,uint64_t value){
 }
 
 bool pmu_available(void){
-	return arm_pmu_present;
+	arm_pmu_cpu_state*state=arm_pmu_current_state();
+	return state&&state->ready;
 }
 
 unsigned pmu_counter_count(void){
-	if(arm_pmu_present)return arm_pmu_current_counters();
+	if(pmu_available())return arm_pmu_current_counters();
 	return 0;
 }
 
 uint64_t pmu_cycle_read(void){
-	if(arm_pmu_present)return pmu_read_cycle();
+	if(pmu_available())return pmu_read_cycle();
 	return 0;
 }
 
 void pmu_init_cpu(void){
 	arm_pmu_cpu_state*state;
-	uint64_t pmcr,pmceid0,pmceid1;
-	if(unlikely(!arm_pmu_present))return;
+	uint64_t dfr0,version,pmcr,pmceid0,pmceid1;
 	if(unlikely(!(state=arm_pmu_current_state())))return;
+	__asm__ volatile("mrs %0, id_aa64dfr0_el1":"=r"(dfr0));
+	version=(dfr0>>8)&0xf;
+	if(version==0||version==0xf)return;
 	pmcr=pmu_read_pmcr();
 	pmu_disable_mask(~0ULL);
 	pmu_disable_irq_mask(~0ULL);
@@ -185,8 +176,8 @@ void pmu_init_cpu(void){
 	state->counters=MIN((unsigned)((pmcr>>ARMV8_PMCR_N_SHIFT)&ARMV8_PMCR_N_MASK),ARMV8_PMU_MAX_GENERAL);
 	state->cycle_width=(pmcr&ARMV8_PMCR_LC)?64:32;
 	state->supported_events=(pmceid0&0xffffffffULL)|((pmceid1&0xffffffffULL)<<32);
-	state->ready=true;
 	pmu_write_pmcr(pmcr|ARMV8_PMCR_E|ARMV8_PMCR_LC);
 	pmu_enable_cycle();
-	arm_pmu_enable_irqs();
+	if(arm_pmu_enable_irqs()!=0)return;
+	state->ready=true;
 }
