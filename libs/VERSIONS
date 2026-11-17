@@ -1,8 +1,9 @@
 # Submodule pins.  The gitlink is authoritative; this file is checked by
 # utils/test-libs-pins.sh.  libcxxabi shares the libcxx submodule.
 # libcxx is a local filtered clone for now; the upstream URL is to be uploaded.
+libs/acpica/upstream 8a54b2a8c4bc2a60d1ddaba4a1ffebe38c2a0062 R2025_04_04
 libs/berkeley-softfloat-3/upstream f74b1e48110ac3a27dd49b787d164e55e42d81d1 Release-3e
-libs/bzip2/upstream 6a8690fc8d26c815e798c588f796eabe9d684cf0 bzip2-1.0.8
+libs/bzip2/upstream f5dfc96063fef2d9c5446d0733867d899ef9b942 master-f5dfc96
 libs/cjson/upstream acc76239bee01d8e9c858ae2cab296704e52d916 v1.7.18
 libs/freetype2/upstream 526ec5c47b9ebccc4754c85ac0c0cdf7c85a5e9b VER-2-14-1
 libs/libcxx/upstream d1a4efba9996182b302fb445c5a959af98593c36 948bffa
@@ -15,9 +16,9 @@ libs/hivex/upstream 7996d79cf910758fcb29554e83f44c94560f170d v1.3.24
 libs/libpng/upstream cd952f49f95bb27154ae77dbb103032d95f6e580 v1.6.59
 libs/libtsm/upstream 6ef38081955dce12ed4b13dd74db91bb9d4e4cb1 master-6ef3808
 libs/lua/upstream 6e22fedb74cf0c9b6656e9fce8b7331db847c605 v5.4.8
-libs/lz4/upstream ebb370ca83af193212df4dcbadcc5d87bc0de2f0 v1.10.0
+libs/lz4/upstream 7ba57721e72d985feb9a9046ca1e58eaaeb756cb master-7ba5772
 libs/lvgl/upstream 7f07a129e8d77f4984fff8e623fd5be18ff42e74 v9.2.2
-libs/lzma/upstream 5e96a8279489832924056b1fa82f29d5837c9469 25.01
+libs/lzma/upstream b88c6bc09339de32f7d18bbab900686b244f42ba 26.05
 libs/mbedtls/upstream 068ff080b369adfac81509f9b57b2afabaf82dc5 mbedtls-3.6.7
 libs/monocypher/upstream 0d85f98c9d9b0227e42cf795cb527dff372b40a4 4.0.2
 libs/mxml/upstream 0237559fdbcecae34157b547aa2b99e12de305a2 v3.3
