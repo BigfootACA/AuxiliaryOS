@@ -114,14 +114,19 @@ static efi_status efiapi extract(const efi_hii_config_access_protocol*this,const
 		const char16*names=request?find(request,L"&One"):NULL;
 		if(!names)return EFI_INVALID_PARAMETER;
 		char16 values[]=L"&One=00&Two=01&Three=02";
+		char16 aliases[]=L"&One=00&Three=02";
 		static const char16 digits[]=L"0123456789abcdef";
 		values[5]=digits[blocks[id][0]>>4];
 		values[6]=digits[blocks[id][0]&15];
+		aliases[5]=values[5];
+		aliases[6]=values[6];
+		const char16*body=contract->browser_alias?aliases:values;
+		size_t body_units=length(body)+1;
 		size_t prefix=names-request;
-		status=boot->alloc_pool(efi_bs_data,(prefix+sizeof(values)/sizeof(char16))*sizeof(char16),(void**)result);
+		status=boot->alloc_pool(efi_bs_data,(prefix+body_units)*sizeof(char16),(void**)result);
 		if(status==EFI_SUCCESS){
 			memcpy(*result,request,prefix*sizeof(char16));
-			memcpy(*result+prefix,values,sizeof(values));
+			memcpy(*result+prefix,body,body_units*sizeof(char16));
 		}
 		return status;
 	}
@@ -396,7 +401,8 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 		if(contract->browser_names)numeric.question.varstore_info.var_name=2;
 		memcpy(bytes+at,&numeric,sizeof(numeric)); at+=sizeof(numeric);
 		numeric.question.question_id=2;
-		numeric.question.varstore_info.var_offset=contract->browser_names?3:1;
+		numeric.question.varstore_info.var_offset=contract->browser_alias?
+			(contract->browser_names?2:0):(contract->browser_names?3:1);
 		memcpy(bytes+at,&numeric,sizeof(numeric)); at+=sizeof(numeric);
 		memcpy(bytes+at,&ref,sizeof(ref)); at+=sizeof(ref);
 		memcpy(bytes+at,&end,sizeof(end)); at+=sizeof(end);

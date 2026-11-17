@@ -235,6 +235,11 @@ static void native(const char*mode){
 				if(mode[0]=='K')check(first->value.u8==7&&first->changed&&second->value.u8==5&&second->changed,
 					"failed discard preserves every edit");
 				if(!ended)efi_hii_browser_clear(browser);
+			}else if(mode&&(mode[0]=='F'||mode[0]=='G')){
+				efi_key_data defaults={.key={.scan_code=SCAN_F9}};
+				efi_key_data submit={.key={.scan_code=SCAN_F10}};
+				check(efi_hii_browser_key(browser,&defaults)==EFI_SUCCESS,"load defaults for routed storage");
+				check(efi_hii_browser_key(browser,&submit)==EFI_SUCCESS,"submit routed defaults");
 			}else if(mode&&mode[0]=='t'){
 				efi_key_data edit_string={.key={.unicode_char='X'}};
 				efi_key_data next={.key={.scan_code=SCAN_DOWN}};
@@ -291,7 +296,30 @@ static void native(const char*mode){
 					(void)efi_hii_browser_key(browser,&cancel);
 				}
 				if(timer)(void)efi_event_close(domain,timer);
-			}else if(mode&&(mode[0]=='b'||mode[0]=='j'||mode[0]=='h'||mode[0]=='n'||mode[0]=='l'||mode[0]=='f'||mode[0]=='N'||mode[0]=='I')){
+			}else if(mode&&(mode[0]=='b'||mode[0]=='j'||mode[0]=='h'||mode[0]=='n'||mode[0]=='l'||mode[0]=='f'||mode[0]=='N'||mode[0]=='A'||mode[0]=='B'||mode[0]=='I')){
+				if(mode[0]=='A'){
+					uintn_t local=0;
+					if(check(efi_domain_allocate_owned(domain,efi_bs_data,1,VM_READ|VM_WRITE,&local)==EFI_SUCCESS,
+						"allocate aliased BrowserCallback arguments")){
+						uintn_t capacity=256;
+						memcpy((void*)mm_phys_to_virt(local),&capacity,sizeof(capacity));
+						uint64_t args[]={browser->interface,local,local+64,true,0,0};
+						check(efi_hii_browser_method(NULL,browser,EFI_FORM_BROWSER_BROWSER_CALLBACK,args)==EFI_SUCCESS&&
+							!wcscmp((void*)mm_phys_to_virt(local+64),L"One=03&Three=02"),
+							"BrowserCallback returns each shared name once");
+						static const char16 change[]=L"One=05";
+						capacity=sizeof(change);
+						memcpy((void*)mm_phys_to_virt(local),&capacity,sizeof(capacity));
+						memcpy((void*)mm_phys_to_virt(local+64),change,sizeof(change));
+						args[3]=false;
+						efi_hii_browser_session*session=browser_session(browser);
+						efi_hii_ifr_question*first=efi_hii_ifr_question_find(session->set,1);
+						efi_hii_ifr_question*second=efi_hii_ifr_question_find(session->set,2);
+						check(efi_hii_browser_method(NULL,browser,EFI_FORM_BROWSER_BROWSER_CALLBACK,args)==EFI_SUCCESS&&
+							first->value.u8==5&&second->value.u8==5,"BrowserCallback synchronizes shared names");
+						(void)efi_domain_free_owned(domain,local,1);
+					}
+				}
 				efi_key_data change={.key={.unicode_char='+'}};
 				efi_key_data submit={.key={.scan_code=SCAN_F10}};
 				efi_key_data cancel={.key={.scan_code=SCAN_ESC}};
@@ -372,6 +400,11 @@ wait_child:
 			goto done;
 		}
 		check(!task_join(child,&code)&&!code,"ConfigAccess browser fixture completes the flow");
+		if(mode&&(mode[0]=='A'||mode[0]=='B')){
+			efi_hii_browser_session*session=browser_session(browser);
+			efi_hii_ifr_question*alias=session?efi_hii_ifr_question_find(session->set,2):NULL;
+			check(alias&&alias->value.u8==7,"questions sharing storage observe the same edit");
+		}
 		if(mode&&mode[0]=='y')check(!browser_session(browser),"cleared route leaves no browser session");
 		if(mode&&(mode[0]=='h'||mode[0]=='f'||mode[0]=='N')){
 			efi_hii_browser_session*session=browser_session(browser);
@@ -402,7 +435,7 @@ static int configaccess_selftest(void){
 	check(efi_hii_config_body(empty,&header,true,&error)==EFI_SUCCESS,
 		"configuration responses accept empty name/value strings");
 	native(NULL);
-	static const char*const modes[]={"s","x","u","v","a","d","q","r","t","e","p","m","c","k","b","j","h","n","l","f","o","i","w","g","y","z","E","N","I","J","K","L"};
+	static const char*const modes[]={"s","x","u","v","a","d","q","r","t","e","p","m","c","k","b","j","h","n","l","f","o","i","w","g","y","z","E","N","A","B","F","G","I","J","K","L"};
 	for(size_t i=0;i<ARRAY_SIZE(modes);i++)native(modes[i]);
 	log_info("EFI ConfigAccess self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;

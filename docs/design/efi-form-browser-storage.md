@@ -4,6 +4,9 @@ For buffer and name/value stores the browser obtains a committed snapshot
 through ConfigRouting and ConfigAccess ExtractConfig before accepting edits.
 Questions hold the edit values. An invalid or failed extraction fails SendForm
 without making the storage editable.
+Overlapping buffer questions and name/value questions with the same name share
+their edits. Repeated name/value declarations must agree on width and string
+representation; incompatible declarations are rejected during extraction.
 
 Submit builds a snapshot of the entire storage, starting with committed data
 and overlaying the selected dirty questions. ConfigRouting passes this snapshot

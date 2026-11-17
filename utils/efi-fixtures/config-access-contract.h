@@ -57,6 +57,7 @@ typedef struct config_access_contract{
 	bool browser_buffer;
 	bool browser_names;
 	bool browser_empty_names;
+	bool browser_alias;
 	bool browser_route_pause;
 	bool browser_extract_fail;
 	bool browser_extract_pause;

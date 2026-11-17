@@ -74,9 +74,10 @@ static efi_status run(efi_handle image){
 	contract.mode=mode=='t'?CONFIG_ACCESS_BROWSER_STRING:mode?CONFIG_ACCESS_BROWSER_REQUEST:CONFIG_ACCESS_NORMAL;
 	contract.browser_remove=mode=='p';
 	contract.browser_concurrent=mode=='m'||mode=='k'||mode=='c';
-	contract.browser_buffer=mode=='b'||mode=='j'||mode=='h'||mode=='o'||mode=='w'||mode=='g'||mode=='y'||mode=='z'||mode=='E'||mode=='N'||mode=='L'||mode=='K';
-	contract.browser_names=mode=='n'||mode=='l'||mode=='f'||mode=='i'||mode=='I';
+	contract.browser_buffer=mode=='b'||mode=='j'||mode=='h'||mode=='o'||mode=='w'||mode=='g'||mode=='y'||mode=='z'||mode=='E'||mode=='N'||mode=='B'||mode=='F'||mode=='L'||mode=='K';
+	contract.browser_names=mode=='n'||mode=='l'||mode=='f'||mode=='i'||mode=='A'||mode=='G'||mode=='I';
 	contract.browser_empty_names=mode=='I';
+	contract.browser_alias=mode=='A'||mode=='B';
 	contract.browser_route_pause=mode=='o'||mode=='i'||mode=='y'||mode=='z';
 	contract.browser_extract_fail=mode=='w'||mode=='E';
 	contract.browser_extract_pause=mode=='L';
@@ -186,6 +187,18 @@ static efi_status run(efi_handle image){
 	if(mode=='L'){
 		REQUIRE(request==EFI_BROWSER_ACTION_REQUEST_SUBMIT&&contract.routes[0]==1&&
 			contract.routed_first_value==5&&!contract.callback_failed);
+		REQUIRE(boot->unload_image(driver)==EFI_SUCCESS&&contract.unloads==1);
+		return EFI_SUCCESS;
+	}
+	if(mode=='F'||mode=='G'){
+		REQUIRE(request==EFI_BROWSER_ACTION_REQUEST_SUBMIT&&contract.routes[0]==1&&
+			contract.routed_first_value==0&&!contract.callback_failed);
+		REQUIRE(boot->unload_image(driver)==EFI_SUCCESS&&contract.unloads==1);
+		return EFI_SUCCESS;
+	}
+	if(contract.browser_alias){
+		REQUIRE(request==EFI_BROWSER_ACTION_REQUEST_SUBMIT&&contract.routes[0]==1&&
+			contract.routed_first_value==7&&!contract.callback_failed);
 		REQUIRE(boot->unload_image(driver)==EFI_SUCCESS&&contract.unloads==1);
 		return EFI_SUCCESS;
 	}
