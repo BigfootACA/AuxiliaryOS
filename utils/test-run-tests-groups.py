@@ -77,6 +77,15 @@ class Runner(unittest.TestCase):
             prefix='runner-groups-', dir=os.environ.get('O', RUNNER.parent.parent))
         self.addCleanup(self.scratch.cleanup)
         self.directory = Path(self.scratch.name)
+        # Keep nested host checks away from the staged tree and build output.
+        self.runner = self.directory / 'tree' / 'utils' / 'run-tests.sh'
+        self.runner.parent.mkdir(parents=True)
+        self.runner.symlink_to(RUNNER)
+        (self.runner.parent / 'qemu-dumpdtb.sh').symlink_to(
+            RUNNER.with_name('qemu-dumpdtb.sh'))
+        ownership = self.runner.parent / 'check-esysmgr-network-ownership.sh'
+        ownership.write_text('#!/bin/sh\nexit 0\n')
+        ownership.chmod(0o755)
         self.output = self.directory / 'output'
         self.output.mkdir()
         for name in ('kernel.kern', 'initramfs.cpio', 'test-initramfs.cpio',
@@ -149,7 +158,7 @@ output.write_text(text + 'Powering off\n')
             env['FAKE_MISSING_SUITE'] = '1'
         if zero_passed:
             env['FAKE_ZERO_PASSED'] = '1'
-        return subprocess.run(['bash', str(RUNNER), '-k', '-j', '2'], env=env,
+        return subprocess.run(['bash', str(self.runner), '-k', '-j', '2'], env=env,
                               capture_output=True, text=True, timeout=30)
 
     def test_real_runner_alias_and_logs(self):
