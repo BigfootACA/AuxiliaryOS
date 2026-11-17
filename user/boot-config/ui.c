@@ -689,32 +689,40 @@ static void boot_data_load(boot_config_app*app){
 	lv_textarea_set_text(app->data_path,"");
 	lv_textarea_set_text(app->data_options,"");
 	if(device){
-		if(device->type==BCD_DEVICE_PARTITION&&device->partition_style==1){
+		bcd_device_kind kind=bcd_device_get_kind(device);
+		if(kind==BCD_DEVICE_KIND_MBR_PARTITION||
+			kind==BCD_DEVICE_KIND_MBR_DISK){
 			char signature[16],offset[32];
 			snprintf(signature,sizeof(signature),"%08x",device->disk_signature);
 			snprintf(offset,sizeof(offset),"%016llx",
 				(unsigned long long)device->partition_offset);
 			lv_textarea_set_text(app->data_signature,signature);
 			lv_textarea_set_text(app->data_offset,offset);
-			type=2;
-		}else if(device->type==BCD_DEVICE_PARTITION){
+			type=kind==BCD_DEVICE_KIND_MBR_DISK?BOOT_DATA_MBR_DISK:
+				BOOT_DATA_MBR_PARTITION;
+		}else if(kind==BCD_DEVICE_KIND_GPT_PARTITION||
+			kind==BCD_DEVICE_KIND_GPT_DISK){
 			char disk[40],partition[40];
 			bcd_guid_format(&device->disk,disk,sizeof(disk));
 			bcd_guid_format(&device->partition,partition,sizeof(partition));
 			lv_textarea_set_text(app->data_disk,disk);
 			lv_textarea_set_text(app->data_partition,partition);
-			type=1;
-		}else if(device->type==BCD_DEVICE_LOCATE&&
-			device->local_type==BCD_LOCAL_VIRTUAL_DISK)type=4;
-		else if(device->type==BCD_DEVICE_DISK)type=3;
+			type=kind==BCD_DEVICE_KIND_GPT_DISK?BOOT_DATA_GPT_DISK:
+				BOOT_DATA_GPT_PARTITION;
+		}else if(kind==BCD_DEVICE_KIND_LOCATE)type=BOOT_DATA_LOCATE;
+		else if(kind==BCD_DEVICE_KIND_WIM)type=BOOT_DATA_WIM;
+		else if(kind==BCD_DEVICE_KIND_VHD)type=BOOT_DATA_VHD;
 	}
-	if(type==3&&text&&!strncmp(text,"ramdisk=[",9)){
-		const char*closing=strchr(text+9,']');
-		const char*comma=closing?strrchr(closing+1,','):NULL;
-		if(closing&&comma){
-			char*container=strndup(text+9,(size_t)(closing-text-9));
-			char*path=strndup(closing+1,(size_t)(comma-closing-1));
-			char*options=strndup(comma+1,strlen(comma+1));
+	if((type==BOOT_DATA_WIM||type==BOOT_DATA_VHD)&&text){
+		size_t prefix=type==BOOT_DATA_WIM?9:5;
+		const char*closing=strchr(text+prefix,']');
+		const char*comma=type==BOOT_DATA_WIM&&closing?
+			strrchr(closing+1,','):NULL;
+		const char*end=type==BOOT_DATA_WIM?comma:text+strlen(text);
+		if(closing&&end){
+			char*container=strndup(text+prefix,(size_t)(closing-text-prefix));
+			char*path=strndup(closing+1,(size_t)(end-closing-1));
+			char*options=comma?strndup(comma+1,strlen(comma+1)):strdup("");
 			if(container)lv_textarea_set_text(app->data_container,container);
 			if(path)lv_textarea_set_text(app->data_path,path);
 			if(options)lv_textarea_set_text(app->data_options,options);
@@ -740,24 +748,37 @@ static void boot_data_save(lv_event_t*event){
 	int result=-1;
 	if(!object){errno=EINVAL;goto done;}
 	switch(form){
-	case 0:if(!(text=strdup("boot")))goto done;break;
-	case 1:{
+	case BOOT_DATA_BOOT:if(!(text=strdup("boot")))goto done;break;
+	case BOOT_DATA_GPT_PARTITION:{
 		if(asprintf(&text,"partition=%s:%s",
 			lv_textarea_get_text(app->data_disk),
 			lv_textarea_get_text(app->data_partition))<0)text=NULL;
 	}break;
-	case 2:{
+	case BOOT_DATA_MBR_PARTITION:{
 		if(asprintf(&text,"partition=mbr:%s:%s",
 			lv_textarea_get_text(app->data_signature),
 			lv_textarea_get_text(app->data_offset))<0)text=NULL;
 	}break;
-	case 3:{
+	case BOOT_DATA_WIM:{
 		if(asprintf(&text,"ramdisk=[%s]%s,%s",
 			lv_textarea_get_text(app->data_container),
 			lv_textarea_get_text(app->data_path),
 			lv_textarea_get_text(app->data_options))<0)text=NULL;
 	}break;
-	case 4:text=strdup("locate=virtualdisk");break;
+	case BOOT_DATA_LOCATE:text=strdup("locate=virtualdisk");break;
+	case BOOT_DATA_VHD:{
+		if(asprintf(&text,"vhd=[%s]%s",
+			lv_textarea_get_text(app->data_container),
+			lv_textarea_get_text(app->data_path))<0)text=NULL;
+	}break;
+	case BOOT_DATA_GPT_DISK:{
+		if(asprintf(&text,"disk=%s",
+			lv_textarea_get_text(app->data_disk))<0)text=NULL;
+	}break;
+	case BOOT_DATA_MBR_DISK:{
+		if(asprintf(&text,"disk=mbr:%s",
+			lv_textarea_get_text(app->data_signature))<0)text=NULL;
+	}break;
 	default:errno=EINVAL;
 	}
 	if(!text)goto done;
@@ -784,8 +805,10 @@ static void boot_data_clicked(lv_event_t*event){
 	static const char*const elements[]={N_("Application device"),N_("OS device")};
 	static const char*const forms[]={
 		N_("Current boot"),N_("GPT partition"),N_("MBR partition"),
-		N_("WIM image"),N_("Virtual disk"),
+		N_("WIM image"),N_("Virtual disk locate"),N_("VHD image"),
+		N_("GPT disk"),N_("MBR disk"),
 	};
+	lv_obj_t*tabs,*device,*identifiers,*file;
 	if(!object){
 		snprintf(app->status,sizeof(app->status),"%s",_("Select a boot entry"));
 		boot_schedule(app);
@@ -794,18 +817,27 @@ static void boot_data_clicked(lv_event_t*event){
 	app->dialog_kind=BOOT_CONFIG_DIALOG_BOOT_DATA;
 	app->edit_object=object,app->input=NULL,app->app_item=NULL;
 	app->dialog=aux_m3_dialog(app->screen,_("Boot data"),NULL);
-	lv_obj_set_scroll_dir(lv_msgbox_get_content(app->dialog),LV_DIR_VER);
-	app->data_element=boot_dialog_dropdown(app,_("Element"),elements,2,0);
-	app->data_type=boot_dialog_dropdown(app,_("Type"),forms,5,0);
-	app->data_disk=boot_dialog_input(app,_("Disk"),
+	tabs=boot_dialog_tabs(app);
+	device=boot_dialog_tab(tabs,"Device");
+	identifiers=boot_dialog_tab(tabs,"Disk");
+	file=boot_dialog_tab(tabs,"File");
+	app->data_element=boot_dialog_dropdown_on(device,
+		_("Element"),elements,2,0);
+	app->data_type=boot_dialog_dropdown_on(device,_("Type"),forms,
+		sizeof(forms)/sizeof(forms[0]),0);
+	app->data_disk=boot_dialog_input_on(device,_("Disk"),
 		"{aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}",NULL);
-	app->data_partition=boot_dialog_input(app,_("Partition"),
+	app->data_partition=boot_dialog_input_on(device,_("Partition"),
 		"{01234567-89ab-cdef-0123-456789abcdef}",NULL);
-	app->data_signature=boot_dialog_input(app,_("MBR signature"),"00000000",NULL);
-	app->data_offset=boot_dialog_input(app,_("MBR offset"),"0000000000000000",NULL);
-	app->data_container=boot_dialog_input(app,_("WIM container"),"boot",NULL);
-	app->data_path=boot_dialog_input(app,_("WIM path"),"\\sources\\boot.wim",NULL);
-	app->data_options=boot_dialog_input(app,_("WIM options"),
+	app->data_signature=boot_dialog_input_on(identifiers,
+		_("MBR signature"),"00000000",NULL);
+	app->data_offset=boot_dialog_input_on(identifiers,
+		_("MBR offset"),"0000000000000000",NULL);
+	app->data_container=boot_dialog_input_on(identifiers,
+		_("File container"),"boot",NULL);
+	app->data_path=boot_dialog_input_on(file,_("File path"),
+		"\\sources\\boot.wim",NULL);
+	app->data_options=boot_dialog_input_on(file,_("WIM options"),
 		"{00000000-0000-0000-0000-000000000000}",NULL);
 	lv_obj_add_event_cb(app->data_element,boot_data_changed,LV_EVENT_VALUE_CHANGED,app);
 	lv_obj_add_event_cb(app->data_type,boot_data_changed,LV_EVENT_VALUE_CHANGED,app);
@@ -817,6 +849,7 @@ static void boot_data_clicked(lv_event_t*event){
 		boot_data_save,LV_EVENT_CLICKED,app);
 	lv_obj_add_event_cb(aux_m3_dialog_action(app->dialog,_("Cancel")),
 		boot_dialog_cancel,LV_EVENT_CLICKED,app);
+	lv_tabview_set_active(tabs,0,LV_ANIM_OFF);
 }
 
 static void boot_open_edit_dialog(

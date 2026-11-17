@@ -538,6 +538,7 @@ int bcd_object_set_boolean(bcd_object*object,uint32_t type,bool value){
 
 int bcd_element_set_device(bcd_element*element,const bcd_device*device){
 	if(!element||!device)return -(errno=EINVAL);
+	if(bcd_device_validate(device)<0)return -1;
 	return bcd_element_set_binary(element,device->payload?device->payload:device->raw,
 		device->length);
 }

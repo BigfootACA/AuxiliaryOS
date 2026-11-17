@@ -11,6 +11,9 @@
 #include<sys/stat.h>
 #include<unistd.h>
 
+#define BCD_DEVICE_RECORD_MIN 0x48U
+#define BCD_DEVICE_FILE_MIN 0x7cU
+
 static int hex_digit(char c){
 	if(c>='0'&&c<='9')return c-'0';
 	if(c>='a'&&c<='f')return c-'a'+10;
@@ -127,6 +130,10 @@ static uint64_t get_le64(const uint8_t*data){
 	return value;
 }
 
+static void put_le32(uint8_t*data,uint32_t value){
+	for(size_t i=0;i<4;i++)data[i]=(uint8_t)(value>>(i*8));
+}
+
 static void put_le64(uint8_t*data,uint64_t value){
 	for(size_t i=0;i<8;i++)data[i]=(uint8_t)(value>>(i*8));
 }
@@ -147,10 +154,90 @@ static void guid_from_disk(bcd_guid*guid,const uint8_t*in){
 	memcpy(guid->bytes+8,in+8,8);
 }
 
+static bool device_file_path(
+	const uint8_t*raw,size_t length,size_t*offset,size_t*path_length
+){
+	uint32_t size,nested;
+	size_t total;
+	if(length<0x50)return false;
+	size=get_le32(raw+0x18),nested=get_le32(raw+0x4c);
+	if(size<BCD_DEVICE_FILE_MIN||(size_t)size+0x10!=length||
+		nested<BCD_DEVICE_RECORD_MIN)
+		return false;
+	total=(size_t)nested+0x44;
+	if(total>length)return false;
+	*offset=total,*path_length=length-total;
+	return *path_length>=2&&!(*path_length&1);
+}
+
+static bool device_path_valid(const uint8_t*raw,size_t length){
+	size_t offset=0,path_length=0;
+	char*text;
+	bool valid=false;
+	if(!device_file_path(raw,length,&offset,&path_length))return false;
+	if(get_le16(raw+offset+path_length-2))return false;
+	for(size_t index=offset;index+2<offset+path_length;index+=2)
+		if(!get_le16(raw+index))return false;
+	if(bcd_utf16_to_utf8(raw+offset,path_length,&text)<0)return false;
+	valid=text[0]=='\\';
+	free(text);
+	return valid;
+}
+
+int bcd_device_validate(const bcd_device*device){
+	const uint8_t*raw;
+	uint32_t size;
+	uint8_t local;
+	if(!device)return -(errno=EINVAL);
+	raw=device->payload?device->payload:device->raw;
+	if(device->length<BCD_DEVICE_SIZE)return -(errno=EINVAL);
+	size=get_le32(raw+0x18);
+	if(size<BCD_DEVICE_RECORD_MIN||
+		(size_t)size+0x10!=device->length)return -(errno=EINVAL);
+	if(raw[0x10]!=device->type)return -(errno=EINVAL);
+	switch(device->type){
+	case BCD_DEVICE_DISK:
+		if(size<BCD_DEVICE_FILE_MIN)return -(errno=EINVAL);
+		local=raw[0x20];
+		if(local!=BCD_LOCAL_RAMDISK&&local!=BCD_LOCAL_VIRTUAL_DISK)
+			return -(errno=EINVAL);
+		if(get_le32(raw+0x44)!=BCD_DEVICE_BOOT&&
+			get_le32(raw+0x44)!=BCD_DEVICE_PARTITION)
+			return -(errno=EINVAL);
+		if(get_le32(raw+0x44)==BCD_DEVICE_PARTITION){
+			uint32_t style=get_le32(raw+0x68);
+			if(style>1)return -(errno=EINVAL);
+		}
+		if(!device_path_valid(raw,device->length))return -(errno=EINVAL);
+		break;
+	case BCD_DEVICE_BOOT:
+		if(size!=BCD_DEVICE_RECORD_MIN)return -(errno=EINVAL);
+		break;
+	case BCD_DEVICE_LEGACY_PARTITION:
+	case BCD_DEVICE_PARTITION:
+		if(size!=BCD_DEVICE_RECORD_MIN||get_le32(raw+0x34)>1||
+			(device->type==BCD_DEVICE_LEGACY_PARTITION&&
+			get_le32(raw+0x34)!=1))return -(errno=EINVAL);
+		break;
+	case BCD_DEVICE_LOCATE:
+		if(size!=BCD_DEVICE_RECORD_MIN||raw[0x30]>BCD_LOCAL_VIRTUAL_DISK)
+			return -(errno=EINVAL);
+		break;
+	default:
+		break;
+	}
+	return 0;
+}
+
 bool bcd_device_parse(const void*data,size_t length,bcd_device*device){
 	const uint8_t*raw=data;
+	uint32_t size;
 	if(!data||!device||length<BCD_DEVICE_SIZE)return false;
-	if(get_le64(raw+0x18)>length-0x10||get_le64(raw+0x18)<0x10)return false;
+	size=get_le32(raw+0x18);
+	if(size<BCD_DEVICE_RECORD_MIN||(size_t)size+0x10!=length){
+		errno=EINVAL;
+		return false;
+	}
 	memset(device,0,sizeof(*device));
 	memcpy(device->raw,raw,BCD_DEVICE_SIZE);
 	device->length=length;
@@ -161,7 +248,7 @@ bool bcd_device_parse(const void*data,size_t length,bcd_device*device){
 	guid_from_disk(&device->parent,raw);
 	device->type=raw[0x10];
 	device->local_type=raw[device->type==BCD_DEVICE_DISK?0x20:0x30];
-	device->flags=(uint32_t)get_le64(raw+0x14),device->size=get_le64(raw+0x18);
+	device->flags=get_le32(raw+0x14),device->size=size;
 	device->partition_style=get_le32(raw+0x34);
 	if(device->type==BCD_DEVICE_PARTITION&&device->partition_style==1){
 		device->partition_offset=get_le64(raw+0x20);
@@ -169,6 +256,10 @@ bool bcd_device_parse(const void*data,size_t length,bcd_device*device){
 	}else{
 		guid_from_disk(&device->partition,raw+0x20);
 		guid_from_disk(&device->disk,raw+0x38);
+	}
+	if(bcd_device_validate(device)<0){
+		bcd_device_clear(device);
+		return false;
 	}
 	return true;
 }
@@ -179,13 +270,13 @@ void bcd_device_init(bcd_device*device,bcd_device_type type){
 	device->type=(uint8_t)type;
 	device->raw[0x10]=device->type;
 	device->length=BCD_DEVICE_SIZE,device->size=BCD_DEVICE_SIZE-0x10;
-	put_le64(device->raw+0x18,device->size);
+	put_le32(device->raw+0x18,(uint32_t)device->size);
 }
 
 static void device_refresh_raw(bcd_device*device){
 	device->raw[0x10]=device->type,device->raw[0x30]=device->local_type;
 	guid_to_disk(device->raw,&device->parent);
-	put_le64(device->raw+0x18,device->size);
+	put_le32(device->raw+0x18,(uint32_t)device->size);
 	guid_to_disk(device->raw+0x20,&device->partition);
 	guid_to_disk(device->raw+0x38,&device->disk);
 }
@@ -225,6 +316,26 @@ int bcd_device_set_mbr(bcd_device*device,uint32_t signature,uint64_t offset){
 	return 0;
 }
 
+int bcd_device_set_disk_gpt(bcd_device*device,const bcd_guid*disk){
+	if(!device||!disk)return -(errno=EINVAL);
+	bcd_device_clear(device);
+	bcd_device_init(device,BCD_DEVICE_PARTITION);
+	device->disk=*disk;
+	device_refresh_raw(device);
+	return 0;
+}
+
+int bcd_device_set_disk_mbr(bcd_device*device,uint32_t signature){
+	if(!device)return -(errno=EINVAL);
+	bcd_device_clear(device);
+	bcd_device_init(device,BCD_DEVICE_PARTITION);
+	device->partition_style=1,device->disk_signature=signature;
+	device->raw[0x34]=1;
+	for(size_t index=0;index<4;index++)
+		device->raw[0x38+index]=(uint8_t)(signature>>(index*8));
+	return 0;
+}
+
 void bcd_device_clear(bcd_device*device){
 	if(!device)return;
 	free(device->payload);
@@ -237,52 +348,128 @@ void bcd_device_free(bcd_device*device){
 	free(device);
 }
 
-int bcd_device_set_ramdisk(
-	bcd_device*device,const bcd_guid*options,const bcd_device*container,const char*path
+static int device_set_file(
+	bcd_device*device,const bcd_guid*options,const bcd_device*container,
+	bcd_local_device_type local,const char*path
 ){
 	uint16_t*utf16;
 	size_t length,total;
 	uint8_t*raw;
-	if(!device||!options||!container||!path||path[0]!='\\'||
+	if(!device||!container||!path||path[0]!='\\'||
 		(container->type!=BCD_DEVICE_PARTITION&&container->type!=BCD_DEVICE_BOOT))
 		return -(errno=EINVAL);
+	if(bcd_device_validate(container)<0)return -1;
 	if(bcd_utf8_to_utf16(path,&utf16,&length)<0)return -1;
+	if(length>UINT32_MAX-0x8c){free(utf16);return -(errno=EOVERFLOW);}
 	total=0x8c+length;
 	if(!(raw=calloc(1,total))){free(utf16);return -1;}
-	guid_to_disk(raw,options);
-	put_le64(raw+0x18,total-0x10);
-	raw[0x14]=1,raw[0x20]=BCD_LOCAL_RAMDISK;
+	if(options)guid_to_disk(raw,options);
+	put_le32(raw+0x18,(uint32_t)(total-0x10));
+	raw[0x14]=1,raw[0x20]=(uint8_t)local;
 	memcpy(raw+0x44,container->raw+0x10,BCD_DEVICE_SIZE-0x10);
 	memcpy(raw+0x8c,utf16,length);
 	free(utf16),free(device->payload);
 	memset(device,0,sizeof(*device));
-	device->parent=*options,device->type=BCD_DEVICE_DISK;
-	device->local_type=BCD_LOCAL_RAMDISK,device->size=total-0x10;
+	if(options)device->parent=*options;
+	device->type=BCD_DEVICE_DISK,device->flags=1;
+	device->local_type=(uint8_t)local,device->size=total-0x10;
 	device->payload=raw,device->length=total;
 	memcpy(device->raw,raw,BCD_DEVICE_SIZE);
+	if(bcd_device_validate(device)<0){bcd_device_clear(device);return -1;}
 	return 0;
 }
 
+int bcd_device_set_ramdisk(
+	bcd_device*device,const bcd_guid*options,const bcd_device*container,const char*path
+){
+	if(!options)return -(errno=EINVAL);
+	return device_set_file(device,options,container,BCD_LOCAL_RAMDISK,path);
+}
+
+int bcd_device_set_wim(
+	bcd_device*device,const bcd_guid*options,const bcd_device*container,const char*path
+){
+	return bcd_device_set_ramdisk(device,options,container,path);
+}
+
+int bcd_device_set_vhd(
+	bcd_device*device,const bcd_device*container,const char*path
+){
+	return device_set_file(device,NULL,container,BCD_LOCAL_VIRTUAL_DISK,path);
+}
+
 char*bcd_device_path(const bcd_device*device){
+	size_t offset,length;
 	char*text;
-	if(!device||device->type!=BCD_DEVICE_DISK||!device->payload||
-		device->length<0x8e)return errno=EINVAL,NULL;
-	if(bcd_utf16_to_utf8(device->payload+0x8c,device->length-0x8c,&text)<0)return NULL;
+	const uint8_t*raw;
+	if(!device||bcd_device_validate(device)<0)return errno=EINVAL,NULL;
+	if(device->type!=BCD_DEVICE_DISK||
+		(device->local_type!=BCD_LOCAL_RAMDISK&&
+		device->local_type!=BCD_LOCAL_VIRTUAL_DISK))
+		return errno=EINVAL,NULL;
+	raw=device->payload?device->payload:device->raw;
+	if(!device_file_path(raw,device->length,&offset,&length))
+		return errno=EINVAL,NULL;
+	if(bcd_utf16_to_utf8(raw+offset,length,&text)<0)return NULL;
 	return text;
+}
+
+bcd_device_kind bcd_device_get_kind(const bcd_device*device){
+	bool zero;
+	static const bcd_guid empty;
+	if(!device||bcd_device_validate(device)<0)return BCD_DEVICE_KIND_UNKNOWN;
+	zero=!memcmp(&device->partition,&empty,sizeof(empty));
+	if(device->type==BCD_DEVICE_BOOT)return BCD_DEVICE_KIND_BOOT;
+	if(device->type==BCD_DEVICE_LOCATE)return BCD_DEVICE_KIND_LOCATE;
+	if(device->type==BCD_DEVICE_DISK){
+		if(device->local_type==BCD_LOCAL_RAMDISK)return BCD_DEVICE_KIND_WIM;
+		if(device->local_type==BCD_LOCAL_VIRTUAL_DISK)return BCD_DEVICE_KIND_VHD;
+		return BCD_DEVICE_KIND_UNKNOWN;
+	}
+	if(device->type==BCD_DEVICE_PARTITION||
+		device->type==BCD_DEVICE_LEGACY_PARTITION){
+		if(device->partition_style==1)
+			return zero&&!device->partition_offset?BCD_DEVICE_KIND_MBR_DISK:
+				BCD_DEVICE_KIND_MBR_PARTITION;
+		if(device->partition_style==0)
+			return zero?BCD_DEVICE_KIND_GPT_DISK:
+				BCD_DEVICE_KIND_GPT_PARTITION;
+	}
+	return BCD_DEVICE_KIND_UNKNOWN;
+}
+
+static char*device_container_text(const bcd_device*device){
+	char*base=bcd_device_text(device);
+	char*wrapped;
+	if(!base)return NULL;
+	if(!strncmp(base,"partition=",10))
+		wrapped=strdup(base+10);
+	else wrapped=strdup(base);
+	free(base);
+	return wrapped;
 }
 
 char*bcd_device_text(const bcd_device*device){
 	static const char*const locals[]={"device","floppy","cdrom","ramdisk",NULL,"file","virtualdisk"};
 	char*text=NULL,partition[40],disk[40];
-	if(!device)return errno=EINVAL,NULL;
+	bcd_device_kind kind;
+	if(!device||bcd_device_validate(device)<0)return errno=EINVAL,NULL;
+	kind=bcd_device_get_kind(device);
 	bcd_guid_format(&device->partition,partition,sizeof(partition));
 	bcd_guid_format(&device->disk,disk,sizeof(disk));
 	if(device->type==BCD_DEVICE_PARTITION){
 		if(device->partition_style==1){
-			if(asprintf(&text,"partition=mbr:%08x:%016llx",device->disk_signature,
+			if(kind==BCD_DEVICE_KIND_MBR_DISK){
+				if(asprintf(&text,"disk=mbr:%08x",device->disk_signature)<0)
+					return NULL;
+			}else if(asprintf(&text,"partition=mbr:%08x:%016llx",
+				device->disk_signature,
 				(unsigned long long)device->partition_offset)<0)return NULL;
 		}else if(device->partition_style==0){
-			if(asprintf(&text,"partition=%s:%s",disk,partition)<0)return NULL;
+			if(kind==BCD_DEVICE_KIND_GPT_DISK){
+				if(asprintf(&text,"disk=%s",disk)<0)return NULL;
+			}else if(asprintf(&text,"partition=%s:%s",disk,partition)<0)
+				return NULL;
 		}else return errno=ENOTSUP,NULL;
 	}else if(device->type==BCD_DEVICE_BOOT)return strdup("boot");
 	else if(device->type==BCD_DEVICE_LOCATE&&device->local_type<sizeof(locals)/sizeof(locals[0])&&
@@ -290,17 +477,22 @@ char*bcd_device_text(const bcd_device*device){
 		if(asprintf(&text,"locate=%s",locals[device->local_type])<0)return NULL;
 	}else if(device->type==BCD_DEVICE_DISK){
 		char*path=bcd_device_path(device),*base=NULL,options[40];
+		const uint8_t*raw=device->payload?device->payload:device->raw;
 		uint8_t nested[BCD_DEVICE_SIZE]={0};
-		bcd_device container;
+		bcd_device container={0};
 		if(!path)return NULL;
-		memcpy(nested+0x10,device->payload+0x44,BCD_DEVICE_SIZE-0x10);
+		memcpy(nested+0x10,raw+0x44,BCD_DEVICE_SIZE-0x10);
 		if(bcd_device_parse(nested,sizeof(nested),&container)){
-			base=bcd_device_text(&container);
+			base=device_container_text(&container);
 			bcd_device_clear(&container);
 		}
-		bcd_guid_format(&device->parent,options,sizeof(options));
-		if(base&&asprintf(&text,"ramdisk=[%s]%s,%s",
-			!strncmp(base,"partition=",10)?base+10:base,path,options)<0)text=NULL;
+		if(base){
+			bcd_guid_format(&device->parent,options,sizeof(options));
+			if(kind==BCD_DEVICE_KIND_WIM){
+				if(asprintf(&text,"ramdisk=[%s]%s,%s",base,path,options)<0)
+					text=NULL;
+			}else if(asprintf(&text,"vhd=[%s]%s",base,path)<0)text=NULL;
+		}
 		free(base),free(path);
 	}else errno=ENOTSUP;
 	return text;
@@ -333,33 +525,73 @@ static int partition_from_text(bcd_device*device,const char*text){
 	return bcd_device_set_partition(device,&partition,&disk);
 }
 
+static int disk_from_text(bcd_device*device,const char*text){
+	bcd_guid disk;
+	if(!strncasecmp(text,"mbr:",4)){
+		char*end;
+		unsigned long long signature;
+		if(!isxdigit((unsigned char)text[4]))return -(errno=EINVAL);
+		errno=0,signature=strtoull(text+4,&end,16);
+		if(errno||*end||signature>UINT32_MAX)return -(errno=EINVAL);
+		return bcd_device_set_disk_mbr(device,(uint32_t)signature);
+	}
+	if(!bcd_guid_parse(text,&disk))return -(errno=EINVAL);
+	return bcd_device_set_disk_gpt(device,&disk);
+}
+
+static int container_from_text(bcd_device*container,const char*text){
+	if(!strcasecmp(text,"boot"))bcd_device_init(container,BCD_DEVICE_BOOT);
+	else if(!strncasecmp(text,"partition=",10))
+		return partition_from_text(container,text+10);
+	else if(!strncasecmp(text,"disk=",5))
+		return disk_from_text(container,text+5);
+	else return partition_from_text(container,text);
+	return bcd_device_validate(container);
+}
+
+static int file_from_text(
+	const char*text,size_t prefix,bcd_device*device,bool wim
+){
+	const char*closing=strchr(text+prefix,']');
+	const char*comma=NULL;
+	char*base=NULL,*path=NULL,*options=NULL;
+	bcd_device container={0};
+	bcd_guid options_guid;
+	int result=-1;
+	if(!closing)goto invalid;
+	if(wim){
+		if(!(comma=strrchr(closing+1,',')))goto invalid;
+		if(!(options=strndup(comma+1,strlen(comma+1)))||
+			!bcd_guid_parse(options,&options_guid))goto invalid;
+	}else comma=closing+strlen(closing);
+	if(!(base=strndup(text+prefix,(size_t)(closing-text-prefix)))||
+		!(path=strndup(closing+1,(size_t)(comma-closing-1))))
+		goto done;
+	if(container_from_text(&container,base)<0)goto done;
+	result=wim?bcd_device_set_wim(device,&options_guid,&container,path):
+		bcd_device_set_vhd(device,&container,path);
+	goto done;
+	invalid:
+	errno=EINVAL;
+	done:
+	free(base),free(path),free(options),bcd_device_clear(&container);
+	return result;
+}
+
 int bcd_device_parse_text(const char*text,bcd_device*device){
-	bcd_device container;
-	bcd_guid options;
 	int result=-1;
 	if(!text||!device)return -(errno=EINVAL);
 	bcd_device_init(device,BCD_DEVICE_BOOT);
-	if(!strncasecmp(text,"ramdisk=[",9)){
-		const char*closing=strchr(text+9,']'),*comma;
-		char*base=NULL,*path=NULL;
-		if(!closing||!(comma=strrchr(closing+1,','))||closing[1]!='\\')goto invalid;
-		if(!(base=strndup(text+9,(size_t)(closing-text-9)))||
-			!(path=strndup(closing+1,(size_t)(comma-closing-1)))){
-			free(base),free(path);goto done;
-		}
-		bcd_device_init(&container,BCD_DEVICE_BOOT);
-		if(strcmp(base,"boot")){
-			if(partition_from_text(&container,base)<0){
-				free(base),free(path);goto done;
-			}
-		}
-		if(bcd_guid_parse(comma+1,&options))
-			result=bcd_device_set_ramdisk(device,&options,&container,path);
-		else errno=EINVAL;
-		free(base),free(path);
-		if(result<0)goto done;
-	}else if(!strncasecmp(text,"partition=",10)){
+	if(!strncasecmp(text,"ramdisk=[",9))
+		result=file_from_text(text,9,device,true);
+	else if(!strncasecmp(text,"vhd=[",5))
+		result=file_from_text(text,5,device,false);
+	else if(!strncasecmp(text,"partition=",10)){
 		if(partition_from_text(device,text+10)<0)goto done;
+		result=0;
+	}else if(!strncasecmp(text,"disk=",5)){
+		if(disk_from_text(device,text+5)<0)goto done;
+		result=0;
 	}else if(!strncasecmp(text,"locate=",7)){
 		static const struct{const char*name;bcd_local_device_type type;}locals[]={
 			{"device",BCD_LOCAL_DEVICE},
@@ -374,8 +606,11 @@ int bcd_device_parse_text(const char*text,bcd_device*device){
 				break;
 			}
 		if(!found)goto invalid;
+		result=0;
 	}else if(strcasecmp(text,"boot"))goto invalid;
-	return 0;
+	else result=0;
+	if(result==0&&bcd_device_validate(device)<0)result=-1;
+	if(result==0)return 0;
 	goto done;
 	invalid:
 	errno=EINVAL;

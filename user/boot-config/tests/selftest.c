@@ -20,6 +20,8 @@
 #define MEMDIAG_GUID "{44444444-5555-6666-7777-888888888888}"
 #define INHERIT_GUID "{55555555-6666-7777-8888-999999999999}"
 #define SECOND_GUID "{22222222-3333-4444-5555-666666666666}"
+#define DISK_GUID "{aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}"
+#define PARTITION_GUID "{01234567-89ab-cdef-0123-456789abcdef}"
 
 static unsigned failures;
 static window_fake window_mock;
@@ -719,6 +721,61 @@ static void test_window(void){
 			!strcmp(path,"\\sources\\boot.wim"),
 			"the GUI writes a WIM image to the OS device element");
 		free(path),bcd_device_free(device),bcd_store_close(reopened);
+	}
+	check(activate(window,"Edit boot data"),"reopen boot data for VHD");
+	if(app.dialog){
+		lv_dropdown_set_selected(app.data_element,1);
+		lv_obj_send_event(app.data_element,LV_EVENT_VALUE_CHANGED,NULL);
+		lv_dropdown_set_selected(app.data_type,5);
+		lv_textarea_set_text(app.data_container,"boot");
+		lv_textarea_set_text(app.data_path,"\\vhds\\system.vhdx");
+		save_dialog(window);
+	}
+	{
+		bcd_store*reopened=bcd_store_open(TEST_STORE,false);
+		bcd_object*object=reopened?bcd_store_object(reopened,app.selected):NULL;
+		bcd_device*device=object?bcd_element_device(
+			bcd_object_element_by_type(object,0x21000001)):NULL;
+		char*path=device?bcd_device_path(device):NULL;
+		check(device&&bcd_device_get_kind(device)==BCD_DEVICE_KIND_VHD&&path&&
+			!strcmp(path,"\\vhds\\system.vhdx"),
+			"the GUI writes a VHD image with its container and path");
+		free(path),bcd_device_free(device),bcd_store_close(reopened);
+	}
+	check(activate(window,"Edit boot data"),"reopen boot data for GPT disk");
+	if(app.dialog){
+		lv_dropdown_set_selected(app.data_element,1);
+		lv_obj_send_event(app.data_element,LV_EVENT_VALUE_CHANGED,NULL);
+		lv_dropdown_set_selected(app.data_type,6);
+		lv_textarea_set_text(app.data_disk,DISK_GUID);
+		save_dialog(window);
+	}
+	{
+		bcd_store*reopened=bcd_store_open(TEST_STORE,false);
+		bcd_object*object=reopened?bcd_store_object(reopened,app.selected):NULL;
+		bcd_device*device=object?bcd_element_device(
+			bcd_object_element_by_type(object,0x21000001)):NULL;
+		check(device&&bcd_device_get_kind(device)==BCD_DEVICE_KIND_GPT_DISK,
+			"the GUI writes a GPT whole-disk device");
+		bcd_device_free(device),bcd_store_close(reopened);
+	}
+	check(activate(window,"Edit boot data"),"reopen boot data for MBR disk");
+	if(app.dialog){
+		lv_dropdown_set_selected(app.data_element,1);
+		lv_obj_send_event(app.data_element,LV_EVENT_VALUE_CHANGED,NULL);
+		lv_dropdown_set_selected(app.data_type,7);
+		lv_textarea_set_text(app.data_signature,"78563412");
+		save_dialog(window);
+	}
+	{
+		bcd_store*reopened=bcd_store_open(TEST_STORE,false);
+		bcd_object*object=reopened?bcd_store_object(reopened,app.selected):NULL;
+		bcd_device*device=object?bcd_element_device(
+			bcd_object_element_by_type(object,0x21000001)):NULL;
+		check(device&&bcd_device_get_kind(device)==BCD_DEVICE_KIND_MBR_DISK&&
+			device->disk_signature==0x78563412,
+			"the GUI writes an MBR whole-disk device");
+		bcd_device_free(device),bcd_store_close(reopened);
 	}
 	check(activate(window,"Edit boot data"),"the boot data editor reopens");
 	if(app.dialog){

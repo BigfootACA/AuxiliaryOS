@@ -97,6 +97,7 @@ static void test_devices(bcd_store*store){
 	bcd_device device={0},container={0},parsed={0};
 	bcd_guid partition,disk,options;
 	char*existing=NULL,*readback=NULL,*text=NULL;
+	char disk_text[40];
 	bcd_guid_parse(PARTITION_GUID,&partition);
 	bcd_guid_parse(DISK_GUID,&disk);
 	bcd_guid_parse(SECOND_GUID,&options);
@@ -104,6 +105,7 @@ static void test_devices(bcd_store*store){
 		(text=bcd_device_text(&device))&&
 		bcd_device_parse_text(text,&parsed)==0&&
 		parsed.type==BCD_DEVICE_PARTITION&&
+		bcd_device_get_kind(&parsed)==BCD_DEVICE_KIND_GPT_PARTITION&&
 		bcd_guid_equal(&parsed.partition,&partition)&&
 		bcd_guid_equal(&parsed.disk,&disk),
 		"GPT disk and partition boot data round trip");
@@ -111,6 +113,7 @@ static void test_devices(bcd_store*store){
 	check(bcd_device_set_mbr(&device,0x78563412,0x1122334455667788ULL)==0&&
 		(text=bcd_device_text(&device))&&
 		bcd_device_parse_text(text,&parsed)==0&&
+		bcd_device_get_kind(&parsed)==BCD_DEVICE_KIND_MBR_PARTITION&&
 		parsed.partition_style==1&&parsed.disk_signature==0x78563412&&
 		parsed.partition_offset==0x1122334455667788ULL,
 		"MBR disk and partition boot data round trip");
@@ -119,12 +122,36 @@ static void test_devices(bcd_store*store){
 	check(bcd_device_set_ramdisk(&device,&options,&container,
 		"\\sources\\boot.wim")==0&&(text=bcd_device_text(&device))&&
 		bcd_device_parse_text(text,&parsed)==0&&
+		bcd_device_get_kind(&parsed)==BCD_DEVICE_KIND_WIM&&
 		(readback=bcd_device_path(&parsed))&&
 		!strcmp(readback,"\\sources\\boot.wim")&&
 		bcd_element_set_device_text(element,text)==0,
 		"WIM boot data preserves its container and path");
 	free(readback),readback=NULL,free(text),text=NULL;
 	bcd_device_clear(&device),bcd_device_clear(&parsed);
+	check(bcd_device_set_vhd(&device,&container,"\\vhds\\system.vhdx")==0&&
+		(text=bcd_device_text(&device))&&
+		bcd_device_parse_text(text,&parsed)==0&&
+		bcd_device_get_kind(&parsed)==BCD_DEVICE_KIND_VHD&&
+		(readback=bcd_device_path(&parsed))&&
+		!strcmp(readback,"\\vhds\\system.vhdx"),
+		"VHD boot data preserves its container and path");
+	free(readback),readback=NULL,free(text),text=NULL;
+	bcd_device_clear(&device),bcd_device_clear(&parsed);
+	check(bcd_device_set_disk_gpt(&device,&disk)==0&&
+		(text=bcd_device_text(&device))&&
+		bcd_guid_format(&disk,disk_text,sizeof(disk_text))&&
+		!strcmp(text+5,disk_text)&&bcd_device_parse_text(text,&parsed)==0&&
+		bcd_device_get_kind(&parsed)==BCD_DEVICE_KIND_GPT_DISK,
+		"GPT whole-disk boot data round trips");
+	free(text),text=NULL,bcd_device_clear(&device),bcd_device_clear(&parsed);
+	check(bcd_device_set_disk_mbr(&device,0x78563412)==0&&
+		(text=bcd_device_text(&device))&&
+		!strcmp(text,"disk=mbr:78563412")&&
+		bcd_device_parse_text(text,&parsed)==0&&
+		bcd_device_get_kind(&parsed)==BCD_DEVICE_KIND_MBR_DISK,
+		"MBR whole-disk boot data round trips");
+	free(text),text=NULL,bcd_device_clear(&device),bcd_device_clear(&parsed);
 	check(bcd_device_set_locate(&device,BCD_LOCAL_VIRTUAL_DISK)==0&&
 		(text=bcd_device_text(&device))&&!strcmp(text,"locate=virtualdisk")&&
 		bcd_element_set_device_text(element,text)==0,
@@ -153,6 +180,25 @@ static void test_devices(bcd_store*store){
 	bcd_device_free(ramdisk);
 	check(bcd_element_set_device_text(element,"ramdisk=[boot]invalid")<0,
 		"invalid WIM boot data is rejected");
+	check(bcd_element_set_device_text(element,"vhd=[boot]relative.vhdx")<0&&
+		bcd_element_set_device_text(element,"disk=not-a-guid")<0,
+		"invalid VHD and disk boot data are rejected");
+	{
+		uint8_t invalid[BCD_DEVICE_SIZE]={0};
+		invalid[0x10]=BCD_DEVICE_PARTITION;
+		invalid[0x18]=0x48,invalid[0x34]=2;
+		check(!bcd_device_parse(invalid,sizeof(invalid),&parsed),
+			"an unknown partition style is rejected");
+	}
+	{
+		uint8_t truncated[BCD_DEVICE_SIZE]={0};
+		truncated[0x10]=BCD_DEVICE_DISK;
+		truncated[0x18]=0x48;
+		truncated[0x20]=BCD_LOCAL_RAMDISK;
+		truncated[0x44]=BCD_DEVICE_PARTITION;
+		check(!bcd_device_parse(truncated,sizeof(truncated),&parsed),
+			"a truncated nested partition device is rejected");
+	}
 	bcd_device*stored=bcd_element_device(element);
 	existing=stored?bcd_device_text(stored):NULL;
 	check(existing&&!strcmp(existing,"locate=virtualdisk"),
