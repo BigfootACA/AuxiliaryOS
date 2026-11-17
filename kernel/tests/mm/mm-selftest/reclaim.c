@@ -619,8 +619,6 @@ out:
 	}
 	if(uncached)file_unref(uncached);
 	if(root){
-		if(root->fs&&root->fs->drv&&root->fs->drv->fs_umount)
-			(void)root->fs->drv->fs_umount(root->fs);
 		file_unref(root);
 	}
 	if(fs)filesystem_unref(fs);
@@ -1191,8 +1189,6 @@ out:
 	if(swap_file)file_unref(swap_file);
 	if(root){
 		if(root->fs)(void)writeback_global_sync_scope(root->fs);
-		if(root->fs&&root->fs->drv&&root->fs->drv->fs_umount)
-			(void)root->fs->drv->fs_umount(root->fs);
 		file_unref(root);
 	}
 	if(fs)filesystem_unref(fs);
@@ -1298,8 +1294,6 @@ out:
 	if(replacement)file_unref(replacement);
 	if(root){
 		if(root->fs)(void)writeback_global_sync_scope(root->fs);
-		if(root->fs&&root->fs->drv&&root->fs->drv->fs_umount)
-			(void)root->fs->drv->fs_umount(root->fs);
 		file_unref(root);
 	}
 	if(fs)filesystem_unref(fs);
@@ -1404,8 +1398,6 @@ out:
 	if(unsupported)file_unref(unsupported);
 	if(root){
 		if(root->fs)(void)writeback_global_sync_scope(root->fs);
-		if(root->fs&&root->fs->drv&&root->fs->drv->fs_umount)
-			(void)root->fs->drv->fs_umount(root->fs);
 		file_unref(root);
 	}
 	if(fs)filesystem_unref(fs);

@@ -8,6 +8,7 @@
 #include"../../../fs/ntfs/ntfs.h"
 #include"../../../fs/udf/udf.h"
 #include<kernel/tests/fixture-alloc.h>
+#include<kernel/fs/dcache.h>
 
 static unsigned passed,failed;
 
@@ -704,6 +705,7 @@ static void iso_parent_multiextent_suite(void){
 	optical_node*directory_node=directory->userdata;
 	directory_node->read=iso_test_directory_read;
 	directory_node->private=fixture;
+	dcache_invalidate(mount->fs);
 	fixture->mutate_read=40U*OPTICAL_TEST_BLOCK;
 	fixture->mutate_write=fixture->mutate_read+33U;
 	fixture->mutate_value='Y';
@@ -1619,6 +1621,8 @@ static __attribute__((noinline)) int udf_suite(unsigned logical_block,unsigned f
 	optical_test_le32(continuation+24,0xc0000000U|2048);
 	optical_test_le32(continuation+28,6);
 	optical_test_udf_tag(continuation,258,6,32);
+	/* Reload the deliberately corrupted descriptor instead of its cached inode. */
+	shrink_dcache_sb(mount->fs,SIZE_MAX);
 	check(file_lookup(mount->root,&handle,"\xe6\xb5\x8b\xe8\xaf\x95.bin",FILE_READ)==ELOOP,"cyclic UDF allocation continuation is rejected");
 	file_unref(handle),handle=NULL;
 	optical_test_mount_close(mount);

@@ -119,6 +119,7 @@ extern void tmpfs_node_cache_ref(void*data);
 extern void tmpfs_node_cache_unref(void*data);
 extern void tmpfs_super_ref(tmpfs_super*sb);
 extern void tmpfs_super_unref(tmpfs_super*sb);
+extern int tmpfs_open_inode(file*parent,file**out,const char*name,struct inode*node,file_flag flags);
 extern void tmpfs_dir_add(tmpfs_node*dir,tmpfs_node*n);
 extern void tmpfs_dir_del(tmpfs_node*dir,tmpfs_node*n);
 extern tmpfs_node*tmpfs_node_lookup(tmpfs_node*dir,const char*name);

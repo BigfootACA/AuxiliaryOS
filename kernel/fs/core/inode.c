@@ -62,7 +62,7 @@ static void inode_reap(work_struct*work){
 		if(!node)break;
 		filesystem*sb=node->i_sb;
 		for(unsigned i=0;i<count;i++)iput(node);
-		for(unsigned i=0;i<count;i++)filesystem_unref(sb);
+		for(unsigned i=0;i<count;i++)filesystem_cache_unref(sb);
 	}
 }
 

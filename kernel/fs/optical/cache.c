@@ -21,6 +21,7 @@ int optical_open_inode(file*parent,file**out,const char*name,struct inode*inode,
 	optical_node*node=inode->i_private;
 	int r=optical_check_media(node->super);
 	if(r)return r;
+	if((r=optical_lookup_check(parent,node)))return r;
 	file*fo=file_new_child(parent,name,node->type);
 	if(!fo)return ENOMEM;
 	fo->userdata=optical_node_get(node);

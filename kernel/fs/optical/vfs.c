@@ -49,6 +49,12 @@ static void optical_release_claim(optical_super*super){
 	else blk_release_shared(disk);
 }
 
+int optical_lookup_check(file*parent,optical_node*node){
+	int r=optical_lookup_budget(parent);
+	if(r)return r;
+	return optical_ancestor_cycle(parent,node)?ELOOP:0;
+}
+
 int optical_mount(filesystem*fs,file*root,const optical_format*format){
 	return optical_mount_mode(fs,root,format,false);
 }

@@ -201,7 +201,7 @@ static int file_lookup_mode(
 	 */
 	if(unlikely(!(drv=file_driver(parent))))RET(ENOENT);
 	if(unlikely(!drv->fs_open))RET(ENOTSUP);
-	r=drv->fs_open(parent,&fo,name,flag&(FILE_ACCESS|FILE_STATUS|FILE_PATH));
+	r=dcache_lookup(parent,&fo,name,flag&(FILE_ACCESS|FILE_STATUS|FILE_PATH));
 	if(r!=0){
 		// nothing there, create it if the caller asked us to
 		if(r!=ENOENT||!has_bit(flag,FILE_CREATE))RET(r);
@@ -218,26 +218,33 @@ static int file_lookup_mode(
 		if(r)return r;
 		file_create_perm fn;
 		if((r=file_create_begin(parent,flag,mode,has_bit(flag,FILE_DIR),&fn)))return r;
+		if((r=dcache_mutation_begin(parent->fs))){file_create_end(NULL,&fn);return r;}
 		if(drv->fs_create_with_perm){
 			fn.perm.mode|=fn.setid;
 			r=drv->fs_create_with_perm(parent,&fo,name,flag&~FILE_UMASK,&fn.perm);
-			if(r)filesystem_write_failed(parent->fs,r);
 			if(file_create_failed_test)
 				file_create_failed_test(file_create_failed_test_context,fo);
 			file_create_end(NULL,&fn);
 		}else{
 			r=drv->fs_create(parent,&fo,name,flag&~FILE_UMASK,fn.perm.mode);
-			if(r)filesystem_write_failed(parent->fs,r);
 			if(file_create_failed_test)
 				file_create_failed_test(file_create_failed_test_context,fo);
 			file_create_end(r?NULL:fo,&fn);
 		}
+		dcache_mutation_end(parent->fs);
+		if(r)filesystem_write_failed(parent->fs,r);
 		if(unlikely(r!=0)){
 			if(fo)file_unref(fo);
 			RET(r);
 		}
-		if((r=security_inode_ensure(fo))||(r=security_inode_init_security(fo,parent))){
-			if(drv->fs_remove)drv->fs_remove(fo);
+		if(unlikely(!fo))RET(EIO);
+		if((r=security_inode_ensure(fo))||
+		   (r=security_inode_init_security(fo,parent))||
+		   (r=file_attach_inode(fo))){
+			if(drv->fs_remove&&!dcache_mutation_begin(fo->fs)){
+				(void)drv->fs_remove(fo);
+				dcache_mutation_end(fo->fs);
+			}
 			file_unref(fo);
 			return r;
 		}

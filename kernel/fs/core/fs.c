@@ -23,7 +23,7 @@ filesystem*filesystem_ref(filesystem*f){
 	return f;
 }
 
-void filesystem_unref(filesystem*f){
+static void filesystem_put(filesystem*f,bool cached){
 	int left;
 	file*mount;
 	fs_driver*drv;
@@ -35,6 +35,7 @@ void filesystem_unref(filesystem*f){
 		spinlock_unlock(&fs_lock);
 		return;
 	}
+	if(cached)f->cache_refs--;
 	left=--f->refcnt;
 	if(!left)filesystem_block_volume_begin_release_locked(f);
 	spinlock_unlock(&fs_lock);
@@ -47,6 +48,7 @@ void filesystem_unref(filesystem*f){
 	 * superblock data.
 	 */
 	drv=f->drv;
+	dcache_invalidate(f);
 	security_sb_free(f);
 	security_blob_free(f->security);
 	if(drv&&drv->fs_umount&&f->userdata)drv->fs_umount(f);
@@ -66,6 +68,21 @@ void filesystem_unref(filesystem*f){
 	if(source_release)source_release(source);
 }
 
+void filesystem_unref(filesystem*f){
+	filesystem_put(f,false);
+}
+
+filesystem*filesystem_cache_ref(filesystem*f){
+	spinlock_lock(&fs_lock);
+	f->refcnt++;f->cache_refs++;
+	spinlock_unlock(&fs_lock);
+	return f;
+}
+
+void filesystem_cache_unref(filesystem*f){
+	filesystem_put(f,true);
+}
+
 filesystem*filesystem_new(void){
 	filesystem*f;
 	uint32_t minor;
@@ -75,6 +92,7 @@ filesystem*filesystem_new(void){
 	if(!error)error=security_sb_alloc(f);
 	if(error){security_sb_free(f);security_blob_free(f->security);mm_mem_free(f);EPRET(error);}
 	mutex_init(&f->f_writeback_lock,"filesystem-writeback");
+	mutex_init(&f->namespace_lock,"fs-namespace");
 	filesystem_ref(f);
 	/* Major zero is Linux's anonymous-device namespace for pseudo filesystems. */
 	spinlock_lock(&fs_lock);

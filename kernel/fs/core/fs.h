@@ -29,6 +29,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/fs/inode.h>
+#include<kernel/fs/dcache.h>
 #include<kernel/fs/devtmpfs.h>
 #include<kernel/security/security.h>
 
@@ -51,6 +52,8 @@ header_func bool file_has_generic_pos(file*fo){
  * or the recursive unref of a parent.
  */
 extern spinlock fs_lock;
+extern filesystem*filesystem_cache_ref(filesystem*fs);
+extern void filesystem_cache_unref(filesystem*fs);
 extern int file_write_access_track(file*fo);
 extern void file_write_access_drop(file*fo);
 extern bool filesystem_has_mount_below(file*fo);

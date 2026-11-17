@@ -156,6 +156,9 @@ extern int optical_label(filesystem*fs,char*label,size_t capacity);
 
 extern void*optical_inode_get(file*fo);
 extern void optical_inode_put(void*data);
+extern int optical_lookup_check(file*parent,optical_node*node);
+extern bool optical_d_revalidate(file*parent,struct inode*node,uint64_t time);
+extern int optical_open_inode(file*parent,file**out,const char*name,struct inode*node,file_flag flags);
 
 #define OPTICAL_DRIVER(_name,_magic,_mount,_probe) \
 	OPTICAL_DRIVER_OPTIONS(_name,_magic,_mount,_probe,false)
@@ -178,6 +181,8 @@ extern void optical_inode_put(void*data);
 	.fs_mount=(_mount), \
 	.fs_inode_get=optical_inode_get, \
 	.fs_inode_put=optical_inode_put, \
+	.fs_open_inode=optical_open_inode, \
+	.fs_d_revalidate=optical_d_revalidate, \
 	.fs_umount=optical_umount, \
 	.fs_open=optical_open, \
 	.fs_close=optical_close, \

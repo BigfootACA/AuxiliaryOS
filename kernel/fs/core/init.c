@@ -24,6 +24,7 @@ void filesystem_init(void){
 	fs_driver*drv;
 	int r;
 	if(unlikely(fs_root))return;
+	dcache_init();
 	fs_root=file_new();
 	PANIC_IF(!fs_root,"cannot initialize filesystem");
 	fs_root->type=FILE_FOLDER;

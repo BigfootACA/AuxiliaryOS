@@ -51,6 +51,7 @@ struct iov_iter;
 struct fd_snapshot;
 struct record_request;
 struct inode;
+struct dentry;
 typedef enum file_type file_type;
 typedef enum file_flag file_flag;
 struct mm_struct;
@@ -355,6 +356,8 @@ struct fs_driver{
 	void*(*fs_inode_get)(file*fo);
 	void(*fs_inode_put)(void*data);
 	uint64_t(*fs_inode_number)(file*fo);
+	int(*fs_open_inode)(file*parent,file**out,const char*name,struct inode*node,file_flag flags);
+	bool(*fs_d_revalidate)(file*parent,struct inode*node,uint64_t time);
 	// create a normal file, or a folder when flag has FILE_DIR
 	int(*fs_create)(file*parent,file**out,const char*name,file_flag flag,mode_t mode);
 	int(*fs_create_with_perm)(file*parent,file**out,const char*name,file_flag flag,const file_perm*perm);
@@ -444,6 +447,11 @@ header_func bool fs_driver_writable(const fs_driver*drv){
 struct filesystem{
 	int refcnt;
 	void *security;
+	unsigned cache_refs;
+	mutex namespace_lock;
+	struct dentry*dentries,*dentry_tail;
+	size_t dentry_count;
+	uint64_t cache_generation;
 	fs_driver*drv;
 	/* Anonymous URL filesystems never participate in the global mount table. */
 	bool anonymous;
@@ -498,6 +506,7 @@ struct file{
 	int refcnt;
 	void *security;
 	struct inode*f_inode;
+	uint64_t cache_time;
 	/* Installed descriptors plus SCM_RIGHTS references in transit. */
 	unsigned fd_refs;
 	bool flock_hook_used;

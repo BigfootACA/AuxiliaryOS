@@ -1096,7 +1096,7 @@ static bool mount_has_external_refs_locked(
 	if(include_writeback)expected+=filesystem_writeback_ref_count(fs);
 	if(temporary)expected++;
 	spinlock_lock(&fs_lock);
-	busy=fs->refcnt>expected;
+	busy=fs->refcnt>expected+(int)fs->cache_refs;
 	spinlock_unlock(&fs_lock);
 	return busy;
 }

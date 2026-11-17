@@ -1,4 +1,5 @@
 #include"tmpfs-private.h"
+#include<kernel/fs/dcache.h>
 #include<kernel/fs/tmpfs.h>
 #include<kernel/mm/vma.h>
 #include<kernel/fs/uio.h>
@@ -315,6 +316,7 @@ int tmpfs_replace_devices_atomic(file*root,file*const*files,size_t count,
 	tmpfs_super*sb;
 	filesystem*fs;
 	tmpfs_node*dir,**prepared=NULL;
+	bool mutation=false;
 	int r=0;
 	if((count&&!files)||(added&&!devices)||!root||!(fs=root->fs)||
 	   fs->drv!=&devtmpfs_driver||!(sb=tmpfs_file_super(root))||
@@ -335,6 +337,8 @@ int tmpfs_replace_devices_atomic(file*root,file*const*files,size_t count,
 		prepared[i]->uid=device->uid;
 		prepared[i]->gid=device->gid;
 	}
+	if((r=dcache_mutation_begin(fs))!=0)goto out;
+	mutation=true;
 	spinlock_lock(&sb->lock);
 	for(size_t i=0;i<count;i++){
 		file*fo=files[i];
@@ -376,8 +380,11 @@ int tmpfs_replace_devices_atomic(file*root,file*const*files,size_t count,
 		prepared[i]=NULL;
 	}
 	spinlock_unlock(&sb->lock);
+	dcache_mutation_end(fs);
+	mutation=false;
 	if(!r)for(size_t i=0;i<count;i++)tmpfs_node_unref(tmpfs_file_node(files[i]));
 out:
+	if(mutation)dcache_mutation_end(fs);
 	for(size_t i=0;i<added;i++)if(prepared[i])tmpfs_node_unref(prepared[i]);
 	free(prepared);
 	return r;
@@ -560,6 +567,7 @@ static int tmpfs_statfs(filesystem*fs,struct statfs*st){
 }
 
 static fs_driver tmpfs_driver={
+	.fs_open_inode=tmpfs_open_inode,
 	.fs_inode_get=tmpfs_inode_get,
 	.fs_inode_put=tmpfs_inode_put,
 	.name="tmpfs",
@@ -603,6 +611,7 @@ static fs_driver tmpfs_driver={
 };
 
 static fs_driver devtmpfs_driver={
+	.fs_open_inode=tmpfs_open_inode,
 	.fs_inode_get=tmpfs_inode_get,
 	.fs_inode_put=tmpfs_inode_put,
 	.name="devtmpfs",
