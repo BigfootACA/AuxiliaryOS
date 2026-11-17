@@ -101,6 +101,11 @@ struct efi_input_state{
 	bool worker_present;
 	bool worker_stopping;
 	bool worker_pending;
+#ifdef CONFIG_SELFTEST
+	task*worker_test_owner;
+	int worker_test_error;
+	completion test_keyboard_ready;
+#endif
 };
 
 static inline uintn_t efi_input_stub(efi_input_state*state,efi_input_method method){
@@ -133,7 +138,11 @@ extern void efi_input_signal(efi_input_device*device,efi_input_interface interfa
 extern void efi_input_mark_removed(efi_input_device*device);
 extern void efi_input_mirror(efi_input_device*device);
 extern int efi_input_worker_start(efi_input_state*state);
+extern int efi_input_worker_start_refresh(efi_input_state*state);
 extern efi_status efi_input_worker_ensure(efi_input_state*state);
+#ifdef CONFIG_SELFTEST
+extern void efi_input_test_worker_start_error(efi_input_state*state,task*owner,int error);
+#endif
 extern void efi_input_worker_stop(efi_input_state*state);
 extern void efi_input_wake(void*context);
 extern void efi_input_process(efi_input_device*device);

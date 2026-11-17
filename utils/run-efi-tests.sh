@@ -466,6 +466,7 @@ debug_guest(){
 observe_guest(){
 	local name="$1" vm_pid="$2" log="$3" qemu_log="$4" input_pid="${5:-}" input_log="${6:-}"
 	local input_result=0 deadline=$((SECONDS+180))
+	case "$name" in hii-popup-*) deadline=$((SECONDS+600));; esac
 	local inspected=0 inspect_at=$((SECONDS+${EFI_DEBUG_AFTER:-0}))
 	while kill -0 "$vm_pid" 2>/dev/null;do
 		if [ "${EFI_DEBUG_AFTER:-0}" -gt 0 ]&&[ "$inspected" = 0 ]&&[ "$SECONDS" -ge "$inspect_at" ];then
@@ -521,6 +522,7 @@ run_case(){
 	if [ "$checks" = metronome ]&&[ "${EFI_METRONOME_NATIVE_EL1:-0}" = 1 ];then virtualization=on;fi
 	if [ "$checks" = timer_arch ]&&[ "${EFI_TIMER_ARCH_NATIVE_EL1:-0}" = 1 ];then virtualization=on;fi
 	if [ "$checks" = memory_attribute ]&&[ "${EFI_MEMORY_ATTRIBUTE_NATIVE_EL1:-0}" = 1 ];then virtualization=on;fi
+	if [ "$checks" = hii_popup ]&&[ "${EFI_HII_POPUP_NATIVE_EL1:-0}" = 1 ];then virtualization=on;fi
 	local machine=(-machine "virt,virtualization=$virtualization,gic-version=$GIC_VERSION"
 		-accel "$QEMU_ACCEL" -cpu "$GUEST_QEMU_CPU"
 		-smp "$cpus" -m "$memory" -display none -monitor none -no-reboot)
@@ -558,6 +560,13 @@ run_case(){
 	fi
 	if [ "$checks" = form_browser ];then
 		python3 utils/efi-console-input.py --socket "$uart" --qmp "$qmp" --log "$log" --pid "$vm_pid" --form-browser-only >"$LOGDIR/$name-console-input.log" 2>&1 &
+		input_pid=$!
+		qemu_test_register_child "$input_pid"
+	fi
+	if [ "$checks" = hii_popup ];then
+		python3 utils/efi-console-input.py --socket "$uart" --qmp "$qmp" \
+			--log "$log" --pid "$vm_pid" --hii-popup-only \
+			>"$LOGDIR/$name-console-input.log" 2>&1 &
 		input_pid=$!
 		qemu_test_register_child "$input_pid"
 	fi
@@ -678,6 +687,63 @@ run_case(){
 		printf 'PASS: %s (%s, %s vCPUs, QMP keyboard)\n' "$name" "$QEMU_ACCEL" "$cpus"
 		grep -aE 'EFI IFR storage self test done:|EFI IFR variable storage probe passed' "$log"
 		grep -aE 'EFI FormBrowser2 (edit|defaults) ready' "$LOGDIR/$name-console-input.log"
+		return
+	fi
+	if [ "$checks" = hii_popup ];then
+		local popup_input_log="$LOGDIR/$name-console-input.log"
+		grep -aEq 'EFI HII popup self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		grep -aq 'EFI HII popup flow passed' "$log"
+		grep -aq 'EFI HII popup stale passed' "$log"
+		grep -aq 'EFI HII popup bottom passed' "$log"
+		grep -aq 'EFI HII popup tpl passed' "$log"
+		grep -aq 'EFI HII popup changing flow passed' "$log"
+		grep -aq 'EFI HII form browser overflow passed' "$log"
+		grep -aq 'EFI HII form browser worker retry passed' "$log"
+		grep -aq 'EFI HII popup idle passed' "$log"
+		grep -aq 'EFI HII form browser idle passed' "$log"
+		grep -aEq 'EFI HII (popup|form browser) idle context switches: [0-9]+' "$log"
+		grep -aq 'EFI HII keyword no-config flow passed' "$log"
+		grep -aq 'EFI HII keyword unsupported flow passed' "$log"
+		grep -aq 'EFI HII keyword wildcard flow passed' "$log"
+		grep -aq 'EFI HII keyword frozen flow passed' "$log"
+		[ "$(grep -ao 'Information: Navigate Message' "$log" | wc -l)" -eq 1 ]
+		grep -aq 'Information: Popup Message' "$log"
+		grep -aq 'Information: Overflow Message' "$log"
+		grep -aq 'Information: Stale Message' "$log"
+		grep -aq 'Information: Bottom Message' "$log"
+		grep -aq 'Warning: Popup Message' "$log"
+		grep -aq 'Error: Popup Message' "$log"
+		grep -aq 'EFI HII popup: keyboard queue overflow' "$log"
+		grep -aq 'EFI HII form browser: keyboard queue overflow' "$log"
+		grep -aq 'EFI HII popup: failed to draw popup' "$log"
+		LC_ALL=C grep -aq $'\xe2\x96\xba' "$log"
+		if LC_ALL=C grep -aq $'\xe2\x96\xb6' "$log";then
+			echo 'unexpected U+25B6 popup marker' >&2
+			return 1
+		fi
+		grep -aq 'PASS: EFI HII popup OK ready (acknowledged QMP input)' "$popup_input_log"
+		grep -aq 'PASS: EFI HII popup cancel ready (acknowledged QMP input)' "$popup_input_log"
+		grep -aq 'PASS: EFI HII popup yes ready (acknowledged QMP input)' "$popup_input_log"
+		grep -aq 'PASS: EFI HII popup yes-no-cancel ready (acknowledged QMP input)' "$popup_input_log"
+		grep -aq 'PASS: EFI HII popup esc ready (acknowledged QMP input)' "$popup_input_log"
+		grep -aq 'PASS: EFI HII popup esc no-cancel ready (acknowledged QMP input)' "$popup_input_log"
+		grep -aq 'PASS: EFI HII popup o ready (acknowledged QMP input)' "$popup_input_log"
+		grep -aq 'PASS: EFI HII popup stale ready (acknowledged QMP input)' "$popup_input_log"
+		grep -aq 'PASS: EFI HII popup stale arrived (acknowledged QMP input)' "$popup_input_log"
+		grep -aq 'PASS: EFI HII popup stale passed (0 UART bytes)' "$popup_input_log"
+		grep -aq 'PASS: EFI HII popup nav ready (acknowledged QMP input)' "$popup_input_log"
+		grep -aq 'PASS: EFI HII popup nav done (0 UART bytes)' "$popup_input_log"
+		grep -aq 'PASS: EFI HII popup bottom ready (acknowledged QMP input)' "$popup_input_log"
+		grep -aq 'PASS: EFI HII popup bottom passed (0 UART bytes)' "$popup_input_log"
+		grep -aq 'PASS: EFI HII popup bottom ANSI option rows=1 highlight=Yes,Cancel,No' "$popup_input_log"
+		grep -aq 'PASS: EFI HII popup null ready (0 UART bytes)' "$popup_input_log"
+		grep -aq 'PASS: EFI HII popup null passed (0 UART bytes)' "$popup_input_log"
+		grep -aq 'PASS: EFI HII popup changing form ready (acknowledged QMP input)' "$popup_input_log"
+		grep -aq 'PASS: EFI HII popup changing ready (acknowledged QMP input)' "$popup_input_log"
+		grep -aq 'PASS: EFI HII popup changing closed (acknowledged QMP input)' "$popup_input_log"
+		printf 'PASS: %s (%s, %s vCPUs, QMP keyboard)\n' "$name" "$QEMU_ACCEL" "$cpus"
+		grep -aE 'EFI HII popup self test done:|EFI HII popup (changing )?flow passed|EFI HII form browser overflow passed|' "$log"
+		grep -aE 'EFI HII keyword (no-config|unsupported|wildcard|frozen) flow passed|EFI HII (popup|form browser) idle context switches:' "$log"
 		return
 	fi
 	if [ "$checks" = memory_attribute ];then
@@ -1017,6 +1083,7 @@ selectors+=',efi-font-ex-basis'
 selectors+=',efi-font-ex'
 selectors+=',efi-config-routing'
 selectors+=',efi-configaccess'
+selectors+=',efi-hii-popup'
 selectors+=',efi-ifr-storage'
 selectors+=',efi-firmware'
 selectors+=',efi-fv2'
@@ -1087,6 +1154,15 @@ if [ "${EFI_FORM_BROWSER_ONLY:-0}" = 1 ];then
 	run_case form-browser-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-ifr-storage kernel_only_test form_browser_qmp=1" form_browser
 	GIC_VERSION=3 run_case form-browser-smp1-gic3 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-ifr-storage kernel_only_test form_browser_qmp=1" form_browser
 	GIC_VERSION=3 run_case form-browser-smp4-gic3 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-ifr-storage kernel_only_test form_browser_qmp=1" form_browser
+	exit
+fi
+if [ "${EFI_HII_POPUP_ONLY:-0}" = 1 ];then
+	popup_cmd="loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-hii-popup kernel_only_test hii_popup_qmp=1"
+	if [ -n "${HII_POPUP_FLOW:-}" ];then popup_cmd="$popup_cmd hii_popup_flow=$HII_POPUP_FLOW";fi
+	run_case hii-popup-smp1 1 "$popup_cmd" hii_popup
+	run_case hii-popup-smp4 4 "$popup_cmd" hii_popup
+	EFI_HII_POPUP_NATIVE_EL1=1 run_case hii-popup-vhe-smp1 1 "$popup_cmd" hii_popup
+	EFI_HII_POPUP_NATIVE_EL1=1 run_case hii-popup-vhe-smp4 4 "$popup_cmd" hii_popup
 	exit
 fi
 if [ "${EFI_TE_ONLY:-0}" = 1 ];then

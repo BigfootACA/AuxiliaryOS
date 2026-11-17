@@ -16,7 +16,7 @@ static int refresh_input(efi_domain*domain,void*data,efi_provider_refresh_kind k
 	(void)kind;
 	efi_input_state*state=data;
 	uint64_t generation=input_inventory_generation();
-	if(generation==state->inventory_generation)return efi_input_worker_start(state);
+	if(generation==state->inventory_generation)return efi_input_worker_start_refresh(state);
 	size_t written=0,total=0;
 	int r=input_inventory_snapshot(NULL,0,&written,&total);
 	if(r&&r!=ENOSPC)return r;
@@ -49,7 +49,7 @@ static int refresh_input(efi_domain*domain,void*data,efi_provider_refresh_kind k
 	if(!r)state->inventory_generation=generation;
 	mutex_unlock(&state->devices_lock);
 	free(records);
-	if(!r)r=efi_input_worker_start(state);
+	if(!r)r=efi_input_worker_start_refresh(state);
 	return r;
 }
 
@@ -112,6 +112,9 @@ static int create_input(efi_domain*domain,void**output){
 	mutex_init(&state->devices_lock,"efi-input-devices");
 	spinlock_init(&state->worker_lock);
 	state->worker_wait=(wait_queue)wait_queue_initiator("efi-input-worker");
+#ifdef CONFIG_SELFTEST
+	completion_init(&state->test_keyboard_ready,"efi-input-keyboard-ready");
+#endif
 	efi_status status=efi_provider_stubs_create(domain,EFI_PROVIDER_INPUT,EFI_INPUT_METHOD_COUNT,&state->stubs);
 	if(status!=EFI_SUCCESS){
 		free(state);

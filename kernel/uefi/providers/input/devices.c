@@ -127,6 +127,9 @@ int efi_input_publish(efi_input_state*state,const input_record*record,efi_input_
 	}
 	__atomic_store_n(&device->present,true,__ATOMIC_RELEASE);
 	list_obj_add(&state->devices,&device->node);
+#ifdef CONFIG_SELFTEST
+	if(device->keyboard)complete(&state->test_keyboard_ready);
+#endif
 	*out=device;
 	return 0;
 fail:

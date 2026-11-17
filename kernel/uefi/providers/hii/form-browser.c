@@ -622,6 +622,12 @@ static efi_status session_install(
 	efi_form_browser_state*state,efi_hii_browser_session*session,efi_provider_call*call
 ){
 	mutex_lock_uninterruptible(&state->lock);
+#ifdef CONFIG_SELFTEST
+	if(state->test_abort){
+		mutex_unlock(&state->lock);
+		return EFI_ABORTED;
+	}
+#endif
 	if(state->popup_active){
 		mutex_unlock(&state->lock);
 		return EFI_ACCESS_DENIED;
@@ -648,6 +654,15 @@ static efi_status session_install(
 	mutex_unlock(&state->lock);
 	if(previous)session_release(previous);
 	return EFI_SUCCESS;
+}
+
+static void session_ready(efi_hii_browser_session*session){
+	__atomic_store_n(&session->ready,true,__ATOMIC_RELEASE);
+#ifdef CONFIG_SELFTEST
+	efi_form_browser_state*state=session->hii&&session->hii->domain?
+		efi_provider_state(session->hii->domain,EFI_PROVIDER_FORM_BROWSER):NULL;
+	if(state)complete(&state->browser_ready);
+#endif
 }
 
 static void session_restore(efi_form_browser_state*state,efi_hii_browser_session*session){
@@ -796,12 +811,19 @@ done:
 }
 
 void efi_hii_browser_clear(efi_form_browser_state*state){
+#ifdef CONFIG_SELFTEST
+	uintn_t handshake=0;
+#endif
 	mutex_lock_uninterruptible(&state->lock);
 	efi_hii_browser_session*session=state->session;
 	state->session=NULL;
 	state->popup_sequence++;
 	state->popup_epoch++;
 	state->popup_active=false;
+#ifdef CONFIG_SELFTEST
+	handshake=state->test_handshake_event;
+	state->test_handshake_event=0;
+#endif
 	for(efi_hii_browser_session*current=session;current;current=current->parent){
 		mutex_lock_uninterruptible(&current->lock);
 		__atomic_store_n(&current->closing,true,__ATOMIC_RELEASE);
@@ -810,10 +832,30 @@ void efi_hii_browser_clear(efi_form_browser_state*state){
 		wait_queue_wake_all(&current->wake);
 	}
 	mutex_unlock(&state->lock);
+#ifdef CONFIG_SELFTEST
+	if(handshake)(void)efi_event_signal(state->domain,handshake);
+#endif
 	efi_input_state*input=efi_provider_state(state->domain,EFI_PROVIDER_INPUT);
 	if(input)efi_input_wake_waiters(input);
 	if(session)session_release(session);
 }
+
+#ifdef CONFIG_SELFTEST
+void efi_hii_browser_test_handshake(efi_form_browser_state*state,uintn_t event){
+	if(!state)return;
+	mutex_lock_uninterruptible(&state->lock);
+	state->test_handshake_event=event;
+	mutex_unlock(&state->lock);
+}
+
+void efi_hii_browser_test_abort(efi_form_browser_state*state){
+	if(!state)return;
+	mutex_lock_uninterruptible(&state->lock);
+	state->test_abort=true;
+	mutex_unlock(&state->lock);
+	efi_hii_browser_clear(state);
+}
+#endif
 
 static efi_status select_form(
 	efi_hii_browser_session*session,const efi_guid*guid,efi_form_id id
@@ -830,7 +872,7 @@ static efi_status select_form(
 	if(status!=EFI_SUCCESS)return status;
 	cursor_normalize(session);
 	__atomic_store_n(&session->active,true,__ATOMIC_RELEASE);
-	__atomic_store_n(&session->ready,true,__ATOMIC_RELEASE);
+	session_ready(session);
 	return EFI_SUCCESS;
 }
 
@@ -1236,7 +1278,7 @@ static efi_status browser_run(
 		}
 		status=questions_load(session,session->set);
 		if(status!=EFI_SUCCESS)return status;
-		__atomic_store_n(&session->ready,true,__ATOMIC_RELEASE);
+		session_ready(session);
 	}
 	efi_input_state*input=efi_provider_state(hii->domain,EFI_PROVIDER_INPUT);
 	if(input){
@@ -1314,7 +1356,7 @@ static efi_status browser_call_resume(
 		}else{
 			status=questions_load(operation->session,operation->session->set);
 			if(status!=EFI_SUCCESS)return status;
-			__atomic_store_n(&operation->session->ready,true,__ATOMIC_RELEASE);
+			session_ready(operation->session);
 		}
 	}
 	if(operation->session->callback_question){

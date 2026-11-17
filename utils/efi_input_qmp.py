@@ -133,6 +133,38 @@ class EfiInputQmp:
         elif gate == b"EFI FormBrowser2 cancel ready":
             self._events([self._key("kp_add", True), self._key("kp_add", False)])
             self._events([self._key("esc", True), self._key("esc", False)])
+        elif gate == b"EFI HII popup OK ready":
+            self._events([self._key("ret", True), self._key("ret", False)])
+        elif gate == b"EFI HII popup cancel ready":
+            self._events([self._key("right", True), self._key("right", False)])
+            self._events([self._key("ret", True), self._key("ret", False)])
+        elif gate == b"EFI HII popup yes ready":
+            self._events([self._key("y", True), self._key("y", False)])
+        elif gate == b"EFI HII popup yes-no-cancel ready":
+            self._events([self._key("n", True), self._key("n", False)])
+        elif gate == b"EFI HII popup esc ready":
+            self._events([self._key("esc", True), self._key("esc", False)])
+        elif gate == b"EFI HII popup esc no-cancel ready":
+            self._events([self._key("esc", True), self._key("esc", False)])
+            self._events([self._key("n", True), self._key("n", False)])
+        elif gate == b"EFI HII popup o ready":
+            self._events([self._key("o", True), self._key("o", False)])
+        elif gate == b"EFI HII popup stale ready":
+            self._events([self._key("y", True), self._key("y", False)])
+        elif gate == b"EFI HII popup stale arrived":
+            self._events([self._key("n", True), self._key("n", False)])
+        elif gate == b"EFI HII popup bottom ready":
+            for code in ("left", "left", "ret"):
+                self._events([self._key(code, True), self._key(code, False)])
+        elif gate == b"EFI HII popup nav ready":
+            for code in ("left", "left", "ret"):
+                self._events([self._key(code, True), self._key(code, False)])
+        elif gate == b"EFI HII popup changing form ready":
+            self._events([self._key("kp_add", True), self._key("kp_add", False)])
+        elif gate == b"EFI HII popup changing ready":
+            self._events([self._key("y", True), self._key("y", False)])
+        elif gate == b"EFI HII popup changing closed":
+            self._events([self._key("esc", True), self._key("esc", False)])
         elif gate == b"EFI GOP scanout ready":
             self._framebuffer()
             self._events([self._key("ret", True), self._key("ret", False)])

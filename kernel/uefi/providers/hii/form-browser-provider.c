@@ -37,6 +37,11 @@ static int create_form_browser(efi_domain*domain,void**out){
 	state->hii=hii;
 	state->domain=domain;
 	mutex_init(&state->lock,"efi-form-browser");
+#ifdef CONFIG_SELFTEST
+	completion_init(&state->browser_ready,"efi-browser-ready");
+	completion_init(&state->popup_string_read,"efi-popup-string-read");
+	completion_init(&state->popup_flush,"efi-popup-flush");
+#endif
 	efi_status status=efi_provider_stubs_create(
 		domain,EFI_PROVIDER_FORM_BROWSER,EFI_FORM_BROWSER_METHOD_COUNT,&state->stubs
 	);

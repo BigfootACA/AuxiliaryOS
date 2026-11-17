@@ -7,6 +7,7 @@
 #include<efi/protocols/hii_config_routing.h>
 #include<efi/protocols/hii_config_access.h>
 #include<efi/protocols/hii_database.h>
+#include<efi/protocols/hii_popup.h>
 
 #define CONFIG_FIXTURE_GUID_TEXT L"GUID=443322116655887799aabbccddeeff00&NAME=0054006500730074&PATH="
 #define CONFIG_FIXTURE_HEADER_A CONFIG_FIXTURE_GUID_TEXT L"0101060000017fff0400"
@@ -27,6 +28,8 @@ typedef enum config_access_mode{
 	CONFIG_ACCESS_UNTERMINATED_RESULT,
 	CONFIG_ACCESS_BROWSER_REQUEST,
 	CONFIG_ACCESS_BROWSER_STRING,
+	CONFIG_ACCESS_KEYWORD,
+	CONFIG_ACCESS_BROWSER_POPUP,
 }config_access_mode;
 
 typedef struct config_access_contract{
@@ -66,6 +69,12 @@ typedef struct config_access_contract{
 	bool browser_route_fail;
 	bool browser_route_write_fail;
 	bool browser_not_ready;
+	bool no_config_access;
+	bool keyword_broken;
+	bool keyword_unsupported;
+	unsigned changing_popup_calls;
+	efi_status changing_popup_status;
+	efi_hii_popup_selection changing_popup_selection;
 	config_access_mode mode;
 }config_access_contract;
 

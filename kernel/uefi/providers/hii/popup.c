@@ -40,7 +40,11 @@ static efi_status popup_acquire_at(
 	if(!efi_hii_runtime_available(state->domain))return EFI_NOT_READY;
 	mutex_lock_uninterruptible(&state->lock);
 	efi_status status=EFI_SUCCESS;
-	if(state->popup_epoch!=epoch)status=EFI_ABORTED;
+	bool aborted=false;
+#ifdef CONFIG_SELFTEST
+	aborted=state->test_abort;
+#endif
+	if(aborted||state->popup_epoch!=epoch)status=EFI_ABORTED;
 	else status=popup_acquire_locked(state,sequence);
 	mutex_unlock(&state->lock);
 	return status;
@@ -260,6 +264,9 @@ efi_status efi_hii_popup_method_epoch(
 	if(efi_provider_call_tpl(call)>TPL_CALLBACK)return EFI_UNSUPPORTED;
 	char16*text=malloc(EFI_HII_STRING_UNIT_LIMIT*sizeof(*text));
 	if(!text)return EFI_OUT_OF_RESOURCES;
+#ifdef CONFIG_SELFTEST
+	complete(&state->popup_string_read);
+#endif
 	efi_provider_instance*instance=efi_provider_call_get(
 		state->domain,EFI_PROVIDER_HII_DATABASE,EFI_PROVIDER_CALL_CONTEXT
 	);
@@ -283,7 +290,12 @@ efi_status efi_hii_popup_method_epoch(
 		return status;
 	}
 	efi_input_state*input=efi_provider_state(state->domain,EFI_PROVIDER_INPUT);
-	if(args[5]&&input)efi_input_keyboard_flush(input);
+	if(args[5]&&input){
+		efi_input_keyboard_flush(input);
+#ifdef CONFIG_SELFTEST
+		complete(&state->popup_flush);
+#endif
+	}
 	popup_option options[3]={0};
 	size_t count=popup_options((efi_hii_popup_type)type,options);
 	efi_hii_popup_selection selection=options[0].selection;

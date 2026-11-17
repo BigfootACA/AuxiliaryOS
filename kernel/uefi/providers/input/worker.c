@@ -14,6 +14,16 @@ void efi_input_wake(void*context){
 	spinlock_unlock_irqrestore(&state->worker_lock,flags);
 }
 
+#ifdef CONFIG_SELFTEST
+void efi_input_test_worker_start_error(efi_input_state*state,task*owner,int error){
+	if(!state)return;
+	uintn_t flags=spinlock_lock_irqsave(&state->worker_lock);
+	state->worker_test_owner=owner;
+	state->worker_test_error=error;
+	spinlock_unlock_irqrestore(&state->worker_lock,flags);
+}
+#endif
+
 static int input_worker(void*context){
 	efi_input_state*state=context;
 	efi_domain*domain=state->domain;
@@ -56,7 +66,23 @@ static int input_worker(void*context){
 	return 0;
 }
 
-int efi_input_worker_start(efi_input_state*state){
+static int input_worker_start(efi_input_state*state,bool testable){
+#ifdef CONFIG_SELFTEST
+	if(testable){
+		task*current=task_current();
+		uintn_t flags=spinlock_lock_irqsave(&state->worker_lock);
+		bool match=current&&state->worker_test_owner==current&&state->worker_test_error;
+		int error=match?state->worker_test_error:0;
+		if(match){
+			state->worker_test_owner=NULL;
+			state->worker_test_error=0;
+		}
+		spinlock_unlock_irqrestore(&state->worker_lock,flags);
+		if(match)return error;
+	}
+#else
+	(void)testable;
+#endif
 	if(!efi_event_live(state->domain))return ECANCELED;
 	uintn_t flags=spinlock_lock_irqsave(&state->worker_lock);
 	bool present=state->worker_present;
@@ -102,6 +128,14 @@ int efi_input_worker_start(efi_input_state*state){
 	task_free(worker);
 	efi_domain_unref(state->domain);
 	return r;
+}
+
+int efi_input_worker_start(efi_input_state*state){
+	return input_worker_start(state,true);
+}
+
+int efi_input_worker_start_refresh(efi_input_state*state){
+	return input_worker_start(state,false);
 }
 
 efi_status efi_input_worker_ensure(efi_input_state*state){

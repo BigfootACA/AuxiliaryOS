@@ -165,6 +165,7 @@ target-kernel-tests-task += $(O)/kernel/tests/task/efi-font-ex-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-unicode-collation-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-config-routing-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-configaccess-selftest.c.o
+target-kernel-tests-task += $(O)/kernel/tests/task/efi-hii-popup-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-ifr-storage-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-filesystem-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-block-fixture.c.o

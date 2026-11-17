@@ -77,6 +77,13 @@ typedef struct efi_form_browser_state{
 	uint64_t popup_sequence;
 	uint64_t popup_epoch;
 	bool popup_active;
+#ifdef CONFIG_SELFTEST
+	bool test_abort;
+	uintn_t test_handshake_event;
+	completion browser_ready;
+	completion popup_string_read;
+	completion popup_flush;
+#endif
 }efi_form_browser_state;
 
 extern efi_status efi_hii_browser_method(
@@ -104,5 +111,9 @@ extern uint64_t efi_hii_popup_epoch(efi_form_browser_state*state);
 extern efi_status efi_hii_popup_method_epoch(
 	efi_provider_call*call,efi_form_browser_state*state,const uint64_t*args,uint64_t epoch
 );
+#ifdef CONFIG_SELFTEST
+extern void efi_hii_browser_test_abort(efi_form_browser_state*state);
+extern void efi_hii_browser_test_handshake(efi_form_browser_state*state,uintn_t event);
+#endif
 
 #endif
