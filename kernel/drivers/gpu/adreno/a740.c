@@ -3,6 +3,7 @@
 
 static const adreno_binding_info binding={
 	.gmu="qcom,adreno-gmu-740.1",.downstream_gmu="qcom,gen7-gmu",
+	.downstream_gpu="qcom,adreno-gpu-gen7-2-1",
 	.gpu_size=0x40000U,.gmu_size=0x35000U,.rscc_size=0x2500U,
 	.separate_rscc=true,.downstream_rscc=true,.pdc=true,.pdc_in_aop=true,
 };

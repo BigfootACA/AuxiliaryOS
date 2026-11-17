@@ -24,7 +24,8 @@ int adreno_gen8_active(adreno_exec*exec,bool active){
 }
 static int hfi_start(adreno_exec*exec){
 	const adreno_exec_config*cfg=exec->config;
-	uint32_t table[64]={0U,0U,1U},start[]={0U},core[]={0U,0U};
+	uint32_t table[7U+ARRAY_SIZE(cfg->gx)*3U+ARRAY_SIZE(cfg->cx)*2U]={0U,0U,1U};
+	uint32_t start[]={0U},core[]={0U,0U};
 	unsigned n=3U;
 	int error;
 	table[n++]=cfg->gx_count,table[n++]=3U;
@@ -125,7 +126,7 @@ int adreno_gen8_gmu_start(adreno_exec*exec){
 	if(!exec->sleeping){
 		uint32_t status;
 		if((error=adreno_read(exec,AD_RSCC_STATUS,&status))!=0)return error;
-		exec->sleeping=(status&BIT(16))!=0;
+		exec->sleeping=(status&cfg->info->rscc_sleep)!=0;
 	}
 	if(exec->sleeping){
 		W(AD_GMU_RSCC_REQ,BIT(1));
@@ -212,7 +213,8 @@ int adreno_gen8_gmu_stop(adreno_exec*exec,bool force){
 	if(force)TRY(exec->config->ops->reset(exec->config->context));
 	if(exec->firmware_started){
 		TRY(adreno_write(exec,AD_GMU_RSCC_REQ,1U));
-		TRY(adreno_poll(exec,AD_RSCC_STATUS,BIT(16),BIT(16),10U));
+		uint32_t mask=exec->config->info->rscc_sleep;
+		TRY(adreno_poll(exec,AD_RSCC_STATUS,mask,mask,10U));
 		exec->sleeping=!error;
 		TRY(adreno_write(exec,AD_GMU_RSCC_REQ,0U));
 	}

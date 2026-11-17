@@ -33,7 +33,7 @@ typedef struct adreno_platform_ops{
 	int(*reset)(void*context);
 }adreno_platform_ops;
 typedef struct adreno_binding_info{
-	const char*gmu,*downstream_gmu,*legacy_gmu;
+	const char*gmu,*downstream_gmu,*downstream_gpu,*legacy_gmu;
 	uint32_t gpu_size,gmu_size,rscc_offset,rscc_size;
 	uint32_t legacy_pdc_offset,legacy_pdc_seq_offset;
 	bool downstream_rscc,separate_rscc,pdc,pdc_in_aop;
@@ -113,6 +113,8 @@ typedef struct adreno_info{
 	const adreno_backend*backend;
 	const adreno_binding_info*binding;
 	const adreno_block_layout*block;
+	const void*registers;
+	uint32_t rscc_sleep;
 }adreno_info;
 
 extern const adreno_info*adreno_info_lookup(uint32_t chipid);

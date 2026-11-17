@@ -521,7 +521,7 @@ static void mainline_binding_tests(void){
 	F(node=fdt_add_subnode(tree,node,"opp-500000000"));
 	C("opp-hz",0U,500000000U);C("opp-level",64U);C("opp-peak-kBps",6000000U);
 	F(node=fdt_add_subnode(tree,0,"gmu@3d37000"));
-	S("compatible","qcom,adreno-gmu-830.1");C("phandle",7U);
+	S("compatible","qcom,adreno-gmu-830.1\0qcom,adreno-gmu");C("phandle",7U);
 	C("reg",0U,0x3d37000U,0U,0x68000U);S("reg-names","gmu");
 	C("operating-points-v2",8U);C("iommus",5U,5U,0U);
 	F(node=fdt_add_subnode(tree,0,"gpu@3d00000"));

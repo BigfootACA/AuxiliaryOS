@@ -44,9 +44,8 @@ static bool check(bool good,const char*message){
 	return good;
 }
 static unsigned parity(uint32_t value){
-	unsigned bits=0;
-	while(value){bits+=value&1U;value>>=1;}
-	return (bits+1U)&1U;
+	value^=value>>16,value^=value>>8,value^=value>>4;
+	return (0x9669U>>(value&15U))&1U;
 }
 static int power(void*context,bool on){
 	model*m=context;
@@ -176,10 +175,10 @@ static void a2d(model*m){
 	}
 }
 static uint32_t packets(model*m,const volatile uint32_t*ring,uint32_t pointer,uint32_t target,unsigned size,unsigned depth){
-	unsigned budget=size;
+	unsigned budget=size+1U;
 	while(pointer!=target&&budget){
-		budget--;
-		uint32_t header=ring[pointer],type=header>>28,count,reg=0,op=0;
+		uint32_t header=ring[pointer];
+		uint32_t type=header>>28,count,reg=0,op=0;
 		pointer=(pointer+1U)%size;
 		if(type==4U){
 			count=header&127U,reg=(header>>8)&0x3ffffU;
@@ -210,15 +209,16 @@ static uint32_t packets(model*m,const volatile uint32_t*ring,uint32_t pointer,ui
 		if(type==7U&&op==AD_CP_EVENT){
 			unsigned event=ring[pointer]&255U;
 			bool gen6=m->cfg.info->backend->paint_isa==6U;
-			if(event==(gen6?0x31U:0x33U))m->stale_ib=false;
+			bool uche=event==(gen6?0x31U:0x33U);
+			if(uche)m->stale_ib=false;
 			if(event==0x21U||event==0x1dU)m->dirty_2d=false;
 			if(event==0x20U||event==0x1cU)m->dirty_depth=false;
 			if(event==4U||(event==0x31U&&!gen6)){
 				if(m->dirty_2d||m->dirty_depth)m->bad++;
 				m->dirty_uche=false;
 			}
-			if((event==0x19U&&m->dirty_2d)||(event==0x18U&&m->dirty_depth)||
-				(event==(gen6?0x31U:0x33U)&&m->dirty_uche))m->bad++;
+			if((event==0x19U&&m->dirty_2d)||(event==0x18U&&m->dirty_depth))m->bad++;
+			if(uche)m->dirty_uche=false;
 		}
 		if(type==7U&&op==0x3eU){
 			uint64_t address=ring[(pointer+1U)%size]|((uint64_t)ring[(pointer+2U)%size]<<32);
@@ -227,21 +227,38 @@ static uint32_t packets(model*m,const volatile uint32_t*ring,uint32_t pointer,ui
 				address!=m->cfg.memstore.iova+24U)m->bad++;
 			else m->prefetch=false;
 		}
-		if(type==7U&&op==AD_CP_EVENT&&count==4U&&(ring[pointer]&BIT(31))&&!m->drop_fence){
+		if(type==7U&&op==AD_CP_EVENT&&count==4U&&(ring[pointer]&BIT(31))&&
+			!m->drop_fence){
 			uint64_t address=ring[(pointer+1U)%size]|((uint64_t)ring[(pointer+2U)%size]<<32);
-			if(address!=m->cfg.memstore.iova||m->dirty_2d||m->dirty_depth||m->dirty_uche||m->prefetch)m->bad++;
+			uint32_t event=ring[pointer];
+			/* Exact family words: kernel/drivers/gpu/adreno/a6xx.c:156,
+			 * kernel/drivers/gpu/adreno/a8xx.c:90. */
+			bool opcode=m->cfg.info->backend->paint_isa==6U?event==0x80000004U:
+				event==0x88000031U;
+			if(!opcode||address!=m->cfg.memstore.iova||m->dirty_2d||m->dirty_depth||
+				m->dirty_uche||m->prefetch)m->bad++;
 			else{
 				__atomic_store_n((uint32_t*)m->cfg.memstore.cpu,ring[(pointer+3U)%size],__ATOMIC_RELEASE);
 				if(!m->mute_fence_irq)__atomic_fetch_or(&m->regs[AD_RBBM_INT_STATUS],BIT(20),__ATOMIC_RELAXED);
 			}
 		}
-		pointer=(pointer+count)%size;
+		unsigned used=count+1U;
+		uint32_t next=pointer+count;
+		if(next==target){pointer=target;break;}
+		if(budget<used){budget=0;break;}
+		budget-=used;
+		pointer=next%size;
 	}
-	if(!budget)m->bad++;
+	if(pointer!=target){
+		m->bad++;
+	}
 	return pointer;
 }
 static void command_processor(model*m,uint32_t target){
-	m->regs[AD_CP_RPTR]=packets(m,m->cfg.ring.cpu,m->regs[AD_CP_RPTR],target,8192U,0U);
+	unsigned size=m->cfg.ring.size/4U;
+	target%=size;
+	if(target==m->regs[AD_CP_RPTR])return;
+	m->regs[AD_CP_RPTR]=packets(m,m->cfg.ring.cpu,m->regs[AD_CP_RPTR],target,size,0U);
 }
 static void published(void*context,const adreno_mem*mem,size_t offset,size_t size,bool synced){
 	model*m=context;
@@ -285,7 +302,7 @@ static void written(void*context,uint32_t reg,uint32_t value){
 			m->rscc_sleep=false;
 		}
 		m->regs[AD_GMU_RSCC_ACK]=value;
-		if(value==1U)m->regs[AD_RSCC_STATUS]=BIT(16);
+		if(value==1U)m->regs[AD_RSCC_STATUS]=m->cfg.info->rscc_sleep;
 	}
 	if(reg==AD_GBIF_HALT){
 		if((value&3U)&&m->exec.firmware_started&&!m->rscc_sleep)m->bad++;
@@ -621,13 +638,14 @@ static int submission_caches(model*m){
 		if(!count||count>ADRENO_BEGIN_WORDS||words[ADRENO_BEGIN_WORDS]!=0xa5a5a5a5U){error=E2BIG;break;}
 		words[count]=adreno_pkt7(0x3fU,3U);
 		words[count+1U]=0x10000U,words[count+2U]=0U,words[count+3U]=2U;
+		words[count+4U]=0xa5a5a5a5U;
 		m->stale_ib=true;
 		unsigned bad=m->bad;
 		(void)packets(m,words,count,count+4U,count+5U,0U);
 		if(m->bad!=bad+1U){error=EPROTO;break;}
 		m->bad=bad;
 		(void)packets(m,words,0U,count+4U,count+5U,0U);
-		if(m->bad||m->stale_ib){error=EIO;break;}
+		if(m->bad||m->stale_ib||words[count+4U]!=0xa5a5a5a5U){error=EIO;break;}
 	}
 	m->cfg.info=saved,m->indirect=indirect;
 	return error;
@@ -635,16 +653,34 @@ static int submission_caches(model*m){
 static int retirement_caches(model*m){
 	const uint32_t chips[]={0x06030001U,0x06090000U,0x44050001U};
 	const adreno_info*saved=m->cfg.info;
-	uint32_t status=m->regs[AD_RBBM_INT_STATUS],words[ADRENO_FENCE_WORDS+1U];
+	uint32_t status=m->regs[AD_RBBM_INT_STATUS],words[ADRENO_BEGIN_WORDS+ADRENO_FENCE_WORDS+1U];
 	int error=0;
 	for(unsigned i=0;i<ARRAY_SIZE(chips);i++){
 		m->cfg.info=adreno_info_lookup(chips[i]);
-		words[ADRENO_FENCE_WORDS]=0xa5a5a5a5U;
-		unsigned count=m->cfg.info->backend->fence(&m->exec,words,m->exec.submitted);
-		if(!count||count>ADRENO_FENCE_WORDS||words[ADRENO_FENCE_WORDS]!=0xa5a5a5a5U){error=E2BIG;break;}
+		unsigned count=0;
+		if(m->cfg.info->backend->begin)
+			count=m->cfg.info->backend->begin(&m->exec,words);
+		unsigned tail=m->cfg.info->backend->fence(&m->exec,words+count,m->exec.submitted);
+		if(!tail||count+tail>ADRENO_BEGIN_WORDS+ADRENO_FENCE_WORDS){error=E2BIG;break;}
+		count+=tail;
 		m->dirty_2d=true,m->dirty_depth=true,m->dirty_uche=true,m->prefetch=true;
-		(void)packets(m,words,0U,count,count+1U,0U);
-		if(m->bad||m->dirty_2d||m->dirty_depth||m->dirty_uche){error=EIO;break;}
+		unsigned start=m->bad;
+		uint32_t end=packets(m,words,0U,count,count+1U,0U);
+		if(m->bad!=start||m->dirty_2d||m->dirty_depth||m->dirty_uche||m->prefetch||
+			end!=count){error=EIO;break;}
+		bool gen6=m->cfg.info->backend->paint_isa==6U;
+		uint32_t marker=gen6?0x80000004U:0x88000031U;
+		uint32_t other=gen6?0x88000031U:0x80000004U;
+		uint32_t alias=(marker&~255U)|(other&255U);
+		for(unsigned bad_marker=0;bad_marker<2U;bad_marker++){
+			words[count-4U]=bad_marker?alias:other;
+			m->bad=start;
+			(void)packets(m,words,0U,count,count+1U,0U);
+			if(m->bad==start){error=EIO;break;}
+		}
+		m->bad=start;
+		words[count-4U]=marker;
+		if(error)break;
 	}
 	m->cfg.info=saved,m->regs[AD_RBBM_INT_STATUS]=status;
 	return error;
@@ -718,7 +754,7 @@ static int adreno_exec_selftest(void){
 		.gx_count=2U,.cx_count=2U,.gx={{0U,UINT32_MAX,0U},{1U,1U,160000U}},
 		.cx={{0U,0U,0U},{1U,0U,500000U}},.bw_table=bw,.bw_words=ARRAY_SIZE(bw),
 		.chipid=0x8000100U,.gbif_halt_clear=BIT(3),.emulated=true,.zap=true,
-		.gbif=adreno_a830_gbif,.gbif_count=ARRAY_SIZE(adreno_a830_gbif)};
+		.gbif=adreno_gen8_gbif,.gbif_count=ARRAY_SIZE(adreno_gen8_gbif)};
 	REQUIRE(!memory(&m->cfg.hfi,16384U,0x61000000U)&&!memory(&m->cfg.icache,0xffc000U,0x4000U)&&
 		!memory(&m->cfg.dummy,16384U,0x60000000U)&&!memory(&m->cfg.debug,7U*4096U,0x60400000U)&&
 		!memory(&m->cfg.log,16384U,0x61010000U)&&!memory(&m->cfg.ring,32768U,0x62000000U)&&
@@ -832,6 +868,23 @@ static int adreno_exec_selftest(void){
 		check(!started&&m->rscc_wakes==wakes+1U,
 			"wake an RSC a previous system left asleep before booting the GMU");
 		if(!started)(void)adreno_exec_stop(&m->exec);
+	}
+	{	/* A840 reports RSC sleep with BIT(30), not the A830 BIT(16) */
+		const adreno_info*saved=m->cfg.info;
+		const adreno_info*a840=adreno_info_lookup(0x44050a01U);
+		unsigned wakes=m->rscc_wakes;
+		check(a840!=NULL,"look up the A840 Gen8 model");
+		if(a840){
+			m->cfg.info=a840;
+			m->rscc_sleep=true;
+			m->regs[AD_RSCC_STATUS]=BIT(30);
+			m->exec.sleeping=false;
+			int started=adreno_exec_start(&m->exec);
+			check(!started&&m->rscc_wakes==wakes+1U&&!m->rscc_sleep,
+				"wake an A840 RSC left asleep with its BIT(30) status before booting the GMU");
+			if(!started)(void)adreno_exec_stop(&m->exec);
+			m->cfg.info=saved;
+		}
 	}
 	{	/* the memstore fence runs ahead of what was submitted while a waiter polls */
 		REQUIRE(!adreno_exec_start(&m->exec),"start for the bad memstore fence");

@@ -19,6 +19,34 @@ static int unique(of_node*from,const char*compatible,of_node*out){
 	return 0;
 }
 
+static bool downstream_gpu(of_node*node){
+	if(of_is_compatible(node,"qcom,kgsl-3d0"))return true;
+	FOREACH_INITDATA(INITDATA_ADRENO_GPU,item){
+		const adreno_info*info=item.data->value;
+		if(info&&info->binding&&info->binding->downstream_gpu&&
+			of_is_compatible(node,info->binding->downstream_gpu))return true;
+	}
+	return false;
+}
+
+static bool downstream_gmu(of_node*node){
+	FOREACH_INITDATA(INITDATA_ADRENO_GPU,item){
+		const adreno_info*info=item.data->value;
+		if(info&&info->binding&&info->binding->downstream_gmu&&
+			of_is_compatible(node,info->binding->downstream_gmu))return true;
+	}
+	return false;
+}
+
+static bool legacy_gmu(of_node*node){
+	FOREACH_INITDATA(INITDATA_ADRENO_GPU,item){
+		const adreno_info*info=item.data->value;
+		if(info&&info->binding&&info->binding->legacy_gmu&&
+			of_is_compatible(node,info->binding->legacy_gmu))return true;
+	}
+	return false;
+}
+
 static int region(of_node*node,const char*name,adreno_dt_region*out){
 	fdt tree=of_node_get_fdt(node);
 	int index=fdt_stringlist_search(tree,node->node,"reg-names",name),error;
@@ -34,8 +62,7 @@ int adreno_dt_parse(of_node*node,adreno_dt_binding*out){
 	uint32_t chipid;
 	int error;
 	if(!node||!out||!of_node_get_fdt(node))return EINVAL;
-	binding.downstream=of_is_compatible(node,"qcom,kgsl-3d0")||
-		of_is_compatible(node,"qcom,adreno-gpu-gen8-0-1");
+	binding.downstream=downstream_gpu(node);
 	if(binding.downstream){
 		if(of_read_u32(node,"qcom,chipid",&chipid))return ENODEV;
 		binding.info=adreno_info_lookup(chipid);
@@ -105,8 +132,7 @@ int adreno_dt_iommu_sources(device*dev,of_node*nodes,unsigned capacity,unsigned*
 		nodes[0]=dev->of,*count=1;
 		return 0;
 	}
-	if(!of_is_compatible(&dev->of,"qcom,kgsl-3d0")&&
-		!of_is_compatible(&dev->of,"qcom,adreno-gpu-gen8-0-1"))return ENOENT;
+	if(!downstream_gpu(&dev->of))return ENOENT;
 	if((error=unique(&dev->of,"qcom,kgsl-smmu-v2",&holder)))return error;
 	tree=of_node_get_fdt(&holder);
 	for(unsigned i=0;i<ARRAY_SIZE(names);i++){
@@ -121,30 +147,25 @@ int adreno_dt_iommu_sources(device*dev,of_node*nodes,unsigned capacity,unsigned*
 }
 
 int adreno_dt_gmu_check(of_node*node){
-	of_node gpu;
+	fdt tree;
 	adreno_dt_binding binding;
 	int error;
-	error=unique(node,"qcom,adreno-gpu-gen8-0-1",&gpu);
-	if(error==ENOENT)error=unique(node,"qcom,kgsl-3d0",&gpu);
-	if(error==ENOENT){
-		fdt tree=of_node_get_fdt(node);
-		int found=-1;
-		for(int offset=fdt_next_node(tree,-1,NULL);offset>=0;offset=fdt_next_node(tree,offset,NULL)){
-			of_node candidate={.fdt=node->fdt,.node=offset};
-			of_phandle_args args;
-			if(!of_is_enabled(&candidate)||
-				of_parse_phandle_with_fixed_args(&candidate,"qcom,gmu",0,0,&args)||
-				args.node.node!=node->node)continue;
-			if(found>=0)return EINVAL;
-			found=offset;
-		}
-		if(found<0)return ENOENT;
-		gpu=(of_node){.fdt=node->fdt,.node=found};
-		error=0;
+	int found=-1;
+	if(!node||!(tree=of_node_get_fdt(node)))return EINVAL;
+	for(int offset=fdt_next_node(tree,-1,NULL);offset>=0;offset=fdt_next_node(tree,offset,NULL)){
+		of_node candidate={.fdt=node->fdt,.node=offset};
+		of_phandle_args args;
+		bool linked=false;
+		if(!of_is_enabled(&candidate))continue;
+		if(!of_parse_phandle_with_fixed_args(&candidate,"qcom,gmu",0,0,&args))
+			linked=args.node.node==node->node;
+		if(!linked&&!downstream_gpu(&candidate))continue;
+		if((error=adreno_dt_parse(&candidate,&binding)))return error;
+		if(binding.gmu.node!=node->node)continue;
+		if(found>=0)return EINVAL;
+		found=offset;
 	}
-	if(error)return error;
-	if((error=adreno_dt_parse(&gpu,&binding)))return error;
-	return binding.gmu.node==node->node?0:ENODEV;
+	return found<0?ENOENT:0;
 }
 
 int adreno_dt_gmu_iommu_sources(device*dev,of_node*nodes,unsigned capacity,unsigned*count){
@@ -153,7 +174,7 @@ int adreno_dt_gmu_iommu_sources(device*dev,of_node*nodes,unsigned capacity,unsig
 	if(of_read_bool(&dev->of,"iommus"))nodes[0]=dev->of;
 	else{
 		fdt tree=of_node_get_fdt(&dev->of);
-		if(!tree||!of_is_compatible(&dev->of,"qcom,gpu-gmu"))return ENOENT;
+		if(!tree||!legacy_gmu(&dev->of))return ENOENT;
 		int child=fdt_subnode_offset(tree,dev->of.node,"gmu_kernel");
 		if(child<0)return ENOENT;
 		nodes[0]=(of_node){.fdt=dev->of.fdt,.node=child};
@@ -289,10 +310,7 @@ int adreno_dt_levels(of_node*node,bool gx,uint32_t speed_bin,uint32_t soc_code,
 	int error,child;
 	bool downstream;
 	if(!node||!levels||!count||!capacity)return EINVAL;
-	downstream=of_is_compatible(node,gx?"qcom,kgsl-3d0":"qcom,gen8-gmu")||
-		(!gx&&of_is_compatible(node,"qcom,gen7-gmu"))||
-		(!gx&&of_is_compatible(node,"qcom,gmu"))||
-		(gx&&of_is_compatible(node,"qcom,adreno-gpu-gen8-0-1"));
+	downstream=gx?downstream_gpu(node):downstream_gmu(node);
 	*count=0;
 	if(!downstream){
 		if((error=of_parse_phandle_with_fixed_args(node,"operating-points-v2",0,0,&args)))return error;

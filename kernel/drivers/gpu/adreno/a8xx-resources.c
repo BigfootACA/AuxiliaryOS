@@ -13,6 +13,8 @@
 #include<kernel/soc/qcom/smem.h>
 #include<kernel/storage/eeprom.h>
 
+extern int adreno_resource_error(device*dev,const char*kind,const char*name,int error);
+
 static uint16_t le16(const uint8_t*bytes){return bytes[0]|((uint16_t)bytes[1]<<8);}
 static uint32_t le32(const uint8_t*bytes){
 	return bytes[0]|((uint32_t)bytes[1]<<8)|((uint32_t)bytes[2]<<16)|((uint32_t)bytes[3]<<24);
@@ -98,6 +100,8 @@ static int resources(adreno_platform*gpu){
 	device*gmu=gpu->gmu->dev;
 	const char*names[]={"ahb","gmu","cxo","memnoc","hub"};
 	const char*downstream[]={"ahb_clk","gmu_clk","cxo_clk","memnoc_clk","hub_clk","axi_clk"};
+	static_assert(ARRAY_SIZE(names)<=ARRAY_SIZE(downstream),
+		"Gen8 downstream clock names must retain the default clock prefix");
 	void*gpu_regs=adreno_region_map(gpu->dev,&binding->gpu_regs);
 	void*gmu_regs=adreno_region_map(gmu,&binding->gmu_regs);
 	void*rscc=adreno_region_map(binding->downstream?gpu->dev:gmu,&binding->rscc);

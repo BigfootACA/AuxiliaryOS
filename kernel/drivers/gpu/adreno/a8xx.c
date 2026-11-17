@@ -1,13 +1,15 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include"exec.h"
 
-extern int adreno_a830_init(adreno_exec*exec);
-extern int adreno_a830_pwrup(adreno_exec*exec);
-extern int adreno_a830_hwcg(adreno_exec*exec);
-extern int adreno_a830_nonsecure(adreno_exec*exec);
-extern void adreno_a830_fault_state(adreno_exec*exec);
+extern int adreno_gen8_init(adreno_exec*exec);
+extern int adreno_gen8_pwrup(adreno_exec*exec);
+extern int adreno_gen8_hwcg(adreno_exec*exec);
+extern int adreno_gen8_nonsecure(adreno_exec*exec);
+extern void adreno_gen6_fault_state(adreno_exec*exec);
 
 static int validate(const adreno_exec_config*cfg){
+	int error;
+	if((error=adreno_gen8_config_valid(cfg->info)))return error;
 	if(cfg->gx_count<2U||cfg->gx_count>16U||cfg->cx_count<2U||cfg->cx_count>4U||
 		!cfg->bw_table||!cfg->bw_words||cfg->bw_words>255U||
 		(cfg->gbif_count&&!cfg->gbif))return EINVAL;
@@ -40,7 +42,7 @@ static int cp_start(adreno_exec*exec){
 	W(AD_CP_APERTURE,0U);
 	W(AD_GBIF_HALT,0U);
 	W(AD_RBBM_GBIF_HALT,0U);
-	if((error=adreno_a830_init(exec)))return error;
+	if((error=adreno_gen8_init(exec)))return error;
 	if((error=adreno_write64(exec,AD_CP_SQE_BASE,cfg->sqe.iova))!=0)return error;
 	if((error=adreno_write64(exec,AD_CP_AQE_BASE,cfg->aqe.iova))!=0)return error;
 	if((error=adreno_write64(exec,AD_CP_RB_BASE,cfg->ring.iova))!=0)return error;
@@ -51,7 +53,7 @@ static int cp_start(adreno_exec*exec){
 	W(AD_RBBM_INT_MASK,AD_IRQ_FENCE|AD_IRQ_HANG|AD_IRQ_ERROR);
 	W(AD_CP_SQE_CNTL,1U);
 	#undef W
-	if((error=adreno_a830_pwrup(exec))!=0)return error;
+	if((error=adreno_gen8_pwrup(exec))!=0)return error;
 	if((error=adreno_ring_publish(exec,init,ARRAY_SIZE(init)))|| (error=adreno_ring_idle(exec)))return error;
 	if(cfg->zap){
 		if((error=cfg->ops->zap(cfg->context,true))!=0)return error;
@@ -59,7 +61,7 @@ static int cp_start(adreno_exec*exec){
 		if((error=adreno_ring_publish(exec,secure,ARRAY_SIZE(secure)))!=0)return error;
 		if((error=adreno_ring_idle(exec)))return error;
 	}else if((error=adreno_write(exec,AD_RBBM_SECVID_TRUST_CNTL,0U))!=0)return error;
-	return adreno_a830_nonsecure(exec);
+	return adreno_gen8_nonsecure(exec);
 }
 
 static unsigned begin(adreno_exec*exec,uint32_t*words){
@@ -106,12 +108,13 @@ static int emit_2d(adreno_exec*exec,const adreno_2d_op*op,uint32_t*words,unsigne
 const adreno_backend adreno_gen8_backend={
 	.platform=&adreno_gen8_platform_ops,
 	.gfx2d=&adreno_shared_gfx2d_ops,.emit_2d=emit_2d,.paint=true,.profile=true,
+	.paint_isa=7U,
 	.required=required,.required_count=ARRAY_SIZE(required),
 	.rptr=AD_CP_RPTR,.wptr=AD_CP_WPTR,
 	.int_status=AD_RBBM_INT_STATUS,.int_clear=AD_RBBM_INT_CLEAR,.int_mask=AD_RBBM_INT_MASK,
 	.irq_fence=AD_IRQ_FENCE,.irq_fault=AD_IRQ_HANG|AD_IRQ_ERROR,
 	.packet=adreno_pkt7,.validate=validate,.cp_start=cp_start,.idle=idle,
-	.hwcg=adreno_a830_hwcg,.begin=begin,.fence=fence,.gmu_start=adreno_gen8_gmu_start,
+	.hwcg=adreno_gen8_hwcg,.begin=begin,.fence=fence,.gmu_start=adreno_gen8_gmu_start,
 	.gmu_stop=adreno_gen8_gmu_stop,.oob=adreno_gen8_oob,.active=adreno_gen8_active,
-	.gmu_irq=gmu_irq,.fault_state=adreno_a830_fault_state,
+	.gmu_irq=gmu_irq,.fault_state=adreno_gen6_fault_state,
 };

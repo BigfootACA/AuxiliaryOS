@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+/ {
+	#address-cells = <2>;
+	#size-cells = <2>;
+	gpu@3d00000 {
+		compatible = "qcom,adreno-gpu-gen8-2-1", "qcom,kgsl-3d0";
+		qcom,chipid = <0x44050a01>;
+		reg = <0 0x3d00000 0 0x40000>, <0 0x3d50000 0 0x10000>,
+			<0 0x3d61000 0 0x3000>, <0 0x3d9e000 0 0x2000>;
+		reg-names = "kgsl_3d0_reg_memory", "rscc", "cx_dbgc", "cx_misc";
+		interrupts = <0 300 4>, <0 80 4>;
+		interrupt-names = "kgsl_3d0_irq", "cx_host_irq";
+		clock-names = "gcc_gpu_memnoc_gfx", "gpu_cc_ahb", "apb_pclk";
+		clocks = <&gcc 34>, <&gpucc 0>, <&qmp 0>;
+		interconnect-names = "gpu_icc_path";
+		qcom,ubwc-mode = <6>;
+		qcom,bus-table-ddr = <0x0 0x209a8e 0x50a524 0x5caf6a 0x65ce03 0x7cb163
+			0xa3140c 0xbdf5c2 0xdbb3e5 0xfbc520 0x11ce903 0x13ddf1f>;
+		qcom,gpu-pwrlevel-bins {
+			compatible = "qcom,gpu-pwrlevels-bins";
+			#address-cells = <1>;
+			#size-cells = <0>;
+			bin {
+				qcom,speed-bin = <221>;
+				#address-cells = <1>;
+				#size-cells = <0>;
+				level@0 {
+					reg = <0>;
+					qcom,gpu-freq = <0x3e95ba80>;
+					qcom,level = <0x1a0>;
+					qcom,bus-freq = <11>;
+				};
+				level@1 { reg = <1>; qcom,gpu-freq = <0x39a33fc0>; qcom,level = <0x140>; qcom,bus-freq = <7>; };
+				level@2 { reg = <2>; qcom,gpu-freq = <0x35c36d80>; qcom,level = <0x100>; qcom,bus-freq = <7>; };
+				level@3 { reg = <3>; qcom,gpu-freq = <0x313bc280>; qcom,level = <0xe0>; qcom,bus-freq = <7>; };
+				level@4 { reg = <4>; qcom,gpu-freq = <0x2b45e180>; qcom,level = <0xc0>; qcom,bus-freq = <5>; };
+				level@5 { reg = <5>; qcom,gpu-freq = <0x26812d80>; qcom,level = <0x90>; qcom,bus-freq = <5>; };
+				level@6 { reg = <6>; qcom,gpu-freq = <0x22739480>; qcom,level = <0x80>; qcom,bus-freq = <3>; };
+				level@7 { reg = <7>; qcom,gpu-freq = <0x20207cc0>; qcom,level = <0x60>; qcom,bus-freq = <3>; };
+				level@8 { reg = <8>; qcom,gpu-freq = <0x1dcd6500>; qcom,level = <0x50>; qcom,bus-freq = <3>; };
+				level@9 { reg = <9>; qcom,gpu-freq = <0x1b7a4d40>; qcom,level = <0x4c>; qcom,bus-freq = <3>; };
+				level@a { reg = <10>; qcom,gpu-freq = <0x19273580>; qcom,level = <0x40>; qcom,bus-freq = <3>; };
+				level@b { reg = <11>; qcom,gpu-freq = <0x16c4db80>; qcom,level = <0x3c>; qcom,bus-freq = <2>; };
+				level@c { reg = <12>; qcom,gpu-freq = <0x14628180>; qcom,level = <0x38>; qcom,bus-freq = <2>; };
+				level@d { reg = <13>; qcom,gpu-freq = <0x10cefa80>; qcom,level = <0x36>; qcom,bus-freq = <2>; };
+				level@e { reg = <14>; qcom,gpu-freq = <0xd3b7380>; qcom,level = <0x34>; qcom,bus-freq = <2>; };
+				level@f { reg = <15>; qcom,gpu-freq = <0xb626dc0>; qcom,level = <0x33>; qcom,bus-freq = <2>; };
+				level@10 { reg = <16>; qcom,gpu-freq = <0x9896800>; qcom,level = <0x32>; qcom,bus-freq = <1>; };
+			};
+		};
+	};
+	gmu@3d37000 {
+		compatible = "qcom,gen8-gmu";
+		reg = <0 0x3d37000 0 0x68000>, <0 0x3d40000 0 0x10000>;
+		reg-names = "gmu", "gmu_ao_blk_dec0";
+		interrupts = <0 304 4>, <0 305 4>;
+		interrupt-names = "hfi", "gmu";
+		clock-names = "gmu_clk", "cxo_clk", "memnoc_clk", "ahb_clk", "hub_clk";
+		clocks = <&gpucc 3>, <&gpucc 5>, <&gcc 34>, <&gpucc 0>, <&gpucc 16>;
+		power-domain-names = "cx", "gmu_cx", "gx";
+		power-domains = <&gpucc 0>, <&gpucc 2>, <&gx 0>;
+		qcom,gmu-freq-table = <475000000 56 700000000 128>;
+		iommus = <&smmu 5 0>;
+		qcom,iommu-dma = "disabled";
+	};
+	iommu-wrapper {
+		compatible = "qcom,kgsl-smmu-v2";
+		gfx3d_user {
+			compatible = "qcom,smmu-kgsl-cb";
+			iommus = <&smmu 0 0>;
+		};
+		gfx3d_lpac {
+			compatible = "qcom,smmu-kgsl-cb";
+			iommus = <&smmu 1 0>;
+		};
+	};
+	smmu: iommu@3da0000 {
+		compatible = "qcom,adreno-smmu";
+		reg = <0 0x3da0000 0 0x40000>;
+		#iommu-cells = <2>;
+	};
+	gpucc: gpu-clock-controller { #clock-cells = <1>; #power-domain-cells = <1>; };
+	gcc: clock-controller { #clock-cells = <1>; };
+	qmp: qmp { #clock-cells = <1>; };
+	gx: power-controller { #power-domain-cells = <1>; };
+};

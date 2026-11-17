@@ -95,6 +95,8 @@ extern int adreno_allocate(adreno_platform*gpu,device*dev,adreno_mem*mem,size_t 
 extern int adreno_resources_put(adreno_platform*gpu);
 extern int adreno_levels(adreno_level*out,unsigned capacity,unsigned*count,bool gx,bool dependencies,
 	const adreno_dt_level*table,unsigned entries);
+extern int adreno_gen8_bandwidths(const adreno_dt_level*table,unsigned entries,
+	uint32_t*bandwidth,unsigned capacity,unsigned*count);
 extern void*adreno_region_map(device*dev,const adreno_dt_region*region);
 extern int adreno_zap_resources(adreno_platform*gpu);
 extern int adreno_native_secure(void*context);

@@ -439,6 +439,8 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/btusb-selftest.c.o
 ifeq ($(CONFIG_DISPLAY_ADRENO),y)
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/adreno-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/adreno-exec-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/adreno-a840-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/adreno-sm8850.dtb.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/adreno-backend-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/adreno-a630-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/adreno-a690-selftest.c.o

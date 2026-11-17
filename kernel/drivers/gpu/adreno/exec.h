@@ -56,7 +56,7 @@ typedef struct adreno_exec_config{
 	const void*firmware;
 	size_t firmware_size;
 	adreno_mem hfi,icache,dummy,debug,log,ring,memstore,sqe,aqe,pwrup;
-	adreno_level gx[16],cx[4];
+	adreno_level gx[32],cx[4];
 	unsigned gx_count,cx_count;
 	const uint32_t*bw_table;
 	unsigned bw_words;
@@ -134,7 +134,13 @@ extern int adreno_hfi_command_reply(adreno_exec*exec,unsigned id,const uint32_t*
 	uint32_t*reply,unsigned capacity,unsigned*reply_words);
 extern int adreno_gmu_start(adreno_exec*exec);
 extern int adreno_gmu_stop(adreno_exec*exec,bool force);
+extern const adreno_reg adreno_gen8_gbif[6];
 extern const adreno_reg adreno_a830_gbif[6];
+extern int adreno_gen8_config_valid(const adreno_info*info);
+extern int adreno_gen8_init(adreno_exec*exec);
+extern int adreno_gen8_pwrup(adreno_exec*exec);
+extern int adreno_gen8_hwcg(adreno_exec*exec);
+extern int adreno_gen8_nonsecure(adreno_exec*exec);
 extern int adreno_oob(adreno_exec*exec,bool on);
 extern int adreno_block_fw_load(adreno_exec*exec);
 extern int adreno_block_memory_valid(const adreno_exec_config*cfg);
