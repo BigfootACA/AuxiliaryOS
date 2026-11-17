@@ -2,6 +2,7 @@ include $(TOPDIR)/kernel/tests/fs/fat-selftest/Makefile
 include $(TOPDIR)/kernel/tests/fs/fs-core-selftest/Makefile
 include $(TOPDIR)/kernel/tests/fs/optical-selftest/Makefile
 target-kernel-tests-fs += $(O)/kernel/tests/fs/iov-iter-selftest.c.o
+target-kernel-tests-fs += $(O)/kernel/tests/fs/inode-selftest.c.o
 target-kernel-tests-fs += $(O)/kernel/tests/fs/read-write-iter-selftest.c.o
 target-kernel-tests-fs += $(O)/kernel/tests/fixtures/fs-iter-count.c.o
 target-kernel-tests-fs += $(O)/kernel/tests/fs/filemap-selftest.c.o

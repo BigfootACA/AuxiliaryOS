@@ -838,6 +838,9 @@ static void mounted_suite(optical_fixture*fixture,optical_test_mount*mount,const
 	if(!check(!file_lookup(mount->root,&first,name,FILE_READ),"lookup a regular file in an optical volume"))goto out;
 	if(!check(!file_lookup(mount->root,&second,name,FILE_READ),"open a second independent file description"))goto out;
 	check(first!=second&&first->ino==second->ino,"independent handles retain the same backing inode identity");
+	check(second->f_mapping==first->f_mapping&&
+		!file_pread(second,0,data,19)&&payload(data,0,19,sparse),
+		"cached optical open restores the shared file mapping");
 	size_t actual=0,done=0;
 	check(!file_get_size(first,&actual)&&actual==size,"report multi-extent file information length");
 	check(!file_read(first,data,19,&done)&&done==19&&payload(data,0,done,sparse),"read an unaligned file prefix");
@@ -870,6 +873,8 @@ static void mounted_suite(optical_fixture*fixture,optical_test_mount*mount,const
 	char label[FILE_NAME_MAX];
 	check(!filesystem_get_label(mount->fs,label,sizeof(label))&&!strcmp(label,"OPTICAL"),"decode the optical volume label");
 	check(filesystem_set_label(mount->fs,"changed")==EROFS,"changing a volume label is rejected");
+	check(!filemap_invalidate(second->f_mapping),
+		"discard cached sectors before testing backend read failures");
 	fixture->fail_reads=true;
 	check(file_pread(second,0,data,32)==EIO,"backend read failures propagate to the caller");
 	fixture->fail_reads=false;
@@ -1713,6 +1718,8 @@ static __attribute__((noinline)) int cache_suite(unsigned fail_after){
 	check(valid&&fixture->reads==before,"a second pass reads the complete file without disk I/O");
 	log_debug("stream I/O: cold=%u warm=%u first=%llu largest=%llu bytes",
 		cold,fixture->reads-before,(unsigned long long)first_window,(unsigned long long)largest);
+	check(!filemap_invalidate(handle->f_mapping),
+		"discard cached sectors before testing speculative read failures");
 	file_unref(handle),handle=NULL;
 	if(!check(!file_lookup(mount->root,&handle,"normal.bin",FILE_READ),"open an uncached description for speculative read failures"))goto out;
 	fixture->fail_after=31*2048;

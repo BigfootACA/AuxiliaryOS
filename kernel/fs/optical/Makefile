@@ -1,4 +1,5 @@
 target-kernel-fs-optical += $(O)/kernel/fs/optical/block.c.o
+target-kernel-fs-optical += $(O)/kernel/fs/optical/cache.c.o
 target-kernel-fs-optical += $(O)/kernel/fs/optical/node.c.o
 target-kernel-fs-optical += $(O)/kernel/fs/optical/filemap.c.o
 target-kernel-fs-optical += $(O)/kernel/fs/optical/vfs.c.o

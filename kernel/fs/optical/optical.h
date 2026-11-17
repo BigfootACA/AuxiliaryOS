@@ -154,6 +154,9 @@ extern int optical_readlink(file*node,char*target,size_t capacity,size_t*used);
 extern int optical_statfs(filesystem*fs,struct statfs*stats);
 extern int optical_label(filesystem*fs,char*label,size_t capacity);
 
+extern void*optical_inode_get(file*fo);
+extern void optical_inode_put(void*data);
+
 #define OPTICAL_DRIVER(_name,_magic,_mount,_probe) \
 	OPTICAL_DRIVER_OPTIONS(_name,_magic,_mount,_probe,false)
 
@@ -173,6 +176,8 @@ extern int optical_label(filesystem*fs,char*label,size_t capacity);
 	.accepts_options=(_options), \
 	.fs_probe=(_probe), \
 	.fs_mount=(_mount), \
+	.fs_inode_get=optical_inode_get, \
+	.fs_inode_put=optical_inode_put, \
 	.fs_umount=optical_umount, \
 	.fs_open=optical_open, \
 	.fs_close=optical_close, \

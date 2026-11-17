@@ -102,6 +102,7 @@ static int cross_mount(file*fo,file**out){
 	 * driver referenced for us, permanently.
 	 */
 	if((old=file_driver(fo))&&old->fs_close&&fo->userdata)old->fs_close(fo);
+	iput(fo->f_inode);fo->f_inode=NULL;
 	if(fo->fs)filesystem_unref(fo->fs);
 	fo->fs=fs;
 	fo->mount_id=fs->mount_id;
@@ -278,6 +279,7 @@ static int file_lookup_mode(
 int file_lookup(file*parent,file**out,const char*name,file_flag flag){
 	int r=file_lookup_mode(parent,out,name,flag,default_create_mode(flag),NULL,false);
 	if(r)return r;
+	if((r=file_attach_inode(*out))){file_unref(*out);*out=NULL;return r;}
 	if((r=file_write_access_track(*out))){
 		file_unref(*out);
 		*out=NULL;
@@ -559,6 +561,7 @@ int file_open_mode(
 	}
 	if(fo->ops)fo->positional_io=fo->ops->positional_io;
 	else fo->positional_io=fo->type==FILE_NORMAL;
+	if((r=file_attach_inode(fo))){file_unref(fo);return r;}
 	*out=fo;
 	return 0;
 }
@@ -669,6 +672,7 @@ int file_open_from_root(
 		file_unref(fo);
 		RET(ENOTDIR);
 	}
+	if((r=file_attach_inode(fo))){file_unref(fo);return r;}
 	*out=fo;
 	return 0;
 }

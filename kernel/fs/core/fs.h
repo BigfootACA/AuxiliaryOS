@@ -28,6 +28,7 @@
 #include<kernel/mm/memory.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/fs/filesystem.h>
+#include<kernel/fs/inode.h>
 #include<kernel/fs/devtmpfs.h>
 #include<kernel/security/security.h>
 

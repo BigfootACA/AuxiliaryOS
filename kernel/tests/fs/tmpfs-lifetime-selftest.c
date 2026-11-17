@@ -113,9 +113,9 @@ static int tmpfs_lifetime_selftest(void)
 	if (!r && (test->lookups != TMPFS_WORKERS * TMPFS_ITERATIONS ||
 		   test->mounts != TMPFS_WORKERS * TMPFS_ITERATIONS ||
 		   __atomic_load_n(&tmpfs_file_node(test->root)->refcnt,
-				   __ATOMIC_ACQUIRE) != 2 ||
+				   __ATOMIC_ACQUIRE) != 2 + !!test->root->f_inode ||
 		   __atomic_load_n(&tmpfs_file_node(test->anchor)->refcnt,
-				   __ATOMIC_ACQUIRE) != 2))
+				   __ATOMIC_ACQUIRE) != 2 + !!test->anchor->f_inode))
 		r = EIO;
 out:
 	log_info(

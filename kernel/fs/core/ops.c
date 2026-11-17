@@ -454,7 +454,9 @@ int file_create(file*parent,file**out,const char*name,file_flag flag,mode_t mode
 		RET(r);
 	}
 	if(unlikely(!fo))RET(EIO);
-	if((r=security_inode_ensure(fo))||(r=security_inode_init_security(fo,parent))){
+	if((r=security_inode_ensure(fo))||
+	   (r=security_inode_init_security(fo,parent))||
+	   (r=file_attach_inode(fo))){
 		if(drv->fs_remove)drv->fs_remove(fo);
 		file_unref(fo);return r;
 	}
@@ -564,7 +566,9 @@ int file_mknod(
 	if(r)filesystem_write_failed(parent->fs,r);
 	if(unlikely(r!=0))RET(r);
 	if(unlikely(!fo))RET(EIO);
-	if((r=security_inode_ensure(fo))||(r=security_inode_init_security(fo,parent))){
+	if((r=security_inode_ensure(fo))||
+	   (r=security_inode_init_security(fo,parent))||
+	   (r=file_attach_inode(fo))){
 		if(drv->fs_remove)drv->fs_remove(fo);
 		file_unref(fo);
 		return r;
@@ -601,7 +605,9 @@ int file_symlink(file*parent,file**out,const char*name,const char*target){
 	if(r)filesystem_write_failed(parent->fs,r);
 	if(unlikely(r!=0))RET(r);
 	if(unlikely(!fo))RET(EIO);
-	if((r=security_inode_ensure(fo))||(r=security_inode_init_security(fo,parent))){
+	if((r=security_inode_ensure(fo))||
+	   (r=security_inode_init_security(fo,parent))||
+	   (r=file_attach_inode(fo))){
 		if(drv->fs_remove)drv->fs_remove(fo);
 		file_unref(fo);
 		return r;

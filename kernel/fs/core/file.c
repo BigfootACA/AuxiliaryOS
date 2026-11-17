@@ -96,11 +96,13 @@ void file_unref(file*f){
 	 */
 	parent=f->parent,fs=f->fs;
 	alias=f->alias_of;
+	struct inode*inode=f->f_inode;
 	mount=f->mount;
 	borrowed_fs=f->fs_borrowed;
 	f->parent=NULL,f->fs=NULL,f->alias_of=NULL;
 	f->userdata=NULL,f->private=NULL,f->ops=NULL;
 	mm_mem_free(f);
+	iput(inode);
 	file_mount_put(mount);
 	if(alias){
 		spinlock_lock(&fs_lock);
@@ -176,6 +178,7 @@ file*file_new_alias(file*source,file*parent,const char*name){
 	f->url_view=source->url_view;
 	f->rdev=source->rdev;
 	f->ino=source->ino;
+	f->f_inode=igrab(source->f_inode);
 	f->mount_id=source->mount_id;
 	strlcpy(f->name,name,sizeof(f->name));
 	return f;

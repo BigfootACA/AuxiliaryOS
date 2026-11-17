@@ -560,6 +560,8 @@ static int tmpfs_statfs(filesystem*fs,struct statfs*st){
 }
 
 static fs_driver tmpfs_driver={
+	.fs_inode_get=tmpfs_inode_get,
+	.fs_inode_put=tmpfs_inode_put,
 	.name="tmpfs",
 	.buffered_direct_io=true,
 	.supports_acl=true,
@@ -601,6 +603,8 @@ static fs_driver tmpfs_driver={
 };
 
 static fs_driver devtmpfs_driver={
+	.fs_inode_get=tmpfs_inode_get,
+	.fs_inode_put=tmpfs_inode_put,
 	.name="devtmpfs",
 	.supports_acl=true,
 	.sign=0x01021994,

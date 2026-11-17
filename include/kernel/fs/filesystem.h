@@ -6,11 +6,8 @@
  *
  * Filesystem interface
  *
- * The object model is deliberately flat: a file is both a directory entry
- * and an open handle, and there is no dentry cache. Every lookup asks the
- * driver again and produces a fresh file, so two openers of the same path
- * get independent handles with independent positions and never alias each
- * other's state. Path depth, not cache size, bounds the memory used.
+ * Each open has an independent file description and position. Inodes share
+ * identity and backing state between descriptions of the same object.
  *
  * A file holds a reference on its parent and on its filesystem, so a path
  * stays alive for as long as any file below it does.
@@ -53,6 +50,7 @@ struct page;
 struct iov_iter;
 struct fd_snapshot;
 struct record_request;
+struct inode;
 typedef enum file_type file_type;
 typedef enum file_flag file_flag;
 struct mm_struct;
@@ -353,6 +351,10 @@ struct fs_driver{
 	int(*fs_open)(file*parent,file**out,const char*name,file_flag flag);
 	/* Open a resolved path as an independent description, returning a reference. */
 	int(*fs_open_file)(file*path,file**out,file_flag flag);
+	/* The inode owns one backing reference until its final iput. */
+	void*(*fs_inode_get)(file*fo);
+	void(*fs_inode_put)(void*data);
+	uint64_t(*fs_inode_number)(file*fo);
 	// create a normal file, or a folder when flag has FILE_DIR
 	int(*fs_create)(file*parent,file**out,const char*name,file_flag flag,mode_t mode);
 	int(*fs_create_with_perm)(file*parent,file**out,const char*name,file_flag flag,const file_perm*perm);
@@ -495,6 +497,7 @@ struct filesystem{
 struct file{
 	int refcnt;
 	void *security;
+	struct inode*f_inode;
 	/* Installed descriptors plus SCM_RIGHTS references in transit. */
 	unsigned fd_refs;
 	bool flock_hook_used;
