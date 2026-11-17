@@ -489,6 +489,63 @@ void test_window_seat_routing(void){
 	spinlock_unlock(&compositor->lock);
 	window_seat_test_reset(routed);
 	check(
+		window_seat_set_pointer_position(seat,5,2)==0&&
+		window_seat_set_keyboard_focus(seat,top)==0&&
+		window_seat_test_input(seat,mouse,routed,EV_KEY,BTN_LEFT,1)==0&&
+		window_seat_test_input(seat,mouse,routed,EV_SYN,SYN_REPORT,0)==0&&
+		window_seat_get_state(seat,&state)==0&&state.keyboard_focus_id==602&&
+		state.pointer_focus_id==602&&state.pointer_grab_id==602&&
+		state.pointer_button_count==1,
+		"visibility replay setup gives the focused window a pointer grab"
+	);
+	spinlock_lock(&compositor->lock);
+	compositor->committing=true;
+	spinlock_unlock(&compositor->lock);
+	window_seat_test_reset(routed);
+	check(
+		window_set_visible(top,false)==0&&
+		window_seat_get_state(seat,&state)==0&&state.keyboard_focus_id==602&&
+		state.pointer_grab_id==602&&state.pointer_button_count==1,
+		"hiding a focused window queues its visibility during a commit"
+	);
+	window_seat_test_reset(routed);
+	window_end_commit(compositor);
+	check(
+		routed->count>=3&&window_seat_get_state(seat,&state)==0&&
+		state.keyboard_focus_id==WINDOW_SEAT_TARGET_NONE&&
+		state.pointer_grab_id==WINDOW_SEAT_TARGET_NONE&&
+		state.pointer_button_count==0&&state.pointer_focus_id==601,
+		"visibility replay refreshes focus and pointer grabs before dispatch"
+	);
+	check(
+		window_set_visible(top,true)==0,
+		"visibility replay seat fixture restores the focused window"
+	);
+	spinlock_lock(&compositor->lock);
+	top->input_ignore=true;
+	spinlock_unlock(&compositor->lock);
+	check(
+		window_seat_refresh(seat)==0&&window_seat_get_state(seat,&state)==0&&
+		state.pointer_focus_id==601,
+		"visibility replay fixture restores the prior pointer target"
+	);
+	check(
+		window_seat_test_input(seat,mouse,routed,EV_SYN,SYN_DROPPED,0)==0&&
+		window_seat_get_state(seat,&state)==0&&
+		state.pointer_grab_id==WINDOW_SEAT_TARGET_NONE&&
+		state.pointer_button_count==0,
+		"visibility replay fixture clears the prior pointer grab"
+	);
+	spinlock_lock(&compositor->lock);
+	top->input_ignore=false;
+	spinlock_unlock(&compositor->lock);
+	check(
+		window_seat_set_pointer_position(seat,11,2)==0&&
+		window_seat_get_state(seat,&state)==0&&state.pointer_focus_id==601,
+		"visibility replay fixture restores the prior pointer position"
+	);
+	window_seat_test_reset(routed);
+	check(
 		window_seat_set_keyboard_focus(seat,top)==0&&
 		window_create(compositor,&no_focus_config,&no_focus)==0&&
 		window_seat_get_state(seat,&state)==0&&state.keyboard_focus_id==602,

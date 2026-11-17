@@ -84,22 +84,27 @@ int window_begin_commit(
 }
 
 void window_end_commit(window_compositor*compositor){
-	window_apply_pending_layer_states(compositor);
 	uintn_t flags=spinlock_lock_irqsave(&compositor->lock);
 	compositor->committing=false;
 	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	(void)window_apply_pending_layer_states(compositor);
 }
 
 int window_compositor_commit(window_compositor*compositor){
-	int r;
+	int r=0;
 	size_t count=0;
 	window**windows=NULL;
 	if((r=window_begin_commit(compositor,NULL,NULL))!=0)return r;
-	r=window_surfaces_prepare(compositor,&windows,&count);
+	if(window_apply_pending_layer_states(compositor))r=display_refresh(compositor->display);
+	if(!r)r=window_surfaces_prepare(compositor,&windows,&count);
 	if(!r)r=display_refresh(compositor->display);
 	window_surfaces_finish(windows,count,!r);
 	free(windows);
 	window_end_commit(compositor);
+	if(window_apply_pending_layer_states(compositor)){
+		int refresh=display_refresh(compositor->display);
+		if(!r)r=refresh;
+	}
 	return r;
 }
 
@@ -122,6 +127,7 @@ int window_present(window*win,const area*dirty){
 	unsigned retries=0;
 	int r,wait;
 	if(unlikely(!scr))RET(ENODEV);
+	(void)window_apply_pending_layer_states(win->compositor);
 	if(!dirty){
 		full=(area){{0,0},{scr->width,scr->height}};
 		dirty=&full;

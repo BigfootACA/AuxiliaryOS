@@ -436,6 +436,7 @@ struct wm_state{
 	wm_gesture_extra*gesture_extra;
 	int ime_property;
 	uint32_t ime_shown_target;
+	uint64_t ime_shown_birth;
 	bool ime_shown_visible;
 	bool ime_shown_touch;
 	bool ime_shown_field;
@@ -502,6 +503,8 @@ extern void wm_handheld_pause_recover(wm_state*state);
 /* bus_path: where on the bus to serve, WM_BUS_PREFIX and the output's index for NULL. */
 extern int wm_state_open(wm_state*state,unsigned output,const char*bus_path,bool once);
 extern uint64_t wm_now_ms(void);
+extern int wm_bus_open(wm_state*state);
+extern void wm_bus_ime_update(wm_state*state);
 extern void wm_state_close(wm_state*state);
 extern int wm_state_step(wm_state*state,int timeout_ms);
 extern void wm_state_note_output_event(

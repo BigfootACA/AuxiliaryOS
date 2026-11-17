@@ -485,9 +485,11 @@ void gui_wm_client_test_set_send_key_hook(
 int gui_wm_client_ime_status(const char*path,gui_wm_ime_status*status){
 	ipcbus_result result={0};
 	int64_t id,birth;
+	int bus;
 	if(!status){errno=EINVAL;return -1;}
 	*status=(gui_wm_ime_status){0};
-	if(wm_call(path,"ImeStatus",NULL,&result,WM_CLIENT_TIMEOUT_MS)<0)return -1;
+	if((bus=gui_bus())<0)return -1;
+	if(ipcbus_read_property(bus,path?:WM_BUS_PATH,"ImeStatus",&result)<0)return -1;
 	if(!wm_number(result.value,"id",0,UINT32_MAX,&id)||!wm_number(result.value,"birth",0,INT64_MAX,&birth)||
 		!wm_flag(result.value,"visible",&status->visible)){
 		wm_release(&result);

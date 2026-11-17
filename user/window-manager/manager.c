@@ -3525,6 +3525,39 @@ static void wm_bus_safe_area(ipcbus_writer*writer,const gui_safe_insets*insets){
 	ipcbus_write_map_end(writer);
 }
 
+static void wm_bus_ime_status(ipcbus_writer*writer,const wm_state*state){
+	ipcbus_writer_init(writer,NULL,0);
+	ipcbus_write_map_begin(writer);
+	wm_bus_int(writer,"id",state->ime_target);
+	wm_bus_int(writer,"birth",(int64_t)state->ime_target_birth);
+	wm_bus_bool(writer,"visible",wm_ime_wanted(state));
+	wm_bus_bool(writer,"touch",state->touch_typing||state->ime_requested);
+	wm_bus_bool(writer,"field",state->ime_visible);
+	wm_bus_bool(writer,"keyboard",state->keyboards!=0);
+	ipcbus_write_map_end(writer);
+}
+
+void wm_bus_ime_update(wm_state*state){
+	ipcbus_writer writer;
+	if(state->ime_property<0||
+		(state->ime_shown_target==state->ime_target&&
+		 state->ime_shown_birth==state->ime_target_birth&&
+		 state->ime_shown_visible==wm_ime_wanted(state)&&
+		 state->ime_shown_touch==(state->touch_typing||state->ime_requested)&&
+		 state->ime_shown_field==state->ime_visible&&
+		 state->ime_shown_keyboard==(state->keyboards!=0)))return;
+	wm_bus_ime_status(&writer,state);
+	if(ipcbus_property_set_writer(state->ime_property,&writer)==0){
+		state->ime_shown_target=state->ime_target;
+		state->ime_shown_birth=state->ime_target_birth;
+		state->ime_shown_visible=wm_ime_wanted(state);
+		state->ime_shown_touch=state->touch_typing||state->ime_requested;
+		state->ime_shown_field=state->ime_visible;
+		state->ime_shown_keyboard=state->keyboards!=0;
+	}
+	ipcbus_writer_fini(&writer);
+}
+
 /* A request's field of 0 to maximum: -1 and EINVAL when it is missing or out of range. */
 static int wm_bus_number(const ipcbus_message*message,const char*key,uint32_t maximum,uint32_t*value){
 	int64_t number;
@@ -4363,6 +4396,7 @@ static void wm_set_ime(wm_state*state,bool visible,uint32_t target,uint64_t birt
 	if(target)state->ime_last_target=target,state->ime_last_birth=birth;
 	state->changes|=WM_CHANGE_IME;
 	wm_recompute_layout(state);
+	wm_bus_ime_update(state);
 	if(state->mobile_layout)(void)wm_sync_all(state);
 	if(restore&&state->ime_target_birth==restore_birth)
 		(void)wm_manager_activate(state,restore,false);
@@ -4428,15 +4462,16 @@ static int32_t wm_on_ime_request(int bus,ipcbus_call*call,const ipcbus_message*m
 		return wm_bus_error(call,ESTALE);
 	wm_set_ime(state,true,target,birth);
 	state->ime_requested=true;
+	wm_bus_ime_update(state);
 	return 0;
 }
 
 static void wm_set_keyboards(wm_state*state,uint32_t keyboards){
 	if(state->keyboards==keyboards)return;
 	state->keyboards=keyboards;
-	if(!state->ime_visible)return;
 	state->changes|=WM_CHANGE_IME;
 	wm_recompute_layout(state);
+	wm_bus_ime_update(state);
 	if(state->mobile_layout)(void)wm_sync_all(state);
 }
 
@@ -5007,7 +5042,7 @@ int wm_bus_open(wm_state*state){
 		{"ImeHide",wm_on_ime_hide,true,false,1},
 		{"ImeRequest",wm_on_ime_request,false,true,1},
 		{"ImeStatus",wm_on_ime_status,false,true,0},
-		{"InjectKey",wm_on_inject_key,false,false,2},
+		{"InjectKey",wm_on_inject_key,false,true,2},
 		{"SendKey",wm_on_send_key,false,false,4},
 		{"Snapshot",wm_on_snapshot,false,false,4},
 		{"Screenshot",wm_on_screenshot,false,false,0},
@@ -5064,6 +5099,19 @@ int wm_bus_open(wm_state*state){
 		ipcbus_writer_fini(&writer);
 		if(state->activity_property<0)return -1;
 		state->activity_shown_ms=state->last_activity_ms;
+		wm_bus_ime_status(&writer,state);
+		state->ime_property=ipcbus_create_property_writer(
+			state->bus,state->bus_path,"ImeStatus",IPCBUS_PROP_READONLY,
+			&writer,NULL,NULL
+		);
+		ipcbus_writer_fini(&writer);
+		if(state->ime_property<0)return -1;
+		state->ime_shown_target=state->ime_target;
+		state->ime_shown_birth=state->ime_target_birth;
+		state->ime_shown_visible=wm_ime_wanted(state);
+		state->ime_shown_touch=state->touch_typing||state->ime_requested;
+		state->ime_shown_field=state->ime_visible;
+		state->ime_shown_keyboard=state->keyboards!=0;
 		wm_bus_navigation(&writer,state);
 		state->navigation_property=ipcbus_create_property_writer(
 			state->bus,state->bus_path,"NavigationState",IPCBUS_PROP_READONLY,
@@ -5113,6 +5161,7 @@ static void wm_bus_notify(wm_state*state){
 		.left=state->safe_left,.top=state->safe_top,
 		.right=state->safe_right,.bottom=state->safe_bottom,
 	};
+	wm_bus_ime_update(state);
 	if(state->activity_property>=0&&
 		state->activity_shown_ms!=state->last_activity_ms){
 		wm_bus_activity(&writer,state);
@@ -5484,7 +5533,7 @@ int wm_state_open(
 	state->output=output;
 	state->once=once;
 	state->bus=state->changed_channel=state->handheld_lifecycle_channel=
-		state->workarea_property=state->activity_property=-1;
+		state->workarea_property=state->activity_property=state->ime_property=-1;
 	state->safe_area_property=-1;
 	state->trust.supervisor_fd=state->trust.shell_fd=-1;
 	state->output_event_subscription=-1;
@@ -5568,7 +5617,8 @@ void wm_state_close(wm_state*state){
 	if(state->bus>=0)(void)ipcbus_destroy(state->bus);
 	free(state->bus_methods);
 	free(state->scene);
-	state->bus=state->changed_channel=state->workarea_property=state->activity_property=-1;
+	state->bus=state->changed_channel=state->workarea_property=state->activity_property=
+		state->ime_property=-1;
 	state->safe_area_property=-1;
 	state->navigation_property=-1;
 	state->output_event_subscription=-1;

@@ -35,11 +35,21 @@
 
 #define WINDOW_TRANSACTION_RETRY_LIMIT 250U
 #define WINDOW_FLUSH_WAIT_MS 2000U
+#define WINDOW_FLUSH_RETRY_LIMIT 2000U
 
 static spinlock window_registry_lock=spinlock_initiator;
 static window_compositor*window_registry;
 
 static void window_flush_worker(work_struct*work);
+void window_present_pending(window_compositor*compositor);
+
+static void window_replay_work(work_struct*work){
+	window_compositor*compositor=container_of_work(
+		to_delayed_work(work),window_compositor,replay_work.work
+	);
+	(void)window_apply_pending_layer_states(compositor);
+	window_present_pending(compositor);
+}
 
 static bool window_compositor_valid(window_compositor*compositor){
 	screen*output;
@@ -74,6 +84,18 @@ int window_begin_update(window*win,window_compositor**result){
 	return r;
 }
 
+static void window_rollback_visible_locked(window*win,bool requested){
+	if(!win||!win->registered||!win->desktop||win->visible!=requested)return;
+	win->visible=!requested;
+	win->desktop->generation++;
+}
+
+static void window_restore_visible_locked(window*win,bool visible){
+	if(!win||!win->registered||!win->desktop||win->visible==visible)return;
+	win->visible=visible;
+	win->desktop->generation++;
+}
+
 static void window_finish_update(window_compositor*compositor,bool scene_changed){
 	window_seat_batch batch={0};
 	uintn_t flags;
@@ -86,24 +108,102 @@ static void window_finish_update(window_compositor*compositor,bool scene_changed
 	}
 	compositor->updating=false;
 	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	if(window_apply_pending_layer_states(compositor))window_present_pending(compositor);
 	if(batch.seat)window_seat_dispatch(batch.seat,&batch);
 }
 
-void window_apply_pending_layer_states(window_compositor*compositor){
-	window*win;
-	if(!compositor)return;
-	spinlock_lock(&compositor->lock);
-	for(win=compositor->windows;win;win=win->next){
-		display_layer_info info;
-		display_layer_state state;
-		if(!win->registered||!win->layer_visible_pending||
-			display_layer_get_info(win->layer,&info))continue;
-		state=info.state;
-		state.visible=win->layer_visible_target;
-		if(!display_layer_set_state(win->layer,&state))
-			win->layer_visible_pending=false;
+bool window_apply_pending_layer_states(window_compositor*compositor){
+	window_seat_batch batch={0};
+	uintn_t flags;
+	bool applied=false;
+	bool retry=false;
+	if(!compositor)return false;
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	if(compositor->updating||compositor->committing){
+		spinlock_unlock_irqrestore(&compositor->lock,flags);
+		(void)mod_delayed_work(system_wq,&compositor->replay_work,1);
+		return false;
 	}
-	spinlock_unlock(&compositor->lock);
+	compositor->updating=true;
+	for(window*win=compositor->windows;win;win=win->next){
+		for(;;){
+			display_layer_info info;
+			display_layer_visibility update;
+			bool old_visible, old_logical;
+			uint64_t sequence;
+			int r;
+			if(!win->registered||!win->layer_state_pending)break;
+			sequence=win->layer_state_sequence;
+			old_logical=win->layer_state_old_visible;
+			update=(display_layer_visibility){
+				.layer=win->layer,
+				.visible=win->visible&&win->desktop==compositor->active_desktop,
+			};
+			old_visible=update.visible;
+			spinlock_unlock_irqrestore(&compositor->lock,flags);
+			if (display_layer_get_info(update.layer, &info) == 0)
+				old_visible=info.state.visible;
+			r=display_layers_set_visibility(&update,1);
+			flags=spinlock_lock_irqsave(&compositor->lock);
+			if (!win->registered)
+				break;
+			if (win->layer_state_sequence != sequence)
+				continue;
+			if(r==EBUSY){
+				retry=true;
+				break;
+			}
+			if(r){
+				display_layer_visibility restore={
+					.layer=win->layer,
+					.visible=old_visible,
+				};
+				win->layer_state_pending=false;
+				window_restore_visible_locked(win,old_logical);
+				log_debug("window-visible-replay: id=%u r=%d",win->id,r);
+				spinlock_unlock_irqrestore(&compositor->lock,flags);
+				(void)display_layers_set_visibility(&restore,1);
+				flags = spinlock_lock_irqsave(&compositor->lock);
+				break;
+			}
+			win->layer_state_pending=false;
+			applied=true;
+			break;
+		}
+	}
+	for(window*win=compositor->windows;win;win=win->next)
+		if(win->registered&&win->layer_state_pending){retry=true;break;}
+	if(applied&&compositor->seat){
+		batch.seat=compositor->seat;
+		(void)window_seat_refresh_locked(compositor->seat,&batch);
+		window_seat_batch_arm_locked(compositor->seat,&batch);
+	}
+	compositor->updating=false;
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	if(retry)(void)mod_delayed_work(system_wq,&compositor->replay_work,1);
+	if(batch.seat)window_seat_dispatch(batch.seat,&batch);
+	return applied;
+}
+
+void window_present_pending(window_compositor*compositor){
+	unsigned retries=0;
+	int r;
+	uintn_t flags;
+	if(!compositor)return;
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	if(compositor->updating||compositor->committing){
+		spinlock_unlock_irqrestore(&compositor->lock,flags);
+		(void)mod_delayed_work(system_wq,&compositor->replay_work,1);
+		return;
+	}
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	for(;;){
+		r=display_refresh(compositor->display);
+		if(r!=EBUSY||!sched_is_enabled()||retries>=WINDOW_FLUSH_RETRY_LIMIT)break;
+		task_msleep(1);
+		retries++;
+	}
+	if(r==EBUSY)(void)mod_delayed_work(system_wq,&compositor->replay_work,1);
 }
 
 void window_end_update(window_compositor*compositor){
@@ -111,7 +211,6 @@ void window_end_update(window_compositor*compositor){
 }
 
 void window_end_scene_update(window_compositor*compositor){
-	window_apply_pending_layer_states(compositor);
 	window_finish_update(compositor,true);
 }
 
@@ -333,6 +432,7 @@ int window_compositor_create(device*display,window_compositor**result){
 		RET(ENOMEM);
 	}
 	INIT_WORK(&compositor->flush_work,window_flush_worker);
+	delayed_work_init(&compositor->replay_work,window_replay_work);
 	compositor->display=display;
 	compositor->next_id=1;
 	compositor->next_desktop_id=1;
@@ -377,6 +477,7 @@ int window_compositor_destroy(window_compositor*compositor){
 	bool default_found=false;
 	bool torn_down=false;
 	if(unlikely(!compositor))RET(EINVAL);
+	(void)cancel_delayed_work_sync(&compositor->replay_work);
 	flags=spinlock_lock_irqsave(&compositor->lock);
 	if(unlikely(!compositor->registered))r=ENODEV;
 	else if(unlikely(compositor->count||compositor->seat||compositor->updating||compositor->committing))r=EBUSY;
@@ -514,9 +615,9 @@ static int window_create_internal(
 	compositor->next_sequence=sequence+1U;
 	desktop->window_count++;
 	desktop->generation++;
-	compositor->updating=false;
 	*result=win;
 	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	window_end_update(compositor);
 	log_verb(
 		"window-create: id=%u vis=%d ignore=%d no-kbd-focus=%d opaque=%d %zux%zu @%lld,%lld z=%d",
 		id,config->visible?1:0,config->input_ignore?1:0,
@@ -551,8 +652,8 @@ int window_destroy(window*win){
 	flags=spinlock_lock_irqsave(&compositor->lock);
 	for(entry=&compositor->windows;*entry&&*entry!=win;entry=&(*entry)->next);
 	if(unlikely(!*entry)){
-		compositor->updating=false;
 		spinlock_unlock_irqrestore(&compositor->lock,flags);
+		window_end_update(compositor);
 		RET(EFAULT);
 	}
 	spinlock_unlock_irqrestore(&compositor->lock,flags);
@@ -700,11 +801,31 @@ static void window_flush_worker(work_struct*work){
 
 static int window_flush_area(window_compositor*compositor,const area*mapped){
 	screen*scr;
+	unsigned spins=0;
 	int r;
 	if(unlikely(!compositor||!mapped))RET(EINVAL);
 	scr=display_get_screen(compositor->display);
 	if(!scr)RET(ENODEV);
-	r=screen_refresh_replace(scr,mapped);
+	do{
+		(void)window_apply_pending_layer_states(compositor);
+		r=screen_refresh_replace(scr,mapped);
+		if(r==EBUSY&&sched_is_enabled()&&spins<WINDOW_FLUSH_RETRY_LIMIT){
+			task_msleep(1);
+			spins++;
+		}else break;
+	}while(r==EBUSY);
+	if(r==EBUSY){
+		uintn_t sflags;
+		bool changing,flushing;
+		static unsigned give_ups;
+		sflags=spinlock_lock_irqsave(&scr->lock);
+		changing=scr->changing,flushing=scr->flushing;
+		spinlock_unlock_irqrestore(&scr->lock,sflags);
+		if(__atomic_fetch_add(&give_ups,1,__ATOMIC_RELAXED)<24U)log_warn(
+			"window-flush: gave up spins=%u changing=%d flushing=%d",
+			spins,changing?1:0,flushing?1:0
+		);
+	}
 	display_put_screen(scr);
 	if(r==EBUSY&&sched_is_enabled()){
 		window_flush_keep(compositor,mapped,true);
@@ -904,89 +1025,89 @@ int window_set_modal(window*win,bool modal){
 int window_set_visible(window*win,bool visible){
 	int r=0;
 	uintn_t flags;
-	unsigned spins;
-	bool changed=false;
 	bool need_flush=false;
+	bool old_visible;
 	display_layer_state state;
-	display_layer_info info;
 	window_compositor*owner=win?win->compositor:NULL;
 	window_compositor*transaction=NULL;
 	if(unlikely(!win||!owner))RET(EINVAL);
+	r=window_begin_update(win,&transaction);
+	if(r==EBUSY){
+		flags=spinlock_lock_irqsave(&owner->lock);
+		if(unlikely(!owner->registered||!window_valid_locked(win,owner)))r=ENODEV;
+		else if(owner->modal==win&&!visible)r=EBUSY;
+		else{
+			if(!win->layer_state_pending)
+				win->layer_state_old_visible=win->visible;
+			if(win->visible!=visible){
+				win->visible=visible;
+				win->desktop->generation++;
+			}
+			win->layer_state_pending=true;
+			win->layer_state_sequence=++owner->next_layer_state_sequence;
+			r=0;
+		}
+		spinlock_unlock_irqrestore(&owner->lock,flags);
+		if(!r)(void)mod_delayed_work(system_wq,&owner->replay_work,1);
+		return r;
+	}
+	if(r)return r;
 	/*
 	 * Hit testing uses win->visible. Apply that before the scene update so a
 	 * hidden fullscreen chrome window cannot steal grabs if compose is EBUSY.
 	 */
 	flags=spinlock_lock_irqsave(&owner->lock);
+	old_visible=win->visible;
 	if(unlikely(!owner->registered||!window_valid_locked(win,owner)))r=ENODEV;
 	else if(owner->modal==win&&!visible)r=EBUSY;
 	else if(win->visible!=visible){
 		win->visible=visible;
 		win->desktop->generation++;
-		changed=true;
 	}
 	spinlock_unlock_irqrestore(&owner->lock,flags);
-	if(r)return r;
-	/*
-	 * begin_update and display_layer_set_state both return EBUSY while the
-	 * output is composing. Store the request there and let the next commit
-	 * apply it with the same scene snapshot.
-	 */
-	spins=0;
-	for(;;){
-		r=window_begin_update(win,&transaction);
-		if(!r){
-			r=window_read_layer_state(win,&state);
-			if(!r){
-				bool shown=visible&&!win->content_pending&&
-					win->desktop==transaction->active_desktop;
-				need_flush=state.visible!=shown;
-				state.visible=shown;
-				r=display_layer_set_state(win->layer,&state);
-				if(r)need_flush=false;
-			}else{
-				state=(display_layer_state){0};
-			}
-			if(r)window_end_update(transaction);
-			else window_end_scene_update(transaction);
-		}
-		if(r!=EBUSY)break;
-		if(transaction){
-			flags=spinlock_lock_irqsave(&owner->lock);
-			if(window_valid_locked(win,owner)){
-				win->layer_visible_target=visible&&win->desktop==transaction->active_desktop;
-				win->layer_visible_pending=true;
-				r=0;
-			}
-			spinlock_unlock_irqrestore(&owner->lock,flags);
-			window_end_update(transaction);
-			transaction=NULL;
-			break;
-		}
-		if(!sched_is_enabled()||spins>=WINDOW_TRANSACTION_RETRY_LIMIT)break;
-		task_msleep(1);
-		spins++;
-	}
 	if(r){
-		if(changed){
-			flags=spinlock_lock_irqsave(&owner->lock);
-			if(window_valid_locked(win,owner)&&win->visible==visible){
-				win->visible=!visible;
-				win->desktop->generation++;
-			}
-			spinlock_unlock_irqrestore(&owner->lock,flags);
-		}
-		log_warn(
-			"window-visible: id=%u vis=%d update r=%d spins=%u",
-			win->id,visible?1:0,r,spins
-		);
+		flags=spinlock_lock_irqsave(&owner->lock);
+		window_rollback_visible_locked(win,visible);
+		spinlock_unlock_irqrestore(&owner->lock,flags);
+		window_end_update(transaction);
+		goto update_error;
+	}
+	r=window_read_layer_state(win,&state);
+	if(r){
+		flags=spinlock_lock_irqsave(&owner->lock);
+		window_rollback_visible_locked(win,visible);
+		spinlock_unlock_irqrestore(&owner->lock,flags);
+		window_end_update(transaction);
+		goto update_error;
+	}
+	{
+		bool shown=visible&&!win->content_pending&&
+			win->desktop==transaction->active_desktop;
+		need_flush=state.visible!=shown;
+		state.visible=shown;
+	}
+	r=display_layer_set_state(win->layer,&state);
+	if(r==EBUSY){
+		flags=spinlock_lock_irqsave(&owner->lock);
+		if(window_valid_locked(win,owner)){
+			win->layer_state_old_visible=old_visible;
+			win->layer_state_pending=true;
+			win->layer_state_sequence=++owner->next_layer_state_sequence;
+			r=0;
+		}else r=ENODEV;
+		spinlock_unlock_irqrestore(&owner->lock,flags);
+		window_end_scene_update(transaction);
 		return r;
 	}
-	if(!need_flush){
-		log_verb("window-visible: id=%u vis=%d",win->id,visible?1:0);
-		return 0;
+	if(r){
+		flags=spinlock_lock_irqsave(&owner->lock);
+		window_rollback_visible_locked(win,visible);
+		spinlock_unlock_irqrestore(&owner->lock,flags);
+		window_end_update(transaction);
+		goto update_error;
 	}
-	r=display_layer_get_info(win->layer,&info);
-	if(r)return r;
+	window_end_scene_update(transaction);
+	if(!need_flush)return 0;
 	/*
 	 * Force a compose of this window's mapped rect. Relying on leftover
 	 * output dirty misses hides after an earlier full-screen flush.
@@ -1008,6 +1129,12 @@ int window_set_visible(window*win,bool visible){
 	}
 	log_verb("window-visible: id=%u vis=%d",win->id,visible?1:0);
 	return 0;
+update_error:
+	log_warn(
+		"window-visible: id=%u vis=%d update r=%d",
+		win->id,visible?1:0,r
+	);
+	return r;
 }
 
 int window_set_content_pending(window*win,bool pending){
