@@ -60,12 +60,11 @@ static zip_uint16_t deflate_flags(void*data){
 
 static bool deflate_start(void*data,zip_stat_t*stat,zip_file_attributes_t*attributes){
 	deflate_context*context=data;
-	int result;
 	(void)attributes;
 	context->codec=compressor_get_by_name("deflate");
 	if(!context->codec)context->codec=compressor_get_by_name("raw-deflate");
 	if(!context->codec)return false;
-	result=compressor_options_init(context->codec,&context->options);
+	int result=compressor_options_init(context->codec,&context->options);
 	if(result){
 		zip_error_set(context->error,ZIP_ER_ZLIB,result);
 		return false;
@@ -74,8 +73,7 @@ static bool deflate_start(void*data,zip_stat_t*stat,zip_file_attributes_t*attrib
 	if(!context->compress){
 		if(!stat||!(stat->valid&ZIP_STAT_SIZE)||stat->size>ZIPFS_ENTRY_LIMIT)return false;
 		context->output_size=(size_t)stat->size;
-		context->output=malloc(context->output_size+1);
-		if(!context->output){
+		if(!(context->output=malloc(context->output_size+1))){
 			zip_error_set(context->error,ZIP_ER_MEMORY,0);
 			return false;
 		}
@@ -117,10 +115,7 @@ static zip_compression_status_t deflate_process(void*data,zip_uint8_t*output,zip
 		io.input=context->input;io.input_size=context->input_used;io.input_used=0;
 		io.output=context->output;io.output_size=context->output_size+1;io.output_used=0;
 		result=compressor_decompress(context->codec,&context->options,&io);
-		if(result){
-			zip_error_set(context->error,ZIP_ER_ZLIB,result);
-			return ZIP_COMPRESSION_ERROR;
-		}
+		if(result){zip_error_set(context->error,ZIP_ER_ZLIB,result);return ZIP_COMPRESSION_ERROR;}
 		if(io.output_used!=context->output_size){
 			zip_error_set(context->error,ZIP_ER_ZLIB,EIO);
 			return ZIP_COMPRESSION_ERROR;
