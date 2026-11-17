@@ -280,8 +280,13 @@ static void scan_driver(driver_scan_index*index,device*parent,of_node*node){
 			EDONE(log_warn("create device failed: %s",strerr));
 		dev->bus_unmatched=dev->bus_unbound=unmatched;
 		node->match=match;
-		if(unlikely(device_fill_of_node(dev,node)!=0))
-			EDONE(log_warn("fill of node failed: %s",strerr));
+		if(unlikely(device_fill_of_node(dev,node)!=0)){
+			int error=errno;
+			device_mem_free_all(dev);
+			free(dev->data);
+			free(dev);
+			EDONE(log_warn("fill of node failed: %s",strerror(error)));
+		}
 		if(unlikely(device_register(parent,dev)!=0))
 			EDONE(log_warn("register device %s failed: %s",dev->id,strerr));
 		if(!driver_scan_index_add(index,dev))index->fallback=true;

@@ -82,7 +82,11 @@ device_mem*device_mem_add_locked(device*dev,uintptr_t base,uintn_t length){
 	}
 	if(mm_phy_is_initialized()){
 		int r=mm_add_device_mem_locked(dev,mem);
-		if(r!=0&&r!=EEXIST)dev_warn(dev,"add device memory failed: %s",strerror(r));
+		if(r!=0&&r!=EEXIST){
+			dev_warn(dev,"add device memory failed: %s",strerror(r));
+			free(mem);
+			EPRET(r);
+		}
 	}
 	if(mem->real==mem->base||mem->base<VIRT_MEMORY_START){
 		memory_map_flags flags={.num=MEM_FLAG_RW};

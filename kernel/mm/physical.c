@@ -144,7 +144,8 @@ static int sweep_error;
 static int phy_map_error;
 static bool phy_map_strict;
 
-static bool emit(memory_map*out,size_t*count,size_t cap,const memory_map*src,uint64_t start,uint64_t end){
+static bool emit(memory_map*out,size_t*count,size_t cap,
+	const memory_map*src,uint64_t start,uint64_t end){
 	memory_map*prev;
 	if(unlikely(end<=start))return true;
 	if(*count>0){
@@ -181,10 +182,14 @@ static size_t sweep_locked(memory_map*ents,size_t n,size_t cap,bool checked){
 	if(unlikely(n>MEM_MAP_MAX)){
 		sweep_error=ENOSPC;
 		if(checked)return 0;
-		WARN_ON(true);
-		n=MEM_MAP_MAX;
+		return SIZE_MAX;
 	}
 	cap=MIN(cap,MEM_MAP_MAX);
+	if(unlikely(n>cap)){
+		sweep_error=ENOSPC;
+		if(checked)return 0;
+		return SIZE_MAX;
+	}
 	for(i=0;i<n;i++){
 		active[i]=false;
 		// a zero sized range describes nothing and takes part in nothing
@@ -230,7 +235,7 @@ static size_t sweep_locked(memory_map*ents,size_t n,size_t cap,bool checked){
 			}
 			if(best!=MEM_MAP_MAX&&!emit(out,&count,cap,&ents[best],prev_addr,addr)){
 				if(checked)return 0;
-				WARN_ON(true);
+				return SIZE_MAX;
 			}
 		}
 		// every event at this address, then move on
@@ -252,14 +257,41 @@ size_t mm_phy_map_normalize(memory_map*ents,size_t n,size_t cap){
 	return r;
 }
 
+static int insert_phy_mem_locked(memory_map*entries,size_t*count,size_t cap,
+	const memory_map*item,bool initialized,bool*normalized){
+	if(cap>MEM_MAP_MAX)cap=MEM_MAP_MAX;
+	if(*count>=cap)return ENOSPC;
+	size_t old_count=*count;
+	memcpy(&entries[old_count],item,sizeof(*item));
+	bool normalize=initialized||old_count+1>(cap+1)/2;
+	if(normalize){
+		size_t result=sweep_locked(entries,old_count+1,cap,false);
+		if(result==SIZE_MAX)return ENOSPC;
+		*count=result;
+	}else *count=old_count+1;
+	if(normalized)*normalized=normalize;
+	return 0;
+}
+
+int mm_test_phy_map_insert(memory_map*entries,size_t*count,size_t cap,
+	const memory_map*item,bool initialized){
+	spinlock_lock(&map_lock);
+	int result=insert_phy_mem_locked(entries,count,cap,item,initialized,NULL);
+	spinlock_unlock(&map_lock);
+	return result;
+}
+
 // ---------------------------------------------------------------- the map
 
 // map_lock must be held
 static void normalize_locked(void){
-	phy_map_count=sweep_locked(phy_map,phy_map_count,MEM_MAP_MAX,phy_map_strict);
+	size_t count=sweep_locked(phy_map,phy_map_count,MEM_MAP_MAX,phy_map_strict);
 	if(sweep_error)phy_map_error=sweep_error;
+	PANIC_IF(count==SIZE_MAX&&!phy_map_strict,
+		"physical memory map normalization overflow");
 	PANIC_IF(phy_map_strict&&sweep_error,
 		"PCI DMA not stopped: physical memory map normalization failed (%d)",sweep_error);
+	phy_map_count=count;
 	phy_map_dirty=false;
 }
 
@@ -405,6 +437,27 @@ size_t mm_get_phy_type_size(mem_type type){
 	return cnt;
 }
 
+bool mm_phy_map_boot_failure_fatal(bool initialized,const memory_map*item){
+	return !initialized&&(item->type!=MEM_AVAILABLE||item->flags.bits.nomap);
+}
+
+static int phy_mem_failure(const memory_map*item,int error,const char*reason,bool fatal){
+	PANIC_IF(fatal,
+		"cannot record physical memory %.40s at 0x%"FMT_H64" size 0x%"FMT_H64": %s",
+		item->name,item->base,item->size,reason);
+	if(!mem_map_initialized)
+		log_warn("skipping RAM %.40s at 0x%"FMT_H64" size 0x%"FMT_H64": %s",
+			item->name,item->base,item->size,reason);
+	else log_error("rejecting physical memory %.40s at 0x%"FMT_H64" size 0x%"FMT_H64": %s",
+		item->name,item->base,item->size,reason);
+	RET(error);
+}
+
+static int phy_mem_capacity_failure(const memory_map*item){
+	return phy_mem_failure(item,ENOSPC,"physical memory map full",
+		mm_phy_map_boot_failure_fatal(mem_map_initialized,item));
+}
+
 static int register_phy_mem(memory_map*item,bool update_mmu){
 	spinlock_lock(&map_lock);
 	/*
@@ -416,11 +469,7 @@ static int register_phy_mem(memory_map*item,bool update_mmu){
 		phy_map_error=ENOSPC;
 		PANIC_IF(phy_map_strict,"PCI DMA not stopped: physical memory reservation table full");
 		spinlock_unlock(&map_lock);
-		log_error(
-			"physical memory map is full, dropping %s at 0x%"FMT_H64,
-			item->name,item->base
-		);
-		RET(ENOSPC);
+		return phy_mem_capacity_failure(item);
 	}
 	/*
 	 * Insert and normalize under one lock hold. Doing them separately
@@ -429,15 +478,18 @@ static int register_phy_mem(memory_map*item,bool update_mmu){
 	 * claim their MMIO windows during probe, after the secondaries are
 	 * already running. While the early map is still being built there are
 	 * no concurrent readers yet, so it is appended raw and folded on the
-	 * first query instead: the map is built before the scheduler exists,
-	 * and a live map must stay normalized for its readers.
+	 * first query instead while the worst-case segment count fits. A live
+	 * map must stay normalized for its readers.
 	 */
 	mm_inventory_write_begin();
-	memcpy(&phy_map[phy_map_count++],item,sizeof(memory_map));
-	phy_map_dirty=true;
-	if(likely(mem_map_initialized))normalize_locked();
+	bool normalized=false;
+	int result=insert_phy_mem_locked(
+		phy_map,&phy_map_count,MEM_MAP_MAX,item,mem_map_initialized,&normalized
+	);
+	if(!result)phy_map_dirty=!normalized;
 	mm_inventory_write_end();
 	spinlock_unlock(&map_lock);
+	if(result)return phy_mem_capacity_failure(item);
 	if(mem_map_initialized&&update_mmu){
 		memory_map mapped;
 		uint64_t end=item->base+item->size;
@@ -528,19 +580,34 @@ int mm_phy_reservation_error(int error){
 	RET(error);
 }
 
+static int validate_phy_mem(const memory_map*item,bool initialized,bool*fatal,const char**reason){
+	const char*why=NULL;
+	if(!item)why="missing memory entry";
+	else if(!item->size)why="empty memory range";
+	else if(item->base%PAGE_SIZE||item->size%PAGE_SIZE)why="range is not page-aligned";
+	else if(!item->name[0])why="missing memory name";
+	else if(item->type<=MEM_UNKNOWN||item->type>=MEM_LAST)why="invalid memory type";
+	else if(WARN_ON(item->base>PHY_ADDR_MAX))why="base exceeds physical address space";
+	else if(WARN_ON(item->size>PHY_ADDR_MAX-item->base))
+		why="range exceeds physical address space";
+	int error=why?EINVAL:0;
+	if(fatal)*fatal=error&&item&&mm_phy_map_boot_failure_fatal(initialized,item);
+	if(reason)*reason=why;
+	return error;
+}
+
+int mm_test_phy_mem_validation(const memory_map*item,bool initialized,bool*fatal){
+	return validate_phy_mem(item,initialized,fatal,NULL);
+}
+
 int mm_add_phy_mem(memory_map*item){
-	if(unlikely(!item||!item->size||!item->name[0]||
-		item->type<=MEM_UNKNOWN||item->type>=MEM_LAST))return mm_phy_reservation_error(EINVAL);
-	/* An empty intersection with addressable memory needs no reservation. */
-	if(item->base>PHY_ADDR_MAX)return 0;
-	if(unlikely(item->base%PAGE_SIZE))return mm_phy_reservation_error(EINVAL);
-	memory_map clamped;
-	if(item->size-1>PHY_ADDR_MAX-item->base){
-		clamped=*item;
-		clamped.size=PHY_ADDR_MAX-item->base+1;
-		item=&clamped;
+	bool fatal=false;
+	const char*reason=NULL;
+	int error=validate_phy_mem(item,mem_map_initialized,&fatal,&reason);
+	if(error){
+		if(item)error=phy_mem_failure(item,error,reason,fatal);
+		return mm_phy_reservation_error(error);
 	}
-	if(unlikely(item->size%PAGE_SIZE))return mm_phy_reservation_error(EINVAL);
 	if(item->type!=MEM_HEAP&&item->type!=MEM_KERNEL)
 		return register_phy_mem(item,true);
 	/* RAM preparation can allocate; never retain map_lock or an inventory writer here. */
@@ -552,8 +619,11 @@ int mm_add_phy_mem(memory_map*item){
 		if(reserve)prepared=reserve(item);
 		if(prepared&&!r)r=prepared;
 	}
+	bool prepare_failed=r!=0;
 	if(!r)r=register_phy_mem(item,false);
 	mutex_unlock(&ram_registration_lock);
+	if(prepare_failed)r=phy_mem_failure(item,r,"RAM metadata preparation failed",
+		mm_phy_map_boot_failure_fatal(mem_map_initialized,item));
 	if(r)return mm_phy_reservation_error(r);
 	RET(r);
 }

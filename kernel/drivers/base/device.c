@@ -219,7 +219,7 @@ int device_fill_of_node_locked(device*dev,of_node*node){
 	if(!dev->id[0])device_fill_name(dev);
 	if(dev->driver->features.mmio)
 		for(i=0;of_get_reg(node,i,&base,&len);i++)
-			device_mem_add_locked(dev,base,len);
+			if(!device_mem_add_locked(dev,base,len))EXRET(ENOMEM);
 	RET(0);
 }
 spinlock_lock_func(

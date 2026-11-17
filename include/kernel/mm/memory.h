@@ -113,7 +113,8 @@ extern bool mm_get_phy_map_item(memory_map*item,mem_type type,size_t id);
 /*
  * kernel/mm/physical.c: resolve overlaps and coalesce neighbours in a caller
  * supplied array of up to MEM_MAP_MAX entries, in place. Returns the new
- * count. The result is sorted by base address, free of overlaps, and covers
+ * count, or SIZE_MAX on capacity overflow without changing the input. The
+ * result is sorted by base address, free of overlaps, and covers
  * exactly the addresses the input covered.
  *
  * Exposed rather than kept private because it is a pure function of its
@@ -123,6 +124,9 @@ extern bool mm_get_phy_map_item(memory_map*item,mem_type type,size_t id);
  */
 extern size_t mm_phy_map_normalize(memory_map*ents,size_t n,size_t cap);
 extern void mm_phy_map_require_complete(void);
+extern int mm_test_phy_map_insert(memory_map*entries,size_t*count,size_t cap,const memory_map*item,bool initialized);
+extern bool mm_phy_map_boot_failure_fatal(bool initialized,const memory_map*item);
+extern int mm_test_phy_mem_validation(const memory_map*item,bool initialized,bool*fatal);
 #endif
 #if defined(HAVE_uintn_t)
 extern bool mm_lookup_phy_map_item(memory_map*item,uintn_t base);

@@ -15,6 +15,7 @@
 #include<stddef.h>
 #include<libfdt.h>
 #include<stdbool.h>
+#include<stdlib.h>
 #include<list.h>
 #include<readable.h>
 #include<kernel/core/fdt.h>
@@ -23,6 +24,7 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
+#include<kernel/mm/fault.h>
 #include<kernel/bus/bus.h>
 
 struct simple_bus_range_entry{
@@ -49,11 +51,14 @@ static int simple_bus_translate(device*dev,uint64_t input,uint64_t*output){
 }
 
 static int simple_bus_probe(device*dev){
-	int i;
+	int i,error;
 	char buff[64];
 	if(unlikely(!dev||!dev->driver))RET(EINVAL);
+	if(unlikely(dev->data))RET(EBUSY);
 	struct simple_bus_range_entry ent;
-	list_ext**entries=(list_ext**)&dev->data;
+	list_ext*entries=NULL;
+	device_mem**added=&dev->res;
+	while(*added)added=&(*added)->next;
 	for(i=0;of_get_ranges(
 		&dev->of,i,&ent.base,
 		&ent.target,&ent.length
@@ -61,7 +66,10 @@ static int simple_bus_probe(device*dev){
 		if(unlikely(ent.length<=0))continue;
 		/* An identity window maps nothing, but a nested bus's addresses still pass through it. */
 		if(ent.base==ent.target){
-			if(unlikely(list_obj_add_new_dup(entries,&ent,sizeof(ent))!=0))EXRET(ENOMEM);
+			if(unlikely(list_obj_add_new_dup(&entries,&ent,sizeof(ent))!=0)){
+				error=errno?:ENOMEM;
+				goto fail;
+			}
 			continue;
 		}
 		dev_dbg(dev,"add translate entry %d: ",i);
@@ -77,12 +85,28 @@ static int simple_bus_probe(device*dev){
 			dev,"    size 0x%08"FMT_H64" / %"FMT_U64" bytes / %s",
 			ent.length,ent.length,readable_float(buff,ent.length)
 		);
-		device_mem_add_locked(dev,ent.target,ent.length);
+		if(!device_mem_add_locked(dev,ent.target,ent.length)){
+			error=errno?:ENOMEM;
+			goto fail;
+		}
 		if(unlikely(list_obj_add_new_dup(
-			entries,&ent,sizeof(ent)
-		)!=0))EXRET(ENOMEM);
+			&entries,&ent,sizeof(ent)
+		)!=0)){
+			error=errno?:ENOMEM;
+			goto fail;
+		}
 	}
+	dev->data=entries;
 	RET(0);
+fail:
+	if(entries)list_free_all((list*)entries,list_default_free);
+	while(*added){
+		device_mem*resource=*added;
+		*added=resource->next;
+		if(resource->mapping)vfree(resource->mapping);
+		free(resource);
+	}
+	RET(error);
 }
 
 static of_match simple_bus_of_match[]={
