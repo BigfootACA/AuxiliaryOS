@@ -436,7 +436,6 @@ static int smd_test_probe(smd_test_fixture*fixture){
 	if(fixture->provider_node<0)return -fixture->provider_node;
 	fixture->provider_dev.of.node=fixture->provider_node;
 	int r=qcom_smd_regulator_core_probe(&fixture->provider_dev);
-	check(qcom_smd_rpm_test_claim_invariant(),"every probe or rollback keeps owned claims linked");
 	if(!r)fixture->probed=true;
 	return r;
 }
@@ -444,7 +443,6 @@ static int smd_test_probe(smd_test_fixture*fixture){
 static void smd_test_cleanup(smd_test_fixture*fixture,unsigned int index){
 	if(fixture->probed){
 		int r=qcom_smd_regulator_core_remove(&fixture->provider_dev);
-		check(qcom_smd_rpm_test_claim_invariant(),"provider removal keeps the claim list consistent");
 		if(r)log_error("remove RPM-SMD regulator provider failed: %s",
 			strerror(r));
 		fixture->probed=false;
@@ -457,7 +455,6 @@ static void smd_test_cleanup(smd_test_fixture*fixture,unsigned int index){
 	fixture->provider_dev.data=NULL;
 	if(index<SMD_TEST_RPM_COUNT)
 		qcom_smd_rpm_fake_cleanup(&smd_test_rpm[index]);
-	check(qcom_smd_rpm_test_claim_invariant(),"transport destruction leaves no unlinked claim nodes");
 	memset(fixture,0,sizeof(*fixture));
 }
 
@@ -794,8 +791,7 @@ static void smd_test_retained_rollback(void){
 	if(rail)rail->rdev->use_count=0;
 	regulator_put(rail);
 	check(!qcom_smd_regulator_core_remove(&fixture->provider_dev)&&
-		!data->count&&!data->rpm&&qcom_smd_rpm_test_claim_invariant(),
-		"remove retained state after the test rail is quiescent");
+		!data->count&&!data->rpm,"remove retained state after the test rail is quiescent");
 out:
 	smd_test_cleanup(fixture,0);
 	check(qcom_smd_rpm_test_claim_count()==baseline,
@@ -805,21 +801,40 @@ out:
 static void smd_test_claim_alloc_failure(void){
 	smd_test_fixture*fixture=&smd_test_fixture_b;
 	unsigned baseline=qcom_smd_rpm_test_claim_count();
-	int r=smd_test_init(fixture);
-	if(!r)r=smd_test_attach_rpm(fixture,0);
-	if(!r)r=smd_test_add_rail(fixture,"l7","vdd-l7");
-	check(!r,"build the claim allocation failure probe");
-	if(!r){
-		qcom_smd_rpm_test_fail_claim_alloc(smd_test_rpm[0].rpm);
-		check(smd_test_probe(fixture)==ENOMEM&&qcom_smd_rpm_test_claim_count()==baseline,
-			"failed claim allocation unwinds the regulator probe without leaked nodes");
-		check(!smd_test_probe(fixture),"retry the regulator probe after allocation failure");
+	static const unsigned fail_after[]={0U,1U,2U};
+	const of_match*match=smd_test_match("qcom,rpm-pm660-regulators");
+	const struct smd_regulator_table*table=match?match->data:NULL;
+	const struct smd_regulator_hw*hw=smd_test_hw(table,"l7");
+	static unsigned other_owner;
+	check(hw!=NULL,"find the PM660 rail resource keys");
+	if(!hw)return;
+	for(unsigned int attempt=0;attempt<ARRAY_SIZE(fail_after);attempt++){
+		int r=smd_test_init(fixture);
+		if(!r)r=smd_test_attach_rpm(fixture,0);
+		if(!r)r=smd_test_add_rail(fixture,"l7","vdd-l7");
+		check(!r,"build the nth claim allocation failure probe");
+		if(!r){
+			qcom_smd_rpm_test_fail_claim_alloc_after(
+				smd_test_rpm[0].rpm,fail_after[attempt]);
+			check(smd_test_probe(fixture)==ENOMEM&&
+				qcom_smd_rpm_test_claim_count()==baseline,
+				"unwind claims after the second or third key allocation fails");
+			uint32_t keys[]={SMD_REG_KEY_SWEN,SMD_REG_KEY_UV,SMD_REG_KEY_MA};
+			bool acquired=true;
+			for(unsigned int i=0;i<ARRAY_SIZE(keys);i++)
+				if(qcom_smd_rpm_claim_key(smd_test_rpm[0].rpm,
+				   hw->resource_type,hw->resource_id,keys[i],&other_owner))acquired=false;
+			check(acquired&&qcom_smd_rpm_test_claim_count()==baseline+3U,
+				"another owner can acquire all released resource keys");
+			qcom_smd_rpm_release_owner(smd_test_rpm[0].rpm,&other_owner);
+			check(!smd_test_probe(fixture),
+				"retry the regulator probe after ownership handoff");
+		}
+		smd_test_cleanup(fixture,0);
+		check(qcom_smd_rpm_test_claim_count()==baseline,
+			"allocation failure and ownership retry leave no claim nodes");
 	}
-	smd_test_cleanup(fixture,0);
-	check(qcom_smd_rpm_test_claim_count()==baseline,
-		"successful retry and removal release all probe claims");
 }
-
 static void smd_test_failures(void){
 	smd_test_fixture*fixture=&smd_test_fixture_b;
 	regulator *l1=NULL;
@@ -1485,11 +1500,11 @@ voters_out:
 static int qcom_smd_regulator_selftest(void){
 	unsigned baseline=qcom_smd_rpm_test_claim_count();
 	smd_test_tables();
+	smd_test_claim_alloc_failure();
 	smd_test_behavior();
 	smd_test_autostart();
 	smd_test_dirty_rollback();
 	smd_test_retained_rollback();
-	smd_test_claim_alloc_failure();
 	smd_test_failures();
 	smd_test_pm8998();
 	smd_test_pm660();

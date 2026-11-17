@@ -63,6 +63,7 @@ struct qcom_smd_rpm{
 	int ack_status;
 	uint64_t timeout_ms;
 	unsigned refs;
+	unsigned fail_claim_alloc_countdown;
 	bool online;
 	bool regulator_read_only;
 	bool fail_claim_alloc;
@@ -271,6 +272,24 @@ void qcom_smd_rpm_test_fail_claim_alloc(struct qcom_smd_rpm*rpm){
 	if(rpm)__atomic_store_n(&rpm->fail_claim_alloc,true,__ATOMIC_RELAXED);
 }
 
+void qcom_smd_rpm_test_fail_claim_alloc_after(
+	struct qcom_smd_rpm*rpm,unsigned successful_allocations
+){
+	if(rpm)__atomic_store_n(&rpm->fail_claim_alloc_countdown,
+		successful_allocations+1U,__ATOMIC_RELAXED);
+}
+
+static bool rpm_claim_alloc_should_fail(struct qcom_smd_rpm*rpm){
+	unsigned count=__atomic_load_n(&rpm->fail_claim_alloc_countdown,__ATOMIC_RELAXED);
+	while(count){
+		unsigned remaining=count-1U;
+		if(__atomic_compare_exchange_n(&rpm->fail_claim_alloc_countdown,
+			&count,remaining,false,__ATOMIC_RELAXED,__ATOMIC_RELAXED))
+			return remaining==0;
+	}
+	return false;
+}
+
 void *qcom_smd_rpm_private(struct qcom_smd_rpm*rpm){
 	return rpm?rpm->private:NULL;
 }
@@ -362,7 +381,6 @@ int qcom_rpm_smd_write(
 	uint8_t packet[RPM_MAX_PACKET];
 	size_t size=sizeof(*hdr)+sizeof(*req)+count;
 	uint32_t msg_id;
-	uint32_t key=0,value=0;
 	int r;
 
 	if(unlikely(!rpm||(!buf&&count)))return EINVAL;
@@ -401,16 +419,7 @@ int qcom_rpm_smd_write(
 	req->id=rpm_le32(resource_id);
 	req->data_len=rpm_le32((uint32_t)count);
 	if(count)memcpy(packet+sizeof(*hdr)+sizeof(*req),buf,count);
-	if(count>=3U*sizeof(uint32_t)){
-		memcpy(&key,buf,sizeof(key));
-		memcpy(&value,(const uint8_t*)buf+2U*sizeof(uint32_t),sizeof(value));
-	}
-	device_trace_probe_printf(rpm->owner,
-		"RPM request %u: type=%#x id=%u state=%d bytes=%zu key=%#x value=%u send begin",
-		msg_id,resource_type,resource_id,state,count,rpm_le32(key),rpm_le32(value));
 	if((r=rpm->ops->send(rpm,packet,size))==0){
-		device_trace_probe_printf(rpm->owner,
-			"RPM request %u: send complete, waiting for ACK",msg_id);
 		r=wait_for_completion_timeout(&rpm->ack,rpm->timeout_ms);
 		if(!r){
 			spinlock_lock(&rpm->ack.lock);
@@ -418,7 +427,6 @@ int qcom_rpm_smd_write(
 			spinlock_unlock(&rpm->ack.lock);
 		}
 	}
-	device_trace_probe_printf(rpm->owner,"RPM request %u: result %d",msg_id,r);
 	spinlock_lock(&rpm->ack.lock);
 	rpm->pending_msg_id=0;
 	spinlock_unlock(&rpm->ack.lock);
@@ -464,7 +472,8 @@ int qcom_smd_rpm_claim_key(
 	int r=0;
 
 	if(unlikely(!rpm||!owner))RET(EINVAL);
-	if(__atomic_exchange_n(&rpm->fail_claim_alloc,false,__ATOMIC_RELAXED))RET(ENOMEM);
+	if(__atomic_exchange_n(&rpm->fail_claim_alloc,false,__ATOMIC_RELAXED)||
+	   rpm_claim_alloc_should_fail(rpm))RET(ENOMEM);
 	if(!(new_claim=zalloc(sizeof(*new_claim))))RET(ENOMEM);
 	__atomic_add_fetch(&rpm_claim_count,1,__ATOMIC_RELAXED);
 	spinlock_lock(&rpm_lock);

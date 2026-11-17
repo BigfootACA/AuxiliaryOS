@@ -24,6 +24,9 @@ unsigned qcom_smd_rpm_test_live_count(void);
 unsigned qcom_smd_rpm_test_claim_count(void);
 bool qcom_smd_rpm_test_claim_invariant(void);
 void qcom_smd_rpm_test_fail_claim_alloc(struct qcom_smd_rpm*rpm);
+void qcom_smd_rpm_test_fail_claim_alloc_after(
+	struct qcom_smd_rpm*rpm,unsigned successful_allocations
+);
 
 /*
  * One RPM parameter (resource type, id and KVP key) has a single owner.

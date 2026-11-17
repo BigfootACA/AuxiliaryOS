@@ -231,10 +231,14 @@ static int smd_regulator_claim(struct qcom_smd_regulator*vreg){
 	keys[count++]=SMD_REG_KEY_SWEN;
 	if(vreg->hw->kind!=SMD_REG_KIND_SWITCH)keys[count++]=SMD_REG_KEY_UV;
 	if(vreg->hw->kind==SMD_REG_KIND_VOLTAGE)keys[count++]=SMD_REG_KEY_MA;
-	for(size_t i=0;i<count;i++)
-		if((r=qcom_smd_rpm_claim_key(vreg->rpm,
-		   vreg->hw->resource_type,vreg->hw->resource_id,keys[i],vreg)))
+	for(size_t i=0;i<count;i++){
+		r=qcom_smd_rpm_claim_key(vreg->rpm,
+			vreg->hw->resource_type,vreg->hw->resource_id,keys[i],vreg);
+		if(r){
+			qcom_smd_rpm_release_owner(vreg->rpm,vreg);
 			return r;
+		}
+	}
 	return 0;
 }
 
@@ -259,7 +263,7 @@ int qcom_smd_regulator_core_probe(device*dev){
 	struct qcom_smd_rpm*rpm;
 	fdt tree;
 	int node;
-	int r=0;
+	int r=0,cleanup;
 
 	if(unlikely(!dev||!dev->data||!dev->of.match))RET(EINVAL);
 	table=dev->of.match->data;
@@ -353,7 +357,6 @@ int qcom_smd_regulator_core_probe(device*dev){
 		config.supply_of_node=&dev->of;
 		config.driver_data=vreg;
 		if((r=smd_regulator_claim(vreg))){
-			qcom_smd_rpm_release_owner(rpm,vreg);
 			smd_regulator_destroy(vreg);
 			goto fail;
 		}
@@ -372,7 +375,7 @@ int qcom_smd_regulator_core_probe(device*dev){
 	dev_info(dev,"registered %zu Qualcomm RPM-SMD regulators",data->count);
 	return 0;
 fail:
-	int cleanup=smd_regulator_rollback(data);
+	cleanup=smd_regulator_rollback(data);
 	if(cleanup){
 		dev->remove_pending=true;
 		return cleanup;

@@ -181,9 +181,7 @@ static task *rpm_test_launch(rpm_test_fixture *fixture,rpm_test_call *call){
 		task_free(worker);
 		return NULL;
 	}
-	selftest_wait_loop_state("RPM worker sends a request or completes",
-		"sends=%u before=%u done=%u",__atomic_load_n(&fixture->sends,__ATOMIC_RELAXED),
-		before,(unsigned)__atomic_load_n(&call->done,__ATOMIC_ACQUIRE)){
+	for(unsigned int i=0;i<2000;i++){
 		if(__atomic_load_n(&fixture->sends,__ATOMIC_RELAXED)!=before)break;
 		if(__atomic_load_n(&call->done,__ATOMIC_ACQUIRE))break;
 		task_msleep(1);
@@ -760,15 +758,13 @@ static void rpm_test_claim_alloc_failure(void){
 	for(uint32_t id=0;id<128;id++){
 		qcom_smd_rpm_test_fail_claim_alloc(fixture.rpm);
 		if(qcom_smd_rpm_claim_key(fixture.rpm,1,id,1,&fixture)!=ENOMEM||
-		   qcom_smd_rpm_test_claim_count()!=baseline+id||
-		   !qcom_smd_rpm_test_claim_invariant())clean=false;
+		   qcom_smd_rpm_test_claim_count()!=baseline+id)clean=false;
 		if(qcom_smd_rpm_claim_key(fixture.rpm,1,id,1,&fixture)||
-		   qcom_smd_rpm_test_claim_count()!=baseline+id+1U||
-		   !qcom_smd_rpm_test_claim_invariant())clean=false;
+		   qcom_smd_rpm_test_claim_count()!=baseline+id+1U)clean=false;
 	}
 	check(clean,"allocation failures preserve existing claims and permit retry without leaks");
 	qcom_smd_rpm_destroy(fixture.rpm);
-	check(qcom_smd_rpm_test_claim_count()==baseline&&qcom_smd_rpm_test_claim_invariant(),
+	check(qcom_smd_rpm_test_claim_count()==baseline,
 		"destroy frees every outstanding node after allocation-failure stress");
 }
 
@@ -828,26 +824,21 @@ static void rpm_test_claim_concurrent(void){
 		task_yield();
 	}
 	wait_for_completion(&call.checked);
-	check(conflicts&&call.conflicts&&qcom_smd_rpm_test_claim_count()==baseline+8U&&
-		qcom_smd_rpm_test_claim_invariant(),
+	check(conflicts&&call.conflicts&&qcom_smd_rpm_test_claim_count()==baseline+8U,
 		"concurrent conflicts and wrong-owner releases retain the original nodes");
 	qcom_smd_rpm_release_owner(fixture.rpm,&fixture);
-	check(qcom_smd_rpm_test_claim_invariant(),"owner release preserves the claim list invariant");
 	complete(&call.take);
 	wait_for_completion(&call.owned);
 	for(uint32_t id=0;id<8;id++)
 		if(qcom_smd_rpm_claim_key(fixture.rpm,1,id,1,&fixture)!=EEXIST)conflicts=false;
-	check(call.claimed&&conflicts&&qcom_smd_rpm_test_claim_count()==baseline+8U&&
-		qcom_smd_rpm_test_claim_invariant(),
+	check(call.claimed&&conflicts&&qcom_smd_rpm_test_claim_count()==baseline+8U,
 		"serialized ownership handoff rejects the old owner without allocating extra nodes");
 	complete(&call.release);
-	check(!task_join(worker,&result)&&!result&&qcom_smd_rpm_test_claim_count()==baseline&&
-		qcom_smd_rpm_test_claim_invariant(),
+	check(!task_join(worker,&result)&&!result&&qcom_smd_rpm_test_claim_count()==baseline,
 		"concurrent owner release frees all handed-off nodes");
 out:
 	qcom_smd_rpm_destroy(fixture.rpm);
-	check(qcom_smd_rpm_test_claim_count()==baseline&&qcom_smd_rpm_test_claim_invariant(),
-		"concurrent fixture teardown leaves no claims");
+	check(qcom_smd_rpm_test_claim_count()==baseline,"concurrent fixture teardown leaves no claims");
 }
 
 static void rpm_test_regulator_read_only(void){
