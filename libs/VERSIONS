@@ -19,7 +19,6 @@ libs/lz4/upstream ebb370ca83af193212df4dcbadcc5d87bc0de2f0 v1.10.0
 libs/lvgl/upstream 7f07a129e8d77f4984fff8e623fd5be18ff42e74 v9.2.2
 libs/lzma/upstream 5e96a8279489832924056b1fa82f29d5837c9469 25.01
 libs/mbedtls/upstream 068ff080b369adfac81509f9b57b2afabaf82dc5 mbedtls-3.6.7
-libs/micropython/upstream 647c8b96cae7e202c7a020395b7cfe65e5b8ce04 v1.26.1
 libs/monocypher/upstream 0d85f98c9d9b0227e42cf795cb527dff372b40a4 4.0.2
 libs/mxml/upstream 0237559fdbcecae34157b547aa2b99e12de305a2 v3.3
 libs/nanosvg/upstream 419782d3d16e88cfa0695aa0b86c956352846712 419782d
