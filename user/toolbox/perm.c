@@ -262,9 +262,19 @@ static int acl_read(const char*path,const char*name,acl_list*list){
 	return 0;
 }
 
-static int acl_write(const char*path,const char*name,const acl_list*list){
+static int acl_write(const char*path,const char*name,acl_list*list){
 	uint8_t buf[sizeof(struct posix_acl_xattr_header)+sizeof(acl_entry)*ACL_ENTRIES_MAX];
 	struct posix_acl_xattr_header h={POSIX_ACL_XATTR_VERSION};
+	for(size_t index=1;index<list->count;index++){
+		acl_entry entry=list->ent[index];
+		size_t position=index;
+		while(position&&(entry.e_tag<list->ent[position-1].e_tag||
+		      (entry.e_tag==list->ent[position-1].e_tag&&entry.e_id<list->ent[position-1].e_id))){
+			list->ent[position]=list->ent[position-1];
+			position--;
+		}
+		list->ent[position]=entry;
+	}
 	memcpy(buf,&h,sizeof(h));
 	memcpy(buf+sizeof(h),list->ent,list->count*sizeof(acl_entry));
 	return setxattr(path,name,buf,posix_acl_xattr_size(list->count),0);

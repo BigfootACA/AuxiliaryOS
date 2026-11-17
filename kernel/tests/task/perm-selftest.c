@@ -98,8 +98,15 @@ static void test_mode(void){
 }
 
 static void test_list(void){
-	// unsorted, as anyone may hand it in
 	static const entry ent[]={
+		{ACL_USER_OBJ,PERM_READ|PERM_WRITE,ACL_UNDEFINED_ID},
+		{ACL_USER,RWX,1002},
+		{ACL_GROUP_OBJ,PERM_READ,ACL_UNDEFINED_ID},
+		{ACL_GROUP,PERM_WRITE,60},
+		{ACL_MASK,PERM_READ|PERM_WRITE,ACL_UNDEFINED_ID},
+		{ACL_OTHER,0,ACL_UNDEFINED_ID},
+	};
+	static const entry unsorted[]={
 		{ACL_OTHER,0,ACL_UNDEFINED_ID},
 		{ACL_GROUP,PERM_WRITE,60},
 		{ACL_USER,RWX,1002},
@@ -111,6 +118,9 @@ static void test_list(void){
 	uint8_t buf[posix_acl_xattr_size(16)];
 	perm_acl*acl,*back;
 	uint32_t mode;
+	int result=parse(unsorted,ARRAY_SIZE(unsorted),&acl);
+	check(result==EINVAL,"reject an unsorted ACL");
+	if(!result)perm_acl_put(acl);
 	if(parse(ent,ARRAY_SIZE(ent),&acl)||!acl){
 		check(false,"a valid list is taken");
 		return;
@@ -141,6 +151,11 @@ static void test_invalid(void){
 		{ACL_USER_OBJ,RWX,ACL_UNDEFINED_ID},{ACL_USER,RWX,5},{ACL_USER,0,5},{ACL_GROUP_OBJ,0,ACL_UNDEFINED_ID},
 		{ACL_MASK,RWX,ACL_UNDEFINED_ID},{ACL_OTHER,0,ACL_UNDEFINED_ID},
 	};
+	static const entry descending[]={
+		{ACL_USER_OBJ,RWX,ACL_UNDEFINED_ID},{ACL_USER,RWX,9},{ACL_USER,0,5},
+		{ACL_GROUP_OBJ,0,ACL_UNDEFINED_ID},{ACL_GROUP,RWX,9},{ACL_GROUP,0,5},
+		{ACL_MASK,RWX,ACL_UNDEFINED_ID},{ACL_OTHER,0,ACL_UNDEFINED_ID},
+	};
 	static const entry no_other[]={{ACL_USER_OBJ,RWX,ACL_UNDEFINED_ID},{ACL_GROUP_OBJ,0,ACL_UNDEFINED_ID}};
 	static const entry bad_perm[]={
 		{ACL_USER_OBJ,8,ACL_UNDEFINED_ID},{ACL_GROUP_OBJ,0,ACL_UNDEFINED_ID},{ACL_OTHER,0,ACL_UNDEFINED_ID},
@@ -151,7 +166,10 @@ static void test_invalid(void){
 	uint8_t buf[posix_acl_xattr_size(4)];
 	perm_acl*acl=NULL;
 	check(parse(no_mask,ARRAY_SIZE(no_mask),&acl)==EINVAL,"named entries need a mask");
-	check(parse(twice,ARRAY_SIZE(twice),&acl)==EINVAL,"a user is named once");
+	check(!parse(twice,ARRAY_SIZE(twice),&acl)&&acl,"duplicate named IDs are accepted");
+	perm_acl_put(acl);
+	check(!parse(descending,ARRAY_SIZE(descending),&acl)&&acl,"descending named user and group IDs are accepted");
+	perm_acl_put(acl);
 	check(parse(no_other,ARRAY_SIZE(no_other),&acl)==EINVAL,"the base entries are all there");
 	check(parse(bad_perm,ARRAY_SIZE(bad_perm),&acl)==EINVAL,"permissions are read, write and execute");
 	check(perm_acl_parse(buf,encode(minimal,ARRAY_SIZE(minimal),1,buf),&acl)==EINVAL,"of the version the attribute has");
