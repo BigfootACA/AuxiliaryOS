@@ -133,6 +133,8 @@ static void transport_checks(const char*driver){
 		file_unref(a);a=NULL;
 	}
 	check(lookups==2,"entry_valid=0 sends a LOOKUP on every resolution");
+	check(!dcache_count(fs),"zero-TTL entries retain no cached dentries");
+	check(forgets==lookups,"zero-TTL LOOKUP references end with the final close");
 	dcache_invalidate(fs);entry_seconds=3600;
 	unsigned before=lookups;
 	for(unsigned i=0;i<100;i++){
