@@ -1339,9 +1339,11 @@ static void test_engine_api(
 int main(void){
 	lv_display_t*display;
 	lv_obj_t*screen;
+#ifdef CONFIG_SCRIPT_MICROPYTHON
 	int stack_top;
 	extern void mp_stack_set_top(void*);
 	mp_stack_set_top(&stack_top);
+#endif
 	lv_init();
 	display=lv_display_create(TEST_WIDTH,TEST_HEIGHT);
 	check(display!=NULL,"a software display is created");
@@ -1364,9 +1366,11 @@ int main(void){
 	test_bridge_root_delete(screen);
 	test_property_bridge(screen);
 	test_package_rebuild_lifecycle(screen);
+#ifdef CONFIG_SCRIPT_MICROPYTHON
 	test_engine_api(screen,&script_python,
 		"import sys\nsys.call('ui.text', sys.call('ui.find', 'label'), 'py')",
 		"py","MicroPython binds the same native UI API");
+#endif
 	test_engine_api(screen,&script_lua,
 		"sys.call('ui.text', sys.call('ui.find', 'label'), 'lua');",
 		"lua","Lua binds the same native UI API");

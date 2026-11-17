@@ -144,7 +144,10 @@ qcom-remoteproc-missing := $(shell if [ ! -s "$(qcom-remoteproc-dir)/fixtures.li
 -include $(wildcard $(qcom-remoteproc-dir)/*.d)
 test-initramfs-deps += $(qcom-remoteproc-dir)/.stamp
 script-test-sources := $(wildcard $(TOPDIR)/user/script/tests/*.js \
-	$(TOPDIR)/user/script/tests/*.lua $(TOPDIR)/user/script/tests/*.py)
+	$(TOPDIR)/user/script/tests/*.lua)
+ifeq ($(CONFIG_SCRIPT_MICROPYTHON),y)
+script-test-sources += $(wildcard $(TOPDIR)/user/script/tests/*.py)
+endif
 ifneq ($(tcc-target),)
 script-test-sources += $(TOPDIR)/user/script/tests/common.c $(TOPDIR)/user/script/tests/allocation.c
 test-initramfs-deps += $(O)/user/scriptd.stripped.elf

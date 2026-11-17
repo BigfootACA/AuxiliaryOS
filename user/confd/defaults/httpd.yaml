@@ -40,8 +40,8 @@ network:
           secret: /run/secrets/httpd-password
       - path: /api/status
         handler: script
-        engine: py
-        file: /usr/share/httpd/api/status.py
+        engine: js
+        file: /usr/share/httpd/api/status.js
         methods: [GET]
         timeout_ms: 1000
         memory_bytes: 67108864

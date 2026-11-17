@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: LGPL-3.0-or-later
+menu "Userspace script runtimes"
+
+config SCRIPT_MICROPYTHON
+	bool "MicroPython script backend"
+	default n
+	help
+	  Build the optional MicroPython engine for scripts and HTTP routes.
+	  The source is not a submodule. Clone
+	  https://github.com/micropython/micropython.git into
+	  libs/micropython/upstream and check out
+	  647c8b96cae7e202c7a020395b7cfe65e5b8ce04 (v1.26.1) before enabling.
+
+endmenu

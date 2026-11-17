@@ -41,6 +41,7 @@ config DEBUG_MUTEX
 	help
 	  Track mutex owners and report unlocks by a different task.
 
+source "user/script/Kconfig"
 source "kernel/module/Kconfig"
 source "kernel/lib/Kconfig"
 source "kernel/fs/Kconfig"

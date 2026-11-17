@@ -1,4 +1,8 @@
 # MicroPython v1.26.1 embed package, generated using the pinned upstream tools.
+micropython-upstream := $(TOPDIR)/libs/micropython/upstream
+ifeq ($(wildcard $(micropython-upstream)/py),)
+$(error CONFIG_SCRIPT_MICROPYTHON=y needs libs/micropython/upstream from https://github.com/micropython/micropython.git at 647c8b96cae7e202c7a020395b7cfe65e5b8ce04)
+endif
 micropython-src := $(wildcard $(TOPDIR)/libs/micropython/upstream/py/*.c)
 target-libs-micropython := $(patsubst $(TOPDIR)/%.c,$(O)/%.c.o,$(micropython-src))
 target-flags-libs-micropython += -DUSER -DNDEBUG -fPIC -fno-lto -ffunction-sections -fdata-sections -std=gnu11 \

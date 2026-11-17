@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 kconfig-dir := $(TOPDIR)/scripts/kconfig
 kconfig-out := $(O)/scripts/kconfig
-kconfig-inputs := $(shell find $(TOPDIR)/kernel -name Kconfig) $(TOPDIR)/Kconfig
+kconfig-inputs := $(shell find $(TOPDIR)/kernel -name Kconfig) $(TOPDIR)/Kconfig \
+	$(TOPDIR)/user/script/Kconfig
 kconfig-common := confdata expr menu preprocess symbol util
 kconfig-objects := $(addprefix $(kconfig-out)/,$(addsuffix .o,$(kconfig-common))) \
 	$(kconfig-out)/lexer.lex.o $(kconfig-out)/parser.tab.o

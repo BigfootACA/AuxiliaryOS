@@ -251,7 +251,9 @@ int httpd_script_worker_main(int fd){
 	size_t source_length=0,api_count=0;
 	int result=2;
 	bool initialized=false;
+#ifdef CONFIG_SCRIPT_MICROPYTHON
 	extern void mp_stack_set_top(void*);
+#endif
 	if(!close_descriptors(fd))return 2;
 	if(!(job=malloc(sizeof(*job)))||!(route=malloc(sizeof(*route))))return 2;
 	if(!read_exact(fd,job,sizeof(*job),UINT64_MAX))return 2;
@@ -269,7 +271,9 @@ int httpd_script_worker_main(int fd){
 	USER_INITDATA_FOREACH(USER_INITDATA_HTTPD_API,item)
 		if(api_count<HTTPD_SCRIPT_APIS)apis[api_count++]=*(const script_api*)item->value;
 	context.request=request_value;context.route=route;context.deadline=job->deadline;
+#ifdef CONFIG_SCRIPT_MICROPYTHON
 	mp_stack_set_top(&state);
+#endif
 	script_set_restricted(&state,true);
 	script_set_app_apis(&state,apis,api_count,&context);
 	if(engine->init(&state)<0)goto done;

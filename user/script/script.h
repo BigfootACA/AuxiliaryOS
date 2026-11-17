@@ -93,7 +93,10 @@ void script_test_discard(script*s);
 	USER_INITDATA(script_backend_##_name,USER_INITDATA_SCRIPT_BACKEND,&(_backend))
 #define REGISTER_SCRIPT_API(_name,_api) \
 	USER_INITDATA(script_api_##_name,USER_INITDATA_SCRIPT_API,&(_api))
-extern const script_engine script_js,script_lua,script_python,script_c;
+extern const script_engine script_js,script_lua,script_c;
+#ifdef CONFIG_SCRIPT_MICROPYTHON
+extern const script_engine script_python;
+#endif
 extern const script_engine script_wasm;
 extern const script_backend*script_backend_find(const char*name);
 extern void script_value_free(script_value*v);

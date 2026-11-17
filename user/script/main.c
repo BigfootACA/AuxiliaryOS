@@ -39,7 +39,7 @@ int scriptd_main(int argc,char**argv){
 			     "Without a file, starts a line REPL (default js).\n"
 			     "C requires source.\n"
 			     "WASM requires a binary file.\n"
-			     "JS/Lua/Python/C APIs: sys.call; Python: import sys; "
+			     "JS/Lua/C APIs: sys.call; Python when enabled: import sys; "
 			     "C: #include <script-sys.h>");
 			return 0;
 		}
@@ -52,16 +52,18 @@ int scriptd_main(int argc,char**argv){
 	if(!language&&file){ const char*dot=strrchr(file,'.');if(dot)language=dot+1; }
 	if(!language)language="js";
 	if((backend=script_backend_find(language)))engine=backend->engine;
-	if(!engine){ fprintf(stderr,"script: unknown language %s\n",language);return 2; }
+	if(!engine){ fprintf(stderr,"script: unsupported language %s\n",language);return 2; }
 	if((backend->capabilities&SCRIPT_BACKEND_NATIVE)&&!file&&!source){
 		fputs("script: C requires a file or -e\n",stderr);return 2;
 	}
 	if((backend->capabilities&SCRIPT_BACKEND_BINARY)&&(!file||source)){
 		fputs("script: WASM requires a binary file\n",stderr);return 2;
 	}
+#ifdef CONFIG_SCRIPT_MICROPYTHON
 	/* The embed collector must include all interpreter frames. */
 	extern void mp_stack_set_top(void*);
 	mp_stack_set_top(&argc);
+#endif
 	if(engine->init(&state)<0){ status=1;goto done; }
 	if(source){
 		if(engine->eval(&state,source,strlen(source),"<command>",false)<0)status=1;

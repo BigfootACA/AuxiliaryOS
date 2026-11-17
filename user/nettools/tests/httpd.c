@@ -58,6 +58,15 @@
 	"$6$rounds=1000$codexsalt$" \
 	"z2TdgJNLnmCNMdqVBFoMd6HIvKoNX9rUjHGCn57WDLkXlc75utCl" \
 	"pLSc.TPiSIBGWbYK2UntoLzhsykX8e86K1"
+#ifdef CONFIG_SCRIPT_MICROPYTHON
+#define HTTPD_TEST_TOKEN_ENGINE "py"
+#define HTTPD_TEST_TOKEN_FILE HTTPD_TEST_ROOT "/token.py"
+#define HTTPD_TEST_TOKEN_BODY "py-engine"
+#else
+#define HTTPD_TEST_TOKEN_ENGINE "js"
+#define HTTPD_TEST_TOKEN_FILE HTTPD_TEST_ROOT "/js.js"
+#define HTTPD_TEST_TOKEN_BODY "js:/token"
+#endif
 
 typedef struct test_response{
 	char head[8192];
@@ -539,7 +548,7 @@ static ipcbus_value*config_value(bool extra){
 	if(!auth||!map_string(auth,"type","basic")||!map_string(auth,"user","guest")||
 		!map_string(auth,"password","guest")||!map_set(value,"auth",auth)||
 		!map_set(routes,"basic",value))return NULL;
-	if(!(value=script_route("/token","py",HTTPD_TEST_ROOT "/token.py")))return NULL;
+	if(!(value=script_route("/token",HTTPD_TEST_TOKEN_ENGINE,HTTPD_TEST_TOKEN_FILE)))return NULL;
 	auth=ipcbus_value_map();
 	if(!auth||!map_string(auth,"type","token")||!map_string(auth,"token","sekret")||
 		!map_set(value,"auth",auth)||!map_set(routes,"token",value))return NULL;
@@ -788,7 +797,7 @@ static bool config_token_secret_path(int bus,const char*secret){
 	ipcbus_value*root=config_value(false),*routes,*route,*auth;
 	if(!root)return false;
 	routes=ipcbus_value_get(root,"routes");
-	route=script_route("/empty-secret","py",HTTPD_TEST_ROOT "/token.py");
+	route=script_route("/empty-secret",HTTPD_TEST_TOKEN_ENGINE,HTTPD_TEST_TOKEN_FILE);
 	auth=ipcbus_value_map();
 	if(!routes||!route||!auth||!map_string(auth,"type","token")||
 		!map_string(auth,"secret",secret)||!map_set(route,"auth",auth)||
@@ -1576,11 +1585,13 @@ static bool fixture_files(void){
 		"local r=sys.call(\"http.request\")\n"
 		"sys.call(\"http.response\",{status=200,"
 		"headers={[\"Content-Type\"]=\"text/plain\"},body=r.body})\n";
+#ifdef CONFIG_SCRIPT_MICROPYTHON
 	static const char python[]=
 		"import sys\n"
 		"sys.call(\"http.response\",{\"status\":200,"
 		"\"headers\":{\"Content-Type\":\"text/plain\"},"
 		"\"body\":\"py-engine\"})\n";
+#endif
 	static const char slow[]="while (true) {}\n";
 	static const char memory[]=
 		"\"x\".repeat(64*1024*1024);"
@@ -1672,7 +1683,9 @@ static bool fixture_files(void){
 		write_fixture(HTTPD_TEST_ROOT "/secret.txt","outside-secret\n")&&
 		write_fixture(HTTPD_TEST_ROOT "/js.js",js)&&
 		write_fixture(HTTPD_TEST_ROOT "/basic.lua",lua)&&
+#ifdef CONFIG_SCRIPT_MICROPYTHON
 		write_fixture(HTTPD_TEST_ROOT "/token.py",python)&&
+#endif
 		write_fixture(HTTPD_TEST_ROOT "/slow.js",slow)&&
 		write_fixture(HTTPD_TEST_ROOT "/memory.js",memory)&&
 		write_fixture(HTTPD_TEST_ROOT "/deny.js",deny)&&
@@ -1921,10 +1934,10 @@ static void test_keepalive_and_scripts(void){
 	script_result=request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
 		"GET /token HTTP/1.1\r\nHost: test\r\nAuthorization: Bearer sekret\r\n"
 		"Connection: close\r\n\r\n",false,&response_a);
-	bool python_ok=script_result==0&&response_a.status==200&&
-		response_a.body&&!strcmp((char*)response_a.body,"py-engine");
-	if(!python_ok)dump_response("python", &response_a);
-	check(python_ok,"Python route accepts a bearer token");
+	bool token_script_ok=script_result==0&&response_a.status==200&&
+		response_a.body&&!strcmp((char*)response_a.body,HTTPD_TEST_TOKEN_BODY);
+	if(!token_script_ok)dump_response("token script", &response_a);
+	check(token_script_ok,"Script route accepts a bearer token");
 	check(request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,
 		"GET /custom-js?bad=% HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",
 		false,&response_a)==0&&response_a.status==500,

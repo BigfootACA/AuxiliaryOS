@@ -1,12 +1,21 @@
 # Embedded scripts
 
-`script file.js`, `script file.lua` and `script file.py` run a file. Use
+`script file.js` and `script file.lua` run a file. With
+`CONFIG_SCRIPT_MICROPYTHON`, `script file.py` is also available. Use
 `script -l js|lua|py filename` to override its extension, or `-e 'source'` to
 evaluate text. With no file the command starts a line REPL; JavaScript is the
 default. Python scripts start with `import sys`. JavaScript and Lua have a
 global `sys`.
 
-The JS, Lua, Python and native C adapters use `sys.call(name, ...)`. The single operation table in
+MicroPython is optional and disabled by default. Enable
+`CONFIG_SCRIPT_MICROPYTHON`, then clone
+https://github.com/micropython/micropython.git and check out
+647c8b96cae7e202c7a020395b7cfe65e5b8ce04 (v1.26.1) in
+`libs/micropython/upstream`. The build never downloads it. When the option is
+disabled, `py` is rejected as an unsupported language and no MicroPython
+objects are built.
+
+The JS, Lua, optional Python and native C adapters use `sys.call(name, ...)`. The single operation table in
 `backend.c` validates arguments and invokes native implementations. Adapters
 only convert values, resource references, callbacks and exceptions.
 
@@ -75,9 +84,9 @@ events are copied and canceled callbacks are skipped. The REPL also polls stdin
 while asynchronous operations are active, and EOF releases pending resources.
 The REPL evaluates one line at a time; multiline constructs belong in files.
 
-The builds embed QuickJS-ng 0.10.1, Lua 5.4.8 and MicroPython 1.26.1, using this
-system's libc. Lua includes base, coroutine, table, string and UTF-8 libraries.
-MicroPython uses its minimum embed configuration plus GC, finalizers, Unicode,
+The builds embed QuickJS-ng 0.10.1 and Lua 5.4.8 using this system's libc. Lua
+includes base, coroutine, table, string and UTF-8 libraries. When MicroPython is
+enabled, it uses its minimum embed configuration plus GC, finalizers, Unicode,
 double precision floats, arbitrary precision integers and native stack checks.
 The Python stack limit is 512 KiB, below the 1 MiB mapping. The JS heap limit is
 32 MiB and the MicroPython GC heap is 4 MiB. OS modules and dynamic module

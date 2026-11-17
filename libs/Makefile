@@ -19,7 +19,9 @@ include $(TOPDIR)/libs/mxml/Makefile
 include $(TOPDIR)/libs/libtsm/Makefile
 include $(TOPDIR)/libs/quickjs/Makefile
 include $(TOPDIR)/libs/lua/Makefile
+ifeq ($(CONFIG_SCRIPT_MICROPYTHON),y)
 include $(TOPDIR)/libs/micropython/Makefile
+endif
 include $(TOPDIR)/libs/hivex/Makefile
 include $(TOPDIR)/libs/tinycc/Makefile
 include $(TOPDIR)/libs/wamr/Makefile

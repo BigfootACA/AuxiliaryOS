@@ -96,7 +96,7 @@ route has this form:
   auth: none
 - path: /run
   handler: script
-  engine: js            # js, lua, py, or c when tinycc is built
+  engine: js            # js, lua, c when tinycc is built, or optional py
   file: /usr/share/httpd/api/run.js
   methods: [POST]
   chunked: true
@@ -149,13 +149,17 @@ A script is one file per route.  It receives an ipcbus value from
 with `sys.call("http.response", {...})` containing `status`, `headers`, and a
 string or blob `body`.
 
+MicroPython is optional and disabled by default. A `py` route is rejected as an
+unsupported engine unless the build enables `CONFIG_SCRIPT_MICROPYTHON` and
+ships the pinned source under `libs/micropython/upstream`.
+
 Interpreted handlers run with their built-in file, process, and unrestricted
 bus APIs disabled.  They get only these application APIs: `http.request`,
 `http.response`, `bus.call/get/set/list`, `conf.get/set/delete`, and `log`.
 Every bus, confd, and log operation must match an entry in the route's
 `permissions`; unmatched prefixes fail with `EPERM`.  The permission list is
-also the complete JSON/quickjs, Lua, and MicroPython system surface exposed by
-this server.  A handler cannot add another permission at runtime.
+also the complete JSON/quickjs, Lua, and optional MicroPython system surface
+exposed by this server.  A handler cannot add another permission at runtime.
 
 The `c` engine executes native code and therefore cannot be confined to the
 declared API surface.  It is refused unless the route explicitly sets

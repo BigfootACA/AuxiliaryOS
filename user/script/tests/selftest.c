@@ -154,9 +154,15 @@ int script_selftest_main(int argc,char**argv){
 		ipcbus_create_method(bus,"/script-test","Emit",emit,NULL)>=0&&
 		ipcbus_create_property(bus,"/script-test","Value",0,v,NULL,NULL)>=0,"publish test service");
 	ipcbus_value_free(v);
-	const char*languages[]={"js","lua","py"};
-	for(size_t i=0;i<3;i++){
+	const char*languages[]={"js","lua",
+#ifdef CONFIG_SCRIPT_MICROPYTHON
+		"py"
+#endif
+	};
+	size_t language_count=sizeof(languages)/sizeof(*languages);
+	for(size_t i=0;i<language_count;i++){
 		char file[128],label[128];
+		bool python=!strcmp(languages[i],"py");
 		snprintf(file,sizeof(file),"/usr/share/script-tests/common.%s",languages[i]);
 		char*const argv[]={"/bin/scriptd","script",file,NULL};
 		snprintf(label,sizeof(label),"%s common API and callbacks",languages[i]);
@@ -167,7 +173,7 @@ int script_selftest_main(int argc,char**argv){
 		char*const invalid[]={"/bin/scriptd","script","-l",(char*)languages[i],"-e","?invalid",NULL};
 		snprintf(label,sizeof(label),"%s syntax errors fail",languages[i]);
 		check(run(bus,invalid,NULL,NULL)==1,label);
-		const char*expression=i==2?"import sys; sys.call('print', 'expression')":"sys.call('print', 'expression')";
+		const char*expression=python?"import sys; sys.call('print', 'expression')":"sys.call('print', 'expression')";
 		char*const evaluate[]={"/bin/scriptd","script","-l",(char*)languages[i],"-e",(char*)expression,NULL};
 		snprintf(label,sizeof(label),"%s evaluates -e",languages[i]);
 		check(run(bus,evaluate,NULL,NULL)==0,label);
@@ -183,8 +189,8 @@ int script_selftest_main(int argc,char**argv){
 		if(fd>=0){ write(fd,expression,strlen(expression));write(fd,"\n",1);close(fd); }
 		snprintf(label,sizeof(label),"%s REPL",languages[i]);
 		check(fd>=0&&run(bus,repl,"/tmp/script-repl",NULL)==0,label);
-		const char*throwing=i==2?"import sys\ndef bad(e):\n raise Exception('callback')\nt=sys.call('timer',0,bad)":
-			i==1?"t=sys.call('timer',0,function(e) error('callback') end)":
+		const char*throwing=python?"import sys\ndef bad(e):\n raise Exception('callback')\nt=sys.call('timer',0,bad)":
+			!strcmp(languages[i],"lua")?"t=sys.call('timer',0,function(e) error('callback') end)":
 			"let t=sys.call('timer',0,e=>{throw new Error('callback')})";
 		char*const callback[]={"/bin/scriptd","script","-l",(char*)languages[i],"-e",(char*)throwing,NULL};
 		snprintf(label,sizeof(label),"%s callback exceptions fail",languages[i]);
@@ -194,6 +200,10 @@ int script_selftest_main(int argc,char**argv){
 		snprintf(label,sizeof(label),"%s wrapper allocation rollback",languages[i]);
 		check(run(bus,allocation,NULL,"script allocation: canceled unpublished operations\n")==0,label);
 	}
+#ifndef CONFIG_SCRIPT_MICROPYTHON
+	char*const python[]={"/bin/scriptd","script","-l","py","-e","import sys",NULL};
+	check(run(bus,python,NULL,NULL)==2,"disabled MicroPython is an unsupported language");
+#endif
 	const struct{ const char*language,*source,*wanted,*label;int status; }edges[]={
 		{"lua","error(setmetatable({}, {__index=function() error('nested-error') end}))",NULL,
 			"Lua raw top-level error formatting",1},
@@ -214,10 +224,12 @@ int script_selftest_main(int argc,char**argv){
 		char*const argv[]={"/bin/scriptd","script","-l",(char*)edges[i].language,"-e",(char*)edges[i].source,NULL};
 		check(run(bus,argv,NULL,edges[i].wanted)==edges[i].status,edges[i].label);
 	}
+#ifdef CONFIG_SCRIPT_MICROPYTHON
 	char*const recursion[]={"/bin/scriptd","script","/usr/share/script-tests/recursion.py",NULL};
 	check(run(bus,recursion,NULL,"script recursion: caught\n")==0,"Python catches deep native recursion");
 	char*const memory[]={"/bin/scriptd","script","/usr/share/script-tests/memory.py",NULL};
 	check(run(bus,memory,NULL,"script memory: canceled unpublished timer\n")==0,"Python heap exhaustion rolls back timer");
+#endif
 #ifdef SCRIPT_NATIVE
 	char*const ownership[]={"/bin/scriptd","script-ownership",NULL};
 	check(run(bus,ownership,NULL,"script ownership: failure paths and lifetime checks passed\n")==0,
@@ -275,7 +287,7 @@ int script_selftest_main(int argc,char**argv){
 	check(!access("/usr/share/licenses/tinycc/COPYING",R_OK),"TinyCC license accompanies SDK");
 #endif
 	aux_log_query query={.level=AUX_LOG_VERBOSE,.pid=-1,.tag="script-test"};
-	unsigned expected_logs=6;
+	unsigned expected_logs=language_count*2;
 #ifdef SCRIPT_NATIVE
 	expected_logs+=2;
 #endif
