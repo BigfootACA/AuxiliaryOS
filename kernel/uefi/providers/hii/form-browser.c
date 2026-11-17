@@ -590,11 +590,13 @@ static void session_get(efi_hii_browser_session*session){
 static void session_release(efi_hii_browser_session*session){
 	if(__atomic_sub_fetch(&session->refs,1,__ATOMIC_ACQ_REL))return;
 	efi_hii_browser_session*parent=session->parent;
+	efi_hii_browser_session*retry=session->retry;
 	efi_hii_browser_storage_release(session);
 	callback_regions_release(session);
 	efi_hii_ifr_free(&session->ifr);
 	free(session);
 	if(parent)session_release(parent);
+	if(retry)session_release(retry);
 }
 
 static efi_hii_browser_session*session_peek(efi_form_browser_state*state){
@@ -627,6 +629,13 @@ static efi_status session_install(
 		}
 		session_get(previous);
 		session->parent=previous;
+	}else if(previous&&call&&previous->owner==task_current()&&
+		!__atomic_load_n(&previous->closing,__ATOMIC_ACQUIRE)&&
+		(previous->retryable||previous->retry)&&
+		previous->set->hii_handle==session->set->hii_handle&&
+		!memcmp(&previous->set->guid,&session->set->guid,sizeof(efi_guid))){
+		session->retry=previous->retry?previous->retry:previous;
+		session_get(session->retry);
 	}
 	session->owner=call?task_current():NULL;
 	session_get(session);
@@ -722,6 +731,42 @@ static efi_status question_load(efi_hii_browser_session*session,efi_hii_ifr_ques
 	return EFI_SUCCESS;
 }
 
+static void questions_retry(efi_hii_browser_session*session){
+	efi_hii_browser_session*retry=session->retry;
+	if(!retry)return;
+	for(list*f=list_first(session->set->forms);f;f=list_next(f)){
+		container_val(form,f,efi_hii_ifr_form,node);
+		efi_hii_ifr_form*old_form=form_find(retry->set,form->id);
+		if(!old_form)continue;
+		for(list*q=list_first(form->questions);q;q=list_next(q)){
+			container_val(question,q,efi_hii_ifr_question,node);
+			efi_hii_ifr_store*store=efi_hii_ifr_store_find(session->set,question->store);
+			efi_hii_ifr_store*old_store=efi_hii_ifr_store_find(retry->set,question->store);
+			if(!store||!old_store||store->kind==EFI_HII_VARSTORE_EFI||
+				store->kind!=old_store->kind||store->size!=old_store->size||
+				memcmp(&store->guid,&old_store->guid,sizeof(efi_guid))||
+				!!store->name!=!!old_store->name||
+				(store->name&&wcscmp(store->name,old_store->name)))continue;
+			for(list*o=list_first(old_form->questions);o;o=list_next(o)){
+				container_val(old,o,efi_hii_ifr_question,node);
+				size_t size=question_size(question);
+				if(!old->changed||!size||old->id!=question->id||old->store!=question->store||
+					old->opcode!=question->opcode||old->offset!=question->offset||
+					question_size(old)!=size||!!old->text!=!!question->text||
+					!!old->var_name!=!!question->var_name||
+					(old->var_name&&wcscmp(old->var_name,question->var_name)))continue;
+				memcpy(question_value(question),question_value(old),size);
+				question->changed=true;
+				question->revision++;
+				question_sync(session,question);
+				break;
+			}
+		}
+	}
+	session->retry=NULL;
+	session_release(retry);
+}
+
 static efi_status questions_load(efi_hii_browser_session*session,efi_hii_ifr_set*set){
 	efi_status status=EFI_SUCCESS;
 	mutex_lock_uninterruptible(&session->lock);
@@ -739,6 +784,7 @@ static efi_status questions_load(efi_hii_browser_session*session,efi_hii_ifr_set
 			if(status!=EFI_SUCCESS)goto done;
 		}
 	}
+	if(session->storage_initialized)questions_retry(session);
 done:
 	mutex_unlock(&session->lock);
 	return status;
@@ -1167,6 +1213,7 @@ static efi_status browser_call_resume(
 		status=efi_hii_browser_storage_resume(call,operation->session,status);
 		if(status!=EFI_SUCCESS){
 			bool pending=efi_provider_call_pending(call);
+			if(routing&&!pending&&status!=EFI_ABORTED)operation->session->retryable=true;
 			if(routing&&!pending&&status!=EFI_ABORTED){
 				efi_console_state*console=efi_provider_state(hii->domain,EFI_PROVIDER_CONSOLE);
 				if(console&&console->standard_output){
@@ -1461,16 +1508,6 @@ static efi_status browser_commit(
 	return EFI_SUCCESS;
 }
 
-typedef struct browser_discard_snapshot{
-	struct browser_discard_snapshot*next;
-	efi_hii_ifr_question*question;
-	efi_ifr_type_value value;
-	uint64_t revision;
-	bool changed;
-	size_t size;
-	uint8_t data[];
-}browser_discard_snapshot;
-
 static efi_status browser_submit_done(efi_provider_call*call,efi_hii_browser_session*session){
 	mutex_lock_uninterruptible(&session->lock);
 	efi_status status=browser_commit(session,session->submit_form,session->submit_question);
@@ -1484,6 +1521,16 @@ static efi_status browser_submit_done(efi_provider_call*call,efi_hii_browser_ses
 		return callback_start(call,session,EFI_BROWSER_ACTION_SUBMITTED);
 	return EFI_SUCCESS;
 }
+
+typedef struct browser_discard_snapshot{
+	struct browser_discard_snapshot*next;
+	efi_hii_ifr_question*question;
+	efi_ifr_type_value value;
+	uint64_t revision;
+	bool changed;
+	size_t size;
+	uint8_t data[];
+}browser_discard_snapshot;
 
 static efi_status browser_discard(efi_hii_browser_session*session,efi_hii_ifr_form*only_form){
 	browser_discard_snapshot*snapshots=NULL;

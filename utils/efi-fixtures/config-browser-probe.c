@@ -74,7 +74,7 @@ static efi_status run(efi_handle image){
 	contract.mode=mode=='t'?CONFIG_ACCESS_BROWSER_STRING:mode?CONFIG_ACCESS_BROWSER_REQUEST:CONFIG_ACCESS_NORMAL;
 	contract.browser_remove=mode=='p';
 	contract.browser_concurrent=mode=='m'||mode=='k'||mode=='c';
-	contract.browser_buffer=mode=='b'||mode=='j'||mode=='h'||mode=='o'||mode=='w'||mode=='g'||mode=='y'||mode=='z'||mode=='E'||mode=='N'||mode=='B'||mode=='F'||mode=='L'||mode=='K';
+	contract.browser_buffer=mode=='b'||mode=='j'||mode=='h'||mode=='o'||mode=='w'||mode=='g'||mode=='y'||mode=='z'||mode=='E'||mode=='N'||mode=='B'||mode=='F'||mode=='H'||mode=='L'||mode=='K';
 	contract.browser_names=mode=='n'||mode=='l'||mode=='f'||mode=='i'||mode=='A'||mode=='G'||mode=='I';
 	contract.browser_empty_names=mode=='I';
 	contract.browser_alias=mode=='A'||mode=='B';
@@ -84,8 +84,9 @@ static efi_status run(efi_handle image){
 	contract.browser_retrieve_pause=mode=='K';
 	contract.browser_extract_invalid=mode=='g';
 	contract.browser_route_fail=mode=='h'||mode=='f'||mode=='N';
+	contract.browser_route_write_fail=mode=='H';
 	contract.browser_not_ready=mode=='E'||mode=='N';
-	if(mode=='m'||mode=='k'||mode=='c'||contract.browser_route_pause||mode=='L'||mode=='K'){
+	if(mode=='m'||mode=='k'||mode=='c'||contract.browser_route_pause||mode=='H'||mode=='L'||mode=='K'){
 		uintn_t event_size=sizeof(contract.browser_events);
 		REQUIRE(system_table->runtime_services->get_var(
 			L"ConfigSync",&formset_guid,NULL,&event_size,contract.browser_events
@@ -145,7 +146,7 @@ static efi_status run(efi_handle image){
 		REQUIRE(boot->unload_image(driver)==EFI_SUCCESS&&contract.unloads==1);
 		return EFI_SUCCESS;
 	}
-	if(contract.browser_route_fail){
+	if(contract.browser_route_fail||contract.browser_route_write_fail){
 		static const efi_guid routing_guid=EFI_HII_CONFIG_ROUTING_PROTOCOL_GUID;
 		efi_hii_config_routing_protocol*routing=NULL;
 		char16*progress=NULL,*response=NULL;
@@ -155,8 +156,17 @@ static efi_status run(efi_handle image){
 		REQUIRE(send_status==(contract.browser_not_ready?EFI_NOT_READY:EFI_DEVICE_ERROR)&&contract.routes[0]==1);
 		REQUIRE(boot->locate_proto(&routing_guid,NULL,(void**)&routing)==EFI_SUCCESS);
 		REQUIRE(routing->extract_config(routing,config,&progress,&response)==EFI_SUCCESS&&response);
-		REQUIRE(contains(response,contract.browser_buffer?L"&VALUE=020103":L"&One=03"));
+		REQUIRE(contains(response,contract.browser_route_write_fail?L"&VALUE=020107":
+			contract.browser_buffer?L"&VALUE=020103":L"&One=03"));
 		REQUIRE(boot->free_pool(response)==EFI_SUCCESS);
+		if(contract.browser_route_write_fail){
+			uintn_t index=0;
+			REQUIRE(boot->signal_event(contract.browser_events[0])==EFI_SUCCESS);
+			REQUIRE(boot->wait_for_event(1,&contract.browser_events[1],&index)==EFI_SUCCESS);
+			request=EFI_BROWSER_ACTION_REQUEST_NONE;
+			REQUIRE(browser->send_form(browser,handles,2,&formset_guid,1,NULL,&request)==EFI_SUCCESS);
+			REQUIRE(contract.routes[0]==2&&contract.routed_values[1]==7);
+		}
 		REQUIRE(boot->unload_image(driver)==EFI_SUCCESS&&contract.unloads==1);
 		return EFI_SUCCESS;
 	}

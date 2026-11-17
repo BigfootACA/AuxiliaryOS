@@ -11,6 +11,9 @@ typedef struct efi_hii_config_access_protocol efi_hii_config_access_protocol;
 typedef efi_status(efiapi*efi_hii_access_extract_config)(
 	const efi_hii_config_access_protocol*protocol,const efi_string request,efi_string*progress,efi_string*results
 );
+/* On route failure the browser retains the storage's committed data and
+ * dirty edits and returns the error. Providers own partial external writes.
+ */
 typedef efi_status(efiapi*efi_hii_access_route_config)(
 	const efi_hii_config_access_protocol*protocol,const efi_string configuration,efi_string*progress
 );

@@ -124,7 +124,7 @@ static void native(const char*mode){
 	if(!check(domain!=NULL,"create ConfigAccess Runtime"))return;
 	if(!check(!efi_execution_tables_create(domain),"publish ConfigAccess browser protocols"))goto done;
 	uintn_t events[2]={0};
-	if(mode&&(mode[0]=='m'||mode[0]=='k'||mode[0]=='c'||mode[0]=='o'||mode[0]=='i'||mode[0]=='y'||mode[0]=='z'||mode[0]=='L'||mode[0]=='K')){
+	if(mode&&(mode[0]=='m'||mode[0]=='k'||mode[0]=='c'||mode[0]=='o'||mode[0]=='i'||mode[0]=='y'||mode[0]=='z'||mode[0]=='H'||mode[0]=='L'||mode[0]=='K')){
 		static const efi_guid guid=CONFIG_BROWSER_FORMSET_GUID;
 		if(!check(efi_event_create(domain,0,0,0,0,&events[0])==EFI_SUCCESS&&
 			efi_event_create(domain,0,0,0,0,&events[1])==EFI_SUCCESS&&
@@ -296,7 +296,7 @@ static void native(const char*mode){
 					(void)efi_hii_browser_key(browser,&cancel);
 				}
 				if(timer)(void)efi_event_close(domain,timer);
-			}else if(mode&&(mode[0]=='b'||mode[0]=='j'||mode[0]=='h'||mode[0]=='n'||mode[0]=='l'||mode[0]=='f'||mode[0]=='N'||mode[0]=='A'||mode[0]=='B'||mode[0]=='I')){
+			}else if(mode&&(mode[0]=='b'||mode[0]=='j'||mode[0]=='h'||mode[0]=='n'||mode[0]=='l'||mode[0]=='f'||mode[0]=='N'||mode[0]=='A'||mode[0]=='B'||mode[0]=='H'||mode[0]=='I')){
 				if(mode[0]=='A'){
 					uintn_t local=0;
 					if(check(efi_domain_allocate_owned(domain,efi_bs_data,1,VM_READ|VM_WRITE,&local)==EFI_SUCCESS,
@@ -326,6 +326,29 @@ static void native(const char*mode){
 				check(efi_hii_browser_key(browser,&change)==EFI_SUCCESS,"edit buffer varstore");
 				if(mode[0]!='j'&&mode[0]!='l')check(efi_hii_browser_key(browser,&submit)==EFI_SUCCESS,"submit routed varstore");
 				if(mode[0]=='j'||mode[0]=='l')check(efi_hii_browser_key(browser,&cancel)==EFI_SUCCESS,"discard routed varstore");
+				if(mode[0]=='H'){
+					size_t index=0;
+					uintn_t timer=0,waits[2]={events[0],0};
+					bool reached=efi_event_create(domain,EVT_TIMER,0,0,0,&timer)==EFI_SUCCESS&&
+						efi_event_set_timer(domain,timer,timer_relative,50000000)==EFI_SUCCESS;
+					waits[1]=timer;
+					reached=reached&&efi_event_wait(domain,waits,2,&index)==EFI_SUCCESS&&index==0;
+					check(reached,"provider reports failed write to caller");
+					if(timer)(void)efi_event_close(domain,timer);
+					if(!reached)goto wait_child;
+					efi_hii_browser_session*session=browser_session(browser);
+					efi_hii_ifr_question*question=efi_hii_ifr_question_find(session->set,1);
+					efi_hii_ifr_store*store=efi_hii_ifr_store_find(session->set,1);
+					check(store->data[question->offset]==3&&question->value.u8==7&&question->changed,
+						"failed provider write preserves committed and dirty edit");
+					check(efi_event_signal(domain,events[1])==EFI_SUCCESS,"allow retry after failed SendForm");
+					if(check(browser_session_changed(browser,session,child)&&browser_ready(browser,child),"retry opens a ready session")){
+						session=browser_session(browser);
+						question=efi_hii_ifr_question_find(session->set,1);
+						check(question->value.u8==7&&question->changed,"retry retains failed dirty edit");
+						check(efi_hii_browser_key(browser,&submit)==EFI_SUCCESS,"resubmit failed edit");
+					}
+				}
 			}else if(mode){
 				efi_key_data change={.key={.unicode_char='+'}};
 				efi_key_data next={.key={.scan_code=SCAN_DOWN}};
@@ -400,6 +423,13 @@ wait_child:
 			goto done;
 		}
 		check(!task_join(child,&code)&&!code,"ConfigAccess browser fixture completes the flow");
+		if(mode&&mode[0]=='H'){
+			efi_hii_browser_session*session=browser_session(browser);
+			efi_hii_ifr_question*question=session?efi_hii_ifr_question_find(session->set,1):NULL;
+			efi_hii_ifr_store*store=session?efi_hii_ifr_store_find(session->set,1):NULL;
+			check(question&&store&&store->data[question->offset]==7&&!question->changed,
+				"successful retry commits the edit and clears dirty");
+		}
 		if(mode&&(mode[0]=='A'||mode[0]=='B')){
 			efi_hii_browser_session*session=browser_session(browser);
 			efi_hii_ifr_question*alias=session?efi_hii_ifr_question_find(session->set,2):NULL;
@@ -435,7 +465,7 @@ static int configaccess_selftest(void){
 	check(efi_hii_config_body(empty,&header,true,&error)==EFI_SUCCESS,
 		"configuration responses accept empty name/value strings");
 	native(NULL);
-	static const char*const modes[]={"s","x","u","v","a","d","q","r","t","e","p","m","c","k","b","j","h","n","l","f","o","i","w","g","y","z","E","N","A","B","F","G","I","J","K","L"};
+	static const char*const modes[]={"s","x","u","v","a","d","q","r","t","e","p","m","c","k","b","j","h","n","l","f","o","i","w","g","y","z","E","N","A","B","F","G","H","I","J","K","L"};
 	for(size_t i=0;i<ARRAY_SIZE(modes);i++)native(modes[i]);
 	log_info("EFI ConfigAccess self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;

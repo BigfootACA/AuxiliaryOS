@@ -16,6 +16,9 @@ therefore remains dirty, and subsequent queued submissions run in order.
 On failure the browser retains both its previous committed snapshot and the
 dirty edits and returns the error from SendForm. Discard restores the committed
 values without calling RouteConfig.
+When the same caller reopens the same formset after a route failure, the
+browser extracts fresh committed data and restores compatible dirty edits for
+resubmission, even if the provider already wrote the same values.
 
 The browser cannot undo side effects performed by a guest driver before its
 RouteConfig returns, including a write followed by an error or session teardown.

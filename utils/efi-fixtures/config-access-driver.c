@@ -199,6 +199,10 @@ static efi_status efiapi route(const efi_hii_config_access_protocol*this,const e
 	if(status==EFI_SUCCESS){
 		contract->routed_first_value=blocks[id][0];
 		if(contract->routes[id]<=2)contract->routed_values[contract->routes[id]-1]=blocks[id][0];
+		if(contract->browser_route_write_fail&&contract->routes[id]==1){
+			*progress=configuration;
+			return EFI_DEVICE_ERROR;
+		}
 	}
 	return status;
 }

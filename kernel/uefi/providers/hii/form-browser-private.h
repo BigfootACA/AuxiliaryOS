@@ -23,6 +23,7 @@ typedef struct efi_hii_browser_session{
 	efi_hii_ifr ifr;
 	efi_hii_database*hii;
 	struct efi_hii_browser_session*parent;
+	struct efi_hii_browser_session*retry;
 	task*owner;
 	efi_hii_ifr_set*set;
 	efi_hii_ifr_form*form;
@@ -44,6 +45,7 @@ typedef struct efi_hii_browser_session{
 	bool callbacks_started;
 	bool storage_enabled;
 	bool storage_initialized;
+	bool retryable;
 	bool submit_close;
 	efi_status callback_failure;
 	unsigned callback_action;
