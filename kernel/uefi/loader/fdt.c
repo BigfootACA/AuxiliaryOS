@@ -200,6 +200,11 @@ static fdt find_fdt(efi_system_table*st){
 	return NULL;
 }
 
+void uefi_loader_clear_fdt_reservations(fdt fdt){
+	int count=fdt_num_mem_rsv(fdt);
+	while(count-- > 0)fdt_del_mem_rsv(fdt,count);
+}
+
 bool uefi_loader_prepare_fdt(fdt fdt,efi_system_table*st,efi_boot_mem_map*map){
 	int chosen,root,r;
 	if(unlikely(!fdt||!st||!map||!map->map))return false;
@@ -234,8 +239,7 @@ bool uefi_loader_prepare_fdt(fdt fdt,efi_system_table*st,efi_boot_mem_map*map){
 	}
 	if((r=fdt_subnode_offset(fdt,root,"memory"))>0)
 		fdt_del_node(fdt,r);
-	for(int i=0;i<fdt_num_mem_rsv(fdt);i++)
-		fdt_del_mem_rsv(fdt,i);
+	uefi_loader_clear_fdt_reservations(fdt);
 	if(
 		(r=fdt_subnode_offset(fdt,root,"chosen"))<0&&
 		(r=fdt_add_subnode(fdt,root,"chosen"))<0
