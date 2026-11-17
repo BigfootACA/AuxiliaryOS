@@ -199,9 +199,7 @@ efi_status efi_hii_config_body(const char16*text,const efi_hii_config_header*hea
 			if(at-name==wcslen(reserved[i])&&!memcmp(text+name,reserved[i],(at-name)*sizeof(char16)))return EFI_INVALID_PARAMETER;
 		if(response){
 			if(at==header->end||text[at++]!='=')return EFI_INVALID_PARAMETER;
-			size_t value=at;
 			while(at<header->end&&efi_hii_config_hex(text[at])>=0)at++;
-			if(at==value)return EFI_INVALID_PARAMETER;
 		}
 		if(at<header->end&&text[at]!='&')return EFI_INVALID_PARAMETER;
 	}

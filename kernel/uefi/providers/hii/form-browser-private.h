@@ -27,6 +27,9 @@ typedef struct efi_hii_browser_session{
 	efi_hii_ifr_set*set;
 	efi_hii_ifr_form*form;
 	efi_hii_ifr_form*navigation_form;
+	struct efi_hii_browser_storage*storage;
+	efi_hii_ifr_form*submit_form;
+	efi_hii_ifr_question*submit_question;
 	size_t navigation_cursor;
 	size_t cursor;
 	efi_browser_action_request request;
@@ -39,6 +42,8 @@ typedef struct efi_hii_browser_session{
 	bool ready;
 	bool closing;
 	bool callbacks_started;
+	bool storage_enabled;
+	bool storage_initialized;
 	bool submit_close;
 	efi_status callback_failure;
 	unsigned callback_action;
@@ -71,5 +76,14 @@ extern efi_status efi_hii_browser_key(efi_form_browser_state*state,const efi_key
 extern bool efi_hii_browser_ready(efi_form_browser_state*state);
 extern efi_browser_action_request efi_hii_browser_request(efi_form_browser_state*state);
 extern void efi_hii_browser_clear(efi_form_browser_state*state);
+extern efi_status efi_hii_browser_storage_start(
+	efi_provider_call*call,efi_hii_browser_session*session,bool route,
+	efi_hii_ifr_form*form,efi_hii_ifr_question*question
+);
+extern efi_status efi_hii_browser_storage_resume(
+	efi_provider_call*call,efi_hii_browser_session*session,efi_status status
+);
+extern void efi_hii_browser_storage_release(efi_hii_browser_session*session);
+extern bool efi_hii_browser_storage_routing(const efi_hii_browser_session*session);
 
 #endif

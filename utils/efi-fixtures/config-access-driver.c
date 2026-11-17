@@ -77,7 +77,15 @@ static efi_status efiapi extract(const efi_hii_config_access_protocol*this,const
 	int id=slot(this);
 	if(id<0||!progress||!result||!reentry())return EFI_INVALID_PARAMETER;
 	contract->extracts[id]++;
+	if(contract->browser_extract_pause){
+		uintn_t index=0;
+		if(boot->signal_event(contract->browser_events[0])!=EFI_SUCCESS||
+			boot->wait_for_event(1,&contract->browser_events[1],&index)!=EFI_SUCCESS)
+			return EFI_DEVICE_ERROR;
+	}
 	*progress=request?request+length(request):NULL;
+	if(contract->browser_extract_fail)return EFI_DEVICE_ERROR;
+	if(contract->browser_extract_invalid)return copy(L"invalid",result);
 	if(contract->mode==CONFIG_ACCESS_FAULT)*(volatile uint64_t*)0=1;
 	if(contract->mode==CONFIG_ACCESS_FAIL)return EFI_DEVICE_ERROR;
 	if(contract->mode==CONFIG_ACCESS_BAD_RESULT){
@@ -102,12 +110,31 @@ static efi_status efiapi extract(const efi_hii_config_access_protocol*this,const
 	const char16*all=id?CONFIG_FIXTURE_HEADER_B L"&OFFSET=0&WIDTH=6":CONFIG_FIXTURE_HEADER_A L"&OFFSET=0&WIDTH=6";
 	const char16*names=id?CONFIG_FIXTURE_HEADER_B L"&Fred=1234":CONFIG_FIXTURE_HEADER_A L"&Fred=1234";
 	efi_status status;
+	if(contract->browser_names){
+		const char16*names=request?find(request,L"&One"):NULL;
+		if(!names)return EFI_INVALID_PARAMETER;
+		char16 values[]=L"&One=00&Two=01&Three=02";
+		static const char16 digits[]=L"0123456789abcdef";
+		values[5]=digits[blocks[id][0]>>4];
+		values[6]=digits[blocks[id][0]&15];
+		size_t prefix=names-request;
+		status=boot->alloc_pool(efi_bs_data,(prefix+sizeof(values)/sizeof(char16))*sizeof(char16),(void**)result);
+		if(status==EFI_SUCCESS){
+			memcpy(*result,request,prefix*sizeof(char16));
+			memcpy(*result+prefix,values,sizeof(values));
+		}
+		return status;
+	}
 	if(request&&find(request,L"&Fred"))status=copy(names,result);
 	else{
 		char16*temporary=NULL;
 		status=routing->block_to_config(routing,request?request:(char16*)all,blocks[id],sizeof(blocks[id]),&temporary,progress);
 		if(!request)*progress=NULL;
 		if(status!=EFI_SUCCESS)return status;
+		if(contract->browser_buffer){
+			*result=temporary;
+			return EFI_SUCCESS;
+		}
 		size_t current=length(temporary),prefix=length(header);
 		const char16*alternate=L"&ALTCFG=0001&OFFSET=0&WIDTH=1&VALUE=7f";
 		size_t size=(current+1+prefix+length(alternate)+1)*sizeof(char16);
@@ -139,6 +166,23 @@ static efi_status efiapi route(const efi_hii_config_access_protocol*this,const e
 	int id=slot(this);
 	if(id<0||!configuration||!progress||!reentry())return EFI_INVALID_PARAMETER;
 	contract->routes[id]++;
+	if(contract->browser_route_pause&&contract->routes[id]==1){
+		uintn_t index=0;
+		if(boot->signal_event(contract->browser_events[0])!=EFI_SUCCESS||
+			boot->wait_for_event(1,&contract->browser_events[1],&index)!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
+	}
+	if(contract->browser_route_fail){
+		*progress=configuration;
+		return EFI_DEVICE_ERROR;
+	}
+	if(contract->browser_names){
+		const char16*one=find(configuration,L"&One=");
+		if(!one)return EFI_INVALID_PARAMETER;
+		contract->routed_first_value=blocks[id][0]=(one[5]-'0')*16+(one[6]-'0');
+		if(contract->routes[id]<=2)contract->routed_values[contract->routes[id]-1]=blocks[id][0];
+		*progress=configuration+length(configuration);
+		return EFI_SUCCESS;
+	}
 	if(contract->mode==CONFIG_ACCESS_ROUTE_FAULT)*(volatile uint64_t*)0=1;
 	const char16*unknown=find(configuration,L"&Unknown");
 	if(unknown){
@@ -146,7 +190,12 @@ static efi_status efiapi route(const efi_hii_config_access_protocol*this,const e
 		return EFI_INVALID_PARAMETER;
 	}
 	uintn_t size=sizeof(blocks[id]);
-	return routing->config_to_block(routing,configuration,blocks[id],&size,progress);
+	efi_status status=routing->config_to_block(routing,configuration,blocks[id],&size,progress);
+	if(status==EFI_SUCCESS){
+		contract->routed_first_value=blocks[id][0];
+		if(contract->routes[id]<=2)contract->routed_values[contract->routes[id]-1]=blocks[id][0];
+	}
+	return status;
 }
 
 static bool text_equal(const char16*left,const char16*right){
@@ -198,6 +247,14 @@ static efi_status efiapi callback(
 		return EFI_INVALID_PARAMETER;
 	}
 	contract->callbacks[action]++;
+	if(action==EFI_BROWSER_ACTION_RETRIEVE&&question==2&&contract->browser_retrieve_pause){
+		uintn_t index=0;
+		if(boot->signal_event(contract->browser_events[0])!=EFI_SUCCESS||
+			boot->wait_for_event(1,&contract->browser_events[1],&index)!=EFI_SUCCESS)
+			return EFI_DEVICE_ERROR;
+	}
+	if(action==EFI_BROWSER_ACTION_FORM_OPEN&&question==1)
+		contract->open_first_value=value->u8;
 	if(action==EFI_BROWSER_ACTION_FORM_CLOSE&&question==1)
 		contract->close_first_value=value->u8;
 	contract->callback_questions[question-1][action]++;
@@ -271,6 +328,7 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	efi_loaded_image_protocol*loaded=NULL;
 	if(boot->handle_proto(image,&loaded_guid,(void**)&loaded)!=EFI_SUCCESS||loaded->load_options_size!=sizeof(*contract))return EFI_LOAD_ERROR;
 	contract=loaded->load_options;
+	if(contract->browser_buffer||contract->browser_names)blocks[0][0]=3;
 	contract->driver=image;
 	loaded->unload=unload;
 	if(boot->locate_proto(&route_guid,NULL,(void**)&routing)!=EFI_SUCCESS||boot->locate_proto(&database_guid,NULL,(void**)&database)!=EFI_SUCCESS)
@@ -310,19 +368,42 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 		memcpy(bytes+at,&package,sizeof(package));
 		at+=sizeof(package);
 		memcpy(bytes+at,&set,sizeof(set)); at+=sizeof(set);
-		memcpy(bytes+at,&store,sizeof(store)); at+=sizeof(store);
-		memcpy(bytes+at,"Config",sizeof("Config")); at+=sizeof("Config");
+		if(contract->browser_names){
+			efi_ifr_varstore_name_value names_store={
+				.header={EFI_IFR_VARSTORE_NAME_VALUE_OP,sizeof(names_store),0},
+				.id=1,.guid=CONFIG_BROWSER_FORMSET_GUID,
+			};
+			memcpy(bytes+at,&names_store,sizeof(names_store)); at+=sizeof(names_store);
+		}else if(contract->browser_buffer){
+			efi_ifr_varstore buffer_store={
+				.header={EFI_IFR_VARSTORE_OP,sizeof(buffer_store)+sizeof("Config"),0},
+				.id=1,.size=3,
+			};
+			memcpy(buffer_store.guid,&(efi_guid)CONFIG_BROWSER_FORMSET_GUID,sizeof(efi_guid));
+			memcpy(bytes+at,&buffer_store,sizeof(buffer_store)); at+=sizeof(buffer_store);
+		}else{
+			memcpy(bytes+at,&store,sizeof(store)); at+=sizeof(store);
+		}
+		if(!contract->browser_names){memcpy(bytes+at,"Config",sizeof("Config")); at+=sizeof("Config");}
+		if(contract->browser_empty_names){
+			efi_ifr_varstore_name_value empty_store={
+				.header={EFI_IFR_VARSTORE_NAME_VALUE_OP,sizeof(empty_store),0},
+				.id=10,.guid=CONFIG_BROWSER_FORMSET_GUID,
+			};
+			memcpy(bytes+at,&empty_store,sizeof(empty_store)); at+=sizeof(empty_store);
+		}
 		memcpy(bytes+at,&form,sizeof(form)); at+=sizeof(form);
+		if(contract->browser_names)numeric.question.varstore_info.var_name=2;
 		memcpy(bytes+at,&numeric,sizeof(numeric)); at+=sizeof(numeric);
 		numeric.question.question_id=2;
-		numeric.question.varstore_info.var_offset=1;
+		numeric.question.varstore_info.var_offset=contract->browser_names?3:1;
 		memcpy(bytes+at,&numeric,sizeof(numeric)); at+=sizeof(numeric);
 		memcpy(bytes+at,&ref,sizeof(ref)); at+=sizeof(ref);
 		memcpy(bytes+at,&end,sizeof(end)); at+=sizeof(end);
 		form.id=2;
 		memcpy(bytes+at,&form,sizeof(form)); at+=sizeof(form);
 		numeric.question.question_id=3;
-		numeric.question.varstore_info.var_offset=2;
+		numeric.question.varstore_info.var_offset=contract->browser_names?4:2;
 		memcpy(bytes+at,&numeric,sizeof(numeric)); at+=sizeof(numeric);
 		ref.question.question_id=7;
 		ref.form_id=1;
@@ -350,7 +431,7 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 		memcpy(bytes+at,&end,sizeof(end)); at+=sizeof(end);
 		uint32_t package_length=(uint32_t)(at-body);
 		memcpy(bytes+body,&(efi_hii_package_header){.length=package_length,.type=EFI_HII_PACKAGE_FORMS},sizeof(package));
-		if(contract->mode==CONFIG_ACCESS_BROWSER_STRING){
+		if(contract->mode==CONFIG_ACCESS_BROWSER_STRING||contract->browser_names){
 			size_t start=at;
 			efi_hii_string_package_hdr header={
 				.header={.type=EFI_HII_PACKAGE_STRINGS},
@@ -361,6 +442,14 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 			memcpy(bytes+at,"en-US",sizeof("en-US")); at+=sizeof("en-US");
 			bytes[at++]=EFI_HII_SIBT_STRING_UCS2;
 			memcpy(bytes+at,L"English",sizeof(L"English")); at+=sizeof(L"English");
+			if(contract->browser_names){
+				bytes[at++]=EFI_HII_SIBT_STRING_UCS2;
+				memcpy(bytes+at,L"One",sizeof(L"One")); at+=sizeof(L"One");
+				bytes[at++]=EFI_HII_SIBT_STRING_UCS2;
+				memcpy(bytes+at,L"Two",sizeof(L"Two")); at+=sizeof(L"Two");
+				bytes[at++]=EFI_HII_SIBT_STRING_UCS2;
+				memcpy(bytes+at,L"Three",sizeof(L"Three")); at+=sizeof(L"Three");
+			}
 			bytes[at++]=EFI_HII_SIBT_END;
 			header.header.length=at-start;
 			memcpy(bytes+start,&header,sizeof(header));

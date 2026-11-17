@@ -45,12 +45,24 @@ typedef struct config_access_contract{
 	efi_string_id browser_tokens[2];
 	efi_event browser_events[2];
 	uint8_t callback_value;
+	uint8_t open_first_value;
 	uint8_t close_first_value;
+	uint8_t routed_first_value;
+	uint8_t routed_values[2];
 	unsigned unloads;
 	bool failed;
 	bool callback_failed;
 	bool browser_remove;
 	bool browser_concurrent;
+	bool browser_buffer;
+	bool browser_names;
+	bool browser_empty_names;
+	bool browser_route_pause;
+	bool browser_extract_fail;
+	bool browser_extract_pause;
+	bool browser_retrieve_pause;
+	bool browser_extract_invalid;
+	bool browser_route_fail;
 	config_access_mode mode;
 }config_access_contract;
 

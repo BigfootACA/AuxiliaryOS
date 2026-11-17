@@ -193,11 +193,11 @@ static efi_status bytes_append(efi_hii_config_buffer*buffer,const uint8_t*bytes,
 	return EFI_SUCCESS;
 }
 
-static efi_status header_build(efi_hii_config_buffer*buffer,const efi_hii_ifr_store*store,const uint8_t*path,size_t size){
+efi_status efi_hii_config_header_build(efi_hii_config_buffer*buffer,const efi_hii_ifr_store*store,const uint8_t*path,size_t size){
 	efi_status status=efi_hii_config_append(buffer,L"GUID=",5);
 	if(status==EFI_SUCCESS)status=bytes_append(buffer,(const uint8_t*)&store->guid,sizeof(store->guid));
 	if(status==EFI_SUCCESS)status=efi_hii_config_append(buffer,L"&NAME=",6);
-	for(size_t i=0;status==EFI_SUCCESS&&store->name[i];i++){
+	for(size_t i=0;status==EFI_SUCCESS&&store->name&&store->name[i];i++){
 		uint8_t bytes[]={store->name[i]>>8,store->name[i]};
 		status=bytes_append(buffer,bytes,sizeof(bytes));
 	}
@@ -228,7 +228,7 @@ efi_status efi_hii_config_variable_export(efi_hii_database*state,efi_hii_config_
 				container_val(store,v,efi_hii_ifr_store,node);
 				if(store->kind!=EFI_HII_VARSTORE_EFI)continue;
 				efi_hii_config_buffer request={0};
-				status=header_build(&request,store,path,path_size);
+				status=efi_hii_config_header_build(&request,store,path,path_size);
 				if(status==EFI_SUCCESS)status=efi_hii_config_append(&request,L"&OFFSET=0&WIDTH=",16);
 				if(status==EFI_SUCCESS)status=append_number(&request,store->size);
 				efi_hii_config_header header={0};

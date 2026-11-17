@@ -2,6 +2,7 @@
 
 #define TAG "efi-configaccess-test"
 #include"../../uefi/providers/hii/form-browser-private.h"
+#include"../../uefi/providers/hii/config-private.h"
 #include"../../uefi/providers/call-private.h"
 #include"../../uefi/domain/domain-private.h"
 #include"../../../utils/efi-fixtures/config-access-contract.h"
@@ -123,7 +124,7 @@ static void native(const char*mode){
 	if(!check(domain!=NULL,"create ConfigAccess Runtime"))return;
 	if(!check(!efi_execution_tables_create(domain),"publish ConfigAccess browser protocols"))goto done;
 	uintn_t events[2]={0};
-	if(mode&&(mode[0]=='m'||mode[0]=='k'||mode[0]=='c')){
+	if(mode&&(mode[0]=='m'||mode[0]=='k'||mode[0]=='c'||mode[0]=='o'||mode[0]=='i'||mode[0]=='y'||mode[0]=='z'||mode[0]=='L'||mode[0]=='K')){
 		static const efi_guid guid=CONFIG_BROWSER_FORMSET_GUID;
 		if(!check(efi_event_create(domain,0,0,0,0,&events[0])==EFI_SUCCESS&&
 			efi_event_create(domain,0,0,0,0,&events[1])==EFI_SUCCESS&&
@@ -138,8 +139,101 @@ static void native(const char*mode){
 	);
 	if(!check(child!=NULL,"load ConfigAccess browser fixture"))goto done;
 	if(check(!task_start(child),"start ConfigAccess browser fixture")){
+		if(mode&&mode[0]=='L'){
+			size_t index=0;
+			check(efi_event_wait(domain,events,1,&index)==EFI_SUCCESS,"wait for pending extraction");
+			uintn_t local=0;
+			if(check(efi_domain_allocate_owned(domain,efi_bs_data,1,VM_READ|VM_WRITE,&local)==EFI_SUCCESS,
+				"allocate pending extraction update")){
+				static const char16 body[]=L"OFFSET=0&WIDTH=1&VALUE=05";
+				uintn_t capacity=sizeof(body);
+				memcpy((void*)mm_phys_to_virt(local),&capacity,sizeof(capacity));
+				memcpy((void*)mm_phys_to_virt(local+64),body,sizeof(body));
+				uint64_t args[]={browser->interface,local,local+64,false,0,0};
+				check(efi_hii_browser_method(NULL,browser,EFI_FORM_BROWSER_BROWSER_CALLBACK,args)==EFI_SUCCESS,
+					"edit while extraction is pending");
+				(void)efi_domain_free_owned(domain,local,1);
+			}
+			check(efi_event_signal(domain,events[1])==EFI_SUCCESS,"resume extraction");
+		}
+		if(mode&&(mode[0]=='w'||mode[0]=='g')){
+			check(!browser_ready(browser,child),"failed extraction never publishes an editable form");
+			int code=-1;
+			check(!task_join(child,&code)&&!code,"failed extraction is returned to SendForm");
+			efi_hii_browser_session*session=browser_session(browser);
+			efi_hii_ifr_store*store=session?efi_hii_ifr_store_find(session->set,1):NULL;
+			check(store&&!store->loaded,"failed extraction does not publish a committed snapshot");
+			efi_hii_browser_clear(browser);
+			goto done;
+		}
 		if(check(browser_ready(browser,child),"ConfigAccess SendForm reaches callback-ready state")){
-			if(mode&&mode[0]=='t'){
+			if(mode&&mode[0]=='L'){
+				efi_hii_browser_session*session=browser_session(browser);
+				efi_hii_ifr_question*question=efi_hii_ifr_question_find(session->set,1);
+				check(question->value.u8==5&&question->changed&&question->revision,
+					"reload retains concurrent BrowserCallback edit and revision");
+				efi_key_data submit={.key={.scan_code=SCAN_F10}};
+				check(efi_hii_browser_key(browser,&submit)==EFI_SUCCESS,"submit pending extraction edit");
+			}else if(mode&&(mode[0]=='J'||mode[0]=='K')){
+				efi_hii_browser_session*session=browser_session(browser);
+				efi_hii_ifr_question*first=efi_hii_ifr_question_find(session->set,1);
+				efi_hii_ifr_question*second=efi_hii_ifr_question_find(session->set,2);
+				if(mode[0]=='K'){
+					uintn_t timer=0,waits[2]={events[0],0};
+					size_t index=0;
+					bool reached=efi_event_create(domain,EVT_TIMER,0,0,0,&timer)==EFI_SUCCESS&&
+						efi_event_set_timer(domain,timer,timer_relative,50000000)==EFI_SUCCESS;
+					waits[1]=timer;
+					reached=reached&&efi_event_wait(domain,waits,2,&index)==EFI_SUCCESS&&index==0;
+					check(reached,"pause the second question RETRIEVE before editing");
+					if(timer)(void)efi_event_close(domain,timer);
+					if(!reached){
+						(void)efi_event_signal(domain,events[1]);
+						efi_hii_browser_clear(browser);
+						goto wait_child;
+					}
+					uintn_t local=0;
+					bool updated=efi_domain_allocate_owned(domain,efi_bs_data,1,VM_READ|VM_WRITE,&local)==EFI_SUCCESS;
+					if(updated){
+						static const char16 body[]=L"OFFSET=1&WIDTH=1&VALUE=05";
+						uintn_t capacity=sizeof(body);
+						memcpy((void*)mm_phys_to_virt(local),&capacity,sizeof(capacity));
+						memcpy((void*)mm_phys_to_virt(local+64),body,sizeof(body));
+						uint64_t args[]={browser->interface,local,local+64,false,0,0};
+						updated=efi_hii_browser_method(NULL,browser,EFI_FORM_BROWSER_BROWSER_CALLBACK,args)==EFI_SUCCESS;
+						(void)efi_domain_free_owned(domain,local,1);
+					}
+					check(updated,"edit the second question while RETRIEVE is pending");
+					if(!updated){
+						(void)efi_event_signal(domain,events[1]);
+						efi_hii_browser_clear(browser);
+						goto wait_child;
+					}
+				}
+				mutex_lock_uninterruptible(&session->lock);
+				if(mode[0]=='J')second->maximum=0,second->value.u8=1;
+				else{
+					efi_hii_ifr_default*value=zalloc(sizeof(*value));
+					efi_hii_ifr_expr*expr=zalloc(sizeof(*expr));
+					if(value&&expr){
+						expr->opcode=0xff;
+						value->expr=expr;
+						list_obj_add(&second->defaults,&value->node);
+						second->store=0;
+					}else{free(value);free(expr);}
+					check(value&&expr,"prepare failing discard expression");
+				}
+				mutex_unlock(&session->lock);
+				if(mode[0]=='K')check(efi_event_signal(domain,events[1])==EFI_SUCCESS,"resume the pending RETRIEVE");
+				efi_key_data change={.key={.unicode_char='+'}};
+				check(efi_hii_browser_key(browser,&change)==EFI_SUCCESS,"request operation through callback");
+				for(unsigned i=0;i<5000&&__atomic_load_n(&session->active,__ATOMIC_ACQUIRE);i++)task_msleep(1);
+				bool ended=!__atomic_load_n(&session->active,__ATOMIC_ACQUIRE);
+				check(ended,"failed action request returns to SendForm");
+				if(mode[0]=='K')check(first->value.u8==7&&first->changed&&second->value.u8==5&&second->changed,
+					"failed discard preserves every edit");
+				if(!ended)efi_hii_browser_clear(browser);
+			}else if(mode&&mode[0]=='t'){
 				efi_key_data edit_string={.key={.unicode_char='X'}};
 				efi_key_data next={.key={.scan_code=SCAN_DOWN}};
 				efi_key_data edit_password={.key={.unicode_char='Y'}};
@@ -148,6 +242,60 @@ static void native(const char*mode){
 				check(efi_hii_browser_key(browser,&next)==EFI_SUCCESS,"select callback password");
 				check(efi_hii_browser_key(browser,&edit_password)==EFI_SUCCESS,"edit callback password");
 				check(efi_hii_browser_key(browser,&submit)==EFI_SUCCESS,"submit callback strings");
+			}else if(mode&&(mode[0]=='o'||mode[0]=='i'||mode[0]=='y'||mode[0]=='z')){
+				efi_key_data change={.key={.unicode_char='+'}};
+				efi_key_data submit={.key={.scan_code=SCAN_F10}};
+				check(efi_hii_browser_key(browser,&change)==EFI_SUCCESS,"start the first routed submit");
+				uintn_t timer=0,waits[2]={events[0],0};
+				size_t index=0;
+				bool reached=efi_event_create(domain,EVT_TIMER,0,0,0,&timer)==EFI_SUCCESS&&
+					efi_event_set_timer(domain,timer,timer_relative,50000000)==EFI_SUCCESS;
+				waits[1]=timer;
+				reached=reached&&efi_event_wait(domain,waits,2,&index)==EFI_SUCCESS&&index==0;
+				check(reached,"first RouteConfig reaches the synchronization point");
+				if(reached){
+					if(mode[0]=='y'||mode[0]=='z'){
+						check(efi_hii_browser_key(browser,&submit)==EFI_SUCCESS,"queue a submit during the first route");
+						if(mode[0]=='z')check(!efi_domain_terminate(domain),"terminate during a suspended route");
+						else{
+							efi_hii_browser_clear(browser);
+							check(efi_event_signal(domain,events[1])==EFI_SUCCESS,"resume the cleared route");
+						}
+						if(timer)(void)efi_event_close(domain,timer);
+						goto wait_child;
+					}
+					efi_hii_browser_session*session=browser_session(browser);
+					efi_hii_ifr_question*question=efi_hii_ifr_question_find(session->set,1);
+					efi_hii_ifr_store*store=efi_hii_ifr_store_find(session->set,1);
+					check(store->data[question->offset]==3&&question->value.u8==7&&question->changed,
+						"in-flight route keeps committed and edit snapshots distinct");
+					if(mode[0]=='i')check(efi_hii_browser_key(browser,&submit)==EFI_SUCCESS,"queue second submit");
+					uintn_t local=0;
+					if(check(efi_domain_allocate_owned(domain,efi_bs_data,1,VM_READ|VM_WRITE,&local)==EFI_SUCCESS,
+						"allocate in-flight update")){
+						const char16*body=mode[0]=='i'?L"One=05":L"OFFSET=0&WIDTH=1&VALUE=05";
+						uintn_t capacity=(wcslen(body)+1)*sizeof(char16);
+						memcpy((void*)mm_phys_to_virt(local),&capacity,sizeof(capacity));
+						memcpy((void*)mm_phys_to_virt(local+64),body,capacity);
+						uint64_t args[]={browser->interface,local,local+64,false,0,0};
+						check(efi_hii_browser_method(NULL,browser,EFI_FORM_BROWSER_BROWSER_CALLBACK,args)==EFI_SUCCESS,
+							"edit the same question while RouteConfig is in flight");
+						(void)efi_domain_free_owned(domain,local,1);
+					}
+					if(mode[0]=='o')check(efi_hii_browser_key(browser,&submit)==EFI_SUCCESS,"queue second submit");
+					check(efi_event_signal(domain,events[1])==EFI_SUCCESS,"resume the first route");
+				}else{
+					efi_key_data cancel={.key={.scan_code=SCAN_ESC}};
+					(void)efi_hii_browser_key(browser,&cancel);
+				}
+				if(timer)(void)efi_event_close(domain,timer);
+			}else if(mode&&(mode[0]=='b'||mode[0]=='j'||mode[0]=='h'||mode[0]=='n'||mode[0]=='l'||mode[0]=='f'||mode[0]=='I')){
+				efi_key_data change={.key={.unicode_char='+'}};
+				efi_key_data submit={.key={.scan_code=SCAN_F10}};
+				efi_key_data cancel={.key={.scan_code=SCAN_ESC}};
+				check(efi_hii_browser_key(browser,&change)==EFI_SUCCESS,"edit buffer varstore");
+				if(mode[0]!='j'&&mode[0]!='l')check(efi_hii_browser_key(browser,&submit)==EFI_SUCCESS,"submit routed varstore");
+				if(mode[0]=='j'||mode[0]=='l')check(efi_hii_browser_key(browser,&cancel)==EFI_SUCCESS,"discard routed varstore");
 			}else if(mode){
 				efi_key_data change={.key={.unicode_char='+'}};
 				efi_key_data next={.key={.scan_code=SCAN_DOWN}};
@@ -214,7 +362,7 @@ static void native(const char*mode){
 		}
 wait_child:
 		int code=-1;
-		if(mode&&mode[0]=='k'){
+		if(mode&&(mode[0]=='k'||mode[0]=='z')){
 			check(!task_join(child,&code)&&code==128+SIGKILL,"terminated callback owner exits");
 			efi_domain_info info={0};
 			check(!efi_domain_query(domain,&info)&&info.state==EFI_DOMAIN_DEAD&&info.free_pages==info.pages,
@@ -222,6 +370,16 @@ wait_child:
 			goto done;
 		}
 		check(!task_join(child,&code)&&!code,"ConfigAccess browser fixture completes the flow");
+		if(mode&&mode[0]=='y')check(!browser_session(browser),"cleared route leaves no browser session");
+		if(mode&&(mode[0]=='h'||mode[0]=='f')){
+			efi_hii_browser_session*session=browser_session(browser);
+			efi_hii_ifr_question*question=session?efi_hii_ifr_question_find(session->set,1):NULL;
+			efi_hii_ifr_store*store=session?efi_hii_ifr_store_find(session->set,1):NULL;
+			check(question&&store&&store->data&&store->data[question->offset]==3,
+				"failed route preserves committed snapshot");
+			check(question&&question->value.u8==7&&question->changed,
+				"failed route preserves dirty edit");
+		}
 	}else user_task_discard(child);
 	efi_hii_browser_clear(browser);
 done:
@@ -234,8 +392,13 @@ static int configaccess_selftest(void){
 	if(file_open(NULL,&f,"/efi/config-browser-probe.efi",FILE_ROX))return ENODEV;
 	file_unref(f);
 	passed=failed=0;
+	static const char16 empty[]=L"&One=&Two=01";
+	efi_hii_config_header header={.end=ARRAY_SIZE(empty)-1};
+	size_t error=0;
+	check(efi_hii_config_body(empty,&header,true,&error)==EFI_SUCCESS,
+		"configuration responses accept empty name/value strings");
 	native(NULL);
-	static const char*const modes[]={"s","x","u","v","a","d","q","r","t","e","p","m","c","k"};
+	static const char*const modes[]={"s","x","u","v","a","d","q","r","t","e","p","m","c","k","b","j","h","n","l","f","o","i","w","g","y","z","I","J","K","L"};
 	for(size_t i=0;i<ARRAY_SIZE(modes);i++)native(modes[i]);
 	log_info("EFI ConfigAccess self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
