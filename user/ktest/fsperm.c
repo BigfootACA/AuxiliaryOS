@@ -24,6 +24,7 @@
 #include<sys/auxv.h>
 #include<sys/prctl.h>
 #include<sys/socket.h>
+#include<sys/capability.h>
 #include<sys/stat.h>
 #include<sys/wait.h>
 #include<sys/xattr.h>
@@ -222,6 +223,26 @@ static int sticky_other(void){
 	if(!refused(unlink(DIR_ "/sticky/theirs"),EPERM))return 2;
 	if(!refused(rename(DIR_ "/sticky/theirs",DIR_ "/sticky/taken"),EPERM))return 3;
 	return unlink(DIR_ "/sticky/other")?4:0;
+}
+
+static int sticky_root_without_fowner(void){
+	struct __user_cap_header_struct header={0x20080522,0};
+	struct __user_cap_data_struct caps[2]={{0}};
+	if(capget(&header,caps))return 1;
+	caps[0].effective&=~(1U<<CAP_FOWNER);
+	if(capset(&header,caps))return 2;
+	return refused(unlink(DIR_ "/sticky-cap/root"),EPERM)?0:3;
+}
+
+static int sticky_nonowner_with_fowner(void){
+	struct __user_cap_header_struct header={0x20080522,0};
+	struct __user_cap_data_struct caps[2]={{0}};
+	if(prctl(PR_SET_KEEPCAPS,1,0,0,0)||setresuid(1002,1002,1002))return 1;
+	if(capget(&header,caps))return 2;
+	caps[0].effective=1U<<CAP_FOWNER;
+	caps[1].effective=0;
+	if(capset(&header,caps))return 3;
+	return unlink(DIR_ "/sticky-cap/nonowner")?4:0;
 }
 
 // a member of a set-group-id folder's group: what it makes takes the folder's group
@@ -1010,6 +1031,14 @@ void test_fsperm(void){
 	check_as(OWNER,sticky_maker,"anyone makes names in a sticky folder");
 	check_as(OTHER,sticky_other,"but takes only their own away");
 	check(unlink(DIR_ "/sticky/theirs")==0,"root takes anything away");
+	check(mkdir(DIR_ "/sticky-cap",0777)==0&&chmod(DIR_ "/sticky-cap",01777)==0&&
+		make_file(DIR_ "/sticky-cap/root",0666)==0&&
+		make_file(DIR_ "/sticky-cap/nonowner",0666)==0&&
+		chown(DIR_ "/sticky-cap/root",OTHER,OTHER)==0&&
+		chown(DIR_ "/sticky-cap/nonowner",OTHER,OTHER)==0&&
+		chown(DIR_ "/sticky-cap",OWNER,OWNER)==0,"prepare sticky capability fixtures");
+	check(in_child(sticky_root_without_fowner)==0,"root without CAP_FOWNER cannot delete another owner's file");
+	check(in_child(sticky_nonowner_with_fowner)==0,"CAP_FOWNER permits a nonowner to delete a sticky file");
 	// set-group-id folder
 	check(mkdir(DIR_ "/shared",0777)==0&&chown(DIR_ "/shared",0,SHARED_GROUP)==0&&chmod(DIR_ "/shared",02777)==0,
 		"a set-group-id folder");
