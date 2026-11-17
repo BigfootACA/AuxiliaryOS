@@ -18,6 +18,7 @@
 #include<efi/protocols/loaded_image.h>
 #include<kernel/mm/memory.h>
 #include<kernel/mm/page.h>
+#include<kernel/mm/fault.h>
 #include<kernel/mm/cache.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/log.h>

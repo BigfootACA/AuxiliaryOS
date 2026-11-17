@@ -50,7 +50,7 @@ static efi_status process(const efi_dxe_service*service,efi_dxe_state*state,cons
 	efi_domain*domain=state->domain;
 	if(args[0]>UINTN_MAX||!args[1]||args[1]>EFI_FV_BYTES_LIMIT||args[2]>UINTN_MAX||
 		!efi_provider_user_range(domain->mm,args[2],sizeof(uintn_t),VM_WRITE))return EFI_INVALID_PARAMETER;
-	void*bytes=malloc(args[1]);
+	void*bytes=vmalloc(args[1]);
 	if(!bytes)return EFI_OUT_OF_RESOURCES;
 	efi_status status=EFI_INVALID_PARAMETER;
 	uintn_t handle=0;
@@ -61,7 +61,7 @@ static efi_status process(const efi_dxe_service*service,efi_dxe_state*state,cons
 			status=EFI_INVALID_PARAMETER;
 		}
 	}
-	free(bytes);
+	vfree(bytes);
 	return status;
 }
 

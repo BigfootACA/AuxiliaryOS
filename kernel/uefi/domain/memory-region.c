@@ -5,6 +5,7 @@
 #include"memory-views.h"
 #include<kernel/mm/page.h>
 #include<kernel/mm/pinned-range.h>
+#include<kernel/mm/page-range.h>
 
 efi_status efi_domain_adopt_region(efi_domain*domain,mm_pinned_region*memory,efi_memory_type type,uint32_t prot,efi_memory_region**out){
 	if(!domain||!out||!memory||!efi_allocation_type_valid(type)||(prot&~(VM_READ|VM_WRITE|VM_EXEC)))return EFI_INVALID_PARAMETER;
@@ -39,10 +40,22 @@ efi_status efi_domain_adopt_region(efi_domain*domain,mm_pinned_region*memory,efi
 efi_status efi_domain_allocate_region(efi_domain*domain,efi_memory_type type,size_t size,uint32_t prot,efi_memory_region**out){
 	if(!domain||!out||!size||!efi_allocation_type_valid(type)||(prot&~(VM_READ|VM_WRITE|VM_EXEC)))return EFI_INVALID_PARAMETER;
 	*out=NULL;
-	unsigned order=0;
-	while(order<MAX_ORDER&&size>((size_t)PAGE_SIZE<<order))order++;
-	if(order>=MAX_ORDER)return EFI_OUT_OF_RESOURCES;
-	mm_pinned_region*memory=mm_pinned_alloc(order);
+	mm_pinned_region*memory=NULL;
+	if(size<=((size_t)PAGE_SIZE<<(MAX_ORDER-1))){
+		unsigned order=0;
+		while(size>((size_t)PAGE_SIZE<<order))order++;
+		memory=mm_pinned_alloc(order);
+	}else{
+		if(size>SIZE_MAX-(PAGE_SIZE-1))return EFI_INVALID_PARAMETER;
+		mm_page_range_request request={
+			.pages=round_up(size,PAGE_SIZE)/PAGE_SIZE,
+			.minimum=VIRT_USER_START,
+			.maximum=VIRT_USER_END-1,
+			.alignment_pages=1,
+			.policy=MM_PAGE_RANGE_FIRST,
+		};
+		memory=mm_pinned_alloc_range(&request);
+	}
 	if(!memory)return EFI_OUT_OF_RESOURCES;
 	efi_status status=efi_domain_adopt_region(domain,memory,type,prot,out);
 	mm_pinned_unref(memory);

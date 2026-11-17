@@ -52,11 +52,11 @@ efi_status efi_dxe_take_pool(dxe_dispatch_operation*operation,void**bytes,size_t
 	size_t extent=0;
 	if(parameters.size>EFI_FV_BYTES_LIMIT)return EFI_OUT_OF_RESOURCES;
 	if(efi_domain_pool_extent(domain,parameters.buffer,&extent)!=EFI_SUCCESS||parameters.size>extent)return EFI_INVALID_PARAMETER;
-	void*copy=malloc(MAX(parameters.size,1));
+	void*copy=vmalloc(MAX(parameters.size,1));
 	if(!copy)return EFI_OUT_OF_RESOURCES;
 	efi_status status=efi_domain_consume_pool(domain,parameters.buffer,copy,parameters.size);
 	if(status!=EFI_SUCCESS){
-		free(copy);
+		vfree(copy);
 		return status;
 	}
 	((dxe_dispatch_parameters*)mm_phys_to_virt(operation->parameters))->buffer=0;
@@ -93,7 +93,7 @@ static efi_status next_file(efi_provider_call*call,dxe_dispatch_operation*operat
 }
 
 static efi_status next_volume(efi_provider_call*call,dxe_dispatch_operation*operation){
-	free(operation->apriori);
+	vfree(operation->apriori);
 	operation->apriori=NULL;
 	operation->apriori_count=0;
 	if(operation->cursor>=operation->count)return efi_dxe_dispatch_advance(call,operation);
@@ -166,7 +166,7 @@ efi_status efi_dxe_scan_resume(efi_provider_call*call,dxe_dispatch_operation*ope
 			status=efi_dxe_take_pool(operation,&bytes,&size,&authentication);
 			if(status!=EFI_SUCCESS)return status;
 			if(size%sizeof(efi_guid)||size/sizeof(efi_guid)>EFI_DXE_DRIVER_LIMIT){
-				free(bytes);
+				vfree(bytes);
 				return EFI_VOLUME_CORRUPTED;
 			}
 			operation->apriori=bytes;
@@ -190,7 +190,7 @@ efi_status efi_dxe_scan_resume(efi_provider_call*call,dxe_dispatch_operation*ope
 			uint32_t authentication=0;
 			status=efi_dxe_take_pool(operation,&bytes,&size,&authentication);
 			if(status==EFI_SUCCESS)status=efi_dxe_dependency_create(bytes,size,&driver->dependency);
-			free(bytes);
+			vfree(bytes);
 			driver->authentication=authentication;
 			driver->state=status==EFI_SUCCESS?EFI_DXE_WAITING:EFI_DXE_FAILED;
 			driver->result=status;

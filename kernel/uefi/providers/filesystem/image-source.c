@@ -128,7 +128,19 @@ efi_status efi_filesystem_image_source(
 	if(!r&&f->type!=FILE_NORMAL)r=ENOEXEC;
 	if(!r)r=file_get_size(f,length);
 	if(!r&&*length>EFI_FILESYSTEM_IMAGE_LIMIT)r=ENOMEM;
-	if(!r)r=file_read_all(f,buffer,length);
+	if(!r){
+		size_t done=0;
+		void*bytes=vmalloc(*length);
+		if(!bytes)r=ENOMEM;
+		else{
+			r=file_set_pos(f,0);
+			if(!r)r=file_read(f,bytes,*length,&done);
+			if(r||done!=*length){
+				vfree(bytes);
+				r=SETERR(EIO);
+			}else *buffer=bytes;
+		}
+	}
 	file_unref(f);
 	file_unref(root);
 	free(name);

@@ -143,11 +143,16 @@ void efi_image_source_finish(efi_execution*image,cpu_context*context,efi_image_s
 	size_t size=operation->size;
 	if(status==EFI_SUCCESS){
 		if(!operation->buffer||!size)status=EFI_LOAD_ERROR;
-		else if(!(bytes=malloc(size)))status=EFI_OUT_OF_RESOURCES;
-		else if(mm_copy_from_user(operation->domain->mm,bytes,mm_pinned_phys(operation->buffer->memory),size))status=EFI_INVALID_PARAMETER;
+		else{
+			bytes=vmalloc(size);
+			if(!bytes)status=EFI_OUT_OF_RESOURCES;
+			else if(mm_copy_from_user(
+				operation->domain->mm,bytes,mm_pinned_phys(operation->buffer->memory),size
+			))status=EFI_INVALID_PARAMETER;
+		}
 	}
 	efi_image_source_finish_bytes(image,context,operation,status,bytes,size);
-	free(bytes);
+	vfree(bytes);
 }
 
 void efi_image_source_advance(efi_execution*image,task*owner,cpu_context*context,void*data,efi_status status){
@@ -196,14 +201,14 @@ bool efi_service_image_load(efi_execution*image,task*owner,cpu_context*context){
 		if(!args[4])goto done;
 		status=EFI_OUT_OF_RESOURCES;
 		if(args[4]>EFI_IMAGE_SOURCE_LIMIT)goto done;
-		void*bytes=malloc(args[4]);
+		void*bytes=vmalloc(args[4]);
 		if(!bytes)goto done;
 		uintn_t device=0;
 		size_t matched=0;
 		if(operation->path)(void)efi_protocol_locate_path(domain,&gEfiDevicePathProtocolGuid,operation->path,operation->path_size,&device,&matched);
 		if(mm_copy_from_user(domain->mm,bytes,args[3],args[4]))status=EFI_INVALID_PARAMETER;
 		else status=efi_image_load_bytes(domain,args[1],operation->path,operation->path_size,bytes,args[4],device,matched,args[5]);
-		free(bytes);
+		vfree(bytes);
 		goto done;
 	}
 	status=EFI_NOT_FOUND;
@@ -222,7 +227,7 @@ bool efi_service_image_load(efi_execution*image,task*owner,cpu_context*context){
 			if(status==EFI_SUCCESS)status=efi_image_load_bytes(
 				domain,args[1],operation->path,operation->path_size,bytes,size,device,matched,args[5]
 			);
-			free(bytes);
+			vfree(bytes);
 			goto done;
 		}
 	}

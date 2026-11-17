@@ -39,10 +39,15 @@ void efi_image_source_fv(efi_execution*image,task*owner,cpu_context*context,efi_
 		if(!parameters.size)status=EFI_LOAD_ERROR;
 		else if(parameters.size>EFI_IMAGE_SOURCE_LIMIT)status=EFI_OUT_OF_RESOURCES;
 		else if(efi_domain_pool_extent(domain,parameters.file,&extent)!=EFI_SUCCESS||parameters.size>extent)status=EFI_INVALID_PARAMETER;
-		else if(!(bytes=malloc(parameters.size)))status=EFI_OUT_OF_RESOURCES;
 		else{
-			status=efi_domain_consume_pool(domain,parameters.file,bytes,parameters.size);
-			if(status==EFI_SUCCESS)parameters.file=0;
+			bytes=vmalloc(parameters.size);
+			if(!bytes)status=EFI_OUT_OF_RESOURCES;
+			else{
+				status=efi_domain_consume_pool(
+					domain,parameters.file,bytes,parameters.size
+				);
+				if(status==EFI_SUCCESS)parameters.file=0;
+			}
 		}
 	}
 	/* The method transfers ownership only of an actual AllocatePool result.
@@ -51,10 +56,10 @@ void efi_image_source_fv(efi_execution*image,task*owner,cpu_context*context,efi_
 	((efi_image_source_parameters*)mm_phys_to_virt(operation->parameters))->file=0;
 	if(status==EFI_SUCCESS){
 		efi_image_source_finish_bytes(image,context,operation,status,bytes,parameters.size);
-		free(bytes);
+		vfree(bytes);
 		return;
 	}
-	free(bytes);
+	vfree(bytes);
 	if(status==EFI_NOT_FOUND&&operation->phase==EFI_SOURCE_READ_FV_SECTION){
 		operation->phase=EFI_SOURCE_READ_TE_SECTION;
 		status=efi_image_source_fv_begin(image,owner,context,operation);

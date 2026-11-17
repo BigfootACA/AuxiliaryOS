@@ -323,7 +323,10 @@ static int dxe_selftest(void){
 	services_model();
 	dependency_model();
 	gcd_model();
+	size_t vmalloc_before=vmalloc_reserved();
 	native(false);
+	check(vmalloc_reserved()==vmalloc_before,
+		"apriori and DEPEX dispatch release every vmalloc reservation");
 	native(true);
 	log_info("EFI DXE self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;

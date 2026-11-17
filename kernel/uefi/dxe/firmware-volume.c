@@ -8,7 +8,7 @@ static const efi_guid ffs3_guid=EFI_FIRMWARE_FILE_SYSTEM3_GUID;
 void efi_fv_view_free(efi_fv_view*view){
 	if(!view)return;
 	free(view->files);
-	free(view->bytes);
+	vfree(view->bytes);
 	memzero(view,sizeof(*view));
 }
 
@@ -184,7 +184,7 @@ efi_status efi_fv_view_create(const void*bytes,size_t size,efi_fv_view*view){
 	memzero(view,sizeof(*view));
 	if(!bytes||size<sizeof(efi_fv_header))return EFI_INVALID_PARAMETER;
 	if(size>EFI_FV_BYTES_LIMIT)return EFI_OUT_OF_RESOURCES;
-	view->bytes=malloc(size);
+	view->bytes=vmalloc(size);
 	if(!view->bytes)return EFI_OUT_OF_RESOURCES;
 	memcpy(view->bytes,bytes,size);
 	view->size=size;

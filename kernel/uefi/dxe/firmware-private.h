@@ -8,6 +8,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<limits.h>
+#include<kernel/mm/fault.h>
 
 #define EFI_FV_BYTES_LIMIT (64U*1024U*1024U)
 #define EFI_FV_FILE_LIMIT 4096U

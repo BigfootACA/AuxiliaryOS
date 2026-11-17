@@ -34,7 +34,7 @@ static void clear_source(dxe_dispatch_operation*operation){
 	operation->guest_path=0;
 	free(operation->path);
 	operation->path=NULL;
-	free(operation->bytes);
+	vfree(operation->bytes);
 	operation->bytes=NULL;
 	operation->driver=NULL;
 	drop_children(operation,false);
@@ -47,7 +47,7 @@ static void release(efi_domain*domain,void*data,void*context){
 	efi_image_call_put(operation->producer);
 	drop_children(operation,false);
 	free(operation->volumes);
-	free(operation->apriori);
+	vfree(operation->apriori);
 	if(operation->parameters)(void)efi_domain_free_owned(domain,operation->parameters,1);
 	operation->state->dispatching=false;
 	free(operation);
@@ -150,7 +150,7 @@ static efi_status materialize(efi_provider_call*call,dxe_dispatch_operation*oper
 			state->domain,state->core->metadata,operation->path,operation->path_size,operation->bytes,operation->bytes_size,
 			operation->driver->volume,operation->matched,output
 		);
-		free(operation->bytes);
+		vfree(operation->bytes);
 		operation->bytes=NULL;
 		if(status!=EFI_SUCCESS)return status;
 		uintn_t handle=*(uintn_t*)mm_phys_to_virt(output);
@@ -237,7 +237,7 @@ static efi_status resume(efi_provider_call*call,void*data,void*context,efi_statu
 			if(driver->file_type==EFI_FV_FILE_VOLUME_IMAGE){
 				uintn_t child=0;
 				status=efi_firmware_volume_publish(operation->state->domain,operation->bytes,operation->bytes_size,driver->volume,&child);
-				free(operation->bytes);
+				vfree(operation->bytes);
 				operation->bytes=NULL;
 				if(status==EFI_SUCCESS){
 					status=track_child(operation,child);

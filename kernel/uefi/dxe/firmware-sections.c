@@ -14,7 +14,7 @@ typedef struct section_search{
 
 void efi_fv_section_free(efi_fv_section*section){
 	if(!section)return;
-	free(section->data);
+	vfree(section->data);
 	memzero(section,sizeof(*section));
 }
 
@@ -102,7 +102,7 @@ static efi_status sections_walk(section_search*search,const uint8_t*bytes,size_t
 		if(search->type==EFI_SECTION_ALL||search->type==header.type){
 			if(!search->instance){
 				size_t output_size=length-fixed;
-				void*data=malloc(MAX(output_size,1));
+				void*data=vmalloc(MAX(output_size,1));
 				if(!data)return EFI_OUT_OF_RESOURCES;
 				memcpy(data,bytes+at+fixed,output_size);
 				*search->out=(efi_fv_section){data,output_size,authentication};

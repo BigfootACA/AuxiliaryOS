@@ -43,7 +43,7 @@ static void operation_release(efi_domain*domain,void*data,void*context){
 		operation->entries=entry->next;
 		for(unsigned i=0;i<entry->producer_count;i++)efi_image_call_put(entry->producers[i]);
 		state->decoded_bytes-=entry->charge;
-		free(entry->bytes);
+		vfree(entry->bytes);
 		free(entry);
 	}
 	efi_fv_snapshot_put(operation->snapshot);
@@ -208,11 +208,11 @@ static efi_status accept(fv_extract_operation*operation,const fv_extract_paramet
 		efi_status status=reserve(operation,entry,size);
 		if(status!=EFI_SUCCESS)return status;
 	}
-	void*bytes=malloc(MAX(size,1));
+	void*bytes=vmalloc(MAX(size,1));
 	if(!bytes)return EFI_OUT_OF_RESOURCES;
 	efi_status status=efi_domain_consume_pool(domain,pool,bytes,size);
 	if(status!=EFI_SUCCESS){
-		free(bytes);
+		vfree(bytes);
 		return status;
 	}
 	if(standard)operation->destination=0;

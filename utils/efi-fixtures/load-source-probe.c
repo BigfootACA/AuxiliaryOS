@@ -62,6 +62,10 @@ static uintn_t payload_size(void){
 	return (uintn_t)(_binary_load_source_child_efi_end-_binary_load_source_child_efi_start);
 }
 
+static uintn_t file_size(void){
+	return fs_mode==EFI_SOURCE_LARGE?EFI_SOURCE_LARGE_BYTES:payload_size();
+}
+
 static bool check(bool condition,const char16*description){
 	if(condition)return true;
 	table->con_stdout->output_string(table->con_stdout,L"EFI load source probe failed: ");
@@ -106,7 +110,7 @@ static efi_status get_info(efi_file_protocol*this,const efi_guid*guid,uintn_t*si
 	memset(buffer,0,needed);
 	efi_file_info*info=buffer;
 	info->size=needed;
-	info->file_size=payload_size();
+	info->file_size=file_size();
 	*size=needed;
 	return EFI_SUCCESS;
 }
@@ -122,8 +126,16 @@ static efi_status read_file(efi_file_protocol*this,uintn_t*size,void*buffer){
 		*size=0;
 		return EFI_SUCCESS;
 	}
-	uintn_t count=payload_size()-position;
+	uintn_t count=file_size()-position;
 	if(count>*size)count=*size;
+	if(fs_mode==EFI_SOURCE_LARGE){
+		memset(buffer,0,count);
+		uintn_t prefix=position<payload_size()?MIN(count,payload_size()-position):0;
+		if(prefix)memcpy(buffer,_binary_load_source_child_efi_start+position,prefix);
+		position+=count;
+		*size=count;
+		return EFI_SUCCESS;
+	}
 	if(count>512)count=512;
 	memcpy(buffer,_binary_load_source_child_efi_start+position,count);
 	position+=count;
@@ -238,6 +250,12 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	if(!expect(false,EFI_LOAD_ERROR))goto failed;
 	fs_mode=EFI_SOURCE_BAD_HANDLE;
 	if(!expect(false,EFI_INVALID_PARAMETER))goto failed;
+	fs_mode=EFI_SOURCE_LARGE;
+	unsigned large_reads=fs_reads;
+	if(!run(false,fs_device,false)||
+		!check(fs_reads==large_reads+1,
+			L"a 36,325,888-byte file loads through one large source buffer"))goto failed;
+	fs_mode=EFI_SOURCE_VALID;
 	prepare_path(2);
 	if(!run(false,load_device,false)||!check(load2_calls==2&&!load_calls&&!observed_policy,L"non-boot load prefers LoadFile2 with five arguments"))goto failed;
 	if(!run(true,load_device,false)||!check(load_calls==2&&load2_calls==2&&observed_policy,L"boot policy uses LoadFile and bypasses LoadFile2"))goto failed;
