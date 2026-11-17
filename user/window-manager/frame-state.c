@@ -646,14 +646,33 @@ int wm_frame_restore_placement(wm_state*state,wm_frame*frame){
 }
 
 int wm_frame_restore_or_minimize(wm_state*state,wm_frame*frame){
+	bool was_visible;
+	int saved;
 	if(!state||!frame){errno=EINVAL;return -1;}
-	if(frame->minimized){errno=EBUSY;return -1;}
-	if(frame->maximized||frame->snap!=WM_FRAME_SNAP_NONE){
-		if(wm_frame_restore_placement(state,frame)<0)return -1;
+	if(frame->minimized){
+		if(wm_frame_restore(state,frame)<0)return -1;
+		if(wm_manager_activate(state,frame->client_id,true)<0){
+			saved=errno;
+			(void)wm_frame_set_visible(state,frame,false);
+			frame->minimized=true;
+			errno=saved;
+			return -1;
+		}
 		return WM_RESTORE_RESULT_RESTORED;
 	}
-	if(wm_frame_minimize(state,frame)<0)return -1;
-	return WM_RESTORE_RESULT_MINIMIZED;
+	if(frame->focused&&frame->visible){
+		if(wm_frame_minimize(state,frame)<0)return -1;
+		return WM_RESTORE_RESULT_MINIMIZED;
+	}
+	was_visible=frame->visible;
+	if(!was_visible&&wm_frame_restore(state,frame)<0)return -1;
+	if(wm_manager_activate(state,frame->client_id,true)<0){
+		saved=errno;
+		if(!was_visible)(void)wm_frame_set_visible(state,frame,false);
+		errno=saved;
+		return -1;
+	}
+	return WM_RESTORE_RESULT_RESTORED;
 }
 
 int wm_frame_toggle_maximize(wm_state*state,wm_frame*frame){

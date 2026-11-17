@@ -3242,13 +3242,12 @@ static void test_frame_request_dispatch(void){
 	memset(&mock,0,sizeof(mock));
 	check(wm_dispatch_frame_request(
 		&state,WM_FRAME_REQUEST_RESTORE_OR_MINIMIZE,11
-	)==WM_RESTORE_RESULT_RESTORED&&mock.count==4&&
-		wm_mock_resize(&mock,0,22,400,WM_TITLEBAR_HEIGHT)&&
-		wm_mock_resize(&mock,1,11,400,300)&&
-		wm_mock_move(&mock,2,22,100,88)&&wm_mock_move(&mock,3,11,100,120)&&
-		frame.snap==WM_FRAME_SNAP_NONE&&!frame.maximized&&!frame.minimized&&frame.visible,
-		"restore-or-minimize resizes before moving back to floating placement");
+	)==WM_RESTORE_RESULT_RESTORED&&mock.count==1&&
+		wm_mock_action(&mock,0,WM_TEST_ACTIVATE,11,1)&&
+		frame.snap==WM_FRAME_SNAP_RIGHT&&!frame.maximized&&!frame.minimized&&frame.visible,
+		"restore-or-minimize activates a background snapped window without changing placement");
 	memset(&mock,0,sizeof(mock));
+	frame.focused=true;
 	check(wm_dispatch_frame_request(
 		&state,WM_FRAME_REQUEST_RESTORE_OR_MINIMIZE,11
 	)==WM_RESTORE_RESULT_MINIMIZED&&mock.count==2&&frame.minimized&&!frame.visible,
