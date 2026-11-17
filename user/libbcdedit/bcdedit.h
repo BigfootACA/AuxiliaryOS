@@ -68,6 +68,46 @@ typedef struct bcd_device{
 	size_t length;
 }bcd_device;
 
+typedef enum bcd_device_kind{
+	BCD_DEVICE_KIND_UNKNOWN,
+	BCD_DEVICE_KIND_BOOT,
+	BCD_DEVICE_KIND_GPT_PARTITION,
+	BCD_DEVICE_KIND_MBR_PARTITION,
+	BCD_DEVICE_KIND_GPT_DISK,
+	BCD_DEVICE_KIND_MBR_DISK,
+	BCD_DEVICE_KIND_WIM,
+	BCD_DEVICE_KIND_VHD,
+	BCD_DEVICE_KIND_LOCATE,
+}bcd_device_kind;
+
+typedef struct bcd_boot_info{
+	char*description;
+	char*locale;
+	bool has_timeout;
+	uint32_t timeout;
+	bool display_boot_menu;
+	bool no_error_display;
+	bool attempt_resume;
+	bool process_custom_actions_first;
+	bool persist_boot_sequence;
+	bool disable_integrity_checks;
+	bool display_advanced_options;
+	bool display_options_edit;
+	bool has_default_object;
+	bcd_guid default_object;
+	bool has_resume_object;
+	bcd_guid resume_object;
+	bool has_display_order;
+	bcd_guid*display_order;
+	size_t display_order_count;
+	bool has_boot_sequence;
+	bcd_guid*boot_sequence;
+	size_t boot_sequence_count;
+	bool has_tools_display_order;
+	bcd_guid*tools_display_order;
+	size_t tools_display_order_count;
+}bcd_boot_info;
+
 typedef struct bcd_store bcd_store;
 typedef struct bcd_object bcd_object;
 typedef struct bcd_element bcd_element;
@@ -76,6 +116,11 @@ extern bool bcd_guid_parse(const char*text,bcd_guid*guid);
 extern char*bcd_guid_format(const bcd_guid*guid,char*text,size_t size);
 extern bool bcd_guid_equal(const bcd_guid*a,const bcd_guid*b);
 extern bool bcd_guid_generate(bcd_guid*guid);
+extern int bcd_guid_list_parse(
+	const char*text,bcd_guid**guids,size_t*count
+);
+extern char*bcd_guid_list_text(const bcd_guid*guids,size_t count);
+extern void bcd_guid_list_free(bcd_guid*guids);
 /* The lower-case fixed alias for a well-known GUID, without braces. */
 extern const char*bcd_guid_name(const bcd_guid*guid);
 extern bool bcd_object_type_parse(const char*name,uint32_t*type);
@@ -87,11 +132,21 @@ extern int bcd_device_set_partition(
 	bcd_device*device,const bcd_guid*partition,const bcd_guid*disk
 );
 extern int bcd_device_set_mbr(bcd_device*device,uint32_t signature,uint64_t offset);
+extern int bcd_device_set_disk_gpt(bcd_device*device,const bcd_guid*disk);
+extern int bcd_device_set_disk_mbr(bcd_device*device,uint32_t signature);
 extern int bcd_device_parse_text(const char*text,bcd_device*device);
 extern int bcd_device_set_locate(bcd_device*device,bcd_local_device_type local);
 extern int bcd_device_set_ramdisk(
 	bcd_device*device,const bcd_guid*options,const bcd_device*container,const char*path
 );
+extern int bcd_device_set_wim(
+	bcd_device*device,const bcd_guid*options,const bcd_device*container,const char*path
+);
+extern int bcd_device_set_vhd(
+	bcd_device*device,const bcd_device*container,const char*path
+);
+extern int bcd_device_validate(const bcd_device*device);
+extern bcd_device_kind bcd_device_get_kind(const bcd_device*device);
 extern char*bcd_device_path(const bcd_device*device);
 extern char*bcd_device_text(const bcd_device*device);
 extern void bcd_device_clear(bcd_device*device);
@@ -173,6 +228,11 @@ extern bcd_element*bcd_object_element(bcd_object*object,const char*name);
 extern bool bcd_object_element_type_parse(bcd_object*object,const char*name,uint32_t*type);
 extern bcd_element*bcd_object_create_element(bcd_object*object,uint32_t type);
 extern int bcd_object_delete_element(bcd_object*object,bcd_element*element);
+
+extern int bcd_store_read_boot_info(bcd_store*store,bcd_boot_info*info);
+extern int bcd_boot_info_validate(bcd_store*store,const bcd_boot_info*info);
+extern int bcd_store_write_boot_info(bcd_store*store,const bcd_boot_info*info);
+extern void bcd_boot_info_clear(bcd_boot_info*info);
 
 extern uint32_t bcd_element_type(bcd_element*element);
 extern const char*bcd_element_key(bcd_element*element);

@@ -54,6 +54,17 @@ typedef struct boot_config_app{
 	lv_obj_t*info_language;
 	lv_obj_t*info_boot_menu;
 	lv_obj_t*info_integrity;
+	lv_obj_t*info_no_error;
+	lv_obj_t*info_attempt_resume;
+	lv_obj_t*info_process_actions;
+	lv_obj_t*info_persist_sequence;
+	lv_obj_t*info_advanced_options;
+	lv_obj_t*info_options_edit;
+	lv_obj_t*info_default;
+	lv_obj_t*info_resume;
+	lv_obj_t*info_display_order;
+	lv_obj_t*info_boot_sequence;
+	lv_obj_t*info_tools_order;
 	lv_obj_t*data_element;
 	lv_obj_t*data_type;
 	lv_obj_t*data_disk;

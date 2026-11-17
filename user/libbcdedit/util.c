@@ -58,6 +58,59 @@ bool bcd_guid_equal(const bcd_guid*a,const bcd_guid*b){
 	return a&&b&&!memcmp(a,b,sizeof(*a));
 }
 
+int bcd_guid_list_parse(const char*text,bcd_guid**guids,size_t*count){
+	bcd_guid*list=NULL;
+	size_t used=0;
+	if(!text||!guids||!count)return -(errno=EINVAL);
+	while(*text){
+		bcd_guid guid;
+		bcd_guid*next;
+		const char*start;
+		char*token;
+		while(*text&&(isspace((unsigned char)*text)||*text==','))text++;
+		if(!*text)break;
+		start=text;
+		while(*text&&!isspace((unsigned char)*text)&&*text!=',')text++;
+		if(!(token=strndup(start,(size_t)(text-start))))goto fail;
+		bool valid=bcd_guid_parse(token,&guid);
+		free(token);
+		if(!valid)goto invalid;
+		if(!(next=realloc(list,(used+1)*sizeof(*next))))goto fail;
+		list=next,list[used++]=guid;
+	}
+	*guids=list,*count=used;
+	return 0;
+	invalid:
+	errno=EINVAL;
+	fail:
+	free(list);
+	return -1;
+}
+
+char*bcd_guid_list_text(const bcd_guid*guids,size_t count){
+	char*text;
+	size_t used=0;
+	if(count&&!guids)return errno=EINVAL,NULL;
+	if(count>(SIZE_MAX-1)/40)return errno=EOVERFLOW,NULL;
+	if(!(text=malloc(count*40+1)))return NULL;
+	for(size_t index=0;index<count;index++){
+		char formatted[40];
+		if(!bcd_guid_format(&guids[index],formatted,sizeof(formatted))){
+			free(text);
+			return NULL;
+		}
+		memcpy(text+used,formatted,38);
+		used+=38;
+		if(index+1<count)text[used++]='\n';
+	}
+	text[used]=0;
+	return text;
+}
+
+void bcd_guid_list_free(bcd_guid*guids){
+	free(guids);
+}
+
 static uint16_t get_le16(const uint8_t*data){
 	return (uint16_t)(data[0]|((uint16_t)data[1]<<8));
 }

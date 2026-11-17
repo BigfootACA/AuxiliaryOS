@@ -15,8 +15,10 @@
 #define SECOND_GUID "{22222222-3333-4444-5555-666666666666}"
 #define DISK_GUID "{aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}"
 #define PARTITION_GUID "{01234567-89ab-cdef-0123-456789abcdef}"
+#define INFO_BYTES 0x0bad0001U
 
 static unsigned failures;
+static char*expected_loader_description;
 
 static void check(bool condition,const char*message){
 	if(condition)return;
@@ -65,6 +67,7 @@ static void test_app_items(bcd_store*store){
 static void test_library_values(bcd_store*store){
 	bcd_object*inherit=bcd_store_object(store,INHERIT_GUID);
 	bcd_object*manager=bcd_store_boot_manager(store);
+	bcd_guid ordered[2];
 	const char text[]=LOADER_GUID "\n" SECOND_GUID;
 	char*stored;
 	check(inherit&&bcd_object_set_guid_list_text(inherit,0x14000006,text)==0,
@@ -80,6 +83,12 @@ static void test_library_values(bcd_store*store){
 		bcd_object_set_boolean(manager,0x26000020,true)==0&&
 		bcd_object_boolean(manager,0x26000020,false),
 		"boot manager booleans read and write through the library");
+	check(bcd_guid_parse(LOADER_GUID,&ordered[0])&&
+		bcd_guid_parse(SECOND_GUID,&ordered[1])&&
+		(stored=bcd_guid_list_text(ordered,2))&&strlen(stored)==77&&
+		stored[38]=='\n'&&!memchr(stored,0,77),
+		"two GUIDs are separated by one newline without an embedded NUL");
+	free(stored);
 }
 
 static void test_devices(bcd_store*store){
@@ -151,6 +160,127 @@ static void test_devices(bcd_store*store){
 	free(existing),bcd_device_free(stored),bcd_device_clear(&container);
 }
 
+static void test_boot_info_write(bcd_store*store){
+	static const uint8_t opaque[]={0x01,0x23,0x45,0x67,0x89};
+	bcd_object*loader=bcd_store_object(store,LOADER_GUID);
+	bcd_object*memdiag=bcd_store_object(store,MEMDIAG_GUID);
+	bcd_object*manager=bcd_store_boot_manager(store);
+	bcd_element*element;
+	bcd_boot_info info={0},invalid={0};
+	bcd_guid resume,order[2],sequence[2],duplicate[2],default_object;
+	check(loader&&memdiag&&bcd_guid_parse(RESUME_GUID,&resume)&&
+		bcd_guid_parse(DISK_GUID,&default_object),
+		"prepare objects for boot information");
+	expected_loader_description=loader?bcd_object_description(loader):NULL;
+	element=bcd_object_create_element(loader,INFO_BYTES);
+	check(element&&bcd_element_set_binary(element,opaque,sizeof(opaque))==0,
+		"store an unrelated element before boot information edits");
+	invalid.locale="en_US";
+	check(loader&&manager&&bcd_store_write_boot_info(store,&invalid)<0&&
+		!bcd_object_element_by_type(manager,0x12000005),
+		"the invalid locale is rejected without a write");
+	order[0]=*bcd_object_guid(loader),order[1]=*bcd_object_guid(memdiag);
+	sequence[0]=order[0],sequence[1]=order[1];
+	duplicate[0]=order[0],duplicate[1]=order[0];
+	info.description=strdup("Boot information");
+	info.locale=strdup("de-DE");
+	info.has_timeout=true,info.timeout=17;
+	info.display_boot_menu=true,info.no_error_display=true;
+	info.attempt_resume=true,info.process_custom_actions_first=true;
+	info.persist_boot_sequence=true,info.disable_integrity_checks=true;
+	info.display_advanced_options=true,info.display_options_edit=true;
+	info.has_default_object=true,info.default_object=*bcd_object_guid(loader);
+	info.has_resume_object=true,info.resume_object=resume;
+	info.has_display_order=true,info.display_order=order;
+	info.display_order_count=2;
+	info.has_boot_sequence=true,info.boot_sequence=sequence;
+	info.boot_sequence_count=2;
+	info.has_tools_display_order=true,info.tools_display_order=&order[1];
+	info.tools_display_order_count=1;
+	invalid=info,invalid.boot_sequence=duplicate;
+	check(bcd_store_write_boot_info(store,&invalid)<0,
+		"duplicate object references are rejected before writing");
+	{
+		bcd_object*current=bcd_store_default_object(store);
+		check(current&&!strcmp(bcd_object_key(current),SECOND_GUID),
+			"a rejected boot information write leaves the default unchanged");
+	}
+	check(bcd_store_write_boot_info(store,&info)==0,
+		"valid boot information is written");
+	free(info.description),free(info.locale);
+}
+
+static void test_boot_info_read(bcd_store*store){
+	static const uint8_t opaque[]={0x01,0x23,0x45,0x67,0x89};
+	bcd_object*loader=bcd_store_object(store,LOADER_GUID);
+	bcd_object*resume=bcd_store_object(store,RESUME_GUID);
+	bcd_object*memdiag=bcd_store_object(store,MEMDIAG_GUID);
+	bcd_element*element=loader?bcd_object_element_by_type(loader,INFO_BYTES):NULL;
+	bcd_boot_info info={0};
+	char*description=NULL;
+	size_t length=0;
+	void*data=element?bcd_element_data(element,&length):NULL;
+	check(loader&&resume&&memdiag&&bcd_store_read_boot_info(store,&info)==0,
+		"boot information reads back");
+	check(info.description&&!strcmp(info.description,"Boot information")&&
+		info.locale&&!strcmp(info.locale,"de-DE")&&info.has_timeout&&
+		info.timeout==17&&info.display_boot_menu&&info.no_error_display&&
+		info.attempt_resume&&info.process_custom_actions_first&&
+		info.persist_boot_sequence&&info.disable_integrity_checks&&
+		info.display_advanced_options&&info.display_options_edit,
+		"boot information strings, timeout and switches round trip");
+	check(info.has_default_object&&bcd_guid_equal(
+		&info.default_object,bcd_object_guid(loader))&&
+		info.has_resume_object&&bcd_guid_equal(
+		&info.resume_object,bcd_object_guid(resume))&&
+		info.has_display_order&&info.display_order_count==2&&
+		bcd_guid_equal(&info.display_order[0],bcd_object_guid(loader))&&
+		bcd_guid_equal(&info.display_order[1],bcd_object_guid(memdiag))&&
+		info.has_boot_sequence&&info.boot_sequence_count==2&&
+		bcd_guid_equal(&info.boot_sequence[1],bcd_object_guid(memdiag))&&
+		info.has_tools_display_order&&info.tools_display_order_count==1,
+		"boot information object references and ordered lists round trip");
+	description=bcd_object_description(loader);
+	check(data&&length==sizeof(opaque)&&!memcmp(data,opaque,sizeof(opaque)),
+		"an unrelated element keeps every byte after boot information edits");
+	check(expected_loader_description&&description&&
+		!strcmp(description,expected_loader_description),
+		"boot information edits leave the referenced object description alone");
+	free(data),free(description),free(expected_loader_description);
+	expected_loader_description=NULL,bcd_boot_info_clear(&info);
+}
+
+static void test_boot_info_empty_list(const char*path){
+	bcd_store*store;
+	bcd_object*manager;
+	bcd_element*element;
+	bcd_boot_info info={0};
+	size_t length=0;
+	void*data=NULL;
+	check((store=bcd_store_open(path,true))!=NULL&&
+		(manager=bcd_store_boot_manager(store))!=NULL&&
+		bcd_object_set_guid_list(manager,0x24000001,NULL,0)==0&&
+		bcd_store_commit(store)==0,
+		"prepare an empty display order list");
+	bcd_store_close(store);
+	check((store=bcd_store_open(path,true))!=NULL&&
+		bcd_store_read_boot_info(store,&info)==0&&
+		info.has_display_order&&!info.display_order_count,
+		"an empty display order reads as a present empty list");
+	check(bcd_store_write_boot_info(store,&info)==0&&
+		bcd_store_commit(store)==0,
+		"an unchanged empty display order is written back");
+	bcd_boot_info_clear(&info);
+	bcd_store_close(store);
+	check((store=bcd_store_open(path,false))!=NULL&&
+		(manager=bcd_store_boot_manager(store))!=NULL&&
+		(element=bcd_object_element_by_type(manager,0x24000001))!=NULL&&
+		(data=bcd_element_data(element,&length))!=NULL&&length==2&&
+		!((uint8_t*)data)[0]&&!((uint8_t*)data)[1],
+		"an unchanged empty display order keeps its empty element");
+	free(data),bcd_store_close(store);
+}
+
 unsigned bcdedit_unit_selftest(const char*path){
 	bcd_store*store;
 	failures=0;
@@ -159,8 +289,13 @@ unsigned bcdedit_unit_selftest(const char*path){
 	test_app_items(store);
 	test_library_values(store);
 	test_devices(store);
+	test_boot_info_write(store);
 	check(bcd_store_commit(store)==0,"commit library edits");
 	bcd_store_close(store);
+	if(!(store=bcd_store_open(path,false)))return failures+1;
+	test_boot_info_read(store);
+	bcd_store_close(store);
+	test_boot_info_empty_list(path);
 	if(failures)printf("libbcdedit selftest: %u failure(s)\n",failures);
 	return failures;
 }

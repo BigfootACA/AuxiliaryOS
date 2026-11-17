@@ -510,26 +510,10 @@ int bcd_object_set_guid_list_text(
 ){
 	bcd_guid*guids=NULL;
 	size_t count=0;
-	int result=-1,saved;
+	int result,saved;
 	if(!object||!text)return -(errno=EINVAL);
-	while(*text){
-		bcd_guid guid;
-		bcd_guid*next;
-		const char*start;
-		char*token;
-		while(*text&&(isspace((unsigned char)*text)||*text==','))text++;
-		if(!*text)break;
-		start=text;
-		while(*text&&!isspace((unsigned char)*text)&&*text!=',')text++;
-		if(!(token=strndup(start,(size_t)(text-start))))goto done;
-		bool valid=bcd_guid_parse(token,&guid);
-		free(token);
-		if(!valid){errno=EINVAL;goto done;}
-		if(!(next=realloc(guids,(count+1)*sizeof(*next))))goto done;
-		guids=next,guids[count++]=guid;
-	}
+	if(bcd_guid_list_parse(text,&guids,&count)<0)return -1;
 	result=bcd_object_set_guid_list(object,type,guids,count);
-	done:
 	saved=errno,free(guids),errno=saved;
 	return result;
 }

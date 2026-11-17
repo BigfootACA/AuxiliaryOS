@@ -4,6 +4,7 @@
 #include<gui/i18n.h>
 #include<gui/lvgl-material.h>
 #include<gui/lvgl-window.h>
+#include<ctype.h>
 #include<errno.h>
 #include<stdio.h>
 #include<stdlib.h>
@@ -172,19 +173,25 @@ static void boot_open_dialog(
 
 static void boot_dialog_save(lv_event_t*event);
 
-static lv_obj_t*boot_dialog_input(
-	boot_config_app*app,const char*label,const char*placeholder,const char*initial
+static lv_obj_t*boot_dialog_input_on(
+	lv_obj_t*parent,const char*label,const char*placeholder,const char*initial
 ){
-	lv_obj_t*field=aux_m3_text_field(app->dialog,label,placeholder);
+	lv_obj_t*field=aux_m3_text_field(parent,label,placeholder);
 	lv_obj_t*input=aux_m3_text_field_input(field);
 	if(initial)lv_textarea_set_text(input,initial);
 	return input;
 }
 
-static lv_obj_t*boot_dialog_check(
-	boot_config_app*app,const char*label,bool checked
+static lv_obj_t*boot_dialog_input(
+	boot_config_app*app,const char*label,const char*placeholder,const char*initial
 ){
-	lv_obj_t*check=lv_checkbox_create(app->dialog);
+	return boot_dialog_input_on(app->dialog,label,placeholder,initial);
+}
+
+static lv_obj_t*boot_dialog_check_on(
+	lv_obj_t*parent,const char*label,bool checked
+){
+	lv_obj_t*check=lv_checkbox_create(parent);
 	lv_checkbox_set_text(check,label);
 	aux_lv_set_accessible_name(check,label);
 	if(checked)lv_obj_add_state(check,LV_STATE_CHECKED);
@@ -192,12 +199,18 @@ static lv_obj_t*boot_dialog_check(
 	return check;
 }
 
-static lv_obj_t*boot_dialog_dropdown(
-	boot_config_app*app,const char*label,
+static lv_obj_t*boot_dialog_check(
+	boot_config_app*app,const char*label,bool checked
+){
+	return boot_dialog_check_on(app->dialog,label,checked);
+}
+
+static lv_obj_t*boot_dialog_dropdown_on(
+	lv_obj_t*parent,const char*label,
 	const char*const*options,size_t count,size_t selected
 ){
-	lv_obj_t*text=aux_m3_text(app->dialog,AUX_M3_TEXT_BODY_SMALL,label);
-	lv_obj_t*dropdown=lv_dropdown_create(app->dialog);
+	lv_obj_t*text=aux_m3_text(parent,AUX_M3_TEXT_BODY_SMALL,label);
+	lv_obj_t*dropdown=lv_dropdown_create(parent);
 	aux_m3_text_set_variant(text);
 	lv_dropdown_clear_options(dropdown);
 	for(size_t index=0;index<count;index++)
@@ -206,6 +219,30 @@ static lv_obj_t*boot_dialog_dropdown(
 	lv_obj_set_width(dropdown,LV_PCT(100));
 	aux_lv_set_accessible_name(dropdown,label);
 	return dropdown;
+}
+
+static lv_obj_t*boot_dialog_dropdown(
+	boot_config_app*app,const char*label,
+	const char*const*options,size_t count,size_t selected
+){
+	return boot_dialog_dropdown_on(app->dialog,label,options,count,selected);
+}
+
+static lv_obj_t*boot_dialog_tabs(boot_config_app*app){
+	lv_obj_t*tabs=lv_tabview_create(lv_msgbox_get_content(app->dialog));
+	lv_tabview_set_tab_bar_size(tabs,aux_m3_dp(40));
+	lv_obj_set_width(tabs,LV_PCT(100));
+	lv_obj_set_height(tabs,aux_m3_dp(240));
+	return tabs;
+}
+
+static lv_obj_t*boot_dialog_tab(lv_obj_t*tabs,const char*name){
+	lv_obj_t*page=lv_tabview_add_tab(tabs,_(name));
+	lv_obj_set_flex_flow(page,LV_FLEX_FLOW_COLUMN);
+	lv_obj_set_style_pad_all(page,aux_m3_dp(8),0);
+	lv_obj_set_style_pad_row(page,aux_m3_dp(6),0);
+	lv_obj_set_scroll_dir(page,LV_DIR_VER);
+	return page;
 }
 
 static char*boot_object_text(bcd_object*object,uint32_t type){
@@ -425,84 +462,217 @@ static void boot_app_items_clicked(lv_event_t*event){
 		boot_dialog_cancel,LV_EVENT_CLICKED,app);
 }
 
+static int boot_info_reference(
+	boot_config_app*app,const char*text,bool*present,bcd_guid*guid
+){
+	bcd_object*object;
+	char value[BOOT_CONFIG_TEXT_MAX];
+	size_t length;
+	if(!text||!present||!guid)return -(errno=EINVAL);
+	strlcpy(value,text,sizeof(value));
+	length=strlen(value);
+	while(length&&isspace((unsigned char)value[length-1]))value[--length]=0;
+	if(!value[0]){
+		*present=false;
+		return 0;
+	}
+	if(!(object=bcd_store_object(app->store,value)))return -1;
+	*present=true,*guid=*bcd_object_guid(object);
+	return 0;
+}
+
+static void boot_info_fail(
+	boot_config_app*app,const char*message
+){
+	if(app->dialog_error)lv_label_set_text(app->dialog_error,_(message));
+	else snprintf(app->status,sizeof(app->status),"%s",_(message));
+}
+
 static void boot_info_save(lv_event_t*event){
 	boot_config_app*app=lv_event_get_user_data(event);
-	bcd_object*manager=app->edit_object;
 	const char*description=lv_textarea_get_text(app->info_description);
 	const char*locale=lv_textarea_get_text(app->info_language);
 	const char*timeout=lv_textarea_get_text(app->info_timeout);
+	const char*default_text=lv_textarea_get_text(app->info_default);
+	const char*resume_text=lv_textarea_get_text(app->info_resume);
+	const char*display_text=lv_textarea_get_text(app->info_display_order);
+	const char*sequence_text=lv_textarea_get_text(app->info_boot_sequence);
+	const char*tools_text=lv_textarea_get_text(app->info_tools_order);
+	bcd_boot_info info={0};
+	bcd_guid*display=NULL,*sequence=NULL,*tools=NULL;
 	uint64_t value;
 	int result=-1;
-	if(!manager||!boot_parse_number(timeout,&value)||value>UINT32_MAX){
-		errno=EINVAL;
-		goto done;
+	if(!boot_parse_number(timeout,&value)||value>UINT32_MAX){
+		boot_info_fail(app,"Invalid timeout");
+		return;
 	}
 	if(*locale&&bcd_locale_validate(locale,strlen(locale))<0){
-		if(app->dialog_error)lv_label_set_text(app->dialog_error,
-			_("Invalid language tag"));
+		boot_info_fail(app,"Invalid language tag");
 		return;
 	}
-	if(bcd_object_set_description(manager,description)<0||
-		bcd_store_set_timeout(app->store,(uint32_t)value)<0||
-		bcd_object_set_boolean(manager,0x26000020,
-		lv_obj_has_state(app->info_boot_menu,LV_STATE_CHECKED))<0||
-		bcd_object_set_boolean(manager,0x16000048,
-		lv_obj_has_state(app->info_integrity,LV_STATE_CHECKED))<0)goto done;
-	if(*locale)result=bcd_object_set_string(manager,0x12000005,locale);
-	else{
-		bcd_element*element=bcd_object_element_by_type(manager,0x12000005);
-		result=element?bcd_object_delete_element(manager,element):0;
+	if(boot_info_reference(app,default_text,
+		&info.has_default_object,&info.default_object)<0){
+		boot_info_fail(app,"Invalid default object reference");
+		return;
 	}
-	if(result==0)result=boot_commit(app);
-	done:
-	if(result<0){
+	if(boot_info_reference(app,resume_text,
+		&info.has_resume_object,&info.resume_object)<0){
+		boot_info_fail(app,"Invalid resume object reference");
+		return;
+	}
+	if(bcd_guid_list_parse(display_text,&display,&info.display_order_count)<0||
+		bcd_guid_list_parse(sequence_text,&sequence,&info.boot_sequence_count)<0||
+		bcd_guid_list_parse(tools_text,&tools,&info.tools_display_order_count)<0){
+		boot_info_fail(app,"Invalid boot order");
+		goto done;
+	}
+	info.description=(char*)description;
+	info.locale=(char*)locale;
+	info.has_timeout=true,info.timeout=(uint32_t)value;
+	info.display_boot_menu=lv_obj_has_state(app->info_boot_menu,LV_STATE_CHECKED);
+	info.no_error_display=lv_obj_has_state(app->info_no_error,LV_STATE_CHECKED);
+	info.attempt_resume=lv_obj_has_state(app->info_attempt_resume,LV_STATE_CHECKED);
+	info.process_custom_actions_first=
+		lv_obj_has_state(app->info_process_actions,LV_STATE_CHECKED);
+	info.persist_boot_sequence=
+		lv_obj_has_state(app->info_persist_sequence,LV_STATE_CHECKED);
+	info.disable_integrity_checks=
+		lv_obj_has_state(app->info_integrity,LV_STATE_CHECKED);
+	info.display_advanced_options=
+		lv_obj_has_state(app->info_advanced_options,LV_STATE_CHECKED);
+	info.display_options_edit=
+		lv_obj_has_state(app->info_options_edit,LV_STATE_CHECKED);
+	info.has_display_order=true,info.display_order=display;
+	info.has_boot_sequence=true,info.boot_sequence=sequence;
+	info.has_tools_display_order=true,info.tools_display_order=tools;
+	if(bcd_boot_info_validate(app->store,&info)<0){
+		boot_info_fail(app,"Invalid boot information");
+		goto done;
+	}
+	if(bcd_store_write_boot_info(app->store,&info)<0){
 		boot_dialog_fail(app,_("Cannot save boot settings"),errno);
-		return;
+		goto done;
 	}
-	boot_dialog_done(app);
+	if(boot_commit(app)<0){
+		boot_dialog_fail(app,_("Cannot save boot settings"),errno);
+		goto done;
+	}
+	result=0;
+	done:
+	bcd_guid_list_free(display);
+	bcd_guid_list_free(sequence);
+	bcd_guid_list_free(tools);
+	if(result==0)boot_dialog_done(app);
+}
+
+static void boot_info_configure_list(lv_obj_t*input){
+	lv_textarea_set_one_line(input,false);
+	lv_obj_set_height(input,aux_m3_dp(72));
 }
 
 static void boot_info_clicked(lv_event_t*event){
 	boot_config_app*app=lv_event_get_user_data(event);
 	bcd_object*manager=bcd_store_boot_manager(app->store);
-	char text[32];
+	bcd_boot_info info={0};
+	lv_obj_t*tabs,*basic,*flags,*references;
+	char text[32],guid[40];
 	char*value;
-	uint32_t timeout=0;
 	if(!manager){
 		snprintf(app->status,sizeof(app->status),"%s",_("No boot manager"));
 		boot_schedule(app);
 		return;
 	}
+	if(bcd_store_read_boot_info(app->store,&info)<0){
+		snprintf(app->status,sizeof(app->status),"%s: %s",
+			_("Cannot read boot information"),strerror(errno));
+		boot_schedule(app);
+		return;
+	}
 	app->dialog_kind=BOOT_CONFIG_DIALOG_INFO;
 	app->edit_object=manager,app->input=NULL,app->app_item=NULL;
-	app->dialog=aux_m3_dialog(app->screen,_("Boot settings"),NULL);
-	lv_obj_set_scroll_dir(lv_msgbox_get_content(app->dialog),LV_DIR_VER);
-	value=bcd_object_description(manager);
-	app->info_description=boot_dialog_input(app,_("Title"),NULL,value);
-	free(value);
-	(void)bcd_store_timeout(app->store,&timeout);
-	snprintf(text,sizeof(text),"%u",timeout);
-	app->info_timeout=boot_dialog_input(app,_("Timeout"),"0",text);
-	value=boot_object_text(manager,0x12000005);
-	app->info_language=boot_dialog_input(app,_("Language"),"en-US",value);
-	free(value);
+	app->dialog=aux_m3_dialog(app->screen,_("Boot information"),NULL);
+	tabs=boot_dialog_tabs(app);
+	basic=boot_dialog_tab(tabs,"Basic");
+	flags=boot_dialog_tab(tabs,"Switches");
+	references=boot_dialog_tab(tabs,"References");
+	app->info_description=boot_dialog_input_on(basic,_("Title"),NULL,
+		info.description);
+	snprintf(text,sizeof(text),"%u",info.has_timeout?info.timeout:0);
+	app->info_timeout=boot_dialog_input_on(basic,_("Timeout"),"0",text);
+	app->info_language=boot_dialog_input_on(basic,_("Language"),"en-US",
+		info.locale);
 	lv_textarea_set_max_length(app->info_language,BCD_LOCALE_MAX_LENGTH);
-	app->info_boot_menu=boot_dialog_check(app,_("Display boot menu"),
-		bcd_object_boolean(manager,0x26000020,false));
-	app->info_integrity=boot_dialog_check(app,_("Disable integrity checks"),
-		bcd_object_boolean(manager,0x16000048,false));
+	app->info_boot_menu=boot_dialog_check_on(flags,_("Display boot menu"),
+		info.display_boot_menu);
+	app->info_integrity=boot_dialog_check_on(flags,_("Disable integrity checks"),
+		info.disable_integrity_checks);
+	app->info_no_error=boot_dialog_check_on(flags,_("Suppress boot errors"),
+		info.no_error_display);
+	app->info_attempt_resume=boot_dialog_check_on(flags,_("Attempt resume"),
+		info.attempt_resume);
+	app->info_process_actions=boot_dialog_check_on(flags,
+		_("Process custom actions first"),
+		info.process_custom_actions_first);
+	app->info_persist_sequence=boot_dialog_check_on(flags,
+		_("Persist boot sequence"),
+		info.persist_boot_sequence);
+	app->info_advanced_options=boot_dialog_check_on(flags,
+		_("Display advanced options"),
+		info.display_advanced_options);
+	app->info_options_edit=boot_dialog_check_on(flags,
+		_("Display options editor"),
+		info.display_options_edit);
+	guid[0]=0;
+	if(info.has_default_object)
+		bcd_guid_format(&info.default_object,guid,sizeof(guid));
+	app->info_default=boot_dialog_input_on(references,
+		_("Default object"),guid,guid);
+	guid[0]=0;
+	if(info.has_resume_object)
+		bcd_guid_format(&info.resume_object,guid,sizeof(guid));
+	app->info_resume=boot_dialog_input_on(references,
+		_("Resume object"),guid,guid);
+	value=bcd_guid_list_text(info.display_order,info.display_order_count);
+	app->info_display_order=boot_dialog_input_on(references,
+		_("Display order"),NULL,value?value:"");
+	boot_info_configure_list(app->info_display_order);
+	free(value);
+	value=bcd_guid_list_text(info.boot_sequence,info.boot_sequence_count);
+	app->info_boot_sequence=boot_dialog_input_on(references,
+		_("Boot sequence"),NULL,value?value:"");
+	boot_info_configure_list(app->info_boot_sequence);
+	free(value);
+	value=bcd_guid_list_text(info.tools_display_order,
+		info.tools_display_order_count);
+	app->info_tools_order=boot_dialog_input_on(references,
+		_("Tools display order"),NULL,value?value:"");
+	boot_info_configure_list(app->info_tools_order);
+	free(value);
 	app->dialog_error=aux_m3_text(app->dialog,AUX_M3_TEXT_BODY_SMALL,"");
 	lv_obj_set_style_text_color(app->dialog_error,
 		aux_m3_scheme_current()->error,0);
+	bcd_boot_info_clear(&info);
 	lv_obj_add_event_cb(aux_m3_dialog_action(app->dialog,_("Save")),
 		boot_info_save,LV_EVENT_CLICKED,app);
 	lv_obj_add_event_cb(aux_m3_dialog_action(app->dialog,_("Cancel")),
 		boot_dialog_cancel,LV_EVENT_CLICKED,app);
+	lv_tabview_set_active(tabs,0,LV_ANIM_OFF);
 }
 
 static uint32_t boot_data_selected_element(boot_config_app*app){
 	return lv_dropdown_get_selected(app->data_element)?0x21000001:0x11000001;
 }
+
+enum{
+	BOOT_DATA_BOOT,
+	BOOT_DATA_GPT_PARTITION,
+	BOOT_DATA_MBR_PARTITION,
+	BOOT_DATA_WIM,
+	BOOT_DATA_LOCATE,
+	BOOT_DATA_VHD,
+	BOOT_DATA_GPT_DISK,
+	BOOT_DATA_MBR_DISK,
+};
 
 static void boot_data_load(boot_config_app*app){
 	bcd_object*object=app->edit_object;

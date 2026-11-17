@@ -616,10 +616,22 @@ static void test_window(void){
 		lv_textarea_set_text(app.info_description,"Boot choices");
 		lv_textarea_set_text(app.info_timeout,"9");
 		lv_textarea_set_text(app.info_language,"fr-FR");
+		lv_textarea_set_text(app.info_default,MEMDIAG_GUID);
+		lv_textarea_set_text(app.info_resume,RESUME_GUID);
 		lv_obj_add_state(app.info_boot_menu,LV_STATE_CHECKED);
 		lv_obj_add_state(app.info_integrity,LV_STATE_CHECKED);
+		lv_obj_add_state(app.info_no_error,LV_STATE_CHECKED);
+		lv_obj_add_state(app.info_attempt_resume,LV_STATE_CHECKED);
+		lv_obj_add_state(app.info_process_actions,LV_STATE_CHECKED);
+		lv_obj_add_state(app.info_persist_sequence,LV_STATE_CHECKED);
+		lv_obj_add_state(app.info_advanced_options,LV_STATE_CHECKED);
+		lv_obj_add_state(app.info_options_edit,LV_STATE_CHECKED);
+		check(app.info_display_order&&
+			strlen(lv_textarea_get_text(app.info_display_order))==77,
+			"the settings dialog presents both display order entries");
 		save_dialog(window);
 	}
+	check(!app.dialog,"boot settings save closes the dialog");
 	{
 		bcd_store*reopened=bcd_store_open(TEST_STORE,false);
 		bcd_object*manager=reopened?bcd_store_boot_manager(reopened):NULL;
@@ -627,13 +639,64 @@ static void test_window(void){
 		uint32_t timeout=0;
 		char*value=language?bcd_element_string(language):NULL;
 		char*description=manager?bcd_object_description(manager):NULL;
+		bcd_guid resume,expected_resume;
+		bcd_object*default_object=bcd_store_default_object(reopened);
+		bcd_object**display_order=bcd_store_display_order(reopened);
+		size_t display_count=0;
+		bcd_element*resume_element=manager?bcd_object_element_by_type(
+			manager,0x23000006):NULL;
+		if(display_order)while(display_order[display_count])display_count++;
 		check(manager&&description&&!strcmp(description,"Boot choices")&&
 			value&&!strcmp(value,"fr-FR")&&
-			bcd_store_timeout(reopened,&timeout)==0&&timeout==9&&
-			bcd_object_boolean(manager,0x26000020,false)&&
-			bcd_object_boolean(manager,0x16000048,false),
-			"boot manager title, timeout, language and switches persist");
-		free(description),free(value),bcd_store_close(reopened);
+			bcd_store_timeout(reopened,&timeout)==0&&timeout==9,
+			"boot manager title, timeout and language persist");
+		check(bcd_object_boolean(manager,0x26000020,false)&&
+			bcd_object_boolean(manager,0x16000048,false)&&
+			bcd_object_boolean(manager,0x26000021,false)&&
+			bcd_object_boolean(manager,0x26000005,false)&&
+			bcd_object_boolean(manager,0x26000028,false)&&
+			bcd_object_boolean(manager,0x26000031,false)&&
+			bcd_object_boolean(manager,0x16000040,false)&&
+			bcd_object_boolean(manager,0x16000041,false),
+			"boot manager switches persist");
+		{
+			char detail[256];
+			snprintf(detail,sizeof(detail),"default=%s expected=%s status=%s",
+				default_object?bcd_object_key(default_object):"(null)",
+				MEMDIAG_GUID,app.status);
+			check(default_object&&
+				!strcmp(bcd_object_key(default_object),MEMDIAG_GUID),detail);
+		}
+		check(resume_element&&bcd_element_guid(resume_element,&resume)&&
+			bcd_guid_parse(RESUME_GUID,&expected_resume)&&
+			bcd_guid_equal(&resume,&expected_resume),
+			"the boot manager resume reference persists");
+		check(display_count==2,
+			"an unchanged settings save keeps both display order entries");
+		free(display_order),free(description),free(value);
+		bcd_store_close(reopened);
+	}
+	check(activate(window,"Edit boot settings"),
+		"reopen boot settings for invalid references");
+	if(app.dialog){
+		lv_textarea_set_text(app.info_default,
+			"{deaddead-dead-dead-dead-deaddeaddead}");
+		save_dialog(window);
+	}
+	check(app.dialog&&app.dialog_kind==BOOT_CONFIG_DIALOG_INFO&&
+		dialog_shows_text(_("Invalid default object reference")),
+		"an invalid default reference keeps the settings dialog open");
+	if(app.dialog)cancel_dialog(window);
+	{
+		bcd_store*reopened=bcd_store_open(TEST_STORE,false);
+		bcd_object*object=reopened?bcd_store_default_object(reopened):NULL;
+		{
+			char detail[256];
+			snprintf(detail,sizeof(detail),"default=%s expected=%s status=%s",
+				object?bcd_object_key(object):"(null)",MEMDIAG_GUID,app.status);
+			check(object&&!strcmp(bcd_object_key(object),MEMDIAG_GUID),detail);
+		}
+		bcd_store_close(reopened);
 	}
 	check(activate(window,"Edit boot data"),"the boot data editor is reachable");
 	if(app.dialog){
