@@ -3537,6 +3537,14 @@ static void wm_bus_ime_status(ipcbus_writer*writer,const wm_state*state){
 	ipcbus_write_map_end(writer);
 }
 
+__attribute__((weak)) void wm_ime_status_test_hook(bool touch){
+	(void)touch;
+}
+
+__attribute__((weak)) void wm_ime_request_test_hook(bool requested){
+	(void)requested;
+}
+
 void wm_bus_ime_update(wm_state*state){
 	ipcbus_writer writer;
 	if(state->ime_property<0||
@@ -3554,6 +3562,7 @@ void wm_bus_ime_update(wm_state*state){
 		state->ime_shown_touch=state->touch_typing||state->ime_requested;
 		state->ime_shown_field=state->ime_visible;
 		state->ime_shown_keyboard=state->keyboards!=0;
+		wm_ime_status_test_hook(state->ime_shown_touch);
 	}
 	ipcbus_writer_fini(&writer);
 }
@@ -4396,6 +4405,7 @@ static void wm_set_ime(wm_state*state,bool visible,uint32_t target,uint64_t birt
 	if(target)state->ime_last_target=target,state->ime_last_birth=birth;
 	state->changes|=WM_CHANGE_IME;
 	wm_recompute_layout(state);
+	wm_ime_request_test_hook(state->ime_requested);
 	wm_bus_ime_update(state);
 	if(state->mobile_layout)(void)wm_sync_all(state);
 	if(restore&&state->ime_target_birth==restore_birth)
@@ -4460,9 +4470,8 @@ static int32_t wm_on_ime_request(int bus,ipcbus_call*call,const ipcbus_message*m
 		return wm_bus_error(call,errno);
 	if(!window.birth||window.birth!=birth||!(window.flags&WINDOW_STATE_VISIBLE))
 		return wm_bus_error(call,ESTALE);
-	wm_set_ime(state,true,target,birth);
 	state->ime_requested=true;
-	wm_bus_ime_update(state);
+	wm_set_ime(state,true,target,birth);
 	return 0;
 }
 

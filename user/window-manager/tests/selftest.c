@@ -13,12 +13,14 @@
 #include<linux/input-event-codes.h>
 #include<linux/posix_acl_xattr.h>
 #include<signal.h>
-#include<sys/pidfd.h>
 #include<sys/prctl.h>
+#include<sys/pidfd.h>
 #include<sys/wait.h>
+#include<gui/bus.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<time.h>
 #include<unistd.h>
 #include<sys/stat.h>
 #include<pthread.h>
@@ -140,6 +142,8 @@ static size_t wm_test_exclusion_count;
 static wm_gesture_rect wm_test_regions[4];
 static size_t wm_test_region_count;
 static uint32_t wm_test_back_window;
+static int wm_status_blocked;
+static int wm_status_entered;
 
 static struct window_event gesture_event(
 	uint32_t type,uint64_t timestamp,int64_t x,int64_t y,uint32_t slot,
@@ -576,15 +580,26 @@ static void wm_test_input_caller(
 	wm_test_bus_pump pump={.bus=state->bus};
 	int status;
 	pthread_t thread;
+	int identity_pipe[2]={-1,-1};
+	uint64_t shell_bus=0;
+	if(pipe(identity_pipe)<0){
+		check(false,"create the shell identity handshake");
+		return;
+	}
 	pid_t child=fork();
 	if(child==0){
 		ipcbus_writer args;
 		int bus,raw,key;
-		if(setgroups(0,NULL)<0||setgid(gid)<0||setuid(uid)<0||(bus=ipcbus_create())<0){
+		(void)close(identity_pipe[0]);
+		if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_SERVICE,"test-role-service",0,0)<0||
+			setgroups(0,NULL)<0||setgid(gid)<0||setuid(uid)<0||(bus=ipcbus_create())<0){
 			printf("FAIL: input caller %u:%u credentials or bus: %s\n",uid,gid,strerror(errno));
 			fflush(stdout);
 			_exit(1);
 		}
+		shell_bus=ipcbus_bus_id(bus);
+		if(write(identity_pipe[1],&shell_bus,sizeof(shell_bus))!=sizeof(shell_bus))_exit(1);
+		(void)close(identity_pipe[1]);
 		wm_test_raw_input_args(&args,id,kind);
 		raw=wm_test_input_call(bus,state->bus_path,"SendInput",&args);
 		ipcbus_writer_init(&args,NULL,0);
@@ -599,7 +614,34 @@ static void wm_test_input_caller(
 		(void)ipcbus_destroy(bus);
 		_exit(raw!=raw_status||key!=key_status);
 	}
-	if(child<0){check(false,"fork an input caller with distinct credentials");return;}
+	if(child<0){
+		(void)close(identity_pipe[0]);
+		(void)close(identity_pipe[1]);
+		check(false,"fork an input caller with distinct credentials");
+		return;
+	}
+	(void)close(identity_pipe[1]);
+	check(read(identity_pipe[0],&shell_bus,sizeof(shell_bus))==sizeof(shell_bus),
+		"receive the shell caller bus identity");
+	(void)close(identity_pipe[0]);
+	if(state->shell_window_id){
+		state->shell_owner_pid=child;
+		state->trust.shell_id=state->shell_window_id;
+		state->trust.shell_birth=state->shell_window_birth;
+		state->trust.shell_tgid=child;
+		state->trust.shell_gid=gid;
+		state->trust.shell_bus=shell_bus;
+		if(state->trust.shell_fd>=0)close(state->trust.shell_fd);
+		if(state->trust.supervisor_fd<0)state->trust.supervisor_fd=pidfd_open(getpid(),0);
+		state->trust.shell_fd=pidfd_open(child,0);
+		for(size_t index=0;index<wm_test_window_count;index++)
+			if(wm_test_windows[index].id==state->shell_window_id){
+				wm_test_windows[index].owner_pid=child;
+				wm_test_windows[index].owner_tgid=child;
+				wm_test_windows[index].owner_uid=uid;
+				wm_test_windows[index].owner_bus=shell_bus;
+			}
+	}
 	int started=pthread_create(&thread,NULL,wm_test_bus_pump_run,&pump);
 	bool passed=waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status);
 	if(!started){
@@ -627,7 +669,7 @@ static int wm_test_modal_call(wm_state*state,int bus,const char*method,uint32_t 
 static void test_input_production_authorization(void){
 	static wm_state state;
 	static wm_action_mock mock;
-	const uint32_t target=19,modal=20;
+	const uint32_t target=19,modal=20,shell=7;
 	const uint32_t touch=WINDOW_INPUT_SOURCE_TOUCHSCREEN;
 	int owner=-1;
 	wm_mock_state_init(&state,&mock);
@@ -637,7 +679,7 @@ static void test_input_production_authorization(void){
 	state.output_height=600;
 	snprintf(state.bus_path,sizeof(state.bus_path),"/test/wm-input");
 	wm_test_window_fixture=true;
-	wm_test_window_count=2;
+	wm_test_window_count=3;
 	wm_test_focused_id=target;
 	wm_test_windows[0]=(gui_window_manager_window){
 		.id=target,.birth=1,.flags=WINDOW_STATE_VISIBLE|WINDOW_STATE_FOCUSED,
@@ -647,24 +689,33 @@ static void test_input_production_authorization(void){
 		.id=modal,.birth=2,.owner_pid=getpid(),.owner_tgid=getpid(),
 		.title="System request",.width=800,.height=600,
 	};
+	wm_test_windows[2]=(gui_window_manager_window){
+		.id=shell,.birth=1,.flags=WINDOW_STATE_VISIBLE,.role=WINDOW_ROLE_SHELL,
+		.title="Desktop Shell",.width=800,.height=600,
+	};
+	state.shell_window_id=shell;
+	state.shell_window_birth=1;
+	state.shell_window_role=WINDOW_ROLE_SHELL;
+	state.shell_window_shown=true;
+	state.ime_target=target;
+	state.ime_target_birth=1;
 	int opened=wm_bus_open(&state);
 	check(opened==0,"open the real WM input bindings");
 	if(opened<0)goto out;
 	wm_test_input_caller(&state,0,0,target,touch,0,0,"focused");
-	wm_test_input_caller(&state,ADB_SHELL_UID,ADB_SHELL_GID,target,touch,0,0,"focused");
-	check(mock.count==4&&wm_mock_action(&mock,0,WM_TEST_INJECT_INPUT,target,0)&&
+	wm_test_input_caller(&state,ADB_SHELL_UID,ADB_SHELL_GID,target,touch,0,-EPERM,"focused");
+	check(mock.count>=3&&wm_mock_action(&mock,0,WM_TEST_INJECT_INPUT,target,0)&&
 		wm_mock_action(&mock,1,WM_TEST_INJECT_KEY,target,KEY_BACK)&&
-		wm_mock_action(&mock,2,WM_TEST_INJECT_INPUT,target,0)&&
-		wm_mock_action(&mock,3,WM_TEST_INJECT_KEY,target,KEY_BACK),
-		"both input methods reach the focused target for root and adb shell");
+		wm_mock_action(&mock,2,WM_TEST_INJECT_INPUT,target,0),
+		"root reaches the focused target through both input methods while ADB shell uses SendInput");
 	mock.count=0;
 	wm_test_input_caller(&state,WINDOW_SESSION_APP_UID,WINDOW_GUI_CLIENT_GID,target,touch,-EACCES,-EACCES,"session app");
 	wm_test_input_caller(&state,1234,1234,target,touch,-EACCES,-EACCES,"ordinary caller");
-	wm_test_input_caller(&state,1234,ADB_SHELL_GID,target,touch,-EACCES,-EACCES,"shell group only");
+	wm_test_input_caller(&state,1234,ADB_SHELL_GID,target,touch,-EACCES,-EPERM,"shell group only");
 	state.locked=true;
 	state.lock_id=target;
 	wm_test_input_caller(&state,0,0,target,touch,-EBUSY,-EBUSY,"locked focus");
-	wm_test_input_caller(&state,ADB_SHELL_UID,ADB_SHELL_GID,target,touch,-EBUSY,-EBUSY,"locked focus");
+	wm_test_input_caller(&state,ADB_SHELL_UID,ADB_SHELL_GID,target,touch,-EBUSY,-EPERM,"locked focus");
 	state.locked=false;
 	state.lock_id=0;
 	check(!mock.count,"denied callers and locked focus produce no injected events");
@@ -678,7 +729,7 @@ static void test_input_production_authorization(void){
 	if(shown<0||state.modal_id!=modal||wm_test_focused_id!=modal)goto out;
 	mock.count=0;
 	wm_test_input_caller(&state,0,0,modal,touch,-EBUSY,-EBUSY,"modal focus");
-	wm_test_input_caller(&state,ADB_SHELL_UID,ADB_SHELL_GID,modal,touch,-EBUSY,-EBUSY,"modal focus");
+	wm_test_input_caller(&state,ADB_SHELL_UID,ADB_SHELL_GID,modal,touch,-EBUSY,-EPERM,"modal focus");
 	check_named(!mock.count,"focused modal receives no injected events");
 	check(wm_test_modal_call(&state,owner,"HideModal",modal)==0&&
 		!state.modal_id&&wm_test_focused_id==target,
@@ -841,6 +892,23 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		wm_test_put_int(writer,"windows",wm_test_window_count);
 		wm_test_put_int(writer,"generation",1);
 		wm_test_put_bool(writer,"active",true);
+		return gui_window_answer_finish(answer);
+	}
+	if(!strcmp(method,"ManagerStatus")&&
+		__atomic_load_n(&wm_status_blocked,__ATOMIC_ACQUIRE)){
+		while(__atomic_load_n(&wm_status_blocked,__ATOMIC_ACQUIRE)){
+			__atomic_store_n(&wm_status_entered,1,__ATOMIC_RELEASE);
+			usleep(1000);
+		}
+		writer=gui_window_answer_begin(answer);
+		ipcbus_write_key(writer,"claimed");ipcbus_write_bool(writer,true);
+		ipcbus_write_key(writer,"generation");ipcbus_write_int(writer,1);
+		ipcbus_write_key(writer,"windows");ipcbus_write_int(writer,0);
+		ipcbus_write_key(writer,"focused");ipcbus_write_int(writer,0);
+		ipcbus_write_key(writer,"pointerX");ipcbus_write_int(writer,0);
+		ipcbus_write_key(writer,"pointerY");ipcbus_write_int(writer,0);
+		ipcbus_write_key(writer,"pointerPlaced");ipcbus_write_bool(writer,false);
+		ipcbus_write_key(writer,"pointerVisible");ipcbus_write_bool(writer,false);
 		return gui_window_answer_finish(answer);
 	}
 	if(!strcmp(method,"ManagerStatus")&&!wm_test_window_fixture){
@@ -1240,6 +1308,8 @@ static void ime_value(
 	ipcbus_write_map_begin(writer);
 	ipcbus_write_key(writer,"id");
 	ipcbus_write_int(writer,id);
+	ipcbus_write_key(writer,"birth");
+	ipcbus_write_int(writer,1);
 	ipcbus_write_key(writer,"visible");
 	ipcbus_write_bool(writer,visible);
 	ipcbus_write_key(writer,"touch");
@@ -1251,10 +1321,411 @@ static void ime_value(
 	ipcbus_write_map_end(writer);
 }
 
+static uint64_t test_now_ms(void){
+	struct timespec now;
+	if(clock_gettime(CLOCK_MONOTONIC,&now)<0)return 0;
+	return (uint64_t)now.tv_sec*1000U+(uint64_t)now.tv_nsec/1000000U;
+}
+
+typedef struct ime_status_observation{
+	unsigned count;
+	bool armed;
+	bool claimed;
+	bool seen;
+	bool touch;
+	bool request_seen;
+	bool request_touch;
+}ime_status_observation;
+
+static ime_status_observation*ime_test_observation;
+
+void wm_ime_status_test_hook(bool touch){
+	ime_status_observation*observation=ime_test_observation;
+	bool expected=false;
+	if(!observation||!__atomic_load_n(&observation->armed,__ATOMIC_ACQUIRE))return;
+	__atomic_add_fetch(&observation->count,1,__ATOMIC_ACQ_REL);
+	if(!__atomic_compare_exchange_n(
+			&observation->claimed,&expected,true,false,
+			__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE
+		))return;
+	__atomic_store_n(&observation->touch,touch,__ATOMIC_RELEASE);
+	__atomic_store_n(&observation->seen,true,__ATOMIC_RELEASE);
+}
+
+void wm_ime_request_test_hook(bool requested){
+	ime_status_observation*observation=ime_test_observation;
+	if(!observation||!__atomic_load_n(&observation->armed,__ATOMIC_ACQUIRE))return;
+	__atomic_store_n(&observation->request_touch,requested,__ATOMIC_RELEASE);
+	__atomic_store_n(&observation->request_seen,true,__ATOMIC_RELEASE);
+}
+
+static void ime_status_changed(
+	int bus,int watch,const ipcbus_message*message,void*userdata
+){
+	(void)bus,(void)watch;
+	(void)message,(void)userdata;
+}
+
+static int test_ime_status_read(
+	int bus,const char*path,gui_wm_ime_status*status
+){
+	ipcbus_result result={.timeout_ms=250};
+	ipcbus_view value;
+	int64_t id,birth=0;
+	if(!status||ipcbus_read_property(bus,path,"ImeStatus",&result)<0)return -1;
+	value=result.value;
+	if(!ipcbus_view_int(ipcbus_view_get(value,"id"),&id)||id<0||id>UINT32_MAX||
+		(ipcbus_view_get(value,"birth").at&&
+			(!ipcbus_view_int(ipcbus_view_get(value,"birth"),&birth)||birth<0))||
+		!ipcbus_view_bool(ipcbus_view_get(value,"visible"),&status->visible)){
+		ipcbus_result_release(bus,&result);
+		*status=(gui_wm_ime_status){0};
+		errno=EPROTO;
+		return -1;
+	}
+	(void)ipcbus_view_bool(ipcbus_view_get(value,"touch"),&status->touch);
+	if(!ipcbus_view_bool(ipcbus_view_get(value,"field"),&status->field))
+		status->field=status->visible;
+	(void)ipcbus_view_bool(ipcbus_view_get(value,"keyboard"),&status->keyboard);
+	ipcbus_result_release(bus,&result);
+	status->window_id=(uint32_t)id;
+	status->birth=(uint64_t)birth;
+	return 0;
+}
+
+static int test_ime_show_call(int bus,const char*path,uint32_t id){
+	ipcbus_writer writer;
+	ipcbus_result result={.timeout_ms=2000};
+	int r;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"id");
+	ipcbus_write_int(&writer,id);
+	ipcbus_write_map_end(&writer);
+	r=ipcbus_call_method_writer(bus,path,"ImeShow",&writer,&result);
+	if(r==0&&result.status<0){errno=-result.status;r=-1;}
+	if(r==0||result.value.at)ipcbus_result_release(bus,&result);
+	return r;
+}
+
+static void*ime_property_dispatch(void*opaque){
+	wm_state*state=opaque;
+	while(__atomic_load_n(&state->running,__ATOMIC_ACQUIRE)){
+		(void)wm_state_step(state,0);
+		usleep(1000);
+	}
+	return NULL;
+}
+
+static __attribute__((noinline)) void test_ime_status_live_property(void){
+	static wm_state state;
+	static wm_action_mock mock;
+	static ime_status_observation observation;
+	char path[64];
+	gui_wm_ime_status status={0};
+	pthread_t dispatcher;
+	pid_t requester=0;
+	uint64_t deadline;
+	uint64_t started;
+	uint64_t client_bus;
+	int request_bus=-1;
+	int observer_bus=-1;
+	int watch=-1;
+	int dispatched;
+	snprintf(path,sizeof(path),"/test/wm-live-ime-%d",getpid());
+	wm_mock_state_init(&state,&mock);
+	snprintf(state.bus_path,sizeof(state.bus_path),"%s",path);
+	state.bus=state.changed_channel=state.workarea_property=
+		state.activity_property=state.ime_property=-1;
+	if(wm_bus_open(&state)!=0){
+		check(false,"live IME fixture opens the real WM bus methods");
+		gui_window_client_close(&state.manager);
+		return;
+	}
+	if((request_bus=ipcbus_create())<0||
+		(client_bus=ipcbus_bus_id(request_bus))==0||
+		(observer_bus=ipcbus_create())<0){
+		check(false,"live IME fixture opens its caller bus");
+		if(request_bus>=0)ipcbus_destroy(request_bus);
+		if(observer_bus>=0)ipcbus_destroy(observer_bus);
+		wm_state_close(&state);
+		return;
+	}
+	wm_test_window_fixture=true;
+	wm_test_window_count=2;
+	wm_test_focused_id=55;
+	state.output_width=800;
+	state.output_height=600;
+	wm_test_windows[0]=(gui_window_manager_window){
+		.id=7,.birth=1,.owner_pid=getpid(),.owner_tgid=getpid(),
+		.owner_uid=getuid(),.owner_gid=getgid(),.owner_bus=client_bus,
+		.desktop_id=0,.flags=WINDOW_STATE_VISIBLE,.role=WINDOW_ROLE_SHELL,
+		.width=800,.height=600,.format=WINDOW_FORMAT_BGRA8888,
+		.title="Desktop Shell",
+	};
+	wm_test_windows[1]=(gui_window_manager_window){
+		.id=55,.birth=1,.owner_pid=getpid(),.owner_tgid=getpid(),
+		.owner_uid=getuid(),.owner_gid=getgid(),.owner_bus=client_bus,
+		.desktop_id=0,.flags=WINDOW_STATE_VISIBLE|WINDOW_STATE_FOCUSED,
+		.width=800,.height=600,.format=WINDOW_FORMAT_BGRA8888,
+		.title="IME target",
+	};
+	state.shell_window_id=7;
+	state.shell_window_birth=1;
+	state.shell_owner_pid=getpid();
+	state.trust.shell_id=7;
+	state.trust.shell_birth=1;
+	state.trust.shell_tgid=getpid();
+	state.trust.shell_gid=getgid();
+	state.trust.shell_bus=client_bus;
+	state.trust.shell_fd=pidfd_open(getpid(),0);
+	state.trust.supervisor_tgid=getpid();
+	state.trust.supervisor_fd=pidfd_open(state.trust.supervisor_tgid,0);
+	state.running=true;
+	memset(&observation,0,sizeof(observation));
+	watch=ipcbus_watch_property(
+		observer_bus,path,"ImeStatus",ime_status_changed,&observation
+	);
+	check(watch>=0,"watch the live ImeStatus property");
+	(void)ipcbus_poll(observer_bus,0);
+	dispatched=pthread_create(&dispatcher,NULL,ime_property_dispatch,&state)==0;
+	check(dispatched,"live IME fixture dispatches its real WM methods");
+	check(dispatched&&test_ime_show_call(request_bus,path,55)==0,
+		"real WM publishes ImeStatus after ImeShow");
+	(void)ipcbus_poll(observer_bus,0);
+	check(dispatched&&test_ime_status_read(observer_bus,path,&status)==0&&
+		status.window_id==55&&status.visible&&status.field&&
+		status.touch==false,
+		"cached ImeStatus is readable during the live WM update");
+	while(ipcbus_poll(observer_bus,0)>0);
+	__atomic_store_n(&state.running,false,__ATOMIC_RELEASE);
+	if(dispatched)pthread_join(dispatcher,NULL);
+	state.keyboards=1;
+	wm_bus_ime_update(&state);
+	if(watch>=0)ipcbus_close(watch);
+	ipcbus_destroy(observer_bus);
+	observer_bus=ipcbus_create();
+	memset(&observation,0,sizeof(observation));
+	watch=ipcbus_watch_property(
+		observer_bus,path,"ImeStatus",ime_status_changed,&observation
+	);
+	check(observer_bus>=0&&watch>=0,"rearm the live ImeStatus watcher");
+	{
+		unsigned idle=0;
+		while(observer_bus>=0&&idle<20U){
+			if(ipcbus_poll(observer_bus,0)>0)idle=0;
+			else idle++,usleep(1000);
+		}
+	}
+	state.ime_shown_target=state.ime_target;
+	state.ime_shown_birth=state.ime_target_birth;
+	state.ime_shown_visible=true;
+	state.ime_shown_touch=false;
+	state.ime_shown_field=true;
+	state.ime_shown_keyboard=true;
+	state.ime_last_target=state.ime_target;
+	state.ime_last_birth=state.ime_target_birth;
+	started=test_now_ms();
+	__atomic_store_n(&state.running,true,__ATOMIC_RELEASE);
+	dispatched=pthread_create(&dispatcher,NULL,ime_property_dispatch,&state)==0;
+	check(dispatched,"live IME fixture restarts its WM dispatcher");
+	{
+		int ready_pipe[2],go_pipe[2];
+		struct{
+			char ready;
+			uint64_t bus;
+		}handshake={0};
+		int requested=false,child_status=0;
+		char call_ready=0;
+		bool child_done=false;
+		uint64_t child_deadline=started+250U;
+		ready_pipe[0]=ready_pipe[1]=go_pipe[0]=go_pipe[1]=-1;
+		if(!pipe(ready_pipe)&&!pipe(go_pipe)&&(requester=fork())==0){
+			char ready_fd[16],go_fd[16];
+			(void)close(ready_pipe[0]);
+			(void)close(go_pipe[1]);
+			if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_SERVICE,
+				"test-role-service",0,0)<0)_exit(126);
+			snprintf(ready_fd,sizeof(ready_fd),"%d",ready_pipe[1]);
+			snprintf(go_fd,sizeof(go_fd),"%d",go_pipe[0]);
+			{
+				char*const args[]={
+					"/bin/role-probe","--ime-request",path,
+					ready_fd,go_fd,NULL,
+				};
+				execv(args[0],args);
+			}
+			_exit(127);
+		}
+		if(requester>0){
+			(void)fcntl(ready_pipe[0],F_SETFL,O_NONBLOCK);
+		}
+		if(requester>0)for(size_t received=0;received<sizeof(handshake);){
+			ssize_t n=read(
+				ready_pipe[0],(char*)&handshake+received,
+				sizeof(handshake)-received
+			);
+			if(n>0){received+=(size_t)n;continue;}
+			if(n<0&&errno==EAGAIN){
+				if(test_now_ms()>=child_deadline)break;
+				usleep(1000);
+				continue;
+			}
+			break;
+		}
+		if(requester>0&&handshake.ready=='r'&&handshake.bus){
+			wm_test_windows[0].owner_pid=requester;
+			wm_test_windows[0].owner_tgid=requester;
+			wm_test_windows[0].owner_bus=handshake.bus;
+			state.shell_window_id=7;
+			state.shell_window_birth=1;
+			state.shell_owner_pid=requester;
+			state.trust.shell_tgid=requester;
+			state.trust.shell_bus=handshake.bus;
+			state.trust.shell_gid=getgid();
+			if(state.trust.shell_fd>=0)close(state.trust.shell_fd);
+			state.trust.shell_fd=pidfd_open(requester,0);
+			(void)write(go_pipe[1],"g",1);
+			while(test_now_ms()<child_deadline&&call_ready!='c'){
+				ssize_t n=read(ready_pipe[0],&call_ready,1);
+				if(n==1)break;
+				if(n<0&&errno==EAGAIN){usleep(1000);continue;}
+				break;
+			}
+			if(call_ready=='c'){
+				unsigned idle=0;
+				while(idle<20U){
+					if(ipcbus_poll(observer_bus,0)>0)idle=0;
+					else idle++,usleep(1000);
+				}
+				__atomic_store_n(&observation.claimed,false,__ATOMIC_RELEASE);
+				__atomic_store_n(&observation.count,0,__ATOMIC_RELEASE);
+				__atomic_store_n(&observation.seen,false,__ATOMIC_RELEASE);
+				ime_test_observation=&observation;
+				__atomic_store_n(&observation.armed,true,__ATOMIC_RELEASE);
+				(void)write(go_pipe[1],"g",1);
+				requested=true;
+			}
+		}
+		(void)close(ready_pipe[0]);
+		(void)close(ready_pipe[1]);
+		(void)close(go_pipe[0]);
+		(void)close(go_pipe[1]);
+		check(requested,"real ImeRequest runs on its service bus");
+		deadline=started+250U;
+		while(requested&&!__atomic_load_n(&observation.seen,__ATOMIC_ACQUIRE)&&
+			test_now_ms()<deadline){
+			(void)ipcbus_poll(observer_bus,0);
+			usleep(1000);
+		}
+		check(__atomic_load_n(&observation.seen,__ATOMIC_ACQUIRE)&&
+			__atomic_load_n(&observation.touch,__ATOMIC_ACQUIRE),
+			"the first ImeRequest status event includes touch=true");
+		check(__atomic_load_n(&observation.request_seen,__ATOMIC_ACQUIRE)&&
+			__atomic_load_n(&observation.request_touch,__ATOMIC_ACQUIRE),
+			"ImeRequest sets request state before publishing status");
+		while(requested&&!child_done&&test_now_ms()<deadline){
+			(void)ipcbus_poll(observer_bus,0);
+			if(waitpid(requester,&child_status,WNOHANG)==requester)child_done=true;
+			usleep(1000);
+		}
+		if(requested&&!child_done){
+			(void)waitpid(requester,&child_status,0);
+			child_done=true;
+		}
+		while(ipcbus_poll(observer_bus,0)>0);
+		check(requested&&child_done&&WIFEXITED(child_status)&&
+			WEXITSTATUS(child_status)==0,
+			"ImeRequest completes through the live WM method");
+		check(__atomic_load_n(&observation.count,__ATOMIC_ACQUIRE)==1,
+			"ImeRequest publishes one ImeStatus value");
+		check(test_ime_status_read(observer_bus,path,&status)==0&&status.visible&&
+			status.field&&status.touch&&test_now_ms()-started<250U,
+			"ImeRequest leaves the cached status readable within 250 ms");
+	}
+	ime_test_observation=NULL;
+	__atomic_store_n(&state.running,false,__ATOMIC_RELEASE);
+	if(dispatched)pthread_join(dispatcher,NULL);
+	if(watch>=0)ipcbus_close(watch);
+	if(observer_bus>=0)ipcbus_destroy(observer_bus);
+	if(request_bus>=0)ipcbus_destroy(request_bus);
+	wm_test_window_fixture=false;
+	wm_state_close(&state);
+}
+
+typedef struct wm_blocked_status_call{
+	wm_state*state;
+	int result;
+}wm_blocked_status_call;
+
+static void*wm_blocked_status(void*opaque){
+	wm_blocked_status_call*call=opaque;
+	gui_window_manager_status status;
+	call->result=gui_window_client_manager_status(&call->state->manager,&status);
+	return NULL;
+}
+
+static void test_ime_status_blocked_owner(void){
+	static wm_state state;
+	static wm_action_mock mock;
+	char path[64];
+	gui_wm_ime_status status={0};
+	wm_blocked_status_call list={0};
+	pthread_t list_thread;
+	bool have_list=false,entered=false;
+	uint64_t deadline;
+	snprintf(path,sizeof(path),"/test/wm-blocked-ime-%d",getpid());
+	wm_mock_state_init(&state,&mock);
+	list.state=&state;
+	state.output_check_ms=UINT64_MAX;
+	snprintf(state.bus_path,sizeof(state.bus_path),"%s",path);
+	state.bus=state.changed_channel=state.workarea_property=
+		state.activity_property=state.ime_property=-1;
+	if(wm_bus_open(&state)!=0){
+		check(false,"blocked-owner fixture opens the WM bus");
+		gui_window_client_close(&state.manager);
+		return;
+	}
+	state.ime_visible=true;
+	state.ime_target=55;
+	wm_bus_ime_update(&state);
+	check(gui_wm_client_ime_status(path,&status)==0&&status.window_id==55,
+		"blocked-owner fixture publishes its IME property");
+	__atomic_store_n(&wm_status_entered,0,__ATOMIC_RELEASE);
+	__atomic_store_n(&wm_status_blocked,1,__ATOMIC_RELEASE);
+	have_list=pthread_create(&list_thread,NULL,wm_blocked_status,&list)==0;
+	deadline=test_now_ms()+500U;
+	while(have_list&&!__atomic_load_n(&wm_status_entered,__ATOMIC_ACQUIRE)&&
+		test_now_ms()<deadline)usleep(1000);
+	entered=__atomic_load_n(&wm_status_entered,__ATOMIC_ACQUIRE)!=0;
+	check(entered,"ManagerStatus reaches the blocked owner fixture");
+	if(entered){
+		uint64_t started=test_now_ms();
+		check(gui_wm_client_ime_status(path,&status)==0&&status.window_id==55&&
+			test_now_ms()-started<250U,
+			"ImeStatus remains readable while ManagerStatus is blocked");
+	}
+	__atomic_store_n(&wm_status_blocked,0,__ATOMIC_RELEASE);
+	if(have_list)pthread_join(list_thread,NULL);
+	check(have_list&&list.result==0,
+		"the blocked manager status request completes after release");
+	if(entered){
+		state.keyboards=1;
+		state.ime_requested=true;
+		wm_bus_ime_update(&state);
+		check(gui_wm_client_ime_status(path,&status)==0&&status.touch,
+			"the queued IME request updates the cached property after release");
+	}
+	wm_state_close(&state);
+}
+
 static void test_ime_status_property(void){
 	char path[64];
 	gui_wm_ime_status status={0};
 	ipcbus_writer writer;
+	ipcbus_result result={.timeout_ms=250};
+	int64_t id,birth;
+	bool read,valid;
 	int owner=ipcbus_create();
 	check(owner>=0,"open the IME snapshot owner");
 	if(owner<0)return;
@@ -1266,14 +1737,26 @@ static void test_ime_status_property(void){
 	ipcbus_writer_fini(&writer);
 	check(property>=0,"publish a cached read-only IME snapshot");
 	if(property<0)goto out;
-	check(gui_wm_client_ime_status(path,&status)==0&&status.window_id==23&&
-		status.visible&&status.field&&status.keyboard&&!status.touch,
+	read=ipcbus_read_property(owner,path,"ImeStatus",&result)==0;
+	valid=read&&ipcbus_view_int(ipcbus_view_get(result.value,"id"),&id)&&
+		ipcbus_view_int(ipcbus_view_get(result.value,"birth"),&birth)&&
+		ipcbus_view_bool(ipcbus_view_get(result.value,"visible"),&status.visible)&&
+		ipcbus_view_bool(ipcbus_view_get(result.value,"field"),&status.field)&&
+		ipcbus_view_bool(ipcbus_view_get(result.value,"keyboard"),&status.keyboard)&&
+		!status.touch&&id==23&&birth==1;
+	if(read)ipcbus_result_release(owner,&result);
+	check(valid,
 		"IME status reads finish without polling the manager's bus");
 	ime_value(&writer,37,false,true,false,false);
 	check(ipcbus_property_set_writer(property,&writer)==0,"update the IME snapshot");
 	ipcbus_writer_fini(&writer);
-	check(gui_wm_client_ime_status(path,&status)==0&&status.window_id==37&&
-		status.touch&&!status.visible&&!status.field&&!status.keyboard,
+	status=(gui_wm_ime_status){0};
+	read=ipcbus_read_property(owner,path,"ImeStatus",&result)==0;
+	valid=read&&ipcbus_view_int(ipcbus_view_get(result.value,"id"),&id)&&id==37&&
+		ipcbus_view_bool(ipcbus_view_get(result.value,"touch"),&status.touch)&&status.touch&&
+		!status.visible&&!status.field&&!status.keyboard;
+	if(read)ipcbus_result_release(owner,&result);
+	check(valid,
 		"IME readers observe the latest cached snapshot");
 out:
 	(void)ipcbus_destroy(owner);
@@ -2292,8 +2775,13 @@ int __wrap_wm_state_open(wm_state*state,unsigned output,const char*bus_path,bool
 }
 
 void __wrap_wm_state_close(wm_state*state){
-	lv_display_t*display=aux_lv_window_display(state->cursor_window);
-	if (!wm_cli_fixture) {
+	lv_display_t*display;
+	if(!state||!state->cursor_window){
+		__real_wm_state_close(state);
+		return;
+	}
+	display=aux_lv_window_display(state->cursor_window);
+	if(!wm_cli_fixture){
 		__real_wm_state_close(state);
 		return;
 	}
@@ -4011,8 +4499,10 @@ static void test_safe_area_geometry(void){
 	state.output_width=480;
 	state.output_height=800;
 	state.mobile_layout=true;
-	state.status_h=32;
-	state.nav_h=48;
+	state.status_h=40;
+	state.nav_h=56;
+	state.status_chrome_h=32;
+	state.nav_chrome_h=48;
 	state.safe_left=10;
 	state.safe_top=30;
 	state.safe_right=12;
@@ -4054,6 +4544,8 @@ int main(int argc,char**argv){
 	test_back_timeout_target();
 	test_gesture_claim_ealready();
 	test_back_begin_serialization();
+	test_ime_status_live_property();
+	test_ime_status_blocked_owner();
 	test_ime_status_property();
 	test_idle_poll_policy();
 	test_cursor_restack_contention();

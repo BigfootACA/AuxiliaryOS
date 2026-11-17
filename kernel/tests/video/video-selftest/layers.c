@@ -6,6 +6,7 @@
 #undef TAG
 #define TAG "video-test"
 #include <kernel/task/task-api.h>
+#include <kernel/time/timer.h>
 
 static int window_update_release_worker(void*arg){
 	window_compositor*compositor=arg;
@@ -30,11 +31,27 @@ static int window_content_release_worker(void*arg){
 static int window_update_release_for_visibility_worker(void*arg){
 	window_compositor*compositor=arg;
 	uintn_t flags;
-	task_msleep(5);
+	task_msleep(300);
 	flags=spinlock_lock_irqsave(&compositor->lock);
 	compositor->updating=false;
 	spinlock_unlock_irqrestore(&compositor->lock,flags);
 	return 0;
+}
+
+typedef struct window_warning_capture{
+	unsigned update;
+	unsigned flush;
+}window_warning_capture;
+
+static bool window_warning_capture_log(
+	log_level level,const char*text,size_t length,void*data
+){
+	window_warning_capture*capture=data;
+	(void)length;
+	if(!capture||level!=LOG_WARNING||!text)return true;
+	if(strstr(text,"window-visible: id=402 vis=0 update"))capture->update++;
+	if(strstr(text,"window-visible: id=402 vis=0 flush"))capture->flush++;
+	return true;
 }
 
 static __attribute__((noinline)) void test_display_row_alias(void){
@@ -1141,6 +1158,8 @@ void test_window_visible_busy_state(void){
 	window_compositor*compositor=NULL;
 	window*win=NULL;
 	task*worker=NULL;
+	log_backend*warning_backend=NULL;
+	window_warning_capture warnings={0};
 	display_test_state test={
 		.modes={{
 			.id=0,
@@ -1162,6 +1181,7 @@ void test_window_visible_busy_state(void){
 		.visible=true,
 	};
 	uintn_t flags;
+	display_layer_info info;
 	check(
 		display_device_init(&test.display,&dev,output,sizeof(output),test.modes,1,0)==0&&
 		window_compositor_create(&dev,&compositor)==0&&
@@ -1185,14 +1205,59 @@ void test_window_visible_busy_state(void){
 		check(false,"busy visibility worker starts");
 		goto out;
 	}
-	check(window_set_visible(win,false)==0&&!win->visible,
-		"visibility accepts a state request while a compositor transaction owns the scene");
+	{
+		uint64_t start=timer_read_milliseconds();
+		check(window_set_visible(win,false)==0&&!win->visible&&
+			timer_read_milliseconds()-start<250U,
+			"visibility returns before a blocked compositor transaction");
+	}
 	check(task_join(worker,NULL)==0,
-		"visibility request completes after the compositor transaction releases");
+		"visibility request queues while the compositor transaction owns the scene");
 	worker=NULL;
-	check(window_compositor_commit(compositor)==0&&!win->layer_visible_pending,
-		"pending visibility applies with the next committed scene");
+	check(window_refresh_transition(win,NULL)==0,
+		"visibility applies through the production refresh path");
+	check(display_layer_get_info(win->layer,&info)==0&&!info.state.visible,
+		"visibility ends with the layer's actual state hidden");
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	compositor->committing=true;
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	check(window_set_visible(win,true)==0&&win->visible&&
+		display_layer_get_info(win->layer,&info)==0&&!info.state.visible,
+		"visibility queued during commit remains pending until commit ends");
+	window_end_commit(compositor);
+	check(display_layer_get_info(win->layer,&info)==0&&info.state.visible,
+		"ending commit replays visibility accepted during composition");
+
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	compositor->committing=true;
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	check(window_set_visible(win,false)==0&&!win->visible,
+		"hard replay failure test queues a visibility request");
+	win->layer->primary=true;
+	window_end_commit(compositor);
+	win->layer->primary=false;
+	check(win->visible&&display_layer_get_info(win->layer,&info)==0&&info.state.visible,
+		"hard replay failure restores window and layer visibility");
+	warning_backend=log_register_flush_cb_no_replay(
+		"window-visible-warning-test",LOG_WARNING,window_warning_capture_log,&warnings
+	);
+	check(warning_backend!=NULL,"capture window visibility warnings");
+	win->layer->registered=false;
+	check(window_set_visible(win,false)!=0,
+		"visibility reports an update failure from a missing layer");
+	win->layer->registered=true;
+	log_flush_sync();
+	check(warnings.update>0,
+		"visibility update failures retain their warning diagnostic");
+	test.fail_flush=true;
+	check(window_set_visible(win,false)==0,
+		"visibility keeps the committed state after a flush failure");
+	log_flush_sync();
+	check(warnings.flush>0,
+		"visibility flush failures retain their warning diagnostic");
+	test.fail_flush=false;
 out:
+	if(warning_backend)(void)log_unregister_flush_cb(warning_backend);
 	if(worker)(void)task_join(worker,NULL);
 	if(win)(void)window_destroy(win);
 	if(compositor)(void)window_compositor_destroy(compositor);

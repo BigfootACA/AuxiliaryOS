@@ -505,6 +505,8 @@ extern int wm_state_open(wm_state*state,unsigned output,const char*bus_path,bool
 extern uint64_t wm_now_ms(void);
 extern int wm_bus_open(wm_state*state);
 extern void wm_bus_ime_update(wm_state*state);
+extern void wm_ime_status_test_hook(bool touch);
+extern void wm_ime_request_test_hook(bool requested);
 extern void wm_state_close(wm_state*state);
 extern int wm_state_step(wm_state*state,int timeout_ms);
 extern void wm_state_note_output_event(

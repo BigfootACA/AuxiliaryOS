@@ -1,6 +1,7 @@
 #include<errno.h>
 #include<fcntl.h>
 #include<stdio.h>
+#include<stdlib.h>
 #include<string.h>
 #include<unistd.h>
 #include<sched.h>
@@ -244,10 +245,47 @@ report:
 	return match ? 0 : 1;
 }
 
+static int role_ime_request(int argc,char**argv){
+	ipcbus_writer writer;
+	ipcbus_result result={.timeout_ms=250};
+	int bus,r;
+	char go,call_ready='c';
+	struct{
+		char ready;
+		uint64_t bus;
+	}handshake;
+	if(argc!=5||strcmp(argv[1],"--ime-request"))return -1;
+	if((bus=ipcbus_create())<0)return 1;
+	handshake.ready='r';
+	handshake.bus=ipcbus_bus_id(bus);
+	if(write(atoi(argv[3]),&handshake,sizeof(handshake))!=sizeof(handshake)||
+		read(atoi(argv[4]),&go,1)!=1){
+		ipcbus_destroy(bus);
+		return 1;
+	}
+	if(write(atoi(argv[3]),&call_ready,1)!=1||read(atoi(argv[4]),&go,1)!=1){
+		ipcbus_destroy(bus);
+		return 1;
+	}
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"shown");
+	ipcbus_write_bool(&writer,true);
+	ipcbus_write_map_end(&writer);
+	r=ipcbus_call_method_writer(bus,argv[2],"ImeRequest",&writer,&result);
+	if(r==0&&result.status<0)r=-1;
+	if(r==0||result.value.at)ipcbus_result_release(bus,&result);
+	ipcbus_writer_fini(&writer);
+	ipcbus_destroy(bus);
+	return r?1:0;
+}
+
 static int role_probe(int argc, char **argv)
 {
 	char text[512], report[640], *line, *next;
 	int fd, out = -1, n;
+	int ime;
+	if((ime=role_ime_request(argc,argv))>=0)return ime;
 
 	if (argc == 5 && !strcmp(argv[1], "--app-events"))
 		return app_events_probe(argv[2], argv[3], argv[4]);
