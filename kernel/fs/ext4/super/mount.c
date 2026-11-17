@@ -106,7 +106,6 @@ static int ext_validate_mount_options(const filesystem*fs){
 
 static int ext_mount_initial(filesystem*fs,file*root){
 	ext_super*sb;
-	ext_node*n,*next;
 	gendisk*disk=fs?fs->source:NULL;
 	uint16_t state;
 	int r;
@@ -180,10 +179,7 @@ attached_fail:
 fail:
 	ext_release_claim(sb,fs);
 	ext_crypt_clear_nonces(sb);
-	for(n=sb->nodes;n;n=next){
-		next=n->next;
-		free(n);
-	}
+	ext_nodes_destroy(sb);
 	free(sb->groups);
 	free(sb);
 	return r;
@@ -202,7 +198,6 @@ int ext_super_mount(filesystem*fs,file*root){
 
 int ext_super_umount(filesystem*fs){
 	ext_super*sb=fs?fs->userdata:NULL;
-	ext_node*n,*next;
 	int r=0;
 	if(unlikely(!sb))RET(EINVAL);
 	mutex_lock(&sb->lock);
@@ -214,11 +209,7 @@ int ext_super_umount(filesystem*fs){
 		ext_node_unref_locked(sb->root);
 		sb->root=NULL;
 	}
-	for(n=sb->nodes;n;n=next){
-		next=n->next;
-		free(n);
-	}
-	sb->nodes=NULL;
+	ext_nodes_destroy(sb);
 	fscrypt_keyring_destroy(&sb->keys);
 	ext_crypt_clear_nonces(sb);
 	mutex_unlock(&sb->lock);

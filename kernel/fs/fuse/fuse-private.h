@@ -9,6 +9,7 @@
 #include<kernel/fs/filesystem.h>
 #include<kernel/task/sync.h>
 #include<linux/fuse.h>
+#include"../core/node-index.h"
 
 #define FUSE_MAX_REQUEST (64U*1024U)
 #define FUSE_MAX_READ (FUSE_MAX_REQUEST-sizeof(fuse_out_header))
@@ -43,10 +44,11 @@ struct fuse_transport{
 	void*private;
 };
 struct fuse_super{
+	filesystem*fs;
 	fuse_transport*transport;
 	mutex lock;
 	spinlock attr_lock;
-	fuse_inode*nodes;
+	fs_node_index nodes;
 	uint64_t attr_version;
 	completion init_done;
 	task*init_task;

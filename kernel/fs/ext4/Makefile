@@ -5,6 +5,7 @@ target-kernel-fs-ext4 += $(target-kernel-fs-ext4-super)
 target-kernel-fs-ext4 += $(target-kernel-fs-ext4-map)
 target-kernel-fs-ext4 += $(target-kernel-fs-ext4-dir)
 target-kernel-fs-ext4 += $(O)/kernel/fs/ext4/metadata.c.o
+target-kernel-fs-ext4 += $(O)/kernel/fs/ext4/cache.c.o
 target-kernel-fs-ext4 += $(O)/kernel/fs/ext4/crypto.c.o
 target-kernel-fs-ext4 += $(O)/kernel/fs/ext4/crypt-control.c.o
 target-kernel-fs-ext4 += $(O)/kernel/fs/ext4/probe.c.o

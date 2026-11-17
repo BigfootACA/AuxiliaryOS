@@ -361,14 +361,7 @@ static int fat_umount_cb(filesystem*fs){
 	r=fat_close_write_session(sb);
 	if(r)sb->read_only=true;
 	fat_node_unref_locked(sb->root);
-	if(sb->nodes){
-		fat_node*n=sb->nodes;
-		while(n){
-			fat_node*next=n->next;
-			free(n);
-			n=next;
-		}
-	}
+	fat_nodes_destroy(sb);
 	mutex_unlock(&sb->lock);
 	fat_release_claim(sb,fs);
 	free(sb->location_index);

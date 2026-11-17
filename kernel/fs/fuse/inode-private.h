@@ -9,7 +9,7 @@ struct fuse_mapping_file{
 	uint32_t flags;
 };
 struct fuse_inode{
-	fuse_inode*next;
+	fs_node_entry index;
 	fuse_super*super;
 	uint64_t nodeid,version,until;
 	unsigned refs;

@@ -215,14 +215,14 @@ ext_node*ext_node_ref(ext_node*node){
 int ext_node_get(ext_super*sb,uint32_t ino,uint32_t parent,const char*name,ext_node**out){
 	ext_node*n;
 	int r;
-	for(n=sb?sb->nodes:NULL;n;n=n->next)if(n->ino==ino){
+	if(!sb||!out)return EINVAL;
+	if((n=fs_node_find(&sb->nodes,ino))){
 		ext_node_ref(n);
 		if(parent)n->parent_ino=parent;
 		if(name&&name[0])strlcpy(n->name,name,sizeof(n->name));
 		*out=n;
 		return 0;
 	}
-	if(!sb)return EINVAL;
 	if(!(n=zalloc(sizeof(*n))))return ENOMEM;
 	if((r=ext_inode_read(sb,ino,n))){
 		free(n);
@@ -234,7 +234,11 @@ int ext_node_get(ext_super*sb,uint32_t ino,uint32_t parent,const char*name,ext_n
 	}
 	n->refs=1,n->parent_ino=parent;
 	if(name)strlcpy(n->name,name,sizeof(n->name));
-	n->next=sb->nodes,sb->nodes=n;
+	if((r=fs_node_insert(&sb->nodes,&n->index,ino,n))){
+		if(S_ISREG(n->mode))filemap_destroy(&n->mapping);
+		free(n);
+		return r;
+	}
 	*out=n;
 	return 0;
 }
@@ -250,12 +254,8 @@ void ext_attach(file*fo,ext_node*node){
 }
 
 static void ext_node_unlist(ext_node*node){
-	ext_node**p;
 	if(!node||!node->sb)return;
-	for(p=&node->sb->nodes;*p;p=&(*p)->next)if(*p==node){
-		*p=node->next;
-		return;
-	}
+	fs_node_erase(&node->sb->nodes,&node->index);
 }
 
 void ext_node_unref_locked(ext_node*node){
@@ -339,7 +339,7 @@ int ext_inode_alloc(ext_super*sb,uint16_t mode,uint32_t parent,const char*name,e
 			sb->groups[g].free_inodes--,sb->free_inodes--;
 			if(S_ISDIR(mode))sb->groups[g].used_dirs++;
 			if(unlikely((r=ext_group_sync(sb,g))!=0)||unlikely((r=ext_super_sync(sb,false))!=0))goto rollback_node;
-			n->next=sb->nodes,sb->nodes=n;
+			if((r=fs_node_insert(&sb->nodes,&n->index,ino,n)))goto rollback_node;
 			*out=n;
 			r=0;
 			goto done;

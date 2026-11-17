@@ -350,6 +350,9 @@ struct fs_driver{
 	 * result so that the parent and filesystem references are right.
 	 */
 	int(*fs_open)(file*parent,file**out,const char*name,file_flag flag);
+	/* Optional lookup which also returns an absolute negative-entry expiry. */
+	int(*fs_open_cached)(file*parent,file**out,const char*name,file_flag flag,
+		uint64_t*negative_until);
 	/* Open a resolved path as an independent description, returning a reference. */
 	int(*fs_open_file)(file*path,file**out,file_flag flag);
 	/* The inode owns one backing reference until its final iput. */

@@ -3,6 +3,7 @@
 #include<kernel/mm/writeback.h>
 #include<kernel/tests/selftest.h>
 #include<sys/statfs.h>
+#include<stdio.h>
 
 #define BLOCK 4096U
 #define BLOCKS 64U
@@ -99,10 +100,6 @@ static int unmount_test_disk(filesystem**fs,file**root){
 	if(*root)file_unref(*root),*root=NULL;
 	if(*fs){
 		if((*fs)->userdata)r=writeback_global_sync_scope(*fs);
-		if((*fs)->userdata){
-			int close_r=ext_super_umount(*fs);
-			if(!r)r=close_r;
-		}
 		filesystem_unref(*fs),*fs=NULL;
 	}
 	return r;
@@ -115,7 +112,7 @@ static int fscrypt_ext4_selftest(void){
 	fscrypt_policy_info policy={.version=2,.contents_mode=1,.filenames_mode=4,.key_reference_size=16};
 	test_disk*test=zalloc(sizeof(*test));
 	filesystem*fs=NULL;
-	file*root=NULL,*dir=NULL,*plain=NULL,*symlink=NULL,*second=NULL;
+	file*root=NULL,*dir=NULL,*plain=NULL,*symlink=NULL,*second=NULL,*child_dir=NULL,*cached=NULL;
 	size_t done;
 	uint64_t first_ino;
 	unsigned passed=0,failed=0;
@@ -178,9 +175,43 @@ static int fscrypt_ext4_selftest(void){
 		!memcmp(buffer,"\0\0\0file\0",8)&&!buffer[127],"recover file contents after remount");
 	check(!file_remove(plain)&&!file_read_at(plain,3,buffer,4,&done)&&done==4&&
 		!memcmp(buffer,"file",4),"unlink one name while its open inode still reads");
-	check(!ext_fscrypt_remove_key(root,policy.key_reference)&&
-		file_read_at(plain,0,buffer,4,&done)==ENOKEY,"remove the key from already open handles");
+	check(file_open(dir,&second,"hardlink",FILE_READ)==ENOENT,
+		"unlink invalidates the hardlink name");
+	if(second)file_unref(second),second=NULL;
+	check(!file_open(dir,&second,"renamed",FILE_READ),
+		"cache the surviving encrypted hardlink name");
+	if(second)file_unref(second),second=NULL;
+	uint64_t generation_before=fs->cache_generation;
+	int remove_key_result=ext_fscrypt_remove_key(root,policy.key_reference);
+	check(!remove_key_result,"remove the encrypted filesystem key");
+	check(fs->cache_generation!=generation_before,
+		"key removal invalidates the cached namespace generation");
+	int read_after_remove=file_read_at(plain,0,buffer,4,&done);
+	check(read_after_remove==ENOKEY,"opened encrypted inode denies reads without its key");
+	int open_after_remove=file_open(dir,&second,"renamed",FILE_READ);
+	char open_error[80];
+	snprintf(open_error,sizeof(open_error),
+		"key removal denies cached open (returned %d)",open_after_remove);
+	check(open_after_remove==ENOKEY,open_error);
+	if(!check(!ext_fscrypt_add_key(root,key,sizeof(key),policy.key_reference,NULL)&&
+		!file_mkdir(dir,&child_dir,"cached-dir",0700)&&
+		!file_open(dir,&cached,"cached-dir",FILE_READ|FILE_DIR),
+		"cache an encrypted child directory before removing its parent key"))goto out;
+	file_unref(cached),cached=NULL;
+	file_unref(child_dir),child_dir=NULL;
+	ext_super*sb=fs->userdata;
+	mutex_lock(&sb->lock);
+	int key_removed=fscrypt_keyring_remove(&sb->keys,policy.key_reference);
+	mutex_unlock(&sb->lock);
+	check(!key_removed,"remove the parent key without invalidating the cached name");
+	int cached_open=file_open(dir,&cached,"cached-dir",FILE_READ|FILE_DIR);
+	char cached_error[96];
+	snprintf(cached_error,sizeof(cached_error),
+		"cached lookup checks the encrypted parent key (returned %d)",cached_open);
+	check(cached_open==ENOKEY,cached_error);
 out:
+	if(cached)file_unref(cached);
+	if(child_dir)file_unref(child_dir);
 	if(second)file_unref(second);
 	if(plain)file_unref(plain);
 	if(symlink)file_unref(symlink);

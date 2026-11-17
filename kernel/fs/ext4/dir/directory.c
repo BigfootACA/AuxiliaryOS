@@ -357,6 +357,7 @@ int ext_open_cb(file*parent,file**out,const char*name,file_flag flag){
 	int r;
 	if(unlikely(!parent||!out||!name||!sb||!dir))RET(EINVAL);
 	mutex_lock(&sb->lock);
+	if((r=ext_crypt_check_dir_key(dir,name,flag)))goto done;
 	if(unlikely((r=ext_dir_find(dir,name,&loc))!=0))goto done;
 	if((r=ext_node_get(sb,loc.ino,dir->ino,name,&node)))goto done;
 	if((r=ext_crypt_check_child(dir,node)))goto done;

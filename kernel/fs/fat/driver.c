@@ -359,6 +359,8 @@ static const fs_write_gate fat_write_gate={
 };
 
 #define FAT_DRIVER(_name) { \
+	.fs_inode_get=fat_inode_get,.fs_inode_put=fat_inode_put, \
+	.fs_open_inode=fat_open_inode,.fs_d_revalidate=fat_d_revalidate, \
 	.name=_name, \
 	.sign=0x4d44, \
 	.requires_device=true, \

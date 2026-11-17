@@ -389,6 +389,8 @@ static const fs_write_gate ext_write_gate={
 };
 
 #define EXT_DRIVER(_name,_getxattr,_listxattr,_removexattr) { \
+	.fs_inode_get=ext_inode_get,.fs_inode_put=ext_inode_put, \
+	.fs_open_inode=ext_open_inode,.fs_d_revalidate=ext_d_revalidate, \
 	.name=_name, \
 	.sign=EXT_MAGIC, \
 	.requires_device=true, \

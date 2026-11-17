@@ -119,8 +119,10 @@ struct ext_group{
 	uint32_t used_dirs;
 };
 
+#include"../core/node-index.h"
+
 struct ext_node{
-	ext_node*next;
+	fs_node_entry index;
 	ext_super*sb;
 	uint32_t ino;
 	uid_t uid;
@@ -178,7 +180,7 @@ struct ext_super{
 	fscrypt_keyring keys;
 	avl_root crypt_nonces;
 	ext_group*groups;
-	ext_node*nodes;
+	fs_node_index nodes;
 	ext_node*root;
 };
 
@@ -290,6 +292,11 @@ extern int ext_file_set_perm(file*fo,unsigned what,const file_perm*perm);
 extern int ext_file_get_default_acl(file*fo,struct perm_acl**acl);
 extern int ext_raw_write(ext_super*sb,uint64_t off,const void*data,size_t len);
 extern int ext_check_media(ext_super*sb);
+extern void ext_nodes_destroy(ext_super*sb);
+extern void*ext_inode_get(file*fo);
+extern void ext_inode_put(void*data);
+extern bool ext_d_revalidate(file*parent,struct inode*node,uint64_t time);
+extern int ext_open_inode(file*parent,file**out,const char*name,struct inode*node,file_flag flags);
 extern int ext_flush_media(ext_super*sb);
 extern int ext_block_read(ext_super*sb,uint64_t block,void*data);
 extern int ext_block_write(ext_super*sb,uint64_t block,const void*data);
@@ -315,6 +322,7 @@ extern int ext_crypt_read_context(ext_node*node,const uint8_t*raw);
 extern int ext_crypt_set_policy(ext_node*node,const fscrypt_policy_info*policy,const uint8_t*parent_nonce);
 extern int ext_crypt_inherit(ext_node*dir,ext_node*node);
 extern int ext_crypt_prepare(ext_node*node,bool contents,fscrypt_inode_info**info);
+extern int ext_crypt_check_dir_key(ext_node*dir,const char*name,file_flag flags);
 extern int ext_crypt_check_child(ext_node*dir,ext_node*node);
 extern size_t ext_crypt_unit_size(const ext_node*node);
 extern void ext_crypt_forget_nonce(ext_node*node);

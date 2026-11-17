@@ -18,6 +18,7 @@
 #include<kernel/core/initdata.h>
 #include<kernel/core/log.h>
 #include<kernel/core/sections.h>
+#include<kernel/fs/inode.h>
 
 #define P9_VERSION "9P2000.L"
 #define P9_GETATTR_BASIC (UINT64_C(0x00000000000003ff))
@@ -913,7 +914,18 @@ done:
 	return r;
 }
 
+static bool p9_d_revalidate(file*parent,struct inode*node,uint64_t time){
+	(void)parent;(void)node;(void)time;
+	return false;
+}
+
+static int p9_open_inode(file*parent,file**out,const char*name,struct inode*node,file_flag flags){
+	(void)node;
+	return p9_open_file(parent,out,name,flags);
+}
+
 static fs_driver p9_driver={
+	.fs_open_inode=p9_open_inode,.fs_d_revalidate=p9_d_revalidate,
 	.name="9p",
 	.sign=0x9f,
 	.requires_device=true,

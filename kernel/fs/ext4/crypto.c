@@ -241,6 +241,13 @@ int ext_crypt_inherit(ext_node*dir,ext_node*node){
 	return ext_crypt_set_policy(node,&dir->crypt.policy,dir->crypt.nonce);
 }
 
+int ext_crypt_check_dir_key(ext_node*dir,const char*name,file_flag flags){
+	if(!dir||!(dir->flags&EXT_ENCRYPT_FL)||!(flags&FILE_ACCESS))return 0;
+	if(name&&(!strcmp(name,".")||!strcmp(name,"..")))return 0;
+	return fscrypt_keyring_contains(&dir->sb->keys,dir->crypt.policy.key_reference)?
+		0:ENOKEY;
+}
+
 int ext_crypt_prepare(ext_node*node,bool contents,fscrypt_inode_info**info){
 	*info=NULL;
 	if(!(node->flags&EXT_ENCRYPT_FL))return 0;

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"ext4.h"
 #include<kernel/core/initdata.h>
+#include<kernel/fs/dcache.h>
 #include<kernel/crypt/crypto.h>
 #include<kernel/ipc/kobject-bus.h>
 #include<kernel/ns/capable.h>
@@ -29,6 +30,10 @@ int ext_fscrypt_remove_key(file*fo,const uint8_t id[16]){
 	mutex_lock(&sb->lock);
 	r=fscrypt_keyring_remove(&sb->keys,id);
 	mutex_unlock(&sb->lock);
+	if(!r){
+		if((r=dcache_mutation_begin(sb->fs))==0)
+			dcache_mutation_end(sb->fs);
+	}
 	return r;
 }
 

@@ -11,12 +11,14 @@ fuse_inode*fuse_inode_get(fuse_super*super,uint64_t nodeid){
 	mutex_init(&spare->busy_lock,"fuse-busy");
 	mutex_init(&spare->mapping_lock,"fuse-map");
 	uintn_t flags=spinlock_lock_irqsave(&super->attr_lock);
-	for(node=super->nodes;node;node=node->next)if(node->nodeid==nodeid)break;
+	node=fs_node_find(&super->nodes,nodeid);
 	if(!node){
 		node=spare;spare=NULL;node->super=super;node->nodeid=nodeid;
 		filemap_init(&node->mapping,&fuse_filemap_aops,0);
 		node->mapping.private=node;
-		node->next=super->nodes;super->nodes=node;
+		if(fs_node_insert(&super->nodes,&node->index,nodeid,node)){
+			spinlock_unlock_irqrestore(&super->attr_lock,flags);free(node);return NULL;
+		}
 	}
 	node->refs++;
 	spinlock_unlock_irqrestore(&super->attr_lock,flags);
@@ -37,9 +39,7 @@ void fuse_inode_put(fuse_inode*node){
 	uintn_t flags=spinlock_lock_irqsave(&super->attr_lock);
 	bool idle=!--node->refs;
 	if(idle){
-		fuse_inode**at=&super->nodes;
-		while(*at!=node)at=&(*at)->next;
-		*at=node->next;
+		fs_node_erase(&super->nodes,&node->index);
 	}
 	spinlock_unlock_irqrestore(&super->attr_lock,flags);
 	if(idle){

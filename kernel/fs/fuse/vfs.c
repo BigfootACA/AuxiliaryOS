@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Shared client for the device and virtqueue transports. */
 #define TAG "fuse"
-#include"inode-private.h"
+#include"cache-private.h"
 #include<fcntl.h>
 #include<limits.h>
 #include<stdlib.h>
@@ -15,24 +15,6 @@
 #include<kernel/task/task-api.h>
 #include<kernel/ns/capable.h>
 
-typedef struct fuse_file{
-	fuse_super*super;
-	fuse_inode*node;
-	file*path;
-	uint64_t nodeid;
-	uint64_t fh;
-	uint64_t dir_offset;
-	size_t dir_index;
-	size_t dir_pos;
-	size_t dir_used;
-	uint8_t*dir_buffer;
-	uint32_t flags;
-	bool root;
-	bool created;
-	bool opened;
-	bool dir_plus;
-}fuse_file;
-
 static int fuse_read_folio(struct address_space*m,folio*f){
 	fuse_inode*node=m?m->private:NULL;
 	if(!node||!f)return EINVAL;
@@ -43,7 +25,6 @@ static int fuse_read_folio(struct address_space*m,folio*f){
 const struct address_space_operations fuse_filemap_aops={
 	.read_folio=fuse_read_folio,
 };
-
 static uint32_t fuse_flags(file_flag flags){
 	uint32_t value=has_bit(flags,FILE_WRITE)?(has_bit(flags,FILE_READ)?O_RDWR:O_WRONLY):O_RDONLY;
 	if(has_bit(flags,FILE_APPEND))value|=O_APPEND;
@@ -65,25 +46,36 @@ static file_type fuse_type(uint32_t mode){
 	}
 }
 
-static void fuse_snapshot(file*fo,fuse_attr*attr){
+static void fuse_set_file_attrs(file*fo,const fuse_attr*attr){
 	fuse_file*state=fo->userdata;
-	fuse_inode_read(state->node,attr,NULL,NULL);
 	fo->type=fuse_type(attr->mode);
 	fo->mode=attr->mode&07777;
 	fo->ino=attr->ino?:state->nodeid;
 	fo->rdev=attr->rdev;
 }
 
+static void fuse_snapshot(file*fo,fuse_attr*attr){
+	fuse_file*state=fo->userdata;
+	fuse_inode_read(state->node,attr,NULL,NULL);
+	fuse_set_file_attrs(fo,attr);
+}
+
 static int fuse_apply(file*fo,const fuse_attr*attr,uint64_t seconds,uint32_t nsec,uint64_t version,bool force,bool mapping_locked){
 	fuse_file*state=fo->userdata;
-	int r=fuse_inode_apply(state->node,attr,seconds,nsec,version,force,NULL);
+	bool applied=false;
+	int r=fuse_inode_apply(state->node,attr,seconds,nsec,version,force,&applied);
 	fuse_attr snapshot;
+	if(!r&&!applied){
+		fuse_inode_invalidate(state->node);
+		r=filemap_invalidate(&state->node->mapping);
+		return r?:ESTALE;
+	}
 	if(!r)fuse_inode_sync_mapping(state->node,mapping_locked);
 	if(!r)fuse_snapshot(fo,&snapshot);
 	return r;
 }
 
-static int fuse_refresh(file*fo,fuse_attr*attr){
+int fuse_refresh(file*fo,fuse_attr*attr){
 	fuse_file*state=fo->userdata;
 	struct{fuse_out_header header;fuse_attr_out body;}out;
 	fuse_getattr_in in={0};
@@ -93,7 +85,7 @@ static int fuse_refresh(file*fo,fuse_attr*attr){
 	uint64_t until;
 	bool busy,applied;
 	if(state->opened)in.getattr_flags=FUSE_GETATTR_FH,in.fh=state->fh;
-	for(;;){
+	for(unsigned attempt=0;attempt<4;){
 		uint64_t version=fuse_attr_version(state->super);
 		fuse_inode_read(state->node,&snapshot,&until,&busy);
 		if(busy){
@@ -101,7 +93,12 @@ static int fuse_refresh(file*fo,fuse_attr*attr){
 			mutex_unlock(&state->node->busy_lock);
 			continue;
 		}
-		if(timer_read_milliseconds()<until)break;
+		if(timer_read_milliseconds()<until){
+			fuse_set_file_attrs(fo,&snapshot);
+			if(attr)*attr=snapshot;
+			return 0;
+		}
+		attempt++;
 		r=fuse_call(state->super,FUSE_GETATTR,state->nodeid,&in,sizeof(in),NULL,0,&out,sizeof(out),&used);
 		if(r)return r;
 		if(used!=sizeof(out))return EPROTO;
@@ -111,9 +108,7 @@ static int fuse_refresh(file*fo,fuse_attr*attr){
 		fuse_inode_read(state->node,&snapshot,&until,&busy);
 		if(!busy&&(applied||until))break;
 	}
-	fuse_snapshot(fo,&snapshot);
-	if(attr)*attr=snapshot;
-	return 0;
+	return ESTALE;
 }
 
 static int fuse_forget(fuse_super*super,uint64_t nodeid){
@@ -281,7 +276,8 @@ static int fuse_close(file*fo){
 		fuse_release_in in={.fh=state->fh,.flags=state->flags};
 		r=fuse_release(state,fo->type==FILE_FOLDER?FUSE_RELEASEDIR:FUSE_RELEASE,&in,sizeof(in));
 	}
-	if(!state->root)(void)fuse_forget(state->super,state->nodeid);
+	if(state->lookup)fuse_lookup_put(state->lookup);
+	else if(!state->root)(void)fuse_forget(state->super,state->nodeid);
 	file_unref(state->path);
 	fuse_inode_put(state->node);
 	free(state->dir_buffer);
@@ -373,6 +369,7 @@ static int fuse_mount(filesystem*fs,file*root){
 		if((r=fuse_start_init(super)))goto fail;
 		fs->userdata=super;
 	}
+	super->fs=fs;
 	if(super->local){
 		char path[FILE_PATH_MAX];
 		if(file_get_path(root,path,sizeof(path)))
@@ -387,8 +384,16 @@ static int fuse_mount(filesystem*fs,file*root){
 	root->type=FILE_FOLDER;
 	root->mode=super->rootmode&07777;
 	if(super->local){
-		fuse_attr attr={.ino=FUSE_ROOT_ID,.mode=super->rootmode,.uid=super->uid,.gid=super->gid,.nlink=2};
-		r=fuse_apply(root,&attr,0,0,0,false,false);
+		fuse_attr attr;
+		if(created){
+			attr=(fuse_attr){.ino=FUSE_ROOT_ID,.mode=super->rootmode,.uid=super->uid,.gid=super->gid,.nlink=2};
+			r=fuse_apply(root,&attr,0,0,fuse_attr_version(super),false,false);
+		}else{
+			/* Crossing a mount reuses the root inode without issuing INIT RPCs. */
+			fuse_inode_read(state->node,&attr,NULL,NULL);
+			fuse_set_file_attrs(root,&attr);
+			r=0;
+		}
 	}else r=fuse_refresh(root,NULL);
 	if(!r&&root->type!=FILE_FOLDER)r=ENOTDIR;
 	/* Mounting must not leave a daemon handle pinned to the mount table. */
@@ -401,7 +406,7 @@ fail:
 		if(super->transport->disconnect)super->transport->disconnect(super->transport);
 		fuse_join_init(super);
 		super->transport->put(super->transport);
-		free(super);
+		fs_node_index_destroy(&super->nodes);free(super);
 	}
 	return r;
 }
@@ -416,7 +421,7 @@ static int fuse_umount(filesystem*fs){
 	if(super->transport->disconnect)super->transport->disconnect(super->transport);
 	fuse_join_init(super);
 	super->transport->put(super->transport);
-	free(super);
+	fs_node_index_destroy(&super->nodes);free(super);
 	fs->userdata=NULL;
 	return 0;
 }
@@ -433,8 +438,9 @@ static int fuse_child(file*parent,file**result,const char*name,file_flag flags,
 	fuse_file*source=parent->userdata,*state;
 	file*child;
 	int r;
+	if(entry->entry_valid_nsec>=1000000000)return EPROTO;
 	if(!entry->nodeid)return ENOENT;
-	if(entry->nodeid==FUSE_ROOT_ID||entry->entry_valid_nsec>=1000000000){r=EPROTO;goto fail;}
+	if(entry->nodeid==FUSE_ROOT_ID){r=EPROTO;goto fail;}
 	if(!(child=file_new_child(parent,name,fuse_type(entry->attr.mode)))){
 		r=ENOMEM;goto fail;
 	}
@@ -450,11 +456,15 @@ static int fuse_child(file*parent,file**result,const char*name,file_flag flags,
 		state->flags=fuse_flags(flags);
 	}
 	if(!(state->node=fuse_inode_get(source->super,entry->nodeid))){file_unref(child);return ENOMEM;}
+	if(!(state->lookup=fuse_lookup_new(source->super,entry->nodeid))){file_unref(child);return ENOMEM;}
 	r=fuse_apply(child,&entry->attr,entry->attr_valid,entry->attr_valid_nsec,version,false,false);
 	if(r){file_unref(child);return r;}
 	if(entry->attr.mode&S_IFREG){
 		child->f_mapping=&state->node->mapping;
 	}
+	uint64_t now=timer_read_milliseconds();
+	child->cache_time=entry->entry_valid>(UINT64_MAX-now-1000)/1000?UINT64_MAX:
+		now+entry->entry_valid*1000+entry->entry_valid_nsec/1000000;
 	*result=child;
 	return 0;
 fail:
@@ -467,7 +477,14 @@ fail:
 	return r;
 }
 
-static int fuse_open(file*parent,file**out,const char*name,file_flag flags){
+static uint64_t fuse_entry_expiry(uint64_t seconds,uint32_t nsec){
+	uint64_t now=timer_read_milliseconds();
+	return seconds>(UINT64_MAX-now-1000)/1000?UINT64_MAX:
+		now+seconds*1000+nsec/1000000;
+}
+
+static int fuse_open_cached(file*parent,file**out,const char*name,
+	file_flag flags,uint64_t*negative_until){
 	fuse_file*state=parent->userdata;
 	struct{fuse_out_header header;fuse_entry_out body;}reply;
 	size_t used;
@@ -481,7 +498,19 @@ static int fuse_open(file*parent,file**out,const char*name,file_flag flags){
 			(void)fuse_forget(state->super,reply.body.nodeid);
 		return fuse_bad_reply(state->super);
 	}
+	if(!reply.body.nodeid){
+		if(reply.body.entry_valid_nsec>=1000000000)
+			return fuse_bad_reply(state->super);
+		if(negative_until&&(reply.body.entry_valid||reply.body.entry_valid_nsec))
+			*negative_until=fuse_entry_expiry(reply.body.entry_valid,
+				reply.body.entry_valid_nsec);
+		return ENOENT;
+	}
 	return fuse_child(parent,out,name,flags,&reply.body,NULL,version);
+}
+
+static int fuse_open(file*parent,file**out,const char*name,file_flag flags){
+	return fuse_open_cached(parent,out,name,flags,NULL);
 }
 
 static int fuse_create(file*parent,file**out,const char*name,file_flag flags,mode_t mode){
@@ -894,8 +923,11 @@ static int fuse_statfs(filesystem*fs,struct statfs*st){
 }
 
 #define FUSE_DRIVER_OPS \
+	.fs_inode_get=fuse_cache_get,.fs_inode_put=fuse_cache_put,.fs_inode_number=fuse_inode_number,\
+	.fs_open_inode=fuse_open_inode,.fs_d_revalidate=fuse_d_revalidate,\
 	.sign=FUSE_SUPER_MAGIC,.fs_mount=fuse_mount,.fs_umount=fuse_umount,.fs_abort=fuse_abort_fs,\
-	.fs_open=fuse_open,.fs_open_file=fuse_open_file,.fs_close=fuse_close,.fs_create=fuse_create,\
+	.fs_open=fuse_open,.fs_open_cached=fuse_open_cached,.fs_open_file=fuse_open_file,\
+	.fs_close=fuse_close,.fs_create=fuse_create,\
 	.fs_remove=fuse_remove,.fs_rename=fuse_rename,.fs_move=fuse_move,\
 	.fs_read=fuse_read,.fs_write=fuse_write,.fs_readdir=fuse_readdir,\
 	.fs_truncate=fuse_truncate,.fs_get_size=fuse_get_size,.fs_get_size64=fuse_get_size64,.fs_get_times=fuse_get_times,\
