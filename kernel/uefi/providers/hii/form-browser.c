@@ -910,7 +910,7 @@ static efi_status apply_key(
 			mutex_unlock(&session->lock);
 			status=efi_hii_browser_storage_start(call,session,true,NULL,NULL);
 			if(status==EFI_SUCCESS)return browser_submit_done(call,session);
-			if(status!=EFI_NOT_READY)__atomic_store_n(&session->active,false,__ATOMIC_RELEASE);
+			if(!efi_provider_call_pending(call))__atomic_store_n(&session->active,false,__ATOMIC_RELEASE);
 			return status;
 		}
 		mutex_unlock(&session->lock);
@@ -1058,7 +1058,7 @@ static efi_status browser_run(
 		session->storage_initialized=true;
 		efi_status status=efi_hii_browser_storage_start(call,session,false,NULL,NULL);
 		if(status!=EFI_SUCCESS){
-			if(status!=EFI_NOT_READY)__atomic_store_n(&session->active,false,__ATOMIC_RELEASE);
+			if(!efi_provider_call_pending(call))__atomic_store_n(&session->active,false,__ATOMIC_RELEASE);
 			return status;
 		}
 		status=questions_load(session,session->set);
@@ -1114,7 +1114,8 @@ static efi_status browser_call_resume(
 		bool routing=efi_hii_browser_storage_routing(operation->session);
 		status=efi_hii_browser_storage_resume(call,operation->session,status);
 		if(status!=EFI_SUCCESS){
-			if(routing&&status!=EFI_NOT_READY&&status!=EFI_ABORTED){
+			bool pending=efi_provider_call_pending(call);
+			if(routing&&!pending&&status!=EFI_ABORTED){
 				efi_console_state*console=efi_provider_state(hii->domain,EFI_PROVIDER_CONSOLE);
 				if(console&&console->standard_output){
 					static const char message[]="\r\nConfiguration submit failed\r\n";
@@ -1123,7 +1124,7 @@ static efi_status browser_call_resume(
 					mutex_unlock(&console->standard_output->text_lock);
 				}
 			}
-			if(status!=EFI_NOT_READY)__atomic_store_n(&operation->session->active,false,__ATOMIC_RELEASE);
+			if(!pending)__atomic_store_n(&operation->session->active,false,__ATOMIC_RELEASE);
 			return status;
 		}
 		if(routing){
@@ -1511,7 +1512,7 @@ static efi_status browser_request(
 	if(submit){
 		status=efi_hii_browser_storage_start(call,session,true,session->submit_form,session->submit_question);
 		if(status==EFI_SUCCESS)return browser_submit_done(call,session);
-		if(status!=EFI_NOT_READY)__atomic_store_n(&session->active,false,__ATOMIC_RELEASE);
+		if(!efi_provider_call_pending(call))__atomic_store_n(&session->active,false,__ATOMIC_RELEASE);
 		return status;
 	}
 	if(exit)return callback_start(call,session,EFI_BROWSER_ACTION_FORM_CLOSE);

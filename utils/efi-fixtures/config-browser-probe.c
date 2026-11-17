@@ -74,15 +74,16 @@ static efi_status run(efi_handle image){
 	contract.mode=mode=='t'?CONFIG_ACCESS_BROWSER_STRING:mode?CONFIG_ACCESS_BROWSER_REQUEST:CONFIG_ACCESS_NORMAL;
 	contract.browser_remove=mode=='p';
 	contract.browser_concurrent=mode=='m'||mode=='k'||mode=='c';
-	contract.browser_buffer=mode=='b'||mode=='j'||mode=='h'||mode=='o'||mode=='w'||mode=='g'||mode=='y'||mode=='z'||mode=='L'||mode=='K';
+	contract.browser_buffer=mode=='b'||mode=='j'||mode=='h'||mode=='o'||mode=='w'||mode=='g'||mode=='y'||mode=='z'||mode=='E'||mode=='N'||mode=='L'||mode=='K';
 	contract.browser_names=mode=='n'||mode=='l'||mode=='f'||mode=='i'||mode=='I';
 	contract.browser_empty_names=mode=='I';
 	contract.browser_route_pause=mode=='o'||mode=='i'||mode=='y'||mode=='z';
-	contract.browser_extract_fail=mode=='w';
+	contract.browser_extract_fail=mode=='w'||mode=='E';
 	contract.browser_extract_pause=mode=='L';
 	contract.browser_retrieve_pause=mode=='K';
 	contract.browser_extract_invalid=mode=='g';
-	contract.browser_route_fail=mode=='h'||mode=='f';
+	contract.browser_route_fail=mode=='h'||mode=='f'||mode=='N';
+	contract.browser_not_ready=mode=='E'||mode=='N';
 	if(mode=='m'||mode=='k'||mode=='c'||contract.browser_route_pause||mode=='L'||mode=='K'){
 		uintn_t event_size=sizeof(contract.browser_events);
 		REQUIRE(system_table->runtime_services->get_var(
@@ -137,7 +138,8 @@ static efi_status run(efi_handle image){
 		return EFI_SUCCESS;
 	}
 	if(contract.browser_extract_fail||contract.browser_extract_invalid){
-		REQUIRE(send_status==(contract.browser_extract_fail?EFI_DEVICE_ERROR:EFI_INVALID_PARAMETER));
+		REQUIRE(send_status==(contract.browser_not_ready?EFI_NOT_READY:
+			contract.browser_extract_fail?EFI_DEVICE_ERROR:EFI_INVALID_PARAMETER));
 		REQUIRE(contract.extracts[0]==1&&!contract.routes[0]);
 		REQUIRE(boot->unload_image(driver)==EFI_SUCCESS&&contract.unloads==1);
 		return EFI_SUCCESS;
@@ -149,7 +151,7 @@ static efi_status run(efi_handle image){
 		char16*config=contract.browser_buffer?
 			L"GUID=127727848109ca4c9e65d51071ab1922&NAME=0043006f006e006600690067&PATH=0101060000017fff0400&OFFSET=0&WIDTH=3":
 			L"GUID=127727848109ca4c9e65d51071ab1922&NAME=&PATH=0101060000017fff0400&One&Two&Three";
-		REQUIRE(send_status==EFI_DEVICE_ERROR&&contract.routes[0]==1);
+		REQUIRE(send_status==(contract.browser_not_ready?EFI_NOT_READY:EFI_DEVICE_ERROR)&&contract.routes[0]==1);
 		REQUIRE(boot->locate_proto(&routing_guid,NULL,(void**)&routing)==EFI_SUCCESS);
 		REQUIRE(routing->extract_config(routing,config,&progress,&response)==EFI_SUCCESS&&response);
 		REQUIRE(contains(response,contract.browser_buffer?L"&VALUE=020103":L"&One=03"));

@@ -309,7 +309,7 @@ efi_status efi_hii_browser_storage_start(efi_provider_call*call,efi_hii_browser_
 	operation->question=question;
 	session->storage=operation;
 	efi_status status=storage_advance(call,session);
-	if(status!=EFI_NOT_READY)efi_hii_browser_storage_release(session);
+	if(!efi_provider_call_pending(call))efi_hii_browser_storage_release(session);
 	return status;
 }
 
@@ -367,6 +367,6 @@ efi_status efi_hii_browser_storage_resume(efi_provider_call*call,efi_hii_browser
 	operation->revisions=NULL;
 	operation->revision_count=0;
 	if(status==EFI_SUCCESS)status=storage_advance(call,session);
-	if(status!=EFI_NOT_READY)efi_hii_browser_storage_release(session);
+	if(!efi_provider_call_pending(call))efi_hii_browser_storage_release(session);
 	return status;
 }

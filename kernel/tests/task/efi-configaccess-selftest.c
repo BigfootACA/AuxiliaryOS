@@ -156,13 +156,15 @@ static void native(const char*mode){
 			}
 			check(efi_event_signal(domain,events[1])==EFI_SUCCESS,"resume extraction");
 		}
-		if(mode&&(mode[0]=='w'||mode[0]=='g')){
+		if(mode&&(mode[0]=='w'||mode[0]=='g'||mode[0]=='E')){
 			check(!browser_ready(browser,child),"failed extraction never publishes an editable form");
 			int code=-1;
 			check(!task_join(child,&code)&&!code,"failed extraction is returned to SendForm");
 			efi_hii_browser_session*session=browser_session(browser);
 			efi_hii_ifr_store*store=session?efi_hii_ifr_store_find(session->set,1):NULL;
 			check(store&&!store->loaded,"failed extraction does not publish a committed snapshot");
+			if(mode[0]=='E')check(session&&!session->storage&&!session->active,
+				"EFI_NOT_READY extraction closes and releases its operation");
 			efi_hii_browser_clear(browser);
 			goto done;
 		}
@@ -289,7 +291,7 @@ static void native(const char*mode){
 					(void)efi_hii_browser_key(browser,&cancel);
 				}
 				if(timer)(void)efi_event_close(domain,timer);
-			}else if(mode&&(mode[0]=='b'||mode[0]=='j'||mode[0]=='h'||mode[0]=='n'||mode[0]=='l'||mode[0]=='f'||mode[0]=='I')){
+			}else if(mode&&(mode[0]=='b'||mode[0]=='j'||mode[0]=='h'||mode[0]=='n'||mode[0]=='l'||mode[0]=='f'||mode[0]=='N'||mode[0]=='I')){
 				efi_key_data change={.key={.unicode_char='+'}};
 				efi_key_data submit={.key={.scan_code=SCAN_F10}};
 				efi_key_data cancel={.key={.scan_code=SCAN_ESC}};
@@ -371,7 +373,7 @@ wait_child:
 		}
 		check(!task_join(child,&code)&&!code,"ConfigAccess browser fixture completes the flow");
 		if(mode&&mode[0]=='y')check(!browser_session(browser),"cleared route leaves no browser session");
-		if(mode&&(mode[0]=='h'||mode[0]=='f')){
+		if(mode&&(mode[0]=='h'||mode[0]=='f'||mode[0]=='N')){
 			efi_hii_browser_session*session=browser_session(browser);
 			efi_hii_ifr_question*question=session?efi_hii_ifr_question_find(session->set,1):NULL;
 			efi_hii_ifr_store*store=session?efi_hii_ifr_store_find(session->set,1):NULL;
@@ -379,6 +381,8 @@ wait_child:
 				"failed route preserves committed snapshot");
 			check(question&&question->value.u8==7&&question->changed,
 				"failed route preserves dirty edit");
+			if(mode[0]=='N')check(session&&!session->storage&&!session->active,
+				"EFI_NOT_READY route closes and releases its operation");
 		}
 	}else user_task_discard(child);
 	efi_hii_browser_clear(browser);
@@ -398,7 +402,7 @@ static int configaccess_selftest(void){
 	check(efi_hii_config_body(empty,&header,true,&error)==EFI_SUCCESS,
 		"configuration responses accept empty name/value strings");
 	native(NULL);
-	static const char*const modes[]={"s","x","u","v","a","d","q","r","t","e","p","m","c","k","b","j","h","n","l","f","o","i","w","g","y","z","I","J","K","L"};
+	static const char*const modes[]={"s","x","u","v","a","d","q","r","t","e","p","m","c","k","b","j","h","n","l","f","o","i","w","g","y","z","E","N","I","J","K","L"};
 	for(size_t i=0;i<ARRAY_SIZE(modes);i++)native(modes[i]);
 	log_info("EFI ConfigAccess self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;

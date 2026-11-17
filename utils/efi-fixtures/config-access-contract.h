@@ -63,6 +63,7 @@ typedef struct config_access_contract{
 	bool browser_retrieve_pause;
 	bool browser_extract_invalid;
 	bool browser_route_fail;
+	bool browser_not_ready;
 	config_access_mode mode;
 }config_access_contract;
 

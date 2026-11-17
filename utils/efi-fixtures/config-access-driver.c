@@ -84,7 +84,7 @@ static efi_status efiapi extract(const efi_hii_config_access_protocol*this,const
 			return EFI_DEVICE_ERROR;
 	}
 	*progress=request?request+length(request):NULL;
-	if(contract->browser_extract_fail)return EFI_DEVICE_ERROR;
+	if(contract->browser_extract_fail)return contract->browser_not_ready?EFI_NOT_READY:EFI_DEVICE_ERROR;
 	if(contract->browser_extract_invalid)return copy(L"invalid",result);
 	if(contract->mode==CONFIG_ACCESS_FAULT)*(volatile uint64_t*)0=1;
 	if(contract->mode==CONFIG_ACCESS_FAIL)return EFI_DEVICE_ERROR;
@@ -173,7 +173,7 @@ static efi_status efiapi route(const efi_hii_config_access_protocol*this,const e
 	}
 	if(contract->browser_route_fail){
 		*progress=configuration;
-		return EFI_DEVICE_ERROR;
+		return contract->browser_not_ready?EFI_NOT_READY:EFI_DEVICE_ERROR;
 	}
 	if(contract->browser_names){
 		const char16*one=find(configuration,L"&One=");
