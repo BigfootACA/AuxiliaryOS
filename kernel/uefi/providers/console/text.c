@@ -103,11 +103,7 @@ static void advance_cursor(efi_simple_text_output_mode*mode,uint32_t codepoint){
 	}
 }
 
-static efi_status output_string(efi_console_device*device,uintn_t address,bool test){
-	char16*string=NULL;
-	size_t length=0;
-	int r=snapshot_string(device->state->domain,address,&string,&length);
-	if(r)return r==ENOMEM?EFI_OUT_OF_RESOURCES:EFI_INVALID_PARAMETER;
+static efi_status output_text(efi_console_device*device,const char16*string,size_t length,bool test){
 	efi_status status=EFI_SUCCESS;
 	char bytes[512];
 	size_t used=0;
@@ -148,8 +144,60 @@ static efi_status output_string(efi_console_device*device,uintn_t address,bool t
 		if(used&&efi_console_write_bytes(device,bytes,used))status=EFI_DEVICE_ERROR;
 		else device->text_mode=next;
 	}
-	free(string);
 	if(!test)efi_console_mirror_mode(device);
+	return status;
+}
+
+static efi_status output_string(efi_console_device*device,uintn_t address,bool test){
+	char16*string=NULL;
+	size_t length=0;
+	int r=snapshot_string(device->state->domain,address,&string,&length);
+	if(r)return r==ENOMEM?EFI_OUT_OF_RESOURCES:EFI_INVALID_PARAMETER;
+	efi_status status=output_text(device,string,length,test);
+	free(string);
+	return status;
+}
+
+efi_status efi_console_text_write(efi_console_device*device,const char16*text){
+	if(!device||!text)return EFI_INVALID_PARAMETER;
+	mutex_lock_uninterruptible(&device->text_lock);
+	efi_status status=EFI_SUCCESS;
+	if(!__atomic_load_n(&device->present,__ATOMIC_ACQUIRE))status=EFI_DEVICE_ERROR;
+	else status=output_text(device,text,wcslen(text),false);
+	mutex_unlock(&device->text_lock);
+	return status;
+}
+
+efi_status efi_console_erase_line(efi_console_device*device){
+	static const char sequence[]="\033[2K";
+	if(!device)return EFI_INVALID_PARAMETER;
+	mutex_lock_uninterruptible(&device->text_lock);
+	efi_status status=EFI_SUCCESS;
+	if(!__atomic_load_n(&device->present,__ATOMIC_ACQUIRE))status=EFI_DEVICE_ERROR;
+	else if(efi_console_write_bytes(device,sequence,sizeof(sequence)-1))status=EFI_DEVICE_ERROR;
+	mutex_unlock(&device->text_lock);
+	return status;
+}
+
+void efi_console_mode_save(efi_console_device*device,efi_simple_text_output_mode*mode){
+	if(!device||!mode)return;
+	mutex_lock_uninterruptible(&device->text_lock);
+	*mode=device->text_mode;
+	mutex_unlock(&device->text_lock);
+}
+
+efi_status efi_console_mode_restore(efi_console_device*device,const efi_simple_text_output_mode*mode){
+	if(!device||!mode)return EFI_INVALID_PARAMETER;
+	uint64_t args[]={0,mode->cursor_col,mode->cursor_row};
+	efi_status status=efi_console_text(device,EFI_CONSOLE_TEXT_POSITION,args);
+	if(status!=EFI_SUCCESS)return status;
+	mutex_lock_uninterruptible(&device->text_lock);
+	bool visible=device->text_mode.cursor_visible;
+	mutex_unlock(&device->text_lock);
+	if(visible!=mode->cursor_visible){
+		uint64_t cursor[]={0,mode->cursor_visible?1:0};
+		status=efi_console_text(device,EFI_CONSOLE_TEXT_CURSOR,cursor);
+	}
 	return status;
 }
 

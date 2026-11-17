@@ -7,6 +7,7 @@
 #include"ifr-private.h"
 #include<kernel/firmware/efi-protocol.h>
 #include<efi/protocols/form_browser2.h>
+#include<efi/protocols/hii_popup.h>
 #include<efi/protocols/simple_text_input_ex.h>
 
 #define EFI_HII_BROWSER_STRING_UNIT_LIMIT 4096U
@@ -16,6 +17,7 @@
 typedef enum efi_form_browser_method{
 	EFI_FORM_BROWSER_SEND_FORM,
 	EFI_FORM_BROWSER_BROWSER_CALLBACK,
+	EFI_FORM_BROWSER_POPUP,
 	EFI_FORM_BROWSER_METHOD_COUNT,
 }efi_form_browser_method;
 
@@ -35,6 +37,7 @@ typedef struct efi_hii_browser_session{
 	size_t cursor;
 	efi_browser_action_request request;
 	mutex lock;
+	wait_queue wake;
 	efi_key_data keys[EFI_HII_BROWSER_KEY_CAPACITY];
 	unsigned key_head;
 	unsigned key_count;
@@ -64,11 +67,16 @@ typedef struct efi_hii_browser_session{
 
 typedef struct efi_form_browser_state{
 	efi_hii_database*hii;
+	efi_domain*domain;
 	uintn_t stubs;
 	uintn_t interface;
+	uintn_t popup_interface;
 	uintn_t handle;
 	mutex lock;
 	efi_hii_browser_session*session;
+	uint64_t popup_sequence;
+	uint64_t popup_epoch;
+	bool popup_active;
 }efi_form_browser_state;
 
 extern efi_status efi_hii_browser_method(
@@ -87,5 +95,14 @@ extern efi_status efi_hii_browser_storage_resume(
 );
 extern void efi_hii_browser_storage_release(efi_hii_browser_session*session);
 extern bool efi_hii_browser_storage_routing(const efi_hii_browser_session*session);
+extern efi_status efi_hii_popup_method(
+	efi_provider_call*call,efi_form_browser_state*state,const uint64_t*args
+);
+extern efi_status efi_hii_popup_acquire(efi_form_browser_state*state,uint64_t*sequence);
+extern void efi_hii_popup_release(efi_form_browser_state*state,uint64_t sequence);
+extern uint64_t efi_hii_popup_epoch(efi_form_browser_state*state);
+extern efi_status efi_hii_popup_method_epoch(
+	efi_provider_call*call,efi_form_browser_state*state,const uint64_t*args,uint64_t epoch
+);
 
 #endif

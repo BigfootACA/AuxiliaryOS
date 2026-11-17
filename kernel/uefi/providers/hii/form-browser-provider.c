@@ -3,13 +3,16 @@
 #include"form-browser-private.h"
 
 static const efi_guid browser_guid=EFI_FORM_BROWSER2_PROTOCOL_GUID;
+static const efi_guid popup_guid=EFI_HII_POPUP_PROTOCOL_GUID;
 
 static_assert(offsetof(efi_form_browser2_protocol,send_form)==0,
 	"FormBrowser2 SendForm slot mismatch");
 static_assert(offsetof(efi_form_browser2_protocol,browser_callback)==sizeof(uintn_t),
 	"FormBrowser2 BrowserCallback slot mismatch");
-static_assert(EFI_FORM_BROWSER_METHOD_COUNT==2,
-	"FormBrowser2 must expose exactly two function pointers");
+static_assert(offsetof(efi_hii_popup_protocol,create_popup)==sizeof(uint64_t),
+	"HII Popup CreatePopup slot mismatch");
+static_assert(EFI_FORM_BROWSER_METHOD_COUNT==3,
+	"FormBrowser provider must expose two browser and one popup methods");
 
 static void destroy_form_browser(efi_domain*domain,void*data){
 	efi_form_browser_state*state=data;
@@ -32,6 +35,7 @@ static int create_form_browser(efi_domain*domain,void**out){
 	efi_form_browser_state*state=zalloc(sizeof(*state));
 	if(!state)return ENOMEM;
 	state->hii=hii;
+	state->domain=domain;
 	mutex_init(&state->lock,"efi-form-browser");
 	efi_status status=efi_provider_stubs_create(
 		domain,EFI_PROVIDER_FORM_BROWSER,EFI_FORM_BROWSER_METHOD_COUNT,&state->stubs
@@ -39,17 +43,31 @@ static int create_form_browser(efi_domain*domain,void**out){
 	if(status!=EFI_SUCCESS)goto fail;
 	status=efi_domain_allocate_owned(domain,efi_bs_data,1,VM_READ|VM_WRITE,&state->interface);
 	if(status!=EFI_SUCCESS)goto fail;
+	state->popup_interface=state->interface+sizeof(efi_form_browser2_protocol);
 	const efi_form_browser2_protocol protocol={
 		.send_form=(efi_send_form2)state->stubs,
 		.browser_callback=(efi_browser_callback2)(state->stubs+EFI_PROVIDER_STUB_SIZE),
+	};
+	const efi_hii_popup_protocol popup={
+		.revision=EFI_HII_POPUP_PROTOCOL_REVISION,
+		.create_popup=(efi_hii_create_popup)(state->stubs+EFI_FORM_BROWSER_POPUP*EFI_PROVIDER_STUB_SIZE),
 	};
 	if(mm_copy_to_user(domain->mm,state->interface,&protocol,sizeof(protocol))){
 		status=EFI_INVALID_PARAMETER;
 		goto fail;
 	}
+	if(mm_copy_to_user(domain->mm,state->popup_interface,&popup,sizeof(popup))){
+		status=EFI_INVALID_PARAMETER;
+		goto fail;
+	}
 	state->handle=state->interface;
-	const efi_protocol_binding binding={browser_guid,state->interface};
-	status=efi_protocol_install_many(domain,&state->handle,&binding,1,false,false,NULL,NULL);
+	const efi_protocol_binding bindings[]={
+		{browser_guid,state->interface},
+		{popup_guid,state->popup_interface},
+	};
+	status=efi_protocol_install_many(
+		domain,&state->handle,bindings,ARRAY_SIZE(bindings),false,false,NULL,NULL
+	);
 	if(status!=EFI_SUCCESS)goto fail;
 	*out=state;
 	return 0;
@@ -61,6 +79,7 @@ fail:
 static unsigned form_browser_argument_count(unsigned method){
 	if(method==EFI_FORM_BROWSER_SEND_FORM)return 7;
 	if(method==EFI_FORM_BROWSER_BROWSER_CALLBACK)return 6;
+	if(method==EFI_FORM_BROWSER_POPUP)return 6;
 	return 0;
 }
 
@@ -70,6 +89,8 @@ static efi_status begin_form_browser(
 	(void)call;
 	(void)domain;
 	efi_form_browser_state*state=data;
+	if(method==EFI_FORM_BROWSER_POPUP)return args[0]==state->popup_interface?
+		efi_hii_popup_method(call,state,args):EFI_INVALID_PARAMETER;
 	if(method>=EFI_FORM_BROWSER_METHOD_COUNT||args[0]!=state->interface)
 		return EFI_INVALID_PARAMETER;
 	return efi_hii_browser_method(call,state,method,args);

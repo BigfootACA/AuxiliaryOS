@@ -94,6 +94,7 @@ struct efi_input_state{
 	mutex devices_lock;
 	uintn_t stubs;
 	uint64_t inventory_generation;
+	uint64_t key_generation;
 	spinlock worker_lock;
 	wait_queue worker_wait;
 	task*worker;
@@ -132,6 +133,7 @@ extern void efi_input_signal(efi_input_device*device,efi_input_interface interfa
 extern void efi_input_mark_removed(efi_input_device*device);
 extern void efi_input_mirror(efi_input_device*device);
 extern int efi_input_worker_start(efi_input_state*state);
+extern efi_status efi_input_worker_ensure(efi_input_state*state);
 extern void efi_input_worker_stop(efi_input_state*state);
 extern void efi_input_wake(void*context);
 extern void efi_input_process(efi_input_device*device);
@@ -142,6 +144,8 @@ extern void efi_input_keyboard_resync(efi_input_device*device);
 extern efi_status efi_input_keyboard(efi_input_device*device,efi_input_method method,const uint64_t*args);
 extern bool efi_input_keyboard_present(efi_input_state*state);
 extern efi_status efi_input_keyboard_pop(efi_input_state*state,efi_key_data*key);
+extern void efi_input_keyboard_flush(efi_input_state*state);
+extern void efi_input_wake_waiters(efi_input_state*state);
 /* Pointer methods/event helpers run with device->lock held; readiness predicates read release-published fields. */
 extern void efi_input_pointer_initialize(efi_input_device*device);
 extern void efi_input_pointer_event(efi_input_device*device,const input_event_data*event);

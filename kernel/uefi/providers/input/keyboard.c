@@ -146,6 +146,29 @@ efi_status efi_input_keyboard_pop(efi_input_state*state,efi_key_data*key){
 	return status;
 }
 
+void efi_input_wake_waiters(efi_input_state*state){
+	if(!state)return;
+	__atomic_add_fetch(&state->key_generation,1,__ATOMIC_RELEASE);
+	wait_queue_wake_all(&state->worker_wait);
+}
+
+void efi_input_keyboard_flush(efi_input_state*state){
+	if(!state)return;
+	mutex_lock_uninterruptible(&state->devices_lock);
+	for(list*l=list_first(state->devices);l;l=list_next(l)){
+		container_val(device,l,efi_input_device,node);
+		if(!__atomic_load_n(&device->keyboard,__ATOMIC_ACQUIRE)||
+			!__atomic_load_n(&device->present,__ATOMIC_ACQUIRE))continue;
+		mutex_lock_uninterruptible(&device->lock);
+		device->key_head=0;
+		__atomic_store_n(&device->key_count,0,__ATOMIC_RELEASE);
+		__atomic_store_n(&device->basic_count,0,__ATOMIC_RELEASE);
+		__atomic_store_n(&device->keyboard_error,false,__ATOMIC_RELEASE);
+		mutex_unlock(&device->lock);
+	}
+	mutex_unlock(&state->devices_lock);
+}
+
 static efi_status set_state(efi_input_device*device,uintn_t address){
 	efi_key_toggle_state toggle;
 	if(mm_copy_from_user(device->state->domain->mm,&toggle,address,sizeof(toggle)))return EFI_INVALID_PARAMETER;

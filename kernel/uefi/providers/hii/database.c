@@ -6,6 +6,7 @@
 #include"font-render-private.h"
 #include"font-ex-private.h"
 #include"config-private.h"
+#include"keyword-private.h"
 
 static const efi_guid database_guid=EFI_HII_DATABASE_PROTOCOL_GUID;
 static const efi_guid string_guid=EFI_HII_STRING_PROTOCOL_GUID;
@@ -15,6 +16,7 @@ static const efi_guid decoder_guid=EFI_HII_IMAGE_DECODER_PROTOCOL_GUID;
 static const efi_guid font_guid=EFI_HII_FONT_PROTOCOL_GUID;
 static const efi_guid font_ex_guid=EFI_HII_FONT_EX_PROTOCOL_GUID;
 static const efi_guid config_guid=EFI_HII_CONFIG_ROUTING_PROTOCOL_GUID;
+static const efi_guid keyword_guid=EFI_CONFIG_KEYWORD_HANDLER_PROTOCOL_GUID;
 static const efi_provider_continuation_ops operation_ops={
 	.resume=efi_hii_operation_advance,
 	.release=efi_hii_operation_release,
@@ -198,6 +200,9 @@ done:
 static efi_status begin_database(efi_provider_call*call,efi_domain*domain,void*data,unsigned method,const uint64_t*args){
 	(void)domain;
 	efi_hii_database*state=data;
+	if(method==EFI_HII_KEYWORD_SET||method==EFI_HII_KEYWORD_GET)
+		return args[0]==state->keyword_interface?
+			efi_hii_keyword_method(call,state,method,args):EFI_INVALID_PARAMETER;
 	if(method>=EFI_HII_CONFIG_EXTRACT&&method<EFI_HII_METHOD_COUNT){
 		if(args[0]!=state->config_interface)return EFI_INVALID_PARAMETER;
 		return efi_hii_config_method(call,state,method,args);
@@ -298,6 +303,8 @@ static unsigned argument_count(unsigned method){
 		case EFI_HII_CONFIG_BLOCK_TO:return 6;
 		case EFI_HII_CONFIG_TO_BLOCK:return 5;
 		case EFI_HII_CONFIG_ALT:return 7;
+		case EFI_HII_KEYWORD_SET:return 4;
+		case EFI_HII_KEYWORD_GET:return 6;
 		default:return 0;
 	}
 }
@@ -343,6 +350,10 @@ static int create_database(efi_domain*domain,void**out){
 	state->font_interface=state->decoder_interface+sizeof(efi_hii_image_decoder_protocol);
 	state->font_ex_interface=state->font_interface+sizeof(efi_hii_font_protocol);
 	state->config_interface=state->font_ex_interface+sizeof(efi_hii_font_ex_protocol);
+	state->keyword_interface=state->config_interface+sizeof(efi_hii_config_routing_protocol);
+	uintn_t*keyword_methods=(void*)mm_phys_to_virt(state->keyword_interface);
+	keyword_methods[0]=state->stubs+EFI_HII_KEYWORD_SET*EFI_PROVIDER_STUB_SIZE;
+	keyword_methods[1]=state->stubs+EFI_HII_KEYWORD_GET*EFI_PROVIDER_STUB_SIZE;
 	status=efi_domain_allocate_owned(domain,efi_bs_data,1,VM_READ,&state->decoder_names);
 	if(status!=EFI_SUCCESS)goto fail;
 	static const efi_guid names[]={EFI_HII_IMAGE_DECODER_NAME_PNG_GUID,EFI_HII_IMAGE_DECODER_NAME_JPEG_GUID};
@@ -354,6 +365,7 @@ static int create_database(efi_domain*domain,void**out){
 		{font_guid,state->font_interface},
 		{font_ex_guid,state->font_ex_interface},
 		{config_guid,state->config_interface},
+		{keyword_guid,state->keyword_interface},
 	};
 	status=efi_protocol_install_many(domain,&state->handle,pairs,ARRAY_SIZE(pairs),false,false,NULL,NULL);
 	if(status!=EFI_SUCCESS)goto fail;

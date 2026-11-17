@@ -32,6 +32,10 @@ bool efi_input_ready_absolute(void*context){
 
 void efi_input_signal(efi_input_device*device,efi_input_interface interface){
 	if(device->wait_events[interface])(void)efi_event_signal_pin(device->state->domain,device->wait_events[interface]);
+	if(interface==EFI_INPUT_INTERFACE_EXTENDED){
+		__atomic_add_fetch(&device->state->key_generation,1,__ATOMIC_RELEASE);
+		wait_queue_wake_all(&device->state->worker_wait);
+	}
 }
 
 void efi_input_mark_removed(efi_input_device*device){

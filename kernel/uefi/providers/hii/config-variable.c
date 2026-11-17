@@ -5,7 +5,7 @@
 #include<kernel/firmware/efi-variable.h>
 #include<kernel/crypt/crypto.h>
 
-static const uint8_t*record_path(const efi_hii_list*record,size_t*size){
+const uint8_t*efi_hii_config_record_path(const efi_hii_list*record,size_t*size){
 	for(size_t at=sizeof(efi_hii_package_list_header);at<record->size-sizeof(uint32_t);at+=efi_hii_package_size(record->bytes+at)){
 		if(efi_hii_package_type(record->bytes+at)!=EFI_HII_PACKAGE_DEVICE_PATH)continue;
 		*size=efi_hii_package_size(record->bytes+at)-sizeof(efi_hii_package_header);
@@ -127,7 +127,7 @@ efi_status efi_hii_config_variable(
 		container_val(record,l,efi_hii_list,node);
 		if(!record->live)continue;
 		size_t path_size=0;
-		const uint8_t*path=record_path(record,&path_size);
+		const uint8_t*path=efi_hii_config_record_path(record,&path_size);
 		if(!path||path_size!=header->path_size||memcmp(path,header->path,path_size))continue;
 		efi_hii_ifr ifr={0};
 		efi_status status=efi_hii_ifr_parse(record->bytes,record->size,&ifr);
@@ -214,7 +214,7 @@ efi_status efi_hii_config_variable_export(efi_hii_database*state,efi_hii_config_
 		uintn_t interface=0;
 		if(record->driver&&efi_protocol_lookup(state->domain,record->driver,&gEfiHiiConfigAccessProtocolGuid,&interface)==EFI_SUCCESS)continue;
 		size_t path_size=0;
-		const uint8_t*path=record_path(record,&path_size);
+		const uint8_t*path=efi_hii_config_record_path(record,&path_size);
 		if(!path)continue;
 		efi_hii_ifr ifr={0};
 		efi_status status=efi_hii_ifr_parse(record->bytes,record->size,&ifr);

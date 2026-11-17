@@ -7,6 +7,7 @@
 #include"../console/console-private.h"
 #include"../call-private.h"
 #include"../../execution/execution-private.h"
+#include<kernel/core/log.h>
 #include<kernel/firmware/efi-protocol.h>
 #include<kernel/task/task.h>
 #include<kernel/firmware/efi-variable.h>
@@ -621,6 +622,10 @@ static efi_status session_install(
 	efi_form_browser_state*state,efi_hii_browser_session*session,efi_provider_call*call
 ){
 	mutex_lock_uninterruptible(&state->lock);
+	if(state->popup_active){
+		mutex_unlock(&state->lock);
+		return EFI_ACCESS_DENIED;
+	}
 	efi_hii_browser_session*previous=state->session;
 	if(previous&&session_active(previous)){
 		if(!call||previous->owner!=task_current()||(!previous->callback_question&&!previous->storage)){
@@ -794,13 +799,19 @@ void efi_hii_browser_clear(efi_form_browser_state*state){
 	mutex_lock_uninterruptible(&state->lock);
 	efi_hii_browser_session*session=state->session;
 	state->session=NULL;
+	state->popup_sequence++;
+	state->popup_epoch++;
+	state->popup_active=false;
 	for(efi_hii_browser_session*current=session;current;current=current->parent){
 		mutex_lock_uninterruptible(&current->lock);
 		__atomic_store_n(&current->closing,true,__ATOMIC_RELEASE);
 		__atomic_store_n(&current->active,false,__ATOMIC_RELEASE);
 		mutex_unlock(&current->lock);
+		wait_queue_wake_all(&current->wake);
 	}
 	mutex_unlock(&state->lock);
+	efi_input_state*input=efi_provider_state(state->domain,EFI_PROVIDER_INPUT);
+	if(input)efi_input_wake_waiters(input);
 	if(session)session_release(session);
 }
 
@@ -832,6 +843,7 @@ static efi_status queue_key(efi_hii_browser_session*session,const efi_key_data*k
 	session->keys[(session->key_head+session->key_count)%EFI_HII_BROWSER_KEY_CAPACITY]=*key;
 	session->key_count++;
 	mutex_unlock(&session->lock);
+	wait_queue_wake_all(&session->wake);
 	return EFI_SUCCESS;
 }
 
@@ -1148,6 +1160,69 @@ static void browser_tokens_clear(efi_hii_browser_session*session){
 	efi_provider_call_put(session->hii->domain,instance);
 }
 
+static efi_status browser_wait_key(
+	efi_hii_browser_session*session,efi_input_state*input,efi_key_data*key
+){
+	bool warned=false;
+	for(;;){
+		if(!session_active(session))return EFI_ABORTED;
+		if(pop_queued_key(session,key))return EFI_SUCCESS;
+		if(!efi_event_live(session->hii->domain))return EFI_ABORTED;
+		uint64_t generation=0;
+		if(input){
+			generation=__atomic_load_n(&input->key_generation,__ATOMIC_ACQUIRE);
+			efi_status status=efi_input_keyboard_pop(input,key);
+			if(status==EFI_SUCCESS)return EFI_SUCCESS;
+			if(status==EFI_DEVICE_ERROR){
+				if(!warned){
+					log_warn("EFI HII form browser: keyboard queue overflow; waiting for input");
+					warned=true;
+				}
+				continue;
+			}
+			if(status!=EFI_NOT_READY)return status;
+		}
+		wait_queue_entry entries[2];
+		wait_queue*queues[]={&session->wake,input?&input->worker_wait:NULL};
+		int r=wait_queue_prepare_many(entries,queues,input?2:1,0,false);
+		if(r)return r==EINTR?EFI_ABORTED:EFI_DEVICE_ERROR;
+		if(!session_active(session)){
+			wait_queue_cancel_prepared();
+			return EFI_ABORTED;
+		}
+		if(pop_queued_key(session,key)){
+			wait_queue_cancel_prepared();
+			return EFI_SUCCESS;
+		}
+		if(input&&__atomic_load_n(&input->key_generation,__ATOMIC_ACQUIRE)!=generation){
+			wait_queue_cancel_prepared();
+			continue;
+		}
+		if(input){
+			efi_status status=efi_input_keyboard_pop(input,key);
+			if(status==EFI_SUCCESS){
+				wait_queue_cancel_prepared();
+				return EFI_SUCCESS;
+			}
+			if(status==EFI_DEVICE_ERROR){
+				wait_queue_cancel_prepared();
+				if(!warned){
+					log_warn("EFI HII form browser: keyboard queue overflow; waiting for input");
+					warned=true;
+				}
+				continue;
+			}
+			if(status!=EFI_NOT_READY){
+				wait_queue_cancel_prepared();
+				return status;
+			}
+		}
+		r=wait_queue_sleep_prepared();
+		if(r==EINTR)return EFI_ABORTED;
+		if(r)return EFI_DEVICE_ERROR;
+	}
+}
+
 static efi_status browser_run(
 	efi_provider_call*call,efi_hii_database*hii,efi_hii_browser_session*session
 ){
@@ -1164,7 +1239,13 @@ static efi_status browser_run(
 		__atomic_store_n(&session->ready,true,__ATOMIC_RELEASE);
 	}
 	efi_input_state*input=efi_provider_state(hii->domain,EFI_PROVIDER_INPUT);
-	if(input)(void)efi_input_worker_start(input);
+	if(input){
+		efi_status status=efi_input_worker_ensure(input);
+		if(status!=EFI_SUCCESS){
+			__atomic_store_n(&session->active,false,__ATOMIC_RELEASE);
+			return status;
+		}
+	}
 	if(!session->callbacks_started){
 		session->callbacks_started=true;
 		efi_status status=callback_start(call,session,EFI_BROWSER_ACTION_FORM_OPEN);
@@ -1173,11 +1254,12 @@ static efi_status browser_run(
 	while(session_active(session)){
 		if(!efi_event_live(hii->domain))return EFI_ABORTED;
 		efi_key_data key;
-		efi_status status=EFI_SUCCESS;
-		if(pop_queued_key(session,&key))status=apply_key(call,session,&key);
-		else if(input&&efi_input_keyboard_pop(input,&key)==EFI_SUCCESS)
-			status=apply_key(call,session,&key);
-		else task_msleep(1);
+		efi_status status=browser_wait_key(session,input,&key);
+		if(status!=EFI_SUCCESS){
+			if(!session_active(session))break;
+			return status;
+		}
+		status=apply_key(call,session,&key);
 		if(call&&efi_provider_call_pending(call))return EFI_NOT_READY;
 		if(status!=EFI_SUCCESS&&!session_active(session))
 			return status;
@@ -1276,6 +1358,7 @@ static efi_status send_form(
 	session->refs=1;
 	session->hii=hii;
 	mutex_init(&session->lock,"efi-form-browser");
+	session->wake=(wait_queue)wait_queue_initiator("efi-form-browser-wake");
 	efi_provider_instance*hii_instance=efi_provider_call_get(
 		hii->domain,EFI_PROVIDER_HII_DATABASE,EFI_PROVIDER_CALL_CONTEXT
 	);
@@ -1876,6 +1959,10 @@ efi_status efi_hii_browser_key(efi_form_browser_state*state,const efi_key_data*k
 	if(!session)return EFI_NOT_READY;
 	efi_status status=queue_key(session,key);
 	session_release(session);
+	if(status==EFI_SUCCESS){
+		efi_input_state*input=efi_provider_state(state->domain,EFI_PROVIDER_INPUT);
+		if(input)efi_input_wake_waiters(input);
+	}
 	return status;
 }
 

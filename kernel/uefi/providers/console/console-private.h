@@ -122,6 +122,10 @@ static inline uintn_t efi_console_stub(efi_console_state*state,efi_console_metho
 
 extern void efi_console_mirror_mode(efi_console_device*device);
 extern int efi_console_write_bytes(efi_console_device*device,const void*data,size_t length);
+extern efi_status efi_console_text_write(efi_console_device*device,const char16*text);
+extern efi_status efi_console_erase_line(efi_console_device*device);
+extern void efi_console_mode_save(efi_console_device*device,efi_simple_text_output_mode*mode);
+extern efi_status efi_console_mode_restore(efi_console_device*device,const efi_simple_text_output_mode*mode);
 extern efi_status efi_console_text(efi_console_device*device,efi_console_method method,const uint64_t*args);
 extern efi_status efi_console_input(efi_console_device*device,efi_console_method method,const uint64_t*args);
 extern int efi_console_publish_device(efi_console_state*state,const tty_record*record,efi_console_device**output);

@@ -141,6 +141,7 @@ extern efi_status efi_provider_call_bind(efi_provider_call*call,const efi_provid
 extern efi_status efi_provider_call_unbind(efi_provider_call*call);
 extern bool efi_provider_call_pending(const efi_provider_call*call);
 extern task*efi_provider_call_owner(efi_provider_call*call);
+extern efi_tpl efi_provider_call_tpl(const efi_provider_call*call);
 extern struct efi_image_record*efi_provider_call_image_get(efi_provider_call*call,uintn_t function);
 extern efi_status efi_provider_call_upcall(
 	efi_provider_call*call,struct efi_image_record*record,uintn_t function,const uintn_t*args,unsigned count

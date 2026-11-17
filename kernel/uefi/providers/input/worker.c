@@ -104,6 +104,15 @@ int efi_input_worker_start(efi_input_state*state){
 	return r;
 }
 
+efi_status efi_input_worker_ensure(efi_input_state*state){
+	if(!state)return EFI_DEVICE_ERROR;
+	int r=efi_input_worker_start(state);
+	if(!r)return EFI_SUCCESS;
+	if(r==ECANCELED||!efi_event_live(state->domain))return EFI_ABORTED;
+	if(r==ENOMEM)return EFI_OUT_OF_RESOURCES;
+	return EFI_DEVICE_ERROR;
+}
+
 void efi_input_worker_stop(efi_input_state*state){
 	uintn_t flags=spinlock_lock_irqsave(&state->worker_lock);
 	state->worker_stopping=true;

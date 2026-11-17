@@ -40,6 +40,7 @@ typedef struct efi_hii_config_buffer{
 
 extern int efi_hii_config_hex(char16 character);
 extern efi_status efi_hii_config_read(efi_hii_database*state,uintn_t address,char16**text,size_t*units);
+extern const uint8_t*efi_hii_config_record_path(const efi_hii_list*record,size_t*size);
 extern efi_status efi_hii_config_append(efi_hii_config_buffer*buffer,const char16*text,size_t units);
 extern efi_status efi_hii_config_header_build(
 	efi_hii_config_buffer*buffer,const efi_hii_ifr_store*store,const uint8_t*path,size_t size

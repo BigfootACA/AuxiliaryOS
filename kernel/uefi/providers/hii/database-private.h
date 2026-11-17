@@ -60,6 +60,8 @@ typedef enum efi_hii_database_method{
 	EFI_HII_CONFIG_BLOCK_TO,
 	EFI_HII_CONFIG_TO_BLOCK,
 	EFI_HII_CONFIG_ALT,
+	EFI_HII_KEYWORD_SET,
+	EFI_HII_KEYWORD_GET,
 	EFI_HII_METHOD_COUNT,
 }efi_hii_database_method;
 
@@ -100,6 +102,7 @@ typedef struct efi_hii_database{
 	uintn_t font_interface;
 	uintn_t font_ex_interface;
 	uintn_t config_interface;
+	uintn_t keyword_interface;
 	list*font_cursors;
 	size_t font_cursor_count;
 	list*image_views;
@@ -109,6 +112,7 @@ typedef struct efi_hii_database{
 	size_t handles;
 	size_t notification_handles;
 	size_t bytes;
+	size_t keyword_elements;
 	uint8_t*current_layout;
 	size_t current_size;
 }efi_hii_database;
@@ -176,6 +180,10 @@ extern efi_status efi_hii_publish_packages(
 
 static inline bool efi_hii_output(efi_hii_database*state,uintn_t address,size_t size){
 	return efi_service_protocol_output(state->domain->mm,address,size);
+}
+
+static inline bool efi_hii_runtime_available(efi_domain*domain){
+	return domain&&__atomic_load_n(&domain->runtime_phase,__ATOMIC_ACQUIRE)==EFI_DOMAIN_BOOT_SERVICES;
 }
 
 #endif
