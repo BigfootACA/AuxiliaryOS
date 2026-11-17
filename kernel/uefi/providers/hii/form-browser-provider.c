@@ -21,6 +21,11 @@ static void destroy_form_browser(efi_domain*domain,void*data){
 	free(state);
 }
 
+static void quiesce_form_browser(efi_domain*domain,void*data){
+	(void)domain;
+	efi_hii_browser_clear(data);
+}
+
 static int create_form_browser(efi_domain*domain,void**out){
 	efi_hii_database*hii=efi_provider_state(domain,EFI_PROVIDER_HII_DATABASE);
 	if(!hii)return ENODEV;
@@ -75,6 +80,7 @@ static const efi_provider_ops form_browser_provider={
 	.dependencies=EFI_PROVIDER_DEPEND_HII_DATABASE,
 	.create=create_form_browser,
 	.destroy=destroy_form_browser,
+	.quiesce=quiesce_form_browser,
 	.argument_count=form_browser_argument_count,
 	.begin=begin_form_browser,
 	.concurrent_calls=true,
