@@ -1796,8 +1796,14 @@ static void block_object_tests(void){
 	check(!identity_method(path,"Snapshot",NULL,0,&rlen)&&
 		ipcbus_view_count(ipcbus_view_get(ipcbus_view_root(reply,rlen,NULL),"statistics"))>=6,
 		"block Snapshot returns info, state, and statistics");
-	check(!del_disk(disk),"remove the synthetic block inventory fixture");
-	disk=NULL;
+	for(unsigned attempt=0;attempt<100;attempt++){
+		r=del_disk(disk);
+		if(r!=EBUSY)break;
+		task_msleep(10);
+	}
+	if(r)log_error("synthetic block removal returned %d",r);
+	check(!r,"remove the synthetic block inventory fixture");
+	if(!r)disk=NULL;
 	block_objects_flush();
 	check(ipcbus_kproperty_get(path,"Info",value,sizeof(value),&len,NULL)==ENOENT,
 		"block removal retires the inventory leaf");
