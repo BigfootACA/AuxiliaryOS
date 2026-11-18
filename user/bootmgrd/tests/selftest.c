@@ -27,10 +27,16 @@ static unsigned disks;
 static unsigned*boot_calls;
 static char set_variable[32];
 static int64_t set_attributes;
-static char set_data[16];
+static char set_data[268];
 static size_t set_data_len;
 static unsigned set_calls;
+static unsigned item_calls;
+static unsigned item_reads;
 static unsigned set_failure;
+static bool fake_bad_option;
+static bool fake_many_options;
+static bool fake_variable_read_failure;
+static bool fake_rollback_failure;
 static char set_names[32][16];
 static unsigned set_names_count;
 static bootmgrd server;
@@ -74,29 +80,68 @@ static int fake_boot(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*statu
 
 static int fake_variables(int bus,ipcbus_writer*writer){
 	static const uint8_t guid[16]={0};
+	static const uint8_t valid_option[]={
+		0x01,0x00,0x00,0x00,0x04,0x00,
+		'X',0,0,0,0x7f,0xff,0x04,0x00,
+	};
+	static const uint8_t boot_name[]={
+		'B',0,'o',0,'o',0,'t',0,'0',0,'0',0,'0',0,'0',0,0,0,
+	};
+	static const uint8_t order_name[]={
+		'B',0,'o',0,'o',0,'t',0,'O',0,'r',0,'d',0,'e',0,'r',0,0,0,
+	};
+	static const uint8_t odd_name[]={
+		'B',0,'o',0,'o',0,'t',0,'0',0,'0',0,'0',0,'2',0,0,
+	};
+	static const uint8_t unterminated_name[]={
+		'B',0,'o',0,'o',0,'t',0,'0',0,'0',0,'0',0,'3',0,
+	};
+	static const uint8_t boot_order[]={1,0,0,0};
+	static const uint8_t driver_order[]={1,0};
 	(void)bus;
+	if(fake_variable_read_failure)return -EIO;
 	ipcbus_write_map_begin(writer);
 	ipcbus_write_key(writer,"Variables");
 	ipcbus_write_array_begin(writer);
 	ipcbus_write_map_begin(writer);
 	ipcbus_write_key(writer,"Name");
-	ipcbus_write_string(writer,"Boot0000");
+	ipcbus_write_blob(writer,boot_name,sizeof(boot_name));
 	ipcbus_write_key(writer,"Guid");
 	ipcbus_write_blob(writer,global_guid,sizeof(global_guid));
 	ipcbus_write_key(writer,"Attributes");
 	ipcbus_write_int(writer,7);
 	ipcbus_write_key(writer,"Data");
-	ipcbus_write_blob(writer,"secret",6);
+	ipcbus_write_blob(writer,valid_option,sizeof(valid_option));
 	ipcbus_write_map_end(writer);
 	ipcbus_write_map_begin(writer);
 	ipcbus_write_key(writer,"Name");
-	ipcbus_write_string(writer,"BootOrder");
+	ipcbus_write_blob(writer,order_name,sizeof(order_name));
 	ipcbus_write_key(writer,"Guid");
 	ipcbus_write_blob(writer,global_guid,sizeof(global_guid));
 	ipcbus_write_key(writer,"Attributes");
 	ipcbus_write_int(writer,7);
 	ipcbus_write_key(writer,"Data");
-	ipcbus_write_blob(writer,"0000",4);
+	ipcbus_write_blob(writer,boot_order,sizeof(boot_order));
+	ipcbus_write_map_end(writer);
+	ipcbus_write_map_begin(writer);
+	ipcbus_write_key(writer,"Name");
+	ipcbus_write_string(writer,"DriverOrder");
+	ipcbus_write_key(writer,"Guid");
+	ipcbus_write_blob(writer,global_guid,sizeof(global_guid));
+	ipcbus_write_key(writer,"Attributes");
+	ipcbus_write_int(writer,7);
+	ipcbus_write_key(writer,"Data");
+	ipcbus_write_blob(writer,driver_order,sizeof(driver_order));
+	ipcbus_write_map_end(writer);
+	ipcbus_write_map_begin(writer);
+	ipcbus_write_key(writer,"Name");
+	ipcbus_write_string(writer,"Driver0001");
+	ipcbus_write_key(writer,"Guid");
+	ipcbus_write_blob(writer,global_guid,sizeof(global_guid));
+	ipcbus_write_key(writer,"Attributes");
+	ipcbus_write_int(writer,7);
+	ipcbus_write_key(writer,"Data");
+	ipcbus_write_blob(writer,valid_option,sizeof(valid_option));
 	ipcbus_write_map_end(writer);
 	ipcbus_write_map_begin(writer);
 	ipcbus_write_key(writer,"Name");
@@ -128,6 +173,48 @@ static int fake_variables(int bus,ipcbus_writer*writer){
 	ipcbus_write_key(writer,"Data");
 	ipcbus_write_blob(writer,"vendorsecret",12);
 	ipcbus_write_map_end(writer);
+	if(fake_bad_option){
+		ipcbus_write_map_begin(writer);
+		ipcbus_write_key(writer,"Name");
+		ipcbus_write_string(writer,"Boot0002");
+		ipcbus_write_key(writer,"Guid");
+		ipcbus_write_blob(writer,global_guid,sizeof(global_guid));
+		ipcbus_write_key(writer,"Attributes");
+		ipcbus_write_int(writer,7);
+		ipcbus_write_key(writer,"Data");
+		ipcbus_write_blob(writer,"bad",3);
+		ipcbus_write_map_end(writer);
+	}
+	if(fake_many_options){
+		for(unsigned index=1;index<=32;index++){
+			char name[16];
+			snprintf(name,sizeof(name),"Boot%04X",index);
+			ipcbus_write_map_begin(writer);
+			ipcbus_write_key(writer,"Name");
+			ipcbus_write_string(writer,name);
+			ipcbus_write_key(writer,"Guid");
+			ipcbus_write_blob(writer,global_guid,sizeof(global_guid));
+			ipcbus_write_key(writer,"Attributes");
+			ipcbus_write_int(writer,7);
+			ipcbus_write_key(writer,"Data");
+			ipcbus_write_blob(writer,valid_option,sizeof(valid_option));
+			ipcbus_write_map_end(writer);
+		}
+	}
+	{
+		const void*names[]={odd_name,unterminated_name};
+		const size_t sizes[]={sizeof(odd_name),sizeof(unterminated_name)};
+		for(size_t index=0;index<2;index++){
+			ipcbus_write_map_begin(writer);
+			ipcbus_write_key(writer,"Name");
+			ipcbus_write_blob(writer,names[index],sizes[index]);
+			ipcbus_write_key(writer,"Guid");
+			ipcbus_write_blob(writer,global_guid,sizeof(global_guid));
+			ipcbus_write_key(writer,"Attributes");
+			ipcbus_write_int(writer,7);
+			ipcbus_write_map_end(writer);
+		}
+	}
 	ipcbus_write_array_end(writer);
 	ipcbus_write_key(writer,"StorageUsed");
 	ipcbus_write_int(writer,4);
@@ -141,15 +228,30 @@ static int fake_set_variable(int bus,ipcbus_writer*writer){
 	const char*name=ipcbus_view_string(ipcbus_view_get(value,"Name"),NULL);
 	(void)bus;(void)writer;
 	set_calls++;
-	if(set_calls==set_failure)return -EIO;
+	if(set_calls==set_failure||(fake_rollback_failure&&set_calls==set_failure+1U))
+		return -EIO;
 	if(!name)return -EINVAL;
 	if(set_names_count<32U)
 		snprintf(set_names[set_names_count++],sizeof(set_names[0]),"%s",name);
 	snprintf(set_variable,sizeof(set_variable),"%s",name);
 	(void)ipcbus_view_int(ipcbus_view_get(value,"Attributes"),&set_attributes);
+	set_data_len=0;
 	data=ipcbus_view_blob(ipcbus_view_get(value,"Data"),&set_data_len);
 	if(data)memcpy(set_data,data,MIN(set_data_len,sizeof(set_data)));
 	return 0;
+}
+
+static int fake_update_items(int bus,ipcbus_view request){
+	(void)bus;(void)request;
+	item_calls++;
+	return 0;
+}
+
+static int fake_read_items(int bus,ipcbus_writer*writer){
+	(void)bus;
+	item_reads++;
+	ipcbus_write_map_begin(writer);ipcbus_write_map_end(writer);
+	return writer->error?-writer->error:0;
 }
 
 static const bootmgrd_ops fake_ops={
@@ -157,6 +259,8 @@ static const bootmgrd_ops fake_ops={
 	.boot=fake_boot,
 	.efi_variables=fake_variables,
 	.efi_set_variable=fake_set_variable,
+	.update_items=fake_update_items,
+	.read_items=fake_read_items,
 	.efi=TEST_EFI,
 	.devices=TEST_DEVICES,
 };
@@ -246,6 +350,7 @@ typedef struct call_reply{
 	size_t variable_count;
 	bool variable_data;
 	bool vendor_variable;
+	bool order_variable;
 	bool partial_write;
 }call_reply;
 
@@ -269,6 +374,7 @@ static void on_reply(int bus,int async,const ipcbus_message*message,void*userdat
 		if(ipcbus_view_get(item,"Data").at)reply->variable_data=true;
 		if(item_name&&(!strcmp(item_name,"TestVar")||!strcmp(item_name,"VendorVar")))
 			reply->vendor_variable=true;
+		if(item_name&&!strcmp(item_name,"BootOrder"))reply->order_variable=true;
 	}
 }
 
@@ -573,6 +679,13 @@ static void test_boot(void){
 	saved=geteuid();
 	check(drop_to(BOOTMGRD_BOOT_GID,false),"a process outside the boot group");
 	calls=*boot_calls;
+	item_calls=0;item_reads=0;
+	reply=call("ReadItems",NULL);
+	check(reply.done&&reply.status==-EACCES&&!item_reads,
+		"a process outside the boot group cannot read boot items");
+	reply=call("UpdateItems","ignored");
+	check(reply.done&&reply.status==-EACCES&&!item_calls,
+		"a process outside the boot group cannot change boot items");
 	reply=call("Boot","disk0");
 	check(reply.done&&reply.status==-EACCES,"cannot hand the machine to another OS");
 	check(*boot_calls==calls,"and never starts an image for it");
@@ -580,6 +693,12 @@ static void test_boot(void){
 		"nor read where the EFI runtime is in memory");
 	check(restore_root(),"the test restores its own user");
 	check(drop_to(BOOTMGRD_BOOT_GID,true),"a member of the boot group");
+	reply=call("ReadItems",NULL);
+	check(reply.done&&reply.status==0&&item_reads==1,
+		"the boot group reads boot items through the daemon backend");
+	reply=call("UpdateItems","ignored");
+	check(reply.done&&reply.status==0&&item_calls==1,
+		"the boot group changes boot items through the daemon backend");
 	reply=call("Boot","disk0");
 	check(reply.done&&reply.status==0&&reply.exit_code==7,
 		"starts an entry through bootmgrd without /kernel/efi");
@@ -637,6 +756,18 @@ static void test_efi_api(void){
 	static const uint8_t missing_description_end[]={
 		0x01,0x00,0x00,0x00,0x04,0x00,'X',0,
 	};
+	static const uint8_t invalid_description_high[]={
+		0x01,0x00,0x00,0x00,0x04,0x00,
+		0x00,0xd8,0,0,0x7f,0xff,0x04,0x00,
+	};
+	static const uint8_t invalid_description_low[]={
+		0x01,0x00,0x00,0x00,0x04,0x00,
+		0x00,0xdc,0,0,0x7f,0xff,0x04,0x00,
+	};
+	static const uint8_t valid_description_pair[]={
+		0x01,0x00,0x00,0x00,0x04,0x00,
+		0x3d,0xd8,0x00,0xde,0,0,0x7f,0xff,0x04,0x00,
+	};
 	static const uint8_t invalid_node_length[]={
 		0x01,0x00,0x00,0x00,0x04,0x00,
 		'X',0,0,0,0x7f,0xff,0xff,0xff,
@@ -645,12 +776,48 @@ static void test_efi_api(void){
 		0x01,0x00,0x00,0x00,0xff,0xff,
 		'X',0,0,0,0x7f,0xff,0x04,0x00,
 	};
+	static const uint8_t empty_instance[]={
+		1,0,0,0,8,0,0,0,0x7f,1,4,0,0x7f,0xff,4,0,
+	};
+	static const uint8_t truncated_pci[]={
+		1,0,0,0,8,0,0,0,1,1,4,0,0x7f,0xff,4,0,
+	};
+	static const uint8_t truncated_bbs[]={
+		1,0,0,0,8,0,0,0,5,1,4,0,0x7f,0xff,4,0,
+	};
+	static const uint8_t unterminated_file_path[]={
+		1,0,0,0,10,0,0,0,4,4,6,0,'X',0,0x7f,0xff,4,0,
+	};
+	static const uint8_t valid_uri[]={
+		1,0,0,0,16,0,'U',0,0,0,3,0x18,12,0,
+		'h','t','t','p',':','/','/','x',0x7f,0xff,4,0,
+	};
+	static const uint8_t multi_instance[]={
+		1,0,0,0,20,0,'X',0,0,0,
+		1,1,6,0,0,0,0x7f,1,4,0,
+		1,1,6,0,1,0,0x7f,0xff,4,0,
+	};
+	static const uint8_t multi_instance_no_end[]={
+		1,0,0,0,20,0,'X',0,0,0,
+		1,1,6,0,0,0,0x7f,1,4,0,
+		1,1,6,0,1,0,0x7f,1,4,0,
+	};
+	static const uint8_t unterminated_bbs[]={
+		1,0,0,0,13,0,0,0,5,1,9,0,2,0,0,0,'X',0x7f,0xff,4,0,
+	};
+	static const uint8_t empty_bbs[]={
+		1,0,0,0,12,0,0,0,5,1,8,0,2,0,0,0,0x7f,0xff,4,0,
+	};
+	static const uint8_t truncated_firmware_guid[]={
+		1,0,0,0,8,0,0,0,4,6,4,0,0x7f,0xff,4,0,
+	};
 	static const uint8_t option_with_data[]={
 		0x01,0x00,0x00,0x00,0x04,0x00,
 		'X',0,0,0,0x7f,0xff,0x04,0x00,0xaa,0xbb,
 	};
 	static const uint8_t other_guid[16]={1};
 	static uint8_t large[64U*1024U+1U];
+	static uint8_t long_device_path[268];
 	static char long_name[257]={"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 		"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 		"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -661,7 +828,8 @@ static void test_efi_api(void){
 	};
 	call_reply reply=call("EfiVariables",NULL);
 	uid_t saved;
-	check(reply.done&&reply.status==0&&reply.variable_count==2&&!strcmp(reply.variable,"Boot0000")&&
+	check(reply.done&&reply.status==0&&reply.variable_count==2&&reply.order_variable&&
+		!strcmp(reply.variable,"Boot0000")&&
 		!reply.variable_data&&!reply.vendor_variable,
 		"the menu sees boot variables, without vendor data or payloads");
 	set_variable[0]=0;
@@ -691,12 +859,76 @@ static void test_efi_api(void){
 	write.data=missing_description_end;
 	write.data_len=sizeof(missing_description_end);
 	rejected(&write,-EINVAL,"an unterminated load-option description is refused");
+	write.data=invalid_description_high;
+	write.data_len=sizeof(invalid_description_high);
+	rejected(&write,-EINVAL,"a high surrogate without its pair is refused");
+	write.data=invalid_description_low;
+	write.data_len=sizeof(invalid_description_low);
+	rejected(&write,-EINVAL,"an isolated low surrogate is refused");
+	write.data=valid_description_pair;
+	write.data_len=sizeof(valid_description_pair);
+	set_calls=0;
+	reply=set_efi(&write);
+	check(reply.done&&reply.status==0&&set_calls==1&&
+		set_data_len==sizeof(valid_description_pair)&&
+		!memcmp(set_data,valid_description_pair,sizeof(valid_description_pair)),
+		"a paired surrogate in a load-option description is preserved");
 	write.data=invalid_node_length;
 	write.data_len=sizeof(invalid_node_length);
 	rejected(&write,-EINVAL,"an out-of-bounds device-path node is refused");
 	write.data=invalid_path_length;
 	write.data_len=sizeof(invalid_path_length);
 	rejected(&write,-EINVAL,"an out-of-bounds device-path list is refused");
+	write.data=empty_instance;write.data_len=sizeof(empty_instance);
+	rejected(&write,-EINVAL,"an empty device-path instance is refused");
+	write.data=truncated_pci;write.data_len=sizeof(truncated_pci);
+	rejected(&write,-EINVAL,"a truncated PCI device-path node is refused");
+	write.data=truncated_bbs;write.data_len=sizeof(truncated_bbs);
+	rejected(&write,-EINVAL,"a truncated BBS device-path node is refused");
+	write.data=unterminated_file_path;write.data_len=sizeof(unterminated_file_path);
+	rejected(&write,-EINVAL,"an unterminated file-path node is refused");
+	write.data=valid_uri;write.data_len=sizeof(valid_uri);
+	set_calls=0;
+	reply=set_efi(&write);
+	check(reply.done&&reply.status==0&&set_calls==1&&
+		set_data_len==sizeof(valid_uri)&&!memcmp(set_data,valid_uri,sizeof(valid_uri)),
+		"a URI node may omit its NUL terminator");
+	write.data=multi_instance;write.data_len=sizeof(multi_instance);
+	set_calls=0;
+	reply=set_efi(&write);
+	check(reply.done&&reply.status==0&&set_calls==1&&
+		set_data_len==sizeof(multi_instance)&&
+		!memcmp(set_data,multi_instance,sizeof(multi_instance)),
+		"multiple device-path instances with End Entire are accepted");
+	write.data=multi_instance_no_end;write.data_len=sizeof(multi_instance_no_end);
+	rejected(&write,-EINVAL,"a device-path list without End Entire is refused");
+	write.data=unterminated_bbs;write.data_len=sizeof(unterminated_bbs);
+	rejected(&write,-EINVAL,"a BBS node without a NUL terminator is refused");
+	write.data=empty_bbs;write.data_len=sizeof(empty_bbs);
+	rejected(&write,-EINVAL,"a BBS node without its description string is refused");
+	write.data=truncated_firmware_guid;write.data_len=sizeof(truncated_firmware_guid);
+	rejected(&write,-EINVAL,"a truncated firmware-volume GUID node is refused");
+	long_device_path[0]=1;
+	long_device_path[1]=1;
+	long_device_path[4]=4;
+	long_device_path[5]=1;
+	long_device_path[8]=3;
+	long_device_path[9]=10;
+	long_device_path[11]=1;
+	long_device_path[264]=0x7f;
+	long_device_path[265]=0xff;
+	long_device_path[266]=4;
+	write.data=long_device_path;
+	write.data_len=sizeof(long_device_path);
+	set_calls=0;
+	reply=set_efi(&write);
+	check(reply.done&&reply.status==0&&set_calls==1&&
+		set_data_len==sizeof(long_device_path)&&
+		!memcmp(set_data,long_device_path,sizeof(long_device_path)),
+		"little-endian multi-byte device-path lengths are preserved");
+	long_device_path[4]=1;
+	long_device_path[5]=4;
+	rejected(&write,-EINVAL,"an oversized little-endian path length is refused");
 	write.data=option_with_data;
 	write.data_len=sizeof(option_with_data);
 	set_calls=0;
@@ -727,6 +959,13 @@ static void test_efi_api(void){
 		reply=set_efi_batch(&first,&second);
 		check(reply.done&&reply.status==-EACCES&&set_calls==0,
 			"a batch preserves the policy error and writes nothing");
+		second=first;
+		second.attributes=0;
+		second.data="";
+		second.data_len=0;
+		reply=set_efi_batch(&first,&second);
+		check(reply.done&&reply.status==-EEXIST&&set_calls==0,
+			"a batch cannot write and delete the same variable");
 	}
 	write.name="Boot0003";
 	write.data=load_option;
@@ -748,11 +987,108 @@ static void test_efi_api(void){
 		set_calls=0,set_failure=2;
 		set_names_count=0;
 		reply=set_efi_batch(&write,&second);
-		check(reply.done&&reply.status==-ENOTRECOVERABLE&&reply.partial_write&&set_calls==2&&
-			set_names_count==1&&!strcmp(set_names[0],"Boot0003"),
-			"backend failure after a partial batch is reported");
+		check(reply.done&&reply.status==-EIO&&!reply.partial_write&&set_calls==3&&
+			set_names_count==2&&!strcmp(set_names[0],"Boot0003")&&
+			!strcmp(set_names[1],"Boot0003")&&!set_attributes&&!set_data_len,
+			"a failed batch deletes the variable it had already created");
+		set_calls=0,set_names_count=0,fake_rollback_failure=true;
+		reply=set_efi_batch(&write,&second);
+		check(reply.done&&reply.status==-ENOTRECOVERABLE&&reply.partial_write&&
+			set_calls==3&&set_names_count==1&&!strcmp(set_names[0],"Boot0003"),
+			"a failed rollback is reported as a partial write");
+		fake_rollback_failure=false;
 		set_failure=0;
 	}
+	{
+		static const uint8_t existing[]={0,0},missing[]={1,0},malformed[]={2,0};
+		static uint8_t long_order[33U*2U];
+		efi_write order={.name="BootOrder",.guid=global_guid,
+			.guid_len=sizeof(global_guid),.data=existing,.data_len=sizeof(existing),
+			.attributes=7,.has_attributes=true};
+		efi_write option={.name="Boot0001",.guid=global_guid,
+			.guid_len=sizeof(global_guid),.data=load_option,.data_len=sizeof(load_option),
+			.attributes=7,.has_attributes=true};
+		set_calls=0;
+		reply=set_efi(&order);
+		check(reply.done&&reply.status==0&&set_calls==1,
+			"BootOrder accepts an existing valid firmware option");
+		order.name="BootNext";
+		set_calls=0;
+		reply=set_efi(&order);
+		check(reply.done&&reply.status==0&&set_calls==1,
+			"BootNext accepts an existing valid firmware option");
+		order.data=missing;
+		set_calls=0;
+		reply=set_efi(&order);
+		check(reply.done&&reply.status==-ENOENT&&!set_calls,
+			"BootNext rejects a missing firmware option");
+		order.name="BootOrder";
+		order.data=missing;
+		set_calls=0;
+		reply=set_efi(&order);
+		check(reply.done&&reply.status==-ENOENT&&!set_calls,
+			"BootOrder rejects a missing firmware option");
+		order.data=malformed;
+		fake_bad_option=true;
+		reply=set_efi(&order);
+		fake_bad_option=false;
+		check(reply.done&&reply.status==-EINVAL&&!set_calls,
+			"BootOrder rejects a malformed firmware option");
+		order.data=existing;
+		fake_variable_read_failure=true;
+		reply=set_efi(&order);
+		fake_variable_read_failure=false;
+		check(reply.done&&reply.status==-EIO&&!set_calls,
+			"a firmware option read failure prevents the write");
+		order.name="DriverOrder";
+		order.data=existing;
+		reply=set_efi(&order);
+		check(reply.done&&reply.status==-ENOENT&&!set_calls,
+			"DriverOrder rejects a missing firmware option");
+		order.name="BootOrder";
+		order.data=missing;
+		set_names_count=0;
+		reply=set_efi_batch(&option,&order);
+		check(reply.done&&reply.status==0&&set_calls==2&&set_names_count==2&&
+			!strcmp(set_names[0],"Boot0001")&&!strcmp(set_names[1],"BootOrder"),
+			"a batch may order a valid option created by the same batch");
+		option.attributes=0;
+		option.data="";
+		option.data_len=0;
+		set_calls=0;
+		reply=set_efi_batch(&option,&order);
+		check(reply.done&&reply.status==-ENOENT&&!set_calls,
+			"a batch cannot order an option it deletes");
+		for(size_t index=0;index<33U;index++)long_order[index*2U]=(uint8_t)index;
+		order.data=long_order;
+		order.data_len=sizeof(long_order);
+		fake_many_options=true;
+		reply=set_efi(&order);
+		fake_many_options=false;
+		check(reply.done&&reply.status==0&&set_calls==1&&
+			set_data_len==sizeof(long_order),
+			"BootOrder accepts 33 existing valid firmware options");
+	}
+		{
+			efi_write remove={.name="Boot0001",.guid=global_guid,
+				.guid_len=sizeof(global_guid),.attributes=0,.has_attributes=true,
+				.data_null=true};
+			set_calls=0;
+			set_names_count=0;
+			reply=set_efi(&remove);
+			check(reply.done&&reply.status==0&&set_calls==2&&set_names_count==2&&
+				!strcmp(set_names[0],"Boot0001")&&!strcmp(set_names[1],"BootOrder")&&
+				set_data_len==2&&!set_data[0]&&!set_data[1],
+				"deleting a boot option removes it from BootOrder");
+			remove.name="Driver0001";
+			set_calls=0;
+			set_names_count=0;
+			reply=set_efi(&remove);
+			check(reply.done&&reply.status==0&&set_calls==2&&set_names_count==2&&
+				!strcmp(set_names[0],"Driver0001")&&!strcmp(set_names[1],"DriverOrder")&&
+				!set_data_len,
+				"deleting a driver option removes it from DriverOrder");
+		}
 	write.data="bad";
 	write.data_len=3;
 	write.name="BootOrder";
@@ -1070,7 +1406,43 @@ static void test_windows_dma_handoff(void){
 		"Windows installs with mapping drivers select explicit unmap");
 }
 
+static void test_linux_item(void){
+	static boot_item item;
+	static linux_boot_config result,previous;
+	strcpy(item.id,"linux");strcpy(item.name,"Linux");
+	item.mode=BOOT_ITEM_LINUX;
+	strcpy(item.extra.linux_data.kernel,"/boot/Image");
+	strcpy(item.extra.linux_data.initrd[0],"/boot/initrd");
+	item.extra.linux_data.initrd_count=1;
+	strcpy(item.extra.linux_data.cmdline,"console=ttyS0");
+	check(bootmgrd_item_linux_config(&item,&result)==0&&result.use_initrd&&
+		!strcmp(result.kernel,"/boot/Image")&&!strcmp(result.initrd,"/boot/initrd")&&
+		!strcmp(result.commandline,"console=ttyS0"),"map a Linux boot item to kexec");
+	previous=result;
+	strcpy(item.extra.linux_data.initrd[1],"/boot/second");
+	item.extra.linux_data.initrd_count=2;
+	check(bootmgrd_item_linux_config(&item,&result)<0&&errno==EOPNOTSUPP&&
+		!memcmp(&result,&previous,sizeof(result)),"reject unsupported multiple initrds without changing output");
+	item.extra.linux_data.skip_initrd=true;
+	check(bootmgrd_item_linux_config(&item,&result)==0&&!result.use_initrd&&!result.initrd[0],
+		"skip configured initrds when requested");
+	item.extra.linux_data.memory.size=4096;
+	check(bootmgrd_item_linux_config(&item,&result)<0&&errno==EOPNOTSUPP,
+		"reject unsupported memory configuration");
+	item.extra.linux_data.memory.size=0;
+	item.extra.linux_data.use_efi=true;
+	check(bootmgrd_item_linux_config(&item,&result)<0&&errno==EOPNOTSUPP,
+		"reject unsupported EFI Linux handoff");
+	item.extra.linux_data.use_efi=false;
+	memset(item.extra.linux_data.kernel,'k',LINUX_BOOT_PATH_MAX);
+	item.extra.linux_data.kernel[LINUX_BOOT_PATH_MAX]=0;
+	previous=result;
+	check(bootmgrd_item_linux_config(&item,&result)<0&&errno==ENAMETOOLONG&&
+		!memcmp(&result,&previous,sizeof(result)),"reject an oversized kexec path without changing output");
+}
+
 int main(void){
+	test_linux_item();
 	boot_calls=mmap(NULL,4096,PROT_READ|PROT_WRITE,MAP_SHARED|MAP_ANONYMOUS,-1,0);
 	if(boot_calls==MAP_FAILED){
 		printf("FAIL: share the backend call count: %s\n",strerror(errno));

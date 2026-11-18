@@ -241,15 +241,19 @@ static int32_t bootmgrd_on_efi_variables(int bus,ipcbus_call*call,const ipcbus_m
 
 static int32_t bootmgrd_on_efi_set_variable(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	bootmgrd*state=userdata;
-	ipcbus_writer writer;
+	ipcbus_writer batch;
 	int r;
 	(void)bus;
 	if(ipcbus_call_authorized(call)<0)return bootmgrd_reply_error(call,errno);
 	if(!state->ops->efi_set_variable)return bootmgrd_reply_error(call,EOPNOTSUPP);
-	if((r=bootmgrd_efi_check_variable(message,&writer))<0)
-		return bootmgrd_reply_error(call,-r);
-	r=state->ops->efi_set_variable(state->bus,&writer);
-	ipcbus_writer_fini(&writer);
+	ipcbus_writer_init(&batch,NULL,0);
+	ipcbus_write_array_begin(&batch);
+	ipcbus_write_view(&batch,message->value);
+	ipcbus_write_array_end(&batch);
+	if(batch.error)r=-batch.error;
+	else r=bootmgrd_efi_set_variables_from_view(state->ops,state->bus,
+		ipcbus_view_root(batch.buf,batch.len,NULL));
+	ipcbus_writer_fini(&batch);
 	if(r<0)return bootmgrd_reply_error(call,-r);
 	return 0;
 }

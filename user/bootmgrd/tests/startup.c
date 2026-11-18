@@ -21,8 +21,8 @@ extern int __wrap_ipcbus_create_method(int bus,const char*path,const char*name,
 int __wrap_ipcbus_create_method(int bus,const char*path,const char*name,
 	ipcbus_method_cb fn,void*data){
 	int handle=__real_ipcbus_create_method(bus,path,name,fn,data);
-	unsigned phase=!strcmp(name,"Boot")?1:
-		!strcmp(name,"EfiSetVariable")||!strcmp(name,"EfiSetVariables")?2:0;
+	unsigned phase=!strcmp(name,"Boot")?1:!strcmp(name,"EfiSetVariable")?2:
+		!strcmp(name,"EfiSetVariables")?3:0;
 	if(handle>=0&&phase&&!strcmp(path,TEST_PATH)){
 		mode_t mode=0;
 		size_t len=0;
@@ -65,18 +65,27 @@ static void reply(int bus,int async,const ipcbus_message*msg,void*data){
 static int attacker(void){
 	static const uint8_t guid[16]={0x61,0xdf,0xe4,0x8b,0xca,0x93,0xd2,0x11,
 		0xaa,0x0d,0x00,0xe0,0x98,0x03,0x2b,0x8c};
+	static const uint8_t option[]={
+		1,0,0,0,4,0,'X',0,0,0,0x7f,0xff,4,0,
+	};
+	const char*method;
 	int bus;
 	if(setgroups(0,NULL)||setgid(1001)||setuid(1001)||(bus=ipcbus_create())<0)return 1;
 	ipcbus_set_timeout(bus,TEST_WAIT_MS);
-	for(unsigned phase=1;phase<=2;phase++){
+	for(unsigned phase=1;phase<=3;phase++){
 		test_wait_while(__atomic_load_n(&shared->phase,__ATOMIC_ACQUIRE)<phase)usleep(1000);
 		for(unsigned i=0;i<32;i++){
 			ipcbus_writer writer;
 			ipcbus_writer_init(&writer,NULL,0);
 			ipcbus_write_map_begin(&writer);
-			if(phase==1){
+				if(phase==1){
 				ipcbus_write_key(&writer,"id");ipcbus_write_string(&writer,"disk0");
 			}else{
+					if(phase==3){
+						ipcbus_write_key(&writer,"Variables");
+						ipcbus_write_array_begin(&writer);
+						ipcbus_write_map_begin(&writer);
+					}
 				ipcbus_write_key(&writer,"Name");
 				ipcbus_write_string(&writer,"BootNext");
 				ipcbus_write_key(&writer,"Guid");
@@ -84,11 +93,16 @@ static int attacker(void){
 				ipcbus_write_key(&writer,"Attributes");
 				ipcbus_write_int(&writer,7);
 				ipcbus_write_key(&writer,"Data");
-				ipcbus_write_blob(&writer,"\1\0",2);
+				ipcbus_write_blob(&writer,option,sizeof(option));
+				if(phase==3){
+					ipcbus_write_map_end(&writer);
+					ipcbus_write_array_end(&writer);
+				}
 			}
 			ipcbus_write_map_end(&writer);
+				method=phase==1?"Boot":phase==2?"EfiSetVariable":"EfiSetVariables";
 				(void)ipcbus_call_method_async_writer(bus,TEST_PATH,
-					phase==1?"Boot":"EfiSetVariable",&writer,0,reply,NULL);
+					method,&writer,0,reply,NULL);
 			ipcbus_writer_fini(&writer);
 			__atomic_add_fetch(&shared->attempts,1,__ATOMIC_RELEASE);
 		}
@@ -113,7 +127,7 @@ int main(void){
 		if((pid=fork())<0)return 1;
 		if(!pid)_exit(attacker());
 		int r=bootmgrd_open(&server,TEST_PATH,&ops);
-		if(!r)while(__atomic_load_n(&shared->attempts,__ATOMIC_ACQUIRE)<64)
+		if(!r)while(__atomic_load_n(&shared->attempts,__ATOMIC_ACQUIRE)<96)
 			if(bootmgrd_step(&server,0)<0){r=-1;break;}
 		struct pollfd queued={.fd=server.bus,.events=POLLIN};
 		test_wait_while(!r&&poll(&queued,1,0)>0)
@@ -124,7 +138,7 @@ int main(void){
 			if(bootmgrd_step(&server,1)<0)r=-1;
 		if(done!=pid)(void)kill(pid,SIGKILL);
 		if(done!=pid)while(waitpid(pid,&status,0)<0&&errno==EINTR);
-		bool ok=!r&&WIFEXITED(status)&&!WEXITSTATUS(status)&&shared->attempts==64&&
+		bool ok=!r&&WIFEXITED(status)&&!WEXITSTATUS(status)&&shared->attempts==96&&
 			!shared->exposed&&!shared->boot&&!shared->set;
 		printf("bootmgrd startup: %s (%s, attempts %u, exposed %u, Boot %u, Set %u)\n",
 			ok?"passed":"FAIL:",trial?"permissive":"private",shared->attempts,
