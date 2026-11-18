@@ -98,6 +98,8 @@ struct virt_device{
 	bool in_access;
 	/* The model's own state, released by its destroy op. */
 	void*private;
+	int(*route_irq)(void*context,unsigned intid,bool level);
+	void*irq_context;
 	spinlock lock;
 };
 

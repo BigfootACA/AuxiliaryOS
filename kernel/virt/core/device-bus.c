@@ -455,7 +455,7 @@ int virt_bus_device_irq(virt_device*dev,bool level){
 	seq=__atomic_add_fetch(&dev->level_seq,1,__ATOMIC_ACQ_REL);
 	(void)seq;
 	if(!dev->irq)return 0;
-	int r=virt_vm_irq_level(dev->core,dev->irq,level);
+	int r=dev->route_irq?dev->route_irq(dev->irq_context,dev->irq,level):virt_vm_irq_level(dev->core,dev->irq,level);
 	if(r)return r;
 	dev->irq_level=level;
 	__atomic_store_n(&dev->level_applied,seq,__ATOMIC_RELEASE);
