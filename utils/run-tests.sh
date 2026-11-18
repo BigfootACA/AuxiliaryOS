@@ -129,6 +129,7 @@ VALID_GROUPS="$VALID_GROUPS ipcbus-death"
 VALID_GROUPS="$VALID_GROUPS compress adb kconf esysmgr early-userspace confd savedstate httpd pkgd"
 VALID_GROUPS="$VALID_GROUPS bugreport"
 VALID_GROUPS="$VALID_GROUPS sh script dlopen gui portal ff ff-handheld settings regedit bcdedit boot-config hive"
+VALID_GROUPS="$VALID_GROUPS bootmenu"
 VALID_GROUPS="$VALID_GROUPS gui-window-configuration"
 VALID_GROUPS="$VALID_GROUPS gui-xml"
 VALID_GROUPS="$VALID_GROUPS desktop-shell-taskbar"
@@ -3308,6 +3309,12 @@ if group_selected dxe-load;then
 		FAILURES=$((FAILURES+1))
 	fi
 fi
+
+run_case "bootmenu" 1 yes \
+	"loglevel=6 rdinit=/bin/bootmenu-selftest poweroff_after_test"
+expect_in "bootmenu" "$LOGDIR/bootmenu.log" \
+	'bootmenu selftest: all checks passed' \
+	'boot menu item validation and codec checks pass'
 
 # Preserve the combined behaviour log used by every existing assertion.
 # profile-times.tsv retains the two guests' separate wall times.

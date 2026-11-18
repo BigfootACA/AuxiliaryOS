@@ -265,12 +265,20 @@ $(O)/user/ktests/wallpaperd-selftest.o:  $(O)/user/ktests/obj/user/wallpaperd/te
 	@$(call objcopy-applet,wallpaperd_selftest_main)
 ktests-aggregates += $(O)/user/ktests/wallpaperd-selftest.o
 
-$(O)/user/ktests/bootmgrd-selftest.o:  $(O)/user/ktests/obj/user/bootmgrd/tests/selftest.c.o $(O)/user/ktests/obj/user/bootmgrd/server.c.o $(O)/user/ktests/obj/user/bootmgrd/efi.c.o $(O)/user/ktests/obj/user/bootmgrd/boot.c.o $(O)/user/ktests/obj/user/bootmgrd/dma.c.o $(O)/user/ktests/obj/user/efi/client.c.o $(O)/user/ktests/obj/user/bootmenu/entry.c.o $(O)/user/ktests/obj/user/bootmenu/wire.c.o $(O)/user/ktests/obj/user/bootmenu/volume.c.o $(O)/user/ktests/obj/user/bootmenu/scan.c.o $(O)/user/ktests/obj/user/bootmenu/backend-bls.c.o $(O)/user/ktests/obj/user/bootmenu/backend-uefi.c.o
+boot-linux-kexec-objs := $(O)/user/ktests/obj/user/ktools/kexec-raw.c.o
+boot-linux-kexec-objs += $(O)/user/ktests/obj/user/ktools/kexec-buffer.c.o
+ifeq ($(ARCH),arm64)
+boot-linux-kexec-objs += $(O)/user/ktests/obj/user/ktools/kexec-purgatory.S.o
+endif
+
+$(O)/user/ktests/bootmgrd-selftest.o:  $(O)/user/ktests/obj/user/bootmgrd/tests/selftest.c.o $(O)/user/ktests/obj/user/bootmgrd/server.c.o $(O)/user/ktests/obj/user/bootmgrd/efi.c.o $(O)/user/ktests/obj/user/bootmgrd/boot.c.o $(O)/user/ktests/obj/user/bootmgrd/dma.c.o $(O)/user/ktests/obj/user/bootmgrd/items.c.o $(O)/user/ktests/obj/user/bootmgrd/item-linux.c.o $(O)/user/ktests/obj/user/efi/client.c.o $(O)/user/ktests/obj/user/bootmenu/entry.c.o $(O)/user/ktests/obj/user/bootmenu/wire.c.o $(O)/user/ktests/obj/user/bootmenu/boot-item.c.o $(O)/user/ktests/obj/user/bootmenu/boot-item-codec.c.o $(O)/user/ktests/obj/user/bootmenu/boot-item-list.c.o $(O)/user/ktests/obj/user/bootmenu/boot-item-store.c.o $(O)/user/ktests/obj/user/bootmenu/extra-data.c.o $(O)/user/ktests/obj/user/bootmenu/volume.c.o $(O)/user/ktests/obj/user/bootmenu/scan.c.o $(O)/user/ktests/obj/user/bootmenu/backend-bls.c.o $(O)/user/ktests/obj/user/bootmenu/backend-uefi.c.o $(O)/user/ktests/obj/user/boot-linux/boot.c.o $(boot-linux-kexec-objs)
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
 	@$(call objcopy-applet,bootmgrd_selftest_main)
 ktests-aggregates += $(O)/user/ktests/bootmgrd-selftest.o
+$(O)/user/ktests/bootmgrd-selftest.o: $(O)/user/ktests/obj/user/bootmgrd/item-linux.c.o $(O)/user/ktests/obj/user/boot-linux/boot.c.o
+$(O)/user/ktests/bootmgrd-selftest.o: $(O)/user/ktests/obj/user/bootmenu/boot-item-store.c.o
 
 $(O)/user/ktests/bcdedit-selftest.o:  $(O)/user/ktests/obj/user/bcdedit/tests/selftest.c.o $(O)/user/ktests/obj/user/libbcdedit/tests/selftest.c.o
 	@mkdir -p $(@D)
@@ -384,7 +392,7 @@ $(O)/user/ktests/compress-test.o:  $(O)/user/ktests/obj/user/compress-test/main.
 ktests-aggregates += $(O)/user/ktests/compress-test.o
 ktests-libs += $(O)/user/libcompress.so
 
-$(O)/user/ktests/bootmenu-selftest.o:  $(O)/user/ktests/obj/user/bootmenu/tests/selftest.c.o $(O)/user/ktests/obj/user/bootmenu/entry.c.o $(O)/user/ktests/obj/user/bootmenu/wire.c.o $(O)/user/ktests/obj/user/bootmenu/volume.c.o $(O)/user/ktests/obj/user/bootmenu/scan.c.o $(O)/user/ktests/obj/user/bootmenu/backend-bls.c.o $(O)/user/ktests/obj/user/bootmenu/backend-uefi.c.o
+$(O)/user/ktests/bootmenu-selftest.o:  $(O)/user/ktests/obj/user/bootmenu/tests/selftest.c.o $(O)/user/ktests/obj/user/bootmenu/entry.c.o $(O)/user/ktests/obj/user/bootmenu/wire.c.o $(O)/user/ktests/obj/user/bootmenu/boot-item.c.o $(O)/user/ktests/obj/user/bootmenu/boot-item-codec.c.o $(O)/user/ktests/obj/user/bootmenu/boot-item-form.c.o $(O)/user/ktests/obj/user/bootmenu/extra-data.c.o $(O)/user/ktests/obj/user/bootmenu/volume.c.o $(O)/user/ktests/obj/user/bootmenu/scan.c.o $(O)/user/ktests/obj/user/bootmenu/backend-bls.c.o $(O)/user/ktests/obj/user/bootmenu/backend-uefi.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
@@ -426,12 +434,6 @@ $(O)/user/ktests/acpi-selftest.o:  $(O)/user/ktests/obj/user/acpi/tests/selftest
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
 	@$(call objcopy-applet,acpi_selftest_main)
 ktests-aggregates += $(O)/user/ktests/acpi-selftest.o
-
-boot-linux-kexec-objs := $(O)/user/ktests/obj/user/ktools/kexec-raw.c.o
-boot-linux-kexec-objs += $(O)/user/ktests/obj/user/ktools/kexec-buffer.c.o
-ifeq ($(ARCH),arm64)
-boot-linux-kexec-objs += $(O)/user/ktests/obj/user/ktools/kexec-purgatory.S.o
-endif
 
 $(O)/user/ktests/boot-linux-selftest.o:  $(O)/user/ktests/obj/user/boot-linux/tests/selftest.c.o $(O)/user/ktests/obj/user/boot-linux/boot.c.o $(boot-linux-kexec-objs)
 	@mkdir -p $(@D)
@@ -718,12 +720,15 @@ $(O)/user/ktests/gui-window-configuration-selftest.o: \
 	@$(call objcopy-applet,gui_window_configuration_selftest_main)
 ktests-aggregates += $(O)/user/ktests/gui-window-configuration-selftest.o
 
-$(O)/user/ktests/confd-selftest.o:  $(O)/user/ktests/obj/user/confd/tests/selftest.c.o $(O)/user/ktests/obj/user/confd/tests/values.c.o $(O)/user/ktests/obj/user/confd/tests/savedstate.c.o $(O)/user/ktests/obj/user/confd/namespace.c.o $(O)/user/ktests/obj/user/confd/store.c.o $(O)/user/ktests/obj/user/confd/file.c.o $(O)/user/ktests/obj/user/confd/server.c.o $(O)/user/ktests/obj/user/confd/format.c.o $(O)/user/ktests/obj/user/confd/secret.c.o $(O)/user/ktests/obj/user/confd/secret-file.c.o $(O)/user/ktests/obj/user/confd/secret-crypto.c.o $(O)/user/ktests/obj/user/confd/savedstate.c.o $(O)/user/ktests/obj/user/confd/tests/namespaces.c.o $(O)/user/ktests/obj/user/confd/tests/secrets.c.o $(O)/user/ktests/obj/user/gui/shell-prefs.c.o
+$(O)/user/ktests/confd-selftest.o:  $(O)/user/ktests/obj/user/confd/tests/selftest.c.o $(O)/user/ktests/obj/user/confd/tests/boot-item.c.o $(O)/user/ktests/obj/user/confd/tests/boot-item-list.c.o $(O)/user/ktests/obj/user/confd/tests/boot-item-gui.c.o $(O)/user/ktests/obj/user/gui/tests/window-fake.c.o $(O)/user/ktests/obj/user/bootmenu/boot-item.c.o $(O)/user/ktests/obj/user/bootmenu/boot-item-codec.c.o $(O)/user/ktests/obj/user/bootmenu/boot-item-form.c.o $(O)/user/ktests/obj/user/bootmenu/boot-item-store.c.o $(O)/user/ktests/obj/user/bootmenu/boot-item-list.c.o $(O)/user/ktests/obj/user/bootmenu/extra-data.c.o $(O)/user/ktests/obj/user/confd/tests/values.c.o $(O)/user/ktests/obj/user/confd/tests/savedstate.c.o $(O)/user/ktests/obj/user/confd/namespace.c.o $(O)/user/ktests/obj/user/confd/store.c.o $(O)/user/ktests/obj/user/confd/file.c.o $(O)/user/ktests/obj/user/confd/server.c.o $(O)/user/ktests/obj/user/confd/format.c.o $(O)/user/ktests/obj/user/confd/secret.c.o $(O)/user/ktests/obj/user/confd/secret-file.c.o $(O)/user/ktests/obj/user/confd/secret-crypto.c.o $(O)/user/ktests/obj/user/confd/tests/namespaces.c.o $(O)/user/ktests/obj/user/confd/tests/secrets.c.o $(O)/user/ktests/obj/user/gui/shell-prefs.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
 	@$(call objcopy-applet,confd_selftest_main)
 ktests-aggregates += $(O)/user/ktests/confd-selftest.o
+$(O)/user/ktests/confd-selftest.o: $(O)/user/ktests/obj/user/bootmgrd/items.c.o
+$(O)/user/ktests/confd-selftest.o: $(O)/user/ktests/obj/user/bootmenu/entry.c.o
+$(O)/user/ktests/confd-selftest.o: $(O)/user/ktests/obj/user/bootmenu/wire.c.o
 ktests-libs += $(O)/user/libcjson.so $(O)/user/libyaml.so $(O)/user/libconf.so
 
 $(O)/user/ktests/httpd-selftest.o: $(O)/user/ktests/obj/user/nettools/tests/httpd.c.o $(O)/user/ktests/obj/user/nettools/tests/httpd-server.c.o $(O)/user/ktests/obj/user/nettools/httpd-script.c.o $(O)/user/ktests/obj/user/nettools/httpd-api-http.c.o $(O)/user/ktests/obj/user/nettools/httpd-api-bus.c.o $(O)/user/ktests/obj/user/nettools/httpd-api-conf.c.o $(O)/user/ktests/obj/user/nettools/httpd-api-log.c.o
@@ -802,13 +807,12 @@ $(O)/user/ktests/app-launcher-selftest.o:  $(O)/user/ktests/obj/user/app-launche
 ktests-aggregates += $(O)/user/ktests/app-launcher-selftest.o
 ktests-libs += $(O)/user/app-launcher/builtin.a $(O)/user/libmxml.so $(O)/user/libmime.so
 
-$(O)/user/ktests/boot-config-selftest.o:  $(O)/user/ktests/obj/user/boot-config/tests/selftest.c.o $(O)/user/ktests/obj/user/gui/tests/window-fake.c.o $(O)/user/ktests/obj/user/gui/tests/hive-fixture.c.o $(O)/user/ktests/obj/user/boot-config/ui.c.o $(O)/user/ktests/obj/user/boot-config/extra-data.c.o
+$(O)/user/ktests/boot-config-selftest.o:  $(O)/user/ktests/obj/user/boot-config/tests/selftest.c.o $(O)/user/ktests/obj/user/gui/tests/window-fake.c.o $(O)/user/ktests/obj/user/gui/tests/hive-fixture.c.o $(O)/user/ktests/obj/user/boot-config/ui.c.o $(O)/user/ktests/obj/user/bootmenu/extra-data.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
 	@$(call objcopy-applet,boot_config_selftest_main)
 ktests-aggregates += $(O)/user/ktests/boot-config-selftest.o
-$(O)/user/ktests/boot-config-selftest.o: $(O)/user/ktests/obj/user/boot-config/extra-data.c.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so $(O)/user/libbcdedit.so $(O)/user/libhivex.so
 
 ifeq ($(CONFIG_FUSE_FS),y)

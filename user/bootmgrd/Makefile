@@ -2,8 +2,15 @@ target-user-bootmgrd-core += $(O)/user/bootmgrd/server.c.o
 target-user-bootmgrd-core += $(O)/user/bootmgrd/efi.c.o
 target-user-bootmgrd-core += $(O)/user/bootmgrd/boot.c.o
 target-user-bootmgrd-core += $(O)/user/bootmgrd/dma.c.o
+target-user-bootmgrd-core += $(O)/user/bootmgrd/items.c.o
+target-user-bootmgrd-core += $(O)/user/bootmgrd/item-linux.c.o
+target-user-bootmgrd-core += $(O)/user/boot-linux/boot.c.o
+target-user-bootmgrd-core += $(target-user-boot-linux-kexec)
 target-user-bootmgrd-core += $(O)/user/efi/client.c.o
 target-user-bootmgrd-core += $(target-user-bootmenu-core)
+target-user-bootmgrd-core += $(O)/user/bootmenu/boot-item-list.c.o
+target-user-bootmgrd-core += $(O)/user/bootmenu/boot-item-store.c.o
+target-user-bootmgrd-core += $(O)/user/libconf.so
 
 target-user-bootmgrd += $(O)/user/bootmgrd/main.c.o
 target-user-bootmgrd += $(target-user-bootmgrd-core)

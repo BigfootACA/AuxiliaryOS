@@ -5,6 +5,8 @@
 
 #include"../bootmenu/bootmenu-private.h"
 #include<aux/efi.h>
+#include"../bootmenu/boot-item.h"
+#include"../boot-linux/boot-linux.h"
 #include<ipcbus.h>
 #include<signal.h>
 #include<stdbool.h>
@@ -25,12 +27,15 @@ typedef struct bootmgrd_dma_survey{
 /* How entries are found and started, and where devices are counted; a test swaps in its own. */
 typedef struct bootmgrd_ops{
 	int(*scan)(bootmenu_list*list);
+	int(*scan_items)(int bus,bootmenu_list*list);
 	int(*boot)(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*status);
 	/* EFI variables as the kernel reports them, and a checked write for the hardware; 0 or -errno. */
 	int(*efi_variables)(int bus,ipcbus_writer*writer);
 	int(*efi_set_variable)(int bus,ipcbus_writer*writer);
 	int(*dma_survey)(bootmgrd_dma_survey*survey);
 	int(*efi_set_variables)(int bus,const ipcbus_message*const*messages,size_t count);
+	int(*update_items)(int bus,ipcbus_view request);
+	int(*read_items)(int bus,ipcbus_writer*writer);
 	const char*efi;
 	const char*devices;
 }bootmgrd_ops;
@@ -40,6 +45,7 @@ extern int bootmgrd_boot_efi(const bootmenu_entry*entry,int32_t*exit_code,uint64
 extern int bootmgrd_dma_survey_store(const char*root,bootmgrd_dma_survey*survey);
 extern int bootmgrd_dma_survey_disks(bootmgrd_dma_survey*survey);
 extern aux_efi_dma_handoff bootmgrd_windows_dma_handoff(const bootmgrd_ops*ops,const char*path);
+extern int bootmgrd_boot_entry(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*status);
 extern int bootmgrd_efi_variables(int bus,ipcbus_writer*writer);
 /* Keep only what the boot menu needs from the kernel's variable database. */
 extern int bootmgrd_efi_filter_variables(ipcbus_view source,ipcbus_writer*writer);
@@ -48,12 +54,13 @@ extern int bootmgrd_efi_runtimes_at(int bus,const char*path,ipcbus_writer*writer
 /* Apply the EFI write policy and serialize exactly what a backend may receive. */
 extern int bootmgrd_efi_check_variable(const ipcbus_message*message,ipcbus_writer*writer);
 extern int bootmgrd_efi_set_variable(int bus,ipcbus_writer*writer);
-extern int bootmgrd_efi_set_variables_checked(
-	int bus,const ipcbus_message*const*messages,size_t count
-);
 extern int bootmgrd_efi_set_variables_from_view(
 	const bootmgrd_ops*ops,int bus,ipcbus_view values
 );
+extern int bootmgrd_update_items(int bus,ipcbus_view request);
+extern int bootmgrd_read_items(int bus,ipcbus_writer*writer);
+extern int bootmgrd_scan_items(int bus,bootmenu_list*list);
+extern int bootmgrd_item_linux_config(const boot_item*item,linux_boot_config*config);
 
 typedef struct bootmgrd{
 	const bootmgrd_ops*ops;
@@ -62,6 +69,7 @@ typedef struct bootmgrd{
 	int entries;
 	int runtimes;
 	int devices_watch;
+	int config_watch;
 	/* The kernel's EFI change channel, and whether runtimes came since. */
 	int runtimes_watch;
 	bool runtimes_dirty;

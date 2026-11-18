@@ -3,6 +3,10 @@ target-user-bootmenu-list += $(O)/user/bootmenu/entry.c.o
 target-user-bootmenu-list += $(O)/user/bootmenu/wire.c.o
 
 target-user-bootmenu-core += $(target-user-bootmenu-list)
+target-user-bootmenu-core += $(O)/user/bootmenu/boot-item.c.o
+target-user-bootmenu-core += $(O)/user/bootmenu/boot-item-codec.c.o
+target-user-bootmenu-core += $(O)/user/bootmenu/boot-item-form.c.o
+target-user-bootmenu-core += $(O)/user/bootmenu/extra-data.c.o
 target-user-bootmenu-core += $(O)/user/bootmenu/volume.c.o
 target-user-bootmenu-core += $(O)/user/bootmenu/scan.c.o
 target-user-bootmenu-core += $(O)/user/bootmenu/backend-bls.c.o
@@ -16,7 +20,15 @@ target-flags-user-bootmenu += \
 
 target-user-bootmenu += $(O)/user/bootmenu/main.c.o
 target-user-bootmenu += $(O)/user/bootmenu/ui.c.o
+target-user-bootmenu += $(O)/user/bootmenu/item-manager.c.o
 target-user-bootmenu += $(target-user-bootmenu-list)
+target-user-bootmenu += $(O)/user/bootmenu/boot-item.c.o
+target-user-bootmenu += $(O)/user/bootmenu/boot-item-codec.c.o
+target-user-bootmenu += $(O)/user/bootmenu/boot-item-form.c.o
+target-user-bootmenu += $(O)/user/bootmenu/boot-item-list.c.o
+target-user-bootmenu += $(O)/user/bootmenu/boot-item-store.c.o
+target-user-bootmenu += $(O)/user/bootmenu/extra-data.c.o
+target-user-bootmenu += $(O)/user/libconf.so
 target-user-bootmenu += $(O)/user/libgui.so
 target-user-bootmenu += $(O)/user/liblvgl.so
 

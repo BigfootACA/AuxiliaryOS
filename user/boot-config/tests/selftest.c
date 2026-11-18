@@ -887,7 +887,10 @@ static void test_window(void){
 	}
 	{
 		bcd_object*object=bcd_store_object(app.store,app.selected);
-		bcd_element*element=object?bcd_object_element_by_type(object,0x21000001):NULL;
+		bcd_element*element;
+		check(object&&bcd_object_set_string(object,0x12000030,"existing loader arguments")==0&&
+			bcd_store_commit(app.store)==0,"prepare existing loader arguments");
+		element=object?bcd_object_element_by_type(object,0x21000001):NULL;
 		if(element)check(bcd_object_delete_element(object,element)==0&&
 			bcd_store_commit(app.store)==0,"prepare an absent OS device");
 	}
@@ -908,8 +911,13 @@ static void test_window(void){
 	{
 		bcd_store*reopened=bcd_store_open(TEST_STORE,false);
 		bcd_object*object=reopened?bcd_store_object(reopened,app.selected):NULL;
+		bcd_element*arguments=object?bcd_object_element_by_type(object,0x12000030):NULL;
+		char*value=arguments?bcd_element_string(arguments):NULL;
 		check(object&&!bcd_object_element_by_type(object,0x21000001),
 			"rejected boot data never leaves an empty device element");
+		check(value&&!strcmp(value,"existing loader arguments"),
+			"boot data edits preserve existing application arguments");
+		free(value);
 		bcd_store_close(reopened);
 	}
 	boot_config_destroy(&app);
@@ -928,8 +936,32 @@ static void test_extra_data_validation(void){
 	strcpy(efi.firmware_volume_guid,"{12345678-1234-1234-1234-123456789abc}");
 	check(boot_config_efi_data_validate(&efi)<0,
 		"EFI extra data rejects conflicting path and firmware GUID");
+	efi.path[0]=0;
+	check(boot_config_efi_data_validate(&efi)==0,
+		"EFI extra data accepts a complete firmware volume GUID");
 	check(boot_config_linux_data_validate(&linux_data)<0,
 		"Linux extra data rejects an empty initrd member");
+	memset(&efi,0,sizeof(efi));
+	efi.firmware_volume_guid[0]='{';
+	check(boot_config_efi_data_validate(&efi)<0,
+		"EFI extra data rejects malformed firmware volume GUID text");
+	memset(&efi,0,sizeof(efi));
+	memset(efi.options,'x',sizeof(efi.options)-1);
+	efi.options[sizeof(efi.options)-1]=0;
+	check(boot_config_efi_data_validate(&efi)==0,
+		"EFI extra data accepts the complete options buffer");
+	efi.options[sizeof(efi.options)-1]='x';
+	check(boot_config_efi_data_validate(&efi)<0,
+		"EFI extra data rejects an unterminated options buffer");
+	linux_data.initrd_count=0;
+	linux_data.dtbo_count=0;
+	strcpy(linux_data.abootimg,"\\EFI\\Linux\\boot.efi");
+	check(boot_config_linux_data_validate(&linux_data)==0,
+		"Linux extra data treats optional initrd and overlay as absent");
+	linux_data.initrd_count=1;
+	memset(linux_data.initrd[0],'x',sizeof(linux_data.initrd[0]));
+	check(boot_config_linux_data_validate(&linux_data)<0,
+		"Linux extra data rejects an unterminated initrd path");
 }
 
 int main(void){

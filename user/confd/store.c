@@ -262,44 +262,110 @@ static void declare(confd_node*n){
 	for(size_t i=0;i<n->count;i++)declare(n->children[i]);
 }
 
-static int update(confd_store*s,const char*path,ipcbus_view value,bool tree,bool def){
-	confd_store next;
+static int update_in_place(confd_store*s,const char*path,ipcbus_view value,bool tree,bool def,const bool*save){
 	confd_node*n;
-	int r=-1,saved;
-	if(check_value(value,0)<0||confd_clone(s,&next)<0)return -1;
-	if(!(n=lookup(&next,path,2,true,false))||writable(&next,n)<0)goto done;
-	if(!n->parent&&(!tree||ipcbus_view_type(value)!=IPCBUS_TYPE_MAP)){errno=EINVAL;goto done;}
-	if(assign(&next,n,value,tree)<0)goto done;
+	if(check_value(value,0)<0)return -1;
+	if(!(n=lookup(s,path,2,true,false))||writable(s,n)<0)return -1;
+	if(!n->parent&&(!tree||ipcbus_view_type(value)!=IPCBUS_TYPE_MAP))return -(errno=EINVAL);
+	if(save&&s->uid&&s->uid!=n->uid)return -(errno=EACCES);
+	if(assign(s,n,value,tree)<0)return -1;
+	if(save)n->save=*save,n->attributes=true;
 	n->runtime=!def;
 	if(def)declare(n);
-	r=confd_commit(s,&next);
-done:
+	return 0;
+}
+
+static int update(confd_store*s,const char*path,ipcbus_view value,bool tree,bool def,const bool*save){
+	confd_store next;
+	int r=-1,saved;
+	if(confd_clone(s,&next)<0)return -1;
+	if(update_in_place(&next,path,value,tree,def,save)==0)r=confd_commit(s,&next);
 	saved=errno;confd_clear(&next);errno=saved;return r;
 }
 
 int confd_set(confd_store*s,const char*path,ipcbus_view value,bool tree){
-	return update(s,path,value,tree,false);
+	return update(s,path,value,tree,false,NULL);
+}
+
+int confd_set_save(confd_store*s,const char*path,ipcbus_view value,bool tree,bool save){
+	return update(s,path,value,tree,false,&save);
 }
 
 int confd_default(confd_store*s,const char*path,ipcbus_view value,bool tree){
 	confd_node*n=confd_lookup(s,path,2);
 	if(n)return 0;
 	if(errno!=ENOENT)return -1;
-	return update(s,path,value,tree,true);
+	return update(s,path,value,tree,true,NULL);
+}
+
+static int delete_in_place(confd_store*s,const char*path){
+	confd_node*n;
+	if(!(n=confd_lookup(s,path,2))||writable(s,n)<0)return -1;
+	if(!n->parent)return -(errno=EBUSY);
+	if(!confd_access(s,n->parent,3))return -(errno=EACCES);
+	mark_deleted(n);n->runtime=true;n->include=false;
+	return 0;
 }
 
 int confd_delete(confd_store*s,const char*path){
 	confd_store next;
-	confd_node*n;
 	int r=-1,saved;
 	if(confd_clone(s,&next)<0)return -1;
-	if(!(n=confd_lookup(&next,path,2))||writable(&next,n)<0)goto done;
-	if(!n->parent){errno=EBUSY;goto done;}
-	if(!confd_access(s,n->parent,3)){errno=EACCES;goto done;}
-	mark_deleted(n);n->runtime=true;n->include=false;
-	r=confd_commit(s,&next);
-done:
+	if(delete_in_place(&next,path)==0)r=confd_commit(s,&next);
 	saved=errno;confd_clear(&next);errno=saved;return r;
+}
+
+int confd_transaction(confd_store*s,const char*path,bool exists,ipcbus_view expected,ipcbus_view operations){
+	confd_store next;
+	ipcbus_value*current=NULL,*want=NULL;
+	ipcbus_writer actual_writer,expected_writer;
+	int result=-1,saved;
+	if(!s||!confd_path_valid(path)||ipcbus_view_type(operations)!=IPCBUS_TYPE_ARRAY||
+	   !ipcbus_view_count(operations)||ipcbus_view_count(operations)>256)return -(errno=EINVAL);
+	current=confd_get(s,path,false);
+	if(!current&&errno!=ENOENT)return -1;
+	if(!!current!=exists){ipcbus_value_free(current);return -(errno=EAGAIN);}
+	if(exists){
+		if(!(want=ipcbus_value_from_view(expected))){ipcbus_value_free(current);return -(errno=EINVAL);}
+		ipcbus_writer_init(&actual_writer,NULL,0);
+		ipcbus_writer_init(&expected_writer,NULL,0);
+		if(confd_result(ipcbus_value_write(current,&actual_writer))<0||
+		   confd_result(ipcbus_value_write(want,&expected_writer))<0){
+			saved=errno;
+		}else if(actual_writer.len!=expected_writer.len||
+		   memcmp(actual_writer.buf,expected_writer.buf,actual_writer.len))saved=EAGAIN;
+		else saved=0;
+		ipcbus_writer_fini(&actual_writer);
+		ipcbus_writer_fini(&expected_writer);
+		ipcbus_value_free(want);
+		ipcbus_value_free(current);
+		if(saved)return -(errno=saved);
+	}
+	if(confd_clone(s,&next)<0)return -1;
+	for(size_t index=0;index<ipcbus_view_count(operations);index++){
+		ipcbus_view op=ipcbus_view_at(operations,index),field;
+		const char*target;
+		size_t length;
+		bool remove,tree,save;
+		if(ipcbus_view_type(op)!=IPCBUS_TYPE_MAP||
+		   !(target=ipcbus_view_string(ipcbus_view_get(op,"path"),&length))||
+		   memchr(target,0,length)||!confd_path_valid(target)||!confd_contains(path,target)){
+			errno=EINVAL;goto done;
+		}
+		field=ipcbus_view_get(op,"delete");
+		if(field.at){
+			if(ipcbus_view_count(op)!=2||!ipcbus_view_bool(field,&remove)||!remove){errno=EINVAL;goto done;}
+			if(delete_in_place(&next,target)<0)goto done;
+		}else{
+			if(ipcbus_view_count(op)!=4||!ipcbus_view_bool(ipcbus_view_get(op,"tree"),&tree)||
+			   !ipcbus_view_bool(ipcbus_view_get(op,"save"),&save)||
+			   !(field=ipcbus_view_get(op,"value")).at){errno=EINVAL;goto done;}
+			if(update_in_place(&next,target,field,tree,false,&save)<0)goto done;
+		}
+	}
+	result=confd_commit(s,&next);
+done:
+	saved=errno;confd_clear(&next);errno=saved;return result;
 }
 
 int confd_hide(confd_store*s,const char*path){

@@ -31,6 +31,7 @@ include $(TOPDIR)/user/terminal/Makefile
 include $(TOPDIR)/user/settings/Makefile
 include $(TOPDIR)/user/confmgr/Makefile
 include $(TOPDIR)/user/bootmenu/Makefile
+include $(TOPDIR)/user/boot-linux/Makefile
 include $(TOPDIR)/user/bootmgrd/Makefile
 include $(TOPDIR)/user/bluetoothd/Makefile
 include $(TOPDIR)/user/system-monitor/Makefile
@@ -40,7 +41,6 @@ include $(TOPDIR)/user/image-viewer/Makefile
 include $(TOPDIR)/user/mount-manager/Makefile
 include $(TOPDIR)/user/abootimg/Makefile
 include $(TOPDIR)/user/acpi/Makefile
-include $(TOPDIR)/user/boot-linux/Makefile
 include $(TOPDIR)/user/uefi-dxe-load/Makefile
 include $(TOPDIR)/user/clipboard/Makefile
 include $(TOPDIR)/user/pointer-test/Makefile

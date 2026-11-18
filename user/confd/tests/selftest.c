@@ -2,6 +2,7 @@
 
 #include<tests/wait.h>
 #include"../confd.h"
+#include"../../bootmenu/boot-item.h"
 #include<gui/shell-prefs.h>
 #include<fcntl.h>
 #include<stdio.h>
@@ -18,6 +19,11 @@
 static unsigned passed,failed,events;
 static bool up;
 extern void confd_test_values(int bus,void(*check)(bool,const char*));
+extern void confd_test_boot_items(int bus,void(*check)(bool,const char*));
+extern void confd_test_boot_item_list(int bus,void(*check)(bool,const char*));
+extern void confd_test_boot_item_gui(int bus,void(*check)(bool,const char*));
+extern void confd_test_boot_item_restart_prepare(int bus,void(*check)(bool,const char*));
+extern void confd_test_boot_item_restart_verify(int bus,void(*check)(bool,const char*));
 extern void confd_test_secrets(int bus,void(*check)(bool,const char*));
 extern void confd_test_secrets_volatile(int bus,void(*check)(bool,const char*));
 extern void confd_test_secrets_restart(int bus,void(*check)(bool,const char*));
@@ -119,6 +125,84 @@ static int request(int bus,const char*method,const char*path,ipcbus_value*v,cons
 	saved=errno;ipcbus_value_free(args);errno=saved;return r;
 }
 
+static int set_with_save(int bus,const char*path,int64_t number,ipcbus_value*save){
+	ipcbus_value*args=ipcbus_value_map();
+	int r,saved;
+	if(!args){ipcbus_value_free(save);return -1;}
+	r=ipcbus_value_set(args,"path",ipcbus_value_string(path));
+	if(!r)r=ipcbus_value_set(args,"value",ipcbus_value_int(number));
+	if(!r)r=ipcbus_value_set(args,"save",save);else ipcbus_value_free(save);
+	if(!r)r=conf_request(bus,"Set",args,CONF_NAMESPACE_SYSTEM,NULL);else errno=r,r=-1;
+	saved=errno;ipcbus_value_free(args);errno=saved;return r;
+}
+
+static int transaction_request(int bus,const ipcbus_value*expected,bool fail){
+	ipcbus_writer writer;
+	ipcbus_result reply={.timeout_ms=10000};
+	int result,saved;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"ns");ipcbus_write_string(&writer,CONF_NAMESPACE_SYSTEM);
+	ipcbus_write_key(&writer,"path");ipcbus_write_string(&writer,"/transaction-test");
+	ipcbus_write_key(&writer,"exists");ipcbus_write_bool(&writer,true);
+	ipcbus_write_key(&writer,"expected");ipcbus_value_write(expected,&writer);
+	ipcbus_write_key(&writer,"operations");ipcbus_write_array_begin(&writer);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"path");ipcbus_write_string(&writer,"/transaction-test/first");
+	ipcbus_write_key(&writer,"value");ipcbus_write_int(&writer,2);
+	ipcbus_write_key(&writer,"tree");ipcbus_write_bool(&writer,false);
+	ipcbus_write_key(&writer,"save");ipcbus_write_bool(&writer,true);
+	ipcbus_write_map_end(&writer);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"path");ipcbus_write_string(&writer,
+		fail?"/transaction-test/missing":"/transaction-test/second");
+	if(fail){ipcbus_write_key(&writer,"delete");ipcbus_write_bool(&writer,true);}
+	else{
+		ipcbus_write_key(&writer,"value");ipcbus_write_int(&writer,3);
+		ipcbus_write_key(&writer,"tree");ipcbus_write_bool(&writer,false);
+		ipcbus_write_key(&writer,"save");ipcbus_write_bool(&writer,true);
+	}
+	ipcbus_write_map_end(&writer);
+	ipcbus_write_array_end(&writer);ipcbus_write_map_end(&writer);
+	if(writer.error){errno=writer.error;ipcbus_writer_fini(&writer);return -1;}
+	result=ipcbus_call_method_writer(bus,CONF_BUS_PATH,"Transaction",&writer,&reply);
+	saved=errno;ipcbus_writer_fini(&writer);
+	if(result<0){errno=saved;return -1;}
+	result=reply.status;ipcbus_result_release(bus,&reply);
+	if(result<0)return -(errno=-result);
+	return 0;
+}
+
+static void transaction_tests(int bus){
+	ipcbus_value*expected=NULL;
+	pid_t child;
+	int status=0;
+	bool ready=set_value(bus,"/transaction-test/first",ipcbus_value_int(1))==0&&
+		conf_get(bus,CONF_NAMESPACE_SYSTEM,"/transaction-test",&expected)==0;
+	check(ready,"prepare an atomic configuration transaction");
+	if(!ready){ipcbus_value_free(expected);return;}
+	check(transaction_request(bus,expected,true)<0&&errno==ENOENT&&
+		get_int(bus,"/transaction-test/first",1),
+		"a failed transaction leaves earlier operations unapplied");
+	child=fork();
+	if(!child){
+		int client;
+		if(setgid(1001)<0||setuid(1001)<0||(client=ipcbus_create())<0)_exit(1);
+		if(transaction_request(client,expected,false)>=0||errno!=EACCES)_exit(2);
+		ipcbus_destroy(client);_exit(0);
+	}
+	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status)&&
+		get_int(bus,"/transaction-test/first",1),"an unprivileged client cannot invoke a transaction");
+	check(transaction_request(bus,expected,false)==0&&
+		get_int(bus,"/transaction-test/first",2)&&get_int(bus,"/transaction-test/second",3),
+		"a transaction commits all validated operations");
+	check(transaction_request(bus,expected,false)<0&&errno==EAGAIN&&
+		get_int(bus,"/transaction-test/first",2),"a stale transaction leaves newer data intact");
+	ipcbus_value_free(expected);
+	check(conf_delete(bus,CONF_NAMESPACE_SYSTEM,"/transaction-test")==0,
+		"remove the transaction fixture");
+}
+
 static bool write_file(const char*path,const char*text){
 	FILE*f=fopen(path,"w");
 	if(!f)return false;
@@ -178,6 +262,8 @@ static void permissions(int bus){
 		if(set_value(b,TEST_ROOT "/owned",ipcbus_value_int(7))<0||!get_int(b,TEST_ROOT "/owned",7))_exit(2);
 		if(set_value(b,"/apps/1002/key",ipcbus_value_int(1))>=0||errno!=EACCES)_exit(3);
 		if(set_value(b,"/shared/key",ipcbus_value_int(8))<0||!get_int(b,"/shared/key",8))_exit(4);
+		if(set_with_save(b,"/shared/key",9,ipcbus_value_bool(false))>=0||
+		   errno!=EACCES||!get_int(b,"/shared/key",8))_exit(15);
 		if(conf_delete(b,CONF_NAMESPACE_SYSTEM,"/desktop")>=0||errno!=EACCES)_exit(5);
 		if(conf_get(b,CONF_NAMESPACE_SYSTEM,"/desktop/shell/lock_pin_hash",&out)>=0||errno!=EACCES)_exit(6);
 		if(conf_save(b,CONF_NAMESPACE_SYSTEM,TEST_STORE,NULL)>=0||errno!=EACCES)_exit(7);
@@ -293,12 +379,20 @@ static void files(int bus){
 	check(request(bus,"Include","/tmp/confd-inc.conf",NULL,NULL,NULL)==0,
 		"Include is an explicit privileged file operation");
 	check(conf_save(bus,CONF_NAMESPACE_SYSTEM,NULL,NULL)<0&&errno==EINVAL,"Save requires an explicit path");
+	check(set_with_save(bus,"/atomic-save/key",17,ipcbus_value_bool(false))==0&&
+		get_int(bus,"/atomic-save/key",17)&&
+		set_with_save(bus,"/atomic-save/key",18,ipcbus_value_string("invalid"))<0&&
+		errno==EINVAL&&get_int(bus,"/atomic-save/key",17),
+		"Set applies the value and save flag together and rejects malformed flags");
 	check(set_value(bus,"/transient/key",ipcbus_value_int(22))==0&&
 		request(bus,"SetSave","/transient",ipcbus_value_bool(false),NULL,NULL)==0&&
 		conf_save(bus,CONF_NAMESPACE_SYSTEM,TEST_STORE,NULL)==0,"explicit Save selects a text path and omits unsaved subtrees");
 	confd_store disk={0};
 	check(confd_load(&disk,TEST_STORE,NULL,false,false)==0&&
 		!(v=confd_get(&disk,"/transient/key",false))&&errno==ENOENT,"save flag applies to descendants");
+	ipcbus_value_free(v);v=NULL;
+	check(!(v=confd_get(&disk,"/atomic-save/key",false))&&errno==ENOENT,
+		"atomic Set marks the new value transient before it can be saved");
 	ipcbus_value_free(v);v=NULL;
 	check(!(v=confd_get(&disk,"/included/value",false))&&errno==ENOENT,"unchanged include leaves are not flattened into the saved file");
 	ipcbus_value_free(v);confd_clear(&disk);
@@ -331,6 +425,29 @@ static void large_tree(void){
 	ipcbus_writer_fini(&w);ipcbus_value_free(map);confd_clear(&s);confd_clear(&disk);unlink("/tmp/confd-many.yaml");
 }
 
+static void atomic_set(void){
+	confd_store store={0};
+	confd_node*node;
+	ipcbus_writer writer;
+	static char large[CONFD_MAX_VALUE+1];
+	int64_t number=0;
+	bool ok;
+	ipcbus_writer_init(&writer,NULL,0);
+	ok=!ipcbus_write_int(&writer,17)&&
+		confd_set_save(&store,"/atomic",ipcbus_view_root(writer.buf,writer.len,NULL),false,true)==0;
+	ipcbus_writer_fini(&writer);
+	memset(large,'a',sizeof(large)-1);
+	ipcbus_writer_init(&writer,NULL,0);
+	ok=ok&&!ipcbus_write_string(&writer,large)&&
+		confd_set_save(&store,"/atomic",ipcbus_view_root(writer.buf,writer.len,NULL),false,false)<0&&
+		errno==E2BIG;
+	node=confd_lookup(&store,"/atomic",4);
+	check(ok&&node&&node->save&&ipcbus_value_as_int(node->value,&number)&&number==17,
+		"failed atomic Set retains both the old value and save flag");
+	ipcbus_writer_fini(&writer);
+	confd_clear(&store);
+}
+
 int main(void){
 	ipcbus_value*v=NULL;
 	shell_prefs prefs;
@@ -351,7 +468,13 @@ int main(void){
 	prefs.theme=SHELL_PREFS_THEME_LIGHT;
 	check(shell_prefs_save(&prefs,NULL)==0&&get_string(bus,"/desktop/shell/theme","light")&&
 		access(TEST_STORE,F_OK)<0,"GUI updates memory before storage exists");
-	permissions(bus);api(bus);confd_test_values(bus,check);files(bus);large_tree();
+	permissions(bus);api(bus);transaction_tests(bus);confd_test_values(bus,check);
+	check(conf_namespace_create(bus,BOOT_ITEM_NAMESPACE,0,0,0700,CONF_NAMESPACE_MAX_QUOTA,NULL,0,false)==0,
+		"create private boot manager namespace");
+	confd_test_boot_items(bus,check);
+	confd_test_boot_item_list(bus,check);
+	confd_test_boot_item_gui(bus,check);
+	files(bus);large_tree();atomic_set();
 	confd_test_savedstate(check);
 	confd_test_savedstate_ipc(bus,check);
 	confd_test_namespaces(bus,check);
@@ -373,10 +496,12 @@ int main(void){
 			"confctl deletes a namespace");
 	}
 	confd_test_secrets(bus,check);
+	confd_test_boot_item_restart_prepare(bus,check);
 	check(conf_save(bus,CONF_NAMESPACE_SYSTEM,TEST_STORE,NULL)==0,"flush explicit persistent store");
 	check(write_file(NAMESPACE_DIR "/namespaces.json.tmp.dead","truncated registry"),
 		"leave an interrupted namespace registry temporary behind");
 	stop_server(child);child=start_server(bus);
+	confd_test_boot_item_restart_verify(bus,check);
 	confd_test_namespaces_restart(bus,check);
 	confd_test_secrets_restart(bus,check);
 	confd_test_secrets_volatile(bus,check);

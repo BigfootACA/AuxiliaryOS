@@ -17,8 +17,9 @@
 #define BOOTMENU_DEFAULT_TIMEOUT 10
 #define BOOTMENU_DEVICE_MAX 32U
 #define BOOTMENU_TEXT_MAX 128U
+#define BOOTMENU_ID_MAX (BOOTMENU_TEXT_MAX+8U)
 #define BOOTMENU_NAME_MAX 16U
-#define BOOTMENU_ICON_MAX 64U
+#define BOOTMENU_ICON_MAX 128U
 #define BOOTMENU_FILE_LIMIT (64U*1024U)
 
 /* The removable-media file name UEFI looks for on this architecture. */
@@ -59,10 +60,12 @@ typedef struct bootmenu_volume{
 typedef enum bootmenu_action{
 	BOOTMENU_ACTION_CONTINUE,
 	BOOTMENU_ACTION_EFI,
+	BOOTMENU_ACTION_FOLDER,
 }bootmenu_action;
 
 typedef struct bootmenu_entry{
-	char id[BOOTMENU_TEXT_MAX];
+	char id[BOOTMENU_ID_MAX];
+	char parent[BOOTMENU_ID_MAX];
 	char title[BOOTMENU_TEXT_MAX];
 	char detail[BOOTMENU_TEXT_MAX*2U];
 	char backend[BOOTMENU_NAME_MAX];

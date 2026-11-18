@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"bootmgrd.h"
+#include"../bootmenu/boot-item-list.h"
 #include<errno.h>
 #include<stdio.h>
 #include<stdlib.h>
@@ -95,4 +96,49 @@ int bootmgrd_boot_efi(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*stat
 	free(request);
 	errno=saved;
 	return r<0?-1:0;
+}
+
+int bootmgrd_boot_entry(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*status){
+	boot_item_list list={0};
+	boot_item*item=NULL;
+	bootmenu_entry*efi=NULL;
+	linux_boot_config*config=NULL;
+	int bus=-1,result=-1,saved;
+	if(!entry)return -(errno=EINVAL);
+	if(strcmp(entry->backend,"boot-item"))return bootmgrd_boot_efi(entry,exit_code,status);
+	if((bus=ipcbus_create())<0)return -1;
+	if(boot_item_list_load(bus,&list)<0)goto done;
+	for(size_t index=0;index<list.count;index++)
+		if(!strcmp(list.items[index].id,entry->path)){item=&list.items[index];break;}
+	if(!item){errno=ENOENT;goto done;}
+	if(!item->enabled){errno=EACCES;goto done;}
+	for(const boot_item*parent=item;parent->parent[0];){
+		const boot_item*next=NULL;
+		for(size_t index=0;index<list.count;index++)
+			if(!strcmp(list.items[index].id,parent->parent)){next=&list.items[index];break;}
+		if(!next){errno=ENOENT;goto done;}
+		if(!next->enabled){errno=EACCES;goto done;}
+		parent=next;
+	}
+	if(item->mode==BOOT_ITEM_LINUX){
+		if(!(config=calloc(1,sizeof(*config))))goto done;
+		if(bootmgrd_item_linux_config(item,config)<0)goto done;
+		result=linux_boot_run(config,NULL,0);
+	}else if(item->mode==BOOT_ITEM_EFI){
+		if(item->extra.efi.firmware_volume_guid[0]||item->extra.efi.options[0]){
+			errno=EOPNOTSUPP;goto done;
+		}
+		if(!(efi=calloc(1,sizeof(*efi))))goto done;
+		efi->action=BOOTMENU_ACTION_EFI;
+		strlcpy(efi->path,item->extra.efi.path,sizeof(efi->path));
+		result=bootmgrd_boot_efi(efi,exit_code,status);
+	}else errno=EOPNOTSUPP;
+done:
+	saved=errno;
+	free(config);
+	free(efi);
+	boot_item_list_clear(&list);
+	ipcbus_destroy(bus);
+	errno=saved;
+	return result;
 }

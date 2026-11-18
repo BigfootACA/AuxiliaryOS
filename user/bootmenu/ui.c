@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"bootmenu-ui.h"
+#include"item-manager.h"
 #include<aux-log.h>
 #include<gui/bus.h>
 #include<gui/i18n.h>
@@ -77,6 +78,13 @@ static void bootmenu_ui_card_clicked(lv_event_t*event){
 static void bootmenu_ui_boot_clicked(lv_event_t*event){
 	bootmenu_ui*ui=lv_event_get_user_data(event);
 	if(ui)ui->boot_requested=true;
+}
+
+static void bootmenu_ui_manage_clicked(lv_event_t*event){
+	bootmenu_ui*ui=lv_event_get_user_data(event);
+	int bus=gui_bus();
+	if(bus<0||boot_item_manager_open(ui->screen,bus)<0)
+		bootmenu_ui_set_status(ui,_("Cannot open boot item manager"));
 }
 
 static const char*bootmenu_ui_badge(const bootmenu_entry*entry){
@@ -199,6 +207,38 @@ static void bootmenu_ui_set_empty(bootmenu_ui*ui,bool empty){
 	else lv_obj_remove_flag(ui->entries,LV_OBJ_FLAG_HIDDEN);
 	if(empty||ui->booting)lv_obj_add_state(ui->boot_button,LV_STATE_DISABLED);
 	else lv_obj_remove_state(ui->boot_button,LV_STATE_DISABLED);
+}
+
+static size_t bootmenu_ui_folder(bootmenu_ui*ui,const char*preferred){
+	size_t first=ui->list.count,selected=ui->list.count;
+	for(size_t index=0;index<ui->list.count;index++){
+		bool visible=!strcmp(ui->list.entries[index].parent,ui->folder);
+		if(visible){
+			lv_obj_remove_flag(ui->cards[index],LV_OBJ_FLAG_HIDDEN);
+			if(first==ui->list.count)first=index;
+			if(preferred&&!strcmp(ui->list.entries[index].id,preferred))selected=index;
+		}else lv_obj_add_flag(ui->cards[index],LV_OBJ_FLAG_HIDDEN);
+	}
+	if(ui->folder[0])lv_obj_remove_flag(ui->back_button,LV_OBJ_FLAG_HIDDEN);
+	else lv_obj_add_flag(ui->back_button,LV_OBJ_FLAG_HIDDEN);
+	bootmenu_ui_set_empty(ui,first==ui->list.count);
+	if(selected==ui->list.count)selected=first;
+	bootmenu_ui_mark(ui,selected);
+	return selected;
+}
+
+static void bootmenu_ui_back(lv_event_t*event){
+	bootmenu_ui*ui=lv_event_get_user_data(event);
+	char previous[BOOTMENU_ID_MAX];
+	strlcpy(previous,ui->folder,sizeof(previous));
+	ui->folder[0]=0;
+	for(size_t index=0;index<ui->list.count;index++)
+		if(!strcmp(ui->list.entries[index].id,previous)){
+			strlcpy(ui->folder,ui->list.entries[index].parent,sizeof(ui->folder));
+			break;
+		}
+	bootmenu_ui_cancel_countdown(ui);
+	(void)bootmenu_ui_folder(ui,previous);
 }
 
 static void bootmenu_ui_update_countdown(bootmenu_ui*ui){
@@ -344,7 +384,15 @@ static void bootmenu_ui_build(bootmenu_ui*ui){
 	lv_label_set_long_mode(ui->status,LV_LABEL_LONG_DOT);
 	lv_obj_add_flag(ui->status,LV_OBJ_FLAG_HIDDEN);
 
+	ui->back_button=aux_m3_button(footer,AUX_M3_BUTTON_OUTLINED,NULL,_("Back"));
+	lv_obj_add_flag(ui->back_button,LV_OBJ_FLAG_HIDDEN);
+	lv_obj_add_event_cb(ui->back_button,bootmenu_ui_back,LV_EVENT_CLICKED,ui);
+	if(ui->group)lv_group_add_obj(ui->group,ui->back_button);
 	ui->boot_button=aux_m3_button(footer,AUX_M3_BUTTON_FILLED,LV_SYMBOL_POWER,_("Boot"));
+	if(ui->app){
+		lv_obj_t*manage=aux_m3_button(footer,AUX_M3_BUTTON_OUTLINED,NULL,_("Manage"));
+		lv_obj_add_event_cb(manage,bootmenu_ui_manage_clicked,LV_EVENT_CLICKED,ui);
+	}
 	lv_obj_add_event_cb(ui->boot_button,bootmenu_ui_boot_clicked,LV_EVENT_CLICKED,ui);
 	lv_obj_add_event_cb(ui->boot_button,bootmenu_ui_interaction,LV_EVENT_PRESSED,ui);
 }
@@ -362,7 +410,7 @@ static size_t bootmenu_ui_find(const bootmenu_ui*ui,const char*id){
  */
 static void bootmenu_ui_on_entries(int bus,int sub,const ipcbus_message*message,void*userdata){
 	bootmenu_ui*ui=userdata;
-	char selected[BOOTMENU_TEXT_MAX]="";
+	char selected[BOOTMENU_ID_MAX]="";
 	bootmenu_list list={0};
 	uint64_t generation=0;
 	bool focus_card;
@@ -385,10 +433,13 @@ static void bootmenu_ui_on_entries(int bus,int sub,const ipcbus_message*message,
 		fprintf(stderr,"bootmenu: cards: %s\n",strerror(errno));
 		return;
 	}
-	bootmenu_ui_set_empty(ui,!ui->list.count);
-	index=bootmenu_ui_find(ui,ui->chosen?selected:ui->default_id);
-	bootmenu_ui_mark(ui,index);
-	if(focus_card&&ui->list.count)lv_group_focus_obj(ui->cards[index]);
+	if(ui->folder[0]){
+		index=bootmenu_ui_find(ui,ui->folder);
+		if(index>=ui->list.count||strcmp(ui->list.entries[index].id,ui->folder)||
+		   ui->list.entries[index].action!=BOOTMENU_ACTION_FOLDER)ui->folder[0]=0;
+	}
+	index=bootmenu_ui_folder(ui,ui->chosen?selected:ui->default_id);
+	if(focus_card&&index<ui->list.count)lv_group_focus_obj(ui->cards[index]);
 	if(ui->countdown)bootmenu_ui_update_countdown(ui);
 	aux_log(AUX_LOG_DEBUG,"bootmenu","%zu entries, generation %llu",ui->list.count,(unsigned long long)generation);
 }
@@ -401,7 +452,7 @@ static void bootmenu_ui_booted(int bus,int async,const ipcbus_message*message,vo
 	int64_t status=0;
 	(void)bus,(void)async;
 	ui->booting=false;
-	if(ui->boot_button)bootmenu_ui_set_empty(ui,!ui->list.count);
+	if(ui->boot_button)bootmenu_ui_folder(ui,NULL);
 	if(error)snprintf(text,sizeof(text),_("Cannot start %s: %s"),ui->booting_title,strerror(error));
 	else if(ipcbus_view_int(ipcbus_view_get(message->value,"status"),&status)&&status)
 		snprintf(text,sizeof(text),_("%s returned an error"),ui->booting_title);
@@ -468,6 +519,11 @@ static void bootmenu_ui_boot(bootmenu_ui*ui){
 	if(ui->booting||ui->selected>=ui->list.count)return;
 	bootmenu_ui_cancel_countdown(ui);
 	entry=&ui->list.entries[ui->selected];
+	if(entry->action==BOOTMENU_ACTION_FOLDER){
+		strlcpy(ui->folder,entry->id,sizeof(ui->folder));
+		(void)bootmenu_ui_folder(ui,NULL);
+		return;
+	}
 	if(entry->action==BOOTMENU_ACTION_CONTINUE){
 		bootmenu_ui_continue(ui);
 		return;

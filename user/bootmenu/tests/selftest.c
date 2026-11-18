@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"../bootmenu-private.h"
+#include"../boot-item.h"
+#include"../boot-item-form.h"
 #include<stdio.h>
 #include<string.h>
 
@@ -151,6 +153,165 @@ static void test_words(void){
 	);
 }
 
+static void test_boot_item(void){
+	static boot_item item;
+	memset(&item,0,sizeof(item));
+	strcpy(item.id,"linux-1");
+	strcpy(item.name,"Linux");
+	item.mode=BOOT_ITEM_LINUX;
+	check(boot_item_validate(&item)<0,"Linux items require an image");
+	strcpy(item.extra.linux_data.kernel,"/boot/Image");
+	check(boot_item_validate(&item)==0,"a Linux item accepts a kernel path");
+	item.extra.linux_data.memory.base=0x1000;
+	check(boot_item_validate(&item)<0,"a memory base without a size is refused");
+	item.extra.linux_data.memory.size=0x1000;
+	check(boot_item_validate(&item)==0,"a complete optional memory region is accepted");
+	item.extra.linux_data.kernel_address.base=0x2000;
+	check(boot_item_validate(&item)<0,"a partial custom region is refused even when disabled");
+	item.extra.linux_data.kernel_address.base=0;
+	item.extra.linux_data.memory.base=0;
+	item.extra.linux_data.memory.size=0;
+	strcpy(item.parent,item.id);
+	check(boot_item_validate(&item)<0,"an item cannot be its own parent");
+	item.parent[0]=0;
+	strcpy(item.id,"../bad");
+	check(boot_item_validate(&item)<0,"an item id cannot escape its config path");
+	strcpy(item.id,"efi-1");
+	memset(&item.extra,0,sizeof(item.extra));
+	item.mode=BOOT_ITEM_EFI;
+	check(boot_item_validate(&item)<0,"EFI items require a path or volume GUID");
+	strcpy(item.extra.efi.path,"/EFI/BOOT/BOOTAA64.EFI");
+	check(boot_item_validate(&item)==0,"an EFI item accepts a path");
+	strcpy(item.extra.efi.firmware_volume_guid,"{12345678-1234-1234-1234-123456789abc}");
+	check(boot_item_validate(&item)<0,"EFI paths and volume GUIDs are mutually exclusive");
+	item.mode=BOOT_ITEM_UEFI_OPTION;
+	check(boot_item_validate(&item)==0,"a firmware option item is accepted");
+	item.mode=(boot_item_mode)99;
+	check(boot_item_validate(&item)<0,"unknown boot item modes are rejected");
+}
+
+static void test_boot_item_codec(void){
+	static boot_item item,decoded;
+	ipcbus_value*value;
+	memset(&item,0,sizeof(item));
+	strcpy(item.id,"custom-linux");
+	strcpy(item.name,"Custom Linux");
+	strcpy(item.parent,"tools");
+	item.enabled=true;
+	item.shown=true;
+	item.persist=true;
+	item.mode=BOOT_ITEM_LINUX;
+	strcpy(item.extra.linux_data.kernel,"/boot/Image");
+	strcpy(item.extra.linux_data.initrd[0],"/boot/first.img");
+	strcpy(item.extra.linux_data.initrd[1],"/boot/second.img");
+	item.extra.linux_data.initrd_count=2;
+	strcpy(item.extra.linux_data.dtbo[0],"/boot/overlay.dtbo");
+	item.extra.linux_data.dtbo_count=1;
+	strcpy(item.extra.linux_data.cmdline,"root=/dev/vda1 | console=ttyS0");
+	item.extra.linux_data.memory.base=UINT64_C(0x8000000000000000);
+	item.extra.linux_data.memory.size=0x1000;
+	item.extra.linux_data.skip_dtb=true;
+	value=boot_item_encode(&item);
+	check(value&&boot_item_decode(&decoded,value)==0&&
+		!strcmp(decoded.id,item.id)&&!strcmp(decoded.parent,item.parent)&&
+		decoded.enabled&&decoded.shown&&decoded.persist&&
+		decoded.extra.linux_data.initrd_count==2&&
+		!strcmp(decoded.extra.linux_data.initrd[1],"/boot/second.img")&&
+		decoded.extra.linux_data.dtbo_count==1&&
+		!strcmp(decoded.extra.linux_data.cmdline,item.extra.linux_data.cmdline)&&
+		decoded.extra.linux_data.memory.base==item.extra.linux_data.memory.base&&
+		decoded.extra.linux_data.memory.size==item.extra.linux_data.memory.size&&
+		decoded.extra.linux_data.skip_dtb,
+		"structured Linux data preserves lists, regions and flags");
+	if(value){
+		check(ipcbus_value_set(value,"mode",ipcbus_value_int(99))==0&&
+			boot_item_decode(&decoded,value)<0&&
+			!strcmp(decoded.id,"custom-linux"),
+			"a malformed item leaves the destination unchanged");
+		ipcbus_value_free(value);
+	}
+	memset(&item.extra,0,sizeof(item.extra));
+	item.mode=BOOT_ITEM_EFI;
+	strcpy(item.extra.efi.path,"/EFI/BOOT/BOOTAA64.EFI");
+	strcpy(item.extra.efi.options,"argument|with delimiter");
+	item.extra.efi.options_widechar=true;
+	value=boot_item_encode(&item);
+	check(value&&boot_item_decode(&decoded,value)==0&&
+		!strcmp(decoded.extra.efi.options,item.extra.efi.options)&&
+		decoded.extra.efi.options_widechar,
+		"structured EFI data preserves options and their encoding");
+	ipcbus_value_free(value);
+	item.mode=BOOT_ITEM_UEFI_OPTION;
+	item.extra.uefi_option=UINT16_MAX;
+	value=boot_item_encode(&item);
+	check(value&&boot_item_decode(&decoded,value)==0&&
+		decoded.extra.uefi_option==UINT16_MAX,
+		"structured firmware options preserve the complete 16-bit value");
+	ipcbus_value_free(value);
+}
+
+static void test_boot_item_form(void){
+	static char paths[BOOT_CONFIG_PATH_COUNT_MAX][BOOT_CONFIG_PATH_MAX];
+	boot_config_memory_region region={0};
+	uint16_t option=0;
+	size_t count=0;
+	check(boot_item_parse_paths("/boot/first\n/boot/second",paths,&count)==0&&
+		count==2&&!strcmp(paths[0],"/boot/first")&&!strcmp(paths[1],"/boot/second"),
+		"the form preserves multiple paths and their order");
+	check(boot_item_parse_paths("/boot/first\n\n/boot/third",paths,&count)<0&&
+		count==2&&!strcmp(paths[1],"/boot/second"),
+		"a blank path rejects the edit without changing the previous list");
+	check(boot_item_parse_paths("1\n2\n3\n4\n5\n6\n7\n8\n9",paths,&count)<0&&
+		errno==E2BIG&&count==2&&!strcmp(paths[1],"/boot/second"),
+		"too many paths are rejected without truncation");
+	check(boot_item_parse_region("0xffffffffffffe000","0x1000",&region)==0&&
+		region.base==UINT64_C(0xffffffffffffe000)&&region.size==0x1000,
+		"a memory region accepts bounded 64-bit hexadecimal values");
+	check(boot_item_parse_region("0xffffffffffffffff","1",&region)<0&&
+		errno==EOVERFLOW&&region.size==0x1000,
+		"an overflowing memory region leaves the previous value intact");
+	check(boot_item_parse_region_end("1000","3000",&region)==0&&
+		region.base==0x1000&&region.size==0x2000,
+		"a memory region can be defined by its end address");
+	check(boot_item_parse_region_end("3000","1000",&region)<0&&
+		region.base==0x1000&&region.size==0x2000,
+		"an end before the base leaves the previous region intact");
+	check(boot_item_parse_region_end("1000","1000",&region)<0&&
+		region.base==0x1000&&region.size==0x2000,
+		"an empty region leaves the previous region intact");
+	check(boot_item_parse_region_end("1000","10000000000000000",&region)<0&&
+		errno==EOVERFLOW&&region.size==0x2000,
+		"an overflowing end address leaves the previous region intact");
+	check(boot_item_parse_option("fF01",&option)==0&&option==0xff01&&
+		boot_item_parse_option("+123",&option)<0&&option==0xff01,
+		"a firmware option requires exactly four hexadecimal digits");
+}
+
+static void test_folder_wire(void){
+	bootmenu_list source={0},received={0};
+	bootmenu_entry*entry;
+	ipcbus_writer writer;
+	uint64_t generation=0;
+	bool ok;
+	entry=bootmenu_list_add(&source);
+	if(!entry){check(false,"allocate folder entry");return;}
+	strcpy(entry->id,"item:folder");entry->action=BOOTMENU_ACTION_FOLDER;
+	entry=bootmenu_list_add(&source);
+	if(!entry){bootmenu_list_clear(&source);check(false,"allocate child entry");return;}
+	strcpy(entry->id,"item:child");strcpy(entry->parent,"item:folder");
+	entry->action=BOOTMENU_ACTION_EFI;
+	ipcbus_writer_init(&writer,NULL,0);
+	bootmenu_wire_write(&writer,17,&source);
+	ok=!writer.error&&bootmenu_wire_read(ipcbus_view_root(writer.buf,writer.len,NULL),&generation,&received)==0;
+	check(ok&&generation==17&&received.count==2&&
+		received.entries[0].action==BOOTMENU_ACTION_FOLDER&&
+		received.entries[1].action==BOOTMENU_ACTION_EFI&&
+		!strcmp(received.entries[1].parent,"item:folder"),
+		"folder hierarchy and actions survive the menu protocol");
+	ipcbus_writer_fini(&writer);
+	bootmenu_list_clear(&source);bootmenu_list_clear(&received);
+}
+
 int main(void){
 	test_guid();
 	test_version_compare();
@@ -160,6 +321,10 @@ int main(void){
 	test_pe_section();
 	test_sort();
 	test_words();
+	test_boot_item();
+	test_boot_item_codec();
+	test_boot_item_form();
+	test_folder_wire();
 	if(failures){
 		printf("bootmenu selftest: %u failure(s)\n",failures);
 		return 1;

@@ -90,6 +90,8 @@ extern int confd_clone(const confd_store*store,confd_store*next);
 extern int confd_commit(confd_store*store,confd_store*next);
 extern int confd_store_usage(const confd_store*store,size_t*usage);
 extern int confd_set(confd_store*store,const char*path,ipcbus_view value,bool tree);
+extern int confd_set_save(confd_store*store,const char*path,ipcbus_view value,bool tree,bool save);
+extern int confd_transaction(confd_store*store,const char*path,bool exists,ipcbus_view expected,ipcbus_view operations);
 extern int confd_default(confd_store*store,const char*path,ipcbus_view value,bool tree);
 extern int confd_delete(confd_store*store,const char*path);
 extern int confd_hide(confd_store*store,const char*path);

@@ -7,6 +7,7 @@
 #include<efi/efi_types.h>
 #include<efi/boot-variable.h>
 #include<errno.h>
+#include<stdlib.h>
 #include<string.h>
 
 #define EFI_RUNTIMES_PATH "/kernel/efi"
@@ -19,6 +20,9 @@
 #define EFI_LOAD_OPTION_HIDDEN 0x0008U
 #define EFI_LOAD_OPTION_CATEGORY 0x1f00U
 #define EFI_LOAD_OPTION_MASK 0x1f0bU
+#define EFI_LOAD_OPTION_CATEGORY_APP 0x0100U
+#define EFI_VARIABLE_ORDER_MAX 32U
+#define EFI_BATCH_MAX 32U
 
 /* The boot manager's variables, in their firmware namespace. */
 static const uint8_t boot_guid[16]={0x61,0xdf,0xe4,0x8b,0xca,0x93,0xd2,0x11,
@@ -61,10 +65,14 @@ static bool allowed_name(const char*name,size_t length){
 static bool load_option_valid(const void*data,size_t length){
 	const uint8_t*bytes=data;
 	size_t position,description_end,paths_end;
-	uint16_t attributes,path_length,node_length;
+	uint32_t attributes;
+	uint16_t path_length,node_length;
 	if(!bytes||length<EFI_LOAD_OPTION_HEADER)return false;
-	memcpy(&attributes,bytes,2);
+	memcpy(&attributes,bytes,4);
 	if(attributes&~EFI_LOAD_OPTION_MASK)return false;
+	if((attributes&EFI_LOAD_OPTION_CATEGORY)&&
+	   (attributes&EFI_LOAD_OPTION_CATEGORY)!=EFI_LOAD_OPTION_CATEGORY_APP)
+		return false;
 	memcpy(&path_length,bytes+4,2);
 	description_end=0;
 	for(position=6;position+2<=length;position+=2)
@@ -77,11 +85,38 @@ static bool load_option_valid(const void*data,size_t length){
 		if(position+4U>paths_end)return false;
 		memcpy(&node_length,bytes+position+2,2);
 		if(node_length<4U||node_length>paths_end-position)return false;
-		if(node_length==4U&&!bytes[position]&&!bytes[position+1])
-			break;
+		if(bytes[position]==0x7f){
+			if(node_length!=4U)return false;
+			if(bytes[position+1]==0xff)break;
+			if(bytes[position+1]!=0x01)return false;
+		}
 		position+=node_length;
 	}
 	return position<paths_end&&position+4U==paths_end;
+}
+
+static bool order_valid(const void*data,size_t length){
+	const uint16_t*order=data;
+	return data&&!(length%sizeof(*order))&&
+		length<=EFI_VARIABLE_ORDER_MAX*sizeof(*order);
+}
+
+static bool scalar_valid(const void*data,size_t length){
+	return data&&length==2U;
+}
+
+static bool payload_valid(const char*name,size_t name_len,const void*data,
+	size_t length,uint32_t attributes,bool deleting
+){
+	(void)attributes;
+	if(deleting)return true;
+	if(indexed(name,name_len,"Boot")||indexed(name,name_len,"Driver"))
+		return load_option_valid(data,length);
+	if(same(name,name_len,"BootOrder")||same(name,name_len,"DriverOrder"))
+		return order_valid(data,length);
+	if(same(name,name_len,"BootNext")||same(name,name_len,"Timeout"))
+		return scalar_valid(data,length);
+	return same(name,name_len,"OsIndications")&&data&&length==8U;
 }
 
 int bootmgrd_efi_check_variable(const ipcbus_message*message,ipcbus_writer*writer){
@@ -91,7 +126,7 @@ int bootmgrd_efi_check_variable(const ipcbus_message*message,ipcbus_writer*write
 	ipcbus_view value=message->value;
 	ipcbus_view data,guid;
 	const char*name,*key;
-	const void*guid_data,*data_bytes=NULL;
+		const void*guid_data,*data_bytes=NULL;
 	size_t length,guid_len,data_len=0;
 	int64_t attributes;
 	bool deleting;
@@ -122,14 +157,16 @@ int bootmgrd_efi_check_variable(const ipcbus_message*message,ipcbus_writer*write
 	if((uint32_t)attributes&EFI_VARIABLE_HARDWARE_ERROR_RECORD)return -EACCES;
 	if((uint32_t)attributes&(EFI_VARIABLE_AUTHENTICATED_WRITE_ACCESS|
 		EFI_VARIABLE_TIME_BASED_AUTHENTICATED_WRITE_ACCESS))return -EACCES;
+	if((uint32_t)attributes&EFI_VARIABLE_APPEND_WRITE)return -EINVAL;
 	data=ipcbus_view_get(value,"Data");
 	if(ipcbus_view_type(data)==IPCBUS_TYPE_BLOB)
 		data_bytes=ipcbus_view_blob(data,&data_len);
 	else if(ipcbus_view_type(data)!=IPCBUS_TYPE_NULL)return -EINVAL;
 	if(data_len>EFI_WRITE_DATA_MAX)return -EINVAL;
-	if(indexed(name,length,"Boot")&&!load_option_valid(data_bytes,data_len))
+	if(!attributes&&data_len)return -EINVAL;
+	deleting=!data_len;
+	if(!payload_valid(name,length,data_bytes,data_len,(uint32_t)attributes,deleting))
 		return -EINVAL;
-	deleting=(!data_len&&!((uint32_t)attributes&EFI_VARIABLE_APPEND_WRITE))||!attributes;
 	if(((uint32_t)attributes&EFI_VARIABLE_RUNTIME_ACCESS)&&
 	   !((uint32_t)attributes&EFI_VARIABLE_BOOTSERVICE_ACCESS))return -EINVAL;
 	if(!deleting&&!((uint32_t)attributes&EFI_VARIABLE_BOOTSERVICE_ACCESS))return -EINVAL;
@@ -263,48 +300,57 @@ int bootmgrd_efi_set_variable(int bus,ipcbus_writer*writer){
 	return 0;
 }
 
-int bootmgrd_efi_set_variables_checked(
-	int bus,const ipcbus_message*const*messages,size_t count
+typedef struct efi_batch_entry{
+	ipcbus_writer request;
+}efi_batch_entry;
+
+static void efi_batch_free(efi_batch_entry*entries,size_t count){
+	if(!entries)return;
+	for(size_t index=0;index<count;index++)
+		ipcbus_writer_fini(&entries[index].request);
+	free(entries);
+}
+
+static int efi_batch_prepare(ipcbus_view values,size_t count,efi_batch_entry**entries_ptr
 ){
-	if((count&&!messages)||count>32U)return -(errno=EINVAL);
+	efi_batch_entry*entries;
+	if(!count||count>EFI_BATCH_MAX)
+		return -(errno=EINVAL);
+	entries=calloc(count,sizeof(*entries));
+	if(!entries)return -(errno=ENOMEM);
 	for(size_t index=0;index<count;index++){
-		ipcbus_writer writer;
-		int result;
-		if(!messages[index])return -(errno=EINVAL);
-		result=bootmgrd_efi_check_variable(messages[index],&writer);
-		if(!result&&writer.len>EFI_WRITE_DATA_MAX)result=-EINVAL;
-		ipcbus_writer_fini(&writer);
-		if(result<0)return result;
+		ipcbus_message message={.value=ipcbus_view_at(values,index)};
+		int result=bootmgrd_efi_check_variable(&message,&entries[index].request);
+		if(result<0){
+			efi_batch_free(entries,count);
+			return result;
+		}
 	}
-	(void)bus;
+	*entries_ptr=entries;
+	return 0;
+}
+
+static int efi_batch_apply(const bootmgrd_ops*ops,int bus,
+	efi_batch_entry*entries,size_t count
+){
+	if(!ops||!ops->efi_set_variable)return -EOPNOTSUPP;
+	for(size_t index=0;index<count;index++){
+		int result=ops->efi_set_variable(bus,&entries[index].request);
+		if(result<0)return index?-ENOTRECOVERABLE:result;
+	}
 	return 0;
 }
 
 int bootmgrd_efi_set_variables_from_view(
 	const bootmgrd_ops*ops,int bus,ipcbus_view values
 ){
+	efi_batch_entry*entries=NULL;
 	size_t count=ipcbus_view_count(values);
 	int result;
-	if(ipcbus_view_type(values)!=IPCBUS_TYPE_ARRAY||!count||count>32U)
+	if(ipcbus_view_type(values)!=IPCBUS_TYPE_ARRAY||!count||count>EFI_BATCH_MAX)
 		return -(errno=EINVAL);
-	for(size_t index=0;index<count;index++){
-		ipcbus_message message={.value=ipcbus_view_at(values,index)};
-		ipcbus_writer writer;
-		result=bootmgrd_efi_check_variable(&message,&writer);
-		ipcbus_writer_fini(&writer);
-		if(result<0)return result;
-	}
-	if(ops&&ops->efi_set_variable){
-		result=0;
-		for(size_t index=0;index<count&&!result;index++){
-			ipcbus_writer writer;
-			ipcbus_message message={.value=ipcbus_view_at(values,index)};
-			result=bootmgrd_efi_check_variable(&message,&writer);
-			if(!result)result=ops->efi_set_variable(bus,&writer);
-			ipcbus_writer_fini(&writer);
-		}
-	}else if(ops&&ops->efi_set_variables)
-		result=ops->efi_set_variables(bus,NULL,0);
-	else result=-(errno=EOPNOTSUPP);
+	result=efi_batch_prepare(values,count,&entries);
+	if(!result)result=efi_batch_apply(ops,bus,entries,count);
+	efi_batch_free(entries,count);
 	return result;
 }

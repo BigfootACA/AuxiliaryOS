@@ -1,5 +1,4 @@
 target-user-boot-config-core += $(O)/user/boot-config/ui.c.o
-target-user-boot-config-core += $(O)/user/boot-config/extra-data.c.o
 
 target-flags-user-boot-config += \
 	-DLV_CONF_INCLUDE_SIMPLE \
@@ -20,6 +19,7 @@ $(O)/user/boot-config.elf: $(target-user-boot-config)
 target-user += $(O)/user/boot-config.stripped.elf
 
 target-user-boot-config-selftest += $(O)/user/boot-config/tests/selftest.c.o
+target-user-boot-config-selftest += $(O)/user/bootmenu/extra-data.c.o
 target-user-boot-config-selftest += $(O)/user/gui/tests/window-fake.c.o
 target-user-boot-config-selftest += $(O)/user/gui/tests/hive-fixture.c.o
 target-user-boot-config-selftest += $(target-user-boot-config-core)

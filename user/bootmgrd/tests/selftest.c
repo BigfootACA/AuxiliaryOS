@@ -246,6 +246,7 @@ typedef struct call_reply{
 	size_t variable_count;
 	bool variable_data;
 	bool vendor_variable;
+	bool partial_write;
 }call_reply;
 
 static void on_reply(int bus,int async,const ipcbus_message*message,void*userdata){
@@ -253,6 +254,9 @@ static void on_reply(int bus,int async,const ipcbus_message*message,void*userdat
 	(void)bus,(void)async;
 	reply->done=true;
 	reply->status=message->error?-message->error:message->status;
+	const char*error_name=ipcbus_error_name(message->value,message->flags,NULL);
+	reply->partial_write=error_name&&
+		!strcmp(error_name,"org.auxiliaryos.bootmgr.Error.PartialWrite");
 	(void)ipcbus_view_int(ipcbus_view_get(message->value,"exit_code"),&reply->exit_code);
 	(void)ipcbus_view_int(ipcbus_view_get(message->value,"status"),&reply->efi_status);
 	ipcbus_view variables=ipcbus_view_get(message->value,"Variables");
@@ -424,13 +428,16 @@ static call_reply set_efi(const efi_write*write){
 
 static call_reply set_efi_batch(const efi_write*first,const efi_write*second){
 	call_reply reply={0};
+	const efi_write*writes[]={first,second};
 	ipcbus_writer writer;
 	int r;
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer,"Variables");
 	ipcbus_write_array_begin(&writer);
-	for(const efi_write*write=first;write;write=write==first?second:NULL){
+	for(size_t index=0;index<2;index++){
+		const efi_write*write=writes[index];
+		if(!write)continue;
 		ipcbus_write_map_begin(&writer);
 		ipcbus_write_key(&writer,"Name");
 		ipcbus_write_string(&writer,write->name);
@@ -443,6 +450,41 @@ static call_reply set_efi_batch(const efi_write*first,const efi_write*second){
 		ipcbus_write_map_end(&writer);
 	}
 	ipcbus_write_array_end(&writer);
+	ipcbus_write_map_end(&writer);
+	r=ipcbus_call_method_async_writer(client,TEST_PATH,"EfiSetVariables",&writer,0,on_reply,&reply);
+	ipcbus_writer_fini(&writer);
+	if(r<0)reply.done=true,reply.status=-errno;
+	test_wait_while(!reply.done){
+		(void)bootmgrd_step(&server,20);
+		(void)ipcbus_poll(client,0);
+	}
+	return reply;
+}
+
+static call_reply set_efi_batch_invalid(bool missing,size_t count){
+	call_reply reply={0};
+	ipcbus_writer writer;
+	const uint8_t next[]={0,0};
+	int r;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	if(!missing){
+		ipcbus_write_key(&writer,"Variables");
+		ipcbus_write_array_begin(&writer);
+		for(size_t index=0;index<count;index++){
+			ipcbus_write_map_begin(&writer);
+			ipcbus_write_key(&writer,"Name");
+			ipcbus_write_string(&writer,"BootNext");
+			ipcbus_write_key(&writer,"Guid");
+			ipcbus_write_blob(&writer,global_guid,sizeof(global_guid));
+			ipcbus_write_key(&writer,"Attributes");
+			ipcbus_write_int(&writer,7);
+			ipcbus_write_key(&writer,"Data");
+			ipcbus_write_blob(&writer,next,sizeof(next));
+			ipcbus_write_map_end(&writer);
+		}
+		ipcbus_write_array_end(&writer);
+	}
 	ipcbus_write_map_end(&writer);
 	r=ipcbus_call_method_async_writer(client,TEST_PATH,"EfiSetVariables",&writer,0,on_reply,&reply);
 	ipcbus_writer_fini(&writer);
@@ -578,11 +620,34 @@ static void test_efi_api(void){
 	static const uint8_t load_option[]={
 		0x01,0x00,0x00,0x00,0x04,0x00,
 		'X',0,0,0,
-		0x04,0x00,0x04,0x00,
+		0x7f,0xff,0x04,0x00,
 	};
 	static const uint8_t invalid_load_option[]={
 		0x01,0x00,0x00,0x00,0x04,0x00,
 		'X',0,0,0,
+	};
+	static const uint8_t invalid_end_node[]={
+		0x01,0x00,0x00,0x00,0x04,0x00,
+		'X',0,0,0,0x04,0x00,0x04,0x00,
+	};
+	static const uint8_t invalid_option_attributes[]={
+		0x01,0x00,0x01,0x00,0x04,0x00,
+		'X',0,0,0,0x7f,0xff,0x04,0x00,
+	};
+	static const uint8_t missing_description_end[]={
+		0x01,0x00,0x00,0x00,0x04,0x00,'X',0,
+	};
+	static const uint8_t invalid_node_length[]={
+		0x01,0x00,0x00,0x00,0x04,0x00,
+		'X',0,0,0,0x7f,0xff,0xff,0xff,
+	};
+	static const uint8_t invalid_path_length[]={
+		0x01,0x00,0x00,0x00,0xff,0xff,
+		'X',0,0,0,0x7f,0xff,0x04,0x00,
+	};
+	static const uint8_t option_with_data[]={
+		0x01,0x00,0x00,0x00,0x04,0x00,
+		'X',0,0,0,0x7f,0xff,0x04,0x00,0xaa,0xbb,
 	};
 	static const uint8_t other_guid[16]={1};
 	static uint8_t large[64U*1024U+1U];
@@ -601,13 +666,45 @@ static void test_efi_api(void){
 		"the menu sees boot variables, without vendor data or payloads");
 	set_variable[0]=0;
 	reply=set_efi(&write);
+	if(!reply.done||reply.status||strcmp(set_variable,"Boot0000")||
+	   set_attributes!=7||set_data_len!=sizeof(load_option)||
+	   memcmp(set_data,load_option,sizeof(load_option)))
+		printf("EFI write: done %d status %d name %s attributes %lld length %zu\n",
+			reply.done,reply.status,set_variable,(long long)set_attributes,set_data_len);
 	check(reply.done&&reply.status==0&&!strcmp(set_variable,"Boot0000")&&
-		set_attributes==7&&set_data_len==sizeof(load_option)&&!memcmp(set_data,load_option,sizeof(load_option)),
+		set_attributes==7&&set_data_len==sizeof(load_option)&&
+		!memcmp(set_data,load_option,sizeof(load_option)),
 		"bootmgrd forwards the validated EFI boot variable write");
 	write.name="Boot0001";
 	write.data=invalid_load_option;
 	write.data_len=sizeof(invalid_load_option);
 	rejected(&write,-EINVAL,"truncated load options are refused");
+	write.data=invalid_end_node;
+	write.data_len=sizeof(invalid_end_node);
+	rejected(&write,-EINVAL,"a device path without an End Entire node is refused");
+	write.data=invalid_option_attributes;
+	write.data_len=sizeof(invalid_option_attributes);
+	rejected(&write,-EINVAL,"reserved load-option attribute bits are refused");
+	write.data=load_option;
+	write.data_len=5;
+	rejected(&write,-EINVAL,"a truncated load-option header is refused");
+	write.data=missing_description_end;
+	write.data_len=sizeof(missing_description_end);
+	rejected(&write,-EINVAL,"an unterminated load-option description is refused");
+	write.data=invalid_node_length;
+	write.data_len=sizeof(invalid_node_length);
+	rejected(&write,-EINVAL,"an out-of-bounds device-path node is refused");
+	write.data=invalid_path_length;
+	write.data_len=sizeof(invalid_path_length);
+	rejected(&write,-EINVAL,"an out-of-bounds device-path list is refused");
+	write.data=option_with_data;
+	write.data_len=sizeof(option_with_data);
+	set_calls=0;
+	reply=set_efi(&write);
+	check(reply.done&&reply.status==0&&set_calls==1&&
+		set_data_len==sizeof(option_with_data)&&
+		!memcmp(set_data,option_with_data,sizeof(option_with_data)),
+		"optional data after the complete device path is preserved");
 	{
 		efi_write first={.name="Boot0001",.guid=global_guid,
 			.guid_len=sizeof(global_guid),.data=load_option,
@@ -615,22 +712,67 @@ static void test_efi_api(void){
 		efi_write second={.name="Boot0002",.guid=global_guid,
 			.guid_len=sizeof(global_guid),.data="bad",.data_len=3,
 			.attributes=7,.has_attributes=true};
+		set_calls=0;
 		reply=set_efi_batch(&first,&second);
-		check(reply.done&&reply.status==-EINVAL,
+		check(reply.done&&reply.status==-EINVAL&&set_calls==0,
 			"malformed batch fails before forwarding");
+		reply=set_efi_batch_invalid(true,0);
+		check(reply.done&&reply.status==-EINVAL&&set_calls==0,
+			"a batch without Variables is refused through IPC");
+		reply=set_efi_batch_invalid(false,33);
+		check(reply.done&&reply.status==-EINVAL&&set_calls==0,
+			"an oversized batch is refused through IPC");
+		second=first;
+		second.guid=other_guid;
+		reply=set_efi_batch(&first,&second);
+		check(reply.done&&reply.status==-EACCES&&set_calls==0,
+			"a batch preserves the policy error and writes nothing");
 	}
 	write.name="Boot0003";
 	write.data=load_option;
 	write.data_len=sizeof(load_option);
-	reply=set_efi_batch(&write,&write);
-	check(reply.done&&reply.status==0,
-		"valid batch writes use the same guarded backend");
-	set_calls=0,set_failure=2;
-	set_names_count=0;
-	reply=set_efi_batch(&write,&write);
-	check(reply.done&&reply.status==-EIO&&set_calls==2,
-		"backend batch failure is reported after both writes");
-	set_failure=0;
+	{
+		efi_write second=write;
+		second.name="Boot0004";
+		set_calls=0;
+		set_names_count=0;
+		reply=set_efi_batch(&write,&second);
+		check(reply.done&&reply.status==0&&set_calls==2&&set_names_count==2&&
+			!strcmp(set_names[0],"Boot0003")&&!strcmp(set_names[1],"Boot0004"),
+			"valid batch writes use the same guarded backend");
+		set_calls=0,set_failure=1;
+		set_names_count=0;
+		reply=set_efi_batch(&write,&second);
+		check(reply.done&&reply.status==-EIO&&set_calls==1&&set_names_count==0,
+			"failure before any batch write reports the backend error");
+		set_calls=0,set_failure=2;
+		set_names_count=0;
+		reply=set_efi_batch(&write,&second);
+		check(reply.done&&reply.status==-ENOTRECOVERABLE&&reply.partial_write&&set_calls==2&&
+			set_names_count==1&&!strcmp(set_names[0],"Boot0003"),
+			"backend failure after a partial batch is reported");
+		set_failure=0;
+	}
+	write.data="bad";
+	write.data_len=3;
+	write.name="BootOrder";
+	rejected(&write,-EINVAL,"an odd BootOrder length is refused");
+	write.name="DriverOrder";
+	rejected(&write,-EINVAL,"an odd DriverOrder length is refused");
+	write.name="BootNext";
+	rejected(&write,-EINVAL,"an invalid BootNext length is refused");
+	write.name="Timeout";
+	rejected(&write,-EINVAL,"an invalid Timeout length is refused");
+	write.name="OsIndications";
+	rejected(&write,-EINVAL,"an invalid OsIndications length is refused");
+	write.name="Boot0001";
+	write.data=load_option;
+	write.data_len=sizeof(load_option);
+	write.attributes=0;
+	rejected(&write,-EINVAL,"zero attributes with nonempty data are refused");
+	write.attributes=7|EFI_VARIABLE_APPEND_WRITE;
+	rejected(&write,-EINVAL,"append writes bypassing payload validation are refused");
+	write.attributes=7;
 
 	write.name="ChosenVar";
 	rejected(&write,-EACCES,"a variable outside the boot policy is refused");
@@ -707,6 +849,10 @@ static void test_efi_api(void){
 		"reads the boot namespace without the variable payloads");
 	write.name="Boot0001";
 	set_variable[0]=0;
+	set_calls=0;
+	reply=set_efi_batch(&write,&write);
+	check(reply.done&&reply.status==-EACCES&&!set_calls,
+		"only root may write an EFI batch through bootmgrd");
 	reply=set_efi(&write);
 	check(reply.done&&reply.status==0&&!strcmp(set_variable,"Boot0001")&&
 		set_data_len==sizeof(load_option)&&!memcmp(set_data,load_option,sizeof(load_option)),

@@ -9,6 +9,7 @@
 
 #include"bootmgrd.h"
 #include<aux-log.h>
+#include<conf.h>
 #include<errno.h>
 #include<fcntl.h>
 #include<poll.h>
@@ -23,10 +24,13 @@
 
 const bootmgrd_ops bootmgrd_default_ops={
 	.scan=bootmenu_scan,
-	.boot=bootmgrd_boot_efi,
+	.scan_items=bootmgrd_scan_items,
+	.boot=bootmgrd_boot_entry,
 	.efi_variables=bootmgrd_efi_variables,
 	.efi_set_variable=bootmgrd_efi_set_variable,
 	.dma_survey=bootmgrd_dma_survey_disks,
+	.update_items=bootmgrd_update_items,
+	.read_items=bootmgrd_read_items,
 	.efi=BOOTMGRD_EFI_PATH,
 	.devices=BOOTMGRD_DEVICES_PATH,
 };
@@ -45,11 +49,13 @@ static int32_t bootmgrd_reply_error(ipcbus_call*call,int error){
 		case ENOENT:name=BOOTMGRD_ERROR "NotFound";break;
 		case EINVAL:name=BOOTMGRD_ERROR "InvalidArguments";break;
 		case EBUSY:name=BOOTMGRD_ERROR "Busy";break;
+		case ENOTRECOVERABLE:name=BOOTMGRD_ERROR "PartialWrite";break;
 		case EACCES:
 		case EPERM:name=BOOTMGRD_ERROR "AccessDenied";break;
 		default:name=BOOTMGRD_ERROR "Failed";break;
 	}
-	(void)ipcbus_reply_error(call,-error,name,strerror(error));
+	(void)ipcbus_reply_error(call,-error,name,error==ENOTRECOVERABLE?
+		"The update may have been partially applied":strerror(error));
 	return -error;
 }
 
@@ -121,6 +127,8 @@ int bootmgrd_scan(bootmgrd*state){
 		errno=saved;
 		return -1;
 	}
+	if(state->ops->scan_items&&state->ops->scan_items(state->bus,&list)<0)
+		aux_log(AUX_LOG_WARN,"bootmgrd","configured item scan: %s",strerror(errno));
 	if(state->entries>=0&&bootmgrd_same(&list,&state->list)){
 		bootmenu_list_clear(&list);
 		return 0;
@@ -138,6 +146,12 @@ static void bootmgrd_on_devices(int bus,int sub,const ipcbus_message*message,voi
 	(void)bus,(void)sub;
 	if(message->type!=IPCBUS_MSG_CHANGED||!ipcbus_view_int(message->value,&generation))return;
 	if(generation!=state->devices_seen)state->rescan=true;
+}
+
+static void bootmgrd_on_config(int bus,int sub,const ipcbus_message*message,void*userdata){
+	bootmgrd*state=userdata;
+	(void)bus;(void)sub;
+	if(message->type==IPCBUS_MSG_UP||message->type==IPCBUS_MSG_HANGUP)state->rescan=true;
 }
 
 static void bootmgrd_on_efi(int bus,int sub,const ipcbus_message*message,void*userdata){
@@ -164,7 +178,7 @@ static const bootmenu_entry*bootmgrd_find(const bootmgrd*state,const char*id){
 static int32_t bootmgrd_on_boot(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	bootmgrd*state=userdata;
 	const bootmenu_entry*entry;
-	char id[BOOTMENU_TEXT_MAX];
+	char id[BOOTMENU_ID_MAX];
 	const char*text;
 	size_t length=0;
 	int fds[2],saved;
@@ -254,6 +268,35 @@ static int32_t bootmgrd_on_efi_set_variables(
 	return 0;
 }
 
+static int32_t bootmgrd_on_update_items(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	bootmgrd*state=userdata;
+	int result;
+	(void)bus;
+	if(message->uid&&message->gid!=BOOTMGRD_BOOT_GID)return bootmgrd_reply_error(call,EACCES);
+	if(!state->ops->update_items)return bootmgrd_reply_error(call,EOPNOTSUPP);
+	result=state->ops->update_items(state->bus,message->value);
+	if(result==-ENOTRECOVERABLE)state->rescan=true;
+	if(result<0)return bootmgrd_reply_error(call,-result);
+	state->rescan=true;
+	return 0;
+}
+
+static int32_t bootmgrd_on_read_items(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	bootmgrd*state=userdata;
+	ipcbus_writer writer;
+	int result;
+	(void)bus;
+	if(message->uid&&message->gid!=BOOTMGRD_BOOT_GID)return bootmgrd_reply_error(call,EACCES);
+	if(!state->ops->read_items)return bootmgrd_reply_error(call,EOPNOTSUPP);
+	ipcbus_writer_init(&writer,NULL,0);
+	result=state->ops->read_items(state->bus,&writer);
+	if(result<0)result=bootmgrd_reply_error(call,-result);
+	else if(writer.error)result=bootmgrd_reply_error(call,writer.error);
+	else result=ipcbus_reply_writer(call,0,&writer)<0?-errno:0;
+	ipcbus_writer_fini(&writer);
+	return result;
+}
+
 /* The image returned, or the child died: answer the call that waits. */
 static void bootmgrd_boot_done(bootmgrd*state){
 	bootmgrd_result result={.error=EIO};
@@ -295,6 +338,7 @@ int bootmgrd_open(bootmgrd*state,const char*path,const bootmgrd_ops*ops){
 	state->ops=ops?ops:&bootmgrd_default_ops;
 	state->path=path?path:BOOTMGR_BUS_PATH;
 	state->entries=state->devices_watch=state->runtimes_watch=state->child_pipe=-1;
+	state->config_watch=-1;
 	state->runtimes=-1;
 	state->devices_seen=-1;
 	if((state->bus=ipcbus_create())<0)return -1;
@@ -318,7 +362,13 @@ int bootmgrd_open(bootmgrd*state,const char*path,const bootmgrd_ops*ops){
 		(method=ipcbus_create_method(
 			state->bus,state->path,"EfiSetVariables",bootmgrd_on_efi_set_variables,state
 		))<0||
-		ipcbus_chmod(method,0500)<0)goto fail;
+		ipcbus_chmod(method,0500)<0||
+		(method=ipcbus_create_method(
+			state->bus,state->path,"UpdateItems",bootmgrd_on_update_items,state
+		))<0||bootmgrd_restrict(method,0710)<0||
+		(method=ipcbus_create_method(
+			state->bus,state->path,"ReadItems",bootmgrd_on_read_items,state
+		))<0||bootmgrd_restrict(method,0510)<0)goto fail;
 	/* A runtime made or destroyed later changes what the menu may use. */
 	if((state->runtimes_watch=ipcbus_subscribe(
 		state->bus,state->ops->efi,"Changed",bootmgrd_on_efi,state
@@ -332,6 +382,9 @@ int bootmgrd_open(bootmgrd*state,const char*path,const bootmgrd_ops*ops){
 	if((state->devices_watch=ipcbus_watch_property(
 		state->bus,state->ops->devices,BOOTMGRD_DEVICES_NAME,bootmgrd_on_devices,state
 	))<0)aux_log(AUX_LOG_WARN,"bootmgrd","watch %s: %s",state->ops->devices,strerror(errno));
+	if(state->ops->scan_items&&(state->config_watch=ipcbus_watch_method(
+		state->bus,CONF_BUS_PATH,"Get",bootmgrd_on_config,state
+	))<0)aux_log(AUX_LOG_WARN,"bootmgrd","watch %s: %s",CONF_BUS_PATH,strerror(errno));
 	return 0;
 fail:
 	{
@@ -353,6 +406,7 @@ void bootmgrd_close(bootmgrd*state){
 	bootmenu_list_clear(&state->list);
 	memset(state,0,sizeof(*state));
 	state->bus=state->entries=state->runtimes=state->devices_watch=state->runtimes_watch=state->child_pipe=-1;
+	state->config_watch=-1;
 }
 
 int bootmgrd_step(bootmgrd*state,int timeout_ms){

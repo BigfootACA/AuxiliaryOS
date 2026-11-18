@@ -178,7 +178,7 @@ static bool namespace_admin(const char*name){
 }
 
 static bool namespace_mutating(const char*name){
-	return !strcmp(name,"Set")||!strcmp(name,"SetDefault")||!strcmp(name,"Delete")||
+	return !strcmp(name,"Set")||!strcmp(name,"SetDefault")||!strcmp(name,"Delete")||!strcmp(name,"Transaction")||
 		!strcmp(name,"Rename")||!strcmp(name,"Import")||!strcmp(name,"Load")||
 		!strcmp(name,"Include")||!strcmp(name,"SetOwner")||!strcmp(name,"SetGroup")||
 		!strcmp(name,"SetMode")||!strcmp(name,"SetSave")||!strcmp(name,"SetMimeDefault")||
@@ -522,7 +522,19 @@ static int32_t dispatch(int bus,ipcbus_call*call,const ipcbus_message*m,void*use
 		r=confd_meta(store,path,key,ipcbus_view_get(m->value,"value"));
 	}else if(!strcmp(name,"Set")||!strcmp(name,"SetDefault")){
 		ipcbus_view value=ipcbus_view_get(m->value,"value");
-		r=!strcmp(name,"Set")?confd_set(store,path,value,tree):confd_default(store,path,value,tree);
+		ipcbus_view save_field=ipcbus_view_get(m->value,"save");
+		bool save;
+		if(save_field.at){
+			if(strcmp(name,"Set")||!ipcbus_view_bool(save_field,&save))return -EINVAL;
+			r=confd_set_save(store,path,value,tree,save);
+		}else r=!strcmp(name,"Set")?confd_set(store,path,value,tree):confd_default(store,path,value,tree);
+	}else if(!strcmp(name,"Transaction")){
+		bool exists;
+		ipcbus_view expected=ipcbus_view_get(m->value,"expected");
+		if(m->uid)return -EACCES;
+		if(!ipcbus_view_bool(ipcbus_view_get(m->value,"exists"),&exists)||
+		   (exists&&!expected.at)||(!exists&&expected.at))return -EINVAL;
+		r=confd_transaction(store,path,exists,expected,ipcbus_view_get(m->value,"operations"));
 	}else if(!strcmp(name,"Delete")){
 		r=confd_delete(store,path);
 		if(r<0&&errno==ENOENT&&ns->parent_count){
@@ -559,7 +571,7 @@ static int32_t dispatch(int bus,ipcbus_call*call,const ipcbus_message*m,void*use
 
 int confd_run(confd_store*store,volatile sig_atomic_t*stop){
 	static const char*const names[]={
-		"Get","Set","Delete","List","Count","Rename","SetDefault",
+		"Get","Set","Delete","List","Count","Rename","SetDefault","Transaction",
 		"GetMimeDefault","SetMimeDefault","DeleteMimeDefault",
 		"GetOwner","SetOwner","GetGroup","SetGroup","GetMode","SetMode","GetSave","SetSave",
 		"Load","Include","Save","Flush","Export","Import",
@@ -595,7 +607,8 @@ int confd_run(confd_store*store,volatile sig_atomic_t*stop){
 		if((h=ipcbus_create_method(bus,CONF_BUS_PATH,names[i],dispatch,&methods[i]))<0)goto done;
 		if((!strcmp(names[i],"Save")||!strcmp(names[i],"Flush")||!strcmp(names[i],"Load")||
 			!strcmp(names[i],"Include")||!strcmp(names[i],"RegisterClient")||
-			!strcmp(names[i],"UnregisterClient")||!strcmp(names[i],"FlushNamespaces"))&&
+			!strcmp(names[i],"UnregisterClient")||!strcmp(names[i],"FlushNamespaces")||
+			!strcmp(names[i],"Transaction"))&&
 			ipcbus_chmod(h,0500)<0)goto done;
 	}
 	{

@@ -3,6 +3,10 @@ type: service
 description: Finds what can be booted, again as disks come and go, and boots it
 wanted-by:
   - system
+requires:
+  - confd
+after:
+  - confd
 restart:
   mode: always
   delay: 1

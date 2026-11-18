@@ -30,6 +30,7 @@ void bootmenu_wire_write(ipcbus_writer*writer,uint64_t generation,const bootmenu
 		const bootmenu_entry*entry=&list->entries[index];
 		ipcbus_write_map_begin(writer);
 		bootmenu_wire_string(writer,"id",entry->id);
+		bootmenu_wire_string(writer,"parent",entry->parent);
 		bootmenu_wire_string(writer,"title",entry->title);
 		bootmenu_wire_string(writer,"detail",entry->detail);
 		bootmenu_wire_string(writer,"backend",entry->backend);
@@ -37,7 +38,8 @@ void bootmenu_wire_write(ipcbus_writer*writer,uint64_t generation,const bootmenu
 		bootmenu_wire_string(writer,"icon",entry->icon);
 		bootmenu_wire_string(writer,"version",entry->version);
 		bootmenu_wire_bool(writer,"bad",entry->bad);
-		bootmenu_wire_bool(writer,"efi",entry->action==BOOTMENU_ACTION_EFI);
+		ipcbus_write_key(writer,"action");
+		ipcbus_write_int(writer,entry->action);
 		ipcbus_write_map_end(writer);
 	}
 	ipcbus_write_array_end(writer);
@@ -69,9 +71,13 @@ int bootmenu_wire_read(ipcbus_view value,uint64_t*generation,bootmenu_list*list)
 		ipcbus_view item=ipcbus_view_at(entries,index);
 		bootmenu_entry*entry;
 		bool flag=false;
+		int64_t action;
 		if(ipcbus_view_type(item)!=IPCBUS_TYPE_MAP)continue;
+		if(!ipcbus_view_int(ipcbus_view_get(item,"action"),&action)||
+		   action<BOOTMENU_ACTION_CONTINUE||action>BOOTMENU_ACTION_FOLDER)continue;
 		if(!(entry=bootmenu_list_add(list)))return -1;
 		bootmenu_wire_copy(item,"id",entry->id,sizeof(entry->id));
+		bootmenu_wire_copy(item,"parent",entry->parent,sizeof(entry->parent));
 		bootmenu_wire_copy(item,"title",entry->title,sizeof(entry->title));
 		bootmenu_wire_copy(item,"detail",entry->detail,sizeof(entry->detail));
 		bootmenu_wire_copy(item,"backend",entry->backend,sizeof(entry->backend));
@@ -79,8 +85,7 @@ int bootmenu_wire_read(ipcbus_view value,uint64_t*generation,bootmenu_list*list)
 		bootmenu_wire_copy(item,"icon",entry->icon,sizeof(entry->icon));
 		bootmenu_wire_copy(item,"version",entry->version,sizeof(entry->version));
 		entry->bad=ipcbus_view_bool(ipcbus_view_get(item,"bad"),&flag)&&flag;
-		flag=false;
-		entry->action=ipcbus_view_bool(ipcbus_view_get(item,"efi"),&flag)&&flag?BOOTMENU_ACTION_EFI:BOOTMENU_ACTION_CONTINUE;
+		entry->action=(bootmenu_action)action;
 		if(!entry->id[0])list->count--;
 	}
 	return 0;

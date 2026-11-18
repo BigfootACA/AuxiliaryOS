@@ -40,6 +40,8 @@ typedef struct bootmenu_ui{
 	lv_obj_t*entries;
 	lv_obj_t*status;
 	lv_obj_t*boot_button;
+	lv_obj_t*back_button;
+	char folder[BOOTMENU_ID_MAX];
 	lv_obj_t**cards;
 	/* Cards built so far; new entries come before their cards. */
 	size_t card_count;
