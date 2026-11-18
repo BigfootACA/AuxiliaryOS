@@ -87,6 +87,7 @@ test-applets := apphost-input app-launcher-selftest assistive-selftest \
 	bootmgrd-selftest busctl-scale-selftest calculator-selftest \
 	calendar-selftest compress-test confd-selftest confmgr-drop \
 	confmgr-selftest crypto-test desktop-session-selftest \
+	alarmd-selftest \
 	desktop-shell-battery-selftest desktop-shell-mobile-history-selftest \
 	desktop-shell-network-selftest desktop-shell-app-principal-selftest \
 	desktop-shell-notification-selftest \
@@ -243,6 +244,7 @@ $(test-initramfs-options-stamp): .FORCE
 $(O)/initramfs.cpio: $(initramfs-deps) $(initramfs-adb-keys-deps) \
 		$(initramfs-options-stamp) $(TOPDIR)/initramfs/Makefile \
 		$(TOPDIR)/utils/build-kifs-userspace.py
+$(O)/initramfs.cpio: $(kifs-manifest)
 ifneq ($(strip $(ADB_KEYS)),)
 	@python3 $(TOPDIR)/utils/validate-adb-keys.py "$(ADB_KEYS)"
 endif

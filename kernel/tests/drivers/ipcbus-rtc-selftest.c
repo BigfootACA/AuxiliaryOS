@@ -18,6 +18,7 @@
 
 extern void rtc_ipcbus_test_set_publish_hook(void(*hook)(void*),void*priv);
 extern void rtc_ipcbus_test_flush_alarm(void);
+extern int syscall_time_set(const timespec*value);
 
 static unsigned passed,failed;
 static uint8_t property_value[8192];
@@ -131,6 +132,37 @@ static int recv_alarm(ipcbus_kconn*conn,int64_t*sec,bool*have_time){
 	return EAGAIN;
 }
 
+static int recv_changed(ipcbus_kconn*conn,int64_t*sequence){
+	struct ipcbus_recv_ent ent;
+	size_t got=0;
+	int r;
+	for(unsigned attempt=0;attempt<8;attempt++){
+		r=selftest_wait_recv(conn,NULL,0,&ent,1,&got);
+		if(r)return r;
+		if(!got)return ETIMEDOUT;
+		if(ent.type!=IPCBUS_MSG_EVENT){
+			if(ent.off!=IPCBUS_OFF_NONE){
+				uint32_t handle=ent.handle;
+				(void)ipcbus_kconn_recv(conn,&handle,1,NULL,0,0,&got);
+			}
+			continue;
+		}
+		ipcbus_view view=ipcbus_kconn_value(conn,&ent);
+		const char*field=ipcbus_view_string(ipcbus_view_get(view,"field"),NULL);
+		int64_t number;
+		r=!field||strcmp(field,"time")||
+			!ipcbus_view_int(ipcbus_view_get(view,"sequence"),&number)||
+			number<1?EBADMSG:0;
+		if(!r)*sequence=number;
+		if(ent.off!=IPCBUS_OFF_NONE){
+			uint32_t handle=ent.handle;
+			(void)ipcbus_kconn_recv(conn,&handle,1,NULL,0,0,&got);
+		}
+		if(!r)return 0;
+	}
+	return EAGAIN;
+}
+
 typedef struct rtc_publish_race{
 	completion entered,release;
 }rtc_publish_race;
@@ -216,6 +248,22 @@ static int rtc_selftest(void){
 		"SetTime keeps the requested epoch plus elapsed guest time");
 	check(empty_call(conn,path,"SetTime")==EINVAL,
 		"SetTime rejects an empty request");
+	{
+		timespec changed={.tv_sec=epoch,.tv_nsec=0};
+		int64_t sequence=0;
+		ipcbus_ksub*time_subscription=NULL;
+		if(check(!ipcbus_kconn_subscribe(conn,path,"Changed",0,&time_subscription),
+			"subscribe to RTC time changes")){
+			changed.tv_sec=epoch+60;
+			check(!syscall_time_set(&changed)&&!recv_changed(conn,&sequence),
+				"a forward system clock change publishes an RTC notification");
+			int64_t previous_sequence=sequence;
+			changed.tv_sec=epoch;
+			check(!syscall_time_set(&changed)&&!recv_changed(conn,&sequence)&&sequence>previous_sequence,
+				"a backward system clock change publishes a new RTC notification");
+			ipcbus_ksub_destroy(time_subscription);
+		}
+	}
 	check(!set_alarm(conn,path,0,epoch,true),
 		"SetAlarm disables the alarm");
 	{

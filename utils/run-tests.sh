@@ -278,6 +278,7 @@ VALID_GROUPS="$VALID_GROUPS nomap fs-review vfs-perm"
 VALID_GROUPS="$VALID_GROUPS klog klog-detach"
 VALID_GROUPS="$VALID_GROUPS activity-widgets"
 VALID_GROUPS="$VALID_GROUPS device-cache"
+VALID_GROUPS="$VALID_GROUPS alarmd"
 VALID_GROUPS="$VALID_GROUPS all-kernel"
 VALID_GROUPS="$VALID_GROUPS ufs-policy"
 VALID_GROUPS="$VALID_GROUPS anr-ui"
@@ -825,6 +826,7 @@ group_runs_case(){
 		multiuser-catalog)group_matches_case multiuser;;
 		nettools-smp2|nettools-masquerade)group_matches_case nettools;;
 		netdevice-ipv6-idle)group_matches_case netdevice;;
+		alarmd-store|alarmd-recover)group_matches_case alarmd;;
 		virtio-gpu)group_matches_case virtio;;
 		arm64-mitigation-smp1|arm64-mitigation-smp4|arm64-mitigation-a72|arm64-mitigation-a710|arm64-mitigation-max)group_matches_case arm64-mitigation;;
 		arm64-register-smp1|arm64-register-smp4|arm64-register-no-pmu)group_matches_case arm64-register;;
@@ -1678,6 +1680,10 @@ run_case(){
 	   [ "$storage" = ext-rofs-fat ]||[ "$storage" = ext-copy ];then
 		extra="$extra -drive if=none,file=$ext_disk,format=raw,id=extdisk"
 		extra="$extra -device virtio-blk-pci,drive=extdisk"
+	fi
+	if [ "$storage" = alarmd ];then
+		extra="$extra -drive if=none,file=$LOGDIR/alarmd-state.img,format=raw,id=alarmstate"
+		extra="$extra -device virtio-blk-pci,drive=alarmstate"
 	fi
 	if [ "$storage" = bootctrl ];then
 		local mode="${name#bootctrl-}" prefix="$LOGDIR/$name"
@@ -5247,6 +5253,26 @@ run_case "image-user" 1 yes "loglevel=6 rdinit=/bin/image-selftest poweroff_afte
 expect_in "image-user" "$LOGDIR/image-user.log" \
 	'image selftest: [1-9][0-9]* passed, 0 failed' \
 	"malformed image inputs are rejected by the shared image decoder"
+if group_selected alarmd||group_selected all;then
+	run_case "alarmd" 1 yes "loglevel=6 rdinit=/bin/alarmd-selftest poweroff_after_test"
+	expect_in "alarmd" "$LOGDIR/alarmd.log" \
+		'alarmd selftest: [1-9][0-9]* passed, 0 failed' \
+		"alarm scheduling and RTC forwarding pass"
+	if ! "$TOPDIR/utils/ext-test-image.sh" create "$LOGDIR/alarmd-state.img" \
+		>"$LOGDIR/alarmd-image.log" 2>&1;then
+		echo "FAIL: create alarmd state disk"
+		tail -30 "$LOGDIR/alarmd-image.log"
+		exit 1
+	fi
+	run_case "alarmd-store" 1 yes \
+		"loglevel=6 rdinit=/bin/alarmd-selftest alarmd-store poweroff_after_test" alarmd
+	expect_in "alarmd-store" "$LOGDIR/alarmd-store.log" \
+		'alarmd reboot write passed' "commit a live alarm on the state disk"
+	run_case "alarmd-recover" 1 yes \
+		"loglevel=6 rdinit=/bin/alarmd-selftest alarmd-recover poweroff_after_test" alarmd
+	expect_in "alarmd-recover" "$LOGDIR/alarmd-recover.log" \
+		'alarmd reboot recovery passed' "restore the alarm and RTC on a second boot"
+fi
 run_case "camera" 2 yes "loglevel=6 driver_selftest=mtcam kernel_only_test"
 expect_in "camera" "$LOGDIR/camera.log" \
 	'camera self test: [1-9][0-9]* passed, 0 failed' "camera v1 graph and request ring pass"

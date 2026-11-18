@@ -58,6 +58,7 @@ extern uint64_t rtc_alarm_events(void);
 extern void rtc_ipcbus_register(struct device*dev);
 extern void rtc_ipcbus_unregister(struct device*dev);
 extern void rtc_ipcbus_alarm_notify(struct device*dev,struct wake_source*source,uint64_t event);
+extern void rtc_ipcbus_time_notify(struct device*dev);
 
 #ifdef __cplusplus
 }

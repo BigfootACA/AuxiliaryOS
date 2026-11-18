@@ -1,13 +1,13 @@
 TEST_FIXTURES ?=
-kifs-programs := adb-shell-guard esysmgr auxfs auxinstall busmgr confd logd pkgd apphost bootd ktools nettools desktopd \
+kifs-programs := adb-shell-guard esysmgr auxfs auxinstall busmgr confd logd pkgd apphost bootd ktools nettools desktopd alarmd \
 	thermal-status \
 	calculator calendar log-viewer file-manager text-editor image-viewer \
 	terminal mount-manager storaged settings confmgr bootmenu \
 	abootimg android-images fastbootd acpi boot-linux uefi-dxe-load bootctrl clipboard pointer-test emulated-input \
 	system-monitor regedit registry-editor boot-config toolbox partmgr \
-	ldso scriptd confctl mediactl audiod media-sessiond vmmgrd deviced standbyd standbyctl usbd fastboot-installd powerd vhdmap
+	ldso scriptd confctl mediactl vmmgrd deviced standbyd standbyctl usbd fastboot-installd powerd
 ifeq ($(ARCH),arm64)
-kifs-programs += virt-vmm vmctl
+kifs-programs += virt-vmm
 endif
 USERDATA_RESIZE ?=1
 ifeq ($(USERDATA_RESIZE),1)
@@ -16,7 +16,7 @@ target-flags-kernel-fs-kifs += -DKIFS_USERDATA_RESIZE
 endif
 kifs-libraries := libc libcoro libconf libcompress libbackup libimage libauxmedia libauxmediasession libauxmedia-gst liblvgl libgui libmxml libmime libtsm libyaml libcjson \
 	libnotification libhivex libbcdedit libinstall libinstall-signing libgpt libbootctrl libpartmgr libscript libguiscript libandroidimg libfastboot
-kifs-units := confd auxos-meta auxinstall sshd logd syslog getty bootmgrd storaged pkgd portald desktop-tasks wallpaperd live-wallpaperd bluetoothd desktop-session desktop-session-log netd ntpd dropbox dropbox-storage-ready \
+kifs-units := confd auxos-meta auxinstall sshd logd syslog getty bootmgrd storaged pkgd portald desktop-tasks wallpaperd live-wallpaperd bluetoothd desktop-session desktop-session-log netd ntpd dropbox dropbox-storage-ready alarmd \
 	dhcpd dnsd dnsd-socket modemd app-registry thermal-status httpd vmmgrd bootctrl mount-manager audiod media-sessiond standbyd usbd fastboot-installd deviced powerd vhdmap
 kifs-units += emulated-input
 	kifs-units += file-chooser-activity input-activity message-activity
@@ -60,7 +60,7 @@ kifs-test-units := test-firmware-access test-battstats test-link-abi role-probe 
 	test-lease-dependency test-lease-auto \
 	test-lease-dependency-socket test-lease-stopping \
 	test-lease-wait-blocker test-lease-waiting \
-	test-lease-restart-error test-role-ipcbus-grant
+	test-lease-restart-error
 kifs-test-programs := role-probe role-probe2 role-probe-other ktests android-images-selftest link-abi firmware-access
 kifs-test-programs += emulated-input-selftest
 ifeq ($(CONFIG_MODULE_SELFTEST),y)
@@ -84,7 +84,7 @@ kifs-fs-config := $(TOPDIR)/data/security/fs_config
 $(kifs-options-stamp): .FORCE
 	@mkdir -p $(@D)
 	@printf '%s\n' 'ADB_KEYS=$(ADB_KEYS)' 'TEST_FIXTURES=$(TEST_FIXTURES)' \
-		'TEST_PROVIDERS=$(TEST_PROVIDERS)' 'INSTALL_WIMLIB=$(INSTALL_WIMLIB)' > $@.new
+		'TEST_PROVIDERS=$(TEST_PROVIDERS)' > $@.new
 	@printf '%s\n' 'MAC_POLICY_PUBLIC_KEY=$(MAC_POLICY_PUBLIC_KEY)' >> $@.new
 	@printf '%s\n' 'MAC_POLICY_TEST_KEY=$(MAC_POLICY_TEST_KEY)' >> $@.new
 	@if [ -f $@ ]&&cmp -s $@.new $@;then rm -f $@.new;else mv -f $@.new $@;fi
@@ -113,19 +113,7 @@ kifs-user-files := \
 	$(TOPDIR)/libs/mbedtls/cacert.pem \
 	$(TOPDIR)/user/confd/defaults/desktop.conf \
 	$(TOPDIR)/user/confd/defaults/network.conf \
-	$(TOPDIR)/user/confd/defaults/httpd.yaml $(TOPDIR)/user/sshd/sshd.conf \
-	$(TOPDIR)/data/audio/policy.conf
-ifeq ($(INSTALL_WIMLIB),1)
-ifneq ($(ARCH),arm64)
-$(error INSTALL_WIMLIB=1 requires an arm64 image)
-endif
-wimlib-dist-files := wimlib-imagex wimlib-notice wimlib-GPLv3 wimlib-LGPLv3 \
-	ntfs-3g-GPLv2 ntfs-3g-COPYING.LIB SOURCE-OFFER sources.urls sources.sha256 \
-	wimlib_1.14.4.orig.tar.gz ntfs-3g_2022.10.3.orig.tar.gz
-kifs-user-files += $(addprefix $(O)/wimlib-fixture/,$(wimlib-dist-files)) \
-	$(TOPDIR)/utils/build-wimlib-fixture.sh
-target-flags-kernel-fs-kifs += -DKIFS_INSTALL_WIMLIB
-endif
+	$(TOPDIR)/user/confd/defaults/httpd.yaml $(TOPDIR)/user/sshd/sshd.conf
 ifeq ($(TEST_FIXTURES),1)
 kifs-user-files += $(addprefix $(TOPDIR)/user/esysmgr/units/,$(addsuffix .yaml,$(kifs-test-units)))
 kifs-user-files += $(addprefix $(O)/user/,$(addsuffix .stripped.elf,$(kifs-test-programs)))
@@ -173,9 +161,6 @@ target-kernel-fs += $(O)/kernel/fs/kifs/builtin.a
 
 kifs-manifest-flags := -DKIFS_MANIFEST -DOUTDIR=$(O) \
 	-DUNITDIR=$(TOPDIR)/user/esysmgr/units -DSRCDIR=$(TOPDIR)
-ifeq ($(INSTALL_WIMLIB),1)
-kifs-manifest-flags += -DKIFS_INSTALL_WIMLIB
-endif
 ifneq ($(strip $(MAC_POLICY_PUBLIC_KEY)),)
 $(O)/security/policy.pub: $(MAC_POLICY_PUBLIC_KEY)
 	@mkdir -p $(@D)

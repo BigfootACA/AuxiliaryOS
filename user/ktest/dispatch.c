@@ -22,6 +22,7 @@ int boot_linux_selftest_main(int argc,char**argv);
 int clipboard_selftest_main(int argc,char**argv);
 int pointer_test_selftest_main(int argc,char**argv);
 int assistive_selftest_main(int argc,char**argv);
+int alarmd_selftest_main(int argc,char**argv);
 int bcdedit_compat_selftest_main(int argc,char**argv);
 int bcdedit_selftest_main(int argc,char**argv);
 int bluetoothd_backend_selftest_main(int argc,char**argv);
@@ -268,6 +269,7 @@ static const multicall_applet applets[]={
 	{"storaged-selftest",storaged_selftest_main},
 	{"storaged-usb-test",storaged_usb_test_main},
 	{"abootimg-selftest",abootimg_selftest_main},
+	{"alarmd-selftest",alarmd_selftest_main},
 	{"acpi-selftest",acpi_selftest_main},
 	{"boot-linux-selftest",boot_linux_selftest_main},
 	{"clipboard-selftest",clipboard_selftest_main},

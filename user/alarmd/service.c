@@ -1,0 +1,665 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include"alarmd.h"
+#include<errno.h>
+#include<limits.h>
+#include<poll.h>
+#include<fcntl.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<time.h>
+#include<unistd.h>
+#include<sys/random.h>
+#include<sys/stat.h>
+#include<sys/statfs.h>
+
+static int alarmd_set(alarmd_service*service,alarmd_alarm*alarm,int64_t now);
+static alarmd_alarm*alarmd_find(alarmd_service*service,uint64_t id);
+static void alarmd_remove(alarmd_service*service,size_t index);
+
+static void alarmd_insert_sorted(alarmd_service*service,alarmd_alarm alarm){
+	size_t position=service->count;
+	while(position&&(alarm.unix_sec<service->alarms[position-1].unix_sec||
+		(alarm.unix_sec==service->alarms[position-1].unix_sec&&
+		alarm.sequence<service->alarms[position-1].sequence)))position--;
+	memmove(&service->alarms[position+1],&service->alarms[position],
+		(service->count-position)*sizeof(*service->alarms));
+	service->alarms[position]=alarm;
+	service->count++;
+}
+
+static int alarmd_remove_id(alarmd_service*service,uint64_t id){
+	alarmd_alarm*alarm=alarmd_find(service,id);
+	if(!alarm)return ENOENT;
+	alarmd_remove(service,(size_t)(alarm-service->alarms));
+	return 0;
+}
+
+static int alarmd_append(alarmd_service*service,alarmd_alarm*alarm,int64_t created){
+	if(service->count>=ALARMD_ALARMS)return ENOSPC;
+	if(service->next_id>=INT64_MAX||service->sequence>=INT64_MAX)return EOVERFLOW;
+	alarmd_alarm*previous=service->alarms;
+	if(!(service->alarms=realloc(service->alarms,
+		(service->count+1)*sizeof(*service->alarms)))){
+		service->alarms=previous;
+		return ENOMEM;
+	}
+	alarm->id=service->next_id++;
+	alarm->sequence=++service->sequence;
+	alarm->created_unix_sec=created;
+	alarmd_insert_sorted(service,*alarm);
+	return 0;
+}
+
+static int alarmd_save_state(alarmd_service*service,const char*path,bool*published);
+
+static int alarmd_commit_state(alarmd_service*service,bool*published){
+	*published=false;
+	return service->state_path?alarmd_save_state(service,service->state_path,published):0;
+}
+
+static int32_t alarmd_reply_error(ipcbus_call*call,int error){
+	const char*name;
+	if(error<=0)error=EIO;
+	switch(error){
+		case ENOENT:name=ALARMD_ERROR "NotFound";break;
+		case EINVAL:name=ALARMD_ERROR "InvalidArguments";break;
+		case ENOMEM:name=ALARMD_ERROR "NoMemory";break;
+		case ENOSPC:name=ALARMD_ERROR "TooManyAlarms";break;
+		case ENODEV:name=ALARMD_ERROR "NoRealtimeClock";break;
+		case EOPNOTSUPP:name=ALARMD_ERROR "Unsupported";break;
+		case EACCES:name=ALARMD_ERROR "AccessDenied";break;
+		case ERANGE:name=ALARMD_ERROR "TimeOutOfRange";break;
+		default:name=ALARMD_ERROR "Failed";break;
+	}
+	(void)ipcbus_reply_error(call,-error,name,strerror(error));
+	return -error;
+}
+
+static int32_t alarmd_reply_writer(ipcbus_call*call,ipcbus_writer*writer){
+	int32_t result;
+	if(writer->error)result=alarmd_reply_error(call,writer->error);
+	else if(ipcbus_reply_writer(call,0,writer)<0)result=-errno;
+	else result=0;
+	ipcbus_writer_fini(writer);
+	return result;
+}
+
+static int alarmd_ready_write(void){
+	const char*text=getenv("ESYSMGR_STARTUP_FD");
+	int fd;
+	if(!text)return 0;
+	fd=atoi(text);
+	if(fd<3)return 0;
+	if(write(fd,"OK\n",3)!=3)return errno?:EIO;
+	close(fd);
+	return 0;
+}
+
+static int alarmd_now_unix(int64_t*unix_sec){
+	timespec now;
+	if(!unix_sec||clock_gettime(CLOCK_REALTIME,&now))return errno?:EIO;
+	*unix_sec=now.tv_sec;
+	return 0;
+}
+
+static alarmd_alarm*alarmd_find(alarmd_service*service,uint64_t id){
+	for(size_t index=0;index<service->count;index++)
+		if(service->alarms[index].id==id)return &service->alarms[index];
+	return NULL;
+}
+
+static int alarmd_read_alarm_request(ipcbus_view value,alarmd_alarm*alarm,int64_t now){
+	memset(alarm,0,sizeof(*alarm));
+	if(ipcbus_view_type(value)!=IPCBUS_TYPE_MAP)return EINVAL;
+	for(size_t index=0;index<ipcbus_view_count(value);index++){
+		const char*key=ipcbus_view_key_at(value,index,NULL);
+		if(!key||(strcmp(key,"name")&&strcmp(key,"label")&&strcmp(key,"unix_sec")))
+			return EINVAL;
+	}
+	ipcbus_view name=ipcbus_view_get(value,"name");
+	const char*text=ipcbus_view_string(name,NULL);
+	size_t length;
+	(void)ipcbus_view_string(name,&length);
+	if(!text||!length||length>ALARMD_NAME_MAX||memchr(text,0,length))return EINVAL;
+	memcpy(alarm->name,text,length),alarm->name[length]=0;
+	text=ipcbus_view_string(ipcbus_view_get(value,"label"),&length);
+	if(text&&(length>ALARMD_LABEL_MAX||memchr(text,0,length)))return EINVAL;
+	if(text)memcpy(alarm->label,text,length),alarm->label[length]=0;
+	if(!ipcbus_view_int(ipcbus_view_get(value,"unix_sec"),&alarm->unix_sec))return EINVAL;
+	if(alarm->unix_sec<=now)return EINVAL;
+	if(alarm->unix_sec>ALARMD_RTC_MAX_SEC)return ERANGE;
+	return alarmd_alarm_validate(alarm);
+}
+
+static void alarmd_remove(alarmd_service*service,size_t index){
+	memmove(&service->alarms[index],&service->alarms[index+1],
+		(service->count-index-1)*sizeof(*service->alarms));
+	service->count--;
+}
+
+static int alarmd_reprogram(alarmd_service*service){
+	service->rtc_armed=false;service->rtc_deadline=0;
+	if(!service->backend||!service->backend->set_alarm)return ENODEV;
+	int r=service->backend->set_alarm(service->backend_opaque,false,0);
+	if(r||!service->count)return r;
+	int64_t now;
+	if((r=alarmd_now_unix(&now)))return r;
+	for(size_t index=0;index<service->count;index++){
+		int64_t deadline=service->alarms[index].unix_sec;
+		if(deadline<=now)continue;
+		r=service->backend->set_alarm(service->backend_opaque,true,deadline);
+		if(!r){service->rtc_armed=true;service->rtc_deadline=deadline;}
+		return r;
+	}
+	return 0;
+}
+
+static int alarmd_restore_earliest(alarmd_service*service,int original_error){
+	int restore_error=alarmd_reprogram(service);
+	if(restore_error)alarmd_service_report_error(service,restore_error);
+	return restore_error?:original_error;
+}
+
+static int32_t alarmd_on_set(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	alarmd_service*service=userdata;
+	alarmd_alarm alarm;
+	ipcbus_writer writer;
+	int r;
+	(void)bus;
+	if(message->uid)return alarmd_reply_error(call,EACCES);
+	if(ipcbus_view_type(message->value)!=IPCBUS_TYPE_MAP){
+		return alarmd_reply_error(call,EINVAL);
+	}
+	int64_t now;
+	if((r=alarmd_now_unix(&now)))return alarmd_reply_error(call,r);
+	if((r=alarmd_read_alarm_request(message->value,&alarm,now)))
+		return alarmd_reply_error(call,r);
+	alarm.owner_uid=message->uid;
+	if((r=alarmd_set(service,&alarm,now)))return alarmd_reply_error(call,r);
+	ipcbus_writer_init(&writer,NULL,0);
+	alarmd_alarm_write(&writer,&alarm);
+	return alarmd_reply_writer(call,&writer);
+}
+
+static int32_t alarmd_on_cancel(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	alarmd_service*service=userdata;
+	int64_t id;
+	int r;
+	(void)bus;
+	if(message->uid)return alarmd_reply_error(call,EACCES);
+	if(!ipcbus_view_int(ipcbus_view_get(message->value,"id"),&id)||id<=0)
+		return alarmd_reply_error(call,EINVAL);
+	if((r=alarmd_service_cancel(service,(uint64_t)id)))return alarmd_reply_error(call,r);
+	ipcbus_writer writer;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"id");ipcbus_write_int(&writer,id);
+	ipcbus_write_map_end(&writer);
+	return alarmd_reply_writer(call,&writer);
+}
+
+static int32_t alarmd_on_list(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	alarmd_service*service=userdata;
+	ipcbus_writer writer;
+	(void)bus;
+	if(message->uid)return alarmd_reply_error(call,EACCES);
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_array_begin(&writer);
+	for(size_t index=0;index<service->count;index++)
+		alarmd_alarm_write(&writer,&service->alarms[index]);
+	ipcbus_write_array_end(&writer);
+	return alarmd_reply_writer(call,&writer);
+}
+
+int alarmd_service_init(alarmd_service*service,const alarmd_service_config*config){
+	if(!service||!config||!config->path||config->path[0]!='/')return EINVAL;
+	memset(service,0,sizeof(*service));
+	service->path=config->path;
+	service->backend=config->backend;
+	service->backend_opaque=config->backend_opaque;
+	service->state_path=config->state_path;
+	service->bus=-1,service->events=-1;
+	service->set_method=-1,service->cancel_method=-1,service->list_method=-1;
+	service->next_id=1;
+	return 0;
+}
+
+/* Production storage is a provisioned ext volume. The root tmpfs can
+ * contain the same directory name before the volume is mounted. */
+static int alarmd_check_volume(int fd){
+	struct statfs fs;
+	if(fstatfs(fd,&fs))return errno;
+	if(fs.f_type!=0xef53)return ENODEV; /* ext filesystem magic */
+	return fs.f_flags&ST_RDONLY?EROFS:0;
+}
+
+static int alarmd_private_dir(int fd){
+	struct stat st;
+	if(fstat(fd,&st))return errno;
+	if(st.st_uid||(st.st_mode&0022))return EACCES;
+	if((st.st_mode&07777)==0700)return 0;
+	if(fchmod(fd,0700)||fsync(fd))return errno;
+	return 0;
+}
+
+static int alarmd_prepare_storage(void){
+	int parent=open(ALARMD_STATE_MOUNT,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+	if(parent<0)return errno==ENOENT?ENODEV:errno;
+	int r=alarmd_check_volume(parent);
+	struct stat st;
+	if(!r&&fstat(parent,&st))r=errno;
+	if(!r&&(st.st_uid||(st.st_mode&0022)))r=EACCES;
+	if(!r&&mkdirat(parent,"alarmd",0700)&&errno!=EEXIST)r=errno;
+	if(!r){
+		int dir=openat(parent,"alarmd",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+		if(dir<0)r=errno;
+		else{
+			r=alarmd_check_volume(dir);
+			if(!r)r=alarmd_private_dir(dir);
+			close(dir);
+		}
+	}
+	if(!r&&fsync(parent))r=errno;
+	close(parent);
+	return r;
+}
+
+static int alarmd_open_state_dir(const char*path,int*out,const char**name){
+	const char*slash=path?strrchr(path,'/'):NULL;
+	char parent[1024];
+	if(!slash||slash==path||!*++slash||!strcmp(slash,".")||!strcmp(slash,".."))return EINVAL;
+	size_t len=(size_t)(slash-path)-1;
+	if(len>=sizeof(parent))return ENAMETOOLONG;
+	memcpy(parent,path,len);
+	parent[len]=0;
+	int dir=open(parent,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+	if(dir<0)return errno;
+	int r=0;
+	if(!strcmp(path,ALARMD_STATE_PATH))r=alarmd_check_volume(dir);
+	if(!r)r=alarmd_private_dir(dir);
+	if(r){close(dir);return r;}
+	*out=dir;
+	*name=slash;
+	return 0;
+}
+
+int alarmd_service_clear_state(const char*path){
+	int dir;
+	const char*name;
+	int r=alarmd_open_state_dir(path,&dir,&name);
+	if(r)return r==ENOENT?0:r;
+	if(unlinkat(dir,name,0))r=errno==ENOENT?0:errno;
+	else if(fsync(dir))r=errno;
+	close(dir);
+	return r;
+}
+
+static int alarmd_save_state(alarmd_service*service,const char*path,bool*published){
+	if(!service)return EINVAL;
+	int dir,fd=-1;
+	const char*name;
+	int r=alarmd_open_state_dir(path,&dir,&name);
+	if(r)return r;
+	char temp[40];
+	for(unsigned attempt=0;attempt<8;attempt++){
+		uint64_t nonce;
+		if(getentropy(&nonce,sizeof(nonce))){r=errno;goto out;}
+		snprintf(temp,sizeof(temp),".alarmd-%016llx.tmp",(unsigned long long)nonce);
+		fd=openat(dir,temp,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
+		if(fd>=0)break;
+		if(errno!=EEXIST){r=errno;goto out;}
+	}
+	if(fd<0){r=EEXIST;goto out;}
+	FILE*file=fdopen(fd,"w");
+	if(!file){r=errno?:EIO;close(fd);goto discard;}
+	if(fprintf(file,"ALARM1 %zu %llu %llu\n",service->count,
+		(unsigned long long)service->next_id,(unsigned long long)service->sequence)<0)r=errno?:EIO;
+	for(size_t index=0;index<service->count;index++){
+		alarmd_alarm*alarm=&service->alarms[index];
+		if(!r&&fprintf(file,"%llu %llu %lld %lld %llu\t%s\t%s\n",
+			(unsigned long long)alarm->id,(unsigned long long)alarm->owner_uid,
+			(long long)alarm->unix_sec,(long long)alarm->created_unix_sec,
+			(unsigned long long)alarm->sequence,alarm->name,alarm->label)<0)r=errno?:EIO;
+	}
+	if(!r&&(fflush(file)||ferror(file)))r=errno?:EIO;
+	if(!r&&fsync(fd))r=errno?:EIO;
+	if(fclose(file)&&!r)r=errno?:EIO;
+	if(!r&&renameat(dir,temp,dir,name))r=errno?:EIO;
+	if(!r){
+		/* A failed directory sync cannot undo a visible rename. */
+		*published=true;
+		if(fsync(dir))r=errno?:EIO;
+		goto out;
+	}
+discard:
+	unlinkat(dir,temp,0);
+out:
+	close(dir);
+	return r;
+}
+
+int alarmd_service_save_state(alarmd_service*service,const char*path){
+	bool published=false;
+	return alarmd_save_state(service,path,&published);
+}
+
+static int alarmd_state_line(FILE*file,char*line,size_t capacity){
+	for(size_t index=0;index<capacity;index++){
+		int byte=fgetc(file);
+		if(byte==EOF)return ferror(file)?errno?:EIO:EBADMSG;
+		if(byte=='\n'){line[index]=0;return 0;}
+		if(!byte)return EBADMSG;
+		line[index]=(char)byte;
+	}
+	return EBADMSG;
+}
+
+static bool alarmd_state_number(char**cursor,uint64_t*number,char separator){
+	char*end;
+	if(**cursor<'0'||**cursor>'9')return false;
+	errno=0;
+	*number=strtoull(*cursor,&end,10);
+	if(errno==ERANGE||*number>INT64_MAX||*end!=separator)return false;
+	*cursor=end+(separator!=0);
+	return true;
+}
+
+int alarmd_service_load_state(alarmd_service*service,const char*path){
+	if(!service||!path)return EINVAL;
+	int dir;
+	const char*name;
+	int r=alarmd_open_state_dir(path,&dir,&name);
+	if(r)return r;
+	int fd=openat(dir,name,O_RDONLY|O_CLOEXEC|O_NONBLOCK|O_NOFOLLOW);
+	r=fd<0?errno:0;
+	close(dir);
+	if(r)return r==ELOOP?EBADMSG:r;
+	struct stat st;
+	if(fstat(fd,&st)){int r=errno?:EIO;close(fd);return r;}
+	if(!S_ISREG(st.st_mode)){close(fd);return EBADMSG;}
+	if(st.st_uid||(st.st_mode&0022)||st.st_nlink!=1){close(fd);return EACCES;}
+	if((st.st_mode&07777)!=0600&&(fchmod(fd,0600)||fsync(fd))){
+		r=errno;close(fd);return r;
+	}
+	if(st.st_size>(off_t)((ALARMD_ALARMS+1)*512U)){close(fd);return EFBIG;}
+	FILE*file=fdopen(fd,"r");
+	if(!file){int r=errno?:EIO;close(fd);return r;}
+	char buffer[512],*cursor=buffer+7;
+	uint64_t count,next_id,sequence;
+	alarmd_alarm*alarms=NULL;
+	int result=alarmd_state_line(file,buffer,sizeof(buffer));
+	if(result)goto out;
+	result=EBADMSG;
+	if(strncmp(buffer,"ALARM1 ",7)||
+		!alarmd_state_number(&cursor,&count,' ')||count>ALARMD_ALARMS||
+		!alarmd_state_number(&cursor,&next_id,' ')||!next_id||
+		!alarmd_state_number(&cursor,&sequence,0))goto out;
+	if(count&&!(alarms=calloc((size_t)count,sizeof(*alarms)))){result=ENOMEM;goto out;}
+	for(size_t index=0;index<count;index++){
+		alarmd_alarm*alarm=&alarms[index];
+		uint64_t deadline;
+		char *end,*tab;
+		result=alarmd_state_line(file,buffer,sizeof(buffer));
+		if(result)goto out;
+		result=EBADMSG;
+		cursor=buffer;
+		if(!alarmd_state_number(&cursor,&alarm->id,' ')||!alarm->id||alarm->id>=next_id||
+			!alarmd_state_number(&cursor,&alarm->owner_uid,' ')||
+			!alarmd_state_number(&cursor,&deadline,' ')||!deadline||deadline>ALARMD_RTC_MAX_SEC)goto out;
+		alarm->unix_sec=(int64_t)deadline;
+		errno=0;
+		alarm->created_unix_sec=strtoll(cursor,&end,10);
+		if(errno==ERANGE||end==cursor||*end!=' ')goto out;
+		cursor=end+1;
+		if(!alarmd_state_number(&cursor,&alarm->sequence,'\t')||
+			!alarm->sequence||alarm->sequence>sequence)goto out;
+		tab=strchr(cursor,'\t');
+		if(!tab)goto out;
+		*tab++=0;
+		if(strlen(cursor)>ALARMD_NAME_MAX||strlen(tab)>ALARMD_LABEL_MAX)goto out;
+		memcpy(alarm->name,cursor,strlen(cursor)+1);
+		memcpy(alarm->label,tab,strlen(tab)+1);
+		if(alarmd_alarm_validate(alarm))goto out;
+		if(index&&(alarm->unix_sec<alarms[index-1].unix_sec||
+			(alarm->unix_sec==alarms[index-1].unix_sec&&alarm->sequence<=alarms[index-1].sequence)))goto out;
+		for(size_t previous=0;previous<index;previous++)
+			if(alarm->id==alarms[previous].id||alarm->sequence==alarms[previous].sequence)goto out;
+	}
+	result=EBADMSG;
+	if(fgetc(file)!=EOF)goto out;
+	if(ferror(file)){result=errno?:EIO;goto out;}
+	free(service->alarms);
+	service->alarms=alarms;service->count=count;
+	service->next_id=next_id;service->sequence=sequence;
+	service->rtc_armed=false;service->rtc_deadline=0;
+	alarms=NULL;
+	result=0;
+out:
+	free(alarms);
+	fclose(file);
+	return result;
+}
+
+int alarmd_service_clock_changed(alarmd_service*service){
+	if(!service)return EINVAL;
+	service->rtc_armed=false;
+	return alarmd_service_tick(service);
+}
+
+int alarmd_service_consume_error(alarmd_service*service){
+	if(!service)return EINVAL;
+	int error=service->pending_error;
+	service->pending_error=0;
+	return error;
+}
+
+static int alarmd_quarantine_state(const char*path){
+	int dir;
+	const char*name;
+	char bad[256];
+	int r=alarmd_open_state_dir(path,&dir,&name);
+	if(r)return r;
+	if(snprintf(bad,sizeof(bad),"%s.bad",name)>=(int)sizeof(bad))r=ENAMETOOLONG;
+	else if(renameat(dir,name,dir,bad))r=errno;
+	else if(fsync(dir))r=errno;
+	close(dir);
+	return r;
+}
+
+static void alarmd_close_bus(alarmd_service*service){
+	if(service->bus>=0)ipcbus_destroy(service->bus);
+	service->bus=-1;
+	service->events=-1;
+	service->set_method=-1;
+	service->cancel_method=-1;
+	service->list_method=-1;
+}
+
+static int alarmd_service_start(alarmd_service*service,const char*rtc_path){
+	if(!service||service->bus>=0)return service?EEXIST:EINVAL;
+	int r;
+	if(service->state_path&&!strcmp(service->state_path,ALARMD_STATE_PATH)&&
+		(r=alarmd_prepare_storage()))return r;
+	r=service->state_path?alarmd_service_load_state(service,service->state_path):0;
+	if(r==EBADMSG||r==EFBIG){
+		fprintf(stderr,"alarmd: invalid state: %s\n",strerror(r));
+		r=alarmd_quarantine_state(service->state_path);
+		if(r)return r;
+	}else if(r&&r!=ENOENT)return r;
+	if(rtc_path&&(r=alarmd_rtc_open(service,rtc_path)))return r;
+	if((service->bus=ipcbus_create())<0)return errno?:EIO;
+	if((r=alarmd_service_tick(service)))goto fail;
+	if(ipcbus_set_mode(service->bus,0600)<0||
+		(service->set_method=ipcbus_create_method(service->bus,service->path,"Set",alarmd_on_set,service))<0||
+		(service->cancel_method=ipcbus_create_method(service->bus,service->path,"Cancel",alarmd_on_cancel,service))<0||
+		(service->list_method=ipcbus_create_method(service->bus,service->path,"List",alarmd_on_list,service))<0||
+		ipcbus_set_mode(service->bus,0400)<0||
+		(service->events=ipcbus_create_channel(service->bus,service->path,"Events"))<0){
+		r=errno?:EIO;
+		goto fail;
+	}
+	if((r=alarmd_ready_write()))goto fail;
+	service->running=true;
+	return 0;
+fail:
+	alarmd_close_bus(service);
+	return r;
+}
+
+int alarmd_service_open(alarmd_service*service){
+	return alarmd_service_start(service,NULL);
+}
+
+int alarmd_service_open_rtc(alarmd_service*service,const char*rtc_path){
+	if(!rtc_path)return EINVAL;
+	return alarmd_service_start(service,rtc_path);
+}
+
+int alarmd_service_list(alarmd_service*service,alarmd_alarm*alarms,size_t capacity,size_t*count){
+	if(!service||!count||(capacity&&!alarms))return EINVAL;
+	*count=service->count<capacity?service->count:capacity;
+	if(alarms)memcpy(alarms,service->alarms,*count*sizeof(*alarms));
+	return 0;
+}
+
+int alarmd_service_cancel(alarmd_service*service,uint64_t id){
+	if(!service)return EINVAL;
+	alarmd_alarm*alarm=alarmd_find(service,id);
+	if(!alarm)return ENOENT;
+	size_t index=(size_t)(alarm-service->alarms);
+	alarmd_alarm cancelled=*alarm;
+	alarmd_remove(service,index);
+	int r=alarmd_reprogram(service);
+	bool published=false;
+	if(r||(r=alarmd_commit_state(service,&published))){
+		if(published)return alarmd_service_report_error(service,r);
+		alarmd_insert_sorted(service,cancelled);
+		return alarmd_restore_earliest(service,r);
+	}
+	return 0;
+}
+
+int alarmd_service_set(alarmd_service*service,const alarmd_alarm*alarm){
+	int r=0;
+	if(!service||!alarm||(r=alarmd_alarm_validate(alarm)))return r?:EINVAL;
+	int64_t now;
+	if((r=alarmd_now_unix(&now)))return r;
+	alarmd_alarm copy=*alarm;
+	return alarmd_set(service,&copy,now);
+}
+
+static int alarmd_set(alarmd_service*service,alarmd_alarm*alarm,int64_t now){
+	if(alarm->unix_sec<=now)return EINVAL;
+	if(alarm->unix_sec>ALARMD_RTC_MAX_SEC)return ERANGE;
+	int r=alarmd_append(service,alarm,now);
+	if(r)return r;
+	bool published=false;
+	if((r=alarmd_reprogram(service))||(r=alarmd_commit_state(service,&published))){
+		if(published)return alarmd_service_report_error(service,r);
+		(void)alarmd_remove_id(service,alarm->id);
+		service->next_id--;
+		service->sequence--;
+		return alarmd_restore_earliest(service,r);
+	}
+	return 0;
+}
+
+static int alarmd_send_event(alarmd_service*service,const alarmd_alarm*alarm){
+	ipcbus_writer writer;
+	if(service->events<0)return 0;
+	ipcbus_writer_init(&writer,NULL,0);
+	alarmd_alarm_write(&writer,alarm);
+	int r=writer.error?writer.error:(ipcbus_send_channel_writer(service->events,&writer)<0?(errno?:EIO):0);
+	ipcbus_writer_fini(&writer);
+	return r;
+}
+
+int alarmd_service_tick(alarmd_service*service){
+	if(!service||service->bus<0)return EINVAL;
+	if(!service->backend||!service->backend->read_alarm)return service->count?ENODEV:0;
+	bool enabled=false,pending=false;
+	int64_t backend_time=0;
+	int backend_r=service->backend->read_alarm(service->backend_opaque,&enabled,&pending,&backend_time);
+	if(backend_r)return backend_r;
+	int64_t now;
+	if(int r=alarmd_now_unix(&now))return r;
+	int first_error=0;
+	while(service->count&&now>=service->alarms[0].unix_sec){
+		alarmd_alarm fired=service->alarms[0];
+		alarmd_remove(service,0);
+		bool published;
+		int state_r=alarmd_commit_state(service,&published);
+		if(state_r){
+			if(!published)alarmd_insert_sorted(service,fired);
+			return state_r;
+		}
+		int event_r=alarmd_send_event(service,&fired);
+		if(event_r&&!first_error)first_error=event_r;
+	}
+	if(!service->count){
+		if(enabled||pending||service->rtc_armed){
+			int r=alarmd_reprogram(service);
+			if(r&&!first_error)first_error=r;
+		}
+		return first_error;
+	}
+	if(!service->rtc_armed||service->rtc_deadline!=service->alarms[0].unix_sec||
+		!enabled||backend_time!=service->alarms[0].unix_sec){
+		int r=alarmd_reprogram(service);
+		if(r&&!first_error)first_error=r;
+	}
+	return first_error;
+}
+
+int alarmd_service_report_error(alarmd_service*service,int error){
+	if(!service)return EINVAL;
+	if(!error)return service->pending_error;
+	if(error>0&&service->pending_error)return service->pending_error;
+	if(error)fprintf(stderr,"alarmd: RTC event path failed: %s\n",strerror(error));
+	service->pending_error=error;
+	return error;
+}
+
+int alarmd_service_poll(alarmd_service*service){
+	int r;
+	if(!service||service->bus<0)return EINVAL;
+	r=ipcbus_poll(service->bus,0);
+	if(r<0&&errno!=EINTR&&errno!=EAGAIN)return -1;
+	int tick_r=alarmd_service_tick(service);
+	if(tick_r>0)alarmd_service_report_error(service,tick_r);
+	else if(tick_r<0)alarmd_service_report_error(service,errno?:EIO);
+	return r;
+}
+
+int alarmd_service_step(alarmd_service*service,int timeout_ms){
+	struct pollfd ready[2]={{.fd=service?service->bus:-1,.events=POLLIN}};
+	int count=1;
+	int r;
+	if(!service||service->bus<0)return EINVAL;
+	if(service->backend&&service->backend->fd){
+		int backend_fd=service->backend->fd(service->backend_opaque);
+		if(backend_fd>=0){
+			ready[count]=(struct pollfd){.fd=backend_fd,.events=POLLIN};
+			count++;
+		}
+	}
+	if(timeout_ms<0)timeout_ms=1000;
+	r=poll(ready,count,timeout_ms);
+	if(r<0)return errno==EINTR?0:-1;
+	if(!r&&service->backend)alarmd_service_report_error(service,alarmd_service_tick(service));
+	if(r>0&&(ready[0].revents&(POLLIN|POLLHUP|POLLERR))&&alarmd_service_poll(service)<0)return -1;
+	if(count>1&&r>0&&(ready[1].revents&(POLLIN|POLLHUP|POLLERR))&&
+		service->backend->poll&&service->backend->poll(service->backend_opaque)<0)return -1;
+	if(service->pending_error){errno=service->pending_error;return -1;}
+	return r;
+}
+
+int alarmd_service_destroy(alarmd_service*service){
+	if(!service)return EINVAL;
+	alarmd_close_bus(service);
+	free(service->alarms);
+	service->alarms=NULL,service->count=0;
+	service->running=false;
+	return 0;
+}

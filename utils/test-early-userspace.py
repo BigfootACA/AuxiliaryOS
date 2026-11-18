@@ -189,7 +189,7 @@ def boot(directory, cpus, archive, degraded=False, real_config=False):
                     receive(re.compile(rb'(?m)^' + re.escape(prefix) + rb'[0-9]+\r?\n'),
                             since=file_start)
                     result = re.search(
-                        prefix + rb'([0-9]+)\r?\n',
+                        prefix + rb'([0-9]+)',
                         KERNEL_LOG.sub(b'', data[file_start:]))
                     if not result or result.group(1) != b'0':
                         raise RuntimeError(f'{name}: resource check failed: {command}')

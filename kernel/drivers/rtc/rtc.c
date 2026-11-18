@@ -461,6 +461,7 @@ int rtc_set_time(const timespec*time){
 		r=0;
 	}else r=ENODEV;
 	spinlock_unlock_irqrestore(&rtc_lock,flags);
+	if(!r)rtc_ipcbus_time_notify(state.dev);
 	mutex_unlock(&rtc_set_time_lock);
 	return r;
 }

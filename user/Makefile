@@ -73,6 +73,7 @@ include $(TOPDIR)/user/desktop-shell/Makefile
 include $(TOPDIR)/user/window-manager/Makefile
 include $(TOPDIR)/user/desktop-session/Makefile
 include $(TOPDIR)/user/notification/Makefile
+include $(TOPDIR)/user/alarmd/Makefile
 include $(TOPDIR)/user/thermal/Makefile
 include $(TOPDIR)/user/standby/Makefile
 include $(TOPDIR)/user/portal/Makefile

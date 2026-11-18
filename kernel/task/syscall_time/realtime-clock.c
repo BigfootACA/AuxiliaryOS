@@ -276,6 +276,7 @@ int syscall_time_set(const timespec*value){
 	spinlock_unlock(&realtime_lock);
 	/* The clock is set either way; the RTC keeps it for the next boot. */
 	r=rtc_set_time(value);
+	if(r)rtc_ipcbus_time_notify(NULL);
 	if(r&&r!=ENODEV&&r!=ENOTSUP)log_warn("cannot store the time in the real-time clock: %s",strerror(r));
 	return 0;
 }

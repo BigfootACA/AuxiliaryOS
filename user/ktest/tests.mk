@@ -69,6 +69,13 @@ $(O)/user/ktests/toolbox-selftest.o: $(O)/user/ktests/obj/user/toolbox/tests/sel
 	@$(call objcopy-applet,toolbox_selftest_main)
 ktests-aggregates += $(O)/user/ktests/toolbox-selftest.o
 
+$(O)/user/ktests/alarmd-selftest.o:  $(O)/user/ktests/obj/user/alarmd/tests/selftest.c.o $(O)/user/ktests/obj/user/alarmd/protocol.c.o $(O)/user/ktests/obj/user/alarmd/rtc.c.o $(O)/user/ktests/obj/user/alarmd/service.c.o
+	@mkdir -p $(@D)
+	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
+	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
+	@$(call objcopy-applet,alarmd_selftest_main)
+ktests-aggregates += $(O)/user/ktests/alarmd-selftest.o
+
 $(O)/user/ktests/efi-bus-selftest.o:  $(O)/user/ktests/obj/user/efi/tests/selftest.c.o $(O)/user/ktests/obj/user/efi/client.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
@@ -661,7 +668,6 @@ $(O)/user/ktests/settings-selftest.o: \
 	$(O)/user/ktests/obj/user/settings/bluetooth.c.o \
 	$(O)/user/ktests/obj/user/settings/errors.c.o \
 	$(O)/user/ktests/obj/user/settings/vibration.c.o \
-	$(O)/user/ktests/obj/user/settings/usb-gadget.c.o \
 	$(O)/user/ktests/obj/user/settings/ui.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
@@ -729,19 +735,13 @@ ktests-libs += $(O)/user/libguiscript.so $(O)/user/libscript.so \
 ktests-external-objs += $(O)/libs/mxml/mxml-attr.c.o $(O)/libs/mxml/mxml-entity.c.o $(O)/libs/mxml/mxml-file.c.o $(O)/libs/mxml/mxml-get.c.o $(O)/libs/mxml/mxml-index.c.o $(O)/libs/mxml/mxml-node.c.o $(O)/libs/mxml/mxml-private.c.o $(O)/libs/mxml/mxml-search.c.o $(O)/libs/mxml/mxml-set.c.o $(O)/libs/mxml/mxml-string.c.o
 ktests-libs += $(O)/user/libcompress.so $(O)/libs/libzip/builtin.a $(O)/user/libcjson.so $(O)/libs/mbedtls/builtin.a $(O)/libs/mxml/builtin.a
 
-gui-shell-prefs-selftest-shell-objs := $(filter %.c.o,$(patsubst $(O)/user/%,$(O)/user/ktests/obj/user/%,$(filter-out $(O)/user/desktop-shell/lvgl-main.c.o,$(target-user-desktop-shell))))
-gui-shell-prefs-selftest-shell-libs := $(filter %.so %.a,$(target-user-desktop-shell))
-$(O)/user/ktests/gui-shell-prefs-selftest.o: \
-	$(O)/user/ktests/obj/user/gui/tests/shell-prefs-selftest.c.o \
-	$(O)/user/ktests/obj/user/gui/shell-prefs.c.o \
-	$(O)/user/ktests/obj/user/gui/tests/window-fake.c.o \
-	$(gui-shell-prefs-selftest-shell-objs)
+$(O)/user/ktests/gui-shell-prefs-selftest.o:  $(O)/user/ktests/obj/user/gui/tests/shell-prefs-selftest.c.o $(O)/user/ktests/obj/user/gui/shell-prefs.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
 	@$(call objcopy-applet,gui_shell_prefs_selftest_main)
 ktests-aggregates += $(O)/user/ktests/gui-shell-prefs-selftest.o
-ktests-libs += $(O)/user/libconf.so $(gui-shell-prefs-selftest-shell-libs)
+ktests-libs += $(O)/user/libconf.so
 
 $(O)/user/ktests/gui-cutout-selftest.o:  $(O)/user/ktests/obj/user/gui/tests/cutout-selftest.c.o $(O)/user/ktests/obj/user/gui/safe-area.c.o
 	@mkdir -p $(@D)

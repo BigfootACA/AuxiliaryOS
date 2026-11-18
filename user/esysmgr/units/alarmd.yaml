@@ -1,0 +1,15 @@
+name: alarmd
+type: service
+description: Root-only RTC alarms recovered from the system state volume
+wanted-by: [base]
+service:
+  mode: foreground
+  security:
+    role: service
+  startup-pipe: true
+  console: log
+  bus-activate:
+    - /system/alarm
+  actions:
+    start:
+      command: /kifs/bin/alarmd

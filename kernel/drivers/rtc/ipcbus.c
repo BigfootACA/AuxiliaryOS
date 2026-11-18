@@ -263,6 +263,13 @@ static void rtc_notify(struct rtc_object*object,const char*field){
 	rtc_publish(object,&event);
 }
 
+void rtc_ipcbus_time_notify(device*dev){
+	struct rtc_object*object=rtc_object_get();
+	if(!object)return;
+	if(!dev||rtc_same_device(object,dev))rtc_notify(object,"time");
+	rtc_object_put(object);
+}
+
 void rtc_ipcbus_alarm_notify(device*dev,wake_source*source,uint64_t event){
 	struct rtc_object*object=rtc_object_get();
 	if(!object){wake_source_finish_irq(source,event);return;}
