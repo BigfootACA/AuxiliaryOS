@@ -1241,7 +1241,7 @@ void *dma_alloc_coherent(device *dev, size_t size, dma_addr_t *dma)
 	memory_map_flags map_flags = {.num = MEM_FLAG_RW | MEM_FLAG_UNCACHED};
 	void *backing, *alias = NULL, *cpu;
 	size_t mapped_size, alignment = PAGE_SIZE;
-	uint64_t mask;
+	uint64_t mask, next;
 	uintn_t physical, flags;
 	bool coherent, uncached, translated;
 	int r;
@@ -1274,10 +1274,14 @@ void *dma_alloc_coherent(device *dev, size_t size, dma_addr_t *dma)
 	if (translated &&
 	    (physical > mask || mapped_size - 1U > mask - physical ||
 	     physical < domain->aperture_start || physical > domain->aperture_end ||
-	     mapped_size - 1U > domain->aperture_end - physical)) {
-		mm_mem_free(backing);
-		free(mapping);
-		return dma_alloc_noncontiguous_aligned(dev, size, dma, 0, alignment);
+	     mapped_size - 1U > domain->aperture_end - physical))
+		goto alloc_iova;
+	if (translated) {
+		r = iommu_reserved_iova_next(domain, physical, mapped_size, &next);
+		if (r == ENOSPC || (!r && next != physical))
+			goto alloc_iova;
+		if (r)
+			goto fail_backing;
 	}
 	if (physical > mask || mapped_size - 1U > mask - physical)
 		goto fail_backing;
@@ -1322,6 +1326,11 @@ void *dma_alloc_coherent(device *dev, size_t size, dma_addr_t *dma)
 	*dma = physical;
 	mem_barrier();
 	return cpu;
+
+alloc_iova:
+	mm_mem_free(backing);
+	free(mapping);
+	return dma_alloc_noncontiguous_aligned(dev, size, dma, 0, alignment);
 
 fail_backing:
 	mm_mem_free(backing);
