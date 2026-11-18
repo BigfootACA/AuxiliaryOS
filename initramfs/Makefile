@@ -115,6 +115,7 @@ ifneq ($(CONFIG_MODULES),y)
 test-units := $(filter-out $(TOPDIR)/user/esysmgr/units/modules.yaml,$(test-units))
 endif
 test-initramfs-deps := $(addprefix $(O)/user/,$(addsuffix .stripped.elf,$(test-programs))) \
+	$(O)/user/ktests.stripped.elf \
 	$(O)/kernel/tests/task/smbios-external.dtb \
 	$(test-units) $(test-locales) \
 	$(TOPDIR)/data/icons/lvgl-benchmark.svg

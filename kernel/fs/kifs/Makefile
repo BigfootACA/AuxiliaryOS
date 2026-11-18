@@ -2,16 +2,13 @@ TEST_FIXTURES ?=
 kifs-programs := adb-shell-guard esysmgr busmgr confd logd pkgd apphost bootd ktools nettools desktopd \
 	calculator calendar log-viewer file-manager text-editor image-viewer \
 	terminal mount-manager settings confmgr bootmenu \
-	abootimg acpi boot-linux uefi-dxe-load bootctrl clipboard pointer-test \
+	abootimg acpi boot-linux uefi-dxe-load clipboard pointer-test \
 	system-monitor regedit registry-editor boot-config toolbox \
 	ldso scriptd confctl mediactl vmmgrd
-ifeq ($(ARCH),arm64)
-	kifs-programs += virt-vmm
-endif
 kifs-libraries := libc libcoro libconf libcompress libimage libauxmedia libauxmedia-gst liblvgl libgui libmxml libmime libtsm libyaml libcjson \
-	libhivex libbcdedit libinstall libgpt libbootctrl libscript libguiscript
+	libhivex libbcdedit libinstall libscript libguiscript
 kifs-units := confd sshd logd syslog getty bootmgrd pkgd portald desktop-tasks wallpaperd live-wallpaperd bluetoothd desktop-session netd ntpd \
-	dhcpd dnsd dnsd-socket modemd app-registry httpd vmmgrd bootctrl
+	dhcpd dnsd dnsd-socket modemd app-registry httpd vmmgrd
 kifs-test-units := role-probe test-role-service test-role-admin test-role-userns \
 	test-role-admin-drop test-role-untrusted test-role-pending-admin-drop \
 	test-role-accessibility test-role-accessibility-other \
@@ -56,6 +53,8 @@ ifeq ($(CONFIG_MODULES),y)
 kifs-units += modules
 endif
 kifs-user-files := \
+	$(TOPDIR)/data/security/system-packages $(TOPDIR)/data/security/permissions \
+	$(TOPDIR)/data/security/permission-groups $(TOPDIR)/data/security/privapp-permissions \
 	$(kifs-adb-keys) \
 	$(kifs-desktop-files) $(kifs-icon-files) \
 	$(addprefix $(O)/user/,$(addsuffix .stripped.elf,$(kifs-programs))) \
@@ -68,12 +67,14 @@ kifs-user-files := \
 ifeq ($(TEST_FIXTURES),1)
 kifs-user-files += $(addprefix $(TOPDIR)/user/esysmgr/units/,$(addsuffix .yaml,$(kifs-test-units)))
 kifs-user-files += $(addprefix $(O)/user/,$(addsuffix .stripped.elf,$(kifs-test-programs)))
-kifs-user-files += $(O)/user/ktests.stripped.elf
+kifs-user-files += $(TOPDIR)/tests/extpkg/fixtures/hello-world-permissions.zip
+kifs-user-files += $(TOPDIR)/tests/extpkg/fixtures/permission-signer.pem
 endif
 $(O)/kernel/fs/kifs/builtin.S.o: $(if $(filter y,$(CONFIG_KIFS_BUILTIN)),$(kifs-user-files))
 target-flags-kernel-fs-kifs += -DOUTDIR=$(O) -DUNITDIR=$(TOPDIR)/user/esysmgr/units -DSRCDIR=$(TOPDIR)
 ifeq ($(TEST_FIXTURES),1)
 target-flags-kernel-fs-kifs += -DKIFS_TEST_CONTENTS
+target-flags-kernel-fs-kifs += -DKIFS_PKG_FIXTURES
 endif
 target-kernel-fs-kifs += $(O)/kernel/fs/kifs/builtin.S.o
 target-kernel-fs-kifs += $(O)/kernel/fs/kifs/kifs.c.o
@@ -89,6 +90,7 @@ kifs-manifest-flags += -DKIFS_TEST_PROVIDERS
 endif
 ifeq ($(TEST_FIXTURES),1)
 kifs-manifest-flags += -DKIFS_TEST_CONTENTS
+kifs-manifest-flags += -DKIFS_PKG_FIXTURES
 endif
 ifneq ($(strip $(ADB_KEYS)),)
 kifs-manifest-flags += -DKIFS_ADB_KEYS

@@ -50,7 +50,7 @@ static bool path_depth_ok(const char*path){
 	return true;
 }
 
-static int hash_data(const void*data,size_t length,char hash[65]){
+int pkgd_archive_hash(const void*data,size_t length,char hash[65]){
 	unsigned char digest[32];
 	if(mbedtls_sha256((const unsigned char*)data,length,digest,0)<0)return -1;
 	for(size_t i=0;i<sizeof(digest);i++)snprintf(hash+i*2,3,"%02x",digest[i]);
@@ -179,8 +179,7 @@ static bool linked_entry(zip_t*archive,zip_uint64_t index){
 }
 
 int pkgd_archive_validate_context(const void*data,size_t length,pkgd_manifest*manifest,
-	char hash[65],const pkgd_manifest_context*context
-){
+	char hash[65],const pkgd_manifest_context*context){
 	archive_entries entries={0};
 	zip_source_t*source=NULL;zip_t*archive=NULL;zip_error_t error;
 	char*manifest_data=NULL;size_t manifest_length=0;
@@ -233,7 +232,7 @@ int pkgd_archive_validate_context(const void*data,size_t length,pkgd_manifest*ma
 		if(pkgd_manifest_legacy_icon(manifest,manifest_data,manifest_length,"archive.zip")<0)goto done;
 	}
 	if(manifest_check(manifest,&entries)<0){errno=EINVAL;goto done;}
-	if(hash_data(data,length,hash)<0)goto done;
+	if(pkgd_archive_hash(data,length,hash)<0)goto done;
 	result=0;
 done:
 	free(manifest_data);free(entries.directory);free(entries.path);

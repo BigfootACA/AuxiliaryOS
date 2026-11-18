@@ -32,6 +32,15 @@ KIFS_TEST_BIN(role_probe_other,role-probe-other,role-probe)
 #ifdef CONFIG_KIFS_BUILTIN
 KIFS_CAP_FILE(file_cap_probe,"/bin/file-cap-probe",OUTDIR,/user/ktests.stripped.elf,0555,8192ULL,0ULL,1)
 #endif
+#ifdef KIFS_PKG_FIXTURES
+KIFS_DIR("/tests")
+KIFS_DIR("/tests/extpkg")
+KIFS_DIR("/tests/extpkg/fixtures")
+KIFS_FILE(permission_archive,"/tests/extpkg/fixtures/hello-world-permissions.zip",
+	SRCDIR,/tests/extpkg/fixtures/hello-world-permissions.zip,0444)
+KIFS_FILE(permission_signer,"/tests/extpkg/fixtures/permission-signer.pem",
+	SRCDIR,/tests/extpkg/fixtures/permission-signer.pem,0444)
+#endif
 
 #undef KIFS_TEST_UNIT
 #undef KIFS_TEST_MASKED_UNIT

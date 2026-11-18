@@ -14,15 +14,17 @@
 #define PKGD_SERVICE_MAX 16
 #define PKGD_RECEIVER_MAX 32
 #define PKGD_PERMISSION_MAX 64
+#define PKGD_PERMISSION_GROUP_MAX 64
 #define PKGD_PERMISSION_NAME_MAX 160
-#define PKGD_PERMISSION_TABLE "/usr/share/auxiliaryos/security/permissions"
-#define PKGD_PRIVAPP_PERMISSIONS "/usr/share/auxiliaryos/security/privapp-permissions"
+#define PKGD_PERMISSION_TABLE "/kifs/share/auxiliaryos/security/permissions"
+#define PKGD_PRIVAPP_PERMISSIONS "/kifs/share/auxiliaryos/security/privapp-permissions"
+#define PKGD_PERMISSION_GROUPS "/kifs/share/auxiliaryos/security/permission-groups"
 #define PKGD_PATH_MAX 256
 #define PKGD_PATH_DEPTH_MAX 8
 #define PKGD_ACTIVITY_ID_MAX 128
 #define PKGD_COMPONENT_MAX 256
 #define PKGD_LABEL_MAX 128
-#define PKGD_DISPLAY_TYPE_MAX 9
+#define PKGD_DISPLAY_TYPE_MAX 8
 #define PKGD_RUNTIME_KIND_MAX 16
 #define PKGD_RUNTIME_ENGINE_MAX 32
 #define PKGD_FILTER_ACTION_MAX 160
@@ -99,9 +101,19 @@ typedef struct pkgd_manifest_context{
 	const char*signer;
 	const char*permission_table;
 	const char*privapp_permissions;
-	/* Only the immutable system-image installer may set this. */
+	const char*permission_groups;
 	bool system_package;
 }pkgd_manifest_context;
+
+typedef struct pkgd_permission_grant{
+	char name[PKGD_PERMISSION_NAME_MAX],level[16];
+}pkgd_permission_grant;
+
+typedef struct pkgd_permission_group{
+	char name[PKGD_PERMISSION_NAME_MAX],level[16];
+	char permissions[PKGD_PERMISSION_MAX][PKGD_PERMISSION_NAME_MAX];
+	size_t permission_count;
+}pkgd_permission_group;
 
 typedef struct pkgd_manifest{
 	int version,code,minimum_framework;
@@ -116,7 +128,9 @@ typedef struct pkgd_manifest{
 	char permission_uses[PKGD_PERMISSION_MAX][PKGD_PERMISSION_NAME_MAX];
 	char permission_declares[PKGD_PERMISSION_MAX][PKGD_PERMISSION_NAME_MAX];
 	char permission_bus[PKGD_PERMISSION_MAX][PKGD_PERMISSION_NAME_MAX];
-	size_t permission_use_count,permission_declare_count,permission_bus_count;
+	char permission_groups[PKGD_PERMISSION_GROUP_MAX][PKGD_PERMISSION_NAME_MAX];
+	size_t permission_use_count,permission_declare_count,permission_bus_count,
+		permission_group_count;
 	bool supports_multiple;
 	bool car_supported;
 	char car_activities[PKGD_ACTIVITY_MAX][PKGD_ACTIVITY_ID_MAX];
@@ -140,6 +154,10 @@ extern int pkgd_manifest_parse_context(pkgd_manifest*out,const char*json,size_t 
 	const pkgd_manifest_context*context);
 extern int pkgd_manifest_legacy_icon(pkgd_manifest*out,const char*xml,size_t length,const char*archive);
 extern int pkgd_manifest_validate_paths(const pkgd_manifest*manifest);
+extern int pkgd_permission_groups_read(const char*path,pkgd_permission_group*out,size_t*count);
+extern int pkgd_permission_groups_max(void);
+extern int pkgd_permission_grants(const pkgd_manifest*manifest,const pkgd_manifest_context*context,
+	pkgd_permission_grant*out,size_t*count,int*policy_error);
 extern const char*pkgd_config_type_name(pkgd_config_type type);
 extern const char*pkgd_manifest_title(const pkgd_manifest*manifest,const char*locale);
 extern int pkgd_instance_policy_init(

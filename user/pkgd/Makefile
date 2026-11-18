@@ -1,4 +1,4 @@
-target-user-pkgd-base += $(O)/user/pkgd/manifest.c.o $(O)/user/pkgd/archive.c.o $(O)/user/pkgd/security.c.o $(O)/user/pkgd/snapshot.c.o \
+target-user-pkgd-base += $(O)/user/pkgd/manifest.c.o $(O)/user/pkgd/archive.c.o $(O)/user/pkgd/security.c.o $(O)/user/pkgd/snapshot.c.o $(O)/user/pkgd/system-image.c.o \
 	$(O)/user/gui/desktop-entry.c.o
 target-user-pkgd-core += $(target-user-pkgd-base) $(O)/user/pkgd/service.c.o
 target-user-pkgd-core += $(O)/user/libcompress.so $(O)/user/libconf.so $(O)/libs/libzip/builtin.a
@@ -6,6 +6,9 @@ target-flags-user-pkgd += -I$(TOPDIR)/include -I$(TOPDIR)/libs/mxml \
 	-I$(TOPDIR)/libs/cjson/upstream -I$(TOPDIR)/user \
 	-I$(TOPDIR)/libs/libzip -I$(TOPDIR)/libs/libzip/upstream/lib $(mbedtls-user-flags)
 target-flags-user-pkgd += -fno-lto $(stack-unlimited)
+ifeq ($(TEST_FIXTURES),1)
+target-flags-user-pkgd += -DPKGD_TEST
+endif
 target-flags-user-pkgd-tests-service.c.o += $(target-flags-user-pkgd) -DPKGD_TEST
 target-flags-user-ktests-obj-user-pkgd-tests-service.c.o += $(target-flags-user-pkgd) -DPKGD_TEST
 target-flags-user-pkgd-tests-selftest.c.o += -DPKGD_TEST
