@@ -17,6 +17,10 @@ static int refresh_console(efi_domain*domain,void*data,efi_provider_refresh_kind
 	(void)domain;
 	(void)kind;
 	efi_console_state*state=data;
+	if(domain->handoff==EFI_HANDOFF_VM){
+		int error=state->standard_ready?0:efi_console_prepare_standard(state,NULL);
+		return error?:efi_console_worker_start(state);
+	}
 	uint64_t generation=tty_inventory_generation();
 	if(generation==state->inventory_generation&&state->standard_ready&&!state->serial_pending)return efi_console_worker_start(state);
 	size_t written=0,total=0;
@@ -188,6 +192,7 @@ static unsigned console_argument_count(unsigned method){
 }
 
 static const efi_provider_ops console_provider={
+	.vm_safe=true,
 	.type=EFI_PROVIDER_CONSOLE,
 	.create=create_console,
 	.refresh=refresh_console,

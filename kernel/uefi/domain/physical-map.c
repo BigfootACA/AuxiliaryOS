@@ -228,12 +228,37 @@ static uint64_t map_key(void){
 }
 
 bool efi_domain_map_key_current(efi_domain*domain,uintn_t key){
+	if(domain&&domain->handoff==EFI_HANDOFF_VM)return key==__atomic_load_n(&domain->memory_generation,__ATOMIC_ACQUIRE);
 	return domain&&key==map_key();
+}
+
+static efi_status guest_map(efi_domain*domain,efi_memory_map_emit emit,void*data,size_t*count,uintn_t*key){
+	mutex_lock_uninterruptible(&domain->lock);
+	size_t capacity=0;
+	efi_status status=efi_domain_guest_map_locked(domain,NULL,&capacity,NULL);
+	if(status!=EFI_BUFFER_TOO_SMALL)goto done;
+	efi_memory_descriptor*map=calloc(capacity,sizeof(*map));
+	if(!map){status=EFI_OUT_OF_RESOURCES;goto done;}
+	*count=capacity;
+	uint64_t generation;
+	status=efi_domain_guest_map_locked(domain,map,count,&generation);
+	if(status==EFI_SUCCESS){
+		*key=generation;
+		for(size_t i=0;emit&&i<*count;i++)if(emit(map+i,i,data)){
+			status=EFI_INVALID_PARAMETER;
+			break;
+		}
+	}
+	free(map);
+done:
+	mutex_unlock(&domain->lock);
+	return status;
 }
 
 efi_status efi_domain_walk_memory_map(efi_domain*domain,efi_memory_map_emit emit,void*data,size_t*count,uintn_t*key){
 	efi_status status=EFI_OUT_OF_RESOURCES;
 	if(!domain||!count||!key)return EFI_INVALID_PARAMETER;
+	if(domain->handoff==EFI_HANDOFF_VM)return guest_map(domain,emit,data,count,key);
 	mutex_lock_uninterruptible(&efi_map_snapshot_lock);
 	for(;;){
 		mm_inventory_capture_guard guard;

@@ -53,7 +53,7 @@ int efi_el1_export(efi_execution*image,task*owner,cpu_context_aarch64*context,bo
 	/* EFI threads share the firmware BSP identity, including images which
 	 * can initiate a whole-machine handoff. Internal vCPU slot numbers are
 	 * not firmware processor affinities or the physical kexec destination. */
-	state->sys[NATIVE_MPIDR]=efi_arm64_boot_mpidr();
+	state->sys[NATIVE_MPIDR]=image->domain->handoff==EFI_HANDOFF_VM?0:efi_arm64_boot_mpidr();
 	state->sp_el0=image->arm64_cpu.registers[ARM64_EMULATED_SP_EL0];
 	state->sp_el1=nv?image->arm64_cpu.sp_el2:image->arm64_cpu.sp_el1;
 	bool stack=image->arm64_cpu.registers[ARM64_EMULATED_SPSEL]!=0;

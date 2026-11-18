@@ -6,6 +6,9 @@
 #include<efi/guids/memory_attributes.h>
 #include<efi/guids/debug_image_info.h>
 #include<libfdt.h>
+#if defined(__aarch64__)
+#include"vm-handoff.h"
+#endif
 
 static int remove_host_initrd(void*tree){
 	int chosen=fdt_path_offset(tree,"/chosen");
@@ -208,7 +211,15 @@ int efi_configuration_populate_locked(efi_domain*domain,efi_execution_tables*tab
 	size_t count=0;
 	efi_configuration_table entries[FIRMWARE_TABLE_FORMAT_COUNT+4]={0};
 	_Static_assert(ARRAY_SIZE(configuration_guids)==FIRMWARE_TABLE_FORMAT_COUNT,"firmware configuration GUIDs");
+#if defined(__aarch64__)
+	if(domain->handoff==EFI_HANDOFF_VM){
+		int error=efi_vm_fdt_locked(domain,copies+FIRMWARE_TABLE_FDT,pages+FIRMWARE_TABLE_FDT);
+		if(error)return error;
+		entries[count++]=(efi_configuration_table){.guid=configuration_guids[FIRMWARE_TABLE_FDT],.table=(void*)copies[FIRMWARE_TABLE_FDT]};
+	}
+#endif
 	for(unsigned format=0;format<ARRAY_SIZE(configuration_guids);format++){
+		if(domain->handoff==EFI_HANDOFF_VM)break;
 		firmware_table*source=firmware_table_get(format);
 		size_t size;
 		int r;
@@ -240,7 +251,7 @@ int efi_configuration_populate_locked(efi_domain*domain,efi_execution_tables*tab
 		entries[count]=(efi_configuration_table){.guid=configuration_guids[format],.table=(void*)copies[format]};
 		count++;
 	}
-	int error=populate_acpi(domain,copies,pages);
+	int error=domain->handoff==EFI_HANDOFF_VM?0:populate_acpi(domain,copies,pages);
 	if(error)return error;
 	if((error=publish_runtime_properties(domain,copies,pages))||
 		(error=publish_debug_image_info(domain,copies,pages)))return error;

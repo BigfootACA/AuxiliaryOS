@@ -80,6 +80,15 @@ static int attach(exec_binding*binding,task*owner){
 	if((r=efi_arm64_cpu_bind(image)))return r;
 #endif
 	mutex_lock_uninterruptible(&domain->lock);
+	if(domain->handoff==EFI_HANDOFF_VM){
+		spinlock_lock(&domain->event_lock);
+		bool exiting=domain->boot_exit_owner||domain->runtime_phase!=EFI_DOMAIN_BOOT_SERVICES;
+		spinlock_unlock(&domain->event_lock);
+		if(exiting){
+			mutex_unlock(&domain->lock);
+			return EBUSY;
+		}
+	}
 	if(domain->state!=EFI_DOMAIN_LIVE||image->owner)r=ECANCELED;
 	else{
 #if defined(HAVE_cpu_context_aarch64)

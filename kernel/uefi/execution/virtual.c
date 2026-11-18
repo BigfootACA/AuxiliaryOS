@@ -40,3 +40,18 @@ int efi_execution_select_level(efi_execution_level requested,efi_execution_level
 #endif
 	return requested==EFI_EXECUTION_EL1?ENOTSUP:0;
 }
+
+int efi_execution_select_handoff(
+	efi_execution_level requested,efi_handoff_mode handoff,efi_execution_level*selected,virt_engine_kind*engine
+){
+	if(handoff==EFI_HANDOFF_KEXEC)return efi_execution_select_level(requested,selected,engine);
+	if(handoff!=EFI_HANDOFF_VM)return EINVAL;
+	if(requested==EFI_EXECUTION_EL0||requested==EFI_EXECUTION_NATIVE)return ENOTSUP;
+	int error=efi_execution_select_level(requested,selected,engine);
+	if(error)return error;
+	if(*selected!=EFI_EXECUTION_EL1)return ENOTSUP;
+	virt_engine_info info;
+	if((error=virt_engine_query(*engine,&info)))return error;
+	if(info.kind!=VIRT_ENGINE_ARM64_NVHE&&info.kind!=VIRT_ENGINE_ARM64_VHE)return ENOTSUP;
+	return info.features&VIRT_ENGINE_CPU_IRQ_LINES?0:ENOTSUP;
+}

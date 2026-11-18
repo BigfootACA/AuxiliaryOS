@@ -26,6 +26,8 @@
 #define EFI_EVENT_LIMIT 128U
 #define EFI_PROTOCOL_BUCKETS 64U
 
+extern efi_status efi_domain_guest_map_locked(efi_domain*domain,efi_memory_descriptor*map,size_t*count,uint64_t*generation);
+
 typedef enum efi_allocation_source{
 	EFI_ALLOCATION_FREE,
 	EFI_ALLOCATION_PAGES,
@@ -117,6 +119,8 @@ struct efi_domain{
 	uint64_t generation;
 	efi_domain_state state;
 	efi_execution_level execution;
+	efi_handoff_mode handoff;
+	uint64_t vm_timeout_ms;
 	virt_engine_kind engine;
 	mutex lifecycle_lock;
 	mutex lock;

@@ -58,6 +58,7 @@ static efi_status invoke(efi_domain*domain,void*data,unsigned method,const uint6
 }
 
 static const efi_provider_ops memory_attribute_provider={
+	.vm_safe=true,
 	.type=EFI_PROVIDER_MEMORY_ATTRIBUTE,
 	.create=create,
 	.destroy=destroy,

@@ -29,7 +29,9 @@ int efi_dispatcher_ensure(efi_domain*domain){
 	mutex_lock_uninterruptible(&domain->dispatcher_lock);
 	mutex_lock_uninterruptible(&domain->lock);
 	spinlock_lock(&domain->event_lock);
-	bool needed=domain->state==EFI_DOMAIN_LIVE&&!domain->dispatcher_present&&efi_event_orphans_locked(domain);
+	bool needed=domain->state==EFI_DOMAIN_LIVE&&
+		(domain->handoff!=EFI_HANDOFF_VM||domain->runtime_phase==EFI_DOMAIN_BOOT_SERVICES)&&
+		!domain->dispatcher_present&&efi_event_orphans_locked(domain);
 	spinlock_unlock(&domain->event_lock);
 	mutex_unlock(&domain->lock);
 	if(!needed)goto done;

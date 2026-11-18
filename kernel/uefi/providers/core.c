@@ -142,6 +142,7 @@ static int refresh_kind(efi_domain*domain,efi_provider_refresh_kind kind,efi_pro
 	else{
 		FOREACH_INITDATA(INITDATA_EFI_PROVIDER,item){
 			const efi_provider_ops*ops=item.data->value;
+			if(ops&&domain->handoff==EFI_HANDOFF_VM&&!ops->vm_safe)continue;
 			if(!ops||ops->type>=EFI_PROVIDER_COUNT||providers[ops->type]){
 				r=EINVAL;
 				break;

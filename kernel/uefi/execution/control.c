@@ -49,6 +49,7 @@ static void write_domain(ipcbus_writer*w,efi_domain*domain){
 	write_integer(w,"memory_generation",info.memory_generation);
 	write_integer(w,"state",info.state);
 	write_integer(w,"execution",info.execution);
+	write_integer(w,"handoff",info.handoff);
 	ipcbus_write_map_end(w);
 }
 
@@ -114,13 +115,15 @@ static int check_request(ipcbus_kcall*call){
 
 static int create_runtime(ipcbus_kcall*call,void*priv){
 	ipcbus_view request=ipcbus_kcall_request(call);
-	uint64_t order,level;
+	uint64_t order,level,handoff,timeout;
 	int r=check_request(call);
 	(void)priv;
 	if(r)return -r;
 	if(!integer(request,"reserve_order",10,&order)||order>UINT32_MAX||
-		!integer(request,"execution",0,&level)||level>3)return -EINVAL;
-	efi_domain*domain=efi_domain_create((unsigned)order,(efi_execution_level)level);
+		!integer(request,"execution",0,&level)||level>EFI_EXECUTION_NATIVE||
+		!integer(request,"handoff",EFI_HANDOFF_KEXEC,&handoff)||handoff>EFI_HANDOFF_VM||
+		!integer(request,"timeout_ms",0,&timeout))return -EINVAL;
+	efi_domain*domain=efi_domain_create_handoff((unsigned)order,(efi_execution_level)level,(efi_handoff_mode)handoff,timeout);
 	if(!domain)return -(errno?:ENOMEM);
 	ipcbus_writer w;
 	ipcbus_writer_init(&w,NULL,0);
@@ -193,6 +196,22 @@ static int run_image(ipcbus_kcall*call,void*priv){
 		domain_context_release,file_path_is_url(path)?FILE_URL:0
 	);
 	if(!child){r=errno?:ENOMEM;goto done;}
+	ipcbus_view streams=ipcbus_view_get(request,"stdio");
+	if(streams.at){
+		if(ipcbus_view_type(streams)!=IPCBUS_TYPE_ARRAY||ipcbus_view_count(streams)!=3){
+			user_task_discard(child);r=EINVAL;goto done;
+		}
+		file*files[3]={0};
+		for(unsigned i=0;i<ARRAY_SIZE(files);i++){
+			ipcbus_view value=ipcbus_view_at(streams,i);
+			if(ipcbus_view_is_null(value))continue;
+			files[i]=ipcbus_kcall_file(call,value);
+			if(!files[i]||!has_bit(files[i]->flags,i?FILE_WRITE:FILE_READ)){r=EBADF;break;}
+		}
+		if(!r)r=user_task_set_stdio(child,files[0],files[1],files[2]);
+		for(unsigned i=0;i<ARRAY_SIZE(files);i++)file_unref(files[i]);
+		if(r){user_task_discard(child);goto done;}
+	}
 	pin=task_get(child);
 	if((r=task_start(child))){user_task_discard(child);goto done;}
 	notify_change("Running",domain);

@@ -117,6 +117,7 @@ fail:
 }
 
 static int refresh_devices(efi_domain*domain,void*data,efi_provider_refresh_kind kind){
+	if(domain->handoff==EFI_HANDOFF_VM)return 0;
 	(void)kind;
 	efi_block_state*state=data;
 	uint64_t generation=blk_registry_generation();
@@ -244,6 +245,7 @@ static unsigned block_argument_count(unsigned method){
 }
 
 static const efi_provider_ops block_provider={
+	.vm_safe=true,
 	.type=EFI_PROVIDER_BLOCK,
 	.create=create_block,
 	.refresh=refresh_devices,

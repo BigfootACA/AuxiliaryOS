@@ -50,6 +50,13 @@ efi_status efi_execution_retained_prepare(efi_domain*domain){
 		state->power_off=reset.power_off;
 		state->warm_argument=reset.warm_argument;
 	}
+	if(domain->handoff==EFI_HANDOFF_VM){
+		efi_retained_state*state=binding->runtime->state;
+		state->reset=EFI_RETAINED_RESET_HVC;
+		state->cold_reset=state->warm_reset=UINT32_C(0x84000009);
+		state->power_off=UINT32_C(0x84000008);
+		state->warm_argument=0;
+	}
 	mm_pinned_region*memory[]={binding->runtime->code,binding->runtime->thunks,binding->runtime->data};
 	const efi_memory_type types[]={efi_rs_code,efi_rs_code,efi_rs_data};
 	const uint32_t protections[]={VM_READ|VM_EXEC,VM_READ|VM_WRITE|VM_EXEC,VM_READ|VM_WRITE};
@@ -135,7 +142,7 @@ void efi_execution_retained_release(efi_retained_binding*binding){
 	if(!binding)return;
 	efi_domain*domain=binding->domain;
 	mutex_lock_uninterruptible(&domain->lifecycle_lock);
-	bool release=binding->held&&binding->phase!=EFI_RETAINED_BINDING_ACTIVE;
+	bool release=binding->held&&(binding->phase!=EFI_RETAINED_BINDING_ACTIVE||domain->handoff==EFI_HANDOFF_VM);
 	if(release){
 		binding->phase=EFI_RETAINED_BINDING_PREPARED;
 		binding->runtime->state->phase=EFI_RETAINED_BOOT_SERVICES;
@@ -143,4 +150,25 @@ void efi_execution_retained_release(efi_retained_binding*binding){
 	}
 	mutex_unlock(&domain->lifecycle_lock);
 	if(release)efi_domain_attachment_unpin(domain,&binding->attachment);
+}
+
+efi_status efi_execution_retained_hold_vm(efi_domain*domain,efi_retained_binding**out){
+	if(!domain||!out||domain->handoff!=EFI_HANDOFF_VM)return EFI_INVALID_PARAMETER;
+	*out=NULL;
+	mutex_lock_uninterruptible(&domain->lifecycle_lock);
+	efi_domain_attachment*attachment=efi_domain_attachment_find(domain,&retained_key);
+	efi_status status=EFI_NOT_READY;
+	if(attachment){
+		efi_retained_binding*binding=container_of(attachment,efi_retained_binding,attachment);
+		if(binding->phase==EFI_RETAINED_BINDING_PREPARED&&!binding->held){
+			status=efi_domain_attachment_pin(domain,attachment);
+			if(status==EFI_SUCCESS){
+				binding->held=true;
+				binding->arena_generation=domain->arena_generation;
+				*out=binding;
+			}
+		}
+	}
+	mutex_unlock(&domain->lifecycle_lock);
+	return status;
 }

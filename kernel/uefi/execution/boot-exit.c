@@ -7,6 +7,7 @@
 #include<kernel/time/timer.h>
 #include"arm64/cpu-state.h"
 #include"service-trace.h"
+#include"vm-handoff.h"
 
 int efi_boot_exit_continuation(const efi_execution*image,const cpu_context_aarch64*cpu,kexec_target*target){
 	*target=(kexec_target){
@@ -81,6 +82,7 @@ static efi_status prepare_exit(efi_execution*image,const cpu_context_aarch64*cpu
 	bool available=__atomic_load_n(&image->domain->runtime_phase,__ATOMIC_ACQUIRE)==EFI_DOMAIN_BOOT_SERVICES;
 	mutex_unlock(&image->domain->lock);
 	if(!available)return EFI_NOT_READY;
+	if(image->domain->handoff==EFI_HANDOFF_VM)return efi_vm_exit_prepare(image,cpu);
 	/* Runtime PE relocation snapshots must be available before retiring the
 	 * loader which applied their physical relocations. */
 	if(runtime_driver)return EFI_UNSUPPORTED;
@@ -181,14 +183,14 @@ bool efi_service_boot_exit(efi_execution*image,task*owner,cpu_context*context){
 	}
 	if(!efi_domain_map_key_current(image->domain,cpu->x1))goto done;
 	efi_boot_exit*exit=image->boot_exit;
-	if(kexec_plan_get_state(exit->plan)!=KEXEC_PLAN_READY){
+	if(!exit->vm&&kexec_plan_get_state(exit->plan)!=KEXEC_PLAN_READY){
 		efi_boot_exit_release(image);
 		goto done;
 	}
 	if(!efi_domain_runtime_phase_enter(image->domain,EFI_DOMAIN_BOOT_SERVICES,EFI_DOMAIN_EXITING))goto done;
 	if(efi_boot_exit_continuation(image,cpu,&exit->target))goto fail;
 	if(efi_arm64_cpu_capture(image,&exit->target,&exit->mmu,NULL))goto fail;
-	if(kexec_plan_update_target(exit->plan,&exit->target))goto fail;
+	if(!exit->vm&&kexec_plan_update_target(exit->plan,&exit->target))goto fail;
 	exit->key=cpu->x1;
 	if(!exit->notifications_sent){
 		exit->notifications_sent=true;
@@ -215,6 +217,7 @@ bool efi_service_boot_exit_continue(efi_execution*image,efi_status*status){
 		*status=EFI_INVALID_PARAMETER;
 		return true;
 	}
+	if(exit->vm)return efi_vm_exit_continue(image,status);
 	bool pending=false;
 	spinlock_lock(&image->domain->event_lock);
 	for(list*l=list_first(image->domain->events);l;l=list_next(l)){

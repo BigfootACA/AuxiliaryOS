@@ -72,6 +72,7 @@ typedef struct efi_provider_continuation_ops{
 
 typedef struct efi_provider_ops{
 	efi_provider_type type;
+	bool vm_safe;
 	efi_provider_dependency dependencies;
 	int(*create)(efi_domain*domain,void**state);
 	int(*refresh)(efi_domain*domain,void*state,efi_provider_refresh_kind kind);

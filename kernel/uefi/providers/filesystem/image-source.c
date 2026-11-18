@@ -22,8 +22,9 @@ efi_status efi_filesystem_file_path(efi_domain*domain,void*data,file*f,void**pat
 	if(!volume)return EFI_NOT_FOUND;
 	char name[FILE_PATH_MAX];
 	if(!file_get_path(f,name,sizeof(name)))return EFI_INVALID_PARAMETER;
-	size_t skip=volume->kind==EFI_FILE_VOLUME_BLOCK||!strcmp(volume->target,"/")?0:strlen(volume->target);
-	if(strncmp(name,volume->target,skip)||(skip&&name[skip]&&name[skip]!='/'))return EFI_INVALID_PARAMETER;
+	const char*root=volume->subdirectory?:volume->target;
+	size_t skip=volume->kind==EFI_FILE_VOLUME_BLOCK||!strcmp(root,"/")?0:strlen(root);
+	if(strncmp(name,root,skip)||(skip&&name[skip]&&name[skip]!='/'))return EFI_INVALID_PARAMETER;
 	const char*relative=name+skip;
 	if(!*relative)relative="/";
 	size_t units=0;

@@ -62,6 +62,7 @@ static void destroy_arena(efi_memory_arena*arena){
 }
 
 efi_status efi_arena_grow_locked(efi_domain*domain,efi_allocate_type allocation,size_t pages,uintn_t address,efi_arena_view*view){
+	if(domain->handoff==EFI_HANDOFF_VM)return allocation==allocate_address?EFI_NOT_FOUND:EFI_OUT_OF_RESOURCES;
 	if(!pages||pages>SIZE_MAX/PAGE_SIZE)return EFI_OUT_OF_RESOURCES;
 	mm_page_range_request request={
 		.pages=pages,

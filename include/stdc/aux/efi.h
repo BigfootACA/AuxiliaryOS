@@ -24,6 +24,11 @@ typedef enum aux_efi_execution_level{
 	AUX_EFI_EXECUTION_UNKNOWN=UINT32_MAX,
 }aux_efi_execution_level;
 
+typedef enum aux_efi_handoff_mode{
+	AUX_EFI_HANDOFF_KEXEC,
+	AUX_EFI_HANDOFF_VM,
+}aux_efi_handoff_mode;
+
 typedef struct aux_efi_domain_info{
 	uint64_t id;
 	uint64_t generation;
@@ -33,12 +38,15 @@ typedef struct aux_efi_domain_info{
 	uint64_t memory_generation;
 	uint32_t state;
 	uint32_t execution;
+	uint32_t handoff;
 }aux_efi_domain_info;
 
 typedef struct aux_efi_domain_request{
 	uint32_t execution;
 	uint32_t reserve_order;
+	uint32_t handoff;
 	uint64_t id;
+	uint64_t timeout_ms;
 	uint64_t generation;
 	aux_efi_domain_info info;
 }aux_efi_domain_request;
@@ -69,6 +77,7 @@ extern int aux_efi_destroy(int bus,aux_efi_domain_request*request);
 extern int aux_efi_terminate(int bus,aux_efi_domain_request*request);
 extern int aux_efi_list(int bus,aux_efi_list_request*request);
 extern int aux_efi_run(int bus,aux_efi_run_request*request);
+extern int aux_efi_run_streams(int bus,aux_efi_run_request*request,const int streams[3]);
 #endif
 
 #endif

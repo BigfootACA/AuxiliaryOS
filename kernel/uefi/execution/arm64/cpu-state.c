@@ -152,7 +152,7 @@ int efi_arm64_cpu_prepare(efi_domain*domain){
 		unsigned required=VIRT_ENGINE_ARM64_NV_EL2|VIRT_ENGINE_ARM64_NV_TRANSLATION_READS;
 		upper=!virt_engine_query(domain->engine,&info)&&(info.features&required)==required;
 	}
-	if(!error&&upper&&!kexec_arm64_preferred_level(&physical)&&physical==KEXEC_LEVEL_EL2)
+	if(!error&&upper&&domain->handoff!=EFI_HANDOFF_VM&&!kexec_arm64_preferred_level(&physical)&&physical==KEXEC_LEVEL_EL2)
 		error=prepare_level(domain,ARM64_STAGE1_EL2);
 	mutex_unlock(&domain->lifecycle_lock);
 	return error;

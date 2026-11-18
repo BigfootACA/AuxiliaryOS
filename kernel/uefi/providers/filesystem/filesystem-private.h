@@ -58,6 +58,7 @@ typedef struct efi_file_volume{
 	bool present;
 	bool seen;
 	char target[FILE_PATH_MAX];
+	const char*subdirectory;
 }efi_file_volume;
 
 typedef struct efi_file_object{

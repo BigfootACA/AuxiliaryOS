@@ -149,6 +149,7 @@ static efi_status invoke(efi_domain*domain,void*data,unsigned method,const uint6
 }
 
 static const efi_provider_ops decompression_provider={
+	.vm_safe=true,
 	.type=EFI_PROVIDER_DECOMPRESS,
 	.create=create,
 	.destroy=destroy,

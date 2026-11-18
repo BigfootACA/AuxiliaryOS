@@ -52,7 +52,7 @@ int efi_file_volume_root(efi_file_volume*volume,file**root){
 		}
 		return efi_file_open_block(volume->driver,volume->disk_id,false,root);
 	}
-	r=file_open_retry(NULL,root,volume->target,FILE_READ);
+	r=file_open_retry(NULL,root,volume->subdirectory?:volume->target,FILE_READ);
 	if(r)return r;
 	if(!(*root)->fs||(*root)->fs->mount_id!=volume->mount_id){
 		file_unref(*root),*root=NULL;
@@ -125,6 +125,7 @@ static int publish_mount(efi_domain*domain,efi_file_state*state,const filesystem
 	volume->mount_id=mount->mount_id;
 	volume->kind=EFI_FILE_VOLUME_MOUNT;
 	strlcpy(volume->target,mount->target,sizeof(volume->target));
+	if(domain->handoff==EFI_HANDOFF_VM)volume->subdirectory="/efi";
 	gendisk*disk=blk_disk_get_by_dev(mount->dev);
 	if(disk){
 		blk_disk_record record;
@@ -147,7 +148,7 @@ static int publish_mount(efi_domain*domain,efi_file_state*state,const filesystem
 static int refresh_volumes(efi_domain*domain,void*data,efi_provider_refresh_kind kind){
 	efi_file_state*state=data;
 	uint64_t generation=filesystem_mount_generation();
-	if(generation==state->mount_generation)return efi_file_refresh_block(domain,state,kind);
+	if(generation==state->mount_generation)return domain->handoff==EFI_HANDOFF_VM?0:efi_file_refresh_block(domain,state,kind);
 	/* Unmount can expose an existing disk without changing its media generation. */
 	state->disk_generation=0;
 	filesystem_mount_record*mounts=NULL;
@@ -166,6 +167,7 @@ static int refresh_volumes(efi_domain*domain,void*data,efi_provider_refresh_kind
 		if(volume->kind==EFI_FILE_VOLUME_MOUNT)volume->seen=false;
 	}
 	for(size_t i=0;i<written;i++){
+		if(domain->handoff==EFI_HANDOFF_VM&&strcmp(mounts[i].target,"/"))continue;
 		efi_file_volume*volume=find_volume(state,mounts[i].mount_id);
 		if(volume)volume->seen=true;
 		else if((r=publish_mount(domain,state,&mounts[i])))break;
@@ -177,7 +179,7 @@ static int refresh_volumes(efi_domain*domain,void*data,efi_provider_refresh_kind
 	}
 	if(!r)state->mount_generation=generation;
 	free(mounts);
-	if(!r)r=efi_file_refresh_block(domain,state,kind);
+	if(!r&&domain->handoff!=EFI_HANDOFF_VM)r=efi_file_refresh_block(domain,state,kind);
 	return r;
 }
 
@@ -235,6 +237,7 @@ static unsigned file_argument_count(unsigned method){
 }
 
 static const efi_provider_ops filesystem_provider={
+	.vm_safe=true,
 	.type=EFI_PROVIDER_FILESYSTEM,
 	.dependencies=EFI_PROVIDER_DEPEND_BLOCK,
 	.create=create_filesystem,

@@ -69,6 +69,7 @@ static efi_status invoke(efi_domain*domain,void*data,unsigned method,const uint6
 }
 
 static const efi_provider_ops security_provider={
+	.vm_safe=true,
 	.type=EFI_PROVIDER_SECURITY,
 	.create=create,
 	.destroy=destroy,

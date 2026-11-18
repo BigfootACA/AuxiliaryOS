@@ -8,6 +8,7 @@
 #include<kernel/virt/identity-memory.h>
 #include<arch/arm64/native-virt.h>
 #include<kernel/mm/notifier.h>
+#include<arch/arm64/guest-machine.h>
 
 typedef struct efi_el1_domain{
 	efi_domain_attachment attachment;
@@ -36,6 +37,7 @@ typedef struct efi_el1_thread{
 	bool native;
 	efi_arm64_cpu_state*translation_lease;
 	efi_arm64_cpu_state*lower_translation_lease;
+	arm64_guest_machine*guest;
 }efi_el1_thread;
 
 extern int efi_el1_export(efi_execution*image,task*owner,cpu_context_aarch64*context,bool accelerate);

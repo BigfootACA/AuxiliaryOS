@@ -37,6 +37,7 @@ typedef struct efi_boot_exit{
 	bool devices_offline;
 	bool tasks_frozen;
 	bool architecture_held;
+	bool vm;
 }efi_boot_exit;
 
 extern const kexec_backend_ops efi_boot_exit_backend;

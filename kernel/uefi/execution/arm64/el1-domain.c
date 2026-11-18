@@ -131,6 +131,7 @@ void efi_el1_release(efi_execution*image){
 		return;
 	}
 	virt_vcpu_unref(thread->vcpu);
+	arm64_guest_machine_destroy(thread->guest);
 	uintn_t flags=spinlock_lock_irqsave(&thread->domain->ids_lock);
 	thread->domain->ids[thread->id/64]&=~(UINT64_C(1)<<(thread->id%64));
 	spinlock_unlock_irqrestore(&thread->domain->ids_lock,flags);

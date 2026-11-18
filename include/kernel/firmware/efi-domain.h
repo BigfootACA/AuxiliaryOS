@@ -34,6 +34,11 @@ typedef enum efi_domain_state{
 	EFI_DOMAIN_DEAD,
 }efi_domain_state;
 
+typedef enum efi_handoff_mode{
+	EFI_HANDOFF_KEXEC,
+	EFI_HANDOFF_VM,
+}efi_handoff_mode;
+
 /* ExitBootServices is serialized across callers in one execution domain.
  * A later failure before commit restores BOOT_SERVICES and its Runtime.
  */
@@ -48,6 +53,7 @@ typedef struct efi_domain_info{
 	uint64_t generation;
 	efi_domain_state state;
 	efi_execution_level execution;
+	efi_handoff_mode handoff;
 	/* Primary arena base; pages/free_pages count all allocation arenas. */
 	uintn_t physical_start;
 	size_t pages;
@@ -63,6 +69,9 @@ static inline size_t efi_domain_info_used_pages(const efi_domain_info*info){
 }
 
 extern efi_domain*efi_domain_create(unsigned reserve_order,efi_execution_level execution);
+extern efi_domain*efi_domain_create_handoff(
+	unsigned reserve_order,efi_execution_level execution,efi_handoff_mode handoff,uint64_t timeout_ms
+);
 extern efi_domain*efi_domain_default_get(void);
 extern efi_domain*efi_domain_find_get(uint64_t id);
 extern efi_domain*efi_domain_ref(efi_domain*domain);

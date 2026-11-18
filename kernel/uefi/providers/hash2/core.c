@@ -57,6 +57,7 @@ static efi_status invoke_hash2(efi_domain*domain,void*data,unsigned method,const
 }
 
 static const efi_provider_ops hash2_provider={
+	.vm_safe=true,
 	.type=EFI_PROVIDER_HASH2,
 	.create=create_hash2,
 	.destroy=destroy_hash2,

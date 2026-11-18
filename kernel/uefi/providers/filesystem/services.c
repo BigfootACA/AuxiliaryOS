@@ -195,6 +195,11 @@ static efi_status extended(efi_domain*domain,efi_file_state*state,efi_file_objec
 
 efi_status efi_file_invoke(efi_domain*domain,void*data,unsigned method,const uint64_t*args){
 	if(method>=EFI_FILE_METHOD_COUNT)return EFI_UNSUPPORTED;
+	if(domain->handoff==EFI_HANDOFF_VM){
+		if((method==EFI_FILE_OPEN||method==EFI_FILE_OPEN_EX)&&args[3]!=EFI_FILE_MODE_READ)return EFI_WRITE_PROTECTED;
+		if(method==EFI_FILE_WRITE||method==EFI_FILE_WRITE_EX||method==EFI_FILE_DELETE||method==EFI_FILE_SET_INFO)
+			return EFI_WRITE_PROTECTED;
+	}
 	efi_file_state*state=data;
 	if(method==EFI_FILE_OPEN_VOLUME)return open_volume(domain,state,args);
 	efi_file_object*object=efi_file_find(state,args[0]);

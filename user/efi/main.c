@@ -11,9 +11,11 @@
 #include<ipcbus.h>
 #include<aux/efi.h>
 
+extern int efi_console_run(aux_efi_run_request*request);
+
 static void help(void){
 	puts("Usage: efi list");
-	puts("       efi create [--pages PAGES] [--execution auto|el0|el1|native]");
+	puts("       efi create [--pages PAGES] [--execution auto|el0|el1|native] [--handoff kexec|vm]");
 	puts("       efi info ID");
 	puts("       efi destroy ID");
 	puts("       efi terminate ID");
@@ -21,6 +23,8 @@ static void help(void){
 	puts("\nManage EFI execution domains and run native EFI applications.");
 	puts("\n  -p, --pages PAGES      reserve this many pages, rounded to a power of two");
 	puts("  -e, --execution LEVEL choose the execution level for a new Runtime;");
+	puts("  -H, --handoff MODE   kexec (default) or vm; VM requires owned EL2");
+	puts("  -t, --timeout MS     maximum VM lifetime after EBS (default 300000)");
 	puts("                         native runs trusted firmware at EL1 on CPU0");
 	puts("  -r, --runtime ID       select the Runtime for run (default: 1)");
 	puts("  -h, --help             display this help and exit");
@@ -59,10 +63,11 @@ static const char*execution_name(aux_efi_execution_level execution){
 
 static void print_info(const aux_efi_domain_info*info){
 	printf(
-		"%llu generation=%llu execution=%s state=%s pages=%llu free=%llu physical=0x%llx\n",
+		"%llu generation=%llu execution=%s state=%s pages=%llu free=%llu physical=0x%llx handoff=%s\n",
 		(unsigned long long)info->id,(unsigned long long)info->generation,
 		execution_name((aux_efi_execution_level)info->execution),state_name((aux_efi_domain_state)info->state),(unsigned long long)info->pages,
-		(unsigned long long)info->free_pages,(unsigned long long)info->physical_start
+		(unsigned long long)info->free_pages,(unsigned long long)info->physical_start,
+		info->handoff==AUX_EFI_HANDOFF_VM?"vm":"kexec"
 	);
 }
 
@@ -87,20 +92,22 @@ static int create(int fd,int argc,char**argv){
 	static const struct option options[]={
 		{"pages",required_argument,NULL,'p'},
 		{"execution",required_argument,NULL,'e'},
+		{"handoff",required_argument,NULL,'H'},
+		{"timeout",required_argument,NULL,'t'},
 		{"help",no_argument,NULL,'h'},
 		{0,0,0,0},
 	};
 	aux_efi_domain_request request={.reserve_order=10};
 	int option;
 	optind=1;
-	while((option=getopt_long(argc,argv,"p:e:h",options,NULL))!=-1){
+	while((option=getopt_long(argc,argv,"p:e:H:t:h",options,NULL))!=-1){
 		if(option=='h'){
 			help();
 			return 0;
 		}
 		if(option=='p'){
 			uint64_t pages;
-			if(!number(optarg,&pages)||!pages||pages>8192){
+			if(!number(optarg,&pages)||!pages||pages>65536){
 				errno=EINVAL;
 				return -1;
 			}
@@ -114,6 +121,14 @@ static int create(int fd,int argc,char**argv){
 			else{
 				errno=EINVAL;
 				return -1;
+			}
+		}else if(option=='H'){
+			if(!strcmp(optarg,"kexec"))request.handoff=AUX_EFI_HANDOFF_KEXEC;
+			else if(!strcmp(optarg,"vm"))request.handoff=AUX_EFI_HANDOFF_VM;
+			else{errno=EINVAL;return -1;}
+		}else if(option=='t'){
+			if(!number(optarg,&request.timeout_ms)||!request.timeout_ms||request.timeout_ms>3600000){
+				errno=EINVAL;return -1;
 			}
 		}else{
 			errno=EINVAL;
@@ -165,7 +180,9 @@ static int run(int fd,int argc,char**argv){
 		memcpy(request->arguments+request->arguments_size,argv[optind],length);
 		request->arguments_size+=length;
 	}
-	if(aux_efi_run(fd,request)<0)goto done;
+	aux_efi_domain_request domain={.id=request->id};
+	if(aux_efi_query(fd,&domain)<0)goto done;
+	if((domain.info.handoff==AUX_EFI_HANDOFF_VM?efi_console_run(request):aux_efi_run(fd,request))<0)goto done;
 	printf(
 		"Runtime %llu generation %llu: EFI_STATUS=0x%016llx valid=%u exit=%d\n",
 		(unsigned long long)request->id,(unsigned long long)request->generation,

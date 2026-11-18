@@ -24,7 +24,7 @@ int efi_execution_tables_create(efi_domain*domain){
 	efi_status status;
 	int r=0;
 	bool created=false;
-	if((r=firmware_tables_init()))return r;
+	if(domain->handoff!=EFI_HANDOFF_VM&&(r=firmware_tables_init()))return r;
 	mutex_lock_uninterruptible(&domain->lock);
 	if(domain->state!=EFI_DOMAIN_LIVE){
 		r=ECANCELED;

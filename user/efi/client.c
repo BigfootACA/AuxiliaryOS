@@ -4,6 +4,8 @@
 #include<ipcbus.h>
 #include<errno.h>
 #include<string.h>
+#include<fcntl.h>
+#include<unistd.h>
 
 static void write_integer(ipcbus_writer*w,const char*key,uint64_t value){
 	ipcbus_write_key(w,key);
@@ -18,14 +20,16 @@ static bool read_integer(ipcbus_view value,const char*key,uint64_t*out){
 }
 
 static bool read_domain(ipcbus_view value,aux_efi_domain_info*info){
-	uint64_t state,execution;
+	uint64_t state,execution,handoff;
 	if(!read_integer(value,"id",&info->id)||!read_integer(value,"generation",&info->generation)||
 		!read_integer(value,"physical_start",&info->physical_start)||!read_integer(value,"pages",&info->pages)||
 		!read_integer(value,"free_pages",&info->free_pages)||!read_integer(value,"memory_generation",&info->memory_generation)||
 		!read_integer(value,"state",&state)||!read_integer(value,"execution",&execution)||
+		!read_integer(value,"handoff",&handoff)||handoff>AUX_EFI_HANDOFF_VM||
 		state>AUX_EFI_DOMAIN_DEAD||execution>AUX_EFI_EXECUTION_NATIVE)return false;
 	info->state=(uint32_t)state;
 	info->execution=(uint32_t)execution;
+	info->handoff=(uint32_t)handoff;
 	return true;
 }
 
@@ -52,6 +56,8 @@ static int domain_action(int bus,const char*method,aux_efi_domain_request*reques
 	write_integer(&w,"generation",request->generation);
 	if(!strcmp(method,"Create")){
 		write_integer(&w,"execution",request->execution);
+		write_integer(&w,"handoff",request->handoff);
+		write_integer(&w,"timeout_ms",request->timeout_ms);
 		write_integer(&w,"reserve_order",request->reserve_order);
 	}
 	ipcbus_write_map_end(&w);
@@ -121,11 +127,11 @@ done:
 	return 0;
 }
 
-int aux_efi_run(int bus,aux_efi_run_request*request){
+int aux_efi_run_streams(int bus,aux_efi_run_request*request,const int streams[3]){
 	ipcbus_writer w;
 	ipcbus_result result={.timeout_ms=-1};
 	size_t at=0,argc=0;
-	if(!request||!request->path[0]||!memchr(request->path,0,sizeof(request->path))||
+	if(!request||!streams||!request->path[0]||!memchr(request->path,0,sizeof(request->path))||
 		request->arguments_size>sizeof(request->arguments)){errno=EINVAL;return -1;}
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
@@ -133,6 +139,13 @@ int aux_efi_run(int bus,aux_efi_run_request*request){
 	write_integer(&w,"generation",request->generation);
 	ipcbus_write_key(&w,"path");
 	ipcbus_write_string(&w,request->path);
+	ipcbus_write_key(&w,"stdio");
+	ipcbus_write_array_begin(&w);
+	for(int fd=0;fd<3;fd++){
+		if(fcntl(streams[fd],F_GETFD)<0)ipcbus_write_null(&w);
+		else ipcbus_write_fd(&w,streams[fd]);
+	}
+	ipcbus_write_array_end(&w);
 	ipcbus_write_key(&w,"arguments");
 	ipcbus_write_array_begin(&w);
 	while(at<request->arguments_size){
@@ -156,4 +169,9 @@ int aux_efi_run(int bus,aux_efi_run_request*request){
 	ipcbus_result_release(bus,&result);
 	if(!valid){errno=EPROTO;return -1;}
 	return 0;
+}
+
+int aux_efi_run(int bus,aux_efi_run_request*request){
+	const int streams[]={0,1,2};
+	return aux_efi_run_streams(bus,request,streams);
 }

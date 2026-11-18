@@ -6,6 +6,7 @@
 #include<kernel/task/handoff.h>
 #include<platform.h>
 #include<arch/arm64/smccc.h>
+#include"../vm-handoff.h"
 
 #define EFI_EL1_BUDGET_US 10000U
 
@@ -63,6 +64,12 @@ void efi_el1_run(efi_execution*image,task*owner,cpu_context*context){
 			return;
 		}
 		first=false;
+		if(image->domain->handoff==EFI_HANDOFF_VM&&
+			__atomic_load_n(&image->domain->runtime_phase,__ATOMIC_ACQUIRE)==EFI_DOMAIN_RUNTIME){
+			efi_el1_release_lease(thread);
+			efi_vm_run(image,owner,context);
+			return;
+		}
 		virt_exit exit={0};
 		unsigned flags=thread->translation_lease?VIRT_RUN_UNCHANGED_TRANSLATION_WRITES:0;
 		if(!thread->native&&image->arm64_cpu.level==ARM64_EMULATED_LEVEL_EL2){

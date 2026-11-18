@@ -31,7 +31,7 @@ static bool dispatch_service(exec_binding*binding,task*owner,cpu_context*context
 	if(!live)task_exit_signal(SIGKILL);
 	/* Hardware notification handlers cannot discover, allocate or wait for
 	 * device refresh. Internal dispatcher waits also skip that work. */
-	if(image->tpl<TPL_HIGH_LEVEL&&!image->boot_exit&&image->kind!=EFI_EXECUTION_AP&&
+	if(image->tpl<TPL_HIGH_LEVEL&&!image->boot_exit&&image->domain->runtime_phase==EFI_DOMAIN_BOOT_SERVICES&&image->kind!=EFI_EXECUTION_AP&&
 		service!=EFI_SVC_CALLBACK_RETURN&&service!=EFI_SVC_IMAGE_CALL_RETURN&&
 		service!=EFI_SVC_DISPATCH_EVENTS&&service!=EFI_SVC_AP_WAIT)
 		(void)efi_providers_refresh(image->domain);
