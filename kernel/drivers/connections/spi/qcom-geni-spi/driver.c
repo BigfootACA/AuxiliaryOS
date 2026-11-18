@@ -6,19 +6,36 @@
 
 #define GENI_SPI_HANDOFF_BUS_LOCK_TIMEOUT_MS 100U
 
-static int geni_spi_setup_gpi(geni_spi*d){
+int geni_spi_setup_gpi(geni_spi *d)
+{
 	int r;
-	if((r=geni_se_select_mode(&d->se,GENI_GPI_DMA))!=0)return r;
-	if(!(d->tx_channel=dma_request_chan(d->dev,"tx")))return EPROBE_DEFER;
-	if(!(d->rx_channel=dma_request_chan(d->dev,"rx"))){
-		dma_release_chan(d->tx_channel);
-		d->tx_channel=NULL;
+
+	d->tx_channel = dma_request_chan(d->dev, "tx");
+	if (!d->tx_channel)
 		return EPROBE_DEFER;
+	d->rx_channel = dma_request_chan(d->dev, "rx");
+	if (!d->rx_channel) {
+		r = EPROBE_DEFER;
+		goto release_channels;
 	}
-	if(!d->tx_channel->device||!d->tx_channel->device->dev||!d->rx_channel->device||
-		d->rx_channel->device->dev!=d->tx_channel->device->dev)return EINVAL;
-	d->gpi_mode=true;
+	if (!d->tx_channel->device || !d->tx_channel->device->dev ||
+	    !d->rx_channel->device ||
+	    d->rx_channel->device->dev != d->tx_channel->device->dev) {
+		r = EINVAL;
+		goto release_channels;
+	}
+	r = geni_se_select_mode(&d->se, GENI_GPI_DMA);
+	if (r)
+		goto release_channels;
+	d->gpi_mode = true;
 	return 0;
+
+release_channels:
+	dma_release_chan(d->rx_channel);
+	dma_release_chan(d->tx_channel);
+	d->rx_channel = NULL;
+	d->tx_channel = NULL;
+	return r;
 }
 
 static int geni_spi_handoff_prepare(device_handoff_participant*participant,void**prepared){

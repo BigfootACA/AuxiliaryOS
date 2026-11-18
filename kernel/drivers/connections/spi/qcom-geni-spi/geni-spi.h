@@ -130,6 +130,7 @@ extern int geni_spi_gpi_config(
 extern int geni_spi_config_word(geni_spi*d,unsigned bits,uint32_t mode);
 extern int geni_spi_prepare_message(spi_controller*controller,spi_message*message);
 extern int geni_spi_setup(spi_device*spi);
+extern int geni_spi_setup_gpi(geni_spi *d);
 extern void geni_spi_fill_tx_locked(geni_spi*d);
 extern bool geni_spi_irq_handler(unsigned irq,void*arg);
 extern bool geni_spi_can_irq(geni_spi*d);

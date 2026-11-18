@@ -329,6 +329,57 @@ static void geni_spi_dma_binding(const char*compatible,bool se_data){
 	free(tree);
 }
 
+static void geni_spi_test_free_channel(dma_chan *chan)
+{
+	unsigned int *released = chan->private;
+	(*released)++;
+}
+
+static const dma_device_ops geni_spi_test_engine_ops = {
+	.free_chan_resources = geni_spi_test_free_channel,
+};
+
+static int geni_spi_gpi_mode_error(device *consumer, device *provider)
+{
+	unsigned int released = 0;
+	dma_chan channels[] = {
+		{ .private = &released },
+		{ .private = &released },
+	};
+	dma_device engine = {
+		.dev = provider,
+		.name = "geni-spi-test-engine",
+		.ops = &geni_spi_test_engine_ops,
+		.channels = channels,
+		.channel_count = ARRAYLEN(channels),
+	};
+	geni_spi spi = { .dev = consumer, .se = { .dev = consumer } };
+	uint32_t *regs = zalloc(SE_DMA_GENERAL_CFG + sizeof(*regs));
+	int r;
+	if (!regs)
+		return ENOMEM;
+	r = dma_register_device(&engine);
+	if (r)
+		goto free_regs;
+	check(geni_spi_setup_gpi(&spi) == EINVAL,
+		"SPI reports GPI mode selection failure");
+	check(released == 2 && !channels[0].allocated && !channels[1].allocated &&
+		!spi.tx_channel && !spi.rx_channel && !spi.gpi_mode,
+		"SPI releases both channels after mode selection fails");
+	spi.se.base=(uint8_t*)regs;
+	regs[SE_GENI_DMA_MODE_EN/sizeof(*regs)]=GENI_DMA_MODE_EN;
+	regs[SE_GSI_EVENT_EN/sizeof(*regs)]=UINT32_MAX;
+	check(!geni_se_select_mode(&spi.se,GENI_SE_FIFO)&&
+		!regs[SE_GENI_DMA_MODE_EN/sizeof(*regs)]&&
+		!regs[SE_GSI_EVENT_EN/sizeof(*regs)]&&
+		(regs[SE_GENI_M_IRQ_EN/sizeof(*regs)]&M_TX_FIFO_WATERMARK_EN),
+		"SPI can select FIFO mode after failed GPI setup");
+	r=dma_unregister_device(&engine);
+free_regs:
+	free(regs);
+	return r;
+}
+
 static __attribute__((noinline)) int geni_i2c_dma_stream_test(void){
 	static unsigned serial;
 	/* Device tombstones retain the fixture's OF storage. */
@@ -362,6 +413,20 @@ static __attribute__((noinline)) int geni_i2c_dma_stream_test(void){
 				fdt_setprop(f->tree,node,"qcom,iommu-geometry",geometry,sizeof(geometry)))return EINVAL;
 		}
 	}
+	int dma_node = fdt_path_offset(f->tree, "/stream-2");
+	fdt32_t dmas[] = { cpu_to_fdt32(2), cpu_to_fdt32(0),
+			  cpu_to_fdt32(2), cpu_to_fdt32(1) };
+	if (dma_node < 0 || fdt_setprop_u32(f->tree, dma_node, "phandle", 2) ||
+	    fdt_setprop_u32(f->tree, dma_node, "#dma-cells", 1))
+		return EINVAL;
+	int spi_node = fdt_add_subnode(f->tree, 0, "spi-dma-consumer");
+
+	if (spi_node < 0 || fdt_setprop(f->tree, spi_node, "dmas", dmas, sizeof(dmas)) ||
+	    fdt_setprop(f->tree, spi_node, "dma-names", "tx\0rx", sizeof("tx\0rx")))
+		return EINVAL;
+	f->se.of.fdt = &f->tree;
+	f->se.of.node = spi_node;
+
 	for(unsigned i=0;i<3;i++){
 		char path[24];
 		snprintf(path,sizeof(path),"/stream-%u",i);
@@ -451,6 +516,7 @@ static __attribute__((noinline)) int geni_i2c_dma_stream_test(void){
 	dma_free_coherent(engine.dev,PAGE_SIZE,ring,ring_dma);
 	ring=NULL;
 	r=geni_spi_handoff_test(&wrapper,engine.dev);
+	if(!r)r=geni_spi_gpi_mode_error(&f->se,engine.dev);
 out:
 	block_unmap=false;tx_stop=rx_stop=0;
 	if(i2c.gpi_buffer){int cleanup=geni_i2c_gpi_recover(&i2c);if(cleanup)return cleanup;}
