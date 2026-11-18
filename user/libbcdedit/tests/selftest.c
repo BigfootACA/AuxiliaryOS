@@ -6,6 +6,8 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/stat.h>
+#include<unistd.h>
 
 #define LOADER_GUID "{11111111-2222-3333-4444-555555555555}"
 #define RESUME_GUID "{33333333-4444-5555-6666-777777777777}"
@@ -327,6 +329,36 @@ static void test_boot_info_empty_list(const char*path){
 	free(data),bcd_store_close(store);
 }
 
+static void test_commit_failure(bcd_store*store,const char*path){
+	bcd_store*saved_store=NULL;
+	bcd_object*object=bcd_store_object(store,LOADER_GUID),*saved_object;
+	char backup[512],*original=NULL,*saved=NULL;
+	bool moved=false,directory=false;
+	int length=snprintf(backup,sizeof(backup),"%s.commit-test-backup",path);
+	if(!object||length<0||(size_t)length>=sizeof(backup)||
+	   !(original=bcd_object_description(object)))goto done;
+	if(rename(path,backup)<0)goto done;
+	moved=true;
+	if(mkdir(path,0700)<0)goto done;
+	directory=true;
+	if(bcd_object_set_description(object,"uncommitted description")<0){
+		check(false,"prepare an uncommitted BCD edit");
+		goto done;
+	}
+	check(bcd_store_commit(store)<0,"a failed replacement reports an error");
+	if((saved_store=bcd_store_open(backup,false))&&
+	   (saved_object=bcd_store_object(saved_store,LOADER_GUID)))
+		saved=bcd_object_description(saved_object);
+	check(saved&&!strcmp(saved,original),
+		"a failed BCD replacement preserves the previously committed file");
+done:
+	if(!directory)check(false,"prepare the failed replacement fixture");
+	if(saved_store)bcd_store_close(saved_store);
+	free(saved),free(original);
+	if(directory)check(rmdir(path)==0,"remove the failed replacement fixture");
+	if(moved)check(rename(backup,path)==0,"restore the committed BCD fixture");
+}
+
 unsigned bcdedit_unit_selftest(const char*path){
 	bcd_store*store;
 	failures=0;
@@ -337,6 +369,7 @@ unsigned bcdedit_unit_selftest(const char*path){
 	test_devices(store);
 	test_boot_info_write(store);
 	check(bcd_store_commit(store)==0,"commit library edits");
+	test_commit_failure(store,path);
 	bcd_store_close(store);
 	if(!(store=bcd_store_open(path,false)))return failures+1;
 	test_boot_info_read(store);
