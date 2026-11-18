@@ -37,12 +37,33 @@
 #include<kernel/task/fs.h>
 #include<kernel/time/timer.h>
 #include"task.h"
+#if CONFIG_SCHED_SELFTEST
+#include"task-ref-test.h"
+#endif
 
 static spinlock pid_lock=spinlock_initiator;
 static spinlock task_ref_lock=spinlock_initiator;
 static spinlock identity_lock=spinlock_initiator;
 static uint64_t last_start_ns;
 static uint64_t next_instance=1;
+
+#if CONFIG_SCHED_SELFTEST
+static task_ref_test_hook task_ref_test;
+static void*task_ref_test_context;
+
+void task_ref_test_set_hook(task_ref_test_hook hook,void*context){
+	task_ref_test=hook;
+	task_ref_test_context=context;
+}
+
+static void task_ref_test_notify(task*t){
+	if(task_ref_test)task_ref_test(t,task_ref_test_context);
+}
+#else
+static void task_ref_test_notify(task*t){
+	(void)t;
+}
+#endif
 
 pid_t task_get_pid(task*t){
 	if(unlikely(!t))ERET(EINVAL);
@@ -291,48 +312,56 @@ static void task_destroy(task*t){
 }
 
 task*task_get(task*t){
+	uintn_t flags;
 	if(unlikely(!t))return NULL;
-	spinlock_lock(&task_ref_lock);
+	flags=spinlock_lock_irqsave(&task_ref_lock);
+	task_ref_test_notify(t);
 	if(unlikely(t->refs<=0))t=NULL;
 	else t->refs++;
-	spinlock_unlock(&task_ref_lock);
+	spinlock_unlock_irqrestore(&task_ref_lock,flags);
 	return t;
 }
 
 void task_put(task*t){
 	bool destroy=false;
+	uintn_t flags;
 	if(unlikely(!t))return;
-	spinlock_lock(&task_ref_lock);
+	flags=spinlock_lock_irqsave(&task_ref_lock);
+	task_ref_test_notify(t);
 	if(likely(t->refs>0)){
 		t->refs--;
 		destroy=t->refs==0;
 	}
-	spinlock_unlock(&task_ref_lock);
+	spinlock_unlock_irqrestore(&task_ref_lock,flags);
 	if(destroy)task_destroy(t);
 }
 
 int task_set_oom_score_adj(task*t,int value){
+	uintn_t flags;
 	if(unlikely(!t||value<OOM_SCORE_ADJ_MIN||value>OOM_SCORE_ADJ_MAX))
 		RET(EINVAL);
-	spinlock_lock(&task_ref_lock);
+	flags=spinlock_lock_irqsave(&task_ref_lock);
+	task_ref_test_notify(t);
 	if(unlikely(t->refs<=0)){
-		spinlock_unlock(&task_ref_lock);
+		spinlock_unlock_irqrestore(&task_ref_lock,flags);
 		RET(ESRCH);
 	}
 	t->oom_score_adj=value;
-	spinlock_unlock(&task_ref_lock);
+	spinlock_unlock_irqrestore(&task_ref_lock,flags);
 	return 0;
 }
 
 int task_get_oom_score_adj(task*t,int*out){
+	uintn_t flags;
 	if(unlikely(!t||!out))RET(EINVAL);
-	spinlock_lock(&task_ref_lock);
+	flags=spinlock_lock_irqsave(&task_ref_lock);
+	task_ref_test_notify(t);
 	if(unlikely(t->refs<=0)){
-		spinlock_unlock(&task_ref_lock);
+		spinlock_unlock_irqrestore(&task_ref_lock,flags);
 		RET(ESRCH);
 	}
 	*out=t->oom_score_adj;
-	spinlock_unlock(&task_ref_lock);
+	spinlock_unlock_irqrestore(&task_ref_lock,flags);
 	return 0;
 }
 
