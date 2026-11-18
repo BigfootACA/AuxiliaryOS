@@ -2,6 +2,7 @@
 #include<kernel/core/initdata.h>
 #include<kernel/ipc/kobject-bus.h>
 #include"gadget-controller.h"
+#include<kernel/soc/iommu.h>
 
 static int dwc3_counter_namespace_prepare(void){
 	return 0;
@@ -155,7 +156,15 @@ void dwc3_unmap_request(dwc3_gadget*g,dwc3_request*request){
 	dma_direction direction;
 	if(!request||!request->request.dma_mapped||!request->request.length)return;
 	direction=dwc3_request_dma_direction(request);
-	if(request->mapped_owned){
+	if(request->dma_bounce){
+		dma_sync_single_for_cpu(g->dma_dev,request->request.dma,request->request.length,direction);
+		if(!request->direction_in&&request->request.actual)
+			memcpy(request->request.buf,request->dma_bounce,request->request.actual);
+		dma_free_coherent(g->dma_dev,request->request.length,request->dma_bounce,request->request.dma);
+		request->dma_bounce=NULL;
+		request->request.dma=UINT64_MAX;
+		request->request.dma_mapped=false;
+	}else if(request->mapped_owned){
 		dma_unmap_single(g->dma_dev,request->request.dma,request->request.length,direction);
 		request->request.dma=UINT64_MAX;
 		request->request.dma_mapped=false;
@@ -195,6 +204,23 @@ int dwc3_map_request(dwc3_ep*ep,dwc3_request*request,bool direction_in){
 	if (request->request.dma == UINT64_MAX) {
 		int error = errno ?: EIO;
 
+		if((error==EBUSY||error==ENOSPC)&&
+			iommu_device_is_attached(g->dma_dev)&&!iommu_device_dma_direct(g->dma_dev)){
+			request->dma_bounce=dma_alloc_coherent(g->dma_dev,request->request.length,&request->request.dma);
+			if(request->dma_bounce){
+				if(!dwc3_dma_fits(g,request->request.dma,request->request.length)){
+					dma_free_coherent(g->dma_dev,request->request.length,request->dma_bounce,request->request.dma);
+					request->dma_bounce=NULL;
+					request->request.dma=UINT64_MAX;
+					RET(EOVERFLOW);
+				}
+				request->request.actual=0;
+				if(direction_in)memcpy(request->dma_bounce,request->request.buf,request->request.length);
+				dma_sync_single_for_device(g->dma_dev,request->request.dma,request->request.length,direction);
+				request->request.dma_mapped=true;
+				return 0;
+			}
+		}
 		dev_warn(g->dev, "DWC3 DMA map failed: ep %u direction %u length %"FMT_S" errno %d (%s)",
 			 ep->physical, (unsigned int)direction, request->request.length,
 			 error, strerror(error));

@@ -305,6 +305,7 @@ struct dwc3_request{
 	dwc3_ep*dep;
 	dwc3_request*next;
 	dwc3_request*complete_next;
+	void*dma_bounce;
 	size_t transfer_length;
 	unsigned data_trbs;
 	unsigned total_trbs;
