@@ -19,7 +19,7 @@
 typedef uintptr_t uintn_t;
 typedef enum { VIRT_ENGINE_AUTO, VIRT_ENGINE_ARM64_NVHE, VIRT_ENGINE_ARM64_VHE } virt_engine_kind;
 typedef struct { virt_engine_kind kind; unsigned max_ipa_bits; } virt_engine_info;
-typedef struct { int unused; } virt_vm,virt_vcpu,virt_identity_memory,mm_invalidation,spinlock;
+typedef struct { int unused; } virt_vm,virt_vcpu,virt_identity_memory,mm_invalidation,spinlock,arm64_guest_machine;
 typedef struct mm_notifier mm_notifier;
 typedef struct { int(*start)(mm_notifier*,const mm_invalidation*); void(*end)(mm_notifier*,const mm_invalidation*); } mm_notifier_ops;
 struct mm_notifier { const mm_notifier_ops*ops; void*private; uint64_t start,end; };
@@ -34,7 +34,7 @@ typedef struct {
 	spinlock ids_lock;
 	uint64_t ids[1];
 } efi_el1_domain;
-typedef struct { efi_el1_domain*domain; virt_vcpu*vcpu; unsigned id; bool native; } efi_el1_thread;
+typedef struct { efi_el1_domain*domain; virt_vcpu*vcpu; arm64_guest_machine*guest; unsigned id; bool native; } efi_el1_thread;
 typedef struct { efi_domain*domain; efi_el1_thread*el1; } efi_execution;
 
 static virt_engine_kind queried;
@@ -62,6 +62,7 @@ static int efi_native_prepare(efi_domain*domain){(void)domain;return 0;}
 static virt_vcpu*virt_vcpu_create(virt_vm*vm,unsigned id){(void)vm;(void)id;return NULL;}
 static void virt_vcpu_unref(virt_vcpu*vcpu){(void)vcpu;}
 static void efi_el1_release_lease(efi_el1_thread*thread){(void)thread;}
+static void arm64_guest_machine_destroy(arm64_guest_machine*machine){(void)machine;}
 
 #ifdef EFI_BINDING_TEST_AUTO
 #define virt_engine_query(kind,info) virt_engine_query(VIRT_ENGINE_AUTO,info)

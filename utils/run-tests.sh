@@ -1298,7 +1298,9 @@ expect_in "efi-net" "$LOGDIR/efi-net.log" \
 
 # NV needs the emulated max CPU and EL2 even when the other guests use KVM.
 run_case "efi-nv-smp1" 1 yes \
-	"loglevel=6 driver_selftest=arm64-stage1-nv,efi-nv,efi-translation-lease virt_test_engine=nvhe kernel_only_test"
+	"loglevel=6 driver_selftest=arm64-stage1-nv,efi-nv,efi-translation-lease,efi-vm virt_test_engine=nvhe kernel_only_test"
+expect_in "efi-nv-smp1" "$LOGDIR/efi-nv-smp1.log" \
+	'EFI VM self test done: [1-9][0-9]* passed, 0 failed' "EFI VM handoff preserves the nVHE host"
 expect_in "efi-nv-smp1" "$LOGDIR/efi-nv-smp1.log" \
 	'ARM64 Stage1 NV registers self test done: [1-9][0-9]* passed, 0 failed' \
 	"native NV translation controls execute"
@@ -1313,7 +1315,9 @@ expect_in "efi-nv-smp1" "$LOGDIR/efi-nv-smp1.log" \
 	"NV and translation lease tests reach orderly shutdown"
 
 run_case "efi-el1-vhe-smp4" 4 yes \
-	"loglevel=6 driver_selftest=efi-el1,efi-identity,efi-translation-lease kernel_only_test"
+	"loglevel=6 driver_selftest=efi-el1,efi-identity,efi-translation-lease,efi-vm kernel_only_test"
+expect_in "efi-el1-vhe-smp4" "$LOGDIR/efi-el1-vhe-smp4.log" \
+	'EFI VM self test done: [1-9][0-9]* passed, 0 failed' "EFI VM handoff preserves the VHE host"
 expect_in "efi-el1-vhe-smp4" "$LOGDIR/efi-el1-vhe-smp4.log" \
 	'VHE host uses EL2 with E2H/TGE' "EFI EL1 executes under a VHE host"
 expect_in "efi-el1-vhe-smp4" "$LOGDIR/efi-el1-vhe-smp4.log" \
@@ -1969,6 +1973,12 @@ expect_in "boot-linux" "$LOGDIR/boot-linux.log" \
 # Preserve the combined behaviour log used by every existing assertion.
 # profile-times.tsv retains the two guests' separate wall times.
 flush_cases
+if [ "$QEMU_ACCEL" = kvm ];then
+	expect_in "all-kernel-smp1" "$LOGDIR/all-kernel-smp1.log" \
+		'EFI VM handoff unsupported: no owned EL2 engine' "EFI VM rejects an outer KVM host without EL2"
+	expect_in "all-kernel-smp1" "$LOGDIR/all-kernel-smp1.log" \
+		'EFI VM self test done: [1-9][0-9]* passed, 0 failed' "unsupported VM probing preserves the KVM host"
+fi
 if group_runs_case all-smp1;then
 	FULL_BEHAVIOR_LOG="$LOGDIR/all-smp1.combined.log"
 	awk '/INFO: init: starting /{exit}{print}' "$LOGDIR/all-kernel-smp1.log" >"$FULL_BEHAVIOR_LOG"

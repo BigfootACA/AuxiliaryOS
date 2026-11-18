@@ -42,6 +42,7 @@ class EnginePolicy(unittest.TestCase):
 #include <stdint.h>
 typedef enum { EFI_EXECUTION_AUTO, EFI_EXECUTION_EL0, EFI_EXECUTION_EL1,
     EFI_EXECUTION_NATIVE } efi_execution_level;
+typedef enum { EFI_HANDOFF_KEXEC, EFI_HANDOFF_VM } efi_handoff_mode;
 typedef enum { VIRT_ENGINE_AUTO, VIRT_ENGINE_ARM64_NVHE,
     VIRT_ENGINE_ARM64_VHE, VIRT_ENGINE_GUNYAH_DOWNSTREAM,
     VIRT_ENGINE_GUNYAH_UPSTREAM } virt_engine_kind;
@@ -59,6 +60,7 @@ extern cpu *cpus_virt_map[2];
 #define VIRT_ENGINE_FP_STATE (1U << 3)
 #define VIRT_ENGINE_INVALIDATE_MEMORY (1U << 4)
 #define VIRT_ENGINE_HVC_EXIT (1U << 19)
+#define VIRT_ENGINE_CPU_IRQ_LINES (1U << 5)
 typedef struct { uint8_t bytes[0x450]; } arm64_native_state;
 typedef struct {
     unsigned architecture, features, capabilities, run_model, max_budget_us;
@@ -83,6 +85,8 @@ int virt_engine_query(virt_engine_kind kind, virt_engine_info *info) {
     return 0;
 }
 extern int efi_execution_select_level(efi_execution_level, efi_execution_level *, virt_engine_kind *);
+extern int efi_execution_select_handoff(efi_execution_level, efi_handoff_mode,
+    efi_execution_level *, virt_engine_kind *);
 static unsigned failed;
 static void reject(const char *name) {
     efi_execution_level selected;
@@ -131,6 +135,27 @@ int main(void) {
     reject("a foreign architecture");
     if (efi_execution_select_level(EFI_EXECUTION_EL0, &selected, &engine) ||
         selected != EFI_EXECUTION_EL0 || engine != VIRT_ENGINE_AUTO) return 3;
+    contract = valid;
+    contract.features |= VIRT_ENGINE_CPU_IRQ_LINES;
+    for (unsigned kind = VIRT_ENGINE_ARM64_NVHE; kind <= VIRT_ENGINE_ARM64_VHE; kind++) {
+        contract.kind = kind;
+        if (efi_execution_select_handoff(EFI_EXECUTION_AUTO, EFI_HANDOFF_VM,
+                &selected, &engine) || selected != EFI_EXECUTION_EL1 || engine != kind) return 4;
+    }
+    if (efi_execution_select_handoff(EFI_EXECUTION_EL0, EFI_HANDOFF_VM,
+            &selected, &engine) != ENOTSUP) return 5;
+    if (efi_execution_select_handoff(EFI_EXECUTION_NATIVE, EFI_HANDOFF_VM,
+            &selected, &engine) != ENOTSUP) return 6;
+    contract.features &= ~VIRT_ENGINE_CPU_IRQ_LINES;
+    if (efi_execution_select_handoff(EFI_EXECUTION_AUTO, EFI_HANDOFF_VM,
+            &selected, &engine) != ENOTSUP) return 7;
+    contract = (virt_engine_info){0};
+    if (efi_execution_select_handoff(EFI_EXECUTION_AUTO, EFI_HANDOFF_VM,
+            &selected, &engine) != ENOTSUP) return 8;
+    if (efi_execution_select_handoff(EFI_EXECUTION_AUTO, EFI_HANDOFF_KEXEC,
+            &selected, &engine) || selected != EFI_EXECUTION_EL0) return 9;
+    if (efi_execution_select_handoff(EFI_EXECUTION_AUTO, 99,
+            &selected, &engine) != EINVAL) return 10;
     return failed ? 1 : 0;
 }
 ''')

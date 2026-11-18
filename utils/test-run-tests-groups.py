@@ -160,6 +160,8 @@ elif 'rdinit=/bin/desktop-shell-wallpaper-selftest' in cmdline:
 elif 'driver_selftest=arm64-stage1-nv,efi-nv,efi-translation-lease' in cmdline:
     text += 'ARM64 Stage1 NV registers self test done: 1 passed, 0 failed\n'
     text += 'EFI native EL2 self test done: 84 passed, 0 failed\n'
+    if ',efi-vm' in cmdline:
+        text += 'EFI VM self test done: 27 passed, 0 failed\n'
     if os.environ.get('FAKE_NV_WAIT_EXPIRED'):
         text += 'PANIC: selftest wait expired\n'
     elif not os.environ.get('FAKE_MISSING_SUITE'):
@@ -170,6 +172,8 @@ elif 'driver_selftest=efi-el1,efi-identity,efi-translation-lease' in cmdline:
     if not os.environ.get('FAKE_EL1_STALL'):
         text += 'EFI EL1 self test done: 37 passed, 0 failed\n'
         text += 'EFI identity table self test done: 18 passed, 0 failed\n'
+        if ',efi-vm' in cmdline:
+            text += 'EFI VM self test done: 27 passed, 0 failed\n'
         if not os.environ.get('FAKE_MISSING_SUITE'):
             text += 'EFI translation lease self test done: 27 passed, 0 failed\n'
         text += 'kernel-only tests finished, powering off\n'

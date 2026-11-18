@@ -4,6 +4,23 @@ efi-fixture-flags := -std=gnu23 -ffreestanding -fshort-wchar -nostdinc -flto -O2
 	-fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -ffixed-x18 \
 	-I$(TOPDIR)/include -I$(TOPDIR)/include/stdc -I$(TOPDIR)/include/arch/arm64 -DPAGE_SIZE_BITS=12 -Wall -Wextra -Werror
 
+$(O)/utils/efi-fixtures/vm-exit.c.o: $(TOPDIR)/utils/efi-fixtures/vm-exit.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
+$(O)/utils/efi-fixtures/vm-spin.c.o: $(TOPDIR)/utils/efi-fixtures/vm-exit.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_VM_SPIN=1 -c $< -o $@
+
+$(O)/utils/efi-fixtures/vm-foreign.c.o: $(TOPDIR)/utils/efi-fixtures/vm-exit.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_VM_FOREIGN=1 -c $< -o $@
+
+$(O)/utils/efi-fixtures/vm-attributes.c.o: $(TOPDIR)/utils/efi-fixtures/vm-exit.c \
+	$(TOPDIR)/include/efi/protocols/memory_attribute.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_VM_ATTRIBUTES=1 -c $< -o $@
+
 $(O)/utils/efi-fixtures/device-path-probe.c.o: $(TOPDIR)/utils/efi-fixtures/device-path-probe.c \
 	$(TOPDIR)/include/efi/protocols/device_path_utils.h $(TOPDIR)/include/efi/protocols/device_path_to_text.h \
 	$(TOPDIR)/include/efi/protocols/device_path_from_text.h
