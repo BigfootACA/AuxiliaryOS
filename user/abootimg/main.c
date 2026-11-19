@@ -11,6 +11,7 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<unistd.h>
 
 static abootimg_ui abootimg_main;
 
@@ -22,6 +23,8 @@ static void abootimg_usage(const char*name){
 	printf(
 		"Usage: %s [OPTION]... [IMAGE]\n"
 		"Create, update and extract Android boot images.\n\n"
+		"  unpack IMAGE DIR     extract modern boot/vendor_boot sections\n"
+		"  repack DIR IMAGE     assemble modern boot/vendor_boot sections\n"
 		"  -d, --display=INDEX  use output INDEX (default: 0)\n"
 		"      --once           render once and exit\n"
 		"  -h, --help           display this help and exit\n",
@@ -60,6 +63,14 @@ int main(int argc,char**argv){
 	shell_prefs prefs;
 	uint32_t dpi;
 	int option,rc;
+	if (argc == 4 && (!strcmp(argv[1], "unpack") || !strcmp(argv[1], "repack"))) {
+		rc = geteuid() != 0 ? EPERM : !strcmp(argv[1], "unpack") ?
+			abootimg_modern_unpack(argv[2], argv[3]) :
+			abootimg_modern_repack(argv[2], argv[3]);
+		if (rc)
+			fprintf(stderr, "abootimg: %s\n", strerror(rc));
+		return rc?1:0;
+	}
 	while((option=getopt_long(argc,argv,"d:h",options,NULL))!=-1)switch(option){
 	case 'd':
 		if(abootimg_parse_unsigned(optarg,WINDOW_OUTPUT_INDEX_MAX,&host.output)<0){

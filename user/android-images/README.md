@@ -1,0 +1,20 @@
+# Android image administration
+
+`android-images` is a root-only command used by the installation engine.
+
+`vbmeta FILE info` prints the AVB header, rollback index, and integrity
+descriptors. `vbmeta FILE verify` validates the authentication hash and RSA
+signature. The optional key file is the raw `avbtool extract_public_key`
+output. `vbmeta FILE flags N` writes flags only to unsigned metadata.
+
+AVB flag 1 disables dm-verity hashtree enforcement. Flag 2 disables AVB
+signature and descriptor verification. Flag 3 enables both settings. ABL
+passes these flags to the verified-boot policy and can boot without the
+corresponding integrity check. The command never changes the rollback index,
+rollback location, RPMB, or trusted keys.
+
+`super FILE _a list` prints the active metadata slot. `add-group`, `resize-group`,
+`remove-group`, `add`, `resize`, and `remove` edit logical partition metadata.
+The writer checks both metadata copies, writes the backup copy first, reads it
+back, and then writes the primary copy. Any failure restores copies that were
+already written.

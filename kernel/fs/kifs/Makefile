@@ -2,7 +2,7 @@ TEST_FIXTURES ?=
 kifs-programs := adb-shell-guard esysmgr auxfs auxinstall busmgr confd logd pkgd apphost bootd ktools nettools desktopd \
 	calculator calendar log-viewer file-manager text-editor image-viewer \
 	terminal mount-manager settings confmgr bootmenu \
-	abootimg acpi boot-linux uefi-dxe-load bootctrl clipboard pointer-test emulated-input \
+	abootimg android-images acpi boot-linux uefi-dxe-load bootctrl clipboard pointer-test emulated-input \
 	system-monitor regedit registry-editor boot-config toolbox partmgr \
 	ldso scriptd confctl mediactl vmmgrd
 USERDATA_RESIZE ?=
@@ -11,7 +11,7 @@ kifs-programs += userdata-resize
 target-flags-kernel-fs-kifs += -DKIFS_USERDATA_RESIZE
 endif
 kifs-libraries := libc libcoro libconf libcompress libimage libauxmedia libauxmedia-gst liblvgl libgui libmxml libmime libtsm libyaml libcjson \
-	libnotification libhivex libbcdedit libinstall libgpt libbootctrl libpartmgr libscript libguiscript
+	libnotification libhivex libbcdedit libinstall libgpt libbootctrl libpartmgr libscript libguiscript libandroidimg
 kifs-units := confd auxinstall sshd logd syslog getty bootmgrd pkgd portald desktop-tasks wallpaperd live-wallpaperd bluetoothd desktop-session netd ntpd dropbox dropbox-storage-ready \
 	dhcpd dnsd dnsd-socket modemd app-registry httpd vmmgrd bootctrl
 kifs-units += emulated-input

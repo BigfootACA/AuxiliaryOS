@@ -55,6 +55,8 @@ typedef struct abootimg_image{
 extern uint32_t abootimg_header_size(uint32_t version);
 /* Page sizes are powers of two from 2048 to 65536. */
 extern bool abootimg_page_size_valid(uint32_t page_size);
+int abootimg_modern_unpack(const char *path, const char *dir);
+int abootimg_modern_repack(const char *dir, const char *path);
 /* How many bytes the page-aligned image takes with its sections. */
 extern size_t abootimg_total_size(const abootimg_image*image);
 extern void abootimg_image_init(abootimg_image*image);

@@ -1,0 +1,205 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include "android-images.h"
+#include "io.h"
+#include <mbedtls/md.h>
+#include <mbedtls/rsa.h>
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#define AVB_HEADER 256
+#define AVB_LIMIT (64 * 1024)
+
+static uint32_t be32(const uint8_t *p)
+{
+	return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 |
+	       (uint32_t)p[2] << 8 | p[3];
+}
+
+static uint64_t be64(const uint8_t *p)
+{
+	return (uint64_t)be32(p) << 32 | be32(p + 4);
+}
+
+static int span(const uint8_t *h, size_t field, size_t size)
+{
+	uint64_t at = be64(h + field);
+	return at <= size && be64(h + field + 8) <= size - at;
+}
+
+static int descriptors(const uint8_t *p, size_t n, FILE *out)
+{
+	while (n) {
+		uint64_t tag, bytes, variable;
+		uint32_t fixed, name, salt = 0, data;
+		const char *kind;
+
+		if (n < 16)
+			return EBADMSG;
+		tag = be64(p);
+		bytes = be64(p + 8);
+		if (bytes % 8 || bytes > n - 16)
+			return EBADMSG;
+		bytes += 16;
+		switch (tag) {
+		case 1: /* AvbHashtreeDescriptor */
+			fixed = 184;
+			if (bytes < fixed)
+				return EBADMSG;
+			name = be32(p + 108);
+			salt = be32(p + 112);
+			data = be32(p + 116);
+			kind = "hashtree";
+			break;
+		case 2: /* AvbHashDescriptor */
+			fixed = 132;
+			if (bytes < fixed)
+				return EBADMSG;
+			name = be32(p + 56);
+			salt = be32(p + 60);
+			data = be32(p + 64);
+			kind = "hash";
+			break;
+		case 4: /* AvbChainPartitionDescriptor */
+			fixed = 92;
+			if (bytes < fixed)
+				return EBADMSG;
+			name = be32(p + 20);
+			data = be32(p + 24);
+			kind = "chain";
+			break;
+		default:
+			if (out)
+				fprintf(out, "descriptor %llu (%llu bytes)\n",
+					(unsigned long long)tag, (unsigned long long)bytes);
+			goto advance;
+		}
+		variable = tag == 4 ? (uint64_t)name + data :
+			(uint64_t)name + salt + data;
+		if (!name || ((fixed + variable + 7) & ~7ULL) != bytes ||
+		    memchr(p + fixed, 0, name))
+			return EBADMSG;
+		if (out) {
+			fprintf(out, "%s %.*s", kind, (int)name, (const char *)p + fixed);
+			if (tag == 4)
+				fprintf(out, " rollback-location %u key-bytes %u", be32(p + 16), data);
+			else
+				fprintf(out, " image-bytes %llu digest-bytes %u",
+					(unsigned long long)be64(p + (tag == 2 ? 16 : 20)), data);
+			fputc('\n', out);
+		}
+advance:
+		p += bytes;
+		n -= bytes;
+	}
+	return 0;
+}
+
+static int signature(const uint8_t *h, const uint8_t *auth, const uint8_t *aux,
+		     size_t aux_size, const void *trusted, size_t trusted_size)
+{
+	uint32_t alg = be32(h + 28);
+	if (!alg || alg > 6)
+		return ENOTSUP;
+	size_t width = 256U << ((alg - 1) % 3);
+	mbedtls_md_type_t type = alg <= 3 ? MBEDTLS_MD_SHA256 : MBEDTLS_MD_SHA512;
+	const mbedtls_md_info_t *md = mbedtls_md_info_from_type(type);
+	const uint8_t *key = aux + be64(h + 64);
+	const uint8_t exponent[] = {1, 0, 1};
+	uint8_t digest[64];
+	mbedtls_rsa_context rsa;
+	mbedtls_md_context_t ctx;
+	int rc;
+
+	if (width > MBEDTLS_MPI_MAX_SIZE || !md)
+		return ENOTSUP;
+	if (be64(h + 40) != mbedtls_md_get_size(md) || be64(h + 56) != width ||
+	    be64(h + 72) != 8 + 2 * width || be32(key) != 8 * width || !(key[8] & 0x80))
+		return EBADMSG;
+	if (trusted && (trusted_size != be64(h + 72) || memcmp(trusted, key, trusted_size)))
+		return EACCES;
+	mbedtls_md_init(&ctx);
+	rc = mbedtls_md_setup(&ctx, md, 0);
+	if (!rc)
+		rc = mbedtls_md_starts(&ctx);
+	if (!rc)
+		rc = mbedtls_md_update(&ctx, h, AVB_HEADER);
+	if (!rc)
+		rc = mbedtls_md_update(&ctx, aux, aux_size);
+	if (!rc)
+		rc = mbedtls_md_finish(&ctx, digest);
+	mbedtls_md_free(&ctx);
+	if (rc || memcmp(auth + be64(h + 32), digest, be64(h + 40)))
+		return EBADMSG;
+	mbedtls_rsa_init(&rsa);
+	rc = mbedtls_rsa_import_raw(&rsa, key + 8, width, NULL, 0, NULL, 0, NULL, 0,
+				    exponent, sizeof(exponent));
+	if (!rc)
+		rc = mbedtls_rsa_complete(&rsa);
+	if (!rc)
+		rc = mbedtls_rsa_check_pubkey(&rsa);
+	if (!rc)
+		rc = mbedtls_rsa_pkcs1_verify(&rsa, type, mbedtls_md_get_size(md),
+					      digest, auth + be64(h + 48));
+	mbedtls_rsa_free(&rsa);
+	return rc ? EBADMSG : 0;
+}
+
+int android_vbmeta(int fd, enum avb_action action, uint32_t flags,
+		   const void *key, size_t key_size, FILE *output)
+{
+	uint8_t h[AVB_HEADER], *blocks, *aux;
+	uint64_t size, a, b;
+	int rc = image_size(fd, &size);
+
+	if (rc)
+		return rc;
+	if (size < sizeof(h))
+		return EBADMSG;
+	rc = image_io(fd, 0, h, sizeof(h), 0);
+	if (rc)
+		return rc;
+	if (memcmp(h, "AVB0", 4) || be32(h + 4) != 1 || be32(h + 8) > 3)
+		return ENOTSUP;
+	a = be64(h + 12);
+	b = be64(h + 20);
+	if ((a | b) % 64 || a > AVB_LIMIT - sizeof(h) || b > AVB_LIMIT - sizeof(h) - a ||
+	    sizeof(h) + a + b > size || !span(h, 32, a) || !span(h, 48, a) ||
+	    !span(h, 64, b) || !span(h, 80, b) || !span(h, 96, b))
+		return EBADMSG;
+	blocks = malloc(a + b + 1);
+	if (!blocks)
+		return ENOMEM;
+	aux = blocks + a;
+	rc = image_io(fd, sizeof(h), blocks, a + b, 0);
+	if (!rc)
+		rc = descriptors(aux + be64(h + 96), be64(h + 104), output);
+	if (!rc && output)
+		fprintf(output, "algorithm %u flags %u rollback-index %llu location %u\n",
+			be32(h + 28), be32(h + 120), (unsigned long long)be64(h + 112), be32(h + 124));
+	if (!rc && action == AVB_VERIFY)
+		rc = signature(h, blocks, aux, b, key, key_size);
+	if (!rc && action == AVB_FLAGS) {
+		uint8_t field[4] = {0, 0, 0, flags}, check[4];
+		if (geteuid())
+			rc = EPERM;
+		else if (flags > 3)
+			rc = EINVAL;
+		else if (be32(h + 28) || a || be64(h + 72))
+			rc = EPERM;
+		else {
+			rc = image_io(fd, 120, field, 4, 1);
+			if (!rc && fsync(fd))
+				rc = errno;
+			if (!rc)
+				rc = image_io(fd, 120, check, 4, 0);
+			if (!rc && memcmp(check, field, 4))
+				rc = EIO;
+			if (rc && (image_io(fd, 120, h + 120, 4, 1) || fsync(fd)))
+				rc = EIO;
+		}
+	}
+	free(blocks);
+	return rc;
+}

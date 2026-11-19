@@ -1,4 +1,5 @@
 target-user-abootimg-core += $(O)/user/abootimg/image.c.o
+target-user-abootimg-core += $(O)/user/abootimg/modern.c.o
 target-user-abootimg-core += $(O)/user/abootimg/ui.c.o
 target-user-abootimg-core += $(O)/user/atomic-write.c.o
 

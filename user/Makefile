@@ -53,6 +53,7 @@ include $(TOPDIR)/user/text-editor/Makefile
 include $(TOPDIR)/user/image-viewer/Makefile
 include $(TOPDIR)/user/mount-manager/Makefile
 include $(TOPDIR)/user/abootimg/Makefile
+include $(TOPDIR)/user/android-images/Makefile
 include $(TOPDIR)/user/acpi/Makefile
 include $(TOPDIR)/user/uefi-dxe-load/Makefile
 include $(TOPDIR)/user/clipboard/Makefile
