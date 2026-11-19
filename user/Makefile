@@ -12,6 +12,7 @@ include $(TOPDIR)/user/libmath/Makefile
 include $(TOPDIR)/user/libboot-fdt/Makefile
 include $(TOPDIR)/user/libbcdedit/Makefile
 include $(TOPDIR)/user/libinstall/Makefile
+include $(TOPDIR)/user/libgpt/Makefile
 include $(TOPDIR)/user/confd/Makefile
 include $(TOPDIR)/user/sshd/Makefile
 include $(TOPDIR)/user/ldso/Makefile
