@@ -70,6 +70,10 @@ extern "C"{
 #define F_RDLCK 0
 #define F_WRLCK 1
 #define F_UNLCK 2
+#define LOCK_SH 1
+#define LOCK_EX 2
+#define LOCK_NB 4
+#define LOCK_UN 8
 #define F_DUPFD_CLOEXEC 1030
 // a memfd's seals, as Linux numbers them; WRITE and FUTURE_WRITE are not taken
 #define F_ADD_SEALS     1033

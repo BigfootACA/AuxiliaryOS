@@ -21,6 +21,7 @@
 #include<errno.h>
 #include<fcntl.h>
 #include<unistd.h>
+#include<sys/file.h>
 #include<stdarg.h>
 #include<syscall.h>
 #include<termios.h>
@@ -37,6 +38,11 @@
 #define SYS_dup        23
 #define SYS_dup3       24
 #define SYS_fcntl      25
+#if defined(__riscv)
+#define SYS_flock      32
+#else
+#define SYS_flock      143
+#endif
 #define SYS_ftruncate  46
 #define SYS_fsync      118
 #define SYS_fdatasync  148
@@ -111,6 +117,7 @@
 #define SYS_dup        32
 #define SYS_dup3       292
 #define SYS_fcntl      72
+#define SYS_flock      73
 #define SYS_ftruncate  77
 #define SYS_fsync      74
 #define SYS_fdatasync  75
@@ -180,6 +187,7 @@
 #define SYS_dup        23
 #define SYS_dup3       24
 #define SYS_fcntl      25
+#define SYS_flock      32
 #define SYS_ftruncate  46
 #define SYS_fsync      82
 #define SYS_fdatasync  83
@@ -418,6 +426,12 @@ int fcntl(int fd,int cmd,...){
 	}
 	return (int)sysret(syscall(
 		SYS_fcntl,(uintn_t)(intn_t)fd,(uintn_t)cmd,arg
+	));
+}
+
+int flock(int fd,int operation){
+	return (int)sysret(syscall(
+		SYS_flock,(uintn_t)(intn_t)fd,(uintn_t)operation
 	));
 }
 

@@ -34,6 +34,34 @@ file = call("file.open", "/tmp/script-data", "r")
 assert call("text", call("file.read", file, 8)) == "a\0b"
 assert call("text", call("file.read", file, 8)) == ""
 call("close", file)
+partmgr = call("partmgr.open", "/tmp/script-data")
+fails(lambda: call("partmgr.gpt.load", partmgr))
+fails(lambda: call("partmgr.open", "/tmp/script-data"))
+call("close", partmgr)
+disk = call("file.open", "/tmp/script-partmgr", "w")
+call("file.write", disk, call("buffer", "\0" * 262144))
+call("close", disk)
+mgr = call("partmgr.open", "/tmp/script-partmgr")
+call("partmgr.gpt.create", mgr, "10000000-0000-0000-0000-000000000001")
+call("partmgr.gpt.alignment", mgr, 4096)
+call("partmgr.gpt.new", mgr, 0, {"first_lba": 64, "last_lba": 127, "name": "data",
+    "type_guid": "c12a7328-f81f-11d2-ba4b-00a0c93ec93b",
+    "unique_guid": "10000000-0000-0000-0000-000000000003"})
+entries = call("partmgr.list", mgr)
+assert len(entries) == 1 and entries[0]["type_guid"] == "c12a7328-f81f-11d2-ba4b-00a0c93ec93b" and \
+    entries[0]["unique_guid"] == "10000000-0000-0000-0000-000000000003"
+call("partmgr.gpt.set-type", mgr, 0, "10000000-0000-0000-0000-000000000002")
+assert call("partmgr.commit", mgr)["committed"]
+call("close", mgr)
+mgr = call("partmgr.open", "/tmp/script-partmgr")
+call("partmgr.gpt.load", mgr)
+entries = call("partmgr.list", mgr)
+assert len(entries) == 1 and entries[0]["type_guid"] == "10000000-0000-0000-0000-000000000002" and \
+    entries[0]["unique_guid"] == "10000000-0000-0000-0000-000000000003"
+call("partmgr.gpt.set-name", mgr, 0, "discarded")
+call("partmgr.rollback", mgr)
+assert call("partmgr.list", mgr)[0]["name"] == "data"
+call("close", mgr)
 process = call("process.spawn", ["/bin/sh","-c","exit 7"])
 assert call("process.wait", process) == 7
 fails(lambda: call("process.wait", process))

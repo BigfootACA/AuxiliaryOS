@@ -93,6 +93,11 @@ int script_main(sys_context*c){
 	assert(integer(c,CALL(c,"file.write",file,bytes))==3);closed(c,file);closed(c,file);
 	file=CALL(c,"file.open",S(c,"/tmp/script-data"),S(c,"r"));
 	assert(text(c,CALL(c,"file.read",file,I(c,8)),"a\0b",3));closed(c,file);
+	sys_value*partmgr=CALL(c,"partmgr.open",S(c,"/tmp/script-data"));
+	sys_value*partmgr_args[]={partmgr};out=NULL;
+	assert(sys.call(c,"partmgr.gpt.load",1,partmgr_args,&out)<0&&!out);
+	out=NULL;assert(sys.call(c,"partmgr.open",1,(sys_value*[]){S(c,"/tmp/script-data")},&out)<0&&!out);
+	closed(c,partmgr);
 	sys_value*argv=sys.array(c);
 	sys.append(c,argv,S(c,"/bin/sh"));sys.append(c,argv,S(c,"-c"));sys.append(c,argv,S(c,"exit 7"));
 	assert(integer(c,CALL(c,"process.wait",CALL(c,"process.spawn",argv)))==7);

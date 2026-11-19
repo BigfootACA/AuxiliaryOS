@@ -408,6 +408,7 @@ validate_of_selection(){
 			esac
 	done
 }
+VALID_GROUPS="$VALID_GROUPS partmgr"
 
 validate_group_registry(){
 	local name base
@@ -641,6 +642,7 @@ group_runs_case(){
 		of-api-*)group_matches_case of-api;;
 		bootctrl-manual|bootctrl-auto|bootctrl-single|bootctrl-bad-lun|bootctrl-bad-entry)group_matches_case bootctrl;;
 		bootctrl-*)group_matches_case bootctrl;;
+		partmgr-live|partmgr-flock|partmgr-rescan)group_matches_case partmgr;;
 		*);;
 	esac
 	# Exact cases can name a producer. Follow that dependency direction only
@@ -990,6 +992,7 @@ run_case(){
 		security|security-user|security-capability)memory=512;;
 		gui-lvgl|gui-app-host|gui-cutout-window|gui-gfx2d|window-manager|window-caps)memory=512;;
 		fuse)memory=256;;
+		partmgr-live|partmgr-flock|partmgr-rescan)memory=512;;
 		efi-configaccess)memory=512;;
 		registry-editor)memory=512;;
 		pkgd)memory=512;;
@@ -1087,6 +1090,18 @@ run_case(){
 				extra="$extra -device virtio-blk-pci,drive=gptbad";;
 		esac
 	fi
+	if [ "$storage" = partmgr ];then
+		local partmgr_prefix="$LOGDIR/$name" sector
+		if ! python3 "$TOPDIR/utils/partmgr-fixture.py" make "$partmgr_prefix";then
+			echo "FAIL $name: cannot make MBR disks"
+			FAILURES=$((FAILURES+1))
+			return 1
+		fi
+		for sector in 512 4096;do
+			extra="$extra -drive if=none,file=$partmgr_prefix-$sector.img,format=raw,id=mbr$sector"
+			extra="$extra -device virtio-blk-pci,drive=mbr$sector,logical_block_size=$sector,physical_block_size=$sector"
+		done
+	fi
 	if [ "$storage" = gpu ];then
 		extra="$extra -device virtio-gpu-pci,xres=1024,yres=768"
 	elif [ "$storage" = ramfb ];then
@@ -1172,6 +1187,12 @@ run_case(){
 	fi
 	if ! check_cmdline "$log";then
 		echo "FAIL $name: running command line is not ADB-only"
+		FAILURES=$((FAILURES+1))
+		return 1
+	fi
+	if [ "$storage" = partmgr ]&&
+	   ! python3 "$TOPDIR/utils/partmgr-fixture.py" check "$partmgr_prefix";then
+		echo "FAIL $name: MBR disk bytes differ"
 		FAILURES=$((FAILURES+1))
 		return 1
 	fi
@@ -2047,6 +2068,25 @@ if group_selected bootmgrd;then
 		say "  ok   the EFI kernel client is not part of libc"
 	else
 		echo "FAIL: libc exports the EFI kernel client"
+		FAILURES=$((FAILURES+1))
+	fi
+fi
+
+if group_selected partmgr;then
+	TESTS=$((TESTS+1))
+	if make -f user/libgpt/tests/native.mk O="$LOGDIR" test >"$LOGDIR/libgpt.log" 2>&1;then
+		say "  ok   GPT fixtures and transaction failures"
+	else
+		echo "FAIL libgpt"
+		cat "$LOGDIR/libgpt.log"
+		FAILURES=$((FAILURES+1))
+	fi
+	TESTS=$((TESTS+1))
+	if make -f user/libpartmgr/tests/native.mk O="$LOGDIR" test >"$LOGDIR/libpartmgr.log" 2>&1;then
+		say "  ok   MBR fixtures and transaction failures"
+	else
+		echo "FAIL libpartmgr"
+		cat "$LOGDIR/libpartmgr.log"
 		FAILURES=$((FAILURES+1))
 	fi
 fi
@@ -3367,6 +3407,17 @@ run_case "libinstall" 1 yes "loglevel=6 rdinit=/bin/libinstall-selftest poweroff
 expect_in "libinstall" "$LOGDIR/libinstall.log" \
 	'libinstall selftest: [1-9][0-9]* passed, 0 failed' \
 	'stream measurements and protected-partition policy pass'
+
+run_case "partmgr-live" 1 yes "loglevel=6 rdinit=/bin/partmgr-selftest poweroff_after_test" partmgr
+expect_in "partmgr-live" "$LOGDIR/partmgr-live.log" \
+	'partmgr selftest: [1-9][0-9]* passed, 0 failed' "live MBR transactions and protected GPT policy"
+run_case "partmgr-flock" 1 yes "loglevel=6 poweroff_after_test ktest_only=file-lock"
+expect_in "partmgr-flock" "$LOGDIR/partmgr-flock.log" \
+	'ktest: [1-9][0-9]* passed, 0 failed' "shared file-lock implementation passes its tests"
+run_case "partmgr-rescan" 1 yes "loglevel=6 driver_selftest=block-rescan kernel_only_test"
+expect_in "partmgr-rescan" "$LOGDIR/partmgr-rescan.log" \
+	'block rescan self test: [1-9][0-9]* passed, 0 failed' "rescan and mount exclusion"
+
 run_case "bootctrl-manual" 1 yes "loglevel=6 androidboot.slot_suffix=_a rdinit=/bin/bootctrl-selftest poweroff_after_test" bootctrl
 expect_in "bootctrl-manual" "$LOGDIR/bootctrl-manual.log" \
 	'bootctrl selftest: [1-9][0-9]* passed, 0 failed' \

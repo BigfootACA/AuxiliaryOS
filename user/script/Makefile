@@ -3,7 +3,7 @@ script-native := c execmem
 script-native-libs := $(O)/libs/tinycc.a
 target-flags-user-script += -DSCRIPT_NATIVE
 endif
-script-backend-sources := backend value javascript lua $(script-native) $(script-wasm)
+script-backend-sources := backend value javascript lua partmgr $(script-native) $(script-wasm)
 script-backend-libs := $(O)/libs/quickjs.a $(O)/libs/lua.a $(script-native-libs) \
 	$(script-wasm-libs) $(O)/user/libmath.a
 script-backend-incs :=
@@ -28,7 +28,7 @@ target-flags-user-script-tests-ownership.c.o += -fno-lto
 
 # The CLI, the GUI bridge and tests share one backend and the same interpreter front ends.
 $(O)/user/libscript.so: $(target-user-script-backend) \
-	$(O)/user/libconf.so $(O)/user/libc.so
+	$(O)/user/libconf.so $(O)/user/libc.so $(O)/user/libpartmgr.so $(O)/user/libgpt.so
 target-user += $(O)/user/libscript.stripped.so
 
 target-user-scriptd := $(O)/user/script/main.c.o $(O)/user/script/dispatch.c.o \
