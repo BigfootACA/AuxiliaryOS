@@ -6,52 +6,58 @@
 #include<kernel/core/initdata.h>
 #include"block-partition-private.h"
 
-#define MBR_EXTENDED_LIMIT (BLOCK_MAX_PARTITIONS*2U)
+#define MBR_EXTENDED_LIMIT BLOCK_MAX_PARTITIONS
+
+static bool mbr_is_extended(uint8_t type){
+	return type==0x05U||type==0x0fU||type==0x85U;
+}
 
 static int blk_parse_extended_mbr(
-	gendisk*d,uint64_t extended_start,const uint8_t*sector,sector_t ratio,
-	unsigned*found,unsigned*extended,unsigned depth,blk_partition_info disk_info
+	gendisk*d,uint64_t base,uint64_t length,sector_t ratio,unsigned*found,blk_partition_info disk_info
 ){
 	size_t block=d->logical_block_size?:BLOCK_SECTOR_SIZE;
-	if(depth>64U)return ELOOP;
-	for(unsigned slot=0;slot<4U;slot++){
-		const uint8_t*entry=sector+446U+slot*16U;
-		uint64_t relative_start=block_partition_le32(entry+8U),count=block_partition_le32(entry+12U);
-		uint64_t start=extended_start+relative_start;
-		int r;
-		if(!entry[4]||!count||relative_start>UINT64_MAX-extended_start)continue;
-		if(entry[4]==0x05U||entry[4]==0x0fU){
-			uint8_t*next;
-			if(++*extended>MBR_EXTENDED_LIMIT)return ELOOP;
-			if(start>UINT64_MAX/ratio||count>UINT64_MAX/ratio)return EOVERFLOW;
-			if(start*ratio>d->capacity||count*ratio>d->capacity-start*ratio)return ERANGE;
-			if(!(next=malloc(block)))return ENOMEM;
-			r=blk_read(d,start*ratio,next,block);
-			if(!r)r=blk_parse_extended_mbr(d,start,next,ratio,found,extended,depth+1U,disk_info);
-			free(next);
-			if(r&&r!=ENOENT)return r;
-			continue;
+	uint64_t visited[MBR_EXTENDED_LIMIT],current=base,end=base+length;
+	unsigned visited_count=0,number=5;
+	uint8_t*sector=malloc(block);
+	int r=0;
+	if(!sector)return ENOMEM;
+	for(;;){
+		const uint8_t *entry,*link;
+		uint64_t relative,count,start;
+		for(unsigned i=0;i<visited_count;i++)if(visited[i]==current){r=ELOOP;goto out;}
+		if(visited_count==MBR_EXTENDED_LIMIT){r=ELOOP;goto out;}
+		visited[visited_count++]=current;
+		if((r=blk_read(d,current*ratio,sector,block)))goto out;
+		if(sector[510]!=0x55U||sector[511]!=0xaaU){r=EINVAL;goto out;}
+		entry=sector+446U,link=entry+16U;
+		if(sector[482U]||sector[498U]){r=EINVAL;goto out;}
+		if(entry[4]){
+			relative=block_partition_le32(entry+8U),count=block_partition_le32(entry+12U);
+			if(mbr_is_extended(entry[4])||entry[4]==0xeeU||!relative||!count){r=EINVAL;goto out;}
+			if(relative>end-current){r=ERANGE;goto out;}
+			start=current+relative;
+			if(start>=end||count>end-start){r=ERANGE;goto out;}
+			if(number>BLOCK_MAX_PARTITIONS){r=ENOSPC;goto out;}
+			blk_partition_info info=disk_info;
+			info.number=number,info.mbr_relative_number=number;
+			info.start_lba=start,info.size_lba=count,info.mbr_type=entry[4];
+			memcpy(info.mbr_entry,entry,sizeof(info.mbr_entry));
+			if((r=blk_partition_add(d,number-1U,start*ratio,count*ratio,NULL,&info)))goto out;
+			number++,(*found)++;
 		}
-		if(*found>=BLOCK_MAX_PARTITIONS)return ENOSPC;
-		if(start>UINT64_MAX/ratio||count>UINT64_MAX/ratio)return EOVERFLOW;
-		if(start*ratio>d->capacity||count*ratio>d->capacity-start*ratio)return ERANGE;
-		blk_partition_info info=disk_info;
-		info.number=*found+1U;
-		info.mbr_relative_number=*found+1U;
-		info.start_lba=start;
-		info.size_lba=count;
-		info.mbr_type=entry[4];
-		memcpy(info.mbr_entry,entry,sizeof(info.mbr_entry));
-		if(blk_partition_add(d,*found,start*ratio,count*ratio,NULL,&info)!=0)
-			return EIO;
-		(*found)++;
+		if(!link[4])break;
+		if(!mbr_is_extended(link[4])){r=EINVAL;goto out;}
+		relative=block_partition_le32(link+8U),count=block_partition_le32(link+12U);
+		if(relative>=length||!count||count>length-relative){r=ERANGE;goto out;}
+		current=base+relative;
 	}
-	return 0;
+out:
+	free(sector);
+	return r;
 }
 
 static int blk_parse_mbr_table(gendisk*d,const uint8_t*sector,sector_t ratio){
-	size_t block=d->logical_block_size?:BLOCK_SECTOR_SIZE;
-	unsigned found=0,extended=0;
+	unsigned found=0;
 	blk_partition_info disk_info={
 		.scheme=BLK_PARTITION_MBR,
 		.size_lba=d->capacity/ratio,
@@ -69,8 +75,7 @@ static int blk_parse_mbr_table(gendisk*d,const uint8_t*sector,sector_t ratio){
 		blk_partition_info info=disk_info;
 		int r;
 		if(!entry[4]||entry[4]==0xeeU||!logical_count)continue;
-		if(entry[4]==0x05U||entry[4]==0x0fU){
-			uint8_t*next;
+		if(mbr_is_extended(entry[4])){
 			if(logical_start>UINT64_MAX/ratio||logical_count>UINT64_MAX/ratio){
 				if(!first_error)first_error=EOVERFLOW;
 				continue;
@@ -79,10 +84,7 @@ static int blk_parse_mbr_table(gendisk*d,const uint8_t*sector,sector_t ratio){
 				if(!first_error)first_error=ERANGE;
 				continue;
 			}
-			if(!(next=malloc(block))) {first_error=ENOMEM;continue;}
-			r=blk_read(d,logical_start*ratio,next,block);
-			if(!r)r=blk_parse_extended_mbr(d,logical_start,next,ratio,&found,&extended,0U,disk_info);
-			free(next);
+			r=blk_parse_extended_mbr(d,logical_start,logical_count,ratio,&found,disk_info);
 			if(r&&r!=ENOENT&&!first_error)first_error=r;
 			continue;
 		}
@@ -103,7 +105,7 @@ static int blk_parse_mbr_table(gendisk*d,const uint8_t*sector,sector_t ratio){
 		}
 		found++;
 	}
-	return found?0:first_error?:ENOENT;
+	return first_error?:found?0:ENOENT;
 }
 
 

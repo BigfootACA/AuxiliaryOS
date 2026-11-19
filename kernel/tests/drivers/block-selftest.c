@@ -163,25 +163,37 @@ static __attribute__((noinline)) void block_test_partition_formats(void){
 		return;
 	}
 	block_test_store_le32(sector+446U+8U,4U);
-	block_test_store_le32(sector+446U+12U,4U);
+	block_test_store_le32(sector+446U+12U,24U);
 	sector[446U+4U]=0x05U;
+	block_test_store_le32(sector+462U+8U,1U);
+	block_test_store_le32(sector+462U+12U,2U);
+	sector[462U+4U]=0x83U;
 	sector[510U]=0x55U,sector[511U]=0xaaU;
 	check(blk_write(disk,0,sector,sizeof(sector))==0,"write an extended MBR container");
 	block_test_store_le32(extended+446U+8U,1U);
 	block_test_store_le32(extended+446U+12U,2U);
 	extended[446U+4U]=0x83U;
-	block_test_store_le32(extended+446U+16U+8U,3U);
-	block_test_store_le32(extended+446U+16U+12U,2U);
-	extended[446U+16U+4U]=0x83U;
+	block_test_store_le32(extended+446U+16U+8U,4U);
+	block_test_store_le32(extended+446U+16U+12U,20U);
+	extended[446U+16U+4U]=0x05U;
+	extended[510U]=0x55U,extended[511U]=0xaaU;
 	check(blk_write(disk,4U,extended,sizeof(extended))==0,"write extended MBR logical entries");
+	block_test_store_le32(extended+446U+16U+8U,8U);
+	block_test_store_le32(extended+446U+16U+12U,16U);
+	check(blk_write(disk,8U,extended,sizeof(extended))==0,"write second EBR");
+	memzero(extended+462U,16U);
+	check(blk_write(disk,12U,extended,sizeof(extended))==0,"write third EBR");
 	r=blk_parse_partitions(disk);
-	check(r==0&&disk->partitions[0]&&disk->partitions[1],"discover extended MBR logical partitions");
-	if(disk->partitions[0]&&disk->partitions[1])
-		check(disk->partitions[0]->partition.start_lba==5U&&
-			disk->partitions[1]->partition.start_lba==7U&&
-			disk->partitions[0]->partition.number==1U&&
-			disk->partitions[1]->partition.number==2U,
-			"publish logical MBR geometry and duplicate-safe identity");
+	check(r==0&&disk->partitions[1]&&disk->partitions[4]&&disk->partitions[5]&&disk->partitions[6],
+		"discover a primary and three logical MBR partitions");
+	if(disk->partitions[1]&&disk->partitions[4]&&disk->partitions[5]&&disk->partitions[6])
+		check(disk->partitions[1]->partition.start_lba==1U&&
+			disk->partitions[4]->partition.start_lba==5U&&
+			disk->partitions[5]->partition.start_lba==9U&&
+			disk->partitions[6]->partition.start_lba==13U&&
+			disk->partitions[4]->partition.number==5U&&
+			disk->partitions[6]->partition.number==7U,
+			"number logical partitions from five and resolve links from the container");
 	for(unsigned i=0;i<BLOCK_MAX_PARTITIONS;i++)if(disk->partitions[i])del_disk(disk->partitions[i]);
 	del_disk(disk);
 
@@ -192,15 +204,20 @@ static __attribute__((noinline)) void block_test_partition_formats(void){
 	block_test_store_le32(sector+446U+8U,4U);
 	block_test_store_le32(sector+446U+12U,1U);
 	sector[446U+4U]=0x05U;
+	memzero(sector+462U,16U);
 	sector[510U]=0x55U,sector[511U]=0xaaU;
 	check(blk_write(disk,0,sector,sizeof(sector))==0,"write a recursive MBR container");
-	block_test_store_le32(malformed+446U+12U,1U);
-	malformed[446U+4U]=0x05U;
+	block_test_store_le32(malformed+462U+12U,1U);
+	malformed[462U+4U]=0x05U;
 	malformed[510U]=0x55U,malformed[511U]=0xaaU;
 	check(blk_write(disk,4U,malformed,sizeof(malformed))==0,"write a self-referencing recursive MBR link");
 	r=blk_parse_partitions(disk);
 	log_debug("recursive MBR parse result: %d",r);
 	check(r==ELOOP&&!disk->partitions[0],"bound a cyclic or over-deep MBR chain");
+	block_test_store_le32(malformed+462U+8U,2U);
+	check(blk_write(disk,4U,malformed,sizeof(malformed))==0,"write an EBR link outside the container");
+	r=blk_parse_partitions(disk);
+	check(r==ERANGE&&!disk->partitions[4],"reject an EBR link outside its container");
 	del_disk(disk);
 
 	if(ramdisk_create("partition-fanout",makedev(241,35),32U*BLOCK_SECTOR_SIZE,&disk)){
@@ -224,7 +241,7 @@ static __attribute__((noinline)) void block_test_partition_formats(void){
 		check(blk_write(disk,at,fanout,sizeof(fanout))==0,"write an extended MBR fanout sector");
 	}
 	r=blk_parse_partitions(disk);
-	check(r==ELOOP&&!disk->partitions[0],"bound the total work in a branching extended MBR");
+	check((r==ELOOP||r==EINVAL)&&!disk->partitions[0],"bound the total work in a branching extended MBR");
 	del_disk(disk);
 
 	if(ramdisk_create("partition-malformed",makedev(241,34),32U*BLOCK_SECTOR_SIZE,&disk)){
