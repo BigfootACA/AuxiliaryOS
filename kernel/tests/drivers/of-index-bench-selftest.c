@@ -22,6 +22,7 @@
 #define RATE_SCALE 1024
 
 static volatile uint64_t sink;
+static uint64_t parent_steps,handle_steps;
 
 /*
  * The budgets compare one operation against a baseline walk, but a shared
@@ -91,7 +92,7 @@ static uint64_t walk(fdt blob){
 	return rate_total();
 }
 
-static uint64_t scan(of_tree*tree,fdt blob){
+static uint64_t scan(of_tree*tree,fdt blob,uint64_t*steps){
 	int depth=-1,offset=-1;
 	uint64_t visited=0,sum=0;
 	rate_begin();
@@ -118,6 +119,7 @@ static uint64_t scan(of_tree*tree,fdt blob){
 		struct device**slot=of_node_device_slot(&node);
 		sum+=slot&&*slot;
 	}
+	if(steps)*steps=visited;
 	rate_end(visited%BENCH_CHUNK_ITEMS);
 	sink=sum;
 	return rate_total();
@@ -128,8 +130,13 @@ static uint64_t topology(of_node*nodes,uint32_t*phandles,size_t count,bool handl
 	rate_begin();
 	for(size_t i=0;i<count;i++){
 		of_node parent;
-		if(!handles)sum+=!of_get_parent(&nodes[i],&parent);
-		else if(phandles[i])sum+=!of_find_node_by_phandle(&nodes[i],phandles[i],&parent);
+		if(!handles){
+			parent_steps++;
+			sum+=!of_get_parent(&nodes[i],&parent);
+		}else if(phandles[i]){
+			handle_steps++;
+			sum+=!of_find_node_by_phandle(&nodes[i],phandles[i],&parent);
+		}
 		if(!((i+1)%BENCH_CHUNK_ITEMS))rate_end(BENCH_CHUNK_ITEMS);
 	}
 	rate_end(count%BENCH_CHUNK_ITEMS);
@@ -185,23 +192,35 @@ static int bench_backend(fdt blob,fdt medium,of_backend backend,uint64_t referen
 	index=build_median(blob,backend,&steps);
 	if(!half||!index){r=errno?:ENOMEM;goto done;}
 	of_tree_get_stats(index,&stats);of_tree_get_stats(half,&half_stats);
-	nodes=malloc(stats.nodes*sizeof(*nodes));
-	phandles=malloc(stats.nodes*sizeof(*phandles));
-	if(!nodes||!phandles){r=ENOMEM;goto done;}
+	size_t capacity=0,phandle_count=0;
 	int offset=-1,depth=-1;
+	while((offset=fdt_next_node(blob,offset,&depth))>=0&&depth>=0)capacity++;
+	nodes=malloc(capacity*sizeof(*nodes));
+	phandles=malloc(capacity*sizeof(*phandles));
+	if(!nodes||!phandles){r=ENOMEM;goto done;}
+	offset=-1;
+	depth=-1;
 	size_t position=0;
 	while((offset=fdt_next_node(blob,offset,&depth))>=0&&depth>=0){
 		of_tree_get_node(index,offset,&nodes[position]);
 		phandles[position++]=fdt_get_phandle(blob,offset);
+		if(phandles[position-1])phandle_count++;
 	}
 	uint64_t walk_t[BENCH_ROUNDS],scan_t[BENCH_ROUNDS];
 	uint64_t parent_t[BENCH_ROUNDS],handle_t[BENCH_ROUNDS];
+	uint64_t scan_count=0,parent_count=0,handle_count=0,scan_steps=0;
 	for(unsigned i=0;i<BENCH_ROUNDS;i++){
 		walk_t[i]=walk(blob);
-		scan_t[i]=scan(index,blob);
+		scan_steps=parent_steps=handle_steps=0;
+		scan_t[i]=scan(index,blob,&scan_steps);
+		scan_count=MAX(scan_count,scan_steps);
 		if(sink!=reference_sum){r=EIO;goto done;}
+		parent_steps=0;
 		parent_t[i]=topology(nodes,phandles,position,false);
+		parent_count=MAX(parent_count,parent_steps);
+		handle_steps=0;
 		handle_t[i]=topology(nodes,phandles,position,true);
+		handle_count=MAX(handle_count,handle_steps);
 	}
 	uint64_t scan_ratio[BENCH_ROUNDS],parent_ratio[BENCH_ROUNDS];
 	uint64_t handle_ratio[BENCH_ROUNDS];
@@ -216,7 +235,8 @@ static int bench_backend(fdt blob,fdt medium,of_backend backend,uint64_t referen
 	/* Counted work for both sizes rejects the old N^2 builder. */
 	bool linear=stats.build_steps*half_stats.nodes*10<=
 		half_stats.build_steps*stats.nodes*15;
-	bool budget=half_steps>0&&scan_med<=30*RATE_SCALE&&
+	bool counted=scan_count==position&&parent_count==position&&handle_count==phandle_count;
+	bool budget=counted&&half_steps>0&&scan_med<=30*RATE_SCALE&&
 		parent_med<=RATE_SCALE&&handle_med<=RATE_SCALE;
 	log_debug("%s nodes=%zu props=%zu bytes=%zu steps=%llu half_steps=%llu",
 		name,stats.nodes,stats.properties,stats.bytes,(unsigned long long)stats.build_steps,
@@ -230,6 +250,9 @@ static int bench_backend(fdt blob,fdt medium,of_backend backend,uint64_t referen
 		name,(unsigned long long)(scan_med*1000/RATE_SCALE),
 		(unsigned long long)(parent_med*1000/RATE_SCALE),
 		(unsigned long long)(handle_med*1000/RATE_SCALE));
+	log_debug("scan_steps=%llu parent_steps=%llu handle_steps=%llu position=%zu phandles=%zu",
+		(unsigned long long)scan_count,(unsigned long long)parent_count,
+		(unsigned long long)handle_count,position,phandle_count);
 	log_debug("%s budget=%s scaling=%s",name,budget?"PASS":"FAIL",linear?"PASS":"FAIL");
 	r=budget&&linear?0:EIO;
 done:
@@ -247,7 +270,7 @@ static int bench(void){
 	reference=of_tree_create(blob,OF_BACKEND_BLOB);
 	if(!reference){r=errno?:ENOMEM;goto done;}
 	uint64_t unit=walk(blob);
-	uint64_t before=scan(reference,blob),reference_sum=sink;
+	uint64_t before=scan(reference,blob,NULL),reference_sum=sink;
 	log_debug("baseline us scan=%llu walk=%llu exceeds_budget=%s",
 		(unsigned long long)microseconds(before),(unsigned long long)microseconds(unit),
 		before>unit*30?"yes":"no");
