@@ -1,0 +1,150 @@
+#include <errno.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "../transaction.h"
+
+struct fixture {
+	uint8_t sectors[4][512];
+	unsigned int writes;
+	unsigned int fail_write;
+	unsigned int corrupt_write;
+	int fail_restore;
+};
+
+static int read_sector(void *context, uint64_t lba, void *buffer, size_t size)
+{
+	struct fixture *fixture = context;
+
+	if (lba >= 4 || size != 512)
+		return EIO;
+	memcpy(buffer, fixture->sectors[lba], size);
+	return 0;
+}
+
+static int write_sector(void *context, uint64_t lba, const void *buffer, size_t size)
+{
+	struct fixture *fixture = context;
+
+	if (lba >= 4 || size != 512)
+		return EIO;
+	fixture->writes++;
+	if (fixture->writes == fixture->fail_write) {
+		memcpy(fixture->sectors[lba], buffer, size / 2);
+		return EIO;
+	}
+	if (fixture->fail_restore && fixture->writes > fixture->fail_write)
+		return EIO;
+	memcpy(fixture->sectors[lba], buffer, size);
+	if (fixture->writes == fixture->corrupt_write)
+		fixture->sectors[lba][0] ^= 0xff;
+	return 0;
+}
+
+static int sync_disk(void *context)
+{
+	(void)context;
+	return 0;
+}
+
+static int expect(int condition, const char *message)
+{
+	if (!condition)
+		fprintf(stderr, "FAIL: %s\n", message);
+	return !condition;
+}
+
+static int test_transaction(unsigned int fail_write, unsigned int corrupt_write,
+			    int fail_restore)
+{
+	struct fixture fixture = { .fail_write = fail_write, .corrupt_write = corrupt_write,
+				   .fail_restore = fail_restore };
+	struct partmgr_transaction *transaction;
+	uint8_t first[512], second[512];
+	int failed = 0, error, rollback_error = 0;
+
+	memset(first, 0x41, sizeof(first));
+	memset(second, 0x62, sizeof(second));
+	transaction = partmgr_transaction_create(512, read_sector, write_sector,
+						 sync_disk, &fixture);
+	if (!transaction)
+		return expect(0, "create transaction");
+	failed += expect(!partmgr_transaction_set(transaction, 1, first) &&
+			 !partmgr_transaction_set(transaction, 2, second), "stage two sectors");
+	error = partmgr_transaction_commit(transaction, &rollback_error);
+	if (!fail_write && !corrupt_write) {
+		failed += expect(!error && !rollback_error &&
+				 !memcmp(fixture.sectors[1], first, 512) &&
+				 !memcmp(fixture.sectors[2], second, 512), "commit verified sectors");
+	} else {
+		failed += expect(error == EIO, "report write or verification failure");
+		if (fail_restore)
+			failed += expect(rollback_error == EIO, "report failed rollback separately");
+		else
+			failed += expect(!rollback_error && !fixture.sectors[1][0] &&
+					 !fixture.sectors[2][0] && !fixture.sectors[2][511],
+					 "restore both completed and partially written sectors");
+	}
+	partmgr_transaction_destroy(transaction);
+	return failed;
+}
+
+static int test_stale(void)
+{
+	struct fixture fixture = {0};
+	struct partmgr_transaction *transaction;
+	uint8_t sector[512] = {1};
+	int failed, rollback_error;
+
+	transaction = partmgr_transaction_create(512, read_sector, write_sector,
+						 sync_disk, &fixture);
+	if (!transaction)
+		return expect(0, "create stale transaction");
+	failed = expect(!partmgr_transaction_set(transaction, 1, sector), "stage stale sector");
+	fixture.sectors[1][0] = 0x22;
+	failed += expect(partmgr_transaction_commit(transaction, &rollback_error) == ESTALE &&
+			 !fixture.writes && fixture.sectors[1][0] == 0x22,
+			 "reject external changes before writing");
+	partmgr_transaction_destroy(transaction);
+	return failed;
+}
+
+static int test_replace_and_discard(void)
+{
+	struct fixture fixture = {0};
+	struct partmgr_transaction *transaction;
+	uint8_t first[512] = {1}, second[512] = {2};
+	int failed = 0, rollback_error;
+
+	transaction = partmgr_transaction_create(512, read_sector, write_sector,
+						 sync_disk, &fixture);
+	if (!transaction)
+		return expect(0, "create replace transaction");
+	failed += expect(!partmgr_transaction_set(transaction, 1, first) &&
+			 !partmgr_transaction_set(transaction, 1, second) && !fixture.writes,
+			 "stage a replacement without writing");
+	failed += expect(!partmgr_transaction_commit(transaction, &rollback_error) &&
+			 fixture.sectors[1][0] == 2, "commit the latest staged value");
+	partmgr_transaction_destroy(transaction);
+	fixture.writes = 0;
+	transaction = partmgr_transaction_create(512, read_sector, write_sector,
+						 sync_disk, &fixture);
+	if (!transaction)
+		return failed + expect(0, "create discard transaction");
+	failed += expect(!partmgr_transaction_set(transaction, 1, first), "stage discarded change");
+	partmgr_transaction_destroy(transaction);
+	failed += expect(!fixture.writes && fixture.sectors[1][0] == 2,
+			 "discard leaves the disk unchanged");
+	return failed;
+}
+
+int main(void)
+{
+	int failed = test_transaction(0, 0, 0) + test_transaction(2, 0, 0) +
+		     test_transaction(0, 2, 0) + test_transaction(2, 0, 1) + test_stale() +
+		     test_replace_and_discard();
+
+	if (!failed)
+		puts("transaction fixture tests passed");
+	return failed != 0;
+}
