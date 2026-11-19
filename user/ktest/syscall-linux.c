@@ -3,6 +3,7 @@
 #include<errno.h>
 #include<elf.h>
 #include<fcntl.h>
+#include<sched.h>
 #include<signal.h>
 #include<stdint.h>
 #include<stddef.h>
@@ -1141,6 +1142,16 @@ static void process_calls(void){
 	if(r==0)_exit(0);
 	check(r>0&&waitpid((pid_t)r,&status,0)==r&&WIFEXITED(status)&&
 		WEXITSTATUS(status)==0,"clone3 creates a child");
+	ca.flags=CLONE_SYSVSEM;
+	r=syscall(NR_clone3,(uintn_t)&ca,sizeof(ca),0,0,0,0);
+	if(r==0)_exit(0);
+	check(r>0&&waitpid((pid_t)r,&status,0)==r&&WIFEXITED(status)&&
+		WEXITSTATUS(status)==0,"clone3 accepts CLONE_SYSVSEM with no semaphore state");
+	ca.flags|=CLONE_NEWIPC;
+	r=syscall(NR_clone3,(uintn_t)&ca,sizeof(ca),0,0,0,0);
+	if(r==0)_exit(1);
+	if(r>0)waitpid((pid_t)r,&status,0);
+	check(r==-EINVAL,"clone3 rejects sharing semaphore state across IPC namespaces");
 
 	const uintn_t wait_bitset=9|128,wake_bitset=10|128,clock_realtime=256;
 	struct timespec past={0,0};

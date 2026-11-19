@@ -51,6 +51,7 @@ static int fork_child_entry(void*arg){
 #define CLONE_VFORK          0x00004000UL
 #define CLONE_FILES          0x00000400UL
 #define CLONE_SIGHAND        0x00000800UL
+#define CLONE_SYSVSEM        0x00040000UL
 #define CLONE_SETTLS         0x00080000UL
 #define CLONE_PARENT_SETTID  0x00100000UL
 #define CLONE_CHILD_CLEARTID 0x00200000UL
@@ -87,7 +88,7 @@ intn_t task_clone(
 	int clone_error=ENOMEM;
 	const uintn_t supported=
 		CLONE_SIGNAL_MASK|CLONE_VM|CLONE_VFORK|CLONE_FILES|CLONE_SIGHAND|
-		CLONE_FS|
+		CLONE_FS|CLONE_SYSVSEM|
 		CLONE_THREAD|CLONE_SETTLS|CLONE_PARENT_SETTID|
 		CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|
 		CLONE_NEWNS|CLONE_NEWCGROUP|CLONE_NEWUTS|CLONE_NEWIPC|
@@ -102,6 +103,8 @@ intn_t task_clone(
 	if(unlikely(exit_signal&&exit_signal!=SIGCHLD))return -EINVAL;
 	if(unlikely((r=ns_flags_supported(nsflags))!=0))return -r;
 	if(unlikely((flags&CLONE_FS)&&(flags&(CLONE_NEWNS|CLONE_NEWUSER))))return -EINVAL;
+	/* There are no SysV semaphore undo lists to share. */
+	if(unlikely((flags&CLONE_SYSVSEM)&&(flags&CLONE_NEWIPC)))return -EINVAL;
 	/* usersns: namespace-local; clone creates the requested namespaces. */
 	if(unlikely(nsflags&&!ns_capable(NULL,NS_CAP_SYS_ADMIN)))return -EPERM;
 	if(nsflags&&(r=security_namespace_unshare(nsflags)))return -r;
