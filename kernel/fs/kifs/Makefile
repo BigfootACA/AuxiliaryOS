@@ -114,6 +114,17 @@ kifs-user-files := \
 	$(TOPDIR)/user/confd/defaults/desktop.conf \
 	$(TOPDIR)/user/confd/defaults/network.conf \
 	$(TOPDIR)/user/confd/defaults/httpd.yaml $(TOPDIR)/user/sshd/sshd.conf
+ifeq ($(INSTALL_WIMLIB),1)
+ifneq ($(ARCH),arm64)
+$(error INSTALL_WIMLIB=1 requires an arm64 image)
+endif
+wimlib-dist-files := wimlib-imagex wimlib-notice wimlib-GPLv3 wimlib-LGPLv3 \
+	ntfs-3g-GPLv2 ntfs-3g-COPYING.LIB SOURCE-OFFER sources.urls sources.sha256 \
+	wimlib_1.14.4.orig.tar.gz ntfs-3g_2022.10.3.orig.tar.gz
+kifs-user-files += $(addprefix $(O)/wimlib-fixture/,$(wimlib-dist-files)) \
+	$(TOPDIR)/utils/build-wimlib-fixture.sh
+target-flags-kernel-fs-kifs += -DKIFS_INSTALL_WIMLIB
+endif
 ifeq ($(TEST_FIXTURES),1)
 kifs-user-files += $(addprefix $(TOPDIR)/user/esysmgr/units/,$(addsuffix .yaml,$(kifs-test-units)))
 kifs-user-files += $(addprefix $(O)/user/,$(addsuffix .stripped.elf,$(kifs-test-programs)))
