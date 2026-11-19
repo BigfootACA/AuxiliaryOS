@@ -36,7 +36,11 @@ Root may run `bootctrl status`, `bootctrl mark-successful`, or
 `bootctrl set-active a|b`. Add `--dry-run` before the command to inspect
 a mutation. The commands accept a list of whole disk paths after the
 arguments. By default they discover nonremovable whole disks over IPCBUS.
-The slot entries must be unique across the selected disks. The activation
+The mark-successful operation needs only the current slot entry. A missing
+inactive slot does not prevent an idempotent success result. GPT load or
+entry errors on unrelated disks are reported and skipped, while the strict
+libgpt validation still prevents any write to those disks. The slot entries
+must be unique across the selected disks. The activation
 command updates the two boot entries on media where a GPT attribute
 change is sufficient. Firmware-managed UFS boot LUN switches and layouts
 with unequal boot partition type GUIDs require the firmware's slot

@@ -145,8 +145,12 @@ static int scan_disks(int bus,devices*set,bool write){
 			}
 			if(load_disk(set,path,write)<0&&errno!=ENODATA){
 				error=errno;
-				fprintf(stderr,"bootctrl: %s: %s\n",path,strerror(error));
-				break;
+				if(error!=EILSEQ){
+					fprintf(stderr,"bootctrl: %s: %s\n",path,strerror(error));
+					break;
+				}
+				fprintf(stderr,"bootctrl: skipping %s: invalid GPT\n",path);
+				error=0;
 			}
 		}
 		more=!ipcbus_view_is_null(next);
@@ -188,6 +192,10 @@ static int inventory(devices*set,int current,slot_entry slots[2],bool list){
 		for(size_t j=0;j<gpt_count(d->table);j++){
 			gpt_entry e;
 			if(gpt_get(d->table,j,&e)<0){
+				if(errno==EILSEQ){
+					fprintf(stderr,"bootctrl: skipping invalid entry %s %zu\n",d->path,j+1);
+					continue;
+				}
 				if(errno!=ENOENT)return -1;
 				continue;
 			}
@@ -234,7 +242,8 @@ static int run(devices*set,operation op,int slot,bool dry,bool ufs){
 	slot_entry slots[2]={0};
 	if(inventory(set,slot,slots,op==STATUS)<0)return -1;
 	if(op==STATUS)return 0;
-	if(!slots[0].disk||!slots[1].disk)return fail(ENOENT);
+	if(!slots[slot].disk)return fail(ENOENT);
+	if(op==ACTIVATE&&!slots[!slot].disk)return fail(ENOENT);
 	slot_entry *target=&slots[slot],*other=&slots[!slot];
 	uint64_t attr=target->entry.attributes;
 	if(op==MARK){

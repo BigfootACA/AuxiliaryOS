@@ -617,7 +617,7 @@ group_runs_case(){
 		security-*)group_matches_case security;;
 		product-programs)group_matches_case product;;
 		of-api-*)group_matches_case of-api;;
-		bootctrl-manual|bootctrl-auto)group_matches_case bootctrl;;
+		bootctrl-manual|bootctrl-auto|bootctrl-single|bootctrl-bad-lun|bootctrl-bad-entry)group_matches_case bootctrl;;
 		*);;
 	esac
 	# Exact cases can name a producer. Follow that dependency direction only
@@ -1041,8 +1041,17 @@ run_case(){
 		fi
 		extra="$extra -drive if=none,file=$prefix-a.img,format=raw,id=gpta"
 		extra="$extra -device virtio-blk-pci,drive=gpta"
-		extra="$extra -drive if=none,file=$prefix-b.img,format=raw,id=gptb"
-		extra="$extra -device virtio-blk-pci,drive=gptb,logical_block_size=4096,physical_block_size=4096"
+		case "$mode" in
+			single) :;;
+			*)
+				extra="$extra -drive if=none,file=$prefix-b.img,format=raw,id=gptb"
+				extra="$extra -device virtio-blk-pci,drive=gptb,logical_block_size=4096,physical_block_size=4096";;
+		esac
+		case "$mode" in
+			bad-lun|bad-entry)
+				extra="$extra -drive if=none,file=$prefix-bad.img,format=raw,id=gptbad"
+				extra="$extra -device virtio-blk-pci,drive=gptbad";;
+		esac
 	fi
 	if [ "$storage" = gpu ];then
 		extra="$extra -device virtio-gpu-pci,xres=1024,yres=768"
@@ -3272,6 +3281,13 @@ run_case "bootctrl-auto" 1 yes "loglevel=6 androidboot.slot=a" bootctrl
 expect_in "bootctrl-auto" "$LOGDIR/bootctrl-auto.log" \
 	'bootctrl selftest: 1 passed, 0 failed' \
 	'esysmgr marks the booted slot successful'
+
+for case in single bad-lun bad-entry;do
+	run_case "bootctrl-$case" 1 yes "loglevel=6 androidboot.slot_suffix=_a" bootctrl
+	expect_in "bootctrl-$case" "$LOGDIR/bootctrl-$case.log" \
+		'bootctrl selftest: 1 passed, 0 failed' \
+		'esysmgr marks the booted slot successful'
+done
 
 run_case "hive-parsing" 1 yes "loglevel=6 rdinit=/bin/hive-parsing poweroff_after_test"
 expect_in "hive-parsing" "$LOGDIR/hive-parsing.log" \

@@ -44,9 +44,32 @@ def image(slot, sector, attrs, auto):
     return disk
 
 
+def corrupt_entry(disk, sector):
+    disk=bytearray(disk)
+    blocks=len(disk)//sector
+    for lba in (1,blocks-1):
+        header=bytearray(disk[lba*sector:(lba+1)*sector])
+        array_lba,count,stride=struct.unpack_from("<QII",header,72)
+        entry=array_lba*sector+2*stride
+        struct.pack_into("<QQ",disk,entry+32,1,2)
+        entries=disk[array_lba*sector:array_lba*sector+count*stride]
+        struct.pack_into("<I",header,88,crc32(entries))
+        struct.pack_into("<I",header,16,0)
+        struct.pack_into("<I",header,16,crc32(header[:struct.unpack_from("<I",header,12)[0]]))
+        disk[lba*sector:(lba+1)*sector]=header
+    return disk
+
+
+def corrupt_lun(disk):
+    disk=bytearray(disk)
+    disk[512+16]^=1
+    return disk
+
+
 def main(action, prefix, mode):
-    auto = mode == "auto"
-    for index, slot in enumerate("ab"):
+    auto = mode in ("auto","single","bad-lun","bad-entry")
+    slots = "a" if mode == "single" else "ab"
+    for index, slot in enumerate(slots):
         path = Path(f"{prefix}-{slot}.img")
         attrs = ATTRS[index]
         if action == "check":
@@ -61,6 +84,14 @@ def main(action, prefix, mode):
             path.write_bytes(expected)
         elif path.read_bytes() != expected:
             raise SystemExit(f"{path}: GPT or unrelated bytes differ from expected")
+    if mode in ("bad-lun","bad-entry"):
+        bad=Path(f"{prefix}-bad.img")
+        source=image("x",512,0,True)
+        expected=corrupt_lun(source) if mode == "bad-lun" else corrupt_entry(source,512)
+        if action == "make":
+            bad.write_bytes(expected)
+        elif bad.read_bytes() != expected:
+            raise SystemExit(f"{bad}: invalid fixture was modified")
     if action == "check":
         print("Both GPT copies, CRCs and untouched bytes match on both disks")
 

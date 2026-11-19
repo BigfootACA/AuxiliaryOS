@@ -170,15 +170,16 @@ out:
 
 int main(int argc,char**argv){
 	bool automatic=argc>1&&!strcmp(argv[1],"auto");
-	const char*paths[]={"/dev/vda","/dev/vdb"};
 	const char *boot_a=NULL,*boot_b=NULL;
-	for(unsigned i=0;i<2;i++){
+	char paths[8][16];
+	for(unsigned i=0;i<ARRAY_SIZE(paths);i++){
+		snprintf(paths[i],sizeof(paths[i]),"/dev/vd%c",'a'+i);
 		gpt_entry entry;
 		if(!read_boot_entry(paths[i],&entry))continue;
 		if(!strcmp(entry.name,"boot_a"))boot_a=paths[i];
 		if(!strcmp(entry.name,"boot_b"))boot_b=paths[i];
 	}
-	if(!boot_a||!boot_b)check(false,"discover both fixture disks");
+	if(!boot_a)check(false,"discover the current fixture disk");
 	else if(automatic)check(status(boot_a,BOOT_A_OK),"esysmgr marks the booted slot");
 	else{
 		(void)mkdir("/run",0755);
