@@ -102,7 +102,7 @@ static int fat_test_submit(gendisk*disk,bio*b){
 	if(unlikely(b->sector>UINT64_MAX/BLOCK_SECTOR_SIZE))RET(EOVERFLOW);
 	off=b->sector*BLOCK_SECTOR_SIZE;
 	for(i=0;i<b->vec_count;i++){
-		r=fat_test_image_io(td,off,b->vecs[i].data,b->vecs[i].len,b->op==BIO_WRITE);
+		r=fat_test_image_io(td,off,bio_vec_data(&b->vecs[i]),b->vecs[i].len,b->op==BIO_WRITE);
 		if(unlikely(r))return r;
 		off+=b->vecs[i].len;
 	}

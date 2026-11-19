@@ -447,19 +447,19 @@ static int loop_submit(gendisk*d,bio*b){
 	for(size_t i=0;!error&&i<b->vec_count;i++){
 		if(private_copy){
 			if(b->op==BIO_WRITE)memcpy(private_data+offset,
-				b->vecs[i].data,b->vecs[i].len);
-			else memcpy(b->vecs[i].data,private_data+offset,
+				bio_vec_data(&b->vecs[i]),b->vecs[i].len);
+			else memcpy(bio_vec_data(&b->vecs[i]),private_data+offset,
 				b->vecs[i].len);
-		}else if(direct&&((uintptr_t)b->vecs[i].data%direct_alignment||
+		}else if(direct&&((uintptr_t)bio_vec_data(&b->vecs[i])%direct_alignment||
 			b->vecs[i].len%direct_alignment))error=EINVAL;
 		else if(b->op==BIO_WRITE){
 			error=direct?file_pwrite_direct(backing,(off_t)offset,
-				b->vecs[i].data,b->vecs[i].len):
-				file_pwrite(backing,(off_t)offset,b->vecs[i].data,
+				bio_vec_data(&b->vecs[i]),b->vecs[i].len):
+				file_pwrite(backing,(off_t)offset,bio_vec_data(&b->vecs[i]),
 				b->vecs[i].len);
 		}else error=direct?file_pread_direct(backing,(off_t)offset,
-			b->vecs[i].data,b->vecs[i].len):file_pread(backing,
-			(off_t)offset,b->vecs[i].data,b->vecs[i].len);
+			bio_vec_data(&b->vecs[i]),b->vecs[i].len):file_pread(backing,
+			(off_t)offset,bio_vec_data(&b->vecs[i]),b->vecs[i].len);
 		offset+=b->vecs[i].len;
 	}
 	if(backing)file_unref(backing);

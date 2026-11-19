@@ -111,7 +111,7 @@ static int mmc_block_submit(gendisk*disk,bio*request){
 			if(position+copied>=offset+vec->len){offset+=vec->len;continue;}
 			size_t skip=position+copied-offset;
 			size_t part=MIN(bytes-copied,vec->len-skip);
-			memcpy((uint8_t*)vec->data+skip,block->buffer+copied,part);
+			memcpy((uint8_t*)bio_vec_data(vec)+skip,block->buffer+copied,part);
 			copied+=part,offset+=vec->len;
 		}
 		if(copied!=bytes){r=EIO;break;}

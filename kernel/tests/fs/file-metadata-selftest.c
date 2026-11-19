@@ -152,6 +152,8 @@ static __attribute__((noinline)) int allocation_read_suite(fat_kind kind,unsigne
 	if(!r)r=blk_read(sb->disk,at,sector,sizeof(sector));
 	if(!r)r=blk_write_owner(sb->disk,at,sector,sizeof(sector),sb);
 	mutex_unlock(&sb->lock);
+	/* The async raw-write invalidation can defer while its folio is locked. */
+	buffer_written_flush(sb->disk);
 	fixture->reads=0;
 	fixture->fail_read=true;
 	int metadata_r=fat_file_get_metadata(fo,metadata);
@@ -667,6 +669,7 @@ static __attribute__((noinline)) void ext_xattr_suite(file*fo){
 	char value[8];
 	size_t length=0;
 	if(!check(!sync_mapping_buffers(&sb->buffers)&&
+		!buffer_invalidate_buffers(&sb->buffers)&&
 		!ext_inode_location(sb,node->ino,&offset,NULL,NULL)&&
 		!ext_raw_read(sb,offset,saved,sizeof(saved)),"read ext xattr test inode"))return;
 	memcpy(raw,saved,sizeof(raw));
@@ -677,13 +680,15 @@ static __attribute__((noinline)) void ext_xattr_suite(file*fo){
 	ext_put_le32(raw+172,4);
 	memcpy(raw+180,"auxlabel",8);
 	memcpy(raw+252,"test",4);
-	if(!check(!ext_raw_write(sb,offset,raw,sizeof(raw)),"write ext xattr test inode"))return;
+	if(!check(!ext_raw_write(sb,offset,raw,sizeof(raw))&&
+		!buffer_invalidate_buffers(&sb->buffers),"write ext xattr test inode"))return;
 	check(!ext_file_getxattr(fo,"security.auxlabel",value,sizeof(value),&length)&&
 		length==4&&!memcmp(value,"test",4),"read an inode security xattr");
 	raw[188]=3,raw[189]=6;
 	ext_put_le32(raw+196,1);
 	memcpy(raw+204,"bad",3);
 	check(!ext_raw_write(sb,offset,raw,sizeof(raw))&&
+		!buffer_invalidate_buffers(&sb->buffers)&&
 		ext_file_getxattr(fo,"security.auxlabel",value,sizeof(value),&length)==EIO,
 		"reject an overlapping value in a later ext xattr");
 	memcpy(raw, saved, sizeof(raw));
@@ -699,7 +704,8 @@ static __attribute__((noinline)) void ext_xattr_suite(file*fo){
 	ext_put_le16(raw + 250, (node->mode >> 3) & 7);
 	ext_put_le16(raw + 252, ACL_OTHER);
 	ext_put_le16(raw + 254, node->mode & 7);
-	if (check(!ext_raw_write(sb, offset, raw, sizeof(raw)),
+	if (check(!ext_raw_write(sb, offset, raw, sizeof(raw))&&
+		  !buffer_invalidate_buffers(&sb->buffers),
 		  "write ext access ACL fixture")) {
 		file_metadata metadata = {.fields = FILE_METADATA_MODE, .mode = 0600};
 		uint8_t after[sizeof(raw)];
@@ -713,7 +719,8 @@ static __attribute__((noinline)) void ext_xattr_suite(file*fo){
 		node->mode = original_mode;
 		fo->mode = original_mode & 07777;
 	}
-	check(!ext_raw_write(sb,offset,saved,sizeof(saved)),"restore ext xattr test inode");
+	check(!ext_raw_write(sb,offset,saved,sizeof(saved))&&
+		!buffer_invalidate_buffers(&sb->buffers),"restore ext xattr test inode");
 }
 
 static __attribute__((noinline)) int ext_suite(unsigned inode_size,unsigned fail_after){

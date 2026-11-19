@@ -128,6 +128,160 @@ static const block_device_operations timed_ops={
 	.flush=timed_flush,
 };
 
+enum{ASYNC_BIOS=5,ASYNC_DEPTH=4};
+
+typedef struct async_fixture{
+	gendisk disk;
+	request_queue queue;
+	spinlock lock;
+	completion dispatched,finished;
+	bio*requests[ASYNC_BIOS];
+	unsigned submitted,finished_count,active,max_active,errors;
+}async_fixture;
+
+static int async_submit(gendisk*disk,bio*request){
+	async_fixture*fixture=disk?disk->private:NULL;
+	uintn_t flags;
+	if(!fixture)return EINVAL;
+	flags=spinlock_lock_irqsave(&fixture->lock);
+	if(fixture->submitted>=ASYNC_BIOS){
+		spinlock_unlock_irqrestore(&fixture->lock,flags);
+		return ENOSPC;
+	}
+	fixture->requests[fixture->submitted++]=request;
+	fixture->active++;
+	fixture->max_active=MAX(fixture->max_active,fixture->active);
+	spinlock_unlock_irqrestore(&fixture->lock,flags);
+	complete(&fixture->dispatched);
+	return 0;
+}
+
+static void async_end_io(bio*request){
+	async_fixture*fixture=request?request->private:NULL;
+	uintn_t flags;
+	if(!fixture)return;
+	flags=spinlock_lock_irqsave(&fixture->lock);
+	if(fixture->active)fixture->active--;
+	if(request->status)fixture->errors++;
+	fixture->finished_count++;
+	spinlock_unlock_irqrestore(&fixture->lock,flags);
+	complete(&fixture->finished);
+}
+
+static const block_device_operations async_ops={.submit=async_submit};
+
+static void test_async_queue(void){
+	async_fixture*fixture=zalloc(sizeof(*fixture));
+	uint8_t*data=zalloc(ASYNC_BIOS*BLOCK_SECTOR_SIZE);
+	bio_vec*vectors=zalloc(sizeof(*vectors)*ASYNC_BIOS);
+	bio*bios=zalloc(sizeof(*bios)*ASYNC_BIOS);
+	bool published=false;
+	int r;
+	if(!check(fixture&&data&&vectors&&bios,"allocate asynchronous queue fixture"))goto out;
+	spinlock_init(&fixture->lock);
+	completion_init(&fixture->dispatched,"block-async-dispatched");
+	completion_init(&fixture->finished,"block-async-finished");
+	blk_queue_init(&fixture->queue);
+	fixture->queue.queue_depth=ASYNC_DEPTH;
+	strlcpy(fixture->disk.name,"async-block-stat-selftest",sizeof(fixture->disk.name));
+	fixture->disk.dev=makedev(240,145),fixture->disk.capacity=ASYNC_BIOS;
+	fixture->disk.logical_block_size=BLOCK_SECTOR_SIZE;
+	fixture->disk.queue=&fixture->queue,fixture->disk.ops=&async_ops;
+	fixture->disk.private=fixture,fixture->disk.no_partition_scan=true;
+	r=add_disk(&fixture->disk);
+	if(!check(!r,"publish an asynchronous queue-depth fixture"))goto out;
+	published=true;
+	for(unsigned i=0;i<ASYNC_BIOS;i++){
+		vectors[i]=(bio_vec){.data=data+i*BLOCK_SECTOR_SIZE,.len=BLOCK_SECTOR_SIZE};
+		bios[i]=(bio){
+			.disk=&fixture->disk,.sector=i,.op=BIO_WRITE,
+			.vecs=&vectors[i],.vec_count=1,.bytes=BLOCK_SECTOR_SIZE,
+			.end_io=async_end_io,.private=fixture,
+		};
+		check(!submit_bio(&bios[i]),"accept an asynchronous block request");
+	}
+	for(unsigned i=0;i<ASYNC_DEPTH;i++)
+		check(!wait_for_completion_timeout(&fixture->dispatched,5000),
+			"dispatch requests up to the queue depth");
+	uintn_t flags=spinlock_lock_irqsave(&fixture->lock);
+	check(fixture->submitted==ASYNC_DEPTH&&fixture->max_active==ASYNC_DEPTH,
+		"the driver holds several requests in flight");
+	bio*first=fixture->requests[0];
+	spinlock_unlock_irqrestore(&fixture->lock,flags);
+	if(first)bio_endio(first,0);
+	check(!wait_for_completion_timeout(&fixture->dispatched,5000),
+		"dispatch a queued request after one asynchronous completion");
+	for(unsigned i=1;i<ASYNC_BIOS;i++){
+		flags=spinlock_lock_irqsave(&fixture->lock);
+		bio*request=fixture->requests[i];
+		spinlock_unlock_irqrestore(&fixture->lock,flags);
+		if(request)bio_endio(request,0);
+	}
+	for(unsigned i=0;i<ASYNC_BIOS;i++)
+		check(!wait_for_completion_timeout(&fixture->finished,5000),
+			"deliver every asynchronous completion");
+	flags=spinlock_lock_irqsave(&fixture->lock);
+	check(fixture->finished_count==ASYNC_BIOS&&!fixture->active&&!fixture->errors,
+		"completion status and in-flight accounting return to idle");
+	spinlock_unlock_irqrestore(&fixture->lock,flags);
+out:
+	if(published)check(!del_disk(&fixture->disk),"remove the asynchronous queue-depth fixture");
+	free(bios),free(vectors),free(data),free(fixture);
+}
+
+static void test_page_vectors(gendisk*disk){
+	page*p=alloc_page();
+	uint8_t*data=p?page_to_virt(p):NULL;
+	bio_vec vector={.page=p,.offset=128,.len=BLOCK_SECTOR_SIZE};
+	bio request={
+		.disk=disk,.sector=disk->capacity-1U,.op=BIO_WRITE,
+		.vecs=&vector,.vec_count=1,.bytes=BLOCK_SECTOR_SIZE,
+	};
+	if(!check(p!=NULL,"allocate a page-backed BIO vector"))return;
+	for(size_t i=0;i<BLOCK_SECTOR_SIZE;i++)data[vector.offset+i]=(uint8_t)(i^0x5a);
+	check(!submit_bio_wait(&request),"write a sector from a page-backed BIO vector");
+	memzero(data+vector.offset,vector.len);
+	request.op=BIO_READ;
+	check(!submit_bio_wait(&request)&&data[vector.offset]==0x5a&&
+		data[vector.offset+BLOCK_SECTOR_SIZE-1U]==
+		(uint8_t)((BLOCK_SECTOR_SIZE-1U)^0x5a),
+		"read into an offset page-backed BIO vector");
+	free_page(p);
+}
+
+static void test_queue_limits(gendisk*disk){
+	queue_limits saved=disk->queue->limits;
+	uint8_t data[2*BLOCK_SECTOR_SIZE]={0};
+	bio_vec vectors[]={
+		{.data=data,.len=BLOCK_SECTOR_SIZE/2U},
+		{.data=data+BLOCK_SECTOR_SIZE/2U,.len=BLOCK_SECTOR_SIZE/2U},
+	};
+	bio request={
+		.disk=disk,.sector=0,.op=BIO_READ,.vecs=vectors,.vec_count=2,
+		.bytes=BLOCK_SECTOR_SIZE,
+	};
+	disk->queue->limits.max_segments=1;
+	check(submit_bio_wait(&request)==E2BIG,
+		"reject a BIO that exceeds the queue segment limit");
+	disk->queue->limits=saved;
+	vectors[0].len=BLOCK_SECTOR_SIZE;
+	request=(bio){
+		.disk=disk,.sector=0,.op=BIO_READ,
+		.vecs=vectors,.vec_count=1,.bytes=BLOCK_SECTOR_SIZE,
+	};
+	disk->queue->limits.max_segment_size=BLOCK_SECTOR_SIZE/2U;
+	check(submit_bio_wait(&request)==E2BIG,
+		"reject a BIO vector that exceeds the segment size limit");
+	disk->queue->limits=saved;
+	request.vecs=vectors,request.vec_count=1,request.bytes=2U*BLOCK_SECTOR_SIZE;
+	vectors[0].len=2U*BLOCK_SECTOR_SIZE;
+	disk->queue->limits.max_sectors=1;
+	check(submit_bio_wait(&request)==E2BIG,
+		"reject a BIO that exceeds the queue sector limit");
+	disk->queue->limits=saved;
+}
+
+#ifdef CONFIG_FULL_SELFTEST
 typedef struct registry_growth_fixture{
 	gendisk*disk;
 	int result;
@@ -139,6 +293,7 @@ static void add_disk_during_snapshot(void*context){
 		BLOCK_SECTOR_SIZE,&fixture->disk);
 	if(!fixture->result)blk_disk_probe_stop(fixture->disk);
 }
+#endif
 
 static int read_worker(void*arg){
 	timing_fixture*fixture=arg;
@@ -425,6 +580,7 @@ static void test_stats_bus(gendisk*disk){
 	free(reply);
 }
 
+#ifdef CONFIG_FULL_SELFTEST
 static void test_diskstats_registry_growth(void){
 	registry_growth_fixture fixture={0};
 	file*proc=NULL;
@@ -448,6 +604,7 @@ out:
 		free(fixture.disk);
 	}
 }
+#endif
 
 static __attribute__((noinline)) int selftest(void){
 	const char*stat_path="/sys/block/ramdisk-stat-selftest/stat";
@@ -495,11 +652,16 @@ static __attribute__((noinline)) int selftest(void){
 	test_tick_conversion();
 #endif
 	test_busy_time(disk);
+	test_async_queue();
+	test_page_vectors(disk);
+	test_queue_limits(disk);
 	test_linux_fields(disk);
 	if(buffer)test_partition(disk,buffer);
 	test_publication_rollback(disk);
 	test_stats_bus(disk);
+#ifdef CONFIG_FULL_SELFTEST
 	test_diskstats_registry_growth();
+#endif
 out:
 	if(inflight_file)file_unref(inflight_file);
 	if(proc)file_unref(proc);

@@ -14,7 +14,7 @@ static int submit(gendisk*disk,bio*b){
 	}
 	child=(bio){.disk=v->source,.sector=b->sector,.op=BIO_READ,.vecs=b->vecs,.vec_count=b->vec_count,.bytes=b->bytes};
 	r=bio_crypt_set_ctx(&child,&v->key,dun);
-	if(!r)r=submit_bio(&child);
+	if(!r)r=submit_bio_wait(&child);
 	bio_crypt_free_ctx(&child);
 	if(r)blk_readonly_refuse(v->disk.readonly_policy);
 	bio_endio(b,r);

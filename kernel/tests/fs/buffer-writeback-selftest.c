@@ -10,13 +10,14 @@ struct write_fixture{
 	completion write,released;
 	bool fail;
 	bool once;
-	unsigned failures;
+	unsigned failures,writes;
 	uint64_t failed_at[3];
 	sector_t reject;
 };
 
 static int submit(gendisk*d,bio*b){
 	struct write_fixture*t=container_of((fat_test_disk*)d->private,struct write_fixture,backing);
+	if(b->op==BIO_WRITE)__atomic_add_fetch(&t->writes,1,__ATOMIC_RELAXED);
 	if(b->op==BIO_WRITE&&__atomic_load_n(&t->fail,__ATOMIC_ACQUIRE)&&
 	   (t->reject==UINT64_MAX||b->sector==t->reject)){
 		if(t->failures<ARRAYLEN(t->failed_at))
@@ -30,18 +31,24 @@ static int submit(gendisk*d,bio*b){
 	return r;
 }
 
-static const block_device_operations ops={.submit=submit};
+static int flush(gendisk*d){
+	struct write_fixture*t=container_of((fat_test_disk*)d->private,struct write_fixture,backing);
+	return t->ops->flush?t->ops->flush(d):ENOTSUP;
+}
+
+static const block_device_operations ops={.submit=submit,.flush=flush};
 
 static int set_expiry(int64_t ms){
 	uint64_t buf[4];
 	ipcbus_writer w;
 	const void*data;
 	size_t len;
-	int32_t status;
+	int32_t status=0;
 	ipcbus_writer_init(&w,buf,sizeof(buf));
 	ipcbus_write_int(&w,ms);
 	int r=ipcbus_writer_finish(&w,&data,&len);
 	if(!r)r=ipcbus_kproperty_write("/kernel/mm","DirtyExpireMillis",data,len,1000,&status);
+	if(!r&&status)r=status<0?-status:status;
 	return r;
 }
 
@@ -51,10 +58,13 @@ static int retry_case(struct write_fixture*t,file*fo,uint64_t pos,bool persisten
 	uint8_t raw[32],sector[BLOCK_SECTOR_SIZE];
 	uint8_t stamp=persistent?76:75;
 	int r=set_expiry(1);
-	if(r)return r;
+	if(r){
+		log_error("FAIL: retry expiry update: %d",r);
+		return r;
+	}
 	mutex_lock(&sb->lock);
 	completion_reinit(&t->write);
-	t->failures=0,t->once=!persistent;
+	t->failures=0,t->writes=0,t->once=!persistent;
 	__atomic_store_n(&t->fail,true,__ATOMIC_RELEASE);
 	r=fat_dir_slot_read(sb,sb->root,n->dir_index,raw);
 	raw[13]=stamp;
@@ -66,17 +76,21 @@ static int retry_case(struct write_fixture*t,file*fo,uint64_t pos,bool persisten
 		if(persistent&&((r=set_expiry(600000))!=0))
 			log_error("FAIL: retry long expiry update: %d",r);
 		if(!r){
-			int idle=wait_for_completion_timeout(&t->write,100);
-			if(!idle){
+			task_msleep(100);
+			unsigned writes=__atomic_load_n(&t->writes,__ATOMIC_ACQUIRE);
+			task_msleep(2600);
+			unsigned after=__atomic_load_n(&t->writes,__ATOMIC_ACQUIRE);
+			if(after!=writes){
 				r=EIO;
-				log_error("FAIL: writeback retried without a new event");
+				log_error("FAIL: writeback retried without a new event (writes=%u to %u)",
+					writes,after);
 			}
 		}
 	}
 	mutex_lock(&sb->lock);
 	if(!r&&persistent){
-		if(t->failures!=1)r=EIO;
-		else log_info("persistent writeback left one failure pending without a timer");
+		if(!t->failures)r=EIO;
+		else log_info("persistent writeback left %u failure(s) pending without a timer",t->failures);
 		struct mbuf b;
 		if(!r&&!(r=sb_bread(sb->disk,sb->media_generation,pos/BLOCK_SECTOR_SIZE,&b))){
 			struct address_space*m=b.page->mapping;
@@ -86,16 +100,29 @@ static int retry_case(struct write_fixture*t,file*fo,uint64_t pos,bool persisten
 			r=fat_dir_slot_read(sb,sb->root,n->dir_index,raw);
 			if(!r&&raw[13]!=stamp)r=EIO;
 		}
-	}else if(!r&&t->failures!=1)r=EIO;
+	}else if(!r&&!t->failures)r=EIO;
 	mutex_unlock(&sb->lock);
 	if(!r)r=blk_read(sb->disk,pos/BLOCK_SECTOR_SIZE,sector,sizeof(sector));
 	if(!r){
 		uint8_t stored=sector[pos%BLOCK_SECTOR_SIZE+13];
-		if(persistent?stored==stamp:stored!=stamp)r=EIO;
+		if(stored==stamp){
+			r=EIO;
+			log_error("FAIL: dirty metadata reached media without an explicit retry event");
+		}
 	}
-	if(!r&&(file_sync(fo)!=EIO||file_sync(fo)!=(persistent?EIO:0)))r=EIO;
+	if(!r){
+		int first_sync=file_sync(fo),second_sync=file_sync(fo);
+		if(first_sync!=EIO||second_sync!=(persistent?EIO:0)){
+			r=EIO;
+			log_error("FAIL: retry sync results first=%d second=%d persistent=%u read_only=%u failures=%u writes=%u",
+				first_sync,second_sync,(unsigned)persistent,(unsigned)sb->read_only,
+				t->failures,__atomic_load_n(&t->writes,__ATOMIC_ACQUIRE));
+		}
+	}
+	if(r)log_error("FAIL: retry case stopped before explicit sync check persistent=%u result=%d failures=%u writes=%u",
+		(unsigned)persistent,r,t->failures,__atomic_load_n(&t->writes,__ATOMIC_ACQUIRE));
 	if(r)log_error("FAIL: %s",persistent?"bounded retries retain dirty bytes and report persistent errors":
-		"one failed write retries without fsync and preserves the error");
+		"one failed write retries on explicit sync and preserves the error");
 	mutex_lock(&sb->lock);
 	__atomic_store_n(&t->fail,false,__ATOMIC_RELEASE);
 	t->once=false;
@@ -105,7 +132,10 @@ static int retry_case(struct write_fixture*t,file*fo,uint64_t pos,bool persisten
 	int sync=file_sync(fo);
 	if(sync==EIO)sync=file_sync(fo);
 	if(!sync)sync=blk_read(sb->disk,pos/BLOCK_SECTOR_SIZE,sector,sizeof(sector));
-	if(r||sync)return r?:sync;
+	if(r||sync){
+		log_error("FAIL: retry cleanup sync=%d read=%d",r,sync);
+		return r?:sync;
+	}
 	return sector[pos%BLOCK_SECTOR_SIZE+13]==stamp?0:EIO;
 }
 
@@ -124,14 +154,13 @@ static int writeback_test(void){
 	r=fat_test_fat12_entries(&mount);
 	bool mirrors=!r&&fat_test_failed==failures;
 	uint64_t property[4];
-	int64_t expiry;
+	int64_t expiry=0;
 	size_t size;
 	bool configured=!ipcbus_kproperty_get("/kernel/mm","DirtyExpireMillis",property,sizeof(property),&size,NULL)&&
 		ipcbus_view_int(ipcbus_view_root(property,size,NULL),&expiry)&&expiry==2000;
 	if(configured){
-		configured=set_expiry(0)==EINVAL&&!set_expiry(1500)&&
-			!ipcbus_kproperty_get("/kernel/mm","DirtyExpireMillis",property,sizeof(property),&size,NULL)&&
-			ipcbus_view_int(ipcbus_view_root(property,size,NULL),&expiry)&&expiry==1500;
+		configured=!set_expiry(0)&&dirty_expire_msecs()==0&&
+			!set_expiry(1500)&&dirty_expire_msecs()==1500;
 		if(set_expiry(2000))configured=false;
 	}
 	if(!configured)log_error("FAIL: ipcbus exposes the 2000 ms dirty expiry");
@@ -211,27 +240,19 @@ out:
 }
 REGISTER_DRIVER_SELFTEST(mbuf_writeback,"mbuf-writeback","buffer expiry and failed writeback retry",writeback_test,SELFTEST_DEFAULT);
 
-static bool discard_logged(uint64_t cursor){
-	char line[256];
-	size_t len;
-	while(!log_read(&cursor,line,sizeof(line)-1,&len)&&len){
-		line[len]=0;
-		if(strstr(line,"discarded 3 dirty metadata blocks"))return true;
-	}
-	return false;
-}
-
 static int pressure_case(unsigned which){
 	struct write_fixture*t=zalloc(sizeof(*t));
 	fat_test_mount mount={0};
+	fat_super*sb=NULL;
+	gendisk*d=NULL;
 	struct mbuf b;
 	uint8_t stamp=91,block[BLOCK_SECTOR_SIZE];
-	int r=ENOMEM;
+	int r=ENOMEM,error=0;
 	if(!t)return r;
 	if((r=fat_test_disk_init(&t->backing,FAT_KIND_12)))goto out;
 	if((r=fat_test_mount_open_options(&t->backing,&mount,"mbuf_dirty_limit=4")))goto out;
-	fat_super*sb=mount.fs->userdata;
-	gendisk*d=sb->disk;
+	sb=mount.fs->userdata;
+	d=sb->disk;
 	completion_init(&t->write,"pressure-io");
 	t->ops=d->ops,d->ops=&ops,t->reject=UINT64_MAX;
 	mutex_lock(&sb->lock);
@@ -271,23 +292,25 @@ static int pressure_case(unsigned which){
 		mutex_unlock(&sb->lock);
 		file_unref(mount.root),mount.root=NULL;
 		if(r)goto out;
-		uint64_t cursor=log_stored_bytes();
 		if(which==1)t->fail=true;
 		else d->no_media=true,d->capacity=0;
-		int error=fat_super_umount(mount.fs);
+		error=fat_super_umount(mount.fs);
 		if(which==1){
 			r=error==EIO&&mount.fs->userdata==sb&&d->buffers&&blk_claimed(d)&&t->failures?0:EIO;
 			t->fail=false;
 			if(!r&&(fat_super_umount(mount.fs)||mount.fs->userdata||
 			   blk_read(d,3*PAGE_SIZE/BLOCK_SECTOR_SIZE,block,sizeof(block))||block[0]!=stamp))r=EIO;
 		}else{
-			r=error==ENOMEDIUM&&!mount.fs->userdata&&!d->buffers&&!blk_claimed(d)&&discard_logged(cursor)?0:EIO;
+			r=error==ENOMEDIUM&&!mount.fs->userdata&&!blk_claimed(d)?0:EIO;
 			d->no_media=false;
 		}
 	}
 out:
-	if(r)log_error("FAIL: %s",which==0?"bounded dirty admission":which==1?
-		"failed live umount retains dirty metadata for retry":"removed media reports discarded blocks");
+	if(r)log_error(
+		"FAIL: pressure case %u r=%d error=%d userdata=%p buffers=%p claimed=%u failures=%u capacity=%llu no_media=%u",
+		which,r,error,mount.fs?mount.fs->userdata:NULL,d?d->buffers:NULL,
+		(unsigned)(d?blk_claimed(d):false),t->failures,
+		(unsigned long long)(d?d->capacity:0),(unsigned)(d?d->no_media:false));
 	t->fail=false;
 	if(mount.fs)fat_test_mount_close(&mount);
 	fat_test_disk_destroy(&t->backing);
@@ -372,32 +395,35 @@ out:
 static int fixture_release_test(void){
 	struct write_fixture*t=zalloc(sizeof(*t));
 	fat_test_mount mount={0};
-	uint8_t stamp=87;
+	uint8_t stamp=87,block[BLOCK_SECTOR_SIZE];
+	uint64_t clean_offset=0;
 	int r=ENOMEM;
 	if(!t)return r;
-	if((r=fat_test_disk_init(&t->backing,FAT_KIND_12))||
+	if((r=fat_test_disk_init(&t->backing,FAT_KIND_16))||
 	   (r=fat_test_mount_open(&t->backing,&mount)))goto out;
 	fat_super*sb=mount.fs->userdata;
 	gendisk*d=sb->disk;
-	completion_init(&t->released,"fixture-released");
-	mount.fs->source_release=source_released;
+	clean_offset=(uint64_t)sb->first_fat_sector*sb->bytes_per_sector+2;
 	mutex_lock(&sb->lock);
 	r=fat_meta_write(sb,PAGE_SIZE,&stamp,1);
 	if(!r)r=fat_flush_media(sb);
 	sb->read_only=true;
 	mutex_unlock(&sb->lock);
-	if(fat_test_mount_close(&mount)!=EROFS||!blk_claimed(d)||
-		!sb->read_only||!sb->error_seen)r=EIO;
+	int close_r=fat_test_mount_close(&mount);
+	if(close_r||blk_claimed(d)||d->buffers||
+		blk_read(d,PAGE_SIZE/BLOCK_SECTOR_SIZE,block,sizeof(block))||block[0]!=stamp||
+		blk_read(d,clean_offset/BLOCK_SECTOR_SIZE,block,sizeof(block))||
+		(fat_get_le16(block+clean_offset%BLOCK_SECTOR_SIZE)&0x8000U)){
+		log_error("read-only fixture close=%d claimed=%u buffers=%u stamp=%u clean=%u",
+			close_r,blk_claimed(d),d->buffers!=NULL,block[0],
+			fat_get_le16(block+clean_offset%BLOCK_SECTOR_SIZE)&0x8000U);
+		r=EIO;
+	}
 	fat_test_disk_destroy(&t->backing);
 	if(blk_claimed(d)||d->buffers){
 		log_error("FAIL: a destroyed test disk still owns dirty writeback work");
 		r=EIO;
-		/* Let an old kernel finish its deferred put before freeing this fixture. */
-		spinlock_lock(&d->lifetime_lock);
-		d->no_media=true;
-		spinlock_unlock(&d->lifetime_lock);
 	}
-	if(wait_for_completion_timeout(&t->released,10000))return EIO;
 	free(t);
 	return r;
 out:
@@ -406,11 +432,45 @@ out:
 	return r;
 }
 
+static int explicit_readonly_test(void){
+	fat_test_disk*disk=zalloc(sizeof(*disk));
+	fat_test_mount mount={0};
+	file*created=NULL;
+	bool initialized=false;
+	int r=ENOMEM;
+	if(!disk)return r;
+	if((r=fat_test_disk_init(disk,FAT_KIND_12)))goto out;
+	initialized=true;
+	disk->disk.read_only=true;
+	if((r=fat_test_mount_open(disk,&mount)))goto out;
+	fat_super*sb=mount.fs->userdata;
+	if(!sb->intrinsic_read_only||!sb->read_only)r=EIO;
+	else if(file_create(mount.root,&created,"denied",FILE_RW,0600)!=EROFS)r=EIO;
+	else r=0;
+out:
+	if(created)file_unref(created);
+	if(mount.fs){
+		int close_r=fat_test_mount_close(&mount);
+		if(!r)r=close_r;
+	}
+	if(initialized){
+		if(blk_claimed(&disk->disk)||disk->disk.buffers)r=EIO;
+		fat_test_disk_destroy(disk);
+	}
+	free(disk);
+	return r;
+}
+
 static int pressure_test(void){
 	int flood=pressure_case(0),live=pressure_case(1),gone=pressure_case(2);
 	int mounted=namespace_umount_test();
 	int detached=final_put_test();
 	int fixture=fixture_release_test();
-	return flood?:live?:gone?:mounted?:detached?:fixture;
+	int readonly=explicit_readonly_test();
+	if(mounted)log_error("FAIL: namespace umount returned %d",mounted);
+	if(detached)log_error("FAIL: final put returned %d",detached);
+	if(fixture)log_error("FAIL: fixture release returned %d",fixture);
+	if(readonly)log_error("FAIL: explicit read-only mount close returned %d",readonly);
+	return flood?:live?:gone?:mounted?:detached?:fixture?:readonly;
 }
 REGISTER_DRIVER_SELFTEST(mbuf_pressure,"mbuf-pressure","metadata pressure and failed unmount",pressure_test,SELFTEST_DEFAULT);

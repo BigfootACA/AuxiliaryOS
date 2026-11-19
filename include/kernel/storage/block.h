@@ -25,8 +25,10 @@
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/rwsem.h>
+#include<kernel/task/workqueue.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/fs/devtmpfs.h>
+#include<kernel/mm/page.h>
 #include<kernel/storage/block-partition.h>
 #ifdef __cplusplus
 extern "C"{
@@ -85,6 +87,7 @@ typedef struct blk_crypto_keyslot blk_crypto_keyslot;
 typedef struct blk_crypto_profile blk_crypto_profile;
 typedef struct blk_crypto_ll_ops blk_crypto_ll_ops;
 typedef struct sysfs_attribute sysfs_attribute;
+typedef struct queue_limits queue_limits;
 typedef void(*bio_end_io_t)(bio*bio);
 
 typedef struct blk_cpu_stats{
@@ -180,7 +183,14 @@ struct blk_crypto_profile{
 struct bio_vec{
 	void*data;
 	size_t len;
+	page*page;
+	size_t offset;
 };
+
+header_func void*bio_vec_data(const bio_vec*vec){
+	if(!vec)return NULL;
+	return vec->page?(uint8_t*)page_to_virt(vec->page)+vec->offset:vec->data;
+}
 
 struct bio{
 	gendisk*disk;
@@ -191,11 +201,19 @@ struct bio{
 	size_t bytes;
 	int status;
 	completion done;
+	completion*waiter;
+	int*wait_status;
+	/* Keep this BIO and its vectors alive through end_io and until @done is
+	 * published. An asynchronous owner using a private end_io signal must
+	 * retain them until the core completes @done; waited callers keep them
+	 * until the wait returns. */
 	bio_end_io_t end_io;
 	void*private;
 	void*holder;
 	/* The originating raw write may pass mounted claims in stacked layers. */
 	bool raw_write_unprotected;
+	bio*bi_next;
+	request*request;
 	bio_crypt_ctx*crypt_ctx;
 	uint32_t crypt_flags;
 	void*crypt_default_key_owner;
@@ -209,18 +227,40 @@ struct bio{
 };
 
 struct request{
-	bio*bio;
+	bio*bios,*bio_tail;
+	bio dispatch;
+	bio_vec*vecs;
+	request_queue*queue;
 	request*next;
-	completion done;
+	sector_t sector;
+	size_t bytes,vec_count;
+	uint64_t start_time;
+	bio_op op;
+	int status;
+	unsigned state;
+	bool extended_verify;
 	bio_crypt_ctx*crypt_ctx;
 	blk_crypto_keyslot*crypt_keyslot;
+};
+
+struct queue_limits{
+	uint64_t max_sectors;
+	unsigned max_segments;
+	size_t max_segment_size;
+	unsigned logical_block_size,physical_block_size;
+	unsigned dma_alignment,virt_boundary;
 };
 
 struct request_queue{
 	spinlock lock;
 	request*head;
 	request*tail;
-	bool active;
+	request*completed_head;
+	request*completed_tail;
+	unsigned in_flight,queue_depth;
+	queue_limits limits;
+	work_struct work;
+	work_struct progress_work,complete_work;
 	blk_crypto_profile*crypto_profile;
 	bool crypto_passthrough;
 };
@@ -370,6 +410,7 @@ struct gendisk{
 	bool registered;
 	bool registry_registered;
 	bool removing;
+	bool removal_pending;
 	bool remove_active;
 	uint64_t registry_id;
 	spinlock stat_lock;
@@ -411,6 +452,7 @@ extern blk_disk_identity*blk_disk_identity_get(gendisk*disk);
 extern void blk_disk_identity_put(gendisk*disk);
 extern void bio_endio(bio*bio,int status);
 extern int submit_bio(bio*bio);
+extern int submit_bio_wait(bio*bio);
 extern int blk_crypto_init_key(
 	blk_crypto_key*key,const uint8_t*key_bytes,size_t key_size,
 	blk_crypto_key_type key_type,blk_crypto_mode_num crypto_mode,

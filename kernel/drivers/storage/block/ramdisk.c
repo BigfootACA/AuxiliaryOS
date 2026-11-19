@@ -27,8 +27,8 @@ static int ramdisk_submit(gendisk*d,bio*b){
 	if(unlikely(base>rd->bytes||b->bytes>rd->bytes-base))RET(EIO);
 	off=(size_t)base;
 	for(i=0;i<b->vec_count;i++){
-		if(b->op==BIO_WRITE)memcpy(rd->data+off,b->vecs[i].data,b->vecs[i].len);
-		else memcpy(b->vecs[i].data,rd->data+off,b->vecs[i].len);
+		if(b->op==BIO_WRITE)memcpy(rd->data+off,bio_vec_data(&b->vecs[i]),b->vecs[i].len);
+		else memcpy(bio_vec_data(&b->vecs[i]),rd->data+off,b->vecs[i].len);
 		off+=b->vecs[i].len;
 	}
 	bio_endio(b,0);

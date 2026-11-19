@@ -92,8 +92,7 @@ static int dm_submit_child(
 		child.crypt_ctx=&context;
 	}
 	child.sector=physical;
-	r=submit_bio(&child);
-	return r;
+	return submit_bio_wait(&child);
 }
 
 static int linear_io(dm_target*target,bio*parent,sector_t sector,void*data,size_t bytes,size_t bio_offset){

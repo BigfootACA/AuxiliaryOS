@@ -21,7 +21,7 @@
 static void nvme_copy_to_buffer(nvme_controller*c,bio*b){
 	size_t offset=0;
 	for(size_t i=0;i<b->vec_count;i++){
-		memcpy((uint8_t*)c->data_buffer+offset,b->vecs[i].data,b->vecs[i].len);
+		memcpy((uint8_t*)c->data_buffer+offset,bio_vec_data(&b->vecs[i]),b->vecs[i].len);
 		offset+=b->vecs[i].len;
 	}
 }
@@ -29,7 +29,7 @@ static void nvme_copy_to_buffer(nvme_controller*c,bio*b){
 static void nvme_copy_from_buffer(nvme_controller*c,bio*b){
 	size_t offset=0;
 	for(size_t i=0;i<b->vec_count;i++){
-		memcpy(b->vecs[i].data,(uint8_t*)c->data_buffer+offset,b->vecs[i].len);
+		memcpy(bio_vec_data(&b->vecs[i]),(uint8_t*)c->data_buffer+offset,b->vecs[i].len);
 		offset+=b->vecs[i].len;
 	}
 }

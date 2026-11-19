@@ -16,6 +16,7 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/storage/mmc.h>
 #include<kernel/storage/block.h>
+#include<kernel/storage/block-registry.h>
 
 #define EMMC_TEST_OPCODES 32U
 #define EMMC_TEST_EXT_CSD_REV 192U
@@ -440,7 +441,10 @@ static gendisk *emmc_test_disk(emmc_test*t){
 		gendisk*disk;
 		snprintf(name,sizeof(name),"mmcblk%u",i);
 		if((disk=blk_disk_get_by_name(name))){
-			if(disk->private==t->host.card->priv)return disk;
+			if(disk->private==t->host.card->priv){
+				blk_disk_probe_stop(disk);
+				return disk;
+			}
 			blk_disk_put(disk);
 		}
 	}
@@ -483,11 +487,16 @@ static void emmc_test_block(emmc_test*t){
 		(void)mmc_remove_host(&t->host);
 		return;
 	}
-	vec=(bio_vec){buffer,8*512};
+	vec=(bio_vec){.data=buffer,.len=8*512};
 	request=(bio){.disk=disk,.op=BIO_READ,.sector=100,.bytes=8*512,
 		.vecs=&vec,.vec_count=1};
 	t->count=t->read_blocks=0,t->stop_seen=false;
-	r=submit_bio(&request);
+	r=submit_bio_wait(&request);
+	if(r||request.status||t->read_arg!=100||t->read_blocks!=8){
+		unsigned opcode=t->count?t->opcodes[t->count-1U]:0U;
+		log_error("eMMC read fixture status=%d bio=%d arg=%u blocks=%u count=%u opcode=%u stop=%u",
+			r,request.status,t->read_arg,t->read_blocks,t->count,opcode,t->stop_seen);
+	}
 	check(!r&&!request.status&&t->read_arg==100&&t->read_blocks==8,
 	      "an eMMC read uses sector addressing and multiple blocks");
 	check(!r&&t->count>=1&&t->opcodes[t->count-1]==18&&t->stop_seen,
@@ -498,29 +507,29 @@ static void emmc_test_block(emmc_test*t){
 	check(pattern,"the eMMC read copies the card payload into the bio");
 
 	memset(buffer,0,512);
-	vec=(bio_vec){buffer,512};
+	vec=(bio_vec){.data=buffer,.len=512};
 	request=(bio){.disk=disk,.op=BIO_READ,.sector=7,.bytes=512,
 		.vecs=&vec,.vec_count=1};
 	t->count=0,t->stop_seen=false;
-	r=submit_bio(&request);
+	r=submit_bio_wait(&request);
 	check(!r&&!request.status&&t->read_blocks==1&&t->count>=1&&
 	      t->opcodes[t->count-1]==17&&!t->stop_seen,
 	      "a single-sector eMMC read uses CMD17 without CMD12");
 
-	vec=(bio_vec){buffer,2*512};
+	vec=(bio_vec){.data=buffer,.len=2*512};
 	request=(bio){.disk=disk,.op=BIO_READ,
 		.sector=disk->capacity-1,.bytes=2*512,
 		.vecs=&vec,.vec_count=1};
 	t->count=0;
-	check(submit_bio(&request)==EIO,
+	check(submit_bio_wait(&request)==EIO,
 	      "a read past the end of the eMMC is failed without I/O");
 
 	t->host.max_req_size=4096;
-	vec=(bio_vec){buffer,512};
+	vec=(bio_vec){.data=buffer,.len=512};
 	request=(bio){.disk=disk,.op=BIO_READ,.sector=0,.bytes=512,
 		.vecs=&vec,.vec_count=1};
 	t->read_blocks=0;
-	check(!submit_bio(&request)&&t->read_blocks==1,
+	check(!submit_bio_wait(&request)&&t->read_blocks==1,
 	      "a request-size limit still allows one sector");
 
 	check(mmc_detach(&t->host)==EBUSY&&t->host.card,
@@ -870,7 +879,7 @@ static void emmc_test_crypto(emmc_test*t){
 	gendisk*disk=emmc_test_disk(t);
 	check(disk!=NULL,"the crypto disk appears in the block registry");
 	if(disk){
-		bio_vec vec={buffer,32*512};
+		bio_vec vec={.data=buffer,.len=32*512};
 		bio request={.disk=disk,.op=BIO_READ,.sector=0,.bytes=32*512,
 			.vecs=&vec,.vec_count=1};
 		uint64_t dun[BLK_CRYPTO_DUN_ARRAY_SIZE]={0};
@@ -882,7 +891,7 @@ static void emmc_test_crypto(emmc_test*t){
 		      "acquire the keyslot for the submitted BIO");
 		if(!r){
 			request.crypt_keyslot=slot;
-			check(!submit_bio(&request)&&!request.status,
+			check(!submit_bio_wait(&request)&&!request.status,
 			      "an encrypted BIO is read through the split path");
 			check(t->crypto_prepares==4&&t->crypto_finishes==4&&
 			      t->crypto_dun[0]==0U&&t->crypto_dun[1]==1U&&

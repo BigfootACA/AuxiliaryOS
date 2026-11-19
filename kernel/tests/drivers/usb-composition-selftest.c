@@ -633,7 +633,7 @@ static int source_submit(gendisk*disk,bio*b){
 	int r=b->op==BIO_READ?0:EROFS;
 	(void)disk;
 	for(size_t i=0;!r&&i<b->vec_count;i++){
-		uint8_t*p=b->vecs[i].data;
+		uint8_t*p=bio_vec_data(&b->vecs[i]);
 		for(size_t j=0;j<b->vecs[i].len;j++)p[j]=source_byte(offset++);
 	}
 	bio_endio(b,r);

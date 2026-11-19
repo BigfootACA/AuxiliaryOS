@@ -59,7 +59,7 @@ static size_t iter_segment(struct iov_iter*i,uintn_t*address){
 				base=(uintn_t)i->kvec->iov_base;length=i->kvec->iov_len;
 				break;
 			case ITER_BVEC:
-				base=(uintn_t)i->bvec->data;length=i->bvec->len;
+				base=(uintn_t)bio_vec_data(i->bvec);length=i->bvec->len;
 				break;
 			default:return 0;
 		}

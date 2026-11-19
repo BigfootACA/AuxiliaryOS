@@ -480,7 +480,7 @@ static __attribute__((noinline)) void dm_split_skip_test(
 	first=NULL;second=NULL;
 	request.disk=disk;
 	verify(!fscrypt_bio_set_ctx(&request,&inode,file_key,dun),"authorize fscrypt file context");
-	r=submit_bio(&request);
+	r=submit_bio_wait(&request);
 	verify(r==EEXIST&&!request.crypt_flags&&!request.crypt_default_key_owner,
 		"reject a different default-key target after consuming the parent marker");
 	bio_crypt_free_ctx(&request);
@@ -507,7 +507,7 @@ static __attribute__((noinline)) void dm_multiunit_skip_test(gendisk*disk,
 		request=(bio){.disk=disk,.op=BIO_WRITE,.vecs=&vec,.vec_count=1};
 		verify(!fscrypt_bio_set_ctx(&request,&inode,file_key,dun),
 			"authorize a multi-unit fscrypt write");
-		verify(!submit_bio(&request),length==8192?
+		verify(!submit_bio_wait(&request),length==8192?
 			"write two data units through one default-key target":
 			"write three data units through one default-key target");
 		bio_crypt_free_ctx(&request);
@@ -515,7 +515,7 @@ static __attribute__((noinline)) void dm_multiunit_skip_test(gendisk*disk,
 		request=(bio){.disk=disk,.op=BIO_READ,.vecs=&vec,.vec_count=1};
 		verify(!fscrypt_bio_set_ctx(&request,&inode,file_key,dun),
 			"authorize a multi-unit fscrypt read");
-		verify(!submit_bio(&request)&&!memcmp(data,output,length),length==8192?
+		verify(!submit_bio_wait(&request)&&!memcmp(data,output,length),length==8192?
 			"read two data units through one default-key target":
 			"read three data units through one default-key target");
 		bio_crypt_free_ctx(&request);
@@ -851,11 +851,11 @@ static __attribute__((noinline)) void dm_default_key_test(unsigned*passed,unsign
 	vec=(bio_vec){.data=raw,.len=4096};
 	request=(bio){.disk=mapped,.sector=0,.op=BIO_WRITE,.vecs=&vec,.vec_count=1,
 		.holder=&target,.crypt_flags=BIO_CRYPT_RAW_VIEW};
-	verify(!submit_bio(&request)&&!blk_read(source,0,output,4096)&&
+	verify(!submit_bio_wait(&request)&&!blk_read(source,0,output,4096)&&
 		!memcmp(raw,output,4096),"write raw view through default-key mapping");
 	request=(bio){.disk=mapped,.sector=0,.op=BIO_READ,.vecs=&vec,.vec_count=1,
 		.holder=&target,.crypt_flags=BIO_CRYPT_RAW_VIEW};
-	verify(!submit_bio(&request)&&!memcmp(raw,output,4096),"read raw view through default-key mapping");
+	verify(!submit_bio_wait(&request)&&!memcmp(raw,output,4096),"read raw view through default-key mapping");
 	blk_release_range(mapped,&target,0,32);
 	verify(!blk_claim_range(mapped,&target,0,32),"claim mapped default-key range again");
 	blk_release_range(mapped,&target,0,32);
@@ -895,25 +895,25 @@ static __attribute__((noinline)) void dm_default_key_test(unsigned*passed,unsign
 	vec=(bio_vec){.data=data,.len=4096};
 	request=(bio){.disk=mapped,.sector=8,.op=BIO_WRITE,.vecs=&vec,.vec_count=1,
 		.crypt_flags=BIO_CRYPT_SKIP_DEFAULT_KEY};
-	verify(submit_bio(&request)==EINVAL,"reject skip without file context");
+	verify(submit_bio_wait(&request)==EINVAL,"reject skip without file context");
 	verify(!bio_crypt_set_ctx(&request,&file_key,file_dun),"attach file crypt context");
-	verify(submit_bio(&request)==EINVAL,"reject a generic context claiming the skip marker");
+	verify(submit_bio_wait(&request)==EINVAL,"reject a generic context claiming the skip marker");
 	bio_crypt_free_ctx(&request);
 	request.crypt_flags=0;
 	verify(!fscrypt_bio_set_ctx(&request,&inode,&file_key,file_dun),
 		"attach an fscrypt-owned file context");
 	verify(dm_test_clone_file_context(&request,&inode),"clone file context and skip flag");
 	request.crypt_flags=0;
-	verify(submit_bio(&request)==EEXIST,"reject file context without skip flag");
+	verify(submit_bio_wait(&request)==EEXIST,"reject file context without skip flag");
 	request.crypt_flags=BIO_CRYPT_SKIP_DEFAULT_KEY;
-	verify(!submit_bio(&request),"write file data with metadata encryption skipped");
+	verify(!submit_bio_wait(&request),"write file data with metadata encryption skipped");
 	verify(!blk_read(source,8,raw,4096)&&!memcmp(raw,file_expected,sizeof(file_expected)),"match host file-key AES-XTS vector");
 	request.op=BIO_READ;vec.data=output;
 	request.crypt_flags=BIO_CRYPT_SKIP_DEFAULT_KEY;
-	verify(!submit_bio(&request)&&!memcmp(data,output,4096),"read file data with file key and DUN");
+	verify(!submit_bio_wait(&request)&&!memcmp(data,output,4096),"read file data with file key and DUN");
 	request.crypt_ctx->bc_dun[0]++;
 	request.crypt_flags=BIO_CRYPT_SKIP_DEFAULT_KEY;
-	verify(!submit_bio(&request)&&memcmp(data,output,4096),"wrong file DUN produces different plaintext");
+	verify(!submit_bio_wait(&request)&&memcmp(data,output,4096),"wrong file DUN produces different plaintext");
 	bio_crypt_free_ctx(&request);
 	dm_split_skip_test(&params,&key,&file_key,passed,failed);
 	nestedref=blk_disk_get_by_name(mapped->name);
@@ -1041,19 +1041,19 @@ static void dm_default_key_claim_test(unsigned*passed,unsigned*failed){
 	vec=(bio_vec){.data=data,.len=4096};
 	request=(bio){.disk=mapped,.sector=0,.op=BIO_WRITE,.vecs=&vec,.vec_count=1,
 		.bytes=4096};
-	r=submit_bio(&request);
+	r=submit_bio_wait(&request);
 	if(r)log_error("dm translated metadata before claim errno=%d",r);
 	verify(!r,"write metadata before translated claim");
 	verify(!blk_claim_range(mapped,&target,0,48),"claim translated dm range");
 	request=(bio){.disk=mapped,.sector=40,.op=BIO_WRITE,.vecs=&vec,.vec_count=1,
 		.bytes=4096,.holder=&target};
-	r=submit_bio(&request);
+	r=submit_bio_wait(&request);
 	if(r)log_error("dm translated metadata under claim errno=%d",r);
 	verify(!r,"write metadata at mapped tail under claim");
 	vec.data=raw;
 	request=(bio){.disk=mapped,.sector=40,.op=BIO_WRITE,.vecs=&vec,.vec_count=1,
 		.bytes=4096,.holder=&target,.crypt_flags=BIO_CRYPT_RAW_VIEW};
-	r=submit_bio(&request);
+	r=submit_bio_wait(&request);
 	if(r)log_error("dm translated raw under claim errno=%d",r);
 	verify(!r,"write raw view at mapped tail under claim");
 	r=blk_write_owner(source,56,data,4096,&key);
@@ -1272,17 +1272,17 @@ static void dm_default_key_wrapped_test(unsigned*passed,unsigned*failed){
 	request.disk=mapped;
 	verify(!fscrypt_bio_set_ctx(&request,&request,&file_key,file_dun),"attach a wrapped file context");
 	unsigned skip_first=fake.submits;
-	r=submit_bio(&request);
+	r=submit_bio_wait(&request);
 	if(r||!dm_wrapped_saw(&fake,skip_first,&input_file,123,UINT_MAX,true))log_info(
 		"wrapped skip r=%d submits=%u",r,fake.submits);
 	verify(!r&&dm_wrapped_saw(&fake,skip_first,&input_file,123,UINT_MAX,true),
 		"forward a skipped wrapped file context unchanged");
 	request.crypt_flags=0;
-	verify(submit_bio(&request)==EEXIST,"reject a file context without the skip marker");
+	verify(submit_bio_wait(&request)==EEXIST,"reject a file context without the skip marker");
 	bio_crypt_free_ctx(&request);
 	request.crypt_flags=BIO_CRYPT_RAW_VIEW;
 	unsigned raw_first=fake.submits;
-	verify(!submit_bio(&request)&&dm_wrapped_saw(&fake,raw_first,NULL,0,0,false),
+	verify(!submit_bio_wait(&request)&&dm_wrapped_saw(&fake,raw_first,NULL,0,0,false),
 		"forward a raw view without a key context");
 	verify(!dm_wrapped_evict_wait(&fake.profile,fake.last_programmed),"evict the idle wrapped file key");
 
@@ -1314,13 +1314,13 @@ static void dm_default_key_wrapped_test(unsigned*passed,unsigned*failed){
 	request.disk=mapped,request.crypt_flags=BIO_CRYPT_SKIP_DEFAULT_KEY;
 	verify(!fscrypt_bio_set_ctx(&request,&request,&file_key,file_dun),"attach first skip file key");
 	unsigned shared_first=fake.submits;
-	verify(!submit_bio(&request)&&dm_wrapped_saw(&fake,shared_first,&input_file,123,UINT_MAX,true),
+	verify(!submit_bio_wait(&request)&&dm_wrapped_saw(&fake,shared_first,&input_file,123,UINT_MAX,true),
 		"a one-slot profile still serves a skipped file key");
 	bio_crypt_free_ctx(&request);
 	request.disk=outer,request.crypt_flags=BIO_CRYPT_SKIP_DEFAULT_KEY;
 	verify(!fscrypt_bio_set_ctx(&request,&request,&file_key2,file_dun2),"attach second skip file key");
 	unsigned shared_second=fake.submits;
-	verify(!submit_bio(&request)&&dm_wrapped_saw(&fake,shared_second,&input_file2,124,UINT_MAX,true),
+	verify(!submit_bio_wait(&request)&&dm_wrapped_saw(&fake,shared_second,&input_file2,124,UINT_MAX,true),
 		"two full mappings still serve a different skipped file key");
 	bio_crypt_free_ctx(&request);
 	verify(!dm_wrapped_remove_wait(&outer),"remove second shared-slot mapping");
@@ -1347,7 +1347,7 @@ static void dm_default_key_wrapped_test(unsigned*passed,unsigned*failed){
 	request.disk=mapped,request.crypt_flags=BIO_CRYPT_SKIP_DEFAULT_KEY;
 	verify(!fscrypt_bio_set_ctx(&request,&request,&file_key,file_dun),"attach one-slot skip file key");
 	unsigned one_first=one.submits;
-	verify(!submit_bio(&request)&&dm_wrapped_saw(&one,one_first,&input_file,123,UINT_MAX,true),
+	verify(!submit_bio_wait(&request)&&dm_wrapped_saw(&one,one_first,&input_file,123,UINT_MAX,true),
 		"a one-slot profile serves skip without deadlocking removal");
 	bio_crypt_free_ctx(&request);
 	verify(!blk_crypto_evict_key(&one.profile,one.last_programmed),"evict the one-slot file key");

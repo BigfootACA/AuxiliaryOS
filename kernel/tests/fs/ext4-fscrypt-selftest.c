@@ -277,6 +277,7 @@ static int fscrypt_ext4_selftest(void){
 		damage_r=ext_block_alloc(sb,&unexpected_block);
 	}
 	mutex_unlock(&sb->lock);
+	if(!damage_r)buffer_written_flush(sb->disk);
 	free(bitmap);
 	if(!check(!sync_r,"sync ext4 metadata before damage injection"))goto out;
 	if(!check(damage_r==EIO&&sb->read_only,

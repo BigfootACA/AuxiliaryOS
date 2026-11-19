@@ -66,7 +66,7 @@ static int submit(gendisk*d,bio*b){
 	if(b->op!=BIO_READ||!b->crypt_ctx||b->crypt_ctx->bc_key!=&f->view.key||
 		!b->crypt_keyslot||blk_crypto_keyslot_index(b->crypt_keyslot)||
 		b->sector!=f->expected_sector||b->crypt_ctx->bc_dun[0]!=f->expected_dun)f->bad++;
-	for(size_t i=0;i<b->vec_count;i++)memset(b->vecs[i].data,0x35,b->vecs[i].len);
+	for(size_t i=0;i<b->vec_count;i++)memset(bio_vec_data(&b->vecs[i]),0x35,b->vecs[i].len);
 	bio_endio(b,0);
 	return 0;
 }
@@ -396,11 +396,11 @@ static int storage_readonly_selftest(void){
 			blk_readonly_window_contains(&policy,&disk,51007,1)&&
 			!blk_readonly_window_contains(&policy,&disk,51008,1),
 			"block policy admits only whole listed ranges");
-		check(!submit_bio(&bio),"direct BIO write is admitted only inside the exact block window");
+		check(!submit_bio_wait(&bio),"direct BIO write is admitted only inside the exact block window");
 		memzero(&bio,sizeof(bio));
 		bio.disk=&disk,bio.sector=53000,bio.op=BIO_WRITE,bio.vecs=&vec,bio.vec_count=1,
 			bio.bytes=sizeof(data);
-		check(submit_bio(&bio)==EROFS,"direct BIO write outside the exact block window is refused");
+		check(submit_bio_wait(&bio)==EROFS,"direct BIO write outside the exact block window is refused");
 	}
 	static const struct{uint8_t op,size;unsigned bytes;} cases[]={
 		{0,6,0},{3,6,18},{0x1a,6,4},{0x5a,10,8},{0x12,6,36},{0x25,10,8},{0x9e,16,32},{0xa0,12,(SCSI_MAX_LUNS+1)*8},
@@ -459,7 +459,7 @@ static int storage_readonly_selftest(void){
 		check(!blk_crypto_profile_destroy(&f->profile),"destroy emptied profile");
 		check(!init(f)&&!blk_crypto_readonly_start(&f->view),"new fixture for mutation refusal");
 		bio b={.disk=&f->view.disk,.op=op};
-		check(submit_bio(&b)==EROFS&&blk_readonly_stopped(&f->policy)&&!f->reads,"WRITE FLUSH and RESET fail before dispatch");
+		check(submit_bio_wait(&b)==EROFS&&blk_readonly_stopped(&f->policy)&&!f->reads,"WRITE FLUSH and RESET fail before dispatch");
 		check(blk_read(&f->view.disk,0,f->buffer,4096)==EROFS&&!f->reads,"refusal makes subsequent reads terminal");
 		check(!blk_crypto_readonly_destroy(&f->view)&&!blk_crypto_profile_destroy(&f->profile),"cleanup never synthesizes a flush");
 	}

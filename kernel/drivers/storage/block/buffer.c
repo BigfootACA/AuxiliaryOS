@@ -9,8 +9,13 @@ _Static_assert(SECTORS_PER_PAGE<=32,"sector bitmap fits in a folio");
 
 struct bdev_mapping{
 	struct address_space mapping;
+	gendisk*root;
 	unsigned users;
 	uint64_t reclaim_cursor;
+	spinlock written_lock;
+	bool written_busy,written_pending;
+	work_struct written_work;
+	list*writebacks;
 };
 
 struct buffer_range{
@@ -22,6 +27,9 @@ struct buffer_range{
 
 static mutex workers_lock=mutex_initiator("writeback-init");
 static workqueue*writeback_wq;
+static workqueue*written_wq;
+
+static void bdev_written_workfn(work_struct*work);
 
 static gendisk*whole_disk(gendisk*d){
 	while(d->parent)d=d->parent;
@@ -75,7 +83,7 @@ static int submit_buffer(struct mbuf*b,void*holder,const void*data){
 	bio_vec v={.data=(void*)data,.len=b->size};
 	bio io={.disk=b->disk,.sector=b->sector,.op=BIO_WRITE,.vecs=&v,.vec_count=1,
 		.holder=holder,.buffer_write=true};
-	return submit_bio(&io);
+	return submit_bio_wait(&io);
 }
 
 int sync_dirty_buffer(struct mbuf*b,void*holder){
@@ -124,17 +132,24 @@ static const struct address_space_operations buffer_ops={.write_folio=write_buff
 int bdev_mapping_get(gendisk*d){
 	gendisk*root=whole_disk(d);
 	struct bdev_mapping*fresh=NULL;
+	mutex_lock_uninterruptible(&workers_lock);
+	if(!written_wq)written_wq=alloc_ordered_workqueue("buffer-written",WQ_HIGHPRI);
+	mutex_unlock(&workers_lock);
+	if(!written_wq)return ENOMEM;
 	for(;;){
-		spinlock_lock(&root->lifetime_lock);
+		uintn_t flags=spinlock_lock_irqsave(&root->lifetime_lock);
 		if(!root->buffers&&fresh)root->buffers=fresh,fresh=NULL;
 		if(root->buffers){
 			root->buffers->users++;
-			spinlock_unlock(&root->lifetime_lock);
+			spinlock_unlock_irqrestore(&root->lifetime_lock,flags);
 			free(fresh);
 			return 0;
 		}
-		spinlock_unlock(&root->lifetime_lock);
+		spinlock_unlock_irqrestore(&root->lifetime_lock,flags);
 		if(!(fresh=zalloc(sizeof(*fresh))))return ENOMEM;
+		fresh->root=root;
+		spinlock_init(&fresh->written_lock);
+		INIT_WORK(&fresh->written_work,bdev_written_workfn);
 		filemap_init(&fresh->mapping,&buffer_ops,UINT64_MAX);
 	}
 }
@@ -142,10 +157,53 @@ int bdev_mapping_get(gendisk*d){
 void bdev_mapping_put(gendisk*d){
 	gendisk*root=whole_disk(d);
 	struct bdev_mapping*old=NULL;
-	spinlock_lock(&root->lifetime_lock);
+	uintn_t flags=spinlock_lock_irqsave(&root->lifetime_lock);
 	if(!--root->buffers->users)old=root->buffers,root->buffers=NULL;
-	spinlock_unlock(&root->lifetime_lock);
+	spinlock_unlock_irqrestore(&root->lifetime_lock,flags);
 	if(old)filemap_destroy(&old->mapping),free(old);
+}
+
+static void buffer_writeback_register(struct buffer_writeback*wb,gendisk*d){
+	gendisk*root=whole_disk(d);
+	uintn_t flags=spinlock_lock_irqsave(&root->lifetime_lock);
+	if(root->buffers){
+		(void)list_obj_insert(&root->buffers->writebacks,&wb->mapping_node);
+		wb->mapping_registered=true;
+	}
+	spinlock_unlock_irqrestore(&root->lifetime_lock,flags);
+}
+
+static void buffer_writeback_unregister(struct buffer_writeback*wb){
+	gendisk*root=whole_disk(wb->disk);
+	uintn_t flags=spinlock_lock_irqsave(&root->lifetime_lock);
+	if(wb->mapping_registered){
+		(void)list_obj_strip(&root->buffers->writebacks,&wb->mapping_node);
+		wb->mapping_registered=false;
+	}
+	spinlock_unlock_irqrestore(&root->lifetime_lock,flags);
+}
+
+void buffer_release_retry(gendisk*d){
+	gendisk*root=whole_disk(d);
+	uintn_t flags=spinlock_lock_irqsave(&root->lifetime_lock);
+	struct bdev_mapping*cache=root->buffers;
+	for(list*at=cache?list_first(cache->writebacks):NULL;at;at=list_next(at)){
+		struct buffer_writeback*wb=container_of(at,struct buffer_writeback,mapping_node);
+		if(wb->release_event)wb->release_event(wb->release_context);
+	}
+	spinlock_unlock_irqrestore(&root->lifetime_lock,flags);
+}
+
+void buffer_written_flush(gendisk*d){
+	gendisk*root=whole_disk(d);
+	struct bdev_mapping*cache;
+	uintn_t flags=spinlock_lock_irqsave(&root->lifetime_lock);
+	cache=root->buffers;
+	if(cache)cache->users++;
+	spinlock_unlock_irqrestore(&root->lifetime_lock,flags);
+	if(!cache)return;
+	flush_work(&cache->written_work);
+	bdev_mapping_put(root);
 }
 
 bool bdev_has_buffers(gendisk*d){
@@ -177,8 +235,10 @@ static int lookup_buffer(gendisk*d,uint64_t generation,sector_t sector,bool read
 		if(f->buffer_dirty){r=ESTALE;goto fail;}
 		f->buffer_valid=0;
 		f->buffer_pinned=0;
+		f->buffer_invalidate=f->buffer_invalidate_keep_dirty=0;
 		update_dirty(f,UINT64_MAX,false);
 		f->buffer_generation=seq;
+		xa_clear_mark(&cache->mapping.i_pages,f->index,XA_MARK_1);
 	}
 	uint64_t bit=buffer_bit(b);
 	if(read&&!(f->buffer_valid&bit)){
@@ -288,20 +348,20 @@ int mbuf_write(gendisk*d,uint64_t generation,uint64_t pos,const void*data,size_t
 	return buffer_io(d,generation,pos,(void*)data,len,holder,true,wb,done);
 }
 
-/* A device or filesystem data write may alias cached metadata on a partition. */
-void bdev_written(bio*b){
-	gendisk*root=whole_disk(b->disk);
-	struct bdev_mapping*cache;
-	spinlock_lock(&root->lifetime_lock);
-	if((cache=root->buffers))cache->users++;
-	spinlock_unlock(&root->lifetime_lock);
-	if(!cache)return;
-	sector_t first=b->disk->start_sector+b->sector,end=first+b->bytes/BLOCK_SECTOR_SIZE;
+static bool bdev_written_invalidate(
+	gendisk*root,struct bdev_mapping*cache,sector_t first,sector_t end,
+	int status,bool can_sleep
+){
 	uint64_t index=first/SECTORS_PER_PAGE,last=(end-1)/SECTORS_PER_PAGE;
 	while(xa_find(&cache->mapping.i_pages,&index,last,XA_PRESENT)){
 		folio*f;
 		if(!filemap_get_folio(&cache->mapping,index,&f)){
-			while(folio_lock(f))task_yield();
+			if(can_sleep){
+				while(folio_lock(f))task_yield();
+			}else if(!folio_trylock(f)){
+				folio_put(f);
+				return false;
+			}
 			uint64_t mask=0;
 			for(unsigned i=0;i<SECTORS_PER_PAGE;i++){
 				sector_t at=index*SECTORS_PER_PAGE+i;
@@ -309,7 +369,7 @@ void bdev_written(bio*b){
 				if(at<end&&(at>=first||first-at<sectors))mask|=1ULL<<i;
 			}
 			if(f->mapping==&cache->mapping){
-				if(b->status||f->buffer_generation!=blk_disk_sequence(b->disk))mask&=~f->buffer_dirty;
+				if(status||f->buffer_generation!=blk_disk_sequence(root))mask&=~f->buffer_dirty;
 				f->buffer_valid&=~mask;
 				update_dirty(f,mask,false);
 			}
@@ -317,6 +377,99 @@ void bdev_written(bio*b){
 			folio_put(f);
 		}
 		if(index++==last)break;
+	}
+	return true;
+}
+
+static void bdev_written_defer(
+	gendisk*root,struct bdev_mapping*cache,sector_t first,sector_t end,int status
+){
+	uint64_t index=first/SECTORS_PER_PAGE,last=(end-1)/SECTORS_PER_PAGE;
+	unsigned sectors=(root->logical_block_size?:BLOCK_SECTOR_SIZE)/BLOCK_SECTOR_SIZE;
+	while(index<=last){
+		folio*f;
+		if(!filemap_get_folio(&cache->mapping,index,&f)){
+			uint32_t bits=0;
+			for(unsigned i=0;i<SECTORS_PER_PAGE;i++){
+				sector_t at=index*SECTORS_PER_PAGE+i;
+				if(at<end&&(at>=first||first-at<sectors))bits|=1U<<i;
+			}
+			if(f->mapping==&cache->mapping&&bits){
+				__atomic_fetch_or(&f->buffer_invalidate,bits,__ATOMIC_ACQ_REL);
+				if(status)__atomic_fetch_or(&f->buffer_invalidate_keep_dirty,bits,__ATOMIC_ACQ_REL);
+				xa_set_mark(&cache->mapping.i_pages,index,XA_MARK_1);
+			}
+			folio_put(f);
+		}
+		if(index++==last)break;
+	}
+}
+
+static void bdev_written_invalidate_pending(gendisk*root,struct bdev_mapping*cache){
+	uint64_t index=0;
+	while(xa_find(&cache->mapping.i_pages,&index,UINT64_MAX,XA_MARK_1)){
+		folio*f;
+		if(!filemap_get_folio(&cache->mapping,index,&f)){
+			while(folio_lock(f))task_yield();
+			if(f->mapping==&cache->mapping){
+				uint32_t bits=__atomic_exchange_n(&f->buffer_invalidate,0,__ATOMIC_ACQ_REL);
+				uint32_t keep=__atomic_exchange_n(&f->buffer_invalidate_keep_dirty,0,__ATOMIC_ACQ_REL);
+				if(f->buffer_generation!=blk_disk_sequence(root))keep|=f->buffer_dirty;
+				bits&=~keep;
+				f->buffer_valid&=~bits;
+				update_dirty(f,bits,false);
+				if(!__atomic_load_n(&f->buffer_invalidate,__ATOMIC_ACQUIRE))
+					xa_clear_mark(&cache->mapping.i_pages,index,XA_MARK_1);
+			}else xa_clear_mark(&cache->mapping.i_pages,index,XA_MARK_1);
+			folio_unlock(f);
+			folio_put(f);
+		}
+		if(index!=UINT64_MAX)index++;
+	}
+}
+
+static void bdev_written_workfn(work_struct*work){
+	struct bdev_mapping*cache=container_of(work,struct bdev_mapping,written_work);
+	gendisk*root=cache->root;
+	for(;;){
+		uintn_t flags=spinlock_lock_irqsave(&cache->written_lock);
+		if(!cache->written_pending){
+			cache->written_busy=false;
+			spinlock_unlock_irqrestore(&cache->written_lock,flags);
+			bdev_mapping_put(root);
+			return;
+		}
+		cache->written_pending=false;
+		spinlock_unlock_irqrestore(&cache->written_lock,flags);
+		bdev_written_invalidate_pending(root,cache);
+	}
+}
+
+/* A device or filesystem data write may alias cached metadata on a partition. */
+void bdev_written(bio*b){
+	gendisk*root=whole_disk(b->disk);
+	struct bdev_mapping*cache;
+	sector_t first,end;
+	uintn_t lifetime_flags=spinlock_lock_irqsave(&root->lifetime_lock);
+	if((cache=root->buffers))cache->users++;
+	spinlock_unlock_irqrestore(&root->lifetime_lock,lifetime_flags);
+	if(!cache)return;
+	first=b->disk->start_sector+b->sector;
+	end=first+b->bytes/BLOCK_SECTOR_SIZE;
+	if(end>first){
+		if(!bdev_written_invalidate(root,cache,first,end,b->status,false)){
+			bool queue=false;
+			bdev_written_defer(root,cache,first,end,b->status);
+			uintn_t flags=spinlock_lock_irqsave(&cache->written_lock);
+			if(!cache->written_pending){
+				cache->written_pending=true;
+			}
+			if(!cache->written_busy)cache->written_busy=true,queue=true;
+			spinlock_unlock_irqrestore(&cache->written_lock,flags);
+			if(queue)queue_work(written_wq,&cache->written_work);
+			else bdev_mapping_put(root);
+			return;
+		}
 	}
 	bdev_mapping_put(root);
 }
@@ -352,14 +505,25 @@ int sync_mapping_buffers(struct buffer_writeback*wb){
 	return r?:previous;
 }
 
+int buffer_invalidate_buffers(struct buffer_writeback*wb){
+	gendisk*root;
+	if(!wb||!wb->disk)return EINVAL;
+	root=whole_disk(wb->disk);
+	if(!root->buffers)return 0;
+	return filemap_invalidate(&root->buffers->mapping);
+}
+
 static void writeback_work(work_struct*work){
 	struct buffer_writeback*wb=container_of(to_delayed_work(work),struct buffer_writeback,work);
 	mutex_lock_uninterruptible(wb->lock);
 	int r=write_mapping_buffers(wb);
 	if(r){
-		errseq_set(&wb->error,-r);
-		mod_delayed_work(writeback_wq,&wb->work,BUFFER_RETRY_MS);
-	}
+		bool read_only=wb->read_only&&*wb->read_only;
+		if(!(r==EROFS&&read_only))errseq_set(&wb->error,-r);
+		/* Keep dirty buffers for the next explicit sync or dirtying event.
+		 * Failed writeback must not create an idle periodic wakeup. */
+		wb->retry_ms=0;
+	}else wb->retry_ms=0;
 	mutex_unlock(wb->lock);
 	if(wb->release_event)wb->release_event(wb->release_context);
 }
@@ -386,6 +550,7 @@ int buffer_writeback_init(struct buffer_writeback*wb,gendisk*d,mutex*lock,void*h
 	*wb=(struct buffer_writeback){.disk=d,.lock=lock,.holder=holder,.generation=generation,
 		.diskseq=blk_disk_sequence(d),.capacity=d->capacity,.dirty_limit=limit};
 	INIT_DELAYED_WORK(&wb->work,writeback_work);
+	buffer_writeback_register(wb,d);
 	return 0;
 }
 
@@ -414,6 +579,7 @@ void buffer_writeback_destroy(struct buffer_writeback*wb){
 	if(!wb->disk)return;
 	cancel_delayed_work_sync(&wb->work);
 	WARN_ON(wb->pending);
+	buffer_writeback_unregister(wb);
 	bdev_mapping_put(wb->disk);
 	wb->disk=NULL;
 }

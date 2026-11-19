@@ -25,10 +25,9 @@
 #include<kernel/core/initdata.h>
 #include<kernel/virtio/virtio.h>
 #include<platform.h>
-#ifdef CONFIG_FULL_SELFTEST
+
 #include<kernel/storage/virtio-block-test.h>
 #include"virtio-block-private.h"
-#endif
 
 #define VIRTIO_ID_BLOCK 2
 #define VIRTIO_BLK_F_SIZE_MAX 1
@@ -36,26 +35,15 @@
 #define VIRTIO_BLK_F_RO 5
 #define VIRTIO_BLK_F_BLK_SIZE 6
 #define VIRTIO_BLK_F_FLUSH 9
-#define VIRTIO_BLK_F_DISCARD 13
-#define VIRTIO_BLK_F_SECURE_ERASE 16
 #define VIRTIO_BLK_T_IN 0
 #define VIRTIO_BLK_T_OUT 1
 #define VIRTIO_BLK_T_FLUSH 4
 #define VIRTIO_BLK_T_GET_ID 8
-#define VIRTIO_BLK_T_DISCARD 11
-#define VIRTIO_BLK_T_SECURE_ERASE 14
 #define VIRTIO_BLK_S_OK 0
 #define VIRTIO_BLK_S_IOERR 1
 #define VIRTIO_BLK_S_UNSUPP 2
-#define VIRTIO_BLK_BOUNCE_SIZE (128U*1024U)
 #define VIRTIO_BLK_MAJOR 254
 #define VIRTIO_BLK_MINOR_STRIDE 16U
-#define VIRTIO_BLK_CFG_DISCARD_SECTORS 36U
-#define VIRTIO_BLK_CFG_DISCARD_SEGMENTS 40U
-#define VIRTIO_BLK_CFG_DISCARD_ALIGNMENT 44U
-#define VIRTIO_BLK_CFG_SECURE_SECTORS 60U
-#define VIRTIO_BLK_CFG_SECURE_SEGMENTS 64U
-#define VIRTIO_BLK_CFG_SECURE_ALIGNMENT 68U
 
 #if defined(__BYTE_ORDER__)&&__BYTE_ORDER__==__ORDER_BIG_ENDIAN__
 #define vblk_le32(v) __builtin_bswap32((uint32_t)(v))
@@ -71,11 +59,17 @@ typedef struct virtio_blk_req{
 	uint64_t sector;
 }cdecl_attr_packed virtio_blk_req;
 
-typedef struct virtio_blk_range{
-	uint64_t sector;
-	uint32_t num_sectors;
-	uint32_t flags;
-}cdecl_attr_packed virtio_blk_range;
+typedef struct vblk_request{
+	struct vblk_request*next,*completed_next;
+	bio*bio;
+	virtio_blk_req*header;
+	dma_addr_t header_dma;
+	uint8_t*status;
+	dma_addr_t status_dma;
+	virtio_sg*sg;
+	size_t nsg;
+	uint32_t type,used;
+}vblk_request;
 
 typedef struct virtio_blk{
 	virtio_device*vdev;
@@ -83,22 +77,13 @@ typedef struct virtio_blk{
 	unsigned index;
 	request_queue queue;
 	gendisk disk;
-	completion complete;
+	mutex submit_lock;
 	spinlock completion_lock;
-	virtio_blk_req*request;
-	dma_addr_t request_dma;
-	uint8_t*status;
-	dma_addr_t status_dma;
-	virtio_blk_range*range;
-	dma_addr_t range_dma;
-	uint8_t*bounce;
-	dma_addr_t bounce_dma;
-	size_t bounce_size;
-	bio*pending;
-	void*completed;
-	uint32_t completed_used;
+	work_struct completion_work;
+	vblk_request*requests;
+	vblk_request*completed_head,*completed_tail;
+	unsigned pending_count;
 	bool removed;
-	bool selftest_polling;
 }virtio_blk;
 
 static spinlock vblk_disk_lock=spinlock_initiator;
@@ -139,226 +124,211 @@ static int vblk_status(uint8_t status){
 	}
 }
 
-static void vblk_copy_to_bounce(virtio_blk*blk,bio*b){
-	size_t i,off=0;
-	for(i=0;i<b->vec_count;i++){
-		memcpy(blk->bounce+off,b->vecs[i].data,b->vecs[i].len);
-		off+=b->vecs[i].len;
-	}
+static void vblk_request_free(virtio_blk*blk,vblk_request*request){
+	if(!blk||!request)return;
+	free(request->sg);
+	if(request->status)dma_free_coherent(
+		blk->vdev->dev,sizeof(*request->status),request->status,request->status_dma
+	);
+	if(request->header)dma_free_coherent(
+		blk->vdev->dev,sizeof(*request->header),request->header,request->header_dma
+	);
+	free(request);
 }
 
-static void vblk_copy_from_bounce(virtio_blk*blk,bio*b){
-	size_t i,off=0;
-	for(i=0;i<b->vec_count;i++){
-		memcpy(b->vecs[i].data,blk->bounce+off,b->vecs[i].len);
-		off+=b->vecs[i].len;
-	}
+static void vblk_request_unlink_locked(virtio_blk*blk,vblk_request*request){
+	vblk_request**at;
+	for(at=&blk->requests;*at&&*at!=request;at=&(*at)->next);
+	if(*at)*at=request->next;
+	request->next=NULL;
 }
 
-static void*vblk_take_completion(virtio_blk*blk,uint32_t*used){
-	void*cookie;
-	uintn_t flags;
-	if(unlikely(!blk))return NULL;
-	flags=spinlock_lock_irqsave(&blk->completion_lock);
-	cookie=blk->completed;
-	if(!cookie)cookie=virtio_queue_get_buf(blk->vq,used);
-	if(cookie==blk->completed){
-		if(used)*used=blk->completed_used;
-		blk->completed=NULL;
-		blk->completed_used=0;
-	}
-	spinlock_unlock_irqrestore(&blk->completion_lock,flags);
-	return cookie;
-}
-
-static int vblk_submit_req(virtio_blk*blk,bio*b,uint32_t type){
-	virtio_sg sg[3];
-	void*cookie;
-	uint32_t used;
-	bool range=type==VIRTIO_BLK_T_DISCARD||type==VIRTIO_BLK_T_SECURE_ERASE;
+static int vblk_request_status(virtio_blk*blk,vblk_request*request){
+	bio*b=request?request->bio:NULL;
+	uint32_t max_used;
 	int r;
-	if(unlikely(!blk||!b))RET(EINVAL);
-	if(unlikely(__atomic_load_n(&blk->removed,__ATOMIC_ACQUIRE)))RET(ENODEV);
-	if(unlikely(__atomic_load_n(&blk->pending,__ATOMIC_ACQUIRE)))RET(EBUSY);
-	if(unlikely(!range&&b->bytes>blk->bounce_size))RET(E2BIG);
-	if(unlikely(range&&(!b->bytes||b->bytes%BLOCK_SECTOR_SIZE||
-		b->bytes/BLOCK_SECTOR_SIZE>UINT32_MAX)))RET(EINVAL);
-	if(type==VIRTIO_BLK_T_OUT)vblk_copy_to_bounce(blk,b);
-#ifdef CONFIG_FULL_SELFTEST
-	if(type==VIRTIO_BLK_T_OUT&&b->crypt_ctx&&
-		(r=virtio_blk_hwkm_transform(&blk->queue,b,blk->bounce,b->bytes,true))!=0)goto out;
-#endif
-	blk->request->type=vblk_le32(type);
-	blk->request->reserved=0;
-	blk->request->sector=vblk_le64(range?0:b->sector);
-	*blk->status=0xff;
-	completion_reinit(&blk->complete);
-	sg[0]=(virtio_sg){
-		.addr=blk->request,
-		.length=sizeof(*blk->request),
-		.dma=blk->request_dma,
-		.dma_mapped=true,
-	};
-	if(type==VIRTIO_BLK_T_FLUSH){
-		sg[1]=(virtio_sg){
-			.addr=blk->status,
-			.length=1,
-			.device_writes=true,
-			.dma=blk->status_dma,
-			.dma_mapped=true,
-		};
-		r=virtio_queue_add(blk->vq,sg,2,b);
-	}else if(range){
-		blk->range->sector=vblk_le64(b->sector);
-		blk->range->num_sectors=vblk_le32((uint32_t)(b->bytes/BLOCK_SECTOR_SIZE));
-		blk->range->flags=0;
-		sg[1]=(virtio_sg){
-			.addr=blk->range,
-			.length=sizeof(*blk->range),
-			.dma=blk->range_dma,
-			.dma_mapped=true,
-		};
-		sg[2]=(virtio_sg){
-			.addr=blk->status,
-			.length=1,
-			.device_writes=true,
-			.dma=blk->status_dma,
-			.dma_mapped=true,
-		};
-		r=virtio_queue_add(blk->vq,sg,3,b);
-	}else{
-		sg[1]=(virtio_sg){
-			.addr=blk->bounce,
-			.length=b->bytes,
-			.device_writes=type==VIRTIO_BLK_T_IN||type==VIRTIO_BLK_T_GET_ID,
-			.dma=blk->bounce_dma,
-			.dma_mapped=true,
-		};
-		sg[2]=(virtio_sg){
-			.addr=blk->status,
-			.length=1,
-			.device_writes=true,
-			.dma=blk->status_dma,
-			.dma_mapped=true,
-		};
-		r=virtio_queue_add(blk->vq,sg,3,b);
+	if(unlikely(!b))return EINVAL;
+	if(unlikely(__atomic_load_n(&blk->removed,__ATOMIC_ACQUIRE)))return ENODEV;
+	max_used=(request->type==VIRTIO_BLK_T_IN||request->type==VIRTIO_BLK_T_GET_ID)?
+		(uint32_t)b->bytes+1U:1U;
+	if(unlikely(request->used<1U||request->used>max_used||
+		(request->type!=VIRTIO_BLK_T_IN&&request->type!=VIRTIO_BLK_T_GET_ID&&
+		request->used!=1U))){
+		log_debug("request type %u returned invalid used length %u (maximum %u)",
+			request->type,request->used,max_used);
+		return EPROTO;
 	}
-	if(unlikely(r!=0))return r;
-	if(unlikely(__atomic_load_n(&blk->removed,__ATOMIC_ACQUIRE))){
-		r=ENODEV;
-		goto out;
-	}
-	__atomic_store_n(&blk->pending,b,__ATOMIC_RELEASE);
-	virtio_queue_kick(blk->vq);
-	/*
-	 * The block driver's probe registers the disk before its transport probe
-	 * has unmasked the shared IRQ. Partition discovery can therefore submit
-	 * the first request before either interrupts or the scheduler can wake a
-	 * completion. Poll the used ring for this boot-time request; ordinary I/O
-	 * continues to sleep on the interrupt-driven completion below.
-	 */
-	if(unlikely(!sched_is_enabled()||blk->selftest_polling)){
-		while(!(cookie=vblk_take_completion(blk,&used))){
-			if(virtio_queue_is_broken(blk->vq)){
-				r=EIO;
-				goto out;
-			}
-			if(__atomic_load_n(&blk->removed,__ATOMIC_ACQUIRE)){
-				r=ENODEV;
-				goto out;
-			}
-			cpu_relax();
-		}
-	}else{
-		/* The device owns the request buffers until completion. */
-		r=wait_for_completion_uninterruptible(&blk->complete);
-		if(unlikely(r!=0)){
-			log_debug("request completion failed: %s",strerror(r));
-			goto out;
-		}
-		cookie=vblk_take_completion(blk,&used);
-	}
-	if(!cookie&&virtio_queue_is_broken(blk->vq)){
-		r=EIO;
-		goto out;
-	}
-	if(unlikely(cookie!=b)){
-		log_debug("request completed with an invalid virtqueue cookie");
-		r=__atomic_load_n(&blk->removed,__ATOMIC_ACQUIRE)?ENODEV:EIO;
-		goto out;
-	}
-	if(unlikely(__atomic_load_n(&blk->removed,__ATOMIC_ACQUIRE))){
-		r=ENODEV;
-		goto out;
-	}
-	if(unlikely(used<1U||
-		((type==VIRTIO_BLK_T_IN||type==VIRTIO_BLK_T_GET_ID)&&used>b->bytes+1U)||
-		(type!=VIRTIO_BLK_T_IN&&type!=VIRTIO_BLK_T_GET_ID&&used!=1U))){
-		log_debug("request type %u returned invalid used length %u",type,used);
-		r=EPROTO;
-		goto out;
-	}
-	r=vblk_status(*blk->status);
+	r=vblk_status(*request->status);
 	if(unlikely(r!=0))log_debug(
 		"request type %u sector %"FMT_U64" failed with device status %u (used %u)",
-		type,b->sector,(unsigned)*blk->status,used
+		request->type,b->sector,(unsigned)*request->status,request->used
 	);
-#ifdef CONFIG_FULL_SELFTEST
-	if(!r&&type==VIRTIO_BLK_T_IN&&b->crypt_ctx)
-		r=virtio_blk_hwkm_transform(&blk->queue,b,blk->bounce,b->bytes,false);
-#endif
-	if(!r&&(type==VIRTIO_BLK_T_IN||type==VIRTIO_BLK_T_GET_ID)){
-		vblk_copy_from_bounce(blk,b);
-	}
-out:
-	__atomic_store_n(&blk->pending,NULL,__ATOMIC_RELEASE);
 	return r;
 }
 
-static int vblk_discard(virtio_blk*blk,bio*b,bool secure){
-	sector_t maximum=secure?b->disk->max_secure_erase_sectors:b->disk->max_discard_sectors;
-	unsigned granularity=secure?b->disk->secure_erase_granularity:b->disk->discard_granularity;
-	sector_t done=0,total=b->bytes/BLOCK_SECTOR_SIZE;
-	uint32_t type=secure?VIRTIO_BLK_T_SECURE_ERASE:VIRTIO_BLK_T_DISCARD;
-	if(unlikely(!maximum||!granularity||!total))RET(ENOTSUP);
-	while(done<total){
-		sector_t sectors=MIN(total-done,maximum);
-		bio part=*b;
-		int r;
-		if(sectors<total-done){
-			sectors-=sectors%(granularity/BLOCK_SECTOR_SIZE);
-			if(!sectors)RET(EINVAL);
-		}
-		part.sector=b->sector+done;
-		part.bytes=(size_t)sectors*BLOCK_SECTOR_SIZE;
-		if((r=vblk_submit_req(blk,&part,type))!=0)return r;
-		done+=sectors;
-	}
-	return 0;
+static int vblk_complete_request(virtio_blk*blk,vblk_request*request){
+	int status=vblk_request_status(blk,request);
+	bio*b=request->bio;
+	uintn_t flags=spinlock_lock_irqsave(&blk->completion_lock);
+	vblk_request_unlink_locked(blk,request);
+	spinlock_unlock_irqrestore(&blk->completion_lock,flags);
+	bio_endio(b,status);
+	vblk_request_free(blk,request);
+	flags=spinlock_lock_irqsave(&blk->completion_lock);
+	if(blk->pending_count)blk->pending_count--;
+	spinlock_unlock_irqrestore(&blk->completion_lock,flags);
+	return status;
 }
 
-void vblk_normalize_discard(uint64_t capacity,uint32_t sectors,
-	uint32_t segments,uint32_t alignment,unsigned block_size,
-	sector_t*maximum,unsigned*granularity){
-	(void)segments;
-	if(!maximum||!granularity||!block_size)return;
-	*maximum=sectors&&sectors<capacity?sectors:capacity;
-	*granularity=alignment&&alignment<=UINT_MAX/BLOCK_SECTOR_SIZE?
-		alignment*BLOCK_SECTOR_SIZE:block_size;
+static vblk_request*vblk_take_completed(virtio_blk*blk,vblk_request*expected){
+	vblk_request**at,*previous=NULL,*request=NULL;
+	uintn_t flags=spinlock_lock_irqsave(&blk->completion_lock);
+	for(at=&blk->completed_head;*at;at=&(*at)->completed_next){
+		if(!expected||*at==expected){
+			request=*at;
+			*at=request->completed_next;
+			if(blk->completed_tail==request)blk->completed_tail=previous;
+			request->completed_next=NULL;
+			break;
+		}
+		previous=*at;
+	}
+	spinlock_unlock_irqrestore(&blk->completion_lock,flags);
+	return request;
+}
+
+static void vblk_completion_work(work_struct*work){
+	virtio_blk*blk=container_of_work(work,virtio_blk,completion_work);
+	vblk_request*request;
+	while((request=vblk_take_completed(blk,NULL))!=NULL)
+		(void)vblk_complete_request(blk,request);
+}
+
+static vblk_request*vblk_submit_req(virtio_blk*blk,bio*b,uint32_t type,int*error){
+	vblk_request*request;
+	size_t nsg;
+	int r;
+	if(error)*error=0;
+	if(unlikely(!blk||!b||!error))return NULL;
+	if(unlikely((r=mutex_lock_uninterruptible(&blk->submit_lock))!=0))goto fail;
+	if(unlikely(__atomic_load_n(&blk->removed,__ATOMIC_ACQUIRE))){
+		r=ENODEV;
+		goto unlock_fail;
+	}
+	if(unlikely(b->vec_count>SIZE_MAX-2U||b->vec_count+2U>UINT16_MAX||
+		b->bytes>UINT32_MAX-1U)){
+		r=E2BIG;
+		goto unlock_fail;
+	}
+	if(unlikely(!(request=zalloc(sizeof(*request))))){
+		r=ENOMEM;
+		goto unlock_fail;
+	}
+	request->bio=b,request->type=type;
+	request->header=dma_alloc_coherent(
+		blk->vdev->dev,sizeof(*request->header),&request->header_dma
+	);
+	request->status=dma_alloc_coherent(
+		blk->vdev->dev,sizeof(*request->status),&request->status_dma
+	);
+	nsg=b->vec_count+2U;
+	request->sg=zalloc(nsg*sizeof(*request->sg));
+	if(unlikely(!request->header||!request->status||!request->sg)){
+		r=ENOMEM;
+		vblk_request_free(blk,request);
+		goto unlock_fail;
+	}
+	request->nsg=nsg;
+	request->header->type=vblk_le32(type);
+	request->header->reserved=0;
+	request->header->sector=vblk_le64(b->sector);
+	*request->status=0xff;
+	request->sg[0]=(virtio_sg){
+		.addr=request->header,.length=sizeof(*request->header),
+		.dma=request->header_dma,.dma_mapped=true,
+	};
+	if(type!=VIRTIO_BLK_T_FLUSH)for(size_t i=0;i<b->vec_count;i++)
+		request->sg[i+1U]=(virtio_sg){
+			.addr=bio_vec_data(&b->vecs[i]),.length=b->vecs[i].len,
+			.device_writes=type==VIRTIO_BLK_T_IN||type==VIRTIO_BLK_T_GET_ID,
+		};
+	request->sg[nsg-1U]=(virtio_sg){
+		.addr=request->status,.length=1,.device_writes=true,
+		.dma=request->status_dma,.dma_mapped=true,
+	};
+	uintn_t flags=spinlock_lock_irqsave(&blk->completion_lock);
+	request->next=blk->requests;
+	blk->requests=request;
+	blk->pending_count++;
+	spinlock_unlock_irqrestore(&blk->completion_lock,flags);
+	if(unlikely((r=virtio_queue_add(blk->vq,request->sg,nsg,request))!=0)){
+		flags=spinlock_lock_irqsave(&blk->completion_lock);
+		vblk_request_unlink_locked(blk,request);
+		if(blk->pending_count)blk->pending_count--;
+		spinlock_unlock_irqrestore(&blk->completion_lock,flags);
+		vblk_request_free(blk,request);
+		goto unlock_fail;
+	}
+	virtio_queue_kick(blk->vq);
+	mutex_unlock(&blk->submit_lock);
+	return request;
+unlock_fail:
+	mutex_unlock(&blk->submit_lock);
+fail:
+	*error=r;
+	return NULL;
+}
+
+static int vblk_poll_request(virtio_blk*blk,vblk_request*expected){
+	for(;;){
+		vblk_request*request=vblk_take_completed(blk,expected);
+		uint32_t used=0;
+		void*cookie;
+		if(request)return vblk_complete_request(blk,request);
+		cookie=virtio_queue_get_buf(blk->vq,&used);
+		if(cookie){
+			request=cookie;
+			request->used=used;
+			if(request==expected)return vblk_complete_request(blk,request);
+			uintn_t flags=spinlock_lock_irqsave(&blk->completion_lock);
+			if(blk->completed_tail)blk->completed_tail->completed_next=request;
+			else blk->completed_head=request;
+			blk->completed_tail=request;
+			spinlock_unlock_irqrestore(&blk->completion_lock,flags);
+			continue;
+		}
+		if(__atomic_load_n(&blk->removed,__ATOMIC_ACQUIRE))return ENODEV;
+		cpu_relax();
+	}
+}
+
+static void vblk_sync_end_io(bio*b){
+	completion*done=b?b->private:NULL;
+	if(done)complete(done);
+}
+
+static int vblk_submit_sync(virtio_blk*blk,bio*b,uint32_t type){
+	completion done;
+	vblk_request*request;
+	int r;
+	completion_init(&done,"virtio-blk-sync");
+	completion_init(&b->done,"virtio-blk-bio");
+	b->private=&done,b->end_io=vblk_sync_end_io;
+	if(!(request=vblk_submit_req(blk,b,type,&r)))return r;
+	if(!sched_is_enabled())return vblk_poll_request(blk,request);
+	while(wait_for_completion(&done)!=0)task_yield();
+	return b->status;
 }
 
 static int vblk_submit(gendisk*d,bio*b){
 	virtio_blk*blk=d?d->private:NULL;
+	vblk_request*request;
 	int r;
 	if(unlikely(!blk||!b))RET(EINVAL);
-	switch(b->op){
-		case BIO_READ:r=vblk_submit_req(blk,b,VIRTIO_BLK_T_IN);break;
-		case BIO_WRITE:r=vblk_submit_req(blk,b,VIRTIO_BLK_T_OUT);break;
-		case BIO_DISCARD:r=vblk_discard(blk,b,false);break;
-		case BIO_SECURE_ERASE:r=vblk_discard(blk,b,true);break;
-		default:r=ENOTSUP;break;
-	}
-	bio_endio(b,r);
+	if(!(request=vblk_submit_req(
+		blk,b,b->op==BIO_READ?VIRTIO_BLK_T_IN:VIRTIO_BLK_T_OUT,&r
+	)))return r;
+	if(!sched_is_enabled())(void)vblk_poll_request(blk,request);
 	return 0;
 }
 
@@ -368,47 +338,13 @@ static int vblk_flush(gendisk*d){
 	if(unlikely(!blk))RET(EINVAL);
 	if(unlikely(__atomic_load_n(&blk->removed,__ATOMIC_ACQUIRE)))RET(ENODEV);
 	if(!(blk->vdev->features&BIT(VIRTIO_BLK_F_FLUSH)))return 0;
-	return vblk_submit_req(blk,&b,VIRTIO_BLK_T_FLUSH);
+	return vblk_submit_sync(blk,&b,VIRTIO_BLK_T_FLUSH);
 }
 
 static const block_device_operations vblk_ops={
 	.submit=vblk_submit,
 	.flush=vblk_flush,
 };
-
-#ifdef CONFIG_FULL_SELFTEST
-static virtio_blk*vblk_test_owned(gendisk*disk){
-	virtio_blk*blk=disk?disk->private:NULL;
-	if(!blk||&blk->disk!=disk||disk->ops!=&vblk_ops)return NULL;
-	return blk;
-}
-
-int virtio_blk_test_hwkm_enable(gendisk*disk){
-	virtio_blk*blk=vblk_test_owned(disk);
-	if(!blk)return ENODEV;
-	return virtio_blk_hwkm_enable(&blk->queue);
-}
-
-int virtio_blk_test_hwkm_disable(gendisk*disk){
-	virtio_blk*blk=vblk_test_owned(disk);
-	if(!blk)return ENODEV;
-	return virtio_blk_hwkm_disable(&blk->queue);
-}
-
-int virtio_blk_test_hwkm_fail_evict(gendisk*disk,int error){
-	virtio_blk*blk=vblk_test_owned(disk);
-	if(!blk)return ENODEV;
-	return virtio_blk_hwkm_fail_evict(&blk->queue,error);
-}
-
-bool virtio_blk_test_hwkm_stats(gendisk*disk,unsigned*programs,
-	unsigned*duplicates,unsigned*evicts
-){
-	virtio_blk*blk=vblk_test_owned(disk);
-	if(!blk)return false;
-	return virtio_blk_hwkm_stats(&blk->queue,programs,duplicates,evicts);
-}
-#endif
 
 static bool vblk_irq(virtio_queue*vq){
 	virtio_blk*blk=vq&&vq->vdev?vq->vdev->driver_data:NULL;
@@ -422,72 +358,119 @@ static bool vblk_irq(virtio_queue*vq){
 	virtio_queue_disable_cb(vq);
 	do{
 		while((cookie=virtio_queue_get_buf(vq,&used))!=NULL){
-			if(cookie==__atomic_load_n(&blk->pending,__ATOMIC_ACQUIRE)){
-				blk->completed=cookie;
-				blk->completed_used=used;
-				req_done=true;
-			}
+			vblk_request*request=cookie;
+			request->used=used;
+			request->completed_next=NULL;
+			if(blk->completed_tail)blk->completed_tail->completed_next=request;
+			else blk->completed_head=request;
+			blk->completed_tail=request;
+			req_done=true;
 		}
-		if(virtio_queue_is_broken(vq))break;
 	}while(!virtio_queue_enable_cb(vq));
 	spinlock_unlock_irqrestore(&blk->completion_lock,flags);
-	if(virtio_queue_is_broken(vq))complete_all(&blk->complete);
-	else if(req_done)
-		complete(&blk->complete);
+	if(req_done&&sched_is_enabled())queue_work(system_wq,&blk->completion_work);
 	return true;
 }
 
-int virtio_blk_submit_selftest(virtio_queue*vq,struct bio*b,bool polling){
+#ifdef CONFIG_FULL_SELFTEST
+static virtio_blk*vblk_test_owned(gendisk*disk){
+	virtio_blk*blk=disk?disk->private:NULL;
+	if(!blk||&blk->disk!=disk||disk->ops!=&vblk_ops)return NULL;
+	return blk;
+}
+
+int virtio_blk_test_hwkm_enable(gendisk*disk){
+	virtio_blk*blk=vblk_test_owned(disk);
+	return blk?virtio_blk_hwkm_enable(&blk->queue):ENODEV;
+}
+
+int virtio_blk_test_hwkm_disable(gendisk*disk){
+	virtio_blk*blk=vblk_test_owned(disk);
+	return blk?virtio_blk_hwkm_disable(&blk->queue):ENODEV;
+}
+
+int virtio_blk_test_hwkm_fail_evict(gendisk*disk,int error){
+	virtio_blk*blk=vblk_test_owned(disk);
+	return blk?virtio_blk_hwkm_fail_evict(&blk->queue,error):ENODEV;
+}
+
+bool virtio_blk_test_hwkm_stats(gendisk*disk,unsigned*programs,
+	unsigned*duplicates,unsigned*evicts
+){
+	virtio_blk*blk=vblk_test_owned(disk);
+	return blk&&virtio_blk_hwkm_stats(
+		&blk->queue,programs,duplicates,evicts
+	);
+}
+
+int virtio_blk_submit_selftest(virtio_queue*vq,bio*b,bool polling){
 	virtio_device*vdev=vq?vq->vdev:NULL;
 	virtio_device*saved;
 	virtio_blk*blk;
-	int r=ENOMEM;
-	if(unlikely(!vdev||!vq||!b))return EINVAL;
-	if(unlikely(!(blk=zalloc(sizeof(*blk)))))return ENOMEM;
-	blk->vdev=vdev,blk->vq=vq,blk->bounce_size=VIRTIO_BLK_BOUNCE_SIZE;
-	blk->selftest_polling=polling;
-	blk->request=dma_alloc_coherent(vdev->dev,sizeof(*blk->request),&blk->request_dma);
-	blk->status=dma_alloc_coherent(vdev->dev,sizeof(*blk->status),&blk->status_dma);
-	blk->bounce=dma_alloc_coherent(vdev->dev,blk->bounce_size,&blk->bounce_dma);
-	if(unlikely(!blk->request||!blk->status||!blk->bounce))goto out;
-	completion_init(&blk->complete,"virtio-blk-selftest");
+	completion done;
+	vblk_request*request;
+	int r;
+	if(!vdev||!b)RET(EINVAL);
+	if(!(blk=zalloc(sizeof(*blk))))RET(ENOMEM);
+	blk->vdev=vdev,blk->vq=vq;
+	mutex_init(&blk->submit_lock,"virtio-blk-selftest-submit");
 	spinlock_init(&blk->completion_lock);
+	INIT_WORK(&blk->completion_work,vblk_completion_work);
+	completion_init(&done,"virtio-blk-selftest-done");
+	completion_init(&b->done,"virtio-blk-selftest-bio");
+	b->private=&done,b->end_io=vblk_sync_end_io;
 	saved=vdev->driver_data;
 	vdev->driver_data=blk;
 	virtio_queue_set_callback(vq,vblk_irq);
-	r=vblk_submit_req(blk,b,VIRTIO_BLK_T_IN);
+	request=vblk_submit_req(blk,b,VIRTIO_BLK_T_IN,&r);
+	if(request){
+		if(polling)r=vblk_poll_request(blk,request);
+		else{
+			while(wait_for_completion(&done)!=0)task_yield();
+			while(wait_for_completion(&b->done)!=0)task_yield();
+			r=b->status;
+		}
+	}
 	virtio_queue_set_callback(vq,NULL);
 	vdev->driver_data=saved;
-out:
-	if(blk->bounce)dma_free_coherent(vdev->dev,blk->bounce_size,blk->bounce,blk->bounce_dma);
-	if(blk->status)dma_free_coherent(vdev->dev,sizeof(*blk->status),blk->status,blk->status_dma);
-	if(blk->request)dma_free_coherent(vdev->dev,sizeof(*blk->request),blk->request,blk->request_dma);
+	(void)flush_work(&blk->completion_work);
 	free(blk);
 	return r;
 }
+#endif
 
 static void vblk_free(virtio_blk*blk){
-	virtio_device*vdev=blk?blk->vdev:NULL;
-	if(!blk||!vdev)return;
-	if(blk->bounce)dma_free_coherent(vdev->dev,blk->bounce_size,blk->bounce,blk->bounce_dma);
-	if(blk->range)dma_free_coherent(vdev->dev,sizeof(*blk->range),blk->range,blk->range_dma);
-	if(blk->status)dma_free_coherent(vdev->dev,sizeof(*blk->status),blk->status,blk->status_dma);
-	if(blk->request)dma_free_coherent(vdev->dev,sizeof(*blk->request),blk->request,blk->request_dma);
 	free(blk);
 }
 
 static void vblk_remove(virtio_device*vdev){
 	virtio_blk*blk=vdev?vdev->driver_data:NULL;
+	vblk_request*request,*next;
 	int r;
 	if(!blk)return;
+	mutex_lock_uninterruptible(&blk->submit_lock);
 	__atomic_store_n(&blk->removed,true,__ATOMIC_RELEASE);
 	spinlock_lock(&blk->disk.lifetime_lock);
 	blk->disk.removing=true;
 	spinlock_unlock(&blk->disk.lifetime_lock);
-	complete_all(&blk->complete);
-	while(__atomic_load_n(&blk->pending,__ATOMIC_ACQUIRE)){
-		if(sched_is_enabled())task_yield();
-		else cpu_relax();
+	mutex_unlock(&blk->submit_lock);
+	virtio_reset_device(vdev);
+	virtio_synchronize_interrupts(vdev);
+	flush_work(&blk->completion_work);
+	if(blk->vq){
+		virtio_queue_delete(blk->vq);
+		blk->vq=NULL;
+	}
+	uintn_t flags=spinlock_lock_irqsave(&blk->completion_lock);
+	request=blk->requests;
+	blk->requests=NULL;
+	blk->completed_head=blk->completed_tail=NULL;
+	blk->pending_count=0;
+	spinlock_unlock_irqrestore(&blk->completion_lock,flags);
+	for(;request;request=next){
+		next=request->next;
+		bio_endio(request->bio,ENODEV);
+		vblk_request_free(blk,request);
 	}
 	for(;;){
 		unsigned in_flight;
@@ -498,13 +481,8 @@ static void vblk_remove(virtio_device*vdev){
 		if(sched_is_enabled())task_yield();
 		else cpu_relax();
 	}
-	virtio_synchronize_interrupts(vdev);
 	r=del_disk(&blk->disk);
 	if(r)log_warn("virtio-blk: disk removal deferred: %s",strerror(r));
-	if(blk->vq){
-		virtio_queue_delete(blk->vq);
-		blk->vq=NULL;
-	}
 	vdev->driver_data=NULL;
 	if(!r)vblk_free(blk);
 }
@@ -528,7 +506,7 @@ static void vblk_identity(virtio_blk*blk){
 		else snprintf(identity->path,sizeof(identity->path),"virtio-%s",blk->vdev->dev->id);
 		strlcpy(identity->controller,identity->path,sizeof(identity->controller));
 	}
-	if(vblk_submit_req(blk,&request,VIRTIO_BLK_T_GET_ID)!=0)return;
+	if(vblk_submit_sync(blk,&request,VIRTIO_BLK_T_GET_ID)!=0)return;
 	while(length&&(serial[length-1]==' '||!serial[length-1]))length--;
 	if(length>=sizeof(identity->serial))length=sizeof(identity->serial)-1U;
 	memcpy(identity->serial,serial,length),identity->serial[length]=0;
@@ -538,16 +516,18 @@ static int vblk_probe(virtio_device*vdev){
 	virtio_blk*blk;
 	uint64_t capacity;
 	uint32_t block_size=BLOCK_SECTOR_SIZE;
-	uint32_t value;
+	uint32_t size_max=0,seg_max=0;
 	uint16_t qsize;
 	int r;
-	uint64_t wanted=BIT(VIRTIO_BLK_F_RO)|BIT(VIRTIO_BLK_F_BLK_SIZE)|
-		BIT(VIRTIO_BLK_F_FLUSH)|BIT(VIRTIO_BLK_F_DISCARD)|
-		BIT(VIRTIO_BLK_F_SECURE_ERASE);
+	uint64_t wanted=BIT(VIRTIO_BLK_F_SIZE_MAX)|BIT(VIRTIO_BLK_F_SEG_MAX)|
+		BIT(VIRTIO_BLK_F_RO)|BIT(VIRTIO_BLK_F_BLK_SIZE)|BIT(VIRTIO_BLK_F_FLUSH);
 	if(unlikely(!vdev||vdev->device_id!=VIRTIO_ID_BLOCK))RET(EINVAL);
 	if(unlikely(!(blk=zalloc(sizeof(*blk)))))RET(ENOMEM);
 	blk->vdev=vdev;
 	vdev->driver_data=blk;
+	mutex_init(&blk->submit_lock,"virtio-blk-submit");
+	spinlock_init(&blk->completion_lock);
+	INIT_WORK(&blk->completion_work,vblk_completion_work);
 	dev_debug(vdev->dev,"virtio-blk: negotiating features");
 	if(unlikely((r=virtio_negotiate_features(vdev,wanted))!=0)){
 		log_warn("virtio-blk: feature negotiation failed: %s",strerror(r));
@@ -559,6 +539,14 @@ static int vblk_probe(virtio_device*vdev){
 		goto fail;
 	}
 	capacity=vblk_le64(capacity);
+	if(vdev->features&BIT(VIRTIO_BLK_F_SIZE_MAX)){
+		if(unlikely((r=vblk_read_config(vdev,8,&size_max,sizeof(size_max)))!=0))goto fail;
+		size_max=vblk_le32(size_max);
+	}
+	if(vdev->features&BIT(VIRTIO_BLK_F_SEG_MAX)){
+		if(unlikely((r=vblk_read_config(vdev,12,&seg_max,sizeof(seg_max)))!=0))goto fail;
+		seg_max=vblk_le32(seg_max);
+	}
 	if(vdev->features&BIT(VIRTIO_BLK_F_BLK_SIZE)){
 		if(unlikely((r=vblk_read_config(vdev,20,&block_size,sizeof(block_size)))!=0))goto fail;
 		block_size=vblk_le32(block_size);
@@ -578,45 +566,27 @@ static int vblk_probe(virtio_device*vdev){
 		r=ENOMEM;
 		goto fail;
 	}
-	blk->request=dma_alloc_coherent(vdev->dev,sizeof(*blk->request),&blk->request_dma);
-	blk->status=dma_alloc_coherent(vdev->dev,sizeof(*blk->status),&blk->status_dma);
-	blk->range=dma_alloc_coherent(vdev->dev,sizeof(*blk->range),&blk->range_dma);
-	blk->bounce_size=VIRTIO_BLK_BOUNCE_SIZE;
-	blk->bounce=dma_alloc_coherent(vdev->dev,blk->bounce_size,&blk->bounce_dma);
-	if(unlikely(!blk->request||!blk->status||!blk->range||!blk->bounce)){
-		r=ENOMEM;
-		goto fail_dma;
-	}
-	completion_init(&blk->complete,"virtio-blk");
-	spinlock_init(&blk->completion_lock);
 	blk_queue_init(&blk->queue);
+	blk->queue.limits.max_segments=MIN(
+		seg_max?:((unsigned)qsize-2U),(unsigned)qsize-2U
+	);
+	blk->queue.limits.max_segments=MIN(blk->queue.limits.max_segments,16U);
+	blk->queue.limits.max_segment_size=size_max?:UINT32_MAX;
+	uint64_t max_bytes=(uint64_t)blk->queue.limits.max_segments*
+		blk->queue.limits.max_segment_size;
+	max_bytes=MIN(max_bytes,(uint64_t)UINT32_MAX-1U);
+	blk->queue.limits.max_sectors=max_bytes/BLOCK_SECTOR_SIZE;
+	blk->queue.limits.logical_block_size=block_size;
+	blk->queue.limits.physical_block_size=block_size;
+	blk->queue.queue_depth=MAX(1U,MIN(
+		8U,((unsigned)qsize-2U)/(blk->queue.limits.max_segments+2U)
+	));
 	if(unlikely((r=vblk_alloc_index(&blk->index))!=0))goto fail_dma;
 	vblk_disk_name(blk->disk.name,sizeof(blk->disk.name),blk->index);
 	blk->disk.dev=makedev(VIRTIO_BLK_MAJOR,blk->index*VIRTIO_BLK_MINOR_STRIDE);
 	blk->disk.capacity=capacity;
 	blk->disk.logical_block_size=block_size;
-	blk->disk.max_raw_io_bytes = blk->bounce_size;
 	blk->disk.read_only=!!(vdev->features&BIT(VIRTIO_BLK_F_RO));
-	if(vdev->features&BIT(VIRTIO_BLK_F_DISCARD)){
-		if(vblk_read_config(vdev,VIRTIO_BLK_CFG_DISCARD_SECTORS,&value,sizeof(value))==0){
-			uint32_t segments=0,alignment=0;
-			(void)vblk_read_config(vdev,VIRTIO_BLK_CFG_DISCARD_SEGMENTS,&segments,sizeof(segments));
-			(void)vblk_read_config(vdev,VIRTIO_BLK_CFG_DISCARD_ALIGNMENT,&alignment,sizeof(alignment));
-			vblk_normalize_discard(capacity,vblk_le32(value),vblk_le32(segments),
-				vblk_le32(alignment),block_size,&blk->disk.max_discard_sectors,
-				&blk->disk.discard_granularity);
-		}
-	}
-	if(vdev->features&BIT(VIRTIO_BLK_F_SECURE_ERASE)){
-		if(vblk_read_config(vdev,VIRTIO_BLK_CFG_SECURE_SECTORS,&value,sizeof(value))==0){
-			uint32_t segments=0,alignment=0;
-			(void)vblk_read_config(vdev,VIRTIO_BLK_CFG_SECURE_SEGMENTS,&segments,sizeof(segments));
-			(void)vblk_read_config(vdev,VIRTIO_BLK_CFG_SECURE_ALIGNMENT,&alignment,sizeof(alignment));
-			vblk_normalize_discard(capacity,vblk_le32(value),vblk_le32(segments),
-				vblk_le32(alignment),block_size,&blk->disk.max_secure_erase_sectors,
-				&blk->disk.secure_erase_granularity);
-		}
-	}
 	blk->disk.queue=&blk->queue;
 	blk->disk.ops=&vblk_ops;
 	blk->disk.private=blk;
@@ -630,10 +600,6 @@ static int vblk_probe(virtio_device*vdev){
 	return 0;
 fail_dma:
 	virtio_reset_device(vdev);
-	if(blk->bounce)dma_free_coherent(vdev->dev,blk->bounce_size,blk->bounce,blk->bounce_dma);
-	if(blk->range)dma_free_coherent(vdev->dev,sizeof(*blk->range),blk->range,blk->range_dma);
-	if(blk->status)dma_free_coherent(vdev->dev,1,blk->status,blk->status_dma);
-	if(blk->request)dma_free_coherent(vdev->dev,sizeof(*blk->request),blk->request,blk->request_dma);
 fail_queue:
 	if(blk->vq)virtio_queue_delete(blk->vq);
 fail:
@@ -651,8 +617,8 @@ static const virtio_device_id vblk_ids[]={
 static virtio_driver vblk_driver={
 	.name="virtio-blk",
 	.ids=vblk_ids,
-	.features=BIT(VIRTIO_BLK_F_RO)|BIT(VIRTIO_BLK_F_BLK_SIZE)|BIT(VIRTIO_BLK_F_FLUSH)|
-		BIT(VIRTIO_BLK_F_DISCARD)|BIT(VIRTIO_BLK_F_SECURE_ERASE),
+	.features=BIT(VIRTIO_BLK_F_SIZE_MAX)|BIT(VIRTIO_BLK_F_SEG_MAX)|
+		BIT(VIRTIO_BLK_F_RO)|BIT(VIRTIO_BLK_F_BLK_SIZE)|BIT(VIRTIO_BLK_F_FLUSH),
 	.probe=vblk_probe,
 	.remove=vblk_remove,
 };

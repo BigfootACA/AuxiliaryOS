@@ -18,6 +18,8 @@
 #include<kernel/fs/accounts.h>
 #include<kernel/mm/vma.h>
 #include<kernel/ns/capable.h>
+#include<kernel/task/workqueue.h>
+#include"block-inventory-private.h"
 #include"block-registry-private.h"
 #include"block-partition-private.h"
 #include"block-test-hook.h"
@@ -52,14 +54,45 @@ void blk_disk_test_set_close_hook(blk_disk_test_hook hook,void*private){
 }
 #endif
 
+static void disk_parent_open_put(gendisk*root){
+	void(*release)(gendisk*)=NULL;
+	if(!root)return;
+	spinlock_lock(&root->lifetime_lock);
+	WARN_ON(!root->openers);
+	if(root->openers)root->openers--;
+	if(root->removal_pending&&!root->openers&&root->ops&&root->ops->release)
+		release=root->ops->release;
+	spinlock_unlock(&root->lifetime_lock);
+	if(release)release(root);
+}
+
 static int disk_open(file*fo,void*data){
 	gendisk*d=data;
+	gendisk*retry_root=NULL;
+	bool parent_ref=false;
 	int r=0;
 	if(unlikely(!fo||!d))RET(EINVAL);
 	if(unlikely((fo->flags&FILE_WRITE)&&blk_disk_read_only(d)&&!d->erase_read_only))RET(EROFS);
 	if(unlikely((fo->flags&FILE_WRITE)&&blk_raw_write_protected(d)))RET(EBUSY);
+	for(gendisk*at=d->parent;at;at=at->parent){
+		spinlock_lock(&at->lifetime_lock);
+		if(unlikely(!at->registered||at->removing||at->removal_pending))r=ENODEV;
+		spinlock_unlock(&at->lifetime_lock);
+		if(r)return r;
+	}
+	if(d->parent){
+		retry_root=d;
+		while(retry_root->parent)retry_root=retry_root->parent;
+		spinlock_lock(&retry_root->lifetime_lock);
+		if(unlikely(!retry_root->registered||retry_root->removing||
+			retry_root->removal_pending))r=ENODEV;
+		else if(unlikely(retry_root->openers==UINT_MAX))r=EOVERFLOW;
+		else retry_root->openers++,parent_ref=true;
+		spinlock_unlock(&retry_root->lifetime_lock);
+		if(r)return r;
+	}
 	if(d->ops&&d->ops->open_reserve){
-		if((r=d->ops->open_reserve(d)))return r;
+		if((r=d->ops->open_reserve(d)))goto fail_parent;
 #ifdef CONFIG_FULL_SELFTEST
 		blk_test_hook_call(&disk_post_reserve_test_hook,d);
 #endif
@@ -71,12 +104,15 @@ static int disk_open(file*fo,void*data){
 		else if(unlikely(d->openers==UINT_MAX||d->file_openers==UINT_MAX))r=EOVERFLOW;
 		else d->openers++,d->file_openers++;
 		spinlock_unlock(&d->lifetime_lock);
-		if(unlikely(r))return r;
+		if(unlikely(r))goto fail_parent;
 	}
 	fo->private=d;
 	fo->block_claim = NULL;
 	fo->pos=0;
 	return 0;
+fail_parent:
+	if(parent_ref)disk_parent_open_put(retry_root);
+	return r;
 }
 
 static int disk_get_size(file*fo,size_t*size){
@@ -326,6 +362,7 @@ static int disk_close(file*fo){
 	gendisk*d=fo?fo->private:NULL;
 	disk_claim*claim=NULL;
 	bool last=false;
+	gendisk*retry_root=NULL;
 	int transaction_r=0;
 	if(fo&&mutex_lock(&fo->pos_lock)==0){
 		claim = fo->block_claim;
@@ -337,6 +374,10 @@ static int disk_close(file*fo){
 		mutex_unlock(&fo->pos_lock);
 	}
 	if(d){
+		if(d->parent){
+			retry_root=d;
+			while(retry_root->parent)retry_root=retry_root->parent;
+		}
 		transaction_r=blk_transaction_end_wait(d,fo);
 		if(!d->parent)(void)blk_partition_edit(fo,false);
 		if(d->ops&&d->ops->close_release){
@@ -352,24 +393,19 @@ static int disk_close(file*fo){
 				d->file_openers--;
 				last=!d->file_openers;
 			}
-			if(last&&d->ops)release=d->ops->release;
-			if(!release){
-				WARN_ON(!d->openers);
-				if(d->openers)d->openers--;
-			}
+			WARN_ON(!d->openers);
+			if(d->openers)d->openers--;
+			if(last&&!d->parent&&d->ops&&!d->openers)release=d->ops->release;
 			spinlock_unlock(&d->lifetime_lock);
 			if(release){
 #ifdef CONFIG_FULL_SELFTEST
 				blk_test_hook_call(&disk_close_test_hook,d);
 #endif
 				release(d);
-				spinlock_lock(&d->lifetime_lock);
-				WARN_ON(!d->openers);
-				if(d->openers)d->openers--;
-				spinlock_unlock(&d->lifetime_lock);
 			}
 		}
 	}
+	if(retry_root)disk_parent_open_put(retry_root);
 	if(fo)fo->private=NULL;
 	return transaction_r;
 }
@@ -443,7 +479,8 @@ int blk_prepare_disk(gendisk*d){
 	d->probe_users=0,d->probe_stopped=false;
 	completion_init(&d->probe_idle,"block-probe-idle");
 	d->hardware_read_only|=d->read_only;
-	d->openers=0,d->file_openers=0,d->in_flight=0,d->removing=false,d->remove_active=false;
+	d->openers=0,d->file_openers=0,d->in_flight=0,d->removing=false,
+		d->removal_pending=false,d->remove_active=false;
 	return 0;
 }
 
@@ -538,7 +575,7 @@ static int del_disk_internal(gendisk*d,bool notify){
 	/* A volume URL access left mounted holds a claim; removal ends it. */
 	file_url_forget_disk(d);
 	spinlock_lock(&d->lifetime_lock);
-	if(d->registered&&(d->openers||d->in_flight||
+	if(d->registry_registered&&(d->openers||d->in_flight||
 		(d->parent?blk_range_claimed(d,0,d->capacity):blk_claimed(d)))){
 		d->probe_stopped=false;
 		completion_reinit(&d->probe_idle);
@@ -547,11 +584,17 @@ static int del_disk_internal(gendisk*d,bool notify){
 		if(notify)blk_registry_removing(d);
 		RET(EBUSY);
 	}
-	if(d->registered){
+	if(d->registry_registered){
 		d->removing=true;
 		unpublish=true;
 	}
 	spinlock_unlock(&d->lifetime_lock);
+	/* Drain queues with a worker; never-queued fixtures have no work lifecycle. */
+	if(d->queue&&d->queue->work.wq)flush_work(&d->queue->work);
+	if(d->queue&&d->queue->progress_work.wq)
+		flush_work(&d->queue->progress_work);
+	if(d->queue&&d->queue->complete_work.wq)
+		flush_work(&d->queue->complete_work);
 	/* Partitions own independent devfs entries and lifetime counters. */
 	for(unsigned i=0;i<BLOCK_MAX_PARTITIONS;i++){
 		gendisk*p=d->partitions[i];
@@ -562,6 +605,13 @@ static int del_disk_internal(gendisk*d,bool notify){
 			free(p);
 		}
 		else if(!first_error)first_error=r;
+	}
+	if(first_error){
+		spinlock_lock(&d->lifetime_lock);
+		if(unpublish)d->removing=false;
+		d->remove_active=false;
+		spinlock_unlock(&d->lifetime_lock);
+		return first_error;
 	}
 	if(unpublish){
 		r=devfs_unregister(d->name,FILE_BLOCK,d->dev);
@@ -585,7 +635,11 @@ static int del_disk_internal(gendisk*d,bool notify){
 	else if(!d->registered)r=0;
 	d->remove_active=false;
 	spinlock_unlock(&d->lifetime_lock);
-	if(!r)blk_registry_remove(d);
+	if(!r){
+		bool published=d->registry_registered;
+		blk_registry_remove(d);
+		if(published)block_objects_flush();
+	}
 	if(!r&&!first_error)blk_disk_stats_unpublish(d);
 	if(!r&&!first_error)blk_disk_identity_put(d);
 	if(!r&&!first_error&&d->mapping_registered){

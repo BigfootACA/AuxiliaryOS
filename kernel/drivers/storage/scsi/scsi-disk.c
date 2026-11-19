@@ -59,8 +59,8 @@ static void bio_copy(bio*b,size_t offset,void*buffer,size_t length,bool to_bio){
 			continue;
 		}
 		take=MIN(length,b->vecs[i].len-offset);
-		if(to_bio)memcpy((uint8_t*)b->vecs[i].data+offset,buf,take);
-		else memcpy(buf,(uint8_t*)b->vecs[i].data+offset,take);
+		if(to_bio)memcpy((uint8_t*)bio_vec_data(&b->vecs[i])+offset,buf,take);
+		else memcpy(buf,(uint8_t*)bio_vec_data(&b->vecs[i])+offset,take);
 		buf+=take,length-=take,offset=0;
 	}
 }

@@ -15,6 +15,7 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/storage/mmc.h>
 #include<kernel/storage/block.h>
+#include<kernel/storage/block-registry.h>
 
 typedef struct sd_test{
 	mmc_host host;
@@ -141,11 +142,19 @@ static void sd_test_chunks(sd_test*test,unsigned limit,unsigned expected){
 	}
 	check(disk!=NULL,"find the test card's published disk");
 	if(disk){
-		bio_vec vecs[]={{buffer,700},{buffer+700,3900},{buffer+4600,5640}};
+		blk_disk_probe_stop(disk);
+		bio_vec vecs[]={
+			{.data=buffer,.len=700},
+			{.data=buffer+700,.len=3900},
+			{.data=buffer+4600,.len=5640},
+		};
 		bio request={.disk=disk,.op=BIO_READ,.sector=20,.bytes=20*512,.vecs=vecs,.vec_count=3};
 		test->host.max_req_size=limit,test->reads=test->largest=0;
 		memset(buffer,0xff,20*512);
-		int r=submit_bio(&request);
+		int r=submit_bio_wait(&request);
+		if(r||request.status||test->reads!=expected||test->largest>(limit?limit/512:64))
+			log_error("split read fixture status=%d bio=%d reads=%u expected=%u largest=%u limit=%u",
+				r,request.status,test->reads,expected,test->largest,limit);
 		check(!r&&!request.status&&test->reads==expected&&test->largest<=(limit?limit/512:64),
 			"split reads at the host request-size limit");
 		bool correct=true;

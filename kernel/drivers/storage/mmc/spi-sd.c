@@ -302,7 +302,7 @@ static void sd_copy_from_bio(bio*bio,void*buffer,size_t offset,size_t length){
 		}
 		skip=offset>pos?offset-pos:0;
 		part=MIN(length-done,bio->vecs[i].len-skip);
-		memcpy((uint8_t*)buffer+done,(uint8_t*)bio->vecs[i].data+skip,part);
+		memcpy((uint8_t*)buffer+done,(uint8_t*)bio_vec_data(&bio->vecs[i])+skip,part);
 		done+=part,pos+=bio->vecs[i].len,offset=pos;
 	}
 }
@@ -317,7 +317,7 @@ static void sd_copy_to_bio(bio*bio,const void*buffer,size_t offset,size_t length
 		}
 		skip=offset>pos?offset-pos:0;
 		part=MIN(length-done,bio->vecs[i].len-skip);
-		memcpy((uint8_t*)bio->vecs[i].data+skip,(uint8_t*)buffer+done,part);
+		memcpy((uint8_t*)bio_vec_data(&bio->vecs[i])+skip,(uint8_t*)buffer+done,part);
 		done+=part,pos+=bio->vecs[i].len,offset=pos;
 	}
 }

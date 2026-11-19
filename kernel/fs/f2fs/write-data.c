@@ -99,7 +99,7 @@ int f2fs_contents_io(optical_super*super,bio_op op,uint32_t block,
 	bio b={.disk=super->disk,.sector=(uint64_t)block*(F2FS_BLOCK_SIZE/BLOCK_SECTOR_SIZE),
 		.vecs=&vec,.vec_count=1,.bytes=F2FS_BLOCK_SIZE,.op=op,.holder=super,
 		.crypt_ctx=&ctx,.crypt_flags=BIO_CRYPT_SKIP_DEFAULT_KEY};
-	return submit_bio(&b);
+	return submit_bio_wait(&b);
 }
 
 int f2fs_tx_check_parent(f2fs_tx*tx,uint32_t ino,uint32_t logical,

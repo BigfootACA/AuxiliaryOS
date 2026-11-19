@@ -104,7 +104,7 @@ static int submit(gendisk*d,bio*b){
 		else if(block==513||block==1025)data=f->summary;
 		else if(block==4096)data=f->inode;
 		if(!data){r=EIO;break;}
-		memcpy((uint8_t*)b->vecs[i].data+j,data,4096);offset+=4096;
+		memcpy((uint8_t*)bio_vec_data(&b->vecs[i])+j,data,4096);offset+=4096;
 	}
 	bio_endio(b,r);
 	return 0;

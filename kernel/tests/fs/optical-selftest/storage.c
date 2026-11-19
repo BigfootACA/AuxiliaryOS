@@ -20,7 +20,7 @@ static int submit(gendisk*disk,bio*request){
 	if(offset>fixture->size||request->bytes>fixture->size-offset)return EIO;
 	if(offset%disk->logical_block_size||request->bytes%disk->logical_block_size)return EINVAL;
 	for(size_t i=0;i<request->vec_count;i++){
-		memcpy(request->vecs[i].data,fixture->data+(size_t)offset,request->vecs[i].len);
+		memcpy(bio_vec_data(&request->vecs[i]),fixture->data+(size_t)offset,request->vecs[i].len);
 		offset+=request->vecs[i].len;
 	}
 	bio_endio(request,0);

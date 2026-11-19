@@ -19,8 +19,10 @@ struct buffer_writeback{
 	mutex*lock;
 	void*holder;
 	uint64_t generation,diskseq,split,capacity;
-	unsigned dirtied,dirty_limit;
+	unsigned dirtied,dirty_limit,retry_ms;
 	bool synchronous,closing,shutdown;
+	list mapping_node;
+	bool mapping_registered;
 	delayed_work work;
 	errseq_t error,since;
 	bool pending;
@@ -34,6 +36,8 @@ extern int bdev_mapping_get(gendisk*d);
 extern bool bdev_has_buffers(gendisk*d);
 extern void bdev_mapping_put(gendisk*d);
 extern void bdev_written(bio*b);
+extern void buffer_release_retry(gendisk*d);
+extern void buffer_written_flush(gendisk*d);
 /* Success holds a folio pin, its sleep lock, and a stable medium until brelse. */
 extern int sb_bread(gendisk*d,uint64_t generation,sector_t sector,struct mbuf*b);
 /* A getblk writer initializes the entire logical block before brelse(). */
@@ -50,6 +54,7 @@ extern int mbuf_write(gendisk*d,uint64_t generation,uint64_t pos,const void*data
 	void*holder,struct buffer_writeback*wb,size_t*done);
 extern int buffer_writeback_init(struct buffer_writeback*wb,gendisk*d,mutex*lock,void*holder,uint64_t generation,const char*options);
 extern int sync_mapping_buffers(struct buffer_writeback*wb);
+extern int buffer_invalidate_buffers(struct buffer_writeback*wb);
 extern int buffer_shutdown_result(struct buffer_writeback*wb,int error,bool*finished);
 extern void buffer_writeback_destroy(struct buffer_writeback*wb);
 #endif

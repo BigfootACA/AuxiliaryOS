@@ -499,8 +499,8 @@ static int block_test_probe_submit(gendisk*disk,bio*b){
 	}
 	for(size_t index=0;index<b->vec_count;index++){
 		size_t length=b->vecs[index].len;
-		memzero(b->vecs[index].data,length);
-		if(offset<sizeof(test->data))memcpy(b->vecs[index].data,
+		memzero(bio_vec_data(&b->vecs[index]),length);
+		if(offset<sizeof(test->data))memcpy(bio_vec_data(&b->vecs[index]),
 			test->data+offset,MIN(length,sizeof(test->data)-offset));
 		offset+=length;
 	}
@@ -1652,7 +1652,7 @@ static void block_selftest(void){
 			check(blk_claim_shared(range_disk)==EBUSY,"exclusive ranges reject whole-disk readers");
 			bio_vec vec={.data=data,.len=sizeof(data)};
 			bio request={.disk=range_disk,.sector=4U,.op=BIO_WRITE,.vecs=&vec,.vec_count=1};
-			check(submit_bio(&request)==EBUSY,"validate vector-derived length before checking claims");
+			check(submit_bio_wait(&request)==EBUSY,"validate vector-derived length before checking claims");
 			check(blk_write(range_disk,8U,data,sizeof(data))==0,"allow a disjoint raw write");
 			blk_release_range(range_disk,&range_disk,4U,4U);
 			check(!blk_claim_range_shared(range_disk,&range_disk,4U,4U),"claim a shared read range");

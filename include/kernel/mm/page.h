@@ -129,6 +129,8 @@ struct page{
 			uint8_t lru_list;
 			uint64_t buffer_generation;
 			uint32_t buffer_valid,buffer_dirty,buffer_pinned;
+			/* Deferred raw-write invalidation, one bit per sector. */
+			uint32_t buffer_invalidate,buffer_invalidate_keep_dirty;
 		};
 	};
 	// exclusive user mapping, NULL for kernel, free, or shared pages

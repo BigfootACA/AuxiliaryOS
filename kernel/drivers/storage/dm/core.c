@@ -112,7 +112,7 @@ static int dm_submit(gendisk*disk,bio*b){
 	}
 	sector=b->sector-disk->start_sector;
 	for(size_t index=0;!error&&index<b->vec_count;index++){
-		uint8_t*data=b->vecs[index].data;
+		uint8_t*data=bio_vec_data(&b->vecs[index]);
 		size_t left=b->vecs[index].len;
 		if(left%BLOCK_SECTOR_SIZE){
 			error=EINVAL;
