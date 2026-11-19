@@ -11,5 +11,15 @@ extern bool virtio_blk_hwkm_stats(request_queue*queue,unsigned*programs,
 	unsigned*duplicates,unsigned*evicts);
 extern int virtio_blk_hwkm_transform(request_queue*queue,const bio*b,
 	void*bounce,size_t bytes,bool encrypt);
+#include<errno.h>
+#include<stddef.h>
+#include<stdint.h>
+
+#define VIRTIO_BLK_T_IN 0U
+#define VIRTIO_BLK_T_OUT 1U
+#define VIRTIO_BLK_T_FLUSH 4U
+#define VIRTIO_BLK_T_GET_ID 8U
+
+extern int virtio_blk_validate_used(uint32_t type,uint32_t used,size_t bytes);
 
 #endif

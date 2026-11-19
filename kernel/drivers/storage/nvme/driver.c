@@ -157,8 +157,10 @@ static int nvme_register_namespace(nvme_controller*c,uint32_t id){
 	n->disk.dev=makedev(NVME_MAJOR,c->instance*NVME_MAX_NAMESPACES+id);
 	n->disk.capacity=sectors;
 	n->disk.logical_block_size=block_size;
+	n->disk.write_caching=true;
 	n->disk.read_only=!!(identify->namespace_attributes&BIT(0));
 	n->disk.queue=&n->queue;
+	n->queue.limits.fua_supported=true;
 	n->disk.ops=&nvme_block_ops;
 	n->disk.private=n;
 	if(!(identity=blk_disk_identity_get(&n->disk))){

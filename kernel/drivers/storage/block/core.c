@@ -19,6 +19,7 @@
 #include<kernel/time/timer.h>
 #include<kernel/fs/sysfs.h>
 #include<kernel/soc/cpu.h>
+#include<kernel/task/task-api.h>
 #include<stdlib.h>
 #include<stdio.h>
 
@@ -411,6 +412,26 @@ static request*blk_queue_pick_locked(request_queue*q){
 }
 
 static void blk_stat_begin(bio*b);
+static void blk_dispatch_request(request*r);
+
+static bool blk_queue_dispatch_sync(request*r){
+	request_queue*q=r->queue;
+	bio*b=r->bios;
+	uintn_t flags;
+	if(!b||!b->waiter)return false;
+	flags=spinlock_lock_irqsave(&q->lock);
+	if(q->scheduler!=BLK_SCHED_NONE||q->head||q->completed_head||
+		q->in_flight||q->barrier_active){
+		spinlock_unlock_irqrestore(&q->lock,flags);
+		return false;
+	}
+	r->state=BLK_REQUEST_IN_FLIGHT;
+	q->in_flight++;
+	if(r->barrier)q->barrier_active=true;
+	spinlock_unlock_irqrestore(&q->lock,flags);
+	blk_dispatch_request(r);
+	return true;
+}
 
 static void blk_enqueue_request(request*r){
 	request_queue*q=r->queue;
@@ -418,6 +439,7 @@ static void blk_enqueue_request(request*r){
 	r->dispatch=(bio){.disk=b->disk,.op=r->op,.bytes=r->bytes};
 	r->queued_at=timer_read_tick();
 	blk_stat_begin(&r->dispatch);
+	if(sched_is_enabled()&&sched_can_block()&&blk_queue_dispatch_sync(r))return;
 	uintn_t flags=spinlock_lock_irqsave(&q->lock);
 	if(q->tail)q->tail->next=r;
 	else q->head=r;
@@ -807,9 +829,9 @@ static void blk_finish_request(request*r){
 		b->waiter=NULL,b->wait_status=NULL;
 		if(wait_status)*wait_status=status;
 		if(b->op==BIO_WRITE&&!b->buffer_write)bdev_written(b);
-		complete(&b->done);
-		blk_disk_exit_tree(disk);
 		if(end_io)end_io(b);
+		blk_disk_exit_tree(disk);
+		complete(&b->done);
 		if(waiter)complete(waiter);
 		b=next;
 	}
@@ -850,15 +872,13 @@ static void blk_dispatch_request(request*r){
 	else if(!status){
 		b->sector+=b->disk->start_sector;
 		if(b->op==BIO_FLUSH)
-			status=b->disk->ops->flush?b->disk->ops->flush(b->disk):
-				b->disk->write_caching?ENOTSUP:0;
+			status=b->disk->ops->flush?b->disk->ops->flush(b->disk):ENOTSUP;
 		else if(b->op==BIO_RESET)
 			status=b->disk->ops->reset?
 				b->disk->ops->reset(b->disk,b->extended_verify):ENOTSUP;
 		else{
 			if(b->op==BIO_WRITE&&(r->opf&REQ_PREFLUSH))
-				status=b->disk->ops->flush?
-					b->disk->ops->flush(b->disk):ENOTSUP;
+				status=b->disk->ops->flush?b->disk->ops->flush(b->disk):ENOTSUP;
 			if(!status)status=b->disk->ops->submit?
 				b->disk->ops->submit(b->disk,b):ENOTSUP;
 		}
@@ -952,6 +972,7 @@ int submit_bio(bio*b){
 	unsigned opf;
 	bool post_flush=false,barrier;
 	if(unlikely(!b||!b->disk))RET(EINVAL);
+	if(sched_is_enabled()&&!sched_can_block())RET(EWOULDBLOCK);
 	might_sleep();
 	if(unlikely((r=blk_disk_enter_tree(b->disk))!=0))return r;
 	if(unlikely((r=bio_validate(b))!=0))goto done;
@@ -970,14 +991,10 @@ int submit_bio(bio*b){
 		goto done;
 	}
 	opf=b->opf;
-	if(b->op==BIO_WRITE&&!b->disk->write_caching)
-		opf&=~(REQ_PREFLUSH|REQ_FUA);
-	if(b->op==BIO_WRITE&&b->disk->write_caching){
+	if(b->op==BIO_WRITE)
 		post_flush=!!(opf&REQ_FUA)&&!q->limits.fua_supported;
-	}
 	barrier=b->op==BIO_FLUSH||b->op==BIO_RESET||
-		(b->op==BIO_WRITE&&b->disk->write_caching&&
-		 (opf&(REQ_PREFLUSH|REQ_FUA)));
+		(b->op==BIO_WRITE&&(opf&(REQ_PREFLUSH|REQ_FUA)));
 	*req=(request){
 		.bios=b,.bio_tail=b,.queue=q,.sector=b->sector,.bytes=b->bytes,
 		.vec_count=b->vec_count,.op=b->op,.opf=opf,.post_flush=post_flush,

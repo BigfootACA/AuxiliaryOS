@@ -549,10 +549,13 @@ static void loop_config_state_release(loop_config_state*state){
 }
 
 static int loop_flush(gendisk*d){
+	loop_device*loop=d?d->private:NULL;
+	if(unlikely(!loop))RET(ENODEV);
 	/* private_copy is a volatile RAM store: fsync orders the guest view but
 	 * detach or power loss intentionally discards it. */
-	(void)d;
-	return 0;
+	if(loop->private_copy)return 0;
+	if(unlikely(!loop->backing))RET(ENODEV);
+	return file_sync(loop->backing);
 }
 
 static int loop_reset(gendisk*d,bool extended_verify){
@@ -967,6 +970,7 @@ static int loop_configure_prepare_locked(unsigned index,
 		prepared->block,loop->direct_io);
 	loop->disk.read_only=config->read_only;
 	loop->disk.private_copy=config->private_copy;
+	loop->disk.write_caching=!config->read_only;
 	loop->disk.no_media=false;
 	loop->disk.no_partition_scan=!config->partscan;
 	spinlock_unlock(&loop->disk.lifetime_lock);

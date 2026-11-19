@@ -14,6 +14,7 @@
 #include<stdio.h>
 #include<libfdt.h>
 #include<kernel/core/cmdline.h>
+#include<kernel/core/irq.h>
 #include<kernel/core/sections.h>
 #include<kernel/storage/block.h>
 #include<kernel/storage/block-registry.h>
@@ -22,12 +23,16 @@
 #include<kernel/task/task.h>
 #include<kernel/task/fd.h>
 #include<kernel/task/syscall.h>
+#include<kernel/task/workqueue.h>
 #include<kernel/mm/vma.h>
 #include<kernel/fs/devtmpfs.h>
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/time/timer.h>
+#include<kernel/fs/filesystem.h>
 #include"../../drivers/storage/block/block-inventory-private.h"
 #include"../../drivers/storage/block/block-partition-private.h"
+#include"../../drivers/storage/block/loop-private.h"
+#include"../../drivers/storage/block/virtio-block-private.h"
 #include"../../drivers/storage/nvme/nvme.h"
 #include"../../uefi/loader/uefi_loader.h"
 
@@ -465,10 +470,10 @@ static bool block_test_wait_missing(const char*path){
 typedef struct block_probe_test{
 	gendisk disk;
 	request_queue queue;
-	completion entered,release,done;
+	completion entered,release,done,io_done;
 	uint8_t data[4U*BLOCK_SECTOR_SIZE];
 	bool hold,change;
-	int removed;
+	int removed,io_result;
 	uint64_t entered_ms;
 	pid_t holder_pid;
 	char holder_name[64];
@@ -638,6 +643,675 @@ out:
 	free(source);
 	free(expected);
 	free(test->data);
+	free(test);
+}
+
+typedef struct block_completion_order_test{
+	gendisk disk;
+	request_queue queue;
+	bio request;
+	bio_vec vec;
+	uint8_t data[BLOCK_SECTOR_SIZE];
+	completion waiter_ready,submit_done,callback_entered,callback_release;
+	completion callback_done;
+	int submit_error;
+	bool callback_saw_original,waiter_poisoned;
+	unsigned marker;
+}block_completion_order_test;
+
+static int block_completion_order_submit(gendisk*disk,bio*b){
+	(void)disk;
+	bio_endio(b,0);
+	return 0;
+}
+
+static const block_device_operations block_completion_order_ops={
+	.submit=block_completion_order_submit,
+};
+
+static void block_completion_order_end_io(bio*b){
+	block_completion_order_test*test=b->private;
+	uint64_t deadline;
+	complete(&test->callback_entered);
+	while(wait_for_completion(&test->callback_release))task_yield();
+	deadline=timer_read_milliseconds()+100U;
+	while(!__atomic_load_n(&test->waiter_poisoned,__ATOMIC_ACQUIRE)&&
+		timer_read_milliseconds()<deadline)task_yield();
+	test->callback_saw_original=!
+		__atomic_load_n(&test->waiter_poisoned,__ATOMIC_ACQUIRE)&&
+		__atomic_load_n(&test->marker,__ATOMIC_ACQUIRE)==0x1234U;
+	complete(&test->callback_done);
+}
+
+static int block_completion_order_waiter(void*data){
+	block_completion_order_test*test=data;
+	complete(&test->waiter_ready);
+	while(wait_for_completion(&test->submit_done))task_yield();
+	if(!test->submit_error){
+		while(wait_for_completion(&test->request.done))task_yield();
+		__atomic_store_n(&test->marker,0xdeadU,__ATOMIC_RELEASE);
+		__atomic_store_n(&test->waiter_poisoned,true,__ATOMIC_RELEASE);
+	}
+	return 0;
+}
+
+static int block_completion_order_direct(void*data){
+	block_completion_order_test*test=data;
+	bio_endio(&test->request,0);
+	return 0;
+}
+
+static void block_test_bio_completion_order_case(bool direct){
+	block_completion_order_test*test=zalloc(sizeof(*test));
+	task*waiter=NULL,*completion_worker=NULL;
+	bool waiter_running=false,completion_running=false;
+	int code;
+	if(!test){
+		check(false,"allocate a bio completion-order fixture");
+		return;
+	}
+	blk_queue_init(&test->queue);
+	test->disk.dev=makedev(243,64);
+	test->disk.capacity=8;
+	test->disk.queue=&test->queue;
+	test->disk.ops=&block_completion_order_ops;
+	test->disk.private=test;
+	test->disk.no_partition_scan=true;
+	strlcpy(test->disk.name,"bio-order",sizeof(test->disk.name));
+	completion_init(&test->waiter_ready,"bio-order-waiter-ready");
+	completion_init(&test->submit_done,"bio-order-submit-done");
+	completion_init(&test->callback_entered,"bio-order-callback-entered");
+	completion_init(&test->callback_release,"bio-order-callback-release");
+	completion_init(&test->callback_done,"bio-order-callback-done");
+	test->marker=0x1234U;
+	test->vec=(bio_vec){.data=test->data,.len=sizeof(test->data)};
+	test->request=(bio){
+		.disk=&test->disk,.op=BIO_READ,.vecs=&test->vec,.vec_count=1,
+		.bytes=sizeof(test->data),.end_io=block_completion_order_end_io,
+		.private=test,
+	};
+	if(direct){
+		completion_init(&test->request.done,"bio-order-direct-done");
+	}else if(add_disk(&test->disk)){
+		check(false,"publish a disk for bio completion ordering");
+		goto out;
+	}
+	if(!direct)blk_disk_probe_stop(&test->disk);
+	waiter=task_create_kernel_ex("bio-order-waiter",
+		block_completion_order_waiter,test,TASK_PRIORITY_DEFAULT,false);
+	if(!waiter||task_start(waiter)){
+		check(false,"start the bio completion waiter");
+		goto out;
+	}
+	waiter_running=true;
+	while(wait_for_completion(&test->waiter_ready))task_yield();
+	if(direct){
+		completion_worker=task_create_kernel_ex("bio-order-direct",
+			block_completion_order_direct,test,TASK_PRIORITY_DEFAULT,false);
+		if(!completion_worker||task_start(completion_worker)){
+			check(false,"start direct bio completion");
+			goto out;
+		}
+		completion_running=true;
+	}else test->submit_error=submit_bio(&test->request);
+	if(!test->submit_error){
+		while(wait_for_completion(&test->callback_entered))task_yield();
+	}
+	complete(&test->submit_done);
+	if(!test->submit_error){
+		complete(&test->callback_release);
+		while(wait_for_completion(&test->callback_done))task_yield();
+	}
+	if(completion_running){
+		task_join(completion_worker,&code);
+		completion_running=false;
+	}
+	task_join(waiter,&code);
+	waiter_running=false;
+	check(!test->submit_error&&!code&&test->callback_saw_original,
+		direct?"direct end_io runs before bio.done wakes its waiter":
+		"request end_io runs before bio.done wakes its waiter");
+out:
+	if(completion_running){
+		complete(&test->submit_done);
+		complete(&test->callback_release);
+		task_join(completion_worker,&code);
+	}
+	if(waiter_running){
+		complete(&test->submit_done);
+		complete(&test->callback_release);
+		task_join(waiter,&code);
+	}
+	if(test->disk.registry_registered&&del_disk(&test->disk))return;
+	free(test);
+}
+
+static void block_test_bio_completion_order(void){
+	block_test_bio_completion_order_case(false);
+	block_test_bio_completion_order_case(true);
+}
+
+static int block_test_remove_disk(gendisk*disk){
+	int r=EBUSY;
+	for(unsigned attempt=0;attempt<100;attempt++){
+		r=del_disk(disk);
+		if(r!=EBUSY)return r;
+		task_msleep(10);
+	}
+	return r;
+}
+
+typedef struct block_durability_test{
+	gendisk disk;
+	request_queue queue;
+	uint8_t data[BLOCK_SECTOR_SIZE];
+	char events[8];
+	unsigned event_count,flush_count,submit_count,opf;
+	int flush_error,result;
+	task*submit_task,*caller;
+	completion done;
+}block_durability_test;
+
+static int block_test_durability_submit(gendisk*disk,bio*b){
+	block_durability_test*test=disk?disk->private:NULL;
+	if(!test||!b)return EINVAL;
+	if(test->event_count<ARRAY_SIZE(test->events))
+		test->events[test->event_count++]='W';
+	test->submit_count++;
+	test->opf=b->opf;
+	test->submit_task=task_current();
+	bio_endio(b,0);
+	return 0;
+}
+
+static int block_test_durability_flush(gendisk*disk){
+	block_durability_test*test=disk?disk->private:NULL;
+	if(!test)return EINVAL;
+	if(test->event_count<ARRAY_SIZE(test->events))
+		test->events[test->event_count++]='F';
+	test->flush_count++;
+	return test->flush_error;
+}
+
+static const block_device_operations block_test_durability_ops={
+	.submit=block_test_durability_submit,
+	.flush=block_test_durability_flush,
+};
+
+static const block_device_operations block_test_no_flush_ops={
+	.submit=block_test_durability_submit,
+};
+
+static int block_test_durability_worker(void*data){
+	block_durability_test*test=data;
+	test->caller=task_current();
+	test->result=blk_write_flags(&test->disk,0,test->data,
+		sizeof(test->data),REQ_SYNC);
+	complete(&test->done);
+	return 0;
+}
+
+static void block_test_bio_durability(void){
+	block_durability_test*test=zalloc(sizeof(*test));
+	task*worker=NULL;
+	bio_vec vec;
+	bio request;
+	uintn_t flags;
+	int code,r;
+	if(!test){
+		check(false,"allocate a BIO durability fixture");
+		return;
+	}
+	blk_queue_init(&test->queue);
+	test->disk.dev=makedev(243,112);
+	test->disk.capacity=8;
+	test->disk.queue=&test->queue;
+	test->disk.ops=&block_test_durability_ops;
+	test->disk.private=test;
+	test->disk.no_partition_scan=true;
+	strlcpy(test->disk.name,"bio-durability",sizeof(test->disk.name));
+	completion_init(&test->done,"bio-durability-worker");
+	if(add_disk(&test->disk)){
+		check(false,"publish a disk for BIO durability tests");
+		goto out;
+	}
+	blk_disk_probe_stop(&test->disk);
+	vec=(bio_vec){.data=test->data,.len=sizeof(test->data)};
+	request=(bio){
+		.disk=&test->disk,.op=BIO_WRITE,.vecs=&vec,.vec_count=1,
+		.bytes=sizeof(test->data),.opf=REQ_SYNC,
+	};
+	flags=irq_save();
+	r=submit_bio(&request);
+	irq_restore(flags);
+	if(!r)while(wait_for_completion(&request.done))task_yield();
+	check(r==EWOULDBLOCK,
+		"reject BIO submission when the caller cannot block");
+	test->event_count=test->flush_count=test->submit_count=0;
+	test->flush_error=0;
+	r=blk_write_flags(&test->disk,0,test->data,sizeof(test->data),
+		REQ_SYNC|REQ_PREFLUSH|REQ_FUA);
+	check(!r&&test->event_count==3&&test->events[0]=='F'&&
+		test->events[1]=='W'&&test->events[2]=='F'&&
+		test->submit_count==1&&test->opf==REQ_SYNC,
+		"issue PREFLUSH and emulated FUA around the write");
+	test->event_count=test->flush_count=test->submit_count=0;
+	test->flush_error=EIO;
+	r=blk_write_flags(&test->disk,0,test->data,sizeof(test->data),
+		REQ_SYNC|REQ_PREFLUSH);
+	check(r==EIO&&test->event_count==1&&test->events[0]=='F'&&
+		!test->submit_count,
+		"return a failed PREFLUSH without submitting the write");
+	test->event_count=test->flush_count=test->submit_count=0;
+	r=blk_write_flags(&test->disk,0,test->data,sizeof(test->data),
+		REQ_SYNC|REQ_FUA);
+	check(r==EIO&&test->event_count==2&&test->events[0]=='W'&&
+		test->events[1]=='F'&&test->submit_count==1,
+		"return a failed post-write FUA flush");
+	test->disk.queue->limits.fua_supported=true;
+	test->event_count=test->flush_count=test->submit_count=0;
+	test->flush_error=0;
+	r=blk_write_flags(&test->disk,0,test->data,sizeof(test->data),
+		REQ_SYNC|REQ_FUA);
+	check(!r&&test->event_count==1&&test->events[0]=='W'&&
+		(test->opf&REQ_FUA),
+		"pass FUA to a driver that advertises native support");
+	test->disk.write_caching=true;
+	test->disk.ops=&block_test_no_flush_ops;
+	check(blk_flush(&test->disk)==ENOTSUP,
+		"report unsupported flush instead of treating it as success");
+	test->disk.ops=&block_test_durability_ops;
+	test->disk.queue->limits.fua_supported=false;
+	test->event_count=test->flush_count=test->submit_count=0;
+	completion_reinit(&test->done);
+	worker=task_create_kernel_ex("bio-sync-dispatch",
+		block_test_durability_worker,test,TASK_PRIORITY_DEFAULT,false);
+	if(!worker||task_start(worker)){
+		check(false,"start the synchronous dispatch test");
+		goto out;
+	}
+	while(wait_for_completion(&test->done))task_yield();
+	r=task_join(worker,&code);
+	worker=NULL;
+	check(!r&&!code&&!test->result&&test->submit_task==test->caller,
+		"dispatch synchronous I/O directly when its queue is idle");
+out:
+	if(worker)task_join(worker,&code);
+	if(test->disk.registry_registered&&block_test_remove_disk(&test->disk)){
+		check(false,"remove the BIO durability fixture");
+		return;
+	}
+	free(test);
+}
+
+typedef struct block_loop_sync_test{
+	uint8_t data[BLOCK_SECTOR_SIZE*8U];
+	unsigned reads,writes,syncs;
+	int sync_error;
+}block_loop_sync_test;
+
+static int block_test_loop_read(
+	file*fo,void*buffer,size_t length,size_t*reads,off_t*position
+){
+	block_loop_sync_test*test=fo?fo->userdata:NULL;
+	off_t offset=position?*position:fo->pos;
+	if(!test||offset<0||(uint64_t)offset>sizeof(test->data)||
+		length>sizeof(test->data)-(size_t)offset)return EIO;
+	memcpy(buffer,test->data+(size_t)offset,length);
+	if(reads)*reads=length;
+	if(position)*position+=length;
+	test->reads++;
+	return 0;
+}
+
+static int block_test_loop_write(
+	file*fo,const void*buffer,size_t length,size_t*writes,off_t*position
+){
+	block_loop_sync_test*test=fo?fo->userdata:NULL;
+	off_t offset=position?*position:fo->pos;
+	if(!test||offset<0||(uint64_t)offset>sizeof(test->data)||
+		length>sizeof(test->data)-(size_t)offset)return EIO;
+	memcpy(test->data+(size_t)offset,buffer,length);
+	if(writes)*writes=length;
+	if(position)*position+=length;
+	test->writes++;
+	return 0;
+}
+
+static int block_test_loop_sync(file*fo){
+	block_loop_sync_test*test=fo?fo->userdata:NULL;
+	if(!test)return EINVAL;
+	test->syncs++;
+	return test->sync_error;
+}
+
+static int block_test_loop_get_size(file*fo,size_t*size){
+	if(!fo||!fo->userdata||!size)return EINVAL;
+	*size=sizeof(((block_loop_sync_test*)fo->userdata)->data);
+	return 0;
+}
+
+static const file_operations block_test_loop_file_ops={
+	.read=block_test_loop_read,
+	.write=block_test_loop_write,
+	.sync=block_test_loop_sync,
+	.get_size=block_test_loop_get_size,
+};
+
+static void block_test_loop_flush(void){
+	block_loop_sync_test*test=zalloc(sizeof(*test));
+	file*backing=NULL;
+	gendisk*disk=NULL;
+	struct loop_device_config config;
+	char name[FILE_NAME_MAX]={0};
+	bool configured=false;
+	int r;
+	if(!test){
+		check(false,"allocate a loop backing sync fixture");
+		return;
+	}
+	test->sync_error=EIO;
+	backing=file_new();
+	if(!backing){
+		check(false,"allocate a loop backing file");
+		goto out;
+	}
+	strlcpy(backing->name,"loop-sync-test",sizeof(backing->name));
+	backing->flags=FILE_READ|FILE_WRITE;
+	backing->ops=&block_test_loop_file_ops;
+	backing->userdata=test;
+	config=(struct loop_device_config){
+		.backing=backing,.logical_block_bytes=BLOCK_SECTOR_SIZE,
+	};
+	if((r=loop_configure(&config,name,sizeof(name)))!=0){
+		check(false,"configure a loop disk on a sync-failing backing file");
+		goto out;
+	}
+	configured=true;
+	disk=blk_disk_get_by_name(name);
+	if(!disk){
+		check(false,"look up the loop sync fixture");
+		goto out;
+	}
+	blk_disk_probe_stop(disk);
+	check(disk->write_caching,
+		"report the loop backing file's write cache");
+	check(blk_flush(disk)==EIO&&test->syncs==1,
+		"propagate loop backing sync errors");
+	test->sync_error=0;
+	check(blk_flush(disk)==0&&test->syncs==2,
+		"sync the loop backing file before reporting success");
+	test->sync_error=EIO;
+	check(blk_write_flags(disk,0,test->data,BLOCK_SECTOR_SIZE,
+		REQ_SYNC|REQ_FUA)==EIO&&test->writes==1&&test->syncs==3,
+		"propagate loop FUA backing sync errors");
+	blk_disk_put(disk);
+	disk=NULL;
+out:
+	if(disk)blk_disk_put(disk);
+	if(configured&&loop_detach(name))
+		check(false,"detach the loop sync fixture");
+	if(backing)file_unref(backing);
+	free(test);
+}
+
+static void block_test_virtio_used_length(void){
+	check(virtio_blk_validate_used(
+		VIRTIO_BLK_T_IN,BLOCK_SECTOR_SIZE,BLOCK_SECTOR_SIZE
+	)==EPROTO,"reject a short successful VirtIO read");
+	check(!virtio_blk_validate_used(
+		VIRTIO_BLK_T_IN,BLOCK_SECTOR_SIZE+1U,BLOCK_SECTOR_SIZE
+	),"accept a complete VirtIO read");
+	check(!virtio_blk_validate_used(VIRTIO_BLK_T_GET_ID,8U,64U),
+		"accept a short VirtIO device identifier");
+	check(virtio_blk_validate_used(VIRTIO_BLK_T_OUT,2U,64U)==EPROTO,
+		"reject an invalid VirtIO write length");
+}
+
+typedef struct block_driver_work_test{
+	gendisk disk;
+	request_queue queue;
+	work_struct completion_work;
+	bio request;
+	bio_vec vec;
+	uint8_t data[BLOCK_SECTOR_SIZE];
+	completion driver_entered,driver_release,driver_done,io_done;
+	bio*dispatch;
+	int io_result;
+}block_driver_work_test;
+
+static unsigned block_test_in_flight(gendisk*disk);
+
+static int block_test_driver_work_submit(gendisk*disk,bio*b){
+	block_driver_work_test*test=disk?disk->private:NULL;
+	if(!test||!b)return EINVAL;
+	test->dispatch=b;
+	queue_work(system_highpri_wq,&test->completion_work);
+	return 0;
+}
+
+static const block_device_operations block_test_driver_work_ops={
+	.submit=block_test_driver_work_submit,
+};
+
+static void block_test_driver_work_fn(work_struct*work){
+	block_driver_work_test*test=container_of_work(
+		work,block_driver_work_test,completion_work
+	);
+	complete(&test->driver_entered);
+	while(wait_for_completion(&test->driver_release))task_yield();
+	bio_endio(test->dispatch,0);
+	complete(&test->driver_done);
+}
+
+static int block_test_driver_work_io(void*data){
+	block_driver_work_test*test=data;
+	test->io_result=submit_bio_wait(&test->request);
+	complete(&test->io_done);
+	return 0;
+}
+
+static void block_test_driver_completion_lifetime(void){
+	block_driver_work_test*test=zalloc(sizeof(*test));
+	task*io=NULL;
+	bool io_started=false;
+	bool queue_drained,queue_head,completed_head;
+	unsigned queued_in_flight,disk_in_flight;
+	int code,r;
+	uintn_t flags;
+	if(!test){
+		check(false,"allocate a driver completion work fixture");
+		return;
+	}
+	blk_queue_init(&test->queue);
+	test->disk.dev=makedev(243,128);
+	test->disk.capacity=8;
+	test->disk.queue=&test->queue;
+	test->disk.ops=&block_test_driver_work_ops;
+	test->disk.private=test;
+	test->disk.no_partition_scan=true;
+	strlcpy(test->disk.name,"driver-work-flight",sizeof(test->disk.name));
+	completion_init(&test->driver_entered,"driver-work-entered");
+	completion_init(&test->driver_release,"driver-work-release");
+	completion_init(&test->driver_done,"driver-work-done");
+	completion_init(&test->io_done,"driver-work-io-done");
+	INIT_WORK(&test->completion_work,block_test_driver_work_fn);
+	if(add_disk(&test->disk)){
+		check(false,"publish a disk for driver completion work");
+		goto out;
+	}
+	blk_disk_probe_stop(&test->disk);
+	test->vec=(bio_vec){.data=test->data,.len=sizeof(test->data)};
+	test->request=(bio){
+		.disk=&test->disk,.op=BIO_READ,.vecs=&test->vec,
+		.vec_count=1,.bytes=sizeof(test->data),
+	};
+	io=task_create_kernel_ex("driver-work-io",block_test_driver_work_io,
+		test,TASK_PRIORITY_DEFAULT,false);
+	if(!io||task_start(io)){
+		check(false,"start I/O with deferred driver completion work");
+		goto out;
+	}
+	io_started=true;
+	while(wait_for_completion(&test->driver_entered))task_yield();
+	check(test->dispatch&&test->dispatch->request&&
+		test->dispatch->disk==&test->disk&&
+		block_test_in_flight(&test->disk)==1,
+		"retain the dispatch BIO and disk through driver completion work");
+	r=del_disk(&test->disk);
+	check(r==EBUSY&&test->disk.registered,
+		"refuse removal while driver completion work owns a request");
+	complete_all(&test->driver_release);
+	while(wait_for_completion(&test->driver_done))task_yield();
+	while(wait_for_completion(&test->io_done))task_yield();
+	if(io_started){
+		check(!task_join(io,&code)&&!code&&!test->io_result,
+			"complete I/O after driver-owned work finishes");
+		io_started=false;
+	}
+	blk_disk_probe_stop(&test->disk);
+	flags=spinlock_lock_irqsave(&test->queue.lock);
+	queue_head=test->queue.head!=NULL;
+	completed_head=test->queue.completed_head!=NULL;
+	queue_drained=!queue_head&&!completed_head&&!test->queue.in_flight;
+	queued_in_flight=test->queue.in_flight;
+	spinlock_unlock_irqrestore(&test->queue.lock,flags);
+	disk_in_flight=block_test_in_flight(&test->disk);
+	if(!queue_drained)log_error(
+		"driver work teardown left queue state: head=%u completed=%u queue in-flight=%u disk in-flight=%u",
+		queue_head,completed_head,
+		queued_in_flight,disk_in_flight
+	);
+	check(queue_drained&&disk_in_flight==0,
+		"drain dispatched and completed requests before disk release");
+out:
+	complete_all(&test->driver_release);
+	if(io_started)task_join(io,&code);
+	if(test->disk.registry_registered){
+		r=del_disk(&test->disk);
+		if(r){
+			log_error("driver work fixture removal failed: %d",r);
+			return;
+		}
+	}
+	free(test);
+}
+
+static int block_test_partition_io(void*data){
+	block_probe_test*test=data;
+	bio_vec vec={.data=test->data,.len=BLOCK_SECTOR_SIZE};
+	bio request={.disk=test->disk.partitions[0],.op=BIO_READ,
+		.vecs=&vec,.vec_count=1,.bytes=BLOCK_SECTOR_SIZE};
+	test->io_result=submit_bio_wait(&request);
+	complete(&test->io_done);
+	return 0;
+}
+
+static int block_test_partition_remove(void*data){
+	block_probe_test*test=data;
+	test->removed=del_disk(&test->disk);
+	complete(&test->done);
+	return 0;
+}
+
+static unsigned block_test_in_flight(gendisk*disk){
+	unsigned count;
+	spinlock_lock(&disk->lifetime_lock);
+	count=disk->in_flight;
+	spinlock_unlock(&disk->lifetime_lock);
+	return count;
+}
+
+static void block_test_partition_lifetime(void){
+	block_probe_test*test=zalloc(sizeof(*test));
+	gendisk*partition;
+	task*io=NULL,*remove=NULL;
+	bool io_started=false,remove_started=false;
+	int code;
+	if(!test){
+		check(false,"allocate a partition in-flight fixture");
+		return;
+	}
+	blk_queue_init(&test->queue);
+	test->disk.queue=&test->queue;
+	test->disk.ops=&block_test_probe_ops;
+	test->disk.private=test;
+	test->disk.capacity=64U;
+	test->disk.no_partition_scan=true;
+	test->disk.dev=makedev(243,80);
+	strlcpy(test->disk.name,"partition-flight",sizeof(test->disk.name));
+	completion_init(&test->entered,"partition-flight-entered");
+	completion_init(&test->release,"partition-flight-release");
+	completion_init(&test->done,"partition-flight-remove-done");
+	completion_init(&test->io_done,"partition-flight-io-done");
+	if(add_disk(&test->disk)){
+		check(false,"publish a parent disk for in-flight accounting");
+		goto out;
+	}
+	blk_disk_probe_stop(&test->disk);
+	if(blk_partition_add(&test->disk,0,8U,8U,"flight-part",NULL)){
+		check(false,"publish a partition for in-flight accounting");
+		goto out;
+	}
+	partition=test->disk.partitions[0];
+	blk_disk_probe_stop(partition);
+	test->hold=true;
+	io=task_create_kernel_ex("partition-flight-io",
+		block_test_partition_io,test,TASK_PRIORITY_DEFAULT,false);
+	if(!io||task_start(io)){
+		check(false,"start I/O against the in-flight partition");
+		goto out;
+	}
+	io_started=true;
+	while(wait_for_completion(&test->entered))task_yield();
+	check(block_test_in_flight(&test->disk)==1&&
+		block_test_in_flight(partition)==1,
+		"partition I/O holds one parent and one child reference");
+	remove=task_create_kernel_ex("partition-flight-remove",
+		block_test_partition_remove,test,TASK_PRIORITY_DEFAULT,false);
+	if(!remove||task_start(remove)){
+		check(false,"start removal during partition I/O");
+		goto out;
+	}
+	remove_started=true;
+	check(wait_for_completion_timeout(&test->done,100)==0&&
+		test->removed==EBUSY&&test->disk.registered,
+		"parent removal refuses a partition with active I/O");
+	complete_all(&test->release);
+	if(io_started){
+		check(!task_join(io,&code)&&!code&&!test->io_result,
+			"finish partition I/O with balanced references");
+		io_started=false;
+	}
+	{
+		file*partition_file=NULL;
+		int remove_result;
+		check(!file_open(NULL,&partition_file,"/dev/partition-flight1",FILE_READ)&&
+			partition_file,"open a partition while testing parent removal");
+		remove_result=del_disk(&test->disk);
+		/* The busy removal reopens the metadata-probe gate. */
+		blk_disk_probe_stop(&test->disk);
+		check(remove_result==EBUSY&&test->disk.registered&&
+			test->disk.registry_registered&&partition->registered&&
+			partition->registry_registered,
+			"busy child removal leaves the parent and partition published");
+		if(partition_file){
+			check(test->disk.openers==1,
+				"an open partition holds a parent disk lifetime reference");
+			file_unref(partition_file),partition_file=NULL;
+			check(!test->disk.openers,
+				"partition close releases its parent disk lifetime reference");
+		}
+	}
+	if(remove_started){
+		check(!task_join(remove,&code)&&!code,"join the parent removal attempt");
+		remove_started=false;
+	}
+out:
+	complete_all(&test->release);
+	if(io_started)task_join(io,&code);
+	if(remove_started)task_join(remove,&code);
+	if(test->disk.registry_registered&&block_test_remove_disk(&test->disk))return;
 	free(test);
 }
 
@@ -1567,6 +2241,12 @@ static void block_selftest(void){
 	}
 	block_test_gpt_4096();
 	block_test_identity_lifetime();
+	block_test_bio_completion_order();
+	block_test_partition_lifetime();
+	block_test_bio_durability();
+	block_test_loop_flush();
+	block_test_virtio_used_length();
+	block_test_driver_completion_lifetime();
 	block_test_partition_formats();
 	{
 		gendisk*range_disk=NULL;

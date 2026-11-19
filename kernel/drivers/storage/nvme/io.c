@@ -94,6 +94,8 @@ int nvme_io_transfer(nvme_namespace*n,bio*b){
 	command.nsid=nvme_le32(n->id);
 	command.rw.slba=nvme_le64(lba);
 	command.rw.length=nvme_le16((uint16_t)(blocks-1U));
+	if(b->op==BIO_WRITE&&(b->opf&REQ_FUA))
+		command.rw.control=nvme_le16(NVME_NVM_RW_FUA);
 	r=nvme_submit_io(n,&command,b->bytes);
 	if(!r&&b->op==BIO_READ){
 		dma_sync_single_for_cpu(c->dma_device,c->data_dma,b->bytes,DMA_FROM_DEVICE);
