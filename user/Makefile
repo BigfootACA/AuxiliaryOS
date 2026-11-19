@@ -30,6 +30,8 @@ include $(TOPDIR)/user/sshd/Makefile
 include $(TOPDIR)/user/ldso/Makefile
 include $(TOPDIR)/user/libmime/Makefile
 include $(TOPDIR)/user/install-signing/Makefile
+include $(TOPDIR)/user/libfastboot/Makefile
+include $(TOPDIR)/user/fastboot/Makefile
 include $(TOPDIR)/user/gui/Makefile
 include $(TOPDIR)/user/app-launcher/Makefile
 include $(TOPDIR)/user/calculator/Makefile

@@ -1,0 +1,93 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include <assert.h>
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+#include "../../kernel/drivers/usb/gadget/fastboot/fastboot.h"
+
+struct test_backend {
+	uint64_t size, received;
+	char response[128], partition[64];
+	unsigned begins, ends, flashes, erases, reboots, oems;
+	int oem_error;
+};
+static int send(void *p, const char *data, size_t len)
+{
+	struct test_backend *b = p;
+	assert(len < sizeof(b->response));
+	memcpy(b->response, data, len);
+	b->response[len] = 0;
+	return 0;
+}
+static int begin(void *p, uint64_t size) { struct test_backend *b = p; b->size=size; b->begins++; return 0; }
+static int data(void *p, const void *d, size_t n) { struct test_backend *b=p; (void)d; b->received+=n; return 0; }
+static int end(void *p) { ((struct test_backend *)p)->ends++; return 0; }
+static int flash(void *p, const char *name) { struct test_backend *b=p; strcpy(b->partition,name); b->flashes++; return 0; }
+static int erase(void *p, const char *name) { (void)name; ((struct test_backend *)p)->erases++; return 0; }
+static int reboot(void *p, const char *target) { (void)target; ((struct test_backend *)p)->reboots++; return 0; }
+static int oem(void *p, const char *command, char *value, size_t length)
+{
+	struct test_backend *b = p;
+	b->oems++;
+	if (!strcmp(command, "install-commit")) {
+		if (b->oem_error) {
+			snprintf(value, length, "slot write refused");
+			return b->oem_error;
+		}
+		snprintf(value, length, "committed");
+	}
+	return 0;
+}
+
+int main(void)
+{
+	struct test_backend b = {0};
+	const fastboot_backend backend = {
+		.download_begin = begin, .download_data = data, .download_end = end,
+		.flash = flash, .erase = erase, .reboot = reboot, .oem = oem,
+		.private = &b
+	};
+	fastboot_session s;
+	fastboot_session_init(&s, &backend, true, send, &b);
+	const char *allowlist[] = { "system", "userdata" };
+	fastboot_session_authorize(&s, allowlist, 2);
+	assert(!fastboot_command(&s, "getvar:version", 14) && !strcmp(b.response,"OKAY0.4"));
+	assert(!fastboot_command(&s, "download:00000004", 17) && !strcmp(b.response,"DATA00000004"));
+	assert(!fastboot_data(&s, "abcd", 4) && b.received == 4 && b.ends == 1 &&
+	       !strcmp(b.response, "OKAY"));
+	assert(!fastboot_command(&s, "flash:system", 12) && b.flashes == 1);
+	assert(!fastboot_command(&s, "erase:userdata", 14) && b.erases == 1);
+	assert(fastboot_command(&s, "erase:persist", 13) == 0 &&
+	       !strcmp(b.response, "FAILprotected partition"));
+	assert(!fastboot_command(&s, "reboot", 6) && b.reboots == 1);
+	assert(!fastboot_command(&s, "oem install-commit", 18) &&
+	       b.oems == 1 && !strcmp(b.response, "OKAYcommitted"));
+	b.oem_error = EACCES;
+	assert(!fastboot_command(&s, "oem install-commit", 18) &&
+	       b.oems == 2 && !strcmp(b.response, "FAILslot write refused"));
+	b.oem_error = 0;
+	fastboot_session_init(&s, &backend, false, send, &b);
+	assert(!fastboot_command(&s, "download:00000001", 17));
+	assert(!strcmp(b.response,"FAILinstallation mode required"));
+	assert(fastboot_partition_allowed("system", (const char *[]) { "system" }, 1));
+	assert(!fastboot_partition_allowed("persist", (const char *[]) { "persist" }, 1));
+	fastboot_session_init(&s, &backend, true, send, &b);
+	assert(!fastboot_command(&s, "download:00000001", 17));
+	assert(!fastboot_data(&s, "x", 1));
+	assert(!fastboot_command(&s, "flash:system", 12) &&
+	       !strcmp(b.response, "FAILpartition not authorized") &&
+	       b.flashes == 1);
+	fastboot_session_authorize(&s, (const char *[]) { "userdata" }, 1);
+	assert(!fastboot_command(&s, "download:00000001", 17));
+	assert(!fastboot_data(&s, "x", 1));
+	assert(!fastboot_command(&s, "flash:system", 12) &&
+	       !strcmp(b.response, "FAILpartition not authorized") &&
+	       b.flashes == 1);
+	fastboot_session_authorize(&s, (const char *[]) { "system" }, 1);
+	assert(!fastboot_command(&s, "download:00000001", 17));
+	assert(!fastboot_data(&s, "x", 1));
+	assert(!fastboot_command(&s, "flash:system", 12) && b.flashes == 2);
+	const uint8_t guid[16] = { 1, 2, 3 };
+	assert(fastboot_guid_denied(guid, guid, 1));
+	puts("fastboot protocol and protected partition policy passed");
+}

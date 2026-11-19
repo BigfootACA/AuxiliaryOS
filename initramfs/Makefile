@@ -47,6 +47,7 @@ test-programs += desktop-shell-handheld-selftest
 test-programs += fsbench
 test-programs += ff-eink
 test-programs += jobsched-selftest
+test-programs += fastboot-selftest
 test-programs += console-scrollback-input
 test-programs += desktop-output-gate
 test-programs += activity-lifecycle-selftest
@@ -303,6 +304,10 @@ $(O)/test-initramfs.cpio: $(O)/initramfs.cpio $(test-initramfs-deps) \
 		$(TEST_INITRAMFS_DIR)/usr/lib/dlopen $(TEST_INITRAMFS_DIR)/.local/lib
 	@mkdir -p $(TEST_INITRAMFS_DIR)/var/log
 	@: > $(TEST_INITRAMFS_DIR)/var/log/initramfs-marker
+	@mkdir -p $(TEST_INITRAMFS_DIR)/etc/fastboot
+	@cp $(TOPDIR)/tests/fastboot/install.conf $(TEST_INITRAMFS_DIR)/etc/fastboot/install.conf
+	@mkdir -p $(TEST_INITRAMFS_DIR)/etc/fastboot
+	@cp $(TOPDIR)/tests/fastboot/install.conf $(TEST_INITRAMFS_DIR)/etc/fastboot/install.conf
 	@mkdir -p $(TEST_INITRAMFS_DIR)/tests/extpkg/fixtures
 	@cp $(TOPDIR)/tests/extpkg/apphost-lifecycle.sh $(TEST_INITRAMFS_DIR)/tests/extpkg/
 	@cp -r $(TOPDIR)/tests/extpkg/fixtures/hello-world $(TEST_INITRAMFS_DIR)/tests/extpkg/fixtures/

@@ -243,6 +243,7 @@ VALID_GROUPS="$VALID_GROUPS mbsnrtowcs wide-offset mremap"
 VALID_GROUPS="$VALID_GROUPS android-images android-images-fixtures"
 VALID_GROUPS="$VALID_GROUPS jobsched"
 VALID_GROUPS="$VALID_GROUPS resqual"
+VALID_GROUPS="$VALID_GROUPS fastboot"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4 uas"
 VALID_GROUPS="$VALID_GROUPS storage usb"
@@ -2640,6 +2641,22 @@ if group_selected backtrace;then
 		register_case "backtrace"
 	else
 		say "  skip backtrace: CONFIG_FULL_SELFTEST is disabled"
+	fi
+fi
+
+if group_selected fastboot;then
+	register_case fastboot
+	TESTS=$((TESTS+1))
+	if O="$BUILD_DIR" python3 "$TOPDIR/utils/test-fastboot-image.py" \
+			--build "$BUILD_DIR" --work "$LOGDIR/fastboot" \
+			--qemu "$QEMU" --machine "$QEMU_MACHINE" \
+			--accel "$QEMU_ACCEL" --cpu "$GUEST_QEMU_CPU" \
+			>"$LOGDIR/fastboot.log" 2>&1;then
+		say "  ok   fastboot sparse/compressed transfer and policy"
+	else
+		echo "FAIL fastboot"
+		tail -40 "$LOGDIR/fastboot.log"
+		FAILURES=$((FAILURES+1))
 	fi
 fi
 if [ "$BACKTRACE_ONLY" = 1 ];then
