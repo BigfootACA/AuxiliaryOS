@@ -136,9 +136,11 @@ void blk_disk_stats_get(gendisk*disk,blk_stat_summary*stats){
 	for(unsigned i=0;i<CPU_MAX_COUNT;i++){
 		blk_cpu_stats*c=&disk->cpu_stats[i];
 		stats->reads+=c->reads;
+		stats->read_merges+=c->read_merges;
 		stats->read_sectors+=c->read_sectors;
 		stats->read_ticks+=c->read_ticks;
 		stats->writes+=c->writes;
+		stats->write_merges+=c->write_merges;
 		stats->write_sectors+=c->write_sectors;
 		stats->write_ticks+=c->write_ticks;
 		stats->flushes+=c->flushes;
@@ -239,6 +241,54 @@ static int blk_inflight_get_size(void*context,size_t*size){
 	return 0;
 }
 
+static size_t blk_scheduler_render(gendisk*disk,char*line,size_t capacity){
+	request_queue*q=disk?disk->queue:NULL;
+	blk_scheduler scheduler;
+	uintn_t flags;
+	if(!q)return 0;
+	flags=spinlock_lock_irqsave(&q->lock);
+	scheduler=q->scheduler;
+	spinlock_unlock_irqrestore(&q->lock,flags);
+	if(scheduler==BLK_SCHED_MQ_DEADLINE)
+		return (size_t)snprintf(line,capacity,"none [mq-deadline]\n");
+	return (size_t)snprintf(line,capacity,"[none] mq-deadline\n");
+}
+
+static int blk_scheduler_read(void*context,uint64_t offset,void*buffer,size_t size,size_t*done){
+	char line[32];
+	size_t length;
+	if(!context||!buffer||!done)RET(EINVAL);
+	length=blk_scheduler_render(context,line,sizeof(line));
+	if(offset>=length)*done=0;
+	else *done=MIN(size,length-(size_t)offset),memcpy(buffer,line+(size_t)offset,*done);
+	return 0;
+}
+
+static int blk_scheduler_get_size(void*context,size_t*size){
+	char line[32];
+	if(!context||!size)RET(EINVAL);
+	*size=blk_scheduler_render(context,line,sizeof(line));
+	return 0;
+}
+
+static int blk_scheduler_write(void*context,const void*buffer,size_t size){
+	gendisk*disk=context;
+	blk_scheduler scheduler;
+	request_queue*q=disk?disk->queue:NULL;
+	uintn_t flags;
+	if(!q||!buffer)RET(EINVAL);
+	if(size&&((const char*)buffer)[size-1]=='\n')size--;
+	if(size==sizeof("none")-1&&!memcmp(buffer,"none",size))
+		scheduler=BLK_SCHED_NONE;
+	else if(size==sizeof("mq-deadline")-1&&!memcmp(buffer,"mq-deadline",size))
+		scheduler=BLK_SCHED_MQ_DEADLINE;
+	else RET(EINVAL);
+	flags=spinlock_lock_irqsave(&q->lock);
+	q->scheduler=scheduler,q->batch_remaining=0;
+	spinlock_unlock_irqrestore(&q->lock,flags);
+	return 0;
+}
+
 int blk_disk_enter_io(gendisk*d){
 	int r=0;
 	if(unlikely(!d))RET(EINVAL);
@@ -268,10 +318,262 @@ void blk_queue_init(request_queue*q){
 	spinlock_init(&q->lock);
 	q->head=q->tail=q->completed_head=q->completed_tail=NULL;
 	q->in_flight=0,q->queue_depth=1;
+	q->scheduler=BLK_SCHED_NONE,q->batch_op=BIO_READ,q->batch_remaining=0;
+	q->barrier_active=false;
 	memzero(&q->limits,sizeof(q->limits));
 	INIT_WORK(&q->work,blk_queue_work);
 	q->crypto_profile=NULL;
 	q->crypto_passthrough=false;
+}
+
+static void blk_stat_merge_add(gendisk*disk,bio_op op){
+	for(;disk;disk=disk->parent){
+		uintn_t flags=spinlock_lock_irqsave(&disk->stat_lock);
+		blk_cpu_stats*stats=blk_stat_cpu(disk);
+		if(stats&&op==BIO_READ)stats->read_merges++;
+		else if(stats&&op==BIO_WRITE)stats->write_merges++;
+		spinlock_unlock_irqrestore(&disk->stat_lock,flags);
+	}
+}
+
+static request*blk_queue_remove_locked(request_queue*q,request*target){
+	request**link=&q->head,*prev=NULL,*current;
+	while((current=*link)){
+		if(current==target){
+			*link=current->next;
+			if(q->tail==current)q->tail=prev;
+			current->next=NULL;
+			return current;
+		}
+		prev=current,link=&current->next;
+	}
+	return NULL;
+}
+
+static uint64_t blk_request_sort_sector(const request*r){
+	uint64_t start=r->sector;
+	gendisk*disk=r->bios?r->bios->disk:NULL;
+	if(disk){
+		if(disk->start_sector>UINT64_MAX-start)return UINT64_MAX;
+		start+=disk->start_sector;
+	}
+	return start;
+}
+
+static request*blk_queue_best_sector_locked(
+	request_queue*q,bio_op op,request*stop
+){
+	request*best=NULL;
+	for(request*r=q->head;r&&r!=stop;r=r->next)
+		if(r->op==op&&(!best||
+			blk_request_sort_sector(r)<blk_request_sort_sector(best)))best=r;
+	return best;
+}
+
+static request*blk_queue_pick_locked(request_queue*q){
+	request*best=NULL,*expired=NULL,*barrier=NULL;
+	uint64_t now,deadline;
+	if(!q->head)return NULL;
+	if(q->scheduler!=BLK_SCHED_MQ_DEADLINE){
+		best=q->head;
+		if(best->barrier&&q->in_flight)return NULL;
+		q->head=best->next;
+		if(!q->head)q->tail=NULL;
+		best->next=NULL;
+		return best;
+	}
+	for(request*r=q->head;r;r=r->next)
+		if(r->barrier){barrier=r;break;}
+	if(barrier==q->head){
+		if(q->in_flight)return NULL;
+		return blk_queue_remove_locked(q,barrier);
+	}
+	now=timer_read_tick(),deadline=timer_read_freq()/2U;
+	if(deadline)for(request*r=q->head;r&&r!=barrier;r=r->next)
+		if(now-r->queued_at>=deadline&&
+			(!expired||r->queued_at<expired->queued_at))expired=r;
+	if(expired){
+		best=expired,q->batch_op=expired->op,q->batch_remaining=0;
+	}else{
+		if(q->batch_remaining)
+			best=blk_queue_best_sector_locked(q,q->batch_op,barrier);
+		if(best)q->batch_remaining--;
+		else{
+			best=blk_queue_best_sector_locked(q,BIO_READ,barrier);
+			if(!best)best=blk_queue_best_sector_locked(q,BIO_WRITE,barrier);
+			if(best)q->batch_op=best->op,q->batch_remaining=7;
+		}
+	}
+	if(best)return blk_queue_remove_locked(q,best);
+	if(barrier&&!q->in_flight)return blk_queue_remove_locked(q,barrier);
+	return NULL;
+}
+
+static void blk_stat_begin(bio*b);
+
+static void blk_enqueue_request(request*r){
+	request_queue*q=r->queue;
+	bio*b=r->bios;
+	r->dispatch=(bio){.disk=b->disk,.op=r->op,.bytes=r->bytes};
+	r->queued_at=timer_read_tick();
+	blk_stat_begin(&r->dispatch);
+	uintn_t flags=spinlock_lock_irqsave(&q->lock);
+	if(q->tail)q->tail->next=r;
+	else q->head=r;
+	q->tail=r;
+	spinlock_unlock_irqrestore(&q->lock,flags);
+	if(sched_is_enabled())queue_work(system_highpri_wq,&q->work);
+	else blk_queue_work(&q->work);
+}
+
+static bool blk_request_merge_vectors(request*dst,const request*src,bool front){
+	size_t count=dst->vec_count+src->vec_count,capacity=dst->vec_capacity;
+	const bio_vec*source=src->vecs?:src->bios->vecs;
+	if(!dst->vecs){
+		capacity=MAX(count,(size_t)8);
+		if(capacity>SIZE_MAX/sizeof(*dst->vecs))return false;
+		dst->vecs=malloc(capacity*sizeof(*dst->vecs));
+		if(!dst->vecs)return false;
+		memcpy(dst->vecs,dst->bios->vecs,
+			dst->vec_count*sizeof(*dst->vecs));
+		dst->vec_capacity=capacity;
+	}else if(capacity<count){
+		capacity=capacity?:8;
+		while(capacity<count){
+			if(capacity>SIZE_MAX/2){capacity=count;break;}
+			capacity*=2;
+		}
+		if(capacity>SIZE_MAX/sizeof(*dst->vecs))return false;
+		bio_vec*vectors=realloc(dst->vecs,capacity*sizeof(*vectors));
+		if(!vectors)return false;
+		dst->vecs=vectors,dst->vec_capacity=capacity;
+	}
+	if(front){
+		memmove(dst->vecs+src->vec_count,dst->vecs,
+			dst->vec_count*sizeof(*dst->vecs));
+		memcpy(dst->vecs,source,src->vec_count*sizeof(*dst->vecs));
+	}else memcpy(dst->vecs+dst->vec_count,source,
+		src->vec_count*sizeof(*dst->vecs));
+	return true;
+}
+
+static bool blk_request_try_merge(request*dst,request*src){
+	gendisk*disk;
+	uint64_t dst_sectors,src_sectors,total_sectors;
+	bool front;
+	if(!dst->bios||!src->bios||dst->queue!=src->queue||
+		dst->op!=src->op||(dst->op!=BIO_READ&&dst->op!=BIO_WRITE)||
+		dst->bios->disk!=src->bios->disk||
+		dst->bios->holder!=src->bios->holder||
+		dst->crypt_ctx||src->crypt_ctx)return false;
+	disk=dst->bios->disk;
+	if((dst->bytes|src->bytes)%BLOCK_SECTOR_SIZE||
+		dst->bytes>SIZE_MAX-src->bytes||
+		dst->vec_count>SIZE_MAX-src->vec_count)return false;
+	dst_sectors=dst->bytes/BLOCK_SECTOR_SIZE;
+	src_sectors=src->bytes/BLOCK_SECTOR_SIZE;
+	if(dst->sector<=UINT64_MAX-dst_sectors&&
+		dst->sector+dst_sectors==src->sector)front=false;
+	else if(src->sector<=UINT64_MAX-src_sectors&&
+		src->sector+src_sectors==dst->sector)front=true;
+	else return false;
+	total_sectors=(dst->bytes+src->bytes)/BLOCK_SECTOR_SIZE;
+	if(disk->queue->limits.max_sectors&&
+		total_sectors>disk->queue->limits.max_sectors)return false;
+	if(disk->queue->limits.max_segments&&
+		dst->vec_count+src->vec_count>disk->queue->limits.max_segments)return false;
+	if(!blk_request_merge_vectors(dst,src,front))return false;
+	if(front)dst->sector=src->sector;
+	dst->bytes+=src->bytes,dst->vec_count+=src->vec_count;
+	dst->merged+=src->merged+1U;
+	dst->bio_tail->bi_next=src->bios,dst->bio_tail=src->bio_tail;
+	blk_stat_merge_add(disk,dst->op);
+	free(src->vecs),free(src);
+	return true;
+}
+
+static void blk_plug_add(blk_plug*plug,request*r){
+	for(request*current=plug->head;current;current=current->next)
+		if(blk_request_try_merge(current,r))return;
+	if(plug->tail)plug->tail->next=r;
+	else plug->head=r;
+	plug->tail=r;
+}
+
+static void blk_plug_splice(blk_plug*from,blk_plug*to){
+	request*r,*next;
+	if(!from||!to)return;
+	r=from->head,from->head=from->tail=NULL;
+	while(r){
+		next=r->next,r->next=NULL;
+		blk_plug_add(to,r);
+		r=next;
+	}
+}
+
+static void blk_plug_sort(blk_plug*plug){
+	request**link=&plug->head;
+	while(*link){
+		request*current=*link,*best=current,**best_link=link;
+		if(current->barrier){link=&current->next;continue;}
+		for(request**scan=&current->next;*scan;scan=&(*scan)->next){
+			request*candidate=*scan;
+			if(candidate->queue==current->queue&&candidate->barrier)break;
+			if(candidate->queue==current->queue&&
+				blk_request_sort_sector(candidate)<blk_request_sort_sector(best))
+				best=candidate,best_link=scan;
+		}
+		if(best==current)link=&current->next;
+		else{
+			*best_link=best->next;
+			best->next=current;
+			*link=best;
+			link=&best->next;
+		}
+	}
+	plug->tail=NULL;
+	for(request*r=plug->head;r;r=r->next)plug->tail=r;
+}
+
+static void blk_plug_flush(blk_plug*plug){
+	request*r,*next;
+	if(!plug)return;
+	blk_plug_sort(plug);
+	r=plug->head,plug->head=plug->tail=NULL;
+	while(r){
+		next=r->next,r->next=NULL;
+		blk_enqueue_request(r);
+		r=next;
+	}
+}
+
+void blk_start_plug(blk_plug*plug){
+	task*owner;
+	if(!plug)return;
+	owner=task_current();
+	if(!sched_is_enabled())owner=NULL;
+	*plug=(blk_plug){.owner=owner,.parent=owner?owner->blk_plug:NULL};
+	if(owner)owner->blk_plug=plug;
+}
+
+void blk_finish_plug(blk_plug*plug){
+	if(!plug)return;
+	if(plug->owner&&plug->owner->blk_plug==plug){
+		plug->owner->blk_plug=plug->parent;
+		if(plug->parent)blk_plug_splice(plug,plug->parent);
+		else blk_plug_flush(plug);
+	}else blk_plug_flush(plug);
+	plug->owner=NULL,plug->parent=NULL;
+}
+
+static void blk_plug_flush_stack(blk_plug*plug){
+	if(!plug)return;
+	blk_plug_flush_stack(plug->parent);
+	blk_plug_flush(plug);
+}
+
+void blk_task_flush_plug(task*t){
+	if(t)blk_plug_flush_stack(t->blk_plug);
 }
 
 static void blk_stat_begin(bio*b){
@@ -458,6 +760,7 @@ static void blk_finish_request(request*r){
 	}
 	r->state=BLK_REQUEST_FINISHED;
 	if(q->in_flight)q->in_flight--;
+	if(r->barrier)q->barrier_active=false;
 	spinlock_unlock_irqrestore(&q->lock,flags);
 	blk_stat_end(&r->dispatch);
 	if(d){
@@ -506,7 +809,7 @@ static void blk_dispatch_request(request*r){
 	}
 	*b=(bio){
 		.disk=source->disk,.sector=r->sector,.op=r->op,
-		.vecs=source->vecs,.vec_count=source->vec_count,.bytes=r->bytes,
+		.vecs=r->vecs?:source->vecs,.vec_count=r->vec_count,.bytes=r->bytes,
 		.holder=source->holder,.raw_write_unprotected=source->raw_write_unprotected,
 		.crypt_ctx=r->crypt_ctx,.crypt_flags=source->crypt_flags,
 		.crypt_default_key_owner=source->crypt_default_key_owner,
@@ -547,13 +850,14 @@ static void blk_queue_work(work_struct*work){
 			if(!q->completed_head)q->completed_tail=NULL;
 			r->next=NULL;
 			completed=true;
-		}else if(q->head&&q->in_flight<MAX(q->queue_depth,1U)){
-			r=q->head;
-			q->head=r->next;
-			if(!q->head)q->tail=NULL;
-			r->next=NULL;
-			r->state=BLK_REQUEST_IN_FLIGHT;
-			q->in_flight++;
+		}else if(q->head&&!q->barrier_active&&
+			q->in_flight<MAX(q->queue_depth,1U)){
+			r=blk_queue_pick_locked(q);
+			if(r){
+				r->state=BLK_REQUEST_IN_FLIGHT;
+				q->in_flight++;
+				if(r->barrier)q->barrier_active=true;
+			}
 		}
 		spinlock_unlock_irqrestore(&q->lock,flags);
 		if(!r)return;
@@ -616,6 +920,7 @@ int submit_bio(bio*b){
 	int r;
 	request*req;
 	request_queue*q;
+	task*t;
 	if(unlikely(!b||!b->disk))RET(EINVAL);
 	might_sleep();
 	if(unlikely((r=blk_disk_enter_tree(b->disk))!=0))return r;
@@ -638,16 +943,11 @@ int submit_bio(bio*b){
 		.bios=b,.bio_tail=b,.queue=q,.sector=b->sector,.bytes=b->bytes,
 		.vec_count=b->vec_count,.op=b->op,.crypt_ctx=b->crypt_ctx,
 		.extended_verify=b->extended_verify,.state=BLK_REQUEST_QUEUED,
+		.barrier=b->op==BIO_FLUSH||b->op==BIO_RESET,
 	};
-	req->dispatch=(bio){.disk=b->disk,.op=b->op,.bytes=b->bytes};
-	blk_stat_begin(&req->dispatch);
-	uintn_t flags=spinlock_lock_irqsave(&q->lock);
-	if(q->tail)q->tail->next=req;
-	else q->head=req;
-	q->tail=req;
-	spinlock_unlock_irqrestore(&q->lock,flags);
-	if(sched_is_enabled())queue_work(system_highpri_wq,&q->work);
-	else blk_queue_work(&q->work);
+	t=task_current();
+	if(t&&t->blk_plug)blk_plug_add(t->blk_plug,req);
+	else blk_enqueue_request(req);
 	return 0;
 done:
 	blk_disk_exit_tree(b->disk);
@@ -673,14 +973,17 @@ int blk_disk_stats_publish(gendisk*disk){
 	blk_cpu_stats*stats;
 	uintn_t flags;
 	if(unlikely(!disk))RET(EINVAL);
-	if(unlikely(disk->stats_attr||disk->inflight_attr))RET(EEXIST);
+	if(unlikely(disk->stats_attr||disk->inflight_attr||disk->scheduler_attr))RET(EEXIST);
 	stats=zalloc(sizeof(*stats)*CPU_MAX_COUNT);
 	if(!stats)RET(ENOMEM);
 	disk->stats_attr=zalloc(sizeof(*disk->stats_attr));
 	disk->inflight_attr=zalloc(sizeof(*disk->inflight_attr));
-	if(!disk->stats_attr||!disk->inflight_attr){
-		free(disk->stats_attr),free(disk->inflight_attr),free(stats);
-		disk->stats_attr=NULL,disk->inflight_attr=NULL;
+	if(!disk->parent)disk->scheduler_attr=zalloc(sizeof(*disk->scheduler_attr));
+	if(!disk->stats_attr||!disk->inflight_attr||
+		(!disk->parent&&!disk->scheduler_attr)){
+		free(disk->scheduler_attr),free(disk->stats_attr);
+		free(disk->inflight_attr),free(stats);
+		disk->scheduler_attr=NULL,disk->stats_attr=NULL,disk->inflight_attr=NULL;
 		return ENOMEM;
 	}
 	flags=spinlock_lock_irqsave(&disk->stat_lock);
@@ -696,10 +999,23 @@ int blk_disk_stats_publish(gendisk*disk){
 	else snprintf(disk->inflight_path,sizeof(disk->inflight_path),"/block/%s/inflight",disk->name);
 	*disk->inflight_attr=(sysfs_attribute){.path=disk->inflight_path,.mode=0444,.context=disk,
 		.read=blk_inflight_read,.get_size=blk_inflight_get_size};
+	if(disk->scheduler_attr){
+		snprintf(disk->scheduler_path,sizeof(disk->scheduler_path),
+			"/block/%s/queue/scheduler",disk->name);
+		*disk->scheduler_attr=(sysfs_attribute){
+			.path=disk->scheduler_path,.mode=0644,.context=disk,
+			.read=blk_scheduler_read,.get_size=blk_scheduler_get_size,
+			.write=blk_scheduler_write,
+		};
+	}
 	if((r=sysfs_register_attribute(disk->stats_attr))!=0)goto fail;
 	if((r=sysfs_register_attribute(disk->inflight_attr))!=0){
 		(void)sysfs_unregister_attribute(disk->stats_attr);
 		goto fail;
+	}
+	if(disk->scheduler_attr){
+		r=sysfs_register_attribute(disk->scheduler_attr);
+		if(r)goto fail;
 	}
 	return 0;
 fail:
@@ -711,14 +1027,16 @@ void blk_disk_stats_unpublish(gendisk*disk){
 	blk_cpu_stats*stats;
 	uintn_t flags;
 	if(!disk)return;
+	if(disk->scheduler_attr)(void)sysfs_unregister_attribute(disk->scheduler_attr);
 	if(disk->inflight_attr)(void)sysfs_unregister_attribute(disk->inflight_attr);
 	if(disk->stats_attr)(void)sysfs_unregister_attribute(disk->stats_attr);
 	flags=spinlock_lock_irqsave(&disk->stat_lock);
 	stats=disk->cpu_stats;
 	disk->cpu_stats=NULL;
 	spinlock_unlock_irqrestore(&disk->stat_lock,flags);
-	free(disk->inflight_attr),free(disk->stats_attr),free(stats);
-	disk->inflight_attr=NULL,disk->stats_attr=NULL;
+	free(disk->scheduler_attr),free(disk->inflight_attr);
+	free(disk->stats_attr),free(stats);
+	disk->scheduler_attr=NULL,disk->inflight_attr=NULL,disk->stats_attr=NULL;
 }
 
 static int blk_rw(

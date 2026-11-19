@@ -77,6 +77,7 @@ typedef struct bio bio;
 typedef struct request request;
 typedef struct request_queue request_queue;
 typedef struct blk_partition_scan blk_partition_scan;
+typedef struct blk_plug blk_plug;
 typedef struct blk_range_claim blk_range_claim;
 struct blk_write_fence;
 typedef struct block_device_operations block_device_operations;
@@ -92,7 +93,9 @@ typedef void(*bio_end_io_t)(bio*bio);
 
 typedef struct blk_cpu_stats{
 	uint64_t reads, read_sectors, read_ticks;
+	uint64_t read_merges;
 	uint64_t writes, write_sectors, write_ticks;
+	uint64_t write_merges;
 	uint64_t flushes, flush_ticks;
 	uint64_t discards, discard_sectors, discard_ticks;
 }blk_cpu_stats;
@@ -234,13 +237,27 @@ struct request{
 	request*next;
 	sector_t sector;
 	size_t bytes,vec_count;
-	uint64_t start_time;
+	size_t vec_capacity;
+	uint64_t start_time,queued_at;
 	bio_op op;
+	unsigned merged;
 	int status;
 	unsigned state;
+	bool barrier;
 	bool extended_verify;
 	bio_crypt_ctx*crypt_ctx;
 	blk_crypto_keyslot*crypt_keyslot;
+};
+
+typedef enum blk_scheduler{
+	BLK_SCHED_NONE,
+	BLK_SCHED_MQ_DEADLINE,
+}blk_scheduler;
+
+struct blk_plug{
+	request*head,*tail;
+	task*owner;
+	blk_plug*parent;
 };
 
 struct queue_limits{
@@ -258,6 +275,10 @@ struct request_queue{
 	request*completed_head;
 	request*completed_tail;
 	unsigned in_flight,queue_depth;
+	blk_scheduler scheduler;
+	bio_op batch_op;
+	unsigned batch_remaining;
+	bool barrier_active;
 	queue_limits limits;
 	work_struct work;
 	work_struct progress_work,complete_work;
@@ -417,8 +438,10 @@ struct gendisk{
 	blk_cpu_stats*cpu_stats;
 	sysfs_attribute*stats_attr;
 	sysfs_attribute*inflight_attr;
+	sysfs_attribute*scheduler_attr;
 	char stats_path[FILE_PATH_MAX];
 	char inflight_path[FILE_PATH_MAX];
+	char scheduler_path[FILE_PATH_MAX];
 	uint64_t stat_queued_updated;
 	uint64_t stat_io_ticks, stat_time_in_queue;
 	unsigned stat_io_depth;
@@ -434,6 +457,9 @@ struct gendisk{
 };
 
 extern void blk_queue_init(request_queue*queue);
+extern void blk_start_plug(blk_plug*plug);
+extern void blk_finish_plug(blk_plug*plug);
+extern void blk_task_flush_plug(task*task);
 extern void blk_readonly_init(blk_readonly_policy*policy);
 extern int blk_readonly_check(blk_readonly_policy*policy,bio_op op);
 extern int blk_readonly_refuse(blk_readonly_policy*policy);

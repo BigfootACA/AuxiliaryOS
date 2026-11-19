@@ -281,6 +281,112 @@ static void test_queue_limits(gendisk*disk){
 	disk->queue->limits=saved;
 }
 
+static void test_plug_merge(gendisk*disk){
+	enum{PLUG_BIOS=256,PLUG_BYTES=4096};
+	blk_plug plug;
+	blk_stat_summary before,after;
+	queue_limits saved=disk->queue->limits;
+	uint8_t*front_data,*front_read;
+	bio_vec front_vectors[2];
+	bio front_bios[2];
+	blk_plug front_plug;
+	bio_vec*vectors=calloc(PLUG_BIOS,sizeof(*vectors));
+	bio*bios=calloc(PLUG_BIOS,sizeof(*bios));
+	uint8_t*data=malloc(PLUG_BIOS*PLUG_BYTES);
+	char path[FILE_NAME_MAX+32],line[32]={0};
+	file*attribute=NULL;
+	size_t done=0;
+	unsigned submitted=0,front_submitted=0;
+	int r;
+	if(!check(vectors&&bios&&data,"allocate adjacent-write plug fixture"))goto out;
+	front_data=data,front_read=data+2U*PLUG_BYTES;
+	snprintf(path,sizeof(path),"/sys/block/%s/queue/scheduler",disk->name);
+	if(!check(!file_open(NULL,&attribute,path,FILE_READ),
+		"publish the block scheduler attribute"))goto out;
+	check(!file_read(attribute,line,sizeof(line)-1,&done)&&
+		!strcmp(line,"[none] mq-deadline\n"),
+		"the default scheduler is none");
+	file_unref(attribute),attribute=NULL;
+	if(!check(!file_open(NULL,&attribute,path,FILE_WRITE),
+		"open the block scheduler for writing"))goto out;
+	done=0;
+	check(!file_write(attribute,"mq-deadline\n",12,&done)&&done==12,
+		"select mq-deadline through sysfs");
+	file_unref(attribute),attribute=NULL;
+	if(!check(!file_open(NULL,&attribute,path,FILE_READ),
+		"reopen the block scheduler for reading"))goto out;
+	memzero(line,sizeof(line)),done=0;
+	check(!file_read(attribute,line,sizeof(line)-1,&done)&&
+		!strcmp(line,"none [mq-deadline]\n"),
+		"sysfs reports the selected scheduler");
+	file_unref(attribute),attribute=NULL;
+	if(!check(!file_open(NULL,&attribute,path,FILE_WRITE),
+		"reopen the scheduler for restoration"))goto out;
+	done=0;
+	check(!file_write(attribute,"none\n",5,&done)&&done==5,
+		"restore the none scheduler through sysfs");
+	file_unref(attribute),attribute=NULL;
+	disk->queue->limits.max_segments=128;
+	blk_disk_stats_get(disk,&before);
+	blk_start_plug(&plug);
+	for(unsigned i=0;i<PLUG_BIOS;i++){
+		vectors[i]=(bio_vec){.data=data+(size_t)i*PLUG_BYTES,.len=PLUG_BYTES};
+		bios[i]=(bio){
+			.disk=disk,.sector=(sector_t)i*(PLUG_BYTES/BLOCK_SECTOR_SIZE),
+			.op=BIO_WRITE,.vecs=&vectors[i],.vec_count=1,.bytes=PLUG_BYTES,
+		};
+		r=submit_bio(&bios[i]);
+		if(r)break;
+		submitted++;
+	}
+	blk_finish_plug(&plug);
+	for(unsigned i=0;i<submitted;i++)
+		while(wait_for_completion(&bios[i].done)!=0)task_yield();
+	disk->queue->limits=saved;
+	blk_disk_stats_get(disk,&after);
+	check(submitted==PLUG_BIOS,"accept all adjacent writes in one plug");
+	check(after.write_merges>before.write_merges,
+		"adjacent writes increment the disk merge counter");
+	check(after.writes-before.writes<=8,
+		"256 adjacent writes dispatch at most eight merged requests");
+	before=after;
+	memset(front_data,0x3c,PLUG_BYTES);
+	memset(front_data+PLUG_BYTES,0xc3,PLUG_BYTES);
+	front_vectors[0]=(bio_vec){.data=front_data+PLUG_BYTES,.len=PLUG_BYTES};
+	front_vectors[1]=(bio_vec){.data=front_data,.len=PLUG_BYTES};
+	front_bios[0]=(bio){
+		.disk=disk,.sector=PLUG_BYTES/BLOCK_SECTOR_SIZE,.op=BIO_WRITE,
+		.vecs=&front_vectors[0],.vec_count=1,.bytes=PLUG_BYTES,
+	};
+	front_bios[1]=(bio){
+		.disk=disk,.sector=0,.op=BIO_WRITE,
+		.vecs=&front_vectors[1],.vec_count=1,.bytes=PLUG_BYTES,
+	};
+	blk_start_plug(&front_plug);
+	r=submit_bio(&front_bios[0]);
+	if(!r)front_submitted++;
+	if(!r){
+		r=submit_bio(&front_bios[1]);
+		if(!r)front_submitted++;
+	}
+	check(front_submitted==2,"accept writes that require a front merge");
+	blk_finish_plug(&front_plug);
+	for(unsigned i=0;i<front_submitted;i++)
+		while(wait_for_completion(&front_bios[i].done)!=0)task_yield();
+	if(front_submitted==2){
+		blk_disk_stats_get(disk,&after);
+		check(after.write_merges==before.write_merges+1,
+			"adjacent front writes merge inside a plug");
+		check(!blk_read(disk,0,front_read,2U*PLUG_BYTES)&&
+			!memcmp(front_read,front_data,2U*PLUG_BYTES),
+			"front merge preserves the sector and vector order");
+	}
+out:
+	if(attribute)file_unref(attribute);
+	disk->queue->limits=saved;
+	free(data),free(bios),free(vectors);
+}
+
 #ifdef CONFIG_FULL_SELFTEST
 typedef struct registry_growth_fixture{
 	gendisk*disk;
@@ -655,6 +761,7 @@ static __attribute__((noinline)) int selftest(void){
 	test_async_queue();
 	test_page_vectors(disk);
 	test_queue_limits(disk);
+	test_plug_merge(disk);
 	test_linux_fields(disk);
 	if(buffer)test_partition(disk,buffer);
 	test_publication_rollback(disk);

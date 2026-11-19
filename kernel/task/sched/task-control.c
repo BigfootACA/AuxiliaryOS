@@ -6,6 +6,7 @@
 #include<kernel/security/security.h>
 #include<kernel/security/commoncap.h>
 #include<kernel/mm/vma.h>
+#include<kernel/storage/block.h>
 #include"handoff-private.h"
 
 static void ptrace_creds_locked(const task*caller,task_ptrace_creds*out){
@@ -127,6 +128,7 @@ void schedule(void){
 	sched_wake_expired();
 	prev=task_current();
 	sched_cpu*current_sc=sched_cpu_get(cpu_get_current());
+	if(prev&&prev->state!=TASK_RUNNING)blk_task_flush_plug(prev);
 	cpu*binding=prev?__atomic_load_n(&prev->bound_cpu,__ATOMIC_ACQUIRE):NULL;
 	bool same_cpu=!binding||binding==cpu_get_current();
 	bool eligible=true;

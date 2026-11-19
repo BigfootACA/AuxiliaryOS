@@ -35,6 +35,7 @@ typedef struct wait_queue wait_queue;
 typedef struct wait_queue_entry wait_queue_entry;
 typedef struct task_info_snapshot task_info_snapshot;
 struct sched_cpu;
+struct blk_plug;
 struct file;
 struct exec_binding;
 struct nsproxy;
@@ -235,6 +236,7 @@ struct task{
 	size_t cmdline_len;
 	void*stack;
 	size_t stack_len;
+	struct blk_plug*blk_plug;
 	task_scope scope;
 	task_state state;
 	void*entrypoint;

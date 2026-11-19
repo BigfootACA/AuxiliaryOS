@@ -123,6 +123,26 @@ static int sd_test_cd(mmc_host*host){
 	return container_of(host,sd_test,host)->present;
 }
 
+static gendisk*sd_test_find_disk(sd_test*test){
+	char name[32];
+	for(unsigned i=0;i<256;i++){
+		gendisk*disk;
+		snprintf(name,sizeof(name),"mmcblk%u",i);
+		disk=blk_disk_get_by_name(name);
+		if(disk&&disk->private==test->host.card->priv)return disk;
+		if(disk)blk_disk_put(disk);
+	}
+	return NULL;
+}
+
+static bool sd_test_stop_probe(sd_test*test){
+	gendisk*disk=sd_test_find_disk(test);
+	if(!disk)return false;
+	blk_disk_probe_stop(disk);
+	blk_disk_put(disk);
+	return true;
+}
+
 static const mmc_host_ops sd_test_ops={
 	.request=sd_test_request,.set_ios=sd_test_ios,.get_cd=sd_test_cd,
 	.set_timing=sd_test_timing,.execute_tuning=sd_test_tuning,
@@ -131,15 +151,9 @@ static const mmc_host_ops sd_test_ops={
 
 static void sd_test_chunks(sd_test*test,unsigned limit,unsigned expected){
 	uint8_t*buffer=malloc(20*512);
-	gendisk*disk=NULL;
-	char name[32];
+	gendisk*disk;
 	if(!buffer){check(false,"allocate split SD read buffer");return;}
-	for(unsigned i=0;i<256;i++){
-		snprintf(name,sizeof(name),"mmcblk%u",i);
-		disk=blk_disk_get_by_name(name);
-		if(disk&&disk->private==test->host.card->priv)break;
-		if(disk)blk_disk_put(disk),disk=NULL;
-	}
+	disk=sd_test_find_disk(test);
 	check(disk!=NULL,"find the test card's published disk");
 	if(disk){
 		blk_disk_probe_stop(disk);
@@ -197,6 +211,8 @@ static int mmc_sd_selftest(void){
 	test.fail_opcode=0;
 	check(!(r=mmc_sd_attach(&test.host)),"discover SDHC storage through the MMC host API");
 	if(!r){
+		check(sd_test_stop_probe(&test),
+			"stop the SDHC block probe before direct command checks");
 		check(test.host.card->capacity==8192&&!test.host.card->byte_addressed&&test.width==4,
 			"decode SDHC capacity and select the supported bus width");
 		check(!mmc_read_blocks(test.host.card,2,1,buffer)&&test.last_arg==2,
@@ -210,6 +226,8 @@ static int mmc_sd_selftest(void){
 	test.high_capacity=false;
 	check(!(r=mmc_sd_attach(&test.host)),"discover a card using the original CSD layout");
 	if(!r){
+		check(sd_test_stop_probe(&test),
+			"stop the SDSC block probe before direct command checks");
 		check(test.host.card->capacity==1024&&test.host.card->byte_addressed&&test.block_length==512,
 			"decode SDSC geometry and set its block length");
 		check(!mmc_read_blocks(test.host.card,2,1,buffer)&&test.last_arg==1024,
