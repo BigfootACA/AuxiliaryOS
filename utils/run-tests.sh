@@ -3279,13 +3279,13 @@ expect_in "bootctrl-manual" "$LOGDIR/bootctrl-manual.log" \
 
 run_case "bootctrl-auto" 1 yes "loglevel=6 androidboot.slot=a" bootctrl
 expect_in "bootctrl-auto" "$LOGDIR/bootctrl-auto.log" \
-	'bootctrl selftest: 1 passed, 0 failed' \
+	'bootctrl selftest: 2 passed, 0 failed' \
 	'esysmgr marks the booted slot successful'
 
 for case in single bad-lun bad-entry;do
 	run_case "bootctrl-$case" 1 yes "loglevel=6 androidboot.slot_suffix=_a" bootctrl
 	expect_in "bootctrl-$case" "$LOGDIR/bootctrl-$case.log" \
-		'bootctrl selftest: 1 passed, 0 failed' \
+		'bootctrl selftest: 2 passed, 0 failed' \
 		'esysmgr marks the booted slot successful'
 done
 

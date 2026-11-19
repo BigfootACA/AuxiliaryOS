@@ -4,6 +4,7 @@
 #include<errno.h>
 #include<fcntl.h>
 #include<gpt.h>
+#include<bootctrl.h>
 #include<stdbool.h>
 #include<stdio.h>
 #include<stdlib.h>
@@ -175,6 +176,10 @@ out:
 
 int main(int argc,char**argv){
 	bool automatic=argc>1&&!strcmp(argv[1],"auto");
+	check(bootctrl_get_current_slot("androidboot.slot_suffix=_a") == 0 &&
+		bootctrl_get_current_slot("androidboot.slot=a") == 0 &&
+		bootctrl_get_current_slot("androidboot.slot=a androidboot.slot_suffix=_b") < 0,
+		"public slot parser accepts matching suffixes and rejects conflicts");
 	const char *boot_a=NULL,*boot_b=NULL;
 	char paths[8][16];
 	for(unsigned i=0;i<ARRAY_SIZE(paths);i++){

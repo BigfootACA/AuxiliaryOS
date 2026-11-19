@@ -12,12 +12,13 @@
 #include<sys/stat.h>
 #include<unistd.h>
 #include<gpt.h>
+#include<bootctrl.h>
 
-#define PRIORITY (UINT64_C(3)<<48)
-#define ACTIVE (UINT64_C(1)<<50)
-#define RETRY (UINT64_C(7)<<51)
-#define SUCCESSFUL (UINT64_C(1)<<54)
-#define UNBOOTABLE (UINT64_C(1)<<55)
+#define PRIORITY BOOTCTRL_SLOT_PRIORITY
+#define ACTIVE BOOTCTRL_SLOT_ACTIVE
+#define RETRY BOOTCTRL_SLOT_RETRY
+#define SUCCESSFUL BOOTCTRL_SLOT_SUCCESSFUL
+#define UNBOOTABLE BOOTCTRL_SLOT_UNBOOTABLE
 #define LOCK_PATH "/run/bootctrl.lock"
 #define BLKROGET 0x125eU
 
@@ -41,6 +42,12 @@ typedef struct boot_options {
 	bool disabled,dry,ufs;
 } boot_options;
 
+static int slot_number(const char*value,size_t length){
+	if(length==2&&value[0]=='_')value++,length--;
+	if(length!=1||(*value!='a'&&*value!='b'))return -1;
+	return *value-'a';
+}
+
 typedef struct slot_entry {
 	disk*disk;
 	size_t index;
@@ -52,32 +59,24 @@ static int fail(int error){
 	return -1;
 }
 
-static int slot_number(const char*value,size_t length){
-	if(length==2&&value[0]=='_')value++,length--;
-	if(length!=1||(*value!='a'&&*value!='b'))return -1;
-	return *value-'a';
-}
-
 static int boot_options_read(int bus,boot_options*options){
 	ipcbus_result result={0};
 	options->slot=-1;
 	if(ipcbus_read_property(bus,"/kernel/boot","CommandLine",&result)<0)return -1;
 	const char*p=ipcbus_view_string(result.value,NULL);
 	int r=p?0:EPROTO;
+	if(p){
+		int current=bootctrl_get_current_slot(p);
+		if(current>=0)options->slot=current;
+		else if(current!= -ENOENT)r=-current;
+	}
 	while(!r&&*p){
 		while(isspace((unsigned char)*p))p++;
 		const char*end=p;
 		while(*end&&!isspace((unsigned char)*end))end++;
-		static const char suffix[]="androidboot.slot_suffix=",slot[]="androidboot.slot=";
 		static const char bootdev[]="androidboot.bootdevice=";
-		size_t length=end-p,key=0;
-		if(length>=sizeof(suffix)-1&&!memcmp(p,suffix,sizeof(suffix)-1))key=sizeof(suffix)-1;
-		if(length>=sizeof(slot)-1&&!memcmp(p,slot,sizeof(slot)-1))key=sizeof(slot)-1;
-		if(key){
-			int candidate=slot_number(p+key,length-key);
-			if(candidate<0||(options->slot>=0&&options->slot!=candidate))r=EINVAL;
-			else options->slot=candidate;
-		}else if(length==12&&!memcmp(p,"bootctrl=off",12))options->disabled=true;
+		size_t length=end-p;
+		if(length==12&&!memcmp(p,"bootctrl=off",12))options->disabled=true;
 		else if(length==16&&!memcmp(p,"bootctrl=dry-run",16))options->dry=true;
 		else if(length>=sizeof(bootdev)-1&&!memcmp(p,bootdev,sizeof(bootdev)-1)&&
 			memmem(p+sizeof(bootdev)-1,length-sizeof(bootdev)+1,"ufs",3))options->ufs=true;
@@ -200,11 +199,15 @@ static int inventory(devices*set,int current,slot_entry slots[2],bool list){
 				continue;
 			}
 			uint64_t attr=e.attributes;
+			bootctrl_slot_info slot_info;
+			int known_slot=-1;
+			for(unsigned slot=0;slot<BOOTCTRL_SLOT_COUNT;slot++)
+				if(bootctrl_get_slot_info(&e,slot,&slot_info)==0){known_slot=(int)slot;break;}
 			if(list)printf("entry %s %zu %s 0x%016" PRIx64 " priority=%u active=%u retry=%u successful=%u unbootable=%u\n",
 				d->path,j+1,e.name,attr,(unsigned)((attr&PRIORITY)>>48),!!(attr&ACTIVE),
 				(unsigned)((attr&RETRY)>>51),!!(attr&SUCCESSFUL),!!(attr&UNBOOTABLE));
-			if(strcmp(e.name,"boot_a")&&strcmp(e.name,"boot_b"))continue;
-			int slot=e.name[5]-'a';
+			if(known_slot<0)continue;
+			int slot=known_slot;
 			if(slots[slot].disk)return fail(ENOTUNIQ);
 			slots[slot]=(slot_entry){.disk=d,.index=j,.entry=e};
 		}

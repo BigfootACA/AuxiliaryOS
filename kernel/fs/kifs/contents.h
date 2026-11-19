@@ -189,6 +189,7 @@ KIFS_LIB(libhivex)
 KIFS_LIB(libbcdedit)
 KIFS_LIB(libinstall)
 KIFS_LIB(libgpt)
+KIFS_LIB(libbootctrl)
 #ifdef CONFIG_FUSE_FS
 KIFS_LIB(libfuse3)
 #endif
