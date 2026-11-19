@@ -22,4 +22,41 @@ enum avb_action { AVB_INFO, AVB_VERIFY, AVB_FLAGS };
 /* key is an optional trusted avbtool-format public key for AVB_VERIFY. */
 int android_vbmeta(int fd, enum avb_action action, uint32_t flags,
 		   const void *key, size_t key_size, FILE *output);
+
+enum rollback_location_verdict {
+	ROLLBACK_PASS,
+	ROLLBACK_REJECT,
+	ROLLBACK_UNKNOWN,
+	ROLLBACK_UNPROTECTED
+};
+
+/*
+ * A reader returns 0 on success, 1 or ENOENT when the value is unavailable,
+ * or a positive/negative errno for a read error. The library reports
+ * unavailable values as ROLLBACK_UNKNOWN and never treats them as a pass.
+ */
+typedef int (*rollback_read_fn)(void *context, uint32_t location,
+				uint64_t *stored);
+
+/*
+ * Evaluate image indexes from the vbmeta image being installed against stored
+ * device indexes. The library never writes a rollback index. A location is
+ * rejected when image < stored, or when its stored value is unavailable
+ * unless the manifest explicitly marks that location not rollback protected.
+ */
+struct rollback_request {
+	const uint32_t *locations;
+	const uint64_t *image_indexes;
+	const uint8_t *unprotected;
+	size_t count;
+	uint64_t *stored_indexes;
+	enum rollback_location_verdict *verdicts;
+	rollback_read_fn read;
+	void *context;
+};
+
+/* Fill each output with the vbmeta image index at the same location. */
+int android_vbmeta_rollback(const char *path, uint32_t *locations,
+			    uint64_t *indexes, size_t capacity, size_t *count);
+int android_rollback(struct rollback_request *request);
 #endif

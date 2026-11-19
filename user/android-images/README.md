@@ -6,6 +6,7 @@
 descriptors. `vbmeta FILE verify` validates the authentication hash and RSA
 signature. The optional key file is the raw `avbtool extract_public_key`
 output. `vbmeta FILE flags N` writes flags only to unsigned metadata.
+`vbmeta FILE rollback` prints the main and chain rollback location mappings.
 
 AVB flag 1 disables dm-verity hashtree enforcement. Flag 2 disables AVB
 signature and descriptor verification. Flag 3 enables both settings. ABL
@@ -18,3 +19,10 @@ rollback location, RPMB, or trusted keys.
 The writer checks both metadata copies, writes the backup copy first, reads it
 back, and then writes the primary copy. Any failure restores copies that were
 already written.
+
+`libandroidimg` also exposes `android_rollback()` for activation policy. Each
+request carries the vbmeta image index for a rollback location and asks the
+caller's read-only callback for the device index. The library returns image,
+stored and verdict for every location; image below stored is rejected, and an
+unknown stored value blocks activation unless the manifest marks that location
+unprotected. Rollback indexes are never written.

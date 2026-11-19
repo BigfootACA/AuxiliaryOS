@@ -4,6 +4,7 @@
 #include <mbedtls/md.h>
 #include <mbedtls/rsa.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -90,6 +91,32 @@ static int descriptors(const uint8_t *p, size_t n, FILE *out)
 			fputc('\n', out);
 		}
 advance:
+		p += bytes;
+		n -= bytes;
+	}
+	return 0;
+}
+
+static int rollback_indexes(const uint8_t *p, size_t n, uint32_t *locations,
+			    uint64_t *indexes, size_t capacity, size_t *used)
+{
+	while (n) {
+		uint64_t tag, bytes;
+
+		if (n < 16)
+			return EBADMSG;
+		tag = be64(p);
+		bytes = be64(p + 8);
+		if (bytes % 8 || bytes > n - 16)
+			return EBADMSG;
+		bytes += 16;
+		if (tag == 4) {
+			if (bytes < 92 || *used >= capacity)
+				return ENOSPC;
+			locations[*used] = be32(p + 16);
+			indexes[*used] = be64(p + 104);
+			(*used)++;
+		}
 		p += bytes;
 		n -= bytes;
 	}
@@ -202,4 +229,91 @@ int android_vbmeta(int fd, enum avb_action action, uint32_t flags,
 	}
 	free(blocks);
 	return rc;
+}
+
+int android_vbmeta_rollback(const char *path, uint32_t *locations,
+			    uint64_t *indexes, size_t capacity, size_t *count)
+{
+	uint8_t h[AVB_HEADER], *blocks, *aux;
+	uint64_t size, a, b;
+	int fd, rc;
+
+	if (!path || !locations || !indexes || !count)
+		return EINVAL;
+	fd = open(path, O_RDONLY);
+	if (fd < 0)
+		return errno;
+	rc = image_size(fd, &size);
+	if (rc || size < sizeof(h)) {
+		rc = rc ? rc : EBADMSG;
+		goto close;
+	}
+	rc = image_io(fd, 0, h, sizeof(h), 0);
+	if (rc || memcmp(h, "AVB0", 4) || be32(h + 4) != 1 || be32(h + 8) > 3) {
+		rc = rc ? rc : ENOTSUP;
+		goto close;
+	}
+	a = be64(h + 12);
+	b = be64(h + 20);
+	if ((a | b) % 64 || a > AVB_LIMIT - sizeof(h) ||
+	    b > AVB_LIMIT - sizeof(h) - a || sizeof(h) + a + b > size ||
+	    !span(h, 32, a) || !span(h, 48, a) || !span(h, 64, b) ||
+	    !span(h, 80, b) || !span(h, 96, b)) {
+		rc = EBADMSG;
+		goto close;
+	}
+	blocks = malloc(a + b + 1);
+	if (!blocks) {
+		rc = ENOMEM;
+		goto close;
+	}
+	aux = blocks + a;
+	rc = image_io(fd, sizeof(h), blocks, a + b, 0);
+	if (!rc) {
+		locations[0] = be32(h + 124);
+		indexes[0] = be64(h + 112);
+		*count = 1;
+		rc = rollback_indexes(aux + be64(h + 96), be64(h + 104),
+				      locations, indexes, capacity, count);
+	}
+	free(blocks);
+close:
+	close(fd);
+	return rc;
+}
+
+int android_rollback(struct rollback_request *request)
+{
+	uint64_t stored;
+	int rc;
+
+	if (!request || !request->count || !request->locations ||
+	    !request->image_indexes || !request->unprotected ||
+	    !request->stored_indexes || !request->verdicts || !request->read)
+		return EINVAL;
+	for (size_t i = 0; i < request->count; i++) {
+		for (size_t j = 0; j < i; j++)
+			if (request->locations[i] == request->locations[j] &&
+			    request->image_indexes[i] != request->image_indexes[j])
+				return EINVAL;
+		rc = request->read(request->context, request->locations[i], &stored);
+		if (rc) {
+			if (rc < 0)
+				return -rc;
+			if (rc > 1 && rc != ENOENT)
+				return rc;
+			request->stored_indexes[i] = UINT64_MAX;
+			request->verdicts[i] = request->unprotected[i] ?
+				ROLLBACK_UNPROTECTED : ROLLBACK_UNKNOWN;
+			continue;
+		}
+		request->stored_indexes[i] = stored;
+		if (request->image_indexes[i] < stored)
+			request->verdicts[i] = ROLLBACK_REJECT;
+		else if (request->unprotected[i])
+			request->verdicts[i] = ROLLBACK_UNPROTECTED;
+		else
+			request->verdicts[i] = ROLLBACK_PASS;
+	}
+	return 0;
 }

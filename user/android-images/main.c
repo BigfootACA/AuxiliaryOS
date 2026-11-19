@@ -60,8 +60,11 @@ static int vbmeta_cmd(int argc, char **argv)
 {
 	enum avb_action action;
 	uint8_t public_key[8 + 2 * 1024];
+	uint32_t locations[64];
+	uint64_t indexes[64];
 	uint64_t n = 0, flags = 0;
-	int fd, rc;
+	size_t count = 0;
+	int fd = -1, rc;
 
 	if (!strcmp(argv[3], "info") && argc == 4)
 		action = AVB_INFO;
@@ -82,6 +85,17 @@ static int vbmeta_cmd(int argc, char **argv)
 	} else if (!strcmp(argv[3], "flags") && argc == 5 &&
 		   !number(argv[4], &flags) && flags <= 3)
 		action = AVB_FLAGS;
+	else if (!strcmp(argv[3], "rollback") && argc == 4) {
+		action = AVB_INFO;
+		rc = android_vbmeta_rollback(argv[2], locations, indexes,
+					     64, &count);
+		if (rc)
+			return rc;
+		for (size_t i = 0; i < count; i++)
+			printf("rollback-index location %u index %llu\n",
+			       locations[i], (unsigned long long)indexes[i]);
+		return 0;
+	}
 	else
 		return EINVAL;
 	fd = open(argv[2], action == AVB_FLAGS ? O_RDWR : O_RDONLY);
