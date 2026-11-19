@@ -64,3 +64,23 @@ allocation, file and directory creation/removal, sparse writes, truncation,
 rename, timestamps and clean journaling. It does not implement online resize,
 uninit groups, indexed extent insertion, delayed allocation, quota updates,
 extended-attribute mutation or external journals.
+
+## Automatic-install profile API
+
+`include/kernel/fs/ext4-profile.h` is the single source of truth for the
+feature set accepted by the writable automatic-install path. The profile
+requires `has_journal`, `dir_index`, `filetype`, `extent`, `64bit`,
+`flex_bg`, `sparse_super`, `large_file`, `huge_file`, `dir_nlink`,
+`extra_isize` and `metadata_csum`; `metadata_csum_seed` and all other
+features are outside the profile. Formatters must mount the result with
+`rw,data=ordered`.
+
+`user/libext4.so` exports:
+
+* `ext4_install_profile()` for the canonical name, feature masks and mount
+  options.
+* `ext4_write_profile_matches()` for exact feature-mask validation.
+
+Formatter clients link `libext4`; they must not carry a private copy of the
+feature policy. The kernel enforces the profile's required features and
+rejects every unsupported write feature at mount time.
