@@ -1,0 +1,12 @@
+name: test-bootctrl
+type: service
+wanted-by: [default]
+after: [bootctrl]
+conditions:
+  path-exists: [/dev/disk/by-partlabel/bootctrl-test]
+service:
+  mode: once
+  console: /dev/console
+  actions:
+    start:
+      command: /bin/bootctrl-selftest auto

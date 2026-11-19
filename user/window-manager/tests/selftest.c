@@ -3444,7 +3444,6 @@ static void test_scene_owner(void){
 	check(!wm_owner_matches(&caller,&surface),"a client without a live surface cannot authorize an action");
 }
 
-<<<<<<< HEAD
 static void test_kernel_owned_gesture_route(void){
 	wm_state state;
 	wm_action_mock mock;

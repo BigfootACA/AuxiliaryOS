@@ -311,6 +311,7 @@ VALID_GROUPS="$VALID_GROUPS task-misc"
 VALID_GROUPS="$VALID_GROUPS qcom-qmp-ufs"
 VALID_GROUPS="$VALID_GROUPS vmmgr-runtime"
 VALID_GROUPS="$VALID_GROUPS security"
+VALID_GROUPS="$VALID_GROUPS bootctrl"
 
 case_dependencies(){
 	local group
@@ -582,7 +583,7 @@ group_runs_case(){
 		arm64-mitigation-smp1|arm64-mitigation-smp4|arm64-mitigation-a72|arm64-mitigation-a710|arm64-mitigation-max)group_matches_case arm64-mitigation;;
 		arm64-register-smp1|arm64-register-smp4|arm64-register-no-pmu)group_matches_case arm64-register;;
 		nomap-smp1|nomap-smp4)group_matches_case nomap;;
-		gui-lvgl|gui-window-client|gui-accessibility|ff-focus-buttons|gui-gfx2d|gui-xml|gui-rotation)group_matches_case gui;;
+		gui-lvgl|gui-window-client|gui-accessibility|ff-focus-buttons|gui-gfx2d|gui-xml|gui-rotation|gui-cutout)group_matches_case gui;;
 		fork-stress)group_matches_case fork;;
 		gunyah-rpc-smp4|gunyah-backend-smp4)group_matches_case gunyah;;
 		riscv-task-irq-smp1|riscv-task-irq-smp4)group_matches_case riscv-task-irq;;
@@ -616,6 +617,7 @@ group_runs_case(){
 		security-*)group_matches_case security;;
 		product-programs)group_matches_case product;;
 		of-api-*)group_matches_case of-api;;
+		bootctrl-manual|bootctrl-auto)group_matches_case bootctrl;;
 		*);;
 	esac
 	# Exact cases can name a producer. Follow that dependency direction only
@@ -1030,6 +1032,18 @@ run_case(){
 		extra="$extra -drive if=none,file=$ext_disk,format=raw,id=extdisk"
 		extra="$extra -device virtio-blk-pci,drive=extdisk"
 	fi
+	if [ "$storage" = bootctrl ];then
+		local mode="${name#bootctrl-}" prefix="$LOGDIR/$name"
+		if ! python3 "$TOPDIR/utils/bootctrl-fixture.py" make "$prefix" "$mode";then
+			echo "FAIL $name: cannot make GPT disks"
+			FAILURES=$((FAILURES+1))
+			return 1
+		fi
+		extra="$extra -drive if=none,file=$prefix-a.img,format=raw,id=gpta"
+		extra="$extra -device virtio-blk-pci,drive=gpta"
+		extra="$extra -drive if=none,file=$prefix-b.img,format=raw,id=gptb"
+		extra="$extra -device virtio-blk-pci,drive=gptb,logical_block_size=4096,physical_block_size=4096"
+	fi
 	if [ "$storage" = gpu ];then
 		extra="$extra -device virtio-gpu-pci,xres=1024,yres=768"
 	elif [ "$storage" = ramfb ];then
@@ -1115,6 +1129,12 @@ run_case(){
 	fi
 	if ! check_cmdline "$log";then
 		echo "FAIL $name: running command line is not ADB-only"
+		FAILURES=$((FAILURES+1))
+		return 1
+	fi
+	if [ "$storage" = bootctrl ]&&
+	   ! python3 "$TOPDIR/utils/bootctrl-fixture.py" check "$prefix" "$mode";then
+		echo "FAIL $name: GPT disk bytes differ"
 		FAILURES=$((FAILURES+1))
 		return 1
 	fi
@@ -3243,6 +3263,15 @@ run_case "libinstall" 1 yes "loglevel=6 rdinit=/bin/libinstall-selftest poweroff
 expect_in "libinstall" "$LOGDIR/libinstall.log" \
 	'libinstall selftest: [1-9][0-9]* passed, 0 failed' \
 	'stream measurements and protected-partition policy pass'
+run_case "bootctrl-manual" 1 yes "loglevel=6 androidboot.slot_suffix=_a rdinit=/bin/bootctrl-selftest poweroff_after_test" bootctrl
+expect_in "bootctrl-manual" "$LOGDIR/bootctrl-manual.log" \
+	'bootctrl selftest: [1-9][0-9]* passed, 0 failed' \
+	'GPT transactions, rollback and slot commands pass'
+
+run_case "bootctrl-auto" 1 yes "loglevel=6 androidboot.slot=a" bootctrl
+expect_in "bootctrl-auto" "$LOGDIR/bootctrl-auto.log" \
+	'bootctrl selftest: 1 passed, 0 failed' \
+	'esysmgr marks the booted slot successful'
 
 run_case "hive-parsing" 1 yes "loglevel=6 rdinit=/bin/hive-parsing poweroff_after_test"
 expect_in "hive-parsing" "$LOGDIR/hive-parsing.log" \

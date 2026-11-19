@@ -1,0 +1,12 @@
+name: bootctrl
+type: service
+description: Mark the booted A/B slot successful
+wanted-by: [default]
+requires: [default]
+after: [daemon, user, network]
+service:
+  mode: once
+  console: log
+  actions:
+    start:
+      command: /bin/bootctrl boot-completed

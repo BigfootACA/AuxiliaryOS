@@ -53,6 +53,7 @@ test-programs += uefi-shell-selftest
 test-programs += bootmgrd-firmware-test
 test-programs += image-selftest
 test-programs += libinstall-selftest
+test-programs += bootctrl-selftest
 test-applets := app-launcher-selftest assistive-selftest \
 	abootimg-selftest acpi-selftest adb-peer-test boot-linux-selftest \
 	clipboard-selftest pointer-test-selftest \

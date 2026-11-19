@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LGPL-3.0-or-later
+"""Make two GPT disks and check their complete final byte images."""
+import struct
+import sys
+from pathlib import Path
+from zlib import crc32
+
+SUCCESS = 1 << 54
+UNBOOTABLE = 1 << 55
+ATTRS = (0x102f000000000001 | UNBOOTABLE, 0x404a000000000004)
+TYPE = bytes(range(1, 17))
+
+
+def image(slot, sector, attrs, auto):
+    blocks = 1024
+    disk = bytearray(blocks * sector)
+    disk[450] = 0xee
+    struct.pack_into("<II", disk, 454, 1, blocks - 1)
+    disk[510:512] = b"\x55\xaa"
+    entries = bytearray(128 * 128)
+    for index, (name, flags) in enumerate((
+        ("boot_" + slot, attrs),
+        ("vbmeta_" + slot, 1 << 50 if slot == "a" else 0),
+        ("bootctrl-test" if auto and slot == "a" else "other", 1 << 60),
+    )):
+        offset = index * 128
+        struct.pack_into("<16s16sQQQ", entries, offset, TYPE,
+                         bytes([index + 1 + 4 * (slot == "b")]) * 16,
+                         64 + index, 64 + index, flags)
+        label = name.encode("utf-16le")
+        entries[offset + 56:offset + 56 + len(label)] = label
+    for lba, peer, array, tail in ((1, blocks - 1, 2, 0x43),
+                                   (blocks - 1, 1, blocks - 1 - len(entries) // sector, 0x87)):
+        disk[array * sector:array * sector + len(entries)] = entries
+        header = bytearray(sector)
+        struct.pack_into("<8sIIIIQQQQ16sQIII", header, 0, b"EFI PART",
+                         0x10000, 92, 0, 0, lba, peer, 40, blocks - 40,
+                         bytes([ord(slot)]) * 16, array, 128, 128, crc32(entries))
+        struct.pack_into("<I", header, 16, crc32(header[:92]))
+        header[-1] = tail
+        disk[lba * sector:(lba + 1) * sector] = header
+    disk[64 * sector:64 * sector + 4] = b"BOOT"
+    return disk
+
+
+def main(action, prefix, mode):
+    auto = mode == "auto"
+    for index, slot in enumerate("ab"):
+        path = Path(f"{prefix}-{slot}.img")
+        attrs = ATTRS[index]
+        if action == "check":
+            if not index:
+                attrs = (attrs | SUCCESS) & ~UNBOOTABLE
+            if not auto:
+                if not index:
+                    attrs = (attrs & ~(7 << 48)) | (2 << 48)
+                else:
+                    attrs = (attrs | (63 << 48)) & ~(SUCCESS | UNBOOTABLE)
+        expected = image(slot, 512 if not index else 4096, attrs, auto)
+        if action == "make":
+            path.write_bytes(expected)
+        elif path.read_bytes() != expected:
+            raise SystemExit(f"{path}: GPT or unrelated bytes differ from expected")
+    if action == "check":
+        print("Both GPT copies, CRCs and untouched bytes match on both disks")
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:])

@@ -1,0 +1,188 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include<crc.h>
+#include<endian.h>
+#include<errno.h>
+#include<fcntl.h>
+#include<gpt.h>
+#include<stdbool.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<sys/reboot.h>
+#include<sys/stat.h>
+#include<sys/wait.h>
+#include<unistd.h>
+
+#define DISK_A "/dev/vda"
+#define DISK_B "/dev/vdb"
+#define BOOT_A UINT64_C(0x10af000000000001)
+#define BOOT_A_OK UINT64_C(0x106f000000000001)
+
+static unsigned failures,checks,write_count,fail_write;
+static uint64_t first_offset;
+static uint64_t fail_read_offset;
+
+ssize_t __real_pread(int fd,void*buf,size_t size,off_t offset);
+ssize_t __wrap_pread(int fd,void*buf,size_t size,off_t offset){
+	ssize_t n=__real_pread(fd,buf,size,offset);
+	if(n>0&&write_count==2&&fail_read_offset&&(uint64_t)offset==fail_read_offset){
+		*(uint8_t*)buf^=1;
+		fail_read_offset=0;
+	}
+	return n;
+}
+
+ssize_t __real_pwrite(int fd,const void*buf,size_t size,off_t offset);
+ssize_t __wrap_pwrite(int fd,const void*buf,size_t size,off_t offset){
+	if(!write_count)first_offset=offset;
+	if(++write_count==fail_write&&size>1){
+		if(__real_pwrite(fd,buf,size/2,offset)!=(ssize_t)(size/2))return -1;
+		errno=EIO;
+		return -1;
+	}
+	return __real_pwrite(fd,buf,size,offset);
+}
+
+static void check(bool pass,const char*what){
+	checks++;
+	if(!pass)failures++;
+	printf("%s: %s\n",pass?"PASS":"FAIL",what);
+}
+
+static int status(const char*path,uint64_t attrs){
+	gpt*t=NULL;
+	gpt_entry e;
+	int fd=open(path,O_RDONLY);
+	int r=fd>=0&&gpt_load(fd,0,&t)==0&&gpt_get(t,0,&e)==0&&e.attributes==attrs;
+	gpt_free(t);
+	if(fd>=0)close(fd);
+	return r;
+}
+
+static int command(bool as_user,const char*arg1,const char*arg2){
+	pid_t child=fork();
+	if(child<0)return -1;
+	if(!child){
+		if(as_user&&setuid(1000)<0)_exit(126);
+		char*args[]={"bootctrl",(char*)arg1,(char*)arg2,NULL};
+		execv("/bin/bootctrl",args);
+		_exit(127);
+	}
+	int s;
+	return waitpid(child,&s,0)==child&&WIFEXITED(s)?WEXITSTATUS(s):-1;
+}
+
+static void set32(uint8_t*p,uint32_t v){
+	v=htole32(v);
+	memcpy(p,&v,sizeof(v));
+}
+
+static bool rejected(int fd){
+	gpt*t=NULL;
+	bool result=gpt_load(fd,0,&t)<0&&errno==EILSEQ;
+	gpt_free(t);
+	return result;
+}
+
+static void invalid_copies(int fd,gpt_region header,gpt_region entries){
+	static uint8_t h[512],broken[512],e[16384];
+	if(pread(fd,h,sizeof(h),header.offset)!=sizeof(h)||
+		entries.size!=sizeof(e)||pread(fd,e,sizeof(e),entries.offset)!=sizeof(e)){
+		check(false,"read fixture metadata");
+		return;
+	}
+	memcpy(broken,h,sizeof(h));
+	broken[16]^=1;
+	check(pwrite(fd,broken,sizeof(broken),header.offset)==sizeof(broken)&&rejected(fd),
+		"bad backup header CRC is rejected");
+	check(pwrite(fd,h,sizeof(h),header.offset)==sizeof(h),"restore fixture header");
+	e[48]^=1;
+	check(pwrite(fd,e,sizeof(e),entries.offset)==sizeof(e)&&rejected(fd),
+		"bad backup table CRC is rejected");
+	memcpy(broken,h,sizeof(h));
+	set32(broken+88,crc32(e,sizeof(e)));
+	set32(broken+16,0);
+	set32(broken+16,crc32(broken,92));
+	check(pwrite(fd,broken,sizeof(broken),header.offset)==sizeof(broken)&&rejected(fd),
+		"independently valid but different copies are rejected");
+	e[48]^=1;
+	check(pwrite(fd,e,sizeof(e),entries.offset)==sizeof(e)&&
+		pwrite(fd,h,sizeof(h),header.offset)==sizeof(h),"restore fixture metadata");
+}
+
+static void rollback(void){
+	int fd=open(DISK_A,O_RDWR);
+	gpt*t=NULL;
+	gpt_region regions[4];
+	if(fd<0||gpt_load(fd,0,&t)<0){
+		check(false,"open GPT rollback fixture");
+		if(fd>=0)close(fd);
+		return;
+	}
+	for(unsigned i=0;i<2;i++)gpt_regions(t,i,&regions[2*i],&regions[2*i+1]);
+	uint8_t *before[4]={0},*buf=malloc(regions[1].size);
+	bool saved=buf!=NULL;
+	for(unsigned i=0;i<4;i++){
+		before[i]=malloc(regions[i].size);
+		if(!before[i]||pread(fd,before[i],regions[i].size,regions[i].offset)!=(ssize_t)regions[i].size)saved=false;
+	}
+	check(saved,"snapshot GPT sectors");
+	if(!saved)goto out;
+	invalid_copies(fd,regions[2],regions[3]);
+	check(gpt_set_attributes(t,0,BOOT_A_OK)==0,"stage a boot attribute edit");
+	for(unsigned i=1;i<=4;i++){
+		fail_write=i,write_count=0,first_offset=0;
+		check(gpt_commit(t)<0&&errno==EIO,"partial write signals the original error");
+		check(first_offset==regions[3].offset,"backup entry array is written first");
+		bool same=true;
+		for(unsigned j=0;j<4;j++){
+			gpt_region r=regions[j];
+			if(pread(fd,buf,r.size,r.offset)!=(ssize_t)r.size||memcmp(buf,before[j],r.size))same=false;
+		}
+		check(same,"both GPT copies are restored byte for byte");
+		if(!same)for(unsigned j=0;j<4;j++){
+			gpt_region r=regions[j];
+			(void)pwrite(fd,before[j],r.size,r.offset);
+		}
+	}
+	fail_write=0;
+	fail_read_offset=regions[2].offset;
+	write_count=0;
+	check(gpt_commit(t)<0&&errno==ESTALE&&write_count==4,
+		"failed backup verification rolls back before writing primary");
+	fail_read_offset=0;
+	for(unsigned j=0;j<4;j++){
+		gpt_region r=regions[j];
+		check(pread(fd,buf,r.size,r.offset)==(ssize_t)r.size&&!memcmp(buf,before[j],r.size),
+			"backup verification failure restores the original bytes");
+	}
+out:
+	free(buf);
+	for(unsigned i=0;i<4;i++)free(before[i]);
+	gpt_free(t);
+	close(fd);
+}
+
+int main(int argc,char**argv){
+	bool automatic=argc>1&&!strcmp(argv[1],"auto");
+	if(automatic)check(status(DISK_A,BOOT_A_OK),"esysmgr marks the booted slot");
+	else{
+		(void)mkdir("/run",0755);
+		rollback();
+		check(status(DISK_A,BOOT_A),"fixture starts with an unsuccessful slot");
+		check(command(true,"mark-successful",NULL)==1&&status(DISK_A,BOOT_A),
+			"unprivileged command leaves GPT alone");
+		check(command(false,"--dry-run","mark-successful")==0&&status(DISK_A,BOOT_A),
+			"dry run leaves GPT alone");
+		check(command(false,"mark-successful",NULL)==0&&status(DISK_A,BOOT_A_OK),
+			"mark-successful preserves retry and priority and clears unbootable");
+		check(command(false,"mark-successful",NULL)==0&&status(DISK_A,BOOT_A_OK),
+			"repeated mark-successful is idempotent");
+		check(command(false,"set-active","b")==0&&status(DISK_B,UINT64_C(0x403f000000000004)),
+			"set-active updates the alternate disk");
+	}
+	printf("bootctrl selftest: %u passed, %u failed\n",checks-failures,failures);
+	fflush(stdout);
+	if(automatic)reboot(RB_POWER_OFF);
+	return failures?1:0;
+}
