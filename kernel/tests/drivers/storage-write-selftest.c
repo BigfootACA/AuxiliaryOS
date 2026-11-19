@@ -14,6 +14,7 @@
 #include<kernel/storage/block-registry.h>
 #include<kernel/task/task-api.h>
 #include<kernel/tests/selftest.h>
+#include<install/protected-partition.h>
 
 #define WRITE_CHUNK (1024U*1024U)
 #define LARGE_BYTES (64U*1024U*1024U)
@@ -174,6 +175,28 @@ static gendisk*partition(const char*label){
 	return d;
 }
 
+static void test_shared_protected_policy(void){
+	uint8_t boot_type[16],safe_type[16];
+	char text[INSTALL_PARTITION_GUID_TEXT_SIZE];
+	check(install_protected_partition_guid_parse(
+		"20117f86-e985-4357-b9ee-374bc1d8487d",boot_type)&&
+		install_protected_partition_guid_parse(
+		"0fc63daf-8483-4772-8e79-3d69d8477de4",safe_type),
+		"parse protected-partition GPT test GUIDs");
+	check(install_protected_partition_guid_format(boot_type,text)&&
+		!strcmp(text,"20117f86-e985-4357-b9ee-374bc1d8487d"),
+		"format protected-partition GPT test GUIDs");
+	check(install_protected_partition_name_matches("persist",7)&&
+		install_protected_partition_name_matches("PERSIST_B",9)&&
+		install_protected_partition_name_matches(" modem_a",8)&&
+		!install_protected_partition_name_matches("userdata",8)&&
+		!install_protected_partition_name_matches("test_a",6),
+		"shared partition-name policy is length safe and canonical");
+	check(install_protected_partition_type_matches(boot_type)&&
+		!install_protected_partition_type_matches(safe_type),
+		"shared protected GPT type table is usable from the kernel");
+}
+
 static void write_phase(void){
 	gendisk*a=partition("ufs-a"),*b=partition("ufs-b"),*c=partition("ufs-c");
 	gendisk*ro=partition("ufs-ro"),*err=partition("ufs-err");
@@ -181,6 +204,7 @@ static void write_phase(void){
 	file*fo=NULL;
 	int r;
 	check(a&&b&&c&&ro&&err,"discover every UFS and GPT test partition");
+	test_shared_protected_policy();
 	check(a&&b&&a->parent==b->parent&&c&&a->parent!=c->parent,
 		"discover partitions on multiple UFS logical units");
 	if(ro)check(blk_disk_read_only(ro),"report the read-only UFS logical unit");

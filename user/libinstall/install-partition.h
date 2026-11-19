@@ -6,9 +6,7 @@
 #include<stdbool.h>
 #include<stddef.h>
 #include<stdint.h>
-
-#define INSTALL_PARTITION_GUID_SIZE 16U
-#define INSTALL_PARTITION_GUID_TEXT_SIZE 37U
+#include<install/protected-partition.h>
 
 typedef struct install_partition_identity{
 	const char *label;

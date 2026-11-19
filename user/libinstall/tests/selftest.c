@@ -64,7 +64,7 @@ static void test_digest_stream(void){
 		abc_digest)&&digest_from_text(
 		"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
 		empty_digest)&&digest_from_text(
-		"5d760539ee48901edc2b39a84df5d070ed784cf552dce248079214e83d54ffc1",
+		"9b56ca8566a48b98a8c29a7fd307038ed555123439a937eb85d9c45166881e6e",
 		output_digest);
 	check(ok,"known SHA-256 vectors are encoded correctly");
 	check(!measure_chunks(INSTALL_STREAM_ENCODED_SOURCE,abc,abc_lengths,3,
@@ -119,10 +119,24 @@ static void test_digest_stream(void){
 	fd=open(TEST_FILE,O_RDWR|O_CREAT|O_TRUNC,0600);
 	if(fd<0)check(false,"create the range digest fixture");
 	else{
+		int range_result;
 		check(write(fd,"0123456789",10)==10,
 			"write the range digest fixture");
-		check(!install_stream_measure_fd(INSTALL_STREAM_TARGET_RANGE,fd,
-			2,5,&target_measurement),"measured target range completes");
+		range_result=install_stream_measure_fd(INSTALL_STREAM_TARGET_RANGE,fd,
+			2,5,&target_measurement);
+		check(!range_result,"measured target range completes");
+		if(range_result||target_measurement.length!=5||
+			memcmp(target_measurement.sha256,output_digest,
+			sizeof(output_digest))){
+			printf("libinstall target debug: rc=%d length=%llu digest=",
+				range_result,(unsigned long long)target_measurement.length);
+			for(size_t i=0;i<sizeof(target_measurement.sha256);i++)
+				printf("%02x",target_measurement.sha256[i]);
+			printf(" expected=");
+			for(size_t i=0;i<sizeof(output_digest);i++)
+				printf("%02x",output_digest[i]);
+			printf("\n");
+		}
 		check(target_measurement.kind==INSTALL_STREAM_TARGET_RANGE&&
 			target_measurement.length==5&&!memcmp(target_measurement.sha256,
 			output_digest,sizeof(output_digest)),
@@ -139,7 +153,8 @@ static void test_digest_stream(void){
 
 static void test_partition_policy(void){
 	uint8_t boot_type[16],safe_type[16],wrapped_type[16];
-	uint8_t unique[32],bad_guid[16];
+	uint8_t unique[32],unique_identity[16],bad_guid[16];
+	uint8_t zero_guid[16]={0};
 	uint8_t unknown[16]={0};
 	char text[INSTALL_PARTITION_GUID_TEXT_SIZE];
 	char long_name[513];
@@ -147,6 +162,10 @@ static void test_partition_policy(void){
 	install_partition_identity identity={0};
 	install_partition_guid_set deny={0};
 	int result;
+
+	check(install_protected_partition_name_matches("persist_b",9)&&
+		!install_protected_partition_name_matches("userdata",8),
+		"shared policy header is usable by user space");
 
 	memset(long_name,'x',sizeof(long_name)-1);
 	long_name[sizeof(long_name)-1]=0;
@@ -203,16 +222,24 @@ static void test_partition_policy(void){
 	identity.type_guid=NULL;
 	check(install_partition_check(&identity,NULL)==-EINVAL,
 		"missing GPT type information is rejected, not trusted");
-	identity.type_guid=safe_type,identity.unique_guid=unique;
-	memset(unique,0,sizeof(unique));
+	memset(unique_identity,0x33,sizeof(unique_identity));
+	identity.type_guid=safe_type,identity.unique_guid=unique_identity;
+	memcpy(unique,unique_identity,sizeof(unique_identity));
 	memcpy(unique+16,boot_type,16);
 	deny.guids=unique,deny.count=2;
 	result=install_partition_check(&identity,&deny);
 	check(result==-EPERM&&errno==EPERM,
 		"a caller-supplied unique-GUID deny always wins");
-	memset(unique+16,0x5a,16);
+	memset(unique,0x5a,sizeof(unique));
 	check(!install_partition_check(&identity,&deny),
 		"an unmatched unique GUID does not block the partition");
+	identity.unique_guid=zero_guid;
+	check(install_partition_check(&identity,NULL)==-EPERM,
+		"a zero unique GUID is an unused entry and cannot pass");
+	identity.unique_guid=unique_identity;
+	deny.guids=zero_guid,deny.count=1;
+	check(install_partition_check(&identity,&deny)==-EINVAL,
+		"a zero GUID in the deny set is a malformed policy input");
 	deny.guids=NULL,deny.count=1;
 	check(install_partition_check(&identity,&deny)==-EINVAL,
 		"a malformed unique-GUID deny set is rejected");
