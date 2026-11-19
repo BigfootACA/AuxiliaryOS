@@ -12,6 +12,8 @@
 #include<kernel/core/fdt.h>
 #include<kernel/core/log.h>
 #include<kernel/core/driver.h>
+#include<kernel/task/task.h>
+#include<kernel/task/sync.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/storage/mmc.h>
 #include<kernel/storage/block.h>
@@ -20,7 +22,8 @@
 typedef struct sd_test{
 	mmc_host host;
 	device dev;
-	bool high_capacity,present;
+	bool high_capacity,present,count_chunk_reads;
+	uint64_t chunk_start,chunk_end;
 	uint32_t last_arg;
 	uint32_t bus_modes;
 	mmc_timing timing;
@@ -79,7 +82,15 @@ static int sd_test_request(mmc_host*host,mmc_request*request){
 		test->last_arg=command->arg;
 		if(request->data){
 			mmc_data*data=request->data;
-			test->reads++,test->largest=MAX(test->largest,data->blocks);
+			uint64_t sector=test->high_capacity?command->arg:command->arg/512U;
+			uintn_t flags=spinlock_lock_irqsave(&host->lock);
+			if(test->count_chunk_reads&&(data->flags&MMC_DATA_READ)&&
+			   sector>=test->chunk_start&&
+			   sector<test->chunk_end){
+				test->reads++;
+				test->largest=MAX(test->largest,data->blocks);
+			}
+			spinlock_unlock_irqrestore(&host->lock,flags);
 			if(host->max_req_size&&data->blocks*data->blksz>host->max_req_size)return E2BIG;
 			for(unsigned i=0;i<data->blocks;i++)
 				memset((uint8_t*)data->buf+i*512,(test->high_capacity?command->arg:command->arg/512)+i,512);
@@ -135,6 +146,41 @@ static gendisk*sd_test_find_disk(sd_test*test){
 	return NULL;
 }
 
+static int sd_test_detach(sd_test*test){
+	gendisk*disk=test->host.card?sd_test_find_disk(test):NULL;
+	unsigned active=0,openers=0,in_flight=0,queue_in_flight=0,queued=0,completed=0;
+	bool registered,removing;
+	int r;
+	if(disk){
+		spinlock_lock(&disk->lifetime_lock);
+		openers=disk->openers,in_flight=disk->in_flight;
+		spinlock_unlock(&disk->lifetime_lock);
+		spinlock_lock(&disk->queue->lock);
+		queue_in_flight=disk->queue->in_flight;
+		queued=disk->queue->head!=NULL;
+		completed=disk->queue->completed_head!=NULL;
+		spinlock_unlock(&disk->queue->lock);
+		blk_disk_put(disk);
+	}
+	r=mmc_sd_detach(&test->host);
+	if(!r||!disk)return r;
+	spinlock_lock(&test->host.lock);
+	registered=test->host.registered,removing=test->host.removing;
+	active=test->host.active_requests;
+	spinlock_unlock(&test->host.lock);
+	log_error("SD detach failed=%d registered=%u removing=%u host_active=%u openers=%u disk_in_flight=%u queue_in_flight=%u queued=%u completed=%u",
+		r,registered,removing,active,openers,in_flight,queue_in_flight,
+		queued,completed);
+	return r;
+}
+
+static bool sd_test_remove_card(sd_test*test,const char*description){
+	int r=sd_test_detach(test);
+	bool removed=!r&&!test->host.card;
+	check(removed,description);
+	return removed;
+}
+
 static bool sd_test_stop_probe(sd_test*test){
 	gendisk*disk=sd_test_find_disk(test);
 	if(!disk)return false;
@@ -152,6 +198,8 @@ static const mmc_host_ops sd_test_ops={
 static void sd_test_chunks(sd_test*test,unsigned limit,unsigned expected){
 	uint8_t*buffer=malloc(20*512);
 	gendisk*disk;
+	unsigned reads,largest;
+	uintn_t flags;
 	if(!buffer){check(false,"allocate split SD read buffer");return;}
 	disk=sd_test_find_disk(test);
 	check(disk!=NULL,"find the test card's published disk");
@@ -163,13 +211,24 @@ static void sd_test_chunks(sd_test*test,unsigned limit,unsigned expected){
 			{.data=buffer+4600,.len=5640},
 		};
 		bio request={.disk=disk,.op=BIO_READ,.sector=20,.bytes=20*512,.vecs=vecs,.vec_count=3};
-		test->host.max_req_size=limit,test->reads=test->largest=0;
+		test->host.max_req_size=limit;
+		flags=spinlock_lock_irqsave(&test->host.lock);
+		test->reads=test->largest=0;
+		test->chunk_start=20,test->chunk_end=40;
+		test->count_chunk_reads=true;
+		spinlock_unlock_irqrestore(&test->host.lock,flags);
 		memset(buffer,0xff,20*512);
 		int r=submit_bio_wait(&request);
-		if(r||request.status||test->reads!=expected||test->largest>(limit?limit/512:64))
+		flags=spinlock_lock_irqsave(&test->host.lock);
+		test->count_chunk_reads=false;
+		reads=test->reads,largest=test->largest;
+		spinlock_unlock_irqrestore(&test->host.lock,flags);
+		log_info("split read limit=%u requests=%u largest=%u",
+			limit,reads,largest);
+		if(r||request.status||reads!=expected||largest>(limit?limit/512:64))
 			log_error("split read fixture status=%d bio=%d reads=%u expected=%u largest=%u limit=%u",
-				r,request.status,test->reads,expected,test->largest,limit);
-		check(!r&&!request.status&&test->reads==expected&&test->largest<=(limit?limit/512:64),
+				r,request.status,reads,expected,largest,limit);
+		check(!r&&!request.status&&reads==expected&&largest<=(limit?limit/512:64),
 			"split reads at the host request-size limit");
 		bool correct=true;
 		for(unsigned i=0;i<20*512;i++)if(buffer[i]!=(uint8_t)(20+i/512)){correct=false;break;}
@@ -179,16 +238,98 @@ static void sd_test_chunks(sd_test*test,unsigned limit,unsigned expected){
 	free(buffer);
 }
 
-static int mmc_sd_selftest(void){
-	sd_test test={.host={.name="mmc-sd-selftest",.ops=&sd_test_ops,
-		.f_min=400000,.f_max=50000000,.max_req_size=32768,
-		.max_blk_size=512,.max_blk_count=64,.bus_width=4}};
+typedef struct sd_queue_teardown{
+	sd_test*test;
+	gendisk*disk;
+	completion endio_entered,endio_release;
+	completion detach_started,detach_done;
+	int detach_result;
+}sd_queue_teardown;
+
+static void sd_test_hold_endio(bio*request){
+	sd_queue_teardown*state=request->private;
+	complete(&state->endio_entered);
+	while(wait_for_completion(&state->endio_release))task_yield();
+}
+
+static int sd_test_detach_worker(void*context){
+	sd_queue_teardown*state=context;
+	complete(&state->detach_started);
+	state->detach_result=sd_test_detach(state->test);
+	complete(&state->detach_done);
+	return 0;
+}
+
+static void sd_test_queue_teardown(sd_test*test){
 	uint8_t buffer[512];
-	char blob[256];
-	fdt tree=blob;
+	bio_vec vec={.data=buffer,.len=sizeof(buffer)};
+	sd_queue_teardown state={.test=test};
+	bio request={.op=BIO_READ,.sector=40,.bytes=sizeof(buffer),
+		.vecs=&vec,.vec_count=1,.end_io=sd_test_hold_endio,.private=&state};
+	task*worker=NULL;
+	int code=0,r;
+	state.disk=sd_test_find_disk(test);
+	check(state.disk!=NULL,"find the SD disk for queue teardown race");
+	if(!state.disk)return;
+	completion_init(&state.endio_entered,"sd-queue-endio-entered");
+	completion_init(&state.endio_release,"sd-queue-endio-release");
+	completion_init(&state.detach_started,"sd-queue-detach-started");
+	completion_init(&state.detach_done,"sd-queue-detach-done");
+	request.disk=state.disk;
+	blk_disk_put(state.disk);
+	r=submit_bio(&request);
+	check(!r,"queue an SD read before releasing its queue worker");
+	if(r)goto detach;
+	check(!selftest_wait_completion(&state.endio_entered),
+		"hold the request-queue worker after bio lifetime drains");
+	worker=task_create_kernel_ex("sd-queue-detach",sd_test_detach_worker,
+		&state,TASK_PRIORITY_DEFAULT,false);
+	check(worker!=NULL,"create a concurrent SD detach caller");
+	if(!worker)goto release;
+	if(task_start(worker)){
+		check(false,"start the concurrent SD detach caller");
+		task_free(worker),worker=NULL;
+		goto release;
+	}
+	(void)wait_for_completion(&state.detach_started);
+	check(wait_for_completion_timeout(&state.detach_done,100)==ETIMEDOUT,
+		"card detach waits for the request-queue worker to leave");
+release:
+	complete_all(&state.endio_release);
+	if(worker){
+		check(!task_join(worker,&code)&&!code,
+			"join the SD detach caller after queue completion");
+		worker=NULL;
+	}
+	if(!state.detach_result&&!test->host.card)
+		check(true,"detach releases the host after queue teardown");
+	else if(state.detach_result)
+		check(false,"detach succeeds after the queue worker drains");
+	else check(false,"successful detach clears the host card");
+	return;
+detach:
+	(void)sd_test_detach(test);
+}
+
+static int mmc_sd_selftest(void){
+	static sd_test test;
+	static char blob[256];
+	static fdt tree;
+	uint8_t buffer[512];
 	int r;
 	passed=failed=0;
+	if(test.host.registered||test.host.card){
+		check(false,"previous SD fixture teardown completed");
+		goto done;
+	}
+	memzero(&test,sizeof(test));
+	test.host=(mmc_host){
+		.name="mmc-sd-selftest",.ops=&sd_test_ops,
+		.f_min=400000,.f_max=50000000,.max_req_size=32768,
+		.max_blk_size=512,.max_blk_count=64,.bus_width=4,
+	};
 	strlcpy(test.dev.id,"mmc-sd-selftest",sizeof(test.dev.id));
+	tree=blob;
 	if(fdt_create_empty_tree(blob,sizeof(blob))){check(false,"create native SD firmware bindings");goto done;}
 	test.dev.of=(of_node){.fdt=&tree,.node=0};
 	test.host.dev=&test.dev;
@@ -221,7 +362,8 @@ static int mmc_sd_selftest(void){
 			"native SD firmware storage rejects writes");
 		sd_test_chunks(&test,4096,3);
 		sd_test_chunks(&test,0,1);
-		check(!mmc_sd_detach(&test.host)&&!test.host.card,"remove native SD storage");
+		sd_test_queue_teardown(&test);
+		if(!sd_test_remove_card(&test,"remove native SD storage"))goto cleanup;
 	}
 	test.high_capacity=false;
 	check(!(r=mmc_sd_attach(&test.host)),"discover a card using the original CSD layout");
@@ -232,7 +374,7 @@ static int mmc_sd_selftest(void){
 			"decode SDSC geometry and set its block length");
 		check(!mmc_read_blocks(test.host.card,2,1,buffer)&&test.last_arg==1024,
 			"SDSC reads convert sectors to byte addresses");
-		check(!mmc_sd_detach(&test.host),"remove SDSC storage");
+		if(!sd_test_remove_card(&test,"remove SDSC storage"))goto cleanup;
 	}
 	test.host.f_max=208000000;
 	test.host.caps=MMC_CAP_4_BIT_DATA|MMC_CAP_SD_HIGHSPEED|
@@ -246,7 +388,7 @@ static int mmc_sd_selftest(void){
 		check(test.switch_mode==1&&test.timing==MMC_TIMING_SD_HS&&
 			test.clock==50000000&&test.voltage==MMC_SIGNAL_VOLTAGE_330,
 			"CMD6 selects 50 MHz high-speed timing without a voltage switch");
-		check(!mmc_sd_detach(&test.host),"remove the high-speed card");
+		if(!sd_test_remove_card(&test,"remove the high-speed card"))goto cleanup;
 	}
 	test.bus_modes=BIT(1)|BIT(3),test.spec3=true;
 	test.switch_mode=0xff,test.timing=MMC_TIMING_LEGACY;
@@ -257,7 +399,7 @@ static int mmc_sd_selftest(void){
 			test.clock==208000000&&test.voltage==MMC_SIGNAL_VOLTAGE_180&&
 			test.tuning_calls==1,
 			"UHS negotiation switches to 1.8 V, SDR104 and tunes once");
-		check(!mmc_sd_detach(&test.host),"remove the SDR104 card");
+		if(!sd_test_remove_card(&test,"remove the SDR104 card"))goto cleanup;
 	}
 	test.tuning_fail=true,test.switch_mode=0xff;
 	test.timing=MMC_TIMING_UHS_SDR104,test.tuning_calls=0;
@@ -270,7 +412,7 @@ static int mmc_sd_selftest(void){
 			"tuning failure returns the card to 25 MHz, 4-bit, 3.3 V");
 		check(!mmc_read_blocks(test.host.card,2,1,buffer),
 			"the fallback card remains readable");
-		check(!mmc_sd_detach(&test.host),"remove the fallback card");
+		if(!sd_test_remove_card(&test,"remove the fallback card"))goto cleanup;
 	}
 	test.tuning_fail=false,test.fail_voltage=true,test.switch_mode=0xff;
 	test.timing=MMC_TIMING_UHS_SDR104,test.tuning_calls=0;
@@ -282,9 +424,12 @@ static int mmc_sd_selftest(void){
 		      test.ios_voltage == MMC_SIGNAL_VOLTAGE_330 &&
 			test.tuning_calls==0,
 			"a failed voltage switch keeps 25 MHz, 4-bit, 3.3 V");
-		check(!mmc_sd_detach(&test.host),"remove the voltage-fallback card");
+		if(!sd_test_remove_card(&test,"remove the voltage-fallback card"))goto cleanup;
 	}
 	test.fail_voltage=false;
+cleanup:
+	if(test.host.card)
+		(void)sd_test_remove_card(&test,"retry SD card teardown after a failure");
 	check(!mmc_remove_host(&test.host),"release the native SD host");
 done:
 	log_info("=== mmc SD self test done: %zu passed, %zu failed ===",passed,failed);
