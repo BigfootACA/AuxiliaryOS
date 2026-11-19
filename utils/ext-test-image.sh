@@ -4,13 +4,16 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 #
 # Build or verify the partitioned ext2/ext3/ext4 regression disk.  The first
-# three filesystems exercise writable mounts; the last ext4 partition keeps a
-# journal to test the explicit-rw refusal and read-only fallback.
+# four partitions exercise writable mounts and journal fallback; the last two
+# carry crash-replay and unsupported-feature images.
 
 set -eu
 
+TOPDIR="$(cd "$(dirname "$0")/.." && pwd)"
 SECTORS_PER_IMAGE=32768
 PARTITION_STARTS=(2048 34816 67584 100352)
+CRASH_PARTITION_START=133120
+ORPHAN_PARTITION_START=165888
 FILESYSTEMS=(ext2 ext3 ext4 ext4-journal)
 
 usage(){
@@ -60,30 +63,29 @@ with open(sys.argv[1], "wb") as acl_file:
 		acl_file.write(struct.pack("<HHI", *entry))
 ' "$acl"
 
-	truncate -s 66M "$disk"
+	truncate -s 100M "$disk"
 	printf '%s\n' \
-		'label: dos' \
+		'label: gpt' \
 		'unit: sectors' \
 		'' \
-		'2048,32768,83' \
-		'34816,32768,83' \
-		'67584,32768,83' \
-		'100352,32768,83' | sfdisk --quiet "$disk"
+		'2048,32768,linux' \
+		'34816,32768,linux' \
+		'67584,32768,linux' \
+		'100352,32768,linux' \
+		'133120,32768,linux' \
+		'165888,32768,linux' | sfdisk --quiet "$disk"
 
 	for index in 0 1 2 3;do
 		type="${FILESYSTEMS[$index]}"
 		mkfs_type="$type"
 		image="$work/$type.img"
 		truncate -s "$((SECTORS_PER_IMAGE*512))" "$image"
-		# The integration test mounts every partition writable.  Keep the
-		# regression media journal-free until JBD2 is available.
-		features='^dir_index,^has_journal'
+		features='^dir_index'
 		if [ "$type" = ext4 ];then
-			# This image intentionally exercises the writable non-checksummed
-			# ext4 path, including extents and 64-bit group descriptors. Disable
-			# the checksum-dependent seed/orphan features and unlimited directory
-			# link counts as well so every metadata update remains verifiable.
-			features='^dir_index,^has_journal,^metadata_csum,^metadata_csum_seed,^orphan_file,^dir_nlink'
+			# Exercise the normal ext4 feature set: checksums and their
+			# explicit seed, extents, 64-bit descriptors, flex_bg and an
+			# internal journal. Orphan-file recovery is outside this driver.
+			features='^orphan_file'
 		fi
 		if [ "$type" = ext4-journal ];then
 			mkfs_type=ext4
@@ -186,15 +188,32 @@ with open(sys.argv[1], "wb") as acl_file:
 			seek="$((PARTITION_STARTS[$index]*512))" \
 			conv=notrunc,sparse status=none
 	done
+	image="$work/crash.img"
+	truncate -s "$((SECTORS_PER_IMAGE*512))" "$image"
+	mke2fs -q -F -t ext4 -O '^orphan_file' "$image"
+	python3 "$TOPDIR/utils/ext-crash-image.py" "$image" "$payload"
+	dd if="$image" of="$disk" bs=512 \
+		seek="$CRASH_PARTITION_START" conv=notrunc status=none
+	image="$work/orphan.img"
+	truncate -s "$((SECTORS_PER_IMAGE*512))" "$image"
+	mke2fs -q -F -t ext4 "$image"
+	dd if="$image" of="$disk" bs=512 \
+		seek="$ORPHAN_PARTITION_START" conv=notrunc status=none
 	( cd "$(dirname "$disk")"&&
 		sha256sum "$(basename "$disk")" >"$(basename "$disk").sha256" )
 }
 
 verify_disk(){
-	local disk="$1" work cleanup image index type status=0
+	local disk="$1" work cleanup image index type status=0 actual expected payload
 	work="$(mktemp -d "$(dirname "$disk")/test1-ext-verify.XXXXXX")"
 	printf -v cleanup 'rm -rf -- %q' "$work"
 	trap "$cleanup" EXIT
+	actual="$work/renamed"
+	expected="$work/expected"
+	payload="$work/crash-payload"
+	printf 'begin' >"$expected"
+	truncate -s 4098 "$expected"
+	printf 'persistent ext filesystem fixture\n' >"$payload"
 	for index in 0 1 2 3;do
 		type="${FILESYSTEMS[$index]}"
 		image="$work/$type.img"
@@ -203,7 +222,36 @@ verify_disk(){
 			echo "$type verification failed" >&2
 			status=1
 		fi
+		if [ "$index" -le 2 ];then
+			if ! debugfs -R "dump /work/renamed $actual" "$image" >/dev/null 2>&1||
+				! cmp "$expected" "$actual";then
+				echo "$type payload verification failed" >&2
+				status=1
+			fi
+			unlink "$actual" 2>/dev/null||true
+		fi
 	done
+	image="$work/crash.img"
+	dd if="$disk" of="$image" bs=512 \
+		skip="$CRASH_PARTITION_START" count="$SECTORS_PER_IMAGE" \
+		status=none
+	if ! e2fsck -fn "$image";then
+		echo "crash image verification failed" >&2
+		status=1
+	fi
+	if ! debugfs -R "dump /crash.txt $actual" "$image" >/dev/null 2>&1||
+		! cmp "$payload" "$actual";then
+		echo "crash replay payload verification failed" >&2
+		status=1
+	fi
+	image="$work/orphan.img"
+	dd if="$disk" of="$image" bs=512 \
+		skip="$ORPHAN_PARTITION_START" count="$SECTORS_PER_IMAGE" \
+		status=none
+	if ! e2fsck -fn "$image";then
+		echo "unsupported-feature image verification failed" >&2
+		status=1
+	fi
 	return "$status"
 }
 
@@ -211,7 +259,10 @@ verify_disk(){
 need dd
 need e2fsck
 need mktemp
+need debugfs
+need cmp
 need python3
+need truncate
 need sha256sum
 case "$1" in
 	create)

@@ -1158,6 +1158,7 @@ copy_fixture_image(){
 
 EXT_DISK="$LOGDIR/ext-regression.img"
 DROPBOX_DISK="$LOGDIR/dropbox-regression.img"
+EXT_VERIFY_DISK=""
 DRIVER_INITRAMFS="$BUILD_DIR/driver-initramfs.cpio"
 AUXINSTALL_INITRAMFS="$LOGDIR/auxinstall-initramfs.cpio"
 AUXINSTALL_SERVICE_INITRAMFS="$LOGDIR/auxinstall-service-initramfs.cpio"
@@ -1538,6 +1539,15 @@ run_case(){
 			return 1
 		fi
 	fi
+	if [ "$storage" = ext-copy ];then
+		ext_disk="$LOGDIR/$name.ext.img"
+		EXT_VERIFY_DISK="$ext_disk"
+		if ! cp --reflink=auto "$EXT_DISK" "$ext_disk";then
+			echo "FAIL $name: cannot copy ext regression disk"
+			FAILURES=$((FAILURES+1))
+			return 1
+		fi
+	fi
 	if [ "$name" = efi-storage-passthru ];then
 		local scsi_disk="$LOGDIR/$name.efi-scsi.img"
 		local nvme_disk="$LOGDIR/$name.efi-nvme.img"
@@ -1601,7 +1611,8 @@ run_case(){
 		extra="$extra -drive if=none,file=$fat_disk,format=raw,id=esysmgr-fat"
 		extra="$extra -device virtio-blk-pci,drive=esysmgr-fat,addr=0x03"
 	fi
-	if [ "$storage" = ext ]||[ "$storage" = ext-rofs ]||[ "$storage" = ext-rofs-fat ];then
+	if [ "$storage" = ext ]||[ "$storage" = ext-rofs ]||
+	   [ "$storage" = ext-rofs-fat ]||[ "$storage" = ext-copy ];then
 		extra="$extra -drive if=none,file=$ext_disk,format=raw,id=extdisk"
 		extra="$extra -device virtio-blk-pci,drive=extdisk"
 	fi
@@ -3038,6 +3049,21 @@ if group_selected klog||group_selected all;then
 		exit 1
 	fi
 fi
+
+case ",${RUN_TEST_GROUPS:-all}," in
+	*,ext,*)
+		if ! group_runs_case all-smp1;then
+			run_case "ext" 1 yes \
+				"loglevel=6 poweroff_after_test ktest_only=ext" ext-copy
+			expect_in "ext" "$LOGDIR/ext.log" \
+				'ktest: [1-9][0-9]* passed, 0 failed' \
+				"focused ext filesystem checks pass"
+			expect_in "ext" "$LOGDIR/ext.log" \
+				'ext2/ext3/ext4 integration: [1-9][0-9]* passed, 0 failed' \
+				"the ext write, checksum and journal regression passes"
+		fi
+		;;
+esac
 
 if group_selected initramfs;then
 	record_group_check initramfs
@@ -4819,12 +4845,6 @@ expect_in "loop" "$LOGDIR/loop.log" \
 run_case "f2fs" 1 yes "loglevel=6 driver_selftest=f2fs-gate kernel_only_test"
 expect_in "f2fs" "$LOGDIR/f2fs.log" \
 	'F2FS write gate self test: passed' "F2FS write gate admission and close checks pass"
-run_case "ext" 1 yes "loglevel=6 poweroff_after_test ktest_only=ext" ext
-expect_in "ext" "$LOGDIR/ext.log" \
-	'ktest: [1-9][0-9]* passed, 0 failed' "focused ext filesystem checks pass"
-expect_in "ext" "$LOGDIR/ext.log" \
-	'journaled ext falls back to a readable read-only mount' \
-	"journaled ext remains readable after writable admission is refused"
 run_case "efi-block" 1 yes "loglevel=6 driver_selftest=efi-block kernel_only_test"
 expect_in "efi-block" "$LOGDIR/efi-block.log" \
 	'EFI block self test done: [1-9][0-9]* passed, 0 failed' \
@@ -6220,7 +6240,7 @@ run_fat_crash_case
 TESTS=$((TESTS+1))
 if ! group_selected ext;then
 	TESTS=$((TESTS-1))
-elif "$TOPDIR/utils/ext-test-image.sh" verify "$EXT_DISK" \
+elif "$TOPDIR/utils/ext-test-image.sh" verify "${EXT_VERIFY_DISK:-$EXT_DISK}" \
 	>"$LOGDIR/ext-fsck.log" 2>&1;then
 	say "  ok   ext2/ext3/ext4 images pass e2fsck after guest writes"
 else
@@ -6396,11 +6416,11 @@ if group_selected all||group_selected all-smp1;then
 	expect_in "fat" "$LOGDIR/all-smp1.log" \
 		'FAT integration: [1-9][0-9]* passed, 0 failed' \
 		"host-created FAT images round-trip through AuxiliaryOS"
-fi
-if group_selected all||group_selected all-smp1;then
-	expect_in "all-smp1" "$LOGDIR/all-smp1.log" \
-		'ext2/ext3/ext4 integration: [1-9][0-9]* passed, 0 failed' \
-		"the partitioned ext2/ext3/ext4 userspace regression passes"
+	if group_runs_case all-smp1;then
+		expect_in "ext" "$LOGDIR/all-smp1.log" \
+			'ext2/ext3/ext4 integration: [1-9][0-9]* passed, 0 failed' \
+			"the partitioned ext2/ext3/ext4 userspace regression passes"
+	fi
 fi
 expect_in "drivers" "$LOGDIR/all-smp1.log" \
 	'PMU self test passed' \

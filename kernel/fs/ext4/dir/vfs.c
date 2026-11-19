@@ -343,10 +343,12 @@ static int ext_statfs_cb(filesystem*fs,struct statfs*st){
 }
 
 #define EXT_WRITABLE_INCOMPAT (EXT_INCOMPAT_FILETYPE|EXT_INCOMPAT_EXTENTS|\
-	EXT_INCOMPAT_64BIT|EXT_INCOMPAT_FLEX_BG|EXT_INCOMPAT_ENCRYPT)
+	EXT_INCOMPAT_64BIT|EXT_INCOMPAT_FLEX_BG|EXT_INCOMPAT_ENCRYPT|\
+	EXT_INCOMPAT_CSUM_SEED|EXT_INCOMPAT_RECOVER)
 #define EXT_WRITABLE_RO_COMPAT (EXT_RO_SPARSE_SUPER|EXT_RO_LARGE_FILE|\
-	EXT_RO_BTREE_DIR|EXT_RO_HUGE_FILE|EXT_RO_EXTRA_ISIZE)
-/* The writer ignores compat features except orphan_file and has_journal. */
+	EXT_RO_BTREE_DIR|EXT_RO_HUGE_FILE|EXT_RO_EXTRA_ISIZE|\
+	EXT_RO_METADATA_CSUM|EXT_RO_DIR_NLINK)
+/* Compat features are accepted except orphan_file; active journals set RECOVER. */
 #define EXT_WRITABLE_COMPAT (~(uint32_t)EXT_COMPAT_ORPHAN_FILE)
 
 static int ext_write_snapshot(filesystem*fs,fs_write_features*out){
@@ -361,11 +363,10 @@ static int ext_write_snapshot(filesystem*fs,fs_write_features*out){
 static int ext_write_check(filesystem*fs){
 	ext_super*sb=fs?fs->userdata:NULL;
 	if(!sb||sb->read_only||sb->mounted_dirty)RET(EROFS);
-	if(sb->compat&EXT_COMPAT_HAS_JOURNAL)RET(EROFS);
 	if(sb->compat&EXT_COMPAT_ORPHAN_FILE)RET(EROFS);
-	if(sb->incompat&(EXT_INCOMPAT_RECOVER|EXT_INCOMPAT_CSUM_SEED))RET(EROFS);
-	if(sb->ro_compat&(EXT_RO_GDT_CSUM|EXT_RO_DIR_NLINK|EXT_RO_QUOTA|
-		EXT_RO_BIGALLOC|EXT_RO_METADATA_CSUM|EXT_RO_READONLY|
+	if((sb->incompat&EXT_INCOMPAT_RECOVER)&&!sb->journal_active)RET(EROFS);
+	if(sb->ro_compat&(EXT_RO_GDT_CSUM|EXT_RO_QUOTA|
+		EXT_RO_BIGALLOC|EXT_RO_READONLY|
 		EXT_RO_PROJECT|EXT_RO_VERITY|EXT_RO_ORPHAN_PRESENT))RET(EROFS);
 	if(blk_disk_read_only(sb->disk))RET(EROFS);
 	return 0;

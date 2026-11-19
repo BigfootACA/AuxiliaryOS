@@ -7562,8 +7562,20 @@ static void test_ext_filesystems(void){
 		check(mkdir(target,0755)==0||errno==EEXIST,"create an ext mount point");
 		int mount_error=0;
 		bool read_only_mount=false;
+		check(mount(source,target,types[index],0,NULL)==0,
+			"mount an ext partition read-only by default");
+		check(statfs(target,&fsinfo)==0&&(fsinfo.f_flags&ST_RDONLY),
+			"the default ext mount reports read-only");
+		snprintf(from,sizeof(from),"%s/fixture.txt",target);
+		errno=0;
+		fd=open(from,O_WRONLY);
+		check(fd<0&&errno==EROFS,
+			"the default ext mount refuses writes");
+		if(fd>=0)close(fd);
+		check(umount(target)==0,"unmount the default read-only ext mount");
 		if(mount_retry(source,target,types[index],"rw")!=0){
 			mount_error=errno;
+			printf("  mount %s rw failed: errno=%d\n",types[index],mount_error);
 			if(index>0&&mount_error==EROFS){
 				int read_only_error=mount_retry(source,target,types[index],"ro");
 				check(read_only_error==0,
@@ -7870,6 +7882,7 @@ security_xattr_done:
 		check(mkdir(work,0755)==0,"create an ext directory");
 		snprintf(from,sizeof(from),"%s/sparse",work);
 		fd=open(from,O_RDWR|O_CREAT|O_TRUNC,0644);
+		if(fd<0)printf("  open %s failed: errno=%d\n",from,errno);
 		check(fd>=0,"create an ext regular file");
 		if(fd>=0){
 			check(write(fd,"begin",5)==5,"write the first ext file block");
@@ -7894,6 +7907,7 @@ security_xattr_done:
 			continue;
 		}
 		if(mount_retry(source,target,types[index],"rw")!=0){
+			printf("  remount %s rw failed: errno=%d\n",types[index],errno);
 			check(false,"remount an ext2/ext3/ext4 partition");
 			continue;
 		}
@@ -7943,12 +7957,49 @@ security_xattr_done:
 			}
 		}
 		check(unlink(link)==0,"remove an ext symbolic link after remount");
-		check(unlink(to)==0,"unlink an ext regular file");
-		check(rmdir(work)==0,"remove an empty ext directory");
 		check(umount(target)==0,"cleanly unmount the remounted ext partition");
 		check(rmdir(target)==0,"remove an ext mount point");
 	}
-	printf("ext2/ext3/ext4 + journal fallback: %d passed, %d failed\n",
+	if(stat("/dev/vda5",&device)==0){
+		snprintf(target,sizeof(target),"/tmp/ktest-ext4-crash");
+		check(mkdir(target,0755)==0||errno==EEXIST,
+			"create a journal replay mount point");
+		if(mount_retry("/dev/vda5",target,"ext4","rw")==0){
+			snprintf(from,sizeof(from),"%s/crash.txt",target);
+			fd=open(from,O_RDONLY);
+			memset(buffer,0,sizeof(buffer));
+			check(fd>=0&&read(fd,buffer,sizeof(buffer)-1)==
+				(ssize_t)sizeof(fixture)-1&&
+				!memcmp(buffer,fixture,sizeof(fixture)-1),
+				"replay the committed journal before mounting");
+			if(fd>=0)close(fd);
+			check(umount(target)==0,
+				"unmount the replayed journal filesystem");
+		}else check(false,"replay and mount the crash image");
+		check(rmdir(target)==0||errno==ENOENT,
+			"remove the journal replay mount point");
+	}
+	if(stat("/dev/vda6",&device)==0){
+		snprintf(target,sizeof(target),"/tmp/ktest-ext4-rofeature");
+		check(mkdir(target,0755)==0||errno==EEXIST,
+			"create an unsupported-feature mount point");
+		if(mount_retry("/dev/vda6",target,"ext4","rw")==0){
+			check(statfs(target,&fsinfo)==0&&
+				(fsinfo.f_flags&ST_RDONLY),
+				"an unsupported write feature stays read-only");
+			snprintf(from,sizeof(from),"%s/guard",target);
+			errno=0;
+			fd=open(from,O_WRONLY|O_CREAT,0644);
+			check(fd<0&&errno==EROFS,
+				"the unsupported-feature mount refuses writes");
+			if(fd>=0)close(fd);
+			check(umount(target)==0,
+				"unmount the unsupported-feature filesystem");
+		}else check(false,"mount an unsupported-feature filesystem read-only");
+		check(rmdir(target)==0||errno==ENOENT,
+			"remove the unsupported-feature mount point");
+	}
+	printf("ext2/ext3/ext4 integration: %d passed, %d failed\n",
 		passed-before_passed,failed-before_failed);
 }
 
