@@ -1,0 +1,62 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef AUXILIARYOS_USER_LIBINSTALL_WRITER_H
+#define AUXILIARYOS_USER_LIBINSTALL_WRITER_H
+
+#include<install-stream.h>
+#include<install-partition.h>
+#include<stdbool.h>
+#include<stddef.h>
+#include<stdint.h>
+
+typedef enum install_writer_status{
+	INSTALL_WRITER_OK=0,
+	INSTALL_WRITER_INVALID,
+	INSTALL_WRITER_POLICY,
+	INSTALL_WRITER_BOUNDS,
+	INSTALL_WRITER_SOURCE,
+	INSTALL_WRITER_TARGET,
+	INSTALL_WRITER_VERIFY,
+	INSTALL_WRITER_STORAGE,
+	INSTALL_WRITER_ROLLBACK_FAILED,
+}install_writer_status;
+
+typedef void(*install_writer_progress_fn)(void*opaque,
+	uint64_t done,uint64_t total);
+
+typedef struct install_writer_options{
+	int source_fd;
+	const char *target_path;
+	uint64_t offset;
+	bool have_source_length;
+	uint64_t source_length;
+	bool have_source_sha256;
+	uint8_t source_sha256[INSTALL_STREAM_SHA256_SIZE];
+	bool verify_readback;
+	const uint8_t *unique_guids;
+	size_t unique_guid_count;
+	install_writer_progress_fn progress;
+	void *progress_opaque;
+}install_writer_options;
+
+typedef struct install_writer_result{
+	install_writer_status status;
+	install_writer_status rollback_status;
+	bool rolled_back;
+	uint64_t source_length;
+	uint8_t source_sha256[INSTALL_STREAM_SHA256_SIZE];
+	uint8_t target_sha256[INSTALL_STREAM_SHA256_SIZE];
+}install_writer_result;
+
+/*
+ * The source is staged and hashed before the first target write. The target
+ * must be a kernel-reported partition and must pass the shared protected-
+ * partition policy. The original range is backed up before writing; any
+ * failure after that point restores and verifies it before returning.
+ */
+extern install_writer_status install_writer_run(
+	const install_writer_options *options,install_writer_result *result);
+
+extern const char *install_writer_status_name(install_writer_status status);
+
+#endif

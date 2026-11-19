@@ -69,6 +69,7 @@ target-user-ktools += $(O)/user/ktools/blkid.c.o
 target-user-ktools += $(O)/user/ktools/clk.c.o
 target-user-ktools += $(O)/user/ktools/regulator.c.o
 target-user-ktools += $(O)/user/ktools/write-image.c.o
+target-user-ktools += $(O)/user/libinstall.so
 target-flags-user-ktools += -I$(TOPDIR)/libs/cjson/upstream
 target-flags-user-ktools-write-image.c.o += $(mbedtls-user-flags)
 $(O)/user/ktools.elf: $(target-user-ktools) $(boot-fdt-user-libs)

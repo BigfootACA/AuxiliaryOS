@@ -9058,10 +9058,18 @@ static void test_ufs_write_image(void){
 		"-s 5647f05ec18958947d32874eeb788fa396a05d0bab7c1b71f112ceb7e9b31eee "
 		"-o 20971520 - /dev/disk/by-partlabel/ufs-b || exit 3; "
 		"truncate -s 9437184 /tmp/ufs-big || exit 4; "
+		"ls /dev/disk/by-partlabel/persist >/dev/null 2>&1 || exit 13; "
+		"ls /dev/disk/by-partlabel/ufs-full >/dev/null 2>&1 || exit 14; "
 		"if /bin/write-image -q -o 25165824 /tmp/ufs-big "
 		"/dev/disk/by-partlabel/ufs-b; then exit 5; fi; "
 		"head -c 65537 /tmp/ufs-src > /tmp/ufs-short || exit 6; "
-		"/bin/write-image -q -o 25165824 /tmp/ufs-short /dev/disk/by-partlabel/ufs-b || exit 7";
+		"/bin/write-image -q -o 25165824 /tmp/ufs-short /dev/disk/by-partlabel/ufs-b || exit 7; "
+		"if /bin/write-image -q -o 0 /tmp/ufs-src /dev/sda; then exit 8; fi; "
+		"if /bin/write-image -q -o 0 /tmp/ufs-src /dev/disk/by-partlabel/persist; then exit 9; fi; "
+		"if cat /tmp/ufs-big | /bin/write-image -q -o 25165824 - "
+		"/dev/disk/by-partlabel/ufs-b; then exit 10; fi; "
+		"if /bin/write-image -q -o 0 /tmp/ufs-src /dev/disk/by-partlabel/ufs-err; then exit 11; fi; "
+		"if /bin/write-image -q -o 0 /tmp/ufs-src /dev/disk/by-partlabel/ufs-full; then exit 12; fi";
 	run_toolbox_regression(script,"ufs-write-image",
 		"start UFS image writer regressions",
 		"UFS image writer streams, verifies, bounds and writes unaligned images");

@@ -464,6 +464,8 @@ ROFS_DISK="$LOGDIR/rofs-regression.img"
 	UFS_RO_DISK="$LOGDIR/ufs-ro.img"
 	UFS_ERR_DISK="$LOGDIR/ufs-err.img"
 	UFS_ERR_CONF="$LOGDIR/ufs-err.conf"
+	UFS_FULL_DISK="$LOGDIR/ufs-full.img"
+	UFS_FULL_CONF="$LOGDIR/ufs-full.conf"
 
 # ---------------------------------------------------------------- device tree
 #
@@ -736,11 +738,13 @@ run_case(){
 		extra="$extra -drive if=none,file=$UFS_LU1_DISK,format=raw,id=ufslu1"
 		extra="$extra -drive if=none,file=$UFS_RO_DISK,format=raw,readonly=on,id=ufsro"
 		extra="$extra -drive if=none,file=blkdebug:$UFS_ERR_CONF:$UFS_ERR_DISK,format=raw,id=ufserr"
+		extra="$extra -drive if=none,file=blkdebug:$UFS_FULL_CONF:$UFS_FULL_DISK,format=raw,id=ufsfull"
 		extra="$extra -device ufs,id=ufs0"
 		extra="$extra -device ufs-lu,bus=ufs0,drive=ufslu0,lun=0"
 		extra="$extra -device ufs-lu,bus=ufs0,drive=ufslu1,lun=1"
 		extra="$extra -device ufs-lu,bus=ufs0,drive=ufsro,lun=2"
 		extra="$extra -device ufs-lu,bus=ufs0,drive=ufserr,lun=3"
+		extra="$extra -device ufs-lu,bus=ufs0,drive=ufsfull,lun=4"
 	fi
 	if [ "$name" = gui-app-host ];then
 		extra="$extra -device virtio-tablet-pci"

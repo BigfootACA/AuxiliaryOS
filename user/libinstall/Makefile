@@ -1,5 +1,6 @@
 target-user-libinstall += $(O)/user/libinstall/stream.c.o
 target-user-libinstall += $(O)/user/libinstall/partition.c.o
+target-user-libinstall += $(O)/user/libinstall/writer.c.o
 target-flags-user-libinstall += -fPIC -DUSER -I$(TOPDIR)/user/libinstall
 target-flags-user-libinstall += $(mbedtls-user-flags)
 target-flags-user-libinstall.so += -Wl,-soname,libinstall.so \
