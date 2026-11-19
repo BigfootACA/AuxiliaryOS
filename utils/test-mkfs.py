@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LGPL-3.0-or-later
+"""Format virtio partitions in AuxiliaryOS and verify the same bytes on Linux."""
+import argparse
+import contextlib
+import os
+from pathlib import Path
+import re
+import select
+import struct
+import subprocess
+import tempfile
+import time
+
+import qemu_dtb
+
+MIB = 1 << 20
+OUTPUT = Path(os.environ['O']).resolve()
+QEMU = os.environ.get('QEMU', 'qemu-system-aarch64')
+
+
+def run(*args, **kw):
+    return subprocess.run(args, check=True, **kw)
+
+
+def disk(path, sector):
+    # Leave guard bytes before and after each partition. Reformat dirty media.
+    parts = [(1, 4), (6, 4), (11, 64), (76, 1)]
+    mbr = bytearray(512)
+    mbr[510:] = b'\x55\xaa'
+    with path.open('xb') as f:
+        for i, (start, size) in enumerate(parts):
+            struct.pack_into('<B3xII', mbr, 450 + i * 16, 0x83,
+                             start * MIB // sector, size * MIB // sector)
+        f.write(mbr)
+        for start, size in parts:
+            f.seek(start * MIB - 1)
+            f.write(b'G')
+            for _ in range(min(size, 32)):
+                f.write(b'\xa5' * MIB)
+            f.seek((start + size) * MIB)
+            f.write(b'G')
+        f.truncate(78 * MIB)
+    return parts
+
+
+def guest(directory, path, sector, commands):
+    accel = subprocess.check_output([Path(__file__).with_name('qemu-accel.sh'), QEMU],
+                                    text=True).strip()
+    machine = [QEMU, '-machine', 'virt,virtualization=off', '-accel', accel,
+               '-cpu', 'host' if accel == 'kvm' else 'cortex-a710',
+               '-smp', '2', '-m', '512', '-display', 'none',
+               '-monitor', 'none', '-no-reboot', '-device', 'virtio-rng-pci',
+               '-drive', f'if=none,id=d,format=raw,file={path}',
+               '-device', f'virtio-blk-pci,drive=d,logical_block_size={sector},physical_block_size={sector}']
+    dtb = directory / 'virt.dtb'
+    qemu_dtb.dump(machine, dtb)
+    args = machine + ['-dtb', dtb, '-kernel', OUTPUT / 'kernel.kern',
+                      '-initrd', OUTPUT / 'test-initramfs.cpio', '-serial', 'stdio',
+                      '-append', 'rdinit=/bin/sh loglevel=4 usb_gadget_functions=adb']
+    failures = []
+    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as vm:
+        data = bytearray()
+        def receive(pattern):
+            nonlocal data
+            end = time.monotonic() + 180
+            while time.monotonic() < end:
+                if select.select([vm.stdout], [], [], 1)[0]:
+                    chunk = os.read(vm.stdout.fileno(), 65536)
+                    if not chunk:
+                        break
+                    data.extend(chunk)
+                    match = re.search(pattern, data)
+                    if match:
+                        data = data[match.end():]
+                        return match
+            raise RuntimeError(f'guest missing {pattern!r}: {bytes(data[-1500:])!r}')
+
+        try:
+            receive(rb'# ')
+            for cmd, expected in commands:
+                start = len(data)
+                vm.stdin.write((cmd + " 2>&1; printf '\\nMKFS_STATUS_%s\\n' $?\n").encode())
+                vm.stdin.flush()
+                status = int(receive(rb'MKFS_STATUS_(\d+)\r?\n')[1])
+                print(f'{sector}: {cmd} => {status} (expected {expected})', flush=True)
+                if status != expected:
+                    print(bytes(data[start:])[-1000:].decode(errors='replace'), flush=True)
+                    failures.append(cmd)
+            vm.stdin.write(b'poweroff -f\n')
+            vm.stdin.flush()
+            vm.wait(45)
+        finally:
+            if vm.poll() is None:
+                vm.terminate()
+    if failures:
+        raise RuntimeError(f'guest commands failed: {failures}')
+
+
+@contextlib.contextmanager
+def loop(path, sector, part):
+    start, size = part
+    dev = run('sudo', '-n', 'losetup', '--find', '--show', '--sector-size', str(sector),
+              '--offset', str(start * MIB), '--sizelimit', str(size * MIB), path,
+              capture_output=True, text=True).stdout.strip()
+    try:
+        yield dev
+    finally:
+        run('sudo', '-n', 'losetup', '-d', dev)
+
+
+def check_partition(dev, kind, mountpoint, grow=False):
+    checks = {'ext4': ['e2fsck', '-fn'], 'exfat': ['fsck.exfat', '-n'],
+              'f2fs': ['fsck.f2fs', '--dry-run', '-f']}
+    run('sudo', '-n', *checks[kind], dev)
+    run('sudo', '-n', 'mount', '-t', kind, '-o', 'rw', dev, mountpoint)
+    try:
+        file = mountpoint / 'mkfs-probe'
+        if grow:
+            assert file.read_bytes() == b'linux-write\n'
+        run('sudo', '-n', 'tee', file, input=b'linux-write\n', stdout=subprocess.DEVNULL)
+        assert file.read_bytes() == b'linux-write\n'
+    finally:
+        run('sudo', '-n', 'umount', mountpoint)
+    run('sudo', '-n', *checks[kind], dev)
+
+
+def test(directory, sector):
+    path = directory / 'virtio.img'
+    parts = disk(path, sector)
+    commands = []
+    for i, kind in enumerate(('ext4', 'exfat', 'f2fs'), 1):
+        tool = 'ktools mkfs.' + kind
+        commands += [(f'{tool} --bad /dev/vda{i}', 1),
+                     (f'{tool} /dev/vda4', 1),
+                     (f'{tool} /dev/vda{i}', 0)]
+    commands += [('ktools resize.ext4 /dev/vda4', 1)]
+    guest(directory, path, sector, commands)
+    mountpoint = directory / 'mount'
+    mountpoint.mkdir()
+    for i, kind in enumerate(('ext4', 'exfat', 'f2fs')):
+        with loop(path, sector, parts[i]) as dev:
+            check_partition(dev, kind, mountpoint)
+    guest(directory, path, sector, [('ktools resize.ext4 /dev/vda1', 0),
+                                    ('ktools resize.ext4 /dev/vda1', 0)])
+    with loop(path, sector, parts[0]) as dev:
+        check_partition(dev, 'ext4', mountpoint, grow=True)
+    with path.open('rb') as f:
+        f.seek(MIB + 1024 + 4)
+        assert struct.unpack('<I', f.read(4))[0] == parts[0][1] * MIB // 4096
+        for start, size in parts:
+            for pos in (start * MIB - 1, (start + size) * MIB):
+                f.seek(pos)
+                assert f.read(1) == b'G'
+        f.seek(parts[3][0] * MIB)
+        assert f.read(MIB) == b'\xa5' * MIB
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--sector', type=int, choices=(512, 4096), action='append')
+    args = parser.parse_args()
+    for sector in args.sector or [512, 4096]:
+        with tempfile.TemporaryDirectory(prefix='mkfs-', dir=OUTPUT) as directory:
+            test(Path(directory), sector)
