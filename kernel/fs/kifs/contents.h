@@ -228,6 +228,8 @@ KIFS_LIB(libnotification)
 KIFS_LIB(libhivex)
 KIFS_LIB(libbcdedit)
 KIFS_LIB(libinstall)
+KIFS_FILE(libinstall_signing,"/lib/libinstall-signing.so",OUTDIR,
+	/user/libinstall-signing.stripped.so,0555)
 KIFS_LIB(libgpt)
 KIFS_LIB(libbootctrl)
 KIFS_LIB(libandroidimg)
