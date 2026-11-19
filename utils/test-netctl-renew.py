@@ -196,7 +196,7 @@ def check_cached_lease(guest, connection, link, generation, lease):
                               "value": "on"})
     answer = guest.command(
         f"nettools netctl --json --timeout 300 renew {shlex.quote(connection)}",
-        expected_status=6)
+        expected_status=0)
     assert answer["error"]["code"] == 110, answer
     path = f"/system/network/Dhcp/Clients/{link}"
     assert guest.property(path, "State")["lease"]["id"] == lease

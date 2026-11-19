@@ -1559,6 +1559,15 @@ while True:
         result = self.run_runner('efi-el1')
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn('FAIL efi-el1-vhe-smp4', result.stdout)
+    def test_real_runner_runs_bare_boot_assertions(self):
+        result = self.run_runner('bare')
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('FAIL bare: the built in programs are mounted without an archive',
+                      result.stdout)
+        self.assertIn('7 checks, 1 failures', result.stdout)
+        boots = [json.loads(line) for line in self.boots.read_text().splitlines()]
+        self.assertEqual(sorted(int(args[args.index('-smp') + 1]) for args in boots),
+                         [1, 4])
 
     def test_real_runner_executes_userdata_group(self):
         result = self.run_runner('userdata', USERDATA_QEMU_FILESYSTEMS='f2fs')
