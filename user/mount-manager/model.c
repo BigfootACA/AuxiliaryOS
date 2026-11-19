@@ -416,7 +416,7 @@ static int mount_manager_open_component(
 	return fd;
 }
 
-static int mount_manager_ramdisk_target_open(
+static __attribute__((noinline)) int mount_manager_ramdisk_target_open(
 	const char*target,const struct toolbox_mount_info*entries,size_t count,
 	bool create,char*normalized,size_t normalized_size,int*dirfd,
 	char*created,size_t created_size
