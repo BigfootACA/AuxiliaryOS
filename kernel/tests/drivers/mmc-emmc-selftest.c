@@ -893,6 +893,15 @@ static void emmc_test_crypto(emmc_test*t){
 			request.crypt_keyslot=slot;
 			check(!submit_bio_wait(&request)&&!request.status,
 			      "an encrypted BIO is read through the split path");
+			if(t->crypto_prepares!=4||t->crypto_finishes!=4||
+			   t->crypto_dun[0]!=0U||t->crypto_dun[1]!=1U||
+			   t->crypto_dun[2]!=2U||t->crypto_dun[3]!=3U)
+				log_error("crypto split prepares=%u finishes=%u dun=%llu,%llu,%llu,%llu",
+					t->crypto_prepares,t->crypto_finishes,
+					(unsigned long long)t->crypto_dun[0],
+					(unsigned long long)t->crypto_dun[1],
+					(unsigned long long)t->crypto_dun[2],
+					(unsigned long long)t->crypto_dun[3]);
 			check(t->crypto_prepares==4&&t->crypto_finishes==4&&
 			      t->crypto_dun[0]==0U&&t->crypto_dun[1]==1U&&
 			      t->crypto_dun[2]==2U&&t->crypto_dun[3]==3U,
@@ -903,7 +912,19 @@ static void emmc_test_crypto(emmc_test*t){
 		t->host.max_req_size=0;
 		blk_disk_put(disk);
 	}
-	check(!mmc_detach(&t->host),"detach the crypto card block device");
+	r=mmc_detach(&t->host);
+	if(r&&t->host.card){
+		gendisk*left=emmc_test_disk(t);
+		if(left){
+			spinlock_lock(&left->lifetime_lock);
+			unsigned openers=left->openers,in_flight=left->in_flight;
+			spinlock_unlock(&left->lifetime_lock);
+			log_error("crypto disk detach failed=%d openers=%u in_flight=%u",
+				r,openers,in_flight);
+			blk_disk_put(left);
+		}
+	}
+	check(!r&&!t->host.card,"detach the crypto card block device");
 	(void)mmc_remove_host(&t->host);
 	check(!blk_crypto_profile_destroy(&t->crypto),
 	      "the crypto profile has no keyslot references left");

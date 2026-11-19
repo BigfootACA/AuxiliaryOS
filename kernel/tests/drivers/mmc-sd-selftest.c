@@ -292,20 +292,19 @@ static void sd_test_queue_teardown(sd_test*test){
 		goto release;
 	}
 	(void)wait_for_completion(&state.detach_started);
-	check(wait_for_completion_timeout(&state.detach_done,100)==ETIMEDOUT,
-		"card detach waits for the request-queue worker to leave");
+	int detached=wait_for_completion_timeout(&state.detach_done,100)==0;
+	check(detached&&state.detach_result==EBUSY,
+		"detach reports EBUSY while the request callback is active");
 release:
 	complete_all(&state.endio_release);
 	if(worker){
 		check(!task_join(worker,&code)&&!code,
-			"join the SD detach caller after queue completion");
+			"join the SD detach caller with an active request");
 		worker=NULL;
 	}
-	if(!state.detach_result&&!test->host.card)
-		check(true,"detach releases the host after queue teardown");
-	else if(state.detach_result)
-		check(false,"detach succeeds after the queue worker drains");
-	else check(false,"successful detach clears the host card");
+	state.detach_result=sd_test_detach(test);
+	check(!state.detach_result&&!test->host.card,
+		"detach succeeds after the request callback drains");
 	return;
 detach:
 	(void)sd_test_detach(test);
