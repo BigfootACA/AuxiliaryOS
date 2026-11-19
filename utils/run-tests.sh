@@ -206,6 +206,7 @@ VALID_GROUPS="$VALID_GROUPS libinstall"
 VALID_GROUPS="$VALID_GROUPS file-lock-kernel filemap-selftest i2c-selftest"
 VALID_GROUPS="$VALID_GROUPS kreview-mm-selftest sched-joiner"
 VALID_GROUPS="$VALID_GROUPS bootmgrd-firmware-result"
+VALID_GROUPS="$VALID_GROUPS install-signing"
 VALID_GROUPS="$VALID_GROUPS of-api uefi uefi-fdt-loader all-smp1 memtest initrd irq logger drivers user zram"
 VALID_GROUPS="$VALID_GROUPS shmem-uncached"
 VALID_GROUPS="$VALID_GROUPS riscv-task-irq smccc irq-action-race qcom-scm-dload gunyah-wdt-early"
@@ -5580,6 +5581,14 @@ run_case "libinstall" 1 yes "loglevel=6 rdinit=/bin/libinstall-selftest poweroff
 expect_in "libinstall" "$LOGDIR/libinstall.log" \
 	'libinstall selftest: [1-9][0-9]* passed, 0 failed' \
 	'stream measurements and protected-partition policy pass'
+run_case "install-signing" 1 yes \
+	"loglevel=6 rdinit=/bin/install-signing-selftest poweroff_after_test"
+expect_in "install-signing" "$LOGDIR/install-signing.log" \
+	'install signing selftest: ok: host signer vector verifies with exact manifest and envelope version' \
+	'the guest accepts the production host signer output'
+expect_in "install-signing" "$LOGDIR/install-signing.log" \
+	'install signing selftest: [1-9][0-9]* passed, 0 failed' \
+	'signed manifests and image hash mismatches are rejected'
 run_case "libinstall-writer" 1 yes \
 	"loglevel=6 rdinit=/bin/libinstall-writer-selftest poweroff_after_test"
 expect_in "libinstall-writer" "$LOGDIR/libinstall-writer.log" \
