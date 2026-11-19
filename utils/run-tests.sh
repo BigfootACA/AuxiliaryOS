@@ -270,6 +270,7 @@ register_case(){
 		uefi-smp4) case_group=uefi;;
 		gunyah-rpc-smp4|gunyah-backend-smp4) case_group=gunyah;;
 		dvfs-smp1|dvfs-smp4) case_group=dvfs;;
+		ufs-write-smp1|ufs-write-persist-smp1|ufs-write-bench-smp1|ufs-write-lun-smp1) case_group=ufs-write;;
 		image-user) case_group=image;;
 		wallpaperd) case_group=wallpaper;;
 		gui-shell-prefs) case_group=settings;;
@@ -341,7 +342,7 @@ group_runs_case(){
 		irq-action-race-smp1|irq-action-race-smp4)group_matches_case irq-action-race;;
 		dvfs-smp1|dvfs-smp4)group_matches_case dvfs;;
 		dmabuf-smp1|dmabuf-smp4)group_matches_case dmabuf;;
-		ufs-write-smp1|ufs-write-persist-smp1)group_matches_case ufs-write;;
+		ufs-write-smp1|ufs-write-persist-smp1|ufs-write-bench-smp1|ufs-write-lun-smp1)group_matches_case ufs-write;;
 		image-user)group_matches_case image;;
 		media-gst)group_matches_case media;;
 		ff-stopped-draw|ff-idle-wakeups)group_matches_case activity-lifecycle||group_matches_case ff;;
@@ -1551,6 +1552,10 @@ if group_selected ufs-write;then
 		"loglevel=6 driver_selftest=ufs-write ufs_write_phase=write poweroff_after_test ktest_only=ufs-write-image" ufs-write
 	run_case "ufs-write-persist-smp1" 2 yes \
 		"loglevel=6 driver_selftest=ufs-write ufs_write_phase=verify poweroff_after_test ktest_only=sched-yield" ufs-write
+	run_case "ufs-write-bench-smp1" 1 yes \
+		"loglevel=6 poweroff_after_test ktest_only=ufs-io-bench" ufs-write
+	run_case "ufs-write-lun-smp1" 1 yes \
+		"loglevel=6 driver_selftest=scsi,ufs-qcom-protocol,ufs-qcom-mcq,storage-readonly poweroff_after_test" ufs-write
 	expect_in "ufs-write" "$LOGDIR/ufs-write-smp1.log" \
 		'UFS write self test done: [1-9][0-9]* passed, 0 failed' \
 		"UFS partition write, error and concurrency checks execute"
@@ -1560,6 +1565,15 @@ if group_selected ufs-write;then
 	expect_in "ufs-write" "$LOGDIR/ufs-write-persist-smp1.log" \
 		'UFS write self test done: [1-9][0-9]* passed, 0 failed' \
 		"UFS partition contents survive a reboot"
+	expect_in "ufs-write" "$LOGDIR/ufs-write-bench-smp1.log" \
+		'ktest: [1-9][0-9]* passed, 0 failed' \
+		"UFS write throughput completes with per-write and final flushes"
+	expect_in "ufs-write" "$LOGDIR/ufs-write-lun-smp1.log" \
+		'SCSI self test done: [1-9][0-9]* passed, 0 failed' \
+		"SCSI rescan and boot-LUN policy tests pass"
+	expect_in "ufs-write" "$LOGDIR/ufs-write-lun-smp1.log" \
+		'Qualcomm UFS protocol self test: [1-9][0-9]* passed, 0 failed' \
+		"UFS boot-LUN and RPMB separation checks pass"
 fi
 
 run_case "qcom-scm-dload-default-smp1" 1 yes \
