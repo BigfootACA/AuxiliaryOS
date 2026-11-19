@@ -101,8 +101,15 @@ static int nvt_start(nvt_ts*ts){
 	return 0;
 }
 
-static int nvt_stop(nvt_ts*ts){
+int nvt_deep_sleep(nvt_ts*ts){
 	int r;
+	if(!ts)return EINVAL;
+	r=nvt_write_addr(ts,ts->event_buf|NVT_EVENT_MAP_HOST_CMD,NVT_HOST_CMD_DEEP_SLEEP);
+	if(r)dev_warn(&ts->dev,"deep sleep failed: %s",strerror(r));
+	return r;
+}
+
+static int nvt_stop(nvt_ts*ts){
 	if(!ts)return EINVAL;
 	CHKRET(mutex_lock_uninterruptible(&ts->lock));
 	if(!__atomic_exchange_n(&ts->running,false,__ATOMIC_ACQ_REL)){
@@ -110,10 +117,7 @@ static int nvt_stop(nvt_ts*ts){
 		return 0;
 	}
 	irq_disable(ts->irq);
-	if(ts->variant==NVT_VARIANT_NT36532){
-		r=nvt_write_addr(ts,ts->event_buf|NVT_EVENT_MAP_HOST_CMD,NVT_HOST_CMD_DEEP_SLEEP);
-		if(r)dev_warn(&ts->dev,"deep sleep failed: %s",strerror(r));
-	}
+	(void)nvt_deep_sleep(ts);
 	input_mt_sync_frame(&ts->input);
 	input_sync(&ts->input);
 	memzero(ts->contacts,sizeof(ts->contacts));

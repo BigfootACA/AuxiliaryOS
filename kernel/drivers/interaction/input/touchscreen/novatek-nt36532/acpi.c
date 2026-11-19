@@ -17,43 +17,62 @@ extern const driver_acpi_ops novatek_acpi;
 
 static const char*const novatek_supplies[]={"vddio-supply"};
 
+static const char*novatek_gpio_controller(
+	acpi_dt_context*context,const uint32_t*cells,uint32_t*pin,uint32_t*flags
+){
+	int controller=acpi_dt_node_by_phandle(context->fdt,fdt32_to_cpu(cells[0]));
+	if(controller<0)return NULL;
+	*pin=fdt32_to_cpu(cells[1]);
+	*flags=fdt32_to_cpu(cells[2]);
+	if(*pin>UINT16_MAX)return NULL;
+	return acpi_namespace_lookup(&context->namespace,controller);
+}
+
 static bool novatek_add_strap(aml_bytes*resources,acpi_dt_context*context,int node,const char**gpio_path){
 	const uint32_t*cells=acpi_dt_gpio_cells(context->fdt,node,"lcd-id-gpios","novatek,lcd_id-gpio");
-	if(!cells)return false;
-	int controller=acpi_dt_node_by_phandle(context->fdt,fdt32_to_cpu(cells[0]));
-	*gpio_path=controller>=0?acpi_namespace_lookup(&context->namespace,controller):NULL;
-	uint32_t pin=fdt32_to_cpu(cells[1]);
-	if(!*gpio_path||pin>UINT16_MAX)return false;
-	aml_gen_rd_gpio_io(resources,(uint16_t)pin,(fdt32_to_cpu(cells[2])&1)!=0,*gpio_path);
+	uint32_t pin,flags;
+	if(!cells||!(*gpio_path=novatek_gpio_controller(context,cells,&pin,&flags)))return false;
+	aml_gen_rd_gpio_io(resources,(uint16_t)pin,(flags&1)!=0,*gpio_path);
 	return true;
 }
 
 static bool novatek_add_interrupt(aml_bytes*resources,acpi_dt_context*context,int node,const char**gpio_path){
-	uint16_t flags;
-	int length;
-	const uint32_t*parent=fdt_getprop(context->fdt,node,"interrupt-parent",&length);
-	const uint32_t*cells=fdt_getprop(context->fdt,node,"interrupts",&length);
+	uint16_t acpi_flags;
+	uint32_t pin,type;
+	int length,parent_length;
+	const uint32_t*parent,*cells;
 	const uint32_t*line=acpi_dt_gpio_cells(context->fdt,node,"irq-gpios","novatek,irq-gpio");
-	uint32_t type;
-	if(parent&&cells&&length==(int)(2*sizeof(uint32_t)))type=fdt32_to_cpu(cells[1]);
+	const char*controller_path;
+	if((cells=fdt_getprop(context->fdt,node,"interrupts-extended",&length))&&
+		length==(int)(3*sizeof(uint32_t))){
+		controller_path=novatek_gpio_controller(context,cells,&pin,&type);
+	}else if(
+		(parent=fdt_getprop(context->fdt,node,"interrupt-parent",&parent_length))&&
+		parent_length==(int)sizeof(uint32_t)&&
+		(cells=fdt_getprop(context->fdt,node,"interrupts",&length))&&
+		length==(int)(2*sizeof(uint32_t))
+	){
+		int controller=acpi_dt_node_by_phandle(context->fdt,fdt32_to_cpu(parent[0]));
+		controller_path=controller>=0?acpi_namespace_lookup(&context->namespace,controller):NULL;
+		pin=fdt32_to_cpu(cells[0]);
+		type=fdt32_to_cpu(cells[1]);
+		if(pin>UINT16_MAX)controller_path=NULL;
+	}
 	else if(line){
 		/* The vendor binding names the line as a GPIO; its driver takes the rising edge. */
-		parent=line,cells=line+1;
+		controller_path=novatek_gpio_controller(context,line,&pin,&type);
 		type=NOVATEK_DT_IRQ_RISING;
 	}else return false;
-	int controller=acpi_dt_node_by_phandle(context->fdt,fdt32_to_cpu(parent[0]));
-	const char*controller_path=controller>=0?acpi_namespace_lookup(&context->namespace,controller):NULL;
-	uint32_t pin=fdt32_to_cpu(cells[0]);
 	if(!controller_path||(*gpio_path&&strcmp(controller_path,*gpio_path))||pin>UINT16_MAX)return false;
 	*gpio_path=controller_path;
 	switch(type){
-		case NOVATEK_DT_IRQ_RISING:flags=AML_RD_GPIO_INT_EDGE;break;
-		case NOVATEK_DT_IRQ_FALLING:flags=AML_RD_GPIO_INT_EDGE|AML_RD_GPIO_INT_ACTIVE_LOW;break;
-		case NOVATEK_DT_IRQ_BOTH:flags=AML_RD_GPIO_INT_EDGE|AML_RD_GPIO_INT_ACTIVE_BOTH;break;
-		case NOVATEK_DT_IRQ_LOW:flags=AML_RD_GPIO_INT_ACTIVE_LOW;break;
-		default:flags=0;break;
+		case NOVATEK_DT_IRQ_RISING:acpi_flags=AML_RD_GPIO_INT_EDGE;break;
+		case NOVATEK_DT_IRQ_FALLING:acpi_flags=AML_RD_GPIO_INT_EDGE|AML_RD_GPIO_INT_ACTIVE_LOW;break;
+		case NOVATEK_DT_IRQ_BOTH:acpi_flags=AML_RD_GPIO_INT_EDGE|AML_RD_GPIO_INT_ACTIVE_BOTH;break;
+		case NOVATEK_DT_IRQ_LOW:acpi_flags=AML_RD_GPIO_INT_ACTIVE_LOW;break;
+		default:acpi_flags=0;break;
 	}
-	aml_gen_rd_gpio_int(resources,(uint16_t)pin,flags,0,controller_path,NULL,0);
+	aml_gen_rd_gpio_int(resources,(uint16_t)pin,acpi_flags,0,controller_path,NULL,0);
 	return true;
 }
 

@@ -194,6 +194,64 @@ static void test_firmware_info(void){
 		"reject firmware info whose protocol checksum is incomplete");
 }
 
+typedef struct sleep_fixture{
+	spi_controller controller;
+	spi_device*spi;
+	nvt_ts ts;
+	uint8_t tx[NVT_XFER_LEN],rx[NVT_XFER_LEN];
+	unsigned step;
+	bool sequence;
+}sleep_fixture;
+
+static int sleep_transfer_one(spi_controller*controller,spi_device*spi,spi_transfer*transfer){
+	sleep_fixture*f=controller->data;
+	const uint8_t*tx=transfer->tx_buf;
+	(void)spi;
+	if(!tx||transfer->len!=(f->step?2U:3U)){
+		f->sequence=false;
+		return EINVAL;
+	}
+	if(!f->step){
+		if(tx[0]!=(NVT_PAGE_SET_CMD|BIT(7))||tx[1]!=(NVT36_EVENT_BUF_ADDR>>15)||
+			tx[2]!=((NVT36_EVENT_BUF_ADDR>>7)&0xffU))f->sequence=false;
+	}else if(tx[0]!=((NVT_EVENT_MAP_HOST_CMD|BIT(7))&0xffU)||tx[1]!=NVT_HOST_CMD_DEEP_SLEEP)
+		f->sequence=false;
+	f->step++;
+	return 0;
+}
+
+static const spi_controller_ops sleep_controller_ops={.transfer_one=sleep_transfer_one};
+
+static void test_deep_sleep(void){
+	sleep_fixture*f=zalloc(sizeof(*f));
+	spi_board_info info={.modalias="nt36536-sleep-fixture",.max_speed_hz=19200000,.bits_per_word=8};
+	int r,cleanup;
+	if(!f){
+		check(false,"allocate the NT36536 deep-sleep fixture");
+		return;
+	}
+	f->controller=(spi_controller){
+		.name="nt36536-sleep-fixture",.bus_num=-1,.num_chipselect=1,
+		.max_speed_hz=19200000,.bits_per_word_mask=SPI_BPW_MASK(8),
+		.ops=&sleep_controller_ops,.data=f,
+	};
+	r=spi_register_controller(&f->controller);
+	if(!r)f->spi=spi_new_device(&f->controller,&info);
+	if(!r&&!f->spi)r=errno?:ENOMEM;
+	if(!r){
+		f->ts=(nvt_ts){.spi=f->spi,.event_buf=NVT36_EVENT_BUF_ADDR,.dev={.id="nt36536-sleep-fixture"},
+			.tx_buf=f->tx,.rx_buf=f->rx};
+		f->sequence=true;
+		check(!nvt_deep_sleep(&f->ts)&&f->step==2&&f->sequence,
+			"send NT36536 deep sleep through its point-protocol event buffer");
+	}else check(false,"register the NT36536 deep-sleep SPI fixture");
+	if(f->controller.registered){
+		cleanup=spi_unregister_controller(&f->controller);
+		if(cleanup)log_error("NT36536 sleep fixture cleanup returned %s",strerror(cleanup));
+	}
+	free(f);
+}
+
 static int input_fixture_init(nvt_ts*ts){
 	int r;
 	memzero(ts,sizeof(*ts));
@@ -286,6 +344,7 @@ static int nt36536_protocol_selftest(void){
 	test_trim();
 	test_firmware();
 	test_firmware_info();
+	test_deep_sleep();
 	test_packet();
 	log_info("NT36536 protocol self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
