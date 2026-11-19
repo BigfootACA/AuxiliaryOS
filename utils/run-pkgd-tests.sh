@@ -58,8 +58,12 @@ for event in first-present rebuild input-enter 'close source=script-input';do
 	grep -aqE " DEBUG: apphost\\[[0-9]+\\]: activity=apphost-test event=$event([[:space:]]|$)" \
 		"$LOGDIR/package.log"||fail "apphost DEBUG event $event"
 done
+grep -aq 'game-2048 package launched' "$LOGDIR/package.log"||
+	fail "2048 launch"
 grep -aq 'PACKAGE_TEST_OK' "$LOGDIR/package.log"||
 	fail "package end-to-end test"
+! grep -aqE 'script:|game-2048: FAIL' "$LOGDIR/package.log"||
+	fail "2048 script"
 ! grep -aqE 'PANIC|Unhandled CPU Exception|recursive exception|FAIL:' "$LOGDIR/package.log"||
 	fail "fatal package-test output"
 

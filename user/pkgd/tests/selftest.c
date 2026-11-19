@@ -161,10 +161,14 @@ done:
 
 static void authenticity_tests(void){
 	check(authenticate_fixture("hello-world.zip")==0,"trusted signature authenticates manifest and content");
+	check(authenticate_fixture("2048.zip")==0,"2048 package is trusted");
 	check(authenticate_fixture("unsigned.zip")<0,"unsigned package is rejected by default");
-	check(authenticate_fixture("tampered-manifest.zip")<0,"changed manifest with a valid ZIP CRC is rejected");
-	check(authenticate_fixture("tampered-content.zip")<0,"changed executable content with a valid ZIP CRC is rejected");
-	check(authenticate_fixture("wrong-key.zip")<0,"signature made by another valid P-256 key is rejected");
+	errno=0;check(authenticate_fixture("tampered-manifest.zip")<0&&errno==EKEYREJECTED,
+		"tampered manifest has a trusted signature over changed content");
+	errno=0;check(authenticate_fixture("tampered-content.zip")<0&&errno==EKEYREJECTED,
+		"tampered content has a trusted signature over changed content");
+	errno=0;check(authenticate_fixture("wrong-key.zip")<0&&errno==EKEYREJECTED,
+		"wrong-key package has a valid signature under an untrusted key");
 	ipcbus_value*invalid=ipcbus_value_string("untrusted"),*allowed=ipcbus_value_bool(true),*denied=ipcbus_value_bool(false);
 	check(invalid&&security_set("/keys/selftest",invalid)==0&&authenticate_fixture("hello-world.zip")<0,
 		"untrusted public key fails closed");
@@ -2105,7 +2109,9 @@ static void pending_prompt_reads(char*const remove_argv[]){
 	if(!asked){if(child>0){kill(child,SIGKILL);child_exit(child);}return;}
 	check(list_status(PKGD_PATH,"hello-world")&&enumerate_status("hello-world"),
 		"List and Enumerate work while a mutation awaits approval");
-	check(launch_status("hello-world","")==0&&package_status("Stop","hello-world")==0,
+	int launch_result=launch_status("hello-world","");
+	int stop_result=package_status("Stop","hello-world");
+	check(launch_result==0&&stop_result==0,
 		"Launch and Stop work while a mutation awaits approval");
 	check(answer_prompt(prompt,0)==0&&child_exit(child)!=0&&list_status(PKGD_PATH,"hello-world"),
 		"nested reads preserve the pending mutation and its denial");

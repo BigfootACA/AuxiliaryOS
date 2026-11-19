@@ -444,9 +444,18 @@ static char*const package_test_argv[]={
 	"pkg list | grep -q '^hello-world' || exit 88; "
 	"pkgd pkg launch hello-world hello-world.main || exit 89; "
 	"echo 'hello-world package launched'; "
+	"pkg install /tests/extpkg/fixtures/2048.zip || exit 90; "
+	"pkg list | grep -q '^game-2048' || exit 91; "
+	"pkgd pkg launch game-2048 game-2048.main || exit 92; "
+	"i=0; while [ \"$i\" -lt 30 ];do "
+		"logctl -l 7 -t apphost 2>/dev/null | grep -q 'activity=game-2048 event=first-present' && break; "
+		"i=$((i+1)); sleep 1; "
+	"done; "
+	"test \"$i\" -lt 30 || { logctl -l 7 -t apphost >/dev/console 2>/dev/null || true; exit 93; }; "
+	"echo 'game-2048 package launched'; "
 	"kill $session_pid >/dev/null 2>&1; "
 	"wait $session_pid >/dev/null 2>&1; "
-	"echo PACKAGE_TEST_OK",
+	"echo 'PACKAGE_TEST_OK'",
 	"package-test",NULL,
 };
 

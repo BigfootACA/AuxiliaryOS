@@ -1,0 +1,120 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<SimpleInitGUI compatible="2">
+	<Code id="lib" src="/src/lib.lua" autorun="true"/>
+	<Code id="variables" src="/src/variables.lua" autorun="true"/>
+	<Code id="btn-restart" src="/src/ask_restart.lua"/>
+	<Code id="btn-up" src="/src/move_up.lua"/>
+	<Code id="btn-left" src="/src/move_left.lua"/>
+	<Code id="btn-right" src="/src/move_right.lua"/>
+	<Code id="btn-down" src="/src/move_down.lua"/>
+	<Style id="tile-btn" bg-color="#ccc1b4"/>
+	<Style id="tile-txt" text-color="#776e65"/>
+	<Style id="oper-btn" radius="5" bg-color="#8d7a66"/>
+	<Style id="oper-btn-txt" text-color="#f6f4f2"/>
+	<Style id="score-title" text-color="#ebe3da"/>
+	<Style id="score-text" text-color="#edfcff"/>
+	<Style id="score-box" bg-color="#baada0" border-width="0" pad-column="?gui_font_size/2"/>
+	<Wrapper id="box-main" attr:width="auto" attr:height="auto" attr:center="true">
+		<Wrapper
+			id="box-score"
+			attr:width="?box_size"
+			attr:height="?box_score_size"
+			attr:align="in-top"
+			attr:grid-dsc="#1|#1@#1"
+			attr:scrollable="false"
+			attr:clickable="false"
+			style:pad-all="?gui_font_size/2"
+			style:pad-column="?gui_font_size">
+			<Container attr:grid-cell="stretch" attr:grid-dsc="#1@#1|#1" attr:scrollable="false" attr:clickable="false" ref-style:main="score-box">
+				<Label attr:text="SCORE" attr:grid-cell="center" ref-style:main="score-title"/>
+				<Label id="score-cur" attr:text="0" attr:grid-cell="center" ref-style:main="score-text"/>
+			</Container>
+			<Container attr:grid-cell="stretch" attr:grid-dsc="#1@#1|#1" attr:scrollable="false" attr:clickable="false" ref-style:main="score-box">
+				<Label attr:text="BEST" attr:grid-cell="center" ref-style:main="score-title"/>
+				<Label id="score-best" attr:text="0" attr:grid-cell="center" ref-style:main="score-text"/>
+			</Container>
+		</Wrapper>
+		<Container
+			id="box-game"
+			attr:center="true"
+			attr:size="?box_size"
+			attr:bottom-of="box-score"
+			attr:grid-dsc="#1|#1|#1|#1@#1|#1|#1|#1"
+			attr:clickable="false"
+			style:bg-color="#baada0"
+			style:border-width="0">
+			<Button id="x00" attr:grid-cell="stretch" attr:clickable="false" ref-style:main="tile-btn">
+				<Label id="t00" attr:text="" attr:center="true"/>
+			</Button>
+			<Button id="x01" attr:grid-cell="stretch" attr:clickable="false" ref-style:main="tile-btn">
+				<Label id="t01" attr:text="" attr:center="true"/>
+			</Button>
+			<Button id="x02" attr:grid-cell="stretch" attr:clickable="false" ref-style:main="tile-btn">
+				<Label id="t02" attr:text="" attr:center="true"/>
+			</Button>
+			<Button id="x03" attr:grid-cell="stretch" attr:clickable="false" ref-style:main="tile-btn">
+				<Label id="t03" attr:text="" attr:center="true"/>
+			</Button>
+			<Button id="x10" attr:grid-cell="stretch" attr:clickable="false" ref-style:main="tile-btn">
+				<Label id="t10" attr:text="" attr:center="true"/>
+			</Button>
+			<Button id="x11" attr:grid-cell="stretch" attr:clickable="false" ref-style:main="tile-btn">
+				<Label id="t11" attr:text="" attr:center="true"/>
+			</Button>
+			<Button id="x12" attr:grid-cell="stretch" attr:clickable="false" ref-style:main="tile-btn">
+				<Label id="t12" attr:text="" attr:center="true"/>
+			</Button>
+			<Button id="x13" attr:grid-cell="stretch" attr:clickable="false" ref-style:main="tile-btn">
+				<Label id="t13" attr:text="" attr:center="true"/>
+			</Button>
+			<Button id="x20" attr:grid-cell="stretch" attr:clickable="false" ref-style:main="tile-btn">
+				<Label id="t20" attr:text="" attr:center="true"/>
+			</Button>
+			<Button id="x21" attr:grid-cell="stretch" attr:clickable="false" ref-style:main="tile-btn">
+				<Label id="t21" attr:text="" attr:center="true"/>
+			</Button>
+			<Button id="x22" attr:grid-cell="stretch" attr:clickable="false" ref-style:main="tile-btn">
+				<Label id="t22" attr:text="" attr:center="true"/>
+			</Button>
+			<Button id="x23" attr:grid-cell="stretch" attr:clickable="false" ref-style:main="tile-btn">
+				<Label id="t23" attr:text="" attr:center="true"/>
+			</Button>
+			<Button id="x30" attr:grid-cell="stretch" attr:clickable="false" ref-style:main="tile-btn">
+				<Label id="t30" attr:text="" attr:center="true"/>
+			</Button>
+			<Button id="x31" attr:grid-cell="stretch" attr:clickable="false" ref-style:main="tile-btn">
+				<Label id="t31" attr:text="" attr:center="true"/>
+			</Button>
+			<Button id="x32" attr:grid-cell="stretch" attr:clickable="false" ref-style:main="tile-btn">
+				<Label id="t32" attr:text="" attr:center="true"/>
+			</Button>
+			<Button id="x33" attr:grid-cell="stretch" attr:clickable="false" ref-style:main="tile-btn">
+				<Label id="t33" attr:text="" attr:center="true"/>
+			</Button>
+		</Container>
+		<Wrapper
+			id="box-oper"
+			attr:size="?box_oper_size"
+			attr:bottom-of="box-game"
+			attr:scrollable="false"
+			attr:clickable="false"
+			attr:grid-dsc="#1|#1|#1@#1|#1|#1">
+			<Button id="btn-up" event:clicked="btn-up" attr:grid-cell="stretch@1:stretch@0" ref-style:main="oper-btn">
+				<Label attr:text="" attr:center="true" ref-style:main="oper-btn-txt"/>
+			</Button>
+			<Button id="btn-left" event:clicked="btn-left" attr:grid-cell="stretch@0:stretch@1" ref-style:main="oper-btn">
+				<Label attr:text="" attr:center="true" ref-style:main="oper-btn-txt"/>
+			</Button>
+			<Button id="btn-restart" event:clicked="btn-restart" attr:grid-cell="stretch@1:stretch@1" ref-style:main="oper-btn">
+				<Label attr:text="" attr:center="true" ref-style:main="oper-btn-txt"/>
+			</Button>
+			<Button id="btn-right" event:clicked="btn-right" attr:grid-cell="stretch@2:stretch@1" ref-style:main="oper-btn">
+				<Label attr:text="" attr:center="true" ref-style:main="oper-btn-txt"/>
+			</Button>
+			<Button id="btn-down" event:clicked="btn-down" attr:grid-cell="stretch@1:stretch@2" ref-style:main="oper-btn">
+				<Label attr:text="" attr:center="true" ref-style:main="oper-btn-txt"/>
+			</Button>
+		</Wrapper>
+	</Wrapper>
+	<Code id="on-start" src="/src/init_game.lua" autorun="true"/>
+</SimpleInitGUI>

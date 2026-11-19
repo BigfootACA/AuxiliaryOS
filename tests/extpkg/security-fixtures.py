@@ -4,9 +4,11 @@
 import hashlib
 import json
 import pathlib
+import shutil
 import stat
 import struct
 import subprocess
+import sys
 import tempfile
 import zipfile
 
@@ -28,6 +30,33 @@ def sign_fixture(fixtures, archive, signer, entries):
             signature = subprocess.run(["openssl", "dgst", "-sha256", "-sign", str(key)],
                                        input=transcript, capture_output=True, check=True).stdout
             target.comment = ("AUXPKG1\n%s\n%s\n" % (signer, signature.hex())).encode("ascii")
+
+
+def sign_with_sign_package(path, key, key_id, work):
+    signed = work / (path.stem + "-signed" + path.suffix)
+    if signed.exists():
+        signed.unlink()
+    shutil.copyfile(path, signed)
+    subprocess.run(
+        [sys.executable, "utils/sign-package.py", str(signed), str(key),
+         key_id],
+        check=True,
+    )
+    path.write_bytes(signed.read_bytes())
+
+
+def tamper_zip(path, target, byte_index):
+    with zipfile.ZipFile(path) as source:
+        entries = [(entry, source.read(entry)) for entry in source.infolist()]
+        comment = source.comment
+    with zipfile.ZipFile(path, "w") as target_zip:
+        for entry, data in entries:
+            if entry.filename == target:
+                data = bytearray(data)
+                data[byte_index] ^= 1
+                data = bytes(data)
+            target_zip.writestr(entry, data)
+        target_zip.comment = comment
 
 
 def car_fixture(fixtures, entries):
@@ -57,8 +86,37 @@ def main():
     fixtures = pathlib.Path(__file__).parent / "fixtures"
     with zipfile.ZipFile(fixtures / "hello-world-v2.zip") as source:
         entries = [(entry, source.read(entry)) for entry in source.infolist()]
-    sign_fixture(fixtures, "other-v2.zip", "other", entries)
     car_fixture(fixtures, entries)
+    with tempfile.TemporaryDirectory(prefix="security-", dir=fixtures.parent) as scratch:
+        scratch = pathlib.Path(scratch)
+        signer = scratch / "signer.pem"
+        subprocess.run(["openssl", "genpkey", "-algorithm", "EC", "-pkeyopt",
+                        "ec_paramgen_curve:P-256", "-out", str(signer)], check=True)
+        (fixtures / "signer.pem").write_bytes(
+            subprocess.check_output(["openssl", "pkey", "-in", str(signer), "-pubout"])
+        )
+        clean = scratch / "hello-world-clean.zip"
+        shutil.copyfile(fixtures / "hello-world.zip", clean)
+        sign_with_sign_package(clean, signer, "selftest", scratch)
+        shutil.copyfile(clean, fixtures / "hello-world.zip")
+        shutil.copyfile(clean, fixtures / "tampered-manifest.zip")
+        tamper_zip(fixtures / "tampered-manifest.zip", "manifest.json", 0)
+        shutil.copyfile(clean, fixtures / "tampered-content.zip")
+        tamper_zip(fixtures / "tampered-content.zip", "apps/main.xml", 0)
+        for name in ("hello-world.zip", "hello-world-v2.zip",
+                     "hello-world-fallback.zip", "sophon-theme.zip", "2048.zip"):
+            sign_with_sign_package(fixtures / name, signer, "selftest", scratch)
+        key = scratch / "other.pem"
+        subprocess.run(["openssl", "genpkey", "-algorithm", "EC", "-pkeyopt",
+                        "ec_paramgen_curve:P-256", "-out", str(key)], check=True)
+        (fixtures / "other.pem").write_bytes(
+            subprocess.check_output(["openssl", "pkey", "-in", str(key), "-pubout"])
+        )
+        wrong = scratch / "wrong-key-clean.zip"
+        shutil.copyfile(fixtures / "hello-world.zip", wrong)
+        sign_with_sign_package(wrong, key, "selftest", scratch)
+        shutil.copyfile(wrong, fixtures / "wrong-key.zip")
+        sign_with_sign_package(fixtures / "other-v2.zip", key, "other", scratch)
     with zipfile.ZipFile(fixtures / "unauthenticated-malformed.zip", "w") as target:
         for entry, data in entries:
             target.writestr(entry, b"{" if entry.filename == "manifest.json" else data)

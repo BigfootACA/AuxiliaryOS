@@ -258,6 +258,7 @@ static void permissions(int bus){
 	if(!child){
 		int b;
 		ipcbus_value*out=NULL;
+		shell_prefs prefs;
 		if(setgid(1001)<0||setuid(1001)<0||(b=ipcbus_create())<0)_exit(1);
 		if(set_value(b,TEST_ROOT "/owned",ipcbus_value_int(7))<0||!get_int(b,TEST_ROOT "/owned",7))_exit(2);
 		if(set_value(b,"/apps/1002/key",ipcbus_value_int(1))>=0||errno!=EACCES)_exit(3);
@@ -266,6 +267,7 @@ static void permissions(int bus){
 		   errno!=EACCES||!get_int(b,"/shared/key",8))_exit(15);
 		if(conf_delete(b,CONF_NAMESPACE_SYSTEM,"/desktop")>=0||errno!=EACCES)_exit(5);
 		if(conf_get(b,CONF_NAMESPACE_SYSTEM,"/desktop/shell/lock_pin_hash",&out)>=0||errno!=EACCES)_exit(6);
+		if(shell_prefs_load(&prefs,NULL)>=0||errno!=EACCES)_exit(15);
 		if(conf_save(b,CONF_NAMESPACE_SYSTEM,TEST_STORE,NULL)>=0||errno!=EACCES)_exit(7);
 		if(conf_load(b,CONF_NAMESPACE_SYSTEM,TEST_STORE,NULL,false)>=0||errno!=EACCES)_exit(8);
 		if(request(b,"SetOwner",TEST_ROOT,ipcbus_value_int(1002),NULL,NULL)>=0||errno!=EACCES)_exit(9);
