@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"fs-core-selftest-private.h"
 #include<sys/stat.h>
+#include<kernel/fs/metadata.h>
 #include<kernel/task/task.h>
 #include<kernel/task/perm.h>
 
@@ -348,7 +349,8 @@ void test_zipfs(void){
 	file*link=NULL,*made=NULL,*root=NULL,*nested=NULL,*nested_root=NULL,*root2=NULL;
 	file*backing=NULL,*recovered=NULL,*stale=NULL,*stale_root=NULL,*stale_backing=NULL;
 	file*escaped=NULL;
-	file_times times;
+	file_times times,before,after;
+	file_metadata metadata;
 	char path[FILE_PATH_MAX],data[32],target[FILE_PATH_MAX];
 	uintptr_t map=0;
 	off_t pos=-1;
@@ -535,11 +537,21 @@ void test_zipfs(void){
 		check(false,"zipfs: prepare the same-size mutation fixture");
 		goto out;
 	}
-	check(file_pwrite(stale_backing,0,inner->data,1)==0&&
+	check(file_get_times(stale_backing,&before)==0&&
+		file_pwrite(stale_backing,0,inner->data,1)==0&&
 		file_get_size(stale_backing,&size)==0&&size==inner->size,
 		"zipfs: rewrite the backing without changing its size");
+	memzero(&metadata,sizeof(metadata));
+	metadata.fields=FILE_METADATA_MODIFY;
+	metadata.times.modify=before.modify;
+	metadata.times.modify_nsec=before.modify_nsec;
+	check(file_set_metadata(stale_backing,&metadata)==0&&
+		file_get_times(stale_backing,&after)==0&&
+		after.modify==before.modify&&after.modify_nsec==before.modify_nsec&&
+		(after.change!=before.change||after.change_nsec!=before.change_nsec),
+		"zipfs: restore mtime after changing backing ctime");
 	check(file_set_pos(stale,0)==ESTALE,
-		"zipfs: detect a same-size backing modification");
+		"zipfs: detect a same-size rewrite that preserves mtime");
 	check(filesystem_umount(stale_root)==0,"zipfs: unmount the modified archive");
 	file_unref(stale_root),stale_root=NULL;
 	file_unref(stale_backing),stale_backing=NULL;
