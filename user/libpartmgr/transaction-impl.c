@@ -17,7 +17,7 @@ struct partmgr_transaction{
 	partmgr_transaction_write write_sector;
 	partmgr_transaction_sync sync_disk;
 	void*context;
-	int finished;
+	int finished,committed;
 };
 
 struct partmgr_transaction*partmgr_transaction_create(
@@ -110,27 +110,29 @@ int partmgr_transaction_watch(struct partmgr_transaction*transaction,uint64_t lb
 	return error;
 }
 
-static int transaction_restore(struct partmgr_transaction*transaction,size_t dirty,unsigned char*buffer){
+static int transaction_restore(struct partmgr_transaction*transaction,size_t first,size_t end,
+	unsigned char*buffer,int use_updated){
 	int error,first_error=0;
-	for(size_t index=dirty;index>0;index--){
-		struct transaction_entry*entry=&transaction->entries[index-1];
+	for(size_t index=0;index<end-first;index++){
+		struct transaction_entry*entry=&transaction->entries[use_updated?first+index:end-1-index];
 		if(entry->watch_only)continue;
-		error=transaction->write_sector(transaction->context,entry->lba,entry->original,transaction->sector_size);
+		error=transaction->write_sector(transaction->context,entry->lba,
+			use_updated?entry->updated:entry->original,transaction->sector_size);
 		if(error&&!first_error)first_error=error;
 	}
 	error=transaction->sync_disk(transaction->context);
 	if(error&&!first_error)first_error=error;
-	for(size_t index=0;index<dirty;index++){
+	for(size_t index=first;index<end;index++){
 		struct transaction_entry*entry=&transaction->entries[index];
 		if(entry->watch_only)continue;
 		error=transaction->read_sector(transaction->context,entry->lba,buffer,transaction->sector_size);
-		if(!error&&memcmp(buffer,entry->original,transaction->sector_size))error=EIO;
+		if(!error&&memcmp(buffer,use_updated?entry->updated:entry->original,transaction->sector_size))error=EIO;
 		if(error&&!first_error)first_error=error;
 	}
 	return first_error;
 }
 
-int partmgr_transaction_commit(struct partmgr_transaction*transaction,int*rollback_error){
+static int transaction_commit(struct partmgr_transaction*transaction,int*rollback_error,int dry){
 	unsigned char*buffer;
 	size_t dirty=0;
 	int error=0,restore_error;
@@ -145,6 +147,7 @@ int partmgr_transaction_commit(struct partmgr_transaction*transaction,int*rollba
 		if(!error&&memcmp(buffer,entry->original,transaction->sector_size))error=ESTALE;
 		if(error)goto out;
 	}
+	if(dry)goto out;
 	for(size_t index=0;index<transaction->count;index++){
 		struct transaction_entry*entry=&transaction->entries[index];
 		if(entry->watch_only)continue;
@@ -162,10 +165,60 @@ int partmgr_transaction_commit(struct partmgr_transaction*transaction,int*rollba
 	}
 	goto out;
 restore:
-	restore_error=transaction_restore(transaction,dirty,buffer);
+	restore_error=transaction_restore(transaction,0,dirty,buffer,0);
 	if(rollback_error)*rollback_error=restore_error;
 out:
-	transaction->finished=1;
+	transaction->finished=1,transaction->committed=!error;
+	free(buffer);
+	return error;
+}
+
+int partmgr_transaction_commit(struct partmgr_transaction*transaction,int*rollback_error){
+	return transaction_commit(transaction,rollback_error,0);
+}
+
+int partmgr_transaction_check(struct partmgr_transaction*transaction){
+	return transaction_commit(transaction,NULL,1);
+}
+
+int partmgr_transaction_revert(struct partmgr_transaction*transaction,int*rollback_error){
+	unsigned char*buffer;
+	size_t first;
+	int error=0,restore_error;
+	if(rollback_error)*rollback_error=0;
+	if(!transaction)return EINVAL;
+	if(!transaction->committed)return EINVAL;
+	if(!(buffer=malloc(transaction->sector_size)))return ENOMEM;
+	for(size_t index=0;index<transaction->count;index++){
+		struct transaction_entry*entry=&transaction->entries[index];
+		error=transaction->read_sector(transaction->context,entry->lba,buffer,transaction->sector_size);
+		if(!error&&memcmp(buffer,entry->watch_only?entry->original:entry->updated,
+			transaction->sector_size))error=ESTALE;
+		if(error)goto out;
+	}
+	first=transaction->count;
+	for(size_t index=transaction->count;index>0;index--){
+		struct transaction_entry*entry=&transaction->entries[index-1];
+		if(entry->watch_only)continue;
+		first=index-1;
+		error=transaction->write_sector(transaction->context,entry->lba,entry->original,transaction->sector_size);
+		if(error)goto restore;
+	}
+	if(first<transaction->count&&(error=transaction->sync_disk(transaction->context)))goto restore;
+	for(size_t index=0;index<transaction->count;index++){
+		struct transaction_entry*entry=&transaction->entries[index];
+		if(entry->watch_only)continue;
+		error=transaction->read_sector(transaction->context,entry->lba,buffer,transaction->sector_size);
+		if(!error&&memcmp(buffer,entry->original,transaction->sector_size))error=EIO;
+		if(error)goto restore;
+	}
+	transaction->finished=transaction->committed=0;
+	goto out;
+restore:
+	restore_error=transaction_restore(transaction,first,transaction->count,buffer,1);
+	if(rollback_error)*rollback_error=restore_error;
+	if(restore_error)transaction->committed=0;
+out:
 	free(buffer);
 	return error;
 }

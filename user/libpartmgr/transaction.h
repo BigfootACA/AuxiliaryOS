@@ -21,6 +21,8 @@ extern int partmgr_transaction_set_checked(struct partmgr_transaction*transactio
 	const void*expected,const void*data);
 extern int partmgr_transaction_watch(struct partmgr_transaction*transaction,uint64_t lba,const void*expected);
 extern int partmgr_transaction_commit(struct partmgr_transaction*transaction,int*rollback_error);
+extern int partmgr_transaction_check(struct partmgr_transaction*transaction);
+extern int partmgr_transaction_revert(struct partmgr_transaction*transaction,int*rollback_error);
 extern void partmgr_transaction_destroy(struct partmgr_transaction*transaction);
 
 #endif

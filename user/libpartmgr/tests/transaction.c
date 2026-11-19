@@ -10,6 +10,7 @@ struct fixture {
 	unsigned int fail_write;
 	unsigned int corrupt_write;
 	int fail_restore;
+	uint64_t write_lbas[32];
 };
 
 static int read_sector(void *context, uint64_t lba, void *buffer, size_t size)
@@ -29,6 +30,8 @@ static int write_sector(void *context, uint64_t lba, const void *buffer, size_t 
 	if (lba >= 4 || size != 512)
 		return EIO;
 	fixture->writes++;
+	if (fixture->writes <= 32)
+		fixture->write_lbas[fixture->writes - 1] = lba;
 	if (fixture->writes == fixture->fail_write) {
 		memcpy(fixture->sectors[lba], buffer, size / 2);
 		return EIO;
@@ -225,11 +228,89 @@ static int test_read_only_snapshot(void)
 	return failed;
 }
 
+static int test_revert(void)
+{
+	struct fixture fixture = {0};
+	struct partmgr_transaction *transaction;
+	uint8_t first[512] = {1}, second[512] = {2}, watched[512] = {0};
+	int failed = 0, rollback_error = 0;
+
+	transaction = partmgr_transaction_create(512, read_sector, write_sector,
+						 sync_disk, &fixture);
+	if (!transaction)
+		return expect(0, "create revert transaction");
+	failed += expect(!partmgr_transaction_set(transaction, 1, first) &&
+			 !partmgr_transaction_watch(transaction, 3, watched) &&
+			 !partmgr_transaction_set(transaction, 2, second) &&
+			 !partmgr_transaction_commit(transaction, &rollback_error),
+			 "commit before revert");
+	fixture.sectors[3][0] = 9;
+	unsigned int writes = fixture.writes;
+	failed += expect(partmgr_transaction_revert(transaction, &rollback_error) == ESTALE &&
+			 fixture.writes == writes && fixture.sectors[1][0] == 1 &&
+			 fixture.sectors[2][0] == 2, "refuse to revert a stale snapshot");
+	fixture.sectors[3][0] = 0;
+	fixture.sectors[1][0] = 7;
+	failed += expect(partmgr_transaction_revert(transaction, &rollback_error) == ESTALE &&
+			 fixture.writes == writes && fixture.sectors[2][0] == 2,
+			 "refuse to overwrite a modified committed sector");
+	fixture.sectors[1][0] = 1;
+	fixture.fail_write = fixture.writes + 2;
+	failed += expect(partmgr_transaction_revert(transaction, &rollback_error) == EIO &&
+			 !rollback_error && fixture.sectors[1][0] == 1 &&
+			 fixture.sectors[2][0] == 2 && !fixture.sectors[3][0] &&
+			 fixture.write_lbas[2] == 2 && fixture.write_lbas[3] == 1 &&
+			 fixture.write_lbas[4] == 1 && fixture.write_lbas[5] == 2,
+			 "roll forward after a partial revert failure");
+	fixture.fail_write = 0;
+	failed += expect(!partmgr_transaction_revert(transaction, &rollback_error) &&
+			 !rollback_error && !fixture.sectors[1][0] &&
+			 !fixture.sectors[2][0] && !fixture.sectors[3][0],
+			 "restore the original sectors after commit");
+	failed += expect(!partmgr_transaction_commit(transaction, &rollback_error) &&
+			 !rollback_error && fixture.sectors[1][0] == 1 &&
+			 fixture.sectors[2][0] == 2 && !fixture.sectors[3][0],
+			 "reapply the same transaction after a verified revert");
+	partmgr_transaction_destroy(transaction);
+	memset(&fixture, 0, sizeof(fixture));
+	transaction = partmgr_transaction_create(512, read_sector, write_sector,
+						 sync_disk, &fixture);
+	if (!transaction)
+		return failed + expect(0, "create readback failure transaction");
+	failed += expect(!partmgr_transaction_set(transaction, 1, first) &&
+			 !partmgr_transaction_set(transaction, 2, second) &&
+			 !partmgr_transaction_commit(transaction, &rollback_error),
+			 "commit before revert readback failure");
+	fixture.corrupt_write = fixture.writes + 1;
+	failed += expect(partmgr_transaction_revert(transaction, &rollback_error) == EIO &&
+			 !rollback_error && fixture.sectors[1][0] == 1 && fixture.sectors[2][0] == 2,
+			 "roll forward after a corrupt revert readback");
+	partmgr_transaction_destroy(transaction);
+	memset(&fixture, 0, sizeof(fixture));
+	transaction = partmgr_transaction_create(512, read_sector, write_sector,
+						 sync_disk, &fixture);
+	if (!transaction)
+		return failed + expect(0, "create failed roll-forward transaction");
+	failed += expect(!partmgr_transaction_set(transaction, 1, first) &&
+			 !partmgr_transaction_set(transaction, 2, second) &&
+			 !partmgr_transaction_commit(transaction, &rollback_error),
+			 "commit before failed roll-forward");
+	fixture.fail_write = fixture.writes + 2;
+	fixture.fail_restore = 1;
+	failed += expect(partmgr_transaction_revert(transaction, &rollback_error) == EIO &&
+			 rollback_error == EIO &&
+			 partmgr_transaction_revert(transaction, NULL) == EINVAL,
+			 "report a failed roll-forward and refuse another revert");
+	partmgr_transaction_destroy(transaction);
+	return failed;
+}
+
 int main(void)
 {
 	int failed = test_transaction(0, 0, 0) + test_transaction(2, 0, 0) +
 		     test_transaction(0, 2, 0) + test_transaction(2, 0, 1) + test_stale() +
-		     test_replace_and_discard() + test_expected_snapshot() + test_read_only_snapshot();
+		     test_replace_and_discard() + test_expected_snapshot() + test_read_only_snapshot() +
+		     test_revert();
 
 	if (!failed)
 		puts("transaction fixture tests passed");
