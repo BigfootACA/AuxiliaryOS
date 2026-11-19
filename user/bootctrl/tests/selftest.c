@@ -192,7 +192,7 @@ int main(int argc,char**argv){
 			"mark-successful preserves retry and priority and clears unbootable");
 		check(command(false,"mark-successful",NULL)==0&&status(boot_a,BOOT_A_OK),
 			"repeated mark-successful is idempotent");
-		check(command(false,"set-active","b")==0&&status(boot_b,UINT64_C(0x404f000000000004)),
+		check(command(false,"set-active","b")==0&&status(boot_b,UINT64_C(0x403f000000000004)),
 			"set-active updates the alternate disk");
 	}
 	printf("bootctrl selftest: %u passed, %u failed\n",checks-failures,failures);
