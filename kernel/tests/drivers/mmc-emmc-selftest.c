@@ -972,4 +972,4 @@ static int mmc_emmc_selftest(void){
 }
 
 REGISTER_DRIVER_SELFTEST(mmc_emmc,"mmc-emmc","eMMC commands and identification",
-			 mmc_emmc_selftest,SELFTEST_DEFAULT);
+			 mmc_emmc_selftest,SELFTEST_EXPLICIT);

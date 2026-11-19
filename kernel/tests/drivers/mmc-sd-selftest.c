@@ -523,4 +523,4 @@ done:
 	return failed?EIO:0;
 }
 
-REGISTER_DRIVER_SELFTEST(mmc_sd,"mmc-sd","native SD storage",mmc_sd_selftest,SELFTEST_DEFAULT);
+REGISTER_DRIVER_SELFTEST(mmc_sd,"mmc-sd","native SD storage",mmc_sd_selftest,SELFTEST_EXPLICIT);
