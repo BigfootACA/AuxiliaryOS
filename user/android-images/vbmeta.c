@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include "android-images.h"
 #include "io.h"
+#include <bootctrl.h>
+#include <ipcbus.h>
 #include <mbedtls/md.h>
 #include <mbedtls/rsa.h>
 #include <errno.h>
@@ -336,6 +338,11 @@ int android_rollback_read(struct rollback_source *source,
 		return rc ? (rc > 0 ? rc : -rc) : ERANGE;
 	}
 	for (size_t i = 0; i < request->count; i++) {
+		if (source->verify) {
+			rc = source->verify(source->context, slot);
+			if (rc)
+				break;
+		}
 		rc = source->vbmeta_read(source->context, slot,
 					 request->locations[i],
 					 &request->stored_indexes[i]);
@@ -351,5 +358,72 @@ int android_rollback_read(struct rollback_source *source,
 		else
 			request->verdicts[i] = ROLLBACK_PASS;
 	}
+	if (rc) {
+		for (size_t j = 0; j < request->count; j++) {
+			request->stored_indexes[j] = UINT64_MAX;
+			request->verdicts[j] = ROLLBACK_UNKNOWN;
+		}
+		return rc > 0 ? rc : -rc;
+	}
+	return 0;
+}
+
+struct default_rollback_context {
+	struct vbmeta_slot *slot;
+};
+
+static int default_active_slot(void *context, unsigned int *slot)
+{
+	int bus, current;
+	ipcbus_result result = {0};
+	const char *command_line;
+
+	(void)context;
+	bus = ipcbus_create();
+	if (bus < 0)
+		return errno;
+	if (ipcbus_read_property(bus, "/kernel/boot", "CommandLine", &result) < 0) {
+		current = errno;
+		ipcbus_destroy(bus);
+		return current ? current : EIO;
+	}
+	command_line = ipcbus_view_string(result.value, NULL);
+	current = command_line ? bootctrl_get_current_slot(command_line) : -ENOENT;
+	ipcbus_result_release(bus, &result);
+	ipcbus_destroy(bus);
+	if (current < 0)
+		return -current;
+	*slot = (unsigned int)current;
+	return 0;
+}
+
+static int default_verify(void *context, unsigned int slot)
+{
+	struct default_rollback_context *rollback = context;
+	int fd = rollback->slot->open(rollback->slot->context, slot);
+	int rc;
+
+	if (fd < 0)
+		return -fd;
+	rc = android_vbmeta(fd, AVB_VERIFY, 0, NULL, 0, NULL);
+	if (close(fd) && !rc)
+		rc = errno;
+	return rc;
+}
+
+int android_rollback_source_init(struct rollback_source *source,
+				 struct vbmeta_slot *slot, vbmeta_read_fn read)
+{
+	static struct default_rollback_context context;
+
+	if (!source || !slot || !slot->open || !read)
+		return EINVAL;
+	context.slot = slot;
+	*source = (struct rollback_source){
+		.active_slot = default_active_slot,
+		.vbmeta_read = read,
+		.verify = default_verify,
+		.context = &context,
+	};
 	return 0;
 }

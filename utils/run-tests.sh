@@ -3913,7 +3913,7 @@ expect_in "camera" "$LOGDIR/camera.log" \
 	'camera self test: [1-9][0-9]* passed, 0 failed' "camera v1 graph and request ring pass"
 
 run_case "android-images-selftest" 1 yes \
-	"loglevel=6 rdinit=/bin/android-images-selftest poweroff_after_test"
+	"loglevel=6 androidboot.slot_suffix=_a rdinit=/bin/android-images-selftest poweroff_after_test"
 expect_in "android-images-selftest" "$LOGDIR/android-images-selftest.log" \
 	'android-images rollback selftest: [1-9][0-9]* passed, 0 failed' \
 	"unavailable rollback storage rejects activation"

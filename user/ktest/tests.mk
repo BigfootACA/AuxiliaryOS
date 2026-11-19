@@ -32,7 +32,7 @@ $(O)/user/ktests/android-images-selftest.o: $(O)/user/ktests/obj/user/android-im
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
 	@$(call objcopy-applet,android_images_selftest_main)
 ktests-aggregates += $(O)/user/ktests/android-images-selftest.o
-ktests-libs += $(O)/user/libandroidimg.so
+ktests-libs += $(O)/user/libandroidimg.so $(O)/user/libbootctrl.so
 
 $(O)/user/ktests/obj/%.c.o: $(TOPDIR)/%.c $(O)/include/config.h $(build-options-stamp) $(O)/utils/print-folder
 	@mkdir -p $(@D)

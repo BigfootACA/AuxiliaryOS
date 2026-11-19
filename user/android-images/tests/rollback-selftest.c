@@ -54,6 +54,13 @@ static int read_active_vbmeta(void *context, unsigned int slot,
 	return 0;
 }
 
+static int open_null(void *context, unsigned int slot)
+{
+	(void)context;
+	(void)slot;
+	return open("/dev/null", O_RDONLY | O_CLOEXEC);
+}
+
 static int check(int condition, const char *message)
 {
 	if (!condition) {
@@ -83,6 +90,8 @@ int main(void)
 		.context = &fixture,
 	};
 	const char *rollback_source = NULL;
+	struct rollback_source default_source;
+	struct vbmeta_slot default_slot = {.open = open_null};
 	int failed = 0;
 
 	failed |= check(!android_rollback(&request) &&
@@ -144,6 +153,18 @@ int main(void)
 				.context = &source,
 			}, &request, NULL) == EINVAL,
 			"rollback source output is required");
+	failed |= check(!android_rollback_source_init(&default_source,
+						      &default_slot,
+						      read_active_vbmeta) &&
+			default_source.active_slot &&
+			default_source.verify,
+			"default source uses bootctrl and verifies vbmeta");
+	failed |= check(android_rollback_read(&default_source, &request,
+					      &rollback_source) == EBADMSG &&
+			!strcmp(rollback_source, "active_slot_vbmeta") &&
+			stored[0] == UINT64_MAX &&
+			verdicts[0] == ROLLBACK_UNKNOWN,
+			"corrupt default vbmeta reports unknown");
 	source.active_error = 0;
 	source.vbmeta_error = 0;
 	image[0] = image[1] = 9;
@@ -155,7 +176,7 @@ int main(void)
 			verdicts[0] == ROLLBACK_REJECT &&
 			verdicts[1] == ROLLBACK_REJECT,
 			"active slot vbmeta lower index rejects both locations");
-	printf("android-images rollback selftest: 10 checks, %d failures\n",
+	printf("android-images rollback selftest: 12 checks, %d failures\n",
 	       failed);
 	return !!failed;
 }
