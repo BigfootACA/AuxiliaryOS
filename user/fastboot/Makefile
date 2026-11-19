@@ -2,7 +2,7 @@ fastboot-install-objects := $(O)/user/fastboot/install.c.o \
 	$(O)/user/fastboot/tcp.c.o $(O)/user/fastboot/kernel-protocol.c.o \
 	$(O)/user/fastboot/kernel-secure.c.o
 fastboot-libs := $(O)/user/libfastboot.so $(O)/user/libcompress.so \
-	$(O)/libs/mbedtls/builtin.a
+	$(O)/user/libinstall.so $(O)/libs/mbedtls/builtin.a
 fastboot-flags := -I$(TOPDIR)/user/fastboot $(mbedtls-user-flags)
 target-flags-user-fastboot += $(fastboot-flags)
 

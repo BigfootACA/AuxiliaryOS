@@ -6,7 +6,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#include <mbedtls/sha256.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include "../../kernel/drivers/usb/gadget/fastboot/fastboot.h"
@@ -33,14 +32,19 @@ typedef struct write_context {
 	int fd;
 	uint64_t capacity;
 	unsigned block;
-	mbedtls_sha256_context hash;
-	bool hash_started;
+	install_stream_hasher *hasher;
 } write_context;
 
 typedef struct verify_context {
 	int fd;
 	uint64_t capacity;
 } verify_context;
+
+static void record_error(install_state *state, const char *operation, int error)
+{
+	snprintf(state->last_error, sizeof(state->last_error), "%s: %s",
+		 operation, strerror(error));
+}
 
 static bool hex_value(char c, uint8_t *value)
 {
@@ -67,20 +71,10 @@ static bool parse_digest(const char *text, uint8_t digest[32])
 
 static bool normalize_guid(const char *text, char out[INSTALL_GUID_TEXT])
 {
-	if (!text || strlen(text) != 36)
+	uint8_t guid[INSTALL_PARTITION_GUID_SIZE];
+	if (!text || install_partition_guid_parse(text, guid) < 0 ||
+	    install_partition_guid_format(guid, out) < 0)
 		return false;
-	for (size_t i = 0; i < 36; i++) {
-		uint8_t value;
-		if (i == 8 || i == 13 || i == 18 || i == 23) {
-			if (text[i] != '-') return false;
-			out[i] = '-';
-			continue;
-		}
-		if (!hex_value(text[i], &value)) return false;
-		out[i] = text[i] >= 'A' && text[i] <= 'F' ?
-			(char)(text[i] - 'A' + 'a') : text[i];
-	}
-	out[36] = 0;
 	return true;
 }
 
@@ -121,7 +115,7 @@ static int manifest_add(install_state *state, const char *name,
 	bool have_guid = guid && strcmp(guid, "-");
 	if (state->partition_count >= INSTALL_MAX_PARTITIONS)
 		return E2BIG;
-	if (!valid_name(name) || fastboot_partition_protected(name) ||
+	if (!valid_name(name) || install_partition_name_protected(name) ||
 	    find_partition(state, name))
 		return EINVAL;
 	if (have_guid && !normalize_guid(guid, normalized))
@@ -208,7 +202,7 @@ static int resolve_partition(install_state *state, const char *name,
 	struct stat label, uuid;
 	char by_uuid[INSTALL_PATH_MAX];
 	int used;
-	if (!valid_name(name) || fastboot_partition_protected(name))
+	if (!valid_name(name) || install_partition_name_protected(name))
 		return EACCES;
 	entry = find_partition(state, name);
 	if (!entry || (entry->have_guid && guid_denied(state, entry->guid)))
@@ -337,9 +331,12 @@ static int target_emit(void *private, uint64_t offset, const uint8_t *data,
 		return 0;
 	if (offset > context->capacity || length > context->capacity - offset)
 		return EFBIG;
-	if (context->hash_started &&
-	    mbedtls_sha256_update(&context->hash, data, length) < 0)
-		return EIO;
+	if (context->hasher) {
+		int error = install_stream_hasher_update(context->hasher, data,
+							 length);
+		if (error)
+			return -error;
+	}
 	if ((error = target_write_block(&(install_target) {
 			.fd = context->fd, .capacity = context->capacity,
 			.block = context->block,
@@ -373,10 +370,8 @@ static int target_verify(void *private, uint64_t offset, const uint8_t *data,
 
 void install_drop_download(install_state *state)
 {
-	if (state->download_hash_started) {
-		mbedtls_sha256_free(&state->download_hash);
-		state->download_hash_started = false;
-	}
+	install_stream_hasher_abort(state->download_hasher);
+	state->download_hasher = NULL;
 	if (state->image_fd >= 0)
 		close(state->image_fd);
 	state->image_fd = -1;
@@ -398,12 +393,11 @@ static int download_begin(void *private, uint64_t size)
 	unlink(path);
 	state->download_size = size;
 	state->downloading = true;
-	mbedtls_sha256_init(&state->download_hash);
-	if (mbedtls_sha256_starts(&state->download_hash, 0) < 0) {
+	if (!(state->download_hasher = install_stream_hasher_begin(
+		      INSTALL_STREAM_ENCODED_SOURCE))) {
 		install_drop_download(state);
-		return EIO;
+		return errno;
 	}
-	state->download_hash_started = true;
 	return 0;
 }
 
@@ -418,8 +412,8 @@ static int download_data(void *private, const void *data, size_t length)
 	if ((error = write_all_at(state->image_fd, data, length,
 				  state->download_received)))
 		goto fail;
-	if (mbedtls_sha256_update(&state->download_hash, data, length) < 0) {
-		error = EIO;
+	if ((error = -install_stream_hasher_update(state->download_hasher, data,
+						   length))) {
 		goto fail;
 	}
 	state->download_received += length;
@@ -432,31 +426,42 @@ fail:
 static int download_end(void *private)
 {
 	install_state *state = private;
-	uint8_t digest[32];
+	install_stream_measurement measurement;
+	install_stream_expectation expectation = {
+		.have_length = true,
+		.length = state->download_size,
+		.have_sha256 = state->have_expected_download,
+	};
+	install_stream_hasher *hasher = state->download_hasher;
 	int error = 0;
+	if (state->have_expected_download)
+		memcpy(expectation.sha256, state->expected_download,
+		       sizeof(expectation.sha256));
 	if (!state->downloading || state->image_fd < 0 ||
-	    state->download_received != state->download_size)
+	    state->download_received != state->download_size || !hasher)
 		error = EINVAL;
-	else if (mbedtls_sha256_finish(&state->download_hash, digest) < 0)
-		error = EIO;
-	else if (state->have_expected_download &&
-		 memcmp(digest, state->expected_download, sizeof(digest)))
-		error = EBADMSG;
+	state->download_hasher = NULL;
+	if (!error) {
+		error = -install_stream_hasher_finish(hasher, &measurement);
+		if (!error)
+			error = -install_stream_verify(
+				INSTALL_STREAM_ENCODED_SOURCE, &measurement,
+				&expectation);
+	} else
+		install_stream_hasher_abort(hasher);
 	state->have_expected_download = false;
 	if (!error && lseek(state->image_fd, 0, SEEK_SET) < 0)
 		error = errno;
 	state->downloading = false;
-	if (state->download_hash_started) {
-		mbedtls_sha256_free(&state->download_hash);
-		state->download_hash_started = false;
-	}
 	if (error) {
+		record_error(state, "download", error);
 		state->downloads_failed++;
 		install_drop_download(state);
 		return error;
 	}
 	state->downloaded = true;
 	state->downloads_ok++;
+	state->last_error[0] = 0;
 	return 0;
 }
 
@@ -467,8 +472,14 @@ static int flash(void *private, const char *name)
 	write_context writer = { .state = state, .fd = -1 };
 	verify_context verifier;
 	uint64_t written = 0, verified = 0;
-	uint8_t digest[32];
+	install_stream_measurement measurement;
+	install_stream_expectation expectation = {
+		.have_sha256 = state->have_expected_image,
+	};
 	int error;
+	if (state->have_expected_image)
+		memcpy(expectation.sha256, state->expected_image,
+		       sizeof(expectation.sha256));
 	if (!state->downloaded || state->image_fd < 0)
 		return EINVAL;
 	if ((error = target_open(state, name, &target)))
@@ -476,26 +487,27 @@ static int flash(void *private, const char *name)
 	writer.fd = target.fd;
 	writer.capacity = target.capacity;
 	writer.block = target.block;
-	mbedtls_sha256_init(&writer.hash);
-	if (mbedtls_sha256_starts(&writer.hash, 0) < 0) {
-		error = EIO;
+	if (!(writer.hasher = install_stream_hasher_begin(
+		      INSTALL_STREAM_DECODED_OUTPUT))) {
+		error = errno;
 		goto close_target;
 	}
-	writer.hash_started = true;
 	if ((error = fastboot_image(state->image_fd, target.capacity,
 				    target_emit, &writer, &written)))
 		goto finish_hash;
-	if (mbedtls_sha256_finish(&writer.hash, digest) < 0) {
+	if ((error = -install_stream_hasher_finish(writer.hasher,
+						  &measurement))) {
+		writer.hasher = NULL;
+		goto finish_hash;
+	}
+	writer.hasher = NULL;
+	if (written != measurement.length)
 		error = EIO;
+	else if (state->have_expected_image)
+		error = -install_stream_verify(INSTALL_STREAM_DECODED_OUTPUT,
+					       &measurement, &expectation);
+	if (error)
 		goto finish_hash;
-	}
-	writer.hash_started = false;
-	if (state->have_expected_image &&
-	    memcmp(digest, state->expected_image, sizeof(digest))) {
-		error = EBADMSG;
-		goto finish_hash;
-	}
-	state->have_expected_image = false;
 	if (fsync(target.fd) < 0) {
 		error = errno;
 		goto finish_hash;
@@ -513,16 +525,19 @@ static int flash(void *private, const char *name)
 		error = EIO;
 		goto finish_hash;
 	}
+	state->have_expected_image = false;
 	state->flashes_ok++;
+	state->last_error[0] = 0;
 	install_drop_download(state);
 	target_close(&target);
 	return 0;
 finish_hash:
-	if (writer.hash_started)
-		mbedtls_sha256_free(&writer.hash);
+	install_stream_hasher_abort(writer.hasher);
+	writer.hasher = NULL;
 close_target:
 	target_close(&target);
 fail:
+	record_error(state, "flash", error);
 	state->have_expected_image = false;
 	state->flashes_failed++;
 	install_drop_download(state);
@@ -539,28 +554,33 @@ static int erase(void *private, const char *name)
 	if (state->downloading)
 		return EBUSY;
 	if ((error = target_open(state, name, &target)))
-		return error;
+		goto fail;
 	if (!(buffer = calloc(1, INSTALL_IO_CHUNK))) {
 		error = ENOMEM;
-		goto out;
+		goto fail;
 	}
 	while (offset < target.capacity) {
 		size_t length = target.capacity - offset < INSTALL_IO_CHUNK ?
 			(size_t)(target.capacity - offset) : INSTALL_IO_CHUNK;
 		if ((error = write_all_at(target.fd, buffer, length, offset)))
-			goto out;
+			goto fail;
 		offset += length;
 	}
 	if (fsync(target.fd) < 0) {
 		error = errno;
-		goto out;
+		goto fail;
 	}
 	state->erases_ok++;
+	state->last_error[0] = 0;
 	error = 0;
 out:
 	free(buffer);
 	target_close(&target);
 	return error;
+fail:
+	record_error(state, "erase", error);
+	state->erases_failed++;
+	goto out;
 }
 
 static int reboot(void *private, const char *target)
@@ -596,7 +616,9 @@ static int manifest_from_download(install_state *state)
 	refresh_allowlist(state);
 	install_drop_download(state);
 	if (!error)
-		state->authorize_pending = true;
+		state->authorize_pending = true, state->last_error[0] = 0;
+	else
+		record_error(state, "install-manifest", error);
 	return error;
 }
 
@@ -636,15 +658,20 @@ static int oem(void *private, const char *command, char *value, size_t length)
 		if (!state->test_mode || state->downloading)
 			return ENOTSUP;
 		state->committed = true;
+		state->last_error[0] = 0;
 		return 0;
 	}
 	if (!strcmp(word, "status") && !argument) {
-		snprintf(value, length, "state=%s committed=%u flashes=%u failed=%u",
+		snprintf(value, length,
+			 "install-state=%s\ninstall-committed=%u\n"
+			 "install-flashes=%u\ninstall-failed=%u\n"
+			 "install-error=%s",
 			 state->downloading ? "download" :
 			 state->downloaded ? "downloaded" :
 			 state->committed ? "committed" : "idle",
 			 state->committed, state->flashes_ok,
-			 state->flashes_failed);
+			 state->downloads_failed + state->flashes_failed +
+			 state->erases_failed, state->last_error);
 		return 0;
 	}
 	return EINVAL;
@@ -677,6 +704,30 @@ static int getvar(void *private, const char *name, char *value, size_t length)
 		snprintf(value, length, "1");
 		return 0;
 	}
+	if (!strcmp(name, "install-state")) {
+		snprintf(value, length, "%s",
+			 state->downloading ? "download" :
+			 state->downloaded ? "downloaded" :
+			 state->committed ? "committed" : "idle");
+		return 0;
+	}
+	if (!strcmp(name, "install-committed")) {
+		snprintf(value, length, "%u", state->committed);
+		return 0;
+	}
+	if (!strcmp(name, "install-flashes")) {
+		snprintf(value, length, "%u", state->flashes_ok);
+		return 0;
+	}
+	if (!strcmp(name, "install-failed")) {
+		snprintf(value, length, "%u", state->downloads_failed +
+			 state->flashes_failed + state->erases_failed);
+		return 0;
+	}
+	if (!strcmp(name, "install-error")) {
+		snprintf(value, length, "%s", state->last_error);
+		return 0;
+	}
 	if (!strncmp(name, prefix, sizeof(prefix) - 1)) {
 		snprintf(part, sizeof(part), "%s", name + sizeof(prefix) - 1);
 		if ((error = target_open(state, part, &target)))
@@ -689,7 +740,7 @@ static int getvar(void *private, const char *name, char *value, size_t length)
 	if (!strncmp(name, "partition-type:", 15)) {
 		snprintf(part, sizeof(part), "%s", name + 15);
 		if (!find_partition(state, part) ||
-		    fastboot_partition_protected(part))
+		    install_partition_name_protected(part))
 			return ENOENT;
 		snprintf(value, length, "raw");
 		return 0;

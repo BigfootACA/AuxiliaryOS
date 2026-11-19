@@ -5,7 +5,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <mbedtls/sha256.h>
+#include <install-partition.h>
+#include <install-stream.h>
 #include "../../kernel/drivers/usb/gadget/fastboot/fastboot.h"
 #include "bridge.h"
 #include "image.h"
@@ -36,16 +37,16 @@ typedef struct install_state {
 	int image_fd;
 	uint64_t download_size, download_received;
 	bool downloading, downloaded;
-	mbedtls_sha256_context download_hash;
-	bool download_hash_started;
+	install_stream_hasher *download_hasher;
 	uint8_t expected_download[32], expected_image[32];
 	bool have_expected_download, have_expected_image;
 	unsigned flashes_ok, flashes_failed, downloads_ok, downloads_failed;
-	unsigned erases_ok;
+	unsigned erases_ok, erases_failed;
 	bool test_mode, done, reboot_pending;
 	bool authorize_pending, committed;
 	char reboot_target[32];
-	char bridge_value[96];
+	char bridge_value[512];
+	char last_error[128];
 	fastboot_backend backend;
 } install_state;
 

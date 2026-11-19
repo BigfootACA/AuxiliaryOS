@@ -35,7 +35,7 @@ typedef struct fastboot_bridge {
 	size_t allow_count;
 	bool allow_set;
 	int pending_status;
-	char pending_code[8], pending_value[128];
+	char pending_code[8], pending_value[512];
 	bool pending;
 } fastboot_bridge;
 

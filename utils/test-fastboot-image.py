@@ -149,13 +149,36 @@ def fastboot(args, port, *command, expect=0, timeout=120):
 def install_manifest_sequence(args, port, images):
     manifest = Path(__file__).resolve().parent.parent / \
         "tests/fastboot/install.conf"
+
+    def getvar(name):
+        text = fastboot(args, port, "getvar", name)
+        for line in text.splitlines():
+            if line.startswith(name + ":"):
+                return line.split(":", 1)[1].strip()
+        raise RuntimeError(f"missing getvar {name}: {text}")
+
     if "aux" not in fastboot(args, port, "getvar", "product"):
         raise RuntimeError("product stayed unavailable across CLI sessions")
+    if getvar("install-state") != "idle":
+        raise RuntimeError("install state did not reset after failures")
+    if int(getvar("install-failed")) < 1:
+        raise RuntimeError("install-failed did not count a rejected image")
+    if not getvar("install-error"):
+        raise RuntimeError("install-error did not retain the last failure")
     fastboot(args, port, "stage", manifest)
     fastboot(args, port, "oem", "install-manifest")
     fastboot(args, port, "flash", "system", images["sparse"])
     fastboot(args, port, "oem", "install-commit")
-    fastboot(args, port, "oem", "status")
+    if getvar("install-state") != "committed" or \
+            getvar("install-committed") != "1":
+        raise RuntimeError("getvar did not publish the committed state")
+    if getvar("install-error"):
+        raise RuntimeError("install-error survived a successful commit")
+    status = fastboot(args, port, "oem", "status")
+    for line in ("install-state=committed", "install-committed=1",
+                 "install-flashes=", "install-failed=", "install-error="):
+        if line not in status:
+            raise RuntimeError(f"oem status INFO missing {line!r}: {status}")
 
 
 def verify_partition(disk, start, expected):

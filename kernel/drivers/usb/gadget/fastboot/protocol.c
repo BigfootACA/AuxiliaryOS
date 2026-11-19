@@ -99,7 +99,7 @@ fail:
 
 int fastboot_command(fastboot_session *s, const void *command, size_t length)
 {
-	char text[FASTBOOT_COMMAND_MAX], value[96];
+	char text[FASTBOOT_COMMAND_MAX], value[512];
 	const char *arg;
 	uint64_t size;
 	int error = 0;
@@ -174,6 +174,18 @@ int fastboot_command(fastboot_session *s, const void *command, size_t length)
 			return reply(s, "FAIL", "oem unsupported");
 		error = s->backend->oem(s->backend->private, text + 4, value,
 					sizeof(value));
+		if (!error && !strcmp(text + 4, "status")) {
+			char *line = value, *next;
+			while ((next = strchr(line, '\n'))) {
+				*next++ = 0;
+				if (*line && (error = reply(s, "INFO", line)))
+					return error;
+				line = next;
+			}
+			if (*line && (error = reply(s, "INFO", line)))
+				return error;
+			return reply(s, "OKAY", "");
+		}
 		return error ? reply(s, "FAIL", value[0] ? value : strerror(error)) :
 			reply(s, "OKAY", value);
 	}
