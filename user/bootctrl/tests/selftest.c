@@ -13,8 +13,6 @@
 #include<sys/wait.h>
 #include<unistd.h>
 
-#define DISK_A "/dev/vda"
-#define DISK_B "/dev/vdb"
 #define BOOT_A UINT64_C(0x10af000000000001)
 #define BOOT_A_OK UINT64_C(0x106f000000000001)
 
@@ -49,14 +47,18 @@ static void check(bool pass,const char*what){
 	printf("%s: %s\n",pass?"PASS":"FAIL",what);
 }
 
-static int status(const char*path,uint64_t attrs){
+static int read_boot_entry(const char*path,gpt_entry*entry){
 	gpt*t=NULL;
-	gpt_entry e;
 	int fd=open(path,O_RDONLY);
-	int r=fd>=0&&gpt_load(fd,0,&t)==0&&gpt_get(t,0,&e)==0&&e.attributes==attrs;
+	int r=fd>=0&&gpt_load(fd,0,&t)==0&&gpt_get(t,0,entry)==0;
 	gpt_free(t);
 	if(fd>=0)close(fd);
 	return r;
+}
+
+static bool status(const char*path,uint64_t attributes){
+	gpt_entry entry;
+	return read_boot_entry(path,&entry)&&entry.attributes==attributes;
 }
 
 static int command(bool as_user,const char*arg1,const char*arg2){
@@ -110,8 +112,8 @@ static void invalid_copies(int fd,gpt_region header,gpt_region entries){
 		pwrite(fd,h,sizeof(h),header.offset)==sizeof(h),"restore fixture metadata");
 }
 
-static void rollback(void){
-	int fd=open(DISK_A,O_RDWR);
+static void rollback(const char*disk){
+	int fd=open(disk,O_RDWR);
 	gpt*t=NULL;
 	gpt_region regions[4];
 	if(fd<0||gpt_load(fd,0,&t)<0){
@@ -151,11 +153,14 @@ static void rollback(void){
 	check(gpt_commit(t)<0&&errno==ESTALE&&write_count==4,
 		"failed backup verification rolls back before writing primary");
 	fail_read_offset=0;
+	bool restored=true;
 	for(unsigned j=0;j<4;j++){
 		gpt_region r=regions[j];
-		check(pread(fd,buf,r.size,r.offset)==(ssize_t)r.size&&!memcmp(buf,before[j],r.size),
-			"backup verification failure restores the original bytes");
+		if(pread(fd,buf,r.size,r.offset)!=(ssize_t)r.size||memcmp(buf,before[j],r.size))restored=false;
 	}
+	check(restored,"backup verification failure restores the original bytes");
+	if(!restored)for(unsigned j=0;j<4;j++)
+		(void)pwrite(fd,before[j],regions[j].size,regions[j].offset);
 out:
 	free(buf);
 	for(unsigned i=0;i<4;i++)free(before[i]);
@@ -165,20 +170,29 @@ out:
 
 int main(int argc,char**argv){
 	bool automatic=argc>1&&!strcmp(argv[1],"auto");
-	if(automatic)check(status(DISK_A,BOOT_A_OK),"esysmgr marks the booted slot");
+	const char*paths[]={"/dev/vda","/dev/vdb"};
+	const char *boot_a=NULL,*boot_b=NULL;
+	for(unsigned i=0;i<2;i++){
+		gpt_entry entry;
+		if(!read_boot_entry(paths[i],&entry))continue;
+		if(!strcmp(entry.name,"boot_a"))boot_a=paths[i];
+		if(!strcmp(entry.name,"boot_b"))boot_b=paths[i];
+	}
+	if(!boot_a||!boot_b)check(false,"discover both fixture disks");
+	else if(automatic)check(status(boot_a,BOOT_A_OK),"esysmgr marks the booted slot");
 	else{
 		(void)mkdir("/run",0755);
-		rollback();
-		check(status(DISK_A,BOOT_A),"fixture starts with an unsuccessful slot");
-		check(command(true,"mark-successful",NULL)==1&&status(DISK_A,BOOT_A),
+		rollback(boot_a);
+		check(status(boot_a,BOOT_A),"fixture starts with an unsuccessful slot");
+		check(command(true,"mark-successful",NULL)==1&&status(boot_a,BOOT_A),
 			"unprivileged command leaves GPT alone");
-		check(command(false,"--dry-run","mark-successful")==0&&status(DISK_A,BOOT_A),
+		check(command(false,"--dry-run","mark-successful")==0&&status(boot_a,BOOT_A),
 			"dry run leaves GPT alone");
-		check(command(false,"mark-successful",NULL)==0&&status(DISK_A,BOOT_A_OK),
+		check(command(false,"mark-successful",NULL)==0&&status(boot_a,BOOT_A_OK),
 			"mark-successful preserves retry and priority and clears unbootable");
-		check(command(false,"mark-successful",NULL)==0&&status(DISK_A,BOOT_A_OK),
+		check(command(false,"mark-successful",NULL)==0&&status(boot_a,BOOT_A_OK),
 			"repeated mark-successful is idempotent");
-		check(command(false,"set-active","b")==0&&status(DISK_B,UINT64_C(0x403f000000000004)),
+		check(command(false,"set-active","b")==0&&status(boot_b,UINT64_C(0x404f000000000004)),
 			"set-active updates the alternate disk");
 	}
 	printf("bootctrl selftest: %u passed, %u failed\n",checks-failures,failures);

@@ -52,11 +52,10 @@ def main(action, prefix, mode):
         if action == "check":
             if not index:
                 attrs = (attrs | SUCCESS) & ~UNBOOTABLE
-            if not auto:
-                if not index:
-                    attrs = (attrs & ~(7 << 48)) | (2 << 48)
-                else:
-                    attrs = (attrs | (63 << 48)) & ~(SUCCESS | UNBOOTABLE)
+                if not auto:
+                    attrs = (attrs & ~((3 << 48) | (1 << 50))) | (2 << 48)
+            elif not auto:
+                attrs = 0x403f000000000004
         expected = image(slot, 512 if not index else 4096, attrs, auto)
         if action == "make":
             path.write_bytes(expected)

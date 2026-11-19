@@ -21,11 +21,16 @@ The Qualcomm GPT attribute byte at bits 48–55 contains these fields.
 | 55 | Unbootable |
 
 These fields follow Qualcomm `PartitionTableUpdate.h`. ABL selects and
-decrements the slot using the entries named `boot_a` and `boot_b`. AOSP's
-Qualcomm `mark_boot_successful` sets the successful bit without resetting
-retry. Bootctrl also clears unbootable. It leaves the priority, active bit,
-retry count, and unrelated attributes intact. Subsequent calls skip a
-slot that is already successful and bootable.
+decrements the slot using the entries named `boot_a` and `boot_b`. On the
+tested SM8750 UFS layout, both boot entries shared one LUN. The active boot
+entry had priority 3 and six retries, matching ABL's fastboot status.
+Other A/B entries on multiple LUNs carried active or successful flags
+with zero priority and retry fields.
+
+AOSP's Qualcomm `mark_boot_successful` sets the successful bit and keeps
+the retry count. Bootctrl also clears unbootable. It leaves the priority,
+active bit, retry count, and unrelated attributes intact. Subsequent calls
+skip a slot that is already successful and bootable.
 
 Root may run `bootctrl status`, `bootctrl mark-successful`, or
 `bootctrl set-active a|b`. Add `--dry-run` before the command to inspect
