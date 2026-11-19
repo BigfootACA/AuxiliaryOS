@@ -247,6 +247,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/block-selftest.c.o
 target-kernel-tests-drivers += $(if $(CONFIG_ZRAM),$(O)/kernel/tests/drivers/zram-selftest.c.o)
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/block-transaction-close-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/scsi-rescan-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/block-rescan-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/dm-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/storage-readonly-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ata-selftest.c.o
