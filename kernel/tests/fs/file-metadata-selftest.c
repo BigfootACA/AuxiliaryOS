@@ -178,13 +178,16 @@ out:
 	return allocation_error;
 }
 
-static int mount_open(fs_driver*driver,gendisk*disk,fat_test_mount*mount){
+static int mount_open(fs_driver*driver,gendisk*disk,fat_test_mount*mount,
+const char*options){
 	int r;
 	memzero(mount,sizeof(*mount));
 	if(!(mount->fs=filesystem_new()))RET(ENOMEM);
 	mount->fs->drv=driver;
 	mount->fs->source=disk;
 	mount->fs->anonymous=true;
+	if(options)strlcpy(mount->fs->mount_options,options,
+		sizeof(mount->fs->mount_options));
 	if(!(mount->root=file_new())){
 		filesystem_unref(mount->fs);
 		mount->fs=NULL;
@@ -279,7 +282,7 @@ static void acl_cap_suite(void){
 	uint64_t caps=t->cap_effective;
 	size_t len=0;
 	fs_driver*driver=fs_driver_lookup("tmpfs");
-	if(!check(driver&&!mount_open(driver,NULL,&mount),"open ACL capability fixture"))goto out;
+	if(!check(driver&&!mount_open(driver,NULL,&mount,NULL),"open ACL capability fixture"))goto out;
 	if(!check(!file_create(mount.root,&fo,"acl-caps",FILE_RW,0600)&&
 		!file_chown(fo,1000,1000),"create ACL fixture with different owner"))goto out;
 	t->euid=0;t->cap_effective=0;
@@ -311,7 +314,7 @@ static void tmpfs_suite(void){
 	file_metadata expected=metadata_request(true),actual,invalid;
 	char label[FILE_NAME_MAX];
 	fs_driver*driver=fs_driver_lookup("tmpfs");
-	if(!check(driver&&mount_open(driver,NULL,&mount)==0,"open isolated tmpfs metadata fixture"))goto out;
+	if(!check(driver&&mount_open(driver,NULL,&mount,NULL)==0,"open isolated tmpfs metadata fixture"))goto out;
 	if(!check(file_create(mount.root,&fo,"metadata",FILE_RW,0666)==0,"create tmpfs metadata file"))goto out;
 	check(file_pwrite(fo,3*PAGE_SIZE+13,"x",1)==0,"create sparse tmpfs metadata fixture");
 	check(
@@ -399,7 +402,7 @@ static __attribute__((noinline)) int fat_suite(fat_kind kind,unsigned fail_after
 	memzero(name,FILE_NAME_MAX);
 	memzero(boot,BLOCK_SECTOR_SIZE);
 	if(!check(fat_test_disk_init(disk,kind)==0&&fat_boot_labels(disk,kind)==0,"initialize FAT metadata image and BPB labels"))goto out;
-	if(!check(mount_open(&fat_driver,&disk->disk,mount)==0,"mount isolated FAT metadata image"))goto out;
+	if(!check(mount_open(&fat_driver,&disk->disk,mount,NULL)==0,"mount isolated FAT metadata image"))goto out;
 	if(!check(file_create(mount->root,&fo,"META.TXT",FILE_RW,0666)==0,"create FAT metadata file"))goto out;
 	check(file_pwrite(fo,2*BLOCK_SECTOR_SIZE+13,"x",1)==0,"allocate FAT data chain across three clusters");
 	check(
@@ -434,7 +437,7 @@ static __attribute__((noinline)) int fat_suite(fat_kind kind,unsigned fail_after
 	file_unref(fo);
 	fo=NULL;
 	mount_close(mount);
-	if(!check(mount_open(&fat_driver,&disk->disk,mount)==0,"remount persisted FAT metadata image"))goto out;
+	if(!check(mount_open(&fat_driver,&disk->disk,mount,NULL)==0,"remount persisted FAT metadata image"))goto out;
 	if(!check(file_lookup(mount->root,&fo,"META.TXT",FILE_READ)==0,"reopen FAT metadata file after remount"))goto out;
 	check(
 		file_get_metadata(fo,actual)==0&&actual->fields==FILE_METADATA_ALL&&actual->mode==0444&&actual->attributes==expected->attributes&&
@@ -587,7 +590,7 @@ static void ext_create_owner_suite(void)
 	if (!check(!ext_image(&watch->backing, 256),
 			"prepare ext creator fixture"))
 		goto out;
-	if (!check(!mount_open(&ext4_driver, &watch->backing.disk, &mount),
+	if (!check(!mount_open(&ext4_driver, &watch->backing.disk, &mount, "rw"),
 			"mount ext creator fixture"))
 		goto out;
 	if (!check(!file_chmod(mount.root, 0777),
@@ -741,7 +744,7 @@ static __attribute__((noinline)) int ext_suite(unsigned inode_size,unsigned fail
 	memzero(label,32);
 	if(!extended)expected->fields&=~FILE_METADATA_BIRTH;
 	if(!check(ext_image(disk,inode_size)==0,"initialize ext metadata fixture with real inode layout"))goto out;
-	if(!check(mount_open(&ext4_driver,&disk->disk,mount)==0,"mount isolated ext metadata image"))goto out;
+	if(!check(mount_open(&ext4_driver,&disk->disk,mount,"rw")==0,"mount isolated ext metadata image"))goto out;
 	if(!check(file_create(mount->root,&fo,"metadata",FILE_RW,0666)==0,"create ext metadata inode"))goto out;
 	if(extended)ext_xattr_suite(fo);
 	check(file_pwrite(fo,7*1024+13,"x",1)==0,"create sparse ext metadata fixture");
@@ -771,7 +774,7 @@ static __attribute__((noinline)) int ext_suite(unsigned inode_size,unsigned fail
 	file_unref(fo);
 	fo=NULL;
 	mount_close(mount);
-	if(!check(mount_open(&ext4_driver,&disk->disk,mount)==0,"remount ext metadata image"))goto out;
+	if(!check(mount_open(&ext4_driver,&disk->disk,mount,"rw")==0,"remount ext metadata image"))goto out;
 	if(!check(file_lookup(mount->root,&fo,"metadata",FILE_READ)==0,"reopen ext metadata inode after remount"))goto out;
 	check(
 		file_get_metadata(fo,actual)==0&&actual->mode==0444&&actual->attributes==FILE_ATTRIBUTE_READ_ONLY&&
