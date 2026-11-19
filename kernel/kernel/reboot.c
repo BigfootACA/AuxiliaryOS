@@ -54,12 +54,20 @@ static int reboot_suspend_error;
 void kern_reboot_suspend_result(int error){
 	if(error)__atomic_store_n(&reboot_suspend_error,error,__ATOMIC_RELEASE);
 }
+static bool reboot_busy_test;
 
 REGISTER_EARLY_CMDLINE(reboot_no_action_test){
 	.key="reboot_no_action_test",
 	.type=cmd_cb_bool,
 	.target.boolean=&reboot_no_action_test,
 	.val_len=sizeof(reboot_no_action_test),
+};
+
+REGISTER_EARLY_CMDLINE(reboot_busy_test){
+	.key="reboot_busy_test",
+	.type=cmd_cb_bool,
+	.target.boolean=&reboot_busy_test,
+	.val_len=sizeof(reboot_busy_test),
 };
 
 enum reboot_phase{
@@ -105,9 +113,8 @@ static void reboot_stall(kern_reboot_notify_data*data){
  * it in a half-shut-down system. Reset through firmware if no action
  * notifier did it, otherwise stay frozen.
  */
-static noreturn void reboot_freeze_without_action(void){
-	reboot_trace("no action notifier available",0,NULL);
-	log_emerg("no reboot handler ran, requesting an architecture reset");
+static noreturn void reboot_firmware_reset(const char*reason){
+	log_emerg("%s, requesting an architecture reset",reason);
 	log_flush_all();
 	if(arch_reset_fallback_supported()&&arch_reset_fallback())
 		log_emerg("architecture reset returned");
@@ -115,6 +122,18 @@ static noreturn void reboot_freeze_without_action(void){
 	log_flush_all();
 	kernel_running=false;
 	cpu_freeze();
+}
+
+static noreturn void reboot_freeze_without_action(void){
+	reboot_trace("no action notifier available",0,NULL);
+	reboot_firmware_reset("no reboot handler ran");
+}
+
+static void reboot_busy_test_panic(void){
+	if(!reboot_busy_test)return;
+	reboot_lock.val=1;
+	log_info("reboot: holding notifier registry for the panic test");
+	panic("deliberate notifier busy panic test");
 }
 
 int kern_reboot_with(kern_reboot_mode mode,const void*arg,size_t len){
@@ -160,12 +179,12 @@ int kern_reboot_with(kern_reboot_mode mode,const void*arg,size_t len){
 	}
 	d.mode=mode,d.arg=arg,d.len=len,d.flags=flags;
 	/* Registration freezes at reboot_exec; callbacks can sleep without this lock. */
-	if(panicking&&spinlock_trylock(&reboot_lock)!=0){
-		reboot_trace("notifier registry busy; waiting for watchdog",0,NULL);
-		kernel_running=false;
-		cpu_freeze();
-	}
-	if(!panicking)spinlock_lock(&reboot_lock);
+	if(panicking){
+		if(spinlock_trylock(&reboot_lock)!=0){
+			reboot_trace("notifier registry busy; requesting an architecture reset",0,NULL);
+			reboot_firmware_reset("reboot notifier registry busy");
+		}
+	}else spinlock_lock(&reboot_lock);
 	f=list_first_ext(reboot_notify);
 	spinlock_unlock(&reboot_lock);
 	if(f)do{
@@ -356,10 +375,11 @@ static int reboot_timeout_worker(void*data){
 static void reboot_timeout_start(void){
 	task*worker;
 	int r;
+	reboot_busy_test_panic();
 	if(reboot_stall_test&&(r=kern_reboot_notify_register(REBOOT_PRIO_PRE+1U,reboot_stall,NULL))!=0)
 		log_err("reboot: cannot register stalled notifier test: %s",strerror(r));
 	if(!reboot_timeout)return;
-	worker=task_create_kernel_ex("reboot-timeout",reboot_timeout_worker,NULL,TASK_PRIORITY_DEFAULT,true);
+	worker=task_create_kernel_ex("reboot-timeout",reboot_timeout_worker,NULL,TASK_PRIORITY_DEFAULT,false);
 	if(unlikely(!worker)){
 		log_err("reboot: cannot create timeout task: %s",strerror(errno?:ENOMEM));
 		return;

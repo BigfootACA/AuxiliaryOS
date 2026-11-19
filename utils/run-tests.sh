@@ -123,7 +123,7 @@ FAILURE_LABEL_PATTERN='(^|[^[:alnum:]_])FAIL:'
 FAILURE_PATTERN='PANIC|Unhandled CPU Exception|Alloc mmu table failed|'\
 'Unexpected kernel behavior|'"$FAILURE_LABEL_PATTERN"
 mkdir -p "$BUILD_DIR"&&LOGDIR="$(mktemp -d "$BUILD_DIR/kernel-tests.XXXXXX")"||{ echo "cannot create log directory in $BUILD_DIR" >&2;exit 2; }
-VALID_GROUPS="all arm64 arm64-mitigation dvfs gunyah panic early-panic reboot-no-action runner-groups"
+VALID_GROUPS="all arm64 arm64-mitigation dvfs gunyah panic early-panic panic-busy reboot-no-action runner-groups"
 VALID_GROUPS="$VALID_GROUPS virtio ramfb video fork product fileio private busctl ff-lifetime-close"
 VALID_GROUPS="$VALID_GROUPS ipcbus-death"
 VALID_GROUPS="$VALID_GROUPS compress adb kconf esysmgr early-userspace confd savedstate httpd pkgd"
@@ -1304,6 +1304,56 @@ run_early_panic_case(){
 		return 1
 	fi
 	say "  ok   early-panic (raw counter delay and guest reset completion)"
+}
+
+run_panic_busy_case(){
+	local log="$LOGDIR/panic-busy.log" dtb="$LOGDIR/dtb-panic-busy.dtb"
+	local args="loglevel=6 panic=-1 reboot_busy_test"
+	local reset_marker='reboot notifier registry busy, requesting an architecture reset'
+	local boot_args
+	register_case "panic-busy"
+	group_runs_case "panic-busy"||return 0
+	TESTS=$((TESTS+1))
+	if ! make_dtb 1 "$dtb";then
+		echo "FAIL panic-busy: cannot build a device tree"
+		FAILURES=$((FAILURES+1))
+		return 1
+	fi
+	boot_args=$(gadget_cmdline "$args")||{
+		echo "FAIL panic-busy: cannot assemble a boot command line"
+		FAILURES=$((FAILURES+1))
+		return 1
+	}
+	"$QEMU" "${MACHINE[@]}" -smp 1 \
+		-dtb "$dtb" -kernel "$BUILD_DIR/kernel.kern" \
+		-append "$boot_args" -serial "file:$log" >/dev/null 2>&1 &
+	local panic_pid=$! panic_size last_size=-1 stalled=0
+	while kill -0 "$panic_pid" 2>/dev/null;do
+		grep -aq "$reset_marker" "$log" 2>/dev/null&&break
+		grep -aq 'kernel boot completed' "$log" 2>/dev/null&&break
+		panic_size=$(stat -c %s "$log" 2>/dev/null||echo 0)
+		if [ "$panic_size" = "$last_size" ];then
+			stalled=$((stalled+1))
+		else
+			last_size=$panic_size
+			stalled=0
+		fi
+		[ "$stalled" -ge 150 ]&&break
+		sleep 0.2
+	done
+	kill -0 "$panic_pid" 2>/dev/null&&kill -TERM "$panic_pid" 2>/dev/null
+	wait "$panic_pid" 2>/dev/null
+	if
+	! grep -aq 'PANIC: deliberate notifier busy panic test' "$log"||
+	! grep -aq 'holding notifier registry for the panic test' "$log"||
+	! grep -aq "$reset_marker" "$log"||
+	! grep -aq 'request PSCI SYSTEM_RESET via hvc' "$log"||
+	grep -aq 'kernel boot completed' "$log";then
+		echo "FAIL panic-busy: the held registry did not reach firmware reset"
+		FAILURES=$((FAILURES+1))
+		return 1
+	fi
+	say "  ok   panic-busy (held notifier registry reaches firmware reset)"
 }
 
 run_reboot_no_action_case(){
@@ -2508,6 +2558,9 @@ expect_in "panic-before-timer" "$LOGDIR/panic-before-timer.log" \
 	'the panic delay and reset fallbacks work before timers exist'
 if group_selected "early-panic";then
 	run_early_panic_case
+fi
+if group_selected "panic-busy";then
+	run_panic_busy_case
 fi
 if group_selected "reboot-no-action";then
 	run_reboot_no_action_case
