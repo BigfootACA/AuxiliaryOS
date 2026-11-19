@@ -407,8 +407,10 @@ static int download_data(void *private, const void *data, size_t length)
 	int error;
 	if (!state->downloading || state->image_fd < 0)
 		return EINVAL;
-	if (length > state->download_size - state->download_received)
+	if (length > state->download_size - state->download_received) {
+		install_drop_download(state);
 		return EINVAL;
+	}
 	if ((error = write_all_at(state->image_fd, data, length,
 				  state->download_received)))
 		goto fail;

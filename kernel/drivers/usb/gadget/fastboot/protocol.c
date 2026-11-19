@@ -9,7 +9,7 @@
 
 static int reply(fastboot_session *s, const char *prefix, const char *text)
 {
-	char response[128];
+	char response[256];
 	int n = snprintf(response, sizeof(response), "%s%s", prefix, text ?: "");
 	if (n < 0 || (size_t)n >= sizeof(response))
 		return EOVERFLOW;

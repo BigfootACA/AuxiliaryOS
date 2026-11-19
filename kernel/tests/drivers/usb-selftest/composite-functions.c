@@ -18,6 +18,7 @@ typedef struct composite_function_expectation{
 static const composite_function_expectation composite_expected[]={
 	{ "rndis", 5, 2, 3, "RNDIS", "5162001", NULL },
 	{"diagnostic",10,1,2,NULL,NULL,NULL},
+	{"fastboot",11,1,2,NULL,NULL,NULL},
 	{"cdc-acm",20,2,3,NULL,NULL,NULL},
 	{"cdc-ecm",30,2,3,NULL,NULL,NULL},
 	{"cdc-ncm",40,2,3,"WINNCM",NULL,NULL},
@@ -866,8 +867,8 @@ void test_usb_composite_functions(void){
 		count++;
 	}
 	check(count == ARRAY_SIZE(composite_expected),
-	      "register diagnostic, CDC ACM, CDC ECM, CDC NCM, RNDIS, and ADB functions");
-	check(first_interface == 10U && next_in == 11U && next_out == 7U,
+	      "register diagnostic, fastboot, CDC, RNDIS, and ADB functions");
+	check(first_interface == 11U && next_in == 12U && next_out == 8U,
 	      "fit every composite function in the DWC3 interface and endpoint budget");
 	if (count == ARRAY_SIZE(composite_expected))
 		composite_test_selection(drivers);
