@@ -303,6 +303,10 @@ extern int esysmgr_listeners(void);
 extern int esysmgr_serve(void);
 // boot.c: the test a test boot asked for
 extern int ktest_boot(void);
+static void run_toolbox_regression(
+	const char*script,const char*identity,const char*start_message,
+	const char*result_message
+);
 
 static bool test_monotonic_milliseconds(uint64_t*milliseconds){
 	struct{int64_t sec,nsec;}now;
@@ -8840,7 +8844,7 @@ static void test_ktools(void){
 		"gpioset hexdump i2cdetect i2cdump i2cget i2cset i2ctransfer kexec losetup lsblk "
 		"lsgpio lsmtd lspci lsscsi lsusb mmio mtd_debug mtdinfo mtdpart pcilmr'; "
 		"applets2='perf regulator sensors setpci smbiosctl thermal upower "
-		"usb-devices usb-tree usbctl usbhid-dump usbreset'; "
+		"usb-devices usb-tree usbctl usbhid-dump usbreset write-image'; "
 		"printf '%s %s\\n' \"$applets1\" \"$applets2\" > /tmp/ktools-expected; "
 		"/bin/ktools --list > /tmp/ktools-list || exit 100; "
 		"cmp -s /tmp/ktools-expected /tmp/ktools-list || { "
@@ -8854,7 +8858,7 @@ static void test_ktools(void){
 		"gpioset hexdump i2cdetect i2cdump i2cget i2cset i2ctransfer kexec losetup lsblk "
 		"lsgpio lsmtd lspci lsscsi lsusb mmio mtd_debug mtdinfo mtdpart pcilmr perf "
 		"regulator sensors setpci smbiosctl thermal upower usb-devices "
-		"usb-tree usbctl usbhid-dump usbreset; do "
+		"usb-tree usbctl usbhid-dump usbreset write-image; do "
 		"[ -L /bin/$app ] || exit 101; "
 		"readlink /bin/$app > /tmp/ktools-link || exit 102; "
 		"cmp -s /tmp/ktools-link-expected /tmp/ktools-link || exit 102; "
@@ -9043,6 +9047,24 @@ static void test_ktools_block_applets(void){
 		"block applet script wait status: %d (exit %d)\n",
 		status,(status&0x7f)==0?(status>>8)&0xff:-1
 	);
+}
+
+static void test_ufs_write_image(void){
+	static const char script[]=
+		"truncate -s 2097152 /tmp/ufs-src || exit 1; "
+		"/bin/write-image -q -s 5647f05ec18958947d32874eeb788fa396a05d0bab7c1b71f112ceb7e9b31eee "
+		"-o 16777216 /tmp/ufs-src /dev/disk/by-partlabel/ufs-b || exit 2; "
+		"cat /tmp/ufs-src | /bin/write-image -q "
+		"-s 5647f05ec18958947d32874eeb788fa396a05d0bab7c1b71f112ceb7e9b31eee "
+		"-o 20971520 - /dev/disk/by-partlabel/ufs-b || exit 3; "
+		"truncate -s 9437184 /tmp/ufs-big || exit 4; "
+		"if /bin/write-image -q -o 25165824 /tmp/ufs-big "
+		"/dev/disk/by-partlabel/ufs-b; then exit 5; fi; "
+		"head -c 65537 /tmp/ufs-src > /tmp/ufs-short || exit 6; "
+		"/bin/write-image -q -o 25165824 /tmp/ufs-short /dev/disk/by-partlabel/ufs-b || exit 7";
+	run_toolbox_regression(script,"ufs-write-image",
+		"start UFS image writer regressions",
+		"UFS image writer streams, verifies, bounds and writes unaligned images");
 }
 
 static int ktest_write_text(const char*path,const char*text){
@@ -13682,6 +13704,7 @@ int main(int argc,char**argv){
 			{"ktools-sysfs-perm",test_ktools_sysfs_write_permission},
 			{"ktools-brightness-state",test_ktools_brightness_state},
 			{"ktools-ipcbus",test_ktools_ipcbus_status},{"ktools-blkid",test_ktools_blkid},
+			{"ufs-write-image",test_ufs_write_image},
 			{"toolbox-copy",test_toolbox_copy_safety},
 			{"toolbox-system",test_toolbox_system_control_tools},{"system-control",test_system_control_abi},
 			{"toolbox-bugreport",test_toolbox_bugreport},

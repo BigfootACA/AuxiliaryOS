@@ -172,6 +172,7 @@ ifneq ($(CONFIG_AUXINSTALL_ENFORCING),y)
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/adb-reboot-selftest.c.o
 endif
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/scsi-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/storage-write-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/virtio-scsi-timeout-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pvscsi-protocol-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ufs-qcom-protocol-selftest.c.o

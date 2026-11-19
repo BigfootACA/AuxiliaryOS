@@ -152,6 +152,7 @@ VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4 uas"
 VALID_GROUPS="$VALID_GROUPS all-smp4 arm64-register"
 VALID_GROUPS="$VALID_GROUPS nomap display-present"
 VALID_GROUPS="$VALID_GROUPS display-rate"
+VALID_GROUPS="$VALID_GROUPS nomap ufs-write"
 VALID_GROUPS="$VALID_GROUPS all-kernel"
 VALID_GROUPS="$VALID_GROUPS anr-ui"
 VALID_GROUPS="$VALID_GROUPS activity-lifecycle"
@@ -339,6 +340,7 @@ group_runs_case(){
 		irq-action-race-smp1|irq-action-race-smp4)group_matches_case irq-action-race;;
 		dvfs-smp1|dvfs-smp4)group_matches_case dvfs;;
 		dmabuf-smp1|dmabuf-smp4)group_matches_case dmabuf;;
+		ufs-write-smp1|ufs-write-persist-smp1)group_matches_case ufs-write;;
 		image-user)group_matches_case image;;
 		media-gst)group_matches_case media;;
 		ff-stopped-draw|ff-idle-wakeups)group_matches_case activity-lifecycle||group_matches_case ff;;
@@ -455,6 +457,11 @@ DRIVER_INITRAMFS="$BUILD_DIR/driver-initramfs.cpio"
 NET_INITRAMFS="$LOGDIR/net-initramfs.cpio"
 NET_PROBE="$BUILD_DIR/utils/efi-fixtures/net-probe.efi"
 ROFS_DISK="$LOGDIR/rofs-regression.img"
+	UFS_LU0_DISK="$LOGDIR/ufs-lu0.img"
+	UFS_LU1_DISK="$LOGDIR/ufs-lu1.img"
+	UFS_RO_DISK="$LOGDIR/ufs-ro.img"
+	UFS_ERR_DISK="$LOGDIR/ufs-err.img"
+	UFS_ERR_CONF="$LOGDIR/ufs-err.conf"
 
 # ---------------------------------------------------------------- device tree
 #
@@ -722,6 +729,16 @@ run_case(){
 		qmp="$LOGDIR/uas-qmp.sock"
 	elif [ "$storage" = net ];then
 		extra="-m 512 -initrd $NET_INITRAMFS -netdev user,id=efi_net -device virtio-net-pci,netdev=efi_net"
+	elif [ "$storage" = ufs-write ];then
+		extra="$extra -drive if=none,file=$UFS_LU0_DISK,format=raw,id=ufslu0"
+		extra="$extra -drive if=none,file=$UFS_LU1_DISK,format=raw,id=ufslu1"
+		extra="$extra -drive if=none,file=$UFS_RO_DISK,format=raw,readonly=on,id=ufsro"
+		extra="$extra -drive if=none,file=blkdebug:$UFS_ERR_CONF:$UFS_ERR_DISK,format=raw,id=ufserr"
+		extra="$extra -device ufs,id=ufs0"
+		extra="$extra -device ufs-lu,bus=ufs0,drive=ufslu0,lun=0"
+		extra="$extra -device ufs-lu,bus=ufs0,drive=ufslu1,lun=1"
+		extra="$extra -device ufs-lu,bus=ufs0,drive=ufsro,lun=2"
+		extra="$extra -device ufs-lu,bus=ufs0,drive=ufserr,lun=3"
 	fi
 	if [ "$name" = gui-app-host ];then
 		extra="$extra -device virtio-tablet-pci"
@@ -1338,6 +1355,15 @@ if group_selected rofs||group_runs_case all-smp1||group_runs_case all-kernel-smp
 	fi
 fi
 
+if group_selected ufs-write;then
+	if ! sh "$TOPDIR/utils/ufs-write-image.sh" "$LOGDIR" \
+		>"$LOGDIR/ufs-image.log" 2>&1;then
+		echo "FAIL: create UFS write regression images"
+		tail -30 "$LOGDIR/ufs-image.log"
+		exit 1
+	fi
+fi
+
 if group_selected initramfs;then
 	# the archive has to be a real newc cpio, not just something we produced
 	TESTS=$((TESTS+1))
@@ -1519,6 +1545,21 @@ for cpus in 1 4;do
 	expect_in "dmabuf-smp$cpus" "$LOGDIR/dmabuf-smp$cpus.log" \
 		'sync-file close/signal race: 256 passed, 0 failed' "concurrent close and signal retain callback storage"
 done
+if group_selected ufs-write;then
+	run_case "ufs-write-smp1" 2 yes \
+		"loglevel=6 driver_selftest=ufs-write ufs_write_phase=write poweroff_after_test ktest_only=ufs-write-image" ufs-write
+	run_case "ufs-write-persist-smp1" 2 yes \
+		"loglevel=6 driver_selftest=ufs-write ufs_write_phase=verify poweroff_after_test ktest_only=sched-yield" ufs-write
+	expect_in "ufs-write" "$LOGDIR/ufs-write-smp1.log" \
+		'UFS write self test done: [1-9][0-9]* passed, 0 failed' \
+		"UFS partition write, error and concurrency checks execute"
+	expect_in "ufs-write" "$LOGDIR/ufs-write-smp1.log" \
+		'ktest: [1-9][0-9]* passed, 0 failed' \
+		"the root image writer streams, verifies and rejects oversized images"
+	expect_in "ufs-write" "$LOGDIR/ufs-write-persist-smp1.log" \
+		'UFS write self test done: [1-9][0-9]* passed, 0 failed' \
+		"UFS partition contents survive a reboot"
+fi
 
 run_case "qcom-scm-dload-default-smp1" 1 yes \
 	"loglevel=7 driver_selftest=qcom-scm-dload,qcom-scm,qcom-scm-boot kernel_only_test"
