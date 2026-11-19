@@ -387,6 +387,178 @@ out:
 	free(data),free(bios),free(vectors);
 }
 
+enum{BLK_TRACE_EVENTS=8};
+
+typedef struct blk_trace_fixture{
+	gendisk disk;
+	request_queue queue;
+	spinlock lock;
+	char events[BLK_TRACE_EVENTS];
+	unsigned opfs[BLK_TRACE_EVENTS],count;
+	int flush_status;
+}blk_trace_fixture;
+
+static void blk_trace_event(blk_trace_fixture*fixture,char event,unsigned opf){
+	uintn_t flags=spinlock_lock_irqsave(&fixture->lock);
+	if(fixture->count<BLK_TRACE_EVENTS){
+		fixture->events[fixture->count]=event;
+		fixture->opfs[fixture->count++]=opf;
+	}
+	spinlock_unlock_irqrestore(&fixture->lock,flags);
+}
+
+static void blk_trace_clear(blk_trace_fixture*fixture){
+	uintn_t flags=spinlock_lock_irqsave(&fixture->lock);
+	fixture->count=0;
+	memzero(fixture->events,sizeof(fixture->events));
+	memzero(fixture->opfs,sizeof(fixture->opfs));
+	spinlock_unlock_irqrestore(&fixture->lock,flags);
+}
+
+static bool blk_trace_matches(
+	blk_trace_fixture*fixture,const char*events,unsigned write_opf
+){
+	uintn_t flags=spinlock_lock_irqsave(&fixture->lock);
+	size_t length=strlen(events);
+	bool matches=fixture->count==length;
+	for(size_t i=0;i<length&&matches;i++)
+		matches=fixture->events[i]==events[i]&&
+			(events[i]!='W'||fixture->opfs[i]==write_opf);
+	spinlock_unlock_irqrestore(&fixture->lock,flags);
+	return matches;
+}
+
+static void blk_trace_set_flush_status(blk_trace_fixture*fixture,int status){
+	uintn_t flags=spinlock_lock_irqsave(&fixture->lock);
+	fixture->flush_status=status;
+	spinlock_unlock_irqrestore(&fixture->lock,flags);
+}
+
+static int blk_trace_submit(gendisk*disk,bio*request){
+	blk_trace_fixture*fixture=disk?disk->private:NULL;
+	if(!fixture)return EINVAL;
+	blk_trace_event(fixture,request->op==BIO_WRITE?'W':'R',request->opf);
+	bio_endio(request,0);
+	return 0;
+}
+
+static int blk_trace_flush(gendisk*disk){
+	blk_trace_fixture*fixture=disk?disk->private:NULL;
+	int status;
+	uintn_t flags;
+	if(!fixture)return EINVAL;
+	blk_trace_event(fixture,'F',0);
+	flags=spinlock_lock_irqsave(&fixture->lock);
+	status=fixture->flush_status;
+	spinlock_unlock_irqrestore(&fixture->lock,flags);
+	return status;
+}
+
+static const block_device_operations blk_trace_ops={
+	.submit=blk_trace_submit,.flush=blk_trace_flush,
+};
+
+static void test_request_flags(void){
+	blk_trace_fixture*fixture=zalloc(sizeof(*fixture));
+	uint8_t data[BLOCK_SECTOR_SIZE]={0};
+	bool published=false;
+	int r;
+	if(!check(fixture!=NULL,"allocate flush and FUA fixture"))return;
+	spinlock_init(&fixture->lock);
+	blk_queue_init(&fixture->queue);
+	fixture->disk.dev=makedev(244,0),fixture->disk.capacity=16;
+	fixture->disk.logical_block_size=BLOCK_SECTOR_SIZE;
+	fixture->disk.queue=&fixture->queue,fixture->disk.ops=&blk_trace_ops;
+	fixture->disk.private=fixture,fixture->disk.no_partition_scan=true;
+	fixture->disk.write_caching=true;
+	strlcpy(fixture->disk.name,"block-flush-selftest",sizeof(fixture->disk.name));
+	r=add_disk(&fixture->disk);
+	if(!check(!r,"publish a write-cache fixture without hardware FUA"))goto out;
+	published=true;
+	blk_disk_probe_stop(&fixture->disk);
+	blk_trace_clear(fixture);
+	r=blk_write(&fixture->disk,0,data,sizeof(data));
+	if(!r)r=blk_flush(&fixture->disk);
+	check(!r&&blk_trace_matches(fixture,"WF",REQ_SYNC),
+		"a synchronous filesystem write precedes its explicit flush");
+	blk_trace_clear(fixture);
+	r=blk_write_flags(&fixture->disk,0,data,sizeof(data),REQ_SYNC|REQ_FUA);
+	check(!r&&blk_trace_matches(fixture,"WF",REQ_SYNC),
+		"a device without FUA emulates it with a post-write flush");
+	blk_trace_clear(fixture);
+	r=blk_write_flags(&fixture->disk,0,data,sizeof(data),REQ_SYNC|REQ_PREFLUSH);
+	check(!r&&blk_trace_matches(fixture,"FW",REQ_SYNC),
+		"PREFLUSH runs before the write reaches the driver");
+	blk_trace_clear(fixture);
+	r=blk_write_flags(&fixture->disk,0,data,sizeof(data),
+		REQ_SYNC|REQ_PREFLUSH|REQ_FUA);
+	check(!r&&blk_trace_matches(fixture,"FWF",REQ_SYNC),
+		"PREFLUSH and emulated FUA bracket the write");
+	blk_trace_clear(fixture);
+	fixture->queue.limits.fua_supported=true;
+	r=blk_write_flags(&fixture->disk,0,data,sizeof(data),REQ_SYNC|REQ_FUA);
+	check(!r&&blk_trace_matches(fixture,"W",REQ_SYNC|REQ_FUA),
+		"a device with FUA receives the flag without a synthesized flush");
+	fixture->queue.limits.fua_supported=false;
+	blk_trace_clear(fixture);
+	fixture->disk.write_caching=false;
+	r=blk_write_flags(&fixture->disk,0,data,sizeof(data),
+		REQ_SYNC|REQ_PREFLUSH|REQ_FUA);
+	check(!r&&blk_trace_matches(fixture,"W",REQ_SYNC),
+		"devices without write caching strip durability flags");
+	fixture->disk.write_caching=true;
+	{
+		bio_vec vectors[2]={
+			{.data=data,.len=BLOCK_SECTOR_SIZE},
+			{.data=data,.len=BLOCK_SECTOR_SIZE},
+		};
+		bio bios[2]={
+			{
+				.disk=&fixture->disk,.sector=0,.op=BIO_WRITE,
+				.opf=REQ_SYNC|REQ_NOMERGE,.vecs=&vectors[0],
+				.vec_count=1,.bytes=BLOCK_SECTOR_SIZE,
+			},
+			{
+				.disk=&fixture->disk,.sector=1,.op=BIO_WRITE,
+				.opf=REQ_SYNC|REQ_NOMERGE,.vecs=&vectors[1],
+				.vec_count=1,.bytes=BLOCK_SECTOR_SIZE,
+			},
+		};
+		blk_plug plug;
+		unsigned submitted=0;
+		blk_trace_clear(fixture);
+		blk_start_plug(&plug);
+		r=submit_bio(&bios[0]);
+		if(!r)submitted++;
+		if(!r){
+			r=submit_bio(&bios[1]);
+			if(!r)submitted++;
+		}
+		blk_finish_plug(&plug);
+		for(unsigned i=0;i<submitted;i++)
+			while(wait_for_completion(&bios[i].done)!=0)task_yield();
+		check(submitted==2&&blk_trace_matches(
+			fixture,"WW",REQ_SYNC|REQ_NOMERGE
+		),"REQ_NOMERGE keeps adjacent writes separate inside a plug");
+	}
+	check(blk_write_flags(&fixture->disk,0,data,sizeof(data),1U<<31)==EINVAL,
+		"reject unknown BIO operation flags");
+	check(blk_read_flags(&fixture->disk,0,data,sizeof(data),REQ_FUA)==EINVAL,
+		"reject write-only flags on reads");
+	blk_trace_set_flush_status(fixture,EIO);
+	blk_trace_clear(fixture);
+	r=blk_write_flags(&fixture->disk,0,data,sizeof(data),REQ_SYNC|REQ_FUA);
+	check(r==EIO&&blk_trace_matches(fixture,"WF",REQ_SYNC),
+		"return post-write flush errors to the synchronous caller");
+	blk_trace_clear(fixture);
+	r=blk_write_flags(&fixture->disk,0,data,sizeof(data),REQ_SYNC|REQ_PREFLUSH);
+	check(r==EIO&&blk_trace_matches(fixture,"F",0),
+		"stop a PREFLUSH request when the preflush fails");
+out:
+	if(published)check(!del_disk(&fixture->disk),"remove flush and FUA fixture");
+	free(fixture);
+}
+
 #ifdef CONFIG_FULL_SELFTEST
 typedef struct registry_growth_fixture{
 	gendisk*disk;
@@ -762,6 +934,7 @@ static __attribute__((noinline)) int selftest(void){
 	test_page_vectors(disk);
 	test_queue_limits(disk);
 	test_plug_merge(disk);
+	test_request_flags();
 	test_linux_fields(disk);
 	if(buffer)test_partition(disk,buffer);
 	test_publication_rollback(disk);

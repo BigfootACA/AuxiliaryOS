@@ -58,6 +58,7 @@ enum{
 	BLK_REQUEST_QUEUED,
 	BLK_REQUEST_IN_FLIGHT,
 	BLK_REQUEST_COMPLETED,
+	BLK_REQUEST_POSTFLUSH,
 	BLK_REQUEST_FINISHED,
 };
 
@@ -463,6 +464,8 @@ static bool blk_request_try_merge(request*dst,request*src){
 	bool front;
 	if(!dst->bios||!src->bios||dst->queue!=src->queue||
 		dst->op!=src->op||(dst->op!=BIO_READ&&dst->op!=BIO_WRITE)||
+		dst->opf!=src->opf||
+		(dst->opf&(REQ_PREFLUSH|REQ_FUA|REQ_NOMERGE))||
 		dst->bios->disk!=src->bios->disk||
 		dst->bios->holder!=src->bios->holder||
 		dst->crypt_ctx||src->crypt_ctx)return false;
@@ -658,6 +661,11 @@ static int bio_validate(bio*b){
 		b->disk->queue->limits.dma_alignment))RET(ENOTSUP);
 	if(unlikely(b->op!=BIO_READ&&b->op!=BIO_WRITE&&b->op!=BIO_FLUSH&&
 		b->op!=BIO_RESET&&b->op!=BIO_DISCARD&&b->op!=BIO_SECURE_ERASE))RET(EINVAL);
+	if(unlikely(b->opf&~REQ_VALID_MASK))RET(EINVAL);
+	if(unlikely(b->op!=BIO_WRITE&&(b->opf&(REQ_PREFLUSH|REQ_FUA))))RET(EINVAL);
+	if(unlikely(b->op!=BIO_READ&&(b->opf&REQ_RAHEAD)))RET(EINVAL);
+	if(unlikely((b->op==BIO_FLUSH||b->op==BIO_RESET)&&
+		(b->opf&~REQ_SYNC)))RET(EINVAL);
 	if(unlikely(b->extended_verify&&b->op!=BIO_RESET))RET(EINVAL);
 	if(unlikely(b->crypt_flags&~(BIO_CRYPT_SKIP_DEFAULT_KEY|BIO_CRYPT_DEFAULT_KEY_CONSUMED|
 		BIO_CRYPT_RAW_VIEW)))RET(EINVAL);
@@ -752,12 +760,24 @@ static int bio_validate(bio*b){
 static void blk_finish_request(request*r){
 	request_queue*q=r->queue;
 	gendisk*d=r->bios?r->bios->disk:NULL;
-	int status=r->status;
+	int status;
 	uintn_t flags=spinlock_lock_irqsave(&q->lock);
 	if(r->state!=BLK_REQUEST_COMPLETED){
 		spinlock_unlock_irqrestore(&q->lock,flags);
 		return;
 	}
+	if(r->post_flush&&!r->status){
+		r->state=BLK_REQUEST_POSTFLUSH;
+		spinlock_unlock_irqrestore(&q->lock,flags);
+		status=d&&d->ops&&d->ops->flush?d->ops->flush(d):ENOTSUP;
+		flags=spinlock_lock_irqsave(&q->lock);
+		if(r->state!=BLK_REQUEST_POSTFLUSH){
+			spinlock_unlock_irqrestore(&q->lock,flags);
+			return;
+		}
+		r->status=status;
+	}
+	status=r->status;
 	r->state=BLK_REQUEST_FINISHED;
 	if(q->in_flight)q->in_flight--;
 	if(r->barrier)q->barrier_active=false;
@@ -802,6 +822,7 @@ static void blk_dispatch_request(request*r){
 	bio*b=&r->dispatch;
 	uint64_t stat_start_tick=b->stat_start_tick;
 	bool stat_active=b->stat_active;
+	unsigned opf=r->opf&~REQ_PREFLUSH;
 	int status=0;
 	if(unlikely(!source)){
 		bio_endio(b,EINVAL);
@@ -809,6 +830,7 @@ static void blk_dispatch_request(request*r){
 	}
 	*b=(bio){
 		.disk=source->disk,.sector=r->sector,.op=r->op,
+		.opf=r->post_flush?opf&~REQ_FUA:opf,
 		.vecs=r->vecs?:source->vecs,.vec_count=r->vec_count,.bytes=r->bytes,
 		.holder=source->holder,.raw_write_unprotected=source->raw_write_unprotected,
 		.crypt_ctx=r->crypt_ctx,.crypt_flags=source->crypt_flags,
@@ -828,12 +850,18 @@ static void blk_dispatch_request(request*r){
 	else if(!status){
 		b->sector+=b->disk->start_sector;
 		if(b->op==BIO_FLUSH)
-			status=b->disk->ops->flush?b->disk->ops->flush(b->disk):0;
+			status=b->disk->ops->flush?b->disk->ops->flush(b->disk):
+				b->disk->write_caching?ENOTSUP:0;
 		else if(b->op==BIO_RESET)
 			status=b->disk->ops->reset?
 				b->disk->ops->reset(b->disk,b->extended_verify):ENOTSUP;
-		else if(!b->disk->ops->submit)status=ENOTSUP;
-		else status=b->disk->ops->submit(b->disk,b);
+		else{
+			if(b->op==BIO_WRITE&&(r->opf&REQ_PREFLUSH))
+				status=b->disk->ops->flush?
+					b->disk->ops->flush(b->disk):ENOTSUP;
+			if(!status)status=b->disk->ops->submit?
+				b->disk->ops->submit(b->disk,b):ENOTSUP;
+		}
 	}
 	if(r->op==BIO_FLUSH||r->op==BIO_RESET||status)bio_endio(b,status);
 }
@@ -921,6 +949,8 @@ int submit_bio(bio*b){
 	request*req;
 	request_queue*q;
 	task*t;
+	unsigned opf;
+	bool post_flush=false,barrier;
 	if(unlikely(!b||!b->disk))RET(EINVAL);
 	might_sleep();
 	if(unlikely((r=blk_disk_enter_tree(b->disk))!=0))return r;
@@ -939,11 +969,21 @@ int submit_bio(bio*b){
 		free(req);
 		goto done;
 	}
+	opf=b->opf;
+	if(b->op==BIO_WRITE&&!b->disk->write_caching)
+		opf&=~(REQ_PREFLUSH|REQ_FUA);
+	if(b->op==BIO_WRITE&&b->disk->write_caching){
+		post_flush=!!(opf&REQ_FUA)&&!q->limits.fua_supported;
+	}
+	barrier=b->op==BIO_FLUSH||b->op==BIO_RESET||
+		(b->op==BIO_WRITE&&b->disk->write_caching&&
+		 (opf&(REQ_PREFLUSH|REQ_FUA)));
 	*req=(request){
 		.bios=b,.bio_tail=b,.queue=q,.sector=b->sector,.bytes=b->bytes,
-		.vec_count=b->vec_count,.op=b->op,.crypt_ctx=b->crypt_ctx,
+		.vec_count=b->vec_count,.op=b->op,.opf=opf,.post_flush=post_flush,
+		.crypt_ctx=b->crypt_ctx,
 		.extended_verify=b->extended_verify,.state=BLK_REQUEST_QUEUED,
-		.barrier=b->op==BIO_FLUSH||b->op==BIO_RESET,
+		.barrier=barrier,
 	};
 	t=task_current();
 	if(t&&t->blk_plug)blk_plug_add(t->blk_plug,req);
@@ -1041,7 +1081,7 @@ void blk_disk_stats_unpublish(gendisk*disk){
 
 static int blk_rw(
 	gendisk*d,sector_t sector,void*data,size_t bytes,bio_op op,
-	void*holder,bool unprotected
+	void*holder,unsigned opf
 ){
 	request_queue*q=d?d->queue:NULL;
 	size_t done=0;
@@ -1100,8 +1140,7 @@ static int blk_rw(
 		}
 		bio b={
 			.disk=d,.sector=sector+done/BLOCK_SECTOR_SIZE,.op=op,
-			.vecs=vecs,.vec_count=count,.bytes=chunk,.holder=holder,
-			.raw_write_unprotected=unprotected,
+			.opf=opf,.vecs=vecs,.vec_count=count,.bytes=chunk,.holder=holder,
 		};
 		int r=submit_bio_wait(&b);
 		free(vecs);
@@ -1112,15 +1151,29 @@ static int blk_rw(
 }
 
 int blk_read(gendisk*d,sector_t sector,void*data,size_t bytes){
-	return blk_rw(d,sector,data,bytes,BIO_READ,NULL,false);
+	return blk_read_flags(d,sector,data,bytes,REQ_SYNC);
 }
 
+int blk_read_flags(gendisk*d,sector_t sector,void*data,size_t bytes,unsigned opf){
+	return blk_rw(d,sector,data,bytes,BIO_READ,NULL,opf);
+}
 int blk_write(gendisk*d,sector_t sector,const void*data,size_t bytes){
-	return blk_write_owner(d,sector,data,bytes,NULL);
+	return blk_write_flags(d,sector,data,bytes,REQ_SYNC);
+}
+
+int blk_write_flags(gendisk*d,sector_t sector,const void*data,size_t bytes,unsigned opf){
+	return blk_write_owner_flags(d,sector,data,bytes,opf,NULL);
 }
 
 int blk_write_owner(gendisk*d,sector_t sector,const void*data,size_t bytes,void*holder){
-	return blk_rw(d,sector,(void*)data,bytes,BIO_WRITE,holder,false);
+	return blk_write_owner_flags(d,sector,data,bytes,REQ_SYNC,holder);
+}
+
+int blk_write_owner_flags(
+	gendisk*d,sector_t sector,const void*data,size_t bytes,
+	unsigned opf,void*holder
+){
+	return blk_rw(d,sector,(void*)data,bytes,BIO_WRITE,holder,opf);
 }
 
 int blk_write_owner_unprotected(
@@ -1167,7 +1220,7 @@ int blk_write_raw(gendisk*d,sector_t sector,const void*data,size_t bytes,void*ho
 
 int blk_flush(gendisk*d){
 	bio b={
-		.disk=d,
+		.disk=d,.opf=REQ_SYNC,
 		.op=BIO_FLUSH,
 	};
 	return submit_bio_wait(&b);
@@ -1175,7 +1228,7 @@ int blk_flush(gendisk*d){
 
 int blk_reset(gendisk*d,bool extended_verify){
 	bio b={
-		.disk=d,
+		.disk=d,.opf=REQ_SYNC,
 		.op=BIO_RESET,
 		.extended_verify=extended_verify,
 	};

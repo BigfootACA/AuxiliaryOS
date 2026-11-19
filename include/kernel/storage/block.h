@@ -118,6 +118,14 @@ typedef enum bio_op{
 	BIO_SECURE_ERASE,
 }bio_op;
 
+#define REQ_SYNC BIT(0)
+#define REQ_META BIT(1)
+#define REQ_PREFLUSH BIT(2)
+#define REQ_FUA BIT(3)
+#define REQ_RAHEAD BIT(4)
+#define REQ_NOMERGE BIT(5)
+#define REQ_VALID_MASK (REQ_SYNC|REQ_META|REQ_PREFLUSH|REQ_FUA|REQ_RAHEAD|REQ_NOMERGE)
+
 typedef enum blk_crypto_mode_num{
 	BLK_ENCRYPTION_MODE_INVALID,
 	BLK_ENCRYPTION_MODE_AES_256_XTS,
@@ -199,6 +207,7 @@ struct bio{
 	gendisk*disk;
 	sector_t sector;
 	bio_op op;
+	unsigned opf;
 	bio_vec*vecs;
 	size_t vec_count;
 	size_t bytes;
@@ -240,10 +249,12 @@ struct request{
 	size_t vec_capacity;
 	uint64_t start_time,queued_at;
 	bio_op op;
+	unsigned opf;
 	unsigned merged;
 	int status;
 	unsigned state;
 	bool barrier;
+	bool post_flush;
 	bool extended_verify;
 	bio_crypt_ctx*crypt_ctx;
 	blk_crypto_keyslot*crypt_keyslot;
@@ -266,6 +277,7 @@ struct queue_limits{
 	size_t max_segment_size;
 	unsigned logical_block_size,physical_block_size;
 	unsigned dma_alignment,virt_boundary;
+	bool fua_supported;
 };
 
 struct request_queue{
@@ -558,7 +570,9 @@ extern void blk_crypto_test_note_zeroized(void);
 extern void blk_disk_test_fail_add_disk(int error);
 #endif
 extern int blk_read(gendisk*disk,sector_t sector,void*data,size_t bytes);
+extern int blk_read_flags(gendisk*disk,sector_t sector,void*data,size_t bytes,unsigned opf);
 extern int blk_write(gendisk*disk,sector_t sector,const void*data,size_t bytes);
+extern int blk_write_flags(gendisk*disk,sector_t sector,const void*data,size_t bytes,unsigned opf);
 extern int blk_write_owner(gendisk*disk,sector_t sector,const void*data,size_t bytes,void*holder);
 extern int blk_discard(gendisk*disk,sector_t sector,size_t bytes,bool secure);
 extern int blk_write_owner_unprotected(
@@ -567,6 +581,10 @@ extern int blk_write_owner_unprotected(
 );
 extern int blk_read_raw(gendisk*disk,sector_t sector,void*data,size_t bytes);
 extern int blk_write_raw(gendisk*disk,sector_t sector,const void*data,size_t bytes,void*holder);
+extern int blk_write_owner_flags(
+	gendisk*disk,sector_t sector,const void*data,size_t bytes,
+	unsigned opf,void*holder
+);
 extern int blk_flush(gendisk*disk);
 extern int blk_reset(gendisk*disk,bool extended_verify);
 extern int blk_claim(gendisk*disk,void*holder);
