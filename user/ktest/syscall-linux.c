@@ -1142,6 +1142,16 @@ static void process_calls(void){
 	check(r>0&&waitpid((pid_t)r,&status,0)==r&&WIFEXITED(status)&&
 		WEXITSTATUS(status)==0,"clone3 creates a child");
 
+	const uintn_t wait_bitset=9|128,wake_bitset=10|128,clock_realtime=256;
+	struct timespec past={0,0};
+	int futex=0;
+	check(syscall(SYS_futex,(uintn_t)&futex,wait_bitset|clock_realtime,1,0,0,UINT32_MAX)==-EAGAIN,
+		"realtime futex bitset wait compares the word without a deadline");
+	check(syscall(SYS_futex,(uintn_t)&futex,wait_bitset,0,(uintn_t)&past,0,1)==-ETIMEDOUT,
+		"futex bitset wait uses an absolute monotonic deadline");
+	check(syscall(SYS_futex,(uintn_t)&futex,wake_bitset,1,0,0,0)==-EINVAL,
+		"futex bitset wake rejects an empty mask");
+
 	check(syscall(NR_membarrier,0,0,0,0,0,0)==0,
 		"membarrier query reports no optional commands");
 	check(syscall(NR_rseq,0,32,0,0,0,0)==-ENOSYS,
