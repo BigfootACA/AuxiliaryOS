@@ -68,6 +68,7 @@ static const ktool_applet applets[]={
 	{"usbctl",usbctl_main},
 	{"usbhid-dump",usbhid_dump_main},
 	{"usbreset",usbreset_main},
+	{"write-image",write_image_main},
 	{NULL,NULL},
 };
 

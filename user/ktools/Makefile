@@ -68,6 +68,9 @@ target-user-ktools += $(O)/user/ktools/devfreq.c.o
 target-user-ktools += $(O)/user/ktools/blkid.c.o
 target-user-ktools += $(O)/user/ktools/clk.c.o
 target-user-ktools += $(O)/user/ktools/regulator.c.o
+target-user-ktools += $(O)/user/ktools/write-image.c.o
 target-flags-user-ktools += -I$(TOPDIR)/libs/cjson/upstream
+target-flags-user-ktools-write-image.c.o += $(mbedtls-user-flags)
 $(O)/user/ktools.elf: $(target-user-ktools) $(boot-fdt-user-libs)
+$(O)/user/ktools.elf: $(O)/libs/mbedtls/builtin.a
 target-user += $(O)/user/ktools.stripped.elf

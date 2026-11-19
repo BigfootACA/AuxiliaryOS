@@ -91,5 +91,6 @@ extern int perf_main(int argc,char**argv);
 extern int smbiosctl_main(int argc,char**argv);
 extern int fusermount3_main(int argc,char**argv);
 extern int usbctl_main(int argc,char**argv);
+extern int write_image_main(int argc,char**argv);
 
 #endif

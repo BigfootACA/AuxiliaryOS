@@ -95,7 +95,7 @@ int qcom_ufs_irq_init(qcom_ufs *q)
 	if (r) {
 		/* A controller described without an interrupt stays polled. */
 		dev_verb(q->dev, "no UFS interrupt described: %s", strerror(r));
-		return r == -FDT_ERR_NOTFOUND ? 0 : r;
+		return r == -FDT_ERR_NOTFOUND || r == ENOENT ? 0 : r;
 	}
 	r = qcom_ufs_irq_register(q, irq);
 	if (!r && type != IRQ_TYPE_NONE)
