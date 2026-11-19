@@ -47,6 +47,7 @@ test-programs += activity-lifecycle-selftest
 test-programs += activity-compat-selftest
 test-programs += bootmgrd-startup-test bootmgrd-efi-error-test
 test-programs += image-selftest
+test-programs += libinstall-selftest
 test-applets := app-launcher-selftest assistive-selftest \
 	abootimg-selftest acpi-selftest adb-peer-test boot-linux-selftest \
 	clipboard-selftest pointer-test-selftest \

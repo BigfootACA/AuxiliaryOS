@@ -1,0 +1,226 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include<errno.h>
+#include<fcntl.h>
+#include<install-partition.h>
+#include<install-stream.h>
+#include<stdio.h>
+#include<string.h>
+#include<unistd.h>
+
+#define TEST_FILE "/tmp/libinstall-selftest.bin"
+
+static unsigned passed,failed;
+
+static void check(bool condition,const char*message){
+	printf("libinstall selftest: %s: %s\n",condition?"ok":"FAIL",message);
+	if(condition)passed++;
+	else failed++;
+}
+
+static bool digest_from_text(const char*text,uint8_t digest[32]){
+	for(size_t i=0;i<32;i++){
+		int high,low;
+		char a=text[i*2],b=text[i*2+1];
+		if(a>='0'&&a<='9')high=a-'0';
+		else if(a>='a'&&a<='f')high=a-'a'+10;
+		else return false;
+		if(b>='0'&&b<='9')low=b-'0';
+		else if(b>='a'&&b<='f')low=b-'a'+10;
+		else return false;
+		digest[i]=(uint8_t)((high<<4)|low);
+	}
+	return true;
+}
+
+static int measure_chunks(install_stream_kind kind,
+	const char*const*chunks,const size_t*lengths,size_t count,
+	install_stream_measurement*measurement
+){
+	install_stream_hasher*hasher=install_stream_hasher_begin(kind);
+	if(!hasher)return -errno;
+	for(size_t i=0;i<count;i++){
+		int result=install_stream_hasher_update(hasher,chunks[i],lengths[i]);
+		if(result){install_stream_hasher_abort(hasher);return result;}
+	}
+	return install_stream_hasher_finish(hasher,measurement);
+}
+
+static void test_digest_stream(void){
+	static const char*const abc[]={"a","b","c"};
+	static const size_t abc_lengths[]={1,1,1};
+	static const char*const half[]={"abc",""};
+	static const size_t half_lengths[]={3,0};
+	install_stream_measurement abc_measurement,empty_measurement;
+	install_stream_measurement target_measurement;
+	install_stream_expectation expected={0};
+	uint8_t abc_digest[32],empty_digest[32],output_digest[32];
+	install_stream_hasher*hasher;
+	int fd=-1;
+	bool ok;
+
+	ok=digest_from_text(
+		"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+		abc_digest)&&digest_from_text(
+		"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+		empty_digest)&&digest_from_text(
+		"5d760539ee48901edc2b39a84df5d070ed784cf552dce248079214e83d54ffc1",
+		output_digest);
+	check(ok,"known SHA-256 vectors are encoded correctly");
+	check(!measure_chunks(INSTALL_STREAM_ENCODED_SOURCE,abc,abc_lengths,3,
+		&abc_measurement),"streamed encoded-source digest completes");
+	check(abc_measurement.kind==INSTALL_STREAM_ENCODED_SOURCE&&
+		abc_measurement.length==3&&!memcmp(abc_measurement.sha256,
+		abc_digest,sizeof(abc_digest)),
+		"chunking does not change length or encoded-source digest");
+	check(!measure_chunks(INSTALL_STREAM_DECODED_OUTPUT,half,half_lengths,2,
+		&empty_measurement),"decoded output accepts zero-length updates");
+	check(empty_measurement.kind==INSTALL_STREAM_DECODED_OUTPUT&&
+		empty_measurement.length==3&&!memcmp(empty_measurement.sha256,
+		abc_digest,sizeof(abc_digest)),
+		"decoded output has its own role and digest");
+	expected.have_length=true,expected.length=3;
+	expected.have_sha256=true;
+	memcpy(expected.sha256,abc_digest,sizeof(abc_digest));
+	check(!install_stream_verify(INSTALL_STREAM_ENCODED_SOURCE,
+		&abc_measurement,&expected),"matching length and digest verify");
+	expected.have_length=false;
+	check(!install_stream_verify(INSTALL_STREAM_ENCODED_SOURCE,
+		&abc_measurement,&expected),"digest-only verification is allowed");
+	check(install_stream_verify(INSTALL_STREAM_DECODED_OUTPUT,
+		&abc_measurement,&expected)==-EINVAL&&errno==EINVAL,
+		"a stream role cannot be verified under another role");
+	expected.have_length=true,expected.length=4;
+	check(install_stream_verify(INSTALL_STREAM_ENCODED_SOURCE,
+		&abc_measurement,&expected)==-EIO&&errno==EIO,
+		"a length mismatch reports EIO");
+	expected.length=3,expected.sha256[0]^=1;
+	check(install_stream_verify(INSTALL_STREAM_ENCODED_SOURCE,
+		&abc_measurement,&expected)==-EIO&&errno==EIO,
+		"a digest mismatch reports EIO");
+	expected.have_length=false,expected.have_sha256=false;
+	check(install_stream_verify(INSTALL_STREAM_ENCODED_SOURCE,
+		&abc_measurement,&expected)==-EINVAL,
+		"an empty expectation is rejected");
+	errno=0;
+	check(!install_stream_hasher_begin(INSTALL_STREAM_KIND_COUNT)&&
+		errno==EINVAL,"an unknown stream role is rejected");
+	errno=0;
+	hasher=install_stream_hasher_begin(INSTALL_STREAM_TARGET_RANGE);
+	check(hasher&&install_stream_hasher_update(hasher,NULL,1)==-EINVAL&&
+		errno==EINVAL,"a nonempty update without data reports EINVAL");
+	if(hasher)install_stream_hasher_abort(hasher);
+	check(!strcmp(install_stream_kind_name(INSTALL_STREAM_ENCODED_SOURCE),
+		"encoded-source")&&!strcmp(install_stream_kind_name(
+		INSTALL_STREAM_DECODED_OUTPUT),"decoded-output")&&
+		!strcmp(install_stream_kind_name(INSTALL_STREAM_TARGET_RANGE),
+		"target-range"),"stream roles have stable diagnostic names");
+
+	fd=open(TEST_FILE,O_RDWR|O_CREAT|O_TRUNC,0600);
+	if(fd<0)check(false,"create the range digest fixture");
+	else{
+		check(write(fd,"0123456789",10)==10,
+			"write the range digest fixture");
+		check(!install_stream_measure_fd(INSTALL_STREAM_TARGET_RANGE,fd,
+			2,5,&target_measurement),"measured target range completes");
+		check(target_measurement.kind==INSTALL_STREAM_TARGET_RANGE&&
+			target_measurement.length==5&&!memcmp(target_measurement.sha256,
+			output_digest,sizeof(output_digest)),
+			"target range hashes exactly the requested bytes");
+		check(!install_stream_measure_fd(INSTALL_STREAM_TARGET_RANGE,fd,
+			2,0,&target_measurement)&&target_measurement.length==0,
+			"a zero-length target range measures cleanly");
+		check(install_stream_measure_fd(INSTALL_STREAM_TARGET_RANGE,fd,
+			UINT64_MAX,2,&target_measurement)==-EOVERFLOW,
+			"target offset overflow is rejected before I/O");
+		close(fd),unlink(TEST_FILE);
+	}
+}
+
+static void test_partition_policy(void){
+	uint8_t boot_type[16],safe_type[16],wrapped_type[16];
+	uint8_t unique[32],bad_guid[16];
+	uint8_t unknown[16]={0};
+	char text[INSTALL_PARTITION_GUID_TEXT_SIZE];
+	char long_name[513];
+	char nongpt_label[]={'p','e','r','s','i','s','t','_','a'};
+	install_partition_identity identity={0};
+	install_partition_guid_set deny={0};
+	int result;
+
+	memset(long_name,'x',sizeof(long_name)-1);
+	long_name[sizeof(long_name)-1]=0;
+	check(!install_partition_guid_parse(
+		"20117f86-e985-4357-b9ee-374bc1d8487d",boot_type)&&
+		!install_partition_guid_parse(
+		"0fc63daf-8483-4772-8e79-3d69d8477de4",safe_type)&&
+		!install_partition_guid_parse(
+		"{20117f86-e985-4357-b9ee-374bc1d8487d}",wrapped_type),
+		"canonical, lowercase, and braced GUID text parse");
+	check(!memcmp(boot_type,wrapped_type,16)&&
+		!install_partition_guid_format(boot_type,text)&&
+		!strcmp(text,"20117f86-e985-4357-b9ee-374bc1d8487d"),
+		"GUID parse and format round trip in GPT byte order");
+	check(install_partition_guid_parse("not-a-guid",bad_guid)==-EINVAL&&
+		install_partition_guid_parse(
+		"20117f86e985-4357-b9ee-374bc1d8487d",bad_guid)==-EINVAL,
+		"malformed GUID text is rejected");
+	check(install_partition_name_protected("persist")&&
+		install_partition_name_protected("PERSIST_A")&&
+		install_partition_name_protected("persist_b")&&
+		install_partition_name_protected(" modem ")&&
+		install_partition_name_protected_n(nongpt_label,
+		sizeof(nongpt_label)),"plain, _a, _b, case, and bounded names deny");
+	check(!install_partition_name_protected("userdata")&&
+		!install_partition_name_protected("test_partition_a")&&
+		!install_partition_name_protected("modem-a")&&
+		!install_partition_name_protected("persist_")&&
+		!install_partition_name_protected("_a")&&
+		!install_partition_name_protected(long_name),
+		"safe, noncanonical, short, and long names are not overmatched");
+	check(install_partition_type_protected(boot_type)&&
+		install_partition_type_protected(wrapped_type)&&
+		!install_partition_type_protected(safe_type)&&
+		!install_partition_type_protected(unknown),
+		"protected GPT types deny while an ordinary Linux type remains safe");
+
+	identity.label="userdata";
+	identity.label_length=strlen(identity.label);
+	identity.has_parent=true;
+	identity.type_guid=safe_type;
+	check(!install_partition_check(&identity,NULL),"an ordinary partition passes");
+	identity.has_parent=false;
+	check(install_partition_check(&identity,NULL)==-EPERM&&errno==EPERM,
+		"a whole disk or unparented node is refused as not-a-partition");
+	identity.has_parent=true,identity.label="modem_b";
+	identity.label_length=strlen(identity.label);
+	check(install_partition_check(&identity,NULL)==-EPERM,
+		"a protected slot partition is refused");
+	identity.label="test_data",identity.label_length=strlen(identity.label);
+	identity.type_guid=boot_type;
+	check(install_partition_check(&identity,NULL)==-EPERM,
+		"a safe label cannot hide a protected GPT type");
+	identity.type_guid=NULL;
+	check(install_partition_check(&identity,NULL)==-EINVAL,
+		"missing GPT type information is rejected, not trusted");
+	identity.type_guid=safe_type,identity.unique_guid=unique;
+	memset(unique,0,sizeof(unique));
+	memcpy(unique+16,boot_type,16);
+	deny.guids=unique,deny.count=2;
+	result=install_partition_check(&identity,&deny);
+	check(result==-EPERM&&errno==EPERM,
+		"a caller-supplied unique-GUID deny always wins");
+	memset(unique+16,0x5a,16);
+	check(!install_partition_check(&identity,&deny),
+		"an unmatched unique GUID does not block the partition");
+	deny.guids=NULL,deny.count=1;
+	check(install_partition_check(&identity,&deny)==-EINVAL,
+		"a malformed unique-GUID deny set is rejected");
+}
+
+int main(void){
+	test_digest_stream();
+	test_partition_policy();
+	printf("libinstall selftest: %u passed, %u failed\n",passed,failed);
+	return failed?1:0;
+}

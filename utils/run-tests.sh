@@ -129,6 +129,7 @@ VALID_GROUPS="$VALID_GROUPS desktop-shell-taskbar"
 VALID_GROUPS="$VALID_GROUPS desktop-shell-network"
 VALID_GROUPS="$VALID_GROUPS gui-cutout"
 VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fat fd exec mm"
+VALID_GROUPS="$VALID_GROUPS libinstall"
 VALID_GROUPS="$VALID_GROUPS of-api uefi all-smp1 memtest initrd irq logger drivers user zram"
 VALID_GROUPS="$VALID_GROUPS riscv-task-irq smccc irq-action-race qcom-scm-dload"
 VALID_GROUPS="$VALID_GROUPS vsmmu-model vsmmu-contract"
@@ -2560,6 +2561,11 @@ run_case "bcdedit" 1 yes "loglevel=6 rdinit=/bin/bcdedit-selftest poweroff_after
 expect_in "bcdedit" "$LOGDIR/bcdedit.log" \
 	'bcdedit selftest: [1-9][0-9]* passed, 0 failed' \
 	'BCD objects, elements, devices and command operations pass'
+
+run_case "libinstall" 1 yes "loglevel=6 rdinit=/bin/libinstall-selftest poweroff_after_test"
+expect_in "libinstall" "$LOGDIR/libinstall.log" \
+	'libinstall selftest: [1-9][0-9]* passed, 0 failed' \
+	'stream measurements and protected-partition policy pass'
 
 run_case "hive-parsing" 1 yes "loglevel=6 rdinit=/bin/hive-parsing poweroff_after_test"
 expect_in "hive-parsing" "$LOGDIR/hive-parsing.log" \

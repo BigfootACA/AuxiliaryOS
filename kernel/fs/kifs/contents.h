@@ -183,6 +183,7 @@ KIFS_LIB(libyaml)
 KIFS_LIB(libcjson)
 KIFS_LIB(libhivex)
 KIFS_LIB(libbcdedit)
+KIFS_LIB(libinstall)
 #ifdef CONFIG_FUSE_FS
 KIFS_LIB(libfuse3)
 #endif

@@ -6,7 +6,7 @@ kifs-programs := adb-shell-guard esysmgr busmgr confd logd pkgd apphost bootd kt
 	system-monitor regedit registry-editor boot-config toolbox \
 	ldso scriptd confctl mediactl vmmgrd
 kifs-libraries := libc libcoro libconf libcompress libimage libauxmedia libauxmedia-gst liblvgl libgui libmxml libmime libtsm libyaml libcjson \
-	libhivex libbcdedit libscript libguiscript
+	libhivex libbcdedit libinstall libscript libguiscript
 kifs-units := confd sshd logd syslog getty bootmgrd pkgd portald desktop-tasks wallpaperd live-wallpaperd bluetoothd desktop-session netd ntpd \
 	dhcpd dnsd dnsd-socket modemd app-registry httpd vmmgrd
 kifs-test-units := role-probe test-role-service test-role-admin test-role-userns \
