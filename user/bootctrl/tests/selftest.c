@@ -50,7 +50,12 @@ static void check(bool pass,const char*what){
 static int read_boot_entry(const char*path,gpt_entry*entry){
 	gpt*t=NULL;
 	int fd=open(path,O_RDONLY);
-	int r=fd>=0&&gpt_load(fd,0,&t)==0&&gpt_get(t,0,entry)==0;
+	int r=0;
+	if(fd>=0&&gpt_load(fd,0,&t)==0)
+		for(size_t i=0;i<gpt_count(t);i++){
+			if(gpt_get(t,i,entry)==0&&
+			   (!strcmp(entry->name,"boot_a")||!strcmp(entry->name,"boot_b"))){r=1;break;}
+		}
 	gpt_free(t);
 	if(fd>=0)close(fd);
 	return r;
