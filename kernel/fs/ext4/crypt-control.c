@@ -16,7 +16,7 @@ int ext_fscrypt_add_key(file*fo,const void*raw,size_t size,const uint8_t*expecte
 	ext_super*sb=crypt_super(fo);
 	int r;
 	if(!sb||!(sb->incompat&EXT_INCOMPAT_ENCRYPT))return ENOTSUP;
-	mutex_lock(&sb->lock);
+	mutex_lock_uninterruptible(&sb->lock);
 	r=ext_check_media(sb);
 	if(!r)r=fscrypt_keyring_add(&sb->keys,raw,size,expected,id);
 	mutex_unlock(&sb->lock);
@@ -27,7 +27,7 @@ int ext_fscrypt_remove_key(file*fo,const uint8_t id[16]){
 	ext_super*sb=crypt_super(fo);
 	int r;
 	if(!sb||!(sb->incompat&EXT_INCOMPAT_ENCRYPT))return ENOTSUP;
-	mutex_lock(&sb->lock);
+	mutex_lock_uninterruptible(&sb->lock);
 	r=fscrypt_keyring_remove(&sb->keys,id);
 	mutex_unlock(&sb->lock);
 	if(!r){
@@ -44,7 +44,7 @@ int ext_fscrypt_set_policy(file*fo,const fscrypt_policy_info*policy){
 	if(!policy)return EINVAL;
 	if(!sb)return ENOTSUP;
 	if(!ext_node_is_dir(node))return ENOTDIR;
-	mutex_lock(&sb->lock);
+	mutex_lock_uninterruptible(&sb->lock);
 	if(node->flags&EXT_ENCRYPT_FL)
 		r=fscrypt_policies_equal(&node->crypt.policy,policy)?0:EEXIST;
 	else if(!(r=ext_dir_empty(node)))r=ext_crypt_set_policy(node,policy,NULL);

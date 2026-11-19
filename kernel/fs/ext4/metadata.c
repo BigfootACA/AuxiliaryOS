@@ -205,33 +205,21 @@ static int ext_acl_mode_check_locked(file *fo, mode_t mode)
 int ext_file_get_perm(file*fo,file_perm*perm){
 	ext_node*node=ext_file_node(fo);
 	ext_super*sb=ext_file_super(fo);
-	uint8_t*raw;
-	uint64_t offset;
 	int r;
 	if(!node||!sb||!perm)return EINVAL;
-	if(!(raw=malloc(sb->inode_size)))return ENOMEM;
-	mutex_lock(&sb->lock);
-	r=ext_inode_location(sb,node->ino,&offset,NULL,NULL);
-	if(!r)r=ext_raw_read(sb,offset,raw,sb->inode_size);
-	if(!r){
-		memzero(perm,sizeof(*perm));
-		perm->uid=ext_get_le16(raw+2);
-		perm->gid=ext_get_le16(raw+24);
-		if(!ext_get_le32(sb->raw_super+72)){
-			perm->uid|=(uint32_t)ext_get_le16(raw+120)<<16;
-			perm->gid|=(uint32_t)ext_get_le16(raw+122)<<16;
-		}
-		perm->mode=node->mode&07777;
-	}
-	if (!r)
-		r = ext_read_acl_locked(fo, 2, &perm->acl);
+	mutex_lock_uninterruptible(&sb->lock);
+	memzero(perm,sizeof(*perm));
+	perm->uid=node->uid;
+	perm->gid=node->gid;
+	perm->mode=node->mode&07777;
+	perm->owned=true;
+	r=ext_read_acl_locked(fo,2,&perm->acl);
 	if(!r&&perm->acl&&perm_acl_mode(perm->acl)!=(perm->mode&0777)){
 		perm_acl_put(perm->acl);
 		perm->acl=NULL;
 		r=EIO;
 	}
 	mutex_unlock(&sb->lock);
-	free(raw);
 	return r;
 }
 
@@ -249,45 +237,39 @@ int ext_file_get_default_acl(file*fo,perm_acl**acl){
 int ext_file_set_perm(file*fo,unsigned what,const file_perm*perm){
 	ext_node*node=ext_file_node(fo);
 	ext_super*sb=ext_file_super(fo);
-	uint8_t*raw;
-	uint64_t offset;
-	uint16_t mode;
-	int r;
+	uid_t uid,old_uid;
+	gid_t gid,old_gid;
+	mode_t mode,old_mode;
+	int r=0;
 	if(!node||!sb||!perm)return EINVAL;
 	if(what&FILE_PERM_ACL)return EOPNOTSUPP;
-	if(!(raw=malloc(sb->inode_size)))return ENOMEM;
-	mutex_lock(&sb->lock);
+	mutex_lock_uninterruptible(&sb->lock);
 	if(sb->read_only){r=EROFS;goto out;}
-	r=ext_inode_location(sb,node->ino,&offset,NULL,NULL);
-	if(!r)r=ext_raw_read(sb,offset,raw,sb->inode_size);
-	if(r)goto out;
-	if (what & FILE_PERM_MODE) {
-		r = ext_acl_mode_check_locked(fo, perm->mode);
-		if (r)
-			goto out;
-	}
-	if(ext_get_le32(sb->raw_super+72)&&
-		(((what&FILE_PERM_OWNER)&&perm->uid>UINT16_MAX)||
-		 ((what&FILE_PERM_GROUP)&&perm->gid>UINT16_MAX))){r=EOVERFLOW;goto out;}
-	mode=node->mode;
-	if(what&FILE_PERM_OWNER){
-		ext_put_le16(raw+2,(uint16_t)perm->uid);
-		if(!ext_get_le32(sb->raw_super+72))ext_put_le16(raw+120,(uint16_t)(perm->uid>>16));
-	}
-	if(what&FILE_PERM_GROUP){
-		ext_put_le16(raw+24,(uint16_t)perm->gid);
-		if(!ext_get_le32(sb->raw_super+72))ext_put_le16(raw+122,(uint16_t)(perm->gid>>16));
-	}
+	old_uid=uid=node->uid;
+	old_gid=gid=node->gid;
+	old_mode=mode=node->mode;
+	if(what&FILE_PERM_OWNER)uid=perm->uid;
+	if(what&FILE_PERM_GROUP)gid=perm->gid;
 	if(what&FILE_PERM_MODE){
-		mode=(uint16_t)((mode&S_IFMT)|(perm->mode&07777));
-		ext_put_le16(raw,mode);
+		r=ext_acl_mode_check_locked(fo,perm->mode);
+		if(r)goto out;
+		mode=(mode&S_IFMT)|(perm->mode&07777);
 	}
-	r=ext_raw_write(sb,offset,raw,sb->inode_size);
-	if(r)sb->read_only=true;
-	else node->mode=mode;
+	if(sb->inode_size<128&&(uid>UINT16_MAX||gid>UINT16_MAX)){
+		r=EOVERFLOW;
+		goto out;
+	}
+	node->uid=uid;
+	node->gid=gid;
+	node->mode=(uint16_t)mode;
+	r=ext_inode_sync(node);
+	if(r){
+		node->uid=old_uid;
+		node->gid=old_gid;
+		node->mode=(uint16_t)old_mode;
+	}else fo->mode=mode&07777;
 out:
 	mutex_unlock(&sb->lock);
-	free(raw);
 	return r;
 }
 
@@ -527,7 +509,7 @@ int ext_file_get_metadata(file*fo,file_metadata*metadata){
 	uint64_t offset;
 	int r;
 	if(unlikely(!node||!sb||!metadata))RET(EINVAL);
-	mutex_lock(&sb->lock);
+	mutex_lock_uninterruptible(&sb->lock);
 	if((r=inode_snapshot(node,&raw,&offset)))goto out;
 	memzero(metadata,sizeof(*metadata));
 	metadata->fields=FILE_METADATA_MODE|FILE_METADATA_ACCESS|FILE_METADATA_MODIFY|FILE_METADATA_ATTRIBUTES;
@@ -577,7 +559,7 @@ int ext_file_check_metadata(file*fo,const file_metadata*metadata){
 	uint64_t offset;
 	int r;
 	if(unlikely(!node||!sb||!metadata))RET(EINVAL);
-	mutex_lock(&sb->lock);
+	mutex_lock_uninterruptible(&sb->lock);
 	if(!(r=inode_snapshot(node,&raw,&offset))){
 		r=check_request(sb,raw,metadata);
 		if (!r)
@@ -595,15 +577,18 @@ int ext_file_set_metadata(file*fo,const file_metadata*metadata){
 	uint64_t offset;
 	mode_t mode;
 	timespec now;
+	bool tx=false;
 	int r;
 	if(unlikely(!node||!sb||!metadata))RET(EINVAL);
-	mutex_lock(&sb->lock);
+	mutex_lock_uninterruptible(&sb->lock);
 	if((r=inode_snapshot(node,&raw,&offset)))goto out;
 	if((r=check_request(sb,raw,metadata)))goto free_raw;
 	mode = ext_metadata_mode(node, metadata);
 	r = ext_acl_mode_check_locked(fo, mode);
 	if (r)
 		goto free_raw;
+	if((r=ext_txn_begin(sb))!=0)goto free_raw;
+	tx=true;
 	ext_put_le16(raw,(uint16_t)mode);
 	if(metadata->fields&FILE_METADATA_ACCESS)
 		encode_time(sb,raw,EXT_INODE_ATIME,EXT_INODE_ATIME_EXTRA,metadata->times.access,metadata->times.access_nsec);
@@ -615,12 +600,18 @@ int ext_file_set_metadata(file*fo,const file_metadata*metadata){
 		if((r=check_time(sb,raw,EXT_INODE_CTIME,EXT_INODE_CTIME_EXTRA,now.tv_sec)))goto free_raw;
 		encode_time(sb,raw,EXT_INODE_CTIME,EXT_INODE_CTIME_EXTRA,now.tv_sec,(uint64_t)now.tv_nsec);
 	}
+	node->csum_seed=ext_inode_csum_seed(sb,node->ino,ext_get_le32(raw+100));
+	ext_inode_csum_set(node,raw);
 	r=ext_meta_write(sb,offset,raw,sb->inode_size);
 	if(r)sb->read_only=true;
 	else node->mode=(uint16_t)mode,fo->mode=mode&07777;
 free_raw:
 	free(raw);
 out:
+	if(tx){
+		if(!r)r=ext_txn_commit(sb);
+		else ext_txn_abort(sb);
+	}
 	mutex_unlock(&sb->lock);
 	return r;
 }
@@ -630,7 +621,7 @@ int ext_get_label(filesystem*fs,char*label,size_t capacity){
 	size_t length;
 	int r=0;
 	if(unlikely(!sb||!label||!capacity))RET(EINVAL);
-	mutex_lock(&sb->lock);
+	mutex_lock_uninterruptible(&sb->lock);
 	length=strnlen((const char*)sb->raw_super+120,16);
 	if(length>=capacity)r=ENOSPC;
 	else memcpy(label,sb->raw_super+120,length),label[length]=0;
@@ -645,7 +636,7 @@ int ext_set_label(filesystem*fs,const char*label){
 	int r;
 	if(unlikely(!sb||!label))RET(EINVAL);
 	if((length=strlen(label))>sizeof(saved))RET(ENAMETOOLONG);
-	mutex_lock(&sb->lock);
+	mutex_lock_uninterruptible(&sb->lock);
 	if(sb->read_only){
 		r=EROFS;
 		goto out;

@@ -96,6 +96,14 @@
 #define EXT_EXT_MAGIC             0xf30aU
 #define EXT_MAX_EXTENT_DEPTH      5U
 #define EXT_XATTR_MAGIC           0xea020000U
+#define EXT_CSUM_TYPE_CRC32C      1U
+#define EXT_SUPER_CSUM_OFF        1020U
+#define EXT_SUPER_CSUM_TYPE_OFF   373U
+#define EXT_SUPER_CSUM_SEED_OFF   624U
+#define EXT_INODE_CSUM_LO         124U
+#define EXT_INODE_CSUM_HI         130U
+#define EXT_DIR_TAIL_SIZE         12U
+#define EXT_DIR_TAIL_TYPE         0xdeU
 
 #define EXT_FT_UNKNOWN            0U
 #define EXT_FT_REG_FILE           1U
@@ -110,6 +118,7 @@ typedef struct ext_super ext_super;
 typedef struct ext_node ext_node;
 typedef struct ext_group ext_group;
 typedef struct ext_dirloc ext_dirloc;
+typedef struct ext_tx_block ext_tx_block;
 
 struct ext_group{
 	uint64_t block_bitmap;
@@ -118,6 +127,8 @@ struct ext_group{
 	uint32_t free_blocks;
 	uint32_t free_inodes;
 	uint32_t used_dirs;
+	uint32_t itable_unused;
+	uint16_t flags;
 };
 
 #include"../core/node-index.h"
@@ -140,8 +151,14 @@ struct ext_node{
 	fscrypt_context_info crypt;
 	uint32_t block[EXT_N_BLOCKS];
 	uint32_t parent_ino;
+	uint32_t csum_seed;
 	char name[FILE_NAME_MAX];
 	struct address_space mapping;
+};
+
+struct ext_tx_block{
+	uint64_t block;
+	uint8_t*data;
 };
 
 struct ext_super{
@@ -160,10 +177,14 @@ struct ext_super{
 	bool error_seen;
 	/* The clean marker itself failed and may be retried once. */
 	bool clean_retry;
+	bool write_requested;
+	const char*read_only_reason;
 	bool has_filetype;
 	bool has_extents;
 	bool has_64bit;
 	bool mounted_dirty;
+	bool recovering;
+	uint32_t csum_seed;
 	uint32_t block_size;
 	uint32_t inode_size;
 	uint32_t desc_size;
@@ -188,6 +209,20 @@ struct ext_super{
 	ext_group*groups;
 	fs_node_index nodes;
 	ext_node*root;
+	bool has_journal;
+	bool journal_active;
+	ext_node*journal;
+	uint32_t journal_inum;
+	uint32_t journal_first;
+	uint32_t journal_maxlen;
+	uint32_t journal_sequence;
+	uint32_t journal_start;
+	uint32_t journal_features;
+	uint32_t journal_block_size;
+	unsigned txn_depth;
+	ext_tx_block*tx_blocks;
+	size_t tx_count;
+	size_t tx_capacity;
 };
 
 struct ext_dirloc{
@@ -297,9 +332,16 @@ extern int ext_file_get_perm(file*fo,file_perm*perm);
 extern int ext_file_set_perm(file*fo,unsigned what,const file_perm*perm);
 extern int ext_file_get_default_acl(file*fo,struct perm_acl**acl);
 extern int ext_raw_write(ext_super*sb,uint64_t off,const void*data,size_t len);
-extern int ext_meta_read(ext_super*sb,uint64_t off,void*data,size_t len);
-extern int ext_meta_write(ext_super*sb,uint64_t off,const void*data,size_t len);
 extern int ext_bitmap_store(ext_super*sb,uint64_t block,const void*data);
+extern uint32_t ext_crc32c(uint32_t crc,const void*data,size_t length);
+extern int ext_checksum_init(ext_super*sb);
+extern uint32_t ext_inode_csum_seed(ext_super*sb,uint32_t ino,uint32_t generation);
+extern int ext_inode_csum_verify(ext_node*node,const uint8_t*raw);
+extern void ext_inode_csum_set(ext_node*node,uint8_t*raw);
+extern int ext_dir_csum_verify(ext_node*dir,const uint8_t*raw);
+extern void ext_dir_csum_set(ext_node*dir,uint8_t*raw);
+extern void ext_super_csum_set(ext_super*sb);
+extern uint16_t ext_group_csum(ext_super*sb,uint32_t group,const uint8_t*raw);
 extern int ext_check_media(ext_super*sb);
 extern void ext_nodes_destroy(ext_super*sb);
 extern void*ext_inode_get(file*fo);
@@ -309,6 +351,9 @@ extern int ext_open_inode(file*parent,file**out,const char*name,struct inode*nod
 extern int ext_flush_media(ext_super*sb);
 extern int ext_block_read(ext_super*sb,uint64_t block,void*data);
 extern int ext_block_write(ext_super*sb,uint64_t block,const void*data);
+extern int ext_block_write_direct(ext_super*sb,uint64_t block,const void*data);
+extern int ext_meta_read(ext_super*sb,uint64_t off,void*data,size_t len);
+extern int ext_meta_write(ext_super*sb,uint64_t off,const void*data,size_t len);
 extern int ext_super_sync(ext_super*sb,bool clean);
 extern int ext_group_sync(ext_super*sb,uint32_t group);
 extern int ext_inode_read(ext_super*sb,uint32_t ino,ext_node*node);
@@ -318,7 +363,7 @@ extern int ext_inode_alloc(ext_super*sb,uint16_t mode,uint32_t parent,const char
 extern int ext_inode_release(ext_node*node);
 extern int ext_node_get(ext_super*sb,uint32_t ino,uint32_t parent,const char*name,ext_node**out);
 extern ext_node*ext_node_ref(ext_node*node);
-extern void ext_node_unref_locked(ext_node*node);
+extern int ext_node_unref_locked(ext_node*node);
 extern void ext_attach(file*fo,ext_node*node);
 extern int ext_get_perm(file*fo,file_perm*perm);
 extern int ext_set_perm(file*fo,unsigned what,const file_perm*perm);
@@ -337,6 +382,12 @@ extern int ext_crypt_check_child(ext_node*dir,ext_node*node);
 extern size_t ext_crypt_unit_size(const ext_node*node);
 extern void ext_crypt_forget_nonce(ext_node*node);
 extern void ext_crypt_clear_nonces(ext_super*sb);
+extern int ext_journal_open(ext_super*sb,uint32_t inum);
+extern int ext_journal_replay(ext_super*sb);
+extern void ext_journal_release(ext_super*sb);
+extern int ext_txn_begin(ext_super*sb);
+extern int ext_txn_commit(ext_super*sb);
+extern void ext_txn_abort(ext_super*sb);
 
 extern int ext_block_alloc(ext_super*sb,uint64_t*block);
 extern int ext_write_mapped(ext_node*node,uint32_t logical,size_t offset,const void*data,size_t len);

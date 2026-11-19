@@ -522,7 +522,7 @@ int fd_install_at(int fd,file*f,uint32_t flags){
 int fd_close(int fd){
 	fd_table*t;
 	file*f;
-	int r=0;
+	int r=0,cr;
 	if(unlikely(fd<0||fd>=FD_MAX))RET(EBADF);
 	if(unlikely(!(t=current_files())))RET(EBADF);
 	spinlock_lock(&t->lock);
@@ -539,14 +539,17 @@ int fd_close(int fd){
 	r=fd_flush(f);
 	file_record_close(f, t);
 	file_fd_unref(f);
-	file_unref(f);
+	cr=file_unref_close(f);
+	if(!r)r=cr;
+	else if(cr)log_error("fd %d: close error after flush failure: %s",
+		fd,strerror(cr));
 	return r;
 }
 
 int fd_close_exact(int fd,file*expected){
 	fd_table*t;
 	file*f;
-	int r;
+	int r,cr;
 	if(unlikely(!expected))RET(EINVAL);
 	if(unlikely(fd<0||fd>=FD_MAX))RET(EBADF);
 	if(unlikely(!(t=current_files())))RET(EBADF);
@@ -568,7 +571,10 @@ int fd_close_exact(int fd,file*expected){
 	r=fd_flush(f);
 	file_record_close(f, t);
 	file_fd_unref(f);
-	file_unref(f);
+	cr=file_unref_close(f);
+	if(!r)r=cr;
+	else if(cr)log_error("fd %d: close error after flush failure: %s",
+		fd,strerror(cr));
 	return r;
 }
 

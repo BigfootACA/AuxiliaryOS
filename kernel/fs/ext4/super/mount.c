@@ -4,6 +4,18 @@ static void ext_release_retry_event(void*context){
 	filesystem_release_retry(context);
 }
 
+static bool ext_option(const char*options,const char*name){
+	const char*option=options;
+	size_t length=name?strlen(name):0;
+	while(option&&*option&&length){
+		const char*end=strchr(option,',');
+		size_t current=end?(size_t)(end-option):strlen(option);
+		if(current==length&&!memcmp(option,name,length))return true;
+		option=end?end+1:NULL;
+	}
+	return false;
+}
+
 static void ext_release_claim(ext_super*sb,filesystem*fs){
 	if(unlikely(!sb||!sb->claimed))return;
 	if(sb->claim_count)blk_release_holder(sb->disk,sb);
@@ -58,19 +70,40 @@ static int ext_validate_super(ext_super*sb){
 	if(unlikely(sb->blocks_per_group>sb->block_size*8U||sb->inodes_per_group>sb->block_size*8U))RET(EINVAL);
 	if(unlikely(sb->inode_size<EXT_GOOD_OLD_INODE_SIZE||sb->inode_size>sb->block_size||(sb->inode_size&(sb->inode_size-1))))RET(EINVAL);
 	if(unlikely((uint64_t)sb->inodes_per_group*sb->inode_size>(uint64_t)sb->blocks_per_group*sb->block_size))RET(EINVAL);
-	if(unlikely(sb->incompat&~supported_incompat))RET(ENOTSUP);
-	if(unlikely(sb->ro_compat&EXT_RO_BIGALLOC))RET(ENOTSUP);
-	if(unlikely(sb->incompat&EXT_INCOMPAT_META_BG))RET(ENOTSUP);
-	if(sb->ro_compat&~understood_ro)sb->read_only=true,sb->intrinsic_read_only=true;
-	if(sb->ro_compat&(EXT_RO_GDT_CSUM|EXT_RO_METADATA_CSUM|EXT_RO_READONLY|
-		EXT_RO_DIR_NLINK|EXT_RO_QUOTA|EXT_RO_VERITY|EXT_RO_ORPHAN_PRESENT))
-		sb->read_only=true,sb->intrinsic_read_only=true;
-	/* A clean journaled volume can be updated synchronously without replay. */
-	if(sb->compat&EXT_COMPAT_ORPHAN_FILE)
-		sb->read_only=true,sb->intrinsic_read_only=true;
-	if(sb->incompat&(EXT_INCOMPAT_RECOVER|EXT_INCOMPAT_CSUM_SEED))
-		sb->read_only=true,sb->intrinsic_read_only=true;
-	if(sb->disk->read_only)sb->read_only=true,sb->intrinsic_read_only=true;
+	if(unlikely(sb->incompat&~supported_incompat)){
+		log_error("unsupported incompat features %#x",
+			sb->incompat&~supported_incompat);
+		RET(ENOTSUP);
+	}
+	if(unlikely(sb->ro_compat&EXT_RO_BIGALLOC)){
+		log_error("bigalloc is not supported");
+		RET(ENOTSUP);
+	}
+	if(unlikely(sb->incompat&EXT_INCOMPAT_META_BG)){
+		log_error("meta_bg is not supported");
+		RET(ENOTSUP);
+	}
+	if(sb->ro_compat&~understood_ro){
+		sb->read_only=true;
+		sb->intrinsic_read_only=true;
+		sb->read_only_reason="unrecognised read-only feature";
+	}
+	if(sb->ro_compat&(EXT_RO_GDT_CSUM|EXT_RO_READONLY|EXT_RO_QUOTA|
+		EXT_RO_VERITY|EXT_RO_ORPHAN_PRESENT)){
+		sb->read_only=true;
+		sb->intrinsic_read_only=true;
+		sb->read_only_reason="metadata updates need an unsupported feature";
+	}
+	if(sb->compat&EXT_COMPAT_ORPHAN_FILE){
+		sb->read_only=true;
+		sb->intrinsic_read_only=true;
+		sb->read_only_reason="orphan_file is not supported";
+	}
+	if(sb->disk->read_only){
+		sb->read_only=true;
+		sb->intrinsic_read_only=true;
+		sb->read_only_reason="block device is read-only";
+	}
 	sb->desc_size=sb->has_64bit?ext_get_le16(sb->raw_super+254):32;
 	if(!sb->desc_size)sb->desc_size=32;
 	if(unlikely(sb->desc_size<(sb->has_64bit?64U:32U)||sb->desc_size>sb->block_size||(sb->desc_size&(sb->desc_size-1))))RET(EINVAL);
@@ -102,7 +135,11 @@ static int ext_validate_mount_options(const char*options){
 		size_t length=end?(size_t)(end-at):strlen(at);
 		if(!((length==2&&!memcmp(at,"rw",2))||
 			(length==2&&!memcmp(at,"ro",2))||
-			(length==8&&!memcmp(at,"volatile",8))))return EOPNOTSUPP;
+			(length==8&&!memcmp(at,"volatile",8))||
+			(length==10&&!memcmp(at,"norecovery",10))||
+			(length==12&&!memcmp(at,"data=ordered",12))||
+			(length==12&&!memcmp(at,"data=journal",12))||
+			(length==14&&!memcmp(at,"data=writeback",14))))return EOPNOTSUPP;
 		at=end?end+1:NULL;
 	}
 	return 0;
@@ -114,6 +151,8 @@ static int ext_mount_initial(filesystem*fs,file*root){
 	char mount_options[sizeof(fs->mount_options)];
 	unsigned dirty_limit;
 	uint16_t state;
+	uint32_t journal_inum;
+	bool journal_dirty;
 	int r;
 	if(unlikely(!fs||!root||!disk))RET(EINVAL);
 	if((r=buffer_parse_mount_options(fs->mount_options,mount_options,
@@ -123,9 +162,23 @@ static int ext_mount_initial(filesystem*fs,file*root){
 	if(unlikely(!(sb=zalloc(sizeof(*sb)))))RET(ENOMEM);
 	sb->disk=disk,sb->fs=fs;
 	sb->media_generation=blk_disk_media_generation(disk);
-	sb->read_only=has_bit(fs->request_flags,MS_RDONLY)||
+	sb->intrinsic_read_only=has_bit(fs->request_flags,MS_RDONLY)||
 		has_bit(fs->mount_flags,MS_RDONLY)||disk->read_only;
-	sb->intrinsic_read_only=sb->read_only;
+	sb->write_requested=!sb->intrinsic_read_only&&
+		ext_option(fs->mount_options,"rw")&&
+		!ext_option(fs->mount_options,"ro");
+	sb->read_only=!sb->write_requested;
+	if(sb->intrinsic_read_only)sb->read_only_reason="mount is read-only";
+	else if(sb->read_only)sb->read_only_reason="writes require the rw mount option";
+	if(sb->write_requested&&ext_option(fs->mount_options,"norecovery")){
+		sb->read_only=true;
+		sb->read_only_reason="norecovery forces a read-only mount";
+	}
+	if(sb->write_requested&&(ext_option(fs->mount_options,"data=journal")||
+		ext_option(fs->mount_options,"data=writeback"))){
+		sb->read_only=true;
+		sb->read_only_reason="only data=ordered is supported";
+	}
 	sb->shared_claim=sb->read_only;
 	sb->claim_start=0;
 	sb->claim_count=disk->capacity;
@@ -136,12 +189,7 @@ static int ext_mount_initial(filesystem*fs,file*root){
 	sb->claimed=true;
 	if(unlikely((r=ext_raw_read(sb,1024,sb->raw_super,sizeof(sb->raw_super)))!=0))goto fail;
 	if(unlikely((r=ext_validate_super(sb))!=0))goto fail;
-	if(fs->explicit_rw&&(sb->compat&EXT_COMPAT_HAS_JOURNAL)){
-		log_warn("%s: explicit rw refused: JBD2 support is unavailable",
-			fs->source_name);
-		r=EROFS;
-		goto fail;
-	}
+	if(unlikely((r=ext_checksum_init(sb))!=0))goto fail;
 	if((r=buffer_writeback_init_limit(&sb->buffers,disk,&sb->lock,sb,
 		sb->media_generation,dirty_limit)))goto fail;
 	sb->buffers.read_only=&sb->read_only;
@@ -150,12 +198,57 @@ static int ext_mount_initial(filesystem*fs,file*root){
 	sb->buffers.release_context=fs;
 	state=ext_get_le16(sb->raw_super+58);
 	sb->mounted_dirty=!(state&EXT_VALID_FS)||has_bit(state,EXT_ERROR_FS);
-	if(sb->mounted_dirty)
-		sb->read_only=true,sb->intrinsic_read_only=true;
+	if(sb->mounted_dirty&&(!sb->write_requested||
+		!(sb->compat&EXT_COMPAT_HAS_JOURNAL))){
+		sb->read_only=true;
+		sb->read_only_reason="filesystem is marked unclean";
+	}
+	if(unlikely((r=ext_read_groups(sb))!=0))goto fail;
+	if(sb->compat&EXT_COMPAT_HAS_JOURNAL){
+		journal_inum=ext_get_le32(sb->raw_super+224);
+		if(!journal_inum){
+			sb->read_only=true;
+			sb->read_only_reason="external journal is not supported";
+		}else if((r=ext_journal_open(sb,journal_inum))!=0){
+			sb->read_only=true;
+			sb->read_only_reason=r==ENOTSUP?
+				"journal uses unsupported features":
+				"journal metadata is invalid";
+			r=0;
+		}else{
+			journal_dirty=sb->mounted_dirty||
+				has_bit(sb->incompat,EXT_INCOMPAT_RECOVER);
+			if(journal_dirty&&!sb->read_only){
+				if(unlikely((r=ext_journal_replay(sb))!=0))goto fail;
+				log_info("ext4 journal replay complete");
+				sb->incompat&=(uint32_t)~EXT_INCOMPAT_RECOVER;
+				ext_put_le32(sb->raw_super+96,sb->incompat);
+				state=ext_get_le16(sb->raw_super+58)|EXT_VALID_FS;
+				ext_put_le16(sb->raw_super+58,state);
+				ext_super_csum_set(sb);
+				if(unlikely((r=ext_raw_write(sb,1024,sb->raw_super,
+					sizeof(sb->raw_super)))!=0))goto fail;
+				if(unlikely((r=ext_flush_media(sb))!=0))goto fail;
+				free(sb->groups);
+				sb->groups=NULL;
+				sb->recovering=true;
+				r=ext_read_groups(sb);
+				sb->recovering=false;
+				if(unlikely(r!=0)){
+					log_error("cannot read groups after journal replay: %s",
+						strerror(r));
+					goto fail;
+				}
+			}else if(journal_dirty){
+				log_warn("ext4 journal needs replay; mounting read-only");
+				sb->read_only_reason="journal needs replay";
+			}
+		}
+	}
+	if(!sb->read_only&&sb->has_journal)sb->journal_active=true;
 	if(sb->read_only)fs->mount_flags|=MS_RDONLY;
 	if(sb->intrinsic_read_only)fs->fixed_flags|=MS_RDONLY;
-	if(unlikely((r=ext_read_groups(sb))!=0))goto fail;
-	if((r=ext_node_get(sb,EXT_ROOT_INO,EXT_ROOT_INO,"",&sb->root)))goto fail;
+	if(unlikely((r=ext_node_get(sb,EXT_ROOT_INO,EXT_ROOT_INO,"",&sb->root))))goto fail;
 	if(unlikely(!ext_node_is_dir(sb->root)||!sb->root->links||sb->root->size<sb->block_size)){
 		r=EINVAL;
 		goto fail;
@@ -185,16 +278,24 @@ static int ext_mount_initial(filesystem*fs,file*root){
 	sb->buffers.synchronous=false;
 	if(fs->anonymous)
 		log_debug("opened direct %s ext volume %s%s",fs->drv->name,fs->source_name,sb->read_only?", read-only":"");
-	else log_info("mounted %s ext volume: %u byte blocks, %u groups%s",fs->name,sb->block_size,sb->group_count,sb->read_only?" (read-only)":"");
+	else if(sb->read_only)log_info("mounted %s ext volume: %u byte blocks, "
+		"%u groups (read-only: %s)",fs->name,sb->block_size,
+		sb->group_count,sb->read_only_reason?: "unsupported state");
+	else log_info("mounted %s ext volume: %u byte blocks, %u groups",
+		fs->name,sb->block_size,sb->group_count);
 	return 0;
 attached_fail:
 	root->userdata=NULL;
+	ext_journal_release(sb);
+	ext_crypt_clear_nonces(sb);
 	ext_node_unref_locked(sb->root);
 	ext_node_unref_locked(sb->root);
 	fs->userdata=NULL;
 fail:
+	log_error("cannot mount ext volume: %s",strerror(r));
 	buffer_writeback_destroy(&sb->buffers);
 	ext_release_claim(sb,fs);
+	ext_journal_release(sb);
 	ext_crypt_clear_nonces(sb);
 	ext_nodes_destroy(sb);
 	free(sb->groups);
@@ -206,7 +307,7 @@ int ext_super_mount(filesystem*fs,file*root){
 	ext_super*sb;
 	if(unlikely(!fs||!root))RET(EINVAL);
 	if(!(sb=fs->userdata))return ext_mount_initial(fs,root);
-	mutex_lock(&sb->lock);
+	mutex_lock_uninterruptible(&sb->lock);
 	ext_attach(root,sb->root);
 	root->type=FILE_FOLDER;
 	mutex_unlock(&sb->lock);
@@ -266,6 +367,7 @@ int ext_super_umount(filesystem*fs){
 	r=ext_super_shutdown(fs,&finished);
 	if(!finished)return r;
 	mutex_lock_uninterruptible(&sb->lock);
+	ext_journal_release(sb);
 	if(sb->root){
 		ext_node_unref_locked(sb->root);
 		sb->root=NULL;

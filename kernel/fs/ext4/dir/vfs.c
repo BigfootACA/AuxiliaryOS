@@ -5,13 +5,19 @@
 static int ext_close_cb(file*fo){
 	ext_super*sb=ext_file_super(fo);
 	ext_node*node=ext_file_node(fo);
+	int r=0;
 	if(unlikely(!fo))RET(EINVAL);
 	fo->userdata=NULL;
 	if(!node)return 0;
 	if(sb)mutex_lock(&sb->lock);
+	if(sb&&!sb->read_only)r=ext_txn_begin(sb);
 	ext_node_unref_locked(node);
+	if(sb&&!sb->read_only){
+		if(!r)r=ext_txn_commit(sb);
+		else ext_txn_abort(sb);
+	}
 	if(sb)mutex_unlock(&sb->lock);
-	return 0;
+	return r;
 }
 
 static int ext_readdir_cb(file*fo,size_t index,char*name,size_t len,file_dirent_info*info){
@@ -20,7 +26,7 @@ static int ext_readdir_cb(file*fo,size_t index,char*name,size_t len,file_dirent_
 	ext_dirloc loc;
 	int r;
 	if(unlikely(!fo||!name||!len||!sb||!dir))RET(EINVAL);
-	mutex_lock(&sb->lock);
+	mutex_lock_uninterruptible(&sb->lock);
 	r=ext_dir_nth(dir,index,&loc);
 	if(!r){
 		if(strlcpy(name,loc.name,len)>=len){r=ENAMETOOLONG;goto done;}
@@ -45,9 +51,10 @@ static int ext_remove_cb(file*fo){
 	ext_super*sb=ext_file_super(fo);
 	ext_node*node=ext_file_node(fo),*dir;
 	ext_dirloc loc;
+	bool tx=false;
 	int r;
 	if(unlikely(!fo||!sb||!node||node->ino==EXT_ROOT_INO))RET(EINVAL);
-	mutex_lock(&sb->lock);
+	mutex_lock_uninterruptible(&sb->lock);
 	if(unlikely(sb->read_only)){
 		r=EROFS;
 		goto out;
@@ -56,6 +63,8 @@ static int ext_remove_cb(file*fo){
 		r=ENOENT;
 		goto out;
 	}
+	if(unlikely((r=ext_txn_begin(sb))!=0))goto out;
+	tx=true;
 	dir=fo->parent?ext_node_ref(ext_file_node(fo->parent)):NULL;
 	if(unlikely(!dir||dir->sb!=sb)){
 		r=EIO;
@@ -80,6 +89,10 @@ static int ext_remove_cb(file*fo){
 	put_dir:
 	ext_node_unref_locked(dir);
 out:
+	if(tx){
+		if(!r)r=ext_txn_commit(sb);
+		else ext_txn_abort(sb);
+	}
 	mutex_unlock(&sb->lock);
 	return r;
 }
@@ -144,17 +157,20 @@ static int ext_rename_cb(file*fo,file*folder,const char*name,file*target,unsigne
 	ext_dirloc src,dst;
 	bool published=false,cross;
 	bool invalid;
-	int r;
+	bool tx=false;
+	int r,ur;
 	invalid=!fo||!folder||!name||!name[0]||!sb||!node||!new_dir||node->ino==EXT_ROOT_INO;
 	if(unlikely(invalid))RET(EINVAL);
 	if(fo->alias_of)node=ext_file_node(fo->alias_of);
 	if(folder->alias_of)new_dir=ext_file_node(folder->alias_of);
 	if(new_dir->sb!=sb)RET(EXDEV);
-	mutex_lock(&sb->lock);
+	mutex_lock_uninterruptible(&sb->lock);
 	if(unlikely(sb->read_only)){
 		r=EROFS;
 		goto out;
 	}
+	if(unlikely((r=ext_txn_begin(sb))!=0))goto out;
+	tx=true;
 	if(unlikely((r=ext_directory_cycle(node,new_dir))!=0))goto out;
 	old_dir=fo->parent?ext_node_ref(ext_file_node(fo->parent)):NULL;
 	if(unlikely(!old_dir||old_dir->sb!=sb)){
@@ -241,8 +257,18 @@ corrupt:
 		sb->read_only=true;
 	}
 out:
-	if(victim)ext_node_unref_locked(victim);
-	if(old_dir)ext_node_unref_locked(old_dir);
+	if(victim){
+		ur=ext_node_unref_locked(victim);
+		if(!r&&ur)r=ur;
+	}
+	if(old_dir){
+		ur=ext_node_unref_locked(old_dir);
+		if(!r&&ur)r=ur;
+	}
+	if(tx){
+		if(!r)r=ext_txn_commit(sb);
+		else ext_txn_abort(sb);
+	}
 	mutex_unlock(&sb->lock);
 	if(old_parent_file)file_unref(old_parent_file);
 	return r;
@@ -280,7 +306,7 @@ static int ext_link_cb(file*source,file*parent,const char*name){
 static int ext_get_nlink(file*fo,unsigned*links){
 	ext_node*node=ext_file_node(fo);
 	if(!node||!links)return EINVAL;
-	mutex_lock(&node->sb->lock);
+	mutex_lock_uninterruptible(&node->sb->lock);
 	*links=node->links;
 	mutex_unlock(&node->sb->lock);
 	return 0;
@@ -290,7 +316,7 @@ static int ext_sync_cb(filesystem*fs){
 	ext_super*sb=fs?fs->userdata:NULL;
 	int r;
 	if(unlikely(!sb))RET(EINVAL);
-	mutex_lock(&sb->lock);
+	mutex_lock_uninterruptible(&sb->lock);
 	r=ext_super_sync(sb,false);
 	if(!r&&(!sb->read_only||sb->error_seen))r=ext_flush_media(sb);
 	mutex_unlock(&sb->lock);
@@ -300,7 +326,7 @@ static int ext_sync_cb(filesystem*fs){
 static int ext_statfs_cb(filesystem*fs,struct statfs*st){
 	ext_super*sb=fs?fs->userdata:NULL;
 	if(unlikely(!sb||!st))RET(EINVAL);
-	mutex_lock(&sb->lock);
+	mutex_lock_uninterruptible(&sb->lock);
 	st->f_type=EXT_MAGIC;
 	st->f_bsize=sb->block_size;
 	st->f_frsize=sb->block_size;
@@ -393,7 +419,6 @@ static const fs_write_gate ext_write_gate={
 	.fs_open_inode=ext_open_inode,.fs_d_revalidate=ext_d_revalidate, \
 	.name=_name, \
 	.sign=EXT_MAGIC, \
-	.accepts_options=true, \
 	.requires_device=true, \
 	.accepts_options=true, \
 	.write_gate=&ext_write_gate, \

@@ -28,7 +28,17 @@ static int dir_block(ext_node*dir,uint32_t logical,uint8_t*raw,uint64_t*physical
 	int r=ext_map_block(dir,logical,false,physical,&unwritten);
 	if(r)return r;
 	if(unlikely(!*physical||unwritten))RET(EIO);
-	return ext_block_read(dir->sb,*physical,raw);
+	if((r=ext_block_read(dir->sb,*physical,raw))!=0)return r;
+	return ext_dir_csum_verify(dir,raw);
+}
+
+static int dir_block_write(ext_node*dir,uint64_t physical,uint8_t*raw){
+	ext_dir_csum_set(dir,raw);
+	return ext_block_write(dir->sb,physical,raw);
+}
+
+static uint32_t dir_tail_size(ext_super*sb){
+	return sb->ro_compat&EXT_RO_METADATA_CSUM?EXT_DIR_TAIL_SIZE:0;
 }
 
 static int dir_entry_parse(ext_node*dir,const uint8_t*raw,uint32_t logical,uint32_t offset,ext_dirloc*loc){
@@ -207,7 +217,7 @@ int ext_dir_add(ext_node*dir,const char*name,uint32_t ino,uint8_t type,ext_dirlo
 			if(unlikely((r=dir_entry_parse(dir,raw,logical,offset,&loc))!=0))goto done;
 			if(!loc.ino&&loc.rec_len>=need){
 				dir_entry_fill(dir,raw+offset,loc.rec_len,disk_name,name_len,ino,type);
-				if(unlikely((r=ext_block_write(sb,physical,raw))!=0))goto done;
+				if(unlikely((r=dir_block_write(dir,physical,raw))!=0))goto done;
 				goto found;
 			}
 			if(!loc.ino)continue;
@@ -217,7 +227,7 @@ int ext_dir_add(ext_node*dir,const char*name,uint32_t ino,uint8_t type,ext_dirlo
 			ext_put_le16(raw+offset+4,dir_rec_encode(sb,min));
 			offset+=min;
 			dir_entry_fill(dir,raw+offset,space,disk_name,name_len,ino,type);
-			if(unlikely((r=ext_block_write(sb,physical,raw))!=0))goto done;
+				if(unlikely((r=dir_block_write(dir,physical,raw))!=0))goto done;
 			goto found;
 		}
 	}
@@ -233,8 +243,8 @@ int ext_dir_add(ext_node*dir,const char*name,uint32_t ino,uint8_t type,ext_dirlo
 	}
 	memzero(raw,sb->block_size);
 	offset=0;
-	dir_entry_fill(dir,raw,sb->block_size,disk_name,name_len,ino,type);
-	if(unlikely((r=ext_block_write(sb,physical,raw))!=0))goto done;
+	dir_entry_fill(dir,raw,sb->block_size-dir_tail_size(sb),disk_name,name_len,ino,type);
+	if(unlikely((r=dir_block_write(dir,physical,raw))!=0))goto done;
 	dir->size=(uint64_t)(logical+1)*sb->block_size;
 	if(unlikely((r=ext_inode_sync(dir))!=0))goto done;
 found:
@@ -242,8 +252,8 @@ found:
 		memzero(out,sizeof(*out));
 		out->ino=ino,out->logical=logical,out->offset=offset;
 		out->rec_len=dir_rec_decode(sb,ext_get_le16(raw+offset+4));
-		out->name_len=(uint8_t)name_len,out->file_type=type;
-		memcpy(out->name,disk_name,name_len);
+		out->name_len=(uint8_t)strlen(name),out->file_type=type;
+		strlcpy(out->name,name,sizeof(out->name));
 	}
 	r=0;
 done:
@@ -277,7 +287,7 @@ int ext_dir_delete(ext_node*dir,const ext_dirloc*loc){
 		uint32_t prev_rec=dir_rec_decode(sb,ext_get_le16(raw+prev+4));
 		ext_put_le16(raw+prev+4,dir_rec_encode(sb,prev_rec+cur.rec_len));
 	}else ext_put_le32(raw+offset,0);
-	r=ext_block_write(sb,physical,raw);
+	r=dir_block_write(dir,physical,raw);
 done:
 	free(raw);
 	return r;
@@ -299,7 +309,7 @@ int ext_dir_replace(ext_node*dir,const ext_dirloc*loc,uint32_t ino,uint8_t type)
 	if(!r){
 		ext_put_le32(raw+loc->offset,ino);
 		if(sb->has_filetype)raw[loc->offset+7]=type;
-		r=ext_block_write(sb,physical,raw);
+		r=dir_block_write(dir,physical,raw);
 	}
 	free(raw);
 	return r;
@@ -451,6 +461,7 @@ int ext_symlink_cb(file*parent,file**out,const char*name,const char*target,const
 	ext_dirloc found;
 	file*fo=NULL;
 	bool invalid;
+	bool tx=false;
 	int r;
 	invalid=!parent||!out||!name||!name[0]||!target||!target[0]||!sb||!dir||!perm;
 	if(unlikely(invalid))RET(EINVAL);
@@ -464,6 +475,8 @@ int ext_symlink_cb(file*parent,file**out,const char*name,const char*target,const
 		r=ENOKEY;
 		goto done;
 	}
+	if(unlikely((r=ext_txn_begin(sb))!=0))goto done;
+	tx=true;
 	r=ext_dir_find(dir,name,&found);
 	if(!r){
 		r=EEXIST;
@@ -489,6 +502,10 @@ rollback:
 done:
 	if(fo)file_unref(fo);
 	if(node)ext_node_unref_locked(node);
+	if(tx){
+		if(!r)r=ext_txn_commit(sb);
+		else ext_txn_abort(sb);
+	}
 	mutex_unlock(&sb->lock);
 	return r;
 }
@@ -592,9 +609,10 @@ static int init_new_directory(ext_node*node,uint32_t parent){
 	dir_entry_fill(node,raw,ext_dir_min_rec(1),".",1,node->ino,EXT_FT_DIR);
 	dir_entry_fill(
 		node,raw+ext_dir_min_rec(1),
-		sb->block_size-ext_dir_min_rec(1),"..",2,parent,EXT_FT_DIR
+		sb->block_size-dir_tail_size(sb)-ext_dir_min_rec(1),
+		"..",2,parent,EXT_FT_DIR
 	);
-	r=ext_block_write(sb,physical,raw);
+	r=dir_block_write(node,physical,raw);
 	free(raw);
 	if(r)return r;
 	node->size=sb->block_size,node->map_blocks=1;
@@ -608,6 +626,7 @@ int ext_create_cb(file*parent,file**out,const char*name,file_flag flag,const fil
 	file*fo=NULL;
 	bool directory=has_bit(flag,FILE_DIR);
 	uint16_t disk_mode;
+	bool tx=false;
 	int r;
 	if(unlikely(!parent||!out||!name||!name[0]||!sb||!dir||!perm))RET(EINVAL);
 	disk_mode=(uint16_t)((perm->mode&07777)|(directory?S_IFDIR:S_IFREG));
@@ -621,6 +640,8 @@ int ext_create_cb(file*parent,file**out,const char*name,file_flag flag,const fil
 		r=ENOKEY;
 		goto done;
 	}
+	if(unlikely((r=ext_txn_begin(sb))!=0))goto done;
+	tx=true;
 	r=ext_dir_find(dir,name,&found);
 	if(!r){
 		r=EEXIST;
@@ -654,6 +675,10 @@ rollback:
 done:
 	if(fo)file_unref(fo);
 	if(node)ext_node_unref_locked(node);
+	if(tx){
+		if(!r)r=ext_txn_commit(sb);
+		else ext_txn_abort(sb);
+	}
 	mutex_unlock(&sb->lock);
 	return r;
 }

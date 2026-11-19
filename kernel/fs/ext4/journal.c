@@ -1,0 +1,452 @@
+/*
+ * Copyright (C) 2026 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Minimal JBD2 replay and ordered metadata transactions.
+ */
+
+#include"ext4.h"
+
+#define JBD2_MAGIC_NUMBER          0xc03b3998U
+#define JBD2_DESCRIPTOR_BLOCK      1U
+#define JBD2_COMMIT_BLOCK          2U
+#define JBD2_SUPERBLOCK_V1         3U
+#define JBD2_SUPERBLOCK_V2         4U
+#define JBD2_REVOKE_BLOCK          5U
+#define JBD2_FLAG_ESCAPE           1U
+#define JBD2_FLAG_SAME_UUID        2U
+#define JBD2_FLAG_LAST_TAG         8U
+#define JBD2_FEATURE_INCOMPAT_REVOKE 0x1U
+#define JBD2_FEATURE_INCOMPAT_64BIT  0x2U
+#define JBD2_FEATURE_INCOMPAT_ASYNC  0x4U
+#define JBD2_FEATURE_INCOMPAT_CSUM2  0x8U
+#define JBD2_FEATURE_INCOMPAT_CSUM3  0x10U
+#define JBD2_FEATURE_INCOMPAT_FAST  0x20U
+#define JBD2_SUPPORTED_INCOMPAT     (JBD2_FEATURE_INCOMPAT_REVOKE|\
+	JBD2_FEATURE_INCOMPAT_64BIT)
+
+typedef struct replay_entry{
+	uint64_t home;
+	uint32_t log;
+	uint16_t flags;
+}replay_entry;
+
+typedef struct replay_state{
+	replay_entry*entries;
+	size_t entry_count;
+	size_t entry_capacity;
+	uint64_t*revoked;
+	size_t revoke_count;
+	size_t revoke_capacity;
+}replay_state;
+
+static uint32_t ext_be32(const void*p){
+	const uint8_t*b=p;
+	return ((uint32_t)b[0]<<24)|((uint32_t)b[1]<<16)|
+		((uint32_t)b[2]<<8)|b[3];
+}
+
+static uint16_t ext_be16(const void*p){
+	const uint8_t*b=p;
+	return (uint16_t)(((uint16_t)b[0]<<8)|b[1]);
+}
+
+static void ext_put_be16(void*p,uint16_t v){
+	uint8_t*b=p;
+	b[0]=(uint8_t)(v>>8),b[1]=(uint8_t)v;
+}
+
+static void ext_put_be32(void*p,uint32_t v){
+	uint8_t*b=p;
+	b[0]=(uint8_t)(v>>24),b[1]=(uint8_t)(v>>16);
+	b[2]=(uint8_t)(v>>8),b[3]=(uint8_t)v;
+}
+
+static uint32_t ext_journal_next(ext_super*sb,uint32_t block){
+	if(++block>=sb->journal_maxlen)block=sb->journal_first;
+	return block;
+}
+
+static int ext_journal_map(ext_super*sb,uint32_t logical,uint64_t*physical){
+	bool unwritten;
+	int r;
+	if(unlikely(!sb->journal||logical>=sb->journal_maxlen))RET(EIO);
+	if(unlikely((uint64_t)logical*sb->block_size>=sb->journal->size))RET(EIO);
+	if(unlikely((r=ext_map_block(sb->journal,logical,false,physical,&unwritten))!=0)){
+		log_error("cannot map journal block %u: %s",logical,strerror(r));
+		RET(EIO);
+	}
+	if(unlikely(!*physical||unwritten)){
+		log_error("journal block %u is a hole",logical);
+		RET(EIO);
+	}
+	return 0;
+}
+
+static int ext_journal_read(ext_super*sb,uint32_t logical,void*data){
+	uint64_t physical;
+	int r;
+	if((r=ext_journal_map(sb,logical,&physical))!=0)return r;
+	if((r=ext_block_read(sb,physical,data))!=0)
+		log_error("cannot read journal block %u at %llu: %s",logical,
+			(unsigned long long)physical,strerror(r));
+	return r;
+}
+
+static int ext_journal_write(ext_super*sb,uint32_t logical,const void*data){
+	uint64_t physical;
+	int r;
+	if((r=ext_journal_map(sb,logical,&physical))!=0)return r;
+	return ext_block_write_direct(sb,physical,data);
+}
+
+static int ext_journal_super_write(ext_super*sb,uint32_t start,uint32_t sequence){
+	uint8_t*raw;
+	int r;
+	if(unlikely(!(raw=malloc(sb->block_size))))RET(ENOMEM);
+	if((r=ext_journal_read(sb,0,raw))==0){
+		ext_put_be32(raw+24,sequence);
+		ext_put_be32(raw+28,start);
+		ext_put_be32(raw+92,0);
+		r=ext_journal_write(sb,0,raw);
+	}
+	free(raw);
+	return r;
+}
+
+int ext_journal_open(ext_super*sb,uint32_t inum){
+	uint8_t*raw=NULL;
+	uint32_t magic,type;
+	int r;
+	if(unlikely(!sb||!inum))RET(EINVAL);
+	if(unlikely((r=ext_node_get(sb,inum,0,NULL,&sb->journal))!=0)){
+		log_error("cannot read journal inode %u",inum);
+		RET(EIO);
+	}
+	if(unlikely(!S_ISREG(sb->journal->mode)||sb->journal->size<sb->block_size)){
+		log_error("journal inode has mode %#x size %llu",
+			sb->journal->mode,(unsigned long long)sb->journal->size);
+		r=EINVAL;
+		goto fail;
+	}
+	sb->journal_maxlen=(uint32_t)MIN(sb->journal->size/sb->block_size,
+		(uint64_t)UINT32_MAX);
+	if(unlikely(!(raw=malloc(sb->block_size)))){r=ENOMEM;goto fail;}
+	if(unlikely((r=ext_journal_read(sb,0,raw))!=0)){
+		log_error("cannot read journal superblock: %s",strerror(r));
+		goto fail;
+	}
+	magic=ext_be32(raw);
+	type=ext_be32(raw+4);
+	if(unlikely(magic!=JBD2_MAGIC_NUMBER||
+		(type!=JBD2_SUPERBLOCK_V1&&type!=JBD2_SUPERBLOCK_V2))){
+		log_error("journal header magic %#x type %u",magic,type);
+		r=EINVAL;
+		goto fail;
+	}
+	sb->journal_block_size=ext_be32(raw+12);
+	sb->journal_maxlen=ext_be32(raw+16);
+	sb->journal_first=ext_be32(raw+20);
+	sb->journal_sequence=ext_be32(raw+24);
+	sb->journal_start=ext_be32(raw+28);
+	sb->journal_features=type==JBD2_SUPERBLOCK_V2?ext_be32(raw+40):0;
+	if(unlikely(sb->journal_block_size!=sb->block_size||
+		!sb->journal_maxlen||sb->journal_maxlen>
+		sb->journal->size/sb->block_size||
+		sb->journal_first<1||sb->journal_first>=sb->journal_maxlen)){
+		log_error("journal geometry block %u maxlen %u first %u size %llu",
+			sb->journal_block_size,sb->journal_maxlen,sb->journal_first,
+			(unsigned long long)sb->journal->size);
+		r=EINVAL;
+		goto fail;
+	}
+	if(unlikely(sb->journal_features&~JBD2_SUPPORTED_INCOMPAT)){
+		log_warn("ext4 journal uses unsupported features %#x",
+			sb->journal_features);
+		r=ENOTSUP;
+		goto fail;
+	}
+	if(type==JBD2_SUPERBLOCK_V2&&
+		(ext_be32(raw+36)||ext_be32(raw+44))){
+		log_warn("ext4 journal checksum features are not supported");
+		r=ENOTSUP;
+		goto fail;
+	}
+	if(type==JBD2_SUPERBLOCK_V2&&ext_be32(raw+64)&&
+		memcmp(raw+48,sb->raw_super+104,16)){
+		log_error("journal UUID does not match the filesystem");
+		r=EINVAL;
+		goto fail;
+	}
+	sb->journal_inum=inum;
+	sb->has_journal=true;
+	free(raw);
+	return 0;
+fail:
+	free(raw);
+	ext_journal_release(sb);
+	return r;
+}
+
+static int replay_add_entry(replay_state*state,uint64_t home,uint32_t log,uint16_t flags){
+	replay_entry*entries;
+	size_t capacity;
+	if(state->entry_count>=state->entry_capacity){
+		capacity=state->entry_capacity?state->entry_capacity*2U:64U;
+		if(unlikely(!(entries=realloc(state->entries,capacity*sizeof(*entries)))))
+			RET(ENOMEM);
+		state->entries=entries,state->entry_capacity=capacity;
+	}
+	state->entries[state->entry_count++]=(replay_entry){
+		.home=home,.log=log,.flags=flags,
+	};
+	return 0;
+}
+
+static int replay_add_revoke(replay_state*state,uint64_t block){
+	uint64_t*revoked;
+	size_t capacity;
+	if(state->revoke_count>=state->revoke_capacity){
+		capacity=state->revoke_capacity?state->revoke_capacity*2U:32U;
+		if(unlikely(!(revoked=realloc(state->revoked,capacity*sizeof(*revoked)))))
+			RET(ENOMEM);
+		state->revoked=revoked,state->revoke_capacity=capacity;
+	}
+	state->revoked[state->revoke_count++]=block;
+	return 0;
+}
+
+static bool replay_revoked(const replay_state*state,uint64_t block){
+	for(size_t i=0;i<state->revoke_count;i++)
+		if(state->revoked[i]==block)return true;
+	return false;
+}
+
+static int replay_descriptor(ext_super*sb,const uint8_t*raw,uint32_t*logical,
+uint64_t*consumed,uint64_t usable,replay_state*state){
+	uint32_t data=*logical,tag_size=sb->journal_features&
+		JBD2_FEATURE_INCOMPAT_64BIT?12U:8U;
+	size_t offset=12,limit=sb->block_size;
+	bool last=false;
+	while(offset+tag_size<=limit){
+		const uint8_t*tag=raw+offset;
+		uint16_t flags=ext_be16(tag+6);
+		uint64_t home=ext_be32(tag);
+		int r;
+		if(sb->journal_features&JBD2_FEATURE_INCOMPAT_64BIT)
+			home|=(uint64_t)ext_be32(tag+8)<<32;
+		if(home>=sb->blocks_count)return EIO;
+		if((r=replay_add_entry(state,home,data,flags))!=0)return r;
+		data=ext_journal_next(sb,data);
+		if(unlikely(++*consumed>usable))RET(EIO);
+		offset+=tag_size;
+		if(!(flags&JBD2_FLAG_SAME_UUID)){
+			if(offset+16>limit)return EIO;
+			offset+=16;
+		}
+		if(flags&JBD2_FLAG_LAST_TAG){
+			last=true;
+			break;
+		}
+	}
+	if(!last)return EIO;
+	*logical=data;
+	return 0;
+}
+
+static int replay_revokes(ext_super*sb,const uint8_t*raw,replay_state*state){
+	uint32_t count=ext_be32(raw+8),offset=12,record=4;
+	if(count<offset||count>sb->block_size)return EIO;
+	if(sb->journal_features&JBD2_FEATURE_INCOMPAT_64BIT)record=8;
+	if(unlikely((count-offset)%record))RET(EIO);
+	while(offset+record<=count){
+		uint64_t block;
+		if(record==8)
+			block=((uint64_t)ext_be32(raw+offset)<<32)|
+				ext_be32(raw+offset+4);
+		else block=ext_be32(raw+offset);
+		if(replay_add_revoke(state,block)!=0)return ENOMEM;
+		offset+=record;
+	}
+	return 0;
+}
+
+static int replay_apply(ext_super*sb,replay_state*state){
+	uint8_t*raw=NULL;
+	int r=0;
+	if(unlikely(!(raw=malloc(sb->block_size))))RET(ENOMEM);
+	for(size_t i=0;i<state->entry_count;i++){
+		replay_entry*entry=&state->entries[i];
+		if(replay_revoked(state,entry->home))continue;
+		if(unlikely((r=ext_journal_read(sb,entry->log,raw))!=0))break;
+		if(entry->flags&JBD2_FLAG_ESCAPE)ext_put_be32(raw,JBD2_MAGIC_NUMBER);
+		if(unlikely((r=ext_block_write_direct(sb,entry->home,raw))!=0))break;
+	}
+	if(!r)r=ext_flush_media(sb);
+	free(raw);
+	return r;
+}
+
+int ext_journal_replay(ext_super*sb){
+	replay_state state={0};
+	uint8_t*raw=NULL;
+	uint32_t logical,sequence,next_sequence;
+	uint64_t consumed=0,usable;
+	size_t committed_entries=0,committed_revokes=0;
+	int r=0;
+	if(unlikely(!sb||!sb->has_journal))RET(EINVAL);
+	if(!sb->journal_start)return 0;
+	if(unlikely(sb->journal_start<sb->journal_first||
+		sb->journal_start>=sb->journal_maxlen))RET(EIO);
+	if(unlikely(!(raw=malloc(sb->block_size))))RET(ENOMEM);
+	usable=sb->journal_maxlen-sb->journal_first;
+	logical=sb->journal_start,sequence=sb->journal_sequence;
+	next_sequence=sequence;
+	for(;;){
+		uint32_t magic,type,seq;
+		if(consumed>=usable)break;
+		if(unlikely((r=ext_journal_read(sb,logical,raw))!=0))goto out;
+		consumed++;
+		logical=ext_journal_next(sb,logical);
+		magic=ext_be32(raw),type=ext_be32(raw+4),seq=ext_be32(raw+8);
+		if(magic!=JBD2_MAGIC_NUMBER||seq!=sequence)break;
+		if(type==JBD2_DESCRIPTOR_BLOCK){
+			if(unlikely((r=replay_descriptor(sb,raw,&logical,&consumed,
+				usable,&state))!=0))
+				goto out;
+			continue;
+		}
+		if(type==JBD2_REVOKE_BLOCK){
+			if(unlikely((r=replay_revokes(sb,raw,&state))!=0))goto out;
+			continue;
+		}
+		if(type==JBD2_COMMIT_BLOCK){
+			committed_entries=state.entry_count;
+			committed_revokes=state.revoke_count;
+			if(sequence==UINT32_MAX)sequence=1;
+			else sequence++;
+			next_sequence=sequence;
+			continue;
+		}
+		break;
+	}
+	if(state.entry_count>committed_entries)state.entry_count=committed_entries;
+	if(state.revoke_count>committed_revokes)state.revoke_count=committed_revokes;
+	if(state.entry_count&&(r=replay_apply(sb,&state))!=0)goto out;
+	sb->journal_sequence=next_sequence;
+	sb->journal_start=0;
+	r=ext_journal_super_write(sb,0,next_sequence);
+	if(!r)r=ext_flush_media(sb);
+out:
+	free(state.entries);
+	free(state.revoked);
+	free(raw);
+	return r;
+}
+
+static bool journal_needs_escape(const uint8_t*data){
+	return ext_be32(data)==JBD2_MAGIC_NUMBER;
+}
+
+static int journal_commit(ext_super*sb){
+	uint32_t tag_size=sb->journal_features&JBD2_FEATURE_INCOMPAT_64BIT?12U:8U;
+	uint32_t per_block=(sb->block_size-12U)/tag_size;
+	uint32_t descriptors=(uint32_t)((sb->tx_count+per_block-1U)/per_block);
+	uint32_t need=descriptors+(uint32_t)sb->tx_count+1U;
+	uint32_t logical=sb->journal_first,sequence=sb->journal_sequence;
+	uint8_t*raw=NULL,*data=NULL;
+	int r;
+	if(unlikely(!sb->tx_count))return 0;
+	if(!per_block)RET(EINVAL);
+	if(need>sb->journal_maxlen-sb->journal_first)RET(ENOSPC);
+	if((r=ext_flush_media(sb))!=0)return r;
+	if((r=ext_journal_super_write(sb,sb->journal_first,sequence))!=0)return r;
+	if((r=ext_flush_media(sb))!=0)return r;
+	if(unlikely(!(raw=malloc(sb->block_size))))RET(ENOMEM);
+	if(unlikely(!(data=malloc(sb->block_size)))){free(raw);RET(ENOMEM);}
+	for(size_t first=0;first<sb->tx_count;first+=per_block){
+		size_t count=MIN((size_t)per_block,sb->tx_count-first);
+		memzero(raw,sb->block_size);
+		ext_put_be32(raw,JBD2_MAGIC_NUMBER);
+		ext_put_be32(raw+4,JBD2_DESCRIPTOR_BLOCK);
+		ext_put_be32(raw+8,sequence);
+		for(size_t i=0;i<count;i++){
+			ext_tx_block*tx=&sb->tx_blocks[first+i];
+			uint8_t*tag=raw+12+i*tag_size;
+			uint16_t flags=JBD2_FLAG_SAME_UUID;
+			if(journal_needs_escape(tx->data))flags|=JBD2_FLAG_ESCAPE;
+			if(i+1==count)flags|=JBD2_FLAG_LAST_TAG;
+			ext_put_be32(tag,(uint32_t)tx->block);
+			ext_put_be16(tag+6,flags);
+			if(tag_size==12)ext_put_be32(tag+8,(uint32_t)(tx->block>>32));
+		}
+		if((r=ext_journal_write(sb,logical++,raw))!=0)goto out;
+		for(size_t i=0;i<count;i++){
+			ext_tx_block*tx=&sb->tx_blocks[first+i];
+			if(journal_needs_escape(tx->data)){
+				memcpy(data,tx->data,sb->block_size);
+				memzero(data,4);
+				r=ext_journal_write(sb,logical++,data);
+			}else r=ext_journal_write(sb,logical++,tx->data);
+			if(r)goto out;
+		}
+	}
+	memzero(raw,sb->block_size);
+	ext_put_be32(raw,JBD2_MAGIC_NUMBER);
+	ext_put_be32(raw+4,JBD2_COMMIT_BLOCK);
+	ext_put_be32(raw+8,sequence);
+	if((r=ext_journal_write(sb,logical++,raw))!=0)goto out;
+	if((r=ext_flush_media(sb))!=0)goto out;
+	for(size_t i=0;i<sb->tx_count;i++)
+		if((r=ext_block_write_direct(sb,sb->tx_blocks[i].block,
+			sb->tx_blocks[i].data))!=0)goto out;
+	if((r=ext_flush_media(sb))!=0)goto out;
+	if(sequence==UINT32_MAX)sequence=1;
+	else sequence++;
+	if((r=ext_journal_super_write(sb,0,sequence))!=0)goto out;
+	r=ext_flush_media(sb);
+	sb->journal_sequence=sequence,sb->journal_start=0;
+out:
+	free(raw);
+	free(data);
+	if(r)sb->read_only=true;
+	return r;
+}
+
+static void ext_txn_clear(ext_super*sb){
+	for(size_t i=0;i<sb->tx_count;i++)free(sb->tx_blocks[i].data);
+	free(sb->tx_blocks);
+	sb->tx_blocks=NULL;
+	sb->tx_count=0;
+	sb->tx_capacity=0;
+}
+
+int ext_txn_begin(ext_super*sb){
+	if(unlikely(!sb))RET(EINVAL);
+	if(unlikely(sb->txn_depth==UINT_MAX))RET(EOVERFLOW);
+	sb->txn_depth++;
+	return 0;
+}
+
+int ext_txn_commit(ext_super*sb){
+	int r=0;
+	if(unlikely(!sb||!sb->txn_depth))RET(EINVAL);
+	if(--sb->txn_depth)return 0;
+	if(sb->journal_active&&sb->tx_count)r=journal_commit(sb);
+	ext_txn_clear(sb);
+	return r;
+}
+
+void ext_txn_abort(ext_super*sb){
+	if(unlikely(!sb||!sb->txn_depth))return;
+	if(!--sb->txn_depth)ext_txn_clear(sb);
+}
+
+void ext_journal_release(ext_super*sb){
+	if(!sb||!sb->journal)return;
+	ext_node_unref_locked(sb->journal);
+	sb->journal=NULL;
+	sb->has_journal=false;
+	sb->journal_active=false;
+}

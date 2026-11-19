@@ -59,60 +59,82 @@ void file_fd_unref(file*f){
 	if(last&&f->ops&&f->ops->last_fd)f->ops->last_fd(f);
 }
 
-void file_unref(file*f){
-	if(unlikely(!f))return;
-	int left;
-	void(*ref_changed)(void);
-	file*parent;
-	filesystem*fs;
-	file*alias;
-	struct mount_entry*mount;
-	bool borrowed_fs;
-	fs_driver*drv;
-	spinlock_lock(&fs_lock);
-	if(WARN_ON(f->refcnt<=0)){
-		spinlock_unlock(&fs_lock);
-		return;
-	}
-	ref_changed=f->ref_changed;
-	left=--f->refcnt;
-	spinlock_unlock(&fs_lock);
-	if(ref_changed)ref_changed();
-	if(left!=0)return;
-	file_flock_release(f);
-	file_record_release(f);
-	security_file_free(f);
-	security_blob_free(f->security);
-	// give the driver a chance to release fo->userdata before we go
-	/* ops owns state for this open; alias_of only protects shared state below */
-	if(f->ops&&f->ops->close)f->ops->close(f);
-	if(!f->alias_of&&(f->userdata||f->private)&&
-		(drv=file_driver(f))&&drv->fs_close)drv->fs_close(f);
-	file_write_access_drop(f);
-	/*
-	 * Take the references we own out of the object before freeing it, then
-	 * drop them. Releasing a parent can free it in turn, so this walks up
-	 * the path as far as it needs to, but never touches freed memory.
-	 */
-	parent=f->parent,fs=f->fs;
-	alias=f->alias_of;
-	struct inode*inode=f->f_inode;
-	mount=f->mount;
-	borrowed_fs=f->fs_borrowed;
-	f->parent=NULL,f->fs=NULL,f->alias_of=NULL;
-	f->userdata=NULL,f->private=NULL,f->ops=NULL;
-	mm_mem_free(f);
-	iput(inode);
-	file_mount_put(mount);
-	if(alias){
+static int file_unref_internal(file*f,bool log_deferred){
+	int first_error=0,r;
+	file*work=f;
+	while(work){
+		int left,file_error=0;
+		void(*ref_changed)(void);
+		file*parent,*alias;
+		filesystem*fs;
+		struct inode*inode;
+		struct mount_entry*mount;
+		bool borrowed_fs;
+		fs_driver*drv;
+		f=work;
+		work=f->release_next;
+		f->release_next=NULL;
 		spinlock_lock(&fs_lock);
-		WARN_ON(!alias->alias_users);
-		if(alias->alias_users)alias->alias_users--;
+		if(WARN_ON(f->refcnt<=0)){
+			spinlock_unlock(&fs_lock);
+			if(!first_error)first_error=EINVAL;
+			continue;
+		}
+		ref_changed=f->ref_changed;
+		left=--f->refcnt;
 		spinlock_unlock(&fs_lock);
-		file_unref(alias);
+		if(ref_changed)ref_changed();
+		if(left!=0)continue;
+		file_flock_release(f);
+		file_record_release(f);
+		security_file_free(f);
+		security_blob_free(f->security);
+		/* ops owns state for this open; alias_of only protects shared state below */
+		if(f->ops&&f->ops->close){
+			r=f->ops->close(f);
+			if(r)file_error=r;
+		}
+		if(!f->alias_of&&(f->userdata||f->private)&&
+			(drv=file_driver(f))&&drv->fs_close){
+			r=drv->fs_close(f);
+			if(r&&!file_error)file_error=r;
+		}
+		if(file_error&&!first_error)first_error=file_error;
+		if(log_deferred&&file_error)
+			log_error("file: deferred close of %s failed: %s",
+				f->name[0]?f->name:"<anonymous>",strerror(file_error));
+		file_write_access_drop(f);
+		/* Detach owned references before freeing; the work list drains them iteratively. */
+		parent=f->parent,fs=f->fs;
+		alias=f->alias_of;
+		inode=f->f_inode;
+		mount=f->mount;
+		borrowed_fs=f->fs_borrowed;
+		f->parent=NULL,f->fs=NULL,f->alias_of=NULL;
+		f->userdata=NULL,f->private=NULL,f->ops=NULL;
+		mm_mem_free(f);
+		iput(inode);
+		file_mount_put(mount);
+		/* Push parent first so an alias is handled before it, as before. */
+		if(parent)parent->release_next=work,work=parent;
+		if(alias){
+			spinlock_lock(&fs_lock);
+			WARN_ON(!alias->alias_users);
+			if(alias->alias_users)alias->alias_users--;
+			spinlock_unlock(&fs_lock);
+			alias->release_next=work,work=alias;
+		}
+		if(fs&&!borrowed_fs)filesystem_unref(fs);
 	}
-	if(fs&&!borrowed_fs)filesystem_unref(fs);
-	if(parent)file_unref(parent);
+	return first_error;
+}
+
+int file_unref_close(file*f){
+	return file_unref_internal(f,false);
+}
+
+void file_unref(file*f){
+	(void)file_unref_internal(f,true);
 }
 
 file*file_new(void){

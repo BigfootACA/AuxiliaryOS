@@ -257,7 +257,7 @@ int ext_file_read(file*fo,void*buff,size_t len,size_t*done,off_t*pos){
 	if(unlikely(ext_node_is_dir(node)))RET(EISDIR);
 	if(unlikely(ext_node_is_symlink(node)))RET(EINVAL);
 	*done=0;
-	mutex_lock(&sb->lock);
+	mutex_lock_uninterruptible(&sb->lock);
 	if((r=ext_crypt_prepare(node,true,&key)))goto out;
 	offset=(uint64_t)start;
 	if(offset>=node->size)goto out;
@@ -321,6 +321,7 @@ int ext_file_write(
 	bool pending=false;
 	size_t total=0,inside,chunk;
 	off_t start=file_io_offset(fo,pos);
+	bool tx=false;
 	int r=0,sync_r;
 	if(unlikely(!fo||!buff||!done||!sb||!node||start<0))RET(EINVAL);
 	if(unlikely(ext_node_is_dir(node)))RET(EISDIR);
@@ -333,6 +334,8 @@ int ext_file_write(
 	}
 	if((r=ext_crypt_prepare(node,true,&key)))goto out;
 	if(!len)goto out;
+	if(unlikely((r=ext_txn_begin(sb))!=0))goto out;
+	tx=true;
 	offset=(uint64_t)start;
 	if(unlikely((uint64_t)len>UINT64_MAX-offset)){
 		r=EFBIG;
@@ -393,6 +396,10 @@ int ext_file_write(
 	}
 	file_io_advance(fo,pos,total),*done=total;
 out:
+	if(tx){
+		if(!r)r=ext_txn_commit(sb);
+		else ext_txn_abort(sb);
+	}
 	fscrypt_inode_destroy(key);
 	mutex_unlock(&sb->lock);
 	if(total&&fo->f_mapping)
@@ -409,6 +416,7 @@ int ext_file_truncate(file*fo,uint64_t size){
 	size_t inside,zero_len;
 	uint8_t*zero=NULL;
 	bool unwritten;
+	bool tx=false;
 	int r=0;
 	if(unlikely(!fo||!sb||!node))RET(EINVAL);
 	if(unlikely(ext_node_is_dir(node)))RET(EISDIR);
@@ -420,6 +428,8 @@ int ext_file_truncate(file*fo,uint64_t size){
 		goto out;
 	}
 	if((r=ext_crypt_prepare(node,true,&key)))goto out;
+	if(unlikely((r=ext_txn_begin(sb))!=0))goto out;
+	tx=true;
 	old=node->size;
 	if(size==old)goto out;
 	if(size&&(uint64_t)(size-1)/sb->block_size>UINT32_MAX){
@@ -465,6 +475,10 @@ int ext_file_truncate(file*fo,uint64_t size){
 	}
 	if(!size||tail<node->map_blocks)r=ext_drop_blocks(node,tail,size==0);
 out:
+	if(tx){
+		if(!r)r=ext_txn_commit(sb);
+		else ext_txn_abort(sb);
+	}
 	fscrypt_inode_destroy(key);
 	free(zero);
 	if(fo->f_mapping){
@@ -490,7 +504,7 @@ int ext_file_get_size64(file*fo,uint64_t*size){
 	ext_super*sb=ext_file_super(fo);
 	ext_node*node=ext_file_node(fo);
 	if(unlikely(!fo||!size||!sb||!node))RET(EINVAL);
-	mutex_lock(&sb->lock);
+	mutex_lock_uninterruptible(&sb->lock);
 	*size=node->size;
 	mutex_unlock(&sb->lock);
 	return 0;

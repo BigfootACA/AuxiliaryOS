@@ -699,6 +699,5 @@ int file_open_from_root(
 
 int file_close(file*fo){
 	if(unlikely(!fo))RET(EINVAL);
-	file_unref(fo);
-	return 0;
+	return file_unref_close(fo);
 }

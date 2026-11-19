@@ -1,0 +1,66 @@
+# ext2/ext3/ext4 support
+
+The ext driver mounts every volume read-only unless the caller supplies the
+`rw` mount option. Writable ext3/ext4 volumes also require `data=ordered`
+(the default); `data=journal`, `data=writeback` and `norecovery` keep the
+volume read-only. An unsupported write feature never falls back to writing:
+the driver mounts read-only and logs the reason.
+
+## Feature matrix
+
+| Feature | Read | Write | Notes |
+|---|---|---|---|
+| ext2 direct/indirect blocks | yes | yes | no journal is present |
+| extents (`extent`) | yes | yes | inode-root leaf extents only |
+| extent index trees | yes | no | depth above zero is read-only |
+| 64-bit block numbers (`64bit`) | yes | yes | 64-byte descriptors |
+| `flex_bg` | yes | yes | block placement is not optimised |
+| `large_file`, `huge_file` | yes | yes | existing flag semantics preserved |
+| `dir_index` | yes | yes | indexed lookup is linear; mutation clears the index flag |
+| `dir_nlink` | yes | yes | subdirectory count still saturates at 16 bits |
+| `has_journal` | yes | yes | JBD2 replay plus ordered metadata logging |
+| JBD2 64-bit blocks and revoke records | yes | no | replay accepts them; new records do not use them |
+| `metadata_csum` | yes | yes | super, group, bitmap, inode, directory and extent-root checksums |
+| `metadata_csum_seed` | yes | yes | explicit seed is honoured |
+| old `uninit_bg`/`gdt_csum` | yes | no | checksum upgrade is not implemented |
+| `orphan_file` | yes | no | orphan-file recovery is not implemented |
+| `inline_data` | no | no | inode data is not decoded |
+| `bigalloc` | no | no | cluster allocation is not implemented |
+| `meta_bg` | no | no | descriptor layout differs |
+| `quota`, `project` enforcement | read | no | quota metadata is preserved only on read-only mounts |
+| `encrypt`, `casefold`, `verity` | no | no | unsupported filesystem state |
+| `ea_inode`, `dirdata`, `large_dir` | no | no | unsupported inode/directory formats |
+
+`dir_index` mutation converts the directory to the linear format before the
+first change. This is valid on disk but can make a large directory slower.
+
+## Journal behaviour
+
+On a writable mount the driver replays a non-empty internal journal before
+attaching the root inode. It then sets `RECOVER`, performs ordered metadata
+transactions, checkpoints each committed transaction, and clears `RECOVER`
+on clean unmount. A transaction writes its metadata to the journal, flushes
+the commit record, writes the home blocks, and only then advances the journal
+tail. File data is flushed before metadata commit, so a crash cannot publish
+metadata that points at unwritten file data.
+
+Replay accepts JBD2 descriptor, commit and revoke blocks. Journal checksum
+features, async commit and fast commit are not implemented; volumes carrying
+those journal features mount read-only.
+
+## Checksums
+
+All checksums use CRC32C. The superblock seed is either the recorded
+`s_checksum_seed` or CRC32C of the filesystem UUID. The driver updates the
+superblock checksum, group descriptor checksum, block and inode bitmap
+checksums, inode checksum, directory-block checksums, and the checksum of
+extent roots stored in the inode. Checksum mismatches are reported as
+`EIO`, never silently repaired.
+
+## Deliberate limits
+
+The write path is a small, synchronous subset for automatic installation:
+allocation, file and directory creation/removal, sparse writes, truncation,
+rename, timestamps and clean journaling. It does not implement online resize,
+uninit groups, indexed extent insertion, delayed allocation, quota updates,
+extended-attribute mutation or external journals.

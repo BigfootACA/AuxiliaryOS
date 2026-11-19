@@ -12,27 +12,61 @@ static uint64_t ext_desc_offset(ext_super*sb,uint32_t group){
 	return (uint64_t)(sb->first_data_block+1)*sb->block_size+(uint64_t)group*sb->desc_size;
 }
 
+static int ext_bitmap_csums(ext_super*sb,uint32_t group,uint8_t*raw){
+	ext_group*g=&sb->groups[group];
+	uint8_t*bitmap;
+	uint32_t csum;
+	int r;
+	if(!(sb->ro_compat&EXT_RO_METADATA_CSUM))return 0;
+	if(unlikely(!(bitmap=malloc(sb->block_size))))RET(ENOMEM);
+	r=ext_block_read(sb,g->block_bitmap,bitmap);
+	if(!r){
+		csum=ext_crc32c(sb->csum_seed,bitmap,sb->blocks_per_group/8U);
+		ext_put_le16(raw+24,(uint16_t)csum);
+		if(sb->desc_size>=58)ext_put_le16(raw+56,(uint16_t)(csum>>16));
+	}
+	if(!r)r=ext_block_read(sb,g->inode_bitmap,bitmap);
+	if(!r){
+		csum=ext_crc32c(sb->csum_seed,bitmap,sb->inodes_per_group/8U);
+		ext_put_le16(raw+26,(uint16_t)csum);
+		if(sb->desc_size>=60)ext_put_le16(raw+58,(uint16_t)(csum>>16));
+	}
+	free(bitmap);
+	return r;
+}
+
 int ext_group_sync(ext_super*sb,uint32_t group){
-	uint8_t*raw;
+	uint8_t*block,*raw;
+	uint64_t off;
+	uint32_t inside;
 	ext_group*g;
 	int r;
 	if(unlikely(!sb||group>=sb->group_count))RET(EINVAL);
 	if(unlikely(sb->read_only))RET(EROFS);
 	g=&sb->groups[group];
-	if(unlikely(!(raw=malloc(sb->desc_size))))RET(ENOMEM);
-	r=ext_meta_read(sb,ext_desc_offset(sb,group),raw,sb->desc_size);
+	if(unlikely(!(block=malloc(sb->block_size))))RET(ENOMEM);
+	off=ext_desc_offset(sb,group);
+	inside=(uint32_t)(off%sb->block_size);
+	raw=block+inside;
+	r=ext_block_read(sb,off/sb->block_size,block);
 	if(!r){
 		ext_put_le16(raw+12,(uint16_t)g->free_blocks);
 		ext_put_le16(raw+14,(uint16_t)g->free_inodes);
 		ext_put_le16(raw+16,(uint16_t)g->used_dirs);
+		ext_put_le16(raw+28,(uint16_t)g->itable_unused);
 		if(sb->has_64bit&&sb->desc_size>=64){
 			ext_put_le16(raw+44,(uint16_t)(g->free_blocks>>16));
 			ext_put_le16(raw+46,(uint16_t)(g->free_inodes>>16));
 			ext_put_le16(raw+48,(uint16_t)(g->used_dirs>>16));
+			ext_put_le16(raw+50,(uint16_t)(g->itable_unused>>16));
 		}
-		r=ext_meta_write(sb,ext_desc_offset(sb,group),raw,sb->desc_size);
+		if(unlikely((r=ext_bitmap_csums(sb,group,raw))!=0))goto out;
+		if(sb->ro_compat&EXT_RO_METADATA_CSUM)
+			ext_put_le16(raw+30,ext_group_csum(sb,group,raw));
+		r=ext_block_write(sb,off/sb->block_size,block);
 	}
-	free(raw);
+out:
+	free(block);
 	if(r)sb->read_only=true;
 	return r;
 }
@@ -57,6 +91,8 @@ int ext_read_groups(ext_super*sb){
 		x->free_blocks=ext_get_le16(raw+12);
 		x->free_inodes=ext_get_le16(raw+14);
 		x->used_dirs=ext_get_le16(raw+16);
+		x->itable_unused=ext_get_le16(raw+28);
+		x->flags=ext_get_le16(raw+18);
 		if(sb->has_64bit&&sb->desc_size>=64){
 			x->block_bitmap|=(uint64_t)ext_get_le32(raw+32)<<32;
 			x->inode_bitmap|=(uint64_t)ext_get_le32(raw+36)<<32;
@@ -64,6 +100,7 @@ int ext_read_groups(ext_super*sb){
 			x->free_blocks|=(uint32_t)ext_get_le16(raw+44)<<16;
 			x->free_inodes|=(uint32_t)ext_get_le16(raw+46)<<16;
 			x->used_dirs|=(uint32_t)ext_get_le16(raw+48)<<16;
+			x->itable_unused|=(uint32_t)ext_get_le16(raw+50)<<16;
 		}
 		limit=sb->blocks_count;
 		if(
@@ -73,6 +110,11 @@ int ext_read_groups(ext_super*sb){
 			)
 		){
 			r=EINVAL;
+			break;
+		}
+		if((sb->ro_compat&EXT_RO_METADATA_CSUM)&&
+			ext_get_le16(raw+30)!=ext_group_csum(sb,g,raw)){
+			r=EIO;
 			break;
 		}
 		if(
@@ -103,7 +145,8 @@ int ext_read_groups(ext_super*sb){
 		first=(uint64_t)sb->first_data_block+(uint64_t)g*sb->blocks_per_group;
 		limit=MIN(sb->blocks_count,first+sb->blocks_per_group);
 		valid_inodes=MIN(sb->inodes_per_group,sb->inode_count-g*sb->inodes_per_group);
-		if(unlikely(x->free_blocks>limit-first||x->free_inodes>valid_inodes||x->used_dirs>valid_inodes)){
+		if(unlikely(x->free_blocks>limit-first||x->free_inodes>valid_inodes||
+			x->used_dirs>valid_inodes||x->itable_unused>valid_inodes)){
 			r=EINVAL;
 			break;
 		}
@@ -129,7 +172,7 @@ int ext_read_groups(ext_super*sb){
 	}
 	free(raw);
 	if(!r&&unlikely(total_free_blocks!=sb->free_blocks||total_free_inodes!=sb->free_inodes)){
-		if(!sb->read_only)r=EINVAL;
+		if(!sb->read_only&&!sb->recovering)r=EINVAL;
 		else sb->free_blocks=total_free_blocks,sb->free_inodes=(uint32_t)total_free_inodes;
 	}
 	return r;

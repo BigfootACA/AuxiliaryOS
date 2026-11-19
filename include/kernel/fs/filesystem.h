@@ -53,9 +53,20 @@ struct fd_snapshot;
 struct record_request;
 struct inode;
 struct dentry;
+struct gendisk;
 typedef enum file_type file_type;
 typedef enum file_flag file_flag;
 struct mm_struct;
+
+/* Format-neutral geometry exchanged by the filesystem resize framework. */
+typedef struct fs_resize_info{
+	uint64_t blocks,mapped_blocks,generation,granularity;
+	uint8_t identity[16];
+}fs_resize_info;
+typedef int(*fs_resize_probe_fn)(struct gendisk*disk,uint64_t target,
+	fs_resize_info*info);
+typedef int(*fs_resize_apply_fn)(struct gendisk*disk,uint64_t target,
+	const fs_resize_info*expected,bool check_only);
 
 /* Place a filesystem type in the initcall table consumed by filesystem_init. */
 #define REGISTER_FILESYSTEM_DRIVER(_driver) \
@@ -312,6 +323,9 @@ struct fs_driver{
 	const fs_write_gate*write_gate;
 	/* Identify media without acquiring a filesystem claim or writing it. */
 	int(*fs_probe)(void*source,bool*match);
+	/* Generic offline filesystem geometry and resize operations. */
+	fs_resize_probe_fn fs_resize_probe;
+	fs_resize_apply_fn fs_resize_apply;
 	/* Mount a file URL source using a borrowed, access-checked backing file. */
 	int(*fs_url_mount)(filesystem*fs,file*root,file*backing,const char*description,size_t length);
 	/* Read stable volume metadata without mounting or modifying the media. */
@@ -542,6 +556,8 @@ struct file{
 	struct file_ra_state f_ra;
 	// holds a reference, NULL only for the filesystem root
 	file*parent;
+	/* Temporary intrusive link used while dropping a deep path iteratively. */
+	file*release_next;
 	// holds a reference, NULL for the bare rootfs placeholder
 	filesystem*fs;
 	/* Retains mount identity and flags across lazy unmount. */
@@ -648,6 +664,7 @@ extern filesystem*filesystem_new(void);
 extern void filesystem_release_retry(filesystem*f);
 extern file*file_ref(file*f);
 extern void file_unref(file*f);
+extern int file_unref_close(file*f);
 extern int file_ref_count(file*f);
 extern void file_fd_ref(file*f);
 extern void file_fd_unref(file*f);
