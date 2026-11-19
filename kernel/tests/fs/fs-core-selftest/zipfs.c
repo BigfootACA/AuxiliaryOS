@@ -2,6 +2,7 @@
 #include"fs-core-selftest-private.h"
 #include<sys/stat.h>
 #include<kernel/task/task.h>
+#include<kernel/task/perm.h>
 
 #define ZIPFS_TEST_TIME 1704164646LL
 #define ZIPFS_TEST_CAPACITY (512U*1024U)
@@ -445,6 +446,13 @@ void test_zipfs(void){
 		check(false,"zipfs: open the archive root");
 		goto out;
 	}
+	perm_cred root_cred={.uid=0},user_cred={.uid=1000,.gid=1000};
+	check(file_permission_cred(root,&user_cred,PERM_WRITE)==EROFS&&
+		file_permission_cred(root,&user_cred,PERM_EXEC|PERM_CHDIR)==EROFS,
+		"zipfs: a non-root caller cannot write or search an archive root");
+	check(file_permission_cred(root,&root_cred,PERM_WRITE)==EROFS&&
+		file_permission_cred(root,&root_cred,PERM_EXEC|PERM_CHDIR)==0,
+		"zipfs: root still cannot write an archive root but can search it");
 	check(test_listing(root,root_names,sizeof(root_names)/sizeof(root_names[0])),
 		"zipfs: readdir returns sorted synthetic and explicit entries");
 	check(test_listing(root,root_names,sizeof(root_names)/sizeof(root_names[0])),
@@ -455,6 +463,8 @@ void test_zipfs(void){
 	}
 	check(file_get_mode(folder)==(S_IFDIR|0555)&&test_listing(folder,dir_names,1),
 		"zipfs: an explicit directory has mode and entries");
+	check(file_permission_cred(folder,&user_cred,PERM_WRITE|PERM_EXEC)==EROFS,
+		"zipfs: a non-root caller cannot write or delete through a ZIP folder");
 	if(test_url_open(&made,"zip://[/usr/lib/pkg%5B1%5D.zip]/made",FILE_READ)!=0){
 		check(false,"zipfs: open a synthetic directory");
 		goto out;

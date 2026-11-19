@@ -4,7 +4,9 @@
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>
+#include<kernel/core/log.h>
 #include<kernel/core/initdata.h>
+#include<kernel/task/perm.h>
 #include"zipfs-name.h"
 
 int zipfs_open_entry(zipfs_state*state,zipfs_node*node,zip_file_t**out){
@@ -226,6 +228,25 @@ static int zipfs_get_size(file*fo,size_t*size){
 	return 0;
 }
 
+static int zipfs_permission(file*fo,const struct perm_cred*cred,uint32_t want){
+	if(!fo)RET(EINVAL);
+	file_perm perm;
+	int r;
+	if(!cred)RET(EINVAL);
+	if(want&PERM_WRITE)RET(EROFS);
+	if(want&(PERM_EXEC|PERM_RUN)){
+		if(!cred->uid)return 0;
+		if(fo->type!=FILE_FOLDER)return EROFS;
+		zipfs_state*state=zipfs_state_of(fo);
+		if((want&PERM_EXEC)&&(!state||!state->strict))return EROFS;
+	}
+	if((r=file_get_perm(fo,&perm)))return r;
+	r=perm_check(cred,perm.uid,perm.gid,perm.mode,perm.acl,
+		want&~(PERM_ACCESS|PERM_CHDIR));
+	file_perm_fini(&perm);
+	return r;
+}
+
 static int zipfs_get_times(file*fo,file_times*times){
 	zipfs_node*node;
 	if(unlikely(!fo||!times))RET(EINVAL);
@@ -336,6 +357,7 @@ static fs_driver zipfs_driver={
 	.fs_mount=zipfs_mount,
 	.fs_umount=zipfs_umount,
 	.fs_open=zipfs_open,
+	.fs_permission=zipfs_permission,
 	.fs_close=zipfs_close,
 	.fs_read=zipfs_read,
 	.fs_readdir=zipfs_readdir,
@@ -352,6 +374,7 @@ static fs_driver pkgzip_driver={
 	.fs_mount=zipfs_mount,
 	.fs_umount=zipfs_umount,
 	.fs_open=zipfs_open,
+	.fs_permission=zipfs_permission,
 	.fs_close=zipfs_close,
 	.fs_read=zipfs_read,
 	.fs_readdir=zipfs_readdir,
