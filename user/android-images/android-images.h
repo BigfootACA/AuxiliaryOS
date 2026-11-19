@@ -55,6 +55,24 @@ struct rollback_request {
 	void *context;
 };
 
+typedef int (*active_slot_read_fn)(void *context, unsigned int *slot);
+typedef int (*vbmeta_read_fn)(void *context, unsigned int slot, uint32_t location,
+			      uint64_t *stored);
+
+/*
+ * Read rollback indexes from the active slot's vbmeta. The caller injects the
+ * bootctrl active-slot callback and block-device callback; this library never
+ * parses GPT, calls a CLI, or writes rollback state.
+ */
+struct rollback_source {
+	active_slot_read_fn active_slot;
+	vbmeta_read_fn vbmeta_read;
+	void *context;
+};
+int android_rollback_read(struct rollback_source *source,
+			  const struct rollback_request *request,
+			  const char **source_name);
+
 /* Fill each output with the vbmeta image index at the same location. */
 int android_vbmeta_rollback(const char *path, uint32_t *locations,
 			    uint64_t *indexes, size_t capacity, size_t *count);

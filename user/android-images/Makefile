@@ -5,3 +5,8 @@ target-flags-user-libandroidimg.so += -Wl,-soname,libandroidimg.so -Wl,--hash-st
 $(O)/user/libandroidimg.so: $(android-images-lib) $(O)/libs/mbedtls/builtin.a $(O)/user/libc.so
 $(O)/user/android-images.elf: $(android-images-dir)/main.c.o $(O)/user/libandroidimg.so
 target-user += $(O)/user/libandroidimg.stripped.so $(O)/user/android-images.stripped.elf
+
+target-user-android-images-selftest += $(android-images-dir)/tests/rollback-selftest.c.o
+$(O)/user/android-images-selftest.elf: $(target-user-android-images-selftest) $(O)/user/libandroidimg.so
+android-images-selftest: $(O)/user/android-images-selftest.elf
+.PHONY: android-images-selftest

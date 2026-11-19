@@ -204,6 +204,7 @@ VALID_GROUPS="$VALID_GROUPS gui-window-client"
 VALID_GROUPS="$VALID_GROUPS auxinstall"
 VALID_GROUPS="$VALID_GROUPS auxinstall-wire auxinstall-e2e"
 VALID_GROUPS="$VALID_GROUPS mbsnrtowcs wide-offset mremap"
+VALID_GROUPS="$VALID_GROUPS android-images"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4 uas"
 VALID_GROUPS="$VALID_GROUPS all-smp4 arm64-register"
@@ -3911,6 +3912,11 @@ run_case "camera" 2 yes "loglevel=6 driver_selftest=mtcam kernel_only_test"
 expect_in "camera" "$LOGDIR/camera.log" \
 	'camera self test: [1-9][0-9]* passed, 0 failed' "camera v1 graph and request ring pass"
 
+run_case "android-images-selftest" 1 yes \
+	"loglevel=6 rdinit=/bin/android-images-selftest poweroff_after_test"
+expect_in "android-images-selftest" "$LOGDIR/android-images-selftest.log" \
+	'android-images rollback selftest: [1-9][0-9]* passed, 0 failed' \
+	"unavailable rollback storage rejects activation"
 run_case "media-gst" 1 yes "loglevel=6 rdinit=/bin/auxmedia-gst-selftest poweroff_after_test"
 expect_in "media-gst" "$LOGDIR/media-gst.log" \
 	'auxmedia-gst selftest: [1-9][0-9]* passed, 0 failed' \

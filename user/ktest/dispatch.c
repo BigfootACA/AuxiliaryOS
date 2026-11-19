@@ -14,6 +14,7 @@ int app_launcher_selftest_main(int argc,char**argv);
 int abootimg_selftest_main(int argc,char**argv);
 int acpi_selftest_main(int argc,char**argv);
 int adb_peer_test_main(int argc,char**argv);
+int android_images_selftest_main(int argc,char**argv);
 int boot_linux_selftest_main(int argc,char**argv);
 int clipboard_selftest_main(int argc,char**argv);
 int pointer_test_selftest_main(int argc,char**argv);
@@ -225,6 +226,7 @@ static const multicall_applet applets[]={
 	{"mount-manager-selftest",mount_manager_selftest_main},
 	{"abootimg-selftest",abootimg_selftest_main},
 	{"acpi-selftest",acpi_selftest_main},
+	{"android-images-selftest",android_images_selftest_main},
 	{"boot-linux-selftest",boot_linux_selftest_main},
 	{"clipboard-selftest",clipboard_selftest_main},
 	{"pointer-test-selftest",pointer_test_selftest_main},

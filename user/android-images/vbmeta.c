@@ -96,7 +96,6 @@ advance:
 	}
 	return 0;
 }
-
 static int rollback_indexes(const uint8_t *p, size_t n, uint32_t *locations,
 			    uint64_t *indexes, size_t capacity, size_t *used)
 {
@@ -311,6 +310,43 @@ int android_rollback(struct rollback_request *request)
 		if (request->image_indexes[i] < stored)
 			request->verdicts[i] = ROLLBACK_REJECT;
 		else if (request->unprotected[i])
+			request->verdicts[i] = ROLLBACK_UNPROTECTED;
+		else
+			request->verdicts[i] = ROLLBACK_PASS;
+	}
+	return 0;
+}
+
+int android_rollback_read(struct rollback_source *source,
+			  const struct rollback_request *request,
+			  const char **source_name)
+{
+	unsigned int slot;
+	int rc;
+
+	if (!source || !request || !source_name)
+		return EINVAL;
+	*source_name = "active_slot_vbmeta";
+	rc = source->active_slot(source->context, &slot);
+	if (rc || slot > 1) {
+		for (size_t i = 0; i < request->count; i++) {
+			request->stored_indexes[i] = UINT64_MAX;
+			request->verdicts[i] = ROLLBACK_UNKNOWN;
+		}
+		return rc ? (rc > 0 ? rc : -rc) : ERANGE;
+	}
+	for (size_t i = 0; i < request->count; i++) {
+		rc = source->vbmeta_read(source->context, slot,
+					 request->locations[i],
+					 &request->stored_indexes[i]);
+		if (rc || request->image_indexes[i] < request->stored_indexes[i]) {
+			for (size_t j = 0; j < request->count; j++) {
+				request->stored_indexes[j] = UINT64_MAX;
+				request->verdicts[j] = ROLLBACK_UNKNOWN;
+			}
+			return rc ? (rc > 0 ? rc : -rc) : 0;
+		}
+		if (request->unprotected[i])
 			request->verdicts[i] = ROLLBACK_UNPROTECTED;
 		else
 			request->verdicts[i] = ROLLBACK_PASS;

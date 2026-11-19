@@ -26,6 +26,14 @@ endif
 target-flags-user-ktests-obj-user-bootmenu-tests-ui-selftest.c.o += \
 	$(target-flags-user-bootmenu) -I$(TOPDIR)/user/gui/tests
 
+$(O)/user/ktests/android-images-selftest.o: $(O)/user/ktests/obj/user/android-images/tests/rollback-selftest.c.o
+	@mkdir -p $(@D)
+	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
+	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
+	@$(call objcopy-applet,android_images_selftest_main)
+ktests-aggregates += $(O)/user/ktests/android-images-selftest.o
+ktests-libs += $(O)/user/libandroidimg.so
+
 $(O)/user/ktests/obj/%.c.o: $(TOPDIR)/%.c $(O)/include/config.h $(build-options-stamp) $(O)/utils/print-folder
 	@mkdir -p $(@D)
 	@DST=$$(realpath --relative-to=$(O) $@);echo "  CC      $${DST}";\
