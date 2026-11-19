@@ -244,6 +244,10 @@ compiler-policy: $(toolchain-stamp)
 
 all: $(O)/kernel.kern.gz kernel.kern initramfs.cpio test-initramfs.cpio compile_commands.json
 
+.PHONY: test-libgpt
+test-libgpt:
+	$(MAKE) -f user/libgpt/tests/native.mk O=$(O) test
+
 include $(TOPDIR)/scripts/kconfig.mk
 include $(TOPDIR)/libc/Makefile
 include $(TOPDIR)/libs/Makefile
