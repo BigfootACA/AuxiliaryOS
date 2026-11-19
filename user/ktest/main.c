@@ -9067,6 +9067,28 @@ static void test_ufs_write_image(void){
 		"UFS image writer streams, verifies, bounds and writes unaligned images");
 }
 
+static void test_ufs_io_bench(void){
+	static const char script[]=
+		"d=/dev/disk/by-partlabel/ufs-c; "
+		"fio --name=w_nofsync --filename=$d --rw=write --bs=1M --offset=0 --size=16M "
+		"--ioengine=sync --fsync=0 --end_fsync=0 --direct=0 --output-format=json || exit 1; "
+		"fio --name=w_endfsync --filename=$d --rw=write --bs=1M --offset=0 --size=16M "
+		"--ioengine=sync --fsync=0 --end_fsync=1 --direct=0 --output-format=json || exit 2; "
+		"fio --name=w_fsync_1m --filename=$d --rw=write --bs=1M --offset=0 --size=16M "
+		"--ioengine=sync --fsync=1 --end_fsync=0 --direct=0 --output-format=json || exit 3; "
+		"fio --name=w_fsync_4m --filename=$d --rw=write --bs=4M --offset=0 --size=16M "
+		"--ioengine=sync --fsync=1 --end_fsync=0 --direct=0 --output-format=json || exit 4; "
+		"fio --name=w_fsync_16m --filename=$d --rw=write --bs=16M --offset=0 --size=16M "
+		"--ioengine=sync --fsync=1 --end_fsync=0 --direct=0 --output-format=json || exit 5; "
+		"fio --name=w_direct --filename=$d --rw=write --bs=1M --offset=0 --size=16M "
+		"--ioengine=sync --fsync=1 --end_fsync=0 --direct=1 --output-format=json || exit 6; "
+		"fio --readonly --name=r_1m --filename=$d --rw=read --bs=1M --offset=0 --size=16M "
+		"--ioengine=sync --direct=0 --output-format=json || exit 7";
+	run_toolbox_regression(script,"ufs-io-bench",
+		"start UFS write and flush benchmark",
+		"UFS writes complete with per-write and final flushes");
+}
+
 static int ktest_write_text(const char*path,const char*text){
 	size_t length=strlen(text),done=0;
 	int fd=open(path,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0644);
@@ -13705,6 +13727,7 @@ int main(int argc,char**argv){
 			{"ktools-brightness-state",test_ktools_brightness_state},
 			{"ktools-ipcbus",test_ktools_ipcbus_status},{"ktools-blkid",test_ktools_blkid},
 			{"ufs-write-image",test_ufs_write_image},
+			{"ufs-io-bench",test_ufs_io_bench},
 			{"toolbox-copy",test_toolbox_copy_safety},
 			{"toolbox-system",test_toolbox_system_control_tools},{"system-control",test_system_control_abi},
 			{"toolbox-bugreport",test_toolbox_bugreport},

@@ -263,6 +263,7 @@ static int fio_run_worker(const fio_job*j,fio_stats*s,unsigned worker){
 	if(j->time_based&&!j->runtime_ns){error_msg("time_based jobs require runtime");return -1;}
 	int flags=writes?O_RDWR|O_CREAT:O_RDONLY;
 	int fd;
+	struct stat st;
 	char*buffer;
 	uint64_t worker_start=fio_now_ns(),done=0,rng=j->seed+worker,limit=0;
 	uint64_t end=worker_start+j->runtime_ns;
@@ -272,15 +273,20 @@ static int fio_run_worker(const fio_job*j,fio_stats*s,unsigned worker){
 	if(!buffer){errno=ENOMEM;return -1;}
 	fd=open(j->filename,flags,0666);
 	if(fd<0){perror_msg(j->filename);free(buffer);return -1;}
+	if(fstat(fd,&st)<0){
+		perror_msg(j->filename);close(fd);free(buffer);return -1;
+	}
 	if(!target){
-		struct stat st;
-		if(fstat(fd,&st)<0||st.st_size<=0){error_msg("size is required for a new workload");close(fd);free(buffer);return -1;}
+		if(st.st_size<=0){error_msg("size is required for a new workload");close(fd);free(buffer);return -1;}
 		target=(uint64_t)st.st_size;
 	}
 	if(!j->time_based&&!fio_mul(target,j->loops,&limit)){
 		error_msg("workload size is too large");close(fd);free(buffer);return -1;
 	}
-	if(writes&&j->size&&ftruncate(fd,(off_t)(j->offset+j->size))<0){perror_msg(j->filename);close(fd);free(buffer);return -1;}
+	if(writes&&j->size&&!S_ISBLK(st.st_mode)&&
+		ftruncate(fd,(off_t)(j->offset+j->size))<0){
+		perror_msg(j->filename);close(fd);free(buffer);return -1;
+	}
 	while((j->time_based&&fio_now_ns()<end)||(!j->time_based&&done<limit)){
 		bool write_op;
 		uint64_t range=target>j->bs?target-j->bs:0,position;
