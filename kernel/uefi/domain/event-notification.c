@@ -10,7 +10,6 @@ void efi_event_notify_locked(efi_domain*domain,efi_domain_event*event){
 }
 
 static void signal_one_locked(efi_domain*domain,efi_domain_event*event){
-	if(event->signaled)return;
 	event->signaled=true;
 	if(event->type&EVT_NOTIFY_SIGNAL)efi_event_notify_locked(domain,event);
 }

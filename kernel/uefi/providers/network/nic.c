@@ -280,7 +280,8 @@ void efi_net_request_complete(efi_domain*domain,efi_net_request*request,efi_stat
 	request->scratch=NULL;
 	if(event){
 		if(token)(void)mm_copy_to_user(domain->mm,token+sizeof(efi_event),&status,sizeof(status));
-		(void)efi_event_signal(domain,request->event_handle);
+		if(efi_event_signal(domain,request->event_handle)!=EFI_SUCCESS)
+			(void)efi_event_signal_pin(domain,request->event);
 		efi_event_release(domain,event);
 	}
 	free(request);

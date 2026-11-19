@@ -4167,7 +4167,8 @@ if [ "$QEMU_ACCEL" = kvm ]&&of_case_selected;then
 						'index creation failed: .*; using blob backend' \
 						"index allocation failure falls back to blob";;
 			esac
-			sed -n 's/^.*boot device: //p' "$LOGDIR/$profile.log"|LC_ALL=C sort >"$LOGDIR/$profile.devices"
+			sed -n 's/^.*boot device: //p' "$LOGDIR/$profile.log"|LC_ALL=C sort|
+				uniq -c|sed 's/^ *[0-9][0-9]* //' >"$LOGDIR/$profile.devices"
 		done
 		for mode in unflattened blob fallback high-auto high-index high-fallback high-blob;do
 			profile="of-api-$mode-smp$cpus"
