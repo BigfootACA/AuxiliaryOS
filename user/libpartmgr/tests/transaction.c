@@ -138,11 +138,98 @@ static int test_replace_and_discard(void)
 	return failed;
 }
 
+static int test_expected_snapshot(void)
+{
+	struct fixture fixture = {0};
+	struct partmgr_transaction *transaction;
+	uint8_t expected[512] = {0}, changed[512] = {1};
+	int failed, rollback_error;
+
+	transaction = partmgr_transaction_create(512, read_sector, write_sector,
+						 sync_disk, &fixture);
+	if (!transaction)
+		return expect(0, "create checked transaction");
+	fixture.sectors[1][0] = 3;
+	failed = expect(partmgr_transaction_set_checked(transaction, 1, expected, changed) == ESTALE,
+			"reject a sector changed while preparing its replacement");
+	expected[0] = 3;
+	failed += expect(!partmgr_transaction_set_checked(transaction, 1, expected, changed),
+			 "stage against an identical sector snapshot");
+	expected[0] = 4;
+	failed += expect(partmgr_transaction_set_checked(transaction, 1, expected, changed) == ESTALE,
+			 "reject replacement with a different original snapshot");
+	failed += expect(!partmgr_transaction_commit(transaction, &rollback_error) &&
+			 fixture.sectors[1][0] == 1, "commit the checked transaction");
+	partmgr_transaction_destroy(transaction);
+	return failed;
+}
+
+static int test_read_only_snapshot(void)
+{
+	struct fixture fixture = {0};
+	struct partmgr_transaction *transaction;
+	uint8_t original[512] = {0}, changed[512] = {1};
+	int failed = 0, rollback_error;
+
+	transaction = partmgr_transaction_create(512, read_sector, write_sector,
+						 sync_disk, &fixture);
+	if (!transaction)
+		return expect(0, "create snapshot transaction");
+	failed += expect(!partmgr_transaction_watch(transaction, 1, original) &&
+			 !partmgr_transaction_set(transaction, 2, changed),
+			 "watch an unchanged old table sector");
+	fixture.sectors[1][0] = 3;
+	failed += expect(partmgr_transaction_commit(transaction, &rollback_error) == ESTALE &&
+			 !fixture.writes && !fixture.sectors[2][0],
+			 "reject changes to a watched sector before any write");
+	partmgr_transaction_destroy(transaction);
+	fixture.sectors[1][0] = 0;
+	transaction = partmgr_transaction_create(512, read_sector, write_sector,
+						 sync_disk, &fixture);
+	if (!transaction)
+		return failed + expect(0, "create second snapshot transaction");
+	failed += expect(!partmgr_transaction_watch(transaction, 1, original) &&
+			 !partmgr_transaction_set(transaction, 2, changed) &&
+			 !partmgr_transaction_commit(transaction, &rollback_error) &&
+			 fixture.writes == 1 && fixture.sectors[2][0] == 1,
+			 "verify watched sectors without writing them");
+	partmgr_transaction_destroy(transaction);
+	fixture.writes = 0;
+	fixture.sectors[2][0] = 0;
+	transaction = partmgr_transaction_create(512, read_sector, write_sector,
+						 sync_disk, &fixture);
+	if (!transaction)
+		return failed + expect(0, "create watch-to-write transaction");
+	failed += expect(!partmgr_transaction_watch(transaction, 1, original) &&
+			 !partmgr_transaction_set_checked(transaction, 1, original, changed) &&
+			 !partmgr_transaction_watch(transaction, 1, original) &&
+			 !partmgr_transaction_commit(transaction, &rollback_error) &&
+			 fixture.writes == 1 && fixture.sectors[1][0] == 1,
+			 "upgrade a watched sector to a write without losing its update");
+	partmgr_transaction_destroy(transaction);
+	fixture.writes = 0;
+	fixture.fail_write = 2;
+	fixture.sectors[1][0] = 0;
+	transaction = partmgr_transaction_create(512, read_sector, write_sector,
+						 sync_disk, &fixture);
+	if (!transaction)
+		return failed + expect(0, "create snapshot rollback transaction");
+	failed += expect(!partmgr_transaction_watch(transaction, 1, original) &&
+			 !partmgr_transaction_set(transaction, 2, changed) &&
+			 !partmgr_transaction_set(transaction, 3, changed) &&
+			 partmgr_transaction_commit(transaction, &rollback_error) == EIO &&
+			 !rollback_error && !fixture.sectors[1][0] &&
+			 !fixture.sectors[2][0] && !fixture.sectors[3][0] && fixture.writes == 4,
+			 "restore written sectors without writing watched sectors");
+	partmgr_transaction_destroy(transaction);
+	return failed;
+}
+
 int main(void)
 {
 	int failed = test_transaction(0, 0, 0) + test_transaction(2, 0, 0) +
 		     test_transaction(0, 2, 0) + test_transaction(2, 0, 1) + test_stale() +
-		     test_replace_and_discard();
+		     test_replace_and_discard() + test_expected_snapshot() + test_read_only_snapshot();
 
 	if (!failed)
 		puts("transaction fixture tests passed");

@@ -2,6 +2,8 @@ target-user-libpartmgr := \
 	$(O)/user/libpartmgr/mbr.c.o \
 	$(O)/user/libpartmgr/mbr-edit-impl.c.o \
 	$(O)/user/libpartmgr/mbr-create-impl.c.o \
+	$(O)/user/libpartmgr/mbr-write-impl.c.o \
+	$(O)/user/libpartmgr/mbr-snapshot-impl.c.o \
 	$(O)/user/libpartmgr/transaction-impl.c.o
 target-flags-user-libpartmgr.so += -Wl,-soname,libpartmgr.so
 
