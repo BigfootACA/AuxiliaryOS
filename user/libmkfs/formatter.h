@@ -58,6 +58,8 @@ int mkfs_mount_policy(enum mkfs_fs_type filesystem,enum mkfs_fs_profile profile,
  * negative errno and optionally write a message to error_buffer. */
 int mkfs_format_fd(int fd,const mkfs_format_options*options,
 	char*error_buffer,size_t error_buffer_size);
+/* The caller must ensure that the filesystem is clean and unmounted, and
+ * keep the device exclusively held for the duration of the operation. */
 int mkfs_grow_fd(int fd,const mkfs_format_options*options,
 	char*error_buffer,size_t error_buffer_size);
 

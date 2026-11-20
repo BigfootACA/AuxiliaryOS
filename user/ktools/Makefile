@@ -74,6 +74,7 @@ target-user-ktools += $(O)/user/ktools/mkfs-cli.c.o
 target-user-ktools += $(O)/user/ktools/mkfs-ext4.c.o
 target-user-ktools += $(O)/user/ktools/resize-ext4.c.o
 target-user-ktools += $(O)/user/libmkfs.so
+target-user-ktools += $(O)/user/libext4.so
 target-user-ktools += $(O)/user/ktools/clk.c.o
 target-user-ktools += $(O)/user/ktools/regulator.c.o
 target-user-ktools += $(O)/user/ktools/write-image.c.o

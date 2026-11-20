@@ -41,8 +41,14 @@ int main(int argc,char**argv){
 		"CRC32C test vector");
 	check(mkfs_ext4_crc16(0xffffU,"123456789",9)==0x4b37U,
 		"CRC16 test vector");
-	check(mkfs_query(MKFS_FS_EXT4,MKFS_FS_PROFILE_UNSPECIFIED,&info)<0,
-		"unfinished ext4 backend not advertised");
+	check(mkfs_query(MKFS_FS_EXT4,MKFS_FS_PROFILE_EXT4_AUTOINSTALL,&info)==0&&
+		(info.capabilities&MKFS_SUPPORT_GROW)&&
+		!(info.capabilities&(MKFS_SUPPORT_FORMAT|MKFS_SUPPORT_SHRINK)),
+		"ext4 grow capability only");
+	check(mkfs_query(MKFS_FS_EXT4,MKFS_FS_PROFILE_ANDROID_STOCK,&info)==0&&
+		info.capabilities==MKFS_SUPPORT_GROW,"android stock grow capability");
+	check(mkfs_query(MKFS_FS_EXT4,MKFS_FS_PROFILE_ANDROID_METADATA_CSUM,&info)==0&&
+		info.capabilities==MKFS_SUPPORT_GROW,"android checksum grow capability");
 	check(mkfs_query(MKFS_FS_EXFAT,MKFS_FS_PROFILE_EXFAT,&info)==0&&
 		(info.capabilities&MKFS_SUPPORT_FORMAT)&&
 		!(info.capabilities&(MKFS_SUPPORT_GROW|MKFS_SUPPORT_SHRINK)),

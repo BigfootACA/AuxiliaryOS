@@ -18,6 +18,8 @@ typedef struct mkfs_disk{
 	int fd;
 	uint32_t sector;
 	uint64_t bytes;
+	bool dirty;
+	bool old_metadata_dirty;
 }mkfs_disk;
 
 static inline void put16(void*p,uint16_t v){v=htole16(v);memcpy(p,&v,2);}

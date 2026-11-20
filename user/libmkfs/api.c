@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"formatter.h"
 #include"internal.h"
+#include"ext4-grow.h"
+#include<kernel/fs/ext4-profile.h>
 #include<fcntl.h>
 #include<stdio.h>
 #include<sys/ioctl.h>
@@ -8,6 +10,9 @@
 
 static uint64_t profile_mask(enum mkfs_fs_type filesystem){
 	switch(filesystem){
+		case MKFS_FS_EXT4:return MKFS_PROFILE_BIT(MKFS_FS_PROFILE_EXT4_AUTOINSTALL)|
+			MKFS_PROFILE_BIT(MKFS_FS_PROFILE_ANDROID_STOCK)|
+			MKFS_PROFILE_BIT(MKFS_FS_PROFILE_ANDROID_METADATA_CSUM);
 		case MKFS_FS_EXFAT:return MKFS_PROFILE_BIT(MKFS_FS_PROFILE_EXFAT);
 		case MKFS_FS_F2FS:return MKFS_PROFILE_BIT(MKFS_FS_PROFILE_F2FS);
 		default:return 0;
@@ -24,7 +29,8 @@ mkfs_format_info*info){
 	   !(mask&MKFS_PROFILE_BIT(profile)))return -EOPNOTSUPP;
 	info->supported_profiles=mask;
 	if(info->struct_size>=offsetof(mkfs_format_info,reserved))
-		info->capabilities=profile==MKFS_FS_PROFILE_UNSPECIFIED?0:MKFS_SUPPORT_FORMAT;
+		info->capabilities=profile==MKFS_FS_PROFILE_UNSPECIFIED?0:
+			(filesystem==MKFS_FS_EXT4?MKFS_SUPPORT_GROW:MKFS_SUPPORT_FORMAT);
 	if(info->struct_size>=sizeof(*info))info->reserved=0;
 	return 0;
 }
@@ -36,6 +42,10 @@ const char**mount_type,const char**mount_options){
 	   profile>=64)return -EINVAL;
 	if(!(mask&MKFS_PROFILE_BIT(profile)))return -EOPNOTSUPP;
 	switch(filesystem){
+		case MKFS_FS_EXT4:
+			*mount_type="ext4";
+			*mount_options="rw,data=ordered";
+			return 0;
 		case MKFS_FS_EXFAT:*mount_type="exfat";break;
 		case MKFS_FS_F2FS:*mount_type="f2fs";break;
 		default:return -EOPNOTSUPP;
@@ -116,9 +126,38 @@ char*error_buffer,size_t error_buffer_size){
 
 int mkfs_grow_fd(int fd,const mkfs_format_options*options,
 char*error_buffer,size_t error_buffer_size){
+	mkfs_disk disk={0};
 	mkfs_format_options normalized;
+	ext4_grow_geometry geometry={0};
+	const ext4_write_profile*profile=NULL;
 	int error=validate_options(options,&normalized);
-	(void)fd;
-	if(!error)error=EOPNOTSUPP;
+	options=&normalized;
+	if(!error&&options->filesystem!=MKFS_FS_EXT4)error=EOPNOTSUPP;
+	if(!error)error=open_disk(fd,options,&disk);
+	if(!error){
+		switch(options->profile){
+			case MKFS_FS_PROFILE_EXT4_AUTOINSTALL:profile=ext4_install_profile();break;
+			case MKFS_FS_PROFILE_ANDROID_STOCK:profile=ext4_android_profile(EXT4_ANDROID_STOCK);break;
+			case MKFS_FS_PROFILE_ANDROID_METADATA_CSUM:
+				profile=ext4_android_profile(EXT4_ANDROID_METADATA_CSUM);break;
+			default:error=EOPNOTSUPP;break;
+		}
+	}
+	if(!error)error=mkfs_ext4_growth_geometry(&disk,&geometry);
+	if(!error&&!ext4_write_profile_matches(profile,geometry.compat,
+	   geometry.incompat,geometry.ro_compat))error=EOPNOTSUPP;
+	if(!error)error=mkfs_ext4_grow(&disk);
+	if(!error&&fsync(fd)<0)error=errno;
+	if(error&&opened&&disk.old_metadata_dirty){
+		int cleanup=mkfs_ext4_growth_invalidate(&disk,&geometry);
+		if(cleanup)return report_cleanup_error("grow",error,cleanup,
+			error_buffer,error_buffer_size);
+	}
+	if(error==EOPNOTSUPP&&options&&options->filesystem==MKFS_FS_EXT4){
+		if(error_buffer&&error_buffer_size)
+			snprintf(error_buffer,error_buffer_size,
+				"unsupported ext4 profile or growth; shrink and meta_bg are unsupported");
+		return -error;
+	}
 	return report_error(error,error_buffer,error_buffer_size);
 }

@@ -192,6 +192,11 @@ their stock feature masks without `resize_inode` and use
 `rw,data=ordered` as the formatter recommendation. The kernel currently
 refuses `rw` on both, because they carry `quota`.
 
+Offline grow preserves the original filesystem if a failure occurs while it
+has only initialized new groups and has not changed old metadata. Once grow
+changes an old bitmap, resize inode, descriptor or superblock, a later failure
+clears the primary and sparse-backup superblocks; that volume needs repair.
+
 `user/libext4.so` exports:
 
 * `ext4_install_profile()` for the canonical name, feature masks and mount
