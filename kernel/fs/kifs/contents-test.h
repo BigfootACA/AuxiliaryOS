@@ -124,6 +124,7 @@ KIFS_TEST_UNIT(unit_test_link_abi,test-link-abi,test-link-abi)
 KIFS_TEST_BIN(module_commands,module-commands,module-commands)
 KIFS_TEST_UNIT(unit_test_module_commands,test-module-commands,test-module-commands)
 #endif
+KIFS_TEST_BIN(mkfs_format_selftest,mkfs-format-selftest,mkfs-format-selftest)
 
 #undef KIFS_TEST_UNIT
 #undef KIFS_TEST_MASKED_UNIT
