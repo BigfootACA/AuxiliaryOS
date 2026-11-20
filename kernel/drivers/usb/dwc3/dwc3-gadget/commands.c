@@ -176,9 +176,40 @@ int dwc3_free_request_bounce(dwc3_gadget*g,dwc3_request*request){
 	if(!request->dma_bounce)return 0;
 	/* A failed DMA retirement must be retried before reusing the buffer. */
 	r=dma_free_coherent_checked(g->dma_dev,request->bounce_size,request->dma_bounce,request->bounce_dma);
+	if(r)return r;
+	request->dma_bounce=NULL;
+	request->bounce_dma=UINT64_MAX;
 	request->bounce_size=0;
-	if(!r)request->dma_bounce=NULL;
-	return r;
+	return 0;
+}
+
+void dwc3_defer_request_dma(dwc3_gadget*g,dwc3_request*request){
+	uintn_t flags=spinlock_lock_irqsave(&g->lock);
+	request->deferred_next=g->dma_deferred;
+	g->dma_deferred=request;
+	spinlock_unlock_irqrestore(&g->lock,flags);
+}
+
+int dwc3_retry_deferred_dma(dwc3_gadget*g){
+	dwc3_request*request,*next;
+	uintn_t flags;
+	int r=0,ret=0;
+	if(unlikely(!g))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&g->lock);
+	request=g->dma_deferred;
+	g->dma_deferred=NULL;
+	spinlock_unlock_irqrestore(&g->lock,flags);
+	while(request){
+		next=request->deferred_next;
+		request->deferred_next=NULL;
+		r=dwc3_free_request_bounce(g,request);
+		if(r){
+			dwc3_defer_request_dma(g,request);
+			if(!ret)ret=r;
+		}else free(request);
+		request=next;
+	}
+	return ret;
 }
 
 static int dwc3_map_request_bounce(dwc3_gadget*g,dwc3_request*request,dma_direction direction){

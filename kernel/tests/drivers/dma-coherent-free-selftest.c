@@ -1389,6 +1389,7 @@ static int dwc3_bounce_case(struct coherent_test *test)
 	dwc3_gadget *gadget = zalloc(sizeof(*gadget));
 	uint8_t *buffer = mm_mem_alloc_align(PAGE_SIZE, 2 * PAGE_SIZE);
 	dwc3_ep *ep = NULL;
+	dwc3_request *retained = NULL;
 	usb_request *request = NULL;
 	dma_addr_t dma;
 	unsigned int maps, unmaps;
@@ -1451,19 +1452,39 @@ static int dwc3_bounce_case(struct coherent_test *test)
 		iommu_iova_to_phys_device(dev, request->dma + PAGE_SIZE) != UINT64_MAX,
 		"a larger request releases the old mapping and maps both pages");
 	dwc3_unmap_request(gadget, dwc3_request_from_usb(request));
+	test->fail_unmap_at = test->unmaps + 1;
+	test->short_result = PAGE_SIZE;
+	test->partial_unmap = true;
+	retained = dwc3_request_from_usb(request);
 	dwc3_ep_free_request_op(&ep->ep, request);
 	request = NULL;
-	require(test, !dma_device_has_mappings(dev) &&
+	coherent_check(test, gadget->dma_deferred == retained &&
+		retained->dma_bounce && retained->bounce_size == 2 * PAGE_SIZE &&
+		dma_is_coherent_allocation(dev, dma, 2 * PAGE_SIZE) &&
+		iommu_iova_to_phys_device(dev, dma + PAGE_SIZE) != UINT64_MAX,
+		"a short unmap retains the request and full bounce allocation");
+	test->fail_unmap_at = 0;
+	test->short_result = 0;
+	test->partial_unmap = false;
+	test->retained_failure = false;
+	require(test, !dwc3_retry_deferred_dma(gadget) && !gadget->dma_deferred &&
+		!dma_device_has_mappings(dev) &&
 		!iommu_find_iova_device(dev, 0x10000, 0x1ffff, 0x10000, &dma) &&
 		dma == 0x10000,
-		"freeing the request returns the full contiguous IOVA window");
+		"deferred retirement returns the full contiguous IOVA window");
 	r = 0;
 out:
 	dma_iommu_test_set_map_hook(NULL);
+	test->fail_unmap_at = 0;
+	test->short_result = 0;
+	test->partial_unmap = false;
+	test->retained_failure = false;
 	if (request) {
 		dwc3_unmap_request(gadget, dwc3_request_from_usb(request));
 		dwc3_ep_free_request_op(&ep->ep, request);
 	}
+	if (gadget)
+		(void)dwc3_retry_deferred_dma(gadget);
 	if (buffer)
 		mm_mem_free(buffer);
 	free(gadget);

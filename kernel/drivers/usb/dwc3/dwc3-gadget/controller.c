@@ -92,7 +92,7 @@ int dwc3_gadget_deactivate(dwc3_gadget*g){
 	dwc3_request*done=NULL,*tail=NULL;
 	uintn_t flags;
 	bool forced=false,registered,notify;
-	int cleanup,r=0;
+	int cleanup,r=0,deferred;
 	if(unlikely(!g))RET(EINVAL);
 	flags=spinlock_lock_irqsave(&g->lock);
 	if(!g->active){
@@ -164,6 +164,8 @@ int dwc3_gadget_deactivate(dwc3_gadget*g){
 	spinlock_unlock_irqrestore(&g->lock,flags);
 	if(forced)dev_warn(g->dev,"forcing DWC3 gadget request detach after halt");
 	dwc3_finish_requests(g,done);
+	if((deferred=dwc3_retry_deferred_dma(g)))
+		dev_warn(g->dev,"DWC3 deactivate deferred DMA retirement failed: %s",strerror(deferred));
 	if(notify)usb_gadget_udc_disconnect(&g->gadget);
 	flags=spinlock_lock_irqsave(&g->lock);
 	g->active=false;
@@ -174,6 +176,7 @@ int dwc3_gadget_deactivate(dwc3_gadget*g){
 
 int dwc3_gadget_destroy(dwc3_gadget*g){
 	uintn_t flags;
+	bool registered;
 	int r;
 	if(unlikely(!g))RET(EINVAL);
 	flags=spinlock_lock_irqsave(&g->lock);
@@ -188,8 +191,16 @@ int dwc3_gadget_destroy(dwc3_gadget*g){
 	g->destroying=true;
 	spinlock_unlock_irqrestore(&g->lock,flags);
 	/* The controller is halted; buffers stay until freed below. */
-	if((r=dwc3_gadget_handoff_unregister(g))!=0||(r=usb_del_gadget_udc(&g->gadget))!=0){
+	registered=g->gadget.registered;
+	if((r=dwc3_gadget_handoff_unregister(g))!=0||
+	   (registered&&(r=usb_del_gadget_udc(&g->gadget))!=0)){
 		if(!g->handoff.dev)(void)dwc3_gadget_handoff_register(g);
+		flags=spinlock_lock_irqsave(&g->lock);
+		g->destroying=false;
+		spinlock_unlock_irqrestore(&g->lock,flags);
+		return r;
+	}
+	if((r=dwc3_retry_deferred_dma(g))!=0){
 		flags=spinlock_lock_irqsave(&g->lock);
 		g->destroying=false;
 		spinlock_unlock_irqrestore(&g->lock,flags);

@@ -224,7 +224,7 @@ static int dwc3_gadget_pullup_op(usb_gadget*gadget,bool connected){
 	dwc3_request*done=NULL,*tail=NULL;
 	uintn_t flags;
 	bool prepared=false,quiesced=false;
-	int r=0;
+	int r=0,deferred;
 	if(unlikely(!g))RET(EINVAL);
 	if(!connected&&g->event_worker==task_current())return EDEADLK;
 	flags=spinlock_lock_irqsave(&g->lock);
@@ -262,6 +262,8 @@ static int dwc3_gadget_pullup_op(usb_gadget*gadget,bool connected){
 out:
 	spinlock_unlock_irqrestore(&g->lock,flags);
 	dwc3_finish_requests(g,done);
+	if((deferred=dwc3_retry_deferred_dma(g)))
+		dev_warn(g->dev,"DWC3 pull-up deferred DMA retirement failed: %s",strerror(deferred));
 	if(!r&&!connected)r=dwc3_stop_event_worker(g);
 	if(quiesced&&!r){
 		flags=spinlock_lock_irqsave(&g->lock);
