@@ -81,7 +81,7 @@ static int descriptors(const uint8_t *p, size_t n, FILE *out)
 			name = be32(p + 104);
 			salt = be32(p + 108);
 			data = be32(p + 112);
-			if (!zeroes(p + 116, 64))
+			if (!zeroes(p + 120, 60))
 				return EBADMSG;
 			kind = "hashtree";
 			break;
@@ -92,7 +92,7 @@ static int descriptors(const uint8_t *p, size_t n, FILE *out)
 			name = be32(p + 56);
 			salt = be32(p + 60);
 			data = be32(p + 64);
-			if (!zeroes(p + 68, 64))
+			if (!zeroes(p + 72, 60))
 				return EBADMSG;
 			kind = "hash";
 			break;
@@ -102,7 +102,7 @@ static int descriptors(const uint8_t *p, size_t n, FILE *out)
 				return EBADMSG;
 			name = be32(p + 20);
 			data = be32(p + 24);
-			if (!valid_location(be32(p + 16)) || !zeroes(p + 28, 64))
+			if (!valid_location(be32(p + 16)) || !zeroes(p + 32, 60))
 				return EBADMSG;
 			kind = "chain";
 			break;

@@ -158,6 +158,7 @@ static int test_descriptors(void)
 	put_u32(descriptor + 104, 1);
 	put_u32(descriptor + 108, 2);
 	put_u32(descriptor + 112, 32);
+	put_u32(descriptor + 116, 3);
 	rc = write_fixture("/tmp/android-images-hashtree", file, sizeof(file));
 	if (rc)
 		return rc;
