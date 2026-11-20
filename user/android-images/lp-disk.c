@@ -1,10 +1,15 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include "lp.h"
 #include "io.h"
+#include <install/block-target.h>
+#include <install-partition.h>
+#include <writer.h>
 #include <mbedtls/sha256.h>
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static int checksum(void *data, size_t size, uint8_t *field)
@@ -150,7 +155,8 @@ static int read_slot(int fd, struct lp_model *m, unsigned int slot, uint8_t *cop
 	return rc;
 }
 
-static int store(int fd, uint64_t at, uint8_t *buf, size_t n, uint8_t *check)
+static int store_direct(int fd, uint64_t at, uint8_t *buf, size_t n,
+			uint8_t *check)
 {
 	int rc = image_io(fd, at, buf, n, 1);
 
@@ -161,7 +167,73 @@ static int store(int fd, uint64_t at, uint8_t *buf, size_t n, uint8_t *check)
 	return !rc && memcmp(buf, check, n) ? EIO : rc;
 }
 
-static int commit_slot(int fd, struct lp_model *m, unsigned int slot, uint8_t *copies)
+static int writer_error(install_writer_status status)
+{
+	switch (status) {
+	case INSTALL_WRITER_POLICY:
+		return EPERM;
+	case INSTALL_WRITER_INVALID:
+	case INSTALL_WRITER_BOUNDS:
+		return EINVAL;
+	case INSTALL_WRITER_ROLLBACK_FAILED:
+		return EIO;
+	default:
+		return EIO;
+	}
+}
+
+static int store_block(int fd, uint64_t at, uint8_t *buf, size_t n,
+			       uint8_t *check, const struct lp_request *r)
+{
+	char source_name[] = "/tmp/android-super.XXXXXX";
+	char target_name[32];
+	install_writer_options options = {0};
+	install_writer_result result;
+	int source, rc;
+
+	source = mkstemp(source_name);
+	if (source < 0)
+		return errno;
+	unlink(source_name);
+	rc = image_io(source, 0, buf, n, 1);
+	if (!rc && fsync(source))
+		rc = errno;
+	if (!rc && snprintf(target_name, sizeof(target_name), "/proc/self/fd/%d", fd) < 0)
+		rc = EINVAL;
+	if (!rc) {
+		options.source_fd = source;
+		options.target_path = target_name;
+		options.offset = at;
+		options.have_source_length = true;
+		options.source_length = n;
+		options.verify_readback = true;
+		options.unique_guids = r->deny_guids;
+		options.unique_guid_count = r->deny_guid_count;
+		options.authorization = r->authorization;
+		if (install_writer_run(&options, &result) != INSTALL_WRITER_OK)
+			rc = writer_error(result.status);
+	}
+	if (!rc)
+		rc = image_io(fd, at, check, n, 0);
+	if (close(source) && !rc)
+		rc = errno;
+	return rc;
+}
+
+static int store(int fd, uint64_t at, uint8_t *buf, size_t n, uint8_t *check,
+		 const struct lp_request *r)
+{
+	struct stat st;
+
+	if (fstat(fd, &st))
+		return errno;
+	if (S_ISBLK(st.st_mode))
+		return store_block(fd, at, buf, n, check, r);
+	return store_direct(fd, at, buf, n, check);
+}
+
+static int commit_slot(int fd, struct lp_model *m, unsigned int slot,
+			       uint8_t *copies, const struct lp_request *r)
 {
 	unsigned int n = m->g.capacity;
 	uint8_t *next = calloc(2, n);
@@ -171,16 +243,48 @@ static int commit_slot(int fd, struct lp_model *m, unsigned int slot, uint8_t *c
 		return ENOMEM;
 	rc = encode(m, next);
 	for (int i = 1; !rc && i >= 0; i--) {
-		rc = store(fd, offset(&m->g, slot, i), next, n, next + n);
+		rc = store(fd, offset(&m->g, slot, i), next, n, next + n, r);
 		if (rc) {
 			for (int k = i; k <= 1; k++)
-				if (store(fd, offset(&m->g, slot, k), copies + k * n, n, next + n))
+				if (store(fd, offset(&m->g, slot, k), copies + k * n, n,
+					  next + n, r))
 					rc = EIO;
 			break;
 		}
 	}
 	free(next);
 	return rc;
+}
+
+static int target_policy(int fd, const struct lp_request *r)
+{
+	struct stat st;
+	install_block_target_info info;
+	install_partition_identity identity;
+	install_partition_guid_set deny;
+
+	if (fstat(fd, &st))
+		return errno;
+	if (!S_ISBLK(st.st_mode))
+		return S_ISREG(st.st_mode) ? 0 : EPERM;
+	if (ioctl(fd, INSTALL_BLOCK_QUERY, &info) < 0 ||
+	    info.version != INSTALL_BLOCK_QUERY_VERSION ||
+	    !(info.flags & INSTALL_BLOCK_TARGET_HAS_PARENT) ||
+	    (info.flags & INSTALL_BLOCK_TARGET_READ_ONLY))
+		return EPERM;
+	identity = (install_partition_identity){
+		.label = info.label,
+		.label_length = strnlen(info.label, sizeof(info.label)),
+		.has_parent = true,
+		.type_guid = info.type_guid,
+		.unique_guid = info.unique_guid,
+	};
+	deny = (install_partition_guid_set){
+		.guids = r->deny_guids,
+		.count = r->deny_guid_count,
+	};
+	return install_partition_check_authorized(&identity, &deny,
+						 r->authorization) < 0 ? EPERM : 0;
 }
 
 int android_super(int fd, const struct lp_request *r)
@@ -192,6 +296,11 @@ int android_super(int fd, const struct lp_request *r)
 
 	if (!r || (r->action != LP_LIST && geteuid()))
 		return r ? EPERM : EINVAL;
+	if (r->action != LP_LIST) {
+		rc = target_policy(fd, r);
+		if (rc)
+			return rc;
+	}
 	rc = image_size(fd, &m.medium, 1);
 	if (!rc)
 		rc = geometry(fd, &m);
@@ -219,7 +328,7 @@ int android_super(int fd, const struct lp_request *r)
 	if (!rc && r->action != LP_LIST)
 		rc = lp_validate(&m);
 	if (!rc && r->action != LP_LIST)
-		rc = commit_slot(fd, &m, r->slot, copies);
+		rc = commit_slot(fd, &m, r->slot, copies, r);
 done:
 	release(&m);
 	free(copies);

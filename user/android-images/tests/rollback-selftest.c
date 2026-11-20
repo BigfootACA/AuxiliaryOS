@@ -140,7 +140,7 @@ static void avb_header(uint8_t *h, uint64_t aux_size,
 	memset(h, 0, 256);
 	memcpy(h, "AVB0", 4);
 	put_u32(h + 4, 1);
-	put_u64(h + 12, 256);
+	put_u64(h + 12, 0);
 	put_u64(h + 20, aux_size);
 	put_u64(h + 96, descriptors_size);
 	put_u64(h + 112, rollback_index);
@@ -148,13 +148,13 @@ static void avb_header(uint8_t *h, uint64_t aux_size,
 
 static int test_descriptors(void)
 {
-	uint8_t file[256 + 196] = {0};
+	uint8_t file[256 + 256] = {0};
 	uint8_t descriptor[216] = {0};
 	int fd, rc;
 
-	avb_header(file, 196, 196, 7);
+	avb_header(file, 256, 216, 7);
 	put_u64(descriptor, 1);
-	put_u64(descriptor + 8, 180);
+	put_u64(descriptor + 8, 200);
 	put_u32(descriptor + 104, 1);
 	put_u32(descriptor + 108, 2);
 	put_u32(descriptor + 112, 32);
@@ -176,18 +176,19 @@ static int test_descriptors(void)
 
 static int test_chain_mapping(void)
 {
-	uint8_t file[256 + 92] = {0};
+	uint8_t file[256 + 128] = {0};
 	uint32_t location = 0;
 	uint64_t index = 0;
 	size_t count = 0;
 	int fd, rc;
 
-	avb_header(file, 92, 92, 7);
+	avb_header(file, 128, 104, 7);
 	put_u64(file + 256, 4);
-	put_u64(file + 264, 76);
-	put_u32(file + 272, 0);
-	put_u32(file + 276, 0);
-	put_u32(file + 280, 0);
+	put_u64(file + 264, 88);
+	put_u32(file + 272, 1);
+	put_u32(file + 276, 1);
+	put_u32(file + 280, 8);
+	file[348] = 'x';
 	rc = write_fixture("/tmp/android-images-chain", file, sizeof(file));
 	if (rc)
 		return rc;
@@ -202,14 +203,56 @@ static int test_chain_mapping(void)
 	return count == 1 && location == 0 && index == 7 ? 0 : EIO;
 }
 
+static int test_trusted_key_required(void)
+{
+	uint8_t file[256] = {0};
+	int fd, rc;
+
+	avb_header(file, 0, 0, 7);
+	put_u32(file + 28, 1);
+	if ((rc = write_fixture("/tmp/android-images-untrusted", file,
+				       sizeof(file))))
+		return rc;
+	fd = open("/tmp/android-images-untrusted", O_RDONLY);
+	if (fd < 0)
+		return errno;
+	rc = android_vbmeta(fd, AVB_VERIFY, 0, NULL, 0, NULL);
+	if (rc != EACCES)
+		rc = EIO;
+	else
+		rc = 0;
+	close(fd);
+	unlink("/tmp/android-images-untrusted");
+	return rc;
+}
+
+static int test_malformed_key_bounds(void)
+{
+	uint8_t file[320] = {0};
+	int fd, rc;
+
+	avb_header(file, 64, 0, 7);
+	put_u32(file + 28, 1);
+	put_u64(file + 64, 64);
+	put_u64(file + 72, 0);
+	if ((rc = write_fixture("/tmp/android-images-key-bounds", file,
+				       sizeof(file))))
+		return rc;
+	fd = open("/tmp/android-images-key-bounds", O_RDONLY);
+	if (fd < 0)
+		return errno;
+	rc = android_vbmeta(fd, AVB_VERIFY, 0, "trusted", 7, NULL);
+	close(fd);
+	unlink("/tmp/android-images-key-bounds");
+	return rc == EBADMSG ? 0 : EIO;
+}
+
 static int test_capacity_and_offset(void)
 {
 	static const uint8_t data[] = "offset";
-	uint8_t scratch[16];
 	uint32_t location;
 	uint64_t index, size;
 	size_t count = 0;
-	off_t position;
 	int fd, rc;
 
 	rc = android_vbmeta_rollback("/dev/null", &location, &index, 0, &count);
@@ -218,6 +261,10 @@ static int test_capacity_and_offset(void)
 	fd = open("/tmp/android-images-offset", O_CREAT | O_TRUNC | O_RDWR, 0600);
 	if (fd < 0)
 		return errno;
+	if (image_io(fd, UINT64_MAX, (void *)data, 1, 0) != EOVERFLOW) {
+		rc = EIO;
+		goto out;
+	}
 	if (write(fd, data, sizeof(data)) != sizeof(data)) {
 		rc = errno ? errno : EIO;
 		goto out;
@@ -289,20 +336,26 @@ int main(void)
 	failed |= check(android_rollback_read(&(struct rollback_source){},
 					      &request, &rollback_source) == EINVAL,
 		       "source callbacks are required");
+	failed |= check(android_rollback_read(&(struct rollback_source){
+					      .active_slot = read_active_slot,
+					      .vbmeta_read = read_active_vbmeta,
+					      .context = &source,
+					      }, &request, &rollback_source) == EINVAL,
+			       "source verification callback is required");
 	rollback_request.count = 0;
 	failed |= check(android_rollback(&rollback_request) == EINVAL,
 		       "empty rollback request is rejected");
 	rollback_request.count = 2;
 	failed |= check(!android_rollback(&request) &&
 			stored[0] == 7 && stored[1] == 7 &&
+			verdicts[0] == ROLLBACK_PASS &&
+			verdicts[1] == ROLLBACK_PASS,
+			"stored below image permits activation");
+	image[0] = image[1] = 4;
+	failed |= check(!android_rollback(&request) &&
 			verdicts[0] == ROLLBACK_REJECT &&
 			verdicts[1] == ROLLBACK_REJECT,
 			"stored above image rejects activation");
-	image[0] = image[1] = 4;
-	failed |= check(!android_rollback(&request) &&
-			verdicts[0] == ROLLBACK_PASS &&
-			verdicts[1] == ROLLBACK_PASS,
-			"stored at image boundary permits activation");
 	fixture.unavailable = 1;
 	failed |= check(!android_rollback(&request) &&
 			stored[0] == UINT64_MAX &&
@@ -372,8 +425,8 @@ int main(void)
 			"injected reader forwards caller vbmeta context");
 	failed |= check(!android_rollback_source_init(&default_source,
 						      &callback_slot, NULL) &&
-			default_source.vbmeta_context == &callback,
-			"default fd reader forwards caller vbmeta context");
+				default_source.vbmeta_context == &default_source,
+				"default fd reader uses source-owned context");
 	source.active_error = 0;
 	source.vbmeta_error = 0;
 	image[0] = image[1] = 9;
@@ -383,8 +436,8 @@ int main(void)
 				.vbmeta_read = read_active_vbmeta,
 				.context = &source,
 			}, &request, &rollback_source) &&
-			verdicts[0] == ROLLBACK_REJECT,
-			"low image index is explicit reject, not unknown");
+				verdicts[0] == ROLLBACK_PASS,
+				"image above stored index is explicit pass");
 	source.active_error = ENOENT;
 	failed |= check(android_rollback_read(&(struct rollback_source){
 				.active_slot = read_active_slot,
@@ -396,12 +449,12 @@ int main(void)
 			"read failure alone is unknown");
 	failed |= check(!android_rollback_source_init(&default_source,
 						      &callback_slot, NULL) &&
-			default_source.vbmeta_context == &callback,
-			"default reader preserves vbmeta context");
-	default_source.slot->trusted_key = "other";
-	failed |= check(android_rollback_read(&default_source, &request,
-					      &rollback_source) == EACCES,
-		       "untrusted vbmeta key rejects activation");
+				default_source.vbmeta_context == &default_source,
+				"default reader preserves source-owned context");
+	failed |= check(!test_trusted_key_required(),
+			       "rollback verification requires a trusted key");
+	failed |= check(!test_malformed_key_bounds(),
+			       "malformed public-key bounds are rejected safely");
 	source.active_error = 0;
 	source.vbmeta_error = 0;
 	image[0] = image[1] = 9;
@@ -411,10 +464,10 @@ int main(void)
 				.vbmeta_read = read_active_vbmeta,
 				.context = &source,
 			}, &request, &rollback_source) &&
-			verdicts[0] == ROLLBACK_REJECT &&
-			verdicts[1] == ROLLBACK_REJECT,
-			"active slot vbmeta lower index rejects both locations");
+				verdicts[0] == ROLLBACK_PASS &&
+				verdicts[1] == ROLLBACK_PASS,
+				"active slot vbmeta lower stored index permits both locations");
 	printf("android-images rollback selftest: %d passed, %d failed\n",
-	       20 - failed, failed);
+	       23 - failed, failed);
 	return !!failed;
 }

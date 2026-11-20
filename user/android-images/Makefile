@@ -3,7 +3,7 @@ android-images-lib := $(addprefix $(android-images-dir)/,io.c.o lp-disk.c.o lp-e
 target-flags-user-android-images += $(mbedtls-user-flags) -fPIC -I$(TOPDIR)/user/bootctrl
 target-flags-user-libandroidimg.so += -Wl,-soname,libandroidimg.so -Wl,--hash-style=sysv
 $(O)/user/libandroidimg.so: $(android-images-lib) $(O)/user/libbootctrl.so \
-	$(O)/libs/mbedtls/builtin.a $(O)/user/libc.so
+	$(O)/libs/mbedtls/builtin.a $(O)/user/libc.so $(O)/user/libinstall.so
 $(O)/user/android-images.elf: $(android-images-dir)/main.c.o $(O)/user/libandroidimg.so
 target-user += $(O)/user/libandroidimg.stripped.so $(O)/user/android-images.stripped.elf
 

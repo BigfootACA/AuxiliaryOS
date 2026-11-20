@@ -13,6 +13,7 @@
 
 #define AVB_HEADER 256
 #define AVB_LIMIT (64 * 1024)
+#define AVB_MAX_ROLLBACK_LOCATION 32U
 
 static uint32_t be32(const uint8_t *p)
 {
@@ -31,6 +32,33 @@ static int span(const uint8_t *h, size_t field, size_t size)
 	return at <= size && be64(h + field + 8) <= size - at;
 }
 
+static int descriptor_size(uint64_t fixed, uint64_t variable, uint64_t bytes)
+{
+	uint64_t total;
+
+	if (variable > UINT64_MAX - fixed)
+		return 0;
+	total = fixed + variable;
+	if (total > UINT64_MAX - 7)
+		return 0;
+	return ((total + 7) & ~7ULL) == bytes;
+}
+
+static int valid_location(uint32_t location)
+{
+	return location < AVB_MAX_ROLLBACK_LOCATION;
+}
+
+static int zeroes(const uint8_t *p, size_t n)
+{
+	for (size_t i = 0; i < n; i++)
+		if (p[i])
+			return 0;
+	return 1;
+}
+
+static int validate_rollback_request(const struct rollback_request *request);
+
 static int descriptors(const uint8_t *p, size_t n, FILE *out)
 {
 	while (n) {
@@ -45,18 +73,16 @@ static int descriptors(const uint8_t *p, size_t n, FILE *out)
 		if (bytes % 8 || bytes > n - 16)
 			return EBADMSG;
 		bytes += 16;
-		if (tag == 4 && (bytes < 92 ||
-		    be32(p + 20) > bytes - 92 ||
-		    be32(p + 24) > bytes - 92 - be32(p + 20)))
-			return EBADMSG;
 		switch (tag) {
 		case 1: /* AvbHashtreeDescriptor */
-			fixed = 184;
+			fixed = 180;
 			if (bytes < fixed)
 				return EBADMSG;
-			name = be32(p + 108);
-			salt = be32(p + 112);
-			data = be32(p + 116);
+			name = be32(p + 104);
+			salt = be32(p + 108);
+			data = be32(p + 112);
+			if (!zeroes(p + 116, 64))
+				return EBADMSG;
 			kind = "hashtree";
 			break;
 		case 2: /* AvbHashDescriptor */
@@ -66,6 +92,8 @@ static int descriptors(const uint8_t *p, size_t n, FILE *out)
 			name = be32(p + 56);
 			salt = be32(p + 60);
 			data = be32(p + 64);
+			if (!zeroes(p + 68, 64))
+				return EBADMSG;
 			kind = "hash";
 			break;
 		case 4: /* AvbChainPartitionDescriptor */
@@ -74,6 +102,8 @@ static int descriptors(const uint8_t *p, size_t n, FILE *out)
 				return EBADMSG;
 			name = be32(p + 20);
 			data = be32(p + 24);
+			if (!valid_location(be32(p + 16)) || !zeroes(p + 28, 64))
+				return EBADMSG;
 			kind = "chain";
 			break;
 		default:
@@ -84,8 +114,8 @@ static int descriptors(const uint8_t *p, size_t n, FILE *out)
 		}
 		variable = tag == 4 ? (uint64_t)name + data :
 			(uint64_t)name + salt + data;
-		if (!name || ((fixed + variable + 7) & ~7ULL) != bytes ||
-		    memchr(p + fixed, 0, name))
+		if (!name || !descriptor_size(fixed, variable, bytes) ||
+		    variable > bytes - fixed || memchr(p + fixed, 0, name))
 			return EBADMSG;
 		if (out) {
 			fprintf(out, "%s %.*s", kind, (int)name, (const char *)p + fixed);
@@ -102,32 +132,6 @@ advance:
 	}
 	return 0;
 }
-static int rollback_indexes(const uint8_t *p, size_t n, uint32_t *locations,
-			    uint64_t *indexes, size_t capacity, size_t *used)
-{
-	while (n) {
-		uint64_t tag, bytes;
-
-		if (n < 16)
-			return EBADMSG;
-		tag = be64(p);
-		bytes = be64(p + 8);
-		if (bytes % 8 || bytes > n - 16)
-			return EBADMSG;
-		bytes += 16;
-		if (tag == 4) {
-			if (bytes < 92 || *used >= capacity)
-				return ENOSPC;
-			locations[*used] = be32(p + 16);
-			indexes[*used] = 0;
-			(*used)++;
-		}
-		p += bytes;
-		n -= bytes;
-	}
-	return 0;
-}
-
 static int signature(const uint8_t *h, const uint8_t *auth, const uint8_t *aux,
 		     size_t aux_size, const void *trusted, size_t trusted_size)
 {
@@ -146,14 +150,17 @@ static int signature(const uint8_t *h, const uint8_t *auth, const uint8_t *aux,
 	mbedtls_md_context_t ctx;
 	int rc;
 
-	if (key_at > aux_size || key_size > aux_size - key_at ||
-	    key_size < 8 + 2 * width || width > MBEDTLS_MPI_MAX_SIZE || !md)
-		return ENOTSUP;
+	if (!trusted || !trusted_size)
+		return EACCES;
+	if (width > MBEDTLS_MPI_MAX_SIZE || !md ||
+	    key_size != 8 + 2 * width || key_at > aux_size ||
+	    key_size > aux_size - key_at)
+		return EBADMSG;
 	key = aux + key_at;
 	if (be64(h + 40) != mbedtls_md_get_size(md) || be64(h + 56) != width ||
 	    be64(h + 72) != 8 + 2 * width || be32(key) != 8 * width || !(key[8] & 0x80))
 		return EBADMSG;
-	if (trusted && (trusted_size != be64(h + 72) || memcmp(trusted, key, trusted_size)))
+	if (trusted_size != key_size || memcmp(trusted, key, trusted_size))
 		return EACCES;
 	mbedtls_md_init(&ctx);
 	rc = mbedtls_md_setup(&ctx, md, 0);
@@ -203,6 +210,8 @@ int android_vbmeta(int fd, enum avb_action action, uint32_t flags,
 	if ((a | b) % 64 || a > AVB_LIMIT - sizeof(h) || b > AVB_LIMIT - sizeof(h) - a ||
 	    sizeof(h) + a + b > size || !span(h, 32, a) || !span(h, 48, a) ||
 	    !span(h, 64, b) || !span(h, 80, b) || !span(h, 96, b))
+		return EBADMSG;
+	if (!valid_location(be32(h + 124)))
 		return EBADMSG;
 	blocks = malloc(a + b + 1);
 	if (!blocks)
@@ -262,8 +271,9 @@ int android_vbmeta_rollback_fd(int fd, uint32_t *locations, uint64_t *indexes,
 	uint64_t size, a, b;
 	int rc;
 
-	if (fd < 0 || !locations || !indexes || !count)
+	if (fd < 0 || !locations || !indexes || !count || !capacity)
 		return EINVAL;
+	*count = 0;
 	rc = image_size(fd, &size, 1);
 	if (rc)
 		return rc;
@@ -287,11 +297,16 @@ int android_vbmeta_rollback_fd(int fd, uint32_t *locations, uint64_t *indexes,
 	aux = blocks + a;
 	rc = image_io(fd, sizeof(h), blocks, a + b, 0);
 	if (!rc) {
-		locations[0] = be32(h + 124);
-		indexes[0] = be64(h + 112);
-		*count = 1;
-		rc = rollback_indexes(aux + be64(h + 96), be64(h + 104),
-				      locations, indexes, capacity, count);
+		if (!valid_location(be32(h + 124)))
+			rc = EBADMSG;
+		else {
+			/* Chain descriptors carry a location and key, never an index.
+			 * The chained vbmeta must be read separately by the owner. */
+			locations[0] = be32(h + 124);
+			indexes[0] = be64(h + 112);
+			*count = 1;
+			rc = descriptors(aux + be64(h + 96), be64(h + 104), NULL);
+		}
 	}
 	free(blocks);
 	return rc;

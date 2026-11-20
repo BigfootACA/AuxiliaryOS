@@ -3,6 +3,7 @@
 #define ANDROID_IMAGES_H
 #include <stdint.h>
 #include <stdio.h>
+#include <install-partition.h>
 
 /* Return zero or a positive errno. The caller serializes offline image edits. */
 enum lp_action {
@@ -15,11 +16,14 @@ struct lp_request {
 	const char *name, *group;
 	uint64_t bytes;
 	FILE *output;
+	const install_partition_authorization *authorization;
+	const uint8_t *deny_guids;
+	size_t deny_guid_count;
 };
 int android_super(int fd, const struct lp_request *request);
 
 enum avb_action { AVB_INFO, AVB_VERIFY, AVB_FLAGS };
-/* key is an optional trusted avbtool-format public key for AVB_VERIFY. */
+/* key is the trusted avbtool-format public key required for AVB_VERIFY. */
 int android_vbmeta(int fd, enum avb_action action, uint32_t flags,
 		   const void *key, size_t key_size, FILE *output);
 
@@ -63,7 +67,8 @@ typedef int (*vbmeta_verify_fn)(void *context, unsigned int slot);
 /*
  * Read rollback indexes from the active slot's vbmeta. The caller injects the
  * bootctrl active-slot callback and block-device callback; this library never
- * parses GPT, calls a CLI, or writes rollback state.
+ * parses GPT, calls a CLI, or writes rollback state. The verify callback must
+ * authenticate the selected vbmeta before the read callback is used.
  */
 struct rollback_source {
 	active_slot_read_fn active_slot;

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include "lp.h"
+#include <install-partition.h>
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -248,6 +249,9 @@ int lp_edit(struct lp_model *m, const struct lp_request *r, struct lp_used *used
 		return 0;
 	if (!r->name)
 		return EINVAL;
+	if (install_partition_classify(r->name, strlen(r->name), NULL) !=
+	    INSTALL_PARTITION_NORMAL)
+		return EPERM;
 	if ((r->action == LP_ADD || r->action == LP_ADD_GROUP) &&
 	    !name_ok(r->name, strlen(r->name)))
 		return EINVAL;
