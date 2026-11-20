@@ -26,7 +26,7 @@ void dwc3_device_event(dwc3_gadget*g,unsigned event,unsigned info){
 	unsigned callbacks=0;
 	uintn_t flags;
 	bool hibernation=false,unknown=false;
-	int r=0;
+	int r=0,deferred;
 	flags=spinlock_lock_irqsave(&g->lock);
 	if(!g->active||g->stopping){
 		spinlock_unlock_irqrestore(&g->lock,flags);
@@ -181,7 +181,11 @@ void dwc3_device_event(dwc3_gadget*g,unsigned event,unsigned info){
 	if(hibernation&&dwc3_failure_log_allowed(g))dev_warn(g->dev,"hibernation request is not enabled");
 	if(unknown&&dwc3_failure_log_allowed(g))dev_warn(g->dev,"unknown device event %u",event);
 	dwc3_finish_requests(g,done);
-	if(callbacks&DWC3_CALLBACK_DISCONNECT)usb_gadget_udc_disconnect(&g->gadget);
+	if(callbacks&DWC3_CALLBACK_DISCONNECT){
+		usb_gadget_udc_disconnect(&g->gadget);
+		if((deferred=dwc3_retry_deferred_dma(g)))
+			dev_warn(g->dev,"DWC3 disconnect deferred DMA retirement failed: %s",strerror(deferred));
+	}
 	if(callbacks&DWC3_CALLBACK_RESET)usb_gadget_udc_reset(&g->gadget);
 	if(callbacks&DWC3_CALLBACK_SUSPEND)usb_gadget_udc_suspend(&g->gadget);
 	if(callbacks&DWC3_CALLBACK_RESUME)usb_gadget_udc_resume(&g->gadget);

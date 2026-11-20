@@ -164,9 +164,9 @@ int dwc3_gadget_deactivate(dwc3_gadget*g){
 	spinlock_unlock_irqrestore(&g->lock,flags);
 	if(forced)dev_warn(g->dev,"forcing DWC3 gadget request detach after halt");
 	dwc3_finish_requests(g,done);
+	if(notify)usb_gadget_udc_disconnect(&g->gadget);
 	if((deferred=dwc3_retry_deferred_dma(g)))
 		dev_warn(g->dev,"DWC3 deactivate deferred DMA retirement failed: %s",strerror(deferred));
-	if(notify)usb_gadget_udc_disconnect(&g->gadget);
 	flags=spinlock_lock_irqsave(&g->lock);
 	g->active=false;
 	g->stopping=false;

@@ -1387,6 +1387,7 @@ static int dwc3_bounce_case(struct coherent_test *test)
 {
 	device *dev = test->consumer_dev;
 	dwc3_gadget *gadget = zalloc(sizeof(*gadget));
+	void *registers = zalloc(DWC3_DCTL + sizeof(uint32_t));
 	uint8_t *buffer = mm_mem_alloc_align(PAGE_SIZE, 2 * PAGE_SIZE);
 	dwc3_ep *ep = NULL;
 	dwc3_request *retained = NULL;
@@ -1395,11 +1396,19 @@ static int dwc3_bounce_case(struct coherent_test *test)
 	unsigned int maps, unmaps;
 	int r = ENOMEM;
 
-	if (!gadget || !buffer)
+	if (!gadget || !registers || !buffer)
 		goto out;
 	gadget->dma_dev = dev;
 	gadget->dev = dev;
+	gadget->base = registers;
+	gadget->length = DWC3_DCTL + sizeof(uint32_t);
 	gadget->address_width = 32;
+	gadget->active = true;
+	gadget->num_eps = 2;
+	gadget->ep0_state = DWC3_EP0_SETUP;
+	gadget->eps[0].transfer_started = true;
+	spinlock_init(&gadget->lock);
+	spinlock_init(&gadget->gadget.state_lock);
 	ep = &gadget->eps[2];
 	ep->gadget = gadget;
 	ep->physical = 2;
@@ -1467,11 +1476,12 @@ static int dwc3_bounce_case(struct coherent_test *test)
 	test->short_result = 0;
 	test->partial_unmap = false;
 	test->retained_failure = false;
-	require(test, !dwc3_retry_deferred_dma(gadget) && !gadget->dma_deferred &&
+	dwc3_device_event(gadget, DWC3_DEVICE_EVENT_DISCONNECT, 0);
+	require(test, !gadget->connected && !gadget->dma_deferred &&
 		!dma_device_has_mappings(dev) &&
 		!iommu_find_iova_device(dev, 0x10000, 0x1ffff, 0x10000, &dma) &&
 		dma == 0x10000,
-		"deferred retirement returns the full contiguous IOVA window");
+		"hardware disconnect retires deferred bounce mappings");
 	r = 0;
 out:
 	dma_iommu_test_set_map_hook(NULL);
@@ -1487,6 +1497,7 @@ out:
 		(void)dwc3_retry_deferred_dma(gadget);
 	if (buffer)
 		mm_mem_free(buffer);
+	free(registers);
 	free(gadget);
 	return r;
 }
