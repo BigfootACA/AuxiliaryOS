@@ -24,6 +24,13 @@ struct slot_callback_fixture {
 	int observed;
 };
 
+static int verify_ok(void *context, unsigned int slot)
+{
+	(void)context;
+	(void)slot;
+	return 0;
+}
+
 static int read_index(void *context, uint32_t location, uint64_t *stored)
 {
 	struct fixture *fixture = context;
@@ -269,6 +276,8 @@ int main(void)
 	struct rollback_source default_source;
 	struct vbmeta_slot callback_slot = {
 		.open = open_context,
+		.trusted_key = "trusted",
+		.trusted_key_size = 7,
 		.context = &callback,
 	};
 	int failed = 0;
@@ -277,6 +286,13 @@ int main(void)
 	failed |= check(!test_chain_mapping(), "minimal chain descriptor has safe mapping");
 	failed |= check(!test_capacity_and_offset(),
 		       "capacity zero and offset reset are guarded");
+	failed |= check(android_rollback_read(&(struct rollback_source){},
+					      &request, &rollback_source) == EINVAL,
+		       "source callbacks are required");
+	rollback_request.count = 0;
+	failed |= check(android_rollback(&rollback_request) == EINVAL,
+		       "empty rollback request is rejected");
+	rollback_request.count = 2;
 	failed |= check(!android_rollback(&request) &&
 			stored[0] == 7 && stored[1] == 7 &&
 			verdicts[0] == ROLLBACK_REJECT &&
@@ -298,6 +314,7 @@ int main(void)
 	image[0] = image[1] = 9;
 	failed |= check(!android_rollback_read(&(struct rollback_source){
 				.active_slot = read_active_slot,
+	.verify = verify_ok,
 				.vbmeta_read = read_active_vbmeta,
 				.context = &source,
 			}, &request, &rollback_source) &&
@@ -307,6 +324,7 @@ int main(void)
 	image[0] = image[1] = 3;
 	failed |= check(!android_rollback_read(&(struct rollback_source){
 				.active_slot = read_active_slot,
+				.verify = verify_ok,
 				.vbmeta_read = read_active_vbmeta,
 				.context = &source,
 			}, &request, &rollback_source) &&
@@ -315,6 +333,7 @@ int main(void)
 	source.active_error = ENOENT;
 	failed |= check(android_rollback_read(&(struct rollback_source){
 				.active_slot = read_active_slot,
+				.verify = verify_ok,
 				.vbmeta_read = read_active_vbmeta,
 				.context = &source,
 			}, &request, &rollback_source) == ENOENT &&
@@ -325,6 +344,7 @@ int main(void)
 	source.vbmeta_error = EBADMSG;
 	failed |= check(android_rollback_read(&(struct rollback_source){
 				.active_slot = read_active_slot,
+				.verify = verify_ok,
 				.vbmeta_read = read_active_vbmeta,
 				.context = &source,
 			}, &request, &rollback_source) == EBADMSG &&
@@ -332,6 +352,7 @@ int main(void)
 			"corrupt active vbmeta reports unknown");
 	failed |= check(android_rollback_read(&(struct rollback_source){
 				.active_slot = read_active_slot,
+				.verify = verify_ok,
 				.vbmeta_read = read_active_vbmeta,
 				.context = &source,
 			}, &request, NULL) == EINVAL,
@@ -341,6 +362,7 @@ int main(void)
 						      read_callback_context) &&
 			android_rollback_read(&(struct rollback_source){
 					      .active_slot = active_context,
+				.verify = verify_ok,
 					      .vbmeta_read = default_source.vbmeta_read,
 					      .vbmeta_context = default_source.vbmeta_context,
 					      .context = default_source.vbmeta_context,
@@ -357,6 +379,7 @@ int main(void)
 	image[0] = image[1] = 9;
 	failed |= check(!android_rollback_read(&(struct rollback_source){
 				.active_slot = read_active_slot,
+				.verify = verify_ok,
 				.vbmeta_read = read_active_vbmeta,
 				.context = &source,
 			}, &request, &rollback_source) &&
@@ -365,6 +388,7 @@ int main(void)
 	source.active_error = ENOENT;
 	failed |= check(android_rollback_read(&(struct rollback_source){
 				.active_slot = read_active_slot,
+				.verify = verify_ok,
 				.vbmeta_read = read_active_vbmeta,
 				.context = &source,
 			}, &request, &rollback_source) == ENOENT &&
@@ -374,11 +398,16 @@ int main(void)
 						      &callback_slot, NULL) &&
 			default_source.vbmeta_context == &callback,
 			"default reader preserves vbmeta context");
+	default_source.slot->trusted_key = "other";
+	failed |= check(android_rollback_read(&default_source, &request,
+					      &rollback_source) == EACCES,
+		       "untrusted vbmeta key rejects activation");
 	source.active_error = 0;
 	source.vbmeta_error = 0;
 	image[0] = image[1] = 9;
 	failed |= check(!android_rollback_read(&(struct rollback_source){
 				.active_slot = read_active_slot,
+				.verify = verify_ok,
 				.vbmeta_read = read_active_vbmeta,
 				.context = &source,
 			}, &request, &rollback_source) &&
@@ -386,6 +415,6 @@ int main(void)
 			verdicts[1] == ROLLBACK_REJECT,
 			"active slot vbmeta lower index rejects both locations");
 	printf("android-images rollback selftest: %d passed, %d failed\n",
-	       17 - failed, failed);
+	       20 - failed, failed);
 	return !!failed;
 }

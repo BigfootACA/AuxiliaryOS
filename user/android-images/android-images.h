@@ -82,7 +82,7 @@ int android_rollback_read(struct rollback_source *source,
  * devices. vbmeta must be a valid AVB image at the selected slot before any
  * rollback index is returned. The caller may inject vbmeta_read, otherwise the
  * default reader opens the slot's vbmeta block device read-only. In both cases
- * vbmeta_context carries the caller's vbmeta_slot context.
+	 * vbmeta_context carries the caller's slot context.
  */
 struct vbmeta_slot {
 	int (*open)(void *context, unsigned int slot);

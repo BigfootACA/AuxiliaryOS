@@ -357,12 +357,15 @@ int android_rollback_read(struct rollback_source *source,
 		}
 		return rc ? (rc > 0 ? rc : -rc) : ERANGE;
 	}
-	for (size_t i = 0; i < request->count; i++) {
-		if (source->verify) {
-			rc = source->verify(source->context, slot);
-			if (rc)
-				break;
+	rc = source->verify(source->context, slot);
+	if (rc) {
+		for (size_t j = 0; j < request->count; j++) {
+			request->stored_indexes[j] = UINT64_MAX;
+			request->verdicts[j] = ROLLBACK_UNKNOWN;
 		}
+		return rc > 0 ? rc : -rc;
+	}
+	for (size_t i = 0; i < request->count; i++) {
 		rc = source->vbmeta_read(source->vbmeta_context ?
 					 source->vbmeta_context : source->context,
 					 slot,
@@ -385,19 +388,8 @@ int android_rollback_read(struct rollback_source *source,
 		else
 			request->verdicts[i] = ROLLBACK_PASS;
 	}
-	if (rc) {
-		for (size_t j = 0; j < request->count; j++) {
-			request->stored_indexes[j] = UINT64_MAX;
-			request->verdicts[j] = ROLLBACK_UNKNOWN;
-		}
-		return rc > 0 ? rc : -rc;
-	}
 	return 0;
 }
-
-struct default_rollback_context {
-	struct vbmeta_slot *slot;
-};
 
 static int default_active_slot(void *context, unsigned int *slot)
 {
@@ -446,13 +438,12 @@ static int default_vbmeta_read(void *context, unsigned int slot,
 	uint32_t locations[64];
 	uint64_t indexes[64];
 	size_t count = 0;
-	int fd, rc, offset;
+	int fd, rc;
 
 	fd = source->slot->open(source->slot->context, slot);
 	if (fd < 0)
 		return -fd;
-	offset = lseek(fd, 0, SEEK_END);
-	if (offset < 0) {
+	if (lseek(fd, 0, SEEK_END) < 0) {
 		rc = errno;
 		close(fd);
 		return rc;
