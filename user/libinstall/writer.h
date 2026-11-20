@@ -30,6 +30,8 @@ typedef void(*install_writer_progress_fn)(void*opaque,
 typedef struct install_writer_options{
 	int source_fd;
 	const char *target_path;
+	const char *expected_label;
+	const uint8_t *expected_unique_guid;
 	uint64_t offset;
 	bool have_source_length;
 	uint64_t source_length;

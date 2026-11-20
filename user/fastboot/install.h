@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <install-partition.h>
 #include <install-stream.h>
+#include <writer.h>
 #include "../../kernel/drivers/usb/gadget/fastboot/fastboot.h"
 #include "image.h"
 

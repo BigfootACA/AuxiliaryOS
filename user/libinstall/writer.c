@@ -286,6 +286,11 @@ static install_writer_status validate_target(
 	deny.count=options->unique_guid_count;
 	if(install_partition_check_authorized(&identity,&deny,
 		options->authorization)<0)return INSTALL_WRITER_POLICY;
+	if(options->expected_label&&strcmp(info->label,options->expected_label))
+		return INSTALL_WRITER_POLICY;
+	if(options->expected_unique_guid&&memcmp(info->unique_guid,
+		options->expected_unique_guid,16U))
+		return INSTALL_WRITER_POLICY;
 	return INSTALL_WRITER_OK;
 }
 

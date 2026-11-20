@@ -6,17 +6,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <install/block-target.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include "../../kernel/drivers/usb/gadget/fastboot/fastboot.h"
 #include "install.h"
-
-#ifndef BLKGETSIZE64
-#define BLKGETSIZE64 _IOR(0x12, 114, size_t)
-#endif
-#ifndef BLKSSZGET
-#define BLKSSZGET 0x1268
-#endif
 
 #define INSTALL_IO_CHUNK (64U * 1024U)
 #define INSTALL_MANIFEST_LINE 256U
@@ -25,20 +19,15 @@ typedef struct install_target {
 	int fd;
 	uint64_t capacity;
 	unsigned block;
+	char path[INSTALL_PATH_MAX];
 } install_target;
 
-typedef struct write_context {
+typedef struct decode_context {
 	install_state *state;
-	int fd;
-	uint64_t capacity;
-	unsigned block;
+	int target_fd;
+	int temp_fd;
 	install_stream_hasher *hasher;
-} write_context;
-
-typedef struct verify_context {
-	int fd;
-	uint64_t capacity;
-} verify_context;
+} decode_context;
 
 static void record_error(install_state *state, const char *operation, int error)
 {
@@ -227,25 +216,26 @@ static int resolve_partition(install_state *state, const char *name,
 static int target_open(install_state *state, const char *name,
 		       install_target *target)
 {
-	char path[INSTALL_PATH_MAX];
-	uint64_t capacity;
+	install_block_target_info info;
 	int block, error;
 	memset(target, 0, sizeof(*target));
 	target->fd = -1;
-	if ((error = resolve_partition(state, name, path, sizeof(path))))
+	if ((error = resolve_partition(state, name, target->path,
+				       sizeof(target->path))))
 		return error;
-	if ((target->fd = open(path, O_RDWR | O_CLOEXEC)) < 0)
+	if ((target->fd = open(target->path, O_RDWR | O_CLOEXEC)) < 0)
 		return errno;
-	if (ioctl(target->fd, BLKGETSIZE64, &capacity) < 0 ||
-	    ioctl(target->fd, BLKSSZGET, &block) < 0) {
+	if (ioctl(target->fd, INSTALL_BLOCK_QUERY, &info) < 0 ||
+	    ioctl(target->fd, INSTALL_BLOCK_SSZGET, &block) < 0) {
 		error = errno;
 		goto fail;
 	}
-	if (!capacity || block <= 0 || (block & (block - 1))) {
+	if (info.version != INSTALL_BLOCK_QUERY_VERSION ||
+	    !info.capacity_bytes || block <= 0 || (block & (block - 1))) {
 		error = EINVAL;
 		goto fail;
 	}
-	target->capacity = capacity;
+	target->capacity = info.capacity_bytes;
 	target->block = (unsigned)block;
 	return 0;
 fail:
@@ -293,79 +283,34 @@ static int read_all_at(int fd, void *buffer, size_t length, uint64_t at)
 	return 0;
 }
 
-static int target_write_block(install_target *target, uint64_t offset,
-			      const uint8_t *data, size_t length)
-{
-	uint8_t *block_buffer = NULL;
-	uint64_t first = offset - offset % target->block;
-	uint64_t end = offset + length;
-	int error = 0;
-	if (offset % target->block == 0 && length % target->block == 0)
-		return write_all_at(target->fd, data, length, offset);
-	if (!(block_buffer = malloc(target->block)))
-		return ENOMEM;
-	for (uint64_t at = first; at < end; at += target->block) {
-		size_t block_length = (size_t)target->block;
-		uint64_t copy_start = at < offset ? offset : at;
-		uint64_t copy_end = at + target->block < offset + length ?
-			at + target->block : offset + length;
-		size_t source = (size_t)(copy_start - at);
-		size_t origin = (size_t)(copy_start - offset);
-		size_t amount = (size_t)(copy_end - copy_start);
-		if ((error = read_all_at(target->fd, block_buffer, block_length, at)))
-			break;
-		memcpy(block_buffer + source, data + origin, amount);
-		if ((error = write_all_at(target->fd, block_buffer, block_length, at)))
-			break;
-	}
-	free(block_buffer);
-	return error;
-}
-
-static int target_emit(void *private, uint64_t offset, const uint8_t *data,
+static int decode_emit(void *private, uint64_t offset, const uint8_t *data,
 		       size_t length)
 {
-	write_context *context = private;
-	int error;
-	if (!data)
+	decode_context *context = private;
+	uint8_t buffer[2048];
+	if (!data) {
+		while (length) {
+			size_t part = length < sizeof(buffer) ? length :
+				sizeof(buffer);
+			int error = read_all_at(context->target_fd, buffer, part,
+						offset);
+			if (error)
+				return error;
+			if ((error = write_all_at(context->temp_fd, buffer, part,
+						  offset)))
+				return error;
+			offset += part;
+			length -= part;
+		}
 		return 0;
-	if (offset > context->capacity || length > context->capacity - offset)
-		return EFBIG;
+	}
 	if (context->hasher) {
 		int error = install_stream_hasher_update(context->hasher, data,
 							 length);
 		if (error)
 			return -error;
 	}
-	if ((error = target_write_block(&(install_target) {
-			.fd = context->fd, .capacity = context->capacity,
-			.block = context->block,
-		}, offset, data, length)))
-		return error;
-	return 0;
-}
-
-static int target_verify(void *private, uint64_t offset, const uint8_t *data,
-			 size_t length)
-{
-	verify_context *context = private;
-	uint8_t buffer[2048];
-	if (!data)
-		return 0;
-	if (offset > context->capacity || length > context->capacity - offset)
-		return EFBIG;
-	while (length) {
-		size_t part = length < sizeof(buffer) ? length : sizeof(buffer);
-		int error = read_all_at(context->fd, buffer, part, offset);
-		if (error)
-			return error;
-		if (memcmp(buffer, data, part))
-			return EIO;
-		data += part;
-		offset += part;
-		length -= part;
-	}
-	return 0;
+	return write_all_at(context->temp_fd, data, length, offset);
 }
 
 void install_drop_download(install_state *state)
@@ -471,14 +416,25 @@ static int flash(void *private, const char *name)
 {
 	install_state *state = private;
 	install_target target;
-	write_context writer = { .state = state, .fd = -1 };
-	verify_context verifier;
-	uint64_t written = 0, verified = 0;
+	decode_context decoder = { .state = state, .target_fd = -1, .temp_fd = -1 };
+	install_partition_authorization authorization = {
+		.verified = state->test_mode,
+		.allow_labels = state->allow_names,
+		.allow_label_count = state->allow_count,
+		.active_slot = -1,
+	};
+	install_writer_options options = {0};
+	install_writer_result result;
 	install_stream_measurement measurement;
 	install_stream_expectation expectation = {
 		.have_sha256 = state->have_expected_image,
 	};
-	int error;
+	install_writer_status status;
+	uint8_t denied[INSTALL_MAX_DENY_GUIDS * INSTALL_PARTITION_GUID_SIZE];
+	char temporary[] = "/tmp/fastboot-decode-XXXXXX";
+	uint64_t written = 0;
+	bool detailed = false;
+	int error = 0;
 	if (state->have_expected_image)
 		memcpy(expectation.sha256, state->expected_image,
 		       sizeof(expectation.sha256));
@@ -486,60 +442,80 @@ static int flash(void *private, const char *name)
 		return EINVAL;
 	if ((error = target_open(state, name, &target)))
 		goto fail;
-	writer.fd = target.fd;
-	writer.capacity = target.capacity;
-	writer.block = target.block;
-	if (!(writer.hasher = install_stream_hasher_begin(
-		      INSTALL_STREAM_DECODED_OUTPUT))) {
+	if ((decoder.temp_fd = mkstemp(temporary)) < 0) {
 		error = errno;
 		goto close_target;
 	}
-	if ((error = fastboot_image(state->image_fd, target.capacity,
-				    target_emit, &writer, &written)))
-		goto finish_hash;
-	if ((error = -install_stream_hasher_finish(writer.hasher,
-						  &measurement))) {
-		writer.hasher = NULL;
-		goto finish_hash;
+	unlink(temporary);
+	decoder.target_fd = target.fd;
+	if (!(decoder.hasher = install_stream_hasher_begin(
+		      INSTALL_STREAM_DECODED_OUTPUT))) {
+		error = errno;
+		goto close_temp;
 	}
-	writer.hasher = NULL;
+	if ((error = fastboot_image(state->image_fd, target.capacity,
+				    decode_emit, &decoder, &written)))
+		goto abort_hash;
+	if ((error = -install_stream_hasher_finish(decoder.hasher,
+						  &measurement))) {
+		decoder.hasher = NULL;
+		goto close_temp;
+	}
+	decoder.hasher = NULL;
 	if (written != measurement.length)
 		error = EIO;
 	else if (state->have_expected_image)
 		error = -install_stream_verify(INSTALL_STREAM_DECODED_OUTPUT,
 					       &measurement, &expectation);
 	if (error)
-		goto finish_hash;
-	if (fsync(target.fd) < 0) {
+		goto close_temp;
+	if (fsync(decoder.temp_fd) < 0) {
 		error = errno;
-		goto finish_hash;
+		goto close_temp;
 	}
-	if (lseek(state->image_fd, 0, SEEK_SET) < 0) {
-		error = errno;
-		goto finish_hash;
-	}
-	verifier.fd = target.fd;
-	verifier.capacity = target.capacity;
-	if ((error = fastboot_image(state->image_fd, target.capacity,
-				    target_verify, &verifier, &verified)))
-		goto finish_hash;
-	if (written != verified) {
-		error = EIO;
-		goto finish_hash;
+	options = (install_writer_options) {
+		.source_fd = decoder.temp_fd,
+		.target_path = target.path,
+		.offset = 0,
+		.have_source_length = true,
+		.source_length = written,
+		.verify_readback = true,
+		.unique_guids = denied,
+		.unique_guid_count = state->deny_guid_count,
+		.authorization = &authorization,
+	};
+	for (size_t i = 0; i < state->deny_guid_count; i++)
+		(void)install_partition_guid_parse(state->deny_guids[i],
+						   denied + i * INSTALL_PARTITION_GUID_SIZE);
+	status = install_writer_run(&options, &result);
+	if (status != INSTALL_WRITER_OK) {
+		snprintf(state->last_error, sizeof(state->last_error),
+			 "flash: %s", install_writer_status_name(status));
+		detailed = true;
+		error = status == INSTALL_WRITER_POLICY ? EACCES :
+			status == INSTALL_WRITER_BOUNDS ? EFBIG :
+			status == INSTALL_WRITER_SOURCE ? EBADMSG :
+			status == INSTALL_WRITER_VERIFY ? EBADMSG :
+			status == INSTALL_WRITER_STORAGE ? ENOSPC : EIO;
+		goto close_temp;
 	}
 	state->have_expected_image = false;
 	state->flashes_ok++;
 	state->last_error[0] = 0;
 	install_drop_download(state);
+	close(decoder.temp_fd);
 	target_close(&target);
 	return 0;
-finish_hash:
-	install_stream_hasher_abort(writer.hasher);
-	writer.hasher = NULL;
+abort_hash:
+	install_stream_hasher_abort(decoder.hasher);
+	decoder.hasher = NULL;
+close_temp:
+	close(decoder.temp_fd);
 close_target:
 	target_close(&target);
 fail:
-	record_error(state, "flash", error);
+	if (!detailed)
+		record_error(state, "flash", error);
 	state->have_expected_image = false;
 	state->flashes_failed++;
 	install_drop_download(state);
