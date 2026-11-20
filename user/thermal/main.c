@@ -60,7 +60,8 @@ int main(int argc,char**argv){
 			perror("thermal-status: poll");
 			break;
 		}
-		if(!result&&thermal_service_refresh(&service)<0&&errno!=EINTR)
+		if(!result&&!service.poll_refreshed&&
+		   thermal_service_refresh(&service)<0&&errno!=EINTR)
 			fprintf(stderr,"thermal-status: refresh: %s\n",strerror(errno));
 	}
 	result=thermal_service_close(&service);

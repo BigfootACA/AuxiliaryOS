@@ -223,6 +223,7 @@ static int thermal_zone_parse(fdt tree,fdt*holder,int node,thermal_zone**out){
 	zone->tree=tree;
 	zone->node=node;
 	zone->sensor_node=sensor.node.node;
+	mutex_init(&zone->trip_lock,"thermal-zone-trips");
 	zone->sensor_has_channel=sensor.args_count==1;
 	if(zone->sensor_has_channel)zone->sensor_channel=sensor.args[0];
 	zone->name=fdt_get_name(tree,node,&len);
@@ -479,6 +480,7 @@ failed:
 	}
 	zone->read_error_reported=false;
 	zone->retry_delay_ms=0;
+	mutex_lock_uninterruptible(&zone->trip_lock);
 	for(unsigned i=0;i<zone->trip_count;i++){
 		thermal_trip*trip=&zone->trips[i];
 		bool was_tripped=trip->tripped;
@@ -515,6 +517,7 @@ failed:
 		cooling->governor_target=MAX(cooling->governor_target,target);
 	}
 	armed=thermal_zone_arm_trips(zone);
+	mutex_unlock(&zone->trip_lock);
 	delay=passive&&zone->passive_delay_ms?zone->passive_delay_ms:zone->polling_delay_ms;
 	if(delay)return delay;
 	if(!passive&&armed)return 0;

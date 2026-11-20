@@ -766,6 +766,79 @@ close_event_source:
 	close_event_source(&source,&service,handle,client);
 }
 
+static void test_lost_refresh_retry(void){
+	thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,.active=true};
+	thermal_test_source source={.bus=-1,.info=-1,.temperature=-1,.trips=-1};
+	thermal_test_event event={.service=&service};
+	static const char*const types[]={"passive"};
+	static const int64_t temperatures[]={95000};
+	static const bool states[]={true};
+	int client=-1,handle=-1,saved_status,saved_changed;
+	unsigned attempt;
+	client=ipcbus_create();
+	check(client>=0,"the LOST retry client opens");
+	event.client=client;
+	if(client<0)goto close_event_source;
+	if(source_open(&source,85000,types,temperatures,(const bool[]){false},1)||
+	   open_service_path(&service,20)){
+		check(false,"the LOST retry source and service open");
+		goto close_event_source;
+	}
+	handle=thermal_client_subscribe(client,test_path,test_event,&event);
+	check(handle>=0,"the LOST retry client subscribes");
+	if(handle<0)goto close_event_source;
+	check(ipcbus_poll(client,100)==1,"the LOST retry subscription is observed");
+	check(write_temperature(source.temperature,95000)==0,
+		"the LOST retry source changes");
+	check(write_trips(source.trips,types,temperatures,states,1)==0,
+		"the trip rises without a delivered event");
+	saved_status=service.status;
+	service.status=-1;
+	check(inject_lost(&service,TEST_ZONE_PATH,1)==0,
+		"LOST is delivered while Status publishing fails");
+	check(service.lost_pending&&service.lost_retry_delay_ms==250,
+		"failed LOST refresh schedules a retry");
+	service.status=saved_status;
+	check(event.count==0,"failed LOST refresh emits no Changed");
+	for(attempt=0;attempt<8&&service.lost_pending;attempt++)
+		if(thermal_service_poll(&service,1000)<0)break;
+	check(!service.lost_pending,
+		"poll retries LOST reconciliation after refresh recovers");
+	wait_for_changed(&event,1);
+	check(event.count==1&&event.level==THERMAL_LEVEL_THROTTLED,
+		"successful refresh retries the lost Changed exactly once");
+	check(thermal_service_refresh(&service)==0,
+		"a subsequent refresh succeeds");
+	wait_for_changed(&event,2);
+	check(event.count==1,"the recovered LOST is not repeated");
+	check(write_trips(source.trips,types,temperatures,(const bool[]){false},1)==0&&
+		thermal_service_refresh(&service)==0,
+		"a downgrade rearms the LOST notification");
+	check(write_trips(source.trips,types,temperatures,states,1)==0,
+		"the trip rises without an event");
+	saved_changed=service.changed;
+	service.changed=-1;
+	check(inject_lost(&service,TEST_ZONE_PATH,1)==0&&service.lost_pending,
+		"a failed LOST Changed schedules a retry");
+	service.lost_retry_at_ms=0;
+	check(thermal_service_poll(&service,0)>=0&&
+		service.lost_pending&&service.lost_retry_delay_ms==500,
+		"repeated failure increases the retry delay");
+	service.lost_retry_delay_ms=16000;
+	service.lost_retry_at_ms=0;
+	check(thermal_service_poll(&service,0)>=0&&
+		service.lost_retry_delay_ms==30000,
+		"the retry delay has an upper bound");
+	service.changed=saved_changed;
+	service.lost_retry_at_ms=0;
+	check(thermal_service_poll(&service,0)>=0&&!service.lost_pending,
+		"poll retries a failed LOST Changed");
+	wait_for_changed(&event,2);
+	check(event.count==2,"the failed LOST Changed is delivered once");
+close_event_source:
+	close_event_source(&source,&service,handle,client);
+}
+
 static void test_publish_retry(void){
 	thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1};
 	thermal_snapshot*snapshot=calloc(1,sizeof(*snapshot));
@@ -1224,6 +1297,7 @@ int main(int argc,char**argv){
 	test_event_ordering();
 	test_batched_dts_events();
 	test_refresh_failure();
+	test_lost_refresh_retry();
 	test_publish_retry();
 	test_malformed_zone();
 	test_notification_severity();

@@ -210,6 +210,7 @@ static int limits_test(void){
 	thermal_trip startup_trip={.temperature=3200,.hysteresis=100,.type=THERMAL_TRIP_ACTIVE};
 	thermal_zone startup_zone={.native_sensor=sensor->native,.tracks_low=true,
 		.trips=&startup_trip,.trip_count=1,.polling_delay_ms=0,.passive_delay_ms=0};
+	mutex_init(&startup_zone.trip_lock,"bcl-startup-thermal-zone");
 	f->regs[0x425c]=f->regs[0x425e]=80;
 	check(thermal_update_zone(&startup_zone)==THERMAL_POLL_DEFAULT_MS&&startup_trip.tripped);
 	f->regs[0x425c]=f->regs[0x425e]=86;
@@ -243,6 +244,7 @@ static int limits_test(void){
 	thermal_zone zone={.native_sensor=sensor->native,.tracks_low=true,
 		.trips=&trip,.trip_count=1,.polling_delay_ms=0,.passive_delay_ms=0,
 		.maps=&map,.map_count=1};
+	mutex_init(&zone.trip_lock,"bcl-thermal-zone-trips");
 	f->regs[0x425c]=f->regs[0x425e]=80;
 	check(thermal_update_zone(&zone)==THERMAL_POLL_DEFAULT_MS&&trip.tripped&&
 		cooling->governor_target==2);

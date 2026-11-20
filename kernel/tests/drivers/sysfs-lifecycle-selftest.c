@@ -322,6 +322,7 @@ static void thermal_removal(void){
 	};
 	char path[96];
 	file*opened=NULL;
+	mutex_init(&zone.trip_lock,"thermal-lifecycle-zone");
 	tree=storage;
 	if(!check(!fdt_create_empty_tree(tree,sizeof(storage)),"create the thermal test tree"))return;
 	dev.of=(of_node){.fdt=&tree,.node=0};
@@ -356,6 +357,7 @@ static void thermal_zone_race(void){
 	thermal_zone zone={.name="race-zone"};
 	char path[96];
 	file*opened=NULL;
+	mutex_init(&zone.trip_lock,"thermal-zone-race");
 	completion_init(&zone_gate.entered,"thermal-zone-entered");
 	completion_init(&zone_gate.release,"thermal-zone-release");
 	if(!check(!sensor_device_register(&sensor),"register a native race sensor"))return;

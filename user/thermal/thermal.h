@@ -29,6 +29,10 @@ struct thermal_service{
 	int status;
 	bool active;
 	bool status_dirty;
+	bool lost_pending;
+	bool poll_refreshed;
+	uint64_t lost_retry_at_ms;
+	uint64_t lost_retry_delay_ms;
 	struct thermal_notify_state*notified;
 };
 

@@ -778,6 +778,7 @@ static void thermal_retry_tests(void){
 		.class=SENSOR_CLASS_THERMAL,.private=&retry};
 	struct sensor_channel*channel=NULL;
 	thermal_zone zone={.name="retry-test",.polling_delay_ms=10};
+	mutex_init(&zone.trip_lock,"dvfs-thermal-zone-trips");
 	uint64_t start=timer_read_milliseconds();
 	unsigned delay;
 	if(!check(!sensor_device_register(&sensor),"register retry sensor"))return;

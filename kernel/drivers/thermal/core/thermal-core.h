@@ -73,6 +73,7 @@ typedef struct thermal_zone{
 	unsigned retry_delay_ms;
 	uint64_t retry_at;
 	struct sensor_channel*native_sensor;
+	mutex trip_lock;
 	thermal_trip*trips;
 	thermal_map*maps;
 	unsigned trip_count;

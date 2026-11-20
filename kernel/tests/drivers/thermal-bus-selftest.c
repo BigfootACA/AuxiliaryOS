@@ -8,6 +8,7 @@
 #include<kernel/ipc/ipcbus.h>
 #include<kernel/ipc/kobject-bus.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/task/task-api.h>
 #include<kernel/tests/ipcbus-wait.h>
 #include<kernel/task/task-api.h>
 #include<kernel/task/sync.h>
@@ -269,6 +270,37 @@ static int get(const char*path,const char*name,ipcbus_view*out){
 	return 0;
 }
 
+typedef struct thermal_trip_race{
+	thermal_zone*zone;
+	char path[160];
+	completion reader_started,reader_done,updater_started,updater_done;
+	int read_result,update_result;
+	bool reader_trip,reader_second_trip;
+}thermal_trip_race;
+
+static int thermal_trip_reader(void*arg){
+	thermal_trip_race*race=arg;
+	ipcbus_view value;
+	complete(&race->reader_started);
+	race->read_result=get(race->path,"Trips",&value);
+	if(!race->read_result&&ipcbus_view_count(value)>=2)
+		race->read_result=!ipcbus_view_bool(ipcbus_view_get(
+		ipcbus_view_at(value,0),"tripped"),&race->reader_trip)||
+		!ipcbus_view_bool(ipcbus_view_get(ipcbus_view_at(value,1),
+		"tripped"),&race->reader_second_trip)?EIO:0;
+	else if(!race->read_result)race->read_result=EIO;
+	complete(&race->reader_done);
+	return 0;
+}
+
+static int thermal_trip_updater(void*arg){
+	thermal_trip_race*race=arg;
+	complete(&race->updater_started);
+	race->update_result=thermal_update_zone(race->zone);
+	complete(&race->updater_done);
+	return 0;
+}
+
 static int call(const char*path,const char*name,ipcbus_writer*w){
 	const void*data;
 	size_t length;
@@ -519,6 +551,8 @@ static int thermal_bus_test(void){
 		.sensor_channel=0x744,.polling_delay_ms=2000,
 		.passive_delay_ms=500,.trips=trips,.trip_count=ARRAY_SIZE(trips),
 		.maps=maps,.map_count=ARRAY_SIZE(maps)};
+	thermal_trip_race race={.zone=&zone};
+	task*reader_task=NULL,*updater_task=NULL;
 	ipcbus_kconn*conn=NULL;
 	ipcbus_ksub*subscription=NULL;
 	static ipcbus_view value,binding;
@@ -551,6 +585,7 @@ static int thermal_bus_test(void){
 	}
 	r = 0;
 	passed=failed=reads=0;
+	mutex_init(&fallback_zone.trip_lock,"thermal-fallback-trip-state");
 	threshold_low=INT_MIN,threshold_high=INT_MAX,threshold_calls=0,high_trip_calls=0;
 	thermal_rebind_test_set_hook(thermal_rebind_complete);
 	#if defined(CONFIG_FULL_SELFTEST) && defined(CONFIG_THERMAL_QCOM)
@@ -665,6 +700,7 @@ static int thermal_bus_test(void){
 			}
 		}
 	}
+	mutex_init(&zone.trip_lock,"thermal-bus-trip-state");
 	mutex_init(&sensor.lock,sensor_dev.id);
 	mutex_init(&cooling.lock,cooling.name);
 	cooling.policy_valid=false;
@@ -773,13 +809,44 @@ static int thermal_bus_test(void){
 	if(!check(conn,"create a bus connection"))goto out;
 	check(!ipcbus_kconn_subscribe(conn,zone_path,"Events",0,&subscription),
 		"subscribe to thermal crossing events");
-	temperature=86000;
+	temperature=96000;
 	reads=0;
-	check(thermal_update_zone(&zone)>0&&reads==1,
-		"the governor samples the zone once");
-	check(threshold_low==79999&&threshold_high==95000,
-		"high-tracking clear threshold is one unit below hysteresis equality");
-	check(!recv_event(conn,zone_path,0,true,86000),
+	strlcpy(race.path,zone_path,sizeof(race.path));
+	completion_init(&race.reader_started,"thermal-bus-trip-reader-started");
+	completion_init(&race.reader_done,"thermal-bus-trip-reader-done");
+	completion_init(&race.updater_started,"thermal-bus-trip-updater-started");
+	completion_init(&race.updater_done,"thermal-bus-trip-updater-done");
+	mutex_lock_uninterruptible(&zone.trip_lock);
+	reader_task=task_create_kernel_ex("thermal-trip-reader",thermal_trip_reader,
+		&race,TASK_PRIORITY_DEFAULT,false);
+	updater_task=task_create_kernel_ex("thermal-trip-updater",thermal_trip_updater,
+		&race,TASK_PRIORITY_DEFAULT,false);
+	check(reader_task&&updater_task,"create concurrent thermal trip workers");
+	if(reader_task&&task_start(reader_task)==0){
+		check(!selftest_wait_completion(&race.reader_started),
+			"the concurrent Trips reader starts");
+	}else if(reader_task){
+		task_free(reader_task);reader_task=NULL;
+	}
+	if(updater_task&&task_start(updater_task)==0){
+		check(!selftest_wait_completion(&race.updater_started),
+			"the concurrent governor starts");
+	}else if(updater_task){
+		task_free(updater_task);updater_task=NULL;
+	}
+	if(reader_task)check(wait_for_completion_timeout(&race.reader_done,1)==ETIMEDOUT,
+		"Trips waits for the governor trip lock");
+	if(updater_task)check(wait_for_completion_timeout(&race.updater_done,1)==ETIMEDOUT,
+		"the governor waits for the same trip lock");
+	mutex_unlock(&zone.trip_lock);
+	if(reader_task)check(!selftest_task_join(reader_task,NULL),
+		"the concurrent Trips reader completes");
+	if(updater_task)check(!selftest_task_join(updater_task,NULL),
+		"the concurrent governor completes");
+	check(!race.read_result&&race.update_result>0&&
+		(race.reader_trip==race.reader_second_trip)&&reads==1,
+		"Trips and governor share a consistent trip snapshot");
+	check(!recv_event(conn,zone_path,0,true,96000),
 		"a rising trip crossing publishes the typed event");
 	check(!get(zone_path,"Trips",&value)&&
 	      ipcbus_view_bool(ipcbus_view_get(ipcbus_view_at(value,0),

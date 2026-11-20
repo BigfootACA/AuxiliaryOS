@@ -219,6 +219,7 @@ static int thermal_zone_trips_read(ipcbus_writer*w,const ipcbus_kread*read,
 	struct thermal_zone_bus*object=priv;
 	thermal_zone*zone=object->zone;
 	(void)read;
+	mutex_lock_uninterruptible(&zone->trip_lock);
 	ipcbus_write_array_begin(w);
 	for(unsigned i=0;i<zone->trip_count;i++){
 		thermal_trip*trip=&zone->trips[i];
@@ -243,6 +244,7 @@ static int thermal_zone_trips_read(ipcbus_writer*w,const ipcbus_kread*read,
 		ipcbus_write_map_end(w);
 	}
 	ipcbus_write_array_end(w);
+	mutex_unlock(&zone->trip_lock);
 	return w->error;
 }
 
