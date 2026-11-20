@@ -74,7 +74,8 @@ static void gpt_put64(uint8_t*p,uint64_t v){
 	gpt_put32(p,(uint32_t)v);gpt_put32(p+4,(uint32_t)(v>>32));
 }
 
-static int gpt_test_build(int fd){
+static int gpt_test_build(int fd,uint32_t protective_size,uint64_t primary_lba,
+	uint64_t backup_lba,bool same_guid){
 	uint8_t *entries=malloc(GPT_TEST_ENTRIES*GPT_TEST_ENTRY_SIZE);
 	uint8_t header[92]={0},backup[92]={0};
 	uint8_t mbr[512]={0};
@@ -83,6 +84,9 @@ static int gpt_test_build(int fd){
 	if(!entries)return -1;
 	memset(entries,0,GPT_TEST_ENTRIES*GPT_TEST_ENTRY_SIZE);
 	mbr[510]=0x55;mbr[511]=0xaa;
+	mbr[450]=0xee;
+	gpt_put32(mbr+454,1);
+	gpt_put32(mbr+458,protective_size);
 	memcpy(entries,"\x11\x22\x33\x44\x55\x66\x77\x88\x99\xaa\xbb\xcc\xdd\xee\xff\x00",16);
 	memcpy(entries+16,"\x21\x22\x23\x24\x25\x26\x27\x28\x29\x2a\x2b\x2c\x2d\x2e\x2f\x30",16);
 	gpt_put64(entries+32,6);gpt_put64(entries+40,100);
@@ -108,16 +112,21 @@ static int gpt_test_build(int fd){
 	gpt_put32((_buf)+84,GPT_TEST_ENTRY_SIZE);gpt_put32((_buf)+88,entries_crc); \
 	gpt_put32((_buf)+16,gpt_crc32((_buf),92)); \
 }while(0)
-	GPT_HEADER(header,1,GPT_TEST_SECTORS-1,2);
-	GPT_HEADER(backup,GPT_TEST_SECTORS-1,1,GPT_TEST_SECTORS-2);
+	GPT_HEADER(header,1,GPT_TEST_SECTORS-1,primary_lba);
+	GPT_HEADER(backup,GPT_TEST_SECTORS-1,1,backup_lba);
+	if(!same_guid){
+		backup[56]^=1;
+		gpt_put32(backup+16,0);
+		gpt_put32(backup+16,gpt_crc32(backup,sizeof(backup)));
+	}
 #undef GPT_HEADER
 	if(ftruncate(fd,GPT_TEST_BLOCK*GPT_TEST_SECTORS)<0)goto out;
 	if(pwrite(fd,mbr,sizeof(mbr),0)!=(ssize_t)sizeof(mbr))goto out;
 	if(pwrite(fd,header,sizeof(header),GPT_TEST_BLOCK)!=(ssize_t)sizeof(header))goto out;
 	if(pwrite(fd,entries,GPT_TEST_ENTRIES*GPT_TEST_ENTRY_SIZE,
-		2*GPT_TEST_BLOCK)!=(ssize_t)(GPT_TEST_ENTRIES*GPT_TEST_ENTRY_SIZE))goto out;
+		primary_lba*GPT_TEST_BLOCK)!=(ssize_t)(GPT_TEST_ENTRIES*GPT_TEST_ENTRY_SIZE))goto out;
 	if(pwrite(fd,entries,GPT_TEST_ENTRIES*GPT_TEST_ENTRY_SIZE,
-		(GPT_TEST_SECTORS-2)*GPT_TEST_BLOCK)!=
+		backup_lba*GPT_TEST_BLOCK)!=
 		(ssize_t)(GPT_TEST_ENTRIES*GPT_TEST_ENTRY_SIZE))goto out;
 	if(pwrite(fd,backup,sizeof(backup),
 		(GPT_TEST_SECTORS-1)*GPT_TEST_BLOCK)!=(ssize_t)sizeof(backup))goto out;
@@ -134,7 +143,7 @@ static void test_gpt_validation(void){
 	int fd,r;
 	unlink(path);
 	fd=open(path,O_RDWR|O_CREAT|O_TRUNC|O_CLOEXEC,0600);
-	check(fd>=0&&!gpt_test_build(fd),"build a synthetic GPT image");
+	check(fd>=0&&!gpt_test_build(fd,GPT_TEST_SECTORS-1,2,GPT_TEST_SECTORS-2,true),"build a synthetic GPT image");
 	if(fd<0)return;
 	check(install_writer_test_validate_gpt(fd,GPT_TEST_BLOCK,
 		1024*GPT_TEST_BLOCK,256*GPT_TEST_BLOCK,message,sizeof(message))==0,
@@ -174,6 +183,27 @@ static void test_gpt_validation(void){
 		"reject a bad GPT entries CRC");
 	scratch^=0x5a;
 	pwrite(fd,&scratch,1,2*GPT_TEST_BLOCK+20);
+	const uint64_t last_table=GPT_TEST_SECTORS-2;
+	check(!gpt_test_build(fd,16,2,last_table,true)&&
+		install_writer_test_validate_gpt(fd,GPT_TEST_BLOCK,1024*GPT_TEST_BLOCK,
+			GPT_TEST_BLOCK,message,sizeof(message))<0,"reject incomplete protective MBR coverage");
+	scratch=0x83;
+	check(pwrite(fd,&scratch,1,450)==1&&
+		install_writer_test_validate_gpt(fd,GPT_TEST_BLOCK,1024*GPT_TEST_BLOCK,
+			GPT_TEST_BLOCK,message,sizeof(message))<0,"require a protective MBR partition");
+	check(!gpt_test_build(fd,GPT_TEST_SECTORS-1,1024,last_table,true)&&
+		install_writer_test_validate_gpt(fd,GPT_TEST_BLOCK,1024*GPT_TEST_BLOCK,
+			GPT_TEST_BLOCK,message,sizeof(message))<0,"reject a primary entry array in usable space");
+	check(!gpt_test_build(fd,GPT_TEST_SECTORS-1,2,1024,true)&&
+		install_writer_test_validate_gpt(fd,GPT_TEST_BLOCK,1024*GPT_TEST_BLOCK,
+			GPT_TEST_BLOCK,message,sizeof(message))<0,"reject a backup entry array in usable space");
+	check(!gpt_test_build(fd,GPT_TEST_SECTORS-1,2,last_table,false)&&
+		install_writer_test_validate_gpt(fd,GPT_TEST_BLOCK,1024*GPT_TEST_BLOCK,
+			GPT_TEST_BLOCK,message,sizeof(message))<0,"require matching primary and backup disk GUIDs");
+	check(!gpt_test_build(fd,UINT32_MAX,2,last_table,true)&&
+		install_writer_test_validate_gpt(fd,GPT_TEST_BLOCK,1024*GPT_TEST_BLOCK,
+			GPT_TEST_BLOCK,message,sizeof(message))==0,
+		"accept the UEFI full-disk protective MBR size");
 	close(fd);
 	unlink(path);
 }

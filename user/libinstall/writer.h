@@ -36,12 +36,13 @@ typedef struct install_writer_options{
 	const uint8_t *unique_guids;
 	size_t unique_guid_count;
 	const install_partition_authorization *authorization;
-	/* Test-only unallocated-range mode; compiled out by default. */
+#ifdef INSTALL_WRITER_TEST_UNALLOCATED
 	bool test_unallocated;
 	uint64_t test_unallocated_start_sector;
 	uint64_t test_unallocated_sector_count;
 	bool dry_run;
 	bool hash_only;
+#endif
 	install_writer_progress_fn progress;
 	void *progress_opaque;
 }install_writer_options;
@@ -53,7 +54,9 @@ typedef struct install_writer_result{
 	uint64_t source_length;
 	uint8_t source_sha256[INSTALL_STREAM_SHA256_SIZE];
 	uint8_t target_sha256[INSTALL_STREAM_SHA256_SIZE];
+#ifdef INSTALL_WRITER_TEST_UNALLOCATED
 	char detail[128];
+#endif
 }install_writer_result;
 
 /*
