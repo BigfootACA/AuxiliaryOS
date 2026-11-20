@@ -25,7 +25,7 @@ def run(*args, **kw):
 
 def disk(path, sector):
     # Leave guard bytes before and after each partition. Reformat dirty media.
-    parts = [(1, 4), (6, 4), (11, 64), (76, 1)]
+    parts = [(1, 192), (194, 4), (199, 64), (264, 1)]
     mbr = bytearray(512)
     mbr[510:] = b'\x55\xaa'
     with path.open('xb') as f:
@@ -40,7 +40,7 @@ def disk(path, sector):
                 f.write(b'\xa5' * MIB)
             f.seek((start + size) * MIB)
             f.write(b'G')
-        f.truncate(78 * MIB)
+        f.truncate(266 * MIB)
     return parts
 
 
@@ -131,11 +131,17 @@ def test(directory, sector):
     commands = []
     for i, kind in enumerate(('ext4', 'exfat', 'f2fs'), 1):
         tool = 'ktools mkfs.' + kind
+        size = ' 16384' if kind == 'ext4' else ''
         commands += [(f'{tool} --bad /dev/vda{i}', 1),
                      (f'{tool} /dev/vda4', 1),
-                     (f'{tool} /dev/vda{i}', 0)]
+                     (f'{tool} /dev/vda{i}{size}', 0)]
     commands += [('ktools resize.ext4 /dev/vda4', 1)]
     guest(directory, path, sector, commands)
+    with path.open('rb') as image:
+        image.seek(parts[0][0] * MIB + 1024)
+        superblock = image.read(1024)
+        assert struct.unpack_from('<I', superblock, 4)[0] == 16384
+        assert struct.unpack_from('<III', superblock, 92) == (0x2c, 0xc2, 0x56b)
     mountpoint = directory / 'mount'
     mountpoint.mkdir()
     for i, kind in enumerate(('ext4', 'exfat', 'f2fs')):
