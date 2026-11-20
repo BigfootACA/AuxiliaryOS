@@ -10,7 +10,7 @@ typedef struct write_image_options{
 	uint64_t length;
 	uint8_t expected[INSTALL_STREAM_SHA256_SIZE];
 	bool have_expected;
-	bool test_unallocated,dry_run;
+	bool test_unallocated,dry_run,hash_only;
 	uint64_t test_start_sector,test_count;
 	bool have_test_start,have_test_count;
 }write_image_options;
@@ -32,6 +32,7 @@ static void write_image_usage(void){
 	     "      --test-unallocated-start-sector=N  test-only GPT free range\n"
 	     "      --test-unallocated-sector-count=N  test-only range length\n"
 	     "      --dry-run          validate a test range without writing\n"
+	     "      --hash-only        print the test range SHA-256 only\n"
 #endif
 	     "  -h, --help           show this help\n"
 	     "  -V, --version        show version information");
@@ -49,6 +50,7 @@ static const struct option write_image_long_options[]={
 	{"test-unallocated-start-sector",required_argument,NULL,1000},
 	{"test-unallocated-sector-count",required_argument,NULL,1001},
 	{"dry-run",no_argument,NULL,1002},
+	{"hash-only",no_argument,NULL,1003},
 #endif
 	{NULL,0,NULL,0},
 };
@@ -136,6 +138,7 @@ int write_image_main(int argc,char**argv){
 			options.test_unallocated=true;
 			break;
 		case 1002:options.test_unallocated=true;options.dry_run=true;break;
+		case 1003:options.test_unallocated=true;options.hash_only=true;break;
 #endif
 		case 'h':write_image_usage();return 0;
 		case 'V':puts("write-image (ktools) 2.0");return 0;
@@ -153,7 +156,7 @@ int write_image_main(int argc,char**argv){
 		ktool_error("test unallocated mode needs start sector and count");
 		return 1;
 	}
-	if(options.dry_run){
+	if(options.dry_run||options.hash_only){
 		if(argc-optind!=1){write_image_usage();return 1;}
 		options.target=argv[optind];
 	}else{
@@ -176,6 +179,7 @@ int write_image_main(int argc,char**argv){
 	writer.test_unallocated_start_sector=options.test_start_sector;
 	writer.test_unallocated_sector_count=options.test_count;
 	writer.dry_run=options.dry_run;
+	writer.hash_only=options.hash_only;
 	writer.progress=write_image_progress_cb;
 	writer.progress_opaque=&progress;
 	progress.quiet=options.quiet;
@@ -195,6 +199,13 @@ int write_image_main(int argc,char**argv){
 	if(options.dry_run){
 		if(!options.quiet)
 			fprintf(stderr,"write-image: test range validated\n");
+		return 0;
+	}
+	if(options.hash_only){
+		fprintf(stderr,"write-image: range sha256=");
+		for(size_t i=0;i<sizeof(result.target_sha256);i++)
+			fprintf(stderr,"%02x",result.target_sha256[i]);
+		fprintf(stderr,"\n");
 		return 0;
 	}
 	if(!options.quiet){

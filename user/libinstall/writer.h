@@ -41,6 +41,7 @@ typedef struct install_writer_options{
 	uint64_t test_unallocated_start_sector;
 	uint64_t test_unallocated_sector_count;
 	bool dry_run;
+	bool hash_only;
 	install_writer_progress_fn progress;
 	void *progress_opaque;
 }install_writer_options;

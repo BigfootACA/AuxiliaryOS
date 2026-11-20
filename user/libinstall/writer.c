@@ -540,6 +540,20 @@ static install_writer_status process(const install_writer_options*options,
 			result->source_length=range_bytes-options->offset;
 			goto out;
 		}
+		if(options->hash_only){
+			if(install_stream_measure_fd(INSTALL_STREAM_TARGET_RANGE,
+				target,target_offset,range_bytes-options->offset,
+				&target_measurement)<0){
+				status=INSTALL_WRITER_TARGET;
+				goto out;
+			}
+			memcpy(result->target_sha256,target_measurement.sha256,
+				sizeof(result->target_sha256));
+			result->source_length=range_bytes-options->offset;
+			result->status=INSTALL_WRITER_OK;
+			status=INSTALL_WRITER_OK;
+			goto out;
+		}
 		maximum=range_bytes-options->offset;
 	}else{
 		if(info.capacity_bytes<options->offset){
