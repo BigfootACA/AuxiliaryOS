@@ -37,7 +37,9 @@ static bool novatek_add_strap(aml_bytes*resources,acpi_dt_context*context,int no
 	return true;
 }
 
-static bool novatek_add_interrupt(aml_bytes*resources,acpi_dt_context*context,int node,const char**gpio_path){
+static bool novatek_add_interrupt_path(
+	aml_bytes*resources,acpi_dt_context*context,int node,const char**gpio_path
+){
 	uint16_t acpi_flags;
 	uint32_t pin,type;
 	int length,parent_length;
@@ -77,6 +79,10 @@ static bool novatek_add_interrupt(aml_bytes*resources,acpi_dt_context*context,in
 	}
 	aml_gen_rd_gpio_int(resources,(uint16_t)pin,acpi_flags,0,controller_path,NULL,0);
 	return true;
+}
+
+bool novatek_add_interrupt(aml_bytes*resources,acpi_dt_context*context,int node,const char*gpio_path){
+	return novatek_add_interrupt_path(resources,context,node,&gpio_path);
 }
 
 static bool novatek_panel_dimension(const void*fdt,int panel,const char*name,const char*vendor,uint64_t*value){
@@ -136,7 +142,7 @@ static void novatek_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
 		fdt_getprop(fdt,node,"spi-cpha",NULL)?1:0,fdt_getprop(fdt,node,"spi-cpol",NULL)?1:0,bus_path
 	);
 	if((!nt36536&&!novatek_add_strap(&resources,context,node,&gpio_path))||
-		!novatek_add_interrupt(&resources,context,node,&gpio_path)){
+		!novatek_add_interrupt_path(&resources,context,node,&gpio_path)){
 		acpi_dt_warn("%s lacks its %s",fdt_get_name(fdt,node,NULL),nt36536?"interrupt":"panel strap or interrupt");
 		aml_bytes_free(&resources);
 		return;
