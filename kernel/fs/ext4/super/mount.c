@@ -16,6 +16,19 @@ static bool ext_option(const char*options,const char*name){
 	return false;
 }
 
+static int ext_rw_option(const char*options){
+	const char*option=options;
+	int mode=0;
+	while(option&&*option){
+		const char*end=strchr(option,',');
+		size_t length=end?(size_t)(end-option):strlen(option);
+		if(length==2&&!memcmp(option,"ro",2))mode=-1;
+		else if(length==2&&!memcmp(option,"rw",2))mode=1;
+		option=end?end+1:NULL;
+	}
+	return mode;
+}
+
 static void ext_release_claim(ext_super*sb,filesystem*fs){
 	if(unlikely(!sb||!sb->claimed))return;
 	if(sb->claim_count)blk_release_holder(sb->disk,sb);
@@ -88,8 +101,7 @@ static int ext_validate_super(ext_super*sb){
 		sb->intrinsic_read_only=true;
 		sb->read_only_reason="unrecognised read-only feature";
 	}
-	if(sb->ro_compat&(EXT_RO_GDT_CSUM|EXT_RO_READONLY|EXT_RO_QUOTA|
-		EXT_RO_VERITY|EXT_RO_ORPHAN_PRESENT)){
+	if(sb->ro_compat&(EXT_RO_READONLY|EXT_RO_VERITY|EXT_RO_ORPHAN_PRESENT)){
 		sb->read_only=true;
 		sb->intrinsic_read_only=true;
 		sb->read_only_reason="metadata updates need an unsupported feature";
@@ -153,6 +165,7 @@ static int ext_mount_initial(filesystem*fs,file*root){
 	uint16_t state;
 	uint32_t journal_inum;
 	bool journal_dirty;
+	int rw_option;
 	int r;
 	if(unlikely(!fs||!root||!disk))RET(EINVAL);
 	if((r=buffer_parse_mount_options(fs->mount_options,mount_options,
@@ -162,14 +175,17 @@ static int ext_mount_initial(filesystem*fs,file*root){
 	if(unlikely(!(sb=zalloc(sizeof(*sb)))))RET(ENOMEM);
 	sb->disk=disk,sb->fs=fs;
 	sb->media_generation=blk_disk_media_generation(disk);
+	rw_option=ext_rw_option(fs->mount_options);
 	sb->intrinsic_read_only=has_bit(fs->request_flags,MS_RDONLY)||
 		has_bit(fs->mount_flags,MS_RDONLY)||disk->read_only;
-	sb->write_requested=!sb->intrinsic_read_only&&
-		ext_option(fs->mount_options,"rw")&&
-		!ext_option(fs->mount_options,"ro");
+	sb->write_requested=!sb->intrinsic_read_only&&rw_option>=0;
 	sb->read_only=!sb->write_requested;
-	if(sb->intrinsic_read_only)sb->read_only_reason="mount is read-only";
-	else if(sb->read_only)sb->read_only_reason="writes require the rw mount option";
+	if(sb->read_only){
+		if(has_bit(fs->mount_flags,MS_RDONLY))
+			sb->read_only_reason="mount flags request read-only";
+		else if(sb->intrinsic_read_only)sb->read_only_reason="mount is read-only";
+		else sb->read_only_reason="ro mount option";
+	}
 	if(sb->write_requested&&ext_option(fs->mount_options,"norecovery")){
 		sb->read_only=true;
 		sb->read_only_reason="norecovery forces a read-only mount";
@@ -245,6 +261,7 @@ static int ext_mount_initial(filesystem*fs,file*root){
 			}
 		}
 	}
+	if(unlikely((r=ext_quota_open(sb))!=0))goto fail;
 	if(!sb->read_only&&sb->has_journal)sb->journal_active=true;
 	if(sb->read_only)fs->mount_flags|=MS_RDONLY;
 	if(sb->intrinsic_read_only)fs->fixed_flags|=MS_RDONLY;
@@ -286,6 +303,7 @@ static int ext_mount_initial(filesystem*fs,file*root){
 	return 0;
 attached_fail:
 	root->userdata=NULL;
+	ext_quota_release(sb);
 	ext_journal_release(sb);
 	ext_crypt_clear_nonces(sb);
 	ext_node_unref_locked(sb->root);
@@ -295,6 +313,7 @@ fail:
 	log_error("cannot mount ext volume: %s",strerror(r));
 	buffer_writeback_destroy(&sb->buffers);
 	ext_release_claim(sb,fs);
+	ext_quota_release(sb);
 	ext_journal_release(sb);
 	ext_crypt_clear_nonces(sb);
 	ext_nodes_destroy(sb);
@@ -367,6 +386,7 @@ int ext_super_umount(filesystem*fs){
 	r=ext_super_shutdown(fs,&finished);
 	if(!finished)return r;
 	mutex_lock_uninterruptible(&sb->lock);
+	ext_quota_release(sb);
 	ext_journal_release(sb);
 	if(sb->root){
 		ext_node_unref_locked(sb->root);

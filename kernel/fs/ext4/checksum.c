@@ -18,6 +18,16 @@ uint32_t ext_crc32c(uint32_t crc,const void*data,size_t length){
 	return crc;
 }
 
+uint16_t ext_crc16(uint16_t crc,const void*data,size_t length){
+	const uint8_t*p=data;
+	while(length--){
+		crc^=*p++;
+		for(unsigned bit=0;bit<8;bit++)
+			crc=(crc>>1)^(0xa001U&(0U-(crc&1U)));
+	}
+	return crc;
+}
+
 static bool has_metadata_csum(ext_super*sb){
 	return sb->ro_compat&EXT_RO_METADATA_CSUM;
 }
@@ -140,7 +150,18 @@ uint16_t ext_group_csum(ext_super*sb,uint32_t group,const uint8_t*raw){
 	uint32_t csum;
 	uint16_t dummy=0;
 	uint8_t value[4];
-	if(!sb||!raw||!has_metadata_csum(sb))return 0;
+	if(!sb||!raw)return 0;
+	if(sb->ro_compat&EXT_RO_GDT_CSUM){
+		uint16_t crc;
+		ext_put_le32(value,group);
+		crc=ext_crc16(0xffffU,sb->raw_super+104,16);
+		crc=ext_crc16(crc,value,sizeof(value));
+		crc=ext_crc16(crc,raw,30);
+		if(sb->has_64bit&&sb->desc_size>32)
+			crc=ext_crc16(crc,raw+32,sb->desc_size-32);
+		return crc;
+	}
+	if(!has_metadata_csum(sb))return 0;
 	ext_put_le32(value,group);
 	csum=ext_crc32c(sb->csum_seed,value,sizeof(value));
 	csum=ext_crc32c(csum,raw,30);

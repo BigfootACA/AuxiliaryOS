@@ -104,6 +104,14 @@
 #define EXT_INODE_CSUM_HI         130U
 #define EXT_DIR_TAIL_SIZE         12U
 #define EXT_DIR_TAIL_TYPE         0xdeU
+#define EXT_BG_INODE_UNINIT       0x0001U
+#define EXT_BG_BLOCK_UNINIT       0x0002U
+#define EXT_QUOTA_MAGIC_USR       0xd9c01f11U
+#define EXT_QUOTA_MAGIC_GRP       0xd9c01927U
+#define EXT_QUOTA_VERSION         1U
+#define EXT_QUOTA_BLOCK_SIZE      1024U
+#define EXT_QUOTA_TREE_ROOT       1U
+#define EXT_QUOTA_TREE_DEPTH      4U
 
 #define EXT_FT_UNKNOWN            0U
 #define EXT_FT_REG_FILE           1U
@@ -152,6 +160,8 @@ struct ext_node{
 	uint32_t block[EXT_N_BLOCKS];
 	uint32_t parent_ino;
 	uint32_t csum_seed;
+	uint64_t quota_sectors;
+	bool quota_counted;
 	char name[FILE_NAME_MAX];
 	struct address_space mapping;
 };
@@ -210,8 +220,11 @@ struct ext_super{
 	fs_node_index nodes;
 	ext_node*root;
 	bool has_journal;
+	bool has_quota;
 	bool journal_active;
 	ext_node*journal;
+	ext_node*quota_usr;
+	ext_node*quota_grp;
 	uint32_t journal_inum;
 	uint32_t journal_first;
 	uint32_t journal_maxlen;
@@ -334,6 +347,7 @@ extern int ext_file_get_default_acl(file*fo,struct perm_acl**acl);
 extern int ext_raw_write(ext_super*sb,uint64_t off,const void*data,size_t len);
 extern int ext_bitmap_store(ext_super*sb,uint64_t block,const void*data);
 extern uint32_t ext_crc32c(uint32_t crc,const void*data,size_t length);
+extern uint16_t ext_crc16(uint16_t crc,const void*data,size_t length);
 extern int ext_checksum_init(ext_super*sb);
 extern uint32_t ext_inode_csum_seed(ext_super*sb,uint32_t ino,uint32_t generation);
 extern int ext_inode_csum_verify(ext_node*node,const uint8_t*raw);
@@ -388,6 +402,11 @@ extern void ext_journal_release(ext_super*sb);
 extern int ext_txn_begin(ext_super*sb);
 extern int ext_txn_commit(ext_super*sb);
 extern void ext_txn_abort(ext_super*sb);
+extern int ext_quota_open(ext_super*sb);
+extern void ext_quota_release(ext_super*sb);
+extern int ext_quota_account(ext_node*node,int64_t inodes,int64_t bytes);
+extern int ext_group_init_block_bitmap(ext_super*sb,uint32_t group);
+extern int ext_group_init_inode_bitmap(ext_super*sb,uint32_t group);
 
 extern int ext_block_alloc(ext_super*sb,uint64_t*block);
 extern int ext_write_mapped(ext_node*node,uint32_t logical,size_t offset,const void*data,size_t len);

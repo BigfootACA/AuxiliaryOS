@@ -12,6 +12,64 @@ static uint64_t ext_desc_offset(ext_super*sb,uint32_t group){
 	return (uint64_t)(sb->first_data_block+1)*sb->block_size+(uint64_t)group*sb->desc_size;
 }
 
+static void bitmap_set(uint8_t*bitmap,uint32_t bit){
+	bitmap[bit>>3]|=(uint8_t)(1U<<(bit&7));
+}
+
+int ext_group_init_block_bitmap(ext_super*sb,uint32_t group){
+	ext_group*g;
+	uint8_t*bitmap;
+	uint64_t first,table_blocks,block;
+	uint32_t valid,bit;
+	int r;
+	if(unlikely(!sb||group>=sb->group_count))RET(EINVAL);
+	if(unlikely(sb->read_only))RET(EROFS);
+	g=&sb->groups[group];
+	log_debug("ext4: initialize block bitmap for group %u",group);
+	first=(uint64_t)sb->first_data_block+(uint64_t)group*sb->blocks_per_group;
+	valid=(uint32_t)MIN((uint64_t)sb->blocks_per_group,sb->blocks_count-first);
+	if(unlikely(!(bitmap=zalloc(sb->block_size))))RET(ENOMEM);
+	if(ext_group_has_super(sb,group)){
+		uint32_t count=1U+sb->gdt_blocks+sb->reserved_gdt_blocks;
+		for(bit=0;bit<count&&bit<valid;bit++)bitmap_set(bitmap,bit);
+	}
+	if(g->block_bitmap>=first&&g->block_bitmap<first+valid)
+		bitmap_set(bitmap,(uint32_t)(g->block_bitmap-first));
+	if(g->inode_bitmap>=first&&g->inode_bitmap<first+valid)
+		bitmap_set(bitmap,(uint32_t)(g->inode_bitmap-first));
+	table_blocks=((uint64_t)sb->inodes_per_group*sb->inode_size+
+		sb->block_size-1)/sb->block_size;
+	for(block=g->inode_table;block<g->inode_table+table_blocks;block++)
+		if(block>=first&&block<first+valid)
+			bitmap_set(bitmap,(uint32_t)(block-first));
+	for(bit=valid;bit<sb->block_size*8U;bit++)bitmap_set(bitmap,bit);
+	r=ext_block_write(sb,g->block_bitmap,bitmap);
+	free(bitmap);
+	if(r)RET(r);
+	g->flags&=(uint16_t)~EXT_BG_BLOCK_UNINIT;
+	return ext_group_sync(sb,group);
+}
+
+int ext_group_init_inode_bitmap(ext_super*sb,uint32_t group){
+	ext_group*g;
+	uint8_t*bitmap;
+	uint32_t valid,bit;
+	int r;
+	if(unlikely(!sb||group>=sb->group_count))RET(EINVAL);
+	if(unlikely(sb->read_only))RET(EROFS);
+	g=&sb->groups[group];
+	log_debug("ext4: initialize inode bitmap for group %u",group);
+	valid=MIN(sb->inodes_per_group,sb->inode_count-group*sb->inodes_per_group);
+	if(unlikely(!(bitmap=zalloc(sb->block_size))))RET(ENOMEM);
+	for(bit=valid;bit<sb->block_size*8U;bit++)bitmap_set(bitmap,bit);
+	r=ext_block_write(sb,g->inode_bitmap,bitmap);
+	free(bitmap);
+	if(r)RET(r);
+	g->flags&=(uint16_t)~EXT_BG_INODE_UNINIT;
+	g->itable_unused=valid;
+	return ext_group_sync(sb,group);
+}
+
 static int ext_bitmap_csums(ext_super*sb,uint32_t group,uint8_t*raw){
 	ext_group*g=&sb->groups[group];
 	uint8_t*bitmap;
@@ -53,6 +111,7 @@ int ext_group_sync(ext_super*sb,uint32_t group){
 		ext_put_le16(raw+12,(uint16_t)g->free_blocks);
 		ext_put_le16(raw+14,(uint16_t)g->free_inodes);
 		ext_put_le16(raw+16,(uint16_t)g->used_dirs);
+		ext_put_le16(raw+18,g->flags);
 		ext_put_le16(raw+28,(uint16_t)g->itable_unused);
 		if(sb->has_64bit&&sb->desc_size>=64){
 			ext_put_le16(raw+44,(uint16_t)(g->free_blocks>>16));
@@ -61,7 +120,7 @@ int ext_group_sync(ext_super*sb,uint32_t group){
 			ext_put_le16(raw+50,(uint16_t)(g->itable_unused>>16));
 		}
 		if(unlikely((r=ext_bitmap_csums(sb,group,raw))!=0))goto out;
-		if(sb->ro_compat&EXT_RO_METADATA_CSUM)
+		if(sb->ro_compat&(EXT_RO_GDT_CSUM|EXT_RO_METADATA_CSUM))
 			ext_put_le16(raw+30,ext_group_csum(sb,group,raw));
 		r=ext_block_write(sb,off/sb->block_size,block);
 	}
@@ -112,7 +171,7 @@ int ext_read_groups(ext_super*sb){
 			r=EINVAL;
 			break;
 		}
-		if((sb->ro_compat&EXT_RO_METADATA_CSUM)&&
+		if((sb->ro_compat&(EXT_RO_GDT_CSUM|EXT_RO_METADATA_CSUM))&&
 			ext_get_le16(raw+30)!=ext_group_csum(sb,g,raw)){
 			r=EIO;
 			break;

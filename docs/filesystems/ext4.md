@@ -1,8 +1,9 @@
 # ext2/ext3/ext4 support
 
-The ext driver mounts every volume read-only unless the caller supplies the
-`rw` mount option. Writable ext3/ext4 volumes also require `data=ordered`
-(the default); `data=journal`, `data=writeback` and `norecovery` keep the
+Mount flags follow Linux semantics: without `MS_RDONLY` the filesystem is
+writable, while `MS_RDONLY` or the `ro` option forces read-only. `rw` is
+accepted and only changes the filesystem-specific option state. Ordered mode
+is the default; `data=journal`, `data=writeback` and `norecovery` keep the
 volume read-only. An unsupported write feature never falls back to writing:
 the driver mounts read-only and logs the reason.
 
@@ -22,12 +23,13 @@ the driver mounts read-only and logs the reason.
 | JBD2 64-bit blocks and revoke records | yes | no | replay accepts them; new records do not use them |
 | `metadata_csum` | yes | yes | super, group, bitmap, inode, directory and extent-root checksums |
 | `metadata_csum_seed` | yes | yes | explicit seed is honoured |
-| old `uninit_bg`/`gdt_csum` | yes | no | checksum upgrade is not implemented |
+| old `uninit_bg`/`gdt_csum` | yes | yes | CRC16 descriptors and lazy group initialization |
 | `orphan_file` | yes | no | orphan-file recovery is not implemented |
 | `inline_data` | no | no | inode data is not decoded |
 | `bigalloc` | no | no | cluster allocation is not implemented |
 | `meta_bg` | no | no | descriptor layout differs |
-| `quota`, `project` enforcement | read | no | quota metadata is preserved only on read-only mounts |
+| `quota` (user/group) | yes | yes | existing root user/group entries are accounted |
+| `project` quota | read | no | project quota updates are not implemented |
 | `encrypt`, `casefold`, `verity` | no | no | unsupported filesystem state |
 | `ea_inode`, `dirdata`, `large_dir` | no | no | unsupported inode/directory formats |
 
@@ -72,13 +74,17 @@ feature set accepted by the writable automatic-install path. The profile
 requires `has_journal`, `dir_index`, `filetype`, `extent`, `64bit`,
 `flex_bg`, `sparse_super`, `large_file`, `huge_file`, `dir_nlink`,
 `extra_isize` and `metadata_csum`; `metadata_csum_seed` and all other
-features are outside the profile. Formatters must mount the result with
-`rw,data=ordered`.
+features are outside the profile. The API also exports `android-stock`
+(`uninit_bg`, user/group quota, no 64-bit) and `android-metadata-csum`
+(metadata checksums, 64-bit, no `uninit_bg`). Both Android profiles use
+`rw,data=ordered` as the formatter recommendation.
 
 `user/libext4.so` exports:
 
 * `ext4_install_profile()` for the canonical name, feature masks and mount
   options.
+* `ext4_android_profile()` for the stock and metadata-checksum Android
+  variants.
 * `ext4_write_profile_matches()` for exact feature-mask validation.
 
 Formatter clients link `libext4`; they must not carry a private copy of the

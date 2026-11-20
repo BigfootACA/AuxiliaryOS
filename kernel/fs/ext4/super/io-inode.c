@@ -275,6 +275,8 @@ int ext_inode_read(ext_super*sb,uint32_t ino,ext_node*node){
 	if(sb->has_64bit&&sb->inode_size>=128)
 		node->file_acl|=(uint64_t)ext_get_le16(raw+118)<<32;
 	for(i=0;i<EXT_N_BLOCKS;i++)node->block[i]=ext_get_le32(raw+40+i*4);
+	node->quota_sectors=node->sectors;
+	if(sb->has_quota)node->quota_counted=true;
 	if(unlikely((r=ext_inode_csum_verify(node,raw))!=0)){
 		log_error("inode %u checksum mismatch",ino);
 		goto out;
@@ -327,6 +329,12 @@ int ext_inode_sync(ext_node*node){
 	node->csum_seed=ext_inode_csum_seed(sb,node->ino,ext_get_le32(raw+100));
 	ext_inode_csum_set(node,raw);
 	r=ext_meta_write(sb,off,raw,sb->inode_size);
+	if(!r&&sb->has_quota&&node->quota_counted&&
+		node->sectors!=node->quota_sectors){
+		int64_t bytes=(int64_t)(node->sectors-node->quota_sectors)*512;
+		r=ext_quota_account(node,0,bytes);
+		if(!r)node->quota_sectors=node->sectors;
+	}
 out:
 	free(raw);
 	if(r)sb->read_only=true;
@@ -424,6 +432,9 @@ int ext_inode_alloc(ext_super*sb,uint16_t mode,uint32_t parent,const char*name,e
 	if(unlikely(!(bitmap=malloc(sb->block_size))))RET(ENOMEM);
 	for(g=0;g<sb->group_count;g++){
 		if(!sb->groups[g].free_inodes)continue;
+		if(sb->groups[g].flags&EXT_BG_INODE_UNINIT){
+			if(unlikely((r=ext_group_init_inode_bitmap(sb,g))!=0))goto done;
+		}
 		if(unlikely((r=ext_block_read(sb,sb->groups[g].inode_bitmap,bitmap))!=0))goto done;
 		valid=MIN(sb->inodes_per_group,sb->inode_count-g*sb->inodes_per_group);
 		for(bit=0;bit<valid;bit++){
@@ -467,6 +478,15 @@ int ext_inode_alloc(ext_super*sb,uint16_t mode,uint32_t parent,const char*name,e
 				free(n);
 				n=NULL;
 				goto rollback_bit;
+			}
+			if(sb->has_quota){
+				if(unlikely((r=ext_quota_account(n,1,0))!=0)){
+					free(n);
+					n=NULL;
+					goto rollback_bit;
+				}
+				n->quota_counted=true;
+				n->quota_sectors=n->sectors;
 			}
 			sb->groups[g].free_inodes--,sb->free_inodes--;
 			if(S_ISDIR(mode))sb->groups[g].used_dirs++;
@@ -540,6 +560,10 @@ int ext_inode_release(ext_node*node){
 	if(unlikely(sb->read_only))RET(EROFS);
 	if(unlikely((r=ext_drop_blocks(node,0,true))!=0))RET(r);
 	if(unlikely((r=ext_xattr_release(node))!=0))RET(r);
+	if(sb->has_quota&&node->quota_counted){
+		if(unlikely((r=ext_quota_account(node,-1,0))!=0))RET(r);
+		node->quota_counted=false;
+	}
 	if(unlikely((r=ext_inode_location(sb,node->ino,&off,&g,&bit))!=0))RET(r);
 	if(unlikely(!(zero=zalloc(sb->inode_size))))RET(ENOMEM);
 	r=ext_meta_write(sb,off,zero,sb->inode_size);

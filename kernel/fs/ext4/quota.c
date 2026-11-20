@@ -1,0 +1,166 @@
+/*
+ * Copyright (C) 2026 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Minimal ext4 user and group quota accounting.
+ */
+
+#include"ext4.h"
+
+#define EXT_QUOTA_HEADER_SIZE 8U
+#define EXT_QUOTA_INFO_OFF    8U
+#define EXT_QUOTA_TREE_OFF    1024U
+#define EXT_QUOTA_DB_HEADER   16U
+#define EXT_QUOTA_ENTRY_SIZE  72U
+
+enum ext_quota_type{
+	EXT_QUOTA_USER=0,
+	EXT_QUOTA_GROUP=1,
+};
+
+static int quota_node_io(ext_node*node,uint64_t off,void*data,size_t len,bool write){
+	ext_super*sb=node->sb;
+	uint8_t*raw;
+	uint64_t physical;
+	size_t done=0,inside,chunk;
+	bool unwritten;
+	int r=0;
+	if(unlikely(!node||!data||!len||off>node->size||len>node->size-off))RET(EIO);
+	if(unlikely(!(raw=malloc(sb->block_size))))RET(ENOMEM);
+	while(done<len){
+		if(unlikely(off/sb->block_size>UINT32_MAX)){r=EFBIG;break;}
+		r=ext_map_block(node,(uint32_t)(off/sb->block_size),false,&physical,
+			&unwritten);
+		if(r)break;
+		if(unlikely(!physical||unwritten)){r=EIO;break;}
+		inside=(size_t)(off%sb->block_size);
+		chunk=MIN(len-done,(size_t)sb->block_size-inside);
+		if(write)r=ext_raw_write(sb,physical*sb->block_size+inside,
+			(uint8_t*)data+done,chunk);
+		else r=ext_raw_read(sb,physical*sb->block_size+inside,
+			(uint8_t*)data+done,chunk);
+		if(r)break;
+		done+=chunk,off+=chunk;
+	}
+	free(raw);
+	return r;
+}
+
+static uint32_t quota_index(uint32_t id,unsigned depth){
+	return (id>>((EXT_QUOTA_TREE_DEPTH-depth-1U)*8U))&0xffU;
+}
+
+static int quota_entry(ext_node*node,uint32_t id,uint64_t*offset){
+	uint8_t raw[EXT_QUOTA_BLOCK_SIZE];
+	uint32_t block=EXT_QUOTA_TREE_ROOT,ref;
+	uint16_t entries;
+	int r;
+	for(unsigned depth=0;depth<EXT_QUOTA_TREE_DEPTH;depth++){
+		if(unlikely((uint64_t)block*EXT_QUOTA_BLOCK_SIZE+4U>node->size))RET(EIO);
+		if(unlikely((r=quota_node_io(node,(uint64_t)block*
+			EXT_QUOTA_BLOCK_SIZE+quota_index(id,depth)*4U,
+			&ref,sizeof(ref),false))!=0))RET(r);
+		ref=ext_get_le32(&ref);
+		if(!ref)RET(ENOENT);
+		block=ref;
+	}
+	if(unlikely((uint64_t)block*EXT_QUOTA_BLOCK_SIZE+EXT_QUOTA_BLOCK_SIZE>
+		node->size))RET(EIO);
+	if(unlikely((r=quota_node_io(node,(uint64_t)block*EXT_QUOTA_BLOCK_SIZE,
+		raw,sizeof(raw),false))!=0))RET(r);
+	entries=ext_get_le16(raw+8);
+	if(unlikely(entries>(EXT_QUOTA_BLOCK_SIZE-EXT_QUOTA_DB_HEADER)/
+		EXT_QUOTA_ENTRY_SIZE))RET(EIO);
+	for(uint16_t i=0;i<entries;i++){
+		uint64_t at=(uint64_t)block*EXT_QUOTA_BLOCK_SIZE+
+			EXT_QUOTA_DB_HEADER+i*EXT_QUOTA_ENTRY_SIZE;
+		if(ext_get_le32(raw+EXT_QUOTA_DB_HEADER+i*EXT_QUOTA_ENTRY_SIZE)==id){
+			*offset=at;
+			return 0;
+		}
+	}
+	RET(ENOENT);
+}
+
+static int quota_update(ext_node*node,uint32_t id,int64_t inodes,int64_t bytes){
+	uint8_t raw[EXT_QUOTA_ENTRY_SIZE];
+	uint64_t offset,value;
+	int r;
+	if(unlikely((r=quota_entry(node,id,&offset))!=0))return r;
+	if(unlikely((r=quota_node_io(node,offset,raw,sizeof(raw),false))!=0))
+		return r;
+	value=ext_get_le64(raw+24);
+	if(inodes<0&&value<(uint64_t)-inodes)return EIO;
+	value=(uint64_t)((int64_t)value+inodes);
+	ext_put_le64(raw+24,value);
+	value=ext_get_le64(raw+48);
+	if(bytes<0&&value<(uint64_t)-bytes)return EIO;
+	value=(uint64_t)((int64_t)value+bytes);
+	ext_put_le64(raw+48,value);
+	return quota_node_io(node,offset,raw,sizeof(raw),true);
+}
+
+static int quota_open_one(ext_super*sb,uint32_t inum,uint32_t magic,
+ext_node**out){
+	ext_node*node;
+	uint8_t raw[EXT_QUOTA_HEADER_SIZE];
+	int r;
+	if(!inum)return 0;
+	if(unlikely((r=ext_node_get(sb,inum,0,NULL,&node))!=0))RET(r);
+	if(unlikely(!S_ISREG(node->mode))){
+		r=EINVAL;
+		goto fail;
+	}
+	if(unlikely((r=quota_node_io(node,0,raw,sizeof(raw),false))!=0))goto fail;
+	if(unlikely(ext_get_le32(raw)!=magic||
+		ext_get_le32(raw+4)!=EXT_QUOTA_VERSION)){
+		log_error("quota inode %u has an invalid v2 header",inum);
+		r=EINVAL;
+		goto fail;
+	}
+	*out=node;
+	return 0;
+fail:
+	ext_node_unref_locked(node);
+	return r;
+}
+
+int ext_quota_open(ext_super*sb){
+	uint32_t usr,grp;
+	int r;
+	if(unlikely(!sb))RET(EINVAL);
+	if(!(sb->ro_compat&EXT_RO_QUOTA))return 0;
+	usr=ext_get_le32(sb->raw_super+576);
+	grp=ext_get_le32(sb->raw_super+580);
+	if(unlikely((r=quota_open_one(sb,usr,EXT_QUOTA_MAGIC_USR,
+		&sb->quota_usr))!=0))return r;
+	if(unlikely((r=quota_open_one(sb,grp,EXT_QUOTA_MAGIC_GRP,
+		&sb->quota_grp))!=0))goto fail;
+	sb->has_quota=true;
+	return 0;
+fail:
+	ext_quota_release(sb);
+	return r;
+}
+
+void ext_quota_release(ext_super*sb){
+	if(!sb)return;
+	if(sb->quota_usr)ext_node_unref_locked(sb->quota_usr);
+	if(sb->quota_grp)ext_node_unref_locked(sb->quota_grp);
+	sb->quota_usr=NULL;
+	sb->quota_grp=NULL;
+	sb->has_quota=false;
+}
+
+int ext_quota_account(ext_node*node,int64_t inodes,int64_t bytes){
+	ext_super*sb=node?node->sb:NULL;
+	int r;
+	if(unlikely(!sb||!node))RET(EINVAL);
+	if(!sb->has_quota||node==sb->quota_usr||node==sb->quota_grp)return 0;
+	if(sb->quota_usr&&unlikely((r=quota_update(sb->quota_usr,0,
+		inodes,bytes))!=0))return r;
+	if(sb->quota_grp&&unlikely((r=quota_update(sb->quota_grp,0,
+		inodes,bytes))!=0))return r;
+	return 0;
+}

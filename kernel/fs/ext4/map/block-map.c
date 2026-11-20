@@ -73,6 +73,10 @@ static int block_alloc(ext_super*sb,uint64_t*block,ext_node*node,
 	if(init)memcpy(zero+init->offset,init->data,init->len);
 	for(g=0;g<sb->group_count;g++){
 		if(!sb->groups[g].free_blocks)continue;
+		if(sb->groups[g].flags&EXT_BG_BLOCK_UNINIT){
+			log_debug("ext4: allocating in uninitialized group %u",g);
+			if(unlikely((r=ext_group_init_block_bitmap(sb,g))!=0))goto done;
+		}
 		first=ext_group_first(sb,g);
 		valid=(uint32_t)MIN((uint64_t)sb->blocks_per_group,sb->blocks_count-first);
 		if(unlikely((r=ext_block_read(sb,sb->groups[g].block_bitmap,bitmap))!=0))goto done;
@@ -94,6 +98,8 @@ static int block_alloc(ext_super*sb,uint64_t*block,ext_node*node,
 			if(unlikely((r=ext_group_sync(sb,g))!=0)||unlikely((r=ext_super_sync(sb,false))!=0))goto done;
 			if(init)init->stored=true;
 			*block=b,r=0;
+			log_debug("ext4: allocated block %llu in group %u",
+				(unsigned long long)b,g);
 			goto done;
 		}
 		r=EIO,sb->read_only=true;
