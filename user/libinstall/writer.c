@@ -508,7 +508,7 @@ static install_writer_status process(const install_writer_options*options,
 #ifndef INSTALL_WRITER_TEST_UNALLOCATED
 	if(test)return INSTALL_WRITER_POLICY;
 #endif
-	if(options->source_fd<0&&!options->dry_run)return INSTALL_WRITER_INVALID;
+	if(options->source_fd<0&&!options->dry_run&&!options->hash_only)return INSTALL_WRITER_INVALID;
 	memset(result,0,sizeof(*result));
 	if((status=open_target(options,&target,&info,&block))!=INSTALL_WRITER_OK)return status;
 	target_offset=options->offset;
