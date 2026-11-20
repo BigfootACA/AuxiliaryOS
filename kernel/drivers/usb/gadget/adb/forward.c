@@ -108,7 +108,6 @@ int adb_forward_service(adb_session *s)
 {
 	struct sockaddr_in addr;
 	socket_address sa = { .length = sizeof(addr) };
-	struct adb_forward *fwd;
 	file *stream = NULL;
 	socket *sock;
 	int r;
@@ -118,30 +117,45 @@ int adb_forward_service(adb_session *s)
 	r = adb_forward_parse_address(s->destination + 4, &addr);
 	if (r)
 		return r;
-	fwd = zalloc(sizeof(*fwd));
-	if (!fwd)
-		return ENOMEM;
-	fwd->session = s;
 	r = socket_create_file(AF_INET, SOCK_STREAM, IPPROTO_TCP, &stream);
 	if (r)
-		goto fail;
-	fwd->stream = stream;
+		return r;
 	sock = socket_from_file(stream);
 	memcpy(sa.data, &addr, sizeof(addr));
 	r = socket_connect(sock, &sa, 0);
 	if (r)
-		goto fail;
+		goto out;
+	r = adb_bridge_stream(s, stream);
+out:
+	file_unref(stream);
+	return r;
+}
+
+int adb_bridge_stream(adb_session *s, file *stream)
+{
+	struct adb_forward *fwd;
+	socket *sock;
+	int r;
+
+	if (!s || !stream)
+		return EINVAL;
+	fwd = zalloc(sizeof(*fwd));
+	if (!fwd)
+		return ENOMEM;
+	fwd->session = s;
+	fwd->stream = file_ref(stream);
+	sock = socket_from_file(stream);
 	fwd->reader = task_create_kernel_ex("adbd-fwd-rx", adb_forward_reader,
 					    fwd, TASK_PRIORITY_DEFAULT, false);
 	if (!fwd->reader) {
 		r = ENOMEM;
-		goto fail;
+		goto done;
 	}
 	r = task_start(fwd->reader);
 	if (r) {
 		task_free(fwd->reader);
 		fwd->reader = NULL;
-		goto fail;
+		goto done;
 	}
 	while (!adb_session_stopped(s) &&
 	       !__atomic_load_n(&fwd->done, __ATOMIC_ACQUIRE)) {
@@ -162,11 +176,16 @@ int adb_forward_service(adb_session *s)
 		if (r)
 			break;
 	}
+	if (!r)
+		r = adb_session_stopped(s) ? ESHUTDOWN : 0;
 	adb_forward_set_done(fwd);
 	(void)socket_shutdown(sock, SHUT_RDWR);
 	(void)task_join(fwd->reader, NULL);
-fail:
-	file_unref(stream);
+	fwd->reader = NULL;
+done:
+	if (fwd->reader && r != ENOMEM)
+		(void)task_join(fwd->reader, NULL);
+	file_unref(fwd->stream);
 	free(fwd);
 	return r;
 }

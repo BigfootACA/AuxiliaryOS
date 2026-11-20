@@ -9,13 +9,13 @@
 #include "adb.h"
 
 static adb_session *adb_find_session(adb_state *state, uint32_t local,
-				     uint32_t remote)
+				     uint32_t remote, bool opening)
 {
 	for (unsigned int i = 0; i < ADB_MAX_SESSIONS; i++) {
 		adb_session *s = &state->sessions[i];
 
 		if (s->active && !s->stopped && s->local_id == local &&
-		    s->remote_id == remote)
+		    (s->remote_id == remote || (opening && !s->remote_id)))
 			return s;
 	}
 	return NULL;
@@ -129,7 +129,7 @@ int adb_stream_write(adb_session *s, const void *buffer, size_t length)
 	return r ? r : adb_stream_flush(s);
 }
 
-static void adb_session_stop(adb_session *s)
+void adb_session_stop(adb_session *s)
 {
 	adb_state *state = s->state;
 	uintn_t flags;
@@ -185,6 +185,7 @@ void adb_protocol_reset(adb_state *state)
 		state->sessions[i].stopped = true;
 	spinlock_unlock_irqrestore(&state->tx_lock, flags);
 	wait_queue_wake_all(&state->changed);
+	(void)adb_reverse_reset(state);
 	if (!state->next_local_id)
 		state->next_local_id = 1;
 }
@@ -193,6 +194,8 @@ static int adb_handle_open(adb_state *state, uint32_t remote,
 			   const void *payload, size_t length)
 {
 	adb_session *s = NULL;
+	char *destination;
+	uintn_t flags;
 	int r;
 
 	if (!remote || !length || !payload)
@@ -204,8 +207,13 @@ static int adb_handle_open(adb_state *state, uint32_t remote,
 					 NULL, 0);
 	for (unsigned int i = 0; i < ADB_MAX_SESSIONS; i++) {
 		adb_session *candidate = &state->sessions[i];
-		uintn_t flags = spinlock_lock_irqsave(&state->tx_lock);
-		bool available = !candidate->active || candidate->finished;
+		bool available;
+
+		flags = spinlock_lock_irqsave(&state->tx_lock);
+		available = (!candidate->active || candidate->finished) &&
+				    !candidate->reserved;
+		if (available)
+			candidate->reserved = true;
 
 		spinlock_unlock_irqrestore(&state->tx_lock, flags);
 		if (available) {
@@ -217,11 +225,15 @@ static int adb_handle_open(adb_state *state, uint32_t remote,
 	if (!s)
 		return adb_queue_message(state, ADB_COMMAND_CLSE, 0, remote,
 					 NULL, 0);
-	char *destination = malloc(length);
+	destination = malloc(length);
 
-	if (!destination)
+	if (!destination) {
+		flags = spinlock_lock_irqsave(&state->tx_lock);
+		s->reserved = false;
+		spinlock_unlock_irqrestore(&state->tx_lock, flags);
 		return adb_queue_message(state, ADB_COMMAND_CLSE, 0, remote,
 					 NULL, 0);
+	}
 	memcpy(destination, payload, length);
 	memzero(s, sizeof(*s));
 	s->state = state;
@@ -315,7 +327,8 @@ int adb_protocol_receive(adb_state *state, const adb_message *message,
 		memcpy(input, payload, length);
 	}
 	flags = spinlock_lock_irqsave(&state->tx_lock);
-	s = adb_find_session(state, local, remote);
+	s = adb_find_session(state, local, remote, command == ADB_COMMAND_OKAY ||
+				     command == ADB_COMMAND_CLSE);
 	if (!s) {
 		spinlock_unlock_irqrestore(&state->tx_lock, flags);
 		free(input);
@@ -326,6 +339,10 @@ int adb_protocol_receive(adb_state *state, const adb_message *message,
 	}
 	switch (command) {
 	case ADB_COMMAND_OKAY:
+		if (s->opening) {
+			s->remote_id = remote;
+			s->opening = false;
+		}
 		next = s->next_write;
 		next_length = s->next_length;
 		checksum = s->next_checksum;
@@ -333,6 +350,7 @@ int adb_protocol_receive(adb_state *state, const adb_message *message,
 		s->waiting_ack = next != NULL;
 		break;
 	case ADB_COMMAND_CLSE:
+		s->opening = false;
 		s->stopped = true;
 		break;
 	case ADB_COMMAND_WRTE:
@@ -384,6 +402,12 @@ int adb_service_worker(void *argument)
 
 	if (!strncmp(s->destination, "tcp:", 4))
 		r = adb_forward_service(s);
+	else if (!strncmp(s->destination, "localabstract:", 15) ||
+		 !strncmp(s->destination, "localfilesystem:", 17) ||
+		 !strncmp(s->destination, "localreserved:", 14))
+		r = adb_local_service(s);
+	else if (!strncmp(s->destination, "reverse:", 8))
+		r = adb_reverse_service(s);
 	else if (!strcmp(s->destination, "sync:"))
 		r = adb_sync_service(s);
 	else

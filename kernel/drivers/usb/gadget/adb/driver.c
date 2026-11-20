@@ -705,6 +705,7 @@ static int adb_disable(adb_state *state)
 	flags = spinlock_lock_irqsave(&state->tx_lock);
 	state->configured = false;
 	spinlock_unlock_irqrestore(&state->tx_lock, flags);
+	(void)adb_reverse_reset(state);
 	if ((r = mutex_lock(&state->rx_lock)))
 		return r;
 	r = usb_ep_disable(state->function->endpoints[1]);
@@ -818,10 +819,13 @@ static int adb_bind(usb_function *function)
 	state->next_local_id = 1;
 	spinlock_init(&state->tx_lock);
 	mutex_init(&state->rx_lock, "adbd-rx-control");
+	mutex_init(&state->reverse_lock, "adbd-reverse");
 	state->changed = (wait_queue)wait_queue_initiator("adbd");
 	completion_init(&state->rx_ready, "adbd-rx");
 	for (unsigned int i = 0; i < ADB_MAX_SESSIONS; i++)
 		state->sessions[i].state = state;
+	for (unsigned int i = 0; i < ADB_MAX_REVERSE_RULES; i++)
+		state->reverse_rules[i].state = state;
 	state->no_auth = cmdline_get_value(auth, sizeof(auth), "adb_auth") &&
 			 !strcmp(auth, "off");
 	function->private = state;

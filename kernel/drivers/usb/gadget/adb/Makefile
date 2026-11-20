@@ -7,3 +7,5 @@ target-kernel-drivers-usb-gadget-adb += $(O)/kernel/drivers/usb/gadget/adb/auth.
 target-kernel-drivers-usb-gadget-adb += $(O)/kernel/drivers/usb/gadget/adb/rsa.c.o
 target-kernel-drivers-usb-gadget-adb += $(O)/kernel/drivers/usb/gadget/adb/tcp.c.o
 target-kernel-drivers-usb-gadget-adb += $(O)/kernel/drivers/usb/gadget/adb/forward.c.o
+target-kernel-drivers-usb-gadget-adb += $(O)/kernel/drivers/usb/gadget/adb/local.c.o
+target-kernel-drivers-usb-gadget-adb += $(O)/kernel/drivers/usb/gadget/adb/reverse.c.o

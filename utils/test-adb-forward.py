@@ -12,6 +12,7 @@ import socket
 import struct
 import subprocess
 import tempfile
+import threading
 import time
 from test_wait import Wait, recv_exact
 
@@ -211,19 +212,22 @@ class Forward:
         finally:
             self.stream.close()
 
-    def service(self, destination):
+    def service(self, destination, keep=False):
         self.open(destination)
-        output = bytearray()
+        result = bytearray()
         wait = Wait(f"ADB service {destination}")
         for _ in wait.poll(self.state):
             command, arg0, arg1, payload = self.receive(wait)
             if command == WRTE:
                 self.ack(command, arg0, arg1, wait)
-                output.extend(payload)
+                result.extend(payload)
             elif command == CLSE:
-                self.send(CLSE, self.local, self.device, wait=wait)
-                return bytes(output)
-        raise TimeoutError(f"ADB service {destination} did not close")
+                break
+        self.device = 0
+        self.local += 1
+        if not keep:
+            self.stream.close()
+        return bytes(result)
 
 
 def listening(guest, port):
@@ -346,8 +350,73 @@ def main():
         else:
             print("SKIP ADB forward to sshd: /bin/sshd is absent", flush=True)
 
-        for destination in ("tcp:not-a-port", "tcp:1", "tcp:192.0.2.1:23456",
-                            "reverse:forward:tcp:23457;tcp:23456"):
+        reverse_host = "tcp:127.0.0.1:23456"
+        control = Forward(host, port, guest)
+        response = control.service("reverse:forward:tcp:23457;" + reverse_host,
+                                   keep=True)
+        assert response == b"OKAY\n", response
+        print("PASS ADB reverse creates a loopback listener", flush=True)
+
+        response = control.service("reverse:list-forward", keep=True)
+        assert response == b"tcp:23457 " + reverse_host.encode() + b"\n", response
+        print("PASS ADB reverse lists transport rules", flush=True)
+
+        response = control.service(
+            "reverse:forward:norebind:tcp:23457;" + reverse_host, keep=True)
+        assert response.startswith(b"FAIL:"), response
+        print("PASS ADB reverse norebind rejects conflicts", flush=True)
+
+        with socket.socket() as reverse_server:
+            reverse_server.bind(("127.0.0.1", 0))
+            reverse_port = reverse_server.getsockname()[1]
+            reverse_server.listen(1)
+
+            def echo_host_service():
+                client, _ = reverse_server.accept()
+                with client:
+                    payload = client.recv(4096)
+                    client.sendall(payload)
+
+            echo_thread = threading.Thread(target=echo_host_service)
+            echo_thread.start()
+            bridge = Forward(host, port, guest)
+            response = bridge.service(
+                f"reverse:forward:tcp:23458;tcp:127.0.0.1:{reverse_port}",
+                keep=True)
+            assert response == b"OKAY\n", response
+            guest.command(
+                "printf 'reverse-data\\n' | nc 127.0.0.1 23458 "
+                ">/var/adb-reverse-echo.log 2>&1 &")
+            command, device_id, _, destination = bridge.receive()
+            assert command == OPEN
+            assert destination == f"tcp:127.0.0.1:{reverse_port}".encode() + b"\0"
+            host_id = 100
+            bridge.send(OKAY, host_id, device_id)
+            command, arg0, arg1, payload = bridge.receive()
+            assert command == WRTE and arg0 == device_id and arg1 == host_id
+            bridge.ack(command, arg0, arg1)
+            client = socket.create_connection(("127.0.0.1", reverse_port))
+            with client:
+                client.sendall(payload)
+                echoed = client.recv(len(payload))
+            echo_thread.join()
+            assert echoed == payload
+            bridge.send(WRTE, host_id, device_id, echoed)
+            command, arg0, arg1, _ = bridge.receive()
+            assert command == OKAY and arg0 == device_id and arg1 == host_id
+            bridge.close()
+        print("PASS ADB reverse bridges a device connection to the host", flush=True)
+
+        response = control.service("reverse:killforward:tcp:23457")
+        assert response == b"OKAY\n", response
+        print("PASS ADB reverse removes rules", flush=True)
+
+        forward = Forward(host, port, guest)
+        response = forward.service("localreserved:adbd-test")
+        assert response.startswith(b"FAIL: localreserved"), response
+        print("PASS ADB rejects localreserved with a clear failure", flush=True)
+
+        for destination in ("tcp:not-a-port", "tcp:1", "tcp:192.0.2.1:23456"):
             forward = Forward(host, port, guest)
             refused(forward, destination)
             forward.stream.close()

@@ -25,6 +25,9 @@
 #define ADB_AUTH_SIGNATURE_MAX 16U
 #define ADB_AUTH_TIMEOUT_MS 60000U
 #define ADB_RX_RECOVERY_LIMIT 8U
+#define ADB_MAX_REVERSE_RULES 16U
+#define ADB_MAX_REVERSE_CONNECTIONS 8U
+#define ADB_REVERSE_SPEC_SIZE 108U
 
 #define ADB_COMMAND_SYNC 0x434e5953U
 #define ADB_COMMAND_CNXN 0x4e584e43U
@@ -57,6 +60,16 @@ struct adb_tx_frame {
 typedef struct adb_tx_frame adb_tx_frame;
 
 struct adb_state;
+struct adb_reverse_rule {
+	struct adb_state *state;
+	struct file *listener;
+	task *worker;
+	char device[ADB_REVERSE_SPEC_SIZE];
+	char host[ADB_REVERSE_SPEC_SIZE];
+	unsigned int connections;
+	bool active;
+};
+
 struct adb_session {
 	struct adb_state *state;
 	task *worker;
@@ -73,6 +86,8 @@ struct adb_session {
 	uint8_t *next_write;
 	size_t next_length;
 	uint32_t next_checksum;
+	bool opening;
+	bool reserved;
 };
 typedef struct adb_session adb_session;
 
@@ -115,6 +130,9 @@ struct adb_state {
 	uint64_t auth_id;
 	uint64_t auth_deadline;
 	delayed_work auth_timeout;
+	mutex reverse_lock;
+	struct adb_reverse_rule reverse_rules[ADB_MAX_REVERSE_RULES];
+	unsigned int reverse_connections;
 	bool auth_allow;
 	bool auth_offered;
 	ipcbus_kchannel *auth_events;
@@ -195,6 +213,10 @@ int adb_service_worker(void *argument);
 int adb_shell_service(adb_session *session);
 int adb_sync_service(adb_session *session);
 int adb_forward_service(adb_session *session);
+int adb_local_service(adb_session *session);
+int adb_reverse_service(adb_session *session);
+int adb_reverse_reset(adb_state *state);
+int adb_bridge_stream(adb_session *session, struct file *stream);
 int adb_auth_challenge(adb_state *state);
 int adb_auth_init(adb_state *state);
 void adb_auth_destroy(adb_state *state);
@@ -203,6 +225,7 @@ void adb_auth_cancel(adb_state *state);
 int adb_auth_offer(adb_state *state, const void *payload, size_t length);
 bool adb_auth_take(adb_state *state);
 int adb_protocol_authorized(adb_state *state);
+void adb_session_stop(adb_session *session);
 bool adb_auth_verify(const uint8_t *token, const void *signature,
 		     size_t length);
 bool adb_rsa_verify(const uint8_t *key, const uint8_t *signature,
