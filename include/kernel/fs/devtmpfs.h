@@ -57,6 +57,14 @@ extern int devfs_symlink(const char*name,const char*target);
 extern int devfs_unlink(const char*name,const char*target);
 extern int devfs_readlink(const char*name,char*target,size_t size,size_t*used);
 extern int devfs_bind(file*fo);
+/*
+ * What cred may do to the node registered for rdev, asked the way opening
+ * that node would be: 0, or EACCES when it may not, ENXIO when no such node
+ * is registered, ENODEV when the registry has no mount to look in.
+ */
+extern int devfs_permission(
+	file_type type,dev_t rdev,const struct perm_cred*cred,uint32_t want
+);
 extern int devtmpfs_init(void);
 extern int memdev_init(void);
 #ifdef CONFIG_MM_SELFTEST

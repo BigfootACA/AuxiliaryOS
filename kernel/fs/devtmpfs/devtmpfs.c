@@ -1039,6 +1039,33 @@ int devfs_bind(file*fo){
 	return r;
 }
 
+/*
+ * The node's own owners and mode, looked up as they stand now rather than as
+ * they were registered, so a device given to a user by a login counts for that
+ * user and a node taken back counts for nobody. The registry says which node
+ * this is; a device on its way out has no node to ask.
+ */
+int devfs_permission(file_type type,dev_t rdev,const struct perm_cred*cred,uint32_t want){
+	char name[FILE_PATH_MAX];
+	devfs_entry*e;
+	file*node=NULL;
+	int r;
+	if(unlikely(!cred))RET(EINVAL);
+	if(unlikely(type!=FILE_CHAR&&type!=FILE_BLOCK))RET(EINVAL);
+	spinlock_lock(&devices_lock);
+	e=lookup_rdev_locked(type,rdev);
+	if(!e||e->unregistering)e=NULL;
+	else strlcpy(name,e->name,sizeof(name));
+	spinlock_unlock(&devices_lock);
+	if(unlikely(!e))RET(ENXIO);
+	if(unlikely(!dev_root))RET(ENODEV);
+	if(unlikely((r=file_open(dev_root,&node,name,FILE_READ|FILE_PATH))!=0))
+		RET(r==ENOENT?ENXIO:r);
+	r=file_permission_cred(node,cred,want);
+	file_unref(node);
+	RET(r);
+}
+
 int devtmpfs_init(void){
 	int r,first_error=0;
 	size_t count=0,i=0;

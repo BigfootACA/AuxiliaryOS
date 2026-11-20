@@ -1056,6 +1056,16 @@ $(O)/utils/efi-fixtures/console-probe.elf: $(efi-console-probe-objects) $(EDK2_D
 		-Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
 		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
 
+$(O)/utils/efi-fixtures/console-redir-probe.c.o: $(TOPDIR)/utils/efi-fixtures/console-redir-probe.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
+$(O)/utils/efi-fixtures/console-redir-probe.elf: $(O)/utils/efi-fixtures/console-redir-probe.c.o $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
+	+$(CC) -flto=jobserver -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+		-Wl,-u,memcpy,-u,memset \
+		-Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
+		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
+
 $(O)/utils/efi-fixtures/rng-probe.c.o: $(TOPDIR)/utils/efi-fixtures/rng-probe.c $(TOPDIR)/include/efi/protocols/rng.h
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@

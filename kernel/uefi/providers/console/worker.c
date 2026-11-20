@@ -68,20 +68,23 @@ static int console_worker(void*context){
 	return 0;
 }
 
-int efi_console_worker_start(efi_console_state*state){
+/*
+ * The caller holds devices_lock, which serializes worker start, selection,
+ * and subscription changes against the quiesce path.
+ */
+int efi_console_worker_start_locked(efi_console_state*state){
 	if(!efi_event_live(state->domain))return ECANCELED;
 	uintn_t flags=spinlock_lock_irqsave(&state->worker_lock);
-	bool present=state->worker_present;
+	if(state->worker_present){
+		spinlock_unlock_irqrestore(&state->worker_lock,flags);
+		return 0;
+	}
 	spinlock_unlock_irqrestore(&state->worker_lock,flags);
-	if(present)return 0;
-	bool input;
-	mutex_lock_uninterruptible(&state->devices_lock);
-	input=state->inputs!=NULL;
+	bool input=state->inputs!=NULL;
 	for(list*l=list_first(state->devices);l;l=list_next(l)){
 		container_val(device,l,efi_console_device,node);
 		if(device->keys_rx||device->stream)input=true;
 	}
-	mutex_unlock(&state->devices_lock);
 	if(!input)return 0;
 	efi_domain_ref(state->domain);
 	task*worker=task_create_kernel("efi-console-input",console_worker,state);
@@ -114,6 +117,13 @@ int efi_console_worker_start(efi_console_state*state){
 	task_put(worker);
 	task_free(worker);
 	efi_domain_unref(state->domain);
+	return r;
+}
+
+int efi_console_worker_start(efi_console_state*state){
+	mutex_lock_uninterruptible(&state->devices_lock);
+	int r=efi_console_worker_start_locked(state);
+	mutex_unlock(&state->devices_lock);
 	return r;
 }
 

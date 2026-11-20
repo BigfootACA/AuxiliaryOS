@@ -12,18 +12,12 @@ void efi_console_mirror_mode(efi_console_device*device){
 }
 
 int efi_console_write_bytes(efi_console_device*device,const void*data,size_t length){
-	file*stream=NULL;
-	tty_endpoint*endpoint=NULL;
-	if(device->source==EFI_CONSOLE_SOURCE_STANDARD_OUTPUT)stream=fd_get(EFI_CONSOLE_FD_OUTPUT);
-	else if(device->source==EFI_CONSOLE_SOURCE_STANDARD_ERROR)stream=fd_get(EFI_CONSOLE_FD_ERROR);
-	if(stream)endpoint=tty_endpoint_get_for_file(stream);
-	else endpoint=tty_endpoint_ref(device->endpoint);
+	tty_endpoint*endpoint=tty_endpoint_ref(device->endpoint);
 	size_t done=0;
 	int r=0;
 	while(done<length){
 		size_t written=0;
 		if(endpoint)r=tty_endpoint_write(endpoint,false,(const uint8_t*)data+done,length-done,&written);
-		else if(stream)r=file_write(stream,(const uint8_t*)data+done,length-done,&written);
 		else r=ENODEV;
 		if(r||!written){
 			r=r?:EIO;
@@ -32,7 +26,6 @@ int efi_console_write_bytes(efi_console_device*device,const void*data,size_t len
 		done+=written;
 	}
 	tty_endpoint_put(endpoint);
-	file_unref(stream);
 	return r;
 }
 

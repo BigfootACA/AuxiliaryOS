@@ -321,6 +321,7 @@ bool efi_service_boot_exit_continue(efi_execution*image,efi_status*status){
 #if defined(CONFIG_FULL_SELFTEST) && CONFIG_FULL_SELFTEST
 	efi_acpi_test_observe_ebs(image->domain, exit->key);
 #endif
+	efi_providers_quiesce(image->domain);
 	int error=kexec_plan_quiesce(exit->plan);
 	efi_service_trace_handoff(image,EFI_HANDOFF_TRACE_QUIESCE,error?EFI_DEVICE_ERROR:EFI_SUCCESS,error,exit->key);
 	if(error){

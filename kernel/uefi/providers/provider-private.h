@@ -147,6 +147,7 @@ extern efi_status efi_provider_call_upcall(
 	efi_provider_call*call,struct efi_image_record*record,uintn_t function,const uintn_t*args,unsigned count
 );
 extern efi_status efi_provider_stubs_create(efi_domain*domain,efi_provider_type type,unsigned methods,uintn_t*address);
+extern bool efi_provider_test_fail_stubs;
 extern void*efi_provider_state(efi_domain*domain,efi_provider_type type);
 extern efi_status efi_provider_image_source(
 	efi_domain*domain,const void*path,size_t size,bool read,void**data,size_t*length,uintn_t*device,size_t*matched

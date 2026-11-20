@@ -23,7 +23,11 @@ bool efi_event_live(efi_domain*domain){
 }
 
 void efi_event_update_readiness_locked(efi_domain_event*event){
-	if(event->readiness&&!event->closed)event->signaled=event->readiness(event->readiness_context);
+	if(event->readiness&&!event->closed){
+		bool ready=event->readiness(event->readiness_context);
+		if(ready&&!event->signaled)event->signaled=true;
+		else if(!ready&&event->signaled&&!event->timer_active)event->signaled=false;
+	}
 }
 
 efi_status efi_event_set_readiness(efi_domain*domain,uintn_t handle,efi_event_readiness readiness,void*context){

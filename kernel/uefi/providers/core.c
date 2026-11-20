@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"provider-private.h"
+
+bool efi_provider_test_fail_stubs;
 #include"call-private.h"
 #include"discovery.h"
 #include"../execution/execution-private.h"
@@ -365,6 +367,7 @@ efi_status efi_provider_device(
 
 efi_status efi_provider_stubs_create(efi_domain*domain,efi_provider_type type,unsigned methods,uintn_t*address){
 	if(type>=EFI_PROVIDER_COUNT||!methods||methods>PAGE_SIZE/EFI_PROVIDER_STUB_SIZE)return EFI_INVALID_PARAMETER;
+	if(efi_provider_test_fail_stubs)return EFI_OUT_OF_RESOURCES;
 	efi_status status=efi_domain_allocate_owned(domain,efi_bs_code,1,VM_READ|VM_EXEC,address);
 	if(status!=EFI_SUCCESS)return status;
 	uint32_t*code=(void*)mm_phys_to_virt(*address);

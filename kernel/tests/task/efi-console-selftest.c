@@ -3,6 +3,7 @@
 #define TAG "efi-console-test"
 #include"../../uefi/providers/console/console-private.h"
 #include"../../uefi/providers/console/keyboard-route.h"
+#include"../../uefi/providers/provider-private.h"
 #include<kernel/tests/selftest.h>
 #include<kernel/task/poll.h>
 #include<kernel/tty/tty.h>
@@ -43,6 +44,32 @@ static void level_event_test(efi_domain*domain){
 	check(!efi_event_set_readiness(domain,event,NULL,NULL)&&!efi_event_close(domain,event),"detach readiness before releasing its context and event");
 }
 
+static void wait_key_signal_test(efi_domain*domain){
+	efi_execution_tables*tables=(void*)mm_phys_to_virt(domain->tables);
+	efi_simple_text_input_protocol*input=tables->system.con_stdin;
+	if(!input||!input->wait_for_key){
+		check(false,"the console input interface exposes WaitForKey");
+		return;
+	}
+	check(!efi_event_check(domain,(uintn_t)input->wait_for_key),
+		"WaitForKey is silent before redirected input");
+	check(!efi_event_check(domain,(uintn_t)input->wait_for_key),
+		"a drained WaitForKey does not retain a signal after rebinding");
+}
+
+static void stub_failure_refcount_test(void){
+	task*builder=task_current();
+	efi_provider_test_fail_stubs=true;
+	efi_domain*domain=efi_domain_create(9,EFI_EXECUTION_EL0);
+	int before=builder->refs;
+	int result=domain?efi_providers_refresh(domain):ENOMEM;
+	efi_provider_test_fail_stubs=false;
+	check(domain&&result&&efi_provider_state(domain,EFI_PROVIDER_CONSOLE)==NULL,
+		"console stub failure leaves no prepared console provider");
+	check(builder->refs==before,"failed console creation releases its builder task reference");
+	if(domain)efi_domain_unref(domain);
+}
+
 static void isolated_interfaces_test(void){
 	efi_domain*a=efi_domain_create(9,EFI_EXECUTION_EL0),*b=efi_domain_create(9,EFI_EXECUTION_EL0);
 	uintn_t page_a=0,page_b=0;
@@ -69,6 +96,8 @@ static void isolated_interfaces_test(void){
 	args[0]=input,args[1]=page_b;
 	check(call(a,EFI_CONSOLE_INPUT_READ,args)==EFI_INVALID_PARAMETER,"foreign input buffers are rejected before consuming a key");
 	level_event_test(a);
+	wait_key_signal_test(a);
+	stub_failure_refcount_test();
 done:
 	if(a){
 		(void)efi_domain_destroy(a);

@@ -141,6 +141,7 @@ summary_pattern+='|EFI dispatcher self test done:'
 summary_pattern+='|EFI discovery self test done:'
 summary_pattern+='|EFI console self test done:|tty stream self test done:'
 summary_pattern+='|EFI serial self test done:'
+summary_pattern+='|EFI console redirect self test done:'
 summary_pattern+='|EFI RNG self test done:'
 summary_pattern+='|EFI WiFi self test done:'
 summary_pattern+='|EFI network self test done:'
@@ -221,6 +222,7 @@ build_targets+=("$BUILD_DIR/utils/efi-fixtures/dispatch-fault-producer.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/discovery-producer.efi" "$BUILD_DIR/utils/efi-fixtures/discovery-consumer.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/console-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/serial-probe.efi")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/console-redir-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/rng-probe.efi" "$BUILD_DIR/utils/efi-fixtures/rng-absent.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/net-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/hash2-probe.efi" "$BUILD_DIR/utils/efi-fixtures/device-path-probe.efi")
@@ -251,7 +253,8 @@ build_targets+=("$BUILD_DIR/utils/efi-fixtures/form-browser-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/form-browser-callback-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/fv-sample.fv")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/fv2-probe.efi" "$BUILD_DIR/utils/efi-fixtures/fv2-fault.efi")
-build_targets+=("$BUILD_DIR/utils/efi-fixtures/fv-extract.fv" "$BUILD_DIR/utils/efi-fixtures/codec-tiano.bin")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/fv-extract.fv")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/codec-reference.bin" "$BUILD_DIR/utils/efi-fixtures/codec-uefi.bin" "$BUILD_DIR/utils/efi-fixtures/codec-tiano.bin")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/extraction-probe.efi" "$BUILD_DIR/utils/efi-fixtures/extraction-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/extraction-removed.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/dxe-probe.efi" "$BUILD_DIR/utils/efi-fixtures/dxe-fault.efi")
@@ -338,6 +341,7 @@ cp "$BUILD_DIR/utils/efi-fixtures/"{dispatch-driver,dispatch-producer,dispatch-c
 cp "$BUILD_DIR/utils/efi-fixtures/"{discovery-driver,discovery-producer,discovery-consumer}.efi "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/console-probe.efi" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/serial-probe.efi" "$LOGDIR/initramfs/efi/"
+cp "$BUILD_DIR/utils/efi-fixtures/console-redir-probe.efi" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/"{rng-probe,rng-absent}.efi "$LOGDIR/initramfs/efi/"
 chmod 755 "$LOGDIR/initramfs/efi/"{rng-probe,rng-absent}.efi
 cp "$BUILD_DIR/utils/efi-fixtures/net-probe.efi" "$LOGDIR/initramfs/efi/"
@@ -410,6 +414,7 @@ chmod 755 "$LOGDIR/initramfs/efi/"{dispatch-driver,dispatch-producer,dispatch-co
 chmod 755 "$LOGDIR/initramfs/efi/"{discovery-driver,discovery-producer,discovery-consumer}.efi
 chmod 755 "$LOGDIR/initramfs/efi/console-probe.efi"
 chmod 755 "$LOGDIR/initramfs/efi/serial-probe.efi"
+chmod 755 "$LOGDIR/initramfs/efi/console-redir-probe.efi"
 chmod 755 "$LOGDIR/initramfs/efi/input-probe.efi"
 chmod 755 "$LOGDIR/initramfs/efi/gop-probe.efi"
 chmod 755 "$LOGDIR/initramfs/efi/"{edid-probe,edid-unload}.efi
@@ -522,13 +527,24 @@ run_case(){
 		start_network_echo
 		machine+=(-netdev user,id=efi-net -device virtio-net-pci,netdev=efi-net,mac=52:54:00:12:34:56)
 	fi
-	"$QEMU" "${machine[@]}" -machine "dumpdtb=$dtb" >"$LOGDIR/$name-dtb.log" 2>&1
+	local redir_args=()
+	if [ "$checks" = redir ];then
+		redir_args=(-chardev "socket,id=efi_uart2,path=$LOGDIR/$name-uart2.sock,server=on,wait=off,logfile=$LOGDIR/$name-uart2.log"
+			-serial chardev:efi_uart2
+			-chardev "socket,id=efi_uart3,path=$LOGDIR/$name-uart3.sock,server=on,wait=off,logfile=$LOGDIR/$name-uart3.log"
+			-device pci-serial,chardev=efi_uart3)
+	fi
+	if [ "$checks" = redir ];then
+		"$QEMU" "${machine[@]}" -serial null -serial null -machine "dumpdtb=$dtb" >"$LOGDIR/$name-dtb.log" 2>&1
+	else
+		"$QEMU" "${machine[@]}" -machine "dumpdtb=$dtb" >"$LOGDIR/$name-dtb.log" 2>&1
+	fi
 	dtc -I dtb -O dtb -o "$dtb" "$dtb" 2>"$LOGDIR/$name-dtc.log"
 	qemu_test_register_guest "$pidfile" "$qmp"
 	"$QEMU" "${machine[@]}" -dtb "$dtb" -daemonize -pidfile "$pidfile" \
 		-kernel "$BUILD_DIR/kernel.kern" -initrd "$LOGDIR/efi-initramfs.cpio" \
 		-append "$commandline" -chardev "socket,id=efi_uart,path=$uart,server=on,wait=off,logfile=$log" \
-		-serial chardev:efi_uart -qmp "unix:$qmp,server=on,wait=off" \
+		-serial chardev:efi_uart "${redir_args[@]}" -qmp "unix:$qmp,server=on,wait=off" \
 		-gdb "unix:$LOGDIR/$name-gdb.sock,server=on,wait=off" >"$LOGDIR/$name-qemu.log" 2>&1
 	vm_pid="$(<"$pidfile")"
 	if [ "$checks" = foundation ]||[ "$checks" = display ];then
@@ -555,6 +571,12 @@ run_case(){
 		input_pid=$!
 		qemu_test_register_child "$input_pid"
 	fi
+	if [ "$checks" = redir ];then
+		python3 utils/efi-console-redirect.py --main-log "$log" --uart-log "$LOGDIR/$name-uart2.log" \
+			--socket "$LOGDIR/$name-uart2.sock" --pid "$vm_pid" >"$LOGDIR/$name-console-input.log" 2>&1 &
+		input_pid=$!
+		qemu_test_register_child "$input_pid"
+	fi
 	observe_guest "$name" "$vm_pid" "$log" "$LOGDIR/$name-qemu.log" "$input_pid" "$LOGDIR/$name-console-input.log"
 	if grep -aEq "$failure_pattern" "$log";then
 		grep -aE "$fatal_pattern|self test done:" "$log"
@@ -562,12 +584,39 @@ run_case(){
 	fi
 	if [ "$checks" = sdboot ];then
 		grep -aEq 'Powering off|reboot: Power down' "$log"
-	else grep -aq 'Powering off' "$log";fi
+	else
+		grep -aq 'Powering off' "$log"
+	fi
 	if [ "$checks" = storage_passthru ];then
 		grep -aEq 'EFI storage pass-through self test done: 1 passed, 0 failed' "$log"
 		grep -aq 'EFI storage pass-through probe passed' "$log"
 		printf 'PASS: %s (%s, %s vCPUs)\n' "$name" "$QEMU_ACCEL" "$cpus"
 		grep -aE 'EFI storage pass-through (probe passed|self test done:)' "$log"
+		return
+	fi
+	if [ "$checks" = redir ];then
+		local uart2log="$LOGDIR/$name-uart2.log" uart3log="$LOGDIR/$name-uart3.log"
+		local redir_count
+		redir_count=$(sed -nE 's/.*EFI console redirect self test done: ([0-9]+) passed, 0 failed.*/\1/p' "$log")
+		test "${redir_count:-0}" -ge 85
+		grep -aq 'REDIR-STDOUT-MARK' "$log"
+		grep -aq 'REDIR-ECHO redir' "$log"
+		grep -aq 'REDIR-APP READY' "$log"
+		grep -aq 'REDIR-APP ECHO echo42' "$log"
+		grep -aq 'REDIR-APP PASS' "$log"
+		grep -aq 'REDIR-ISOLATION-MARK' "$log"
+		grep -aq 'REDIR-RESTORE-MARK' "$log"
+		grep -aq 'REDIR-POST-REMOVE-OK' "$log"
+		if grep -aq 'EFI console redirect stderr port ns16550' "$log";then
+			grep -aq 'REDIR-STDERR-MARK' "$uart3log"
+			! grep -aq 'REDIR-STDERR-MARK' "$uart2log"
+		else
+			grep -aq 'REDIR-STDERR-MARK' "$uart2log"
+		fi
+		! grep -aqE 'REDIR-RESTORE-MARK|REDIR-ISOLATION-MARK' "$uart2log"
+		! grep -aq 'REDIR-POST-REMOVE-OK' "$uart2log"
+		printf 'PASS: %s (%s, %s vCPUs)\n' "$name" "$QEMU_ACCEL" "$cpus"
+		grep -aE 'EFI console redirect (self test done|stderr port)' "$log"
 		return
 	fi
 	if [ "$checks" = timer_arch ];then
@@ -1037,6 +1086,7 @@ selectors+=',efi-dispatcher'
 selectors+=',efi-discovery'
 selectors+=',efi-console,tty-stream'
 selectors+=',efi-serial'
+selectors+=',efi-console-redirect'
 selectors+=',efi-rng'
 selectors+=',efi-net'
 selectors+=',crypto-hash,efi-service-binding,efi-hash2'
@@ -1122,6 +1172,11 @@ fi
 if [ "${EFI_EXTRACTION_ONLY:-0}" = 1 ];then
 	run_case extraction-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-extraction kernel_only_test" extraction
 	run_case extraction-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-extraction kernel_only_test" extraction
+	exit
+fi
+if [ "${EFI_CONSOLE_REDIR_ONLY:-0}" = 1 ];then
+	run_case console-redir-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-console-redirect kernel_only_test" redir
+	run_case console-redir-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-console-redirect kernel_only_test" redir
 	exit
 fi
 if [ "${EFI_DXE_ONLY:-0}" = 1 ];then
@@ -1278,6 +1333,8 @@ if [ "${SKIP_DIRECT:-0}" != 1 ]&&[ "${EFI_NO_DIRECT:-0}" != 1 ];then
 	run_case atomic-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=arm64-atomic kernel_only_test" atomic
 	run_case watchdog-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-watchdog kernel_only_test" watchdog
 	run_case watchdog-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-watchdog kernel_only_test" watchdog
+	run_case console-redir-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-console-redirect kernel_only_test" redir
+	run_case console-redir-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-console-redirect kernel_only_test" redir
 run_case foundation-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=$selectors kernel_only_test"
 run_case foundation-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=$selectors mm_selftest kernel_only_test"
 grep -aEq 'memory management self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/foundation-smp4.log"

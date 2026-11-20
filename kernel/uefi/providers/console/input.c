@@ -113,12 +113,23 @@ static void publish_keys(efi_console_device*device,const efi_key_data*keys,unsig
 void efi_console_route_key(efi_domain*domain,const efi_key_data*key){
 	if(!domain||!key||!efi_event_live(domain))return;
 	if(!key->key.scan_code&&!key->key.unicode_char)return;
-	efi_console_state*state=efi_provider_state(domain,EFI_PROVIDER_CONSOLE);
-	if(!state||!state->standard_input)return;
-	efi_console_device*device=state->standard_input;
-	mutex_lock_uninterruptible(&device->input_lock);
-	if(device->present&&efi_event_live(domain))publish_keys(device,key,1);
-	mutex_unlock(&device->input_lock);
+	efi_domain*domains[EFI_PROVIDER_ARGUMENTS_MAX];
+	uint64_t cursor=0,next=0;
+	do{
+		size_t count=efi_domain_list_get(domains,ARRAYLEN(domains),cursor,&next);
+		for(size_t i=0;i<count;i++){
+			efi_domain*target=domains[i];
+			efi_console_state*state=efi_provider_state(target,EFI_PROVIDER_CONSOLE);
+			efi_console_device*device=state?state->standard_input:NULL;
+			if(device&&device->bound_endpoint&&efi_event_live(target)){
+				mutex_lock_uninterruptible(&device->input_lock);
+				if(device->present&&efi_event_live(target))publish_keys(device,key,1);
+				mutex_unlock(&device->input_lock);
+			}
+			efi_domain_unref(target);
+		}
+		cursor=next;
+	}while(cursor);
 }
 
 void efi_console_process_input(efi_console_device*device,uint64_t now){
@@ -231,7 +242,7 @@ static efi_status read_key(efi_console_device*device,uintn_t address,bool extend
 		else if(key.key.unicode_char>=L'A'&&key.key.unicode_char<=L'Z')key.key.unicode_char=key.key.unicode_char-L'A'+1;
 	}
 	/* UART terminals cannot identify physical modifier/toggle state; valid bits stay clear. */
-	if(status==EFI_SUCCESS||(extended&&status==EFI_NOT_READY)){
+	if(status==EFI_SUCCESS){
 		if(mm_copy_to_user(domain->mm,address,extended?(void*)&key:(void*)&key.key,size))return EFI_INVALID_PARAMETER;
 	}
 	return status;

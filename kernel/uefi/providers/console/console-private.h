@@ -39,6 +39,15 @@ typedef enum efi_console_serial_operation{
 	EFI_CONSOLE_SERIAL_SET_HARDWARE_CONTROL,
 }efi_console_serial_operation;
 
+typedef struct cdecl_attr(packed) console_device_path{
+	efi_device_path_protocol header;
+	efi_guid guid;
+	uint64_t endpoint;
+	uint64_t backend;
+	uint32_t source;
+	efi_device_path_protocol end;
+}console_device_path;
+
 typedef struct efi_console_state efi_console_state;
 typedef struct efi_console_device efi_console_device;
 
@@ -56,6 +65,8 @@ struct efi_console_device{
 	list node;
 	efi_console_state*state;
 	efi_console_source source;
+	uint64_t bound_endpoint;
+	uint64_t boot_endpoint;
 	tty_record record;
 	tty_endpoint*endpoint;
 	tty_rx_subscription*keys_rx;
@@ -94,10 +105,17 @@ struct efi_console_device{
 	bool stream_ready;
 	bool present;
 	bool serial_supported;
+	uint64_t input_owner_endpoint;
+	unsigned recovery_attempts;
 };
 
 struct efi_console_state{
 	efi_domain*domain;
+	/*
+	 * The task that made this Runtime, whose credential decides what its
+	 * consoles may be redirected onto; kept for the state's lifetime.
+	 */
+	task*owner;
 	list*devices;
 	list*inputs;
 	mutex devices_lock;
@@ -130,8 +148,10 @@ extern efi_status efi_console_text(efi_console_device*device,efi_console_method 
 extern efi_status efi_console_input(efi_console_device*device,efi_console_method method,const uint64_t*args);
 extern int efi_console_publish_device(efi_console_state*state,const tty_record*record,efi_console_device**output);
 extern int efi_console_prepare_standard(efi_console_state*state,const tty_record*record);
+extern int efi_console_rebind_standard(efi_console_device*device,tty_endpoint*endpoint,uint64_t bound,const tty_record*target);
 extern void efi_console_destroy_device(efi_console_device*device);
 extern int efi_console_worker_start(efi_console_state*state);
+extern int efi_console_worker_start_locked(efi_console_state*state);
 extern void efi_console_worker_stop(efi_console_state*state);
 extern void efi_console_rx_wake(void*context);
 extern void efi_console_process_input(efi_console_device*device,uint64_t now);
@@ -142,6 +162,15 @@ extern efi_status efi_console_register_key(efi_console_device*device,const uint6
 extern efi_status efi_console_unregister_key(efi_console_device*device,uintn_t handle);
 extern void efi_console_notify_key(efi_console_device*device,const efi_key_data*key);
 extern void efi_console_notifications_clear(efi_console_device*device);
+/*
+ * Console redirection helpers for trusted core callers; EFI images reach them only
+ * through the provider EFI_CONSOLE_SELECT and EFI_CONSOLE_BOUND methods, which
+ * always act on the calling Runtime. efi_console_bound reports the current
+ * binding and returns UINT64_MAX for sources outside the standard console
+ * roles.
+ */
+extern int efi_console_select(efi_domain*domain,efi_console_source source,uint64_t endpoint);
+extern uint64_t efi_console_bound(efi_domain*domain,efi_console_source source);
 extern int efi_console_serial_publish(efi_console_device*device);
 extern int efi_console_serial_refresh(efi_console_device*device);
 extern efi_status efi_console_serial(efi_console_device*device,efi_console_method method,const uint64_t*args);

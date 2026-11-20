@@ -3,15 +3,6 @@
 #include"console-private.h"
 #include<crc.h>
 
-typedef struct cdecl_attr(packed) console_device_path{
-	efi_device_path_protocol header;
-	efi_guid guid;
-	uint64_t endpoint;
-	uint64_t backend;
-	uint32_t source;
-	efi_device_path_protocol end;
-}console_device_path;
-
 static const efi_guid console_path_guid={0x62975E3F,0xF169,0x4E9D,{0xA0,0xD6,0x63,0xF3,0x01,0x4E,0xB2,0x98}};
 
 static void initialize_protocols(efi_console_device*device){
@@ -82,6 +73,7 @@ static efi_console_device*allocate_device(efi_console_state*state,const tty_reco
 	device->source=source;
 	if(record){
 		device->record=*record;
+		device->boot_endpoint=record->id;
 		if(source!=EFI_CONSOLE_SOURCE_STANDARD_INPUT||record->input){
 			device->endpoint=tty_endpoint_get_by_id(record->id);
 			if(!device->endpoint){
@@ -215,4 +207,64 @@ void efi_console_destroy_device(efi_console_device*device){
 	tty_endpoint_put(device->endpoint);
 	if(device->backing)(void)efi_domain_free_owned(state->domain,device->backing,1);
 	free(device);
+}
+
+/*
+ * Rebind a prepared standard console to another port. The caller holds the
+ * provider devices lock; endpoint readers and writers additionally serialize
+ * on the text and input locks. The endpoint reference is consumed, the
+ * target record replaces the visible identity, and the vendor device path
+ * updates endpoint and backend together so the protocol handles keep naming
+ * the port they now route to. A fresh input stream starts empty; a failed
+ * subscription leaves the previous stream untouched.
+ */
+int efi_console_rebind_standard(efi_console_device*device,tty_endpoint*endpoint,uint64_t bound,const tty_record*target){
+	efi_console_state*state=device->state;
+	switch(device->source){
+		case EFI_CONSOLE_SOURCE_STANDARD_INPUT:{
+			tty_rx_subscription*keys_rx=NULL;
+			int r=tty_rx_subscribe(endpoint,EFI_CONSOLE_RAW_CAPACITY,efi_console_rx_wake,state,&keys_rx);
+			if(r){
+				tty_endpoint_put(endpoint);
+				return r;
+			}
+			if(device->keys_rx)tty_rx_unsubscribe(device->keys_rx);
+			device->keys_rx=keys_rx;
+			mutex_lock_uninterruptible(&device->input_lock);
+			spinlock_lock(&device->key_lock);
+			efi_terminal_key_reset(&device->decoder);
+			device->key_head=0;
+			device->rx_dropped=0;
+			__atomic_store_n(&device->key_count,0,__ATOMIC_RELEASE);
+			__atomic_store_n(&device->input_error,false,__ATOMIC_RELEASE);
+			spinlock_unlock(&device->key_lock);
+			mutex_unlock(&device->input_lock);
+			tty_endpoint*previous=device->endpoint;
+			device->endpoint=endpoint;
+			tty_endpoint_put(previous);
+			__atomic_store_n(&device->present,true,__ATOMIC_RELEASE);
+			break;
+		}
+		case EFI_CONSOLE_SOURCE_STANDARD_OUTPUT:case EFI_CONSOLE_SOURCE_STANDARD_ERROR:
+			mutex_lock_uninterruptible(&device->text_lock);
+			tty_endpoint_put(device->endpoint);
+			device->endpoint=endpoint;
+			mutex_unlock(&device->text_lock);
+			break;
+		default:
+			tty_endpoint_put(endpoint);
+			return EINVAL;
+	}
+	efi_console_backing*backing=(void*)mm_phys_to_virt(device->backing);
+	console_device_path path;
+	memcpy(&path,backing->path,sizeof(path));
+	path.endpoint=target->id;
+	path.backend=target->backend_id;
+	memcpy(backing->path,&path,sizeof(path));
+	device->record=*target;
+	device->bound_endpoint=bound;
+	if(device->source==EFI_CONSOLE_SOURCE_STANDARD_INPUT)efi_console_rx_wake(state);
+	for(efi_console_wait_kind wait=0;wait<EFI_CONSOLE_WAIT_COUNT;wait++)
+		if(device->wait_events[wait])(void)efi_event_signal_pin(state->domain,device->wait_events[wait]);
+	return 0;
 }
