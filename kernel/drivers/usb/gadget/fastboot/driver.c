@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include <string.h>
 #include <kernel/core/cmdline.h>
+#include <kernel/core/log.h>
 #include <kernel/core/spinlock.h>
 #include <kernel/task/workqueue.h>
 #include <kernel/usb/usb-composite.h>
@@ -433,6 +434,131 @@ static const usb_function_driver fastboot_driver = {
 REGISTER_USB_FUNCTION(fastboot_function, &fastboot_driver);
 
 #ifdef CONFIG_SELFTEST
+static usb_ep test_fastboot_in, test_fastboot_out;
+static unsigned test_fastboot_in_queued, test_fastboot_out_queued;
+static unsigned test_fastboot_aborts;
+
+static int test_fastboot_enable(usb_ep *ep,
+				const usb_endpoint_descriptor *desc,
+				const usb_ss_endpoint_comp_descriptor *comp)
+{
+	(void)ep; (void)desc; (void)comp;
+	return 0;
+}
+
+static int test_fastboot_disable(usb_ep *ep)
+{
+	(void)ep;
+	return 0;
+}
+
+static usb_request *test_fastboot_alloc(usb_ep *ep)
+{
+	(void)ep;
+	return zalloc(sizeof(usb_request));
+}
+
+static void test_fastboot_free(usb_ep *ep, usb_request *request)
+{
+	(void)ep;
+	free(request);
+}
+
+static int test_fastboot_queue(usb_ep *ep, usb_request *request)
+{
+	if (ep == &test_fastboot_in)
+		test_fastboot_in_queued++;
+	else
+		test_fastboot_out_queued++;
+	(void)request;
+	return 0;
+}
+
+static const usb_ep_ops test_fastboot_ep_ops = {
+	.enable = test_fastboot_enable,
+	.disable = test_fastboot_disable,
+	.alloc_request = test_fastboot_alloc,
+	.free_request = test_fastboot_free,
+	.queue = test_fastboot_queue,
+};
+
+static int test_fastboot_abort(void *private)
+{
+	(void)private;
+	test_fastboot_aborts++;
+	return 0;
+}
+
+static const fastboot_backend test_fastboot_backend = {
+	.download_abort = test_fastboot_abort,
+};
+
+static int fastboot_driver_usb_selftest(void)
+{
+	usb_gadget gadget = { .speed = USB_SPEED_HIGH };
+	usb_function function = {
+		.gadget = &gadget,
+		.endpoints = { &test_fastboot_out, &test_fastboot_in },
+		.endpoint_count = 2,
+	};
+	fastboot_state *state;
+	static const char reply[] = "INFO";
+	int error = 0;
+	test_fastboot_in = (usb_ep) {
+		.ops = &test_fastboot_ep_ops, .address = 0x81, .enabled = true,
+	};
+	test_fastboot_out = (usb_ep) {
+		.ops = &test_fastboot_ep_ops, .address = 0x01, .enabled = true,
+	};
+	test_fastboot_in_queued = test_fastboot_out_queued = 0;
+	test_fastboot_aborts = 0;
+	if (!(state = zalloc(sizeof(*state))))
+		return -ENOMEM;
+	state->function = &function;
+	state->configured = true;
+	spinlock_init(&state->reply_lock);
+	state->in_request = usb_ep_alloc_request(&test_fastboot_in);
+	state->out_request = usb_ep_alloc_request(&test_fastboot_out);
+	if (!state->in_request || !state->out_request) {
+		error = -ENOMEM;
+		goto out;
+	}
+	state->in_request->context = state;
+	state->out_request->context = state;
+	fastboot_session_init(&state->session, &test_fastboot_backend, true,
+			      fastboot_reply, state);
+	for (unsigned i = 0; i < FASTBOOT_REPLY_QUEUE; i++) {
+		if (fastboot_reply(state, reply, strlen(reply))) {
+			log_info("fastboot usb selftest reply %u failed", i);
+			error = -EIO;
+			goto out;
+		}
+	}
+	for (unsigned i = 0; i < FASTBOOT_REPLY_QUEUE; i++) {
+		if (!test_fastboot_in_queued) {
+			log_info("fastboot usb selftest missing reply %u", i);
+			error = -EIO;
+			goto out;
+		}
+		test_fastboot_in_queued = 0;
+		state->in_request->queued = false;
+		fastboot_in_complete(&test_fastboot_in, state->in_request);
+	}
+	state->session.downloading = true;
+	state->out_request->status = EIO;
+	fastboot_out_complete(&test_fastboot_out, state->out_request);
+	if (state->session.downloading || test_fastboot_aborts != 1) {
+		log_info("fastboot usb selftest abort stuck=%u aborts=%u",
+			 state->session.downloading, test_fastboot_aborts);
+		error = -EIO;
+	}
+out:
+	free(state->in_request);
+	free(state->out_request);
+	free(state);
+	return error;
+}
+
 int fastboot_driver_selftest(void)
 {
 	char value[16];
@@ -440,6 +566,8 @@ int fastboot_driver_selftest(void)
 	    strcmp(value, "aux"))
 		return -EIO;
 	if (fastboot_dispatch_flash(NULL, "system") != ENOTCONN)
+		return -EIO;
+	if (fastboot_driver_usb_selftest())
 		return -EIO;
 	return 0;
 }
