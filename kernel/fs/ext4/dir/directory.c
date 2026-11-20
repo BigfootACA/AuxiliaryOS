@@ -193,6 +193,7 @@ int ext_dir_add(ext_node*dir,const char*name,uint32_t ino,uint8_t type,ext_dirlo
 	int r;
 	if(unlikely(!sb||!ext_node_is_dir(dir)||!name||!name[0]||!ino))RET(EINVAL);
 	if(unlikely(sb->read_only))RET(EROFS);
+	if(unlikely(ext_node_deep_extent(dir)))RET(ENOTSUP);
 	name_len=strlen(name);
 	if(unlikely(name_len>255))RET(ENAMETOOLONG);
 	if(dir->flags&EXT_ENCRYPT_FL){
@@ -204,6 +205,7 @@ int ext_dir_add(ext_node*dir,const char*name,uint32_t ino,uint8_t type,ext_dirlo
 		if(r)return r;
 		disk_name=encrypted;
 	}
+	if(unlikely(strlen(name)>255))RET(ENAMETOOLONG);
 	r=ext_dir_find(dir,name,&existing);
 	if(!r)RET(EEXIST);
 	if(unlikely(r!=ENOENT))return r;
@@ -270,6 +272,7 @@ int ext_dir_delete(ext_node*dir,const ext_dirloc*loc){
 	int r;
 	if(unlikely(!sb||!loc||!ext_node_is_dir(dir)))RET(EINVAL);
 	if(unlikely(sb->read_only))RET(EROFS);
+	if(unlikely(ext_node_deep_extent(dir)))RET(ENOTSUP);
 	if(unlikely((r=dir_make_linear(dir))!=0))RET(r);
 	if(unlikely(!(raw=malloc(sb->block_size))))RET(ENOMEM);
 	r=dir_block(dir,loc->logical,raw,&physical);
@@ -301,6 +304,7 @@ int ext_dir_replace(ext_node*dir,const ext_dirloc*loc,uint32_t ino,uint8_t type)
 	int r;
 	if(unlikely(!sb||!loc||!ino||!ext_node_is_dir(dir)))RET(EINVAL);
 	if(unlikely(sb->read_only))RET(EROFS);
+	if(unlikely(ext_node_deep_extent(dir)))RET(ENOTSUP);
 	if(unlikely((r=dir_make_linear(dir))!=0))RET(r);
 	if(unlikely(!(raw=malloc(sb->block_size))))RET(ENOMEM);
 	r=dir_block(dir,loc->logical,raw,&physical);
@@ -471,6 +475,10 @@ int ext_symlink_cb(file*parent,file**out,const char*name,const char*target,const
 		r=EROFS;
 		goto done;
 	}
+	if(unlikely(ext_node_deep_extent(dir))){
+		r=ENOTSUP;
+		goto done;
+	}
 	if((dir->flags&EXT_ENCRYPT_FL)&&!fscrypt_keyring_contains(&sb->keys,dir->crypt.policy.key_reference)){
 		r=ENOKEY;
 		goto done;
@@ -638,6 +646,10 @@ int ext_create_cb(file*parent,file**out,const char*name,file_flag flag,const fil
 	mutex_lock(&sb->lock);
 	if(unlikely(sb->read_only)){
 		r=EROFS;
+		goto done;
+	}
+	if(unlikely(ext_node_deep_extent(dir))){
+		r=ENOTSUP;
 		goto done;
 	}
 	if((dir->flags&EXT_ENCRYPT_FL)&&!fscrypt_keyring_contains(&sb->keys,dir->crypt.policy.key_reference)){

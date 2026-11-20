@@ -344,6 +344,10 @@ int ext_file_write(
 		r=EROFS;
 		goto out;
 	}
+	if(unlikely(ext_node_deep_extent(node))){
+		r=ENOTSUP;
+		goto out;
+	}
 	if((r=ext_crypt_prepare(node,true,&key)))goto out;
 	if(!len)goto out;
 	offset=(uint64_t)start;
@@ -479,6 +483,10 @@ int ext_file_truncate(file*fo,uint64_t size){
 		goto out;
 	}
 	if((r=ext_crypt_prepare(node,true,&key)))goto out;
+	if(unlikely(ext_node_deep_extent(node))){
+		r=ENOTSUP;
+		goto out;
+	}
 	if(unlikely((r=ext_txn_begin(sb))!=0))goto out;
 	tx=true;
 	old=node->size;

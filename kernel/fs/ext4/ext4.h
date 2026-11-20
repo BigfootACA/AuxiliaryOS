@@ -428,6 +428,12 @@ extern void ext_node_del_sector(ext_node*node);
 extern int ext_extent_header(const uint8_t*raw,size_t bytes,unsigned expected,uint16_t*entries,uint16_t*depth);
 extern void ext_extent_root_load(ext_node*node,uint8_t raw[60]);
 extern void ext_extent_root_store(ext_node*node,const uint8_t raw[60]);
+header_func bool ext_node_deep_extent(ext_node*node){
+	uint8_t raw[60];
+	if(!node||!(node->flags&EXT_EXTENTS_FL))return false;
+	ext_extent_root_load(node,raw);
+	return ext_get_le16(raw+6)>0;
+}
 extern int ext_classic_clear_one(ext_node*node,uint32_t logical);
 extern int ext_classic_drop_all(ext_node*node);
 extern int ext_map_block(ext_node*node,uint32_t logical,bool create,uint64_t*physical,bool*unwritten);

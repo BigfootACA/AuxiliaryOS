@@ -59,6 +59,10 @@ static int ext_remove_cb(file*fo){
 		r=EROFS;
 		goto out;
 	}
+	if(unlikely(ext_node_deep_extent(fo->parent?ext_file_node(fo->parent):NULL))){
+		r=ENOTSUP;
+		goto out;
+	}
 	if(unlikely(node->unlinked)){
 		r=ENOENT;
 		goto out;
@@ -167,6 +171,11 @@ static int ext_rename_cb(file*fo,file*folder,const char*name,file*target,unsigne
 	mutex_lock_uninterruptible(&sb->lock);
 	if(unlikely(sb->read_only)){
 		r=EROFS;
+		goto out;
+	}
+	if(unlikely(ext_node_deep_extent(new_dir)||
+		ext_node_deep_extent(fo->parent?ext_file_node(fo->parent):NULL))){
+		r=ENOTSUP;
 		goto out;
 	}
 	if(unlikely((r=ext_txn_begin(sb))!=0))goto out;

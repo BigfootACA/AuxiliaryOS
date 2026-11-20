@@ -898,11 +898,13 @@ out:
 static void ext_deep_suite(void){
 	fat_test_disk*disk=malloc(sizeof(*disk));
 	fat_test_mount*mount=malloc(sizeof(*mount));
-	file*fo=NULL;
+	file*fo=NULL,*dirfo=NULL,*victim=NULL;
 	ext_super*sb;
-	ext_node*node;
-	uint8_t*leaf=NULL,*data=NULL,root[60];
-	uint64_t data_block=0,index_block=0;
+	ext_node*node,*dnode=NULL,*vnode=NULL;
+	ext_dirloc victim_loc;
+	uint8_t*leaf=NULL,*data=NULL,*dir_data=NULL,*dir_orig=NULL,*dir_leaf=NULL;
+	uint8_t root[60],dir_root[60];
+	uint64_t data_block=0,index_block=0,dir_data_block=0,dir_index_block=0;
 	uint32_t max;
 	int r;
 	if(!disk||!mount)goto out;
@@ -947,17 +949,98 @@ static void ext_deep_suite(void){
 	ext_extent_root_store(node,root);
 	node->flags|=EXT_EXTENTS_FL;
 	r=file_pwrite(fo,0,"NEW",3);
-	check(r==ENOTSUP||r==EIO,
+	check(r==ENOTSUP,
 		"deep extent trees reject write-through before mapping");
 	memzero(data,sb->block_size);
 	if(check(ext_block_read(sb,data_block,data)==0,
 		"read the deep extent data after rejection"))
 		check(memcmp(data,"OLD",3)==0,
 			"rejected deep extent write leaves the mapped block unchanged");
+	node->size=sb->block_size+3;
+	memcpy(data+sb->block_size-4,"TAIL",4);
+	if(!check(ext_block_write(sb,data_block,data)==0,
+		"prepare the deep extent truncate sentinel"))goto out;
+	r=file_truncate(fo,sb->block_size-1);
+	check(r==ENOTSUP,
+		"deep extent truncate rejects before changing data");
+	check(node->size==(uint64_t)sb->block_size+3,
+		"rejected deep extent truncate preserves inode size");
+	memzero(data,sb->block_size);
+	if(check(ext_block_read(sb,data_block,data)==0,
+		"read the deep extent data after truncate rejection"))
+		check(!memcmp(data,"OLD",3)&&
+			!memcmp(data+sb->block_size-4,"TAIL",4),
+			"rejected deep extent truncate leaves data unchanged");
+	if(!check(file_mkdir(mount->root,&dirfo,"deepdir",0755)==0,
+		"create a deep extent directory fixture"))goto out;
+	if(!check(file_create(dirfo,&victim,"victim",FILE_RW,0644)==0,
+		"create a deep extent directory victim"))goto out;
+	dnode=ext_file_node(dirfo),vnode=ext_file_node(victim);
+	if(!check(dnode&&vnode&&ext_dir_find(dnode,"victim",&victim_loc)==0,
+		"find the deep extent directory victim"))goto out;
+	{
+		bool unwritten;
+		r=ext_map_block(dnode,0,false,&dir_data_block,&unwritten);
+		if(!check(r==0&&dir_data_block&&!unwritten,
+			"map the deep extent directory data"))goto out;
+	}
+	if(!(dir_data=zalloc(sb->block_size))||
+		!(dir_orig=zalloc(sb->block_size))||
+		!(dir_leaf=zalloc(sb->block_size))){
+		check(false,"allocate deep extent directory buffers");
+		goto out;
+	}
+	if(!check(ext_block_read(sb,dir_data_block,dir_orig)==0,
+		"read the deep extent directory data"))goto out;
+	if(!check(ext_block_alloc(sb,&dir_index_block)==0,
+		"allocate the deep extent directory index block"))goto out;
+	ext_put_le16(dir_leaf,EXT_EXT_MAGIC);
+	ext_put_le16(dir_leaf+2,1);
+	ext_put_le16(dir_leaf+4,(uint16_t)max);
+	ext_put_le16(dir_leaf+6,0);
+	ext_put_le32(dir_leaf+12,0);
+	ext_put_le16(dir_leaf+16,1);
+	ext_put_le16(dir_leaf+18,(uint16_t)(dir_data_block>>32));
+	ext_put_le32(dir_leaf+20,(uint32_t)dir_data_block);
+	if(!check(ext_block_write(sb,dir_index_block,dir_leaf)==0,
+		"write the deep extent directory leaf"))goto out;
+	memzero(dir_root,sizeof(dir_root));
+	ext_put_le16(dir_root,EXT_EXT_MAGIC);
+	ext_put_le16(dir_root+2,1);
+	ext_put_le16(dir_root+4,4);
+	ext_put_le16(dir_root+6,1);
+	ext_put_le32(dir_root+12,0);
+	ext_put_le32(dir_root+16,(uint32_t)dir_index_block);
+	ext_put_le16(dir_root+20,(uint16_t)(dir_index_block>>32));
+	ext_extent_root_store(dnode,dir_root);
+	dnode->flags|=EXT_EXTENTS_FL;
+	r=ext_dir_add(dnode,"added",vnode->ino,EXT_FT_REG_FILE,NULL);
+	check(r==ENOTSUP,"deep extent directories reject add");
+	if(check(ext_block_read(sb,dir_data_block,dir_data)==0,
+		"read the deep extent directory after add rejection"))
+		check(!memcmp(dir_data,dir_orig,sb->block_size),
+			"rejected deep extent directory add leaves data unchanged");
+	r=ext_dir_delete(dnode,&victim_loc);
+	check(r==ENOTSUP,"deep extent directories reject delete");
+	if(check(ext_block_read(sb,dir_data_block,dir_data)==0,
+		"read the deep extent directory after delete rejection"))
+		check(!memcmp(dir_data,dir_orig,sb->block_size),
+			"rejected deep extent directory delete leaves data unchanged");
+	r=ext_dir_replace(dnode,&victim_loc,vnode->ino,EXT_FT_REG_FILE);
+	check(r==ENOTSUP,"deep extent directories reject replace");
+	if(check(ext_block_read(sb,dir_data_block,dir_data)==0,
+		"read the deep extent directory after replace rejection"))
+		check(!memcmp(dir_data,dir_orig,sb->block_size),
+			"rejected deep extent directory replace leaves data unchanged");
 out:
+	if(victim)file_unref(victim);
+	if(dirfo)file_unref(dirfo);
 	if(fo)file_unref(fo);
 	free(data);
 	free(leaf);
+	free(dir_data);
+	free(dir_orig);
+	free(dir_leaf);
 	if(mount)mount_close(mount);
 	if(disk)fat_test_disk_destroy(disk);
 	free(mount);
