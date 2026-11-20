@@ -7573,6 +7573,29 @@ static void test_ext_filesystems(void){
 			"the default ext mount refuses writes");
 		if(fd>=0)close(fd);
 		check(umount(target)==0,"unmount the default read-only ext mount");
+		check(mount(source,target,types[index],MS_RDONLY,NULL)==0,
+			"mount an ext partition with MS_RDONLY");
+		check(statfs(target,&fsinfo)==0&&(fsinfo.f_flags&ST_RDONLY),
+			"the MS_RDONLY ext mount reports read-only");
+		errno=0;
+		fd=open(from,O_WRONLY);
+		check(fd<0&&errno==EROFS,"the MS_RDONLY ext mount refuses writes");
+		if(fd>=0)close(fd);
+		check(umount(target)==0,"unmount the MS_RDONLY ext mount");
+		check(mount(source,target,types[index],0,"ro")==0,
+			"mount an ext partition with the ro option");
+		check(statfs(target,&fsinfo)==0&&(fsinfo.f_flags&ST_RDONLY),
+			"the ro option reports read-only");
+		errno=0;
+		fd=open(from,O_WRONLY);
+		check(fd<0&&errno==EROFS,"the ro option refuses writes");
+		if(fd>=0)close(fd);
+		check(umount(target)==0,"unmount the ro option mount");
+		check(mount(source,target,types[index],0,"rw")==0,
+			"mount an ext partition with the rw option");
+		check(statfs(target,&fsinfo)==0&&!(fsinfo.f_flags&ST_RDONLY),
+			"the rw option stays writable");
+		check(umount(target)==0,"unmount the rw option mount");
 		if(mount_retry(source,target,types[index],"rw")!=0){
 			mount_error=errno;
 			printf("  mount %s rw failed: errno=%d\n",types[index],mount_error);
@@ -7998,6 +8021,37 @@ security_xattr_done:
 		}else check(false,"mount an unsupported-feature filesystem read-only");
 		check(rmdir(target)==0||errno==ENOENT,
 			"remove the unsupported-feature mount point");
+	}
+	for(size_t index=0;index<2;index++){
+		char name[128];
+		uint8_t*data=malloc(65536);
+		snprintf(source,sizeof(source),"/dev/vda%u",(unsigned)index+7);
+		snprintf(target,sizeof(target),"/tmp/ktest-android-%zu",index);
+		check(mkdir(target,0755)==0||errno==EEXIST,
+			"create an Android ext4 mount point");
+		if(mount_retry(source,target,"ext4","rw")!=0){
+			check(false,"mount an Android ext4 profile");
+			free(data);
+			continue;
+		}
+		check(data!=NULL,"allocate the Android ext4 fixture");
+		if(data)memset(data,(int)(index+1),65536);
+		snprintf(work,sizeof(work),"%s/android",target);
+		check(mkdir(work,0755)==0,"create the Android ext4 fixture directory");
+		for(unsigned i=0;data&&i<1;i++){
+			snprintf(name,sizeof(name),"%s/file-%03u",work,i);
+			fd=open(name,O_WRONLY|O_CREAT|O_TRUNC,0644);
+			if(fd<0||write(fd,data,65536)!=65536){
+				check(false,"write an Android ext4 profile file");
+				if(fd>=0)close(fd);
+				break;
+			}
+			close(fd);
+		}
+		free(data);
+		check(umount(target)==0,"unmount the Android ext4 profile");
+		check(rmdir(target)==0||errno==ENOENT,
+			"remove the Android ext4 mount point");
 	}
 	printf("ext2/ext3/ext4 integration: %d passed, %d failed\n",
 		passed-before_passed,failed-before_failed);
@@ -15654,7 +15708,15 @@ static void test_toolbox_mount_commands(void){
 		"head -c 1080 /dev/zero > /tmp/tbox-mount/ext.img || exit 24; "
 		"printf '\\123\\357' >> /tmp/tbox-mount/ext.img || exit 25; "
 		"mount /tmp/tbox-mount/ext.img /tmp/tbox-mount/ext -vf > /tmp/tbox-mount/ext.out || exit 26; "
-		"grep -F 'type ext4' /tmp/tbox-mount/ext.out >/dev/null || exit 27";
+		"grep -F 'type ext4' /tmp/tbox-mount/ext.out >/dev/null || exit 27; "
+		"if [ -b /dev/vda3 ]; then "
+		"mkdir -p /tmp/tbox-mount/extlive || exit 41; "
+		"mount -t ext4 -o rw /dev/vda3 /tmp/tbox-mount/extlive || exit 42; "
+		"touch /tmp/tbox-mount/extlive/toolbox-rw || exit 43; "
+		"umount /tmp/tbox-mount/extlive || exit 44; "
+		"mount -t ext4 -o ro /dev/vda3 /tmp/tbox-mount/extlive || exit 45; "
+		"touch /tmp/tbox-mount/extlive/toolbox-ro; [ $? -ne 0 ] || exit 46; "
+		"umount /tmp/tbox-mount/extlive || exit 47; fi";
 	run_toolbox_regression(
 		script,"ktest-mount-tools",
 		"fork starts the mount-tool regression child",

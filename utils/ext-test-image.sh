@@ -14,6 +14,8 @@ SECTORS_PER_IMAGE=32768
 PARTITION_STARTS=(2048 34816 67584 100352)
 CRASH_PARTITION_START=133120
 ORPHAN_PARTITION_START=165888
+ANDROID_STARTS=(198656 329728)
+ANDROID_SECTORS=131072
 FILESYSTEMS=(ext2 ext3 ext4 ext4-journal)
 
 usage(){
@@ -35,6 +37,27 @@ extract_partition(){
 		skip="$((PARTITION_STARTS[$index]*512))" \
 		count="$((SECTORS_PER_IMAGE*512))" \
 		status=none
+}
+
+fill_android_groups(){
+	local image="$1" free_blocks free_blocks1 free_inodes index
+	read -r free_blocks free_inodes < <(dumpe2fs "$image" 2>/dev/null|awk '
+		/^Group 0:/{group=1;next}
+		group&&/free blocks,/{print $1,$4;exit}')
+	free_blocks1=$(dumpe2fs "$image" 2>/dev/null|awk '
+		/^Group 1:/{group=1;next}
+		group&&/free blocks,/{print $1;exit}')
+	[ -n "$free_blocks" ]&&[ -n "$free_inodes" ]||return 1
+	[ -n "$free_blocks1" ]||return 1
+	debugfs -w -R "write /dev/null /fill" "$image" >/dev/null 2>&1
+	debugfs -w -R "fallocate /fill 0 $((free_blocks+free_blocks1-2))" "$image" \
+		>/dev/null 2>&1
+	for index in $(seq 0 $((free_inodes-2)));do
+		debugfs -w -R "write /dev/null /fill-inode-$index" "$image" \
+			>/dev/null 2>&1
+	done
+	e2fsck -fy "$image" >/dev/null 2>&1||:
+	e2fsck -fn "$image" >/dev/null
 }
 
 create_disk(){
@@ -63,7 +86,7 @@ with open(sys.argv[1], "wb") as acl_file:
 		acl_file.write(struct.pack("<HHI", *entry))
 ' "$acl"
 
-	truncate -s 100M "$disk"
+	truncate -s 228M "$disk"
 	printf '%s\n' \
 		'label: gpt' \
 		'unit: sectors' \
@@ -73,7 +96,9 @@ with open(sys.argv[1], "wb") as acl_file:
 		'67584,32768,linux' \
 		'100352,32768,linux' \
 		'133120,32768,linux' \
-		'165888,32768,linux' | sfdisk --quiet "$disk"
+		'165888,32768,linux' \
+		'198656,131072,linux' \
+		'329728,131072,linux' | sfdisk --quiet "$disk"
 
 	for index in 0 1 2 3;do
 		type="${FILESYSTEMS[$index]}"
@@ -199,6 +224,24 @@ with open(sys.argv[1], "wb") as acl_file:
 	mke2fs -q -F -t ext4 "$image"
 	dd if="$image" of="$disk" bs=512 \
 		seek="$ORPHAN_PARTITION_START" conv=notrunc status=none
+	image="$work/android-stock.img"
+	truncate -s "$((ANDROID_SECTORS*512))" "$image"
+	mke2fs -q -F -t ext4 -b 4096 -I 512 -g 256 -N 1024 \
+		-O '^metadata_csum_seed,^orphan_file,^64bit,^flex_bg,^metadata_csum,^resize_inode,sparse_super,large_file,filetype,dir_index,ext_attr,has_journal,extent,huge_file,dir_nlink,extra_isize,uninit_bg,quota' \
+		"$image"
+	tune2fs -Q usrquota,grpquota "$image" >/dev/null 2>&1
+	fill_android_groups "$image"
+	dd if="$image" of="$disk" bs=512 \
+		seek="${ANDROID_STARTS[0]}" conv=notrunc status=none
+	image="$work/android-meta.img"
+	truncate -s "$((ANDROID_SECTORS*512))" "$image"
+	mke2fs -q -F -t ext4 -b 4096 -I 512 -g 256 -N 1024 \
+		-O '^metadata_csum_seed,^orphan_file,^flex_bg,^resize_inode,^uninit_bg,metadata_csum,64bit,sparse_super,large_file,filetype,dir_index,ext_attr,has_journal,extent,huge_file,dir_nlink,extra_isize,quota' \
+		"$image"
+	tune2fs -Q usrquota,grpquota "$image" >/dev/null 2>&1
+	fill_android_groups "$image"
+	dd if="$image" of="$disk" bs=512 \
+		seek="${ANDROID_STARTS[1]}" conv=notrunc status=none
 	( cd "$(dirname "$disk")"&&
 		sha256sum "$(basename "$disk")" >"$(basename "$disk").sha256" )
 }
@@ -252,6 +295,26 @@ verify_disk(){
 		echo "unsupported-feature image verification failed" >&2
 		status=1
 	fi
+	for index in 0 1;do
+		image="$work/android-$index.img"
+		dd if="$disk" of="$image" bs=512 \
+			skip="${ANDROID_STARTS[$index]}" count="$ANDROID_SECTORS" \
+			status=none
+		if ! e2fsck -fn "$image";then
+			echo "android profile $index verification failed" >&2
+			status=1
+		fi
+		if dumpe2fs "$image" 2>/dev/null|sed -n '/^Group 1:/p'|grep -q INODE_UNINIT||
+			dumpe2fs "$image" 2>/dev/null|sed -n '/^Group 2:/p'|grep -q BLOCK_UNINIT;then
+			echo "android profile $index did not initialize lazy groups" >&2
+			status=1
+		fi
+		if ! debugfs -R "stat /android/file-000" "$image" 2>/dev/null|\
+			grep -q '^Inode:';then
+			echo "android profile $index payload verification failed" >&2
+			status=1
+		fi
+	done
 	return "$status"
 }
 
@@ -262,6 +325,8 @@ need mktemp
 need debugfs
 need cmp
 need python3
+need tune2fs
+need dumpe2fs
 need truncate
 need sha256sum
 case "$1" in
