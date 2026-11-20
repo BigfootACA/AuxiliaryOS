@@ -92,6 +92,11 @@ static int gpt_test_build(int fd){
 		"\x49\x4a\x4b\x4c\x4d\x4e\x4f\x50",16);
 	gpt_put64(entries+GPT_TEST_ENTRY_SIZE+32,200);
 	gpt_put64(entries+GPT_TEST_ENTRY_SIZE+40,300);
+	/* Type-zero unused entry with stale unique GUID and range. */
+	memcpy(entries+2*GPT_TEST_ENTRY_SIZE+16,"\x91\x92\x93\x94\x95\x96\x97\x98"
+		"\x99\x9a\x9b\x9c\x9d\x9e\x9f\xa0",16);
+	gpt_put64(entries+2*GPT_TEST_ENTRY_SIZE+32,1024);
+	gpt_put64(entries+2*GPT_TEST_ENTRY_SIZE+40,1280);
 	entries_crc=gpt_crc32(entries,GPT_TEST_ENTRIES*GPT_TEST_ENTRY_SIZE);
 #define GPT_HEADER(_buf,_current,_backup_lba,_entries_lba) do{ \
 	memcpy((_buf),"EFI PART",8);gpt_put32((_buf)+8,0x00010000U); \
@@ -134,6 +139,9 @@ static void test_gpt_validation(void){
 	check(install_writer_test_validate_gpt(fd,GPT_TEST_BLOCK,
 		1024*GPT_TEST_BLOCK,256*GPT_TEST_BLOCK,message,sizeof(message))==0,
 		"accept a range inside a GPT free range");
+	check(install_writer_test_validate_gpt(fd,GPT_TEST_BLOCK,
+		1024*GPT_TEST_BLOCK,256*GPT_TEST_BLOCK,message,sizeof(message))==0,
+		"a type-zero unused entry with stale fields is ignored");
 	check(install_writer_test_validate_gpt(fd,GPT_TEST_BLOCK,
 		50*GPT_TEST_BLOCK,100*GPT_TEST_BLOCK,message,sizeof(message))<0,
 		"reject a range overlapping a GPT entry");

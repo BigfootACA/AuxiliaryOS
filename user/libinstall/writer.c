@@ -216,8 +216,9 @@ int install_writer_test_validate_gpt(int fd,unsigned block,
 			type_nonzero|=entry[j];
 			unique_nonzero|=entry[16U+j];
 		}
-		if(!type_nonzero&&!unique_nonzero)continue;
-		if(!type_nonzero||!unique_nonzero){
+		/* Type zero means unused; some tools leave stale fields there. */
+		if(!type_nonzero)continue;
+		if(!unique_nonzero){
 			r=gpt_fail(message,message_size,"malformed GPT entry");goto out;
 		}
 		uint64_t first=gpt_le64(entry+32);
