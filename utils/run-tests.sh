@@ -618,6 +618,7 @@ group_runs_case(){
 		product-programs)group_matches_case product;;
 		of-api-*)group_matches_case of-api;;
 		bootctrl-manual|bootctrl-auto|bootctrl-single|bootctrl-bad-lun|bootctrl-bad-entry)group_matches_case bootctrl;;
+		bootctrl-*)group_matches_case bootctrl;;
 		*);;
 	esac
 	# Exact cases can name a producer. Follow that dependency direction only
@@ -1050,6 +1051,9 @@ run_case(){
 		case "$mode" in
 			bad-lun|bad-entry)
 				extra="$extra -drive if=none,file=$prefix-bad.img,format=raw,id=gptbad"
+				extra="$extra -device virtio-blk-pci,drive=gptbad";;
+			io-error)
+				extra="$extra -drive if=none,file=blkdebug:$prefix.blkdebug:$prefix-bad.img,format=raw,id=gptbad"
 				extra="$extra -device virtio-blk-pci,drive=gptbad";;
 		esac
 	fi
@@ -3279,15 +3283,18 @@ expect_in "bootctrl-manual" "$LOGDIR/bootctrl-manual.log" \
 
 run_case "bootctrl-auto" 1 yes "loglevel=6 androidboot.slot=a" bootctrl
 expect_in "bootctrl-auto" "$LOGDIR/bootctrl-auto.log" \
-	'bootctrl selftest: 2 passed, 0 failed' \
+	'bootctrl selftest: 3 passed, 0 failed' \
 	'esysmgr marks the booted slot successful'
 
-for case in single bad-lun bad-entry;do
+for case in single bad-lun bad-entry io-error;do
 	run_case "bootctrl-$case" 1 yes "loglevel=6 androidboot.slot_suffix=_a" bootctrl
 	expect_in "bootctrl-$case" "$LOGDIR/bootctrl-$case.log" \
-		'bootctrl selftest: 2 passed, 0 failed' \
+		'bootctrl selftest: 3 passed, 0 failed' \
 		'esysmgr marks the booted slot successful'
 done
+expect_in "bootctrl-io-error" "$LOGDIR/bootctrl-io-error.log" \
+	'bootctrl: warning: skipping /dev/vd[a-z]+: Input/output error' \
+	'bootctrl records the disk read failure and keeps scanning'
 
 run_case "hive-parsing" 1 yes "loglevel=6 rdinit=/bin/hive-parsing poweroff_after_test"
 expect_in "hive-parsing" "$LOGDIR/hive-parsing.log" \

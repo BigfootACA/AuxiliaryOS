@@ -142,13 +142,16 @@ static int scan_disks(int bus,devices*set,bool write){
 				error=EPROTO;
 				break;
 			}
-			if(load_disk(set,path,write)<0&&errno!=ENODATA){
+			if(load_disk(set,path,write)<0){
 				error=errno;
-				if(error!=EILSEQ){
+				if(error==ENOMEM||error==EMFILE||error==ENFILE){
 					fprintf(stderr,"bootctrl: %s: %s\n",path,strerror(error));
 					break;
 				}
-				fprintf(stderr,"bootctrl: skipping %s: invalid GPT\n",path);
+				if(error==ENODATA||error==EILSEQ)
+					fprintf(stderr,"bootctrl: skipping %s: invalid GPT\n",path);
+				else
+					fprintf(stderr,"bootctrl: warning: skipping %s: %s\n",path,strerror(error));
 				error=0;
 			}
 		}

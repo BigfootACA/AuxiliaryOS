@@ -67,7 +67,7 @@ def corrupt_lun(disk):
 
 
 def main(action, prefix, mode):
-    auto = mode in ("auto","single","bad-lun","bad-entry")
+    auto = mode in ("auto","single","bad-lun","bad-entry","io-error")
     slots = "a" if mode == "single" else "ab"
     for index, slot in enumerate(slots):
         path = Path(f"{prefix}-{slot}.img")
@@ -84,16 +84,24 @@ def main(action, prefix, mode):
             path.write_bytes(expected)
         elif path.read_bytes() != expected:
             raise SystemExit(f"{path}: GPT or unrelated bytes differ from expected")
-    if mode in ("bad-lun","bad-entry"):
+    if mode in ("bad-lun","bad-entry","io-error"):
         bad=Path(f"{prefix}-bad.img")
-        source=image("x",512,0,True)
-        expected=corrupt_lun(source) if mode == "bad-lun" else corrupt_entry(source,512)
+        expected=image("x",512,0,True)
+        if mode == "bad-lun":
+            expected=corrupt_lun(expected)
+        elif mode == "bad-entry":
+            expected=corrupt_entry(expected,512)
         if action == "make":
             bad.write_bytes(expected)
+            if mode == "io-error":
+                # Fail reads of the primary GPT header, leaving the raw image intact.
+                Path(f"{prefix}.blkdebug").write_text(
+                    '[inject-error]\nevent = "read_aio"\nerrno = "5"\n'
+                    'sector = "1"\nimmediately = "on"\n')
         elif bad.read_bytes() != expected:
-            raise SystemExit(f"{bad}: invalid fixture was modified")
+            raise SystemExit(f"{bad}: fault fixture was modified")
     if action == "check":
-        print("Both GPT copies, CRCs and untouched bytes match on both disks")
+        print("GPT copies, CRCs and untouched bytes match on all fixture disks")
 
 
 if __name__ == "__main__":

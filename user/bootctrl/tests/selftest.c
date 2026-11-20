@@ -5,6 +5,7 @@
 #include<fcntl.h>
 #include<gpt.h>
 #include<bootctrl.h>
+#include<ipcbus.h>
 #include<stdbool.h>
 #include<stdio.h>
 #include<stdlib.h>
@@ -65,6 +66,28 @@ static int read_boot_entry(const char*path,gpt_entry*entry){
 static bool status(const char*path,uint64_t attributes){
 	gpt_entry entry;
 	return read_boot_entry(path,&entry)&&entry.attributes==attributes;
+}
+
+static bool boot_completed(void){
+	int bus=ipcbus_create();
+	if(bus<0)return false;
+	ipcbus_writer query={0};
+	ipcbus_result result={0};
+	ipcbus_writer_init(&query,NULL,0);
+	ipcbus_write_map_begin(&query);
+	ipcbus_write_key(&query,"name");
+	ipcbus_write_string(&query,"bootctrl");
+	ipcbus_write_map_end(&query);
+	bool ok=false;
+	if(ipcbus_call_method_writer(bus,"/system/esysmgr","Get",&query,&result)==0&&result.status==0){
+		const char*state=ipcbus_view_string(ipcbus_view_get(result.value,"status"),NULL);
+		/* An esysmgr once unit reaches started only after a successful exit. */
+		ok=state&&!strcmp(state,"started");
+	}
+	ipcbus_result_release(bus,&result);
+	ipcbus_writer_fini(&query);
+	ipcbus_destroy(bus);
+	return ok;
 }
 
 static int command(bool as_user,const char*arg1,const char*arg2){
@@ -190,7 +213,10 @@ int main(int argc,char**argv){
 		if(!strcmp(entry.name,"boot_b"))boot_b=paths[i];
 	}
 	if(!boot_a)check(false,"discover the current fixture disk");
-	else if(automatic)check(status(boot_a,BOOT_A_OK),"esysmgr marks the booted slot");
+	else if(automatic){
+		check(boot_completed(),"boot-completed exits successfully");
+		check(status(boot_a,BOOT_A_OK),"esysmgr marks the booted slot");
+	}
 	else{
 		(void)mkdir("/run",0755);
 		rollback(boot_a);
