@@ -257,10 +257,16 @@ static void test_digest_stream(void){
 	check(install_stream_verify(INSTALL_STREAM_ENCODED_SOURCE,
 		&abc_measurement,&expected)==-EIO&&errno==EIO,
 		"a length mismatch reports EIO");
-	expected.length=3,expected.sha256[0]^=1;
-	check(install_stream_verify(INSTALL_STREAM_ENCODED_SOURCE,
-		&abc_measurement,&expected)==-EIO&&errno==EIO,
-		"a digest mismatch reports EIO");
+	expected.length=3;
+	ok=true;
+	for(size_t i=0;i<sizeof(expected.sha256);i++){
+		expected.sha256[i]^=1;
+		errno=0;
+		if(install_stream_verify(INSTALL_STREAM_ENCODED_SOURCE,
+			&abc_measurement,&expected)!=-EIO||errno!=EIO)ok=false;
+		expected.sha256[i]^=1;
+	}
+	check(ok,"a mismatch at any of the 32 SHA-256 bytes reports EIO");
 	expected.have_length=false,expected.have_sha256=false;
 	check(install_stream_verify(INSTALL_STREAM_ENCODED_SOURCE,
 		&abc_measurement,&expected)==-EINVAL,

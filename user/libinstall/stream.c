@@ -2,6 +2,7 @@
 
 #include<install-stream.h>
 #include<errno.h>
+#include<mbedtls/constant_time.h>
 #include<mbedtls/sha256.h>
 #include<stdlib.h>
 #include<string.h>
@@ -139,7 +140,7 @@ int install_stream_verify(install_stream_kind kind,
 		return stream_error(EINVAL);
 	if(expected->have_length&&actual->length!=expected->length)
 		return stream_error(EIO);
-	if(expected->have_sha256&&memcmp(actual->sha256,expected->sha256,
+	if(expected->have_sha256&&mbedtls_ct_memcmp(actual->sha256,expected->sha256,
 		sizeof(actual->sha256)))return stream_error(EIO);
 	return 0;
 }

@@ -5,6 +5,7 @@
 #include<errno.h>
 #include<stdio.h>
 #include<fcntl.h>
+#include<mbedtls/constant_time.h>
 #include<stdlib.h>
 #include<string.h>
 #include<sys/ioctl.h>
@@ -416,7 +417,7 @@ static install_writer_status prepare_source(const install_writer_options*options
 		fd=-1;
 		status=INSTALL_WRITER_OK;
 	}
-	if(options->have_source_sha256&&memcmp(options->source_sha256,
+	if(options->have_source_sha256&&mbedtls_ct_memcmp(options->source_sha256,
 		source->measurement.sha256,sizeof(source->measurement.sha256))){
 		status=INSTALL_WRITER_SOURCE;
 		goto out;
@@ -524,7 +525,7 @@ static install_writer_status rollback_range(int target,uint64_t offset,
 		fsync(target)<0||
 		install_stream_measure_fd(INSTALL_STREAM_TARGET_RANGE,target,
 			offset,length,&measured)<0||
-		memcmp(measured.sha256,expected,sizeof(measured.sha256)))
+		mbedtls_ct_memcmp(measured.sha256,expected,sizeof(measured.sha256)))
 		return INSTALL_WRITER_ROLLBACK_FAILED;
 	return INSTALL_WRITER_OK;
 }
@@ -663,7 +664,7 @@ static install_writer_status process(const install_writer_options*options,
 	if(status==INSTALL_WRITER_OK&&options->verify_readback){
 		if(install_stream_measure_fd(INSTALL_STREAM_TARGET_RANGE,target,
 			target_offset,source.length,&target_measurement)<0||
-			memcmp(target_measurement.sha256,source.measurement.sha256,
+			mbedtls_ct_memcmp(target_measurement.sha256,source.measurement.sha256,
 			sizeof(target_measurement.sha256)))status=INSTALL_WRITER_VERIFY;
 		else memcpy(result->target_sha256,target_measurement.sha256,
 			sizeof(result->target_sha256));
