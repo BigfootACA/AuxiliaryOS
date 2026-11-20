@@ -110,6 +110,7 @@ typedef struct nvt_ts{
 	bool chip_identified;
 	bool firmware_loaded;
 	unsigned irq_events;
+	unsigned reports;
 	unsigned events;
 	unsigned event_errors;
 	bool input_registered;

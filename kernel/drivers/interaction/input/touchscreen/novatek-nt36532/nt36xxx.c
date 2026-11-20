@@ -339,7 +339,9 @@ int nvt36_process_event(nvt_ts*ts){
 	CHKRET(mutex_lock(&ts->lock));
 	if(!__atomic_load_n(&ts->running,__ATOMIC_ACQUIRE))r=0;
 	else if((r=nvt_spi_read(ts,0,data+1U,NVT36_POINT_DATA_LEN))==0){
-		(void)nvt36_process_packet(ts,data);
+		bool valid=nvt36_process_packet(ts,data);
+		if(!ts->reports++)dev_info(&ts->dev,"NT36536 first report read: checksum %s, IRQs %u",
+			valid?"valid":"invalid",__atomic_load_n(&ts->irq_events,__ATOMIC_RELAXED));
 	}
 	mutex_unlock(&ts->lock);
 	return r;
