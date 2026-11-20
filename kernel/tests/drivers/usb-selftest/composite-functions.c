@@ -316,6 +316,34 @@ static void composite_test_power_budget(void){
 	state.gadget=NULL;
 }
 
+static void composite_test_adb_superspeed(const usb_function_driver*driver){
+	usb_ep endpoint_in={.address=USB_DIR_IN|1U},endpoint_out={.address=USB_DIR_OUT|1U};
+	usb_gadget gadget={.max_speed=USB_SPEED_SUPER_PLUS,.speed=USB_SPEED_SUPER_PLUS};
+	usb_function function={.driver=driver,.gadget=&gadget,.endpoint_count=2};
+	uint8_t buffer[64];
+	size_t length=0;
+	function.endpoints[0]=&endpoint_out;
+	function.endpoints[1]=&endpoint_in;
+	check(!driver->describe(
+		      &function,USB_SPEED_SUPER_PLUS,false,buffer,sizeof(buffer),&length)&&
+	      length==23,
+	      "build the SS ADB function descriptors");
+	check(!usb_composite_add_superspeed_companions(buffer,sizeof(buffer),&length)&&
+	      length==35,
+	      "add one companion after each ADB bulk endpoint");
+	check(buffer[0]==9&&buffer[1]==USB_DT_INTERFACE&&buffer[4]==2&&
+	      buffer[5]==USB_CLASS_VENDOR_SPEC&&buffer[6]==0x42&&buffer[7]==1&&buffer[8]==0&&
+	      buffer[9]==7&&buffer[10]==USB_DT_ENDPOINT&&buffer[11]==(USB_DIR_OUT|1U)&&
+	      buffer[12]==USB_ENDPOINT_XFER_BULK&&buffer[13]==0&&buffer[14]==4&&
+	      buffer[16]==6&&buffer[17]==USB_DT_SS_ENDPOINT_COMP&&
+	      buffer[18]==0&&buffer[19]==0&&buffer[20]==0&&buffer[21]==0&&
+	      buffer[22]==7&&buffer[23]==USB_DT_ENDPOINT&&buffer[24]==(USB_DIR_IN|1U)&&
+	      buffer[25]==USB_ENDPOINT_XFER_BULK&&buffer[26]==0&&buffer[27]==4&&
+	      buffer[29]==6&&buffer[30]==USB_DT_SS_ENDPOINT_COMP&&
+	      buffer[31]==0&&buffer[32]==0&&buffer[33]==0&&buffer[34]==0,
+	      "expose the Linux ADB interface and valid zero-extra-burst SS endpoints");
+}
+
 static void composite_test_config_params(usb_gadget *gadget, struct usb_dcd_config_params *params)
 {
 	(void)gadget;
@@ -874,6 +902,8 @@ void test_usb_composite_functions(void){
 		composite_test_selection(drivers);
 	if (count == ARRAY_SIZE(composite_expected))
 		composite_test_bos_capabilities(drivers,count);
+	if (count == ARRAY_SIZE(composite_expected))
+		composite_test_adb_superspeed(drivers[composite_expected_index("adb")]);
 	composite_test_power_budget();
 	if (count == ARRAY_SIZE(composite_expected))
 		composite_test_os_descriptors(drivers,count);

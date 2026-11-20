@@ -424,7 +424,7 @@ static void composite_endpoint_cleared(usb_gadget*gadget,usb_ep*ep){
 static usb_gadget_driver composite_driver={
 	.name="auxiliary-composite-gadget",
 	.udc_name=NULL,
-	.max_speed=USB_SPEED_SUPER,
+	.max_speed=USB_SPEED_SUPER_PLUS,
 	.bind=composite_bind,
 	.unbind=composite_unbind,
 	.setup=usb_composite_setup,

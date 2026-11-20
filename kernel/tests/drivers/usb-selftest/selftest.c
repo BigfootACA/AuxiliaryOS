@@ -781,6 +781,7 @@ static int usb_selftest(void){
 	test_usb_rndis_lifecycle();
 	test_usb_ncm_lifecycle();
 	test_usb_cdc_tx();
+	test_dwc3_run_stop_preserves_speed();
 	test_dwc3_reset_setup_transfer();
 	test_dwc3_qcom_glue();
 	test_dwc3_usb2_lpm_create();

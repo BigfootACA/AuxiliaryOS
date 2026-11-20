@@ -238,6 +238,60 @@ int dwc3_test_role_gadget_bind(usb_gadget*gadget,usb_gadget_driver*driver){
 	g->write_reg=role_write_reg;
 	return 0;
 }
+static uint32_t run_stop_test_dcfg(uint32_t speed,uint32_t address){
+	return speed|DWC3_DCFG_DEVADDR(address)|DWC3_DCFG_NUMP(5)|DWC3_DCFG_LPM_CAP;
+}
+
+static dwc3_gadget*run_stop_test_gadget(uint8_t**registers){
+	dwc3_gadget*gadget=zalloc(sizeof(*gadget));
+	uint8_t*storage=zalloc(DWC3_DEPCMD(3)+sizeof(uint32_t));
+	if(!gadget||!storage){
+		free(gadget);
+		free(storage);
+		return NULL;
+	}
+	gadget->base=storage;
+	gadget->length=DWC3_DEPCMD(3)+sizeof(uint32_t);
+	gadget->write_reg=reset_write_reg;
+	gadget->snpsid=0x33313130U;
+	gadget->revision=0x3130U;
+	gadget->num_eps=4;
+	gadget->hardware_max_speed=USB_SPEED_SUPER_PLUS;
+	gadget->gadget.max_speed=USB_SPEED_SUPER;
+	gadget->gadget.speed=USB_SPEED_SUPER;
+	gadget->gadget.controller_data=gadget;
+	spinlock_init(&gadget->lock);
+	spinlock_init(&gadget->gadget.state_lock);
+	*registers=storage;
+	return gadget;
+}
+
+void test_dwc3_run_stop_preserves_speed(void){
+	uint8_t*registers=NULL;
+	dwc3_gadget*gadget=run_stop_test_gadget(&registers);
+	uint32_t dcfg=run_stop_test_dcfg(DWC3_DCFG_SUPERSPEED_PLUS,23);
+	if(unlikely(!gadget||!registers)){
+		check(false,"allocate a DCFG Run/Stop fixture");
+		free(gadget);
+		free(registers);
+		return;
+	}
+	dwc3_writel(gadget,DWC3_DCFG,dcfg);
+	dwc3_writel(gadget,DWC3_DCTL,0);
+	dwc3_writel(gadget,DWC3_DSTS,0);
+	check(!dwc3_run_stop_locked(gadget,true)&&
+	      dwc3_readl(gadget,DWC3_DCFG)==dcfg,
+	      "Run/Stop leaves the controller-selected DCFG unchanged");
+	gadget->running=true;
+	dwc3_writel(gadget,DWC3_DCTL,DWC3_DCTL_RUN_STOP);
+	dwc3_writel(gadget,DWC3_DCFG,dcfg);
+	check(!dwc3_run_stop_locked(gadget,true)&&
+	      dwc3_readl(gadget,DWC3_DCFG)==dcfg&&
+	      (dwc3_readl(gadget,DWC3_DCTL)&DWC3_DCTL_RUN_STOP),
+	      "an already-running controller keeps its runtime DCFG");
+	free(gadget);
+	free(registers);
+}
 
 void test_dwc3_reset_setup_transfer(void){
 	test_dwc3_maximum_speed();
