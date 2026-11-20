@@ -1076,6 +1076,7 @@ typedef struct block_driver_work_test{
 	bio_vec vec;
 	uint8_t data[BLOCK_SECTOR_SIZE];
 	completion driver_entered,driver_release,driver_done,io_done;
+	bool completion_active,end_io_inline;
 	bio*dispatch;
 	int io_result;
 }block_driver_work_test;
@@ -1094,13 +1095,20 @@ static const block_device_operations block_test_driver_work_ops={
 	.submit=block_test_driver_work_submit,
 };
 
+static void block_test_driver_work_end_io(bio*b){
+	block_driver_work_test*test=b?b->private:NULL;
+	if(test)test->end_io_inline=test->completion_active;
+}
+
 static void block_test_driver_work_fn(work_struct*work){
 	block_driver_work_test*test=container_of_work(
 		work,block_driver_work_test,completion_work
 	);
 	complete(&test->driver_entered);
 	while(wait_for_completion(&test->driver_release))task_yield();
+	test->completion_active=true;
 	bio_endio(test->dispatch,0);
+	test->completion_active=false;
 	complete(&test->driver_done);
 }
 
@@ -1144,7 +1152,8 @@ static void block_test_driver_completion_lifetime(void){
 	test->vec=(bio_vec){.data=test->data,.len=sizeof(test->data)};
 	test->request=(bio){
 		.disk=&test->disk,.op=BIO_READ,.vecs=&test->vec,
-		.vec_count=1,.bytes=sizeof(test->data),
+		.vec_count=1,.bytes=sizeof(test->data),.private=test,
+		.end_io=block_test_driver_work_end_io,
 	};
 	io=task_create_kernel_ex("driver-work-io",block_test_driver_work_io,
 		test,TASK_PRIORITY_DEFAULT,false);
@@ -1184,6 +1193,8 @@ static void block_test_driver_completion_lifetime(void){
 	);
 	check(queue_drained&&disk_in_flight==0,
 		"drain dispatched and completed requests before disk release");
+	check(test->end_io_inline,
+		"finish a waited BIO on the driver completion task");
 out:
 	complete_all(&test->driver_release);
 	if(io_started)task_join(io,&code);
@@ -2207,6 +2218,7 @@ static void block_selftest(void){
 	uint8_t in[BLOCK_SECTOR_SIZE],out[BLOCK_SECTOR_SIZE];
 	unsigned i;
 	int r;
+	file*opened=NULL;
 	passed=failed=0;
 	log_debug("=== block self test start ===");
 	for(i=0;i<sizeof(in);i++)in[i]=(uint8_t)i;
@@ -2238,6 +2250,16 @@ static void block_selftest(void){
 		check(blk_write(d,2,in,sizeof(in))==EROFS,"reject writes to a read-only disk");
 		d->read_only=false;
 		check(blk_flush(d)==0,"flush a RAM disk");
+		check(!file_open(NULL,&opened,"/dev/blk-test",FILE_READ),
+			"open a disk while testing removal");
+		check(del_disk(d)==EBUSY&&d->registered,
+			"retain a registered disk while an opener is held");
+		if(opened){
+			check(!file_close(opened),"close the opener before retrying removal");
+			opened=NULL;
+		}
+		check(!del_disk(d),"remove the disk after its opener closes");
+		d=NULL;
 	}
 	block_test_gpt_4096();
 	block_test_identity_lifetime();

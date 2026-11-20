@@ -443,6 +443,7 @@ struct gendisk{
 	bool registered;
 	bool registry_registered;
 	bool removing;
+	/* Driver requested removal while open handles still exist. */
 	bool removal_pending;
 	bool remove_active;
 	uint64_t registry_id;

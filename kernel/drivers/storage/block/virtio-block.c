@@ -66,6 +66,7 @@ typedef struct vblk_request{
 	virtio_sg*sg;
 	size_t nsg;
 	uint32_t type,used;
+	bool completed;
 }vblk_request;
 
 typedef struct virtio_blk{
@@ -80,6 +81,7 @@ typedef struct virtio_blk{
 	vblk_request*requests;
 	vblk_request*completed_head,*completed_tail;
 	unsigned pending_count;
+	bool aborted;
 	bool removed;
 }virtio_blk;
 
@@ -140,6 +142,16 @@ static void vblk_request_unlink_locked(virtio_blk*blk,vblk_request*request){
 	request->next=NULL;
 }
 
+static bool vblk_queue_completed_locked(virtio_blk*blk,vblk_request*request){
+	if(request->completed)return false;
+	request->completed=true;
+	request->completed_next=NULL;
+	if(blk->completed_tail)blk->completed_tail->completed_next=request;
+	else blk->completed_head=request;
+	blk->completed_tail=request;
+	return true;
+}
+
 int virtio_blk_validate_used(uint32_t type,uint32_t used,size_t bytes){
 	size_t maximum;
 	if(bytes>UINT32_MAX-1U)return EOVERFLOW;
@@ -172,7 +184,8 @@ static int vblk_request_status(virtio_blk*blk,vblk_request*request){
 }
 
 static int vblk_complete_request(virtio_blk*blk,vblk_request*request){
-	int status=vblk_request_status(blk,request);
+	int status=__atomic_load_n(&blk->aborted,__ATOMIC_ACQUIRE)?
+		EIO:vblk_request_status(blk,request);
 	bio*b=request->bio;
 	uintn_t flags=spinlock_lock_irqsave(&blk->completion_lock);
 	vblk_request_unlink_locked(blk,request);
@@ -193,7 +206,7 @@ static vblk_request*vblk_take_completed(virtio_blk*blk,vblk_request*expected){
 			request=*at;
 			*at=request->completed_next;
 			if(blk->completed_tail==request)blk->completed_tail=previous;
-			request->completed_next=NULL;
+		request->completed_next=NULL;
 			break;
 		}
 		previous=*at;
@@ -296,9 +309,7 @@ static int vblk_poll_request(virtio_blk*blk,vblk_request*expected){
 			request->used=used;
 			if(request==expected)return vblk_complete_request(blk,request);
 			uintn_t flags=spinlock_lock_irqsave(&blk->completion_lock);
-			if(blk->completed_tail)blk->completed_tail->completed_next=request;
-			else blk->completed_head=request;
-			blk->completed_tail=request;
+			(void)vblk_queue_completed_locked(blk,request);
 			spinlock_unlock_irqrestore(&blk->completion_lock,flags);
 			continue;
 		}
@@ -337,6 +348,24 @@ static int vblk_submit(gendisk*d,bio*b){
 	return 0;
 }
 
+static void vblk_free(virtio_blk*blk);
+
+static void vblk_release(gendisk*d){
+	virtio_blk*blk=d?d->private:NULL;
+	int r;
+	if(!blk||d->parent||!__atomic_load_n(&blk->removed,__ATOMIC_ACQUIRE))return;
+	r=del_disk(d);
+	if(r){
+		log_warn("virtio-blk: deferred disk removal still busy: %s",
+			strerror(r));
+		return;
+	}
+	if(blk->vdev&&blk->vdev->driver_data==blk)
+		blk->vdev->driver_data=NULL;
+	d->private=NULL;
+	vblk_free(blk);
+}
+
 static int vblk_flush(gendisk*d){
 	virtio_blk*blk=d?d->private:NULL;
 	bio b={.disk=d,.op=BIO_FLUSH};
@@ -349,11 +378,12 @@ static int vblk_flush(gendisk*d){
 static const block_device_operations vblk_ops={
 	.submit=vblk_submit,
 	.flush=vblk_flush,
+	.release=vblk_release,
 };
 
 static bool vblk_irq(virtio_queue*vq){
 	virtio_blk*blk=vq&&vq->vdev?vq->vdev->driver_data:NULL;
-	bool req_done=false;
+	bool request_done=false,broken=false;
 	uintn_t flags;
 	uint32_t used;
 	void*cookie;
@@ -365,15 +395,22 @@ static bool vblk_irq(virtio_queue*vq){
 		while((cookie=virtio_queue_get_buf(vq,&used))!=NULL){
 			vblk_request*request=cookie;
 			request->used=used;
-			request->completed_next=NULL;
-			if(blk->completed_tail)blk->completed_tail->completed_next=request;
-			else blk->completed_head=request;
-			blk->completed_tail=request;
-			req_done=true;
+			if(vblk_queue_completed_locked(blk,request))request_done=true;
 		}
+		broken=virtio_queue_is_broken(vq);
+		if(broken)break;
 	}while(!virtio_queue_enable_cb(vq));
+	if(broken){
+		__atomic_store_n(&blk->aborted,true,__ATOMIC_RELEASE);
+		while(blk->requests){
+			vblk_request*request=blk->requests;
+			blk->requests=request->next;
+			request->next=NULL;
+			if(vblk_queue_completed_locked(blk,request))request_done=true;
+		}
+	}
 	spinlock_unlock_irqrestore(&blk->completion_lock,flags);
-	if(req_done&&sched_is_enabled())queue_work(system_wq,&blk->completion_work);
+	if(request_done&&sched_is_enabled())queue_work(system_wq,&blk->completion_work);
 	return true;
 }
 
@@ -456,6 +493,9 @@ static void vblk_remove(virtio_device*vdev){
 	mutex_lock_uninterruptible(&blk->submit_lock);
 	__atomic_store_n(&blk->removed,true,__ATOMIC_RELEASE);
 	spinlock_lock(&blk->disk.lifetime_lock);
+	blk->disk.removal_pending=true;
+	spinlock_unlock(&blk->disk.lifetime_lock);
+	spinlock_lock(&blk->disk.lifetime_lock);
 	blk->disk.removing=true;
 	spinlock_unlock(&blk->disk.lifetime_lock);
 	mutex_unlock(&blk->submit_lock);
@@ -488,8 +528,10 @@ static void vblk_remove(virtio_device*vdev){
 	}
 	r=del_disk(&blk->disk);
 	if(r)log_warn("virtio-blk: disk removal deferred: %s",strerror(r));
-	vdev->driver_data=NULL;
-	if(!r)vblk_free(blk);
+	if(!r){
+		vdev->driver_data=NULL;
+		vblk_free(blk);
+	}
 }
 
 static int vblk_read_config(virtio_device*vdev,size_t off,void*buf,size_t len){
