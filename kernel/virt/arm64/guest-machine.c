@@ -143,8 +143,11 @@ static int system_event(void*context,bool reset){
 	return 0;
 }
 
-int arm64_guest_machine_run(arm64_guest_machine*machine,arm64_guest_result*result){
-	if(!machine||!result)return EINVAL;
+int arm64_guest_machine_run(
+	arm64_guest_machine*machine,arm64_guest_result*result,bool*provider_exit
+){
+	if(!machine||!result||!provider_exit)return EINVAL;
+	*provider_exit=false;
 	if(signal_pending(task_current()))return EINTR;
 	arm64_native_state state;
 	int error=virt_vcpu_get_state(machine->cpu,&state,sizeof(state));
@@ -160,7 +163,10 @@ int arm64_guest_machine_run(arm64_guest_machine*machine,arm64_guest_result*resul
 		case VIRT_EXIT_HVC:{
 			log_warn("ARM64 guest HVC ESR %llu PC %llx X0 %llx",(unsigned long long)exit.arm64.esr,
 				(unsigned long long)state.pc,(unsigned long long)state.x[0]);
-			if((exit.arm64.esr&UINT16_MAX)==0xEF10U)break;
+			if((exit.arm64.esr&UINT16_MAX)==0xEF10U){
+				*provider_exit=true;
+				break;
+			}
 			if(exit.arm64.esr&UINT16_MAX)return ENOTSUP;
 			virt_guest_psci_ops ops={.ctx=machine,.self=0,.count=count,.describe=describe,.system=system_event};
 			error=virt_guest_psci_call(&ops,(uint32_t)state.x[0],false,state.x);

@@ -153,6 +153,7 @@ static int selftest(void){
 	efi_domain_unref(domain);
 	run("/efi/vm-exit.efi",0,1000,false,true);
 	run("/efi/vm-exit.efi",0,1000,false,false);
+	run("/efi/vm-provider-exit.efi",0,1000,false,false);
 	run("/efi/vm-attributes.efi",0,1000,false,false);
 	run("/efi/vm-attributes.efi",0,1000,true,false);
 	run("/efi/vm-spin.efi",1,100,false,false);

@@ -129,11 +129,12 @@ void efi_vm_run(efi_execution*image,task*owner,cpu_context*context){
 	uint64_t deadline=timer_read_milliseconds()+domain->vm_timeout_ms;
 	arm64_guest_result result=ARM64_GUEST_RUNNING;
 	while(!error&&result==ARM64_GUEST_RUNNING){
+		bool provider_exit=false;
 		if(!efi_event_live(domain)){error=ECANCELED;break;}
 		if(timer_read_milliseconds()>=deadline){error=ETIMEDOUT;break;}
 		if(owner->need_resched)task_yield();
-		error=arm64_guest_machine_run(thread->guest,&result);
-		if(!error&&result==ARM64_GUEST_RUNNING&&context->arch==ARCH_ARM64){
+		error=arm64_guest_machine_run(thread->guest,&result,&provider_exit);
+		if(!error&&provider_exit&&context->arch==ARCH_ARM64){
 			arm64_native_state state;
 			error=virt_vcpu_get_state(thread->vcpu,&state,sizeof(state));
 			if(!error&&state.x[8]==EFI_SVC_PROVIDER_METHOD){

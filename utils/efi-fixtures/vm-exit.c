@@ -12,6 +12,9 @@
 #ifndef EFI_VM_ATTRIBUTES
 #define EFI_VM_ATTRIBUTES 0
 #endif
+#ifndef EFI_VM_PROVIDER_EXIT
+#define EFI_VM_PROVIDER_EXIT 0
+#endif
 
 void*memcpy(void*out,const void*in,size_t length){
 	for(size_t i=0;i<length;i++)((volatile uint8_t*)out)[i]=((const uint8_t*)in)[i];
@@ -69,6 +72,17 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 		for(;;)__asm__ volatile("wfi");
 	}
 	register uint64_t x0 __asm__("x0")=UINT32_C(0x84000008);
+#if EFI_VM_PROVIDER_EXIT
+	x0=UINT32_C(0x84000000);
+	register uint64_t x8 __asm__("x8")=UINT64_C(132);
+	register uint64_t x9 __asm__("x9")=UINT64_MAX;
+	register uint64_t x10 __asm__("x10")=UINT64_MAX;
+	__asm__ volatile("hvc #0":"+r"(x0),"+r"(x8),"+r"(x9),"+r"(x10)::"memory");
+	if(x0!=UINT32_C(0x00000002))for(;;)__asm__ volatile("wfi");
+	x0=UINT32_C(0x84000008);
 	__asm__ volatile("hvc #0":"+r"(x0)::"memory");
+#else
+	__asm__ volatile("hvc #0":"+r"(x0)::"memory");
+#endif
 	for(;;)__asm__ volatile("wfi");
 }

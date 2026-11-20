@@ -28,6 +28,8 @@ extern arm64_guest_machine*arm64_guest_machine_create(
 );
 extern void arm64_guest_machine_destroy(arm64_guest_machine*machine);
 /* One bounded entry. No memory ownership, host power or host IRQ changes. */
-extern int arm64_guest_machine_run(arm64_guest_machine*machine,arm64_guest_result*result);
+extern int arm64_guest_machine_run(
+	arm64_guest_machine*machine,arm64_guest_result*result,bool*provider_exit
+);
 
 #endif
