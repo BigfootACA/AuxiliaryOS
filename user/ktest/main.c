@@ -350,6 +350,7 @@ extern void test_user_store(void);
 extern void test_procctl(void);
 extern void test_pdeath_zombie(void);
 extern void test_file_lock(void);
+extern void test_file_locks(void);
 extern void test_pdeath_many(void);
 extern void test_syscall_linux(void);
 extern void test_cgroup(void);
@@ -20196,6 +20197,7 @@ int main(int argc,char**argv){
 				{"udp-reuse-groups",test_udp_reuse_groups},
 			{"console",test_console},{"links",test_links},
 			{"syscall-linux",test_syscall_linux},
+			{"locks",test_file_locks},
 			{"ipcbus",test_ipcbus},{"cgroup",test_cgroup},{"threads",test_threads},
 			{"file-lock", test_file_lock},
 			{"s2idle",test_s2idle},
@@ -20322,6 +20324,7 @@ int main(int argc,char**argv){
 	RUN_TEST(test_ext4_profile);
 	RUN_TEST(test_dup);
 	RUN_TEST(test_fcntl);
+	RUN_TEST(test_file_locks);
 	RUN_TEST(test_getdents);
 	RUN_TEST(test_pty_api);
 	RUN_TEST(test_linux_devices);

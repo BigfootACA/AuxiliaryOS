@@ -81,6 +81,9 @@ extern "C"{
 #define LOCK_NB 4
 #define LOCK_UN 8
 #define F_DUPFD_CLOEXEC 1030
+#define F_OFD_GETLK     36
+#define F_OFD_SETLK     37
+#define F_OFD_SETLKW    38
 // a memfd's seals, as Linux numbers them; WRITE and FUTURE_WRITE are not taken
 #define F_ADD_SEALS     1033
 #define F_GET_SEALS     1034
