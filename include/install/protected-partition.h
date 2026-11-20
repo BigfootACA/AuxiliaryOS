@@ -254,14 +254,12 @@ static inline install_partition_class install_protected_partition_classify(
 ){
 	if(install_protected_partition_name_matches(label,label_length))
 		return INSTALL_PARTITION_ALWAYS_DENY;
+	if(type_guid&&install_protected_partition_type_matches(type_guid))
+		return INSTALL_PARTITION_ALWAYS_DENY;
 	if(install_protected_partition_install_name_matches(label,label_length))
 		return INSTALL_PARTITION_INSTALL_TARGET;
-	if(type_guid){
-		if(install_protected_partition_type_matches(type_guid))
-			return INSTALL_PARTITION_ALWAYS_DENY;
-		if(install_protected_partition_install_type_matches(type_guid))
-			return INSTALL_PARTITION_INSTALL_TARGET;
-	}
+	if(type_guid&&install_protected_partition_install_type_matches(type_guid))
+		return INSTALL_PARTITION_INSTALL_TARGET;
 	return INSTALL_PARTITION_NORMAL;
 }
 

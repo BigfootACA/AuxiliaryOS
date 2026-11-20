@@ -176,12 +176,14 @@ static gendisk*partition(const char*label){
 }
 
 static void test_shared_protected_policy(void){
-	uint8_t boot_type[16],safe_type[16];
+	uint8_t boot_type[16],safe_type[16],firmware_type[16];
 	char text[INSTALL_PARTITION_GUID_TEXT_SIZE];
 	check(install_protected_partition_guid_parse(
 		"20117f86-e985-4357-b9ee-374bc1d8487d",boot_type)&&
 		install_protected_partition_guid_parse(
-		"0fc63daf-8483-4772-8e79-3d69d8477de4",safe_type),
+		"0fc63daf-8483-4772-8e79-3d69d8477de4",safe_type)&&
+		install_protected_partition_guid_parse(
+		"a11d2a7c-d82a-4c2f-8a01-1805240e6626",firmware_type),
 		"parse protected-partition GPT test GUIDs");
 	check(install_protected_partition_guid_format(boot_type,text)&&
 		!strcmp(text,"20117f86-e985-4357-b9ee-374bc1d8487d"),
@@ -204,6 +206,11 @@ static void test_shared_protected_policy(void){
 		install_protected_partition_classify("userdata",8,safe_type)==
 		INSTALL_PARTITION_NORMAL,
 		"kernel and user space share the three policy classes");
+	check(install_protected_partition_classify("boot_a",6,firmware_type)==
+		INSTALL_PARTITION_ALWAYS_DENY&&
+		install_protected_partition_classify("userdata",8,boot_type)==
+		INSTALL_PARTITION_INSTALL_TARGET,
+		"always-deny GUIDs outrank install-target names in the kernel");
 }
 
 static void write_phase(void){

@@ -152,7 +152,7 @@ static void test_digest_stream(void){
 }
 
 static void test_partition_policy(void){
-	uint8_t boot_type[16],safe_type[16],wrapped_type[16];
+	uint8_t boot_type[16],safe_type[16],firmware_type[16],wrapped_type[16];
 	uint8_t unique[32],unique_identity[16],bad_guid[16];
 	uint8_t zero_guid[16]={0};
 	uint8_t unknown[16]={0};
@@ -176,6 +176,8 @@ static void test_partition_policy(void){
 		"20117f86-e985-4357-b9ee-374bc1d8487d",boot_type)&&
 		!install_partition_guid_parse(
 		"0fc63daf-8483-4772-8e79-3d69d8477de4",safe_type)&&
+		!install_partition_guid_parse(
+		"a11d2a7c-d82a-4c2f-8a01-1805240e6626",firmware_type)&&
 		!install_partition_guid_parse(
 		"{20117f86-e985-4357-b9ee-374bc1d8487d}",wrapped_type),
 		"canonical, lowercase, and braced GUID text parse");
@@ -211,6 +213,11 @@ static void test_partition_policy(void){
 		install_partition_classify("userdata",8,safe_type)==
 		INSTALL_PARTITION_NORMAL,
 		"policy exposes always-deny, install-target and normal classes");
+	check(install_partition_classify("boot_a",6,firmware_type)==
+		INSTALL_PARTITION_ALWAYS_DENY&&
+		install_partition_classify("userdata",8,boot_type)==
+		INSTALL_PARTITION_INSTALL_TARGET,
+		"always-deny GUIDs outrank install-target names and the reverse");
 
 	identity.label="userdata";
 	identity.label_length=strlen(identity.label);
