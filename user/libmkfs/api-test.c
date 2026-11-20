@@ -42,13 +42,12 @@ int main(int argc,char**argv){
 	check(mkfs_ext4_crc16(0xffffU,"123456789",9)==0x4b37U,
 		"CRC16 test vector");
 	check(mkfs_query(MKFS_FS_EXT4,MKFS_FS_PROFILE_EXT4_AUTOINSTALL,&info)==0&&
-		(info.capabilities&MKFS_SUPPORT_GROW)&&
-		!(info.capabilities&(MKFS_SUPPORT_FORMAT|MKFS_SUPPORT_SHRINK)),
-		"ext4 grow capability only");
+		info.capabilities==(MKFS_SUPPORT_FORMAT|MKFS_SUPPORT_GROW),
+		"ext4 format and grow capability");
 	check(mkfs_query(MKFS_FS_EXT4,MKFS_FS_PROFILE_ANDROID_STOCK,&info)==0&&
-		info.capabilities==MKFS_SUPPORT_GROW,"android stock grow capability");
+		info.capabilities==(MKFS_SUPPORT_FORMAT|MKFS_SUPPORT_GROW),"android stock capabilities");
 	check(mkfs_query(MKFS_FS_EXT4,MKFS_FS_PROFILE_ANDROID_METADATA_CSUM,&info)==0&&
-		info.capabilities==MKFS_SUPPORT_GROW,"android checksum grow capability");
+		info.capabilities==(MKFS_SUPPORT_FORMAT|MKFS_SUPPORT_GROW),"android checksum capabilities");
 	check(mkfs_query(MKFS_FS_EXFAT,MKFS_FS_PROFILE_EXFAT,&info)==0&&
 		(info.capabilities&MKFS_SUPPORT_FORMAT)&&
 		!(info.capabilities&(MKFS_SUPPORT_GROW|MKFS_SUPPORT_SHRINK)),

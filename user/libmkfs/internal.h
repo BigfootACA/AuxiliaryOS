@@ -10,6 +10,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<unistd.h>
+#include"formatter.h"
 
 #define MKFS_BLKSSZGET 0x1268U
 #define MKFS_BLKGETSIZE64 0x80081272U
@@ -36,6 +37,7 @@ int mkfs_zero(mkfs_disk*disk,uint64_t offset,uint64_t length);
 int mkfs_uuid(uint8_t uuid[16]);
 int mkfs_exfat_format(mkfs_disk*disk,uint64_t blocks);
 int mkfs_f2fs_format(mkfs_disk*disk,uint64_t blocks);
+int mkfs_ext4_format(mkfs_disk*disk,enum mkfs_fs_profile profile);
 uint32_t mkfs_ext4_crc32c(uint32_t crc,const void*data,size_t length);
 uint16_t mkfs_ext4_crc16(uint16_t crc,const void*data,size_t length);
 uint32_t mkfs_ext4_inode_seed(uint32_t seed,uint32_t number,uint32_t generation);

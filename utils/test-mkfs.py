@@ -72,20 +72,21 @@ def guest(directory, path, sector, commands, timeout=180):
                     data.extend(chunk)
                     match = re.search(pattern, data)
                     if match:
+                        output = bytes(data[:match.start()])
                         data = data[match.end():]
-                        return match
+                        return match, output
             raise RuntimeError(f'guest missing {pattern!r}: {bytes(data[-1500:])!r}')
 
         try:
             receive(rb'# ')
             for cmd, expected in commands:
-                start = len(data)
                 vm.stdin.write((cmd + " 2>&1; printf '\\nMKFS_STATUS_%s\\n' $?\n").encode())
                 vm.stdin.flush()
-                status = int(receive(rb'MKFS_STATUS_(\d+)\r?\n')[1])
+                match, output = receive(rb'MKFS_STATUS_(\d+)\r?\n')
+                status = int(match[1])
                 print(f'{sector}: {cmd} => {status} (expected {expected})', flush=True)
                 if status != expected:
-                    print(bytes(data[start:])[-1000:].decode(errors='replace'), flush=True)
+                    print(output[-1000:].decode(errors='replace'), flush=True)
                     failures.append(cmd)
             vm.stdin.write(b'poweroff -f\n')
             vm.stdin.flush()
@@ -135,12 +136,13 @@ def test(directory, sector):
     parts = disk(path, sector)
     commands = []
     for i, kind in enumerate(('ext4', 'exfat', 'f2fs'), 1):
-        tool = 'ktools mkfs.' + kind
+        tool = os.environ.get('MKFS_TEST_TOOL', 'ktools') + ' mkfs.' + kind
         size = ' 16384' if kind == 'ext4' else ''
         commands += [(f'{tool} --bad /dev/vda{i}', 1),
                      (f'{tool} /dev/vda4', 1),
                      (f'{tool} /dev/vda{i}{size}', 0)]
-    commands += [('ktools resize.ext4 /dev/vda4', 1)]
+    tool = os.environ.get('MKFS_TEST_TOOL', 'ktools')
+    commands += [(f'{tool} resize.ext4 /dev/vda4', 1)]
     guest(directory, path, sector, commands)
     with path.open('rb') as image:
         image.seek(parts[0][0] * MIB + 1024)
@@ -152,8 +154,8 @@ def test(directory, sector):
     for i, kind in enumerate(('ext4', 'exfat', 'f2fs')):
         with loop(path, sector, parts[i]) as dev:
             check_partition(dev, kind, mountpoint)
-    guest(directory, path, sector, [('ktools resize.ext4 /dev/vda1', 0),
-                                    ('ktools resize.ext4 /dev/vda1', 0)])
+    guest(directory, path, sector, [(f'{tool} resize.ext4 /dev/vda1', 0),
+                                    (f'{tool} resize.ext4 /dev/vda1', 0)])
     with loop(path, sector, parts[0]) as dev:
         check_partition(dev, 'ext4', mountpoint, grow=True)
     with path.open('rb') as f:

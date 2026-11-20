@@ -19,6 +19,16 @@ static uint64_t profile_mask(enum mkfs_fs_type filesystem){
 	}
 }
 
+static const ext4_write_profile*ext4_profile(enum mkfs_fs_profile profile){
+	switch(profile){
+		case MKFS_FS_PROFILE_EXT4_AUTOINSTALL:return ext4_install_profile();
+		case MKFS_FS_PROFILE_ANDROID_STOCK:return ext4_android_profile(EXT4_ANDROID_STOCK);
+		case MKFS_FS_PROFILE_ANDROID_METADATA_CSUM:
+			return ext4_android_profile(EXT4_ANDROID_METADATA_CSUM);
+		default:return NULL;
+	}
+}
+
 int mkfs_query(enum mkfs_fs_type filesystem,enum mkfs_fs_profile profile,
 mkfs_format_info*info){
 	uint64_t mask=profile_mask(filesystem);
@@ -30,7 +40,7 @@ mkfs_format_info*info){
 	info->supported_profiles=mask;
 	if(info->struct_size>=offsetof(mkfs_format_info,reserved))
 		info->capabilities=profile==MKFS_FS_PROFILE_UNSPECIFIED?0:
-			(filesystem==MKFS_FS_EXT4?MKFS_SUPPORT_GROW:MKFS_SUPPORT_FORMAT);
+			(MKFS_SUPPORT_FORMAT|(filesystem==MKFS_FS_EXT4?MKFS_SUPPORT_GROW:0));
 	if(info->struct_size>=sizeof(*info))info->reserved=0;
 	return 0;
 }
@@ -44,7 +54,7 @@ const char**mount_type,const char**mount_options){
 	switch(filesystem){
 		case MKFS_FS_EXT4:
 			*mount_type="ext4";
-			*mount_options="rw,data=ordered";
+			*mount_options=ext4_profile(profile)->mount_options;
 			return 0;
 		case MKFS_FS_EXFAT:*mount_type="exfat";break;
 		case MKFS_FS_F2FS:*mount_type="f2fs";break;
@@ -115,6 +125,7 @@ char*error_buffer,size_t error_buffer_size){
 	if(!error)error=open_disk(fd,options,&disk);
 	if(!error){
 		switch(options->filesystem){
+			case MKFS_FS_EXT4:error=mkfs_ext4_format(&disk,options->profile);break;
 			case MKFS_FS_EXFAT:error=mkfs_exfat_format(&disk,0);break;
 			case MKFS_FS_F2FS:error=mkfs_f2fs_format(&disk,0);break;
 			default:error=EOPNOTSUPP;break;
@@ -134,15 +145,7 @@ char*error_buffer,size_t error_buffer_size){
 	options=&normalized;
 	if(!error&&options->filesystem!=MKFS_FS_EXT4)error=EOPNOTSUPP;
 	if(!error)error=open_disk(fd,options,&disk);
-	if(!error){
-		switch(options->profile){
-			case MKFS_FS_PROFILE_EXT4_AUTOINSTALL:profile=ext4_install_profile();break;
-			case MKFS_FS_PROFILE_ANDROID_STOCK:profile=ext4_android_profile(EXT4_ANDROID_STOCK);break;
-			case MKFS_FS_PROFILE_ANDROID_METADATA_CSUM:
-				profile=ext4_android_profile(EXT4_ANDROID_METADATA_CSUM);break;
-			default:error=EOPNOTSUPP;break;
-		}
-	}
+	if(!error)profile=ext4_profile(options->profile);
 	if(!error)error=mkfs_ext4_growth_geometry(&disk,&geometry);
 	if(!error&&!ext4_write_profile_matches(profile,geometry.compat,
 	   geometry.incompat,geometry.ro_compat))error=EOPNOTSUPP;

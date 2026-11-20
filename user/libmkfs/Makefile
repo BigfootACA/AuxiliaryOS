@@ -5,6 +5,7 @@ target-user-libmkfs += $(O)/user/libmkfs/disk.c.o
 target-user-libmkfs += $(O)/user/libmkfs/exfat.c.o
 target-user-libmkfs += $(O)/user/libmkfs/f2fs.c.o
 target-user-libmkfs += $(O)/user/libmkfs/ext4-checksum.c.o
+target-user-libmkfs += $(O)/user/libmkfs/ext4-format.c.o
 target-user-libmkfs += $(O)/user/libmkfs/ext4-grow.c.o
 target-user-libmkfs += $(O)/user/libmkfs/ext4-resize-inode.c.o
 target-flags-user-libmkfs.so += -Wl,-soname,libmkfs.so
@@ -17,3 +18,6 @@ $(O)/user/mkfs-api-selftest.elf: $(O)/user/libmkfs/api-test.c.o $(O)/user/libmkf
 target-user += $(O)/user/mkfs-api-selftest.stripped.elf
 
 $(O)/user/mkfs-grow-selftest.elf: $(O)/user/libmkfs/ext4-grow-test.c.o $(O)/user/libmkfs.so $(O)/user/libext4.so
+
+$(O)/user/mkfs-format-selftest.elf: $(O)/user/libmkfs/ext4-format-test.c.o $(O)/user/libmkfs.so $(O)/user/libext4.so
+target-user += $(O)/user/mkfs-format-selftest.stripped.elf
