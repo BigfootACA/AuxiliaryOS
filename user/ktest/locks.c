@@ -267,15 +267,17 @@ static void silent_signal(int signal){
 
 static void test_flock_eintr(void){
 	char path[128];
-	struct sigaction action={0};
+	struct sigaction action={0},previous={0};
 	int fd,ready[2]={-1,-1},result[2]={-1,-1},status;
 	pid_t child;
+	bool handler_set=false;
 	make_path(path,sizeof(path),"flock-eintr");
 	fd=open_lock_file(path);
 	action.sa_handler=silent_signal;
 	CHECK(fd>=0&&pipe(ready)==0&&pipe(result)==0&&
-		sigaction(SIGUSR1,&action,NULL)==0,
+		sigaction(SIGUSR1,&action,&previous)==0,
 		"the flock interrupt fixture opens");
+	handler_set=true;
 	if(fd<0||ready[0]<0||result[0]<0)goto done;
 	CHECK(flock(fd,LOCK_EX)==0,"hold the flock for the interrupt test");
 	fflush(stdout),fflush(stderr);
@@ -313,6 +315,7 @@ static void test_flock_eintr(void){
 		CHECK(flock(fd,LOCK_UN)==0,"release the interrupt test lock");
 	}
 done:
+	if(handler_set)(void)sigaction(SIGUSR1,&previous,NULL);
 	if(fd>=0)close(fd);
 	if(ready[0]>=0)close(ready[0]);
 	if(ready[1]>=0)close(ready[1]);
@@ -467,20 +470,22 @@ static pid_t watch_dog(unsigned seconds){
 
 static void test_posix_deadlock(void){
 	char first[128],second[128],token;
-	struct sigaction action={0};
+	struct sigaction action={0},previous={0};
 	struct flock request;
 	struct lock_result report={0};
 	struct pollfd pollfd;
 	int first_fd,second_fd,to_child[2]={-1,-1},to_parent[2]={-1,-1},status;
 	pid_t child,watch=0;
+	bool handler_set=false;
 	make_path(first,sizeof(first),"deadlock-a");
 	make_path(second,sizeof(second),"deadlock-b");
 	first_fd=open_lock_file(first);
 	second_fd=open_lock_file(second);
 	action.sa_handler=silent_signal;
 	CHECK(first_fd>=0&&second_fd>=0&&pipe(to_child)==0&&
-		pipe(to_parent)==0&&sigaction(SIGALRM,&action,NULL)==0,
+		pipe(to_parent)==0&&sigaction(SIGALRM,&action,&previous)==0,
 		"the deadlock fixture opens");
+	handler_set=true;
 	if(first_fd<0||second_fd<0||to_child[0]<0||to_parent[0]<0)goto done;
 	setup_lock(&request,F_WRLCK,0,1);
 	CHECK(fcntl(first_fd,F_SETLK,&request)==0,
@@ -552,6 +557,7 @@ static void test_posix_deadlock(void){
 			"reap the deadlock peer");
 	}
 done:
+	if(handler_set)(void)sigaction(SIGALRM,&previous,NULL);
 	if(watch>0){kill(watch,SIGKILL);waitpid(watch,&status,0);}
 	if(first_fd>=0)close(first_fd);
 	if(second_fd>=0)close(second_fd);
@@ -752,9 +758,9 @@ done:
 }
 
 void test_file_locks(void){
-	struct sigaction ignore={0};
+	struct sigaction ignore={0},previous={0};
 	ignore.sa_handler=SIG_IGN;
-	(void)sigaction(SIGPIPE,&ignore,NULL);
+	(void)sigaction(SIGPIPE,&ignore,&previous);
 	test_flock_modes();
 	test_flock_errors();
 	test_flock_dup();
@@ -767,4 +773,5 @@ void test_file_locks(void){
 	test_ofd_shared_description();
 	test_lock_independence();
 	test_posix_exec();
+	(void)sigaction(SIGPIPE,&previous,NULL);
 }
