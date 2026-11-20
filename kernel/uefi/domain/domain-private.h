@@ -121,6 +121,11 @@ struct efi_domain{
 	efi_execution_level execution;
 	efi_handoff_mode handoff;
 	uint64_t vm_timeout_ms;
+#ifdef CONFIG_SELFTEST
+	unsigned vm_test_refresh_failures;
+	unsigned vm_test_refresh_attempts;
+	bool vm_test_prepare_failure;
+#endif
 	virt_engine_kind engine;
 	mutex lifecycle_lock;
 	mutex lock;

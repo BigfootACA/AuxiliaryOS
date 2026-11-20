@@ -23,10 +23,6 @@ efi_status efi_vm_exit_prepare(efi_execution*image,const cpu_context_aarch64*con
 	if(!exclusive)return EFI_NOT_READY;
 	efi_status status=efi_execution_retained_prepare(domain);
 	if(status!=EFI_SUCCESS)goto unlock;
-	efi_provider_discovery_stop(domain);
-	efi_dispatcher_stop(domain);
-	status=efi_watchdog_set(domain,0,0,NULL,0);
-	if(status!=EFI_SUCCESS)goto unlock;
 	efi_boot_exit*exit=zalloc(sizeof(*exit));
 	if(!exit){status=EFI_OUT_OF_RESOURCES;goto unlock;}
 	exit->image=image;
@@ -47,6 +43,13 @@ efi_status efi_vm_exit_prepare(efi_execution*image,const cpu_context_aarch64*con
 		file_unref(input);file_unref(output);
 		if(!image->el1->guest){status=EFI_OUT_OF_RESOURCES;goto fail;}
 	}
+#ifdef CONFIG_SELFTEST
+	if(domain->vm_test_prepare_failure){
+		domain->vm_test_prepare_failure=false;
+		status=EFI_OUT_OF_RESOURCES;
+		goto fail;
+	}
+#endif
 	spinlock_lock(&domain->event_lock);
 	domain->boot_exit_owner=(uintn_t)image;
 	spinlock_unlock(&domain->event_lock);
@@ -96,6 +99,9 @@ bool efi_vm_exit_continue(efi_execution*image,efi_status*status){
 		*status=EFI_ABORTED;
 		goto fail;
 	}
+	efi_provider_discovery_stop(domain);
+	efi_dispatcher_stop(domain);
+	(void)efi_watchdog_set(domain,0,0,NULL,0);
 	log_info("EFI VM Runtime %llu handed off to its EL1 vCPU",(unsigned long long)domain->id);
 	*status=EFI_SUCCESS;
 	return true;
@@ -129,8 +135,8 @@ void efi_vm_run(efi_execution*image,task*owner,cpu_context*context){
 		error=arm64_guest_machine_run(thread->guest,&result);
 		if(!error&&result==ARM64_GUEST_RUNNING&&context->arch==ARCH_ARM64){
 			arm64_native_state state;
-			if(!virt_vcpu_get_state(thread->vcpu,&state,sizeof(state))&&
-				state.x[8]==EFI_SVC_PROVIDER_METHOD){
+			error=virt_vcpu_get_state(thread->vcpu,&state,sizeof(state));
+			if(!error&&state.x[8]==EFI_SVC_PROVIDER_METHOD){
 				bool stack=(state.pstate&ARM64_EMULATED_MODE_MASK)==ARM64_NATIVE_PSTATE_EL1H;
 				uintn_t sp=stack?state.sp_el1:state.sp_el0;
 				efi_status result_status=efi_provider_invoke_guest(
@@ -139,15 +145,25 @@ void efi_vm_run(efi_execution*image,task*owner,cpu_context*context){
 				state.x[0]=result_status;
 				state.x[8]=state.x[9]=state.x[10]=0;
 				error=virt_vcpu_set_state(thread->vcpu,&state,sizeof(state));
-				if(!error&&result_status!=EFI_SUCCESS)error=EIO;
 			}
 		}
 		if(error==EAGAIN||error==EBUSY){
 			if(virt_vm_memory_revoked(thread->domain->vm)){
-				error=virt_identity_memory_refresh(thread->domain->memory);
-				if(error==EAGAIN||error==EBUSY){task_yield();continue;}
+				do{
+					if(!efi_event_live(domain)){error=ECANCELED;break;}
+					if(timer_read_milliseconds()>=deadline){error=ETIMEDOUT;break;}
+#ifdef CONFIG_SELFTEST
+					domain->vm_test_refresh_attempts++;
+					if(domain->vm_test_refresh_failures){
+						domain->vm_test_refresh_failures--;
+						error=EAGAIN;
+					}else
+#endif
+					error=virt_identity_memory_refresh(thread->domain->memory);
+					if(!error&&virt_vm_memory_revoked(thread->domain->vm))error=EAGAIN;
+					if(error==EAGAIN||error==EBUSY)task_yield();
+				}while(error==EAGAIN||error==EBUSY);
 				if(error)break;
-				if(virt_vm_memory_revoked(thread->domain->vm))break;
 			}else error=0;
 			task_yield();
 		}

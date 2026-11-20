@@ -54,6 +54,8 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	if(EFI_VM_ATTRIBUTES){
 		status=attributes->set_memory_attributes(attributes,attribute_page.uintn,PAGE_SIZE,EFI_MEMORY_XP);
 		if(status!=EFI_SUCCESS)return status;
+		status=attributes->set_memory_attributes(attributes,attribute_page.uintn,PAGE_SIZE,UINT64_C(0x80000000));
+		if(status!=EFI_INVALID_PARAMETER)return EFI_COMPROMISED_DATA;
 		register uint64_t x0 __asm__("x0")=UINT32_C(0x84000008);
 		__asm__ volatile("hvc #0":"+r"(x0)::"memory");
 	}

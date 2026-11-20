@@ -12,6 +12,8 @@
 #include<kernel/virt/engine.h>
 #include<kernel/firmware/efi-protocol.h>
 #include<kernel/mm/vma.h>
+#include"../../uefi/domain/domain-private.h"
+#include"../../uefi/domain/watchdog.h"
 #include"../../../utils/efi-fixtures/el1-contract.h"
 #include<errno.h>
 #include<string.h>
@@ -23,7 +25,7 @@ static void check(bool success,const char*description){
 }
 static void release_context(void*context){efi_domain_unref(context);}
 
-static void run(const char*path,int expected,uint64_t timeout){
+static void run(const char*path,int expected,uint64_t timeout,bool retry,bool prepare_failure){
 	efi_domain*domain=efi_domain_create_handoff(10,EFI_EXECUTION_EL1,EFI_HANDOFF_VM,timeout);
 	check(domain!=NULL,"create an isolated EFI VM");
 	if(!domain)return;
@@ -48,13 +50,54 @@ static void run(const char*path,int expected,uint64_t timeout){
 	task*child=user_task_create_format_args("efi-vm",path,argv,NULL,"efi-arm64",efi_domain_ref(domain),release_context);
 	check(child!=NULL,"load actual EFI VM EBS fixture");
 	if(child){
+		efi_watchdog_info before={0};
+		if(prepare_failure){
+			check(efi_watchdog_set(domain,600,UINT64_C(0x10001),NULL,0)==EFI_SUCCESS&&
+				efi_watchdog_query(domain,&before,NULL,0)==EFI_SUCCESS&&before.armed,
+				"arm watchdog before failed VM preparation");
+			domain->vm_test_prepare_failure=true;
+		}
+		if(retry)domain->vm_test_refresh_failures=1;
 		task*pin=task_get(child);
 		int code=-1,error=task_start(child);
 		if(error)user_task_discard(child);
 		else error=task_join_handoff(child,&code);
-		check(!error&&code==expected,"VM exit or timeout returns without retiring the host");
-		efi_status expected_status=!expected?EFI_SUCCESS:strstr(path,"foreign")?EFI_ACCESS_DENIED:EFI_TIMEOUT;
+		if(!prepare_failure)check(!error&&code==expected,"VM exit or timeout returns without retiring the host");
+		efi_status expected_status=prepare_failure?EFI_OUT_OF_RESOURCES:!expected?EFI_SUCCESS:strstr(path,"foreign")?EFI_ACCESS_DENIED:EFI_TIMEOUT;
 		check(pin->image_status_valid&&pin->image_status==expected_status,"VM exit reports the precise guest failure or shutdown");
+		if(retry)check(domain->vm_test_refresh_attempts>=2&&!domain->vm_test_refresh_failures,
+			"transient identity refresh is retried after revocation");
+		if(prepare_failure){
+			efi_watchdog_info after={0};
+			check(efi_watchdog_query(domain,&after,NULL,0)==EFI_SUCCESS&&after.armed&&
+				after.generation==before.generation&&after.deadline==before.deadline,
+				"failed VM preparation preserves the armed watchdog");
+			spinlock_lock(&domain->discovery_lock);
+			bool discovery=domain->discovery_present&&!domain->discovery_stopping;
+			spinlock_unlock(&domain->discovery_lock);
+			spinlock_lock(&domain->event_lock);
+			bool dispatcher=!domain->dispatcher_stopping;
+			spinlock_unlock(&domain->event_lock);
+			check(discovery&&dispatcher,"failed VM preparation leaves discovery and dispatcher available");
+			uintn_t event=0;
+			bool event_usable=efi_event_create(domain,0,0,0,0,&event)==EFI_SUCCESS&&
+				efi_event_signal(domain,event)==EFI_SUCCESS&&efi_event_check(domain,event)==EFI_SUCCESS;
+			if(event)efi_event_close(domain,event);
+			check(event_usable,"event services remain usable after failed VM preparation");
+			char*retry_argv[]={"/efi/vm-attributes.efi",NULL};
+			task*retry_child=user_task_create_format_args("efi-vm-retry",retry_argv[0],retry_argv,NULL,
+				"efi-arm64",efi_domain_ref(domain),release_context);
+			bool retried=false;
+			if(retry_child){
+				task*retry_pin=task_get(retry_child);
+				int retry_code=-1,retry_error=task_start(retry_child);
+				if(retry_error)user_task_discard(retry_child);
+				else retry_error=task_join_handoff(retry_child,&retry_code);
+				retried=!retry_error&&!retry_code&&retry_pin->image_status_valid&&retry_pin->image_status==EFI_SUCCESS;
+				task_put(retry_pin);
+			}
+			check(retried,"retry uses the same VM services and shuts down successfully");
+		}
 		task_put(pin);
 	}
 	efi_domain_terminate(domain);
@@ -108,11 +151,13 @@ static int selftest(void){
 	check(covered,"VM GetMemoryMap keeps code and BSS in one loaded-image allocation");
 	efi_domain_terminate(domain);
 	efi_domain_unref(domain);
-	run("/efi/vm-exit.efi",0,1000);
-	run("/efi/vm-attributes.efi",0,1000);
-	run("/efi/vm-spin.efi",1,100);
-	run("/efi/vm-foreign.efi",1,1000);
-	run("/efi/vm-exit.efi",0,1000);
+	run("/efi/vm-exit.efi",0,1000,false,true);
+	run("/efi/vm-exit.efi",0,1000,false,false);
+	run("/efi/vm-attributes.efi",0,1000,false,false);
+	run("/efi/vm-attributes.efi",0,1000,true,false);
+	run("/efi/vm-spin.efi",1,100,false,false);
+	run("/efi/vm-foreign.efi",1,1000,false,false);
+	run("/efi/vm-exit.efi",0,1000,false,false);
 	check(timer_read_milliseconds()>=before,"host timer remains live after guest teardown and recreation");
 done:
 	log_info("EFI VM self test done: %u passed, %u failed",passed,failed);
