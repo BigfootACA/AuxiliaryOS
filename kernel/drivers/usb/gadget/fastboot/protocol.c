@@ -172,6 +172,10 @@ int fastboot_command(fastboot_session *s, const void *command, size_t length)
 		value[0] = 0;
 		if (!s->backend->oem)
 			return reply(s, "FAIL", "oem unsupported");
+		if (!strcmp(text + 4, "install-manifest")) {
+			s->ready = false;
+			s->partition[0] = 0;
+		}
 		error = s->backend->oem(s->backend->private, text + 4, value,
 					sizeof(value));
 		if (!error && !strcmp(text + 4, "status")) {

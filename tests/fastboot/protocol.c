@@ -10,6 +10,8 @@ struct test_backend {
 	char response[128], partition[64];
 	unsigned begins, ends, flashes, erases, reboots, oems;
 	int oem_error;
+	bool ready_at_manifest;
+	fastboot_session *session;
 };
 static int send(void *p, const char *data, size_t len)
 {
@@ -29,6 +31,12 @@ static int oem(void *p, const char *command, char *value, size_t length)
 {
 	struct test_backend *b = p;
 	b->oems++;
+	if (!strcmp(command, "install-manifest")) {
+		static const char *const allowlist[] = { "system" };
+		b->ready_at_manifest = b->session && b->session->ready;
+		if (b->session)
+			fastboot_session_authorize(b->session, allowlist, 1);
+	}
 	if (!strcmp(command, "install-commit")) {
 		if (b->oem_error) {
 			snprintf(value, length, "slot write refused");
@@ -48,6 +56,7 @@ int main(void)
 		.private = &b
 	};
 	fastboot_session s;
+	b.session = &s;
 	fastboot_session_init(&s, &backend, true, send, &b);
 	const char *allowlist[] = { "system", "userdata" };
 	fastboot_session_authorize(&s, allowlist, 2);
@@ -66,7 +75,20 @@ int main(void)
 	assert(!fastboot_command(&s, "oem install-commit", 18) &&
 	       b.oems == 2 && !strcmp(b.response, "FAILslot write refused"));
 	b.oem_error = 0;
+	assert(!fastboot_command(&s, "download:00000004", 17));
+	assert(!fastboot_data(&s, "manf", 4));
+	assert(!fastboot_command(&s, "oem install-manifest", 20));
+	assert(!b.ready_at_manifest && !s.ready);
+	assert(!fastboot_command(&s, "download:00000001", 17));
+	assert(!fastboot_data(&s, "x", 1));
+	assert(!fastboot_command(&s, "flash:system", 12) && b.flashes == 2);
+	assert(!fastboot_command(&s, "download:00000001", 17));
+	assert(!fastboot_data(&s, "x", 1));
+	assert(!fastboot_command(&s, "flash:userdata", 14) &&
+	       !strcmp(b.response, "FAILpartition not authorized") &&
+	       b.flashes == 2);
 	fastboot_session_init(&s, &backend, false, send, &b);
+	b.session = &s;
 	assert(!fastboot_command(&s, "download:00000001", 17));
 	assert(!strcmp(b.response,"FAILinstallation mode required"));
 	assert(fastboot_partition_allowed("system", (const char *[]) { "system" }, 1));
@@ -76,17 +98,17 @@ int main(void)
 	assert(!fastboot_data(&s, "x", 1));
 	assert(!fastboot_command(&s, "flash:system", 12) &&
 	       !strcmp(b.response, "FAILpartition not authorized") &&
-	       b.flashes == 1);
+	       b.flashes == 2);
 	fastboot_session_authorize(&s, (const char *[]) { "userdata" }, 1);
 	assert(!fastboot_command(&s, "download:00000001", 17));
 	assert(!fastboot_data(&s, "x", 1));
 	assert(!fastboot_command(&s, "flash:system", 12) &&
 	       !strcmp(b.response, "FAILpartition not authorized") &&
-	       b.flashes == 1);
+	       b.flashes == 2);
 	fastboot_session_authorize(&s, (const char *[]) { "system" }, 1);
 	assert(!fastboot_command(&s, "download:00000001", 17));
 	assert(!fastboot_data(&s, "x", 1));
-	assert(!fastboot_command(&s, "flash:system", 12) && b.flashes == 2);
+	assert(!fastboot_command(&s, "flash:system", 12) && b.flashes == 3);
 	const uint8_t guid[16] = { 1, 2, 3 };
 	assert(fastboot_guid_denied(guid, guid, 1));
 	puts("fastboot protocol and protected partition policy passed");
