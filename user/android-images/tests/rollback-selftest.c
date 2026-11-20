@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include "../android-images.h"
+#include "../io.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -99,6 +100,139 @@ static int check(int condition, const char *message)
 	return 0;
 }
 
+static void put_u32(uint8_t *p, uint32_t value)
+{
+	p[0] = value >> 24;
+	p[1] = value >> 16;
+	p[2] = value >> 8;
+	p[3] = value;
+}
+
+static void put_u64(uint8_t *p, uint64_t value)
+{
+	put_u32(p, value >> 32);
+	put_u32(p + 4, value);
+}
+
+static int write_fixture(const char *path, const uint8_t *data, size_t size)
+{
+	int fd = open(path, O_CREAT | O_TRUNC | O_WRONLY, 0600);
+	int rc;
+
+	if (fd < 0)
+		return errno;
+	rc = image_io(fd, 0, (void *)data, size, 1) ? errno : 0;
+	if (close(fd) && !rc)
+		rc = errno;
+	return rc;
+}
+
+static void avb_header(uint8_t *h, uint64_t aux_size,
+		       uint64_t descriptors_size, uint64_t rollback_index)
+{
+	memset(h, 0, 256);
+	memcpy(h, "AVB0", 4);
+	put_u32(h + 4, 1);
+	put_u64(h + 12, 256);
+	put_u64(h + 20, aux_size);
+	put_u64(h + 96, descriptors_size);
+	put_u64(h + 112, rollback_index);
+}
+
+static int test_descriptors(void)
+{
+	uint8_t file[256 + 196] = {0};
+	uint8_t descriptor[216] = {0};
+	int fd, rc;
+
+	avb_header(file, 196, 196, 7);
+	put_u64(descriptor, 1);
+	put_u64(descriptor + 8, 180);
+	put_u32(descriptor + 104, 1);
+	put_u32(descriptor + 108, 2);
+	put_u32(descriptor + 112, 32);
+	rc = write_fixture("/tmp/android-images-hashtree", file, sizeof(file));
+	if (rc)
+		return rc;
+	descriptor[180] = 'x';
+	memcpy(file + 256, descriptor, sizeof(descriptor));
+	fd = open("/tmp/android-images-hashtree", O_RDWR);
+	if (fd < 0)
+		return errno;
+	rc = image_io(fd, 256, descriptor, sizeof(descriptor), 1);
+	if (!rc)
+		rc = android_vbmeta(fd, AVB_INFO, 0, NULL, 0, NULL);
+	close(fd);
+	unlink("/tmp/android-images-hashtree");
+	return rc;
+}
+
+static int test_chain_mapping(void)
+{
+	uint8_t file[256 + 92] = {0};
+	uint32_t location = 0;
+	uint64_t index = 0;
+	size_t count = 0;
+	int fd, rc;
+
+	avb_header(file, 92, 92, 7);
+	put_u64(file + 256, 4);
+	put_u64(file + 264, 76);
+	put_u32(file + 272, 0);
+	put_u32(file + 276, 0);
+	put_u32(file + 280, 0);
+	rc = write_fixture("/tmp/android-images-chain", file, sizeof(file));
+	if (rc)
+		return rc;
+	fd = open("/tmp/android-images-chain", O_RDONLY);
+	if (fd < 0)
+		return errno;
+	rc = android_vbmeta_rollback_fd(fd, &location, &index, 1, &count);
+	close(fd);
+	unlink("/tmp/android-images-chain");
+	if (rc)
+		return rc;
+	return count == 1 && location == 0 && index == 7 ? 0 : EIO;
+}
+
+static int test_capacity_and_offset(void)
+{
+	static const uint8_t data[] = "offset";
+	uint8_t scratch[16];
+	uint32_t location;
+	uint64_t index, size;
+	size_t count = 0;
+	off_t position;
+	int fd, rc;
+
+	rc = android_vbmeta_rollback("/dev/null", &location, &index, 0, &count);
+	if (rc != EINVAL)
+		return EIO;
+	fd = open("/tmp/android-images-offset", O_CREAT | O_TRUNC | O_RDWR, 0600);
+	if (fd < 0)
+		return errno;
+	if (write(fd, data, sizeof(data)) != sizeof(data)) {
+		rc = errno ? errno : EIO;
+		goto out;
+	}
+	if (lseek(fd, 3, SEEK_SET) < 0) {
+		rc = errno;
+		goto out;
+	}
+	rc = image_size(fd, &size, 0);
+	if (rc || lseek(fd, 0, SEEK_CUR) != 3 || size != sizeof(data)) {
+		rc = rc ? rc : EIO;
+		goto out;
+	}
+	rc = image_size(fd, &size, 1);
+	if (rc || lseek(fd, 0, SEEK_CUR) != 0)
+		rc = rc ? rc : EIO;
+out:
+	close(fd);
+	unlink("/tmp/android-images-offset");
+	return rc;
+}
+
 int main(void)
 {
 	uint32_t locations[] = {0, 1};
@@ -139,6 +273,10 @@ int main(void)
 	};
 	int failed = 0;
 
+	failed |= check(!test_descriptors(), "valid hashtree descriptor is accepted");
+	failed |= check(!test_chain_mapping(), "minimal chain descriptor has safe mapping");
+	failed |= check(!test_capacity_and_offset(),
+		       "capacity zero and offset reset are guarded");
 	failed |= check(!android_rollback(&request) &&
 			stored[0] == 7 && stored[1] == 7 &&
 			verdicts[0] == ROLLBACK_REJECT &&
@@ -247,7 +385,7 @@ int main(void)
 			verdicts[0] == ROLLBACK_REJECT &&
 			verdicts[1] == ROLLBACK_REJECT,
 			"active slot vbmeta lower index rejects both locations");
-	printf("android-images rollback selftest: 14 checks, %d failures\n",
-	       failed);
+	printf("android-images rollback selftest: %d passed, %d failed\n",
+	       17 - failed, failed);
 	return !!failed;
 }

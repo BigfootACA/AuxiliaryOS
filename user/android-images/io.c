@@ -27,7 +27,7 @@ int image_size(int fd, uint64_t *size, int reset)
 {
 	struct stat st;
 
-	if (lseek(fd, 0, SEEK_SET) < 0 && reset)
+	if (reset && lseek(fd, 0, SEEK_SET) < 0)
 		return errno;
 	if (fstat(fd, &st))
 		return errno;

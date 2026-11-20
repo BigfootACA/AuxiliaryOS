@@ -71,6 +71,7 @@ struct rollback_source {
 	vbmeta_verify_fn verify;
 	void *context;
 	void *vbmeta_context;
+	struct vbmeta_slot *slot;
 };
 int android_rollback_read(struct rollback_source *source,
 			  const struct rollback_request *request,
@@ -85,6 +86,8 @@ int android_rollback_read(struct rollback_source *source,
  */
 struct vbmeta_slot {
 	int (*open)(void *context, unsigned int slot);
+	const void *trusted_key;
+	size_t trusted_key_size;
 	void *context;
 };
 int android_rollback_source_init(struct rollback_source *source,

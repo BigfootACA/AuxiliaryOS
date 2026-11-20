@@ -45,6 +45,10 @@ static int descriptors(const uint8_t *p, size_t n, FILE *out)
 		if (bytes % 8 || bytes > n - 16)
 			return EBADMSG;
 		bytes += 16;
+		if (tag == 4 && (bytes < 92 ||
+		    be32(p + 20) > bytes - 92 ||
+		    be32(p + 24) > bytes - 92 - be32(p + 20)))
+			return EBADMSG;
 		switch (tag) {
 		case 1: /* AvbHashtreeDescriptor */
 			fixed = 184;
@@ -115,7 +119,7 @@ static int rollback_indexes(const uint8_t *p, size_t n, uint32_t *locations,
 			if (bytes < 92 || *used >= capacity)
 				return ENOSPC;
 			locations[*used] = be32(p + 16);
-			indexes[*used] = be64(p + 104);
+			indexes[*used] = 0;
 			(*used)++;
 		}
 		p += bytes;
@@ -133,15 +137,19 @@ static int signature(const uint8_t *h, const uint8_t *auth, const uint8_t *aux,
 	size_t width = 256U << ((alg - 1) % 3);
 	mbedtls_md_type_t type = alg <= 3 ? MBEDTLS_MD_SHA256 : MBEDTLS_MD_SHA512;
 	const mbedtls_md_info_t *md = mbedtls_md_info_from_type(type);
-	const uint8_t *key = aux + be64(h + 64);
+	uint64_t key_at = be64(h + 64);
+	uint64_t key_size = be64(h + 72);
+	const uint8_t *key;
 	const uint8_t exponent[] = {1, 0, 1};
 	uint8_t digest[64];
 	mbedtls_rsa_context rsa;
 	mbedtls_md_context_t ctx;
 	int rc;
 
-	if (width > MBEDTLS_MPI_MAX_SIZE || !md)
+	if (key_at > aux_size || key_size > aux_size - key_at ||
+	    key_size < 8 + 2 * width || width > MBEDTLS_MPI_MAX_SIZE || !md)
 		return ENOTSUP;
+	key = aux + key_at;
 	if (be64(h + 40) != mbedtls_md_get_size(md) || be64(h + 56) != width ||
 	    be64(h + 72) != 8 + 2 * width || be32(key) != 8 * width || !(key[8] & 0x80))
 		return EBADMSG;
@@ -294,9 +302,7 @@ int android_rollback(struct rollback_request *request)
 	uint64_t stored;
 	int rc;
 
-	if (!request || !request->count || !request->locations ||
-	    !request->image_indexes || !request->unprotected ||
-	    !request->stored_indexes || !request->verdicts || !request->read)
+	if (!validate_rollback_request(request))
 		return EINVAL;
 	for (size_t i = 0; i < request->count; i++) {
 		for (size_t j = 0; j < i; j++)
@@ -325,6 +331,13 @@ int android_rollback(struct rollback_request *request)
 	return 0;
 }
 
+static int validate_rollback_request(const struct rollback_request *request)
+{
+	return request && request->count && request->locations &&
+		request->image_indexes && request->unprotected &&
+		request->stored_indexes && request->verdicts && request->read;
+}
+
 int android_rollback_read(struct rollback_source *source,
 			  const struct rollback_request *request,
 			  const char **source_name)
@@ -332,7 +345,8 @@ int android_rollback_read(struct rollback_source *source,
 	unsigned int slot;
 	int rc;
 
-	if (!source || !request || !source_name)
+	if (!source || !source->active_slot || !source->vbmeta_read ||
+	    !source->verify || !source_name || !validate_rollback_request(request))
 		return EINVAL;
 	*source_name = "active_slot_vbmeta";
 	rc = source->active_slot(source->context, &slot);
@@ -412,13 +426,14 @@ static int default_active_slot(void *context, unsigned int *slot)
 
 static int default_verify(void *context, unsigned int slot)
 {
-	struct default_rollback_context *rollback = context;
-	int fd = rollback->slot->open(rollback->slot->context, slot);
+	struct rollback_source *source = context;
+	int fd = source->slot->open(source->slot->context, slot);
 	int rc;
 
 	if (fd < 0)
 		return -fd;
-	rc = android_vbmeta(fd, AVB_VERIFY, 0, NULL, 0, NULL);
+	rc = android_vbmeta(fd, AVB_VERIFY, 0, source->slot->trusted_key,
+			    source->slot->trusted_key_size, NULL);
 	if (close(fd) && !rc)
 		rc = errno;
 	return rc;
@@ -427,13 +442,13 @@ static int default_verify(void *context, unsigned int slot)
 static int default_vbmeta_read(void *context, unsigned int slot,
 			       uint32_t location, uint64_t *stored)
 {
-	struct default_rollback_context *rollback = context;
+	struct rollback_source *source = context;
 	uint32_t locations[64];
 	uint64_t indexes[64];
 	size_t count = 0;
 	int fd, rc, offset;
 
-	fd = rollback->slot->open(rollback->slot->context, slot);
+	fd = source->slot->open(source->slot->context, slot);
 	if (fd < 0)
 		return -fd;
 	offset = lseek(fd, 0, SEEK_END);
@@ -459,17 +474,16 @@ static int default_vbmeta_read(void *context, unsigned int slot,
 int android_rollback_source_init(struct rollback_source *source,
 				 struct vbmeta_slot *slot, vbmeta_read_fn read)
 {
-	static struct default_rollback_context context;
-
-	if (!source || !slot || !slot->open)
+	if (!source || !slot || !slot->open || !slot->trusted_key ||
+	    !slot->trusted_key_size)
 		return EINVAL;
-	context.slot = slot;
 	*source = (struct rollback_source){
 		.active_slot = default_active_slot,
 		.vbmeta_read = read ? read : default_vbmeta_read,
-		.vbmeta_context = read ? slot->context : &context,
-		.verify = read ? NULL : default_verify,
-		.context = &context,
+		.vbmeta_context = read ? slot->context : source,
+		.verify = default_verify,
+		.context = read ? slot->context : source,
+		.slot = slot,
 	};
 	return 0;
 }
