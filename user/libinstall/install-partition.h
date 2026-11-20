@@ -34,6 +34,10 @@ extern bool install_partition_name_protected(const char *label);
 extern bool install_partition_type_protected(
 	const uint8_t type_guid[INSTALL_PARTITION_GUID_SIZE]);
 
+extern install_partition_class install_partition_classify(
+	const char *label,size_t label_length,
+	const uint8_t type_guid[INSTALL_PARTITION_GUID_SIZE]);
+
 /*
  * unique_deny is device-specific state supplied by the GPT owner. It is
  * checked even when the label and type are owned by an installation path.
@@ -41,6 +45,11 @@ extern bool install_partition_type_protected(
  */
 extern int install_partition_check(const install_partition_identity *identity,
 	const install_partition_guid_set *unique_deny);
+
+extern int install_partition_check_authorized(
+	const install_partition_identity *identity,
+	const install_partition_guid_set *unique_deny,
+	const install_partition_authorization *authorization);
 
 extern int install_partition_guid_parse(const char *text,
 	uint8_t guid[INSTALL_PARTITION_GUID_SIZE]);

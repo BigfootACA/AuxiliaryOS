@@ -18,6 +18,12 @@ bool install_partition_type_protected(
 	return install_protected_partition_type_matches(type_guid);
 }
 
+install_partition_class install_partition_classify(const char *label,
+	size_t label_length,const uint8_t type_guid[INSTALL_PARTITION_GUID_SIZE]
+){
+	return install_protected_partition_classify(label,label_length,type_guid);
+}
+
 int install_partition_guid_format(
 	const uint8_t guid[INSTALL_PARTITION_GUID_SIZE],
 	char text[INSTALL_PARTITION_GUID_TEXT_SIZE]
@@ -33,8 +39,9 @@ int install_partition_guid_parse(const char *text,
 	return install_protected_partition_guid_parse(text,guid)?0:-(errno=EINVAL);
 }
 
-int install_partition_check(const install_partition_identity*identity,
-	const install_partition_guid_set*unique_deny
+int install_partition_check_authorized(const install_partition_identity*identity,
+	const install_partition_guid_set*unique_deny,
+	const install_partition_authorization*authorization
 ){
 	if(!identity||!identity->label||!identity->label_length||
 		!identity->type_guid||(unique_deny&&unique_deny->count&&
@@ -46,10 +53,16 @@ int install_partition_check(const install_partition_identity*identity,
 	if(identity->unique_guid&&
 		install_protected_partition_guid_is_zero(identity->unique_guid))
 		return -(errno=EPERM);
-	if(install_protected_partition_name_matches(identity->label,
-		identity->label_length)||
-		install_protected_partition_type_matches(identity->type_guid))
+	switch(install_protected_partition_classify(identity->label,
+		identity->label_length,identity->type_guid)){
+	case INSTALL_PARTITION_ALWAYS_DENY:
 		return -(errno=EPERM);
+	case INSTALL_PARTITION_INSTALL_TARGET:
+		if(!install_protected_partition_authorized(identity->label,
+			identity->label_length,authorization))return -(errno=EPERM);
+		break;
+	default:break;
+	}
 	if(unique_deny)
 		for(size_t i=0;i<unique_deny->count;i++){
 			if(install_protected_partition_guid_is_zero(
@@ -58,4 +71,10 @@ int install_partition_check(const install_partition_identity*identity,
 				return -(errno=EPERM);
 		}
 	return 0;
+}
+
+int install_partition_check(const install_partition_identity*identity,
+	const install_partition_guid_set*unique_deny
+){
+	return install_partition_check_authorized(identity,unique_deny,NULL);
 }

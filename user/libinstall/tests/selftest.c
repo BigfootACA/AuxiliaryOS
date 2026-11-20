@@ -161,6 +161,9 @@ static void test_partition_policy(void){
 	char nongpt_label[]={'p','e','r','s','i','s','t','_','a'};
 	install_partition_identity identity={0};
 	install_partition_guid_set deny={0};
+	const char *const allow[]={"boot_a","esp"};
+	install_partition_authorization auth={.verified=true,
+		.allow_labels=allow,.allow_label_count=2,.active_slot=0};
 	int result;
 
 	check(install_protected_partition_name_matches("persist_b",9)&&
@@ -197,11 +200,17 @@ static void test_partition_policy(void){
 		!install_partition_name_protected("_a")&&
 		!install_partition_name_protected(long_name),
 		"safe, noncanonical, short, and long names are not overmatched");
-	check(install_partition_type_protected(boot_type)&&
-		install_partition_type_protected(wrapped_type)&&
+	check(!install_partition_type_protected(boot_type)&&
 		!install_partition_type_protected(safe_type)&&
 		!install_partition_type_protected(unknown),
-		"protected GPT types deny while an ordinary Linux type remains safe");
+		"boot types are install targets, not always-denied firmware");
+	check(install_partition_classify("persist",7,safe_type)==
+		INSTALL_PARTITION_ALWAYS_DENY&&
+		install_partition_classify("boot_a",6,boot_type)==
+		INSTALL_PARTITION_INSTALL_TARGET&&
+		install_partition_classify("userdata",8,safe_type)==
+		INSTALL_PARTITION_NORMAL,
+		"policy exposes always-deny, install-target and normal classes");
 
 	identity.label="userdata";
 	identity.label_length=strlen(identity.label);
@@ -218,7 +227,24 @@ static void test_partition_policy(void){
 	identity.label="test_data",identity.label_length=strlen(identity.label);
 	identity.type_guid=boot_type;
 	check(install_partition_check(&identity,NULL)==-EPERM,
-		"a safe label cannot hide a protected GPT type");
+		"an install-target GPT type requires authorization");
+	identity.label="boot_a",identity.label_length=6,identity.type_guid=boot_type;
+	check(install_partition_check(&identity,NULL)==-EPERM,
+		"an install target without authorization is refused");
+	auth.active_slot=0;
+	check(install_partition_check_authorized(&identity,NULL,&auth)==-EPERM,
+		"the active slot is always refused");
+	auth.active_slot=1;
+	check(install_partition_check_authorized(&identity,NULL,&auth)==0,
+		"a verified non-active allowlisted slot is permitted");
+	auth.active_slot=0,identity.label="boot_b",identity.label_length=6;
+	check(install_partition_check_authorized(&identity,NULL,&auth)==-EPERM,
+		"the allowlist is exact and does not authorize another slot");
+	auth.active_slot=1,identity.label="persist",identity.label_length=7;
+	check(install_partition_check_authorized(&identity,NULL,&auth)==-EPERM,
+		"authorization never permits an always-deny partition");
+	identity.label="test_data",identity.label_length=9;
+	identity.type_guid=safe_type;
 	identity.type_guid=NULL;
 	check(install_partition_check(&identity,NULL)==-EINVAL,
 		"missing GPT type information is rejected, not trusted");

@@ -10,6 +10,20 @@
 #define INSTALL_PARTITION_GUID_SIZE 16U
 #define INSTALL_PARTITION_GUID_TEXT_SIZE 37U
 
+typedef enum install_partition_class{
+	INSTALL_PARTITION_NORMAL=0,
+	INSTALL_PARTITION_INSTALL_TARGET,
+	INSTALL_PARTITION_ALWAYS_DENY,
+}install_partition_class;
+
+typedef struct install_partition_authorization{
+	bool verified;
+	const char *const *allow_labels;
+	size_t allow_label_count;
+	/* -1 means no slot restriction, 0 is _a, 1 is _b. */
+	int active_slot;
+}install_partition_authorization;
+
 static inline bool install_protected_partition_guid_format(
 	const uint8_t guid[INSTALL_PARTITION_GUID_SIZE],
 	char text[INSTALL_PARTITION_GUID_TEXT_SIZE]
@@ -102,9 +116,7 @@ static inline bool install_protected_partition_name_matches(const char *label,
 		"xbl_sc","xbl_sc_logs","aop","aop_config","hyp","devcfg","qupfw",
 		"uefisecapp","imagefv","shrm","cpucp","cpucp_dtb","ddr","cdt",
 		"secdata","storsec","toolsfv","devinfo","frp","keystore","dsp",
-		"boot","init_boot","vendor_boot","dtbo","vbmeta","vbmeta_system",
-		"vbmeta_vendor","recovery","bootloader","uefi","super","metadata",
-		"pvmfw","soccp_debug","soccp_dcd","pdp","pdp_cdb","mdcompress",
+		"bootloader","pvmfw","soccp_debug","soccp_dcd","pdp","pdp_cdb","mdcompress",
 		"connsec","dpm","qweslicstore","qmcs",
 	};
 	size_t first=0,last=label_length;
@@ -126,12 +138,6 @@ static inline bool install_protected_partition_type_matches(
 	const uint8_t type_guid[INSTALL_PARTITION_GUID_SIZE]
 ){
 	static const char*const types[]={
-		"20117f86-e985-4357-b9ee-374bc1d8487d",
-		"24d0d418-d31d-4d8d-ac2c-4d4305188450",
-		"4b7a15d6-322c-42ac-8110-88b7da0c5d77",
-		"6d286a7f-9f1e-46b3-acf4-96a0591fe66f",
-		"e5b0f3f7-6606-43da-bce1-84dc0a239ddd",
-		"d504d6db-fa92-4853-b59e-c7f292e2ea19",
 		"a11d2a7c-d82a-4c2f-8a01-1805240e6626",
 		"a053aa7f-40b8-4b1c-ba08-2f68ac71a4f4",
 		"e1a6a689-0c8d-4cc6-b4e8-55a4320fbd8a",
@@ -175,11 +181,6 @@ static inline bool install_protected_partition_type_matches(
 		"91fdd2b9-8ed3-4176-bc42-260f2e34d04a",
 		"f7eecb66-781a-439a-8955-70e12ed4a7a0",
 		"a7a4f43a-888f-4913-8c2b-e1bc64bce08f",
-		"400ffdcd-22e0-47e7-9a23-f16ed9382388",
-		"9f234b5b-0efb-4313-8e4c-0af1f605536b",
-		"77036cd4-03d5-42bb-8ed1-37e5a88baa34",
-		"c12a7328-f81f-11d2-ba4b-00a0c93ec93b",
-		"bc13c2ff-59e6-4262-a352-b275fd6f7172",
 	};
 	char text[INSTALL_PARTITION_GUID_TEXT_SIZE];
 	if(!install_protected_partition_guid_format(type_guid,text))return true;
@@ -187,6 +188,95 @@ static inline bool install_protected_partition_type_matches(
 		if(install_protected_partition_name_equal(text,
 			INSTALL_PARTITION_GUID_TEXT_SIZE-1U,types[i]))
 			return true;
+	return false;
+}
+
+static inline bool install_protected_partition_install_name_matches(
+	const char *label,size_t label_length
+){
+	static const char*const names[]={
+		"boot","init_boot","vendor_boot","dtbo","vbmeta","vbmeta_system",
+		"vbmeta_vendor","recovery","super","metadata","uefi","esp",
+		"efi","xbootldr",
+	};
+	size_t first=0,last=label_length;
+	if(!label||!label_length)return false;
+	while(first<last&&(label[first]==' '||label[first]=='\t'||
+		label[first]=='\r'||label[first]=='\n'))first++;
+	while(last>first&&(label[last-1]==' '||label[last-1]=='\t'||
+		label[last-1]=='\r'||label[last-1]=='\n'))last--;
+	if(last>first+2U&&label[last-2U]=='_'&&
+		(label[last-1U]=='a'||label[last-1U]=='A'||
+		 label[last-1U]=='b'||label[last-1U]=='B'))last-=2;
+	for(size_t i=0;i<sizeof(names)/sizeof(*names);i++)
+		if(install_protected_partition_name_equal(label+first,last-first,names[i]))
+			return true;
+	return false;
+}
+
+static inline bool install_protected_partition_install_type_matches(
+	const uint8_t type_guid[INSTALL_PARTITION_GUID_SIZE]
+){
+	static const char*const types[]={
+		"20117f86-e985-4357-b9ee-374bc1d8487d",
+		"24d0d418-d31d-4d8d-ac2c-4d4305188450",
+		"4b7a15d6-322c-42ac-8110-88b7da0c5d77",
+		"6d286a7f-9f1e-46b3-acf4-96a0591fe66f",
+		"e5b0f3f7-6606-43da-bce1-84dc0a239ddd",
+		"d504d6db-fa92-4853-b59e-c7f292e2ea19",
+		"400ffdcd-22e0-47e7-9a23-f16ed9382388",
+		"9f234b5b-0efb-4313-8e4c-0af1f605536b",
+		"77036cd4-03d5-42bb-8ed1-37e5a88baa34",
+		"c12a7328-f81f-11d2-ba4b-00a0c93ec93b",
+		"bc13c2ff-59e6-4262-a352-b275fd6f7172",
+	};
+	char text[INSTALL_PARTITION_GUID_TEXT_SIZE];
+	if(!install_protected_partition_guid_format(type_guid,text))return false;
+	for(size_t i=0;i<sizeof(types)/sizeof(*types);i++)
+		if(install_protected_partition_name_equal(text,
+			INSTALL_PARTITION_GUID_TEXT_SIZE-1U,types[i]))
+			return true;
+	return false;
+}
+
+static inline int install_protected_partition_slot(const char *label,
+	size_t label_length
+){
+	if(!label||label_length<3U||label[label_length-2U]!='_')return -1;
+	if(label[label_length-1U]=='a'||label[label_length-1U]=='A')return 0;
+	if(label[label_length-1U]=='b'||label[label_length-1U]=='B')return 1;
+	return -1;
+}
+
+static inline install_partition_class install_protected_partition_classify(
+	const char *label,size_t label_length,
+	const uint8_t type_guid[INSTALL_PARTITION_GUID_SIZE]
+){
+	if(install_protected_partition_name_matches(label,label_length))
+		return INSTALL_PARTITION_ALWAYS_DENY;
+	if(install_protected_partition_install_name_matches(label,label_length))
+		return INSTALL_PARTITION_INSTALL_TARGET;
+	if(type_guid){
+		if(install_protected_partition_type_matches(type_guid))
+			return INSTALL_PARTITION_ALWAYS_DENY;
+		if(install_protected_partition_install_type_matches(type_guid))
+			return INSTALL_PARTITION_INSTALL_TARGET;
+	}
+	return INSTALL_PARTITION_NORMAL;
+}
+
+static inline bool install_protected_partition_authorized(const char *label,
+	size_t label_length,const install_partition_authorization *authorization
+){
+	int slot;
+	if(!authorization||!authorization->verified||!label)return false;
+	slot=install_protected_partition_slot(label,label_length);
+	if(slot>=0&&(authorization->active_slot<0||
+		authorization->active_slot==slot))return false;
+	for(size_t i=0;i<authorization->allow_label_count;i++)
+		if(authorization->allow_labels&&authorization->allow_labels[i]&&
+			install_protected_partition_name_equal(label,label_length,
+				authorization->allow_labels[i]))return true;
 	return false;
 }
 

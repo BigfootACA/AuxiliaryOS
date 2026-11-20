@@ -72,7 +72,8 @@ static install_writer_status validate_target(
 	identity.unique_guid=info->unique_guid;
 	deny.guids=options->unique_guids;
 	deny.count=options->unique_guid_count;
-	if(install_partition_check(&identity,&deny)<0)return INSTALL_WRITER_POLICY;
+	if(install_partition_check_authorized(&identity,&deny,
+		options->authorization)<0)return INSTALL_WRITER_POLICY;
 	return INSTALL_WRITER_OK;
 }
 

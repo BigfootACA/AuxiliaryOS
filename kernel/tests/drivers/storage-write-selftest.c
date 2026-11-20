@@ -192,9 +192,18 @@ static void test_shared_protected_policy(void){
 		!install_protected_partition_name_matches("userdata",8)&&
 		!install_protected_partition_name_matches("test_a",6),
 		"shared partition-name policy is length safe and canonical");
-	check(install_protected_partition_type_matches(boot_type)&&
-		!install_protected_partition_type_matches(safe_type),
-		"shared protected GPT type table is usable from the kernel");
+	check(!install_protected_partition_type_matches(boot_type)&&
+		install_protected_partition_install_type_matches(boot_type)&&
+		!install_protected_partition_type_matches(safe_type)&&
+		!install_protected_partition_install_type_matches(safe_type),
+		"shared GPT type tables separate firmware from install targets");
+	check(install_protected_partition_classify("persist",7,safe_type)==
+		INSTALL_PARTITION_ALWAYS_DENY&&
+		install_protected_partition_classify("boot_a",6,boot_type)==
+		INSTALL_PARTITION_INSTALL_TARGET&&
+		install_protected_partition_classify("userdata",8,safe_type)==
+		INSTALL_PARTITION_NORMAL,
+		"kernel and user space share the three policy classes");
 }
 
 static void write_phase(void){

@@ -35,6 +35,7 @@ typedef struct install_writer_options{
 	bool verify_readback;
 	const uint8_t *unique_guids;
 	size_t unique_guid_count;
+	const install_partition_authorization *authorization;
 	install_writer_progress_fn progress;
 	void *progress_opaque;
 }install_writer_options;
