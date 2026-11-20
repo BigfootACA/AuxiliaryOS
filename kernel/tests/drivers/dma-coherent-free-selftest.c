@@ -18,6 +18,7 @@
 #include <kernel/soc/iommu.h>
 #include <kernel/tests/selftest.h>
 #include <kernel/task/task-api.h>
+#include "../../drivers/usb/dwc3/dwc3-gadget/gadget-controller.h"
 
 #define COHERENT_TEST_PAGES 16U
 #define COHERENT_CACHE_SEEDS 128U
@@ -1374,6 +1375,101 @@ out:
 	return r;
 }
 
+static int dwc3_refuse_map(device *dev, uint64_t iova, size_t size)
+{
+	(void)dev;
+	(void)iova;
+	(void)size;
+	return EBUSY;
+}
+
+static int dwc3_bounce_case(struct coherent_test *test)
+{
+	device *dev = test->consumer_dev;
+	dwc3_gadget *gadget = zalloc(sizeof(*gadget));
+	uint8_t *buffer = mm_mem_alloc_align(PAGE_SIZE, 2 * PAGE_SIZE);
+	dwc3_ep *ep = NULL;
+	usb_request *request = NULL;
+	dma_addr_t dma;
+	unsigned int maps, unmaps;
+	int r = ENOMEM;
+
+	if (!gadget || !buffer)
+		goto out;
+	gadget->dma_dev = dev;
+	gadget->dev = dev;
+	gadget->address_width = 32;
+	ep = &gadget->eps[2];
+	ep->gadget = gadget;
+	ep->physical = 2;
+	request = dwc3_ep_alloc_request_op(&ep->ep);
+	if (!request)
+		goto out;
+	request->buf = buffer;
+	request->length = 24;
+	/* a reservation holds the streaming IOVA, as firmware's does on hardware */
+	dma_iommu_test_set_map_hook(dwc3_refuse_map);
+	require(test, dma_map_single(dev, buffer, request->length, DMA_TO_DEVICE) ==
+		UINT64_MAX && errno == EBUSY && !test->maps,
+		"a held streaming IOVA fails the map without exhausting IOVA");
+	memset(buffer, 0x36, PAGE_SIZE);
+	require(test, !dwc3_map_request(ep, dwc3_request_from_usb(request), true),
+		"DWC3 backs a reserved identity alias with a translated buffer");
+	dma = request->dma;
+	maps = test->maps;
+	unmaps = test->unmaps;
+	dwc3_unmap_request(gadget, dwc3_request_from_usb(request));
+	for (unsigned int i = 0; i < 32; i++) {
+		dwc3_request *dwc3 = dwc3_request_from_usb(request);
+		uint8_t marker = (uint8_t)i + 1;
+		bool in = i % 2;
+
+		request->length = in ? 24 : PAGE_SIZE;
+		request->actual = 0;
+		buffer[0] = marker;
+		buffer[1] = 0x36;
+		require(test, !dwc3_map_request(ep, dwc3, in) && request->dma == dma,
+			"requeue reuses the same IOVA across transfer lengths");
+		if (in)
+			require(test, *(uint8_t *)dwc3->dma_bounce == marker,
+				"IN submits the current payload from the retained buffer");
+		else {
+			memset(dwc3->dma_bounce, 0x52, 2);
+			request->actual = 1;
+		}
+		dwc3_unmap_request(gadget, dwc3);
+		require(test, !request->dma_mapped && !dwc3->mapped_owned &&
+			(in || (buffer[0] == 0x52 && buffer[1] == 0x36)),
+			"completion clears transfer ownership and copies only received bytes");
+	}
+	require(test, test->maps == maps && test->unmaps == unmaps,
+		"requeue leaves the allocator and provider mappings unchanged");
+	request->length = 2 * PAGE_SIZE;
+	request->actual = 0;
+	require(test, !dwc3_map_request(ep, dwc3_request_from_usb(request), false) &&
+		test->unmaps == unmaps + 1 &&
+		iommu_iova_to_phys_device(dev, request->dma + PAGE_SIZE) != UINT64_MAX,
+		"a larger request releases the old mapping and maps both pages");
+	dwc3_unmap_request(gadget, dwc3_request_from_usb(request));
+	dwc3_ep_free_request_op(&ep->ep, request);
+	request = NULL;
+	require(test, !dma_device_has_mappings(dev) &&
+		!iommu_find_iova_device(dev, 0x10000, 0x1ffff, 0x10000, &dma) &&
+		dma == 0x10000,
+		"freeing the request returns the full contiguous IOVA window");
+	r = 0;
+out:
+	dma_iommu_test_set_map_hook(NULL);
+	if (request) {
+		dwc3_unmap_request(gadget, dwc3_request_from_usb(request));
+		dwc3_ep_free_request_op(&ep->ep, request);
+	}
+	if (buffer)
+		mm_mem_free(buffer);
+	free(gadget);
+	return r;
+}
+
 static int coherent_run(unsigned int mode)
 {
 	struct coherent_test *test = zalloc(sizeof(*test));
@@ -1388,7 +1484,7 @@ static int coherent_run(unsigned int mode)
 	test->uncached = mode == 6 || mode == 8 || mode == 14;
 	test->scattered = mode >= 7 && mode < 10;
 	test->race = mode == 9;
-	test->windowed = (mode >= 11 && mode <= 13) || mode == 17;
+	test->windowed = (mode >= 11 && mode <= 13) || mode == 17 || mode == 20;
 	test->mixed = mode == 12 || mode == 17;
 	test->truncated = mode == 13;
 	test->payload_ownership = mode == 14;
@@ -1427,6 +1523,12 @@ static int coherent_run(unsigned int mode)
 		test->domain->core.aperture_start = 0x10000;
 		test->domain->core.aperture_end = 0x1ffff;
 		test->size = PAGE_SIZE;
+		if (mode == 20) {
+			require(test, !dma_set_coherent_mask(dev, UINT32_MAX),
+				"consumer coherent aperture fits the controller");
+			r = dwc3_bounce_case(test);
+			goto out;
+		}
 		require(test, !dma_set_mask_and_coherent(dev, UINT32_MAX),
 			"nested consumer has a 32-bit coherent mask");
 		if (test->truncated) {
@@ -1671,7 +1773,7 @@ static int dma_coherent_free_selftest(void)
 	if (!__atomic_compare_exchange_n(&coherent_running, &expected, true, false,
 					 __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
 		return EBUSY;
-	for (unsigned int mode = 0; mode <= 19; mode++) {
+	for (unsigned int mode = 0; mode <= 20; mode++) {
 		r = coherent_run(mode);
 		if (r)
 			break;

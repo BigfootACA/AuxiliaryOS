@@ -28,6 +28,10 @@ typedef struct dma_device_ops dma_device_ops;
 typedef struct dma_slave_config dma_slave_config;
 typedef struct dma_sg dma_sg;
 typedef struct dma_tx_state dma_tx_state;
+typedef int(*dma_iova_visitor)(void*context,uint64_t start,uint64_t end);
+
+extern int dma_iommu_visit_iova(const iommu_domain*domain,device*consumer,
+	dma_iova_visitor visit,void*context,uint64_t*pages);
 typedef dma_chan*(*dma_of_xlate_fn)(
 	dma_device*engine,const uint32_t*args,unsigned count
 );

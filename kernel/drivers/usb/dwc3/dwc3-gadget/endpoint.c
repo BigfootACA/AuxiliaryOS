@@ -659,6 +659,9 @@ usb_request*dwc3_ep_alloc_request_op(usb_ep*usb_ep){
 
 void dwc3_ep_free_request_op(usb_ep*usb_ep,usb_request*usb_request){
 	dwc3_request*request=dwc3_request_from_usb(usb_request);
+	int r;
 	if(!usb_ep||!request||request->dep!=dwc3_ep_from_usb(usb_ep)||usb_request->queued)return;
+	if((r=dwc3_free_request_bounce(request->dep->gadget,request)))
+		dev_warn(request->dep->gadget->dev,"DWC3 request DMA retirement failed: %s",strerror(r));
 	free(request);
 }

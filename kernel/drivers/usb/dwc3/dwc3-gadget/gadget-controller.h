@@ -306,12 +306,15 @@ struct dwc3_request{
 	dwc3_request*next;
 	dwc3_request*complete_next;
 	void*dma_bounce;
+	dma_addr_t bounce_dma;
+	size_t bounce_size;
 	size_t transfer_length;
 	unsigned data_trbs;
 	unsigned total_trbs;
 	int completion_status;
 	bool direction_in;
 	bool mapped_owned;
+	bool using_bounce;
 	bool started;
 };
 
@@ -479,6 +482,7 @@ extern void dwc3_pending_append(dwc3_ep*ep,dwc3_request*request);
 extern void dwc3_pending_remove(dwc3_ep*ep,dwc3_request*request);
 extern void dwc3_complete_append(dwc3_request**head,dwc3_request**tail,dwc3_request*request,int status,size_t actual);
 extern void dwc3_unmap_request(dwc3_gadget*g,dwc3_request*request);
+extern int dwc3_free_request_bounce(dwc3_gadget*g,dwc3_request*request);
 extern void dwc3_finish_requests(dwc3_gadget*g,dwc3_request*head);
 extern int dwc3_map_request(dwc3_ep*ep,dwc3_request*request,bool direction_in);
 extern int dwc3_dep_command_locked(dwc3_ep*ep,uint32_t command,uint32_t parameter0,uint32_t parameter1,uint32_t parameter2);

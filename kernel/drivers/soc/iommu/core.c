@@ -5,6 +5,8 @@
  */
 
 #include"iommu-core.h"
+#include<kernel/core/cmdline.h>
+#include<kernel/core/initdata.h>
 
 typedef struct parsed_iommu parsed_iommu;
 
@@ -629,18 +631,13 @@ static int consumer_reserved_iova_load(device*consumer,iommu_attachment*attachme
 	return 0;
 }
 
-static int consumer_reserved_iova_next(
-	const iommu_attachment*attachment,uint64_t start,size_t size,uint64_t*next
+static int consumer_reserved_iova_visit(
+	const iommu_attachment*attachment,dma_iova_visitor visit,void*context
 ){
 	for(size_t i=0;i<attachment->dt_reserved_count;i++){
-		uint64_t base=attachment->dt_reserved[i][0];
-		uint64_t last=attachment->dt_reserved[i][1];
-
-		if(base<=start+size-1&&last>=start){
-			if(last==UINT64_MAX)
-				return ENOSPC;
-			*next=MAX(*next,last+1);
-		}
+		int r=visit(context,attachment->dt_reserved[i][0],attachment->dt_reserved[i][1]);
+		if(r)
+			return r;
 	}
 	return attachment->dt_reserved_error;
 }
@@ -741,26 +738,159 @@ void iommu_mapping_release(iommu_iova_claim*claim){
 	spinlock_unlock_irqrestore(&iommu_lock,flags);
 }
 
-int iommu_reserved_iova_next(const iommu_domain*domain,uint64_t start,size_t size,uint64_t*next){
+static int iommu_reserved_iova_visit(const iommu_domain*domain,dma_iova_visitor visit,void*context){
 	uintn_t flags;
 	int r=0;
 
-	*next=start;
 	flags=spinlock_lock_irqsave(&iommu_lock);
 	for(iommu_iova_reservation*region=iommu_reservations;region;region=region->global_next){
-		if(region->owner->domain!=domain||region->start>start+size-1U||region->end<start)continue;
-		if(region->end==UINT64_MAX){r=ENOSPC;break;}
-		*next=MAX(*next,region->end+1U);
+		if(region->owner->domain!=domain)continue;
+		if((r=visit(context,region->start,region->end)))break;
 	}
 	for(iommu_attachment*a=iommu_attachments;a;a=a->next){
 		if(r)break;
 		if(a->domain!=domain)continue;
-		r=consumer_reserved_iova_next(a,start,size,next);
+		r=consumer_reserved_iova_visit(a,visit,context);
 		if(r)break;
 	}
 	spinlock_unlock_irqrestore(&iommu_lock,flags);
 	return r;
 }
+
+struct iova_skip{
+	uint64_t start,end,*next;
+};
+
+static int iommu_iova_skip(void*context,uint64_t start,uint64_t end){
+	struct iova_skip*skip=context;
+	if(start>skip->end||end<skip->start)return 0;
+	if(end==UINT64_MAX)return ENOSPC;
+	*skip->next=MAX(*skip->next,end+1U);
+	return 0;
+}
+
+int iommu_reserved_iova_next(const iommu_domain*domain,uint64_t start,size_t size,uint64_t*next){
+	struct iova_skip skip={.start=start,.end=start+size-1U,.next=next};
+	*next=start;
+	return iommu_reserved_iova_visit(domain,iommu_iova_skip,&skip);
+}
+
+static bool iommu_dma_stats;
+
+REGISTER_CMDLINE(iommu_dma_stats){
+	.key="iommu_dma_stats=",.type=cmd_cb_bool,.target.boolean=&iommu_dma_stats,
+	.val_len=sizeof(iommu_dma_stats),
+};
+
+struct iova_range{
+	uint64_t start,end;
+};
+
+struct iova_sample{
+	struct iova_range*ranges;
+	size_t count,capacity;
+};
+
+static int iommu_iova_collect(void*context,uint64_t start,uint64_t end){
+	struct iova_sample*sample=context;
+	if(sample->count<sample->capacity)
+		sample->ranges[sample->count]=(struct iova_range){start,end};
+	sample->count++;
+	return 0;
+}
+
+static void iommu_iova_sift(struct iova_range*ranges,size_t root,size_t count){
+	struct iova_range range=ranges[root];
+	while(root<count/2U){
+		size_t child=root*2U+1U;
+		if(child+1U<count&&ranges[child].start<ranges[child+1U].start)child++;
+		if(range.start>=ranges[child].start)break;
+		ranges[root]=ranges[child];
+		root=child;
+	}
+	ranges[root]=range;
+}
+
+static void iommu_iova_sort(struct iova_range*ranges,size_t count){
+	for(size_t i=count/2U;i;i--)iommu_iova_sift(ranges,i-1U,count);
+	while(count>1U){
+		struct iova_range first=ranges[0];
+		ranges[0]=ranges[--count];
+		ranges[count]=first;
+		iommu_iova_sift(ranges,0,count);
+	}
+}
+
+static uint64_t iommu_iova_largest_gap(struct iova_sample*sample,uint64_t start,uint64_t end){
+	uint64_t largest=0;
+	if(start>end||start>UINT64_MAX-(PAGE_SIZE-1U))return 0;
+	start=round_up(start,PAGE_SIZE);
+	iommu_iova_sort(sample->ranges,sample->count);
+	for(size_t i=0;i<sample->count;i++){
+		struct iova_range*p=&sample->ranges[i];
+		uint64_t first=round_down(p->start,PAGE_SIZE);
+		if(first>end)break;
+		if(first>start)largest=MAX(largest,first-start);
+		if(p->end>=end||p->end>UINT64_MAX-PAGE_SIZE)return largest;
+		start=MAX(start,round_down(p->end,PAGE_SIZE)+PAGE_SIZE);
+	}
+	if(start<=end)largest=MAX(largest,round_down(end-start+1U,PAGE_SIZE));
+	return largest;
+}
+
+static void iommu_dma_report(iommu_attachment*a,struct iova_sample*sample){
+	iommu_domain*domain=a->domain;
+	device*dev=a->consumer;
+	uint64_t pages=0,largest;
+	uint64_t limit=dev->coherent_dma_mask?:UINT64_MAX;
+	int r;
+
+	if(domain->dma_direct||a->rollback_failed)return;
+	for(unsigned retry=0;retry<3;retry++){
+		sample->count=0;
+		r=iommu_reserved_iova_visit(domain,iommu_iova_collect,sample);
+		if(r)break;
+		dma_iommu_visit_iova(domain,dev,iommu_iova_collect,sample,&pages);
+		if(sample->count<=sample->capacity){
+			largest=iommu_iova_largest_gap(sample,MAX(domain->aperture_start,PAGE_SIZE),
+				MIN(domain->aperture_end,limit));
+			dev_debug(dev,"IOMMU DMA domain=%p iova_bytes=%"FMT_U64" page_mappings=%"FMT_U64
+				 " largest_dma_gap=%"FMT_U64,domain,pages*PAGE_SIZE,pages,largest);
+			return;
+		}
+		if(sample->count>SIZE_MAX/sizeof(*sample->ranges))break;
+		struct iova_range*ranges=realloc(sample->ranges,sample->count*sizeof(*ranges));
+		if(!ranges)break;
+		sample->ranges=ranges;
+		sample->capacity=sample->count;
+	}
+	dev_debug(dev,"IOMMU DMA domain=%p statistics unavailable",domain);
+}
+
+static int iommu_dma_stats_worker(void*arg){
+	struct iova_sample sample={0};
+	(void)arg;
+	for(;;){
+		task_msleep(30000);
+		if(mutex_lock(&iommu_lifecycle_lock))continue;
+		for(iommu_attachment*a=iommu_attachments;a;a=a->next)
+			iommu_dma_report(a,&sample);
+		mutex_unlock(&iommu_lifecycle_lock);
+	}
+	return 0;
+}
+
+static void iommu_dma_stats_init(void){
+	task*worker;
+	if(!iommu_dma_stats)return;
+	worker=task_create_kernel("iommu-dma-stats",iommu_dma_stats_worker,NULL);
+	if(worker&&task_start(worker)){
+		task_free(worker);
+		worker=NULL;
+	}
+	if(!worker)log_warn("IOMMU DMA statistics worker could not start");
+}
+REGISTER_TASK_INIT(iommu_dma_stats_init);
 
 static int dma_geometry(of_node*binding,iommu_domain*domain){
 	fdt tree=of_node_get_fdt(binding);

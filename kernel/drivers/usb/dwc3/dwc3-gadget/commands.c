@@ -156,12 +156,11 @@ void dwc3_unmap_request(dwc3_gadget*g,dwc3_request*request){
 	dma_direction direction;
 	if(!request||!request->request.dma_mapped||!request->request.length)return;
 	direction=dwc3_request_dma_direction(request);
-	if(request->dma_bounce){
+	if(request->using_bounce){
 		dma_sync_single_for_cpu(g->dma_dev,request->request.dma,request->request.length,direction);
 		if(!request->direction_in&&request->request.actual)
 			memcpy(request->request.buf,request->dma_bounce,request->request.actual);
-		dma_free_coherent(g->dma_dev,request->request.length,request->dma_bounce,request->request.dma);
-		request->dma_bounce=NULL;
+		request->using_bounce=false;
 		request->request.dma=UINT64_MAX;
 		request->request.dma_mapped=false;
 	}else if(request->mapped_owned){
@@ -170,6 +169,39 @@ void dwc3_unmap_request(dwc3_gadget*g,dwc3_request*request){
 		request->request.dma_mapped=false;
 	}else dma_sync_single_for_cpu(g->dma_dev,request->request.dma,request->request.length,direction);
 	request->mapped_owned=false;
+}
+
+int dwc3_free_request_bounce(dwc3_gadget*g,dwc3_request*request){
+	int r;
+	if(!request->dma_bounce)return 0;
+	/* A failed DMA retirement must be retried before reusing the buffer. */
+	r=dma_free_coherent_checked(g->dma_dev,request->bounce_size,request->dma_bounce,request->bounce_dma);
+	request->bounce_size=0;
+	if(!r)request->dma_bounce=NULL;
+	return r;
+}
+
+static int dwc3_map_request_bounce(dwc3_gadget*g,dwc3_request*request,dma_direction direction){
+	size_t length=request->request.length;
+	int r;
+	if(length>request->bounce_size){
+		if(length>SIZE_MAX-(PAGE_SIZE-1))RET(EOVERFLOW);
+		if((r=dwc3_free_request_bounce(g,request)))RET(r);
+		errno=0;
+		request->dma_bounce=dma_alloc_coherent(g->dma_dev,length,&request->bounce_dma);
+		if(!request->dma_bounce)RET(errno?:ENOMEM);
+		if(!dwc3_dma_fits(g,request->bounce_dma,length)){
+			(void)dwc3_free_request_bounce(g,request);
+			RET(EOVERFLOW);
+		}
+		request->bounce_size=round_up(length,PAGE_SIZE);
+	}
+	if(request->direction_in)memcpy(request->dma_bounce,request->request.buf,length);
+	dma_sync_single_for_device(g->dma_dev,request->bounce_dma,length,direction);
+	request->request.dma=request->bounce_dma;
+	request->request.dma_mapped=true;
+	request->using_bounce=true;
+	return 0;
 }
 
 void dwc3_finish_requests(dwc3_gadget*g,dwc3_request*head){
@@ -200,26 +232,18 @@ int dwc3_map_request(dwc3_ep*ep,dwc3_request*request,bool direction_in){
 		dma_sync_single_for_device(g->dma_dev,request->request.dma,request->request.length,direction);
 		return 0;
 	}
+	if(request->dma_bounce){
+		if(__atomic_load_n(&g->dma_dev->dma_stopped,__ATOMIC_ACQUIRE))RET(ESHUTDOWN);
+		return dwc3_map_request_bounce(g,request,direction);
+	}
 	request->request.dma=dma_map_single(g->dma_dev,request->request.buf,request->request.length,direction);
 	if (request->request.dma == UINT64_MAX) {
 		int error = errno ?: EIO;
 
 		if((error==EBUSY||error==ENOSPC)&&
 			iommu_device_is_attached(g->dma_dev)&&!iommu_device_dma_direct(g->dma_dev)){
-			request->dma_bounce=dma_alloc_coherent(g->dma_dev,request->request.length,&request->request.dma);
-			if(request->dma_bounce){
-				if(!dwc3_dma_fits(g,request->request.dma,request->request.length)){
-					dma_free_coherent(g->dma_dev,request->request.length,request->dma_bounce,request->request.dma);
-					request->dma_bounce=NULL;
-					request->request.dma=UINT64_MAX;
-					RET(EOVERFLOW);
-				}
-				request->request.actual=0;
-				if(direction_in)memcpy(request->dma_bounce,request->request.buf,request->request.length);
-				dma_sync_single_for_device(g->dma_dev,request->request.dma,request->request.length,direction);
-				request->request.dma_mapped=true;
-				return 0;
-			}
+			error=dwc3_map_request_bounce(g,request,direction);
+			if(!error)return 0;
 		}
 		dev_warn(g->dev, "DWC3 DMA map failed: ep %u direction %u length %"FMT_S" errno %d (%s)",
 			 ep->physical, (unsigned int)direction, request->request.length,

@@ -90,6 +90,20 @@ static dma_iommu_page*dma_iommu_hash[1024];
 static spinlock dma_coherent_lock=spinlock_initiator;
 static dma_coherent_mapping*dma_coherent_mappings;
 
+int dma_iommu_visit_iova(const iommu_domain*domain,device*consumer,
+	dma_iova_visitor visit,void*context,uint64_t*pages){
+	uintn_t flags=spinlock_lock_irqsave(&dma_iommu_lock);
+	int r=0;
+	*pages=0;
+	for(dma_iommu_page*p=dma_iommu_pages;p;p=p->next){
+		if(p->domain!=domain)continue;
+		if(p->dev==consumer)(*pages)++;
+		if((r=visit(context,p->iova,p->iova+PAGE_SIZE-1U)))break;
+	}
+	spinlock_unlock_irqrestore(&dma_iommu_lock,flags);
+	return r;
+}
+
 static bool range_contains(uint64_t base,size_t span,uint64_t at,size_t size);
 static int dma_coherent_retire(dma_coherent_mapping *mapping);
 static int dma_noncontiguous_unmap(dma_coherent_mapping *mapping);
@@ -483,6 +497,14 @@ static void dma_iommu_page_free(dma_iommu_page*page){
 	if(__atomic_sub_fetch(&batch->live,1U,__ATOMIC_ACQ_REL)==0)free(batch);
 }
 
+static int dma_iommu_check_identity(const iommu_domain*domain,uint64_t start,size_t size){
+	uint64_t next;
+	int r=iommu_reserved_iova_next(domain,start,size,&next);
+	/* A reservation reaching the end of the address space still just blocks this alias. */
+	if(r==ENOSPC||(!r&&next!=start))return EBUSY;
+	return r;
+}
+
 static int dma_iommu_map_page(
 	device*dev,uint64_t iova,uint64_t paddr,unsigned prot
 ){
@@ -492,12 +514,10 @@ static int dma_iommu_map_page(
 	int r;
 	for(;;){
 		flags=spinlock_lock_irqsave(&dma_iommu_lock);
-		uint64_t next;
-		r=iommu_reserved_iova_next(domain,iova,PAGE_SIZE,&next);
-		if(r||next!=iova){
+		if((r=dma_iommu_check_identity(domain,iova,PAGE_SIZE))){
 			spinlock_unlock_irqrestore(&dma_iommu_lock,flags);
 			free(allocated);
-			return r?:EBUSY;
+			return r;
 		}
 		for(page=*dma_iommu_bucket(iova);page;page=page->hash_next)
 			if(page->reserved&&page->domain==domain&&page->iova==iova)break;
@@ -698,13 +718,11 @@ static int dma_iommu_map_batch(device*dev,uint64_t start,size_t size,unsigned pr
 	batch->iova=start;
 	batch->size=size;
 	flags=spinlock_lock_irqsave(&dma_iommu_lock);
-	uint64_t next;
-	r=iommu_reserved_iova_next(domain,start,size,&next);
-	if(r||next!=start){
+	if((r=dma_iommu_check_identity(domain,start,size))){
 		spinlock_unlock_irqrestore(&dma_iommu_lock,flags);
 		free(batch);
 		*used=true;
-		return r?:EBUSY;
+		return r;
 	}
 	if(!dma_iommu_range_available_locked(dev,domain,start,count)){
 		spinlock_unlock_irqrestore(&dma_iommu_lock,flags);
