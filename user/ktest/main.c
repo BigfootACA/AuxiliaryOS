@@ -9069,7 +9069,17 @@ static void test_ufs_write_image(void){
 		"if cat /tmp/ufs-big | /bin/write-image -q -o 25165824 - "
 		"/dev/disk/by-partlabel/ufs-b; then exit 10; fi; "
 		"if /bin/write-image -q -o 0 /tmp/ufs-src /dev/disk/by-partlabel/ufs-err; then exit 11; fi; "
-		"if /bin/write-image -q -o 0 /tmp/ufs-src /dev/disk/by-partlabel/ufs-full; then exit 12; fi";
+		"if /bin/write-image -q -o 0 /tmp/ufs-src /dev/disk/by-partlabel/ufs-full; then exit 12; fi; "
+		"dd if=/dev/disk/by-partlabel/ufs-err2 bs=4096 count=512 2>/dev/null | cksum > /tmp/ufs-err2-before || exit 15; "
+		"if out=$(/bin/write-image -q -o 0 /tmp/ufs-src /dev/disk/by-partlabel/ufs-err2 2>&1); then exit 16; fi; "
+		"echo \"err2: $out\"; echo \"$out\" | grep -q 'original range restored' || exit 17; "
+		"dd if=/dev/disk/by-partlabel/ufs-err2 bs=4096 count=512 2>/dev/null | cksum > /tmp/ufs-err2-after || exit 18; "
+		"cmp -s /tmp/ufs-err2-before /tmp/ufs-err2-after || exit 19; "
+		"dd if=/dev/disk/by-partlabel/ufs-full2 bs=4096 count=512 2>/dev/null | cksum > /tmp/ufs-full2-before || exit 20; "
+		"if out=$(/bin/write-image -q -o 0 /tmp/ufs-src /dev/disk/by-partlabel/ufs-full2 2>&1); then exit 21; fi; "
+		"echo \"full2: $out\"; echo \"$out\" | grep -q 'original range restored' || exit 22; "
+		"dd if=/dev/disk/by-partlabel/ufs-full2 bs=4096 count=512 2>/dev/null | cksum > /tmp/ufs-full2-after || exit 23; "
+		"cmp -s /tmp/ufs-full2-before /tmp/ufs-full2-after || exit 24";
 	run_toolbox_regression(script,"ufs-write-image",
 		"start UFS image writer regressions",
 		"UFS image writer streams, verifies, bounds and writes unaligned images");

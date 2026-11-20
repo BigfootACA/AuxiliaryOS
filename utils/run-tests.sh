@@ -466,6 +466,10 @@ ROFS_DISK="$LOGDIR/rofs-regression.img"
 	UFS_ERR_CONF="$LOGDIR/ufs-err.conf"
 	UFS_FULL_DISK="$LOGDIR/ufs-full.img"
 	UFS_FULL_CONF="$LOGDIR/ufs-full.conf"
+	UFS_ERR2_DISK="$LOGDIR/ufs-err2.img"
+	UFS_ERR2_CONF="$LOGDIR/ufs-err2.conf"
+	UFS_FULL2_DISK="$LOGDIR/ufs-full2.img"
+	UFS_FULL2_CONF="$LOGDIR/ufs-full2.conf"
 
 # ---------------------------------------------------------------- device tree
 #
@@ -661,6 +665,7 @@ run_case(){
 		efi-nv-smp1)memory=256;;
 		efi-el1-vhe-smp4)memory=256;limit=240;;
 		ff-handheld-smoke)memory=512;;
+		ufs-write-smp1|ufs-write-persist-smp1|ufs-write-bench-smp1|ufs-write-lun-smp1)memory=512;;
 		all-smp1|all-kernel-smp1|ipcbus)memory=512;;
 		esysmgr|fork-stress|bugreport)memory=512;;
 		fuse)memory=256;;
@@ -739,12 +744,16 @@ run_case(){
 		extra="$extra -drive if=none,file=$UFS_RO_DISK,format=raw,readonly=on,id=ufsro"
 		extra="$extra -drive if=none,file=blkdebug:$UFS_ERR_CONF:$UFS_ERR_DISK,format=raw,id=ufserr"
 		extra="$extra -drive if=none,file=blkdebug:$UFS_FULL_CONF:$UFS_FULL_DISK,format=raw,id=ufsfull"
+		extra="$extra -drive if=none,file=blkdebug:$UFS_ERR2_CONF:$UFS_ERR2_DISK,format=raw,id=ufserr2"
+		extra="$extra -drive if=none,file=blkdebug:$UFS_FULL2_CONF:$UFS_FULL2_DISK,format=raw,id=ufsfull2"
 		extra="$extra -device ufs,id=ufs0"
 		extra="$extra -device ufs-lu,bus=ufs0,drive=ufslu0,lun=0"
 		extra="$extra -device ufs-lu,bus=ufs0,drive=ufslu1,lun=1"
 		extra="$extra -device ufs-lu,bus=ufs0,drive=ufsro,lun=2"
 		extra="$extra -device ufs-lu,bus=ufs0,drive=ufserr,lun=3"
 		extra="$extra -device ufs-lu,bus=ufs0,drive=ufsfull,lun=4"
+		extra="$extra -device ufs-lu,bus=ufs0,drive=ufserr2,lun=5"
+		extra="$extra -device ufs-lu,bus=ufs0,drive=ufsfull2,lun=6"
 	fi
 	if [ "$name" = gui-app-host ];then
 		extra="$extra -device virtio-tablet-pci"

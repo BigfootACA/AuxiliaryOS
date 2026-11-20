@@ -36,3 +36,31 @@ cat >"$out/ufs-full.conf" <<'EOF'
 event = "write_aio"
 errno = "28"
 EOF
+
+truncate -s 64M "$out/ufs-err2.img"
+printf 'label: gpt\nstart=256,size=8192,name="ufs-err2"\n' |
+	sfdisk --quiet --sector-size 4096 "$out/ufs-err2.img"
+dd if=/dev/zero bs=1M count=32 2>/dev/null | tr '\000' '\132' |
+	dd of="$out/ufs-err2.img" bs=1M seek=1 conv=notrunc 2>/dev/null
+
+cat >"$out/ufs-err2.conf" <<'EOF2'
+[inject-error]
+event = "write_aio"
+errno = "5"
+sector = "2048"
+once = "on"
+EOF2
+
+truncate -s 64M "$out/ufs-full2.img"
+printf 'label: gpt\nstart=256,size=8192,name="ufs-full2"\n' |
+	sfdisk --quiet --sector-size 4096 "$out/ufs-full2.img"
+dd if=/dev/zero bs=1M count=32 2>/dev/null | tr '\000' '\132' |
+	dd of="$out/ufs-full2.img" bs=1M seek=1 conv=notrunc 2>/dev/null
+
+cat >"$out/ufs-full2.conf" <<'EOF2'
+[inject-error]
+event = "write_aio"
+errno = "28"
+sector = "2048"
+once = "on"
+EOF2
