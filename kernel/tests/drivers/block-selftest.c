@@ -791,6 +791,98 @@ static void block_test_bio_completion_order(void){
 	block_test_bio_completion_order_case(true);
 }
 
+typedef struct block_virtio_sync_test{
+	completion driver_done,callback_entered,callback_release,wait_done;
+	bio request;
+	bool wait_returned;
+	int result;
+}block_virtio_sync_test;
+
+static void block_virtio_sync_end_io(bio*b){
+	block_virtio_sync_test*test=b?b->private:NULL;
+	if(!test)return;
+	complete(&test->driver_done);
+	complete(&test->callback_entered);
+	while(wait_for_completion(&test->callback_release))task_yield();
+}
+
+static int block_virtio_sync_waiter(void*data){
+	block_virtio_sync_test*test=data;
+	test->result=virtio_blk_sync_wait(&test->request,&test->driver_done);
+	__atomic_store_n(&test->wait_returned,true,__ATOMIC_RELEASE);
+	complete(&test->wait_done);
+	return 0;
+}
+
+static int block_virtio_sync_complete(void*data){
+	block_virtio_sync_test*test=data;
+	bio_endio(&test->request,0);
+	return 0;
+}
+
+static void block_test_virtio_sync_completion(void){
+	block_virtio_sync_test*test=zalloc(sizeof(*test));
+	task*waiter=NULL,*complete_task=NULL;
+	bool waiter_started=false,complete_started=false;
+	uint64_t deadline;
+	int code;
+	if(!test){
+		check(false,"allocate a VirtIO synchronous BIO fixture");
+		return;
+	}
+	completion_init(&test->driver_done,"virtio-sync-driver-done");
+	completion_init(&test->callback_entered,"virtio-sync-callback-entered");
+	completion_init(&test->callback_release,"virtio-sync-callback-release");
+	completion_init(&test->wait_done,"virtio-sync-wait-done");
+	test->request=(bio){
+		.private=test,.end_io=block_virtio_sync_end_io,
+	};
+	completion_init(&test->request.done,"virtio-sync-bio-done");
+	waiter=task_create_kernel_ex("virtio-sync-waiter",
+		block_virtio_sync_waiter,test,TASK_PRIORITY_DEFAULT,false);
+	if(!waiter||task_start(waiter)){
+		check(false,"start VirtIO synchronous BIO waiter");
+		goto out;
+	}
+	waiter_started=true;
+	complete_task=task_create_kernel_ex("virtio-sync-complete",
+		block_virtio_sync_complete,test,TASK_PRIORITY_DEFAULT,false);
+	if(!complete_task||task_start(complete_task)){
+		check(false,"start VirtIO synchronous BIO completion");
+		goto out;
+	}
+	complete_started=true;
+	while(wait_for_completion(&test->callback_entered))task_yield();
+	deadline=timer_read_milliseconds()+20U;
+	while(!__atomic_load_n(&test->wait_returned,__ATOMIC_ACQUIRE)&&
+		timer_read_milliseconds()<deadline)task_yield();
+	check(!__atomic_load_n(&test->wait_returned,__ATOMIC_ACQUIRE),
+		"VirtIO sync caller waits for final BIO completion after end_io");
+	complete(&test->callback_release);
+	while(wait_for_completion(&test->wait_done))task_yield();
+	if(complete_started){
+		task_join(complete_task,&code);
+		complete_started=false;
+	}
+	if(waiter_started){
+		task_join(waiter,&code);
+		waiter_started=false;
+	}
+	check(!test->result&&test->request.status==0,
+		"VirtIO synchronous BIO returns its final status");
+out:
+	if(complete_started){
+		complete(&test->callback_release);
+		task_join(complete_task,&code);
+	}
+	if(waiter_started){
+		complete(&test->driver_done);
+		complete(&test->callback_release);
+		task_join(waiter,&code);
+	}
+	free(test);
+}
+
 static int block_test_remove_disk(gendisk*disk){
 	int r=EBUSY;
 	for(unsigned attempt=0;attempt<100;attempt++){
@@ -2264,6 +2356,7 @@ static void block_selftest(void){
 	block_test_gpt_4096();
 	block_test_identity_lifetime();
 	block_test_bio_completion_order();
+	block_test_virtio_sync_completion();
 	block_test_partition_lifetime();
 	block_test_bio_durability();
 	block_test_loop_flush();

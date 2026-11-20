@@ -14,6 +14,8 @@ extern int virtio_blk_hwkm_transform(request_queue*queue,const bio*b,
 #include<errno.h>
 #include<stddef.h>
 #include<stdint.h>
+#include<kernel/storage/block.h>
+#include<kernel/task/sync.h>
 
 #define VIRTIO_BLK_T_IN 0U
 #define VIRTIO_BLK_T_OUT 1U
@@ -21,5 +23,6 @@ extern int virtio_blk_hwkm_transform(request_queue*queue,const bio*b,
 #define VIRTIO_BLK_T_GET_ID 8U
 
 extern int virtio_blk_validate_used(uint32_t type,uint32_t used,size_t bytes);
+extern int virtio_blk_sync_wait(bio*b,completion*driver_done);
 
 #endif

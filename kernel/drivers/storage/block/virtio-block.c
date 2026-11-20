@@ -323,6 +323,13 @@ static void vblk_sync_end_io(bio*b){
 	if(done)complete(done);
 }
 
+int virtio_blk_sync_wait(bio*b,completion*driver_done){
+	if(!b||!driver_done)RET(EINVAL);
+	while(wait_for_completion(driver_done)!=0)task_yield();
+	while(wait_for_completion(&b->done)!=0)task_yield();
+	return b->status;
+}
+
 static int vblk_submit_sync(virtio_blk*blk,bio*b,uint32_t type){
 	completion done;
 	vblk_request*request;
@@ -331,10 +338,8 @@ static int vblk_submit_sync(virtio_blk*blk,bio*b,uint32_t type){
 	completion_init(&b->done,"virtio-blk-bio");
 	b->private=&done,b->end_io=vblk_sync_end_io;
 	if(!(request=vblk_submit_req(blk,b,type,&r)))return r;
-	if(!sched_is_enabled())return vblk_poll_request(blk,request);
-	while(wait_for_completion(&done)!=0)task_yield();
-	while(wait_for_completion(&b->done)!=0)task_yield();
-	return b->status;
+	if(!sched_is_enabled())(void)vblk_poll_request(blk,request);
+	return virtio_blk_sync_wait(b,&done);
 }
 
 static int vblk_submit(gendisk*d,bio*b){
