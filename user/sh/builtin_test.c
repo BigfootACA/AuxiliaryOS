@@ -8,23 +8,43 @@
 
 static bool unary(const char*operator,const char*operand,bool*known){
 	struct stat info;
+	char*end;
+	long fd;
 	*known=true;
 	if(!strcmp(operator,"-n"))return operand[0]!=0;
 	if(!strcmp(operator,"-z"))return operand[0]==0;
-	if(!strcmp(operator,"-e"))return stat(operand,&info)==0;
-	if(!strcmp(operator,"-d"))
-		return stat(operand,&info)==0&&S_ISDIR(info.st_mode);
-	if(!strcmp(operator,"-f"))
-		return stat(operand,&info)==0&&S_ISREG(info.st_mode);
+	if(!strcmp(operator,"-t")){
+		if(!operand[0])return false;
+		errno=0;
+		fd=strtol(operand,&end,10);
+		return !errno&&!*end&&fd>=0&&(long)(int)fd==fd&&isatty((int)fd);
+	}
 	if(!strcmp(operator,"-L")||!strcmp(operator,"-h"))
 		return lstat(operand,&info)==0&&S_ISLNK(info.st_mode);
-	if(!strcmp(operator,"-r"))return stat(operand,&info)==0&&
-		(info.st_mode&(S_IRUSR|S_IRGRP|S_IROTH));
-	if(!strcmp(operator,"-w"))return stat(operand,&info)==0&&
-		(info.st_mode&(S_IWUSR|S_IWGRP|S_IWOTH));
-	if(!strcmp(operator,"-x"))return stat(operand,&info)==0&&
-		(info.st_mode&(S_IXUSR|S_IXGRP|S_IXOTH));
-	if(!strcmp(operator,"-s"))return stat(operand,&info)==0&&info.st_size>0;
+	if(!strcmp(operator,"-r"))return faccessat(
+		AT_FDCWD,operand,R_OK,AT_EACCESS)==0;
+	if(!strcmp(operator,"-w"))return faccessat(
+		AT_FDCWD,operand,W_OK,AT_EACCESS)==0;
+	if(!strcmp(operator,"-x"))return faccessat(
+		AT_FDCWD,operand,X_OK,AT_EACCESS)==0;
+	if(strcmp(operator,"-b")&&strcmp(operator,"-c")&&strcmp(operator,"-d")&&
+		strcmp(operator,"-e")&&strcmp(operator,"-f")&&strcmp(operator,"-g")&&
+		strcmp(operator,"-p")&&strcmp(operator,"-s")&&strcmp(operator,"-S")&&
+		strcmp(operator,"-u")){
+		*known=false;
+		return false;
+	}
+	if(stat(operand,&info)<0)return false;
+	if(!strcmp(operator,"-b"))return S_ISBLK(info.st_mode);
+	if(!strcmp(operator,"-c"))return S_ISCHR(info.st_mode);
+	if(!strcmp(operator,"-d"))return S_ISDIR(info.st_mode);
+	if(!strcmp(operator,"-e"))return true;
+	if(!strcmp(operator,"-f"))return S_ISREG(info.st_mode);
+	if(!strcmp(operator,"-g"))return info.st_mode&S_ISGID;
+	if(!strcmp(operator,"-p"))return S_ISFIFO(info.st_mode);
+	if(!strcmp(operator,"-s"))return info.st_size>0;
+	if(!strcmp(operator,"-S"))return S_ISSOCK(info.st_mode);
+	if(!strcmp(operator,"-u"))return info.st_mode&S_ISUID;
 	*known=false;
 	return false;
 }

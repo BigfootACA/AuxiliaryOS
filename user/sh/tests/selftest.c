@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"../sh.h"
+#include<pty.h>
+#include<sys/socket.h>
+#include<sys/un.h>
 
 #define OUTPUT_SIZE 8192
 
@@ -568,6 +571,228 @@ static void multiple_wait_tests(void){
 		"test -f /tmp/sh-multi-wait && echo \"$status\"","7\n",0);
 }
 
+#define FILE_TEST_ROOT "/tmp/sh-test-file-types"
+#define FILE_TEST_PATH(name) FILE_TEST_ROOT "/" name
+
+static bool create_file_test_file(const char*name,const char*contents,mode_t mode){
+	char path[128];
+	FILE*file;
+	snprintf(path,sizeof(path),"%s/%s",FILE_TEST_ROOT,name);
+	if(!(file=fopen(path,"w")))return false;
+	if(contents&&fputs(contents,file)<0){fclose(file);return false;}
+	if(fclose(file)<0)return false;
+	return chmod(path,mode)==0;
+}
+
+static bool remove_file_test_fixtures(void){
+	static const char*files[]={
+		"regular","empty","setgid","setuid",
+		"readable","unreadable","writable","readonly",
+		"executable","noexec","block","fifo","fifo-link","block-link","char-link",
+		"directory-link","regular-link","dangling-link","setgid-link",
+		"setuid-link","readable-link","writable-link","executable-link",
+		"socket","socket-link","effective-none","uid-r-allow","uid-r-real",
+		"uid-w-allow","uid-w-real","uid-x-allow","uid-x-real",
+		"gid-r-allow","gid-r-real","gid-w-allow","gid-w-real",
+		"gid-x-allow","gid-x-real",
+	};
+	char path[128];
+	bool clean=true;
+	for(size_t index=0;index<SH_ARRAY_SIZE(files);index++){
+		snprintf(path,sizeof(path),"%s/%s",FILE_TEST_ROOT,files[index]);
+		if(unlink(path)<0&&errno!=ENOENT)clean=false;
+	}
+	if(rmdir(FILE_TEST_PATH("directory"))<0&&errno!=ENOENT)clean=false;
+	if(rmdir(FILE_TEST_ROOT)<0&&errno!=ENOENT)clean=false;
+	return clean;
+}
+
+static void expect_unary_test(
+	const char*name,const char*operator,const char*operand,int expected
+){
+	static script_result result;
+	char script[256];
+	bool ok=snprintf(script,sizeof(script),"test %s %s",operator,operand)>0;
+	ok=ok&&run_script(script,&result)==0;
+	check(ok&&result.status==expected,name,&result);
+}
+
+static void file_test_tests(void){
+	typedef struct unary_test{
+		const char*operator,*value,*false_value,*missing_value;
+	}unary_test;
+	static const unary_test tests[]={
+		{"-b",FILE_TEST_PATH("block-link"),FILE_TEST_PATH("regular"),FILE_TEST_PATH("missing")},
+		{"-c","/dev/null",FILE_TEST_PATH("regular"),FILE_TEST_PATH("missing")},
+		{"-d",FILE_TEST_PATH("directory-link"),FILE_TEST_PATH("regular"),FILE_TEST_PATH("missing")},
+		{"-e",FILE_TEST_PATH("regular-link"),FILE_TEST_PATH("dangling-link"),FILE_TEST_PATH("missing")},
+		{"-f",FILE_TEST_PATH("regular-link"),FILE_TEST_PATH("directory"),FILE_TEST_PATH("missing")},
+		{"-g",FILE_TEST_PATH("setgid-link"),FILE_TEST_PATH("regular"),FILE_TEST_PATH("missing")},
+		{"-h",FILE_TEST_PATH("dangling-link"),FILE_TEST_PATH("regular"),FILE_TEST_PATH("missing")},
+		{"-L",FILE_TEST_PATH("dangling-link"),FILE_TEST_PATH("regular"),FILE_TEST_PATH("missing")},
+		{"-p",FILE_TEST_PATH("fifo-link"),FILE_TEST_PATH("regular"),FILE_TEST_PATH("missing")},
+		{"-r",FILE_TEST_PATH("readable-link"),FILE_TEST_PATH("unreadable"),FILE_TEST_PATH("missing")},
+		{"-s",FILE_TEST_PATH("regular-link"),FILE_TEST_PATH("empty"),FILE_TEST_PATH("missing")},
+		{"-S",FILE_TEST_PATH("socket-link"),FILE_TEST_PATH("regular"),FILE_TEST_PATH("missing")},
+		{"-t",NULL,NULL,"2147483647"},
+		{"-u",FILE_TEST_PATH("setuid-link"),FILE_TEST_PATH("regular"),FILE_TEST_PATH("missing")},
+		{"-w",FILE_TEST_PATH("writable-link"),FILE_TEST_PATH("readonly"),FILE_TEST_PATH("missing")},
+		{"-x",FILE_TEST_PATH("executable-link"),FILE_TEST_PATH("noexec"),FILE_TEST_PATH("missing")},
+	};
+	int master=-1,slave=-1,regular_fd=-1,socket_fd=-1;
+	struct sockaddr_un address={.sun_family=AF_UNIX};
+	char path[128],tty_fd[16],file_fd[16];
+	bool fixtures;
+	if(!remove_file_test_fixtures()||mkdir(FILE_TEST_ROOT,0777)<0||
+		chmod(FILE_TEST_ROOT,0777)<0){
+		check(false,"file test fixture directory is created",NULL);
+		return;
+	}
+	fixtures=create_file_test_file("regular","file\n",0644)&&
+		create_file_test_file("empty",NULL,0644)&&
+		mkdir(FILE_TEST_PATH("directory"),0755)==0&&
+		create_file_test_file("setgid","x",S_ISGID|0644)&&
+		create_file_test_file("setuid","x",S_ISUID|0644)&&
+		create_file_test_file("readable","x",0444)&&
+		create_file_test_file("unreadable","x",0000)&&
+		create_file_test_file("writable","x",0666)&&
+		create_file_test_file("readonly","x",0444)&&
+		create_file_test_file("executable","x",0555)&&
+		create_file_test_file("noexec","x",0644)&&
+		mknod(FILE_TEST_PATH("block"),S_IFBLK|0600,makedev(1,3))==0&&
+		mknod(FILE_TEST_PATH("fifo"),S_IFIFO|0600,0)==0&&
+		create_file_test_file("effective-none","x",0000)&&
+		create_file_test_file("uid-r-allow","x",0400)&&
+		create_file_test_file("uid-r-real","x",0400)&&
+		create_file_test_file("uid-w-allow","x",0200)&&
+		create_file_test_file("uid-w-real","x",0200)&&
+		create_file_test_file("uid-x-allow","x",0100)&&
+		create_file_test_file("uid-x-real","x",0100)&&
+		create_file_test_file("gid-r-allow","x",0040)&&
+		create_file_test_file("gid-r-real","x",0040)&&
+		create_file_test_file("gid-w-allow","x",0020)&&
+		create_file_test_file("gid-w-real","x",0020)&&
+		create_file_test_file("gid-x-allow","x",0010)&&
+		create_file_test_file("gid-x-real","x",0010)&&
+		chown(FILE_TEST_PATH("uid-r-allow"),1001,2000)==0&&
+		chown(FILE_TEST_PATH("uid-r-real"),0,2000)==0&&
+		chown(FILE_TEST_PATH("uid-w-allow"),1001,2000)==0&&
+		chown(FILE_TEST_PATH("uid-w-real"),0,2000)==0&&
+		chown(FILE_TEST_PATH("uid-x-allow"),1001,2000)==0&&
+		chown(FILE_TEST_PATH("uid-x-real"),0,2000)==0&&
+		chown(FILE_TEST_PATH("gid-r-allow"),2000,1001)==0&&
+		chown(FILE_TEST_PATH("gid-r-real"),2000,0)==0&&
+		chown(FILE_TEST_PATH("gid-w-allow"),2000,1001)==0&&
+		chown(FILE_TEST_PATH("gid-w-real"),2000,0)==0&&
+		chown(FILE_TEST_PATH("gid-x-allow"),2000,1001)==0&&
+		chown(FILE_TEST_PATH("gid-x-real"),2000,0)==0&&
+		chown(FILE_TEST_PATH("effective-none"),2000,2000)==0&&
+		symlink(FILE_TEST_PATH("block"),FILE_TEST_PATH("block-link"))==0&&
+		symlink(FILE_TEST_PATH("fifo"),FILE_TEST_PATH("fifo-link"))==0&&
+		symlink("/dev/null",FILE_TEST_PATH("char-link"))==0&&
+		symlink(FILE_TEST_PATH("directory"),FILE_TEST_PATH("directory-link"))==0&&
+		symlink(FILE_TEST_PATH("regular"),FILE_TEST_PATH("regular-link"))==0&&
+		symlink(FILE_TEST_PATH("missing"),FILE_TEST_PATH("dangling-link"))==0&&
+		symlink(FILE_TEST_PATH("setgid"),FILE_TEST_PATH("setgid-link"))==0&&
+		symlink(FILE_TEST_PATH("setuid"),FILE_TEST_PATH("setuid-link"))==0&&
+		symlink(FILE_TEST_PATH("readable"),FILE_TEST_PATH("readable-link"))==0&&
+		symlink(FILE_TEST_PATH("writable"),FILE_TEST_PATH("writable-link"))==0&&
+		symlink(FILE_TEST_PATH("executable"),FILE_TEST_PATH("executable-link"))==0&&
+		symlink(FILE_TEST_PATH("socket"),FILE_TEST_PATH("socket-link"))==0&&
+		openpty(&master,&slave,NULL,NULL,NULL)==0;
+	if(fixtures){
+		strcpy(address.sun_path,FILE_TEST_PATH("socket"));
+		socket_fd=socket(AF_UNIX,SOCK_STREAM,0);
+		fixtures=socket_fd>=0&&bind(socket_fd,(struct sockaddr*)&address,sizeof(address))==0;
+	}
+	if(fixtures){
+		regular_fd=open(FILE_TEST_PATH("regular"),O_RDONLY);
+		fixtures=regular_fd>=0&&snprintf(tty_fd,sizeof(tty_fd),"%d",slave)>0&&
+			snprintf(file_fd,sizeof(file_fd),"%d",regular_fd)>0;
+	}
+	check(fixtures,"file test fixtures are created",NULL);
+	if(!fixtures)goto out;
+	if(setgroups(0,NULL)<0||setresgid(65534,65534,0)<0){
+		check(false,"file test drops privileges for access checks",NULL);
+		goto out;
+	}
+	if(setresuid(65534,65534,0)<0){
+		check(false,"file test drops privileges for access checks",NULL);
+		goto out;
+	}
+	for(size_t index=0;index<SH_ARRAY_SIZE(tests);index++){
+		const unary_test*test=&tests[index];
+		const char*true_value=test->value;
+		const char*false_value=test->false_value;
+		if(!strcmp(test->operator,"-t")){
+			true_value=tty_fd;
+			false_value=file_fd;
+		}
+		snprintf(path,sizeof(path),"test %s accepts its matching file type",test->operator);
+		expect_unary_test(path,test->operator,true_value,0);
+		snprintf(path,sizeof(path),"test %s rejects a different file type",test->operator);
+		expect_unary_test(path,test->operator,false_value,1);
+		snprintf(path,sizeof(path),"test %s rejects a missing path or descriptor",test->operator);
+		expect_unary_test(path,test->operator,test->missing_value,1);
+	}
+	expect_unary_test("test -f follows a symbolic link","-f",
+		FILE_TEST_PATH("regular-link"),0);
+	expect_unary_test("test -c follows a symbolic link","-c",
+		FILE_TEST_PATH("char-link"),0);
+	expect_unary_test("test -e follows a symbolic link","-e",
+		FILE_TEST_PATH("regular-link"),0);
+	if(setresuid(0,0,0)<0||setresgid(0,0,0)<0){
+		check(false,"file test restores root for cleanup",NULL);
+		goto out;
+	}
+	if(setresgid(0,1001,0)<0){
+		check(false,"file test creates split UID and GID identities",NULL);
+		goto out;
+	}
+	if(setresuid(0,1001,0)<0){
+		check(false,"file test creates split UID and GID identities",NULL);
+		goto out;
+	}
+	expect_unary_test("test -r uses the effective UID","-r",
+		FILE_TEST_PATH("uid-r-allow"),0);
+	expect_unary_test("test -r ignores the real UID","-r",
+		FILE_TEST_PATH("uid-r-real"),1);
+	expect_unary_test("test -w uses the effective UID","-w",
+		FILE_TEST_PATH("uid-w-allow"),0);
+	expect_unary_test("test -w ignores the real UID","-w",
+		FILE_TEST_PATH("uid-w-real"),1);
+	expect_unary_test("test -x uses the effective UID","-x",
+		FILE_TEST_PATH("uid-x-allow"),0);
+	expect_unary_test("test -x ignores the real UID","-x",
+		FILE_TEST_PATH("uid-x-real"),1);
+	expect_unary_test("test -r uses the effective GID","-r",
+		FILE_TEST_PATH("gid-r-allow"),0);
+	expect_unary_test("test -r ignores the real GID","-r",
+		FILE_TEST_PATH("gid-r-real"),1);
+	expect_unary_test("test -w uses the effective GID","-w",
+		FILE_TEST_PATH("gid-w-allow"),0);
+	expect_unary_test("test -w ignores the real GID","-w",
+		FILE_TEST_PATH("gid-w-real"),1);
+	expect_unary_test("test -x uses the effective GID","-x",
+		FILE_TEST_PATH("gid-x-allow"),0);
+	expect_unary_test("test -x ignores the real GID","-x",
+		FILE_TEST_PATH("gid-x-real"),1);
+	expect_unary_test("test -r rejects an inaccessible file","-r",
+		FILE_TEST_PATH("effective-none"),1);
+	expect_unary_test("test -w rejects an inaccessible file","-w",
+		FILE_TEST_PATH("effective-none"),1);
+	expect_unary_test("test -x rejects an inaccessible file","-x",
+		FILE_TEST_PATH("effective-none"),1);
+out:
+	setresuid(0,0,0);
+	setresgid(0,0,0);
+	if(socket_fd>=0)close(socket_fd);
+	if(master>=0)close(master);
+	if(slave>=0)close(slave);
+	if(regular_fd>=0)close(regular_fd);
+	check(remove_file_test_fixtures(),"file test fixtures are cleaned",NULL);
+}
+
 int main(int argc,char**argv){
 	if(argc==3&&!strcmp(argv[1],"--check-pgrp")){
 		if(getpgrp()!=strtol(argv[2],NULL,10))return 1;
@@ -590,6 +815,8 @@ int main(int argc,char**argv){
 	expect_script("wait reports an already consumed child as unavailable",
 		"true & wait $!; wait $!","",127);
 	expect_error("set does not enable monitor options","set -m",2,"only set --","");
+	file_test_tests();
+	file_test_tests();
 	printf("sh selftest: %u passed, %u failed\n",passed,failed);
 	return failed?1:0;
 }

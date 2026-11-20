@@ -735,6 +735,7 @@ static intn_t sys_mknodat(uintn_t dirfd,uintn_t path,uintn_t mode,uintn_t dev,ui
 	switch((mode_t)mode&S_IFMT){
 		case S_IFCHR:type=FILE_CHAR;break;
 		case S_IFBLK:type=FILE_BLOCK;break;
+		case S_IFIFO:type=FILE_PIPE;break;
 		default:return -EINVAL;
 	}
 	if(type!=FILE_PIPE&&!task_capable(task_current(),NS_CAP_MKNOD))return -EPERM;
