@@ -36,6 +36,54 @@ static bool has_csum_seed(ext_super*sb){
 	return sb->incompat&EXT_INCOMPAT_CSUM_SEED;
 }
 
+int ext_xattr_csum_verify(ext_super*sb,uint64_t block,const uint8_t*raw){
+	uint8_t block_number[8];
+	uint8_t zero[4]={0};
+	uint32_t calculated;
+	if(unlikely(!sb||!raw||block>=sb->blocks_count))RET(EINVAL);
+	if(!has_metadata_csum(sb))return 0;
+	ext_put_le64(block_number,block);
+	calculated=ext_crc32c(sb->csum_seed,block_number,sizeof(block_number));
+	calculated=ext_crc32c(calculated,raw,16);
+	calculated=ext_crc32c(calculated,zero,sizeof(zero));
+	calculated=ext_crc32c(calculated,raw+20,sb->block_size-20);
+	return ext_get_le32(raw+16)==calculated?0:EIO;
+}
+
+void ext_xattr_csum_set(ext_super*sb,uint64_t block,uint8_t*raw){
+	uint8_t block_number[8];
+	uint8_t zero[4]={0};
+	uint32_t calculated;
+	if(!sb||!raw||!has_metadata_csum(sb)||block>=sb->blocks_count)return;
+	ext_put_le64(block_number,block);
+	calculated=ext_crc32c(sb->csum_seed,block_number,sizeof(block_number));
+	calculated=ext_crc32c(calculated,raw,16);
+	calculated=ext_crc32c(calculated,zero,sizeof(zero));
+	calculated=ext_crc32c(calculated,raw+20,sb->block_size-20);
+	ext_put_le32(raw+16,calculated);
+}
+
+static bool extent_csum_offset(ext_node*node,const uint8_t*raw,uint32_t*offset){
+	ext_super*sb=node?node->sb:NULL;
+	uint32_t entries,max;
+	if(unlikely(!sb||!raw))return false;
+	entries=ext_get_le16(raw+2);
+	max=ext_get_le16(raw+4);
+	if(unlikely(ext_get_le16(raw)!=EXT_EXT_MAGIC||!max||entries>max))return false;
+	if(unlikely(max>(sb->block_size-12U)/12U))return false;
+	*offset=12U+12U*max;
+	return *offset+4U<=sb->block_size;
+}
+
+int ext_extent_csum_verify(ext_node*node,const uint8_t*raw){
+	ext_super*sb=node?node->sb:NULL;
+	uint32_t offset;
+	if(unlikely(!sb||!raw))RET(EINVAL);
+	if(!has_metadata_csum(sb))return 0;
+	if(!extent_csum_offset(node,raw,&offset))RET(EIO);
+	return ext_crc32c(node->csum_seed,raw,offset)==ext_get_le32(raw+offset)?0:EIO;
+}
+
 static bool inode_csum_hi_fits(ext_super*sb,const uint8_t*raw){
 	unsigned extra;
 	if(sb->inode_size<=EXT_GOOD_OLD_INODE_SIZE||
@@ -62,7 +110,6 @@ int ext_inode_csum_verify(ext_node*node,const uint8_t*raw){
 	unsigned offset=EXT_INODE_CSUM_LO;
 	if(unlikely(!sb||!raw))RET(EINVAL);
 	if(!has_metadata_csum(sb))return 0;
-	if(ext_get_le32(sb->raw_super+72)!=0)return 0;
 	calculated=ext_crc32c(node->csum_seed,raw,offset);
 	calculated=ext_crc32c(calculated,&dummy,sizeof(dummy));
 	calculated=ext_crc32c(calculated,raw+offset+2,
@@ -89,7 +136,7 @@ void ext_inode_csum_set(ext_node*node,uint8_t*raw){
 	uint32_t calculated;
 	uint16_t dummy=0;
 	unsigned offset=EXT_INODE_CSUM_LO;
-	if(!sb||!raw||!has_metadata_csum(sb)||ext_get_le32(sb->raw_super+72)!=0)return;
+	if(!sb||!raw||!has_metadata_csum(sb))return;
 	calculated=ext_crc32c(node->csum_seed,raw,offset);
 	calculated=ext_crc32c(calculated,&dummy,sizeof(dummy));
 	calculated=ext_crc32c(calculated,raw+offset+2,

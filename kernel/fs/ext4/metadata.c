@@ -110,6 +110,7 @@ static int ext_security_xattr_locked(file*fo,unsigned index,const char*name,void
 					block=malloc(sb->block_size);
 					if(!block){r=ENOMEM;goto out;}
 					r=ext_block_read(sb,node->file_acl,block);
+					if(!r)r=ext_xattr_csum_verify(sb,node->file_acl,block);
 					if(!r&&(ext_get_le32(block)!=EXT_XATTR_MAGIC||
 						!ext_get_le32(block+4)||ext_get_le32(block+8)!=1))r=EIO;
 					if(!r)r=ext_scan_xattrs(block,sb->block_size,32,0,
@@ -132,6 +133,8 @@ static int ext_security_xattr_locked(file*fo,unsigned index,const char*name,void
 		raw=malloc(sb->block_size);
 		if(!raw){r=ENOMEM;goto out;}
 		r=ext_block_read(sb,node->file_acl,raw);
+		if(r)goto out;
+		r=ext_xattr_csum_verify(sb,node->file_acl,raw);
 		if(r)goto out;
 		if(ext_get_le32(raw)!=EXT_XATTR_MAGIC||
 			!ext_get_le32(raw+4)||ext_get_le32(raw+8)!=1){
@@ -356,6 +359,8 @@ int ext_file_removexattr(file *fo,const char *name){
 		if(!block){r=ENOMEM;goto out;}
 		r=ext_block_read(sb,old_block,block);
 		if(r)goto out;
+		r=ext_xattr_csum_verify(sb,old_block,block);
+		if(r)goto out;
 		refs=ext_get_le32(block+4);
 		if(ext_get_le32(block)!=EXT_XATTR_MAGIC||!refs||ext_get_le32(block+8)!=1){r=EIO;goto out;}
 		in_block=ext_scan_xattrs(block,sb->block_size,32,0,6,"capability",NULL,0,&used);
@@ -382,19 +387,25 @@ int ext_file_removexattr(file *fo,const char *name){
 		r=ext_block_alloc(sb,&new_block);
 		if(r)goto out;
 		ext_put_le32(block+4,1);
+		ext_xattr_csum_set(sb,new_block,block);
 		r=ext_block_write(sb,new_block,block);
 		if(r){ext_block_free(sb,new_block);goto out;}
 		node->file_acl=new_block;
 		r=ext_inode_sync(node);
 		if(r){node->file_acl=old_block;goto out;}
 	}else{
+		ext_xattr_csum_set(sb,old_block,block);
 		r=ext_block_write(sb,old_block,block);
 		if(r)sb->read_only=true;
 		goto out;
 	}
 	if(refs>1){
 		r=ext_block_read(sb,old_block,block);
-		if(!r){ext_put_le32(block+4,refs-1);r=ext_block_write(sb,old_block,block);}
+		if(!r){
+			ext_put_le32(block+4,refs-1);
+			ext_xattr_csum_set(sb,old_block,block);
+			r=ext_block_write(sb,old_block,block);
+		}
 	}else r=ext_block_free(sb,old_block);
 	if(r)sb->read_only=true;
 out:
@@ -510,7 +521,9 @@ int ext_file_get_metadata(file*fo,file_metadata*metadata){
 	int r;
 	if(unlikely(!node||!sb||!metadata))RET(EINVAL);
 	mutex_lock_uninterruptible(&sb->lock);
-	if((r=inode_snapshot(node,&raw,&offset)))goto out;
+	if(unlikely(sb->txn_failed))r=EIO;
+	else r=inode_snapshot(node,&raw,&offset);
+	if(r)goto out;
 	memzero(metadata,sizeof(*metadata));
 	metadata->fields=FILE_METADATA_MODE|FILE_METADATA_ACCESS|FILE_METADATA_MODIFY|FILE_METADATA_ATTRIBUTES;
 	metadata->fields|=FILE_METADATA_ALLOCATION;
@@ -560,7 +573,8 @@ int ext_file_check_metadata(file*fo,const file_metadata*metadata){
 	int r;
 	if(unlikely(!node||!sb||!metadata))RET(EINVAL);
 	mutex_lock_uninterruptible(&sb->lock);
-	if(!(r=inode_snapshot(node,&raw,&offset))){
+	if(unlikely(sb->txn_failed))r=EIO;
+	else if(!(r=inode_snapshot(node,&raw,&offset))){
 		r=check_request(sb,raw,metadata);
 		if (!r)
 			r = ext_acl_mode_check_locked(fo, ext_metadata_mode(node, metadata));
@@ -581,7 +595,9 @@ int ext_file_set_metadata(file*fo,const file_metadata*metadata){
 	int r;
 	if(unlikely(!node||!sb||!metadata))RET(EINVAL);
 	mutex_lock_uninterruptible(&sb->lock);
-	if((r=inode_snapshot(node,&raw,&offset)))goto out;
+	if(unlikely(sb->txn_failed))r=EIO;
+	else r=inode_snapshot(node,&raw,&offset);
+	if(r)goto out;
 	if((r=check_request(sb,raw,metadata)))goto free_raw;
 	mode = ext_metadata_mode(node, metadata);
 	r = ext_acl_mode_check_locked(fo, mode);

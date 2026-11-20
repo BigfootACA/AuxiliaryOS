@@ -16,6 +16,12 @@ CRASH_PARTITION_START=133120
 ORPHAN_PARTITION_START=165888
 ANDROID_STARTS=(198656 329728)
 ANDROID_SECTORS=131072
+CORRUPT_BLOCK_PARTITION_START=460800
+CORRUPT_INODE_PARTITION_START=493568
+REVOKE_PARTITION_START=526336
+PROJECT_PARTITION_START=559104
+OWNED_PARTITION_START=591872
+DISK_SECTORS=625152
 FILESYSTEMS=(ext2 ext3 ext4 ext4-journal)
 
 usage(){
@@ -86,7 +92,7 @@ with open(sys.argv[1], "wb") as acl_file:
 		acl_file.write(struct.pack("<HHI", *entry))
 ' "$acl"
 
-	truncate -s 228M "$disk"
+	truncate -s "$((DISK_SECTORS*512))" "$disk"
 	printf '%s\n' \
 		'label: gpt' \
 		'unit: sectors' \
@@ -98,7 +104,12 @@ with open(sys.argv[1], "wb") as acl_file:
 		'133120,32768,linux' \
 		'165888,32768,linux' \
 		'198656,131072,linux' \
-		'329728,131072,linux' | sfdisk --quiet "$disk"
+		'329728,131072,linux' \
+		'460800,32768,linux' \
+		'493568,32768,linux' \
+		'526336,32768,linux' \
+		'559104,32768,linux' \
+		'591872,32768,linux' | sfdisk --quiet "$disk"
 
 	for index in 0 1 2 3;do
 		type="${FILESYSTEMS[$index]}"
@@ -155,6 +166,8 @@ with open(sys.argv[1], "wb") as acl_file:
 				debugfs -w -R "sif caps-shared blocks $((sectors+blocksize/512))" "$image" >/dev/null 2>&1
 				printf '\002\000\000\000' | dd of="$image" bs=1 seek="$((block*blocksize+4))" conv=notrunc status=none
 				[ "$(debugfs -R 'stat caps-shared' "$image" 2>/dev/null | awk '/File ACL:/ {print $3}')" = "$block" ]
+				# Refresh the xattr checksum after changing the shared-block refcount.
+				e2fsck -fy "$image" >/dev/null 2>&1||:
 				: >"$work/capability-verify"
 				debugfs -R "ea_get -f $work/capability-verify caps-shared security.capability" "$image" >/dev/null 2>&1
 				cmp "$work/capability" "$work/capability-verify"
@@ -170,6 +183,8 @@ with open(sys.argv[1], "wb") as acl_file:
 				debugfs -w -R "sif caps-duplicate file_acl $block" "$image" >/dev/null 2>&1
 				debugfs -w -R "sif caps-duplicate blocks $((sectors+blocksize/512))" "$image" >/dev/null 2>&1
 				printf '\003\000\000\000' | dd of="$image" bs=1 seek="$((block*blocksize+4))" conv=notrunc status=none
+				# Refresh the xattr checksum after changing the shared-block refcount.
+				e2fsck -fy "$image" >/dev/null 2>&1||:
 				: >"$work/capability-verify"
 				debugfs -R "ea_get -f $work/capability-verify caps-duplicate security.capability" "$image" >/dev/null 2>&1
 				cmp "$work/capability" "$work/capability-verify"
@@ -242,6 +257,41 @@ with open(sys.argv[1], "wb") as acl_file:
 	fill_android_groups "$image"
 	dd if="$image" of="$disk" bs=512 \
 		seek="${ANDROID_STARTS[1]}" conv=notrunc status=none
+	image="$work/corrupt-block.img"
+	truncate -s "$((SECTORS_PER_IMAGE*512))" "$image"
+	mke2fs -q -F -t ext4 -O '^orphan_file,metadata_csum' "$image"
+	python3 "$TOPDIR/utils/ext-corrupt-bitmap.py" "$image" block
+	dd if="$image" of="$disk" bs=512 \
+		seek="$CORRUPT_BLOCK_PARTITION_START" conv=notrunc status=none
+	image="$work/corrupt-inode.img"
+	truncate -s "$((SECTORS_PER_IMAGE*512))" "$image"
+	mke2fs -q -F -t ext4 -O '^orphan_file,metadata_csum' "$image"
+	python3 "$TOPDIR/utils/ext-corrupt-bitmap.py" "$image" inode
+	dd if="$image" of="$disk" bs=512 \
+		seek="$CORRUPT_INODE_PARTITION_START" conv=notrunc status=none
+	image="$work/revoke.img"
+	truncate -s "$((SECTORS_PER_IMAGE*512))" "$image"
+	mke2fs -q -F -t ext4 -O '^orphan_file' "$image"
+	python3 "$TOPDIR/utils/ext-revoke-image.py" "$image" >/dev/null
+	dd if="$image" of="$disk" bs=512 \
+		seek="$REVOKE_PARTITION_START" conv=notrunc status=none
+	image="$work/project.img"
+	truncate -s "$((SECTORS_PER_IMAGE*512))" "$image"
+	mke2fs -q -F -t ext4 -O '^orphan_file,project,quota' "$image"
+	tune2fs -Q prjquota "$image" >/dev/null 2>&1
+	dd if="$image" of="$disk" bs=512 \
+		seek="$PROJECT_PARTITION_START" conv=notrunc status=none
+	image="$work/owned.img"
+	truncate -s "$((SECTORS_PER_IMAGE*512))" "$image"
+	mke2fs -q -F -t ext4 -b 4096 -I 512 -g 256 -N 1024 \
+		-O '^metadata_csum_seed,^orphan_file,^64bit,^flex_bg,^metadata_csum,^resize_inode,sparse_super,large_file,filetype,dir_index,ext_attr,has_journal,extent,huge_file,dir_nlink,extra_isize,uninit_bg,quota' \
+		"$image"
+	tune2fs -Q usrquota,grpquota "$image" >/dev/null 2>&1
+	debugfs -w -R "write $payload /owned" "$image" >/dev/null 2>&1
+	owned_ino=$(debugfs -R 'stat /owned' "$image" 2>/dev/null|awk '/Inode:/{print $2;exit}')
+	debugfs -w -R "sif <$owned_ino> uid 1000" "$image" >/dev/null 2>&1
+	dd if="$image" of="$disk" bs=512 \
+		seek="$OWNED_PARTITION_START" conv=notrunc status=none
 	( cd "$(dirname "$disk")"&&
 		sha256sum "$(basename "$disk")" >"$(basename "$disk").sha256" )
 }
@@ -363,7 +413,55 @@ verify_disk(){
 			echo "android profile $index payload verification failed" >&2
 			status=1
 		fi
+		if ! python3 "$TOPDIR/utils/ext-quota-journal-check.py" "$image";then
+			echo "android profile $index quota writes bypassed JBD2" >&2
+			status=1
+		fi
 	done
+	image="$work/corrupt-block.img"
+	dd if="$disk" of="$image" bs=512 \
+		skip="$CORRUPT_BLOCK_PARTITION_START" count="$SECTORS_PER_IMAGE" \
+		status=none
+	if e2fsck -fn "$image" >/dev/null 2>&1;then
+		echo "corrupt block bitmap was not detected by e2fsck" >&2
+		status=1
+	fi
+	image="$work/corrupt-inode.img"
+	dd if="$disk" of="$image" bs=512 \
+		skip="$CORRUPT_INODE_PARTITION_START" count="$SECTORS_PER_IMAGE" \
+		status=none
+	if e2fsck -fn "$image" >/dev/null 2>&1;then
+		echo "corrupt inode bitmap was not detected by e2fsck" >&2
+		status=1
+	fi
+	image="$work/revoke.img"
+	dd if="$disk" of="$image" bs=512 \
+		skip="$REVOKE_PARTITION_START" count="$SECTORS_PER_IMAGE" \
+		status=none
+	if ! e2fsck -fn "$image" >/dev/null 2>&1;then
+		echo "revoke image verification failed" >&2
+		status=1
+	fi
+	if ! python3 "$TOPDIR/utils/ext-revoke-check.py" "$image";then
+		echo "journal revoke ignored the later block reuse" >&2
+		status=1
+	fi
+	image="$work/project.img"
+	dd if="$disk" of="$image" bs=512 \
+		skip="$PROJECT_PARTITION_START" count="$SECTORS_PER_IMAGE" \
+		status=none
+	if ! e2fsck -fn "$image" >/dev/null 2>&1;then
+		echo "project quota image verification failed" >&2
+		status=1
+	fi
+	image="$work/owned.img"
+	dd if="$disk" of="$image" bs=512 \
+		skip="$OWNED_PARTITION_START" count="$SECTORS_PER_IMAGE" \
+		status=none
+	if ! debugfs -R 'stat /owned' "$image" 2>/dev/null|grep -q '^User: *1000';then
+		echo "non-root quota fixture ownership was lost" >&2
+		status=1
+	fi
 	return "$status"
 }
 

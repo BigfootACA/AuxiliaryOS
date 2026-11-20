@@ -80,6 +80,7 @@ static int block_alloc(ext_super*sb,uint64_t*block,ext_node*node,
 		first=ext_group_first(sb,g);
 		valid=(uint32_t)MIN((uint64_t)sb->blocks_per_group,sb->blocks_count-first);
 		if(unlikely((r=ext_block_read(sb,sb->groups[g].block_bitmap,bitmap))!=0))goto done;
+		if(unlikely((r=ext_group_verify_bitmap(sb,g,true,bitmap))!=0))goto done;
 		for(bit=0;bit<valid;bit++){
 			if(bitmap[bit>>3]&(1U<<(bit&7)))continue;
 			b=first+bit;
@@ -90,6 +91,7 @@ static int block_alloc(ext_super*sb,uint64_t*block,ext_node*node,
 			}
 			bitmap[bit>>3]|=(uint8_t)(1U<<(bit&7));
 			if(unlikely((r=ext_bitmap_store(sb,sb->groups[g].block_bitmap,bitmap))!=0))goto done;
+			sb->groups[g].block_bitmap_dirty=true;
 			if(unlikely((r=ext_raw_write(sb,b*sb->block_size,zero,sb->block_size))!=0)){
 				ext_bitmap_change(sb,sb->groups[g].block_bitmap,bit,false);
 				goto done;
@@ -130,10 +132,15 @@ int ext_block_free(ext_super*sb,uint64_t block){
 	if(unlikely(!(bitmap=malloc(sb->block_size))))RET(ENOMEM);
 	r=ext_block_read(sb,sb->groups[group].block_bitmap,bitmap);
 	if(!r){
+		if(unlikely((r=ext_group_verify_bitmap(sb,group,true,bitmap))!=0)){
+			free(bitmap);
+			RET(r);
+		}
 		if(unlikely(!(bitmap[bit>>3]&(1U<<(bit&7)))))r=EIO,sb->read_only=true;
 		else{
 			bitmap[bit>>3]&=(uint8_t)~(1U<<(bit&7));
 			r=ext_block_write(sb,sb->groups[group].block_bitmap,bitmap);
+			if(!r)sb->groups[group].block_bitmap_dirty=true;
 		}
 	}
 	free(bitmap);
@@ -362,6 +369,7 @@ static int extent_lookup(ext_node*node,uint32_t logical,uint64_t*out,bool*unwrit
 			goto out;
 		}
 		if(unlikely((r=ext_block_read(sb,child,allocated))!=0))goto out;
+		if(unlikely((r=ext_extent_csum_verify(node,allocated))!=0))goto out;
 		raw=allocated,cur_depth--;
 	}
 out:

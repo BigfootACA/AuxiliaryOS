@@ -56,8 +56,7 @@ def journal_extents(image):
     )
     extents = []
     for line in result.stdout.splitlines():
-        match = re.search(r"\((\d+)-(\d+)\):(\d+)-(\d+)", line)
-        if match:
+        for match in re.finditer(r"\((\d+)-(\d+)\):(\d+)-(\d+)", line):
             first, last, physical, physical_last = map(int, match.groups())
             if physical_last - physical != last - first:
                 raise RuntimeError("journal extent is not contiguous")
@@ -172,6 +171,9 @@ def main():
             raise RuntimeError("debugfs changed no metadata")
         crash = bytearray(before_data)
         build_transaction(crash, after_data, extents, changed, block_size)
+        super_block = 1024 // block_size
+        first = super_block * block_size
+        crash[first:first + block_size] = after_data[first:first + block_size]
         superblock = bytearray(crash[1024:2048])
         set_recovery(superblock)
         crash[1024:2048] = superblock

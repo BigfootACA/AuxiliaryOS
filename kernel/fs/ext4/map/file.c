@@ -56,6 +56,7 @@ static int extent_drop_all(ext_node*node){
 	int r;
 	ext_extent_root_load(node,raw);
 	depth=ext_get_le16(raw+6);
+	if(depth)RET(ENOTSUP);
 	memzero(empty,sizeof(empty));
 	ext_put_le16(empty,EXT_EXT_MAGIC),ext_put_le16(empty+4,4);
 	ext_extent_root_store(node,empty);
@@ -210,7 +211,11 @@ static int ext_read_folio(struct address_space*m,folio*f){
 	if(!node||!f||!(sb=node->sb))return EINVAL;
 	offset=f->index<<PAGE_SIZE_BITS;
 	memzero(page_to_virt(f),PAGE_SIZE);
-	mutex_lock(&sb->lock);
+	mutex_lock_uninterruptible(&sb->lock);
+	if(unlikely(sb->txn_failed)){
+		r=EIO;
+		goto out;
+	}
 	if(offset>=node->size){
 		r=ENXIO;
 		goto out;
@@ -258,6 +263,7 @@ int ext_file_read(file*fo,void*buff,size_t len,size_t*done,off_t*pos){
 	if(unlikely(ext_node_is_symlink(node)))RET(EINVAL);
 	*done=0;
 	mutex_lock_uninterruptible(&sb->lock);
+	if(unlikely(sb->txn_failed)){r=EIO;goto out;}
 	if((r=ext_crypt_prepare(node,true,&key)))goto out;
 	offset=(uint64_t)start;
 	if(offset>=node->size)goto out;
@@ -317,17 +323,23 @@ int ext_file_write(
 	uint64_t pending_physical=0,pending_count=0;
 	uint32_t pending_logical=0;
 	unsigned run_count=0;
+	uint64_t old_size,old_map_blocks,old_sectors;
+	uint32_t old_block[EXT_N_BLOCKS];
 	bool unwritten;
 	bool pending=false;
 	size_t total=0,inside,chunk;
 	off_t start=file_io_offset(fo,pos);
-	bool tx=false;
+	bool tx=false,tx_failed=false;
 	int r=0,sync_r;
 	if(unlikely(!fo||!buff||!done||!sb||!node||start<0))RET(EINVAL);
 	if(unlikely(ext_node_is_dir(node)))RET(EISDIR);
 	if(unlikely(ext_node_is_symlink(node)))RET(EINVAL);
 	*done=0;
-	mutex_lock(&sb->lock);
+	mutex_lock_uninterruptible(&sb->lock);
+	if(unlikely(sb->txn_failed)){
+		r=EIO;
+		goto out;
+	}
 	if(unlikely(sb->read_only)){
 		r=EROFS;
 		goto out;
@@ -336,6 +348,9 @@ int ext_file_write(
 	if(!len)goto out;
 	if(unlikely((r=ext_txn_begin(sb))!=0))goto out;
 	tx=true;
+	old_size=node->size,old_map_blocks=node->map_blocks;
+	old_sectors=node->sectors;
+	memcpy(old_block,node->block,sizeof(old_block));
 	offset=(uint64_t)start;
 	if(unlikely((uint64_t)len>UINT64_MAX-offset)){
 		r=EFBIG;
@@ -394,17 +409,38 @@ int ext_file_write(
 		sync_r=ext_inode_sync(node);
 		if(!r&&sync_r)r=sync_r;
 	}
-	file_io_advance(fo,pos,total),*done=total;
 out:
 	if(tx){
-		if(!r)r=ext_txn_commit(sb);
-		else ext_txn_abort(sb);
+		if(!r){
+			r=ext_txn_commit(sb);
+			if(r)tx_failed=true;
+		}else{
+			ext_txn_abort(sb);
+			tx_failed=true;
+		}
+	}
+	if(tx_failed){
+		node->size=old_size;
+		node->map_blocks=old_map_blocks;
+		node->sectors=old_sectors;
+		memcpy(node->block,old_block,sizeof(old_block));
 	}
 	fscrypt_inode_destroy(key);
 	mutex_unlock(&sb->lock);
-	if(total&&fo->f_mapping)
-		filemap_write_end_range(fo->f_mapping,(uint64_t)start,
-			(uint64_t)start+total);
+	if(tx_failed){
+		if(fo->f_mapping){
+			int map_error=filemap_invalidate(fo->f_mapping);
+			if(!r&&map_error)r=map_error;
+			else if(map_error)
+				log_warn("ext4: cannot invalidate failed write: %s",
+					strerror(map_error));
+		}
+	}else if(!r&&total){
+		if(fo->f_mapping)
+			filemap_write_end_range(fo->f_mapping,(uint64_t)start,
+				(uint64_t)start+total);
+		file_io_advance(fo,pos,total),*done=total;
+	}
 	return r;
 }
 
@@ -413,16 +449,22 @@ int ext_file_truncate(file*fo,uint64_t size){
 	ext_node*node=ext_file_node(fo);
 	fscrypt_inode_info*key=NULL;
 	uint64_t physical,first,old,tail;
+	uint64_t old_map_blocks,old_sectors;
+	uint32_t old_block[EXT_N_BLOCKS];
 	size_t inside,zero_len;
 	uint8_t*zero=NULL;
 	bool unwritten;
-	bool tx=false;
+	bool tx=false,tx_failed=false;
 	int r=0;
 	if(unlikely(!fo||!sb||!node))RET(EINVAL);
 	if(unlikely(ext_node_is_dir(node)))RET(EISDIR);
 	if(unlikely(ext_node_is_symlink(node)))RET(EINVAL);
 	if((r=filemap_truncate_lock(&node->mapping)))return r;
-	mutex_lock(&sb->lock);
+	mutex_lock_uninterruptible(&sb->lock);
+	if(unlikely(sb->txn_failed)){
+		r=EIO;
+		goto out;
+	}
 	if(unlikely(sb->read_only)){
 		r=EROFS;
 		goto out;
@@ -431,6 +473,8 @@ int ext_file_truncate(file*fo,uint64_t size){
 	if(unlikely((r=ext_txn_begin(sb))!=0))goto out;
 	tx=true;
 	old=node->size;
+	old_map_blocks=node->map_blocks,old_sectors=node->sectors;
+	memcpy(old_block,node->block,sizeof(old_block));
 	if(size==old)goto out;
 	if(size&&(uint64_t)(size-1)/sb->block_size>UINT32_MAX){
 		r=EFBIG;
@@ -476,14 +520,29 @@ int ext_file_truncate(file*fo,uint64_t size){
 	if(!size||tail<node->map_blocks)r=ext_drop_blocks(node,tail,size==0);
 out:
 	if(tx){
-		if(!r)r=ext_txn_commit(sb);
-		else ext_txn_abort(sb);
+		if(!r){
+			r=ext_txn_commit(sb);
+			if(r)tx_failed=true;
+		}else{
+			ext_txn_abort(sb);
+			tx_failed=true;
+		}
+	}
+	if(tx_failed){
+		node->size=old;
+		node->map_blocks=old_map_blocks;
+		node->sectors=old_sectors;
+		memcpy(node->block,old_block,sizeof(old_block));
 	}
 	fscrypt_inode_destroy(key);
 	free(zero);
 	if(fo->f_mapping){
 		int map_error=filemap_truncate_locked(fo->f_mapping,node->size);
+		if(tx_failed)
+			filemap_write_end_locked(fo->f_mapping,0,old);
 		if(!r&&map_error)r=map_error;
+		else if(map_error)
+			log_warn("ext4: cannot truncate mapping: %s",strerror(map_error));
 	}
 	mutex_unlock(&sb->lock);
 	filemap_truncate_unlock(&node->mapping);
@@ -503,9 +562,12 @@ int ext_file_get_size(file*fo,size_t*size){
 int ext_file_get_size64(file*fo,uint64_t*size){
 	ext_super*sb=ext_file_super(fo);
 	ext_node*node=ext_file_node(fo);
+	int r=0;
 	if(unlikely(!fo||!size||!sb||!node))RET(EINVAL);
 	mutex_lock_uninterruptible(&sb->lock);
-	*size=node->size;
+	if(unlikely(sb->txn_failed))r=EIO;
+	else if(unlikely(node->size>SIZE_MAX))r=EOVERFLOW;
+	else *size=(size_t)node->size;
 	mutex_unlock(&sb->lock);
-	return 0;
+	return r;
 }

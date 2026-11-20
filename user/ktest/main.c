@@ -7530,6 +7530,9 @@ static bool ext_nonroot_io(int fd,bool truncate){
 	return pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&!WEXITSTATUS(status);
 }
 
+static void test_ext4_review(void);
+static void test_ext4_profile(void);
+
 static void test_ext_filesystems(void){
 	extern int ktest_execute_file_caps(const char *path, bool no_new_privs);
 	/* The last ext4 partition keeps a journal to test the EROFS fallback. */
@@ -7999,6 +8002,14 @@ security_xattr_done:
 			if(fd>=0)close(fd);
 			check(umount(target)==0,
 				"unmount the replayed journal filesystem");
+			fd=open("/dev/vda5",O_RDONLY);
+			if(fd>=0){
+				uint8_t state[2];
+				check(pread(fd,state,sizeof(state),1024+58)==2&&
+					(state[0]&1),
+					"a replayed filesystem is marked clean on unmount");
+				close(fd);
+			}else check(false,"read the replayed superblock state");
 		}else check(false,"replay and mount the crash image");
 		check(rmdir(target)==0||errno==ENOENT,
 			"remove the journal replay mount point");
@@ -8049,11 +8060,17 @@ security_xattr_done:
 			}
 			close(fd);
 		}
+		snprintf(name,sizeof(name),"%s/quota-last",work);
+		fd=open(name,O_WRONLY|O_CREAT|O_TRUNC,0644);
+		check(fd>=0,"leave the quota update in the final journal transaction");
+		if(fd>=0)close(fd);
 		free(data);
 		check(umount(target)==0,"unmount the Android ext4 profile");
 		check(rmdir(target)==0||errno==ENOENT,
 			"remove the Android ext4 mount point");
 	}
+	test_ext4_profile();
+	test_ext4_review();
 	printf("ext2/ext3/ext4 integration: %d passed, %d failed\n",
 		passed-before_passed,failed-before_failed);
 }
@@ -8062,6 +8079,7 @@ static void test_ext4_profile(void){
 	const ext4_write_profile*install=ext4_install_profile();
 	const ext4_write_profile*stock=ext4_android_profile(EXT4_ANDROID_STOCK);
 	const ext4_write_profile*meta=ext4_android_profile(EXT4_ANDROID_METADATA_CSUM);
+	static const char*const android_paths[]={"/dev/vda7","/dev/vda8"};
 	check(install&&install->compat==EXT4_PROFILE_INSTALL_COMPAT&&
 		install->incompat==EXT4_PROFILE_INSTALL_INCOMPAT&&
 		install->ro_compat==EXT4_PROFILE_INSTALL_RO_COMPAT,
@@ -8078,6 +8096,83 @@ static void test_ext4_profile(void){
 		"Android profiles keep their stock masks");
 	check(ext4_profile_reserved_gdt_blocks(4096,64,32768,0,262144)==127,
 		"the public helper reports the mke2fs default GDT reservation");
+	for(unsigned index=0;index<2;index++){
+		uint8_t super[1024];
+		int fd=open(android_paths[index],O_RDONLY);
+		const ext4_write_profile*profile=index?
+			ext4_android_profile(EXT4_ANDROID_METADATA_CSUM):
+			ext4_android_profile(EXT4_ANDROID_STOCK);
+		if(fd<0)continue;
+		check(pread(fd,super,sizeof(super),1024)==(ssize_t)sizeof(super),
+			"read an Android ext4 superblock for profile matching");
+		close(fd);
+		check(profile&&ext4_write_profile_matches(profile,
+			(uint32_t)super[92]|((uint32_t)super[93]<<8)|
+			((uint32_t)super[94]<<16)|((uint32_t)super[95]<<24),
+			(uint32_t)super[96]|((uint32_t)super[97]<<8)|
+			((uint32_t)super[98]<<16)|((uint32_t)super[99]<<24),
+			(uint32_t)super[100]|((uint32_t)super[101]<<8)|
+			((uint32_t)super[102]<<16)|((uint32_t)super[103]<<24)),
+			"the Android image header exactly matches its exported profile");
+	}
+}
+
+static void test_ext4_review(void){
+	static const char*const paths[]={
+		"/dev/vda9","/dev/vda10","/dev/vda11","/dev/vda12","/dev/vda13",
+	};
+	char target[64],name[96];
+	struct statfs fsinfo;
+	uint8_t data[4096];
+	int fd,index;
+	memset(data,0x5a,sizeof(data));
+	for(index=0;index<5;index++)if(stat(paths[index],&(struct stat){0})==0)break;
+	if(index==5){
+		printf("  skip: no ext4 review partitions on this boot\n");
+		return;
+	}
+	for(index=0;index<5;index++){
+		snprintf(target,sizeof(target),"/tmp/ktest-ext-review-%d",index);
+		check(mkdir(target,0755)==0||errno==EEXIST,
+			"create an ext4 review mount point");
+		if(mount_retry(paths[index],target,"ext4","rw")!=0){
+			check(index<2&&errno==EIO,"the corrupt ext4 bitmap is rejected");
+			check(rmdir(target)==0||errno==ENOENT,
+				"remove the rejected ext4 review mount point");
+			continue;
+		}
+		if(index<2){
+			snprintf(name,sizeof(name),"%s/corrupt",target);
+			fd=open(name,O_WRONLY|O_CREAT|O_TRUNC,0644);
+			if(fd>=0){
+				errno=0;
+				ssize_t wrote=pwrite(fd,data,sizeof(data),0);
+				check(wrote<0&&errno==EIO,
+					"the corrupt ext4 bitmap refuses allocation");
+				close(fd);
+			}else check(errno==EIO,"the corrupt ext4 bitmap refuses inode allocation");
+		}else if(index==3){
+			check(statfs(target,&fsinfo)==0&&(fsinfo.f_flags&ST_RDONLY),
+				"project quota is forced read-only");
+			errno=0;
+			snprintf(name,sizeof(name),"%s/project-write",target);
+			fd=open(name,O_WRONLY|O_CREAT,0644);
+			check(fd<0&&errno==EROFS,"project quota refuses writes");
+			if(fd>=0)close(fd);
+		}else if(index==4){
+			snprintf(name,sizeof(name),"%s/owned",target);
+			fd=open(name,O_WRONLY);
+			if(fd>=0){
+				check(pwrite(fd,data,1,4096)<0&&
+					(errno==EOPNOTSUPP||errno==EIO),
+					"non-root quota ownership fails closed");
+				close(fd);
+			}else check(errno==EIO,"non-root quota ownership refuses open");
+		}
+		check(umount(target)==0,"unmount the ext4 review filesystem");
+		check(rmdir(target)==0||errno==ENOENT,
+			"remove the ext4 review mount point");
+	}
 }
 
 static void test_dup(void){

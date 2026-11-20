@@ -108,6 +108,10 @@ static int ext_validate_super(ext_super*sb){
 		sb->intrinsic_read_only=true;
 		sb->read_only_reason="metadata updates need an unsupported feature";
 	}
+	if(sb->ro_compat&EXT_RO_PROJECT){
+		sb->read_only=true;
+		sb->read_only_reason="project quota is not supported";
+	}
 	if(sb->compat&EXT_COMPAT_ORPHAN_FILE){
 		sb->read_only=true;
 		sb->intrinsic_read_only=true;
@@ -216,12 +220,18 @@ static int ext_mount_initial(filesystem*fs,file*root){
 	sb->buffers.release_context=fs;
 	state=ext_get_le16(sb->raw_super+58);
 	sb->mounted_dirty=!(state&EXT_VALID_FS)||has_bit(state,EXT_ERROR_FS);
+	journal_dirty=sb->mounted_dirty||has_bit(sb->incompat,EXT_INCOMPAT_RECOVER);
 	if(sb->mounted_dirty&&(!sb->write_requested||
 		!(sb->compat&EXT_COMPAT_HAS_JOURNAL))){
 		sb->read_only=true;
 		sb->read_only_reason="filesystem is marked unclean";
 	}
-	if(unlikely((r=ext_read_groups(sb))!=0))goto fail;
+	if(journal_dirty&&!sb->read_only){
+		sb->recovering=true;
+	}
+	r=ext_read_groups(sb);
+	sb->recovering=false;
+	if(unlikely(r!=0))goto fail;
 	if(sb->compat&EXT_COMPAT_HAS_JOURNAL){
 		journal_inum=ext_get_le32(sb->raw_super+224);
 		if(!journal_inum){
@@ -234,19 +244,10 @@ static int ext_mount_initial(filesystem*fs,file*root){
 				"journal metadata is invalid";
 			r=0;
 		}else{
-			journal_dirty=sb->mounted_dirty||
-				has_bit(sb->incompat,EXT_INCOMPAT_RECOVER);
 			if(journal_dirty&&!sb->read_only){
 				if(unlikely((r=ext_journal_replay(sb))!=0))goto fail;
 				log_info("ext4 journal replay complete");
-				sb->incompat&=(uint32_t)~EXT_INCOMPAT_RECOVER;
-				ext_put_le32(sb->raw_super+96,sb->incompat);
-				state=ext_get_le16(sb->raw_super+58)|EXT_VALID_FS;
-				ext_put_le16(sb->raw_super+58,state);
-				ext_super_csum_set(sb);
-				if(unlikely((r=ext_raw_write(sb,1024,sb->raw_super,
-					sizeof(sb->raw_super)))!=0))goto fail;
-				if(unlikely((r=ext_flush_media(sb))!=0))goto fail;
+				sb->mounted_dirty=false;
 				free(sb->groups);
 				sb->groups=NULL;
 				sb->recovering=true;

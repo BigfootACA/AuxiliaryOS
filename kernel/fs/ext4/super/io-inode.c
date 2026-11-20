@@ -92,6 +92,7 @@ static int ext_buf_write(ext_super*sb,uint64_t off,const void*data,size_t len){
 int ext_block_read(ext_super*sb,uint64_t block,void*data){
 	size_t i;
 	if(unlikely(!sb||block>=sb->blocks_count))RET(EIO);
+	if(unlikely(sb->txn_failed))RET(EIO);
 	for(i=0;i<sb->tx_count;i++)if(sb->tx_blocks[i].block==block){
 		memcpy(data,sb->tx_blocks[i].data,sb->block_size);
 		return 0;
@@ -253,10 +254,6 @@ int ext_inode_read(ext_super*sb,uint32_t ino,ext_node*node){
 	node->mode=ext_get_le16(raw);
 	node->uid=ext_get_le16(raw+2);
 	node->gid=ext_get_le16(raw+24);
-	if(sb->inode_size>=128){
-		node->uid|=(uid_t)ext_get_le16(raw+120)<<16;
-		node->gid|=(gid_t)ext_get_le16(raw+122)<<16;
-	}
 	node->size=ext_get_le32(raw+4);
 	if(S_ISREG(node->mode))node->size|=(uint64_t)ext_get_le32(raw+108)<<32;
 	node->map_blocks=(node->size+sb->block_size-1)/sb->block_size;
@@ -265,6 +262,13 @@ int ext_inode_read(ext_super*sb,uint32_t ino,ext_node*node){
 	if(sb->ro_compat&EXT_RO_HUGE_FILE)
 		blocks|=(uint64_t)ext_get_le16(raw+116)<<32;
 	node->flags=ext_get_le32(raw+32);
+	if(sb->inode_size>EXT_GOOD_OLD_INODE_SIZE&&
+		!ext_get_le32(sb->raw_super+72)){
+		node->uid|=(uint32_t)ext_get_le16(raw+120)<<16;
+		node->gid|=(uint32_t)ext_get_le16(raw+122)<<16;
+		if(sb->inode_size>=160&&ext_get_le16(raw+128)>=32)
+			node->projid=ext_get_le32(raw+156);
+	}
 	if(unlikely((node->flags&EXT_HUGE_FILE_FL)&&!(sb->ro_compat&EXT_RO_HUGE_FILE))){
 		r=EIO;
 		goto out;
@@ -307,10 +311,6 @@ int ext_inode_sync(ext_node*node){
 	ext_put_le16(raw,node->mode);
 	ext_put_le16(raw+2,(uint16_t)node->uid);
 	ext_put_le16(raw+24,(uint16_t)node->gid);
-	if(sb->inode_size>=128){
-		ext_put_le16(raw+120,(uint16_t)(node->uid>>16));
-		ext_put_le16(raw+122,(uint16_t)(node->gid>>16));
-	}
 	ext_put_le32(raw+4,(uint32_t)node->size);
 	ext_put_le16(raw+26,node->links);
 	blocks=node->sectors;
@@ -322,6 +322,13 @@ int ext_inode_sync(ext_node*node){
 	ext_put_le32(raw+32,node->flags);
 	for(i=0;i<EXT_N_BLOCKS;i++)ext_put_le32(raw+40+i*4,node->block[i]);
 	ext_put_le32(raw+104,(uint32_t)node->file_acl);
+	if(sb->inode_size>EXT_GOOD_OLD_INODE_SIZE&&
+		!ext_get_le32(sb->raw_super+72)){
+		ext_put_le16(raw+120,(uint16_t)(node->uid>>16));
+		ext_put_le16(raw+122,(uint16_t)(node->gid>>16));
+		if(sb->inode_size>=160&&ext_get_le16(raw+128)>=32)
+			ext_put_le32(raw+156,node->projid);
+	}
 	if(S_ISREG(node->mode))ext_put_le32(raw+108,(uint32_t)(node->size>>32));
 	if(sb->ro_compat&EXT_RO_HUGE_FILE)
 		ext_put_le16(raw+116,(uint16_t)(blocks>>32));
@@ -407,16 +414,19 @@ int ext_node_unref_locked(ext_node*node){
 	return r;
 }
 
-static int ext_bitmap_write_bit(ext_super*sb,uint64_t bitmap,uint32_t bit,bool set){
+static int ext_bitmap_write_bit(ext_super*sb,uint32_t group,uint32_t bit,bool set){
 	uint8_t*raw;
 	int r;
 	if(unlikely(!(raw=malloc(sb->block_size))))RET(ENOMEM);
-	r=ext_block_read(sb,bitmap,raw);
+	r=ext_block_read(sb,sb->groups[group].inode_bitmap,raw);
 	if(!r){
+		if(unlikely((r=ext_group_verify_bitmap(sb,group,false,raw))!=0))goto out;
 		if(set)raw[bit>>3]|=(uint8_t)(1U<<(bit&7));
 		else raw[bit>>3]&=(uint8_t)~(1U<<(bit&7));
-		r=ext_block_write(sb,bitmap,raw);
+		r=ext_block_write(sb,sb->groups[group].inode_bitmap,raw);
+		if(!r)sb->groups[group].inode_bitmap_dirty=true;
 	}
+out:
 	free(raw);
 	return r;
 }
@@ -436,6 +446,7 @@ int ext_inode_alloc(ext_super*sb,uint16_t mode,uint32_t parent,const char*name,e
 			if(unlikely((r=ext_group_init_inode_bitmap(sb,g))!=0))goto done;
 		}
 		if(unlikely((r=ext_block_read(sb,sb->groups[g].inode_bitmap,bitmap))!=0))goto done;
+		if(unlikely((r=ext_group_verify_bitmap(sb,g,false,bitmap))!=0))goto done;
 		valid=MIN(sb->inodes_per_group,sb->inode_count-g*sb->inodes_per_group);
 		for(bit=0;bit<valid;bit++){
 			ino=g*sb->inodes_per_group+bit+1;
@@ -445,6 +456,7 @@ int ext_inode_alloc(ext_super*sb,uint16_t mode,uint32_t parent,const char*name,e
 			bitmap[bit>>3]|=(uint8_t)(1U<<(bit&7));
 			r=ext_bitmap_store(sb,sb->groups[g].inode_bitmap,bitmap);
 			if(r)goto done;
+			sb->groups[g].inode_bitmap_dirty=true;
 			if(unlikely(!(zero=zalloc(sb->inode_size)))){
 				r=ENOMEM;
 				goto rollback_bit;
@@ -464,8 +476,8 @@ int ext_inode_alloc(ext_super*sb,uint16_t mode,uint32_t parent,const char*name,e
 					n->mapping.private=n;
 				}
 				if(task_current()){
-					n->uid=task_current()->euid;
-					n->gid=task_current()->egid;
+					n->uid=(uint32_t)task_current()->euid;
+					n->gid=(uint32_t)task_current()->egid;
 				}
 			n->links=S_ISDIR(mode)?2:1,n->parent_ino=parent;
 			if(name)strlcpy(n->name,name,sizeof(n->name));
@@ -509,7 +521,7 @@ rollback_node:
 			if(S_ISDIR(mode)&&sb->groups[g].used_dirs)sb->groups[g].used_dirs--;
 			free(n);n=NULL;
 rollback_bit:
-			ext_bitmap_write_bit(sb,sb->groups[g].inode_bitmap,bit,false);
+			ext_bitmap_write_bit(sb,g,bit,false);
 			goto done;
 		}
 		r=EIO,sb->read_only=true;
@@ -531,6 +543,7 @@ static int ext_xattr_release(ext_node*node){
 	if(unlikely(!(raw=malloc(sb->block_size))))RET(ENOMEM);
 	r=ext_block_read(sb,block,raw);
 	if(!r&&unlikely(ext_get_le32(raw)!=EXT_XATTR_MAGIC||ext_get_le32(raw+8)!=1||!(refs=ext_get_le32(raw+4))))r=EIO;
+	if(!r)r=ext_xattr_csum_verify(sb,block,raw);
 	if(r){
 		free(raw);
 		return r;
@@ -545,6 +558,7 @@ static int ext_xattr_release(ext_node*node){
 	}
 	if(refs>1){
 		ext_put_le32(raw+4,refs-1);
+		ext_xattr_csum_set(sb,block,raw);
 		r=ext_block_write(sb,block,raw);
 	}else r=ext_block_free(sb,block);
 	free(raw);
@@ -573,7 +587,7 @@ int ext_inode_release(ext_node*node){
 	if(r)RET(r);
 	ext_crypt_forget_nonce(node);
 	if((r=ext_flush_media(sb)))return r;
-	if(unlikely((r=ext_bitmap_write_bit(sb,sb->groups[g].inode_bitmap,bit,false))!=0))RET(r);
+	if(unlikely((r=ext_bitmap_write_bit(sb,g,bit,false))!=0))RET(r);
 	sb->groups[g].free_inodes++,sb->free_inodes++;
 	if(ext_node_is_dir(node)&&sb->groups[g].used_dirs)sb->groups[g].used_dirs--;
 	if(unlikely((r=ext_group_sync(sb,g))!=0))RET(r);

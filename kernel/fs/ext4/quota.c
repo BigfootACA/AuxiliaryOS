@@ -36,9 +36,9 @@ static int quota_node_io(ext_node*node,uint64_t off,void*data,size_t len,bool wr
 		if(unlikely(!physical||unwritten)){r=EIO;break;}
 		inside=(size_t)(off%sb->block_size);
 		chunk=MIN(len-done,(size_t)sb->block_size-inside);
-		if(write)r=ext_raw_write(sb,physical*sb->block_size+inside,
+		if(write)r=ext_meta_write(sb,physical*sb->block_size+inside,
 			(uint8_t*)data+done,chunk);
-		else r=ext_raw_read(sb,physical*sb->block_size+inside,
+		else r=ext_meta_read(sb,physical*sb->block_size+inside,
 			(uint8_t*)data+done,chunk);
 		if(r)break;
 		done+=chunk,off+=chunk;
@@ -158,6 +158,11 @@ int ext_quota_account(ext_node*node,int64_t inodes,int64_t bytes){
 	int r;
 	if(unlikely(!sb||!node))RET(EINVAL);
 	if(!sb->has_quota||node==sb->quota_usr||node==sb->quota_grp)return 0;
+	if(unlikely((sb->ro_compat&EXT_RO_PROJECT)||node->uid||node->gid||node->projid)){
+		sb->read_only=true;
+		sb->read_only_reason="non-root or project quota ownership is not supported";
+		RET(EOPNOTSUPP);
+	}
 	if(sb->quota_usr&&unlikely((r=quota_update(sb->quota_usr,0,
 		inodes,bytes))!=0))return r;
 	if(sb->quota_grp&&unlikely((r=quota_update(sb->quota_grp,0,

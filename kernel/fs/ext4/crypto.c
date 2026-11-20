@@ -126,6 +126,8 @@ int ext_crypt_read_context(ext_node*node,const uint8_t*raw){
 		if(!(block=malloc(sb->block_size)))return ENOMEM;
 		r=ext_block_read(sb,node->file_acl,block);
 		if(r)goto out;
+		r=ext_xattr_csum_verify(sb,node->file_acl,block);
+		if(r)goto out;
 		if(ext_get_le32(block)!=EXT_XATTR_MAGIC||!ext_get_le32(block+4)||
 			ext_get_le32(block+8)!=1){
 			r=EUCLEAN;
@@ -194,6 +196,7 @@ static int write_context(ext_node*node,const fscrypt_context_info*context){
 		ext_put_le32(block+EXT_XATTR_HEADER_SIZE+12,hash);
 		ext_put_le32(block+12,hash);
 		if((r=ext_block_alloc(sb,&acl)))goto out;
+		ext_xattr_csum_set(sb,acl,block);
 		if((r=ext_block_write(sb,acl,block)))goto rollback;
 		uint64_t blocks=node->sectors+sb->block_size/512U;
 		if(blocks>UINT32_MAX){r=EFBIG;goto rollback;}

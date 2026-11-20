@@ -29,13 +29,16 @@ the driver mounts read-only and logs the reason.
 | `inline_data` | no | no | inode data is not decoded |
 | `bigalloc` | no | no | cluster allocation is not implemented |
 | `meta_bg` | no | no | descriptor layout differs |
-| `quota` (user/group) | yes | yes | existing root user/group entries are accounted |
+| `quota` (user/group) | yes | yes | root entries are accounted; non-root ownership fails closed |
 | `project` quota | read | no | project quota updates are not implemented |
 | `encrypt`, `casefold`, `verity` | no | no | unsupported filesystem state |
 | `ea_inode`, `dirdata`, `large_dir` | no | no | unsupported inode/directory formats |
 
 `dir_index` mutation converts the directory to the linear format before the
 first change. This is valid on disk but can make a large directory slower.
+Project quota and non-root inode ownership are refused for writes. Ext2
+volumes marked unclean and without a journal remain read-only because the
+driver cannot replay them.
 
 ## Journal behaviour
 
@@ -95,5 +98,6 @@ their stock feature masks without `resize_inode` and use
   `s_reserved_gdt_blocks` value from block, descriptor and group geometry.
 
 Formatter clients link `libext4`; they must not carry a private copy of the
-feature policy. The kernel enforces the profile's required features and
-rejects every unsupported write feature at mount time.
+feature policy. The profile is a userspace formatter contract. The kernel
+independently enforces every feature it can safely read or write and rejects
+unsupported write features at mount time.

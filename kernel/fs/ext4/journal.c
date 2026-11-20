@@ -29,14 +29,20 @@
 typedef struct replay_entry{
 	uint64_t home;
 	uint32_t log;
+	uint32_t sequence;
 	uint16_t flags;
 }replay_entry;
+
+typedef struct replay_revoke{
+	uint64_t block;
+	uint32_t sequence;
+}replay_revoke;
 
 typedef struct replay_state{
 	replay_entry*entries;
 	size_t entry_count;
 	size_t entry_capacity;
-	uint64_t*revoked;
+	replay_revoke*revoked;
 	size_t revoke_count;
 	size_t revoke_capacity;
 }replay_state;
@@ -189,7 +195,8 @@ fail:
 	return r;
 }
 
-static int replay_add_entry(replay_state*state,uint64_t home,uint32_t log,uint16_t flags){
+static int replay_add_entry(replay_state*state,uint64_t home,uint32_t log,
+uint32_t sequence,uint16_t flags){
 	replay_entry*entries;
 	size_t capacity;
 	if(state->entry_count>=state->entry_capacity){
@@ -199,13 +206,13 @@ static int replay_add_entry(replay_state*state,uint64_t home,uint32_t log,uint16
 		state->entries=entries,state->entry_capacity=capacity;
 	}
 	state->entries[state->entry_count++]=(replay_entry){
-		.home=home,.log=log,.flags=flags,
+		.home=home,.log=log,.sequence=sequence,.flags=flags,
 	};
 	return 0;
 }
 
-static int replay_add_revoke(replay_state*state,uint64_t block){
-	uint64_t*revoked;
+static int replay_add_revoke(replay_state*state,uint64_t block,uint32_t sequence){
+	replay_revoke*revoked;
 	size_t capacity;
 	if(state->revoke_count>=state->revoke_capacity){
 		capacity=state->revoke_capacity?state->revoke_capacity*2U:32U;
@@ -213,13 +220,17 @@ static int replay_add_revoke(replay_state*state,uint64_t block){
 			RET(ENOMEM);
 		state->revoked=revoked,state->revoke_capacity=capacity;
 	}
-	state->revoked[state->revoke_count++]=block;
+	state->revoked[state->revoke_count++]=(replay_revoke){
+		.block=block,.sequence=sequence,
+	};
 	return 0;
 }
 
-static bool replay_revoked(const replay_state*state,uint64_t block){
+static bool replay_revoked(const replay_state*state,uint64_t block,
+uint32_t sequence){
 	for(size_t i=0;i<state->revoke_count;i++)
-		if(state->revoked[i]==block)return true;
+		if(state->revoked[i].block==block&&state->revoked[i].sequence>sequence)
+			return true;
 	return false;
 }
 
@@ -227,6 +238,7 @@ static int replay_descriptor(ext_super*sb,const uint8_t*raw,uint32_t*logical,
 uint64_t*consumed,uint64_t usable,replay_state*state){
 	uint32_t data=*logical,tag_size=sb->journal_features&
 		JBD2_FEATURE_INCOMPAT_64BIT?12U:8U;
+	uint32_t sequence=ext_be32(raw+8);
 	size_t offset=12,limit=sb->block_size;
 	bool last=false;
 	while(offset+tag_size<=limit){
@@ -237,7 +249,7 @@ uint64_t*consumed,uint64_t usable,replay_state*state){
 		if(sb->journal_features&JBD2_FEATURE_INCOMPAT_64BIT)
 			home|=(uint64_t)ext_be32(tag+8)<<32;
 		if(home>=sb->blocks_count)return EIO;
-		if((r=replay_add_entry(state,home,data,flags))!=0)return r;
+		if((r=replay_add_entry(state,home,data,sequence,flags))!=0)return r;
 		data=ext_journal_next(sb,data);
 		if(unlikely(++*consumed>usable))RET(EIO);
 		offset+=tag_size;
@@ -256,7 +268,8 @@ uint64_t*consumed,uint64_t usable,replay_state*state){
 }
 
 static int replay_revokes(ext_super*sb,const uint8_t*raw,replay_state*state){
-	uint32_t count=ext_be32(raw+8),offset=12,record=4;
+	uint32_t count=ext_be32(raw+12),offset=16,record=4;
+	uint32_t sequence=ext_be32(raw+8);
 	if(count<offset||count>sb->block_size)return EIO;
 	if(sb->journal_features&JBD2_FEATURE_INCOMPAT_64BIT)record=8;
 	if(unlikely((count-offset)%record))RET(EIO);
@@ -266,7 +279,7 @@ static int replay_revokes(ext_super*sb,const uint8_t*raw,replay_state*state){
 			block=((uint64_t)ext_be32(raw+offset)<<32)|
 				ext_be32(raw+offset+4);
 		else block=ext_be32(raw+offset);
-		if(replay_add_revoke(state,block)!=0)return ENOMEM;
+		if(replay_add_revoke(state,block,sequence)!=0)return ENOMEM;
 		offset+=record;
 	}
 	return 0;
@@ -278,7 +291,7 @@ static int replay_apply(ext_super*sb,replay_state*state){
 	if(unlikely(!(raw=malloc(sb->block_size))))RET(ENOMEM);
 	for(size_t i=0;i<state->entry_count;i++){
 		replay_entry*entry=&state->entries[i];
-		if(replay_revoked(state,entry->home))continue;
+		if(replay_revoked(state,entry->home,entry->sequence))continue;
 		if(unlikely((r=ext_journal_read(sb,entry->log,raw))!=0))break;
 		if(entry->flags&JBD2_FLAG_ESCAPE)ext_put_be32(raw,JBD2_MAGIC_NUMBER);
 		if(unlikely((r=ext_block_write_direct(sb,entry->home,raw))!=0))break;
@@ -432,15 +445,28 @@ int ext_txn_begin(ext_super*sb){
 int ext_txn_commit(ext_super*sb){
 	int r=0;
 	if(unlikely(!sb||!sb->txn_depth))RET(EINVAL);
+	if(unlikely(sb->txn_failed)){
+		ext_txn_clear(sb);
+		RET(EIO);
+	}
 	if(--sb->txn_depth)return 0;
 	if(sb->journal_active&&sb->tx_count)r=journal_commit(sb);
 	ext_txn_clear(sb);
+	if(unlikely(r!=0)){
+		sb->read_only=true;
+		sb->txn_failed=true;
+	}
 	return r;
 }
 
 void ext_txn_abort(ext_super*sb){
 	if(unlikely(!sb||!sb->txn_depth))return;
-	if(!--sb->txn_depth)ext_txn_clear(sb);
+	sb->txn_failed=true;
+	sb->read_only=true;
+	sb->read_only_reason="transaction aborted after an I/O error";
+	if(!--sb->txn_depth){
+		ext_txn_clear(sb);
+	}
 }
 
 void ext_journal_release(ext_super*sb){

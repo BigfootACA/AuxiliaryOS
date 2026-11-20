@@ -133,6 +133,10 @@ struct ext_group{
 	uint64_t block_bitmap;
 	uint64_t inode_bitmap;
 	uint64_t inode_table;
+	uint32_t block_bitmap_csum;
+	uint32_t inode_bitmap_csum;
+	bool block_bitmap_dirty;
+	bool inode_bitmap_dirty;
 	uint32_t free_blocks;
 	uint32_t free_inodes;
 	uint32_t used_dirs;
@@ -160,6 +164,7 @@ struct ext_node{
 	fscrypt_context_info crypt;
 	uint32_t block[EXT_N_BLOCKS];
 	uint32_t parent_ino;
+	uint32_t projid;
 	uint32_t csum_seed;
 	uint64_t quota_sectors;
 	bool quota_counted;
@@ -195,6 +200,7 @@ struct ext_super{
 	bool has_64bit;
 	bool mounted_dirty;
 	bool recovering;
+	bool txn_failed;
 	uint32_t csum_seed;
 	uint32_t block_size;
 	uint32_t inode_size;
@@ -353,6 +359,9 @@ extern int ext_checksum_init(ext_super*sb);
 extern uint32_t ext_inode_csum_seed(ext_super*sb,uint32_t ino,uint32_t generation);
 extern int ext_inode_csum_verify(ext_node*node,const uint8_t*raw);
 extern void ext_inode_csum_set(ext_node*node,uint8_t*raw);
+extern int ext_xattr_csum_verify(ext_super*sb,uint64_t block,const uint8_t*raw);
+extern void ext_xattr_csum_set(ext_super*sb,uint64_t block,uint8_t*raw);
+extern int ext_extent_csum_verify(ext_node*node,const uint8_t*raw);
 extern int ext_dir_csum_verify(ext_node*dir,const uint8_t*raw);
 extern void ext_dir_csum_set(ext_node*dir,uint8_t*raw);
 extern void ext_super_csum_set(ext_super*sb);
@@ -371,6 +380,8 @@ extern int ext_meta_read(ext_super*sb,uint64_t off,void*data,size_t len);
 extern int ext_meta_write(ext_super*sb,uint64_t off,const void*data,size_t len);
 extern int ext_super_sync(ext_super*sb,bool clean);
 extern int ext_group_sync(ext_super*sb,uint32_t group);
+extern int ext_group_verify_bitmap(ext_super*sb,uint32_t group,bool block,
+	const uint8_t*bitmap);
 extern int ext_inode_read(ext_super*sb,uint32_t ino,ext_node*node);
 extern int ext_inode_location(ext_super*sb,uint32_t ino,uint64_t*off,uint32_t*group_out,uint32_t*index_out);
 extern int ext_inode_sync(ext_node*node);

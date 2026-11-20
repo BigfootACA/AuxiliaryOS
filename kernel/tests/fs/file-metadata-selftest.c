@@ -823,6 +823,36 @@ out:
 	return allocation_error;
 }
 
+static void ext_abort_suite(void){
+	fat_test_disk*disk=malloc(sizeof(*disk));
+	fat_test_mount*mount=malloc(sizeof(*mount));
+	file*fo=NULL;
+	ext_super*sb;
+	file_metadata metadata=metadata_request(false);
+	size_t size;
+	if(!disk||!mount)goto out;
+	if(!check(ext_image(disk,256)==0,"initialize ext transaction-abort fixture"))goto out;
+	if(!check(mount_open(&ext4_driver,&disk->disk,mount,"rw")==0,
+		"mount ext transaction-abort fixture"))goto out;
+	if(!check(file_create(mount->root,&fo,"aborted",FILE_RW,0666)==0,
+		"create ext transaction-abort file"))goto out;
+	sb=mount->fs->userdata;
+	if(!check(sb&&ext_txn_begin(sb)==0,"begin ext transaction-abort fixture"))goto out;
+	ext_txn_abort(sb);
+	check(file_pwrite(fo,0,"x",1)==EIO,
+		"an aborted ext transaction poisons later writes");
+	check(file_get_size(fo,&size)==EIO,
+		"an aborted ext transaction poisons stale size reads");
+	check(file_get_metadata(fo,&metadata)==EIO,
+		"an aborted ext transaction poisons stale metadata reads");
+out:
+	if(fo)file_unref(fo);
+	if(mount)mount_close(mount);
+	if(disk)fat_test_disk_destroy(disk);
+	free(mount);
+	free(disk);
+}
+
 static int metadata_selftest(void){
 	passed=failed=0;
 	for(unsigned fail_after=1;fail_after<=8;fail_after++){
@@ -844,6 +874,7 @@ static int metadata_selftest(void){
 	check(!ext_suite(128,0),"allocate ext metadata fixture");
 	check(!ext_suite(256,0),"allocate extended ext metadata fixture");
 	ext_create_owner_suite();
+	ext_abort_suite();
 	log_info("file metadata self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }
