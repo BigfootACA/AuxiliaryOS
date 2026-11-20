@@ -47,9 +47,11 @@ int mkfs_run(int argc,char**argv,mkfs_operation op,bool blocks){
 	struct stat st;
 	uint64_t count=0;
 	int r=0;
-	if(argc==2&&!strcmp(argv[1],"--help")){
-		printf("Usage: %s DEVICE%s\n",ktool_name,blocks?" [4096-BYTE-BLOCKS]":"");
-		return 0;
+	for(int index=1;index<argc&&strcmp(argv[index],"--");index++){
+		if(!strcmp(argv[index],"--help")){
+			printf("Usage: %s DEVICE%s\n",ktool_name,blocks?" [4096-BYTE-BLOCKS]":"");
+			return 0;
+		}
 	}
 	if(argc<2||argc>(blocks?3:2)||argv[1][0]=='-'||
 	   (argc==3&&(strspn(argv[2],"0123456789")!=strlen(argv[2])||
