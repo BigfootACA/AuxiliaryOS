@@ -339,6 +339,14 @@ $(O)/test-initramfs.cpio: $(O)/initramfs.cpio $(test-initramfs-deps) \
 	@cp -r $(INITRAMFS_DIR)/. $(TEST_INITRAMFS_DIR)/
 	@cp $(TOPDIR)/utils/fixtures/desktop-app-scope.desktop \
 		$(TEST_INITRAMFS_DIR)/usr/share/auxiliaryos/apps/
+ifeq ($(TEST_PROVIDERS),1)
+	@mkdir -p $(TEST_INITRAMFS_DIR)/etc/esysmgr/units
+	@for unit in test-provider-display test-provider-topology \
+		test-provider-policy test-provider-input;do \
+		ln -sfn /kifs/etc/esysmgr/units/$$unit.yaml \
+			$(TEST_INITRAMFS_DIR)/etc/esysmgr/units/$$unit.yaml; \
+	done
+endif
 ifeq ($(TEST_FIXTURES):$(ARCH),1:arm64)
 	@mkdir -p $(TEST_INITRAMFS_DIR)/efi
 	@cp $(O)/utils/efi-fixtures/device-path-probe.efi \
