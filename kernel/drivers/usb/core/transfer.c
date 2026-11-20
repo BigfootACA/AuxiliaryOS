@@ -49,7 +49,12 @@ static struct{
 	bool entered;
 	bool done;
 	bool unregistering;
+	bool canceling;
+	bool cancel_hold;
+	bool cancel_holding;
 	unsigned callbacks;
+	unsigned readers;
+	unsigned urb_refs;
 }usb_test_gate={
 	.lock=spinlock_initiator,
 	.wait=wait_queue_initiator("usb-test-gate"),
@@ -66,6 +71,7 @@ static struct{
 	.wait=wait_queue_initiator("usb-test-events"),
 };
 static void usb_test_event_call(const char*event,usb_urb*urb);
+static bool usb_test_gate_idle(void);
 #endif
 
 void usb_init_urb(usb_urb*urb){
@@ -453,7 +459,8 @@ int usb_test_event_register(usb_test_event_fn callback,void*private){
 	int r=0;
 	if(unlikely(!callback))RET(EINVAL);
 	spinlock_lock(&usb_test_events.lock);
-	if(usb_test_events.callback||usb_test_events.unregistering)r=EBUSY;
+	if(usb_test_events.callback||usb_test_events.unregistering||
+	   usb_test_events.callbacks)r=EBUSY;
 	else usb_test_events.callback=callback,usb_test_events.private=private;
 	spinlock_unlock(&usb_test_events.lock);
 	return r;
@@ -464,7 +471,7 @@ static bool usb_test_event_drain(unsigned timeout_ms){
 	while(true){
 		bool idle;
 		spinlock_lock(&usb_test_events.lock);
-		idle=!usb_test_events.callback&&!usb_test_events.callbacks;
+		idle=!usb_test_events.unregistering&&!usb_test_events.callbacks;
 		spinlock_unlock(&usb_test_events.lock);
 		if(idle)return true;
 		if(timer_read_milliseconds()>=deadline)return false;
@@ -478,16 +485,12 @@ int usb_test_event_unregister(usb_test_event_fn callback){
 	int r=0;
 	spinlock_lock(&usb_test_events.lock);
 	if(usb_test_events.callback&&usb_test_events.callback!=callback)r=ENOENT;
-	else if(!usb_test_events.callback)r=0;
-	else usb_test_events.callback=NULL,usb_test_events.private=NULL;
+	else if(usb_test_events.callback)usb_test_events.callback=NULL,usb_test_events.private=NULL;
 	if(!r)usb_test_events.unregistering=true;
 	spinlock_unlock(&usb_test_events.lock);
 	wait_queue_wake_all(&usb_test_events.wait);
 	if(r)return r;
 	r=usb_test_event_drain(USB_TEST_EVENT_DRAIN_TIMEOUT)?0:ETIMEDOUT;
-	spinlock_lock(&usb_test_events.lock);
-	usb_test_events.unregistering=false;
-	spinlock_unlock(&usb_test_events.lock);
 	return r;
 }
 
@@ -500,10 +503,15 @@ int usb_test_event_unregister_all(void){
 	spinlock_unlock(&usb_test_events.lock);
 	wait_queue_wake_all(&usb_test_events.wait);
 	r=usb_test_event_drain(USB_TEST_EVENT_DRAIN_TIMEOUT)?0:ETIMEDOUT;
-	spinlock_lock(&usb_test_events.lock);
-	usb_test_events.unregistering=false;
-	spinlock_unlock(&usb_test_events.lock);
 	return r;
+}
+
+bool usb_test_event_idle(void){
+	bool idle;
+	spinlock_lock(&usb_test_events.lock);
+	idle=!usb_test_events.unregistering&&!usb_test_events.callbacks;
+	spinlock_unlock(&usb_test_events.lock);
+	return idle;
 }
 
 bool usb_test_event_wait_unregistered(unsigned timeout_ms){
@@ -578,9 +586,11 @@ void usb_test_gate_release(int result){
 	if(usb_test_gate.claimed&&!usb_test_gate.done&&usb_test_gate.result==EINPROGRESS)
 		usb_test_gate.result=result;
 	urb=usb_test_gate.urb;
+	if(urb)usb_test_gate.urb_refs++;
 	spinlock_unlock(&usb_test_gate.lock);
 	if(urb)usb_test_event_call("usb_test_gate_release",urb);
 	spinlock_lock(&usb_test_gate.lock);
+	if(urb&&usb_test_gate.urb_refs)usb_test_gate.urb_refs--;
 	if(usb_test_gate.claimed&&urb==usb_test_gate.urb){
 		usb_test_gate.claimed=false;
 		usb_test_gate.urb=NULL;
@@ -593,16 +603,62 @@ void usb_test_gate_release(int result){
 int usb_test_gate_cancel(void){
 	int r=ENOENT;
 	usb_urb*urb=NULL;
-	/* gate.lock -> urb.state_lock -> HCD wait-queue locks. The gate holder
-	 * publishes done only under gate.lock, so the URB cannot leave while
-	 * usb_cancel_urb() still holds this pointer. No path takes these locks
-	 * in the opposite order. */
 	spinlock_lock(&usb_test_gate.lock);
 	if(usb_test_gate.claimed&&!usb_test_gate.done&&usb_test_gate.urb)
-		urb=usb_test_gate.urb;
+		urb=usb_test_gate.urb,usb_test_gate.urb_refs++;
+	usb_test_gate.canceling=true;
+	if(usb_test_gate.cancel_hold)usb_test_gate.cancel_holding=true;
 	spinlock_unlock(&usb_test_gate.lock);
+	wait_queue_wake_all(&usb_test_gate.wait);
+	while(true){
+		bool holding;
+		spinlock_lock(&usb_test_gate.lock);
+		holding=usb_test_gate.cancel_hold&&usb_test_gate.cancel_holding;
+		spinlock_unlock(&usb_test_gate.lock);
+		if(!holding)break;
+		wait_queue_wait_timeout(&usb_test_gate.wait,10);
+	}
 	if(urb)r=usb_cancel_urb(urb);
+	if(urb){
+		spinlock_lock(&usb_test_gate.lock);
+		if(usb_test_gate.urb_refs)usb_test_gate.urb_refs--;
+		usb_test_gate.canceling=false;
+		spinlock_unlock(&usb_test_gate.lock);
+		wait_queue_wake_all(&usb_test_gate.wait);
+	} else {
+		spinlock_lock(&usb_test_gate.lock);
+		usb_test_gate.canceling=false;
+		spinlock_unlock(&usb_test_gate.lock);
+		wait_queue_wake_all(&usb_test_gate.wait);
+	}
 	return r;
+}
+
+bool usb_test_gate_cancel_started(unsigned timeout_ms){
+	uint64_t deadline=usb_test_gate_deadline(timeout_ms);
+	while(true){
+		bool started;
+		spinlock_lock(&usb_test_gate.lock);
+		started=usb_test_gate.canceling;
+		spinlock_unlock(&usb_test_gate.lock);
+		if(started)return true;
+		if(timer_read_milliseconds()>=deadline)return false;
+		wait_queue_wait_timeout(&usb_test_gate.wait,10);
+	}
+}
+
+void usb_test_gate_cancel_hold(void){
+	spinlock_lock(&usb_test_gate.lock);
+	usb_test_gate.cancel_hold=true;
+	spinlock_unlock(&usb_test_gate.lock);
+}
+
+void usb_test_gate_cancel_release(void){
+	spinlock_lock(&usb_test_gate.lock);
+	usb_test_gate.cancel_hold=false;
+	usb_test_gate.cancel_holding=false;
+	spinlock_unlock(&usb_test_gate.lock);
+	wait_queue_wake_all(&usb_test_gate.wait);
 }
 
 void usb_test_gate_disarm(void){
@@ -615,23 +671,25 @@ void usb_test_gate_disarm(void){
 	usb_test_gate.entered=false;
 	usb_test_gate.done=true;
 	usb_test_gate.urb=NULL;
-	usb_test_gate.unregistering=false;
-	if(usb_test_gate.claimed){
-		usb_test_gate.claimed=false;
-		wake=true;
-	}
+	usb_test_gate.claimed=false;
+	usb_test_gate.readers=0;
+	wake=true;
 	spinlock_unlock(&usb_test_gate.lock);
 	usb_test_event_call("usb_test_disarm",NULL);
 	if(wake)wait_queue_wake_all(&usb_test_gate.wait);
+	while(!usb_test_gate_idle()) {
+		if(timer_read_milliseconds()>=usb_test_gate_deadline(1000))
+			break;
+		wait_queue_wait_timeout(&usb_test_gate.wait,10);
+	}
+	spinlock_lock(&usb_test_gate.lock);
+	usb_test_gate.unregistering=false;
+	spinlock_unlock(&usb_test_gate.lock);
+	wait_queue_wake_all(&usb_test_gate.wait);
 }
 
 bool usb_test_gate_disarmed(void){
-	bool idle;
-	spinlock_lock(&usb_test_gate.lock);
-	idle=!usb_test_gate.armed&&!usb_test_gate.claimed&&
-		!usb_test_gate.callbacks;
-	spinlock_unlock(&usb_test_gate.lock);
-	return idle;
+	return usb_test_gate_idle();
 }
 
 int usb_test_gate_unregister(void){
@@ -656,13 +714,22 @@ int usb_test_gate_unregister(void){
 }
 
 static bool usb_test_gate_matches(usb_urb*urb,task*reader){
-	return usb_test_gate.armed&&!usb_test_gate.claimed&&
+	return usb_test_gate.armed&&!usb_test_gate.claimed&&!usb_test_gate.unregistering&&
 		urb->dev==usb_test_gate.device&&
 		reader==usb_test_gate.reader&&
 		urb->endpoint_address==usb_test_gate.endpoint_address&&
 		!!(urb->endpoint_address&USB_DIR_IN)==usb_test_gate.in&&
 		urb->type==usb_test_gate.type&&
 		urb->transfer_buffer_length==usb_test_gate.length;
+}
+
+static bool usb_test_gate_idle(void){
+	bool idle;
+	spinlock_lock(&usb_test_gate.lock);
+	idle=!usb_test_gate.armed&&!usb_test_gate.claimed&&
+		!usb_test_gate.callbacks&&!usb_test_gate.readers&&!usb_test_gate.urb_refs;
+	spinlock_unlock(&usb_test_gate.lock);
+	return idle;
 }
 
 static int usb_test_gate_wait(usb_urb*urb){
@@ -707,6 +774,8 @@ static int usb_test_gate_wait(usb_urb*urb){
 	usb_test_gate.done=true;
 	usb_test_gate.claimed=false;
 	usb_test_gate.urb=NULL;
+	if(usb_test_gate.urb_refs)usb_test_gate.urb_refs--;
+	if(usb_test_gate.readers)usb_test_gate.readers--;
 	spinlock_unlock(&usb_test_gate.lock);
 	usb_test_event_call("usb_test_gate_done",urb);
 	wait_queue_wake_all(&usb_test_gate.wait);
@@ -726,6 +795,8 @@ int usb_test_gate_enter(usb_urb*urb,bool staged){
 	else if(usb_test_gate_matches(urb,reader)){
 		usb_test_gate.urb=urb;
 		usb_test_gate.claimed=true;
+		usb_test_gate.urb_refs++;
+		usb_test_gate.readers++;
 		usb_test_gate.staged=staged;
 		usb_test_gate.staged_checked=true;
 		usb_test_gate.entered=true;

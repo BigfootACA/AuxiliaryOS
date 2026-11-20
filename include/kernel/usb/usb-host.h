@@ -142,6 +142,7 @@ extern int usb_test_event_register(usb_test_event_fn callback,void*private);
 extern int usb_test_event_unregister(usb_test_event_fn callback);
 extern int usb_test_event_unregister_all(void);
 extern bool usb_test_event_wait_unregistered(unsigned timeout_ms);
+extern bool usb_test_event_idle(void);
 extern int usb_test_gate_arm(
 	usb_device*device,task*reader,usb_transfer_type type,
 	uint8_t endpoint_address,bool in,size_t length,unsigned timeout_ms
@@ -151,6 +152,9 @@ extern bool usb_test_gate_staged(void);
 extern int usb_test_gate_result(void);
 extern void usb_test_gate_release(int result);
 extern int usb_test_gate_cancel(void);
+extern bool usb_test_gate_cancel_started(unsigned timeout_ms);
+extern void usb_test_gate_cancel_hold(void);
+extern void usb_test_gate_cancel_release(void);
 extern void usb_test_gate_disarm(void);
 extern bool usb_test_gate_disarmed(void);
 extern int usb_test_gate_unregister(void);

@@ -11,6 +11,7 @@
 #include<kernel/storage/block-registry.h>
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
+#include<kernel/task/signal.h>
 #include<kernel/time/timer.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/usb/usb.h>
@@ -41,7 +42,7 @@ struct uas_race_state {
 	completion released;
 	completion cancel_seen;
 	bool started;
-	bool holding;
+	bool canceling;
 	bool cancel_done;
 	int result;
 };
@@ -65,6 +66,25 @@ struct uas_detach_state {
 	usb_device *device;
 	completion done;
 };
+
+struct uas_reader_context {
+	struct uas_io_state *state;
+};
+
+struct uas_race_context {
+	struct uas_race_state *state;
+};
+
+struct uas_hook_context {
+	struct uas_event_state *state;
+	int unregister_result;
+	int replacement_result;
+};
+
+struct uas_detach_context {
+	struct uas_detach_state *state;
+};
+
 
 static void uas_event_hook(void *arg, const char *event, usb_urb *urb)
 {
@@ -92,17 +112,19 @@ static void uas_event_hook(void *arg, const char *event, usb_urb *urb)
 
 static int uas_hook_unregister_worker(void *arg)
 {
-	struct uas_event_state *state = arg;
+	struct uas_hook_context *context = arg;
+	struct uas_event_state *state = context->state;
 
 	complete(&state->unregister_started);
-	(void)usb_test_event_unregister(uas_event_hook);
+	context->unregister_result = usb_test_event_unregister(uas_event_hook);
 	complete(&state->unregister_done);
 	return 0;
 }
 
 static int uas_detach_worker(void *arg)
 {
-	struct uas_detach_state *detach = arg;
+	struct uas_detach_context *context = arg;
+	struct uas_detach_state *detach = context->state;
 
 	usb_cancel_device_urbs(detach->device);
 	complete(&detach->done);
@@ -236,6 +258,7 @@ static bool uas_thread_finished(task *thread)
 	return finished;
 }
 
+
 static bool uas_wait_thread(task *thread, unsigned int timeout)
 {
 	uint64_t deadline = timer_read_milliseconds() + timeout;
@@ -248,16 +271,19 @@ static bool uas_wait_thread(task *thread, unsigned int timeout)
 	return true;
 }
 
-static bool uas_join_thread(task *thread, int *code, const char *what)
+static bool uas_stop_thread(task **thread)
 {
-	bool finished = uas_wait_thread(thread, UAS_CLEANUP_TIMEOUT);
+	bool finished;
 
-	check(finished, what);
-	if (finished)
-		check(!task_join(thread, code) && !*code,
-		      "join a bounded UAS test thread");
-	else
-		(void)task_detach(thread);
+	if (!*thread)
+		return true;
+	(void)signal_send(*thread, SIGKILL, SI_KERNEL, 0);
+	finished = uas_wait_thread(*thread, UAS_CLEANUP_TIMEOUT);
+	if (finished) {
+		int code = 0;
+		(void)task_join(*thread, &code);
+		*thread = NULL;
+	}
 	return finished;
 }
 
@@ -281,9 +307,8 @@ static bool uas_watchdog_join(task **thread, completion *done, int *code,
 		check(false, what);
 	}
 	if (!finished) {
-		if (*thread)
-			(void)task_detach(*thread);
-		*thread = NULL;
+		check(false, "stop a live UAS worker before releasing its context");
+		finished = uas_stop_thread(thread);
 		return false;
 	}
 	(void)task_join(*thread, code);
@@ -293,11 +318,12 @@ static bool uas_watchdog_join(task **thread, completion *done, int *code,
 
 static int uas_cancel_worker(void *arg)
 {
-	struct uas_race_state *race = arg;
+	struct uas_race_context *context = arg;
+	struct uas_race_state *race = context->state;
 
 	__atomic_store_n(&race->started, true, __ATOMIC_RELEASE);
 	complete(&race->ready);
-	__atomic_store_n(&race->holding, true, __ATOMIC_RELEASE);
+	__atomic_store_n(&race->canceling, true, __ATOMIC_RELEASE);
 	complete(&race->released);
 	race->result = usb_test_gate_cancel();
 	log_info("UAS race worker cancel result=%d", race->result);
@@ -355,9 +381,14 @@ static bool uas_io(gendisk *disk, uint8_t seed)
 
 static int usb_uas_qemu_selftest(void)
 {
-	struct uas_io_state state = {0};
-	struct uas_race_state race = {0};
-	struct uas_event_state events = {0};
+	struct uas_io_state state_heap, *state = &state_heap;
+	struct uas_race_state race_heap, *race = &race_heap;
+	struct uas_event_state events_heap, *events = &events_heap;
+	struct uas_detach_state detach_heap, *detach = &detach_heap;
+	struct uas_reader_context *reader_context = NULL;
+	struct uas_race_context *race_context = NULL;
+	struct uas_hook_context *hook_context = NULL;
+	struct uas_detach_context *detach_context = NULL;
 	blk_disk_record *before = NULL, *after = NULL;
 	const char *fault = uas_fault_mode;
 	bool fault_early = !strcmp(fault, "early");
@@ -382,19 +413,22 @@ static int usb_uas_qemu_selftest(void)
 	task *worker = NULL;
 	task *hook_worker = NULL;
 	task *detach_worker = NULL;
-	struct uas_detach_state detach = {0};
 	unsigned int gate_timeout = fault_timeout ? 1000U : 120000U;
 
 	passed = failed = 0;
-	completion_init(&state.done, "uas-reader-done");
-	completion_init(&race.ready, "uas-race-ready");
-	completion_init(&race.released, "uas-race-released");
-	completion_init(&race.cancel_seen, "uas-race-cancel-seen");
-	completion_init(&events.entered, "uas-hook-entered");
-	completion_init(&events.release, "uas-hook-release");
-	completion_init(&events.unregister_started, "uas-hook-unregister-started");
-	completion_init(&events.unregister_done, "uas-hook-unregister-done");
-	completion_init(&detach.done, "uas-detach-done");
+	memset(state, 0, sizeof(*state));
+	memset(race, 0, sizeof(*race));
+	memset(events, 0, sizeof(*events));
+	memset(detach, 0, sizeof(*detach));
+	completion_init(&state->done, "uas-reader-done");
+	completion_init(&race->ready, "uas-race-ready");
+	completion_init(&race->released, "uas-race-released");
+	completion_init(&race->cancel_seen, "uas-race-cancel-seen");
+	completion_init(&events->entered, "uas-hook-entered");
+	completion_init(&events->release, "uas-hook-release");
+	completion_init(&events->unregister_started, "uas-hook-unregister-started");
+	completion_init(&events->unregister_done, "uas-hook-unregister-done");
+	completion_init(&detach->done, "uas-detach-done");
 	log_info("=== USB UAS QEMU lifecycle start ===");
 	if (*fault && !fault_early && !fault_error && !fault_target &&
 	    !fault_release && !fault_cancel && !fault_timeout &&
@@ -403,7 +437,7 @@ static int usb_uas_qemu_selftest(void)
 		check(false, "recognize the requested UAS fault injection");
 		goto out;
 	}
-	check(!usb_test_event_register(uas_event_hook, &events),
+	check(!usb_test_event_register(uas_event_hook, events),
 	      "register the UAS test event hook");
 	event_registered = true;
 	if (*fault)
@@ -428,10 +462,15 @@ static int usb_uas_qemu_selftest(void)
 	if (!disk)
 		goto out;
 	check(uas_io(disk, 0x5a), "UAS target read, write and flush preserve data");
-	state.disk = blk_disk_get_by_id(id);
-	check(state.disk != NULL, "pin the UAS target for in-flight I/O");
-	if (state.disk) {
-		reader = task_create_kernel_ex("uas-io", uas_reader, &state,
+	state->disk = blk_disk_get_by_id(id);
+	check(state->disk != NULL, "pin the UAS target for in-flight I/O");
+	if (state->disk) {
+		reader_context = malloc(sizeof(*reader_context));
+		check(reader_context != NULL, "allocate the UAS reader context");
+		if (!reader_context)
+			goto out;
+		reader_context->state = state;
+		reader = task_create_kernel_ex("uas-io", uas_reader, reader_context,
 			TASK_PRIORITY_DEFAULT, false);
 		check(reader != NULL, "create the in-flight UAS reader");
 		if (reader) {
@@ -468,13 +507,13 @@ static int usb_uas_qemu_selftest(void)
 					gate_timeout) == EBUSY,
 		      "a held gate refuses a second arm until its reader exits");
 	if (fault_timeout) {
-		__atomic_store_n(&state.stop, true, __ATOMIC_RELEASE);
-		reader_finished = uas_wait_reader(&reader, &state, &reader_result,
+		__atomic_store_n(&state->stop, true, __ATOMIC_RELEASE);
+		reader_finished = uas_wait_reader(&reader, state, &reader_result,
 						  15000);
 		check(reader_finished, "the timed-out target read finishes");
 		if (!reader_finished)
 			goto out;
-		check(__atomic_load_n(&state.error, __ATOMIC_ACQUIRE) == ETIMEDOUT,
+		check(__atomic_load_n(&state->error, __ATOMIC_ACQUIRE) == ETIMEDOUT,
 		      "the timeout path fails the target command");
 		check(usb_test_gate_result() == ETIMEDOUT,
 		      "the timeout path records ETIMEDOUT without publishing");
@@ -485,9 +524,14 @@ static int usb_uas_qemu_selftest(void)
 		goto out;
 	}
 	if (fault_timeout_cancel) {
-		__atomic_store_n(&state.stop, true, __ATOMIC_RELEASE);
+		__atomic_store_n(&state->stop, true, __ATOMIC_RELEASE);
+		race_context = malloc(sizeof(*race_context));
+		check(race_context != NULL, "allocate the timeout/cancel context");
+		if (!race_context)
+			goto out;
+		race_context->state = race;
 		worker = task_create_kernel_ex("uas-race-cancel", uas_cancel_worker,
-					      &race, TASK_PRIORITY_DEFAULT, false);
+					      race_context, TASK_PRIORITY_DEFAULT, false);
 		check(worker != NULL,
 		      "create the timeout/cancel overlap worker");
 		if (!worker)
@@ -498,19 +542,23 @@ static int usb_uas_qemu_selftest(void)
 			worker = NULL;
 			goto out;
 		}
+		usb_test_gate_cancel_hold();
+		check(usb_test_gate_cancel_started(1000),
+		      "timeout/cancel worker reaches the live URB");
 		usb_test_gate_release(ETIMEDOUT);
-		if (!uas_watchdog_join(&worker, &race.cancel_seen, &worker_result,
+		usb_test_gate_cancel_release();
+		if (!uas_watchdog_join(&worker, &race->cancel_seen, &worker_result,
 				       10000, "timeout/cancel worker completes"))
 			goto out;
-		check(uas_wait_reader(&reader, &state, &reader_result, 15000),
+		check(uas_wait_reader(&reader, state, &reader_result, 15000),
 		      "the timed-out/cancelled target read finishes");
 		if (failed)
 			goto out;
 		check(usb_test_gate_result() == ECANCELED ||
 		      usb_test_gate_result() == ETIMEDOUT,
 		      "timeout/cancel settles to one final failure state");
-		check(race.result == ENOENT || events.cancel_seen,
-		      "timeout/cancel preserves callback or enqueue state");
+		check(race->result == 0 && events->cancel_seen,
+		      "timeout/cancel reaches the live URB");
 		check(uas_io(disk, 0x5a),
 		      "the endpoint ring remains usable after timeout/cancel");
 		log_info("UAS timeout-cancel complete");
@@ -518,13 +566,14 @@ static int usb_uas_qemu_selftest(void)
 		goto out;
 	}
 	if (fault_disarm_cancel) {
-		__atomic_store_n(&state.stop, true, __ATOMIC_RELEASE);
-		usb_test_gate_disarm();
-		check(usb_test_gate_disarmed(),
-		      "disarm releases the gate state after its callback");
-		check(events.disarm_seen, "disarm/cancel observed the disarm callback");
+		__atomic_store_n(&state->stop, true, __ATOMIC_RELEASE);
+		race_context = malloc(sizeof(*race_context));
+		check(race_context != NULL, "allocate the disarm/cancel context");
+		if (!race_context)
+			goto out;
+		race_context->state = race;
 		worker = task_create_kernel_ex("uas-race-cancel", uas_cancel_worker,
-					      &race, TASK_PRIORITY_DEFAULT, false);
+					      race_context, TASK_PRIORITY_DEFAULT, false);
 		check(worker != NULL, "create the disarm/cancel overlap worker");
 		if (!worker)
 			goto out;
@@ -534,12 +583,20 @@ static int usb_uas_qemu_selftest(void)
 			worker = NULL;
 			goto out;
 		}
-		if (!uas_watchdog_join(&worker, &race.cancel_seen, &worker_result,
+		usb_test_gate_cancel_hold();
+		check(usb_test_gate_cancel_started(1000),
+		      "disarm/cancel worker reaches the live URB");
+		usb_test_gate_disarm();
+		usb_test_gate_cancel_release();
+		check(usb_test_gate_disarmed(),
+		      "disarm drains the active reader before rearm");
+		check(events->disarm_seen, "disarm/cancel observed the disarm callback");
+		if (!uas_watchdog_join(&worker, &race->cancel_seen, &worker_result,
 				       10000, "disarm/cancel worker completes"))
 			goto out;
-		check(!race.result || race.result == ENOENT,
-		      "cancel after disarm reports no live URB");
-		check(uas_wait_reader(&reader, &state, &reader_result, 15000),
+		check(race->result == 0 && events->cancel_seen,
+		      "disarm/cancel reaches the live URB");
+		check(uas_wait_reader(&reader, state, &reader_result, 15000),
 		      "the disarmed/cancelled target read finishes");
 		check(uas_io(disk, 0x5a),
 		      "the endpoint ring remains usable after disarm/cancel");
@@ -548,28 +605,28 @@ static int usb_uas_qemu_selftest(void)
 		goto out;
 	}
 	if (fault_release) {
-		__atomic_store_n(&state.stop, true, __ATOMIC_RELEASE);
+		__atomic_store_n(&state->stop, true, __ATOMIC_RELEASE);
 		usb_test_gate_release(0);
-		reader_finished = uas_wait_reader(&reader, &state, &reader_result,
+		reader_finished = uas_wait_reader(&reader, state, &reader_result,
 						  3000);
 		check(reader_finished, "the released target read finishes");
 		if (!reader_finished)
 			goto out;
-		check(__atomic_load_n(&state.reads, __ATOMIC_ACQUIRE) > 0,
+		check(__atomic_load_n(&state->reads, __ATOMIC_ACQUIRE) > 0,
 		      "releasing the gate publishes and completes the target read");
 	}
 	if (fault_cancel) {
-		__atomic_store_n(&state.stop, true, __ATOMIC_RELEASE);
+		__atomic_store_n(&state->stop, true, __ATOMIC_RELEASE);
 		worker_result = usb_test_gate_cancel();
 		check(!worker_result,
 		      "cancel the gated target request before publish");
-		reader_finished = uas_wait_reader(&reader, &state, &reader_result,
+		reader_finished = uas_wait_reader(&reader, state, &reader_result,
 						  15000);
 		check(reader_finished, "the cancelled target read finishes");
 		if (!reader_finished)
 			goto out;
-		check(__atomic_load_n(&state.error, __ATOMIC_ACQUIRE) == ECANCELED ||
-		      __atomic_load_n(&state.error, __ATOMIC_ACQUIRE) == ETIMEDOUT,
+		check(__atomic_load_n(&state->error, __ATOMIC_ACQUIRE) == ECANCELED ||
+		      __atomic_load_n(&state->error, __ATOMIC_ACQUIRE) == ETIMEDOUT,
 		      "the cancelled data request fails its command");
 		check((usb_test_gate_result() == ECANCELED ||
 		       usb_test_gate_result() == ETIMEDOUT),
@@ -586,23 +643,32 @@ static int usb_uas_qemu_selftest(void)
 		task_msleep(10);
 	}
 	if (fault_detach_cancel) {
-		__atomic_store_n(&state.stop, true, __ATOMIC_RELEASE);
-		events.blocking = true;
-		detach.device = target_device;
+		__atomic_store_n(&state->stop, true, __ATOMIC_RELEASE);
+		events->blocking = true;
+		detach->device = target_device;
+		detach_context = malloc(sizeof(*detach_context));
+		check(detach_context != NULL, "allocate the detach/cancel context");
+		if (!detach_context)
+			goto out;
+		detach_context->state = detach;
 		detach_worker = task_create_kernel_ex("uas-detach-cancel",
-			uas_detach_worker, &detach, TASK_PRIORITY_DEFAULT, false);
+			uas_detach_worker, detach_context, TASK_PRIORITY_DEFAULT, false);
 		check(detach_worker != NULL, "create the detach cancellation worker");
-		if (detach_worker &&
-		    !uas_start_thread(detach_worker,
+		if (!detach_worker || !uas_start_thread(detach_worker,
 				      "start the detach cancellation worker")) {
 			task_free(detach_worker);
 			detach_worker = NULL;
 			goto out;
 		}
-		check(detach_worker && !wait_for_completion_timeout(&events.entered, 1000),
+		check(!wait_for_completion_timeout(&events->entered, 1000),
 		      "detach enters the blocking test callback");
+		hook_context = malloc(sizeof(*hook_context));
+		check(hook_context != NULL, "allocate the hook unregister context");
+		if (!hook_context)
+			goto out;
+		hook_context->state = events;
 		hook_worker = task_create_kernel_ex("uas-hook-unregister",
-			uas_hook_unregister_worker, &events,
+			uas_hook_unregister_worker, hook_context,
 			TASK_PRIORITY_DEFAULT, false);
 		check(hook_worker != NULL,
 		      "create the hook unregister drain worker");
@@ -613,19 +679,25 @@ static int usb_uas_qemu_selftest(void)
 			hook_worker = NULL;
 			goto out;
 		}
-		check(hook_worker && !wait_for_completion_timeout(&events.unregister_started, 1000),
+		check(hook_worker && !wait_for_completion_timeout(&events->unregister_started, 1000),
 		      "hook unregister starts while detach is in flight");
-		check(!uas_wait_thread(hook_worker, 1000),
-		      "hook unregister waits for its in-flight callback");
-		complete(&events.release);
-		(void)uas_watchdog_join(&hook_worker, &events.unregister_done,
-					&worker_result, UAS_CLEANUP_TIMEOUT,
-					"hook unregister drain completes");
-		(void)uas_watchdog_join(&detach_worker, &detach.done,
-					&worker_result, UAS_CLEANUP_TIMEOUT,
-					"detach worker completes");
+		if (!uas_watchdog_join(&hook_worker, &events->unregister_done,
+					&worker_result, 10000,
+					"hook unregister keeps callbacks closed on timeout"))
+			goto out;
+		check(hook_context->unregister_result == ETIMEDOUT,
+		      "hook unregister reports its drain timeout");
+		hook_context->replacement_result =
+			usb_test_event_register(uas_event_hook, events);
+		check(hook_context->replacement_result == EBUSY,
+		      "replacement event hook is refused while callbacks drain");
+		check(!usb_test_event_idle(),
+		      "event unregister remains closed until callbacks finish");
+		complete(&events->release);
+		check(usb_test_event_wait_unregistered(UAS_CLEANUP_TIMEOUT),
+		      "hook unregister finishes after the callback");
 		worker = task_create_kernel_ex("uas-race-cancel", uas_cancel_worker,
-					      &race, TASK_PRIORITY_DEFAULT, false);
+					      race_context, TASK_PRIORITY_DEFAULT, false);
 		check(worker != NULL, "create the detach/cancel overlap worker");
 		if (!worker)
 			goto out;
@@ -635,17 +707,24 @@ static int usb_uas_qemu_selftest(void)
 			worker = NULL;
 			goto out;
 		}
+		usb_test_gate_cancel_hold();
+		check(usb_test_gate_cancel_started(1000),
+		      "detach/cancel worker reaches the live URB");
 		usb_cancel_device_urbs(target_device);
-		if (!uas_watchdog_join(&worker, &race.cancel_seen, &worker_result,
+		usb_test_gate_cancel_release();
+		if (!uas_watchdog_join(&worker, &race->cancel_seen, &worker_result,
 				       10000, "detach/cancel worker completes"))
 			goto out;
-		check(uas_wait_reader(&reader, &state, &reader_result, 15000),
+		if (!uas_watchdog_join(&detach_worker, &detach->done,
+					&worker_result, UAS_CLEANUP_TIMEOUT,
+					"detach worker completes"))
+			goto out;
+		check(uas_wait_reader(&reader, state, &reader_result, 15000),
 		      "the detached/cancelled target read finishes");
-		check(usb_test_gate_result() == ECANCELED ||
-		      usb_test_gate_result() == ETIMEDOUT,
-		      "detach/cancel settles to one final failure state");
-		check(events.detach_seen, "detach/cancel observed the detach callback");
-		check(events.gate_lock_taken,
+		check(race->result == 0 && events->cancel_seen,
+		      "detach/cancel reaches the live URB");
+		check(events->detach_seen, "detach/cancel observed the detach callback");
+		check(events->gate_lock_taken,
 		      "event callbacks can take the gate lock");
 		check(uas_io(disk, 0x5a),
 		      "the endpoint ring remains usable after detach/cancel");
@@ -665,12 +744,12 @@ static int usb_uas_qemu_selftest(void)
 	log_info("UAS hotremove complete");
 	check(wait_uas_count(2, 60000), "QEMU hot insertion restores the LUN");
 	if (reader) {
-		reader_finished = uas_wait_reader(&reader, &state, &reader_result,
+		reader_finished = uas_wait_reader(&reader, state, &reader_result,
 						  5000);
 		check(reader_finished,
 		      "join in-flight I/O after device restoration");
 	}
-	reader_error = __atomic_load_n(&state.error, __ATOMIC_ACQUIRE);
+	reader_error = __atomic_load_n(&state->error, __ATOMIC_ACQUIRE);
 	gate_result = usb_test_gate_result();
 	log_info("UAS held request result reader=%d gate=%d",
 		reader_error, gate_result);
@@ -705,10 +784,10 @@ static int usb_uas_qemu_selftest(void)
 out:
 	if (!announced)
 		log_info("UAS hotremove abort");
-	__atomic_store_n(&state.stop, true, __ATOMIC_RELEASE);
+	__atomic_store_n(&state->stop, true, __ATOMIC_RELEASE);
 	usb_test_gate_disarm();
-	events.blocking = false;
-	complete(&events.release);
+	events->blocking = false;
+	complete(&events->release);
 	if (event_registered) {
 		check(!usb_test_event_unregister_all(),
 		      "unregister the UAS test event hook");
@@ -716,20 +795,18 @@ out:
 		      "drain the UAS test event hook callbacks");
 	}
 	if (worker) {
-		int worker_code = 0;
-		uas_join_thread(worker, &worker_code, "join the bounded UAS race worker");
+		if (!uas_stop_thread(&worker))
+			check(false, "the UAS race worker exits before cleanup");
 		worker = NULL;
 	}
 	if (hook_worker) {
-		int hook_code = 0;
-		uas_join_thread(hook_worker, &hook_code,
-				"join the bounded hook unregister worker");
+		if (!uas_stop_thread(&hook_worker))
+			check(false, "the UAS hook worker exits before cleanup");
 		hook_worker = NULL;
 	}
 	if (detach_worker) {
-		int detach_code = 0;
-		uas_join_thread(detach_worker, &detach_code,
-				"join the bounded detach worker");
+		if (!uas_stop_thread(&detach_worker))
+			check(false, "the UAS detach worker exits before cleanup");
 		detach_worker = NULL;
 	}
 	if (reader) {
@@ -739,18 +816,23 @@ out:
 				      "join the bounded UAS reader");
 			else {
 				check(false, "the UAS reader exits before cleanup");
-				(void)task_detach(reader);
+				if (!uas_stop_thread(&reader))
+					check(false, "the UAS reader context stays live");
 			}
 		} else
 			task_free(reader);
 		reader = NULL;
 	}
-	if (!reader_started && state.disk) {
-		blk_disk_put(state.disk);
-		state.disk = NULL;
+	if (!reader_started && state->disk) {
+		blk_disk_put(state->disk);
+		state->disk = NULL;
 	}
 	if (disk)
 		blk_disk_put(disk);
+	free(detach_context);
+	free(hook_context);
+	free(race_context);
+	free(reader_context);
 	free(after);
 	free(before);
 	log_info("USB UAS QEMU lifecycle: %u passed, %u failed", passed, failed);
