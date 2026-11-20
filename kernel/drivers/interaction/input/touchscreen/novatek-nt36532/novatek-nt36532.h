@@ -149,7 +149,9 @@ extern int nvt_spi_read(nvt_ts*ts,uint8_t offset,uint8_t*data,size_t count);
 extern int nvt_set_page(nvt_ts*ts,uint32_t address);
 extern int nvt_write_addr(nvt_ts*ts,uint32_t address,uint8_t value);
 extern int nvt_read_addr(nvt_ts*ts,uint32_t address,uint8_t*data,size_t count);
+/* The caller must hold ts->lock while using the shared SPI buffers. */
 extern int nvt_deep_sleep(nvt_ts*ts);
+extern int nvt_stop(nvt_ts*ts);
 extern int nvt_command(nvt_ts*ts,uint8_t command,uint16_t parameter);
 extern int nvt_bootloader_reset(nvt_ts*ts);
 extern int nvt_detect_cascade(nvt_ts*ts);

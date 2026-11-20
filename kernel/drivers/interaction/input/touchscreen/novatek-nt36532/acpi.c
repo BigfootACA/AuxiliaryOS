@@ -2,6 +2,7 @@
 /* Novatek NT36532 and NT36536 SPI touchscreens (NTVT). */
 
 #include<kernel/soc/qcom/acpi.h>
+#include "acpi-gpio.h"
 extern const driver_acpi_ops novatek_acpi;
 
 #define NOVATEK_HID "CLFN0001"
@@ -59,9 +60,11 @@ static bool novatek_add_interrupt(aml_bytes*resources,acpi_dt_context*context,in
 		if(pin>UINT16_MAX)controller_path=NULL;
 	}
 	else if(line){
-		/* The vendor binding names the line as a GPIO; its driver takes the rising edge. */
 		controller_path=novatek_gpio_controller(context,line,&pin,&type);
-		type=NOVATEK_DT_IRQ_RISING;
+		if(!controller_path||strcmp(controller_path,gpio_path))return false;
+		acpi_flags=novatek_acpi_gpio_irq_flags(type);
+		aml_gen_rd_gpio_int(resources,(uint16_t)pin,acpi_flags,0,controller_path,NULL,0);
+		return true;
 	}else return false;
 	if(!controller_path||(*gpio_path&&strcmp(controller_path,*gpio_path))||pin>UINT16_MAX)return false;
 	*gpio_path=controller_path;

@@ -109,7 +109,7 @@ int nvt_deep_sleep(nvt_ts*ts){
 	return r;
 }
 
-static int nvt_stop(nvt_ts*ts){
+int nvt_stop(nvt_ts*ts){
 	if(!ts)return EINVAL;
 	CHKRET(mutex_lock_uninterruptible(&ts->lock));
 	if(!__atomic_exchange_n(&ts->running,false,__ATOMIC_ACQ_REL)){

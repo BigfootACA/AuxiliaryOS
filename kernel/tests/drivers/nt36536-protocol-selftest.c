@@ -9,6 +9,7 @@
 #include<kernel/core/log.h>
 #include<kernel/tests/selftest.h>
 #include "../../drivers/interaction/input/touchscreen/novatek-nt36532/novatek-nt36532.h"
+#include "../../drivers/interaction/input/touchscreen/novatek-nt36532/acpi-gpio.h"
 
 #define FW_SIZE 8192U
 #define PACKET_SIZE (NVT36_POINT_DATA_LEN+1U)
@@ -46,6 +47,11 @@ static void device_tree(void){
 	fdt_delprop(tree,child,"pinctrl-names");
 	check(nvt_dt_variant(&node)==NVT_VARIANT_NT36536,
 		"the explicit NT36536 binding needs no vendor pin state");
+	check(novatek_acpi_gpio_irq_flags(GPIO_ACTIVE_HIGH)==AML_RD_GPIO_INT_EDGE,
+		"an active-high GPIO produces a rising-edge ACPI interrupt");
+	check(novatek_acpi_gpio_irq_flags(GPIO_ACTIVE_LOW)==
+		(AML_RD_GPIO_INT_EDGE|AML_RD_GPIO_INT_ACTIVE_LOW),
+		"an active-low GPIO produces a falling-edge ACPI interrupt");
 }
 
 static void put_le32(uint8_t*data,uint32_t value){
@@ -221,6 +227,7 @@ static int sleep_transfer_one(spi_controller*controller,spi_device*spi,spi_trans
 }
 
 static const spi_controller_ops sleep_controller_ops={.transfer_one=sleep_transfer_one};
+static int input_fixture_init(nvt_ts*ts);
 
 static void test_deep_sleep(void){
 	sleep_fixture*f=zalloc(sizeof(*f));
@@ -239,11 +246,29 @@ static void test_deep_sleep(void){
 	if(!r)f->spi=spi_new_device(&f->controller,&info);
 	if(!r&&!f->spi)r=errno?:ENOMEM;
 	if(!r){
-		f->ts=(nvt_ts){.spi=f->spi,.event_buf=NVT36_EVENT_BUF_ADDR,.dev={.id="nt36536-sleep-fixture"},
-			.tx_buf=f->tx,.rx_buf=f->rx};
-		f->sequence=true;
-		check(!nvt_deep_sleep(&f->ts)&&f->step==2&&f->sequence,
-			"send NT36536 deep sleep through its point-protocol event buffer");
+		r=input_fixture_init(&f->ts);
+		if(!r){
+			f->ts.spi=f->spi;
+			f->ts.event_buf=NVT36_EVENT_BUF_ADDR;
+			f->ts.tx_buf=f->tx;
+			f->ts.rx_buf=f->rx;
+			f->ts.irq=UINT32_MAX;
+			mutex_init(&f->ts.lock,"nvt-sleep-fixture");
+			f->ts.variant=NVT_VARIANT_NT36536;
+			f->ts.running=true;
+			f->sequence=true;
+			check(!nvt_stop(&f->ts)&&!f->ts.running&&f->step==2&&f->sequence,
+				"stopping a running NT36536 sends the deep-sleep command");
+			check(!nvt_stop(&f->ts)&&f->step==2,
+				"stopping an already stopped controller sends no command");
+			f->step=0;
+			f->sequence=true;
+			f->ts.variant=NVT_VARIANT_NT36532;
+			f->ts.running=true;
+			check(!nvt_stop(&f->ts)&&!f->ts.running&&f->step==2&&f->sequence,
+				"stopping a running NT36532 also sends the deep-sleep command");
+			check(!input_unregister_device(&f->ts.input),"unregister the sleep input fixture");
+		}else check(false,"register the sleep input fixture");
 	}else check(false,"register the NT36536 deep-sleep SPI fixture");
 	if(f->controller.registered){
 		cleanup=spi_unregister_controller(&f->controller);
