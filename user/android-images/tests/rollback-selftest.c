@@ -19,6 +19,10 @@ struct source_fixture {
 	uint64_t stored;
 };
 
+struct slot_callback_fixture {
+	int observed;
+};
+
 static int read_index(void *context, uint32_t location, uint64_t *stored)
 {
 	struct fixture *fixture = context;
@@ -54,11 +58,36 @@ static int read_active_vbmeta(void *context, unsigned int slot,
 	return 0;
 }
 
-static int open_null(void *context, unsigned int slot)
+static int open_context(void *context, unsigned int slot)
 {
-	(void)context;
-	(void)slot;
+	struct slot_callback_fixture *fixture = context;
+
+	if (slot != 1)
+		return -ERANGE;
+	fixture->observed = 1;
 	return open("/dev/null", O_RDONLY | O_CLOEXEC);
+}
+
+static int read_callback_context(void *context, unsigned int slot,
+				 uint32_t location, uint64_t *stored)
+{
+	struct slot_callback_fixture *fixture = context;
+
+	if (context != fixture || slot != 1 || location != 0)
+		return ERANGE;
+	fixture->observed = 1;
+	*stored = 4;
+	return 0;
+}
+
+static int active_context(void *context, unsigned int *slot)
+{
+	struct slot_callback_fixture *fixture = context;
+
+	if (!fixture)
+		return ERANGE;
+	*slot = 1;
+	return 0;
 }
 
 static int check(int condition, const char *message)
@@ -79,6 +108,7 @@ int main(void)
 	enum rollback_location_verdict verdicts[] = {ROLLBACK_PASS, ROLLBACK_PASS};
 	struct fixture fixture = {.stored = 7};
 	struct source_fixture source = {.active_slot = 1, .stored = 4};
+	struct slot_callback_fixture callback = {};
 	struct rollback_request request = {
 		.locations = locations,
 		.image_indexes = image,
@@ -91,7 +121,10 @@ int main(void)
 	};
 	const char *rollback_source = NULL;
 	struct rollback_source default_source;
-	struct vbmeta_slot default_slot = {.open = open_null};
+	struct vbmeta_slot callback_slot = {
+		.open = open_context,
+		.context = &callback,
+	};
 	int failed = 0;
 
 	failed |= check(!android_rollback(&request) &&
@@ -154,11 +187,41 @@ int main(void)
 			}, &request, NULL) == EINVAL,
 			"rollback source output is required");
 	failed |= check(!android_rollback_source_init(&default_source,
-						      &default_slot,
-						      read_active_vbmeta) &&
-			default_source.active_slot &&
-			default_source.verify,
-			"default source uses bootctrl and verifies vbmeta");
+						      &callback_slot,
+						      read_callback_context) &&
+			android_rollback_read(&(struct rollback_source){
+					      .active_slot = active_context,
+					      .vbmeta_read = default_source.vbmeta_read,
+					      .vbmeta_context = default_source.vbmeta_context,
+					      .context = default_source.vbmeta_context,
+					      }, &request,
+					      &rollback_source) == 0 &&
+			callback.observed,
+			"injected reader forwards caller vbmeta context");
+	failed |= check(!android_rollback_source_init(&default_source,
+						      &callback_slot, NULL) &&
+			android_rollback_read(&default_source, &request,
+					      &rollback_source) == EBADMSG &&
+			callback.observed,
+			"default fd reader forwards caller vbmeta context");
+	source.active_error = 0;
+	source.vbmeta_error = 0;
+	image[0] = image[1] = 9;
+	failed |= check(!android_rollback_read(&(struct rollback_source){
+				.active_slot = read_active_slot,
+				.vbmeta_read = read_active_vbmeta,
+				.context = &source,
+			}, &request, &rollback_source) &&
+			verdicts[0] == ROLLBACK_REJECT,
+			"low image index is explicit reject, not unknown");
+	source.active_error = ENOENT;
+	failed |= check(android_rollback_read(&(struct rollback_source){
+				.active_slot = read_active_slot,
+				.vbmeta_read = read_active_vbmeta,
+				.context = &source,
+			}, &request, &rollback_source) == ENOENT &&
+			verdicts[0] == ROLLBACK_UNKNOWN,
+			"read failure alone is unknown");
 	failed |= check(android_rollback_read(&default_source, &request,
 					      &rollback_source) == EBADMSG &&
 			!strcmp(rollback_source, "active_slot_vbmeta") &&
@@ -176,7 +239,7 @@ int main(void)
 			verdicts[0] == ROLLBACK_REJECT &&
 			verdicts[1] == ROLLBACK_REJECT,
 			"active slot vbmeta lower index rejects both locations");
-	printf("android-images rollback selftest: 12 checks, %d failures\n",
+	printf("android-images rollback selftest: 14 checks, %d failures\n",
 	       failed);
 	return !!failed;
 }

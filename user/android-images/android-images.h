@@ -70,6 +70,7 @@ struct rollback_source {
 	vbmeta_read_fn vbmeta_read;
 	vbmeta_verify_fn verify;
 	void *context;
+	void *vbmeta_context;
 };
 int android_rollback_read(struct rollback_source *source,
 			  const struct rollback_request *request,
@@ -78,9 +79,9 @@ int android_rollback_read(struct rollback_source *source,
 /*
  * Default active-slot source backed by libbootctrl and read-only block
  * devices. vbmeta must be a valid AVB image at the selected slot before any
- * rollback index is returned. The caller must provide a callback that opens
- * the slot's vbmeta block device read-only and returns an AVB file descriptor.
- * The caller must assign vbmeta_read on the returned source.
+ * rollback index is returned. The caller may inject vbmeta_read, otherwise the
+ * default reader opens the slot's vbmeta block device read-only. In both cases
+ * vbmeta_context carries the caller's vbmeta_slot context.
  */
 struct vbmeta_slot {
 	int (*open)(void *context, unsigned int slot);
@@ -93,5 +94,7 @@ int android_rollback_source_init(struct rollback_source *source,
 /* Fill each output with the vbmeta image index at the same location. */
 int android_vbmeta_rollback(const char *path, uint32_t *locations,
 			    uint64_t *indexes, size_t capacity, size_t *count);
+int android_vbmeta_rollback_fd(int fd, uint32_t *locations, uint64_t *indexes,
+			       size_t capacity, size_t *count);
 int android_rollback(struct rollback_request *request);
 #endif

@@ -235,39 +235,47 @@ int android_vbmeta(int fd, enum avb_action action, uint32_t flags,
 int android_vbmeta_rollback(const char *path, uint32_t *locations,
 			    uint64_t *indexes, size_t capacity, size_t *count)
 {
-	uint8_t h[AVB_HEADER], *blocks, *aux;
-	uint64_t size, a, b;
 	int fd, rc;
 
-	if (!path || !locations || !indexes || !count)
+	if (!path)
 		return EINVAL;
 	fd = open(path, O_RDONLY);
 	if (fd < 0)
 		return errno;
+	rc = android_vbmeta_rollback_fd(fd, locations, indexes, capacity, count);
+	close(fd);
+	return rc;
+}
+
+int android_vbmeta_rollback_fd(int fd, uint32_t *locations, uint64_t *indexes,
+			       size_t capacity, size_t *count)
+{
+	uint8_t h[AVB_HEADER], *blocks, *aux;
+	uint64_t size, a, b;
+	int rc;
+
+	if (fd < 0 || !locations || !indexes || !count)
+		return EINVAL;
 	rc = image_size(fd, &size);
-	if (rc || size < sizeof(h)) {
-		rc = rc ? rc : EBADMSG;
-		goto close;
-	}
+	if (rc)
+		return rc;
+	if (size < sizeof(h))
+		return EBADMSG;
 	rc = image_io(fd, 0, h, sizeof(h), 0);
-	if (rc || memcmp(h, "AVB0", 4) || be32(h + 4) != 1 || be32(h + 8) > 3) {
-		rc = rc ? rc : ENOTSUP;
-		goto close;
-	}
+	if (rc)
+		return rc;
+	if (memcmp(h, "AVB0", 4) || be32(h + 4) != 1 || be32(h + 8) > 3)
+		return ENOTSUP;
 	a = be64(h + 12);
 	b = be64(h + 20);
 	if ((a | b) % 64 || a > AVB_LIMIT - sizeof(h) ||
 	    b > AVB_LIMIT - sizeof(h) - a || sizeof(h) + a + b > size ||
 	    !span(h, 32, a) || !span(h, 48, a) || !span(h, 64, b) ||
-	    !span(h, 80, b) || !span(h, 96, b)) {
-		rc = EBADMSG;
-		goto close;
-	}
+	    !span(h, 80, b) || !span(h, 96, b))
+		return EBADMSG;
 	blocks = malloc(a + b + 1);
-	if (!blocks) {
-		rc = ENOMEM;
-		goto close;
-	}
+	if (!blocks)
+		return ENOMEM;
 	aux = blocks + a;
 	rc = image_io(fd, sizeof(h), blocks, a + b, 0);
 	if (!rc) {
@@ -278,8 +286,6 @@ int android_vbmeta_rollback(const char *path, uint32_t *locations,
 				      locations, indexes, capacity, count);
 	}
 	free(blocks);
-close:
-	close(fd);
 	return rc;
 }
 
@@ -343,15 +349,22 @@ int android_rollback_read(struct rollback_source *source,
 			if (rc)
 				break;
 		}
-		rc = source->vbmeta_read(source->context, slot,
+		rc = source->vbmeta_read(source->vbmeta_context ?
+					 source->vbmeta_context : source->context,
+					 slot,
 					 request->locations[i],
 					 &request->stored_indexes[i]);
-		if (rc || request->image_indexes[i] < request->stored_indexes[i]) {
+		if (rc) {
 			for (size_t j = 0; j < request->count; j++) {
 				request->stored_indexes[j] = UINT64_MAX;
 				request->verdicts[j] = ROLLBACK_UNKNOWN;
 			}
-			return rc ? (rc > 0 ? rc : -rc) : 0;
+			return rc > 0 ? rc : -rc;
+		}
+		if (request->image_indexes[i] < request->stored_indexes[i]) {
+			for (size_t j = 0; j < request->count; j++)
+				request->verdicts[j] = ROLLBACK_REJECT;
+			return 0;
 		}
 		if (request->unprotected[i])
 			request->verdicts[i] = ROLLBACK_UNPROTECTED;
@@ -411,18 +424,45 @@ static int default_verify(void *context, unsigned int slot)
 	return rc;
 }
 
+static int default_vbmeta_read(void *context, unsigned int slot,
+			       uint32_t location, uint64_t *stored)
+{
+	struct default_rollback_context *rollback = context;
+	uint32_t locations[64];
+	uint64_t indexes[64];
+	size_t count = 0;
+	int fd, rc;
+
+	fd = rollback->slot->open(rollback->slot->context, slot);
+	if (fd < 0)
+		return -fd;
+	rc = android_vbmeta_rollback_fd(fd, locations, indexes, 64, &count);
+	if (close(fd) && !rc)
+		rc = errno;
+	if (rc)
+		return rc;
+	for (size_t i = 0; i < count; i++) {
+		if (locations[i] == location) {
+			*stored = indexes[i];
+			return 0;
+		}
+	}
+	return ENOENT;
+}
+
 int android_rollback_source_init(struct rollback_source *source,
 				 struct vbmeta_slot *slot, vbmeta_read_fn read)
 {
 	static struct default_rollback_context context;
 
-	if (!source || !slot || !slot->open || !read)
+	if (!source || !slot || !slot->open)
 		return EINVAL;
 	context.slot = slot;
 	*source = (struct rollback_source){
 		.active_slot = default_active_slot,
-		.vbmeta_read = read,
-		.verify = default_verify,
+		.vbmeta_read = read ? read : default_vbmeta_read,
+		.vbmeta_context = read ? slot->context : &context,
+		.verify = read ? NULL : default_verify,
 		.context = &context,
 	};
 	return 0;
