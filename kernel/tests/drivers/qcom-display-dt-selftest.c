@@ -47,11 +47,11 @@ static bool phy_resources(fdt tree, int node)
 
 static int qcom_display_dt_selftest(void)
 {
+	static qcom_dsi fixture;
 	char selection[96];
 	const unsigned char *start = _binary_sm8550_downstream_dtb_start;
 	const unsigned char *end = _binary_sm8550_downstream_dtb_end;
 	qcom_dsi_supply_config supply = {0};
-	static qcom_dsi d = {0};
 	device dev = {0}, mdss_dev = {0};
 	display_timing mode = {0};
 	of_phandle_args *specs = NULL;
@@ -111,80 +111,89 @@ static int qcom_display_dt_selftest(void)
 	snprintf(dev.id, sizeof(dev.id), "%s", "display-dt-test");
 	dev.of.fdt = &tree;
 	dev.of.node = ctrl0;
-	d.dev = &dev;
-	r = dsi_downstream_resolve(&d);
-	check(!r && d.downstream && d.downstream_active &&
-		      d.downstream_panel_valid,
+	memset(&fixture, 0, sizeof(fixture));
+	fixture.dev = &dev;
+	r = dsi_downstream_resolve(&fixture);
+	check(!r && fixture.downstream && fixture.downstream_active &&
+		      fixture.downstream_panel_valid,
 	      "resolve the active downstream command panel");
-	check(d.downstream_display.node == display &&
-		      d.downstream_panel.node == panel &&
-		      d.downstream_controller_index == 0 &&
-		      d.downstream_intf_id == 1,
+	check(fixture.downstream_display.node == display &&
+		      fixture.downstream_panel.node == panel &&
+		      fixture.downstream_controller_index == 0 &&
+		      fixture.downstream_intf_id == 1,
 	      "select the primary display on DSI interface 1");
-	check(d.mode_flags == MIPI_DSI_CLOCK_NON_CONTINUOUS &&
-		      d.format == MIPI_DSI_FMT_RGB101010 &&
-		      d.lanes == 4 && !d.cphy && !d.bonded && d.channel == 0,
+	check(fixture.mode_flags == MIPI_DSI_CLOCK_NON_CONTINUOUS &&
+		      fixture.format == MIPI_DSI_FMT_RGB101010 &&
+		      fixture.lanes == 4 && !fixture.cphy && !fixture.bonded &&
+		      fixture.channel == 0,
 	      "decode a four-lane 10-bit command-mode link");
-	check(d.downstream_mode.hdisplay == 1116 &&
-		      d.downstream_mode.vdisplay == 2480 &&
-		      d.downstream_mode.hsync_start == 1142 &&
-		      d.downstream_mode.hsync_end == 1150 &&
-		      d.downstream_mode.htotal == 1226 &&
-		      d.downstream_mode.vsync_start == 2536 &&
-		      d.downstream_mode.vsync_end == 2544 &&
-		      d.downstream_mode.vtotal == 2552 &&
-		      d.downstream_mode.clock_khz == 375450,
+	check(fixture.downstream_mode.hdisplay == 1116 &&
+		      fixture.downstream_mode.vdisplay == 2480 &&
+		      fixture.downstream_mode.hsync_start == 1142 &&
+		      fixture.downstream_mode.hsync_end == 1150 &&
+		      fixture.downstream_mode.htotal == 1226 &&
+		      fixture.downstream_mode.vsync_start == 2536 &&
+		      fixture.downstream_mode.vsync_end == 2544 &&
+		      fixture.downstream_mode.vtotal == 2552 &&
+		      fixture.downstream_mode.clock_khz == 375450,
 	      "decode the 1116x2480 120 Hz panel timing");
-	check(d.downstream_dsc_valid && d.dsc == &d.downstream_dsc &&
-		      d.dsc->dsc_version_major == 1 &&
-		      d.dsc->dsc_version_minor == 2 &&
-		      d.dsc->bits_per_component == 10 &&
-		      d.dsc->bits_per_pixel == 0xa0 &&
-		      d.dsc->pic_width == 1116 && d.dsc->pic_height == 2480 &&
-		      d.dsc->slice_width == 558 && d.dsc->slice_height == 20 &&
-		      d.dsc->slice_count == 2 && d.dsc->block_pred_enable &&
-		      d.downstream_slices_per_packet == 2,
+	check(fixture.downstream_dsc_valid &&
+		      fixture.dsc == &fixture.downstream_dsc &&
+		      fixture.dsc->dsc_version_major == 1 &&
+		      fixture.dsc->dsc_version_minor == 2 &&
+		      fixture.dsc->bits_per_component == 10 &&
+		      fixture.dsc->bits_per_pixel == 0xa0 &&
+		      fixture.dsc->pic_width == 1116 &&
+		      fixture.dsc->pic_height == 2480 &&
+		      fixture.dsc->slice_width == 558 &&
+		      fixture.dsc->slice_height == 20 &&
+		      fixture.dsc->slice_count == 2 &&
+		      fixture.dsc->block_pred_enable &&
+		      fixture.downstream_slices_per_packet == 2,
 	      "decode the panel DSC 1.2 configuration");
-	check(d.downstream_mixers == 2 && d.downstream_dsc_count == 2 &&
-		      d.downstream_interfaces == 1 &&
-		      d.downstream_topology_index == 0,
+	check(fixture.downstream_mixers == 2 &&
+		      fixture.downstream_dsc_count == 2 &&
+		      fixture.downstream_interfaces == 1 &&
+		      fixture.downstream_topology_index == 0,
 	      "decode the two-mixer compressed command topology");
-	check(d.downstream_te_external && d.dma_trigger == DSI_TRIG_DMA_SW &&
-		      d.downstream_insert_dcs_command &&
-		      d.downstream_wr_mem_start == 0x2c &&
-		      d.downstream_wr_mem_continue == 0x3c,
+	check(fixture.downstream_te_external &&
+		      fixture.dma_trigger == DSI_TRIG_DMA_SW &&
+		      fixture.downstream_insert_dcs_command &&
+		      fixture.downstream_wr_mem_start == 0x2c &&
+		      fixture.downstream_wr_mem_continue == 0x3c,
 	      "decode external TE and software-triggered command DMA");
-	check(d.phy_timing.dphy_timing_valid && d.phy_timing.clk_pre_valid &&
-		      d.phy_timing.clk_post_valid &&
-		      d.phy_timing.dphy_timing[0] == 0x00 &&
-		      d.phy_timing.dphy_timing[1] == 0x2b &&
-		      d.phy_timing.clk_pre == 0x23 &&
-		      d.phy_timing.clk_post == 0x10,
+	check(fixture.phy_timing.dphy_timing_valid &&
+		      fixture.phy_timing.clk_pre_valid &&
+		      fixture.phy_timing.clk_post_valid &&
+		      fixture.phy_timing.dphy_timing[0] == 0x00 &&
+		      fixture.phy_timing.dphy_timing[1] == 0x2b &&
+		      fixture.phy_timing.clk_pre == 0x23 &&
+		      fixture.phy_timing.clk_post == 0x10,
 	      "decode the downstream D-PHY timing bytes");
-	check(d.downstream_on_command_count == 8 &&
-		      d.downstream_off_command_count == 2,
+	check(fixture.downstream_on_command_count == 8 &&
+		      fixture.downstream_off_command_count == 2,
 	      "validate the panel command streams");
-	r = dsi_downstream_panel_supply_config(&d, "vci", &supply);
+	r = dsi_downstream_panel_supply_config(&fixture, "vci", &supply);
 	check(!r && supply.present && supply.have_voltage &&
 		      supply.min_uv == 3000000 && supply.max_uv == 3000000 &&
 		      supply.enable_load == 10000,
 	      "decode the panel VCI rail");
-	r = dsi_downstream_panel_supply_config(&d, "vddio", &supply);
+	r = dsi_downstream_panel_supply_config(&fixture, "vddio", &supply);
 	check(!r && supply.present && supply.min_uv == 1800000 &&
 		      supply.max_uv == 1800000 &&
 		      supply.enable_load == 200000 &&
 		      supply.disable_load == 80 && supply.post_on_ms == 20,
 	      "decode the panel I/O rail and stabilization delay");
-	dsi_downstream_physical_size(&d, &width_mm, &height_mm);
+	dsi_downstream_physical_size(&fixture, &width_mm, &height_mm);
 	check(width_mm == 71 && height_mm == 157,
 	      "decode the panel physical size");
-	r = dsi_downstream_get_modes(&d, &mode, 1);
+	r = dsi_downstream_get_modes(&fixture, &mode, 1);
 	check(r == 1 && mode.hdisplay == 1116 && mode.vdisplay == 2480 &&
 		      (mode.flags & DISPLAY_TIMING_PREFERRED),
 	      "publish the panel mode to the display core");
-	r = dsi_calculate_rates(&d, &d.downstream_mode);
-	check(!r && d.pixel_rate == 147913826 && d.byte_rate == 138669212 &&
-		      d.bit_rate == 1109353696,
+	r = dsi_calculate_rates(&fixture, &fixture.downstream_mode);
+	check(!r && fixture.pixel_rate == 147913826 &&
+		      fixture.byte_rate == 138669212 && fixture.bit_rate == 1109353696,
 	      "calculate the compressed command-link rates");
 	mdss_dev.of.fdt = &tree;
 	mdss_dev.of.node = mdss;
