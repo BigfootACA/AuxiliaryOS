@@ -79,8 +79,8 @@ efi_status efi_entry(efi_handle image,efi_system_table*table){
 	if(!table||!table->boot_services||!table->con_stdin||!table->con_stdout||!table->con_stderr)
 		return EFI_LOAD_ERROR;
 	system=table;
-	if(!say(L"REDIR-APP READY\r\n"))return EFI_DEVICE_ERROR;
 	if(!extended_not_ready())return fail(L"extended input not-ready");
+	if(!say(L"REDIR-APP READY\r\n"))return EFI_DEVICE_ERROR;
 	char16 line[REDIR_APP_LINE_CAPACITY];
 	unsigned length=0;
 	if(!collect(line,&length))return fail(L"redirected input");

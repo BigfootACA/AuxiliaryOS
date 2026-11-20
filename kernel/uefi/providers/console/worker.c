@@ -129,10 +129,10 @@ int efi_console_worker_start(efi_console_state*state){
 
 void efi_console_worker_stop(efi_console_state*state){
 	uintn_t flags=spinlock_lock_irqsave(&state->worker_lock);
-	state->worker_stopping=true;
-	state->worker_pending=false;
-	wait_queue_wake_all(&state->worker_wait);
 	while(state->worker_present){
+		state->worker_stopping=true;
+		state->worker_pending=false;
+		wait_queue_wake_all(&state->worker_wait);
 		int r=wait_queue_wait_guarded_irqsave(&state->worker_wait,&state->worker_lock,&flags);
 		if(r){
 			spinlock_unlock_irqrestore(&state->worker_lock,flags);
