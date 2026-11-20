@@ -58,7 +58,7 @@ static int loopback_start(ipcbus_kcall *call, void *private)
 		return -EACCES;
 	spinlock_lock(&loopback.lock);
 	if (loopback.initialized) {
-		fastboot_session_abort(&loopback.session);
+		fastboot_session_discard(&loopback.session);
 		fastboot_bridge_unbind_session(&loopback.session);
 	}
 	fastboot_session_init(&loopback.session, fastboot_bridge_backend(), true,

@@ -169,6 +169,10 @@ static int bridge_authorize(ipcbus_kcall *call, void *private)
 		strcpy(guids[i], guid);
 	}
 	spinlock_lock(&b->lock);
+	if (bus != b->owner_bus) {
+		spinlock_unlock(&b->lock);
+		return -EACCES;
+	}
 	if (b->session && (b->session->downloading || b->session->ready)) {
 		spinlock_unlock(&b->lock);
 		return -EBUSY;
@@ -265,6 +269,10 @@ static int bridge_reply(ipcbus_kcall *call, void *private)
 		!(code = ipcbus_view_string(code_view, &length)) || length >= 8)
 		return -EACCES;
 	spinlock_lock(&b->lock);
+	if (bus != b->owner_bus) {
+		spinlock_unlock(&b->lock);
+		return -EACCES;
+	}
 	if (!b->pending_id || (uint64_t)id != b->pending_id) {
 		spinlock_unlock(&b->lock);
 		return -ESTALE;
@@ -298,6 +306,10 @@ static int bridge_progress(ipcbus_kcall *call, void *private)
 	if (uid || bus != b->owner_bus)
 		return -EACCES;
 	spinlock_lock(&b->lock);
+	if (bus != b->owner_bus) {
+		spinlock_unlock(&b->lock);
+		return -EACCES;
+	}
 	b->progress_ms = timer_read_milliseconds();
 	spinlock_unlock(&b->lock);
 	wait_queue_wake_all(&b->wait);
@@ -437,9 +449,11 @@ static int bridge_wait(fastboot_bridge *b, uint64_t id, const char *kind,
 			deadline = b->progress_ms +
 				bridge_timeout_ms(kind, event_size);
 		if (now >= deadline) {
-			b->pending_id = 0;
-			b->pending = false;
-			b->progress_ms = 0;
+			if (b->pending_id == id) {
+				b->pending_id = 0;
+				b->pending = false;
+				b->progress_ms = 0;
+			}
 			spinlock_unlock(&b->lock);
 			if (value && capacity && (!strcmp(kind, "flash") ||
 						  !strcmp(kind, "erase")))

@@ -11,7 +11,8 @@
 #include "fastboot.h"
 
 #define FASTBOOT_BUFFER_SIZE 65536U
-#define FASTBOOT_REPLY_QUEUE 8U
+/* 512-byte value with one non-empty byte per line plus the final reply. */
+#define FASTBOOT_REPLY_QUEUE 260U
 
 typedef struct fastboot_reply_slot {
 	size_t length;
@@ -283,7 +284,7 @@ static void fastboot_out_complete(usb_ep *ep, usb_request *request)
 static int fastboot_disable(fastboot_state *state)
 {
 	int first = 0, error;
-	fastboot_session_abort(&state->session);
+	fastboot_session_discard(&state->session);
 	state->configured = false;
 	(void)cancel_work_sync(&state->work);
 	spinlock_lock(&state->reply_lock);

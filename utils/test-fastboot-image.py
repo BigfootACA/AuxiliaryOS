@@ -9,6 +9,7 @@ import socket
 import struct
 import subprocess
 import sys
+import threading
 import time
 import traceback
 
@@ -18,6 +19,8 @@ USERDATA_GUID = "22222222-2222-2222-2222-222222222222"
 SMALL_GUID = "33333333-3333-3333-3333-333333333333"
 HOLES_GUID = "44444444-4444-4444-4444-444444444444"
 WEIRD_GUID = "55555555-5555-5555-5555-555555555555"
+BOOT_A_GUID = "66666666-6666-6666-6666-666666666666"
+BOOT_B_GUID = "77777777-7777-7777-7777-777777777777"
 WEIRD_TYPE = "a11d2a7c-d82a-4c2f-8a01-1805240e6626"
 DISK_SIZE = 128 << 20
 
@@ -55,12 +58,15 @@ def create_disk(path):
         "start=100608,size=128,name=rpmb\n"
         "start=100736,size=128,name=holes\n"
         "start=100864,size=128,name=weird\n"
+        "start=100992,size=128,name=boot_a\n"
+        "start=101120,size=128,name=boot_b\n"
     )
     must_run(["sfdisk", "--quiet", "--no-reread", "--wipe", "always",
               "--label", "gpt", path], input_data=table.encode())
     for number, guid in ((1, SYSTEM_GUID), (2, USERDATA_GUID),
                          (3, SMALL_GUID), (6, HOLES_GUID),
-                         (7, WEIRD_GUID)):
+                         (7, WEIRD_GUID), (8, BOOT_A_GUID),
+                         (9, BOOT_B_GUID)):
         must_run(["sfdisk", "--quiet", "--no-reread", "--part-uuid", path,
                   str(number), guid])
     must_run(["sfdisk", "--quiet", "--no-reread", "--part-type", path,
@@ -236,6 +242,8 @@ def network_regressions(args, port):
     if not wire_recv(sock).startswith("DATA"):
         raise RuntimeError("short download begin was not accepted")
     wire_send(sock, b"12345")
+    if not wire_recv(sock).startswith("FAILdownload overrun"):
+        raise RuntimeError("overrun did not return an explicit FAIL")
     sock.close()
     wait_not_downloading(args, port)
 
@@ -249,7 +257,14 @@ def network_regressions(args, port):
     sock.close()
 
     stalled = socket.create_connection(("127.0.0.1", port), timeout=5)
-    stalled.sendall(b"FB")
+    def slowloris():
+        for byte in b"FB01":
+            try:
+                stalled.sendall(bytes([byte]))
+            except OSError:
+                break
+            time.sleep(2)
+    threading.Thread(target=slowloris, daemon=True).start()
     if "0.4" not in fastboot(args, port, "getvar", "version"):
         raise RuntimeError("listener did not survive a stalled handshake")
     stalled.close()
@@ -316,6 +331,16 @@ def verify_partition_zero(disk, start, length):
 
 def command_plan(args, images, port):
     initial_install_sequence(args, port)
+    fastboot(args, port, "oem", "sha256", digest(images["holes_base"]))
+    fastboot(args, port, "flash", "boot_b", images["holes_base"])
+    fastboot(args, port, "erase", "boot_b")
+    failed = fastboot(args, port, "flash", "boot_a", images["holes_base"],
+                      expect=1)
+    if "policy" not in failed:
+        raise RuntimeError(f"active-slot flash was not rejected by policy: {failed}")
+    failed = fastboot(args, port, "erase", "boot_a", expect=1)
+    if "policy" not in failed:
+        raise RuntimeError(f"active-slot erase was not rejected by policy: {failed}")
     fastboot(args, port, "oem", "sha256", digest(images["holes_base"]))
     fastboot(args, port, "flash", "holes", images["holes_base"])
     fastboot(args, port, "oem", "sha256", digest(images["holes_sparse"]))
@@ -445,6 +470,8 @@ def main():
             raise RuntimeError(f"guest selftest did not pass:\n{text[-6000:]}")
         verify_partition(disk, 2048, images["system"].read_bytes())
         verify_partition(disk, 51200, images["large"].read_bytes())
+        verify_partition_zero(disk, 100992, 128 * 512)
+        verify_partition_zero(disk, 101120, 128 * 512)
         run_formal(args, args.work)
         print("fastboot image transfer: sparse/compressed writes and formal "
               "mode rejection verified")

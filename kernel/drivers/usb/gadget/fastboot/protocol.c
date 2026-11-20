@@ -83,6 +83,21 @@ void fastboot_session_abort(fastboot_session *s)
 		(void)s->backend->download_abort(s->backend->private);
 }
 
+void fastboot_session_discard(fastboot_session *s)
+{
+	bool active;
+	if (!s)
+		return;
+	active = s->downloading || s->ready;
+	s->downloading = false;
+	s->ready = false;
+	s->expected = 0;
+	s->received = 0;
+	s->partition[0] = 0;
+	if (active && s->backend && s->backend->download_abort)
+		(void)s->backend->download_abort(s->backend->private);
+}
+
 void fastboot_session_clear(fastboot_session *s)
 {
 	if (!s)

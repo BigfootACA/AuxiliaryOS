@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include <arpa/inet.h>
 #include <errno.h>
+#include <poll.h>
 #include <netinet/in.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -10,12 +11,14 @@
 #include <ipcbus.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <time.h>
 #include "install.h"
 
 #define FASTBOOT_LOOPBACK_DATA_MAX (64U * 1024U)
 #define FASTBOOT_LOOPBACK_PATH "/test/usb/fastboot"
-#define FASTBOOT_LOOPBACK_QUEUE 16U
+#define FASTBOOT_LOOPBACK_QUEUE 260U
 #define FASTBOOT_TCP_IDLE_TIMEOUT 10
+#define FASTBOOT_TCP_BODY_TIMEOUT_MS 60000U
 
 typedef struct fastboot_loopback_client {
 	int bus, subscription;
@@ -39,10 +42,31 @@ static int write_all(int fd, const void *data, size_t length)
 	return 0;
 }
 
-static int read_all(int fd, void *data, size_t length)
+static uint64_t monotonic_ms(void)
+{
+	struct timespec now;
+	if (clock_gettime(CLOCK_MONOTONIC, &now) < 0)
+		return 0;
+	return (uint64_t)now.tv_sec * 1000U + now.tv_nsec / 1000000U;
+}
+
+static int read_all_until(int fd, void *data, size_t length, uint64_t deadline)
 {
 	uint8_t *cursor = data;
 	while (length) {
+		uint64_t now = monotonic_ms();
+		struct pollfd pollfd = { .fd = fd, .events = POLLIN };
+		int ready;
+		if (now >= deadline)
+			return ETIMEDOUT;
+		ready = poll(&pollfd, 1, (int)(deadline - now));
+		if (ready < 0) {
+			if (errno == EINTR)
+				continue;
+			return errno;
+		}
+		if (!ready)
+			return ETIMEDOUT;
 		ssize_t used = recv(fd, cursor, length, 0);
 		if (used < 0 && errno == EINTR)
 			continue;
@@ -70,7 +94,9 @@ static int read_packet_header(int fd, uint64_t *size)
 {
 	uint8_t header[8];
 	int error;
-	if ((error = read_all(fd, header, sizeof(header))))
+	if ((error = read_all_until(fd, header, sizeof(header),
+				    monotonic_ms() +
+				    FASTBOOT_TCP_IDLE_TIMEOUT * 1000U)))
 		return error;
 	*size = 0;
 	for (size_t i = 0; i < sizeof(header); i++)
@@ -222,7 +248,9 @@ static int serve_connection(int fd, fastboot_loopback_client *client)
 	uint64_t expected = 0, received = 0;
 	bool downloading = false;
 	int error;
-	if ((error = read_all(fd, init, sizeof(init))))
+	if ((error = read_all_until(fd, init, sizeof(init),
+				    monotonic_ms() +
+				    FASTBOOT_TCP_IDLE_TIMEOUT * 1000U)))
 		return connection_closed(error) ? 0 : error;
 	if (memcmp(init, "FB01", sizeof(init)))
 		return 0;
@@ -233,6 +261,7 @@ static int serve_connection(int fd, fastboot_loopback_client *client)
 	(void)loopback_abort(client);
 	for (;;) {
 		uint64_t length, left;
+		uint64_t body_deadline;
 		bool is_download = false;
 		if ((error = read_packet_header(fd, &length))) {
 			if (downloading)
@@ -243,14 +272,29 @@ static int serve_connection(int fd, fastboot_loopback_client *client)
 		}
 		if (downloading) {
 			if (length > expected - received) {
+				body_deadline = monotonic_ms() +
+					FASTBOOT_TCP_BODY_TIMEOUT_MS;
+				for (left = length; left; ) {
+					size_t part = left < FASTBOOT_LOOPBACK_DATA_MAX ?
+						(size_t)left : FASTBOOT_LOOPBACK_DATA_MAX;
+					if ((error = read_all_until(fd, buffer, part,
+								    body_deadline)))
+						break;
+					left -= part;
+				}
+				(void)write_packet(fd, "FAILdownload overrun",
+						   sizeof("FAILdownload overrun") - 1);
 				(void)loopback_abort(client);
 				error = EPROTO;
 				break;
 			}
+			body_deadline = monotonic_ms() +
+				FASTBOOT_TCP_BODY_TIMEOUT_MS;
 			for (left = length; left; ) {
 				size_t part = left < FASTBOOT_LOOPBACK_DATA_MAX ?
 					(size_t)left : FASTBOOT_LOOPBACK_DATA_MAX;
-				if ((error = read_all(fd, buffer, part))) {
+				if ((error = read_all_until(fd, buffer, part,
+							    body_deadline))) {
 					(void)loopback_abort(client);
 					break;
 				}
@@ -305,7 +349,9 @@ static int serve_connection(int fd, fastboot_loopback_client *client)
 			error = EMSGSIZE;
 			break;
 		}
-		if ((error = read_all(fd, buffer, (size_t)length))) break;
+		if ((error = read_all_until(fd, buffer, (size_t)length,
+					    monotonic_ms() +
+					    FASTBOOT_TCP_BODY_TIMEOUT_MS))) break;
 		memcpy(command, buffer, (size_t)length);
 		command[length] = 0;
 		if (!strncmp(command, "download:", 9) &&

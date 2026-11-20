@@ -44,7 +44,8 @@ static int daemon_event(void *private, const fastboot_bridge_event *event)
 	test_daemon *daemon = private;
 	const char *value;
 	bool download_event = !strcmp(event->kind, "download-begin") ||
-		!strcmp(event->kind, "download-data");
+		!strcmp(event->kind, "download-data") ||
+		!strcmp(event->kind, "download-end");
 	int reply_error;
 	if (download_event)
 		daemon->last_activity = monotonic_ms();
@@ -139,6 +140,12 @@ int fastboot_test_daemon(const char *manifest, const char *status_path)
 		if (daemon.state.downloading &&
 		    monotonic_ms() - daemon.last_activity > 30000)
 			install_abort_download(&daemon.state, ETIMEDOUT);
+		if (daemon.state.downloaded &&
+		    monotonic_ms() - daemon.last_activity > 60000) {
+			install_drop_download(&daemon.state);
+			daemon.state.have_expected_download = false;
+			daemon.state.have_expected_image = false;
+		}
 	}
 	write_status(status_path, &daemon.state);
 	write_done(status_path);
