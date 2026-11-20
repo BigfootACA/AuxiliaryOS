@@ -10,6 +10,9 @@ typedef struct write_image_options{
 	uint64_t length;
 	uint8_t expected[INSTALL_STREAM_SHA256_SIZE];
 	bool have_expected;
+	bool test_unallocated,dry_run;
+	uint64_t test_start_sector,test_count;
+	bool have_test_start,have_test_count;
 }write_image_options;
 
 typedef struct write_image_progress_state{
@@ -25,6 +28,11 @@ static void write_image_usage(void){
 	     "  -s, --sha256=HEX     require a source SHA-256\n"
 	     "  -n, --no-verify      skip the readback comparison\n"
 	     "  -q, --quiet          suppress progress\n"
+#ifdef INSTALL_WRITER_TEST_UNALLOCATED
+	     "      --test-unallocated-start-sector=N  test-only GPT free range\n"
+	     "      --test-unallocated-sector-count=N  test-only range length\n"
+	     "      --dry-run          validate a test range without writing\n"
+#endif
 	     "  -h, --help           show this help\n"
 	     "  -V, --version        show version information");
 }
@@ -37,6 +45,11 @@ static const struct option write_image_long_options[]={
 	{"quiet",no_argument,NULL,'q'},
 	{"help",no_argument,NULL,'h'},
 	{"version",no_argument,NULL,'V'},
+#ifdef INSTALL_WRITER_TEST_UNALLOCATED
+	{"test-unallocated-start-sector",required_argument,NULL,1000},
+	{"test-unallocated-sector-count",required_argument,NULL,1001},
+	{"dry-run",no_argument,NULL,1002},
+#endif
 	{NULL,0,NULL,0},
 };
 
@@ -107,16 +120,49 @@ int write_image_main(int argc,char**argv){
 			break;
 		case 'n':options.no_verify=true;break;
 		case 'q':options.quiet=true;break;
+#ifdef INSTALL_WRITER_TEST_UNALLOCATED
+		case 1000:
+			if(!ktool_parse_u64(optarg,&options.test_start_sector,0)){
+				ktool_error("invalid start sector '%s'",optarg);return 1;
+			}
+			options.have_test_start=true;
+			options.test_unallocated=true;
+			break;
+		case 1001:
+			if(!ktool_parse_u64(optarg,&options.test_count,0)){
+				ktool_error("invalid sector count '%s'",optarg);return 1;
+			}
+			options.have_test_count=true;
+			options.test_unallocated=true;
+			break;
+		case 1002:options.test_unallocated=true;options.dry_run=true;break;
+#endif
 		case 'h':write_image_usage();return 0;
 		case 'V':puts("write-image (ktools) 2.0");return 0;
 		default:write_image_usage();return 1;
 		}
 	if(geteuid()!=0){ktool_error("requires root");return 1;}
-	if(argc-optind!=2){write_image_usage();return 1;}
-	options.source=argv[optind],options.target=argv[optind+1];
-	if(!strcmp(options.source,"-"))source=STDIN_FILENO;
-	else if((source=open(options.source,O_RDONLY))<0){
-		ktool_perror(options.source);return 1;
+#ifndef INSTALL_WRITER_TEST_UNALLOCATED
+	if(options.test_unallocated){
+		ktool_error("test-only unallocated mode is not built in");
+		return 1;
+	}
+#endif
+	if(options.test_unallocated&&
+		(!options.have_test_start||!options.have_test_count)){
+		ktool_error("test unallocated mode needs start sector and count");
+		return 1;
+	}
+	if(options.dry_run){
+		if(argc-optind!=1){write_image_usage();return 1;}
+		options.target=argv[optind];
+	}else{
+		if(argc-optind!=2){write_image_usage();return 1;}
+		options.source=argv[optind],options.target=argv[optind+1];
+		if(!strcmp(options.source,"-"))source=STDIN_FILENO;
+		else if((source=open(options.source,O_RDONLY))<0){
+			ktool_perror(options.source);return 1;
+		}
 	}
 	writer.source_fd=source;
 	writer.target_path=options.target;
@@ -126,6 +172,10 @@ int write_image_main(int argc,char**argv){
 	writer.have_source_sha256=options.have_expected;
 	memcpy(writer.source_sha256,options.expected,sizeof(writer.source_sha256));
 	writer.verify_readback=!options.no_verify;
+	writer.test_unallocated=options.test_unallocated;
+	writer.test_unallocated_start_sector=options.test_start_sector;
+	writer.test_unallocated_sector_count=options.test_count;
+	writer.dry_run=options.dry_run;
 	writer.progress=write_image_progress_cb;
 	writer.progress_opaque=&progress;
 	progress.quiet=options.quiet;
@@ -133,10 +183,19 @@ int write_image_main(int argc,char**argv){
 	status=install_writer_run(&writer,&result);
 	if(source>STDIN_FILENO)close(source);
 	if(status!=INSTALL_WRITER_OK){
-		ktool_error("write-image: %s%s",install_writer_status_name(status),
-			result.rolled_back?" (original range restored)":
-			status==INSTALL_WRITER_ROLLBACK_FAILED?" (restore failed)":"");
+		if(result.detail[0])
+			ktool_error("write-image: %s: %s",result.detail,
+				install_writer_status_name(status));
+		else
+			ktool_error("write-image: %s%s",install_writer_status_name(status),
+				result.rolled_back?" (original range restored)":
+				status==INSTALL_WRITER_ROLLBACK_FAILED?" (restore failed)":"");
 		return 1;
+	}
+	if(options.dry_run){
+		if(!options.quiet)
+			fprintf(stderr,"write-image: test range validated\n");
+		return 0;
 	}
 	if(!options.quiet){
 		fprintf(stderr,"write-image: readback verified\n");

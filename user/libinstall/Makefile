@@ -20,3 +20,9 @@ $(O)/user/libinstall-selftest.elf: $(target-user-libinstall-selftest)
 target-user += $(O)/user/libinstall-selftest.stripped.elf
 
 default-incs += -I$(TOPDIR)/user/libinstall
+
+ifeq ($(INSTALL_WRITER_TEST_UNALLOCATED),1)
+target-flags-user-libinstall += -DINSTALL_WRITER_TEST_UNALLOCATED
+target-flags-user-libinstall-tests-selftest.c.o += -DINSTALL_WRITER_TEST_UNALLOCATED
+target-flags-user-ktools-write-image.c.o += -DINSTALL_WRITER_TEST_UNALLOCATED
+endif

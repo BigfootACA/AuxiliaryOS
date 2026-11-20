@@ -4,7 +4,9 @@
 #include<fcntl.h>
 #include<install-partition.h>
 #include<install-stream.h>
+#include<writer.h>
 #include<stdio.h>
+#include<stdlib.h>
 #include<string.h>
 #include<unistd.h>
 
@@ -45,6 +47,129 @@ static int measure_chunks(install_stream_kind kind,
 	}
 	return install_stream_hasher_finish(hasher,measurement);
 }
+
+
+#ifdef INSTALL_WRITER_TEST_UNALLOCATED
+#define GPT_TEST_BLOCK 4096U
+#define GPT_TEST_SECTORS 4096U
+#define GPT_TEST_ENTRIES 32U
+#define GPT_TEST_ENTRY_SIZE 128U
+
+static uint32_t gpt_crc32(const void*data,size_t length){
+	const uint8_t*bytes=data;
+	uint32_t crc=0xffffffffU;
+	for(size_t i=0;i<length;i++){
+		crc^=bytes[i];
+		for(unsigned bit=0;bit<8;bit++)
+			crc=(crc>>1)^(0xedb88320U&(uint32_t)-(int32_t)(crc&1U));
+	}
+	return ~crc;
+}
+
+static void gpt_put32(uint8_t*p,uint32_t v){
+	p[0]=(uint8_t)v;p[1]=(uint8_t)(v>>8);p[2]=(uint8_t)(v>>16);p[3]=(uint8_t)(v>>24);
+}
+
+static void gpt_put64(uint8_t*p,uint64_t v){
+	gpt_put32(p,(uint32_t)v);gpt_put32(p+4,(uint32_t)(v>>32));
+}
+
+static int gpt_test_build(int fd){
+	uint8_t *entries=malloc(GPT_TEST_ENTRIES*GPT_TEST_ENTRY_SIZE);
+	uint8_t header[92]={0},backup[92]={0};
+	uint8_t mbr[512]={0};
+	uint32_t entries_crc;
+	int r=-1;
+	if(!entries)return -1;
+	memset(entries,0,GPT_TEST_ENTRIES*GPT_TEST_ENTRY_SIZE);
+	mbr[510]=0x55;mbr[511]=0xaa;
+	memcpy(entries,"\x11\x22\x33\x44\x55\x66\x77\x88\x99\xaa\xbb\xcc\xdd\xee\xff\x00",16);
+	memcpy(entries+16,"\x21\x22\x23\x24\x25\x26\x27\x28\x29\x2a\x2b\x2c\x2d\x2e\x2f\x30",16);
+	gpt_put64(entries+32,6);gpt_put64(entries+40,100);
+	memcpy(entries+GPT_TEST_ENTRY_SIZE,"\x31\x32\x33\x34\x35\x36\x37\x38"
+		"\x39\x3a\x3b\x3c\x3d\x3e\x3f\x40",16);
+	memcpy(entries+GPT_TEST_ENTRY_SIZE+16,"\x41\x42\x43\x44\x45\x46\x47\x48"
+		"\x49\x4a\x4b\x4c\x4d\x4e\x4f\x50",16);
+	gpt_put64(entries+GPT_TEST_ENTRY_SIZE+32,200);
+	gpt_put64(entries+GPT_TEST_ENTRY_SIZE+40,300);
+	entries_crc=gpt_crc32(entries,GPT_TEST_ENTRIES*GPT_TEST_ENTRY_SIZE);
+#define GPT_HEADER(_buf,_current,_backup_lba,_entries_lba) do{ \
+	memcpy((_buf),"EFI PART",8);gpt_put32((_buf)+8,0x00010000U); \
+	gpt_put32((_buf)+12,92);gpt_put64((_buf)+24,(_current)); \
+	gpt_put64((_buf)+32,(_backup_lba));gpt_put64((_buf)+40,6); \
+	gpt_put64((_buf)+48,GPT_TEST_SECTORS-3U); \
+	for(unsigned g=0;g<16;g++)(_buf)[56+g]=(uint8_t)(0xa0+g); \
+	gpt_put64((_buf)+72,(_entries_lba));gpt_put32((_buf)+80,GPT_TEST_ENTRIES); \
+	gpt_put32((_buf)+84,GPT_TEST_ENTRY_SIZE);gpt_put32((_buf)+88,entries_crc); \
+	gpt_put32((_buf)+16,gpt_crc32((_buf),92)); \
+}while(0)
+	GPT_HEADER(header,1,GPT_TEST_SECTORS-1,2);
+	GPT_HEADER(backup,GPT_TEST_SECTORS-1,1,GPT_TEST_SECTORS-2);
+#undef GPT_HEADER
+	if(ftruncate(fd,GPT_TEST_BLOCK*GPT_TEST_SECTORS)<0)goto out;
+	if(pwrite(fd,mbr,sizeof(mbr),0)!=(ssize_t)sizeof(mbr))goto out;
+	if(pwrite(fd,header,sizeof(header),GPT_TEST_BLOCK)!=(ssize_t)sizeof(header))goto out;
+	if(pwrite(fd,entries,GPT_TEST_ENTRIES*GPT_TEST_ENTRY_SIZE,
+		2*GPT_TEST_BLOCK)!=(ssize_t)(GPT_TEST_ENTRIES*GPT_TEST_ENTRY_SIZE))goto out;
+	if(pwrite(fd,entries,GPT_TEST_ENTRIES*GPT_TEST_ENTRY_SIZE,
+		(GPT_TEST_SECTORS-2)*GPT_TEST_BLOCK)!=
+		(ssize_t)(GPT_TEST_ENTRIES*GPT_TEST_ENTRY_SIZE))goto out;
+	if(pwrite(fd,backup,sizeof(backup),
+		(GPT_TEST_SECTORS-1)*GPT_TEST_BLOCK)!=(ssize_t)sizeof(backup))goto out;
+	r=0;
+out:
+	free(entries);
+	return r;
+}
+
+static void test_gpt_validation(void){
+	static const char path[]="/tmp/libinstall-gpt.img";
+	char message[128];
+	uint8_t scratch;
+	int fd,r;
+	unlink(path);
+	fd=open(path,O_RDWR|O_CREAT|O_TRUNC|O_CLOEXEC,0600);
+	check(fd>=0&&!gpt_test_build(fd),"build a synthetic GPT image");
+	if(fd<0)return;
+	check(install_writer_test_validate_gpt(fd,GPT_TEST_BLOCK,
+		1024*GPT_TEST_BLOCK,256*GPT_TEST_BLOCK,message,sizeof(message))==0,
+		"accept a range inside a GPT free range");
+	check(install_writer_test_validate_gpt(fd,GPT_TEST_BLOCK,
+		50*GPT_TEST_BLOCK,100*GPT_TEST_BLOCK,message,sizeof(message))<0,
+		"reject a range overlapping a GPT entry");
+	check(install_writer_test_validate_gpt(fd,GPT_TEST_BLOCK,
+		0,8*GPT_TEST_BLOCK,message,sizeof(message))<0,
+		"reject a range overlapping the primary GPT");
+	check(install_writer_test_validate_gpt(fd,GPT_TEST_BLOCK,
+		(GPT_TEST_SECTORS-4)*GPT_TEST_BLOCK,4*GPT_TEST_BLOCK,
+		message,sizeof(message))<0,
+		"reject a range overlapping the backup GPT");
+	check(install_writer_test_validate_gpt(fd,GPT_TEST_BLOCK,
+		1024*GPT_TEST_BLOCK+1,256*GPT_TEST_BLOCK,message,sizeof(message))<0,
+		"reject an unaligned unallocated range");
+	check(install_writer_test_validate_gpt(fd,GPT_TEST_BLOCK,
+		4000*GPT_TEST_BLOCK,256*GPT_TEST_BLOCK,message,sizeof(message))<0,
+		"reject a range outside the GPT usable area");
+	r=pread(fd,&scratch,1,GPT_TEST_BLOCK+20);
+	scratch^=0x5a;
+	check(r==1&&pwrite(fd,&scratch,1,GPT_TEST_BLOCK+20)==1&&
+		install_writer_test_validate_gpt(fd,GPT_TEST_BLOCK,
+		1024*GPT_TEST_BLOCK,256*GPT_TEST_BLOCK,message,sizeof(message))<0,
+		"reject a bad primary GPT header CRC");
+	scratch^=0x5a;
+	pwrite(fd,&scratch,1,GPT_TEST_BLOCK+20);
+	r=pread(fd,&scratch,1,2*GPT_TEST_BLOCK+20);
+	scratch^=0x5a;
+	check(r==1&&pwrite(fd,&scratch,1,2*GPT_TEST_BLOCK+20)==1&&
+		install_writer_test_validate_gpt(fd,GPT_TEST_BLOCK,
+		1024*GPT_TEST_BLOCK,256*GPT_TEST_BLOCK,message,sizeof(message))<0,
+		"reject a bad GPT entries CRC");
+	scratch^=0x5a;
+	pwrite(fd,&scratch,1,2*GPT_TEST_BLOCK+20);
+	close(fd);
+	unlink(path);
+}
+#endif
 
 static void test_digest_stream(void){
 	static const char*const abc[]={"a","b","c"};
@@ -281,6 +406,9 @@ static void test_partition_policy(void){
 int main(void){
 	test_digest_stream();
 	test_partition_policy();
+#ifdef INSTALL_WRITER_TEST_UNALLOCATED
+	test_gpt_validation();
+#endif
 	printf("libinstall selftest: %u passed, %u failed\n",passed,failed);
 	return failed?1:0;
 }

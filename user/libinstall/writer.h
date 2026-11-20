@@ -36,6 +36,11 @@ typedef struct install_writer_options{
 	const uint8_t *unique_guids;
 	size_t unique_guid_count;
 	const install_partition_authorization *authorization;
+	/* Test-only unallocated-range mode; compiled out by default. */
+	bool test_unallocated;
+	uint64_t test_unallocated_start_sector;
+	uint64_t test_unallocated_sector_count;
+	bool dry_run;
 	install_writer_progress_fn progress;
 	void *progress_opaque;
 }install_writer_options;
@@ -47,6 +52,7 @@ typedef struct install_writer_result{
 	uint64_t source_length;
 	uint8_t source_sha256[INSTALL_STREAM_SHA256_SIZE];
 	uint8_t target_sha256[INSTALL_STREAM_SHA256_SIZE];
+	char detail[128];
 }install_writer_result;
 
 /*
@@ -59,5 +65,16 @@ extern install_writer_status install_writer_run(
 	const install_writer_options *options,install_writer_result *result);
 
 extern const char *install_writer_status_name(install_writer_status status);
+
+#ifdef INSTALL_WRITER_TEST_UNALLOCATED
+/*
+ * Validate that [byte_offset, byte_offset+byte_length) lies in one GPT free
+ * range of the whole-disk fd and does not touch either GPT copy. Only built
+ * with INSTALL_WRITER_TEST_UNALLOCATED; production images have no such path.
+ */
+extern int install_writer_test_validate_gpt(int fd,unsigned block,
+	uint64_t byte_offset,uint64_t byte_length,
+	char *message,size_t message_size);
+#endif
 
 #endif

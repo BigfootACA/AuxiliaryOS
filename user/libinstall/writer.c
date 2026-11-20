@@ -3,6 +3,7 @@
 #include<writer.h>
 #include<install/block-target.h>
 #include<errno.h>
+#include<stdio.h>
 #include<fcntl.h>
 #include<stdlib.h>
 #include<string.h>
@@ -57,6 +58,186 @@ static int write_full_at(int fd,const void*buffer,size_t length,uint64_t offset)
 	return 0;
 }
 
+
+#ifdef INSTALL_WRITER_TEST_UNALLOCATED
+#define GPT_HEADER_SIZE 92U
+#define GPT_HEADER_MAX 4096U
+#define GPT_ENTRY_MIN 128U
+#define GPT_ENTRIES_MAX (1024U*1024U)
+
+typedef struct gpt_view{
+	uint64_t current_lba;
+	uint64_t backup_lba;
+	uint64_t first_usable;
+	uint64_t last_usable;
+	uint64_t entries_lba;
+	uint32_t num_entries;
+	uint32_t entry_size;
+	uint32_t entries_crc;
+	uint8_t *entry_data;
+	size_t entries_bytes;
+}gpt_view;
+
+static uint32_t gpt_le32(const uint8_t*p){
+	return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;
+}
+
+static uint64_t gpt_le64(const uint8_t*p){
+	return (uint64_t)gpt_le32(p)|(uint64_t)gpt_le32(p+4)<<32;
+}
+
+static uint32_t gpt_crc32(const void*data,size_t length){
+	const uint8_t*bytes=data;
+	uint32_t crc=0xffffffffU;
+	for(size_t i=0;i<length;i++){
+		crc^=bytes[i];
+		for(unsigned bit=0;bit<8;bit++)
+			crc=(crc>>1)^(0xedb88320U&(uint32_t)-(int32_t)(crc&1U));
+	}
+	return ~crc;
+}
+
+static int gpt_fail(char*message,size_t size,const char*why){
+	if(message&&size)snprintf(message,size,"%s",why);
+	return -EINVAL;
+}
+
+static void gpt_view_free(gpt_view*view){
+	if(view){free(view->entry_data);view->entry_data=NULL;}
+}
+
+static int gpt_read_view(int fd,unsigned block,uint64_t lba,gpt_view*view,
+	char*message,size_t message_size
+){
+	uint8_t *head=NULL;
+	size_t header_size;
+	uint32_t stored_crc,crc;
+	uint64_t entries_need;
+	ssize_t got;
+	int r=-EINVAL;
+	memset(view,0,sizeof(*view));
+	if(lba>(UINT64_MAX/block))return gpt_fail(message,message_size,"GPT LBA overflow");
+	if(!(head=malloc(GPT_HEADER_MAX)))return gpt_fail(message,message_size,"out of memory");
+	got=pread(fd,head,GPT_HEADER_SIZE,(off_t)(lba*block));
+	if(got!=(ssize_t)GPT_HEADER_SIZE){r=gpt_fail(message,message_size,"cannot read GPT header");goto out;}
+	if(memcmp(head,"EFI PART",8)){r=gpt_fail(message,message_size,"bad GPT signature");goto out;}
+	if(gpt_le32(head+8)!=0x00010000U){r=gpt_fail(message,message_size,"bad GPT revision");goto out;}
+	header_size=gpt_le32(head+12);
+	if(header_size<GPT_HEADER_SIZE||header_size>GPT_HEADER_MAX||header_size>block){
+		r=gpt_fail(message,message_size,"bad GPT header size");goto out;
+	}
+	got=pread(fd,head,(ssize_t)header_size,(off_t)(lba*block));
+	if(got!=(ssize_t)header_size){r=gpt_fail(message,message_size,"cannot read GPT header body");goto out;}
+	stored_crc=gpt_le32(head+16);
+	memset(head+16,0,4);
+	crc=gpt_crc32(head,header_size);
+	memcpy(head+16,&stored_crc,4);
+	if(crc!=stored_crc){r=gpt_fail(message,message_size,"bad GPT header CRC");goto out;}
+	view->current_lba=gpt_le64(head+24);
+	view->backup_lba=gpt_le64(head+32);
+	view->first_usable=gpt_le64(head+40);
+	view->last_usable=gpt_le64(head+48);
+	view->entries_lba=gpt_le64(head+72);
+	view->num_entries=gpt_le32(head+80);
+	view->entry_size=gpt_le32(head+84);
+	view->entries_crc=gpt_le32(head+88);
+	if(!view->num_entries||view->num_entries>4096U||
+		view->entry_size<GPT_ENTRY_MIN||view->entry_size%8U){
+		r=gpt_fail(message,message_size,"bad GPT entry geometry");goto out;
+	}
+	entries_need=(uint64_t)view->num_entries*view->entry_size;
+	if(entries_need>GPT_ENTRIES_MAX||view->entries_lba>(UINT64_MAX/block)){
+		r=gpt_fail(message,message_size,"GPT entries too large");goto out;
+	}
+	if(!(view->entry_data=malloc((size_t)entries_need))){
+		r=gpt_fail(message,message_size,"out of memory for GPT entries");goto out;
+	}
+	got=pread(fd,view->entry_data,(size_t)entries_need,
+		(off_t)(view->entries_lba*block));
+	if(got!=(ssize_t)entries_need){r=gpt_fail(message,message_size,"cannot read GPT entries");goto out;}
+	if(gpt_crc32(view->entry_data,(size_t)entries_need)!=view->entries_crc){
+		r=gpt_fail(message,message_size,"bad GPT entries CRC");goto out;
+	}
+	view->entries_bytes=(size_t)entries_need;
+	r=0;
+out:
+	free(head);
+	if(r)gpt_view_free(view);
+	return r;
+}
+
+int install_writer_test_validate_gpt(int fd,unsigned block,
+	uint64_t byte_offset,uint64_t byte_length,
+	char*message,size_t message_size
+){
+	gpt_view primary={0},backup={0};
+	uint8_t mbr[512];
+	uint64_t total_bytes,total_sectors,start_sector,end_sector;
+	int r;
+	if(message&&message_size)message[0]=0;
+	if(fd<0||!block||block%512U||block>4096U)
+		return gpt_fail(message,message_size,"bad block size");
+	if(byte_offset%block||byte_length%block||!byte_length)
+		return gpt_fail(message,message_size,"unaligned unallocated range");
+	total_bytes=(uint64_t)lseek(fd,0,SEEK_END);
+	if(!total_bytes||total_bytes%block)
+		return gpt_fail(message,message_size,"cannot determine disk size");
+	total_sectors=total_bytes/block;
+	if(total_sectors<8)return gpt_fail(message,message_size,"disk too small for GPT");
+	if(pread(fd,mbr,sizeof(mbr),0)!=(ssize_t)sizeof(mbr)||
+		mbr[510]!=0x55||mbr[511]!=0xaa)
+		return gpt_fail(message,message_size,"bad protective MBR");
+	r=gpt_read_view(fd,block,1,&primary,message,message_size);
+	if(!r)r=gpt_read_view(fd,block,total_sectors-1,&backup,message,message_size);
+	if(r)goto out;
+	if(primary.current_lba!=1||primary.backup_lba!=total_sectors-1||
+		backup.current_lba!=total_sectors-1||backup.backup_lba!=1||
+		primary.first_usable!=backup.first_usable||
+		primary.last_usable!=backup.last_usable||
+		primary.num_entries!=backup.num_entries||
+		primary.entry_size!=backup.entry_size||
+		primary.entries_crc!=backup.entries_crc){
+		r=gpt_fail(message,message_size,"primary and backup GPT disagree");goto out;
+	}
+	if(primary.first_usable<2||primary.last_usable<=primary.first_usable||
+		primary.last_usable>=total_sectors-1){
+		r=gpt_fail(message,message_size,"bad GPT usable range");goto out;
+	}
+	start_sector=byte_offset/block;
+	end_sector=start_sector+byte_length/block;
+	if(end_sector<start_sector||start_sector<primary.first_usable||
+		end_sector>primary.last_usable+1U){
+		r=gpt_fail(message,message_size,"range outside GPT usable area");goto out;
+	}
+	for(uint32_t i=0;i<primary.num_entries;i++){
+		const uint8_t*entry=primary.entry_data+(size_t)i*primary.entry_size;
+		uint32_t type_nonzero=0,unique_nonzero=0;
+		for(unsigned j=0;j<16;j++){
+			type_nonzero|=entry[j];
+			unique_nonzero|=entry[16U+j];
+		}
+		if(!type_nonzero&&!unique_nonzero)continue;
+		if(!type_nonzero||!unique_nonzero){
+			r=gpt_fail(message,message_size,"malformed GPT entry");goto out;
+		}
+		uint64_t first=gpt_le64(entry+32);
+		uint64_t last=gpt_le64(entry+40);
+		if(first>last||first<primary.first_usable||
+			last>primary.last_usable){
+			r=gpt_fail(message,message_size,"GPT entry outside usable area");goto out;
+		}
+		if(start_sector<=last&&end_sector>first){
+			r=gpt_fail(message,message_size,"range overlaps a GPT partition");goto out;
+		}
+	}
+	r=0;
+out:
+	gpt_view_free(&primary);
+	gpt_view_free(&backup);
+	return r;
+}
+#endif
+
 static install_writer_status validate_target(
 	const install_block_target_info*info,const install_writer_options*options
 ){
@@ -89,7 +270,16 @@ static install_writer_status open_target(const install_writer_options*options,
 		close(probe);
 		return status_from_errno(errno);
 	}
-	if((r=validate_target(info,options))!=INSTALL_WRITER_OK){
+	if(options->test_unallocated){
+		/* Whole-disk test target: never a partition or alias. */
+		if(!S_ISBLK(first.st_mode)||
+			(info->flags&INSTALL_BLOCK_TARGET_HAS_PARENT)||
+			(info->flags&INSTALL_BLOCK_TARGET_READ_ONLY)||
+			strstr(options->target_path,"/dev/disk/by-")){
+			close(probe);
+			return INSTALL_WRITER_POLICY;
+		}
+	}else if((r=validate_target(info,options))!=INSTALL_WRITER_OK){
 		close(probe);
 		return r;
 	}
@@ -98,10 +288,19 @@ static install_writer_status open_target(const install_writer_options*options,
 		return status_from_errno(errno);
 	}
 	if(fstat(fd,&second)<0||first.st_rdev!=second.st_rdev||
-		ioctl(fd,INSTALL_BLOCK_QUERY,info)<0||
-		(r=validate_target(info,options))!=INSTALL_WRITER_OK){
+		ioctl(fd,INSTALL_BLOCK_QUERY,info)<0){
 		close(probe),close(fd);
-		return r==INSTALL_WRITER_OK?status_from_errno(errno):r;
+		return status_from_errno(errno);
+	}
+	if(options->test_unallocated){
+		if((info->flags&INSTALL_BLOCK_TARGET_HAS_PARENT)||
+			(info->flags&INSTALL_BLOCK_TARGET_READ_ONLY)){
+			close(probe),close(fd);
+			return INSTALL_WRITER_POLICY;
+		}
+	}else if((r=validate_target(info,options))!=INSTALL_WRITER_OK){
+		close(probe),close(fd);
+		return r;
 	}
 	close(probe);
 	if(ioctl(fd,INSTALL_BLOCK_SSZGET,block)<0||!*block||*block%512U){
@@ -297,35 +496,79 @@ static install_writer_status process(const install_writer_options*options,
 	writer_source source={.fd=-1};
 	install_stream_measurement target_measurement;
 	uint8_t backup_digest[INSTALL_STREAM_SHA256_SIZE];
-	uint64_t maximum;
+	uint64_t maximum,range_bytes=0,target_offset;
 	unsigned block=0;
 	int target=-1,backup=-1;
-	bool touched=false;
+	bool touched=false,test;
 	install_writer_status status;
 	int backup_status;
-	if(!options||!result||options->source_fd<0||!options->target_path)
-		return INSTALL_WRITER_INVALID;
+	if(!options||!result||!options->target_path)return INSTALL_WRITER_INVALID;
+	test=options->test_unallocated;
+#ifndef INSTALL_WRITER_TEST_UNALLOCATED
+	if(test)return INSTALL_WRITER_POLICY;
+#endif
+	if(options->source_fd<0&&!options->dry_run)return INSTALL_WRITER_INVALID;
 	memset(result,0,sizeof(*result));
 	if((status=open_target(options,&target,&info,&block))!=INSTALL_WRITER_OK)return status;
-	if(info.capacity_bytes<options->offset){
-		status=INSTALL_WRITER_BOUNDS;
-		goto out;
+	target_offset=options->offset;
+	if(test){
+		if(!options->test_unallocated_sector_count||
+			options->test_unallocated_start_sector>(UINT64_MAX/block)||
+			options->test_unallocated_sector_count>(UINT64_MAX/block)||
+			options->offset>=options->test_unallocated_sector_count*block){
+			status=INSTALL_WRITER_BOUNDS;
+			goto out;
+		}
+		range_bytes=options->test_unallocated_sector_count*block;
+		target_offset=options->test_unallocated_start_sector*block+options->offset;
+		if(target_offset<options->test_unallocated_start_sector*block){
+			status=INSTALL_WRITER_BOUNDS;
+			goto out;
+		}
+#ifdef INSTALL_WRITER_TEST_UNALLOCATED
+		if(install_writer_test_validate_gpt(target,block,
+			options->test_unallocated_start_sector*block,range_bytes,
+			result->detail,sizeof(result->detail))<0){
+			status=INSTALL_WRITER_POLICY;
+			goto out;
+		}
+#endif
+		if(options->dry_run){
+			status=INSTALL_WRITER_OK;
+			result->status=INSTALL_WRITER_OK;
+			result->source_length=range_bytes-options->offset;
+			goto out;
+		}
+		maximum=range_bytes-options->offset;
+	}else{
+		if(info.capacity_bytes<options->offset){
+			status=INSTALL_WRITER_BOUNDS;
+			goto out;
+		}
+		maximum=info.capacity_bytes-options->offset;
 	}
-	maximum=info.capacity_bytes-options->offset;
 	if((status=prepare_source(options,maximum,&source))!=INSTALL_WRITER_OK)goto out;
-	if(source.length>maximum){
+	if(source.length>maximum||(test&&source.length!=maximum)){
 		status=INSTALL_WRITER_BOUNDS;
 		goto out;
 	}
-	if((status=backup_range(target,options->offset,source.length,
+#ifdef INSTALL_WRITER_TEST_UNALLOCATED
+	if(test&&install_writer_test_validate_gpt(target,block,
+		options->test_unallocated_start_sector*block,range_bytes,
+		result->detail,sizeof(result->detail))<0){
+		status=INSTALL_WRITER_POLICY;
+		goto out;
+	}
+#endif
+	if((status=backup_range(target,target_offset,source.length,
 		backup_digest,&backup))!=INSTALL_WRITER_OK)goto out;
 	touched=true;
-	status=write_range(target,options->offset,source.fd,0,source.length,
+	status=write_range(target,target_offset,source.fd,0,source.length,
 		block,options,source.length);
 	if(status==INSTALL_WRITER_OK&&fsync(target)<0)status=INSTALL_WRITER_TARGET;
 	if(status==INSTALL_WRITER_OK&&options->verify_readback){
 		if(install_stream_measure_fd(INSTALL_STREAM_TARGET_RANGE,target,
-			options->offset,source.length,&target_measurement)<0||
+			target_offset,source.length,&target_measurement)<0||
 			memcmp(target_measurement.sha256,source.measurement.sha256,
 			sizeof(target_measurement.sha256)))status=INSTALL_WRITER_VERIFY;
 		else memcpy(result->target_sha256,target_measurement.sha256,
@@ -339,7 +582,7 @@ static install_writer_status process(const install_writer_options*options,
 		goto out;
 	}
 	if(touched){
-		backup_status=rollback_range(target,options->offset,source.length,
+		backup_status=rollback_range(target,target_offset,source.length,
 			block,backup,backup_digest,options);
 		result->rollback_status=(install_writer_status)backup_status;
 		if(backup_status==INSTALL_WRITER_OK)result->rolled_back=true;
