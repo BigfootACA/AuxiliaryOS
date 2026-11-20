@@ -887,29 +887,77 @@ static void ext_expected_error_suite(void){
 	sb->free_blocks=free_blocks;
 	check(file_pwrite(fo,0,"x",1)==0,
 		"the mount remains writable after ENOSPC");
-	{
-		ext_node*node=ext_file_node(fo);
-		uint32_t saved_block[EXT_N_BLOCKS],saved_flags=node?node->flags:0;
-		uint64_t physical=0;
-		bool unwritten=false;
-		int depth_error=EIO;
-		if(node){
-			memcpy(saved_block,node->block,sizeof(saved_block));
-			memzero(node->block,sizeof(node->block));
-			node->block[0]=EXT_EXT_MAGIC;
-			node->block[1]=4U|(1U<<16);
-			node->flags|=EXT_EXTENTS_FL;
-		}
-		if(node)depth_error=ext_map_block(node,0,true,&physical,&unwritten);
-		check(depth_error==ENOTSUP||depth_error==EIO,
-			"deep extent trees reject writes before mapping");
-		if(node){
-			memcpy(node->block,saved_block,sizeof(saved_block));
-			node->flags=saved_flags;
-		}
-	}
 out:
 	if(fo)file_unref(fo);
+	if(mount)mount_close(mount);
+	if(disk)fat_test_disk_destroy(disk);
+	free(mount);
+	free(disk);
+}
+
+static void ext_deep_suite(void){
+	fat_test_disk*disk=malloc(sizeof(*disk));
+	fat_test_mount*mount=malloc(sizeof(*mount));
+	file*fo=NULL;
+	ext_super*sb;
+	ext_node*node;
+	uint8_t*leaf=NULL,*data=NULL,root[60];
+	uint64_t data_block=0,index_block=0;
+	uint32_t max;
+	int r;
+	if(!disk||!mount)goto out;
+	if(!check(ext_image(disk,256)==0,"initialize deep extent fixture"))goto out;
+	if(!check(mount_open(&ext4_driver,&disk->disk,mount,"rw")==0,
+		"mount deep extent fixture"))goto out;
+	if(!check(file_create(mount->root,&fo,"deep",FILE_RW,0666)==0,
+		"create deep extent fixture"))goto out;
+	sb=mount->fs->userdata;
+	node=ext_file_node(fo);
+	if(!check(sb!=NULL&&node!=NULL,"find deep extent inode"))goto out;
+	if(!check(ext_block_alloc(sb,&data_block)==0&&
+		ext_block_alloc(sb,&index_block)==0,
+		"allocate deep extent data and index blocks"))goto out;
+	if(unlikely(!(data=zalloc(sb->block_size))||
+		!(leaf=zalloc(sb->block_size)))){
+		check(false,"allocate deep extent buffers");
+		goto out;
+	}
+	memcpy(data,"OLD",3);
+	if(!check(ext_block_write(sb,data_block,data)==0,
+		"write the deep extent old data"))goto out;
+	max=(sb->block_size-12)/12;
+	ext_put_le16(leaf,EXT_EXT_MAGIC);
+	ext_put_le16(leaf+2,1);
+	ext_put_le16(leaf+4,(uint16_t)max);
+	ext_put_le16(leaf+6,0);
+	ext_put_le32(leaf+12,0);
+	ext_put_le16(leaf+16,1);
+	ext_put_le16(leaf+18,(uint16_t)(data_block>>32));
+	ext_put_le32(leaf+20,(uint32_t)data_block);
+	if(!check(ext_block_write(sb,index_block,leaf)==0,
+		"write the deep extent leaf block"))goto out;
+	memzero(root,sizeof(root));
+	ext_put_le16(root,EXT_EXT_MAGIC);
+	ext_put_le16(root+2,1);
+	ext_put_le16(root+4,4);
+	ext_put_le16(root+6,1);
+	ext_put_le32(root+12,0);
+	ext_put_le32(root+16,(uint32_t)index_block);
+	ext_put_le16(root+20,(uint16_t)(index_block>>32));
+	ext_extent_root_store(node,root);
+	node->flags|=EXT_EXTENTS_FL;
+	r=file_pwrite(fo,0,"NEW",3);
+	check(r==ENOTSUP||r==EIO,
+		"deep extent trees reject write-through before mapping");
+	memzero(data,sb->block_size);
+	if(check(ext_block_read(sb,data_block,data)==0,
+		"read the deep extent data after rejection"))
+		check(memcmp(data,"OLD",3)==0,
+			"rejected deep extent write leaves the mapped block unchanged");
+out:
+	if(fo)file_unref(fo);
+	free(data);
+	free(leaf);
 	if(mount)mount_close(mount);
 	if(disk)fat_test_disk_destroy(disk);
 	free(mount);
@@ -937,6 +985,7 @@ static int metadata_selftest(void){
 	check(!ext_suite(128,0),"allocate ext metadata fixture");
 	check(!ext_suite(256,0),"allocate extended ext metadata fixture");
 	ext_create_owner_suite();
+	ext_deep_suite();
 	ext_expected_error_suite();
 	ext_abort_suite();
 	log_info("file metadata self test done: %u passed, %u failed",passed,failed);
