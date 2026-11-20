@@ -21,11 +21,13 @@ case "$QEMU_ACCEL" in
 esac
 QEMU_CPU="${QEMU_CPU:-host}"
 if [ "$QEMU_ACCEL" = tcg ]&&[ "$QEMU_CPU" = host ];then QEMU_CPU=cortex-a53;fi
+GUEST_QEMU_CPU="$QEMU_CPU"
+unset QEMU_CPU
 BUILD_JOBS="${BUILD_JOBS:-8}"
 case "$BUILD_JOBS" in [1-8]);; *)echo 'BUILD_JOBS must be between 1 and 8' >&2;exit 2;;esac
 if [ "${SKIP_BUILD:-0}" != 1 ];then
-	O="$BUILD_DIR" BUILD_JOBS="$BUILD_JOBS" bash utils/build-linux-efi.sh
-	TMPDIR="$BUILD_DIR/compiler-tmp" flock "$BUILD_DIR/.agent-build.lock" \
+	env -u QEMU_CPU O="$BUILD_DIR" BUILD_JOBS="$BUILD_JOBS" bash utils/build-linux-efi.sh
+	env -u QEMU_CPU TMPDIR="$BUILD_DIR/compiler-tmp" flock "$BUILD_DIR/.agent-build.lock" \
 		make O="$BUILD_DIR" ARCH=arm64 LTO=1 LDFLAGS=-flto=8 -j"$BUILD_JOBS" kernel.kern test-initramfs.cpio
 fi
 for artifact in kernel.kern kernel.elf test-initramfs.cpio linux-efi-build/arch/arm64/boot/Image linux-efi-initramfs.cpio;do
@@ -54,7 +56,8 @@ run_case(){
 	printf '%s\n' 'not-a-Linux-Image' >"$directory/initramfs/kexec/bad-image"
 	(cd "$directory/initramfs" && find . -print0 | cpio --null -o --format=newc --quiet >"$directory/initramfs.cpio")
 	make_disk "$directory/block.img" KEXEC-BLOCK-DISK
-	local machine=(-machine "virt,virtualization=$QEMU_VIRTUALIZATION,gic-version=3" -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU" -smp "$cpus" -m 1G
+	local machine=(-machine "virt,virtualization=$QEMU_VIRTUALIZATION,gic-version=3"
+		-accel "$QEMU_ACCEL" -cpu "$GUEST_QEMU_CPU" -smp "$cpus" -m 1G
 		-display none -monitor none -no-reboot -nic none
 		-device virtio-rng-pci -device virtio-keyboard-pci -device virtio-mouse-pci -device virtio-tablet-pci
 		-device virtio-gpu-pci,xres=320,yres=240 -netdev user,id=net -device virtio-net-pci,netdev=net

@@ -16,7 +16,9 @@ if [ -z "${QEMU_ACCEL+x}" ];then
 fi
 QEMU_CPU="${QEMU_CPU:-host}"
 if [ "$QEMU_ACCEL" != kvm ];then QEMU_CPU=cortex-a710;fi
-MACHINE=(-machine "$QEMU_MACHINE" -m 256M -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU"
+GUEST_QEMU_CPU="$QEMU_CPU"
+unset QEMU_CPU
+MACHINE=(-machine "$QEMU_MACHINE" -m 256M -accel "$QEMU_ACCEL" -cpu "$GUEST_QEMU_CPU"
 	-display none -no-reboot -device virtio-rng-pci)
 LOGDIR="$(mktemp -d "$BUILD_DIR/pkgd-tests.XXXXXX")"||exit 2
 DTB="$LOGDIR/virt.dtb"

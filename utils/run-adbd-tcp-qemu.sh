@@ -10,7 +10,7 @@ Boot an ARM64 AuxiliaryOS test image in QEMU with ADB on 127.0.0.1:PORT.
 The host port defaults to 5555. Set ADB_KEYS to an Android public-key file
 to authorize existing clients. Otherwise the launcher generates a test key.
 O sets the build directory. ADBD_TCP_STATE sets the test image directory.
-QEMU, QEMU_MACHINE, QEMU_ACCEL and QEMU_CPU select the emulator.
+QEMU, QEMU_MACHINE, QEMU_ACCEL and GUEST_QEMU_CPU select the emulator.
 HELP
 }
 
@@ -55,17 +55,19 @@ qemu="${QEMU:-qemu-system-aarch64}"
 accel="${QEMU_ACCEL:-$("$topdir/utils/qemu-accel.sh" "$qemu")}"
 cpu=cortex-a710
 [ "$accel" != kvm ]||cpu=host
+guest_cpu="${GUEST_QEMU_CPU:-${QEMU_CPU:-}}"
+unset QEMU_CPU
 machine=(-machine "${QEMU_MACHINE:-virt,virtualization=off}" -accel "$accel"
-	-cpu "${QEMU_CPU:-$cpu}" -m 512 -smp 2 -display none -nic none
+	-cpu "${guest_cpu:-$cpu}" -m 512 -smp 2 -display none -nic none
 	-device virtio-rng-pci -device "virtio-net-pci,netdev=adb")
 
 umask 077
 mkdir -p "$build_dir" "$state"
 if [ "$build" = 1 ];then
 	if [ ! -s "$build_dir/.config" ];then
-		make O="$build_dir" ARCH=arm64 full_defconfig
+		env -u QEMU_CPU make O="$build_dir" ARCH=arm64 full_defconfig
 	fi
-	make O="$build_dir" ARCH=arm64 ADB_KEYS= -j"${JOBS:-8}" \
+	env -u QEMU_CPU make O="$build_dir" ARCH=arm64 ADB_KEYS= -j"${JOBS:-8}" \
 		"$build_dir/kernel.kern" "$build_dir/initramfs.cpio"
 fi
 for file in kernel.kern initramfs.cpio;do

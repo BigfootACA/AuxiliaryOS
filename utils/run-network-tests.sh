@@ -261,6 +261,8 @@ fi
 if [ -z "${QEMU_CPU+x}" ];then
 	if [ "$QEMU_ACCEL" = kvm ];then QEMU_CPU=host;else QEMU_CPU=cortex-a710;fi
 fi
+GUEST_QEMU_CPU="$QEMU_CPU"
+unset QEMU_CPU
 if [ "$STRESS" = 1 ]&&[ "$QEMU_ACCEL" != kvm ];then
 	fail "--stress requires KVM acceleration"
 fi
@@ -271,7 +273,7 @@ QEMU_MEM="${QEMU_MEM:-256M}"
 
 DTB="$BUILD_DIR/qemu-usernet-test.dtb"
 MACHINE=(
-	-machine "$QEMU_MACHINE" -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU"
+	-machine "$QEMU_MACHINE" -accel "$QEMU_ACCEL" -cpu "$GUEST_QEMU_CPU"
 	-smp "$QEMU_SMP" -m "$QEMU_MEM" -display none -no-reboot
 	-device virtio-rng-pci
 )
@@ -283,7 +285,7 @@ if [ "$SKIP_BUILD" = 0 ];then
 	esac
 	[ "$BUILD_JOBS" -ge 1 ]||BUILD_JOBS=1
 	[ "$BUILD_JOBS" -le 8 ]||BUILD_JOBS=8
-	make -C "$TOPDIR" O="$BUILD_DIR" ARCH=arm64 -j"$BUILD_JOBS" all||
+	env -u QEMU_CPU make -C "$TOPDIR" O="$BUILD_DIR" ARCH=arm64 -j"$BUILD_JOBS" all||
 		fail "ARM64 build failed"
 else
 	for artifact in kernel.kern test-initramfs.cpio;do
@@ -588,7 +590,8 @@ for device in "${RUN_DEVICES[@]}";do
 	fi
 
 	PASSED=$((PASSED+1))
-	echo "PASS: QEMU user network ARP/ICMP/UDP/TCP (device=$device model=$model accel=$QEMU_ACCEL cpu=$QEMU_CPU)"
+	printf 'PASS: QEMU user network ARP/ICMP/UDP/TCP (device=%s model=%s accel=%s cpu=%s)\n' \
+		"$device" "$model" "$QEMU_ACCEL" "$GUEST_QEMU_CPU"
 done
 
 if [ "$SELECT_MODE" = all ];then

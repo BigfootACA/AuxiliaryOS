@@ -22,7 +22,9 @@ import paramiko
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "utils"))
+from qemu_env import capture_guest_cpu, default_guest_cpu
 from test_wait import Wait
+REQUESTED_CPU = capture_guest_cpu()
 OUT = Path(os.environ.get("O", ROOT / "build-codex")).resolve()
 if sys.argv[1:] not in ([], ["--service"], ["--large"], ["--standalone"]):
     raise SystemExit("usage: openssh.py [--service|--large|--standalone]")
@@ -33,6 +35,7 @@ WORK = OUT / ("sshd-service-tests" if service_mode else "sshd-large-tests" if la
               else "sshd-standalone-tests" if standalone_mode else "sshd-tests")
 WORK.mkdir(parents=True, exist_ok=True)
 passed = 0
+accel = os.environ.get("QEMU_ACCEL") or "kvm"
 
 
 def run(args, **kwargs):
@@ -126,8 +129,8 @@ with socket.socket() as probe:
 console = WORK / "console"
 console.unlink(missing_ok=True)
 machine = [os.environ.get("QEMU", "qemu-system-aarch64"), "-machine", "virt,virtualization=off",
-           "-accel", os.environ.get("QEMU_ACCEL", "kvm"),
-           "-cpu", os.environ.get("QEMU_CPU", "host"), "-smp",
+           "-accel", accel,
+           "-cpu", default_guest_cpu(accel, REQUESTED_CPU), "-smp",
            os.environ.get("QEMU_SMP", "4"), "-m", "1024",
            "-display", "none", "-no-reboot", "-device", "virtio-rng-pci"]
 run(machine + ["-machine", f"dumpdtb={WORK / 'virt.dtb'}"])

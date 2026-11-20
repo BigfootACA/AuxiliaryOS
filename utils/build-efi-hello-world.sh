@@ -106,7 +106,7 @@ export TMPDIR="$BUILD_DIR/compiler-tmp"
 export PYTHONDONTWRITEBYTECODE=1
 export PATH="$basetools_bin:$EDK_TOOLS_PATH/BinWrappers/PosixLike:$PATH"
 cd "$TOPDIR"
-build --conf "$BUILD_DIR/edk2-conf" \
+env -u QEMU_CPU build --conf "$BUILD_DIR/edk2-conf" \
 	-a AARCH64 -b RELEASE -t GCC5 -n 8 -p utils/efi-fixtures/hello-world.dsc \
 	-D "EFI_BUILD_DIR=$BUILD_DIR/edk2-hello" -y "$BUILD_DIR/edk2-hello-report.txt" -Y BUILD_FLAGS
 printf '%b' "$stamp_value" >"$toolchain_stamp"

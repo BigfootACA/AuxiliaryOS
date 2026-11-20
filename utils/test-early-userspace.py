@@ -11,13 +11,15 @@ import subprocess
 import time
 from test_wait import Wait, wait_process
 from qemu_test_guard import guest_running, watch_guest
+from qemu_env import capture_guest_cpu, default_guest_cpu
 
 TOPDIR = Path(__file__).resolve().parent.parent
 OUTPUT = Path(os.environ.get('O', TOPDIR)).resolve()
 QEMU = os.environ.get('QEMU', 'qemu-system-aarch64')
+REQUESTED_CPU = capture_guest_cpu()
 ACCEL = os.environ.get('QEMU_ACCEL') or subprocess.check_output(
     [str(TOPDIR / 'utils/qemu-accel.sh'), QEMU], text=True).strip()
-CPU = os.environ.get('QEMU_CPU', 'host' if ACCEL == 'kvm' else 'cortex-a710')
+CPU = default_guest_cpu(ACCEL, REQUESTED_CPU)
 KERNEL_LOG = re.compile(rb'\[[ \t]*[0-9]+\.[0-9]+\][ \t]+[A-Z]+:[^\r\n]*\r?\n')
 
 

@@ -24,17 +24,33 @@ done
 QEMU="${QEMU:-qemu-system-x86_64}"
 UEFI_CODE="${UEFI_CODE:-/usr/share/edk2/x64/OVMF_CODE.4m.fd}"
 UEFI_VARS="${UEFI_VARS:-/usr/share/edk2/x64/OVMF_VARS.4m.fd}"
+GUEST_QEMU_CPU="${QEMU_CPU-}"
+unset QEMU_CPU QEMU_LD_PREFIX QEMU_SET_ENV QEMU_UNSET_ENV QEMU_STACK_SIZE \
+	QEMU_RESERVED_VA QEMU_GDB QEMU_STRACE QEMU_LOG QEMU_LOG_FILENAME \
+	QEMU_DFILTER QEMU_GUEST_BASE QEMU_ONE_INSN_PER_TB \
+	QEMU_PLUGIN QEMU_MODULE_DIR QEMU_RAND_SEED QEMU_RTSIG_MAP \
+	QEMU_UNAME QEMU_TRACE QEMU_ARGV0 QEMU_JITDUMP QEMU_PERFMAP \
+	QEMU_TB_SIZE
+if [ -z "$GUEST_QEMU_CPU" ];then
+	if [ "${QEMU_ACCEL:-kvm}" = kvm ];then
+		GUEST_QEMU_CPU=host
+	else
+		GUEST_QEMU_CPU=max
+	fi
+fi
 mkdir -p "$BUILD_DIR"
 LOGDIR="$(mktemp -d "$BUILD_DIR/x86-tests.XXXXXX")"
 echo "logs: $LOGDIR"
 export TMPDIR="$LOGDIR"
 if [ ! -f "$BUILD_DIR/.config" ];then
-	make -r -C "$TOPDIR" PWD="$TOPDIR" O="$BUILD_DIR" ARCH=x86_64 x86_64_defconfig \
+	env -u QEMU_CPU make -r -C "$TOPDIR" PWD="$TOPDIR" \
+		O="$BUILD_DIR" ARCH=x86_64 x86_64_defconfig \
 		CC="${CC:-gcc}" CXX="${CXX:-g++}" CCLD="${CCLD:-${CXX:-g++}}" \
 		>"$LOGDIR/config.log" 2>&1
 fi
 if [ "${SKIP_BUILD:-0}" != 1 ];then
-	make -r -C "$TOPDIR" PWD="$TOPDIR" O="$BUILD_DIR" ARCH=x86_64 LTO="${LTO:-1}" -j"${BUILD_JOBS:-8}" \
+	env -u QEMU_CPU make -r -C "$TOPDIR" PWD="$TOPDIR" O="$BUILD_DIR" \
+		ARCH=x86_64 LTO="${LTO:-1}" -j"${BUILD_JOBS:-8}" \
 		CC="${CC:-gcc}" CXX="${CXX:-g++}" CCLD="${CCLD:-${CXX:-g++}}" \
 		TEST_FIXTURES=1 \
 		"$BUILD_DIR/kernel.kern" "$BUILD_DIR/test-initramfs.cpio" "$BUILD_DIR/utils/x86_64/abi.elf" >"$LOGDIR/build.log" 2>&1||{
@@ -64,7 +80,7 @@ run_case(){
 	printf '%s\n' "$args" >"$esp/cmdline.txt"
 	cp "$UEFI_VARS" "$LOGDIR/vars-$name.fd"
 	timeout "$limit" "$QEMU" -machine q35 -accel "${QEMU_ACCEL:-kvm}" \
-		-cpu "${QEMU_CPU:-host}" -smp "$cpus" -m 512 -display none -no-reboot \
+		-cpu "$GUEST_QEMU_CPU" -smp "$cpus" -m 512 -display none -no-reboot \
 		-drive if=pflash,format=raw,unit=0,file="$UEFI_CODE",readonly=on \
 		-drive if=pflash,format=raw,unit=1,file="$LOGDIR/vars-$name.fd" \
 		-drive file=fat:rw:"$esp",format=raw -serial "file:$log" \

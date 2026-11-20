@@ -32,9 +32,12 @@ QEMU_MACHINE="${QEMU_MACHINE:-virt,virtualization=off}"
 if [ -z "${QEMU_ACCEL+x}" ];then
 	QEMU_ACCEL="$("$TOPDIR/utils/qemu-accel.sh" "$QEMU")"
 fi
-QEMU_CPU="${QEMU_CPU:-host}"
-if [ "$QEMU_ACCEL" != kvm ];then QEMU_CPU=cortex-a710;fi
-MACHINE=(-machine "$QEMU_MACHINE" -m 512M -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU"
+GUEST_QEMU_CPU="${GUEST_QEMU_CPU:-${QEMU_CPU:-}}"
+unset QEMU_CPU
+if [ -z "$GUEST_QEMU_CPU" ];then
+	if [ "$QEMU_ACCEL" = kvm ];then GUEST_QEMU_CPU=host;else GUEST_QEMU_CPU=cortex-a710;fi
+fi
+MACHINE=(-machine "$QEMU_MACHINE" -m 512M -accel "$QEMU_ACCEL" -cpu "$GUEST_QEMU_CPU"
 	-display none -no-reboot -device virtio-rng-pci)
 LOGDIR="$(mktemp -d "$BUILD_DIR/telegram-tests.XXXXXX")"||exit 2
 DTB="$LOGDIR/virt.dtb"
@@ -76,7 +79,7 @@ trap cleanup EXIT
 
 "$QEMU" "${MACHINE[@]}" -machine "dumpdtb=$DTB" >/dev/null 2>&1||
 	fail "cannot dump device tree"
-dtc -I dtb -O dtb -o "$DTB" "$DTB" 2>/dev/null||fail "dtc failed"
+env -u QEMU_CPU dtc -I dtb -O dtb -o "$DTB" "$DTB" 2>/dev/null||fail "dtc failed"
 
 # The mock server, on a port it picks itself. The process id and the port
 # stay in the shell that starts it, so the cleanup can end the server.

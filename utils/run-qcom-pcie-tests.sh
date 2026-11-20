@@ -42,6 +42,7 @@ ACCEL="${QEMU_ACCEL:-$(bash "$TOPDIR/utils/qemu-accel.sh" "$QEMU")}"
 if [ -n "${QEMU_CPU+x}" ];then CPU="$QEMU_CPU"
 elif [ "$ACCEL" = kvm ];then CPU=host
 else CPU=cortex-a710;fi
+unset QEMU_CPU
 MACHINE=(-machine "virt,virtualization=off" -accel "$ACCEL" -cpu "$CPU" -display none -no-reboot)
 "$QEMU" "${MACHINE[@]}" -smp 4 -machine dumpdtb="$DTB" >/dev/null 2>&1
 dtc -I dtb -O dtb -o "$DTB" "$DTB" 2>/dev/null

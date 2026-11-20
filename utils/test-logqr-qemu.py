@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import time
+from qemu_env import capture_guest_cpu, default_guest_cpu
 
 from efi_input_qmp import EfiInputQmp
 
@@ -20,6 +21,7 @@ from efi_input_qmp import EfiInputQmp
 ROOT = Path(__file__).resolve().parent.parent
 DECODER = ROOT / "utils/logqr-decode.js"
 GUEST_TIMEOUT_S = 300
+REQUESTED_CPU = capture_guest_cpu()
 
 
 def check(condition, message):
@@ -464,7 +466,7 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--qemu", default=os.environ.get("QEMU", "qemu-system-aarch64"))
     parser.add_argument("--accel", default=os.environ.get("QEMU_ACCEL", "tcg"))
-    parser.add_argument("--cpu", default=os.environ.get("QEMU_CPU"))
+    parser.add_argument("--cpu", default=REQUESTED_CPU)
     parser.add_argument("--selftest", action="store_true")
     parser.add_argument("--auto", action="store_true")
     parser.add_argument("--triple", action="store_true")
@@ -475,7 +477,7 @@ def main():
     args.build = args.build.resolve()
     args.output = args.output.resolve()
     if args.cpu is None:
-        args.cpu = "host" if args.accel == "kvm" else "cortex-a710"
+        args.cpu = default_guest_cpu(args.accel)
     if not (args.selftest or args.auto or args.triple or args.flood):
         args.selftest = args.auto = args.triple = args.flood = True
     if args.output.exists():

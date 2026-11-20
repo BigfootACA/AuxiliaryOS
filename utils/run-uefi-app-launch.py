@@ -3,8 +3,10 @@
 """Exercise the CLI image launch result and error paths in one QEMU boot."""
 import argparse, os, select, subprocess, sys, tempfile, shutil
 from pathlib import Path
+from qemu_env import capture_guest_cpu, default_guest_cpu
 
 TOP=Path(__file__).resolve().parent.parent
+REQUESTED_CPU = capture_guest_cpu()
 
 class Failure(RuntimeError): pass
 
@@ -61,7 +63,7 @@ def run_case(build,output,case,fixture,expect):
         command_line="loglevel=6 usb_gadget_functions=adb "
         command_line+="rdinit=/bin/uefi-shell-selftest poweroff_after_test" if case=="shell" else "rdinit=/bin/sh"
         args=[os.environ.get("QEMU","qemu-system-aarch64"),"-machine",os.environ.get("QEMU_MACHINE","virt,virtualization=off"),
-              "-accel",accelerator,"-cpu",os.environ.get("QEMU_CPU","host" if accelerator=="kvm" else "cortex-a710"),"-display","none","-no-reboot",
+              "-accel",accelerator,"-cpu",default_guest_cpu(accelerator, REQUESTED_CPU),"-display","none","-no-reboot",
               "-device","virtio-rng-pci","-smp","1","-m","512","-kernel",str(build/"kernel.kern"),
               "-initrd",str(payload),"-append",command_line,
               "-serial","stdio"]

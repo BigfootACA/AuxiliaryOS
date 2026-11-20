@@ -7,13 +7,15 @@ import re
 import subprocess
 import sys
 import tempfile
+from qemu_env import capture_guest_cpu, default_guest_cpu
 
 top = Path(__file__).resolve().parent.parent
 out = Path(os.environ.get("O", top)).resolve()
 qemu = os.environ.get("QEMU", "qemu-system-aarch64")
+requested_cpu = capture_guest_cpu()
 accel = os.environ.get("QEMU_ACCEL") or subprocess.check_output(
     [str(top / "utils/qemu-accel.sh"), qemu], text=True).strip()
-cpu = os.environ.get("QEMU_CPU") or ("host" if accel == "kvm" else "cortex-a710")
+cpu = default_guest_cpu(accel, requested_cpu)
 logs = Path(tempfile.mkdtemp(prefix="maxcpus-", dir=out))
 print("logs:", logs, flush=True)
 

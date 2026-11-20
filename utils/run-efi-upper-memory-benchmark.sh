@@ -27,7 +27,8 @@ mkdir -p "$BUILD_DIR/compiler-tmp"
 LOGDIR="$(mktemp -d "$BUILD_DIR/$log_prefix.XXXXXX")"
 printf 'EFI %s benchmark logs: %s\n' "$benchmark_kind" "$LOGDIR"
 if [ "${SKIP_BUILD:-0}" != 1 ];then
-	TMPDIR="$BUILD_DIR/compiler-tmp" flock "$BUILD_DIR/.agent-build.lock" \
+	env -u QEMU_CPU TMPDIR="$BUILD_DIR/compiler-tmp" \
+		flock "$BUILD_DIR/.agent-build.lock" \
 		make O="$BUILD_DIR" ARCH=arm64 LTO=1 -j"$BUILD_JOBS" \
 		"$BUILD_DIR/kernel.kern" "$BUILD_DIR/test-initramfs.cpio" "$BUILD_DIR/utils/efi-fixtures/$fixture_source.efi" >"$LOGDIR/build.log" 2>&1
 fi

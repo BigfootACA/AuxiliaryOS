@@ -5,6 +5,9 @@ import argparse
 import os
 from pathlib import Path
 import subprocess
+from qemu_env import capture_guest_cpu, default_guest_cpu
+
+REQUESTED_CPU = capture_guest_cpu()
 
 
 def main():
@@ -22,9 +25,10 @@ def main():
               "cpu-limit": "CPU count exceeds 64-bit IPI mask"}[args.case]
     args.output.mkdir(parents=True, exist_ok=True)
     qemu = os.environ.get("QEMU", "qemu-system-aarch64")
+    accel = os.environ.get("QEMU_ACCEL") or "kvm"
     machine = [qemu, "-machine", "virt,virtualization=off",
-               "-accel", os.environ.get("QEMU_ACCEL", "kvm"),
-               "-cpu", os.environ.get("QEMU_CPU", "host"),
+               "-accel", accel,
+               "-cpu", default_guest_cpu(accel, REQUESTED_CPU),
                "-smp", "4", "-m", "1024", "-display", "none",
                "-device", "virtio-rng-pci"]
     dtb = args.output / "smp4.dtb"

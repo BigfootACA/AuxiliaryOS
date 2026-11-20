@@ -24,12 +24,15 @@ case "$QEMU_ACCEL" in
 	tcg)QEMU_CPU="${QEMU_CPU:-cortex-a710}";;
 	*)echo 'QEMU_ACCEL must be kvm or tcg' >&2;exit 2;;
 esac
+GUEST_QEMU_CPU="$QEMU_CPU"
+unset QEMU_CPU
 mkdir -p "$BUILD_DIR/compiler-tmp"
 if [ "${SKIP_BUILD:-0}" != 1 ];then
 	build_cpus="$(
 		python3 -c 'import os,sys; cpus=sorted(os.sched_getaffinity(0)); print(",".join(map(str,cpus[:int(sys.argv[1])])))' "$BUILD_JOBS"
 	)"
-	taskset -c "$build_cpus" env TMPDIR="$BUILD_DIR/compiler-tmp" flock "$BUILD_DIR/.agent-build.lock" \
+	env -u QEMU_CPU taskset -c "$build_cpus" \
+		env TMPDIR="$BUILD_DIR/compiler-tmp" flock "$BUILD_DIR/.agent-build.lock" \
 		make O="$BUILD_DIR" ARCH=arm64 LTO=1 LDFLAGS=-flto=8 -j"$BUILD_JOBS" \
 		"$BUILD_DIR/kernel.kern" "$BUILD_DIR/test-initramfs.cpio" "$BUILD_DIR/utils/efi-fixtures/$fixture_name.efi"
 fi
@@ -48,7 +51,8 @@ mkdir -p "$LOGDIR/initramfs/efi"
 cp "$fixture" "$LOGDIR/initramfs/efi/$guest_name.efi"
 chmod 755 "$LOGDIR/initramfs/efi/$guest_name.efi"
 (cd "$LOGDIR/initramfs" && find . -print0 | cpio --null -o --format=newc --quiet >"$LOGDIR/initramfs.cpio")
-machine=(-machine virt,virtualization=off,gic-version=2 -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU" -smp 4 -m 256M
+machine=(-machine virt,virtualization=off,gic-version=2 -accel "$QEMU_ACCEL"
+	-cpu "$GUEST_QEMU_CPU" -smp 4 -m 256M
 	-display none -monitor none -no-reboot -nic none -device virtio-rng-pci -device virtio-gpu-pci,xres=320,yres=240)
 "$QEMU" "${machine[@]}" -machine "dumpdtb=$LOGDIR/dtb.dtb" >"$LOGDIR/dtb.log" 2>&1
 dtc -I dtb -O dtb -o "$LOGDIR/dtb.dtb" "$LOGDIR/dtb.dtb" 2>"$LOGDIR/dtc.log"

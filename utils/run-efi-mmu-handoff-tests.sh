@@ -45,6 +45,8 @@ case "$QEMU_ACCEL" in
 esac
 QEMU_CPU="${QEMU_CPU:-host}"
 if [ "$QEMU_ACCEL" = tcg ]&&[ "$QEMU_CPU" = host ];then QEMU_CPU=cortex-a53;fi
+GUEST_QEMU_CPU="$QEMU_CPU"
+unset QEMU_CPU
 DEVICE_TOPOLOGY="${DEVICE_TOPOLOGY:-virtio}"
 case "$DEVICE_TOPOLOGY" in
 	virtio|minimal);;
@@ -64,7 +66,8 @@ mkdir -p "$BUILD_DIR/compiler-tmp"
 LOGDIR="$(mktemp -d "$BUILD_DIR/efi-mmu-handoff.XXXXXX")"
 printf 'EFI MMU handoff logs: %s\n' "$LOGDIR"
 if [ "${SKIP_BUILD:-0}" != 1 ];then
-	TMPDIR="$BUILD_DIR/compiler-tmp" flock "$BUILD_DIR/.agent-build.lock" \
+	env -u QEMU_CPU TMPDIR="$BUILD_DIR/compiler-tmp" \
+		flock "$BUILD_DIR/.agent-build.lock" \
 		make O="$BUILD_DIR" ARCH=arm64 LTO=1 -j"$BUILD_JOBS" \
 		"$BUILD_DIR/kernel.kern" "$BUILD_DIR/test-initramfs.cpio" "$BUILD_DIR/utils/efi-fixtures/mmu-handoff.efi" \
 		"$BUILD_DIR/utils/efi-fixtures/mmu-handoff-off.efi" "$BUILD_DIR/utils/efi-fixtures/el2-context.efi" \
@@ -101,7 +104,8 @@ for mmu in on off;do
 	diagnostics=(--execution "$EFI_EXECUTION" --target-level "$target_level" --diagnostics "$case_dir" --kernel-elf "$LOGDIR/kernel.elf")
 	if [ "$handoff_context" = hvc ];then diagnostics+=(--hvc-boot-exit);fi
 	if [ "$EFI_EXECUTION" = el0 ]&&[ "$virtualization" = on ];then diagnostics+=(--el2-context);fi
-	machine=(-machine "virt,virtualization=$virtualization,gic-version=$version" -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU" -smp "$cpus" -m 256M
+	machine=(-machine "virt,virtualization=$virtualization,gic-version=$version"
+		-accel "$QEMU_ACCEL" -cpu "$GUEST_QEMU_CPU" -smp "$cpus" -m 256M
 		-display none -monitor none -no-reboot -nic none)
 	if [ "$DEVICE_TOPOLOGY" = virtio ];then machine+=(-device virtio-rng-pci -device virtio-gpu-pci,xres=320,yres=240);fi
 	if [ "$virtualization" = on ];then

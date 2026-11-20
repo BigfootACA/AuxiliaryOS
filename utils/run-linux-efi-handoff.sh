@@ -23,6 +23,8 @@ case "$QEMU_ACCEL" in
 esac
 QEMU_CPU="${QEMU_CPU:-host}"
 if [ "$QEMU_ACCEL" = tcg ]&&[ "$QEMU_CPU" = host ];then QEMU_CPU=cortex-a53;fi
+GUEST_QEMU_CPU="$QEMU_CPU"
+unset QEMU_CPU
 virtualization=off
 if [ "$EFI_EXECUTION" = el1 ];then virtualization=on;fi
 virtualization="${QEMU_VIRTUALIZATION:-$virtualization}"
@@ -61,10 +63,12 @@ case "$BUILD_JOBS" in
 	*)echo 'BUILD_JOBS must be between 1 and 8' >&2;exit 2;;
 esac
 if [ "${SKIP_BUILD:-0}" != 1 ];then
-	O="$BUILD_DIR" BUILD_JOBS="$BUILD_JOBS" bash "$TOPDIR/utils/build-linux-efi.sh"
+	env -u QEMU_CPU O="$BUILD_DIR" BUILD_JOBS="$BUILD_JOBS" \
+		bash "$TOPDIR/utils/build-linux-efi.sh"
 	timer_targets=()
 	if [ "$EFI_TIMER_DRIVER" = 1 ];then timer_targets+=("$BUILD_DIR/utils/efi-fixtures/timer-arch-driver.efi");fi
-	TMPDIR="$BUILD_DIR/compiler-tmp" flock "$BUILD_DIR/.agent-build.lock" \
+	env -u QEMU_CPU TMPDIR="$BUILD_DIR/compiler-tmp" \
+		flock "$BUILD_DIR/.agent-build.lock" \
 		make -C "$TOPDIR" O="$BUILD_DIR" ARCH=arm64 LTO=1 -j"$BUILD_JOBS" kernel.kern test-initramfs.cpio "${timer_targets[@]}"
 fi
 for artifact in kernel.kern test-initramfs.cpio linux-efi-build/arch/arm64/boot/Image linux-efi-initramfs.cpio;do
@@ -100,7 +104,8 @@ fi
 # This private extracted archive needs directories and symlinks too, including
 # EFI binaries excluded by the repository's source-search ignore rules.
 (cd "$LOGDIR/initramfs" && find . -print0 | cpio --null -o --format=newc --quiet >"$LOGDIR/initramfs.cpio")
-machine=(-machine "virt,virtualization=$virtualization,gic-version=$GIC_VERSION" -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU" -smp 4 -m 1024M
+machine=(-machine "virt,virtualization=$virtualization,gic-version=$GIC_VERSION"
+	-accel "$QEMU_ACCEL" -cpu "$GUEST_QEMU_CPU" -smp 4 -m 1024M
 	-display none -monitor none -no-reboot)
 if [ "$DEVICE_TOPOLOGY" != minimal ];then
 	machine+=(-device virtio-rng-pci -device virtio-gpu-pci,xres=320,yres=240)

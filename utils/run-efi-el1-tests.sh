@@ -51,7 +51,8 @@ if [ "${PREBUILT:-0}" != 1 ];then
 	build_cpu_set="$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:8])))')"
 	targets=("$BUILD_DIR/kernel.kern" "$BUILD_DIR/test-initramfs.cpio")
 	for fixture in "${fixtures[@]}";do targets+=("$BUILD_DIR/utils/efi-fixtures/$fixture.efi");done
-	taskset -c "$build_cpu_set" env TMPDIR="$BUILD_DIR/compiler-tmp" flock "$BUILD_DIR/.agent-build.lock" \
+	env -u QEMU_CPU taskset -c "$build_cpu_set" \
+		env TMPDIR="$BUILD_DIR/compiler-tmp" flock "$BUILD_DIR/.agent-build.lock" \
 		make O="$BUILD_DIR" ARCH=arm64 LTO=1 LDFLAGS=-flto=8 -j8 "${targets[@]}" >"$LOGDIR/build.log" 2>&1
 fi
 mkdir -p "$LOGDIR/root/efi"

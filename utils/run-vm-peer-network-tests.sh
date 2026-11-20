@@ -34,6 +34,8 @@ fi
 if [ -z "${QEMU_CPU+x}" ];then
 	if [ "$QEMU_ACCEL" = kvm ];then QEMU_CPU=host;else QEMU_CPU=cortex-a710;fi
 fi
+GUEST_QEMU_CPU="$QEMU_CPU"
+unset QEMU_CPU
 QEMU_MEM="${QEMU_MEM:-1024M}"
 QEMU_SMP="${QEMU_SMP:-4}"
 UBUNTU_BASE="${UBUNTU_BASE:-/home/bigfoot/code/.embloader-ubuntu-vm/noble-server-cloudimg-arm64.img}"
@@ -86,7 +88,7 @@ if [ "$SKIP_BUILD" = 0 ];then
 	esac
 	[ "$BUILD_JOBS" -ge 1 ]||BUILD_JOBS=1
 	[ "$BUILD_JOBS" -le 8 ]||BUILD_JOBS=8
-	make -C "$TOPDIR" O="$BUILD_DIR" ARCH=arm64 LTO=0 -j"$BUILD_JOBS" \
+	env -u QEMU_CPU make -C "$TOPDIR" O="$BUILD_DIR" ARCH=arm64 LTO=0 -j"$BUILD_JOBS" \
 		kernel.kern test-initramfs.cpio||fail "build failed"
 fi
 [ -s "$BUILD_DIR/kernel.kern" ]||fail "missing $BUILD_DIR/kernel.kern"
@@ -109,7 +111,7 @@ if [ "$SOCKET_PORT" = 0 ];then
 fi
 
 AUX_COMMON=(
-	-machine "$QEMU_MACHINE" -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU"
+	-machine "$QEMU_MACHINE" -accel "$QEMU_ACCEL" -cpu "$GUEST_QEMU_CPU"
 	-smp "$QEMU_SMP" -m "$QEMU_MEM" -display none -no-reboot
 	-device virtio-rng-pci
 )
@@ -394,7 +396,7 @@ run_linux_aux(){
 
 	# Linux server: UEFI Ubuntu with a single peer NIC on the socket fabric.
 	timeout 900s "$QEMU" \
-		-machine virt,virtualization=off -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU" \
+		-machine virt,virtualization=off -accel "$QEMU_ACCEL" -cpu "$GUEST_QEMU_CPU" \
 		-smp 2 -m 2048M -display none -no-reboot \
 		-drive if=pflash,format=raw,readonly=on,file="$AAVMF_CODE" \
 		-drive if=pflash,format=raw,file="$vars" \

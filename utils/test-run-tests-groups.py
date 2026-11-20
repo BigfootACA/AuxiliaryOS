@@ -375,6 +375,23 @@ expect_in irq-smp4 "$LOGDIR/all-smp4.log" '[0-9]+ interrupts serviced, 0 spuriou
                 self.run_shell(f'RUN_GROUP_LIST=({group}); '
                                f'group_selected {group}')
 
+    def test_guest_cpu_helper_clears_legacy_environment(self):
+        code = (
+            'import os, sys; '
+            f'sys.path.insert(0, {str(RUNNER.parent)!r}); '
+            'from qemu_env import capture_guest_cpu, default_guest_cpu; '
+            'cpu = capture_guest_cpu(); '
+            "assert cpu == 'cortex-a53'; "
+            "assert 'QEMU_CPU' not in os.environ; "
+            "assert default_guest_cpu('tcg', cpu) == 'cortex-a53'; "
+            "assert default_guest_cpu('tcg') == 'cortex-a710'"
+        )
+        env = dict(os.environ, QEMU_CPU='cortex-a53')
+        env.pop('GUEST_QEMU_CPU', None)
+        result = subprocess.run([sys.executable, '-c', code], env=env,
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
 
 class Runner(unittest.TestCase):
     def setUp(self):
@@ -478,6 +495,8 @@ import os
 from pathlib import Path
 import sys
 import subprocess
+if 'QEMU_CPU' in os.environ:
+    raise SystemExit('host QEMU inherited QEMU_CPU')
 args = sys.argv[1:]
 for arg in args:
     if arg.startswith('dumpdtb='):
@@ -639,7 +658,7 @@ if os.environ.get('FAKE_OMIT_LOG'):
         (self.directory / 'AAVMF_VARS.fd').write_text('vars\n')
 
     def run_runner(self, group, missing=False, zero_passed=False, omit_log=False,
-                   arch=None, **overrides):
+                   arch=None, timeout=30, **overrides):
         env = dict(self.env, **overrides)
         if group is not None:
             env['RUN_TEST_GROUPS'] = group
@@ -652,7 +671,7 @@ if os.environ.get('FAKE_OMIT_LOG'):
         if omit_log:
             env['FAKE_OMIT_LOG'] = '1'
         return subprocess.run(['bash', str(self.runner), '-k', '-j', '2'], env=env,
-                              capture_output=True, text=True, timeout=30)
+                              capture_output=True, text=True, timeout=timeout)
 
     def test_real_runner_alias_and_logs(self):
         import json
@@ -681,6 +700,15 @@ if os.environ.get('FAKE_OMIT_LOG'):
                 self.assertRegex(result.stdout,
                                  rf'(?m)^{status}: [1-9][0-9]* checks, {failed} failures$')
         self.assertEqual(len(list(self.output.glob('kernel-tests.*/all-kernel-smp1.log'))), 2)
+
+    def test_real_runner_keeps_guest_cpu_out_of_host_environment(self):
+        import json
+        result = self.run_runner('dvfs', timeout=60, QEMU_ACCEL='kvm', QEMU_CPU='host')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        boots = [json.loads(line) for line in self.boots.read_text().splitlines()]
+        self.assertTrue(boots)
+        for args in boots:
+            self.assertEqual(args[args.index('-cpu') + 1], 'host')
 
     def test_real_runner_rejects_unknown_group(self):
         result = self.run_runner('unknown-group')

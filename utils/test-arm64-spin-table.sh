@@ -5,7 +5,11 @@ output=${2:?usage: test-arm64-spin-table.sh kernel output-dir}
 qemu=${QEMU:-qemu-system-aarch64}
 cross=${CROSS_COMPILE-aarch64-linux-gnu-}
 accel=${QEMU_ACCEL:-kvm}
-cpu=${QEMU_CPU:-host}
+guest_cpu=${GUEST_QEMU_CPU:-${QEMU_CPU:-}}
+unset QEMU_CPU
+if [ -z "$guest_cpu" ];then
+	if [ "$accel" = kvm ];then guest_cpu=host;else guest_cpu=cortex-a710;fi
+fi
 cmdline=${CMDLINE:-loglevel=6 driver_selftest=arm64-secondary kernel_only_test poweroff_after_test usb_gadget_functions=adb}
 mkdir -p "$output"
 output=$(realpath "$output")
@@ -64,7 +68,7 @@ ASM
 "${cross}ld" -Ttext=0x40080000 -e _start -o "$output/firmware.elf" "$output/firmware.o"
 "${cross}objcopy" -O binary "$output/firmware.elf" "$output/firmware.bin"
 release=$("${cross}nm" "$output/firmware.elf" | awk '$3=="release" {print "0x"$1}')
-machine=(-machine virt,virtualization=off -accel "$accel" -cpu "$cpu" -smp 4 -m 1024)
+machine=(-machine virt,virtualization=off -accel "$accel" -cpu "$guest_cpu" -smp 4 -m 1024)
 "$qemu" "${machine[@]}" -machine dumpdtb="$output/tree.dtb" -display none >"$output/dtb.log" 2>&1
 fdtput -t s "$output/tree.dtb" /chosen bootargs "$cmdline"
 fdtput -c "$output/tree.dtb" /reserved-memory

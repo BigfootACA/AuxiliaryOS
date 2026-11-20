@@ -13,9 +13,11 @@ import struct
 import subprocess
 import sys
 import time
+from qemu_env import capture_guest_cpu, default_guest_cpu
 
 
 TOP = Path(__file__).resolve().parent.parent
+REQUESTED_CPU = capture_guest_cpu()
 GRUB_SOURCE_TAG = "grub-2.14-rc1"
 GRUB_SOURCE_COMMIT = "280715ec63a3424f5cf1289302cb4ab4e98768f4"
 GNULIB_COMMIT = "9f48fb992a3d7e96610c4ce8be969cff2d61a01b"
@@ -507,9 +509,7 @@ def qemu_args(args, directory, esp, cpus):
     accelerator = args.accelerator
     if args.require_kvm and accelerator != "kvm":
         raise Failure(f"KVM required, QEMU selected {accelerator}")
-    cpu = os.environ.get("QEMU_CPU")
-    if not cpu:
-        cpu = "host" if accelerator == "kvm" else "cortex-a710"
+    cpu = default_guest_cpu(accelerator, REQUESTED_CPU)
     return [
         args.qemu,
         "-machine", "virt,virtualization=off,acpi=on,gic-version=2",

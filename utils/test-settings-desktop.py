@@ -14,6 +14,7 @@ import threading
 import time
 from test_wait import GuestWaitMixin, Wait, wait_process, wait_thread
 from qemu_test_guard import guest_running, watch_guest
+from qemu_env import capture_guest_cpu, default_guest_cpu
 
 
 PAGES = [
@@ -30,6 +31,7 @@ PAGES = [
 KEYS = {"ENTER": "ret", "ESC": "esc", "TAB": "tab", "DOWN": "down", "UP": "up"}
 ACCESSIBILITY_LOG = "/run/desktop-session-assistive.log"
 WINDOW_STATE_FOCUSED = 0x2
+REQUESTED_CPU = capture_guest_cpu()
 
 
 def complete_accessibility_snapshot(text, owner_pid=None, require_claim=True):
@@ -99,7 +101,7 @@ class Guest(GuestWaitMixin):
             [str(Path(__file__).resolve().parent / "qemu-accel.sh"), qemu],
             text=True,
         ).strip()
-        cpu = os.environ.get("QEMU_CPU", "host" if accel == "kvm" else "cortex-a710")
+        cpu = default_guest_cpu(accel, REQUESTED_CPU)
         common = [
             qemu, "-machine", "virt,virtualization=off", "-accel", accel,
             "-cpu", cpu, "-m", "512M", "-smp", "2", "-display", "none",

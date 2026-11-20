@@ -7,10 +7,14 @@ TOPDIR="$(cd "$(dirname "$0")/.." && pwd)"
 BUILD_DIR="${O:-$TOPDIR/build-codex}"
 QEMU="${QEMU:-qemu-system-aarch64}"
 QEMU_ACCEL="${QEMU_ACCEL:-$(bash "$TOPDIR/utils/qemu-accel.sh" "$QEMU")}"
-if [ "$QEMU_ACCEL" = kvm ];then
-	QEMU_CPU="${QEMU_CPU:-host}"
-else
-	QEMU_CPU="${QEMU_CPU:-cortex-a710}"
+GUEST_QEMU_CPU="${GUEST_QEMU_CPU:-${QEMU_CPU:-}}"
+unset QEMU_CPU
+if [ -z "$GUEST_QEMU_CPU" ];then
+	if [ "$QEMU_ACCEL" = kvm ];then
+		GUEST_QEMU_CPU=host
+	else
+		GUEST_QEMU_CPU=cortex-a710
+	fi
 fi
 TIMEOUT="${TIMEOUT:-120}"
 CPUS="${CPUS:-1 4}"
@@ -28,7 +32,8 @@ for cpus in $CPUS;do
 	qmp="$LOGDIR/$name.qmp"
 	pidfile="$LOGDIR/$name.pid"
 	log="$LOGDIR/$name.log"
-	machine=(-machine virt,virtualization=off,gic-version=3 -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU" -smp "$cpus" -m 512M
+	machine=(-machine virt,virtualization=off,gic-version=3 -accel "$QEMU_ACCEL" \
+		-cpu "$GUEST_QEMU_CPU" -smp "$cpus" -m 512M
 		-display none -monitor none -nic none -no-reboot -device virtio-rng-pci)
 	"$QEMU" "${machine[@]}" -machine "dumpdtb=$LOGDIR/$name.dtb" >"$LOGDIR/$name-dtb.log" 2>&1
 	dtc -I dtb -O dtb -o "$LOGDIR/$name.dtb" "$LOGDIR/$name.dtb" 2>"$LOGDIR/$name-dtc.log"

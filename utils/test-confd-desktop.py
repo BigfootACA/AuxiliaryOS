@@ -15,8 +15,10 @@ import threading
 import time
 from test_wait import GuestWaitMixin, Wait, wait_process, wait_thread
 from qemu_test_guard import guest_running, watch_guest
+from qemu_env import capture_guest_cpu, default_guest_cpu
 
 SUN_PATH_MAX = 108
+REQUESTED_CPU = capture_guest_cpu()
 KEYS = {"TAB": "tab"}
 ACCESSIBILITY_LOG = "/run/desktop-session-assistive.log"
 WINDOW_STATE_FOCUSED = 0x2
@@ -52,7 +54,7 @@ class Desktop(GuestWaitMixin):
         self.transcript = (output / "commands.log").open("w")
         qemu = os.environ.get("QEMU", "qemu-system-aarch64")
         accel = os.environ.get("QEMU_ACCEL", "kvm")
-        cpu = os.environ.get("QEMU_CPU", "host" if accel == "kvm" else "cortex-a710")
+        cpu = default_guest_cpu(accel, REQUESTED_CPU)
         gpu = "virtio-gpu-pci,id=display0,xres=1024,yres=768"
         max_outputs = os.environ.get("QEMU_GPU_MAX_OUTPUTS")
         if max_outputs:

@@ -32,6 +32,8 @@ case "$QEMU_ACCEL" in
 	*)echo 'QEMU_ACCEL must be kvm or tcg' >&2;exit 2;;
 esac
 QEMU_CPU="${QEMU_CPU:-$default_cpu}"
+GUEST_QEMU_CPU="$QEMU_CPU"
+unset QEMU_CPU
 WINDOWS_ISO="${WINDOWS_ISO:-/home/bigfoot/CNBYDJ_PE_V4.0.0.ISO}"
 WINDOWS_VERSION="${WINDOWS_VERSION:-10.0.28000.1450}"
 BUILD_JOBS="${BUILD_JOBS:-8}"
@@ -42,7 +44,8 @@ LOGDIR="$(mktemp -d "$BUILD_DIR/windows-efi-handoff.XXXXXX")"
 printf 'Windows EFI handoff logs: %s\n' "$LOGDIR"
 if [ "${SKIP_BUILD:-0}" != 1 ];then
 	build_cpu_set="$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:int(os.environ.get("BUILD_JOBS", "8"))])))')"
-	taskset -c "$build_cpu_set" env TMPDIR="$BUILD_DIR/compiler-tmp" flock "$BUILD_DIR/.agent-build.lock" \
+	env -u QEMU_CPU taskset -c "$build_cpu_set" \
+		env TMPDIR="$BUILD_DIR/compiler-tmp" flock "$BUILD_DIR/.agent-build.lock" \
 		make O="$BUILD_DIR" ARCH=arm64 LTO=1 LDFLAGS=-flto=8 -j"$BUILD_JOBS" \
 		"$BUILD_DIR/kernel.kern" "$BUILD_DIR/test-initramfs.cpio" >"$LOGDIR/build.log" 2>&1
 fi
@@ -55,7 +58,8 @@ python3 utils/efi-windows/result_disk.py "$LOGDIR/result.img" \
 	>"$LOGDIR/mkfs.log" 2>&1
 sha256sum "$LOGDIR/kernel.kern" "$LOGDIR/kernel.elf" "$LOGDIR/initramfs.cpio" "$WINDOWS_ISO" \
 	utils/efi-windows/accept.cmd >"$LOGDIR/artifacts.sha256"
-machine=(-machine "virt,virtualization=$virtualization,gic-version=3,its=off" -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU" -smp 4 -m 4G
+machine=(-machine "virt,virtualization=$virtualization,gic-version=3,its=off"
+	-accel "$QEMU_ACCEL" -cpu "$GUEST_QEMU_CPU" -smp 4 -m 4G
 	-display none -monitor none -nic none -no-reboot -device ramfb -device virtio-rng-pci
 	-device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0
 	-drive "file=$WINDOWS_ISO,format=raw,if=none,id=optical,media=cdrom,readonly=on"

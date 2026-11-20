@@ -118,14 +118,21 @@ QEMU_MACHINE="${QEMU_MACHINE:-virt,virtualization=off}"
 if [ -z "${QEMU_ACCEL+x}" ];then
 	QEMU_ACCEL="$("$TOPDIR/utils/qemu-accel.sh" "$QEMU")"
 fi
-if [ -z "${QEMU_CPU+x}" ];then
+GUEST_QEMU_CPU="${QEMU_CPU-}"
+# QEMU_CPU is also an input to qemu-user, so never pass it to host tools.
+unset QEMU_CPU QEMU_LD_PREFIX QEMU_SET_ENV QEMU_UNSET_ENV QEMU_STACK_SIZE \
+	QEMU_RESERVED_VA QEMU_GDB QEMU_STRACE QEMU_LOG QEMU_LOG_FILENAME \
+	QEMU_DFILTER QEMU_GUEST_BASE QEMU_ONE_INSN_PER_TB QEMU_PLUGIN \
+	QEMU_MODULE_DIR QEMU_RAND_SEED QEMU_RTSIG_MAP QEMU_UNAME QEMU_TRACE \
+	QEMU_ARGV0 QEMU_JITDUMP QEMU_PERFMAP QEMU_TB_SIZE
+if [ -z "$GUEST_QEMU_CPU" ];then
 	if [ "$QEMU_ACCEL" = kvm ];then
-		QEMU_CPU=host
+		GUEST_QEMU_CPU=host
 	else
-		QEMU_CPU=cortex-a710
+		GUEST_QEMU_CPU=cortex-a710
 	fi
 fi
-MACHINE=(-machine "$QEMU_MACHINE" -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU"
+MACHINE=(-machine "$QEMU_MACHINE" -accel "$QEMU_ACCEL" -cpu "$GUEST_QEMU_CPU"
 	-display none -no-reboot -device virtio-rng-pci)
 FAILURE_LABEL_PATTERN='(^|[^[:alnum:]_])FAIL:'
 FAILURE_PATTERN='PANIC|Unhandled CPU Exception|Alloc mmu table failed|'\
@@ -850,7 +857,7 @@ if [ "$HOST_ONLY_USERDATA" != 1 ];then
 	need dtc
 	need cpio
 	need "$READELF"
-	say "qemu: $QEMU (accel=$QEMU_ACCEL cpu=$QEMU_CPU)"
+	say "qemu: $QEMU (accel=$QEMU_ACCEL cpu=$GUEST_QEMU_CPU)"
 fi
 
 EXT_DISK="$LOGDIR/ext-regression.img"
@@ -899,9 +906,10 @@ make_dtb(){
 	local machine=("$@")
 	[ -n "${machine[0]:-}" ]||machine=("${MACHINE[@]}")
 	[ -f "$out" ]&&return 0
-	bash "$TOPDIR/utils/qemu-dumpdtb.sh" "$out" "$QEMU" "${machine[@]}" -smp "$cpus" >/dev/null 2>&1
+	env -u QEMU_CPU bash "$TOPDIR/utils/qemu-dumpdtb.sh" \
+		"$out" "$QEMU" "${machine[@]}" -smp "$cpus" >/dev/null 2>&1
 	# round trip through dtc to trim the padding qemu leaves
-	dtc -I dtb -O dtb -o "$out" "$out" 2>/dev/null
+	env -u QEMU_CPU dtc -I dtb -O dtb -o "$out" "$out" 2>/dev/null
 	[ -s "$out" ]
 }
 
@@ -2011,7 +2019,7 @@ run_uefi_case(){
 		-drive if=pflash,format=raw,unit=0,file="$UEFI_CODE",readonly=on \
 		-drive if=pflash,format=raw,unit=1,file="$LOGDIR/vars-$name.fd" \
 		>/dev/null 2>&1
-	dtc -I dtb -O dtb -o "$esp/dtb.dtb" "$esp/dtb.dtb" 2>/dev/null
+	env -u QEMU_CPU dtc -I dtb -O dtb -o "$esp/dtb.dtb" "$esp/dtb.dtb" 2>/dev/null
 	if ! TMPDIR="$LOGDIR" timeout 300 "$QEMU" "${MACHINE[@]}" -smp "$cpus" -m 512 \
 		-drive if=pflash,format=raw,unit=0,file="$UEFI_CODE",readonly=on \
 		-drive if=pflash,format=raw,unit=1,file="$LOGDIR/vars-$name.fd" \
@@ -2139,7 +2147,9 @@ else
 		group_matches_case "auxinstall-$selftest"||continue
 		BUILD_TARGETS="$BUILD_TARGETS user/auxinstall-$selftest-selftest.stripped.elf"
 	done
-if [ "${PREBUILT:-0}" != 1 ]&&! make O="$BUILD_DIR" -j"$BUILD_JOBS" TEST_FIXTURES=1 "${MAC_BUILD_OPTIONS[@]}" $BUILD_TARGETS \
+if [ "${PREBUILT:-0}" != 1 ]&&! env -u QEMU_CPU \
+	make O="$BUILD_DIR" -j"$BUILD_JOBS" TEST_FIXTURES=1 "${MAC_BUILD_OPTIONS[@]}" \
+	$BUILD_TARGETS \
 			>"$LOGDIR/build.log" 2>&1;then
 		echo "FAIL: build"
 		tail -30 "$LOGDIR/build.log"
@@ -2215,7 +2225,7 @@ if group_selected driver||group_selected sensor||group_runs_case all-smp1||
 	if [ "${PREBUILT_TEST_IMAGES:-0}" = 1 ];then
 		DRIVER_INITRAMFS="$BUILD_DIR/driver-initramfs.cpio"
 		[ -s "$DRIVER_INITRAMFS" ]||{ echo "missing prebuilt driver fixtures";exit 1; }
-	elif ! O="$BUILD_DIR" bash utils/driver-selftest-initramfs.sh \
+	elif ! env -u QEMU_CPU O="$BUILD_DIR" bash utils/driver-selftest-initramfs.sh \
 		"$DRIVER_INITRAMFS" >"$LOGDIR/driver-initramfs.log" 2>&1;then
 		echo "FAIL: driver selftest fixtures"
 		tail -30 "$LOGDIR/driver-initramfs.log"
@@ -2225,13 +2235,14 @@ fi
 
 if group_selected efi-net;then
 	if [ "${PREBUILT_TEST_IMAGES:-0}" != 1 ]&&
-		! make O="$BUILD_DIR" ARCH=arm64 -j"$BUILD_JOBS" "$NET_PROBE" >"$LOGDIR/net-probe-build.log" 2>&1;then
+		! env -u QEMU_CPU make O="$BUILD_DIR" ARCH=arm64 -j"$BUILD_JOBS" \
+			"$NET_PROBE" >"$LOGDIR/net-probe-build.log" 2>&1;then
 		echo 'FAIL: build EFI network fixture'
 		tail -30 "$LOGDIR/net-probe-build.log"
 		exit 1
 	fi
 	[ -s "$NET_PROBE" ]||{ echo 'FAIL: missing EFI network fixture';exit 1; }
-	run_background python3 utils/network-echo-server.py \
+	run_background env -u QEMU_CPU python3 utils/network-echo-server.py \
 		--tcp-port 0 --udp-port 0 >"$LOGDIR/network-echo.log" 2>&1
 	NETWORK_ECHO_PID=$!
 	for attempt in $(seq 1 100);do
@@ -2507,7 +2518,7 @@ fi
 
 if [ "$HOST_ONLY_USERDATA" != 1 ];then
 	TESTS=$((TESTS+1))
-	if python3 "$TOPDIR/utils/test-kconfig.py" \
+	if env -u QEMU_CPU python3 "$TOPDIR/utils/test-kconfig.py" \
 		>"$LOGDIR/kconfig.log" 2>&1;then
 		say "  ok   Kconfig profiles and RPMh supply callers"
 	else
@@ -2517,7 +2528,7 @@ if [ "$HOST_ONLY_USERDATA" != 1 ];then
 	fi
 
 	TESTS=$((TESTS+1))
-	if python3 "$TOPDIR/utils/test-kconfig-host.py" \
+	if env -u QEMU_CPU python3 "$TOPDIR/utils/test-kconfig-host.py" \
 		>"$LOGDIR/kconfig-host.log" 2>&1;then
 		say "  ok   Kconfig fixtures build host-native tools"
 	else
@@ -2527,7 +2538,7 @@ if [ "$HOST_ONLY_USERDATA" != 1 ];then
 	fi
 
 	TESTS=$((TESTS+1))
-	if python3 "$TOPDIR/utils/test-dtb-compatibles.py" \
+	if env -u QEMU_CPU python3 "$TOPDIR/utils/test-dtb-compatibles.py" \
 		>"$LOGDIR/dtb-compatibles.log" 2>&1;then
 		say "  ok   DTB coverage checks skip unavailable and helper nodes"
 	else
@@ -2620,7 +2631,8 @@ fi
 if group_selected runner-groups;then
 	EXECUTED_CASES+=("runner-groups")
 	TESTS=$((TESTS+1))
-	if O="$BUILD_DIR" python3 "$TOPDIR/utils/test-run-tests-groups.py" \
+	if env -u QEMU_CPU O="$BUILD_DIR" \
+		python3 "$TOPDIR/utils/test-run-tests-groups.py" \
 		>"$LOGDIR/runner-groups.log" 2>&1;then
 		say "  ok   runner-groups: test selection and prebuilt fixtures"
 	else
@@ -2646,6 +2658,7 @@ TESTS=$((TESTS+1))
 if ! group_selected efi-grub||[ "$EFI_GRUB_KVM" != 1 ];then
 	TESTS=$((TESTS-1))
 elif env -u QEMU_CPU O="$BUILD_DIR" QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" \
+	GUEST_QEMU_CPU="$GUEST_QEMU_CPU" \
 	python3 "$TOPDIR/utils/run-efi-grub-compat.py" \
 	--kernel "$BUILD_DIR/kernel.kern" \
 	--initramfs "$BUILD_DIR/test-initramfs.cpio" \
@@ -3194,7 +3207,8 @@ expect_in "security-capability" "$LOGDIR/security-capability.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' "capability and credential regressions"
 if group_selected security;then
 	TESTS=$((TESTS+1))
-	if O="$BUILD_DIR" QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" QEMU_CPU="$QEMU_CPU" \
+	if env -u QEMU_CPU O="$BUILD_DIR" QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" \
+		GUEST_QEMU_CPU="$GUEST_QEMU_CPU" \
 		AUDIT_TEST_OUTPUT="$LOGDIR/audit-persistence" \
 		python3 "$TOPDIR/utils/test-audit-persistence.py" >"$LOGDIR/audit-persistence.log" 2>&1;then
 		say "  ok   security-persistence: audit survives rotation and reboot"
@@ -4136,7 +4150,8 @@ expect_in "adb-usb" "$LOGDIR/adb-usb.log" \
 if group_selected adb;then
 	TESTS=$((TESTS+1))
 	ADB_RC=0
-	if O="$BUILD_DIR" QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" QEMU_CPU="$QEMU_CPU" \
+	if env -u QEMU_CPU O="$BUILD_DIR" QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" \
+		GUEST_QEMU_CPU="$GUEST_QEMU_CPU" \
 		python3 "$TOPDIR/utils/test-adb-service-creds.py" >"$LOGDIR/adb-service-creds.log" 2>&1;then
 		ADB_RC=0
 	else
@@ -4174,7 +4189,8 @@ for name in auxinstall-wire auxinstall-e2e;do
 			;;
 	esac
 	TESTS=$((TESTS+1))
-	if QEMU="$QEMU" QEMU_MACHINE="$QEMU_MACHINE" QEMU_ACCEL="$QEMU_ACCEL" \
+	if env -u QEMU_CPU QEMU="$QEMU" QEMU_MACHINE="$QEMU_MACHINE" QEMU_ACCEL="$QEMU_ACCEL" \
+		GUEST_QEMU_CPU="$GUEST_QEMU_CPU" \
 		python3 "$TOPDIR/utils/auxinstall-e2e.py" --build "$BUILD_DIR" \
 		--output "$LOGDIR/$name" "${options[@]}" >"$LOGDIR/$name.log" 2>&1;then
 		say "  ok   $name"
@@ -4192,8 +4208,9 @@ if [ "${ARCH:-arm64}" = arm64 ]&&{ group_selected adb||group_selected adb-tcp; }
 		say "  skip adb-tcp: host adb is missing"
 	else
 		TESTS=$((TESTS+1))
-		if QEMU="$QEMU" QEMU_MACHINE="$QEMU_MACHINE" QEMU_ACCEL="$QEMU_ACCEL" \
-			QEMU_CPU="$QEMU_CPU" python3 "$TOPDIR/utils/test-adbd-tcp.py" \
+		if env -u QEMU_CPU QEMU="$QEMU" QEMU_MACHINE="$QEMU_MACHINE" \
+			QEMU_ACCEL="$QEMU_ACCEL" GUEST_QEMU_CPU="$GUEST_QEMU_CPU" \
+			python3 "$TOPDIR/utils/test-adbd-tcp.py" \
 			--build "$BUILD_DIR" --output "$LOGDIR/adb-tcp" \
 			>"$LOGDIR/adb-tcp.log" 2>&1;then
 			say "  ok   adb-tcp: shell_v2, exec and 1 MiB sync round trip"
@@ -4205,8 +4222,9 @@ if [ "${ARCH:-arm64}" = arm64 ]&&{ group_selected adb||group_selected adb-tcp; }
 	fi
 	if [ "${CONFIG_AUXINSTALL_ENFORCING:-}" != y ];then
 		TESTS=$((TESTS+1))
-		if O="$BUILD_DIR" QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" \
-			QEMU_CPU="$QEMU_CPU" python3 "$TOPDIR/utils/test-adb-forward.py" \
+		if env -u QEMU_CPU O="$BUILD_DIR" QEMU="$QEMU" \
+			QEMU_ACCEL="$QEMU_ACCEL" GUEST_QEMU_CPU="$GUEST_QEMU_CPU" \
+			python3 "$TOPDIR/utils/test-adb-forward.py" \
 			--build "$BUILD_DIR" --skip-sshd >"$LOGDIR/adb-forward.log" 2>&1;then
 			say "  ok   adb-forward: local and reverse streams pass"
 		else
@@ -4216,8 +4234,8 @@ if [ "${ARCH:-arm64}" = arm64 ]&&{ group_selected adb||group_selected adb-tcp; }
 		fi
 	fi
 	TESTS=$((TESTS+1))
-	if O="$BUILD_DIR" QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" \
-		QEMU_CPU="$QEMU_CPU" python3 "$TOPDIR/utils/test-adb-shell-user.py" \
+	if env -u QEMU_CPU O="$BUILD_DIR" QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" \
+		GUEST_QEMU_CPU="$GUEST_QEMU_CPU" python3 "$TOPDIR/utils/test-adb-shell-user.py" \
 		--build "$BUILD_DIR" \
 		$([ "${CONFIG_AUXINSTALL_ENFORCING:-}" = y ]&&printf %s --enforcing) \
 		>"$LOGDIR/adb-shell-user.log" 2>&1;then
@@ -4278,8 +4296,9 @@ expect_in "nettools-smp2" "$LOGDIR/nettools-smp2.log" \
 if group_selected early-userspace;then
 	record_group_check early-userspace
 	TESTS=$((TESTS+1))
-	if O="$BUILD_DIR" QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" QEMU_CPU="$QEMU_CPU" \
-		python3 "$TOPDIR/utils/test-early-userspace.py" >"$LOGDIR/early-userspace.log" 2>&1;then
+	if env -u QEMU_CPU O="$BUILD_DIR" QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" \
+		GUEST_QEMU_CPU="$GUEST_QEMU_CPU" python3 "$TOPDIR/utils/test-early-userspace.py" \
+		>"$LOGDIR/early-userspace.log" 2>&1;then
 		say "  ok   bare and resource boots reach core and a working shell"
 	else
 		echo "FAIL early-userspace"
@@ -4679,8 +4698,8 @@ expect_in "wallpaper-shell" "$LOGDIR/wallpaper-shell.log" \
 TESTS=$((TESTS+1))
 if ! group_selected nettools;then
 	TESTS=$((TESTS-1))
-elif QEMU="$QEMU" QEMU_MACHINE="$QEMU_MACHINE" QEMU_ACCEL="$QEMU_ACCEL" \
-	QEMU_CPU="$QEMU_CPU" python3 "$TOPDIR/utils/test-netctl-renew.py" \
+elif env -u QEMU_CPU QEMU="$QEMU" QEMU_MACHINE="$QEMU_MACHINE" QEMU_ACCEL="$QEMU_ACCEL" \
+	GUEST_QEMU_CPU="$GUEST_QEMU_CPU" python3 "$TOPDIR/utils/test-netctl-renew.py" \
 	--build "$BUILD_DIR" --output "$LOGDIR/netctl-renew" \
 	>"$LOGDIR/netctl-renew.log" 2>&1;then
 	say "  ok   netctl-renew: five fresh leases and held-reply timeout"
@@ -4693,8 +4712,8 @@ fi
 TESTS=$((TESTS+1))
 if ! group_selected nettools;then
 	TESTS=$((TESTS-1))
-elif QEMU="$QEMU" QEMU_MACHINE="$QEMU_MACHINE" QEMU_ACCEL="$QEMU_ACCEL" \
-	QEMU_CPU="$QEMU_CPU" python3 "$TOPDIR/utils/test-netd-carrier.py" \
+elif env -u QEMU_CPU QEMU="$QEMU" QEMU_MACHINE="$QEMU_MACHINE" QEMU_ACCEL="$QEMU_ACCEL" \
+	GUEST_QEMU_CPU="$GUEST_QEMU_CPU" python3 "$TOPDIR/utils/test-netd-carrier.py" \
 	--build "$BUILD_DIR" --output "$LOGDIR/netd-carrier" \
 	>"$LOGDIR/netd-carrier.log" 2>&1;then
 	say "  ok   netd-carrier: carrier transitions reach the netd State property"
@@ -4707,8 +4726,8 @@ fi
 TESTS=$((TESTS+1))
 if ! group_selected nettools;then
 	TESTS=$((TESTS-1))
-elif QEMU="$QEMU" QEMU_MACHINE="$QEMU_MACHINE" QEMU_ACCEL="$QEMU_ACCEL" \
-	QEMU_CPU="$QEMU_CPU" python3 "$TOPDIR/utils/test-netctl-renew.py" \
+elif env -u QEMU_CPU QEMU="$QEMU" QEMU_MACHINE="$QEMU_MACHINE" QEMU_ACCEL="$QEMU_ACCEL" \
+	GUEST_QEMU_CPU="$GUEST_QEMU_CPU" python3 "$TOPDIR/utils/test-netctl-renew.py" \
 	--build "$BUILD_DIR" --output "$LOGDIR/netctl-renew" \
 	>"$LOGDIR/netctl-renew.log" 2>&1;then
 	say "  ok   netctl-renew: five fresh leases and held-reply timeout"
@@ -4727,7 +4746,8 @@ expect_in "bluetooth-backend" "$LOGDIR/bluetooth-backend.log" \
 TESTS=$((TESTS+1))
 if ! group_selected bluetooth;then
 	TESTS=$((TESTS-1))
-elif O="$BUILD_DIR" QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" QEMU_CPU="$QEMU_CPU" \
+elif env -u QEMU_CPU O="$BUILD_DIR" QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" \
+	GUEST_QEMU_CPU="$GUEST_QEMU_CPU" \
 	python3 "$TOPDIR/utils/test-bluetooth-desktop.py" --build "$BUILD_DIR" \
 	--output "$LOGDIR/bluetooth-desktop" \
 	>"$LOGDIR/bluetooth-desktop.log" 2>&1;then
@@ -4837,7 +4857,8 @@ for splitwin_smp in 1 4;do
 		record_group_case "$splitwin_case"
 		EXECUTED_CASES+=("$splitwin_case")
 		TESTS=$((TESTS+1))
-		if QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" QEMU_CPU="$QEMU_CPU" \
+		if env -u QEMU_CPU QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" \
+			GUEST_QEMU_CPU="$GUEST_QEMU_CPU" \
 			python3 "$TOPDIR/utils/test-splitwin-scene.py" --build "$BUILD_DIR" \
 			--output "$LOGDIR/$splitwin_case" --smp "$splitwin_smp" \
 			>"$LOGDIR/$splitwin_case.log" 2>&1;then
@@ -4870,7 +4891,8 @@ expect_in "dxe-load" "$LOGDIR/dxe-load.log" \
 
 if group_selected dxe-load;then
 	TESTS=$((TESTS+1))
-	if QEMU="$QEMU" QEMU_MACHINE="$QEMU_MACHINE" QEMU_ACCEL="$QEMU_ACCEL" QEMU_CPU="$QEMU_CPU" \
+	if env -u QEMU_CPU QEMU="$QEMU" QEMU_MACHINE="$QEMU_MACHINE" QEMU_ACCEL="$QEMU_ACCEL" \
+		GUEST_QEMU_CPU="$GUEST_QEMU_CPU" \
 		python3 "$TOPDIR/utils/run-uefi-app-launch.py" --build "$BUILD_DIR" \
 		--output "$LOGDIR/uefi-app-launch" >"$LOGDIR/uefi-app-launch.log" 2>&1;then
 		say "  ok   uefi-app-launch: app, shell and error paths report results"
@@ -5288,7 +5310,8 @@ fi
 
 if group_explicit desktop-idle;then
 	TESTS=$((TESTS+1))
-	if QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" QEMU_CPU="$QEMU_CPU" \
+	if env -u QEMU_CPU QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" \
+		GUEST_QEMU_CPU="$GUEST_QEMU_CPU" \
 		python3 "$TOPDIR/utils/test-desktop-idle.py" --build "$BUILD_DIR" \
 		--mode desktop --mode mobile --mode handheld \
 		--exercise-recovery \
@@ -5303,7 +5326,8 @@ fi
 if group_explicit desktop-app-scope;then
 	record_group_check desktop-app-scope
 	TESTS=$((TESTS+1))
-	if QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" \
+	if env -u QEMU_CPU QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" \
+		GUEST_QEMU_CPU="$GUEST_QEMU_CPU" \
 		python3 "$TOPDIR/utils/test-desktop-app-scope.py" --build "$BUILD_DIR" \
 		--output "$LOGDIR/desktop-app-scope" >"$LOGDIR/desktop-app-scope.log" 2>&1;then
 		say "  ok   desktop-app-scope: repeated app scopes are released"
@@ -5316,7 +5340,8 @@ fi
 TESTS=$((TESTS+1))
 if ! group_selected poweroff;then
 	TESTS=$((TESTS-1))
-elif QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" QEMU_CPU="$QEMU_CPU" \
+elif env -u QEMU_CPU QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" \
+	GUEST_QEMU_CPU="$GUEST_QEMU_CPU" \
 	python3 "$TOPDIR/utils/test-poweroff-desktop.py" --build "$BUILD_DIR" \
 	--output "$LOGDIR/poweroff-desktop" \
 	>"$LOGDIR/poweroff-desktop.log" 2>&1;then
@@ -5332,7 +5357,8 @@ if ! group_selected telegram-bot;then
 	:
 else
 	record_group_check telegram-bot
-	if O="$BUILD_DIR" QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" QEMU_CPU="$QEMU_CPU" \
+	if env -u QEMU_CPU O="$BUILD_DIR" QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" \
+		GUEST_QEMU_CPU="$GUEST_QEMU_CPU" \
 		sh "$TOPDIR/utils/run-telegram-bot-tests.sh" >"$LOGDIR/telegram-bot.log" 2>&1;then
 		say "  ok   telegram-bot: the package and the sandbox pass the end-to-end tests"
 	else
@@ -5386,7 +5412,8 @@ if group_selected sshd;then
 	record_group_check sshd
 	for mode in service standalone;do
 		TESTS=$((TESTS+1))
-		if O="$BUILD_DIR" QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" QEMU_CPU="$QEMU_CPU" \
+		if env -u QEMU_CPU O="$BUILD_DIR" QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" \
+			GUEST_QEMU_CPU="$GUEST_QEMU_CPU" \
 			"${SSH_TEST_PYTHON:-python3}" \
 			"$TOPDIR/user/sshd/tests/openssh.py" "--$mode" >"$LOGDIR/sshd-$mode.log" 2>&1;then
 			say "  ok   sshd-$mode: session signals, ownership and cleanup pass"
@@ -5401,7 +5428,8 @@ fi
 if group_selected maxcpus;then
 	record_group_check maxcpus
 	TESTS=$((TESTS+1))
-	if O="$BUILD_DIR" QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" QEMU_CPU="$QEMU_CPU" \
+	if env -u QEMU_CPU O="$BUILD_DIR" QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" \
+		GUEST_QEMU_CPU="$GUEST_QEMU_CPU" \
 		python3 "$TOPDIR/utils/test-maxcpus.py" >"$LOGDIR/maxcpus.log" 2>&1;then
 		say "  ok   maxcpus: initial bring-up respects zero, one and multiple CPU limits"
 	else

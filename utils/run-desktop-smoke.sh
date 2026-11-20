@@ -50,10 +50,12 @@ if [ -z "${QEMU_CPU+x}" ];then
 		QEMU_CPU=cortex-a710
 	fi
 fi
+GUEST_QEMU_CPU="$QEMU_CPU"
+unset QEMU_CPU
 SMP="${QEMU_SMP:-1}"
 MEMORY="${QEMU_MEMORY:-256}"
 BOOTLOGO="${BOOTLOGO:-1}"
-MACHINE=(-machine "$QEMU_MACHINE" -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU"
+MACHINE=(-machine "$QEMU_MACHINE" -accel "$QEMU_ACCEL" -cpu "$GUEST_QEMU_CPU"
 	-display none -no-reboot -device virtio-rng-pci)
 if [ "$PRESSURE" = 1 ];then
 	LOG="$BUILD_DIR/desktop-pressure.log"
@@ -74,7 +76,7 @@ say(){ echo "$@"; }
 
 if [ "$NO_BUILD" != 1 ];then
 	say "building kernel and initramfs in $BUILD_DIR"
-	make O="$BUILD_DIR" ARCH=arm64 LTO=1 -j"${JOBS:-8}" \
+	env -u QEMU_CPU make O="$BUILD_DIR" ARCH=arm64 LTO=1 -j"${JOBS:-8}" \
 		"$BUILD_DIR/kernel.kern" "$BUILD_DIR/test-initramfs.cpio" ||
 		fail "build failed"
 fi
@@ -90,10 +92,10 @@ dtc -I dtb -O dtb -o "$DTB" "$DTB" 2>/dev/null||fail "dtc failed"
 : >"$QEMU_LOG"
 if [ "$PRESSURE" = 1 ];then
 	CMDLINE="loglevel=6 desktop_pressure_test usb_gadget_functions=adb"
-	say "booting desktop pressure test (accel=$QEMU_ACCEL cpu=$QEMU_CPU)"
+	say "booting desktop pressure test (accel=$QEMU_ACCEL cpu=$GUEST_QEMU_CPU)"
 else
 	CMDLINE="loglevel=6 bootlogo=$BOOTLOGO desktop_smoke_test usb_gadget_functions=adb"
-	say "booting desktop smoke (accel=$QEMU_ACCEL cpu=$QEMU_CPU)"
+	say "booting desktop smoke (accel=$QEMU_ACCEL cpu=$GUEST_QEMU_CPU)"
 fi
 timeout 180 "$QEMU" "${MACHINE[@]}" -smp "$SMP" \
 	-m "$MEMORY" \

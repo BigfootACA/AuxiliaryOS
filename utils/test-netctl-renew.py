@@ -13,6 +13,7 @@ import subprocess
 import time
 from test_wait import GuestWaitMixin, Wait, read_line
 from qemu_test_guard import guest_running, watch_guest
+from qemu_env import capture_guest_cpu, default_guest_cpu
 
 
 CONSOLE_RECORD = re.compile(
@@ -35,6 +36,7 @@ class Guest(GuestWaitMixin):
             if not artifact.is_file() or artifact.stat().st_size == 0:
                 raise FileNotFoundError(f"missing test image: {artifact}")
         self.output = output.resolve()
+        requested_cpu = capture_guest_cpu()
         self.output.mkdir(parents=True, exist_ok=True)
         self.history = bytearray()
         self.sequence = 0
@@ -47,7 +49,7 @@ class Guest(GuestWaitMixin):
         os.chdir(self.output)
         try:
             accel = os.environ.get("QEMU_ACCEL", "kvm")
-            cpu = os.environ.get("QEMU_CPU", "host" if accel == "kvm" else "cortex-a710")
+            cpu = default_guest_cpu(accel, requested_cpu)
             self.process = watch_guest(subprocess.Popen([
                 os.environ.get("QEMU", "qemu-system-aarch64"),
                 "-machine", os.environ.get("QEMU_MACHINE", "virt,virtualization=off"),

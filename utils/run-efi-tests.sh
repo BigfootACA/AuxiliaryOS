@@ -31,6 +31,8 @@ if [ "$QEMU_ACCEL" = kvm ];then
 else
 	QEMU_CPU="${QEMU_CPU:-cortex-a710}"
 fi
+GUEST_QEMU_CPU="$QEMU_CPU"
+unset QEMU_CPU
 DISPLAY_DEVICE="${EFI_DISPLAY_DEVICE:-virtio-gpu-pci,xres=320,yres=240}"
 case "$DISPLAY_DEVICE" in
 	ramfb|virtio-gpu-pci,xres=*,yres=*) ;;
@@ -219,7 +221,7 @@ summary_pattern+='|EFI block self test done:|EFI protocol capacity self test don
 summary_pattern+='|kexec core self test done:|kexec actual Linux Image header accepted:'
 summary_pattern+='|native kexec core self test done:|native boot FDT self test done:'
 summary_pattern+='|sysfs attribute self test done:|file read guard self test done:'
-printf 'EFI test logs: %s\nQEMU: accel=%s cpu=%s\n' "$LOGDIR" "$QEMU_ACCEL" "$QEMU_CPU"
+printf 'EFI test logs: %s\nQEMU: accel=%s cpu=%s\n' "$LOGDIR" "$QEMU_ACCEL" "$GUEST_QEMU_CPU"
 build_targets=("$BUILD_DIR/utils/efi-fixtures/probe.efi" "$BUILD_DIR/utils/efi-fixtures/error.efi"
 	"$BUILD_DIR/utils/efi-fixtures/fault.efi" "$BUILD_DIR/utils/efi-fixtures/hold.efi"
 	"$BUILD_DIR/utils/efi-fixtures/runtime.efi")
@@ -298,13 +300,15 @@ build_targets+=("$BUILD_DIR/utils/efi-fixtures/watchdog-bad-data.efi")
 if [ "${SKIP_BUILD:-0}" != 1 ];then
 	build_targets+=("$BUILD_DIR/kernel.kern" "$BUILD_DIR/test-initramfs.cpio")
 fi
-if [ "${PREBUILT:-0}" != 1 ]&&! flock "$BUILD_DIR/.agent-build.lock" make O="$BUILD_DIR" ARCH=arm64 LTO=1 -j"$BUILD_JOBS" \
+if [ "${PREBUILT:-0}" != 1 ]&&! env -u QEMU_CPU \
+	flock "$BUILD_DIR/.agent-build.lock" make O="$BUILD_DIR" ARCH=arm64 LTO=1 -j"$BUILD_JOBS" \
 	"${build_targets[@]}" >"$LOGDIR/build.log" 2>&1;then
 	tail -n 40 "$LOGDIR/build.log"
 	exit 1
 fi
 if [ "${PREBUILT:-0}" != 1 ]&&[ "${SKIP_HELLO_BUILD:-0}" != 1 ];then
-	if ! O="$BUILD_DIR" bash utils/build-efi-hello-world.sh >"$LOGDIR/hello-world-build.log" 2>&1;then
+	if ! env -u QEMU_CPU O="$BUILD_DIR" \
+		bash utils/build-efi-hello-world.sh >"$LOGDIR/hello-world-build.log" 2>&1;then
 		tail -n 35 "$LOGDIR/hello-world-build.log"
 		exit 1
 	fi
@@ -515,7 +519,8 @@ run_case(){
 	if [ "$checks" = metronome ]&&[ "${EFI_METRONOME_NATIVE_EL1:-0}" = 1 ];then virtualization=on;fi
 	if [ "$checks" = timer_arch ]&&[ "${EFI_TIMER_ARCH_NATIVE_EL1:-0}" = 1 ];then virtualization=on;fi
 	if [ "$checks" = memory_attribute ]&&[ "${EFI_MEMORY_ATTRIBUTE_NATIVE_EL1:-0}" = 1 ];then virtualization=on;fi
-	local machine=(-machine "virt,virtualization=$virtualization,gic-version=$GIC_VERSION" -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU"
+	local machine=(-machine "virt,virtualization=$virtualization,gic-version=$GIC_VERSION"
+		-accel "$QEMU_ACCEL" -cpu "$GUEST_QEMU_CPU"
 		-smp "$cpus" -m "$memory" -display none -monitor none -no-reboot)
 	if [ "$checks" != rng ]||[ "${EFI_RNG_NO_SOURCE:-0}" != 1 ];then machine+=(-device virtio-rng-pci);fi
 	machine+=(-device virtio-keyboard-pci,id=efi_keyboard -device virtio-mouse-pci,id=efi_mouse -device virtio-tablet-pci,id=efi_tablet
@@ -1231,7 +1236,8 @@ if [ "${SKIP_UEFI:-0}" != 1 ]&&[ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 	printf 'loglevel=%s driver_selftest=%s kernel_only_test usb_gadget_functions=adb\n' \
 		"$EFI_TEST_LOGLEVEL" "$selectors" >"$esp/cmdline.txt"
 	cp "$UEFI_VARS" "$LOGDIR/vars.fd"
-	machine=(-machine "virt,virtualization=off,acpi=on,gic-version=$GIC_VERSION" -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU"
+		machine=(-machine "virt,virtualization=off,acpi=on,gic-version=$GIC_VERSION"
+			-accel "$QEMU_ACCEL" -cpu "$GUEST_QEMU_CPU"
 		-smp 1 -m 512M -display none -monitor none -no-reboot -nic none -device virtio-rng-pci
 		-device virtio-keyboard-pci,id=efi_keyboard -device virtio-mouse-pci,id=efi_mouse -device virtio-tablet-pci,id=efi_tablet
 		-device "$DISPLAY_DEVICE"

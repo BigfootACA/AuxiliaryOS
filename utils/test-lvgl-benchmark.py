@@ -14,6 +14,7 @@ import threading
 import time
 from test_wait import GuestWaitMixin, Wait, wait_process, wait_thread
 from qemu_test_guard import guest_running, watch_guest
+from qemu_env import capture_guest_cpu, default_guest_cpu
 
 
 CASE_WEIGHTS = [
@@ -62,11 +63,12 @@ class Desktop(GuestWaitMixin):
         logs.mkdir(parents=True, exist_ok=True)
         self.transcript = (logs / "commands.log").open("w")
         qemu = os.environ.get("QEMU", "qemu-system-aarch64")
+        requested_cpu = capture_guest_cpu()
         accel = os.environ.get("QEMU_ACCEL") or subprocess.check_output(
             [str(Path(__file__).resolve().parent / "qemu-accel.sh"), qemu],
             text=True,
         ).strip()
-        cpu = os.environ.get("QEMU_CPU", "host" if accel == "kvm" else "cortex-a710")
+        cpu = default_guest_cpu(accel, requested_cpu)
         self.accel = accel
         common = [
             qemu, "-machine", "virt,virtualization=off", "-accel", accel,

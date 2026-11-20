@@ -30,6 +30,8 @@ case "$QEMU_ACCEL" in
 esac
 QEMU_CPU="${QEMU_CPU:-host}"
 if [ "$QEMU_ACCEL" = tcg ]&&[ "$QEMU_CPU" = host ];then QEMU_CPU=cortex-a53;fi
+GUEST_QEMU_CPU="$QEMU_CPU"
+unset QEMU_CPU
 GIC_VERSION="${GIC_VERSION:-2}"
 case "$GIC_VERSION" in
 	2|3);;
@@ -45,7 +47,7 @@ LOGDIR="$(mktemp -d "$BUILD_DIR/kexec-physical.XXXXXX")"
 source "$TOPDIR/utils/qemu-test-cleanup.sh"
 printf 'Physical kexec logs: %s\n' "$LOGDIR"
 if [ "${SKIP_BUILD:-0}" != 1 ];then
-	if ! TMPDIR="$BUILD_DIR/compiler-tmp" flock "$BUILD_DIR/.agent-build.lock" \
+	if ! env -u QEMU_CPU TMPDIR="$BUILD_DIR/compiler-tmp" flock "$BUILD_DIR/.agent-build.lock" \
 		make O="$BUILD_DIR" ARCH=arm64 LTO=1 -j"$BUILD_JOBS" \
 		"$BUILD_DIR/kernel.kern" "$BUILD_DIR/test-initramfs.cpio" >"$LOGDIR/build.log" 2>&1;then
 		tail -n 40 "$LOGDIR/build.log"
@@ -60,7 +62,8 @@ capture_failure(){
 }
 
 for cpus in 1 4;do
-machine=(-machine "virt,virtualization=$virtualization,gic-version=$GIC_VERSION" -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU" -smp "$cpus" -m 128M
+machine=(-machine "virt,virtualization=$virtualization,gic-version=$GIC_VERSION"
+	-accel "$QEMU_ACCEL" -cpu "$GUEST_QEMU_CPU" -smp "$cpus" -m 128M
 	-nic none -display none -monitor none -no-reboot)
 machine+=(-device virtio-rng-pci -device virtio-keyboard-pci -device virtio-gpu-pci,xres=320,yres=240)
 for mode in forward overlap;do

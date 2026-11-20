@@ -6,6 +6,8 @@ cd "$TOPDIR"
 BUILD_DIR="${O:-$TOPDIR/build-agent2}"
 QEMU="${QEMU:-$BUILD_DIR/qemu-at-build/qemu-system-aarch64}"
 QEMU_CPU="${QEMU_CPU:-cortex-a710}"
+GUEST_QEMU_CPU="$QEMU_CPU"
+unset QEMU_CPU
 EFI_EXECUTION="${EFI_EXECUTION:-el0}"
 case "$EFI_EXECUTION" in
 	el0)virtualization=off;;
@@ -21,7 +23,8 @@ cp "$BUILD_DIR/utils/efi-fixtures/compare-bench.efi" "$LOGDIR/root/efi/"
 chmod 755 "$LOGDIR/root/efi/compare-bench.efi"
 (cd "$LOGDIR/root" && find . -print0 | cpio --null -o --format=newc --quiet >"$LOGDIR/initramfs.cpio")
 sha256sum "$BUILD_DIR/kernel.kern" "$BUILD_DIR/kernel.elf" "$BUILD_DIR/utils/efi-fixtures/compare-bench.efi" >"$LOGDIR/artifacts.sha256"
-machine=(-machine "virt,virtualization=$virtualization,gic-version=3,its=off" -accel tcg -cpu "$QEMU_CPU" -smp 1 -m 256M
+machine=(-machine "virt,virtualization=$virtualization,gic-version=3,its=off"
+	-accel tcg -cpu "$GUEST_QEMU_CPU" -smp 1 -m 256M
 	-display none -monitor none -nic none -no-reboot -no-shutdown)
 "$QEMU" "${machine[@]}" -machine "dumpdtb=$LOGDIR/dtb.dtb" >"$LOGDIR/dtb.log" 2>&1
 dtc -I dtb -O dtb -o "$LOGDIR/dtb.dtb" "$LOGDIR/dtb.dtb" 2>"$LOGDIR/dtc.log"

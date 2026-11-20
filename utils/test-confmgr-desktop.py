@@ -17,11 +17,13 @@ import threading
 import time
 from test_wait import GuestWaitMixin, Wait, wait_process, wait_thread
 from qemu_test_guard import guest_running, watch_guest
+from qemu_env import capture_guest_cpu, default_guest_cpu
 
 DIALOG_NONE, DIALOG_MENU, DIALOG_LOAD, DIALOG_FLUSH, DIALOG_EDIT, \
     DIALOG_ADD, DIALOG_DELETE, DIALOG_SAVE, DIALOG_IMPORT = range(9)
 
 TEST_LOG = re.compile(r"confmgr-test: [^\r\n]*\r?\n")
+REQUESTED_CPU = capture_guest_cpu()
 
 
 
@@ -48,7 +50,7 @@ class Desktop(GuestWaitMixin):
         self.transcript = (output / "commands.log").open("w")
         qemu = os.environ.get("QEMU", "qemu-system-aarch64")
         accel = os.environ.get("QEMU_ACCEL", "kvm")
-        cpu = os.environ.get("QEMU_CPU", "host" if accel == "kvm" else "cortex-a710")
+        cpu = default_guest_cpu(accel, REQUESTED_CPU)
         common = [qemu, "-machine", "virt,virtualization=off", "-accel", accel,
                   "-cpu", cpu, "-m", "512", "-smp", "2", "-display", "none",
                   "-device", "virtio-rng-pci",

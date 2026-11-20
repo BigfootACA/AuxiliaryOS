@@ -47,8 +47,8 @@ for fixture in "${fixtures[@]}";do
 done
 media_probe="$BUILD_DIR/tests/linux-static/media-buffers-probe"
 cd "$TOPDIR"
-make O="$BUILD_DIR" ARCH=arm64 -j8 "${targets[@]}" "$media_probe"
-O="$BUILD_DIR" bash utils/build-efi-hello-world.sh
+env -u QEMU_CPU make O="$BUILD_DIR" ARCH=arm64 -j8 "${targets[@]}" "$media_probe"
+env -u QEMU_CPU O="$BUILD_DIR" bash utils/build-efi-hello-world.sh
 source_status_after="$(git -C "$TOPDIR" status --porcelain=v1 --ignored \
 	--untracked-files=all -- . ':(exclude)agents')"
 if [ "$source_status_after" != "$source_status_before" ];then

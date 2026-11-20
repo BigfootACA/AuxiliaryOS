@@ -12,6 +12,9 @@ import subprocess
 import sys
 import threading
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from qemu_env import capture_guest_cpu, default_guest_cpu
+
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 BLOCK = 4096
@@ -21,6 +24,7 @@ METADATA_RAW = bytes(range(64))
 FILE_RAW = bytes(range(64, 128))
 WRONG_RAW = bytes([0x80]) + bytes(range(1, 64))
 KEK = hashlib.sha256(b"auxiliaryos fake hwkm test kek").digest()
+REQUESTED_CPU = capture_guest_cpu()
 
 
 def run(*args, **kwargs):
@@ -103,7 +107,7 @@ def fixture_initramfs(build, work, scratch, skip):
 
 def boot(build, work, image, initramfs):
     accel = os.environ.get("QEMU_ACCEL", "tcg")
-    cpu = os.environ.get("QEMU_CPU", "host" if accel == "kvm" else "cortex-a72")
+    cpu = default_guest_cpu(accel, REQUESTED_CPU)
     qemu = os.environ.get("QEMU", "qemu-system-aarch64")
     scratch = SIZE // BLOCK - 1
     skip = scratch - 1
