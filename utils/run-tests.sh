@@ -565,6 +565,7 @@ group_runs_case(){
 		fi
 	done
 	case "$name" in
+		all-smp1)group_selected drivers;;
 		video-memory)group_matches_case video;;
 		window-manager|window-caps)group_matches_case window;;
 		ff-handheld-smoke)group_matches_case ff-handheld;;
@@ -3453,6 +3454,12 @@ expect_in "drivers" "$LOGDIR/all-smp1.log" \
 expect_in "mm" "$LOGDIR/all-smp1.log" \
 	'memory management self test done: [1-9][0-9]* passed, 0 failed' \
 	"the memory management selftest builds and exercises its frame map"
+expect_in "drivers" "$LOGDIR/all-smp1.log" \
+	'hinge fold self test done: [1-9][0-9]* passed, 0 failed' \
+	"the hinge fold provider selftest passes"
+expect_in "mm" "$LOGDIR/debug.log" \
+	'page metadata covers pfn' \
+	"the page allocator builds its frame map"
 expect_in "exec" "$LOGDIR/plain.log" \
 	'pass: exec preserves a blocked pending signal and its info' \
 	"exec replaces a process while preserving required process state"
