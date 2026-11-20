@@ -154,7 +154,7 @@ static void test_shm_out(void){
 static void test_json_record(void){
 	int saved=dup(STDOUT_FILENO);
 	char output[256]={0};
-	int pipefd[2];
+	int pipefd[2]={-1,-1};
 	ssize_t length;
 	unsigned writes;
 	check(saved>=0&&pipe(pipefd)==0,"opens output capture for JSON record");
