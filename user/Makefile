@@ -27,6 +27,7 @@ include $(TOPDIR)/user/libinstall/Makefile
 include $(TOPDIR)/user/libgpt/Makefile
 include $(TOPDIR)/user/bootctrl/Makefile
 include $(TOPDIR)/user/libext4/Makefile
+include $(TOPDIR)/user/libmkfs/Makefile
 include $(TOPDIR)/user/confd/Makefile
 include $(TOPDIR)/user/sshd/Makefile
 include $(TOPDIR)/user/ldso/Makefile

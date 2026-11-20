@@ -1,47 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"mkfs.h"
 #include"block-common.h"
-#include<sys/random.h>
-
-static int transfer(mkfs_disk*d,uint64_t off,void*buf,size_t len,bool writing){
-	uint8_t*p=buf;
-	if(off>d->bytes||len>d->bytes-off)return ERANGE;
-	while(len){
-		ssize_t n=writing?pwrite(d->fd,p,len,off):pread(d->fd,p,len,off);
-		if(n<0&&errno==EINTR)continue;
-		if(n<=0)return n<0?errno:EIO;
-		p+=n,off+=n,len-=n;
-	}
-	return 0;
-}
-
-int mkfs_read(mkfs_disk*d,uint64_t off,void*buf,size_t len){
-	return transfer(d,off,buf,len,false);
-}
-
-int mkfs_write(mkfs_disk*d,uint64_t off,const void*buf,size_t len){
-	return transfer(d,off,(void*)buf,len,true);
-}
-
-int mkfs_zero(mkfs_disk*d,uint64_t off,uint64_t len){
-	static const uint8_t zeros[16384];
-	while(len){
-		size_t n=len>sizeof(zeros)?sizeof(zeros):len;
-		int r=mkfs_write(d,off,zeros,n);
-		if(r)return r;
-		off+=n,len-=n;
-	}
-	return 0;
-}
-
-int mkfs_uuid(uint8_t uuid[16]){
-	ssize_t n=getrandom(uuid,16,0);
-	if(n!=16)return n<0?errno:EIO;
-	uuid[6]=(uuid[6]&15)|0x40;
-	uuid[8]=(uuid[8]&63)|0x80;
-	return 0;
-}
-
 int mkfs_run(int argc,char**argv,mkfs_operation op,bool blocks){
 	mkfs_disk disk={0};
 	struct stat st;

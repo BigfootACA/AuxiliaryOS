@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
-#include"mkfs.h"
-#include<wchar.h>
+#include"internal.h"
+#include"exfat-upcase.h"
 
 #define CLUSTER_BYTES 32768U
-#define UPCASE_BYTES (65536U*2)
+#define UPCASE_BYTES (sizeof(exfat_upcase))
 
 static uint32_t checksum(uint32_t sum,uint8_t byte){
 	return ((sum>>1)|(sum<<31))+byte;
@@ -39,8 +39,7 @@ static int boot_region(mkfs_disk*d,uint32_t fatlen,uint32_t heap,uint32_t count,
 	free(boot);
 	return r;
 }
-
-static int exfat_format(mkfs_disk*d,uint64_t unused){
+int mkfs_exfat_format(mkfs_disk*d,uint64_t unused){
 	uint64_t sectors=d->bytes/d->sector,max=d->bytes/CLUSTER_BYTES;
 	uint64_t fatlen=div_up((max+2)*4,d->sector);
 	uint32_t spc=CLUSTER_BYTES/d->sector;
@@ -57,14 +56,13 @@ static int exfat_format(mkfs_disk*d,uint64_t unused){
 	bitmap_bytes=div_up(count,8);
 	bitmap_clusters=div_up(bitmap_bytes,CLUSTER_BYTES);
 	upcase=2+bitmap_clusters;
-	root=upcase+UPCASE_BYTES/CLUSTER_BYTES;
+	root=upcase+div_up(UPCASE_BYTES,CLUSTER_BYTES);
 	used=root-1;
 	if(used>=count)return ENOSPC;
 	if((r=mkfs_uuid(uuid)))return r;
 	if(!(table=malloc(UPCASE_BYTES)))return ENOMEM;
-	for(unsigned i=0;i<65536;i++){
-		uint32_t upper=i>='a'&&i<='z'?i-('a'-'A'):i;
-		put16(table+i*2,upper);
+	for(unsigned i=0;i<sizeof(exfat_upcase)/sizeof(exfat_upcase[0]);i++){
+		put16(table+i*2,exfat_upcase[i]);
 		sum=checksum(checksum(sum,table[i*2]),table[i*2+1]);
 	}
 	data=heap*d->sector;
@@ -100,8 +98,4 @@ static int exfat_format(mkfs_disk*d,uint64_t unused){
 done:
 	free(table);
 	return r;
-}
-
-int mkfs_exfat_main(int argc,char**argv){
-	return mkfs_run(argc,argv,exfat_format,false);
 }

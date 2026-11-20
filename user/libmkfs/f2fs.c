@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
-#include"mkfs.h"
+#include"internal.h"
 #include<crc.h>
 #include<time.h>
 
@@ -25,7 +25,7 @@ static int layout(mkfs_disk*d,f2_layout*f){
 	f->sit_segments=div_up(f->segments,55*SEG_BLOCKS);
 	f->nat_segments=div_up(f->blocks,455*SEG_BLOCKS);
 	if(f->sit_segments>=60)return EFBIG;
-	if(f->nat_segments>60-f->sit_segments)f->nat_segments=60-f->sit_segments;
+	if(f->nat_segments>60-f->sit_segments)return EFBIG;
 	f->ssa_segments=div_up(f->segments,SEG_BLOCKS);
 	f->sit=3*SEG_BLOCKS;
 	f->nat=f->sit+2*f->sit_segments*SEG_BLOCKS;
@@ -160,7 +160,7 @@ static int superblock(mkfs_disk*d,f2_layout*f){
 	return write_block(d,f,0);
 }
 
-static int f2fs_format(mkfs_disk*d,uint64_t unused){
+int mkfs_f2fs_format(mkfs_disk*d,uint64_t unused){
 	f2_layout*f=calloc(1,sizeof(*f));
 	int r;
 	(void)unused;
@@ -176,8 +176,4 @@ static int f2fs_format(mkfs_disk*d,uint64_t unused){
 done:
 	free(f);
 	return r;
-}
-
-int mkfs_f2fs_main(int argc,char**argv){
-	return mkfs_run(argc,argv,f2fs_format,false);
 }

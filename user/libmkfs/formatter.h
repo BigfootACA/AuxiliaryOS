@@ -46,6 +46,10 @@ typedef struct mkfs_format_info{
 int mkfs_query(enum mkfs_fs_type filesystem,enum mkfs_fs_profile profile,
 	mkfs_format_info*info);
 
+/* Returned strings have static lifetime; the caller must specify a profile. */
+int mkfs_mount_policy(enum mkfs_fs_type filesystem,enum mkfs_fs_profile profile,
+	const char**mount_type,const char**mount_options);
+
 /* size_bytes is block-aligned, or zero to use the device's full size.
  * struct_size must include profile and describe allocated caller memory.
  * Missing bytes are zero; nonzero reserved bytes yield -EINVAL and

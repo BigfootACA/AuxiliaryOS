@@ -44,7 +44,7 @@ def disk(path, sector):
     return parts
 
 
-def guest(directory, path, sector, commands):
+def guest(directory, path, sector, commands, timeout=180):
     accel = subprocess.check_output([Path(__file__).with_name('qemu-accel.sh'), QEMU],
                                     text=True).strip()
     machine = [QEMU, '-machine', 'virt,virtualization=off', '-accel', accel,
@@ -63,7 +63,7 @@ def guest(directory, path, sector, commands):
         data = bytearray()
         def receive(pattern):
             nonlocal data
-            end = time.monotonic() + 180
+            end = time.monotonic() + timeout
             while time.monotonic() < end:
                 if select.select([vm.stdout], [], [], 1)[0]:
                     chunk = os.read(vm.stdout.fileno(), 65536)
@@ -120,6 +120,11 @@ def check_partition(dev, kind, mountpoint, grow=False):
             assert file.read_bytes() == b'linux-write\n'
         run('sudo', '-n', 'tee', file, input=b'linux-write\n', stdout=subprocess.DEVNULL)
         assert file.read_bytes() == b'linux-write\n'
+        if kind == 'exfat':
+            unicode_name = mountpoint / 'caf\u00e9-\u03c9'
+            run('sudo', '-n', 'tee', unicode_name, input=b'casefold\n',
+                stdout=subprocess.DEVNULL)
+            assert (mountpoint / 'CAF\u00c9-\u03a9').read_bytes() == b'casefold\n'
     finally:
         run('sudo', '-n', 'umount', mountpoint)
     run('sudo', '-n', *checks[kind], dev)
