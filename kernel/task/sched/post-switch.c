@@ -7,7 +7,7 @@ void sched_post_switch(void*cookie){
 	cpu*c;
 	sched_cpu*sc=cookie;
 	task*prev,*next;
-	bool zombie;
+	bool zombie,woken=false;
 	uintn_t incoming_irq_flags;
 	uint64_t now,started;
 	PANIC_IF(!sc||!(c=sc->owner),"scheduler switch has no CPU owner");
@@ -44,12 +44,13 @@ void sched_post_switch(void*cookie){
 	if(zombie){
 		sched_reap_note_locked(prev);
 		prev->vfork_exec_done=true;
-		wait_queue_wake_all_locked(&prev->vfork);
-		wait_queue_wake_all_locked(&prev->exited);
+		woken|=wait_queue_wake_all_locked(&prev->vfork)>0;
+		woken|=wait_queue_wake_all_locked(&prev->exited)>0;
 	}
 	sc->switching=false;
 	sched_lock_release();
-	if(__atomic_load_n(&sched_ready_count,__ATOMIC_ACQUIRE)>0)sched_notify();
+	if(woken||__atomic_load_n(&sched_ready_count,__ATOMIC_ACQUIRE)>0)
+		sched_notify();
 	c->atomic_depth=next->atomic_depth;
 	c->spinlock_depth=next->spinlock_depth;
 	c->irq_save_depth=next->irq_save_depth;
