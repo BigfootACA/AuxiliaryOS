@@ -37,6 +37,7 @@
 
 #define EXT_MAGIC                 0xef53
 #define EXT_ROOT_INO              2U
+#define EXT_RESIZE_INO            7U
 #define EXT_GOOD_OLD_INODE_SIZE   128U
 #define EXT_MIN_BLOCK_SIZE        1024U
 #define EXT_MAX_BLOCK_SIZE        65536U

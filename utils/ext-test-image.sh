@@ -110,7 +110,7 @@ with open(sys.argv[1], "wb") as acl_file:
 			# Exercise the normal ext4 feature set: checksums and their
 			# explicit seed, extents, 64-bit descriptors, flex_bg and an
 			# internal journal. Orphan-file recovery is outside this driver.
-			features='^orphan_file'
+			features='^orphan_file,resize_inode'
 		fi
 		if [ "$type" = ext4-journal ];then
 			mkfs_type=ext4
@@ -246,6 +246,52 @@ with open(sys.argv[1], "wb") as acl_file:
 		sha256sum "$(basename "$disk")" >"$(basename "$disk").sha256" )
 }
 
+verify_resize_inode(){
+	local image="$1" block_size first blocks bpg desc_size reserved
+	local groups desc_blocks start end actual block
+	block_size=$(dumpe2fs -h "$image" 2>/dev/null|sed -n 's/^Block size: *//p')
+	first=$(dumpe2fs -h "$image" 2>/dev/null|sed -n 's/^First block: *//p')
+	blocks=$(dumpe2fs -h "$image" 2>/dev/null|sed -n 's/^Block count: *//p')
+	bpg=$(dumpe2fs -h "$image" 2>/dev/null|sed -n 's/^Blocks per group: *//p')
+	desc_size=$(dumpe2fs -h "$image" 2>/dev/null|sed -n 's/^Group descriptor size: *//p')
+	reserved=$(dumpe2fs -h "$image" 2>/dev/null|sed -n 's/^Reserved GDT blocks: *//p')
+	if ! dumpe2fs -h "$image" 2>/dev/null|grep -Eq \
+		'^Filesystem features:.*[[:space:]]resize_inode([[:space:]]|$)';then
+		echo "ext4 image does not declare resize_inode" >&2
+		return 1
+	fi
+	for block in "$block_size" "$first" "$blocks" "$bpg" "$desc_size" "$reserved";do
+		case "$block" in
+			''|*[!0-9]*)echo "ext4 resize geometry is malformed" >&2;return 1;;
+		esac
+	done
+	if [ "$reserved" -le 0 ];then
+		echo "ext4 resize_inode has no reserved GDT blocks" >&2
+		return 1
+	fi
+	groups=$(((blocks-first+bpg-1)/bpg))
+	desc_blocks=$(((groups*desc_size+block_size-1)/block_size))
+	start=$((first+1+desc_blocks))
+	end=$((start+reserved-1))
+	actual=$(dumpe2fs "$image" 2>/dev/null|sed -n \
+		'/^Group 0:/,/^Group 1:/{s/^[[:space:]]*Reserved GDT blocks at //p}'|head -1)
+	if [ "$actual" != "$start-$end" ];then
+		echo "ext4 reserved GDT range $actual is not $start-$end" >&2
+		return 1
+	fi
+	for block in "$start" "$(((start+end)/2))" "$end";do
+		if ! debugfs -R "testb $block" "$image" 2>/dev/null|grep -q 'marked in use';then
+			echo "ext4 reserved GDT block $block is free" >&2
+			return 1
+		fi
+	done
+	if ! debugfs -R 'testi <7>' "$image" 2>/dev/null|grep -q 'marked in use';then
+		echo "ext4 resize inode 7 is free" >&2
+		return 1
+	fi
+	return 0
+}
+
 verify_disk(){
 	local disk="$1" work cleanup image index type status=0 actual expected payload
 	work="$(mktemp -d "$(dirname "$disk")/test1-ext-verify.XXXXXX")"
@@ -263,6 +309,9 @@ verify_disk(){
 		extract_partition "$disk" "$index" "$image"
 		if ! e2fsck -fn "$image";then
 			echo "$type verification failed" >&2
+			status=1
+		fi
+		if [ "$type" = ext4 ]&&! verify_resize_inode "$image";then
 			status=1
 		fi
 		if [ "$index" -le 2 ];then

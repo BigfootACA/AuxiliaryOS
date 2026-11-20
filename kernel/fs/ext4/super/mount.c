@@ -79,6 +79,8 @@ static int ext_validate_super(ext_super*sb){
 		ext_get_le16(sb->raw_super+206):0;
 	if(unlikely(!sb->inode_count||!sb->blocks_count||!sb->blocks_per_group||!sb->inodes_per_group))RET(EINVAL);
 	if(unlikely(sb->first_ino<=EXT_ROOT_INO||sb->first_ino>sb->inode_count))RET(EINVAL);
+	if(unlikely((sb->compat&EXT_COMPAT_RESIZE_INODE)&&
+		(!rev||sb->first_ino<=EXT_RESIZE_INO)))RET(EINVAL);
 	if(unlikely(sb->block_size==1024?sb->first_data_block!=1:sb->first_data_block!=0))RET(EINVAL);
 	if(unlikely(sb->blocks_per_group>sb->block_size*8U||sb->inodes_per_group>sb->block_size*8U))RET(EINVAL);
 	if(unlikely(sb->inode_size<EXT_GOOD_OLD_INODE_SIZE||sb->inode_size>sb->block_size||(sb->inode_size&(sb->inode_size-1))))RET(EINVAL);

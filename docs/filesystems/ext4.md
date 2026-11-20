@@ -20,6 +20,7 @@ the driver mounts read-only and logs the reason.
 | `dir_index` | yes | yes | indexed lookup is linear; mutation clears the index flag |
 | `dir_nlink` | yes | yes | subdirectory count still saturates at 16 bits |
 | `has_journal` | yes | yes | JBD2 replay plus ordered metadata logging |
+| `resize_inode` | yes | yes | reserved GDT blocks and inode 7 are protected; online resize is not implemented |
 | JBD2 64-bit blocks and revoke records | yes | no | replay accepts them; new records do not use them |
 | `metadata_csum` | yes | yes | super, group, bitmap, inode, directory and extent-root checksums |
 | `metadata_csum_seed` | yes | yes | explicit seed is honoured |
@@ -73,10 +74,14 @@ ids, extended-attribute mutation or external journals.
 feature set accepted by the writable automatic-install path. The profile
 requires `has_journal`, `dir_index`, `filetype`, `extent`, `64bit`,
 `flex_bg`, `sparse_super`, `large_file`, `huge_file`, `dir_nlink`,
-`extra_isize` and `metadata_csum`; `metadata_csum_seed` and all other
-features are outside the profile. The API also exports `android-stock`
+`extra_isize`, `metadata_csum` and `resize_inode`; `metadata_csum_seed`
+and all other features are outside the profile. `resize_inode` reserves
+enough GDT blocks for growth to 1024 times the current size, capped by
+the 32-bit block-count limit and one block of descriptor pointers, as
+mke2fs does by default. The API also exports `android-stock`
 (`uninit_bg`, user/group quota, no 64-bit) and `android-metadata-csum`
-(metadata checksums, 64-bit, no `uninit_bg`). Both Android profiles use
+(metadata checksums, 64-bit, no `uninit_bg`). Both Android profiles keep
+their stock feature masks without `resize_inode` and use
 `rw,data=ordered` as the formatter recommendation.
 
 `user/libext4.so` exports:
@@ -86,6 +91,8 @@ features are outside the profile. The API also exports `android-stock`
 * `ext4_android_profile()` for the stock and metadata-checksum Android
   variants.
 * `ext4_write_profile_matches()` for exact feature-mask validation.
+* `ext4_profile_reserved_gdt_blocks()` for the mke2fs-compatible
+  `s_reserved_gdt_blocks` value from block, descriptor and group geometry.
 
 Formatter clients link `libext4`; they must not carry a private copy of the
 feature policy. The kernel enforces the profile's required features and

@@ -440,6 +440,7 @@ int ext_inode_alloc(ext_super*sb,uint16_t mode,uint32_t parent,const char*name,e
 		for(bit=0;bit<valid;bit++){
 			ino=g*sb->inodes_per_group+bit+1;
 			if(ino<sb->first_ino)continue;
+			if((sb->compat&EXT_COMPAT_RESIZE_INODE)&&ino==EXT_RESIZE_INO)continue;
 			if(bitmap[bit>>3]&(1U<<(bit&7)))continue;
 			bitmap[bit>>3]|=(uint8_t)(1U<<(bit&7));
 			r=ext_bitmap_store(sb,sb->groups[g].inode_bitmap,bitmap);
@@ -556,7 +557,8 @@ int ext_inode_release(ext_node*node){
 	uint64_t off;
 	uint32_t g,bit;
 	int r;
-	if(unlikely(!sb||node->ino==EXT_ROOT_INO))RET(EINVAL);
+	if(unlikely(!sb||node->ino<sb->first_ino||
+		((sb->compat&EXT_COMPAT_RESIZE_INODE)&&node->ino==EXT_RESIZE_INO)))RET(EINVAL);
 	if(unlikely(sb->read_only))RET(EROFS);
 	if(unlikely((r=ext_drop_blocks(node,0,true))!=0))RET(r);
 	if(unlikely((r=ext_xattr_release(node))!=0))RET(r);

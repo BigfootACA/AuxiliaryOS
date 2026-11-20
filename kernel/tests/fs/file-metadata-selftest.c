@@ -3,6 +3,7 @@
 #include"fat-selftest/fat-selftest-private.h"
 #undef TAG
 #include"../../fs/ext4/ext4.h"
+#include<kernel/fs/ext4-profile.h>
 #undef TAG
 #define TAG "file-metadata-selftest"
 #include<kernel/tests/selftest.h>
@@ -47,6 +48,23 @@ static void disk_acl_suite(void){
 	valid[0]=2;
 	check(fs_disk_acl_parse(valid,sizeof(valid),&acl)==EINVAL&&!acl,
 		"disk ACL rejects the wrong disk version");
+}
+
+static void profile_suite(void){
+	check((EXT4_PROFILE_INSTALL_COMPAT&EXT4_PROFILE_COMPAT_RESIZE_INODE)!=0,
+		"autoinstall profile reserves GDT blocks");
+	check((EXT4_PROFILE_ANDROID_COMPAT&EXT4_PROFILE_COMPAT_RESIZE_INODE)==0,
+		"Android profiles keep their stock feature masks");
+	check(ext4_profile_reserved_gdt_blocks(1024,64,8192,1,65536)==256,
+		"64 MiB mke2fs geometry reserves 256 GDT blocks");
+	check(ext4_profile_reserved_gdt_blocks(4096,64,32768,0,262144)==127,
+		"1 GiB mke2fs geometry reserves 127 GDT blocks");
+	check(ext4_profile_reserved_gdt_blocks(4096,64,32768,0,4194304)==1024,
+		"large mke2fs geometry caps the GDT reservation at one pointer block");
+	check(ext4_profile_reserved_gdt_blocks(4096,64,32768,0,0x100000000ULL)==0,
+		"filesystems beyond the 32-bit block limit reserve no online-growth GDT");
+	check(ext4_profile_reserved_gdt_blocks(0,64,32768,0,262144)==0,
+		"invalid GDT geometry has no reservation");
 }
 
 typedef struct metadata_count_disk{
@@ -815,6 +833,7 @@ static int metadata_selftest(void){
 	}
 	disk_acl_suite();
 	acl_cap_suite();
+	profile_suite();
 	tmpfs_suite();
 	check(!fat_suite(FAT_KIND_12,0),"allocate FAT12 metadata fixture");
 	check(!fat_suite(FAT_KIND_16,0),"allocate FAT16 metadata fixture");
