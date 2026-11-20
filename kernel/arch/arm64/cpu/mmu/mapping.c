@@ -61,8 +61,11 @@ int mmu_map_virt_to_phy(
 	if(physical)mm_inventory_write_end();
 	else mm_inventory_update_end();
 	if(kernel)spinlock_unlock_irqrestore(&arm64_kernel_mapping_lock,irq_flags);
-	if(!r&&!mm_phy_is_initialized())
-		mm_phy_early_alias_record_raw(mapped_phys,mapped_len);
+	/* Include boot-trace mappings created before the kernel root is set. */
+	if(!r&&
+	   virt>=VIRT_MEMORY_START&&virt<VIRT_MEMORY_END&&
+	   virt-VIRT_MEMORY_START==mapped_phys)
+		mm_phy_early_alias_record(mapped_phys,mapped_len);
 	return r;
 }
 

@@ -183,12 +183,12 @@ extern bool mm_phy_range_nomap(uint64_t base,size_t len);
 extern bool mm_fdt_range_nomap(uint64_t base,size_t len);
 /* Unknown early direct aliases also count as a conflict after table overflow. */
 extern bool mm_phy_early_alias_complete(void);
-extern bool mm_phy_early_alias_conflicts(uint64_t base,uint64_t len);
 extern uint64_t mm_phy_early_alias_limit(uint64_t base,uint64_t len);
-extern void mm_phy_early_alias_record(uintn_t base,size_t len);
-extern void mm_phy_early_alias_clear(void);
-extern void mm_phy_early_alias_record_raw(uint64_t base,size_t len);
-extern bool mm_fdt_alloc_range(uint64_t start,uint64_t length,uint64_t size,uint64_t align,bool nomap,uint64_t*base);
+extern void mm_phy_early_alias_record(uint64_t base,size_t len);
+extern void mm_phy_early_alias_record_raw(uint64_t base,size_t len); /* early mapping hook */
+#ifdef CONFIG_FULL_SELFTEST
+extern void mm_phy_early_alias_clear(void); /* reset synthetic FDT aliases */
+#endif
 extern int mm_unmap_virt(uintn_t virt,size_t len);
 /* kexec hand-over reclaim: end of mm_phy_init(), right after mm_mem_init() */
 extern void mm_fmreclaim_early(void);

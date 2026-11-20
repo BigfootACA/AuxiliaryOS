@@ -31,6 +31,18 @@ fdtput -t s "$tree" /reserved-memory/dynamic label cont_splash_region
 fdtput -p -c "$tree" /reserved-memory/anywhere
 fdtput -t x "$tree" /reserved-memory/anywhere size 0 2000
 fdtput "$tree" /reserved-memory/anywhere no-map
+fdtput -p -c "$tree" /reserved-memory/alias-three
+fdtput -t x "$tree" /reserved-memory/alias-three size 0 2000
+fdtput -t x "$tree" /reserved-memory/alias-three alloc-ranges 0 50000000 0 3000
+fdtput "$tree" /reserved-memory/alias-three no-map
+fdtput -p -c "$tree" /reserved-memory/alias-disjoint
+fdtput -t x "$tree" /reserved-memory/alias-disjoint size 0 1000
+fdtput -t x "$tree" /reserved-memory/alias-disjoint alloc-ranges 0 50010000 0 5000
+fdtput "$tree" /reserved-memory/alias-disjoint no-map
+fdtput -p -c "$tree" /reserved-memory/alias-large
+fdtput -t x "$tree" /reserved-memory/alias-large size 0 1000
+fdtput -t x "$tree" /reserved-memory/alias-large alloc-ranges 0 50100000 0 100000
+fdtput "$tree" /reserved-memory/alias-large no-map
 fdtput -p -c "$tree" /reserved-memory/full
 fdtput -t x "$tree" /reserved-memory/full size 0 2000
 fdtput -t x "$tree" /reserved-memory/full alloc-ranges 0 0 ffffffff ffffffff

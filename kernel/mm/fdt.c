@@ -226,9 +226,9 @@ static void mm_fdt_add_reserved_region(fdt fdt){
 	}
 }
 
-bool mm_fdt_alloc_range(uint64_t start,uint64_t length,uint64_t size,uint64_t align,bool nomap,uint64_t*base){
+static bool mm_fdt_alloc_range(uint64_t start,uint64_t length,uint64_t size,uint64_t align,bool nomap,uint64_t*base){
 	memory_map item;
-	uint64_t end,low,high,candidate=0,selected=0,conflict_end;
+	uint64_t end,low,high,candidate,selected=0,limit;
 	bool found=false;
 	if(!base||!length||!size||size>UINT64_MAX-(PAGE_SIZE-1U)||start>UINT64_MAX-length)return false;
 	if(nomap&&!mm_phy_early_alias_complete())return false;
@@ -248,24 +248,15 @@ bool mm_fdt_alloc_range(uint64_t start,uint64_t length,uint64_t size,uint64_t al
 			if(run_high<run_low||run_high-run_low<size)continue;
 			candidate=round_down(run_high-size,align);
 			while(candidate>=run_low){
-				if(!nomap||!mm_phy_early_alias_conflicts(candidate,size)){
+				limit=nomap?mm_phy_early_alias_limit(candidate,size):UINT64_MAX;
+				if(limit==UINT64_MAX){
 					found=true;
 					selected=candidate;
 					break;
 				}
-				/*
-				 * Move to the lowest end of every overlapping alias, then
-				 * continue immediately below it. This skips disjoint and
-				 * huge aliases in a bounded number of steps.
-				 */
-				conflict_end=mm_phy_early_alias_limit(candidate,size);
-				if(conflict_end<=candidate){
-					if(candidate<align)break;
-					candidate=round_down(candidate-align,align);
-				}else{
-					if(conflict_end<size)break;
-					candidate=round_down(conflict_end-size,align);
-				}
+				/* Fit the entire reservation below the first overlapping alias. */
+				if(limit<size)break;
+				candidate=round_down(limit-size,align);
 			}
 		}
 	}

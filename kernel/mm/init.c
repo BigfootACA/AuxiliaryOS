@@ -58,7 +58,7 @@ static bool mm_phy_early_alias_overlaps_ram(uint64_t base,uint64_t length){
 
 void mm_phy_early_alias_record_raw(uint64_t base,size_t len);
 
-void mm_phy_early_alias_record(uintn_t base,size_t len){
+void mm_phy_early_alias_record(uint64_t base,size_t len){
 	if(mm_phy_is_initialized())return;
 	mm_phy_early_alias_record_raw(base,len);
 }
@@ -94,9 +94,11 @@ void mm_phy_early_alias_record_raw(uint64_t base,size_t len){
 	early_aliases[early_alias_count++].end=end;
 }
 
+#ifdef CONFIG_FULL_SELFTEST
 void mm_phy_early_alias_clear(void){
 	early_alias_count=0;
 }
+#endif
 
 bool mm_phy_early_alias_complete(void){
 	return true;
@@ -110,7 +112,6 @@ bool mm_phy_early_alias_conflicts(uint64_t base,uint64_t len){
 		if(base<early_aliases[i].end&&end>early_aliases[i].base)return true;
 	return false;
 }
-
 uint64_t mm_phy_early_alias_limit(uint64_t base,uint64_t len){
 	uint64_t end,limit=UINT64_MAX;
 	if(!len||base>UINT64_MAX-len)return base;
