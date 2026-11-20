@@ -237,6 +237,7 @@ KIFS_FILE(libinstall_signing,"/lib/libinstall-signing.so",OUTDIR,
 KIFS_LIB(libgpt)
 KIFS_LIB(libbootctrl)
 KIFS_LIB(libandroidimg)
+KIFS_LIB(libext4)
 #ifdef CONFIG_FUSE_FS
 KIFS_LIB(libfuse3)
 #endif

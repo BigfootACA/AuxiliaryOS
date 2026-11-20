@@ -1059,4 +1059,6 @@ ifeq ($(ARCH),x86_64)
 $(O)/user/ktests/ktest.o: $(O)/user/ktests/obj/user/ktest/x86-context.c.o
 endif
 
+ktests-external-objs += $(O)/user/libext4/profile.c.o
+
 $(ktests-aggregates): $(TOPDIR)/user/ktest/tests.mk

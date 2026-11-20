@@ -44,6 +44,7 @@
 #include<pty.h>
 #include<time.h>
 #include<sys/time.h>
+#include<kernel/fs/ext4-profile.h>
 #include<sys/timex.h>
 #include<sys/random.h>
 #include<linux/i2c-dev.h>
@@ -8055,6 +8056,28 @@ security_xattr_done:
 	}
 	printf("ext2/ext3/ext4 integration: %d passed, %d failed\n",
 		passed-before_passed,failed-before_failed);
+}
+
+static void test_ext4_profile(void){
+	const ext4_write_profile*install=ext4_install_profile();
+	const ext4_write_profile*stock=ext4_android_profile(EXT4_ANDROID_STOCK);
+	const ext4_write_profile*meta=ext4_android_profile(EXT4_ANDROID_METADATA_CSUM);
+	check(install&&install->compat==EXT4_PROFILE_INSTALL_COMPAT&&
+		install->incompat==EXT4_PROFILE_INSTALL_INCOMPAT&&
+		install->ro_compat==EXT4_PROFILE_INSTALL_RO_COMPAT,
+		"the install profile exports the exact autoinstall masks");
+	check(install&&ext4_write_profile_matches(install,install->compat,
+		install->incompat,install->ro_compat),
+		"the install profile matches its exported masks");
+	check(install&&!ext4_write_profile_matches(install,
+		install->compat&~EXT4_PROFILE_COMPAT_RESIZE_INODE,
+		install->incompat,install->ro_compat),
+		"profile matching rejects a missing resize_inode bit");
+	check(stock&&(stock->compat&EXT4_PROFILE_COMPAT_RESIZE_INODE)==0&&
+		meta&&(meta->compat&EXT4_PROFILE_COMPAT_RESIZE_INODE)==0,
+		"Android profiles keep their stock masks");
+	check(ext4_profile_reserved_gdt_blocks(4096,64,32768,0,262144)==127,
+		"the public helper reports the mke2fs default GDT reservation");
 }
 
 static void test_dup(void){
@@ -18204,6 +18227,7 @@ int main(int argc,char**argv){
 			{"fat-mount-recover",test_fat_mount_recover},
 			{"fat-mount",test_fat_mount_timing},
 			{"ext",test_ext_filesystems},
+			{"ext-profile",test_ext4_profile},
 			{"vfs-symlink",test_vfs_symlink_compat},
 			{"procctl",test_procctl},{"pdeath-many",test_pdeath_many},
 			{"pdeath-zombie",test_pdeath_zombie},
@@ -18336,6 +18360,7 @@ int main(int argc,char**argv){
 	RUN_TEST(test_readonly_filesystems);
 	RUN_TEST(test_ext_filesystems);
 	RUN_TEST(test_fat_filesystems);
+	RUN_TEST(test_ext4_profile);
 	RUN_TEST(test_dup);
 	RUN_TEST(test_fcntl);
 	RUN_TEST(test_getdents);

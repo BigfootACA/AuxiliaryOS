@@ -17,6 +17,7 @@ kifs-units := confd auxos-meta auxinstall sshd logd syslog getty bootmgrd storag
 	dhcpd dnsd dnsd-socket modemd app-registry thermal-status httpd vmmgrd bootctrl mount-manager standbyd usbd fastboot-installd
 kifs-units += emulated-input
 	kifs-units += file-chooser-activity input-activity message-activity
+kifs-libraries += libext4
 kifs-test-units := role-probe test-role-service test-role-admin test-role-userns \
 	test-role-admin-drop test-role-untrusted test-role-pending-admin-drop \
 	test-role-accessibility test-role-accessibility-other \
@@ -168,7 +169,8 @@ kifs-manifest-flags += -DKIFS_ADB_KEYS
 endif
 $(kifs-manifest): $(TOPDIR)/kernel/fs/kifs/contents.h \
 		$(TOPDIR)/kernel/fs/kifs/contents-test.h \
-		$(TOPDIR)/kernel/fs/kifs/kifs-manifest.h $(kifs-options-stamp)
+		$(TOPDIR)/kernel/fs/kifs/kifs-manifest.h $(kifs-options-stamp) \
+		$(TOPDIR)/kernel/fs/kifs/Makefile
 	@mkdir -p $(@D)
 	@echo "  CPP     $$(realpath --relative-to=$(O) $@)"
 	@$(CPP) -P $(default-incs) $(default-ccflags) $(kifs-manifest-flags) \
