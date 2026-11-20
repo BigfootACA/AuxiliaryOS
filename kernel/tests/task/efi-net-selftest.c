@@ -2,6 +2,7 @@
 
 #define TAG "efi-net-test"
 #include"../../uefi/providers/network/network-private.h"
+#include"../../uefi/providers/console/console-private.h"
 #include"../../uefi/execution/execution-private.h"
 #include"../../network/link/link-private.h"
 #include<kernel/core/driver.h>
@@ -430,6 +431,8 @@ static void test_nonowned_vlan(void){
 	}
 	int owner_refs=__atomic_load_n(&caller->refs,__ATOMIC_ACQUIRE);
 	if(state->owner==caller)owner_refs--;
+	efi_console_state*console=efi_provider_state(domain,EFI_PROVIDER_CONSOLE);
+	if(console&&console->owner==caller)owner_refs--;
 	if(state->owner)task_put(state->owner);
 	state->owner=task_get(caller);
 	uintn_t interface=0;

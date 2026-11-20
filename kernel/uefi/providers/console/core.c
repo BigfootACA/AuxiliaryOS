@@ -120,12 +120,11 @@ static efi_console_device*standard_for_source(efi_console_state*state,efi_consol
  * console the Runtime was made with, which is no new reach and never refused.
  */
 static int console_endpoint_permitted(efi_console_state*state,const tty_record*target,bool input){
-	(void)state;
-	task*caller=task_current();
-	if(!caller)return EACCES;
-	if(target->console&&!task_capable(caller,NS_CAP_SYS_ADMIN))return EACCES;
+	task*owner=state->owner;
+	if(!owner)return EACCES;
+	if(target->console&&!task_capable(owner,NS_CAP_SYS_ADMIN))return EACCES;
 	perm_cred cred;
-	perm_cred_task(&cred,caller);
+	perm_cred_task(&cred,owner);
 	int r=devfs_permission(FILE_CHAR,target->dev,&cred,input?PERM_READ:PERM_WRITE);
 	if(!r)return 0;
 	return r==EACCES?EACCES:ENODEV;
@@ -191,11 +190,12 @@ static int refresh_console(efi_domain*domain,void*data,efi_provider_refresh_kind
 		bool input=role==EFI_CONSOLE_SOURCE_STANDARD_INPUT;
 		if(!standard)continue;
 		standard->boot_endpoint=console->id;
-		bool stale=!__atomic_load_n(&standard->present,__ATOMIC_ACQUIRE);
-		if(standard->bound_endpoint){
-			tty_record bound_record;
-			stale=!standard->endpoint||tty_endpoint_record_get(standard->endpoint,&bound_record)||!bound_record.connected;
-		}
+		tty_record current;
+		bool readable=standard->endpoint&&!tty_endpoint_record_get(standard->endpoint,&current);
+		bool stale=!__atomic_load_n(&standard->present,__ATOMIC_ACQUIRE)||!readable||
+			!current.connected||!(input?current.input:current.output);
+		if(!stale&&!standard->bound_endpoint&&current.id!=console->id)stale=true;
+		if(!stale&&input&&!standard->keys_rx)stale=true;
 			if(!stale)continue;
 			standard->recovery_attempts++;
 		tty_endpoint*boot=tty_endpoint_get_by_id(standard->boot_endpoint);
@@ -402,7 +402,8 @@ static int create_console(efi_domain*domain,void**output){
 	return 0;
 }
 
-static void quiesce_console(efi_domain*domain,void*data){
+void efi_console_quiesce(efi_domain*domain,void*data){
+	(void)domain;
 	efi_console_state*state=data;
 	efi_console_worker_stop(state);
 	mutex_lock_uninterruptible(&state->devices_lock);
@@ -427,12 +428,13 @@ static void quiesce_console(efi_domain*domain,void*data){
 
 static void destroy_console(efi_domain*domain,void*data){
 	efi_console_state*state=data;
-	quiesce_console(domain,data);
+	efi_console_quiesce(domain,data);
 	while(state->devices){
 		container_val(device,list_first(state->devices),efi_console_device,node);
 		list_obj_strip(&state->devices,&device->node);
 		efi_console_destroy_device(device);
 	}
+	console_input_release_domain(domain);
 	if(state->stubs)(void)efi_domain_free_owned(domain,state->stubs,1);
 	if(state->owner)task_put(state->owner);
 	free(state);
@@ -489,7 +491,7 @@ static const efi_provider_ops console_provider={
 	.create=create_console,
 	.refresh=refresh_console,
 	.destroy=destroy_console,
-	.quiesce=quiesce_console,
+	.quiesce=efi_console_quiesce,
 	.image_remove=remove_image,
 	.argument_count=console_argument_count,
 	.invoke=invoke_console,

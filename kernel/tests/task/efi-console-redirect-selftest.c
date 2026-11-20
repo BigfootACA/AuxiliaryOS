@@ -41,6 +41,9 @@ typedef struct redir_backing{
 
 static unsigned passed,failed;
 
+static uintn_t redir_alloc_page(efi_domain*domain);
+static bool read_rounds(efi_domain*domain,uintn_t page,char*received,unsigned*length,unsigned rounds);
+
 static void check(bool success,const char*description){
 	if(success)passed++;
 	else{
@@ -456,6 +459,129 @@ cleanup:
 	redir_port_destroy(dev);
 }
 
+static efi_domain*redir_route_target;
+static bool redir_route_entered;
+static bool redir_route_release;
+static bool redir_route_abandon;
+
+static void redir_route_gate(efi_domain*domain,efi_console_device*device){
+	(void)device;
+	if(domain!=redir_route_target)return;
+	__atomic_store_n(&redir_route_entered,true,__ATOMIC_RELEASE);
+	while(!__atomic_load_n(&redir_route_release,__ATOMIC_ACQUIRE)){
+		if(__atomic_load_n(&redir_route_abandon,__ATOMIC_ACQUIRE))task_exit(0);
+		task_msleep(1);
+	}
+}
+
+typedef struct redir_route_call{
+	efi_domain*source;
+	efi_key_data key;
+}redir_route_call;
+
+static int redir_route_task(void*data){
+	redir_route_call*call=data;
+	efi_console_route_key(call->source,&call->key);
+	return 0;
+}
+
+static void route_lifetime_test(efi_domain*source){
+	redir_capture cap={0};
+	device*dev=NULL;
+	uint64_t id=0;
+	char received[64];
+	unsigned length=0;
+	efi_domain*target=efi_domain_create(9,EFI_EXECUTION_EL0);
+	task*route=NULL;
+	uintn_t page=0;
+	int destroyed=-1;
+	if(!target||efi_execution_tables_create(target)||
+		redir_port_create("tty-redir-route",46,&cap,&dev,&id)){
+		check(false,"prepare cross-Runtime key routing fixture");
+		goto done;
+	}
+	page=redir_alloc_page(target);
+	check(page!=0&&!efi_console_select(target,EFI_CONSOLE_SOURCE_STANDARD_INPUT,id),
+		"redirect the target Runtime before host key fan-out");
+	if(!page)goto done;
+	redir_route_call call={.source=source,.key={.key={.unicode_char=L'k'}}};
+	redir_route_target=target;
+	redir_route_entered=redir_route_release=redir_route_abandon=false;
+	efi_console_test_route_hook=redir_route_gate;
+	route=task_create_kernel_ex("efi-redir-route",redir_route_task,&call,
+		TASK_PRIORITY_DEFAULT,false);
+	if(!route||task_start(route)){
+		check(false,"start a host key route during a target teardown");
+		goto done;
+	}
+	for(unsigned spin=0;spin<REDIR_RACE_SPINS&&
+		!__atomic_load_n(&redir_route_entered,__ATOMIC_ACQUIRE);spin++)task_msleep(1);
+	bool entered=__atomic_load_n(&redir_route_entered,__ATOMIC_ACQUIRE);
+	check(entered,
+		"host key fan-out reaches the target's standard input");
+	if(!entered){
+		redir_route_release=true;
+		while(task_join(route,NULL)==EINTR);
+		route=NULL;
+		goto done;
+	}
+	destroyed=efi_domain_destroy(target);
+	check(destroyed==EBUSY,
+		"a target being destroyed stays alive while host keys route to it");
+	if(destroyed==EBUSY)redir_route_release=true;
+	else if(!destroyed)redir_route_abandon=true;
+	else redir_route_release=true;
+	while(task_join(route,NULL)==EINTR);
+	route=NULL;
+	if(destroyed==EBUSY){
+		check(read_rounds(target,page,received,&length,20)&&length==1&&received[0]=='k',
+			"the routed key survives the refused target teardown");
+		check(!efi_domain_destroy(target),"destroy the target after routing completes");
+	}
+	if(!destroyed)goto done;
+done:
+	if(route){
+		redir_route_release=true;
+		while(task_join(route,NULL)==EINTR);
+	}
+	efi_console_test_route_hook=NULL;
+	redir_route_target=NULL;
+	if(target){
+		(void)efi_domain_destroy(target);
+		efi_domain_unref(target);
+	}
+	redir_port_destroy(dev);
+}
+
+static void quiesce_recovery_test(efi_domain*domain,efi_domain*other,uintn_t page){
+	efi_console_state*state=efi_provider_state(domain,EFI_PROVIDER_CONSOLE);
+	redir_capture cap={0};
+	device*dev=NULL;
+	uint64_t id=0;
+	char received[64];
+	unsigned length=0;
+	if(!state||redir_port_create("tty-redir-quiesce",47,&cap,&dev,&id))return;
+	check(!efi_console_select(domain,EFI_CONSOLE_SOURCE_STANDARD_INPUT,id)&&
+		efi_console_bound(domain,EFI_CONSOLE_SOURCE_STANDARD_INPUT)==id,
+		"redirect ConIn before exercising a failed handoff");
+	efi_console_quiesce(domain,state);
+	mutex_lock_uninterruptible(&state->devices_lock);
+	bool retained=state->standard_input->keys_rx&&
+		state->standard_input->input_owner_endpoint==id;
+	mutex_unlock(&state->devices_lock);
+	check(retained,"console quiesce retains the input subscription and owner");
+	int rival=efi_console_select(other,EFI_CONSOLE_SOURCE_STANDARD_INPUT,id);
+	if(!rival)(void)efi_console_select(other,EFI_CONSOLE_SOURCE_STANDARD_INPUT,0);
+	check(rival==EBUSY,"a failed handoff does not release the Runtime's input owner");
+	(void)efi_providers_refresh(domain);
+	redir_feed(dev,"resume\r");
+	check(read_rounds(domain,page,received,&length,600)&&length==6&&!memcmp(received,"resume",6),
+		"input resumes after a quiesced handoff is abandoned");
+	check(!efi_console_select(domain,EFI_CONSOLE_SOURCE_STANDARD_INPUT,0),
+		"release the retained input owner after the handoff test");
+	redir_port_destroy(dev);
+}
+
 static efi_console_device*standard_of(efi_domain*domain,efi_console_source source){
 	efi_console_state*state=efi_provider_state(domain,EFI_PROVIDER_CONSOLE);
 	if(!state)return NULL;
@@ -769,6 +895,120 @@ cleanup:
 	redir_port_destroy(devA);
 }
 
+static bool redir_default_bound(efi_console_state*state,uint64_t endpoint){
+	bool bound;
+	mutex_lock_uninterruptible(&state->devices_lock);
+	efi_console_device*input=state->standard_input;
+	efi_console_device*output=state->standard_output;
+	bound=input&&output&&input->endpoint&&input->keys_rx&&output->endpoint&&
+		!input->bound_endpoint&&!output->bound_endpoint&&
+		input->record.id==endpoint&&output->record.id==endpoint;
+	mutex_unlock(&state->devices_lock);
+	return bound;
+}
+
+static bool redir_wait_default(efi_console_state*state,uint64_t endpoint){
+	for(unsigned spin=0;spin<REDIR_RESTORE_SPINS;spin++){
+		(void)efi_providers_refresh(state->domain);
+		if(redir_default_bound(state,endpoint))return true;
+		task_msleep(20);
+	}
+	return false;
+}
+
+static void default_recovery_test(uint64_t console){
+	redir_capture cap={0};
+	device*dev=NULL;
+	uint64_t fake=0;
+	efi_domain*domain=efi_domain_create(9,EFI_EXECUTION_EL0);
+	if(!domain||efi_execution_tables_create(domain)||
+		redir_port_create("tty-redir-default",45,&cap,&dev,&fake)){
+		check(false,"prepare default console recovery fixture");
+		goto done;
+	}
+	efi_console_state*state=efi_provider_state(domain,EFI_PROVIDER_CONSOLE);
+	if(!state||!state->standard_input||!state->standard_output){
+		check(false,"find default console devices");
+		goto done;
+	}
+	mutex_lock_uninterruptible(&state->devices_lock);
+	efi_console_device*input=state->standard_input;
+	efi_console_device*output=state->standard_output;
+	if(input->keys_rx)tty_rx_unsubscribe(input->keys_rx);
+	input->keys_rx=NULL;
+	tty_endpoint_put(input->endpoint);
+	input->endpoint=NULL;
+	input->boot_endpoint=0;
+	input->record=(tty_record){0};
+	mutex_lock_uninterruptible(&output->text_lock);
+	tty_endpoint_put(output->endpoint);
+	output->endpoint=NULL;
+	output->boot_endpoint=0;
+	output->record=(tty_record){0};
+	mutex_unlock(&output->text_lock);
+	state->inventory_generation=UINT64_MAX;
+	mutex_unlock(&state->devices_lock);
+	check(redir_wait_default(state,console),
+		"default consoles attach when a boot console appears after table creation");
+	tty_record record;
+	tty_endpoint*endpoint=tty_endpoint_get_by_id(fake);
+	bool staged=endpoint&&!tty_endpoint_record_get(endpoint,&record);
+	if(endpoint)tty_endpoint_put(endpoint);
+	mutex_lock_uninterruptible(&state->devices_lock);
+	if(staged){
+		endpoint=tty_endpoint_get_by_id(fake);
+		staged=endpoint&&!efi_console_rebind_standard(input,endpoint,0,&record);
+	}
+	if(staged){
+		endpoint=tty_endpoint_get_by_id(fake);
+		staged=endpoint&&!efi_console_rebind_standard(output,endpoint,0,&record);
+	}
+	input->boot_endpoint=output->boot_endpoint=fake;
+	state->inventory_generation=UINT64_MAX;
+	mutex_unlock(&state->devices_lock);
+	check(staged&&redir_wait_default(state,console),
+		"default consoles follow a new boot endpoint while the old one remains connected");
+done:
+	if(domain){
+		(void)efi_domain_destroy(domain);
+		efi_domain_unref(domain);
+	}
+	redir_port_destroy(dev);
+}
+
+typedef struct redir_auth_call{
+	efi_domain*domain;
+	uint64_t endpoint;
+	uid_t uid;
+	gid_t gid;
+	uint64_t caps;
+	int result;
+}redir_auth_call;
+
+static int redir_auth_caller(void*data){
+	redir_auth_call*request=data;
+	task*caller=task_current();
+	caller->euid=request->uid;
+	caller->egid=request->gid;
+	caller->cap_effective=request->caps;
+	request->result=efi_console_select(request->domain,
+		EFI_CONSOLE_SOURCE_STANDARD_INPUT,request->endpoint);
+	return 0;
+}
+
+static int redir_auth_call_from_task(redir_auth_call*request){
+	task*caller=task_create_kernel_ex("efi-console-auth-caller",redir_auth_caller,
+		request,TASK_PRIORITY_DEFAULT,false);
+	if(!caller)return ENOMEM;
+	int r=task_start(caller);
+	if(r){
+		task_free(caller);
+		return r;
+	}
+	while((r=task_join(caller,NULL))==EINTR);
+	return r?:request->result;
+}
+
 /*
  * Endpoint authorization: a bind is judged with the credential of the task that
  * made the Runtime, the way opening the device node itself would be, and the
@@ -799,6 +1039,11 @@ static void auth_test(efi_domain*domain,efi_domain*other,uint64_t console){
 		"keep the fake serial port node root's alone");
 	self->euid=REDIR_AUTH_UID;
 	self->egid=REDIR_AUTH_UID;
+	redir_auth_call delegated={.domain=domain,.endpoint=id,.uid=0,.gid=0,.caps=saved_caps};
+	int delegated_result=redir_auth_call_from_task(&delegated);
+	check(delegated_result==EACCES&&efi_console_bound(domain,input)==0,
+		"a privileged caller cannot lend its port access to the Runtime builder");
+	if(!delegated_result)(void)efi_console_select(domain,input,0);
 	check(efi_console_select(domain,input,id)==EACCES&&efi_console_bound(domain,input)==0,
 		"a Runtime whose builder may not read the port cannot take its input");
 	check(efi_console_select(domain,output,id)==EACCES&&efi_console_bound(domain,output)==0,
@@ -838,6 +1083,12 @@ static void auth_test(efi_domain*domain,efi_domain*other,uint64_t console){
 	self->egid=saved_gid;
 	check(!file_chown(node,0,0)&&!file_chmod(node,S_IRUSR|S_IWUSR|S_IRGRP|S_IWGRP),
 		"restore the fake serial port node to root's registration identity");
+	delegated=(redir_auth_call){.domain=domain,.endpoint=id,
+		.uid=REDIR_AUTH_UID,.gid=REDIR_AUTH_UID,.caps=0};
+	delegated_result=redir_auth_call_from_task(&delegated);
+	check(!delegated_result&&efi_console_bound(domain,input)==id,
+		"an unprivileged caller uses the Runtime builder's port access");
+	check(!efi_console_select(domain,input,0),"restore after delegated authorization");
 	self->cap_effective&=~(1ULL<<NS_CAP_SYS_ADMIN);
 	check(!efi_console_select(domain,input,id)&&efi_console_bound(domain,input)==id,
 		"start a redirect before dropping CAP_SYS_ADMIN");
@@ -927,7 +1178,9 @@ static void redirect_test(uint64_t console,uint64_t pl011,uint64_t ns16550){
 	check(text_line(domain,EFI_CONSOLE_SOURCE_STANDARD_OUTPUT,page,"REDIR-RESTORE-MARK\r\n"),
 		"restored TextOut writes reach the boot console again");
 	recovery_test(domain,other,page);
+	quiesce_recovery_test(domain,other,page);
 	owner_race_test(domain,other);
+	route_lifetime_test(domain);
 	auth_test(domain,other,console);
 done:
 	if(other){
@@ -945,6 +1198,7 @@ static int console_redirect_selftest(void){
 	int r=find_ports(&console,&pl011,&ns16550);
 	if(r)return r;
 	passed=failed=0;
+	default_recovery_test(console);
 	redirect_test(console,pl011,ns16550);
 	log_info("EFI console redirect self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;

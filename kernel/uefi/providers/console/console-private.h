@@ -153,6 +153,7 @@ extern void efi_console_destroy_device(efi_console_device*device);
 extern int efi_console_worker_start(efi_console_state*state);
 extern int efi_console_worker_start_locked(efi_console_state*state);
 extern void efi_console_worker_stop(efi_console_state*state);
+extern void efi_console_quiesce(efi_domain*domain,void*data);
 extern void efi_console_rx_wake(void*context);
 extern void efi_console_process_input(efi_console_device*device,uint64_t now);
 extern bool efi_console_input_ready(void*context);
@@ -162,6 +163,8 @@ extern efi_status efi_console_register_key(efi_console_device*device,const uint6
 extern efi_status efi_console_unregister_key(efi_console_device*device,uintn_t handle);
 extern void efi_console_notify_key(efi_console_device*device,const efi_key_data*key);
 extern void efi_console_notifications_clear(efi_console_device*device);
+typedef void(*efi_console_route_test_hook)(efi_domain*domain,efi_console_device*device);
+extern efi_console_route_test_hook efi_console_test_route_hook;
 /*
  * Console redirection helpers for trusted core callers; EFI images reach them only
  * through the provider EFI_CONSOLE_SELECT and EFI_CONSOLE_BOUND methods, which

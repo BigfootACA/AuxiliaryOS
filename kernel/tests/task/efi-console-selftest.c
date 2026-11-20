@@ -217,6 +217,6 @@ static int redirected_console_selftest(void){
 	return failed?EIO:0;
 }
 
-REGISTER_DRIVER_SELFTEST(efi_console_redirect,"efi-console-redirect","EFI redirected console input self test",redirected_console_selftest,0);
+REGISTER_DRIVER_SELFTEST(efi_console_input,"efi-console-input","EFI redirected console input self test",redirected_console_selftest,0);
 
 REGISTER_DRIVER_SELFTEST(efi_console,"efi-console","EFI console and actual serial RX self test",console_selftest,SELFTEST_ALLOW_ENODEV|SELFTEST_EXPLICIT);
