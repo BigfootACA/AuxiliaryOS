@@ -138,13 +138,16 @@ int fastboot_test_daemon(const char *manifest, const char *status_path)
 			break;
 		}
 		if (daemon.state.downloading &&
-		    monotonic_ms() - daemon.last_activity > 30000)
+		    monotonic_ms() - daemon.last_activity > 30000) {
 			install_abort_download(&daemon.state, ETIMEDOUT);
+			(void)fastboot_bridge_abort(&daemon.client);
+		}
 		if (daemon.state.downloaded &&
 		    monotonic_ms() - daemon.last_activity > 60000) {
 			install_drop_download(&daemon.state);
 			daemon.state.have_expected_download = false;
 			daemon.state.have_expected_image = false;
+			(void)fastboot_bridge_abort(&daemon.client);
 		}
 	}
 	write_status(status_path, &daemon.state);

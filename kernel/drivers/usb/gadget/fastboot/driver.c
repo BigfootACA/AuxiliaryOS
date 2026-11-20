@@ -269,8 +269,11 @@ static void fastboot_out_complete(usb_ep *ep, usb_request *request)
 		return;
 	state->out_pending = false;
 	if (request->status) {
+		fastboot_session_discard(&state->session);
 		if (request->status != ESHUTDOWN && request->status != ECONNRESET)
 			(void)fastboot_reply(state, "FAILtransport", 13);
+		if (state->configured && request->status != ESHUTDOWN)
+			(void)fastboot_queue_out(state);
 		return;
 	}
 	if (request->actual) {

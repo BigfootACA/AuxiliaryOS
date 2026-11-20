@@ -51,6 +51,7 @@ int fastboot_bridge_open(fastboot_bridge_client *client, int bus,
 			fastboot_bridge_event_fn event, void *private)
 {
 	ipcbus_result result = {0};
+	int64_t generation = 0;
 	if (!client || bus < 0)
 		return EINVAL;
 	memset(client, 0, sizeof(*client));
@@ -71,6 +72,9 @@ int fastboot_bridge_open(fastboot_bridge_client *client, int bus,
 		ipcbus_result_release(bus, &result);
 		return EPROTO;
 	}
+	if (ipcbus_view_int(ipcbus_view_get(result.value, "generation"),
+			    &generation) && generation >= 0)
+		client->generation = (uint64_t)generation;
 	ipcbus_result_release(bus, &result);
 	client->claimed = true;
 	client->events = ipcbus_subscribe(bus, FASTBOOT_BRIDGE_PATH, "Events",
@@ -95,6 +99,8 @@ int fastboot_bridge_reply(fastboot_bridge_client *client, uint64_t id,
 	ipcbus_writer_init(&writer, NULL, 0);
 	ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer, "id"); ipcbus_write_int(&writer, id);
+	ipcbus_write_key(&writer, "generation");
+	ipcbus_write_int(&writer, (int64_t)client->generation);
 	ipcbus_write_key(&writer, "status"); ipcbus_write_int(&writer, status);
 	ipcbus_write_key(&writer, "code"); ipcbus_write_string(&writer, code);
 	ipcbus_write_key(&writer, "value");
@@ -122,12 +128,42 @@ int fastboot_bridge_poll(fastboot_bridge_client *client, int timeout_ms)
 
 int fastboot_bridge_progress(fastboot_bridge_client *client)
 {
+	ipcbus_writer writer;
 	ipcbus_result result = {0};
 	int error;
 	if (!client || !client->claimed)
 		return EINVAL;
-	if (ipcbus_call_method(client->bus, FASTBOOT_BRIDGE_PATH, "Progress",
-			       NULL, &result) < 0)
+	ipcbus_writer_init(&writer, NULL, 0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer, "generation");
+	ipcbus_write_int(&writer, (int64_t)client->generation);
+	ipcbus_write_map_end(&writer);
+	error = ipcbus_call_method_writer(client->bus, FASTBOOT_BRIDGE_PATH,
+					 "Progress", &writer, &result);
+	ipcbus_writer_fini(&writer);
+	if (error < 0)
+		return errno;
+	error = result.status < 0 ? -result.status : 0;
+	ipcbus_result_release(client->bus, &result);
+	return error;
+}
+
+int fastboot_bridge_abort(fastboot_bridge_client *client)
+{
+	ipcbus_writer writer;
+	ipcbus_result result = {0};
+	int error;
+	if (!client || !client->claimed)
+		return EINVAL;
+	ipcbus_writer_init(&writer, NULL, 0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer, "generation");
+	ipcbus_write_int(&writer, (int64_t)client->generation);
+	ipcbus_write_map_end(&writer);
+	error = ipcbus_call_method_writer(client->bus, FASTBOOT_BRIDGE_PATH,
+					 "Abort", &writer, &result);
+	ipcbus_writer_fini(&writer);
+	if (error < 0)
 		return errno;
 	error = result.status < 0 ? -result.status : 0;
 	ipcbus_result_release(client->bus, &result);
@@ -146,6 +182,8 @@ int fastboot_bridge_authorize(fastboot_bridge_client *client,
 	ipcbus_writer_init(&writer, NULL, 0);
 	ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer, "version"); ipcbus_write_int(&writer, 1);
+	ipcbus_write_key(&writer, "generation");
+	ipcbus_write_int(&writer, (int64_t)client->generation);
 	ipcbus_write_key(&writer, "partitions"); ipcbus_write_array_begin(&writer);
 	for (size_t i = 0; i < count; i++) {
 		if (!names[i] || !guids[i] || !guids[i][0]) {
@@ -175,13 +213,27 @@ int fastboot_bridge_authorize(fastboot_bridge_client *client,
 
 int fastboot_bridge_close(fastboot_bridge_client *client)
 {
+	ipcbus_writer writer;
+	ipcbus_result result = {0};
 	int error = 0;
 	if (!client || client->events < 0)
 		return EINVAL;
-	if (client->claimed &&
-	    ipcbus_call_method(client->bus, FASTBOOT_BRIDGE_PATH, "Release", NULL,
-			       NULL) < 0)
-		error = errno;
+	if (client->claimed) {
+		ipcbus_writer_init(&writer, NULL, 0);
+		ipcbus_write_map_begin(&writer);
+		ipcbus_write_key(&writer, "generation");
+		ipcbus_write_int(&writer, (int64_t)client->generation);
+		ipcbus_write_map_end(&writer);
+		error = ipcbus_call_method_writer(client->bus,
+				FASTBOOT_BRIDGE_PATH, "Release", &writer, &result);
+		ipcbus_writer_fini(&writer);
+		if (error < 0)
+			error = errno;
+		else {
+			error = result.status < 0 ? -result.status : 0;
+			ipcbus_result_release(client->bus, &result);
+		}
+	}
 	client->claimed = false;
 	ipcbus_close(client->events);
 	client->events = -1;

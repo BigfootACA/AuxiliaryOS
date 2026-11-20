@@ -30,9 +30,9 @@ typedef struct fastboot_bridge {
 	spinlock lock;
 	wait_queue wait;
 	ipcbus_kchannel *events;
-	ipcbus_kmethod *claim, *release, *reply, *authorize, *progress;
+	ipcbus_kmethod *claim, *release, *reply, *authorize, *progress, *abort;
 	ipcbus_kwatch *watch;
-	uint64_t owner_bus, next_id, pending_id;
+	uint64_t owner_bus, owner_generation, next_id, pending_id;
 	fastboot_session *session;
 	char allow_names[FASTBOOT_BRIDGE_PARTITION_MAX][FASTBOOT_BRIDGE_NAME_MAX];
 	char allow_guids[FASTBOOT_BRIDGE_PARTITION_MAX][FASTBOOT_BRIDGE_GUID_MAX];
@@ -54,9 +54,14 @@ static fastboot_bridge bridge = {
 static void bridge_owner_gone(uint64_t bus, void *private)
 {
 	fastboot_bridge *b = private;
+	fastboot_session *session = NULL;
+	bool active = false;
 	spinlock_lock(&b->lock);
 	if (b->owner_bus == bus) {
+		session = b->session;
+		active = session && (session->downloading || session->ready);
 		b->owner_bus = 0;
+		b->owner_generation++;
 		if (!b->pending)
 			b->pending_id = 0;
 		b->allow_set = false;
@@ -67,10 +72,13 @@ static void bridge_owner_gone(uint64_t bus, void *private)
 			fastboot_session_clear(b->session);
 	}
 	spinlock_unlock(&b->lock);
+	if (active && session->backend && session->backend->download_abort)
+		(void)session->backend->download_abort(session->backend->private);
 	wait_queue_wake_all(&b->wait);
 }
 
-static int bridge_answer(ipcbus_kcall *call, int status, const char *text)
+static int bridge_answer(ipcbus_kcall *call, int status, const char *text,
+			 uint64_t generation)
 {
 	ipcbus_writer writer;
 	const void *encoded;
@@ -82,6 +90,8 @@ static int bridge_answer(ipcbus_kcall *call, int status, const char *text)
 	ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer, "version");
 	ipcbus_write_int(&writer, 1);
+	ipcbus_write_key(&writer, "generation");
+	ipcbus_write_int(&writer, (int64_t)generation);
 	if (text) {
 		ipcbus_write_key(&writer, "path");
 		ipcbus_write_string(&writer, text);
@@ -136,6 +146,8 @@ static int bridge_authorize(ipcbus_kcall *call, void *private)
 	gid_t gid;
 	char mode[16];
 	int64_t version;
+	int64_t request_generation = 0;
+	bool have_generation;
 	size_t count;
 	ipcbus_kcall_creds(call, &uid, &gid);
 	(void)gid;
@@ -147,6 +159,8 @@ static int bridge_authorize(ipcbus_kcall *call, void *private)
 	if (!ipcbus_view_int(ipcbus_view_get(request, "version"), &version) ||
 	    version != 1 || ipcbus_view_type(partitions) != IPCBUS_TYPE_ARRAY)
 		return -EINVAL;
+	have_generation = ipcbus_view_int(
+		ipcbus_view_get(request, "generation"), &request_generation);
 	count = ipcbus_view_count(partitions);
 	if (count > FASTBOOT_BRIDGE_PARTITION_MAX)
 		return -E2BIG;
@@ -173,6 +187,10 @@ static int bridge_authorize(ipcbus_kcall *call, void *private)
 		spinlock_unlock(&b->lock);
 		return -EACCES;
 	}
+	if (have_generation && request_generation != (int64_t)b->owner_generation) {
+		spinlock_unlock(&b->lock);
+		return -ESTALE;
+	}
 	if (b->session && (b->session->downloading || b->session->ready)) {
 		spinlock_unlock(&b->lock);
 		return -EBUSY;
@@ -187,7 +205,7 @@ static int bridge_authorize(ipcbus_kcall *call, void *private)
 	if (b->session)
 		fastboot_session_authorize(b->session, b->allow_ptrs, count);
 	spinlock_unlock(&b->lock);
-	return bridge_answer(call, 0, FASTBOOT_BRIDGE_PATH);
+	return bridge_answer(call, 0, FASTBOOT_BRIDGE_PATH, 0);
 }
 
 static int bridge_claim(ipcbus_kcall *call, void *private)
@@ -196,6 +214,7 @@ static int bridge_claim(ipcbus_kcall *call, void *private)
 	uid_t uid;
 	gid_t gid;
 	uint64_t bus = ipcbus_kcall_bus(call);
+	uint64_t generation;
 	char mode[16];
 	ipcbus_kcall_creds(call, &uid, &gid);
 	(void)gid;
@@ -210,6 +229,7 @@ static int bridge_claim(ipcbus_kcall *call, void *private)
 		return -EBUSY;
 	}
 	b->owner_bus = bus;
+	generation = ++b->owner_generation;
 	b->allow_set = false;
 	b->allow_count = 0;
 	b->staged_size = 0;
@@ -220,33 +240,49 @@ static int bridge_claim(ipcbus_kcall *call, void *private)
 	if (ipcbus_kcall_watch_bus(call, bridge_owner_gone, b, &b->watch)) {
 		spinlock_lock(&b->lock);
 		b->owner_bus = 0;
+		b->owner_generation++;
 		spinlock_unlock(&b->lock);
 		return -ECONNRESET;
 	}
-	return bridge_answer(call, 0, FASTBOOT_BRIDGE_PATH);
+	return bridge_answer(call, 0, FASTBOOT_BRIDGE_PATH, generation);
 }
 
 static int bridge_release(ipcbus_kcall *call, void *private)
 {
 	fastboot_bridge *b = private;
+	fastboot_session *session;
+	bool active;
 	uint64_t bus = ipcbus_kcall_bus(call);
+	int64_t generation = 0;
+	bool have_generation = ipcbus_view_int(
+		ipcbus_view_get(ipcbus_kcall_request(call), "generation"),
+		&generation);
 	spinlock_lock(&b->lock);
 	if (!bus || bus != b->owner_bus) {
 		spinlock_unlock(&b->lock);
 		return -EACCES;
 	}
+	if (have_generation && generation != (int64_t)b->owner_generation) {
+		spinlock_unlock(&b->lock);
+		return -ESTALE;
+	}
 	b->owner_bus = 0;
+	b->owner_generation++;
 	if (!b->pending)
 		b->pending_id = 0;
 	b->allow_set = false;
 	b->allow_count = 0;
 	b->staged_size = 0;
 	b->progress_ms = 0;
-	if (b->session)
+	session = b->session;
+	active = session && (session->downloading || session->ready);
+	if (session)
 		fastboot_session_clear(b->session);
 	ipcbus_kwatch *watch = b->watch;
 	b->watch = NULL;
 	spinlock_unlock(&b->lock);
+	if (active && session->backend && session->backend->download_abort)
+		(void)session->backend->download_abort(session->backend->private);
 	ipcbus_kwatch_cancel(watch);
 	wait_queue_wake_all(&b->wait);
 	return 0;
@@ -262,16 +298,24 @@ static int bridge_reply(ipcbus_kcall *call, void *private)
 	ipcbus_view code_view = ipcbus_view_get(request, "code");
 	ipcbus_view value_view = ipcbus_view_get(request, "value");
 	int64_t id, status;
+	int64_t generation = 0;
+	bool have_generation;
 	size_t length;
 	const char *code, *value;
 	if (bus != b->owner_bus || !ipcbus_view_int(id_view, &id) || id < 0 ||
 		!ipcbus_view_int(status_view, &status) ||
 		!(code = ipcbus_view_string(code_view, &length)) || length >= 8)
 		return -EACCES;
+	have_generation = ipcbus_view_int(
+		ipcbus_view_get(request, "generation"), &generation);
 	spinlock_lock(&b->lock);
 	if (bus != b->owner_bus) {
 		spinlock_unlock(&b->lock);
 		return -EACCES;
+	}
+	if (have_generation && generation != (int64_t)b->owner_generation) {
+		spinlock_unlock(&b->lock);
+		return -ESTALE;
 	}
 	if (!b->pending_id || (uint64_t)id != b->pending_id) {
 		spinlock_unlock(&b->lock);
@@ -299,20 +343,61 @@ static int bridge_progress(ipcbus_kcall *call, void *private)
 {
 	fastboot_bridge *b = private;
 	uint64_t bus = ipcbus_kcall_bus(call);
+	int64_t generation = 0;
+	bool have_generation;
 	uid_t uid;
 	gid_t gid;
 	ipcbus_kcall_creds(call, &uid, &gid);
 	(void)gid;
 	if (uid || bus != b->owner_bus)
 		return -EACCES;
+	have_generation = ipcbus_view_int(
+		ipcbus_view_get(ipcbus_kcall_request(call), "generation"),
+		&generation);
 	spinlock_lock(&b->lock);
 	if (bus != b->owner_bus) {
 		spinlock_unlock(&b->lock);
 		return -EACCES;
 	}
+	if (have_generation && generation != (int64_t)b->owner_generation) {
+		spinlock_unlock(&b->lock);
+		return -ESTALE;
+	}
 	b->progress_ms = timer_read_milliseconds();
 	spinlock_unlock(&b->lock);
 	wait_queue_wake_all(&b->wait);
+	return 0;
+}
+
+static int bridge_abort(ipcbus_kcall *call, void *private)
+{
+	fastboot_bridge *b = private;
+	uint64_t bus = ipcbus_kcall_bus(call);
+	fastboot_session *session;
+	int64_t generation = 0;
+	bool have_generation;
+	uid_t uid;
+	gid_t gid;
+	ipcbus_kcall_creds(call, &uid, &gid);
+	(void)gid;
+	if (uid)
+		return -EACCES;
+	have_generation = ipcbus_view_int(
+		ipcbus_view_get(ipcbus_kcall_request(call), "generation"),
+		&generation);
+	spinlock_lock(&b->lock);
+	if (bus != b->owner_bus) {
+		spinlock_unlock(&b->lock);
+		return -EACCES;
+	}
+	if (have_generation && generation != (int64_t)b->owner_generation) {
+		spinlock_unlock(&b->lock);
+		return -ESTALE;
+	}
+	session = b->session;
+	spinlock_unlock(&b->lock);
+	if (session)
+		fastboot_session_discard(session);
 	return 0;
 }
 
@@ -354,7 +439,8 @@ static int bridge_deliver(fastboot_bridge *b, const char *kind,
 }
 
 static int bridge_wait(fastboot_bridge *b, uint64_t id, const char *kind,
-			uint64_t event_size, char *value, size_t capacity);
+			uint64_t event_size, uint64_t generation, char *value,
+			size_t capacity);
 
 static uint64_t bridge_timeout_ms(const char *kind, uint64_t size)
 {
@@ -394,6 +480,7 @@ static int bridge_request(fastboot_bridge *b, const char *kind,
 			  uint64_t event_size, char *value, size_t capacity)
 {
 	uint64_t id;
+	uint64_t generation;
 	int error;
 	if (length > FASTBOOT_BRIDGE_DATA_MAX)
 		return E2BIG;
@@ -407,6 +494,7 @@ static int bridge_request(fastboot_bridge *b, const char *kind,
 		return EBUSY;
 	}
 	id = ++b->next_id;
+	generation = b->owner_generation;
 	b->pending_id = id;
 	b->progress_ms = 0;
 	spinlock_unlock(&b->lock);
@@ -418,11 +506,12 @@ static int bridge_request(fastboot_bridge *b, const char *kind,
 		spinlock_unlock(&b->lock);
 		return error;
 	}
-	return bridge_wait(b, id, kind, event_size, value, capacity);
+	return bridge_wait(b, id, kind, event_size, generation, value, capacity);
 }
 
 static int bridge_wait(fastboot_bridge *b, uint64_t id, const char *kind,
-			uint64_t event_size, char *value, size_t capacity)
+			uint64_t event_size, uint64_t generation, char *value,
+			size_t capacity)
 {
 	uint64_t deadline = timer_read_milliseconds() +
 		bridge_timeout_ms(kind, event_size);
@@ -438,6 +527,10 @@ static int bridge_wait(fastboot_bridge *b, uint64_t id, const char *kind,
 			b->pending_id = 0;
 			spinlock_unlock(&b->lock);
 			return error;
+		}
+		if (b->owner_generation != generation) {
+			spinlock_unlock(&b->lock);
+			return ECONNRESET;
 		}
 		if (!b->owner_bus) {
 			spinlock_unlock(&b->lock);
@@ -658,6 +751,10 @@ static void fastboot_bridge_init(void)
 	error = ipcbus_kmethod_create_mode(FASTBOOT_BRIDGE_PATH, "Progress", 0,
 						   0600, bridge_progress, &bridge,
 						   &bridge.progress);
+	if (error) goto fail;
+	error = ipcbus_kmethod_create_mode(FASTBOOT_BRIDGE_PATH, "Abort", 0,
+						   0600, bridge_abort, &bridge,
+						   &bridge.abort);
 	if (error) goto fail;
 	return;
 fail:

@@ -230,6 +230,20 @@ def wait_not_downloading(args, port):
 
 
 def network_regressions(args, port):
+    for _ in range(3):
+        sock = wire_open(port)
+        wire_send(sock, "download:00000004")
+        if not wire_recv(sock).startswith("DATA"):
+            raise RuntimeError("complete-download probe was not accepted")
+        wire_send(sock, b"abcd")
+        if not wire_recv(sock).startswith("OKAY"):
+            raise RuntimeError("complete-download probe was not acknowledged")
+        sock.close()
+        if "0.4" not in fastboot(args, port, "getvar", "version"):
+            raise RuntimeError("listener lost after a completed download")
+        if getvar(args, port, "install-state") == "download":
+            raise RuntimeError("completed staged image leaked across teardown")
+
     sock = wire_open(port)
     wire_send(sock, "download:00004000")
     if not wire_recv(sock).startswith("DATA"):
@@ -268,6 +282,12 @@ def network_regressions(args, port):
     if "0.4" not in fastboot(args, port, "getvar", "version"):
         raise RuntimeError("listener did not survive a stalled handshake")
     stalled.close()
+
+    reset = wire_open(port)
+    wire_send(reset, "getvar:version")
+    reset.close()
+    if "0.4" not in fastboot(args, port, "getvar", "version"):
+        raise RuntimeError("listener died on reset during response")
 
 
 def fastboot(args, port, *command, expect=0, timeout=120):

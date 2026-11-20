@@ -31,7 +31,7 @@ static int write_all(int fd, const void *data, size_t length)
 {
 	const uint8_t *cursor = data;
 	while (length) {
-		ssize_t used = send(fd, cursor, length, 0);
+		ssize_t used = send(fd, cursor, length, MSG_NOSIGNAL);
 		if (used < 0 && errno == EINTR)
 			continue;
 		if (used <= 0)
@@ -207,6 +207,19 @@ static int loopback_abort(fastboot_loopback_client *client)
 	return error;
 }
 
+static int loopback_discard_bus(int bus)
+{
+	ipcbus_result result = {0};
+	int error;
+	error = ipcbus_call_method(bus, FASTBOOT_LOOPBACK_PATH, "Discard",
+				   NULL, &result);
+	if (error < 0)
+		return errno;
+	error = result.status < 0 ? -result.status : 0;
+	ipcbus_result_release(bus, &result);
+	return error;
+}
+
 static bool terminal_reply(const char *reply)
 {
 	return !strncmp(reply, "OKAY", 4) || !strncmp(reply, "FAIL", 4) ||
@@ -240,7 +253,8 @@ static int loopback_reply(fastboot_loopback_client *client, int fd,
 	}
 }
 
-static int serve_connection(int fd, fastboot_loopback_client *client)
+static int serve_connection(int fd, fastboot_loopback_client *client,
+			    bool *staged)
 {
 	uint8_t init[4];
 	uint8_t *buffer;
@@ -258,7 +272,6 @@ static int serve_connection(int fd, fastboot_loopback_client *client)
 		return connection_closed(error) ? 0 : error;
 	if (!(buffer = malloc(FASTBOOT_LOOPBACK_DATA_MAX)))
 		return ENOMEM;
-	(void)loopback_abort(client);
 	for (;;) {
 		uint64_t length, left;
 		uint64_t body_deadline;
@@ -321,6 +334,7 @@ static int serve_connection(int fd, fastboot_loopback_client *client)
 				if (!strncmp(reply, "OKAY", 4) &&
 				    received == expected) {
 					downloading = false;
+				*staged = true;
 					continue;
 				}
 			}
@@ -343,6 +357,7 @@ static int serve_connection(int fd, fastboot_loopback_client *client)
 				break;
 			}
 			downloading = false;
+			*staged = true;
 			continue;
 		}
 		if (length >= sizeof(command)) {
@@ -354,6 +369,11 @@ static int serve_connection(int fd, fastboot_loopback_client *client)
 					    FASTBOOT_TCP_BODY_TIMEOUT_MS))) break;
 		memcpy(command, buffer, (size_t)length);
 		command[length] = 0;
+		if (*staged && strncmp(command, "flash:", 6) &&
+		    strcmp(command, "oem install-manifest")) {
+			(void)loopback_discard_bus(client->bus);
+			*staged = false;
+		}
 		if (!strncmp(command, "download:", 9) &&
 		    strlen(command) == 17) {
 			char *end;
@@ -372,6 +392,9 @@ static int serve_connection(int fd, fastboot_loopback_client *client)
 				       120000);
 		if (error)
 			break;
+		if (!strncmp(command, "flash:", 6) ||
+		    !strcmp(command, "oem install-manifest"))
+			*staged = false;
 		if (is_download && !strncmp(reply, "DATA", 4)) {
 			downloading = true;
 			received = 0;
@@ -392,6 +415,7 @@ int install_tcp_loopback_server(int bus, int port, unsigned sessions,
 	struct timeval receive_timeout = { .tv_sec = FASTBOOT_TCP_IDLE_TIMEOUT };
 	struct timeval send_timeout = { .tv_sec = 30 };
 	unsigned served = 0;
+	bool staged = false;
 	int listener, one = 1, error;
 	if (!bind_address || !bind_address[0])
 		bind_address = "127.0.0.1";
@@ -432,7 +456,7 @@ int install_tcp_loopback_server(int bus, int port, unsigned sessions,
 			break;
 		}
 		served++;
-		error = serve_connection(fd, client);
+		error = serve_connection(fd, client, &staged);
 		close(fd);
 		if (client->subscription >= 0)
 			ipcbus_close(client->subscription);
@@ -443,5 +467,6 @@ int install_tcp_loopback_server(int bus, int port, unsigned sessions,
 close_listener:
 	close(listener);
 out:
+	(void)loopback_discard_bus(bus);
 	return error;
 }
