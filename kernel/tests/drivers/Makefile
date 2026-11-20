@@ -20,7 +20,9 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qce-binding-selftest.c.
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-scm-dload-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-pil-info-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-scm-boot-selftest.c.o
+ifeq ($(CONFIG_QCOM_SOC),y)
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-smp-selftest.c.o
+endif
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/spin-table-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/crng-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/driver-remove-selftest.c.o
