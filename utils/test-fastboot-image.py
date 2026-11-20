@@ -147,6 +147,11 @@ def wait_ready(process, log, timeout=180):
     )
 
 
+def probe_disconnect(port):
+    with socket.create_connection(("127.0.0.1", port), timeout=2):
+        pass
+
+
 def fastboot(args, port, *command, expect=0, timeout=120):
     command = tuple(str(item) for item in command)
     result = run([args.fastboot, "-s", f"tcp:127.0.0.1:{port}", *command],
@@ -247,6 +252,7 @@ def run_formal(args, work):
     )
     try:
         wait_ready(process, log)
+        probe_disconnect(port)
         if "mode=formal" not in log.read_text(errors="replace"):
             raise RuntimeError("guest did not enter formal mode")
         if "0.4" not in fastboot(args, port, "getvar", "version"):
@@ -291,6 +297,7 @@ def main():
     )
     try:
         wait_ready(process, log)
+        probe_disconnect(port)
         command_plan(args, images, port)
         try:
             process.wait(timeout=60)

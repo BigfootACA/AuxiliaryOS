@@ -89,6 +89,11 @@ static int read_packet(int fd, void **data, size_t *length)
 	return 0;
 }
 
+static bool connection_closed(int error)
+{
+	return error == EPIPE || error == ECONNRESET || error == ECONNABORTED;
+}
+
 static void loopback_event(int bus, int subscription,
 			   const ipcbus_message *message, void *private)
 {
@@ -203,16 +208,16 @@ static int serve_connection(int fd, fastboot_loopback_client *client)
 	bool downloading = false;
 	int error;
 	if ((error = read_all(fd, init, sizeof(init))))
-		return error;
+		return connection_closed(error) ? 0 : error;
 	if (memcmp(init, "FB01", sizeof(init)))
-		return EPROTO;
+		return 0;
 	if ((error = write_all(fd, init, sizeof(init))))
-		return error;
+		return connection_closed(error) ? 0 : error;
 	for (;;) {
 		void *packet = NULL;
 		size_t length = 0;
 		if ((error = read_packet(fd, &packet, &length))) {
-			if (error == EPIPE || error == ECONNRESET)
+			if (connection_closed(error))
 				error = 0;
 			break;
 		}
@@ -251,7 +256,7 @@ static int serve_connection(int fd, fastboot_loopback_client *client)
 			break;
 	}
 	client->head = client->count = 0;
-	return error;
+	return connection_closed(error) ? 0 : error;
 }
 
 int install_tcp_loopback_server(int bus, int port, unsigned sessions,
@@ -291,8 +296,8 @@ int install_tcp_loopback_server(int bus, int port, unsigned sessions,
 		served++;
 		error = serve_connection(fd, client);
 		close(fd);
-		if (error) break;
 		if (stop_path && !access(stop_path, F_OK)) break;
+		if (error) continue;
 	}
 close_listener:
 	close(listener);
