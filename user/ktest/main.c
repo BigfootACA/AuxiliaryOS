@@ -7533,6 +7533,79 @@ static bool ext_nonroot_io(int fd,bool truncate){
 static void test_ext4_review(void);
 static void test_ext4_profile(void);
 
+static void test_ext4_casefold(void){
+	static const char payload[]="persistent ext filesystem fixture\n";
+	struct stat device;
+	struct statfs fsinfo;
+	char target[64],path[128],buffer[64];
+	intn_t n;
+	int fd;
+	if(stat("/dev/vda14",&device)!=0)return;
+	snprintf(target,sizeof(target),"/tmp/ktest-ext4-casefold");
+	check(mkdir(target,0755)==0||errno==EEXIST,
+		"create a casefold ext4 mount point");
+	if(mount_retry("/dev/vda14",target,"ext4","ro")!=0){
+		check(false,"mount a casefold ext4 filesystem read-only");
+		rmdir(target);
+		return;
+	}
+	check(statfs(target,&fsinfo)==0&&(fsinfo.f_flags&ST_RDONLY),
+		"a casefold ext4 read-only mount reports read-only");
+	snprintf(path,sizeof(path),"%s/normal/file",target);
+	fd=open(path,O_RDONLY);
+	check(fd>=0,"look up a plain directory entry beside a casefold directory");
+	if(fd>=0){
+		memzero(buffer,sizeof(buffer));
+		check(read(fd,buffer,sizeof(buffer)-1)==(ssize_t)sizeof(payload)-1&&
+			!memcmp(buffer,payload,sizeof(payload)-1),
+			"read a plain file beside a casefold directory");
+		close(fd);
+	}
+	snprintf(path,sizeof(path),"%s/normal",target);
+	fd=open(path,O_RDONLY|O_DIRECTORY);
+	if(fd>=0){
+		memzero(buffer,sizeof(buffer));
+		n=syscall(SYS_GETDENTS64,fd,(uintn_t)buffer,sizeof(buffer),0,0,0);
+		check(n>0,"readdir a plain directory beside a casefold directory");
+		close(fd);
+	}else check(false,"open a plain directory beside a casefold directory");
+	snprintf(path,sizeof(path),"%s/casefold/MixedCase",target);
+	errno=0;
+	fd=open(path,O_RDONLY);
+	check(fd<0&&errno==EOPNOTSUPP,
+		"casefold lookup returns an explicit unsupported error");
+	if(fd>=0)close(fd);
+	snprintf(path,sizeof(path),"%s/casefold/mixedcase",target);
+	errno=0;
+	fd=open(path,O_RDONLY);
+	check(fd<0&&errno==EOPNOTSUPP,
+		"casefold lookup does not silently miss a folded name");
+	if(fd>=0)close(fd);
+	snprintf(path,sizeof(path),"%s/casefold",target);
+	fd=open(path,O_RDONLY|O_DIRECTORY);
+	if(fd>=0){
+		errno=0;
+		n=syscall(SYS_GETDENTS64,fd,(uintn_t)buffer,sizeof(buffer),0,0,0);
+		check(n<0&&(errno==EOPNOTSUPP||n==-EOPNOTSUPP),
+			"casefold readdir returns an explicit unsupported error");
+		close(fd);
+	}else check(errno==EOPNOTSUPP,
+		"casefold directory open reports an explicit unsupported error");
+	check(umount(target)==0,"unmount the casefold ext4 filesystem");
+	if(mount_retry("/dev/vda14",target,"ext4","rw")==0){
+		check(statfs(target,&fsinfo)==0&&(fsinfo.f_flags&ST_RDONLY),
+			"an rw mount of a casefold volume is forced read-only");
+		snprintf(path,sizeof(path),"%s/guard",target);
+		errno=0;
+		fd=open(path,O_WRONLY|O_CREAT,0644);
+		check(fd<0&&errno==EROFS,
+			"a casefold volume refuses writes even when rw is requested");
+		if(fd>=0)close(fd);
+		check(umount(target)==0,"unmount the forced read-only casefold volume");
+	}else check(false,"mount a casefold ext4 filesystem with rw");
+	rmdir(target);
+}
+
 static void test_ext_filesystems(void){
 	extern int ktest_execute_file_caps(const char *path, bool no_new_privs);
 	/* The last ext4 partition keeps a journal to test the EROFS fallback. */
@@ -8071,6 +8144,7 @@ security_xattr_done:
 	}
 	test_ext4_profile();
 	test_ext4_review();
+	test_ext4_casefold();
 	printf("ext2/ext3/ext4 integration: %d passed, %d failed\n",
 		passed-before_passed,failed-before_failed);
 }

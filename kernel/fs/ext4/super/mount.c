@@ -43,7 +43,16 @@ static int ext_validate_super(ext_super*sb){
 	uint32_t log,rev;
 	const uint32_t supported_incompat=EXT_INCOMPAT_FILETYPE|
 		EXT_INCOMPAT_RECOVER|EXT_INCOMPAT_EXTENTS|EXT_INCOMPAT_64BIT|
-		EXT_INCOMPAT_FLEX_BG|EXT_INCOMPAT_CSUM_SEED|EXT_INCOMPAT_ENCRYPT;
+		EXT_INCOMPAT_FLEX_BG|EXT_INCOMPAT_CSUM_SEED|EXT_INCOMPAT_ENCRYPT|
+		EXT_INCOMPAT_CASEFOLD;
+	/*
+	 * Read-only compatibility features not used by this driver are safe
+	 * to ignore only while the volume is mounted read-only: QUOTA and
+	 * PROJECT are not accounted, VERITY file data is not authenticated,
+	 * ORPHAN_PRESENT is not recovered, and GDT_CSUM/DIR_NLINK/EXTRA_ISIZE
+	 * are metadata read paths.  SPARSE_SUPER, LARGE_FILE and HUGE_FILE are
+	 * already part of the normal mapping path.
+	 */
 	const uint32_t understood_ro=EXT_RO_SPARSE_SUPER|EXT_RO_LARGE_FILE|
 		EXT_RO_BTREE_DIR|EXT_RO_HUGE_FILE|EXT_RO_GDT_CSUM|EXT_RO_DIR_NLINK|
 		EXT_RO_EXTRA_ISIZE|EXT_RO_QUOTA|EXT_RO_METADATA_CSUM|EXT_RO_READONLY|
@@ -89,6 +98,15 @@ static int ext_validate_super(ext_super*sb){
 		log_error("unsupported incompat features %#x",
 			sb->incompat&~supported_incompat);
 		RET(ENOTSUP);
+	}
+	/*
+	 * Casefolded directories require Unicode case folding and the
+	 * encrypted-name SipHash path.  Accept the feature for read-only
+	 * access so Android userdata can be inspected, but never write it.
+	 */
+	if((sb->incompat&EXT_INCOMPAT_CASEFOLD)&&!sb->read_only){
+		sb->read_only=true;
+		sb->read_only_reason="casefold requires a read-only mount";
 	}
 	if(unlikely(sb->ro_compat&EXT_RO_BIGALLOC)){
 		log_error("bigalloc is not supported");

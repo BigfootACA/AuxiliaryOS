@@ -21,7 +21,9 @@ CORRUPT_INODE_PARTITION_START=493568
 REVOKE_PARTITION_START=526336
 PROJECT_PARTITION_START=559104
 OWNED_PARTITION_START=591872
-DISK_SECTORS=625152
+CASEFOLD_PARTITION_START=624640
+CASEFOLD_SECTORS=131072
+DISK_SECTORS=756224
 FILESYSTEMS=(ext2 ext3 ext4 ext4-journal)
 
 usage(){
@@ -62,6 +64,30 @@ fill_android_groups(){
 		debugfs -w -R "write /dev/null /fill-inode-$index" "$image" \
 			>/dev/null 2>&1
 	done
+	e2fsck -fy "$image" >/dev/null 2>&1||:
+	e2fsck -fn "$image" >/dev/null
+}
+
+create_casefold_image(){
+	local image="$1" payload="$2"
+	truncate -s "$((CASEFOLD_SECTORS*512))" "$image"
+	# Casefold plus the Android stock-style legacy GDT checksums and
+	# quota.  Project quota and verity are safe only because they force
+	# read-only; leaving them out keeps this fixture's rw rejection
+	# attributable to the casefold feature alone.
+	mke2fs -q -F -t ext4 -b 4096 -I 512 -g 256 -N 1024 \
+		-O '^metadata_csum_seed,^orphan_file,^64bit,^flex_bg,^resize_inode,^metadata_csum,casefold,sparse_super,large_file,filetype,dir_index,ext_attr,has_journal,extent,huge_file,dir_nlink,extra_isize,uninit_bg,quota' \
+		"$image"
+	debugfs -w -R 'mkdir /normal' "$image" >/dev/null 2>&1
+	debugfs -w -R 'mkdir /casefold' "$image" >/dev/null 2>&1
+	debugfs -w -R "write $payload /normal/file" "$image" >/dev/null 2>&1
+	debugfs -w -R "write $payload /casefold/MixedCase" "$image" >/dev/null 2>&1
+	# Keep EXTENTS_FL: opening a debugfs-created directory with only the
+	# casefold bit would make e2fsck treat its extent tree as corruption.
+	debugfs -w -R 'set_inode_field /casefold flags 0x40080000' "$image" \
+		>/dev/null 2>&1
+	# debugfs bypasses quota accounting; repair that metadata before the
+	# image is used as a clean read-only fixture.
 	e2fsck -fy "$image" >/dev/null 2>&1||:
 	e2fsck -fn "$image" >/dev/null
 }
@@ -109,7 +135,8 @@ with open(sys.argv[1], "wb") as acl_file:
 		'493568,32768,linux' \
 		'526336,32768,linux' \
 		'559104,32768,linux' \
-		'591872,32768,linux' | sfdisk --quiet "$disk"
+		'591872,32768,linux' \
+		'624640,131072,linux' | sfdisk --quiet "$disk"
 
 	for index in 0 1 2 3;do
 		type="${FILESYSTEMS[$index]}"
@@ -292,6 +319,10 @@ with open(sys.argv[1], "wb") as acl_file:
 	debugfs -w -R "sif <$owned_ino> uid 1000" "$image" >/dev/null 2>&1
 	dd if="$image" of="$disk" bs=512 \
 		seek="$OWNED_PARTITION_START" conv=notrunc status=none
+	image="$work/casefold.img"
+	create_casefold_image "$image" "$payload"
+	dd if="$image" of="$disk" bs=512 \
+		seek="$CASEFOLD_PARTITION_START" conv=notrunc status=none
 	( cd "$(dirname "$disk")"&&
 		sha256sum "$(basename "$disk")" >"$(basename "$disk").sha256" )
 }
@@ -462,6 +493,29 @@ verify_disk(){
 		echo "non-root quota fixture ownership was lost" >&2
 		status=1
 	fi
+	image="$work/casefold.img"
+	dd if="$disk" of="$image" bs=512 \
+		skip="$CASEFOLD_PARTITION_START" count="$CASEFOLD_SECTORS" \
+		status=none
+	if ! e2fsck -fn "$image" >/dev/null 2>&1;then
+		echo "casefold image verification failed" >&2
+		status=1
+	fi
+	if ! dumpe2fs -h "$image" 2>/dev/null|grep -Eq \
+		'^Filesystem features:.*[[:space:]]casefold([[:space:]]|$)';then
+		echo "casefold image is missing the casefold feature" >&2
+		status=1
+	fi
+	if ! debugfs -R 'stat /casefold' "$image" 2>/dev/null|grep -q 'Flags: 0x40080000';then
+		echo "casefold directory flag is missing" >&2
+		status=1
+	fi
+	if ! debugfs -R "dump /normal/file $actual" "$image" >/dev/null 2>&1||
+		! cmp "$payload" "$actual";then
+		echo "casefold normal-directory payload verification failed" >&2
+		status=1
+	fi
+	unlink "$actual" 2>/dev/null||true
 	return "$status"
 }
 

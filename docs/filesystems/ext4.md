@@ -5,7 +5,9 @@ writable, while `MS_RDONLY` or the `ro` option forces read-only. `rw` is
 accepted and only changes the filesystem-specific option state. Ordered mode
 is the default; `data=journal`, `data=writeback` and `norecovery` keep the
 volume read-only. An unsupported write feature never falls back to writing:
-the driver mounts read-only and logs the reason.
+the driver mounts read-only and logs the reason. A filesystem carrying the
+`casefold` incompat feature is accepted only read-only; an `rw` request is
+forced to read-only because casefold name hashing is not implemented.
 
 ## Feature matrix
 
@@ -31,7 +33,9 @@ the driver mounts read-only and logs the reason.
 | `meta_bg` | no | no | descriptor layout differs |
 | `quota` (user/group) | yes | yes | root entries are accounted; non-root ownership fails closed |
 | `project` quota | read | no | project quota updates are not implemented |
-| `encrypt`, `casefold`, `verity` | no | no | unsupported filesystem state |
+| `casefold` | read-only | no | filesystem feature is accepted for Android userdata; casefold-flagged directories return `EOPNOTSUPP` from lookup and readdir until Unicode name hashing is implemented |
+| `encrypt` | no | no | encrypted names and data are provided by the fscrypt integration, not this driver |
+| `verity` | read-only | no | feature is accepted for read-only access; per-file verity data is not authenticated |
 | `ea_inode`, `dirdata`, `large_dir` | no | no | unsupported inode/directory formats |
 
 `dir_index` mutation converts the directory to the linear format before the
@@ -39,6 +43,14 @@ first change. This is valid on disk but can make a large directory slower.
 Project quota and non-root inode ownership are refused for writes. Ext2
 volumes marked unclean and without a journal remain read-only because the
 driver cannot replay them.
+
+The read-only compatibility features present on Android userdata are
+handled conservatively. `sparse_super`, `large_file`, `huge_file`,
+`extra_isize` and `dir_nlink` are ordinary read metadata. `uninit_bg`
+(`GDT_CSUM`) descriptors are checksum-verified. `quota` and `project`
+metadata are not updated, `verity` data is not authenticated, and
+`orphan_present` is ignored because this driver never attempts recovery;
+none of those features is allowed to enable a write path.
 
 ## Journal behaviour
 

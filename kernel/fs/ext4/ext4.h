@@ -85,6 +85,7 @@
 
 #define EXT_EXTENTS_FL            0x00080000U
 #define EXT_INDEX_FL              0x00001000U
+#define EXT_CASEFOLD_FL           0x40000000U
 #define EXT_HUGE_FILE_FL          0x00040000U
 #define EXT_INLINE_DATA_FL        0x10000000U
 #define EXT_ENCRYPT_FL            0x00000800U

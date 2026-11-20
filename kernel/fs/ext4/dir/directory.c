@@ -78,6 +78,11 @@ static int dir_scan(ext_node*dir,const char*find,size_t nth,ext_dirloc*out){
 	bool encrypted,nokey=false;
 	if(unlikely(!sb||!ext_node_is_dir(dir)||!out))RET(ENOTDIR);
 	if(find_len>255)return ENAMETOOLONG;
+	/* Casefolded names need Unicode hashing that is not implemented here. */
+	if(unlikely(dir->flags&EXT_CASEFOLD_FL)){
+		if(!find||(strcmp(find,".")&&strcmp(find,"..")))
+			RET(EOPNOTSUPP);
+	}
 	encrypted=(dir->flags&EXT_ENCRYPT_FL)&&(!find||(strcmp(find,".")&&strcmp(find,"..")));
 	if(encrypted){
 		r=ext_crypt_prepare(dir,false,&key);
