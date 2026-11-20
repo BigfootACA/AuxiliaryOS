@@ -25,5 +25,11 @@ $(O)/user/fastboot/kernel-secure.c.o: \
 	$${CMD} && echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
 
 target-user-fastboot-selftest += $(O)/user/fastboot/selftest.c.o
+target-user-fastboot-selftest += $(O)/user/fastboot/testd.c.o
 target-user-fastboot-selftest += $(fastboot-install-objects) $(fastboot-libs)
 $(O)/user/fastboot-selftest.elf: $(target-user-fastboot-selftest)
+
+target-flags-user-fastboot-tcploop += $(fastboot-flags)
+target-user-fastboot-tcploop += $(O)/user/fastboot/tcploop.c.o
+target-user-fastboot-tcploop += $(O)/user/fastboot/tcp.c.o
+$(O)/user/fastboot-tcploop.elf: $(target-user-fastboot-tcploop)

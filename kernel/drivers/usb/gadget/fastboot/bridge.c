@@ -50,8 +50,8 @@ static void bridge_owner_gone(uint64_t bus, void *private)
 	spinlock_lock(&b->lock);
 	if (b->owner_bus == bus) {
 		b->owner_bus = 0;
-		b->pending = false;
-		b->pending_id = 0;
+		if (!b->pending)
+			b->pending_id = 0;
 	}
 	spinlock_unlock(&b->lock);
 	wait_queue_wake_all(&b->wait);
@@ -209,8 +209,8 @@ static int bridge_release(ipcbus_kcall *call, void *private)
 		return -EACCES;
 	}
 	b->owner_bus = 0;
-	b->pending = false;
-	b->pending_id = 0;
+	if (!b->pending)
+		b->pending_id = 0;
 	ipcbus_kwatch *watch = b->watch;
 	b->watch = NULL;
 	spinlock_unlock(&b->lock);
@@ -258,7 +258,7 @@ static int bridge_reply(ipcbus_kcall *call, void *private)
 
 static int bridge_deliver(fastboot_bridge *b, const char *kind,
 			  const char *text, const void *data, size_t length,
-			  uint64_t id)
+			  uint64_t event_size, uint64_t id)
 {
 	ipcbus_writer writer;
 	const void *encoded;
@@ -283,7 +283,8 @@ static int bridge_deliver(fastboot_bridge *b, const char *kind,
 	if (data) {
 		ipcbus_write_key(&writer, "data"); ipcbus_write_blob(&writer, data, length);
 	}
-	ipcbus_write_key(&writer, "size"); ipcbus_write_int(&writer, length);
+	ipcbus_write_key(&writer, "size");
+	ipcbus_write_int(&writer, (int64_t)event_size);
 	ipcbus_write_map_end(&writer);
 	error = ipcbus_writer_finish(&writer, &encoded, &encoded_length);
 	if (!error)
@@ -297,7 +298,7 @@ static int bridge_wait(fastboot_bridge *b, uint64_t id, char *value,
 
 static int bridge_request(fastboot_bridge *b, const char *kind,
 			  const char *text, const void *data, size_t length,
-			  char *value, size_t capacity)
+			  uint64_t event_size, char *value, size_t capacity)
 {
 	uint64_t id;
 	int error;
@@ -315,7 +316,7 @@ static int bridge_request(fastboot_bridge *b, const char *kind,
 	id = ++b->next_id;
 	b->pending_id = id;
 	spinlock_unlock(&b->lock);
-	error = bridge_deliver(b, kind, text, data, length, id);
+	error = bridge_deliver(b, kind, text, data, length, event_size, id);
 	if (error) {
 		spinlock_lock(&b->lock);
 		if (b->pending_id == id)
@@ -365,13 +366,13 @@ static int bridge_getvar(void *private, const char *name, char *value,
 			 size_t capacity)
 {
 	fastboot_bridge *b = private;
-	return bridge_request(b, "getvar", name, NULL, 0, value, capacity);
+	return bridge_request(b, "getvar", name, NULL, 0, 0, value, capacity);
 }
 
 static int bridge_download_begin(void *private, uint64_t size)
 {
 	return bridge_request(private, "download-begin", NULL, &size,
-			      sizeof(size), NULL, 0);
+			      sizeof(size), size, NULL, 0);
 }
 
 static int bridge_download_data(void *private, const void *data, size_t length)
@@ -379,18 +380,19 @@ static int bridge_download_data(void *private, const void *data, size_t length)
 	if (length > FASTBOOT_BRIDGE_DATA_MAX)
 		return E2BIG;
 	return bridge_request(private, "download-data", NULL, data, length,
-			      NULL, 0);
+			      length, NULL, 0);
 }
 
 static int bridge_download_end(void *private)
 {
-	return bridge_request(private, "download-end", NULL, NULL, 0, NULL, 0);
+	return bridge_request(private, "download-end", NULL, NULL, 0, 0,
+			      NULL, 0);
 }
 
 static int bridge_operation(void *private, const char *kind, const char *name)
 {
 	fastboot_bridge *b = private;
-	return bridge_request(b, kind, name, NULL, 0, NULL, 0);
+	return bridge_request(b, kind, name, NULL, 0, 0, NULL, 0);
 }
 
 static int bridge_flash(void *private, const char *name)
@@ -411,7 +413,8 @@ static int bridge_reboot(void *private, const char *target)
 static int bridge_oem(void *private, const char *command, char *value,
 		      size_t capacity)
 {
-	return bridge_request(private, "oem", command, NULL, 0, value, capacity);
+	return bridge_request(private, "oem", command, NULL, 0, 0, value,
+			      capacity);
 }
 
 static const fastboot_backend bridge_backend = {

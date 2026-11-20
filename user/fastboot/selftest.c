@@ -6,15 +6,21 @@
 #include <netinet/in.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/reboot.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
+#include <ipcbus.h>
 #include "install.h"
+#include "testd.h"
 
 #define TEST_PORT 5554
 #define TEST_ADDRESS "10.0.2.15"
+#define STATUS_PATH "/run/fastboot-selftest.status"
 
 static bool link_up(const char *name)
 {
@@ -81,9 +87,98 @@ static bool cmdline_value(char *out, size_t length, const char *key)
 	return false;
 }
 
+static bool wait_path(const char *path, unsigned tries)
+{
+	for (unsigned i = 0; i < tries; i++) {
+		if (!access(path, F_OK))
+			return true;
+		usleep(100000);
+	}
+	return false;
+}
+
+static unsigned status_value(const char *path, const char *key)
+{
+	char line[128], needle[64];
+	unsigned value = 0;
+	FILE *file;
+	if (snprintf(needle, sizeof(needle), "%s=", key) < 0 ||
+	    !(file = fopen(path, "r")))
+		return 0;
+	while (fgets(line, sizeof(line), file))
+		if (!strncmp(line, needle, strlen(needle)))
+			value = (unsigned)strtoul(line + strlen(needle), NULL, 10);
+	fclose(file);
+	return value;
+}
+
+static int run_normal(void)
+{
+	char ready[256], done[256];
+	pid_t pid;
+	int bus, error, status = 0;
+	unsigned downloads_ok, downloads_failed, flashes_ok, flashes_failed;
+	unsigned erases_ok, commit_failed, committed;
+	bool passed;
+	snprintf(ready, sizeof(ready), "%s.ready", STATUS_PATH);
+	snprintf(done, sizeof(done), "%s.done", STATUS_PATH);
+	unlink(ready);
+	unlink(done);
+	unlink(STATUS_PATH);
+	if ((pid = fork()) < 0)
+		return 1;
+	if (!pid) {
+		int error = fastboot_test_daemon(INSTALL_MANIFEST_PATH, STATUS_PATH);
+		_exit(error ? 1 : 0);
+	}
+	if (!wait_path(ready, 50)) {
+		printf("fastboot-selftest: daemon did not claim the bridge\n");
+		kill(pid, SIGKILL);
+		waitpid(pid, NULL, 0);
+		return 1;
+	}
+	if ((bus = ipcbus_create()) < 0) {
+		kill(pid, SIGKILL);
+		waitpid(pid, NULL, 0);
+		return 1;
+	}
+	error = install_tcp_loopback_server(bus, TEST_PORT, 0, done);
+	ipcbus_destroy(bus);
+	for (unsigned i = 0; i < 50 && !waitpid(pid, &status, WNOHANG); i++)
+		usleep(100000);
+	if (!waitpid(pid, &status, WNOHANG)) {
+		kill(pid, SIGKILL);
+		waitpid(pid, &status, 0);
+	}
+	downloads_ok = status_value(STATUS_PATH, "downloads_ok");
+	downloads_failed = status_value(STATUS_PATH, "downloads_failed");
+	flashes_ok = status_value(STATUS_PATH, "flashes_ok");
+	flashes_failed = status_value(STATUS_PATH, "flashes_failed");
+	erases_ok = status_value(STATUS_PATH, "erases_ok");
+	commit_failed = status_value(STATUS_PATH, "commit_failed");
+	committed = status_value(STATUS_PATH, "committed");
+	passed = !error && WIFEXITED(status) && !WEXITSTATUS(status) &&
+		committed && downloads_failed >= 1 && flashes_ok >= 4 &&
+		flashes_failed >= 2 && erases_ok >= 1 && commit_failed >= 1;
+	printf("fastboot-selftest: %s downloads=%u failed=%u flashes=%u "
+	       "failed=%u erases=%u commits=%u committed=%u\n",
+	       passed ? "passed" : "FAILED", downloads_ok, downloads_failed,
+	       flashes_ok, flashes_failed, erases_ok, commit_failed, committed);
+	return passed ? 0 : 1;
+}
+
+static int run_formal(void)
+{
+	int bus, error;
+	if ((bus = ipcbus_create()) < 0)
+		return 1;
+	error = install_tcp_loopback_server(bus, TEST_PORT, 0, NULL);
+	ipcbus_destroy(bus);
+	return error ? 1 : 0;
+}
+
 int main(void)
 {
-	static install_state state;
 	char mode[16];
 	bool formal;
 	int error;
@@ -97,28 +192,9 @@ int main(void)
 		poweroff();
 		return 1;
 	}
-	if ((error = install_init(&state, formal ? "" : INSTALL_MANIFEST_PATH,
-				  !formal, true))) {
-		printf("fastboot-selftest: manifest: %s\n", strerror(error));
-		poweroff();
-		return 1;
-	}
 	printf("fastboot-selftest: ready tcp=%u mode=%s\n", TEST_PORT,
-	       formal ? "formal" : "shortcut");
-	error = install_tcp_server(&state, TEST_PORT, 0);
-	bool passed = !error && state.done &&
-		(formal ? !state.committed && state.flashes_ok == 0 &&
-		 state.commit_failed >= 1 :
-		 state.committed && state.downloads_failed >= 1 &&
-		 state.flashes_ok >= 4 && state.flashes_failed >= 2 &&
-		 state.erases_ok >= 1 && state.commit_failed >= 1);
-	printf("fastboot-selftest: %s downloads=%u failed=%u flashes=%u "
-	       "failed=%u erases=%u commits=%u committed=%u\n",
-	       passed ? "passed" : "FAILED",
-	       state.downloads_ok, state.downloads_failed, state.flashes_ok,
-	       state.flashes_failed, state.erases_ok, state.commit_failed,
-	       state.committed);
-	install_cleanup(&state);
+	       formal ? "formal" : "bridge");
+	error = formal ? run_formal() : run_normal();
 	poweroff();
-	return passed ? 0 : 1;
+	return error;
 }

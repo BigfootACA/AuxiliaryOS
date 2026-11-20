@@ -9,6 +9,7 @@
 #include <install-stream.h>
 #include <writer.h>
 #include "../../kernel/drivers/usb/gadget/fastboot/fastboot.h"
+#include "bridge.h"
 #include "image.h"
 
 #define INSTALL_MANIFEST_PATH "/etc/fastboot/install.conf"
@@ -44,15 +45,16 @@ typedef struct install_state {
 	unsigned erases_ok, erases_failed, commit_failed;
 	bool test_mode, selftest_control, done;
 	bool authorize_pending, committed;
+	char event_value[512];
 	char last_error[128];
-	fastboot_backend backend;
 } install_state;
 
 int install_init(install_state *, const char *, bool, bool);
 void install_cleanup(install_state *);
-fastboot_backend *install_backend(install_state *);
 void install_drop_download(install_state *);
+int install_handle_event(install_state *, const fastboot_bridge_event *,
+			 const char **value);
 
-int install_tcp_server(install_state *, int, unsigned);
+int install_tcp_loopback_server(int, int, unsigned, const char *);
 
 #endif

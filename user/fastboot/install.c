@@ -296,6 +296,10 @@ static int decode_emit(void *private, uint64_t offset, const uint8_t *data,
 						offset);
 			if (error)
 				return error;
+			if (context->hasher &&
+			    (error = install_stream_hasher_update(
+				     context->hasher, buffer, part)))
+				return -error;
 			if ((error = write_all_at(context->temp_fd, buffer, part,
 						  offset)))
 				return error;
@@ -655,7 +659,8 @@ static int oem(void *private, const char *command, char *value, size_t length)
 			 state->committed ? "committed" : "idle",
 			 state->committed, state->flashes_ok,
 			 state->downloads_failed + state->flashes_failed +
-			 state->erases_failed, state->last_error);
+			 state->erases_failed + state->commit_failed,
+			 state->last_error);
 		return 0;
 	}
 	return EINVAL;
@@ -705,7 +710,8 @@ static int getvar(void *private, const char *name, char *value, size_t length)
 	}
 	if (!strcmp(name, "install-failed")) {
 		snprintf(value, length, "%u", state->downloads_failed +
-			 state->flashes_failed + state->erases_failed);
+			 state->flashes_failed + state->erases_failed +
+			 state->commit_failed);
 		return 0;
 	}
 	if (!strcmp(name, "install-error")) {
@@ -752,17 +758,6 @@ int install_init(install_state *state, const char *manifest_path, bool test_mode
 	if ((error = load_manifest(state, manifest_path)))
 		return error;
 	refresh_allowlist(state);
-	state->backend = (fastboot_backend) {
-		.getvar = getvar,
-		.download_begin = download_begin,
-		.download_data = download_data,
-		.download_end = download_end,
-		.flash = flash,
-		.erase = erase,
-		.reboot = reboot,
-		.oem = oem,
-		.private = state,
-	};
 	return 0;
 }
 
@@ -772,7 +767,45 @@ void install_cleanup(install_state *state)
 	install_drop_download(state);
 }
 
-fastboot_backend *install_backend(install_state *state)
+int install_handle_event(install_state *state, const fastboot_bridge_event *event,
+			 const char **value)
 {
-	return &state->backend;
+	uint64_t size;
+	int error = 0;
+	*value = "";
+	if (!strcmp(event->kind, "getvar")) {
+		error = getvar(state, event->text ?: "", state->event_value,
+			       sizeof(state->event_value));
+		if (!error) *value = state->event_value;
+	} else if (!strcmp(event->kind, "download-begin")) {
+		if (event->data_size != sizeof(size)) {
+			error = EINVAL;
+		} else {
+			memcpy(&size, event->data, sizeof(size));
+			if (event->size != size)
+				error = EINVAL;
+			else
+				error = download_begin(state, size);
+		}
+	} else if (!strcmp(event->kind, "download-data")) {
+		if (event->size != event->data_size)
+			error = EINVAL;
+		else
+			error = download_data(state, event->data, event->data_size);
+	} else if (!strcmp(event->kind, "download-end")) {
+		error = download_end(state);
+	} else if (!strcmp(event->kind, "flash")) {
+		error = flash(state, event->text ?: "");
+	} else if (!strcmp(event->kind, "erase")) {
+		error = erase(state, event->text ?: "");
+	} else if (!strcmp(event->kind, "reboot")) {
+		error = reboot(state, event->text ?: "");
+	} else if (!strcmp(event->kind, "oem")) {
+		error = oem(state, event->text ?: "", state->event_value,
+			    sizeof(state->event_value));
+		if (!error) *value = state->event_value;
+	} else {
+		error = EINVAL;
+	}
+	return error;
 }
