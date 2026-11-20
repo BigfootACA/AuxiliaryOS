@@ -25,6 +25,17 @@ static cJSON*error_json(const char*message){
 	return error;
 }
 
+static int publish_collection(int property,int channel,const cJSON*items){
+	cJSON*value=cJSON_CreateObject();
+	int r;
+	if(!value)return ENOMEM;
+	cJSON_AddItemToObject(value,"Items",cJSON_Duplicate(items,1));
+	r=set_property(property,value);
+	cJSON_Delete(value);
+	(void)channel;
+	return r;
+}
+
 void netd_generation(netd*n){
 	cJSON*value;
 	n->generation++;
@@ -47,17 +58,6 @@ void netd_event(netd*n,const char*kind,const char*path,
 	if(error)cJSON_AddItemToObject(event,"error",error_json(error));
 	if(n->root_events>=0)net_bus_publish(n->root_events,event);
 	cJSON_Delete(event);
-}
-
-static int publish_collection(int property,int channel,const cJSON*items){
-	cJSON*value=cJSON_CreateObject();
-	int r;
-	if(!value)return ENOMEM;
-	cJSON_AddItemToObject(value,"Items",cJSON_Duplicate(items,1));
-	r=set_property(property,value);
-	cJSON_Delete(value);
-	(void)channel;
-	return r;
 }
 
 cJSON*netd_root_state_json(netd*n){

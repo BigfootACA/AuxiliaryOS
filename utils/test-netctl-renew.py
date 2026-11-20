@@ -135,7 +135,11 @@ class Guest(GuestWaitMixin):
             self.console.sendall(f"{command}; echo {marker}:$?\n".encode())
         except TimeoutError:
             send_wait.fail(diagnostics())
-        output = self.wait((marker + r":\d+\r?\n").encode(), start, wait, diagnostics)
+        end = re.search(marker + r":\d+\r?\n", output := self.history[start:].decode(errors="replace"))
+        if not end:
+            output = self.wait((marker + r":\d+\r?\n").encode(), start, wait, diagnostics)
+        else:
+            output = output[:end.end()]
         status = re.search(marker + r":(\d+)\r?\n", output)
         if int(status[1]) != expected_status:
             raise RuntimeError(output)
@@ -166,7 +170,6 @@ class Guest(GuestWaitMixin):
                 self.process.wait()
         self.log.close()
         os.chdir(self.previous_directory)
-
 
 def check_cached_lease(guest, connection, link, generation, lease):
     guest.control("qom-set", {"path": "/objects/hold", "property": "status",

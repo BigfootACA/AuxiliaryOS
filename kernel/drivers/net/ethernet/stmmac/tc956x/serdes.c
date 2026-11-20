@@ -135,13 +135,15 @@ int tc956x_pcs_config(struct tc956x_mac*mac,phy_interface_t interface){
 		if((r=tc956x_pcs_modify(mac,3,0x8000,BIT(15),BIT(15)))!=0)return r;
 		return tc956x_pcs_wait(mac,3,0x8000,BIT(15));
 	}
-	/* Port reset already initialized the PCS; MII reset loses its mode. */
+	/* Port reset initialized the PCS; only SGMII autonegotiates in band. */
 	if((r=tc956x_pcs_modify(mac,31,MII_BMCR,BMCR_ANENABLE,0))!=0)return r;
 	if((r=tc956x_pcs_modify(mac,31,0x8001,14,sgmii||(base2500&&mac->sgmii_plus)?4:0))!=0)return r;
 	if((r=tc956x_pcs_modify(mac,31,0x8000,BIT(9)|BIT(2),
 		sgmii?BIT(9):base2500?BIT(2):0))!=0)return r;
-	return tc956x_pcs_modify(mac,31,MII_BMCR,BMCR_ANENABLE|BMCR_SPEED1000|BMCR_SPEED100,
-		BMCR_FULLDPLX|BMCR_SPEED1000|(sgmii?BMCR_ANENABLE:0));
+	return tc956x_pcs_modify(mac,31,MII_BMCR,
+		BMCR_ANENABLE|BMCR_ANRESTART|BMCR_SPEED1000|BMCR_SPEED100,
+		BMCR_FULLDPLX|BMCR_SPEED1000|(sgmii?
+			BMCR_ANENABLE|BMCR_ANRESTART:0));
 }
 
 int tc956x_port_link(stmmac_priv*priv,int speed){
@@ -152,14 +154,13 @@ int tc956x_port_link(stmmac_priv*priv,int speed){
 	if(r)return r;
 	if(priv->phydev&&priv->phydev->duplex!=DUPLEX_FULL)return ENOTSUP;
 	if((r=tc956x_mac_select(interface,speed,&select,&rate))!=0)return r;
-	if(interface!=mac->interface){
-		if((r=tc956x_control(mac,true,true,MAC_RESET_XPCS))!=0)return r;
-		mac->configured=false;
-		if((r=tc956x_speed(mac,interface,speed))!=0)return r;
-		if((r=tc956x_pma(mac))!=0)return r;
-		if((r=tc956x_control(mac,true,false,MAC_RESET_XPCS))!=0)return r;
-		mac->interface=interface;
-	}
+	/* Reinitialize the PMA and PCS after every physical link recovery. */
+	if((r=tc956x_control(mac,true,true,MAC_RESET_XPCS))!=0)return r;
+	mac->configured=false;
+	if((r=tc956x_speed(mac,interface,speed))!=0)return r;
+	if((r=tc956x_pma(mac))!=0)return r;
+	if((r=tc956x_control(mac,true,false,MAC_RESET_XPCS))!=0)return r;
+	mac->interface=interface;
 	if(!mac->configured){
 		if((r=tc956x_pcs_config(mac,interface))!=0)return r;
 		mac->configured=true;

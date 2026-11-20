@@ -18,6 +18,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
+#include<kernel/task/workqueue.h>
 
 #ifdef __cplusplus
 extern "C"{
@@ -142,6 +143,7 @@ struct net_device{
 	wait_queue tx_wait;
 	/* Driver-controlled backpressure for a full hardware TX ring. */
 	wait_queue tx_ready_wait;
+	work_struct carrier_work;
 	net_device*next;
 	const net_device_ops*ops;
 	struct device*parent;

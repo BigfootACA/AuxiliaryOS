@@ -377,6 +377,7 @@ static int apply_dhcp_state(netd*n,netd_connection*c,int64_t event_id,
 	char path[NETD_PATH_MAX];
 	ipcbus_result result={0};
 	cJSON*state=NULL,*lease=NULL,*old=NULL;
+	netd_link*link;
 	char old_state[24],old_stage[24],old_reason[64];
 	uint64_t old_expire=c->lease_expire_ms;
 	uint64_t old_acquired=c->lease_acquired_ms;
@@ -397,6 +398,15 @@ static int apply_dhcp_state(netd*n,netd_connection*c,int64_t event_id,
 		r=EINVAL;goto done;
 	}
 	id=net_json_i64(lease,"id",0,1,INT64_MAX);
+	/* Lease events can arrive before a pending carrier snapshot. */
+	link=netd_link_find(n,c->link);
+	if(!link||!link->present){r=ENODEV;goto reply;}
+	if((r=netd_link_refresh_carrier(n,link)))goto reply;
+	if(!link->carrier){
+		r=netd_dhcp_link_down(n,c);
+		if(!r)r=ENETDOWN;
+		goto reply;
+	}
 	old=cJSON_Duplicate(c->lease,1);
 	strlcpy(old_state,c->state,sizeof(old_state));
 	strlcpy(old_stage,c->stage,sizeof(old_stage));
@@ -405,7 +415,7 @@ static int apply_dhcp_state(netd*n,netd_connection*c,int64_t event_id,
 	c->lease=cJSON_Duplicate(lease,1);
 	if(!c->lease){c->lease=old;old=NULL;r=ENOMEM;goto done;}
 	c->lease_expire_ms=lease_expiry(c->lease);
-	r=netd_apply_connection(n,c);
+	r=netd_apply_connection(n,c,true);
 	if(r){
 		cJSON_Delete(c->lease);
 		c->lease=old;old=NULL;
@@ -418,6 +428,7 @@ static int apply_dhcp_state(netd*n,netd_connection*c,int64_t event_id,
 		strlcpy(c->stage,old_stage,sizeof(c->stage));
 		strlcpy(c->reason,old_reason,sizeof(c->reason));
 	}
+reply:
 	if(acknowledge)apply_result(n,c,id,!r,r?strerror(r):NULL);
 done:
 	if(r&&c->renew_pending)
@@ -454,4 +465,21 @@ int netd_dhcp_handle_event(netd*n,int bus,ipcbus_view event){
 		netd_reconcile(n);
 	}
 	return 0;
+}
+
+static void dhcp_event(int bus,int sub,const ipcbus_message*msg,void*data){
+	netd*n=data;
+	(void)bus;(void)sub;
+	if(msg->type==IPCBUS_MSG_LOST||msg->type==IPCBUS_MSG_HANGUP){
+		n->dhcp_sub=-1;
+	}else if(msg->type==IPCBUS_MSG_EVENT){
+		netd_dhcp_handle_event(n,msg->bus,msg->value);
+	}
+}
+
+int netd_subscribe_dhcp(netd*n){
+	if(n->dhcp_sub>=0||!n->dhcpd.available)return 0;
+	n->dhcp_sub=ipcbus_subscribe(n->bus,NETD_BUS_PATH"/Dhcp","Events",
+		dhcp_event,n);
+	return n->dhcp_sub<0?(errno==ENOENT?0:errno):0;
 }

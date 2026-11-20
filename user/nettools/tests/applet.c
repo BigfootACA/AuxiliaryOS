@@ -3,8 +3,6 @@
 #include"../nettools.h"
 #include"tests.h"
 
-#define OUTPUT_MAX 65536U
-
 static const char*const expected[]={
 	"arp","arping","bluetoothctl","bluetoothd","dhcpd","dnsd","ftpget",
 	"ftpput","ifconfig","iperf3","ip","iw","modemd","nc","netcat","netctl",
@@ -12,11 +10,11 @@ static const char*const expected[]={
 	"tcp-mass-stress","telnet","telnetd","tftp","wget","whois","wifi-test",
 };
 
-static int capture(char*const argv[],char*out,size_t size){
+static int capture(char*const argv[],char**out,size_t*size){
 	int pipefd[2],status=0;
 	pid_t pid;
-	size_t used=0;
-	bool truncated=false;
+	size_t used=0,allocated=4096;
+	char*buffer;
 	if(pipe(pipefd)<0)return -1;
 	pid=fork();
 	if(pid<0){
@@ -31,23 +29,28 @@ static int capture(char*const argv[],char*out,size_t size){
 		_exit(127);
 	}
 	close(pipefd[1]);
+	buffer=malloc(allocated);
+	if(!buffer){close(pipefd[0]);waitpid(pid,&status,0);return -1;}
 	for(;;){
-		char discard[512];
-		size_t available=size-used-1;
-		ssize_t got=read(pipefd[0],available?out+used:discard,
-			available?:sizeof(discard));
+		ssize_t got;
+		if(used+1==allocated){
+			size_t next=allocated*2;
+			char*grown=realloc(buffer,next);
+			if(!grown)break;
+			buffer=grown;allocated=next;
+		}
+		got=read(pipefd[0],buffer+used,allocated-used-1);
 		if(got<0){
 			if(errno==EINTR)continue;
 			break;
 		}
 		if(!got)break;
-		if(available)used+=(size_t)got;
-		else truncated=true;
+		used+=(size_t)got;
 	}
-	out[used]=0;
+	buffer[used]=0;
 	close(pipefd[0]);
 	while(waitpid(pid,&status,0)<0&&errno==EINTR);
-	if(truncated)return -1;
+	*out=buffer;*size=used+1;
 	return WIFEXITED(status)?WEXITSTATUS(status):128+WTERMSIG(status);
 }
 
@@ -83,33 +86,44 @@ static bool has_duplicate(const char*list){
 }
 
 static int test_manifest(void){
-	static char output[OUTPUT_MAX];
+	char*output=NULL;size_t output_size=0;
 	char*list_argv[]={"/bin/nettools","--list",NULL};
 	struct test_result r={0};
-	int status=capture(list_argv,output,sizeof(output));
+	int status=capture(list_argv,&output,&output_size);
 	test_check(&r,!status,"list applets from the production multicall binary");
-	for(size_t i=0;i<sizeof(expected)/sizeof(expected[0]);i++)
-		test_check(&r,listed(output,expected[i]),
+	for(size_t i=0;i<sizeof(expected)/sizeof(expected[0]);i++){
+		bool found=listed(output,expected[i]);
+		bool duplicate=has_duplicate(output);
+		test_check(&r,!duplicate,
+			"register every applet name exactly once");
+		test_check(&r,found,
 			"include every production applet in the registry");
+	}
 	test_check(&r,!has_duplicate(output),
 		"register every applet name exactly once");
+	free(output);
 	return (int)r.failed;
 }
 
 static int test_invocation(const char*name,bool compare){
-	static char direct[64],direct_out[OUTPUT_MAX],multi_out[OUTPUT_MAX];
+	static char direct[64];
+	char*direct_out=NULL,*multi_out=NULL;
+	size_t direct_size=0,multi_size=0;
 	char*argv_direct[]={direct,"--help",NULL};
 	char*argv_multi[]={"/bin/nettools",(char*)name,"--help",NULL};
-	int a,b;
+	int a,b,ok;
 	snprintf(direct,sizeof(direct),"/bin/%s",name);
-	a=capture(argv_direct,direct_out,sizeof(direct_out));
-	if(!compare)return a>=0;
-	b=capture(argv_multi,multi_out,sizeof(multi_out));
-	return a>=0&&a==b&&!strcmp(direct_out,multi_out);
+	a=capture(argv_direct,&direct_out,&direct_size);
+	if(!compare){free(direct_out);return a>=0;}
+	b=capture(argv_multi,&multi_out,&multi_size);
+	ok=a>=0&&a==b&&direct_size==multi_size&&!memcmp(direct_out,multi_out,direct_size);
+	free(direct_out);free(multi_out);
+	return ok;
 }
 
 int test_applet(void){
-	static char output[OUTPUT_MAX],unknown[64],detail[96];
+	static char unknown[64],detail[96];
+	char*output=NULL;size_t output_size=0;
 	char*unknown_argv[]={"broken-applet",NULL};
 	struct test_result r={0};
 	r.failed+=(unsigned)test_manifest();
@@ -124,8 +138,9 @@ int test_applet(void){
 	}
 	snprintf(unknown,sizeof(unknown),"/bin/%s","not-an-applet");
 	unknown_argv[0]=unknown;
-	test_check(&r,capture(unknown_argv,output,sizeof(output))==127,
+	test_check(&r,capture(unknown_argv,&output,&output_size)==127,
 		"return the standard status for an unknown applet");
+	free(output);
 	printf("nettools applet test: %s\n",r.failed?"failed":"passed");
 	return (int)r.failed;
 }

@@ -925,6 +925,8 @@ int netd_operation_finish(netd*n,netd_connection*connection,
 	ipcbus_writer w;
 	int r;
 	if(connection->operation_prop<0)return 0;
+	if(connection->renew_pending&&connection->kernel_applied)
+		netd_generation(n);
 	value=cJSON_CreateObject();
 	if(!value)return ENOMEM;
 	cJSON_AddStringToObject(value,"epoch",n->epoch);
@@ -1081,7 +1083,27 @@ int netd_withdraw_connection(netd*n,netd_connection*connection){
 	return r;
 }
 
-int netd_apply_connection(netd*n,netd_connection*connection){
+int netd_dhcp_link_down(netd*n,netd_connection*c){
+	int r=0,rr;
+	if(c->renew_pending)
+		r=netd_operation_finish(n,c,"failed",strerror(ENETDOWN));
+	if(c->kernel_applied){
+		rr=netd_withdraw_connection(n,c);
+		if(!rr)c->kernel_applied=false;
+		else if(!r)r=rr;
+	}
+	c->default4=c->default6=false;
+	if(c->dhcp_started){
+		rr=netd_dhcp_stop_client(n,c,false);
+		if(!rr)c->dhcp_started=false;
+		else if(!r)r=rr;
+	}
+	strlcpy(c->state,"configuring",sizeof(c->state));
+	strlcpy(c->stage,"link",sizeof(c->stage));
+	return r;
+}
+
+int netd_apply_connection(netd*n,netd_connection*connection,bool carrier_checked){
 	netd_link*link=netd_link_find(n,connection->link);
 	netd_profile*profile=netd_profile_find(n,connection->profile);
 	cJSON*network;
@@ -1107,6 +1129,11 @@ int netd_apply_connection(netd*n,netd_connection*connection){
 	}
 	network=cJSON_GetObjectItemCaseSensitive(profile->value,"network");
 	dhcp=net_json_bool(network,"dhcp",false);
+	if(dhcp&&!carrier_checked&&link->carrier&&
+	   (r=netd_link_refresh_carrier(n,link)))return r;
+	if(dhcp&&!link->carrier&&(connection->kernel_applied||
+	   connection->dhcp_started||connection->renew_pending))
+		return netd_dhcp_link_down(n,connection);
 	if(cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(network,"addresses")))
 		has_static=true;
 	if(!strcmp(profile->type,"wifi")){
@@ -1159,18 +1186,7 @@ int netd_apply_connection(netd*n,netd_connection*connection){
 		connection->wifi_attempts=0;
 	}
 	/* Static resources do not need a carrier; only DHCP needs the link up. */
-	if(!link->carrier&&dhcp){
-		strlcpy(connection->stage,"link",sizeof(connection->stage));
-		if(connection->kernel_applied)netd_withdraw_connection(n,connection);
-		connection->kernel_applied=false;
-		connection->default4=connection->default6=false;
-		if(connection->dhcp_started){
-			if((r=netd_dhcp_stop_client(n,connection,false)))return r;
-			connection->dhcp_started=false;
-		}
-		strlcpy(connection->state,"configuring",sizeof(connection->state));
-			return 0;
-	}
+	if(!link->carrier&&dhcp)return netd_dhcp_link_down(n,connection);
 	if(!connection->link_configured){
 		if((r=set_link(n,link,network)))return r;
 		connection->link_configured=true;
@@ -1245,7 +1261,7 @@ int netd_reconcile(netd*n){
 			strlcpy(c->reason,"lease expired",sizeof(c->reason));
 			continue;
 		}
-		int rr=netd_apply_connection(n,c);
+		int rr=netd_apply_connection(n,c,false);
 		if(rr&&rr!=ENODEV){
 			r=rr;
 			strlcpy(c->state,"failed",sizeof(c->state));
@@ -1268,7 +1284,7 @@ int netd_reconcile(netd*n){
 			link->inhibited=true;
 		}else if(profile){
 			netd_connection*c=netd_connection_by_link(n,link->id);
-			if(c)(void)netd_apply_connection(n,c);
+			if(c)(void)netd_apply_connection(n,c,false);
 		}
 	}
 	netd_publish_network(n);

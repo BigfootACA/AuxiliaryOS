@@ -148,7 +148,7 @@ if 'driver_selftest=kconf' in cmdline:
     passed = 0 if os.environ.get('FAKE_ZERO_PASSED') else 1
     text += f'kconf self test done: {passed} passed, 0 failed\n'
 elif 'rdinit=/bin/nettools-selftest' in cmdline:
-    text += 'nettools self test done: 9 suites passed, 0 failed\n'
+    text += 'nettools self test done: 10 suites passed, 0 failed\n'
 else:
     text += 'DVFS self test done: 1 passed, 0 failed\n'
     if not os.environ.get('FAKE_MISSING_SUITE'):
@@ -216,7 +216,7 @@ output.write_text(text + 'Powering off\n')
         import json
         result = self.run_runner('nettools')
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn('9 checks, 1 failures', result.stdout)
+        self.assertIn('10 checks, 2 failures', result.stdout)
         self.assertIn('ok   nettools-smp2', result.stdout)
         self.assertIn('ok   nettools:', result.stdout)
         boots = [json.loads(line) for line in self.boots.read_text().splitlines()]

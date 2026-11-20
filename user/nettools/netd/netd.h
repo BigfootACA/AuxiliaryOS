@@ -224,6 +224,7 @@ struct netd{
 	int modems_items,modems_events;
 	int dhcp_state,wifi_items,wifi_events;
 	uint64_t resnapshot_deadline;
+	uint64_t resnapshot_backoff_ms;
 };
 
 extern void netd_generation(netd*n);
@@ -246,11 +247,19 @@ extern netd_connection*netd_connection_by_link(netd*n,const char*link);
 extern netd_profile*netd_profile_find(netd*n,const char*id);
 extern cJSON*netd_profile_for_link(netd*n,netd_link*link);
 extern int netd_link_create_objects(netd*n,netd_link*link);
+#ifdef CONFIG_SELFTEST
+extern void netd_link_test_fail_state_writes(bool fail);
+extern void netd_link_test_fail_state_create(bool fail);
+extern int netd_link_test_publish_state(netd*n,netd_link*link);
+#endif
 extern int netd_profile_create_objects(netd*n,netd_profile*profile);
 extern int netd_connection_create_objects(netd*n,netd_connection*connection);
 extern int netd_snapshot(netd*n);
+extern int netd_subscribe_kernel(netd*n,const char*path);
 extern int netd_reconcile(netd*n);
-extern int netd_apply_connection(netd*n,netd_connection*connection);
+extern int netd_link_refresh_carrier(netd*n,netd_link*link);
+extern int netd_dhcp_link_down(netd*n,netd_connection*connection);
+extern int netd_apply_connection(netd*n,netd_connection*connection,bool carrier_checked);
 extern int netd_manual_connection(netd*n,netd_link*link,cJSON*network,
 	char*operation,size_t size);
 extern int netd_withdraw_connection(netd*n,netd_connection*connection);
@@ -332,6 +341,7 @@ extern int netd_dhcp_renew_client(netd*n,netd_connection*connection);
 extern int netd_connection_renew(netd*n,netd_connection*connection,
 	char*operation,size_t size);
 extern int netd_dhcp_handle_event(netd*n,int bus,ipcbus_view event);
+extern int netd_subscribe_dhcp(netd*n);
 extern int netd_dhcp_server_write(netd*n,ipcbus_writer*w);
 extern cJSON*netd_dhcp_servers_json(netd*n);
 extern int netd_dhcp_configure_server(netd*n,const cJSON*value,int expected,

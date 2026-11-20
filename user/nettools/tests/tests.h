@@ -26,6 +26,7 @@ extern int test_values(void);
 extern int test_profile(void);
 extern int test_service(void);
 extern int test_owner(void);
+extern int test_link(void);
 extern int test_dhcp_client(void);
 extern int test_cli(void);
 extern int test_applet(void);

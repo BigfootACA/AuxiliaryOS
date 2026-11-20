@@ -161,15 +161,18 @@ int netdev_set_up(net_device*dev,bool up){
 
 int netdev_set_carrier(net_device*dev,bool carrier){
 	uintn_t flags;
+	bool changed;
 	if(unlikely(!dev))RET(EINVAL);
 	flags=spinlock_lock_irqsave(&dev->lock);
 	if(!dev->registered){
 		spinlock_unlock_irqrestore(&dev->lock,flags);
 		RET(ENODEV);
 	}
+	changed=!!(dev->flags&NETDEV_F_RUNNING)!=carrier;
 	if(carrier)dev->flags|=NETDEV_F_RUNNING;
 	else dev->flags&=~NETDEV_F_RUNNING;
 	spinlock_unlock_irqrestore(&dev->lock,flags);
+	if(changed)(void)schedule_work(&dev->carrier_work);
 	return 0;
 }
 

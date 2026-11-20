@@ -18,23 +18,6 @@
 #include"../nettools.h"
 #include"netd.h"
 
-static void kernel_event(int bus,int sub,const ipcbus_message*msg,void*data){
-	netd*n=data;
-	(void)bus;(void)sub;
-	if(msg->type==IPCBUS_MSG_EVENT||msg->type==IPCBUS_MSG_LOST)
-		n->resnapshot_deadline=net_now_ms()+50;
-}
-
-static void dhcp_event(int bus,int sub,const ipcbus_message*msg,void*data){
-	netd*n=data;
-	(void)bus;(void)sub;
-	if(msg->type==IPCBUS_MSG_LOST||msg->type==IPCBUS_MSG_HANGUP){
-		n->dhcp_sub=-1;
-	}else if(msg->type==IPCBUS_MSG_EVENT){
-		netd_dhcp_handle_event(n,msg->bus,msg->value);
-	}
-}
-
 static int epoch(char*out,size_t size){
 	uint8_t bytes[16];
 	static const char hex[]="0123456789abcdef";
@@ -104,13 +87,6 @@ static void dhcp_state_publish(netd*n){
 	cJSON_Delete(state);
 }
 
-static int subscribe_dhcp(netd*n){
-	if(n->dhcp_sub>=0||!n->dhcpd.available)return 0;
-	n->dhcp_sub=ipcbus_subscribe(n->bus,NETD_BUS_PATH"/Dhcp","Events",
-		dhcp_event,n);
-	return n->dhcp_sub<0?(errno==ENOENT?0:errno):0;
-}
-
 int netd_main(int argc,char**argv){
 	netd*n;
 	sigset_t signals;
@@ -156,14 +132,12 @@ int netd_main(int argc,char**argv){
 		if(n->profiles[i].summary_prop<0&&
 		   (result=netd_profile_create_objects(n,&n->profiles[i])))goto done;
 	if((result=netd_publish_profiles(n)))goto done;
+	STAGE("kernel events");
+	if((result=netd_subscribe_kernel(n,NETD_KERNEL_BUS)))goto done;
 	STAGE("kernel snapshot");
 	if((result=netd_snapshot(n)))goto done;
 	STAGE("kernel owner");
 	if((result=owner_acquire(n)))goto done;
-	STAGE("kernel events");
-	n->kernel_sub=ipcbus_subscribe(n->bus,NETD_KERNEL_BUS,"Events",
-		kernel_event,n);
-	if(n->kernel_sub<0&&errno!=ENOENT){result=errno;goto done;}
 	STAGE("signals");
 	sigemptyset(&signals);sigaddset(&signals,SIGTERM);sigaddset(&signals,SIGINT);
 	sigprocmask(SIG_BLOCK,&signals,NULL);
@@ -198,14 +172,26 @@ int netd_main(int argc,char**argv){
 		if(fds[0].revents&POLLIN){
 			if(ipcbus_poll(n->bus,0)<0&&errno!=EINTR){result=errno;goto done;}
 			(void)netd_service_poll(n);
-			(void)subscribe_dhcp(n);
+			(void)netd_subscribe_dhcp(n);
 			dhcp_state_publish(n);
 		}
 		netd_owner_reap(n);
 		if(n->resnapshot_deadline&&net_now_ms()>=n->resnapshot_deadline){
 			n->resnapshot_deadline=0;
-			(void)netd_snapshot(n);
-			(void)netd_reconcile(n);
+			r=netd_subscribe_kernel(n,NETD_KERNEL_BUS);
+			if(!r)r=netd_snapshot(n);
+			if(r){
+				uint64_t backoff=n->resnapshot_backoff_ms?
+					MIN(n->resnapshot_backoff_ms*2,1000U):50U;
+				if(!n->resnapshot_backoff_ms)
+					fprintf(stderr,"netd: snapshot refresh failed: %s\n",
+						strerror(r));
+				n->resnapshot_backoff_ms=backoff;
+				n->resnapshot_deadline=net_now_ms()+backoff;
+			}else{
+				n->resnapshot_backoff_ms=0;
+				(void)netd_reconcile(n);
+			}
 		}
 		if(fds[1].revents&POLLIN){
 			struct signalfd_siginfo info;
@@ -220,7 +206,7 @@ int netd_main(int argc,char**argv){
 			(void)netd_wifi_poll(n);
 			(void)netd_reconcile(n);
 			dhcp_state_publish(n);
-			(void)subscribe_dhcp(n);
+			(void)netd_subscribe_dhcp(n);
 			{
 				bool all_ready=n->dhcpd.ready&&n->dnsd.ready;
 				bool settled=all_ready||net_now_ms()>start_deadline;

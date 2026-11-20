@@ -4,6 +4,7 @@
 #define _KERNEL_TESTS_NETWORK_NETWORK_SELFTEST_PRIVATE_H
 
 #include<kernel/core/log.h>
+typedef struct net_device net_device;
 
 #define NETWORK_SELFTEST_CHECK(_failed,_condition,_message) do{ \
 	if(!(_condition)){ \

@@ -439,6 +439,21 @@ static void dnsd_listener_test_init(dnsd*d,uint16_t listener_port,int type,
 	d->nlisteners=1;
 }
 
+static dnsd_tcp_client*tcp_client_ipv4(dnsd*d,const char*source){
+	struct sockaddr_in want={.sin_family=AF_INET},got;
+	socklen_t length;
+	if(inet_pton(AF_INET,source,&want.sin_addr)!=1)return NULL;
+	for(size_t i=0;i<d->ntcp;i++){
+		length=sizeof(got);
+		if(!d->tcp[i].used||d->tcp[i].family!=AF_INET||
+		   getpeername(d->tcp[i].fd,(struct sockaddr*)&got,&length))
+			continue;
+		if(!memcmp(&got.sin_addr,&want.sin_addr,sizeof(want.sin_addr)))
+			return &d->tcp[i];
+	}
+	return NULL;
+}
+
 static __attribute__((noinline)) int test_forwarded_answer(void){
 	static const char upstream_address[]="203.0.113.1";
 	static dnsd d;
@@ -680,6 +695,7 @@ static __attribute__((noinline)) int test_udp_limits(void){
 		struct pollfd ready={.fd=peer,.events=POLLOUT};
 		size_t length=0;
 		ssize_t got=-1;
+		dnsd_tcp_client*revoked=NULL;
 		int alias=loopback_alias(source,true);
 		inet_pton(AF_INET,source,&local.sin_addr);
 		d.links[0].nsubnets=1;
@@ -691,13 +707,14 @@ static __attribute__((noinline)) int test_udp_limits(void){
 		   (connect(peer,(struct sockaddr*)&target,sizeof(target))==0||
 		    errno==EINPROGRESS)&&poll(&ready,1,200)==1){
 			(void)dnsd_listener_data(&d,tcp,POLLIN,net_now_ms());
-			if(d.ntcp&&d.tcp[0].used){
+			revoked=tcp_client_ipv4(&d,source);
+			if(revoked){
 				d.links[0].nsubnets=0;
 				(void)dns_wire_query("large.test",DNS_TYPE_TXT,DNS_CLASS_IN,
 					0x1234,query+2,sizeof(query)-2,&length);
 				query[0]=(uint8_t)(length>>8);query[1]=(uint8_t)length;
 				if(write(peer,query,length+2)==(ssize_t)(length+2)){
-					(void)dnsd_listener_data(&d,d.tcp[0].fd,POLLIN|POLLOUT,
+					(void)dnsd_listener_data(&d,revoked->fd,POLLIN|POLLOUT,
 						net_now_ms());
 					ready.events=POLLIN;
 					if(poll(&ready,1,200)==1)
@@ -705,7 +722,8 @@ static __attribute__((noinline)) int test_udp_limits(void){
 				}
 			}
 		}
-		test_check(&tests,got==0,"L5: close a revoked TCP source without REFUSED");
+		test_check(&tests,revoked&&got==0,
+			"L5: close a revoked TCP source without REFUSED");
 		if(peer>=0)close(peer);
 		if(!alias)(void)loopback_alias(source,false);
 	}

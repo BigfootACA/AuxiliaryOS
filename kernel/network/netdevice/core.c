@@ -101,6 +101,12 @@ static bool name_valid(const char*name,bool allow_pattern){
 	return true;
 }
 
+static void netdev_carrier_work(work_struct*work){
+	net_device*dev=container_of_work(work,net_device,carrier_work);
+	netdev_notify_changed(dev);
+	netdev_event_raise(dev,NETDEV_EVENT_CHANGE,"link");
+}
+
 static int assign_name_locked(net_device*dev){
 	char candidate[NETDEV_NAME_LEN];
 	unsigned number;
@@ -133,6 +139,7 @@ net_device*netdev_alloc(
 	spinlock_init(&dev->lock);
 	spinlock_init(&dev->tx_lock);
 	mutex_init(&dev->lifecycle_lock,"netdev-lifecycle");
+	INIT_WORK(&dev->carrier_work,netdev_carrier_work);
 	dev->tx_wait=(wait_queue)wait_queue_initiator("netdev-tx");
 	dev->tx_ready_wait=(wait_queue)wait_queue_initiator("netdev-tx-ready");
 	strlcpy(dev->name,name,sizeof(dev->name));
@@ -338,6 +345,7 @@ int netdev_unregister(net_device*dev){
 	dev->flags&=~(NETDEV_F_UP|NETDEV_F_RUNNING);
 	spinlock_unlock_irqrestore(&dev->lock,dev_flags);
 	spinlock_unlock_irqrestore(&netdev_lock,registry_flags);
+	(void)cancel_work_sync(&dev->carrier_work);
 	netdev_run_notifiers(dev,NETDEV_NOTIFY_REMOVE);
 	netdev_event_raise(dev,NETDEV_EVENT_REMOVE,"removed");
 	/* Dynamic receive-mode ownership ends with this device registration. */
@@ -359,7 +367,7 @@ int netdev_register_unregister_notifier(netdev_unregister_notifier*notifier){
 	if(unlikely(!notifier||!notifier->notify))RET(EINVAL);
 	flags=spinlock_lock_irqsave(&netdev_lock);
 	for(netdev_unregister_notifier*it=unregister_notifiers;it;it=it->next)
-		if(it==notifier||it->notify==notifier->notify){
+		if(it==notifier){
 			spinlock_unlock_irqrestore(&netdev_lock,flags);
 			RET(EEXIST);
 		}

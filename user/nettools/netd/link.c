@@ -7,9 +7,28 @@
 #include"../nettools.h"
 #include"netd.h"
 
+#ifdef CONFIG_SELFTEST
+static bool test_state_write_failures;
+static bool test_state_create_failures;
+
+void netd_link_test_fail_state_writes(bool fail){
+	test_state_write_failures=fail;
+}
+
+void netd_link_test_fail_state_create(bool fail){
+	test_state_create_failures=fail;
+}
+#endif
+
 static int set_property(int handle,const cJSON*value){
 	ipcbus_writer w;
 	int r;
+#ifdef CONFIG_SELFTEST
+	if(test_state_write_failures){
+		errno=EIO;
+		return EIO;
+	}
+#endif
 	ipcbus_writer_init(&w,NULL,0);
 	r=net_json_write(&w,value);
 	if(!r)r=ipcbus_property_set_writer(handle,&w);
@@ -130,11 +149,21 @@ cJSON*netd_link_state_json(netd*n,netd_link*link){
 
 static int publish_link_state(netd*n,netd_link*link){
 	cJSON*state=netd_link_state_json(n,link);
+	int r;
 	if(!state)return ENOMEM;
-	if(link->state_prop>=0)set_property(link->state_prop,state);
+	if(link->state_prop<0)r=EBADF;
+	else r=set_property(link->state_prop,state);
+	if(!r&&link->events>=0)
+		net_bus_publish(link->events,state);
 	cJSON_Delete(state);
-	return 0;
+	return r;
 }
+
+#ifdef CONFIG_SELFTEST
+int netd_link_test_publish_state(netd*n,netd_link*link){
+	return publish_link_state(n,link);
+}
+#endif
 
 #define LINK_METHOD(_name) \
 static int link_method_##_name(int bus,ipcbus_call*call, \
@@ -149,6 +178,8 @@ LINK_METHOD(Neighbours)
 LINK_METHOD(SetNeighbour)
 LINK_METHOD(DeleteNeighbour)
 
+static void destroy_link_objects(netd*n,netd_link*link);
+
 int netd_link_create_objects(netd*n,netd_link*link){
 	char path[NETD_PATH_MAX];
 	ipcbus_writer w;
@@ -161,14 +192,20 @@ int netd_link_create_objects(netd*n,netd_link*link){
 		IPCBUS_PROP_READONLY,&w,NULL,NULL);
 	ipcbus_writer_fini(&w);
 	if(link->info_prop<0)return errno;
-	if(ipcbus_chmod(link->info_prop,0444)<0)return errno;
+	if(ipcbus_chmod(link->info_prop,0444)<0)goto fail;
+	#ifdef CONFIG_SELFTEST
+	if(test_state_create_failures){
+		errno=EIO;
+		goto fail;
+	}
+	#endif
 	link->state_prop=ipcbus_create_property(n->bus,path,"State",
 		IPCBUS_PROP_READONLY,NULL,NULL,NULL);
-	if(link->state_prop<0)return errno;
-	if(ipcbus_chmod(link->state_prop,0444)<0)return errno;
+	if(link->state_prop<0)goto fail;
+	if(ipcbus_chmod(link->state_prop,0444)<0)goto fail;
 	link->events=ipcbus_create_channel(n->bus,path,"Events");
-	if(link->events<0)return errno;
-	if(ipcbus_chmod(link->events,0444)<0)return errno;
+	if(link->events<0)goto fail;
+	if(ipcbus_chmod(link->events,0444)<0)goto fail;
 	link->set_link=ipcbus_create_method(n->bus,path,"SetLink",
 		link_method_SetLink,link);
 	link->neighbours_call=ipcbus_create_method(n->bus,path,"Neighbours",
@@ -178,12 +215,17 @@ int netd_link_create_objects(netd*n,netd_link*link){
 	link->delete_neighbour=ipcbus_create_method(n->bus,path,"DeleteNeighbour",
 		link_method_DeleteNeighbour,link);
 	if(link->set_link<0||link->neighbours_call<0||link->set_neighbour<0||
-	   link->delete_neighbour<0)return errno;
+	   link->delete_neighbour<0)goto fail;
 	if((r=ipcbus_chmod(link->set_link,0500))||
 	   (r=ipcbus_chmod(link->neighbours_call,0555))||
 	   (r=ipcbus_chmod(link->set_neighbour,0500))||
-	   (r=ipcbus_chmod(link->delete_neighbour,0500)))return r<0?errno:r;
-	return publish_link_state(n,link);
+	   (r=ipcbus_chmod(link->delete_neighbour,0500)))goto fail;
+	if((r=publish_link_state(n,link)))goto fail;
+	return 0;
+	fail:
+	r=errno;
+	destroy_link_objects(n,link);
+	return r;
 }
 
 static void destroy_link_objects(netd*n,netd_link*link){
@@ -259,6 +301,44 @@ static int parse_link(netd*n,ipcbus_view value){
 	return 0;
 }
 
+static void kernel_event(int bus,int sub,const ipcbus_message*msg,void*data){
+	netd*n=data;
+	(void)bus;
+	if(sub!=n->kernel_sub)return;
+	switch(msg->type){
+	case IPCBUS_MSG_HANGUP:
+		n->kernel_sub=-1;
+		ipcbus_close(sub);
+		break;
+	case IPCBUS_MSG_UP:
+	case IPCBUS_MSG_EVENT:
+	case IPCBUS_MSG_LOST:
+		break;
+	default:
+		return;
+	}
+	if(!n->resnapshot_deadline)n->resnapshot_deadline=net_now_ms()+50;
+}
+
+int netd_subscribe_kernel(netd*n,const char*path){
+	if(n->kernel_sub>=0)return 0;
+	n->kernel_sub=ipcbus_subscribe(n->bus,path,"Events",kernel_event,n);
+	return n->kernel_sub<0?errno:0;
+}
+
+int netd_link_refresh_carrier(netd*n,netd_link*link){
+	char path[NETD_PATH_MAX];
+	ipcbus_result result={0};
+	int r=0;
+	snprintf(path,sizeof(path),NETD_KERNEL_BUS"/Links/%s",link->id);
+	if(ipcbus_read_property(n->bus,path,"State",&result)<0)return errno;
+	if(result.status<0)r=-result.status;
+	else if(!ipcbus_view_bool(ipcbus_view_get(result.value,"carrier"),
+		&link->carrier))r=EINVAL;
+	ipcbus_result_release(n->bus,&result);
+	return r;
+}
+
 int netd_snapshot(netd*n){
 	ipcbus_result result={0};
 	ipcbus_shm_ref ref;
@@ -281,7 +361,9 @@ int netd_snapshot(netd*n){
 	for(size_t i=0;i<n->nlinks;i++){
 		netd_link*link=&n->links[i];
 		if(!link->present)continue;
-		if(link->info_prop<0)netd_link_create_objects(n,link);
+		if(link->info_prop<0)r=netd_link_create_objects(n,link);
+		else r=publish_link_state(n,link);
+		if(r)goto unmap;
 	}
 	for(size_t i=0;i<n->nlinks;i++){
 		netd_link*link=&n->links[i];

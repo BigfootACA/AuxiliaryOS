@@ -3,6 +3,7 @@ target-user-nettools-selftest += $(O)/user/nettools/tests/values.c.o
 target-user-nettools-selftest += $(O)/user/nettools/tests/profile.c.o
 target-user-nettools-selftest += $(O)/user/nettools/tests/service.c.o
 target-user-nettools-selftest += $(O)/user/nettools/tests/owner.c.o
+target-user-nettools-selftest += $(O)/user/nettools/tests/link.c.o
 target-user-nettools-selftest += $(O)/user/nettools/tests/dhcp-client.c.o
 target-user-nettools-selftest += $(O)/user/nettools/tests/dhcp-server.c.o
 target-user-nettools-selftest += $(O)/user/nettools/tests/cli.c.o

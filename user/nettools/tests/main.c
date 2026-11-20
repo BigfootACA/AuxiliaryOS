@@ -12,6 +12,7 @@ int main(void){
 		{"profile",test_profile},
 		{"service",test_service},
 		{"owner",test_owner},
+		{"link",test_link},
 		{"dhcp-client",test_dhcp_client},
 		{"cli",test_cli},
 		{"applet",test_applet},

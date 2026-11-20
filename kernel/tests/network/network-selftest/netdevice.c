@@ -30,6 +30,8 @@
 
 typedef struct netdev_test_state{
 	net_device *dev;
+	completion carrier_release;
+	unsigned carrier_changes;
 	unsigned opened;
 	unsigned stopped;
 	unsigned transmitted;
@@ -38,6 +40,22 @@ typedef struct netdev_test_state{
 	size_t transmitted_length;
 	uint8_t transmitted_packet[ETH_ZLEN];
 }netdev_test_state;
+
+static const net_device_ops netdev_test_ops;
+
+static void netdev_test_carrier_changed(net_device*dev){
+	if(dev->ops!=&netdev_test_ops)return;
+	netdev_test_state*state=netdev_priv(dev);
+	(void)wait_for_completion(&state->carrier_release);
+	state->carrier_changes++;
+}
+
+static void netdev_test_unregister(net_device*dev){(void)dev;}
+
+static netdev_unregister_notifier netdev_test_notifier={
+	.notify=netdev_test_unregister,
+	.changed=netdev_test_carrier_changed,
+};
 
 static int netdev_test_open(net_device*dev){
 	((netdev_test_state*)netdev_priv(dev))->opened++;
@@ -118,6 +136,10 @@ int network_selftest_netdevice(void){
 	uint8_t test_peer[ETH_ALEN]={0x02,0,0,0,0,0x42};
 	#define check(condition,message) NETWORK_SELFTEST_CHECK(failed,condition,message)
 	check(
+		netdev_register_unregister_notifier(&netdev_test_notifier)==0,
+		"register a network change notifier"
+	);
+	check(
 		netdev_test_name_rejected("bad name")&&
 		netdev_test_name_rejected("bad/name")&&
 		netdev_test_name_rejected("bad:name")&&
@@ -130,6 +152,7 @@ int network_selftest_netdevice(void){
 	if(dev&&duplicate){
 		state=netdev_priv(dev);
 		state->dev = dev;
+		completion_init(&state->carrier_release,"netdev-test-carrier");
 		dev->type=ARPHRD_ETHER;
 		dev->addr_len=ETH_ALEN;
 		memcpy(dev->dev_addr,(uint8_t[]){0x02,0,0,0,0,0x41},ETH_ALEN);
@@ -153,6 +176,28 @@ int network_selftest_netdevice(void){
 		check(
 			netdev_set_up(dev,true)==0&&state->opened==1,
 			"open an interface"
+		);
+		/* Force the open notification to finish before dropping carrier. */
+		complete_all(&state->carrier_release);
+		flush_workqueue(system_wq);
+		state->carrier_changes=0;
+		check(
+			netdev_set_carrier(dev,false)==0,
+			"drop the carrier"
+		);
+		(void)flush_workqueue(system_wq);
+		check(
+			state->carrier_changes==1,
+			"notify kernel users when the carrier drops"
+		);
+		check(
+			netdev_set_carrier(dev,true)==0,
+			"raise the carrier"
+		);
+		(void)flush_workqueue(system_wq);
+		check(
+			state->carrier_changes==2,
+			"notify kernel users when the carrier returns"
 		);
 		check(netdev_tx_stop(dev)==0,"stop a transmit queue");
 		check(
@@ -629,6 +674,7 @@ int network_selftest_netdevice(void){
 			);
 		}
 	}
+	(void)netdev_unregister_unregister_notifier(&netdev_test_notifier);
 	if(duplicate)netdev_put(duplicate);
 	if(cooked_file)file_unref(cooked_file);
 	if(raw_file)file_unref(raw_file);

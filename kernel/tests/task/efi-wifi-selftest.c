@@ -414,9 +414,9 @@ static bool cancelled_scan_releases_resources(wifi_cancel_reason reason){
 		return false;
 	}
 	bool image_marked=false,station_removed=false,unmapped=false;
-	bool event_closed=false;
+	bool event_closed=false,scan_safe=false;
 	efi_status closed=EFI_SUCCESS;
-	struct efi_image_record*image=(void*)(uintptr_t)1;
+	efi_image_record image={.domain=domain,.state=EFI_IMAGE_DEAD};
 	switch(reason){
 	case WIFI_CANCEL_EVENT:
 		closed=efi_event_close(domain,event);
@@ -424,10 +424,11 @@ static bool cancelled_scan_releases_resources(wifi_cancel_reason reason){
 		break;
 	case WIFI_CANCEL_IMAGE:
 		spinlock_lock(&domain->event_lock);
-		monitor->image_record=image;
+		monitor->image_record=&image;
 		spinlock_unlock(&domain->event_lock);
 		image_marked=true;
-		efi_wifi_image_remove(domain,state,image);
+		scan_safe=efi_dispatcher_ensure(domain)==0;
+		efi_wifi_image_remove(domain,state,&image);
 		break;
 	case WIFI_CANCEL_STATION:
 		efi_wifi_cancel_station(state,station);
@@ -464,6 +465,7 @@ static bool cancelled_scan_releases_resources(wifi_cancel_reason reason){
 	if(reason!=WIFI_CANCEL_BUFFER)status=token->status==EFI_ABORTED;
 	else if(!unmapped||!remap)status=token->status==EFI_NOT_READY;
 	return closed==EFI_SUCCESS&&idle&&released&&unlinked&&status&&
+		(reason!=WIFI_CANCEL_IMAGE||scan_safe)&&
 		(reason!=WIFI_CANCEL_BUFFER||!completion_signaled)&&
 		overlapping_notifiers(domain->mm,page,page+PAGE_SIZE)==pins&&!remap&&
 		(reason!=WIFI_CANCEL_BUFFER||unmapped);
@@ -538,12 +540,13 @@ static bool cancellation_contracts(void){
 		return false;
 	}
 	operation=(efi_wifi_operation){.station=&test_station,.event=operation.event,.has_event=true,.token_pages=pages};
-	struct efi_image_record*image=(void*)(uintptr_t)1;
+	efi_image_record image={.domain=domain,.state=EFI_IMAGE_DEAD};
 	spinlock_lock(&domain->event_lock);
-	operation.event->image_record=image;
+	operation.event->image_record=&image;
 	spinlock_unlock(&domain->event_lock);
+	bool scan_safe=efi_dispatcher_ensure(domain)==0;
 	add_test_operation(state,&operation);
-	efi_wifi_image_remove(domain,state,image);
+	efi_wifi_image_remove(domain,state,&image);
 	bool image_removed=__atomic_load_n(&operation.cancelled,__ATOMIC_ACQUIRE);
 	remove_test_operation(state,&operation);
 	spinlock_lock(&domain->event_lock);
@@ -563,7 +566,7 @@ static bool cancellation_contracts(void){
 	int remap=unmapped?mm_map_pinned(
 		domain->mm,unmap,domain->memory,unmap-mm_pinned_phys(domain->memory),PAGE_SIZE,VM_READ|VM_WRITE
 	):EINVAL;
-	return event_closed&&nic_removed&&image_removed&&buffer_unmapped&&!remap;
+	return event_closed&&nic_removed&&image_removed&&scan_safe&&buffer_unmapped&&!remap;
 }
 
 static bool disconnect_network(void){

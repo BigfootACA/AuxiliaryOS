@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include<sys/stat.h>
+#include<unistd.h>
 #include"../netd/netd.h"
 #include"tests.h"
 
@@ -86,6 +87,22 @@ static int begin_pending_renew(netd*n,netd_connection*c){
 	return 0;
 }
 
+static int test_renew_generation(void){
+	static netd n;
+	struct test_result r={0};
+	netd_connection*c;
+	if(renew_test_init(&n,&c))return 1;
+	n.generation=30;
+	test_check(&r,!begin_pending_renew(&n,c),
+		"create a pending DHCP renewal operation");
+	c->kernel_applied=true;
+	test_check(&r,!netd_operation_finish(&n,c,"done",NULL),
+		"finish the applied DHCP renewal");
+	test_check(&r,n.generation==31,
+		"advance the renewal generation before operation completion");
+	(void)ipcbus_destroy(n.bus);
+	return (int)r.failed;
+}
 static void check_retry(struct test_result*r,netd*n,netd_connection*c,
 	const char*name){
 	char previous[NETD_PATH_MAX],operation[NETD_PATH_MAX];
@@ -118,6 +135,42 @@ static int test_daemon_renew_failure(bool restart){
 	check_retry(&r,&n,c,"allow another Renew after a daemon failure");
 	(void)ipcbus_destroy(n.bus);
 	return (int)r.failed;
+}
+
+static int test_renew_carrier_loss(void){
+	static netd n;
+	struct test_result result={0};
+	netd_connection*connection;
+	if(renew_test_init(&n,&connection))return 1;
+	n.nlinks=n.nprofiles=1;
+	netd_link*link=&n.links[0];
+	strlcpy(link->id,connection->link,sizeof(link->id));
+	link->present=true;
+	strlcpy(connection->profile,"p1",sizeof(connection->profile));
+	strlcpy(n.profiles[0].id,connection->profile,sizeof(n.profiles[0].id));
+	n.profiles[0].value=cJSON_Parse("{\"network\":{\"dhcp\":true,\"dhcp_client\":{\"timeout_ms\":1000}}}");
+	if(!n.profiles[0].value||begin_pending_renew(&n,connection)){
+		test_check(&result,false,"prepare pending renewal for carrier loss");
+		goto done;
+	}
+	connection->kernel_applied=true;
+	char original[NETD_PATH_MAX];
+	strlcpy(original,connection->operation,sizeof(original));
+	test_check(&result,!netd_apply_connection(&n,connection,false)&&!connection->dhcp_started&&
+		!connection->renew_pending&&operation_is(&n,original,"failed"),
+		"carrier loss terminates the running renewal");
+	usleep(1100000);
+	test_check(&result,!netd_apply_connection(&n,connection,false)&&
+		!connection->renew_pending&&operation_is(&n,original,"failed"),
+		"renewal stays terminal beyond the DHCP timeout while carrier is down");
+	link->carrier=true;
+	check_retry(&result,&n,connection,"accept a new renewal after carrier recovery");
+	test_check(&result,operation_is(&n,original,"failed"),
+		"recovery preserves the original renewal result");
+done:
+	cJSON_Delete(n.profiles[0].value);
+	ipcbus_destroy(n.bus);
+	return (int)result.failed;
 }
 
 static int test_dhcp_failure_renew(const char*kind){
@@ -212,6 +265,87 @@ static int test_apply_renew_failure(void){
 		"finish a pending renew as failed after lease apply rollback");
 	check_retry(&r,&n,c,"allow another Renew after lease apply rollback");
 	cJSON_Delete(n.profiles[0].value);
+	(void)ipcbus_destroy(n.bus);
+	return (int)r.failed;
+}
+
+static int set_test_link(netd*n,const netd_link*link,const char*path,bool up){
+	ipcbus_value*args=ipcbus_value_map(),*kernel=ipcbus_value_map();
+	int r;
+	ipcbus_value_set(kernel,"ifindex",ipcbus_value_int(link->kernel.ifindex));
+	ipcbus_value_set(kernel,"incarnation",ipcbus_value_int(link->kernel.incarnation));
+	ipcbus_value_set(args,"kernel",kernel);
+	ipcbus_value_set(args,"up",ipcbus_value_bool(up));
+	r=net_bus_call(n->bus,path,"SetLink",args,NULL);
+	ipcbus_value_free(args);
+	return r;
+}
+
+static int test_carrier_dhcp_batch(bool dhcp_first){
+	static netd n;
+	struct test_result r={0};
+	netd_connection*c;
+	netd_link*link=NULL;
+	cJSON*state=NULL;
+	ipcbus_value*bound=NULL;
+	const char*events_path="/test/netd-carrier-dhcp";
+	char path[NETD_PATH_MAX],client_path[NETD_PATH_MAX];
+	int kernel_events=-1,dhcp_events=-1,client_state=-1;
+	bool restore=false;
+	if(renew_test_init(&n,&c))return 1;
+	n.kernel_sub=n.dhcp_sub=-1;
+	if(netd_snapshot(&n))goto setup_failed;
+	for(size_t i=0;i<n.nlinks;i++)if(!strcmp(n.links[i].kind,"loopback")){
+		link=&n.links[i];break;
+	}
+	if(!link||!link->carrier||!link->admin_up)goto setup_failed;
+	snprintf(path,sizeof(path),NETD_KERNEL_BUS"/Links/%s",link->id);
+	strlcpy(c->link,link->id,sizeof(c->link));
+	strlcpy(c->profile,"p1",sizeof(c->profile));
+	n.nprofiles=1;
+	strlcpy(n.profiles[0].id,c->profile,sizeof(n.profiles[0].id));
+	n.profiles[0].value=cJSON_Parse("{\"network\":{\"dhcp\":true}}");
+	c->kernel_applied=c->default4=!dhcp_first;
+	state=cJSON_Parse("{\"lease\":{\"id\":4,\"address\":\"192.0.2.10\",\"prefix\":24,\"infinite\":true}}");
+	bound=ipcbus_value_map();
+	if(!state||!bound||!n.profiles[0].value)goto setup_failed;
+	snprintf(client_path,sizeof(client_path),NETD_BUS_PATH"/Dhcp/Clients/%s",c->link);
+	client_state=net_bus_property(n.bus,client_path,"State",state);
+	kernel_events=ipcbus_create_channel(n.bus,events_path,"Events");
+	dhcp_events=ipcbus_create_channel(n.bus,NETD_BUS_PATH"/Dhcp","Events");
+	n.dhcpd.available=true;
+	if(client_state<0||kernel_events<0||dhcp_events<0||
+	   netd_subscribe_kernel(&n,events_path)||netd_subscribe_dhcp(&n)||
+	   n.dhcp_sub<0||ipcbus_poll(n.bus,0)<0)goto setup_failed;
+	n.dhcpd.available=false;
+	n.resnapshot_deadline=0;
+	if(set_test_link(&n,link,path,false))goto setup_failed;
+	restore=true;
+	ipcbus_value_set(bound,"kind",ipcbus_value_string("bound"));
+	ipcbus_value_set(bound,"link",ipcbus_value_string(c->link));
+	ipcbus_value_set(bound,"lease_id",ipcbus_value_int(4));
+	if(ipcbus_send_channel(dhcp_first?dhcp_events:kernel_events,dhcp_first?bound:NULL)||
+	   ipcbus_send_channel(dhcp_first?kernel_events:dhcp_events,dhcp_first?NULL:bound))
+		goto setup_failed;
+	test_check(&r,link->carrier&&ipcbus_poll(n.bus,0)==2&&n.resnapshot_deadline,
+		"dispatch the carrier and DHCP events in one poll with a stale snapshot");
+	test_check(&r,!c->link_configured&&!c->ipv6_configured&&
+		!c->lease_applied_id&&!c->kernel_applied&&!c->default4&&!c->dhcp_started,
+		dhcp_first?"DHCP first in the batch cannot configure a down link":
+		"carrier first in the batch withdraws the old lease without reapplying");
+	goto done;
+setup_failed:
+	test_check(&r,false,"prepare the same-batch carrier and DHCP event fixture");
+done:
+	if(restore)test_check(&r,!set_test_link(&n,link,path,true),"restore the test link");
+	cJSON_Delete(c->lease);
+	cJSON_Delete(n.profiles[0].value);
+	cJSON_Delete(state);
+	ipcbus_value_free(bound);
+	for(size_t i=0;i<n.nlinks;i++){
+		cJSON_Delete(n.links[i].addresses);cJSON_Delete(n.links[i].routes);
+		cJSON_Delete(n.links[i].neighbours);cJSON_Delete(n.links[i].ra_dns);
+	}
 	(void)ipcbus_destroy(n.bus);
 	return (int)r.failed;
 }
@@ -469,6 +603,10 @@ int test_service(void){
 	failed+=test_dhcp_failure_renew("nak");
 	failed+=test_dhcp_failure_renew("error");
 	failed+=test_apply_renew_failure();
+	failed+=test_carrier_dhcp_batch(false);
+	failed+=test_carrier_dhcp_batch(true);
+	failed+=test_renew_generation();
+	failed+=test_renew_carrier_loss();
 	failed+=test_lease_validation();
 	failed+=test_route_defaults();
 	failed+=test_mtu_restore();
