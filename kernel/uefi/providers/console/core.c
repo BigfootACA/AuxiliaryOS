@@ -21,7 +21,6 @@ typedef struct console_input_owner{
 	list node;
 	efi_domain*domain;
 	uint64_t endpoint;
-	bool active;
 }console_input_owner;
 
 static list*console_input_owners;
@@ -31,40 +30,18 @@ static spinlock console_owner_lock=spinlock_initiator;
  * devices_lock and provider call_lock are per console state, so two
  * Runtimes can race here. */
 static int console_input_acquire(efi_domain*domain,uint64_t endpoint){
-	bool existing_active=false;
-	bool existing_same=false;
 	console_input_owner*owner=zalloc(sizeof(*owner));
 	if(!owner)return ENOMEM;
 	owner->domain=domain;
 	owner->endpoint=endpoint;
-	owner->active=true;
 	uintn_t flags=spinlock_lock_irqsave(&console_owner_lock);
 	for(list*l=list_first(console_input_owners);l;l=list_next(l)){
 		container_val(existing,l,console_input_owner,node);
 		if(existing->endpoint!=endpoint)continue;
-		if(existing->domain==domain){
-			existing_same=true;
-			spinlock_unlock_irqrestore(&console_owner_lock,flags);
-			free(owner);
-			log_info("EFI ConIn acquire domain=%llx endpoint=%llu same=%d active=%d",
-				(uint64_t)(uintn_t)domain,(unsigned long long)endpoint,
-				existing_same,existing->active);
-			return existing->active?0:EBUSY;
-		}
-		if(existing->active){
-			existing_active=true;
-			spinlock_unlock_irqrestore(&console_owner_lock,flags);
-			free(owner);
-			log_info("EFI ConIn acquire domain=%llx endpoint=%llu busy active=%d",
-				(uint64_t)(uintn_t)domain,(unsigned long long)endpoint,
-				existing_active);
-			return EBUSY;
-		}
-		existing->domain=domain;
-		existing->active=true;
+		int r=existing->domain==domain?0:EBUSY;
 		spinlock_unlock_irqrestore(&console_owner_lock,flags);
 		free(owner);
-		return 0;
+		return r;
 	}
 	list_obj_add(&console_input_owners,&owner->node);
 	spinlock_unlock_irqrestore(&console_owner_lock,flags);
@@ -78,7 +55,6 @@ static void console_input_release(efi_domain*domain,uint64_t endpoint){
 		container_val(owner,l,console_input_owner,node);
 		l=list_next(l);
 		if(owner->domain==domain&&owner->endpoint==endpoint){
-			owner->active=false;
 			list_obj_strip(&console_input_owners,&owner->node);
 			free(owner);
 		}
@@ -93,7 +69,6 @@ static void console_input_release_endpoint(uint64_t endpoint){
 		container_val(owner,l,console_input_owner,node);
 		l=list_next(l);
 		if(owner->endpoint==endpoint){
-			owner->active=false;
 			list_obj_strip(&console_input_owners,&owner->node);
 			free(owner);
 		}
