@@ -318,7 +318,7 @@ int ext_file_write(
 	ext_super*sb=ext_file_super(fo);
 	ext_node*node=ext_file_node(fo);
 	fscrypt_inode_info*key=NULL;
-	uint64_t offset,physical;
+	uint64_t offset,physical,end;
 	struct encrypted_extent_run runs[4];
 	uint64_t pending_physical=0,pending_count=0;
 	uint32_t pending_logical=0;
@@ -346,17 +346,26 @@ int ext_file_write(
 	}
 	if((r=ext_crypt_prepare(node,true,&key)))goto out;
 	if(!len)goto out;
-	if(unlikely((r=ext_txn_begin(sb))!=0))goto out;
-	tx=true;
-	old_size=node->size,old_map_blocks=node->map_blocks;
-	old_sectors=node->sectors;
-	memcpy(old_block,node->block,sizeof(old_block));
 	offset=(uint64_t)start;
 	if(unlikely((uint64_t)len>UINT64_MAX-offset)){
 		r=EFBIG;
 		goto out;
 	}
-	if((r=ext_zero_eof_gap(node,key,offset)))goto out;
+	end=offset+len;
+	{
+		uint64_t need=(end+sb->block_size-1)/sb->block_size-
+			offset/sb->block_size;
+		if(unlikely(need+2>sb->free_blocks)){
+			r=ENOSPC;
+			goto out;
+		}
+	}
+	if(unlikely((r=ext_txn_begin(sb))!=0))goto out;
+	tx=true;
+	old_size=node->size,old_map_blocks=node->map_blocks;
+	old_sectors=node->sectors;
+	memcpy(old_block,node->block,sizeof(old_block));
+	if(unlikely((r=ext_zero_eof_gap(node,key,offset))!=0))goto out;
 	while(total<len){
 		inside=(size_t)(offset%sb->block_size);
 		chunk=MIN(len-total,(size_t)sb->block_size-inside);
@@ -415,7 +424,7 @@ out:
 			r=ext_txn_commit(sb);
 			if(r)tx_failed=true;
 		}else{
-			ext_txn_abort(sb);
+			ext_txn_abort(sb,r);
 			tx_failed=true;
 		}
 	}
@@ -524,7 +533,7 @@ out:
 			r=ext_txn_commit(sb);
 			if(r)tx_failed=true;
 		}else{
-			ext_txn_abort(sb);
+			ext_txn_abort(sb,r);
 			tx_failed=true;
 		}
 	}

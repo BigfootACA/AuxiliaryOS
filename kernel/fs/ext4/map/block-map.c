@@ -442,10 +442,12 @@ static int extent_map(ext_node*node,uint32_t logical,bool create,fscrypt_inode_i
 	uint8_t root[60];
 	uint64_t block;
 	int r;
+	if(create){
+		ext_extent_root_load(node,root);
+		if(unlikely(ext_get_le16(root+6)!=0))RET(ENOTSUP);
+	}
 	if(unlikely((r=extent_lookup(node,logical,out,unwritten))!=0))RET(r);
 	if(*out||!create)return 0;
-	ext_extent_root_load(node,root);
-	if(unlikely(ext_get_le16(root+6)!=0))RET(ENOTSUP);
 	if((r=block_alloc(node->sb,&block,node,logical,key,init)))return r;
 	node_add_sector(node);
 	if(unlikely((r=extent_insert_root(node,logical,block,key!=NULL))!=0)){

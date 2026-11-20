@@ -475,6 +475,10 @@ int ext_symlink_cb(file*parent,file**out,const char*name,const char*target,const
 		r=ENOKEY;
 		goto done;
 	}
+	if(unlikely(sb->free_inodes<1||sb->free_blocks==0)){
+		r=ENOSPC;
+		goto done;
+	}
 	if(unlikely((r=ext_txn_begin(sb))!=0))goto done;
 	tx=true;
 	r=ext_dir_find(dir,name,&found);
@@ -504,7 +508,7 @@ done:
 	if(node)ext_node_unref_locked(node);
 	if(tx){
 		if(!r)r=ext_txn_commit(sb);
-		else ext_txn_abort(sb);
+		else ext_txn_abort(sb,r);
 	}
 	mutex_unlock(&sb->lock);
 	return r;
@@ -640,6 +644,10 @@ int ext_create_cb(file*parent,file**out,const char*name,file_flag flag,const fil
 		r=ENOKEY;
 		goto done;
 	}
+	if(unlikely(sb->free_inodes<1||sb->free_blocks==0)){
+		r=ENOSPC;
+		goto done;
+	}
 	if(unlikely((r=ext_txn_begin(sb))!=0))goto done;
 	tx=true;
 	r=ext_dir_find(dir,name,&found);
@@ -677,7 +685,7 @@ done:
 	if(node)ext_node_unref_locked(node);
 	if(tx){
 		if(!r)r=ext_txn_commit(sb);
-		else ext_txn_abort(sb);
+		else ext_txn_abort(sb,r);
 	}
 	mutex_unlock(&sb->lock);
 	return r;

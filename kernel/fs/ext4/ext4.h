@@ -413,7 +413,7 @@ extern int ext_journal_replay(ext_super*sb);
 extern void ext_journal_release(ext_super*sb);
 extern int ext_txn_begin(ext_super*sb);
 extern int ext_txn_commit(ext_super*sb);
-extern void ext_txn_abort(ext_super*sb);
+extern void ext_txn_abort(ext_super*sb,int error);
 extern int ext_quota_open(ext_super*sb);
 extern void ext_quota_release(ext_super*sb);
 extern int ext_quota_account(ext_node*node,int64_t inodes,int64_t bytes);

@@ -14,7 +14,7 @@ static int ext_close_cb(file*fo){
 	ext_node_unref_locked(node);
 	if(sb&&!sb->read_only){
 		if(!r)r=ext_txn_commit(sb);
-		else ext_txn_abort(sb);
+		else ext_txn_abort(sb,r);
 	}
 	if(sb)mutex_unlock(&sb->lock);
 	return r;
@@ -91,7 +91,7 @@ static int ext_remove_cb(file*fo){
 out:
 	if(tx){
 		if(!r)r=ext_txn_commit(sb);
-		else ext_txn_abort(sb);
+		else ext_txn_abort(sb,r);
 	}
 	mutex_unlock(&sb->lock);
 	return r;
@@ -267,7 +267,7 @@ out:
 	}
 	if(tx){
 		if(!r)r=ext_txn_commit(sb);
-		else ext_txn_abort(sb);
+		else ext_txn_abort(sb,r);
 	}
 	mutex_unlock(&sb->lock);
 	if(old_parent_file)file_unref(old_parent_file);

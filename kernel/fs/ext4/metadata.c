@@ -626,7 +626,7 @@ free_raw:
 out:
 	if(tx){
 		if(!r)r=ext_txn_commit(sb);
-		else ext_txn_abort(sb);
+		else ext_txn_abort(sb,r);
 	}
 	mutex_unlock(&sb->lock);
 	return r;

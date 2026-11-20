@@ -229,7 +229,8 @@ static int replay_add_revoke(replay_state*state,uint64_t block,uint32_t sequence
 static bool replay_revoked(const replay_state*state,uint64_t block,
 uint32_t sequence){
 	for(size_t i=0;i<state->revoke_count;i++)
-		if(state->revoked[i].block==block&&state->revoked[i].sequence>sequence)
+		if(state->revoked[i].block==block&&
+			(int32_t)(state->revoked[i].sequence-sequence)>0)
 			return true;
 	return false;
 }
@@ -446,7 +447,7 @@ int ext_txn_commit(ext_super*sb){
 	int r=0;
 	if(unlikely(!sb||!sb->txn_depth))RET(EINVAL);
 	if(unlikely(sb->txn_failed)){
-		ext_txn_clear(sb);
+		if(!--sb->txn_depth)ext_txn_clear(sb);
 		RET(EIO);
 	}
 	if(--sb->txn_depth)return 0;
@@ -459,11 +460,17 @@ int ext_txn_commit(ext_super*sb){
 	return r;
 }
 
-void ext_txn_abort(ext_super*sb){
+static bool ext_txn_fatal(int error){
+	return error==EIO||error==ESTALE||error==ENOMEDIUM;
+}
+
+void ext_txn_abort(ext_super*sb,int error){
 	if(unlikely(!sb||!sb->txn_depth))return;
-	sb->txn_failed=true;
-	sb->read_only=true;
-	sb->read_only_reason="transaction aborted after an I/O error";
+	if(ext_txn_fatal(error)){
+		sb->txn_failed=true;
+		sb->read_only=true;
+		sb->read_only_reason="transaction aborted after an I/O error";
+	}
 	if(!--sb->txn_depth){
 		ext_txn_clear(sb);
 	}

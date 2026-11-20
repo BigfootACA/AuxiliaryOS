@@ -141,14 +141,16 @@ def main():
         journal_block(extents, 0) * block_size:
         (journal_block(extents, 0) + 1) * block_size
     ]
-    sequence = be32(journal0, 24)
+    sequence = 0xffffffff
+    sequence_b = 1
+    sequence_c = 2
     marker_a = bytearray(block_size)
     marker_c = bytearray(block_size)
     marker_a[0:16] = b"REVOKE-A-OLDER!!"
     marker_c[0:16] = b"REVOKE-C-LATEST!"
     write_descriptor(data, extents, 1, home, marker_a, sequence, block_size)
-    write_revoke(data, extents, 4, home, sequence + 1, block_size)
-    write_descriptor(data, extents, 6, home, marker_c, sequence + 2, block_size)
+    write_revoke(data, extents, 4, home, sequence_b, block_size)
+    write_descriptor(data, extents, 6, home, marker_c, sequence_c, block_size)
     put_be32(journal0, 24, sequence)
     put_be32(journal0, 28, 1)
     data[journal_block(extents, 0) * block_size:

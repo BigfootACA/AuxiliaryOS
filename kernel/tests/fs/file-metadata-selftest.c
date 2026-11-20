@@ -838,13 +838,76 @@ static void ext_abort_suite(void){
 		"create ext transaction-abort file"))goto out;
 	sb=mount->fs->userdata;
 	if(!check(sb&&ext_txn_begin(sb)==0,"begin ext transaction-abort fixture"))goto out;
-	ext_txn_abort(sb);
+	ext_txn_abort(sb,EIO);
 	check(file_pwrite(fo,0,"x",1)==EIO,
 		"an aborted ext transaction poisons later writes");
 	check(file_get_size(fo,&size)==EIO,
 		"an aborted ext transaction poisons stale size reads");
 	check(file_get_metadata(fo,&metadata)==EIO,
 		"an aborted ext transaction poisons stale metadata reads");
+out:
+	if(fo)file_unref(fo);
+	if(mount)mount_close(mount);
+	if(disk)fat_test_disk_destroy(disk);
+	free(mount);
+	free(disk);
+}
+
+static void ext_expected_error_suite(void){
+	fat_test_disk*disk=malloc(sizeof(*disk));
+	fat_test_mount*mount=malloc(sizeof(*mount));
+	file*fo=NULL;
+	ext_super*sb;
+	uint64_t free_blocks;
+	if(!disk||!mount)goto out;
+	if(!check(ext_image(disk,256)==0,"initialize ext expected-error fixture"))goto out;
+	if(!check(mount_open(&ext4_driver,&disk->disk,mount,"rw")==0,
+		"mount ext expected-error fixture"))goto out;
+	check(file_create(mount->root,&fo,"exists",FILE_RW,0666)==0,
+		"create the ext EEXIST fixture");
+	if(fo)file_unref(fo),fo=NULL;
+	check(file_create(mount->root,&fo,"exists",FILE_RW,0666)==EEXIST,
+		"EEXIST aborts only the failed transaction");
+	if(fo)file_unref(fo),fo=NULL;
+	check(file_create(mount->root,&fo,"after-exists",FILE_RW,0666)==0,
+		"the mount remains writable after EEXIST");
+	sb=mount->fs->userdata;
+	if(!check(sb!=NULL,"find the ext expected-error superblock"))goto out;
+	check(ext_txn_begin(sb)==0,"begin an expected-error transaction");
+	ext_txn_abort(sb,ENOSPC);
+	check(!sb->txn_failed&&!sb->read_only,
+		"ENOSPC does not poison the mounted filesystem");
+	if(fo)file_unref(fo),fo=NULL;
+	if(!check(file_create(mount->root,&fo,"after-enospc",FILE_RW,0666)==0,
+		"create after the expected-error abort"))goto out;
+	free_blocks=sb->free_blocks;
+	sb->free_blocks=0;
+	check(file_pwrite(fo,0,"x",1)==ENOSPC,
+		"file writes preflight ENOSPC without entering a transaction");
+	sb->free_blocks=free_blocks;
+	check(file_pwrite(fo,0,"x",1)==0,
+		"the mount remains writable after ENOSPC");
+	{
+		ext_node*node=ext_file_node(fo);
+		uint32_t saved_block[EXT_N_BLOCKS],saved_flags=node?node->flags:0;
+		uint64_t physical=0;
+		bool unwritten=false;
+		int depth_error=EIO;
+		if(node){
+			memcpy(saved_block,node->block,sizeof(saved_block));
+			memzero(node->block,sizeof(node->block));
+			node->block[0]=EXT_EXT_MAGIC;
+			node->block[1]=4U|(1U<<16);
+			node->flags|=EXT_EXTENTS_FL;
+		}
+		if(node)depth_error=ext_map_block(node,0,true,&physical,&unwritten);
+		check(depth_error==ENOTSUP||depth_error==EIO,
+			"deep extent trees reject writes before mapping");
+		if(node){
+			memcpy(node->block,saved_block,sizeof(saved_block));
+			node->flags=saved_flags;
+		}
+	}
 out:
 	if(fo)file_unref(fo);
 	if(mount)mount_close(mount);
@@ -874,6 +937,7 @@ static int metadata_selftest(void){
 	check(!ext_suite(128,0),"allocate ext metadata fixture");
 	check(!ext_suite(256,0),"allocate extended ext metadata fixture");
 	ext_create_owner_suite();
+	ext_expected_error_suite();
 	ext_abort_suite();
 	log_info("file metadata self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
