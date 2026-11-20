@@ -10,12 +10,15 @@ import struct
 import subprocess
 import sys
 import time
+import traceback
 
 GUEST_PORT = 5554
 SYSTEM_GUID = "11111111-1111-1111-1111-111111111111"
 USERDATA_GUID = "22222222-2222-2222-2222-222222222222"
 SMALL_GUID = "33333333-3333-3333-3333-333333333333"
 HOLES_GUID = "44444444-4444-4444-4444-444444444444"
+WEIRD_GUID = "55555555-5555-5555-5555-555555555555"
+WEIRD_TYPE = "a11d2a7c-d82a-4c2f-8a01-1805240e6626"
 DISK_SIZE = 128 << 20
 
 
@@ -51,22 +54,28 @@ def create_disk(path):
         "start=100480,size=128,name=persist\n"
         "start=100608,size=128,name=rpmb\n"
         "start=100736,size=128,name=holes\n"
+        "start=100864,size=128,name=weird\n"
     )
     must_run(["sfdisk", "--quiet", "--no-reread", "--wipe", "always",
               "--label", "gpt", path], input_data=table.encode())
     for number, guid in ((1, SYSTEM_GUID), (2, USERDATA_GUID),
-                         (3, SMALL_GUID), (6, HOLES_GUID)):
+                         (3, SMALL_GUID), (6, HOLES_GUID),
+                         (7, WEIRD_GUID)):
         must_run(["sfdisk", "--quiet", "--no-reread", "--part-uuid", path,
                   str(number), guid])
+    must_run(["sfdisk", "--quiet", "--no-reread", "--part-type", path,
+              "7", WEIRD_TYPE])
 
 
 def make_images(root):
     system = root / "system.raw"
     userdata = root / "userdata.raw"
     too_large = root / "too-large.raw"
+    large = root / "userdata.large.raw"
     system.write_bytes(pattern(128 << 10, 3))
     userdata.write_bytes(pattern(64 << 10, 9))
     too_large.write_bytes(pattern(1 << 20, 17))
+    large.write_bytes(pattern(4 << 20, 23))
     sparse = root / "system.sparse"
     must_run(["img2simg", system, sparse, "4096"])
     zstd = root / "userdata.zst"
@@ -86,11 +95,16 @@ def make_images(root):
         struct.pack("<HHII", 0xcac1, 0, 1, 12 + 4096) +
         pattern(4096, 43) + struct.pack("<HHII", 0xcac3, 0, 1, 12) +
         struct.pack("<HHII", 0xcac2, 0, 2, 16) + b"\xbb" * 4)
+    trailing = {}
+    for name, compressed in (("zstd", zstd), ("lz4", lz4), ("xz", xz)):
+        trailing[name] = root / f"userdata.{name}.trailing"
+        trailing[name].write_bytes(compressed.read_bytes() + b"trailing")
     return {
         "system": system, "userdata": userdata, "too_large": too_large,
+        "large": large,
         "sparse": sparse, "zstd": zstd, "lz4": lz4, "xz": xz,
         "malformed": malformed, "holes_base": holes_base,
-        "holes_sparse": holes_sparse,
+        "holes_sparse": holes_sparse, "trailing": trailing,
     }
 
 
@@ -114,7 +128,8 @@ def qemu_command(args, disk, log, port, formal=False):
     machine = args.machine or os.environ.get("QEMU_MACHINE") or \
         "virt,virtualization=off"
     append = ("loglevel=6 rdinit=/bin/fastboot-selftest "
-              "fastboot_loopback_test=1 install_mode=fastboot")
+              "fastboot_loopback_test=1 install_mode=fastboot "
+              "fastboot_bridge_timeout_ms=1500")
     if formal:
         append += " fastboot_selftest_mode=formal"
     return [
@@ -152,6 +167,94 @@ def probe_disconnect(port):
         pass
 
 
+def wait_listener(port, timeout=15):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            sock = socket.create_connection(("127.0.0.1", port), timeout=2)
+            sock.sendall(b"FB01")
+            if sock.recv(4) == b"FB01":
+                sock.close()
+                return
+            sock.close()
+        except OSError:
+            pass
+        time.sleep(0.1)
+    raise RuntimeError("fastboot TCP listener did not become ready")
+
+
+def wire_recv(sock):
+    header = b""
+    while len(header) < 8:
+        part = sock.recv(8 - len(header))
+        if not part:
+            raise RuntimeError("fastboot TCP connection closed")
+        header += part
+    length = struct.unpack(">Q", header)[0]
+    data = b""
+    while len(data) < length:
+        part = sock.recv(length - len(data))
+        if not part:
+            raise RuntimeError("fastboot TCP packet truncated")
+        data += part
+    return data.decode(errors="replace")
+
+
+def wire_send(sock, text):
+    data = text.encode() if isinstance(text, str) else text
+    sock.sendall(struct.pack(">Q", len(data)) + data)
+
+
+def wire_open(port):
+    sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+    sock.sendall(b"FB01")
+    if sock.recv(4) != b"FB01":
+        raise RuntimeError("fastboot TCP handshake failed")
+    sock.settimeout(5)
+    return sock
+
+
+def wait_not_downloading(args, port):
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        if getvar(args, port, "install-state") != "download":
+            return
+        time.sleep(0.2)
+    raise RuntimeError("download state did not recover after abort")
+
+
+def network_regressions(args, port):
+    sock = wire_open(port)
+    wire_send(sock, "download:00004000")
+    if not wire_recv(sock).startswith("DATA"):
+        raise RuntimeError("download begin was not accepted")
+    sock.close()
+    wait_not_downloading(args, port)
+
+    sock = wire_open(port)
+    wire_send(sock, "download:00000004")
+    if not wire_recv(sock).startswith("DATA"):
+        raise RuntimeError("short download begin was not accepted")
+    wire_send(sock, b"12345")
+    sock.close()
+    wait_not_downloading(args, port)
+
+    sock = wire_open(port)
+    wire_send(sock, "download:10000001")
+    if not wire_recv(sock).startswith("FAIL"):
+        raise RuntimeError("oversized download begin was accepted")
+    wire_send(sock, "getvar:version")
+    if not wire_recv(sock).startswith("OKAY"):
+        raise RuntimeError("connection lost after rejected download begin")
+    sock.close()
+
+    stalled = socket.create_connection(("127.0.0.1", port), timeout=5)
+    stalled.sendall(b"FB")
+    if "0.4" not in fastboot(args, port, "getvar", "version"):
+        raise RuntimeError("listener did not survive a stalled handshake")
+    stalled.close()
+
+
 def fastboot(args, port, *command, expect=0, timeout=120):
     command = tuple(str(item) for item in command)
     result = run([args.fastboot, "-s", f"tcp:127.0.0.1:{port}", *command],
@@ -177,6 +280,8 @@ def getvar(args, port, name):
 def initial_install_sequence(args, port):
     manifest = Path(__file__).resolve().parent.parent / \
         "tests/fastboot/install.conf"
+    bad_manifest = Path(__file__).resolve().parent.parent / \
+        "tests/fastboot/install-bad-guid.conf"
 
     if "aux" not in fastboot(args, port, "getvar", "product"):
         raise RuntimeError("product stayed unavailable across CLI sessions")
@@ -187,6 +292,8 @@ def initial_install_sequence(args, port):
         raise RuntimeError("install-failed did not count a rejected commit")
     if not getvar(args, port, "install-error"):
         raise RuntimeError("install-error did not retain the last failure")
+    fastboot(args, port, "stage", bad_manifest)
+    fastboot(args, port, "oem", "install-manifest", expect=1)
     fastboot(args, port, "stage", manifest)
     fastboot(args, port, "oem", "install-manifest")
 
@@ -213,6 +320,17 @@ def command_plan(args, images, port):
     fastboot(args, port, "flash", "holes", images["holes_base"])
     fastboot(args, port, "oem", "sha256", digest(images["holes_sparse"]))
     fastboot(args, port, "flash", "holes", images["holes_sparse"])
+    flashes = int(getvar(args, port, "install-flashes"))
+    fastboot(args, port, "oem", "test-delay", "3000")
+    fastboot(args, port, "oem", "sha256", digest(images["holes_base"]))
+    timed_out = fastboot(args, port, "flash", "holes", images["holes_base"],
+                         expect=1)
+    if "target state unknown" not in timed_out:
+        raise RuntimeError(f"flash timeout did not report target state: {timed_out}")
+    time.sleep(4)
+    if int(getvar(args, port, "install-flashes")) != flashes + 1:
+        raise RuntimeError("slow flash did not finish after the bridge timeout")
+    fastboot(args, port, "getvar", "version")
     for image, partition in ((images["sparse"], "system"),
                              (images["zstd"], "userdata")):
         fastboot(args, port, "oem", "sha256", digest(image))
@@ -221,9 +339,25 @@ def command_plan(args, images, port):
     fastboot(args, port, "flash", "system", images["sparse"], expect=1)
     fastboot(args, port, "oem", "sha256", digest(images["lz4"]))
     fastboot(args, port, "flash", "userdata", images["lz4"])
+    for compressed in images["trailing"].values():
+        fastboot(args, port, "oem", "sha256", digest(compressed))
+        fastboot(args, port, "flash", "userdata", compressed, expect=1)
     fastboot(args, port, "erase", "small")
+    failed = fastboot(args, port, "erase", "weird", expect=1)
+    if "policy" not in failed:
+        raise RuntimeError(f"erase policy reason missing: {failed}")
+    if "policy" not in getvar(args, port, "install-error"):
+        raise RuntimeError("protected type GUID erase did not report policy")
+    fastboot(args, port, "oem", "sha256", digest(images["holes_base"]))
+    failed = fastboot(args, port, "flash", "weird", images["holes_base"],
+                      expect=1)
+    if "policy" not in failed:
+        raise RuntimeError(f"flash policy reason missing: {failed}")
+    if "policy" not in getvar(args, port, "install-error"):
+        raise RuntimeError("protected type GUID flash did not report policy")
     fastboot(args, port, "oem", "sha256", digest(images["xz"]))
     fastboot(args, port, "flash", "userdata", images["xz"])
+    fastboot(args, port, "flash", "userdata", images["large"])
     fastboot(args, port, "flash", "persist", images["system"], expect=1)
     fastboot(args, port, "flash", "small", images["too_large"], expect=1)
     fastboot(args, port, "flash", "system", images["malformed"], expect=1)
@@ -252,6 +386,7 @@ def run_formal(args, work):
     )
     try:
         wait_ready(process, log)
+        wait_listener(port)
         probe_disconnect(port)
         if "mode=formal" not in log.read_text(errors="replace"):
             raise RuntimeError("guest did not enter formal mode")
@@ -297,7 +432,9 @@ def main():
     )
     try:
         wait_ready(process, log)
+        wait_listener(port)
         probe_disconnect(port)
+        network_regressions(args, port)
         command_plan(args, images, port)
         try:
             process.wait(timeout=60)
@@ -307,7 +444,7 @@ def main():
         if "fastboot-selftest: passed" not in text:
             raise RuntimeError(f"guest selftest did not pass:\n{text[-6000:]}")
         verify_partition(disk, 2048, images["system"].read_bytes())
-        verify_partition(disk, 51200, images["userdata"].read_bytes())
+        verify_partition(disk, 51200, images["large"].read_bytes())
         run_formal(args, args.work)
         print("fastboot image transfer: sparse/compressed writes and formal "
               "mode rejection verified")
@@ -326,4 +463,5 @@ if __name__ == "__main__":
         main()
     except Exception as error:
         print(f"FAIL: {error}", file=sys.stderr)
+        traceback.print_exc()
         sys.exit(1)

@@ -9,11 +9,19 @@
 
 static int reply(fastboot_session *s, const char *prefix, const char *text)
 {
-	char response[256];
+	char response[FASTBOOT_REPLY_MAX];
 	int n = snprintf(response, sizeof(response), "%s%s", prefix, text ?: "");
 	if (n < 0 || (size_t)n >= sizeof(response))
 		return EOVERFLOW;
 	return s->reply(s->reply_private, response, (size_t)n);
+}
+
+static const char *detail(fastboot_session *s, int error)
+{
+	const char *text = NULL;
+	if (s->backend->last_error)
+		text = s->backend->last_error(s->backend->private);
+	return text && text[0] ? text : strerror(error);
 }
 
 static int hex_digit(char c)
@@ -60,6 +68,47 @@ void fastboot_session_authorize(fastboot_session *s,
 	s->allowlist_set = true;
 }
 
+void fastboot_session_abort(fastboot_session *s)
+{
+	bool downloading;
+	if (!s)
+		return;
+	downloading = s->downloading;
+	s->downloading = false;
+	s->ready = false;
+	s->expected = 0;
+	s->received = 0;
+	s->partition[0] = 0;
+	if (downloading && s->backend && s->backend->download_abort)
+		(void)s->backend->download_abort(s->backend->private);
+}
+
+void fastboot_session_clear(fastboot_session *s)
+{
+	if (!s)
+		return;
+	s->allowlist = NULL;
+	s->allowlist_count = 0;
+	s->allowlist_set = false;
+	s->downloading = false;
+	s->ready = false;
+	s->expected = 0;
+	s->received = 0;
+	s->partition[0] = 0;
+}
+
+bool fastboot_session_partition_allowed(fastboot_session *s, const char *name)
+{
+	bool allowed;
+	if (s->lock)
+		s->lock(s->lock_private);
+	allowed = s->allowlist_set &&
+		fastboot_partition_allowed(name, s->allowlist, s->allowlist_count);
+	if (s->unlock)
+		s->unlock(s->lock_private);
+	return allowed;
+}
+
 int fastboot_data(fastboot_session *s, const void *data, size_t length)
 {
 	int error = 0;
@@ -72,7 +121,7 @@ int fastboot_data(fastboot_session *s, const void *data, size_t length)
 	if (s->received > s->expected)
 		return EINVAL;
 	if (length > s->expected - s->received)
-		goto fail;
+		goto fail_overrun;
 	if (!s->backend->download_data)
 		goto fail;
 	if ((error = s->backend->download_data(s->backend->private, data, length)))
@@ -88,12 +137,16 @@ int fastboot_data(fastboot_session *s, const void *data, size_t length)
 		goto fail_error;
 	return reply(s, "OKAY", "");
 fail_error:
-	s->downloading = false;
-	s->ready = false;
-	return reply(s, "FAIL", strerror(error));
+	{
+		const char *message = detail(s, error);
+		fastboot_session_abort(s);
+		return reply(s, "FAIL", message);
+	}
+fail_overrun:
+	fastboot_session_abort(s);
+	return reply(s, "FAIL", "download overrun");
 fail:
-	s->downloading = false;
-	s->ready = false;
+	fastboot_session_abort(s);
 	return reply(s, "FAIL", "download unsupported");
 }
 
@@ -119,7 +172,7 @@ int fastboot_command(fastboot_session *s, const void *command, size_t length)
 			return reply(s, "FAIL", "unknown variable");
 		error = s->backend->getvar(s->backend->private, arg, value,
 					    sizeof(value));
-		return error ? reply(s, "FAIL", strerror(error)) :
+		return error ? reply(s, "FAIL", detail(s, error)) :
 			reply(s, "OKAY", value);
 	}
 	if (!strcmp(text, "devices")) {
@@ -132,9 +185,14 @@ int fastboot_command(fastboot_session *s, const void *command, size_t length)
 		    size > FASTBOOT_DOWNLOAD_MAX)
 			return reply(s, "FAIL", "invalid download size");
 		if (!s->backend->download_begin || !s->backend->download_data ||
-		    !s->backend->download_end ||
-		    (error = s->backend->download_begin(s->backend->private, size)))
-			return reply(s, "FAIL", error ? strerror(error) : "unsupported");
+		    !s->backend->download_end)
+			return reply(s, "FAIL", "unsupported");
+		error = s->backend->download_begin(s->backend->private, size);
+		if (error) {
+			const char *message = detail(s, error);
+			fastboot_session_abort(s);
+			return reply(s, "FAIL", message);
+		}
 		s->expected = size;
 		s->received = 0;
 		s->ready = false;
@@ -146,27 +204,26 @@ int fastboot_command(fastboot_session *s, const void *command, size_t length)
 		if (!s->ready || !arg[0] || strlen(arg) >= sizeof(s->partition))
 			return reply(s, "FAIL", "no downloaded image");
 		if (!s->allowlist_set ||
-		    !fastboot_partition_allowed(arg, s->allowlist,
-						s->allowlist_count))
+		    !fastboot_session_partition_allowed(s, arg))
 			return reply(s, "FAIL", "partition not authorized");
 		strcpy(s->partition, arg);
 		error = s->backend->flash ? s->backend->flash(s->backend->private, arg) :
 			ENOTSUP;
 		s->ready = false;
-		return error ? reply(s, "FAIL", strerror(error)) : reply(s, "OKAY", "");
+		return error ? reply(s, "FAIL", detail(s, error)) :
+			reply(s, "OKAY", "");
 	}
 	if (!strncmp(text, "erase:", 6)) {
 		if (!s->install_mode)
 			return reply(s, "FAIL", "installation mode required");
 		if (!text[6])
 			return reply(s, "FAIL", "invalid partition");
-		if (!s->allowlist_set ||
-		    !fastboot_partition_allowed(text + 6, s->allowlist,
-						s->allowlist_count))
+		if (!fastboot_session_partition_allowed(s, text + 6))
 			return reply(s, "FAIL", "protected partition");
 		error = s->backend->erase ? s->backend->erase(s->backend->private,
 						       text + 6) : ENOTSUP;
-		return error ? reply(s, "FAIL", strerror(error)) : reply(s, "OKAY", "");
+		return error ? reply(s, "FAIL", detail(s, error)) :
+			reply(s, "OKAY", "");
 	}
 	if (!strncmp(text, "oem ", 4)) {
 		value[0] = 0;

@@ -12,6 +12,8 @@
 
 typedef struct fastboot_bridge_event {
 	uint64_t id;
+	uint64_t generation;
+	uint64_t token;
 	const char *kind;
 	const char *text;
 	const void *data;
@@ -28,6 +30,7 @@ typedef struct fastboot_bridge_client {
 	fastboot_bridge_event_fn event;
 	void *private;
 	bool claimed;
+	uint64_t generation;
 	int error;
 } fastboot_bridge_client;
 
@@ -39,5 +42,7 @@ int fastboot_bridge_poll(fastboot_bridge_client *, int);
 int fastboot_bridge_close(fastboot_bridge_client *);
 int fastboot_bridge_authorize(fastboot_bridge_client *,
 		const char *const *, const char *const *, size_t);
+int fastboot_bridge_progress(fastboot_bridge_client *);
+int fastboot_bridge_abort(fastboot_bridge_client *);
 
 #endif

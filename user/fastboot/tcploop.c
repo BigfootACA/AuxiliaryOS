@@ -19,7 +19,7 @@ int main(int argc, char **argv)
 		return 2;
 	if ((bus = ipcbus_create()) < 0)
 		return 1;
-	error = install_tcp_loopback_server(bus, port, 0, NULL);
+	error = install_tcp_loopback_server(bus, port, 0, NULL, NULL);
 	ipcbus_destroy(bus);
 	if (error) fprintf(stderr, "fastboot-tcploop: %s\n", strerror(error));
 	return error ? 1 : 0;

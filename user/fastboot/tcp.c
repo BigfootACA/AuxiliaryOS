@@ -9,16 +9,17 @@
 #include <unistd.h>
 #include <ipcbus.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include "install.h"
 
-#define FASTBOOT_TCP_PACKET_MAX (1024U * 1024U)
 #define FASTBOOT_LOOPBACK_DATA_MAX (64U * 1024U)
 #define FASTBOOT_LOOPBACK_PATH "/test/usb/fastboot"
 #define FASTBOOT_LOOPBACK_QUEUE 16U
+#define FASTBOOT_TCP_IDLE_TIMEOUT 10
 
 typedef struct fastboot_loopback_client {
 	int bus, subscription;
-	char replies[FASTBOOT_LOOPBACK_QUEUE][256];
+	char replies[FASTBOOT_LOOPBACK_QUEUE][FASTBOOT_REPLY_MAX];
 	unsigned head, count;
 	int error;
 } fastboot_loopback_client;
@@ -65,33 +66,24 @@ static int write_packet(int fd, const char *data, size_t length)
 	return error ?: write_all(fd, data, length);
 }
 
-static int read_packet(int fd, void **data, size_t *length)
+static int read_packet_header(int fd, uint64_t *size)
 {
 	uint8_t header[8];
-	uint64_t size = 0;
 	int error;
 	if ((error = read_all(fd, header, sizeof(header))))
 		return error;
+	*size = 0;
 	for (size_t i = 0; i < sizeof(header); i++)
-		size = (size << 8) | header[i];
-	if (!size)
+		*size = (*size << 8) | header[i];
+	if (!*size)
 		return EPIPE;
-	if (size > FASTBOOT_TCP_PACKET_MAX)
-		return EMSGSIZE;
-	if (!(*data = malloc((size_t)size)))
-		return ENOMEM;
-	if ((error = read_all(fd, *data, (size_t)size))) {
-		free(*data);
-		*data = NULL;
-		return error;
-	}
-	*length = (size_t)size;
 	return 0;
 }
 
 static bool connection_closed(int error)
 {
-	return error == EPIPE || error == ECONNRESET || error == ECONNABORTED;
+	return error == EPIPE || error == ECONNRESET || error == ECONNABORTED ||
+		error == EAGAIN || error == EWOULDBLOCK || error == ETIMEDOUT;
 }
 
 static void loopback_event(int bus, int subscription,
@@ -117,13 +109,10 @@ static void loopback_event(int bus, int subscription,
 	client->count++;
 }
 
-static int loopback_open(fastboot_loopback_client *client, int bus)
+static int loopback_start(int bus)
 {
 	ipcbus_result result = {0};
 	int error;
-	memset(client, 0, sizeof(*client));
-	client->bus = bus;
-	client->subscription = -1;
 	if ((error = ipcbus_call_method(bus, FASTBOOT_LOOPBACK_PATH, "Start",
 					NULL, &result)) < 0)
 		return errno;
@@ -131,6 +120,13 @@ static int loopback_open(fastboot_loopback_client *client, int bus)
 	ipcbus_result_release(bus, &result);
 	if (error)
 		return error;
+	return 0;
+}
+
+static int loopback_subscribe(fastboot_loopback_client *client, int bus)
+{
+	memset(client, 0, sizeof(*client));
+	client->bus = bus;
 	client->subscription = ipcbus_subscribe(bus, FASTBOOT_LOOPBACK_PATH,
 						"Replies", loopback_event, client);
 	return client->subscription < 0 ? errno : 0;
@@ -172,38 +168,57 @@ static int loopback_inject_data(fastboot_loopback_client *client,
 	return error;
 }
 
+static int loopback_abort(fastboot_loopback_client *client)
+{
+	ipcbus_result result = {0};
+	int error;
+	error = ipcbus_call_method(client->bus, FASTBOOT_LOOPBACK_PATH, "Abort",
+				   NULL, &result);
+	if (error < 0)
+		return errno;
+	error = result.status < 0 ? -result.status : 0;
+	ipcbus_result_release(client->bus, &result);
+	return error;
+}
+
 static bool terminal_reply(const char *reply)
 {
 	return !strncmp(reply, "OKAY", 4) || !strncmp(reply, "FAIL", 4) ||
 		!strncmp(reply, "DATA", 4);
 }
 
-static int loopback_wait(fastboot_loopback_client *client, int fd)
+static int loopback_reply(fastboot_loopback_client *client, int fd,
+			  char *reply, size_t capacity, unsigned timeout_ms)
 {
-	for (unsigned spins = 0; spins < 30000; spins++) {
+	for (unsigned waited = 0; ; waited += 10) {
 		if (client->count) {
-			char *reply = client->replies[client->head];
+			char *message = client->replies[client->head];
 			client->head = (client->head + 1) % FASTBOOT_LOOPBACK_QUEUE;
 			client->count--;
-			int error = write_packet(fd, reply, strlen(reply));
+			int error = write_packet(fd, message, strlen(message));
 			if (error)
 				return error;
-			if (terminal_reply(reply))
+			if (terminal_reply(message)) {
+				if (reply && capacity)
+					snprintf(reply, capacity, "%s", message);
 				return 0;
+			}
 			continue;
 		}
 		if (client->error)
 			return client->error;
+		if (waited >= timeout_ms)
+			return ETIMEDOUT;
 		if (ipcbus_poll(client->bus, 10) < 0 && errno != EINTR)
 			return errno;
 	}
-	return ETIMEDOUT;
 }
 
 static int serve_connection(int fd, fastboot_loopback_client *client)
 {
 	uint8_t init[4];
-	char command[FASTBOOT_COMMAND_MAX];
+	uint8_t *buffer;
+	char command[FASTBOOT_COMMAND_MAX], reply[FASTBOOT_REPLY_MAX];
 	uint64_t expected = 0, received = 0;
 	bool downloading = false;
 	int error;
@@ -213,76 +228,138 @@ static int serve_connection(int fd, fastboot_loopback_client *client)
 		return 0;
 	if ((error = write_all(fd, init, sizeof(init))))
 		return connection_closed(error) ? 0 : error;
+	if (!(buffer = malloc(FASTBOOT_LOOPBACK_DATA_MAX)))
+		return ENOMEM;
+	(void)loopback_abort(client);
 	for (;;) {
-		void *packet = NULL;
-		size_t length = 0;
-		if ((error = read_packet(fd, &packet, &length))) {
+		uint64_t length, left;
+		bool is_download = false;
+		if ((error = read_packet_header(fd, &length))) {
+			if (downloading)
+				(void)loopback_abort(client);
 			if (connection_closed(error))
 				error = 0;
 			break;
 		}
 		if (downloading) {
-			received += length;
-			error = loopback_inject_data(client, packet, length);
-			free(packet);
-			if (error)
+			if (length > expected - received) {
+				(void)loopback_abort(client);
+				error = EPROTO;
 				break;
-			if (received < expected)
-				continue;
-			downloading = false;
-			error = loopback_wait(client, fd);
-		} else {
-			size_t text = length < sizeof(command) ? length :
-				sizeof(command) - 1;
-			memcpy(command, packet, text);
-			command[text] = 0;
-			if (!strncmp(command, "download:", 9) &&
-			    strlen(command) == 17) {
-				char *end;
-				expected = strtoull(command + 9, &end, 16);
-				if (*end || !expected)
-					expected = 0;
-				else
-					downloading = true,
-					received = 0;
 			}
-			error = loopback_inject(client, packet, length);
-			free(packet);
-			if (error)
+			for (left = length; left; ) {
+				size_t part = left < FASTBOOT_LOOPBACK_DATA_MAX ?
+					(size_t)left : FASTBOOT_LOOPBACK_DATA_MAX;
+				if ((error = read_all(fd, buffer, part))) {
+					(void)loopback_abort(client);
+					break;
+				}
+				if ((error = loopback_inject_data(client, buffer,
+								 part))) {
+					(void)loopback_abort(client);
+					break;
+				}
+				left -= part;
+			}
+			if (error) break;
+			received += length;
+			reply[0] = 0;
+			error = loopback_reply(client, fd, reply, sizeof(reply), 10);
+			if (error && error != ETIMEDOUT) {
+				(void)loopback_abort(client);
 				break;
-			error = loopback_wait(client, fd);
+			}
+			if (!error) {
+				if (!strncmp(reply, "FAIL", 4)) {
+					downloading = false;
+					break;
+				}
+				if (!strncmp(reply, "OKAY", 4) &&
+				    received == expected) {
+					downloading = false;
+					continue;
+				}
+			}
+			if (received < expected || downloading)
+				continue;
+			reply[0] = 0;
+			error = loopback_reply(client, fd, reply, sizeof(reply),
+					       120000);
+			if (error) {
+				(void)loopback_abort(client);
+				break;
+			}
+			if (!strncmp(reply, "FAIL", 4)) {
+				downloading = false;
+				break;
+			}
+			if (strncmp(reply, "OKAY", 4)) {
+				(void)loopback_abort(client);
+				error = EPROTO;
+				break;
+			}
+			downloading = false;
+			continue;
 		}
+		if (length >= sizeof(command)) {
+			error = EMSGSIZE;
+			break;
+		}
+		if ((error = read_all(fd, buffer, (size_t)length))) break;
+		memcpy(command, buffer, (size_t)length);
+		command[length] = 0;
+		if (!strncmp(command, "download:", 9) &&
+		    strlen(command) == 17) {
+			char *end;
+			expected = strtoull(command + 9, &end, 16);
+			if (*end || !expected)
+				expected = 0;
+			else
+				is_download = true;
+		}
+		error = loopback_inject(client, buffer, (size_t)length);
 		if (error)
 			break;
+		reply[0] = 0;
+		error = loopback_reply(client, fd, reply, sizeof(reply),
+				       !strncmp(command, "oem", 3) ? 600000 :
+				       120000);
+		if (error)
+			break;
+		if (is_download && !strncmp(reply, "DATA", 4)) {
+			downloading = true;
+			received = 0;
+		}
 	}
 	client->head = client->count = 0;
+	free(buffer);
 	return connection_closed(error) ? 0 : error;
 }
 
 int install_tcp_loopback_server(int bus, int port, unsigned sessions,
-				const char *stop_path)
+				const char *stop_path, const char *bind_address)
 {
 	struct sockaddr_in address = {
 		.sin_family = AF_INET,
 		.sin_port = htons((uint16_t)port),
-		.sin_addr.s_addr = htonl(INADDR_ANY),
 	};
-	fastboot_loopback_client *client = NULL;
+	struct timeval receive_timeout = { .tv_sec = FASTBOOT_TCP_IDLE_TIMEOUT };
+	struct timeval send_timeout = { .tv_sec = 30 };
 	unsigned served = 0;
 	int listener, one = 1, error;
-	if (!(client = calloc(1, sizeof(*client))))
-		return ENOMEM;
-	if ((error = loopback_open(client, bus))) {
-		free(client);
+	if (!bind_address || !bind_address[0])
+		bind_address = "127.0.0.1";
+	if (inet_pton(AF_INET, bind_address, &address.sin_addr) != 1)
+		return EINVAL;
+	if ((error = loopback_start(bus)))
 		return error;
-	}
 	if ((listener = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0)) < 0) {
 		error = errno;
 		goto out;
 	}
 	(void)setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
 	if (bind(listener, (struct sockaddr *)&address, sizeof(address)) < 0 ||
-	    listen(listener, 1) < 0) {
+	    listen(listener, 4) < 0) {
 		error = errno;
 		goto close_listener;
 	}
@@ -293,17 +370,32 @@ int install_tcp_loopback_server(int bus, int port, unsigned sessions,
 			error = errno;
 			break;
 		}
+		(void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO,
+				 &receive_timeout, sizeof(receive_timeout));
+		(void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO,
+				 &send_timeout, sizeof(send_timeout));
+		fastboot_loopback_client *client = calloc(1, sizeof(*client));
+		if (!client) {
+			error = ENOMEM;
+			close(fd);
+			break;
+		}
+		if ((error = loopback_subscribe(client, bus))) {
+			free(client);
+			close(fd);
+			break;
+		}
 		served++;
 		error = serve_connection(fd, client);
 		close(fd);
+		if (client->subscription >= 0)
+			ipcbus_close(client->subscription);
+		free(client);
 		if (stop_path && !access(stop_path, F_OK)) break;
 		if (error) continue;
 	}
 close_listener:
 	close(listener);
 out:
-	if (client->subscription >= 0)
-		ipcbus_close(client->subscription);
-	free(client);
 	return error;
 }

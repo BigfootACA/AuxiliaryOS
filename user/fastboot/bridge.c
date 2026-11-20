@@ -33,14 +33,15 @@ static void on_event(int bus, int subscription, const ipcbus_message *message,
 		event.size = (uint64_t)size;
 	if (event.data_size > FASTBOOT_BRIDGE_MAX_DATA ||
 	    (event.data && !event.data_size) || (!event.data && event.data_size)) {
-		if (fastboot_bridge_reply(client, event.id, E2BIG, "FAIL",
+		if (event.id && fastboot_bridge_reply(client, event.id, E2BIG, "FAIL",
 					  "data too large"))
 			client->error = errno;
 		return;
 	}
 	if (client->event) {
 		int error = client->event(client->private, &event);
-		if (error && fastboot_bridge_reply(client, event.id, error, "FAIL",
+		if (event.id && error &&
+		    fastboot_bridge_reply(client, event.id, error, "FAIL",
 						   strerror(error)))
 			client->error = errno;
 	}
@@ -119,20 +120,35 @@ int fastboot_bridge_poll(fastboot_bridge_client *client, int timeout_ms)
 	return ipcbus_poll(client->bus, timeout_ms) < 0 ? errno : 0;
 }
 
+int fastboot_bridge_progress(fastboot_bridge_client *client)
+{
+	ipcbus_result result = {0};
+	int error;
+	if (!client || !client->claimed)
+		return EINVAL;
+	if (ipcbus_call_method(client->bus, FASTBOOT_BRIDGE_PATH, "Progress",
+			       NULL, &result) < 0)
+		return errno;
+	error = result.status < 0 ? -result.status : 0;
+	ipcbus_result_release(client->bus, &result);
+	return error;
+}
+
 int fastboot_bridge_authorize(fastboot_bridge_client *client,
 		const char *const *names, const char *const *guids, size_t count)
 {
 	ipcbus_writer writer;
 	ipcbus_result result = {0};
 	int error;
-	if (!client || !client->claimed || !names || count > 32)
+	if (!client || !client->claimed || count > 32 ||
+	    (count && (!names || !guids)))
 		return EINVAL;
 	ipcbus_writer_init(&writer, NULL, 0);
 	ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer, "version"); ipcbus_write_int(&writer, 1);
 	ipcbus_write_key(&writer, "partitions"); ipcbus_write_array_begin(&writer);
 	for (size_t i = 0; i < count; i++) {
-		if (!names[i]) {
+		if (!names[i] || !guids[i] || !guids[i][0]) {
 			ipcbus_write_array_end(&writer);
 			ipcbus_write_map_end(&writer);
 			ipcbus_writer_fini(&writer);

@@ -16,6 +16,18 @@ int image_emit(struct image_output *out, const uint8_t *data, size_t len)
 	return error;
 }
 
+static int compressed_eof(int fd, const compressor_io *io)
+{
+	uint8_t extra;
+	ssize_t used;
+	if (io->input_used != io->input_size)
+		return EBADMSG;
+	do used = read(fd, &extra, 1); while (used < 0 && errno == EINTR);
+	if (used > 0)
+		return EBADMSG;
+	return used < 0 ? errno : 0;
+}
+
 int fastboot_image(int fd, uint64_t capacity, fastboot_emit emit, void *ctx,
 		   uint64_t *length)
 {
@@ -110,8 +122,10 @@ int compressed_image(int fd, struct image_output *out, const void *prefix,
 		if (io.output_used &&
 		    (error = image_emit(out, out->buffer, io.output_used)))
 			break;
-		if (step == COMPRESSOR_STEP_DONE || step == COMPRESSOR_STEP_MEMBER)
+		if (step == COMPRESSOR_STEP_DONE || step == COMPRESSOR_STEP_MEMBER) {
+			error = compressed_eof(fd, &io);
 			break;
+		}
 		if (eof && step != COMPRESSOR_STEP_OUTPUT) {
 			error = EBADMSG;
 			break;

@@ -18,4 +18,8 @@ void test_usb_fastboot_bridge(void){
 	      "reject install-commit without a claimed installation daemon");
 	check(backend&&backend->flash(backend->private,"system")==ENOTCONN,
 	      "reject flashing without a claimed installation daemon");
+#ifdef CONFIG_SELFTEST
+	check(!fastboot_driver_selftest(),
+	      "select the bridge per command after a late claim");
+#endif
 }

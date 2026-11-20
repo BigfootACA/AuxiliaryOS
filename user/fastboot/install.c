@@ -9,16 +9,22 @@
 #include <install/block-target.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include "../../kernel/drivers/usb/gadget/fastboot/fastboot.h"
 #include "install.h"
 
-#define INSTALL_IO_CHUNK (64U * 1024U)
 #define INSTALL_MANIFEST_LINE 256U
+#define INSTALL_MANIFEST_MAX (64U * 1024U)
+#define INSTALL_TMP_RESERVE (32U * 1024U * 1024U)
+#define INSTALL_CODEC_RESERVE (8U * 1024U * 1024U)
 
 typedef struct install_target {
 	int fd;
 	uint64_t capacity;
 	unsigned block;
+	uint8_t unique_guid[16];
+	bool have_guid;
+	char label[INSTALL_NAME_MAX];
 	char path[INSTALL_PATH_MAX];
 } install_target;
 
@@ -26,6 +32,7 @@ typedef struct decode_context {
 	install_state *state;
 	int target_fd;
 	int temp_fd;
+	uint64_t limit;
 	install_stream_hasher *hasher;
 } decode_context;
 
@@ -86,6 +93,16 @@ static install_partition *find_partition(install_state *state, const char *name)
 	return NULL;
 }
 
+static uint64_t workspace_available(install_state *state)
+{
+	struct statvfs fs;
+	if (state && state->have_test_workspace)
+		return state->test_workspace_available;
+	if (statvfs("/tmp", &fs) < 0)
+		return 0;
+	return (uint64_t)fs.f_bavail * fs.f_frsize;
+}
+
 static bool guid_denied(install_state *state, const char *guid)
 {
 	if (!guid || !guid[0])
@@ -97,23 +114,38 @@ static bool guid_denied(install_state *state, const char *guid)
 }
 
 static int manifest_add(install_state *state, const char *name,
-			const char *guid)
+			const char *guid, const char *digest)
 {
 	install_partition *entry;
 	char normalized[INSTALL_GUID_TEXT];
+	uint8_t parsed[32];
 	bool have_guid = guid && strcmp(guid, "-");
+	if (digest && !parse_digest(digest, parsed))
+		return EINVAL;
 	if (state->partition_count >= INSTALL_MAX_PARTITIONS)
 		return E2BIG;
-	if (!valid_name(name) || install_partition_name_protected(name) ||
-	    find_partition(state, name))
+	if (!have_guid || !valid_name(name) ||
+	    install_partition_name_protected(name))
 		return EINVAL;
-	if (have_guid && !normalize_guid(guid, normalized))
+	if (!normalize_guid(guid, normalized))
 		return EINVAL;
-	entry = &state->partitions[state->partition_count++];
-	strcpy(entry->name, name);
-	if (have_guid) {
+	entry = find_partition(state, name);
+	if (entry && strcmp(entry->guid, normalized))
+		return EINVAL;
+	if (!entry) {
+		entry = &state->partitions[state->partition_count++];
+		strcpy(entry->name, name);
 		strcpy(entry->guid, normalized);
 		entry->have_guid = true;
+	}
+	if (digest) {
+		for (size_t i = 0; i < entry->digest_count; i++)
+			if (!memcmp(entry->digests[i], parsed, sizeof(parsed)))
+				return 0;
+		if (entry->digest_count >= INSTALL_MAX_TRUSTED_DIGESTS)
+			return E2BIG;
+		memcpy(entry->digests[entry->digest_count++], parsed,
+		       sizeof(parsed));
 	}
 	return 0;
 }
@@ -143,17 +175,18 @@ static int parse_manifest(install_state *state, FILE *file)
 	char line[INSTALL_MANIFEST_LINE];
 	int error = 0;
 	while (fgets(line, sizeof(line), file)) {
-		char *save = NULL, *kind, *name, *guid, *extra;
+		char *save = NULL, *kind, *name, *guid, *digest, *extra;
 		char *comment = strchr(line, '#');
 		if (comment) *comment = 0;
 		kind = strtok_r(line, " \t\r\n", &save);
 		if (!kind) continue;
 		name = strtok_r(NULL, " \t\r\n", &save);
 		guid = strtok_r(NULL, " \t\r\n", &save);
+		digest = strtok_r(NULL, " \t\r\n", &save);
 		extra = strtok_r(NULL, " \t\r\n", &save);
 		if (extra) { error = EINVAL; break; }
 		if (!strcmp(kind, "partition") && name && guid)
-			error = manifest_add(state, name, guid);
+			error = manifest_add(state, name, guid, digest);
 		else if (!strcmp(kind, "deny-guid") && name && !guid)
 			error = manifest_deny(state, name);
 		else
@@ -176,7 +209,7 @@ static int load_manifest(install_state *state, const char *path)
 	if ((file = fopen(path, "r")) == NULL)
 		return errno == ENOENT ? 0 : errno;
 	if (fstat(fileno(file), &st) || !S_ISREG(st.st_mode) ||
-	    (!state->test_mode && st.st_uid != 0))
+	    (!state->selftest_backend && st.st_uid != 0))
 		error = EACCES;
 	else
 		error = parse_manifest(state, file);
@@ -216,6 +249,7 @@ static int resolve_partition(install_state *state, const char *name,
 static int target_open(install_state *state, const char *name,
 		       install_target *target)
 {
+	install_partition *entry;
 	install_block_target_info info;
 	int block, error;
 	memset(target, 0, sizeof(*target));
@@ -223,6 +257,15 @@ static int target_open(install_state *state, const char *name,
 	if ((error = resolve_partition(state, name, target->path,
 				       sizeof(target->path))))
 		return error;
+	entry = find_partition(state, name);
+	if (!entry)
+		return EACCES;
+	strcpy(target->label, entry->name);
+	if (entry->have_guid) {
+		if (install_partition_guid_parse(entry->guid, target->unique_guid) < 0)
+			return EACCES;
+		target->have_guid = true;
+	}
 	if ((target->fd = open(target->path, O_RDWR | O_CLOEXEC)) < 0)
 		return errno;
 	if (ioctl(target->fd, INSTALL_BLOCK_QUERY, &info) < 0 ||
@@ -233,6 +276,12 @@ static int target_open(install_state *state, const char *name,
 	if (info.version != INSTALL_BLOCK_QUERY_VERSION ||
 	    !info.capacity_bytes || block <= 0 || (block & (block - 1))) {
 		error = EINVAL;
+		goto fail;
+	}
+	if (strcmp(info.label, target->label) ||
+	    (target->have_guid &&
+	     memcmp(info.unique_guid, target->unique_guid, 16))) {
+		error = EACCES;
 		goto fail;
 	}
 	target->capacity = info.capacity_bytes;
@@ -288,6 +337,8 @@ static int decode_emit(void *private, uint64_t offset, const uint8_t *data,
 {
 	decode_context *context = private;
 	uint8_t buffer[2048];
+	if (offset > context->limit || length > context->limit - offset)
+		return ENOSPC;
 	if (!data) {
 		while (length) {
 			size_t part = length < sizeof(buffer) ? length :
@@ -328,15 +379,51 @@ void install_drop_download(install_state *state)
 	state->downloaded = false;
 	state->download_size = 0;
 	state->download_received = 0;
+	state->staged_token = 0;
+	state->staged_generation = 0;
+	state->expected_image_token = 0;
+	state->have_expected_image = false;
 }
 
-static int download_begin(void *private, uint64_t size)
+void install_abort_download(install_state *state, int error)
+{
+	bool active;
+	if (!state)
+		return;
+	active = state->downloading;
+	install_drop_download(state);
+	state->have_expected_download = false;
+	state->have_expected_image = false;
+	if (!active)
+		return;
+	record_error(state, "download", error);
+	state->downloads_failed++;
+}
+
+static int download_begin(void *private, uint64_t size, uint64_t token)
 {
 	install_state *state = private;
 	char path[] = "/tmp/fastboot-image-XXXXXX";
-	if (state->downloading)
+	uint64_t available = workspace_available(state);
+	uint8_t expected[32];
+	bool have_expected = state->have_expected_download;
+	if (have_expected)
+		memcpy(expected, state->expected_download, sizeof(expected));
+	if (size > FASTBOOT_DOWNLOAD_MAX || available <= INSTALL_TMP_RESERVE ||
+	    size > available - INSTALL_TMP_RESERVE)
+		return ENOSPC;
+	if (state->have_expected_image)
 		return EBUSY;
-	install_drop_download(state);
+	if (state->downloading)
+		install_abort_download(state, ECANCELED);
+	else
+		install_drop_download(state);
+	if (have_expected) {
+		memcpy(state->expected_download, expected, sizeof(expected));
+		state->have_expected_download = true;
+	} else
+		state->have_expected_download = false;
+	state->staged_token = token;
 	if ((state->image_fd = mkstemp(path)) < 0)
 		return errno;
 	unlink(path);
@@ -357,7 +444,7 @@ static int download_data(void *private, const void *data, size_t length)
 	if (!state->downloading || state->image_fd < 0)
 		return EINVAL;
 	if (length > state->download_size - state->download_received) {
-		install_drop_download(state);
+		install_abort_download(state, EOVERFLOW);
 		return EINVAL;
 	}
 	if ((error = write_all_at(state->image_fd, data, length,
@@ -400,6 +487,11 @@ static int download_end(void *private)
 				&expectation);
 	} else
 		install_stream_hasher_abort(hasher);
+	if (state->test_download_delay_ms) {
+		unsigned delay = state->test_download_delay_ms;
+		state->test_download_delay_ms = 0;
+		usleep(delay * 1000U);
+	}
 	state->have_expected_download = false;
 	if (!error && lseek(state->image_fd, 0, SEEK_SET) < 0)
 		error = errno;
@@ -416,36 +508,109 @@ static int download_end(void *private)
 	return 0;
 }
 
-static int flash(void *private, const char *name)
+static int writer_errno(install_writer_status status)
+{
+	return status == INSTALL_WRITER_POLICY ? EACCES :
+		status == INSTALL_WRITER_BOUNDS ? EFBIG :
+		status == INSTALL_WRITER_SOURCE ? EBADMSG :
+		status == INSTALL_WRITER_VERIFY ? EBADMSG :
+		status == INSTALL_WRITER_STORAGE ? ENOSPC : EIO;
+}
+
+static void writer_progress(void *opaque, uint64_t done, uint64_t total)
+{
+	install_state *state = opaque;
+	(void)done;
+	(void)total;
+	if (state->progress)
+		state->progress(state->progress_private);
+}
+
+static int trusted_digest(install_state *state, install_partition *entry,
+			  uint8_t digest[32])
+{
+	if (!state->authorization_verified || !entry || !entry->digest_count)
+		return EACCES;
+	if (state->have_expected_image) {
+		for (size_t i = 0; i < entry->digest_count; i++)
+			if (!memcmp(entry->digests[i], state->expected_image, 32)) {
+				memcpy(digest, entry->digests[i], 32);
+				return 0;
+			}
+		return EACCES;
+	}
+	if (entry->digest_count != 1)
+		return EACCES;
+	memcpy(digest, entry->digests[0], 32);
+	return 0;
+}
+
+static int flash(void *private, const char *name, uint64_t token)
 {
 	install_state *state = private;
 	install_target target;
+	install_partition *entry;
 	decode_context decoder = { .state = state, .target_fd = -1, .temp_fd = -1 };
 	install_partition_authorization authorization = {
-		.verified = state->test_mode,
+		.verified = state->authorization_verified,
 		.allow_labels = state->allow_names,
 		.allow_label_count = state->allow_count,
-		.active_slot = -1,
+		.active_slot = state->active_slot,
 	};
 	install_writer_options options = {0};
 	install_writer_result result;
 	install_stream_measurement measurement;
 	install_stream_expectation expectation = {
-		.have_sha256 = state->have_expected_image,
+		.have_sha256 = true,
 	};
 	install_writer_status status;
 	uint8_t denied[INSTALL_MAX_DENY_GUIDS * INSTALL_PARTITION_GUID_SIZE];
+	uint8_t expected[32];
 	char temporary[] = "/tmp/fastboot-decode-XXXXXX";
 	uint64_t written = 0;
+	uint64_t available, space, limit;
 	bool detailed = false;
 	int error = 0;
-	if (state->have_expected_image)
-		memcpy(expectation.sha256, state->expected_image,
-		       sizeof(expectation.sha256));
-	if (!state->downloaded || state->image_fd < 0)
+	if (!state->downloaded || state->image_fd < 0 || !token ||
+	    token != state->staged_token) {
+		install_drop_download(state);
 		return EINVAL;
+	}
+	if (state->have_expected_image && state->expected_image_token != token) {
+		install_drop_download(state);
+		return ESTALE;
+	}
+	entry = find_partition(state, name);
+	if ((error = trusted_digest(state, entry, expected)))
+		goto fail;
+	memcpy(expectation.sha256, expected, sizeof(expectation.sha256));
 	if ((error = target_open(state, name, &target)))
 		goto fail;
+	available = workspace_available(state);
+	if (available <= state->download_size ||
+	    available - state->download_size <=
+		INSTALL_TMP_RESERVE + INSTALL_CODEC_RESERVE) {
+		error = ENOSPC;
+		goto close_target;
+	}
+	limit = available - state->download_size -
+		INSTALL_TMP_RESERVE - INSTALL_CODEC_RESERVE;
+	if (available <= UINT64_MAX - state->download_size)
+		space = available + state->download_size;
+	else
+		space = UINT64_MAX;
+	if (space > INSTALL_TMP_RESERVE) {
+		uint64_t later = (space - INSTALL_TMP_RESERVE) / 2;
+		if (later < limit) limit = later;
+	} else
+		limit = 0;
+	if (limit > target.capacity)
+		limit = target.capacity;
+	if (!limit) {
+		error = ENOSPC;
+		goto close_target;
+	}
+	decoder.limit = limit;
 	if ((decoder.temp_fd = mkstemp(temporary)) < 0) {
 		error = errno;
 		goto close_target;
@@ -468,7 +633,7 @@ static int flash(void *private, const char *name)
 	decoder.hasher = NULL;
 	if (written != measurement.length)
 		error = EIO;
-	else if (state->have_expected_image)
+	else
 		error = -install_stream_verify(INSTALL_STREAM_DECODED_OUTPUT,
 					       &measurement, &expectation);
 	if (error)
@@ -477,17 +642,33 @@ static int flash(void *private, const char *name)
 		error = errno;
 		goto close_temp;
 	}
+	if (state->test_flash_delay_ms) {
+		unsigned delay = state->test_flash_delay_ms;
+		state->test_flash_delay_ms = 0;
+		usleep(delay * 1000U);
+	}
+	install_drop_download(state);
 	options = (install_writer_options) {
 		.source_fd = decoder.temp_fd,
 		.target_path = target.path,
+		.expected_label = target.label,
+		.expected_unique_guid = target.have_guid ? target.unique_guid : NULL,
 		.offset = 0,
 		.have_source_length = true,
 		.source_length = written,
+		.have_source_sha256 = true,
 		.verify_readback = true,
 		.unique_guids = denied,
 		.unique_guid_count = state->deny_guid_count,
 		.authorization = &authorization,
+		.progress = writer_progress,
+		.progress_opaque = state,
 	};
+	if (state->have_test_writer_identity) {
+		options.expected_label = target.label;
+		options.expected_unique_guid = state->test_writer_guid;
+	}
+	memcpy(options.source_sha256, expected, sizeof(options.source_sha256));
 	for (size_t i = 0; i < state->deny_guid_count; i++)
 		(void)install_partition_guid_parse(state->deny_guids[i],
 						   denied + i * INSTALL_PARTITION_GUID_SIZE);
@@ -496,11 +677,7 @@ static int flash(void *private, const char *name)
 		snprintf(state->last_error, sizeof(state->last_error),
 			 "flash: %s", install_writer_status_name(status));
 		detailed = true;
-		error = status == INSTALL_WRITER_POLICY ? EACCES :
-			status == INSTALL_WRITER_BOUNDS ? EFBIG :
-			status == INSTALL_WRITER_SOURCE ? EBADMSG :
-			status == INSTALL_WRITER_VERIFY ? EBADMSG :
-			status == INSTALL_WRITER_STORAGE ? ENOSPC : EIO;
+		error = writer_errno(status);
 		goto close_temp;
 	}
 	state->have_expected_image = false;
@@ -530,39 +707,85 @@ static int erase(void *private, const char *name)
 {
 	install_state *state = private;
 	install_target target;
-	uint8_t *buffer = NULL;
-	uint64_t offset = 0;
-	int error;
+	install_partition_authorization authorization = {
+		.verified = state->authorization_verified,
+		.allow_labels = state->allow_names,
+		.allow_label_count = state->allow_count,
+		.active_slot = state->active_slot,
+	};
+	install_writer_options options = {0};
+	install_writer_result result;
+	install_writer_status status;
+	uint8_t denied[INSTALL_MAX_DENY_GUIDS * INSTALL_PARTITION_GUID_SIZE];
+	char temporary[] = "/tmp/fastboot-erase-XXXXXX";
+	uint64_t available;
+	int temp = -1, error = 0;
+	bool detailed = false;
 	if (state->downloading)
 		return EBUSY;
+	if (!state->authorization_verified)
+		return EACCES;
 	if ((error = target_open(state, name, &target)))
 		goto fail;
-	if (!(buffer = calloc(1, INSTALL_IO_CHUNK))) {
-		error = ENOMEM;
-		goto fail;
+	if (target.capacity > INT64_MAX) {
+		error = EOVERFLOW;
+		goto fail_target;
 	}
-	while (offset < target.capacity) {
-		size_t length = target.capacity - offset < INSTALL_IO_CHUNK ?
-			(size_t)(target.capacity - offset) : INSTALL_IO_CHUNK;
-		if ((error = write_all_at(target.fd, buffer, length, offset)))
-			goto fail;
-		offset += length;
+	available = workspace_available(state);
+	if (target.capacity > available ||
+	    available - target.capacity < INSTALL_TMP_RESERVE) {
+		error = ENOSPC;
+		goto fail_target;
 	}
-	if (fsync(target.fd) < 0) {
+	if ((temp = mkstemp(temporary)) < 0) {
 		error = errno;
-		goto fail;
+		goto fail_target;
+	}
+	unlink(temporary);
+	if (ftruncate(temp, (off_t)target.capacity) < 0) {
+		error = errno;
+		goto fail_temp;
+	}
+	for (size_t i = 0; i < state->deny_guid_count; i++)
+		(void)install_partition_guid_parse(state->deny_guids[i],
+						   denied + i * INSTALL_PARTITION_GUID_SIZE);
+	options = (install_writer_options) {
+		.source_fd = temp,
+		.target_path = target.path,
+		.expected_label = target.label,
+		.expected_unique_guid = target.have_guid ? target.unique_guid : NULL,
+		.offset = 0,
+		.have_source_length = true,
+		.source_length = target.capacity,
+		.verify_readback = true,
+		.unique_guids = denied,
+		.unique_guid_count = state->deny_guid_count,
+		.authorization = &authorization,
+		.progress = writer_progress,
+		.progress_opaque = state,
+	};
+	status = install_writer_run(&options, &result);
+	if (status != INSTALL_WRITER_OK) {
+		snprintf(state->last_error, sizeof(state->last_error),
+			 "erase: %s", install_writer_status_name(status));
+		detailed = true;
+		error = writer_errno(status);
+		goto fail_temp;
 	}
 	state->erases_ok++;
 	state->last_error[0] = 0;
-	error = 0;
-out:
-	free(buffer);
+	close(temp);
 	target_close(&target);
-	return error;
+	return 0;
+fail_temp:
+	close(temp);
+fail_target:
+	target_close(&target);
 fail:
-	record_error(state, "erase", error);
+	if (!detailed)
+		record_error(state, "erase", error);
 	state->erases_failed++;
-	goto out;
+	return error;
 }
 
 static int reboot(void *private, const char *target)
@@ -574,31 +797,60 @@ static int reboot(void *private, const char *target)
 
 static int manifest_from_download(install_state *state)
 {
+	uint8_t *buffer = NULL;
+	struct stat st;
 	FILE *file;
-	int fd, error;
-	if (!state->test_mode || !state->downloaded || state->image_fd < 0)
+	int fd, error, active_slot;
+	ssize_t got;
+	uint64_t done = 0;
+	if (!state->downloaded || state->image_fd < 0 || !state->verify_manifest)
 		return ENOTSUP;
+	if (fstat(state->image_fd, &st) < 0 || st.st_size < 0 ||
+	    (uint64_t)st.st_size > INSTALL_MANIFEST_MAX)
+		return E2BIG;
+	if (!(buffer = malloc((size_t)st.st_size + 1U)))
+		return ENOMEM;
+	while (done < (uint64_t)st.st_size) {
+		got = pread(state->image_fd, buffer + done,
+			    (size_t)((uint64_t)st.st_size - done), (off_t)done);
+		if (got < 0 && errno == EINTR)
+			continue;
+		if (got <= 0) {
+			error = got < 0 ? errno : EIO;
+			goto out;
+		}
+		done += (uint64_t)got;
+	}
+	if ((error = state->verify_manifest(state->verify_manifest_private,
+					     buffer, (size_t)st.st_size,
+					     &active_slot)))
+		goto out;
 	state->partition_count = 0;
 	state->deny_guid_count = 0;
+	state->authorization_verified = false;
 	if (lseek(state->image_fd, 0, SEEK_SET) < 0)
-		return errno;
+		{ error = errno; goto out; }
 	if ((fd = dup(state->image_fd)) < 0)
-		return errno;
+		{ error = errno; goto out; }
 	if (!(file = fdopen(fd, "r"))) {
 		error = errno;
 		close(fd);
-		return error;
+		goto out;
 	}
 	error = parse_manifest(state, file);
 	fclose(file);
-	if (error)
+	if (error) {
 		state->partition_count = state->deny_guid_count = 0;
+	} else
+		error = install_authorize_session(state, active_slot);
 	refresh_allowlist(state);
 	install_drop_download(state);
 	if (!error)
 		state->authorize_pending = true, state->last_error[0] = 0;
 	else
 		record_error(state, "install-manifest", error);
+out:
+	free(buffer);
 	return error;
 }
 
@@ -623,9 +875,62 @@ static int oem(void *private, const char *command, char *value, size_t length)
 		return 0;
 	}
 	if (!strcmp(word, "image-sha256")) {
-		if (!parse_digest(argument, state->expected_image))
+		if (!state->downloaded || state->staged_token == 0 ||
+		    !parse_digest(argument, state->expected_image))
 			return EINVAL;
 		state->have_expected_image = true;
+		state->expected_image_token = state->staged_token;
+		return 0;
+	}
+	if (!strcmp(word, "test-delay") && argument && state->selftest_backend) {
+		char *end;
+		unsigned long delay = strtoul(argument, &end, 10);
+		if (*end || delay > 60000)
+			return EINVAL;
+		state->test_flash_delay_ms = (unsigned)delay;
+		return 0;
+	}
+	if (!strcmp(word, "test-download-delay") && argument &&
+	    state->selftest_backend) {
+		char *end;
+		unsigned long delay = strtoul(argument, &end, 10);
+		if (*end || delay > 60000)
+			return EINVAL;
+		state->test_download_delay_ms = (unsigned)delay;
+		return 0;
+	}
+	if (!strcmp(word, "test-space") && argument && state->selftest_backend) {
+		char *end;
+		unsigned long long size = strtoull(argument, &end, 0);
+		if (!strcmp(argument, "default")) {
+			state->have_test_workspace = false;
+			state->test_workspace_available = 0;
+			return 0;
+		}
+		if (*end)
+			return EINVAL;
+		state->test_workspace_available = size;
+		state->have_test_workspace = true;
+		return 0;
+	}
+	if (!strcmp(word, "test-active-slot") && argument &&
+	    state->selftest_backend) {
+		if (!strcmp(argument, "a")) state->active_slot = 0;
+		else if (!strcmp(argument, "b")) state->active_slot = 1;
+		else if (!strcmp(argument, "none")) state->active_slot = -1;
+		else return EINVAL;
+		return 0;
+	}
+	if (!strcmp(word, "test-writer-guid") && argument &&
+	    state->selftest_backend) {
+		if (!strcmp(argument, "clear")) {
+			state->have_test_writer_identity = false;
+			return 0;
+		}
+		if (install_partition_guid_parse(argument,
+						 state->test_writer_guid) < 0)
+			return EINVAL;
+		state->have_test_writer_identity = true;
 		return 0;
 	}
 	if (!strcmp(word, "done") && !argument && state->selftest_control) {
@@ -639,7 +944,7 @@ static int oem(void *private, const char *command, char *value, size_t length)
 		return error;
 	}
 	if (!strcmp(word, "install-commit") && !argument) {
-		if (!state->test_mode || state->downloading ||
+		if (!state->selftest_backend || state->downloading ||
 		    !state->flashes_ok) {
 			state->commit_failed++;
 			record_error(state, "install-commit", ENOTSUP);
@@ -686,7 +991,9 @@ static int getvar(void *private, const char *name, char *value, size_t length)
 		return 0;
 	}
 	if (!strcmp(name, "current-slot")) {
-		snprintf(value, length, "a");
+		if (state->active_slot < 0 || state->active_slot > 1)
+			return ENOENT;
+		snprintf(value, length, "%c", state->active_slot ? 'b' : 'a');
 		return 0;
 	}
 	if (!strcmp(name, "slot-count")) {
@@ -745,7 +1052,8 @@ static int getvar(void *private, const char *name, char *value, size_t length)
 	return ENOENT;
 }
 
-int install_init(install_state *state, const char *manifest_path, bool test_mode,
+int install_init(install_state *state, const char *manifest_path,
+		 bool selftest_backend,
 		 bool selftest_control)
 {
 	int error;
@@ -753,11 +1061,21 @@ int install_init(install_state *state, const char *manifest_path, bool test_mode
 		return EINVAL;
 	memset(state, 0, sizeof(*state));
 	state->image_fd = -1;
-	state->test_mode = test_mode;
+	state->selftest_backend = selftest_backend;
 	state->selftest_control = selftest_control;
+	state->active_slot = -1;
 	if ((error = load_manifest(state, manifest_path)))
 		return error;
 	refresh_allowlist(state);
+	return 0;
+}
+
+int install_authorize_session(install_state *state, int active_slot)
+{
+	if (!state || active_slot < 0 || active_slot > 1)
+		return EINVAL;
+	state->authorization_verified = true;
+	state->active_slot = active_slot;
 	return 0;
 }
 
@@ -765,6 +1083,13 @@ void install_cleanup(install_state *state)
 {
 	if (!state) return;
 	install_drop_download(state);
+}
+
+static bool staged_event_valid(const install_state *state,
+			       const fastboot_bridge_event *event)
+{
+	return state->staged_token && event->token == state->staged_token &&
+		event->generation == state->staged_generation;
 }
 
 int install_handle_event(install_state *state, const fastboot_bridge_event *event,
@@ -778,31 +1103,56 @@ int install_handle_event(install_state *state, const fastboot_bridge_event *even
 			       sizeof(state->event_value));
 		if (!error) *value = state->event_value;
 	} else if (!strcmp(event->kind, "download-begin")) {
-		if (event->data_size != sizeof(size)) {
+		if (event->data_size != sizeof(size) || !event->token) {
 			error = EINVAL;
 		} else {
 			memcpy(&size, event->data, sizeof(size));
 			if (event->size != size)
 				error = EINVAL;
-			else
-				error = download_begin(state, size);
+			else {
+				error = download_begin(state, size, event->token);
+				if (!error)
+					state->staged_generation =
+						event->generation;
+				else {
+					install_drop_download(state);
+					state->staged_generation = 0;
+				}
+			}
 		}
 	} else if (!strcmp(event->kind, "download-data")) {
-		if (event->size != event->data_size)
+		if (!staged_event_valid(state, event))
+			error = ESTALE;
+		else if (event->size != event->data_size)
 			error = EINVAL;
 		else
 			error = download_data(state, event->data, event->data_size);
 	} else if (!strcmp(event->kind, "download-end")) {
-		error = download_end(state);
+		error = staged_event_valid(state, event) ?
+			download_end(state) : ESTALE;
+	} else if (!strcmp(event->kind, "download-abort")) {
+		install_abort_download(state, ECANCELED);
 	} else if (!strcmp(event->kind, "flash")) {
-		error = flash(state, event->text ?: "");
+		error = staged_event_valid(state, event) ?
+			flash(state, event->text ?: "", event->token) : ESTALE;
+		if (error == ESTALE)
+			install_drop_download(state);
 	} else if (!strcmp(event->kind, "erase")) {
 		error = erase(state, event->text ?: "");
 	} else if (!strcmp(event->kind, "reboot")) {
 		error = reboot(state, event->text ?: "");
 	} else if (!strcmp(event->kind, "oem")) {
-		error = oem(state, event->text ?: "", state->event_value,
-			    sizeof(state->event_value));
+		if (!strcmp(event->text ?: "", "install-manifest") &&
+		    !staged_event_valid(state, event)) {
+			error = ESTALE;
+			install_drop_download(state);
+		} else if (!strcmp(event->text ?: "", "image-sha256") &&
+			   !staged_event_valid(state, event)) {
+			error = ESTALE;
+			install_drop_download(state);
+		} else
+			error = oem(state, event->text ?: "", state->event_value,
+				    sizeof(state->event_value));
 		if (!error) *value = state->event_value;
 	} else {
 		error = EINVAL;

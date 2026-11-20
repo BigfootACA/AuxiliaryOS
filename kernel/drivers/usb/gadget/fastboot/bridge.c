@@ -11,11 +11,16 @@
 #include <kernel/task/task-api.h>
 #include <kernel/time/timer.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "fastboot.h"
 
 #define FASTBOOT_BRIDGE_PATH "/kernel/usb/gadget/fastboot"
 #define FASTBOOT_BRIDGE_TIMEOUT_MS 30000U
+#define FASTBOOT_BRIDGE_FLASH_BASE_MS 120000U
+#define FASTBOOT_BRIDGE_FLASH_PER_MIB_MS 60000U
+#define FASTBOOT_BRIDGE_FLASH_MAX_MS 1800000U
+#define FASTBOOT_BRIDGE_ERASE_TIMEOUT_MS 600000U
 #define FASTBOOT_BRIDGE_DATA_MAX 65536U
 #define FASTBOOT_BRIDGE_PARTITION_MAX 32U
 #define FASTBOOT_BRIDGE_NAME_MAX 64U
@@ -25,7 +30,7 @@ typedef struct fastboot_bridge {
 	spinlock lock;
 	wait_queue wait;
 	ipcbus_kchannel *events;
-	ipcbus_kmethod *claim, *release, *reply, *authorize;
+	ipcbus_kmethod *claim, *release, *reply, *authorize, *progress;
 	ipcbus_kwatch *watch;
 	uint64_t owner_bus, next_id, pending_id;
 	fastboot_session *session;
@@ -34,8 +39,10 @@ typedef struct fastboot_bridge {
 	const char *allow_ptrs[FASTBOOT_BRIDGE_PARTITION_MAX];
 	size_t allow_count;
 	bool allow_set;
+	uint64_t staged_size;
+	uint64_t progress_ms;
 	int pending_status;
-	char pending_code[8], pending_value[512];
+	char pending_code[8], pending_value[512], last_error[512];
 	bool pending;
 } fastboot_bridge;
 
@@ -52,6 +59,12 @@ static void bridge_owner_gone(uint64_t bus, void *private)
 		b->owner_bus = 0;
 		if (!b->pending)
 			b->pending_id = 0;
+		b->allow_set = false;
+		b->allow_count = 0;
+		b->staged_size = 0;
+		b->progress_ms = 0;
+		if (b->session)
+			fastboot_session_clear(b->session);
 	}
 	spinlock_unlock(&b->lock);
 	wait_queue_wake_all(&b->wait);
@@ -94,8 +107,8 @@ static bool name_valid(const char *name)
 
 static bool guid_valid(const char *guid)
 {
-	if (!guid)
-		return true;
+	if (!guid || !guid[0])
+		return false;
 	if (strlen(guid) != FASTBOOT_BRIDGE_GUID_MAX - 1)
 		return false;
 	for (size_t i = 0; i < FASTBOOT_BRIDGE_GUID_MAX - 1; i++) {
@@ -153,7 +166,7 @@ static int bridge_authorize(ipcbus_kcall *call, void *private)
 			if (!strcmp(names[j], name))
 				return -EEXIST;
 		strcpy(names[i], name);
-		strcpy(guids[i], guid ?: "");
+		strcpy(guids[i], guid);
 	}
 	spinlock_lock(&b->lock);
 	if (b->session && (b->session->downloading || b->session->ready)) {
@@ -179,16 +192,26 @@ static int bridge_claim(ipcbus_kcall *call, void *private)
 	uid_t uid;
 	gid_t gid;
 	uint64_t bus = ipcbus_kcall_bus(call);
+	char mode[16];
 	ipcbus_kcall_creds(call, &uid, &gid);
 	(void)gid;
 	if (uid || !bus)
 		return -EACCES;
+	if (!cmdline_get_value(mode, sizeof(mode), "install_mode") ||
+	    strcmp(mode, "fastboot"))
+		return -EPERM;
 	spinlock_lock(&b->lock);
 	if (b->owner_bus) {
 		spinlock_unlock(&b->lock);
 		return -EBUSY;
 	}
 	b->owner_bus = bus;
+	b->allow_set = false;
+	b->allow_count = 0;
+	b->staged_size = 0;
+	b->progress_ms = 0;
+	if (b->session)
+		fastboot_session_clear(b->session);
 	spinlock_unlock(&b->lock);
 	if (ipcbus_kcall_watch_bus(call, bridge_owner_gone, b, &b->watch)) {
 		spinlock_lock(&b->lock);
@@ -211,6 +234,12 @@ static int bridge_release(ipcbus_kcall *call, void *private)
 	b->owner_bus = 0;
 	if (!b->pending)
 		b->pending_id = 0;
+	b->allow_set = false;
+	b->allow_count = 0;
+	b->staged_size = 0;
+	b->progress_ms = 0;
+	if (b->session)
+		fastboot_session_clear(b->session);
 	ipcbus_kwatch *watch = b->watch;
 	b->watch = NULL;
 	spinlock_unlock(&b->lock);
@@ -244,13 +273,32 @@ static int bridge_reply(ipcbus_kcall *call, void *private)
 	b->pending_code[length] = 0;
 	b->pending_status = status < 0 ? (int)-status : (int)status;
 	value = ipcbus_view_string(value_view, &length);
-	if (value && length < sizeof(b->pending_value)) {
+	if (value) {
+		if (length >= sizeof(b->pending_value))
+			length = sizeof(b->pending_value) - 1;
 		memcpy(b->pending_value, value, length);
 		b->pending_value[length] = 0;
 	} else {
 		b->pending_value[0] = 0;
 	}
 	b->pending = true;
+	spinlock_unlock(&b->lock);
+	wait_queue_wake_all(&b->wait);
+	return 0;
+}
+
+static int bridge_progress(ipcbus_kcall *call, void *private)
+{
+	fastboot_bridge *b = private;
+	uint64_t bus = ipcbus_kcall_bus(call);
+	uid_t uid;
+	gid_t gid;
+	ipcbus_kcall_creds(call, &uid, &gid);
+	(void)gid;
+	if (uid || bus != b->owner_bus)
+		return -EACCES;
+	spinlock_lock(&b->lock);
+	b->progress_ms = timer_read_milliseconds();
 	spinlock_unlock(&b->lock);
 	wait_queue_wake_all(&b->wait);
 	return 0;
@@ -293,8 +341,41 @@ static int bridge_deliver(fastboot_bridge *b, const char *kind,
 	return error;
 }
 
-static int bridge_wait(fastboot_bridge *b, uint64_t id, char *value,
-			size_t capacity);
+static int bridge_wait(fastboot_bridge *b, uint64_t id, const char *kind,
+			uint64_t event_size, char *value, size_t capacity);
+
+static uint64_t bridge_timeout_ms(const char *kind, uint64_t size)
+{
+	uint64_t timeout = FASTBOOT_BRIDGE_TIMEOUT_MS;
+	uint64_t flash_base = FASTBOOT_BRIDGE_FLASH_BASE_MS;
+	uint64_t erase_timeout = FASTBOOT_BRIDGE_ERASE_TIMEOUT_MS;
+#ifdef CONFIG_SELFTEST
+	char text[16], *end;
+	unsigned long override;
+	if (cmdline_get_value(text, sizeof(text), "fastboot_bridge_timeout_ms") &&
+	    (override = strtoul(text, &end, 10)) >= 100 && !*end &&
+	    override <= 60000) {
+		timeout = override;
+		flash_base = override;
+		erase_timeout = override * 10U;
+	}
+#endif
+	if (!strcmp(kind, "flash") || !strcmp(kind, "download-end")) {
+		timeout = flash_base +
+			(size >> 20) * FASTBOOT_BRIDGE_FLASH_PER_MIB_MS;
+		if (timeout > FASTBOOT_BRIDGE_FLASH_MAX_MS)
+			timeout = FASTBOOT_BRIDGE_FLASH_MAX_MS;
+	} else if (!strcmp(kind, "erase"))
+		timeout = erase_timeout;
+	return timeout;
+}
+
+static void bridge_error(fastboot_bridge *b, const char *text)
+{
+	spinlock_lock(&b->lock);
+	strlcpy(b->last_error, text ?: "", sizeof(b->last_error));
+	spinlock_unlock(&b->lock);
+}
 
 static int bridge_request(fastboot_bridge *b, const char *kind,
 			  const char *text, const void *data, size_t length,
@@ -315,6 +396,7 @@ static int bridge_request(fastboot_bridge *b, const char *kind,
 	}
 	id = ++b->next_id;
 	b->pending_id = id;
+	b->progress_ms = 0;
 	spinlock_unlock(&b->lock);
 	error = bridge_deliver(b, kind, text, data, length, event_size, id);
 	if (error) {
@@ -324,13 +406,14 @@ static int bridge_request(fastboot_bridge *b, const char *kind,
 		spinlock_unlock(&b->lock);
 		return error;
 	}
-	return bridge_wait(b, id, value, capacity);
+	return bridge_wait(b, id, kind, event_size, value, capacity);
 }
 
-static int bridge_wait(fastboot_bridge *b, uint64_t id, char *value,
-			 size_t capacity)
+static int bridge_wait(fastboot_bridge *b, uint64_t id, const char *kind,
+			uint64_t event_size, char *value, size_t capacity)
 {
-	uint64_t deadline = timer_read_milliseconds() + FASTBOOT_BRIDGE_TIMEOUT_MS;
+	uint64_t deadline = timer_read_milliseconds() +
+		bridge_timeout_ms(kind, event_size);
 	for (;;) {
 		uint64_t now;
 		int error;
@@ -349,14 +432,26 @@ static int bridge_wait(fastboot_bridge *b, uint64_t id, char *value,
 			return ENOTCONN;
 		}
 		now = timer_read_milliseconds();
+		if (b->progress_ms &&
+		    b->progress_ms + bridge_timeout_ms(kind, event_size) > deadline)
+			deadline = b->progress_ms +
+				bridge_timeout_ms(kind, event_size);
 		if (now >= deadline) {
 			b->pending_id = 0;
+			b->pending = false;
+			b->progress_ms = 0;
 			spinlock_unlock(&b->lock);
+			if (value && capacity && (!strcmp(kind, "flash") ||
+						  !strcmp(kind, "erase")))
+				strlcpy(value, "timeout: target state unknown",
+					capacity);
 			return ETIMEDOUT;
 		}
 		error = wait_queue_wait_guarded_timeout(&b->wait, &b->lock,
 							 deadline - now);
 		spinlock_unlock(&b->lock);
+		if (error == ETIMEDOUT)
+			continue;
 		if (error && error != EINTR)
 			return error;
 	}
@@ -371,8 +466,15 @@ static int bridge_getvar(void *private, const char *name, char *value,
 
 static int bridge_download_begin(void *private, uint64_t size)
 {
-	return bridge_request(private, "download-begin", NULL, &size,
-			      sizeof(size), size, NULL, 0);
+	fastboot_bridge *b = private;
+	int error = bridge_request(b, "download-begin", NULL, &size,
+				   sizeof(size), size, NULL, 0);
+	if (!error) {
+		spinlock_lock(&b->lock);
+		b->staged_size = size;
+		spinlock_unlock(&b->lock);
+	}
+	return error;
 }
 
 static int bridge_download_data(void *private, const void *data, size_t length)
@@ -385,14 +487,44 @@ static int bridge_download_data(void *private, const void *data, size_t length)
 
 static int bridge_download_end(void *private)
 {
-	return bridge_request(private, "download-end", NULL, NULL, 0, 0,
-			      NULL, 0);
+	fastboot_bridge *b = private;
+	uint64_t size;
+	spinlock_lock(&b->lock);
+	size = b->staged_size;
+	spinlock_unlock(&b->lock);
+	return bridge_request(b, "download-end", NULL, NULL, 0, size, NULL, 0);
+}
+
+static int bridge_download_abort(void *private)
+{
+	fastboot_bridge *b = private;
+	spinlock_lock(&b->lock);
+	b->staged_size = 0;
+	b->progress_ms = 0;
+	spinlock_unlock(&b->lock);
+	(void)bridge_deliver(b, "download-abort", NULL, NULL, 0, 0, 0);
+	return 0;
 }
 
 static int bridge_operation(void *private, const char *kind, const char *name)
 {
 	fastboot_bridge *b = private;
-	return bridge_request(b, kind, name, NULL, 0, 0, NULL, 0);
+	char value[512];
+	uint64_t size = 0;
+	int error;
+	value[0] = 0;
+	if (!strcmp(kind, "flash") || !strcmp(kind, "erase")) {
+		spinlock_lock(&b->lock);
+		size = b->staged_size;
+		spinlock_unlock(&b->lock);
+	}
+	error = bridge_request(b, kind, name, NULL, 0, size, value,
+			       sizeof(value));
+	if (error)
+		bridge_error(b, value[0] ? value : strerror(error));
+	else
+		bridge_error(b, "");
+	return error;
 }
 
 static int bridge_flash(void *private, const char *name)
@@ -417,15 +549,23 @@ static int bridge_oem(void *private, const char *command, char *value,
 			      capacity);
 }
 
+static const char *bridge_last_error(void *private)
+{
+	fastboot_bridge *b = private;
+	return b->last_error;
+}
+
 static const fastboot_backend bridge_backend = {
 	.getvar = bridge_getvar,
 	.download_begin = bridge_download_begin,
 	.download_data = bridge_download_data,
 	.download_end = bridge_download_end,
+	.download_abort = bridge_download_abort,
 	.flash = bridge_flash,
 	.erase = bridge_erase,
 	.reboot = bridge_reboot,
 	.oem = bridge_oem,
+	.last_error = bridge_last_error,
 	.private = &bridge,
 };
 
@@ -443,12 +583,27 @@ bool fastboot_bridge_claimed(void)
 	return claimed;
 }
 
+static void bridge_session_lock(void *private)
+{
+	fastboot_bridge *b = private;
+	spinlock_lock(&b->lock);
+}
+
+static void bridge_session_unlock(void *private)
+{
+	fastboot_bridge *b = private;
+	spinlock_unlock(&b->lock);
+}
+
 void fastboot_bridge_bind_session(fastboot_session *session)
 {
 	if (!session)
 		return;
 	spinlock_lock(&bridge.lock);
 	bridge.session = session;
+	session->lock = bridge_session_lock;
+	session->unlock = bridge_session_unlock;
+	session->lock_private = &bridge;
 	if (bridge.allow_set)
 		fastboot_session_authorize(session, bridge.allow_ptrs,
 					   bridge.allow_count);
@@ -458,8 +613,12 @@ void fastboot_bridge_bind_session(fastboot_session *session)
 void fastboot_bridge_unbind_session(fastboot_session *session)
 {
 	spinlock_lock(&bridge.lock);
-	if (bridge.session == session)
+	if (bridge.session == session) {
 		bridge.session = NULL;
+		session->lock = NULL;
+		session->unlock = NULL;
+		session->lock_private = NULL;
+	}
 	spinlock_unlock(&bridge.lock);
 }
 
@@ -481,6 +640,10 @@ static void fastboot_bridge_init(void)
 	error = ipcbus_kmethod_create_mode(FASTBOOT_BRIDGE_PATH, "Authorize", 0,
 						   0600, bridge_authorize, &bridge,
 						   &bridge.authorize);
+	if (error) goto fail;
+	error = ipcbus_kmethod_create_mode(FASTBOOT_BRIDGE_PATH, "Progress", 0,
+						   0600, bridge_progress, &bridge,
+						   &bridge.progress);
 	if (error) goto fail;
 	return;
 fail:

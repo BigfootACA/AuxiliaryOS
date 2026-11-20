@@ -9,7 +9,9 @@ struct test_backend {
 	uint64_t size, received;
 	char response[128], partition[64];
 	unsigned begins, ends, flashes, erases, reboots, oems;
+	unsigned aborts;
 	int oem_error;
+	int data_error;
 	bool ready_at_manifest;
 	fastboot_session *session;
 };
@@ -22,8 +24,10 @@ static int send(void *p, const char *data, size_t len)
 	return 0;
 }
 static int begin(void *p, uint64_t size) { struct test_backend *b = p; b->size=size; b->begins++; return 0; }
-static int data(void *p, const void *d, size_t n) { struct test_backend *b=p; (void)d; b->received+=n; return 0; }
+static int data(void *p, const void *d, size_t n) { struct test_backend *b=p; (void)d; if (b->data_error) return b->data_error; b->received+=n; return 0; }
 static int end(void *p) { ((struct test_backend *)p)->ends++; return 0; }
+static int abort_download(void *p) { ((struct test_backend *)p)->aborts++; return 0; }
+static const char *last_error(void *p) { (void)p; return "write failed"; }
 static int flash(void *p, const char *name) { struct test_backend *b=p; strcpy(b->partition,name); b->flashes++; return 0; }
 static int erase(void *p, const char *name) { (void)name; ((struct test_backend *)p)->erases++; return 0; }
 static int reboot(void *p, const char *target) { (void)target; ((struct test_backend *)p)->reboots++; return 0; }
@@ -52,6 +56,7 @@ int main(void)
 	struct test_backend b = {0};
 	const fastboot_backend backend = {
 		.download_begin = begin, .download_data = data, .download_end = end,
+		.download_abort = abort_download, .last_error = last_error,
 		.flash = flash, .erase = erase, .reboot = reboot, .oem = oem,
 		.private = &b
 	};
@@ -109,6 +114,18 @@ int main(void)
 	assert(!fastboot_command(&s, "download:00000001", 17));
 	assert(!fastboot_data(&s, "x", 1));
 	assert(!fastboot_command(&s, "flash:system", 12) && b.flashes == 3);
+	assert(!fastboot_command(&s, "download:00000004", 17));
+	assert(!fastboot_data(&s, "12345", 5) &&
+	       !strcmp(b.response, "FAILdownload overrun") && b.aborts == 1 &&
+	       !s.downloading);
+	assert(!fastboot_command(&s, "download:00000004", 17));
+	b.data_error = EIO;
+	assert(!fastboot_data(&s, "1234", 4) &&
+	       !strcmp(b.response, "FAILwrite failed") && b.aborts == 2 &&
+	       !s.downloading);
+	b.data_error = 0;
+	assert(!fastboot_command(&s, "download:00000001", 17));
+	assert(!fastboot_data(&s, "z", 1) && s.ready);
 	const uint8_t guid[16] = { 1, 2, 3 };
 	assert(fastboot_guid_denied(guid, guid, 1));
 	puts("fastboot protocol and protected partition policy passed");

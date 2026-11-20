@@ -142,7 +142,10 @@ static int run_normal(void)
 		waitpid(pid, NULL, 0);
 		return 1;
 	}
-	error = install_tcp_loopback_server(bus, TEST_PORT, 0, done);
+	error = install_tcp_loopback_server(bus, TEST_PORT, 0, done,
+					    TEST_ADDRESS);
+	if (error)
+		printf("fastboot-selftest: tcp server: %s\n", strerror(error));
 	ipcbus_destroy(bus);
 	for (unsigned i = 0; i < 50 && !waitpid(pid, &status, WNOHANG); i++)
 		usleep(100000);
@@ -172,7 +175,8 @@ static int run_formal(void)
 	int bus, error;
 	if ((bus = ipcbus_create()) < 0)
 		return 1;
-	error = install_tcp_loopback_server(bus, TEST_PORT, 0, NULL);
+	error = install_tcp_loopback_server(bus, TEST_PORT, 0, NULL,
+					    TEST_ADDRESS);
 	ipcbus_destroy(bus);
 	return error ? 1 : 0;
 }
