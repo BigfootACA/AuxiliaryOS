@@ -53,6 +53,7 @@ void file_fd_unref(file*f){
 	last=--f->fd_refs==0;
 	spinlock_unlock(&fs_lock);
 	if (last) {
+		file_flock_release(f);
 		epoll_release_file(f);
 	}
 	if(last&&f->ops&&f->ops->last_fd)f->ops->last_fd(f);

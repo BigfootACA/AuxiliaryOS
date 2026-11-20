@@ -75,6 +75,8 @@ static int selftest(void)
 	mm_struct *saved_mm = current->mm, *mm = NULL;
 	file *first = NULL, *second = NULL;
 	int first_fd = -1, second_fd = -1, duplicate = -1;
+	struct fd_snapshot snapshot={0};
+	bool snapshot_held=false;
 	unsigned passed = 0, failed = 0;
 	if (!table || file_open(NULL, &first, path, FILE_CREATE | FILE_RW) ||
 	    file_open(NULL, &second, path, FILE_RW))
@@ -150,6 +152,27 @@ static int selftest(void)
 		duplicate = -1;
 	}
 	CHECK(lock_call(second_fd, LOCK_EX | LOCK_NB) == 0, "last close releases exclusive lock");
+	CHECK(lock_call(second_fd, LOCK_UN) == 0,
+	      "release the second description before testing pinned close");
+	if(!file_open(NULL,&first,path,FILE_RW)){
+		first_fd=fd_install(first,0,0);
+		if(first_fd>=0)first=NULL;
+	}
+	CHECK(first_fd>=0&&lock_call(first_fd,LOCK_EX|LOCK_NB)==0,
+	      "acquire a lock on a description kept alive by a snapshot");
+	if(first_fd>=0&&fd_snapshot_get(first_fd,&snapshot)==0)snapshot_held=true;
+	CHECK(snapshot_held,"hold an object reference across its last descriptor close");
+	if(first_fd>=0){
+		CHECK(fd_close(first_fd)==0,"close the pinned flock description");
+		first_fd=-1;
+	}
+	CHECK(lock_call(second_fd,LOCK_EX|LOCK_NB)==0,
+	      "last descriptor close releases flock while file references remain");
+	CHECK(lock_call(second_fd,LOCK_UN)==0,"release the pinned-close test lock");
+	if(snapshot_held){
+		fd_snapshot_put(&snapshot);
+		snapshot_held=false;
+	}
 	file *hook_file = calloc(1, sizeof(*hook_file));
 	if (hook_file) {
 		hook_file->flags = FILE_READ;
@@ -368,6 +391,8 @@ static int selftest(void)
 	}
 #undef CHECK
 out:
+	if(snapshot_held)
+		fd_snapshot_put(&snapshot);
 	if (first_fd >= 0)
 		fd_close(first_fd);
 	if (second_fd >= 0)
