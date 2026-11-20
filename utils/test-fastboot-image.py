@@ -5,7 +5,6 @@ import argparse
 import hashlib
 import os
 from pathlib import Path
-import shutil
 import socket
 import subprocess
 import sys
@@ -95,20 +94,23 @@ def free_port():
     return port
 
 
-def qemu_command(args, disk, log, port):
+def qemu_command(args, disk, log, port, formal=False):
     accel = args.accel or os.environ.get("QEMU_ACCEL") or "tcg"
     cpu = args.cpu or os.environ.get("QEMU_CPU")
     if not cpu:
         cpu = "host" if accel == "kvm" else "cortex-a710"
     machine = args.machine or os.environ.get("QEMU_MACHINE") or \
         "virt,virtualization=off"
+    append = "loglevel=6 rdinit=/bin/fastboot-selftest"
+    if formal:
+        append += " fastboot_selftest_mode=formal"
     return [
         args.qemu, "-machine", machine, "-accel", accel, "-cpu", cpu,
         "-m", "512", "-smp", "1", "-display", "none", "-no-reboot",
         "-device", "virtio-rng-pci",
         "-kernel", args.build / "kernel.kern",
         "-initrd", args.build / "test-initramfs.cpio",
-        "-append", "loglevel=6 rdinit=/bin/fastboot-selftest",
+        "-append", append,
         "-drive", f"file={disk},format=raw,if=virtio",
         "-netdev", f"user,id=net0,hostfwd=tcp:127.0.0.1:{port}-:{GUEST_PORT}",
         "-device", "virtio-net-pci,netdev=net0",
@@ -146,33 +148,34 @@ def fastboot(args, port, *command, expect=0, timeout=120):
     return text
 
 
+def getvar(args, port, name):
+    text = fastboot(args, port, "getvar", name)
+    for line in text.splitlines():
+        if line.startswith(name + ":"):
+            return line.split(":", 1)[1].strip()
+    raise RuntimeError(f"missing getvar {name}: {text}")
+
+
 def install_manifest_sequence(args, port, images):
     manifest = Path(__file__).resolve().parent.parent / \
         "tests/fastboot/install.conf"
 
-    def getvar(name):
-        text = fastboot(args, port, "getvar", name)
-        for line in text.splitlines():
-            if line.startswith(name + ":"):
-                return line.split(":", 1)[1].strip()
-        raise RuntimeError(f"missing getvar {name}: {text}")
-
     if "aux" not in fastboot(args, port, "getvar", "product"):
         raise RuntimeError("product stayed unavailable across CLI sessions")
-    if getvar("install-state") != "idle":
+    if getvar(args, port, "install-state") != "idle":
         raise RuntimeError("install state did not reset after failures")
-    if int(getvar("install-failed")) < 1:
+    if int(getvar(args, port, "install-failed")) < 1:
         raise RuntimeError("install-failed did not count a rejected image")
-    if not getvar("install-error"):
+    if not getvar(args, port, "install-error"):
         raise RuntimeError("install-error did not retain the last failure")
     fastboot(args, port, "stage", manifest)
     fastboot(args, port, "oem", "install-manifest")
     fastboot(args, port, "flash", "system", images["sparse"])
     fastboot(args, port, "oem", "install-commit")
-    if getvar("install-state") != "committed" or \
-            getvar("install-committed") != "1":
+    if getvar(args, port, "install-state") != "committed" or \
+            getvar(args, port, "install-committed") != "1":
         raise RuntimeError("getvar did not publish the committed state")
-    if getvar("install-error"):
+    if getvar(args, port, "install-error"):
         raise RuntimeError("install-error survived a successful commit")
     status = fastboot(args, port, "oem", "status")
     for line in ("install-state=committed", "install-committed=1",
@@ -189,10 +192,21 @@ def verify_partition(disk, start, expected):
         raise RuntimeError(f"partition data mismatch at sector {start}")
 
 
+def verify_partition_zero(disk, start, length):
+    with disk.open("rb") as file:
+        file.seek(start * 512)
+        actual = file.read(length)
+    if actual != bytes(length):
+        raise RuntimeError(f"formal-mode write changed sector {start}")
+
+
 def command_plan(args, images, port):
     output = fastboot(args, port, "getvar", "product")
     if "aux" not in output:
         raise RuntimeError(f"unexpected product: {output}")
+    fastboot(args, port, "oem", "install-commit", expect=1)
+    if getvar(args, port, "install-committed") != "0":
+        raise RuntimeError("failed install-commit changed the committed state")
     for image, partition in ((images["sparse"], "system"),
                              (images["zstd"], "userdata")):
         fastboot(args, port, "oem", "sha256", digest(image))
@@ -209,6 +223,46 @@ def command_plan(args, images, port):
     fastboot(args, port, "flash", "system", images["malformed"], expect=1)
     install_manifest_sequence(args, port, images)
     fastboot(args, port, "oem", "done")
+
+
+def run_formal(args, work):
+    disk = work / "formal.img"
+    log = work / "formal.log"
+    create_disk(disk)
+    port = free_port()
+    process = subprocess.Popen(
+        qemu_command(args, disk, log, port, formal=True),
+        stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT,
+    )
+    try:
+        wait_ready(process, log)
+        if "mode=formal" not in log.read_text(errors="replace"):
+            raise RuntimeError("guest did not enter formal mode")
+        if "aux" not in fastboot(args, port, "getvar", "product"):
+            raise RuntimeError("formal mode lost the product variable")
+        fastboot(args, port, "oem", "install-manifest", expect=1)
+        fastboot(args, port, "oem", "install-commit", expect=1)
+        if getvar(args, port, "install-committed") != "0" or \
+                getvar(args, port, "install-state") != "idle":
+            raise RuntimeError("formal mode changed installation state")
+        fastboot(args, port, "oem", "done")
+        try:
+            process.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError("formal QEMU did not power off")
+        text = log.read_text(errors="replace")
+        if "fastboot-selftest: passed" not in text:
+            raise RuntimeError(f"formal selftest did not pass:\n{text[-6000:]}")
+        verify_partition_zero(disk, 2048, 49152 * 512)
+        verify_partition_zero(disk, 51200, 49152 * 512)
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
 
 
 def main():
@@ -247,7 +301,9 @@ def main():
             raise RuntimeError(f"guest selftest did not pass:\n{text[-6000:]}")
         verify_partition(disk, 2048, images["system"].read_bytes())
         verify_partition(disk, 51200, images["userdata"].read_bytes())
-        print("fastboot image transfer: sparse and compressed writes verified")
+        run_formal(args, args.work)
+        print("fastboot image transfer: sparse/compressed writes and formal "
+              "mode rejection verified")
     finally:
         if process.poll() is None:
             process.terminate()

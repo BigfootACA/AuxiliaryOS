@@ -67,6 +67,7 @@ extern void usb_check(bool ok,const char*what);
 extern void completed(usb_urb*urb);
 extern void test_gadget_framework(void);
 extern void test_usb_composite_functions(void);
+extern void test_usb_fastboot_bridge(void);
 extern void test_usb_adb_protocol(void);
 struct adb_state;
 extern int adb_test_authorize(struct adb_state *state, uint64_t id, bool allow);

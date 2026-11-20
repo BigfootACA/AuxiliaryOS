@@ -8,7 +8,6 @@
 #include <install-partition.h>
 #include <install-stream.h>
 #include "../../kernel/drivers/usb/gadget/fastboot/fastboot.h"
-#include "bridge.h"
 #include "image.h"
 
 #define INSTALL_MANIFEST_PATH "/etc/fastboot/install.conf"
@@ -41,22 +40,17 @@ typedef struct install_state {
 	uint8_t expected_download[32], expected_image[32];
 	bool have_expected_download, have_expected_image;
 	unsigned flashes_ok, flashes_failed, downloads_ok, downloads_failed;
-	unsigned erases_ok, erases_failed;
-	bool test_mode, done, reboot_pending;
+	unsigned erases_ok, erases_failed, commit_failed;
+	bool test_mode, selftest_control, done;
 	bool authorize_pending, committed;
-	char reboot_target[32];
-	char bridge_value[512];
 	char last_error[128];
 	fastboot_backend backend;
 } install_state;
 
-int install_init(install_state *, const char *, bool);
+int install_init(install_state *, const char *, bool, bool);
 void install_cleanup(install_state *);
 fastboot_backend *install_backend(install_state *);
 void install_drop_download(install_state *);
-bool install_take_reboot(install_state *, char *, size_t);
-int install_handle_event(install_state *, const fastboot_bridge_event *,
-			 const char **, const char **);
 
 int install_tcp_server(install_state *, int, unsigned);
 

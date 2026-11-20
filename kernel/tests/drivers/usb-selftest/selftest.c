@@ -720,6 +720,7 @@ static int usb_selftest(void){
 	log_debug("=== USB self test start ===");
 	test_gadget_framework();
 	test_usb_composite_functions();
+	test_usb_fastboot_bridge();
 	test_usb_adb_protocol();
 	test_usb_adb_auth_retry();
 	test_usb_adb_halt();

@@ -587,10 +587,8 @@ fail:
 
 static int reboot(void *private, const char *target)
 {
-	install_state *state = private;
-	snprintf(state->reboot_target, sizeof(state->reboot_target), "%s",
-		 target ? target : "");
-	state->reboot_pending = true;
+	(void)private;
+	(void)target;
 	return 0;
 }
 
@@ -650,15 +648,23 @@ static int oem(void *private, const char *command, char *value, size_t length)
 		state->have_expected_image = true;
 		return 0;
 	}
-	if (!strcmp(word, "done") && !argument && state->test_mode) {
+	if (!strcmp(word, "done") && !argument && state->selftest_control) {
 		state->done = true;
 		return 0;
 	}
-	if (!strcmp(word, "install-manifest") && !argument)
-		return manifest_from_download(state);
+	if (!strcmp(word, "install-manifest") && !argument) {
+		int error = manifest_from_download(state);
+		if (error)
+			record_error(state, "install-manifest", error);
+		return error;
+	}
 	if (!strcmp(word, "install-commit") && !argument) {
-		if (!state->test_mode || state->downloading)
+		if (!state->test_mode || state->downloading ||
+		    !state->flashes_ok) {
+			state->commit_failed++;
+			record_error(state, "install-commit", ENOTSUP);
 			return ENOTSUP;
+		}
 		state->committed = true;
 		state->last_error[0] = 0;
 		return 0;
@@ -757,7 +763,8 @@ static int getvar(void *private, const char *name, char *value, size_t length)
 	return ENOENT;
 }
 
-int install_init(install_state *state, const char *manifest_path, bool test_mode)
+int install_init(install_state *state, const char *manifest_path, bool test_mode,
+		 bool selftest_control)
 {
 	int error;
 	if (!state)
@@ -765,6 +772,7 @@ int install_init(install_state *state, const char *manifest_path, bool test_mode
 	memset(state, 0, sizeof(*state));
 	state->image_fd = -1;
 	state->test_mode = test_mode;
+	state->selftest_control = selftest_control;
 	if ((error = load_manifest(state, manifest_path)))
 		return error;
 	refresh_allowlist(state);
@@ -791,53 +799,4 @@ void install_cleanup(install_state *state)
 fastboot_backend *install_backend(install_state *state)
 {
 	return &state->backend;
-}
-
-bool install_take_reboot(install_state *state, char *target, size_t length)
-{
-	if (!state->reboot_pending)
-		return false;
-	state->reboot_pending = false;
-	snprintf(target, length, "%s", state->reboot_target);
-	return true;
-}
-
-int install_handle_event(install_state *state, const fastboot_bridge_event *event,
-			 const char **code, const char **value)
-{
-	uint64_t size;
-	int error = 0;
-	*code = "FAIL";
-	*value = "";
-	if (!strcmp(event->kind, "getvar")) {
-		error = getvar(state, event->text ?: "", state->bridge_value,
-			       sizeof(state->bridge_value));
-		if (!error) *value = state->bridge_value;
-	} else if (!strcmp(event->kind, "download-begin")) {
-		if (event->data_size != sizeof(size))
-			error = EINVAL;
-		else {
-			memcpy(&size, event->data, sizeof(size));
-			error = download_begin(state, size);
-		}
-	} else if (!strcmp(event->kind, "download-data")) {
-		error = download_data(state, event->data, event->data_size);
-	} else if (!strcmp(event->kind, "download-end")) {
-		error = download_end(state);
-	} else if (!strcmp(event->kind, "flash")) {
-		error = flash(state, event->text ?: "");
-	} else if (!strcmp(event->kind, "erase")) {
-		error = erase(state, event->text ?: "");
-	} else if (!strcmp(event->kind, "reboot")) {
-		error = reboot(state, event->text ?: "");
-	} else if (!strcmp(event->kind, "oem")) {
-		error = oem(state, event->text ?: "", state->bridge_value,
-			    sizeof(state->bridge_value));
-		if (!error) *value = state->bridge_value;
-	} else {
-		error = EINVAL;
-	}
-	if (!error)
-		*code = "OKAY";
-	return error;
 }
