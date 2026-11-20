@@ -192,7 +192,7 @@ int android_super(int fd, const struct lp_request *r)
 
 	if (!r || (r->action != LP_LIST && geteuid()))
 		return r ? EPERM : EINVAL;
-	rc = image_size(fd, &m.medium);
+	rc = image_size(fd, &m.medium, 1);
 	if (!rc)
 		rc = geometry(fd, &m);
 	if (rc)

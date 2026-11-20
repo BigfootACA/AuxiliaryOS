@@ -74,7 +74,7 @@ static int vbmeta_cmd(int argc, char **argv)
 			fd = open(argv[4], O_RDONLY);
 			if (fd < 0)
 				return errno;
-			rc = image_size(fd, &n);
+			rc = image_size(fd, &n, 1);
 			if (!rc)
 				rc = n > sizeof(public_key) || !n ? EINVAL :
 				     image_io(fd, 0, public_key, n, 0);

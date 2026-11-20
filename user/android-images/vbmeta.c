@@ -179,7 +179,7 @@ int android_vbmeta(int fd, enum avb_action action, uint32_t flags,
 {
 	uint8_t h[AVB_HEADER], *blocks, *aux;
 	uint64_t size, a, b;
-	int rc = image_size(fd, &size);
+	int rc = image_size(fd, &size, 0);
 
 	if (rc)
 		return rc;
@@ -256,7 +256,7 @@ int android_vbmeta_rollback_fd(int fd, uint32_t *locations, uint64_t *indexes,
 
 	if (fd < 0 || !locations || !indexes || !count)
 		return EINVAL;
-	rc = image_size(fd, &size);
+	rc = image_size(fd, &size, 1);
 	if (rc)
 		return rc;
 	if (size < sizeof(h))
@@ -431,11 +431,17 @@ static int default_vbmeta_read(void *context, unsigned int slot,
 	uint32_t locations[64];
 	uint64_t indexes[64];
 	size_t count = 0;
-	int fd, rc;
+	int fd, rc, offset;
 
 	fd = rollback->slot->open(rollback->slot->context, slot);
 	if (fd < 0)
 		return -fd;
+	offset = lseek(fd, 0, SEEK_END);
+	if (offset < 0) {
+		rc = errno;
+		close(fd);
+		return rc;
+	}
 	rc = android_vbmeta_rollback_fd(fd, locations, indexes, 64, &count);
 	if (close(fd) && !rc)
 		rc = errno;

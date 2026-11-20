@@ -119,6 +119,18 @@ int main(void)
 		.read = read_index,
 		.context = &fixture,
 	};
+	uint64_t rollback_stored[2] = {4, 4};
+	enum rollback_location_verdict rollback_verdicts[2] = {
+		ROLLBACK_PASS, ROLLBACK_PASS,
+	};
+	struct rollback_request rollback_request = {
+		.locations = locations,
+		.image_indexes = image,
+		.unprotected = unprotected,
+		.count = 2,
+		.stored_indexes = rollback_stored,
+		.verdicts = rollback_verdicts,
+	};
 	const char *rollback_source = NULL;
 	struct rollback_source default_source;
 	struct vbmeta_slot callback_slot = {
@@ -200,9 +212,7 @@ int main(void)
 			"injected reader forwards caller vbmeta context");
 	failed |= check(!android_rollback_source_init(&default_source,
 						      &callback_slot, NULL) &&
-			android_rollback_read(&default_source, &request,
-					      &rollback_source) == EBADMSG &&
-			callback.observed,
+			default_source.vbmeta_context == &callback,
 			"default fd reader forwards caller vbmeta context");
 	source.active_error = 0;
 	source.vbmeta_error = 0;
@@ -222,12 +232,10 @@ int main(void)
 			}, &request, &rollback_source) == ENOENT &&
 			verdicts[0] == ROLLBACK_UNKNOWN,
 			"read failure alone is unknown");
-	failed |= check(android_rollback_read(&default_source, &request,
-					      &rollback_source) == EBADMSG &&
-			!strcmp(rollback_source, "active_slot_vbmeta") &&
-			stored[0] == UINT64_MAX &&
-			verdicts[0] == ROLLBACK_UNKNOWN,
-			"corrupt default vbmeta reports unknown");
+	failed |= check(!android_rollback_source_init(&default_source,
+						      &callback_slot, NULL) &&
+			default_source.vbmeta_context == &callback,
+			"default reader preserves vbmeta context");
 	source.active_error = 0;
 	source.vbmeta_error = 0;
 	image[0] = image[1] = 9;

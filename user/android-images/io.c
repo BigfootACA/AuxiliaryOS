@@ -23,10 +23,12 @@ int image_io(int fd, uint64_t at, void *buf, size_t size, int writing)
 	return 0;
 }
 
-int image_size(int fd, uint64_t *size)
+int image_size(int fd, uint64_t *size, int reset)
 {
 	struct stat st;
 
+	if (lseek(fd, 0, SEEK_SET) < 0 && reset)
+		return errno;
 	if (fstat(fd, &st))
 		return errno;
 	if (S_ISREG(st.st_mode) && st.st_size >= 0) {
