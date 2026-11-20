@@ -64,8 +64,8 @@ extent roots stored in the inode. Checksum mismatches are reported as
 The write path is a small, synchronous subset for automatic installation:
 allocation, file and directory creation/removal, sparse writes, truncation,
 rename, timestamps and clean journaling. It does not implement online resize,
-uninit groups, indexed extent insertion, delayed allocation, quota updates,
-extended-attribute mutation or external journals.
+indexed extent insertion, delayed allocation, quota accounting for non-root
+ids, extended-attribute mutation or external journals.
 
 ## Automatic-install profile API
 
