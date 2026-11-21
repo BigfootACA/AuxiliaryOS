@@ -717,6 +717,51 @@ static void test_adb_cnxn(composition_model *m, unsigned int rejections)
 		request->request.length);
 }
 
+static void test_adb_bulk_rate(composition_model*m){
+	usb_function*f=model_function(m,"adb");
+	adb_state*state=f?f->private:NULL;
+	uint8_t*data=malloc(ADB_MAX_PAYLOAD),*copy=malloc(ADB_MAX_PAYLOAD);
+	unsigned frames=0,requests=0;
+	uint64_t start=timer_read_milliseconds(),elapsed;
+	if(!state||!data||!copy)goto done;
+	dwc3_ep*out=dwc3_ep_from_usb(f->endpoints[0]);
+	dwc3_ep*in=dwc3_ep_from_usb(f->endpoints[1]);
+	adb_session*s=&state->sessions[0];
+	adb_message msg={
+		.command=usb_cpu_to_le32(ADB_COMMAND_WRTE),
+		.arg0=usb_cpu_to_le32(7),.arg1=usb_cpu_to_le32(3),
+		.data_length=usb_cpu_to_le32(ADB_MAX_PAYLOAD),
+		.magic=usb_cpu_to_le32(~ADB_COMMAND_WRTE),
+	};
+	s->state=state;s->remote_id=7;s->local_id=3;s->active=true;s->stopped=false;
+	for(size_t i=0;i<ADB_MAX_PAYLOAD;i++)data[i]=(uint8_t)(i^(i>>13));
+	start=timer_read_milliseconds();
+	for(;frames<16;frames++){
+		size_t used=0;
+		data[0]=(uint8_t)frames;
+		if(!wait_transfer(m,out)||!finish_transfer(m,out,&msg,sizeof(msg)))break;
+		for(size_t n=0;n<ADB_MAX_PAYLOAD;){
+			dwc3_request*r=wait_transfer(m,out);
+			if(!r||!r->request.length)goto done;
+			size_t count=MIN(r->request.length,ADB_MAX_PAYLOAD-n);
+			if(!finish_transfer(m,out,data+n,count))goto done;
+			n+=count;requests++;
+		}
+		if(adb_stream_read(s,copy,ADB_MAX_PAYLOAD,&used,true)||
+			used!=ADB_MAX_PAYLOAD||memcmp(copy,data,used))break;
+		dwc3_request*r=wait_transfer(m,in);
+		if(!r||r->request.length!=sizeof(msg)||
+		   usb_get_le32(r->request.buf)!=ADB_COMMAND_OKAY||
+		   !finish_transfer(m,in,NULL,sizeof(msg)))break;
+	}
+done:
+	elapsed=timer_read_milliseconds()-start;
+	log_info("ADB bulk OUT loopback: %u MiB, %u payload requests, %llu ms",
+		frames,requests,(unsigned long long)elapsed);
+	check(frames==16&&requests==frames,"receive and verify full WRTE payloads in one request each");
+	free(copy);free(data);
+}
+
 static void test_adb_queue_exhaustion(composition_model *m)
 {
 	usb_function *f = model_function(m, "adb");
@@ -1381,6 +1426,7 @@ static int composition_selftest(void){
 	test_adb_cnxn(m, 1);
 	test_adb_cnxn(m, 2);
 	test_adb_cnxn(m, ADB_RX_RECOVERY_LIMIT);
+	test_adb_bulk_rate(m);
 	test_adb_queue_exhaustion(m);
 	test_adb_initial_rejection(m);
 	test_adb_error_before_wake(m);

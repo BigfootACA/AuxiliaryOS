@@ -102,8 +102,7 @@ int adb_stream_write(adb_session *s, const void *buffer, size_t length)
 	int r;
 
 	while (length) {
-		chunk = MIN(length, MIN((size_t)state->peer_payload,
-				       (size_t)ADB_TX_BUFFER_SIZE));
+		chunk = MIN(length, (size_t)state->peer_payload);
 		flags = spinlock_lock_irqsave(&state->tx_lock);
 		if (s->stopped || !state->configured ||
 		    state->transport_error) {

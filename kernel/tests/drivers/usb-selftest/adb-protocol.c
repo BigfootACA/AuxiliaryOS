@@ -34,7 +34,7 @@ static void adb_large_notify(adb_state *state)
 
 	if (write) {
 		test->valid &= frame->payload_length <= state->peer_payload &&
-			      frame->payload_length <= ADB_TX_BUFFER_SIZE &&
+			      frame->payload_length <= ADB_MAX_PAYLOAD &&
 			      !memcmp(frame->payload, test->data + test->sent,
 				      frame->payload_length);
 		test->sent += frame->payload_length;
@@ -115,9 +115,16 @@ static void adb_test_large_payload(void)
 	check(!adb_stream_write(s, data, 4097) && test->valid &&
 	      test->sent == 4097 && test->frames == 5,
 	      "retain small legacy host payload limits when sending a large stream");
+	state->peer_payload = ADB_MAX_PAYLOAD;
+	test->sent = test->frames = 0;
+	check(!adb_stream_write(s, data, ADB_MAX_PAYLOAD) && test->valid &&
+	      test->sent == ADB_MAX_PAYLOAD && test->frames == 1,
+	      "send a complete negotiated payload with a single WRTE acknowledgement");
 done:
-	if (state)
+	if (state) {
 		adb_sessions_stop(state);
+		adb_tx_buffers_free(state);
+	}
 	free(output);
 	free(data);
 	free(test);

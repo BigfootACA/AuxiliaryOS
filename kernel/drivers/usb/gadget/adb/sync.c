@@ -127,7 +127,9 @@ static int sync_list(adb_session *s, const char *path)
 static int sync_recv(adb_session *s, const char *path, uint8_t *data)
 {
 	file *fo = NULL;
-	size_t used;
+	size_t used, filled = 0;
+	size_t capacity = MAX((size_t)ADB_TX_BUFFER_SIZE, (size_t)s->state->peer_payload);
+	uint8_t *batch = data;
 	int r = file_open(NULL, &fo, path, sync_file_flags(path, FILE_READ));
 
 	if (r)
@@ -136,21 +138,37 @@ static int sync_recv(adb_session *s, const char *path, uint8_t *data)
 		r = EINVAL;
 		goto done;
 	}
+	if (capacity > ADB_TX_BUFFER_SIZE) {
+		batch = malloc(capacity);
+		if (!batch) {
+			r = ENOMEM;
+			goto done;
+		}
+	}
 	for (;;) {
-		r = file_read(fo, data + 8, ADB_TX_BUFFER_SIZE - 8, &used);
+		size_t room = capacity - filled - 8;
+		r = file_read(fo, batch + filled + 8, MIN(room, (size_t)65536), &used);
 		if (r || !used)
 			break;
 		uint32_t words[] = { usb_cpu_to_le32(SYNC_DATA),
 				     usb_cpu_to_le32(used) };
 
-		memcpy(data, words, sizeof(words));
-		r = adb_stream_write(s, data, used + 8);
-		if (r)
-			break;
+		memcpy(batch + filled, words, sizeof(words));
+		filled += used + sizeof(words);
+		if (capacity - filled <= sizeof(words)) {
+			r = adb_stream_write(s, batch, filled);
+			if (r)
+				break;
+			filled = 0;
+		}
 	}
+	if (!r && filled)
+		r = adb_stream_write(s, batch, filled);
 	if (!r)
 		r = sync_header(s, SYNC_DONE, 0);
 done:
+	if (batch != data)
+		free(batch);
 	file_unref(fo);
 	return r;
 }

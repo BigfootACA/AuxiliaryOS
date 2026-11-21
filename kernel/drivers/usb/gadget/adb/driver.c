@@ -200,6 +200,16 @@ static bool adb_write_cancelled(adb_state *state, uint32_t command,
 	return true;
 }
 
+void adb_tx_buffers_free(adb_state *state)
+{
+	for (unsigned int i = 0; i < ADB_TX_QUEUE_DEPTH; i++) {
+		adb_tx_frame *frame = &state->tx_frames[i];
+		if (frame->payload != frame->small)
+			free(frame->payload);
+		frame->payload = NULL;
+	}
+}
+
 int adb_queue_message(adb_state *state, uint32_t command, uint32_t arg0,
 		      uint32_t arg1, const void *payload, size_t payload_length)
 {
@@ -207,9 +217,17 @@ int adb_queue_message(adb_state *state, uint32_t command, uint32_t arg0,
 	unsigned index;
 	bool start;
 	uintn_t flags;
-	if (unlikely(!state || payload_length > ADB_TX_BUFFER_SIZE ||
+	uint8_t *copy = NULL, *retired;
+	if (unlikely(!state || payload_length > ADB_MAX_PAYLOAD ||
 		     (!payload && payload_length)))
 		return EINVAL;
+	uint32_t checksum = adb_checksum(payload, payload_length);
+	if (payload_length > sizeof(frame->small)) {
+		copy = malloc(payload_length);
+		if (!copy)
+			return ENOMEM;
+		memcpy(copy, payload, payload_length);
+	}
 	uint64_t waited = 0;
 	flags = spinlock_lock_irqsave(&state->tx_lock);
 	while (state->tx_count >= ADB_TX_QUEUE_DEPTH && state->configured &&
@@ -223,6 +241,7 @@ int adb_queue_message(adb_state *state, uint32_t command, uint32_t arg0,
 				       &flags, 0);
 		if (r) {
 			spinlock_unlock_irqrestore(&state->tx_lock, flags);
+			free(copy);
 			return r;
 		}
 	}
@@ -234,25 +253,28 @@ int adb_queue_message(adb_state *state, uint32_t command, uint32_t arg0,
 	if (!state->configured || state->transport_error ||
 	    adb_write_cancelled(state, command, arg0, arg1)) {
 		spinlock_unlock_irqrestore(&state->tx_lock, flags);
+		free(copy);
 		return ESHUTDOWN;
 	}
 	index = (state->tx_head + state->tx_count) % ADB_TX_QUEUE_DEPTH;
 	frame = &state->tx_frames[index];
+	retired = frame->payload == frame->small ? NULL : frame->payload;
+	frame->payload = copy ? copy : frame->small;
 	frame->message = (adb_message){
 		.command = usb_cpu_to_le32(command),
 		.arg0 = usb_cpu_to_le32(arg0),
 		.arg1 = usb_cpu_to_le32(arg1),
 		.data_length = usb_cpu_to_le32((uint32_t)payload_length),
-		.data_checksum =
-			usb_cpu_to_le32(adb_checksum(payload, payload_length)),
+		.data_checksum = usb_cpu_to_le32(checksum),
 		.magic = usb_cpu_to_le32(command ^ UINT32_MAX),
 	};
 	frame->payload_length = payload_length;
-	if (payload_length)
+	if (!copy && payload_length)
 		memcpy(frame->payload, payload, payload_length);
 	state->tx_count++;
 	start = adb_start_next_tx_locked(state);
 	spinlock_unlock_irqrestore(&state->tx_lock, flags);
+	free(retired);
 	if (start)
 		adb_queue_prepared_tx(state);
 	return 0;
@@ -302,6 +324,8 @@ static int adb_queue_out(adb_state *state)
 	state->out_request->buf = state->rx_buffer + state->rx_received;
 	length = MIN(ADB_RX_CHUNK_SIZE,
 		     ADB_RX_BUFFER_SIZE - state->rx_received);
+	if (state->rx_expected > state->rx_received)
+		length = MAX(length, state->rx_expected - state->rx_received);
 	state->out_request->length = length;
 	state->out_request->zero = false;
 	state->out_request->short_not_ok = false;
@@ -752,6 +776,7 @@ static void adb_unbind(usb_function *function)
 		return;
 	adb_auth_destroy(state);
 	adb_counters_destroy(state);
+	adb_tx_buffers_free(state);
 	if (state->in_request)
 		usb_ep_free_request(function->endpoints[1], state->in_request);
 	if (state->out_request)

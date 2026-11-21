@@ -16,7 +16,7 @@
 #define ADB_RX_CHUNK_SIZE 8192U
 #define ADB_TX_BUFFER_SIZE 65536U
 #define ADB_TX_QUEUE_DEPTH 16U
-#define ADB_MAX_SESSIONS 4U
+#define ADB_MAX_SESSIONS 32U
 #define ADB_DESTINATION_SIZE ADB_MAX_PAYLOAD
 #define ADB_AUTH_TOKEN_SIZE 20U
 #define ADB_RSA_KEY_SIZE 524U
@@ -50,7 +50,8 @@ typedef struct adb_message adb_message;
 struct adb_tx_frame {
 	adb_message message;
 	size_t payload_length;
-	uint8_t payload[ADB_TX_BUFFER_SIZE];
+	uint8_t *payload;
+	uint8_t small[256];
 };
 typedef struct adb_tx_frame adb_tx_frame;
 
@@ -164,6 +165,7 @@ int adb_describe(usb_function *function, usb_speed speed, bool other_speed,
 		 void *buffer, size_t capacity, size_t *length);
 int adb_counters_publish(adb_state *state);
 void adb_counters_destroy(adb_state *state);
+void adb_tx_buffers_free(adb_state *state);
 int adb_queue_message(adb_state *state, uint32_t command, uint32_t arg0,
 		      uint32_t arg1, const void *payload,
 		      size_t payload_length);

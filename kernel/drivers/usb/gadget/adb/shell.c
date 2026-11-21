@@ -88,7 +88,7 @@ int adb_shell_service(adb_session *s)
 	else
 		argv[1] = NULL;
 	in = malloc(ADB_TX_BUFFER_SIZE);
-	out = malloc(2053);
+	out = malloc(ADB_TX_BUFFER_SIZE);
 	if (!in || !out) {
 		r = ENOMEM;
 		goto done;
@@ -235,7 +235,7 @@ int adb_shell_service(adb_session *s)
 
 			if (!source || *finished)
 				continue;
-			r = file_read(source, out + 5, 2048, &got);
+			r = file_read(source, out + 5, ADB_TX_BUFFER_SIZE - 5, &got);
 			if (!r && got) {
 				r = adb_shell_output(s, v2, i ? 2 : 1, out,
 						     got);

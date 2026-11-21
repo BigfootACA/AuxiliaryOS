@@ -191,6 +191,7 @@ done:
 		(void)task_join(client->writer, NULL);
 	adb_sessions_stop(state);
 	adb_auth_destroy(state);
+	adb_tx_buffers_free(state);
 	free(client);
 }
 
