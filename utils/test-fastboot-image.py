@@ -502,13 +502,29 @@ def run_limits(args, work):
         initial_install_sequence(args, port)
         if not args.skip_abort:
             wire_stage(port, images["system"])
-            fastboot(args, port, "oem", "test-abort", expect=1)
+            abort_text = fastboot(args, port, "oem", "test-abort", expect=1)
+            if "cancel" not in abort_text.lower():
+                raise RuntimeError(
+                    f"bridge Abort did not cancel the pending request: {abort_text}"
+                )
             if getvar(args, port, "install-state") != "idle":
                 raise RuntimeError("bridge Abort left daemon staging alive")
             if wire_flash(port).startswith("OKAY"):
                 raise RuntimeError("bridge Abort left the kernel image ready")
             fastboot(args, port, "stage", manifest)
             fastboot(args, port, "oem", "install-manifest")
+
+        wire_stage(port, images["system"])
+        idle = wire_open(port)
+        time.sleep(1.6)
+        wire_send(idle, "flash:system")
+        try:
+            idle_reply = wire_recv(idle)
+        except (RuntimeError, OSError):
+            idle_reply = ""
+        idle.close()
+        if idle_reply.startswith("OKAY"):
+            raise RuntimeError("cross-connection staging bypassed expiry")
 
         held = wire_stage_open(port, images["system"])
         time.sleep(1.6)

@@ -319,7 +319,8 @@ static int loopback_reply(fastboot_loopback_client *client, int fd,
 }
 
 static int serve_connection(int fd, fastboot_loopback_client *client,
-			    bool *staged, const fastboot_tcp_limits *limits)
+			    bool *staged, uint64_t *staged_deadline_arg,
+			    const fastboot_tcp_limits *limits)
 {
 	uint8_t init[4];
 	uint8_t *buffer;
@@ -327,7 +328,9 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 	uint64_t expected = 0, received = 0;
 	uint64_t session_deadline = monotonic_ms() + limits->session_ms;
 	uint64_t download_deadline = 0;
-	uint64_t staged_deadline = 0;
+	uint64_t staged_deadline = *staged_deadline_arg;
+	if (*staged && !staged_deadline)
+		staged_deadline = monotonic_ms() + limits->staged_ms;
 	bool downloading = false;
 	int error;
 	if ((error = read_all_until(fd, init, sizeof(init),
@@ -354,6 +357,7 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 			(void)loopback_discard_bus(client->bus);
 			*staged = false;
 			staged_deadline = 0;
+			*staged_deadline_arg = 0;
 			error = ETIMEDOUT;
 			break;
 		}
@@ -430,6 +434,7 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 				*staged = true;
 					staged_deadline = monotonic_ms() +
 						limits->staged_ms;
+					*staged_deadline_arg = staged_deadline;
 					continue;
 				}
 			}
@@ -454,6 +459,7 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 			downloading = false;
 			*staged = true;
 			staged_deadline = monotonic_ms() + limits->staged_ms;
+			*staged_deadline_arg = staged_deadline;
 			continue;
 		}
 		if (length >= sizeof(command)) {
@@ -471,6 +477,7 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 			(void)loopback_discard_bus(client->bus);
 			*staged = false;
 			staged_deadline = 0;
+			*staged_deadline_arg = 0;
 		}
 		if (!strncmp(command, "download:", 9) &&
 		    strlen(command) == 17) {
@@ -496,6 +503,7 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 			*staged = false;
 		if (!*staged)
 			staged_deadline = 0;
+		*staged_deadline_arg = staged_deadline;
 		if (is_download && !strncmp(reply, "DATA", 4)) {
 			downloading = true;
 			received = 0;
@@ -581,7 +589,8 @@ int install_tcp_loopback_server(int bus, int port, unsigned sessions,
 			break;
 		}
 		served++;
-		error = serve_connection(fd, client, &staged, &limits);
+		error = serve_connection(fd, client, &staged, &staged_deadline,
+					 &limits);
 		close(fd);
 		if (client->subscription >= 0)
 			ipcbus_close(client->subscription);

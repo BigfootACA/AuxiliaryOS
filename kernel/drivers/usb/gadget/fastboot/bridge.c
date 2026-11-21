@@ -43,7 +43,8 @@ typedef struct fastboot_bridge {
 	uint64_t progress_ms;
 	int pending_status;
 	char pending_code[8], pending_value[512], last_error[512];
-	bool pending;
+	char pending_kind[16];
+	bool pending, pending_cancelled;
 } fastboot_bridge;
 
 static fastboot_bridge bridge = {
@@ -232,6 +233,8 @@ static int bridge_claim(ipcbus_kcall *call, void *private)
 	b->progress_ms = 0;
 	b->pending = false;
 	b->pending_id = 0;
+	b->pending_kind[0] = 0;
+	b->pending_cancelled = false;
 	if (b->session)
 		fastboot_session_clear(b->session);
 	spinlock_unlock(&b->lock);
@@ -304,6 +307,10 @@ static int bridge_reply(ipcbus_kcall *call, void *private)
 		return -EACCES;
 	}
 	if (generation != (int64_t)b->owner_generation) {
+		spinlock_unlock(&b->lock);
+		return -ESTALE;
+	}
+	if (b->pending_cancelled) {
 		spinlock_unlock(&b->lock);
 		return -ESTALE;
 	}
@@ -388,10 +395,19 @@ static int bridge_abort(ipcbus_kcall *call, void *private)
 	owner = b->owner_bus;
 	generation_out = b->owner_generation;
 	active = b->session && (b->session->downloading || b->session->ready);
+	if (b->pending_id && !strncmp(b->pending_kind, "download-", 9))
+		active = true;
 	if (b->session)
 		fastboot_session_clear(b->session);
-	b->pending = false;
-	b->pending_id = 0;
+	if (b->pending_id) {
+		int64_t status = ECANCELED;
+		b->pending = true;
+		b->pending_status = (int)status;
+		strlcpy(b->pending_code, "FAIL", sizeof(b->pending_code));
+		strlcpy(b->pending_value, strerror(ECANCELED),
+			sizeof(b->pending_value));
+		b->pending_cancelled = true;
+	}
 	b->allow_set = false;
 	b->allow_count = 0;
 	b->staged_size = 0;
@@ -461,6 +477,8 @@ static bool bridge_retire_locked(fastboot_bridge *b, uint64_t *bus,
 {
 	fastboot_session *session = b->session;
 	bool active = session && (session->downloading || session->ready);
+	if (b->pending_id && !strncmp(b->pending_kind, "download-", 9))
+		active = true;
 	*bus = b->owner_bus;
 	*generation = b->owner_generation;
 	b->owner_bus = 0;
@@ -468,6 +486,8 @@ static bool bridge_retire_locked(fastboot_bridge *b, uint64_t *bus,
 	if (!keep_reply) {
 		b->pending = false;
 		b->pending_id = 0;
+		b->pending_kind[0] = 0;
+		b->pending_cancelled = false;
 	}
 	b->allow_set = false;
 	b->allow_count = 0;
@@ -538,14 +558,19 @@ static int bridge_request(fastboot_bridge *b, const char *kind,
 	owner = b->owner_bus;
 	generation = b->owner_generation;
 	b->pending_id = id;
+	strlcpy(b->pending_kind, kind, sizeof(b->pending_kind));
+	b->pending_cancelled = false;
 	b->progress_ms = 0;
 	spinlock_unlock(&b->lock);
 	error = bridge_deliver_request(b, owner, generation, kind, text, data,
 				       length, event_size, id);
 	if (error) {
 		spinlock_lock(&b->lock);
-		if (b->pending_id == id)
+		if (b->pending_id == id) {
 			b->pending_id = 0;
+			b->pending_kind[0] = 0;
+			b->pending_cancelled = false;
+		}
 		spinlock_unlock(&b->lock);
 		return error;
 	}
@@ -568,6 +593,8 @@ static int bridge_wait(fastboot_bridge *b, uint64_t id, const char *kind,
 				strlcpy(value, b->pending_value, capacity);
 			b->pending = false;
 			b->pending_id = 0;
+			b->pending_kind[0] = 0;
+			b->pending_cancelled = false;
 			spinlock_unlock(&b->lock);
 			return error;
 		}
@@ -588,6 +615,8 @@ static int bridge_wait(fastboot_bridge *b, uint64_t id, const char *kind,
 			if (b->pending_id == id) {
 				b->pending_id = 0;
 				b->pending = false;
+				b->pending_kind[0] = 0;
+				b->pending_cancelled = false;
 				b->progress_ms = 0;
 			}
 			spinlock_unlock(&b->lock);
