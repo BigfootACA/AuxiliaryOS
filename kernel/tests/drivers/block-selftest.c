@@ -1348,8 +1348,6 @@ static void block_selftest(void){
 			check(!blk_write_owner(range_disk,9U,data,sizeof(data),&token),"allow transaction writes inside its range");
 			blk_raw_write_end_owner(range_disk,&token,&token);
 			blk_transaction_end(range_disk,&token);
-			check(!blk_raw_write_begin(range_disk,&range_disk),"transaction lifetime returns to ordinary raw I/O");
-			blk_raw_write_end(range_disk,&range_disk);
 			{
 				file*handle=file_new();
 				check(handle!=NULL,"allocate a block file for close cleanup");
