@@ -19,6 +19,8 @@
 #define ABOOTIMG_V2_HEADER_SIZE 1660U
 #define ABOOTIMG_SECTION_MAX (256U*1024U*1024U)
 #define ABOOTIMG_FILE_MAX (512U*1024U*1024U)
+/* Limit live input, prior sections and output during in-memory operations. */
+#define ABOOTIMG_MEMORY_MAX ABOOTIMG_FILE_MAX
 
 /* A section's bytes, owned by the image that holds it. */
 typedef struct abootimg_section{

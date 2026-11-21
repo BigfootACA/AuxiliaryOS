@@ -150,6 +150,31 @@ int abootimg_section_load(
 	return abootimg_section_load_limit(section,path,ABOOTIMG_SECTION_MAX,error,length);
 }
 
+static int section_file_size(const char*path,size_t*size,char*error,size_t length){
+	struct stat status;
+	int saved;
+	if(stat(path,&status)<0){
+		saved=errno;
+		set_error(error,length,"Cannot size section: %s",strerror(saved));
+		errno=saved;
+		return -1;
+	}
+	if(!S_ISREG(status.st_mode)||status.st_size<0){
+		errno=EINVAL;
+		set_error(error,length,"Cannot size section",NULL);
+		return -1;
+	}
+	if((uint64_t)status.st_size>ABOOTIMG_SECTION_MAX){
+		errno=EFBIG;
+		set_error(error,length,"Section exceeds the size limit",NULL);
+		return -1;
+	}
+	*size=(size_t)status.st_size;
+	return 0;
+}
+
+static bool image_budget(const abootimg_image*image,size_t*remaining);
+
 int abootimg_image_update_sections(
 	abootimg_image*image,const char*kernel,const char*initrd,const char*second,
 	const char*dtbo,const char*dtb,char*error,size_t length
@@ -157,7 +182,9 @@ int abootimg_image_update_sections(
 	const char*paths[]={kernel,initrd,second,dtbo,dtb};
 	abootimg_section staged[5]={0};
 	abootimg_section*sections[5];
+	size_t planned[5]={0},planned_total=0;
 	size_t remaining=ABOOTIMG_FILE_MAX-6U*ABOOTIMG_PAGE_MAX;
+	size_t live=ABOOTIMG_MEMORY_MAX;
 	if(!image){errno=EINVAL;set_error(error,length,"No image",NULL);return -1;}
 	sections[0]=&image->kernel,sections[1]=&image->ramdisk;
 	sections[2]=&image->second,sections[3]=&image->recovery_dtbo;
@@ -165,6 +192,11 @@ int abootimg_image_update_sections(
 	if((!kernel||!kernel[0])&&!image->kernel.size){
 		errno=EINVAL;
 		set_error(error,length,"Enter a kernel path",NULL);
+		return -1;
+	}
+	if(!image_budget(image,&live)){
+		errno=EFBIG;
+		set_error(error,length,"Boot image sections exceed the memory limit",NULL);
 		return -1;
 	}
 	for(size_t index=0;index<5;index++){
@@ -178,11 +210,26 @@ int abootimg_image_update_sections(
 	}
 	for(size_t index=0;index<5;index++){
 		if(!paths[index]||!paths[index][0])continue;
-		if(abootimg_section_load_limit(&staged[index],paths[index],
-			remaining<ABOOTIMG_SECTION_MAX?remaining:ABOOTIMG_SECTION_MAX,
-			error,length)<0)
+		if(section_file_size(paths[index],&planned[index],error,length)<0)
 			goto failed;
+		if(planned[index]>remaining||planned[index]>live||
+		   !add_size(&planned_total,planned[index])){
+			errno=EFBIG;
+			set_error(error,length,"Boot image sections are too large",NULL);
+			goto failed;
+		}
+	}
+	if(planned_total>remaining||planned_total>live){
+		errno=EFBIG;
+		set_error(error,length,"Boot image sections exceed the memory limit",NULL);
+		goto failed;
+	}
+	for(size_t index=0;index<5;index++){
+		if(!paths[index]||!paths[index][0])continue;
+		if(abootimg_section_load_limit(&staged[index],paths[index],
+			planned[index],error,length)<0)goto failed;
 		remaining-=staged[index].size;
+		live-=staged[index].size;
 		if(index==0&&!staged[index].size){
 			errno=EINVAL;
 			set_error(error,length,"The kernel image is empty",NULL);
@@ -205,33 +252,30 @@ failed:
 	}
 }
 
-static int section_copy(
-	abootimg_section*destination,const uint8_t*source,size_t size
-){
-	uint8_t*copy=NULL;
-	if(size&&!(copy=malloc(size))){
-		errno=ENOMEM;
-		return -1;
+/* Keep prior sections alive until an update or load succeeds. */
+static bool image_budget(const abootimg_image*image,size_t*remaining){
+	const size_t sizes[]={image->kernel.size,image->ramdisk.size,
+		image->second.size,image->recovery_dtbo.size,image->dtb.size};
+	for(size_t i=0;i<5;i++){
+		if(sizes[i]>ABOOTIMG_SECTION_MAX||sizes[i]>*remaining)return false;
+		*remaining-=sizes[i];
 	}
-	if(size)memcpy(copy,source,size);
-	abootimg_section_clear(destination);
-	destination->data=copy,destination->size=size;
-	return 0;
+	return true;
 }
 
-int abootimg_image_load(
-	const void*data,size_t size,abootimg_image*image,char*error,size_t length
+static int load_image(
+	const uint8_t*bytes,FILE*file,size_t size,abootimg_image*image,
+	char*error,size_t length
 ){
-	const uint8_t*bytes=data;
-	uint32_t version,page,kernel_size,ramdisk_size,second_size,dtbo_size=0,dtb_size=0;
-	size_t offset,end;
-	uint64_t dtbo_offset;
+	uint32_t version,page,header;
+	size_t offset,starts[5],sizes[5]={0};
+	size_t remaining=ABOOTIMG_MEMORY_MAX;
+	uint64_t dtbo_offset=0;
 	abootimg_image parsed;
-	if(!data||!image||size<ABOOTIMG_BASE_HEADER_SIZE){
-		set_error(error,length,"Image is shorter than a boot header",NULL);
-		errno=EINVAL;
-		return -1;
-	}
+	abootimg_section*sections[]={&parsed.kernel,&parsed.ramdisk,
+		&parsed.second,&parsed.recovery_dtbo,&parsed.dtb};
+	if(!bytes||!image||size<ABOOTIMG_BASE_HEADER_SIZE)goto truncated;
+	if(size>ABOOTIMG_FILE_MAX)goto too_large;
 	if(memcmp(bytes,"ANDROID!",8)){
 		set_error(error,length,"Not an Android boot image",NULL);
 		errno=EINVAL;
@@ -249,21 +293,44 @@ int abootimg_image_load(
 		errno=ENOTSUP;
 		return -1;
 	}
-	if(size<abootimg_header_size(version)){
-		set_error(error,length,"Image is shorter than its boot header",NULL);
+	header=abootimg_header_size(version);
+	if(size<page||header>page||
+	   (version&&read_le32(bytes+ABOOTIMG_OFF_HEADER_SIZE)!=header)){
+		set_error(error,length,"Invalid boot header size",NULL);
 		errno=EINVAL;
 		return -1;
 	}
-	if(version&&read_le32(bytes+ABOOTIMG_OFF_HEADER_SIZE)>page){
-		set_error(error,length,"Boot header does not fit its first page",NULL);
-		errno=EINVAL;
-		return -1;
+	sizes[0]=read_le32(bytes+ABOOTIMG_OFF_KERNEL_SIZE);
+	sizes[1]=read_le32(bytes+ABOOTIMG_OFF_RAMDISK_SIZE);
+	sizes[2]=read_le32(bytes+ABOOTIMG_OFF_SECOND_SIZE);
+	if(version>=1){
+		sizes[3]=read_le32(bytes+ABOOTIMG_OFF_DTBO_SIZE);
+		dtbo_offset=read_le64(bytes+ABOOTIMG_OFF_DTBO_OFFSET);
 	}
-	kernel_size=read_le32(bytes+ABOOTIMG_OFF_KERNEL_SIZE);
-	ramdisk_size=read_le32(bytes+ABOOTIMG_OFF_RAMDISK_SIZE);
-	second_size=read_le32(bytes+ABOOTIMG_OFF_SECOND_SIZE);
-	if(version>=1)dtbo_size=read_le32(bytes+ABOOTIMG_OFF_DTBO_SIZE);
-	if(version>=2)dtb_size=read_le32(bytes+ABOOTIMG_OFF_DTB_SIZE);
+	if(version>=2)sizes[4]=read_le32(bytes+ABOOTIMG_OFF_DTB_SIZE);
+
+	if(!image_budget(image,&remaining))goto too_large;
+	/* The buffer entry point retains its caller's whole input. */
+	if(!file){
+		if(size>remaining)goto too_large;
+		remaining-=size;
+	}
+	offset=page;
+	for(size_t i=0;i<5;i++){
+		if(sizes[i]>ABOOTIMG_SECTION_MAX||sizes[i]>remaining)goto too_large;
+		remaining-=sizes[i];
+		if(i==3){
+			if((!sizes[i]&&dtbo_offset)||(sizes[i]&&
+			   (dtbo_offset<offset||dtbo_offset%page||dtbo_offset>size)))
+				goto truncated;
+			if(sizes[i])offset=(size_t)dtbo_offset;
+		}
+		starts[i]=offset;
+		if(sizes[i]&&(offset>size||sizes[i]>size-offset))goto truncated;
+		if(!add_size(&offset,sizes[i]))goto truncated;
+		if(!align_size(&offset,page))goto truncated;
+		if(offset>size)goto truncated;
+	}
 	abootimg_image_init(&parsed);
 	parsed.header_version=version,parsed.page_size=page;
 	parsed.kernel_address=read_le32(bytes+ABOOTIMG_OFF_KERNEL_ADDRESS);
@@ -271,71 +338,58 @@ int abootimg_image_load(
 	parsed.second_address=read_le32(bytes+ABOOTIMG_OFF_SECOND_ADDRESS);
 	parsed.tags_address=read_le32(bytes+ABOOTIMG_OFF_TAGS_ADDRESS);
 	parsed.os_version=read_le32(bytes+ABOOTIMG_OFF_OS_VERSION);
+	parsed.recovery_dtbo_offset=dtbo_offset;
 	memcpy(parsed.name,bytes+ABOOTIMG_OFF_NAME,ABOOTIMG_NAME_MAX);
 	memcpy(parsed.cmdline,bytes+ABOOTIMG_OFF_CMDLINE,ABOOTIMG_CMDLINE_MAX);
 	memcpy(parsed.id,bytes+ABOOTIMG_OFF_ID,ABOOTIMG_ID_MAX);
 	memcpy(parsed.extra_cmdline,bytes+ABOOTIMG_OFF_EXTRA_CMDLINE,
 		ABOOTIMG_EXTRA_CMDLINE_MAX);
-	if(version>=2)parsed.dtb_address=(uint32_t)read_le64(
-		bytes+ABOOTIMG_OFF_DTB_ADDRESS);
-	offset=page;
-	end=offset;
-	if(!add_size(&end,kernel_size)||end>size)goto truncated;
-	if(section_copy(&parsed.kernel,bytes+offset,kernel_size)<0)goto nomem;
-	offset=end;
-	if(!align_size(&offset,page))goto truncated;
-	end=offset;
-	if(!add_size(&end,ramdisk_size)||end>size)goto truncated;
-	if(section_copy(&parsed.ramdisk,bytes+offset,ramdisk_size)<0)goto nomem;
-	offset=end;
-	if(!align_size(&offset,page))goto truncated;
-	end=offset;
-	if(!add_size(&end,second_size)||end>size)goto truncated;
-	if(section_copy(&parsed.second,bytes+offset,second_size)<0)goto nomem;
-	offset=end;
-	if(!align_size(&offset,page))goto truncated;
-	if(version>=1){
-		size_t at;
-		dtbo_offset=read_le64(bytes+ABOOTIMG_OFF_DTBO_OFFSET);
-		if(dtbo_offset>SIZE_MAX)goto truncated;
-		at=dtbo_offset?(size_t)dtbo_offset:offset;
-		parsed.recovery_dtbo_offset=at;
-		if(dtbo_size){
-			if(at>size||dtbo_size>size-at)goto truncated;
-			if(section_copy(&parsed.recovery_dtbo,bytes+at,dtbo_size)<0)
-				goto nomem;
-			if(!add_size(&at,dtbo_size))goto truncated;
-			offset=at;
-			if(!align_size(&offset,page))goto truncated;
+	if(version>=2)parsed.dtb_address=read_le64(bytes+ABOOTIMG_OFF_DTB_ADDRESS);
+	for(size_t i=0;i<5;i++){
+		if(!sizes[i])continue;
+		sections[i]->data=malloc(sizes[i]);
+		if(!sections[i]->data){
+			set_error(error,length,"Not enough memory for boot image",NULL);
+			abootimg_image_free(&parsed),errno=ENOMEM;
+			return -1;
 		}
-	}
-	if(version>=2&&dtb_size){
-		if(offset>size||dtb_size>size-offset)goto truncated;
-		if(section_copy(&parsed.dtb,bytes+offset,dtb_size)<0)goto nomem;
+		sections[i]->size=sizes[i];
+		if(!file)memcpy(sections[i]->data,bytes+starts[i],sizes[i]);
+		else if(fseek(file,(long)starts[i],SEEK_SET)!=0||
+			fread(sections[i]->data,1,sizes[i],file)!=sizes[i]){
+			set_error(error,length,"Cannot read boot image section",NULL);
+			abootimg_image_free(&parsed),errno=EIO;
+			return -1;
+		}
 	}
 	abootimg_image_free(image);
 	*image=parsed;
 	return 0;
 truncated:
-	set_error(error,length,"Boot image sections run past the file",NULL);
-	abootimg_image_free(&parsed),errno=EINVAL;
+	set_error(error,length,"Invalid or truncated boot image layout",NULL);
+	errno=EINVAL;
 	return -1;
-nomem:
-	set_error(error,length,"Not enough memory for boot image",NULL);
-	abootimg_image_free(&parsed),errno=ENOMEM;
+too_large:
+	set_error(error,length,"Boot image exceeds the memory or size limit",NULL);
+	errno=EFBIG;
 	return -1;
+}
+
+int abootimg_image_load(
+	const void*data,size_t size,abootimg_image*image,char*error,size_t length
+){
+	return load_image(data,NULL,size,image,error,length);
 }
 
 int abootimg_image_load_file(
 	const char*path,abootimg_image*image,char*error,size_t length
 ){
-	FILE*file;
+	uint8_t header[ABOOTIMG_V2_HEADER_SIZE];
 	struct stat status;
-	off_t size=-1;
-	void*data=NULL;
-	int result;
-	if(!path||!path[0]){
-		set_error(error,length,"No boot image path",NULL);
+	FILE*file;
+	int result=-1,saved;
+	if(!path||!path[0]||!image){
+		set_error(error,length,"No boot image path or destination",NULL);
 		errno=EINVAL;
 		return -1;
 	}
@@ -343,27 +397,25 @@ int abootimg_image_load_file(
 		set_error(error,length,"Cannot open boot image: %s",strerror(errno));
 		return -1;
 	}
-	if(fseek(file,0,SEEK_END)<0||fstat(fileno(file),&status)<0||
-	   (size=status.st_size)<0||size>ABOOTIMG_FILE_MAX||
-	   fseek(file,0,SEEK_SET)<0){
-		set_error(error,length,"Cannot size boot image: %s",strerror(errno));
-		fclose(file);
-		if(size>ABOOTIMG_FILE_MAX)errno=EFBIG;
-		return -1;
+	if(fstat(fileno(file),&status)<0)goto done;
+	if(!S_ISREG(status.st_mode)||status.st_size<(off_t)sizeof(header)){
+		errno=EINVAL;
+		goto done;
 	}
-	if(size>0&&!(data=malloc((size_t)size))){
-		set_error(error,length,"Not enough memory for boot image",NULL);
-		fclose(file),errno=ENOMEM;
-		return -1;
+	if(status.st_size>ABOOTIMG_FILE_MAX){
+		errno=EFBIG;
+		goto done;
 	}
-	if(size>0&&fread(data,1,(size_t)size,file)!=(size_t)size){
-		set_error(error,length,"Cannot read boot image: %s",strerror(errno));
-		free(data),fclose(file),errno=EIO;
-		return -1;
+	if(fread(header,1,sizeof(header),file)!=sizeof(header)){
+		errno=EIO;
+		goto done;
 	}
+	result=load_image(header,file,(size_t)status.st_size,image,error,length);
+done:
+	saved=errno;
+	if(result<0)set_error(error,length,"Cannot load boot image: %s",strerror(saved));
 	fclose(file);
-	result=abootimg_image_load(data,(size_t)size,image,error,length);
-	free(data);
+	errno=saved;
 	return result;
 }
 
@@ -471,7 +523,7 @@ int abootimg_image_build(
 	const abootimg_image*image,void**data,size_t*size,char*error,size_t length
 ){
 	uint8_t*bytes;
-	size_t total,offset;
+	size_t total,offset,remaining=ABOOTIMG_MEMORY_MAX;
 	if(!data||!size){
 		errno=EINVAL;
 		return -1;
@@ -482,6 +534,11 @@ int abootimg_image_build(
 	if(!total){
 		set_error(error,length,"Boot image size overflows",NULL);
 		errno=EOVERFLOW;
+		return -1;
+	}
+	if(total>ABOOTIMG_FILE_MAX||!image_budget(image,&remaining)||total>remaining){
+		set_error(error,length,"Boot image exceeds the memory or size limit",NULL);
+		errno=EFBIG;
 		return -1;
 	}
 	if(!(bytes=calloc(1,total))){

@@ -6,16 +6,94 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/stat.h>
 #include<unistd.h>
 
-#define TEST_IMAGE "/tmp/abootimg-test.img"
-#define TEST_KERNEL "/tmp/abootimg-test-kernel"
-#define TEST_INITRD "/tmp/abootimg-test-initrd"
-#define TEST_SECOND "/tmp/abootimg-test-second"
-#define TEST_DTBO "/tmp/abootimg-test-dtbo"
-#define TEST_DTB "/tmp/abootimg-test-dtb"
+#ifdef ABOOTIMG_HOST_ALLOC_LIMIT
+#include<dirent.h>
+#include<limits.h>
+#define SCRATCH "./"
+static size_t allocation_limit=SIZE_MAX;
+static size_t refused_allocations;
+static size_t live_allocations;
+extern void*__real_malloc(size_t);
+extern void*__real_calloc(size_t,size_t);
+extern void __real_free(void*);
+
+void*__wrap_malloc(size_t size){
+	void*pointer;
+	if(size<=allocation_limit){
+		pointer=__real_malloc(size);
+		if(pointer)live_allocations++;
+		return pointer;
+	}
+	refused_allocations++;
+	errno=ENOMEM;
+	return NULL;
+}
+
+void*__wrap_calloc(size_t count,size_t size){
+	void*pointer;
+	if(!count||size<=allocation_limit/count){
+		pointer=__real_calloc(count,size);
+		if(pointer)live_allocations++;
+		return pointer;
+	}
+	refused_allocations++;
+	errno=ENOMEM;
+	return NULL;
+}
+
+void __wrap_free(void*pointer){
+	if(pointer)live_allocations--;
+	__real_free(pointer);
+}
+
+static unsigned open_fds(void){
+	DIR*directory=opendir("/proc/self/fd");
+	struct dirent*entry;
+	unsigned count=0;
+	if(!directory)return UINT_MAX;
+	while((entry=readdir(directory)))
+		if(strcmp(entry->d_name,".")&&strcmp(entry->d_name,".."))count++;
+	closedir(directory);
+	return count-1;
+}
+#else
+#define SCRATCH "/tmp/"
+#endif
+#define TEST_IMAGE SCRATCH "abootimg-test.img"
+#define TEST_KERNEL SCRATCH "abootimg-test-kernel"
+#define TEST_INITRD SCRATCH "abootimg-test-initrd"
+#define TEST_SECOND SCRATCH "abootimg-test-second"
+#define TEST_DTBO SCRATCH "abootimg-test-dtbo"
+#define TEST_DTB SCRATCH "abootimg-test-dtb"
+
+#define MODERN_DIR SCRATCH "abootimg-modern-test"
+#define MODERN_HEADER_DIR SCRATCH "abootimg-modern-header-test"
+#define MODERN_OUTPUT SCRATCH "abootimg-modern-test.img"
 
 static unsigned failures;
+
+static void put32(uint8_t*bytes,uint32_t value){
+	for(unsigned i=0;i<4;i++)bytes[i]=(uint8_t)(value>>(i*8));
+}
+
+static bool write_bytes(const char*path,const void*data,size_t size){
+	FILE*file=fopen(path,"wb");
+	if(!file)return false;
+	bool ok=fwrite(data,1,size,file)==size;
+	return fclose(file)==0&&ok;
+}
+
+#ifdef ABOOTIMG_HOST_ALLOC_LIMIT
+static bool resize_file(const char*path,off_t size){
+	int fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,0600);
+	if(fd<0)return false;
+	bool ok=ftruncate(fd,size)==0;
+	return close(fd)==0&&ok;
+}
+#endif
 
 static void check(bool condition,const char*message){
 	if(condition)return;
@@ -82,7 +160,7 @@ static void test_version_two(void){
 	abootimg_image_init(&image);
 	image.header_version=2;
 	image.page_size=4096;
-	image.dtb_address=0x40000000ULL;
+	image.dtb_address=0x140000000ULL;
 	section_set(&image.kernel,"kernel v2");
 	section_set(&image.ramdisk,"initrd v2");
 	section_set(&image.recovery_dtbo,"dtbo v2");
@@ -93,7 +171,7 @@ static void test_version_two(void){
 	check(abootimg_image_load(data,size,&loaded,error,sizeof(error))==0,
 		"the version 2 image loads back");
 	check(loaded.header_version==2&&loaded.page_size==4096&&
-		loaded.dtb_address==0x40000000ULL,
+		loaded.dtb_address==0x140000000ULL,
 		"version 2 header fields survive the round trip");
 	check(section_is(&loaded.recovery_dtbo,"dtbo v2")&&
 		section_is(&loaded.dtb,"dtb v2"),
@@ -227,6 +305,26 @@ static void test_update_budget(void){
 	unlink(TEST_SECOND);
 }
 
+#ifdef ABOOTIMG_HOST_ALLOC_LIMIT
+static void test_update_preflight(void){
+	abootimg_image image;
+	char error[128]="";
+	abootimg_image_init(&image);
+	check(resize_file(TEST_KERNEL,ABOOTIMG_SECTION_MAX)&&
+		resize_file(TEST_INITRD,ABOOTIMG_SECTION_MAX),
+		"prepare over-budget update sections");
+	allocation_limit=0;
+	refused_allocations=0;
+	check(abootimg_image_update_sections(&image,TEST_KERNEL,TEST_INITRD,"","","",
+		error,sizeof(error))<0&&errno==EFBIG&&!refused_allocations&&
+		!image.kernel.data&&!image.ramdisk.data,
+		"section update sums all input sizes before loading");
+	allocation_limit=SIZE_MAX;
+	abootimg_image_free(&image);
+	unlink(TEST_KERNEL),unlink(TEST_INITRD);
+}
+#endif
+
 static void test_rejects(void){
 	uint8_t header[ABOOTIMG_BASE_HEADER_SIZE];
 	abootimg_image image;
@@ -256,6 +354,7 @@ static void test_rejects(void){
 	check(abootimg_image_load(header,sizeof(header),&image,error,
 		sizeof(error))<0,
 		"a kernel that runs past the file is rejected");
+#ifdef ABOOTIMG_HOST_ALLOC_LIMIT
 	{
 		abootimg_section section={0};
 		FILE*file=fopen(TEST_IMAGE,"wb");
@@ -276,6 +375,7 @@ static void test_rejects(void){
 			"an oversized boot image is refused before allocation");
 		unlink(TEST_IMAGE);
 	}
+#endif
 }
 
 static void test_validate(void){
@@ -297,6 +397,235 @@ static void test_validate(void){
 	abootimg_image_free(&image);
 }
 
+static void test_legacy_layout(void){
+	struct {
+		unsigned field,value;
+		const char*message;
+	} cases[]={
+		{1644,0,"version 2 rejects zero header size"},
+		{1644,1648,"version 2 rejects a version 1 header size"},
+		{1636,0,"a nonempty recovery DTBO requires an explicit offset"},
+		{1636,128,"recovery DTBO cannot overlap the boot header"},
+		{1636,4096,"recovery DTBO cannot overlap the kernel"},
+		{1636,8193,"a recovery DTBO offset must be page aligned"},
+		{1632,0,"an absent recovery DTBO must have a zero offset"},
+		{1648,8192,"a truncated DTB is rejected"},
+	};
+	uint8_t*bytes=calloc(1,16384);
+	abootimg_image image;
+	check(bytes!=NULL,"allocate the legacy fixture");
+	if(!bytes)return;
+	abootimg_image_init(&image);
+	for(size_t i=0;i<sizeof(cases)/sizeof(*cases);i++){
+		memset(bytes,0,16384);
+		memcpy(bytes,"ANDROID!",8);
+		put32(bytes+8,4),put32(bytes+36,4096),put32(bytes+40,2);
+		put32(bytes+1632,4),put32(bytes+1636,8192);
+		put32(bytes+1644,1660),put32(bytes+1648,4);
+		put32(bytes+cases[i].field,cases[i].value);
+		check(abootimg_image_load(bytes,16384,&image,NULL,0)<0&&errno==EINVAL,
+			cases[i].message);
+	}
+	put32(bytes+1648,4);
+	check(abootimg_image_load(bytes,8194,&image,NULL,0)<0&&errno==EINVAL,
+		"a truncated recovery DTBO is rejected");
+	check(abootimg_image_load(bytes,16383,&image,NULL,0)<0&&errno==EINVAL,
+		"a truncated final DTB page is rejected");
+	put32(bytes+40,0),put32(bytes+1632,0),put32(bytes+1636,0);
+	put32(bytes+1644,0),put32(bytes+1648,0);
+	check(abootimg_image_load(bytes,4100,&image,NULL,0)<0&&errno==EINVAL,
+		"a version 0 image requires final page padding");
+	abootimg_image_free(&image);
+	free(bytes);
+}
+
+static void test_modern_headers(void){
+	uint8_t*bytes=calloc(1,8192);
+	check(bytes!=NULL,"allocate the modern header fixture");
+	if(!bytes)return;
+	check(mkdir(MODERN_HEADER_DIR,0700)==0,"create the modern header directory");
+	memcpy(bytes,"ANDROID!",8),put32(bytes+20,1580),put32(bytes+40,3);
+	check(write_bytes(TEST_IMAGE,bytes,4096)&&
+		abootimg_modern_unpack(TEST_IMAGE,MODERN_HEADER_DIR)==0,
+		"a version 3 boot header fits one page");
+	unlink(MODERN_HEADER_DIR "/header"),unlink(MODERN_HEADER_DIR "/kernel");
+	unlink(MODERN_HEADER_DIR "/ramdisk");
+	put32(bytes+20,1580),put32(bytes+40,4);
+	check(write_bytes(TEST_IMAGE,bytes,4096)&&
+		abootimg_modern_unpack(TEST_IMAGE,MODERN_HEADER_DIR)==EINVAL,
+		"a version 4 boot image rejects a version 3 header size");
+	put32(bytes+20,1584);
+	check(write_bytes(TEST_IMAGE,bytes,1583)&&
+		abootimg_modern_unpack(TEST_IMAGE,MODERN_HEADER_DIR)==EINVAL,
+		"a truncated version 4 boot header is rejected");
+	put32(bytes+40,2);
+	check(write_bytes(TEST_IMAGE,bytes,4096)&&
+		abootimg_modern_unpack(TEST_IMAGE,MODERN_HEADER_DIR)==ENOTSUP,
+		"an unsupported boot header version is rejected");
+	memset(bytes,0,8192),memcpy(bytes,"VNDRBOOT",8);
+	put32(bytes+8,3),put32(bytes+12,4096),put32(bytes+2096,2112);
+	check(write_bytes(TEST_IMAGE,bytes,4096)&&
+		abootimg_modern_unpack(TEST_IMAGE,MODERN_HEADER_DIR)==0,
+		"a version 3 vendor boot header fits one page");
+	unlink(MODERN_HEADER_DIR "/header"),unlink(MODERN_HEADER_DIR "/ramdisk");
+	unlink(MODERN_HEADER_DIR "/dtb");
+	put32(bytes+12,3000);
+	check(write_bytes(TEST_IMAGE,bytes,4096)&&
+		abootimg_modern_unpack(TEST_IMAGE,MODERN_HEADER_DIR)==EINVAL,
+		"a vendor boot rejects a non power of two page size");
+	put32(bytes+12,4096),put32(bytes+2096,2128);
+	check(write_bytes(TEST_IMAGE,bytes,4096)&&
+		abootimg_modern_unpack(TEST_IMAGE,MODERN_HEADER_DIR)==EINVAL,
+		"a version 3 vendor boot rejects a version 4 header size");
+	put32(bytes+8,4);
+	check(write_bytes(TEST_IMAGE,bytes,2127)&&
+		abootimg_modern_unpack(TEST_IMAGE,MODERN_HEADER_DIR)==EINVAL,
+		"a truncated version 4 vendor header is rejected");
+	put32(bytes+2096,2132);
+	check(write_bytes(TEST_IMAGE,bytes,4096)&&
+		abootimg_modern_unpack(TEST_IMAGE,MODERN_HEADER_DIR)==EINVAL,
+		"a vendor boot rejects an oversized header field");
+	rmdir(MODERN_HEADER_DIR),unlink(TEST_IMAGE);
+	free(bytes);
+}
+
+static void test_vendor_table(void){
+	static const char ramdisk[]="abcdefghijkl";
+	uint8_t*bytes=calloc(1,12288);
+	check(bytes!=NULL,"allocate the vendor fixture");
+	if(!bytes)return;
+	memcpy(bytes,"VNDRBOOT",8);
+	put32(bytes+8,4),put32(bytes+12,4096),put32(bytes+24,12);
+	put32(bytes+2096,2128),put32(bytes+2112,216);
+	put32(bytes+2116,2),put32(bytes+2120,108);
+	memcpy(bytes+4096,ramdisk,12);
+	put32(bytes+8192,4),put32(bytes+8200,1);
+	put32(bytes+8192+108,8),put32(bytes+8192+112,4),put32(bytes+8192+116,1);
+	check(mkdir(MODERN_DIR,0700)==0&&write_bytes(TEST_IMAGE,bytes,12288),
+		"create a two-fragment vendor boot image");
+	check(abootimg_modern_unpack(TEST_IMAGE,MODERN_DIR)==0&&
+		abootimg_modern_repack(MODERN_DIR,MODERN_OUTPUT)==0,
+		"unchanged vendor ramdisk and table repack");
+	check(write_bytes(MODERN_OUTPUT,"keep",4)&&
+		write_bytes(MODERN_DIR "/ramdisk","abcdefghijkl+",13)&&
+		abootimg_modern_repack(MODERN_DIR,MODERN_OUTPUT)==EINVAL,
+		"vendor repack rejects an enlarged ramdisk with a stale table");
+	char marker[8];
+	check(read_fixture(MODERN_OUTPUT,marker,sizeof(marker))&&!strcmp(marker,"keep"),
+		"vendor repack failure preserves the output file");
+	check(write_bytes(MODERN_DIR "/ramdisk","bacdefghijkl",12)&&
+		abootimg_modern_repack(MODERN_DIR,MODERN_OUTPUT)==EINVAL,
+		"vendor repack rejects a changed payload with the old table");
+	check(write_bytes(MODERN_DIR "/ramdisk",ramdisk,12),
+		"restore the original vendor ramdisk");
+	uint8_t split[216];
+	memcpy(split,bytes+8192,sizeof(split));
+	put32(split,6),put32(split+4,0),put32(split+108,6),put32(split+112,6);
+	check(write_bytes(MODERN_DIR "/ramdisk-table",split,sizeof(split))&&
+		abootimg_modern_repack(MODERN_DIR,MODERN_OUTPUT)==EINVAL,
+		"vendor repack rejects a new split with the old layout");
+	check(write_bytes(MODERN_DIR "/ramdisk-table",bytes+8192,216),
+		"restore the original vendor table");
+	put32(bytes+8192+112,3);
+	check(write_bytes(TEST_IMAGE,bytes,12288)&&
+		abootimg_modern_unpack(TEST_IMAGE,MODERN_DIR)==EINVAL,
+		"vendor unpack rejects overlapping ramdisk fragments");
+	put32(bytes+8192+112,5);
+	{
+#ifdef ABOOTIMG_HOST_ALLOC_LIMIT
+		size_t allocations=live_allocations;
+		unsigned fds=open_fds();
+#endif
+		check(write_bytes(TEST_IMAGE,bytes,12288)&&
+			abootimg_modern_unpack(TEST_IMAGE,MODERN_DIR)==EINVAL,
+			"vendor unpack rejects a gap between ramdisk fragments");
+#ifdef ABOOTIMG_HOST_ALLOC_LIMIT
+		check(live_allocations==allocations&&open_fds()==fds,
+			"a rejected vendor table releases its resources");
+#endif
+	}
+	put32(bytes+8192+112,4),put32(bytes+8192,13);
+	check(write_bytes(TEST_IMAGE,bytes,12288)&&
+		abootimg_modern_unpack(TEST_IMAGE,MODERN_DIR)==EINVAL,
+		"vendor unpack rejects a ramdisk fragment past the payload");
+	put32(bytes+8192,4),put32(bytes+2116,3);
+	check(write_bytes(TEST_IMAGE,bytes,12288)&&
+		abootimg_modern_unpack(TEST_IMAGE,MODERN_DIR)==EINVAL,
+		"vendor unpack rejects a table row count mismatch");
+	put32(bytes+2116,2);
+	put32(bytes+8192+112,4),put32(bytes+2120,107);
+	check(write_bytes(TEST_IMAGE,bytes,12288)&&
+		abootimg_modern_unpack(TEST_IMAGE,MODERN_DIR)==EINVAL,
+		"vendor unpack rejects a short table stride");
+	put32(bytes+2120,108);
+	check(write_bytes(TEST_IMAGE,bytes,8192+215)&&
+		abootimg_modern_unpack(TEST_IMAGE,MODERN_DIR)==EINVAL,
+		"vendor unpack rejects a truncated ramdisk table");
+	put32(bytes+2112,108),put32(bytes+2116,1),put32(bytes+8192,12);
+	check(write_bytes(TEST_IMAGE,bytes,12288)&&
+		abootimg_modern_unpack(TEST_IMAGE,MODERN_DIR)==0&&
+		unlink(MODERN_DIR "/ramdisk-layout.sha256")==0&&
+		abootimg_modern_repack(MODERN_DIR,MODERN_OUTPUT)==0,
+		"a legacy extraction with one complete fragment remains repackable");
+	free(bytes);
+	unlink(MODERN_DIR "/header"),unlink(MODERN_DIR "/ramdisk");
+	unlink(MODERN_DIR "/dtb"),unlink(MODERN_DIR "/ramdisk-table");
+	unlink(MODERN_DIR "/bootconfig"),unlink(MODERN_DIR "/ramdisk-layout.sha256");
+	rmdir(MODERN_DIR),unlink(MODERN_OUTPUT),unlink(TEST_IMAGE);
+}
+
+#ifdef ABOOTIMG_HOST_ALLOC_LIMIT
+static void test_peak_memory(void){
+	static uint8_t header[4096];
+	const size_t section=6*1024*1024;
+	abootimg_image image;
+	void*output=NULL;
+	size_t length=0;
+	abootimg_image_init(&image);
+	memcpy(header,"ANDROID!",8);
+	put32(header+20,1584),put32(header+40,4);
+	check(mkdir(MODERN_DIR,0700)==0&&
+		write_bytes(MODERN_DIR "/header",header,sizeof(header))&&
+		resize_file(MODERN_DIR "/kernel",section)&&
+		resize_file(MODERN_DIR "/ramdisk",section)&&
+		resize_file(MODERN_DIR "/signature",0),"prepare the boot repack fixture");
+	allocation_limit=section+4096;
+	refused_allocations=0;
+	check(abootimg_modern_repack(MODERN_DIR,MODERN_OUTPUT)==0&&!refused_allocations,
+		"modern repack needs no full-image allocation");
+	allocation_limit=SIZE_MAX;
+	check(resize_file(MODERN_DIR "/kernel",ABOOTIMG_SECTION_MAX)&&
+		resize_file(MODERN_DIR "/ramdisk",ABOOTIMG_SECTION_MAX)&&
+		resize_file(MODERN_DIR "/signature",ABOOTIMG_SECTION_MAX),
+		"prepare over-budget sparse section files");
+	allocation_limit=section+4096;
+	refused_allocations=0;
+	check(abootimg_modern_repack(MODERN_DIR,MODERN_OUTPUT)==EFBIG&&!refused_allocations,
+		"modern repack rejects the aggregate size before allocating payloads");
+	unlink(MODERN_DIR "/header"),unlink(MODERN_DIR "/kernel");
+	unlink(MODERN_DIR "/ramdisk"),unlink(MODERN_DIR "/signature");
+	rmdir(MODERN_DIR),unlink(MODERN_OUTPUT);
+	memset(header,0,sizeof(header));
+	memcpy(header,"ANDROID!",8);
+	put32(header+8,section),put32(header+16,section),put32(header+36,4096);
+	check(write_bytes(TEST_IMAGE,header,sizeof(header))&&
+		truncate(TEST_IMAGE,4096+2*section)==0,"prepare the file-backed legacy fixture");
+	refused_allocations=0;
+	check(abootimg_image_load_file(TEST_IMAGE,&image,NULL,0)==0&&!refused_allocations&&
+		image.kernel.size==section&&image.ramdisk.size==section,
+		"legacy file load allocates sections without a duplicate full input");
+	abootimg_image_free(&image),unlink(TEST_IMAGE);
+	image.kernel=(abootimg_section){header,ABOOTIMG_SECTION_MAX};
+	image.ramdisk=(abootimg_section){header,ABOOTIMG_SECTION_MAX};
+	refused_allocations=0;
+	check(abootimg_image_build(&image,&output,&length,NULL,0)<0&&errno==EFBIG&&
+		!output&&!length&&!refused_allocations,
+		"legacy build enforces the aggregate budget before allocation");
+	free(output);
+	allocation_limit=SIZE_MAX;
+}
+#endif
+
 int main(void){
 	test_roundtrip();
 	test_version_two();
@@ -306,6 +635,14 @@ int main(void){
 	test_update_budget();
 	test_rejects();
 	test_validate();
+	test_legacy_layout();
+	test_modern_headers();
+	test_vendor_table();
+#ifdef ABOOTIMG_HOST_ALLOC_LIMIT
+	test_update_preflight();
+	test_peak_memory();
+	check(live_allocations==0,"every test allocation is released");
+#endif
 	unlink(TEST_IMAGE),unlink(TEST_KERNEL),unlink(TEST_INITRD);
 	unlink(TEST_SECOND),unlink(TEST_DTBO),unlink(TEST_DTB);
 	if(failures){

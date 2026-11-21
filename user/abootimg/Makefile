@@ -2,6 +2,8 @@ target-user-abootimg-core += $(O)/user/abootimg/image.c.o
 target-user-abootimg-core += $(O)/user/abootimg/modern.c.o
 target-user-abootimg-core += $(O)/user/abootimg/ui.c.o
 target-user-abootimg-core += $(O)/user/atomic-write.c.o
+target-user-abootimg-core += $(O)/libs/mbedtls/builtin.a
+target-flags-user-abootimg-modern.c.o += $(mbedtls-user-flags)
 
 target-flags-user-abootimg += \
 	-DLV_CONF_INCLUDE_SIMPLE \
@@ -21,6 +23,8 @@ target-user += $(O)/user/abootimg.stripped.elf
 
 target-user-abootimg-selftest += $(O)/user/abootimg/tests/selftest.c.o
 target-user-abootimg-selftest += $(O)/user/abootimg/image.c.o
+target-user-abootimg-selftest += $(O)/user/abootimg/modern.c.o
+target-user-abootimg-selftest += $(O)/libs/mbedtls/builtin.a
 target-user-abootimg-selftest += $(O)/user/atomic-write.c.o
 
 $(O)/user/abootimg-selftest.elf: $(target-user-abootimg-selftest)

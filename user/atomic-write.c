@@ -8,12 +8,12 @@
 #include<sys/stat.h>
 #include<unistd.h>
 
-int user_atomic_write(const char*path,const void*data,size_t size){
+int user_atomic_write_stream(const char*path,user_atomic_writer writer,void*context){
 	struct stat status;
 	char*temporary;
-	size_t length,offset=0;
+	size_t length;
 	int descriptor,saved;
-	if(!path||!path[0]||(!data&&size)){errno=EINVAL;return -1;}
+	if(!path||!path[0]||!writer){errno=EINVAL;return -1;}
 	length=strlen(path);
 	if(length>SIZE_MAX-12U){errno=ENAMETOOLONG;return -1;}
 	if(!(temporary=malloc(length+12U)))return -1;
@@ -25,12 +25,7 @@ int user_atomic_write(const char*path,const void*data,size_t size){
 		if(S_ISREG(status.st_mode)&&fchmod(descriptor,status.st_mode&0777)<0)
 			goto failed;
 	}else if(errno!=ENOENT)goto failed;
-	while(offset<size){
-		ssize_t count=write(descriptor,(const char*)data+offset,size-offset);
-		if(count<0&&errno==EINTR)continue;
-		if(count<=0){if(!count)errno=EIO;goto failed;}
-		offset+=(size_t)count;
-	}
+	if(writer(descriptor,context)<0)goto failed;
 	if(close(descriptor)<0){descriptor=-1;goto failed;}
 	descriptor=-1;
 	if(rename(temporary,path)<0)goto failed;
@@ -43,4 +38,28 @@ failed:
 	free(temporary);
 	errno=saved;
 	return -1;
+}
+
+
+struct write_buffer{
+	const uint8_t*data;
+	size_t size;
+};
+
+static int write_buffer(int descriptor,void*context){
+	const struct write_buffer*buffer=context;
+	size_t offset=0;
+	while(offset<buffer->size){
+		ssize_t count=write(descriptor,buffer->data+offset,buffer->size-offset);
+		if(count<0&&errno==EINTR)continue;
+		if(count<=0){if(!count)errno=EIO;return -1;}
+		offset+=(size_t)count;
+	}
+	return 0;
+}
+
+int user_atomic_write(const char*path,const void*data,size_t size){
+	struct write_buffer buffer={data,size};
+	if(!data&&size){errno=EINVAL;return -1;}
+	return user_atomic_write_stream(path,write_buffer,&buffer);
 }

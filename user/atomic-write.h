@@ -5,6 +5,8 @@
 #include<stdint.h>
 #include<stddef.h>
 
+typedef int (*user_atomic_writer)(int fd,void*context);
+extern int user_atomic_write_stream(const char*path,user_atomic_writer writer,void*context);
 extern int user_atomic_write(const char*path,const void*data,size_t size);
 
 #endif
