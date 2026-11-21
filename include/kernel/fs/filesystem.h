@@ -22,6 +22,7 @@
 #include<list.h>
 #include<sys/mount.h>
 #include<sys/statfs.h>
+#include<kernel/core/iovec.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
@@ -152,7 +153,7 @@ struct file_operations{
 		file*fo,struct mm_struct*mm,uintn_t buff,
 		size_t to_write,size_t*writes
 	);
-	int(*writev_user)(file*fo,struct mm_struct*mm,uintn_t vec,size_t count,size_t*writes);
+	int(*writev_user)(file*fo,struct mm_struct*mm,const kernel_iovec*iov,size_t count,size_t*writes);
 	int(*ioctl)(
 		file*fo,uint64_t action,uint64_t value,
 		struct mm_struct*mm,intn_t*result

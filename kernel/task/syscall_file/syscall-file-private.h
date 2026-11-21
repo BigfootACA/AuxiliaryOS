@@ -11,11 +11,17 @@
 #include<sys/statfs.h>
 #include<context.h>
 #include"../task.h"
+#include<kernel/core/iovec.h>
 #include<kernel/task/fd.h>
 #include<kernel/task/file-url.h>
 
 extern mm_struct*syscall_file_mm(void);
+extern bool syscall_file_user_range(mm_struct*mm,uintn_t start,size_t len);
 extern bool syscall_file_user_write_range(mm_struct*mm,uintn_t start,size_t len);
+extern int syscall_file_import_iov(
+	mm_struct*mm,uintn_t vec,size_t count,
+	kernel_iovec*stack,size_t stack_count,kernel_iovec**out,size_t*total
+);
 extern file_flag syscall_file_oflags_to_file(uintn_t flags);
 extern uintn_t syscall_file_to_oflags(file_flag flags);
 extern int syscall_file_dirfd_base(uintn_t dirfd,const char*path,file**out);

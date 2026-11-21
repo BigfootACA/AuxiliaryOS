@@ -501,20 +501,18 @@ static int fuse_dev_write_user(file*fo,struct mm_struct*mm,uintn_t buffer,size_t
 	return r;
 }
 
-static int fuse_dev_writev_user(file*fo,struct mm_struct*mm,uintn_t vec,size_t count,size_t*done){
-	struct{uintn_t base,len;}iov;
+static int fuse_dev_writev_user(file*fo,struct mm_struct*mm,const kernel_iovec*iov,size_t count,size_t*done){
 	uint8_t*data=malloc(FUSE_MAX_REQUEST);
 	size_t used=0;
 	int r=0;
 	*done=0;
 	if(!data)return ENOMEM;
 	for(size_t i=0;i<count;i++){
-		if(mm_copy_from_user(mm,&iov,vec+i*sizeof(iov),sizeof(iov))){r=EFAULT;break;}
-		if(iov.len>FUSE_MAX_REQUEST-used){r=EINVAL;break;}
-		if(iov.len&&mm_copy_from_user(mm,data+used,iov.base,iov.len)){r=EFAULT;break;}
-		used+=iov.len;
+		if(iov[i].length>FUSE_MAX_REQUEST-used){r=EINVAL;break;}
+		if(iov[i].length&&mm_copy_from_user(mm,data+used,iov[i].base,iov[i].length)){r=EFAULT;break;}
+		used+=iov[i].length;
 	}
-		if(!r)r=fuse_dev_write(fo,data,used,done,NULL);
+	if(!r)r=fuse_dev_write(fo,data,used,done,NULL);
 	free(data);
 	return r;
 }

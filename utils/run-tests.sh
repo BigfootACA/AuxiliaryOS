@@ -133,6 +133,7 @@ VALID_GROUPS="$VALID_GROUPS efi-net efi-nv efi-el1 bluetooth netdevice nettools 
 VALID_GROUPS="$VALID_GROUPS media"
 VALID_GROUPS="$VALID_GROUPS wallpaper"
 VALID_GROUPS="$VALID_GROUPS crypto"
+VALID_GROUPS="$VALID_GROUPS writev"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4 uas"
 VALID_GROUPS="$VALID_GROUPS all-smp4 arm64-register"
@@ -1757,6 +1758,11 @@ expect_in "vfs-parity" "$LOGDIR/vfs-parity.log" \
 expect_in "fileio" "$LOGDIR/fileio.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' \
 	"positional reads and writes follow each file description's type"
+
+run_case "writev" 1 yes "loglevel=6 poweroff_after_test ktest_only=writev"
+expect_in "writev" "$LOGDIR/writev.log" \
+	'ktest: [1-9][0-9]* passed, 0 failed' \
+	"writev keeps message boundaries for sockets and /dev/fuse"
 
 run_case "private-file-access" 2 yes "loglevel=6 driver_selftest=private-file-access kernel_only_test"
 REVIEW_B1_TESTS="review-b1-context,review-b1-trap,review-b1-crash-frame"

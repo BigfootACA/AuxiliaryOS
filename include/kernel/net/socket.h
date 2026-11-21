@@ -13,6 +13,7 @@
 #include<stdbool.h>
 #include<sys/socket.h>
 #include<sys/types.h>
+#include<kernel/core/iovec.h>
 #include<kernel/core/spinlock.h>
 
 #ifdef __cplusplus
@@ -25,7 +26,7 @@ typedef struct socket socket;
 typedef struct socket_family socket_family;
 typedef struct socket_operations socket_operations;
 typedef struct socket_address socket_address;
-typedef struct socket_iovec socket_iovec;
+typedef kernel_iovec socket_iovec;
 typedef struct socket_buffer socket_buffer;
 typedef struct socket_message socket_message;
 struct file;
@@ -43,11 +44,6 @@ typedef enum socket_state{
 struct socket_address{
 	socklen_t length;
 	uint8_t data[_SS_MAXSIZE];
-};
-
-struct socket_iovec{
-	uintn_t base;
-	size_t length;
 };
 
 /* A checked view of either userspace or kernel memory. */

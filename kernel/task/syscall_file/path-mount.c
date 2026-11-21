@@ -52,18 +52,32 @@ mm_struct*syscall_file_mm(void){
 	return t?t->mm:NULL;
 }
 
-/* Validate the whole writable userspace interval, including an unused tail. */
-bool syscall_file_user_write_range(mm_struct*mm,uintn_t start,size_t len){
-	vm_area*area;
-	uintn_t end,cur;
+bool syscall_file_user_range(mm_struct*mm,uintn_t start,size_t len){
 	if(!len)return true;
 	if(unlikely(!mm||start<VIRT_USER_START||len>UINTN_MAX-start))return false;
+	return start+len<=VIRT_USER_END;
+}
+
+static bool user_permission_range(mm_struct*mm,uintn_t start,size_t len,uint32_t prot){
+	vm_area*area;
+	uintn_t end,cur;
+	if(!syscall_file_user_range(mm,start,len))return false;
+	if(!len)return true;
 	end=start+len;
-	if(unlikely(end>VIRT_USER_END))return false;
+	spinlock_lock(&mm->lock);
 	for(cur=start;cur<end;cur=MIN(end,area->end)){
-		if(unlikely(!(area=mm_find_area(mm,cur))||!has_bit(area->prot,VM_WRITE)||area->end<=cur))return false;
+		if(unlikely(!(area=mm_find_area_locked(mm,cur))||!has_bit(area->prot,prot)||area->end<=cur)){
+			spinlock_unlock(&mm->lock);
+			return false;
+		}
 	}
+	spinlock_unlock(&mm->lock);
 	return true;
+}
+
+// Validate the whole writable userspace interval, including an unused tail.
+bool syscall_file_user_write_range(mm_struct*mm,uintn_t start,size_t len){
+	return user_permission_range(mm,start,len,VM_WRITE);
 }
 
 int syscall_file_path_parent(

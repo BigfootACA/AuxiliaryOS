@@ -46,6 +46,7 @@
 #include<linux/perf_event.h>
 #include<sys/ioctl.h>
 #include<sys/socket.h>
+#include<sys/uio.h>
 #include<sys/epoll.h>
 #include<sys/un.h>
 #include<net/if.h>
@@ -3535,6 +3536,79 @@ static void test_unix_seqpacket(void){
 	done:
 	if(pair[0]>=0)close(pair[0]);
 	if(pair[1]>=0)close(pair[1]);
+}
+
+static void test_writev_message_boundaries(void){
+	static const char first[]="HEADER",second[]="PAYLOAD";
+	struct iovec vector[]={
+		{.iov_base=(void*)first,.iov_len=sizeof(first)-1},
+		{.iov_base=(void*)second,.iov_len=sizeof(second)-1},
+	};
+	struct iovec empty[]={{0},{0}};
+	const size_t expected=sizeof(first)+sizeof(second)-2;
+	char data[sizeof(first)+sizeof(second)]={0},file_data[16]={0};
+	int pair[2]={-1,-1},fd=-1;
+
+	check(socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_NONBLOCK,0,pair)==0,
+		"create a nonblocking Unix seqpacket socketpair for writev");
+	if(pair[0]>=0){
+		check(writev(pair[0],vector,2)==(ssize_t)expected,
+			"writev sends a seqpacket vector as one message");
+		check(recv(pair[1],data,sizeof(data),0)==(ssize_t)expected&&
+			!memcmp(data,"HEADERPAYLOAD",expected),
+			"a seqpacket read receives every writev segment at once");
+		errno=0;
+		check(recv(pair[1],data,sizeof(data),0)<0&&errno==EAGAIN,
+			"seqpacket writev does not queue a second message");
+		close(pair[0]),pair[0]=-1;
+		close(pair[1]),pair[1]=-1;
+	}
+	check(socketpair(AF_UNIX,SOCK_DGRAM|SOCK_NONBLOCK,0,pair)==0,
+		"create a nonblocking Unix datagram socketpair for writev");
+	if(pair[0]>=0){
+		check(writev(pair[0],vector,2)==(ssize_t)expected,
+			"writev sends a datagram vector as one message");
+		check(recv(pair[1],data,sizeof(data),0)==(ssize_t)expected&&
+			!memcmp(data,"HEADERPAYLOAD",expected),
+			"a datagram read receives every writev segment at once");
+		errno=0;
+		check(recv(pair[1],data,sizeof(data),0)<0&&errno==EAGAIN,
+			"datagram writev does not queue a second message");
+		close(pair[0]),pair[0]=-1;
+		close(pair[1]),pair[1]=-1;
+	}
+	fd=open("/tmp/ktest-writev",O_CREAT|O_TRUNC|O_RDWR,0600);
+	check(fd>=0,"open a regular file for writev");
+	if(fd>=0){
+		check(writev(fd,vector,2)==(ssize_t)expected,
+			"writev writes every segment to a regular file");
+		check(pread(fd,file_data,sizeof(file_data),0)==(ssize_t)expected&&
+			!memcmp(file_data,"HEADERPAYLOAD",expected),
+			"regular-file writev preserves segment order");
+		close(fd),fd=-1;
+	}
+	unlink("/tmp/ktest-writev");
+	if(socketpair(AF_UNIX,SOCK_DGRAM|SOCK_NONBLOCK,0,pair)==0){
+		check(writev(pair[0],empty,2)==0,
+			"writev with only empty vectors returns zero");
+		errno=0;
+		check(recv(pair[1],data,sizeof(data),0)<0&&errno==EAGAIN,
+			"an empty writev does not queue a datagram");
+		close(pair[0]),pair[0]=-1;
+		close(pair[1]),pair[1]=-1;
+	}
+#ifdef CONFIG_FUSE_FS
+	fd=open("/dev/fuse",O_RDWR|O_NONBLOCK);
+	check(fd>=0,"open /dev/fuse for writev boundary checks");
+	if(fd>=0){
+		check(writev(fd,empty,2)==0,
+			"writev with only empty vectors returns zero for /dev/fuse");
+		close(fd),fd=-1;
+	}
+#endif
+	if(pair[0]>=0)close(pair[0]);
+	if(pair[1]>=0)close(pair[1]);
+	if(fd>=0)close(fd);
 }
 
 static void test_unix_blocking(void){
@@ -12586,6 +12660,7 @@ int main(int argc,char**argv){
 			void(*run)(void);
 		}groups[]={
 			{ "sched-yield", test_sched_yield },
+			{"writev",test_writev_message_boundaries},
 			{"security-p0",test_security_p0_priv},
 			{"security-p0-ptrace",test_security_p0_ptrace},
 			{"security-p0-net",test_security_p0_net},
@@ -12674,6 +12749,7 @@ int main(int argc,char**argv){
 	RUN_TEST(test_pair_publication_rollback);
 	RUN_TEST(test_cmsg_bounds);
 	RUN_TEST(test_unix_sockets);
+	RUN_TEST(test_writev_message_boundaries);
 	RUN_TEST(test_perf_event);
 	RUN_TEST(test_getopt);
 	RUN_TEST(test_regex);

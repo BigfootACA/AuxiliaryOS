@@ -20,6 +20,7 @@
  * bytes keeps the frame well inside the 4 KiB stack budget the build enforces.
  */
 #define IO_CHUNK 512
+#define SYSCALL_IOV_MAX_BYTES ((size_t)INT32_MAX & ~(size_t)(PAGE_SIZE-1))
 
 static intn_t sys_read(uintn_t fd,uintn_t buf,uintn_t len,uintn_t a3,uintn_t a4,uintn_t a5){
 	int r=0;
@@ -213,6 +214,51 @@ static intn_t sys_pwritev(
 		if((uintn_t)r<iov.len)break;
 	}
 	return done;
+}
+
+int syscall_file_import_iov(
+	mm_struct*mm,uintn_t vec,size_t count,
+	kernel_iovec*stack,size_t stack_count,kernel_iovec**out,size_t*total
+){
+	struct{uintn_t base,len;}user_iov;
+	kernel_iovec*iovecs=stack;
+	size_t i,sum=0;
+	int r=0;
+	*out=NULL;
+	*total=0;
+	if(unlikely(count>1024))return EINVAL;
+	if(!count){
+		*out=stack;
+		return 0;
+	}
+	if(count>stack_count&&!(iovecs=malloc(count*sizeof(*iovecs))))return ENOMEM;
+	for(i=0;i<count;i++){
+		size_t at=i*sizeof(user_iov),len;
+		if(unlikely(vec>UINTN_MAX-at-sizeof(user_iov))||mm_copy_from_user(mm,&user_iov,vec+at,sizeof(user_iov))){
+			r=EFAULT;
+			break;
+		}
+		if(unlikely(user_iov.len>(uintn_t)INTN_MAX)){
+			r=EINVAL;
+			break;
+		}
+		len=(size_t)user_iov.len;
+		if(!syscall_file_user_range(mm,user_iov.base,len)){
+			r=EFAULT;
+			break;
+		}
+		if(sum>=SYSCALL_IOV_MAX_BYTES)len=0;
+		else if(len>SYSCALL_IOV_MAX_BYTES-sum)len=SYSCALL_IOV_MAX_BYTES-sum;
+		iovecs[i]=(kernel_iovec){.base=user_iov.base,.length=len};
+		sum+=len;
+	}
+	if(r){
+		if(iovecs!=stack)free(iovecs);
+		return r;
+	}
+	*out=iovecs;
+	*total=sum;
+	return 0;
 }
 
 static intn_t sys_readv(uintn_t fd,uintn_t vec,uintn_t cnt,uintn_t a3,uintn_t a4,uintn_t a5){
