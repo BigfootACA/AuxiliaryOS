@@ -129,6 +129,14 @@ bool aux_utf8(const uint8_t *text, size_t size)
 	return true;
 }
 
+bool aux_install_name_offset_u32(size_t offset, uint32_t *result)
+{
+	if (!result || offset > UINT32_MAX)
+		return false;
+	*result = (uint32_t)offset;
+	return true;
+}
+
 uint64_t aux_load_be(const uint8_t *data, size_t size)
 {
 	uint64_t value = 0;

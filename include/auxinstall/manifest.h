@@ -4,6 +4,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdbool.h>
 #include <auxinstall/errors.h>
 
 #define AUX_INSTALL_MANIFEST_MAGIC "AUXINSTALL1\n"
@@ -102,6 +103,9 @@ struct aux_install_manifest_resume {
 	uint8_t install_id[AUX_INSTALL_UUID_SIZE];
 	uint64_t version;
 };
+
+/* Reject a name offset that cannot be represented in the parser index. */
+bool aux_install_name_offset_u32(size_t offset, uint32_t *result);
 
 /* New installs require version > floor. Views borrow the immutable envelope. */
 int aux_install_manifest_verify(const void *envelope, size_t size, uint64_t floor,

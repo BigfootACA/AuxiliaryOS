@@ -215,7 +215,7 @@ static int body_read(struct aux_cursor *cursor, struct aux_install_manifest *man
 {
 	static struct {
 		uint8_t id[AUX_INSTALL_UUID_SIZE];
-		uint16_t name_offset;
+		uint32_t name_offset;
 		uint16_t name_size;
 	} seen[AUX_INSTALL_ARTIFACT_MAX];
 	struct aux_install_artifact artifact;
@@ -247,7 +247,9 @@ static int body_read(struct aux_cursor *cursor, struct aux_install_manifest *man
 				return AUX_INSTALL_E_FORMAT;
 		}
 		memcpy(seen[index].id, artifact.artifact_id, sizeof(seen[index].id));
-		seen[index].name_offset = (uint16_t)(artifact.name.data - body);
+		if (!aux_install_name_offset_u32((size_t)(artifact.name.data - body),
+					 &seen[index].name_offset))
+			return AUX_INSTALL_E_LIMIT;
 		seen[index].name_size = (uint16_t)artifact.name.size;
 		manifest->artifact_count++;
 	} while (aux_literal(cursor, ","));

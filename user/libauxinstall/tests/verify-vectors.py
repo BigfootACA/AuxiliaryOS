@@ -138,12 +138,12 @@ def reference():
         return struct.pack(">HH", kind, len(data)) + data
 
     expires = 1795300000
-    def binding(kind, expiry):
+    def binding(kind, expiry, rollback_index):
         assert (kind == 2) == (expiry == (1 << 64) - 1)
         fields = (b"\x00\x01", kids[0], serial, iid.bytes, release.encode(),
                   struct.pack(">Q", expiry),
                   hashlib.sha256(bytes.fromhex(seals[0]["sealed"])).digest(),
-                  bytes([kind]), aids[2])
+                  bytes([kind]), aids[2], struct.pack(">Q", rollback_index))
         signed = b"AUXBIND1" + b"".join(tlv(i, value) for i, value in enumerate(fields, 1))
         sig = private[0].sign(signed)
         private[0].public_key().verify(sig, signed)
@@ -196,8 +196,10 @@ def reference():
             "empty_chunk": {"artifact_id": aids[1].hex(), "cek": ceks[1].hex(),
                             "cipher": empty.hex()},
         },
-        "binding": {"record": binding(1, expires), "expires": expires,
-                    "persistent_record": binding(2, (1 << 64) - 1)},
+        "binding": {"record": binding(1, expires, 4), "expires": expires,
+                    "rollback_index": 4,
+                    "persistent_record": binding(2, (1 << 64) - 1, 4),
+                    "persistent_low_record": binding(2, (1 << 64) - 1, 3)},
         "manifest": {
             "envelope": envelope(files), "version": 7,
             "orphan_tree": envelope(orphan),

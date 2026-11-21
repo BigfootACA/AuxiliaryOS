@@ -51,11 +51,33 @@ static void resign(uint8_t *buffer, size_t size, const uint8_t *seed)
 	crypto_wipe(key, sizeof(key));
 }
 
+static const struct aux_install_bind_floor bind_floor = {
+	.auxos_meta_state = AUX_INSTALL_BIND_FLOOR_VALID,
+	.auxos_meta_index = 4,
+	.slot_manifest_state = AUX_INSTALL_BIND_FLOOR_VALID,
+	.slot_manifest_install_id_index = 2,
+};
+
+static const struct aux_install_bind_floor slot_bind_floor = {
+	.auxos_meta_state = AUX_INSTALL_BIND_FLOOR_ABSENT,
+	.auxos_meta_index = 0,
+	.slot_manifest_state = AUX_INSTALL_BIND_FLOOR_VALID,
+	.slot_manifest_install_id_index = 4,
+};
+
+static const struct aux_install_bind_floor absent_floors = {
+	.auxos_meta_state = AUX_INSTALL_BIND_FLOOR_ABSENT,
+	.slot_manifest_state = AUX_INSTALL_BIND_FLOOR_ABSENT,
+};
+
 #define VERIFY(data, size, floor) \
 	aux_install_manifest_verify(data, size, floor, lookup, (void *)v_manifest_public, &manifest)
 #define BIND(data, size, now) \
 	aux_install_bind_verify(data, size, v_serial, sizeof(v_serial), now, \
-				lookup, (void *)v_binding_public, &binding)
+				&bind_floor, lookup, (void *)v_binding_public, &binding)
+#define BIND_WITH_FLOOR(data, size, now, floor) \
+	aux_install_bind_verify(data, size, v_serial, sizeof(v_serial), now, \
+				floor, lookup, (void *)v_binding_public, &binding)
 
 static void signatures(void)
 {
@@ -135,6 +157,10 @@ static void signatures(void)
 	      binding.image_kind == AUX_INSTALL_IMAGE_RAM_INSTALLER &&
 	      !memcmp(binding.stage2_artifact_id, v_seal_1_artifact_id, 16) &&
 	      !memcmp(binding.install_id, v_install_id, 16), "ram installer binding");
+	check(!BIND_WITH_FLOOR(v_bind_record, sizeof(v_bind_record), VECTOR_EXPIRES - 1,
+			      &absent_floors) &&
+	      binding.image_kind == AUX_INSTALL_IMAGE_RAM_INSTALLER,
+	      "a new device accepts a ram installer without persistent floor state");
 	check(BIND(v_bind_record, sizeof(v_bind_record), VECTOR_EXPIRES) == AUX_INSTALL_E_EXPIRED,
 	      "expiry is exclusive");
 	check(BIND(v_bind_record, sizeof(v_bind_record), 0) == AUX_INSTALL_E_EXPIRED,
@@ -150,8 +176,27 @@ static void signatures(void)
 	resign(bind, sizeof(bind), v_binding_seed);
 	check(BIND(bind, sizeof(bind), 0) == AUX_INSTALL_E_FORMAT, "signed persistent expiry must be sentinel");
 	check(aux_install_bind_verify(v_bind_record, sizeof(v_bind_record), "other", 5,
-				     VECTOR_EXPIRES - 1, lookup, (void *)v_binding_public, &binding) ==
+				     VECTOR_EXPIRES - 1, &bind_floor, lookup,
+				     (void *)v_binding_public, &binding) ==
 	      AUX_INSTALL_E_BINDING, "wrong board serial");
+	check(aux_install_bind_verify(v_persistent_low_record, sizeof(v_persistent_low_record),
+				     v_serial, sizeof(v_serial), 0, &bind_floor, lookup,
+				     (void *)v_binding_public, &binding) == AUX_INSTALL_E_ROLLBACK,
+	      "persistent binding below auxos_meta floor rejected");
+	check(aux_install_bind_verify(v_persistent_low_record, sizeof(v_persistent_low_record),
+				     v_serial, sizeof(v_serial), 0, &slot_bind_floor, lookup,
+				     (void *)v_binding_public, &binding) == AUX_INSTALL_E_ROLLBACK,
+	      "persistent binding below slot manifest floor rejected");
+#if SIZE_MAX > UINT32_MAX
+	{
+		uint32_t offset;
+
+		check(aux_install_name_offset_u32(UINT32_MAX, &offset) && offset == UINT32_MAX,
+		      "maximum 32-bit name offset accepted");
+		check(!aux_install_name_offset_u32((size_t)UINT32_MAX + 1, &offset),
+		      "name offset overflow rejected");
+	}
+#endif
 }
 
 static void rollback_policy(void)

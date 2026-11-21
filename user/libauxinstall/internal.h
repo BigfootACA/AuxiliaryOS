@@ -17,6 +17,7 @@ bool aux_hex(struct aux_install_bytes text, uint8_t *out, size_t size);
 bool aux_uuid(struct aux_install_bytes text, uint8_t out[AUX_INSTALL_UUID_SIZE]);
 bool aux_name(struct aux_install_bytes name, size_t max);
 bool aux_utf8(const uint8_t *text, size_t size);
+bool aux_install_name_offset_u32(size_t offset, uint32_t *result);
 uint64_t aux_load_be(const uint8_t *data, size_t size);
 void aux_store_be(uint8_t *data, size_t size, uint64_t value);
 int aux_signature(const uint8_t id[AUX_INSTALL_KEY_ID_SIZE], const uint8_t *data,

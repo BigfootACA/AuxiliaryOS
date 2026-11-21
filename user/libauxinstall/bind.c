@@ -24,18 +24,20 @@ static bool tlv_copy(struct aux_cursor *cursor, enum aux_install_bind_field fiel
 }
 
 int aux_install_bind_verify(const void *record, size_t size, const void *expected_serial,
-	size_t serial_size, uint64_t now, aux_install_key_lookup lookup, void *context,
-	struct aux_install_bind *result)
+	size_t serial_size, uint64_t now, const struct aux_install_bind_floor *floor,
+	aux_install_key_lookup lookup, void *context, struct aux_install_bind *result)
 {
 	struct aux_install_bind binding = {0};
 	struct aux_install_bytes field;
 	struct aux_cursor cursor;
+	uint64_t floor_index = 0;
+	bool have_floor = false;
 	int error;
 
 	if (!result)
 		return AUX_INSTALL_E_ARGUMENT;
 	*result = binding;
-	if (!record || !expected_serial || !serial_size || !lookup)
+	if (!record || !expected_serial || !serial_size || !floor || !lookup)
 		return AUX_INSTALL_E_ARGUMENT;
 	if (size > AUX_INSTALL_BIND_MAX || serial_size > AUX_INSTALL_SERIAL_MAX)
 		return AUX_INSTALL_E_LIMIT;
@@ -69,7 +71,13 @@ int aux_install_bind_verify(const void *record, size_t size, const void *expecte
 		return AUX_INSTALL_E_FORMAT;
 	binding.image_kind = field.data[0];
 	if (!tlv_copy(&cursor, AUX_INSTALL_BIND_T_STAGE2_ARTIFACT_ID, binding.stage2_artifact_id,
-		      sizeof(binding.stage2_artifact_id)) || cursor.size)
+		      sizeof(binding.stage2_artifact_id)))
+		return AUX_INSTALL_E_FORMAT;
+	field = tlv(&cursor, AUX_INSTALL_BIND_T_ROLLBACK_INDEX);
+	if (field.size != sizeof(binding.rollback_index))
+		return AUX_INSTALL_E_FORMAT;
+	binding.rollback_index = aux_load_be(field.data, field.size);
+	if (cursor.size)
 		return AUX_INSTALL_E_FORMAT;
 	error = aux_signature(binding.key_id, record, size - AUX_INSTALL_SIGNATURE_SIZE, lookup, context);
 	if (error)
@@ -78,9 +86,29 @@ int aux_install_bind_verify(const void *record, size_t size, const void *expecte
 	    memcmp(binding.board_serial.data, expected_serial, serial_size))
 		return AUX_INSTALL_E_BINDING;
 	if (binding.image_kind == AUX_INSTALL_IMAGE_PERSISTENT) {
+		if (floor->auxos_meta_state == AUX_INSTALL_BIND_FLOOR_ERROR ||
+		    floor->slot_manifest_state == AUX_INSTALL_BIND_FLOOR_ERROR ||
+		    (floor->auxos_meta_state != AUX_INSTALL_BIND_FLOOR_ABSENT &&
+		     floor->auxos_meta_state != AUX_INSTALL_BIND_FLOOR_VALID) ||
+		    (floor->slot_manifest_state != AUX_INSTALL_BIND_FLOOR_ABSENT &&
+		     floor->slot_manifest_state != AUX_INSTALL_BIND_FLOOR_VALID))
+			return AUX_INSTALL_E_ROLLBACK;
+		if (floor->auxos_meta_state == AUX_INSTALL_BIND_FLOOR_VALID) {
+			floor_index = floor->auxos_meta_index;
+			have_floor = true;
+		}
+		if (floor->slot_manifest_state == AUX_INSTALL_BIND_FLOOR_VALID) {
+			if (!have_floor || floor->slot_manifest_install_id_index > floor_index)
+				floor_index = floor->slot_manifest_install_id_index;
+			have_floor = true;
+		}
+		if (!have_floor || !binding.rollback_index || binding.rollback_index < floor_index)
+			return AUX_INSTALL_E_ROLLBACK;
 		if (binding.expires != AUX_INSTALL_BIND_PERSISTENT_EXPIRES)
 			return AUX_INSTALL_E_FORMAT;
 	} else {
+		if (!binding.rollback_index)
+			return AUX_INSTALL_E_ROLLBACK;
 		if (binding.expires == AUX_INSTALL_BIND_PERSISTENT_EXPIRES)
 			return AUX_INSTALL_E_FORMAT;
 		if (now < AUX_INSTALL_BIND_RTC_MIN || now >= binding.expires)

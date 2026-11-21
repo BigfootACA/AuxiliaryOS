@@ -17,6 +17,7 @@ arrays.update(serial=crypto["board_serial_utf8"], release_key=crypto["release_ke
               manifest_seed=crypto["test_keys"]["manifest"]["seed"],
               bind_record=crypto["binding"]["record"],
               persistent_record=crypto["binding"]["persistent_record"],
+              persistent_low_record=crypto["binding"]["persistent_low_record"],
               manifest=crypto["manifest"]["envelope"],
               orphan_tree=crypto["manifest"]["orphan_tree"],
               overlapping_tree=crypto["manifest"]["overlapping_tree"],
