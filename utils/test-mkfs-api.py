@@ -54,9 +54,10 @@ for sector in args.sector or [512, 4096]:
         directory = Path(temporary)
         image = directory / 'disk.img'
         parts = test_mkfs.disk(image, sector)
+        ranges = [test_mkfs.range_arg(part) for part in parts]
         commands = [(f'{selftest} /dev/vda2', 0),
-                    (f'{tool} mkfs.exfat /dev/vda2', 0),
-                    (f'{tool} mkfs.f2fs /dev/vda3', 0)]
+                    (f'{tool} mkfs.exfat --range {ranges[1]} /dev/vda2', 0),
+                    (f'{tool} mkfs.f2fs --range {ranges[2]} /dev/vda3', 0)]
         test_mkfs.guest(directory, image, sector, commands)
         check_exfat_image(image, parts[1][0] * test_mkfs.MIB, sector)
         mountpoint = directory / 'mount'

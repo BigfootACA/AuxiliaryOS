@@ -15,6 +15,7 @@ int main(int argc,char**argv){
 	if(argc!=3)return 2;
 	if(!strncmp(argv[2],"api-grow-",9)){
 		mkfs_format_options options={.struct_size=sizeof(options),.filesystem=MKFS_FS_EXT4};
+		uint64_t target_start=0,target_size=0;
 		uint8_t superblock[1024];
 		char message[160];
 		uint32_t compat,incompat,ro_compat;
@@ -23,6 +24,8 @@ int main(int argc,char**argv){
 		disk.fd=fd;
 		if(ioctl(fd,MKFS_BLKGETSIZE64,&disk.bytes)<0||
 		   mkfs_read(&disk,1024,superblock,sizeof(superblock))){close(fd);return 2;}
+		if(mkfs_target_range(fd,&target_start,&target_size)){close(fd);return 2;}
+		options.target_start_bytes=target_start,options.target_size_bytes=target_size;
 		compat=get32(superblock+92);
 		incompat=get32(superblock+96);
 		ro_compat=get32(superblock+100);
@@ -41,11 +44,14 @@ int main(int argc,char**argv){
 	if(!strcmp(argv[2],"api-reject")){
 		mkfs_format_options options={.struct_size=sizeof(options),.filesystem=MKFS_FS_EXT4};
 		char message[160];
+		uint64_t target_start=0,target_size=0;
 		int fd=open(argv[1],O_RDWR);
 		if(fd<0)return 2;
 		disk.fd=fd;
 		if(ioctl(fd,MKFS_BLKGETSIZE64,&disk.bytes)<0||
 		   mkfs_ext4_growth_geometry(&disk,&geometry)){close(fd);return 2;}
+		if(mkfs_target_range(fd,&target_start,&target_size)){close(fd);return 2;}
+		options.target_start_bytes=target_start,options.target_size_bytes=target_size;
 		if(ext4_write_profile_matches(ext4_install_profile(),geometry.compat,
 		   geometry.incompat,geometry.ro_compat)){
 			options.profile=MKFS_FS_PROFILE_ANDROID_STOCK;

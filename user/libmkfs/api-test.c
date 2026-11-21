@@ -4,6 +4,7 @@
 #include<fcntl.h>
 #include<stdio.h>
 #include<sys/ioctl.h>
+#include<sys/mman.h>
 
 static unsigned passed,failed;
 
@@ -36,6 +37,7 @@ int main(int argc,char**argv){
 	char error[8];
 	uint64_t capacity=0;
 	int fd,device;
+	uint64_t target_start=0,target_size=0;
 	if(argc!=2)return 2;
 	check((mkfs_ext4_crc32c(~0U,"123456789",9)^~0U)==0xe3069283U,
 		"CRC32C test vector");
@@ -74,10 +76,12 @@ int main(int argc,char**argv){
 	fd=open("/dev/null",O_RDWR);
 	if(fd<0)return 2;
 	error[0]=0;
+	extended.options.struct_size=sizeof(extended.options);
 	check(mkfs_format_fd(fd,&extended.options,error,sizeof(error))==-ENOTBLK&&
 		error[0]&&error[sizeof(error)-1]=='\0',"zero future fields and error buffer");
 	check(fcntl(fd,F_GETFD)>=0,"caller retains descriptor after error");
 	extended.future=1;
+	extended.options.struct_size=sizeof(extended);
 	check(mkfs_format_fd(fd,&extended.options,NULL,0)==-E2BIG,
 		"nonzero future fields");
 	check(mkfs_grow_fd(fd,&extended.options,NULL,0)==-E2BIG,
@@ -99,6 +103,9 @@ int main(int argc,char**argv){
 	check(mkfs_format_fd(fd,&extended.options,NULL,0)==-EINVAL,
 		"options shorter than required prefix");
 	extended.options.struct_size=sizeof(extended);
+	check(mkfs_format_fd(fd,&extended.options,NULL,0)==-E2BIG,
+		"oversized structure claim rejected without reading it");
+	extended.options.struct_size=sizeof(extended.options);
 	extended.options.profile=MKFS_FS_PROFILE_UNSPECIFIED;
 	check(mkfs_format_fd(fd,&extended.options,NULL,0)==-EINVAL,
 		"explicit profile required");
@@ -109,6 +116,9 @@ int main(int argc,char**argv){
 	device=open(argv[1],O_RDWR|O_EXCL);
 	if(device<0||ioctl(device,MKFS_BLKGETSIZE64,&capacity)<0||
 	   capacity>UINT64_MAX-4096)return 2;
+	if(mkfs_target_range(device,&target_start,&target_size))return 2;
+	extended.options.target_start_bytes=target_start;
+	extended.options.target_size_bytes=target_size;
 	extended.options.size_bytes=capacity+4096;
 	check(mkfs_format_fd(device,&extended.options,error,sizeof(error))==-EINVAL,
 		"size beyond device");
@@ -116,8 +126,8 @@ int main(int argc,char**argv){
 	extended.options.size_bytes=1;
 	check(mkfs_format_fd(device,&extended.options,error,sizeof(error))==-EINVAL,
 		"unaligned size");
-	check(mkfs_format_fd(device,(mkfs_format_options*)&old_options,error,sizeof(error))==0,
-		"old options default missing size to full device");
+	check(mkfs_format_fd(device,(mkfs_format_options*)&old_options,error,sizeof(error))==-EINVAL,
+		"old options lack the required target range");
 	extended.options.size_bytes=0;
 	check(mkfs_format_fd(device,&extended.options,error,sizeof(error))==0,
 		"format through fd");

@@ -51,61 +51,73 @@ with tempfile.TemporaryDirectory(prefix='mkfs-grow-', dir=test_mkfs.OUTPUT) as t
         directory = root / name
         directory.mkdir()
         image = directory / 'disk.img'
-        with image.open('wb') as stream:
+        inner = directory / 'ext4.img'
+        with inner.open('wb') as stream:
             stream.truncate(initial_blocks * block_size)
         mkfs_args = ['mke2fs', '-q', '-F', '-t', 'ext4', '-b', str(block_size),
                      '-g', '1024', '-O', features]
-        subprocess.run(mkfs_args + [image], check=True)
-        with image.open('rb') as stream:
+        subprocess.run(mkfs_args + [inner], check=True)
+        with inner.open('rb') as stream:
             stream.seek(1024 + 92)
             actual_features = struct.unpack('<III', stream.read(12))
         if name in profile_features:
             assert actual_features == profile_features[name], (name, actual_features)
         else:
             assert actual_features not in profile_features.values(), (name, actual_features)
-        subprocess.run(['debugfs', '-w', '-R', f'write {payload} /probe', image],
+        subprocess.run(['debugfs', '-w', '-R', f'write {payload} /probe', inner],
                        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if name.startswith(('stock-', 'csum-')):
-            repaired = subprocess.run(['e2fsck', '-fy', image], stdout=subprocess.DEVNULL)
+            repaired = subprocess.run(['e2fsck', '-fy', inner], stdout=subprocess.DEVNULL)
             assert repaired.returncode in (0, 1), (name, repaired.returncode)
-        subprocess.run(['e2fsck', '-fn', image], check=True, stdout=subprocess.DEVNULL)
+        subprocess.run(['e2fsck', '-fn', inner], check=True, stdout=subprocess.DEVNULL)
         preserve = expected or args.geometry_tool or args.api_reject_tool
-        original_hash = hashlib.sha256(image.read_bytes()).digest() if preserve else None
+        original_hash = hashlib.sha256(inner.read_bytes()).digest() if preserve else None
+        start = test_mkfs.MIB
+        test_mkfs.mbr_partition_bytes(image, args.sector, start,
+                                      final_blocks * block_size,
+                                      start + final_blocks * block_size + test_mkfs.MIB)
         with image.open('r+b') as stream:
-            stream.truncate(final_blocks * block_size)
+            stream.seek(start)
+            stream.write(inner.read_bytes())
+        range_arg = f'{start}:{final_blocks * block_size}'
         if args.api_reject_tool:
             if expected:
                 raise ValueError('api-reject-tool requires a supported profile case')
             test_mkfs.guest(directory, image, args.sector,
-                            [(f'{args.api_reject_tool} /dev/vda api-reject', 0)])
+                            [(f'{args.api_reject_tool} /dev/vda1 api-reject', 0)])
         elif args.geometry_tool or args.grow_tool or args.api_grow_tool:
             support = 'unsupported' if expected else 'supported'
             tool = args.geometry_tool or args.grow_tool or args.api_grow_tool
             operation = 'api-grow-' if args.api_grow_tool else ('grow-' if args.grow_tool else '')
-            command = f'{tool} /dev/vda {operation}{support}'
+            command = f'{tool} /dev/vda1 {operation}{support}'
             test_mkfs.guest(directory, image, args.sector, [(command, 0)])
         else:
             commands = []
             if args.api_tool and not expected:
-                commands.append((f'{args.api_tool} /dev/vda api-reject', 0))
-            commands.append((f'{args.cli_tool} resize.ext4 /dev/vda', expected))
+                commands.append((f'{args.api_tool} /dev/vda1 api-reject', 0))
+            commands.append((f'{args.cli_tool} resize.ext4 --range {range_arg} '
+                             '/dev/vda1', expected))
             test_mkfs.guest(directory, image, args.sector, commands)
         with image.open('rb') as stream:
+            stream.seek(start)
+            with inner.open('wb') as target:
+                target.write(stream.read(final_blocks * block_size))
+        with inner.open('rb') as stream:
             stream.seek(1024 + 4)
             actual_blocks = struct.unpack('<I', stream.read(4))[0]
         assert actual_blocks == (initial_blocks if preserve else final_blocks), name
         if preserve:
-            with image.open('rb') as stream:
+            with inner.open('rb') as stream:
                 assert hashlib.sha256(stream.read(initial_blocks * block_size)).digest() == original_hash, name
-        subprocess.run(['e2fsck', '-fn', image], check=True, stdout=subprocess.DEVNULL)
+        subprocess.run(['e2fsck', '-fn', inner], check=True, stdout=subprocess.DEVNULL)
         dumped = directory / 'dumped'
-        subprocess.run(['debugfs', '-R', f'dump /probe {dumped}', image],
+        subprocess.run(['debugfs', '-R', f'dump /probe {dumped}', inner],
                        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         assert dumped.read_bytes() == payload.read_bytes(), name
         if not preserve:
             mountpoint = directory / 'mount'
             mountpoint.mkdir()
-            with test_mkfs.loop(image, args.sector,
-                                (0, final_blocks * block_size // test_mkfs.MIB)) as device:
+            with test_mkfs.loop_bytes(image, args.sector, start,
+                                      final_blocks * block_size) as device:
                 test_mkfs.check_partition(device, 'ext4', mountpoint)
         print(f'{name}: fsck and data preservation passed', flush=True)

@@ -23,9 +23,7 @@ def run(*args, **kw):
     return subprocess.run(args, check=True, **kw)
 
 
-def disk(path, sector):
-    # Leave guard bytes before and after each partition. Reformat dirty media.
-    parts = [(1, 192), (194, 4), (199, 64), (264, 1)]
+def mbr_disk(path, sector, parts, total_bytes):
     mbr = bytearray(512)
     mbr[510:] = b'\x55\xaa'
     with path.open('xb') as f:
@@ -40,8 +38,59 @@ def disk(path, sector):
                 f.write(b'\xa5' * MIB)
             f.seek((start + size) * MIB)
             f.write(b'G')
-        f.truncate(266 * MIB)
+        f.truncate(total_bytes)
     return parts
+
+
+def mbr_partition_bytes(path, sector, start, size, total):
+    mbr = bytearray(512)
+    mbr[510:] = b'\x55\xaa'
+    struct.pack_into('<B3xII', mbr, 450, 0x83, start // sector, size // sector)
+    with path.open('xb') as f:
+        f.write(mbr)
+        f.seek(start - 1)
+        f.write(b'G')
+        f.write(b'\xa5' * min(size, 32 * MIB))
+        f.seek(start + size)
+        f.write(b'G')
+        f.truncate(total)
+    return start, size
+
+
+def gpt_partition_bytes(path, sector, start, size, total):
+    with path.open('w+b') as stream:
+        stream.truncate(total)
+    script = (f'label: gpt\nunit: sectors\n\n'
+              f'{start // sector},{size // sector},linux\n')
+    run('sfdisk', '--quiet', '--sector-size', str(sector), path,
+        input=script, text=True)
+    with path.open('r+b') as f:
+        f.seek(start - 1)
+        f.write(b'G')
+        f.seek(start)
+        f.write(b'\xa5' * min(size, 32 * MIB))
+        f.seek(start + size - 10)
+        f.write(b'last guard')
+    return start, size
+
+
+def disk(path, sector):
+    # Leave guard bytes before and after each partition. Reformat dirty media.
+    return mbr_disk(path, sector, [(1, 192), (194, 4), (199, 64), (264, 64)],
+                    329 * MIB)
+
+
+def single_partition(path, sector, size_bytes, start_bytes=MIB):
+    return mbr_partition_bytes(path, sector, start_bytes, size_bytes,
+                               start_bytes + size_bytes + MIB)
+
+
+def range_arg(part):
+    return f'{part[0] * MIB}:{part[1] * MIB}'
+
+
+def range_bytes(part):
+    return f'{part[0]}:{part[1]}'
 
 
 def guest(directory, path, sector, commands, timeout=180):
@@ -79,6 +128,13 @@ def guest(directory, path, sector, commands, timeout=180):
 
         try:
             receive(rb'# ')
+            vm.stdin.write(
+                b"mkdir -p /sys /proc; "
+                b"mount -t sysfs sysfs /sys >/dev/null 2>&1 || true; "
+                b"mount -t proc proc /proc >/dev/null 2>&1 || true; "
+                b"printf '\\nMKFS_SETUP_OK\\n'\n")
+            vm.stdin.flush()
+            receive(rb'MKFS_SETUP_OK\r?\n')
             for cmd, expected in commands:
                 vm.stdin.write((cmd + " 2>&1; printf '\\nMKFS_STATUS_%s\\n' $?\n").encode())
                 vm.stdin.flush()
@@ -99,15 +155,20 @@ def guest(directory, path, sector, commands, timeout=180):
 
 
 @contextlib.contextmanager
-def loop(path, sector, part):
-    start, size = part
+def loop_bytes(path, sector, start, size):
     dev = run('sudo', '-n', 'losetup', '--find', '--show', '--sector-size', str(sector),
-              '--offset', str(start * MIB), '--sizelimit', str(size * MIB), path,
+              '--offset', str(start), '--sizelimit', str(size), path,
               capture_output=True, text=True).stdout.strip()
     try:
         yield dev
     finally:
         run('sudo', '-n', 'losetup', '-d', dev)
+
+
+@contextlib.contextmanager
+def loop(path, sector, part):
+    with loop_bytes(path, sector, part[0] * MIB, part[1] * MIB) as dev:
+        yield dev
 
 
 def check_partition(dev, kind, mountpoint, grow=False):
@@ -135,14 +196,16 @@ def test(directory, sector):
     path = directory / 'virtio.img'
     parts = disk(path, sector)
     commands = []
+    ranges = [range_arg(part) for part in parts]
     for i, kind in enumerate(('ext4', 'exfat', 'f2fs'), 1):
         tool = os.environ.get('MKFS_TEST_TOOL', 'ktools') + ' mkfs.' + kind
         size = ' 16384' if kind == 'ext4' else ''
         commands += [(f'{tool} --bad /dev/vda{i}', 1),
-                     (f'{tool} /dev/vda4', 1),
-                     (f'{tool} /dev/vda{i}{size}', 0)]
+                     (f'{tool} --range {ranges[0]} /dev/vda4', 1),
+                     (f'{tool} --range {ranges[0]} /dev/vda', 1),
+                     (f'{tool} --range {ranges[i - 1]} /dev/vda{i}{size}', 0)]
     tool = os.environ.get('MKFS_TEST_TOOL', 'ktools')
-    commands += [(f'{tool} resize.ext4 /dev/vda4', 1)]
+    commands += [(f'{tool} resize.ext4 --range {ranges[0]} /dev/vda4', 1)]
     guest(directory, path, sector, commands)
     with path.open('rb') as image:
         image.seek(parts[0][0] * MIB + 1024)
@@ -154,8 +217,12 @@ def test(directory, sector):
     for i, kind in enumerate(('ext4', 'exfat', 'f2fs')):
         with loop(path, sector, parts[i]) as dev:
             check_partition(dev, kind, mountpoint)
-    guest(directory, path, sector, [(f'{tool} resize.ext4 /dev/vda1', 0),
-                                    (f'{tool} resize.ext4 /dev/vda1', 0)])
+    guest(directory, path, sector,
+          [('mkdir -p /tmp/mkfs-mount && mount -t ext4 /dev/vda1 /tmp/mkfs-mount && '
+            f'{{ {tool} mkfs.ext4 --range {ranges[0]} /dev/vda1; s=$?; '
+            'umount /tmp/mkfs-mount; [ $s -ne 0 ]; }', 0),
+           (f'{tool} resize.ext4 --range {ranges[0]} /dev/vda1', 0),
+           (f'{tool} resize.ext4 --range {ranges[0]} /dev/vda1', 0)])
     with loop(path, sector, parts[0]) as dev:
         check_partition(dev, 'ext4', mountpoint, grow=True)
     with path.open('rb') as f:
