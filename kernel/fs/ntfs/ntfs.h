@@ -103,6 +103,18 @@ typedef struct ntfs_compression{
 	uint64_t valid;
 }ntfs_compression;
 
+static inline int ntfs_u64_add(uint64_t left,uint64_t right,uint64_t*result){
+	if(right>UINT64_MAX-left)return EOVERFLOW;
+	*result=left+right;
+	return 0;
+}
+
+static inline int ntfs_u64_mul(uint64_t left,uint64_t right,uint64_t*result){
+	if(left&&right>UINT64_MAX/left)return EOVERFLOW;
+	*result=left*right;
+	return 0;
+}
+
 header_func ntfs_volume*ntfs_volume_of(optical_super*super){
 	return super?super->private:NULL;
 }

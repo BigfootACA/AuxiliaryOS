@@ -47,22 +47,32 @@ int ntfs_raw_read(optical_super*super,uint64_t offset,void*data,size_t length){
 int ntfs_runs_read(optical_super*super,const ntfs_run*runs,size_t count,uint64_t offset,void*data,size_t length,size_t*done){
 	ntfs_volume*volume=ntfs_volume_of(super);
 	size_t used=0;
-	if(!runs||!done||(!data&&length))return EINVAL;
+	if(!volume||!volume->cluster_size||!runs||!done||(!data&&length))return EINVAL;
 	*done=0;
 	while(used<length){
-		uint64_t current=offset+used,cluster=current/volume->cluster_size;
-		uint64_t inside=current%volume->cluster_size;
+		uint64_t current,cluster;
+		uint64_t inside;
 		const ntfs_run*run=NULL;
-		for(size_t i=0;i<count;i++)if(cluster>=runs[i].vcn&&cluster<runs[i].vcn+runs[i].clusters){
-			run=&runs[i];
-			break;
+		uint64_t run_end,run_bytes,cluster_lcn,at;
+		if(ntfs_u64_add(offset,used,&current))return EOVERFLOW;
+		cluster=current/volume->cluster_size;
+		inside=current%volume->cluster_size;
+		for(size_t i=0;i<count;i++){
+			if(ntfs_u64_add(runs[i].vcn,runs[i].clusters,&run_end))return EOVERFLOW;
+			if(cluster>=runs[i].vcn&&cluster<run_end){
+				run=&runs[i];
+				break;
+			}
 		}
 		if(!run)return EIO;
-		size_t part=(size_t)MIN((uint64_t)(length-used),run->clusters*volume->cluster_size-inside);
+		if(ntfs_u64_mul(run->clusters,volume->cluster_size,&run_bytes)||inside>=run_bytes)return EOVERFLOW;
+		size_t part=(size_t)MIN((uint64_t)(length-used),run_bytes-inside);
 		part=(size_t)MIN((uint64_t)part,volume->cluster_size-inside);
 		if(run->sparse)memzero((uint8_t*)data+used,part);
 		else{
-			uint64_t at=(run->lcn+(cluster-run->vcn))*volume->cluster_size+inside;
+			if(ntfs_u64_add(run->lcn,cluster-run->vcn,&cluster_lcn)||
+				ntfs_u64_mul(cluster_lcn,volume->cluster_size,&at)||
+				ntfs_u64_add(at,inside,&at))return EOVERFLOW;
 			int r=ntfs_raw_read(super,at,(uint8_t*)data+used,part);
 			if(r)return r;
 		}
@@ -124,7 +134,7 @@ static int ntfs_attr_parse(optical_super*super,const uint8_t*raw,size_t bytes,si
 			if(!length_bytes||length_bytes>8U||offset_bytes>8U||at+length_bytes+offset_bytes>size)return EIO;
 			clusters=ntfs_unsigned(base+at,length_bytes);
 			at+=length_bytes;
-			if(!clusters||clusters>attr->last_vcn+1U-vcn)return EIO;
+			if(!clusters||attr->last_vcn==UINT64_MAX||clusters>attr->last_vcn+1U-vcn)return EIO;
 			if(!sparse){
 				delta=ntfs_unsigned(base+at,offset_bytes);
 				if(offset_bytes<8U&&(delta&(1ULL<<(offset_bytes*8U-1U))))delta|=~((1ULL<<(offset_bytes*8U))-1U);
@@ -148,7 +158,7 @@ static int ntfs_attr_parse(optical_super*super,const uint8_t*raw,size_t bytes,si
 				.clusters=clusters,
 				.sparse=sparse,
 			};
-			vcn+=clusters;
+			if(ntfs_u64_add(vcn,clusters,&vcn))return EOVERFLOW;
 		}
 		if(at==size||vcn!=attr->last_vcn+1U)return EIO;
 	}
@@ -214,7 +224,12 @@ int ntfs_attrs_data(optical_super*super,ntfs_attr*attrs,size_t count,uint8_t**da
 	if(!(*data=calloc(1,(size_t)total)))return ENOMEM;
 	for(size_t i=0;i<count;i++){
 		ntfs_attr*attr=&attrs[i];
-		uint64_t begin=attr->vcn*volume->cluster_size;
+			uint64_t begin;
+			if(ntfs_u64_mul(attr->vcn,volume->cluster_size,&begin)){
+				free(*data);
+				*data=NULL;
+				return EOVERFLOW;
+			}
 		if(begin>=total)continue;
 		if(attr->resident){
 			size_t length=(size_t)MIN((uint64_t)attr->resident_size,total-begin);
@@ -339,7 +354,12 @@ int ntfs_record_read(ntfs_volume*volume,optical_super*super,uint64_t record,uint
 	if(volume->mft_runs&&volume->mft_run_count){
 		r=ntfs_runs_read(super,volume->mft_runs,volume->mft_run_count,offset,raw,volume->record_size,&done);
 		if(!r&&done!=volume->record_size)r=EIO;
-	}else r=ntfs_raw_read(super,(uint64_t)volume->mft_cluster*volume->cluster_size+offset,raw,volume->record_size);
+	}else{
+		uint64_t at;
+		if(ntfs_u64_mul(volume->mft_cluster,volume->cluster_size,&at)||
+			ntfs_u64_add(at,offset,&at))r=EOVERFLOW;
+		else r=ntfs_raw_read(super,at,raw,volume->record_size);
+	}
 	if(r)goto fail;
 	if(memcmp(raw,"FILE",4)){
 		r=EIO;
@@ -417,9 +437,12 @@ static int ntfs_map_data(optical_super*super,optical_node*node,ntfs_attr*attrs,s
 		if(first->compression!=4U||volume->cluster_size>4096U)return EOPNOTSUPP;
 		for(size_t i=0;i<count;i++)for(size_t r=0;r<attrs[i].run_count;r++){
 			ntfs_run*run=&attrs[i].runs[r];
-			uint64_t length=run->clusters*volume->cluster_size;
+			uint64_t length,offset;
+			if(ntfs_u64_mul(run->clusters,volume->cluster_size,&length)||
+				(!run->sparse&&ntfs_u64_mul(run->lcn,volume->cluster_size,&offset)))return EOVERFLOW;
+			if(run->sparse)offset=0;
 			if(run->vcn!=node->size/volume->cluster_size)return EIO;
-			int error=optical_node_extent(node,run->sparse?0:run->lcn*volume->cluster_size,length,run->sparse);
+			int error=optical_node_extent(node,offset,length,run->sparse);
 			if(error)return error;
 		}
 		node->size=first->size;
@@ -433,8 +456,10 @@ static int ntfs_map_data(optical_super*super,optical_node*node,ntfs_attr*attrs,s
 	}
 	for(size_t i=0;i<count;i++)for(size_t r=0;r<attrs[i].run_count;r++){
 		ntfs_run*run=&attrs[i].runs[r];
-		uint64_t offset=run->vcn*volume->cluster_size;
-		uint64_t length=run->clusters*volume->cluster_size;
+		uint64_t offset,length,physical;
+		if(ntfs_u64_mul(run->vcn,volume->cluster_size,&offset)||
+			ntfs_u64_mul(run->clusters,volume->cluster_size,&length)||
+			(!run->sparse&&ntfs_u64_mul(run->lcn,volume->cluster_size,&physical)))return EOVERFLOW;
 		if(offset>=first->valid)continue;
 		length=MIN(length,first->valid-offset);
 		if(offset>node->size){
@@ -450,7 +475,7 @@ static int ntfs_map_data(optical_super*super,optical_node*node,ntfs_attr*attrs,s
 				return EIO;
 			}
 		}
-		int error=optical_node_extent(node,run->sparse?0:run->lcn*volume->cluster_size,length,run->sparse);
+		int error=optical_node_extent(node,run->sparse?0:physical,length,run->sparse);
 		if(error)return error;
 	}
 	if(node->size<first->valid){

@@ -80,7 +80,8 @@ static int ntfs_extent_read(optical_node*node,uint64_t offset,void*data,size_t l
 	uint8_t*bytes=data;
 	for(size_t i=0;i<node->extent_count&&used<length;i++){
 		optical_extent*extent=&node->extents[i];
-		uint64_t end=logical+extent->length;
+		uint64_t end,at;
+		if(ntfs_u64_add(logical,extent->length,&end))return EOVERFLOW;
 		if(offset>=end){
 			logical=end;
 			continue;
@@ -89,34 +90,44 @@ static int ntfs_extent_read(optical_node*node,uint64_t offset,void*data,size_t l
 		size_t part=(size_t)MIN((uint64_t)(length-used),extent->length-inside);
 		if(extent->hole)memzero(bytes+used,part);
 		else{
-			int r=optical_read(node->super,extent->offset+inside,bytes+used,part);
+			if(ntfs_u64_add(extent->offset,inside,&at))return EOVERFLOW;
+			int r=optical_read(node->super,at,bytes+used,part);
 			if(r)return r;
 		}
 		used+=part;
-		offset+=part;
+		if(ntfs_u64_add(offset,part,&offset))return EOVERFLOW;
 		logical=end;
 	}
 	return used==length?0:EIO;
 }
 
-static uint64_t ntfs_unit_data(optical_node*node,uint64_t offset,uint64_t length){
+static int ntfs_unit_data(optical_node*node,uint64_t offset,uint64_t length,uint64_t*result){
 	uint64_t logical=0;
 	uint64_t allocated=0;
+	uint64_t request_end;
+	if(ntfs_u64_add(offset,length,&request_end))return EOVERFLOW;
 	for(size_t i=0;i<node->extent_count;i++){
 		optical_extent*extent=&node->extents[i];
-		uint64_t end=logical+extent->length;
+		uint64_t end,allocated_end;
+		if(ntfs_u64_add(logical,extent->length,&end))return EOVERFLOW;
 		if(end<=offset){
 			logical=end;
 			continue;
 		}
-		if(logical>=offset+length)break;
-		if(extent->hole||logical>offset+allocated)break;
-		uint64_t part=MIN(end-offset-allocated,length-allocated);
+		if(logical>=request_end)break;
+		if(ntfs_u64_add(offset,allocated,&allocated_end))return EOVERFLOW;
+		if(extent->hole||logical>allocated_end)break;
+		if(allocated_end>=end){
+			logical=end;
+			continue;
+		}
+		uint64_t part=MIN(end-allocated_end,length-allocated);
 		allocated+=part;
 		logical=end;
 		if(allocated>=length)break;
 	}
-	return allocated;
+	*result=allocated;
+	return 0;
 }
 
 void ntfs_compressed_release(optical_node*node){
@@ -134,14 +145,17 @@ int ntfs_compressed_read(optical_node*node,uint64_t offset,void*data,size_t leng
 	if(!(compressed=malloc(compression->unit_size)))return ENOMEM;
 	if(!(plain=malloc(compression->unit_size))){free(compressed);return ENOMEM;}
 	while(length){
-		uint64_t base=offset/compression->unit_size*compression->unit_size;
+		uint64_t base;
+		if(!compression->unit_size||ntfs_u64_mul(offset/compression->unit_size,
+			compression->unit_size,&base)){r=EOVERFLOW;break;}
 		uint64_t inside=offset-base;
+		if(base>node->size||inside>=node->size-base){r=EIO;break;}
 		size_t want=(size_t)MIN((uint64_t)compression->unit_size,node->size-base);
 		size_t copy=MIN(length,want-(size_t)inside);
 		uint64_t allocated;
 		if(offset>=compression->valid)memzero(data,copy);
 		else{
-			allocated=ntfs_unit_data(node,base,compression->unit_size);
+			if((r=ntfs_unit_data(node,base,compression->unit_size,&allocated)))break;
 			if(!allocated)memzero(data,copy);
 			else if(allocated>=compression->unit_size){
 				if((r=ntfs_extent_read(node,base,compressed,want)))break;
@@ -151,13 +165,14 @@ int ntfs_compressed_read(optical_node*node,uint64_t offset,void*data,size_t leng
 				if((r=lznt_decompress(compressed,(size_t)allocated,plain,want)))break;
 				memcpy(data,plain+inside,copy);
 			}
-			if(offset+copy>compression->valid){
+				if(offset>UINT64_MAX-copy){r=EOVERFLOW;break;}
+				if(offset+copy>compression->valid){
 				size_t valid=compression->valid>offset?(size_t)(compression->valid-offset):0;
 				if(valid<copy)memzero((uint8_t*)data+valid,copy-valid);
 			}
 		}
 		data=(uint8_t*)data+copy;
-		offset+=copy;
+		if(ntfs_u64_add(offset,copy,&offset)){r=EOVERFLOW;break;}
 		length-=copy;
 	}
 	free(compressed);

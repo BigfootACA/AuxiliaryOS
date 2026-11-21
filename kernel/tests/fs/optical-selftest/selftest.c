@@ -1395,6 +1395,36 @@ static void parser_4k_record_suite(void){
 	free(record);
 }
 
+static void ntfs_overflow_suite(void){
+	ntfs_volume volume={.cluster_size=4096};
+	optical_super super={.private=&volume};
+	uint8_t byte=0;
+	size_t done=0;
+	ntfs_run run={.vcn=0,.clusters=UINT64_MAX,.sparse=true};
+	check(ntfs_runs_read(&super,&run,1,0,&byte,1,&done)==EOVERFLOW,
+		"reject an NTFS run whose cluster byte length overflows");
+	run=(ntfs_run){.vcn=0,.clusters=1,.lcn=UINT64_MAX};
+	check(ntfs_runs_read(&super,&run,1,0,&byte,1,&done)==EOVERFLOW,
+		"reject an NTFS run whose LCN byte offset overflows");
+	run=(ntfs_run){.vcn=UINT64_MAX/4096U,.clusters=1,.sparse=true};
+	check(ntfs_runs_read(&super,&run,1,UINT64_MAX,&byte,2,&done)==EOVERFLOW,
+		"reject an NTFS read offset that wraps between run chunks");
+	ntfs_attr attr={.vcn=UINT64_MAX,.size=1};
+	uint8_t*data=NULL;
+	size_t size=0;
+	check(ntfs_attrs_data(&super,&attr,1,&data,&size)==EOVERFLOW&&!data,
+		"reject an NTFS attribute VCN multiplication overflow");
+	ntfs_compression compression={.unit_size=4096,.valid=4096};
+	optical_extent extents[]={
+		{.length=1,.hole=true},
+		{.length=UINT64_MAX,.hole=true},
+	};
+	optical_node node={.super=&super,.size=4096,.extents=extents,
+		.extent_count=ARRAYLEN(extents),.private=&compression};
+	check(ntfs_compressed_read(&node,0,&byte,1)==EOVERFLOW,
+		"reject compressed NTFS extent end overflow");
+}
+
 static void exfat_checksum_suite(void){
 	uint8_t*data=zalloc(EXFAT_ENTRY_SIZE*3U);
 	exfat_volume volume={.sector_size=512};
@@ -1804,6 +1834,7 @@ static int run(void){
 	iso_rock_name_limits_suite();
 	parser_malformed_suite();
 	parser_4k_record_suite();
+	ntfs_overflow_suite();
 	exfat_checksum_suite();
 	udf_name_encoding_suite();
 	erofs_malformed_suite();
