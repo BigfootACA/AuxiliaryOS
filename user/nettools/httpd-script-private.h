@@ -3,6 +3,7 @@
 #define NETTOOLS_HTTPD_SCRIPT_PRIVATE_H
 
 #include"httpd.h"
+#include<errno.h>
 #include"../script/script.h"
 
 typedef struct httpd_script_context{
@@ -26,6 +27,10 @@ typedef struct httpd_script_job{
 }httpd_script_job;
 
 bool httpd_script_text(const ipcbus_value*value,const char**text,size_t*length);
+
+static inline int httpd_script_read_error(int error,uint64_t deadline,uint64_t now){
+	return now>=deadline?ETIMEDOUT:error;
+}
 
 static inline bool httpd_script_permission(const httpd_route*route,const char*path){
 	if(!route||!path||path[0]!='/')return false;

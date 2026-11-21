@@ -328,6 +328,7 @@ int httpd_script(
 	*response=read_frame(sockets[0],*deadline,route->max_response+HTTPD_SCRIPT_FRAME_MAX);
 	if(!*response){
 		int error=errno?:EIO;
+		error=httpd_script_read_error(error,*deadline,script_now_ms());
 		kill(child,SIGKILL);while(waitpid(child,&status,0)<0&&errno==EINTR);
 		child=-1;errno=error;goto done;
 	}

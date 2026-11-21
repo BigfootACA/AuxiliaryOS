@@ -48,6 +48,7 @@
 #define HTTPD_TEST_SECRET HTTPD_TEST_SECRET_DIR "/store"
 #define HTTPD_TEST_SECRET_CACHE HTTPD_TEST_SECRET_DIR "/cache"
 #define HTTPD_TEST_SECRET_EMPTY HTTPD_TEST_SECRET_DIR "/empty"
+#define HTTPD_TEST_TIMEOUT_CLOSE_MS 5000
 #define HTTPD_TEST_LOG_QUERY "httpd-private-query-value"
 #define HTTPD_TEST_INHERITED_MARKER "HTTPD_INLINE_SECRET_7E93A2D1"
 #define HTTPD_TEST_PASS_HASH \
@@ -857,6 +858,32 @@ fail:
 	ipcbus_value_free(root);return false;
 }
 
+static bool config_timeout_close(int bus){
+	ipcbus_value*root=config_value(false),*routes,*route,*permissions;
+	if(!root)return false;
+	routes=ipcbus_value_get(root,"routes");
+	route=script_route("/timeout-close","c",HTTPD_TEST_ROOT "/timeout-close.c");
+	permissions=ipcbus_value_array();
+	if(!routes||!route||!map_bool(route,"trusted",true)||
+		!map_integer(route,"timeout_ms",HTTPD_TEST_TIMEOUT_CLOSE_MS)||
+		!map_integer(route,"uid",0)||
+		!permissions||
+		ipcbus_value_append(permissions,ipcbus_value_string("/network"))<0||
+		ipcbus_value_append(permissions,ipcbus_value_string("/system/log"))<0||
+		!map_set(route,"permissions",permissions)||
+		!map_set(routes,"timeout-close",route))goto fail;
+	route=script_route("/timeout-early","c",HTTPD_TEST_ROOT "/timeout-early.c");
+	permissions=ipcbus_value_array();
+	if(!route||!permissions||!map_bool(route,"trusted",true)||
+		!map_integer(route,"timeout_ms",HTTPD_TEST_TIMEOUT_CLOSE_MS)||!map_integer(route,"uid",0)||
+		ipcbus_value_append(permissions,ipcbus_value_string("/system/log"))<0||
+		!map_set(route,"permissions",permissions)||
+		!map_set(routes,"timeout-early",route))goto fail;
+	return config_publish(bus,root);
+fail:
+	ipcbus_value_free(root);return false;
+}
+
 static bool config_missing_auth(int bus){
 	ipcbus_value*root=ipcbus_value_map(),*listen=ipcbus_value_array();
 	ipcbus_value*routes=ipcbus_value_map(),*route=ipcbus_value_map(),*headers=ipcbus_value_map();
@@ -1575,6 +1602,29 @@ static void print_httpd_log(const aux_log_record*record,void*opaque){
 		printf("httpd selftest: log %d: %s\n",record->level,record->message);
 }
 
+typedef struct timeout_log_wait{
+	const char*message;
+	bool seen;
+}timeout_log_wait;
+
+static void match_timeout_log(const aux_log_record*record,void*opaque){
+	timeout_log_wait*wait=opaque;
+	if(!strcmp(record->message,wait->message))wait->seen=true;
+}
+
+static bool wait_timeout_log(int bus,aux_log_query*query,const char*message,
+	unsigned timeout_ms){
+	uint64_t deadline=now_ms()+timeout_ms;
+	do{
+		timeout_log_wait wait={.message=message};
+		uint64_t lost=0;
+		(void)aux_log_read(bus,query,match_timeout_log,&wait,&lost);
+		if(wait.seen)return true;
+		usleep(10000);
+	}while(now_ms()<deadline);
+	return false;
+}
+
 static bool fixture_files(void){
 	static const char js[]=
 		"const r=sys.call(\"http.request\");"
@@ -1593,6 +1643,55 @@ static bool fixture_files(void){
 		"\"body\":\"py-engine\"})\n";
 #endif
 	static const char slow[]="while (true) {}\n";
+	static const char timeout_close[]=
+		"#include<script-sys.h>\n"
+		"#include<string.h>\n"
+		"static int event(sys_context*c,const char*message){\n"
+		"\tsys_value*args[3]={0},*out=0;\n"
+		"\targs[0]=sys.integer(c,6);\n"
+		"\targs[1]=sys.string(c,\"httpd-timeout\",13);\n"
+		"\targs[2]=sys.string(c,message,strlen(message));\n"
+		"\tif(!args[0]||!args[1]||!args[2])return 1;\n"
+		"\tint rc=sys.call(c,\"log\",3,args,&out);\n"
+		"\tif(out)sys.drop(c,out);\n"
+		"\tfor(unsigned i=0;i<3;i++)sys.drop(c,args[i]);\n"
+		"\treturn rc;\n"
+		"}\n"
+		"static int present(sys_context*c,const char*path,const char*expected){\n"
+		"\tsys_value*arg=sys.string(c,path,strlen(path)),*out=0;\n"
+		"\tconst void*data=NULL;size_t length=0,wanted=strlen(expected);\n"
+		"\tint found=0;\n"
+		"\tif(!arg)return 0;\n"
+		"\tint rc=sys.call(c,\"conf.get\",1,&arg,&out);\n"
+		"\tif(!rc&&sys.bytes(c,out,&data,&length)==0&&length==wanted&&\n"
+		"\t\t!memcmp(data,expected,wanted))found=1;\n"
+		"\tif(out)sys.drop(c,out);\n"
+		"\tsys.drop(c,arg);\n"
+		"\treturn found;\n"
+		"}\n"
+		"int script_main(sys_context*c){\n"
+		"\t(void)c;\n"
+		"\tif(event(c,\"ready\"))return 1;\n"
+		"\twhile(!present(c,\"/network/secret\",\"go\"))\n"
+		"\t\tfor(volatile unsigned i=0;i<10000;i++);\n"
+		"\tif(event(c,\"done\"))return 2;\n"
+		"\treturn 3;\n"
+		"}\n";
+	static const char timeout_early[]=
+		"#include<script-sys.h>\n"
+		"#include<string.h>\n"
+		"static int event(sys_context*c){\n"
+		"\tsys_value*args[3]={0},*out=0;\n"
+		"\targs[0]=sys.integer(c,6);\n"
+		"\targs[1]=sys.string(c,\"httpd-timeout-early\",19);\n"
+		"\targs[2]=sys.string(c,\"early\",5);\n"
+		"\tif(!args[0]||!args[1]||!args[2])return 1;\n"
+		"\tint rc=sys.call(c,\"log\",3,args,&out);\n"
+		"\tif(out)sys.drop(c,out);\n"
+		"\tfor(unsigned i=0;i<3;i++)sys.drop(c,args[i]);\n"
+		"\treturn rc;\n"
+		"}\n"
+		"int script_main(sys_context*c){return event(c);}\n";
 	static const char memory[]=
 		"\"x\".repeat(64*1024*1024);"
 		"sys.call(\"http.response\",{status:200,body:\"allocated\"});\n";
@@ -1687,6 +1786,8 @@ static bool fixture_files(void){
 		write_fixture(HTTPD_TEST_ROOT "/token.py",python)&&
 #endif
 		write_fixture(HTTPD_TEST_ROOT "/slow.js",slow)&&
+		write_fixture(HTTPD_TEST_ROOT "/timeout-close.c",timeout_close)&&
+		write_fixture(HTTPD_TEST_ROOT "/timeout-early.c",timeout_early)&&
 		write_fixture(HTTPD_TEST_ROOT "/memory.js",memory)&&
 		write_fixture(HTTPD_TEST_ROOT "/deny.js",deny)&&
 		write_fixture(HTTPD_TEST_ROOT "/allow.js",allow)&&
@@ -2222,6 +2323,66 @@ static void test_limits_and_permissions(void){
 		skip("trusted C route needs the TinyCC runtime");
 		skip("untrusted C route needs the TinyCC runtime");
 	}
+}
+
+static void test_script_timeout_close(int bus,pid_t httpd){
+	static const char gate[]="/network/secret";
+	static const char early_request[]=
+		"GET /timeout-early HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n";
+	static const char request[]=
+		"GET /timeout-close HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n";
+	check(httpd_script_read_error(EPIPE,1000,1001)==ETIMEDOUT&&
+		httpd_script_read_error(EPIPE,1000,1000)==ETIMEDOUT&&
+		httpd_script_read_error(EPIPE,1000,999)==EPIPE,
+		"a worker EOF after the deadline is a timeout");
+	aux_log_query logs={.level=AUX_LOG_VERBOSE,.pid=-1,.tag="httpd-timeout"};
+	uint64_t lost=0;
+	(void)aux_log_read(bus,&logs,NULL,NULL,&lost);
+	bool configured=config_timeout_close(bus);
+	check(configured,"publish a script that closes after its deadline");
+	bool armed=conf_set(bus,CONF_NAMESPACE_SYSTEM,gate,
+		ipcbus_value_string("wait"))==0;
+	bool early_ok=false;
+	if(configured){
+		early_ok=request_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT,early_request,
+			false,&response_a)==0&&response_a.status==500;
+		if(!early_ok)dump_response("timeout early",&response_a);
+	}
+	check(configured&&early_ok,"a worker EOF before the deadline remains an error");
+	int fd=-1;
+	bool sent=false,running=false,stopped=false,released=false,closed=false,responded=false;
+	uint64_t ready_at=0;
+	if(configured){
+		fd=connect_endpoint(HTTPD_TEST_IPV4,HTTPD_TEST_PORT);
+		sent=fd>=0&&send_all(fd,request,strlen(request));
+		running=sent&&wait_timeout_log(bus,&logs,"ready",15000);
+		if(running)ready_at=now_ms();
+		if(running){
+			int status=0;
+			stopped=kill(httpd,SIGSTOP)==0;
+			if(stopped){
+				while(waitpid(httpd,&status,WUNTRACED)<0&&errno==EINTR);
+				stopped=WIFSTOPPED(status);
+			}
+		}
+		if(running&&stopped){
+			while(now_ms()<ready_at+HTTPD_TEST_TIMEOUT_CLOSE_MS)usleep(10000);
+			released=conf_set(bus,CONF_NAMESPACE_SYSTEM,gate,
+				ipcbus_value_string("go"))==0;
+			closed=released&&wait_timeout_log(bus,&logs,"done",20000);
+		}
+		if(stopped)kill(httpd,SIGCONT);
+		if(sent){
+			exchange_reader=(test_reader){.fd=fd};
+			responded=read_response(&exchange_reader,false,&response_a)==0;
+		}
+		if(!responded||response_a.status!=504)dump_response("timeout close",&response_a);
+	}
+	check(configured&&armed&&sent&&running&&stopped&&released&&closed&&responded&&
+		response_a.status==504,"script timeout wins when the worker closes after the deadline");
+	if(fd>=0)close(fd);
+	(void)conf_set(bus,CONF_NAMESPACE_SYSTEM,gate,ipcbus_value_string("allowed-value"));
+	check(config_with_extra(bus,false),"restore routes after the timeout close race");
 }
 
 static void test_body_preflight(int bus){
@@ -3403,6 +3564,7 @@ int main(int argc,char**argv){
 			test_security_defaults(bus);
 			test_write_progress(bus);
 			test_script_write_deadline(bus);
+			test_script_timeout_close(bus,httpd);
 			test_limits_and_permissions();
 			test_auth_throttle(bus);
 			test_auth_budget(bus);
