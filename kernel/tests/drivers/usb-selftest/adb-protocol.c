@@ -295,6 +295,8 @@ void test_usb_adb_protocol(void)
 	      "a reverse accept error disables its rule");
 	check(!adb_reverse_test_idle_cpu(state),
 	      "an idle reverse listener waits instead of spinning");
+	check(!adb_reverse_test_idle_wait(state),
+	      "an idle reverse listener sleeps without a timer and wakes on close");
 	check(!adb_forward_test_timeout_cleanup(),
 	      "a join timeout releases bridge streams and buffers");
 	state->connected = false;

@@ -10,6 +10,7 @@
 #include <kernel/fs/filesystem.h>
 #include <kernel/net/socket.h>
 #include <kernel/task/handoff.h>
+#include <kernel/time/timer.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
@@ -293,6 +294,7 @@ static int adb_reverse_listener_worker(void *argument)
 		int r;
 
 #ifdef CONFIG_SELFTEST
+		__atomic_add_fetch(&rule->accept_attempts, 1, __ATOMIC_ACQ_REL);
 		if (adb_reverse_test_accept_failures) {
 			adb_reverse_test_accept_failures--;
 			r = ENOMEM;
@@ -726,6 +728,52 @@ int adb_reverse_test_idle_cpu(adb_state *state)
 	task_msleep(400);
 	after = task_runtime_milliseconds(worker);
 	r = after - before > 100U ? EBUSY : 0;
+out:
+	adb_reverse_stop_rule(rule);
+	return r;
+}
+
+int adb_reverse_test_idle_wait(adb_state *state)
+{
+	static const char device[] = "localabstract:adb-idle-wait";
+	struct adb_reverse_rule *rule;
+	uint64_t start, stop;
+	unsigned int attempts;
+	task *worker;
+	bool sleeping = false, timed = false;
+	int r;
+
+	r = adb_reverse_add(state, device, "tcp:1", false);
+	if (r)
+		return r;
+	rule = adb_reverse_test_find(state, device);
+	worker = rule ? rule->worker : NULL;
+	if (!worker) {
+		r = EIO;
+		goto out;
+	}
+	for (unsigned int i = 0; i < 200U; i++) {
+		sched_lock_acquire();
+		sleeping = worker->state == TASK_SLEEP;
+		timed = sleeping && worker->wake_at;
+		sched_lock_release();
+		if (sleeping)
+			break;
+		task_msleep(1);
+	}
+	attempts = __atomic_load_n(&rule->accept_attempts, __ATOMIC_ACQUIRE);
+	task_msleep(250);
+	if (!sleeping || timed ||
+	    attempts != __atomic_load_n(&rule->accept_attempts,
+					__ATOMIC_ACQUIRE)) {
+		r = EBUSY;
+		goto out;
+	}
+	start = timer_read_milliseconds();
+	adb_reverse_stop_rule(rule);
+	stop = timer_read_milliseconds();
+	r = stop - start > 200U ? ETIMEDOUT : 0;
+	return r;
 out:
 	adb_reverse_stop_rule(rule);
 	return r;
