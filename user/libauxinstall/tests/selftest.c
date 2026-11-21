@@ -128,6 +128,10 @@ static void signatures(void)
 	      "ram image is not a manifest artifact");
 	check(VERIFY(v_large_plain_without_tree, sizeof(v_large_plain_without_tree), 0) ==
 	      AUX_INSTALL_E_FORMAT, "large plain artifact requires a hash tree");
+	check(!VERIFY(v_hashtree_16m_under, sizeof(v_hashtree_16m_under), 0),
+	      "hash tree just below 16 MiB is accepted");
+	check(VERIFY(v_hashtree_16m_over, sizeof(v_hashtree_16m_over), 0) ==
+	      AUX_INSTALL_E_FORMAT, "hash tree above 16 MiB is rejected");
 	check(VERIFY(v_manifest, sizeof(v_manifest), 7) == AUX_INSTALL_E_ROLLBACK,
 	      "version floor");
 	check(VERIFY(v_manifest, sizeof(v_manifest) - 1, 0) == AUX_INSTALL_E_FORMAT,

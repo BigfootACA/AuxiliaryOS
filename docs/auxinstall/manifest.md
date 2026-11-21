@@ -114,8 +114,11 @@ the closing brace without LF.
   after `plain_chunk_sha256`. A file with a tree must have an empty
   `plain_chunk_sha256` array. The named tree is a separate plain artifact
   with role `hash-tree`, an empty target partition, `partition_bytes` of 0,
-  an empty `partition_sha256`, and an empty `plain_chunk_sha256` array. A hash
-  tree cannot declare a tree of its own.
+  an empty `partition_sha256`, and an empty `plain_chunk_sha256` array. A
+  hash-tree artifact is exempt from the 1 MiB data-file limit, but its own
+  plain tree file is limited to 16 MiB inclusive. The tree size is
+  `25 + 32 * leaf_count`; a hash tree cannot declare a tree of its own and
+  multi-level trees are not supported.
   The parser requires every tree to have a referring plain file.
   Auxfs consumes tree bytes internally. Keep these artifacts out of the
   exposed file list and the partition write plan.
@@ -131,6 +134,11 @@ The table below describes the tree file. Integers are unsigned big-endian.
 | 8 | Plain file size in bytes |
 | 4 | Leaf count, the file size divided by the leaf size and rounded up |
 | 32 × leaf count | SHA-256 leaf hashes in file offset order |
+
+The tree file, including this 25-byte header and every leaf hash, is limited
+to 16 MiB. The limit applies to the tree artifact itself, not to the plain
+data artifact it authenticates; a tree may therefore authenticate data larger
+than 32767 MiB while remaining a single-level tree.
 
 Each leaf hash is SHA-256 of byte 0x00 followed by the complete leaf data.
 The last leaf can be short. At each level, pair adjacent hashes and compute

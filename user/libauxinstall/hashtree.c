@@ -18,6 +18,8 @@ int aux_install_hashtree_size(uint64_t plain_size, uint64_t *file_size)
 	if (count > UINT32_MAX)
 		return AUX_INSTALL_E_LIMIT;
 	*file_size = AUX_INSTALL_HASHTREE_HEADER_SIZE + count * AUX_INSTALL_SHA256_SIZE;
+	if (*file_size > AUX_INSTALL_HASHTREE_MAX_SIZE)
+		return AUX_INSTALL_E_LIMIT;
 	return AUX_INSTALL_OK;
 }
 
@@ -79,7 +81,7 @@ int aux_install_hashtree_open(const void *data, size_t size, uint64_t plain_size
 	error = aux_install_hashtree_size(plain_size, &file_size);
 	if (error)
 		return error;
-	if (size != file_size ||
+	if (file_size > AUX_INSTALL_HASHTREE_MAX_SIZE || size != file_size ||
 	    memcmp(bytes, AUX_INSTALL_HASHTREE_MAGIC, sizeof(AUX_INSTALL_HASHTREE_MAGIC) - 1) ||
 	    aux_load_be(bytes + 9, 4) != expected->leaf_size ||
 	    aux_load_be(bytes + 13, 8) != plain_size ||

@@ -82,10 +82,11 @@ static bool tree_read(struct aux_cursor *cursor, struct aux_install_artifact *ar
 	uint64_t bytes;
 
 	if (aux_literal(cursor, "}"))
-		return true;
+		return artifact->plain_size <= AUX_INSTALL_HASHTREE_MAX_SIZE;
 	if (artifact->encoding != AUX_INSTALL_PLAIN || artifact->role == AUX_INSTALL_ROLE_HASH_TREE ||
 	    artifact->plain_chunk_count ||
 	    aux_install_hashtree_size(artifact->plain_size, &bytes) ||
+	    bytes > AUX_INSTALL_HASHTREE_MAX_SIZE ||
 	    !aux_literal(cursor, ",\"hashtree\":{\"name\":"))
 		return false;
 	name = quoted(cursor);

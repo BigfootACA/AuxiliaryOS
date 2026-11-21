@@ -163,6 +163,30 @@ def reference():
         for i, length in enumerate(chunk_lengths)])
     del no_tree["hashtree"]
 
+    def boundary_manifest(leaves):
+        data_size = (leaves - 1) * CHUNK + 1
+        tree_size = 25 + leaves * 32
+        data = dict(files[3], name="large.wim", plain_size=data_size,
+                    cipher_size=data_size,
+                    cipher_sha256=hashlib.sha256(
+                        b"cipher" + struct.pack(">Q", data_size)).hexdigest(),
+                    image_sha256=hashlib.sha256(
+                        b"image" + struct.pack(">Q", data_size)).hexdigest(),
+                    plain_chunk_sha256=[])
+        tree = dict(files[4], name="large.wim.hashtree", plain_size=tree_size,
+                    cipher_size=tree_size,
+                    cipher_sha256=hashlib.sha256(
+                        b"tree" + struct.pack(">Q", tree_size)).hexdigest(),
+                    image_sha256=hashlib.sha256(
+                        b"tree-image" + struct.pack(">Q", tree_size)).hexdigest())
+        data["hashtree"] = {"name": tree["name"], "leaf_size": CHUNK,
+                             "root": bytes(32).hex()}
+        return files[:3] + [data, tree], data_size, tree_size
+
+    max_tree_leaves = (16 * 1024 * 1024 - 25) // 32
+    under_tree, under_data_size, under_tree_size = boundary_manifest(max_tree_leaves)
+    over_tree, over_data_size, over_tree_size = boundary_manifest(max_tree_leaves + 1)
+
     def tlv(kind, data):
         return struct.pack(">HH", kind, len(data)) + data
 
@@ -238,6 +262,15 @@ def reference():
             "partition_bytes_too_small": envelope([too_small] + files[1:]),
             "ram_image_role": envelope([ram_image] + files[1:]),
             "large_plain_without_tree": envelope(files[:3] + [no_tree, files[4]]),
+            "hashtree_16m_under": envelope(under_tree),
+            "hashtree_16m_over": envelope(over_tree),
+            "hashtree_limits": {
+                "max_bytes": 16 * 1024 * 1024,
+                "under_bytes": under_tree_size,
+                "over_bytes": over_tree_size,
+                "under_data_bytes": under_data_size,
+                "over_data_bytes": over_data_size,
+            },
             "version_policy": {
                 "new_floor_allows": 6, "new_floor_rejects": 7,
                 "resume": {"install_id": str(iid), "version": 7, "floor": 7},
