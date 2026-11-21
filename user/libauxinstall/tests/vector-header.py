@@ -21,6 +21,10 @@ arrays.update(serial=crypto["board_serial_utf8"], release_key=crypto["release_ke
               manifest=crypto["manifest"]["envelope"],
               orphan_tree=crypto["manifest"]["orphan_tree"],
               overlapping_tree=crypto["manifest"]["overlapping_tree"],
+              missing_partition_fields=crypto["manifest"]["missing_partition_fields"],
+              wrong_partition_field_order=crypto["manifest"]["wrong_partition_field_order"],
+              partition_bytes_too_small=crypto["manifest"]["partition_bytes_too_small"],
+              ram_image_role=crypto["manifest"]["ram_image_role"],
               floor_record=crypto["manifest"]["version_policy"]["floor_record"],
               cipher_sha256=crypto["chunked"]["cipher_sha256"],
               empty=crypto["chunked"]["empty_chunk"]["cipher"])

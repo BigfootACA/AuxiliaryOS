@@ -102,23 +102,36 @@ def reference():
     _, _, single_leaf = make_hashtree([37])
     windows, windows_tree, three_leaves = make_hashtree(chunk_lengths)
 
-    def file_entry(i, role, name, kind, plain_size, data, target):
+    def file_entry(i, role, name, kind, plain, data, target):
+        partition_bytes = len(plain) + 4096 if target else 0
+        partition = plain + bytes(partition_bytes - len(plain)) if target else b""
         return dict(artifact_id=aids[i].hex(), role=role, name=name, kind=kind,
-                    plain_size=plain_size, cipher_size=len(data),
+                    plain_size=len(plain), cipher_size=len(data),
                     cipher_sha256=hashlib.sha256(data).hexdigest(),
                     wrapped_cek=wraps[i].hex() if kind == "chunked" else "",
-                    target_partition=target, plain_chunk_sha256=[])
+                    target_partition=target,
+                    image_sha256=hashlib.sha256(plain).hexdigest(),
+                    partition_bytes=partition_bytes,
+                    partition_sha256=hashlib.sha256(partition).hexdigest()
+                    if target else "",
+                    plain_chunk_sha256=[])
+
+    boot = b"".join(artifact_plain(i, length)
+                     for i, length in enumerate(chunk_lengths))
+    empty_plain = b""
+    module_plain = bytes.fromhex(seals[1]["plain"])
 
     release = "test-release"
-    files = [file_entry(0, "boot-image", "boot.img.enc", "chunked", total,
+    files = [file_entry(0, "boot-image", "boot.img.enc", "chunked", boot,
                         cipher_file, "boot"),
-             file_entry(1, "driver-pack", "empty.enc", "chunked", 0, empty, ""),
-             file_entry(3, "module", "installer.sealed", "sealed",
-                        len(bytes.fromhex(seals[1]["plain"])),
+             file_entry(1, "driver-pack", "empty.enc", "chunked", empty_plain,
+                        empty, ""),
+             file_entry(3, "module", "installer.sealed", "sealed", module_plain,
                         bytes.fromhex(seals[1]["sealed"]), ""),
-             file_entry(4, "windows-image", "install.wim", "plain", total, windows, ""),
+             file_entry(4, "windows-image", "install.wim", "plain", windows,
+                        windows, ""),
              file_entry(5, "hash-tree", "install.wim.hashtree", "plain",
-                        len(windows_tree), windows_tree, "")]
+                        windows_tree, windows_tree, "")]
     files[3]["hashtree"] = {"name": files[4]["name"], "leaf_size": CHUNK,
                             "root": three_leaves["root"]}
     def envelope(entries):
@@ -133,6 +146,18 @@ def reference():
 
     orphan = [entry for entry in files if entry["role"] != "windows-image"]
     overlap = dict(files[3], plain_chunk_sha256=[bytes(32).hex()] * len(chunk_lengths))
+    missing = dict(files[0])
+    del missing["image_sha256"]
+    wrong_order = {}
+    for key, value in files[0].items():
+        if key == "image_sha256":
+            continue
+        wrong_order[key] = value
+        if key == "target_partition":
+            wrong_order["partition_bytes"] = files[0]["partition_bytes"]
+            wrong_order["image_sha256"] = files[0]["image_sha256"]
+    too_small = dict(files[0], partition_bytes=files[0]["plain_size"] - 1)
+    ram_image = dict(files[0], role="ram-image")
 
     def tlv(kind, data):
         return struct.pack(">HH", kind, len(data)) + data
@@ -204,6 +229,10 @@ def reference():
             "envelope": envelope(files), "version": 7,
             "orphan_tree": envelope(orphan),
             "overlapping_tree": envelope(files[:3] + [overlap, files[4]]),
+            "missing_partition_fields": envelope([missing] + files[1:]),
+            "wrong_partition_field_order": envelope([wrong_order] + files[1:]),
+            "partition_bytes_too_small": envelope([too_small] + files[1:]),
+            "ram_image_role": envelope([ram_image] + files[1:]),
             "version_policy": {
                 "new_floor_allows": 6, "new_floor_rejects": 7,
                 "resume": {"install_id": str(iid), "version": 7, "floor": 7},

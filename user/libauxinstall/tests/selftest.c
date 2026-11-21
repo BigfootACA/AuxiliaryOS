@@ -118,6 +118,14 @@ static void signatures(void)
 	      "signed orphan hash tree rejected");
 	check(VERIFY(v_overlapping_tree, sizeof(v_overlapping_tree), 0) == AUX_INSTALL_E_FORMAT,
 	      "signed file cannot use both kinds of leaf digest");
+	check(VERIFY(v_missing_partition_fields, sizeof(v_missing_partition_fields), 0) ==
+	      AUX_INSTALL_E_FORMAT, "missing image or partition field rejected");
+	check(VERIFY(v_wrong_partition_field_order, sizeof(v_wrong_partition_field_order), 0) ==
+	      AUX_INSTALL_E_FORMAT, "partition fields must stay in order");
+	check(VERIFY(v_partition_bytes_too_small, sizeof(v_partition_bytes_too_small), 0) ==
+	      AUX_INSTALL_E_FORMAT, "partition smaller than image rejected");
+	check(VERIFY(v_ram_image_role, sizeof(v_ram_image_role), 0) == AUX_INSTALL_E_FORMAT,
+	      "ram image is not a manifest artifact");
 	check(VERIFY(v_manifest, sizeof(v_manifest), 7) == AUX_INSTALL_E_ROLLBACK,
 	      "version floor");
 	check(VERIFY(v_manifest, sizeof(v_manifest) - 1, 0) == AUX_INSTALL_E_FORMAT,

@@ -67,7 +67,7 @@ missing, repeated and reordered keys cause rejection. The body ends at
 the closing brace without LF.
 
 ```json
-{"version":1,"install_id":"00112233-4455-6677-8899-aabbccddeeff","release_id":"release-1","plan":{"windows_target_bytes":0,"userdata_mode":"keep","default_boot":"auxiliaryos"},"files":[{"artifact_id":"00112233445566778899aabbccddeeff","role":"boot-image","name":"boot.img.enc","kind":"chunked","plain_size":1,"cipher_size":17,"cipher_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","wrapped_cek":"<120 lowercase hex digits>","target_partition":"boot","plain_chunk_sha256":[]}]}
+{"version":1,"install_id":"00112233-4455-6677-8899-aabbccddeeff","release_id":"release-1","plan":{"windows_target_bytes":0,"userdata_mode":"keep","default_boot":"auxiliaryos"},"files":[{"artifact_id":"00112233445566778899aabbccddeeff","role":"boot-image","name":"boot.img.enc","kind":"chunked","plain_size":1,"cipher_size":17,"cipher_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","wrapped_cek":"<120 lowercase hex digits>","target_partition":"boot","image_sha256":"<64 lowercase hex digits>","partition_bytes":4097,"partition_sha256":"<64 lowercase hex digits>","plain_chunk_sha256":[]}]}
 ```
 
 - The body version identifies the schema and is always 1.
@@ -80,8 +80,9 @@ the closing brace without LF.
   1–255 ASCII characters using the release identifier alphabet and start
   with an alphanumeric character. The manifest's own reserved name is
   excluded. Artifact ids are 16 bytes encoded as 32 lowercase hex digits.
-- `role` is `ram-image`, `boot-image`, `module`, `driver-pack`,
-  `partition-image`, `windows-image`, `local-file` or `hash-tree`.
+- `role` is `boot-image`, `module`, `driver-pack`, `partition-image`,
+  `windows-image`, `local-file` or `hash-tree`. The running ramdisk is not
+  an AUXINSTALL1 artifact and has no `ram-image` role.
 - `kind` is `plain`, `chunked` (AUXCHK1) or `sealed` (AUXSEAL1 module).
   `plain_size` is the plaintext byte count. `cipher_size` and
   `cipher_sha256` describe the exact provider bytes, including every
@@ -97,14 +98,22 @@ the closing brace without LF.
   is not running, any other label must match exactly one partition, and the
   running slot and userdata are never written. A device that cannot tell its
   running slot refuses slotted targets.
+- `image_sha256` is the lowercase hex SHA-256 of the complete plaintext
+  image, exactly `plain_size` bytes after decryption or decoding.
+- `partition_bytes` and `partition_sha256` follow `target_partition`
+  immediately and are parsed in that order. For a target partition,
+  `partition_bytes` is at least `plain_size`, and `partition_sha256` is the
+  SHA-256 of the image followed by zero bytes up to `partition_bytes`. With
+  no target partition, they must be `0` and the empty string respectively.
 - `plain_chunk_sha256` is empty or holds one lowercase hex SHA-256 for
   each 1 MiB chunk of a plain file, in ascending chunk order. An
   empty file has zero plain chunks. Other encodings require an empty array.
 - A nonempty plain file may append `"hashtree":{"name":"<filename>.hashtree","leaf_size":1048576,"root":"<64 lowercase hex digits>"}`
   after `plain_chunk_sha256`. A file with a tree must have an empty
   `plain_chunk_sha256` array. The named tree is a separate plain artifact
-  with role `hash-tree`, an empty target partition and an empty
-  `plain_chunk_sha256` array. A hash tree cannot declare a tree of its own.
+  with role `hash-tree`, an empty target partition, `partition_bytes` of 0,
+  an empty `partition_sha256`, and an empty `plain_chunk_sha256` array. A hash
+  tree cannot declare a tree of its own.
   The parser requires every tree to have a referring plain file.
   Auxfs consumes tree bytes internally. Keep these artifacts out of the
   exposed file list and the partition write plan.

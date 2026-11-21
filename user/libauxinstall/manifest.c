@@ -29,8 +29,6 @@ static struct aux_install_bytes quoted(struct aux_cursor *cursor)
 
 static enum aux_install_artifact_role artifact_role(struct aux_install_bytes role)
 {
-	if (equal_text(role, "ram-image"))
-		return AUX_INSTALL_ROLE_RAM_IMAGE;
 	if (equal_text(role, "boot-image"))
 		return AUX_INSTALL_ROLE_BOOT_IMAGE;
 	if (equal_text(role, "module"))
@@ -117,7 +115,10 @@ static int artifact_read(struct aux_cursor *cursor, struct aux_install_artifact 
 	    !aux_hex(quoted(cursor), artifact->artifact_id, sizeof(artifact->artifact_id)) ||
 	    !aux_literal(cursor, ",\"role\":"))
 		return AUX_INSTALL_E_FORMAT;
-	artifact->role = artifact_role(quoted(cursor));
+	text = quoted(cursor);
+	if (equal_text(text, "ram-image"))
+		return AUX_INSTALL_E_FORMAT;
+	artifact->role = artifact_role(text);
 	if (!artifact->role || !aux_literal(cursor, ",\"name\":"))
 		return AUX_INSTALL_E_FORMAT;
 	artifact->name = quoted(cursor);
@@ -165,6 +166,20 @@ static int artifact_read(struct aux_cursor *cursor, struct aux_install_artifact 
 	if (!artifact->target_partition.data ||
 	    (artifact->target_partition.size &&
 	     !aux_name(artifact->target_partition, AUX_INSTALL_NAME_MAX)) ||
+	    !aux_literal(cursor, ",\"image_sha256\":") ||
+	    !aux_hex(quoted(cursor), artifact->image_sha256,
+		      sizeof(artifact->image_sha256)) ||
+	    !aux_literal(cursor, ",\"partition_bytes\":") ||
+	    !aux_decimal(cursor, &artifact->partition_bytes) ||
+	    !aux_literal(cursor, ",\"partition_sha256\":"))
+		return AUX_INSTALL_E_FORMAT;
+	text = quoted(cursor);
+	if (!text.data ||
+	    (artifact->target_partition.size ?
+	     !aux_hex(text, artifact->partition_sha256, sizeof(artifact->partition_sha256)) :
+	     text.size) ||
+	    (artifact->target_partition.size && artifact->partition_bytes < artifact->plain_size) ||
+	    (!artifact->target_partition.size && artifact->partition_bytes) ||
 	    !aux_literal(cursor, ",\"plain_chunk_sha256\":["))
 		return AUX_INSTALL_E_FORMAT;
 	if (artifact->role == AUX_INSTALL_ROLE_HASH_TREE &&

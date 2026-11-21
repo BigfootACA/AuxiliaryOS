@@ -35,6 +35,7 @@ typedef int (*aux_install_key_lookup)(void *context,
 	uint8_t public_key[AUX_INSTALL_PUBLIC_KEY_SIZE]);
 
 enum aux_install_artifact_role {
+	/* Reserved ABI value; the manifest parser does not accept ram-image. */
 	AUX_INSTALL_ROLE_RAM_IMAGE = 1,
 	AUX_INSTALL_ROLE_BOOT_IMAGE,
 	AUX_INSTALL_ROLE_MODULE,
@@ -84,6 +85,9 @@ struct aux_install_artifact {
 	uint8_t cipher_sha256[AUX_INSTALL_SHA256_SIZE];
 	uint8_t wrapped_cek[AUX_INSTALL_WRAPPED_CEK_SIZE];
 	struct aux_install_bytes target_partition;
+	uint8_t image_sha256[AUX_INSTALL_SHA256_SIZE];
+	uint64_t partition_bytes;
+	uint8_t partition_sha256[AUX_INSTALL_SHA256_SIZE];
 	struct aux_install_bytes plain_chunk_hashes;
 	uint32_t plain_chunk_count;
 	struct aux_install_hashtree_ref hashtree;
