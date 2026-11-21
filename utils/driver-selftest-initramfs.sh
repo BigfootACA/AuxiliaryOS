@@ -14,7 +14,7 @@ fixtures=(probe error fault hold runtime boot-exit-probe callback callback-fault
 	memory-growth-probe rtc protocol font-package-probe file-probe block-probe
 	watchdog-probe watchdog-cancel watchdog-bad-data load-source-probe
 	load-source-fault nv-fault nv-spin nv-readonly nv-vector nv-foreign el2-context
-	el1-bridge el1-spin el1-readonly-fault el1-foreign-fault el1-vector-fault vm-exit vm-spin vm-foreign vm-attributes vm-provider-exit)
+	el1-bridge el1-spin el1-readonly-fault el1-foreign-fault el1-vector-fault vm-exit vm-spin vm-foreign vm-attributes vm-provider-exit vm-provider-flood)
 targets=()
 for fixture in "${fixtures[@]}";do
 	targets+=("$BUILD_DIR/utils/efi-fixtures/$fixture.efi")
