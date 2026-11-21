@@ -6,6 +6,7 @@
 #include <kernel/fs/filesystem.h>
 #include <kernel/fs/pipe.h>
 #include <kernel/task/exec.h>
+#include <kernel/task/poll.h>
 #include <kernel/task/signal.h>
 #include <kernel/tty/tty.h>
 #include "adb.h"
@@ -20,6 +21,42 @@ static int adb_shell_output(adb_session *s, bool v2, uint8_t channel,
 	buffer[0] = channel;
 	memcpy(buffer + 1, &wire, sizeof(wire));
 	return adb_stream_write(s, buffer, length + 5);
+}
+
+static int adb_shell_wait(adb_session *s, file *out, file *err, file *in,
+			  bool receive)
+{
+	wait_queue *queues[12];
+	uint64_t generations[ARRAY_SIZE(queues)];
+	wait_queue_entry entries[ARRAY_SIZE(queues)];
+	poll_table table = { .queues = queues, .generations = generations,
+			     .capacity = ARRAY_SIZE(queues) };
+	adb_state *state = s->state;
+	uintn_t flags;
+	bool ready;
+	int r;
+
+	poll_wait_ref(&state->changed, &table, NULL, NULL, NULL, false);
+	flags = spinlock_lock_irqsave(&state->tx_lock);
+	ready = s->stopped || !state->configured || state->transport_error ||
+		(receive && s->consumed < s->received);
+	spinlock_unlock_irqrestore(&state->tx_lock, flags);
+	if (out)
+		ready |= !!(file_poll(out, &table) & (POLLIN | POLLHUP | POLLERR));
+	if (err)
+		ready |= !!(file_poll(err, &table) & (POLLIN | POLLHUP | POLLERR));
+	if (in)
+		ready |= !!(file_poll(in, &table) & (POLLOUT | POLLHUP | POLLERR));
+	if (ready || table.error)
+		return table.error;
+	r = wait_queue_prepare_many(entries, queues, table.count, 0, false);
+	if (r)
+		return r;
+	if (poll_table_sources_changed(&table)) {
+		wait_queue_cancel_prepared();
+		return 0;
+	}
+	return wait_queue_sleep_prepared();
 }
 
 int adb_shell_service(adb_session *s)
@@ -42,6 +79,7 @@ int adb_shell_service(adb_session *s)
 	uint8_t channel = 0;
 	int r = ENOTSUP, code = 1;
 	bool joined = false;
+	size_t capacity = MAX((size_t)PAGE_SIZE, (size_t)s->state->peer_payload);
 
 	if (!command)
 		return ENOTSUP;
@@ -88,7 +126,7 @@ int adb_shell_service(adb_session *s)
 	else
 		argv[1] = NULL;
 	in = malloc(ADB_TX_BUFFER_SIZE);
-	out = malloc(ADB_TX_BUFFER_SIZE);
+	out = malloc(capacity + 5);
 	if (!in || !out) {
 		r = ENOMEM;
 		goto done;
@@ -105,7 +143,7 @@ int adb_shell_service(adb_session *s)
 		if (r)
 			goto done;
 		child_in->flags &= ~FILE_NONBLOCK;
-		r = pipe_create(&output, &child_out, FILE_NONBLOCK);
+		r = pipe_create_sized(&output, &child_out, FILE_NONBLOCK, capacity);
 		if (r)
 			goto done;
 		child_out->flags &= ~FILE_NONBLOCK;
@@ -235,7 +273,7 @@ int adb_shell_service(adb_session *s)
 
 			if (!source || *finished)
 				continue;
-			r = file_read(source, out + 5, ADB_TX_BUFFER_SIZE - 5, &got);
+			r = file_read(source, out + 5, capacity - (v2 ? 5 : 0), &got);
 			if (!r && got) {
 				r = adb_shell_output(s, v2, i ? 2 : 1, out,
 						     got);
@@ -248,8 +286,13 @@ int adb_shell_service(adb_session *s)
 				goto done;
 			}
 		}
-		if (!progress)
-			task_msleep(2);
+		if (!progress && !(stdout_done && stderr_done)) {
+			r = adb_shell_wait(s, stdout_done ? NULL : output,
+					   stderr_done ? NULL : error,
+					   pending ? input : NULL, input && !pending);
+			if (r && r != EINTR)
+				goto done;
+		}
 	}
 	/* A reboot already handed to userspace must not die with this session. */
 	r = adb_session_stopped(s) && !reboot ? ESHUTDOWN : 0;

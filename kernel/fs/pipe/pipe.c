@@ -56,6 +56,7 @@ struct pipe{
 	size_t head;
 	size_t tail;
 	size_t used;
+	size_t capacity;
 	char*buf;
 	wait_queue rwait;
 	wait_queue wwait;
@@ -63,14 +64,15 @@ struct pipe{
 
 static filesystem*pipe_fs=NULL;
 
-static struct pipe*pipe_new(void){
+static struct pipe*pipe_new(size_t capacity){
 	struct pipe*p;
 	if(unlikely(!(p=zalloc(sizeof(struct pipe)))))EPRET(ENOMEM);
-	if(unlikely(!(p->buf=mm_mem_alloc(PIPE_SIZE)))){
+	if(unlikely(!(p->buf=mm_mem_alloc(capacity)))){
 		free(p);
 		EPRET(ENOMEM);
 	}
 	p->lock=(spinlock)spinlock_initiator;
+	p->capacity=capacity;
 	p->rwait=(wait_queue)wait_queue_initiator("pipe-read");
 	p->wwait=(wait_queue)wait_queue_initiator("pipe-write");
 	p->refcnt=0;
@@ -141,11 +143,11 @@ static int pipe_copy(file*fo,void*buff,size_t to_read,size_t*reads,bool consume)
 	 * request, which is what makes a pipe usable as a stream.
 	 */
 	while(got<to_read&&p->used>0){
-		chunk=MIN(to_read-got,PIPE_SIZE-p->tail);
+		chunk=MIN(to_read-got,p->capacity-p->tail);
 		if(chunk>p->used)chunk=p->used;
 		memcpy(dst+got,p->buf+p->tail,chunk);
 		if(consume){
-			p->tail=(p->tail+chunk)%PIPE_SIZE;
+			p->tail=(p->tail+chunk)%p->capacity;
 			p->used-=chunk;
 		}
 		got+=chunk;
@@ -194,7 +196,7 @@ static int pipe_write(
 			r=EPIPE;
 			break;
 		}
-		if((atomic&&!put&&PIPE_SIZE-p->used<to_write)||p->used>=PIPE_SIZE){
+		if((atomic&&!put&&p->capacity-p->used<to_write)||p->used>=p->capacity){
 			if(has_bit(fo->flags,FILE_NONBLOCK)){
 				r=EAGAIN;
 				break;
@@ -205,10 +207,10 @@ static int pipe_write(
 			if((r=pipe_wait(p,&p->wwait))!=0)break;
 			continue;
 		}
-		space=MIN(PIPE_SIZE-p->used,PIPE_SIZE-p->head);
+		space=MIN(p->capacity-p->used,p->capacity-p->head);
 		chunk=MIN(to_write-put,space);
 		memcpy(p->buf+p->head,src+put,chunk);
-		p->head=(p->head+chunk)%PIPE_SIZE;
+		p->head=(p->head+chunk)%p->capacity;
 		p->used+=chunk;
 		put+=chunk;
 	}
@@ -270,7 +272,7 @@ static uint32_t pipe_poll(file*fo,poll_table*table){
 	}
 	if(has_bit(fo->flags,FILE_WRITE)){
 		if(!p->readers)mask|=POLLERR;
-		else if(p->used<PIPE_SIZE)mask|=POLLOUT|POLLWRNORM;
+		else if(p->used<p->capacity)mask|=POLLOUT|POLLWRNORM;
 	}
 	spinlock_unlock(&p->lock);
 	return mask;
@@ -315,12 +317,17 @@ static file*pipe_end(struct pipe*p,file_flag flag){
 }
 
 int pipe_create(file**read_end,file**write_end,file_flag extra){
+	return pipe_create_sized(read_end,write_end,extra,PIPE_SIZE);
+}
+
+int pipe_create_sized(file**read_end,file**write_end,file_flag extra,size_t capacity){
 	struct pipe*p;
 	file*rd,*wr;
 	if(unlikely(!read_end||!write_end))RET(EINVAL);
 	*read_end=*write_end=NULL;
 	if(unlikely(!pipe_fs))RET(ENODEV);
-	if(unlikely(!(p=pipe_new())))RET(ENOMEM);
+	if(unlikely(capacity<PIPE_BUF_SIZE))RET(EINVAL);
+	if(unlikely(!(p=pipe_new(capacity))))RET(ENOMEM);
 	if(unlikely(!(rd=pipe_end(p,FILE_READ|extra)))){
 		mm_mem_free(p->buf);
 		free(p);
