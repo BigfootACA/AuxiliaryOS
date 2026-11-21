@@ -1963,6 +1963,12 @@ if [ "${CONFIG_AUXINSTALL_ENFORCING:-}" != y ];then
 		"a reboot request is not lost with its ADB session"
 fi
 
+run_case "adb-usb" 1 yes \
+	"loglevel=6 driver_selftest=usb kernel_only_test"
+expect_in "adb-usb" "$LOGDIR/adb-usb.log" \
+	'USB self test done: [1-9][0-9]* passed, 0 failed' \
+	"ADB reverse listener rules and protocol limits pass"
+
 if group_selected adb;then
 	TESTS=$((TESTS+1))
 	ADB_RC=0
