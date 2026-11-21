@@ -142,6 +142,9 @@ static void adb_tcp_session(file *stream)
 	state = &client->state;
 	mutex_init(&client->protocol, "adb-tcp-protocol");
 	spinlock_init(&state->tx_lock);
+	mutex_init(&state->reverse_lock, "adb-tcp-reverse");
+	for (unsigned int i = 0; i < ADB_MAX_REVERSE_RULES; i++)
+		state->reverse_rules[i].state = state;
 	state->changed = (wait_queue)wait_queue_initiator("adb-tcp");
 	completion_init(&state->rx_ready, "adb-tcp-auth");
 	state->configured = true;

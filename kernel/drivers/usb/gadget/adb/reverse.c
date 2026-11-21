@@ -302,6 +302,8 @@ static void adb_reverse_stop_rule(struct adb_reverse_rule *rule)
 	file *listener;
 	task *worker;
 
+	if (!rule || !rule->state)
+		return;
 	(void)mutex_lock_uninterruptible(&rule->state->reverse_lock);
 	if (!rule->active && !rule->worker) {
 		mutex_unlock(&rule->state->reverse_lock);

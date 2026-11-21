@@ -286,6 +286,9 @@ void test_usb_adb_protocol(void)
 	state->configured = true;
 	state->changed = (wait_queue)wait_queue_initiator("adbd-test");
 	spinlock_init(&state->tx_lock);
+	mutex_init(&state->reverse_lock, "adbd-test-reverse");
+	for (unsigned int i = 0; i < ADB_MAX_REVERSE_RULES; i++)
+		state->reverse_rules[i].state = state;
 	check(!adb_auth_challenge(state) && state->challenge_pending &&
 		      state->tx_count == 1 &&
 		      usb_get_le32(&state->tx_frames[0].message.command) ==
