@@ -1134,8 +1134,6 @@ static int blk_rw(
 		size_t limit=bytes-done,chunk=0,max_segment;
 		size_t capacity;
 		unsigned count=0;
-		page*last_page=NULL;
-		size_t last_page_offset=0;
 		if(q->limits.max_sectors){
 			uint64_t max=(uint64_t)q->limits.max_sectors*BLOCK_SECTOR_SIZE;
 			if(max<limit)limit=(size_t)max;
@@ -1169,18 +1167,16 @@ static int blk_rw(
 				}
 				part=MIN(part,max_segment);
 				if(unlikely(!part))break;
-				if(last&&p&&last_page&&
-					page_to_phys(last_page)+last_page_offset+last->len==
-					page_to_phys(p)+offset&&last->len<=max_segment&&
+					if(last&&!p&&!last->page&&last->data&&
+						(uintptr_t)last->data+last->len==(uintptr_t)address&&
+						last->len<=max_segment&&
 					part<=max_segment-last->len){
-					if(last->page)last->data=bio_vec_data(last),last->page=NULL,last->offset=0;
 					last->len+=part,chunk+=part;
 					continue;
 				}
 				vecs[count++]=(bio_vec){
 					.data=p?NULL:address,.len=part,.page=p,.offset=offset,
 				};
-				last_page=p,last_page_offset=offset;
 				chunk+=part;
 			}
 			if(chunk%block){
