@@ -474,6 +474,10 @@ static void provider(void)
 
 static void provider_requests(void)
 {
+	static const uint8_t empty_eof[] = {
+		'A', 'U', 'X', 'P', 7, 0, AUX_PROVIDER_FLAG_REPLY, 0,
+		7, 0, 0, 0, 0, 0, 0, 0,
+	};
 	struct aux_provider_requests requests = {.last_id = 6};
 	struct aux_provider_frame_header header;
 	struct fake_transport stream = {v_read_reply_more, sizeof(v_read_reply_more), 0, 0, 1, 0};
@@ -490,7 +494,8 @@ static void provider_requests(void)
 		      "reserve a pending slot");
 	check(aux_provider_request_begin(&requests, &transport, AUX_PROVIDER_STAT, 0, &other) ==
 	      AUX_PROVIDER_E_BUSY, "pending request limit");
-	check(!aux_provider_read_reply(&requests, &transport, &header, payload, sizeof(payload), &complete) &&
+	check(!aux_provider_read_reply(&requests, &transport, &header, payload,
+					 sizeof(payload), &complete) &&
 	      !complete && header.request_id == 7, "accept pending READ fragment");
 	stream.data = v_read_reply_last;
 	stream.size = sizeof(v_read_reply_last);
@@ -505,6 +510,20 @@ static void provider_requests(void)
 
 	requests = (struct aux_provider_requests){.last_id = 6};
 	transport.failed = 0;
+	stream.data = empty_eof;
+	stream.size = sizeof(empty_eof);
+	stream.offset = 0;
+	check(!aux_provider_request_begin(&requests, &transport, AUX_PROVIDER_READ, 10, &id),
+	      "start a read that reaches EOF before any data");
+	check(!aux_provider_read_reply(&requests, &transport, &header, payload,
+					 sizeof(payload), &complete) && complete,
+	      "empty final READ reply is legal at EOF");
+
+	requests = (struct aux_provider_requests){.last_id = 6};
+	transport.failed = 0;
+	stream.data = v_read_reply_last;
+	stream.size = sizeof(v_read_reply_last);
+	stream.offset = 0;
 	check(!aux_provider_request_begin(&requests, &transport, AUX_PROVIDER_READ, 10, &id),
 	      "start a read for premature-final test");
 	stream.offset = 0;
@@ -526,6 +545,8 @@ static void provider_requests(void)
 	check(!aux_provider_read_reply(&requests, &transport, &header, payload, sizeof(payload), &complete) &&
 	      complete && header.type == AUX_PROVIDER_ERROR && !transport.failed,
 	      "matching ERROR terminates partial read without closing stream");
+	check(!aux_provider_request_begin(&requests, &transport, AUX_PROVIDER_OPEN, 0, &other) &&
+	      other == 8, "request-level ERROR retires only its request");
 
 	requests = (struct aux_provider_requests){.last_id = 6};
 	transport.failed = 0;
@@ -544,6 +565,14 @@ static void provider_requests(void)
 	check(aux_provider_read_reply(&requests, &transport, &header, payload, sizeof(payload), &complete) ==
 	      AUX_PROVIDER_E_IO && transport.failed && !stream.offset,
 	      "READ fragments do not extend deadline");
+
+	requests = (struct aux_provider_requests){.last_id = UINT32_MAX - 1};
+	transport.failed = 0;
+	check(!aux_provider_request_begin(&requests, &transport, AUX_PROVIDER_STAT, 0, &id) &&
+	      id == UINT32_MAX, "allocator can issue the terminal request id");
+	requests = (struct aux_provider_requests){.last_id = UINT32_MAX};
+	check(aux_provider_request_begin(&requests, &transport, AUX_PROVIDER_STAT, 0, &id) ==
+	      AUX_PROVIDER_E_LIMIT, "allocator refuses request id reuse at UINT32_MAX");
 }
 
 static void service(void)

@@ -171,6 +171,7 @@ struct aux_provider_pending {
 	uint32_t bytes_left;
 	uint16_t reply_type;
 	uint16_t fragments;
+	uint8_t read_started;
 };
 
 /* Zero-initialize once per stream. Only the device tracks pending requests. */
@@ -193,7 +194,7 @@ int aux_provider_read_frame(struct aux_provider_transport *transport,
 int aux_provider_write_frame(struct aux_provider_transport *transport,
 	const struct aux_provider_frame_header *header, const void *payload);
 
-/* Call before sending. read_bytes is the exact reply size after clipping to EOF. */
+/* Call before sending. An untouched empty final reply denotes EOF. */
 int aux_provider_request_begin(struct aux_provider_requests *requests,
 	struct aux_provider_transport *transport, uint16_t type, uint32_t read_bytes,
 	uint32_t *id);

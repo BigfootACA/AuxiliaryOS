@@ -365,9 +365,10 @@ int aux_provider_read_reply(struct aux_provider_requests *requests,
 			if (count >= slot->bytes_left || ++slot->fragments >= AUX_PROVIDER_MAX_FRAGMENTS)
 				return request_fail(requests, transport, AUX_PROVIDER_E_PROTOCOL);
 			slot->bytes_left -= count;
+			slot->read_started = 1;
 			return AUX_PROVIDER_OK;
 		}
-		if (count != slot->bytes_left)
+		if (count != slot->bytes_left && !(count == 0 && !slot->read_started))
 			return request_fail(requests, transport, AUX_PROVIDER_E_PROTOCOL);
 	}
 	*slot = (struct aux_provider_pending){0};
