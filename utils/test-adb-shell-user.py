@@ -29,15 +29,59 @@ def shell_v2(data):
     return bytes(channels[0]), bytes(channels[1]), channels[2][0]
 
 
+def check_ids(svc, uid):
+    command = "grep -E '^(Uid|Gid):' /proc/self/status"
+    value = str(uid).encode()
+    expected = [[b"Uid:"] + [value] * 4, [b"Gid:"] + [value] * 4]
+    output, error, status = shell_v2(svc.service(f"shell,v2,raw:{command}", keep=True))
+    assert not error and status == 0, (output, error, status)
+    assert [line.split() for line in output.splitlines()] == expected, output
+    output = svc.service(f"exec:{command}", keep=True)
+    assert [line.split() for line in output.splitlines()] == expected, output
+
+
+def check_root(guest, svc, report_key):
+    result = svc.service("root:", keep=True)
+    assert result == b"adbd is running as root\n", result
+    guest.command("adb-peer-test report adb-account 2 >/tmp/adb-account.log 2>&1 &")
+    guest.until(lambda: "ready" in guest.command("cat /tmp/adb-account.log"),
+                "ADB account fixture to listen")
+    destination = "localabstract:adb-account"
+    check_ids(svc, 0)
+    result = shell_v2(svc.service(f"shell,v2,raw:cat {report_key} >/dev/null", keep=True))
+    assert result == (b"", b"", 0), result
+    assert svc.service(destination, keep=True) == b"0 0\n"
+
+    svc.open("exec:printf ready; exec sleep 60")
+    assert svc.read(5) == b"ready"
+    old_local, old_device = svc.local, svc.device
+    svc.local += 1
+    svc.open("unroot:")
+    wait = adb.Wait("unroot closes the active root stream")
+    closed = False
+    result = bytearray()
+    for _ in wait.poll(svc.state):
+        command, sender, receiver, payload = svc.receive(wait)
+        if (command, sender, receiver) == (adb.CLSE, old_device, old_local):
+            closed = True
+        elif (sender, receiver) == (svc.device, svc.local):
+            if command == adb.WRTE:
+                svc.send(adb.OKAY, svc.local, svc.device, wait=wait)
+                result.extend(payload)
+            elif command == adb.CLSE:
+                break
+    assert closed and result == b"adbd is running as shell\n", (closed, result)
+    svc.device = 0
+    svc.local += 1
+    check_ids(svc, 2000)
+    assert svc.service(destination, keep=True) == b"2000 2000\n"
+    print("PASS adb root and unroot select the account for shell, exec and forward",
+          flush=True)
+
+
 def check_services(guest, svc, enforcing):
     try:
-        command = "grep -E '^(Uid|Gid):' /proc/self/status"
-        expected = [[b"Uid:"] + [b"2000"] * 4, [b"Gid:"] + [b"2000"] * 4]
-        output, error, status = shell_v2(svc.service(f"shell,v2,raw:{command}", keep=True))
-        assert not error and status == 0, (output, error, status)
-        assert [line.split() for line in output.splitlines()] == expected, output
-        output = svc.service(f"exec:{command}", keep=True)
-        assert [line.split() for line in output.splitlines()] == expected, output
+        check_ids(svc, 2000)
         print("PASS ADB shell_v2 and exec use the shell UID and GID", flush=True)
 
         guest.command("echo private >/tmp/adb-root-only && chmod 600 /tmp/adb-root-only")
@@ -91,7 +135,7 @@ def check_services(guest, svc, enforcing):
         print("PASS ADB rejects a non-root listener for the installer socket", flush=True)
 
         if enforcing:
-            for destination in ("reboot:", "root:", "sync:", "tcp:23456",
+            for destination in ("reboot:", "root:", "unroot:", "sync:", "tcp:23456",
                                 "reverse:list-forward", "localfilesystem:/tmp/adb-a",
                                 "localabstract:auxinstall-extra"):
                 svc.send(adb.OPEN, svc.local, 0, destination.encode() + b"\0")
@@ -101,6 +145,7 @@ def check_services(guest, svc, enforcing):
             print("PASS enforcing rejects direct privileged and unlisted services",
                   flush=True)
         else:
+            check_root(guest, svc, report_key)
             svc.open("sync:")
             path = report_key.encode()
             svc.write(struct.pack("<4sI", b"RECV", len(path)) + path)

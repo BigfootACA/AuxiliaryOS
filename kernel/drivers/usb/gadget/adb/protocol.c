@@ -185,6 +185,9 @@ void adb_protocol_reset(adb_state *state)
 	adb_auth_reset(state);
 	flags = spinlock_lock_irqsave(&state->tx_lock);
 	state->connected = false;
+#ifndef CONFIG_AUXINSTALL_ENFORCING
+	state->root = false;
+#endif
 	if (!state->next_local_id)
 		state->next_local_id = 1;
 	for (unsigned int i = 0; i < ADB_MAX_SESSIONS; i++)
@@ -255,6 +258,10 @@ static int adb_handle_open(adb_state *state, uint32_t remote,
 		state->next_local_id = 1;
 	s->active = true;
 	s->destination = destination;
+#ifndef CONFIG_AUXINSTALL_ENFORCING
+	s->root = state->root && strncmp(destination, "reverse:", 8) &&
+		  strcmp(destination, "root:") && strcmp(destination, "unroot:");
+#endif
 	spinlock_unlock_irqrestore(&state->tx_lock, flags);
 	s->worker = task_create_kernel_ex("adbd-service", adb_service_worker, s,
 					  TASK_PRIORITY_DEFAULT, false);
@@ -265,7 +272,8 @@ static int adb_handle_open(adb_state *state, uint32_t remote,
 		return adb_queue_message(state, ADB_COMMAND_CLSE, 0, remote,
 					 NULL, 0);
 	}
-	adb_set_shell_identity(s->worker);
+	if (!s->root)
+		adb_set_shell_identity(s->worker);
 	r = adb_queue_message(state, ADB_COMMAND_OKAY, s->local_id, remote,
 			      NULL, 0);
 	if (!r)
@@ -410,6 +418,50 @@ int adb_protocol_receive(adb_state *state, const adb_message *message,
 	return r;
 }
 
+#ifndef CONFIG_AUXINSTALL_ENFORCING
+static int adb_account_service(adb_session *s, bool root)
+{
+	adb_state *state = s->state;
+	struct {
+		uint32_t local, remote;
+	} closing[ADB_MAX_SESSIONS];
+	unsigned int count = 0;
+	const char *reply;
+	uintn_t flags;
+
+	flags = spinlock_lock_irqsave(&state->tx_lock);
+	if (s->stopped || !state->connected || !state->configured) {
+		spinlock_unlock_irqrestore(&state->tx_lock, flags);
+		return ESHUTDOWN;
+	}
+	if (root && state->no_auth) {
+		spinlock_unlock_irqrestore(&state->tx_lock, flags);
+		reply = "adb root requires an authenticated transport\n";
+		return adb_stream_write(s, reply, strlen(reply));
+	}
+	state->root = root;
+	if (!root) {
+		for (unsigned int i = 0; i < ADB_MAX_SESSIONS; i++) {
+			adb_session *other = &state->sessions[i];
+
+			if (!other->root || !other->active || other->finished || other->stopped)
+				continue;
+			other->stopped = true;
+			closing[count].local = other->local_id;
+			closing[count++].remote = other->remote_id;
+		}
+	}
+	spinlock_unlock_irqrestore(&state->tx_lock, flags);
+	if (count)
+		wait_queue_wake_all(&state->changed);
+	for (unsigned int i = 0; i < count; i++)
+		(void)adb_queue_message(state, ADB_COMMAND_CLSE, closing[i].local,
+					closing[i].remote, NULL, 0);
+	reply = root ? "adbd is running as root\n" : "adbd is running as shell\n";
+	return adb_stream_write(s, reply, strlen(reply));
+}
+#endif
+
 int adb_service_worker(void *argument)
 {
 	adb_session *s = argument;
@@ -417,7 +469,15 @@ int adb_service_worker(void *argument)
 	uintn_t flags;
 	int r;
 
-	if (!strncmp(s->destination, "tcp:", 4))
+	if (adb_session_stopped(s))
+		r = ESHUTDOWN;
+#ifndef CONFIG_AUXINSTALL_ENFORCING
+	else if (!strcmp(s->destination, "root:"))
+		r = adb_account_service(s, true);
+	else if (!strcmp(s->destination, "unroot:"))
+		r = adb_account_service(s, false);
+#endif
+	else if (!strncmp(s->destination, "tcp:", 4))
 		r = adb_forward_service(s);
 	else if (!strncmp(s->destination, ADB_LOCAL_ABSTRACT,
 			  sizeof(ADB_LOCAL_ABSTRACT) - 1) ||

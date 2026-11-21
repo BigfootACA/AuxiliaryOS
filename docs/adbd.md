@@ -1,12 +1,17 @@
 # ADB daemon services
 
 The USB and TCP transports authorize the host through the ADB key exchange.
-Service workers and commands launched through `shell`, `shell_v2` and
-`exec:` use the dedicated `shell` account (UID and GID 2000). They have
+By default, service workers and commands launched through `shell`,
+`shell_v2` and `exec:` use the dedicated `shell` account (UID and GID 2000). They have
 no supplementary groups or capabilities, and their child processes cannot
 gain privileges on exec. A local socket sees the effective credentials and
 PID of its device-side caller through `SO_PEERCRED`. A pathname socket and
-ADB file sync use the shell account's ordinary filesystem permissions.
+ADB file sync use the selected account's filesystem permissions.
+
+On an ordinary image, `adb root` selects root for new shell, exec, sync and
+forward requests on the current authenticated connection. `adb unroot`
+closes streams opened as root and restores the shell account. A new ADB
+connection also starts with the shell account.
 
 An image built with `CONFIG_AUXINSTALL_ENFORCING=y` accepts only shell,
 exec, and `localabstract:auxinstall` service requests. The device rejects

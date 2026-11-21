@@ -103,6 +103,7 @@ struct adb_session {
 	uint32_t next_checksum;
 	bool opening;
 	bool reserved;
+	bool root;
 };
 typedef struct adb_session adb_session;
 
@@ -169,6 +170,9 @@ struct adb_state {
 	bool transport_error;
 #if !defined(CONFIG_AUXINSTALL_ENFORCING) || defined(CONFIG_SELFTEST)
 	bool no_auth;
+#endif
+#ifndef CONFIG_AUXINSTALL_ENFORCING
+	bool root;
 #endif
 	/* After a protocol error only a CNXN header is accepted. */
 	bool resync;
