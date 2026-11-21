@@ -917,4 +917,64 @@ out:
 	adb_reverse_stop_rule(rule);
 	return r;
 }
+
+int adb_reverse_test_shutdown_event(adb_state *state)
+{
+	static const char device[] = "localabstract:adb-shutdown-event";
+	struct adb_reverse_rule *rule;
+	uint64_t start, stop;
+	task *worker;
+	bool exited = false, released, sleeping = false;
+	int r;
+
+	r = adb_reverse_add(state, device, "tcp:1", false);
+	if (r)
+		return r;
+	rule = adb_reverse_test_find(state, device);
+	worker = rule ? rule->worker : NULL;
+	if (!worker) {
+		r = EIO;
+		goto out;
+	}
+	for (unsigned int i = 0; i < 200U; i++) {
+		sched_lock_acquire();
+		sleeping = worker->state == TASK_SLEEP && !worker->wake_at;
+		sched_lock_release();
+		if (sleeping)
+			break;
+		task_msleep(1);
+	}
+	if (!sleeping) {
+		r = EBUSY;
+		goto out;
+	}
+	if ((r = eventfd_signal(rule->shutdown_event, 1)))
+		goto out;
+	for (unsigned int i = 0; i < 200U; i++) {
+		sched_lock_acquire();
+		exited = (worker->state == TASK_ZOMBIE ||
+			  worker->state == TASK_DEAD) && !worker->oncpu;
+		sched_lock_release();
+		if (exited)
+			break;
+		task_msleep(1);
+	}
+	start = timer_read_milliseconds();
+	adb_reverse_stop_rule(rule);
+	stop = timer_read_milliseconds();
+	(void)mutex_lock_uninterruptible(&state->reverse_lock);
+	released = !rule->active && !rule->worker && !rule->listener &&
+		   !rule->shutdown_event && !rule->connections &&
+		   !state->reverse_connections;
+	mutex_unlock(&state->reverse_lock);
+	if (!exited)
+		return ETIMEDOUT;
+	if (stop - start > 200U)
+		return ETIMEDOUT;
+	return released && !__atomic_load_n(&state->worker_timeout,
+					    __ATOMIC_ACQUIRE) ? 0 : EBUSY;
+out:
+	adb_reverse_stop_rule(rule);
+	return r;
+}
 #endif

@@ -259,6 +259,7 @@ int adb_forward_test_timeout_cleanup(void);
 int adb_reverse_test_accept_error(adb_state *state);
 int adb_reverse_test_idle_cpu(adb_state *state);
 int adb_reverse_test_idle_wait(adb_state *state);
+int adb_reverse_test_shutdown_event(adb_state *state);
 int adb_reverse_test_spec_limits(adb_state *state);
 #endif
 int adb_bridge_stream(adb_session *session, struct file *stream);
