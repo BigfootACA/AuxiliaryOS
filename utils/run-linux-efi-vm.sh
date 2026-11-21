@@ -12,7 +12,7 @@ LOGDIR="$(mktemp -d "$BUILD_DIR/efi-vm.XXXXXX")"
 printf 'EFI VM logs: %s\n' "$LOGDIR"
 mkdir -p "$LOGDIR/root/efi"
 (cd "$LOGDIR/root" && cpio -idmu --quiet < "$BUILD_DIR/test-initramfs.cpio")
-for fixture in vm-exit vm-spin vm-foreign vm-attributes vm-provider-exit;do
+for fixture in vm-exit vm-spin vm-foreign vm-attributes vm-provider-exit vm-provider-flood;do
 	cp "$BUILD_DIR/utils/efi-fixtures/$fixture.efi" "$LOGDIR/root/efi/"
 	chmod 755 "$LOGDIR/root/efi/$fixture.efi"
 done

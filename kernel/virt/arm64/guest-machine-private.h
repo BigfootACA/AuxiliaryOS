@@ -22,6 +22,7 @@ struct arm64_guest_machine{
 	arm64_guest_layout layout;
 	unsigned budget;
 	arm64_guest_result result;
+	unsigned rejected_traps;
 };
 
 extern int arm64_guest_machine_timer(arm64_guest_machine*machine,arm64_native_state*state);

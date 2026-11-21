@@ -2,6 +2,8 @@
 #include"guest-machine-private.h"
 #include<kernel/core/log.h>
 
+#define ARM64_GUEST_UNKNOWN_LOG_LIMIT 8U
+
 static int irq_output(void*context,unsigned id,bool irq,bool fiq){
 	arm64_guest_machine*machine=context;
 	if(id)return EINVAL;
@@ -118,6 +120,10 @@ fail:
 
 void arm64_guest_machine_destroy(arm64_guest_machine*machine){
 	if(!machine)return;
+	if(machine->rejected_traps)log_warn("ARM64 guest rejected %u unknown HVC/SMC exits; %u warnings suppressed",
+		machine->rejected_traps,
+		machine->rejected_traps>ARM64_GUEST_UNKNOWN_LOG_LIMIT?
+		machine->rejected_traps-ARM64_GUEST_UNKNOWN_LOG_LIMIT:0);
 	if(machine->uart){
 		machine->uart->type->destroy(machine->uart);
 		free(machine->uart);
@@ -143,6 +149,14 @@ static int system_event(void*context,bool reset){
 	return 0;
 }
 
+static void log_rejected_trap(arm64_guest_machine*machine,const char*kind,const virt_exit*exit,
+		const arm64_native_state*state){
+		unsigned count=machine->rejected_traps++;
+		if(count<ARM64_GUEST_UNKNOWN_LOG_LIMIT)log_warn("ARM64 guest %s ESR %llu PC %llx X0 %llx",
+			kind,(unsigned long long)exit->arm64.esr,(unsigned long long)state->pc,
+			(unsigned long long)state->x[0]);
+}
+
 int arm64_guest_machine_run(
 	arm64_guest_machine*machine,arm64_guest_result*result,bool*provider_exit
 ){
@@ -161,23 +175,27 @@ int arm64_guest_machine_run(
 	if((error=arm64_guest_machine_timer(machine,&state)))return error;
 	switch(exit.reason){
 		case VIRT_EXIT_HVC:{
-			log_warn("ARM64 guest HVC ESR %llu PC %llx X0 %llx",(unsigned long long)exit.arm64.esr,
-				(unsigned long long)state.pc,(unsigned long long)state.x[0]);
-			if((exit.arm64.esr&UINT16_MAX)==0xEF10U){
+			unsigned immediate=exit.arm64.esr&UINT16_MAX;
+			if(immediate==0xEF10U){
 				*provider_exit=true;
 				break;
 			}
-			if(exit.arm64.esr&UINT16_MAX)return ENOTSUP;
+			if(immediate){
+				log_rejected_trap(machine,"HVC",&exit,&state);
+				return ENOTSUP;
+			}
 			virt_guest_psci_ops ops={.ctx=machine,.self=0,.count=count,.describe=describe,.system=system_event};
 			error=virt_guest_psci_call(&ops,(uint32_t)state.x[0],false,state.x);
 			break;
 		}
-		case VIRT_EXIT_SMC:
-			log_warn("ARM64 guest SMC ESR %llu PC %llx X0 %llx",(unsigned long long)exit.arm64.esr,
-				(unsigned long long)state.pc,(unsigned long long)state.x[0]);
-			if(exit.arm64.esr&UINT16_MAX)return ENOTSUP;
+		case VIRT_EXIT_SMC:{
+			if(exit.arm64.esr&UINT16_MAX){
+				log_rejected_trap(machine,"SMC",&exit,&state);
+				return ENOTSUP;
+			}
 			state.pc+=4;
 			break;
+		}
 		case VIRT_EXIT_SYSREG:error=arm64_guest_machine_sysreg(machine,&state,exit.arm64.esr);break;
 		case VIRT_EXIT_FAULT:case VIRT_EXIT_MMIO:error=arm64_guest_machine_mmio(machine,&state,&exit);break;
 		case VIRT_EXIT_WFI:case VIRT_EXIT_WFE:task_yield();break;

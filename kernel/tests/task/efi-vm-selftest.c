@@ -19,6 +19,15 @@
 #include<string.h>
 
 static unsigned passed,failed;
+typedef struct provider_warning_capture{unsigned hvc_warnings;}provider_warning_capture;
+
+static bool capture_provider_warning(log_level level,const char*text,size_t length,void*data){
+	provider_warning_capture*capture=data;
+	(void)length;
+	if(level==LOG_WARNING&&strstr(text,"ARM64 guest HVC ESR"))capture->hvc_warnings++;
+	return true;
+}
+
 static void check(bool success,const char*description){
 	if(success)passed++;
 	else{failed++;log_error("FAIL: %s",description);}
@@ -50,6 +59,11 @@ static void run(const char*path,int expected,uint64_t timeout,bool retry,bool pr
 	task*child=user_task_create_format_args("efi-vm",path,argv,NULL,"efi-arm64",efi_domain_ref(domain),release_context);
 	check(child!=NULL,"load actual EFI VM EBS fixture");
 	if(child){
+		provider_warning_capture capture={0};
+		log_backend*backend=NULL;
+		if(strstr(path,"provider-flood"))backend=log_register_flush_cb_no_replay(
+			"efi-vm-provider-flood",LOG_WARNING,capture_provider_warning,&capture);
+		if(strstr(path,"provider-flood"))check(backend!=NULL,"capture provider flood warnings");
 		efi_watchdog_info before={0};
 		if(prepare_failure){
 			check(efi_watchdog_set(domain,600,UINT64_C(0x10001),NULL,0)==EFI_SUCCESS&&
@@ -62,6 +76,11 @@ static void run(const char*path,int expected,uint64_t timeout,bool retry,bool pr
 		int code=-1,error=task_start(child);
 		if(error)user_task_discard(child);
 		else error=task_join_handoff(child,&code);
+		if(backend){
+			check(!log_unregister_flush_cb(backend),"remove provider flood warning capture");
+			log_info("EFI VM provider flood: 16 calls, %u HVC warning lines",capture.hvc_warnings);
+			check(capture.hvc_warnings==0,"provider calls do not emit HVC warnings");
+		}
 		if(!prepare_failure)check(!error&&code==expected,"VM exit or timeout returns without retiring the host");
 		efi_status expected_status=prepare_failure?EFI_OUT_OF_RESOURCES:!expected?EFI_SUCCESS:strstr(path,"foreign")?EFI_ACCESS_DENIED:EFI_TIMEOUT;
 		check(pin->image_status_valid&&pin->image_status==expected_status,"VM exit reports the precise guest failure or shutdown");
@@ -154,6 +173,7 @@ static int selftest(void){
 	run("/efi/vm-exit.efi",0,1000,false,true);
 	run("/efi/vm-exit.efi",0,1000,false,false);
 	run("/efi/vm-provider-exit.efi",0,1000,false,false);
+	run("/efi/vm-provider-flood.efi",0,5000,false,false);
 	run("/efi/vm-attributes.efi",0,1000,false,false);
 	run("/efi/vm-attributes.efi",0,1000,true,false);
 	run("/efi/vm-spin.efi",1,100,false,false);
