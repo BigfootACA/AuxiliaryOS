@@ -38,6 +38,13 @@ static bool optical_ancestor_cycle(file*parent,optical_node*node){
 	return false;
 }
 
+static void optical_release_claim(optical_super*super){
+	gendisk*disk=super->disk;
+	if(super->exclusive)blk_release_range(disk,super,0,disk->capacity);
+	else if(disk->parent)blk_release_range(disk,super,0,disk->capacity);
+	else blk_release_shared(disk);
+}
+
 int optical_mount(filesystem*fs,file*root,const optical_format*format){
 	return optical_mount_mode(fs,root,format,false);
 }
@@ -61,7 +68,9 @@ int optical_mount_mode(filesystem*fs,file*root,const optical_format*format,bool 
 	super->mount_options=fs->mount_options;
 	super->format=format;
 	super->exclusive=exclusive;
-	int error=exclusive?blk_claim_range(disk,super,0,disk->capacity):blk_claim_shared(disk);
+	int error=exclusive?blk_claim_range(disk,super,0,disk->capacity):
+		disk->parent?blk_claim_range_shared(disk,super,0,disk->capacity):
+		blk_claim_shared(disk);
 	if(error){
 		free(super);
 		return error;
@@ -72,8 +81,7 @@ int optical_mount_mode(filesystem*fs,file*root,const optical_format*format,bool 
 	if(error){
 		optical_node_put(super->root);
 		if(format->destroy)format->destroy(super);
-		if(exclusive)blk_release_range(disk,super,0,disk->capacity);
-		else blk_release_shared(disk);
+		optical_release_claim(super);
 		free(super);
 		return error;
 	}
@@ -92,8 +100,7 @@ int optical_umount(filesystem*fs){
 	fs->userdata=NULL;
 	optical_node_put(super->root);
 	if(super->format->destroy)super->format->destroy(super);
-	if(super->exclusive)blk_release_range(super->disk,super,0,super->bytes/BLOCK_SECTOR_SIZE);
-	else blk_release_shared(super->disk);
+	optical_release_claim(super);
 	explicit_bzero(super,sizeof(*super));
 	free(super);
 	return 0;

@@ -807,6 +807,43 @@ out:
 	return r;
 }
 
+static void partition_claim_suite(void){
+	optical_fixture*fixture=zalloc(sizeof(*fixture));
+	optical_test_mount mount={0};
+	gendisk*parent=zalloc(sizeof(*parent));
+	unsigned char holder=0;
+	if(!check(fixture&&parent,"allocate a partition claim fixture"))goto out;
+	if(!check(!optical_fixture_init(fixture,2048),
+		"initialize a partition claim fixture"))goto out;
+	optical_test_iso(fixture,false);
+	spinlock_init(&parent->claim_lock);
+	spinlock_init(&parent->lifetime_lock);
+	parent->capacity=fixture->disk.capacity+256U;
+	parent->registered=true;
+	fixture->disk.parent=parent;
+	fixture->disk.start_sector=0;
+	check(!blk_claim_range(parent,&holder,fixture->disk.capacity+64U,64U),
+		"claim another partition exclusively");
+	check(!optical_test_mount_open(fixture,"iso9660",&mount),
+		"mount a read-only optical partition beside an exclusive partition");
+	optical_test_mount_close(&mount);
+	blk_release_range(parent,&holder,fixture->disk.capacity+64U,64U);
+	check(!blk_claim_range(parent,&holder,0,64U),
+		"claim the optical partition range exclusively");
+	check(optical_test_mount_open(fixture,"iso9660",&mount)==EBUSY,
+		"reject a read-only optical mount overlapping an exclusive range");
+	optical_test_mount_close(&mount);
+	blk_release_range(parent,&holder,0,64U);
+	check(!blk_claimed(parent),"release optical partition test claims");
+out:
+	optical_test_mount_close(&mount);
+	if(fixture){
+		optical_fixture_destroy(fixture);
+		free(fixture);
+	}
+	free(parent);
+}
+
 static __attribute__((noinline)) int cache_suite(unsigned fail_after){
 	optical_fixture*fixture=fixture_alloc(sizeof(*fixture),&fail_after);
 	optical_test_mount*mount=fixture_alloc(sizeof(*mount),&fail_after);
@@ -923,6 +960,7 @@ static int run(void){
 	optical_budget_suite();
 	check(!udf_suite(512,0),"allocate UDF fixtures");
 	check(!udf_suite(2048,0),"allocate native-sector UDF fixtures");
+	partition_claim_suite();
 	check(!cache_suite(0),"allocate optical cache fixtures");
 	check(!optical_cache_error_tests(),"optical cache completion and media contracts");
 	erofs_dirent_suite();
