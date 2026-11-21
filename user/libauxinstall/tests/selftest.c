@@ -133,6 +133,10 @@ static void signatures(void)
 	      "ram image is not a manifest artifact");
 	check(VERIFY(v_large_plain_without_tree, sizeof(v_large_plain_without_tree), 0) ==
 	      AUX_INSTALL_E_FORMAT, "large plain artifact requires a hash tree");
+	check(VERIFY(v_plain_over_1m_without_tree, sizeof(v_plain_over_1m_without_tree), 0) ==
+	      AUX_INSTALL_E_FORMAT, "plain artifact at 1 MiB plus one requires a hash tree");
+	check(!VERIFY(v_chunked_over_16m, sizeof(v_chunked_over_16m), 0),
+	      "chunked artifact above 16 MiB is not limited by hash-tree size");
 	check(!VERIFY(v_hashtree_16m_under, sizeof(v_hashtree_16m_under), 0),
 	      "hash tree just below 16 MiB is accepted");
 	check(VERIFY(v_hashtree_16m_over, sizeof(v_hashtree_16m_over), 0) ==

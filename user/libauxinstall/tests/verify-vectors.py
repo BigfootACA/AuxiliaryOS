@@ -159,6 +159,26 @@ def reference():
         hashlib.sha256(artifact_plain(i, length)).hexdigest()
         for i, length in enumerate(chunk_lengths)])
     del no_tree["hashtree"]
+    plain_over_1m_size = CHUNK + 1
+    plain_over_1m_hash = hashlib.sha256(
+        b"plain-over-1m" + struct.pack(">Q", plain_over_1m_size)).hexdigest()
+    plain_over_1m = dict(
+        files[1], role="local-file", name="large.plain", kind="plain",
+        plain_size=plain_over_1m_size, cipher_size=plain_over_1m_size,
+        cipher_sha256=plain_over_1m_hash, wrapped_cek="",
+        image_sha256=plain_over_1m_hash, partition_bytes=plain_over_1m_size,
+        partition_sha256=plain_over_1m_hash, plain_chunk_sha256=[])
+    chunked_over_size = 16 * 1024 * 1024 + 1
+    chunked_over_count = (chunked_over_size + CHUNK - 1) // CHUNK
+    chunked_over_cipher_size = chunked_over_size + chunked_over_count * 16
+    chunked_over_hash = hashlib.sha256(
+        b"chunked-over-16m" + struct.pack(">Q", chunked_over_size)).hexdigest()
+    chunked_over = dict(
+        files[1], role="driver-pack", name="large.chunked", kind="chunked",
+        plain_size=chunked_over_size, cipher_size=chunked_over_cipher_size,
+        cipher_sha256=chunked_over_hash,
+        image_sha256=chunked_over_hash, partition_bytes=chunked_over_size,
+        partition_sha256=chunked_over_hash, plain_chunk_sha256=[])
 
     def boundary_manifest(leaves):
         data_size = (leaves - 1) * CHUNK + 1
@@ -276,6 +296,8 @@ def reference():
             "nonraw_partition_metadata": envelope([files[0], nonraw_partition] + files[2:]),
             "ram_image_role": envelope([ram_image] + files[1:]),
             "large_plain_without_tree": envelope(files[:3] + [no_tree, files[4]]),
+		    "plain_over_1m_without_tree": envelope([files[0], plain_over_1m]),
+		    "chunked_over_16m": envelope([files[0], chunked_over]),
             "hashtree_16m_under": envelope(under_tree),
             "hashtree_16m_over": envelope(over_tree),
             "manifest_limit_under": limit_envelope(256 * 1024),

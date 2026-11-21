@@ -29,6 +29,8 @@ arrays.update(serial=crypto["board_serial_utf8"], release_key=crypto["release_ke
               large_plain_without_tree=crypto["manifest"]["large_plain_without_tree"],
               hashtree_16m_under=crypto["manifest"]["hashtree_16m_under"],
               hashtree_16m_over=crypto["manifest"]["hashtree_16m_over"],
+              plain_over_1m_without_tree=crypto["manifest"]["plain_over_1m_without_tree"],
+              chunked_over_16m=crypto["manifest"]["chunked_over_16m"],
               manifest_limit_under=crypto["manifest"]["manifest_limit_under"],
               manifest_limit_over=crypto["manifest"]["manifest_limit_over"],
               floor_record=crypto["manifest"]["version_policy"]["floor_record"],

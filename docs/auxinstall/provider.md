@@ -85,12 +85,13 @@ readable, seekable files.  A directory is never readable through READ.
 `READ_REPLY` is limited to the negotiated frame size.  If a response needs
 more than one frame, every frame except the final frame has `MORE` set.  All
 frames carry the same request id and contain only consecutive raw bytes.  The
-last frame has `MORE` clear. The total byte count in a successful reply
-equals the requested length clipped to the bytes available at the requested
-offset in the immutable open file. At or beyond EOF this is one empty final
-frame. Each MORE fragment must carry data and leave at least one byte for
-a later fragment. A request may use at most 4096 reply frames. Split larger
-operations into READ requests that fit this bound.
+last frame has `MORE` clear. For a successful non-empty read, the final total
+byte count must equal the requested length. A READ at or beyond EOF may
+instead return one untouched, empty final frame. A reply that has already
+returned nonzero data must still finish with the exact requested total; it
+cannot silently clip the request. Each MORE fragment must carry data and
+leave at least one byte for a later fragment. A request may use at most 4096
+reply frames. Split larger operations into READ requests that fit this bound.
 
 After sending part of a read, the host may finish with ERROR carrying the
 same id. The device retires that request and discards its partial data.

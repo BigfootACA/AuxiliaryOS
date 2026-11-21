@@ -29,3 +29,13 @@ The host check requires Python `cryptography`. It reconstructs and verifies
 the committed wire fixtures and passes the three-chunk ciphertext to the
 C test. All vector keys are test only. The AuxiliaryOS target builds the
 same selftest for the guest, which runs in the `auxinstall` suite group.
+
+## Durable version floor
+
+`libauxinstall` does not read `auxos_meta` or decide whether durable state is
+available. The installation service or boot-stage caller must read the
+`AUXFLOOR` record from `auxos_meta`, validate its 8-byte magic, big-endian
+u64 floor and SHA-256 digest, and fail closed on a missing, malformed or
+unreadable record. A zero floor is accepted only for an explicitly identified
+first-install transaction; it must never be inferred from a read failure.
+The validated floor is passed into the manifest or binding verification API.

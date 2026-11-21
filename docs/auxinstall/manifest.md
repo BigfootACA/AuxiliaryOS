@@ -114,7 +114,10 @@ the closing brace without LF.
   each 1 MiB chunk of a plain file, in ascending chunk order. An
   empty file has zero plain chunks. A plain file larger than 1 MiB must use
   a `hashtree`; a plain file without a tree is limited to 1 MiB or less.
-  Other encodings require an empty array.
+  This tree-less 1 MiB limit applies only to `kind=plain`. `chunked` and
+  `sealed` use their encoding-specific plaintext limits and are not subject
+  to the hash-tree artifact's 16 MiB limit. Other encodings require an empty
+  array.
 - A nonempty plain file may append `"hashtree":{"name":"<filename>.hashtree","leaf_size":1048576,"root":"<64 lowercase hex digits>"}`
   after `plain_chunk_sha256`. A file with a tree must have an empty
   `plain_chunk_sha256` array. The named tree is a separate plain artifact

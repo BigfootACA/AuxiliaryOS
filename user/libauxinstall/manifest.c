@@ -87,8 +87,12 @@ static bool tree_read(struct aux_cursor *cursor, struct aux_install_artifact *ar
 	struct aux_install_bytes name;
 	uint64_t bytes;
 
-	if (aux_literal(cursor, "}"))
-		return artifact->plain_size <= AUX_INSTALL_HASHTREE_MAX_SIZE;
+	if (aux_literal(cursor, "}")) {
+		if (artifact->role == AUX_INSTALL_ROLE_HASH_TREE)
+			return artifact->plain_size <= AUX_INSTALL_HASHTREE_MAX_SIZE;
+		return artifact->encoding != AUX_INSTALL_PLAIN ||
+			artifact->plain_size <= AUX_INSTALL_CHUNK_SIZE;
+	}
 	if (artifact->encoding != AUX_INSTALL_PLAIN || artifact->role == AUX_INSTALL_ROLE_HASH_TREE ||
 	    artifact->plain_chunk_count ||
 	    aux_install_hashtree_size(artifact->plain_size, &bytes) ||
