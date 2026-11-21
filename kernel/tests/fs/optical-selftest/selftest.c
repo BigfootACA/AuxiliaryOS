@@ -581,6 +581,7 @@ static void iso_parent_loader_bounds_suite(void){
 		.super=super,.type=FILE_FOLDER,.size=extent.length,.extents=&extent,.extent_count=1,
 		.read=iso_test_directory_read,.private=&fixture,
 	};
+	parent.size=extent.length;
 	iso_test_record(fixture.data+110U*OPTICAL_TEST_BLOCK,50,1,0,name,sizeof(name)-1);
 	fixture.highest_logical_read=0;
 	int error=iso_test_load_parent(&parent,110U*OPTICAL_TEST_BLOCK,&node);
@@ -590,6 +591,7 @@ static void iso_parent_loader_bounds_suite(void){
 	optical_node_put(node);
 	node=NULL;
 	extent=(optical_extent){120U*OPTICAL_TEST_BLOCK,2U*OPTICAL_TEST_BLOCK,false};
+	parent.size=extent.length;
 	uint64_t cursor=OPTICAL_TEST_BLOCK-55;
 	uint64_t location=extent.offset+cursor;
 	size_t length=iso_test_record(fixture.data+location,50,0,ISO_RECORD_MULTI_EXTENT,
@@ -604,6 +606,18 @@ static void iso_parent_loader_bounds_suite(void){
 	check(error==EIO&&!node&&fixture.guard_reads==1&&
 		fixture.highest_logical_read==cursor+length+1,
 		"direct parent loader reads only the continuation length before rejecting its sector crossing");
+	node=NULL;
+	extent=(optical_extent){130U*OPTICAL_TEST_BLOCK,0,false};
+	cursor=96;
+	location=extent.offset+cursor;
+	length=iso_test_record(fixture.data+location,50,1,ISO_RECORD_MULTI_EXTENT,
+		name,sizeof(name)-1);
+	extent.length=cursor+length;
+	parent.size=extent.length;
+	iso_test_record(fixture.data+location+length,51,1,0,name,sizeof(name)-1);
+	error=iso_test_load_parent(&parent,location,&node);
+	check(error==EIO&&!node,
+		"reject a continuation record outside the parent directory extent");
 out:
 	optical_node_put(node);
 	optical_test_mount_close(&mount);
