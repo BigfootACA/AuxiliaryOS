@@ -59,13 +59,14 @@ test-programs += image-selftest
 test-programs += partmgr-selftest
 test-programs += libinstall-selftest
 test-programs += install-signing-selftest
+test-programs += auxinstall-selftest
 test-programs += bootctrl-selftest
 test-programs += auxslot-selftest
 test-programs += android-images-selftest
 test-programs += libinstall-writer-selftest
 test-programs += android-images-fixtures-test
 test-applets := apphost-input app-launcher-selftest assistive-selftest \
-	abootimg-selftest acpi-selftest adb-peer-test auxinstall-selftest boot-linux-selftest \
+	abootimg-selftest acpi-selftest adb-peer-test boot-linux-selftest \
 	clipboard-selftest pointer-test-selftest \
 	emulated-input-selftest \
 	ff-provider-display ff-provider-topology ff-provider-policy \
