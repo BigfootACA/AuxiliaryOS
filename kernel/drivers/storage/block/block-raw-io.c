@@ -64,9 +64,13 @@ static int raw_begin(gendisk*disk,void*token,void*owner,bool erase){
 			root->raw_claim_token=token;
 			r=0;
 		}else if(root->claim_holder){
-			if(!nested||root->raw_claim_token!=token)r=EBUSY;
-			else if(root->transaction_raw_writers==UINT_MAX)r=EOVERFLOW;
-			else root->claim_count++,root->transaction_raw_writers++,r=0;
+			if(root->raw_claim_token!=token||(nested&&root->transaction_raw_token!=token))r=EBUSY;
+			else if(nested&&root->transaction_raw_writers==UINT_MAX)r=EOVERFLOW;
+			else{
+				root->claim_count++;
+				if(nested)root->transaction_raw_writers++;
+				r=0;
+			}
 		}else if(allowed){
 			root->raw_owner=token;
 			root->raw_claim_token=token;
@@ -121,10 +125,8 @@ static void raw_end_owner(gendisk*disk,void*token,void*owner){
 		spinlock_unlock(&root->claim_lock);
 		return;
 	}
-	if(nested&&root->transaction_raw_writers){
-		root->transaction_raw_writers--;
-		if(root->claim_count)root->claim_count--;
-	}else root->claim_count=0;
+	if(nested&&root->transaction_raw_writers)root->transaction_raw_writers--;
+	if(root->claim_count)root->claim_count--;
 	if(!root->claim_count){
 		if(root->partition_editor==token)root->claim_count=1;
 		else root->claim_holder=NULL;
