@@ -383,7 +383,8 @@ static const block_device_operations vblk_ops={
 
 static bool vblk_irq(virtio_queue*vq){
 	virtio_blk*blk=vq&&vq->vdev?vq->vdev->driver_data:NULL;
-	bool request_done=false,broken=false;
+	vblk_request*sync_head=NULL,*sync_tail=NULL;
+	bool completed=false,broken=false;
 	uintn_t flags;
 	uint32_t used;
 	void*cookie;
@@ -395,7 +396,19 @@ static bool vblk_irq(virtio_queue*vq){
 		while((cookie=virtio_queue_get_buf(vq,&used))!=NULL){
 			vblk_request*request=cookie;
 			request->used=used;
-			if(vblk_queue_completed_locked(blk,request))request_done=true;
+			if(request->completed)continue;
+			request->completed=true;
+			request->completed_next=NULL;
+			if(request->bio&&request->bio->waiter){
+				if(sync_tail)sync_tail->completed_next=request;
+				else sync_head=request;
+				sync_tail=request;
+			}else{
+				if(blk->completed_tail)blk->completed_tail->completed_next=request;
+				else blk->completed_head=request;
+				blk->completed_tail=request;
+				completed=true;
+			}
 		}
 		broken=virtio_queue_is_broken(vq);
 		if(broken)break;
@@ -406,11 +419,29 @@ static bool vblk_irq(virtio_queue*vq){
 			vblk_request*request=blk->requests;
 			blk->requests=request->next;
 			request->next=NULL;
-			if(vblk_queue_completed_locked(blk,request))request_done=true;
+			if(request->completed)continue;
+			request->completed=true;
+			request->completed_next=NULL;
+			if(request->bio&&request->bio->waiter){
+				if(sync_tail)sync_tail->completed_next=request;
+				else sync_head=request;
+				sync_tail=request;
+			}else{
+				if(blk->completed_tail)blk->completed_tail->completed_next=request;
+				else blk->completed_head=request;
+				blk->completed_tail=request;
+				completed=true;
+			}
 		}
 	}
 	spinlock_unlock_irqrestore(&blk->completion_lock,flags);
-	if(request_done&&sched_is_enabled())queue_work(system_wq,&blk->completion_work);
+	while(sync_head){
+		vblk_request*request=sync_head;
+		sync_head=request->completed_next;
+		request->completed_next=NULL;
+		(void)vblk_complete_request(blk,request);
+	}
+	if(completed&&sched_is_enabled())queue_work(system_wq,&blk->completion_work);
 	return true;
 }
 

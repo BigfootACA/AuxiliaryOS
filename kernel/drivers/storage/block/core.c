@@ -646,15 +646,25 @@ void bio_endio(bio*b,int status){
 	if(b->request){
 		request*r=b->request;
 		request_queue*q=r->queue;
+		bool sync_context=sched_is_enabled()&&sched_can_block();
+		bool finish_sync=false;
 		uintn_t flags=spinlock_lock_irqsave(&q->lock);
 		if(r->state==BLK_REQUEST_IN_FLIGHT){
 			r->status=status;
 			r->state=BLK_REQUEST_COMPLETED;
 			r->next=NULL;
-			if(q->completed_tail)q->completed_tail->next=r;
-			else q->completed_head=r;
-			q->completed_tail=r;
+			finish_sync=r->bios&&r->bios->waiter&&!r->post_flush&&
+				!r->dispatching&&(sync_context||!r->bios->end_io);
+			if(!finish_sync){
+				if(q->completed_tail)q->completed_tail->next=r;
+				else q->completed_head=r;
+				q->completed_tail=r;
+			}
 			spinlock_unlock_irqrestore(&q->lock,flags);
+			if(finish_sync){
+				blk_finish_request(r);
+				return;
+			}
 			if(sched_is_enabled()&&!r->dispatching)
 				queue_work(system_highpri_wq,&q->work);
 			return;
@@ -1124,6 +1134,8 @@ static int blk_rw(
 		size_t limit=bytes-done,chunk=0,max_segment;
 		size_t capacity;
 		unsigned count=0;
+		page*last_page=NULL;
+		size_t last_page_offset=0;
 		if(q->limits.max_sectors){
 			uint64_t max=(uint64_t)q->limits.max_sectors*BLOCK_SECTOR_SIZE;
 			if(max<limit)limit=(size_t)max;
@@ -1150,15 +1162,25 @@ static int blk_rw(
 				uint8_t*address=(uint8_t*)data+done+chunk;
 				page*p=virt_to_page(address);
 				size_t part=limit-chunk,offset=0;
+				bio_vec*last=count?&vecs[count-1]:NULL;
 				if(p){
 					offset=(uintptr_t)address&(PAGE_SIZE-1U);
 					part=MIN(part,PAGE_SIZE-offset);
 				}
 				part=MIN(part,max_segment);
 				if(unlikely(!part))break;
+				if(last&&p&&last_page&&
+					page_to_phys(last_page)+last_page_offset+last->len==
+					page_to_phys(p)+offset&&last->len<=max_segment&&
+					part<=max_segment-last->len){
+					if(last->page)last->data=bio_vec_data(last),last->page=NULL,last->offset=0;
+					last->len+=part,chunk+=part;
+					continue;
+				}
 				vecs[count++]=(bio_vec){
 					.data=p?NULL:address,.len=part,.page=p,.offset=offset,
 				};
+				last_page=p,last_page_offset=offset;
 				chunk+=part;
 			}
 			if(chunk%block){
