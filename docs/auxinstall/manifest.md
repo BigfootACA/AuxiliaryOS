@@ -10,7 +10,7 @@ trailing byte.
 | Magic line | ASCII `AUXINSTALL1\n` |
 | Key id line | Exactly 16 lowercase hex digits |
 | Version line | Canonical positive decimal u64 signing sequence |
-| Manifest length line | Canonical decimal byte count, 1 through 65536 |
+| Manifest length line | Canonical decimal byte count, 1 through 262144 |
 | Signature length line | Literal `64\n` |
 | Manifest body | Exactly the advertised number of bytes |
 | Signature | Raw RFC 8032 Ed25519 signature, 64 bytes |
@@ -101,10 +101,15 @@ the closing brace without LF.
 - `image_sha256` is the lowercase hex SHA-256 of the complete plaintext
   image, exactly `plain_size` bytes after decryption or decoding.
 - `partition_bytes` and `partition_sha256` follow `target_partition`
-  immediately and are parsed in that order. For a target partition,
-  `partition_bytes` is at least `plain_size`, and `partition_sha256` is the
-  SHA-256 of the image followed by zero bytes up to `partition_bytes`. With
-  no target partition, they must be `0` and the empty string respectively.
+  immediately and are parsed in that order. A raw write (`boot-image` or
+  `partition-image` with a target) records the device partition's exact byte
+  size and the SHA-256 of the image followed by zero bytes up to that size.
+  Preflight reads the local partition size, requires the signed value to be
+  at least `plain_size` and exactly equal to the local size, and rejects the
+  plan with both sizes in the error detail when they differ. Other roles
+  (`windows-image`, `driver-pack`, `module`, `local-file` and `hash-tree`)
+  use `partition_bytes == plain_size` and
+  `partition_sha256 == image_sha256`.
 - `plain_chunk_sha256` is empty or holds one lowercase hex SHA-256 for
   each 1 MiB chunk of a plain file, in ascending chunk order. An
   empty file has zero plain chunks. A plain file larger than 1 MiB must use

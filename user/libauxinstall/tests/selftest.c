@@ -101,10 +101,13 @@ static void signatures(void)
 	      !memcmp(file.artifact_id, v_wrap_0_artifact_id, 16) &&
 	      !memcmp(file.wrapped_cek, v_wrap_0_wrapped, 60) &&
 	      !memcmp(file.cipher_sha256, v_cipher_sha256, 32) &&
+	      file.partition_bytes == file.plain_size + 4096 &&
 	      file.cipher_size == 2 * AUX_INSTALL_CHUNK_SIZE + 37 + 3 * AUX_INSTALL_TAG_SIZE,
 	      "first signed artifact");
 	check(!aux_install_manifest_artifact(&manifest, 2, &file) &&
-	      file.role == AUX_INSTALL_ROLE_MODULE && file.encoding == AUX_INSTALL_SEALED,
+	      file.role == AUX_INSTALL_ROLE_MODULE && file.encoding == AUX_INSTALL_SEALED &&
+	      file.partition_bytes == file.plain_size &&
+	      !memcmp(file.partition_sha256, file.image_sha256, AUX_INSTALL_SHA256_SIZE),
 	      "signed sealed module");
 	check(!aux_install_manifest_artifact(&manifest, 3, &file) &&
 	      file.role == AUX_INSTALL_ROLE_WINDOWS_IMAGE &&
@@ -124,6 +127,8 @@ static void signatures(void)
 	      AUX_INSTALL_E_FORMAT, "partition fields must stay in order");
 	check(VERIFY(v_partition_bytes_too_small, sizeof(v_partition_bytes_too_small), 0) ==
 	      AUX_INSTALL_E_FORMAT, "partition smaller than image rejected");
+	check(VERIFY(v_nonraw_partition_metadata, sizeof(v_nonraw_partition_metadata), 0) ==
+	      AUX_INSTALL_E_FORMAT, "non-raw partition metadata must match image");
 	check(VERIFY(v_ram_image_role, sizeof(v_ram_image_role), 0) == AUX_INSTALL_E_FORMAT,
 	      "ram image is not a manifest artifact");
 	check(VERIFY(v_large_plain_without_tree, sizeof(v_large_plain_without_tree), 0) ==
@@ -132,6 +137,10 @@ static void signatures(void)
 	      "hash tree just below 16 MiB is accepted");
 	check(VERIFY(v_hashtree_16m_over, sizeof(v_hashtree_16m_over), 0) ==
 	      AUX_INSTALL_E_FORMAT, "hash tree above 16 MiB is rejected");
+	check(VERIFY(v_manifest_limit_under, sizeof(v_manifest_limit_under), 0) ==
+	      AUX_INSTALL_E_FORMAT, "256 KiB manifest boundary reaches parsing");
+	check(VERIFY(v_manifest_limit_over, sizeof(v_manifest_limit_over), 0) ==
+	      AUX_INSTALL_E_LIMIT, "manifest over 256 KiB rejected before parsing");
 	check(VERIFY(v_manifest, sizeof(v_manifest), 7) == AUX_INSTALL_E_ROLLBACK,
 	      "version floor");
 	check(VERIFY(v_manifest, sizeof(v_manifest) - 1, 0) == AUX_INSTALL_E_FORMAT,

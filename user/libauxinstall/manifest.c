@@ -46,6 +46,12 @@ static enum aux_install_artifact_role artifact_role(struct aux_install_bytes rol
 	return 0;
 }
 
+static bool raw_partition_role(enum aux_install_artifact_role role)
+{
+	return role == AUX_INSTALL_ROLE_BOOT_IMAGE ||
+		role == AUX_INSTALL_ROLE_PARTITION_IMAGE;
+}
+
 static bool plan_read(struct aux_cursor *cursor, struct aux_install_plan *plan)
 {
 	struct aux_install_bytes text;
@@ -175,13 +181,18 @@ static int artifact_read(struct aux_cursor *cursor, struct aux_install_artifact 
 	    !aux_literal(cursor, ",\"partition_sha256\":"))
 		return AUX_INSTALL_E_FORMAT;
 	text = quoted(cursor);
-	if (!text.data ||
-	    (artifact->target_partition.size ?
-	     !aux_hex(text, artifact->partition_sha256, sizeof(artifact->partition_sha256)) :
-	     text.size) ||
-	    (artifact->target_partition.size && artifact->partition_bytes < artifact->plain_size) ||
-	    (!artifact->target_partition.size && artifact->partition_bytes) ||
-	    !aux_literal(cursor, ",\"plain_chunk_sha256\":["))
+	if (!text.data || !aux_hex(text, artifact->partition_sha256,
+			  sizeof(artifact->partition_sha256)))
+		return AUX_INSTALL_E_FORMAT;
+	if (raw_partition_role(artifact->role)) {
+		if (!artifact->target_partition.size ||
+		    artifact->partition_bytes < artifact->plain_size)
+			return AUX_INSTALL_E_FORMAT;
+	} else if (artifact->partition_bytes != artifact->plain_size ||
+		   memcmp(artifact->partition_sha256, artifact->image_sha256,
+			  sizeof(artifact->partition_sha256)))
+		return AUX_INSTALL_E_FORMAT;
+	if (!aux_literal(cursor, ",\"plain_chunk_sha256\":["))
 		return AUX_INSTALL_E_FORMAT;
 	if (artifact->role == AUX_INSTALL_ROLE_HASH_TREE &&
 	    (artifact->encoding != AUX_INSTALL_PLAIN || artifact->target_partition.size))

@@ -103,8 +103,9 @@ def reference():
     windows, windows_tree, three_leaves = make_hashtree(chunk_lengths)
 
     def file_entry(i, role, name, kind, plain, data, target):
-        partition_bytes = len(plain) + 4096 if target else 0
-        partition = plain + bytes(partition_bytes - len(plain)) if target else b""
+        raw_target = role in ("boot-image", "partition-image") and bool(target)
+        partition_bytes = len(plain) + 4096 if raw_target else len(plain)
+        partition = plain + bytes(partition_bytes - len(plain))
         return dict(artifact_id=aids[i].hex(), role=role, name=name, kind=kind,
                     plain_size=len(plain), cipher_size=len(data),
                     cipher_sha256=hashlib.sha256(data).hexdigest(),
@@ -112,8 +113,7 @@ def reference():
                     target_partition=target,
                     image_sha256=hashlib.sha256(plain).hexdigest(),
                     partition_bytes=partition_bytes,
-                    partition_sha256=hashlib.sha256(partition).hexdigest()
-                    if target else "",
+                    partition_sha256=hashlib.sha256(partition).hexdigest(),
                     plain_chunk_sha256=[])
 
     boot = b"".join(artifact_plain(i, length)
@@ -138,11 +138,7 @@ def reference():
         manifest = compact(dict(version=1, install_id=str(iid), release_id=release,
                                 plan=dict(windows_target_bytes=0, userdata_mode="keep",
                                           default_boot="auxiliaryos"), files=entries))
-        signed = b"AUXINSTALL1\n" + kids[1].hex().encode()
-        signed += b"\n7\n%d\n64\n" % len(manifest) + manifest
-        sig = private[1].sign(signed)
-        private[1].public_key().verify(sig, signed)
-        return (signed + sig).hex()
+        return signed_envelope(manifest)
 
     orphan = [entry for entry in files if entry["role"] != "windows-image"]
     overlap = dict(files[3], plain_chunk_sha256=[bytes(32).hex()] * len(chunk_lengths))
@@ -157,6 +153,7 @@ def reference():
             wrong_order["partition_bytes"] = files[0]["partition_bytes"]
             wrong_order["image_sha256"] = files[0]["image_sha256"]
     too_small = dict(files[0], partition_bytes=files[0]["plain_size"] - 1)
+    nonraw_partition = dict(files[1], partition_bytes=1)
     ram_image = dict(files[0], role="ram-image")
     no_tree = dict(files[3], plain_chunk_sha256=[
         hashlib.sha256(artifact_plain(i, length)).hexdigest()
@@ -172,12 +169,18 @@ def reference():
                         b"cipher" + struct.pack(">Q", data_size)).hexdigest(),
                     image_sha256=hashlib.sha256(
                         b"image" + struct.pack(">Q", data_size)).hexdigest(),
+                    partition_bytes=data_size,
+                    partition_sha256=hashlib.sha256(
+                        b"image" + struct.pack(">Q", data_size)).hexdigest(),
                     plain_chunk_sha256=[])
         tree = dict(files[4], name="large.wim.hashtree", plain_size=tree_size,
                     cipher_size=tree_size,
                     cipher_sha256=hashlib.sha256(
                         b"tree" + struct.pack(">Q", tree_size)).hexdigest(),
                     image_sha256=hashlib.sha256(
+                        b"tree-image" + struct.pack(">Q", tree_size)).hexdigest(),
+                    partition_bytes=tree_size,
+                    partition_sha256=hashlib.sha256(
                         b"tree-image" + struct.pack(">Q", tree_size)).hexdigest())
         data["hashtree"] = {"name": tree["name"], "leaf_size": CHUNK,
                              "root": bytes(32).hex()}
@@ -186,6 +189,16 @@ def reference():
     max_tree_leaves = (16 * 1024 * 1024 - 25) // 32
     under_tree, under_data_size, under_tree_size = boundary_manifest(max_tree_leaves)
     over_tree, over_data_size, over_tree_size = boundary_manifest(max_tree_leaves + 1)
+
+    def signed_envelope(body):
+        signed = b"AUXINSTALL1\n" + kids[1].hex().encode()
+        signed += b"\n7\n%d\n64\n" % len(body) + body
+        sig = private[1].sign(signed)
+        private[1].public_key().verify(sig, signed)
+        return (signed + sig).hex()
+
+    def limit_envelope(size):
+        return signed_envelope(b"{" + b" " * (size - 2) + b"}")
 
     def tlv(kind, data):
         return struct.pack(">HH", kind, len(data)) + data
@@ -260,10 +273,13 @@ def reference():
             "missing_partition_fields": envelope([missing] + files[1:]),
             "wrong_partition_field_order": envelope([wrong_order] + files[1:]),
             "partition_bytes_too_small": envelope([too_small] + files[1:]),
+            "nonraw_partition_metadata": envelope([files[0], nonraw_partition] + files[2:]),
             "ram_image_role": envelope([ram_image] + files[1:]),
             "large_plain_without_tree": envelope(files[:3] + [no_tree, files[4]]),
             "hashtree_16m_under": envelope(under_tree),
             "hashtree_16m_over": envelope(over_tree),
+            "manifest_limit_under": limit_envelope(256 * 1024),
+            "manifest_limit_over": limit_envelope(256 * 1024 + 1),
             "hashtree_limits": {
                 "max_bytes": 16 * 1024 * 1024,
                 "under_bytes": under_tree_size,
