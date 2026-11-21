@@ -664,8 +664,8 @@ static int adb_daemon(void *argument)
 			state->challenge_pending = false;
 			(void)adb_protocol_authorized(state);
 		}
-		r = adb_rearm_out(state);
-		if (r)
+		/* An OUT completion after this wake still belongs to the next iteration. */
+		if (!pending && (r = adb_rearm_out(state)))
 			break;
 	}
 	adb_protocol_reset(state);
