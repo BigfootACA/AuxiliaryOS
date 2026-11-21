@@ -177,6 +177,8 @@ bool adb_session_stopped(adb_session *session);
 int adb_stream_read(adb_session *session, void *data, size_t capacity,
 		    size_t *used, bool wait);
 int adb_stream_write(adb_session *session, const void *data, size_t length);
+int adb_stream_submit(adb_session *session, const void *data, size_t length);
+int adb_stream_flush(adb_session *session);
 int adb_service_worker(void *argument);
 int adb_shell_service(adb_session *session);
 int adb_sync_service(adb_session *session);

@@ -93,7 +93,19 @@ out:
 	return r;
 }
 
-int adb_stream_write(adb_session *s, const void *buffer, size_t length)
+int adb_stream_flush(adb_session *s)
+{
+	adb_state *state = s->state;
+	uintn_t flags = spinlock_lock_irqsave(&state->tx_lock);
+	int r = 0;
+
+	while (s->waiting_ack && !r)
+		r = adb_session_wait(s, &flags);
+	spinlock_unlock_irqrestore(&state->tx_lock, flags);
+	return r;
+}
+
+int adb_stream_submit(adb_session *s, const void *buffer, size_t length)
 {
 	adb_state *state = s->state;
 	const uint8_t *data = buffer;
@@ -102,6 +114,8 @@ int adb_stream_write(adb_session *s, const void *buffer, size_t length)
 	int r;
 
 	while (length) {
+		if ((r = adb_stream_flush(s)))
+			return r;
 		chunk = MIN(length, (size_t)state->peer_payload);
 		flags = spinlock_lock_irqsave(&state->tx_lock);
 		if (s->stopped || !state->configured ||
@@ -113,22 +127,22 @@ int adb_stream_write(adb_session *s, const void *buffer, size_t length)
 		spinlock_unlock_irqrestore(&state->tx_lock, flags);
 		r = adb_queue_message(state, ADB_COMMAND_WRTE, s->local_id,
 				      s->remote_id, data, chunk);
-		if (r)
+		if (r) {
+			flags = spinlock_lock_irqsave(&state->tx_lock);
+			s->waiting_ack = false;
+			spinlock_unlock_irqrestore(&state->tx_lock, flags);
 			return r;
-		flags = spinlock_lock_irqsave(&state->tx_lock);
-		while (s->waiting_ack) {
-			r = adb_session_wait(s, &flags);
-			if (r) {
-				spinlock_unlock_irqrestore(&state->tx_lock,
-							   flags);
-				return r;
-			}
 		}
-		spinlock_unlock_irqrestore(&state->tx_lock, flags);
 		data += chunk;
 		length -= chunk;
 	}
 	return 0;
+}
+
+int adb_stream_write(adb_session *s, const void *buffer, size_t length)
+{
+	int r = adb_stream_submit(s, buffer, length);
+	return r ? r : adb_stream_flush(s);
 }
 
 static void adb_session_stop(adb_session *s)

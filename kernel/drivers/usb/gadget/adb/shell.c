@@ -17,10 +17,10 @@ static int adb_shell_output(adb_session *s, bool v2, uint8_t channel,
 	uint32_t wire = usb_cpu_to_le32(length);
 
 	if (!v2)
-		return adb_stream_write(s, buffer + 5, length);
+		return adb_stream_submit(s, buffer + 5, length);
 	buffer[0] = channel;
 	memcpy(buffer + 1, &wire, sizeof(wire));
-	return adb_stream_write(s, buffer, length + 5);
+	return adb_stream_submit(s, buffer, length + 5);
 }
 
 static int adb_shell_wait(adb_session *s, file *out, file *err, file *in,
@@ -273,8 +273,21 @@ int adb_shell_service(adb_session *s)
 
 			if (!source || *finished)
 				continue;
-			r = file_read(source, out + 5, capacity - (v2 ? 5 : 0), &got);
+			size_t limit = capacity - (v2 ? 5 : 0);
+			r = file_read(source, out + 5, limit, &got);
 			if (!r && got) {
+				/* The next payload is already in hand when its credit arrives. */
+				if ((r = adb_stream_flush(s)))
+					goto done;
+				while (got < limit) {
+					size_t more = 0;
+					r = file_read(source, out + 5 + got, limit - got, &more);
+					if (r || !more)
+						break;
+					got += more;
+				}
+				if (r && r != EAGAIN && r != EINTR && !(pty && r == EIO))
+					goto done;
 				r = adb_shell_output(s, v2, i ? 2 : 1, out,
 						     got);
 				if (r)
@@ -340,6 +353,8 @@ done:
 		out[5] = code;
 		r = adb_shell_output(s, true, 3, out, 1);
 	}
+	if (!r)
+		r = adb_stream_flush(s);
 	free(in);
 	free(out);
 	return r;

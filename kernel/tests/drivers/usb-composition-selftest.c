@@ -1602,3 +1602,83 @@ done:
 }
 
 REGISTER_DRIVER_SELFTEST(usb_composition,"usb-composition","USB composition self test",composition_selftest,SELFTEST_DEFAULT);
+
+static bool model_adb_send(composition_model*m,dwc3_ep*out,uint32_t cmd,
+	uint32_t local,uint32_t remote,const void*data,size_t length){
+	adb_message header={
+		.command=usb_cpu_to_le32(cmd),.arg0=usb_cpu_to_le32(local),
+		.arg1=usb_cpu_to_le32(remote),.data_length=usb_cpu_to_le32(length),
+		.magic=usb_cpu_to_le32(~cmd),
+	};
+	return wait_transfer(m,out)&&finish_transfer(m,out,&header,sizeof(header))&&
+		(!length||(wait_transfer(m,out)&&finish_transfer(m,out,data,length)));
+}
+
+static int run_shell_streams(composition_model*m,unsigned count,unsigned bytes){
+	char command[96];
+	snprintf(command,sizeof(command),"exec:dd if=/dev/zero bs=65536 count=%u 2>/dev/null",bytes/65536U);
+	usb_function*f=model_function(m,"adb");
+	if(!f)return ENODEV;
+	dwc3_ep*in=dwc3_ep_from_usb(f->endpoints[1]),*out=dwc3_ep_from_usb(f->endpoints[0]);
+	struct stream{unsigned device,bytes,frames,max;uint64_t ms;} streams[8]={0};
+	unsigned closed=0;
+	uint64_t start=timer_read_milliseconds();
+	for(unsigned i=0;i<count;i++)
+		if(!model_adb_send(m,out,ADB_COMMAND_OPEN,i+1,0,command,strlen(command)+1))return EIO;
+	while(closed<count){
+		dwc3_request*r=wait_transfer(m,in);
+		adb_message h;
+		if(!r||r->request.length!=sizeof(h))return EPROTO;
+		memcpy(&h,r->request.buf,sizeof(h));
+		unsigned cmd=usb_get_le32(&h.command),local=usb_get_le32(&h.arg1);
+		unsigned remote=usb_get_le32(&h.arg0),len=usb_get_le32(&h.data_length);
+		if(!local||local>count||!finish_transfer(m,in,NULL,sizeof(h)))return EPROTO;
+		struct stream*s=&streams[local-1];
+		if(cmd==ADB_COMMAND_OKAY&&!s->device&&remote&&!len){s->device=remote;continue;}
+		if(remote!=s->device||s->ms)return EPROTO;
+		if(cmd==ADB_COMMAND_CLSE&&!len){
+			if(s->bytes!=bytes)return EIO;
+			s->ms=MAX(timer_read_milliseconds()-start,1U);
+			closed++;
+			continue;
+		}
+		if(cmd!=ADB_COMMAND_WRTE||!len||len>bytes-s->bytes)return EPROTO;
+		r=wait_transfer(m,in);
+		if(!r||r->request.length!=len)return EIO;
+		const uint8_t*data=r->request.buf;
+		for(unsigned i=0;i<len;i++)if(data[i])return EBADMSG;
+		if(!finish_transfer(m,in,NULL,len)||
+		   !model_adb_send(m,out,ADB_COMMAND_OKAY,local,remote,NULL,0))return EIO;
+		s->bytes+=len;s->frames++;s->max=MAX(s->max,len);
+	}
+	for(unsigned i=0;i<count;i++)
+		log_info("ADB exec stream %u: %u bytes in %llu ms, %u WRTE, max %u",i,
+			streams[i].bytes,(unsigned long long)streams[i].ms,streams[i].frames,streams[i].max);
+	return 0;
+}
+
+static int shell_stream_selftest(void){
+	composition_model*m=zalloc(sizeof(*m));
+	char previous[2048];
+	int r;
+	if(!m)return ENOMEM;
+	model_init(m);
+	usb_composite_get_functions(previous,sizeof(previous));
+	r=usb_composite_set_functions("adb");
+	if(!r)r=usb_add_gadget_udc(&m->dev,&m->controller.gadget);
+	if(!r){
+		if(!enumerate(m,1))r=EIO;
+		else{
+			test_adb_cnxn(m,0);
+			r=run_shell_streams(m,1,64U*1024U*1024U);
+			if(!r)r=run_shell_streams(m,8,4U*1024U*1024U);
+		}
+		usb_del_gadget_udc(&m->controller.gadget);
+	}
+	(void)dwc3_stop_event_worker(&m->controller);
+	usb_composite_set_functions(previous);
+	free(m);
+	return r;
+}
+
+REGISTER_DRIVER_SELFTEST(adb_shell_streams,"adb-shell-streams","ADB shell stream loopback",shell_stream_selftest,SELFTEST_EXPLICIT);
