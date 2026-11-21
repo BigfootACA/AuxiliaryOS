@@ -59,6 +59,9 @@ extern void rtc_ipcbus_register(struct device*dev);
 extern void rtc_ipcbus_unregister(struct device*dev);
 extern void rtc_ipcbus_alarm_notify(struct device*dev,struct wake_source*source,uint64_t event);
 extern void rtc_ipcbus_time_notify(struct device*dev);
+#ifdef CONFIG_SELFTEST
+extern int rtc_test_inject_set_time_error(int error);
+#endif
 
 #ifdef __cplusplus
 }

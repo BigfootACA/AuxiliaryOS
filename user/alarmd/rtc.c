@@ -95,9 +95,11 @@ out:
 
 static void alarmd_rtc_event(int bus,int subscription,const ipcbus_message*message,void*userdata){
 	alarmd_service*service=userdata;
+	int64_t unix_sec;
 	(void)bus,(void)subscription;
 	if(service&&message->type==IPCBUS_MSG_EVENT){
-		int r=alarmd_service_tick(service);
+		int r=ipcbus_view_int(ipcbus_view_get(message->value,"unix_sec"),&unix_sec)?
+			alarmd_service_alarm_event(service,unix_sec):alarmd_service_tick(service);
 		(void)alarmd_service_report_error(service,r);
 	}
 }
@@ -147,6 +149,7 @@ int alarmd_rtc_open(alarmd_service*service,const char*path){
 	rtc->backend=(alarmd_backend){
 		.set_alarm=alarmd_backend_rtc_set,
 		.read_alarm=alarmd_backend_rtc_read,
+		.read_time=alarmd_backend_rtc_time,
 		.fd=alarmd_backend_rtc_fd,
 		.poll=alarmd_backend_rtc_poll,
 		.opaque=rtc,
@@ -199,6 +202,22 @@ int alarmd_backend_rtc_read(void*opaque,bool*enabled,bool*pending,int64_t*unix_s
 	if(!ipcbus_view_bool(ipcbus_view_get(value,"enabled"),enabled)||
 		!ipcbus_view_bool(ipcbus_view_get(value,"pending"),pending)||
 		!ipcbus_view_int(ipcbus_view_get(value,"unix_sec"),unix_sec))r=EPROTO;
+	ipcbus_result_release(rtc->bus,&result);
+	return r;
+}
+
+int alarmd_backend_rtc_time(void*opaque,int64_t*unix_sec){
+	alarmd_rtc*rtc=opaque;
+	ipcbus_result result={0};
+	bool valid=false;
+	int r=0;
+	if(!rtc||rtc->bus<0||!unix_sec)return EINVAL;
+	if(ipcbus_read_property(rtc->bus,rtc->path,"Time",&result)<0)
+		return errno?:EIO;
+	if(!ipcbus_view_bool(ipcbus_view_get(result.value,"valid"),&valid)||!valid)
+		r=ENODATA;
+	else if(!ipcbus_view_int(ipcbus_view_get(result.value,"unix_sec"),unix_sec))
+		r=EPROTO;
 	ipcbus_result_release(rtc->bus,&result);
 	return r;
 }

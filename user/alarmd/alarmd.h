@@ -32,6 +32,7 @@ typedef struct alarmd_alarm{
 typedef struct alarmd_backend{
 	int(*set_alarm)(void*opaque,bool enabled,int64_t unix_sec);
 	int(*read_alarm)(void*opaque,bool*enabled,bool*pending,int64_t*unix_sec);
+	int(*read_time)(void*opaque,int64_t*unix_sec);
 	int(*fd)(void*opaque);
 	int(*poll)(void*opaque);
 	void*opaque;
@@ -58,6 +59,9 @@ typedef struct alarmd_service{
 	int pending_error;
 	bool rtc_armed;
 	int64_t rtc_deadline;
+	int64_t rtc_hw_deadline;
+	int64_t rtc_offset;
+	bool rtc_offset_valid;
 	const char*state_path;
 	uint64_t next_id;
 	uint64_t sequence;
@@ -87,6 +91,7 @@ extern int alarmd_service_set(alarmd_service*service,const alarmd_alarm*alarm);
 extern int alarmd_service_poll(alarmd_service*service);
 extern int alarmd_service_tick(alarmd_service*service);
 extern int alarmd_service_clock_changed(alarmd_service*service);
+extern int alarmd_service_alarm_event(alarmd_service*service,int64_t unix_sec);
 extern int alarmd_service_report_error(alarmd_service*service,int error);
 extern int alarmd_service_consume_error(alarmd_service*service);
 extern int alarmd_service_load_state(alarmd_service*service,const char*path);
@@ -101,6 +106,7 @@ extern int alarmd_client_cancel_async(int bus,const char*path,uint64_t id);
 extern int alarmd_client_list_async(int bus,const char*path,alarmd_alarm*alarms,size_t capacity,size_t*count);
 extern int alarmd_backend_rtc_set(void*opaque,bool enabled,int64_t unix_sec);
 extern int alarmd_backend_rtc_read(void*opaque,bool*enabled,bool*pending,int64_t*unix_sec);
+extern int alarmd_backend_rtc_time(void*opaque,int64_t*unix_sec);
 extern int alarmd_backend_rtc_fd(void*opaque);
 extern int alarmd_backend_rtc_poll(void*opaque);
 extern int alarmd_rtc_open(alarmd_service*service,const char*path);

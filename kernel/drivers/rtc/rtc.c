@@ -49,6 +49,15 @@ static mutex rtc_set_time_lock=mutex_initiator("rtc-set-time");
 static rtc_state rtc;
 static uint64_t rtc_generation;
 static unsigned next_rtc_index;
+#ifdef CONFIG_SELFTEST
+static int rtc_test_set_time_error;
+
+int rtc_test_inject_set_time_error(int error){
+	if(error<=0)return EINVAL;
+	__atomic_store_n(&rtc_test_set_time_error,error,__ATOMIC_RELEASE);
+	return 0;
+}
+#endif
 #ifdef CONFIG_FULL_SELFTEST
 static void(*rtc_register_resync_hook)(void*);
 static void*rtc_register_resync_hook_arg;
@@ -424,6 +433,10 @@ int rtc_set_time(const timespec*time){
 	int r;
 	if(unlikely(!time||time->tv_nsec<0||time->tv_nsec>=1000000000L))
 		RET(EINVAL);
+#ifdef CONFIG_SELFTEST
+	if((r=__atomic_exchange_n(&rtc_test_set_time_error,0,__ATOMIC_ACQ_REL)))
+		return r;
+#endif
 	if((r=mutex_lock_uninterruptible(&rtc_set_time_lock))!=0)return r;
 	uintn_t flags=spinlock_lock_irqsave(&rtc_lock);
 	state=rtc;

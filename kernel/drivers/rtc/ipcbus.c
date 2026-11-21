@@ -44,6 +44,9 @@ struct rtc_object{
 	ipcbus_kchannel*alarms;
 	ipcbus_kmethod*set_time;
 	ipcbus_kmethod*set_alarm;
+#ifdef CONFIG_SELFTEST
+	ipcbus_kmethod*test_set_time_error;
+#endif
 	bool removed;
 	work_struct alarm_work;
 	wake_source*alarm_source;
@@ -380,7 +383,27 @@ static int rtc_set_alarm_call(ipcbus_kcall*call,void*priv){
 	return rtc_reply_empty(call);
 }
 
+#ifdef CONFIG_SELFTEST
+static int rtc_test_set_time_error_call(ipcbus_kcall*call,void*priv){
+	static const char*const keys[]={"instance","error"};
+	struct rtc_object*object=priv;
+	ipcbus_view request=ipcbus_kcall_request(call);
+	int64_t error;
+	int r;
+	if(!rtc_keys_only(request,keys,ARRAY_SIZE(keys)))return -EINVAL;
+	if((r=rtc_check_instance(request,object)))return r;
+	if(!ipcbus_view_int(ipcbus_view_get(request,"error"),&error)||
+		error<=0||error>INT_MAX)return -EINVAL;
+	if((r=rtc_test_inject_set_time_error((int)error)))return -r;
+	return rtc_reply_empty(call);
+}
+#endif
+
 static void rtc_methods_destroy(struct rtc_object*object){
+#ifdef CONFIG_SELFTEST
+	ipcbus_kmethod_destroy(object->test_set_time_error);
+	object->test_set_time_error=NULL;
+#endif
 	ipcbus_kmethod_destroy(object->set_alarm);object->set_alarm=NULL;
 	ipcbus_kmethod_destroy(object->set_time);object->set_time=NULL;
 }
@@ -458,6 +481,10 @@ void rtc_ipcbus_register(device*dev){
 		&object->alarms);
 	if(!r)r=ipcbus_kmethod_create_group(object->path,"SetTime",0,0,0700,rtc_set_time_call,object,&object->set_time);
 	if(!r)r=ipcbus_kmethod_create_group(object->path,"SetAlarm",0,0,0700,rtc_set_alarm_call,object,&object->set_alarm);
+#ifdef CONFIG_SELFTEST
+	if(!r)r=ipcbus_kmethod_create_mode(object->path,"TestSetTimeError",0,0600,
+		rtc_test_set_time_error_call,object,&object->test_set_time_error);
+#endif
 	if(r)goto fail;
 	if((r=ipcbus_collection_add(&rtc_root,object->path,
 	   (uint32_t)MIN(object->instance,(uint64_t)UINT32_MAX))))goto fail;

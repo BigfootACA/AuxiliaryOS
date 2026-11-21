@@ -20,6 +20,9 @@
 #define TEST_STARTUP_PATH "/test/alarmd-startup"
 #define TEST_RTC_PROCESS_PATH "/test/alarmd-rtc-process-2"
 #define TEST_RTC_PATH "/test/rtc/alarm0"
+#define TEST_RTC_STEP_FAIL_PATH "/test/alarmd-rtc-step-fail"
+#define TEST_RTC_DELAYED_PATH "/test/rtc/alarm-delayed"
+#define TEST_DELAYED_SERVICE_PATH "/test/alarmd-delayed"
 
 static unsigned passed,failed;
 static bool check(bool good,const char*message){
@@ -38,6 +41,8 @@ typedef struct fake_rtc{
 	int alarm_events;
 	int changed_events;
 	int caps_prop;
+	int time_prop;
+	bool hardware_sent;
 }fake_rtc;
 
 static int fake_set_calls;
@@ -835,6 +840,15 @@ static int rtc_provider(int ready_fd){
 	rtc.instance_prop=ipcbus_create_property(bus,TEST_RTC_PATH,"Instance",IPCBUS_PROP_READONLY,instance,NULL,NULL);
 	ipcbus_value_free(instance);
 	if(rtc.instance_prop<0)return 2;
+	ipcbus_value*timev=ipcbus_value_map();
+	if(!timev)return 2;
+	ipcbus_value_set(timev,"valid",ipcbus_value_bool(true));
+	ipcbus_value_set(timev,"unix_sec",ipcbus_value_int(time(NULL)));
+	ipcbus_value_set(timev,"nsec",ipcbus_value_int(0));
+	rtc.time_prop=ipcbus_create_property(
+		bus,TEST_RTC_PATH,"Time",IPCBUS_PROP_READONLY,timev,NULL,NULL);
+	ipcbus_value_free(timev);
+	if(rtc.time_prop<0)return 2;
 	rtc.alarm_prop=ipcbus_create_property(
 		bus,TEST_RTC_PATH,"Alarm",IPCBUS_PROP_READONLY,NULL,NULL,NULL);
 	if(rtc.alarm_prop<0)return 2;
@@ -882,6 +896,164 @@ static int rtc_provider(int ready_fd){
 	for(unsigned i=0;i<10;i++)if(ipcbus_poll(bus,10)<0)return 3;
 	rtc.enabled=false;
 	return 0;
+}
+
+static void delayed_write_alarm(fake_rtc*rtc){
+	ipcbus_writer writer;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"enabled");ipcbus_write_bool(&writer,rtc->enabled);
+	ipcbus_write_key(&writer,"pending");ipcbus_write_bool(&writer,rtc->pending);
+	ipcbus_write_key(&writer,"unix_sec");ipcbus_write_int(&writer,rtc->unix_sec);
+	ipcbus_write_map_end(&writer);
+	(void)ipcbus_property_set_writer(rtc->alarm_prop,&writer);
+	ipcbus_writer_fini(&writer);
+}
+
+static void delayed_alarm_event(fake_rtc*rtc,bool hardware){
+	ipcbus_writer writer;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"field");ipcbus_write_string(&writer,"alarm");
+	if(hardware){
+		ipcbus_write_key(&writer,"sequence");ipcbus_write_int(&writer,2);
+		ipcbus_write_key(&writer,"unix_sec");ipcbus_write_int(&writer,rtc->unix_sec);
+	}
+	ipcbus_write_map_end(&writer);
+	(void)ipcbus_send_channel_writer(rtc->alarm_events,&writer);
+	ipcbus_writer_fini(&writer);
+}
+
+static int delayed_set_alarm(
+	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
+){
+	fake_rtc*rtc=userdata;
+	int64_t enabled,sec=0;
+	bool have_time;
+	(void)bus;
+	if(!ipcbus_view_int(ipcbus_view_get(message->value,"enabled"),&enabled)||
+		(enabled!=0&&enabled!=1))return -EINVAL;
+	have_time=ipcbus_view_get(message->value,"unix_sec").at!=NULL;
+	if(have_time&&!ipcbus_view_int(ipcbus_view_get(message->value,"unix_sec"),&sec))
+		return -EINVAL;
+	rtc->enabled=enabled!=0;
+	if(rtc->enabled&&have_time)rtc->unix_sec=sec;
+	rtc->pending=rtc->enabled;
+	delayed_write_alarm(rtc);
+	delayed_alarm_event(rtc,false);
+	if(rtc->enabled&&!rtc->hardware_sent){
+		rtc->hardware_sent=true;
+		delayed_alarm_event(rtc,true);
+	}
+	ipcbus_writer writer;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);ipcbus_write_map_end(&writer);
+	int r=ipcbus_reply_writer(call,0,&writer);
+	ipcbus_writer_fini(&writer);
+	return r;
+}
+
+static int rtc_delayed_provider(int ready_fd){
+	fake_rtc rtc={0};
+	int bus=ipcbus_create();
+	if(bus<0)return 1;
+	ipcbus_value*instance=ipcbus_value_int(1);
+	if(!instance)return 2;
+	rtc.instance_prop=ipcbus_create_property(
+		bus,TEST_RTC_DELAYED_PATH,"Instance",IPCBUS_PROP_READONLY,instance,NULL,NULL);
+	ipcbus_value_free(instance);
+	if(rtc.instance_prop<0)return 2;
+	ipcbus_value*timev=ipcbus_value_map();
+	if(!timev)return 2;
+	ipcbus_value_set(timev,"valid",ipcbus_value_bool(true));
+	ipcbus_value_set(timev,"unix_sec",ipcbus_value_int(time(NULL)));
+	ipcbus_value_set(timev,"nsec",ipcbus_value_int(0));
+	rtc.time_prop=ipcbus_create_property(
+		bus,TEST_RTC_DELAYED_PATH,"Time",IPCBUS_PROP_READONLY,timev,NULL,NULL);
+	ipcbus_value_free(timev);
+	if(rtc.time_prop<0)return 2;
+	ipcbus_writer writer;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"enabled");ipcbus_write_bool(&writer,false);
+	ipcbus_write_key(&writer,"pending");ipcbus_write_bool(&writer,false);
+	ipcbus_write_key(&writer,"unix_sec");ipcbus_write_int(&writer,0);
+	ipcbus_write_map_end(&writer);
+	rtc.alarm_prop=ipcbus_create_property_writer(
+		bus,TEST_RTC_DELAYED_PATH,"Alarm",IPCBUS_PROP_READONLY,&writer,NULL,NULL);
+	ipcbus_writer_fini(&writer);
+	if(rtc.alarm_prop<0)return 2;
+	rtc.alarm_events=ipcbus_create_channel(
+		bus,TEST_RTC_DELAYED_PATH,"AlarmEvents");
+	if(rtc.alarm_events<0||ipcbus_chmod(rtc.alarm_events,0400)<0)return 2;
+	rtc.changed_events=ipcbus_create_channel(
+		bus,TEST_RTC_DELAYED_PATH,"Changed");
+	if(rtc.changed_events<0||ipcbus_chmod(rtc.changed_events,0444)<0)return 2;
+	ipcbus_value*caps=ipcbus_value_map();
+	if(!caps)return 2;
+	ipcbus_value_set(caps,"set_alarm",ipcbus_value_bool(true));
+	rtc.caps_prop=ipcbus_create_property(
+		bus,TEST_RTC_DELAYED_PATH,"Capabilities",IPCBUS_PROP_READONLY,caps,NULL,NULL);
+	ipcbus_value_free(caps);
+	if(rtc.caps_prop<0)return 2;
+	int set_alarm=ipcbus_create_method(
+		bus,TEST_RTC_DELAYED_PATH,"SetAlarm",delayed_set_alarm,&rtc);
+	if(set_alarm<0||ipcbus_chmod(set_alarm,0600)<0)return 2;
+	char byte=0;
+	if(write(ready_fd,&byte,1)!=1)return 5;
+	for(;;)if(ipcbus_poll(bus,100)<0)break;
+	return 0;
+}
+
+static void test_delayed_alarm_event(void){
+	int ready[2];
+	char byte=0;
+	if(pipe(ready)<0){printf("FAIL: delayed RTC provider pipe\n");failed++;return;}
+	pid_t child=fork();
+	if(child==0){
+		close(ready[0]);
+		int result=rtc_delayed_provider(ready[1]);
+		close(ready[1]);
+		_exit(result);
+	}
+	close(ready[1]);
+	if(!check(child>0&&read(ready[0],&byte,1)==1,
+		"delayed RTC provider publishes its objects")){
+		if(child>0){kill(child,SIGKILL);waitpid(child,NULL,0);}
+		close(ready[0]);
+		return;
+	}
+	close(ready[0]);
+	alarmd_service service={0};
+	alarmd_service_config config={.path=TEST_DELAYED_SERVICE_PATH};
+	test_events events={0};
+	int client=ipcbus_create(),watch=-1;
+	if(!check(client>=0&&!alarmd_service_init(&service,&config)&&
+		!alarmd_service_open_rtc(&service,TEST_RTC_DELAYED_PATH),
+		"delayed alarm service opens"))goto close;
+	if(client>=0)watch=alarmd_client_watch(client,config.path,test_event,&events);
+	alarmd_alarm alarm={.unix_sec=time(NULL)+120,.name="delayed"};
+	if(!check(!alarmd_service_set(&service,&alarm)&&service.count==1&&service.rtc_armed,
+		"delayed alarm is armed before the hardware event is dispatched"))goto close;
+	uint64_t id=service.alarms[0].id;
+	check(alarmd_service_clock_changed(&service)==0,
+		"a clock change rearms before the delayed hardware event");
+	check(alarmd_backend_rtc_poll(service.backend_opaque)>=0&&
+		ipcbus_poll(client,0)>=0,
+		"the delayed hardware event is dispatched");
+	bool enabled=false,pending=false;
+	int64_t deadline=0;
+	check(service.count==0&&events.count==1&&events.id==id&&
+		!alarmd_backend_rtc_read(service.backend_opaque,&enabled,&pending,&deadline)&&
+		!enabled&&!pending,
+		"the delayed hardware event fires the alarm once and disarms it");
+close:
+	if(watch>=0)ipcbus_close(watch);
+	if(client>=0)ipcbus_destroy(client);
+	alarmd_service_destroy(&service);
+	alarmd_rtc_close(&service);
+	kill(child,SIGKILL);
+	waitpid(child,NULL,0);
 }
 
 static void test_rtc_process(void){
@@ -956,6 +1128,117 @@ static int step_realtime(time_t seconds){
 	return clock_adjtime(CLOCK_REALTIME,&adjust);
 }
 
+static bool near_seconds(int64_t left,int64_t right,int64_t tolerance){
+	int64_t delta=left-right;
+	if(delta<0)delta=-delta;
+	return delta<=tolerance;
+}
+
+static int inject_rtc_set_time_error(
+	int bus,const char*path,int64_t instance,int error
+){
+	ipcbus_writer writer;
+	ipcbus_result result={0};
+	int r=0;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"instance");ipcbus_write_int(&writer,instance);
+	ipcbus_write_key(&writer,"error");ipcbus_write_int(&writer,error);
+	ipcbus_write_map_end(&writer);
+	if(writer.error)r=writer.error;
+	else if(ipcbus_call_method_writer(bus,path,"TestSetTimeError",&writer,&result)<0)
+		r=errno?:EIO;
+	else if(result.status<0)r=-result.status;
+	ipcbus_writer_fini(&writer);
+	ipcbus_result_release(bus,&result);
+	return r;
+}
+
+static void test_rtc_clock_step_failure(void){
+	alarmd_service service;
+	alarmd_service_config config={.path=TEST_RTC_STEP_FAIL_PATH};
+	ipcbus_result page={0};
+	bool enabled=false,pending=false;
+	int64_t deadline=0,instance=0,rtc_before=0,rtc_after=0;
+	int client=ipcbus_create(),r;
+	struct timespec original;
+	char rtc_path[256];
+	if(!check(client>=0,"RTC failure test client opens"))return;
+	ipcbus_set_timeout(client,1000);
+	r=ipcbus_call_method(client,ALARMD_RTC_BUS_PATH,"ListPage",NULL,&page);
+	ipcbus_view entries=ipcbus_view_get(page.value,"entries");
+	const char*path=ipcbus_view_string(ipcbus_view_get(ipcbus_view_at(entries,0),"path"),NULL);
+	bool found=!r&&!page.status&&path&&strlcpy(rtc_path,path,sizeof(rtc_path))<sizeof(rtc_path);
+	ipcbus_result_release(client,&page);
+	if(!check(found,"RTC failure test finds a provider"))goto close_client;
+	if(!check(!ipcbus_read_property(client,rtc_path,"Instance",&page)&&
+		ipcbus_view_int(page.value,&instance), "RTC failure test reads the instance"))goto close_client;
+	ipcbus_result_release(client,&page);
+	if(!check(!clock_gettime(CLOCK_REALTIME,&original),"RTC failure test samples realtime"))
+		goto close_client;
+	if(!check(!alarmd_service_init(&service,&config),"RTC failure test initializes alarmd"))
+		goto close_client;
+	if(!check(!alarmd_service_open_rtc(&service,rtc_path),"RTC failure test opens the real RTC"))
+		goto close_service;
+
+	alarmd_alarm forward={.unix_sec=time(NULL)+300,.name="fail-forward"};
+	if(!check(!alarmd_service_set(&service,&forward),"RTC failure test queues the forward alarm"))
+		goto close_service;
+	check(alarmd_backend_rtc_poll(service.backend_opaque)>=0,
+		"RTC failure test drains setup events");
+	check(read_rtc_seconds(client,rtc_path,&rtc_before),
+		"RTC failure test samples the RTC before the step");
+	check(!inject_rtc_set_time_error(client,rtc_path,instance,EIO),
+		"RTC failure test injects a set_time EIO");
+	check(step_realtime(120)>=0&&time(NULL)>=original.tv_sec+119,
+		"RTC failure test advances realtime");
+	check(read_rtc_seconds(client,rtc_path,&rtc_after)&&
+		near_seconds(rtc_after,rtc_before,10),
+		"the injected RTC failure leaves RTC Time behind");
+	check(alarmd_backend_rtc_poll(service.backend_opaque)>=0,
+		"RTC failure test dispatches the failed-sync change");
+	check(!alarmd_backend_rtc_read(service.backend_opaque,&enabled,&pending,&deadline)&&
+		enabled&&service.rtc_armed&&service.rtc_deadline==forward.unix_sec&&
+		near_seconds(deadline,forward.unix_sec-120,2),
+		"a forward failure keeps the wake alarm in the RTC domain");
+	check(alarmd_service_cancel(&service,service.alarms[0].id)==0,
+		"RTC failure test disarms the forward alarm");
+	check(!clock_settime(CLOCK_REALTIME,&original),
+		"RTC failure test restores realtime after the forward step");
+	check(alarmd_backend_rtc_poll(service.backend_opaque)>=0,
+		"RTC failure test drains the restore notification");
+
+	alarmd_alarm backward={.unix_sec=time(NULL)+300,.name="fail-backward"};
+	if(!check(!alarmd_service_set(&service,&backward),"RTC failure test queues the backward alarm"))
+		goto close_service;
+	check(alarmd_backend_rtc_poll(service.backend_opaque)>=0,
+		"RTC failure test drains backward setup events");
+	check(read_rtc_seconds(client,rtc_path,&rtc_before),
+		"RTC failure test samples the RTC before the backward step");
+	check(!inject_rtc_set_time_error(client,rtc_path,instance,EIO),
+		"RTC failure test injects the backward set_time EIO");
+	check(step_realtime(-120)>=0&&time(NULL)<backward.unix_sec-120,
+		"RTC failure test steps realtime backward");
+	check(read_rtc_seconds(client,rtc_path,&rtc_after)&&
+		near_seconds(rtc_after,rtc_before,10),
+		"the backward RTC failure leaves RTC Time behind");
+	check(alarmd_backend_rtc_poll(service.backend_opaque)>=0,
+		"RTC failure test dispatches the backward change");
+	check(!alarmd_backend_rtc_read(service.backend_opaque,&enabled,&pending,&deadline)&&
+		enabled&&service.rtc_armed&&service.rtc_deadline==backward.unix_sec&&
+		near_seconds(deadline,backward.unix_sec+120,2),
+		"a backward failure keeps the wake alarm in the RTC domain");
+	check(alarmd_service_cancel(&service,service.alarms[0].id)==0,
+		"RTC failure test disarms the backward alarm");
+	check(!clock_settime(CLOCK_REALTIME,&original),
+		"RTC failure test restores realtime after the backward step");
+close_service:
+	alarmd_service_destroy(&service);
+	alarmd_rtc_close(&service);
+close_client:
+	ipcbus_destroy(client);
+}
+
 static void test_rtc_clock_step(void){
 	alarmd_service service;
 	alarmd_service_config config={.path=TEST_VALIDATE_PATH};
@@ -1003,7 +1286,7 @@ static void test_rtc_clock_step(void){
 		"the time step immediately fires the elapsed alarm through alarmd");
 	check(changes==1,"the forward step publishes one RTC time change");
 	check(!alarmd_backend_rtc_read(service.backend_opaque,&enabled,&pending,&deadline)&&
-		enabled&&!pending&&deadline==next.unix_sec,
+		enabled&&!pending&&deadline==service.rtc_hw_deadline,
 		"the RTC is armed for the next absolute deadline");
 
 	check(step_realtime(-120)>=0&&time(NULL)<first.unix_sec,"clock_adjtime steps realtime backward");
@@ -1011,7 +1294,7 @@ static void test_rtc_clock_step(void){
 	check(alarmd_backend_rtc_poll(service.backend_opaque)>=0&&ipcbus_poll(client,0)>=0&&
 		changes==2&&events.count==1&&service.count==1&&
 		!alarmd_backend_rtc_read(service.backend_opaque,&enabled,&pending,&deadline)&&
-		enabled&&!pending&&deadline==next.unix_sec,
+		enabled&&!pending&&deadline==service.rtc_hw_deadline,
 		"the backward step notifies alarmd and preserves the next deadline");
 
 	while(service.count)
@@ -1138,7 +1421,8 @@ static int reboot_test(const char*cmdline){
 			int64_t deadline=0;
 			r=alarmd_backend_rtc_read(service.backend_opaque,&enabled,&pending,&deadline);
 			check(!r&&enabled&&service.count==1&&service.alarms[0].id==1&&
-				!strcmp(service.alarms[0].name,name)&&deadline==service.alarms[0].unix_sec,
+					!strcmp(service.alarms[0].name,name)&&service.rtc_armed&&
+					deadline==service.rtc_hw_deadline,
 				"fresh boot restores the committed alarm and programs the RTC");
 		}else{
 			alarmd_alarm alarm={.unix_sec=time(NULL)+3600};
@@ -1199,6 +1483,8 @@ int alarmd_selftest_main(int argc,char**argv){
 	test_inactive_future_alarm();
 	test_rtc_process();
 	test_rtc_clock_step();
+	test_rtc_clock_step_failure();
+	test_delayed_alarm_event();
 	printf("alarmd selftest: %u passed, %u failed\n",passed,failed);
 	return failed?1:0;
 }

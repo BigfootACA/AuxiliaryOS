@@ -16,6 +16,7 @@
 static int alarmd_set(alarmd_service*service,alarmd_alarm*alarm,int64_t now);
 static alarmd_alarm*alarmd_find(alarmd_service*service,uint64_t id);
 static void alarmd_remove(alarmd_service*service,size_t index);
+static int alarmd_send_event(alarmd_service*service,const alarmd_alarm*alarm);
 
 static void alarmd_insert_sorted(alarmd_service*service,alarmd_alarm alarm){
 	size_t position=service->count;
@@ -138,18 +139,68 @@ static void alarmd_remove(alarmd_service*service,size_t index){
 	service->count--;
 }
 
+static size_t alarmd_find_deadline(alarmd_service*service,int64_t unix_sec){
+	for(size_t index=0;index<service->count;index++)
+		if(service->alarms[index].unix_sec==unix_sec)return index;
+	return SIZE_MAX;
+}
+
+static int alarmd_fire_index(
+	alarmd_service*service,size_t index,bool*commit_failed
+){
+	alarmd_alarm fired=service->alarms[index];
+	alarmd_remove(service,index);
+	bool published=false;
+	int r=alarmd_commit_state(service,&published);
+	if(r){
+		if(!published)alarmd_insert_sorted(service,fired);
+		if(commit_failed)*commit_failed=true;
+		return r;
+	}
+	if(commit_failed)*commit_failed=false;
+	return alarmd_send_event(service,&fired);
+}
+
+static int alarmd_rtc_offset(
+	alarmd_service*service,int64_t now,int64_t*rtc_now,int64_t*offset
+){
+	int64_t current,candidate,delta;
+	int r;
+	*rtc_now=now,*offset=0;
+	if(!service->backend->read_time)return 0;
+	if((r=service->backend->read_time(service->backend_opaque,&current)))return r;
+	if(__builtin_sub_overflow(current,now,&candidate))return ERANGE;
+	delta=candidate-service->rtc_offset;
+	if(delta<0)delta=-delta;
+	if(!service->rtc_offset_valid||delta>1){
+		service->rtc_offset=candidate;
+		service->rtc_offset_valid=true;
+	}
+	*rtc_now=current,*offset=service->rtc_offset;
+	return 0;
+}
+
 static int alarmd_reprogram(alarmd_service*service){
-	service->rtc_armed=false;service->rtc_deadline=0;
+	service->rtc_armed=false;
+	service->rtc_deadline=0;
+	service->rtc_hw_deadline=0;
 	if(!service->backend||!service->backend->set_alarm)return ENODEV;
 	int r=service->backend->set_alarm(service->backend_opaque,false,0);
 	if(r||!service->count)return r;
-	int64_t now;
+	int64_t now,rtc_now,offset,hardware;
 	if((r=alarmd_now_unix(&now)))return r;
+	if((r=alarmd_rtc_offset(service,now,&rtc_now,&offset)))return r;
 	for(size_t index=0;index<service->count;index++){
 		int64_t deadline=service->alarms[index].unix_sec;
 		if(deadline<=now)continue;
-		r=service->backend->set_alarm(service->backend_opaque,true,deadline);
-		if(!r){service->rtc_armed=true;service->rtc_deadline=deadline;}
+		if(__builtin_add_overflow(deadline,offset,&hardware))return ERANGE;
+		if(hardware<=rtc_now||hardware>ALARMD_RTC_MAX_SEC)return ERANGE;
+		r=service->backend->set_alarm(service->backend_opaque,true,hardware);
+		if(!r){
+			service->rtc_armed=true;
+			service->rtc_deadline=deadline;
+			service->rtc_hw_deadline=hardware;
+		}
 		return r;
 	}
 	return 0;
@@ -432,7 +483,11 @@ int alarmd_service_load_state(alarmd_service*service,const char*path){
 	free(service->alarms);
 	service->alarms=alarms;service->count=count;
 	service->next_id=next_id;service->sequence=sequence;
-	service->rtc_armed=false;service->rtc_deadline=0;
+	service->rtc_armed=false;
+	service->rtc_deadline=0;
+	service->rtc_hw_deadline=0;
+	service->rtc_offset=0;
+	service->rtc_offset_valid=false;
 	alarms=NULL;
 	result=0;
 out:
@@ -586,15 +641,9 @@ int alarmd_service_tick(alarmd_service*service){
 	if(int r=alarmd_now_unix(&now))return r;
 	int first_error=0;
 	while(service->count&&now>=service->alarms[0].unix_sec){
-		alarmd_alarm fired=service->alarms[0];
-		alarmd_remove(service,0);
-		bool published;
-		int state_r=alarmd_commit_state(service,&published);
-		if(state_r){
-			if(!published)alarmd_insert_sorted(service,fired);
-			return state_r;
-		}
-		int event_r=alarmd_send_event(service,&fired);
+		bool commit_failed;
+		int event_r=alarmd_fire_index(service,0,&commit_failed);
+		if(commit_failed)return event_r;
 		if(event_r&&!first_error)first_error=event_r;
 	}
 	if(!service->count){
@@ -605,11 +654,37 @@ int alarmd_service_tick(alarmd_service*service){
 		return first_error;
 	}
 	if(!service->rtc_armed||service->rtc_deadline!=service->alarms[0].unix_sec||
-		!enabled||backend_time!=service->alarms[0].unix_sec){
+		!enabled||backend_time!=service->rtc_hw_deadline){
 		int r=alarmd_reprogram(service);
 		if(r&&!first_error)first_error=r;
 	}
 	return first_error;
+}
+
+int alarmd_service_alarm_event(alarmd_service*service,int64_t unix_sec){
+	size_t index;
+	int64_t deadline=0,candidate;
+	bool matched=false,commit_failed;
+	int first_error=0;
+	if(!service||service->bus<0)return EINVAL;
+	if(service->rtc_deadline&&unix_sec==service->rtc_hw_deadline){
+		deadline=service->rtc_deadline;
+		matched=alarmd_find_deadline(service,deadline)!=SIZE_MAX;
+	}
+	if(!matched&&service->rtc_offset_valid&&
+		!__builtin_sub_overflow(unix_sec,service->rtc_offset,&candidate)&&
+		alarmd_find_deadline(service,candidate)!=SIZE_MAX){
+		deadline=candidate;
+		matched=true;
+	}
+	if(!matched)return 0;
+	while((index=alarmd_find_deadline(service,deadline))!=SIZE_MAX){
+		int r=alarmd_fire_index(service,index,&commit_failed);
+		if(commit_failed)return r;
+		if(r&&!first_error)first_error=r;
+	}
+	int tick_r=alarmd_service_tick(service);
+	return first_error?:tick_r;
 }
 
 int alarmd_service_report_error(alarmd_service*service,int error){
