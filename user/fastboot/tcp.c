@@ -319,7 +319,6 @@ static int loopback_reply(fastboot_loopback_client *client, int fd,
 }
 
 static int serve_connection(int fd, fastboot_loopback_client *client,
-			    bool *staged, uint64_t *staged_deadline_arg,
 			    const fastboot_tcp_limits *limits)
 {
 	uint8_t init[4];
@@ -328,9 +327,8 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 	uint64_t expected = 0, received = 0;
 	uint64_t session_deadline = monotonic_ms() + limits->session_ms;
 	uint64_t download_deadline = 0;
-	uint64_t staged_deadline = *staged_deadline_arg;
-	if (*staged && !staged_deadline)
-		staged_deadline = monotonic_ms() + limits->staged_ms;
+	uint64_t staged_deadline = 0;
+	bool staged = false;
 	bool downloading = false;
 	int error;
 	if ((error = read_all_until(fd, init, sizeof(init),
@@ -352,12 +350,11 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 			error = ETIMEDOUT;
 			break;
 		}
-		if (*staged && staged_deadline &&
+		if (staged && staged_deadline &&
 		    monotonic_ms() >= staged_deadline) {
 			(void)loopback_discard_bus(client->bus);
-			*staged = false;
+			staged = false;
 			staged_deadline = 0;
-			*staged_deadline_arg = 0;
 			error = ETIMEDOUT;
 			break;
 		}
@@ -365,7 +362,7 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 			     fd, &length,
 			     tcp_read_deadline(session_deadline,
 					       downloading ? download_deadline :
-					       *staged ? staged_deadline : 0)))) {
+					       staged ? staged_deadline : 0)))) {
 			if (downloading)
 				(void)loopback_abort(client);
 			if (connection_closed(error))
@@ -431,10 +428,9 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 				if (!strncmp(reply, "OKAY", 4) &&
 				    received == expected) {
 					downloading = false;
-				*staged = true;
+					staged = true;
 					staged_deadline = monotonic_ms() +
 						limits->staged_ms;
-					*staged_deadline_arg = staged_deadline;
 					continue;
 				}
 			}
@@ -457,9 +453,8 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 				break;
 			}
 			downloading = false;
-			*staged = true;
+			staged = true;
 			staged_deadline = monotonic_ms() + limits->staged_ms;
-			*staged_deadline_arg = staged_deadline;
 			continue;
 		}
 		if (length >= sizeof(command)) {
@@ -471,13 +466,12 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 			break;
 		memcpy(command, buffer, (size_t)length);
 		command[length] = 0;
-		if (*staged && strncmp(command, "flash:", 6) &&
+		if (staged && strncmp(command, "flash:", 6) &&
 		    strcmp(command, "oem install-manifest") &&
 		    strcmp(command, "oem test-abort")) {
 			(void)loopback_discard_bus(client->bus);
-			*staged = false;
+			staged = false;
 			staged_deadline = 0;
-			*staged_deadline_arg = 0;
 		}
 		if (!strncmp(command, "download:", 9) &&
 		    strlen(command) == 17) {
@@ -500,16 +494,17 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 			break;
 		if (!strncmp(command, "flash:", 6) ||
 		    !strcmp(command, "oem install-manifest"))
-			*staged = false;
-		if (!*staged)
+			staged = false;
+		if (!staged)
 			staged_deadline = 0;
-		*staged_deadline_arg = staged_deadline;
 		if (is_download && !strncmp(reply, "DATA", 4)) {
 			downloading = true;
 			received = 0;
 			download_deadline = monotonic_ms() + limits->download_ms;
 		}
 	}
+	if (staged)
+		(void)loopback_discard_bus(client->bus);
 	client->head = client->count = 0;
 	free(buffer);
 	return connection_closed(error) ? 0 : error;
@@ -526,8 +521,6 @@ int install_tcp_loopback_server(int bus, int port, unsigned sessions,
 	struct timeval send_timeout = { .tv_sec = 30 };
 	fastboot_tcp_limits limits = tcp_limits();
 	unsigned served = 0;
-	bool staged = false;
-	uint64_t staged_deadline = 0;
 	int listener, one = 1, error;
 	if (!bind_address || !bind_address[0])
 		bind_address = "127.0.0.1";
@@ -546,28 +539,7 @@ int install_tcp_loopback_server(int bus, int port, unsigned sessions,
 		goto close_listener;
 	}
 	while (!sessions || served < sessions) {
-		struct pollfd wait = { .fd = listener, .events = POLLIN };
-		int fd, ready, timeout = -1;
-		if (staged) {
-			uint64_t now = monotonic_ms();
-			if (now >= staged_deadline) {
-				(void)loopback_discard_bus(bus);
-				staged = false;
-			} else
-				timeout = (int)(staged_deadline - now);
-		}
-		ready = poll(&wait, 1, timeout);
-		if (ready < 0) {
-			if (errno == EINTR) continue;
-			error = errno;
-			break;
-		}
-		if (!ready) {
-			(void)loopback_discard_bus(bus);
-			staged = false;
-			continue;
-		}
-		fd = accept(listener, NULL, NULL);
+		int fd = accept(listener, NULL, NULL);
 		if (fd < 0) {
 			if (errno == EINTR) continue;
 			error = errno;
@@ -589,14 +561,11 @@ int install_tcp_loopback_server(int bus, int port, unsigned sessions,
 			break;
 		}
 		served++;
-		error = serve_connection(fd, client, &staged, &staged_deadline,
-					 &limits);
+		error = serve_connection(fd, client, &limits);
 		close(fd);
 		if (client->subscription >= 0)
 			ipcbus_close(client->subscription);
 		free(client);
-		staged_deadline = staged ?
-			monotonic_ms() + limits.staged_ms : 0;
 		if (stop_path && !access(stop_path, F_OK)) break;
 		if (error) continue;
 	}

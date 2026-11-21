@@ -235,6 +235,16 @@ def wire_stage_open(port, path):
     return sock
 
 
+def wire_flash_sock(sock, partition="system"):
+    wire_send(sock, f"flash:{partition}")
+    return wire_recv(sock)
+
+
+def wire_command_sock(sock, command):
+    wire_send(sock, command)
+    return wire_recv(sock)
+
+
 def wire_stage(port, path):
     sock = wire_stage_open(port, path)
     sock.close()
@@ -245,6 +255,25 @@ def wire_flash(port, partition="system"):
     wire_send(sock, f"flash:{partition}")
     reply = wire_recv(sock)
     sock.close()
+    return reply
+
+
+def wire_manifest(port, path, expect_fail):
+    sock = wire_open(port)
+    data = path.read_bytes()
+    wire_send(sock, f"download:{len(data):08x}")
+    if not wire_recv(sock).startswith("DATA"):
+        raise RuntimeError("manifest download was not accepted")
+    for start in range(0, len(data), 64 << 10):
+        wire_send(sock, data[start:start + (64 << 10)])
+    if not wire_recv(sock).startswith("OKAY"):
+        raise RuntimeError("manifest download was not acknowledged")
+    reply = wire_command_sock(sock, "oem install-manifest")
+    sock.close()
+    if expect_fail and reply.startswith("OKAY"):
+        raise RuntimeError("bad manifest was accepted")
+    if not expect_fail and not reply.startswith("OKAY"):
+        raise RuntimeError(f"good manifest was rejected: {reply}")
     return reply
 
 
@@ -357,10 +386,8 @@ def initial_install_sequence(args, port):
         raise RuntimeError("install-failed did not count a rejected commit")
     if not getvar(args, port, "install-error"):
         raise RuntimeError("install-error did not retain the last failure")
-    fastboot(args, port, "stage", bad_manifest)
-    fastboot(args, port, "oem", "install-manifest", expect=1)
-    fastboot(args, port, "stage", manifest)
-    fastboot(args, port, "oem", "install-manifest")
+    wire_manifest(port, bad_manifest, True)
+    wire_manifest(port, manifest, False)
 
 
 def verify_partition(disk, start, expected):
@@ -501,8 +528,9 @@ def run_limits(args, work):
         wait_listener(port)
         initial_install_sequence(args, port)
         if not args.skip_abort:
-            wire_stage(port, images["system"])
-            abort_text = fastboot(args, port, "oem", "test-abort", expect=1)
+            sock = wire_stage_open(port, images["system"])
+            abort_text = wire_command_sock(sock, "oem test-abort")
+            sock.close()
             if "cancel" not in abort_text.lower():
                 raise RuntimeError(
                     f"bridge Abort did not cancel the pending request: {abort_text}"
@@ -511,35 +539,46 @@ def run_limits(args, work):
                 raise RuntimeError("bridge Abort left daemon staging alive")
             if wire_flash(port).startswith("OKAY"):
                 raise RuntimeError("bridge Abort left the kernel image ready")
-            fastboot(args, port, "stage", manifest)
-            fastboot(args, port, "oem", "install-manifest")
+            wire_manifest(port, manifest, False)
 
         wire_stage(port, images["system"])
         idle = wire_open(port)
-        time.sleep(1.6)
-        wire_send(idle, "flash:system")
+        time.sleep(0.3)
         try:
-            idle_reply = wire_recv(idle)
+            idle_reply = wire_command_sock(idle, "flash:system")
         except (RuntimeError, OSError):
             idle_reply = ""
         idle.close()
         if idle_reply.startswith("OKAY"):
-            raise RuntimeError("cross-connection staging bypassed expiry")
+            raise RuntimeError("cross-connection staging was accepted")
+
+        wire_stage(port, images["system"])
+        for _ in range(3):
+            idle = wire_open(port)
+            time.sleep(0.2)
+            idle.close()
+        try:
+            repeat_reply = wire_flash(port)
+        except (RuntimeError, OSError):
+            repeat_reply = ""
+        if repeat_reply.startswith("OKAY"):
+            raise RuntimeError("repeated reconnects extended staging")
 
         held = wire_stage_open(port, images["system"])
         time.sleep(1.6)
-        wire_send(held, "flash:system")
         try:
-            held_reply = wire_recv(held)
+            held_reply = wire_command_sock(held, "flash:system")
         except (RuntimeError, OSError):
             held_reply = ""
         held.close()
         if held_reply.startswith("OKAY"):
             raise RuntimeError("active-connection staging bypassed expiry")
 
-        wire_stage(port, images["system"])
-        if not wire_flash(port).startswith("OKAY"):
-            raise RuntimeError("staged image was not flashable before expiry")
+        sock = wire_stage_open(port, images["system"])
+        success = wire_flash_sock(sock)
+        sock.close()
+        if not success.startswith("OKAY"):
+            raise RuntimeError(f"same-connection staging failed: {success}")
         verify_partition(disk, 2048, images["system"].read_bytes())
 
         sock = wire_open(port)
@@ -558,13 +597,6 @@ def run_limits(args, work):
         if "0.4" not in fastboot(args, port, "getvar", "version", timeout=3):
             raise RuntimeError("listener was lost after a stalled download")
         sock.close()
-
-        wire_stage(port, images["system"])
-        time.sleep(1.6)
-        failed = wire_flash(port)
-        if not failed.startswith("FAIL"):
-            raise RuntimeError(f"expired staging was still flashable: {failed}")
-        verify_partition(disk, 2048, images["system"].read_bytes())
         fastboot(args, port, "oem", "done")
     finally:
         if process.poll() is None:
