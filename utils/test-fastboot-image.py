@@ -516,9 +516,9 @@ def run_limits(args, work):
     port = free_port()
     mount = Path(__file__).resolve().parent.parent
     manifest = mount / "tests/fastboot/install.conf"
-    append = ("fastboot_tcp_session_timeout_ms=4000 "
-              "fastboot_tcp_download_timeout_ms=1000 "
-              "fastboot_tcp_staged_timeout_ms=1000")
+    append = ("fastboot_tcp_session_timeout_ms=10000 "
+              "fastboot_tcp_download_timeout_ms=2000 "
+              "fastboot_tcp_staged_timeout_ms=1200")
     process = subprocess.Popen(
         qemu_command(args, disk, log, port, extra_append=append),
         stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT,
@@ -596,8 +596,8 @@ def run_limits(args, work):
         if not wire_recv(sock).startswith("DATA"):
             raise RuntimeError("segmented download was not accepted")
         wire_send(sock, b"x" * 4096)
-        time.sleep(1.6)
-        sock.settimeout(2)
+        time.sleep(2.6)
+        sock.settimeout(3)
         try:
             reply = wire_recv(sock)
         except (RuntimeError, OSError):

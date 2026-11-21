@@ -329,6 +329,7 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 	uint64_t download_deadline = 0;
 	uint64_t staged_deadline = 0;
 	bool staged = false;
+	bool transfer_touched = false;
 	bool downloading = false;
 	int error;
 	if ((error = read_all_until(fd, init, sizeof(init),
@@ -434,11 +435,12 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 					continue;
 				}
 			}
-			if (received < expected || downloading)
+			if (received < expected)
 				continue;
 			reply[0] = 0;
 			error = loopback_reply(client, fd, reply, sizeof(reply),
-					       tcp_wait_ms(session_deadline, 120000));
+					       tcp_wait_ms(session_deadline,
+							   download_deadline));
 			if (error) {
 				(void)loopback_abort(client);
 				break;
@@ -462,14 +464,24 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 			break;
 		}
 		if ((error = read_all_until(fd, buffer, (size_t)length,
-					    tcp_read_deadline(session_deadline, 0))))
+					    tcp_read_deadline(session_deadline,
+							      staged ? staged_deadline : 0))))
 			break;
 		memcpy(command, buffer, (size_t)length);
 		command[length] = 0;
+		if (staged && staged_deadline &&
+		    monotonic_ms() >= staged_deadline) {
+			(void)loopback_discard_bus(client->bus);
+			staged = false;
+			staged_deadline = 0;
+			error = ETIMEDOUT;
+			break;
+		}
 		if (staged && strncmp(command, "flash:", 6) &&
 		    strcmp(command, "oem install-manifest") &&
 		    strcmp(command, "oem test-abort") &&
-		    strcmp(command, "oem test-token")) {
+		    strcmp(command, "oem test-token") &&
+		    strncmp(command, "oem image-sha256", 16)) {
 			(void)loopback_discard_bus(client->bus);
 			staged = false;
 			staged_deadline = 0;
@@ -491,20 +503,34 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 				       tcp_wait_ms(session_deadline,
 						   !strncmp(command, "oem", 3) ?
 						   600000 : 120000));
-		if (error)
-			break;
-		if (!strncmp(command, "flash:", 6) ||
-		    !strcmp(command, "oem install-manifest"))
+		if (error) {
+			if (staged)
+				(void)loopback_discard_bus(client->bus);
 			staged = false;
+			staged_deadline = 0;
+			break;
+		}
+		if (!strncmp(command, "flash:", 6) ||
+		    !strcmp(command, "oem install-manifest")) {
+			transfer_touched = true;
+			if (!strncmp(reply, "OKAY", 4)) {
+				staged = false;
+			} else {
+				(void)loopback_discard_bus(client->bus);
+				staged = false;
+			}
+			transfer_touched = false;
+		}
 		if (!staged)
 			staged_deadline = 0;
 		if (is_download && !strncmp(reply, "DATA", 4)) {
 			downloading = true;
+			transfer_touched = true;
 			received = 0;
 			download_deadline = monotonic_ms() + limits->download_ms;
 		}
 	}
-	if (staged)
+	if (staged || transfer_touched)
 		(void)loopback_discard_bus(client->bus);
 	client->head = client->count = 0;
 	free(buffer);
@@ -564,8 +590,9 @@ int install_tcp_loopback_server(int bus, int port, unsigned sessions,
 		served++;
 		error = serve_connection(fd, client, &limits);
 		close(fd);
-		if (client->subscription >= 0)
+		if (client->subscription >= 0) {
 			ipcbus_close(client->subscription);
+		}
 		free(client);
 		if (stop_path && !access(stop_path, F_OK)) break;
 		if (error) continue;
