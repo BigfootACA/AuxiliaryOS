@@ -16,15 +16,18 @@ forward or reverse stream workers always use the shell account, even while
 new ADB connection also starts with the shell account.
 
 An image built with `CONFIG_AUXINSTALL_ENFORCING=y` accepts only shell,
-exec, and `localabstract:auxinstall` service requests. The device rejects
-reboot, file sync and other forwards before acknowledging their streams.
+exec, and the `localabstract:auxinstall.status.v1` service request. The
+device rejects reboot, file sync and other forwards before acknowledging
+their streams.
 The USB authentication bypass and TCP boot arguments are unavailable in
 that build. Local administrators can configure TCP through the existing
 root-only ipcbus methods. Ordinary builds retain the authenticated ADB
 reboot service and forwarding features.
 
-The installer endpoint is an AF_UNIX stream listener owned by root.
-ADB checks the listener's `SO_PEERCRED` before bridging the stream.
+The installer status endpoint is `AUXINSTALL_STATUS_ENDPOINT` from
+`include/auxinstall/service.h`: an AF_UNIX stream listener owned by root.
+After connecting, ADB checks that listener's `SO_PEERCRED` and closes the
+stream unless its UID is 0.
 The installer must separately check `SO_PEERCRED` on each accepted socket
 and authorize operations for the caller. Device commands that need installer
 privileges connect to the same listener and also verify it is owned by

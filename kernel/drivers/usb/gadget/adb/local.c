@@ -10,6 +10,7 @@
 #include <kernel/net/socket.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <auxinstall/service.h>
 
 static int adb_local_address(const char *destination, socket_address *address)
 {
@@ -61,7 +62,7 @@ static int adb_local_error(adb_session *s, int error)
 	return error;
 }
 
-static int adb_local_check_root(socket *sock)
+static int adb_local_status_owner(socket *sock)
 {
 	struct ucred peer;
 	socklen_t length = sizeof(peer);
@@ -78,7 +79,8 @@ int adb_local_service(adb_session *s)
 	socket_address address = { 0 };
 	file *stream = NULL;
 	socket *sock;
-	bool installer = !strcmp(s->destination, ADB_LOCAL_ABSTRACT ADB_AUXINSTALL_SOCKET);
+	bool status = !strcmp(s->destination,
+			      ADB_LOCAL_ABSTRACT AUXINSTALL_STATUS_ENDPOINT);
 	int r;
 
 	if (!strncmp(s->destination, ADB_LOCAL_RESERVED,
@@ -91,9 +93,9 @@ int adb_local_service(adb_session *s)
 	if (r)
 		return r;
 	sock = socket_from_file(stream);
-	r = socket_connect(sock, &address, installer ? SOCK_NONBLOCK : 0);
-	if (!r && installer)
-		r = adb_local_check_root(sock);
+	r = socket_connect(sock, &address, status ? SOCK_NONBLOCK : 0);
+	if (!r && status)
+		r = adb_local_status_owner(sock);
 	if (!r)
 		r = adb_bridge_stream(s, stream);
 	file_unref(stream);

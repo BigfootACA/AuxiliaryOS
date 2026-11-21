@@ -6,6 +6,7 @@
 #include <kernel/core/log.h>
 #include <kernel/time/timer.h>
 #include <kernel/task/handoff.h>
+#include <auxinstall/service.h>
 #include "adb.h"
 
 static adb_session *adb_find_session(adb_state *state, uint32_t local,
@@ -215,7 +216,7 @@ static int adb_handle_open(adb_state *state, uint32_t remote,
 #ifdef CONFIG_AUXINSTALL_ENFORCING
 	if (strncmp(payload, "shell:", 6) && strncmp(payload, "shell,", 6) &&
 	    strncmp(payload, "exec:", 5) &&
-	    strcmp(payload, ADB_LOCAL_ABSTRACT ADB_AUXINSTALL_SOCKET))
+	    strcmp(payload, ADB_LOCAL_ABSTRACT AUXINSTALL_STATUS_ENDPOINT))
 		return adb_queue_message(state, ADB_COMMAND_CLSE, 0, remote,
 					 NULL, 0);
 #endif

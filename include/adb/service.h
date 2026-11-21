@@ -4,6 +4,5 @@
 
 #define ADB_SHELL_UID 2000
 #define ADB_SHELL_GID 2000
-#define ADB_AUXINSTALL_SOCKET "auxinstall"
 
 #endif
