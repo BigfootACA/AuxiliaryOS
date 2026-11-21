@@ -89,6 +89,10 @@ struct adb_auth_attempt {
 struct adb_state {
 	usb_function *function;
 	usb_request *out_request;
+	usb_request *out_tail;
+	uint8_t *tail_buffer;
+	unsigned out_inflight;
+	bool out_split;
 	usb_request *in_request;
 	usb_endpoint_descriptor out_descriptor;
 	usb_endpoint_descriptor in_descriptor;

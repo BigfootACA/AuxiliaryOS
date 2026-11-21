@@ -364,7 +364,7 @@ static int adb_queue_out(adb_state *state)
 
 	if (!state->configured)
 		return ESHUTDOWN;
-	if (state->out_pending)
+	if (__atomic_load_n(&state->out_pending, __ATOMIC_ACQUIRE))
 		return 0;
 	if (state->rx_received >= ADB_RX_BUFFER_SIZE)
 		return EOVERFLOW;
@@ -373,14 +373,33 @@ static int adb_queue_out(adb_state *state)
 		     ADB_RX_BUFFER_SIZE - state->rx_received);
 	if (state->rx_expected > state->rx_received)
 		length = MAX(length, state->rx_expected - state->rx_received);
-	state->out_request->length = length;
+	size_t tail = length == ADB_MAX_PAYLOAD ? ADB_MAX_PAYLOAD / 2 : 0;
+	state->out_split = tail != 0;
+	state->out_request->length = length - tail;
 	state->out_request->zero = false;
 	state->out_request->short_not_ok = false;
-	state->out_pending = true;
+	__atomic_store_n(&state->out_inflight, tail ? 2 : 1, __ATOMIC_RELEASE);
+	__atomic_store_n(&state->out_pending, true, __ATOMIC_RELEASE);
 	r = usb_ep_queue(state->function->endpoints[0], state->out_request);
-	if (r)
-		state->out_pending = false;
-	return r;
+	if (r) {
+		state->out_split = false;
+		__atomic_store_n(&state->out_inflight, 0, __ATOMIC_RELEASE);
+		__atomic_store_n(&state->out_pending, false, __ATOMIC_RELEASE);
+		return r;
+	}
+	if (tail) {
+		state->out_tail->length = tail;
+		r = usb_ep_queue(state->function->endpoints[0], state->out_tail);
+		if (r) {
+			/* The accepted prefix must retire before retrying its suffix. */
+			state->out_split = false;
+			if (!__atomic_sub_fetch(&state->out_inflight, 1, __ATOMIC_ACQ_REL)) {
+				__atomic_store_n(&state->out_pending, false, __ATOMIC_RELEASE);
+				complete(&state->rx_ready);
+			}
+		}
+	}
+	return 0;
 }
 
 static void adb_out_complete(usb_ep *ep, usb_request *request)
@@ -397,12 +416,14 @@ static void adb_out_complete(usb_ep *ep, usb_request *request)
 	state->out_request_latency_ms = latency;
 	if (latency > state->out_max_request_latency_ms)
 		state->out_max_request_latency_ms = latency;
-	state->out_pending = false;
 	if (state->out_traced < 12U || request->status) {
 		state->out_traced++;
 		adb_trace(state, "out", request->status, request->actual);
 	}
-	complete(&state->rx_ready);
+	if (!__atomic_sub_fetch(&state->out_inflight, 1, __ATOMIC_ACQ_REL)) {
+		__atomic_store_n(&state->out_pending, false, __ATOMIC_RELEASE);
+		complete(&state->rx_ready);
+	}
 }
 
 static void adb_rx_drop(adb_state *state, size_t length)
@@ -600,14 +621,27 @@ static int adb_daemon(void *argument)
 		state->out_completed_ms = 0;
 		if (state->transport_error)
 			adb_connection_reset(state, "transmit failed");
-		if (!state->out_pending && state->out_request->status) {
+		bool pending = __atomic_load_n(&state->out_pending, __ATOMIC_ACQUIRE);
+		if (!pending && state->out_split) {
+			usb_request *first = state->out_request, *tail = state->out_tail;
+			state->out_split = false;
+			if (!first->status && tail->status)
+				first->status = tail->status;
+			if (first->actual > first->length || tail->actual > tail->length)
+				first->status = EOVERFLOW;
+			if (!first->status) {
+				memcpy((uint8_t *)first->buf + first->actual, tail->buf, tail->actual);
+				first->actual += tail->actual;
+			}
+		}
+		if (!pending && state->out_request->status) {
 			if (!state->configured)
 				break;
 			log_warn("ADB receive failed: %s",
 				 strerror(state->out_request->status));
 			state->out_request->status = 0;
 			adb_connection_reset(state, "receive failed");
-		} else if (!state->out_pending &&
+		} else if (!pending &&
 			   state->out_request->actual) {
 			size_t actual = state->out_request->actual;
 
@@ -723,6 +757,8 @@ static int adb_set_configuration(usb_function *function, uint8_t configuration)
 	completion_reinit(&state->rx_ready);
 	state->resync = false;
 	state->out_pending = false;
+	state->out_split = false;
+	state->out_inflight = 0;
 	state->out_traced = 0;
 	state->in_traced = 0;
 	state->out_completed_ms = 0;
@@ -790,6 +826,13 @@ static int adb_bind(usb_function *function)
 	state->out_request = usb_ep_alloc_request(function->endpoints[0]);
 	if (!state->out_request)
 		goto fail;
+	state->out_tail = usb_ep_alloc_request(function->endpoints[0]);
+	state->tail_buffer = memalign(PAGE_SIZE, ADB_MAX_PAYLOAD / 2);
+	if (!state->out_tail || !state->tail_buffer)
+		goto fail;
+	state->out_tail->buf = state->tail_buffer;
+	state->out_tail->complete = adb_out_complete;
+	state->out_tail->context = state;
 	state->in_request = usb_ep_alloc_request(function->endpoints[1]);
 	if (!state->in_request)
 		goto fail;
@@ -808,6 +851,9 @@ fail:
 		usb_ep_free_request(function->endpoints[1], state->in_request);
 	if (state->out_request)
 		usb_ep_free_request(function->endpoints[0], state->out_request);
+	if (state->out_tail)
+		usb_ep_free_request(function->endpoints[0], state->out_tail);
+	free(state->tail_buffer);
 	function->private = NULL;
 	free(state->rx_buffer);
 	free(state);
@@ -828,6 +874,9 @@ static void adb_unbind(usb_function *function)
 		usb_ep_free_request(function->endpoints[1], state->in_request);
 	if (state->out_request)
 		usb_ep_free_request(function->endpoints[0], state->out_request);
+	if (state->out_tail)
+		usb_ep_free_request(function->endpoints[0], state->out_tail);
+	free(state->tail_buffer);
 	function->private = NULL;
 	free(state->rx_buffer);
 	free(state);

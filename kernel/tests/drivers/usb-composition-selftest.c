@@ -721,7 +721,7 @@ static void test_adb_bulk_rate(composition_model*m){
 	usb_function*f=model_function(m,"adb");
 	adb_state*state=f?f->private:NULL;
 	uint8_t*data=malloc(ADB_MAX_PAYLOAD),*copy=malloc(ADB_MAX_PAYLOAD);
-	unsigned frames=0,requests=0;
+	unsigned frames=0,requests=0,overlaps=0;
 	uint64_t start=timer_read_milliseconds(),elapsed;
 	if(!state||!data||!copy)goto done;
 	dwc3_ep*out=dwc3_ep_from_usb(f->endpoints[0]);
@@ -743,6 +743,7 @@ static void test_adb_bulk_rate(composition_model*m){
 		for(size_t n=0;n<ADB_MAX_PAYLOAD;){
 			dwc3_request*r=wait_transfer(m,out);
 			if(!r||!r->request.length)goto done;
+			if(!n&&state->out_tail->queued)overlaps++;
 			size_t count=MIN(r->request.length,ADB_MAX_PAYLOAD-n);
 			if(!finish_transfer(m,out,data+n,count))goto done;
 			n+=count;requests++;
@@ -758,7 +759,8 @@ done:
 	elapsed=timer_read_milliseconds()-start;
 	log_info("ADB bulk OUT loopback: %u MiB, %u payload requests, %llu ms",
 		frames,requests,(unsigned long long)elapsed);
-	check(frames==16&&requests==frames,"receive and verify full WRTE payloads in one request each");
+	check(frames==16&&requests==2*frames&&overlaps,
+		"receive full WRTE payloads in order with overlapping bulk OUT requests");
 	free(copy);free(data);
 }
 
