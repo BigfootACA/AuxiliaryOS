@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <adb/service.h>
+#include <auxinstall/service.h>
 #include <kernel/task/sync.h>
 #include <kernel/task/workqueue.h>
 #include <kernel/ipc/ipcbus.h>

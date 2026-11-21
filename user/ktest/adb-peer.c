@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include<adb/service.h>
+#include<auxinstall/service.h>
 #include<arpa/inet.h>
 #include<errno.h>
 #include<netinet/in.h>
@@ -96,6 +97,10 @@ int adb_peer_test_main(int argc,char**argv){
 	char reply[64];
 	ssize_t n;
 
+	if(argc==2&&!strcmp(argv[1],"endpoint")){
+		puts("ADB_ENDPOINT=" AUXINSTALL_STATUS_ENDPOINT);
+		return 0;
+	}
 	if(argc==2&&!strcmp(argv[1],"check-ids")){
 		uid_t uid,euid,suid;
 		gid_t gid,egid,sgid;

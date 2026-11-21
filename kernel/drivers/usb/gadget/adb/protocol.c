@@ -293,15 +293,10 @@ static int adb_handle_open(adb_state *state, uint32_t remote,
 	s->active = true;
 	s->destination = destination;
 #ifndef CONFIG_AUXINSTALL_ENFORCING
-	s->root = state->root && strncmp(destination, "tcp:", 4) &&
-		  strncmp(destination, ADB_LOCAL_ABSTRACT,
-			  sizeof(ADB_LOCAL_ABSTRACT) - 1U) &&
-		  strncmp(destination, ADB_LOCAL_FILESYSTEM,
-			  sizeof(ADB_LOCAL_FILESYSTEM) - 1U) &&
-		  strncmp(destination, ADB_LOCAL_RESERVED,
-			  sizeof(ADB_LOCAL_RESERVED) - 1U) &&
-		  strncmp(destination, "reverse:", 8) &&
-		  strcmp(destination, "root:") && strcmp(destination, "unroot:");
+	s->root = state->root && (!strncmp(destination, "shell:", 6) ||
+				!strncmp(destination, "shell,", 6) ||
+				!strncmp(destination, "exec:", 5) ||
+				!strcmp(destination, "sync:"));
 #endif
 	spinlock_unlock_irqrestore(&state->tx_lock, flags);
 	s->worker = task_create_kernel_ex("adbd-service", adb_service_worker, s,
