@@ -44,6 +44,7 @@ typedef struct fake_rtc{
 	int enable_error;
 	int disable_error;
 	bool enable_error_once;
+	bool enable_write_then_error_once;
 	int64_t unix_sec;
 	int64_t time_offset;
 	int time_error;
@@ -89,8 +90,15 @@ static int fake_set(void*opaque,bool enabled,int64_t unix_sec,
 		rtc->enable_error_once=false;
 		return EIO;
 	}
+	if(enabled&&rtc->enable_write_then_error_once){
+		rtc->enable_write_then_error_once=false;
+		rtc->enabled=true,rtc->unix_sec=unix_sec;
+		if(generation)rtc->generation=generation;
+		else rtc->generation++;
+		return EIO;
+	}
 	if(enabled&&rtc->enable_error)return rtc->enable_error;
-	rtc->pending=false;
+	if(!enabled)rtc->pending=false;
 	rtc->enabled=enabled,rtc->unix_sec=unix_sec;
 	if(generation)rtc->generation=generation;
 	else if(enabled)rtc->generation++;
@@ -454,9 +462,10 @@ static void test_reprogram_rollback(void){
 	hardware=rtc.unix_sec;
 	rtc.disable_error=EIO;
 	r=alarm_event_for_test(&service,hardware);
-	check(r==EIO&&service.count==0&&service.rtc_armed&&
+	check(r==EIO&&service.count==0&&!service.rtc_armed&&service.rtc_need_reprogram&&
+		!service.rtc_deadline&&!service.rtc_generation&&
 		rtc.enabled&&rtc.unix_sec==hardware,
-		"a failed disarm keeps the old hardware deadline visible");
+		"a failed empty disarm never re-arms the fired alarm");
 	alarmd_service_destroy(&service);
 
 	memset(&rtc,0,sizeof(rtc));
@@ -475,6 +484,24 @@ static void test_reprogram_rollback(void){
 
 	memset(&rtc,0,sizeof(rtc));
 	memset(&service,0,sizeof(service));
+	alarm=(alarmd_alarm){.unix_sec=time(NULL)+60,.name="partial-enable"};
+	check(alarmd_service_init(&service,&config)==0&&alarmd_service_open(&service)==0&&
+		alarmd_service_set(&service,&alarm)==0,
+		"partial enable service arms");
+	(void)service.backend->set_alarm(service.backend_opaque,false,0,0,NULL);
+	service.rtc_armed=false;
+	service.rtc_deadline=0;
+	service.rtc_hw_deadline=0;
+	service.rtc_generation=0;
+	rtc.enable_write_then_error_once=true;
+	r=alarmd_service_clock_changed(&service);
+	check(r==EIO&&service.count==1&&!rtc.enabled&&!service.rtc_armed&&
+		service.rtc_need_reprogram&&!service.rtc_deadline&&!service.rtc_generation,
+		"a partial enable failure is disarmed instead of leaving an orphan");
+	alarmd_service_destroy(&service);
+
+	memset(&rtc,0,sizeof(rtc));
+	memset(&service,0,sizeof(service));
 	alarmd_alarm first={.unix_sec=time(NULL)+60,.name="event-first"};
 	alarmd_alarm second={.unix_sec=time(NULL)+120,.name="event-second"};
 	check(alarmd_service_init(&service,&config)==0&&alarmd_service_open(&service)==0&&
@@ -484,9 +511,9 @@ static void test_reprogram_rollback(void){
 	rtc.time_error=EIO;
 	r=alarm_event_for_test(&service,hardware);
 	check(r==EIO&&service.count==1&&service.alarms[0].unix_sec==second.unix_sec&&
-		service.rtc_armed&&service.rtc_deadline==first.unix_sec&&
-		rtc.enabled&&rtc.unix_sec==hardware,
-		"an alarm event does not claim a next deadline it could not arm");
+		!service.rtc_armed&&service.rtc_need_reprogram&&!service.rtc_deadline&&
+		!rtc.enabled,
+		"an alarm event disarms after failing to arm the next deadline");
 	alarmd_service_destroy(&service);
 }
 
@@ -626,22 +653,22 @@ static void test_rollback_failure_state(void){
 	uint64_t original_id=service.alarms[0].id;
 	rtc.enable_error=EIO;
 	check(alarmd_service_set(&service,&earlier)==EIO&&service.count==1&&
-		service.alarms[0].id==original_id&&rtc.enabled&&rtc.unix_sec==alarm.unix_sec&&
-		service.rtc_armed&&service.rtc_deadline==alarm.unix_sec&&
+		service.alarms[0].id==original_id&&!rtc.enabled&&!service.rtc_armed&&
+		service.rtc_need_reprogram&&!service.rtc_deadline&&
 		alarmd_service_consume_error(&service)==EIO,
-		"failed Set rollback preserves the queue and the armed RTC");
+		"failed Set rollback disables the RTC and marks it for repair");
 	rtc.enable_error=0;
 	check(alarmd_service_step(&service,0)==0&&rtc.enabled&&rtc.unix_sec==alarm.unix_sec&&
 		service.rtc_armed,
-		"idle step keeps the restored RTC armed");
+		"idle step repairs the disarmed RTC");
 	alarmd_alarm later={.unix_sec=alarm.unix_sec+30,.name="later"};
 	check(alarmd_service_set(&service,&later)==0,"second rollback alarm is accepted");
 	rtc.enable_error=EIO;
 	check(alarmd_service_cancel(&service,original_id)==EIO&&service.count==2&&
-		service.alarms[0].id==original_id&&rtc.enabled&&rtc.unix_sec==alarm.unix_sec&&
-		service.rtc_armed&&service.rtc_deadline==alarm.unix_sec&&
+		service.alarms[0].id==original_id&&!rtc.enabled&&!service.rtc_armed&&
+		service.rtc_need_reprogram&&!service.rtc_deadline&&
 		alarmd_service_consume_error(&service)==EIO,
-		"failed Cancel rollback restores the queue and the armed RTC");
+		"failed Cancel rollback disables the RTC and marks it for repair");
 	rtc.enable_error=0;
 	check(alarmd_service_cancel(&service,original_id)==0&&service.count==1,
 		"rollback state alarm remains cancellable");
@@ -924,6 +951,43 @@ static void test_schedule_rules(void){
 		rtc.enabled&&rtc.unix_sec==service.alarms[0].unix_sec,
 		"a cleared pending latch does not fire the next alarm");
 	check(alarmd_service_destroy(&service)==0,"schedule service closes");
+}
+
+static void test_pending_latch_clear(void){
+	fake_rtc rtc={0};
+	alarmd_service service={0};
+	alarmd_service_config config={
+		.path=TEST_VALIDATE_PATH,.backend=&fake_backend,.backend_opaque=&rtc
+	};
+	test_events events={0};
+	int client=ipcbus_create(),watch=-1;
+	alarmd_alarm first={.unix_sec=time(NULL)+60,.name="pending-first"};
+	alarmd_alarm second={.unix_sec=time(NULL)+120,.name="pending-second"};
+	if(!check(client>=0&&!alarmd_service_init(&service,&config)&&
+		!alarmd_service_open(&service),
+		"pending latch service opens"))goto out;
+	watch=alarmd_client_watch(client,config.path,test_event,&events);
+	if(!check(watch>=0&&!alarmd_service_set(&service,&first)&&
+		!alarmd_service_set(&service,&second),
+		"pending latch alarms are armed"))goto out;
+	rtc.pending=true;
+	check(alarmd_service_clock_changed(&service)==0&&service.count==2&&
+		!rtc.pending&&rtc.enabled&&events.count==0,
+		"a clock change clears a stale pending latch");
+	rtc.pending=true;
+	check(alarmd_service_cancel(&service,service.alarms[0].id)==0&&
+		service.count==1&&!rtc.pending&&rtc.enabled&&
+		rtc.unix_sec==second.unix_sec&&events.count==0,
+		"cancel and rearm clear a stale pending latch");
+	alarmd_alarm earlier={.unix_sec=time(NULL)+30,.name="pending-earlier"};
+	rtc.pending=true;
+	check(alarmd_service_set(&service,&earlier)==0&&service.count==2&&
+		!rtc.pending&&rtc.enabled&&rtc.unix_sec==earlier.unix_sec&&events.count==0,
+		"a new earlier alarm clears a stale pending latch");
+out:
+	if(watch>=0)ipcbus_close(watch);
+	if(client>=0)ipcbus_destroy(client);
+	alarmd_service_destroy(&service);
 }
 
 static void test_startup_pipe(void){
@@ -1885,6 +1949,7 @@ int alarmd_selftest_main(int argc,char**argv){
 	test_rtc_backend();
 	test_invalid_requests();
 	test_schedule_rules();
+	test_pending_latch_clear();
 	test_rollback_same_deadline();
 	test_earlier_rollback();
 	test_cancel_transaction();

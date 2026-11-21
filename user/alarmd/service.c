@@ -183,6 +183,7 @@ static int alarmd_rtc_offset(
 typedef struct alarmd_rtc_cache{
 	bool armed;
 	bool need_reprogram;
+	bool hw_unknown;
 	int64_t deadline;
 	int64_t hw_deadline;
 	int64_t offset;
@@ -193,6 +194,7 @@ typedef struct alarmd_rtc_cache{
 static void alarmd_rtc_save(alarmd_service*service,alarmd_rtc_cache*cache){
 	cache->armed=service->rtc_armed;
 	cache->need_reprogram=service->rtc_need_reprogram;
+	cache->hw_unknown=service->rtc_hw_unknown;
 	cache->deadline=service->rtc_deadline;
 	cache->hw_deadline=service->rtc_hw_deadline;
 	cache->offset=service->rtc_offset;
@@ -203,6 +205,7 @@ static void alarmd_rtc_save(alarmd_service*service,alarmd_rtc_cache*cache){
 static void alarmd_rtc_restore(alarmd_service*service,const alarmd_rtc_cache*cache){
 	service->rtc_armed=cache->armed;
 	service->rtc_need_reprogram=cache->need_reprogram;
+	service->rtc_hw_unknown=cache->hw_unknown;
 	service->rtc_deadline=cache->deadline;
 	service->rtc_hw_deadline=cache->hw_deadline;
 	service->rtc_offset=cache->offset;
@@ -210,20 +213,69 @@ static void alarmd_rtc_restore(alarmd_service*service,const alarmd_rtc_cache*cac
 	service->rtc_generation=cache->generation;
 }
 
-static int alarmd_restore_hardware(
+static bool alarmd_cache_in_queue(
 	alarmd_service*service,const alarmd_rtc_cache*cache
 ){
-	if(!cache->armed)return 0;
-	return service->backend->set_alarm(service->backend_opaque,true,
-		cache->hw_deadline,cache->generation,NULL);
+	int64_t now;
+	if(!cache->armed||cache->hw_unknown)return false;
+	if(!alarmd_now_unix(&now)&&cache->deadline<=now)return false;
+	for(size_t index=0;index<service->count;index++)
+		if(service->alarms[index].unix_sec==cache->deadline&&
+			service->alarms[index].sequence==cache->generation)return true;
+	return false;
+}
+
+static void alarmd_rtc_unknown(alarmd_service*service){
+	service->rtc_armed=false;
+	service->rtc_need_reprogram=true;
+	service->rtc_hw_unknown=true;
+	service->rtc_deadline=0;
+	service->rtc_hw_deadline=0;
+	service->rtc_generation=0;
+}
+
+static void alarmd_rtc_disarmed(alarmd_service*service){
+	service->rtc_armed=false;
+	service->rtc_need_reprogram=true;
+	service->rtc_hw_unknown=false;
+	service->rtc_deadline=0;
+	service->rtc_hw_deadline=0;
+	service->rtc_generation=0;
 }
 
 static void alarmd_rtc_clear(alarmd_service*service){
 	service->rtc_armed=false;
 	service->rtc_need_reprogram=false;
+	service->rtc_hw_unknown=false;
 	service->rtc_deadline=0;
 	service->rtc_hw_deadline=0;
 	service->rtc_generation=0;
+}
+
+static int alarmd_rollback(
+	alarmd_service*service,const alarmd_rtc_cache*old,int original_error
+){
+	int first=0,r;
+	if(alarmd_cache_in_queue(service,old)){
+		r=service->backend->set_alarm(service->backend_opaque,true,
+			old->hw_deadline,old->generation,NULL);
+		if(!r){
+			alarmd_rtc_restore(service,old);
+			service->rtc_need_reprogram=true;
+			return original_error;
+		}
+		first=r;
+	}
+	r=service->backend->set_alarm(service->backend_opaque,false,0,0,NULL);
+	if(r){
+		alarmd_rtc_unknown(service);
+		if(!first)first=r;
+		alarmd_service_report_error(service,first);
+		return original_error?:first;
+	}
+	alarmd_rtc_disarmed(service);
+	if(first)alarmd_service_report_error(service,first);
+	return original_error?:first;
 }
 
 static int alarmd_reprogram(alarmd_service*service){
@@ -236,18 +288,19 @@ static int alarmd_reprogram(alarmd_service*service){
 	if(!service->backend||!service->backend->set_alarm)return ENODEV;
 	index=service->count;
 	if(service->count){
-		if((r=alarmd_now_unix(&now)))goto fail;
-		if((r=alarmd_rtc_offset(service,now,&rtc_now,&offset)))goto fail;
+		if((r=alarmd_now_unix(&now)))return alarmd_rollback(service,&old,r);
+		if((r=alarmd_rtc_offset(service,now,&rtc_now,&offset)))
+			return alarmd_rollback(service,&old,r);
 		for(index=0;index<service->count;index++){
 			deadline=service->alarms[index].unix_sec;
 			if(deadline<=now)continue;
 			if(__builtin_add_overflow(deadline,offset,&hardware)){
 				r=ERANGE;
-				goto fail;
+				return alarmd_rollback(service,&old,r);
 			}
 			if(hardware<=rtc_now||hardware>ALARMD_RTC_MAX_SEC){
 				r=ERANGE;
-				goto fail;
+				return alarmd_rollback(service,&old,r);
 			}
 			generation=service->alarms[index].sequence;
 			break;
@@ -255,30 +308,22 @@ static int alarmd_reprogram(alarmd_service*service){
 	}
 	if(index==service->count){
 		r=service->backend->set_alarm(service->backend_opaque,false,0,0,NULL);
-		if(r){
-			(void)alarmd_restore_hardware(service,&old);
-			alarmd_rtc_restore(service,&old);
-			return r;
-		}
+		if(r)return alarmd_rollback(service,&old,r);
 		alarmd_rtc_clear(service);
 		return 0;
 	}
+	r=service->backend->set_alarm(service->backend_opaque,false,0,0,NULL);
+	if(r)return alarmd_rollback(service,&old,r);
 	r=service->backend->set_alarm(service->backend_opaque,true,hardware,
 		generation,&applied);
-	if(r){
-		(void)alarmd_restore_hardware(service,&old);
-		alarmd_rtc_restore(service,&old);
-		return r;
-	}
+	if(r)return alarmd_rollback(service,&old,r);
 	service->rtc_armed=true;
 	service->rtc_need_reprogram=false;
+	service->rtc_hw_unknown=false;
 	service->rtc_deadline=deadline;
 	service->rtc_hw_deadline=hardware;
 	service->rtc_generation=applied?:generation;
 	return 0;
-fail:
-	alarmd_rtc_restore(service,&old);
-	return r;
 }
 
 static int alarmd_restore_earliest(alarmd_service*service,int original_error){
@@ -560,6 +605,7 @@ int alarmd_service_load_state(alarmd_service*service,const char*path){
 	service->next_id=next_id;service->sequence=sequence;
 	service->rtc_armed=false;
 	service->rtc_need_reprogram=false;
+	service->rtc_hw_unknown=false;
 	service->rtc_deadline=0;
 	service->rtc_hw_deadline=0;
 	service->rtc_offset=0;

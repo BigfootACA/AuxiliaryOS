@@ -541,11 +541,21 @@ int rtc_set_alarm(const rtc_alarm*alarm){
 int rtc_alarm_enable(bool enable){
 	rtc_state state;
 	uintn_t flags=spinlock_lock_irqsave(&rtc_lock);
+	int r;
 	state=rtc;
 	spinlock_unlock_irqrestore(&rtc_lock,flags);
 	if(!state.ops.read_time)RET(ENODEV);
 	if(!state.ops.alarm_enable)RET(ENOTSUP);
-	return state.ops.alarm_enable(state.dev,enable);
+	if((r=state.ops.alarm_enable(state.dev,enable)))return r;
+	if(!enable){
+		flags=spinlock_lock_irqsave(&rtc_lock);
+		if(rtc.dev==state.dev){
+			rtc.alarm_generation=0;
+			rtc.alarm_valid=false;
+		}
+		spinlock_unlock_irqrestore(&rtc_lock,flags);
+	}
+	return 0;
 }
 
 void rtc_alarm_notify(device*dev){

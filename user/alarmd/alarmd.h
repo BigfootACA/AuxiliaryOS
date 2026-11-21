@@ -60,6 +60,7 @@ typedef struct alarmd_service{
 	int pending_error;
 	bool rtc_armed;
 	bool rtc_need_reprogram;
+	bool rtc_hw_unknown;
 	int64_t rtc_deadline;
 	int64_t rtc_hw_deadline;
 	int64_t rtc_offset;
