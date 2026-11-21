@@ -23,7 +23,8 @@ Reverse forwarding is controlled with these ADB services.
 * `reverse:forward:<device-spec>;<host-spec>` installs or replaces a rule.
 * `reverse:forward:norebind:<device-spec>;<host-spec>` rejects an existing
   device endpoint with `EEXIST`.
-* `reverse:list-forward` returns one `device-spec host-spec` pair per line.
+* `reverse:list-forward` returns a length-prefixed list with one
+  `(reverse) device-spec host-spec` entry per line.
 * `reverse:killforward:<device-spec>` removes one rule.
 * `reverse:killforward-all` removes all rules.
 

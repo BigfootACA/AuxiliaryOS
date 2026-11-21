@@ -28,9 +28,13 @@ int adb_protocol_authorized(adb_state *state)
 		"ro.product.device=auxiliary;features=shell_v2;";
 	int r = adb_queue_message(state, ADB_COMMAND_CNXN, ADB_PROTOCOL_VERSION,
 				  ADB_MAX_PAYLOAD, banner, sizeof(banner));
+	uintn_t flags;
 
-	if (!r)
+	if (!r) {
+		flags = spinlock_lock_irqsave(&state->tx_lock);
 		state->connected = true;
+		spinlock_unlock_irqrestore(&state->tx_lock, flags);
+	}
 	return r;
 }
 
@@ -177,17 +181,17 @@ void adb_protocol_reset(adb_state *state)
 {
 	uintn_t flags;
 
-	state->connected = false;
 	state->challenge_pending = false;
 	adb_auth_reset(state);
 	flags = spinlock_lock_irqsave(&state->tx_lock);
+	state->connected = false;
+	if (!state->next_local_id)
+		state->next_local_id = 1;
 	for (unsigned int i = 0; i < ADB_MAX_SESSIONS; i++)
 		state->sessions[i].stopped = true;
 	spinlock_unlock_irqrestore(&state->tx_lock, flags);
 	wait_queue_wake_all(&state->changed);
 	(void)adb_reverse_reset(state);
-	if (!state->next_local_id)
-		state->next_local_id = 1;
 }
 
 static int adb_handle_open(adb_state *state, uint32_t remote,
@@ -235,6 +239,7 @@ static int adb_handle_open(adb_state *state, uint32_t remote,
 					 NULL, 0);
 	}
 	memcpy(destination, payload, length);
+	flags = spinlock_lock_irqsave(&state->tx_lock);
 	memzero(s, sizeof(*s));
 	s->state = state;
 	s->remote_id = remote;
@@ -243,6 +248,7 @@ static int adb_handle_open(adb_state *state, uint32_t remote,
 		state->next_local_id = 1;
 	s->active = true;
 	s->destination = destination;
+	spinlock_unlock_irqrestore(&state->tx_lock, flags);
 	s->worker = task_create_kernel_ex("adbd-service", adb_service_worker, s,
 					  TASK_PRIORITY_DEFAULT, false);
 	if (!s->worker) {
@@ -402,9 +408,12 @@ int adb_service_worker(void *argument)
 
 	if (!strncmp(s->destination, "tcp:", 4))
 		r = adb_forward_service(s);
-	else if (!strncmp(s->destination, "localabstract:", 15) ||
-		 !strncmp(s->destination, "localfilesystem:", 17) ||
-		 !strncmp(s->destination, "localreserved:", 14))
+	else if (!strncmp(s->destination, ADB_LOCAL_ABSTRACT,
+			  sizeof(ADB_LOCAL_ABSTRACT) - 1) ||
+		 !strncmp(s->destination, ADB_LOCAL_FILESYSTEM,
+			  sizeof(ADB_LOCAL_FILESYSTEM) - 1) ||
+		 !strncmp(s->destination, ADB_LOCAL_RESERVED,
+			  sizeof(ADB_LOCAL_RESERVED) - 1))
 		r = adb_local_service(s);
 	else if (!strncmp(s->destination, "reverse:", 8))
 		r = adb_reverse_service(s);

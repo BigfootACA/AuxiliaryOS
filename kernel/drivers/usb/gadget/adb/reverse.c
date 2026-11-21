@@ -12,6 +12,7 @@
 #include <kernel/task/handoff.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <sys/un.h>
 
 struct adb_reverse_connection {
@@ -60,9 +61,9 @@ static int adb_reverse_device_address(const char *spec,
 		memcpy(address->data, &in, sizeof(in));
 		return 0;
 	}
-	if (strncmp(spec, "localabstract:", 15))
+	if (strncmp(spec, ADB_LOCAL_ABSTRACT, sizeof(ADB_LOCAL_ABSTRACT) - 1))
 		return ENOTSUP;
-	value = spec + 15;
+	value = spec + sizeof(ADB_LOCAL_ABSTRACT) - 1;
 	length = strlen(value);
 	if (!length || length > UNIX_PATH_MAX - 1U)
 		return EINVAL;
@@ -79,6 +80,11 @@ static int adb_reverse_device_address(const char *spec,
 static int adb_reverse_make_listener(const char *spec, file **out)
 {
 	socket_address address = { 0 };
+	struct timeval timeout = { .tv_usec = 100000 };
+	socket_buffer option = {
+		.address = (uintn_t)&timeout,
+		.length = sizeof(timeout),
+	};
 	file *listener = NULL;
 	socket *sock;
 	int domain, protocol, r;
@@ -92,7 +98,10 @@ static int adb_reverse_make_listener(const char *spec, file **out)
 	if (r)
 		return r;
 	sock = socket_from_file(listener);
-	r = socket_bind(sock, &address);
+	/* AF_UNIX cannot shut down an unconnected listener. */
+	r = socket_setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &option);
+	if (!r)
+		r = socket_bind(sock, &address);
 	if (!r)
 		r = socket_listen(sock, 8);
 	if (r) {
@@ -108,11 +117,11 @@ static int adb_reverse_host_spec_valid(const char *spec)
 	if (!spec || !*spec || strlen(spec) >= ADB_REVERSE_SPEC_SIZE ||
 	    strchr(spec, ';'))
 		return EINVAL;
-	if (!strncmp(spec, "localreserved:", 14))
+	if (!strncmp(spec, ADB_LOCAL_RESERVED, sizeof(ADB_LOCAL_RESERVED) - 1))
 		return ENOTSUP;
 	if (strncmp(spec, "tcp:", 4) &&
-	    strncmp(spec, "localabstract:", 15) &&
-	    strncmp(spec, "localfilesystem:", 17))
+	    strncmp(spec, ADB_LOCAL_ABSTRACT, sizeof(ADB_LOCAL_ABSTRACT) - 1) &&
+	    strncmp(spec, ADB_LOCAL_FILESYSTEM, sizeof(ADB_LOCAL_FILESYSTEM) - 1))
 		return ENOTSUP;
 	return 0;
 }
@@ -138,10 +147,12 @@ static int adb_reverse_connection_worker(void *argument)
 	adb_session *s = conn->session;
 	adb_state *state = conn->state;
 	uintn_t flags;
-	int r = 0;
+	int r;
 
+	r = adb_queue_message(state, ADB_COMMAND_OPEN, s->local_id, 0,
+			      s->destination, strlen(s->destination) + 1U);
 	flags = spinlock_lock_irqsave(&state->tx_lock);
-	while (s->opening && !s->stopped && state->configured &&
+	while (!r && s->opening && !s->stopped && state->configured &&
 	       !state->transport_error) {
 		r = sched_handoff_wait(&state->changed, &state->tx_lock, &flags, 0);
 		if (r)
@@ -196,6 +207,13 @@ static int adb_reverse_alloc_session(adb_state *state, const char *destination,
 		return ENOMEM;
 	}
 	memcpy(copy, destination, strlen(destination) + 1U);
+	flags = spinlock_lock_irqsave(&state->tx_lock);
+	if (!state->connected || !state->configured || state->transport_error) {
+		session->reserved = false;
+		spinlock_unlock_irqrestore(&state->tx_lock, flags);
+		free(copy);
+		return ESHUTDOWN;
+	}
 	memzero(session, sizeof(*session));
 	session->state = state;
 	session->local_id = state->next_local_id++;
@@ -204,6 +222,7 @@ static int adb_reverse_alloc_session(adb_state *state, const char *destination,
 	session->active = true;
 	session->opening = true;
 	session->destination = copy;
+	spinlock_unlock_irqrestore(&state->tx_lock, flags);
 	*result = session;
 	return 0;
 }
@@ -214,7 +233,6 @@ static int adb_reverse_start_connection(struct adb_reverse_connection *conn,
 	adb_state *state = conn->state;
 	adb_session *session;
 	task *worker;
-	size_t length = strlen(destination) + 1U;
 	int r;
 
 	r = adb_reverse_alloc_session(state, destination, &session);
@@ -224,24 +242,12 @@ static int adb_reverse_start_connection(struct adb_reverse_connection *conn,
 	worker = task_create_kernel_ex("adbd-reverse", adb_reverse_connection_worker,
 					      conn, TASK_PRIORITY_DEFAULT, false);
 	if (!worker) {
-		session->active = false;
-		free(session->destination);
-		session->destination = NULL;
+		adb_session_stop(session);
 		return ENOMEM;
 	}
 	session->worker = worker;
-	r = adb_queue_message(state, ADB_COMMAND_OPEN, session->local_id, 0,
-				      destination, length);
-	if (r) {
-		session->stopped = true;
-		session->worker = NULL;
-		task_free(worker);
-		adb_session_stop(session);
-		return r;
-	}
 	r = task_start(worker);
 	if (r) {
-		session->stopped = true;
 		session->worker = NULL;
 		task_free(worker);
 		adb_session_stop(session);
@@ -258,9 +264,12 @@ static int adb_reverse_listener_worker(void *argument)
 	while (adb_reverse_rule_active(rule)) {
 		file *stream = NULL;
 		struct adb_reverse_connection *conn;
+		char host[ADB_REVERSE_SPEC_SIZE];
 		int r;
 
 		r = socket_accept(socket_from_file(rule->listener), 0, NULL, &stream);
+		if (r == EAGAIN)
+			continue;
 		if (r) {
 			if (adb_reverse_rule_active(rule))
 				log_warn("ADB reverse listener failed: %s", strerror(r));
@@ -275,6 +284,7 @@ static int adb_reverse_listener_worker(void *argument)
 		}
 		state->reverse_connections++;
 		rule->connections++;
+		memcpy(host, rule->host, sizeof(host));
 		mutex_unlock(&state->reverse_lock);
 		conn = zalloc(sizeof(*conn));
 		if (!conn) {
@@ -288,7 +298,7 @@ static int adb_reverse_listener_worker(void *argument)
 		conn->state = state;
 		conn->rule = rule;
 		conn->stream = stream;
-		r = adb_reverse_start_connection(conn, rule->host);
+		r = adb_reverse_start_connection(conn, host);
 		if (r) {
 			adb_reverse_connection_done(conn);
 			continue;
@@ -349,11 +359,12 @@ static int adb_reverse_add(struct adb_state *state, const char *device,
 	}
 	mutex_unlock(&state->reverse_lock);
 	if (existing) {
-		if (norebind) {
-			file_unref(listener);
+		if (norebind)
 			return EEXIST;
-		}
-		adb_reverse_stop_rule(existing);
+		(void)mutex_lock_uninterruptible(&state->reverse_lock);
+		memcpy(existing->host, host, strlen(host) + 1U);
+		mutex_unlock(&state->reverse_lock);
+		return 0;
 	}
 	r = adb_reverse_make_listener(device, &listener);
 	if (r)
@@ -422,46 +433,53 @@ static int adb_reverse_kill(struct adb_state *state, const char *device)
 	return 0;
 }
 
-static int adb_reverse_list(struct adb_state *state, adb_session *session)
+static int adb_reverse_list(adb_state *state, char *list, size_t size)
 {
-	char list[ADB_MAX_REVERSE_RULES * ADB_REVERSE_SPEC_SIZE * 2];
 	size_t used = 0;
-	int r = 0;
+	char header[5];
 
-	(void)mutex_lock_uninterruptible(&state->reverse_lock);
 	for (unsigned int i = 0; i < ADB_MAX_REVERSE_RULES; i++) {
 		struct adb_reverse_rule *rule = &state->reverse_rules[i];
 		int length;
 
 		if (!rule->active)
 			continue;
-		length = snprintf(list + used, sizeof(list) - used, "%s %s\n",
-				  rule->device, rule->host);
-		if (length < 0 || (size_t)length >= sizeof(list) - used) {
-			r = EOVERFLOW;
-			break;
-		}
+		length = snprintf(list + 4 + used, size - 4 - used,
+				  "(reverse) %s %s\n", rule->device, rule->host);
+		if (length < 0 || (size_t)length >= size - 4 - used)
+			return -EOVERFLOW;
 		used += (size_t)length;
 	}
-	mutex_unlock(&state->reverse_lock);
-	if (r || !used)
-		return r;
-	return adb_stream_write(session, list, used);
+	snprintf(header, sizeof(header), "%04zx", used);
+	memcpy(list, header, 4);
+	return (int)(used + 4);
 }
 
 static int adb_reverse_reply(adb_session *session, int error)
 {
 	char response[128];
+	const char *reason;
+	size_t count;
 	int length;
 
-	length = snprintf(response, sizeof(response), "%s%s\n",
-			 error ? "FAIL: " : "OKAY", error ? strerror(error) : "");
-	if (length < 0)
+	if (!error)
+		return adb_stream_write(session, "OKAY", 4);
+	reason = strerror(error);
+	count = MIN(strlen(reason), sizeof(response) - 9U);
+	length = snprintf(response, sizeof(response), "FAIL%04zx%.*s",
+			  count, (int)count, reason);
+	if (length != (int)count + 8)
 		return EIO;
 	return adb_stream_write(session, response, (size_t)length);
 }
 
-int adb_reverse_service(adb_session *session)
+static void adb_reverse_clear(adb_state *state)
+{
+	for (unsigned int i = 0; i < ADB_MAX_REVERSE_RULES; i++)
+		adb_reverse_stop_rule(&state->reverse_rules[i]);
+}
+
+static int adb_reverse_command(adb_session *session)
 {
 	adb_state *state = session->state;
 	const char *command = session->destination + 8;
@@ -469,23 +487,18 @@ int adb_reverse_service(adb_session *session)
 	const char *separator;
 	size_t length;
 	bool norebind = false;
-	int r;
 
-	if (!strcmp(command, "list-forward"))
-		return adb_reverse_list(state, session);
 	if (!strcmp(command, "killforward-all")) {
-		(void)adb_reverse_reset(state);
-		return adb_reverse_reply(session, 0);
+		adb_reverse_clear(state);
+		return 0;
 	}
 	if (!strncmp(command, "killforward:", 12)) {
 		if (strlen(command + 12) >= sizeof(device))
-			return adb_reverse_reply(session, EINVAL);
-		memcpy(device, command + 12, strlen(command + 12) + 1U);
-		r = adb_reverse_kill(state, device);
-		return adb_reverse_reply(session, r);
+			return EINVAL;
+		return adb_reverse_kill(state, command + 12);
 	}
 	if (strncmp(command, "forward:", 8))
-		return adb_reverse_reply(session, ENOTSUP);
+		return ENOTSUP;
 	command += 8;
 	if (!strncmp(command, "norebind:", 9)) {
 		norebind = true;
@@ -493,22 +506,62 @@ int adb_reverse_service(adb_session *session)
 	}
 	separator = strchr(command, ';');
 	if (!separator || separator == command || !separator[1])
-		return adb_reverse_reply(session, EINVAL);
+		return EINVAL;
 	length = (size_t)(separator - command);
 	if (length >= sizeof(device) || strlen(separator + 1) >= sizeof(host))
-		return adb_reverse_reply(session, E2BIG);
+		return E2BIG;
 	memcpy(device, command, length);
 	device[length] = 0;
 	memcpy(host, separator + 1, strlen(separator + 1) + 1U);
-	r = adb_reverse_add(state, device, host, norebind);
-	return adb_reverse_reply(session, r);
+	return adb_reverse_add(state, device, host, norebind);
+}
+
+int adb_reverse_service(adb_session *session)
+{
+	adb_state *state = session->state;
+	const size_t size = 5 + ADB_MAX_REVERSE_RULES * (2 * ADB_REVERSE_SPEC_SIZE + 12);
+	char *list = NULL;
+	int r, length = 0;
+
+	r = mutex_lock_uninterruptible(&state->reverse_control);
+	if (r)
+		return r;
+	if (adb_session_stopped(session)) {
+		mutex_unlock(&state->reverse_control);
+		return ESHUTDOWN;
+	}
+	if (!strcmp(session->destination + 8, "list-forward")) {
+		list = malloc(size);
+		length = list ? adb_reverse_list(state, list, size) : -ENOMEM;
+		r = length < 0 ? -length : 0;
+	} else {
+		r = adb_reverse_command(session);
+	}
+	mutex_unlock(&state->reverse_control);
+	r = length > 0 ? adb_stream_write(session, list, (size_t)length) :
+			 adb_reverse_reply(session, r);
+	free(list);
+	return r;
+}
+
+void adb_reverse_init(adb_state *state)
+{
+	mutex_init(&state->reverse_lock, "adbd-reverse");
+	mutex_init(&state->reverse_control, "adbd-reverse-control");
+	for (unsigned int i = 0; i < ADB_MAX_REVERSE_RULES; i++)
+		state->reverse_rules[i].state = state;
 }
 
 int adb_reverse_reset(adb_state *state)
 {
+	int r;
+
 	if (!state)
 		return EINVAL;
-	for (unsigned int i = 0; i < ADB_MAX_REVERSE_RULES; i++)
-		adb_reverse_stop_rule(&state->reverse_rules[i]);
+	r = mutex_lock_uninterruptible(&state->reverse_control);
+	if (r)
+		return r;
+	adb_reverse_clear(state);
+	mutex_unlock(&state->reverse_control);
 	return 0;
 }

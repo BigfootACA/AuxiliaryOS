@@ -18,11 +18,13 @@ static int adb_local_address(const char *destination, socket_address *address)
 	size_t length;
 	bool abstract;
 
-	if (!strncmp(destination, "localabstract:", 15)) {
-		name = destination + 15;
+	if (!strncmp(destination, ADB_LOCAL_ABSTRACT,
+		     sizeof(ADB_LOCAL_ABSTRACT) - 1)) {
+		name = destination + sizeof(ADB_LOCAL_ABSTRACT) - 1;
 		abstract = true;
-	} else if (!strncmp(destination, "localfilesystem:", 17)) {
-		name = destination + 17;
+	} else if (!strncmp(destination, ADB_LOCAL_FILESYSTEM,
+			    sizeof(ADB_LOCAL_FILESYSTEM) - 1)) {
+		name = destination + sizeof(ADB_LOCAL_FILESYSTEM) - 1;
 		abstract = false;
 	} else {
 		return ENOTSUP;
@@ -65,7 +67,8 @@ int adb_local_service(adb_session *s)
 	file *stream = NULL;
 	int r;
 
-	if (!strncmp(s->destination, "localreserved:", 14))
+	if (!strncmp(s->destination, ADB_LOCAL_RESERVED,
+		     sizeof(ADB_LOCAL_RESERVED) - 1))
 		return adb_local_error(s, ENOTSUP);
 	r = adb_local_address(s->destination, &address);
 	if (r)

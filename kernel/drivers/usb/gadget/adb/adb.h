@@ -28,6 +28,9 @@
 #define ADB_MAX_REVERSE_RULES 16U
 #define ADB_MAX_REVERSE_CONNECTIONS 8U
 #define ADB_REVERSE_SPEC_SIZE 108U
+#define ADB_LOCAL_ABSTRACT "localabstract:"
+#define ADB_LOCAL_FILESYSTEM "localfilesystem:"
+#define ADB_LOCAL_RESERVED "localreserved:"
 
 #define ADB_COMMAND_SYNC 0x434e5953U
 #define ADB_COMMAND_CNXN 0x4e584e43U
@@ -131,6 +134,7 @@ struct adb_state {
 	uint64_t auth_deadline;
 	delayed_work auth_timeout;
 	mutex reverse_lock;
+	mutex reverse_control;
 	struct adb_reverse_rule reverse_rules[ADB_MAX_REVERSE_RULES];
 	unsigned int reverse_connections;
 	bool auth_allow;
@@ -215,6 +219,7 @@ int adb_sync_service(adb_session *session);
 int adb_forward_service(adb_session *session);
 int adb_local_service(adb_session *session);
 int adb_reverse_service(adb_session *session);
+void adb_reverse_init(adb_state *state);
 int adb_reverse_reset(adb_state *state);
 int adb_bridge_stream(adb_session *session, struct file *stream);
 int adb_auth_challenge(adb_state *state);
