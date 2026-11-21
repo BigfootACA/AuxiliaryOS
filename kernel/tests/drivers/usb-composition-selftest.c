@@ -762,6 +762,65 @@ done:
 	free(copy);free(data);
 }
 
+struct adb_bulk_writer{
+	adb_session*session;
+	uint8_t*data;
+};
+
+static int adb_bulk_send(void*arg){
+	struct adb_bulk_writer*w=arg;
+	for(unsigned frame=0;frame<16;frame++){
+		w->data[0]=(uint8_t)frame;
+		int r=adb_stream_write(w->session,w->data,ADB_MAX_PAYLOAD);
+		if(r)return r;
+	}
+	return 0;
+}
+
+static void test_adb_bulk_in_rate(composition_model*m){
+	usb_function*f=model_function(m,"adb");
+	adb_state*state=f?f->private:NULL;
+	struct adb_bulk_writer w={.data=malloc(ADB_MAX_PAYLOAD)};
+	uint8_t*expected=malloc(ADB_MAX_PAYLOAD);
+	unsigned frames=0;
+	uint64_t start=timer_read_milliseconds();
+	int result=EIO;
+	if(!state||!w.data||!expected)goto done;
+	w.session=&state->sessions[0];
+	dwc3_ep*out=dwc3_ep_from_usb(f->endpoints[0]);
+	dwc3_ep*in=dwc3_ep_from_usb(f->endpoints[1]);
+	for(size_t i=0;i<ADB_MAX_PAYLOAD;i++)expected[i]=(uint8_t)(i^(i>>7));
+	memcpy(w.data,expected,ADB_MAX_PAYLOAD);
+	adb_message ack={
+		.command=usb_cpu_to_le32(ADB_COMMAND_OKAY),
+		.arg0=usb_cpu_to_le32(w.session->remote_id),
+		.arg1=usb_cpu_to_le32(w.session->local_id),
+		.magic=usb_cpu_to_le32(~ADB_COMMAND_OKAY),
+	};
+	task*writer=task_create_kernel_ex("adb-bulk-write",adb_bulk_send,&w,TASK_PRIORITY_DEFAULT,false);
+	if(!writer)goto done;
+	if(task_start(writer)){task_free(writer);goto done;}
+	start=timer_read_milliseconds();
+	for(;frames<16;frames++){
+		dwc3_request*r=wait_transfer(m,in);
+		if(!r||r->request.length!=sizeof(ack)||usb_get_le32(r->request.buf)!=ADB_COMMAND_WRTE||
+		   usb_get_le32((uint8_t*)r->request.buf+12)!=ADB_MAX_PAYLOAD||
+		   !finish_transfer(m,in,NULL,sizeof(ack)))break;
+		r=wait_transfer(m,in);
+		expected[0]=(uint8_t)frames;
+		if(!r||r->request.length!=ADB_MAX_PAYLOAD||memcmp(r->request.buf,expected,ADB_MAX_PAYLOAD)||
+		   !finish_transfer(m,in,NULL,ADB_MAX_PAYLOAD))break;
+		if(!wait_transfer(m,out)||!finish_transfer(m,out,&ack,sizeof(ack)))break;
+	}
+	if(frames!=16)adb_protocol_reset(state);
+	if(task_join(writer,&result))result=EIO;
+done:
+	log_info("ADB bulk IN loopback: %u MiB, %llu ms",frames,
+		(unsigned long long)(timer_read_milliseconds()-start));
+	check(frames==16&&!result,"send verified WRTE payloads and consume their acknowledgements");
+	free(expected);free(w.data);
+}
+
 static void test_adb_queue_exhaustion(composition_model *m)
 {
 	usb_function *f = model_function(m, "adb");
@@ -1427,6 +1486,7 @@ static int composition_selftest(void){
 	test_adb_cnxn(m, 2);
 	test_adb_cnxn(m, ADB_RX_RECOVERY_LIMIT);
 	test_adb_bulk_rate(m);
+	test_adb_bulk_in_rate(m);
 	test_adb_queue_exhaustion(m);
 	test_adb_initial_rejection(m);
 	test_adb_error_before_wake(m);
