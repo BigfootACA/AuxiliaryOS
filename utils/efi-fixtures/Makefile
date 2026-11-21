@@ -27,7 +27,7 @@ $(O)/utils/efi-fixtures/vm-provider-exit.c.o: $(TOPDIR)/utils/efi-fixtures/vm-ex
 
 $(O)/utils/efi-fixtures/vm-provider-flood.c.o: $(TOPDIR)/utils/efi-fixtures/vm-exit.c
 	@mkdir -p $(@D)
-	$(CC) $(efi-fixture-flags) -DEFI_VM_PROVIDER_EXIT=1 -DEFI_VM_PROVIDER_CALLS=16 -c $< -o $@
+	$(CC) $(efi-fixture-flags) -DEFI_VM_PROVIDER_EXIT=1 -DEFI_VM_PROVIDER_FLOOD=1 -DEFI_VM_PROVIDER_CALLS=16 -c $< -o $@
 
 $(O)/utils/efi-fixtures/device-path-probe.c.o: $(TOPDIR)/utils/efi-fixtures/device-path-probe.c \
 	$(TOPDIR)/include/efi/protocols/device_path_utils.h $(TOPDIR)/include/efi/protocols/device_path_to_text.h \
