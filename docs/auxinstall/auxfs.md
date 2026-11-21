@@ -24,12 +24,13 @@ Before opening the provider stream or trust store, `auxfs` requires real and
 effective UID/GID 2000, no supplementary groups, no capabilities, and
 `no_new_privs`. It exits if the W-I shell identity is absent.
 
-Plain artifacts are read through provider `OPEN`, `READ` and `CLOSE`. When the
-manifest carries plain chunk hashes, the complete 1 MiB chunk is fetched and
-hashed before any requested bytes are returned. When it carries an `AUXHTREE1`
-reference, auxfs first fetches the complete tree at file open, checks its
-header and Merkle root, then fetches and authenticates every complete leaf
-before returning bytes. A digest mismatch, malformed tree, failed provider
+Plain artifacts are read through provider `OPEN`, `READ` and `CLOSE`;
+manifest verification does not read artifact data. A plain file without an
+`AUXHTREE1` reference must be at most 1 MiB and is read and hashed
+completely on its first actual data read. A hash-tree file is loaded and
+checked on its first data read, then only the affected complete leaves are
+fetched and authenticated. Chunked artifacts authenticate only the requested
+encrypted chunks. A digest mismatch, malformed tree, failed provider
 operation or invalid authentication returns `EIO`.
 
 Chunked artifacts use the content key unwrapped from the manifest and the

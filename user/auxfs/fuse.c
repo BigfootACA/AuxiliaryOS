@@ -98,9 +98,6 @@ static int open_file(struct auxfs_fuse *fuse, const fuse_in_header *input,
 	if ((request->flags & O_ACCMODE) != O_RDONLY ||
 	    request->flags & (O_CREAT | O_TRUNC | O_APPEND))
 		return reply(fuse, input->unique, EACCES, NULL, 0);
-	result = auxfs_provider_prepare_file(&fuse->provider, file);
-	if (result < 0)
-		return reply(fuse, input->unique, EIO, NULL, 0);
 	result = auxfs_provider_open(&fuse->provider, file->name,
 		file->name_length, &handle, &size);
 	if (result < 0)

@@ -158,54 +158,6 @@ static int open_content_keys(struct auxfs_provider *provider)
 	return 0;
 }
 
-static int verify_cipher_digest(struct auxfs_provider *provider,
-	const struct auxfs_file *file)
-{
-	struct aux_install_sha256 hash;
-	uint8_t actual[AUX_INSTALL_SHA256_SIZE];
-	uint8_t *buffer;
-	uint64_t handle, size, offset = 0;
-	int result = 0, opened;
-
-	opened = auxfs_provider_open(provider, file->name, file->name_length,
-		&handle, &size);
-	if (opened < 0)
-		return -EIO;
-	if (size != file->provider_size) {
-		(void)auxfs_provider_close(provider, handle);
-		return -EIO;
-	}
-	buffer = malloc(AUXFS_READ_LIMIT);
-	if (!buffer) {
-		(void)auxfs_provider_close(provider, handle);
-		return -ENOMEM;
-	}
-	aux_install_sha256_init(&hash);
-	while (offset < file->provider_size) {
-		uint64_t wanted = file->provider_size - offset;
-		uint32_t received;
-
-		if (wanted > AUXFS_READ_LIMIT)
-			wanted = AUXFS_READ_LIMIT;
-		if (auxfs_provider_read(provider, handle, offset, buffer,
-			(uint32_t)wanted, &received) < 0 || !received ||
-			aux_install_sha256_update(&hash, buffer, received) < 0) {
-			result = -EIO;
-			break;
-		}
-		offset += received;
-	}
-	if (!result) {
-		aux_install_sha256_final(&hash, actual);
-		if (memcmp(actual, file->cipher_sha256, sizeof(actual)))
-			result = -EIO;
-	}
-	free(buffer);
-	if (auxfs_provider_close(provider, handle) < 0 && !result)
-		result = -EIO;
-	return result;
-}
-
 static bool digest_matches(const uint8_t *data, size_t size,
 	const uint8_t expected[AUX_INSTALL_SHA256_SIZE])
 {
@@ -217,6 +169,26 @@ static bool digest_matches(const uint8_t *data, size_t size,
 		return false;
 	aux_install_sha256_final(&hash, digest);
 	return !memcmp(digest, expected, sizeof(digest));
+}
+
+static const struct auxfs_file *hashtree_parent(
+	const struct auxfs_provider *provider, const struct auxfs_file *file)
+{
+	if (!provider || !file || file->manifest_artifact.role !=
+		AUX_INSTALL_ROLE_HASH_TREE)
+		return NULL;
+	for (size_t index = 0; index < provider->catalog.count; index++) {
+		const struct auxfs_file *parent = &provider->catalog.files[index];
+
+		if (parent == file || parent->kind != AUXFS_FILE_PLAIN ||
+			!parent->manifest_artifact.hashtree.name.data ||
+			parent->manifest_artifact.hashtree.name.size != file->name_length ||
+			memcmp(parent->manifest_artifact.hashtree.name.data, file->name,
+				file->name_length))
+			continue;
+		return parent;
+	}
+	return NULL;
 }
 
 int auxfs_provider_prepare_file(struct auxfs_provider *provider,
@@ -246,6 +218,7 @@ int auxfs_provider_prepare_file(struct auxfs_provider *provider,
 		file->manifest_artifact.hashtree.name.size);
 	if (!tree_file || tree_file == file ||
 		tree_file->kind != AUXFS_FILE_PLAIN || !tree_file->manifest_ready ||
+		tree_file->manifest_artifact.role != AUX_INSTALL_ROLE_HASH_TREE ||
 		tree_file->plain_size != tree_size ||
 		tree_file->provider_size != tree_size ||
 		tree_file->manifest_artifact.hashtree.name.data)
@@ -478,8 +451,8 @@ int auxfs_provider_read(struct auxfs_provider *provider, uint64_t handle,
 		}
 		if (header.type == AUX_PROVIDER_ERROR) {
 			result = provider_error(&header, response);
-			if (result == -EPROTO)
-				provider_dead(provider);
+			if (result == -EIO || result == -EPROTO)
+				result = provider_dead(provider);
 			goto fail;
 		}
 		if (header.type != AUX_PROVIDER_READ_REPLY ||
@@ -492,10 +465,12 @@ int auxfs_provider_read(struct auxfs_provider *provider, uint64_t handle,
 		if (complete)
 			break;
 	}
+	if (total != length) {
+		result = provider_dead(provider);
+		goto fail;
+	}
 	memcpy(buffer, staging, total);
 	free(response);
-	if (total != length)
-		return provider_dead(provider);
 	free(staging);
 	*received = (uint32_t)total;
 	return 0;
@@ -658,6 +633,25 @@ chunk_fail:
 	}
 	if (file->kind != AUXFS_FILE_PLAIN)
 		return -EIO;
+	if (file->manifest_artifact.role == AUX_INSTALL_ROLE_HASH_TREE) {
+		const struct auxfs_file *parent = hashtree_parent(provider, file);
+
+		if (!parent || !parent->manifest_ready)
+			return provider_dead(provider);
+		if (!parent->hashtree_ready) {
+			int result = auxfs_provider_prepare_file(provider, parent);
+
+			if (result < 0)
+				return result;
+		}
+		if (!parent->hashtree_data || parent->hashtree_size != file->plain_size ||
+			offset > parent->hashtree_size ||
+			length > parent->hashtree_size - offset)
+			return provider_dead(provider);
+		memcpy(buffer, parent->hashtree_data + offset, length);
+		*received = length;
+		return 0;
+	}
 	if (file->hashtree_ready) {
 		uint64_t end = offset + length;
 		uint64_t current = offset;
@@ -696,8 +690,7 @@ tree_fail:
 		return provider_dead(provider);
 	}
 	if (!file->manifest_ready || !file->manifest_artifact.plain_chunk_count)
-		return auxfs_provider_read(provider, handle, offset, buffer, length,
-			received);
+		return provider_dead(provider);
 	{
 		uint64_t end = offset + length;
 		uint64_t current = offset;
@@ -828,8 +821,10 @@ int auxfs_provider_verify_manifest(struct auxfs_provider *provider,
 			    memcmp(artifact.cipher_sha256, file->cipher_sha256,
 				AUX_INSTALL_SHA256_SIZE))
 				return provider_dead(provider);
-			if (!artifact.hashtree.name.data &&
-			    verify_cipher_digest(provider, file) < 0)
+			if (artifact.encoding == AUX_INSTALL_PLAIN &&
+			    artifact.role != AUX_INSTALL_ROLE_HASH_TREE &&
+			    !artifact.hashtree.name.data &&
+			    artifact.plain_size > AUX_INSTALL_CHUNK_SIZE)
 				return provider_dead(provider);
 			memcpy(file->artifact_id, artifact.artifact_id,
 				sizeof(file->artifact_id));
@@ -857,6 +852,7 @@ int auxfs_provider_verify_manifest(struct auxfs_provider *provider,
 			(const char *)file->manifest_artifact.hashtree.name.data,
 			file->manifest_artifact.hashtree.name.size);
 		if (!tree_file || tree_file->kind != AUXFS_FILE_PLAIN ||
+			tree_file->manifest_artifact.role != AUX_INSTALL_ROLE_HASH_TREE ||
 			tree_file->plain_size != tree_size ||
 			tree_file->provider_size != tree_size ||
 			tree_file->manifest_artifact.hashtree.name.data)

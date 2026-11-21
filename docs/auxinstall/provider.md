@@ -123,13 +123,15 @@ manifest file itself is verified as an AUXINSTALL1 envelope before any
 artifact is opened.
 
 For a manifest-authorized file with a hash tree, auxfs loads the complete
-`<filename>.hashtree` artifact of role `hash-tree` through this provider before opening the
-data file for its caller. It verifies the file header, leaf size, leaf
-count and data size against the signed entries, then recomputes the
-Merkle root and compares it to the signed root. Any failure returns EIO.
-For reads, auxfs fetches and verifies each full leaf before exposing
-the requested bytes. A read that crosses leaf boundaries verifies each
-affected leaf, including a short final leaf.
+`<filename>.hashtree` artifact of role `hash-tree` through this provider on
+the first data read. It verifies the file header, leaf size, leaf count and
+data size against the signed entries, then recomputes the Merkle root and
+compares it to the signed root. Any failure returns EIO. For reads, auxfs
+fetches and verifies each full leaf before exposing the requested bytes. A
+read that crosses leaf boundaries verifies each affected leaf, including a
+short final leaf. A plain file without a tree is limited to 1 MiB and is
+hashed in full on its first data read. Chunked files authenticate each
+requested chunk as it is read.
 
 ## Example frames
 
