@@ -118,9 +118,10 @@ the closing brace without LF.
 - A nonempty plain file may append `"hashtree":{"name":"<filename>.hashtree","leaf_size":1048576,"root":"<64 lowercase hex digits>"}`
   after `plain_chunk_sha256`. A file with a tree must have an empty
   `plain_chunk_sha256` array. The named tree is a separate plain artifact
-  with role `hash-tree`, an empty target partition, `partition_bytes` of 0,
-  an empty `partition_sha256`, and an empty `plain_chunk_sha256` array. A
-  hash-tree artifact is exempt from the 1 MiB data-file limit, but its own
+  with role `hash-tree`, an empty target partition and an empty
+  `plain_chunk_sha256` array. Its partition fields follow the non-raw rule:
+  `partition_bytes == plain_size` and `partition_sha256 == image_sha256`.
+  A hash-tree artifact is exempt from the 1 MiB data-file limit, but its own
   plain tree file is limited to 16 MiB inclusive. The tree size is
   `25 + 32 * leaf_count`; a hash tree cannot declare a tree of its own and
   multi-level trees are not supported.
