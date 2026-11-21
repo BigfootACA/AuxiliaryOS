@@ -28,3 +28,15 @@ unknown stored value blocks activation unless the manifest marks that location
 unprotected. Rollback indexes are never written. Chain descriptors are
 validated but do not manufacture an index for the chained image. Its owner
 must verify and read that vbmeta separately.
+
+`abootimg unpack` and `abootimg repack` stream modern boot and vendor boot
+payloads with a 32 KiB copy buffer. Each section is limited to 256 MiB and
+the padded image to 512 MiB. A vendor boot v4 extraction includes a
+`ramdisk-layout.sha256` file that ties the original ramdisk to its table.
+Keep that file with the extraction. Re-extract older vendor boot v4
+directories with multiple ramdisk fragments before repacking. To change the
+v4 ramdisk or table, build a new pair with explicit fragments using `mkbootimg`.
+
+The Android QEMU fixture group uses host `mkbootimg`, `lpmake`, and
+`avbtool` to generate images. It processes them in the guest and checks
+the resulting disk using host `lpdump` and `avbtool`.

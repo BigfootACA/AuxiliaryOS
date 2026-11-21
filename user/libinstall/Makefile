@@ -24,3 +24,10 @@ default-incs += -I$(TOPDIR)/user/libinstall
 ifeq ($(INSTALL_WRITER_TEST_UNALLOCATED),1)
 default-cflags += -DINSTALL_WRITER_TEST_UNALLOCATED
 endif
+
+# Wrap only the writer selftest's I/O, with no test hooks in libinstall.
+$(O)/user/libinstall-writer-selftest.elf: $(O)/user/libinstall/tests/writer-selftest.c.o \
+		$(target-user-libinstall) $(O)/libs/mbedtls/builtin.a
+target-flags-user-libinstall-writer-selftest.elf += \
+	-Wl,--wrap=open,--wrap=fstat,--wrap=ioctl,--wrap=pread,--wrap=pwrite,--wrap=malloc
+target-user += $(O)/user/libinstall-writer-selftest.stripped.elf

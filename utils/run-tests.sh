@@ -660,6 +660,8 @@ group_runs_case(){
 		fi
 	done
 	case "$name" in
+		android-images-*)group_runs_case android-images;;
+		libinstall-writer)group_runs_case libinstall;;
 		pkgd)group_matches_case grant;;
 		ktools-sensor-native|sensor-credential-drop)group_matches_case sensor;;
 		of-api-smp1|of-api-smp4|of-api-*)group_selected of-api;;
@@ -872,6 +874,9 @@ KLOG_QUOTA_DISK="$LOGDIR/klog-logfs-quota.img"
 KLOG_SMALL_QUOTA_DISK="$LOGDIR/klog-logfs-quota-small.img"
 KLOG_FULL_DISK="$LOGDIR/klog-logfs-full.img"
 KLOG_FOREIGN_DISK="$LOGDIR/klog-logfs-foreign-fill.img"
+ANDROID_FIXTURE_DISK="$LOGDIR/android-fixtures.img"
+ANDROID_FIXTURE_ROOT="$LOGDIR/android-fixtures"
+ANDROID_FIXTURE_TOOL="$TOPDIR/user/android-images/tests/fixture-disk.sh"
 
 # ---------------------------------------------------------------- device tree
 #
@@ -1118,6 +1123,7 @@ run_case(){
 		auxinstall|auxinstall-*)memory=512;;
 		efi-configaccess)memory=512;;
 		registry-editor)memory=512;;
+		android-images-fixtures)memory=512;;
 		pkgd)memory=512;;
 		bootmenu|desktop-session)memory=512;;
 		ktools-sensor-native|sensor-credential-drop)memory=512;;
@@ -1301,6 +1307,9 @@ run_case(){
 		extra="$extra -device ufs-lu,bus=ufs0,drive=ufsfull,lun=4"
 		extra="$extra -device ufs-lu,bus=ufs0,drive=ufserr2,lun=5"
 		extra="$extra -device ufs-lu,bus=ufs0,drive=ufsfull2,lun=6"
+	elif [ "$storage" = android-fixtures ];then
+		extra="$extra -drive if=none,file=$ANDROID_FIXTURE_DISK,format=raw,id=androidfixtures"
+		extra="$extra -device virtio-blk-pci,drive=androidfixtures"
 	fi
 	if [ "$name" = gui-app-host ];then
 		extra="$extra -device virtio-tablet-pci"
@@ -3912,6 +3921,33 @@ run_case "camera" 2 yes "loglevel=6 driver_selftest=mtcam kernel_only_test"
 expect_in "camera" "$LOGDIR/camera.log" \
 	'camera self test: [1-9][0-9]* passed, 0 failed' "camera v1 graph and request ring pass"
 
+if group_runs_case android-images-fixtures;then
+	if ! sh "$ANDROID_FIXTURE_TOOL" prepare "$ANDROID_FIXTURE_DISK" "$ANDROID_FIXTURE_ROOT" \
+		>"$LOGDIR/android-fixture-prepare.log" 2>&1;then
+		echo "FAIL: prepare Android image fixtures"
+		cat "$LOGDIR/android-fixture-prepare.log"
+		exit 1
+	fi
+fi
+run_case "android-images-fixtures" 1 yes \
+	"loglevel=6 rdinit=/bin/android-images-fixtures-test poweroff_after_test" android-fixtures
+expect_in "android-images-fixtures" "$LOGDIR/android-images-fixtures.log" \
+	'Android image fixtures: all checks passed' "AOSP boot, super and AVB fixtures work in the guest"
+if group_runs_case android-images-fixtures;then
+	TESTS=$((TESTS+1))
+	if ! sh "$ANDROID_FIXTURE_TOOL" check "$ANDROID_FIXTURE_DISK" "$ANDROID_FIXTURE_ROOT" \
+		>"$LOGDIR/android-fixture-check.log" 2>&1;then
+		echo "FAIL android-images-fixtures: lpdump or avbtool rejected the guest result"
+		tail -30 "$LOGDIR/android-fixture-check.log"
+		FAILURES=$((FAILURES+1))
+	else
+		say '  ok   android-images-fixtures: lpdump and avbtool confirm the guest changes'
+	fi
+fi
+run_case "android-images-abootimg" 1 yes \
+	"loglevel=6 rdinit=/bin/abootimg-selftest poweroff_after_test"
+expect_in "android-images-abootimg" "$LOGDIR/android-images-abootimg.log" \
+	'abootimg selftest: all checks passed' "boot image layout and repack checks pass"
 run_case "android-images-selftest" 1 yes \
 	"loglevel=6 androidboot.slot_suffix=_a rdinit=/bin/android-images-selftest poweroff_after_test"
 expect_in "android-images-selftest" "$LOGDIR/android-images-selftest.log" \
@@ -4605,6 +4641,11 @@ run_case "libinstall" 1 yes "loglevel=6 rdinit=/bin/libinstall-selftest poweroff
 expect_in "libinstall" "$LOGDIR/libinstall.log" \
 	'libinstall selftest: [1-9][0-9]* passed, 0 failed' \
 	'stream measurements and protected-partition policy pass'
+run_case "libinstall-writer" 1 yes \
+	"loglevel=6 rdinit=/bin/libinstall-writer-selftest poweroff_after_test"
+expect_in "libinstall-writer" "$LOGDIR/libinstall-writer.log" \
+	'writer selftest: [1-9][0-9]* passed, 0 failed' \
+	"image writer enforces target ranges and restores bytes after write errors"
 
 run_case "partmgr-live" 1 yes "loglevel=6 rdinit=/bin/partmgr-selftest poweroff_after_test" partmgr
 expect_in "partmgr-live" "$LOGDIR/partmgr-live.log" \

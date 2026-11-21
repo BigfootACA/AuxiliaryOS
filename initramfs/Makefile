@@ -60,6 +60,8 @@ test-programs += libinstall-selftest
 test-programs += bootctrl-selftest
 test-programs += auxslot-selftest
 test-programs += android-images-selftest
+test-programs += libinstall-writer-selftest
+test-programs += android-images-fixtures-test
 test-applets := apphost-input app-launcher-selftest assistive-selftest \
 	abootimg-selftest acpi-selftest adb-peer-test auxinstall-selftest boot-linux-selftest \
 	clipboard-selftest pointer-test-selftest \
@@ -163,6 +165,8 @@ test-initramfs-deps += $(O)/user/scriptd.stripped.elf
 endif
 test-initramfs-deps += $(script-test-sources)
 test-initramfs-deps += $(TOPDIR)/utils/console-scrollback-gui-test.sh
+android-fixture-scripts := $(addprefix $(TOPDIR)/user/android-images/tests/,boot-roundtrip.sh exercise.sh guest-fixtures.sh)
+test-initramfs-deps += $(android-fixture-scripts)
 test-initramfs-deps += $(TOPDIR)/user/vm-host/tests/selftest.yaml
 ifneq ($(filter arm64 x86_64,$(ARCH)),)
 linux-static-tls := $(O)/tests/linux-static/tls-probe
@@ -328,6 +332,8 @@ endif
 	@cp $(O)/user/fsbench-init.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/fsbench-init
 	@cp $(TOPDIR)/utils/console-scrollback-gui-test.sh \
 		$(TEST_INITRAMFS_DIR)/usr/bin/console-scrollback-gui-test
+	@mkdir -p $(TEST_INITRAMFS_DIR)/tests/android-images
+	@cp $(android-fixture-scripts) $(TEST_INITRAMFS_DIR)/tests/android-images/
 	@chmod 0755 $(TEST_INITRAMFS_DIR)/usr/bin/console-scrollback-gui-test
 ifneq ($(linux-static-tls),)
 	@cp $(linux-static-tls) $(TEST_INITRAMFS_DIR)/usr/bin/linux-static-tls

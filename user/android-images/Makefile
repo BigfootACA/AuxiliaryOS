@@ -15,3 +15,9 @@ $(O)/user/android-images-selftest.elf: $(target-user-android-images-selftest) $(
 target-user += $(O)/user/android-images-selftest.stripped.elf
 android-images-selftest: $(O)/user/android-images-selftest.elf
 .PHONY: android-images-selftest
+
+target-user-android-images-fixtures-test += \
+	$(android-images-dir)/tests/guest-fixtures.c.o
+$(O)/user/android-images-fixtures-test.elf: \
+		$(target-user-android-images-fixtures-test)
+target-user += $(O)/user/android-images-fixtures-test.stripped.elf
