@@ -138,6 +138,7 @@ test-initramfs-deps := $(addprefix $(O)/user/,$(addsuffix .stripped.elf,$(test-p
 	$(TOPDIR)/data/icons/lvgl-benchmark.svg
 test-initramfs-deps += $(wildcard $(TOPDIR)/utils/fixtures/qcom-power/*.dts)
 test-initramfs-deps += $(fdt-shape-dtbs)
+test-initramfs-deps += $(TOPDIR)/user/libauxinstall/tests/chunks.aead
 test-initramfs-deps += $(wildcard $(TOPDIR)/tests/extpkg/fixtures/*.zip)
 test-initramfs-deps += $(wildcard $(TOPDIR)/tests/extpkg/fixtures/*.pem)
 test-initramfs-deps += $(TOPDIR)/user/gui/fonts/aux_cjk_gb2312.ttf
@@ -338,6 +339,7 @@ ifneq ($(strip $(ADB_KEYS)),)
 	@chmod 0600 "$(TEST_INITRAMFS_DIR)/etc/adb/adb_keys"
 endif
 	@cp $(O)/kernel/tests/task/smbios-external.dtb $(TEST_INITRAMFS_DIR)/smbios-test.dtb
+	@cp $(TOPDIR)/user/libauxinstall/tests/chunks.aead $(TEST_INITRAMFS_DIR)/auxinstall-chunks.aead
 	@for app in $(test-programs);do cp $(O)/user/$$app.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/$$app;done
 	@cp $(O)/user/coro-selftest.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/coro-selftest-child
 	@cp $(O)/user/fsbench-init.stripped.elf $(TEST_INITRAMFS_DIR)/usr/bin/fsbench-init
