@@ -216,6 +216,7 @@
 #define DWC3_DEPEVT_EPCMDCMPLT            0x07U
 #define DWC3_DEPEVT_STATUS_BUSERR         BIT(0)
 #define DWC3_DEPEVT_STATUS_SHORT          BIT(1)
+#define DWC3_DEPEVT_STATUS_IOC            BIT(2)
 #define DWC3_DEPEVT_STATUS_MISSED_ISOC    BIT(3)
 #define DWC3_DEPEVT_CTRL_DATA             1U
 #define DWC3_DEPEVT_CTRL_STATUS           2U
@@ -312,6 +313,7 @@ struct dwc3_request{
 	size_t transfer_length;
 	unsigned data_trbs;
 	unsigned total_trbs;
+	unsigned first_trb;
 	int completion_status;
 	bool direction_in;
 	bool mapped_owned;
@@ -336,6 +338,7 @@ struct dwc3_ep{
 	unsigned interval;
 	unsigned stream_bits;
 	unsigned resource_index;
+	unsigned next_trb;
 	unsigned frame_number;
 	bool direction_in;
 	bool configured;
@@ -391,6 +394,8 @@ struct dwc3_gadget{
 	uint64_t irq_count;
 	uint64_t event_count_total;
 	uint64_t request_completion_count;
+	uint64_t bounce_bytes;
+	uint64_t bounce_transfers;
 	ipcbus_kproperty*counters_property;
 	char counters_path[IPCBUS_PATH_MAX];
 	dwc3_trb*ep0_trbs;

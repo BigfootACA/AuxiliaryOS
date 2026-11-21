@@ -98,7 +98,7 @@ int dma_iommu_visit_iova(const iommu_domain*domain,device*consumer,
 	for(dma_iommu_page*p=dma_iommu_pages;p;p=p->next){
 		if(p->domain!=domain)continue;
 		if(p->dev==consumer)(*pages)++;
-		if((r=visit(context,p->iova,p->iova+PAGE_SIZE-1U)))break;
+		if(visit&&(r=visit(context,p->iova,p->iova+PAGE_SIZE-1U)))break;
 	}
 	spinlock_unlock_irqrestore(&dma_iommu_lock,flags);
 	return r;

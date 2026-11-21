@@ -73,9 +73,18 @@ dwc3_gadget*dwc3_from_usb_gadget(usb_gadget*gadget){
 
 static int dwc3_counters_read(ipcbus_writer*w,const ipcbus_kread*read,void*priv){
 	dwc3_gadget*g=priv;
+	uint64_t pages=0;
 	(void)read;
 	if(!g||!w)return EINVAL;
 	(void)ipcbus_write_map_begin(w);
+	const iommu_domain*domain=g->dma_dev?iommu_device_domain(g->dma_dev):NULL;
+	if(domain)dma_iommu_visit_iova(domain,g->dma_dev,NULL,NULL,&pages);
+	ipcbus_write_key(w,"iova_bytes");
+	(void)ipcbus_write_int(w,pages*PAGE_SIZE);
+	ipcbus_write_key(w,"bounce_bytes");
+	(void)ipcbus_write_int(w,__atomic_load_n(&g->bounce_bytes,__ATOMIC_RELAXED));
+	ipcbus_write_key(w,"bounce_transfers");
+	(void)ipcbus_write_int(w,__atomic_load_n(&g->bounce_transfers,__ATOMIC_RELAXED));
 	ipcbus_write_key(w,"irq_count");
 	(void)ipcbus_write_int(w,__atomic_load_n(&g->irq_count,__ATOMIC_RELAXED));
 	ipcbus_write_key(w,"event_count");
@@ -177,6 +186,7 @@ int dwc3_free_request_bounce(dwc3_gadget*g,dwc3_request*request){
 	/* A failed DMA retirement must be retried before reusing the buffer. */
 	r=dma_free_coherent_checked(g->dma_dev,request->bounce_size,request->dma_bounce,request->bounce_dma);
 	if(r)return r;
+	__atomic_sub_fetch(&g->bounce_bytes,request->bounce_size,__ATOMIC_RELAXED);
 	request->dma_bounce=NULL;
 	request->bounce_dma=UINT64_MAX;
 	request->bounce_size=0;
@@ -221,17 +231,19 @@ static int dwc3_map_request_bounce(dwc3_gadget*g,dwc3_request*request,dma_direct
 		errno=0;
 		request->dma_bounce=dma_alloc_coherent(g->dma_dev,length,&request->bounce_dma);
 		if(!request->dma_bounce)RET(errno?:ENOMEM);
+		request->bounce_size=round_up(length,PAGE_SIZE);
+		__atomic_add_fetch(&g->bounce_bytes,request->bounce_size,__ATOMIC_RELAXED);
 		if(!dwc3_dma_fits(g,request->bounce_dma,length)){
 			(void)dwc3_free_request_bounce(g,request);
 			RET(EOVERFLOW);
 		}
-		request->bounce_size=round_up(length,PAGE_SIZE);
 	}
 	if(request->direction_in)memcpy(request->dma_bounce,request->request.buf,length);
 	dma_sync_single_for_device(g->dma_dev,request->bounce_dma,length,direction);
 	request->request.dma=request->bounce_dma;
 	request->request.dma_mapped=true;
 	request->using_bounce=true;
+	__atomic_add_fetch(&g->bounce_transfers,1,__ATOMIC_RELAXED);
 	return 0;
 }
 

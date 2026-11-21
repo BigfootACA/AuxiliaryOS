@@ -285,7 +285,7 @@ static void dwc3_normal_endpoint_event(dwc3_gadget*g,unsigned physical,unsigned 
 	dwc3_ep*ep;
 	dwc3_request*done=NULL,*tail=NULL;
 	uintn_t flags;
-	bool fifo=false,unknown=false;
+	bool fifo=false,unknown=false,keep_resource=false;
 	int completion_status=0,r=0;
 	flags=spinlock_lock_irqsave(&g->lock);
 	if(!g->active||g->stopping||physical>=g->num_eps){
@@ -300,9 +300,17 @@ static void dwc3_normal_endpoint_event(dwc3_gadget*g,unsigned physical,unsigned 
 			if ((status & DWC3_DEPEVT_STATUS_BUSERR) &&
 			    dwc3_finite_transfer(ep->type, ep->stream_capable))
 				ep->transfer_fault = true;
-			/* An OUT short event may arrive while later chained TRBs are still owned by hardware. */
-			/* This backend starts one request per resource, so stop it before giving the request back. */
-			if(event==DWC3_DEPEVT_XFERINPROGRESS&&ep->transfer_started&&(r=dwc3_end_transfer_locked(ep,true))!=0)break;
+			if(event==DWC3_DEPEVT_XFERINPROGRESS&&ep->transfer_started){
+				dwc3_request*req=ep->active;
+				dwc3_trb*trb=&ep->trbs[req->first_trb];
+				mem_barrier();
+				keep_resource=ep->type==USB_ENDPOINT_XFER_BULK&&!ep->stream_capable&&
+					(status&DWC3_DEPEVT_STATUS_IOC)&&!ep->transfer_fault&&
+					req->total_trbs==1U&&req->data_trbs==1U&&
+					!(status&(DWC3_DEPEVT_STATUS_SHORT|DWC3_DEPEVT_STATUS_BUSERR))&&
+					!(trb->ctrl&DWC3_TRB_CTRL_HWO)&&!(trb->size&DWC3_TRB_SIZE_MASK);
+				if(!keep_resource&&(r=dwc3_end_transfer_locked(ep,true))!=0)break;
+			}
 			if ((status & DWC3_DEPEVT_STATUS_BUSERR) || ep->transfer_fault)
 				completion_status = EIO;
 			else if(ep->type==USB_ENDPOINT_XFER_ISOC&&(status&DWC3_DEPEVT_STATUS_MISSED_ISOC))completion_status=EXDEV;
@@ -315,8 +323,12 @@ static void dwc3_normal_endpoint_event(dwc3_gadget*g,unsigned physical,unsigned 
 				     dwc3_finite_transfer(ep->type, ep->stream_capable)))
 					completion_status=EREMOTEIO;
 				ep->active=NULL;
-				ep->transfer_started=false;
-				ep->resource_index=0;
+				if(keep_resource)
+					ep->next_trb=(request->first_trb+1U)%DWC3_TRB_USABLE;
+				else{
+					ep->transfer_started=false;
+					ep->resource_index=0;
+				}
 				request->started=false;
 				dwc3_complete_append(&done,&tail,request,completion_status,actual);
 			}

@@ -144,6 +144,10 @@ int dwc3_dep_command_locked(dwc3_ep*ep,uint32_t command,uint32_t parameter0,uint
 		if(saved_phy)dwc3_writel(g,DWC3_GUSB2PHYCFG(0),value&~saved_phy);
 	}
 	if(opcode==DWC3_DEPCMD_STARTTRANSFER||opcode==DWC3_DEPCMD_UPDATETRANSFER)mem_barrier();
+	if(opcode==DWC3_DEPCMD_UPDATETRANSFER&&ep->type==USB_ENDPOINT_XFER_BULK){
+		dwc3_writel(g,DWC3_DEPCMD(ep->physical),command);
+		goto out;
+	}
 	dwc3_writel(g,DWC3_DEPCMDPAR0(ep->physical),parameter0);
 	dwc3_writel(g,DWC3_DEPCMDPAR1(ep->physical),parameter1);
 	dwc3_writel(g,DWC3_DEPCMDPAR2(ep->physical),parameter2);
@@ -226,6 +230,7 @@ int dwc3_start_configuration_locked(dwc3_gadget*g,unsigned index){
 void dwc3_init_trb_ring(dwc3_ep*ep){
 	dwc3_trb*link;
 	if(!ep->trbs)return;
+	ep->next_trb=0;
 	memzero(ep->trbs,sizeof(*ep->trbs)*DWC3_TRB_COUNT);
 	link=&ep->trbs[DWC3_TRB_COUNT-1U];
 	link->bpl=dwc3_dma_low(ep->trbs_dma);
@@ -356,13 +361,18 @@ int dwc3_prepare_request_trbs_locked(dwc3_ep*ep,dwc3_request*request,unsigned fr
 		extra=true;
 	total=data_count+(extra?1U:0U);
 	if(total>DWC3_TRB_USABLE)RET(EMSGSIZE);
-	dwc3_init_trb_ring(ep);
+	if(ep->transfer_started){
+		if(total!=1U||ep->type!=USB_ENDPOINT_XFER_BULK||ep->stream_capable)RET(EINVAL);
+		index=ep->next_trb;
+	}else dwc3_init_trb_ring(ep);
+	request->first_trb=index;
 	for(unsigned i=0;i<data_count;i++){
 		dwc3_trb*trb=&ep->trbs[index];
 		size_t amount=remaining?MIN(remaining,(size_t)DWC3_TRB_SIZE_MASK):0;
 		dma_addr_t dma=request->request.length?request->request.dma+offset:
 			g->bounce_dma;
 		uint32_t control;
+		trb->size=0;
 		if(ep->type==USB_ENDPOINT_XFER_ISOC){
 			control=i?DWC3_TRBCTL_ISOCHRONOUS:
 				DWC3_TRBCTL_ISOCHRONOUS_FIRST|
@@ -430,6 +440,14 @@ int dwc3_start_request_locked(dwc3_ep*ep,dwc3_request*request){
 	}else if(ep->stream_capable)
 		command|=DWC3_DEPCMD_PARAM(request->request.stream_id);
 	request->transfer_length=request->request.length;
+	if(ep->transfer_started){
+		/* Keep the live ring for ordinary single-TRB bulk transfers. */
+		if(!request->transfer_length||request->transfer_length>DWC3_TRB_SIZE_MASK||
+		   (!ep->direction_in&&request->transfer_length%ep->desired_packet)||
+		   (ep->direction_in&&request->request.zero&&!(request->transfer_length%ep->desired_packet)))
+			return dwc3_end_transfer_locked(ep,true);
+		command=DWC3_DEPCMD_UPDATETRANSFER|DWC3_DEPCMD_PARAM(ep->resource_index);
+	}
 	if((r=dwc3_prepare_request_trbs_locked(ep,request,frame))!=0)return r;
 	for(unsigned retry=0;;retry++){
 		r=dwc3_dep_command_locked(ep,command,dwc3_dma_high(ep->trbs_dma),dwc3_dma_low(ep->trbs_dma),0);
@@ -439,7 +457,7 @@ int dwc3_start_request_locked(dwc3_ep*ep,dwc3_request*request){
 		dwc3_prepare_request_trbs_locked(ep,request,frame);
 	}
 	if(r){
-		for(unsigned i=0;i<request->total_trbs;i++)ep->trbs[i].ctrl&=
+		for(unsigned i=0;i<request->total_trbs;i++)ep->trbs[request->first_trb+i].ctrl&=
 			~DWC3_TRB_CTRL_HWO;
 		request->data_trbs=request->total_trbs=0;
 		return r;
@@ -466,13 +484,14 @@ size_t dwc3_request_actual_locked(dwc3_ep*ep,dwc3_request*request){
 	mem_barrier();
 	for(unsigned i=0;i<request->data_trbs;i++){
 		size_t original=remaining?MIN(remaining,(size_t)DWC3_TRB_SIZE_MASK):0;
-		size_t residue=ep->trbs[i].size&DWC3_TRB_SIZE_MASK;
+		dwc3_trb*trb=&ep->trbs[request->first_trb+i];
+		size_t residue=trb->size&DWC3_TRB_SIZE_MASK;
 		actual+=original-MIN(original,residue);
 		remaining-=original;
-		ep->trbs[i].ctrl&=~DWC3_TRB_CTRL_HWO;
+		trb->ctrl&=~DWC3_TRB_CTRL_HWO;
 	}
 	for(unsigned i=request->data_trbs;i<request->total_trbs;i++)
-		ep->trbs[i].ctrl&=~DWC3_TRB_CTRL_HWO;
+		ep->trbs[request->first_trb+i].ctrl&=~DWC3_TRB_CTRL_HWO;
 	return MIN(actual,request->request.length);
 }
 

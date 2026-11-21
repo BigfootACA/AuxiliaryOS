@@ -96,9 +96,10 @@ static int dwc3_ep_set_halt_op(usb_ep*usb_ep,bool value){
 			r=EAGAIN;
 			goto out;
 		}
+		if(!ep->active&&ep->transfer_started&&(r=dwc3_end_transfer_locked(ep,true))!=0)goto out;
 		command=DWC3_DEPCMD_SETSTALL;
 	}else{
-		if(ep->active&&(r=dwc3_end_transfer_locked(ep,true))!=0)goto out;
+		if(ep->transfer_started&&(r=dwc3_end_transfer_locked(ep,true))!=0)goto out;
 		if(ep->active){
 			dwc3_request*request=ep->active;
 			ep->active=NULL;

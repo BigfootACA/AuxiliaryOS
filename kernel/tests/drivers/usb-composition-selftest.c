@@ -61,6 +61,7 @@ typedef struct composition_model{
 	uas_host_alt uas_alt,uas_bad;
 	unsigned resets,connects,disconnects;
 	unsigned stalls,halt_acks;
+	unsigned bulk_updates,bulk_stops;
 	bool fail_connect,fail_halt,fail_allocate,wait_request,request_deadlock,watch_disconnect;
 	bool require_end,halt_event,halt_waiting;
 }composition_model;
@@ -112,6 +113,8 @@ static void model_write(dwc3_gadget*g,unsigned offset,uint32_t value){
 	}else if(offset>=DWC3_DEPCMD(0)&&offset<=DWC3_DEPCMD(MODEL_EPS-1)&&
 		(offset-DWC3_DEPCMD(0))%16==0){
 		unsigned command=value&0xfU;
+		if(command==DWC3_DEPCMD_UPDATETRANSFER)m->bulk_updates++;
+		if(command==DWC3_DEPCMD_ENDTRANSFER)m->bulk_stops++;
 		if(command==DWC3_DEPCMD_SETSTALL)m->stalls++;
 		value&=~(DWC3_DEPCMD_CMDACT|(0xfU<<12));
 		if(command==DWC3_DEPCMD_STARTTRANSFER)value=(value&0xffffU)|(1U<<16);
@@ -659,6 +662,61 @@ static bool finish_transfer(composition_model*m,dwc3_ep*ep,const void*data,size_
 		remaining-=done;
 	}
 	return !remaining&&model_event(m,(ep->physical<<1)|(DWC3_DEPEVT_XFERCOMPLETE<<6)|(status<<12));
+}
+
+static void test_bulk_queue(composition_model*m){
+	enum{DEPTH=8,SIZE=256*1024,TRANSFERS=DWC3_TRB_USABLE+5};
+	dwc3_ep*ep=&m->controller.eps[MODEL_EPS-2];
+	usb_endpoint_descriptor desc={
+		.bLength=sizeof(desc),.bDescriptorType=USB_DT_ENDPOINT,
+		.bEndpointAddress=ep->ep.address,.bmAttributes=USB_ENDPOINT_XFER_BULK,
+		.wMaxPacketSize=usb_cpu_to_le16(1024),
+	};
+	usb_request*requests[DEPTH]={0};
+	uint8_t*pattern=malloc(SIZE);
+	unsigned count=0,updates=m->bulk_updates,stops=m->bulk_stops;
+	uint64_t start=timer_read_milliseconds(),elapsed;
+	if(!pattern||usb_ep_enable(&ep->ep,&desc,NULL))goto done;
+	for(unsigned i=0;i<SIZE;i++)pattern[i]=source_byte(i);
+	for(unsigned i=0;i<DEPTH;i++){
+		usb_request*r=requests[i]=usb_ep_alloc_request(&ep->ep);
+		if(!r||!(r->buf=memalign(PAGE_SIZE,SIZE)))goto done;
+		r->length=SIZE;
+		if(usb_ep_queue(&ep->ep,r))goto done;
+	}
+	start=timer_read_milliseconds();
+	for(;count<TRANSFERS;count++){
+		usb_request*r=requests[count%DEPTH];
+		dwc3_request*active=wait_transfer(m,ep);
+		if(!active||&active->request!=r)break;
+		unsigned slot=(m->bulk_updates-updates)%DWC3_TRB_USABLE;
+		dwc3_trb*trb=&ep->trbs[slot];
+		if(!(trb->ctrl&DWC3_TRB_CTRL_HWO)||(trb->size&DWC3_TRB_SIZE_MASK)!=SIZE||
+		   trb->bpl!=dwc3_dma_low(r->dma)||trb->bph!=dwc3_dma_high(r->dma))break;
+		pattern[0]=count;
+		memcpy(r->buf,pattern,SIZE);
+		dma_sync_single_for_device(m->controller.dma_dev,r->dma,SIZE,DMA_TO_DEVICE);
+		trb->size=0;
+		trb->ctrl&=~DWC3_TRB_CTRL_HWO;
+		if(!model_event(m,(ep->physical<<1)|(DWC3_DEPEVT_XFERINPROGRESS<<6)|
+			(DWC3_DEPEVT_STATUS_IOC<<12)))break;
+		if(r->status||r->actual!=SIZE||memcmp(r->buf,pattern,SIZE))break;
+		if(count+DEPTH<TRANSFERS&&usb_ep_queue(&ep->ep,r))break;
+	}
+done:
+	elapsed=timer_read_milliseconds()-start;
+	log_debug("DWC3 bulk OUT loopback: %u bytes, %llu ms, %llu MB/s, %u updates, %u stops",
+		count*SIZE,(unsigned long long)elapsed,
+		(unsigned long long)count*SIZE/MAX(elapsed,1U)/1000,
+		m->bulk_updates-updates,m->bulk_stops-stops);
+	check(count==TRANSFERS&&m->bulk_updates-updates==TRANSFERS-1&&m->bulk_stops==stops,
+		"verify queued bulk data across a ring wrap without stopping between requests");
+	check(!usb_ep_disable(&ep->ep)&&!ep->transfer_started,"retire the idle bulk resource on disable");
+	for(unsigned i=0;i<DEPTH;i++)if(requests[i]){
+		free(requests[i]->buf);
+		usb_ep_free_request(&ep->ep,requests[i]);
+	}
+	free(pattern);
 }
 
 static void test_adb_cnxn(composition_model *m, unsigned int rejections)
@@ -1484,6 +1542,7 @@ static int composition_selftest(void){
 	test_request_timestamp();
 	test_counter_teardown();
 	check(enumerate(m,1),"enumerate ADB through native DWC3 SETUP and status events");
+	test_bulk_queue(m);
 	test_adb_cnxn(m, 1);
 	test_adb_cnxn(m, 2);
 	test_adb_cnxn(m, ADB_RX_RECOVERY_LIMIT);
