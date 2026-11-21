@@ -337,7 +337,10 @@ def check_reverse_no_read(host, port, guest):
 def reverse_client(guest, port, log):
     output = guest.command(
         f"sh -c 'adb-peer-test hold-tcp {port} >{log} 2>&1 & echo $!'")
-    return int(output.splitlines()[-1]), Wait(f"reverse client on port {port}", 10)
+    for line in reversed(output.splitlines()):
+        if line.strip().isdigit():
+            return int(line), Wait(f"reverse client on port {port}", 10)
+    raise AssertionError(f"cannot find reverse client PID in {output!r}")
 
 
 def check_reverse_interrupt(host, port, guest):
