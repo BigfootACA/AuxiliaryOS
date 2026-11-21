@@ -151,6 +151,8 @@ void adb_session_stop(adb_session *s)
 			return;
 		s->worker = NULL;
 	}
+	if (__atomic_load_n(&state->worker_timeout, __ATOMIC_ACQUIRE))
+		return;
 	flags = spinlock_lock_irqsave(&state->tx_lock);
 	s->active = false;
 	spinlock_unlock_irqrestore(&state->tx_lock, flags);
@@ -173,8 +175,8 @@ bool adb_worker_join(adb_state *state, task *worker, const char *name)
 		bool exited;
 
 		sched_lock_acquire();
-		exited = worker->state == TASK_ZOMBIE ||
-			 worker->state == TASK_DEAD;
+		exited = (worker->state == TASK_ZOMBIE ||
+			  worker->state == TASK_DEAD) && !worker->oncpu;
 		sched_lock_release();
 		if (exited)
 			return !task_join(worker, NULL);
@@ -248,14 +250,17 @@ static int adb_handle_open(adb_state *state, uint32_t remote,
 
 		flags = spinlock_lock_irqsave(&state->tx_lock);
 		available = (!candidate->active || candidate->finished) &&
-				    !candidate->reserved;
+				    !candidate->reserved &&
+				    !__atomic_load_n(&state->worker_timeout,
+						     __ATOMIC_ACQUIRE);
 		if (available)
 			candidate->reserved = true;
 
 		spinlock_unlock_irqrestore(&state->tx_lock, flags);
 		if (available) {
 			adb_session_stop(candidate);
-			if (candidate->worker) {
+			if (candidate->worker ||
+			    __atomic_load_n(&state->worker_timeout, __ATOMIC_ACQUIRE)) {
 				flags = spinlock_lock_irqsave(&state->tx_lock);
 				candidate->reserved = false;
 				spinlock_unlock_irqrestore(&state->tx_lock, flags);

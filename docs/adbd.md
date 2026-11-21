@@ -45,7 +45,9 @@ the authenticated transport is lost. Local connects and both bridge
 directions poll the session stop flag, and transport teardown shuts down both
 streams before joining their workers. Worker joins have a five-second upper
 bound; a state that cannot reach it is retained rather than freed under a
-still-running worker.
+still-running worker. Bridge objects are reference counted, so a reader that
+exits after the join deadline releases its stream and buffers without
+leaving the session eligible for reuse.
 
 Reverse forwarding is controlled with these ADB services.
 
@@ -62,7 +64,8 @@ bind the IPv4 loopback address only and reject ports below 1024.  A host
 connection accepted by a reverse listener causes the daemon to send an ADB
 `OPEN` for the configured `host-spec`, then bridges that stream with the
 accepted device socket.  A listener that fails to accept is disabled instead
-of remaining visible without a worker.
+of remaining visible without a worker.  An idle listener waits for socket
+readiness instead of spinning.
 
 Rules belong to one authenticated transport.  A transport reset, USB
 deconfiguration, authentication restart, or gadget reconfiguration closes

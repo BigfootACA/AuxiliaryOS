@@ -11,6 +11,7 @@
 #include <kernel/net/socket.h>
 #include <kernel/task/handoff.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/un.h>
@@ -200,7 +201,9 @@ static int adb_reverse_alloc_session(adb_state *state, const char *destination,
 
 		flags = spinlock_lock_irqsave(&state->tx_lock);
 		available = (!candidate->active || candidate->finished) &&
-				    !candidate->reserved;
+				    !candidate->reserved &&
+				    !__atomic_load_n(&state->worker_timeout,
+						     __ATOMIC_ACQUIRE);
 		if (available)
 			candidate->reserved = true;
 
@@ -208,7 +211,8 @@ static int adb_reverse_alloc_session(adb_state *state, const char *destination,
 		if (!available)
 			continue;
 		adb_session_stop(candidate);
-		if (candidate->worker) {
+		if (candidate->worker ||
+		    __atomic_load_n(&state->worker_timeout, __ATOMIC_ACQUIRE)) {
 			flags = spinlock_lock_irqsave(&state->tx_lock);
 			candidate->reserved = false;
 			spinlock_unlock_irqrestore(&state->tx_lock, flags);
@@ -296,8 +300,13 @@ static int adb_reverse_listener_worker(void *argument)
 #endif
 			r = socket_accept(socket_from_file(rule->listener),
 					  SOCK_NONBLOCK, NULL, &stream);
-		if (r == EAGAIN)
+		if (r == EAGAIN) {
+			uint32_t events = file_poll(rule->listener, NULL);
+
+			if (!(events & (POLLIN | POLLERR | POLLHUP)))
+				task_msleep(ADB_REVERSE_POLL_MS);
 			continue;
+		}
 		if (r) {
 			file *listener = NULL;
 			bool failed = false;

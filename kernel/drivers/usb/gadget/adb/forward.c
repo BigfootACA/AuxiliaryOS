@@ -18,7 +18,20 @@ struct adb_forward {
 	uint8_t adb_buffer[ADB_TX_BUFFER_SIZE];
 	uint8_t net_buffer[ADB_TX_BUFFER_SIZE];
 	bool done;
+	unsigned int refs;
 };
+
+static void adb_forward_put(struct adb_forward *fwd)
+{
+	if (!fwd || __atomic_sub_fetch(&fwd->refs, 1, __ATOMIC_ACQ_REL))
+		return;
+#ifdef CONFIG_SELFTEST
+	__atomic_sub_fetch(&fwd->session->state->forward_count, 1,
+			   __ATOMIC_ACQ_REL);
+#endif
+	file_unref(fwd->stream);
+	free(fwd);
+}
 
 #ifdef CONFIG_SELFTEST
 static unsigned int adb_forward_test_hold_ms;
@@ -152,6 +165,7 @@ static int adb_forward_reader(void *argument)
 			break;
 	}
 	adb_forward_set_done(fwd);
+	adb_forward_put(fwd);
 	return 0;
 }
 
@@ -226,6 +240,7 @@ int adb_bridge_stream(adb_session *s, file *stream)
 	fwd = zalloc(sizeof(*fwd));
 	if (!fwd)
 		return ENOMEM;
+	fwd->refs = 1;
 #ifdef CONFIG_SELFTEST
 	__atomic_add_fetch(&s->state->forward_count, 1, __ATOMIC_ACQ_REL);
 #endif
@@ -239,8 +254,10 @@ int adb_bridge_stream(adb_session *s, file *stream)
 		goto done;
 	}
 	adb_set_shell_identity(fwd->reader);
+	__atomic_add_fetch(&fwd->refs, 1, __ATOMIC_ACQ_REL);
 	r = task_start(fwd->reader);
 	if (r) {
+		__atomic_sub_fetch(&fwd->refs, 1, __ATOMIC_ACQ_REL);
 		task_free(fwd->reader);
 		fwd->reader = NULL;
 		goto done;
@@ -268,17 +285,18 @@ int adb_bridge_stream(adb_session *s, file *stream)
 		r = adb_session_stopped(s) ? ESHUTDOWN : 0;
 	adb_forward_set_done(fwd);
 	(void)socket_shutdown(sock, SHUT_RDWR);
-	if (!adb_worker_join(s->state, fwd->reader, "adbd-fwd-rx"))
+	if (!adb_worker_join(s->state, fwd->reader, "adbd-fwd-rx")) {
+		adb_forward_put(fwd);
 		return ETIMEDOUT;
+	}
 	fwd->reader = NULL;
 done:
-	if (fwd->reader && !adb_worker_join(s->state, fwd->reader, "adbd-fwd-rx"))
+	if (fwd->reader &&
+	    !adb_worker_join(s->state, fwd->reader, "adbd-fwd-rx")) {
+		adb_forward_put(fwd);
 		return ETIMEDOUT;
-#ifdef CONFIG_SELFTEST
-	__atomic_sub_fetch(&s->state->forward_count, 1, __ATOMIC_ACQ_REL);
-#endif
-	file_unref(fwd->stream);
-	free(fwd);
+	}
+	adb_forward_put(fwd);
 	return r;
 }
 
