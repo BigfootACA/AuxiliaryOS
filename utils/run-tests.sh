@@ -318,6 +318,7 @@ group_runs_case(){
 		crypto-user)group_matches_case crypto;;
 		compress-user|compress-kernel|compress-initramfs)group_matches_case compress;;
 		anr-ui-progress)group_matches_case anr-ui;;
+		adb-usb|adb-reboot)group_matches_case adb;;
 		gesture-seat-ownership|gesture2)group_matches_case gesture;;
 		memtestdbg)group_matches_case memtest;;
 		uefi-smp4)group_matches_case uefi;;
