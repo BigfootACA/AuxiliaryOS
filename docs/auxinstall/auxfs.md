@@ -34,12 +34,13 @@ operation or invalid authentication returns `EIO`.
 
 Chunked artifacts use the content key unwrapped from the manifest and the
 `auxinstall` ChaCha20-Poly1305 implementation. Each requested chunk is
-authenticated before bytes are copied to the FUSE reply. The optional
-`--cek-key-fd` argument supplies the device-side CEK wrapping key through an
-inherited descriptor containing exactly 32 bytes; the key is wiped after all
-content keys are opened. `--stage2-key-fd` supplies the stage2 key for sealed
-module artifacts through another inherited 32-byte descriptor. Both
-descriptors are never logged.
+authenticated before bytes are copied to the FUSE reply. The production
+mount proxy supplies the install-bound CEK wrapping key and stage2 key as
+two read-only 32-byte descriptors next to the FUSE descriptor; missing or
+malformed descriptors fail closed. The wrapping key is wiped after all
+content keys are opened, and the stage2 key is wiped when the provider exits.
+The `--cek-key-fd` and `--stage2-key-fd` options exist only in
+`AUXFS_TEST_FIXTURES` builds and are never part of the production command.
 
 Provider EOF and timeout set a permanent dead state. The daemon keeps the
 mount request loop alive so subsequent FUSE reads receive `EIO`; it never

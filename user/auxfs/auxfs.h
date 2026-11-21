@@ -58,6 +58,8 @@ struct auxfs_provider {
 	uint32_t next_request;
 	struct aux_provider_requests requests;
 	int started;
+	uint8_t install_id[AUX_INSTALL_UUID_SIZE];
+	int has_install_id;
 	uint8_t *manifest_data;
 	size_t manifest_size;
 	uint8_t cek_wrap_key[AUX_INSTALL_KEY_SIZE];

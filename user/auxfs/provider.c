@@ -66,6 +66,8 @@ static int provider_dead(struct auxfs_provider *provider)
 	provider->started = -1;
 	aux_provider_requests_cancel(&provider->requests, &provider->wire);
 	provider->next_request = 0;
+	aux_install_wipe(provider->install_id, sizeof(provider->install_id));
+	provider->has_install_id = 0;
 	auxfs_catalog_dead(&provider->catalog);
 	aux_install_wipe(provider->cek_wrap_key, sizeof(provider->cek_wrap_key));
 	provider->has_cek_wrap_key = 0;
@@ -135,6 +137,25 @@ static int provider_error(const struct aux_provider_frame_header *header,
 	case AUX_PROVIDER_E_IO:return -EIO;
 	default:return -EPROTO;
 	}
+}
+
+static int open_content_keys(struct auxfs_provider *provider)
+{
+	if (!provider->has_cek_wrap_key || !provider->has_install_id)
+		return 0;
+	for (size_t index = 0; index < provider->catalog.count; index++) {
+		struct auxfs_file *file = &provider->catalog.files[index];
+
+		if (file->kind != AUXFS_FILE_CHUNKED || file->has_cek)
+			continue;
+		if (!file->manifest_ready ||
+			aux_install_cek_open(file->cek, provider->cek_wrap_key,
+				provider->install_id, file->artifact_id,
+				file->wrapped_cek) != AUX_INSTALL_OK)
+			return provider_dead(provider);
+		file->has_cek = 1;
+	}
+	return 0;
 }
 
 static int verify_cipher_digest(struct auxfs_provider *provider,
@@ -816,14 +837,6 @@ int auxfs_provider_verify_manifest(struct auxfs_provider *provider,
 				sizeof(file->wrapped_cek));
 			file->manifest_artifact = artifact;
 			file->manifest_ready = 1;
-			if (artifact.encoding == AUX_INSTALL_CHUNKED &&
-			    provider->has_cek_wrap_key &&
-			    (aux_install_cek_open(file->cek, provider->cek_wrap_key,
-				manifest.install_id, artifact.artifact_id,
-				artifact.wrapped_cek) != AUX_INSTALL_OK))
-				return provider_dead(provider);
-			if (artifact.encoding == AUX_INSTALL_CHUNKED)
-				file->has_cek = provider->has_cek_wrap_key;
 			found = 1;
 			break;
 		}
@@ -851,9 +864,17 @@ int auxfs_provider_verify_manifest(struct auxfs_provider *provider,
 	}
 	if (manifest.artifact_count != provider->catalog.count - 1)
 		return provider_dead(provider);
+	memcpy(provider->install_id, manifest.install_id,
+		sizeof(provider->install_id));
+	provider->has_install_id = 1;
+	if (open_content_keys(provider) < 0)
+		return -EIO;
 	provider->catalog.enforcing = 1;
-	aux_install_wipe(provider->cek_wrap_key, sizeof(provider->cek_wrap_key));
-	provider->has_cek_wrap_key = 0;
+	if (provider->has_cek_wrap_key) {
+		aux_install_wipe(provider->cek_wrap_key,
+			sizeof(provider->cek_wrap_key));
+		provider->has_cek_wrap_key = 0;
+	}
 	return 0;
 }
 
@@ -864,6 +885,14 @@ int auxfs_provider_set_cek_wrap_key(struct auxfs_provider *provider,
 		return -EINVAL;
 	memcpy(provider->cek_wrap_key, key, AUX_INSTALL_KEY_SIZE);
 	provider->has_cek_wrap_key = 1;
+	if (provider->has_install_id) {
+		int result = open_content_keys(provider);
+
+		aux_install_wipe(provider->cek_wrap_key,
+			sizeof(provider->cek_wrap_key));
+		provider->has_cek_wrap_key = 0;
+		return result;
+	}
 	return 0;
 }
 
@@ -884,9 +913,11 @@ void auxfs_provider_destroy(struct auxfs_provider *provider)
 	auxfs_catalog_dead(&provider->catalog);
 	aux_install_wipe(provider->cek_wrap_key, sizeof(provider->cek_wrap_key));
 	aux_install_wipe(provider->stage2_key, sizeof(provider->stage2_key));
+	aux_install_wipe(provider->install_id, sizeof(provider->install_id));
 	free(provider->manifest_data);
 	provider->manifest_data = NULL;
 	provider->manifest_size = 0;
 	provider->has_cek_wrap_key = 0;
 	provider->has_stage2_key = 0;
+	provider->has_install_id = 0;
 }

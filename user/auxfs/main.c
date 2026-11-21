@@ -10,6 +10,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/prctl.h>
+#include <sys/resource.h>
 #include <unistd.h>
 
 #define AUXFS_TRUST_DIR "/etc/trust.d"
@@ -104,13 +106,18 @@ int main(int argc, char **argv)
 	static struct auxfs_fuse fuse;
 	struct auxfs_trust_store trust_store = { .directory = AUXFS_TRUST_DIR };
 	const char *mountpoint = AUXFS_MOUNTPOINT;
-	uint8_t cek_wrap_key[AUX_INSTALL_KEY_SIZE];
-	uint8_t stage2_key[AUX_INSTALL_KEY_SIZE];
+	uint8_t cek_wrap_key[AUX_INSTALL_KEY_SIZE] = {0};
+	uint8_t stage2_key[AUX_INSTALL_KEY_SIZE] = {0};
 	int cek_key_fd = -1;
 	int stage2_key_fd = -1;
 	int option;
 	int result;
 	uint64_t floor = 0;
+	struct rlimit core = {0};
+
+	if (setrlimit(RLIMIT_CORE, &core) < 0 ||
+		prctl(PR_SET_DUMPABLE, 0UL, 0UL, 0UL, 0UL) < 0)
+		return 1;
 
 	while ((option = getopt_long(argc, argv, "m:k:s:h", options, NULL)) != -1) {
 		if (option == 'm')
@@ -163,12 +170,16 @@ int main(int argc, char **argv)
 		auxfs_provider_destroy(&fuse.provider);
 		return 1;
 	}
-	if (cek_key_fd >= 0 && read_secret_fd(cek_key_fd, cek_wrap_key) < 0) {
-		fprintf(stderr, "auxfs: invalid content-key descriptor\n");
-		auxfs_provider_destroy(&fuse.provider);
-		return 1;
-	}
 	if (cek_key_fd >= 0) {
+		result = read_secret_fd(cek_key_fd, cek_wrap_key);
+		close(cek_key_fd);
+		cek_key_fd = -1;
+		if (result < 0) {
+			fprintf(stderr, "auxfs: invalid content-key descriptor\n");
+			aux_install_wipe(cek_wrap_key, sizeof(cek_wrap_key));
+			auxfs_provider_destroy(&fuse.provider);
+			return 1;
+		}
 		result = auxfs_provider_set_cek_wrap_key(&fuse.provider,
 			cek_wrap_key);
 		aux_install_wipe(cek_wrap_key, sizeof(cek_wrap_key));
@@ -177,13 +188,16 @@ int main(int argc, char **argv)
 			return 1;
 		}
 	}
-	if (stage2_key_fd >= 0 && read_secret_fd(stage2_key_fd, stage2_key) < 0) {
-		fprintf(stderr, "auxfs: invalid stage2-key descriptor\n");
-		aux_install_wipe(stage2_key, sizeof(stage2_key));
-		auxfs_provider_destroy(&fuse.provider);
-		return 1;
-	}
 	if (stage2_key_fd >= 0) {
+		result = read_secret_fd(stage2_key_fd, stage2_key);
+		close(stage2_key_fd);
+		stage2_key_fd = -1;
+		if (result < 0) {
+			fprintf(stderr, "auxfs: invalid stage2-key descriptor\n");
+			aux_install_wipe(stage2_key, sizeof(stage2_key));
+			auxfs_provider_destroy(&fuse.provider);
+			return 1;
+		}
 		result = auxfs_provider_set_stage2_key(&fuse.provider, stage2_key);
 		aux_install_wipe(stage2_key, sizeof(stage2_key));
 		if (result < 0) {
