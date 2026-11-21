@@ -127,12 +127,62 @@ int mkfs_target_validate(int fd,uint64_t start,uint64_t size){
 	return 0;
 }
 
+static bool ext4_power_of(uint32_t value,uint32_t base){
+	if(!value)return false;
+	while(value%base==0)value/=base;
+	return value==1;
+}
+
+static bool ext4_has_super(bool sparse,uint32_t group){
+	return !sparse||group==0||group==1||ext4_power_of(group,3)||
+		ext4_power_of(group,5)||ext4_power_of(group,7);
+}
+
+static int invalidate_ext4_geometry(mkfs_disk*disk,uint64_t block_size,
+uint32_t blocks_per_group,bool sparse){
+	uint64_t blocks,groups,offset;
+	int error;
+	if(!block_size||!blocks_per_group)return EINVAL;
+	blocks=disk->bytes/block_size;
+	groups=div_up(blocks,blocks_per_group);
+	for(uint32_t group=0;group<groups;group++){
+		if(!ext4_has_super(sparse,group))continue;
+		offset=group?((uint64_t)group*blocks_per_group*block_size):1024U;
+		error=mkfs_zero(disk,offset,1024);
+		if(error)return error;
+	}
+	return 0;
+}
+
+static int invalidate_ext4(mkfs_disk*disk){
+	uint8_t super[1024];
+	uint64_t block_size=4096;
+	uint32_t blocks_per_group=32768,ro_compat=1;
+	int error;
+	if(!mkfs_read(disk,1024,super,sizeof(super))&&
+	   get16(super+56)==0xef53U){
+		uint32_t shift=get32(super+24);
+		if(shift<10||shift>16)shift=12;
+		block_size=1024ULL<<shift;
+		if(get32(super+32))blocks_per_group=get32(super+32);
+		ro_compat=get32(super+100);
+	}
+	error=invalidate_ext4_geometry(disk,block_size,blocks_per_group,
+		!!(ro_compat&1U));
+	if(error)return error;
+	if(block_size!=4096||blocks_per_group!=32768)
+		error=invalidate_ext4_geometry(disk,4096,32768,true);
+	if(!error&&(block_size!=4096||blocks_per_group!=1024))
+		error=invalidate_ext4_geometry(disk,4096,1024,true);
+	return error;
+}
+
 int mkfs_invalidate(mkfs_disk*disk,enum mkfs_fs_type filesystem){
 	uint64_t count;
 	int error;
 	if(!disk)return EINVAL;
 	switch(filesystem){
-		case MKFS_FS_EXT4:error=mkfs_zero(disk,1024,1024);break;
+		case MKFS_FS_EXT4:error=invalidate_ext4(disk);break;
 		case MKFS_FS_EXFAT:
 			count=(uint64_t)disk->sector*12U;
 			error=mkfs_zero(disk,0,count);

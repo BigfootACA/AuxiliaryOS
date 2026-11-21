@@ -120,6 +120,15 @@ static int report_error(int error,char*buffer,size_t size){
 	return -error;
 }
 
+static int report_cleanup_error(const char*operation,int error,int cleanup,
+char*buffer,size_t size){
+	if(buffer&&size)
+		snprintf(buffer,size,"%s failed (%s); cleanup failed (%s); "
+			"target may remain mountable",operation,strerror(error),
+			strerror(cleanup));
+	return -EUCLEAN;
+}
+
 int mkfs_format_fd(int fd,const mkfs_format_options*options,
 char*error_buffer,size_t error_buffer_size){
 	mkfs_disk disk={0};
@@ -138,7 +147,11 @@ char*error_buffer,size_t error_buffer_size){
 		}
 	}
 	if(!error&&fsync(fd)<0)error=errno;
-	if(error&&opened&&disk.dirty)(void)mkfs_invalidate(&disk,options->filesystem);
+	if(error&&opened&&disk.dirty){
+		int cleanup=mkfs_invalidate(&disk,options->filesystem);
+		if(cleanup)return report_cleanup_error("format",error,cleanup,
+			error_buffer,error_buffer_size);
+	}
 	return report_error(error,error_buffer,error_buffer_size);
 }
 
@@ -148,10 +161,12 @@ char*error_buffer,size_t error_buffer_size){
 	mkfs_format_options normalized;
 	ext4_grow_geometry geometry={0};
 	const ext4_write_profile*profile=NULL;
+	bool opened=false;
 	int error=validate_options(options,&normalized);
 	options=&normalized;
 	if(!error&&options->filesystem!=MKFS_FS_EXT4)error=EOPNOTSUPP;
 	if(!error)error=open_disk(fd,options,&disk);
+	if(!error)opened=true;
 	if(!error)profile=ext4_profile(options->profile);
 	if(!error)error=mkfs_ext4_growth_geometry(&disk,&geometry);
 	if(!error&&!ext4_write_profile_matches(profile,geometry.compat,
