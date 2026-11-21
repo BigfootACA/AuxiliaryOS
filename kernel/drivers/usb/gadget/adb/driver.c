@@ -210,25 +210,15 @@ void adb_tx_buffers_free(adb_state *state)
 	}
 }
 
-int adb_queue_message(adb_state *state, uint32_t command, uint32_t arg0,
-		      uint32_t arg1, const void *payload, size_t payload_length)
+int adb_send_prepared(adb_state *state, uint32_t command, uint32_t arg0,
+		      uint32_t arg1, const void *payload, size_t payload_length,
+		      uint8_t *copy, uint32_t checksum)
 {
 	adb_tx_frame *frame;
 	unsigned index;
 	bool start;
 	uintn_t flags;
-	uint8_t *copy = NULL, *retired;
-	if (unlikely(!state || payload_length > ADB_MAX_PAYLOAD ||
-		     (!payload && payload_length)))
-		return EINVAL;
-	uint32_t checksum = state->peer_version >= ADB_PROTOCOL_VERSION ? 0 :
-			    adb_checksum(payload, payload_length);
-	if (payload_length > sizeof(frame->small)) {
-		copy = malloc(payload_length);
-		if (!copy)
-			return ENOMEM;
-		memcpy(copy, payload, payload_length);
-	}
+	uint8_t *retired;
 	uint64_t waited = 0;
 	flags = spinlock_lock_irqsave(&state->tx_lock);
 	while (state->tx_count >= ADB_TX_QUEUE_DEPTH && state->configured &&
@@ -279,6 +269,62 @@ int adb_queue_message(adb_state *state, uint32_t command, uint32_t arg0,
 	if (start)
 		adb_queue_prepared_tx(state);
 	return 0;
+}
+
+int adb_queue_message(adb_state *state, uint32_t command, uint32_t local,
+		      uint32_t remote, const void *data, size_t length)
+{
+	uint8_t *copy = NULL;
+
+	if (!state || length > ADB_MAX_PAYLOAD || (!data && length))
+		return EINVAL;
+	uint32_t checksum = state->peer_version >= ADB_PROTOCOL_VERSION ? 0 :
+			    adb_checksum(data, length);
+	if (length > sizeof(state->tx_frames[0].small)) {
+		copy = malloc(length);
+		if (!copy)
+			return ENOMEM;
+		memcpy(copy, data, length);
+	}
+	return adb_send_prepared(state, command, local, remote, data, length, copy, checksum);
+}
+
+int adb_submit_wrte(adb_session *s, const void *data, size_t length)
+{
+	adb_state *state = s->state;
+	uint8_t *copy = malloc(length);
+	if (!copy)
+		return ENOMEM;
+	memcpy(copy, data, length);
+	uint32_t checksum = state->peer_version >= ADB_PROTOCOL_VERSION ? 0 :
+			    adb_checksum(copy, length);
+	uintn_t flags = spinlock_lock_irqsave(&state->tx_lock);
+	int r = 0;
+
+	while (s->next_write && !s->stopped && state->configured && !state->transport_error && !r)
+		r = sched_handoff_wait(&state->changed, &state->tx_lock, &flags, 0);
+	if (r || s->stopped || !state->configured || state->transport_error) {
+		spinlock_unlock_irqrestore(&state->tx_lock, flags);
+		free(copy);
+		return r ? r : ESHUTDOWN;
+	}
+	if (s->waiting_ack) {
+		s->next_write = copy;
+		s->next_length = length;
+		s->next_checksum = checksum;
+		spinlock_unlock_irqrestore(&state->tx_lock, flags);
+		return 0;
+	}
+	s->waiting_ack = true;
+	spinlock_unlock_irqrestore(&state->tx_lock, flags);
+	r = adb_send_prepared(state, ADB_COMMAND_WRTE, s->local_id, s->remote_id,
+			      copy, length, copy, checksum);
+	if (r) {
+		flags = spinlock_lock_irqsave(&state->tx_lock);
+		s->waiting_ack = false;
+		spinlock_unlock_irqrestore(&state->tx_lock, flags);
+	}
+	return r;
 }
 
 static void adb_in_complete(usb_ep *ep, usb_request *request)

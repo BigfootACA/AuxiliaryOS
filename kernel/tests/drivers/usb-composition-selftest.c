@@ -1622,11 +1622,14 @@ static int run_shell_streams(composition_model*m,unsigned count,unsigned bytes){
 	dwc3_ep*in=dwc3_ep_from_usb(f->endpoints[1]),*out=dwc3_ep_from_usb(f->endpoints[0]);
 	struct stream{unsigned device,bytes,frames,max;uint64_t ms;} streams[8]={0};
 	unsigned closed=0;
+	unsigned gaps=0,under_ms=0;
+	uint64_t ack_tick=0,gap_total=0,gap_max=0,frequency=timer_read_freq();
 	uint64_t start=timer_read_milliseconds();
 	for(unsigned i=0;i<count;i++)
 		if(!model_adb_send(m,out,ADB_COMMAND_OPEN,i+1,0,command,strlen(command)+1))return EIO;
 	while(closed<count){
 		dwc3_request*r=wait_transfer(m,in);
+		uint64_t arrival=timer_read_tick();
 		adb_message h;
 		if(!r||r->request.length!=sizeof(h))return EPROTO;
 		memcpy(&h,r->request.buf,sizeof(h));
@@ -1643,17 +1646,24 @@ static int run_shell_streams(composition_model*m,unsigned count,unsigned bytes){
 			continue;
 		}
 		if(cmd!=ADB_COMMAND_WRTE||!len||len>bytes-s->bytes)return EPROTO;
+		if(count==1&&ack_tick&&frequency){
+			uint64_t us=(arrival-ack_tick)*1000000U/frequency;
+			gaps++;under_ms+=us<1000;gap_total+=us;gap_max=MAX(gap_max,us);
+		}
 		r=wait_transfer(m,in);
 		if(!r||r->request.length!=len)return EIO;
 		const uint8_t*data=r->request.buf;
 		for(unsigned i=0;i<len;i++)if(data[i])return EBADMSG;
-		if(!finish_transfer(m,in,NULL,len)||
-		   !model_adb_send(m,out,ADB_COMMAND_OKAY,local,remote,NULL,0))return EIO;
+		if(!finish_transfer(m,in,NULL,len))return EIO;
+		ack_tick=timer_read_tick();
+		if(!model_adb_send(m,out,ADB_COMMAND_OKAY,local,remote,NULL,0))return EIO;
 		s->bytes+=len;s->frames++;s->max=MAX(s->max,len);
 	}
 	for(unsigned i=0;i<count;i++)
 		log_info("ADB exec stream %u: %u bytes in %llu ms, %u WRTE, max %u",i,
 			streams[i].bytes,(unsigned long long)streams[i].ms,streams[i].frames,streams[i].max);
+	if(gaps)log_info("ADB host OKAY to WRTE: %u/%u under 1 ms, mean %llu us, max %llu us",
+		under_ms,gaps,(unsigned long long)(gap_total/gaps),(unsigned long long)gap_max);
 	return 0;
 }
 

@@ -276,9 +276,6 @@ int adb_shell_service(adb_session *s)
 			size_t limit = capacity - (v2 ? 5 : 0);
 			r = file_read(source, out + 5, limit, &got);
 			if (!r && got) {
-				/* The next payload is already in hand when its credit arrives. */
-				if ((r = adb_stream_flush(s)))
-					goto done;
 				while (got < limit) {
 					size_t more = 0;
 					r = file_read(source, out + 5 + got, limit - got, &more);

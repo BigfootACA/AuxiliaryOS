@@ -69,6 +69,9 @@ struct adb_session {
 	bool stopped;
 	bool finished;
 	bool waiting_ack;
+	uint8_t *next_write;
+	size_t next_length;
+	uint32_t next_checksum;
 };
 typedef struct adb_session adb_session;
 
@@ -178,6 +181,10 @@ int adb_stream_read(adb_session *session, void *data, size_t capacity,
 		    size_t *used, bool wait);
 int adb_stream_write(adb_session *session, const void *data, size_t length);
 int adb_stream_submit(adb_session *session, const void *data, size_t length);
+int adb_submit_wrte(adb_session *session, const void *data, size_t length);
+int adb_send_prepared(adb_state *state, uint32_t command, uint32_t local,
+		      uint32_t remote, const void *data, size_t length,
+		      uint8_t *owned, uint32_t checksum);
 int adb_stream_flush(adb_session *session);
 int adb_service_worker(void *argument);
 int adb_shell_service(adb_session *session);

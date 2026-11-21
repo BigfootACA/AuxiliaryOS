@@ -109,30 +109,14 @@ int adb_stream_submit(adb_session *s, const void *buffer, size_t length)
 {
 	adb_state *state = s->state;
 	const uint8_t *data = buffer;
-	uintn_t flags;
 	size_t chunk;
 	int r;
 
 	while (length) {
-		if ((r = adb_stream_flush(s)))
-			return r;
 		chunk = MIN(length, (size_t)state->peer_payload);
-		flags = spinlock_lock_irqsave(&state->tx_lock);
-		if (s->stopped || !state->configured ||
-		    state->transport_error) {
-			spinlock_unlock_irqrestore(&state->tx_lock, flags);
-			return ESHUTDOWN;
-		}
-		s->waiting_ack = true;
-		spinlock_unlock_irqrestore(&state->tx_lock, flags);
-		r = adb_queue_message(state, ADB_COMMAND_WRTE, s->local_id,
-				      s->remote_id, data, chunk);
-		if (r) {
-			flags = spinlock_lock_irqsave(&state->tx_lock);
-			s->waiting_ack = false;
-			spinlock_unlock_irqrestore(&state->tx_lock, flags);
+		r = adb_submit_wrte(s, data, chunk);
+		if (r)
 			return r;
-		}
 		data += chunk;
 		length -= chunk;
 	}
@@ -174,6 +158,8 @@ static void adb_session_stop(adb_session *s)
 	s->input = NULL;
 	free(s->destination);
 	s->destination = NULL;
+	free(s->next_write);
+	s->next_write = NULL;
 }
 
 void adb_sessions_stop(adb_state *state)
@@ -276,6 +262,9 @@ int adb_protocol_receive(adb_state *state, const adb_message *message,
 	uint32_t local = usb_get_le32(&message->arg1);
 	adb_session *s;
 	uint8_t *input = NULL;
+	uint8_t *next = NULL;
+	size_t next_length = 0;
+	uint32_t checksum = 0;
 	uintn_t flags;
 	int r = 0;
 
@@ -337,7 +326,11 @@ int adb_protocol_receive(adb_state *state, const adb_message *message,
 	}
 	switch (command) {
 	case ADB_COMMAND_OKAY:
-		s->waiting_ack = false;
+		next = s->next_write;
+		next_length = s->next_length;
+		checksum = s->next_checksum;
+		s->next_write = NULL;
+		s->waiting_ack = next != NULL;
 		break;
 	case ADB_COMMAND_CLSE:
 		s->stopped = true;
@@ -362,6 +355,16 @@ int adb_protocol_receive(adb_state *state, const adb_message *message,
 	}
 	spinlock_unlock_irqrestore(&state->tx_lock, flags);
 	free(input);
+	if (next) {
+		r = adb_send_prepared(state, ADB_COMMAND_WRTE, local, remote,
+				      next, next_length, next, checksum);
+		if (r) {
+			flags = spinlock_lock_irqsave(&state->tx_lock);
+			s->waiting_ack = false;
+			s->stopped = true;
+			spinlock_unlock_irqrestore(&state->tx_lock, flags);
+		}
+	}
 	wait_queue_wake_all(&state->changed);
 	if (!r && command == ADB_COMMAND_CLSE)
 		return adb_queue_message(state, ADB_COMMAND_CLSE, local, remote,
