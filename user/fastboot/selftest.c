@@ -181,13 +181,62 @@ static int run_formal(void)
 	return error ? 1 : 0;
 }
 
+static int run_wire_daemon(void)
+{
+	char ready[256];
+	pid_t pid;
+	int bus, error, status = 0;
+	ipcbus_result result = {0};
+	snprintf(ready, sizeof(ready), "%s.ready", STATUS_PATH);
+	unlink(ready);
+	if ((pid = fork()) < 0)
+		return 1;
+	if (!pid) {
+		int error = fastboot_test_daemon(INSTALL_MANIFEST_PATH, STATUS_PATH);
+		_exit(error ? 1 : 0);
+	}
+	if (!wait_path(ready, 50)) {
+		kill(pid, SIGKILL);
+		waitpid(pid, NULL, 0);
+		return 1;
+	}
+	if ((bus = ipcbus_create()) < 0) {
+		kill(pid, SIGKILL);
+		waitpid(pid, NULL, 0);
+		return 1;
+	}
+	error = ipcbus_call_method(bus, "/test/usb/fastboot-wire", "Start", NULL,
+				   &result);
+	if (error < 0)
+		error = errno;
+	else {
+		error = result.status < 0 ? -result.status : 0;
+		ipcbus_result_release(bus, &result);
+	}
+	if (error) {
+		printf("fastboot-selftest: wire start: %s\n", strerror(error));
+		kill(pid, SIGKILL);
+		waitpid(pid, NULL, 0);
+		ipcbus_destroy(bus);
+		return 1;
+	}
+	waitpid(pid, &status, 0);
+	memset(&result, 0, sizeof(result));
+	(void)ipcbus_call_method(bus, "/test/usb/fastboot-wire", "Stop", NULL,
+				 &result);
+	ipcbus_destroy(bus);
+	return WIFEXITED(status) && !WEXITSTATUS(status) ? 0 : 1;
+}
+
 int main(void)
 {
 	char mode[16];
-	bool formal;
+	bool formal, wire_daemon;
 	int error;
 	formal = cmdline_value(mode, sizeof(mode), "fastboot_selftest_mode") &&
 		!strcmp(mode, "formal");
+	wire_daemon = cmdline_value(mode, sizeof(mode), "fastboot_selftest_mode") &&
+		!strcmp(mode, "wire-daemon");
 	for (unsigned i = 0; i < 300 && !if_nametoindex("eth0"); i++)
 		usleep(100000);
 	if (!set_address("eth0", TEST_ADDRESS)) {
@@ -197,8 +246,9 @@ int main(void)
 		return 1;
 	}
 	printf("fastboot-selftest: ready tcp=%u mode=%s\n", TEST_PORT,
-	       formal ? "formal" : "bridge");
-	error = formal ? run_formal() : run_normal();
+	       formal ? "formal" : wire_daemon ? "wire-daemon" : "bridge");
+	error = formal ? run_formal() : wire_daemon ? run_wire_daemon() :
+		run_normal();
 	poweroff();
 	return error;
 }

@@ -2645,6 +2645,17 @@ if group_selected backtrace;then
 fi
 
 if group_selected fastboot;then
+	register_case fastboot-host
+	TESTS=$((TESTS+1))
+	if sh "$TOPDIR/utils/fastboot-image-test.sh" \
+			"$LOGDIR/fastboot-host" \
+			>"$LOGDIR/fastboot-host.log" 2>&1;then
+		say "  ok   fastboot protocol and image host tests"
+	else
+		echo "FAIL fastboot-host"
+		tail -40 "$LOGDIR/fastboot-host.log"
+		FAILURES=$((FAILURES+1))
+	fi
 	register_case fastboot
 	TESTS=$((TESTS+1))
 	if O="$BUILD_DIR" python3 "$TOPDIR/utils/test-fastboot-image.py" \

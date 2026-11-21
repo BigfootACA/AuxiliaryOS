@@ -15,6 +15,10 @@
 /* 512-byte value with one non-empty byte per line plus the final reply. */
 #define FASTBOOT_REPLY_QUEUE 260U
 
+#ifdef CONFIG_SELFTEST
+static bool test_fastboot_allow_bind;
+#endif
+
 typedef struct fastboot_reply_slot {
 	size_t length;
 	char data[FASTBOOT_REPLY_MAX];
@@ -384,15 +388,13 @@ static int fastboot_bind(usb_function *function)
 {
 	fastboot_state *state;
 	char mode[16];
-	if (!cmdline_get_value(mode, sizeof(mode), "install_mode") ||
-	    strcmp(mode, "fastboot")) {
+	bool allowed = cmdline_get_value(mode, sizeof(mode), "install_mode") &&
+		!strcmp(mode, "fastboot");
 #ifdef CONFIG_SELFTEST
-		char test[8];
-		if (!cmdline_get_value(test, sizeof(test), "fastboot_selftest_bind") ||
-		    strcmp(test, "1"))
+	allowed = allowed || test_fastboot_allow_bind;
 #endif
+	if (!allowed)
 		return EPERM;
-	}
 	if (!function || function->endpoint_count != 2 ||
 	    !(state = zalloc(sizeof(*state))))
 		return EINVAL;
@@ -751,7 +753,10 @@ static int fastboot_driver_gadget_selftest(void)
 		.caps = { .type_bulk = true, .dir_out = true },
 	};
 	test_fastboot_in_queued = test_fastboot_out_queued = 0;
-	if (fastboot_driver.bind(&function)) {
+	test_fastboot_allow_bind = true;
+	error = fastboot_driver.bind(&function);
+	test_fastboot_allow_bind = false;
+	if (error) {
 		log_info("fastboot gadget selftest bind failed");
 		return -EIO;
 	}
