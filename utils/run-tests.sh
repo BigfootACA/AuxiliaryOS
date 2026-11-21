@@ -1955,11 +1955,13 @@ expect_in "compress-initramfs" "$LOGDIR/compress-initramfs.log" \
 	'initramfs-test: initramfs self test: mixed segments and damage handling passed' \
 	"concatenated and corrupt initramfs segments pass the selftest"
 
-run_case "adb-reboot" 1 yes \
-	"loglevel=6 driver_selftest=adb-reboot adb_reboot_test kernel_only_test"
-expect_in "adb-reboot" "$LOGDIR/adb-reboot.log" \
-	'ADB reboot self test done: 2 passed, 0 failed' \
-	"a reboot request is not lost with its ADB session"
+if [ "${CONFIG_AUXINSTALL_ENFORCING:-}" != y ];then
+	run_case "adb-reboot" 1 yes \
+		"loglevel=6 driver_selftest=adb-reboot adb_reboot_test kernel_only_test"
+	expect_in "adb-reboot" "$LOGDIR/adb-reboot.log" \
+		'ADB reboot self test done: 2 passed, 0 failed' \
+		"a reboot request is not lost with its ADB session"
+fi
 
 if group_selected adb;then
 	TESTS=$((TESTS+1))

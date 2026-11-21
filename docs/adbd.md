@@ -1,12 +1,27 @@
 # ADB daemon services
 
-The USB and TCP ADB transports accept a host stream only after the normal
-ADB key exchange has authorized the host.  The device-side service worker is
-a kernel task with effective UID and GID 0.  A local socket therefore sees the
-worker's kernel-task PID and root credentials through `SO_PEERCRED`.  A
-pathname socket still goes through the filesystem's ordinary path lookup and
-permission checks.  The daemon does not forge peer credentials or bypass those
-checks.
+The USB and TCP transports authorize the host through the ADB key exchange.
+Service workers and commands launched through `shell`, `shell_v2` and
+`exec:` use the dedicated `shell` account (UID and GID 2000). They have
+no supplementary groups or capabilities, and their child processes cannot
+gain privileges on exec. A local socket sees the effective credentials and
+PID of its device-side caller through `SO_PEERCRED`. A pathname socket and
+ADB file sync use the shell account's ordinary filesystem permissions.
+
+An image built with `CONFIG_AUXINSTALL_ENFORCING=y` accepts only shell,
+exec, and `localabstract:auxinstall` service requests. The device rejects
+reboot, file sync and other forwards before acknowledging their streams.
+The USB authentication bypass and TCP boot arguments are unavailable in
+that build. Local administrators can configure TCP through the existing
+root-only ipcbus methods. Ordinary builds retain the authenticated ADB
+reboot service and forwarding features.
+
+The installer endpoint is an AF_UNIX stream listener owned by root.
+ADB checks the listener's `SO_PEERCRED` before bridging the stream.
+The installer must separately check `SO_PEERCRED` on each accepted socket
+and authorize operations for the caller. Device commands that need installer
+privileges connect to the same listener and also verify it is owned by
+root. See `include/adb/service.h` for the socket name and shell account IDs.
 
 ADB `OPEN` destinations support the following local services.
 

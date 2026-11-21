@@ -35,7 +35,9 @@ static ipcbus_kproperty *tcp_status;
 static int tcp_error;
 static uint64_t tcp_generation;
 static int tcp_accept_error;
+#ifndef CONFIG_AUXINSTALL_ENFORCING
 static unsigned int tcp_test_accept_failures;
+#endif
 static void adb_tcp_update(work_struct *work);
 static DECLARE_DELAYED_WORK(tcp_update, adb_tcp_update);
 static struct {
@@ -205,12 +207,16 @@ static int adb_tcp_server(void *argument)
 		file *stream = NULL;
 		int r;
 
+#ifndef CONFIG_AUXINSTALL_ENFORCING
 		if (tcp_test_accept_failures) {
 			tcp_test_accept_failures--;
 			r = ENOMEM;
 		} else {
+#endif
 			r = socket_accept(socket_from_file(listener), 0, NULL, &stream);
+#ifndef CONFIG_AUXINSTALL_ENFORCING
 		}
+#endif
 		if (r) {
 			if (!__atomic_load_n(&tcp_stopping, __ATOMIC_ACQUIRE)) {
 				__atomic_store_n(&tcp_accept_error, r, __ATOMIC_RELEASE);
@@ -427,7 +433,6 @@ static void adb_tcp_init(void)
 {
 	ipcbus_kmethod *method;
 	uint64_t null = IPCBUS_TYPE_NULL;
-	char text[16];
 	tcp_control_queue = alloc_workqueue("adb-tcp-control", WQ_ORDERED, 1);
 	if (!tcp_control_queue)
 		return;
@@ -439,6 +444,9 @@ static void adb_tcp_init(void)
 		(void)ipcbus_kmethod_set_perm(method, 0, 0, 0600, NULL, 0);
 	if (!ipcbus_kmethod_create("/kernel/adb", "TcpStop", adb_tcp_configure, NULL, &method))
 		(void)ipcbus_kmethod_set_perm(method, 0, 0, 0600, NULL, 0);
+#ifndef CONFIG_AUXINSTALL_ENFORCING
+	char text[16];
+
 	if (cmdline_get_value(text, sizeof(text), "adb_tcp_port")) {
 		char *end;
 		unsigned long port = strtoul(text, &end, 10);
@@ -457,6 +465,7 @@ static void adb_tcp_init(void)
 		if (*text && !*end && count <= 16)
 			tcp_test_accept_failures = count;
 	}
+#endif
 	(void)netdev_register_unregister_notifier(&tcp_notifier);
 	mod_delayed_work(tcp_control_queue, &tcp_update, 0);
 }

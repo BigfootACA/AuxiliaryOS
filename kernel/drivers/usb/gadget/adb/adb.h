@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
+#include <adb/service.h>
 #include <kernel/task/sync.h>
 #include <kernel/task/workqueue.h>
 #include <kernel/ipc/ipcbus.h>
@@ -31,6 +32,17 @@
 #define ADB_LOCAL_ABSTRACT "localabstract:"
 #define ADB_LOCAL_FILESYSTEM "localfilesystem:"
 #define ADB_LOCAL_RESERVED "localreserved:"
+
+/* Apply before starting the service worker or its userspace child. */
+static inline void adb_set_shell_identity(task *t)
+{
+	t->uid = t->euid = t->suid = ADB_SHELL_UID;
+	t->gid = t->egid = t->sgid = ADB_SHELL_GID;
+	t->ngroups = 0;
+	t->cap_permitted = t->cap_effective = t->cap_inheritable = 0;
+	t->cap_bounding = t->cap_ambient = 0;
+	t->no_new_privs = true;
+}
 
 #define ADB_COMMAND_SYNC 0x434e5953U
 #define ADB_COMMAND_CNXN 0x4e584e43U
@@ -155,7 +167,9 @@ struct adb_state {
 	bool connected;
 	bool challenge_pending;
 	bool transport_error;
+#if !defined(CONFIG_AUXINSTALL_ENFORCING) || defined(CONFIG_SELFTEST)
 	bool no_auth;
+#endif
 	/* After a protocol error only a CNXN header is accepted. */
 	bool resync;
 	/* The OUT request is owned by the controller until it completes. */

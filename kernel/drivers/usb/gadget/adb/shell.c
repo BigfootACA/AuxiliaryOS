@@ -107,11 +107,13 @@ int adb_shell_service(adb_session *s)
 		}
 	} else if (!strncmp(s->destination, "exec:", 5)) {
 		pty = false;
+#ifndef CONFIG_AUXINSTALL_ENFORCING
 	} else if (!strncmp(s->destination, "reboot:", 7)) {
 		/* The target goes to reboot(8) as one argument, never through a shell. */
 		pty = false;
 		reboot = true;
 		path = "/usr/bin/reboot";
+#endif
 	} else {
 		return ENOTSUP;
 	}
@@ -163,6 +165,8 @@ int adb_shell_service(adb_session *s)
 		r = errno ?: ENOMEM;
 		goto done;
 	}
+	if (!reboot)
+		adb_set_shell_identity(child);
 	r = user_task_set_stdio(child, child_in, child_out, child_err);
 	if (!r && child->sid != child->pid)
 		r = task_set_sid(child);

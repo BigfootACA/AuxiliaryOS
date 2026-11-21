@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LGPL-3.0-or-later
+"""Check the ADB account and enforcing service policy on QEMU."""
+import argparse
+import importlib.util
+import os
+from pathlib import Path
+import shlex
+import socket
+import struct
+import tempfile
+
+spec = importlib.util.spec_from_file_location(
+    "adb_forward", Path(__file__).with_name("test-adb-forward.py"))
+adb = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(adb)
+
+
+def shell_v2(data):
+    channels = (bytearray(), bytearray(), bytearray())
+    at = 0
+    while at < len(data):
+        channel, size = struct.unpack_from("<BI", data, at)
+        at += 5
+        assert 1 <= channel <= 3 and size <= len(data) - at, data
+        channels[channel - 1].extend(data[at:at + size])
+        at += size
+    assert len(channels[2]) == 1, data
+    return bytes(channels[0]), bytes(channels[1]), channels[2][0]
+
+
+def check_services(guest, svc, enforcing):
+    try:
+        command = "id -u; id -g"
+        expected = b"2000\n2000\n"
+        result = shell_v2(svc.service(f"shell,v2,raw:{command}", keep=True))
+        assert result == (expected, b"", 0), result
+        assert svc.service(f"exec:{command}", keep=True) == expected
+        print("PASS ADB shell_v2 and exec use the shell UID and GID", flush=True)
+
+        guest.command("echo private >/tmp/adb-root-only && chmod 600 /tmp/adb-root-only")
+        result = shell_v2(svc.service(
+            "shell,v2,raw:cat /tmp/adb-root-only", keep=True))
+        assert not result[0] and result[2] != 0, result
+        result = shell_v2(svc.service(
+            "shell,v2,raw:busctl --json call /kernel/adb TcpStop", keep=True))
+        assert b"permission denied" in result[1].lower() and result[2] != 0, result
+        print("PASS ADB shell cannot read root files or call the root TCP method",
+              flush=True)
+
+        result = shell_v2(svc.service("shell,v2,raw:adb-peer-test check-ids", keep=True))
+        assert result == (b"2000 2000 1\n", b"", 0), result
+        guest.command("adb-peer-test listen auxinstall 3 >/tmp/adb-peer.log 2>&1 &")
+        guest.until(lambda: "ready" in guest.command("cat /tmp/adb-peer.log"),
+                    "root abstract fixture to listen")
+        result = svc.service("localabstract:auxinstall", keep=True)
+        assert result == b"2000 2000\n", result
+        result = shell_v2(svc.service(
+            "shell,v2,raw:adb-peer-test connect auxinstall", keep=True))
+        assert result == (b"2000 2000\n", b"", 0), result
+        guest.command("adb-peer-test other-user auxinstall > /tmp/adb-peer-other")
+        assert "denied" in guest.command("cat /tmp/adb-peer-other")
+        guest.until(lambda: "done" in guest.command("cat /tmp/adb-peer.log"),
+                    "root abstract fixture to exit")
+        print("PASS root server sees shell peer credentials and denies unrelated users",
+              flush=True)
+
+        guest.command("adb-peer-test impersonate auxinstall 1 >/tmp/adb-fake.log 2>&1 &")
+        guest.until(lambda: "ready" in guest.command("cat /tmp/adb-fake.log"),
+                    "non-root abstract fixture to listen")
+        assert not svc.service("localabstract:auxinstall", keep=True)
+        print("PASS ADB rejects a non-root listener for the installer socket", flush=True)
+
+        if enforcing:
+            for destination in ("reboot:", "root:", "sync:", "tcp:23456",
+                                "reverse:list-forward", "localfilesystem:/tmp/adb-a",
+                                "localabstract:auxinstall-extra"):
+                svc.send(adb.OPEN, svc.local, 0, destination.encode() + b"\0")
+                reply = svc.receive()
+                assert reply == (adb.CLSE, 0, svc.local, b""), (destination, reply)
+                svc.local += 1
+            print("PASS enforcing rejects direct privileged and unlisted services",
+                  flush=True)
+        else:
+            svc.open("sync:")
+            path = b"/tmp/adb-root-only"
+            svc.write(struct.pack("<4sI", b"RECV", len(path)) + path)
+            header = svc.read(8)
+            assert header.startswith(b"FAIL"), header
+            print("PASS ADB sync obeys file permissions", flush=True)
+    finally:
+        svc.stream.close()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--build", type=Path, default=Path(os.environ.get("O", ".")))
+    parser.add_argument("--enforcing", action="store_true")
+    args = parser.parse_args()
+    build = args.build.resolve()
+    output = Path(tempfile.mkdtemp(prefix="adb-shell-user-", dir=build))
+    print("logs:", output, flush=True)
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    extra = ("-nic", "none", "-netdev", f"user,id=adb,hostfwd=tcp:127.0.0.1:{port}-:5555",
+             "-device", "virtio-net-pci,netdev=adb")
+    guest = adb.Guest.__new__(adb.Guest)
+    try:
+        cmdline = "loglevel=6 usb_gadget_functions=adb"
+        if args.enforcing:
+            cmdline += " adb_tcp_port=5555 adb_tcp_interface=eth0 adb_tcp_test_accept_failures=4"
+        guest.__init__(build, output, qemu_args=extra, cmdline=cmdline,
+                       initrd="test-initramfs.cpio")
+        guest.command("ifconfig eth0 10.0.2.15 netmask 255.255.255.0 up")
+        if args.enforcing:
+            state = guest.get("/kernel/adb", "Tcp")
+            assert state["generation"] == 0 and not state["listening"], state
+            print("PASS enforcing ignores the ADB TCP boot switches", flush=True)
+        host = adb.Host(output, "shell-user")
+        guest.command("mkdir -p /etc/adb; : >/etc/adb/adb_keys")
+        key = host.public.decode()
+        for offset in range(0, len(key), 64):
+            chunk = shlex.quote(key[offset:offset + 64])
+            guest.command(f"printf '%s' {chunk} >>/etc/adb/adb_keys")
+        guest.command("printf '\\n' >>/etc/adb/adb_keys; chmod 600 /etc/adb/adb_keys")
+        guest.tcp("TcpStart", {"interface": "eth0", "port": 5555})
+        check_services(guest, adb.Forward(host, port, guest), args.enforcing)
+    finally:
+        guest.close()
+
+
+if __name__ == "__main__":
+    main()

@@ -12,6 +12,14 @@ config QEMU
 	bool "Default virtual machine drivers"
 	default y
 
+config AUXINSTALL_ENFORCING
+	bool "Enforce installer image restrictions"
+	help
+	  Select this for the enforcing installer image.
+	  ADB requires host authentication even when a boot argument requests
+	  a bypass. Remote commands use the shell account. The installer
+	  socket provides the only ADB route to a privileged service.
+
 config ARM
 	def_bool "$(ARCH)" = "arm"
 

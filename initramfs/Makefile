@@ -44,7 +44,7 @@ test-programs += activity-compat-selftest
 test-programs += bootmgrd-startup-test bootmgrd-efi-error-test
 test-programs += image-selftest
 test-applets := app-launcher-selftest assistive-selftest \
-	abootimg-selftest acpi-selftest boot-linux-selftest \
+	abootimg-selftest acpi-selftest adb-peer-test boot-linux-selftest \
 	clipboard-selftest pointer-test-selftest \
 	ff-provider-display ff-provider-topology ff-provider-policy \
 	ff-provider-input ff-provider-reservation ff-lifetime-close \

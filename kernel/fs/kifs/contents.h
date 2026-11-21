@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* Shared by the file table and the assembler embedding its objects. */
+#include <adb/service.h>
 #ifdef linux
 #undef linux
 #endif
@@ -217,6 +218,7 @@ KIFS_FILE(sshd_config,"/etc/sshd.conf",SRCDIR,/user/sshd/sshd.conf,0444)
 KIFS_FILE(cacert,"/etc/ssl/certs/ca-certificates.crt",SRCDIR,/libs/mbedtls/cacert.pem,0444)
 KIFS_TEXT(passwd,"/etc/passwd","root::0:0:root:/:/bin/sh\n"
 	"session-app:x:989:989:Desktop session app:/:/bin/false\n"
+	"shell:x:" STRINGIFY(ADB_SHELL_UID) ":" STRINGIFY(ADB_SHELL_GID) ":ADB shell:/:/bin/sh\n"
 	"livewallpaper:x:990:990:Live wallpaper renderer:/:/bin/false\n"
 	"modemd:x:991:991:Modem service:/:/bin/false\n"
 	"dnsd:x:992:992:DNS service:/:/bin/false\n"
@@ -224,6 +226,7 @@ KIFS_TEXT(passwd,"/etc/passwd","root::0:0:root:/:/bin/sh\n"
 	"ntpd:x:994:994:Network time service:/:/bin/false\n")
 KIFS_TEXT(group,"/etc/group","root:x:0:\n"
 	"gui-client:x:989:\n"
+	"shell:x:" STRINGIFY(ADB_SHELL_GID) ":\n"
 	"livewallpaper:x:990:\n"
 	"modemd:x:991:\ndnsd:x:992:\ndhcpd:x:993:\nntpd:x:994:\n")
 KIFS_TEXT(issue,"/etc/issue","\\s \\r (\\n)\n\n")

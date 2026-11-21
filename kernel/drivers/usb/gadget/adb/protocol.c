@@ -209,6 +209,13 @@ static int adb_handle_open(adb_state *state, uint32_t remote,
 	    memchr(payload, 0, length - 1))
 		return adb_queue_message(state, ADB_COMMAND_CLSE, 0, remote,
 					 NULL, 0);
+#ifdef CONFIG_AUXINSTALL_ENFORCING
+	if (strncmp(payload, "shell:", 6) && strncmp(payload, "shell,", 6) &&
+	    strncmp(payload, "exec:", 5) &&
+	    strcmp(payload, ADB_LOCAL_ABSTRACT ADB_AUXINSTALL_SOCKET))
+		return adb_queue_message(state, ADB_COMMAND_CLSE, 0, remote,
+					 NULL, 0);
+#endif
 	for (unsigned int i = 0; i < ADB_MAX_SESSIONS; i++) {
 		adb_session *candidate = &state->sessions[i];
 		bool available;
@@ -258,6 +265,7 @@ static int adb_handle_open(adb_state *state, uint32_t remote,
 		return adb_queue_message(state, ADB_COMMAND_CLSE, 0, remote,
 					 NULL, 0);
 	}
+	adb_set_shell_identity(s->worker);
 	r = adb_queue_message(state, ADB_COMMAND_OKAY, s->local_id, remote,
 			      NULL, 0);
 	if (!r)
@@ -292,8 +300,11 @@ int adb_protocol_receive(adb_state *state, const adb_message *message,
 			return EPROTO;
 		state->peer_version = MIN(remote, ADB_PROTOCOL_VERSION);
 		state->peer_payload = MIN(local, ADB_MAX_PAYLOAD);
-		return state->no_auth ? adb_protocol_authorized(state) :
-					adb_auth_challenge(state);
+#if !defined(CONFIG_AUXINSTALL_ENFORCING) || defined(CONFIG_SELFTEST)
+		if (state->no_auth)
+			return adb_protocol_authorized(state);
+#endif
+		return adb_auth_challenge(state);
 	}
 	if (command == ADB_COMMAND_AUTH) {
 		if (state->connected)

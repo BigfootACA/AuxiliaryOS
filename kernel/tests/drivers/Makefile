@@ -168,7 +168,9 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/xhci-control-td-selftes
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/xhci-handoff-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/xhci-bounce-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/usb-hub-handoff-selftest.c.o
+ifneq ($(CONFIG_AUXINSTALL_ENFORCING),y)
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/adb-reboot-selftest.c.o
+endif
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/scsi-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/virtio-scsi-timeout-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pvscsi-protocol-selftest.c.o

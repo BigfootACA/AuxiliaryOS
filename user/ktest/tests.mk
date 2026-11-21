@@ -14,6 +14,7 @@ ktests-aggregates += $(O)/user/ktests/obj/user/test-provider/tests/display.c.o
 ktests-aggregates += $(O)/user/ktests/obj/user/test-provider/tests/topology.c.o
 ktests-aggregates += $(O)/user/ktests/obj/user/test-provider/tests/policy.c.o
 ktests-aggregates += $(O)/user/ktests/obj/user/test-provider/tests/input.c.o
+ktests-aggregates += $(O)/user/ktests/obj/user/ktest/adb-peer.c.o
 
 # The main dependency list does not include objects inside test aggregates.
 ktests-dependency-files := $(shell if test -d "$(O)/user/ktests/obj"; then \

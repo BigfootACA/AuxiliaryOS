@@ -12,6 +12,7 @@ int ff_provider_reservation_main(int argc,char**argv);
 int app_launcher_selftest_main(int argc,char**argv);
 int abootimg_selftest_main(int argc,char**argv);
 int acpi_selftest_main(int argc,char**argv);
+int adb_peer_test_main(int argc,char**argv);
 int boot_linux_selftest_main(int argc,char**argv);
 int clipboard_selftest_main(int argc,char**argv);
 int pointer_test_selftest_main(int argc,char**argv);
@@ -116,6 +117,7 @@ int xml_demo_main(int argc,char**argv);
 int xml_demo_selftest_main(int argc,char**argv);
 
 static const multicall_applet applets[]={
+	{"adb-peer-test",adb_peer_test_main},
 	{"ff-provider-display",ff_provider_display_main},
 	{"ff-lifetime-close",ff_lifetime_close_main},
 	{"ff-provider-topology",ff_provider_topology_main},

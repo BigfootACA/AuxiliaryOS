@@ -809,7 +809,9 @@ static int adb_bind(usb_function *function)
 {
 	adb_state *state;
 	int r = ENOMEM;
+#ifndef CONFIG_AUXINSTALL_ENFORCING
 	char auth[16];
+#endif
 	if (unlikely(!function || function->endpoint_count != 2U))
 		return EINVAL;
 	state = zalloc(sizeof(*state));
@@ -824,8 +826,10 @@ static int adb_bind(usb_function *function)
 	completion_init(&state->rx_ready, "adbd-rx");
 	for (unsigned int i = 0; i < ADB_MAX_SESSIONS; i++)
 		state->sessions[i].state = state;
+#ifndef CONFIG_AUXINSTALL_ENFORCING
 	state->no_auth = cmdline_get_value(auth, sizeof(auth), "adb_auth") &&
 			 !strcmp(auth, "off");
+#endif
 	function->private = state;
 	/* RX cache invalidation must not cover CPU-owned protocol state. */
 	state->rx_buffer = memalign(PAGE_SIZE, ADB_MAX_PAYLOAD + PAGE_SIZE);

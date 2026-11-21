@@ -5,6 +5,7 @@
 #include <sys/stat.h>
 #include <kernel/fs/filesystem.h>
 #include <kernel/fs/metadata.h>
+#include <kernel/task/file-url.h>
 #include "adb.h"
 
 #define SYNC_ID(a, b, c, d)                                         \
@@ -307,11 +308,13 @@ int adb_sync_service(adb_session *s)
 		 * paths too. The host aborts on anything but a STAT reply to STAT,
 		 * so an unusable path stats as missing rather than failing.
 		 */
-		if (path[0] != '/' && !file_path_is_url(path)) {
-			if (id != SYNC_STAT) {
-				r = EINVAL;
+		if (file_path_is_url(path))
+			r = syscall_file_url_authorize(path);
+		else if (path[0] != '/')
+			r = EINVAL;
+		if (r) {
+			if (id != SYNC_STAT)
 				break;
-			}
 			uint32_t words[4] = { usb_cpu_to_le32(SYNC_STAT), 0, 0, 0 };
 
 			r = adb_stream_write(s, words, sizeof(words));
