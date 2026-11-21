@@ -7,6 +7,14 @@
 #define EXT4_GROW_64BIT 0x0080U
 #define EXT4_GROW_METADATA_CSUM 0x0400U
 
+int mkfs_ext4_growth_invalidate(mkfs_disk*disk,
+const ext4_grow_geometry*geometry){
+	if(!geometry)return EINVAL;
+	return mkfs_invalidate_ext4(disk,EXT4_GROW_BLOCK_SIZE,
+		geometry->blocks_per_group,
+		!!(geometry->ro_compat&EXT4_PROFILE_RO_SPARSE_SUPER));
+}
+
 int mkfs_ext4_growth_geometry(mkfs_disk*disk,ext4_grow_geometry*geometry){
 	uint8_t*super=geometry->superblock;
 	uint64_t old_groups,new_groups,old_desc,new_desc;
@@ -430,6 +438,10 @@ int mkfs_ext4_grow(mkfs_disk*disk){
 		put16(super+206,geometry.reserved_gdt-
 			(geometry.new_desc_blocks-geometry.old_desc_blocks));
 	put32(super+0x248,0);
+	if(fsync(disk->fd)<0){
+		error=errno;
+		goto done;
+	}
 	error=mkfs_ext4_growth_publish(disk,&geometry,descriptors,super);
 done:
 	free(descriptors);

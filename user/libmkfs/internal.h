@@ -38,6 +38,9 @@ int mkfs_uuid(uint8_t uuid[16]);
 int mkfs_target_range(int fd,uint64_t*start,uint64_t*size);
 int mkfs_target_validate(int fd,uint64_t start,uint64_t size);
 int mkfs_invalidate(mkfs_disk*disk,enum mkfs_fs_type filesystem);
+int mkfs_invalidate_ext4(mkfs_disk*disk,uint64_t block_size,
+	uint32_t blocks_per_group,bool sparse);
+int mkfs_ext4_format_invalidate(mkfs_disk*disk,bool sparse);
 int mkfs_exfat_format(mkfs_disk*disk,uint64_t blocks);
 int mkfs_f2fs_format(mkfs_disk*disk,uint64_t blocks);
 int mkfs_ext4_format(mkfs_disk*disk,enum mkfs_fs_profile profile);

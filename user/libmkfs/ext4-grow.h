@@ -19,6 +19,8 @@ typedef struct ext4_grow_group{
 }ext4_grow_group;
 
 int mkfs_ext4_growth_geometry(mkfs_disk*disk,ext4_grow_geometry*geometry);
+int mkfs_ext4_growth_invalidate(mkfs_disk*disk,
+	const ext4_grow_geometry*geometry);
 bool mkfs_ext4_growth_has_super(const ext4_grow_geometry*geometry,uint32_t group);
 int mkfs_ext4_growth_group(const ext4_grow_geometry*geometry,uint32_t group,
 	ext4_grow_group*layout);

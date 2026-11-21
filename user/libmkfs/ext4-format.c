@@ -18,6 +18,11 @@ typedef struct ext4_format_state{
 	bool metadata,quota;
 }ext4_format_state;
 
+int mkfs_ext4_format_invalidate(mkfs_disk*disk,bool sparse){
+	return mkfs_invalidate_ext4(disk,EXT4_FORMAT_BLOCK,EXT4_FORMAT_GROUP,
+		sparse);
+}
+
 static void format_descriptor_count(uint8_t*descriptor,uint16_t size,size_t offset,
 uint32_t value){
 	put16(descriptor+offset,value);
