@@ -308,8 +308,20 @@ static int adb_handle_open(adb_state *state, uint32_t remote,
 		return adb_queue_message(state, ADB_COMMAND_CLSE, 0, remote,
 					 NULL, 0);
 	}
-	if (!s->root)
-		adb_set_shell_identity(s->worker);
+	if (!s->root) {
+		r = adb_set_shell_identity(s->worker);
+		if (!r && !adb_shell_identity_valid(s->worker))
+			r = EPERM;
+		if (r) {
+			task_free(s->worker);
+			s->worker = NULL;
+			s->active = false;
+			free(s->destination);
+			s->destination = NULL;
+			return adb_queue_message(state, ADB_COMMAND_CLSE, 0, remote,
+						 NULL, 0);
+		}
+	}
 	r = adb_queue_message(state, ADB_COMMAND_OKAY, s->local_id, remote,
 			      NULL, 0);
 	if (!r)

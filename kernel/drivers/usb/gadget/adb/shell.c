@@ -165,8 +165,16 @@ int adb_shell_service(adb_session *s)
 		r = errno ?: ENOMEM;
 		goto done;
 	}
-	if (!reboot && !s->root)
-		adb_set_shell_identity(child);
+	if (!reboot && !s->root) {
+		r = adb_set_shell_identity(child);
+		if (!r && !adb_shell_identity_valid(child))
+			r = EPERM;
+		if (r) {
+			(void)user_task_discard(child);
+			child = NULL;
+			goto done;
+		}
+	}
 	r = user_task_set_stdio(child, child_in, child_out, child_err);
 	if (!r && child->sid != child->pid)
 		r = task_set_sid(child);

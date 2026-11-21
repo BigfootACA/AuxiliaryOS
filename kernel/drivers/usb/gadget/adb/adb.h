@@ -3,12 +3,15 @@
 #define _KERNEL_DRIVERS_USB_GADGET_ADB_H
 
 #include <defines.h>
+#include <errno.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
+#include <string.h>
 #include <adb/service.h>
 #include <auxinstall/service.h>
 #include <kernel/task/sync.h>
+#include <kernel/task/task-api.h>
 #include <kernel/task/workqueue.h>
 #include <kernel/ipc/ipcbus.h>
 #include <kernel/usb/usb-composite.h>
@@ -38,15 +41,135 @@
 #define ADB_LOCAL_FILESYSTEM "localfilesystem:"
 #define ADB_LOCAL_RESERVED "localreserved:"
 
-/* Apply before starting the service worker or its userspace child. */
-static inline void adb_set_shell_identity(task *t)
+/* A failure leaves the task untouched; callers must discard it. */
+enum adb_shell_identity_failure {
+	ADB_SHELL_IDENTITY_FAIL_NONE,
+	ADB_SHELL_IDENTITY_FAIL_SETGROUPS,
+	ADB_SHELL_IDENTITY_FAIL_SETGID,
+	ADB_SHELL_IDENTITY_FAIL_SETUID,
+	ADB_SHELL_IDENTITY_FAIL_CAPABILITIES,
+	ADB_SHELL_IDENTITY_FAIL_NO_NEW_PRIVS,
+};
+
+struct adb_shell_credentials {
+	uid_t uid, euid, suid;
+	gid_t gid, egid, sgid;
+	uint32_t ngroups;
+	gid_t groups[TASK_NGROUPS];
+	uint64_t cap_permitted;
+	uint64_t cap_effective;
+	uint64_t cap_inheritable;
+	uint64_t cap_bounding;
+	uint64_t cap_ambient;
+	bool keep_caps;
+	uint32_t securebits;
+	bool no_new_privs;
+};
+
+static inline bool adb_shell_credentials_valid(
+	const struct adb_shell_credentials *c)
 {
-	t->uid = t->euid = t->suid = ADB_SHELL_UID;
-	t->gid = t->egid = t->sgid = ADB_SHELL_GID;
-	t->ngroups = 0;
-	t->cap_permitted = t->cap_effective = t->cap_inheritable = 0;
-	t->cap_bounding = t->cap_ambient = 0;
-	t->no_new_privs = true;
+	if (!c || c->uid != ADB_SHELL_UID || c->euid != ADB_SHELL_UID ||
+	    c->suid != ADB_SHELL_UID || c->gid != ADB_SHELL_GID ||
+	    c->egid != ADB_SHELL_GID || c->sgid != ADB_SHELL_GID ||
+	    c->ngroups || c->cap_permitted || c->cap_effective ||
+	    c->cap_inheritable || c->cap_bounding || c->cap_ambient ||
+	    c->keep_caps || c->securebits || !c->no_new_privs)
+		return false;
+	for (size_t i = 0; i < ARRAY_SIZE(c->groups); i++)
+		if (c->groups[i])
+			return false;
+	return true;
+}
+
+static inline bool adb_shell_identity_valid(const task *t)
+{
+	struct adb_shell_credentials c;
+
+	if (!t)
+		return false;
+	c.uid = t->uid;
+	c.euid = t->euid;
+	c.suid = t->suid;
+	c.gid = t->gid;
+	c.egid = t->egid;
+	c.sgid = t->sgid;
+	c.ngroups = t->ngroups;
+	memcpy(c.groups, t->groups, sizeof(c.groups));
+	c.cap_permitted = t->cap_permitted;
+	c.cap_effective = t->cap_effective;
+	c.cap_inheritable = t->cap_inheritable;
+	c.cap_bounding = t->cap_bounding;
+	c.cap_ambient = t->cap_ambient;
+	c.keep_caps = t->keep_caps;
+	c.securebits = t->securebits;
+	c.no_new_privs = t->no_new_privs;
+	return adb_shell_credentials_valid(&c);
+}
+
+static inline int adb_set_shell_identity_with_failure(
+	task *t, enum adb_shell_identity_failure failure)
+{
+	struct adb_shell_credentials c = { 0 };
+
+	if (!t)
+		return EINVAL;
+	if (failure < ADB_SHELL_IDENTITY_FAIL_NONE ||
+	    failure > ADB_SHELL_IDENTITY_FAIL_NO_NEW_PRIVS)
+		return EINVAL;
+	if (failure == ADB_SHELL_IDENTITY_FAIL_SETGROUPS)
+		return EIO;
+	c.ngroups = 0;
+	memzero(c.groups, sizeof(c.groups));
+	if (failure == ADB_SHELL_IDENTITY_FAIL_SETGID)
+		return EIO;
+	c.gid = c.egid = c.sgid = ADB_SHELL_GID;
+	if (failure == ADB_SHELL_IDENTITY_FAIL_SETUID)
+		return EIO;
+	c.uid = c.euid = c.suid = ADB_SHELL_UID;
+	if (failure == ADB_SHELL_IDENTITY_FAIL_CAPABILITIES)
+		return EIO;
+	c.cap_permitted = c.cap_effective = c.cap_inheritable = 0;
+	c.cap_bounding = c.cap_ambient = 0;
+	c.keep_caps = false;
+	c.securebits = 0;
+	if (failure == ADB_SHELL_IDENTITY_FAIL_NO_NEW_PRIVS)
+		return EIO;
+	c.no_new_privs = true;
+	if (!adb_shell_credentials_valid(&c))
+		return EINVAL;
+
+	/* TASK_NEW is not visible to the scheduler; publish all fields together. */
+	sched_lock_acquire();
+	if (t->state != TASK_NEW) {
+		sched_lock_release();
+		return EBUSY;
+	}
+	t->uid = c.uid;
+	t->euid = c.euid;
+	t->suid = c.suid;
+	t->gid = c.gid;
+	t->egid = c.egid;
+	t->sgid = c.sgid;
+	t->ngroups = c.ngroups;
+	memcpy(t->groups, c.groups, sizeof(t->groups));
+	t->cap_permitted = c.cap_permitted;
+	t->cap_effective = c.cap_effective;
+	t->cap_inheritable = c.cap_inheritable;
+	t->cap_bounding = c.cap_bounding;
+	t->cap_ambient = c.cap_ambient;
+	t->keep_caps = c.keep_caps;
+	t->securebits = c.securebits;
+	t->no_new_privs = c.no_new_privs;
+	sched_lock_release();
+	return 0;
+}
+
+/* Apply before starting the service worker or its userspace child. */
+static inline int adb_set_shell_identity(task *t)
+{
+	return adb_set_shell_identity_with_failure(t,
+		ADB_SHELL_IDENTITY_FAIL_NONE);
 }
 
 #define ADB_COMMAND_SYNC 0x434e5953U

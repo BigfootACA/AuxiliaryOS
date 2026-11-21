@@ -272,7 +272,14 @@ static int adb_reverse_start_connection(struct adb_reverse_connection *conn,
 		adb_session_stop(session);
 		return ENOMEM;
 	}
-	adb_set_shell_identity(worker);
+	r = adb_set_shell_identity(worker);
+	if (!r && !adb_shell_identity_valid(worker))
+		r = EPERM;
+	if (r) {
+		task_free(worker);
+		adb_session_stop(session);
+		return r;
+	}
 	session->worker = worker;
 	r = task_start(worker);
 	if (r) {
@@ -601,7 +608,17 @@ static int adb_reverse_add(struct adb_state *state, const char *device,
 		file_unref(listener);
 		return ENOMEM;
 	}
-	adb_set_shell_identity(worker);
+	r = adb_set_shell_identity(worker);
+	if (!r && !adb_shell_identity_valid(worker))
+		r = EPERM;
+	if (r) {
+		rule->active = false;
+		rule->listener = NULL;
+		mutex_unlock(&state->reverse_lock);
+		task_free(worker);
+		file_unref(listener);
+		return r;
+	}
 	rule->worker = worker;
 	mutex_unlock(&state->reverse_lock);
 	r = task_start(worker);

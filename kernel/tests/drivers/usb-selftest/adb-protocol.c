@@ -3,6 +3,7 @@
 #include<kernel/tests/selftest.h>
 #include <stdlib.h>
 #include <string.h>
+#include <kernel/task/task-api.h>
 #include "../../../drivers/usb/gadget/adb/adb.h"
 #include "usb-selftest-private.h"
 #include "adb-auth-fixture.h"
@@ -15,6 +16,61 @@ static int adb_test_queue(usb_ep *ep, usb_request *request)
 }
 
 static const usb_ep_ops adb_test_ep_ops = { .queue = adb_test_queue };
+
+static void adb_test_shell_identity_transition(void)
+{
+	static const enum adb_shell_identity_failure failures[] = {
+		ADB_SHELL_IDENTITY_FAIL_SETGROUPS,
+		ADB_SHELL_IDENTITY_FAIL_SETGID,
+		ADB_SHELL_IDENTITY_FAIL_SETUID,
+		ADB_SHELL_IDENTITY_FAIL_CAPABILITIES,
+		ADB_SHELL_IDENTITY_FAIL_NO_NEW_PRIVS,
+	};
+
+	for (size_t i = 0; i < ARRAY_SIZE(failures); i++) {
+		task *t = task_new();
+		bool unchanged = false;
+
+		if (t) {
+			uint64_t permitted = t->cap_permitted;
+			uint64_t effective = t->cap_effective;
+			uint64_t inheritable = t->cap_inheritable;
+			uint64_t bounding = t->cap_bounding;
+			uint64_t ambient = t->cap_ambient;
+
+			unchanged = adb_set_shell_identity_with_failure(t, failures[i]) == EIO &&
+				t->uid == 0 && t->euid == 0 && t->suid == 0 &&
+				t->gid == 0 && t->egid == 0 && t->sgid == 0 &&
+				t->ngroups == 0 && t->cap_permitted == permitted &&
+				t->cap_effective == effective &&
+				t->cap_inheritable == inheritable &&
+				t->cap_bounding == bounding && t->cap_ambient == ambient &&
+				!t->keep_caps && !t->securebits && !t->no_new_privs;
+		}
+		check(unchanged, "reject each injected shell credential step before publish");
+		if (t)
+			task_free(t);
+	}
+
+	task *t = task_new();
+
+	check(t && !adb_set_shell_identity(t) && adb_shell_identity_valid(t),
+	      "publish a complete shell credential transaction");
+	if (!t)
+		return;
+	t->groups[0] = ADB_SHELL_GID;
+	check(!adb_shell_identity_valid(t), "reject a residual supplementary group");
+	t->groups[0] = 0;
+	t->securebits = 1;
+	check(!adb_shell_identity_valid(t), "reject residual securebits");
+	t->securebits = 0;
+	t->keep_caps = true;
+	check(!adb_shell_identity_valid(t), "reject residual keep-caps state");
+	t->keep_caps = false;
+	t->no_new_privs = false;
+	check(!adb_shell_identity_valid(t), "reject a missing no-new-privileges state");
+	task_free(t);
+}
 
 struct adb_large_test {
 	adb_state state;
@@ -260,6 +316,7 @@ static void adb_test_portal(adb_state *state)
 
 void test_usb_adb_protocol(void)
 {
+	adb_test_shell_identity_transition();
 	adb_test_large_payload();
 	usb_request request = { .allocated = true };
 	usb_ep endpoint = { .name = "adb-test-in",

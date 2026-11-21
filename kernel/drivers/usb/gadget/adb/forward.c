@@ -253,7 +253,14 @@ int adb_bridge_stream(adb_session *s, file *stream)
 		r = ENOMEM;
 		goto done;
 	}
-	adb_set_shell_identity(fwd->reader);
+	r = adb_set_shell_identity(fwd->reader);
+	if (!r && !adb_shell_identity_valid(fwd->reader))
+		r = EPERM;
+	if (r) {
+		task_free(fwd->reader);
+		fwd->reader = NULL;
+		goto done;
+	}
 	__atomic_add_fetch(&fwd->refs, 1, __ATOMIC_ACQ_REL);
 	r = task_start(fwd->reader);
 	if (r) {
