@@ -332,13 +332,18 @@ static int adb_reverse_wait_listener(file *listener, file *shutdown_event)
 	int r;
 
 	for (;;) {
-		uint32_t events;
+		uint32_t listener_events, shutdown_events;
 
 		if ((r = adb_reverse_poll_init(&table)))
 			break;
-		events = file_poll(listener, &table);
-		events |= file_poll(shutdown_event, &table) & shutdown_ready;
-		if (events & listener_ready) {
+		listener_events = file_poll(listener, &table);
+		shutdown_events = file_poll(shutdown_event, &table);
+		if (shutdown_events & shutdown_ready) {
+			r = ESHUTDOWN;
+			adb_reverse_poll_release(&table);
+			break;
+		}
+		if (listener_events & listener_ready) {
 			r = 0;
 			adb_reverse_poll_release(&table);
 			break;
@@ -375,20 +380,23 @@ static int adb_reverse_wait_listener(file *listener, file *shutdown_event)
 			adb_reverse_poll_release(&table);
 			break;
 		}
-		events = file_poll(listener, &verify);
-		events |= file_poll(shutdown_event, &verify) & shutdown_ready;
-		bool ready = events & listener_ready;
+		listener_events = file_poll(listener, &verify);
+		shutdown_events = file_poll(shutdown_event, &verify);
+		bool stop = shutdown_events & shutdown_ready;
+		bool ready = listener_events & listener_ready;
 		bool changed = poll_table_sources_changed(&table) ||
 			       !poll_table_same_sources(&table, &verify);
-		if (ready || verify.error || changed) {
+		if (stop || ready || verify.error || changed) {
 			wait_queue_cancel_prepared();
-			if (ready)
+			if (stop)
+				r = ESHUTDOWN;
+			else if (ready)
 				r = 0;
 			else if (verify.error)
 				r = verify.error;
 			adb_reverse_poll_release(&verify);
 			adb_reverse_poll_release(&table);
-			if (ready || r)
+			if (stop || ready || r)
 				break;
 			continue;
 		}
@@ -425,6 +433,8 @@ static int adb_reverse_listener_worker(void *argument)
 		if (r == EAGAIN) {
 			r = adb_reverse_wait_listener(rule->listener,
 						     rule->shutdown_event);
+			if (r == ESHUTDOWN)
+				break;
 			if (!r || r == EINTR)
 				continue;
 		}
