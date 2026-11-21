@@ -50,7 +50,7 @@ if ! check_cmdline "$logs/operator.log";then
 fi
 grep -E 'portal selftest: [0-9]+ checks, 0 failures' "$logs/operator.log"
 ! grep -E 'FAIL:|PANIC|Unhandled CPU Exception' "$logs/operator.log"
-cmdline='loglevel=6 usb_gadget_functions=adb driver_selftest=usb'
+cmdline='loglevel=6 usb_gadget_functions=adb driver_selftest=usb fastboot_selftest_bind=1'
 cmdline="$cmdline kernel_only_test"
 timeout 120 "$qemu" "${machine[@]}" -dtb "$logs/virt.dtb" -kernel "$build/kernel.kern" \
 	-initrd "$build/test-initramfs.cpio" \
