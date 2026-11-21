@@ -31,6 +31,10 @@ static install_writer_status status_from_errno(int error){
 static int read_full_at(int fd,void*buffer,size_t length,uint64_t offset){
 	uint8_t*at=buffer;
 	size_t done=0;
+	if(offset>(uint64_t)INT64_MAX||length>(uint64_t)INT64_MAX-offset){
+		errno=EOVERFLOW;
+		return -1;
+	}
 	while(done<length){
 		ssize_t got=pread(fd,at+done,length-done,(off_t)(offset+done));
 		if(got<0){
@@ -46,6 +50,10 @@ static int read_full_at(int fd,void*buffer,size_t length,uint64_t offset){
 static int write_full_at(int fd,const void*buffer,size_t length,uint64_t offset){
 	const uint8_t*at=buffer;
 	size_t done=0;
+	if(offset>(uint64_t)INT64_MAX||length>(uint64_t)INT64_MAX-offset){
+		errno=EOVERFLOW;
+		return -1;
+	}
 	while(done<length){
 		ssize_t put=pwrite(fd,at+done,length-done,(off_t)(offset+done));
 		if(put<0){
@@ -313,6 +321,7 @@ static install_writer_status open_target(const install_writer_options*options,
 		return status_from_errno(errno);
 	}
 	if(fstat(fd,&second)<0||first.st_rdev!=second.st_rdev||
+		first.st_ino!=second.st_ino||first.st_dev!=second.st_dev||
 		ioctl(fd,INSTALL_BLOCK_QUERY,info)<0){
 		close(probe),close(fd);
 		return status_from_errno(errno);
@@ -331,7 +340,8 @@ static install_writer_status open_target(const install_writer_options*options,
 		return r;
 	}
 	close(probe);
-	if(ioctl(fd,INSTALL_BLOCK_SSZGET,block)<0||!*block||*block%512U){
+	if(ioctl(fd,INSTALL_BLOCK_SSZGET,block)<0||!*block||*block%512U||
+		*block>INSTALL_WRITER_BLOCK_MAX){
 		close(fd);
 		return INSTALL_WRITER_INVALID;
 	}
@@ -379,7 +389,7 @@ static install_writer_status prepare_source(const install_writer_options*options
 				goto out;
 			}
 			if(!got)break;
-			if(done+(uint64_t)got>maximum){
+			if((uint64_t)got>maximum-done){
 				status=INSTALL_WRITER_BOUNDS;
 				goto out;
 			}
@@ -588,11 +598,14 @@ static install_writer_status process(const install_writer_options*options,
 	}else
 #endif
 	{
-		if(info.capacity_bytes<options->offset){
+		uint64_t end=info.capacity_bytes;
+		if(end>(uint64_t)INT64_MAX)end=INT64_MAX;
+		end-=end%block;
+		if(options->offset>=end){
 			status=INSTALL_WRITER_BOUNDS;
 			goto out;
 		}
-		maximum=info.capacity_bytes-options->offset;
+		maximum=end-options->offset;
 	}
 	if((status=prepare_source(options,maximum,&source))!=INSTALL_WRITER_OK)goto out;
 	if(source.length>maximum){

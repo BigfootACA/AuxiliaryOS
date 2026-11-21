@@ -9,6 +9,9 @@
 #include<stddef.h>
 #include<stdint.h>
 
+/* The writer buffers at most 1 MiB for a read-modify-write operation. */
+#define INSTALL_WRITER_BLOCK_MAX (1024U*1024U)
+
 typedef enum install_writer_status{
 	INSTALL_WRITER_OK=0,
 	INSTALL_WRITER_INVALID,
