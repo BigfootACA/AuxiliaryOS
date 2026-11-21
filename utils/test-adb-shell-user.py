@@ -31,11 +31,13 @@ def shell_v2(data):
 
 def check_services(guest, svc, enforcing):
     try:
-        command = "id -u; id -g"
-        expected = b"2000\n2000\n"
-        result = shell_v2(svc.service(f"shell,v2,raw:{command}", keep=True))
-        assert result == (expected, b"", 0), result
-        assert svc.service(f"exec:{command}", keep=True) == expected
+        command = "grep -E '^(Uid|Gid):' /proc/self/status"
+        expected = [[b"Uid:"] + [b"2000"] * 4, [b"Gid:"] + [b"2000"] * 4]
+        output, error, status = shell_v2(svc.service(f"shell,v2,raw:{command}", keep=True))
+        assert not error and status == 0, (output, error, status)
+        assert [line.split() for line in output.splitlines()] == expected, output
+        output = svc.service(f"exec:{command}", keep=True)
+        assert [line.split() for line in output.splitlines()] == expected, output
         print("PASS ADB shell_v2 and exec use the shell UID and GID", flush=True)
 
         guest.command("echo private >/tmp/adb-root-only && chmod 600 /tmp/adb-root-only")
@@ -47,6 +49,23 @@ def check_services(guest, svc, enforcing):
         assert b"permission denied" in result[1].lower() and result[2] != 0, result
         print("PASS ADB shell cannot read root files or call the root TCP method",
               flush=True)
+
+        report_key = "/etc/auxinstall/report.key"
+        guest.command(
+            f"mkdir -p /etc/auxinstall && chmod 0755 /etc/auxinstall && "
+            f"(umask 077; dd if=/dev/zero of={report_key} bs=32 count=1 2>/dev/null) "
+            f"&& chmod 0400 {report_key}")
+        metadata = guest.command(f"stat -c '%u:%g %a %s' {report_key}")
+        assert "0:0 400 32" in metadata.splitlines(), metadata
+        guest.command(f"cat {report_key} >/dev/null")
+        command = f"cat {report_key} >/dev/null"
+        output, error, status = shell_v2(svc.service(f"shell,v2,raw:{command}", keep=True))
+        assert not output and b"permission denied" in error.lower() and status != 0, (
+            output, error, status)
+        result = svc.service(
+            f"exec:{command} 2>/dev/null && echo readable || echo blocked", keep=True)
+        assert result == b"blocked\n", result
+        print("PASS shell_v2 and exec cannot read root:root 0400 report.key", flush=True)
 
         result = shell_v2(svc.service("shell,v2,raw:adb-peer-test check-ids", keep=True))
         assert result == (b"2000 2000 1\n", b"", 0), result
@@ -83,11 +102,11 @@ def check_services(guest, svc, enforcing):
                   flush=True)
         else:
             svc.open("sync:")
-            path = b"/tmp/adb-root-only"
+            path = report_key.encode()
             svc.write(struct.pack("<4sI", b"RECV", len(path)) + path)
             header = svc.read(8)
             assert header.startswith(b"FAIL"), header
-            print("PASS ADB sync obeys file permissions", flush=True)
+            print("PASS ADB sync cannot read report.key", flush=True)
     finally:
         svc.stream.close()
 
