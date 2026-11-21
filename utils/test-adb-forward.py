@@ -291,6 +291,8 @@ def main():
     parser.add_argument("--build", type=Path, default=Path(os.environ.get("O", "build-codex")))
     parser.add_argument("--preinstalled-key", type=Path)
     parser.add_argument("--auth-only", action="store_true")
+    parser.add_argument("--skip-sshd", action="store_true",
+                        help="skip the optional SSH banner check")
     args = parser.parse_args()
     build = args.build.resolve()
     tempfile.tempdir = str(build)
@@ -333,8 +335,16 @@ def main():
         unlisted = Host(output, "forward-unlisted")
         assert unlisted.public not in configured, "generated rejection key is unexpectedly listed"
         rejected = Forward(unlisted, port, guest, authorized=False)
+        for destination in (b"localabstract:adb-echo\0",
+                            b"reverse:forward:tcp:23457;tcp:23456\0"):
+            rejected.send(OPEN, 1, 0, destination)
+            rejected.stream.settimeout(0.5)
+            try:
+                assert not rejected.stream.recv(1), destination
+            except TimeoutError:
+                pass
         rejected.stream.close()
-        print("PASS ADB rejects a host key absent from /etc/adb/adb_keys", flush=True)
+        print("PASS ADB denies local and reverse services to an unlisted key", flush=True)
         accepted = Forward(host, port, guest)
         accepted.stream.close()
         print("PASS ADB authorizes the listed preinstalled host key", flush=True)
@@ -372,8 +382,9 @@ def main():
         print("PASS ADB forward through localhost", flush=True)
 
         try:
-            guest.command("test -x /bin/sshd")
-            have_sshd = True
+            have_sshd = not args.skip_sshd
+            if have_sshd:
+                guest.command("test -x /bin/sshd")
         except RuntimeError:
             have_sshd = False
         if have_sshd:
@@ -391,7 +402,9 @@ def main():
             forward = None
             print("PASS ADB forward to sshd", flush=True)
         else:
-            print("SKIP ADB forward to sshd: /bin/sshd is absent", flush=True)
+            reason = ("disabled by --skip-sshd" if args.skip_sshd
+                      else "/bin/sshd is absent")
+            print("SKIP ADB forward to sshd: " + reason, flush=True)
 
         reverse_host = "tcp:127.0.0.1:23456"
         control = Forward(host, port, guest)
@@ -424,7 +437,7 @@ def main():
                 keep=True)
             assert response == b"OKAY", response
             guest.command(
-                "printf 'reverse-data\\n' | nc 127.0.0.1 23458 "
+                "(printf 'reverse-data\\n'; sleep 10) | nc -w 10 127.0.0.1 23458 "
                 ">/var/adb-reverse-echo.log 2>&1 &")
             command, device_id, _, destination = control.receive()
             assert command == OPEN
@@ -443,10 +456,32 @@ def main():
             assert echoed == payload
             control.send(WRTE, host_id, device_id, echoed)
             command, arg0, arg1, _ = control.receive()
-            assert command == OKAY and arg0 == device_id and arg1 == host_id
+            assert (command, arg0, arg1) == (OKAY, device_id, host_id), (
+                control.state(), command, arg0, arg1)
+            guest.until(lambda: "reverse-data" in guest.command(
+                "cat /var/adb-reverse-echo.log"), "device receives the reverse echo")
             control.send(CLSE, host_id, device_id)
             assert control.receive()[:3] == (CLSE, device_id, host_id)
         print("PASS ADB reverse bridges a device connection to the host", flush=True)
+
+        # Keep eight OPENs pending while a ninth device client connects.
+        pending = []
+        for _ in range(8):
+            guest.command("(sleep 60 | nc -w 60 127.0.0.1 23457) >/dev/null 2>&1 &")
+            command, device_id, _, _ = control.receive()
+            assert command == OPEN, command
+            pending.append(device_id)
+        guest.command("printf overflow | nc -w 5 127.0.0.1 23457 >/dev/null 2>&1 || true")
+        control.stream.settimeout(0.5)
+        try:
+            unexpected = control.stream.recv(1)
+        except TimeoutError:
+            unexpected = None
+        assert unexpected is None, "a ninth reverse stream reached the host"
+        for device_id in pending:
+            control.send(CLSE, host_id, device_id)
+            assert control.receive()[:3] == (CLSE, device_id, host_id)
+        print("PASS ADB reverse enforces the simultaneous connection limit", flush=True)
 
         response = control.service("reverse:killforward:tcp:23457", keep=True)
         assert response == b"OKAY", response

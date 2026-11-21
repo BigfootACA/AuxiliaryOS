@@ -85,6 +85,7 @@ static int adb_reverse_make_listener(const char *spec, file **out)
 		.address = (uintn_t)&timeout,
 		.length = sizeof(timeout),
 	};
+	int reuse = 1;
 	file *listener = NULL;
 	socket *sock;
 	int domain, protocol, r;
@@ -100,6 +101,11 @@ static int adb_reverse_make_listener(const char *spec, file **out)
 	sock = socket_from_file(listener);
 	/* AF_UNIX cannot shut down an unconnected listener. */
 	r = socket_setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &option);
+	if (!r && domain == AF_INET) {
+		option.address = (uintn_t)&reuse;
+		option.length = sizeof(reuse);
+		r = socket_setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &option);
+	}
 	if (!r)
 		r = socket_bind(sock, &address);
 	if (!r)
