@@ -43,12 +43,14 @@ typedef struct fastboot_descriptors {
 	usb_endpoint_descriptor bulk_out, bulk_in;
 } cdecl_attr_packed fastboot_descriptors;
 
-static void fastboot_kick_in_locked(fastboot_state *state)
+static int fastboot_queue_out(fastboot_state *);
+
+static int fastboot_kick_in_locked(fastboot_state *state)
 {
 	fastboot_reply_slot *slot;
 	int error;
 	if (!state->configured || state->in_pending || !state->reply_count)
-		return;
+		return 0;
 	slot = &state->replies[state->reply_head];
 	memcpy(state->in_buffer, slot->data, slot->length);
 	state->in_request->buf = state->in_buffer;
@@ -57,8 +59,11 @@ static void fastboot_kick_in_locked(fastboot_state *state)
 	state->in_request->short_not_ok = false;
 	state->in_pending = true;
 	error = usb_ep_queue(state->function->endpoints[1], state->in_request);
-	if (error)
+	if (error) {
 		state->in_pending = false;
+		state->reply_head = state->reply_count = 0;
+	}
+	return error;
 }
 
 static int fastboot_reply(void *private, const char *data, size_t length)
@@ -67,6 +72,7 @@ static int fastboot_reply(void *private, const char *data, size_t length)
 	unsigned slot;
 	uintn_t flags;
 	int error = 0;
+	bool recover = false;
 	if (length > FASTBOOT_REPLY_MAX)
 		return E2BIG;
 	flags = spinlock_lock_irqsave(&state->reply_lock);
@@ -80,12 +86,21 @@ static int fastboot_reply(void *private, const char *data, size_t length)
 	state->replies[slot].length = length;
 	state->reply_count++;
 	if (!state->in_pending) {
-		fastboot_kick_in_locked(state);
+		int queue_error = fastboot_kick_in_locked(state);
 		if (!state->in_pending)
 			error = EIO;
+		if (queue_error) {
+			error = queue_error;
+			recover = true;
+		}
 	}
 out:
 	spinlock_unlock_irqrestore(&state->reply_lock, flags);
+	if (recover) {
+		fastboot_session_discard(&state->session);
+		if (state->configured)
+			(void)fastboot_queue_out(state);
+	}
 	return error;
 }
 
@@ -150,45 +165,49 @@ static int fastboot_dispatch_getvar(void *private, const char *name,
 	return backend->getvar(backend->private, name, value, capacity);
 }
 
-static int fastboot_dispatch_download_begin(void *private, uint64_t size)
+static int fastboot_dispatch_download_begin(void *private, uint64_t size,
+					    uint64_t token)
 {
 	const fastboot_backend *backend = fastboot_active_backend();
 	(void)private;
 	if (backend == &fastboot_default_backend) return ENOTCONN;
-	return backend->download_begin(backend->private, size);
+	return backend->download_begin(backend->private, size, token);
 }
 
 static int fastboot_dispatch_download_data(void *private, const void *data,
-					   size_t length)
+					   size_t length, uint64_t token)
 {
 	const fastboot_backend *backend = fastboot_active_backend();
 	(void)private;
 	if (backend == &fastboot_default_backend) return ENOTCONN;
-	return backend->download_data(backend->private, data, length);
+	return backend->download_data(backend->private, data, length, token);
 }
 
-static int fastboot_dispatch_download_end(void *private)
+static int fastboot_dispatch_download_end(void *private, uint64_t token,
+					  uint64_t size)
 {
 	const fastboot_backend *backend = fastboot_active_backend();
 	(void)private;
 	if (backend == &fastboot_default_backend) return ENOTCONN;
-	return backend->download_end(backend->private);
+	return backend->download_end(backend->private, token, size);
 }
 
-static int fastboot_dispatch_download_abort(void *private)
+static int fastboot_dispatch_download_abort(void *private, uint64_t token)
 {
 	const fastboot_backend *backend = fastboot_active_backend();
 	(void)private;
 	if (backend == &fastboot_default_backend) return 0;
-	return backend->download_abort ? backend->download_abort(backend->private) : 0;
+	return backend->download_abort ?
+		backend->download_abort(backend->private, token) : 0;
 }
 
-static int fastboot_dispatch_flash(void *private, const char *name)
+static int fastboot_dispatch_flash(void *private, const char *name,
+				   uint64_t token, uint64_t size)
 {
 	const fastboot_backend *backend = fastboot_active_backend();
 	(void)private;
 	if (backend == &fastboot_default_backend) return ENOTCONN;
-	return backend->flash(backend->private, name);
+	return backend->flash(backend->private, name, token, size);
 }
 
 static int fastboot_dispatch_erase(void *private, const char *name)
@@ -208,12 +227,12 @@ static int fastboot_dispatch_reboot(void *private, const char *target)
 }
 
 static int fastboot_dispatch_oem(void *private, const char *command,
-				 char *value, size_t capacity)
+				 char *value, size_t capacity, uint64_t token)
 {
 	const fastboot_backend *backend = fastboot_active_backend();
 	(void)private;
 	if (backend == &fastboot_default_backend) return ENOTCONN;
-	return backend->oem(backend->private, command, value, capacity);
+	return backend->oem(backend->private, command, value, capacity, token);
 }
 
 static const char *fastboot_dispatch_last_error(void *private)
@@ -240,11 +259,17 @@ static const fastboot_backend fastboot_dispatch_backend = {
 
 static int fastboot_queue_out(fastboot_state *state)
 {
+	size_t length = sizeof(state->out_buffer);
 	if (!state->configured || state->out_pending || state->in_pending ||
 	    state->reply_count)
 		return ESHUTDOWN;
+	if (state->session.downloading && state->session.expected >
+	    state->session.received) {
+		uint64_t left = state->session.expected - state->session.received;
+		if (left < length) length = (size_t)left;
+	}
 	state->out_request->buf = state->out_buffer;
-	state->out_request->length = sizeof(state->out_buffer);
+	state->out_request->length = length;
 	state->out_request->zero = false;
 	state->out_request->short_not_ok = false;
 	int error = usb_ep_queue(state->function->endpoints[0], state->out_request);
@@ -269,7 +294,7 @@ static void fastboot_in_complete(usb_ep *ep, usb_request *request)
 	} else if (state->reply_count) {
 		state->reply_head = (state->reply_head + 1) % FASTBOOT_REPLY_QUEUE;
 		state->reply_count--;
-		fastboot_kick_in_locked(state);
+		(void)fastboot_kick_in_locked(state);
 	}
 	spinlock_unlock_irqrestore(&state->reply_lock, flags);
 	if (abort)
@@ -321,13 +346,13 @@ static void fastboot_out_complete(usb_ep *ep, usb_request *request)
 static int fastboot_disable(fastboot_state *state)
 {
 	int first = 0, error;
-	fastboot_session_discard(&state->session);
 	state->configured = false;
 #ifdef CONFIG_SELFTEST
 	if (fastboot_test_state == state)
 		fastboot_test_state = NULL;
 #endif
 	(void)cancel_work_sync(&state->work);
+	fastboot_session_discard(&state->session);
 	spinlock_lock(&state->reply_lock);
 	state->in_pending = false;
 	state->out_pending = false;
@@ -373,7 +398,10 @@ static int fastboot_set_configuration(usb_function *function, uint8_t configurat
 #ifdef CONFIG_SELFTEST
 	fastboot_test_state = state;
 #endif
-	fastboot_bridge_bind_session(&state->session);
+	if ((error = fastboot_bridge_bind_session(&state->session))) {
+		(void)fastboot_disable(state);
+		return error;
+	}
 	if ((error = fastboot_queue_out(state))) {
 		(void)fastboot_disable(state);
 		return error;
@@ -479,7 +507,8 @@ REGISTER_USB_FUNCTION(fastboot_function, &fastboot_driver);
 
 #ifdef CONFIG_SELFTEST
 static usb_ep test_fastboot_in, test_fastboot_out;
-static unsigned test_fastboot_in_queued, test_fastboot_out_queued;
+static unsigned test_fastboot_in_queued, test_fastboot_out_queued,
+	test_fastboot_queue_fail;
 static unsigned test_fastboot_aborts;
 
 static int test_fastboot_enable(usb_ep *ep,
@@ -510,6 +539,10 @@ static void test_fastboot_free(usb_ep *ep, usb_request *request)
 
 static int test_fastboot_queue(usb_ep *ep, usb_request *request)
 {
+	if (ep == &test_fastboot_in && test_fastboot_queue_fail) {
+		test_fastboot_queue_fail--;
+		return -EIO;
+	}
 	if (ep == &test_fastboot_in)
 		test_fastboot_in_queued++;
 	else
@@ -526,9 +559,10 @@ static const usb_ep_ops test_fastboot_ep_ops = {
 	.queue = test_fastboot_queue,
 };
 
-static int test_fastboot_abort(void *private)
+static int test_fastboot_abort(void *private, uint64_t token)
 {
 	(void)private;
+	(void)token;
 	test_fastboot_aborts++;
 	return 0;
 }
@@ -637,7 +671,7 @@ out:
 
 typedef struct fastboot_gadget_backend_state {
 	uint64_t size, received;
-	bool flashed, erased;
+	bool flashed, erased, fail_end, saw_ready;
 } fastboot_gadget_backend_state;
 
 static fastboot_gadget_backend_state gadget_backend_state;
@@ -658,42 +692,56 @@ static int gadget_backend_getvar(void *private, const char *name,
 	return ENOENT;
 }
 
-static int gadget_backend_download_begin(void *private, uint64_t size)
+static int gadget_backend_download_begin(void *private, uint64_t size,
+					 uint64_t token)
 {
 	(void)private;
+	(void)token;
 	gadget_backend_state.size = size;
 	gadget_backend_state.received = 0;
 	return 0;
 }
 
 static int gadget_backend_download_data(void *private, const void *data,
-					size_t length)
+					size_t length, uint64_t token)
 {
 	(void)private;
 	(void)data;
+	(void)token;
 	gadget_backend_state.received += length;
 	return 0;
 }
 
-static int gadget_backend_download_end(void *private)
+static int gadget_backend_download_end(void *private, uint64_t token,
+				       uint64_t size)
 {
 	(void)private;
+	(void)token;
+	(void)size;
+	gadget_backend_state.saw_ready = gadget_state &&
+		gadget_state->session.ready;
+	if (gadget_backend_state.fail_end)
+		return EBADMSG;
 	return gadget_backend_state.received == gadget_backend_state.size ?
 		0 : EINVAL;
 }
 
-static int gadget_backend_download_abort(void *private)
+static int gadget_backend_download_abort(void *private, uint64_t token)
 {
 	(void)private;
+	(void)token;
 	test_fastboot_aborts++;
 	gadget_backend_state.received = 0;
 	return 0;
 }
 
-static int gadget_backend_flash(void *private, const char *name)
+static int gadget_backend_flash(void *private, const char *name, uint64_t token,
+				uint64_t size)
 {
 	(void)private;
 	(void)name;
+	(void)token;
+	(void)size;
 	gadget_backend_state.flashed = true;
 	return 0;
 }
@@ -843,6 +891,34 @@ static int fastboot_driver_gadget_selftest(void)
 		log_info("fastboot gadget selftest reconnect getvar=%s", value);
 		goto unbind;
 	}
+	gadget_state->session.downloading = true;
+	gadget_state->session.expected = 1536;
+	gadget_state->session.received = 1024;
+	gadget_state->out_pending = false;
+	gadget_state->in_pending = false;
+	gadget_state->reply_count = 0;
+	if (fastboot_queue_out(gadget_state) ||
+	    gadget_state->out_request->length != 512) {
+		log_info("fastboot gadget selftest tail request length=%zu",
+			 gadget_state->out_request->length);
+		goto unbind;
+	}
+	gadget_state->out_pending = false;
+	gadget_state->session.downloading = false;
+	test_fastboot_queue_fail = 1;
+	test_fastboot_in_queued = test_fastboot_out_queued = 0;
+	if (!fastboot_reply(gadget_state, "OKAY", 4) ||
+	    gadget_state->reply_count || gadget_state->in_pending ||
+	    !test_fastboot_out_queued) {
+		log_info("fastboot gadget selftest queue error did not reset");
+		goto unbind;
+	}
+	test_fastboot_queue_fail = 0;
+	if (gadget_host_command("getvar:product", value, sizeof(value)) ||
+	    strcmp(value, "OKAYaux")) {
+		log_info("fastboot gadget selftest queue recovery=%s", value);
+		goto unbind;
+	}
 	test_fastboot_aborts = 0;
 	test_fastboot_out_queued = 0;
 	gadget_state->out_pending = false;
@@ -856,6 +932,30 @@ static int fastboot_driver_gadget_selftest(void)
 		log_info("fastboot gadget selftest in-error did not reset");
 		goto unbind;
 	}
+	fastboot_session_authorize(&gadget_state->session, gadget_allowlist, 1);
+	gadget_backend_state.fail_end = true;
+	gadget_backend_state.saw_ready = false;
+	if (gadget_host_command("download:00000004", value, sizeof(value)) ||
+	    strncmp(value, "DATA", 4)) {
+		log_info("fastboot gadget selftest fail-end begin=%s", value);
+		goto unbind;
+	}
+	if (gadget_host_out((const uint8_t[]){ 1, 2, 3, 4 }, 4) ||
+	    gadget_host_reply(value, sizeof(value)) ||
+	    strncmp(value, "FAIL", 4)) {
+		log_info("fastboot gadget selftest fail-end reply=%s", value);
+		goto unbind;
+	}
+	if (gadget_state->session.ready || gadget_backend_state.saw_ready) {
+		log_info("fastboot gadget selftest fail-end exposed ready");
+		goto unbind;
+	}
+	if (gadget_host_command("flash:system", value, sizeof(value)) ||
+	    !strncmp(value, "OKAY", 4)) {
+		log_info("fastboot gadget selftest fail-end flash=%s", value);
+		goto unbind;
+	}
+	gadget_backend_state.fail_end = false;
 	error = 0;
 unbind:
 	fastboot_driver.unbind(&function);
@@ -869,7 +969,7 @@ int fastboot_driver_selftest(void)
 	if (fastboot_dispatch_getvar(NULL, "product", value, sizeof(value)) ||
 	    strcmp(value, "aux"))
 		return -EIO;
-	if (fastboot_dispatch_flash(NULL, "system") != ENOTCONN)
+	if (fastboot_dispatch_flash(NULL, "system", 1, 1) != ENOTCONN)
 		return -EIO;
 	if (fastboot_driver_usb_selftest())
 		return -EIO;

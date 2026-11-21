@@ -10,6 +10,31 @@ static bool event_int(ipcbus_view value, const char *key, int64_t *out)
 	return ipcbus_view_int(ipcbus_view_get(value, key), out);
 }
 
+static int bridge_release_generation(fastboot_bridge_client *client)
+{
+	ipcbus_writer writer;
+	ipcbus_result result = {0};
+	int error;
+	if (!client || !client->claimed)
+		return EINVAL;
+	ipcbus_writer_init(&writer, NULL, 0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer, "generation");
+	ipcbus_write_int(&writer, (int64_t)client->generation);
+	ipcbus_write_map_end(&writer);
+	error = ipcbus_call_method_writer(client->bus, FASTBOOT_BRIDGE_PATH,
+					  "Release", &writer, &result);
+	ipcbus_writer_fini(&writer);
+	if (error < 0)
+		error = errno;
+	else {
+		error = result.status < 0 ? -result.status : 0;
+		ipcbus_result_release(client->bus, &result);
+	}
+	client->claimed = false;
+	return error;
+}
+
 static void on_event(int bus, int subscription, const ipcbus_message *message,
 			void *private)
 {
@@ -17,7 +42,7 @@ static void on_event(int bus, int subscription, const ipcbus_message *message,
 	fastboot_bridge_event event = {0};
 	ipcbus_view value = message->value;
 	ipcbus_view data;
-	int64_t id, size, generation;
+	int64_t id, size, generation, token = 0;
 	bool have_generation;
 	size_t length;
 	(void)bus;
@@ -34,6 +59,8 @@ static void on_event(int bus, int subscription, const ipcbus_message *message,
 		return;
 	event.generation = have_generation ? (uint64_t)generation :
 		client->generation;
+	if (event_int(value, "token", &token) && token > 0)
+		event.token = (uint64_t)token;
 	event.text = ipcbus_view_string(ipcbus_view_get(value, "text"), &length);
 	data = ipcbus_view_get(value, "data");
 	event.data = ipcbus_view_blob(data, &event.data_size);
@@ -78,20 +105,27 @@ int fastboot_bridge_open(fastboot_bridge_client *client, int bus,
 	if (ipcbus_view_type(result.value) != IPCBUS_TYPE_MAP ||
 	    !ipcbus_view_string(ipcbus_view_get(result.value, "path"), NULL)) {
 		ipcbus_result_release(bus, &result);
+		client->claimed = true;
+		(void)bridge_release_generation(client);
 		return EPROTO;
 	}
 	if (ipcbus_view_int(ipcbus_view_get(result.value, "generation"),
 			    &generation) && generation >= 0)
 		client->generation = (uint64_t)generation;
+	else {
+		ipcbus_result_release(bus, &result);
+		client->claimed = true;
+		(void)bridge_release_generation(client);
+		return EPROTO;
+	}
 	ipcbus_result_release(bus, &result);
 	client->claimed = true;
 	client->events = ipcbus_subscribe(bus, FASTBOOT_BRIDGE_PATH, "Events",
 				on_event, client);
 	if (client->events < 0) {
-		(void)ipcbus_call_method(bus, FASTBOOT_BRIDGE_PATH, "Release", NULL,
-					  NULL);
-		client->claimed = false;
-		return errno;
+		int error = errno;
+		(void)bridge_release_generation(client);
+		return error;
 	}
 	return 0;
 }
@@ -221,29 +255,13 @@ int fastboot_bridge_authorize(fastboot_bridge_client *client,
 
 int fastboot_bridge_close(fastboot_bridge_client *client)
 {
-	ipcbus_writer writer;
-	ipcbus_result result = {0};
 	int error = 0;
-	if (!client || client->events < 0)
+	if (!client)
 		return EINVAL;
-	if (client->claimed) {
-		ipcbus_writer_init(&writer, NULL, 0);
-		ipcbus_write_map_begin(&writer);
-		ipcbus_write_key(&writer, "generation");
-		ipcbus_write_int(&writer, (int64_t)client->generation);
-		ipcbus_write_map_end(&writer);
-		error = ipcbus_call_method_writer(client->bus,
-				FASTBOOT_BRIDGE_PATH, "Release", &writer, &result);
-		ipcbus_writer_fini(&writer);
-		if (error < 0)
-			error = errno;
-		else {
-			error = result.status < 0 ? -result.status : 0;
-			ipcbus_result_release(client->bus, &result);
-		}
-	}
-	client->claimed = false;
-	ipcbus_close(client->events);
+	if (client->claimed)
+		error = bridge_release_generation(client);
+	if (client->events >= 0)
+		ipcbus_close(client->events);
 	client->events = -1;
 	return error;
 }

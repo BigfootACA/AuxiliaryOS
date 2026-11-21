@@ -2098,6 +2098,7 @@ typedef struct fastboot_wire_backend {
 	uint8_t *image;
 	size_t size, received;
 	uint32_t digest;
+	uint64_t token;
 	bool flashed, erased, done;
 } fastboot_wire_backend;
 
@@ -2138,7 +2139,8 @@ static int wire_backend_getvar(void *private, const char *name, char *value,
 	return ENOENT;
 }
 
-static int wire_backend_download_begin(void *private, uint64_t size)
+static int wire_backend_download_begin(void *private, uint64_t size,
+				       uint64_t token)
 {
 	(void)private;
 	if (!size || size > FASTBOOT_WIRE_IMAGE_MAX)
@@ -2146,13 +2148,16 @@ static int wire_backend_download_begin(void *private, uint64_t size)
 	wire_backend.size = (size_t)size;
 	wire_backend.received = 0;
 	wire_backend.digest = 0;
+	wire_backend.token = token;
 	return 0;
 }
 
 static int wire_backend_download_data(void *private, const void *data,
-				      size_t length)
+				      size_t length, uint64_t token)
 {
 	(void)private;
+	if (token != wire_backend.token)
+		return ESTALE;
 	if (length > wire_backend.size - wire_backend.received)
 		return E2BIG;
 	memcpy(wire_backend.image + wire_backend.received, data, length);
@@ -2160,9 +2165,13 @@ static int wire_backend_download_data(void *private, const void *data,
 	return 0;
 }
 
-static int wire_backend_download_end(void *private)
+static int wire_backend_download_end(void *private, uint64_t token,
+				     uint64_t size)
 {
 	(void)private;
+	(void)size;
+	if (token != wire_backend.token)
+		return ESTALE;
 	if (wire_backend.received != wire_backend.size)
 		return EINVAL;
 	wire_backend.digest = wire_digest(wire_backend.image,
@@ -2170,17 +2179,24 @@ static int wire_backend_download_end(void *private)
 	return 0;
 }
 
-static int wire_backend_download_abort(void *private)
+static int wire_backend_download_abort(void *private, uint64_t token)
 {
 	(void)private;
+	if (token != wire_backend.token)
+		return ESTALE;
 	wire_backend.received = 0;
 	return 0;
 }
 
-static int wire_backend_flash(void *private, const char *name)
+static int wire_backend_flash(void *private, const char *name, uint64_t token,
+			      uint64_t size)
 {
 	(void)private;
 	(void)name;
+	if (size != wire_backend.size)
+		return EINVAL;
+	if (token != wire_backend.token)
+		return ESTALE;
 	if (wire_backend.received != wire_backend.size)
 		return EINVAL;
 	wire_backend.flashed = true;
@@ -2196,9 +2212,10 @@ static int wire_backend_erase(void *private, const char *name)
 }
 
 static int wire_backend_oem(void *private, const char *command, char *value,
-			    size_t capacity)
+			    size_t capacity, uint64_t token)
 {
 	(void)private;
+	(void)token;
 	if (!strcmp(command, "wire-done")) {
 		wire_backend.done = true;
 		return 0;
@@ -2215,6 +2232,11 @@ static int wire_backend_oem(void *private, const char *command, char *value,
 	}
 	return ENOENT;
 }
+
+static volatile bool wire_stop_requested;
+static bool wire_daemon_mode;
+static file *wire_listener;
+static task *wire_task;
 
 static const fastboot_backend wire_backend_ops = {
 	.getvar = wire_backend_getvar,
@@ -2342,6 +2364,7 @@ static int fastboot_wire_run(composition_model *m, file *stream,
 	dwc3_ep *in = dwc3_ep_from_usb(f->endpoints[1]);
 	uint8_t *host = malloc(FASTBOOT_WIRE_FRAME_MAX);
 	uint8_t handshake[4];
+	uint8_t header[8];
 	size_t host_length = 0, host_filled = 0, host_offset = 0;
 	bool done_reply = false;
 	int r = 0;
@@ -2415,7 +2438,6 @@ static int fastboot_wire_run(composition_model *m, file *stream,
 			progress = true;
 		}
 		if (!host_length) {
-			uint8_t header[8];
 			size_t used = 0;
 			int e = file_read(stream, header + host_filled,
 					  sizeof(header) - host_filled, &used);
@@ -2507,9 +2529,18 @@ static int fastboot_usb_wire_selftest(void)
 				     htonl(0xffffff00), htonl(0x0a0002ff));
 	if (r)
 		goto done;
+	if (wire_daemon_mode) {
+		for (unsigned i = 0; i < 3000 && !fastboot_bridge_claimed(); i++)
+			task_msleep(10);
+		if (!fastboot_bridge_claimed()) {
+			r = ENOTCONN;
+			goto done;
+		}
+	}
 	model_init(m);
 	m->wire_active = true;
-	fastboot_bridge_test_set_backend(&wire_backend_ops);
+	if (!wire_daemon_mode)
+		fastboot_bridge_test_set_backend(&wire_backend_ops);
 	usb_composite_get_functions(previous, sizeof(previous));
 	r = usb_composite_set_functions("fastboot");
 	if (!r)
@@ -2520,7 +2551,7 @@ static int fastboot_usb_wire_selftest(void)
 		r = EIO;
 		goto stop;
 	}
-	{
+	if (!wire_daemon_mode) {
 		static const char *const allow[] = { "system" };
 		fastboot_bridge_test_authorize(allow, 1);
 	}
@@ -2534,8 +2565,9 @@ static int fastboot_usb_wire_selftest(void)
 		r = socket_listen(sock, 1);
 	if (r)
 		goto stop;
+	wire_listener = listener;
 	log_info("fastboot USB relay listening");
-	while (!wire_backend.done) {
+	while (!wire_stop_requested && !wire_backend.done) {
 		file *stream = NULL;
 		r = socket_accept(sock, 0, NULL, &stream);
 		if (r)
@@ -2553,7 +2585,11 @@ stop:
 	(void)dwc3_stop_event_worker(&m->controller);
 	(void)usb_composite_set_functions(previous);
 	fastboot_bridge_test_set_backend(NULL);
-	check(wire_backend.done && wire_backend.flashed && wire_backend.erased,
+	wire_listener = NULL;
+	if (wire_stop_requested)
+		r = 0;
+	check(wire_daemon_mode ? r == 0 :
+	      wire_backend.done && wire_backend.flashed && wire_backend.erased,
 	      "run a standard fastboot download, flash and erase over the USB model");
 done:
 	file_unref(listener);
@@ -2563,6 +2599,70 @@ done:
 	free(m);
 	return r;
 }
+
+static int fastboot_wire_worker(void *private)
+{
+	(void)private;
+	return fastboot_usb_wire_selftest();
+}
+
+static int fastboot_wire_start(ipcbus_kcall *call, void *private)
+{
+	uid_t uid;
+	gid_t gid;
+	(void)private;
+	ipcbus_kcall_creds(call, &uid, &gid);
+	(void)gid;
+	if (uid)
+		return -EACCES;
+	if (wire_task)
+		return -EBUSY;
+	wire_daemon_mode = true;
+	wire_stop_requested = false;
+	wire_task = task_create_kernel_ex("fastboot-wire", fastboot_wire_worker,
+					  NULL, TASK_PRIORITY_DEFAULT, false);
+	if (!wire_task)
+		return -ENOMEM;
+	if (task_start(wire_task)) {
+		task_free(wire_task);
+		wire_task = NULL;
+		return -EIO;
+	}
+	return 0;
+}
+
+static int fastboot_wire_stop(ipcbus_kcall *call, void *private)
+{
+	uid_t uid;
+	gid_t gid;
+	int code = 0;
+	(void)private;
+	ipcbus_kcall_creds(call, &uid, &gid);
+	(void)gid;
+	if (uid)
+		return -EACCES;
+	wire_stop_requested = true;
+	if (wire_listener)
+		(void)socket_shutdown(socket_from_file(wire_listener), SHUT_RDWR);
+	if (wire_task) {
+		(void)task_join(wire_task, &code);
+		task_free(wire_task);
+		wire_task = NULL;
+	}
+	return 0;
+}
+
+static void fastboot_wire_user_init(void)
+{
+	static ipcbus_kmethod *start, *stop;
+	if (ipcbus_kmethod_create("/test/usb/fastboot-wire", "Start",
+				  fastboot_wire_start, NULL, &start))
+		return;
+	(void)ipcbus_kmethod_create("/test/usb/fastboot-wire", "Stop",
+				    fastboot_wire_stop, NULL, &stop);
+}
+
+REGISTER_TASK_INIT(fastboot_wire_user_init);
 
 REGISTER_DRIVER_SELFTEST(fastboot_usb_wire, "fastboot-usb-wire",
 			 "Fastboot USB relay", fastboot_usb_wire_selftest,

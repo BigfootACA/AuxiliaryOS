@@ -7,6 +7,8 @@
 #include <string.h>
 #include "fastboot.h"
 
+static uint64_t fastboot_token_counter;
+
 static int reply(fastboot_session *s, const char *prefix, const char *text)
 {
 	char response[FASTBOOT_REPLY_MAX];
@@ -71,31 +73,37 @@ void fastboot_session_authorize(fastboot_session *s,
 void fastboot_session_abort(fastboot_session *s)
 {
 	bool downloading;
+	uint64_t token;
 	if (!s)
 		return;
 	downloading = s->downloading;
+	token = s->staged_token;
 	s->downloading = false;
 	s->ready = false;
 	s->expected = 0;
 	s->received = 0;
 	s->partition[0] = 0;
+	s->staged_token = 0;
 	if (downloading && s->backend && s->backend->download_abort)
-		(void)s->backend->download_abort(s->backend->private);
+		(void)s->backend->download_abort(s->backend->private, token);
 }
 
 void fastboot_session_discard(fastboot_session *s)
 {
 	bool active;
+	uint64_t token;
 	if (!s)
 		return;
 	active = s->downloading || s->ready;
+	token = s->staged_token;
 	s->downloading = false;
 	s->ready = false;
 	s->expected = 0;
 	s->received = 0;
 	s->partition[0] = 0;
+	s->staged_token = 0;
 	if (active && s->backend && s->backend->download_abort)
-		(void)s->backend->download_abort(s->backend->private);
+		(void)s->backend->download_abort(s->backend->private, token);
 }
 
 void fastboot_session_clear(fastboot_session *s)
@@ -110,6 +118,7 @@ void fastboot_session_clear(fastboot_session *s)
 	s->expected = 0;
 	s->received = 0;
 	s->partition[0] = 0;
+	s->staged_token = 0;
 }
 
 bool fastboot_session_partition_allowed(fastboot_session *s, const char *name)
@@ -139,17 +148,19 @@ int fastboot_data(fastboot_session *s, const void *data, size_t length)
 		goto fail_overrun;
 	if (!s->backend->download_data)
 		goto fail;
-	if ((error = s->backend->download_data(s->backend->private, data, length)))
+	if ((error = s->backend->download_data(s->backend->private, data, length,
+					       s->staged_token)))
 		goto fail_error;
 	s->received += length;
 	if (s->received != s->expected)
 		return 0;
-	s->downloading = false;
-	s->ready = true;
 	if (!s->backend->download_end)
 		goto fail;
-	if ((error = s->backend->download_end(s->backend->private)))
+	if ((error = s->backend->download_end(s->backend->private,
+					      s->staged_token, s->expected)))
 		goto fail_error;
+	s->downloading = false;
+	s->ready = true;
 	return reply(s, "OKAY", "");
 fail_error:
 	{
@@ -173,8 +184,12 @@ int fastboot_command(fastboot_session *s, const void *command, size_t length)
 	int error = 0;
 	if (!s || !s->backend || !s->reply || length >= sizeof(text))
 		return EINVAL;
+	if (memchr(command, 0, length))
+		return reply(s, "FAIL", "invalid command");
 	memcpy(text, command, length);
 	text[length] = 0;
+	if (strlen(text) != length)
+		return reply(s, "FAIL", "invalid command");
 	if (s->downloading)
 		return reply(s, "FAIL", "download in progress");
 	if (!strncmp(text, "getvar:", 7)) {
@@ -202,7 +217,11 @@ int fastboot_command(fastboot_session *s, const void *command, size_t length)
 		if (!s->backend->download_begin || !s->backend->download_data ||
 		    !s->backend->download_end)
 			return reply(s, "FAIL", "unsupported");
-		error = s->backend->download_begin(s->backend->private, size);
+		s->staged_token = ++fastboot_token_counter;
+		if (!s->staged_token)
+			s->staged_token = ++fastboot_token_counter;
+		error = s->backend->download_begin(s->backend->private, size,
+						  s->staged_token);
 		if (error) {
 			const char *message = detail(s, error);
 			fastboot_session_abort(s);
@@ -222,9 +241,12 @@ int fastboot_command(fastboot_session *s, const void *command, size_t length)
 		    !fastboot_session_partition_allowed(s, arg))
 			return reply(s, "FAIL", "partition not authorized");
 		strcpy(s->partition, arg);
-		error = s->backend->flash ? s->backend->flash(s->backend->private, arg) :
+		error = s->backend->flash ? s->backend->flash(s->backend->private,
+							     arg, s->staged_token,
+							     s->expected) :
 			ENOTSUP;
 		s->ready = false;
+		s->staged_token = 0;
 		return error ? reply(s, "FAIL", detail(s, error)) :
 			reply(s, "OKAY", "");
 	}
@@ -249,7 +271,15 @@ int fastboot_command(fastboot_session *s, const void *command, size_t length)
 			s->partition[0] = 0;
 		}
 		error = s->backend->oem(s->backend->private, text + 4, value,
-					sizeof(value));
+					sizeof(value), s->staged_token);
+		if (!strcmp(text + 4, "install-manifest")) {
+			if (error)
+				fastboot_session_abort(s);
+			else
+				s->staged_token = 0;
+		} else if (!strcmp(text + 4, "image-sha256") && error) {
+			fastboot_session_abort(s);
+		}
 		if (!error && !strcmp(text + 4, "status")) {
 			char *line = value, *next;
 			while ((next = strchr(line, '\n'))) {

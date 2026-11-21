@@ -60,10 +60,14 @@ static int loopback_start(ipcbus_kcall *call, void *private)
 	if (loopback.initialized) {
 		fastboot_session_discard(&loopback.session);
 		fastboot_bridge_unbind_session(&loopback.session);
+		loopback.initialized = false;
 	}
 	fastboot_session_init(&loopback.session, fastboot_bridge_backend(), true,
 			      loopback_reply, NULL);
-	fastboot_bridge_bind_session(&loopback.session);
+	if (fastboot_bridge_bind_session(&loopback.session)) {
+		spinlock_unlock(&loopback.lock);
+		return -EBUSY;
+	}
 	loopback.initialized = true;
 	spinlock_unlock(&loopback.lock);
 	return 0;

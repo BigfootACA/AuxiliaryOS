@@ -13,14 +13,14 @@
 typedef int (*fastboot_reply_fn)(void *, const char *, size_t);
 typedef struct fastboot_backend {
 	int (*getvar)(void *, const char *, char *, size_t);
-	int (*download_begin)(void *, uint64_t);
-	int (*download_data)(void *, const void *, size_t);
-	int (*download_end)(void *);
-	int (*flash)(void *, const char *);
+	int (*download_begin)(void *, uint64_t, uint64_t);
+	int (*download_data)(void *, const void *, size_t, uint64_t);
+	int (*download_end)(void *, uint64_t, uint64_t);
+	int (*flash)(void *, const char *, uint64_t, uint64_t);
 	int (*erase)(void *, const char *);
 	int (*reboot)(void *, const char *);
-	int (*oem)(void *, const char *, char *, size_t);
-	int (*download_abort)(void *);
+	int (*oem)(void *, const char *, char *, size_t, uint64_t);
+	int (*download_abort)(void *, uint64_t);
 	const char *(*last_error)(void *);
 	void *private;
 } fastboot_backend;
@@ -30,6 +30,7 @@ typedef struct fastboot_session {
 	fastboot_reply_fn reply;
 	void *reply_private;
 	uint64_t expected, received;
+	uint64_t staged_token;
 	char partition[FASTBOOT_COMMAND_MAX];
 	const char *const *allowlist;
 	size_t allowlist_count;
@@ -54,7 +55,7 @@ bool fastboot_partition_protected(const char *);
 bool fastboot_guid_denied(const uint8_t *, const uint8_t *, size_t);
 const fastboot_backend *fastboot_bridge_backend(void);
 bool fastboot_bridge_claimed(void);
-void fastboot_bridge_bind_session(fastboot_session *);
+int fastboot_bridge_bind_session(fastboot_session *);
 void fastboot_bridge_unbind_session(fastboot_session *);
 void fastboot_bridge_test_set_backend(const fastboot_backend *);
 void fastboot_bridge_test_authorize(const char *const *, size_t);

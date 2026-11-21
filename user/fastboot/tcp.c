@@ -468,7 +468,8 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 		command[length] = 0;
 		if (staged && strncmp(command, "flash:", 6) &&
 		    strcmp(command, "oem install-manifest") &&
-		    strcmp(command, "oem test-abort")) {
+		    strcmp(command, "oem test-abort") &&
+		    strcmp(command, "oem test-token")) {
 			(void)loopback_discard_bus(client->bus);
 			staged = false;
 			staged_deadline = 0;

@@ -541,6 +541,16 @@ def run_limits(args, work):
                 raise RuntimeError("bridge Abort left the kernel image ready")
             wire_manifest(port, manifest, False)
 
+        sock = wire_stage_open(port, images["system"])
+        token_reply = wire_command_sock(sock, "oem test-token")
+        sock.close()
+        if not token_reply.startswith("OKAY"):
+            raise RuntimeError(f"staged token was not enforced: {token_reply}")
+        if getvar(args, port, "install-state") != "idle":
+            raise RuntimeError("staged token rejection left image state")
+        if wire_flash(port).startswith("OKAY"):
+            raise RuntimeError("rejected staged token still flashed")
+
         wire_stage(port, images["system"])
         idle = wire_open(port)
         time.sleep(0.3)

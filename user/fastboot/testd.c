@@ -14,7 +14,46 @@ typedef struct test_daemon {
 	fastboot_bridge_client client;
 	int error;
 	int64_t last_activity;
+	bool test_authorization;
+	int active_slot;
 } test_daemon;
+
+static bool cmdline_word(char *out, size_t length, const char *key)
+{
+	static char line[1024];
+	char needle[64];
+	int fd, used;
+	ssize_t got;
+	if (snprintf(needle, sizeof(needle), "%s=", key) < 0 ||
+	    (fd = open("/proc/cmdline", O_RDONLY | O_CLOEXEC)) < 0)
+		return false;
+	got = read(fd, line, sizeof(line) - 1);
+	close(fd);
+	if (got <= 0)
+		return false;
+	line[got] = 0;
+	for (char *token = strtok(line, " \t\r\n"); token;
+	     token = strtok(NULL, " \t\r\n")) {
+		if (strncmp(token, needle, strlen(needle)))
+			continue;
+		used = snprintf(out, length, "%s", token + strlen(needle));
+		return used >= 0 && (size_t)used < length;
+	}
+	return false;
+}
+
+static int test_verify_manifest(void *opaque, const uint8_t *data, size_t length,
+				int *active_slot)
+{
+	test_daemon *daemon = opaque;
+	(void)data;
+	(void)length;
+	if (!daemon->test_authorization || !active_slot ||
+	    daemon->active_slot < 0)
+		return EACCES;
+	*active_slot = daemon->active_slot;
+	return 0;
+}
 
 static int64_t monotonic_ms(void)
 {
@@ -106,10 +145,35 @@ static int daemon_event(void *private, const fastboot_bridge_event *event)
 			daemon->error = reply_error;
 		return 0;
 	}
+	if (event->kind && !strcmp(event->kind, "oem") && event->text &&
+	    !strcmp(event->text, "test-token")) {
+		fastboot_bridge_event forged = {
+			.kind = "flash",
+			.text = "system",
+			.generation = daemon->client.generation,
+			.token = daemon->state.staged_token + 1,
+		};
+		const char *ignored;
+		int error = install_handle_event(&daemon->state, &forged, &ignored);
+		if (error == ESTALE)
+			error = 0;
+		else
+			error = error ? error : EPROTO;
+		if (!event->id)
+			return error;
+		reply_error = fastboot_bridge_reply(&daemon->client, event->id,
+						   error ? -error : 0,
+						   error ? "FAIL" : "OKAY",
+						   error ? strerror(error) : "");
+		if (reply_error && reply_error != ESTALE)
+			daemon->error = reply_error;
+		return 0;
+	}
 	int error = install_handle_event(&daemon->state, event, &value);
 	if (!event->id)
 		return error;
 	if (!error && daemon->state.authorize_pending) {
+		install_drop_download(&daemon->state);
 		error = fastboot_bridge_authorize(&daemon->client,
 				daemon->state.allow_names,
 				daemon->state.allow_guids,
@@ -167,8 +231,22 @@ int fastboot_test_daemon(const char *manifest, const char *status_path)
 	static test_daemon daemon;
 	int bus = -1, error;
 	memset(&daemon, 0, sizeof(daemon));
+	daemon.active_slot = -1;
+	{
+		char slot[8], enabled[8];
+		if (cmdline_word(slot, sizeof(slot), "fastboot_active_slot")) {
+			if (!strcmp(slot, "a")) daemon.active_slot = 0;
+			else if (!strcmp(slot, "b")) daemon.active_slot = 1;
+		}
+		daemon.test_authorization =
+			!cmdline_word(enabled, sizeof(enabled),
+				      "fastboot_test_authorization") ||
+			strcmp(enabled, "0");
+	}
 	if ((error = install_init(&daemon.state, manifest, true, true)))
 		return error;
+	daemon.state.verify_manifest = test_verify_manifest;
+	daemon.state.verify_manifest_private = &daemon;
 	daemon.state.progress = daemon_progress;
 	daemon.state.progress_private = &daemon;
 	if ((bus = ipcbus_create()) < 0)

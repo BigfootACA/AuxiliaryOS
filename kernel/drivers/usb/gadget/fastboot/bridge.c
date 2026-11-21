@@ -39,7 +39,6 @@ typedef struct fastboot_bridge {
 	const char *allow_ptrs[FASTBOOT_BRIDGE_PARTITION_MAX];
 	size_t allow_count;
 	bool allow_set;
-	uint64_t staged_size;
 	uint64_t progress_ms;
 	int pending_status;
 	char pending_code[8], pending_value[512], last_error[512];
@@ -56,7 +55,7 @@ static bool bridge_retire_locked(fastboot_bridge *, uint64_t *, uint64_t *,
 				 bool);
 static int bridge_deliver_to(fastboot_bridge *, uint64_t, uint64_t,
 			     const char *, const char *, const void *, size_t,
-			     uint64_t, uint64_t);
+			     uint64_t, uint64_t, uint64_t);
 
 static void bridge_owner_gone(uint64_t bus, void *private)
 {
@@ -70,7 +69,7 @@ static void bridge_owner_gone(uint64_t bus, void *private)
 	spinlock_unlock(&b->lock);
 	if (active && retired_bus)
 		(void)bridge_deliver_to(b, retired_bus, generation,
-					"download-abort", NULL, NULL, 0, 0, 0);
+					"download-abort", NULL, NULL, 0, 0, 0, 0);
 	wait_queue_wake_all(&b->wait);
 }
 
@@ -229,7 +228,6 @@ static int bridge_claim(ipcbus_kcall *call, void *private)
 	generation = ++b->owner_generation;
 	b->allow_set = false;
 	b->allow_count = 0;
-	b->staged_size = 0;
 	b->progress_ms = 0;
 	b->pending = false;
 	b->pending_id = 0;
@@ -275,7 +273,7 @@ static int bridge_release(ipcbus_kcall *call, void *private)
 	spinlock_unlock(&b->lock);
 	if (active && retired_bus)
 		(void)bridge_deliver_to(b, retired_bus, retired_generation,
-					"download-abort", NULL, NULL, 0, 0, 0);
+					"download-abort", NULL, NULL, 0, 0, 0, 0);
 	ipcbus_kwatch_cancel(watch);
 	wait_queue_wake_all(&b->wait);
 	return 0;
@@ -410,12 +408,11 @@ static int bridge_abort(ipcbus_kcall *call, void *private)
 	}
 	b->allow_set = false;
 	b->allow_count = 0;
-	b->staged_size = 0;
 	b->progress_ms = 0;
 	spinlock_unlock(&b->lock);
 	if (active)
 		(void)bridge_deliver_to(b, owner, generation_out,
-					"download-abort", NULL, NULL, 0, 0, 0);
+					"download-abort", NULL, NULL, 0, 0, 0, 0);
 	wait_queue_wake_all(&b->wait);
 	return 0;
 }
@@ -423,7 +420,7 @@ static int bridge_abort(ipcbus_kcall *call, void *private)
 static int bridge_deliver_to(fastboot_bridge *b, uint64_t owner,
 			     uint64_t generation, const char *kind,
 			     const char *text, const void *data, size_t length,
-			     uint64_t event_size, uint64_t id)
+			     uint64_t event_size, uint64_t id, uint64_t token)
 {
 	ipcbus_writer writer;
 	const void *encoded;
@@ -439,6 +436,8 @@ static int bridge_deliver_to(fastboot_bridge *b, uint64_t owner,
 	ipcbus_write_key(&writer, "generation");
 	ipcbus_write_int(&writer, (int64_t)generation);
 	ipcbus_write_key(&writer, "id"); ipcbus_write_int(&writer, id);
+	ipcbus_write_key(&writer, "token");
+	ipcbus_write_int(&writer, (int64_t)token);
 	ipcbus_write_key(&writer, "kind"); ipcbus_write_string(&writer, kind);
 	if (text) {
 		ipcbus_write_key(&writer, "text"); ipcbus_write_string(&writer, text);
@@ -460,7 +459,7 @@ static int bridge_deliver_request(fastboot_bridge *b, uint64_t owner,
 				  uint64_t generation, const char *kind,
 				  const char *text, const void *data,
 				  size_t length, uint64_t event_size,
-				  uint64_t id)
+				  uint64_t id, uint64_t token)
 {
 	spinlock_lock(&b->lock);
 	if (b->owner_bus != owner || b->owner_generation != generation) {
@@ -469,7 +468,7 @@ static int bridge_deliver_request(fastboot_bridge *b, uint64_t owner,
 	}
 	spinlock_unlock(&b->lock);
 	return bridge_deliver_to(b, owner, generation, kind, text, data, length,
-				 event_size, id);
+				 event_size, id, token);
 }
 
 static bool bridge_retire_locked(fastboot_bridge *b, uint64_t *bus,
@@ -491,7 +490,6 @@ static bool bridge_retire_locked(fastboot_bridge *b, uint64_t *bus,
 	}
 	b->allow_set = false;
 	b->allow_count = 0;
-	b->staged_size = 0;
 	b->progress_ms = 0;
 	if (session)
 		fastboot_session_clear(session);
@@ -535,7 +533,7 @@ static void bridge_error(fastboot_bridge *b, const char *text)
 	spinlock_unlock(&b->lock);
 }
 
-static int bridge_request(fastboot_bridge *b, const char *kind,
+static int bridge_request(fastboot_bridge *b, uint64_t token, const char *kind,
 			  const char *text, const void *data, size_t length,
 			  uint64_t event_size, char *value, size_t capacity)
 {
@@ -563,7 +561,7 @@ static int bridge_request(fastboot_bridge *b, const char *kind,
 	b->progress_ms = 0;
 	spinlock_unlock(&b->lock);
 	error = bridge_deliver_request(b, owner, generation, kind, text, data,
-				       length, event_size, id);
+				       length, event_size, id, token);
 	if (error) {
 		spinlock_lock(&b->lock);
 		if (b->pending_id == id) {
@@ -640,69 +638,56 @@ static int bridge_getvar(void *private, const char *name, char *value,
 			 size_t capacity)
 {
 	fastboot_bridge *b = private;
-	return bridge_request(b, "getvar", name, NULL, 0, 0, value, capacity);
+	return bridge_request(b, 0, "getvar", name, NULL, 0, 0, value, capacity);
 }
 
-static int bridge_download_begin(void *private, uint64_t size)
+static int bridge_download_begin(void *private, uint64_t size, uint64_t token)
 {
 	fastboot_bridge *b = private;
-	int error = bridge_request(b, "download-begin", NULL, &size,
-				   sizeof(size), size, NULL, 0);
-	if (!error) {
-		spinlock_lock(&b->lock);
-		b->staged_size = size;
-		spinlock_unlock(&b->lock);
-	}
-	return error;
+	return bridge_request(b, token, "download-begin", NULL, &size,
+			      sizeof(size), size, NULL, 0);
 }
 
-static int bridge_download_data(void *private, const void *data, size_t length)
+static int bridge_download_data(void *private, const void *data, size_t length,
+				uint64_t token)
 {
+	fastboot_bridge *b = private;
 	if (length > FASTBOOT_BRIDGE_DATA_MAX)
 		return E2BIG;
-	return bridge_request(private, "download-data", NULL, data, length,
+	return bridge_request(b, token, "download-data", NULL, data, length,
 			      length, NULL, 0);
 }
 
-static int bridge_download_end(void *private)
+static int bridge_download_end(void *private, uint64_t token, uint64_t size)
 {
 	fastboot_bridge *b = private;
-	uint64_t size;
-	spinlock_lock(&b->lock);
-	size = b->staged_size;
-	spinlock_unlock(&b->lock);
-	return bridge_request(b, "download-end", NULL, NULL, 0, size, NULL, 0);
+	return bridge_request(b, token, "download-end", NULL, NULL, 0, size,
+			      NULL, 0);
 }
 
-static int bridge_download_abort(void *private)
+static int bridge_download_abort(void *private, uint64_t token)
 {
 	fastboot_bridge *b = private;
 	uint64_t owner, generation;
 	spinlock_lock(&b->lock);
 	owner = b->owner_bus;
 	generation = b->owner_generation;
-	b->staged_size = 0;
 	b->progress_ms = 0;
 	spinlock_unlock(&b->lock);
 	if (owner)
 		(void)bridge_deliver_to(b, owner, generation, "download-abort",
-					NULL, NULL, 0, 0, 0);
+					NULL, NULL, 0, 0, 0, token);
 	return 0;
 }
 
-static int bridge_operation(void *private, const char *kind, const char *name)
+static int bridge_operation(void *private, const char *kind, const char *name,
+			    uint64_t token, uint64_t size)
 {
 	fastboot_bridge *b = private;
 	char value[512];
-	uint64_t size = 0;
 	int error;
 	value[0] = 0;
-	if (!strcmp(kind, "flash") || !strcmp(kind, "erase")) {
-		spinlock_lock(&b->lock);
-		size = b->staged_size;
-		spinlock_unlock(&b->lock);
-	}
-	error = bridge_request(b, kind, name, NULL, 0, size, value,
+	error = bridge_request(b, token, kind, name, NULL, 0, size, value,
 			       sizeof(value));
 	if (error)
 		bridge_error(b, value[0] ? value : strerror(error));
@@ -711,26 +696,30 @@ static int bridge_operation(void *private, const char *kind, const char *name)
 	return error;
 }
 
-static int bridge_flash(void *private, const char *name)
+static int bridge_flash(void *private, const char *name, uint64_t token,
+			uint64_t size)
 {
-	return bridge_operation(private, "flash", name);
+	return bridge_operation(private, "flash", name, token, size);
 }
 
 static int bridge_erase(void *private, const char *name)
 {
-	return bridge_operation(private, "erase", name);
+	return bridge_operation(private, "erase", name, 0, 0);
 }
 
 static int bridge_reboot(void *private, const char *target)
 {
-	return bridge_operation(private, "reboot", target);
+	return bridge_operation(private, "reboot", target, 0, 0);
 }
 
 static int bridge_oem(void *private, const char *command, char *value,
-		      size_t capacity)
+		      size_t capacity, uint64_t token)
 {
-	return bridge_request(private, "oem", command, NULL, 0, 0, value,
-			      capacity);
+	fastboot_bridge *b = private;
+	int error;
+	error = bridge_request(b, token, "oem", command, NULL, 0, 0, value,
+			       capacity);
+	return error;
 }
 
 static const char *bridge_last_error(void *private)
@@ -779,11 +768,15 @@ static void bridge_session_unlock(void *private)
 	spinlock_unlock(&b->lock);
 }
 
-void fastboot_bridge_bind_session(fastboot_session *session)
+int fastboot_bridge_bind_session(fastboot_session *session)
 {
 	if (!session)
-		return;
+		return EINVAL;
 	spinlock_lock(&bridge.lock);
+	if (bridge.session && bridge.session != session) {
+		spinlock_unlock(&bridge.lock);
+		return EBUSY;
+	}
 	bridge.session = session;
 	session->lock = bridge_session_lock;
 	session->unlock = bridge_session_unlock;
@@ -792,6 +785,7 @@ void fastboot_bridge_bind_session(fastboot_session *session)
 		fastboot_session_authorize(session, bridge.allow_ptrs,
 					   bridge.allow_count);
 	spinlock_unlock(&bridge.lock);
+	return 0;
 }
 
 void fastboot_bridge_unbind_session(fastboot_session *session)
