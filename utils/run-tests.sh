@@ -959,6 +959,7 @@ run_case(){
 		ff-stopped-draw)memory=256;;
 		efi-nv-smp1)memory=256;;
 		efi-el1-vhe-smp4)memory=256;limit=240;;
+		compress-kernel|compress-initramfs|httpd|video-memory)memory=256;;
 		ff-handheld-smoke)memory=512;;
 		ufs-write-smp1|ufs-write-persist-smp1|ufs-write-bench-smp1|ufs-write-lun-smp1)memory=512;;
 		all-smp1|all-kernel-smp1|ipcbus)memory=512;;
