@@ -15,6 +15,8 @@
 #include<sys/un.h>
 #include<unistd.h>
 
+#define ADB_PEER_CAP_LAST 40U
+
 int adb_peer_test_main(int argc,char**argv);
 
 static int serve(int fd, const struct sockaddr_un *address, socklen_t size,
@@ -104,12 +106,29 @@ int adb_peer_test_main(int argc,char**argv){
 	if(argc==2&&!strcmp(argv[1],"check-ids")){
 		uid_t uid,euid,suid;
 		gid_t gid,egid,sgid;
+		struct __user_cap_header_struct header={
+			.version=_LINUX_CAPABILITY_VERSION_3,
+			.pid=0,
+		};
+		struct __user_cap_data_struct caps[2]={0};
+		uint64_t permitted,effective,inheritable;
+		bool sets_empty=true;
 		int nnp=prctl(PR_GET_NO_NEW_PRIVS,0,0,0,0);
+		if(capget(&header,caps))return 1;
+		permitted=caps[0].permitted|((uint64_t)caps[1].permitted<<32);
+		effective=caps[0].effective|((uint64_t)caps[1].effective<<32);
+		inheritable=caps[0].inheritable|((uint64_t)caps[1].inheritable<<32);
+		for(unsigned int cap=0;cap<=ADB_PEER_CAP_LAST;cap++)
+			if(prctl(PR_CAPBSET_READ,cap,0,0,0)!=0||
+			   prctl(PR_CAP_AMBIENT,PR_CAP_AMBIENT_IS_SET,cap,0,0)!=0)
+				sets_empty=false;
 		if(getresuid(&uid,&euid,&suid)||getresgid(&gid,&egid,&sgid)||
 			uid!=ADB_SHELL_UID||euid!=uid||suid!=uid||
 			gid!=ADB_SHELL_GID||egid!=gid||sgid!=gid||
 			getgroups(0,NULL)!=0||setuid(0)!=-1||errno!=EPERM||
-			prctl(PR_CAPBSET_READ,CAP_SYS_ADMIN,0,0,0)!=0||nnp!=1)
+			permitted||effective||inheritable||!sets_empty||
+			prctl(PR_GET_KEEPCAPS,0,0,0,0)!=0||
+			prctl(PR_GET_SECUREBITS,0,0,0,0)!=0||nnp!=1)
 			return 1;
 		printf("%u %u %d\n",uid,gid,nnp);
 		return 0;

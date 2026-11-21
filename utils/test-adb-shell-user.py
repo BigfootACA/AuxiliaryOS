@@ -129,6 +129,13 @@ def check_services(guest, svc, enforcing):
         assert result == b"blocked\n", result
         print("PASS shell_v2 and exec cannot read root:root 0400 report.key", flush=True)
 
+        result = shell_v2(svc.service(
+            "shell,v2,raw:/bin/adb-shell-guard --selftest", keep=True))
+        assert result == (b"adb shell guard selftest: 16 passed, 0 failed\n",
+                          b"", 0), result
+        print("PASS ADB pre-exec guard rejects every injected credential mismatch",
+              flush=True)
+
         if not enforcing:
             check_shell_sockets(guest, svc)
             check_root(guest, svc, report_key)

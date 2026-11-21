@@ -11,6 +11,8 @@
 #include <kernel/tty/tty.h>
 #include "adb.h"
 
+#define ADB_SHELL_GUARD_PATH "/bin/adb-shell-guard"
+
 static int adb_shell_output(adb_session *s, bool v2, uint8_t channel,
 			    uint8_t *buffer, size_t length)
 {
@@ -62,7 +64,10 @@ static int adb_shell_wait(adb_session *s, file *out, file *err, file *in,
 int adb_shell_service(adb_session *s)
 {
 	char *command = strchr(s->destination, ':');
-	char *argv[] = { "/bin/sh", "-c", NULL, NULL };
+	char *target_argv[] = { "/bin/sh", "-c", NULL, NULL };
+	char *guard_argv[] = { ADB_SHELL_GUARD_PATH, NULL, NULL, NULL,
+				       NULL, NULL };
+	char *const *child_argv = target_argv;
 	const char *path = "/bin/sh";
 	bool reboot = false;
 	char *envp[] = { "PATH=/bin:/sbin:/usr/bin:/usr/sbin", "HOME=/",
@@ -121,12 +126,22 @@ int adb_shell_service(adb_session *s)
 	if (reboot) {
 		log_notice("ADB reboot request for %s",
 			   *command ? command : "default");
-		argv[0] = "reboot";
-		argv[1] = *command ? command : NULL;
+		target_argv[0] = "reboot";
+		target_argv[1] = *command ? command : NULL;
 	} else if (*command)
-		argv[2] = command;
+		target_argv[2] = command;
 	else
-		argv[1] = NULL;
+		target_argv[1] = NULL;
+	if (!reboot && !s->root) {
+		guard_argv[1] = (char *)path;
+		for (size_t i = 0; i < ARRAY_SIZE(target_argv); i++) {
+			guard_argv[i + 2] = target_argv[i];
+			if (!target_argv[i])
+				break;
+		}
+		child_argv = guard_argv;
+		path = ADB_SHELL_GUARD_PATH;
+	}
 	in = malloc(ADB_TX_BUFFER_SIZE);
 	out = malloc(capacity + 5);
 	if (!in || !out) {
@@ -160,7 +175,7 @@ int adb_shell_service(adb_session *s)
 			child_err = file_ref(child_out);
 		}
 	}
-	child = user_task_create_args("adb-shell", path, argv, envp);
+	child = user_task_create_args("adb-shell", path, child_argv, envp);
 	if (!child) {
 		r = errno ?: ENOMEM;
 		goto done;
