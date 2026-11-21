@@ -8,8 +8,8 @@
 #include<time.h>
 
 #define THERMAL_ZONE_ROOT "/kernel/thermal"
-#define THERMAL_LOST_RETRY_INITIAL_MS 250U
-#define THERMAL_LOST_RETRY_MAX_MS 30000U
+#define THERMAL_NOTIFY_RETRY_INITIAL_MS 250U
+#define THERMAL_NOTIFY_RETRY_MAX_MS 30000U
 
 static uint64_t now_ms(void){
 	struct timespec time;
@@ -246,29 +246,29 @@ static struct thermal_notify_state*find_notification(thermal_service*service,
 	return NULL;
 }
 
-static bool lost_retry_due(const thermal_service*service){
-	return service->lost_pending&&(!service->lost_retry_at_ms||
-		now_ms()>=service->lost_retry_at_ms);
+static bool notification_retry_due(const thermal_service*service){
+	return service->notification_pending&&(!service->notification_retry_at_ms||
+		now_ms()>=service->notification_retry_at_ms);
 }
 
-static void schedule_lost_retry(thermal_service*service){
-	uint64_t delay=service->lost_retry_delay_ms;
+static void schedule_notification_retry(thermal_service*service){
+	uint64_t delay=service->notification_retry_delay_ms;
 	uint64_t now;
-	if(delay<THERMAL_LOST_RETRY_INITIAL_MS)
-		delay=THERMAL_LOST_RETRY_INITIAL_MS;
-	else if(delay>THERMAL_LOST_RETRY_MAX_MS/2U)
-		delay=THERMAL_LOST_RETRY_MAX_MS;
+	if(delay<THERMAL_NOTIFY_RETRY_INITIAL_MS)
+		delay=THERMAL_NOTIFY_RETRY_INITIAL_MS;
+	else if(delay>THERMAL_NOTIFY_RETRY_MAX_MS/2U)
+		delay=THERMAL_NOTIFY_RETRY_MAX_MS;
 	else delay*=2U;
-	service->lost_pending=true;
-	service->lost_retry_delay_ms=delay;
+	service->notification_pending=true;
+	service->notification_retry_delay_ms=delay;
 	now=now_ms();
-	service->lost_retry_at_ms=now>UINT64_MAX-delay?UINT64_MAX:now+delay;
+	service->notification_retry_at_ms=now>UINT64_MAX-delay?UINT64_MAX:now+delay;
 }
 
-static void clear_lost_retry(thermal_service*service){
-	service->lost_pending=false;
-	service->lost_retry_at_ms=0;
-	service->lost_retry_delay_ms=0;
+static void clear_notification_retry(thermal_service*service){
+	service->notification_pending=false;
+	service->notification_retry_at_ms=0;
+	service->notification_retry_delay_ms=0;
 }
 
 static void reconcile_notifications(thermal_service*service){
@@ -287,25 +287,38 @@ static void reconcile_notifications(thermal_service*service){
 	}
 }
 
-static bool reconcile_lost_events(thermal_service*service){
-	bool complete=true;
+static bool reconcile_pending_notifications(thermal_service*service){
+	bool complete=true,all=service->notification_reconcile_all;
 	if(!service->active||!service->notified||!service->snapshot)return false;
 	for(size_t index=0;index<service->snapshot->count;index++){
 		const thermal_status*status=&service->snapshot->zones[index];
 		struct thermal_notify_state*notified;
 		if(!status->available)continue;
 		notified=find_notification(service,status->path);
-		if(!notified)continue;
-		if(status->level<THERMAL_LEVEL_THROTTLED){
-			notified->level=THERMAL_LEVEL_NONE;
+		if(!notified){
+			if(all)complete=false;
 			continue;
 		}
-		if(status->level<=notified->level)continue;
-		if(notify(service->changed,status)==0)notified->level=status->level;
-		else complete=false;
+		if(!all&&!notified->pending)continue;
+		if(status->level<THERMAL_LEVEL_THROTTLED){
+			notified->level=THERMAL_LEVEL_NONE;
+			notified->pending=false;
+			continue;
+		}
+		if(status->level<=notified->level){
+			notified->pending=false;
+			continue;
+		}
+		if(notify(service->changed,status)==0){
+			notified->level=status->level;
+			notified->pending=false;
+		}else complete=false;
 	}
-	if(complete)clear_lost_retry(service);
-	else schedule_lost_retry(service);
+	if(complete){
+		service->notification_reconcile_all=false;
+		clear_notification_retry(service);
+	}
+	else schedule_notification_retry(service);
 	return complete;
 }
 
@@ -317,8 +330,9 @@ static void kernel_event(int bus,int subscription,const ipcbus_message*message,v
 	(void)bus;(void)subscription;
 	if(!service||!service->active)return;
 	if(message->type==IPCBUS_MSG_LOST){
-		service->lost_pending=true;
-		service->lost_retry_at_ms=0;
+		service->notification_pending=true;
+		service->notification_reconcile_all=true;
+		service->notification_retry_at_ms=0;
 		(void)thermal_service_refresh(service);
 		return;
 	}
@@ -332,25 +346,24 @@ static void kernel_event(int bus,int subscription,const ipcbus_message*message,v
 	   !type||!zone||
 	   !zone_path(message->path,service->source))return;
 	(void)trip;(void)temperature;(void)zone;(void)type;
-	if(thermal_service_refresh(service))return;
-	status=find_zone(service->snapshot,message->path);
-	if(!status||!status->available)return;
 	if(!strcmp(direction,"falling")){
+		if(thermal_service_refresh(service))return;
+		status=find_zone(service->snapshot,message->path);
+		if(!status||!status->available)return;
 		struct thermal_notify_state*notified=find_notification(service,message->path);
 		if(notified&&status->level<notified->level)
 			notified->level=status->level;
 		return;
 	}
 	{
-		struct thermal_notify_state*notified=find_notification(service,message->path);
+		struct thermal_notify_state*notified=find_notification(service,
+			message->path);
 		if(!notified)return;
-		if(status->level<THERMAL_LEVEL_THROTTLED){
-			notified->level=THERMAL_LEVEL_NONE;
-			return;
-		}
-		if(status->level<=notified->level)return;
-		if(notify(service->changed,status)==0)notified->level=status->level;
+		notified->pending=true;
 	}
+	service->notification_pending=true;
+	service->notification_retry_at_ms=0;
+	(void)thermal_service_refresh(service);
 }
 
 void thermal_service_kernel_event(thermal_service*service,const ipcbus_message*message){
@@ -438,17 +451,18 @@ int thermal_service_poll(thermal_service*service,int timeout_ms){
 		return -1;
 	}
 	service->poll_refreshed=false;
-	if(service->lost_pending){
+	if(service->notification_pending){
 		now=now_ms();
-		if(!service->lost_retry_at_ms||now>=service->lost_retry_at_ms)wait_ms=0;
+		if(!service->notification_retry_at_ms||
+		   now>=service->notification_retry_at_ms)wait_ms=0;
 		else{
-			remaining=service->lost_retry_at_ms-now;
+			remaining=service->notification_retry_at_ms-now;
 			if(wait_ms<0||remaining<(uint64_t)wait_ms)
 				wait_ms=remaining>INT_MAX?INT_MAX:(int)remaining;
 		}
 	}
 	result=ipcbus_poll(service->bus,wait_ms);
-	if(result>=0&&lost_retry_due(service)){
+	if(result>=0&&notification_retry_due(service)){
 		(void)thermal_service_refresh(service);
 		service->poll_refreshed=true;
 	}
@@ -458,21 +472,21 @@ int thermal_service_poll(thermal_service*service,int timeout_ms){
 int thermal_service_refresh(thermal_service*service){
 	int result;
 	thermal_snapshot*next;
-	bool changed,retry_lost;
+	bool changed,retry_notification;
 	if(!service||!service->active){
 		errno=EINVAL;
 		return -1;
 	}
-	retry_lost=lost_retry_due(service);
+	retry_notification=notification_retry_due(service);
 	next=calloc(1,sizeof(*next));
 	if(!next){
-		if(retry_lost)schedule_lost_retry(service);
+		if(retry_notification)schedule_notification_retry(service);
 		return -1;
 	}
 	result=discover(service->bus,service->source,next);
 	if(result){
 		free(next);
-		if(retry_lost)schedule_lost_retry(service);
+		if(retry_notification)schedule_notification_retry(service);
 		if(result>0){errno=result;return -1;}
 		return result;
 	}
@@ -483,7 +497,7 @@ int thermal_service_refresh(thermal_service*service){
 		if(result<0){
 			service->status_dirty=true;
 			free(next);
-			if(retry_lost)schedule_lost_retry(service);
+			if(retry_notification)schedule_notification_retry(service);
 			return result;
 		}
 		service->status_dirty=false;
@@ -491,7 +505,7 @@ int thermal_service_refresh(thermal_service*service){
 	memcpy(service->snapshot,next,sizeof(*next));
 	reconcile_notifications(service);
 	free(next);
-	if(retry_lost)reconcile_lost_events(service);
+	if(retry_notification)reconcile_pending_notifications(service);
 	return 0;
 }
 
@@ -510,10 +524,11 @@ int thermal_service_close(thermal_service*service){
 	service->changed=-1;
 	service->events=-1;
 	service->bus=-1;
-	service->lost_pending=false;
+	service->notification_pending=false;
+	service->notification_reconcile_all=false;
 	service->poll_refreshed=false;
-	service->lost_retry_at_ms=0;
-	service->lost_retry_delay_ms=0;
+	service->notification_retry_at_ms=0;
+	service->notification_retry_delay_ms=0;
 	free(service->snapshot);
 	service->snapshot=NULL;
 	free(service->notified);

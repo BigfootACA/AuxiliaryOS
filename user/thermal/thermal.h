@@ -11,6 +11,7 @@ typedef struct thermal_trip_info thermal_trip_info;
 struct thermal_notify_state{
 	char path[THERMAL_PATH_MAX];
 	uint32_t level;
+	bool pending;
 };
 
 struct thermal_trip_info{
@@ -29,10 +30,11 @@ struct thermal_service{
 	int status;
 	bool active;
 	bool status_dirty;
-	bool lost_pending;
+	bool notification_pending;
+	bool notification_reconcile_all;
 	bool poll_refreshed;
-	uint64_t lost_retry_at_ms;
-	uint64_t lost_retry_delay_ms;
+	uint64_t notification_retry_at_ms;
+	uint64_t notification_retry_delay_ms;
 	struct thermal_notify_state*notified;
 };
 
