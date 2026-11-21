@@ -582,7 +582,7 @@ int file_symlink(file*parent,file**out,const char*name,const char*target){
 	if(unlikely(!parent||!name||!name[0]||!target||!target[0]))RET(EINVAL);
 	if(unlikely(strlen(name)>=FILE_NAME_MAX||strchr(name,'/')))RET(EINVAL);
 	if(unlikely(!strcmp(name,".")||!strcmp(name,"..")))RET(EINVAL);
-	if(unlikely(strlen(target)>=FILE_PATH_MAX))RET(ENAMETOOLONG);
+	if(unlikely(strlen(target)>=PATH_MAX))RET(ENAMETOOLONG);
 	if(unlikely(parent->type!=FILE_FOLDER))RET(ENOTDIR);
 	if(unlikely(!(drv=file_driver(parent))))RET(EBADF);
 	if(unlikely(file_mount_flags(parent)&MS_RDONLY))RET(EROFS);

@@ -12,6 +12,7 @@
 #include<platform.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
+#include<kernel/fs/metadata.h>
 #include<kernel/task/syscall.h>
 #include<kernel/task/fd.h>
 #include<kernel/security/security.h>
@@ -19,6 +20,7 @@
 
 int syscall_file_stat(file*fo,struct stat*status){
 	file_times times;
+	file_metadata metadata;
 	file_perm perm;
 	uint64_t size=0;
 	int r;
@@ -52,7 +54,14 @@ int syscall_file_stat(file*fo,struct stat*status){
 	status->st_rdev=fo->rdev;
 	status->st_size=(int64_t)size;
 	status->st_blksize=PAGE_SIZE;
-	status->st_blocks=(int64_t)((size+511)/512);
+	{
+		uint64_t blocks=(uint64_t)size/512U+!!((uint64_t)size%512U);
+		if(file_get_metadata(fo,&metadata)==0&&
+		   metadata.fields&FILE_METADATA_ALLOCATION)
+			blocks=metadata.allocated_size/512U+
+				!!(metadata.allocated_size%512U);
+		status->st_blocks=blocks>INT64_MAX?INT64_MAX:(int64_t)blocks;
+	}
 	return 0;
 }
 

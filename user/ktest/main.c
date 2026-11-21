@@ -7449,8 +7449,9 @@ static void test_ext_filesystems(void){
 	static const char fixture[]="persistent ext filesystem fixture\n";
 	struct stat device,st;
 	struct statfs fsinfo;
-	char source[32],target[64],work[96],from[128],to[128],link[96];
+	char source[32],target[64],work[96],from[128],to[128],link[96],long_link[96];
 	char buffer[320];
+	char*long_buffer=NULL;
 	char capability[20], shared_capability[20];
 	ssize_t duplicate_size, duplicate_after, duplicate_get;
 	int duplicate_error;
@@ -7805,6 +7806,8 @@ security_xattr_done:
 		}
 		check(stat(to,&st)==0&&st.st_size==4098,
 			"the ext rename and truncated size survive remount");
+		check(stat(to,&st)==0&&st.st_blocks==(int64_t)(fsinfo.f_bsize/512),
+			"report allocated blocks for an ext sparse file");
 		fd=open(to,O_RDONLY);
 		memset(buffer,0xa5,sizeof(buffer));
 		check(fd>=0&&read(fd,buffer,21)==21&&!memcmp(buffer,"begin",5),
@@ -7819,6 +7822,21 @@ security_xattr_done:
 		check(readlink(link,buffer,sizeof(buffer))==11&&
 			!memcmp(buffer,"fixture.txt",11),
 			"an ext symbolic link survives remount");
+		if(index==2){
+			snprintf(long_link,sizeof(long_link),"%s/long-target",target);
+			long_buffer=malloc(4000);
+			check(long_buffer!=NULL,"allocate the long ext symlink buffer");
+			if(long_buffer){
+				memset(long_buffer,0,4000);
+				ssize_t length=readlink(long_link,long_buffer,4000);
+				bool matches=length==4000;
+				for(size_t offset=0;matches&&offset<4000;offset++)
+					matches=long_buffer[offset]=='x';
+				check(length==4000,"read a 4000-byte ext symbolic link target");
+				check(matches,"preserve every byte of a long ext symbolic link target");
+				free(long_buffer),long_buffer=NULL;
+			}
+		}
 		check(unlink(link)==0,"remove an ext symbolic link after remount");
 		check(unlink(to)==0,"unlink an ext regular file");
 		check(rmdir(work)==0,"remove an empty ext directory");
@@ -12208,7 +12226,7 @@ static void test_shell_toolbox(void){
 		" 2  3 17 /tmp/tbox/a\n"
 		"dir/moved\nsymbolic link 9 777\nregular file\nalpha\nbeta words\n"
 		"2\n4\n6\nok:0007:x\ty\na\tb\n"
-		"A=B\nPATH=/bin\nmoved\nsub\ntotal 1\n"
+		"A=B\nPATH=/bin\nmoved\nsub\ntotal 4\n"
 		"a\nbb\nccc\ndddd\na\nbb\nccc\ndddd\n"
 		"a\nbb\nccc\ndddd\na     bb    ccc   dddd\n5\n"
 		".hidden\na\nbb\nccc\ndddd\n.\n..\n/tmp/tbox/columns/\n"

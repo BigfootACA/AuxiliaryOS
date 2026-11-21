@@ -19,6 +19,7 @@
 #include<stdint.h>
 #include<stdbool.h>
 #include<fcntl.h>
+#include<limits.h>
 #include<sys/mount.h>
 #include<sys/stat.h>
 #include<sys/statfs.h>
@@ -747,16 +748,27 @@ static intn_t sys_mknodat(uintn_t dirfd,uintn_t path,uintn_t mode,uintn_t dev,ui
 
 static intn_t sys_symlinkat(uintn_t target,uintn_t dirfd,uintn_t linkpath,uintn_t a3,uintn_t a4,uintn_t a5){
 	int r;
-	char to[FILE_PATH_MAX],name[FILE_PATH_MAX],*leaf;
+	char*to,name[FILE_PATH_MAX],*leaf;
 	file*parent=NULL;
 	mm_struct*mm;
 	(void)a3;(void)a4;(void)a5;
 	if(!(mm=syscall_file_mm()))return -EFAULT;
-	if(mm_copy_str_from_user(mm,to,target,sizeof(to))!=0)return -EFAULT;
-	if(mm_copy_str_from_user(mm,name,linkpath,sizeof(name))!=0)return -EFAULT;
-	if((r=syscall_file_path_parent(dirfd,name,&parent,&leaf))!=0)return -r;
+	if(!(to=malloc(PATH_MAX)))return -ENOMEM;
+	if(mm_copy_str_from_user(mm,to,target,PATH_MAX)!=0){
+		free(to);
+		return -EFAULT;
+	}
+	if(mm_copy_str_from_user(mm,name,linkpath,sizeof(name))!=0){
+		free(to);
+		return -EFAULT;
+	}
+	if((r=syscall_file_path_parent(dirfd,name,&parent,&leaf))!=0){
+		free(to);
+		return -r;
+	}
 	r=file_symlink(parent,NULL,leaf,to);
 	file_unref(parent);
+	free(to);
 	return r==0?0:-r;
 }
 
@@ -774,7 +786,7 @@ static intn_t sys_readlinkat(uintn_t dirfd,uintn_t path,uintn_t buf,uintn_t len,
 	r=syscall_file_open(base,&fo,name,FILE_PATH|FILE_NOFOLLOW);
 	file_unref(base);
 	if(r!=0)return -r;
-	cap=MIN((size_t)len,(size_t)FILE_PATH_MAX);
+	cap=MIN((size_t)len,(size_t)PATH_MAX);
 	if(unlikely(!(target=malloc(cap)))){
 		file_unref(fo);
 		return -ENOMEM;

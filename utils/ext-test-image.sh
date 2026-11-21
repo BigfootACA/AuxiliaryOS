@@ -35,13 +35,14 @@ extract_partition(){
 }
 
 create_disk(){
-	local disk="$1" work cleanup payload acl image index type mkfs_type features block blocksize sectors
+	local disk="$1" work cleanup payload acl long_target image index type mkfs_type features block blocksize sectors
 	local capdir
 	work="$(mktemp -d "$(dirname "$disk")/test1-ext-image.XXXXXX")"
 	printf -v cleanup 'rm -rf -- %q' "$work"
 	trap "$cleanup" EXIT
 	payload="$work/fixture.txt"
 	printf 'persistent ext filesystem fixture\n' >"$payload"
+	long_target=$(printf '%4000s' '' | tr ' ' x)
 	printf '%0300d' 0 >"$work/label"
 	printf '%048d' 0 >"$work/padding"
 	printf '\001\000\000\002\000\040\000\000\000\000\000\000\000\000\000\000\000\000\000\000' >"$work/capability"
@@ -88,7 +89,9 @@ with open(sys.argv[1], "wb") as acl_file:
 			mkfs_type=ext4
 			features='^dir_index,^metadata_csum,^metadata_csum_seed,^orphan_file,^dir_nlink'
 		fi
-		if [ -n "$features" ];then
+		if [ "$type" = ext4 ];then
+			mke2fs -q -F -t "$mkfs_type" -b 4096 -O "$features" "$image"
+		elif [ -n "$features" ];then
 			mke2fs -q -F -t "$mkfs_type" -O "$features" "$image"
 		else
 			mke2fs -q -F -t "$mkfs_type" "$image"
@@ -163,6 +166,9 @@ with open(sys.argv[1], "wb") as acl_file:
 			debugfs -w -R "ea_set -f $acl acl.txt system.posix_acl_access" "$image" >/dev/null 2>&1
 			debugfs -R "ea_get -f $work/acl-verify acl.txt system.posix_acl_access" "$image" >/dev/null 2>&1
 			cmp "$acl" "$work/acl-verify"
+			debugfs -w -R "symlink long-target $long_target" "$image" >/dev/null 2>&1
+			debugfs -R 'stat long-target' "$image" 2>/dev/null |
+				grep -q 'Size: 4000'
 		fi
 		if [ "$type" = ext4-journal ];then
 			if [ -s "${O:-}/user/ktests.stripped.elf" ];then
