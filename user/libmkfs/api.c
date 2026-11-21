@@ -69,10 +69,9 @@ static int validate_options(const mkfs_format_options*options,mkfs_format_option
 	size_t start=offsetof(mkfs_format_options,reserved);
 	if(!options||options->struct_size<offsetof(mkfs_format_options,size_bytes))
 		return EINVAL;
+	if(options->struct_size>sizeof(*options))return E2BIG;
 	for(size_t offset=start;offset<options->struct_size&&offset<sizeof(*options);offset++)
 		if(bytes[offset])return EINVAL;
-	for(size_t offset=sizeof(*options);offset<options->struct_size;offset++)
-		if(bytes[offset])return E2BIG;
 	memset(normalized,0,sizeof(*normalized));
 	memcpy(normalized,options,options->struct_size<sizeof(*options)?
 		options->struct_size:sizeof(*options));
@@ -85,7 +84,7 @@ static int validate_options(const mkfs_format_options*options,mkfs_format_option
 
 static int open_disk(int fd,const mkfs_format_options*options,mkfs_disk*disk){
 	struct stat statbuf;
-	int flags;
+	int flags,error;
 	if(geteuid()!=0)return EPERM;
 	if(fstat(fd,&statbuf)<0)return errno;
 	if(!S_ISBLK(statbuf.st_mode))return ENOTBLK;
@@ -97,6 +96,11 @@ static int open_disk(int fd,const mkfs_format_options*options,mkfs_disk*disk){
 	   ioctl(fd,MKFS_BLKGETSIZE64,&disk->bytes)<0)return errno;
 	if((disk->sector!=512&&disk->sector!=4096)||disk->bytes>INT64_MAX||
 	   disk->bytes%disk->sector)return EINVAL;
+	if(!options->target_size_bytes)return EINVAL;
+	if(options->target_size_bytes!=disk->bytes)return EINVAL;
+	error=mkfs_target_validate(fd,options->target_start_bytes,
+		options->target_size_bytes);
+	if(error)return error;
 	if(options->size_bytes){
 		if(options->size_bytes>disk->bytes||
 		   options->size_bytes%disk->sector||
@@ -120,9 +124,11 @@ int mkfs_format_fd(int fd,const mkfs_format_options*options,
 char*error_buffer,size_t error_buffer_size){
 	mkfs_disk disk={0};
 	mkfs_format_options normalized;
+	bool opened=false;
 	int error=validate_options(options,&normalized);
 	options=&normalized;
 	if(!error)error=open_disk(fd,options,&disk);
+	if(!error)opened=true;
 	if(!error){
 		switch(options->filesystem){
 			case MKFS_FS_EXT4:error=mkfs_ext4_format(&disk,options->profile);break;
@@ -132,6 +138,7 @@ char*error_buffer,size_t error_buffer_size){
 		}
 	}
 	if(!error&&fsync(fd)<0)error=errno;
+	if(error&&opened&&disk.dirty)(void)mkfs_invalidate(&disk,options->filesystem);
 	return report_error(error,error_buffer,error_buffer_size);
 }
 

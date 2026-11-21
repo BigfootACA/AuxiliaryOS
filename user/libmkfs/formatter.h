@@ -30,7 +30,10 @@ typedef struct mkfs_format_options{
 	enum mkfs_fs_type filesystem;
 	enum mkfs_fs_profile profile;
 	uint64_t size_bytes;
-	uint64_t reserved[4];
+	/* Canonical partition range supplied by the installer policy. */
+	uint64_t target_start_bytes;
+	uint64_t target_size_bytes;
+	uint64_t reserved[2];
 }mkfs_format_options;
 
 typedef struct mkfs_format_info{
@@ -50,12 +53,15 @@ int mkfs_query(enum mkfs_fs_type filesystem,enum mkfs_fs_profile profile,
 int mkfs_mount_policy(enum mkfs_fs_type filesystem,enum mkfs_fs_profile profile,
 	const char**mount_type,const char**mount_options);
 
-/* size_bytes is block-aligned, or zero to use the device's full size.
+/* size_bytes is block-aligned, or zero to use the whole target partition.
+ * target_start_bytes/target_size_bytes identify the allowed partition range
+ * and must match the kernel partition and the open descriptor exactly.
  * struct_size must include profile and describe allocated caller memory.
  * Missing bytes are zero; nonzero reserved bytes yield -EINVAL and
- * nonzero unknown extension bytes yield -E2BIG. A caller retains fd
- * ownership; these functions never mount or close it. On failure they return
- * negative errno and optionally write a message to error_buffer. */
+ * any unknown extension size yields -E2BIG without reading that extension.
+ * A caller retains fd ownership; these functions never mount or close it.
+ * On failure they return negative errno and optionally write a message to
+ * error_buffer. */
 int mkfs_format_fd(int fd,const mkfs_format_options*options,
 	char*error_buffer,size_t error_buffer_size);
 /* The caller must ensure that the filesystem is clean and unmounted, and

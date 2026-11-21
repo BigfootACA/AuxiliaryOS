@@ -1,5 +1,9 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"internal.h"
+#include<ipcbus.h>
+#include<stdio.h>
+#include<sys/ioctl.h>
+#include<sys/stat.h>
 #include<sys/random.h>
 
 static int transfer(mkfs_disk*disk,uint64_t offset,void*buffer,size_t length,
@@ -21,6 +25,7 @@ int mkfs_read(mkfs_disk*disk,uint64_t offset,void*buffer,size_t length){
 }
 
 int mkfs_write(mkfs_disk*disk,uint64_t offset,const void*buffer,size_t length){
+	if(disk)disk->dirty=true;
 	return transfer(disk,offset,(void*)buffer,length,true);
 }
 
@@ -46,4 +51,99 @@ int mkfs_uuid(uint8_t uuid[16]){
 	uuid[6]=(uuid[6]&15)|0x40;
 	uuid[8]=(uuid[8]&63)|0x80;
 	return 0;
+}
+
+int mkfs_target_range(int fd,uint64_t*start,uint64_t*size){
+	ipcbus_result*result=calloc(1,sizeof(*result));
+	ipcbus_view entries,item,parent;
+	struct stat st;
+	int64_t view_start,view_size,view_partition;
+	int64_t view_major,view_minor;
+	bool found=false;
+	int bus,error=0;
+	if(!start||!size)return EINVAL;
+	if(!result)return ENOMEM;
+	if(fstat(fd,&st)<0)return errno;
+	if(!S_ISBLK(st.st_mode))return ENOTBLK;
+	if((bus=ipcbus_create())<0){free(result);return errno;}
+	if(ipcbus_call_method(bus,"/kernel/block","BlockListPage",NULL,result)<0){
+		error=errno;
+		goto done;
+	}
+	if(result->status<0){
+		error=-result->status;
+		goto done;
+	}
+	entries=ipcbus_view_get(result->value,"entries");
+	if(ipcbus_view_type(entries)!=IPCBUS_TYPE_ARRAY){error=EPROTO;goto done;}
+	for(size_t i=0;i<ipcbus_view_count(entries);i++){
+		item=ipcbus_view_at(entries,i);
+		parent=ipcbus_view_get(item,"parent");
+		if(!ipcbus_view_string(parent,NULL)||
+		   !ipcbus_view_int(ipcbus_view_get(item,"major"),&view_major)||
+		   !ipcbus_view_int(ipcbus_view_get(item,"minor"),&view_minor)||
+		   !ipcbus_view_int(ipcbus_view_get(item,"partition"),&view_partition)||
+		   !ipcbus_view_int(ipcbus_view_get(item,"start_bytes"),&view_start)||
+		   !ipcbus_view_int(ipcbus_view_get(item,"size_bytes"),&view_size))continue;
+		if(view_major!=(int64_t)major(st.st_rdev)||
+		   view_minor!=(int64_t)minor(st.st_rdev)||view_partition<=0||
+		   view_start<0||view_size<=0)continue;
+		*start=(uint64_t)view_start;
+		*size=(uint64_t)view_size;
+		found=true;
+		break;
+	}
+	if(!found)error=ENODEV;
+done:
+	ipcbus_result_release(bus,result);
+	ipcbus_destroy(bus);
+	free(result);
+	return error;
+}
+
+static bool target_mounted(int fd){
+	struct stat st;
+	char line[512];
+	unsigned int mount_major,mount_minor;
+	FILE*fp;
+	if(fstat(fd,&st)<0||!(fp=fopen("/proc/self/mountinfo","r")))return true;
+	while(fgets(line,sizeof(line),fp))
+		if(sscanf(line,"%*u %*u %u:%u",&mount_major,&mount_minor)==2&&
+		   mount_major==major(st.st_rdev)&&mount_minor==minor(st.st_rdev)){
+			fclose(fp);
+			return true;
+		}
+	fclose(fp);
+	return false;
+}
+
+int mkfs_target_validate(int fd,uint64_t start,uint64_t size){
+	uint64_t actual_start,actual_size;
+	int error;
+	if(!size||start>UINT64_MAX-size)return EINVAL;
+	if((error=mkfs_target_range(fd,&actual_start,&actual_size)))return error;
+	if(actual_start!=start||actual_size!=size)return EINVAL;
+	if(target_mounted(fd))return EBUSY;
+	return 0;
+}
+
+int mkfs_invalidate(mkfs_disk*disk,enum mkfs_fs_type filesystem){
+	uint64_t count;
+	int error;
+	if(!disk)return EINVAL;
+	switch(filesystem){
+		case MKFS_FS_EXT4:error=mkfs_zero(disk,1024,1024);break;
+		case MKFS_FS_EXFAT:
+			count=(uint64_t)disk->sector*12U;
+			error=mkfs_zero(disk,0,count);
+			if(!error)error=mkfs_zero(disk,count,count);
+			break;
+		case MKFS_FS_F2FS:
+			error=mkfs_zero(disk,0,4096);
+			if(!error)error=mkfs_zero(disk,4096,4096);
+			break;
+		default:return EINVAL;
+	}
+	if(!error&&fsync(disk->fd)<0)error=errno;
+	return error;
 }
