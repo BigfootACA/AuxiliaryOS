@@ -4,6 +4,7 @@
 #include"../fs/optical-selftest/optical-test.h"
 #include"../../drivers/storage/block/block-partition-private.h"
 #include"../../uefi/providers/provider-private.h"
+#include"../../uefi/providers/discovery.h"
 #include"../../uefi/execution/execution-private.h"
 
 static unsigned passed,failed;
@@ -12,6 +13,19 @@ static bool check(bool success,const char*description){
 	if(success)passed++;
 	else failed++,log_error("FAIL: %s",description);
 	return success;
+}
+
+static int remove_disk(gendisk*disk){
+	int r;
+	{
+		selftest_wait _do_wait=selftest_wait_begin("loop exit when r!=EBUSY",__FILE__,__LINE__);
+		do{
+			r=del_disk(disk);
+			if(r!=EBUSY)return r;
+			task_msleep(1);
+		}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+	}
+	return r;
 }
 
 static void catalog_fixture(optical_fixture*fixture){
@@ -74,6 +88,7 @@ static void suite(unsigned logical){
 	}
 	domain=efi_domain_create(9,EFI_EXECUTION_EL0);
 	if(!check(domain&&!efi_execution_tables_create(domain),"create a Runtime with real optical block inventory"))goto out;
+	if(domain)efi_provider_discovery_stop(domain);
 	uintn_t handle=0;
 	void*path=NULL;
 	size_t length=0;
@@ -96,19 +111,35 @@ static void suite(unsigned logical){
 	check(found,"firmware DevicePath contains the standard CDROM boot-image node");
 out:
 	if(domain){
-		(void)efi_domain_destroy(domain);
+		int destroy;
+		efi_provider_discovery_stop(domain);
+		efi_providers_clear(domain);
+		{
+			selftest_wait _do_wait=selftest_wait_begin("loop exit when EFI Runtime destroy completes",__FILE__,__LINE__);
+			do{
+				destroy=efi_domain_destroy(domain);
+				if(destroy!=EBUSY)break;
+				task_msleep(1);
+			}while(((true) && (selftest_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
+		}
 		efi_domain_unref(domain);
 	}
-	if(fixture->disk.registry_registered)check(!del_disk(&fixture->disk),"retire boot image and parent after firmware pins drain");
+	if(fixture->disk.registry_registered)check(!remove_disk(&fixture->disk),"retire boot image and parent after firmware pins drain");
 	free(data);
 	optical_fixture_destroy(fixture);
 	free(fixture);
 }
 
 static int run(void){
+	efi_domain*background=efi_domain_default_get();
 	passed=failed=0;
+	if(background)efi_provider_discovery_stop(background);
 	suite(512);
 	suite(2048);
+	if(background){
+		(void)efi_provider_discovery_start(background);
+		efi_domain_unref(background);
+	}
 	log_info("EFI El Torito self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

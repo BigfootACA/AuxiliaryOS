@@ -3,6 +3,7 @@
 #define TAG "efi-block-test"
 #include<kernel/tests/selftest.h>
 #include"efi-block-selftest-private.h"
+#include"../../uefi/providers/discovery.h"
 
 static unsigned passed,failed;
 
@@ -259,8 +260,10 @@ static __attribute__((noinline)) void gpt_partition_identity_test(
 
 static int efi_block_selftest(void){
 	passed=failed=0;
+	efi_domain*background=efi_domain_default_get();
 	efi_block_fixture*fixture=zalloc(sizeof(*fixture));
 	efi_domain*domain=NULL;
+	if(background)efi_provider_discovery_stop(background);
 	if(!efi_block_test_check(fixture&&!efi_block_fixture_create(fixture),"create real MBR/GPT memory-backed media fixtures"))goto done;
 	domain=efi_domain_create(10,EFI_EXECUTION_EL0);
 	if(!efi_block_test_check(domain&&!efi_execution_tables_create(domain),"initialize all media providers before filesystem providers"))goto done;
@@ -282,6 +285,10 @@ done:
 		free(fixture);
 	}
 	efi_block_filesystem_tests();
+	if(background){
+		(void)efi_provider_discovery_start(background);
+		efi_domain_unref(background);
+	}
 	log_info("EFI block self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }
