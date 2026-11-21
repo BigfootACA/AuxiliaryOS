@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include <arpa/inet.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <netinet/in.h>
 #include <stdint.h>
@@ -19,6 +20,13 @@
 #define FASTBOOT_LOOPBACK_QUEUE 260U
 #define FASTBOOT_TCP_IDLE_TIMEOUT 10
 #define FASTBOOT_TCP_BODY_TIMEOUT_MS 60000U
+#define FASTBOOT_TCP_SESSION_TIMEOUT_MS 300000U
+#define FASTBOOT_TCP_DOWNLOAD_TIMEOUT_MS 120000U
+#define FASTBOOT_TCP_STAGED_TIMEOUT_MS 30000U
+
+typedef struct fastboot_tcp_limits {
+	uint64_t session_ms, download_ms, staged_ms;
+} fastboot_tcp_limits;
 
 typedef struct fastboot_loopback_client {
 	int bus, subscription;
@@ -48,6 +56,64 @@ static uint64_t monotonic_ms(void)
 	if (clock_gettime(CLOCK_MONOTONIC, &now) < 0)
 		return 0;
 	return (uint64_t)now.tv_sec * 1000U + now.tv_nsec / 1000000U;
+}
+
+static uint64_t cmdline_u64(const char *key, uint64_t fallback)
+{
+	char line[1024], needle[64], *save = NULL, *token;
+	ssize_t used;
+	int fd;
+	if (snprintf(needle, sizeof(needle), "%s=", key) < 0 ||
+	    (fd = open("/proc/cmdline", O_RDONLY | O_CLOEXEC)) < 0)
+		return fallback;
+	used = read(fd, line, sizeof(line) - 1);
+	close(fd);
+	if (used <= 0)
+		return fallback;
+	line[used] = 0;
+	for (token = strtok_r(line, " \t\r\n", &save); token;
+	     token = strtok_r(NULL, " \t\r\n", &save)) {
+		char *end;
+		unsigned long long value;
+		if (strncmp(token, needle, strlen(needle)))
+			continue;
+		value = strtoull(token + strlen(needle), &end, 10);
+		if (*end || value < 100 || value > 3600000)
+			return fallback;
+		return value;
+	}
+	return fallback;
+}
+
+static fastboot_tcp_limits tcp_limits(void)
+{
+	return (fastboot_tcp_limits) {
+		.session_ms = cmdline_u64("fastboot_tcp_session_timeout_ms",
+					  FASTBOOT_TCP_SESSION_TIMEOUT_MS),
+		.download_ms = cmdline_u64("fastboot_tcp_download_timeout_ms",
+					   FASTBOOT_TCP_DOWNLOAD_TIMEOUT_MS),
+		.staged_ms = cmdline_u64("fastboot_tcp_staged_timeout_ms",
+					 FASTBOOT_TCP_STAGED_TIMEOUT_MS),
+	};
+}
+
+static uint64_t tcp_read_deadline(uint64_t session, uint64_t download)
+{
+	uint64_t deadline = monotonic_ms() + FASTBOOT_TCP_BODY_TIMEOUT_MS;
+	if (session && session < deadline)
+		deadline = session;
+	if (download && download < deadline)
+		deadline = download;
+	return deadline;
+}
+
+static int tcp_wait_ms(uint64_t deadline, int fallback)
+{
+	uint64_t now = monotonic_ms();
+	uint64_t left = deadline > now ? deadline - now : 0;
+	if (!left)
+		return 0;
+	return left < (uint64_t)fallback ? (int)left : fallback;
 }
 
 static int read_all_until(int fd, void *data, size_t length, uint64_t deadline)
@@ -90,13 +156,12 @@ static int write_packet(int fd, const char *data, size_t length)
 	return error ?: write_all(fd, data, length);
 }
 
-static int read_packet_header(int fd, uint64_t *size)
+static int read_packet_header(int fd, uint64_t *size, uint64_t deadline)
 {
 	uint8_t header[8];
 	int error;
 	if ((error = read_all_until(fd, header, sizeof(header),
-				    monotonic_ms() +
-				    FASTBOOT_TCP_IDLE_TIMEOUT * 1000U)))
+				    deadline)))
 		return error;
 	*size = 0;
 	for (size_t i = 0; i < sizeof(header); i++)
@@ -254,17 +319,18 @@ static int loopback_reply(fastboot_loopback_client *client, int fd,
 }
 
 static int serve_connection(int fd, fastboot_loopback_client *client,
-			    bool *staged)
+			    bool *staged, const fastboot_tcp_limits *limits)
 {
 	uint8_t init[4];
 	uint8_t *buffer;
 	char command[FASTBOOT_COMMAND_MAX], reply[FASTBOOT_REPLY_MAX];
 	uint64_t expected = 0, received = 0;
+	uint64_t session_deadline = monotonic_ms() + limits->session_ms;
+	uint64_t download_deadline = 0;
 	bool downloading = false;
 	int error;
 	if ((error = read_all_until(fd, init, sizeof(init),
-				    monotonic_ms() +
-				    FASTBOOT_TCP_IDLE_TIMEOUT * 1000U)))
+				    tcp_read_deadline(session_deadline, 0))))
 		return connection_closed(error) ? 0 : error;
 	if (memcmp(init, "FB01", sizeof(init)))
 		return 0;
@@ -276,7 +342,16 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 		uint64_t length, left;
 		uint64_t body_deadline;
 		bool is_download = false;
-		if ((error = read_packet_header(fd, &length))) {
+		if (monotonic_ms() >= session_deadline) {
+			if (downloading)
+				(void)loopback_abort(client);
+			error = ETIMEDOUT;
+			break;
+		}
+		if ((error = read_packet_header(
+			     fd, &length,
+			     tcp_read_deadline(session_deadline,
+					       downloading ? download_deadline : 0)))) {
 			if (downloading)
 				(void)loopback_abort(client);
 			if (connection_closed(error))
@@ -284,9 +359,16 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 			break;
 		}
 		if (downloading) {
+			if (monotonic_ms() >= download_deadline) {
+				(void)write_packet(fd, "FAILdownload timeout",
+						   sizeof("FAILdownload timeout") - 1);
+				(void)loopback_abort(client);
+				error = ETIMEDOUT;
+				break;
+			}
 			if (length > expected - received) {
-				body_deadline = monotonic_ms() +
-					FASTBOOT_TCP_BODY_TIMEOUT_MS;
+				body_deadline = tcp_read_deadline(session_deadline,
+								 download_deadline);
 				for (left = length; left; ) {
 					size_t part = left < FASTBOOT_LOOPBACK_DATA_MAX ?
 						(size_t)left : FASTBOOT_LOOPBACK_DATA_MAX;
@@ -301,8 +383,8 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 				error = EPROTO;
 				break;
 			}
-			body_deadline = monotonic_ms() +
-				FASTBOOT_TCP_BODY_TIMEOUT_MS;
+			body_deadline = tcp_read_deadline(session_deadline,
+							 download_deadline);
 			for (left = length; left; ) {
 				size_t part = left < FASTBOOT_LOOPBACK_DATA_MAX ?
 					(size_t)left : FASTBOOT_LOOPBACK_DATA_MAX;
@@ -321,7 +403,8 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 			if (error) break;
 			received += length;
 			reply[0] = 0;
-			error = loopback_reply(client, fd, reply, sizeof(reply), 10);
+			error = loopback_reply(client, fd, reply, sizeof(reply),
+					       tcp_wait_ms(download_deadline, 10));
 			if (error && error != ETIMEDOUT) {
 				(void)loopback_abort(client);
 				break;
@@ -342,7 +425,7 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 				continue;
 			reply[0] = 0;
 			error = loopback_reply(client, fd, reply, sizeof(reply),
-					       120000);
+					       tcp_wait_ms(session_deadline, 120000));
 			if (error) {
 				(void)loopback_abort(client);
 				break;
@@ -365,8 +448,8 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 			break;
 		}
 		if ((error = read_all_until(fd, buffer, (size_t)length,
-					    monotonic_ms() +
-					    FASTBOOT_TCP_BODY_TIMEOUT_MS))) break;
+					    tcp_read_deadline(session_deadline, 0))))
+			break;
 		memcpy(command, buffer, (size_t)length);
 		command[length] = 0;
 		if (*staged && strncmp(command, "flash:", 6) &&
@@ -388,8 +471,9 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 			break;
 		reply[0] = 0;
 		error = loopback_reply(client, fd, reply, sizeof(reply),
-				       !strncmp(command, "oem", 3) ? 600000 :
-				       120000);
+				       tcp_wait_ms(session_deadline,
+						   !strncmp(command, "oem", 3) ?
+						   600000 : 120000));
 		if (error)
 			break;
 		if (!strncmp(command, "flash:", 6) ||
@@ -398,6 +482,7 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 		if (is_download && !strncmp(reply, "DATA", 4)) {
 			downloading = true;
 			received = 0;
+			download_deadline = monotonic_ms() + limits->download_ms;
 		}
 	}
 	client->head = client->count = 0;
@@ -414,8 +499,10 @@ int install_tcp_loopback_server(int bus, int port, unsigned sessions,
 	};
 	struct timeval receive_timeout = { .tv_sec = FASTBOOT_TCP_IDLE_TIMEOUT };
 	struct timeval send_timeout = { .tv_sec = 30 };
+	fastboot_tcp_limits limits = tcp_limits();
 	unsigned served = 0;
 	bool staged = false;
+	uint64_t staged_deadline = 0;
 	int listener, one = 1, error;
 	if (!bind_address || !bind_address[0])
 		bind_address = "127.0.0.1";
@@ -434,7 +521,28 @@ int install_tcp_loopback_server(int bus, int port, unsigned sessions,
 		goto close_listener;
 	}
 	while (!sessions || served < sessions) {
-		int fd = accept(listener, NULL, NULL);
+		struct pollfd wait = { .fd = listener, .events = POLLIN };
+		int fd, ready, timeout = -1;
+		if (staged) {
+			uint64_t now = monotonic_ms();
+			if (now >= staged_deadline) {
+				(void)loopback_discard_bus(bus);
+				staged = false;
+			} else
+				timeout = (int)(staged_deadline - now);
+		}
+		ready = poll(&wait, 1, timeout);
+		if (ready < 0) {
+			if (errno == EINTR) continue;
+			error = errno;
+			break;
+		}
+		if (!ready) {
+			(void)loopback_discard_bus(bus);
+			staged = false;
+			continue;
+		}
+		fd = accept(listener, NULL, NULL);
 		if (fd < 0) {
 			if (errno == EINTR) continue;
 			error = errno;
@@ -456,11 +564,13 @@ int install_tcp_loopback_server(int bus, int port, unsigned sessions,
 			break;
 		}
 		served++;
-		error = serve_connection(fd, client, &staged);
+		error = serve_connection(fd, client, &staged, &limits);
 		close(fd);
 		if (client->subscription >= 0)
 			ipcbus_close(client->subscription);
 		free(client);
+		staged_deadline = staged ?
+			monotonic_ms() + limits.staged_ms : 0;
 		if (stop_path && !access(stop_path, F_OK)) break;
 		if (error) continue;
 	}
