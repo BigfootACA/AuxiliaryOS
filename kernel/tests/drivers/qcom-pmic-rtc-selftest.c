@@ -15,6 +15,8 @@
 #include<kernel/core/reboot.h>
 #include<kernel/firmware/efi-rt.h>
 #include<kernel/storage/eeprom.h>
+#include<kernel/task/sync.h>
+#include<kernel/task/task-api.h>
 #include<kernel/time/rtc.h>
 #include<kernel/power/wakeup.h>
 #include<kernel/time/timer.h>
@@ -37,6 +39,7 @@
 extern void pm8xxx_rtc_reboot_notify(kern_reboot_notify_data*data);
 extern const rtc_ops pm8xxx_ops;
 extern void rtc_ipcbus_test_flush_alarm(void);
+extern bool pm8xxx_test_alarm_irq(device*dev);
 
 typedef struct rtc_nvmem{
 	uint8_t data[32];
@@ -68,6 +71,53 @@ static irq_chip rtc_test_chip={
 	.name="rtc-test-intc",
 	.set_type=rtc_test_set_type,
 };
+
+typedef struct pm8xxx_alarm_race{
+	device*dev;
+	completion entered,release,done;
+	bool fired;
+}pm8xxx_alarm_race;
+
+static void pm8xxx_alarm_race_hook(void*priv){
+	pm8xxx_alarm_race*race=priv;
+	complete(&race->entered);
+	wait_for_completion(&race->release);
+}
+
+static int pm8xxx_alarm_race_worker(void*priv){
+	pm8xxx_alarm_race*race=priv;
+	race->fired=pm8xxx_test_alarm_irq(race->dev);
+	complete(&race->done);
+	return 0;
+}
+
+static int pm8xxx_alarm_race_run(device*dev,rtc_alarm*next,
+	uint64_t generation,pm8xxx_alarm_race*race){
+	int r;
+	race->dev=dev;
+	completion_init(&race->entered,"pm8xxx-alarm-race-entered");
+	completion_init(&race->release,"pm8xxx-alarm-race-release");
+	completion_init(&race->done,"pm8xxx-alarm-race-done");
+	rtc_alarm_test_set_notify_hook(pm8xxx_alarm_race_hook,race);
+	task*worker=task_create_kernel_ex("pm8xxx-alarm-race",
+		pm8xxx_alarm_race_worker,race,TASK_PRIORITY_DEFAULT,false);
+	if(!worker||task_start(worker)){
+		if(worker)task_free(worker);
+		rtc_alarm_test_set_notify_hook(NULL,NULL);
+		return ENOMEM;
+	}
+	if((r=selftest_wait_completion(&race->entered)))goto fail;
+	if((r=rtc_set_alarm_tagged(next,generation,NULL)))goto fail;
+	complete_all(&race->release);
+	task_join(worker,NULL);
+	rtc_alarm_test_set_notify_hook(NULL,NULL);
+	return race->fired?0:EIO;
+fail:
+	complete_all(&race->release);
+	task_join(worker,NULL);
+	rtc_alarm_test_set_notify_hook(NULL,NULL);
+	return r;
+}
 
 static int rtc_test_irq_translate(
 	irq_domain*domain,const irq_fwspec*spec,uint64_t*hwirq,irq_type*type
@@ -546,6 +596,35 @@ static int test_pm8941(void){
 		"mask the alarm and clear its status in the IRQ handler");
 	if(host_rtc_detached)check(rtc_alarm_events()==events+1,
 		"notify the RTC core once for the alarm");
+	{
+		const uint64_t generation_a=0x504d384100000001ULL;
+		const uint64_t generation_b=0x504d384100000002ULL;
+		rtc_alarm first={.time={.tv_sec=3200},.enabled=true};
+		rtc_alarm second={.time={.tv_sec=4000},.enabled=true};
+		rtc_alarm off={.enabled=false};
+		pm8xxx_alarm_race race={0};
+		timespec deadline={0};
+		uint64_t generation=0;
+		bool have_deadline=false;
+		int r;
+		check(host_rtc_detached&&rtc_device_get()==dev,
+			"make the fixture PMIC the core RTC");
+		if(host_rtc_detached){
+			check(!rtc_set_alarm_tagged(&first,generation_a,NULL),
+				"arm the PM8xxx alarm race");
+			r=pm8xxx_alarm_race_run(dev,&second,generation_b,&race);
+			if(r)log_error("PM8xxx alarm race setup failed: %s",
+				strerror(r));
+			check(!r,
+				"pause the PM8xxx IRQ before its core publication");
+			check(rtc_test_last_alarm_event(&generation,&have_deadline,
+				&deadline)&&generation==generation_a&&have_deadline&&
+				deadline.tv_sec==first.time.tv_sec,
+				"PM8xxx keeps the fired generation across a concurrent rearm");
+			check(!rtc_set_alarm_tagged(&off,0,NULL),
+				"disarm the PM8xxx alarm race");
+		}
+	}
 	if(fill8(ALARM_CTRL,0x80)||fill8(RTC_CTRL,0x80))goto out;
 	qcom_pmic_fixture_clear_events(fixture);
 	time=(timespec){.tv_sec=0x12345678};

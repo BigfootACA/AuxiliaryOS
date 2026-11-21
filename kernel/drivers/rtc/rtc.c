@@ -54,11 +54,32 @@ static uint64_t rtc_generation;
 static unsigned next_rtc_index;
 #ifdef CONFIG_SELFTEST
 static int rtc_test_set_time_error;
+static void(*rtc_alarm_test_notify_hook)(void*);
+static void*rtc_alarm_test_notify_priv;
+static uint64_t rtc_test_last_alarm_generation;
+static bool rtc_test_last_alarm_have_deadline;
+static timespec rtc_test_last_alarm_deadline;
 
 int rtc_test_inject_set_time_error(int error){
 	if(error<=0)return EINVAL;
 	__atomic_store_n(&rtc_test_set_time_error,error,__ATOMIC_RELEASE);
 	return 0;
+}
+
+void rtc_alarm_test_set_notify_hook(void(*hook)(void*),void*priv){
+	rtc_alarm_test_notify_hook=hook;
+	rtc_alarm_test_notify_priv=priv;
+}
+
+bool rtc_test_last_alarm_event(uint64_t*generation,bool*have_deadline,
+	timespec*deadline){
+	if(!generation||!have_deadline||!deadline)return false;
+	uintn_t flags=spinlock_lock_irqsave(&rtc_lock);
+	*generation=rtc_test_last_alarm_generation;
+	*have_deadline=rtc_test_last_alarm_have_deadline;
+	*deadline=rtc_test_last_alarm_deadline;
+	spinlock_unlock_irqrestore(&rtc_lock,flags);
+	return true;
 }
 #endif
 #ifdef CONFIG_FULL_SELFTEST
@@ -558,27 +579,41 @@ int rtc_alarm_enable(bool enable){
 	return 0;
 }
 
-void rtc_alarm_notify(device*dev){
-	uint64_t generation=0;
-	rtc_alarm alarm;
-	bool valid=false;
+void rtc_alarm_capture(device*dev,rtc_alarm_event*event){
+	if(!event)return;
+	memzero(event,sizeof(*event));
 	uintn_t flags=spinlock_lock_irqsave(&rtc_lock);
 	if(rtc.dev==dev){
 		rtc.alarm_events++;
-		generation=rtc.alarm_generation;
-		alarm=rtc.alarm;
-		valid=rtc.alarm_valid;
+		event->generation=rtc.alarm_generation;
+		event->alarm=rtc.alarm;
+		event->valid=rtc.alarm_valid;
 	}
 	spinlock_unlock_irqrestore(&rtc_lock,flags);
-	rtc_ipcbus_alarm_notify(dev,generation,
-		valid&&alarm.enabled?&alarm.time:NULL);
 }
 
-void rtc_alarm_notify_wakeup(device*dev,struct wake_source*source,uint64_t event){
+void rtc_alarm_notify(device*dev,const rtc_alarm_event*event){
+	if(!event)return;
+#ifdef CONFIG_SELFTEST
+	if(rtc_alarm_test_notify_hook)
+		rtc_alarm_test_notify_hook(rtc_alarm_test_notify_priv);
+#endif
+#ifdef CONFIG_SELFTEST
 	uintn_t flags=spinlock_lock_irqsave(&rtc_lock);
-	if(rtc.dev==dev)rtc.alarm_events++;
+	rtc_test_last_alarm_generation=event->generation;
+	rtc_test_last_alarm_have_deadline=event->valid&&event->alarm.enabled;
+	if(rtc_test_last_alarm_have_deadline)
+		rtc_test_last_alarm_deadline=event->alarm.time;
 	spinlock_unlock_irqrestore(&rtc_lock,flags);
-	rtc_ipcbus_alarm_notify_wakeup(dev,source,event);
+#endif
+	rtc_ipcbus_alarm_notify(dev,event->generation,
+		event->valid&&event->alarm.enabled?&event->alarm.time:NULL);
+}
+
+void rtc_alarm_notify_wakeup(device*dev,const rtc_alarm_event*event,
+	struct wake_source*source,uint64_t ticket){
+	if(!event)return;
+	rtc_ipcbus_alarm_notify_wakeup(dev,source,ticket);
 }
 
 uint64_t rtc_alarm_events(void){

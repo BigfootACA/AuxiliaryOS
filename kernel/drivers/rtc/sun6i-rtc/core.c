@@ -277,17 +277,20 @@ const rtc_ops sun6i_rtc_ops={
 
 bool sun6i_rtc_alarm_irq(unsigned irq,void*arg){
 	sun6i_rtc*rtc=arg;
+	rtc_alarm_event event={0};
 	uint32_t pending;
 	uintn_t flags;
 	(void)irq;
 	if(unlikely(!rtc))return false;
 	flags=spinlock_lock_irqsave(&rtc->hw_lock);
 	pending=sun6i_rtc_readl(rtc,SUN6I_ALRM_IRQ_STA);
-	if(pending&SUN6I_ALRM_IRQ_STA_CNT_PENDING)
+	if(pending&SUN6I_ALRM_IRQ_STA_CNT_PENDING){
 		sun6i_rtc_writel(rtc,SUN6I_ALRM_IRQ_STA,SUN6I_ALRM_IRQ_STA_CNT_PENDING);
+		rtc_alarm_capture(rtc->dev,&event);
+	}
 	spinlock_unlock_irqrestore(&rtc->hw_lock,flags);
 	if(!(pending&SUN6I_ALRM_IRQ_STA_CNT_PENDING))return false;
-	rtc_alarm_notify(rtc->dev);
+	rtc_alarm_notify(rtc->dev,&event);
 	return true;
 }
 

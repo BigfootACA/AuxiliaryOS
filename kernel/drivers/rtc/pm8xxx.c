@@ -480,8 +480,9 @@ const rtc_ops pm8xxx_ops={
 static bool pm8xxx_alarm_irq(unsigned irq,void*arg){
 	pm8xxx_rtc*rtc=arg;
 	uint8_t clear=PM8XXX_ALARM_CLEAR;
+	rtc_alarm_event event={0};
 	wake_source*wake;
-	uint64_t event=0;
+	uint64_t ticket=0;
 	uintn_t flags;
 	int r;
 	(void)irq;
@@ -491,15 +492,24 @@ static bool pm8xxx_alarm_irq(unsigned irq,void*arg){
 	if(!r&&rtc->regs==&rtc->downstream_regs)
 		r=pm8xxx_write(rtc,rtc->regs->alarm_ctrl2,&clear,1);
 	else if(!r)r=pm8xxx_update(rtc,rtc->regs->alarm_ctrl2,PM8XXX_ALARM_CLEAR,0);
+	if(!r)rtc_alarm_capture(rtc->dev,&event);
 	wake=rtc->wake;
 	/* The alarm is one-shot: a signal disarms the source until re-armed. */
-	event=wake_source_signal_irq(wake);
+	if(!r)ticket=wake_source_signal_irq(wake);
 	spinlock_unlock_irqrestore(&rtc->hw_lock,flags);
 	if(r)dev_warn(rtc->dev,"failed to clear the alarm: %s",strerror(r));
-	else dev_dbg(rtc->dev,"alarm fired, wake event %"FMT_U64,event);
-	rtc_alarm_notify_wakeup(rtc->dev,wake,event);
+	else dev_dbg(rtc->dev,"alarm fired, wake event %"FMT_U64,ticket);
+	if(!r)rtc_alarm_notify_wakeup(rtc->dev,&event,wake,ticket);
 	return true;
 }
+
+#ifdef CONFIG_SELFTEST
+bool pm8xxx_test_alarm_irq(device*dev){
+	pm8xxx_rtc*rtc=dev?dev->data:NULL;
+	if(!rtc)return false;
+	return pm8xxx_alarm_irq(0,rtc);
+}
+#endif
 
 static void pm8xxx_cleanup(pm8xxx_rtc*rtc){
 	wake_source*wake;

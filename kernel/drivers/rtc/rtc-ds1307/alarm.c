@@ -197,13 +197,15 @@ static int ds_process_alarm_locked(ds1307*ds,bool*alarm){
 // the alarm flag read and cleared over I2C, and the alarm told of; the line is masked meanwhile
 static void ds_irq_thread(unsigned irq,void*arg){
 	ds1307*ds=arg;
+	rtc_alarm_event event={0};
 	bool alarm=false;
 	int r;
 	(void)irq;
 	if((r=mutex_lock(&ds->op_lock)))return;
 	r=ds_process_alarm_locked(ds,&alarm);
+	if(!r&&alarm)rtc_alarm_capture(&ds->rtc_dev,&event);
 	mutex_unlock(&ds->op_lock);
-	if(!r&&alarm)rtc_alarm_notify(&ds->rtc_dev);
+	if(!r&&alarm)rtc_alarm_notify(&ds->rtc_dev,&event);
 }
 
 void ds_stop_irq(ds1307*ds){

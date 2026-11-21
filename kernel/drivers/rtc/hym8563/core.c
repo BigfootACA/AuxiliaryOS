@@ -263,6 +263,7 @@ const rtc_ops hym_rtc_ops={
 // the alarm flag read and cleared, and the alarm told of; the line is masked meanwhile
 static void hym_irq_thread(unsigned irq,void*arg){
 	hym8563*hym=arg;
+	rtc_alarm_event event={0};
 	uint8_t control;
 	bool alarm=false;
 	int r;
@@ -274,8 +275,9 @@ static void hym_irq_thread(unsigned irq,void*arg){
 		control&=(uint8_t)~HYM8563_CTL2_AF;
 		r=i2c_smbus_write_byte_data(hym->client,HYM8563_CTL2,control);
 	}
+	if(!r&&alarm)rtc_alarm_capture(&hym->rtc_dev,&event);
 	mutex_unlock(&hym->op_lock);
-	if(!r&&alarm)rtc_alarm_notify(&hym->rtc_dev);
+	if(!r&&alarm)rtc_alarm_notify(&hym->rtc_dev,&event);
 }
 
 void hym_stop_irq(hym8563*hym){

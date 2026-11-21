@@ -19,6 +19,10 @@
 extern void rtc_ipcbus_test_set_publish_hook(void(*hook)(void*),void*priv);
 extern void rtc_ipcbus_test_flush_alarm(void);
 extern int syscall_time_set(const timespec*value);
+extern void rtc_alarm_test_set_notify_hook(void(*hook)(void*),void*priv);
+extern bool rtc_test_last_alarm_event(uint64_t*generation,
+	bool*have_deadline,timespec*deadline);
+extern bool pl031_test_alarm_irq(device*dev);
 
 static unsigned passed,failed;
 static uint8_t property_value[8192];
@@ -101,7 +105,8 @@ static int empty_call(ipcbus_kconn*conn,const char*path,const char*name){
 	return call(conn,path,name,data,length,&out);
 }
 
-static int recv_alarm(ipcbus_kconn*conn,int64_t*sec,bool*have_time){
+static int recv_alarm(ipcbus_kconn*conn,int64_t*sec,int64_t*generation,
+	bool*have_time){
 	struct ipcbus_recv_ent ent;
 	size_t got=0;
 	int r;
@@ -122,7 +127,8 @@ static int recv_alarm(ipcbus_kconn*conn,int64_t*sec,bool*have_time){
 		*have_time=value.at&&ipcbus_view_int(value,&number);
 		if(*have_time)*sec=number;
 		r=ipcbus_view_int(ipcbus_view_get(view,"sequence"),&number)&&
-			number>0?0:EBADMSG;
+			number>0&&ipcbus_view_int(ipcbus_view_get(view,"generation"),
+			generation)?0:EBADMSG;
 		if(ent.off!=IPCBUS_OFF_NONE){
 			uint32_t handle=ent.handle;
 			(void)ipcbus_kconn_recv(conn,&handle,1,NULL,0,0,&got);
@@ -130,6 +136,18 @@ static int recv_alarm(ipcbus_kconn*conn,int64_t*sec,bool*have_time){
 		return r;
 	}
 	return EAGAIN;
+}
+
+static void drain_alarm_events(ipcbus_kconn*conn){
+	struct ipcbus_recv_ent ent;
+	size_t got=0;
+	for(unsigned attempt=0;attempt<8;attempt++){
+		if(ipcbus_kconn_recv(conn,NULL,0,&ent,1,0,&got)<0||!got)return;
+		if(ent.type!=IPCBUS_MSG_EVENT&&ent.off!=IPCBUS_OFF_NONE){
+			uint32_t handle=ent.handle;
+			(void)ipcbus_kconn_recv(conn,&handle,1,NULL,0,0,&got);
+		}
+	}
 }
 
 static int recv_changed(ipcbus_kconn*conn,int64_t*sequence){
@@ -167,6 +185,12 @@ typedef struct rtc_publish_race{
 	completion entered,release;
 }rtc_publish_race;
 
+typedef struct rtc_alarm_race{
+	device*dev;
+	completion entered,release,done;
+	bool fired;
+}rtc_alarm_race;
+
 static void rtc_publish_pause_hook(void*priv){
 	rtc_publish_race*race=priv;
 	complete(&race->entered);
@@ -177,6 +201,111 @@ static void rtc_alarm_publish_hook(void*priv){
 	rtc_publish_race*race=priv;
 	complete(&race->entered);
 	wait_for_completion(&race->release);
+}
+
+static void rtc_alarm_race_hook(void*priv){
+	rtc_alarm_race*race=priv;
+	complete(&race->entered);
+	wait_for_completion(&race->release);
+}
+
+static int rtc_alarm_race_worker(void*priv){
+	rtc_alarm_race*race=priv;
+	race->fired=pl031_test_alarm_irq(race->dev);
+	complete(&race->done);
+	return 0;
+}
+
+static task*rtc_alarm_race_start(device*dev,rtc_alarm_race*race){
+	memzero(race,sizeof(*race));
+	race->dev=dev;
+	completion_init(&race->entered,"rtc-alarm-race-entered");
+	completion_init(&race->release,"rtc-alarm-race-release");
+	completion_init(&race->done,"rtc-alarm-race-done");
+	rtc_alarm_test_set_notify_hook(rtc_alarm_race_hook,race);
+	task*worker=task_create_kernel_ex("rtc-alarm-race",
+		rtc_alarm_race_worker,race,TASK_PRIORITY_DEFAULT,false);
+	if(!worker||task_start(worker)){
+		if(worker)task_free(worker);
+		rtc_alarm_test_set_notify_hook(NULL,NULL);
+		return NULL;
+	}
+	return worker;
+}
+
+static void rtc_alarm_race_finish(rtc_alarm_race*race,task*worker){
+	complete_all(&race->release);
+	if(worker)task_join(worker,NULL);
+	rtc_alarm_test_set_notify_hook(NULL,NULL);
+}
+
+static int rtc_alarm_race_run(device*dev,rtc_alarm*next,uint64_t generation,
+	rtc_alarm_race*race){
+	task*worker=rtc_alarm_race_start(dev,race);
+	int r;
+	if(!worker)return ENOMEM;
+	if((r=selftest_wait_completion(&race->entered)))goto fail;
+	if((r=rtc_set_alarm_tagged(next,generation,NULL)))goto fail;
+	complete_all(&race->release);
+	task_join(worker,NULL);
+	rtc_alarm_test_set_notify_hook(NULL,NULL);
+	return race->fired?0:EIO;
+fail:
+	rtc_alarm_race_finish(race,worker);
+	return r;
+}
+
+static void test_ipcbus_alarm_generation(ipcbus_kconn*conn,device*dev){
+	const uint64_t generation_a=0x4950434100000001ULL;
+	const uint64_t generation_b=0x4950434200000002ULL;
+	rtc_alarm first={.enabled=true},second={.enabled=true},off={.enabled=false};
+	rtc_alarm_race race={0};
+	timespec now={0};
+	int64_t sec=0,generation=0;
+	bool have_time=false;
+	int r;
+	if(!check(!rtc_read_time(&now),"read the RTC before the ipcbus alarm race"))
+		goto out;
+	first.time.tv_sec=now.tv_sec+60;
+	second.time.tv_sec=now.tv_sec+120;
+	if(!check(!rtc_set_alarm_tagged(&first,generation_a,NULL),
+		"arm the ipcbus alarm race"))goto out;
+	r=rtc_alarm_race_run(dev,&second,generation_b,&race);
+	if(r)log_error("ipcbus alarm race setup failed: %s",strerror(r));
+	check(!r,
+		"pause the PL031 IRQ before its ipcbus publication");
+	check(!recv_alarm(conn,&sec,&generation,&have_time)&&have_time&&
+		generation==(int64_t)generation_a&&sec==first.time.tv_sec,
+		"ipcbus publishes the captured generation instead of rearmed B");
+out:
+	(void)rtc_set_alarm_tagged(&off,0,NULL);
+}
+
+static void test_pl031_alarm_generation(device*dev){
+	const uint64_t generation_a=0x504c303100000001ULL;
+	const uint64_t generation_b=0x504c303100000002ULL;
+	rtc_alarm first={.enabled=true},second={.enabled=true},off={.enabled=false};
+	rtc_alarm_race race={0};
+	timespec now={0},deadline={0};
+	uint64_t generation=0;
+	bool have_deadline=false;
+	int r;
+	if(!check(!rtc_read_time(&now),"read the RTC before the PL031 alarm race"))
+		goto out;
+	first.time.tv_sec=now.tv_sec+60;
+	second.time.tv_sec=now.tv_sec+120;
+	if(!check(!rtc_set_alarm_tagged(&first,generation_a,NULL),
+		"arm the PL031 alarm race"))goto out;
+	r=rtc_alarm_race_run(dev,&second,generation_b,&race);
+	if(r)log_error("PL031 alarm race setup failed: %s",strerror(r));
+	check(!r,
+		"pause the PL031 IRQ before its core publication");
+	check(rtc_test_last_alarm_event(&generation,&have_deadline,&deadline)&&
+		generation==generation_a&&have_deadline&&
+		deadline.tv_sec==first.time.tv_sec,
+		"PL031 keeps the fired generation across a concurrent rearm");
+out:
+	(void)rtc_set_alarm_tagged(&off,0,NULL);
 }
 
 typedef struct rtc_worker{
@@ -268,6 +397,7 @@ static int rtc_selftest(void){
 		"SetAlarm disables the alarm");
 	{
 		rtc_publish_race race;
+		int64_t generation;
 		completion_init(&race.entered,"rtc-alarm-entered");
 		completion_init(&race.release,"rtc-alarm-release");
 		rtc_ipcbus_test_set_publish_hook(rtc_alarm_publish_hook,&race);
@@ -276,10 +406,13 @@ static int rtc_selftest(void){
 			"RTC alarm publication reaches its worker");
 		complete_all(&race.release);
 		rtc_ipcbus_test_set_publish_hook(NULL,NULL);
-		check(!recv_alarm(conn,&number,&flag),
+		check(!recv_alarm(conn,&number,&generation,&flag),
 			"an alarm delivery publishes a private event");
 		rtc_ipcbus_test_flush_alarm();
+		drain_alarm_events(conn);
 	}
+	test_ipcbus_alarm_generation(conn,dev);
+	test_pl031_alarm_generation(dev);
 	{
 		rtc_publish_race race;
 		rtc_worker notify={.dev=dev},remove={.dev=dev};

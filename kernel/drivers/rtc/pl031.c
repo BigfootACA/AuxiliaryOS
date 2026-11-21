@@ -114,22 +114,47 @@ static int pl031_set_alarm(device*dev,const rtc_alarm*alarm){
 	return 0;
 }
 
+static bool pl031_alarm_irq_locked(pl031_state*state,bool pending,
+	rtc_alarm_event*event){
+	if(!pending)return false;
+	state->pending=true;
+	mmio_write32(state->base+PL031_ICR,PL031_ALARM);
+	rtc_alarm_capture(state->dev,event);
+	return true;
+}
+
 static bool pl031_alarm_irq(unsigned irq,void*arg){
 	pl031_state*state=arg;
+	rtc_alarm_event event={0};
+	bool pending;
+	wake_source*wake;
+	uint64_t ticket=0;
 	(void)irq;
 	uintn_t flags=spinlock_lock_irqsave(&state->lock);
-	bool pending=!!(mmio_read32(state->base+PL031_MIS)&PL031_ALARM);
-	wake_source*wake=state->wake;
-	uint64_t event=0;
+	pending=!!(mmio_read32(state->base+PL031_MIS)&PL031_ALARM);
+	wake=state->wake;
 	if(pending){
-		state->pending=true;
-		mmio_write32(state->base+PL031_ICR,PL031_ALARM);
-		event=wake_source_signal_irq(wake);
+		pl031_alarm_irq_locked(state,true,&event);
+		ticket=wake_source_signal_irq(wake);
 	}
 	spinlock_unlock_irqrestore(&state->lock,flags);
-	if(pending)rtc_alarm_notify_wakeup(state->dev,wake,event);
+	if(pending)rtc_alarm_notify_wakeup(state->dev,&event,wake,ticket);
 	return pending;
 }
+
+#ifdef CONFIG_SELFTEST
+bool pl031_test_alarm_irq(device*dev){
+	pl031_state*state=dev?dev->data:NULL;
+	rtc_alarm_event event={0};
+	bool fired;
+	if(!state||!state->base)return false;
+	uintn_t flags=spinlock_lock_irqsave(&state->lock);
+	fired=pl031_alarm_irq_locked(state,true,&event);
+	spinlock_unlock_irqrestore(&state->lock,flags);
+	if(fired)rtc_alarm_notify(state->dev,&event);
+	return fired;
+}
+#endif
 
 static const rtc_ops pl031_ops={
 	.read_time=pl031_read,

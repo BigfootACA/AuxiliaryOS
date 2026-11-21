@@ -138,9 +138,11 @@ static int rk8xx_rtc_irq_thread(void*arg){
 			rk8xx_read(data,data->rtc_regs->parent_status,&status)==0&&
 			(status&data->rtc_regs->parent_alarm_bit)
 		){
+			rtc_alarm_event event={0};
 			int r=rk8xx_write(data,data->rtc_regs->parent_status,data->rtc_regs->parent_alarm_bit);
 			if(!r)r=rk8xx_write(data,data->rtc_regs->status,0xfe);
-			if(!r)rtc_alarm_notify(&data->rtc_dev);
+			if(!r)rtc_alarm_capture(&data->rtc_dev,&event);
+			if(!r)rtc_alarm_notify(&data->rtc_dev,&event);
 		}
 
 		flags=spinlock_lock_irqsave(&data->rtc_irq_lock);
