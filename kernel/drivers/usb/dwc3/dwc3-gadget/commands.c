@@ -74,9 +74,28 @@ dwc3_gadget*dwc3_from_usb_gadget(usb_gadget*gadget){
 static int dwc3_counters_read(ipcbus_writer*w,const ipcbus_kread*read,void*priv){
 	dwc3_gadget*g=priv;
 	uint64_t pages=0;
+	unsigned depth[2]={0};
 	(void)read;
 	if(!g||!w)return EINVAL;
+	uintn_t flags=spinlock_lock_irqsave(&g->lock);
+	for(unsigned i=2;i<g->num_eps;i++){
+		dwc3_ep*ep=&g->eps[i];
+		if(ep->type!=USB_ENDPOINT_XFER_BULK)continue;
+		depth[ep->direction_in]+=ep->active!=NULL;
+		for(dwc3_request*r=ep->pending_head;r;r=r->next)depth[ep->direction_in]++;
+	}
+	spinlock_unlock_irqrestore(&g->lock,flags);
 	(void)ipcbus_write_map_begin(w);
+	for(unsigned in=0;in<2;in++){
+		ipcbus_write_key(w,in?"bulk_in_depth":"bulk_out_depth");
+		(void)ipcbus_write_int(w,depth[in]);
+		ipcbus_write_key(w,in?"bulk_in_completions":"bulk_out_completions");
+		(void)ipcbus_write_int(w,__atomic_load_n(&g->bulk_completions[in],__ATOMIC_RELAXED));
+		ipcbus_write_key(w,in?"bulk_in_map_failures":"bulk_out_map_failures");
+		(void)ipcbus_write_int(w,__atomic_load_n(&g->bulk_map_failures[in],__ATOMIC_RELAXED));
+		ipcbus_write_key(w,in?"bulk_in_bounces":"bulk_out_bounces");
+		(void)ipcbus_write_int(w,__atomic_load_n(&g->bulk_bounces[in],__ATOMIC_RELAXED));
+	}
 	const iommu_domain*domain=g->dma_dev?iommu_device_domain(g->dma_dev):NULL;
 	if(domain)dma_iommu_visit_iova(domain,g->dma_dev,NULL,NULL,&pages);
 	ipcbus_write_key(w,"iova_bytes");
@@ -185,6 +204,7 @@ int dwc3_free_request_bounce(dwc3_gadget*g,dwc3_request*request){
 	if(!request->dma_bounce)return 0;
 	/* A failed DMA retirement must be retried before reusing the buffer. */
 	r=dma_free_coherent_checked(g->dma_dev,request->bounce_size,request->dma_bounce,request->bounce_dma);
+	request->retiring_bounce=r!=0;
 	if(r)return r;
 	__atomic_sub_fetch(&g->bounce_bytes,request->bounce_size,__ATOMIC_RELAXED);
 	request->dma_bounce=NULL;
@@ -225,7 +245,7 @@ int dwc3_retry_deferred_dma(dwc3_gadget*g){
 static int dwc3_map_request_bounce(dwc3_gadget*g,dwc3_request*request,dma_direction direction){
 	size_t length=request->request.length;
 	int r;
-	if(length>request->bounce_size){
+	if(request->retiring_bounce||length>request->bounce_size){
 		if(length>SIZE_MAX-(PAGE_SIZE-1))RET(EOVERFLOW);
 		if((r=dwc3_free_request_bounce(g,request)))RET(r);
 		errno=0;
@@ -244,6 +264,8 @@ static int dwc3_map_request_bounce(dwc3_gadget*g,dwc3_request*request,dma_direct
 	request->request.dma_mapped=true;
 	request->using_bounce=true;
 	__atomic_add_fetch(&g->bounce_transfers,1,__ATOMIC_RELAXED);
+	if(request->dep->physical>1U&&request->dep->type==USB_ENDPOINT_XFER_BULK)
+		__atomic_add_fetch(&g->bulk_bounces[request->direction_in],1,__ATOMIC_RELAXED);
 	return 0;
 }
 
@@ -252,6 +274,8 @@ void dwc3_finish_requests(dwc3_gadget*g,dwc3_request*head){
 		dwc3_request*next=head->complete_next;
 		usb_ep*ep=head->request.ep;
 		__atomic_add_fetch(&g->request_completion_count,1,__ATOMIC_RELAXED);
+		if(head->dep&&head->dep->physical>1U&&head->dep->type==USB_ENDPOINT_XFER_BULK)
+			__atomic_add_fetch(&g->bulk_completions[head->dep->direction_in],1,__ATOMIC_RELAXED);
 		dwc3_unmap_request(g,head);
 		head->complete_next=NULL;
 		head->started=false;
@@ -275,7 +299,7 @@ int dwc3_map_request(dwc3_ep*ep,dwc3_request*request,bool direction_in){
 		dma_sync_single_for_device(g->dma_dev,request->request.dma,request->request.length,direction);
 		return 0;
 	}
-	if(request->dma_bounce){
+	if(request->dma_bounce&&request->bounce_source==(uintptr_t)request->request.buf){
 		if(__atomic_load_n(&g->dma_dev->dma_stopped,__ATOMIC_ACQUIRE))RET(ESHUTDOWN);
 		return dwc3_map_request_bounce(g,request,direction);
 	}
@@ -285,6 +309,7 @@ int dwc3_map_request(dwc3_ep*ep,dwc3_request*request,bool direction_in){
 
 		if((error==EBUSY||error==ENOSPC)&&
 			iommu_device_is_attached(g->dma_dev)&&!iommu_device_dma_direct(g->dma_dev)){
+			request->bounce_source=error==EBUSY?(uintptr_t)request->request.buf:0;
 			error=dwc3_map_request_bounce(g,request,direction);
 			if(!error)return 0;
 		}

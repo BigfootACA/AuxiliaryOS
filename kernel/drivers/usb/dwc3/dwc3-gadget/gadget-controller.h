@@ -308,6 +308,7 @@ struct dwc3_request{
 	dwc3_request*complete_next;
 	dwc3_request*deferred_next;
 	void*dma_bounce;
+	uintptr_t bounce_source;
 	dma_addr_t bounce_dma;
 	size_t bounce_size;
 	size_t transfer_length;
@@ -318,6 +319,7 @@ struct dwc3_request{
 	bool direction_in;
 	bool mapped_owned;
 	bool using_bounce;
+	bool retiring_bounce;
 	bool started;
 };
 
@@ -396,6 +398,9 @@ struct dwc3_gadget{
 	uint64_t request_completion_count;
 	uint64_t bounce_bytes;
 	uint64_t bounce_transfers;
+	uint64_t bulk_completions[2];
+	uint64_t bulk_map_failures[2];
+	uint64_t bulk_bounces[2];
 	ipcbus_kproperty*counters_property;
 	char counters_path[IPCBUS_PATH_MAX];
 	dwc3_trb*ep0_trbs;

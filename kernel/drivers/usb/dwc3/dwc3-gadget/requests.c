@@ -22,7 +22,11 @@ static int dwc3_ep_queue_op(usb_ep*usb_ep,usb_request*usb_request){
 	else r=0;
 	spinlock_unlock_irqrestore(&g->lock,flags);
 	if(r)return r;
-	if((r=dwc3_map_request(ep,request,ep->direction_in))!=0)return r;
+	if((r=dwc3_map_request(ep,request,ep->direction_in))!=0){
+		if(ep->type==USB_ENDPOINT_XFER_BULK)
+			__atomic_add_fetch(&g->bulk_map_failures[ep->direction_in],1,__ATOMIC_RELAXED);
+		return r;
+	}
 	flags=spinlock_lock_irqsave(&g->lock);
 	if(!dwc3_endpoint_can_queue_locked(ep)){
 		r=ESHUTDOWN;

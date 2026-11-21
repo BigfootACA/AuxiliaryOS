@@ -1392,7 +1392,8 @@ static int dwc3_bounce_case(struct coherent_test *test)
 	dwc3_ep *ep = NULL;
 	dwc3_request *retained = NULL;
 	usb_request *request = NULL;
-	dma_addr_t dma;
+	dma_addr_t dma, alias_dma;
+	void *alias = NULL;
 	unsigned int maps, unmaps;
 	int r = ENOMEM;
 
@@ -1454,6 +1455,19 @@ static int dwc3_bounce_case(struct coherent_test *test)
 	}
 	require(test, test->maps == maps && test->unmaps == unmaps,
 		"requeue leaves the allocator and provider mappings unchanged");
+	alias = dma_alloc_coherent(dev, PAGE_SIZE, &alias_dma);
+	require(test, alias, "allocate a directly addressable IN payload");
+	request->buf = alias;
+	request->length = PAGE_SIZE;
+	require(test, !dwc3_map_request(ep, dwc3_request_from_usb(request), true) &&
+		request->dma == alias_dma && !dwc3_request_from_usb(request)->using_bounce,
+		"reuse the IN request without copying a directly mappable payload");
+	dwc3_unmap_request(gadget, dwc3_request_from_usb(request));
+	require(test, !dma_free_coherent_checked(dev, PAGE_SIZE, alias, alias_dma),
+		"release the substituted IN payload after its giveback");
+	alias = NULL;
+	request->buf = buffer;
+	unmaps = test->unmaps;
 	request->length = 2 * PAGE_SIZE;
 	request->actual = 0;
 	require(test, !dwc3_map_request(ep, dwc3_request_from_usb(request), false) &&
@@ -1493,6 +1507,8 @@ out:
 		dwc3_unmap_request(gadget, dwc3_request_from_usb(request));
 		dwc3_ep_free_request_op(&ep->ep, request);
 	}
+	if (alias)
+		(void)dma_free_coherent_checked(dev, PAGE_SIZE, alias, alias_dma);
 	if (gadget)
 		(void)dwc3_retry_deferred_dma(gadget);
 	if (buffer)

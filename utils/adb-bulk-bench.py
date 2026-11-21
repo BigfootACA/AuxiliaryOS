@@ -12,6 +12,7 @@ import re
 import secrets
 import socket
 import struct
+import subprocess
 import threading
 import time
 
@@ -37,14 +38,22 @@ def service(conn, stream, name):
 
 
 class Device:
-    def __init__(self, serial):
-        self.serial = serial
+    def __init__(self, serial, port):
+        with socket.create_connection(("127.0.0.1", 5037), timeout=5) as conn:
+            with conn.makefile("rb") as stream:
+                service(conn, stream, "host:devices-l")
+                devices = exact(stream, int(exact(stream, 4), 16)).decode().splitlines()
+        rows = [row.split() for row in devices if row.split()[:2] == [serial, "device"]]
+        if len(rows) != 1 or "usb:" + port not in rows[0]:
+            raise RuntimeError("shared server does not report this USB transport")
+        self.transport = next(field.split(":", 1)[1] for field in rows[0]
+                              if re.fullmatch(r"transport_id:[0-9]+", field))
 
     def run(self, name, action):
         # Smart sockets never launch, replace or reconfigure the shared server.
         with socket.create_connection(("127.0.0.1", 5037), timeout=30) as conn:
             with conn.makefile("rb") as stream:
-                service(conn, stream, "host:transport:" + self.serial)
+                service(conn, stream, "host:transport-id:" + self.transport)
                 service(conn, stream, name)
                 return action(conn, stream)
 
@@ -100,19 +109,20 @@ def rate(phase, size, start):
 
 
 def stress(device, directory, data, seconds):
-    digest = hashlib.sha256(data).digest()
-    gate = threading.Barrier(9, timeout=30)
+    crc = subprocess.check_output(["cksum"], input=data).split()[:2]
+    gate = threading.Barrier(16, timeout=30)
     stop = threading.Event()
     def lane(index):
         count = 0
         try:
             gate.wait()
             while not stop.is_set():
-                if index == 8:
-                    path = directory + "/mixed"
+                if index >= 8:
+                    path = directory + "/mixed-" + str(index)
                     device.push(path, io.BytesIO(data), len(data))
-                    device.pull(path, len(data), digest)
-                    count += 2 * len(data)
+                    if device.command("cksum " + path).encode().split()[:2] != crc:
+                        raise ValueError(f"push lane {index} checksum mismatch")
+                    count += len(data)
                 else:
                     def check(_, stream):
                         if exact(stream, len(data)) != data or stream.read(1):
@@ -123,9 +133,9 @@ def stress(device, directory, data, seconds):
         except BaseException:
             stop.set()
             raise
-    with concurrent.futures.ThreadPoolExecutor(max_workers=9) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
         start = time.monotonic()
-        jobs = [pool.submit(lane, index) for index in range(9)]
+        jobs = [pool.submit(lane, index) for index in range(16)]
         try:
             stop.wait(seconds)
         finally:
@@ -134,7 +144,9 @@ def stress(device, directory, data, seconds):
     if not all(counts):
         raise RuntimeError("one or more lanes made no progress")
     rate("mixed", sum(counts), start)
-    report("lanes", exec_bytes=counts[:8], sync_bytes=counts[8])
+    elapsed = time.monotonic() - start
+    report("lanes", exec_bytes=counts[:8], push_bytes=counts[8:],
+           exec_MBps=[n / elapsed / 1e6 for n in counts[:8]])
 
 
 def main():
@@ -154,7 +166,7 @@ def main():
              if p.read_text().strip() == args.serial]
     if len(ports) != 1 or (ports[0] / "speed").read_text().strip() != "10000":
         parser.error("expected one 10000 Mb/s USB device with that serial")
-    device = Device(args.serial)
+    device = Device(args.serial, ports[0].name)
     directory = args.scratch.rstrip("/") + "/adb-bench-" + secrets.token_hex(8)
     with args.source.open("rb") as source:
         hasher = hashlib.sha256()
@@ -166,7 +178,8 @@ def main():
         def snapshot(phase):
             value = device.command("busctl get " + args.counters + " Counters")
             report(phase, controller=value)
-            for key in ("iova_bytes", "bounce_bytes"):
+            for key in ("iova_bytes", "bounce_bytes", "bulk_in_depth", "bulk_out_depth",
+                        "bulk_in_map_failures", "bulk_in_bounces"):
                 if key not in value:
                     raise RuntimeError(f"missing controller counter {key}")
         snapshot("before")
