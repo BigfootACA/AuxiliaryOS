@@ -31,7 +31,7 @@ static int adb_local_address(const char *destination, socket_address *address)
 		return ENOTSUP;
 	}
 	length = strlen(name);
-	if (!length || length > UNIX_PATH_MAX - 1U)
+	if (!length || length > ADB_SOCKET_NAME_SIZE)
 		return EINVAL;
 	if (abstract) {
 		un.sun_path[0] = 0;

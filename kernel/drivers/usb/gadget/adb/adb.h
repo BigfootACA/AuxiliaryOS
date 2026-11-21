@@ -11,6 +11,7 @@
 #include <kernel/task/workqueue.h>
 #include <kernel/ipc/ipcbus.h>
 #include <kernel/usb/usb-composite.h>
+#include <sys/un.h>
 
 #define ADB_MAX_PAYLOAD (1024U * 1024U)
 #define ADB_RX_BUFFER_SIZE (ADB_MAX_PAYLOAD + sizeof(adb_message))
@@ -28,7 +29,8 @@
 #define ADB_RX_RECOVERY_LIMIT 8U
 #define ADB_MAX_REVERSE_RULES 16U
 #define ADB_MAX_REVERSE_CONNECTIONS 8U
-#define ADB_REVERSE_SPEC_SIZE 108U
+#define ADB_SOCKET_NAME_SIZE (UNIX_PATH_MAX - 1U)
+#define ADB_REVERSE_SPEC_SIZE 128U
 #define ADB_LOCAL_ABSTRACT "localabstract:"
 #define ADB_LOCAL_FILESYSTEM "localfilesystem:"
 #define ADB_LOCAL_RESERVED "localreserved:"

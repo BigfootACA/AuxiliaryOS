@@ -54,15 +54,19 @@ Reverse forwarding is controlled with these ADB services.
 * `reverse:killforward-all` removes all rules.
 
 Device endpoints are `tcp:<port>` and `localabstract:<name>`.  TCP listeners
-bind the IPv4 loopback address only.  A host connection accepted by a reverse
-listener causes the daemon to send an ADB `OPEN` for the configured
-`host-spec`, then bridges that stream with the accepted device socket.
+bind the IPv4 loopback address only and reject ports below 1024.  A host
+connection accepted by a reverse listener causes the daemon to send an ADB
+`OPEN` for the configured `host-spec`, then bridges that stream with the
+accepted device socket.  A listener that fails to accept is disabled instead
+of remaining visible without a worker.
 
 Rules belong to one authenticated transport.  A transport reset, USB
 deconfiguration, authentication restart, or gadget reconfiguration closes
 all reverse listeners and their active streams.  Each transport accepts at
 most 16 rules and 8 simultaneous reverse connections.  Unauthenticated
-transports cannot create local or reverse services.
+transports cannot create local or reverse services.  The complete reverse
+specification and an AF_UNIX socket name have separate length limits, so a
+valid `localabstract:` name is not shortened by the spec buffer.
 
 The device banner advertises only features implemented by the existing
 daemon.  Local and reverse services do not add a non-standard feature name.

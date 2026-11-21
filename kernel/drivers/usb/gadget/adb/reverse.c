@@ -26,6 +26,8 @@ struct adb_reverse_connection {
 static unsigned int adb_reverse_test_accept_failures;
 #endif
 
+static void adb_reverse_reap_stale(adb_state *state);
+
 static bool adb_reverse_rule_active(struct adb_reverse_rule *rule)
 {
 	bool active;
@@ -58,6 +60,8 @@ static int adb_reverse_device_address(const char *spec,
 		port = strtoul(value, &end, 10);
 		if (*end || !port || port > 65535)
 			return EINVAL;
+		if (port < 1024)
+			return EACCES;
 		in.sin_port = htons((uint16_t)port);
 		*domain = AF_INET;
 		*protocol = IPPROTO_TCP;
@@ -69,7 +73,7 @@ static int adb_reverse_device_address(const char *spec,
 		return ENOTSUP;
 	value = spec + sizeof(ADB_LOCAL_ABSTRACT) - 1;
 	length = strlen(value);
-	if (!length || length > UNIX_PATH_MAX - 1U)
+	if (!length || length > ADB_SOCKET_NAME_SIZE)
 		return EINVAL;
 	un.sun_path[0] = 0;
 	memcpy(un.sun_path + 1, value, length);
@@ -289,8 +293,23 @@ static int adb_reverse_listener_worker(void *argument)
 		if (r == EAGAIN)
 			continue;
 		if (r) {
-			if (adb_reverse_rule_active(rule))
+			file *listener = NULL;
+			bool failed = false;
+
+			(void)mutex_lock_uninterruptible(&state->reverse_lock);
+			if (rule->active) {
+				rule->active = false;
+				listener = rule->listener;
+				rule->listener = NULL;
+				failed = true;
+			}
+			mutex_unlock(&state->reverse_lock);
+			if (failed) {
 				log_warn("ADB reverse listener failed: %s", strerror(r));
+				(void)socket_shutdown(socket_from_file(listener),
+						      SHUT_RDWR);
+				file_unref(listener);
+			}
 			break;
 		}
 		(void)mutex_lock_uninterruptible(&state->reverse_lock);
@@ -367,6 +386,7 @@ static int adb_reverse_add(struct adb_state *state, const char *device,
 	r = adb_reverse_host_spec_valid(host);
 	if (r)
 		return r;
+	adb_reverse_reap_stale(state);
 	(void)mutex_lock_uninterruptible(&state->reverse_lock);
 	for (unsigned int i = 0; i < ADB_MAX_REVERSE_RULES; i++) {
 		if (state->reverse_rules[i].active &&
@@ -498,6 +518,20 @@ static void adb_reverse_clear(adb_state *state)
 		adb_reverse_stop_rule(&state->reverse_rules[i]);
 }
 
+static void adb_reverse_reap_stale(adb_state *state)
+{
+	for (unsigned int i = 0; i < ADB_MAX_REVERSE_RULES; i++) {
+		struct adb_reverse_rule *rule = &state->reverse_rules[i];
+		bool stale;
+
+		(void)mutex_lock_uninterruptible(&state->reverse_lock);
+		stale = !rule->active && rule->worker;
+		mutex_unlock(&state->reverse_lock);
+		if (stale)
+			adb_reverse_stop_rule(rule);
+	}
+}
+
 static int adb_reverse_command(adb_session *session)
 {
 	adb_state *state = session->state;
@@ -607,19 +641,19 @@ static struct adb_reverse_rule *adb_reverse_test_find(adb_state *state,
 
 int adb_reverse_test_spec_limits(adb_state *state)
 {
-	char device[ADB_REVERSE_SPEC_SIZE + 16U];
-	char name[UNIX_PATH_MAX + 1U];
+	char device[ADB_REVERSE_SPEC_SIZE + 32U];
+	char name[ADB_SOCKET_NAME_SIZE + 2U];
 	int r;
 
-	memset(name, 's', UNIX_PATH_MAX - 1U);
-	name[UNIX_PATH_MAX - 1U] = 0;
+	memset(name, 's', ADB_SOCKET_NAME_SIZE);
+	name[ADB_SOCKET_NAME_SIZE] = 0;
 	snprintf(device, sizeof(device), "%s%s", ADB_LOCAL_ABSTRACT, name);
 	r = adb_reverse_add(state, device, "tcp:1", false);
 	if (r)
 		return r;
 	adb_reverse_stop_rule(adb_reverse_test_find(state, device));
-	memset(name, 't', UNIX_PATH_MAX);
-	name[UNIX_PATH_MAX] = 0;
+	memset(name, 't', ADB_SOCKET_NAME_SIZE + 1U);
+	name[ADB_SOCKET_NAME_SIZE + 1U] = 0;
 	snprintf(device, sizeof(device), "%s%s", ADB_LOCAL_ABSTRACT, name);
 	r = adb_reverse_add(state, device, "tcp:1", false);
 	if (!r) {
