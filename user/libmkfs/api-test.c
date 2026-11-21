@@ -36,6 +36,7 @@ int main(int argc,char**argv){
 	const char*mount_type,*mount_options;
 	char error[8];
 	uint64_t capacity=0;
+	mkfs_disk large={.fd=-1,.bytes=UINT64_C(1)<<47};
 	int fd,device;
 	uint64_t target_start=0,target_size=0;
 	if(argc!=2)return 2;
@@ -43,6 +44,8 @@ int main(int argc,char**argv){
 		"CRC32C test vector");
 	check(mkfs_ext4_crc16(0xffffU,"123456789",9)==0x4b37U,
 		"CRC16 test vector");
+	check(mkfs_invalidate_ext4(&large,4096,8,true)==EFBIG,
+		"ext4 invalidation rejects overflowing group count");
 	check(mkfs_query(MKFS_FS_EXT4,MKFS_FS_PROFILE_EXT4_AUTOINSTALL,&info)==0&&
 		info.capabilities==(MKFS_SUPPORT_FORMAT|MKFS_SUPPORT_GROW),
 		"ext4 format and grow capability");
