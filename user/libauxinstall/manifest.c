@@ -305,7 +305,9 @@ static int manifest_verify(const void *envelope, size_t size, uint64_t floor,
 {
 	struct aux_install_manifest manifest = {0};
 	struct aux_cursor cursor = {envelope, size};
+	uint8_t resume_install_id[AUX_INSTALL_UUID_SIZE];
 	uint64_t body_size;
+	bool check_resume;
 	int error;
 
 	if (!result)
@@ -331,14 +333,18 @@ static int manifest_verify(const void *envelope, size_t size, uint64_t floor,
 			      lookup, context);
 	if (error)
 		return error;
-	if (manifest.version <= floor && (!resume || resume->version != manifest.version))
-		return AUX_INSTALL_E_ROLLBACK;
+	check_resume = manifest.version <= floor;
+	if (check_resume) {
+		if (!resume || resume->version != manifest.version)
+			return AUX_INSTALL_E_ROLLBACK;
+		memcpy(resume_install_id, resume->install_id, sizeof(resume_install_id));
+	}
 	cursor.size = (size_t)body_size;
 	error = body_read(&cursor, &manifest);
 	if (error)
 		return error;
-	if (manifest.version <= floor && memcmp(manifest.install_id, resume->install_id,
-					       AUX_INSTALL_UUID_SIZE))
+	if (check_resume && memcmp(manifest.install_id, resume_install_id,
+					   sizeof(resume_install_id)))
 		return AUX_INSTALL_E_ROLLBACK;
 	*result = manifest;
 	return AUX_INSTALL_OK;

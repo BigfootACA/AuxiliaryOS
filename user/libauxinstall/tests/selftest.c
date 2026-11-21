@@ -240,6 +240,10 @@ static void rollback_policy(void)
 	check(!aux_install_manifest_verify_resume(v_manifest, sizeof(v_manifest), floor, &journal,
 						  lookup, (void *)v_manifest_public, &manifest),
 	      "journal identity allows exact resume at the floor");
+	check(aux_install_manifest_verify(v_manifest, sizeof(v_manifest), floor,
+					 lookup, (void *)v_manifest_public, &manifest) ==
+			 AUX_INSTALL_E_ROLLBACK,
+		      "new install at the floor rejects without a resume record");
 	journal.install_id[0] ^= 1;
 	check(aux_install_manifest_verify_resume(v_manifest, sizeof(v_manifest), floor, &journal,
 						 lookup, (void *)v_manifest_public, &manifest) ==
