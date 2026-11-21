@@ -499,7 +499,8 @@ def main():
             forward = None
             print("PASS ADB connects to " + destination, flush=True)
 
-        guest.command("nc -ll -p 23456 -e /bin/cat >/var/adb-forward-echo.log 2>&1 &")
+        guest.command(
+            "adb-peer-test echo-tcp 23456 >/var/adb-forward-echo.log 2>&1 &")
         wait_port(guest, 23456, "echo service")
         forward = Forward(host, port, guest)
         forward.open("tcp:23456")
@@ -511,7 +512,7 @@ def main():
         print("PASS ADB forward to a local TCP echo service", flush=True)
 
         guest.command(
-            "nc -ll -p 23460 -e /bin/cat >/var/adb-forward-localhost.log 2>&1 &")
+            "adb-peer-test echo-tcp 23460 >/var/adb-forward-localhost.log 2>&1 &")
         wait_port(guest, 23460, "localhost echo service")
         forward = Forward(host, port, guest)
         forward.open("tcp:localhost:23460")

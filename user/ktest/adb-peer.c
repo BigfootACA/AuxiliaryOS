@@ -44,6 +44,51 @@ static int serve(int fd, const struct sockaddr_un *address, socklen_t size,
 	return 0;
 }
 
+static int serve_tcp_echo(unsigned short port)
+{
+	struct sockaddr_in address = {
+		.sin_family = AF_INET,
+		.sin_addr.s_addr = htonl(INADDR_LOOPBACK),
+		.sin_port = htons(port),
+	};
+	char buffer[4096];
+	int listener, client;
+	int reuse = 1;
+
+	listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+	if (listener < 0)
+		return 1;
+	if (setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &reuse,
+		       sizeof(reuse)) ||
+	    bind(listener, (const struct sockaddr *)&address, sizeof(address)) ||
+	    listen(listener, 8))
+		return 1;
+	puts("ready");
+	fflush(stdout);
+	for (;;) {
+		ssize_t got;
+
+		client = accept(listener, NULL, NULL);
+		if (client < 0)
+			return 1;
+		while ((got = read(client, buffer, sizeof(buffer))) > 0) {
+			ssize_t offset = 0;
+
+			while (offset < got) {
+				ssize_t written = write(client, buffer + offset,
+							got - offset);
+
+				if (written <= 0)
+					break;
+				offset += written;
+			}
+			if (offset != got)
+				break;
+		}
+		close(client);
+	}
+}
+
 int adb_peer_test_main(int argc,char**argv){
 	struct sockaddr_un address={.sun_family=AF_UNIX};
 	socklen_t size;
@@ -67,6 +112,15 @@ int adb_peer_test_main(int argc,char**argv){
 	bool root_only = argc == 4 && !strcmp(argv[1], "listen-root");
 	bool pathname = argc >= 3 && argv[2][0] == '/';
 
+	if(argc >= 2 && !strcmp(argv[1], "echo-tcp")){
+		char *end;
+		unsigned long port;
+
+		if(argc != 3 || !(port = strtoul(argv[2], &end, 10)) || *end ||
+		   port > 65535)
+			return 2;
+		return serve_tcp_echo((unsigned short)port);
+	}
 	if(argc >= 2 && !strcmp(argv[1], "hold-tcp")){
 		struct sockaddr_in remote = {
 			.sin_family = AF_INET,
