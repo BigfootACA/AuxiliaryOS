@@ -317,6 +317,10 @@ struct gendisk{
 	blk_range_claim*range_claims;
 	file*partition_editor;
 	mutex raw_io_lock;
+	void* transaction_owner;
+	void* transaction_disk;
+	sector_t transaction_start;
+	sector_t transaction_count;
 	/* Protected by claim_lock, separate from persistent filesystem claims. */
 	void*raw_owner;
 	bool raw_write_claim;
@@ -449,6 +453,10 @@ extern int blk_release_range_checked(
 	gendisk*disk,void*holder,sector_t start,sector_t count);
 /* Drop all claims owned by an open file description before its last fd dies. */
 extern void blk_release_holder(gendisk*disk,void*holder);
+extern int blk_transaction_begin(gendisk*disk,void*owner,sector_t start,sector_t count);
+extern void blk_transaction_end(gendisk*disk,void*owner);
+extern int blk_raw_write_begin_owner(gendisk*disk,void*token,void*owner);
+extern void blk_raw_write_end_owner(gendisk*disk,void*token,void*owner);
 extern bool blk_claimed(gendisk*disk);
 extern bool blk_range_claimed(gendisk*disk,sector_t start,sector_t count);
 extern int blk_rescan_partitions(gendisk*disk);

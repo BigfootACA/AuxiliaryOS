@@ -127,7 +127,6 @@ extern int blk_disk_set_read_only(gendisk*disk,bool read_only);
  * Temporary raw claims never generate registry observer callbacks.
  */
 extern int blk_raw_write_begin(gendisk*disk,void*token);
-extern int blk_raw_write_begin_file(gendisk*disk,file*owner);
 extern int blk_raw_erase_begin(gendisk*disk,void*token);
 extern void blk_raw_write_end(gendisk*disk,void*token);
 

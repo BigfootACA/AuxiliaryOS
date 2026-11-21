@@ -114,11 +114,10 @@ static int disk_write(
 	file*fo,const void*buff,size_t len,size_t*done,off_t*pos
 ){
 	gendisk*d=fo?fo->private:NULL;
-	bool unprotected;
 	int r;
 	if((r=blk_raw_write_begin_file(d,fo)))return r;
-	unprotected=blk_raw_write_is_unprotected(d,fo);
-	r=disk_io(fo,(void*)buff,len,done,true,fo,unprotected,pos);
+	r=disk_io(fo,(void*)buff,len,done,true,fo,
+		blk_raw_write_is_unprotected(d,fo),pos);
 	blk_raw_write_end(d,fo);
 	return r;
 }
@@ -284,6 +283,20 @@ static int disk_ioctl(
 		case AUX_BLKRELEASE_RANGE:
 			if(mm_copy_from_user(mm,&range,value,sizeof(range)))RET(EFAULT);
 			return blk_release_range_checked(d,fo,range.start,range.count);
+		case INSTALL_BLOCK_TXN_BEGIN:{
+			install_block_transaction transaction={0};
+			if(!(fo->flags&FILE_WRITE))RET(EBADF);
+			if(mm_copy_from_user(mm,&transaction,value,sizeof(transaction)))RET(EFAULT);
+			if(transaction.version!=INSTALL_BLOCK_QUERY_VERSION||
+				!transaction.length_bytes||transaction.start_bytes%BLOCK_SECTOR_SIZE||
+				transaction.length_bytes%BLOCK_SECTOR_SIZE)
+				RET(EINVAL);
+			return blk_transaction_begin(d,fo,transaction.start_bytes/BLOCK_SECTOR_SIZE,
+				transaction.length_bytes/BLOCK_SECTOR_SIZE);
+		}
+		case INSTALL_BLOCK_TXN_END:
+			blk_transaction_end(d,fo);
+			return 0;
 		default:RET(ENOTTY);
 	}
 }

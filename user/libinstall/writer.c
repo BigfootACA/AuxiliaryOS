@@ -524,12 +524,13 @@ static install_writer_status process(const install_writer_options*options,
 	writer_source source={.fd=-1};
 	install_stream_measurement target_measurement;
 	uint8_t backup_digest[INSTALL_STREAM_SHA256_SIZE];
-	uint64_t maximum,target_offset;
+	uint64_t maximum,target_offset,envelope_start,envelope_length,envelope_end;
 	unsigned block=0;
 	int target=-1,backup=-1;
 	bool touched=false;
 	install_writer_status status;
 	int backup_status;
+	bool transaction=false;
 	if(!options||!result||!options->target_path)return INSTALL_WRITER_INVALID;
 #ifdef INSTALL_WRITER_TEST_UNALLOCATED
 	bool test=options->test_unallocated;
@@ -597,6 +598,36 @@ static install_writer_status process(const install_writer_options*options,
 		status=INSTALL_WRITER_BOUNDS;
 		goto out;
 	}
+	envelope_start=options->offset-(options->offset%block);
+	if(source.length>UINT64_MAX-options->offset){
+		status=INSTALL_WRITER_BOUNDS;
+		goto out;
+	}
+	envelope_end=options->offset+source.length;
+	if(envelope_end>UINT64_MAX-(block-1U)){
+		status=INSTALL_WRITER_BOUNDS;
+		goto out;
+	}
+	envelope_end=(envelope_end+block-1U)/block*block;
+	envelope_length=envelope_end-envelope_start;
+	{
+		install_block_transaction transaction_request={
+			.version=INSTALL_BLOCK_QUERY_VERSION,
+			.start_bytes=envelope_start,
+			.length_bytes=envelope_length,
+		};
+		if(ioctl(target,INSTALL_BLOCK_TXN_BEGIN,&transaction_request)<0){
+			if(errno!=ENOTTY){
+				status=status_from_errno(errno);
+				goto out;
+			}
+		}else transaction=true;
+	}
+	if(ioctl(target,INSTALL_BLOCK_QUERY,&info)<0||
+		validate_target(&info,options)!=INSTALL_WRITER_OK){
+		status=INSTALL_WRITER_POLICY;
+		goto out;
+	}
 #ifdef INSTALL_WRITER_TEST_UNALLOCATED
 	if(test&&source.length!=maximum){
 		status=INSTALL_WRITER_BOUNDS;
@@ -609,7 +640,7 @@ static install_writer_status process(const install_writer_options*options,
 		goto out;
 	}
 #endif
-	if((status=backup_range(target,target_offset,source.length,
+	if((status=backup_range(target,envelope_start,envelope_length,
 		backup_digest,&backup))!=INSTALL_WRITER_OK)goto out;
 	touched=true;
 	status=write_range(target,target_offset,source.fd,0,source.length,
@@ -631,13 +662,14 @@ static install_writer_status process(const install_writer_options*options,
 		goto out;
 	}
 	if(touched){
-		backup_status=rollback_range(target,target_offset,source.length,
+		backup_status=rollback_range(target,envelope_start,envelope_length,
 			block,backup,backup_digest,options);
 		result->rollback_status=(install_writer_status)backup_status;
 		if(backup_status==INSTALL_WRITER_OK)result->rolled_back=true;
 		else status=INSTALL_WRITER_ROLLBACK_FAILED;
 	}
 out:
+	if(transaction)ioctl(target,INSTALL_BLOCK_TXN_END,NULL);
 	if(backup>=0)close(backup);
 	if(source.temporary&&source.fd>=0)close(source.fd);
 	if(target>=0)close(target);
