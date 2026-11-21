@@ -17,15 +17,23 @@ static void on_event(int bus, int subscription, const ipcbus_message *message,
 	fastboot_bridge_event event = {0};
 	ipcbus_view value = message->value;
 	ipcbus_view data;
-	int64_t id, size;
+	int64_t id, size, generation;
+	bool have_generation;
 	size_t length;
 	(void)bus;
 	(void)subscription;
 	if (message->type != IPCBUS_MSG_EVENT || !event_int(value, "id", &id) ||
-		id < 0 || !(event.kind = ipcbus_view_string(
+		id < 0 ||
+		!(event.kind = ipcbus_view_string(
 			ipcbus_view_get(value, "kind"), &length)))
 		return;
 	event.id = (uint64_t)id;
+	have_generation = event_int(value, "generation", &generation) &&
+		generation >= 0;
+	if (have_generation && (uint64_t)generation != client->generation)
+		return;
+	event.generation = have_generation ? (uint64_t)generation :
+		client->generation;
 	event.text = ipcbus_view_string(ipcbus_view_get(value, "text"), &length);
 	data = ipcbus_view_get(value, "data");
 	event.data = ipcbus_view_blob(data, &event.data_size);

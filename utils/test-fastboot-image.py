@@ -126,7 +126,7 @@ def free_port():
     return port
 
 
-def qemu_command(args, disk, log, port, formal=False):
+def qemu_command(args, disk, log, port, formal=False, extra_append=""):
     accel = args.accel or os.environ.get("QEMU_ACCEL") or "tcg"
     cpu = args.cpu or os.environ.get("QEMU_CPU")
     if not cpu:
@@ -138,6 +138,8 @@ def qemu_command(args, disk, log, port, formal=False):
               "fastboot_bridge_timeout_ms=1500")
     if formal:
         append += " fastboot_selftest_mode=formal"
+    if extra_append:
+        append += " " + extra_append
     return [
         args.qemu, "-machine", machine, "-accel", accel, "-cpu", cpu,
         "-m", "512", "-smp", "1", "-display", "none", "-no-reboot",
@@ -218,6 +220,27 @@ def wire_open(port):
         raise RuntimeError("fastboot TCP handshake failed")
     sock.settimeout(5)
     return sock
+
+
+def wire_stage(port, path):
+    data = path.read_bytes()
+    sock = wire_open(port)
+    wire_send(sock, f"download:{len(data):08x}")
+    if not wire_recv(sock).startswith("DATA"):
+        raise RuntimeError("staging download was not accepted")
+    for start in range(0, len(data), 64 << 10):
+        wire_send(sock, data[start:start + (64 << 10)])
+    if not wire_recv(sock).startswith("OKAY"):
+        raise RuntimeError("staging download was not acknowledged")
+    sock.close()
+
+
+def wire_flash(port, partition="system"):
+    sock = wire_open(port)
+    wire_send(sock, f"flash:{partition}")
+    reply = wire_recv(sock)
+    sock.close()
+    return reply
 
 
 def wait_not_downloading(args, port):
@@ -320,6 +343,8 @@ def initial_install_sequence(args, port):
 
     if "aux" not in fastboot(args, port, "getvar", "product"):
         raise RuntimeError("product stayed unavailable across CLI sessions")
+    if not args.skip_bridge_abi:
+        fastboot(args, port, "oem", "test-bridge-abi")
     fastboot(args, port, "oem", "install-commit", expect=1)
     if getvar(args, port, "install-committed") != "0":
         raise RuntimeError("failed install-commit changed the committed state")
@@ -451,6 +476,64 @@ def run_formal(args, work):
     verify_partition_zero(disk, 51200, 49152 * 512)
 
 
+def run_limits(args, work):
+    disk = work / "limits.img"
+    log = work / "limits.log"
+    create_disk(disk)
+    images = make_images(work)
+    port = free_port()
+    mount = Path(__file__).resolve().parent.parent
+    manifest = mount / "tests/fastboot/install.conf"
+    append = ("fastboot_tcp_session_timeout_ms=4000 "
+              "fastboot_tcp_download_timeout_ms=1000 "
+              "fastboot_tcp_staged_timeout_ms=1000")
+    process = subprocess.Popen(
+        qemu_command(args, disk, log, port, extra_append=append),
+        stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT,
+    )
+    try:
+        wait_ready(process, log)
+        wait_listener(port)
+        initial_install_sequence(args, port)
+        wire_stage(port, images["system"])
+        if not wire_flash(port).startswith("OKAY"):
+            raise RuntimeError("staged image was not flashable before expiry")
+        verify_partition(disk, 2048, images["system"].read_bytes())
+
+        sock = wire_open(port)
+        wire_send(sock, "download:00010000")
+        if not wire_recv(sock).startswith("DATA"):
+            raise RuntimeError("segmented download was not accepted")
+        wire_send(sock, b"x" * 4096)
+        time.sleep(1.6)
+        sock.settimeout(2)
+        try:
+            reply = wire_recv(sock)
+        except (RuntimeError, OSError):
+            reply = ""
+        if reply and not reply.startswith("FAILdownload timeout"):
+            raise RuntimeError(f"download budget reply was {reply!r}")
+        if "0.4" not in fastboot(args, port, "getvar", "version", timeout=3):
+            raise RuntimeError("listener was lost after a stalled download")
+        sock.close()
+
+        wire_stage(port, images["system"])
+        time.sleep(1.6)
+        failed = wire_flash(port)
+        if not failed.startswith("FAIL"):
+            raise RuntimeError(f"expired staging was still flashable: {failed}")
+        verify_partition(disk, 2048, images["system"].read_bytes())
+        fastboot(args, port, "oem", "done")
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--build", type=Path, required=True)
@@ -460,6 +543,7 @@ def main():
     parser.add_argument("--machine")
     parser.add_argument("--accel")
     parser.add_argument("--cpu")
+    parser.add_argument("--skip-bridge-abi", action="store_true")
     args = parser.parse_args()
     args.build = args.build.resolve()
     args.work.mkdir(parents=True, exist_ok=True)
@@ -493,8 +577,9 @@ def main():
         verify_partition_zero(disk, 100992, 128 * 512)
         verify_partition_zero(disk, 101120, 128 * 512)
         run_formal(args, args.work)
+        run_limits(args, args.work)
         print("fastboot image transfer: sparse/compressed writes and formal "
-              "mode rejection verified")
+              "mode rejection, transfer budgets and staging expiry verified")
     finally:
         if process.poll() is None:
             process.terminate()

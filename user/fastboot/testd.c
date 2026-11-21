@@ -39,6 +39,36 @@ static void daemon_progress(void *private)
 	(void)fastboot_bridge_progress(&daemon->client);
 }
 
+static int bridge_call_without_generation(int bus, const char *method)
+{
+	ipcbus_writer writer;
+	ipcbus_result result = {0};
+	int error;
+	ipcbus_writer_init(&writer, NULL, 0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_map_end(&writer);
+	error = ipcbus_call_method_writer(bus, FASTBOOT_BRIDGE_PATH, method,
+					 &writer, &result);
+	ipcbus_writer_fini(&writer);
+	if (error < 0)
+		return errno;
+	error = result.status < 0 ? -result.status : 0;
+	ipcbus_result_release(bus, &result);
+	return error;
+}
+
+static int daemon_bridge_abi(test_daemon *daemon)
+{
+	int progress = bridge_call_without_generation(daemon->client.bus,
+						      "Progress");
+	int abort = bridge_call_without_generation(daemon->client.bus, "Abort");
+	if (!progress || !abort) {
+		daemon->state.last_error[0] = 0;
+		return EPROTO;
+	}
+	return 0;
+}
+
 static int daemon_event(void *private, const fastboot_bridge_event *event)
 {
 	test_daemon *daemon = private;
@@ -49,6 +79,20 @@ static int daemon_event(void *private, const fastboot_bridge_event *event)
 	int reply_error;
 	if (download_event)
 		daemon->last_activity = monotonic_ms();
+	if (event->kind && !strcmp(event->kind, "oem") && event->text &&
+	    !strcmp(event->text, "test-bridge-abi")) {
+		int error = daemon_bridge_abi(daemon);
+		if (!event->id)
+			return error;
+		reply_error = fastboot_bridge_reply(&daemon->client, event->id,
+						   error ? -error : 0,
+						   error ? "FAIL" : "OKAY",
+						   error ? "generation optional" :
+						   "");
+		if (reply_error && reply_error != ESTALE)
+			daemon->error = reply_error;
+		return 0;
+	}
 	int error = install_handle_event(&daemon->state, event, &value);
 	if (!event->id)
 		return error;
