@@ -731,6 +731,8 @@ static int adb_disable(adb_state *state)
 	}
 	/* Workers use this state; wait for all of them before it is reused. */
 	adb_sessions_stop(state);
+	if (__atomic_load_n(&state->worker_timeout, __ATOMIC_ACQUIRE) && !first)
+		first = EBUSY;
 	state->rx_received = state->rx_expected = 0;
 	state->transport_error = false;
 	return first;

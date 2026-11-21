@@ -208,6 +208,12 @@ static int adb_reverse_alloc_session(adb_state *state, const char *destination,
 		if (!available)
 			continue;
 		adb_session_stop(candidate);
+		if (candidate->worker) {
+			flags = spinlock_lock_irqsave(&state->tx_lock);
+			candidate->reserved = false;
+			spinlock_unlock_irqrestore(&state->tx_lock, flags);
+			continue;
+		}
 		session = candidate;
 		break;
 	}
@@ -288,8 +294,8 @@ static int adb_reverse_listener_worker(void *argument)
 			r = ENOMEM;
 		} else
 #endif
-			r = socket_accept(socket_from_file(rule->listener), 0, NULL,
-					  &stream);
+			r = socket_accept(socket_from_file(rule->listener),
+					  SOCK_NONBLOCK, NULL, &stream);
 		if (r == EAGAIN)
 			continue;
 		if (r) {
@@ -364,8 +370,9 @@ static void adb_reverse_stop_rule(struct adb_reverse_rule *rule)
 		(void)socket_shutdown(socket_from_file(listener), SHUT_RDWR);
 		file_unref(listener);
 	}
-	if (worker)
-		(void)task_join(worker, NULL);
+	if (worker && !adb_worker_join(rule->state, worker,
+				       "adbd-reverse-listener"))
+		return;
 	(void)mutex_lock_uninterruptible(&rule->state->reverse_lock);
 	file_unref(rule->listener);
 	rule->listener = NULL;

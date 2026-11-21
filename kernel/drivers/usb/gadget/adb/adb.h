@@ -11,6 +11,7 @@
 #include <kernel/task/workqueue.h>
 #include <kernel/ipc/ipcbus.h>
 #include <kernel/usb/usb-composite.h>
+#include <kernel/net/socket.h>
 #include <sys/un.h>
 
 #define ADB_MAX_PAYLOAD (1024U * 1024U)
@@ -31,6 +32,7 @@
 #define ADB_MAX_REVERSE_CONNECTIONS 8U
 #define ADB_SOCKET_NAME_SIZE (UNIX_PATH_MAX - 1U)
 #define ADB_REVERSE_SPEC_SIZE 128U
+#define ADB_WORKER_JOIN_MS 5000U
 #define ADB_LOCAL_ABSTRACT "localabstract:"
 #define ADB_LOCAL_FILESYSTEM "localfilesystem:"
 #define ADB_LOCAL_RESERVED "localreserved:"
@@ -176,6 +178,7 @@ struct adb_state {
 #ifndef CONFIG_AUXINSTALL_ENFORCING
 	bool root;
 #endif
+	bool worker_timeout;
 	/* After a protocol error only a CNXN header is accepted. */
 	bool resync;
 	/* The OUT request is owned by the controller until it completes. */
@@ -239,6 +242,9 @@ int adb_sync_service(adb_session *session);
 int adb_forward_service(adb_session *session);
 int adb_local_service(adb_session *session);
 int adb_reverse_service(adb_session *session);
+int adb_connect_stream(adb_session *session, struct file *stream,
+		       const socket_address *address);
+bool adb_worker_join(adb_state *state, task *worker, const char *name);
 void adb_reverse_init(adb_state *state);
 int adb_reverse_reset(adb_state *state);
 #ifdef CONFIG_SELFTEST

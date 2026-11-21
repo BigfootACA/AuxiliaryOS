@@ -89,11 +89,11 @@ int adb_local_service(adb_session *s)
 	r = adb_local_address(s->destination, &address);
 	if (r)
 		return r;
-	r = socket_create_file(AF_UNIX, SOCK_STREAM, 0, &stream);
+	r = socket_create_file(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, &stream);
 	if (r)
 		return r;
 	sock = socket_from_file(stream);
-	r = socket_connect(sock, &address, status ? SOCK_NONBLOCK : 0);
+	r = adb_connect_stream(s, stream, &address);
 	if (!r && status)
 		r = adb_local_status_owner(sock);
 	if (!r)

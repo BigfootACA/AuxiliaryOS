@@ -41,7 +41,11 @@ ADB `OPEN` destinations support the following local services.
   the namespace is unsupported.
 
 Local streams are bridged in both directions until either endpoint closes or
-the authenticated transport is lost.
+the authenticated transport is lost. Local connects and both bridge
+directions poll the session stop flag, and transport teardown shuts down both
+streams before joining their workers. Worker joins have a five-second upper
+bound; a state that cannot reach it is retained rather than freed under a
+still-running worker.
 
 Reverse forwarding is controlled with these ADB services.
 

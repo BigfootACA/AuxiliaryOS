@@ -195,6 +195,8 @@ done:
 	if (client->writer)
 		(void)task_join(client->writer, NULL);
 	adb_sessions_stop(state);
+	if (__atomic_load_n(&state->worker_timeout, __ATOMIC_ACQUIRE))
+		return;
 	adb_auth_destroy(state);
 	adb_tx_buffers_free(state);
 	free(client);

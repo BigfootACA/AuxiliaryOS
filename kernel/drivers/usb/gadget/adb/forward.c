@@ -8,6 +8,8 @@
 #include <kernel/net/socket.h>
 #include <kernel/task/handoff.h>
 #include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
 
 struct adb_forward {
 	adb_session *session;
@@ -18,14 +20,22 @@ struct adb_forward {
 	bool done;
 };
 
-static int adb_forward_transfer(file *stream, const void *data, size_t length)
+static int adb_forward_transfer(adb_session *s, file *stream, const void *data,
+				size_t length)
 {
 	const uint8_t *at = data;
 
 	while (length) {
 		size_t done = 0;
-		int r = file_write(stream, at, length, &done);
+		int r;
 
+		if (adb_session_stopped(s))
+			return ESHUTDOWN;
+		r = file_write(stream, at, length, &done);
+		if (r == EAGAIN || r == EINTR) {
+			task_msleep(2);
+			continue;
+		}
 		if (r)
 			return r;
 		if (!done)
@@ -34,6 +44,65 @@ static int adb_forward_transfer(file *stream, const void *data, size_t length)
 		length -= done;
 	}
 	return 0;
+}
+
+int adb_connect_stream(adb_session *s, file *stream,
+		       const socket_address *address)
+{
+	socket *sock = socket_from_file(stream);
+	bool connecting = false;
+
+	if (!s || !stream || !address)
+		return EINVAL;
+	if (!sock)
+		return ENOTSOCK;
+	while (!adb_session_stopped(s)) {
+		uint32_t events;
+		int error = 0, r;
+		socklen_t length = sizeof(error);
+		socket_buffer value = {
+			.address = (uintptr_t)&error,
+			.length = sizeof(error),
+		};
+
+		if (!connecting) {
+			r = socket_connect(sock, address, SOCK_NONBLOCK);
+			if (!r)
+				return 0;
+			if (r == EINPROGRESS || r == EALREADY) {
+				connecting = true;
+				continue;
+			}
+			if (r == EAGAIN || r == EINTR) {
+				task_msleep(2);
+				continue;
+			}
+			return r;
+		}
+		events = file_poll(stream, NULL);
+		if (events & (POLLERR | POLLHUP)) {
+			r = socket_getsockopt(sock, SOL_SOCKET, SO_ERROR, &value,
+					      &length);
+			if (r)
+				return r;
+			return error ? error : ECONNREFUSED;
+		}
+		if (events & POLLOUT) {
+			r = socket_getsockopt(sock, SOL_SOCKET, SO_ERROR, &value,
+					      &length);
+			if (r)
+				return r;
+			if (error)
+				return error;
+			r = socket_connect(sock, address, SOCK_NONBLOCK);
+			if (!r || r == EISCONN)
+				return 0;
+			if (r != EALREADY && r != EINPROGRESS)
+				return r;
+		}
+		task_msleep(2);
+	}
+	return ESHUTDOWN;
 }
 
 static void adb_forward_set_done(struct adb_forward *fwd)
@@ -109,7 +178,6 @@ int adb_forward_service(adb_session *s)
 	struct sockaddr_in addr;
 	socket_address sa = { .length = sizeof(addr) };
 	file *stream = NULL;
-	socket *sock;
 	int r;
 
 	if (strncmp(s->destination, "tcp:", 4))
@@ -117,12 +185,12 @@ int adb_forward_service(adb_session *s)
 	r = adb_forward_parse_address(s->destination + 4, &addr);
 	if (r)
 		return r;
-	r = socket_create_file(AF_INET, SOCK_STREAM, IPPROTO_TCP, &stream);
+	r = socket_create_file(AF_INET, SOCK_STREAM | SOCK_NONBLOCK,
+			       IPPROTO_TCP, &stream);
 	if (r)
 		return r;
-	sock = socket_from_file(stream);
 	memcpy(sa.data, &addr, sizeof(addr));
-	r = socket_connect(sock, &sa, 0);
+	r = adb_connect_stream(s, stream, &sa);
 	if (r)
 		goto out;
 	r = adb_bridge_stream(s, stream);
@@ -173,7 +241,7 @@ int adb_bridge_stream(adb_session *s, file *stream)
 		}
 		if (!got)
 			continue;
-		r = adb_forward_transfer(stream, fwd->adb_buffer, got);
+		r = adb_forward_transfer(s, stream, fwd->adb_buffer, got);
 		if (r)
 			break;
 	}
@@ -181,11 +249,12 @@ int adb_bridge_stream(adb_session *s, file *stream)
 		r = adb_session_stopped(s) ? ESHUTDOWN : 0;
 	adb_forward_set_done(fwd);
 	(void)socket_shutdown(sock, SHUT_RDWR);
-	(void)task_join(fwd->reader, NULL);
+	if (!adb_worker_join(s->state, fwd->reader, "adbd-fwd-rx"))
+		return ETIMEDOUT;
 	fwd->reader = NULL;
 done:
-	if (fwd->reader && r != ENOMEM)
-		(void)task_join(fwd->reader, NULL);
+	if (fwd->reader && !adb_worker_join(s->state, fwd->reader, "adbd-fwd-rx"))
+		return ETIMEDOUT;
 	file_unref(fwd->stream);
 	free(fwd);
 	return r;

@@ -146,15 +146,10 @@ void adb_session_stop(adb_session *s)
 	spinlock_unlock_irqrestore(&state->tx_lock, flags);
 	wait_queue_wake_all(&state->changed);
 	if (s->worker) {
-		uint64_t start = timer_read_milliseconds();
-
-		(void)task_join(s->worker, NULL);
+		if (!adb_worker_join(state, s->worker,
+				     s->destination ?: "adbd-service"))
+			return;
 		s->worker = NULL;
-		if (timer_read_milliseconds() - start >= ADB_STALL_MS)
-			log_warn("ADB session %s waited %llu ms for its worker",
-				 s->destination,
-				 (unsigned long long)(timer_read_milliseconds() -
-						      start));
 	}
 	flags = spinlock_lock_irqsave(&state->tx_lock);
 	s->active = false;
@@ -165,6 +160,33 @@ void adb_session_stop(adb_session *s)
 	s->destination = NULL;
 	free(s->next_write);
 	s->next_write = NULL;
+}
+
+bool adb_worker_join(adb_state *state, task *worker, const char *name)
+{
+	uint64_t deadline;
+
+	if (!worker)
+		return true;
+	deadline = timer_read_milliseconds() + ADB_WORKER_JOIN_MS;
+	for (;;) {
+		bool exited;
+
+		sched_lock_acquire();
+		exited = worker->state == TASK_ZOMBIE ||
+			 worker->state == TASK_DEAD;
+		sched_lock_release();
+		if (exited)
+			return !task_join(worker, NULL);
+		if (timer_read_milliseconds() >= deadline)
+			break;
+		task_msleep(1);
+	}
+	if (state)
+		__atomic_store_n(&state->worker_timeout, true, __ATOMIC_RELEASE);
+	log_error("ADB worker %s did not stop within %u ms", name ?: "?",
+		  ADB_WORKER_JOIN_MS);
+	return false;
 }
 
 void adb_sessions_stop(adb_state *state)
@@ -233,6 +255,12 @@ static int adb_handle_open(adb_state *state, uint32_t remote,
 		spinlock_unlock_irqrestore(&state->tx_lock, flags);
 		if (available) {
 			adb_session_stop(candidate);
+			if (candidate->worker) {
+				flags = spinlock_lock_irqsave(&state->tx_lock);
+				candidate->reserved = false;
+				spinlock_unlock_irqrestore(&state->tx_lock, flags);
+				continue;
+			}
 			s = candidate;
 			break;
 		}
