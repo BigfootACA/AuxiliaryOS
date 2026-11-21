@@ -5318,7 +5318,7 @@ expect_in "media-gst" "$LOGDIR/media-gst.log" \
 		"native media source and sink adapters complete a codec round trip"
 run_case "auxfs-provider" 1 yes "loglevel=6 rdinit=/bin/auxfs-provider-selftest poweroff_after_test"
 expect_in "auxfs-provider" "$LOGDIR/auxfs-provider.log" \
-	'auxfs provider: 8 regression groups passed' \
+	'auxfs provider: 10 regression groups passed' \
 	"auxfs provider enforces chunk, framing, EOF and request lifetime rules"
 if group_runs_case auxinstall;then
 	auxinstall_root="$LOGDIR/auxinstall-root"

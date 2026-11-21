@@ -54,6 +54,7 @@ int auxfs_catalog_add(struct auxfs_catalog *catalog, const char *name,
 	     provider_size != plain_size + AUX_INSTALL_SEAL_OVERHEAD))
 		return -EINVAL;
 	file = &catalog->files[catalog->count++];
+	memset(file, 0, sizeof(*file));
 	memcpy(file->name, name, name_length);
 	file->name[name_length] = 0;
 	file->name_length = name_length;
@@ -77,6 +78,22 @@ const struct auxfs_file *auxfs_catalog_find(const struct auxfs_catalog *catalog,
 			return file;
 	}
 	return NULL;
+}
+
+void auxfs_file_chunk_cache_clear(struct auxfs_file *file)
+{
+	if (!file)
+		return;
+	for (unsigned int index = 0; index < AUXFS_CHUNK_CACHE_COUNT; index++) {
+		struct auxfs_chunk_cache *entry = &file->chunk_cache[index];
+
+		if (!entry->data)
+			continue;
+		aux_install_wipe(entry->data, entry->size);
+		free(entry->data);
+		*entry = (struct auxfs_chunk_cache){0};
+	}
+	file->open_count = 0;
 }
 
 int auxfs_read_window(const struct auxfs_file *file, uint64_t offset,
@@ -130,6 +147,8 @@ void auxfs_catalog_dead(struct auxfs_catalog *catalog)
 	if (catalog) {
 		catalog->enforcing = -1;
 		for (size_t index = 0; index < catalog->count; index++)
+			auxfs_file_chunk_cache_clear(&catalog->files[index]);
+		for (size_t index = 0; index < catalog->count; index++)
 			aux_install_wipe(catalog->files[index].wrapped_cek,
 				sizeof(catalog->files[index].wrapped_cek));
 		for (size_t index = 0; index < catalog->count; index++)
@@ -142,22 +161,24 @@ void auxfs_catalog_dead(struct auxfs_catalog *catalog)
 				free(catalog->files[index].sealed_plain);
 				catalog->files[index].sealed_plain = NULL;
 			}
-			if (catalog->files[index].chunk_plain) {
-				aux_install_wipe(catalog->files[index].chunk_plain,
-					AUXFS_READ_LIMIT);
-				free(catalog->files[index].chunk_plain);
-				catalog->files[index].chunk_plain = NULL;
-				catalog->files[index].chunk_ready = 0;
+			if (catalog->files[index].hashtree_data) {
+				aux_install_wipe(catalog->files[index].hashtree_data,
+					catalog->files[index].hashtree_size);
+				free(catalog->files[index].hashtree_data);
+				catalog->files[index].hashtree_data = NULL;
+				catalog->files[index].hashtree_size = 0;
+				catalog->files[index].hashtree =
+					(struct aux_install_hashtree){0};
+				catalog->files[index].hashtree_ready = 0;
 			}
-			if (!catalog->files[index].hashtree_data)
-				continue;
-			aux_install_wipe(catalog->files[index].hashtree_data,
-				(size_t)catalog->files[index].provider_size);
-			free(catalog->files[index].hashtree_data);
-			catalog->files[index].hashtree_data = NULL;
-			catalog->files[index].hashtree =
-				(struct aux_install_hashtree){0};
-			catalog->files[index].hashtree_ready = 0;
+			if (catalog->files[index].hashtree_leaf) {
+				aux_install_wipe(catalog->files[index].hashtree_leaf,
+					AUX_INSTALL_HASHTREE_LEAF_SIZE);
+				free(catalog->files[index].hashtree_leaf);
+				catalog->files[index].hashtree_leaf = NULL;
+				catalog->files[index].hashtree_leaf_index = 0;
+				catalog->files[index].hashtree_leaf_ready = 0;
+			}
 		}
 	}
 }

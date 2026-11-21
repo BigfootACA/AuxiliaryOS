@@ -15,11 +15,20 @@
 #define AUXFS_NAME_LIMIT AUX_INSTALL_NAME_MAX
 #define AUXFS_READ_LIMIT (1024U * 1024U)
 #define AUXFS_PROVIDER_READ_LIMIT (AUXFS_READ_LIMIT + AUX_INSTALL_TAG_SIZE)
+#define AUXFS_CHUNK_CACHE_COUNT 4U
+#define AUXFS_OPEN_HANDLE_LIMIT (AUXFS_FILE_LIMIT * 4U)
 
 enum auxfs_file_kind {
 	AUXFS_FILE_PLAIN = 1,
 	AUXFS_FILE_CHUNKED,
 	AUXFS_FILE_SEALED,
+};
+
+struct auxfs_chunk_cache {
+	uint8_t *data;
+	uint64_t index;
+	uint64_t age;
+	uint32_t size;
 };
 
 struct auxfs_file {
@@ -36,12 +45,12 @@ struct auxfs_file {
 	uint8_t cek[AUX_INSTALL_KEY_SIZE];
 	int has_cek;
 	uint8_t *sealed_plain;
-	uint8_t *chunk_plain;
-	uint64_t chunk_index;
-	int chunk_ready;
 	uint8_t *hashtree_data;
 	struct aux_install_hashtree hashtree;
 	int hashtree_ready;
+	int hashtree_leaf_ready;
+	unsigned int open_count;
+	struct auxfs_chunk_cache chunk_cache[AUXFS_CHUNK_CACHE_COUNT];
 };
 
 struct auxfs_catalog {
@@ -66,6 +75,12 @@ struct auxfs_provider {
 	int has_cek_wrap_key;
 	uint8_t stage2_key[AUX_INSTALL_KEY_SIZE];
 	int has_stage2_key;
+	uint64_t cache_age;
+	struct {
+		uint64_t handle;
+		struct auxfs_file *file;
+		int active;
+	} open_handles[AUXFS_OPEN_HANDLE_LIMIT];
 };
 
 struct auxfs_fuse {
@@ -93,6 +108,7 @@ int auxfs_read_window(const struct auxfs_file *file, uint64_t offset,
 int auxfs_chunk_window(uint64_t plain_size, uint64_t offset, uint32_t requested,
 	uint64_t *cipher_offset, uint64_t *plain_offset, uint64_t *length);
 void auxfs_catalog_dead(struct auxfs_catalog *catalog);
+void auxfs_file_chunk_cache_clear(struct auxfs_file *file);
 
 int auxfs_catalog_parse_files(struct auxfs_catalog *catalog,
 	const void *payload, size_t length);

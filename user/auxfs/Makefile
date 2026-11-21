@@ -73,6 +73,9 @@ target-user-auxfs-provider-selftest := \
 	$(O)/user/auxfs/catalog.c.o \
 	$(O)/user/auxfs/files.c.o \
 	$(O)/user/auxfs/transport.c.o
+target-flags-user-auxfs-tests-provider.c.o += \
+	-I$(TOPDIR)/libs/monocypher/upstream/src \
+	-I$(TOPDIR)/libs/monocypher/upstream/src/optional
 $(O)/user/auxfs/tests/provider.c.o: $(O)/include/auxinstall-vectors.h
 $(O)/user/auxfs-provider-selftest.elf: $(target-user-auxfs-provider-selftest) \
 	$(O)/user/libc.so $(O)/user/libauxinstall.a \
