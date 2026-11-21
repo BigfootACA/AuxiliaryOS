@@ -85,15 +85,22 @@ static uint16_t composite_bcdusb(usb_composite_state*state,bool superspeed){
 	return 0x0200;
 }
 
+static bool composite_has_iad(const usb_composite_state*state){
+	for(unsigned i=0;i<state->function_count;i++)
+		if(state->functions[i].driver->has_iad)return true;
+	return false;
+}
+
 static int composite_device(usb_composite_state*state,void*buffer,size_t capacity,size_t*length){
 	bool superspeed=state->gadget->speed>=USB_SPEED_SUPER;
+	bool iad=composite_has_iad(state);
 	const usb_device_descriptor descriptor={
 		.bLength=sizeof(descriptor),
 		.bDescriptorType=USB_DT_DEVICE,
 		.bcdUSB=usb_cpu_to_le16(composite_bcdusb(state,superspeed)),
-		.bDeviceClass=0xef,
-		.bDeviceSubClass=0x02,
-		.bDeviceProtocol=0x01,
+		.bDeviceClass=iad?USB_CLASS_MISC:USB_CLASS_PER_INTERFACE,
+		.bDeviceSubClass=iad?0x02:0,
+		.bDeviceProtocol=iad?0x01:0,
 		.bMaxPacketSize0=superspeed?9U:(uint8_t)state->gadget->ep0->maxpacket,
 		.idVendor=usb_cpu_to_le16(0x1d6b),
 		.idProduct=usb_cpu_to_le16(0x1040),
@@ -107,13 +114,14 @@ static int composite_device(usb_composite_state*state,void*buffer,size_t capacit
 }
 
 static int composite_qualifier(usb_composite_state*state,void*buffer,size_t capacity,size_t*length){
+	bool iad=composite_has_iad(state);
 	const usb_composite_qualifier descriptor={
 		.bLength=sizeof(descriptor),
 		.bDescriptorType=USB_DT_DEVICE_QUALIFIER,
 		.bcdUSB=usb_cpu_to_le16(composite_bcdusb(state,false)),
-		.bDeviceClass=0xef,
-		.bDeviceSubClass=0x02,
-		.bDeviceProtocol=0x01,
+		.bDeviceClass=iad?USB_CLASS_MISC:USB_CLASS_PER_INTERFACE,
+		.bDeviceSubClass=iad?0x02:0,
+		.bDeviceProtocol=iad?0x01:0,
 		.bMaxPacketSize0=(uint8_t)state->gadget->ep0->maxpacket,
 		.bNumConfigurations=1,
 		.bReserved=0,

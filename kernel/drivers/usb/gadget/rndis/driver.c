@@ -499,6 +499,7 @@ static const usb_function_driver rndis_driver = {
 	.name = "rndis",
 	.order = 5,
 	.interface_count = 2,
+	.has_iad = true,
 	.endpoints = rndis_endpoints,
 	.endpoint_count = ARRAY_SIZE(rndis_endpoints),
 	.os = &rndis_os_descriptor,

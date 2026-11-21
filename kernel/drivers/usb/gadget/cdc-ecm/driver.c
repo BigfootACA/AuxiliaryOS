@@ -442,6 +442,7 @@ static const usb_function_driver cdc_ecm_driver={
 	.name="cdc-ecm",
 	.order=30,
 	.interface_count=2,
+	.has_iad=true,
 	.endpoints=cdc_ecm_endpoints,
 	.endpoint_count=ARRAY_SIZE(cdc_ecm_endpoints),
 	.bind=cdc_ecm_bind,

@@ -407,6 +407,7 @@ static const usb_function_driver cdc_ncm_driver={
 	.name="cdc-ncm",
 	.order=40,
 	.interface_count=2,
+	.has_iad=true,
 	.endpoints=cdc_ncm_endpoints,
 	.endpoint_count=ARRAY_SIZE(cdc_ncm_endpoints),
 	.os=&cdc_ncm_os_descriptor,

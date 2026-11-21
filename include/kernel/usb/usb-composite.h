@@ -37,6 +37,7 @@ struct usb_function_driver{
 	unsigned endpoint_count;
 	const usb_os_descriptor*os;
 	bool optional;
+	bool has_iad;
 	const char*exclusive_group;
 	int(*bind)(usb_function*function);
 	void(*unbind)(usb_function*function);

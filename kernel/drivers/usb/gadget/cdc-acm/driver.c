@@ -354,6 +354,7 @@ static const usb_function_driver cdc_acm_driver={
 	.name="cdc-acm",
 	.order=20,
 	.interface_count=2,
+	.has_iad=true,
 	.endpoints=cdc_acm_endpoints,
 	.endpoint_count=ARRAY_SIZE(cdc_acm_endpoints),
 	.bind=cdc_acm_bind,
