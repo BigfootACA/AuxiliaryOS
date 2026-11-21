@@ -1671,6 +1671,7 @@ static int shell_stream_selftest(void){
 		else{
 			test_adb_cnxn(m,0);
 			r=run_shell_streams(m,1,64U*1024U*1024U);
+			if(!r)r=run_shell_streams(m,4,32U*1024U*1024U);
 			if(!r)r=run_shell_streams(m,8,4U*1024U*1024U);
 		}
 		usb_del_gadget_udc(&m->controller.gadget);

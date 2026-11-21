@@ -221,7 +221,8 @@ int adb_queue_message(adb_state *state, uint32_t command, uint32_t arg0,
 	if (unlikely(!state || payload_length > ADB_MAX_PAYLOAD ||
 		     (!payload && payload_length)))
 		return EINVAL;
-	uint32_t checksum = adb_checksum(payload, payload_length);
+	uint32_t checksum = state->peer_version >= ADB_PROTOCOL_VERSION ? 0 :
+			    adb_checksum(payload, payload_length);
 	if (payload_length > sizeof(frame->small)) {
 		copy = malloc(payload_length);
 		if (!copy)

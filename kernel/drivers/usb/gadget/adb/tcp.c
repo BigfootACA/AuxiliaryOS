@@ -172,10 +172,12 @@ static void adb_tcp_session(file *stream)
 		if (length && adb_tcp_transfer(stream, client->payload, length, false))
 			break;
 		version = command == ADB_COMMAND_CNXN ? usb_get_le32(&message.arg0) : state->peer_version;
-		for (size_t i = 0; i < length; i++)
-			checksum += client->payload[i];
-		if (version < ADB_PROTOCOL_VERSION && checksum != usb_get_le32(&message.data_checksum))
-			break;
+		if (version < ADB_PROTOCOL_VERSION) {
+			for (size_t i = 0; i < length; i++)
+				checksum += client->payload[i];
+			if (checksum != usb_get_le32(&message.data_checksum))
+				break;
+		}
 		(void)mutex_lock_uninterruptible(&client->protocol);
 		r = adb_protocol_receive(state, &message, client->payload, length);
 		mutex_unlock(&client->protocol);
