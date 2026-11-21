@@ -24,9 +24,13 @@ enum auxfs_file_kind {
 	AUXFS_FILE_SEALED,
 };
 
+struct auxfs_file;
+
 struct auxfs_chunk_cache {
 	uint8_t *data;
 	uint64_t index;
+	uint64_t generation;
+	const struct auxfs_file *owner;
 	uint64_t age;
 	uint32_t size;
 };
@@ -37,6 +41,7 @@ struct auxfs_file {
 	enum auxfs_file_kind kind;
 	uint64_t plain_size;
 	uint64_t provider_size;
+	uint64_t generation;
 	uint8_t artifact_id[AUX_INSTALL_UUID_SIZE];
 	uint8_t cipher_sha256[AUX_INSTALL_SHA256_SIZE];
 	uint8_t wrapped_cek[AUX_INSTALL_WRAPPED_CEK_SIZE];
@@ -78,6 +83,7 @@ struct auxfs_provider {
 	uint64_t cache_age;
 	struct {
 		uint64_t handle;
+		uint64_t generation;
 		struct auxfs_file *file;
 		int active;
 	} open_handles[AUXFS_OPEN_HANDLE_LIMIT];

@@ -630,12 +630,19 @@ static void test_four_gib_manifest_defers_artifact_reads(void)
 	}
 	assert(large_file);
 	next_request = provider->next_request;
+	provider->open_handles[0] = (typeof(provider->open_handles[0])){
+		.handle = 100,
+		.generation = large_file->generation,
+		.file = large_file,
+		.active = 1,
+	};
+	large_file->open_count = 1;
 	tree_data = make_sparse_tree(four_gib, &tree_size);
 	leaf_data = calloc(1, AUX_INSTALL_HASHTREE_LEAF_SIZE);
 	data_frames = malloc(tree_size + AUXFS_READ_LIMIT +
 		4 * AUX_PROVIDER_HEADER_SIZE + 20);
 	assert(tree_data && leaf_data && data_frames);
-	put64(response, 100);
+	put64(response, 101);
 	put64(response + 8, tree_size);
 	put32(response + 16, AUX_PROVIDER_FILE_REGULAR);
 	data_frame_size = append_frame(data_frames, data_frame_size,
@@ -748,14 +755,201 @@ static void test_chunk_cache(void)
 	assert(fake.read_count == 2 && fake.read_offsets[0] == 0 &&
 		fake.read_offsets[1] == AUX_INSTALL_CHUNK_SIZE + AUX_INSTALL_TAG_SIZE);
 	assert(file->chunk_cache[0].data || file->chunk_cache[1].data);
+	provider->has_install_id = 1;
+	assert(auxfs_provider_set_cek_wrap_key(provider, v_wrap_0_cek) == -EBUSY);
+	assert(!auxfs_provider_read_file(provider, file, handle, 0, output,
+		sizeof(output), &received) && received == sizeof(output));
+	assert(fake.read_count == 2);
 	assert(!auxfs_provider_close(provider, handle));
 	assert(file->open_count == 0 && !file->chunk_cache[0].data &&
 		!file->chunk_cache[1].data && fake.request_count == 4);
+	assert(auxfs_provider_read_file(provider, file, handle, 0, output,
+		sizeof(output), &received) == -EBADF);
 	provider_cleanup(provider, &fake);
 	free(provider);
 	free(plain);
 	free(cipher);
 	free(frames);
+}
+
+static void test_chunk_authentication_error(void)
+{
+	const uint64_t plain_size = 37;
+	const uint32_t cipher_size = plain_size + AUX_INSTALL_TAG_SIZE;
+	struct auxfs_provider *provider = calloc(1, sizeof(*provider));
+	struct fake_transport fake = {0};
+	struct auxfs_file *file;
+	uint8_t plain[37], cipher[cipher_size];
+	uint8_t frames[3 * AUX_PROVIDER_HEADER_SIZE + 20 + cipher_size];
+	uint8_t response[20], output[37];
+	uint64_t handle, size;
+	uint32_t received;
+	size_t frame_size = 0;
+
+	assert(provider);
+	provider_init(provider, &fake);
+	assert(!auxfs_catalog_add(&provider->catalog, "tampered", 8,
+		AUXFS_FILE_CHUNKED, plain_size, cipher_size));
+	file = &provider->catalog.files[0];
+	file->has_cek = 1;
+	memcpy(file->cek, v_wrap_0_cek, sizeof(file->cek));
+	memcpy(file->artifact_id, v_wrap_0_artifact_id,
+		sizeof(file->artifact_id));
+	for (size_t index = 0; index < sizeof(plain); index++)
+		plain[index] = (uint8_t)(index + 1);
+	seal_test_chunk(cipher, plain, sizeof(plain), file->cek,
+		file->artifact_id, plain_size, 0);
+	cipher[0] ^= 0x80;
+	put64(response, 0x44);
+	put64(response + 8, cipher_size);
+	put32(response + 16, AUX_PROVIDER_FILE_REGULAR);
+	frame_size = append_frame(frames, frame_size, AUX_PROVIDER_OPEN_REPLY,
+		AUX_PROVIDER_FLAG_REPLY, 1, response, sizeof(response));
+	frame_size = append_frame(frames, frame_size, AUX_PROVIDER_READ_REPLY,
+		AUX_PROVIDER_FLAG_REPLY, 2, cipher, cipher_size);
+	frame_size = append_frame(frames, frame_size, AUX_PROVIDER_CLOSE_REPLY,
+		AUX_PROVIDER_FLAG_REPLY, 3, NULL, 0);
+	fake.input = frames;
+	fake.input_size = frame_size;
+	assert(!auxfs_provider_open(provider, "tampered", 8, &handle, &size));
+	assert(auxfs_provider_read_file(provider, file, handle, 0, output,
+		sizeof(output), &received) == -EBADMSG);
+	assert(provider->started == 1 && !file->chunk_cache[0].data);
+	assert(!auxfs_provider_close(provider, handle));
+	provider_cleanup(provider, &fake);
+	free(provider);
+}
+
+static void test_chunk_transport_error(void)
+{
+	const uint64_t plain_size = 37;
+	const uint32_t cipher_size = plain_size + AUX_INSTALL_TAG_SIZE;
+	struct auxfs_provider *provider = calloc(1, sizeof(*provider));
+	struct fake_transport fake = {0};
+	struct auxfs_file *file;
+	uint8_t plain[37], cipher[cipher_size];
+	uint8_t frames[2 * AUX_PROVIDER_HEADER_SIZE + 20 + cipher_size];
+	uint8_t response[20], output[37];
+	uint64_t handle, size;
+	uint32_t received;
+	size_t frame_size = 0;
+
+	assert(provider);
+	provider_init(provider, &fake);
+	assert(!auxfs_catalog_add(&provider->catalog, "short", 5,
+		AUXFS_FILE_CHUNKED, plain_size, cipher_size));
+	file = &provider->catalog.files[0];
+	file->has_cek = 1;
+	memcpy(file->cek, v_wrap_0_cek, sizeof(file->cek));
+	memcpy(file->artifact_id, v_wrap_0_artifact_id,
+		sizeof(file->artifact_id));
+	for (size_t index = 0; index < sizeof(plain); index++)
+		plain[index] = (uint8_t)(index + 1);
+	seal_test_chunk(cipher, plain, sizeof(plain), file->cek,
+		file->artifact_id, plain_size, 0);
+	put64(response, 0x45);
+	put64(response + 8, cipher_size);
+	put32(response + 16, AUX_PROVIDER_FILE_REGULAR);
+	frame_size = append_frame(frames, frame_size, AUX_PROVIDER_OPEN_REPLY,
+		AUX_PROVIDER_FLAG_REPLY, 1, response, sizeof(response));
+	frame_size = append_frame(frames, frame_size, AUX_PROVIDER_READ_REPLY,
+		AUX_PROVIDER_FLAG_REPLY, 2, cipher, cipher_size - 1);
+	fake.input = frames;
+	fake.input_size = frame_size;
+	assert(!auxfs_provider_open(provider, "short", 5, &handle, &size));
+	assert(auxfs_provider_read_file(provider, file, handle, 0, output,
+		sizeof(output), &received) == -EIO);
+	assert(provider->started < 0);
+	provider_cleanup(provider, &fake);
+	free(provider);
+}
+
+static void test_duplicate_handle(void)
+{
+	struct auxfs_provider *provider = calloc(1, sizeof(*provider));
+	struct fake_transport fake = {0};
+	struct auxfs_file *file;
+	uint8_t frames[4 * (AUX_PROVIDER_HEADER_SIZE + 20)];
+	uint8_t response[20];
+	uint64_t handle, size;
+	size_t frame_size = 0;
+
+	assert(provider);
+	provider_init(provider, &fake);
+	assert(!auxfs_catalog_add(&provider->catalog, "one", 3,
+		AUXFS_FILE_PLAIN, 0, 0));
+	file = &provider->catalog.files[0];
+	put64(response, 7);
+	put64(response + 8, 0);
+	put32(response + 16, AUX_PROVIDER_FILE_REGULAR);
+	frame_size = append_frame(frames, frame_size, AUX_PROVIDER_OPEN_REPLY,
+		AUX_PROVIDER_FLAG_REPLY, 1, response, sizeof(response));
+	frame_size = append_frame(frames, frame_size, AUX_PROVIDER_OPEN_REPLY,
+		AUX_PROVIDER_FLAG_REPLY, 2, response, sizeof(response));
+	frame_size = append_frame(frames, frame_size, AUX_PROVIDER_CLOSE_REPLY,
+		AUX_PROVIDER_FLAG_REPLY, 3, NULL, 0);
+	frame_size = append_frame(frames, frame_size, AUX_PROVIDER_CLOSE_REPLY,
+		AUX_PROVIDER_FLAG_REPLY, 4, NULL, 0);
+	fake.input = frames;
+	fake.input_size = frame_size;
+	assert(!auxfs_provider_open(provider, "one", 3, &handle, &size));
+	assert(auxfs_provider_open(provider, "one", 3, &handle, &size) == -EPROTO);
+	assert(provider->started == 1 && file->open_count == 1 &&
+		provider->open_handles[0].active);
+	assert(!auxfs_provider_close(provider, 7));
+	provider_cleanup(provider, &fake);
+	free(provider);
+}
+
+static void test_hashtree_authentication_error(void)
+{
+	struct auxfs_provider *provider = calloc(1, sizeof(*provider));
+	struct fake_transport fake = {0};
+	struct auxfs_file *file;
+	struct aux_install_hashtree_ref ref = {
+		.leaf_size = AUX_INSTALL_HASHTREE_LEAF_SIZE,
+	};
+	uint8_t data[37], tree[sizeof(v_one_leaf_tree)];
+	uint8_t frame[AUX_PROVIDER_HEADER_SIZE + sizeof(data)];
+	uint8_t output[sizeof(data)];
+	uint32_t received;
+
+	assert(provider);
+	provider_init(provider, &fake);
+	assert(!auxfs_catalog_add(&provider->catalog, "tree", 4,
+		AUXFS_FILE_PLAIN, sizeof(data), sizeof(data)));
+	file = &provider->catalog.files[0];
+	memcpy(ref.root, v_one_leaf_root, sizeof(ref.root));
+	file->manifest_artifact.hashtree.leaf_size = ref.leaf_size;
+	memcpy(file->manifest_artifact.hashtree.root, ref.root,
+		sizeof(ref.root));
+	memcpy(tree, v_one_leaf_tree, sizeof(tree));
+	file->hashtree_data = malloc(sizeof(tree));
+	assert(file->hashtree_data);
+	memcpy(file->hashtree_data, tree, sizeof(tree));
+	file->hashtree_size = sizeof(tree);
+	assert(aux_install_hashtree_open(file->hashtree_data, sizeof(tree),
+		sizeof(data), &ref, &file->hashtree) == AUX_INSTALL_OK);
+	file->hashtree_ready = 1;
+	for (size_t index = 0; index < sizeof(data); index++)
+		data[index] = (uint8_t)(index % 251);
+	data[0] ^= 1;
+	provider->open_handles[0] = (typeof(provider->open_handles[0])){
+		.handle = 77,
+		.generation = file->generation,
+		.file = file,
+		.active = 1,
+	};
+	file->open_count = 1;
+	append_frame(frame, 0, AUX_PROVIDER_READ_REPLY, AUX_PROVIDER_FLAG_REPLY,
+		1, data, sizeof(data));
+	fake.input = frame;
+	fake.input_size = sizeof(frame);
+	assert(auxfs_provider_read_file(provider, file, 77, 0, output,
+		sizeof(output), &received) == -EBADMSG);
+	assert(provider->started == 1);
+	provider_cleanup(provider, &fake);
+	free(provider);
 }
 
 static void test_hashtree_role_uses_verified_data(void)
@@ -794,6 +988,13 @@ static void test_hashtree_role_uses_verified_data(void)
 	memcpy(forged_tree, good_tree, sizeof(forged_tree));
 	forged_tree[sizeof(forged_tree) - 1] ^= 1;
 	vector_hash(good_tree, sizeof(good_tree), tree_file->cipher_sha256);
+	tree_file->open_count = 1;
+	provider->open_handles[0] = (typeof(provider->open_handles[0])){
+		.handle = 0x60,
+		.generation = tree_file->generation,
+		.file = tree_file,
+		.active = 1,
+	};
 	put64(response, 0x61);
 	put64(response + 8, sizeof(good_tree));
 	put32(response + 16, AUX_PROVIDER_FILE_REGULAR);
@@ -986,6 +1187,7 @@ static void test_read_past_eof(void)
 		.kind = AUXFS_FILE_PLAIN,
 		.plain_size = 4,
 		.provider_size = 4,
+		.generation = 1,
 	};
 	struct auxfs_provider *provider = calloc(1, sizeof(*provider));
 	uint8_t output = 0;
@@ -993,6 +1195,12 @@ static void test_read_past_eof(void)
 
 	assert(provider);
 	provider->started = 1;
+	provider->open_handles[0] = (typeof(provider->open_handles[0])){
+		.handle = 1,
+		.generation = file.generation,
+		.file = &file,
+		.active = 1,
+	};
 	assert(auxfs_provider_read_file(provider, &file, 1, 5, &output, 1,
 		&received) == 0);
 	assert(received == 0);
@@ -1010,7 +1218,11 @@ int main(void)
 	test_manifest_defers_artifact_reads();
 	test_four_gib_manifest_defers_artifact_reads();
 	test_chunk_cache();
+	test_chunk_authentication_error();
+	test_chunk_transport_error();
+	test_duplicate_handle();
+	test_hashtree_authentication_error();
 	test_hashtree_role_uses_verified_data();
-	puts("auxfs provider: 10 regression groups passed");
+	puts("auxfs provider: 14 regression groups passed");
 	return 0;
 }

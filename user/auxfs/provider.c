@@ -59,6 +59,14 @@ static uint64_t transport_clock(void *context)
 	return auxfs_transport_clock(context);
 }
 
+static void wipe_free(void *data, size_t size)
+{
+	if (!data)
+		return;
+	aux_install_wipe(data, size);
+	free(data);
+}
+
 static uint64_t cache_tick(struct auxfs_provider *provider)
 {
 	provider->cache_age++;
@@ -77,7 +85,8 @@ static struct auxfs_chunk_cache *chunk_cache_find(
 	for (unsigned int slot = 0; slot < AUXFS_CHUNK_CACHE_COUNT; slot++) {
 		struct auxfs_chunk_cache *entry = &file->chunk_cache[slot];
 
-		if (entry->data && entry->index == index) {
+		if (entry->data && entry->owner == file && entry->index == index &&
+			entry->generation == file->generation) {
 			entry->age = cache_tick(provider);
 			return entry;
 		}
@@ -108,6 +117,8 @@ static struct auxfs_chunk_cache *chunk_cache_store(
 	*entry = (struct auxfs_chunk_cache){
 		.data = data,
 		.index = index,
+		.generation = file->generation,
+		.owner = file,
 		.age = cache_tick(provider),
 		.size = size,
 	};
@@ -143,6 +154,7 @@ static int provider_remember_handle(struct auxfs_provider *provider,
 			continue;
 		provider->open_handles[index] = (typeof(provider->open_handles[0])){
 			.handle = handle,
+			.generation = file ? file->generation : 0,
 			.file = file,
 			.active = 1,
 		};
@@ -151,6 +163,21 @@ static int provider_remember_handle(struct auxfs_provider *provider,
 		return 0;
 	}
 	return -EMFILE;
+}
+
+static int provider_check_handle(const struct auxfs_provider *provider,
+	uint64_t handle, const struct auxfs_file *file)
+{
+	for (unsigned int index = 0; index < AUXFS_OPEN_HANDLE_LIMIT; index++) {
+		const typeof(provider->open_handles[0]) *entry =
+			&provider->open_handles[index];
+
+		if (!entry->active || entry->handle != handle)
+			continue;
+		return entry->file == file && entry->generation == file->generation ?
+			0 : -EBADF;
+	}
+	return -EBADF;
 }
 
 static void provider_forget_all_handles(struct auxfs_provider *provider)
@@ -358,7 +385,7 @@ int auxfs_provider_prepare_file(struct auxfs_provider *provider,
 	if (aux_install_hashtree_open(data, (size_t)tree_size, file->plain_size,
 		&file->manifest_artifact.hashtree, &mutable_file->hashtree) !=
 		AUX_INSTALL_OK) {
-		result = -EIO;
+		result = -EBADMSG;
 		goto fail;
 	}
 	mutable_file->hashtree_data = data;
@@ -369,7 +396,9 @@ fail:
 		(void)auxfs_provider_close(provider, handle);
 	aux_install_wipe(data, (size_t)tree_size);
 	free(data);
-	return result == -ENOMEM ? result : provider_dead(provider);
+	if (result == -ENOMEM || result == -EBADMSG)
+		return result;
+	return provider_dead(provider);
 }
 
 static int exchange(struct auxfs_provider *provider, uint16_t type,
@@ -421,6 +450,19 @@ static int exchange(struct auxfs_provider *provider, uint16_t type,
 out:
 	free(payload);
 	return result;
+}
+
+static int provider_close_remote(struct auxfs_provider *provider,
+	uint64_t handle)
+{
+	uint8_t request[8], response[1];
+	size_t response_length;
+
+	if (!provider || provider->started != 1)
+		return -EIO;
+	put64(request, handle);
+	return exchange(provider, AUX_PROVIDER_CLOSE, request, sizeof(request),
+		AUX_PROVIDER_CLOSE_REPLY, response, 0, &response_length);
 }
 
 int auxfs_provider_start(struct auxfs_provider *provider, int input, int output)
@@ -518,7 +560,7 @@ int auxfs_provider_open(struct auxfs_provider *provider, const char *name,
 		name, name_length);
 	remember_result = provider_remember_handle(provider, *handle, file);
 	if (remember_result < 0) {
-		(void)auxfs_provider_close(provider, *handle);
+		(void)provider_close_remote(provider, *handle);
 		return remember_result;
 	}
 	return 0;
@@ -542,8 +584,8 @@ int auxfs_provider_read(struct auxfs_provider *provider, uint64_t handle,
 	staging = malloc(length ?: 1);
 	response = malloc(provider->max_frame);
 	if (!staging || !response) {
-		free(staging);
-		free(response);
+		wipe_free(staging, length ?: 1);
+		wipe_free(response, provider->max_frame);
 		return -ENOMEM;
 	}
 	result = request_begin(provider, AUX_PROVIDER_READ, length, &request_id);
@@ -582,14 +624,14 @@ int auxfs_provider_read(struct auxfs_provider *provider, uint64_t handle,
 		goto fail;
 	}
 	memcpy(buffer, staging, total);
-	free(response);
-	free(staging);
+	wipe_free(response, provider->max_frame);
+	wipe_free(staging, length ?: 1);
 	*received = (uint32_t)total;
 	return 0;
 
 fail:
-	free(response);
-	free(staging);
+	wipe_free(response, provider->max_frame);
+	wipe_free(staging, length ?: 1);
 	return result;
 }
 
@@ -597,8 +639,15 @@ int auxfs_provider_read_file(struct auxfs_provider *provider,
 	const struct auxfs_file *file, uint64_t handle, uint64_t offset,
 	void *buffer, uint32_t length, uint32_t *received)
 {
+	int handle_result;
+
 	if (!provider || !file || !buffer || !received)
 		return -EINVAL;
+	if (provider->started != 1)
+		return -EIO;
+	handle_result = provider_check_handle(provider, handle, file);
+	if (handle_result < 0)
+		return handle_result;
 	if (offset > file->plain_size) {
 		*received = 0;
 		return 0;
@@ -618,9 +667,12 @@ int auxfs_provider_read_file(struct auxfs_provider *provider,
 	}
 	if (file->kind == AUXFS_FILE_PLAIN &&
 	    file->manifest_artifact.hashtree.name.data &&
-	    !((const struct auxfs_file *)file)->hashtree_ready &&
-	    auxfs_provider_prepare_file(provider, file) < 0)
-		return -EIO;
+	    !((const struct auxfs_file *)file)->hashtree_ready) {
+		int result = auxfs_provider_prepare_file(provider, file);
+
+		if (result < 0)
+			return result;
+	}
 	if (file->kind == AUXFS_FILE_SEALED) {
 		struct auxfs_file *mutable_file = (struct auxfs_file *)file;
 		uint8_t *sealed;
@@ -628,6 +680,7 @@ int auxfs_provider_read_file(struct auxfs_provider *provider,
 		uint64_t request_offset = offset;
 		int opened = 0;
 		int result = 0;
+		int open_result;
 
 		if (!file->manifest_ready || !provider->has_stage2_key ||
 			offset + length < offset || offset + length > file->plain_size ||
@@ -638,14 +691,17 @@ int auxfs_provider_read_file(struct auxfs_provider *provider,
 			sealed = malloc((size_t)file->provider_size ?: 1);
 			mutable_file->sealed_plain = malloc((size_t)file->plain_size ?: 1);
 			if (!sealed || !mutable_file->sealed_plain) {
-				free(sealed);
-				free(mutable_file->sealed_plain);
+				wipe_free(sealed, (size_t)file->provider_size);
+				wipe_free(mutable_file->sealed_plain,
+					(size_t)file->plain_size);
 				mutable_file->sealed_plain = NULL;
 				return -ENOMEM;
 			}
-			if (auxfs_provider_open(provider, file->name, file->name_length,
-				&sealed_handle, &sealed_size) < 0 ||
-				sealed_size != file->provider_size)
+			open_result = auxfs_provider_open(provider, file->name,
+				file->name_length, &sealed_handle, &sealed_size);
+			if (open_result < 0)
+				result = open_result;
+			else if (sealed_size != file->provider_size)
 				result = -EIO;
 			else
 				opened = 1;
@@ -655,27 +711,42 @@ int auxfs_provider_read_file(struct auxfs_provider *provider,
 
 				if (wanted > AUXFS_READ_LIMIT)
 					wanted = AUXFS_READ_LIMIT;
-				if (auxfs_provider_read(provider, sealed_handle, stream_offset,
+				int read_result = auxfs_provider_read(provider, sealed_handle,
+					stream_offset,
 					sealed + stream_offset,
-					(uint32_t)wanted, &received_bytes) < 0 || !received_bytes)
-					result = -EIO;
+					(uint32_t)wanted, &received_bytes);
+
+				if (read_result < 0)
+					result = read_result;
+				else if (!received_bytes)
+					result = provider_dead(provider);
 				else
 					stream_offset += received_bytes;
 			}
-			if (result || aux_install_seal_open(mutable_file->sealed_plain,
-				(size_t)file->plain_size, provider->stage2_key,
-				AUX_INSTALL_SEAL_MODULE, file->artifact_id, sealed,
-				(size_t)file->provider_size) != AUX_INSTALL_OK) {
-				free(sealed);
-				free(mutable_file->sealed_plain);
+			if (result) {
+				wipe_free(sealed, (size_t)file->provider_size);
+				wipe_free(mutable_file->sealed_plain,
+					(size_t)file->plain_size);
 				mutable_file->sealed_plain = NULL;
 				if (opened)
 					(void)auxfs_provider_close(provider, sealed_handle);
-				return provider_dead(provider);
+				return result;
 			}
-			free(sealed);
+			if (aux_install_seal_open(mutable_file->sealed_plain,
+				(size_t)file->plain_size, provider->stage2_key,
+				AUX_INSTALL_SEAL_MODULE, file->artifact_id, sealed,
+				(size_t)file->provider_size) != AUX_INSTALL_OK) {
+				wipe_free(sealed, (size_t)file->provider_size);
+				wipe_free(mutable_file->sealed_plain,
+					(size_t)file->plain_size);
+				mutable_file->sealed_plain = NULL;
+				if (opened)
+					(void)auxfs_provider_close(provider, sealed_handle);
+				return -EBADMSG;
+			}
+			wipe_free(sealed, (size_t)file->provider_size);
 			if (auxfs_provider_close(provider, sealed_handle) < 0)
-				return provider_dead(provider);
+				return -EIO;
 		}
 		memcpy(buffer, mutable_file->sealed_plain + request_offset, length);
 		*received = length;
@@ -705,6 +776,7 @@ int auxfs_provider_read_file(struct auxfs_provider *provider,
 				uint32_t cipher_length;
 				uint8_t *cipher;
 				uint8_t *plain;
+				int result;
 
 				if (index > UINT64_MAX / (AUX_INSTALL_CHUNK_SIZE +
 					AUX_INSTALL_TAG_SIZE))
@@ -719,20 +791,26 @@ int auxfs_provider_read_file(struct auxfs_provider *provider,
 					free(plain);
 					return -ENOMEM;
 				}
-				if (auxfs_provider_read(provider, handle, cipher_offset, cipher,
-					cipher_length, &cipher_received) < 0 ||
-					cipher_received != chunk_size + AUX_INSTALL_TAG_SIZE ||
-					aux_install_chunk_open(plain, (size_t)chunk_size, file->cek,
-					file->artifact_id, file->plain_size, index, cipher,
-					cipher_received) != AUX_INSTALL_OK) {
-					aux_install_wipe(cipher, cipher_length);
-					aux_install_wipe(plain, (size_t)chunk_size);
-					free(cipher);
-					free(plain);
+				result = auxfs_provider_read(provider, handle, cipher_offset,
+					cipher, cipher_length, &cipher_received);
+				if (result < 0) {
+					wipe_free(cipher, cipher_length);
+					wipe_free(plain, (size_t)chunk_size);
+					return result;
+				}
+				if (cipher_received != chunk_size + AUX_INSTALL_TAG_SIZE) {
+					wipe_free(cipher, cipher_length);
+					wipe_free(plain, (size_t)chunk_size);
 					return provider_dead(provider);
 				}
-				aux_install_wipe(cipher, cipher_length);
-				free(cipher);
+				if (aux_install_chunk_open(plain, (size_t)chunk_size, file->cek,
+					file->artifact_id, file->plain_size, index, cipher,
+					cipher_received) != AUX_INSTALL_OK) {
+					wipe_free(cipher, cipher_length);
+					wipe_free(plain, (size_t)chunk_size);
+					return -EBADMSG;
+				}
+				wipe_free(cipher, cipher_length);
 				entry = chunk_cache_store(provider, mutable_file, index, plain,
 					(uint32_t)chunk_size);
 			}
@@ -783,14 +861,41 @@ int auxfs_provider_read_file(struct auxfs_provider *provider,
 			uint64_t leaf_size = file->plain_size - leaf_offset;
 			uint64_t copy_start, copy_end;
 			uint32_t leaf_received;
+			int read_result, verify_result;
 
-			if (leaf_size > AUX_INSTALL_HASHTREE_LEAF_SIZE || index > UINT32_MAX ||
-			    auxfs_provider_read(provider, handle, leaf_offset, leaf,
-				(uint32_t)leaf_size, &leaf_received) < 0 ||
-			    leaf_received != leaf_size ||
-			    aux_install_hashtree_leaf_verify(&file->hashtree,
-				(uint32_t)index, leaf, (size_t)leaf_size) != AUX_INSTALL_OK)
-				goto tree_fail;
+			if (leaf_size > AUX_INSTALL_HASHTREE_LEAF_SIZE)
+				leaf_size = AUX_INSTALL_HASHTREE_LEAF_SIZE;
+			if (index > UINT32_MAX)
+				return -EBADMSG;
+			if (!mutable_file->hashtree_leaf_ready ||
+				mutable_file->hashtree_leaf_index != index) {
+				if (!mutable_file->hashtree_leaf)
+					mutable_file->hashtree_leaf = malloc(
+						AUX_INSTALL_HASHTREE_LEAF_SIZE);
+				if (!mutable_file->hashtree_leaf)
+					return -ENOMEM;
+				read_result = auxfs_provider_read(provider, handle, leaf_offset,
+					mutable_file->hashtree_leaf,
+					(uint32_t)leaf_size, &leaf_received);
+				if (read_result < 0) {
+					mutable_file->hashtree_leaf_ready = 0;
+					return read_result;
+				}
+				if (leaf_received != leaf_size) {
+					mutable_file->hashtree_leaf_ready = 0;
+					return provider_dead(provider);
+				}
+				verify_result = aux_install_hashtree_leaf_verify(&file->hashtree,
+					(uint32_t)index,
+					mutable_file->hashtree_leaf,
+					(size_t)leaf_size);
+				if (verify_result != AUX_INSTALL_OK) {
+					mutable_file->hashtree_leaf_ready = 0;
+					return -EBADMSG;
+				}
+				mutable_file->hashtree_leaf_index = index;
+				mutable_file->hashtree_leaf_ready = 1;
+			}
 			copy_start = current > leaf_offset ? current : leaf_offset;
 			copy_end = end < leaf_offset + leaf_size ? end :
 				leaf_offset + leaf_size;
@@ -824,21 +929,35 @@ tree_fail:
 			struct aux_install_sha256 hash;
 			uint32_t chunk_received;
 			uint64_t copy_start, copy_end;
+			int read_result;
 
 			if (chunk_size > AUX_INSTALL_CHUNK_SIZE)
 				chunk_size = AUX_INSTALL_CHUNK_SIZE;
-			if (auxfs_provider_read(provider, handle, chunk_offset, chunk,
-				(uint32_t)chunk_size, &chunk_received) < 0 ||
-				chunk_received != chunk_size ||
-				aux_install_artifact_plain_hash(&file->manifest_artifact, index,
-					expected) != AUX_INSTALL_OK)
-				goto fail;
+			read_result = auxfs_provider_read(provider, handle, chunk_offset,
+				chunk, (uint32_t)chunk_size, &chunk_received);
+			if (read_result < 0) {
+				wipe_free(chunk, AUX_INSTALL_CHUNK_SIZE);
+				return read_result;
+			}
+			if (chunk_received != chunk_size) {
+				wipe_free(chunk, AUX_INSTALL_CHUNK_SIZE);
+				return provider_dead(provider);
+			}
+			if (aux_install_artifact_plain_hash(&file->manifest_artifact, index,
+				expected) != AUX_INSTALL_OK) {
+				wipe_free(chunk, AUX_INSTALL_CHUNK_SIZE);
+				return -EBADMSG;
+			}
 			aux_install_sha256_init(&hash);
-			if (aux_install_sha256_update(&hash, chunk, chunk_size) < 0)
-				goto fail;
+			if (aux_install_sha256_update(&hash, chunk, chunk_size) < 0) {
+				wipe_free(chunk, AUX_INSTALL_CHUNK_SIZE);
+				return provider_dead(provider);
+			}
 			aux_install_sha256_final(&hash, actual);
-			if (memcmp(expected, actual, sizeof(expected)))
-				goto fail;
+			if (memcmp(expected, actual, sizeof(expected))) {
+				wipe_free(chunk, AUX_INSTALL_CHUNK_SIZE);
+				return -EBADMSG;
+			}
 			copy_start = current > chunk_offset ? current : chunk_offset;
 			copy_end = end < chunk_offset + chunk_size ? end :
 				chunk_offset + chunk_size;
@@ -847,26 +966,19 @@ tree_fail:
 			output += (uint32_t)(copy_end - copy_start);
 			current = copy_end;
 		}
-		free(chunk);
+		wipe_free(chunk, AUX_INSTALL_CHUNK_SIZE);
 		*received = output;
 		return 0;
-fail:
-		free(chunk);
-		return provider_dead(provider);
 	}
 }
 
 int auxfs_provider_close(struct auxfs_provider *provider, uint64_t handle)
 {
-	uint8_t request[8], response[1];
-	size_t response_length;
+	int result;
 
 	if (!provider || provider->started != 1)
 		return -EIO;
-	put64(request, handle);
-	int result = exchange(provider, AUX_PROVIDER_CLOSE, request,
-		sizeof(request), AUX_PROVIDER_CLOSE_REPLY, response, 0,
-		&response_length);
+	result = provider_close_remote(provider, handle);
 	provider_forget_handle(provider, handle);
 	return result;
 }
@@ -998,6 +1110,13 @@ int auxfs_provider_set_cek_wrap_key(struct auxfs_provider *provider,
 {
 	if (!provider || !key || provider->started != 1)
 		return -EINVAL;
+	for (size_t index = 0; index < provider->catalog.count; index++) {
+		if (!provider->catalog.files[index].has_cek)
+			continue;
+		aux_log(AUX_LOG_WARN, "auxfs",
+			"content-key rotation rejected after key open");
+		return -EBUSY;
+	}
 	memcpy(provider->cek_wrap_key, key, AUX_INSTALL_KEY_SIZE);
 	provider->has_cek_wrap_key = 1;
 	if (provider->has_install_id) {

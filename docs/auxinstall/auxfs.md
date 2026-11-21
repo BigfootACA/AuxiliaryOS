@@ -30,8 +30,11 @@ manifest verification does not read artifact data. A plain file without an
 completely on its first actual data read. A hash-tree file is loaded and
 checked on its first data read, then only the affected complete leaves are
 fetched and authenticated. Chunked artifacts authenticate only the requested
-encrypted chunks. A digest mismatch, malformed tree, failed provider
-operation or invalid authentication returns `EIO`.
+encrypted chunks. A provider short read, EOF, timeout, disconnect, or other
+transport failure returns `EIO` and leaves the provider dead. An AEAD tag
+failure, cipher digest mismatch, or hash-tree root/leaf validation failure
+returns `EBADMSG`; the installer must journal that failure and abort the
+transaction without retrying or resuming the same artifact.
 
 Chunked artifacts use the content key unwrapped from the manifest and the
 `auxinstall` ChaCha20-Poly1305 implementation. Each requested chunk is
@@ -42,6 +45,9 @@ malformed descriptors fail closed. The wrapping key is wiped after all
 content keys are opened, and the stage2 key is wiped when the provider exits.
 The `--cek-key-fd` and `--stage2-key-fd` options exist only in
 `AUXFS_TEST_FIXTURES` builds and are never part of the production command.
+Once any content key has been opened, a replacement CEK wrapping key is
+rejected; key rotation requires tearing down and remounting auxfs. A read
+using an unknown, closed, or file-mismatched handle returns `EBADF`.
 
 Provider EOF and timeout set a permanent dead state. The daemon keeps the
 mount request loop alive so subsequent FUSE reads receive `EIO`; it never

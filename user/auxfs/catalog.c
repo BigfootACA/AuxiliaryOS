@@ -61,6 +61,7 @@ int auxfs_catalog_add(struct auxfs_catalog *catalog, const char *name,
 	file->kind = kind;
 	file->plain_size = plain_size;
 	file->provider_size = provider_size;
+	file->generation = catalog->count;
 	file->manifest_ready = 0;
 	return 0;
 }
