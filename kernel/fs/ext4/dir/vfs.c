@@ -59,6 +59,10 @@ static int ext_remove_cb(file*fo){
 		r=EROFS;
 		goto out;
 	}
+	if(unlikely(ext_node_deep_extent(node))){
+		r=ENOTSUP;
+		goto out;
+	}
 	if(unlikely(ext_node_deep_extent(fo->parent?ext_file_node(fo->parent):NULL))){
 		r=ENOTSUP;
 		goto out;
@@ -173,6 +177,10 @@ static int ext_rename_cb(file*fo,file*folder,const char*name,file*target,unsigne
 		r=EROFS;
 		goto out;
 	}
+	if(unlikely(ext_node_deep_extent(node))){
+		r=ENOTSUP;
+		goto out;
+	}
 	if(unlikely(ext_node_deep_extent(new_dir)||
 		ext_node_deep_extent(fo->parent?ext_file_node(fo->parent):NULL))){
 		r=ENOTSUP;
@@ -218,6 +226,10 @@ static int ext_rename_cb(file*fo,file*folder,const char*name,file*target,unsigne
 		}
 		if(ext_node_is_dir(victim)!=ext_node_is_dir(node)){
 			r=ext_node_is_dir(victim)?EISDIR:ENOTDIR;
+			goto out;
+		}
+		if(unlikely(ext_node_deep_extent(victim))){
+			r=ENOTSUP;
 			goto out;
 		}
 		if(ext_node_is_dir(victim)&&unlikely((r=ext_dir_empty(victim))!=0))goto out;

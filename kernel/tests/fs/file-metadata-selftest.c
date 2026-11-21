@@ -898,10 +898,10 @@ out:
 static void ext_deep_suite(void){
 	fat_test_disk*disk=malloc(sizeof(*disk));
 	fat_test_mount*mount=malloc(sizeof(*mount));
-	file*fo=NULL,*dirfo=NULL,*victim=NULL;
+	file*fo=NULL,*dirfo=NULL,*victim=NULL,*srcfile=NULL,*targetdir=NULL,*probe=NULL;
 	ext_super*sb;
 	ext_node*node,*dnode=NULL,*vnode=NULL;
-	ext_dirloc victim_loc;
+	ext_dirloc victim_loc,loc;
 	uint8_t*leaf=NULL,*data=NULL,*dir_data=NULL,*dir_orig=NULL,*dir_leaf=NULL;
 	uint8_t root[60],dir_root[60];
 	uint64_t data_block=0,index_block=0,dir_data_block=0,dir_index_block=0;
@@ -1032,7 +1032,52 @@ static void ext_deep_suite(void){
 		"read the deep extent directory after replace rejection"))
 		check(!memcmp(dir_data,dir_orig,sb->block_size),
 			"rejected deep extent directory replace leaves data unchanged");
+	if(!check(file_create(mount->root,&srcfile,"src",FILE_RW,0644)==0,
+		"create a rename source"))goto out;
+	r=file_rename(srcfile,mount->root,"deep");
+	check(r==ENOTSUP,
+		"rename onto a deep extent victim rejects");
+	check(ext_dir_find(ext_file_node(mount->root),"src",&loc)==0,
+		"rejected deep extent replacement keeps the source entry");
+	if(check(ext_block_read(sb,data_block,data)==0,
+		"read the deep extent victim after replacement rejection"))
+		check(!memcmp(data,"OLD",3)&&
+			!memcmp(data+sb->block_size-4,"TAIL",4),
+			"rejected deep extent replacement leaves victim data unchanged");
+	if(!check(file_mkdir(mount->root,&targetdir,"target",0755)==0,
+		"create a rename target directory"))goto out;
+	r=file_rename(dirfo,targetdir,"moved");
+	check(r==ENOTSUP,
+		"deep extent directory cross-directory rename rejects");
+	check(ext_dir_find(ext_file_node(mount->root),"deepdir",&loc)==0,
+		"rejected deep extent rename keeps the source entry");
+	check(ext_dir_find(ext_file_node(targetdir),"moved",&loc)!=0,
+		"rejected deep extent rename does not publish the target entry");
+	check(dnode->size==(uint64_t)sb->block_size,
+		"rejected deep extent rename preserves directory size");
+	if(check(ext_block_read(sb,dir_data_block,dir_data)==0,
+		"read the deep extent directory after rename rejection"))
+		check(!memcmp(dir_data,dir_orig,sb->block_size),
+			"rejected deep extent rename leaves directory data unchanged");
+	r=file_remove(fo);
+	check(r==ENOTSUP,"deep extent inode removal rejects before unlinking");
+	check(ext_dir_find(ext_file_node(mount->root),"deep",&loc)==0,
+		"rejected deep extent removal keeps the directory entry");
+	check(node->size==(uint64_t)sb->block_size+3,
+		"rejected deep extent removal preserves inode size");
+	if(check(ext_block_read(sb,data_block,data)==0,
+		"read the deep extent data after removal rejection"))
+		check(!memcmp(data,"OLD",3)&&
+			!memcmp(data+sb->block_size-4,"TAIL",4),
+			"rejected deep extent removal leaves data unchanged");
+	if(!check(file_create(mount->root,&probe,"probe",FILE_RW,0644)==0,
+		"the mount stays writable after deep extent rejections"))goto out;
+	check(file_remove(probe)==0,
+		"a normal file can still be removed after deep extent rejections");
 out:
+	if(probe)file_unref(probe);
+	if(srcfile)file_unref(srcfile);
+	if(targetdir)file_unref(targetdir);
 	if(victim)file_unref(victim);
 	if(dirfo)file_unref(dirfo);
 	if(fo)file_unref(fo);
