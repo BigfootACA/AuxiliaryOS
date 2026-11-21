@@ -1321,6 +1321,7 @@ static void block_selftest(void){
 	block_test_partition_formats();
 	{
 		gendisk*range_disk=NULL;
+		gendisk*partition=NULL;
 		unsigned char token=0;
 		unsigned char data[BLOCK_SECTOR_SIZE]={0};
 		if(!ramdisk_create("range-protect",makedev(241,48),16U*BLOCK_SECTOR_SIZE,&range_disk)){
@@ -1334,13 +1335,32 @@ static void block_selftest(void){
 			check(!blk_write_owner(range_disk,4U,data,sizeof(data),&range_disk),"raw coordination preserves native holder writes");
 			check(!blk_write_owner(range_disk,8U,data,sizeof(data),&token),"raw coordination allows disjoint writes");
 			blk_raw_write_end(range_disk,&token);
+			check(!blk_claim(range_disk,&token),"acquire a persistent whole-disk claim");
+			check(blk_raw_write_begin_owner(range_disk,&token,&token)==EBUSY,
+				"owner-aware raw I/O rejects an existing persistent claim");
+			blk_release(range_disk,&token);
 			check(!blk_transaction_begin(range_disk,&token,8U,2U),"begin a block transaction");
 			check(!blk_raw_write_begin_owner(range_disk,&token,&token),"transaction owner passes its claim token");
 			check(!blk_write_owner(range_disk,8U,data,sizeof(data),&token),"transaction owner can write its range");
+			check(blk_write_owner(range_disk,0,data,sizeof(data),&token)==EBUSY,"reject transaction writes outside its range");
+			check(!blk_write_owner(range_disk,9U,data,sizeof(data),&token),"allow transaction writes inside its range");
 			blk_raw_write_end_owner(range_disk,&token,&token);
 			blk_transaction_end(range_disk,&token);
 			check(!blk_raw_write_begin(range_disk,&range_disk),"transaction lifetime returns to ordinary raw I/O");
 			blk_raw_write_end(range_disk,&range_disk);
+			{
+				file*handle=file_new();
+				check(handle!=NULL,"allocate a block file for close cleanup");
+				if(handle){
+					handle->private=range_disk;
+					check(!blk_transaction_begin(range_disk,handle,8U,2U),
+						"start a transaction from a block file");
+					file_unref(handle);
+					check(!blk_raw_write_begin(range_disk,&range_disk),
+						"closing a block file releases its transaction");
+					blk_raw_write_end(range_disk,&range_disk);
+				}
+			}
 			check(blk_claim_shared(range_disk)==EBUSY,"exclusive ranges reject whole-disk readers");
 			bio_vec vec={.data=data,.len=sizeof(data)};
 			bio request={.disk=range_disk,.sector=4U,.op=BIO_WRITE,.vecs=&vec,.vec_count=1};
@@ -1356,8 +1376,13 @@ static void block_selftest(void){
 			check(blk_claim_range(range_disk,&token,4U,4U)==EBUSY,"a remaining reader blocks exclusive claims");
 			blk_release_range(range_disk,&range_disk,4U,4U);
 			check(!blk_partition_add(range_disk,0,8U,4U,NULL,NULL),"publish an offset partition for range checks");
-			gendisk*partition=range_disk->partitions[0];
+			partition=range_disk->partitions[0];
 			if(partition){
+				check(!blk_transaction_begin(range_disk,&token,8U,2U),"scope a transaction to a partition");
+				check(blk_write_owner(partition,0,data,sizeof(data),&token)==EBUSY,
+					"reject transaction writes on a sibling disk");
+				blk_transaction_end(range_disk,&token);
+
 				check(!blk_claim_range(partition,&token,0,4U),"claim partition-relative sectors");
 				check(blk_write(range_disk,8U,data,sizeof(data))==EBUSY,"parent writes observe partition claims");
 				check(blk_write(partition,0,data,sizeof(data))==EBUSY,"partition writes observe their absolute range");

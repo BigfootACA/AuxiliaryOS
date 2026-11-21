@@ -319,6 +319,9 @@ struct gendisk{
 	mutex raw_io_lock;
 	void* transaction_owner;
 	void* transaction_disk;
+	void* transaction_raw_token;
+	void* raw_claim_token;
+	unsigned transaction_raw_writers;
 	sector_t transaction_start;
 	sector_t transaction_count;
 	/* Protected by claim_lock, separate from persistent filesystem claims. */

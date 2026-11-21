@@ -708,10 +708,12 @@ static bool write_protected_range_owner(
 		if(claim->holder==owner&&!claim->shared&&start>=claim->start&&end<=claim->end)
 			owned=true;
 	}
-	if(root->transaction_owner==owner&&root->transaction_disk==d&&
-		start>=root->transaction_start&&end<=root->transaction_start+root->transaction_count)
-		protected=false;
-	else if(root->claim_holder&&root->claim_holder!=owner&&
+	if(root->transaction_owner){
+		if(root->transaction_owner==owner&&root->transaction_disk==d&&
+			start>=root->transaction_start&&end<=root->transaction_start+root->transaction_count)
+			protected=false;
+		else protected=true;
+	}else if(root->claim_holder&&root->claim_holder!=owner&&
 	   (root->claim_holder!=root->raw_owner||!owned))protected=true;
 	spinlock_unlock(&root->claim_lock);
 	return protected;
