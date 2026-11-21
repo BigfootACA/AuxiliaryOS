@@ -22,6 +22,10 @@ struct adb_reverse_connection {
 	adb_session *session;
 };
 
+#ifdef CONFIG_SELFTEST
+static unsigned int adb_reverse_test_accept_failures;
+#endif
+
 static bool adb_reverse_rule_active(struct adb_reverse_rule *rule)
 {
 	bool active;
@@ -273,7 +277,14 @@ static int adb_reverse_listener_worker(void *argument)
 		char host[ADB_REVERSE_SPEC_SIZE];
 		int r;
 
-		r = socket_accept(socket_from_file(rule->listener), 0, NULL, &stream);
+#ifdef CONFIG_SELFTEST
+		if (adb_reverse_test_accept_failures) {
+			adb_reverse_test_accept_failures--;
+			r = ENOMEM;
+		} else
+#endif
+			r = socket_accept(socket_from_file(rule->listener), 0, NULL,
+					  &stream);
 		if (r == EAGAIN)
 			continue;
 		if (r) {
@@ -571,3 +582,74 @@ int adb_reverse_reset(adb_state *state)
 	mutex_unlock(&state->reverse_control);
 	return 0;
 }
+
+#ifdef CONFIG_SELFTEST
+static struct adb_reverse_rule *adb_reverse_test_find(adb_state *state,
+						      const char *device)
+{
+	struct adb_reverse_rule *rule = NULL;
+
+	(void)mutex_lock_uninterruptible(&state->reverse_lock);
+	for (unsigned int i = 0; i < ADB_MAX_REVERSE_RULES; i++) {
+		struct adb_reverse_rule *candidate = &state->reverse_rules[i];
+
+		if ((candidate->active || candidate->worker) &&
+		    !strcmp(candidate->device, device)) {
+			rule = candidate;
+			break;
+		}
+	}
+	mutex_unlock(&state->reverse_lock);
+	return rule;
+}
+
+int adb_reverse_test_spec_limits(adb_state *state)
+{
+	char device[ADB_REVERSE_SPEC_SIZE + 16U];
+	char name[UNIX_PATH_MAX + 1U];
+	int r;
+
+	memset(name, 's', UNIX_PATH_MAX - 1U);
+	name[UNIX_PATH_MAX - 1U] = 0;
+	snprintf(device, sizeof(device), "%s%s", ADB_LOCAL_ABSTRACT, name);
+	r = adb_reverse_add(state, device, "tcp:1", false);
+	if (r)
+		return r;
+	adb_reverse_stop_rule(adb_reverse_test_find(state, device));
+	memset(name, 't', UNIX_PATH_MAX);
+	name[UNIX_PATH_MAX] = 0;
+	snprintf(device, sizeof(device), "%s%s", ADB_LOCAL_ABSTRACT, name);
+	r = adb_reverse_add(state, device, "tcp:1", false);
+	if (!r) {
+		adb_reverse_stop_rule(adb_reverse_test_find(state, device));
+		return EINVAL;
+	}
+	return r == EINVAL || r == E2BIG ? 0 : r;
+}
+
+int adb_reverse_test_accept_error(adb_state *state)
+{
+	static const char device[] = "localabstract:adb-accept-error";
+	struct adb_reverse_rule *rule;
+	bool disabled = false;
+	int r;
+
+	adb_reverse_test_accept_failures = 1;
+	r = adb_reverse_add(state, device, "tcp:1", false);
+	if (r)
+		return r;
+	for (unsigned int i = 0; i < 1000U; i++) {
+		rule = adb_reverse_test_find(state, device);
+		if (rule) {
+			(void)mutex_lock_uninterruptible(&state->reverse_lock);
+			disabled = !rule->active;
+			mutex_unlock(&state->reverse_lock);
+		}
+		if (disabled)
+			break;
+		task_msleep(1);
+	}
+	adb_reverse_stop_rule(adb_reverse_test_find(state, device));
+	return disabled ? 0 : ETIMEDOUT;
+}
+#endif

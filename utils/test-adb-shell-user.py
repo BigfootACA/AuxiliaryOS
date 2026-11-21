@@ -15,6 +15,9 @@ spec = importlib.util.spec_from_file_location(
 adb = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(adb)
 
+STATUS_ENDPOINT = "auxinstall.status.v1"
+STATUS_SERVICE = "localabstract:" + STATUS_ENDPOINT
+
 
 def shell_v2(data):
     channels = (bytearray(), bytearray(), bytearray())
@@ -50,7 +53,7 @@ def check_root(guest, svc, report_key):
     check_ids(svc, 0)
     result = shell_v2(svc.service(f"shell,v2,raw:cat {report_key} >/dev/null", keep=True))
     assert result == (b"", b"", 0), result
-    assert svc.service(destination, keep=True) == b"0 0\n"
+    assert svc.service(destination, keep=True) == b"2000 2000\n"
 
     svc.open("exec:printf ready; exec sleep 60")
     assert svc.read(5) == b"ready"
@@ -75,7 +78,23 @@ def check_root(guest, svc, report_key):
     svc.local += 1
     check_ids(svc, 2000)
     assert svc.service(destination, keep=True) == b"2000 2000\n"
-    print("PASS adb root and unroot select the account for shell, exec and forward",
+    print("PASS adb root changes shell and exec but local forwarding stays shell",
+          flush=True)
+
+
+def check_shell_sockets(guest, svc):
+    guest.command("adb-peer-test listen-root adb-root-only 1 >/tmp/adb-root-abstract.log 2>&1 &")
+    guest.command("adb-peer-test listen-root /tmp/adb-root-only.sock 1 >/tmp/adb-root-path.log 2>&1 &")
+    guest.command("adb-peer-test listen adb-shell-only 1 >/tmp/adb-root-shell.log 2>&1 &")
+    for kind in ("abstract", "path", "shell"):
+        guest.until(lambda: "ready" in guest.command(f"cat /tmp/adb-root-{kind}.log"),
+                    f"{kind} fixture to listen")
+    assert "0:0 600" in guest.command(
+        "stat -c '%u:%g %a' /tmp/adb-root-only.sock").splitlines()
+    assert svc.service("localabstract:adb-root-only", keep=True) == b"denied\n"
+    assert svc.service("localfilesystem:/tmp/adb-root-only.sock", keep=True) == b""
+    assert svc.service("localabstract:adb-shell-only", keep=True) == b"2000 2000\n"
+    print("PASS ADB forwarding uses UID/GID 2000 and root-only sockets deny it",
           flush=True)
 
 
@@ -113,26 +132,26 @@ def check_services(guest, svc, enforcing):
 
         result = shell_v2(svc.service("shell,v2,raw:adb-peer-test check-ids", keep=True))
         assert result == (b"2000 2000 1\n", b"", 0), result
-        guest.command("adb-peer-test listen auxinstall 3 >/tmp/adb-peer.log 2>&1 &")
+        guest.command(f"adb-peer-test listen {STATUS_ENDPOINT} 3 >/tmp/adb-peer.log 2>&1 &")
         guest.until(lambda: "ready" in guest.command("cat /tmp/adb-peer.log"),
                     "root abstract fixture to listen")
-        result = svc.service("localabstract:auxinstall", keep=True)
+        result = svc.service(STATUS_SERVICE, keep=True)
         assert result == b"2000 2000\n", result
         result = shell_v2(svc.service(
-            "shell,v2,raw:adb-peer-test connect auxinstall", keep=True))
+            f"shell,v2,raw:adb-peer-test connect {STATUS_ENDPOINT}", keep=True))
         assert result == (b"2000 2000\n", b"", 0), result
-        guest.command("adb-peer-test other-user auxinstall > /tmp/adb-peer-other")
+        guest.command(f"adb-peer-test other-user {STATUS_ENDPOINT} > /tmp/adb-peer-other")
         assert "denied" in guest.command("cat /tmp/adb-peer-other")
         guest.until(lambda: "done" in guest.command("cat /tmp/adb-peer.log"),
                     "root abstract fixture to exit")
         print("PASS root server sees shell peer credentials and denies unrelated users",
               flush=True)
 
-        guest.command("adb-peer-test impersonate auxinstall 1 >/tmp/adb-fake.log 2>&1 &")
+        guest.command(f"adb-peer-test impersonate {STATUS_ENDPOINT} 1 >/tmp/adb-fake.log 2>&1 &")
         guest.until(lambda: "ready" in guest.command("cat /tmp/adb-fake.log"),
                     "non-root abstract fixture to listen")
-        assert not svc.service("localabstract:auxinstall", keep=True)
-        print("PASS ADB rejects a non-root listener for the installer socket", flush=True)
+        assert not svc.service(STATUS_SERVICE, keep=True)
+        print("PASS ADB rejects a non-root listener for the status endpoint", flush=True)
 
         if enforcing:
             for destination in ("reboot:", "root:", "unroot:", "sync:", "tcp:23456",
@@ -145,6 +164,7 @@ def check_services(guest, svc, enforcing):
             print("PASS enforcing rejects direct privileged and unlisted services",
                   flush=True)
         else:
+            check_shell_sockets(guest, svc)
             check_root(guest, svc, report_key)
             svc.open("sync:")
             path = report_key.encode()

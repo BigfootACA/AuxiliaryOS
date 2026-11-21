@@ -288,6 +288,12 @@ void test_usb_adb_protocol(void)
 	state->changed = (wait_queue)wait_queue_initiator("adbd-test");
 	spinlock_init(&state->tx_lock);
 	adb_reverse_init(state);
+	state->configured = state->connected = true;
+	check(!adb_reverse_test_spec_limits(state),
+	      "reverse accepts a full socket name independently of the spec limit");
+	check(!adb_reverse_test_accept_error(state),
+	      "a reverse accept error disables its rule");
+	state->connected = false;
 	check(!adb_auth_challenge(state) && state->challenge_pending &&
 		      state->tx_count == 1 &&
 		      usb_get_le32(&state->tx_frames[0].message.command) ==

@@ -239,6 +239,10 @@ int adb_local_service(adb_session *session);
 int adb_reverse_service(adb_session *session);
 void adb_reverse_init(adb_state *state);
 int adb_reverse_reset(adb_state *state);
+#ifdef CONFIG_SELFTEST
+int adb_reverse_test_accept_error(adb_state *state);
+int adb_reverse_test_spec_limits(adb_state *state);
+#endif
 int adb_bridge_stream(adb_session *session, struct file *stream);
 int adb_auth_challenge(adb_state *state);
 int adb_auth_init(adb_state *state);

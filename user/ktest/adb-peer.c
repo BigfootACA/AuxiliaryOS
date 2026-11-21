@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #include<adb/service.h>
+#include<arpa/inet.h>
 #include<errno.h>
+#include<netinet/in.h>
 #include<stdbool.h>
 #include<stdio.h>
 #include<stdlib.h>
@@ -8,12 +10,15 @@
 #include<sys/capability.h>
 #include<sys/prctl.h>
 #include<sys/socket.h>
+#include<sys/stat.h>
 #include<sys/un.h>
 #include<unistd.h>
 
 int adb_peer_test_main(int argc,char**argv);
 
-static int serve(int fd,const struct sockaddr_un*address,socklen_t size,unsigned int count,bool report_all){
+static int serve(int fd, const struct sockaddr_un *address, socklen_t size,
+		 unsigned int count, bool report_all, uid_t uid, gid_t gid)
+{
 	if(bind(fd,(const struct sockaddr*)address,size)||listen(fd,4))return 1;
 	puts("ready");
 	fflush(stdout);
@@ -27,7 +32,7 @@ static int serve(int fd,const struct sockaddr_un*address,socklen_t size,unsigned
 			close(client);
 			return 1;
 		}
-		int size=report_all||(peer.uid==ADB_SHELL_UID&&peer.gid==ADB_SHELL_GID)?
+		int size=report_all||(peer.uid==uid&&peer.gid==gid)?
 			snprintf(reply,sizeof(reply),"%u %u\n",peer.uid,peer.gid):
 			snprintf(reply,sizeof(reply),"denied\n");
 		ssize_t written=write(client,reply,size);
@@ -59,17 +64,68 @@ int adb_peer_test_main(int argc,char**argv){
 		printf("%u %u %d\n",uid,gid,nnp);
 		return 0;
 	}
+	bool root_only = argc == 4 && !strcmp(argv[1], "listen-root");
+	bool pathname = argc >= 3 && argv[2][0] == '/';
+
+	if(argc >= 2 && !strcmp(argv[1], "hold-tcp")){
+		struct sockaddr_in remote = {
+			.sin_family = AF_INET,
+			.sin_addr.s_addr = htonl(INADDR_LOOPBACK),
+		};
+		char *end;
+		unsigned long port;
+
+		if(argc != 3 || !(port = strtoul(argv[2], &end, 10)) || *end ||
+		   port > 65535)
+			return 2;
+		remote.sin_port = htons((uint16_t)port);
+		fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+		if(fd < 0 || connect(fd, (const struct sockaddr *)&remote,
+				     sizeof(remote)))
+			return 1;
+		puts("ready");
+		fflush(stdout);
+		for(;;)pause();
+	}
 	if(argc<3||strlen(argv[2])>=sizeof(address.sun_path))return 2;
-	memcpy(address.sun_path+1,argv[2],strlen(argv[2]));
-	size=offsetof(struct sockaddr_un,sun_path)+1+strlen(argv[2]);
+	if (pathname) {
+		memcpy(address.sun_path, argv[2], strlen(argv[2]));
+		if (root_only)
+			umask(0177);
+		size = offsetof(struct sockaddr_un, sun_path) + strlen(argv[2]) + 1;
+	} else {
+		memcpy(address.sun_path+1,argv[2],strlen(argv[2]));
+		size=offsetof(struct sockaddr_un,sun_path)+1+strlen(argv[2]);
+	}
 	if(!strcmp(argv[1],"other-user")&&(setgid(65534)||setuid(65534)))return 1;
 	if(!strcmp(argv[1],"impersonate")&&(setgid(ADB_SHELL_GID)||setuid(ADB_SHELL_UID)))return 1;
 	fd=socket(AF_UNIX,SOCK_STREAM,0);
 	if(fd<0)return 1;
+	if (!strcmp(argv[1], "hold")) {
+		if (bind(fd, (const struct sockaddr *)&address, size) ||
+		    listen(fd, 1))
+			return 1;
+		puts("ready");
+		fflush(stdout);
+		for(;;)pause();
+	}
 	bool report_all=!strcmp(argv[1],"report");
+	if(root_only)
+		return serve(fd,&address,size,atoi(argv[3]),false,0,0);
 	if(argc==4&&(report_all||!strcmp(argv[1],"listen")||!strcmp(argv[1],"impersonate")))
-		return serve(fd,&address,size,atoi(argv[3]),report_all);
+		return serve(fd,&address,size,atoi(argv[3]),report_all,
+			     ADB_SHELL_UID,ADB_SHELL_GID);
 	if(connect(fd,(const struct sockaddr*)&address,size))return 1;
+	if (!strcmp(argv[1], "connect-peer")) {
+		struct ucred peer;
+		socklen_t length = sizeof(peer);
+
+		if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &length) ||
+		    length != sizeof(peer))
+			return 1;
+		printf("%u %u\n", peer.uid, peer.gid);
+		return 0;
+	}
 	while((n=read(fd,reply,sizeof(reply)))>0)
 		if(write(STDOUT_FILENO,reply,n)!=n)return 1;
 	return n<0;

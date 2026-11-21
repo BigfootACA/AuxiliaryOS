@@ -71,7 +71,8 @@ class Host:
 
 
 class Forward:
-    def __init__(self, host, port, guest, authorized=True, authenticate=True):
+    def __init__(self, host, port, guest, authorized=True, authenticate=True,
+                 timeout=None):
         self.host = host
         self.guest = guest
         self.destination = f"ADB authentication on port {port}"
@@ -81,7 +82,7 @@ class Forward:
         self.local = 1
         self.device = 0
         self.incoming = []
-        wait = Wait(self.destination)
+        wait = Wait(self.destination, timeout)
         try:
             self.stream = socket.create_connection(("127.0.0.1", port), timeout=wait.check(self.state()))
         except TimeoutError:
@@ -252,6 +253,139 @@ def refused(forward, destination):
     if command == OKAY:
         command, _, _, _ = forward.receive()
     assert command == CLSE, (destination, command)
+
+
+def open_on(forward, destination):
+    local = forward.local
+    forward.local += 1
+    forward.send(OPEN, local, 0, destination.encode() + b"\0")
+    return local
+
+
+def await_okay(forward, local, wait):
+    for _ in wait.poll(forward.state):
+        command, arg0, arg1, payload = forward.receive(wait)
+        if command == OKAY and arg1 == local:
+            forward.device = arg0
+            return arg0
+        if command == WRTE:
+            forward.ack(command, arg0, arg1, wait)
+        elif command == CLSE:
+            raise ConnectionError(f"ADB refused local id {local}")
+
+
+def await_ack(control, device, host, wait):
+    for _ in wait.poll(control.state):
+        command, arg0, arg1, payload = control.receive(wait)
+        if command == OKAY and (arg0, arg1) == (device, host):
+            return
+        if command == WRTE:
+            control.ack(command, arg0, arg1, wait)
+        elif command == CLSE:
+            raise EOFError("ADB reverse stream closed")
+
+
+def check_backlog_stop(host, port, guest):
+    guest.command("adb-peer-test hold adb-backlog >/tmp/adb-backlog.log 2>&1 &")
+    guest.until(lambda: "ready" in guest.command("cat /tmp/adb-backlog.log"),
+                "backlog fixture to listen")
+    control = Forward(host, port, guest)
+    destination = "localabstract:adb-backlog"
+    wait = Wait("fill the local listener backlog", 10)
+    await_okay(control, open_on(control, destination), wait)
+    time.sleep(0.1)
+    await_okay(control, open_on(control, destination), wait)
+    time.sleep(0.2)
+    control.stream.close()
+    recovered = Forward(host, port, guest, timeout=10)
+    recovered.stream.close()
+    print("PASS ADB cancels a local connect blocked on a full backlog", flush=True)
+
+
+def check_reverse_no_read(host, port, guest):
+    control = Forward(host, port, guest)
+    device_port = 23471
+    response = control.service(
+        f"reverse:forward:tcp:{device_port};tcp:127.0.0.1:1", keep=True)
+    assert response == b"OKAY", response
+    guest.command(
+        f"adb-peer-test hold-tcp {device_port} >/tmp/adb-reverse-no-read.log 2>&1 &")
+    guest.until(lambda: "ready" in guest.command(
+        "cat /tmp/adb-reverse-no-read.log"), "device client to connect without reading")
+    wait = Wait("reverse stream reaches the host", 10)
+    command, device_id, _, _ = control.receive(wait)
+    assert command == OPEN, command
+    host_id = 600
+    control.send(OKAY, host_id, device_id)
+    stalled = False
+    try:
+        for _ in range(128):
+            control.send(WRTE, host_id, device_id, b"x" * 4096,
+                         wait=Wait("reverse data to the device", 5))
+            await_ack(control, device_id, host_id,
+                      Wait("device to acknowledge forwarded data", 2))
+    except TimeoutError:
+        stalled = True
+    assert stalled, "a device peer that does not read did not stop the forwarder"
+    control.stream.close()
+    recovered = Forward(host, port, guest, timeout=10)
+    assert protocol_string(recovered.service("reverse:list-forward", keep=True)) == b""
+    recovered.stream.close()
+    print("PASS ADB tears down a reverse stream whose peer stops reading", flush=True)
+
+
+def reverse_client(guest, port, log):
+    output = guest.command(
+        f"sh -c 'adb-peer-test hold-tcp {port} >{log} 2>&1 & echo $!'")
+    return int(output.splitlines()[-1]), Wait(f"reverse client on port {port}", 10)
+
+
+def check_reverse_interrupt(host, port, guest):
+    control = Forward(host, port, guest)
+    device_port = 23472
+    response = control.service(
+        f"reverse:forward:tcp:{device_port};tcp:127.0.0.1:1", keep=True)
+    assert response == b"OKAY", response
+    pid, wait = reverse_client(guest, device_port, "/tmp/adb-reverse-cut.log")
+    guest.until(lambda: "ready" in guest.command("cat /tmp/adb-reverse-cut.log"),
+                "reverse client to connect")
+    command, device_id, _, _ = control.receive(wait)
+    assert command == OPEN, command
+    host_id = 601
+    control.send(OKAY, host_id, device_id)
+    control.send(WRTE, host_id, device_id, b"cut")
+    await_ack(control, device_id, host_id, Wait("reverse client to acknowledge", 5))
+    guest.command(f"kill -9 {pid}")
+    closed = False
+    wait = Wait("device-side reverse stream to close", 10)
+    for _ in wait.poll(control.state):
+        command, arg0, arg1, _ = control.receive(wait)
+        if (command, arg0, arg1) == (CLSE, device_id, host_id):
+            closed = True
+            break
+        control.ack(command, arg0, arg1, wait)
+    assert closed, "an interrupted reverse stream was not closed"
+    control.service(f"reverse:killforward:tcp:{device_port}", keep=True)
+    control.stream.close()
+    print("PASS ADB closes a reverse stream when the device transfer is interrupted",
+          flush=True)
+
+
+def check_reverse_limits(control):
+    response = control.service(
+        "reverse:forward:tcp:1023;tcp:127.0.0.1:1", keep=True)
+    assert response[:4] == b"FAIL" and b"Permission denied" in response[8:], response
+    name = "socket-" + "n" * 100
+    response = control.service(
+        f"reverse:forward:localabstract:{name};tcp:127.0.0.1:1", keep=True)
+    assert response == b"OKAY", response
+    assert control.service(
+        f"reverse:killforward:localabstract:{name}", keep=True) == b"OKAY"
+    response = control.service(
+        f"reverse:forward:localabstract:{name}x;tcp:127.0.0.1:1", keep=True)
+    assert response[:4] == b"FAIL", response
+    print("PASS ADB rejects privileged reverse ports and overlong socket names",
+          flush=True)
 
 
 def protocol_string(payload):
@@ -504,6 +638,13 @@ def main():
         assert protocol_string(control.service("reverse:list-forward", keep=True)) == b""
         assert control.service("reverse:forward:tcp:23457;" + reverse_host) == b"OKAY"
         print("PASS ADB reverse releases listeners on disconnect", flush=True)
+
+        control = Forward(host, port, guest)
+        check_reverse_limits(control)
+        control.stream.close()
+        check_backlog_stop(host, port, guest)
+        check_reverse_no_read(host, port, guest)
+        check_reverse_interrupt(host, port, guest)
 
         forward = Forward(host, port, guest)
         response = forward.service("localreserved:adbd-test")

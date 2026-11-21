@@ -1982,6 +1982,30 @@ if group_selected adb;then
 		cat "$LOGDIR/adb-service-creds.log"
 		FAILURES=$((FAILURES+1))
 	fi
+	if [ "${CONFIG_AUXINSTALL_ENFORCING:-}" != y ];then
+		TESTS=$((TESTS+1))
+		if O="$BUILD_DIR" QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" \
+			QEMU_CPU="$QEMU_CPU" python3 "$TOPDIR/utils/test-adb-forward.py" \
+			--build "$BUILD_DIR" --skip-sshd >"$LOGDIR/adb-forward.log" 2>&1;then
+			say "  ok   adb-forward: local and reverse streams pass"
+		else
+			echo "FAIL adb-forward"
+			tail -30 "$LOGDIR/adb-forward.log"
+			FAILURES=$((FAILURES+1))
+		fi
+	fi
+	TESTS=$((TESTS+1))
+	if O="$BUILD_DIR" QEMU="$QEMU" QEMU_ACCEL="$QEMU_ACCEL" \
+		QEMU_CPU="$QEMU_CPU" python3 "$TOPDIR/utils/test-adb-shell-user.py" \
+		--build "$BUILD_DIR" \
+		$([ "${CONFIG_AUXINSTALL_ENFORCING:-}" = y ]&&printf %s --enforcing) \
+		>"$LOGDIR/adb-shell-user.log" 2>&1;then
+		say "  ok   adb-shell-user: accounts and service policy pass"
+	else
+		echo "FAIL adb-shell-user"
+		tail -30 "$LOGDIR/adb-shell-user.log"
+		FAILURES=$((FAILURES+1))
+	fi
 fi
 
 if [ "${CONFIG_FUSE_FS:-n}" = y ];then
