@@ -198,7 +198,8 @@ static int artifact_read(struct aux_cursor *cursor, struct aux_install_artifact 
 	artifact->plain_chunk_hashes.size = cursor->data - artifact->plain_chunk_hashes.data;
 	size = artifact->plain_size / AUX_INSTALL_CHUNK_SIZE +
 		(artifact->plain_size % AUX_INSTALL_CHUNK_SIZE != 0);
-	if (size != artifact->plain_chunk_count || !aux_literal(cursor, "]}"))
+	if (size != artifact->plain_chunk_count ||
+	    artifact->plain_size > AUX_INSTALL_CHUNK_SIZE || !aux_literal(cursor, "]}"))
 		return AUX_INSTALL_E_FORMAT;
 	return AUX_INSTALL_OK;
 }

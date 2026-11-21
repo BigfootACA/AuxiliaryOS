@@ -126,6 +126,8 @@ static void signatures(void)
 	      AUX_INSTALL_E_FORMAT, "partition smaller than image rejected");
 	check(VERIFY(v_ram_image_role, sizeof(v_ram_image_role), 0) == AUX_INSTALL_E_FORMAT,
 	      "ram image is not a manifest artifact");
+	check(VERIFY(v_large_plain_without_tree, sizeof(v_large_plain_without_tree), 0) ==
+	      AUX_INSTALL_E_FORMAT, "large plain artifact requires a hash tree");
 	check(VERIFY(v_manifest, sizeof(v_manifest), 7) == AUX_INSTALL_E_ROLLBACK,
 	      "version floor");
 	check(VERIFY(v_manifest, sizeof(v_manifest) - 1, 0) == AUX_INSTALL_E_FORMAT,

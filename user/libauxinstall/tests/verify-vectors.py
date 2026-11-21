@@ -158,6 +158,10 @@ def reference():
             wrong_order["image_sha256"] = files[0]["image_sha256"]
     too_small = dict(files[0], partition_bytes=files[0]["plain_size"] - 1)
     ram_image = dict(files[0], role="ram-image")
+    no_tree = dict(files[3], plain_chunk_sha256=[
+        hashlib.sha256(artifact_plain(i, length)).hexdigest()
+        for i, length in enumerate(chunk_lengths)])
+    del no_tree["hashtree"]
 
     def tlv(kind, data):
         return struct.pack(">HH", kind, len(data)) + data
@@ -233,6 +237,7 @@ def reference():
             "wrong_partition_field_order": envelope([wrong_order] + files[1:]),
             "partition_bytes_too_small": envelope([too_small] + files[1:]),
             "ram_image_role": envelope([ram_image] + files[1:]),
+            "large_plain_without_tree": envelope(files[:3] + [no_tree, files[4]]),
             "version_policy": {
                 "new_floor_allows": 6, "new_floor_rejects": 7,
                 "resume": {"install_id": str(iid), "version": 7, "floor": 7},
