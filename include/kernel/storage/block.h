@@ -255,6 +255,7 @@ struct request{
 	unsigned state;
 	bool barrier;
 	bool post_flush;
+	bool dispatching;
 	bool extended_verify;
 	bio_crypt_ctx*crypt_ctx;
 	blk_crypto_keyslot*crypt_keyslot;

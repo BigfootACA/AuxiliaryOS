@@ -655,7 +655,8 @@ void bio_endio(bio*b,int status){
 			else q->completed_head=r;
 			q->completed_tail=r;
 			spinlock_unlock_irqrestore(&q->lock,flags);
-			if(sched_is_enabled())queue_work(system_highpri_wq,&q->work);
+			if(sched_is_enabled()&&!r->dispatching)
+				queue_work(system_highpri_wq,&q->work);
 			return;
 		}
 		spinlock_unlock_irqrestore(&q->lock,flags);
@@ -860,6 +861,9 @@ static void blk_dispatch_request(request*r){
 		.extended_verify=r->extended_verify,.request=r,
 		.stat_start_tick=stat_start_tick,.stat_active=stat_active,
 	};
+	uintn_t dispatch_flags=spinlock_lock_irqsave(&r->queue->lock);
+	r->dispatching=true;
+	spinlock_unlock_irqrestore(&r->queue->lock,dispatch_flags);
 	r->start_time=timer_read_tick();
 	if(r->crypt_ctx&&!b->disk->queue->crypto_passthrough){
 		status=blk_crypto_get_keyslot(
@@ -884,6 +888,17 @@ static void blk_dispatch_request(request*r){
 		}
 	}
 	if(r->op==BIO_FLUSH||r->op==BIO_RESET||status)bio_endio(b,status);
+	dispatch_flags=spinlock_lock_irqsave(&r->queue->lock);
+	r->dispatching=false;
+	bool finish_sync=r->state==BLK_REQUEST_COMPLETED&&r->bios&&
+		r->bios->waiter&&sched_is_enabled()&&sched_can_block();
+	bool queue_done=r->state==BLK_REQUEST_COMPLETED&&!finish_sync;
+	spinlock_unlock_irqrestore(&r->queue->lock,dispatch_flags);
+	if(finish_sync)blk_finish_request(r);
+	else if(queue_done){
+		if(sched_is_enabled())queue_work(system_highpri_wq,&r->queue->work);
+		else blk_finish_request(r);
+	}
 }
 
 static void blk_queue_work(work_struct*work){
