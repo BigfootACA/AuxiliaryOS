@@ -125,7 +125,7 @@ static int read_file(struct auxfs_fuse *fuse, const fuse_in_header *input,
 
 	if (!file)
 		return reply(fuse, input->unique, EISDIR, NULL, 0);
-	if (fuse->provider.catalog.enforcing < 0)
+	if (fuse->provider.catalog.enforcing != 1)
 		return reply(fuse, input->unique, EIO, NULL, 0);
 	if (request->size > AUXFS_READ_LIMIT)
 		return reply(fuse, input->unique, EINVAL, NULL, 0);

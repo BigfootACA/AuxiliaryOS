@@ -20,6 +20,10 @@ names, separators, dot components, control bytes and names outside the signed
 manifest are rejected. The mount is read-only and uses `nodev`, `nosuid` and
 `noexec`.
 
+Before opening the provider stream or trust store, `auxfs` requires real and
+effective UID/GID 2000, no supplementary groups, no capabilities, and
+`no_new_privs`. It exits if the W-I shell identity is absent.
+
 Plain artifacts are read through provider `OPEN`, `READ` and `CLOSE`. When the
 manifest carries plain chunk hashes, the complete 1 MiB chunk is fetched and
 hashed before any requested bytes are returned. When it carries an `AUXHTREE1`

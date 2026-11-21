@@ -56,6 +56,7 @@ struct auxfs_provider {
 	struct auxfs_catalog catalog;
 	uint32_t max_frame;
 	uint32_t next_request;
+	struct aux_provider_requests requests;
 	int started;
 	uint8_t *manifest_data;
 	size_t manifest_size;

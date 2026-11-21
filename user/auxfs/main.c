@@ -133,8 +133,7 @@ int main(int argc, char **argv)
 				return 2;
 			}
 			stage2_key_fd = (int)value;
-		}
-		else if (option == 'h') {
+		} else if (option == 'h') {
 			usage(argv[0]);
 			return 0;
 		} else {

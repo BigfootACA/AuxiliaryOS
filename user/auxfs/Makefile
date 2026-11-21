@@ -48,3 +48,32 @@ target-user-auxfs-mount-proxy-selftest += \
 target-user-auxfs-mount-proxy-selftest += $(O)/user/auxfs/tests/mount-proxy-impl.c.o
 $(O)/user/auxfs-mount-proxy-selftest.elf: \
 	$(target-user-auxfs-mount-proxy-selftest) $(O)/user/libc.so
+
+target-user-auxfs-catalog-selftest += $(O)/user/auxfs/tests/catalog.c.o
+target-user-auxfs-catalog-selftest += $(O)/user/auxfs/catalog.c.o
+$(O)/user/auxfs-catalog-selftest.elf: \
+	$(target-user-auxfs-catalog-selftest) $(O)/user/libc.so \
+	$(O)/user/libauxinstall.a $(O)/libs/monocypher/builtin.a
+
+target-user-auxfs-files-selftest += $(O)/user/auxfs/tests/files.c.o
+target-user-auxfs-files-selftest += $(O)/user/auxfs/catalog.c.o
+target-user-auxfs-files-selftest += $(O)/user/auxfs/files.c.o
+$(O)/user/auxfs-files-selftest.elf: \
+	$(target-user-auxfs-files-selftest) $(O)/user/libc.so \
+	$(O)/user/libauxinstall.a $(O)/libs/monocypher/builtin.a
+
+target-user-auxfs-transport-selftest += $(O)/user/auxfs/tests/transport.c.o
+target-user-auxfs-transport-selftest += $(O)/user/auxfs/transport.c.o
+$(O)/user/auxfs-transport-selftest.elf: \
+	$(target-user-auxfs-transport-selftest) $(O)/user/libc.so
+
+target-user-auxfs-provider-selftest := \
+	$(O)/user/auxfs/tests/provider.c.o \
+	$(O)/user/auxfs/provider.c.o \
+	$(O)/user/auxfs/catalog.c.o \
+	$(O)/user/auxfs/files.c.o \
+	$(O)/user/auxfs/transport.c.o
+$(O)/user/auxfs-provider-selftest.elf: $(target-user-auxfs-provider-selftest) \
+	$(O)/user/libc.so $(O)/user/libauxinstall.a \
+	$(O)/libs/monocypher/builtin.a
+target-user += $(O)/user/auxfs-provider-selftest.stripped.elf

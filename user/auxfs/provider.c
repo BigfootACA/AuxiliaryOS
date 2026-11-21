@@ -64,6 +64,8 @@ static int provider_dead(struct auxfs_provider *provider)
 	if (provider->started != -1)
 		aux_log(AUX_LOG_ERR, "auxfs", "provider stream failed; mount is dead");
 	provider->started = -1;
+	aux_provider_requests_cancel(&provider->requests, &provider->wire);
+	provider->next_request = 0;
 	auxfs_catalog_dead(&provider->catalog);
 	aux_install_wipe(provider->cek_wrap_key, sizeof(provider->cek_wrap_key));
 	provider->has_cek_wrap_key = 0;
@@ -97,6 +99,25 @@ static int receive_frame(struct auxfs_provider *provider,
 
 	if (result != AUX_PROVIDER_OK)
 		return provider_dead(provider);
+	return 0;
+}
+
+static int request_begin(struct auxfs_provider *provider, uint16_t type,
+	uint32_t read_bytes, uint32_t *request_id)
+{
+	int result;
+
+	if (!provider || !request_id)
+		return -EINVAL;
+	if (provider->next_request == 0)
+		return provider_dead(provider);
+	provider->requests.last_id = provider->next_request - 1;
+	result = aux_provider_request_begin(&provider->requests, &provider->wire,
+		type, read_bytes, request_id);
+	if (result != AUX_PROVIDER_OK)
+		return provider_dead(provider);
+	provider->next_request = provider->requests.last_id == UINT32_MAX ? 0 :
+		provider->requests.last_id + 1;
 	return 0;
 }
 
@@ -255,36 +276,39 @@ fail:
 }
 
 static int exchange(struct auxfs_provider *provider, uint16_t type,
-	uint32_t request_id, const void *request, uint32_t request_length,
+	const void *request, uint32_t request_length,
 	uint16_t reply_type, uint8_t *response, size_t response_capacity,
 	size_t *response_length)
 {
 	struct aux_provider_frame_header header;
 	uint8_t *payload;
-	int result;
+	uint32_t request_id;
+	int complete, result;
 
-	if (send_frame(provider, type, request_id, request, request_length) < 0)
-		return -EIO;
 	payload = malloc(provider->max_frame);
 	if (!payload)
 		return -ENOMEM;
+	result = request_begin(provider, type, 0, &request_id);
+	if (result < 0)
+		goto out;
+	if (send_frame(provider, type, request_id, request, request_length) < 0) {
+		result = -EIO;
+		goto out;
+	}
 	for (;;) {
-		if (receive_frame(provider, &header, payload, provider->max_frame) < 0) {
-			result = -EIO;
-			break;
-		}
-		if (!(header.flags & AUX_PROVIDER_FLAG_REPLY) ||
-		    header.request_id != request_id) {
+		result = aux_provider_read_reply(&provider->requests, &provider->wire,
+			&header, payload, provider->max_frame, &complete);
+		if (result != AUX_PROVIDER_OK) {
 			result = provider_dead(provider);
 			break;
 		}
 		if (header.type == AUX_PROVIDER_ERROR) {
 			result = provider_error(&header, payload);
-			if (result == -EIO)
+			if (result == -EIO || result == -EPROTO)
 				provider_dead(provider);
 			break;
 		}
-		if (header.type != reply_type) {
+		if (header.type != reply_type || !complete) {
 			result = provider_dead(provider);
 			break;
 		}
@@ -297,6 +321,7 @@ static int exchange(struct auxfs_provider *provider, uint16_t type,
 		result = 0;
 		break;
 	}
+out:
 	free(payload);
 	return result;
 }
@@ -378,15 +403,13 @@ int auxfs_provider_open(struct auxfs_provider *provider, const char *name,
 {
 	uint8_t request[4 + AUXFS_NAME_LIMIT], response[24];
 	size_t response_length;
-	uint32_t request_id;
 
 	if (!provider || provider->started != 1 || !handle || !size ||
 	    auxfs_name_validate(name, name_length) < 0 || name_length > AUXFS_NAME_LIMIT)
 		return -EINVAL;
 	put32(request, AUX_PROVIDER_OPEN_READ);
 	memcpy(request + 4, name, name_length);
-	request_id = provider->next_request++ ?: provider->next_request++;
-	if (exchange(provider, AUX_PROVIDER_OPEN, request_id, request,
+	if (exchange(provider, AUX_PROVIDER_OPEN, request,
 		4 + name_length, AUX_PROVIDER_OPEN_REPLY, response, sizeof(response),
 		&response_length) < 0 || response_length != 20)
 		return -EIO;
@@ -398,44 +421,68 @@ int auxfs_provider_open(struct auxfs_provider *provider, const char *name,
 int auxfs_provider_read(struct auxfs_provider *provider, uint64_t handle,
 	uint64_t offset, void *buffer, uint32_t length, uint32_t *received)
 {
-	uint8_t request[20], *response;
+	uint8_t request[20], *response, *staging;
 	struct aux_provider_frame_header header;
 	uint32_t request_id;
 	size_t total = 0;
+	int complete, result;
 
 	if (!provider || provider->started != 1 || !buffer || !received ||
 	    length > AUXFS_PROVIDER_READ_LIMIT)
 		return -EINVAL;
-	if (!length) {
-		*received = 0;
-		return 0;
-	}
 	put64(request, handle);
 	put64(request + 8, offset);
 	put32(request + 16, length);
-	request_id = provider->next_request++ ?: provider->next_request++;
-	if (send_frame(provider, AUX_PROVIDER_READ, request_id, request,
-		sizeof(request)) < 0)
-		return -EIO;
+	staging = malloc(length ?: 1);
 	response = malloc(provider->max_frame);
-	if (!response)
+	if (!staging || !response) {
+		free(staging);
+		free(response);
 		return -ENOMEM;
+	}
+	result = request_begin(provider, AUX_PROVIDER_READ, length, &request_id);
+	if (result < 0)
+		goto fail;
+	if (send_frame(provider, AUX_PROVIDER_READ, request_id, request,
+		sizeof(request)) < 0) {
+		result = -EIO;
+		goto fail;
+	}
 	for (;;) {
-		if (receive_frame(provider, &header, response, provider->max_frame) < 0 ||
-		    !(header.flags & AUX_PROVIDER_FLAG_REPLY) ||
-		    header.request_id != request_id || header.type != AUX_PROVIDER_READ_REPLY ||
-		    !header.payload_length || total + header.payload_length > length) {
-			free(response);
-			return provider_dead(provider);
+		result = aux_provider_read_reply(&provider->requests, &provider->wire,
+			&header, response, provider->max_frame, &complete);
+		if (result != AUX_PROVIDER_OK) {
+			result = provider_dead(provider);
+			goto fail;
 		}
-		memcpy((char *)buffer + total, response, header.payload_length);
+		if (header.type == AUX_PROVIDER_ERROR) {
+			result = provider_error(&header, response);
+			if (result == -EPROTO)
+				provider_dead(provider);
+			goto fail;
+		}
+		if (header.type != AUX_PROVIDER_READ_REPLY ||
+			total + header.payload_length > length) {
+			result = provider_dead(provider);
+			goto fail;
+		}
+		memcpy(staging + total, response, header.payload_length);
 		total += header.payload_length;
-		if (!(header.flags & AUX_PROVIDER_FLAG_MORE))
+		if (complete)
 			break;
 	}
+	memcpy(buffer, staging, total);
 	free(response);
+	if (total != length)
+		return provider_dead(provider);
+	free(staging);
 	*received = (uint32_t)total;
 	return 0;
+
+fail:
+	free(response);
+	free(staging);
+	return result;
 }
 
 int auxfs_provider_read_file(struct auxfs_provider *provider,
@@ -444,8 +491,12 @@ int auxfs_provider_read_file(struct auxfs_provider *provider,
 {
 	if (!provider || !file || !buffer || !received)
 		return -EINVAL;
-	if (offset > file->plain_size || length > file->plain_size - offset)
-		return -EINVAL;
+	if (offset > file->plain_size) {
+		*received = 0;
+		return 0;
+	}
+	if (length > file->plain_size - offset)
+		length = (uint32_t)(file->plain_size - offset);
 	if (!length) {
 		*received = 0;
 		return 0;
@@ -678,13 +729,11 @@ int auxfs_provider_close(struct auxfs_provider *provider, uint64_t handle)
 {
 	uint8_t request[8], response[1];
 	size_t response_length;
-	uint32_t request_id;
 
 	if (!provider || provider->started != 1)
 		return -EIO;
 	put64(request, handle);
-	request_id = provider->next_request++ ?: provider->next_request++;
-	return exchange(provider, AUX_PROVIDER_CLOSE, request_id, request,
+	return exchange(provider, AUX_PROVIDER_CLOSE, request,
 		sizeof(request), AUX_PROVIDER_CLOSE_REPLY, response, 0,
 		&response_length);
 }

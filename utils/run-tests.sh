@@ -253,6 +253,7 @@ VALID_GROUPS="$VALID_GROUPS ktools-sensor-native sensor-credential-drop"
 VALID_GROUPS="$VALID_GROUPS ff-eink"
 VALID_GROUPS="$VALID_GROUPS gui-window-client"
 VALID_GROUPS="$VALID_GROUPS auxinstall"
+VALID_GROUPS="$VALID_GROUPS auxfs auxfs-provider"
 VALID_GROUPS="$VALID_GROUPS auxinstall-wire auxinstall-e2e"
 VALID_GROUPS="$VALID_GROUPS mbsnrtowcs wide-offset mremap"
 VALID_GROUPS="$VALID_GROUPS android-images android-images-fixtures"
@@ -5314,7 +5315,11 @@ expect_in "android-images-selftest" "$LOGDIR/android-images-selftest.log" \
 run_case "media-gst" 1 yes "loglevel=6 rdinit=/bin/auxmedia-gst-selftest poweroff_after_test"
 expect_in "media-gst" "$LOGDIR/media-gst.log" \
 	'auxmedia-gst selftest: [1-9][0-9]* passed, 0 failed' \
-	"native media source and sink adapters complete a codec round trip"
+		"native media source and sink adapters complete a codec round trip"
+run_case "auxfs-provider" 1 yes "loglevel=6 rdinit=/bin/auxfs-provider-selftest poweroff_after_test"
+expect_in "auxfs-provider" "$LOGDIR/auxfs-provider.log" \
+	'auxfs provider: 6 regression groups passed' \
+	"auxfs provider enforces chunk, framing, EOF and request lifetime rules"
 if group_runs_case auxinstall;then
 	auxinstall_root="$LOGDIR/auxinstall-root"
 	mkdir -p "$auxinstall_root/usr/bin"
