@@ -18,12 +18,12 @@ size = 64 * test_mkfs.MIB
 
 def blkdebug(directory, mode):
     path = directory / f'{mode}.conf'
-    if mode == 'write':
+    if mode.startswith('write'):
         rule = ('[inject-error]\nevent = "write_aio"\n'
-                'errno = "5"\nonce = "on"\n')
+                'errno = "5"' + ('\nonce = "on"\n' if mode == 'write-once' else '\n'))
     else:
         rule = ('[inject-error]\nevent = "flush_to_disk"\n'
-                'errno = "5"\nonce = "on"\n')
+                'errno = "5"' + ('\nonce = "on"\n' if mode == 'flush-once' else '\n'))
     path.write_text(rule)
     return path
 
@@ -42,7 +42,7 @@ def invalid_magic(filesystem, image):
 
 for sector in (512, 4096):
     for filesystem in ('ext4', 'exfat', 'f2fs'):
-        for mode in ('write', 'flush'):
+        for mode in ('write-once', 'flush-once'):
             with tempfile.TemporaryDirectory(
                     prefix=f'mkfs-{filesystem}-{mode}-', dir=test_mkfs.OUTPUT) as temporary:
                 directory = Path(temporary)
@@ -62,3 +62,19 @@ for sector in (512, 4096):
                     assert stream.read(1) == b'G'
                 print(f'{sector}: {filesystem} {mode} failure left no mountable magic',
                       flush=True)
+        for mode in ('write-persistent', 'flush-persistent'):
+            with tempfile.TemporaryDirectory(
+                    prefix=f'mkfs-{filesystem}-{mode}-', dir=test_mkfs.OUTPUT) as temporary:
+                directory = Path(temporary)
+                image = directory / 'disk.img'
+                test_mkfs.mbr_partition_bytes(
+                    image, sector, start, size, start + size + test_mkfs.MIB)
+                control = blkdebug(directory, mode)
+                drive = f'blkdebug:{control}:{image}'
+                command = (
+                    f'out=$({tool} mkfs.{filesystem} --range '
+                    f'{start}:{size} /dev/vda1 2>&1); rc=$?; '
+                    'printf "%s\\n" "$out"; [ "$rc" -eq 1 ] && '
+                    'printf "%s" "$out" | grep -Eqi "cleanup|needs cleaning"')
+                test_mkfs.guest(directory, drive, sector, [(command, 0)])
+                print(f'{sector}: {filesystem} {mode} fails closed', flush=True)
