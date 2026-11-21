@@ -363,6 +363,8 @@ static int bridge_abort(ipcbus_kcall *call, void *private)
 {
 	fastboot_bridge *b = private;
 	uint64_t bus = ipcbus_kcall_bus(call);
+	uint64_t owner, generation_out;
+	bool active = false;
 	int64_t generation;
 	uid_t uid;
 	gid_t gid;
@@ -383,13 +385,21 @@ static int bridge_abort(ipcbus_kcall *call, void *private)
 		spinlock_unlock(&b->lock);
 		return -ESTALE;
 	}
+	owner = b->owner_bus;
+	generation_out = b->owner_generation;
+	active = b->session && (b->session->downloading || b->session->ready);
 	if (b->session)
 		fastboot_session_clear(b->session);
 	b->pending = false;
 	b->pending_id = 0;
+	b->allow_set = false;
+	b->allow_count = 0;
 	b->staged_size = 0;
 	b->progress_ms = 0;
 	spinlock_unlock(&b->lock);
+	if (active)
+		(void)bridge_deliver_to(b, owner, generation_out,
+					"download-abort", NULL, NULL, 0, 0, 0);
 	wait_queue_wake_all(&b->wait);
 	return 0;
 }
@@ -430,17 +440,18 @@ static int bridge_deliver_to(fastboot_bridge *b, uint64_t owner,
 	return error;
 }
 
-static int bridge_deliver(fastboot_bridge *b, const char *kind,
-			  const char *text, const void *data, size_t length,
-			  uint64_t event_size, uint64_t id)
+static int bridge_deliver_request(fastboot_bridge *b, uint64_t owner,
+				  uint64_t generation, const char *kind,
+				  const char *text, const void *data,
+				  size_t length, uint64_t event_size,
+				  uint64_t id)
 {
-	uint64_t owner, generation;
 	spinlock_lock(&b->lock);
-	owner = b->owner_bus;
-	generation = b->owner_generation;
+	if (b->owner_bus != owner || b->owner_generation != generation) {
+		spinlock_unlock(&b->lock);
+		return ECONNRESET;
+	}
 	spinlock_unlock(&b->lock);
-	if (!owner)
-		return ENOTCONN;
 	return bridge_deliver_to(b, owner, generation, kind, text, data, length,
 				 event_size, id);
 }
@@ -510,6 +521,7 @@ static int bridge_request(fastboot_bridge *b, const char *kind,
 {
 	uint64_t id;
 	uint64_t generation;
+	uint64_t owner;
 	int error;
 	if (length > FASTBOOT_BRIDGE_DATA_MAX)
 		return E2BIG;
@@ -523,11 +535,13 @@ static int bridge_request(fastboot_bridge *b, const char *kind,
 		return EBUSY;
 	}
 	id = ++b->next_id;
+	owner = b->owner_bus;
 	generation = b->owner_generation;
 	b->pending_id = id;
 	b->progress_ms = 0;
 	spinlock_unlock(&b->lock);
-	error = bridge_deliver(b, kind, text, data, length, event_size, id);
+	error = bridge_deliver_request(b, owner, generation, kind, text, data,
+				       length, event_size, id);
 	if (error) {
 		spinlock_lock(&b->lock);
 		if (b->pending_id == id)

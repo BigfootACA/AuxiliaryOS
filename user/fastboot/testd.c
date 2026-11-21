@@ -93,6 +93,19 @@ static int daemon_event(void *private, const fastboot_bridge_event *event)
 			daemon->error = reply_error;
 		return 0;
 	}
+	if (event->kind && !strcmp(event->kind, "oem") && event->text &&
+	    !strcmp(event->text, "test-abort")) {
+		int error = fastboot_bridge_abort(&daemon->client);
+		if (!event->id)
+			return error;
+		reply_error = fastboot_bridge_reply(&daemon->client, event->id,
+						   error ? -error : 0,
+						   error ? "FAIL" : "OKAY",
+						   error ? strerror(error) : "");
+		if (reply_error && reply_error != ESTALE)
+			daemon->error = reply_error;
+		return 0;
+	}
 	int error = install_handle_event(&daemon->state, event, &value);
 	if (!event->id)
 		return error;

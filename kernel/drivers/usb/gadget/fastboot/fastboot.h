@@ -56,6 +56,8 @@ const fastboot_backend *fastboot_bridge_backend(void);
 bool fastboot_bridge_claimed(void);
 void fastboot_bridge_bind_session(fastboot_session *);
 void fastboot_bridge_unbind_session(fastboot_session *);
+void fastboot_bridge_test_set_backend(const fastboot_backend *);
+void fastboot_bridge_test_authorize(const char *const *, size_t);
 #ifdef CONFIG_SELFTEST
 int fastboot_driver_selftest(void);
 #endif

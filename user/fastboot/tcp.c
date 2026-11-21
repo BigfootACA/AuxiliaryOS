@@ -327,6 +327,7 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 	uint64_t expected = 0, received = 0;
 	uint64_t session_deadline = monotonic_ms() + limits->session_ms;
 	uint64_t download_deadline = 0;
+	uint64_t staged_deadline = 0;
 	bool downloading = false;
 	int error;
 	if ((error = read_all_until(fd, init, sizeof(init),
@@ -348,10 +349,19 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 			error = ETIMEDOUT;
 			break;
 		}
+		if (*staged && staged_deadline &&
+		    monotonic_ms() >= staged_deadline) {
+			(void)loopback_discard_bus(client->bus);
+			*staged = false;
+			staged_deadline = 0;
+			error = ETIMEDOUT;
+			break;
+		}
 		if ((error = read_packet_header(
 			     fd, &length,
 			     tcp_read_deadline(session_deadline,
-					       downloading ? download_deadline : 0)))) {
+					       downloading ? download_deadline :
+					       *staged ? staged_deadline : 0)))) {
 			if (downloading)
 				(void)loopback_abort(client);
 			if (connection_closed(error))
@@ -418,6 +428,8 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 				    received == expected) {
 					downloading = false;
 				*staged = true;
+					staged_deadline = monotonic_ms() +
+						limits->staged_ms;
 					continue;
 				}
 			}
@@ -441,6 +453,7 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 			}
 			downloading = false;
 			*staged = true;
+			staged_deadline = monotonic_ms() + limits->staged_ms;
 			continue;
 		}
 		if (length >= sizeof(command)) {
@@ -453,9 +466,11 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 		memcpy(command, buffer, (size_t)length);
 		command[length] = 0;
 		if (*staged && strncmp(command, "flash:", 6) &&
-		    strcmp(command, "oem install-manifest")) {
+		    strcmp(command, "oem install-manifest") &&
+		    strcmp(command, "oem test-abort")) {
 			(void)loopback_discard_bus(client->bus);
 			*staged = false;
+			staged_deadline = 0;
 		}
 		if (!strncmp(command, "download:", 9) &&
 		    strlen(command) == 17) {
@@ -479,6 +494,8 @@ static int serve_connection(int fd, fastboot_loopback_client *client,
 		if (!strncmp(command, "flash:", 6) ||
 		    !strcmp(command, "oem install-manifest"))
 			*staged = false;
+		if (!*staged)
+			staged_deadline = 0;
 		if (is_download && !strncmp(reply, "DATA", 4)) {
 			downloading = true;
 			received = 0;

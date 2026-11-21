@@ -10,6 +10,11 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/tests/ipcbus-wait.h>
 #include<kernel/ipc/ipcbus.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/net/ipv4.h>
+#include<kernel/net/socket.h>
+#include<kernel/task/poll.h>
+#include<netinet/in.h>
 #include<kernel/usb/usb-composite.h>
 #include<kernel/time/timer.h>
 #include<kernel/task/task.h>
@@ -18,6 +23,7 @@
 #include"../../drivers/usb/dwc3/dwc3-gadget/gadget-controller.h"
 #include"../../drivers/usb/gadget/adb/adb.h"
 #include"../../drivers/usb/gadget/composite/composite.h"
+#include"../../drivers/usb/gadget/fastboot/fastboot.h"
 #include"../../drivers/usb/gadget/storage/storage.h"
 
 #define MODEL_EPS 16U
@@ -65,6 +71,8 @@ typedef struct composition_model{
 	unsigned bulk_updates,bulk_stops;
 	bool fail_connect,fail_halt,fail_allocate,wait_request,request_deadlock,watch_disconnect;
 	bool require_end,halt_event,halt_waiting;
+	wait_queue wire_ready;
+	bool wire_active;
 }composition_model;
 
 static unsigned passed,failed;
@@ -119,8 +127,12 @@ static void model_write(dwc3_gadget*g,unsigned offset,uint32_t value){
 		if(command==DWC3_DEPCMD_SETSTALL)m->stalls++;
 		value&=~(DWC3_DEPCMD_CMDACT|(0xfU<<12));
 		if(command==DWC3_DEPCMD_STARTTRANSFER)value=(value&0xffffU)|(1U<<16);
-		if(command==DWC3_DEPCMD_STARTTRANSFER)
+		if(command==DWC3_DEPCMD_STARTTRANSFER){
 			complete(&m->transfer_ready[(offset-DWC3_DEPCMD(0))/16]);
+			if(m->wire_active)wait_queue_wake_all(&m->wire_ready);
+		}
+		if(m->wire_active&&command==DWC3_DEPCMD_UPDATETRANSFER)
+			wait_queue_wake_all(&m->wire_ready);
 	}else if(offset==DWC3_DGCMD)value&=~DWC3_DGCMD_CMDACT;
 	*reg=value;
 	if(offset==DWC3_GEVNTSIZ(0)&&!(value&DWC3_GEVNTSIZ_INTMASK))complete(&m->event_done);
@@ -171,6 +183,7 @@ static void model_init(composition_model*m){
 	completion_init(&m->callback_entered,"usb-model-callback");
 	completion_init(&m->callback_release,"usb-model-release");
 	completion_init(&m->disconnect_started,"usb-model-disconnect");
+	m->wire_ready=(wait_queue)wait_queue_initiator("usb-model-wire");
 	g->dev=&m->dev;g->base=(uint8_t*)m->registers;g->length=sizeof(m->registers);
 	g->write_reg=model_write;g->active=true;g->needs_restart=true;g->num_eps=MODEL_EPS;
 	g->snpsid=0x3331190a;g->revision=0x190a;g->hardware_max_speed=USB_SPEED_SUPER;
@@ -2073,3 +2086,484 @@ static int shell_stream_selftest(void){
 }
 
 REGISTER_DRIVER_SELFTEST(adb_shell_streams,"adb-shell-streams","ADB shell stream loopback",shell_stream_selftest,SELFTEST_EXPLICIT);
+
+/* Fastboot USB wire: standard host fastboot tcp relay into the DWC3 model. */
+#define FASTBOOT_WIRE_IMAGE_MAX (1U << 20)
+#define FASTBOOT_WIRE_REPLY_MAX 4096U
+#define FASTBOOT_WIRE_FRAME_MAX (FASTBOOT_WIRE_IMAGE_MAX + 8U)
+#define FASTBOOT_WIRE_PORT 5554U
+#define FASTBOOT_WIRE_ADDR 0x0a00020fU
+
+typedef struct fastboot_wire_backend {
+	uint8_t *image;
+	size_t size, received;
+	uint32_t digest;
+	bool flashed, erased, done;
+} fastboot_wire_backend;
+
+static fastboot_wire_backend wire_backend;
+
+static uint32_t wire_digest(const void *data, size_t length)
+{
+	const uint8_t *bytes = data;
+	uint32_t hash = 2166136261U;
+	for (size_t i = 0; i < length; i++) {
+		hash ^= bytes[i];
+		hash *= 16777619U;
+	}
+	return hash;
+}
+
+static int wire_backend_getvar(void *private, const char *name, char *value,
+			       size_t capacity)
+{
+	(void)private;
+	if (!strcmp(name, "product") && capacity >= 5) {
+		strcpy(value, "aux");
+		return 0;
+	}
+	if (!strcmp(name, "version") && capacity >= 4) {
+		strcpy(value, "0.4");
+		return 0;
+	}
+	if (!strcmp(name, "wire-digest") && capacity >= 9) {
+		snprintf(value, capacity, "%08x", wire_backend.digest);
+		return 0;
+	}
+	if (!strcmp(name, "wire-state") && capacity >= 8) {
+		strcpy(value, wire_backend.flashed ? "flashed" :
+		       wire_backend.erased ? "erased" : "idle");
+		return 0;
+	}
+	return ENOENT;
+}
+
+static int wire_backend_download_begin(void *private, uint64_t size)
+{
+	(void)private;
+	if (!size || size > FASTBOOT_WIRE_IMAGE_MAX)
+		return E2BIG;
+	wire_backend.size = (size_t)size;
+	wire_backend.received = 0;
+	wire_backend.digest = 0;
+	return 0;
+}
+
+static int wire_backend_download_data(void *private, const void *data,
+				      size_t length)
+{
+	(void)private;
+	if (length > wire_backend.size - wire_backend.received)
+		return E2BIG;
+	memcpy(wire_backend.image + wire_backend.received, data, length);
+	wire_backend.received += length;
+	return 0;
+}
+
+static int wire_backend_download_end(void *private)
+{
+	(void)private;
+	if (wire_backend.received != wire_backend.size)
+		return EINVAL;
+	wire_backend.digest = wire_digest(wire_backend.image,
+					  wire_backend.received);
+	return 0;
+}
+
+static int wire_backend_download_abort(void *private)
+{
+	(void)private;
+	wire_backend.received = 0;
+	return 0;
+}
+
+static int wire_backend_flash(void *private, const char *name)
+{
+	(void)private;
+	(void)name;
+	if (wire_backend.received != wire_backend.size)
+		return EINVAL;
+	wire_backend.flashed = true;
+	return 0;
+}
+
+static int wire_backend_erase(void *private, const char *name)
+{
+	(void)private;
+	(void)name;
+	wire_backend.erased = true;
+	return 0;
+}
+
+static int wire_backend_oem(void *private, const char *command, char *value,
+			    size_t capacity)
+{
+	(void)private;
+	if (!strcmp(command, "wire-done")) {
+		wire_backend.done = true;
+		return 0;
+	}
+	if (!strcmp(command, "status")) {
+		snprintf(value, capacity,
+			 "install-state=%s\ninstall-flashes=%u\ninstall-failed=0\n"
+			 "wire-digest=%08x\nwire-state=%s",
+			 wire_backend.flashed ? "committed" : "idle",
+			 wire_backend.flashed ? 1U : 0U, wire_backend.digest,
+			 wire_backend.flashed ? "flashed" :
+			 wire_backend.erased ? "erased" : "idle");
+		return 0;
+	}
+	return ENOENT;
+}
+
+static const fastboot_backend wire_backend_ops = {
+	.getvar = wire_backend_getvar,
+	.download_begin = wire_backend_download_begin,
+	.download_data = wire_backend_download_data,
+	.download_end = wire_backend_download_end,
+	.download_abort = wire_backend_download_abort,
+	.flash = wire_backend_flash,
+	.erase = wire_backend_erase,
+	.oem = wire_backend_oem,
+};
+
+static void fastboot_wire_endpoints(composition_model *m, dwc3_ep *in,
+				    dwc3_ep *out, dwc3_request **tx,
+				    dwc3_request **rx)
+{
+	uintn_t flags = spinlock_lock_irqsave(&m->controller.lock);
+	*tx = in->active;
+	*rx = out->active;
+	spinlock_unlock_irqrestore(&m->controller.lock, flags);
+}
+
+static int fastboot_wire_wait(composition_model *m, file *stream, dwc3_ep *in,
+			      dwc3_ep *out, bool need_read, bool need_write)
+{
+	wait_queue *queues[8];
+	uint64_t gen[ARRAY_SIZE(queues)];
+	wait_queue_entry entries[ARRAY_SIZE(queues)];
+	poll_table table = { .queues = queues, .generations = gen,
+			     .capacity = ARRAY_SIZE(queues) };
+	dwc3_request *tx, *rx;
+	int r;
+
+	poll_wait_ref(&m->wire_ready, &table, NULL, NULL, NULL, false);
+	uint32_t events = file_poll(stream, &table);
+	fastboot_wire_endpoints(m, in, out, &tx, &rx);
+	if ((events & (POLLERR | POLLHUP)) ||
+	    (need_read && (events & POLLIN)) ||
+	    (need_write && (events & POLLOUT)) || tx ||
+	    (!need_read && rx) || table.error)
+		return table.error;
+	r = wait_queue_prepare_many(entries, queues, table.count, 60000, true);
+	if (r)
+		return r;
+	if (poll_table_sources_changed(&table)) {
+		wait_queue_cancel_prepared();
+		return 0;
+	}
+	return wait_queue_sleep_prepared();
+}
+
+static int fastboot_wire_exact(file *stream, void *data, size_t length,
+			       bool nonblock, uint64_t deadline)
+{
+	uint8_t *ptr = data;
+	size_t done = 0;
+	(void)nonblock;
+	(void)deadline;
+	while (done < length) {
+		size_t used = 0;
+		int r = file_read(stream, ptr + done, length - done, &used);
+		if (!r && used) {
+			done += used;
+			continue;
+		}
+		if (r && r != EAGAIN)
+			return r;
+		if (r == EAGAIN)
+			task_msleep(1);
+		else if (!used)
+			return EPIPE;
+	}
+	return 0;
+}
+
+static int fastboot_wire_frame_write(file *stream, const uint8_t *data,
+				     size_t length)
+{
+	uint8_t header[8];
+	uint64_t value = length;
+	for (int i = 7; i >= 0; i--) {
+		header[i] = (uint8_t)value;
+		value >>= 8;
+	}
+	size_t done = 0;
+	while (done < sizeof(header)) {
+		size_t used = 0;
+		int r = file_write(stream, header + done, sizeof(header) - done,
+				   &used);
+		if (r == EAGAIN) {
+			task_msleep(1);
+			continue;
+		}
+		if (r)
+			return r;
+		if (!used) {
+			task_msleep(1);
+			continue;
+		}
+		done += used;
+	}
+	done = 0;
+	while (done < length) {
+		size_t used = 0;
+		int r = file_write(stream, data + done, length - done, &used);
+		if (r == EAGAIN) {
+			task_msleep(1);
+			continue;
+		}
+		if (r)
+			return r;
+		if (!used) {
+			task_msleep(1);
+			continue;
+		}
+		done += used;
+	}
+	return 0;
+}
+
+static int fastboot_wire_run(composition_model *m, file *stream,
+			     usb_function *f)
+{
+	dwc3_ep *out = dwc3_ep_from_usb(f->endpoints[0]);
+	dwc3_ep *in = dwc3_ep_from_usb(f->endpoints[1]);
+	uint8_t *host = malloc(FASTBOOT_WIRE_FRAME_MAX);
+	uint8_t handshake[4];
+	size_t host_length = 0, host_filled = 0, host_offset = 0;
+	bool done_reply = false;
+	int r = 0;
+
+	if (!host) {
+		r = ENOMEM;
+		goto out;
+	}
+	if ((r = fastboot_wire_exact(stream, handshake, sizeof(handshake),
+				     false, 0)))
+		goto out;
+	if (memcmp(handshake, "FB01", sizeof(handshake))) {
+		r = EPROTO;
+		goto out;
+	}
+	log_info("fastboot USB relay handshake");
+	size_t written = 0;
+	while (written < sizeof(handshake)) {
+		size_t used = 0;
+		r = file_write(stream, handshake + written,
+			       sizeof(handshake) - written, &used);
+		if (r == EAGAIN) {
+			task_msleep(1);
+			continue;
+		}
+		if (r)
+			goto out;
+		if (!used) {
+			task_msleep(1);
+			continue;
+		}
+		written += used;
+	}
+	log_info("fastboot USB relay handshake reply");
+	stream->flags |= FILE_NONBLOCK;
+	for (;;) {
+		dwc3_request *tx, *rx;
+		bool progress = false;
+		fastboot_wire_endpoints(m, in, out, &tx, &rx);
+		if (tx) {
+			size_t length = tx->request.length;
+			if (length > FASTBOOT_WIRE_REPLY_MAX) {
+				r = E2BIG;
+				break;
+			}
+			r = fastboot_wire_frame_write(stream, tx->request.buf,
+						      length);
+			log_info("fastboot USB relay IN %zu", length);
+			if (r)
+				break;
+			if (!finish_transfer(m, in, NULL, length)) {
+				r = EIO;
+				break;
+			}
+			if (wire_backend.done)
+				done_reply = true;
+			progress = true;
+		}
+		if (rx && host_length && host_filled == host_length) {
+			size_t n = MIN(rx->request.length, host_filled - host_offset);
+			log_info("fastboot USB relay OUT %zu", n);
+			if (!finish_transfer(m, out, host + host_offset, n)) {
+				r = EIO;
+				break;
+			}
+			host_offset += n;
+			if (host_offset == host_filled) {
+				host_filled = host_offset = 0;
+				host_length = 0;
+			}
+			progress = true;
+		}
+		if (!host_length) {
+			uint8_t header[8];
+			size_t used = 0;
+			int e = file_read(stream, header + host_filled,
+					  sizeof(header) - host_filled, &used);
+			if (!e && used) {
+				host_filled += used;
+				progress = true;
+			} else if (e && e != EAGAIN) {
+				r = e == EPIPE ? 0 : e;
+				break;
+			} else if (!e && !used) {
+				r = 0;
+				break;
+			}
+			if (host_filled == sizeof(header)) {
+				uint64_t value = 0;
+				for (size_t i = 0; i < sizeof(header); i++)
+					value = (value << 8) | header[i];
+				if (!value || value > FASTBOOT_WIRE_IMAGE_MAX) {
+					r = EPROTO;
+					break;
+				}
+				host_length = (size_t)value;
+				log_info("fastboot USB relay host frame %zu",
+					 host_length);
+				host_filled = 0;
+				host_offset = 0;
+			}
+		}
+		if (host_length && host_filled < host_length) {
+			size_t used = 0;
+			int e = file_read(stream, host + host_filled,
+					  host_length - host_filled, &used);
+			if (!e && used) {
+				host_filled += used;
+				progress = true;
+			} else if (e && e != EAGAIN) {
+				r = e == EPIPE ? 0 : e;
+				break;
+			} else if (!e && !used) {
+				r = 0;
+				break;
+			}
+		}
+		if (wire_backend.done) {
+			if (done_reply)
+				break;
+			task_msleep(1);
+			continue;
+		}
+		if (!progress) {
+			r = fastboot_wire_wait(m, stream, in, out,
+					       !host_length ||
+					       host_filled < host_length, false);
+			if (r)
+				break;
+		}
+	}
+out:
+	free(host);
+	return r;
+}
+
+static int fastboot_usb_wire_selftest(void)
+{
+	composition_model *m = zalloc(sizeof(*m));
+	struct sockaddr_in address = {
+		.sin_family = AF_INET, .sin_port = htons(FASTBOOT_WIRE_PORT),
+		.sin_addr = { .s_addr = htonl(FASTBOOT_WIRE_ADDR) },
+	};
+	socket_address bind_address = { .length = sizeof(address) };
+	net_device *net = netdev_get_by_name("eth0");
+	file *listener = NULL;
+	char previous[2048];
+	int r = ENOMEM;
+
+	if (!m)
+		goto done;
+	memzero(&wire_backend, sizeof(wire_backend));
+	wire_backend.image = malloc(FASTBOOT_WIRE_IMAGE_MAX);
+	if (!wire_backend.image)
+		goto done;
+	if (!net) {
+		r = ENODEV;
+		goto done;
+	}
+	r = netdev_set_up(net, true);
+	if (!r)
+		r = ipv4_address_set(net, address.sin_addr.s_addr,
+				     htonl(0xffffff00), htonl(0x0a0002ff));
+	if (r)
+		goto done;
+	model_init(m);
+	m->wire_active = true;
+	fastboot_bridge_test_set_backend(&wire_backend_ops);
+	usb_composite_get_functions(previous, sizeof(previous));
+	r = usb_composite_set_functions("fastboot");
+	if (!r)
+		r = usb_add_gadget_udc(&m->dev, &m->controller.gadget);
+	if (r)
+		goto stop;
+	if (!enumerate(m, 1)) {
+		r = EIO;
+		goto stop;
+	}
+	{
+		static const char *const allow[] = { "system" };
+		fastboot_bridge_test_authorize(allow, 1);
+	}
+	r = socket_create_file(AF_INET, SOCK_STREAM, IPPROTO_TCP, &listener);
+	if (r)
+		goto stop;
+	socket *sock = socket_from_file(listener);
+	memcpy(bind_address.data, &address, sizeof(address));
+	r = socket_bind(sock, &bind_address);
+	if (!r)
+		r = socket_listen(sock, 1);
+	if (r)
+		goto stop;
+	log_info("fastboot USB relay listening");
+	while (!wire_backend.done) {
+		file *stream = NULL;
+		r = socket_accept(sock, 0, NULL, &stream);
+		if (r)
+			break;
+		log_info("fastboot USB relay accepted");
+		usb_function *f = model_function(m, "fastboot");
+		r = f ? fastboot_wire_run(m, stream, f) : ENODEV;
+		file_unref(stream);
+		if (r)
+			break;
+	}
+stop:
+	if (m->controller.gadget.registered)
+		(void)usb_del_gadget_udc(&m->controller.gadget);
+	(void)dwc3_stop_event_worker(&m->controller);
+	(void)usb_composite_set_functions(previous);
+	fastboot_bridge_test_set_backend(NULL);
+	check(wire_backend.done && wire_backend.flashed && wire_backend.erased,
+	      "run a standard fastboot download, flash and erase over the USB model");
+done:
+	file_unref(listener);
+	if (net)
+		netdev_put(net);
+	free(wire_backend.image);
+	free(m);
+	return r;
+}
+
+REGISTER_DRIVER_SELFTEST(fastboot_usb_wire, "fastboot-usb-wire",
+			 "Fastboot USB relay", fastboot_usb_wire_selftest,
+			 SELFTEST_EXPLICIT);

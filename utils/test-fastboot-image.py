@@ -222,7 +222,7 @@ def wire_open(port):
     return sock
 
 
-def wire_stage(port, path):
+def wire_stage_open(port, path):
     data = path.read_bytes()
     sock = wire_open(port)
     wire_send(sock, f"download:{len(data):08x}")
@@ -232,6 +232,11 @@ def wire_stage(port, path):
         wire_send(sock, data[start:start + (64 << 10)])
     if not wire_recv(sock).startswith("OKAY"):
         raise RuntimeError("staging download was not acknowledged")
+    return sock
+
+
+def wire_stage(port, path):
+    sock = wire_stage_open(port, path)
     sock.close()
 
 
@@ -495,6 +500,27 @@ def run_limits(args, work):
         wait_ready(process, log)
         wait_listener(port)
         initial_install_sequence(args, port)
+        if not args.skip_abort:
+            wire_stage(port, images["system"])
+            fastboot(args, port, "oem", "test-abort", expect=1)
+            if getvar(args, port, "install-state") != "idle":
+                raise RuntimeError("bridge Abort left daemon staging alive")
+            if wire_flash(port).startswith("OKAY"):
+                raise RuntimeError("bridge Abort left the kernel image ready")
+            fastboot(args, port, "stage", manifest)
+            fastboot(args, port, "oem", "install-manifest")
+
+        held = wire_stage_open(port, images["system"])
+        time.sleep(1.6)
+        wire_send(held, "flash:system")
+        try:
+            held_reply = wire_recv(held)
+        except (RuntimeError, OSError):
+            held_reply = ""
+        held.close()
+        if held_reply.startswith("OKAY"):
+            raise RuntimeError("active-connection staging bypassed expiry")
+
         wire_stage(port, images["system"])
         if not wire_flash(port).startswith("OKAY"):
             raise RuntimeError("staged image was not flashable before expiry")
@@ -534,6 +560,77 @@ def run_limits(args, work):
                 process.wait()
 
 
+def wire_fnv(data):
+    value = 2166136261
+    for byte in data:
+        value = ((value ^ byte) * 16777619) & 0xffffffff
+    return f"{value:08x}"
+
+
+def run_usb_wire(args, work):
+    image = work / "usb-wire.raw"
+    image.write_bytes(pattern(64 << 10, 61))
+    log = work / "usb-wire.log"
+    port = free_port()
+    accel = args.accel or os.environ.get("QEMU_ACCEL") or "tcg"
+    cpu = args.cpu or os.environ.get("QEMU_CPU")
+    if not cpu:
+        cpu = "host" if accel == "kvm" else "cortex-a710"
+    machine = args.machine or os.environ.get("QEMU_MACHINE") or \
+        "virt,virtualization=off"
+    append = ("loglevel=6 driver_selftest=fastboot-usb-wire "
+              "install_mode=fastboot usb_gadget_functions=fastboot "
+              "kernel_only_test poweroff_after_test")
+    command = [
+        args.qemu, "-machine", machine, "-accel", accel, "-cpu", cpu,
+        "-m", "512", "-smp", "1", "-display", "none", "-no-reboot",
+        "-device", "virtio-rng-pci",
+        "-kernel", args.build / "kernel.kern",
+        "-initrd", args.build / "test-initramfs.cpio",
+        "-append", append,
+        "-netdev", f"user,id=net0,hostfwd=tcp:127.0.0.1:{port}-:5554",
+        "-device", "virtio-net-pci,netdev=net0",
+        "-serial", f"file:{log}",
+    ]
+    process = subprocess.Popen(command, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.STDOUT)
+    try:
+        deadline = time.monotonic() + 180
+        while time.monotonic() < deadline:
+            if log.exists() and "fastboot USB relay listening" in \
+                    log.read_text(errors="replace"):
+                break
+            if process.poll() is not None:
+                raise RuntimeError("USB relay exited before listening:\n" +
+                                   log.read_text(errors="replace")[-4000:])
+            time.sleep(0.2)
+        else:
+            raise RuntimeError("USB relay did not start")
+        if "aux" not in fastboot(args, port, "getvar", "product"):
+            raise RuntimeError("USB relay product getvar failed")
+        fastboot(args, port, "flash", "system", image)
+        fastboot(args, port, "erase", "system")
+        status = fastboot(args, port, "oem", "status")
+        if "INFOinstall-state" not in status and "install-state" not in status:
+            raise RuntimeError(f"USB relay INFO status missing: {status}")
+        digest = getvar(args, port, "wire-digest")
+        if digest != wire_fnv(image.read_bytes()):
+            raise RuntimeError(f"USB relay digest {digest} mismatch")
+        fastboot(args, port, "oem", "wire-done")
+        process.wait(timeout=60)
+        text = log.read_text(errors="replace")
+        if "FAIL:" in text or "failed" in text.lower():
+            raise RuntimeError(f"USB relay selftest failed:\n{text[-4000:]}")
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--build", type=Path, required=True)
@@ -544,9 +641,15 @@ def main():
     parser.add_argument("--accel")
     parser.add_argument("--cpu")
     parser.add_argument("--skip-bridge-abi", action="store_true")
+    parser.add_argument("--skip-abort", action="store_true")
+    parser.add_argument("--skip-usb-wire", action="store_true")
+    parser.add_argument("--usb-wire-only", action="store_true")
     args = parser.parse_args()
     args.build = args.build.resolve()
     args.work.mkdir(parents=True, exist_ok=True)
+    if args.usb_wire_only:
+        run_usb_wire(args, args.work)
+        return
     for name in ("kernel.kern", "test-initramfs.cpio"):
         if not (args.build / name).is_file():
             raise RuntimeError(f"missing build artifact {args.build / name}")
@@ -577,9 +680,12 @@ def main():
         verify_partition_zero(disk, 100992, 128 * 512)
         verify_partition_zero(disk, 101120, 128 * 512)
         run_formal(args, args.work)
+        if not args.skip_usb_wire:
+            run_usb_wire(args, args.work)
         run_limits(args, args.work)
         print("fastboot image transfer: sparse/compressed writes and formal "
-              "mode rejection, transfer budgets and staging expiry verified")
+              "mode rejection, USB model E2E, budgets and staging expiry "
+              "verified")
     finally:
         if process.poll() is None:
             process.terminate()

@@ -115,8 +115,29 @@ static const fastboot_backend fastboot_default_backend = {
 	.getvar = fastboot_default_getvar,
 };
 
+#ifdef CONFIG_SELFTEST
+static const fastboot_backend *fastboot_test_backend;
+static fastboot_state *fastboot_test_state;
+
+void fastboot_bridge_test_set_backend(const fastboot_backend *backend)
+{
+	fastboot_test_backend = backend;
+}
+
+void fastboot_bridge_test_authorize(const char *const *names, size_t count)
+{
+	if (fastboot_test_state)
+		fastboot_session_authorize(&fastboot_test_state->session, names,
+					   count);
+}
+#endif
+
 static const fastboot_backend *fastboot_active_backend(void)
 {
+#ifdef CONFIG_SELFTEST
+	if (fastboot_test_backend)
+		return fastboot_test_backend;
+#endif
 	return fastboot_bridge_claimed() ? fastboot_bridge_backend() :
 		&fastboot_default_backend;
 }
@@ -302,6 +323,10 @@ static int fastboot_disable(fastboot_state *state)
 	int first = 0, error;
 	fastboot_session_discard(&state->session);
 	state->configured = false;
+#ifdef CONFIG_SELFTEST
+	if (fastboot_test_state == state)
+		fastboot_test_state = NULL;
+#endif
 	(void)cancel_work_sync(&state->work);
 	spinlock_lock(&state->reply_lock);
 	state->in_pending = false;
@@ -345,6 +370,9 @@ static int fastboot_set_configuration(usb_function *function, uint8_t configurat
 	state->configured = true;
 	fastboot_session_init(&state->session, &fastboot_dispatch_backend, true,
 			      fastboot_reply, state);
+#ifdef CONFIG_SELFTEST
+	fastboot_test_state = state;
+#endif
 	fastboot_bridge_bind_session(&state->session);
 	if ((error = fastboot_queue_out(state))) {
 		(void)fastboot_disable(state);
