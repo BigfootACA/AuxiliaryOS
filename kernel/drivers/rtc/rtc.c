@@ -41,6 +41,9 @@ typedef struct rtc_state{
 	uint64_t freq;
 	uint64_t alarm_events;
 	unsigned max_user_freq;
+	uint64_t alarm_generation;
+	rtc_alarm alarm;
+	bool alarm_valid;
 	bool anchored;
 }rtc_state;
 
@@ -501,15 +504,38 @@ int rtc_read_alarm(rtc_alarm*alarm){
 	return state.ops.read_alarm(state.dev,alarm);
 }
 
-int rtc_set_alarm(const rtc_alarm*alarm){
+int rtc_set_alarm_tagged(const rtc_alarm*alarm,uint64_t generation,
+	uint64_t*applied){
 	rtc_state state;
+	uint64_t next=generation;
+	int r;
 	if(unlikely(!alarm||alarm->time.tv_nsec<0||alarm->time.tv_nsec>=1000000000L))RET(EINVAL);
 	uintn_t flags=spinlock_lock_irqsave(&rtc_lock);
 	state=rtc;
 	spinlock_unlock_irqrestore(&rtc_lock,flags);
 	if(!state.ops.read_time)RET(ENODEV);
 	if(!state.ops.set_alarm)RET(ENOTSUP);
-	return state.ops.set_alarm(state.dev,alarm);
+	if((r=state.ops.set_alarm(state.dev,alarm)))return r;
+	flags=spinlock_lock_irqsave(&rtc_lock);
+	if(rtc.dev==state.dev){
+		if(alarm->enabled){
+			if(!next){next=rtc.alarm_generation+1;if(!next)next=1;}
+			rtc.alarm_generation=next;
+			rtc.alarm=*alarm;
+			rtc.alarm_valid=true;
+		}else{
+			rtc.alarm_generation=0;
+			rtc.alarm_valid=false;
+			next=0;
+		}
+	}
+	spinlock_unlock_irqrestore(&rtc_lock,flags);
+	if(applied)*applied=next;
+	return 0;
+}
+
+int rtc_set_alarm(const rtc_alarm*alarm){
+	return rtc_set_alarm_tagged(alarm,0,NULL);
 }
 
 int rtc_alarm_enable(bool enable){
@@ -523,14 +549,26 @@ int rtc_alarm_enable(bool enable){
 }
 
 void rtc_alarm_notify(device*dev){
-	rtc_alarm_notify_wakeup(dev,NULL,0);
+	uint64_t generation=0;
+	rtc_alarm alarm;
+	bool valid=false;
+	uintn_t flags=spinlock_lock_irqsave(&rtc_lock);
+	if(rtc.dev==dev){
+		rtc.alarm_events++;
+		generation=rtc.alarm_generation;
+		alarm=rtc.alarm;
+		valid=rtc.alarm_valid;
+	}
+	spinlock_unlock_irqrestore(&rtc_lock,flags);
+	rtc_ipcbus_alarm_notify(dev,generation,
+		valid&&alarm.enabled?&alarm.time:NULL);
 }
 
 void rtc_alarm_notify_wakeup(device*dev,struct wake_source*source,uint64_t event){
 	uintn_t flags=spinlock_lock_irqsave(&rtc_lock);
 	if(rtc.dev==dev)rtc.alarm_events++;
 	spinlock_unlock_irqrestore(&rtc_lock,flags);
-	rtc_ipcbus_alarm_notify(dev,source,event);
+	rtc_ipcbus_alarm_notify_wakeup(dev,source,event);
 }
 
 uint64_t rtc_alarm_events(void){

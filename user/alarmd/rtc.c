@@ -95,11 +95,19 @@ out:
 
 static void alarmd_rtc_event(int bus,int subscription,const ipcbus_message*message,void*userdata){
 	alarmd_service*service=userdata;
-	int64_t unix_sec;
+	int64_t unix_sec,generation=0;
 	(void)bus,(void)subscription;
-	if(service&&message->type==IPCBUS_MSG_EVENT){
+	if(!service)return;
+	if(message->type==IPCBUS_MSG_LOST){
+		(void)alarmd_service_report_error(service,EIO);
+		(void)alarmd_service_tick(service);
+		return;
+	}
+	if(message->type==IPCBUS_MSG_EVENT){
+		(void)ipcbus_view_int(ipcbus_view_get(message->value,"generation"),&generation);
 		int r=ipcbus_view_int(ipcbus_view_get(message->value,"unix_sec"),&unix_sec)?
-			alarmd_service_alarm_event(service,unix_sec):alarmd_service_tick(service);
+			alarmd_service_alarm_event(service,unix_sec,(uint64_t)generation):
+			alarmd_service_tick(service);
 		(void)alarmd_service_report_error(service,r);
 	}
 }
@@ -108,7 +116,13 @@ static void alarmd_rtc_changed(int bus,int subscription,const ipcbus_message*mes
 	alarmd_service*service=userdata;
 	const char*field;
 	(void)bus,(void)subscription;
-	if(!service||message->type!=IPCBUS_MSG_EVENT||
+	if(!service)return;
+	if(message->type==IPCBUS_MSG_LOST){
+		int r=alarmd_service_clock_changed(service);
+		(void)alarmd_service_report_error(service,r);
+		return;
+	}
+	if(message->type!=IPCBUS_MSG_EVENT||
 		!(field=ipcbus_view_string(ipcbus_view_get(message->value,"field"),NULL))||
 		strcmp(field,"time"))return;
 	int r=alarmd_service_clock_changed(service);
@@ -170,21 +184,29 @@ void alarmd_rtc_close(alarmd_service*service){
 	service->backend=NULL;
 }
 
-int alarmd_backend_rtc_set(void*opaque,bool enabled,int64_t unix_sec){
+int alarmd_backend_rtc_set(void*opaque,bool enabled,int64_t unix_sec,
+	uint64_t generation,uint64_t*applied){
 	alarmd_rtc*rtc=opaque;
 	ipcbus_writer writer;
 	ipcbus_result result={0};
+	int64_t replied=0;
 	int r=0;
 	if(!rtc||rtc->bus<0)return ENODEV;
+	if(applied)*applied=0;
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer,"instance");ipcbus_write_int(&writer,rtc->instance);
 	ipcbus_write_key(&writer,"enabled");ipcbus_write_int(&writer,enabled?1:0);
 	if(enabled){ipcbus_write_key(&writer,"unix_sec");ipcbus_write_int(&writer,unix_sec);}
+	if(generation){ipcbus_write_key(&writer,"generation");
+		ipcbus_write_int(&writer,MIN(generation,(uint64_t)INT64_MAX));}
 	ipcbus_write_map_end(&writer);
 	if(writer.error){r=writer.error;goto out;}
 	if(ipcbus_call_method_writer(rtc->bus,rtc->path,"SetAlarm",&writer,&result)<0){r=errno?:EIO;goto out;}
 	if(result.status<0)r=-result.status;
+	else if(!ipcbus_view_int(ipcbus_view_get(result.value,"generation"),&replied)||
+		replied<0)r=EPROTO;
+	else if(applied)*applied=(uint64_t)replied;
 out:
 	ipcbus_writer_fini(&writer);
 	ipcbus_result_release(rtc->bus,&result);

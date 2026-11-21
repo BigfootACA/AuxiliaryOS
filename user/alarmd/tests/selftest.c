@@ -23,6 +23,8 @@
 #define TEST_RTC_STEP_FAIL_PATH "/test/alarmd-rtc-step-fail"
 #define TEST_RTC_DELAYED_PATH "/test/rtc/alarm-delayed"
 #define TEST_DELAYED_SERVICE_PATH "/test/alarmd-delayed"
+#define TEST_STALE_SERVICE_PATH "/test/alarmd-stale-generation"
+#define TEST_LOST_SERVICE_PATH "/test/alarmd-lost-changed"
 
 static unsigned passed,failed;
 static bool check(bool good,const char*message){
@@ -30,12 +32,21 @@ static bool check(bool good,const char*message){
 	return good;
 }
 
+static int test_method_call(
+	int bus,const char*path,const char*name,
+	const char*key1,int64_t value1,const char*key2,int64_t value2
+);
+
 typedef struct fake_rtc{
 	bool enabled;
 	bool pending;
 	int set_error;
 	int enable_error;
+	int disable_error;
+	bool enable_error_once;
 	int64_t unix_sec;
+	int64_t time_offset;
+	int time_error;
 	int instance_prop;
 	int alarm_prop;
 	int alarm_events;
@@ -43,6 +54,8 @@ typedef struct fake_rtc{
 	int caps_prop;
 	int time_prop;
 	bool hardware_sent;
+	bool auto_hardware;
+	uint64_t generation;
 }fake_rtc;
 
 static int fake_set_calls;
@@ -65,14 +78,23 @@ static void reset_fake_backend(void){
 	fake_cancel_error_call=0;
 }
 
-static int fake_set(void*opaque,bool enabled,int64_t unix_sec){
+static int fake_set(void*opaque,bool enabled,int64_t unix_sec,
+	uint64_t generation,uint64_t*applied){
 	fake_rtc*rtc=opaque;
 	fake_set_calls++;
 	if(fake_set_error&&(!fake_set_error_call||fake_set_error_call==fake_set_calls))return fake_set_error;
 	if(rtc->set_error)return rtc->set_error;
+	if(!enabled&&rtc->disable_error)return rtc->disable_error;
+	if(enabled&&rtc->enable_error_once){
+		rtc->enable_error_once=false;
+		return EIO;
+	}
 	if(enabled&&rtc->enable_error)return rtc->enable_error;
-	if(!enabled)rtc->pending=false;
+	rtc->pending=false;
 	rtc->enabled=enabled,rtc->unix_sec=unix_sec;
+	if(generation)rtc->generation=generation;
+	else if(enabled)rtc->generation++;
+	if(applied)*applied=rtc->generation;
 	return 0;
 }
 static int fake_read(void*opaque,bool*enabled,bool*pending,int64_t*unix_sec){
@@ -83,11 +105,22 @@ static int fake_read(void*opaque,bool*enabled,bool*pending,int64_t*unix_sec){
 }
 static const alarmd_backend fake_backend={.set_alarm=fake_set,.read_alarm=fake_read};
 
-static int fake_set_cancel(void*opaque,bool enabled,int64_t unix_sec){
+static int fake_time(void*opaque,int64_t*unix_sec){
+	fake_rtc*rtc=opaque;
+	if(rtc->time_error)return rtc->time_error;
+	*unix_sec=(int64_t)time(NULL)+rtc->time_offset;
+	return 0;
+}
+static const alarmd_backend fake_time_backend={
+	.set_alarm=fake_set,.read_alarm=fake_read,.read_time=fake_time
+};
+
+static int fake_set_cancel(void*opaque,bool enabled,int64_t unix_sec,
+	uint64_t generation,uint64_t*applied){
 	fake_cancel_calls++;
 	if(fake_cancel_error_call&&fake_cancel_error_call==fake_cancel_calls)
 		return EIO;
-	return fake_set(opaque,enabled,unix_sec);
+	return fake_set(opaque,enabled,unix_sec,generation,applied);
 }
 
 static const alarmd_backend fake_cancel_backend={
@@ -96,16 +129,22 @@ static const alarmd_backend fake_cancel_backend={
 
 static int32_t rtc_set_alarm(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	fake_rtc*rtc=userdata;
-	int64_t enabled;
+	int64_t enabled,generation=0;
 	(void)bus;
 	if(!ipcbus_view_int(ipcbus_view_get(message->value,"enabled"),&enabled)||
 		(enabled!=0&&enabled!=1))
 		return -EINVAL;
 	ipcbus_view_int(ipcbus_view_get(message->value,"unix_sec"),&rtc->unix_sec);
+	(void)ipcbus_view_int(ipcbus_view_get(message->value,"generation"),&generation);
 	rtc->enabled=enabled;
+	if(generation>0)rtc->generation=(uint64_t)generation;
+	else if(rtc->enabled&&!rtc->generation)rtc->generation=1;
 	ipcbus_writer writer;
 	ipcbus_writer_init(&writer,NULL,0);
-	ipcbus_write_map_begin(&writer);ipcbus_write_map_end(&writer);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"generation");
+	ipcbus_write_int(&writer,(int64_t)rtc->generation);
+	ipcbus_write_map_end(&writer);
 	int32_t r=ipcbus_reply_writer(call,0,&writer);
 	ipcbus_writer_fini(&writer);
 	return r;
@@ -378,6 +417,79 @@ static void test_error_latch(void){
 	check(alarmd_service_destroy(&service)==0,"error latch service closes");
 }
 
+static int alarm_event_for_test(alarmd_service*service,int64_t unix_sec){
+	return alarmd_service_alarm_event(service,unix_sec,service->rtc_generation);
+}
+
+static void test_reprogram_rollback(void){
+	fake_rtc rtc;
+	alarmd_service service;
+	alarmd_service_config config={
+		.path=TEST_VALIDATE_PATH,.backend=&fake_time_backend,.backend_opaque=&rtc
+	};
+	alarmd_alarm alarm;
+	int r;
+	int64_t hardware;
+
+	memset(&rtc,0,sizeof(rtc));
+	memset(&service,0,sizeof(service));
+	alarm=(alarmd_alarm){.unix_sec=time(NULL)+60,.name="rollback-time"};
+	check(alarmd_service_init(&service,&config)==0&&alarmd_service_open(&service)==0&&
+		alarmd_service_set(&service,&alarm)==0,
+		"time-read rollback service arms");
+	hardware=rtc.unix_sec;
+	rtc.time_error=EIO;
+	r=alarmd_service_clock_changed(&service);
+	check(r==EIO&&service.count==1&&service.rtc_armed&&service.rtc_deadline==alarm.unix_sec&&
+		rtc.enabled&&rtc.unix_sec==hardware,
+		"a failed RTC time read keeps the old wake alarm armed");
+	alarmd_service_destroy(&service);
+
+	memset(&rtc,0,sizeof(rtc));
+	memset(&service,0,sizeof(service));
+	alarm=(alarmd_alarm){.unix_sec=time(NULL)+60,.name="rollback-disable"};
+	check(alarmd_service_init(&service,&config)==0&&alarmd_service_open(&service)==0&&
+		alarmd_service_set(&service,&alarm)==0,
+		"disable rollback service arms");
+	hardware=rtc.unix_sec;
+	rtc.disable_error=EIO;
+	r=alarm_event_for_test(&service,hardware);
+	check(r==EIO&&service.count==0&&service.rtc_armed&&
+		rtc.enabled&&rtc.unix_sec==hardware,
+		"a failed disarm keeps the old hardware deadline visible");
+	alarmd_service_destroy(&service);
+
+	memset(&rtc,0,sizeof(rtc));
+	memset(&service,0,sizeof(service));
+	alarm=(alarmd_alarm){.unix_sec=time(NULL)+60,.name="rollback-enable"};
+	check(alarmd_service_init(&service,&config)==0&&alarmd_service_open(&service)==0&&
+		alarmd_service_set(&service,&alarm)==0,
+		"enable rollback service arms");
+	hardware=rtc.unix_sec;
+	rtc.enable_error_once=true;
+	r=alarmd_service_clock_changed(&service);
+	check(r==EIO&&service.count==1&&service.rtc_armed&&service.rtc_deadline==alarm.unix_sec&&
+		rtc.enabled&&rtc.unix_sec==hardware,
+		"a failed rearm restores the previous hardware deadline");
+	alarmd_service_destroy(&service);
+
+	memset(&rtc,0,sizeof(rtc));
+	memset(&service,0,sizeof(service));
+	alarmd_alarm first={.unix_sec=time(NULL)+60,.name="event-first"};
+	alarmd_alarm second={.unix_sec=time(NULL)+120,.name="event-second"};
+	check(alarmd_service_init(&service,&config)==0&&alarmd_service_open(&service)==0&&
+		alarmd_service_set(&service,&first)==0&&alarmd_service_set(&service,&second)==0,
+		"alarm-event rollback service arms");
+	hardware=rtc.unix_sec;
+	rtc.time_error=EIO;
+	r=alarm_event_for_test(&service,hardware);
+	check(r==EIO&&service.count==1&&service.alarms[0].unix_sec==second.unix_sec&&
+		service.rtc_armed&&service.rtc_deadline==first.unix_sec&&
+		rtc.enabled&&rtc.unix_sec==hardware,
+		"an alarm event does not claim a next deadline it could not arm");
+	alarmd_service_destroy(&service);
+}
+
 static void test_clock_realign(void){
 	fake_rtc rtc={0};
 	alarmd_service service={0};
@@ -514,19 +626,22 @@ static void test_rollback_failure_state(void){
 	uint64_t original_id=service.alarms[0].id;
 	rtc.enable_error=EIO;
 	check(alarmd_service_set(&service,&earlier)==EIO&&service.count==1&&
-		service.alarms[0].id==original_id&&!rtc.enabled&&!service.rtc_armed&&
-		!service.rtc_deadline&&alarmd_service_consume_error(&service)==EIO,
-		"failed Set rollback preserves the queue and reports the disarmed RTC");
+		service.alarms[0].id==original_id&&rtc.enabled&&rtc.unix_sec==alarm.unix_sec&&
+		service.rtc_armed&&service.rtc_deadline==alarm.unix_sec&&
+		alarmd_service_consume_error(&service)==EIO,
+		"failed Set rollback preserves the queue and the armed RTC");
 	rtc.enable_error=0;
-	check(alarmd_service_step(&service,0)==0&&rtc.enabled&&rtc.unix_sec==alarm.unix_sec,
-		"idle step repairs a disarmed RTC");
+	check(alarmd_service_step(&service,0)==0&&rtc.enabled&&rtc.unix_sec==alarm.unix_sec&&
+		service.rtc_armed,
+		"idle step keeps the restored RTC armed");
 	alarmd_alarm later={.unix_sec=alarm.unix_sec+30,.name="later"};
 	check(alarmd_service_set(&service,&later)==0,"second rollback alarm is accepted");
 	rtc.enable_error=EIO;
 	check(alarmd_service_cancel(&service,original_id)==EIO&&service.count==2&&
-		service.alarms[0].id==original_id&&!rtc.enabled&&!service.rtc_armed&&
-		!service.rtc_deadline&&alarmd_service_consume_error(&service)==EIO,
-		"failed Cancel rollback restores the queue and reports the disarmed RTC");
+		service.alarms[0].id==original_id&&rtc.enabled&&rtc.unix_sec==alarm.unix_sec&&
+		service.rtc_armed&&service.rtc_deadline==alarm.unix_sec&&
+		alarmd_service_consume_error(&service)==EIO,
+		"failed Cancel rollback restores the queue and the armed RTC");
 	rtc.enable_error=0;
 	check(alarmd_service_cancel(&service,original_id)==0&&service.count==1,
 		"rollback state alarm remains cancellable");
@@ -716,7 +831,9 @@ static void test_rtc_backend(void){
 	};
 	check(alarmd_service_init(&service,&config)==0&&alarmd_service_open(&service)==0,"service initializes");
 	check(!rtc.enabled,"a new boot with no state clears an orphan RTC alarm");
-	check(service.backend&&service.backend->set_alarm(service.backend_opaque,true,4242)==0&&rtc.enabled&&rtc.unix_sec==4242,"RTC set forwards the alarm");
+	uint64_t applied=0;
+	check(service.backend&&service.backend->set_alarm(service.backend_opaque,true,4242,7,&applied)==0&&
+		rtc.enabled&&rtc.unix_sec==4242&&applied==7,"RTC set forwards the alarm");
 	bool enabled=false,pending=false;int64_t unix_sec=0;
 	check(service.backend&&service.backend->read_alarm(service.backend_opaque,&enabled,&pending,&unix_sec)==0&&enabled&&unix_sec==4242,"RTC read returns state");
 	check(alarmd_service_destroy(&service)==0,"service closes after RTC backend");
@@ -910,6 +1027,29 @@ static void delayed_write_alarm(fake_rtc*rtc){
 	ipcbus_writer_fini(&writer);
 }
 
+static void delayed_write_time(fake_rtc*rtc,int64_t offset){
+	ipcbus_writer writer;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"valid");ipcbus_write_bool(&writer,true);
+	ipcbus_write_key(&writer,"unix_sec");
+	ipcbus_write_int(&writer,(int64_t)time(NULL)+offset);
+	ipcbus_write_key(&writer,"nsec");ipcbus_write_int(&writer,0);
+	ipcbus_write_map_end(&writer);
+	(void)ipcbus_property_set_writer(rtc->time_prop,&writer);
+	ipcbus_writer_fini(&writer);
+}
+
+static void delayed_send_changed(fake_rtc*rtc,const char*field){
+	ipcbus_writer writer;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"field");ipcbus_write_string(&writer,field);
+	ipcbus_write_map_end(&writer);
+	(void)ipcbus_send_channel_writer(rtc->changed_events,&writer);
+	ipcbus_writer_fini(&writer);
+}
+
 static void delayed_alarm_event(fake_rtc*rtc,bool hardware){
 	ipcbus_writer writer;
 	ipcbus_writer_init(&writer,NULL,0);
@@ -918,6 +1058,7 @@ static void delayed_alarm_event(fake_rtc*rtc,bool hardware){
 	if(hardware){
 		ipcbus_write_key(&writer,"sequence");ipcbus_write_int(&writer,2);
 		ipcbus_write_key(&writer,"unix_sec");ipcbus_write_int(&writer,rtc->unix_sec);
+		ipcbus_write_key(&writer,"generation");ipcbus_write_int(&writer,rtc->generation);
 	}
 	ipcbus_write_map_end(&writer);
 	(void)ipcbus_send_channel_writer(rtc->alarm_events,&writer);
@@ -928,7 +1069,7 @@ static int delayed_set_alarm(
 	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
 ){
 	fake_rtc*rtc=userdata;
-	int64_t enabled,sec=0;
+	int64_t enabled,sec=0,generation=0;
 	bool have_time;
 	(void)bus;
 	if(!ipcbus_view_int(ipcbus_view_get(message->value,"enabled"),&enabled)||
@@ -936,15 +1077,100 @@ static int delayed_set_alarm(
 	have_time=ipcbus_view_get(message->value,"unix_sec").at!=NULL;
 	if(have_time&&!ipcbus_view_int(ipcbus_view_get(message->value,"unix_sec"),&sec))
 		return -EINVAL;
+	(void)ipcbus_view_int(ipcbus_view_get(message->value,"generation"),&generation);
 	rtc->enabled=enabled!=0;
 	if(rtc->enabled&&have_time)rtc->unix_sec=sec;
-	rtc->pending=rtc->enabled;
+	if(generation>0)rtc->generation=(uint64_t)generation;
+	else if(rtc->enabled&&!rtc->generation)rtc->generation=1;
+	rtc->pending=false;
 	delayed_write_alarm(rtc);
 	delayed_alarm_event(rtc,false);
-	if(rtc->enabled&&!rtc->hardware_sent){
+	if(rtc->enabled&&!rtc->hardware_sent&&rtc->auto_hardware){
 		rtc->hardware_sent=true;
+		rtc->pending=true;
+		delayed_write_alarm(rtc);
 		delayed_alarm_event(rtc,true);
 	}
+	ipcbus_writer writer;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"generation");
+	ipcbus_write_int(&writer,(int64_t)rtc->generation);
+	ipcbus_write_map_end(&writer);
+	int r=ipcbus_reply_writer(call,0,&writer);
+	ipcbus_writer_fini(&writer);
+	return r;
+}
+
+static int delayed_set_time_call(
+	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
+){
+	fake_rtc*rtc=userdata;
+	int64_t offset;
+	(void)bus;
+	if(!ipcbus_view_int(ipcbus_view_get(message->value,"offset"),&offset))
+		return -EINVAL;
+	delayed_write_time(rtc,offset);
+	ipcbus_writer writer;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);ipcbus_write_map_end(&writer);
+	int r=ipcbus_reply_writer(call,0,&writer);
+	ipcbus_writer_fini(&writer);
+	return r;
+}
+
+static int delayed_set_auto_call(
+	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
+){
+	fake_rtc*rtc=userdata;
+	int64_t enabled;
+	(void)bus;
+	if(!ipcbus_view_int(ipcbus_view_get(message->value,"enabled"),&enabled))
+		return -EINVAL;
+	rtc->auto_hardware=enabled!=0;
+	ipcbus_writer writer;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);ipcbus_write_map_end(&writer);
+	int r=ipcbus_reply_writer(call,0,&writer);
+	ipcbus_writer_fini(&writer);
+	return r;
+}
+
+static int delayed_emit_event_call(
+	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
+){
+	fake_rtc*rtc=userdata;
+	ipcbus_view value=message->value;
+	int64_t sec,generation;
+	(void)bus;
+	if(!ipcbus_view_int(ipcbus_view_get(value,"unix_sec"),&sec)||
+		!ipcbus_view_int(ipcbus_view_get(value,"generation"),&generation))
+		return -EINVAL;
+	ipcbus_writer writer;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"field");ipcbus_write_string(&writer,"alarm");
+	ipcbus_write_key(&writer,"sequence");ipcbus_write_int(&writer,3);
+	ipcbus_write_key(&writer,"unix_sec");ipcbus_write_int(&writer,sec);
+	ipcbus_write_key(&writer,"generation");ipcbus_write_int(&writer,generation);
+	ipcbus_write_map_end(&writer);
+	int r=ipcbus_send_channel_writer(rtc->alarm_events,&writer)<0?(errno?:EIO):0;
+	ipcbus_writer_fini(&writer);
+	if(r)return -r;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);ipcbus_write_map_end(&writer);
+	r=ipcbus_reply_writer(call,0,&writer);
+	ipcbus_writer_fini(&writer);
+	return r;
+}
+
+static int delayed_flood_changed_call(
+	int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata
+){
+	fake_rtc*rtc=userdata;
+	(void)bus,(void)message;
+	for(unsigned index=0;index<256;index++)delayed_send_changed(rtc,"alarm");
+	delayed_send_changed(rtc,"time");
 	ipcbus_writer writer;
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);ipcbus_write_map_end(&writer);
@@ -954,7 +1180,7 @@ static int delayed_set_alarm(
 }
 
 static int rtc_delayed_provider(int ready_fd){
-	fake_rtc rtc={0};
+	fake_rtc rtc={.auto_hardware=true};
 	int bus=ipcbus_create();
 	if(bus<0)return 1;
 	ipcbus_value*instance=ipcbus_value_int(1);
@@ -999,6 +1225,18 @@ static int rtc_delayed_provider(int ready_fd){
 	int set_alarm=ipcbus_create_method(
 		bus,TEST_RTC_DELAYED_PATH,"SetAlarm",delayed_set_alarm,&rtc);
 	if(set_alarm<0||ipcbus_chmod(set_alarm,0600)<0)return 2;
+	int set_time=ipcbus_create_method(
+		bus,TEST_RTC_DELAYED_PATH,"SetFakeTime",delayed_set_time_call,&rtc);
+	if(set_time<0||ipcbus_chmod(set_time,0600)<0)return 2;
+	int set_auto=ipcbus_create_method(
+		bus,TEST_RTC_DELAYED_PATH,"SetAutoEvent",delayed_set_auto_call,&rtc);
+	if(set_auto<0||ipcbus_chmod(set_auto,0600)<0)return 2;
+	int emit=ipcbus_create_method(
+		bus,TEST_RTC_DELAYED_PATH,"EmitAlarmEvent",delayed_emit_event_call,&rtc);
+	if(emit<0||ipcbus_chmod(emit,0600)<0)return 2;
+	int flood=ipcbus_create_method(
+		bus,TEST_RTC_DELAYED_PATH,"FloodChanged",delayed_flood_changed_call,&rtc);
+	if(flood<0||ipcbus_chmod(flood,0600)<0)return 2;
 	char byte=0;
 	if(write(ready_fd,&byte,1)!=1)return 5;
 	for(;;)if(ipcbus_poll(bus,100)<0)break;
@@ -1047,6 +1285,116 @@ static void test_delayed_alarm_event(void){
 		!alarmd_backend_rtc_read(service.backend_opaque,&enabled,&pending,&deadline)&&
 		!enabled&&!pending,
 		"the delayed hardware event fires the alarm once and disarms it");
+close:
+	if(watch>=0)ipcbus_close(watch);
+	if(client>=0)ipcbus_destroy(client);
+	alarmd_service_destroy(&service);
+	alarmd_rtc_close(&service);
+	kill(child,SIGKILL);
+	waitpid(child,NULL,0);
+}
+
+static void test_stale_alarm_generation(void){
+	int ready[2];
+	char byte=0;
+	if(pipe(ready)<0){printf("FAIL: stale generation provider pipe\n");failed++;return;}
+	pid_t child=fork();
+	if(child==0){
+		close(ready[0]);
+		int result=rtc_delayed_provider(ready[1]);
+		close(ready[1]);
+		_exit(result);
+	}
+	close(ready[1]);
+	if(!check(child>0&&read(ready[0],&byte,1)==1,
+		"stale generation provider starts")){
+		if(child>0){kill(child,SIGKILL);waitpid(child,NULL,0);}
+		close(ready[0]);
+		return;
+	}
+	close(ready[0]);
+	alarmd_service service={0};
+	alarmd_service_config config={.path=TEST_STALE_SERVICE_PATH};
+	test_events events={0};
+	int client=ipcbus_create(),watch=-1;
+	if(!check(client>=0&&!alarmd_service_init(&service,&config)&&
+		!alarmd_service_open_rtc(&service,TEST_RTC_DELAYED_PATH),
+		"stale generation service opens"))goto close;
+	watch=alarmd_client_watch(client,config.path,test_event,&events);
+	check(!test_method_call(client,TEST_RTC_DELAYED_PATH,"SetAutoEvent",
+		"enabled",0,NULL,0),"disable the automatic test event");
+	alarmd_alarm alarm={.unix_sec=time(NULL)+120,.name="generation"};
+	if(!check(!alarmd_service_set(&service,&alarm)&&service.count==1,
+		"stale generation alarm is armed"))goto close;
+	bool enabled=false,pending=false;
+	int64_t hardware=0;
+	check(!alarmd_backend_rtc_read(service.backend_opaque,&enabled,&pending,&hardware),
+		"stale generation test reads the hardware deadline");
+	check(!test_method_call(client,TEST_RTC_DELAYED_PATH,"EmitAlarmEvent",
+		"unix_sec",hardware,"generation",0),
+		"stale generation event is queued");
+	check(alarmd_backend_rtc_poll(service.backend_opaque)>=0&&
+		ipcbus_poll(client,0)>=0,
+		"stale generation event is dispatched");
+	check(service.count==1&&events.count==0&&service.rtc_armed&&
+		!alarmd_backend_rtc_read(service.backend_opaque,&enabled,&pending,&hardware)&&
+		enabled&&!pending,
+		"a stale alarm generation cannot fire the rearmed alarm");
+close:
+	if(watch>=0)ipcbus_close(watch);
+	if(client>=0)ipcbus_destroy(client);
+	alarmd_service_destroy(&service);
+	alarmd_rtc_close(&service);
+	kill(child,SIGKILL);
+	waitpid(child,NULL,0);
+}
+
+static void test_changed_lost_refresh(void){
+	int ready[2];
+	char byte=0;
+	if(pipe(ready)<0){printf("FAIL: changed lost provider pipe\n");failed++;return;}
+	pid_t child=fork();
+	if(child==0){
+		close(ready[0]);
+		int result=rtc_delayed_provider(ready[1]);
+		close(ready[1]);
+		_exit(result);
+	}
+	close(ready[1]);
+	if(!check(child>0&&read(ready[0],&byte,1)==1,
+		"changed lost provider starts")){
+		if(child>0){kill(child,SIGKILL);waitpid(child,NULL,0);}
+		close(ready[0]);
+		return;
+	}
+	close(ready[0]);
+	alarmd_service service={0};
+	alarmd_service_config config={.path=TEST_LOST_SERVICE_PATH};
+	test_events events={0};
+	int client=ipcbus_create(),watch=-1;
+	if(!check(client>=0&&!alarmd_service_init(&service,&config)&&
+		!alarmd_service_open_rtc(&service,TEST_RTC_DELAYED_PATH),
+		"changed lost service opens"))goto close;
+	watch=alarmd_client_watch(client,config.path,test_event,&events);
+	check(!test_method_call(client,TEST_RTC_DELAYED_PATH,"SetAutoEvent",
+		"enabled",0,NULL,0),"disable the changed-lost automatic event");
+	alarmd_alarm alarm={.unix_sec=time(NULL)+300,.name="lost"};
+	if(!check(!alarmd_service_set(&service,&alarm)&&service.count==1,
+		"changed lost alarm is armed"))goto close;
+	check(!test_method_call(client,TEST_RTC_DELAYED_PATH,"SetFakeTime",
+		"offset",-30,NULL,0),"move the fake RTC one domain");
+	check(!test_method_call(client,TEST_RTC_DELAYED_PATH,"FloodChanged",
+		NULL,0,NULL,0),"overflow the Changed subscription");
+	for(unsigned index=0;index<20;index++)
+		(void)alarmd_backend_rtc_poll(service.backend_opaque);
+	bool enabled=false,pending=false;
+	int64_t hardware=0;
+	check(service.rtc_offset<-20&&service.rtc_armed&&service.count==1&&
+		!alarmd_backend_rtc_read(service.backend_opaque,&enabled,&pending,&hardware)&&
+		enabled&&!pending&&hardware==service.rtc_hw_deadline&&
+		hardware==service.rtc_deadline+service.rtc_offset,
+		"a lost Changed notification refreshes the RTC offset");
+	check(events.count==0,"a lost Changed notification does not fire an alarm");
 close:
 	if(watch>=0)ipcbus_close(watch);
 	if(client>=0)ipcbus_destroy(client);
@@ -1154,6 +1502,27 @@ static int inject_rtc_set_time_error(
 	return r;
 }
 
+static int test_method_call(
+	int bus,const char*path,const char*name,
+	const char*key1,int64_t value1,const char*key2,int64_t value2
+){
+	ipcbus_writer writer;
+	ipcbus_result result={0};
+	int r=0;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	if(key1){ipcbus_write_key(&writer,key1);ipcbus_write_int(&writer,value1);}
+	if(key2){ipcbus_write_key(&writer,key2);ipcbus_write_int(&writer,value2);}
+	ipcbus_write_map_end(&writer);
+	if(writer.error)r=writer.error;
+	else if(ipcbus_call_method_writer(bus,path,name,&writer,&result)<0)
+		r=errno?:EIO;
+	else if(result.status<0)r=-result.status;
+	ipcbus_writer_fini(&writer);
+	ipcbus_result_release(bus,&result);
+	return r;
+}
+
 static void test_rtc_clock_step_failure(void){
 	alarmd_service service;
 	alarmd_service_config config={.path=TEST_RTC_STEP_FAIL_PATH};
@@ -1237,6 +1606,63 @@ close_service:
 	alarmd_rtc_close(&service);
 close_client:
 	ipcbus_destroy(client);
+}
+
+static void run_one_second_failure(time_t delta,const char*message){
+	alarmd_service service={0};
+	alarmd_service_config config={.path=TEST_RTC_STEP_FAIL_PATH};
+	ipcbus_result page={0};
+	int64_t instance=0,deadline=0,before_offset;
+	int client=ipcbus_create(),r;
+	struct timespec original;
+	bool enabled=false,pending=false;
+	char rtc_path[256];
+	if(!check(client>=0&&!clock_gettime(CLOCK_REALTIME,&original),
+		"one-second failure client opens"))goto close_client;
+	ipcbus_set_timeout(client,1000);
+	r=ipcbus_call_method(client,ALARMD_RTC_BUS_PATH,"ListPage",NULL,&page);
+	ipcbus_view entries=ipcbus_view_get(page.value,"entries");
+	const char*path=ipcbus_view_string(ipcbus_view_get(ipcbus_view_at(entries,0),"path"),NULL);
+	bool found=!r&&!page.status&&path&&strlcpy(rtc_path,path,sizeof(rtc_path))<sizeof(rtc_path);
+	ipcbus_result_release(client,&page);
+	if(!check(found,"one-second failure finds a provider"))goto close_client;
+	if(!check(!ipcbus_read_property(client,rtc_path,"Instance",&page)&&
+		ipcbus_view_int(page.value,&instance),"one-second failure reads the instance"))
+		goto close_client;
+	ipcbus_result_release(client,&page);
+	if(!check(!alarmd_service_init(&service,&config)&&
+		!alarmd_service_open_rtc(&service,rtc_path),
+		"one-second failure service opens"))goto close_client;
+	alarmd_alarm alarm={.unix_sec=time(NULL)+300,.name="one-second"};
+	if(!check(!alarmd_service_set(&service,&alarm)&&
+		alarmd_backend_rtc_poll(service.backend_opaque)>=0,
+		"one-second failure alarm is armed"))goto close_service;
+	before_offset=service.rtc_offset;
+	check(!inject_rtc_set_time_error(client,rtc_path,instance,EIO),
+		"one-second failure injects set_time EIO");
+	check(step_realtime(delta)>=0,"one-second failure steps realtime");
+	check(alarmd_backend_rtc_poll(service.backend_opaque)>=0,
+		"one-second failure dispatches the change");
+	check(service.rtc_offset!=before_offset&&service.rtc_armed&&
+		!alarmd_backend_rtc_read(service.backend_opaque,&enabled,&pending,&deadline)&&
+		enabled&&deadline==service.rtc_hw_deadline&&
+		deadline==alarm.unix_sec+service.rtc_offset&&
+		(delta>0?service.rtc_offset<before_offset:service.rtc_offset>before_offset),
+		message);
+	check(alarmd_service_cancel(&service,service.alarms[0].id)==0,
+		"one-second failure disarms the alarm");
+	check(!clock_settime(CLOCK_REALTIME,&original),
+		"one-second failure restores realtime");
+close_service:
+	alarmd_service_destroy(&service);
+	alarmd_rtc_close(&service);
+close_client:
+	ipcbus_destroy(client);
+}
+
+static void test_rtc_one_second_failure(void){
+	run_one_second_failure(1,"a failed +1 second step refreshes the RTC offset");
+	run_one_second_failure(-1,"a failed -1 second step refreshes the RTC offset");
 }
 
 static void test_rtc_clock_step(void){
@@ -1466,6 +1892,7 @@ int alarmd_selftest_main(int argc,char**argv){
 	test_two_alarm_consecutive_ticks();
 	test_event_read_error();
 	test_error_latch();
+	test_reprogram_rollback();
 	test_clock_realign();
 	test_restart_recovery();
 	test_restart_recovery_rtc_rearm();
@@ -1484,7 +1911,10 @@ int alarmd_selftest_main(int argc,char**argv){
 	test_rtc_process();
 	test_rtc_clock_step();
 	test_rtc_clock_step_failure();
+	test_rtc_one_second_failure();
 	test_delayed_alarm_event();
+	test_stale_alarm_generation();
+	test_changed_lost_refresh();
 	printf("alarmd selftest: %u passed, %u failed\n",passed,failed);
 	return failed?1:0;
 }

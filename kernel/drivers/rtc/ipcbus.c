@@ -51,6 +51,10 @@ struct rtc_object{
 	work_struct alarm_work;
 	wake_source*alarm_source;
 	uint64_t alarm_event;
+	spinlock alarm_event_lock;
+	uint64_t alarm_event_generation;
+	int64_t alarm_event_unix_sec;
+	bool alarm_event_have_time;
 };
 
 static mutex rtc_ipcbus_lock=mutex_initiator("rtc-ipcbus");
@@ -194,6 +198,7 @@ struct rtc_event{
 	uint64_t monotonic_ns;
 	int64_t unix_sec;
 	bool have_time;
+	uint64_t generation;
 	const char*field;
 };
 
@@ -216,6 +221,8 @@ static void rtc_publish(struct rtc_object*object,const struct rtc_event*event){
 		ipcbus_write_key(&w,"monotonic_ns");
 		ipcbus_write_int(&w,MIN(event->monotonic_ns,(uint64_t)INT64_MAX));
 		ipcbus_write_key(&w,"field");ipcbus_write_string(&w,event->field);
+		ipcbus_write_key(&w,"generation");
+		ipcbus_write_int(&w,MIN(event->generation,(uint64_t)INT64_MAX));
 		if(event->have_time){
 			ipcbus_write_key(&w,"unix_sec");
 			ipcbus_write_int(&w,event->unix_sec);
@@ -229,21 +236,23 @@ static void rtc_publish(struct rtc_object*object,const struct rtc_event*event){
 
 static void rtc_alarm_work(work_struct*work){
 	struct rtc_object*object=container_of(work,struct rtc_object,alarm_work);
-	uintn_t flags=spinlock_lock_irqsave(&object->ref_lock);
+	uintn_t ref_flags=spinlock_lock_irqsave(&object->ref_lock);
 	wake_source*source=object->alarm_source;
 	uint64_t ticket=object->alarm_event;
 	object->alarm_event=0;
-	spinlock_unlock_irqrestore(&object->ref_lock,flags);
-	rtc_alarm alarm;
+	spinlock_unlock_irqrestore(&object->ref_lock,ref_flags);
 	struct rtc_event event;
+	uintn_t alarm_flags;
 	memzero(&event,sizeof(event));
 	event.sequence=__atomic_add_fetch(&object->sequence,1,__ATOMIC_ACQ_REL);
 	event.monotonic_ns=system_sample_ns();
 	event.field="alarm";
-	if(!rtc_read_alarm(&alarm)){
-		event.unix_sec=MIN((int64_t)alarm.time.tv_sec,(int64_t)INT64_MAX);
-		event.have_time=true;
-	}
+	alarm_flags=spinlock_lock_irqsave(&object->alarm_event_lock);
+	event.generation=object->alarm_event_generation;
+	event.have_time=object->alarm_event_have_time;
+	if(event.have_time)
+		event.unix_sec=MIN(object->alarm_event_unix_sec,(int64_t)INT64_MAX);
+	spinlock_unlock_irqrestore(&object->alarm_event_lock,alarm_flags);
 	rtc_publish(object,&event);
 	wake_source_finish_irq(source,ticket);
 	rtc_object_put(object);
@@ -273,7 +282,7 @@ void rtc_ipcbus_time_notify(device*dev){
 	rtc_object_put(object);
 }
 
-void rtc_ipcbus_alarm_notify(device*dev,wake_source*source,uint64_t event){
+void rtc_ipcbus_alarm_notify_wakeup(device*dev,wake_source*source,uint64_t event){
 	struct rtc_object*object=rtc_object_get();
 	if(!object){wake_source_finish_irq(source,event);return;}
 	uintn_t flags=spinlock_lock_irqsave(&object->ref_lock);
@@ -286,6 +295,22 @@ void rtc_ipcbus_alarm_notify(device*dev,wake_source*source,uint64_t event){
 	spinlock_unlock_irqrestore(&object->ref_lock,flags);
 	if(!available)wake_source_finish_irq(source,event);
 	if(!queued)rtc_object_put(object);
+}
+
+void rtc_ipcbus_alarm_notify(device*dev,uint64_t generation,
+	const timespec*deadline){
+	struct rtc_object*object=rtc_object_get();
+	uintn_t flags;
+	if(!object)return;
+	if(!rtc_same_device(object,dev)){rtc_object_put(object);return;}
+	flags=spinlock_lock_irqsave(&object->alarm_event_lock);
+	object->alarm_event_generation=generation;
+	object->alarm_event_have_time=deadline!=NULL;
+	if(deadline)object->alarm_event_unix_sec=deadline->tv_sec;
+	spinlock_unlock_irqrestore(&object->alarm_event_lock,flags);
+	if(rtc_event_wq&&!queue_work(rtc_event_wq,&object->alarm_work))
+		rtc_object_put(object);
+	else if(!rtc_event_wq)rtc_object_put(object);
 }
 
 static bool rtc_keys_only(ipcbus_view request,const char*const*keys,
@@ -353,14 +378,15 @@ static int rtc_set_time_call(ipcbus_kcall*call,void*priv){
 }
 
 static int rtc_set_alarm_call(ipcbus_kcall*call,void*priv){
-	static const char*const keys[]={"instance","enabled","unix_sec"};
+	static const char*const keys[]={"instance","enabled","unix_sec","generation"};
 	struct rtc_object*object=priv;
 	ipcbus_view request=ipcbus_kcall_request(call);
 	ipcbus_view value;
 	rtc_alarm alarm;
 	rtc_info info;
-	int64_t enabled,sec=0;
+	int64_t enabled,sec=0,generation=0;
 	bool have_time;
+	uint64_t applied=0;
 	int r;
 	if(!rtc_keys_only(request,keys,ARRAY_SIZE(keys)))return -EINVAL;
 	if((r=rtc_check_instance(request,object)))return r;
@@ -372,15 +398,31 @@ static int rtc_set_alarm_call(ipcbus_kcall*call,void*priv){
 		value=ipcbus_view_get(request,"unix_sec");
 		if(!ipcbus_view_int(value,&sec))return -EINVAL;
 	}
+	value=ipcbus_view_get(request,"generation");
+	if(value.at&&(!ipcbus_view_int(value,&generation)||generation<0))
+		return -EINVAL;
 	if(!rtc_same_device(object,rtc_device_get()))return -ENODEV;
 	if(!rtc_info_get(&info)&&!info.can_set_alarm)return -EOPNOTSUPP;
 	memzero(&alarm,sizeof(alarm));
 	alarm.enabled=enabled!=0;
 	alarm.time.tv_sec=(time_t)sec;
 	if((int64_t)alarm.time.tv_sec!=sec)return -ERANGE;
-	if((r=rtc_set_alarm(&alarm)))return -r;
+	if((r=rtc_set_alarm_tagged(&alarm,(uint64_t)generation,&applied)))
+		return -r;
 	rtc_notify(object,"alarm");
-	return rtc_reply_empty(call);
+	ipcbus_writer w;
+	const void*data;
+	size_t length;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"generation");
+	ipcbus_write_int(&w,MIN(applied,(uint64_t)INT64_MAX));
+	ipcbus_write_map_end(&w);
+	r=w.error;
+	if(!r)r=ipcbus_writer_finish(&w,&data,&length);
+	if(!r)r=ipcbus_kcall_reply(call,data,length);
+	ipcbus_writer_fini(&w);
+	return r?-r:0;
 }
 
 #ifdef CONFIG_SELFTEST
@@ -454,6 +496,7 @@ void rtc_ipcbus_register(device*dev){
 	object->generation=1;
 	spinlock_init(&object->ref_lock);
 	object->refs_wait=wait_queue_initiator("rtc-ipcbus-refs");
+	spinlock_init(&object->alarm_event_lock);
 	INIT_WORK(&object->alarm_work,rtc_alarm_work);
 	if(kobject_bus_path(object->path,sizeof(object->path),RTC_BUS_PATH,
 	   dev->id)){r=ENAMETOOLONG;goto fail;}

@@ -50,6 +50,8 @@ extern int rtc_unregister(struct device*dev);
 extern int rtc_read_time(struct timespec*time);
 extern int rtc_set_time(const struct timespec*time);
 extern int rtc_read_alarm(rtc_alarm*alarm);
+extern int rtc_set_alarm_tagged(const rtc_alarm*alarm,uint64_t generation,
+	uint64_t*applied);
 extern int rtc_set_alarm(const rtc_alarm*alarm);
 extern int rtc_alarm_enable(bool enable);
 extern void rtc_alarm_notify(struct device*dev);
@@ -57,7 +59,10 @@ extern void rtc_alarm_notify_wakeup(struct device*dev,struct wake_source*source,
 extern uint64_t rtc_alarm_events(void);
 extern void rtc_ipcbus_register(struct device*dev);
 extern void rtc_ipcbus_unregister(struct device*dev);
-extern void rtc_ipcbus_alarm_notify(struct device*dev,struct wake_source*source,uint64_t event);
+extern void rtc_ipcbus_alarm_notify(struct device*dev,uint64_t generation,
+	const struct timespec*deadline);
+extern void rtc_ipcbus_alarm_notify_wakeup(struct device*dev,
+	struct wake_source*source,uint64_t event);
 extern void rtc_ipcbus_time_notify(struct device*dev);
 #ifdef CONFIG_SELFTEST
 extern int rtc_test_inject_set_time_error(int error);

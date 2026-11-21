@@ -186,7 +186,7 @@ typedef struct rtc_worker{
 
 static int rtc_notify_worker(void*priv){
 	rtc_worker*worker=priv;
-	rtc_ipcbus_alarm_notify(worker->dev,NULL,0);
+	rtc_ipcbus_alarm_notify(worker->dev,0,NULL);
 	complete(&worker->done);
 	return 0;
 }
@@ -271,7 +271,7 @@ static int rtc_selftest(void){
 		completion_init(&race.entered,"rtc-alarm-entered");
 		completion_init(&race.release,"rtc-alarm-release");
 		rtc_ipcbus_test_set_publish_hook(rtc_alarm_publish_hook,&race);
-		rtc_ipcbus_alarm_notify(dev,NULL,0);
+		rtc_ipcbus_alarm_notify(dev,0,NULL);
 		check(!selftest_wait_completion(&race.entered),
 			"RTC alarm publication reaches its worker");
 		complete_all(&race.release);
