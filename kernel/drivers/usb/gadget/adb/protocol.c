@@ -259,7 +259,14 @@ static int adb_handle_open(adb_state *state, uint32_t remote,
 	s->active = true;
 	s->destination = destination;
 #ifndef CONFIG_AUXINSTALL_ENFORCING
-	s->root = state->root && strncmp(destination, "reverse:", 8) &&
+	s->root = state->root && strncmp(destination, "tcp:", 4) &&
+		  strncmp(destination, ADB_LOCAL_ABSTRACT,
+			  sizeof(ADB_LOCAL_ABSTRACT) - 1U) &&
+		  strncmp(destination, ADB_LOCAL_FILESYSTEM,
+			  sizeof(ADB_LOCAL_FILESYSTEM) - 1U) &&
+		  strncmp(destination, ADB_LOCAL_RESERVED,
+			  sizeof(ADB_LOCAL_RESERVED) - 1U) &&
+		  strncmp(destination, "reverse:", 8) &&
 		  strcmp(destination, "root:") && strcmp(destination, "unroot:");
 #endif
 	spinlock_unlock_irqrestore(&state->tx_lock, flags);

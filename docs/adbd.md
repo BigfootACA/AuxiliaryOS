@@ -8,10 +8,12 @@ gain privileges on exec. A local socket sees the effective credentials and
 PID of its device-side caller through `SO_PEERCRED`. A pathname socket and
 ADB file sync use the selected account's filesystem permissions.
 
-On an ordinary image, `adb root` selects root for new shell, exec, sync and
-forward requests on the current authenticated connection. `adb unroot`
-closes streams opened as root and restores the shell account. A new ADB
-connection also starts with the shell account.
+On an ordinary image, `adb root` selects root for new shell, exec and sync
+requests on the current authenticated connection. Local sockets and
+forward or reverse stream workers always use the shell account, even while
+`adb root` is active, so they cannot inherit root-only socket capabilities.
+`adb unroot` closes streams opened as root and restores the shell account. A
+new ADB connection also starts with the shell account.
 
 An image built with `CONFIG_AUXINSTALL_ENFORCING=y` accepts only shell,
 exec, and `localabstract:auxinstall` service requests. The device rejects

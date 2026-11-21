@@ -255,6 +255,7 @@ static int adb_reverse_start_connection(struct adb_reverse_connection *conn,
 		adb_session_stop(session);
 		return ENOMEM;
 	}
+	adb_set_shell_identity(worker);
 	session->worker = worker;
 	r = task_start(worker);
 	if (r) {
@@ -415,6 +416,7 @@ static int adb_reverse_add(struct adb_state *state, const char *device,
 		file_unref(listener);
 		return ENOMEM;
 	}
+	adb_set_shell_identity(worker);
 	rule->worker = worker;
 	mutex_unlock(&state->reverse_lock);
 	r = task_start(worker);

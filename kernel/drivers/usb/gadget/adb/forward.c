@@ -151,6 +151,7 @@ int adb_bridge_stream(adb_session *s, file *stream)
 		r = ENOMEM;
 		goto done;
 	}
+	adb_set_shell_identity(fwd->reader);
 	r = task_start(fwd->reader);
 	if (r) {
 		task_free(fwd->reader);
