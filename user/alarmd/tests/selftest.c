@@ -10,6 +10,7 @@
 #include<sys/wait.h>
 #include<sys/mount.h>
 #include<sys/stat.h>
+#include<sys/timex.h>
 #include<fcntl.h>
 #include<unistd.h>
 
@@ -926,6 +927,114 @@ static void test_rtc_process(void){
 	alarmd_rtc_close(&service);
 }
 
+static void count_time_change(int bus,int subscription,const ipcbus_message*message,void*userdata){
+	unsigned*count=userdata;
+	const char*field=ipcbus_view_string(ipcbus_view_get(message->value,"field"),NULL);
+	(void)bus,(void)subscription;
+	if(message->type==IPCBUS_MSG_EVENT&&field&&!strcmp(field,"time"))(*count)++;
+}
+
+static bool read_rtc_seconds(int bus,const char*path,int64_t*seconds){
+	ipcbus_result result={0};
+	bool valid=false;
+	bool ok=!ipcbus_read_property(bus,path,"Time",&result)&&
+		ipcbus_view_bool(ipcbus_view_get(result.value,"valid"),&valid)&&valid&&
+		ipcbus_view_int(ipcbus_view_get(result.value,"unix_sec"),seconds);
+	ipcbus_result_release(bus,&result);
+	return ok;
+}
+
+static bool rtc_follows_realtime(int bus,const char*path){
+	time_t before=time(NULL);
+	int64_t seconds;
+	return before>=0&&read_rtc_seconds(bus,path,&seconds)&&
+		seconds>=before-1&&seconds<=time(NULL)+1;
+}
+
+static int step_realtime(time_t seconds){
+	struct timex adjust={.modes=ADJ_SETOFFSET,.time.tv_sec=seconds};
+	return clock_adjtime(CLOCK_REALTIME,&adjust);
+}
+
+static void test_rtc_clock_step(void){
+	alarmd_service service;
+	alarmd_service_config config={.path=TEST_VALIDATE_PATH};
+	ipcbus_result page={0};
+	test_events events={0};
+	unsigned changes=0;
+	bool enabled=false,pending=false;
+	int64_t deadline=0,rtc_before,rtc_after;
+	int client=ipcbus_create(),changed=-1,watch=-1;
+	struct timespec original;
+	char rtc_path[256];
+	if(!check(client>=0,"clock step client opens"))return;
+	ipcbus_set_timeout(client,1000);
+	int r=ipcbus_call_method(client,ALARMD_RTC_BUS_PATH,"ListPage",NULL,&page);
+	ipcbus_view entries=ipcbus_view_get(page.value,"entries");
+	const char*path=ipcbus_view_string(ipcbus_view_get(ipcbus_view_at(entries,0),"path"),NULL);
+	bool found=!r&&!page.status&&path&&strlcpy(rtc_path,path,sizeof(rtc_path))<sizeof(rtc_path);
+	ipcbus_result_release(client,&page);
+	if(!check(found&&!clock_gettime(CLOCK_REALTIME,&original),
+		"clock step finds the guest RTC and samples realtime"))goto close_client;
+	if(!check(!alarmd_service_init(&service,&config),"clock step initializes alarmd"))
+		goto close_client;
+	if(!check(!alarmd_service_open_rtc(&service,rtc_path),"clock step opens alarmd against the guest RTC"))
+		goto close_service;
+	changed=ipcbus_subscribe(client,rtc_path,"Changed",count_time_change,&changes);
+	watch=alarmd_client_watch(client,config.path,test_event,&events);
+	if(!check(changed>=0&&watch>=0,"watch RTC clock changes and alarmd events"))goto close_service;
+
+	time_t now=time(NULL);
+	alarmd_alarm first={.unix_sec=now+60,.name="step-due"};
+	alarmd_alarm next={.unix_sec=now+240,.name="step-next"};
+	if(!check(!alarmd_service_set(&service,&first)&&!alarmd_service_set(&service,&next),
+		"queue absolute alarms around the forward step"))goto close_service;
+	/* SetAlarm also queues RTC events. Dispatch those while both alarms are future. */
+	check(alarmd_backend_rtc_poll(service.backend_opaque)>=0&&service.count==2,
+		"dispatch RTC setup events before stepping realtime");
+	uint64_t id=service.alarms[0].id;
+	check(step_realtime(120)>=0&&time(NULL)>=first.unix_sec,
+		"clock_adjtime advances realtime past the first deadline");
+	check(rtc_follows_realtime(client,rtc_path),"a forward ADJ_SETOFFSET synchronizes RTC Time");
+	/* Dispatch only RTC messages here so the regular tick cannot mask a missing signal. */
+	check(alarmd_backend_rtc_poll(service.backend_opaque)>=0&&service.count==1&&
+		service.alarms[0].unix_sec==next.unix_sec&&ipcbus_poll(client,0)>=0&&
+		events.count==1&&events.id==id,
+		"the time step immediately fires the elapsed alarm through alarmd");
+	check(changes==1,"the forward step publishes one RTC time change");
+	check(!alarmd_backend_rtc_read(service.backend_opaque,&enabled,&pending,&deadline)&&
+		enabled&&!pending&&deadline==next.unix_sec,
+		"the RTC is armed for the next absolute deadline");
+
+	check(step_realtime(-120)>=0&&time(NULL)<first.unix_sec,"clock_adjtime steps realtime backward");
+	check(rtc_follows_realtime(client,rtc_path),"a backward ADJ_SETOFFSET synchronizes RTC Time");
+	check(alarmd_backend_rtc_poll(service.backend_opaque)>=0&&ipcbus_poll(client,0)>=0&&
+		changes==2&&events.count==1&&service.count==1&&
+		!alarmd_backend_rtc_read(service.backend_opaque,&enabled,&pending,&deadline)&&
+		enabled&&!pending&&deadline==next.unix_sec,
+		"the backward step notifies alarmd and preserves the next deadline");
+
+	while(service.count)
+		if(!check(!alarmd_service_cancel(&service,service.alarms[0].id),
+			"cancel an alarm left by the clock step test"))break;
+	/* The guest PL031 cannot store a negative time. Realtime still steps. */
+	bool sampled=read_rtc_seconds(client,rtc_path,&rtc_before);
+	unsigned previous_changes=changes;
+	check(step_realtime(-time(NULL)-120)>=0&&time(NULL)<0,
+		"clock_adjtime applies the step even when the RTC rejects it");
+	check(sampled&&read_rtc_seconds(client,rtc_path,&rtc_after)&&rtc_after>=rtc_before&&
+		ipcbus_poll(client,0)>=0&&changes==previous_changes+1,
+		"an RTC write failure still publishes the realtime change");
+	check(!clock_settime(CLOCK_REALTIME,&original),"restore the guest clock after testing steps");
+close_service:
+	if(watch>=0)ipcbus_close(watch);
+	if(changed>=0)ipcbus_close(changed);
+	alarmd_service_destroy(&service);
+	alarmd_rtc_close(&service);
+close_client:
+	ipcbus_destroy(client);
+}
+
 static void test_inactive_future_alarm(void){
 	fake_rtc rtc={0};
 	alarmd_service service={0};
@@ -1089,6 +1198,7 @@ int alarmd_selftest_main(int argc,char**argv){
 	test_startup_pipe();
 	test_inactive_future_alarm();
 	test_rtc_process();
+	test_rtc_clock_step();
 	printf("alarmd selftest: %u passed, %u failed\n",passed,failed);
 	return failed?1:0;
 }

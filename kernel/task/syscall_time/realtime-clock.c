@@ -20,6 +20,7 @@
 #include<kernel/core/initdata.h>
 #include<kernel/task/syscall.h>
 #include<kernel/security/security.h>
+#include<kernel/task/sync.h>
 #include<kernel/time/timer.h>
 #include<kernel/time/rtc.h>
 #include<kernel/core/spinlock.h>
@@ -63,6 +64,8 @@ typedef struct realtime_clock_state{
 }realtime_clock_state;
 
 static spinlock realtime_lock=spinlock_initiator;
+/* Serialize steps through the RTC write, which may sleep. */
+static mutex realtime_step_lock=mutex_initiator("realtime-step");
 static struct timezone realtime_timezone;
 #ifdef CONFIG_FULL_SELFTEST
 static void(*realtime_ensure_hook)(void*);
@@ -259,6 +262,15 @@ int kernel_clock_gettime(clockid_t clock,timespec*result){
 	}
 }
 
+static void realtime_sync_rtc(const timespec*value){
+	/* The system clock has already changed, even if the RTC write fails. */
+	int r=rtc_set_time(value);
+	if(!r)return;
+	rtc_ipcbus_time_notify(NULL);
+	if(r!=ENODEV&&r!=ENOTSUP)
+		log_warn("cannot store the time in the real-time clock: %s",strerror(r));
+}
+
 int syscall_time_set(const timespec*value){
 	uint64_t frequency;
 	int r;
@@ -266,6 +278,7 @@ int syscall_time_set(const timespec*value){
 	if((r=security_settime()))return r;
 	frequency=timer_read_freq();
 	if(unlikely(!frequency))RET(ENODEV);
+	mutex_lock_uninterruptible(&realtime_step_lock);
 	spinlock_lock(&realtime_lock);
 	realtime.base=*value;
 	realtime.anchor_tick=timer_read_tick();
@@ -274,10 +287,8 @@ int syscall_time_set(const timespec*value){
 	realtime.anchored=true;
 	realtime.source=REALTIME_SOURCE_USER;
 	spinlock_unlock(&realtime_lock);
-	/* The clock is set either way; the RTC keeps it for the next boot. */
-	r=rtc_set_time(value);
-	if(r)rtc_ipcbus_time_notify(NULL);
-	if(r&&r!=ENODEV&&r!=ENOTSUP)log_warn("cannot store the time in the real-time clock: %s",strerror(r));
+	realtime_sync_rtc(value);
+	mutex_unlock(&realtime_step_lock);
 	return 0;
 }
 
@@ -419,7 +430,7 @@ static void realtime_fill_request_locked(
 int syscall_time_adjust(time_discipline_request*request){
 	uint32_t modes;
 	uint64_t now;
-	bool nano;
+	bool nano,step;
 	int r,state;
 	int64_t offset_ns=0,legacy_offset=0;
 	timespec current;
@@ -427,10 +438,13 @@ int syscall_time_adjust(time_discipline_request*request){
 	if(request->modes&&(r=security_settime()))return -r;
 	if((r=realtime_ensure())!=0)return -r;
 	modes=request->modes;
+	step=has_bit(modes,ADJ_SETOFFSET);
+	if(step)mutex_lock_uninterruptible(&realtime_step_lock);
 	spinlock_lock(&realtime_lock);
 	nano=(modes&ADJ_NANO)?true:(modes&ADJ_MICRO)?false:realtime.nanoseconds;
 	if((r=realtime_validate_request(request,nano))!=0){
 		spinlock_unlock(&realtime_lock);
+		if(step)mutex_unlock(&realtime_step_lock);
 		return -r;
 	}
 	now=timer_read_tick();
@@ -467,7 +481,7 @@ int syscall_time_adjust(time_discipline_request*request){
 			realtime.phase_ns=offset_ns;
 			realtime.source=REALTIME_SOURCE_NTP;
 		}
-		if(modes&ADJ_SETOFFSET){
+		if(step){
 			bool setoffset_nanoseconds=has_bit(modes,ADJ_NANO);
 			offset_ns=request->time_sec*(int64_t)NSEC_PER_SEC+
 				request->time_subsec*(setoffset_nanoseconds?1:(int64_t)NSEC_PER_USEC);
@@ -480,6 +494,10 @@ int syscall_time_adjust(time_discipline_request*request){
 	if(modes==ADJ_OFFSET_SINGLESHOT||modes==ADJ_OFFSET_SS_READ)request->offset=legacy_offset;
 	state=realtime_state_code(realtime.status);
 	spinlock_unlock(&realtime_lock);
+	if(step){
+		realtime_sync_rtc(&current);
+		mutex_unlock(&realtime_step_lock);
+	}
 	return state;
 }
 
