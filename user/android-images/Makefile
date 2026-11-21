@@ -12,5 +12,6 @@ target-user += $(O)/user/libandroidimg.stripped.so $(O)/user/android-images.stri
 
 target-user-android-images-selftest += $(android-images-dir)/tests/rollback-selftest.c.o
 $(O)/user/android-images-selftest.elf: $(target-user-android-images-selftest) $(O)/user/libandroidimg.so
+target-user += $(O)/user/android-images-selftest.stripped.elf
 android-images-selftest: $(O)/user/android-images-selftest.elf
 .PHONY: android-images-selftest

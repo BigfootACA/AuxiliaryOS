@@ -59,6 +59,7 @@ test-programs += partmgr-selftest
 test-programs += libinstall-selftest
 test-programs += bootctrl-selftest
 test-programs += auxslot-selftest
+test-programs += android-images-selftest
 test-applets := apphost-input app-launcher-selftest assistive-selftest \
 	abootimg-selftest acpi-selftest adb-peer-test auxinstall-selftest boot-linux-selftest \
 	clipboard-selftest pointer-test-selftest \
