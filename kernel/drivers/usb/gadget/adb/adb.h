@@ -32,7 +32,6 @@
 #define ADB_MAX_REVERSE_CONNECTIONS 8U
 #define ADB_SOCKET_NAME_SIZE (UNIX_PATH_MAX - 1U)
 #define ADB_REVERSE_SPEC_SIZE 128U
-#define ADB_REVERSE_POLL_MS 20U
 #define ADB_WORKER_JOIN_MS 5000U
 #define ADB_LOCAL_ABSTRACT "localabstract:"
 #define ADB_LOCAL_FILESYSTEM "localfilesystem:"
@@ -83,6 +82,7 @@ struct adb_state;
 struct adb_reverse_rule {
 	struct adb_state *state;
 	struct file *listener;
+	struct file *shutdown_event;
 	task *worker;
 	char device[ADB_REVERSE_SPEC_SIZE];
 	char host[ADB_REVERSE_SPEC_SIZE];

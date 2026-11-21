@@ -9,7 +9,9 @@
 #include <kernel/core/log.h>
 #include <kernel/fs/filesystem.h>
 #include <kernel/net/socket.h>
+#include <kernel/task/eventfd.h>
 #include <kernel/task/handoff.h>
+#include <kernel/task/poll.h>
 #include <kernel/time/timer.h>
 #include <netinet/in.h>
 #include <poll.h>
@@ -282,6 +284,124 @@ static int adb_reverse_start_connection(struct adb_reverse_connection *conn,
 	return 0;
 }
 
+static void adb_reverse_poll_release(poll_table *table)
+{
+	if (!table)
+		return;
+	poll_table_release(table);
+	free(table->queues);
+	free(table->owners);
+	free(table->owner_get);
+	free(table->owner_put);
+	free(table->generations);
+	free(table->keys);
+	free(table->exclusive);
+	memzero(table, sizeof(*table));
+}
+
+static int adb_reverse_poll_init(poll_table *table)
+{
+	const size_t capacity = 8;
+
+	memzero(table, sizeof(*table));
+	table->queues = zalloc(capacity * sizeof(*table->queues));
+	table->owners = zalloc(capacity * sizeof(*table->owners));
+	table->owner_get = zalloc(capacity * sizeof(*table->owner_get));
+	table->owner_put = zalloc(capacity * sizeof(*table->owner_put));
+	table->generations = zalloc(capacity * sizeof(*table->generations));
+	table->keys = zalloc(capacity * sizeof(*table->keys));
+	table->exclusive = zalloc(capacity * sizeof(*table->exclusive));
+	table->capacity = capacity;
+	table->growable = true;
+	if (!table->queues || !table->owners || !table->owner_get ||
+	    !table->owner_put || !table->generations || !table->keys ||
+	    !table->exclusive) {
+		adb_reverse_poll_release(table);
+		return ENOMEM;
+	}
+	return 0;
+}
+
+static int adb_reverse_wait_listener(file *listener, file *shutdown_event)
+{
+	const uint32_t listener_ready = POLLIN | POLLERR | POLLHUP | POLLNVAL;
+	const uint32_t shutdown_ready = POLLIN | POLLERR | POLLHUP | POLLNVAL;
+	wait_queue_entry *entries = NULL;
+	size_t entries_capacity = 0;
+	poll_table table, verify;
+	int r;
+
+	for (;;) {
+		uint32_t events;
+
+		if ((r = adb_reverse_poll_init(&table)))
+			break;
+		events = file_poll(listener, &table);
+		events |= file_poll(shutdown_event, &table) & shutdown_ready;
+		if (events & listener_ready) {
+			r = 0;
+			adb_reverse_poll_release(&table);
+			break;
+		}
+		if (table.error) {
+			r = table.error;
+			adb_reverse_poll_release(&table);
+			break;
+		}
+		if (!table.count) {
+			r = EIO;
+			adb_reverse_poll_release(&table);
+			break;
+		}
+		if (table.count > entries_capacity) {
+			wait_queue_entry *grown = realloc(
+				entries, table.capacity * sizeof(*entries));
+			if (!grown) {
+				r = ENOMEM;
+				adb_reverse_poll_release(&table);
+				break;
+			}
+			entries = grown;
+			entries_capacity = table.capacity;
+		}
+		r = wait_queue_prepare_many(entries, table.queues, table.count,
+					    0, false);
+		if (r) {
+			adb_reverse_poll_release(&table);
+			break;
+		}
+		if ((r = adb_reverse_poll_init(&verify))) {
+			wait_queue_cancel_prepared();
+			adb_reverse_poll_release(&table);
+			break;
+		}
+		events = file_poll(listener, &verify);
+		events |= file_poll(shutdown_event, &verify) & shutdown_ready;
+		bool ready = events & listener_ready;
+		bool changed = poll_table_sources_changed(&table) ||
+			       !poll_table_same_sources(&table, &verify);
+		if (ready || verify.error || changed) {
+			wait_queue_cancel_prepared();
+			if (ready)
+				r = 0;
+			else if (verify.error)
+				r = verify.error;
+			adb_reverse_poll_release(&verify);
+			adb_reverse_poll_release(&table);
+			if (ready || r)
+				break;
+			continue;
+		}
+		adb_reverse_poll_release(&verify);
+		r = wait_queue_sleep_prepared();
+		adb_reverse_poll_release(&table);
+		if (r)
+			break;
+	}
+	free(entries);
+	return r;
+}
+
 static int adb_reverse_listener_worker(void *argument)
 {
 	struct adb_reverse_rule *rule = argument;
@@ -303,11 +423,10 @@ static int adb_reverse_listener_worker(void *argument)
 			r = socket_accept(socket_from_file(rule->listener),
 					  SOCK_NONBLOCK, NULL, &stream);
 		if (r == EAGAIN) {
-			uint32_t events = file_poll(rule->listener, NULL);
-
-			if (!(events & (POLLIN | POLLERR | POLLHUP)))
-				task_msleep(ADB_REVERSE_POLL_MS);
-			continue;
+			r = adb_reverse_wait_listener(rule->listener,
+						     rule->shutdown_event);
+			if (!r || r == EINTR)
+				continue;
 		}
 		if (r) {
 			file *listener = NULL;
@@ -364,6 +483,7 @@ static int adb_reverse_listener_worker(void *argument)
 static void adb_reverse_stop_rule(struct adb_reverse_rule *rule)
 {
 	file *listener;
+	file *shutdown_event;
 	task *worker;
 
 	if (!rule || !rule->state)
@@ -375,8 +495,13 @@ static void adb_reverse_stop_rule(struct adb_reverse_rule *rule)
 	}
 	rule->active = false;
 	listener = file_ref(rule->listener);
+	shutdown_event = file_ref(rule->shutdown_event);
 	worker = rule->worker;
 	mutex_unlock(&rule->state->reverse_lock);
+	if (shutdown_event) {
+		(void)eventfd_signal(shutdown_event, 1);
+		file_unref(shutdown_event);
+	}
 	if (listener) {
 		(void)socket_shutdown(socket_from_file(listener), SHUT_RDWR);
 		file_unref(listener);
@@ -386,7 +511,9 @@ static void adb_reverse_stop_rule(struct adb_reverse_rule *rule)
 		return;
 	(void)mutex_lock_uninterruptible(&rule->state->reverse_lock);
 	file_unref(rule->listener);
+	file_unref(rule->shutdown_event);
 	rule->listener = NULL;
+	rule->shutdown_event = NULL;
 	rule->worker = NULL;
 	rule->device[0] = 0;
 	rule->host[0] = 0;
@@ -397,6 +524,7 @@ static int adb_reverse_add(struct adb_state *state, const char *device,
 				   const char *host, bool norebind)
 {
 	struct adb_reverse_rule *existing = NULL, *rule = NULL;
+	file *shutdown_event = NULL;
 	file *listener = NULL;
 	task *worker;
 	int r;
@@ -425,6 +553,11 @@ static int adb_reverse_add(struct adb_state *state, const char *device,
 	r = adb_reverse_make_listener(device, &listener);
 	if (r)
 		return r;
+	shutdown_event = eventfd_file_new(0);
+	if (!shutdown_event) {
+		file_unref(listener);
+		return ENOMEM;
+	}
 	(void)mutex_lock_uninterruptible(&state->reverse_lock);
 	for (unsigned int i = 0; i < ADB_MAX_REVERSE_RULES; i++) {
 		if (!state->reverse_rules[i].active &&
@@ -436,6 +569,7 @@ static int adb_reverse_add(struct adb_state *state, const char *device,
 	}
 	if (!rule) {
 		mutex_unlock(&state->reverse_lock);
+		file_unref(shutdown_event);
 		file_unref(listener);
 		return ENOSPC;
 	}
@@ -443,6 +577,7 @@ static int adb_reverse_add(struct adb_state *state, const char *device,
 	memcpy(rule->device, device, strlen(device) + 1U);
 	memcpy(rule->host, host, strlen(host) + 1U);
 	rule->listener = listener;
+	rule->shutdown_event = shutdown_event;
 	rule->active = true;
 	worker = task_create_kernel_ex("adbd-reverse-listener",
 					       adb_reverse_listener_worker, rule,
@@ -450,7 +585,9 @@ static int adb_reverse_add(struct adb_state *state, const char *device,
 	if (!worker) {
 		rule->active = false;
 		rule->listener = NULL;
+		rule->shutdown_event = NULL;
 		mutex_unlock(&state->reverse_lock);
+		file_unref(shutdown_event);
 		file_unref(listener);
 		return ENOMEM;
 	}
@@ -464,9 +601,11 @@ static int adb_reverse_add(struct adb_state *state, const char *device,
 		rule->worker = NULL;
 		mutex_unlock(&state->reverse_lock);
 		task_free(worker);
+		file_unref(shutdown_event);
 		file_unref(listener);
 		(void)mutex_lock_uninterruptible(&state->reverse_lock);
 		rule->listener = NULL;
+		rule->shutdown_event = NULL;
 		mutex_unlock(&state->reverse_lock);
 	}
 	return r;
