@@ -293,6 +293,10 @@ void test_usb_adb_protocol(void)
 	      "reverse accepts a full socket name independently of the spec limit");
 	check(!adb_reverse_test_accept_error(state),
 	      "a reverse accept error disables its rule");
+	check(!adb_reverse_test_idle_cpu(state),
+	      "an idle reverse listener waits instead of spinning");
+	check(!adb_forward_test_timeout_cleanup(),
+	      "a join timeout releases bridge streams and buffers");
 	state->connected = false;
 	check(!adb_auth_challenge(state) && state->challenge_pending &&
 		      state->tx_count == 1 &&

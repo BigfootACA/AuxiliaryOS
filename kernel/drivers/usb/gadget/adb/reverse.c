@@ -695,4 +695,30 @@ int adb_reverse_test_accept_error(adb_state *state)
 	adb_reverse_stop_rule(adb_reverse_test_find(state, device));
 	return disabled ? 0 : ETIMEDOUT;
 }
+
+int adb_reverse_test_idle_cpu(adb_state *state)
+{
+	static const char device[] = "localabstract:adb-idle-cpu";
+	struct adb_reverse_rule *rule;
+	uint64_t before, after;
+	task *worker;
+	int r;
+
+	r = adb_reverse_add(state, device, "tcp:1", false);
+	if (r)
+		return r;
+	rule = adb_reverse_test_find(state, device);
+	worker = rule ? rule->worker : NULL;
+	if (!worker) {
+		r = EIO;
+		goto out;
+	}
+	before = task_runtime_milliseconds(worker);
+	task_msleep(400);
+	after = task_runtime_milliseconds(worker);
+	r = after - before > 100U ? EBUSY : 0;
+out:
+	adb_reverse_stop_rule(rule);
+	return r;
+}
 #endif

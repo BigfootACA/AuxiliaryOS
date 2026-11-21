@@ -179,6 +179,9 @@ struct adb_state {
 	bool root;
 #endif
 	bool worker_timeout;
+#ifdef CONFIG_SELFTEST
+	unsigned int forward_count;
+#endif
 	/* After a protocol error only a CNXN header is accepted. */
 	bool resync;
 	/* The OUT request is owned by the controller until it completes. */
@@ -248,7 +251,9 @@ bool adb_worker_join(adb_state *state, task *worker, const char *name);
 void adb_reverse_init(adb_state *state);
 int adb_reverse_reset(adb_state *state);
 #ifdef CONFIG_SELFTEST
+int adb_forward_test_timeout_cleanup(void);
 int adb_reverse_test_accept_error(adb_state *state);
+int adb_reverse_test_idle_cpu(adb_state *state);
 int adb_reverse_test_spec_limits(adb_state *state);
 #endif
 int adb_bridge_stream(adb_session *session, struct file *stream);

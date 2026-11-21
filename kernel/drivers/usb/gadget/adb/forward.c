@@ -20,6 +20,19 @@ struct adb_forward {
 	bool done;
 };
 
+#ifdef CONFIG_SELFTEST
+static unsigned int adb_forward_test_hold_ms;
+
+static void adb_forward_test_hold(void)
+{
+	unsigned int ms = __atomic_exchange_n(&adb_forward_test_hold_ms, 0,
+					      __ATOMIC_ACQ_REL);
+
+	if (ms)
+		task_msleep(ms);
+}
+#endif
+
 static int adb_forward_transfer(adb_session *s, file *stream, const void *data,
 				size_t length)
 {
@@ -116,6 +129,9 @@ static int adb_forward_reader(void *argument)
 	struct adb_forward *fwd = argument;
 	adb_session *s = fwd->session;
 
+#ifdef CONFIG_SELFTEST
+	adb_forward_test_hold();
+#endif
 	while (!adb_session_stopped(s) &&
 	       !__atomic_load_n(&fwd->done, __ATOMIC_ACQUIRE)) {
 		size_t got = 0;
@@ -203,13 +219,16 @@ int adb_bridge_stream(adb_session *s, file *stream)
 {
 	struct adb_forward *fwd;
 	socket *sock;
-	int r;
+	int r = ESHUTDOWN;
 
 	if (!s || !stream)
 		return EINVAL;
 	fwd = zalloc(sizeof(*fwd));
 	if (!fwd)
 		return ENOMEM;
+#ifdef CONFIG_SELFTEST
+	__atomic_add_fetch(&s->state->forward_count, 1, __ATOMIC_ACQ_REL);
+#endif
 	fwd->session = s;
 	fwd->stream = file_ref(stream);
 	sock = socket_from_file(stream);
@@ -255,7 +274,48 @@ int adb_bridge_stream(adb_session *s, file *stream)
 done:
 	if (fwd->reader && !adb_worker_join(s->state, fwd->reader, "adbd-fwd-rx"))
 		return ETIMEDOUT;
+#ifdef CONFIG_SELFTEST
+	__atomic_sub_fetch(&s->state->forward_count, 1, __ATOMIC_ACQ_REL);
+#endif
 	file_unref(fwd->stream);
 	free(fwd);
 	return r;
 }
+
+#ifdef CONFIG_SELFTEST
+int adb_forward_test_timeout_cleanup(void)
+{
+	adb_state *state = zalloc(sizeof(*state));
+	adb_session session = { .stopped = true };
+	file *first = NULL, *second = NULL;
+	int r, result = EIO;
+
+	if (!state)
+		return ENOMEM;
+	spinlock_init(&state->tx_lock);
+	state->changed = (wait_queue)wait_queue_initiator("adbd-fwd-test");
+	state->configured = state->connected = true;
+	session.state = state;
+	r = socket_pair_files(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, &first,
+			      &second);
+	if (r)
+		goto out;
+	__atomic_store_n(&adb_forward_test_hold_ms,
+			 ADB_WORKER_JOIN_MS + 1000U, __ATOMIC_RELEASE);
+	r = adb_bridge_stream(&session, first);
+	if (r != ETIMEDOUT)
+		goto out;
+	for (unsigned int i = 0; i < 300U; i++) {
+		if (!__atomic_load_n(&state->forward_count, __ATOMIC_ACQUIRE))
+			break;
+		task_msleep(10);
+	}
+	result = __atomic_load_n(&state->forward_count, __ATOMIC_ACQUIRE) ?
+			 ETIMEDOUT : 0;
+out:
+	file_unref(first);
+	file_unref(second);
+	free(state);
+	return result;
+}
+#endif
