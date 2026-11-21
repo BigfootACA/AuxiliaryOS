@@ -102,7 +102,6 @@ def check_services(guest, svc, enforcing):
     try:
         check_ids(svc, 2000)
         print("PASS ADB shell_v2 and exec use the shell UID and GID", flush=True)
-
         guest.command("echo private >/tmp/adb-root-only && chmod 600 /tmp/adb-root-only")
         result = shell_v2(svc.service(
             "shell,v2,raw:cat /tmp/adb-root-only", keep=True))
@@ -129,6 +128,10 @@ def check_services(guest, svc, enforcing):
             f"exec:{command} 2>/dev/null && echo readable || echo blocked", keep=True)
         assert result == b"blocked\n", result
         print("PASS shell_v2 and exec cannot read root:root 0400 report.key", flush=True)
+
+        if not enforcing:
+            check_shell_sockets(guest, svc)
+            check_root(guest, svc, report_key)
 
         result = shell_v2(svc.service("shell,v2,raw:adb-peer-test check-ids", keep=True))
         assert result == (b"2000 2000 1\n", b"", 0), result
@@ -164,8 +167,6 @@ def check_services(guest, svc, enforcing):
             print("PASS enforcing rejects direct privileged and unlisted services",
                   flush=True)
         else:
-            check_shell_sockets(guest, svc)
-            check_root(guest, svc, report_key)
             svc.open("sync:")
             path = report_key.encode()
             svc.write(struct.pack("<4sI", b"RECV", len(path)) + path)
