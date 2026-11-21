@@ -510,8 +510,11 @@ def main():
         forward = None
         print("PASS ADB forward to a local TCP echo service", flush=True)
 
+        guest.command(
+            "nc -ll -p 23460 -e /bin/cat >/var/adb-forward-localhost.log 2>&1 &")
+        wait_port(guest, 23460, "localhost echo service")
         forward = Forward(host, port, guest)
-        forward.open("tcp:localhost:23456")
+        forward.open("tcp:localhost:23460")
         forward.write(b"explicit address\n")
         assert forward.read(17) == b"explicit address\n"
         forward.close()
