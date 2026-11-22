@@ -1,339 +1,419 @@
-#include<defines.h>
-#include<errno.h>
-#include<poll.h>
-#include<stddef.h>
-#include<stdint.h>
-#include<stdlib.h>
-#include<string.h>
-#include<stdio.h>
-#include<sys/stat.h>
-#include<kernel/task/task.h>
-#include<kernel/task/task-api.h>
-#include<kernel/time/timer.h>
-#include<kernel/fs/filesystem.h>
-#include<kernel/mm/vma.h>
-#include<kernel/task/signal.h>
-#include<kernel/tty/tty.h>
+// SPDX-License-Identifier: LGPL-3.0-or-later
+#include <defines.h>
+#include <errno.h>
+#include <poll.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdio.h>
+#include <sys/stat.h>
+#include <kernel/task/task.h>
+#include <kernel/task/task-api.h>
+#include <kernel/time/timer.h>
+#include <kernel/fs/filesystem.h>
+#include <kernel/mm/vma.h>
+#include <kernel/task/signal.h>
+#include <kernel/tty/tty.h>
 #include "../../../tty/pty/pty-private.h"
 
-typedef struct pty_writer{
-	file*fo;
-	const uint8_t*data;
+struct pty_writer {
+	file *fo;
+	const uint8_t *data;
 	size_t length;
 	size_t written;
 	int result;
-}pty_writer;
+};
 
-static int pty_writer_task(void*argument){
-	pty_writer*writer=argument;
-	writer->result=file_write(
-		writer->fo,writer->data,writer->length,&writer->written
-	);
+static int pty_writer_task(void *argument)
+{
+	struct pty_writer *writer = argument;
+
+	writer->result = file_write(writer->fo, writer->data, writer->length,
+				    &writer->written);
 	return 0;
 }
 
-static int pty_join(task*task,int*code){
+static int pty_join(task *task, int *code)
+{
 	int r;
-	do r=task_join(task,code);while(r==EINTR);
+	do
+		r = task_join(task, code);
+	while (r == EINTR);
 	return r;
 }
 
-static task* pty_start(
-	const char*name,int(*entry)(void*),pty_writer*writer,int priority
-){
-	task*worker=task_create_kernel_ex(name,entry,writer,priority,false);
-	if(!worker)return NULL;
-	worker->signals=signal_state_new();
-	if(!worker->signals||task_start(worker)!=0){
+static task *pty_start(const char *name, int (*entry)(void *),
+		       struct pty_writer *writer, int priority)
+{
+	task *worker =
+		task_create_kernel_ex(name, entry, writer, priority, false);
+	if (!worker)
+		return NULL;
+	worker->signals = signal_state_new();
+	if (!worker->signals || task_start(worker) != 0) {
 		task_free(worker);
 		return NULL;
 	}
 	return worker;
 }
 
-static bool pty_finished(task*worker){
+static bool pty_finished(task *worker)
+{
 	bool done;
 	sched_lock_acquire();
-	done=worker->state==TASK_ZOMBIE&&!worker->oncpu;
+	done = worker->state == TASK_ZOMBIE && !worker->oncpu;
 	sched_lock_release();
 	return done;
 }
 
-static bool pty_release(task**worker,int*code){
-	task*task;
+static bool pty_wait_space(task *worker, pty_pair *p)
+{
+	unsigned int i;
+
+	for (i = 0; i < 5000 && !pty_finished(worker); i++) {
+		task_msleep(1);
+		if (worker->waiting == &p->output_space_wait)
+			return true;
+	}
+	return worker->waiting == &p->output_space_wait;
+}
+
+static bool pty_release(task **worker, int *code)
+{
+	task *task;
 	bool joined;
-	if(!worker||!(task=*worker))return true;
-	if(!pty_finished(task))signal_send(task,SIGKILL,SI_KERNEL,0);
-	joined=pty_join(task,code)==0;
-	if(joined)*worker=NULL;
+
+	if (!worker || !*worker)
+		return true;
+	task = *worker;
+	if (!pty_finished(task))
+		signal_send(task, SIGKILL, SI_KERNEL, 0);
+	joined = pty_join(task, code) == 0;
+	if (joined)
+		*worker = NULL;
 	return joined;
 }
 
-static int pty_user_write_task(void*argument){
-	pty_writer*writer=argument;
-	mm_struct*mm=mm_new();
-	uintn_t address=0x3d000000;
-	if(!mm||mm_map_area(mm,address,writer->length,VM_READ|VM_WRITE,
-			    VM_PRIVATE|VM_ANON,NULL,0)!=0){
-		writer->result=ENOMEM;
+static int pty_user_write_task(void *argument)
+{
+	struct pty_writer *writer = argument;
+	mm_struct *mm = mm_new();
+	uintn_t address = 0x3d000000;
+
+	if (!mm || mm_map_area(mm, address, writer->length, VM_READ | VM_WRITE,
+			       VM_PRIVATE | VM_ANON, NULL, 0) != 0) {
+		writer->result = ENOMEM;
 		mm_unref(mm);
 		return 0;
 	}
-	if(mm_write_user(mm,address,writer->data,writer->length)==0)
-		writer->result=pty_slave_write_user(
-			writer->fo,mm,address,writer->length,&writer->written
-		);
-	else writer->result=EFAULT;
+	if (mm_write_user(mm, address, writer->data, writer->length) == 0)
+		writer->result = pty_slave_write_user(writer->fo, mm, address,
+						      writer->length,
+						      &writer->written);
+	else
+		writer->result = EFAULT;
 	mm_unref(mm);
 	return 0;
 }
 
-static int pty_user_flood_task(void*argument){
-	pty_writer*writer=argument;
-	mm_struct*mm=mm_new();
-	uintn_t address=0x3d010000;
-	if(!mm||mm_map_area(mm,address,writer->length,VM_READ|VM_WRITE,
-			    VM_PRIVATE|VM_ANON,NULL,0)!=0){
-		writer->result=ENOMEM;
+static int pty_user_flood_task(void *argument)
+{
+	struct pty_writer *writer = argument;
+	mm_struct *mm = mm_new();
+	uintn_t address = 0x3d010000;
+
+	if (!mm || mm_map_area(mm, address, writer->length, VM_READ | VM_WRITE,
+			       VM_PRIVATE | VM_ANON, NULL, 0) != 0) {
+		writer->result = ENOMEM;
 		mm_unref(mm);
 		return 0;
 	}
-	if(mm_write_user(mm,address,writer->data,writer->length)==0)
-		writer->result=pty_slave_write_user(
-			writer->fo,mm,address,writer->length,&writer->written
-		);
-	else writer->result=EFAULT;
+	if (mm_write_user(mm, address, writer->data, writer->length) == 0)
+		writer->result = pty_slave_write_user(writer->fo, mm, address,
+						      writer->length,
+						      &writer->written);
+	else
+		writer->result = EFAULT;
 	mm_unref(mm);
 	return 0;
 }
 
-int pty_selftest(void){
-	file*master=NULL,*slave=NULL,*probe=NULL,*pts=NULL;
-	pty_pair*p;
-	char path[32],buffer[64];
-	size_t done=0;
-	int failed=0,r;
-	#define check(_ok) do{ \
-		if(!(_ok)){failed++;log_error("pty check failed at line %d",__LINE__);} \
-	}while(0)
-	r=file_open(NULL,&pts,"/dev/pts",FILE_READ);
-	check(r==0&&pts&&pts->type==FILE_FOLDER);
-	if(pts)file_unref(pts);
-	pts=NULL;
-	r=file_open(NULL,&probe,"/dev/pts/ptmx",FILE_PATH);
-	check(r==0&&probe&&probe->type==FILE_CHAR&&probe->rdev==makedev(PTY_MASTER_MAJOR,PTY_MASTER_MINOR));
-	if(probe)file_unref(probe);
-	probe=NULL;
-	r=file_open(NULL,&master,"/dev/ptmx",FILE_RW);
-	check(r==0&&master);
-	if(!master)return EIO;
-	p=master->private;
-	check(p!=NULL);
-	if(!p){
+int pty_selftest(void)
+{
+	file *master = NULL, *slave = NULL, *probe = NULL, *pts = NULL;
+	pty_pair *p;
+	char path[32], buffer[64];
+	size_t done = 0;
+	int failed = 0, r;
+#define check(_ok)                                                          \
+	do {                                                                \
+		if (!(_ok)) {                                               \
+			failed++;                                           \
+			log_error("pty check failed at line %d", __LINE__); \
+		}                                                           \
+	} while (0)
+	r = file_open(NULL, &pts, "/dev/pts", FILE_READ);
+	check(r == 0 && pts && pts->type == FILE_FOLDER);
+	if (pts)
+		file_unref(pts);
+	pts = NULL;
+	r = file_open(NULL, &probe, "/dev/pts/ptmx", FILE_PATH);
+	check(r == 0 && probe && probe->type == FILE_CHAR &&
+	      probe->rdev == makedev(PTY_MASTER_MAJOR, PTY_MASTER_MINOR));
+	if (probe)
+		file_unref(probe);
+	probe = NULL;
+	r = file_open(NULL, &master, "/dev/ptmx", FILE_RW);
+	check(r == 0 && master);
+	if (!master)
+		return EIO;
+	p = master->private;
+	check(p != NULL);
+	if (!p) {
 		file_unref(master);
 		return EIO;
 	}
 	spinlock_lock(&p->lock);
-	p->slave_locked=false;
-	snprintf(path,sizeof(path),"/dev/pts/%u",p->index);
+	p->slave_locked = false;
+	snprintf(path, sizeof(path), "/dev/pts/%u", p->index);
 	spinlock_unlock(&p->lock);
-	r=file_open(NULL,&slave,path,FILE_RW);
-	check(r==0&&slave);
-	if(slave){
-		check(file_write(master,"hello\n",6,&done)==0&&done==6);
-		memzero(buffer,sizeof(buffer));
-		done=0;
-		check(file_read(slave,buffer,sizeof(buffer),&done)==0&&done==6&&!memcmp(buffer,"hello\n",6));
-		check(file_write(slave,"world\n",6,&done)==0&&done==6);
-		memzero(buffer,sizeof(buffer));
-		done=0;
-		check(file_read(master,buffer,sizeof(buffer),&done)==0&&done==14&&!memcmp(buffer,"hello\r\nworld\r\n",14));
+	r = file_open(NULL, &slave, path, FILE_RW);
+	check(r == 0 && slave);
+	if (slave) {
+		check(file_write(master, "hello\n", 6, &done) == 0 &&
+		      done == 6);
+		memzero(buffer, sizeof(buffer));
+		done = 0;
+		check(file_read(slave, buffer, sizeof(buffer), &done) == 0 &&
+		      done == 6 && !memcmp(buffer, "hello\n", 6));
+		check(file_write(slave, "world\n", 6, &done) == 0 && done == 6);
+		memzero(buffer, sizeof(buffer));
+		done = 0;
+		check(file_read(master, buffer, sizeof(buffer), &done) == 0 &&
+		      done == 14 && !memcmp(buffer, "hello\r\nworld\r\n", 14));
 	}
 	file_unref(master);
-	master=NULL;
-	if(slave){
-		check((file_poll(slave,NULL)&POLLHUP)!=0);
-		check(file_write(slave,"x",1,&done)==EIO);
+	master = NULL;
+	if (slave) {
+		check((file_poll(slave, NULL) & POLLHUP) != 0);
+		check(file_write(slave, "x", 1, &done) == EIO);
 		file_unref(slave);
-		slave=NULL;
+		slave = NULL;
 	}
-	check(file_open(NULL,&probe,path,FILE_PATH)==ENOENT);
-	if(probe)file_unref(probe);
+	check(file_open(NULL, &probe, path, FILE_PATH) == ENOENT);
+	if (probe)
+		file_unref(probe);
 	check(pty_open_pair(&master, &slave, true) == 0 && master && slave);
 	if (master && slave) {
 		static const uint8_t raw[] = { 0, 10, 3, 13, 255 };
 		p = master->private;
 
-		check(file_write(master, raw, sizeof(raw), &done) == 0 && done == sizeof(raw));
+		check(file_write(master, raw, sizeof(raw), &done) == 0 &&
+		      done == sizeof(raw));
 		check(file_read(slave, buffer, sizeof(buffer), &done) == 0 &&
 		      done == sizeof(raw) && !memcmp(buffer, raw, sizeof(raw)));
-		check(file_read(master, buffer, sizeof(buffer), &done) == EAGAIN);
+		check(file_read(master, buffer, sizeof(buffer), &done) ==
+		      EAGAIN);
 		check(pty_set_window(master, 40, 120) == 0 &&
 		      pty_set_window(master, 65536, 120) == EINVAL &&
 		      pty_bind_session(slave, 0, 0) == EINVAL);
 		{
-			pty_writer blocking,nonblocking;
-			uint8_t*first=malloc(PTY_OUTPUT_SIZE+1),*second=malloc(2);
-			task*blocked=NULL,*contender=NULL;
-			if(first)memset(first,0x51,PTY_OUTPUT_SIZE+1);
-			if(second)memset(second,0x52,2);
-			memzero(&blocking,sizeof(blocking));
-			memzero(&nonblocking,sizeof(nonblocking));
-			blocking.fo=slave;
-			blocking.data=first;
-			blocking.length=PTY_OUTPUT_SIZE+1;
-			nonblocking.fo=slave;
-			nonblocking.data=second;
-			nonblocking.length=2;
-			if(first&&second){
-				blocked=pty_start(
-					"pty-blocking",pty_writer_task,&blocking,
-					TASK_PRIORITY_DEFAULT
-				);
-				check(blocked!=NULL);
-				if(blocked){
-					for(unsigned i=0;i<5000&&!pty_finished(blocked);i++){
+			struct pty_writer blocking, nonblocking;
+			uint8_t *first = malloc(PTY_OUTPUT_SIZE + 1),
+				*second = malloc(2);
+			task *blocked = NULL, *contender = NULL;
+
+			if (first)
+				memset(first, 0x51, PTY_OUTPUT_SIZE + 1);
+			if (second)
+				memset(second, 0x52, 2);
+			memzero(&blocking, sizeof(blocking));
+			memzero(&nonblocking, sizeof(nonblocking));
+			blocking.fo = slave;
+			blocking.data = first;
+			blocking.length = PTY_OUTPUT_SIZE + 1;
+			nonblocking.fo = slave;
+			nonblocking.data = second;
+			nonblocking.length = 2;
+			if (first && second) {
+				blocked = pty_start("pty-blocking",
+						    pty_writer_task, &blocking,
+						    TASK_PRIORITY_DEFAULT);
+				check(blocked != NULL);
+				if (blocked)
+					check(pty_wait_space(blocked, p));
+				slave->flags |= FILE_NONBLOCK;
+				contender =
+					pty_start("pty-nonblocking",
+						  pty_writer_task, &nonblocking,
+						  TASK_PRIORITY_DEFAULT - 1);
+				check(contender != NULL);
+				if (contender) {
+					for (unsigned int i = 0;
+					     i < 1000 &&
+					     !pty_finished(contender);
+					     i++)
 						task_msleep(1);
-						if(blocked->waiting==&p->output_space_wait)break;
-					}
-					check(blocked->waiting==&p->output_space_wait);
-				}
-				slave->flags|=FILE_NONBLOCK;
-				contender=pty_start(
-					"pty-nonblocking",pty_writer_task,&nonblocking,
-					TASK_PRIORITY_DEFAULT-1
-				);
-				check(contender!=NULL);
-				if(contender){
-					for(unsigned i=0;i<1000&&!pty_finished(contender);i++)task_msleep(1);
-					if(!pty_finished(contender)||nonblocking.result!=EAGAIN||
-					   nonblocking.written)
+					if (!pty_finished(contender) ||
+					    nonblocking.result != EAGAIN ||
+					    nonblocking.written)
 						log_error(
 							"pty nonblocking writer: finished=%d result=%d written=%zu",
-							pty_finished(contender),nonblocking.result,
-							nonblocking.written
-						);
-					check(pty_finished(contender)&&nonblocking.result==EAGAIN&&!nonblocking.written);
+							pty_finished(contender),
+							nonblocking.result,
+							nonblocking.written);
+					check(pty_finished(contender) &&
+					      nonblocking.result == EAGAIN &&
+					      !nonblocking.written);
 				}
-				slave->flags&=~FILE_NONBLOCK;
-				if(blocked)pty_release(&blocked,NULL);
-				if(contender)pty_release(&contender,NULL);
-				for(unsigned i=0;i<200;i++){
+				slave->flags &= ~FILE_NONBLOCK;
+				if (blocked)
+					pty_release(&blocked, NULL);
+				if (contender)
+					pty_release(&contender, NULL);
+				for (unsigned int i = 0; i < 200; i++) {
 					uint8_t drain[64];
-					size_t drained=0;
-					if(file_read(master,drain,sizeof(drain),&drained)!=0||
-					   !drained)break;
+					size_t drained = 0;
+
+					if (file_read(master, drain,
+						      sizeof(drain),
+						      &drained) != 0 ||
+					    !drained)
+						break;
 				}
-			}else check(false);
+			} else
+				check(false);
 			free(second);
 			free(first);
 		}
 		{
-			size_t written=99;
-			mm_struct*mm=mm_new();
-			check(mm&&pty_slave_write_user(
-				slave,mm,VIRT_USER_START-1,1,&written
-			)==EFAULT&&!written&&pty_slave_write_user(
-				slave,mm,0,1,&written
-			)==EFAULT&&!written);
+			size_t written = 99;
+			mm_struct *mm = mm_new();
+
+			check(mm &&
+			      pty_slave_write_user(slave, mm,
+						   VIRT_USER_START - 1, 1,
+						   &written) == EFAULT &&
+			      !written &&
+			      pty_slave_write_user(slave, mm, 0, 1, &written) ==
+				      EFAULT &&
+			      !written);
 			mm_unref(mm);
 		}
 	}
-	if(master&&slave){
-		const size_t flood_size=16384;
-		uint8_t marker[8]={'M','A','R','K','E','R','0','0'};
-		uint8_t*flood=malloc(flood_size);
-		uint8_t*output=malloc(flood_size+sizeof(marker));
-		pty_writer first,second;
-		task*flood_task=NULL,*marker_task=NULL;
-		size_t got=0;
+	if (master && slave) {
+		const size_t flood_size = 16384;
+		uint8_t marker[8] = { 'M', 'A', 'R', 'K', 'E', 'R', '0', '0' };
+		uint8_t *flood = malloc(flood_size);
+		uint8_t *output = malloc(flood_size + sizeof(marker));
+		struct pty_writer first, second;
+		task *flood_task = NULL, *marker_task = NULL;
+		size_t got = 0;
 		uint64_t deadline;
 		int code;
-		if(flood)memset(flood,'A',flood_size);
-		memzero(&first,sizeof(first));
-		memzero(&second,sizeof(second));
-		first.fo=slave;
-		first.data=flood;
-		first.length=flood_size;
-		second.fo=slave;
-		second.data=marker;
-		second.length=sizeof(marker);
-		check(flood!=NULL&&output!=NULL);
-		if(flood&&output){
-			bool saturated=false;
-			flood_task=pty_start(
-				"pty-flood-writer",pty_user_flood_task,&first,
-				TASK_PRIORITY_DEFAULT
-			);
-			if(!flood_task){
-				log_error("pty flood writer start failed: %s",strerror(ENOMEM));
-			}else for(unsigned i=0;i<5000;i++){
-				spinlock_lock(&p->lock);
-				saturated=p->output_count==PTY_OUTPUT_SIZE;
-				spinlock_unlock(&p->lock);
-				if(saturated||pty_finished(flood_task))break;
-				task_msleep(1);
-			}
-			if(!saturated)log_error(
-				"pty ring not saturated: count=%zu result=%d written=%zu",
-				p->output_count,first.result,first.written
-			);
+		if (flood)
+			memset(flood, 'A', flood_size);
+		memzero(&first, sizeof(first));
+		memzero(&second, sizeof(second));
+		first.fo = slave;
+		first.data = flood;
+		first.length = flood_size;
+		second.fo = slave;
+		second.data = marker;
+		second.length = sizeof(marker);
+		check(flood != NULL && output != NULL);
+		if (flood && output) {
+			bool saturated = false;
+
+			flood_task = pty_start("pty-flood-writer",
+					       pty_user_flood_task, &first,
+					       TASK_PRIORITY_DEFAULT);
+			if (!flood_task) {
+				log_error("pty flood writer start failed: %s",
+					  strerror(ENOMEM));
+			} else
+				for (unsigned int i = 0; i < 5000; i++) {
+					spinlock_lock(&p->lock);
+					saturated = p->output_count ==
+						    PTY_OUTPUT_SIZE;
+					spinlock_unlock(&p->lock);
+					if (saturated ||
+					    pty_finished(flood_task))
+						break;
+					task_msleep(1);
+				}
+			if (!saturated)
+				log_error(
+					"pty ring not saturated: count=%zu result=%d written=%zu",
+					p->output_count, first.result,
+					first.written);
 			check(saturated);
-			marker_task=pty_start(
-				"pty-marker-writer",pty_user_write_task,&second,
-				TASK_PRIORITY_DEFAULT-1
-			);
-			check(marker_task!=NULL);
+			marker_task = pty_start("pty-marker-writer",
+						pty_user_write_task, &second,
+						TASK_PRIORITY_DEFAULT - 1);
+			check(marker_task != NULL);
 			task_msleep(20);
-			deadline=timer_read_milliseconds()+10000;
-			while(got<flood_size+sizeof(marker)&&
-			      timer_read_milliseconds()<deadline){
-				size_t done=0;
-				r=file_read(
-					master,output+got,
-					flood_size+sizeof(marker)-got,&done
-				);
-				if(r==0)got+=done;
-				else if(r!=EAGAIN)break;
-				if(!done)task_msleep(1);
+			deadline = timer_read_milliseconds() + 10000;
+			while (got < flood_size + sizeof(marker) &&
+			       timer_read_milliseconds() < deadline) {
+				size_t done = 0;
+
+				r = file_read(master, output + got,
+					      flood_size + sizeof(marker) - got,
+					      &done);
+				if (r == 0)
+					got += done;
+				else if (r != EAGAIN)
+					break;
+				if (!done)
+					task_msleep(1);
 			}
-				if(got!=flood_size+sizeof(marker)||
-				   memcmp(output,flood,flood_size)||
-				   memcmp(output+flood_size,marker,sizeof(marker)))
-					log_error(
-						"pty flood result: got=%zu first=%zu second=%zu first_result=%d second_result=%d",
-						got,first.written,second.written,
-						first.result,second.result
-					);
-				check(got==flood_size+sizeof(marker)&&
-				      !memcmp(output,flood,flood_size)&&
-				      !memcmp(output+flood_size,marker,sizeof(marker)));
-			if(flood_task){
-				if(pty_finished(flood_task)){
-					bool joined=pty_join(flood_task,&code)==0;
-					check(joined&&!code&&!first.result&&
-						first.written==flood_size);
-					if(joined)flood_task=NULL;
+			if (got != flood_size + sizeof(marker) ||
+			    memcmp(output, flood, flood_size) ||
+			    memcmp(output + flood_size, marker, sizeof(marker)))
+				log_error(
+					"pty flood result: got=%zu first=%zu second=%zu first_result=%d second_result=%d",
+					got, first.written, second.written,
+					first.result, second.result);
+			check(got == flood_size + sizeof(marker) &&
+			      !memcmp(output, flood, flood_size) &&
+			      !memcmp(output + flood_size, marker,
+				      sizeof(marker)));
+			if (flood_task) {
+				if (pty_finished(flood_task)) {
+					bool joined = pty_join(flood_task,
+							       &code) == 0;
+					check(joined && !code &&
+					      !first.result &&
+					      first.written == flood_size);
+					if (joined)
+						flood_task = NULL;
 				}
 			}
-			if(marker_task){
-				if(pty_finished(marker_task)){
-					bool joined=pty_join(marker_task,&code)==0;
-					check(joined&&!code&&!second.result&&
-					      second.written==sizeof(marker));
-					if(joined)marker_task=NULL;
+			if (marker_task) {
+				if (pty_finished(marker_task)) {
+					bool joined = pty_join(marker_task,
+							       &code) == 0;
+					check(joined && !code &&
+					      !second.result &&
+					      second.written == sizeof(marker));
+					if (joined)
+						marker_task = NULL;
 				}
 			}
 			file_unref(master);
-			master=NULL;
-			if(marker_task)pty_release(&marker_task,&code);
-			if(flood_task)pty_release(&flood_task,&code);
+			master = NULL;
+			if (marker_task)
+				pty_release(&marker_task, &code);
+			if (flood_task)
+				pty_release(&flood_task, &code);
 		}
 		free(output);
 		free(flood);
 	}
 	file_unref(master);
 	file_unref(slave);
-	#undef check
-	return failed?EIO:0;
+#undef check
+	return failed ? EIO : 0;
 }

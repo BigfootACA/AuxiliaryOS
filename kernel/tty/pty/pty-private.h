@@ -5,13 +5,13 @@
 #include<stdbool.h>
 #include<stdint.h>
 #include<termios.h>
-#include<list.h>
-#include<kernel/core/spinlock.h>
-#include<kernel/task/sync.h>
-#include<kernel/fs/filesystem.h>
-#include<kernel/mm/vma.h>
-#include<kernel/task/poll.h>
-#include<kernel/task/task.h>
+#include <list.h>
+#include <kernel/core/spinlock.h>
+#include <kernel/task/sync.h>
+#include <kernel/fs/filesystem.h>
+#include <kernel/mm/vma.h>
+#include <kernel/task/poll.h>
+#include <kernel/task/task.h>
 
 #define PTY_COUNT 256
 #define PTY_INPUT_SIZE 4096
@@ -73,18 +73,17 @@ extern int pty_master_read(
 extern int pty_master_write(
 	file*fo,const void*buffer,size_t length,size_t*writes,off_t*pos
 );
-extern int pty_slave_read(
-	file*fo,void*buffer,size_t length,size_t*reads,off_t*pos
-);
-extern int pty_slave_write(
-	file*fo,const void*buffer,size_t length,size_t*writes,off_t*pos
-);
-extern int pty_slave_write_user(
-	file*fo,mm_struct*mm,uintn_t buffer,size_t length,size_t*writes
-);
-extern int pty_master_ioctl(file*fo,uint64_t action,uint64_t value,mm_struct*mm,intn_t*result);
-extern int pty_slave_ioctl(file*fo,uint64_t action,uint64_t value,mm_struct*mm,intn_t*result);
-extern uint32_t pty_master_poll(file*fo,poll_table*table);
-extern uint32_t pty_slave_poll(file*fo,poll_table*table);
+extern int pty_slave_read(file *fo, void *buffer, size_t length, size_t *reads,
+			  off_t *pos);
+extern int pty_slave_write(file *fo, const void *buffer, size_t length,
+			   size_t *writes, off_t *pos);
+extern int pty_slave_write_user(file *fo, mm_struct *mm, uintn_t buffer,
+				size_t length, size_t *writes);
+extern int pty_master_ioctl(file *fo, uint64_t action, uint64_t value,
+			    mm_struct *mm, intn_t *result);
+extern int pty_slave_ioctl(file *fo, uint64_t action, uint64_t value,
+			   mm_struct *mm, intn_t *result);
+extern uint32_t pty_master_poll(file *fo, poll_table *table);
+extern uint32_t pty_slave_poll(file *fo, poll_table *table);
 
 #endif
