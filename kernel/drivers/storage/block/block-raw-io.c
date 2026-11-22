@@ -64,7 +64,8 @@ static int raw_begin(gendisk*disk,void*token,void*owner,bool erase){
 			root->raw_claim_token=token;
 			r=0;
 		}else if(root->claim_holder){
-			if(root->raw_claim_token!=token||(nested&&root->transaction_raw_token!=token))r=EBUSY;
+			if(root->raw_claim_token!=token||
+				(nested&&root->transaction_raw_token&&root->transaction_raw_token!=token))r=EBUSY;
 			else if(nested&&root->transaction_raw_writers==UINT_MAX)r=EOVERFLOW;
 			else{
 				root->claim_count++;
