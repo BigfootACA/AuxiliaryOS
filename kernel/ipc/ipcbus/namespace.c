@@ -22,6 +22,7 @@
 #include<kernel/mm/fault.h>
 #include<kernel/crypt/hwrng.h>
 #include<kernel/ns/capable.h>
+#include<kernel/ns/nsproxy.h>
 #include<kernel/time/timer.h>
 #include<kernel/sensors/sensor.h>
 #include<kernel/task/task.h>
@@ -712,6 +713,7 @@ void ipcbus_sender_current(ipcbus_sender*who,const ipcbus_conn*bus){
 	task*t=task_current();
 	*who=(ipcbus_sender){.bus=bus?bus->id:0};
 	if(!t)return;
+	nsproxy*proxy=task_nsproxy_get(t);
 	who->pid=t->pid;
 	who->tgid=t->tgid;
 	who->sid=t->sid;
@@ -720,11 +722,25 @@ void ipcbus_sender_current(ipcbus_sender*who,const ipcbus_conn*bus){
 	who->gid=t->egid;
 	who->ngroups=MIN(t->ngroups,(uint32_t)IPCBUS_MAX_GROUPS);
 	memcpy(who->groups,t->groups,who->ngroups*sizeof(who->groups[0]));
-	who->caps=t->cap_effective;
 	who->role=t->aux_role;
 	/* Only a service has a unit; any other role is stamped with none. */
 	if(t->aux_role==AUX_ROLE_SERVICE)
 		strlcpy(who->role_unit,t->aux_role_unit,sizeof(who->role_unit));
+	who->cgroup=cgroup_current();
+	who->initial_user_namespace=proxy&&proxy->ns[NS_USER]==ns_initial(NS_USER);
+	if(who->initial_user_namespace)who->caps=t->cap_effective;
+	nsproxy_put(proxy);
+}
+
+void ipcbus_sender_put(ipcbus_sender*who){
+	if(!who)return;
+	cgroup_put(who->cgroup);
+	who->cgroup=NULL;
+}
+
+void ipcbus_sender_copy(ipcbus_sender*to,const ipcbus_sender*from){
+	*to=*from;
+	if(to->cgroup)to->cgroup=cgroup_get(to->cgroup);
 }
 
 int ipcbus_src_read(const ipcbus_src*src,size_t off,void*dst,size_t len){

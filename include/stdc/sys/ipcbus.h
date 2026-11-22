@@ -532,6 +532,19 @@ struct ipcbus_property_reader_args{
 	int32_t tgid;
 };
 #define IPCBUS_CTL_CALL_AUTHORIZED 14
+#define IPCBUS_CTL_PEER_CGROUP 16
+
+struct ipcbus_peer_cgroup_args{
+	uint32_t handle;
+	uint32_t kind;
+	uint64_t unit;
+	uint64_t component;
+	uint64_t display;
+};
+
+#define IPCBUS_PEER_UNIT       1U
+#define IPCBUS_PEER_COMPONENT 2U
+#define IPCBUS_PEER_DISPLAY_COMPONENT 3U
 
 #define IPCBUS_CTL_OPCODE_LIST(_op) \
 	_op(IPCBUS_CTL_INFO) \
@@ -547,7 +560,8 @@ struct ipcbus_property_reader_args{
 	_op(IPCBUS_CTL_PATH_BIND) \
 	_op(IPCBUS_CTL_PATH_RELEASE) \
 	_op(IPCBUS_CTL_PROPERTY_READER) \
-	_op(IPCBUS_CTL_CALL_AUTHORIZED)
+	_op(IPCBUS_CTL_CALL_AUTHORIZED) \
+	_op(IPCBUS_CTL_PEER_CGROUP)
 #define IPCBUS_CTL_OPCODE_SUM(_op) + (1ULL << (_op))
 #define IPCBUS_CTL_OPCODE_OR(_op) | (1ULL << (_op))
 _Static_assert(

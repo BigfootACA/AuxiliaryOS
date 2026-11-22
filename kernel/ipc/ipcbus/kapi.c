@@ -770,7 +770,11 @@ void ipcbus_kcall_creds(const ipcbus_kcall*call,uid_t*uid,gid_t*gid){
 }
 
 bool ipcbus_kcall_capable(const ipcbus_kcall*call,uint32_t cap){
-	return call&&cap<=NS_CAP_LAST&&(!call->cred||perm_capable(call->cred,cap));
+	if(!call||cap>NS_CAP_LAST)return false;
+	if(!call->who.pid)return !call->cred;
+	if(!call->who.initial_user_namespace)return false;
+	if(call->cred)return perm_capable(call->cred,cap);
+	return (call->who.caps&(UINT64_C(1)<<cap))!=0;
 }
 
 struct mm_struct*ipcbus_kcall_mm(const ipcbus_kcall*call){

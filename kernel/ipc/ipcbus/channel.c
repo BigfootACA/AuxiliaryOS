@@ -341,6 +341,7 @@ static int channel_create(file*bus,const char*path,const char*name,uint32_t mode
 	if(read_caps)ch->perm.read_guard=__atomic_add_fetch(&read_guard_sequence,1,__ATOMIC_RELAXED);
 	if((r=ipcbus_name_charge(bus!=NULL,path,&ch->charged))||(r=ipcbus_entry_get(IPCBUS_KIND_CHANNEL,path,name,true,&e))){
 		ipcbus_name_uncharge(&ch->charged);
+		ipcbus_sender_put(&ch->owner);
 		ipcbus_perm_fini(&ch->perm);
 		free(ch);
 		return r;
@@ -350,6 +351,7 @@ static int channel_create(file*bus,const char*path,const char*name,uint32_t mode
 		spinlock_unlock(&e->lock);
 		ipcbus_entry_put(e);
 		ipcbus_name_uncharge(&ch->charged);
+		ipcbus_sender_put(&ch->owner);
 		ipcbus_perm_fini(&ch->perm);
 		free(ch);
 		return EEXIST;
@@ -423,6 +425,7 @@ void ipcbus_channel_destroy(ipcbus_channel*ch){
 	ipcbus_name_uncharge(&ch->charged);
 	if(ch->bus)file_unref(ch->bus);
 	ipcbus_pvalue_put(ch->desc);
+	ipcbus_sender_put(&ch->owner);
 	ipcbus_perm_fini(&ch->perm);
 	free(ch);
 }

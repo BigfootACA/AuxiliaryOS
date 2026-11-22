@@ -87,6 +87,8 @@ typedef struct ipcbus_message{
 	const char*role_unit;
 	// the sender's effective capabilities, captured at send time
 	uint64_t caps;
+	// the held pool descriptor; valid while this callback is running
+	uint32_t handle;
 	// IPCBUS_MSGF_*
 	uint32_t flags;
 	// CALL and REPLY: the call's id on the bus that serves it, by which a monitor pairs the two
@@ -320,6 +322,13 @@ extern int ipcbus_peer_capable(const ipcbus_message*message,uint32_t cap);
 extern bool ipcbus_peer_in_group(const ipcbus_message*message,gid_t group);
 /* Root with the admin role and CAP_SYS_ADMIN, or a listed service unit. */
 extern bool ipcbus_peer_admin_or_unit(const ipcbus_message*message,const char*env);
+// True when the message's send-time cgroup is /system/<unit>.
+extern int ipcbus_peer_in_unit(int bus,const ipcbus_message*message,const char*unit);
+// True when the message is in a unit component below its display subtree.
+extern int ipcbus_peer_component(int bus,const ipcbus_message*message,
+	const char*unit,const char*component);
+extern int ipcbus_peer_display_component(int bus,const ipcbus_message*message,
+	const char*unit,const char*display,const char*component);
 
 /*
  * A property owned by this bus, holding value to begin with (NULL for a

@@ -223,11 +223,13 @@ void ipcbus_conn_flush(ipcbus_conn*conn,list_queue*trash){
 int ipcbus_conn_reserve_locked(ipcbus_conn*conn,const ipcbus_msg*msg,ipcbus_desc**out){
 	uint32_t size=ipcbus_msg_size(msg->data.len,msg->nfiles,msg->about?msg->about->keylen:0);
 	ipcbus_desc*d;
+	cgroup*sender_cgroup=msg->who.cgroup?cgroup_get(msg->who.cgroup):NULL;
 	int r;
 	*out=NULL;
-	if(conn->closed)return EPIPE;
-	if(!size||size>conn->pool.size/2)return EMSGSIZE;
-	if(!(d=ipcbus_pool_alloc_locked(&conn->pool,size)))return ENOBUFS;
+	if(conn->closed){cgroup_put(sender_cgroup);return EPIPE;}
+	if(!size||size>conn->pool.size/2){cgroup_put(sender_cgroup);return EMSGSIZE;}
+	if(!(d=ipcbus_pool_alloc_locked(&conn->pool,size))){cgroup_put(sender_cgroup);return ENOBUFS;}
+	d->cgroup=sender_cgroup;
 	/*
 	 * A call from another user than the server's takes no
 	 * more than its share: one caller sending faster than its server reads
@@ -282,7 +284,7 @@ int ipcbus_conn_fill(ipcbus_conn*conn,ipcbus_desc*d,const ipcbus_msg*msg,const v
 	memcpy(hdr.groups,msg->who.groups,sizeof(hdr.groups));
 	hdr.role=msg->who.role;
 	strlcpy(hdr.role_unit,msg->who.role_unit,sizeof(hdr.role_unit));
-	hdr.caps=msg->who.caps;
+	hdr.caps=msg->who.initial_user_namespace?msg->who.caps:0;
 	hdr.status=msg->status;
 	hdr.fds_off=sizeof(hdr);
 	hdr.payload_off=(uint32_t)(sizeof(hdr)+fds_bytes+name_bytes);

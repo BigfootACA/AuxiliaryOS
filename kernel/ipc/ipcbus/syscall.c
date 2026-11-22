@@ -279,6 +279,7 @@ static intn_t sys_ipcbus_send(uintn_t chfd,uintn_t uargs,uintn_t a2,uintn_t a3,u
 		};
 		ipcbus_sender_current(&msg.who,ipcbus_conn_from_file(ch->bus));
 		r=ipcbus_channel_send(ch,&msg);
+		ipcbus_sender_put(&msg.who);
 		ipcbus_files_put(files,a.nfds);
 	}
 	file_unref(fo);
@@ -327,6 +328,7 @@ static intn_t sys_ipcbus_property(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t
 	ipcbus_src src={.mm=mm,.uaddr=(uintn_t)a.data,.len=a.len};
 	if(!(r=ipcbus_pvalue_new(&src,&who,&value)))
 		r=ipcbus_property_create(conn,bus,path,name,a.cookie,a.flags&~(uint32_t)(IPCBUS_CLOEXEC|IPCBUS_REG_MODE),perm,value,NULL,NULL,&prop);
+	ipcbus_sender_put(&who);
 	if(r){
 		file_unref(fo);
 		fd_unreserve((int)fd);
@@ -450,6 +452,7 @@ static intn_t sys_ipcbus_property_set(uintn_t fd,uintn_t uargs,uintn_t a2,uintn_
 	ipcbus_src src={.mm=mm,.uaddr=(uintn_t)a.data,.len=a.len};
 	if(!(r=ipcbus_pvalue_new(&src,&who,&value)))
 		r=ipcbus_property_write(prop,value,owner,&cred,conn,a.timeout_ms,&a.status,&a.version);
+	ipcbus_sender_put(&who);
 	if((w=prop_args_out(mm,uargs,&a))&&!r)r=w;
 	ipcbus_property_put(prop);
 	file_unref(fo);
@@ -483,6 +486,7 @@ static intn_t sys_ipcbus_property_set_many(uintn_t uargs,uintn_t a1,uintn_t a2,u
 		ipcbus_sender_current(&who,props[n]->conn);
 		ipcbus_src src={.mm=mm,.uaddr=(uintn_t)items[n].data,.len=items[n].len};
 		r=ipcbus_pvalue_new(&src,&who,&values[n]);
+		ipcbus_sender_put(&who);
 	}
 	if(!r){
 		perm_cred_current(&cred);
@@ -612,6 +616,7 @@ static int call_kernel(
 	ipcbus_sender_current(&kc.who,conn);
 	r=ipcbus_kmethod_invoke(m,&kc,&status);
 	kernel_request_done(stack,&kc);
+	ipcbus_sender_put(&kc.who);
 	a->reply_len=(uint32_t)kc.reply_len;
 	a->status=status;
 	a->reply_flags=kc.reply_flags;
@@ -668,6 +673,7 @@ static intn_t call_kernel_async(ipcbus_conn*conn,file*bus,ipcbus_method*m,mm_str
 	ipcbus_sender_current(&kc.who,conn);
 	if(!(p=ipcbus_pending_new(conn,m,true))){
 		kernel_request_done(stack,&kc);
+		ipcbus_sender_put(&kc.who);
 		slot_drop(slot);
 		return -ENOMEM;
 	}
@@ -677,6 +683,7 @@ static intn_t call_kernel_async(ipcbus_conn*conn,file*bus,ipcbus_method*m,mm_str
 	p->state=IPCBUS_PEND_CLAIMED;
 	r=ipcbus_kmethod_invoke(m,&kc,&status);
 	kernel_request_done(stack,&kc);
+	ipcbus_sender_put(&kc.who);
 	// a handler that gave no answer still answered with its status
 	if(!r&&!kc.spill)r=kc.reply_error?:kc.reply_len?EMSGSIZE:ipcbus_kcall_reply(&kc,NULL,0);
 	if(kc.spill){
@@ -707,6 +714,7 @@ static int call_oneway(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,const perm_
 		ipcbus_sender_current(&kc.who,conn);
 		r=ipcbus_kmethod_invoke(m,&kc,&status);
 		kernel_request_done(stack,&kc);
+		ipcbus_sender_put(&kc.who);
 		return r;
 	}
 	if((r=ipcbus_files_get(mm,(uintn_t)a->fds,a->nfds,files)))return r;
@@ -717,6 +725,7 @@ static int call_oneway(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,const perm_
 	};
 	ipcbus_sender_current(&msg.who,conn);
 	r=ipcbus_call_oneway(m,&msg);
+	ipcbus_sender_put(&msg.who);
 	ipcbus_files_put(files,a->nfds);
 	return r;
 }
@@ -740,6 +749,7 @@ static int call_user(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,struct ipcbus
 	};
 	ipcbus_sender_current(&msg.who,conn);
 	r=ipcbus_call_start(p,&msg);
+	ipcbus_sender_put(&msg.who);
 	ipcbus_files_put(files,a->nfds);
 	if(!r)r=ipcbus_call_wait(p,a->timeout_ms);
 	if(!r||r==EMSGSIZE){
@@ -876,6 +886,7 @@ static intn_t sys_ipcbus_call_async(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn
 	};
 	ipcbus_sender_current(&msg.who,conn);
 	r=ipcbus_call_start(p,&msg);
+	ipcbus_sender_put(&msg.who);
 	ipcbus_files_put(files,a.nfds);
 	file_unref(bus);
 	if(r){
@@ -903,6 +914,7 @@ static int do_reply(ipcbus_conn*conn,mm_struct*mm,const struct ipcbus_reply_args
 	};
 	ipcbus_sender_current(&msg.who,conn);
 	r=ipcbus_reply(conn,a->call_id,a->status,&msg);
+	ipcbus_sender_put(&msg.who);
 	ipcbus_files_put(files,a->nfds);
 	return r;
 }
@@ -1057,6 +1069,7 @@ static int describe(mm_struct*mm,int fd,uintn_t uarg){
 		ipcbus_src src={.mm=mm,.uaddr=(uintn_t)d.data,.len=d.len};
 		ipcbus_sender_current(&who,NULL);
 		r=ipcbus_pvalue_new(&src,&who,&value);
+		ipcbus_sender_put(&who);
 	}
 	if(!r)r=ipcbus_describe(e,slot,value,charge);
 	file_unref(fo);
@@ -1150,6 +1163,39 @@ static int property_reader_ctl(mm_struct*mm,int fd,uintn_t uarg){
 	task_put(reader);
 	if(process)file_unref(process);
 	file_unref(fo);
+	return r;
+}
+
+static int peer_cgroup(mm_struct*mm,int fd,uintn_t uarg){
+	struct ipcbus_peer_cgroup_args a;
+	char unit[64],component[64],display[64];
+	ipcbus_conn*conn;
+	file*bus;
+	ipcbus_desc*d;
+	cgroup*cg=NULL;
+	int r;
+	if((r=mm_copy_from_user(mm,&a,uarg,sizeof(a))))return -r;
+	if(a.kind!=IPCBUS_PEER_UNIT&&a.kind!=IPCBUS_PEER_COMPONENT&&
+		a.kind!=IPCBUS_PEER_DISPLAY_COMPONENT)return -EINVAL;
+	if(!a.unit||(a.kind!=IPCBUS_PEER_UNIT&&!a.component)||
+		(a.kind==IPCBUS_PEER_DISPLAY_COMPONENT&&!a.display))return -EINVAL;
+	if((r=mm_copy_str_from_user(mm,unit,(uintn_t)a.unit,sizeof(unit))))return -r;
+	if(a.kind!=IPCBUS_PEER_UNIT&&
+		(r=mm_copy_str_from_user(mm,component,(uintn_t)a.component,sizeof(component))))return -r;
+	if(a.kind==IPCBUS_PEER_DISPLAY_COMPONENT&&
+		(r=mm_copy_str_from_user(mm,display,(uintn_t)a.display,sizeof(display))))return -r;
+	if(!(bus=bus_get(fd,&conn,&r)))return -r;
+	spinlock_lock(&conn->lock);
+	d=ipcbus_pool_find_locked(&conn->pool,a.handle);
+	if(d&&d->cgroup)cg=cgroup_get(d->cgroup);
+	spinlock_unlock(&conn->lock);
+	file_unref(bus);
+	if(!d)return -EINVAL;
+	if(!cg)return 0;
+	if(a.kind==IPCBUS_PEER_UNIT)r=cgroup_matches_unit(cg,unit);
+	else if(a.kind==IPCBUS_PEER_COMPONENT)r=cgroup_matches_component(cg,unit,component);
+	else r=cgroup_matches_display_component(cg,unit,display,component);
+	cgroup_put(cg);
 	return r;
 }
 
@@ -1251,6 +1297,7 @@ static intn_t sys_ipcbus_ctl(uintn_t fd,uintn_t op,uintn_t uarg,uintn_t a3,uintn
 		file_unref(fo);
 		return -r;
 	}
+	if(op==IPCBUS_CTL_PEER_CGROUP)return peer_cgroup(mm,(int)(intn_t)fd,uarg);
 	if(op!=IPCBUS_CTL_INFO)return -EINVAL;
 	if(!(bus=bus_get((intn_t)fd,&conn,&r)))return -r;
 	ipcbus_conn_info(conn,&info);

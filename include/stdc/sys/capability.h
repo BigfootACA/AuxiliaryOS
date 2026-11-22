@@ -22,6 +22,10 @@ struct __user_cap_data_struct{
 #define CAP_DAC_READ_SEARCH 2
 #define CAP_FOWNER     3
 #define CAP_FSETID     4
+#define CAP_KILL       5
+#define CAP_SETGID     6
+#define CAP_SETUID     7
+#define CAP_SETPCAP    8
 #define CAP_NET_ADMIN 12
 #define CAP_NET_RAW   13
 #define CAP_NET_BIND_SERVICE 10
@@ -34,6 +38,7 @@ struct __user_cap_data_struct{
 #define CAP_SYS_TIME 25
 #define CAP_AUDIT_READ 37
 #define CAP_BLOCK_SUSPEND 36
+#define CAP_SYS_RESOURCE 24
 
 extern int capget(struct __user_cap_header_struct*header,
 	struct __user_cap_data_struct*data);

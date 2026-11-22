@@ -75,6 +75,7 @@ typedef struct ipcbus_property ipcbus_kproperty;
 typedef struct ipcbus_kwatch ipcbus_kwatch;
 typedef struct ipcbus_kpublication ipcbus_kpublication;
 struct mm_struct;
+struct cgroup;
 
 /* Group names behind one visibility point; service may be NULL. */
 extern ipcbus_kpublication*ipcbus_kpublication_new(const char*service,struct mm_struct*mm);
@@ -95,6 +96,8 @@ struct ipcbus_sender{
 	uint32_t uid;
 	uint32_t gid;
 	uint64_t caps;
+	bool initial_user_namespace;
+	struct cgroup*cgroup;
 	uint64_t bus;
 };
 

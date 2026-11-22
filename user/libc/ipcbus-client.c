@@ -601,6 +601,38 @@ bool ipcbus_peer_admin_or_unit(const ipcbus_message*message,const char*env){
 	}
 }
 
+static int peer_cgroup(int bus,const ipcbus_message*message,uint32_t kind,
+	const char*unit,const char*display,const char*component){
+	struct ipcbus_peer_cgroup_args args={
+		.handle=message?message->handle:0,
+		.kind=kind,
+		.unit=(uint64_t)(uintptr_t)unit,
+		.component=(uint64_t)(uintptr_t)component,
+		.display=(uint64_t)(uintptr_t)display,
+	};
+	if(!message||!message->handle||!unit||
+		(kind!=IPCBUS_PEER_UNIT&&!component)||
+		(kind==IPCBUS_PEER_DISPLAY_COMPONENT&&!display)){
+		errno=EINVAL;
+		return 0;
+	}
+	return ipcbus_sys_ctl(bus,IPCBUS_CTL_PEER_CGROUP,&args)>0;
+}
+
+int ipcbus_peer_in_unit(int bus,const ipcbus_message*message,const char*unit){
+	return peer_cgroup(bus,message,IPCBUS_PEER_UNIT,unit,NULL,NULL);
+}
+
+int ipcbus_peer_component(int bus,const ipcbus_message*message,
+	const char*unit,const char*component){
+	return peer_cgroup(bus,message,IPCBUS_PEER_COMPONENT,unit,NULL,component);
+}
+
+int ipcbus_peer_display_component(int bus,const ipcbus_message*message,
+	const char*unit,const char*display,const char*component){
+	return peer_cgroup(bus,message,IPCBUS_PEER_DISPLAY_COMPONENT,unit,display,component);
+}
+
 int ipcbus_set_mode(int bus,int mode){
 	ipcbus_lib*lib=find_bus(bus);
 	if(!lib)return -1;
@@ -1523,6 +1555,7 @@ static void message_of(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent,ipcbus_me
 	msg->role=h->role;
 	msg->role_unit=h->role==AUX_ROLE_SERVICE?h->role_unit:NULL;
 	msg->caps=h->caps;
+	msg->handle=ent->handle;
 	msg->flags=h->flags;
 	msg->call_id=h->call_id;
 	if(h->name_len){

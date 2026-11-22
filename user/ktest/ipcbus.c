@@ -21,6 +21,7 @@
 #include<unistd.h>
 #include<sys/mman.h>
 #include<sys/resource.h>
+#include<sys/capability.h>
 #include<sys/socket.h>
 #include<sys/epoll.h>
 #include<sys/wait.h>
@@ -104,6 +105,22 @@ static int32_t srv_authorized(int bus,ipcbus_call*call,const ipcbus_message*msg,
 	(void)bus;(void)msg;(void)ud;
 	if(ipcbus_call_authorized(call)<0)return -errno;
 	return 0;
+}
+
+static int32_t srv_credential_snapshot(int bus,ipcbus_call*call,
+	const ipcbus_message*msg,void*ud){
+	ipcbus_writer w;
+	(void)ud;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"fowner");
+	ipcbus_write_bool(&w,ipcbus_peer_capable(msg,CAP_FOWNER));
+	ipcbus_write_key(&w,"unknown-unit");
+	ipcbus_write_bool(&w,ipcbus_peer_in_unit(bus,msg,"unit-that-does-not-exist"));
+	ipcbus_write_key(&w,"handle");
+	ipcbus_write_int(&w,msg->handle);
+	ipcbus_write_map_end(&w);
+	return ipcbus_reply_writer(call,0,&w);
 }
 
 static int32_t srv_big(int bus,ipcbus_call*call,const ipcbus_message*msg,void*ud){
@@ -303,6 +320,7 @@ static bool serve_properties(int bus){
 static int serve(void){
 	static const struct{const char*name;ipcbus_method_cb cb;}methods[]={
 		{"Echo",srv_echo},{"Creds",srv_creds},{"Authorized",srv_authorized},
+		{"Credentials",srv_credential_snapshot},
 		{"Big",srv_big},{"Silent",srv_silent},
 		{"Later",srv_later},{"Kick",srv_kick},{"Fd",srv_fd},{"Shm",srv_shm},{"Die",srv_die},
 		{"Seen",srv_seen},{"Bump",srv_bump},{"Unlock",srv_unlock},
@@ -872,9 +890,10 @@ static void test_calls(int bus){
 	const uint8_t*data=NULL;
 	size_t len=0;
 	bool same=true;
+	bool fowner=false,unknown=false;
 	int p[2],sp[2],ep,async,fd;
 	char c=0;
-	int64_t i;
+	int64_t i,handle=0;
 	v=ipcbus_value_string("hello");
 	check(!ipcbus_call_method(bus,PATH,"Echo",v,&res)&&res.status==16&&is_string(res.value,"hello"),
 		"a method in another process answers");
@@ -885,6 +904,13 @@ static void test_calls(int bus){
 	ipcbus_result_release(bus,&res);
 	check(!ipcbus_call_method(bus,PATH,"Creds",NULL,&res)&&res.status==1&&ipcbus_view_is_null(res.value),
 		"the server sees who called, and a status alone answers NULL");
+	ipcbus_result_release(bus,&res);
+	check(!ipcbus_call_method(bus,PATH,"Credentials",NULL,&res)&&res.status==0&&
+		ipcbus_view_bool(ipcbus_view_get(res.value,"fowner"),&fowner)&&
+		ipcbus_view_bool(ipcbus_view_get(res.value,"unknown-unit"),&unknown)&&
+		ipcbus_view_int(ipcbus_view_get(res.value,"handle"),&handle)&&
+		fowner&&!unknown&&handle,
+		"a message carries its send-time capability snapshot and kernel cgroup handle");
 	ipcbus_result_release(bus,&res);
 	check(!ipcbus_call_method(bus,PATH,"Big",NULL,&res)&&res.handle&&
 		(data=ipcbus_view_blob(res.value,&len))&&len==BIG,"a long answer comes in the pool");

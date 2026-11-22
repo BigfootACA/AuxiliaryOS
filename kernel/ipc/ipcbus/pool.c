@@ -52,6 +52,7 @@ void ipcbus_pool_fini(ipcbus_pool*pool){
 		for(uint32_t i=0;i<pool->ndesc;i++){
 			if(pool->desc[i].secret)explicit_bzero(pool->base+pool->desc[i].off,pool->desc[i].size);
 			free(pool->desc[i].files);
+			cgroup_put(pool->desc[i].cgroup);
 		}
 		vfree(pool->desc);
 	}
@@ -140,6 +141,7 @@ ipcbus_desc*ipcbus_pool_alloc_locked(ipcbus_pool*pool,uint32_t size){
 	d->share_uid=0;
 	d->share_charged = false;
 	d->share_pid=0;
+	d->cgroup=NULL;
 	d->q=(ipcbus_qnode){.kind=IPCBUS_Q_DESC};
 	return d;
 }
@@ -194,6 +196,8 @@ static void unshare_locked(ipcbus_pool*pool,ipcbus_desc*d){
 void ipcbus_pool_free_locked(ipcbus_pool*pool,ipcbus_desc*d){
 	if(d->secret)explicit_bzero(pool->base+d->off,d->size);
 	unshare_locked(pool,d);
+	cgroup_put(d->cgroup);
+	d->cgroup=NULL;
 	d->state=IPCBUS_DESC_FREE;
 	d->sub=NULL;
 	d->pending=NULL;

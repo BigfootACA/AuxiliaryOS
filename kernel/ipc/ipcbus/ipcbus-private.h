@@ -75,10 +75,12 @@
 #include<kernel/mm/pinned.h>
 #include<kernel/mm/user-pages.h>
 #include<kernel/task/signal.h>
+#include<kernel/task/cgroup.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/workqueue.h>
 #include<kernel/task/poll.h>
 #include<kernel/task/perm.h>
+#include<kernel/ns/capable.h>
 #include<kernel/security/security.h>
 #include<kernel/fs/devfs-acl.h>
 #include<kernel/ipc/ipcbus.h>
@@ -230,6 +232,8 @@ typedef struct ipcbus_desc{
 	uint32_t share_uid;
 	bool share_charged;
 	uint32_t share_pid;
+	// the sender's cgroup, held until this descriptor is released
+	cgroup*cgroup;
 }ipcbus_desc;
 
 /*
@@ -943,7 +947,13 @@ extern uint64_t ipcbus_siphash(const uint64_t key[2],const void*data,size_t len)
 extern int ipcbus_describe(ipcbus_entry*e,ipcbus_pvalue**slot,ipcbus_pvalue*value,ipcbus_charge*charge);
 // the current task, sending from bus, which may be NULL
 extern void ipcbus_sender_current(ipcbus_sender*who,const ipcbus_conn*bus);
+extern void ipcbus_sender_put(ipcbus_sender*who);
+extern void ipcbus_sender_copy(ipcbus_sender*to,const ipcbus_sender*from);
 extern int ipcbus_src_read(const ipcbus_src*src,size_t off,void*dst,size_t len);
+
+extern bool cgroup_matches_unit(cgroup*cg,const char*unit);
+extern bool cgroup_matches_component(cgroup*cg,const char*unit,const char*component);
+extern bool cgroup_matches_display_component(cgroup*cg,const char*unit,const char*display,const char*component);
 
 // perm.c
 // an object's permissions, made by who, NULL for the kernel, with the permission bits of mode

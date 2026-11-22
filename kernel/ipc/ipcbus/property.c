@@ -66,6 +66,7 @@ ipcbus_pvalue*ipcbus_pvalue_get(ipcbus_pvalue*v){
 
 void ipcbus_pvalue_put(ipcbus_pvalue*v){
 	if(!v||__atomic_sub_fetch(&v->refs,1,__ATOMIC_ACQ_REL))return;
+	ipcbus_sender_put(&v->who);
 	free(v);
 	__atomic_sub_fetch(&ipcbus_alive_values,1,__ATOMIC_RELAXED);
 }
@@ -81,7 +82,7 @@ int ipcbus_pvalue_new(const ipcbus_src*src,const ipcbus_sender*who,ipcbus_pvalue
 	v->refs=1;
 	v->len=(uint32_t)len;
 	v->version=0;
-	v->who=*who;
+	ipcbus_sender_copy(&v->who,who);
 	// read into kernel memory first, so the writer cannot change it once checked
 	if((r=ipcbus_src_read(src,0,v->data,len))||(r=ipcbus_value_check(v->data,len,NULL))){
 		ipcbus_pvalue_put(v);
@@ -122,6 +123,7 @@ void ipcbus_property_put(ipcbus_property*prop){
 	ipcbus_conn_put(prop->conn);
 	if(prop->bus)file_unref(prop->bus);
 	ipcbus_perm_fini(&prop->perm);
+	ipcbus_sender_put(&prop->owner);
 	free(prop);
 	__atomic_sub_fetch(&ipcbus_alive_properties,1,__ATOMIC_RELAXED);
 }
@@ -426,6 +428,7 @@ void ipcbus_property_release(ipcbus_property*prop){
 	if((keep=e->prop==prop&&prop->conn&&(prop->flags&IPCBUS_PROP_PERSISTENT))){
 		prop->orphaned=true;
 		// the kernel owns it from now on
+		ipcbus_sender_put(&prop->owner);
 		prop->owner=(ipcbus_sender){0};
 		review=prop->review;
 		prop->review=NULL;

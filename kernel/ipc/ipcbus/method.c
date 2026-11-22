@@ -39,6 +39,7 @@ void ipcbus_method_put(ipcbus_method*m){
 	ipcbus_conn_put(m->conn);
 	if(m->bus)file_unref(m->bus);
 	ipcbus_pvalue_put(m->desc);
+	ipcbus_sender_put(&m->owner);
 	ipcbus_perm_fini(&m->perm);
 	free(m);
 }
