@@ -9,7 +9,8 @@ from pathlib import Path
 
 
 QMP_TIMEOUT=10.0
-UAS_DEVICE='/machine/peripheral/uas0-usb'
+UAS_DEVICE='uas0-usb'
+UAS_DISK='uas0'
 
 
 def deadline_after(timeout):
@@ -181,15 +182,21 @@ def main():
             raise RuntimeError('guest aborted before hot removal')
         result=command(stream,'stop')
         sys.stderr.write(f"qemu-uas-hotplug: stop={json.dumps(result)}\n")
-        result=command(stream,'qom-set',{'path':UAS_DEVICE,'property':'attached','value':False})
-        sys.stderr.write(f"qemu-uas-hotplug: qom-set remove={json.dumps(result)}\n")
+        result=command(stream,'device_del',{'id':UAS_DEVICE})
+        sys.stderr.write(f"qemu-uas-hotplug: device_del={json.dumps(result)}\n")
         result=command(stream,'cont')
         sys.stderr.write(f"qemu-uas-hotplug: cont={json.dumps(result)}\n")
         wait_for_log(log,('UAS hotremove removed',),deadline_after(30))
         inspect(stream,'after-remove',deadline_after(QMP_TIMEOUT*2))
         time.sleep(1)
-        result=command(stream,'qom-set',{'path':UAS_DEVICE,'property':'attached','value':True})
-        sys.stderr.write(f"qemu-uas-hotplug: qom-set insert={json.dumps(result)}\n")
+        result=command(stream,'device_add',{'driver':'usb-uas','id':UAS_DEVICE,
+                                           'bus':'xhci.0'})
+        sys.stderr.write(f"qemu-uas-hotplug: device_add usb={json.dumps(result)}\n")
+        result=command(stream,'device_add',{'driver':'scsi-hd','id':UAS_DISK,
+                                           'bus':f'{UAS_DEVICE}.0',
+                                           'drive':UAS_DISK,
+                                           'serial':'AUX-UAS-TARGET'})
+        sys.stderr.write(f"qemu-uas-hotplug: device_add disk={json.dumps(result)}\n")
         inspect(stream,'after-usb-add',deadline_after(QMP_TIMEOUT*2))
         inspect(stream,'after-scsi-add',deadline_after(QMP_TIMEOUT*2))
         wait_for_log(log,('UAS hotremove inserted',),deadline_after(30))
