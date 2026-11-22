@@ -12,6 +12,7 @@
 #include<kernel/task/sync.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/time/rtc.h>
+#include<kernel/time/timer.h>
 #include"../../drivers/rtc/sun6i-rtc/sun6i-rtc-internal.h"
 #include"../../drivers/rtc/hym8563/hym8563-internal.h"
 #ifdef CONFIG_REGULATOR_RK8XX
@@ -26,9 +27,25 @@ static bool check(bool good,const char*message){
 	return good;
 }
 
+typedef struct sun6i_settle{
+	sun6i_rtc*rtc;
+	unsigned clears;
+	bool settled;
+	bool unlocked;
+	uint64_t start,end;
+}sun6i_settle;
+
 static void sun6i_clear_hook(void*priv){
-	unsigned*count=priv;
-	if(count)(*count)++;
+	sun6i_settle*settle=priv;
+	settle->clears++;
+	settle->start=timer_read_tick();
+}
+
+static void sun6i_settle_hook(void*priv){
+	sun6i_settle*settle=priv;
+	settle->settled=true;
+	settle->unlocked=!spinlock_locked(&settle->rtc->hw_lock);
+	settle->end=timer_read_tick();
 }
 
 typedef struct rtc_i2c_fixture{
@@ -102,14 +119,17 @@ static void test_sun6i_alarm_contract(void){
 	timespec now={.tv_sec=1700000000};
 	rtc_alarm alarm={.time={.tv_sec=1700000060},.enabled=true};
 	rtc_alarm off={.enabled=false};
-	unsigned clears=0;
+	sun6i_settle settle={0};
+	uint64_t frequency;
 	if(!check(rtc&&regs,"Sun6i test allocation succeeds"))goto out;
 	rtc->dev=&dev,rtc->base=regs,rtc->variant=&variant;
 	spinlock_init(&rtc->hw_lock);
 	mutex_init(&rtc->op_lock,"sun6i-rtc-test");
 	strlcpy(dev.id,"sun6i-rtc-test",sizeof(dev.id));
 	dev.data=rtc;
-	sun6i_rtc_test_set_clear_hook(sun6i_clear_hook,&clears);
+	sun6i_rtc_test_set_clear_hook(sun6i_clear_hook,&settle);
+	sun6i_rtc_test_set_settle_hook(sun6i_settle_hook,&settle);
+	settle.rtc=rtc,settle.clears=0,settle.settled=false,settle.unlocked=false;
 	check(!sun6i_rtc_ops.set_time(&dev,&now),
 		"Sun6i test programs its RTC time");
 	check(!sun6i_rtc_ops.set_alarm(&dev,&alarm)&&
@@ -119,30 +139,37 @@ static void test_sun6i_alarm_contract(void){
 		sun6i_rtc_readl(rtc,SUN6I_ALARM_CONFIG)&
 			SUN6I_ALARM_CONFIG_WAKEUP,
 		"Sun6i rearms a wake alarm");
+	frequency=timer_read_freq();
+	check(settle.settled&&settle.unlocked,
+		"Sun6i releases its hardware lock while the alarm counter settles");
+	check(settle.settled&&(!frequency||settle.end-settle.start>=frequency/20000),
+		"Sun6i waits for the alarm counter to settle");
 	sun6i_rtc_writel(rtc,SUN6I_ALRM_IRQ_STA,
 		SUN6I_ALRM_IRQ_STA_CNT_PENDING);
 	check(!sun6i_rtc_ops.alarm_enable(&dev,false)&&
 		!(sun6i_rtc_readl(rtc,SUN6I_ALRM_EN)&SUN6I_ALRM_EN_CNT_EN)&&
 		!(sun6i_rtc_readl(rtc,SUN6I_ALRM_IRQ_EN)&
 			SUN6I_ALRM_IRQ_EN_CNT_IRQ_EN)&&
-		clears&&
+		settle.clears&&
 		!(sun6i_rtc_readl(rtc,SUN6I_ALARM_CONFIG)&
 			SUN6I_ALARM_CONFIG_WAKEUP),
 		"Sun6i disables and clears its pending wake alarm");
-	clears=0;
-	check(!sun6i_rtc_ops.set_alarm(&dev,&off)&&clears,
+	settle.clears=0;
+	check(!sun6i_rtc_ops.set_alarm(&dev,&off)&&settle.clears,
 		"Sun6i accepts a deadline-less alarm disable");
 	sun6i_rtc_writel(rtc,SUN6I_ALRM_IRQ_STA,
 		SUN6I_ALRM_IRQ_STA_CNT_PENDING);
-	clears=0;
+	settle.clears=0;
 	check(!sun6i_rtc_ops.set_alarm(&dev,&alarm)&&
-		clears&&
+		settle.clears&&
 		sun6i_rtc_readl(rtc,SUN6I_ALRM_IRQ_EN)&
 			SUN6I_ALRM_IRQ_EN_CNT_IRQ_EN,
 		"Sun6i rearm clears the old pending latch");
 	sun6i_rtc_test_set_clear_hook(NULL,NULL);
+	sun6i_rtc_test_set_settle_hook(NULL,NULL);
 out:
 	sun6i_rtc_test_set_clear_hook(NULL,NULL);
+	sun6i_rtc_test_set_settle_hook(NULL,NULL);
 	free(rtc);
 	free(regs);
 }

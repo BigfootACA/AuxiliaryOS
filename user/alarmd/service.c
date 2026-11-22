@@ -220,8 +220,7 @@ static bool alarmd_cache_in_queue(
 	if(!cache->armed||cache->hw_unknown)return false;
 	if(!alarmd_now_unix(&now)&&cache->deadline<=now)return false;
 	for(size_t index=0;index<service->count;index++)
-		if(service->alarms[index].unix_sec==cache->deadline&&
-			service->alarms[index].sequence==cache->generation)return true;
+		if(service->alarms[index].unix_sec==cache->deadline)return true;
 	return false;
 }
 
@@ -388,6 +387,10 @@ static int32_t alarmd_on_list(int bus,ipcbus_call*call,const ipcbus_message*mess
 int alarmd_service_init(alarmd_service*service,const alarmd_service_config*config){
 	if(!service||!config||!config->path||config->path[0]!='/')return EINVAL;
 	memset(service,0,sizeof(*service));
+	uint64_t boot_nonce;
+	if(getentropy(&boot_nonce,sizeof(boot_nonce)))return errno?:EIO;
+	boot_nonce&=(UINT64_C(1)<<62)-1U;
+	service->arm_generation=boot_nonce?boot_nonce:1;
 	service->path=config->path;
 	service->backend=config->backend;
 	service->backend_opaque=config->backend_opaque;
@@ -613,7 +616,6 @@ int alarmd_service_load_state(alarmd_service*service,const char*path){
 	service->rtc_offset=0;
 	service->rtc_offset_valid=false;
 	service->rtc_generation=0;
-	service->arm_generation=0;
 	alarms=NULL;
 	result=0;
 out:

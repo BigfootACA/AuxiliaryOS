@@ -615,6 +615,37 @@ static void test_restart_recovery_rtc_rearm(void){
 		"RTC rearm recovery cleans up");
 }
 
+static void test_restart_arm_generation(void){
+	fake_rtc rtc={0};
+	alarmd_service first={0},second={0};
+	const char*path="/tmp/alarmd-selftest/arm-generation-state";
+	alarmd_service_config config={
+		.path=TEST_VALIDATE_PATH,.backend=&fake_backend,.backend_opaque=&rtc,
+		.state_path=path
+	};
+	alarmd_alarm alarm={.unix_sec=time(NULL)+120,.owner_uid=10};
+	strcpy(alarm.name,"boot-nonce");
+	reset_fake_backend();
+	if(!check(alarmd_service_clear_state(path)==0&&
+		alarmd_service_init(&first,&config)==0&&alarmd_service_open(&first)==0&&
+		alarmd_service_set(&first,&alarm)==0,
+		"boot nonce service survives restart setup"))goto out;
+	uint64_t old_generation=first.rtc_generation;
+	int64_t old_hardware=first.rtc_hw_deadline;
+	check(alarmd_service_destroy(&first)==0&&
+		alarmd_service_init(&second,&config)==0&&alarmd_service_open(&second)==0,
+		"alarmd restarts with persisted queue state");
+	check(second.count==1&&second.rtc_armed&&second.rtc_generation&&
+		second.rtc_generation!=old_generation,
+		"a restarted daemon uses a new boot arm generation");
+	check(!alarmd_service_alarm_event(&second,old_hardware,old_generation)&&
+		second.count==1&&second.rtc_armed,
+		"a pre-restart IRQ cannot consume the rearmed alarm");
+out:
+	check(alarmd_service_destroy(&second)==0&&alarmd_service_clear_state(path)==0,
+		"boot nonce restart cleanup");
+}
+
 static void test_restart_recovery_state(void){
 	fake_rtc rtc={0};
 	alarmd_service first={0},second={0};
@@ -1993,6 +2024,7 @@ int alarmd_selftest_main(int argc,char**argv){
 	test_clock_realign();
 	test_restart_recovery();
 	test_restart_recovery_rtc_rearm();
+	test_restart_arm_generation();
 	test_restart_recovery_state();
 	test_rollback_failure_state();
 	test_fired_state_recovery();

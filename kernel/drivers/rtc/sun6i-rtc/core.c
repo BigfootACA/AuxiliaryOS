@@ -152,10 +152,17 @@ static int sun6i_rtc_wait(sun6i_rtc*rtc,uint32_t mask){
 #ifdef CONFIG_SELFTEST
 static void(*sun6i_rtc_test_clear_hook)(void*);
 static void*sun6i_rtc_test_clear_priv;
+static void(*sun6i_rtc_test_settle_hook)(void*);
+static void*sun6i_rtc_test_settle_priv;
 
 void sun6i_rtc_test_set_clear_hook(void(*hook)(void*),void*priv){
 	sun6i_rtc_test_clear_hook=hook;
 	sun6i_rtc_test_clear_priv=priv;
+}
+
+void sun6i_rtc_test_set_settle_hook(void(*hook)(void*),void*priv){
+	sun6i_rtc_test_settle_hook=hook;
+	sun6i_rtc_test_settle_priv=priv;
 }
 #endif
 
@@ -275,6 +282,14 @@ static int sun6i_rtc_set_alarm(device*dev,const rtc_alarm*alarm){
 	sun6i_rtc_alarm_state_locked(rtc,false);
 	sun6i_rtc_writel(rtc,SUN6I_ALRM_COUNTER,0);
 	if(rtc->variant->linear_day)sun6i_rtc_writel(rtc,SUN6I_ALRM_COUNTER_HMS,0);
+	spinlock_unlock_irqrestore(&rtc->hw_lock,flags);
+	/* op_lock keeps another rearm out while the hardware resets the counter. */
+	usleep(100);
+#ifdef CONFIG_SELFTEST
+	if(sun6i_rtc_test_settle_hook)
+		sun6i_rtc_test_settle_hook(sun6i_rtc_test_settle_priv);
+#endif
+	flags=spinlock_lock_irqsave(&rtc->hw_lock);
 	sun6i_rtc_writel(rtc,SUN6I_ALRM_COUNTER,counter);
 	if(rtc->variant->linear_day)sun6i_rtc_writel(rtc,SUN6I_ALRM_COUNTER_HMS,hms);
 	rtc->alarm_time=alarm->time.tv_sec;

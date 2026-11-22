@@ -150,6 +150,7 @@ extern void sun6i_rtc_linear_clock_disable(sun6i_rtc*rtc);
 extern void sun6i_rtc_linear_clock_release(sun6i_rtc*rtc);
 #ifdef CONFIG_SELFTEST
 extern void sun6i_rtc_test_set_clear_hook(void(*hook)(void*),void*priv);
+extern void sun6i_rtc_test_set_settle_hook(void(*hook)(void*),void*priv);
 #endif
 
 #endif
