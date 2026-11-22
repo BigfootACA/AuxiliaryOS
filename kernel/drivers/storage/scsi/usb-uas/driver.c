@@ -48,6 +48,7 @@ typedef struct usb_uas{
 	uint64_t quarantined_tags;
 	bool status_delay_test;
 	bool failed,resetting;
+	unsigned tmf_tag;
 }usb_uas;
 
 #define UAS_ACTIVE_TAG_BIT(tag) (1ULL<<((tag)-1U))
@@ -62,28 +63,40 @@ static void uas_put_be16(void*value,uint16_t data);
 static int uas_stream_transfer(usb_uas*uas,usb_endpoint*endpoint,unsigned stream_id,void*data,size_t length,size_t*actual);
 extern usb_driver uas_driver;
 
-static int uas_task_management(usb_uas*uas,unsigned tag,unsigned function){
+static int uas_task_management(usb_uas*uas,unsigned task_tag,unsigned function){
 	uas_task_management_iu iu={.id=UAS_IU_TASK_MANAGEMENT};
 	uas_response_iu response;
 	size_t actual=0;
-	int r;
+	unsigned tag;
+	int r=EIO;
 
-	if(unlikely(!uas||!uas->interface||!tag||tag>uas->streams))RET(EINVAL);
+	if(unlikely(!uas||!uas->interface||!task_tag||task_tag>uas->streams))RET(EINVAL);
+	mutex_lock_uninterruptible(&uas->host->lock);
+	tag=uas->tmf_tag;
+	if(!tag||tag>uas->streams||uas->active_tags&UAS_ACTIVE_TAG_BIT(tag))tag=1;
+	uas->tmf_tag=tag+1U;
+	uas->active_tags|=UAS_ACTIVE_TAG_BIT(tag);
+	mutex_unlock(&uas->host->lock);
 	uas_put_be16(&iu.tag,(uint16_t)tag);
 	iu.function=function;
-	uas_put_be16(&iu.task_tag,(uint16_t)tag);
+	uas_put_be16(&iu.task_tag,(uint16_t)task_tag);
 	if((r=uas_stream_transfer(uas,uas->command,0,&iu,sizeof(iu),&actual))!=0)
-		return r;
-	if(actual!=sizeof(iu))RET(EPROTO);
+		goto done;
+	if(actual!=sizeof(iu)){r=EPROTO;goto done;}
 	memzero(&response,sizeof(response));
-	if((r=uas_stream_transfer(uas,uas->status,0,&response,sizeof(response),&actual))!=0)
-		return r;
+	if((r=uas_stream_transfer(uas,uas->status,tag,&response,sizeof(response),&actual))!=0)
+		goto done;
 	if(actual<sizeof(uas_iu)||response.id!=UAS_IU_TASK_RESPONSE||
-	   uas_get_be16(&response.tag)!=tag)return EPROTO;
-	if(response.response_code==UAS_RESPONSE_OVERLAPPED_TAG)return EBUSY;
-	if(response.response_code==0||response.response_code==UAS_RESPONSE_TMF_SUCCEEDED)return 0;
-	if(response.response_code==UAS_RESPONSE_INCORRECT_LUN)return ENODEV;
-	return response.response_code==UAS_RESPONSE_TMF_FAILED?EIO:EPROTO;
+	   uas_get_be16(&response.tag)!=tag){r=EPROTO;goto done;}
+	if(response.response_code==UAS_RESPONSE_OVERLAPPED_TAG)r=EBUSY;
+	else if(response.response_code==0||response.response_code==UAS_RESPONSE_TMF_SUCCEEDED)r=0;
+	else if(response.response_code==UAS_RESPONSE_INCORRECT_LUN)r=ENODEV;
+	else r=response.response_code==UAS_RESPONSE_TMF_FAILED?EIO:EPROTO;
+done:
+	mutex_lock_uninterruptible(&uas->host->lock);
+	uas->active_tags&=~UAS_ACTIVE_TAG_BIT(tag);
+	mutex_unlock(&uas->host->lock);
+	return r;
 }
 
 static int uas_recover_reset(usb_uas*uas){
