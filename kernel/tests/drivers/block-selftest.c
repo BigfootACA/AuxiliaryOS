@@ -1331,16 +1331,16 @@ static void block_selftest(void){
 			check(blk_write(range_disk,4U,data,sizeof(data))==EBUSY,"reject an overlapping raw write");
 			check(!blk_write_owner(range_disk,4U,data,sizeof(data),&range_disk),"allow the claim holder to write its range");
 			check(blk_write_owner(range_disk,4U,data,sizeof(data),&token)==EBUSY,"reject a foreign holder write");
-			check(!blk_raw_write_begin(range_disk,&range_disk),"coordinate raw I/O alongside mounted ranges");
-			check(!blk_write_owner(range_disk,4U,data,sizeof(data),&range_disk),"raw coordination preserves native holder writes");
-			check(!blk_write_owner(range_disk,8U,data,sizeof(data),&range_disk),"raw coordination allows disjoint writes");
-			blk_raw_write_end(range_disk,&range_disk);
 			blk_release_range(range_disk,&range_disk,4U,4U);
 			check(!blk_claim(range_disk,&token),"acquire a persistent whole-disk claim");
 			check(blk_raw_write_begin_owner(range_disk,&token,&token)==EBUSY,
 				"owner-aware raw I/O rejects an existing persistent claim");
 			blk_release(range_disk,&token);
 			check(!blk_claim_range(range_disk,&range_disk,4U,4U),"restore the mount range claim");
+			check(!blk_raw_write_begin(range_disk,&range_disk),"coordinate raw I/O alongside mounted ranges");
+			check(!blk_write_owner(range_disk,4U,data,sizeof(data),&range_disk),"raw coordination preserves native holder writes");
+			check(!blk_write_owner(range_disk,8U,data,sizeof(data),&range_disk),"raw coordination allows disjoint writes");
+			blk_raw_write_end(range_disk,&range_disk);
 			check(!blk_transaction_begin(range_disk,&token,8U,2U),"begin a block transaction");
 			check(!blk_raw_write_begin_owner(range_disk,&token,&token),"transaction owner passes its claim token");
 			check(!blk_write_owner(range_disk,8U,data,sizeof(data),&token),"transaction owner can write its range");
