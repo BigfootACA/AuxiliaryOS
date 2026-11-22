@@ -37,6 +37,7 @@ static int pty_writer_task(void *argument)
 static int pty_join(task *task, int *code)
 {
 	int r;
+
 	do
 		r = task_join(task, code);
 	while (r == EINTR);
@@ -61,6 +62,7 @@ static task *pty_start(const char *name, int (*entry)(void *),
 static bool pty_finished(task *worker)
 {
 	bool done;
+
 	sched_lock_acquire();
 	done = worker->state == TASK_ZOMBIE && !worker->oncpu;
 	sched_lock_release();
@@ -312,6 +314,7 @@ int pty_selftest(void)
 		size_t got = 0;
 		uint64_t deadline;
 		int code;
+
 		if (flood)
 			memset(flood, 'A', flood_size);
 		memzero(&first, sizeof(first));
