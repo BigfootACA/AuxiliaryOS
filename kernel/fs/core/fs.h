@@ -101,6 +101,10 @@ typedef void(*filesystem_mount_move_commit_test_hook)(void*);
 extern void filesystem_set_mount_move_commit_test_hook(
 	filesystem_mount_move_commit_test_hook hook,void*context
 );
+typedef int(*filesystem_move_commit_test_hook)(void*,size_t);
+extern void filesystem_set_move_commit_test_hook(
+	filesystem_move_commit_test_hook hook,void*context
+);
 typedef void(*file_open_retry_test_hook)(void*);
 extern void file_open_set_retry_test_hook(
 	file_open_retry_test_hook hook,void*context

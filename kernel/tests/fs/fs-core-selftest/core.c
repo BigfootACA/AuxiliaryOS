@@ -1115,6 +1115,141 @@ done:
 	}
 }
 
+typedef struct mount_move_rollback{
+	size_t fail_after_descendants;
+	size_t last_descendants;
+	bool armed;
+	bool injected;
+}mount_move_rollback;
+
+static int mount_move_rollback_hook(void*data,size_t descendants){
+	mount_move_rollback*test=data;
+	if(!test||!test->armed)return 0;
+	test->last_descendants=descendants;
+	if(descendants<test->fail_after_descendants)return 0;
+	test->armed=false;
+	test->injected=true;
+	return EIO;
+}
+
+static int unmount_path_for_test(const char*path){
+	file*at=NULL;
+	int r;
+	if(file_open(NULL,&at,path,FILE_PATH|FILE_DIR)!=0)return ENOENT;
+	r=filesystem_umount(at);
+	if(r)r=filesystem_umount2(at,MNT_DETACH);
+	file_unref(at);
+	return r;
+}
+
+void test_mount_move_rollback(void){
+	static const char root_old[]="/usr/lib/mv-rollback-src";
+	static const char root_new[]="/usr/lib/mv-rollback-dst";
+	static const char child_old[]="/usr/lib/mv-rollback-src/child";
+	static const char child_new[]="/usr/lib/mv-rollback-dst/child";
+	file*base=NULL,*src=NULL,*dst=NULL,*child=NULL,*marker=NULL,*probe=NULL;
+	file*alias=NULL;
+	struct mount_entry*mount=NULL;
+	filesystem*mount_fs=NULL;
+	filesystem*child_fs=NULL;
+	mount_move_rollback test={.fail_after_descendants=1,.armed=true};
+	bool base_mounted=false,child_mounted=false,restored=false,retried=false;
+	int r;
+	if(file_open(NULL,&base,"/usr/lib",FILE_READ)!=0||
+		filesystem_mount(base,"tmpfs","move-rollback",NULL,NULL)!=0){
+		check(false,"move rollback: prepare a writable parent");
+		goto done;
+	}
+	base_mounted=true;
+	if(file_create(base,&src,"mv-rollback-src",FILE_DIR|FILE_READ,0755)!=0||
+		file_create(base,&dst,"mv-rollback-dst",FILE_DIR|FILE_READ,0755)!=0){
+		check(false,"move rollback: create the source and target");
+		goto done;
+	}
+	if(filesystem_mount(src,"tmpfs","move-rollback-src",NULL,NULL)!=0){
+		check(false,"move rollback: mount the source");
+		goto done;
+	}
+	if(file_create(src,&child,"child",FILE_DIR|FILE_READ,0755)!=0||
+		filesystem_mount(child,"tmpfs","move-rollback-child",NULL,NULL)!=0){
+		check(false,"move rollback: mount the descendant");
+		goto done;
+	}
+	child_mounted=true,child_fs=child->fs;
+	if(file_create(child,&marker,"marker",FILE_READ|FILE_WRITE,0600)!=0){
+		check(false,"move rollback: create the marker");
+		goto done;
+	}
+	filesystem_set_move_commit_test_hook(mount_move_rollback_hook,&test);
+	r=filesystem_move(src,dst);
+	filesystem_set_move_commit_test_hook(NULL,NULL);
+	check(r==EIO&&test.injected,
+		"an injected move commit failure aborts the transaction");
+	check(test.last_descendants>=1,
+		"the injected failure happens after a descendant update");
+	check(mount_uses_fs(root_old,src->fs),
+		"a failed move restores the source mount path");
+	check(mount_uses_fs(child_old,child_fs),
+		"a failed move restores the descendant mount path");
+	check(!mount_uses_fs(root_new,src->fs)&&!mount_uses_fs(child_new,child_fs),
+		"a failed move publishes no target mount paths");
+	check(filesystem_lookup_file_mount(root_new,&mount,&mount_fs,&alias)==0&&
+		!mount&&!mount_fs&&!alias,
+		"a failed move publishes no target alias");
+	if(alias)file_unref(alias),alias=NULL;
+	if(mount_fs)filesystem_unref(mount_fs),mount_fs=NULL;
+	if(mount)file_mount_put(mount),mount=NULL;
+	check(file_open(NULL,&probe,"/usr/lib/mv-rollback-src/child/marker",
+		FILE_READ)==0&&probe,
+		"the restored source tree keeps its file");
+	if(probe)file_unref(probe),probe=NULL;
+	check(file_open(NULL,&probe,"/usr/lib/mv-rollback-dst/child/marker",
+		FILE_READ)==ENOENT&&!probe,
+		"the target tree stays absent after the rollback");
+	if(probe)file_unref(probe),probe=NULL;
+	restored=mount_uses_fs(root_old,src->fs)&&mount_uses_fs(child_old,child_fs);
+	if(r==EIO&&restored){
+		r=filesystem_move(src,dst);
+		retried=r==0;
+		check(r==0,"the restored tree can move after the injected failure");
+	}
+	if(retried){
+		check(mount_uses_fs(root_new,src->fs),
+			"the retry moves the root mount");
+		check(mount_uses_fs(child_new,child_fs),
+			"the retry moves the descendant mount");
+		check(!mount_uses_fs(root_old,src->fs)&&!mount_uses_fs(child_old,child_fs),
+			"the retry leaves no mount at the old paths");
+		check(file_open(NULL,&probe,"/usr/lib/mv-rollback-dst/child/marker",
+			FILE_READ)==0&&probe,
+			"the retry publishes the marker under the target");
+		if(probe)file_unref(probe),probe=NULL;
+	}
+done:
+	filesystem_set_move_commit_test_hook(NULL,NULL);
+	if(probe)file_unref(probe);
+	if(alias)file_unref(alias);
+	if(mount_fs)filesystem_unref(mount_fs);
+	if(mount)file_mount_put(mount);
+	if(marker)file_unref(marker);
+	if(child_mounted){
+		if(unmount_path_for_test(child_new)==0||unmount_path_for_test(child_old)==0)
+			child_mounted=false;
+		if(child_mounted)check(false,"move rollback: unmount the descendant");
+	}
+	if(base_mounted){
+		int ur=unmount_path_for_test(root_new);
+		if(ur)ur=unmount_path_for_test(root_old);
+		if(ur)check(false,"move rollback: unmount the source");
+	}
+	if(child)file_unref(child);
+	if(dst)file_unref(dst);
+	if(src)file_unref(src);
+	if(base_mounted)check(filesystem_umount(base)==0,
+		"move rollback: unmount the writable parent");
+	if(base)file_unref(base);
+}
+
 static void test_pivot_mount(file*d){
 	file*pivot_root=NULL,*put_old=NULL,*mountpoint=NULL;
 	file*old_root=NULL,*old_cwd=NULL;

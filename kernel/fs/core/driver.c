@@ -201,6 +201,8 @@ static filesystem_mount_restart_test_hook mount_restart_test_hook;
 static void*mount_restart_test_context;
 static filesystem_mount_restart_expired_test_hook mount_restart_expired_test_hook;
 static void*mount_restart_expired_test_context;
+static filesystem_move_commit_test_hook move_commit_test_hook;
+static void*move_commit_test_context;
 static bool mount_move_path_blocked_locked(const char*path);
 static bool mount_overlaps_unmount_locked(mnt_namespace*ns,const char*path);
 static bool mount_remove_entry_blocked_locked(mount_entry*entry);
@@ -224,6 +226,13 @@ void filesystem_set_mount_restart_expired_test_hook(
 ){
 	mount_restart_expired_test_hook=hook;
 	mount_restart_expired_test_context=context;
+}
+
+void filesystem_set_move_commit_test_hook(
+	filesystem_move_commit_test_hook hook,void*context
+){
+	move_commit_test_hook=hook;
+	move_commit_test_context=context;
 }
 
 int filesystem_mount_path_begin(void){
@@ -1544,15 +1553,25 @@ done:
 	return r;
 }
 
+typedef struct mount_tree_move_update{
+	mount_entry*entry;
+	char path[FILE_PATH_MAX];
+	char old_path[FILE_PATH_MAX];
+}mount_tree_move_update;
+
 int filesystem_move(file*source,file*target){
 	char source_path[FILE_PATH_MAX],target_path[FILE_PATH_MAX];
 	char rebase_path[FILE_PATH_MAX];
+	char old_target_name[FILE_NAME_MAX];
 	file*root=NULL,*alias=NULL,*old=NULL;
 	file*edge_root;
-	mount_move_update*updates=NULL;
-	size_t update_capacity=0,update_count=0;
+	mount_tree_move_update*updates=NULL;
+	size_t update_capacity=0,update_count=0,committed_descendants=0;
 	mount_entry*e;
 	mnt_namespace*ns=NULL;
+	dev_t old_target_dev,old_target_parent_dev;
+	uint64_t old_target_ino,old_target_parent_ino;
+	file_type old_target_type;
 	list*l;
 	int r;
 	if(unlikely(!source||!target))RET(EINVAL);
@@ -1639,19 +1658,34 @@ int filesystem_move(file*source,file*target){
 			goto unlock;
 		}
 		updates[update_count].entry=item;
+		strlcpy(updates[update_count].old_path,item->path,
+			sizeof(updates[update_count].old_path));
 		strlcpy(updates[update_count].path,rebase_path,
 			sizeof(updates[update_count].path));
 		update_count++;
 	}while((l=list_next(l)));
+	old_target_dev=e->target_dev;
+	old_target_ino=e->target_ino;
+	old_target_type=e->target_type;
+	old_target_parent_dev=e->target_parent_dev;
+	old_target_parent_ino=e->target_parent_ino;
+	strlcpy(old_target_name,e->target_name,sizeof(old_target_name));
 	e->target_dev=target->fs?target->fs->dev:0;
 	e->target_ino=target->ino;
 	e->target_type=target->type;
 	e->target_parent_dev=target->parent&&target->parent->fs?target->parent->fs->dev:0;
 	e->target_parent_ino=target->parent?target->parent->ino:0;
 	strlcpy(e->target_name,target->name,sizeof(e->target_name));
-	for(size_t index=0;index<update_count;index++)
-		strlcpy(updates[index].entry->path,updates[index].path,
-			sizeof(updates[index].entry->path));
+	for(size_t index=0;index<update_count;index++){
+		mount_entry*entry=updates[index].entry;
+		strlcpy(entry->path,updates[index].path,sizeof(entry->path));
+		if(entry!=e)committed_descendants++;
+		if(move_commit_test_hook&&move_commit_test_hook(
+			move_commit_test_context,committed_descendants)){
+			r=EIO;
+			goto rollback;
+		}
+	}
 	old=e->alias;
 	e->alias=alias,alias=NULL;
 	mount_generation++;
@@ -1661,6 +1695,16 @@ int filesystem_move(file*source,file*target){
 	log_info("moved mount to %s",target_path);
 	r=0;
 	goto done;
+rollback:
+	e->target_dev=old_target_dev;
+	e->target_ino=old_target_ino;
+	e->target_type=old_target_type;
+	e->target_parent_dev=old_target_parent_dev;
+	e->target_parent_ino=old_target_parent_ino;
+	strlcpy(e->target_name,old_target_name,sizeof(e->target_name));
+	for(size_t index=0;index<update_count;index++)
+		strlcpy(updates[index].entry->path,updates[index].old_path,
+			sizeof(updates[index].entry->path));
 unlock:
 	spinlock_unlock(&mount_lock);
 done:

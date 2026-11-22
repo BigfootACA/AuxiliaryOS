@@ -24,6 +24,7 @@ static int fs_self_test(void){
 	test_empty_handle_close();
 	test_mount_reference_accounting();
 	test_mount_alias_reference_ledger();
+	test_mount_move_rollback();
 	test_recursive_bind_self_copy();
 	test_umount_detach_race();
 	test_bind_isolation();

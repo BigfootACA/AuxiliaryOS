@@ -1529,6 +1529,42 @@ cleanup_dirs:
 		(void)rmdir(bind_dst);
 		(void)rmdir(bind_src);
 	}
+	{
+		static const char conf_src[]="/run/nsmv-conf-src";
+		static const char conf_dst[]="/run/nsmv-conf-dst";
+		static const char conf_src_sub[]="/run/nsmv-conf-src/sub";
+		static const char conf_dst_sub[]="/run/nsmv-conf-dst/sub";
+		static const char conf_marker[]="/run/nsmv-conf-src/marker";
+		(void)rmdir(conf_dst_sub);
+		(void)rmdir(conf_src_sub);
+		(void)rmdir(conf_dst);
+		(void)rmdir(conf_src);
+		if(mkdir(conf_src,0755)||mkdir(conf_dst,0755)||
+			mkdir(conf_dst_sub,0755))return;
+		if(mount("tmpfs",conf_src,"tmpfs",0,NULL))goto cleanup_conf;
+		if(mkdir(conf_src_sub,0755)||
+			mount("tmpfs",conf_src_sub,"tmpfs",0,NULL)||
+			mount("tmpfs",conf_dst_sub,"tmpfs",0,NULL)){
+			(void)umount(conf_src);
+			goto cleanup_conf;
+		}
+		if((fd=open(conf_marker,O_CREAT|O_WRONLY,0600))>=0)close(fd);
+		errno=0;
+		check(mount(conf_src,conf_dst,NULL,MS_MOVE,NULL)<0&&errno==EBUSY,
+			"mnt: a destination descendant conflict aborts the move");
+		check(access(conf_marker,F_OK)==0,
+			"mnt: a rejected move leaves the source tree in place");
+		check(access("/run/nsmv-conf-dst/marker",F_OK)<0&&errno==ENOENT,
+			"mnt: a rejected move does not publish the target tree");
+		(void)umount(conf_dst_sub);
+		(void)umount(conf_src_sub);
+		(void)umount(conf_src);
+cleanup_conf:
+		(void)rmdir(conf_dst_sub);
+		(void)rmdir(conf_src_sub);
+		(void)rmdir(conf_dst);
+		(void)rmdir(conf_src);
+	}
 }
 
 static void test_mount_prune(void){
