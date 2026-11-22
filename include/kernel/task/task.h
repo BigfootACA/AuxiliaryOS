@@ -210,6 +210,9 @@ struct task{
 	uint64_t instance,generation;
 	// scheduler ownership plus short-lived lookup/snapshot references
 	int refs;
+	// CLONE_THREAD group membership and process-shared signal state
+	list group_node;
+	struct task_group*group;
 	// process relationship and job-control identity
 	pid_t ppid;
 	pid_t pgid;

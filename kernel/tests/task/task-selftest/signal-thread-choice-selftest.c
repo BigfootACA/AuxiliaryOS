@@ -16,6 +16,7 @@
 #include<kernel/task/task-api.h>
 #include<kernel/tests/selftest.h>
 #include<platform.h>
+#include"../../../task/signal/signal-group.h"
 
 typedef struct signal_thread_gate{
 	volatile unsigned release;
@@ -45,6 +46,10 @@ static bool signal_thread_pending(task*t,int sig){
 	return pending;
 }
 
+static bool signal_thread_group_pending(task*t,int sig){
+	return signal_group_pending_mask(t->group,sigmask(sig),0)!=0;
+}
+
 static bool signal_thread_stopped(task*t){
 	bool stopped;
 	sched_lock_acquire();
@@ -68,7 +73,7 @@ static int signal_thread_choice_selftest(void){
 	signal_thread_gate gate={0};
 	task*leader=NULL,*exiting=NULL,*worker=NULL;
 	bool leader_started=false,exiting_started=false,worker_started=false;
-	bool leader_pending,exiting_pending,worker_pending;
+	bool leader_pending,exiting_pending,worker_pending,group_pending;
 	int result=0,code,r;
 	leader=task_create_kernel_ex("signal-thread-leader",signal_thread_gated,
 		&gate,TASK_PRIORITY_DEFAULT,false);
@@ -89,6 +94,11 @@ static int signal_thread_choice_selftest(void){
 	}
 	exiting->tgid=leader->tgid;
 	worker->tgid=leader->tgid;
+	if(task_group_join(exiting,leader->group)||
+		task_group_join(worker,leader->group)){
+		result=EIO;
+		goto out;
+	}
 	leader->signals->blocked=sigmask(SIGTERM);
 	exiting->exiting=true;
 	if(task_start(leader)){
@@ -113,9 +123,10 @@ static int signal_thread_choice_selftest(void){
 	leader_pending=signal_thread_pending(leader,SIGTERM);
 	exiting_pending=signal_thread_pending(exiting,SIGTERM);
 	worker_pending=signal_thread_pending(worker,SIGTERM);
-	if(leader_pending||exiting_pending||!worker_pending){
-		log_error("leader_pending=%u exiting_pending=%u worker_pending=%u",
-			leader_pending,exiting_pending,worker_pending);
+	group_pending=signal_thread_group_pending(leader,SIGTERM);
+	if(leader_pending||exiting_pending||worker_pending||!group_pending){
+		log_error("leader_pending=%u exiting_pending=%u worker_pending=%u group_pending=%u",
+			leader_pending,exiting_pending,worker_pending,group_pending);
 		result=EIO;
 	}
 out:
@@ -171,6 +182,10 @@ static int signal_thread_cont_selftest(void){
 		goto out;
 	}
 	sibling->tgid=leader->tgid;
+	if(task_group_join(sibling,leader->group)){
+		result=EIO;
+		goto out;
+	}
 	signal_thread_block_cont(leader);
 	if(task_start(leader)){
 		result=EIO;
@@ -223,9 +238,103 @@ out:
 	return result;
 }
 
+typedef struct signal_shared_gate{
+	volatile unsigned release;
+}signal_shared_gate;
+
+static int signal_shared_task(void*context){
+	signal_shared_gate*gate=context;
+	while(!__atomic_load_n(&gate->release,__ATOMIC_ACQUIRE))task_msleep(1);
+	return 0;
+}
+
+static void signal_thread_set_blocked(task*t,int sig,bool blocked){
+	uintn_t flags;
+	flags=spinlock_lock_irqsave(&t->signals->lock);
+	if(blocked)t->signals->blocked|=sigmask(sig);
+	else t->signals->blocked&=~sigmask(sig);
+	spinlock_unlock_irqrestore(&t->signals->lock,flags);
+}
+
+static int signal_shared_exit_selftest(void){
+	signal_shared_gate leader_gate={0},worker_gate={0};
+	struct k_siginfo info;
+	task*leader=NULL,*worker=NULL;
+	bool leader_started=false,worker_started=false;
+	int result=0,code,sig;
+	leader=task_create_kernel_ex("signal-shared-leader",signal_shared_task,
+		&leader_gate,TASK_PRIORITY_DEFAULT,false);
+	worker=task_create_kernel_ex("signal-shared-worker",signal_shared_task,
+		&worker_gate,TASK_PRIORITY_DEFAULT,false);
+	if(!leader||!worker){
+		result=ENOMEM;
+		goto out;
+	}
+	leader->signals=signal_state_new();
+	worker->signals=signal_state_new();
+	if(!leader->signals||!worker->signals){
+		result=ENOMEM;
+		goto out;
+	}
+	worker->tgid=leader->tgid;
+	if(task_group_join(worker,leader->group)){
+		result=EIO;
+		goto out;
+	}
+	signal_thread_set_blocked(leader,SIGTERM,true);
+	signal_thread_set_blocked(worker,SIGTERM,true);
+	if(task_start(leader)){
+		result=EIO;
+		goto out;
+	}
+	leader_started=true;
+	if(task_start(worker)){
+		result=EIO;
+		goto out;
+	}
+	worker_started=true;
+	if(signal_send_process(leader,SIGTERM,SI_USER,0)){
+		result=EIO;
+		goto out;
+	}
+	__atomic_store_n(&leader_gate.release,1,__ATOMIC_RELEASE);
+	if(selftest_task_join(leader,&code)||code){
+		result=EIO;
+		goto out;
+	}
+	leader_started=false;
+	if(!signal_thread_group_pending(worker,SIGTERM)){
+		log_error("shared pending was lost with the fallback thread");
+		result=EIO;
+		goto out;
+	}
+	signal_thread_set_blocked(worker,SIGTERM,false);
+	if(!signal_pending(worker)){
+		log_error("the remaining thread cannot see the shared pending signal");
+		result=EIO;
+		goto out;
+	}
+	sig=signal_group_take(worker->group,~0ULL,0,&info);
+	if(sig!=SIGTERM){
+		log_error("the remaining thread took signal %d",sig);
+		result=EIO;
+	}
+out:
+	__atomic_store_n(&leader_gate.release,1,__ATOMIC_RELEASE);
+	__atomic_store_n(&worker_gate.release,1,__ATOMIC_RELEASE);
+	if(worker_started&&(selftest_task_join(worker,&code)||code))result=EIO;
+	if(leader_started&&(selftest_task_join(leader,&code)||code))result=EIO;
+	if(worker&&!worker_started)task_free(worker);
+	if(leader&&!leader_started)task_free(leader);
+	return result;
+}
+
 REGISTER_DRIVER_SELFTEST(signal_thread_choice,"signal-thread-choice",
 	"process signal selects an unblocked thread",signal_thread_choice_selftest,
 	SELFTEST_DEFAULT);
 REGISTER_DRIVER_SELFTEST(signal_thread_cont,"signal-thread-cont",
 	"process SIGCONT resumes the stopped suggested thread",
 	signal_thread_cont_selftest,SELFTEST_DEFAULT);
+REGISTER_DRIVER_SELFTEST(signal_shared_exit,"signal-shared-exit",
+	"group pending survives the selected thread exiting",
+	signal_shared_exit_selftest,SELFTEST_DEFAULT);

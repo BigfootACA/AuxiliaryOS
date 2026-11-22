@@ -10,6 +10,7 @@
 #include<kernel/ns/nsproxy.h>
 #include<kernel/ns/cgroup.h>
 #include<kernel/task/signal.h>
+#include"../../task/signal/signal-group.h"
 
 spinlock cgroup_lock=spinlock_initiator;
 cgroup cgroup_root={.refs=1,.children=list_queue_initiator,.id=1,.name=""};
@@ -94,13 +95,15 @@ void cgroup_task_fork(task*child,task*parent,cgroup_forked*seen){
  * kill as done by the time the fork looked.
  */
 static bool kill_pending(task*t){
-	bool pending;
+	bool pending,group_pending;
+	signal_state*s;
 	uintn_t flags;
-	if(!t||!t->signals)return false;
-	flags=spinlock_lock_irqsave(&t->signals->lock);
-	pending=(t->signals->pending&sigmask(SIGKILL))!=0;
-	spinlock_unlock_irqrestore(&t->signals->lock,flags);
-	return pending;
+	if(!t||!(s=t->signals))return false;
+	flags=spinlock_lock_irqsave(&s->lock);
+	pending=(s->pending&sigmask(SIGKILL))!=0;
+	spinlock_unlock_irqrestore(&s->lock,flags);
+	group_pending=signal_group_pending_mask(t->group,sigmask(SIGKILL),0)!=0;
+	return pending||group_pending;
 }
 
 void cgroup_forked_release(cgroup_forked*seen){

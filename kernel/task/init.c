@@ -36,7 +36,9 @@
 #include<kernel/ns/nsproxy.h>
 #include<kernel/task/fs.h>
 #include<kernel/time/timer.h>
+#include<platform.h>
 #include"task.h"
+#include"signal/signal-group.h"
 #if CONFIG_SCHED_SELFTEST
 #include"task-ref-test.h"
 #endif
@@ -49,14 +51,23 @@ static uint64_t next_instance=1;
 
 #if CONFIG_SCHED_SELFTEST
 static spinlock task_ref_test_lock=spinlock_initiator;
-static task_ref_test_hook task_ref_test_callback;
+static task_ref_test_hook task_ref_test;
 static void*task_ref_test_context;
+static unsigned task_ref_test_active;
 
 void task_ref_test_set_hook(task_ref_test_hook hook,void*context){
-	uintn_t flags=spinlock_lock_irqsave(&task_ref_test_lock);
-	task_ref_test_callback=hook;
-	task_ref_test_context=context;
-	spinlock_unlock_irqrestore(&task_ref_test_lock,flags);
+	uintn_t flags;
+	for(;;){
+		flags=spinlock_lock_irqsave(&task_ref_test_lock);
+		if(!task_ref_test_active){
+			task_ref_test=hook;
+			task_ref_test_context=context;
+			spinlock_unlock_irqrestore(&task_ref_test_lock,flags);
+			return;
+		}
+		spinlock_unlock_irqrestore(&task_ref_test_lock,flags);
+		cpu_relax();
+	}
 }
 
 bool task_ref_test_lock_held(void){
@@ -64,8 +75,17 @@ bool task_ref_test_lock_held(void){
 }
 
 static void task_ref_test_notify(task*t){
+	task_ref_test_hook hook;
+	void*context;
 	uintn_t flags=spinlock_lock_irqsave(&task_ref_test_lock);
-	if(task_ref_test_callback)task_ref_test_callback(t,task_ref_test_context);
+	hook=task_ref_test;
+	context=task_ref_test_context;
+	if(hook)task_ref_test_active++;
+	spinlock_unlock_irqrestore(&task_ref_test_lock,flags);
+	if(!hook)return;
+	hook(t,context);
+	flags=spinlock_lock_irqsave(&task_ref_test_lock);
+	task_ref_test_active--;
 	spinlock_unlock_irqrestore(&task_ref_test_lock,flags);
 }
 #else
@@ -262,6 +282,11 @@ task*task_new(void){
 	}
 	t->pid=pid;
 	t->tgid=pid;
+	if(unlikely(!task_group_create(t))){
+		fs_context_put(t->fs);
+		free(t);
+		EPRET(ENOMEM);
+	}
 	task_notify(TASK_EVENT_CREATE,t);
 	cur=task_current();
 	if(cur&&!cur->is_idle){
@@ -288,7 +313,8 @@ task*task_new_idle(void){
 
 static void task_destroy(task*t){
 	/* The scheduler owner is gone, so only a final reference gets here. */
-	PANIC_IF(t->refs!=0,"destroying task with %d references",t->refs);
+	PANIC_IF(__atomic_load_n(&t->refs,__ATOMIC_ACQUIRE)!=0,
+		"destroying task with %d references",t->refs);
 	/*
 	 * Per process resources go here rather than in task_exit(), because
 	 * task_exit() is still running on this task's own stack and because
@@ -296,6 +322,7 @@ static void task_destroy(task*t){
 	 * final short-lived lookup reference is dropped also makes OOM victim
 	 * selection safe against a concurrent reap.
 	 */
+	task_group_leave(t);
 	if(t->files)fdtable_unref(t->files);
 	uintn_t flags=spinlock_lock_irqsave(&t->itimer_lock);
 	t->itimer_armed=false;
@@ -321,30 +348,31 @@ static void task_destroy(task*t){
 }
 
 task*task_get(task*t){
-	task*result=t;
-	uintn_t flags;
+	int refs;
 	if(unlikely(!t))return NULL;
-	flags=spinlock_lock_irqsave(&task_ref_lock);
-	if(unlikely(t->refs<=0))result=NULL;
-	else t->refs++;
-	spinlock_unlock_irqrestore(&task_ref_lock,flags);
-	if(result)task_ref_test_notify(result);
-	return result;
+	for(;;){
+		refs=__atomic_load_n(&t->refs,__ATOMIC_ACQUIRE);
+		if(unlikely(refs<=0))return NULL;
+		if(__atomic_compare_exchange_n(&t->refs,&refs,refs+1,false,
+			__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))break;
+	}
+	task_ref_test_notify(t);
+	return t;
 }
 
 void task_put(task*t){
-	bool destroy=false,notify=false;
-	uintn_t flags;
+	int refs;
 	if(unlikely(!t))return;
-	flags=spinlock_lock_irqsave(&task_ref_lock);
-	if(likely(t->refs>0)){
-		t->refs--;
-		notify=t->refs>0;
-		destroy=!notify;
+	for(;;){
+		refs=__atomic_load_n(&t->refs,__ATOMIC_ACQUIRE);
+		if(unlikely(refs<=0))return;
+		if(__atomic_compare_exchange_n(&t->refs,&refs,refs-1,false,
+			__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)){
+			if(refs>1)task_ref_test_notify(t);
+			if(refs==1)task_destroy(t);
+			return;
+		}
 	}
-	spinlock_unlock_irqrestore(&task_ref_lock,flags);
-	if(notify)task_ref_test_notify(t);
-	if(destroy)task_destroy(t);
 }
 
 int task_set_oom_score_adj(task*t,int value){
@@ -352,7 +380,7 @@ int task_set_oom_score_adj(task*t,int value){
 	if(unlikely(!t||value<OOM_SCORE_ADJ_MIN||value>OOM_SCORE_ADJ_MAX))
 		RET(EINVAL);
 	flags=spinlock_lock_irqsave(&task_ref_lock);
-	if(unlikely(t->refs<=0)){
+	if(unlikely(__atomic_load_n(&t->refs,__ATOMIC_ACQUIRE)<=0)){
 		spinlock_unlock_irqrestore(&task_ref_lock,flags);
 		RET(ESRCH);
 	}
@@ -366,7 +394,7 @@ int task_get_oom_score_adj(task*t,int*out){
 	uintn_t flags;
 	if(unlikely(!t||!out))RET(EINVAL);
 	flags=spinlock_lock_irqsave(&task_ref_lock);
-	if(unlikely(t->refs<=0)){
+	if(unlikely(__atomic_load_n(&t->refs,__ATOMIC_ACQUIRE)<=0)){
 		spinlock_unlock_irqrestore(&task_ref_lock,flags);
 		RET(ESRCH);
 	}

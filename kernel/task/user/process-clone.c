@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"user-private.h"
+#include"../signal/signal-group.h"
 #include<kernel/task/cgroup.h>
 #include<kernel/task/handoff.h>
 #include<kernel/ns/pid.h>
@@ -242,6 +243,10 @@ intn_t task_clone(
 	else child->signals=signal_state_clone(parent->signals);
 	if(unlikely(!child->signals)){
 		r=ENOMEM;
+		goto fail;
+	}
+	if((flags&CLONE_THREAD)&&task_group_join(child,parent->group)){
+		r=EIO;
 		goto fail;
 	}
 	if(flags&CLONE_VM){

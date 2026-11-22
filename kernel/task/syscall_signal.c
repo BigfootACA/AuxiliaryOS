@@ -27,6 +27,7 @@
 #include<kernel/core/initdata.h>
 #include<kernel/task/syscall.h>
 #include<kernel/task/signal.h>
+#include"signal/signal-group.h"
 #include<kernel/ns/pid.h>
 
 extern intn_t signal_sys_rt_sigreturn(void);
@@ -133,6 +134,7 @@ static intn_t sys_rt_sigaction(uintn_t sig,uintn_t act,uintn_t old,uintn_t size,
 		uintn_t irq_flags=spinlock_lock_irqsave(&s->lock);
 		s->pending&=~sigmask(sig);
 		spinlock_unlock_irqrestore(&s->lock,irq_flags);
+		signal_group_clear(t->group,sigmask(sig));
 	}
 	if(old){
 		sigaction_to_user(&user_out,&out);
@@ -171,7 +173,7 @@ static intn_t sys_rt_sigprocmask(uintn_t how,uintn_t set,uintn_t old,uintn_t siz
 static intn_t sys_rt_sigpending(uintn_t set,uintn_t size,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	mm_struct*mm;
 	signal_state*s;
-	uint64_t out;
+	uint64_t blocked,local,out;
 	task*t=task_current();
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!sigsetsize_ok(size))return -EINVAL;
@@ -182,8 +184,10 @@ static intn_t sys_rt_sigpending(uintn_t set,uintn_t size,uintn_t a2,uintn_t a3,u
 	* Only the blocked ones. Anything unblocked would have been delivered
 	* on the way out of the kernel and so is never observable here.
 	*/
-	out=s->pending&s->blocked;
+	blocked=s->blocked;
+	local=s->pending;
 	spinlock_unlock_irqrestore(&s->lock,irq_flags);
+	out=(local|signal_group_pending_mask(t->group,~0ULL,0))&blocked;
 	if(set&&mm_copy_to_user(mm,set,&out,sizeof(out))!=0)return -EFAULT;
 	return 0;
 }

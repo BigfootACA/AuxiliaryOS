@@ -124,7 +124,7 @@ noreturn void signal_terminate(int sig){
 
 bool signal_deliver(cpu_context*ctx){
 	int sig;
-	uint64_t handler,flags,restorer,action_mask,newmask,oldmask;
+	uint64_t handler,flags,restorer,action_mask,newmask,oldmask,blocked;
 	uintn_t sp,frame_addr;
 	struct rt_sigframe*f;
 	struct k_siginfo info;
@@ -134,16 +134,25 @@ bool signal_deliver(cpu_context*ctx){
 	uintn_t irq_flags;
 	if(unlikely(!ctx||!signal_context_supported(ctx)||!t||!t->mm||!(s=t->signals)))return false;
 	irq_flags=spinlock_lock_irqsave(&s->lock);
-	if(!(sig=signal_next(s))){
+	sig=signal_next(s);
+	blocked=s->blocked;
+	if(sig){
+		s->pending&=~sigmask(sig);
+		oldmask=s->restore_blocked?s->saved_blocked:s->blocked;
+		s->saved_blocked=0;
+		s->restore_blocked=false;
+		info=s->info[sig-1];
 		spinlock_unlock_irqrestore(&s->lock,irq_flags);
-		return false;
+	}else{
+		spinlock_unlock_irqrestore(&s->lock,irq_flags);
+		sig=signal_group_take(t->group,~0ULL,blocked,&info);
+		if(!sig)return false;
+		irq_flags=spinlock_lock_irqsave(&s->lock);
+		oldmask=s->restore_blocked?s->saved_blocked:s->blocked;
+		s->saved_blocked=0;
+		s->restore_blocked=false;
+		spinlock_unlock_irqrestore(&s->lock,irq_flags);
 	}
-	s->pending&=~sigmask(sig);
-	oldmask=s->restore_blocked?s->saved_blocked:s->blocked;
-	s->saved_blocked=0;
-	s->restore_blocked=false;
-	info=s->info[sig-1];
-	spinlock_unlock_irqrestore(&s->lock,irq_flags);
 	if(unlikely(!(h=signal_state_handlers_get(s))))return false;
 	spinlock_lock(&h->lock);
 	handler=h->action[sig-1].handler;

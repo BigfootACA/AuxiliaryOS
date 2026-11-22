@@ -17,6 +17,7 @@
 #include<time.h>
 #include<unistd.h>
 #include<sys/mman.h>
+#include<sys/pidfd.h>
 #include<sys/wait.h>
 #include<syscall.h>
 #include<sys/syscall.h>
@@ -212,6 +213,133 @@ static void*short_thread(void*arg){
 
 static volatile int signal_rounds;
 static volatile int signal_seen;
+
+static void shared_pending_handler(int sig){
+	(void)sig;
+	_exit(0);
+}
+
+typedef struct shared_pending_state{
+	int gate;
+	int leader_gone;
+	volatile int worker_ready;
+}shared_pending_state;
+
+static void*shared_pending_worker(void*arg){
+	shared_pending_state*state=arg;
+	sigset_t set;
+	char c;
+	sigemptyset(&set);
+	sigaddset(&set,SIGTERM);
+	if(sigprocmask(SIG_BLOCK,&set,NULL))_exit(40);
+	__atomic_store_n(&state->worker_ready,1,__ATOMIC_RELEASE);
+	while(read(state->leader_gone,&c,1)<0&&errno==EINTR);
+	if(sigprocmask(SIG_UNBLOCK,&set,NULL))_exit(41);
+	{
+		struct timespec pause={.tv_nsec=200000000};
+		nanosleep(&pause,NULL);
+	}
+	_exit(42);
+}
+
+/*
+ * Both threads block SIGTERM. The leader exits after the process-directed
+ * signal is queued, before the worker unblocks it; the group pending signal
+ * must survive that exit and run in the worker.
+ */
+static void test_shared_pending(void){
+	struct sigaction action,old;
+	pthread_t worker;
+	shared_pending_state state;
+	sigset_t set,oldmask;
+	int ready[2],go[2],gone[2];
+	int status=0;
+	char c='g';
+	pid_t pid;
+	bool action_set=false;
+	memset(&action,0,sizeof(action));
+	action.sa_handler=shared_pending_handler;
+	sigemptyset(&action.sa_mask);
+	if(sigaction(SIGTERM,&action,&old)||pipe(ready)||pipe(go)||pipe(gone)){
+		check(false,"prepare process-shared pending fixture");
+		return;
+	}
+	action_set=true;
+	sigemptyset(&set);
+	sigaddset(&set,SIGTERM);
+	if(sigprocmask(SIG_BLOCK,&set,&oldmask))return;
+	if(!(pid=fork())){
+		close(ready[0]);
+		close(go[1]);
+		close(gone[0]);
+		state.gate=go[0];
+		state.leader_gone=gone[1];
+		if(sigprocmask(SIG_BLOCK,&set,NULL))_exit(2);
+		if(pthread_create(&worker,NULL,shared_pending_worker,&state))_exit(3);
+		while(!__atomic_load_n(&state.worker_ready,__ATOMIC_ACQUIRE))usleep(1000);
+		if(write(ready[1],"r",1)!=1)_exit(4);
+		if(read(state.gate,&c,1)!=1)_exit(5);
+		(void)!write(state.leader_gone,"x",1);
+		pthread_exit(NULL);
+	}
+	(void)sigprocmask(SIG_SETMASK,&oldmask,NULL);
+	(void)sigaction(SIGTERM,&old,NULL);
+	action_set=false;
+	close(ready[1]);
+	close(go[0]);
+	close(gone[1]);
+	check(pid>0,"fork a process whose threads block the same signal");
+	if(pid<0)goto out;
+	if(read(ready[0],&c,1)!=1){
+		check(false,"the blocked threads are ready");
+		goto reap;
+	}
+	check(kill(pid,SIGTERM)==0,"a process-directed signal is queued");
+	(void)!write(go[1],"g",1);
+reap:
+	check(wait_child(pid,&status)==pid&&WIFEXITED(status)&&WEXITSTATUS(status)==0,
+		"shared pending survives the fallback thread and reaches the worker");
+out:
+	if(action_set)(void)sigaction(SIGTERM,&old,NULL);
+	close(ready[0]);
+	close(go[1]);
+	close(gone[0]);
+}
+
+static void*ref_stress_thread(void*arg){
+	(void)arg;
+	struct timespec pause={.tv_nsec=1000000};
+	for(unsigned i=0;i<2000;i++)nanosleep(&pause,NULL);
+	return NULL;
+}
+
+/*
+ * pid lookups take scheduler and reference locks while the target's timer
+ * sleepers keep expiring. Lock handlers exercise the same paths.
+ */
+static void test_ref_lock_stress(void){
+	pthread_t threads[8];
+	struct timespec pause={.tv_nsec=1000000};
+	siginfo_t info;
+	int status=0,fd;
+	pid_t pid;
+	if(!(pid=fork())){
+		for(unsigned i=0;i<ARRAYLEN(threads);i++)
+			if(pthread_create(&threads[i],NULL,ref_stress_thread,NULL))_exit(2);
+		for(unsigned i=0;i<2000;i++)nanosleep(&pause,NULL);
+		_exit(0);
+	}
+	check(pid>0,"fork timer-expiring threads for reference stress");
+	if(pid<0)return;
+	for(unsigned i=0;i<4000;i++){
+		(void)kill(pid,0);
+		fd=pidfd_open(pid,0);
+		if(fd>=0)close(fd);
+		(void)waitid(P_PID,pid,&info,WEXITED|WNOHANG);
+	}
+	check(wait_child(pid,&status)==pid&&WIFEXITED(status)&&WEXITSTATUS(status)==0,
+		"task lookups and timer expiry complete under SMP stress");
+}
 
 static void exit_signal_handler(int sig){
 	(void)sig;
@@ -513,6 +641,8 @@ int ktest_exec_sighand_after(const char*child_text){
 }
 
 void test_threads(void){
+	test_shared_pending();
+	test_ref_lock_stress();
 	test_kill_threads(SIGKILL);
 	test_kill_threads(SIGTERM);
 	test_leader_first();

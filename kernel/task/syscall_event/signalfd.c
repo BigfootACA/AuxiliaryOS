@@ -6,6 +6,7 @@
  * polls the descriptor sees its own.
  */
 #include"event-private.h"
+#include"../signal/signal-group.h"
 #include<kernel/task/signal.h>
 
 struct signalfd_siginfo{
@@ -55,6 +56,17 @@ static int signalfd_close(file*fo){
 }
 
 // the lowest pending signal in mask, taken off s, s->lock held; 0 for none
+static void signalfd_info(
+	struct signalfd_siginfo*out,int sig,const struct k_siginfo*info
+){
+	memzero(out,sizeof(*out));
+	out->ssi_signo=(uint32_t)sig;
+	out->ssi_errno=info->si_errno;
+	out->ssi_code=info->si_code;
+	out->ssi_pid=(uint32_t)info->kill.si_pid;
+	out->ssi_uid=(uint32_t)info->kill.si_uid;
+}
+
 static int take_locked(signal_state*s,uint64_t mask,struct signalfd_siginfo*out){
 	uint64_t ready=s->pending&mask;
 	struct k_siginfo*info;
@@ -62,12 +74,7 @@ static int take_locked(signal_state*s,uint64_t mask,struct signalfd_siginfo*out)
 	if(!ready)return 0;
 	sig=__builtin_ctzll(ready)+1;
 	info=&s->info[sig-1];
-	memzero(out,sizeof(*out));
-	out->ssi_signo=(uint32_t)sig;
-	out->ssi_errno=info->si_errno;
-	out->ssi_code=info->si_code;
-	out->ssi_pid=(uint32_t)info->kill.si_pid;
-	out->ssi_uid=(uint32_t)info->kill.si_uid;
+	signalfd_info(out,sig,info);
 	s->pending&=~sigmask(sig);
 	return sig;
 }
@@ -90,10 +97,13 @@ static int signalfd_take(file*fo,void*buff,size_t len,size_t*reads,bool may_bloc
 	spinlock_lock(&signal_readers_lock);
 	while(done+sizeof(info)<=len){
 		uint64_t mask=mask_of(sfd);
+		struct k_siginfo kinfo;
 		int sig;
 		uintn_t irq_flags=spinlock_lock_irqsave(&s->lock);
 		sig=take_locked(s,mask,&info);
 		spinlock_unlock_irqrestore(&s->lock,irq_flags);
+		if(!sig&&(sig=signal_group_take(t->group,mask,0,&kinfo)))
+			signalfd_info(&info,sig,&kinfo);
 		if(sig){
 			memcpy((uint8_t*)buff+done,&info,sizeof(info));
 			done+=sizeof(info);
@@ -151,9 +161,11 @@ static uint32_t signalfd_poll(file*fo,poll_table*table){
 	uint32_t mask=0;
 	poll_wait_key(fo,&signal_readers,table,POLLIN|POLLRDNORM);
 	if(!s)return 0;
+	uint64_t requested=mask_of(sfd);
 	uintn_t irq_flags=spinlock_lock_irqsave(&s->lock);
-	if(s->pending&mask_of(sfd))mask|=POLLIN|POLLRDNORM;
+	if(s->pending&requested)mask|=POLLIN|POLLRDNORM;
 	spinlock_unlock_irqrestore(&s->lock,irq_flags);
+	if(signal_group_pending_mask(t->group,requested,0))mask|=POLLIN|POLLRDNORM;
 	return mask;
 }
 

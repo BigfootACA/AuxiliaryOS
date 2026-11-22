@@ -12,6 +12,7 @@
  */
 
 #include"signal-private.h"
+#include"signal-group.h"
 #if CONFIG_SCHED_SELFTEST
 #include"signal-lock-test.h"
 #endif
@@ -269,36 +270,42 @@ bool signal_init_forced(int sig,int code){
 }
 
 bool signal_pending(task*t){
-	bool ret;
+	uint64_t blocked,ready;
 	signal_state*s;
 	uintn_t flags;
 	if(unlikely(!t||!(s=t->signals)))return false;
 	flags=spinlock_lock_irqsave(&s->lock);
-	ret=(s->pending&~s->blocked)!=0;
+	blocked=s->blocked;
+	ready=(s->pending&~blocked);
 	spinlock_unlock_irqrestore(&s->lock,flags);
-	return ret;
+	if(ready)return true;
+	return signal_group_pending_mask(t->group,~0ULL,blocked)!=0;
 }
 
 bool signal_pending_fatal(task*t){
 	signal_state*s=t?t->signals:NULL;
-	uint64_t pending;
+	uint64_t blocked,pending;
 	uintn_t flags;
 	if(!s)return false;
 	flags=spinlock_lock_irqsave(&s->lock);
-	pending=s->pending&~s->blocked;
+	blocked=s->blocked;
+	pending=s->pending&~blocked;
 	spinlock_unlock_irqrestore(&s->lock,flags);
+	pending|=signal_group_pending_mask(t->group,~0ULL,blocked);
 	return (pending&sigmask(SIGKILL))!=0;
 }
 
 bool signal_pending_effective(task*t){
 	signal_state*s;
 	signal_handlers*h;
-	uint64_t ready,ignored=0;
+	uint64_t blocked,ready,ignored=0;
 	uintn_t flags;
 	if(unlikely(!t||!(s=t->signals)))return false;
 	flags=spinlock_lock_irqsave(&s->lock);
-	ready=s->pending&~s->blocked;
+	blocked=s->blocked;
+	ready=s->pending&~blocked;
 	spinlock_unlock_irqrestore(&s->lock,flags);
+	ready|=signal_group_pending_mask(t->group,~0ULL,blocked);
 	if(!ready)return false;
 	if(unlikely(!(h=signal_state_handlers_get(s))))return false;
 	spinlock_lock(&h->lock);
@@ -314,6 +321,7 @@ bool signal_pending_effective(task*t){
 		flags=spinlock_lock_irqsave(&s->lock);
 		s->pending&=~(ignored&~s->blocked);
 		spinlock_unlock_irqrestore(&s->lock,flags);
+		signal_group_clear(t->group,ignored&~blocked);
 	}
 	return (ready&~ignored)!=0;
 }
@@ -360,21 +368,30 @@ static void signal_wake_up(task*t,bool stopped){
 	if(woken)sched_notify();
 }
 
-static int signal_send_common(
-	task*t,int sig,int code,uint64_t addr,bool process,bool sender_info
-);
+static void signal_info_fill(
+	struct k_siginfo*info,int sig,int code,uint64_t addr,bool sender_info
+){
+	memzero(info,sizeof(*info));
+	info->si_signo=sig;
+	info->si_code=code;
+	if(code==SI_USER&&sender_info){
+		task*cur=task_current();
+		info->kill.si_pid=cur?(int32_t)cur->pid:0;
+		info->kill.si_uid=cur?cur->uid:0;
+	}else info->fault.si_addr=addr;
+}
+
+static int signal_send_common(task*t,int sig,int code,uint64_t addr,bool sender_info);
 
 int signal_send(task*t,int sig,int code,uint64_t addr){
-	return signal_send_common(t,sig,code,addr,false,true);
+	return signal_send_common(t,sig,code,addr,true);
 }
 
 int signal_send_noinfo(task*t,int sig){
-	return signal_send_common(t,sig,SI_USER,0,false,false);
+	return signal_send_common(t,sig,SI_USER,0,false);
 }
 
-static int signal_send_common(
-	task*t,int sig,int code,uint64_t addr,bool process,bool sender_info
-){
+static int signal_send_common(task*t,int sig,int code,uint64_t addr,bool sender_info){
 	signal_state*s;
 	signal_handlers*h;
 	uint64_t disposition;
@@ -389,11 +406,6 @@ static int signal_send_common(
 	}
 	s=t->signals;
 	sched_lock_release();
-	/*
-	* A kernel task has no signal state and no way to run a handler, so
-	* there is nothing to post to. Reporting success would tell the caller
-	* its signal will arrive when it never can.
-	*/
 	if(unlikely(!s))RET(EPERM);
 	if(sig==SIGCONT){
 		signal_clear_stops(s);
@@ -404,18 +416,6 @@ static int signal_send_common(
 		spinlock_unlock_irqrestore(&s->lock,flags);
 		task_cancel_continue(t);
 	}
-	/*
-	* SIGKILL and SIGSTOP can be neither blocked nor caught, so force
-	* their action back to the default on the way in rather than checking
-	* for them at every point that consults the table.
-	*/
-	/*
-	 * Init cannot be stopped or killed but by the kernel itself: as on
-	 * Linux, a signal sent to it is only kept when it has a handler for it
-	 * or has it blocked, which is how it reads signals through a signalfd,
-	 * whoever sent it, as a SIGPIPE the kernel raises. A fault of its own
-	 * still kills it, as does the kernel's SIGKILL.
-	 */
 	if(t->tgid==1&&!signal_init_forced(sig,code)&&(sig==SIGKILL||sig==SIGSTOP))return 0;
 	for(;;){
 		if(unlikely(!(h=signal_state_handlers_get(s))))RET(ESRCH);
@@ -436,117 +436,75 @@ static int signal_send_common(
 		spinlock_unlock_irqrestore(&s->lock,flags);
 		return ESRCH;
 	}
-	if(process&&sig!=SIGKILL&&sig!=SIGSTOP&&(s->blocked&sigmask(sig))){
-		spinlock_unlock_irqrestore(&s->lock,flags);
-		return EAGAIN;
-	}
 	if(sig==SIGKILL||sig==SIGSTOP)s->blocked&=~sigmask(sig);
 	if(t->tgid==1&&!signal_init_forced(sig,code)&&disposition==SIG_DFL&&!(s->blocked&sigmask(sig))){
 		spinlock_unlock_irqrestore(&s->lock,flags);
 		return 0;
 	}
-	/*
-	* Ignored signals are discarded rather than left pending, unless they
-	* are blocked: the handler may change before they are unblocked, and a
-	* signalfd reads them blocked. In particular, the default-ignored
-	* SIGCHLD must not interrupt a blocking syscall merely because a
-	* waitable child changed state.
-	*/
 	if((disposition==SIG_IGN||(disposition==SIG_DFL&&signal_default_is_ignore(sig)))&&!(s->blocked&sigmask(sig))){
 		s->pending&=~sigmask(sig);
 		spinlock_unlock_irqrestore(&s->lock,flags);
 		return 0;
 	}
-	/*
-	* Standard signals are not queued. If one is already pending its
-	* siginfo is replaced, which is what POSIX specifies outside the
-	* realtime range.
-	*/
+	signal_info_fill(&s->info[sig-1],sig,code,addr,sender_info);
 	s->pending|=sigmask(sig);
-	memzero(&s->info[sig-1],sizeof(s->info[sig-1]));
-	s->info[sig-1].si_signo=sig;
-	s->info[sig-1].si_code=code;
-	if(code==SI_USER&&sender_info){
-		task*cur=task_current();
-		s->info[sig-1].kill.si_pid=cur?(int32_t)cur->pid:0;
-		s->info[sig-1].kill.si_uid=cur?cur->uid:0;
-	}else s->info[sig-1].fault.si_addr=addr;
-	// only an unblocked signal is worth interrupting a sleep for
 	wake=(s->pending&~s->blocked)!=0;
 	spinlock_unlock_irqrestore(&s->lock,flags);
-	// a blocked one is what a signalfd waits for, under the lock it waits with
 	spinlock_lock(&signal_readers_lock);
 	wait_queue_wake_all(&signal_readers);
 	spinlock_unlock(&signal_readers_lock);
-	/* SIGKILL must also release a task stopped by SIGSTOP. */
 	if(wake)signal_wake_up(t,sig==SIGKILL);
 	return 0;
 }
 
-static bool signal_process_thread_wants(task*t,int sig){
-	signal_state*s;
-	uintn_t flags;
-	bool wants;
-	if(unlikely(!t||t->state==TASK_ZOMBIE||t->state==TASK_DEAD||t->exiting))return false;
-	if(sig==SIGKILL)return true;
-	if(t->state==TASK_STOPPED)return false;
-	if(unlikely(!(s=t->signals)))return false;
-	flags=spinlock_lock_irqsave(&s->lock);
-	wants=(s->blocked&sigmask(sig))==0;
-	spinlock_unlock_irqrestore(&s->lock,flags);
-	return wants;
-}
-
 int signal_send_process(task*t,int sig,int code,uint64_t addr){
-	task*candidate=NULL;
-	bool unavailable;
-	bool eligible;
-	bool force_fallback;
-	list*l;
-	int r;
+	struct k_siginfo info;
+	signal_handlers*handlers;
+	task_group*group;
+	signal_state*s;
+	task*candidate;
+	uint64_t disposition;
+	uintn_t flags;
 	if(unlikely(!t))RET(ESRCH);
 	if(unlikely(sig<=0||sig>NSIG))RET(EINVAL);
-	/* SIGCONT resumes the suggested stopped thread before recipient choice. */
+	if(unlikely(!(s=t->signals)))RET(EPERM);
+	if(unlikely(!(group=t->group)))RET(ESRCH);
+	handlers=s->handlers;
 	if(sig==SIGCONT){
-		signal_clear_stops(t->signals);
+		signal_group_clear_stops(group);
+		signal_clear_stops(s);
 		task_continue(t);
+	}else if(signal_is_stop(sig)){
+		signal_group_clear(group,sigmask(SIGCONT));
+		flags=spinlock_lock_irqsave(&s->lock);
+		s->pending&=~sigmask(SIGCONT);
+		spinlock_unlock_irqrestore(&s->lock,flags);
+		task_cancel_continue(t);
 	}
-	for(unsigned attempt=0;attempt<64;attempt++){
-		eligible=false;
-		force_fallback=attempt==63;
-		sched_lock_acquire();
-		unavailable=t->state==TASK_ZOMBIE||t->state==TASK_DEAD||t->exiting;
-		if(!force_fallback&&signal_process_thread_wants(t,sig)&&task_get(t)){
-			candidate=t;
-			eligible=true;
-		}
-		if(!force_fallback&&!candidate&&(l=list_first(sched_tasks)))do{
-			container_val(c,l,task,all);
-			if(c==t||c->tgid!=t->tgid)continue;
-			if(!signal_process_thread_wants(c,sig))continue;
-			if(!task_get(c))continue;
-			candidate=c;
-			eligible=true;
-			break;
-		}while((l=list_next(l)));
-		/* A dead leader still needs a live home for the signal if all block it. */
-		if(!candidate&&(unavailable||force_fallback)&&(l=list_first(sched_tasks)))do{
-			container_val(c,l,task,all);
-			if(c->tgid!=t->tgid||c->state==TASK_ZOMBIE||c->state==TASK_DEAD||c->exiting)continue;
-			if(!c->signals||!task_get(c))continue;
-			candidate=c;
-			break;
-		}while((l=list_next(l)));
-		/* No thread wants it, but a live target keeps the pending signal local. */
-		if(!candidate&&!unavailable&&task_get(t))candidate=t;
-		sched_lock_release();
-		if(!candidate)RET(ESRCH);
-		r=signal_send_common(candidate,sig,code,addr,eligible,true);
+	if(t->tgid==1&&!signal_init_forced(sig,code)&&(sig==SIGKILL||sig==SIGSTOP))return 0;
+	spinlock_lock(&handlers->lock);
+	if(sig==SIGKILL||sig==SIGSTOP)handlers->action[sig-1].handler=SIG_DFL;
+	disposition=handlers->action[sig-1].handler;
+	spinlock_unlock(&handlers->lock);
+	if(t->tgid==1&&!signal_init_forced(sig,code)&&
+		disposition==SIG_DFL&&signal_group_has_unblocked(group,sig))return 0;
+	if((disposition==SIG_IGN||
+		(disposition==SIG_DFL&&signal_default_is_ignore(sig)))&&
+		signal_group_has_unblocked(group,sig)){
+		signal_group_clear(group,sigmask(sig));
+		return 0;
+	}
+	signal_info_fill(&info,sig,code,addr,true);
+	signal_group_queue(group,sig,&info);
+	candidate=signal_group_pick(group,sig);
+	if(candidate){
+		signal_wake_up(candidate,sig==SIGKILL);
 		task_put(candidate);
-		candidate=NULL;
-		if(r!=ESRCH&&r!=EAGAIN)return r;
 	}
-	RET(ESRCH);
+	spinlock_lock(&signal_readers_lock);
+	wait_queue_wake_all(&signal_readers);
+	spinlock_unlock(&signal_readers_lock);
+	return 0;
 }
 
 int signal_send_pgrp(int pgid,int sig){
