@@ -6,6 +6,10 @@
 #include<kernel/mm/mempolicy.h>
 #include<kernel/mm/vma.h>
 
+#ifdef CONFIG_SCHED_SELFTEST
+void(*cgroup_cpuset_test_mm)(task*,mm_struct*);
+#endif
+
 static bool below_locked(cgroup*cg,cgroup*root){
 	for(;cg;cg=cg->parent)if(cg==root)return true;
 	return false;
@@ -105,7 +109,11 @@ int cgroup_cpuset_refresh(cgroup*cg){
 		if(!nodemask_equal(&t->mems_allowed,&at->cpuset_mems_effective))
 			changed[i]=true;
 		nodemask_copy(&allowed[i],&at->cpuset_mems_effective);
-		if(changed[i]&&t->mm)mms[i]=mm_ref(t->mm);
+		if(changed[i])mms[i]=task_mm_ref(t);
+#ifdef CONFIG_SCHED_SELFTEST
+		if(changed[i]&&cgroup_cpuset_test_mm)
+			cgroup_cpuset_test_mm(t,mms[i]);
+#endif
 		sync_task_locked(t,at);
 	}
 	spinlock_unlock(&cgroup_lock);

@@ -163,6 +163,7 @@ VALID_GROUPS="$VALID_GROUPS gesture2"
 VALID_GROUPS="$VALID_GROUPS fd-flags"
 VALID_GROUPS="$VALID_GROUPS qcom-dsi"
 VALID_GROUPS="$VALID_GROUPS splitwin"
+VALID_GROUPS="$VALID_GROUPS task-misc"
 
 validate_group_registry(){
 	local name base group found
@@ -1914,6 +1915,8 @@ REVIEW_B1_TESTS="$REVIEW_B1_TESTS,review-b1-mmio,review-b1-workqueue"
 REVIEW_B1_TESTS="$REVIEW_B1_TESTS,review-b1-exec,review-b1-reap"
 REVIEW_B1_TESTS="$REVIEW_B1_TESTS,review-b1-lock,panic-reboot"
 REVIEW_B1_ARGS="loglevel=6 driver_selftest=$REVIEW_B1_TESTS kernel_only_test"
+TASK_MISC_TESTS="${TASK_MISC_TESTS:-review-misc-task-mm}"
+run_case "task-misc" 4 yes "loglevel=6 driver_selftest=$TASK_MISC_TESTS kernel_only_test"
 case ",${RUN_TEST_GROUPS:-all}," in
 	*,all,*) ;;
 	*)
