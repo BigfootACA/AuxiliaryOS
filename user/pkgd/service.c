@@ -79,6 +79,32 @@ static const char*privapp_permissions_path(void){
 	return PKGD_PRIVAPP_PERMISSIONS;
 }
 
+#define PKGD_APP_SECUREBITS \
+	(SECBIT_NOROOT|SECBIT_NOROOT_LOCKED|SECBIT_NO_SETUID_FIXUP| \
+	 SECBIT_NO_SETUID_FIXUP_LOCKED)
+
+static int package_drop_bounding(void){
+	for(unsigned cap=0;cap<64;cap++)
+		if(prctl(PR_CAPBSET_DROP,cap,0,0,0)<0&&errno!=EINVAL)return errno;
+	return 0;
+}
+
+static int package_drop_privileges(uid_t uid,gid_t gid,gid_t gui_gid){
+	struct __user_cap_header_struct header={
+		.version=_LINUX_CAPABILITY_VERSION_3,
+		.pid=0,
+	};
+	struct __user_cap_data_struct empty[2]={{0}};
+	int error;
+	if(prctl(PR_SET_SECUREBITS,PKGD_APP_SECUREBITS,0,0,0)<0)return errno;
+	if((error=package_drop_bounding()))return error;
+	if(setgroups(1,&gui_gid)<0||setresgid(gid,gid,gid)<0||setresuid(uid,uid,uid)<0)return errno;
+	if(capset(&header,empty)<0)return errno;
+	if(prctl(PR_CAP_AMBIENT,PR_CAP_AMBIENT_CLEAR_ALL,0,0,0)<0)return errno;
+	if(prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)<0)return errno;
+	return 0;
+}
+
 typedef struct pkgd_record{
 	pkgd_manifest manifest;
 	char hash[65];
@@ -2792,20 +2818,15 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	if(!child){
 		char byte;int error;gid_t gui_gid=WINDOW_GUI_CLIENT_GID;
 		char*const empty_env[]={NULL};
-		struct __user_cap_header_struct cap_header={
-			.version=_LINUX_CAPABILITY_VERSION_3,.pid=0,
-		};
-		struct __user_cap_data_struct no_caps[2]={{0}};
 		close(ready[1]);close(dropped[0]);close(executed[0]);
 		if(attach_fd>=0){
 			if(write(attach_fd,"0",1)!=1)launch_fail(executed[1]);
 			close(attach_fd);
 		}
-		if(prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)<0||
-		   setgroups(1,&gui_gid)<0||setgid(gid)<0||setuid(uid)<0||
-		   capset(&cap_header,no_caps)<0||
-		   prctl(PR_CAP_AMBIENT,PR_CAP_AMBIENT_CLEAR_ALL,0,0,0)<0||
-		   signal(SIGPIPE,SIG_DFL)==SIG_ERR)_exit(127);
+		if((error=package_drop_privileges(uid,gid,gui_gid))){
+			errno=error;launch_fail(executed[1]);
+		}
+		if(signal(SIGPIPE,SIG_DFL)==SIG_ERR)launch_fail(executed[1]);
 		if(write(dropped[1],"x",1)!=1)_exit(127);
 		close(dropped[1]);
 		struct pollfd waiting={.fd=ready[0],.events=POLLIN};

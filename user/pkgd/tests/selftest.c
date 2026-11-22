@@ -1545,6 +1545,38 @@ static void apphost_launch_failure_test(void){
 		"an apphost exec failure settles namespace reconciliation");
 }
 
+static bool process_status_field(pid_t pid,const char*field,char*out,size_t len){
+	char path[64],text[4096],*line,*end;
+	ssize_t n;
+	int fd;
+	if(!out||!len)return false;
+	out[0]=0;
+	snprintf(path,sizeof(path),"/proc/%d/status",(int)pid);
+	if((fd=open(path,O_RDONLY|O_CLOEXEC))<0)return false;
+	n=read(fd,text,sizeof(text)-1);
+	close(fd);
+	if(n<=0)return false;
+	text[n]=0;
+	for(line=text;line;line=end?end+1:NULL){
+		end=strchr(line,'\n');
+		if(!strncmp(line,field,strlen(field))&&line[strlen(field)]==':'){
+			const char*value=line+strlen(field)+1;
+			while(*value==' '||*value=='\t')value++;
+			snprintf(out,len,"%.*s",(int)(end?end-value:strlen(value)),value);
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool app_launch_hardened(pid_t pid){
+	static const char*const empty[]={"CapInh","CapPrm","CapEff","CapAmb","CapBnd"};
+	char value[64];
+	for(size_t i=0;i<sizeof(empty)/sizeof(*empty);i++)
+		if(!process_status_field(pid,empty[i],value,sizeof(value))||strtoull(value,NULL,16))return false;
+	return process_status_field(pid,"NoNewPrivs",value,sizeof(value))&&strtoul(value,NULL,10)==1;
+}
+
 static int reject_prompt(pid_t child,const char*title,const char*body,bool accept,const char*message){
 	int64_t id;
 	if(!prompt_wait(child,title,body,&id)){
@@ -1702,9 +1734,13 @@ static void launch_integrity_tests(const char*source,const char*hash){
 }
 
 static void app_identity_tests(const char*source){
-	uid_t runtime=pkgd_test_runtime();char path[64];
+	uid_t runtime=pkgd_test_runtime();char path[64];pid_t held;
 	check(runtime>=PKGD_APP_UID_BASE&&runtime<PKGD_APP_UID_END&&runtime!=TEST_UID,
 		"package runtime identity differs from root and the human owner");
+	held=pkgd_test_launch_as(TEST_UID,TEST_GID);
+	check(held>0&&app_launch_hardened(held),
+		"a delegated app starts with empty capabilities, bounding and no-new-privs");
+	if(held>0)check(pkgd_test_stop_child(held)==0,"the hardened app fixture is stopped");
 	snprintf(path,sizeof(path),"/installers/%u",(unsigned)runtime);
 	ipcbus_value*allowed=ipcbus_value_bool(true);
 	check(allowed&&security_set(path,allowed)==0,"even an accidental installer grant cannot promote an app UID");
