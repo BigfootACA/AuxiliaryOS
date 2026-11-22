@@ -92,6 +92,8 @@ extern fd_table*fdtable_clone(fd_table*src);
 
 extern fd_table*fdtable_ref(fd_table*t);
 extern void fdtable_unref(fd_table*t);
+/* Give the current task a private table when CLONE_FILES shared it. */
+extern int fdtable_unshare(fd_table**table);
 
 // close every descriptor carrying FD_CLOEXEC after a successful execve
 extern void fdtable_close_exec(fd_table*t);

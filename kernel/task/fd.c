@@ -196,6 +196,20 @@ fd_table*fdtable_clone(fd_table*src){
 	return t;
 }
 
+int fdtable_unshare(fd_table**table){
+	fd_table*src,*fresh;
+	bool shared;
+	if(unlikely(!table||!(src=*table)))RET(EINVAL);
+	spinlock_lock(&src->lock);
+	shared=src->refcnt>1;
+	spinlock_unlock(&src->lock);
+	if(!shared)return 0;
+	if(unlikely(!(fresh=fdtable_clone(src))))return ENOMEM;
+	*table=fresh;
+	fdtable_unref(src);
+	return 0;
+}
+
 static fd_table*current_files(void){
 	task*t=task_current();
 	return t?t->files:NULL;

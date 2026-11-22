@@ -11,8 +11,10 @@
 #include<kernel/mm/nodemask.h>
 #include<kernel/mm/vma.h>
 #include<kernel/task/cgroup.h>
+#include<kernel/task/exec.h>
 #include<kernel/task/signal.h>
 #include<kernel/task/task.h>
+#include<kernel/task/task-api.h>
 #include<kernel/tests/selftest.h>
 
 #undef TAG
@@ -31,6 +33,24 @@ static bool cpuset_visited;
 static int misc_result(const char*name,unsigned checks,unsigned failures){
 	log_info("%s: %u checks, %u failures",name,checks,failures);
 	return failures?EIO:0;
+}
+
+static int misc_run_user_probe(const char*name,const char*mode){
+	char*argv[]={"/usr/bin/ktest",(char*)mode,NULL};
+	char*envp[]={"PATH=/usr/bin",NULL};
+	task*child;
+	int code=-1,joined;
+	if(!(child=user_task_create_args(name,argv[0],argv,envp)))return ENOMEM;
+	if(task_start(child)){
+		user_task_discard(child);
+		return EIO;
+	}
+	joined=task_join(child,&code);
+	if(joined||code){
+		log_error("FAIL: %s exited with status %d error %d",name,code,joined);
+		return EIO;
+	}
+	return 0;
 }
 
 #ifdef CONFIG_SCHED_SELFTEST
@@ -121,3 +141,12 @@ out:
 REGISTER_DRIVER_SELFTEST(misc_cpuset_mm,"review-misc-task-mm",
 	"cgroup cpuset refresh pins only live task address spaces",
 	cpuset_releasing_mm_test,SELFTEST_DEFAULT);
+
+static int exec_files_test(void){
+	int r=misc_run_user_probe("review-misc-exec-files","--exec-files-parent");
+	return misc_result("exec shared descriptor table",1,r?1:0);
+}
+
+REGISTER_DRIVER_SELFTEST(misc_exec_files,"review-misc-exec-files",
+	"exec unshares a descriptor table before closing close-on-exec entries",
+	exec_files_test,SELFTEST_DEFAULT);

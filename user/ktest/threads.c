@@ -6,6 +6,7 @@
  */
 #include<tests/wait.h>
 #include<fcntl.h>
+#include<poll.h>
 #include<pthread.h>
 #include<signal.h>
 #include<stdio.h>
@@ -27,8 +28,16 @@
 #define EXEC_TID_NEW "/tmp/b10-exec-tid-new"
 #define EXEC_TID_ADDR 0x3e000000UL
 #define SYS_SET_TID_ADDRESS SYS_set_tid_address
+#ifndef CLONE_FILES
+#define CLONE_FILES 0x00000400UL
+#endif
+#define EXEC_FILES_PATH "/tmp/ktest-exec-files"
 
 extern void ktest_check(bool ok,const char*what);
+extern int __clone(
+	int(*fn)(void*),void*stack,uintn_t flags,void*arg,
+	int*parent_tid,void*tls,int*child_tid
+);
 #define check ktest_check
 
 static int never[2];
@@ -48,6 +57,29 @@ static pid_t wait_child(pid_t pid,int*status){
 		do n=test_waitpid(pid,status,0);while(((n<0&&errno==EINTR) && (test_wait_check(&_do_wait,true,"exit_predicate=0"),true)));
 	}
 	return n;
+}
+
+static int reap_child_timeout(pid_t pid,int*status,unsigned timeout_ms){
+	struct timespec pause={.tv_nsec=10000000};
+	for(unsigned elapsed=0;elapsed<timeout_ms;elapsed+=10){
+		pid_t done=waitpid(pid,status,WNOHANG);
+		if(done==pid)return 0;
+		if(done<0)return -1;
+		nanosleep(&pause,NULL);
+	}
+	return -1;
+}
+
+static int wait_child_timeout(pid_t pid,int*status,unsigned timeout_ms){
+	if(!reap_child_timeout(pid,status,timeout_ms))return 0;
+	kill(pid,SIGKILL);
+	(void)reap_child_timeout(pid,status,2000);
+	return -1;
+}
+
+static bool poll_readable(int fd,unsigned timeout_ms){
+	struct pollfd event={.fd=fd,.events=POLLIN};
+	return poll(&event,1,(int)timeout_ms)==1&&(event.revents&POLLIN);
 }
 
 /*
@@ -340,6 +372,70 @@ int ktest_exec_clear_tid_parent(void){
 	snprintf(address,sizeof(address),"0x%lx",EXEC_TID_ADDR);
 	execve("/usr/bin/ktest",argv,environ);
 	_exit(4);
+}
+
+struct exec_files_fds{
+	int ready[2],ctl[2];
+};
+
+static int exec_files_child(void*argument){
+	struct exec_files_fds*fds=argument;
+	int fd,flags;
+	char byte;
+	if((fd=open(EXEC_FILES_PATH,O_RDWR|O_CREAT|O_TRUNC|O_CLOEXEC,0600))<0)
+		_exit(10);
+	if(write(fds->ready[1],"r",1)!=1)_exit(11);
+	if(!poll_readable(fds->ctl[0],5000))_exit(12);
+	if(read(fds->ctl[0],&byte,1)!=1)_exit(12);
+	flags=fcntl(fd,F_GETFD);
+	if(flags<0||!(flags&FD_CLOEXEC))_exit(13);
+	if(write(fd,"x",1)!=1)_exit(14);
+	close(fd);
+	unlink(EXEC_FILES_PATH);
+	_exit(0);
+}
+
+int ktest_exec_files_parent(void){
+	static char stack[65536];
+	char child_text[32],ctl_text[32];
+	char*argv[]={"ktest","--exec-files-after",child_text,ctl_text,NULL};
+	char byte;
+	struct exec_files_fds fds;
+	int status=0;
+	pid_t child;
+	(void)unlink(EXEC_FILES_PATH);
+	if(pipe(fds.ready)||pipe(fds.ctl))return 2;
+	child=__clone(exec_files_child,stack+sizeof(stack),
+		CLONE_FILES|SIGCHLD,&fds,NULL,NULL,NULL);
+	if(child<0)return 3;
+	if(!poll_readable(fds.ready[0],2000)||read(fds.ready[0],&byte,1)!=1||byte!='r'){
+		kill(child,SIGKILL);
+		(void)wait_child_timeout(child,&status,2000);
+		return 4;
+	}
+	snprintf(child_text,sizeof(child_text),"%d",(int)child);
+	snprintf(ctl_text,sizeof(ctl_text),"%d",fds.ctl[1]);
+	execve("/usr/bin/ktest",argv,environ);
+	kill(child,SIGKILL);
+	(void)wait_child_timeout(child,&status,2000);
+	_exit(5);
+}
+
+int ktest_exec_files_after(const char*child_text,const char*ctl_text){
+	char*end=NULL;
+	pid_t child=(pid_t)strtol(child_text,&end,10);
+	int ctl=(int)strtol(ctl_text,&end,10),status=0;
+	if(child<=0||ctl<0)return 2;
+	if(write(ctl,"r",1)!=1){
+		kill(child,SIGKILL);
+		(void)wait_child_timeout(child,&status,2000);
+		return 2;
+	}
+	close(ctl);
+	if(wait_child_timeout(child,&status,10000))return 3;
+	if(WIFEXITED(status)&&WEXITSTATUS(status)==0)return 0;
+	if(WIFEXITED(status))return 32+WEXITSTATUS(status);
+	return 64+WTERMSIG(status);
 }
 
 void test_threads(void){

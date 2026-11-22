@@ -13472,6 +13472,8 @@ int main(int argc,char**argv){
 	extern int ktest_security_p0_exec_probe(const char*ready,const char*stop);
 	extern int ktest_exec_clear_tid_parent(void);
 	extern int ktest_exec_clear_tid_child(const char*path,const char*address);
+	extern int ktest_exec_files_parent(void);
+	extern int ktest_exec_files_after(const char*child,const char*ctl);
 	extern int ktest_pid_orphan_probe(void);
 	extern int ktest_pid_ppid_probe(void);
 	const char*base=strrchr(argv[0],'/');
@@ -13491,6 +13493,10 @@ int main(int argc,char**argv){
 		return ktest_exec_clear_tid_parent();
 	if(argc==4&&!strcmp(argv[1],"--exec-clear-tid-child"))
 		return ktest_exec_clear_tid_child(argv[2],argv[3]);
+	if(argc==2&&!strcmp(argv[1],"--exec-files-parent"))
+		return ktest_exec_files_parent();
+	if(argc==4&&!strcmp(argv[1],"--exec-files-after"))
+		return ktest_exec_files_after(argv[2],argv[3]);
 	if(argc==2&&!strcmp(argv[1],"--pid-orphan-probe"))
 		return ktest_pid_orphan_probe();
 	if(argc==2&&!strcmp(argv[1],"--pid-ppid-probe"))

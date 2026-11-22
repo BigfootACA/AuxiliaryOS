@@ -386,6 +386,11 @@ intn_t task_execve(
 		free(name);
 		goto fail;
 	}
+	if((r=fdtable_unshare(&t->files))!=0){
+		exec_task_release(t);
+		free(name);
+		goto fail;
+	}
 	futex_task_exit(t);
 	/*
 	 * Past the last failure: the other threads of this process are in the
