@@ -2,6 +2,7 @@
 #include<errno.h>
 #include<stdint.h>
 #include<stdio.h>
+#include<stdlib.h>
 #include<string.h>
 #include<unistd.h>
 #include<sys/socket.h>
@@ -94,8 +95,75 @@ static void keywrap(void){
 	close(op);close(fd);
 }
 
+static void accept_state(void){
+	static const uint8_t key[]={0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15};
+	uint8_t iv[16]={0},bad=0,output[16];
+	int fd=parent("skcipher","cbc(aes)",key,sizeof(key)),op=-1,copy=-1;
+	check(fd>=0,"bind CBC for accepted-state isolation");
+	if(fd<0)return;
+	op=accept(fd,NULL,NULL);
+	check(op>=0,"accept CBC for accepted-state isolation");
+	if(op<0){close(fd);return;}
+	check(request(op,ALG_OP_ENCRYPT,iv,sizeof(iv),0,&bad,sizeof(bad))==1,
+		"queue an invalid CBC request before cloning");
+	copy=accept(op,NULL,NULL);
+	check(copy>=0,"clone a cipher socket after a failed request");
+	if(copy>=0){
+		errno=0;
+		check(read(copy,output,sizeof(output))<0&&errno==EAGAIN,
+			"accepted cipher state does not inherit a pending error");
+		close(copy);
+	}
+	close(op);close(fd);
+}
+
+static void aead_limits(void){
+	const size_t limit=1U<<20,assoc=limit-8;
+	uint8_t key[16]={0},iv[12]={0},*input=malloc(limit),output[32];
+	int fd,op=-1;
+	if(!input){check(0,"allocate the AEAD boundary input");return;}
+	memset(input,0x5a,limit);
+	fd=parent("aead","gcm(aes)",key,sizeof(key));
+	check(fd>=0,"bind GCM for checked length arithmetic");
+	if(fd<0){free(input);return;}
+	check(!setsockopt(fd,SOL_ALG,ALG_SET_AEAD_AUTHSIZE,NULL,16),
+		"set the GCM authentication tag size");
+	op=accept(fd,NULL,NULL);
+	check(op>=0,"accept GCM for checked length arithmetic");
+	if(op>=0){
+		check(request(op,ALG_OP_DECRYPT,iv,sizeof(iv),(unsigned)assoc,input,limit)==(ssize_t)limit,
+			"queue an AEAD request at the input limit");
+		errno=0;
+		check(read(op,output,sizeof(output))<0&&errno==EINVAL,
+			"reject an AEAD assoclen and tag combination without wrapping");
+		close(op);
+	}
+	close(fd);free(input);
+}
+
+static void pending_error(void){
+	static const uint8_t key[]={0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15};
+	uint8_t iv[16]={0},bad=0,block[16]={0},output[32];
+	int fd=parent("skcipher","cbc(aes)",key,sizeof(key)),op=-1;
+	check(fd>=0,"bind CBC for pending-error retention");
+	if(fd<0)return;
+	op=accept(fd,NULL,NULL);
+	check(op>=0,"accept CBC for pending-error retention");
+	if(op>=0){
+		check(request(op,ALG_OP_ENCRYPT,iv,sizeof(iv),0,&bad,sizeof(bad))==1,
+			"queue a failing CBC request");
+		check(request(op,ALG_OP_ENCRYPT,iv,sizeof(iv),0,block,sizeof(block))==(ssize_t)sizeof(block),
+			"queue another CBC request before receiving the error");
+		errno=0;
+		check(read(op,output,sizeof(output))<0&&errno==EINVAL,
+			"the next recv reports the first cipher error");
+		close(op);
+	}
+	close(fd);
+}
+
 int main(void){
-	hashes();gcm();keywrap();
+	hashes();gcm();keywrap();accept_state();aead_limits();pending_error();
 	printf("af_alg: %u checks, %u failures\n",checks,failures);
 	return failures?1:0;
 }

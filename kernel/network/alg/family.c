@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include<defines.h>
 #include<errno.h>
+#include<stdint.h>
 #include<stdlib.h>
 #include<string.h>
 #include<sys/socket.h>
@@ -156,8 +157,16 @@ static int alg_accept(socket*s,socket*c,int flags,socket_address*peer){
 	spinlock_unlock(&s->lock);
 	if(ret)goto done;
 	if(!(dst=zalloc(sizeof(*dst)))){ret=ENOMEM;goto done;}
-	memcpy(dst,src,sizeof(*dst));
 	mutex_init(&dst->lock,"af-alg");
+	memcpy(dst->type,src->type,sizeof(dst->type));
+	memcpy(dst->name,src->name,sizeof(dst->name));
+	dst->algorithm=src->algorithm;
+	dst->auth_size=src->auth_size;
+	dst->assoc_len=src->assoc_len;
+	memcpy(dst->iv,src->iv,sizeof(dst->iv));
+	dst->iv_len=src->iv_len;
+	dst->op=src->op;
+	dst->final=src->final;
 	c->private=dst;
 	dst->key=NULL;dst->input=NULL;dst->output=NULL;dst->hash=NULL;
 	dst->output_len=dst->output_pos=0;
@@ -283,14 +292,15 @@ static int alg_kw_send(alg_state*a,const uint8_t*data,size_t length){
 
 static int alg_cipher_send(alg_state*a,const uint8_t*data,size_t length){
 	crypto_request r={0};const uint8_t*input=data;size_t in_len=length,tag_len=a->auth_size?:16;
-	size_t aad_len=0;
+	size_t aad_len=0,output_len;
+	bool aead=a->algorithm==CRYPTO_ALGORITHM_AES_GCM||a->algorithm==CRYPTO_ALGORITHM_AES_CCM;
 	if(a->algorithm==CRYPTO_ALGORITHM_AES_KW)return alg_kw_send(a,data,length);
 	if(a->output)return EBUSY;
-	if(a->algorithm==CRYPTO_ALGORITHM_AES_GCM||a->algorithm==CRYPTO_ALGORITHM_AES_CCM){
+	if(aead){
 		if(a->assoc_len>length)return EINVAL;
 		aad_len=a->assoc_len;
 		if(a->op==ALG_OP_DECRYPT){
-			if(length<a->assoc_len+tag_len)return EINVAL;
+			if(tag_len>length||aad_len>length-tag_len)return EINVAL;
 			r.tag=(uint8_t*)data+length-tag_len;in_len=length-tag_len;
 		}
 		r.associated_data=data;r.associated_data_length=aad_len;
@@ -298,10 +308,19 @@ static int alg_cipher_send(alg_state*a,const uint8_t*data,size_t length){
 	}
 	if(a->algorithm==CRYPTO_ALGORITHM_AES_KW){
 		if(a->op==ALG_OP_DECRYPT&&length<24)return EINVAL;
-		a->output_len=a->op==ALG_OP_ENCRYPT?length+8:length-8;
-	}else if(a->algorithm==CRYPTO_ALGORITHM_AES_GCM||a->algorithm==CRYPTO_ALGORITHM_AES_CCM)
-		a->output_len=aad_len+in_len+(a->op==ALG_OP_ENCRYPT?tag_len:0);
-	else a->output_len=in_len;
+		if(a->op==ALG_OP_ENCRYPT){
+			if(length>SIZE_MAX-8)return EOVERFLOW;
+			a->output_len=length+8;
+		}else a->output_len=length-8;
+	}else if(aead){
+		if(aad_len>SIZE_MAX-in_len)return EOVERFLOW;
+		output_len=aad_len+in_len;
+		if(a->op==ALG_OP_ENCRYPT){
+			if(output_len>SIZE_MAX-tag_len)return EOVERFLOW;
+			output_len+=tag_len;
+		}
+		a->output_len=output_len;
+	}else a->output_len=in_len;
 	if(!(a->output=malloc(a->output_len?:1)))return ENOMEM;
 	if(aad_len)memcpy(a->output,data,aad_len);
 	uint8_t tag[16];
@@ -334,7 +353,10 @@ static int alg_sendmsg(socket*s,socket_message*m,size_t*sent){
 		ret=alg_append(a,in,n);
 		if(!ret){
 			ret=alg_cipher_send(a,a->input,a->input_len);
-			if(ret!=EBUSY){a->pending_error=ret;ret=0;}
+			if(ret!=EBUSY){
+				if(ret&&!a->pending_error)a->pending_error=ret;
+				ret=0;
+			}
 		}
 		if(ret!=EBUSY){
 			crypto_memzero(a->input,a->input_len);free(a->input);a->input=NULL;a->input_len=0;

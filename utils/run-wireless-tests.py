@@ -92,7 +92,7 @@ def run(build, logs, cpus, accel, cpu, wpa2, sae, virtio_crypto):
                 raise RuntimeError(f"userspace regression: {output.decode(errors='replace')}")
             send(proc, "crypto-test")
             output = receive(proc, b" / # ", 30)
-            if b"17 checks, 0 failures" not in output or b"FAIL" in output:
+            if b"32 checks, 0 failures" not in output or b"FAIL" in output:
                 raise RuntimeError(f"AF_ALG regression: {output.decode(errors='replace')}")
             send(proc, "wifi-test --open")
             output = receive(proc, b" / # ", 30)
