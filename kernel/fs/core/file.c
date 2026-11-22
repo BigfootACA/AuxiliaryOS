@@ -83,7 +83,8 @@ void file_unref(file*f){
 	// give the driver a chance to release fo->userdata before we go
 	/* ops owns state for this open; alias_of only protects shared state below */
 	if(f->ops&&f->ops->close)f->ops->close(f);
-	if(!f->alias_of&&(drv=file_driver(f))&&drv->fs_close)drv->fs_close(f);
+	if(!f->alias_of&&(f->userdata||f->private)&&
+		(drv=file_driver(f))&&drv->fs_close)drv->fs_close(f);
 	file_write_access_drop(f);
 	/*
 	 * Take the references we own out of the object before freeing it, then

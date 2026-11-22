@@ -587,24 +587,78 @@ static fs_driver cross_mount_failure_driver={
 };
 REGISTER_FILESYSTEM_DRIVER(cross_mount_failure_driver);
 
+static int fs_ref_count(filesystem*fs){
+	int refs;
+	if(!fs)return 0;
+	spinlock_lock(&fs_lock);
+	refs=fs->refcnt;
+	spinlock_unlock(&fs_lock);
+	return refs;
+}
+
+static unsigned empty_close_calls;
+
+static int empty_close_callback(file*fo){
+	(void)fo;
+	empty_close_calls++;
+	return 0;
+}
+
+static fs_driver empty_close_driver={
+	.name="empty-close-selftest",
+	.fs_close=empty_close_callback,
+};
+
+void test_empty_handle_close(void){
+	filesystem*fs=filesystem_new();
+	file*empty=file_new(),*loaded=file_new();
+	empty_close_calls=0;
+	if(!fs||!empty||!loaded){
+		check(false,"empty close: allocate the fixture");
+		if(empty)file_unref(empty);
+		if(loaded)file_unref(loaded);
+		if(fs)filesystem_unref(fs);
+		return;
+	}
+	fs->drv=&empty_close_driver;
+	empty->fs=filesystem_ref(fs);
+	loaded->fs=filesystem_ref(fs);
+	loaded->userdata=(void*)loaded;
+	file_unref(empty);
+	check(empty_close_calls==0,
+		"closing an empty driver handle does not call fs_close");
+	file_unref(loaded);
+	check(empty_close_calls==1,
+		"closing a handle with driver state calls fs_close");
+	filesystem_unref(fs);
+}
+
 void test_cross_mount_failure(void){
 	static cross_mount_failure test;
 	file*at=NULL,*view=NULL;
+	filesystem*old_fs=NULL,*new_fs=NULL;
+	int old_before,new_before;
 	int r;
 	test.fail=false;
 	if(file_open(NULL,&at,"/usr/lib",FILE_READ)!=0){
 		check(false,"cross mount failure: open a mount point");
 		return;
 	}
+	old_fs=filesystem_ref(at->fs);
 	if(filesystem_mount_ex(at,"cross-mount-failure-selftest","cross",
-		&test,0,NULL,NULL)!=0){
+		&test,0,NULL,&new_fs)!=0){
 		check(false,"cross mount failure: mount the fixture");
 		file_unref(at);
+		filesystem_unref(old_fs);
 		return;
 	}
+	old_before=fs_ref_count(old_fs);
+	new_before=fs_ref_count(new_fs);
 	test.fail=true;
 	r=file_open(NULL,&view,"/usr/lib",FILE_PATH);
 	check(r==EIO&&!view,"a failed mount crossing releases its extra file reference");
+	check(fs_ref_count(old_fs)==old_before&&fs_ref_count(new_fs)==new_before,
+		"a failed crossing balances both filesystem reference counts");
 	if(view)file_unref(view);
 	test.fail=false;
 	r=filesystem_umount(at);
@@ -612,6 +666,7 @@ void test_cross_mount_failure(void){
 		"the filesystem stays unmountable after a failed crossing");
 	if(r)filesystem_umount2(at,MNT_DETACH);
 	file_unref(at);
+	filesystem_unref(old_fs);
 }
 
 void test_mount_reference_accounting(void){
