@@ -164,7 +164,11 @@ extern bool usb_test_gate_disarmed(void);
 extern int usb_test_gate_unregister(void);
 extern int usb_test_gate_enter(usb_urb*urb,bool staged);
 #endif
-/* Cancel an URB and wait until its completion callback has returned. */
+/*
+ * Sleepable: cancel an URB and wait until its completion callback has
+ * returned. It must not be called from that callback or another atomic
+ * context.
+ */
 extern void usb_kill_urb(usb_urb*urb);
 /*
  * As Linux's usb_poison_urb: the URB cancelled if it is submitted, and

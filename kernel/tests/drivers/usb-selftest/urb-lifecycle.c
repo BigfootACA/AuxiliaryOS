@@ -88,7 +88,7 @@ static void test_urb_kill_waits(usb_test_state*state,usb_device*udev){
 		.submit_done=completion_initiator("usb-urb-submit-done"),
 		.hold_callback=true,
 	};
-	bool submitted=false,killer_started=false;
+	bool submitted=false,submitter_started=false,killer_started=false,killer_task_started=false;
 	int code;
 	test.urb=usb_alloc_urb();
 	if(!test.urb){
@@ -102,14 +102,26 @@ static void test_urb_kill_waits(usb_test_state*state,usb_device*udev){
 	completion_init(&state->submit_release,"usb-urb-submit-release");
 	state->hold_submit=true;
 	test.submitter=task_create_kernel_ex("usb-urb-submit",urb_submit_worker,&test,TASK_PRIORITY_DEFAULT,false);
-	if(test.submitter&&!task_start(test.submitter)&&!selftest_wait_completion(&state->submit_entered)){
-		submitted=true;
-		state->hold_submit=false;
-		complete(&state->submit_release);
+	if(test.submitter){
+		if(!task_start(test.submitter)){
+			submitter_started=true;
+			if(!selftest_wait_completion(&state->submit_entered)){
+				submitted=true;
+				state->hold_submit=false;
+				complete(&state->submit_release);
+			}
+		}else{
+			task_free(test.submitter),test.submitter=NULL;
+		}
 	}
 	if(submitted&&!selftest_wait_completion(&test.callback_entered)){
 		test.killer=task_create_kernel_ex("usb-urb-kill",urb_kill_worker,&test,TASK_PRIORITY_DEFAULT,false);
-		killer_started=test.killer&&!task_start(test.killer)&&!selftest_wait_completion(&test.kill_started);
+		if(test.killer){
+			if(!task_start(test.killer)){
+				killer_task_started=true;
+				killer_started=!selftest_wait_completion(&test.kill_started);
+			}else task_free(test.killer),test.killer=NULL;
+		}
 	}
 	if(killer_started){
 		test.kill_blocked=wait_for_completion_timeout(&test.kill_done,20)==ETIMEDOUT;
@@ -118,11 +130,11 @@ static void test_urb_kill_waits(usb_test_state*state,usb_device*udev){
 	}
 	complete(&test.callback_release);
 	complete(&state->submit_release);
-	if(test.submitter){
+	if(test.submitter&&submitter_started){
 		code=task_join(test.submitter,NULL);
 		check(!code,"join the URB submitter after callback release");
 	}
-	if(test.killer){
+	if(test.killer&&killer_task_started){
 		code=task_join(test.killer,NULL);
 		check(!code,"join the URB killer after callback release");
 	}
