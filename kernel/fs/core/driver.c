@@ -203,6 +203,7 @@ static filesystem_mount_restart_expired_test_hook mount_restart_expired_test_hoo
 static void*mount_restart_expired_test_context;
 static bool mount_move_path_blocked_locked(const char*path);
 static bool mount_overlaps_unmount_locked(mnt_namespace*ns,const char*path);
+static bool mount_remove_entry_blocked_locked(mount_entry*entry);
 
 void filesystem_set_umount_sync_test_hook(
 	filesystem_umount_sync_test_hook hook,void*context
@@ -667,6 +668,10 @@ int filesystem_mount_move_prepare(
 			bool from_side=forward&&mount_path_contains(from,entry->path);
 			bool to_side=reverse&&mount_path_contains(to,entry->path);
 			if(!from_side&&!to_side)continue;
+			if(mount_remove_entry_blocked_locked(entry)){
+				r=EBUSY;
+				break;
+			}
 			if(exchange&&(!forward||!reverse)){r=EBUSY;break;}
 			if(entry->mounting||entry->unmounting){
 				r=EBUSY;
@@ -867,6 +872,25 @@ static bool mount_remove_file_blocked_locked(file*fo){
 	return false;
 }
 
+static bool mount_remove_entry_blocked_locked(mount_entry*entry){
+	for(size_t index=0;index<MOUNT_REMOVE_MAX;index++){
+		mount_remove_guard*guard=&mount_remove_guards[index];
+		if(!guard->active)continue;
+		if(guard->dev==entry->target_dev&&guard->ino==entry->target_ino&&
+			guard->type==entry->target_type)return true;
+	}
+	return false;
+}
+
+bool filesystem_mount_remove_file_blocked(file*fo){
+	bool blocked;
+	if(unlikely(!fo))return false;
+	spinlock_lock(&mount_lock);
+	blocked=mount_remove_file_blocked_locked(fo);
+	spinlock_unlock(&mount_lock);
+	return blocked;
+}
+
 int filesystem_mount_path_remove_begin(
 	file*fo,const char*path,int*slot
 ){
@@ -876,11 +900,16 @@ int filesystem_mount_path_remove_begin(
 	*slot=-1;
 	spinlock_lock(&mount_lock);
 	for(size_t index=0;index<MOUNT_REMOVE_MAX;index++){
-		guard=&mount_remove_guards[index];
-		if(guard->active&&(mount_path_contains(guard->path,path)||
-			mount_path_contains(path,guard->path)))guard=NULL;
-		if(!guard||guard->active)continue;
-		break;
+		mount_remove_guard*candidate=&mount_remove_guards[index];
+		if(candidate->active&&(mount_path_contains(candidate->path,path)||
+			mount_path_contains(path,candidate->path))){
+			spinlock_unlock(&mount_lock);
+			RET(EBUSY);
+		}
+		if(!candidate->active){
+			guard=candidate;
+			break;
+		}
 	}
 	if(unlikely(!guard)){
 		spinlock_unlock(&mount_lock);
@@ -1137,9 +1166,8 @@ void filesystem_mount_namespace_release(mnt_namespace*ns){
 	for(node=mounts?list_first(mounts):NULL;node;node=list_next(node)){
 		entry=container_of(node,mount_entry,list);
 		if(entry->fs&&entry->fs->mount&&
-			((snapshot_ok&&mount_fs_entry_refs_locked(
-				live,live_count,entry->fs)==0)||
-			(!snapshot_ok&&entry->owner))){
+			snapshot_ok&&mount_fs_entry_refs_locked(
+				live,live_count,entry->fs)==0){
 			entry->detached=entry->fs->mount;
 			entry->fs->mount=NULL;
 		}
@@ -2119,8 +2147,8 @@ int filesystem_umount2(file*at,unsigned flags){
 		alias=e->alias;
 		e->alias=NULL;
 		detached=NULL;
-		if(fs&&fs->mount&&((live_ok&&mount_fs_entry_refs_locked(
-			live,live_count,fs)==0)||(!live_ok&&e->owner))){
+		if(fs&&fs->mount&&live_ok&&mount_fs_entry_refs_locked(
+			live,live_count,fs)==0){
 			detached=fs->mount;
 			fs->mount=NULL;
 		}

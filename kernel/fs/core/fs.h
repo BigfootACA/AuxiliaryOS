@@ -54,6 +54,7 @@ extern void file_write_access_drop(file*fo);
 extern bool filesystem_has_mount_below(file*fo);
 extern int filesystem_mount_path_remove_begin(file*fo,const char*path,int*slot);
 extern void filesystem_mount_path_remove_end(int slot);
+extern bool filesystem_mount_remove_file_blocked(file*fo);
 
 // what a new file starts as: its owner, mode and lists, see perm.c
 typedef struct file_create_perm{

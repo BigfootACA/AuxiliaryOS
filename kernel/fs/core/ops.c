@@ -217,6 +217,7 @@ static int mount_move_check(
 	bool source_valid,folder_valid;
 	int r;
 	*plan=NULL;
+	if(filesystem_mount_remove_file_blocked(fo))RET(EBUSY);
 	source_valid=filesystem_mount_path_still_valid(fo,from,true)==0;
 	if(exchange&&!source_valid)RET(EBUSY);
 	if(!source_valid){
