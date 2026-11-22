@@ -1004,11 +1004,17 @@ static void test_cgroup_isolation(void){
 static void test_mount_isolation(void){
 	static const char shared[]="/run/nsmnt-shared";
 	static const char private[]="/run/nsmnt-private";
+	static const char shared_file[]="/run/nsmnt-file-source";
+	static const char private_file[]="/run/nsmnt-file-target";
 	static const char visible[]="/run/nsmnt-shared/marker";
 	static const char hidden[]="/run/nsmnt-private/child";
 	int sync[2],back[2],status,fd;
 	pid_t pid;
-	if(mkdir(shared,0755)||mkdir(private,0755))goto remove_dirs;
+	if(mkdir(shared,0755)||mkdir(private,0755))goto remove_files;
+	if((fd=open(shared_file,O_CREAT|O_WRONLY,0600))<0)goto remove_files;
+	close(fd);
+	if((fd=open(private_file,O_CREAT|O_WRONLY,0600))<0)goto remove_files;
+	close(fd);
 	if(mount("tmpfs",shared,"tmpfs",0,NULL))goto remove_dirs;
 	if((fd=open(visible,O_CREAT|O_WRONLY,0600))<0)goto unmount_shared;
 	write(fd,"shared\n",7);
@@ -1023,8 +1029,10 @@ static void test_mount_isolation(void){
 		if((fd=open(hidden,O_CREAT|O_WRONLY,0600))<0)_exit(73);
 		write(fd,"child\n",6);
 		close(fd);
+		if(mount(shared_file,private_file,NULL,MS_BIND,NULL))_exit(77);
 		if(!write_pipe(sync[1],'r'))_exit(74);
 		if(!read_pipe(back[0],'r'))_exit(75);
+		if(umount(private_file))_exit(78);
 		if(umount(private))_exit(76);
 		_exit(0);
 	}
@@ -1035,6 +1043,8 @@ static void test_mount_isolation(void){
 		"mnt: a child mount stays out of the parent namespace");
 	check(rmdir(private)<0&&errno==EBUSY,
 		"mnt: mountpoint removal checks every namespace");
+	check(unlink(private_file)<0&&errno==EBUSY,
+		"mnt: file mountpoint removal checks every namespace");
 	if(pid>0)(void)write_pipe(back[1],'r');
 	close(back[1]);close(sync[0]);
 	check(pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&
@@ -1047,10 +1057,14 @@ remove_dirs:
 	(void)rmdir(private);
 	(void)rmdir(shared);
 	return;
+remove_files:
+	(void)unlink(private_file);
+	(void)unlink(shared_file);
+	goto remove_dirs;
 unlink_marker:
 	unlink(visible);
 	(void)umount(shared);
-	goto remove_dirs;
+	goto remove_files;
 }
 
 /* MR-063 authorizes block URLs only for a caller in the initial namespaces.
@@ -1409,10 +1423,20 @@ static void test_mount_file_alias(void){
 		check(umount2(target,0)==0,
 			"mnt: unmount a non-directory bind through umount2");
 	}else check(false,"mnt: create a non-directory bind for umount2");
+	if(mount(source,target,NULL,MS_BIND,NULL)==0){
+		errno=0;
+		check(umount2("/run/nsfile-dst/",0)<0&&errno==ENOTDIR,
+			"mnt: a trailing slash still requires a directory");
+		(void)umount2(target,0);
+	}
 	if((fd=open(move_source,O_CREAT|O_WRONLY,0600))>=0)close(fd);
 	if((fd=open(move_target,O_CREAT|O_WRONLY,0600))>=0)close(fd);
 	if((fd=open(moved,O_CREAT|O_WRONLY,0600))>=0)close(fd);
 	if(mount(move_source,move_target,NULL,MS_BIND,NULL)==0){
+		errno=0;
+		check(mount(move_target,"/run/nsfile-moved/",NULL,MS_MOVE,NULL)<0&&
+			errno==ENOTDIR,
+			"mnt: a move target trailing slash requires a directory");
 		check(mount(move_target,moved,NULL,MS_MOVE,NULL)==0,
 			"mnt: move a non-directory bind to another file");
 		(void)umount2(moved,MNT_DETACH);
@@ -1481,6 +1505,30 @@ cleanup_dirs:
 	(void)rmdir(sub);
 	(void)rmdir(dst);
 	(void)rmdir(src);
+	{
+		static const char bind_src[]="/run/nsmv-bind-src";
+		static const char bind_dst[]="/run/nsmv-bind-dst";
+		static const char bind_sub[]="/run/nsmv-bind-src/sub";
+		(void)rmdir(bind_sub);
+		(void)rmdir(bind_dst);
+		(void)rmdir(bind_src);
+		if(mkdir(bind_src,0755)||mkdir(bind_dst,0755))return;
+		if(mount("tmpfs",bind_src,"tmpfs",0,NULL))return;
+		if(mkdir(bind_sub,0755)||mount(bind_src,bind_sub,NULL,MS_BIND,NULL)){
+			(void)umount(bind_src);
+			return;
+		}
+		errno=0;
+		check(mount(bind_src,bind_dst,NULL,MS_MOVE,NULL)<0&&errno==EBUSY,
+			"mnt: a bind child keeps a move atomic");
+		check(access(bind_sub,F_OK)==0,
+			"mnt: a rejected move leaves the subtree in place");
+		(void)umount(bind_sub);
+		(void)umount(bind_src);
+		(void)rmdir(bind_sub);
+		(void)rmdir(bind_dst);
+		(void)rmdir(bind_src);
+	}
 }
 
 static void test_mount_prune(void){

@@ -123,12 +123,15 @@ int file_remove(file*fo){
 	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
 	if(unlikely(file_mount_flags(fo)&MS_RDONLY))RET(EROFS);
 	if(unlikely(!drv->fs_remove))RET(ENOTSUP);
+	if((r=filesystem_mount_path_begin())!=0)return r;
 	// removing the folder a filesystem is mounted on would orphan it
-	if(unlikely(fo->fs->mount==fo))RET(EBUSY);
-	if(unlikely(fo->alias_of||is_mount_root(fo)))RET(EBUSY);
-	if(unlikely(fo->type==FILE_FOLDER&&filesystem_has_mount_below(fo)))RET(EBUSY);
-	if((r=file_may_delete(fo->parent,fo)))return r;
-	return drv->fs_remove(fo);
+	if(unlikely(fo->fs->mount==fo||fo->alias_of||is_mount_root(fo)||
+		filesystem_has_mount_below(fo)))r=EBUSY;
+	else if((r=file_may_delete(fo->parent,fo)))goto done;
+	else r=drv->fs_remove(fo);
+done:
+	filesystem_mount_path_end();
+	return r;
 }
 
 int file_remove_kernel(file*fo){

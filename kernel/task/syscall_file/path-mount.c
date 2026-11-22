@@ -465,13 +465,17 @@ static intn_t sys_mount(
 		return r==0?0:-r;
 	}
 	if(flags&MS_MOVE){
+		size_t source_len=strlen(source_name),target_len=strlen(target_name);
+		file_flag source_flags=FILE_PATH,target_flags=FILE_PATH;
+		if(source_len&&source_name[source_len-1]=='/')source_flags|=FILE_DIR;
+		if(target_len&&target_name[target_len-1]=='/')target_flags|=FILE_DIR;
 		if(!source_name[0])return -EINVAL;
 		if((r=syscall_file_dirfd_base(AT_FDCWD,source_name,&base))!=0)return -r;
-		r=syscall_file_open(base,&device,source_name,FILE_PATH);
+		r=syscall_file_open(base,&device,source_name,source_flags);
 		file_unref(base);
 		if(r)return -r;
 		if((r=syscall_file_dirfd_base(AT_FDCWD,target_name,&base))!=0){file_unref(device);return -r;}
-		r=syscall_file_open(base,&at,target_name,FILE_PATH);
+		r=syscall_file_open(base,&at,target_name,target_flags);
 		file_unref(base);
 		if(r==0)r=filesystem_move(device,at);
 		file_unref(device);
@@ -568,6 +572,7 @@ static intn_t sys_umount2(
 	int r;
 	char name[FILE_PATH_MAX];
 	file*base=NULL,*at=NULL;
+	file_flag open_flags=FILE_PATH;
 	mm_struct*mm=syscall_file_mm();
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!mount_allowed())return -EPERM;
@@ -576,8 +581,10 @@ static intn_t sys_umount2(
 	if(!mm||!target)return -EFAULT;
 	if((r=mm_copy_str_from_user(mm,name,target,sizeof(name)))!=0)return -r;
 	if((r=syscall_file_dirfd_base(AT_FDCWD,name,&base))!=0)return -r;
-	r=syscall_file_open(base,&at,name,FILE_PATH|
-		((flags&UMOUNT_NOFOLLOW)?FILE_NOFOLLOW:0));
+	size_t length=strlen(name);
+	if(length&&name[length-1]=='/')open_flags|=FILE_DIR;
+	if(flags&UMOUNT_NOFOLLOW)open_flags|=FILE_NOFOLLOW;
+	r=syscall_file_open(base,&at,name,open_flags);
 	file_unref(base);
 	if(r!=0)return -r;
 	r=filesystem_umount2(at,(unsigned)flags);

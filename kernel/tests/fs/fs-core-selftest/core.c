@@ -588,9 +588,10 @@ static fs_driver cross_mount_failure_driver={
 REGISTER_FILESYSTEM_DRIVER(cross_mount_failure_driver);
 
 void test_cross_mount_failure(void){
-	cross_mount_failure test={0};
+	static cross_mount_failure test;
 	file*at=NULL,*view=NULL;
 	int r;
+	test.fail=false;
 	if(file_open(NULL,&at,"/usr/lib",FILE_READ)!=0){
 		check(false,"cross mount failure: open a mount point");
 		return;
@@ -606,13 +607,15 @@ void test_cross_mount_failure(void){
 	check(r==EIO&&!view,"a failed mount crossing releases its extra file reference");
 	if(view)file_unref(view);
 	test.fail=false;
-	check(filesystem_umount(at)==0,
+	r=filesystem_umount(at);
+	check(r==0,
 		"the filesystem stays unmountable after a failed crossing");
+	if(r)filesystem_umount2(at,MNT_DETACH);
 	file_unref(at);
 }
 
 void test_mount_reference_accounting(void){
-	file*base=NULL,*a=NULL,*b=NULL,*c=NULL,*clone=NULL;
+	file*base=NULL,*a=NULL,*b=NULL,*c=NULL,*clone=NULL,*fresh=NULL;
 	nsproxy*base_ns=NULL,*other_proxy=NULL;
 	mnt_namespace*other_ns=NULL;
 	task*tsk=task_current();
@@ -635,10 +638,15 @@ void test_mount_reference_accounting(void){
 		goto done;
 	}
 	a_mounted=true;
-	if(filesystem_bind(a,b,false)!=0){
+	if(file_open(NULL,&fresh,"/usr/lib/ref-a",FILE_PATH)!=0){
+		check(false,"mount refs: open a fresh bind source");
+		goto done;
+	}
+	if(filesystem_bind(fresh,b,false)!=0){
 		check(false,"mount refs: bind a sibling alias");
 		goto done;
 	}
+	file_unref(fresh),fresh=NULL;
 	b_mounted=true;
 	r=filesystem_umount(a);
 	check(r==0,"a bind alias does not make its source appear busy");
@@ -674,6 +682,7 @@ done:
 	if(a_mounted)filesystem_umount2(a,MNT_DETACH);
 	if(b_mounted)filesystem_umount2(b,MNT_DETACH);
 	if(clone)file_unref(clone);
+	if(fresh)file_unref(fresh);
 	if(c)file_unref(c);
 	if(b)file_unref(b);
 	if(a)file_unref(a);
@@ -688,6 +697,7 @@ void test_recursive_bind_self_copy(void){
 	file*base=NULL,*src=NULL,*child=NULL,*dst=NULL;
 	filesystem*fs=NULL;
 	bool base_mounted=false,src_mounted=false,child_mounted=false;
+	int r;
 	if(file_open(NULL,&base,"/usr/lib",FILE_READ)!=0||
 		filesystem_mount(base,"tmpfs","rbind",NULL,NULL)!=0){
 		check(false,"recursive bind: prepare a writable parent");
@@ -710,7 +720,9 @@ void test_recursive_bind_self_copy(void){
 		goto done;
 	}
 	child_mounted=true;
-	check(filesystem_bind(src,dst,true)==0,
+	r=filesystem_bind(src,dst,true);
+	if(r)log_error("recursive bind failed: %s",strerror(r));
+	check(r==0,
 		"recursive bind into its own subtree succeeds");
 	check(filesystem_lookup_mount_checked("/usr/lib/rbind-src/dst",&fs)==0&&fs,
 		"the recursive bind creates its target root");
@@ -718,7 +730,7 @@ void test_recursive_bind_self_copy(void){
 	check(filesystem_lookup_mount_checked("/usr/lib/rbind-src/dst/child",&fs)==0&&fs,
 		"the recursive bind copies an existing descendant");
 	if(fs)filesystem_unref(fs),fs=NULL;
-	check(filesystem_lookup_mount_checked("/usr/lib/rbind-src/dst/dst",&fs)!=0||!fs,
+	check(filesystem_lookup_mount_checked("/usr/lib/rbind-src/dst/dst",&fs)==0&&!fs,
 		"the recursive bind does not copy the target it just created");
 	if(fs)filesystem_unref(fs),fs=NULL;
 done:

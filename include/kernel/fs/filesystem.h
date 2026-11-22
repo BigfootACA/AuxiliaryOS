@@ -428,6 +428,10 @@ struct file{
 	struct mount_entry*mount;
 	/* A bind alias shares this inode but owns no driver state of its own. */
 	struct file*alias_of;
+	/* The alias borrows fs through alias_of; this file owns a filesystem ref. */
+	bool fs_borrowed;
+	/* Number of live aliases that keep this file's backing stable. */
+	unsigned alias_users;
 	char name[FILE_NAME_MAX];
 	// driver private state
 	void*userdata;
