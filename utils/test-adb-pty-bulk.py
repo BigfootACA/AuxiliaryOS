@@ -193,10 +193,7 @@ def run(args):
         assert [word for word in cmdline
                 if word.startswith("usb_gadget_functions=")] == [
                     "usb_gadget_functions=adb"]
-        guest.command("/bin/confd >/confd-test.log 2>&1 &")
-        guest.command("/bin/busctl --timeout 300000 wait "
-                      "/system/secrets Initialize")
-        guest.command("/bin/nettools netd >/netd-test.log 2>&1 &")
+        guest.command("esysctl start netd")
         guest.command("/bin/busctl --timeout 300000 wait "
                       "/system/network Snapshot")
         guest.command("ifconfig eth0 10.0.2.15 netmask 255.255.255.0 up")
