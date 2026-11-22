@@ -194,6 +194,7 @@ def run(args):
         print(json.dumps(result, sort_keys=True), flush=True)
         assert result["bytes"] == args.bytes, result
         assert result["exit"] == 0, result
+        assert result["rate_mib_s"] >= args.min_rate, result
         forward.stream.close()
         forward = None
         forward = Forward(host, port, guest)
@@ -211,9 +212,10 @@ def main():
                         default=Path(os.environ.get("O", "build-codex")))
     parser.add_argument("--bytes", type=int, default=8 * 1024 * 1024)
     parser.add_argument("--timeout", type=float, default=15)
+    parser.add_argument("--min-rate", type=float, default=0.62)
     args = parser.parse_args()
-    if args.bytes <= 0 or args.timeout <= 0:
-        parser.error("--bytes and --timeout must be positive")
+    if args.bytes <= 0 or args.timeout <= 0 or args.min_rate <= 0:
+        parser.error("--bytes, --timeout and --min-rate must be positive")
     run(args)
 
 
