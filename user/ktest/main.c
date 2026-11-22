@@ -6705,6 +6705,49 @@ static bool statmount_string_is(
 	return strcmp(value,expected)==0;
 }
 
+static void test_vfs_symlink_compat(void){
+	static const char target_file[]="/tmp/ktest-vfs-long-targe";
+	static const char link_file[]="/tmp/ktest-vfs-long-link";
+	static const char payload[]="vfs symlink target\n";
+	char target[PATH_MAX],buffer[PATH_MAX],tiny;
+	struct stat st;
+	size_t used=0,suffix=strlen("ktest-vfs-long-targe");
+	int fd;
+	fd=open(target_file,O_WRONLY|O_CREAT|O_TRUNC,0644);
+	check(fd>=0,"create the long symlink target file");
+	if(fd<0)return;
+	check(write(fd,payload,sizeof(payload)-1)==(ssize_t)(sizeof(payload)-1),
+		"write the long symlink target file");
+	close(fd);
+	while(used+2+suffix<=4000){target[used++]='.';target[used++]='/';}
+	memcpy(target+used,"ktest-vfs-long-targe",suffix+1);
+	used+=suffix;
+	unlink(link_file);
+	check(symlink(target,link_file)==0,"create a 4000-byte tmpfs symlink");
+	if(lstat(link_file,&st)!=0){
+		unlink(target_file);
+		return;
+	}
+	check(st.st_blocks==8,
+		"tmpfs long symlinks report one allocated page");
+	memset(buffer,0,sizeof(buffer));
+	check(readlink(link_file,buffer,1)==1&&buffer[0]=='.',
+		"tmpfs readlink truncates to a short userspace buffer");
+	fd=open(link_file,O_RDONLY);
+	memset(buffer,0,sizeof(buffer));
+	check(fd>=0&&read(fd,buffer,sizeof(payload)-1)==(ssize_t)(sizeof(payload)-1)&&
+		!memcmp(buffer,payload,sizeof(payload)-1),
+		"open follows a long tmpfs symlink target");
+	if(fd>=0)close(fd);
+	check(stat(link_file,&st)==0&&S_ISREG(st.st_mode),
+		"stat follows a long tmpfs symlink target");
+	tiny=0;
+	check(readlink("/kifs/bin/esysctl",&tiny,1)==1&&tiny=='e',
+		"kifs readlink truncates to a short userspace buffer");
+	unlink(link_file);
+	unlink(target_file);
+}
+
 static void test_mount_statfs(void){
 	static const char target[]="/tmp/ktest-mount-abi";
 	struct stat before,mounted,first,second,after;
@@ -17985,6 +18028,7 @@ int main(int argc,char**argv){
 			{"fat-mount-recover",test_fat_mount_recover},
 			{"fat-mount",test_fat_mount_timing},
 			{"ext",test_ext_filesystems},
+			{"vfs-symlink",test_vfs_symlink_compat},
 			{"procctl",test_procctl},{"pdeath-many",test_pdeath_many},
 			{"tcp-reuse",test_tcp_fin_wait_rebind},
 				{"tcp-accept-binding",test_tcp_accept_reservation_and_binding},
@@ -18110,6 +18154,7 @@ int main(int argc,char**argv){
 	RUN_TEST(test_patterns);
 	RUN_TEST(test_fd);
 	RUN_TEST(test_procfs);
+	RUN_TEST(test_vfs_symlink_compat);
 	RUN_TEST(test_mount_statfs);
 	RUN_TEST(test_readonly_filesystems);
 	RUN_TEST(test_ext_filesystems);

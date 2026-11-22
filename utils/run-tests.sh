@@ -258,7 +258,7 @@ VALID_GROUPS="$VALID_GROUPS emulated-input"
 VALID_GROUPS="$VALID_GROUPS ff-idle-wakeups"
 VALID_GROUPS="$VALID_GROUPS activity-compat"
 VALID_GROUPS="$VALID_GROUPS dmabuf"
-VALID_GROUPS="$VALID_GROUPS vfs-parity"
+VALID_GROUPS="$VALID_GROUPS vfs-parity vfs-symlink"
 VALID_GROUPS="$VALID_GROUPS multiuser"
 VALID_GROUPS="$VALID_GROUPS vmmgrd"
 VALID_GROUPS="$VALID_GROUPS gesture"
@@ -4432,6 +4432,9 @@ run_case "fileio" 2 yes "loglevel=6 poweroff_after_test ktest_only=file-io"
 run_case "vfs-parity" 2 yes "loglevel=6 poweroff_after_test ktest_only=vfs-parity"
 expect_in "vfs-parity" "$LOGDIR/vfs-parity.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' "Linux VFS semantics"
+run_case "vfs-symlink" 1 yes "loglevel=6 poweroff_after_test ktest_only=vfs-symlink"
+expect_in "vfs-symlink" "$LOGDIR/vfs-symlink.log" \
+	'ktest: [1-9][0-9]* passed, 0 failed' "long symlink and readlink semantics"
 expect_in "fileio" "$LOGDIR/fileio.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' \
 	"positional reads and writes follow each file description's type"

@@ -123,6 +123,13 @@ static int test_read(const char*path,char*buf,size_t size,off_t off,struct fuse_
 	if(size>n->size-off)size=n->size-off;
 	memcpy(buf,n->data+off,size);return size;
 }
+static int test_readlink(const char*path,char*buf,size_t size){
+	test_node*n=node(path);
+	if(!n||!(n->mode&S_IFLNK))return -ENOENT;
+	if(size>n->size)size=n->size;
+	memcpy(buf,n->data,size);
+	return 0;
+}
 static int test_write(const char*path,const char*buf,size_t size,off_t off,struct fuse_file_info*fi){
 	test_node*n=node(path);
 	if(audit_handle(fi))wrote[fi->fh]=true;
@@ -171,6 +178,7 @@ static void*test_init(struct fuse_conn_info*conn,struct fuse_config*cfg){
 static const struct fuse_operations test_ops={.init=test_init,.getattr=test_getattr,
 	.create=test_create,.mkdir=test_mkdir,.read=test_read,.write=test_write,.truncate=test_truncate,
 	.chmod=test_chmod,.unlink=test_unlink,.rmdir=test_unlink,.rename=test_rename,.readdir=test_readdir,
+	.readlink=test_readlink,
 	.open=audit_open,.opendir=audit_opendir,.flush=audit_flush,.fsync=audit_sync,
 	.release=audit_release,.releasedir=audit_releasedir,.destroy=audit_destroy};
 
@@ -256,6 +264,11 @@ static pid_t start_daemon(unsigned kind,int*notify){
 
 static void high_test(void){
 	int notify=-1,status=0,fd=-1;
+	memset(nodes,0,sizeof(nodes));
+	strlcpy(nodes[0].path,"/link",sizeof(nodes[0].path));
+	nodes[0].mode=S_IFLNK|0777;
+	nodes[0].size=4;
+	memcpy(nodes[0].data,"motd",4);
 	pid_t daemon=start_daemon(false,&notify);
 	char*data=malloc(9000),*out=malloc(9000);
 	struct stat st;
@@ -312,6 +325,11 @@ static void high_test(void){
 		close(fd);
 	}else check(false,"FUSE directory open succeeds");
 	check(statfs(MOUNT,&stats)==0&&stats.f_type==0x65735546,"FUSE STATFS maps Linux statistics");
+	{
+		char tiny;
+		check(readlink(MOUNT "/link",&tiny,1)==1&&tiny=='m',
+			"FUSE readlink truncates to a short Linux userspace buffer");
+	}
 	check(unlink(MOUNT "/dir/renamed")==0&&rmdir(MOUNT "/dir")==0,"FUSE UNLINK and RMDIR remove entries");
 	check(umount(MOUNT)==0,"idle FUSE unmount destroys the connection");
 	fuse_audit observed={0};
