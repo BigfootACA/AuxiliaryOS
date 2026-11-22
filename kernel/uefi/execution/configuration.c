@@ -456,7 +456,10 @@ done:
 	return status;
 }
 
-efi_status efi_configuration_install(efi_domain*domain,const efi_guid*input,uintn_t address){
+efi_status efi_configuration_install_prepared(
+	efi_domain*domain,const efi_guid*input,uintn_t address,
+	efi_status(*prepare)(efi_domain*domain,void*data),void*data
+){
 	if(!domain||!input)return EFI_INVALID_PARAMETER;
 	efi_guid guid=*input;
 	size_t index;
@@ -488,6 +491,10 @@ efi_status efi_configuration_install(efi_domain*domain,const efi_guid*input,uint
 	status=efi_allocate_locked(domain,allocate_any_pages,efi_rs_data,1,
 		EFI_ALLOCATION_OWNED,VM_READ|VM_WRITE,&view);
 	if(status!=EFI_SUCCESS)goto done;
+	if(prepare&&(status=prepare(domain,data))!=EFI_SUCCESS){
+		(void)efi_release_owned_locked(domain,view,1);
+		goto done;
+	}
 	if(!address){
 		for(size_t i=index+1;i<domain->configuration_count;i++){
 			domain->configuration_guids[i-1]=domain->configuration_guids[i];
@@ -520,6 +527,10 @@ done:
 	mutex_unlock(&domain->lock);
 	if(status==EFI_SUCCESS)efi_events_signal_group(domain,&guid);
 	return status;
+}
+
+efi_status efi_configuration_install(efi_domain*domain,const efi_guid*guid,uintn_t address){
+	return efi_configuration_install_prepared(domain,guid,address,NULL,NULL);
 }
 
 efi_status efi_service_configuration(efi_execution*image,const uint64_t*args){

@@ -218,6 +218,7 @@
 	_(gEfiPciHotPlugInitProtocolGuid) \
 	_(gEfiPciHotPlugRequestProtocolGuid) \
 	_(gEfiSmbiosProtocolGuid) \
+	_(gEfiDtFixupProtocolGuid) \
 	_(gEfiS3SaveStateProtocolGuid) \
 	_(gEfiS3SmmSaveStateProtocolGuid) \
 	_(gEfiRscHandlerProtocolGuid) \

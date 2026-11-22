@@ -36,6 +36,7 @@ typedef enum efi_allocation_source{
 	EFI_ALLOCATION_POOL,
 	EFI_ALLOCATION_OWNED,
 	EFI_ALLOCATION_IMAGE,
+	EFI_ALLOCATION_RESERVED,
 }efi_allocation_source;
 
 /* A page's memory type; zero, the default, is write-back. */

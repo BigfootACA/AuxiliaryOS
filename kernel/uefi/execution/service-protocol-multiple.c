@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"execution-private.h"
+#include"loadfile2-source.h"
 
 static efi_status emit_handle(uintn_t handle,void*context){
 	efi_protocol_handle_output*output=context;
@@ -82,7 +83,9 @@ efi_status efi_service_protocol_multiple(efi_execution*image,efi_service_id serv
 	if(status!=EFI_SUCCESS)goto done;
 	if(install){
 		efi_protocol_handle_output output={.mm=mm,.address=cpu->x0};
-		status=efi_protocol_install_many(image->domain,&handle,pairs,count,true,true,emit_handle,&output);
+		status = efi_protocol_install_many_excluding(image->domain, &handle, pairs, count,
+			true, true, efi_initrd_excluded_handle(image->domain, image->owner),
+			emit_handle, &output);
 	}else{
 		status=efi_protocol_uninstall_many(image->domain,handle,pairs,count);
 		if(status!=EFI_SUCCESS&&status!=EFI_ABORTED&&status!=EFI_OUT_OF_RESOURCES)status=EFI_INVALID_PARAMETER;

@@ -34,13 +34,34 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	efi_handle handle=NULL;
 	efi_boot_services*boot=system->boot_services;
 #ifdef EFI_INITRD_EXPECT_ABSENT
-	return boot->locate_device_path(&protocol_guid,&remaining,&handle)==EFI_NOT_FOUND?
-		EFI_SUCCESS:EFI_COMPROMISED_DATA;
+	if (boot->locate_device_path(&protocol_guid, &remaining, &handle) != EFI_NOT_FOUND)
+		return EFI_COMPROMISED_DATA;
+	const efi_guid path_guid = EFI_DEVICE_PATH_PROTOCOL_GUID;
+	efi_load_file2_protocol replacement = {0};
+	efi_handle replacement_handle = NULL;
+
+	if (boot->install_multiple_proto_interfaces(&replacement_handle, &path_guid, &path,
+		&protocol_guid, &replacement, NULL) != EFI_SUCCESS || !replacement_handle)
+		return EFI_COMPROMISED_DATA;
+	remaining = (void *)&path;
+	if (boot->locate_device_path(&protocol_guid, &remaining, &handle) != EFI_SUCCESS ||
+		handle != replacement_handle ||
+		boot->uninstall_multiple_proto_interfaces(replacement_handle, &path_guid, &path,
+			&protocol_guid, &replacement, NULL) != EFI_SUCCESS)
+		return EFI_COMPROMISED_DATA;
+	return EFI_SUCCESS;
 #else
 	efi_load_file2_protocol*loader=NULL;
 	if(boot->locate_device_path(&protocol_guid,&remaining,&handle)!=EFI_SUCCESS||!handle||
 		boot->handle_proto(handle,&protocol_guid,(void**)&loader)!=EFI_SUCCESS||
 		!loader||!loader->load_file)return EFI_NOT_FOUND;
+	const efi_guid path_guid = EFI_DEVICE_PATH_PROTOCOL_GUID;
+	efi_load_file2_protocol duplicate = {0};
+	efi_handle duplicate_handle = NULL;
+
+	if (boot->install_multiple_proto_interfaces(&duplicate_handle, &path_guid, &path,
+		&protocol_guid, &duplicate, NULL) != EFI_ALREADY_STARTED || duplicate_handle)
+		return EFI_COMPROMISED_DATA;
 	if(remaining->type!=END_DEVICE_PATH_TYPE||remaining->sub_type!=END_ENTIRE_DEVICE_PATH_SUBTYPE)
 		return EFI_COMPROMISED_DATA;
 #ifdef EFI_INITRD_ALTERNATE

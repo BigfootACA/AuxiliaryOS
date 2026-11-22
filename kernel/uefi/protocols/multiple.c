@@ -9,19 +9,24 @@ static bool pairs_valid(const efi_protocol_binding*pairs,size_t count){
 	return true;
 }
 
-static bool path_installed_locked(efi_domain*domain,const efi_protocol_entry*candidate){
+static bool path_installed_locked(efi_domain *domain, const efi_protocol_entry *candidate,
+				  uintn_t excluded)
+{
 	if(!candidate->path_size)return false;
 	for(list*l=list_first(domain->protocols);l;l=list_next(l)){
 		container_val(entry,l,efi_protocol_entry,node);
+		if (entry->handle == excluded)
+			continue;
 		if(entry->path_size==candidate->path_size&&!memcmp(entry->path,candidate->path,entry->path_size))return true;
 	}
 	return false;
 }
 
-efi_status efi_protocol_install_many(
-	efi_domain*domain,uintn_t*handle,const efi_protocol_binding*pairs,size_t count,bool create,bool unique_path,
-	efi_protocol_handle_emit emit,void*context
-){
+efi_status efi_protocol_install_many_excluding(
+	efi_domain *domain, uintn_t *handle, const efi_protocol_binding *pairs,
+	size_t count, bool create, bool unique_path, uintn_t excluded,
+	efi_protocol_handle_emit emit, void *context)
+{
 	if(!domain||!handle||!pairs_valid(pairs,count))return EFI_INVALID_PARAMETER;
 	efi_protocol_entry**entries=NULL;
 	efi_status status=EFI_SUCCESS;
@@ -70,7 +75,7 @@ efi_status efi_protocol_install_many(
 			status=EFI_INVALID_PARAMETER;
 			goto unlock;
 		}
-		if(unique_path&&path_installed_locked(domain,entries[i])){
+		if (unique_path && path_installed_locked(domain, entries[i], excluded)) {
 			status=EFI_ALREADY_STARTED;
 			goto unlock;
 		}
@@ -96,6 +101,15 @@ cleanup:
 	if(status!=EFI_SUCCESS&&allocated)efi_domain_free_owned(domain,token,1);
 	if(status==EFI_SUCCESS)for(size_t i=0;i<count;i++)efi_protocol_observers_notify(domain,&pairs[i].guid);
 	return status;
+}
+
+efi_status efi_protocol_install_many(
+	efi_domain *domain, uintn_t *handle, const efi_protocol_binding *pairs,
+	size_t count, bool create, bool unique_path, efi_protocol_handle_emit emit,
+	void *context)
+{
+	return efi_protocol_install_many_excluding(domain, handle, pairs, count,
+						    create, unique_path, 0, emit, context);
 }
 
 static efi_domain*uninstall_allocation_failure_domain;

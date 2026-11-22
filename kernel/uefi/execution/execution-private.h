@@ -218,6 +218,10 @@ extern int efi_image_hii_prepare(efi_image_record*record,const pe_image*image);
 extern bool efi_hii_package_list_valid(const void*data,size_t capacity,size_t*size);
 extern efi_status efi_service_configuration(efi_execution*image,const uint64_t*args);
 extern efi_status efi_configuration_install(efi_domain*domain,const efi_guid*guid,uintn_t address);
+extern efi_status efi_configuration_install_prepared(
+	efi_domain*domain,const efi_guid*guid,uintn_t address,
+	efi_status(*prepare)(efi_domain*domain,void*data),void*data
+);
 extern efi_status efi_configuration_replace_many(efi_domain*domain,const efi_guid*guids,
 	const uintn_t*expected,const uintn_t*addresses,size_t count);
 extern bool efi_execution_syscall(exec_binding*binding,task*owner,cpu_context*context);

@@ -43,7 +43,7 @@ static int prepare_provider(
 	states[type]=EFI_PROVIDER_PREPARING;
 	bool pending=false;
 	for(efi_provider_type dependency=0;dependency<EFI_PROVIDER_COUNT;dependency++){
-		if(!(ops->dependencies&(1U<<dependency)))continue;
+		if(!(ops->dependencies&(UINT64_C(1)<<dependency)))continue;
 		int r=prepare_provider(domain,providers,states,dependency,kind,deferred);
 		if(r){
 			states[type]=EFI_PROVIDER_UNPREPARED;

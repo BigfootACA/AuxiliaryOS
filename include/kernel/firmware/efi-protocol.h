@@ -79,6 +79,11 @@ extern efi_status efi_protocol_install_many(
 	efi_domain*domain,uintn_t*handle,const efi_protocol_binding*pairs,size_t count,bool create,bool unique_path,
 	efi_protocol_handle_emit emit,void*context
 );
+extern efi_status efi_protocol_install_many_excluding(
+	efi_domain *domain, uintn_t *handle, const efi_protocol_binding *pairs,
+	size_t count, bool create, bool unique_path, uintn_t excluded,
+	efi_protocol_handle_emit emit, void *context
+);
 extern efi_status efi_protocol_uninstall_many(efi_domain*domain,uintn_t handle,const efi_protocol_binding*pairs,size_t count);
 /* Publish a service child and its parent BY_CHILD open atomically. The emit
  * callback only copies the final handle and must not reenter protocol APIs. */
