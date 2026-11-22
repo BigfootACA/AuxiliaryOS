@@ -5587,7 +5587,7 @@ expect_in "install-signing" "$LOGDIR/install-signing.log" \
 	'install signing selftest: ok: legacy P-256 envelope is rejected' \
 	'the guest rejects the retired signing envelope'
 expect_in "install-signing" "$LOGDIR/install-signing.log" \
-	'install signing selftest: ok: AUXINSTALL1 Ed25519 vector verifies through libauxinstall' \
+	'install signing selftest: ok: AUXINSTALL1 vector verifies through trust.d' \
 	'the guest accepts the shared AUXINSTALL1 vector'
 expect_in "install-signing" "$LOGDIR/install-signing.log" \
 	'install signing selftest: [1-9][0-9]* passed, 0 failed' \

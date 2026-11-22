@@ -70,6 +70,8 @@ static void cleanup_fixture(void)
 {
 	unlink(KEY_PATH);
 	unlink(KEY_REAL_PATH);
+	rmdir(KEY_PATH);
+	rmdir(KEY_REAL_PATH);
 	unlink(TRUST_ROOT);
 	unlink(TRUST_LINK);
 	unlink(TRUST_REAL "/" KEY_NAME);
