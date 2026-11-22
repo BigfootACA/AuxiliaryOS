@@ -175,6 +175,9 @@ file*file_new_mount_view(file*source,struct mount_entry*mount){
 	f->alias_of=file_ref(source);
 	f->parent=source->parent?file_ref(source->parent):NULL;
 	f->fs=source->fs?filesystem_ref(source->fs):NULL;
+	spinlock_lock(&fs_lock);
+	source->alias_users++;
+	spinlock_unlock(&fs_lock);
 	f->userdata=source->userdata;
 	f->type=source->type;
 	f->mode=source->mode;

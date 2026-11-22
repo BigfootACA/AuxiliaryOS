@@ -118,7 +118,7 @@ static bool is_mount_root(file*fo);
 int file_remove(file*fo){
 	char path[FILE_PATH_MAX];
 	fs_driver*drv;
-	int r;
+	int r,remove_slot=-1;
 	if(unlikely(!fo))RET(EINVAL);
 	if(fo->url_view)RET(EROFS);
 	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
@@ -130,12 +130,12 @@ int file_remove(file*fo){
 		filesystem_has_mount_below(fo)))r=EBUSY;
 	else if((r=file_may_delete(fo->parent,fo)))goto done;
 	else if(!file_get_path(fo,path,sizeof(path)))r=ENAMETOOLONG;
-	else r=filesystem_mount_path_remove_begin(path);
+	else r=filesystem_mount_path_remove_begin(fo,path,&remove_slot);
 done:
 	filesystem_mount_path_end();
 	if(r)return r;
 	r=drv->fs_remove(fo);
-	filesystem_mount_path_remove_end();
+	filesystem_mount_path_remove_end(remove_slot);
 	return r;
 }
 
@@ -240,7 +240,7 @@ static int mount_move_check(
 	if(!source_valid)return 0;
 	if(fo->type==FILE_FOLDER&&filesystem_mount_path_is_ancestor(from,
 		folder_path))RET(EINVAL);
-	return filesystem_mount_move_prepare(from,to,exchange,plan);
+	return filesystem_mount_move_prepare(folder,name,from,to,exchange,plan);
 }
 
 int file_move(file*fo,file*folder){

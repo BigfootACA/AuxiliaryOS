@@ -52,8 +52,8 @@ extern spinlock fs_lock;
 extern int file_write_access_track(file*fo);
 extern void file_write_access_drop(file*fo);
 extern bool filesystem_has_mount_below(file*fo);
-extern int filesystem_mount_path_remove_begin(const char*path);
-extern void filesystem_mount_path_remove_end(void);
+extern int filesystem_mount_path_remove_begin(file*fo,const char*path,int*slot);
+extern void filesystem_mount_path_remove_end(int slot);
 
 // what a new file starts as: its owner, mode and lists, see perm.c
 typedef struct file_create_perm{
@@ -131,7 +131,8 @@ extern void file_mount_writer_put(file*fo);
 
 typedef struct mount_move_plan mount_move_plan;
 extern int filesystem_mount_move_prepare(
-	const char*from,const char*to,bool exchange,mount_move_plan**plan
+	file*folder,const char*name,const char*from,const char*to,
+	bool exchange,mount_move_plan**plan
 );
 extern void filesystem_mount_move_commit(mount_move_plan*plan);
 extern void filesystem_mount_move_cancel(mount_move_plan*plan);
