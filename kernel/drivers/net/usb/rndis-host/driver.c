@@ -257,12 +257,12 @@ static int rndis_rx_worker(void*argument){
 			r=usb_clear_halt(host->control->udev,host->bulk_in->desc.bEndpointAddress);
 			if(!r)continue;
 		}
-		if(r!=ECANCELED&&r!=ENODEV&&r!=ESHUTDOWN)
+		if(r!=ECANCELED&&r!=ENODEV&&r!=ESHUTDOWN&&r!=EPERM)
 			log_warn("%s: RNDIS receive failed: %s",host->control->udev->name,strerror(r));
 		break;
 	}
 	rndis_connection_failed(host);
-	return r==ECANCELED||r==ENODEV||r==ESHUTDOWN?0:r;
+	return r==ECANCELED||r==ENODEV||r==ESHUTDOWN||r==EPERM?0:r;
 }
 
 static int rndis_status_worker(void*argument){
@@ -281,11 +281,11 @@ static int rndis_status_worker(void*argument){
 			r=usb_clear_halt(host->control->udev,host->status->desc.bEndpointAddress);
 			if(!r)continue;
 		}
-		if(r!=ECANCELED&&r!=ENODEV&&r!=ESHUTDOWN)
+		if(r!=ECANCELED&&r!=ENODEV&&r!=ESHUTDOWN&&r!=EPERM)
 			log_warn("%s: RNDIS status receive failed: %s",host->control->udev->name,strerror(r));
 		break;
 	}
-	return r==ECANCELED||r==ENODEV||r==ESHUTDOWN?0:r;
+	return r==ECANCELED||r==ENODEV||r==ESHUTDOWN||r==EPERM?0:r;
 }
 
 static int rndis_stop_rx_worker(rndis_host*host){

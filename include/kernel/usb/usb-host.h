@@ -17,14 +17,13 @@ struct usb_iso_packet_descriptor{
 };
 
 struct usb_urb{
-	/*
-	 * Refused when submitted, and cancelled if it is, until unpoisoned.
-	 * First, as a fill clears everything after it: a worker filling the
-	 * URB again cannot undo a poison done meanwhile.
-	 */
+	/* Kept before fields reset by fill so worker refills cannot undo poison. */
 	bool poisoned;
 	unsigned reject;
 	unsigned use_count;
+	unsigned owner_count;
+	unsigned api_count;
+	unsigned poison_count;
 	wait_queue idle_wait;
 	bool free_pending;
 	usb_device*dev;
@@ -120,8 +119,11 @@ extern int usb_modalias_snapshot(char*buffer,size_t stride,size_t capacity,size_
 extern bool usb_port_is_registered(usb_bus*bus,usb_device*parent,unsigned port);
 
 extern void usb_init_urb(usb_urb*urb);
+/* Allocated URBs start with one owner reference; get requires a live reference. */
 extern usb_urb*usb_alloc_urb(void);
 extern usb_urb*usb_alloc_iso_urb(unsigned packets);
+extern usb_urb*usb_get_urb(usb_urb*urb);
+/* Drop one owner reference; final release waits for active submissions and APIs. */
 extern void usb_free_urb(usb_urb*urb);
 extern void usb_fill_control_urb(usb_urb*urb,usb_device*udev,const usb_ctrlrequest*setup,void*data,size_t len,usb_complete_fn complete,void*context);
 extern void usb_fill_bulk_urb(usb_urb*urb,usb_device*udev,uint8_t endpoint,void*data,size_t len,usb_complete_fn complete,void*context);
@@ -130,6 +132,7 @@ extern int usb_fill_iso_urb(
 	usb_urb*urb,usb_device*udev,uint8_t endpoint,void*data,size_t len,usb_iso_packet_descriptor*packets,
 	unsigned packet_count,unsigned interval,unsigned start_frame,unsigned flags,usb_complete_fn complete,void*context
 );
+/* Caller keeps URB storage alive; allocated URBs need an owner reference. */
 extern int usb_submit_urb(usb_urb*urb);
 extern int usb_cancel_urb(usb_urb*urb);
 #ifdef CONFIG_FULL_SELFTEST
@@ -166,16 +169,17 @@ extern int usb_test_gate_enter(usb_urb*urb,bool staged);
 #endif
 /*
  * Sleepable: cancel an URB and wait until its completion callback has
- * returned. It must not be called from that callback or another atomic
- * context.
+ * returned. The caller must keep the URB storage alive throughout this call;
+ * allocated URBs need an owner reference. It must not be called from that
+ * callback or another atomic context.
  */
 extern void usb_kill_urb(usb_urb*urb);
 /*
- * As Linux's usb_poison_urb: the URB cancelled if it is submitted, and
- * every submission of it refused with ECANCELED from now on, until
- * usb_unpoison_urb. Unlike a cancel, it cannot miss a URB its worker is
- * just about to submit: a stop that poisons the URB and joins the worker
- * cannot be left waiting on a transfer submitted after it.
+ * Sleepable like usb_kill_urb: cancel and wait for the URB to become idle,
+ * then keep submissions rejected with EPERM until usb_unpoison_urb. Calls
+ * must be balanced; the caller must keep the URB storage alive throughout
+ * each call, and allocated URBs need an owner reference. It cannot be called
+ * from the completion callback or atomic context.
  */
 extern void usb_poison_urb(usb_urb*urb);
 extern void usb_unpoison_urb(usb_urb*urb);

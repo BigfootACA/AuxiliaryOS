@@ -55,7 +55,7 @@ static int receive_task(void*arg){
 		if(__atomic_load_n(&d->stopping,__ATOMIC_ACQUIRE))break;
 		if(!r&&rx->urb.actual_length)r=btusb_recv_stream(d->hdev,&rx->stream,rx->type,rx->buffer,rx->urb.actual_length);
 		if(r==ETIMEDOUT||r==EAGAIN)continue;
-		if(r==ENODEV||r==ECANCELED||r==ESHUTDOWN)break;
+		if(r==ENODEV||r==ECANCELED||r==ESHUTDOWN||r==EPERM)break;
 		if(r){
 			uintn_t flags=spinlock_lock_irqsave(&d->hdev->lock);d->hdev->faulted=true;spinlock_unlock_irqrestore(&d->hdev->lock,flags);
 			hci_cmd_cancel(d->hdev,r);break;

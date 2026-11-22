@@ -135,12 +135,12 @@ static int ftdi_rx_worker(void*argument){
 			if(port->rx_urb.actual_length)ftdi_rx_packets(port,port->rx_urb.actual_length);
 			continue;
 		}
-		if(r!=ECANCELED&&r!=ENODEV&&r!=ESHUTDOWN)
+		if(r!=ECANCELED&&r!=ENODEV&&r!=ESHUTDOWN&&r!=EPERM)
 			dev_warn(port->backend,"receive transfer failed: %s",strerror(r));
 		break;
 	}
 	ftdi_rx_failed(port);
-	return r==ECANCELED||r==ENODEV||r==ESHUTDOWN?0:r;
+	return r==ECANCELED||r==ENODEV||r==ESHUTDOWN||r==EPERM?0:r;
 }
 
 static int ftdi_getc(device*dev,bool nonblock,uint8_t*value){

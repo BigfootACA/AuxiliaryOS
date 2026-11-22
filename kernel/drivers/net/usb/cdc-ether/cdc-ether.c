@@ -284,12 +284,12 @@ static int cdc_rx_worker(void*argument){
 			r=usb_clear_halt(ether->control->udev,ether->bulk_in->desc.bEndpointAddress);
 			if(!r)continue;
 		}
-		if(r!=ECANCELED&&r!=ENODEV&&r!=ESHUTDOWN)
+		if(r!=ECANCELED&&r!=ENODEV&&r!=ESHUTDOWN&&r!=EPERM)
 			log_warn("%s: CDC Ethernet receive failed: %s",ether->control->udev->name,strerror(r));
 		break;
 	}
 	cdc_connection_failed(ether);
-	return r==ECANCELED||r==ENODEV||r==ESHUTDOWN?0:r;
+	return r==ECANCELED||r==ENODEV||r==ESHUTDOWN||r==EPERM?0:r;
 }
 
 static int cdc_stop_rx_worker(cdc_ether*ether){

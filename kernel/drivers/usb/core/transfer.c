@@ -88,7 +88,7 @@ usb_urb*usb_alloc_urb(void){
 	if(unlikely(!(urb=zalloc(sizeof(*urb)))))EPRET(ENOMEM);
 	spinlock_init(&urb->state_lock);
 	urb->idle_wait=wait_queue_initiator("usb-urb-idle");
-	urb->allocated=true;
+	urb->allocated=true,urb->owner_count=1;
 	return urb;
 }
 
@@ -103,9 +103,26 @@ usb_urb*usb_alloc_iso_urb(unsigned packets){
 	if(unlikely(!(urb=zalloc(size))))return PSETERR(ENOMEM);
 	spinlock_init(&urb->state_lock);
 	urb->idle_wait=wait_queue_initiator("usb-urb-idle");
-	urb->allocated=true,urb->iso_capacity=packets;
+	urb->allocated=true,urb->owner_count=1,urb->iso_capacity=packets;
 	urb->iso_storage=(usb_iso_packet_descriptor*)(urb+1);
 	urb->iso_frame_desc=urb->iso_storage;
+	return urb;
+}
+
+usb_urb*usb_get_urb(usb_urb*urb){
+	if(!urb)return NULL;
+	spinlock_lock(&urb->state_lock);
+	if(
+		WARN_ON(
+			!urb->allocated||!urb->owner_count||urb->free_pending||
+			urb->owner_count==UINT_MAX
+		)
+	){
+		spinlock_unlock(&urb->state_lock);
+		return NULL;
+	}
+	urb->owner_count++;
+	spinlock_unlock(&urb->state_lock);
 	return urb;
 }
 
@@ -113,13 +130,17 @@ void usb_free_urb(usb_urb*urb){
 	bool release;
 	if(!urb)return;
 	spinlock_lock(&urb->state_lock);
-	if(!urb->allocated){
+	if(!urb->allocated||!urb->owner_count){
 		spinlock_unlock(&urb->state_lock);
 		return;
 	}
-	urb->allocated=false;
-	urb->free_pending=true;
-	release=!urb->use_count&&!urb->reject;
+	urb->owner_count--;
+	if(urb->owner_count){
+		spinlock_unlock(&urb->state_lock);
+		return;
+	}
+	urb->allocated=false,urb->free_pending=true;
+	release=!urb->use_count&&!urb->api_count;
 	spinlock_unlock(&urb->state_lock);
 	if(release)free(urb);
 }
@@ -329,7 +350,7 @@ static void usb_urb_release_use(usb_urb*urb){
 	urb->use_count--;
 	if(!urb->use_count){
 		wait_queue_wake_all(&urb->idle_wait);
-		release=urb->free_pending&&!urb->reject;
+		release=urb->free_pending&&!urb->api_count;
 	}
 	spinlock_unlock(&urb->state_lock);
 	if(release)free(urb);
@@ -353,11 +374,6 @@ int usb_submit_urb(usb_urb*urb){
 	if(unlikely(urb->submitted||urb->use_count==UINT_MAX)){
 		r=urb->submitted?EBUSY:EOVERFLOW;
 		spinlock_unlock(&urb->state_lock);
-		goto release;
-	}
-	if(unlikely(urb->poisoned)){
-		spinlock_unlock(&urb->state_lock);
-		urb->status=r=ECANCELED;
 		goto release;
 	}
 	urb->submitted=true,urb->hcd=hcd,urb->use_count++;
@@ -435,7 +451,11 @@ void usb_kill_urb(usb_urb*urb){
 	usb_hcd*hcd=NULL;
 	if(!urb)return;
 	spinlock_lock(&urb->state_lock);
-	if(urb->reject!=UINT_MAX)urb->reject++;
+	if(WARN_ON(urb->reject==UINT_MAX||urb->api_count==UINT_MAX)){
+		spinlock_unlock(&urb->state_lock);
+		return;
+	}
+	urb->reject++,urb->api_count++;
 	if(urb->submitted){
 		__atomic_store_n(&urb->cancel_requested,true,__ATOMIC_RELEASE);
 		hcd=urb->hcd;
@@ -446,8 +466,12 @@ void usb_kill_urb(usb_urb*urb){
 		bool release=false;
 		spinlock_lock(&urb->state_lock);
 		if(!urb->use_count){
-			if(urb->reject)urb->reject--;
-			release=urb->free_pending&&!urb->reject;
+			if(WARN_ON(!urb->reject||!urb->api_count)){
+				spinlock_unlock(&urb->state_lock);
+				return;
+			}
+			urb->reject--,urb->api_count--;
+			release=urb->free_pending&&!urb->api_count;
 			spinlock_unlock(&urb->state_lock);
 			if(release)free(urb);
 			return;
@@ -461,19 +485,48 @@ void usb_poison_urb(usb_urb*urb){
 	usb_hcd*hcd=NULL;
 	if(unlikely(!urb))return;
 	spinlock_lock(&urb->state_lock);
+	if(WARN_ON(urb->reject==UINT_MAX||urb->api_count==UINT_MAX||urb->poison_count==UINT_MAX)){
+		spinlock_unlock(&urb->state_lock);
+		return;
+	}
+	urb->reject++,urb->api_count++,urb->poison_count++;
 	__atomic_store_n(&urb->poisoned,true,__ATOMIC_RELEASE);
 	if(urb->submitted){
 		__atomic_store_n(&urb->cancel_requested,true,__ATOMIC_RELEASE);
 		hcd=urb->hcd;
+		if(hcd)usb_hcd_notify_event(hcd,false);
 	}
 	spinlock_unlock(&urb->state_lock);
-	if(hcd)usb_hcd_notify_event(hcd,false);
+	for(;;){
+		bool release=false;
+		spinlock_lock(&urb->state_lock);
+		if(!urb->use_count){
+			if(WARN_ON(!urb->api_count)){
+				spinlock_unlock(&urb->state_lock);
+				return;
+			}
+			urb->api_count--;
+			release=urb->free_pending&&!urb->api_count;
+			spinlock_unlock(&urb->state_lock);
+			if(release)free(urb);
+			return;
+		}
+		(void)wait_queue_wait_guarded_uninterruptible(&urb->idle_wait,&urb->state_lock);
+		spinlock_unlock(&urb->state_lock);
+	}
 }
 
 void usb_unpoison_urb(usb_urb*urb){
 	if(unlikely(!urb))return;
 	spinlock_lock(&urb->state_lock);
-	__atomic_store_n(&urb->poisoned,false,__ATOMIC_RELEASE);
+	if(urb->poison_count){
+		if(WARN_ON(!urb->reject)){
+			spinlock_unlock(&urb->state_lock);
+			return;
+		}
+		urb->poison_count--,urb->reject--;
+		__atomic_store_n(&urb->poisoned,urb->poison_count!=0,__ATOMIC_RELEASE);
+	}
 	spinlock_unlock(&urb->state_lock);
 }
 
