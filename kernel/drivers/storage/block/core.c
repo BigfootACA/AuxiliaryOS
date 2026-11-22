@@ -1160,20 +1160,12 @@ static int blk_rw(
 				uint8_t*address=(uint8_t*)data+done+chunk;
 				page*p=virt_to_page(address);
 				size_t part=limit-chunk,offset=0;
-				bio_vec*last=count?&vecs[count-1]:NULL;
 				if(p){
 					offset=(uintptr_t)address&(PAGE_SIZE-1U);
 					part=MIN(part,PAGE_SIZE-offset);
 				}
 				part=MIN(part,max_segment);
 				if(unlikely(!part))break;
-					if(last&&!p&&!last->page&&last->data&&
-						(uintptr_t)last->data+last->len==(uintptr_t)address&&
-						last->len<=max_segment&&
-					part<=max_segment-last->len){
-					last->len+=part,chunk+=part;
-					continue;
-				}
 				vecs[count++]=(bio_vec){
 					.data=p?NULL:address,.len=part,.page=p,.offset=offset,
 				};
