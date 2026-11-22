@@ -48,7 +48,7 @@ static int raw_begin(gendisk*disk,void*token,void*owner,bool erase){
 	if(disk!=root&&(r=blk_disk_enter_io(disk)))goto exit_root;
 	bool nested=root->transaction_owner&&root->transaction_owner==owner&&
 		root->transaction_disk==disk&&root->transaction_raw_token==token;
-	if(root->transaction_owner==owner&&!nested){
+	if(root->transaction_owner&&root->transaction_owner==owner&&!nested){
 		r=EBUSY;
 		goto exit_disk;
 	}

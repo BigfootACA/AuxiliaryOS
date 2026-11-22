@@ -1341,6 +1341,8 @@ static void block_selftest(void){
 			check(!blk_write_owner(range_disk,4U,data,sizeof(data),&range_disk),"raw coordination preserves native holder writes");
 			check(!blk_write_owner(range_disk,8U,data,sizeof(data),&range_disk),"raw coordination allows disjoint writes");
 			blk_raw_write_end(range_disk,&range_disk);
+			check(!blk_raw_write_begin(range_disk,&token),"ordinary raw I/O begins without a transaction");
+			blk_raw_write_end(range_disk,&token);
 			check(!blk_transaction_begin(range_disk,&token,8U,2U),"begin a block transaction");
 			check(!blk_raw_write_begin_owner(range_disk,&token,&token),"transaction owner passes its claim token");
 			check(!blk_write_owner(range_disk,8U,data,sizeof(data),&token),"transaction owner can write its range");
