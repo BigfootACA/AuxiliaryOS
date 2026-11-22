@@ -473,6 +473,17 @@ static bool delegated_identifier(const char*name){
 	return true;
 }
 
+static bool delegated_display_identifier(const char*name){
+	char*end;
+	char canonical[24];
+	unsigned long value;
+	if(!name||!*name||strlen(name)>=sizeof(canonical)||*name<'0'||*name>'9')return false;
+	errno=0;
+	value=strtoul(name,&end,10);
+	if(errno||*end||value>UINT_MAX||snprintf(canonical,sizeof(canonical),"%lu",value)<0)return false;
+	return !strcmp(name,canonical);
+}
+
 static int delegated_capabilities(unit*u,const cfg*c,uint64_t*out,
 	char*error,size_t len){
 	char**names;
@@ -1422,6 +1433,16 @@ static void delegated_stop_all(void){
 	}
 }
 
+static bool delegated_path_busy(const char*group){
+	char path[600];
+	if((size_t)snprintf(path,sizeof(path),"%s/%s",ESYSMGR_CGROUP,group)>=sizeof(path))return true;
+	for(list*l=delegated_processes.head;l;l=list_next(l)){
+		delegated_process*process=container_of(l,delegated_process,node);
+		if(!strcmp(cgroup_path(process->cg),path))return true;
+	}
+	return false;
+}
+
 static int delegated_args(const delegated_role*role,const char*display,
 	char**argv,size_t capacity){
 	size_t n=0;
@@ -1520,7 +1541,7 @@ int service_spawn_delegated(const char*role_name,const char*display,
 	char group[160];
 	int error_fd[2]={-1,-1},outcome,error;
 	pid_t child=-1;
-	if(!role||!delegated_identifier(display)||!handle||!pid)return EINVAL;
+	if(!role||!delegated_display_identifier(display)||!handle||!pid)return EINVAL;
 	strlcpy(display_copy,display,sizeof(display_copy));
 	display=display_copy;
 	if(role->app){
@@ -1532,6 +1553,7 @@ int service_spawn_delegated(const char*role_name,const char*display,
 		if((size_t)snprintf(group,sizeof(group),"desktop-session/%s/%s",display,
 			role->component)>=sizeof(group))return ENAMETOOLONG;
 	}
+	if(!role->app&&delegated_path_busy(group))return EBUSY;
 	if(!(process=calloc(1,sizeof(*process))))return ENOMEM;
 	process->handle=delegated_handle();
 	if(!(cg=cgroup_open(group,&error,delegated_empty,process))){
@@ -1539,6 +1561,11 @@ int service_spawn_delegated(const char*role_name,const char*display,
 		return error?:ENOMEM;
 	}
 	process->cg=cg;
+	if(!role->app&&cgroup_populated(cg)){
+		cgroup_close(cg);
+		free(process);
+		return EBUSY;
+	}
 	if(role->app){
 		error=delegated_pkgd_launch(app,cg,&child);
 		if(error){cgroup_close(cg);free(process);return error;}

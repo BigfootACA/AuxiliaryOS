@@ -783,8 +783,17 @@ done:
 static int desktop_session_bus_open(desktop_session*session){
 	ipcbus_value*initial;
 	ipcbus_writer topology,windows;
-	int bus,saved;
-	if((bus=ipcbus_create())<0)return -1;
+	const char*published=getenv("ESYSMGR_BUS_FD");
+	int bus,fd=-1,saved;
+	if(published){
+		char*end;
+		long value=strtol(published,&end,10);
+		if(*published<=' '||*end||value<3||value>INT_MAX){errno=EINVAL;return -1;}
+		fd=(int)value;
+		bus=ipcbus_import(fd);
+		close(fd);
+	}else bus=ipcbus_create();
+	if(bus<0)return -1;
 	desktop_session_identity_bus=bus;
 	desktop_session_activity_bus.method=-1;
 	if(desktop_activity_wm_cache_open(&desktop_session_wm_cache,bus)<0){
@@ -1212,6 +1221,11 @@ int desktop_session_main(int argc,char**argv){
 	}
 	/* Before the programs start, so they find the session there. */
 	bus=desktop_session_bus_open(&session);
+	if(bus<0&&getenv("ESYSMGR_BUS_FD")){
+		aux_log(AUX_LOG_ERR,"desktop-session","bus: %s",strerror(errno));
+		desktop_session_options_destroy(&options);
+		return 1;
+	}
 	if(bus<0)
 		aux_log(AUX_LOG_WARN,"desktop-session","bus: %s",strerror(errno));
 	else if(ipcbus_watch_method(bus,IMAGED_BUS_PATH,"Icon",desktop_session_images_watch,NULL)<0)

@@ -276,7 +276,7 @@ int cgroup_mkdir(cgroup*parent,const char*name,cgroup**out){
 	spinlock_lock(&cgroup_lock);
 	cgroup_perm*dir=&parent->perms[CG_DIR];
 	if(perm_check(&cred,dir->uid,dir->gid,dir->mode,NULL,
-		PERM_WRITE|PERM_EXEC|PERM_DIRECTORY)){
+		PERM_WRITE|PERM_EXEC)){
 		spinlock_unlock(&cgroup_lock);
 		free(cg);
 		return EACCES;
@@ -323,7 +323,7 @@ int cgroup_rmdir(cgroup*cg){
 	spinlock_lock(&cgroup_lock);
 	if(cg->removed)r=ENOENT;
 	else if(perm_check(&cred,cg->parent->perms[CG_DIR].uid,cg->parent->perms[CG_DIR].gid,
-		cg->parent->perms[CG_DIR].mode,NULL,PERM_WRITE|PERM_EXEC|PERM_DIRECTORY))r=EACCES;
+		cg->parent->perms[CG_DIR].mode,NULL,PERM_WRITE|PERM_EXEC))r=EACCES;
 	else if(!admin&&!cg->parent->perms[CG_DIR].uid&&cgroup_system_locked(cg))r=EPERM;
 	else if(cg->children.count||cg->offline_children||cg->populated)r=EBUSY;
 	else{
