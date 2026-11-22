@@ -456,7 +456,7 @@ static int ntfs_map_data(optical_super*super,optical_node*node,ntfs_attr*attrs,s
 	}
 	for(size_t i=0;i<count;i++)for(size_t r=0;r<attrs[i].run_count;r++){
 		ntfs_run*run=&attrs[i].runs[r];
-		uint64_t offset,length,physical;
+		uint64_t offset,length,physical=0;
 		if(ntfs_u64_mul(run->vcn,volume->cluster_size,&offset)||
 			ntfs_u64_mul(run->clusters,volume->cluster_size,&length)||
 			(!run->sparse&&ntfs_u64_mul(run->lcn,volume->cluster_size,&physical)))return EOVERFLOW;
