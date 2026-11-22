@@ -23,6 +23,18 @@
 #include<kernel/net/netdevice.h>
 #include<kernel/net/socket.h>
 #include"ipv6-selftest-private.h"
+
+static int ipv6_ref_xmit(net_device*dev,const void*packet,size_t length){
+	(void)dev;
+	(void)packet;
+	(void)length;
+	return 0;
+}
+
+static const net_device_ops ipv6_ref_ops={
+	.start_xmit=ipv6_ref_xmit,
+};
+
 int ipv6_selftest(void){
 	static const struct in6_addr loopback=IN6ADDR_LOOPBACK_INIT;
 	static const uint8_t mac[ETH_ALEN]={0x02,0x00,0x00,0x12,0x34,0x56};
@@ -73,7 +85,7 @@ int ipv6_selftest(void){
 	);
 	if(lo){
 		net_device*resolved=NULL;
-		struct in6_addr source,next_hop;
+		struct in6_addr source={0},next_hop={0};
 		route=(ipv6_route_info){
 			.destination=IN6ADDR_LOOPBACK_INIT,
 			.prefix_length=128,
@@ -316,7 +328,7 @@ int ipv6_selftest(void){
 			.s6_addr={0x20,0x01,0x0d,0xb8,0xff,0xff,0,0,0,0,0,0,0,0,0,2},
 		};
 		net_device*resolved=NULL;
-		struct in6_addr source,next_hop;
+		struct in6_addr source={0},next_hop={0};
 		bool address_added=ipv6_address_add(
 			lo,&route_source,128,IPV6_ADDRESS_F_PERMANENT
 		)==0;
@@ -337,11 +349,11 @@ int ipv6_selftest(void){
 				"delete an IPv6 route source address"
 			);
 			if(route_added){
-					check(
-						ipv6_route_resolve(&route_target,lo->ifindex,&resolved,&source,&next_hop)==0&&resolved==lo&&
-						ipv6_address_equal(&source,&loopback),
-						"replace a stale preferred route source"
-					);
+				check(
+					ipv6_route_resolve(&route_target,lo->ifindex,&resolved,&source,&next_hop)==0&&resolved==lo&&
+					ipv6_address_equal(&source,&loopback),
+					"replace a stale preferred route source"
+				);
 				if(resolved)netdev_put(resolved);
 				check(
 					ipv6_route_delete(&route)==0,
@@ -349,6 +361,66 @@ int ipv6_selftest(void){
 				);
 			}
 		}
+	}
+	{
+		static const struct in6_addr route_source={
+			.s6_addr={0x20,0x01,0x0d,0xb8,0,0x55,0,0,0,0,0,0,0,0,0,1},
+		};
+		static const struct in6_addr route_target={
+			.s6_addr={0x20,0x01,0x0d,0xb8,0,0x55,0,0,0,0,0,0,0,0,0,2},
+		};
+		net_device*ref_dev=netdev_alloc(
+			0,"nref60",&ipv6_ref_ops
+		),*resolved=NULL;
+		struct in6_addr source={0},next_hop={0};
+		int delta=0;
+		bool owned=false;
+		bool registered=false,address_added=false;
+		check(ref_dev!=NULL,"allocate an isolated IPv6 route fixture");
+		if(ref_dev){
+			ref_dev->type=ARPHRD_NONE;
+			ref_dev->flags=NETDEV_F_MULTICAST;
+			registered=netdev_register(ref_dev)==0;
+			check(registered,"register an isolated IPv6 route fixture");
+		}
+		if(registered){
+			address_added=ipv6_address_add(
+				ref_dev,&route_source,64,IPV6_ADDRESS_F_PERMANENT
+			)==0;
+			check(address_added,"configure the IPv6 route source");
+		}
+		if(address_added){
+			netdev_selftest_ref_probe_start(ref_dev);
+			int route_error=ipv6_route_resolve(
+				&route_target,ref_dev->ifindex,&resolved,
+				&source,&next_hop
+			);
+			check(route_error==0,"resolve an isolated IPv6 route");
+			delta=netdev_selftest_ref_probe_stop();
+			owned=resolved==ref_dev&&delta==1&&
+				ipv6_address_equal(&source,&route_source);
+			check(
+				owned,
+				"acquire exactly one IPv6 route device reference"
+			);
+			if(!owned)log_error(
+				"IPv6 lifetime mismatch: error=%d resolved=%p dev=%p "
+				"delta=%d source_match=%d",
+				route_error,(void*)resolved,(void*)ref_dev,delta,
+				ipv6_address_equal(&source,&route_source)
+			);
+			if(resolved==ref_dev&&delta>0)
+				while(delta--)netdev_put(resolved);
+			check(
+				ipv6_address_delete(ref_dev,&route_source)==0,
+				"remove the IPv6 route source"
+			);
+		}
+		if(registered)check(
+			netdev_unregister(ref_dev)==0,
+			"unregister the isolated IPv6 route fixture"
+		);
+		if(ref_dev)netdev_put(ref_dev);
 	}
 	check(
 		socket_create_file(AF_INET6,SOCK_DGRAM|SOCK_NONBLOCK,0,&receiver)==0&&
