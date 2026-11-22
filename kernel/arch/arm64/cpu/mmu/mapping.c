@@ -43,6 +43,7 @@ int mmu_map_virt_to_phy(
 	if(unlikely((uint64_t)len>(uint64_t)PHY_ADDR_MAX+1-phys))RET(ERANGE);
 	arm64_mmu_fill_block_flags(&template,type,flags);
 	bool kernel=table&&(table==arm64_mmu_kernel_root()||arm64_mmu_upper_is_private(table));
+	bool live = kernel && arm64_mmu_kernel_live();
 	uintn_t irq_flags=kernel?spinlock_lock_irqsave(&arm64_kernel_mapping_lock):0;
 	int r=kernel?arm64_mmu_upper_mapping_check_locked(table,virt,len):0;
 	if(r){
@@ -52,7 +53,7 @@ int mmu_map_virt_to_phy(
 	bool physical=table==arm64_mmu_kernel_root();
 	if(physical)mm_inventory_write_begin();
 	else mm_inventory_update_begin();
-	r=arm64_mmu_map_atomic(table,virt,phys,len,&template,kernel);
+	r = arm64_mmu_map_atomic(table, virt, phys, len, &template, live);
 	if(physical)mm_inventory_write_end();
 	else mm_inventory_update_end();
 	if(kernel)spinlock_unlock_irqrestore(&arm64_kernel_mapping_lock,irq_flags);
@@ -121,6 +122,7 @@ static int unmap_range(
 	if(unlikely(virt%PAGE_SIZE!=0))RET(EFAULT);
 	if(unlikely((uint64_t)len-1>UINT64_MAX-virt))RET(ERANGE);
 	bool kernel=table&&(table==arm64_mmu_kernel_root()||arm64_mmu_upper_is_private(table));
+	bool live = kernel && arm64_mmu_kernel_live();
 	uintn_t irq_flags=kernel?spinlock_lock_irqsave(&arm64_kernel_mapping_lock):0;
 	int r=kernel?arm64_mmu_upper_unmapping_check_locked(table,virt,len):0;
 	if(r){
@@ -130,7 +132,9 @@ static int unmap_range(
 	bool physical=table==arm64_mmu_kernel_root();
 	if(physical)mm_inventory_write_begin();
 	else mm_inventory_update_begin();
-	do r=unmap_level(table,&va,&len,0,sparse,kernel);while(!r&&len);
+	do
+		r = unmap_level(table, &va, &len, 0, sparse, live);
+	while (!r && len);
 	if(physical)mm_inventory_write_end();
 	else mm_inventory_update_end();
 	if(kernel)spinlock_unlock_irqrestore(&arm64_kernel_mapping_lock,irq_flags);

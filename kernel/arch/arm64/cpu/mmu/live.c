@@ -17,6 +17,25 @@ void arm64_mmu_note_cpu(void){
 		__atomic_store_n(&noabort[c->index],bbm>=3&&bbm<15?2:1,__ATOMIC_RELEASE);
 }
 
+bool arm64_mmu_kernel_live(void)
+{
+	unsigned int running = 0;
+
+	for (unsigned int index = 0; index < CPU_MAX_COUNT; index++) {
+		cpu *processor = cpus_virt_map[index];
+		cpu_status status;
+
+		if (!processor)
+			continue;
+		status = __atomic_load_n(&processor->status, __ATOMIC_ACQUIRE);
+		if (status != CPU_RUNNING && status != CPU_STARTING)
+			continue;
+		if (++running > 1)
+			return true;
+	}
+	return false;
+}
+
 #ifdef CONFIG_SELFTEST
 static struct{
 	mmu_table*root;

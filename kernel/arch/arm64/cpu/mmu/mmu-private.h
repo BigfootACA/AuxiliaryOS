@@ -45,6 +45,7 @@ extern int arm64_mmu_table_descriptor(mmu_table*next,table_desc*desc);
 /* Live changes must pass arm64_mmu_live_change_safe before publication. */
 extern void arm64_mmu_replace_descriptor(table_desc*slot,uint8_t level,table_desc next,bool live);
 extern bool arm64_mmu_live_change_safe(table_desc old,table_desc next,uint8_t level,bool bbml2);
+extern bool arm64_mmu_kernel_live(void);
 extern bool arm64_mmu_has_bbml2(mmu_table*root);
 extern void arm64_mmu_log_table_cost(void);
 extern int arm64_mmu_map_atomic(mmu_table*root,uint64_t address,uint64_t physical,size_t length,table_desc*template,bool live);
