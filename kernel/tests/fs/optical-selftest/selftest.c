@@ -968,6 +968,75 @@ static void iso_descriptor_bounds_suite(void){
 	optical_fixture_destroy(&fixture);
 }
 
+static void iso_block_offset_overflow_suite(void)
+{
+	optical_fixture fixture = { 0 };
+	optical_test_mount mount = { 0 };
+	optical_node *node = NULL;
+	optical_node *root;
+	optical_super *super;
+	optical_extent extent;
+	optical_node parent;
+	uint8_t *pvd;
+	uint64_t bytes, blocks, block, location;
+	uint32_t block_size;
+	int error;
+
+	if (!check(!optical_fixture_init(&fixture, OPTICAL_TEST_BLOCK),
+		   "initialize ISO block offset overflow fixtures"))
+		return;
+	optical_test_iso(&fixture, false);
+	pvd = fixture.data + 16U * OPTICAL_TEST_BLOCK;
+	iso_test_both32(pvd + ISO_VOLUME_BLOCKS, UINT32_MAX);
+	check(optical_test_mount_open(&fixture, "iso9660", &mount) == EINVAL,
+	      "reject a PVD with an unrepresentable block count");
+	optical_test_mount_close(&mount);
+	optical_fixture_destroy(&fixture);
+
+	if (!check(!optical_fixture_init(&fixture, 512),
+		   "initialize an overflowing ISO record fixture"))
+		return;
+	optical_test_iso(&fixture, false);
+	if (!check(!optical_test_mount_open(&fixture, "iso9660", &mount),
+		   "mount an ISO record overflow fixture"))
+		goto out;
+	root = mount.root->userdata;
+	super = root->super;
+	extent = (optical_extent){
+		100U * OPTICAL_TEST_BLOCK, 2U * OPTICAL_TEST_BLOCK, false,
+	};
+	parent = (optical_node){
+		.super = super,
+		.type = FILE_FOLDER,
+		.size = extent.length,
+		.extents = &extent,
+		.extent_count = 1,
+		.read = iso_test_directory_read,
+		.private = &fixture,
+	};
+	bytes = super->bytes;
+	blocks = super->blocks;
+	block_size = super->block_size;
+	super->bytes = UINT64_MAX;
+	super->block_size = UINT32_MAX;
+	block = (uint64_t)UINT32_MAX + UINT8_MAX;
+	super->blocks = block + 1;
+	location = extent.offset + 96;
+	iso_test_record(fixture.data + location, UINT32_MAX, 1, 0,
+			(const uint8_t *)"X", 1);
+	fixture.data[location + 1] = UINT8_MAX;
+	error = iso_test_load_parent(&parent, location, &node);
+	check(error == EIO && !node,
+	      "reject a record whose block offset multiplication overflows");
+	super->bytes = bytes;
+	super->blocks = blocks;
+	super->block_size = block_size;
+out:
+	optical_node_put(node);
+	optical_test_mount_close(&mount);
+	optical_fixture_destroy(&fixture);
+}
+
 static void iso_test_ce4(uint8_t*data,uint32_t first,uint32_t second,
 	uint32_t third,uint32_t fourth
 ){
@@ -1654,6 +1723,7 @@ static int run(void){
 	exfat_identity_suite();
 	udf_malformed_suite();
 	iso_descriptor_bounds_suite();
+	iso_block_offset_overflow_suite();
 	iso_malformed_suite();
 	iso_rock_continuation_bounds_suite();
 	iso_rock_metadata_suite();

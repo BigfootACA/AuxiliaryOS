@@ -34,6 +34,15 @@ static int extent_valid(optical_super*super,uint64_t block,uint32_t size){
 	return 0;
 }
 
+int iso_block_offset(optical_super *super, uint64_t block, uint64_t *offset)
+{
+	if (!super || !offset || !super->block_size ||
+	    block > UINT64_MAX / super->block_size)
+		return EIO;
+	*offset = block * super->block_size;
+	return 0;
+}
+
 int iso_record_read(optical_super*super,uint64_t location,uint8_t raw[ISO_RECORD_MAXIMUM]){
 	int error=optical_read(super,location,raw,1);
 	if(error)return error;
@@ -242,8 +251,14 @@ static int iso_load_bounded(optical_super*super,optical_node*parent,
 		}
 		uint64_t block=(uint64_t)optical_le32(record->extent)+record->attributes;
 		uint64_t size=optical_le32(record->size);
+		uint64_t offset;
 		if((error=extent_valid(super,block,(uint32_t)size)))goto fail;
-		if((error=optical_node_extent(node,block*super->block_size,size,false)))goto fail;
+		error = iso_block_offset(super, block, &offset);
+		if (error)
+			goto fail;
+		error = optical_node_extent(node, offset, size, false);
+		if (error)
+			goto fail;
 		if(!(record->flags&ISO_RECORD_MULTI_EXTENT))break;
 		if(parent){
 			if(cursor>UINT64_MAX-record->length){
@@ -267,6 +282,7 @@ static int iso_load_bounded(optical_super*super,optical_node*parent,
 	iso_volume*volume=super->private;
 	if(volume->rock_ridge){
 		iso_rock_ridge rock={.times=node->times,.birth=node->birth};
+		uint64_t offset;
 		if((error=iso_rock_parse(super,(const iso_record*)first,&rock)))goto fail;
 		if(rock.child_valid){
 			if(!rock.child||rock.child>=super->blocks){
@@ -274,7 +290,12 @@ static int iso_load_bounded(optical_super*super,optical_node*parent,
 				goto fail;
 			}
 			uint8_t child[ISO_RECORD_MAXIMUM];
-			if((error=iso_record_read(super,rock.child*super->block_size,child)))goto fail;
+			error = iso_block_offset(super, rock.child, &offset);
+			if (error)
+				goto fail;
+			error = iso_record_read(super, offset, child);
+			if (error)
+				goto fail;
 			const iso_record*relocated=(const iso_record*)child;
 			if(!(relocated->flags&ISO_RECORD_DIRECTORY)||relocated->flags&ISO_RECORD_MULTI_EXTENT){
 				error=EIO;
@@ -289,7 +310,12 @@ static int iso_load_bounded(optical_super*super,optical_node*parent,
 			uint64_t block=(uint64_t)optical_le32(relocated->extent)+relocated->attributes;
 			uint32_t size=optical_le32(relocated->size);
 			if((error=extent_valid(super,block,size)))goto fail;
-			if((error=optical_node_extent(node,block*super->block_size,size,false)))goto fail;
+			error = iso_block_offset(super, block, &offset);
+			if (error)
+				goto fail;
+			error = optical_node_extent(node, offset, size, false);
+			if (error)
+				goto fail;
 		}
 		if(rock.mode_valid){
 			node->mode=rock.mode;

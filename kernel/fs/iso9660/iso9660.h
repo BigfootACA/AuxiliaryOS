@@ -79,6 +79,8 @@ typedef struct iso_rock_ridge{
 }iso_rock_ridge;
 
 extern int iso_record_read(optical_super*super,uint64_t location,uint8_t raw[ISO_RECORD_MAXIMUM]);
+extern int iso_block_offset(optical_super *super, uint64_t block,
+			    uint64_t *offset);
 extern int iso_load(optical_super*super,uint64_t location,optical_node**node);
 extern int iso_load_entry(optical_node*directory,uint64_t location,optical_node**node);
 extern int iso_next(optical_node*directory,uint64_t*cursor,optical_entry*entry);

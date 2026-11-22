@@ -126,7 +126,13 @@ static int scan(rr_parser*parser,const uint8_t*data,size_t size,unsigned depth){
 				uint64_t block=optical_le32(entry+4),offset=optical_le32(entry+12),count=optical_le32(entry+20);
 				if(block>=parser->super->blocks||offset>parser->super->block_size-4U||!count||
 					count>ISO_CONTINUATION_LIMIT||count>parser->super->block_size-offset)return EIO;
-				uint64_t location=block*parser->super->block_size+offset;
+				uint64_t location;
+
+				if (iso_block_offset(parser->super, block, &location))
+					return EIO;
+				if (offset > UINT64_MAX - location)
+					return EIO;
+				location += offset;
 				for(unsigned i=0;i<depth;i++)if(parser->visited[i]==location)return ELOOP;
 				if(depth>=ISO_SUSP_DEPTH)return ELOOP;
 				if(parser->continuations>=RR_CONTINUATION_LIMIT||
