@@ -1119,7 +1119,13 @@ static void desktop_session_delegated_watch(
 ){
 	int64_t handle,status;
 	(void)bus;(void)watch;(void)userdata;
-	if(message->type!=IPCBUS_MSG_EVENT||!desktop_session_active)return;
+	if(!message||!desktop_session_active)return;
+	if(message->type==IPCBUS_MSG_LOST||message->type==IPCBUS_MSG_HANGUP){
+		if(desktop_session_delegated_lost(desktop_session_active)<0)
+			aux_log(AUX_LOG_ERR,"desktop-session","delegated events: %s",strerror(errno));
+		return;
+	}
+	if(message->type!=IPCBUS_MSG_EVENT)return;
 	if(!ipcbus_view_int(ipcbus_view_get(message->value,"handle"),&handle)||
 		!ipcbus_view_int(ipcbus_view_get(message->value,"status"),&status)||
 		handle<=0)return;

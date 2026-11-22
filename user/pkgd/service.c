@@ -2784,7 +2784,7 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	int executed[2]={-1,-1};pid_t child;
 	launch_reap();
 	if(out_pid)*out_pid=-1;
-	if(child_count>=PKGD_MAX){errno=EAGAIN;return -1;}
+	if(child_count>=PKGD_MAX){errno=EAGAIN;goto done;}
 	if(index_load(&records,&count)<0||record_find(records,count,id,&record)<0)goto done;
 	if(uid&&record->owner!=uid){errno=EACCES;goto done;}
 	owner=record->runtime;

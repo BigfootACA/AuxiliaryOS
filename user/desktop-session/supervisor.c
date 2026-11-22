@@ -532,6 +532,28 @@ int desktop_session_delegated_exit(
 	return 0;
 }
 
+int desktop_session_delegated_lost(desktop_session*session){
+	bool found=false;
+	if(!session){errno=EINVAL;return -1;}
+	for(size_t index=0;index<session->service_count;index++){
+		desktop_session_service*service=&session->services[index];
+		if(!service->running||!service->delegated)continue;
+		found=true;
+		service->running=false;
+		service->pid=0;
+		service->handle=0;
+		service->delegated=false;
+		service->enabled=false;
+		service->failed=true;
+		service->last_status=ECONNRESET;
+	}
+	if(found){
+		session->result=session->result?:1;
+		desktop_session_request_stop(session,SIGTERM);
+	}
+	return 0;
+}
+
 static int session_spawn(
 	desktop_session*session,desktop_session_service*service
 ){

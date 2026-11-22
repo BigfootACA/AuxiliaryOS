@@ -289,6 +289,8 @@ extern int desktop_session_reap(desktop_session*session);
 extern int desktop_session_delegated_exit(
 	desktop_session*session,uint64_t handle,int status
 );
+/* A lost delegated event stream stops all delegated services fail-closed. */
+extern int desktop_session_delegated_lost(desktop_session*session);
 extern int desktop_session_step(desktop_session*session);
 extern void desktop_session_request_stop(desktop_session*session,int signal_number);
 extern void desktop_session_continue_menu(desktop_session *session);

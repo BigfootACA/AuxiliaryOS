@@ -1327,6 +1327,21 @@ static void test_window_validation_fail_closed(void){
 	stop_session();
 }
 
+static void test_delegated_channel_loss(void){
+	check(start_session(false,true,true)==0,"delegated channel-loss fixture starts services");
+	if(session.service_count>=2){
+		session.services[0].delegated=true;
+		session.services[0].handle=101;
+		session.services[1].delegated=true;
+		session.services[1].handle=102;
+	}
+	check(!desktop_session_delegated_lost(&session)&&session.stopping&&session.result&&
+		!session.services[0].running&&!session.services[0].enabled&&session.services[0].failed&&
+		!session.services[1].running&&!session.services[1].enabled&&session.services[1].failed,
+		"a lost delegated event stream fails closed and forgets delegated children");
+	stop_session();
+}
+
 int main(void){
 	test_options();
 	failures+=desktop_session_output_selftest();
@@ -1346,6 +1361,7 @@ int main(void){
 	test_restart_limit();
 	test_signals_and_once();
 	test_window_validation_fail_closed();
+	test_delegated_channel_loss();
 	desktop_session_destroy(&session);
 	desktop_session_options_destroy(&options);
 	if(failures){
