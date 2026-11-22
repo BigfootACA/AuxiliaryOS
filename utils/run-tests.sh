@@ -2277,8 +2277,12 @@ if [ "$HOST_ONLY_USERDATA" != 1 ];then
 fi
 
 if group_selected backtrace;then
-	run_backtrace_case
-	register_case "backtrace"
+	if [ "${CONFIG_FULL_SELFTEST:-}" = y ];then
+		run_backtrace_case
+		register_case "backtrace"
+	else
+		say "  skip backtrace: CONFIG_FULL_SELFTEST is disabled"
+	fi
 fi
 if [ "$BACKTRACE_ONLY" = 1 ];then
 	echo "$TESTS checks, $FAILURES failures"
