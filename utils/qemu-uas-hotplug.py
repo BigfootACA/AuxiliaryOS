@@ -169,8 +169,8 @@ def main():
     try:
         json.loads(stream.readline(
             deadline_after(QMP_TIMEOUT),'greeting').decode())
-        sys.stderr.write(
-            f"qemu-uas-hotplug: {command(stream,'qmp_capabilities')}\n")
+        result=command(stream,'qmp_capabilities')
+        sys.stderr.write(f"qemu-uas-hotplug: qmp_capabilities={json.dumps(result)}\n")
         marker=wait_for_log(log,('UAS hotremove ready','UAS hotremove abort',
                                  'UAS timeout complete','UAS timeout-cancel complete',
                                  'UAS disarm-cancel complete','UAS detach-cancel complete'),
@@ -179,19 +179,20 @@ def main():
             return
         if marker!='UAS hotremove ready':
             raise RuntimeError('guest aborted before hot removal')
-        inspect(stream,'before-remove',deadline_after(QMP_TIMEOUT*2))
-        sys.stderr.write(
-            f"qemu-uas-hotplug: {command(stream,'stop')}\n")
-        sys.stderr.write(
-            f"qemu-uas-hotplug: {command(stream,'qom-set',{'path':UAS_DEVICE,'property':'attached','value':False})}\n")
-        sys.stderr.write(
-            f"qemu-uas-hotplug: {command(stream,'cont')}\n")
-        wait_for_log(log,('UAS hotremove complete',),deadline_after(20))
+        result=command(stream,'stop')
+        sys.stderr.write(f"qemu-uas-hotplug: stop={json.dumps(result)}\n")
+        result=command(stream,'qom-set',{'path':UAS_DEVICE,'property':'attached','value':False})
+        sys.stderr.write(f"qemu-uas-hotplug: qom-set remove={json.dumps(result)}\n")
+        result=command(stream,'cont')
+        sys.stderr.write(f"qemu-uas-hotplug: cont={json.dumps(result)}\n")
+        wait_for_log(log,('UAS hotremove removed',),deadline_after(30))
+        inspect(stream,'after-remove',deadline_after(QMP_TIMEOUT*2))
         time.sleep(1)
-        sys.stderr.write(
-            f"qemu-uas-hotplug: {command(stream,'qom-set',{'path':UAS_DEVICE,'property':'attached','value':True})}\n")
+        result=command(stream,'qom-set',{'path':UAS_DEVICE,'property':'attached','value':True})
+        sys.stderr.write(f"qemu-uas-hotplug: qom-set insert={json.dumps(result)}\n")
         inspect(stream,'after-usb-add',deadline_after(QMP_TIMEOUT*2))
         inspect(stream,'after-scsi-add',deadline_after(QMP_TIMEOUT*2))
+        wait_for_log(log,('UAS hotremove inserted',),deadline_after(30))
     finally:
         connection.close()
 
