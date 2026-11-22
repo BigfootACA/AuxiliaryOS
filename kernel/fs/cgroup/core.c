@@ -95,10 +95,11 @@ void cgroup_task_fork(task*child,task*parent,cgroup_forked*seen){
  */
 static bool kill_pending(task*t){
 	bool pending;
+	uintn_t flags;
 	if(!t||!t->signals)return false;
-	spinlock_lock(&t->signals->lock);
+	flags=spinlock_lock_irqsave(&t->signals->lock);
 	pending=(t->signals->pending&sigmask(SIGKILL))!=0;
-	spinlock_unlock(&t->signals->lock);
+	spinlock_unlock_irqrestore(&t->signals->lock,flags);
 	return pending;
 }
 

@@ -218,9 +218,9 @@ static int completion_race_self_test(void){
 	 * the completion. Both conditions are observable when it resumes.
 	 */
 	signals=worker->signals;
-	spinlock_lock(&signals->lock);
+	uintn_t irq_flags=spinlock_lock_irqsave(&signals->lock);
 	signals->pending|=sigmask(SIGUSR1);
-	spinlock_unlock(&signals->lock);
+	spinlock_unlock_irqrestore(&signals->lock,irq_flags);
 	check(!signal_pending_fatal(worker),"an ordinary signal is not fatal to a killable wait");
 	complete(&state.waiter_done);
 	joined=task_join(worker,&code);

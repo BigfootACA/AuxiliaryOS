@@ -1,4 +1,24 @@
 #include"epoll-private.h"
+#if CONFIG_SCHED_SELFTEST
+#include"../signal/signal-lock-test.h"
+#include"epoll-test.h"
+#endif
+
+static void epoll_store_mask(signal_state*signals,uint64_t mask,uint64_t*saved){
+	uintn_t irq_flags=spinlock_lock_irqsave(&signals->lock);
+#if CONFIG_SCHED_SELFTEST
+	signal_lock_test_notify(NULL,signals);
+#endif
+	if(saved)*saved=signals->blocked;
+	signals->blocked=mask;
+	spinlock_unlock_irqrestore(&signals->lock,irq_flags);
+}
+
+#if CONFIG_SCHED_SELFTEST
+void epoll_test_store_mask(signal_state*signals,uint64_t mask,uint64_t*saved){
+	epoll_store_mask(signals,mask,saved);
+}
+#endif
 
 static int epoll_install_mask(
 	mm_struct*mm,uintn_t address,uintn_t size,uint64_t*saved,bool*changed
@@ -11,10 +31,7 @@ static int epoll_install_mask(
 	if(unlikely(size!=sizeof(mask)))return EINVAL;
 	if(unlikely(!mm||!signals||mm_copy_from_user(mm,&mask,address,sizeof(mask))!=0))return EFAULT;
 	mask&=~(sigmask(SIGKILL)|sigmask(SIGSTOP));
-	spinlock_lock(&signals->lock);
-	*saved=signals->blocked;
-	signals->blocked=mask;
-	spinlock_unlock(&signals->lock);
+	epoll_store_mask(signals,mask,saved);
 	*changed=true;
 	return 0;
 }
@@ -27,9 +44,7 @@ static void epoll_restore_mask(uint64_t saved,bool changed,bool defer){
 		signal_defer_mask_restore(t,saved);
 		return;
 	}
-	spinlock_lock(&signals->lock);
-	signals->blocked=saved;
-	spinlock_unlock(&signals->lock);
+	epoll_store_mask(signals,saved,NULL);
 }
 
 static int epoll_wait_run(

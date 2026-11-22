@@ -282,10 +282,10 @@ int poll_install_mask(
 	if(unlikely(size!=sizeof(mask)))return EINVAL;
 	if(unlikely(!mm||!signals||mm_copy_from_user(mm,&mask,address,sizeof(mask))!=0))return EFAULT;
 	mask&=~(sigmask(SIGKILL)|sigmask(SIGSTOP));
-	spinlock_lock(&signals->lock);
+	uintn_t irq_flags=spinlock_lock_irqsave(&signals->lock);
 	*saved=signals->blocked;
 	signals->blocked=mask;
-	spinlock_unlock(&signals->lock);
+	spinlock_unlock_irqrestore(&signals->lock,irq_flags);
 	*changed=true;
 	return 0;
 }
@@ -298,9 +298,9 @@ void poll_restore_mask(uint64_t saved,bool changed,bool defer){
 		signal_defer_mask_restore(t,saved);
 		return;
 	}
-	spinlock_lock(&signals->lock);
+	uintn_t irq_flags=spinlock_lock_irqsave(&signals->lock);
 	signals->blocked=saved;
-	spinlock_unlock(&signals->lock);
+	spinlock_unlock_irqrestore(&signals->lock,irq_flags);
 }
 
 int poll_run(

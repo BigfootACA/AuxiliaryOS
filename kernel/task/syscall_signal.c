@@ -130,9 +130,9 @@ static intn_t sys_rt_sigaction(uintn_t sig,uintn_t act,uintn_t old,uintn_t size,
 	signal_state_handlers_put(h);
 	if(act&&(in.handler==SIG_IGN||
 	(in.handler==SIG_DFL&&signal_default_is_ignore((int)sig)))){
-		spinlock_lock(&s->lock);
+		uintn_t irq_flags=spinlock_lock_irqsave(&s->lock);
 		s->pending&=~sigmask(sig);
-		spinlock_unlock(&s->lock);
+		spinlock_unlock_irqrestore(&s->lock,irq_flags);
 	}
 	if(old){
 		sigaction_to_user(&user_out,&out);
@@ -151,19 +151,19 @@ static intn_t sys_rt_sigprocmask(uintn_t how,uintn_t set,uintn_t old,uintn_t siz
 	if(!t||!(s=t->signals))return -EPERM;
 	if(!(mm=syscall_mm()))return -EFAULT;
 	if(set&&mm_copy_from_user(mm,&in,set,sizeof(in))!=0)return -EFAULT;
-	spinlock_lock(&s->lock);
+	uintn_t irq_flags=spinlock_lock_irqsave(&s->lock);
 	out=s->blocked;
 	if(set)switch(how){
 		case SIG_BLOCK:s->blocked|=in;break;
 		case SIG_UNBLOCK:s->blocked&=~in;break;
 		case SIG_SETMASK:s->blocked=in;break;
 		default:
-			spinlock_unlock(&s->lock);
+			spinlock_unlock_irqrestore(&s->lock,irq_flags);
 			return -EINVAL;
 	}
 	// blocking either of these is silently ignored, as it is on Linux
 	s->blocked&=~(sigmask(SIGKILL)|sigmask(SIGSTOP));
-	spinlock_unlock(&s->lock);
+	spinlock_unlock_irqrestore(&s->lock,irq_flags);
 	if(old&&mm_copy_to_user(mm,old,&out,sizeof(out))!=0)return -EFAULT;
 	return 0;
 }
@@ -177,13 +177,13 @@ static intn_t sys_rt_sigpending(uintn_t set,uintn_t size,uintn_t a2,uintn_t a3,u
 	if(!sigsetsize_ok(size))return -EINVAL;
 	if(!t||!(s=t->signals))return -EPERM;
 	if(!(mm=syscall_mm()))return -EFAULT;
-	spinlock_lock(&s->lock);
+	uintn_t irq_flags=spinlock_lock_irqsave(&s->lock);
 	/*
 	* Only the blocked ones. Anything unblocked would have been delivered
 	* on the way out of the kernel and so is never observable here.
 	*/
 	out=s->pending&s->blocked;
-	spinlock_unlock(&s->lock);
+	spinlock_unlock_irqrestore(&s->lock,irq_flags);
 	if(set&&mm_copy_to_user(mm,set,&out,sizeof(out))!=0)return -EFAULT;
 	return 0;
 }
@@ -203,10 +203,10 @@ static intn_t sys_rt_sigsuspend(uintn_t set,uintn_t size,uintn_t a2,uintn_t a3,u
 	if(!t||!(s=t->signals))return -EPERM;
 	if(!(mm=syscall_mm()))return -EFAULT;
 	if(mm_copy_from_user(mm,&in,set,sizeof(in))!=0)return -EFAULT;
-	spinlock_lock(&s->lock);
+	uintn_t irq_flags=spinlock_lock_irqsave(&s->lock);
 	saved=s->blocked;
 	s->blocked=in&~(sigmask(SIGKILL)|sigmask(SIGSTOP));
-	spinlock_unlock(&s->lock);
+	spinlock_unlock_irqrestore(&s->lock,irq_flags);
 	// an interruptible sleep with no deadline, woken by signal_send, until a signal that does something
 	while(!signal_pending_effective(t))task_sleep_interruptible();
 	signal_defer_mask_restore(t,saved);

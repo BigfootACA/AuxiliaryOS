@@ -12,11 +12,32 @@
  */
 
 #include"signal-private.h"
+#if CONFIG_SCHED_SELFTEST
+#include"signal-lock-test.h"
+#endif
 
 static spinlock signal_handlers_ref_lock=spinlock_initiator;
 
 #ifdef CONFIG_SCHED_SELFTEST
 signal_state*signal_state_handlers_test_fail_state;
+#endif
+#if CONFIG_SCHED_SELFTEST
+static signal_lock_test_hook signal_lock_test;
+static void*signal_lock_test_context;
+
+void signal_lock_test_set_hook(signal_lock_test_hook hook,void*context){
+	signal_lock_test=hook;
+	signal_lock_test_context=context;
+}
+
+void signal_lock_test_notify(task*t,signal_state*s){
+	if(signal_lock_test)signal_lock_test(t,s,signal_lock_test_context);
+}
+#else
+static void signal_lock_test_notify(task*t,signal_state*s){
+	(void)t;
+	(void)s;
+}
 #endif
 
 static bool signal_is_stop(int sig){
@@ -101,18 +122,19 @@ signal_state*signal_state_clone(signal_state*src){
 	memcpy(s->handlers->action,h->action,sizeof(s->handlers->action));
 	spinlock_unlock(&h->lock);
 	signal_state_handlers_put(h);
-	spinlock_lock(&src->lock);
+	uintn_t flags=spinlock_lock_irqsave(&src->lock);
 	s->blocked=src->blocked;
 	s->alt_sp=src->alt_sp;
 	s->alt_size=src->alt_size;
 	s->alt_flags=src->alt_flags;
-	spinlock_unlock(&src->lock);
+	spinlock_unlock_irqrestore(&src->lock,flags);
 	return s;
 }
 
 signal_state*signal_state_share_handlers(signal_state*src){
 	signal_state*s;
 	signal_handlers*h;
+	uintn_t flags;
 	if(unlikely(!src))return signal_state_new();
 	if(unlikely(!(s=signal_state_new())))return NULL;
 	if(unlikely(!(h=signal_state_handlers_get(src)))){
@@ -121,9 +143,9 @@ signal_state*signal_state_share_handlers(signal_state*src){
 	}
 	signal_handlers_unref(s->handlers);
 	s->handlers=h;
-	spinlock_lock(&src->lock);
+	flags=spinlock_lock_irqsave(&src->lock);
 	s->blocked=src->blocked;
-	spinlock_unlock(&src->lock);
+	spinlock_unlock_irqrestore(&src->lock,flags);
 	return s;
 }
 
@@ -216,20 +238,22 @@ bool signal_init_forced(int sig,int code){
 bool signal_pending(task*t){
 	bool ret;
 	signal_state*s;
+	uintn_t flags;
 	if(unlikely(!t||!(s=t->signals)))return false;
-	spinlock_lock(&s->lock);
+	flags=spinlock_lock_irqsave(&s->lock);
 	ret=(s->pending&~s->blocked)!=0;
-	spinlock_unlock(&s->lock);
+	spinlock_unlock_irqrestore(&s->lock,flags);
 	return ret;
 }
 
 bool signal_pending_fatal(task*t){
 	signal_state*s=t?t->signals:NULL;
 	uint64_t pending;
+	uintn_t flags;
 	if(!s)return false;
-	spinlock_lock(&s->lock);
+	flags=spinlock_lock_irqsave(&s->lock);
 	pending=s->pending&~s->blocked;
-	spinlock_unlock(&s->lock);
+	spinlock_unlock_irqrestore(&s->lock,flags);
 	return (pending&sigmask(SIGKILL))!=0;
 }
 
@@ -237,10 +261,11 @@ bool signal_pending_effective(task*t){
 	signal_state*s;
 	signal_handlers*h;
 	uint64_t ready,ignored=0;
+	uintn_t flags;
 	if(unlikely(!t||!(s=t->signals)))return false;
-	spinlock_lock(&s->lock);
+	flags=spinlock_lock_irqsave(&s->lock);
 	ready=s->pending&~s->blocked;
-	spinlock_unlock(&s->lock);
+	spinlock_unlock_irqrestore(&s->lock,flags);
 	if(!ready)return false;
 	if(unlikely(!(h=signal_state_handlers_get(s))))return false;
 	spinlock_lock(&h->lock);
@@ -253,32 +278,34 @@ bool signal_pending_effective(task*t){
 	signal_state_handlers_put(h);
 	if(ignored){
 		// dropped as delivery would drop them, unless blocked again meanwhile
-		spinlock_lock(&s->lock);
+		flags=spinlock_lock_irqsave(&s->lock);
 		s->pending&=~(ignored&~s->blocked);
-		spinlock_unlock(&s->lock);
+		spinlock_unlock_irqrestore(&s->lock,flags);
 	}
 	return (ready&~ignored)!=0;
 }
 
 void signal_defer_mask_restore(task*t,uint64_t saved){
 	signal_state*s=t?t->signals:NULL;
+	uintn_t flags;
 	if(unlikely(!s))return;
-	spinlock_lock(&s->lock);
+	flags=spinlock_lock_irqsave(&s->lock);
 	s->saved_blocked=saved;
 	s->restore_blocked=true;
-	spinlock_unlock(&s->lock);
+	spinlock_unlock_irqrestore(&s->lock,flags);
 }
 
 void signal_restore_deferred_mask(task*t){
 	signal_state*s=t?t->signals:NULL;
+	uintn_t flags;
 	if(unlikely(!s))return;
-	spinlock_lock(&s->lock);
+	flags=spinlock_lock_irqsave(&s->lock);
 	if(s->restore_blocked){
 		s->blocked=s->saved_blocked;
 		s->saved_blocked=0;
 		s->restore_blocked=false;
 	}
-	spinlock_unlock(&s->lock);
+	spinlock_unlock_irqrestore(&s->lock,flags);
 }
 
 /*
@@ -306,6 +333,7 @@ static int signal_send_common(
 	signal_state*s;
 	signal_handlers*h;
 	uint64_t disposition;
+	uintn_t flags;
 	bool wake=false;
 	if(unlikely(sig<=0||sig>NSIG))RET(EINVAL);
 	if(unlikely(!t))RET(ESRCH);
@@ -323,15 +351,15 @@ static int signal_send_common(
 	*/
 	if(unlikely(!s))RET(EPERM);
 	if(sig==SIGCONT){
-		spinlock_lock(&s->lock);
+		flags=spinlock_lock_irqsave(&s->lock);
 		s->pending&=~(sigmask(SIGSTOP)|sigmask(SIGTSTP)|
 			sigmask(SIGTTIN)|sigmask(SIGTTOU));
-		spinlock_unlock(&s->lock);
+		spinlock_unlock_irqrestore(&s->lock,flags);
 		task_continue(t);
 	}else if(signal_is_stop(sig)){
-		spinlock_lock(&s->lock);
+		flags=spinlock_lock_irqsave(&s->lock);
 		s->pending&=~sigmask(SIGCONT);
-		spinlock_unlock(&s->lock);
+		spinlock_unlock_irqrestore(&s->lock,flags);
 		task_cancel_continue(t);
 	}
 	/*
@@ -358,12 +386,13 @@ static int signal_send_common(
 		h->action[sig-1].handler=SIG_DFL;
 	}
 	disposition=h->action[sig-1].handler;
-	spinlock_lock(&s->lock);
+	spinlock_unlock(&h->lock);
+	signal_state_handlers_put(h);
+	flags=spinlock_lock_irqsave(&s->lock);
+	signal_lock_test_notify(t,s);
 	if(sig==SIGKILL||sig==SIGSTOP)s->blocked&=~sigmask(sig);
 	if(t->tgid==1&&!signal_init_forced(sig,code)&&disposition==SIG_DFL&&!(s->blocked&sigmask(sig))){
-		spinlock_unlock(&s->lock);
-		spinlock_unlock(&h->lock);
-		signal_state_handlers_put(h);
+		spinlock_unlock_irqrestore(&s->lock,flags);
 		return 0;
 	}
 	/*
@@ -375,9 +404,7 @@ static int signal_send_common(
 	*/
 	if((disposition==SIG_IGN||(disposition==SIG_DFL&&signal_default_is_ignore(sig)))&&!(s->blocked&sigmask(sig))){
 		s->pending&=~sigmask(sig);
-		spinlock_unlock(&s->lock);
-		spinlock_unlock(&h->lock);
-		signal_state_handlers_put(h);
+		spinlock_unlock_irqrestore(&s->lock,flags);
 		return 0;
 	}
 	/*
@@ -396,9 +423,7 @@ static int signal_send_common(
 	}else s->info[sig-1].fault.si_addr=addr;
 	// only an unblocked signal is worth interrupting a sleep for
 	wake=(s->pending&~s->blocked)!=0;
-	spinlock_unlock(&s->lock);
-	spinlock_unlock(&h->lock);
-	signal_state_handlers_put(h);
+	spinlock_unlock_irqrestore(&s->lock,flags);
 	// a blocked one is what a signalfd waits for, under the lock it waits with
 	spinlock_lock(&signal_readers_lock);
 	wait_queue_wake_all(&signal_readers);

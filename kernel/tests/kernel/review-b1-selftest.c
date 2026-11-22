@@ -163,9 +163,7 @@ static int workqueue_signal_test(void){
 	if(!current||!sched_is_enabled())return ENOTSUP;
 	if(!(state=signal_state_new()))return ENOMEM;
 	INIT_WORK(&sleeping_work,sleeping_work_fn);
-	spinlock_lock(&state->lock);
 	state->pending=sigmask(SIGUSR1);
-	spinlock_unlock(&state->lock);
 	saved=current->signals;
 	current->signals=state;
 	flushed=queue_work(system_wq,&sleeping_work)&&flush_work(&sleeping_work);

@@ -91,9 +91,9 @@ static int signalfd_take(file*fo,void*buff,size_t len,size_t*reads,bool may_bloc
 	while(done+sizeof(info)<=len){
 		uint64_t mask=mask_of(sfd);
 		int sig;
-		spinlock_lock(&s->lock);
+		uintn_t irq_flags=spinlock_lock_irqsave(&s->lock);
 		sig=take_locked(s,mask,&info);
-		spinlock_unlock(&s->lock);
+		spinlock_unlock_irqrestore(&s->lock,irq_flags);
 		if(sig){
 			memcpy((uint8_t*)buff+done,&info,sizeof(info));
 			done+=sizeof(info);
@@ -151,9 +151,9 @@ static uint32_t signalfd_poll(file*fo,poll_table*table){
 	uint32_t mask=0;
 	poll_wait_key(fo,&signal_readers,table,POLLIN|POLLRDNORM);
 	if(!s)return 0;
-	spinlock_lock(&s->lock);
+	uintn_t irq_flags=spinlock_lock_irqsave(&s->lock);
 	if(s->pending&mask_of(sfd))mask|=POLLIN|POLLRDNORM;
-	spinlock_unlock(&s->lock);
+	spinlock_unlock_irqrestore(&s->lock,irq_flags);
 	return mask;
 }
 

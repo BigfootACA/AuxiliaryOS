@@ -131,10 +131,11 @@ bool signal_deliver(cpu_context*ctx){
 	signal_state*s;
 	signal_handlers*h;
 	task*t=task_current();
+	uintn_t irq_flags;
 	if(unlikely(!ctx||!signal_context_supported(ctx)||!t||!t->mm||!(s=t->signals)))return false;
-	spinlock_lock(&s->lock);
+	irq_flags=spinlock_lock_irqsave(&s->lock);
 	if(!(sig=signal_next(s))){
-		spinlock_unlock(&s->lock);
+		spinlock_unlock_irqrestore(&s->lock,irq_flags);
 		return false;
 	}
 	s->pending&=~sigmask(sig);
@@ -142,7 +143,7 @@ bool signal_deliver(cpu_context*ctx){
 	s->saved_blocked=0;
 	s->restore_blocked=false;
 	info=s->info[sig-1];
-	spinlock_unlock(&s->lock);
+	spinlock_unlock_irqrestore(&s->lock,irq_flags);
 	if(unlikely(!(h=signal_state_handlers_get(s))))return false;
 	spinlock_lock(&h->lock);
 	handler=h->action[sig-1].handler;
@@ -157,15 +158,15 @@ bool signal_deliver(cpu_context*ctx){
 	newmask=oldmask|action_mask;
 	if(!has_bit(flags,SA_NODEFER))newmask|=sigmask(sig);
 	if(handler==SIG_IGN){
-		spinlock_lock(&s->lock);
+		irq_flags=spinlock_lock_irqsave(&s->lock);
 		s->blocked=oldmask;
-		spinlock_unlock(&s->lock);
+		spinlock_unlock_irqrestore(&s->lock,irq_flags);
 		return true;
 	}
 	if(handler==SIG_DFL){
-		spinlock_lock(&s->lock);
+		irq_flags=spinlock_lock_irqsave(&s->lock);
 		s->blocked=oldmask;
-		spinlock_unlock(&s->lock);
+		spinlock_unlock_irqrestore(&s->lock,irq_flags);
 		if(signal_default_is_ignore(sig))return true;
 		// sent to init while it had it blocked: init has no default action
 		if(t->tgid==1&&!signal_init_forced(sig,info.si_code))return true;
@@ -183,9 +184,9 @@ bool signal_deliver(cpu_context*ctx){
 		tombstone_capture(ctx,sig,info.si_code,address,self);
 		signal_terminate(sig);
 	}
-	spinlock_lock(&s->lock);
+	irq_flags=spinlock_lock_irqsave(&s->lock);
 	s->blocked=newmask;
-	spinlock_unlock(&s->lock);
+	spinlock_unlock_irqrestore(&s->lock,irq_flags);
 	/*
 	 * The frame is built in kernel memory and copied out in one go. Keep it
 	 * off the kernel stack: the AArch64 frame in particular is several KiB.
@@ -292,10 +293,10 @@ intn_t signal_sys_rt_sigreturn(void){
 	if(stack_valid(&f->uc.uc_stack)){free(f);signal_terminate(SIGSEGV);}
 	signal_frame_restore(f,t->trap_ctx);
 	stack_apply(s,&f->uc.uc_stack);
-	spinlock_lock(&s->lock);
+	uintn_t irq_flags=spinlock_lock_irqsave(&s->lock);
 	// SIGKILL and SIGSTOP cannot be blocked, whatever the frame says
 	s->blocked=f->uc.uc_sigmask&~(sigmask(SIGKILL)|sigmask(SIGSTOP));
-	spinlock_unlock(&s->lock);
+	spinlock_unlock_irqrestore(&s->lock,irq_flags);
 	ret=signal_context_return_value(t->trap_ctx);
 	free(f);
 	return ret;
