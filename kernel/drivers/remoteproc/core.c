@@ -698,13 +698,13 @@ static int remoteproc_boot_attempt(remoteproc*rproc,bool*reported){
 	device_trace_probe(rproc->dev,"remoteproc-subdevices");
 	if((r=remoteproc_start_subdevices(rproc))!=0){
 		int cleanup=rproc->ops->stop(rproc);
+		if(reported)*reported=true;
 		if(cleanup)
 			dev_error(
 				rproc->dev,
 				"remoteproc %s subdevice rollback failed: %s",
 				rproc->name,strerror(cleanup)
 			);
-		if(cleanup&&reported)*reported=true;
 		goto failed;
 	}
 	uintn_t flags = spinlock_lock_irqsave(&rproc->state_lock);
