@@ -802,6 +802,18 @@ const char*ipcbus_kcall_role_unit(const ipcbus_kcall*call){
 	return call&&call->who.role==AUX_ROLE_SERVICE?call->who.role_unit:NULL;
 }
 
+bool ipcbus_kcall_peer_display_component(const ipcbus_kcall*call,
+	const char*unit,const char*display,const char*component){
+	return call&&cgroup_matches_display_component(
+		call->who.cgroup,unit,display,component
+	);
+}
+
+bool ipcbus_kcall_peer_display_app(const ipcbus_kcall*call,
+	const char*unit,const char*display){
+	return call&&cgroup_matches_display_app(call->who.cgroup,unit,display);
+}
+
 // which of the call's descriptors a value of that type names, or -1
 static int kcall_slot(const ipcbus_kcall*call,ipcbus_view v,ipcbus_type type){
 	uint32_t index;

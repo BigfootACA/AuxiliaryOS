@@ -317,12 +317,15 @@ extern void window_gfx2d_unregister(window_device*windowdev);
 
 /*
  * NO_CLIENT: no client is named; NO_LOCK: the client's control lock is not
- * taken; OWNER: only root may call it.
+ * taken; OWNER: system UI identity is checked before dispatch.
  */
 #define WINDOW_METHOD_NO_CLIENT 0x1U
 #define WINDOW_METHOD_NO_LOCK   0x2U
 #define WINDOW_METHOD_OWNER     0x4U
-#define WINDOW_METHOD_MANAGER   (WINDOW_METHOD_OWNER|0x8U)
+#define WINDOW_METHOD_WM        0x8U
+#define WINDOW_METHOD_ASSISTIVE 0x10U
+#define WINDOW_METHOD_BOOTLOGO  0x20U
+#define WINDOW_METHOD_MANAGER   (WINDOW_METHOD_OWNER|WINDOW_METHOD_WM)
 
 struct window_method{
 	const char*name;

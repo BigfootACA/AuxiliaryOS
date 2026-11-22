@@ -954,6 +954,7 @@ extern int ipcbus_src_read(const ipcbus_src*src,size_t off,void*dst,size_t len);
 extern bool cgroup_matches_unit(cgroup*cg,const char*unit);
 extern bool cgroup_matches_component(cgroup*cg,const char*unit,const char*component);
 extern bool cgroup_matches_display_component(cgroup*cg,const char*unit,const char*display,const char*component);
+extern bool cgroup_matches_display_app(cgroup*cg,const char*unit,const char*display);
 
 // perm.c
 // an object's permissions, made by who, NULL for the kernel, with the permission bits of mode

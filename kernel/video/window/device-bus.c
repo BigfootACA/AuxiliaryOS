@@ -36,17 +36,18 @@
 #include"device-private.h"
 
 #define WINDOW_BUS_ROOT "/kernel/window"
-/* Per-client methods and directed events admit the kernel-granted GUI group. */
-#define WINDOW_BUS_MODE 0770U
+/* Per-method checks bind the public window API to the caller's cgroup. */
+#define WINDOW_BUS_MODE 0777U
 #define WINDOW_BUS_EVENT_MODE 0660U
-#define WINDOW_BUS_OWNER_MODE 0700U
-#define WINDOW_BUS_ROOT_MODE 0700U
-#define WINDOW_BUS_ROOT_EVENT_MODE 0600U
+#define WINDOW_BUS_OWNER_MODE 0777U
+#define WINDOW_BUS_ROOT_MODE 0750U
+#define WINDOW_BUS_ROOT_EVENT_MODE 0640U
 
 static bool window_bus_display_consumer(ipcbus_kcall*call){
 	uid_t uid=UINT_MAX;
 	ipcbus_kcall_creds(call,&uid,NULL);
-	return !uid||ipcbus_kcall_role(call)==AUX_ROLE_SERVICE;
+	return !uid||ipcbus_kcall_role(call)==AUX_ROLE_SERVICE||
+		ipcbus_kcall_peer_in_unit(call,"desktop-session");
 }
 
 /* ------------------------------------------------------------ arguments */
@@ -315,17 +316,17 @@ static const window_method window_methods[]={
 	{"Damage",window_method_damage,0},
 	{"Present",window_method_present,0},
 	{"CancelPresent",window_method_cancel_present,0},
-	{"SelectWaveform",window_method_select_waveform,WINDOW_METHOD_OWNER},
-	{"SetPowerProfile",window_method_set_power_profile,WINDOW_METHOD_OWNER},
+	{"SelectWaveform",window_method_select_waveform,WINDOW_METHOD_OWNER|WINDOW_METHOD_WM},
+	{"SetPowerProfile",window_method_set_power_profile,WINDOW_METHOD_OWNER|WINDOW_METHOD_WM},
 	{"SetTitle",window_method_set_title,0},
 	{"SetGestureExclusion",window_method_set_gesture_exclusion,0},
 	{"SetNavigation",window_method_set_navigation,0},
 	{"CompleteBack",window_method_complete_back,0},
 	{"SetDesktop",window_method_set_desktop,0},
-	{"DesktopCreate",window_method_desktop_create,WINDOW_METHOD_OWNER},
-	{"DesktopDestroy",window_method_desktop_destroy,WINDOW_METHOD_OWNER},
-	{"DesktopGet",window_method_desktop_get,WINDOW_METHOD_OWNER},
-	{"DesktopActivate",window_method_desktop_activate,WINDOW_METHOD_OWNER},
+	{"DesktopCreate",window_method_desktop_create,WINDOW_METHOD_OWNER|WINDOW_METHOD_WM},
+	{"DesktopDestroy",window_method_desktop_destroy,WINDOW_METHOD_OWNER|WINDOW_METHOD_WM},
+	{"DesktopGet",window_method_desktop_get,WINDOW_METHOD_OWNER|WINDOW_METHOD_WM},
+	{"DesktopActivate",window_method_desktop_activate,WINDOW_METHOD_OWNER|WINDOW_METHOD_WM},
 	{"Blit2dFill",window_method_blit2d_fill,0},
 	{"Blit2dStatus",window_method_blit2d_status,WINDOW_METHOD_NO_CLIENT|WINDOW_METHOD_NO_LOCK},
 	{"BoCreate",window_method_bo_create,0},
@@ -337,7 +338,7 @@ static const window_method window_methods[]={
 	/* Wait pins the producer, then sleeps without serialising new submits. */
 	{"Wait",window_method_gfx2d_wait,WINDOW_METHOD_NO_LOCK},
 	{"BootLogo",window_method_boot_logo,
-		WINDOW_METHOD_NO_CLIENT|WINDOW_METHOD_NO_LOCK|WINDOW_METHOD_OWNER},
+		WINDOW_METHOD_NO_CLIENT|WINDOW_METHOD_NO_LOCK|WINDOW_METHOD_OWNER|WINDOW_METHOD_BOOTLOGO},
 	{"ManagerClaim",window_method_manager_claim,WINDOW_METHOD_MANAGER},
 	{"ManagerRelease",window_method_manager_release,WINDOW_METHOD_MANAGER},
 	{"ManagerStatus",window_method_manager_status,WINDOW_METHOD_MANAGER},
@@ -354,12 +355,12 @@ static const window_method window_methods[]={
 	{"ClipboardQuery",window_method_clipboard_query,0},
 	{"ClipboardRead",window_method_clipboard_read,0},
 	{"AccessibilitySet",window_method_accessibility_set,0},
-	{"AccessibilityClaim",window_method_accessibility_claim,WINDOW_METHOD_OWNER},
-	{"AccessibilityRelease",window_method_accessibility_release,WINDOW_METHOD_OWNER},
-	{"AccessibilityStatus",window_method_accessibility_status,WINDOW_METHOD_OWNER},
-	{"AccessibilityWindow",window_method_accessibility_window,WINDOW_METHOD_OWNER},
-	{"AccessibilityRead",window_method_accessibility_read,WINDOW_METHOD_OWNER},
-	{"AccessibilityAction",window_method_accessibility_action,WINDOW_METHOD_OWNER},
+	{"AccessibilityClaim",window_method_accessibility_claim,WINDOW_METHOD_OWNER|WINDOW_METHOD_ASSISTIVE},
+	{"AccessibilityRelease",window_method_accessibility_release,WINDOW_METHOD_OWNER|WINDOW_METHOD_ASSISTIVE},
+	{"AccessibilityStatus",window_method_accessibility_status,WINDOW_METHOD_OWNER|WINDOW_METHOD_ASSISTIVE},
+	{"AccessibilityWindow",window_method_accessibility_window,WINDOW_METHOD_OWNER|WINDOW_METHOD_ASSISTIVE},
+	{"AccessibilityRead",window_method_accessibility_read,WINDOW_METHOD_OWNER|WINDOW_METHOD_ASSISTIVE},
+	{"AccessibilityAction",window_method_accessibility_action,WINDOW_METHOD_OWNER|WINDOW_METHOD_ASSISTIVE},
 	{"UiCheckpoint",window_method_ui_checkpoint,0},
 	{"UiProbe",window_method_ui_probe,0},
 };
@@ -382,6 +383,44 @@ static bool window_manager_caller_matches(ipcbus_kcall*call,const window_client*
 		uid==client->owner_uid&&gid==client->owner_gid;
 }
 
+static bool window_peer_component(ipcbus_kcall*call,window_device*windowdev,
+	const char*component){
+	char display[16];
+	int length=snprintf(display,sizeof(display),"%u",windowdev->index);
+	return length>=0&&(size_t)length<sizeof(display)&&
+		ipcbus_kcall_peer_display_component(
+			call,"desktop-session",display,component
+		);
+}
+
+static bool window_peer_app(ipcbus_kcall*call,window_device*windowdev){
+	char display[16];
+	int length=snprintf(display,sizeof(display),"%u",windowdev->index);
+	return length>=0&&(size_t)length<sizeof(display)&&
+		ipcbus_kcall_peer_display_app(call,"desktop-session",display);
+}
+
+static bool window_peer_allowed(ipcbus_kcall*call,window_device*windowdev,
+	const window_method*method){
+	uid_t uid=UINT_MAX;
+	ipcbus_kcall_creds(call,&uid,NULL);
+	if(!uid)return true;
+	if(method->flags&WINDOW_METHOD_WM)
+		return window_peer_component(call,windowdev,"wm");
+	if(method->flags&WINDOW_METHOD_ASSISTIVE)
+		return window_peer_component(call,windowdev,"assistive");
+	if(method->flags&WINDOW_METHOD_BOOTLOGO)
+		return window_peer_component(call,windowdev,"bootmenu")||
+			window_peer_component(call,windowdev,"shell");
+	if(method->flags&WINDOW_METHOD_OWNER)return false;
+	return window_peer_component(call,windowdev,"wm")||
+		window_peer_component(call,windowdev,"shell")||
+		window_peer_component(call,windowdev,"bootmenu")||
+		window_peer_component(call,windowdev,"notification")||
+		window_peer_component(call,windowdev,"assistive")||
+		window_peer_app(call,windowdev);
+}
+
 static int window_bus_call(ipcbus_kcall*call,void*priv){
 	window_method_binding*binding=priv;
 	const window_method*method=binding->method;
@@ -398,6 +437,7 @@ static int window_bus_call(ipcbus_kcall*call,void*priv){
 	if (!window_device_registry_is_registered(request.device) &&
 		strcmp(method->name, "Close"))
 		return -ENODEV;
+	if(!window_peer_allowed(call,request.device,method))return -EACCES;
 	if(!(method->flags&WINDOW_METHOD_NO_CLIENT)){
 		if((r=window_arg_require(window_arg_u32(&request,"client",&id)))!=0)return -r;
 		/* Only the bus that opened a client names it; to any other it is not there. */
@@ -651,14 +691,16 @@ int window_bus_init(void){
 	ipcbus_kmethod*method=NULL;
 	int r=ipcbus_kchannel_create(WINDOW_BUS_ROOT,"OutputsChanged",&window_outputs_changed);
 	if(r)return r;
-	r=ipcbus_kchannel_set_perm(window_outputs_changed,0,0,WINDOW_BUS_ROOT_EVENT_MODE,NULL,0);
+	r=ipcbus_kchannel_set_perm(window_outputs_changed,0,WINDOW_GUI_CLIENT_GID,
+		WINDOW_BUS_ROOT_EVENT_MODE,NULL,0);
 	if(r){
 		ipcbus_kchannel_destroy(window_outputs_changed);
 		window_outputs_changed=NULL;
 		return r;
 	}
-	r=ipcbus_kmethod_create_group(WINDOW_BUS_ROOT,"Outputs",0,0,
-		WINDOW_BUS_ROOT_MODE,window_bus_outputs,NULL,&method);
+	r=ipcbus_kmethod_create(WINDOW_BUS_ROOT,"Outputs",window_bus_outputs,NULL,&method);
+	if(!r)r=ipcbus_kmethod_set_perm(method,0,WINDOW_GUI_CLIENT_GID,
+		WINDOW_BUS_ROOT_MODE,NULL,0);
 	if(r){
 		if(method)ipcbus_kmethod_destroy(method);
 		ipcbus_kchannel_destroy(window_outputs_changed);

@@ -258,6 +258,25 @@ bool cgroup_matches_display_component(cgroup*cg,const char*unit,const char*displ
 	return match;
 }
 
+bool cgroup_matches_display_app(cgroup*cg,const char*unit,const char*display){
+	char path[CGROUP_IDENTITY_PATH_MAX],prefix[CGROUP_IDENTITY_PATH_MAX];
+	size_t length;
+	bool match=false;
+	if(!cg||!identity_name(unit)||!identity_name(display)||
+	   snprintf(prefix,sizeof(prefix),"/system/%s/%s/apps/",unit,display)>=
+		(int)sizeof(prefix))return false;
+	length=strlen(prefix);
+	spinlock_lock(&cgroup_lock);
+	if(cg->removed||!identity_path_locked(cg,path,sizeof(path))||
+	   strncmp(path,prefix,length)||!path[length]||strchr(path+length,'/'))
+		goto out;
+	for(const char*at=path+length;*at;at++)if(*at<'0'||*at>'9')goto out;
+	match=true;
+out:
+	spinlock_unlock(&cgroup_lock);
+	return match;
+}
+
 int cgroup_mkdir(cgroup*parent,const char*name,cgroup**out){
 	size_t depth=0;
 	cgroup*cg;
