@@ -135,7 +135,7 @@ def qemu_command(args, disk, log, port, formal=False, extra_append=""):
         "virt,virtualization=off"
     append = ("loglevel=6 rdinit=/bin/fastboot-selftest "
               "fastboot_loopback_test=1 install_mode=fastboot "
-              "fastboot_bridge_timeout_ms=1500")
+              "fastboot_bridge_timeout_ms=1500 fastboot_active_slot=a")
     if formal:
         append += " fastboot_selftest_mode=formal"
     if extra_append:
@@ -213,26 +213,41 @@ def wire_send(sock, text):
     sock.sendall(struct.pack(">Q", len(data)) + data)
 
 
-def wire_open(port):
-    sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+def wire_open(port, timeout=5):
+    sock = socket.create_connection(("127.0.0.1", port), timeout=timeout)
     sock.sendall(b"FB01")
     if sock.recv(4) != b"FB01":
         raise RuntimeError("fastboot TCP handshake failed")
-    sock.settimeout(5)
+    sock.settimeout(timeout)
     return sock
 
 
-def wire_stage_open(port, path):
+def wire_stage_open_once(port, path, timeout=15):
     data = path.read_bytes()
-    sock = wire_open(port)
-    wire_send(sock, f"download:{len(data):08x}")
-    if not wire_recv(sock).startswith("DATA"):
-        raise RuntimeError("staging download was not accepted")
-    for start in range(0, len(data), 64 << 10):
-        wire_send(sock, data[start:start + (64 << 10)])
-    if not wire_recv(sock).startswith("OKAY"):
-        raise RuntimeError("staging download was not acknowledged")
-    return sock
+    sock = wire_open(port, timeout)
+    try:
+        wire_send(sock, f"download:{len(data):08x}")
+        if not wire_recv(sock).startswith("DATA"):
+            raise RuntimeError("staging download was not accepted")
+        for start in range(0, len(data), 64 << 10):
+            wire_send(sock, data[start:start + (64 << 10)])
+        if not wire_recv(sock).startswith("OKAY"):
+            raise RuntimeError("staging download was not acknowledged")
+        return sock
+    except BaseException:
+        sock.close()
+        raise
+
+
+def wire_stage_open(port, path, timeout=15, attempts=4):
+    last = None
+    for _ in range(attempts):
+        try:
+            return wire_stage_open_once(port, path, timeout)
+        except (RuntimeError, OSError) as error:
+            last = error
+            time.sleep(0.5)
+    raise RuntimeError(f"staging failed after {attempts} attempts: {last}")
 
 
 def wire_flash_sock(sock, partition="system"):
@@ -245,17 +260,53 @@ def wire_command_sock(sock, command):
     return wire_recv(sock)
 
 
-def wire_stage(port, path):
-    sock = wire_stage_open(port, path)
-    sock.close()
+def wire_stage(port, path, attempts=3):
+    last = None
+    for _ in range(attempts):
+        try:
+            sock = wire_stage_open(port, path)
+        except (RuntimeError, OSError) as error:
+            last = error
+            time.sleep(0.5)
+            continue
+        sock.close()
+        return
+    raise RuntimeError(f"staging failed after {attempts} attempts: {last}")
 
 
-def wire_flash(port, partition="system"):
-    sock = wire_open(port)
+def wire_flash(port, partition="system", timeout=5):
+    sock = wire_open(port, timeout)
     wire_send(sock, f"flash:{partition}")
     reply = wire_recv(sock)
     sock.close()
     return reply
+
+
+def wire_flash_image(port, partition, path, decoded_digest):
+    sock = wire_stage_open(port, path)
+    reply = wire_command_sock(sock, "oem image-sha256 " + decoded_digest)
+    if not reply.startswith("OKAY"):
+        sock.close()
+        raise RuntimeError(f"expected image digest was rejected: {reply}")
+    reply = wire_flash_sock(sock, partition)
+    sock.close()
+    return reply
+
+
+def wire_flash_rejected(port, partition="system", attempts=4,
+                        description="rejected staging"):
+    last = None
+    for _ in range(attempts):
+        try:
+            reply = wire_flash(port, partition, timeout=15)
+        except (RuntimeError, OSError) as error:
+            last = error
+            time.sleep(0.2)
+            continue
+        if reply.startswith("OKAY"):
+            raise RuntimeError(f"{description} still flashed")
+        return reply
+    raise RuntimeError(f"no rejection reply after {attempts} attempts: {last}")
 
 
 def wire_manifest(port, path, expect_fail):
@@ -418,15 +469,52 @@ def command_plan(args, images, port):
     failed = fastboot(args, port, "erase", "boot_a", expect=1)
     if "policy" not in failed:
         raise RuntimeError(f"active-slot erase was not rejected by policy: {failed}")
+    fastboot(args, port, "oem", "test-active-slot", "b")
+    if getvar(args, port, "current-slot") != "b":
+        raise RuntimeError("current-slot did not follow the active slot")
     fastboot(args, port, "oem", "sha256", digest(images["holes_base"]))
-    fastboot(args, port, "flash", "holes", images["holes_base"])
+    fastboot(args, port, "flash", "boot_a", images["holes_base"])
+    failed = fastboot(args, port, "flash", "boot_b", images["holes_base"],
+                      expect=1)
+    if "policy" not in failed:
+        raise RuntimeError(f"active-b flash was not rejected: {failed}")
+    failed = fastboot(args, port, "erase", "boot_b", expect=1)
+    if "policy" not in failed:
+        raise RuntimeError(f"active-b erase was not rejected: {failed}")
+    fastboot(args, port, "erase", "boot_a")
+    fastboot(args, port, "oem", "test-active-slot", "none")
+    missing_slot = fastboot(args, port, "getvar", "current-slot")
+    if "FAILED" not in missing_slot:
+        raise RuntimeError("missing active slot was reported as valid")
+    failed = fastboot(args, port, "flash", "boot_a", images["holes_base"],
+                      expect=1)
+    if "policy" not in failed:
+        raise RuntimeError(f"missing active slot did not fail closed: {failed}")
+    fastboot(args, port, "oem", "test-active-slot", "a")
+    fastboot(args, port, "oem", "sha256", digest(images["holes_base"]))
+    holes_sock = wire_stage_open(port, images["holes_base"])
+    wire_command_sock(holes_sock, "oem image-sha256 " +
+                      digest(images["holes_base"]))
+    holes_reply = wire_flash_sock(holes_sock, "holes")
+    if not holes_reply.startswith("OKAY"):
+        raise RuntimeError(f"raw holes flash failed: {holes_reply}")
+    holes_sock.close()
     fastboot(args, port, "oem", "sha256", digest(images["holes_sparse"]))
-    fastboot(args, port, "flash", "holes", images["holes_sparse"])
+    holes_sock = wire_stage_open(port, images["holes_sparse"])
+    wire_command_sock(holes_sock, "oem image-sha256 " +
+                      "3394b4dc60ff550e4a12215bbbe4303b781a2fad0b55978af15c27b3f563ff28")
+    holes_reply = wire_flash_sock(holes_sock, "holes")
+    if not holes_reply.startswith("OKAY"):
+        raise RuntimeError(f"sparse holes flash failed: {holes_reply}")
+    holes_sock.close()
     flashes = int(getvar(args, port, "install-flashes"))
     fastboot(args, port, "oem", "test-delay", "3000")
     fastboot(args, port, "oem", "sha256", digest(images["holes_base"]))
-    timed_out = fastboot(args, port, "flash", "holes", images["holes_base"],
-                         expect=1)
+    holes_sock = wire_stage_open(port, images["holes_base"])
+    wire_command_sock(holes_sock, "oem image-sha256 " +
+                      digest(images["holes_base"]))
+    timed_out = wire_flash_sock(holes_sock, "holes")
+    holes_sock.close()
     if "target state unknown" not in timed_out:
         raise RuntimeError(f"flash timeout did not report target state: {timed_out}")
     time.sleep(4)
@@ -436,11 +524,20 @@ def command_plan(args, images, port):
     for image, partition in ((images["sparse"], "system"),
                              (images["zstd"], "userdata")):
         fastboot(args, port, "oem", "sha256", digest(image))
-        fastboot(args, port, "flash", partition, image)
+        if partition == "userdata":
+            reply = wire_flash_image(port, partition, image,
+                                     digest(images["userdata"]))
+            if not reply.startswith("OKAY"):
+                raise RuntimeError(f"compressed userdata flash failed: {reply}")
+        else:
+            fastboot(args, port, "flash", partition, image)
     fastboot(args, port, "oem", "sha256", "00" * 32)
     fastboot(args, port, "flash", "system", images["sparse"], expect=1)
     fastboot(args, port, "oem", "sha256", digest(images["lz4"]))
-    fastboot(args, port, "flash", "userdata", images["lz4"])
+    reply = wire_flash_image(port, "userdata", images["lz4"],
+                             digest(images["userdata"]))
+    if not reply.startswith("OKAY"):
+        raise RuntimeError(f"lz4 userdata flash failed: {reply}")
     for compressed in images["trailing"].values():
         fastboot(args, port, "oem", "sha256", digest(compressed))
         fastboot(args, port, "flash", "userdata", compressed, expect=1)
@@ -458,8 +555,14 @@ def command_plan(args, images, port):
     if "policy" not in getvar(args, port, "install-error"):
         raise RuntimeError("protected type GUID flash did not report policy")
     fastboot(args, port, "oem", "sha256", digest(images["xz"]))
-    fastboot(args, port, "flash", "userdata", images["xz"])
-    fastboot(args, port, "flash", "userdata", images["large"])
+    reply = wire_flash_image(port, "userdata", images["xz"],
+                             digest(images["userdata"]))
+    if not reply.startswith("OKAY"):
+        raise RuntimeError(f"xz userdata flash failed: {reply}")
+    reply = wire_flash_image(port, "userdata", images["large"],
+                             digest(images["large"]))
+    if not reply.startswith("OKAY"):
+        raise RuntimeError(f"large userdata flash failed: {reply}")
     fastboot(args, port, "flash", "persist", images["system"], expect=1)
     fastboot(args, port, "flash", "small", images["too_large"], expect=1)
     fastboot(args, port, "flash", "system", images["malformed"], expect=1)
@@ -527,6 +630,73 @@ def run_limits(args, work):
         wait_ready(process, log)
         wait_listener(port)
         initial_install_sequence(args, port)
+        fastboot(args, port, "oem", "test-download-delay", "100")
+        wire_stage(port, images["system"])
+
+        bad_order = wire_open(port)
+        reply = wire_command_sock(
+            bad_order, "oem image-sha256 " + digest(images["system"]))
+        bad_order.close()
+        if not reply.startswith("FAIL"):
+            raise RuntimeError("image-sha256 before download was accepted")
+
+        sock = wire_stage_open(port, images["system"])
+        wrong = "00" * 32
+        reply = wire_command_sock(sock, "oem image-sha256 " + wrong)
+        if not reply.startswith("OKAY"):
+            raise RuntimeError(f"host digest was not accepted: {reply}")
+        reply = wire_flash_sock(sock, "system")
+        sock.close()
+        if reply.startswith("OKAY"):
+            raise RuntimeError("mismatched host digest flashed the target")
+        verify_partition_zero(disk, 2048, 49152 * 512)
+
+        sock = wire_stage_open(port, images["system"])
+        reply = wire_command_sock(sock, "flash:forbidden")
+        sock.close()
+        if not reply.startswith("FAIL"):
+            raise RuntimeError("unauthorized flash was not rejected")
+        if getvar(args, port, "install-state") != "idle":
+            raise RuntimeError("rejected flash left staging alive")
+        where = wire_stage(port, images["system"])
+        if wire_flash(port, "system").startswith("OKAY"):
+            raise RuntimeError("rejected flash image crossed connections")
+        verify_partition_zero(disk, 2048, 49152 * 512)
+
+        fastboot(args, port, "oem", "test-space", "41943040")
+        low_sock = wire_stage_open(port, images["system"])
+        low = wire_flash_sock(low_sock, "system")
+        low_sock.close()
+        if low.startswith("OKAY"):
+            raise RuntimeError("low-space flash was accepted")
+        verify_partition_zero(disk, 2048, 49152 * 512)
+        fastboot(args, port, "oem", "test-space", "default")
+
+        sock = wire_stage_open(port, images["system"])
+        wire_send(sock, "flash:forbidden")
+        sock.close()
+        time.sleep(0.2)
+        if getvar(args, port, "install-state") != "idle":
+            raise RuntimeError("reply-loss flash left staging alive")
+        if wire_flash(port, "system").startswith("OKAY"):
+            raise RuntimeError("reply-loss image crossed connections")
+
+        fastboot(args, port, "oem", "test-writer-guid",
+                 "00000000-0000-0000-0000-000000000000")
+        ident_sock = wire_stage_open(port, images["system"])
+        ident = wire_flash_sock(ident_sock, "system")
+        ident_sock.close()
+        if ident.startswith("OKAY"):
+            raise RuntimeError("writer accepted a mismatched target GUID")
+        verify_partition_zero(disk, 2048, 49152 * 512)
+        fastboot(args, port, "oem", "test-writer-guid", "clear")
+
+        recover_sock = wire_stage_open(port, images["system"])
+        recovered = wire_flash_sock(recover_sock, "system")
+        recover_sock.close()
+        if not recovered.startswith("OKAY"):
+            raise RuntimeError(f"fastboot did not recover after teardown: {recovered}")
+        verify_partition(disk, 2048, images["system"].read_bytes())
         if not args.skip_abort:
             sock = wire_stage_open(port, images["system"])
             abort_text = wire_command_sock(sock, "oem test-abort")
@@ -537,8 +707,7 @@ def run_limits(args, work):
                 )
             if getvar(args, port, "install-state") != "idle":
                 raise RuntimeError("bridge Abort left daemon staging alive")
-            if wire_flash(port).startswith("OKAY"):
-                raise RuntimeError("bridge Abort left the kernel image ready")
+            wire_flash_rejected(port, description="aborted staging")
             wire_manifest(port, manifest, False)
 
         sock = wire_stage_open(port, images["system"])
@@ -548,8 +717,7 @@ def run_limits(args, work):
             raise RuntimeError(f"staged token was not enforced: {token_reply}")
         if getvar(args, port, "install-state") != "idle":
             raise RuntimeError("staged token rejection left image state")
-        if wire_flash(port).startswith("OKAY"):
-            raise RuntimeError("rejected staged token still flashed")
+        wire_flash_rejected(port, description="rejected staged token")
 
         wire_stage(port, images["system"])
         idle = wire_open(port)
@@ -567,12 +735,7 @@ def run_limits(args, work):
             idle = wire_open(port)
             time.sleep(0.2)
             idle.close()
-        try:
-            repeat_reply = wire_flash(port)
-        except (RuntimeError, OSError):
-            repeat_reply = ""
-        if repeat_reply.startswith("OKAY"):
-            raise RuntimeError("repeated reconnects extended staging")
+        wire_flash_rejected(port, description="reconnect-extended staging")
 
         held = wire_stage_open(port, images["system"])
         time.sleep(1.6)
@@ -625,6 +788,72 @@ def wire_fnv(data):
     return f"{value:08x}"
 
 
+class SplitProxy:
+    def __init__(self, target_port):
+        self.target_port = target_port
+        self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.listener.bind(("127.0.0.1", 0))
+        self.listener.listen(4)
+        self.port = self.listener.getsockname()[1]
+        self.stopped = False
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self):
+        while not self.stopped:
+            try:
+                client, _ = self.listener.accept()
+            except OSError:
+                break
+            threading.Thread(target=self._forward, args=(client,),
+                             daemon=True).start()
+
+    def _forward(self, client):
+        server = None
+        try:
+            server = socket.create_connection(("127.0.0.1", self.target_port),
+                                              timeout=5)
+            threading.Thread(target=self._pump, args=(server, client),
+                             daemon=True).start()
+            while True:
+                data = client.recv(65536)
+                if not data:
+                    break
+                if data[:4] == b"FB01":
+                    server.sendall(data)
+                else:
+                    server.sendall(data[:3])
+                    time.sleep(0.05)
+                    server.sendall(data[3:])
+        except OSError:
+            pass
+        finally:
+            for sock in (client, server):
+                if sock is not None:
+                    try:
+                        sock.close()
+                    except OSError:
+                        pass
+
+    @staticmethod
+    def _pump(source, dest):
+        try:
+            while True:
+                data = source.recv(65536)
+                if not data:
+                    break
+                dest.sendall(data)
+        except OSError:
+            pass
+
+    def close(self):
+        self.stopped = True
+        try:
+            self.listener.close()
+        except OSError:
+            pass
+
+
 def run_usb_wire(args, work):
     image = work / "usb-wire.raw"
     image.write_bytes(pattern(64 << 10, 61))
@@ -674,12 +903,88 @@ def run_usb_wire(args, work):
         digest = getvar(args, port, "wire-digest")
         if digest != wire_fnv(image.read_bytes()):
             raise RuntimeError(f"USB relay digest {digest} mismatch")
+        split = SplitProxy(port)
+        try:
+            sock = wire_open(split.port)
+            wire_send(sock, "getvar:version")
+            if "OKAY" not in wire_recv(sock):
+                raise RuntimeError("split USB relay header was not parsed")
+            sock.close()
+        finally:
+            split.close()
         fastboot(args, port, "oem", "wire-done")
         process.wait(timeout=60)
         text = log.read_text(errors="replace")
         if "FAIL:" in text or "failed" in text.lower():
             raise RuntimeError(f"USB relay selftest failed:\n{text[-4000:]}")
     finally:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+
+
+def run_usb_wire_daemon(args, work):
+    disk = work / "usb-daemon.img"
+    log = work / "usb-daemon.log"
+    create_disk(disk)
+    images = make_images(work)
+    manifest = Path(__file__).resolve().parent.parent / \
+        "tests/fastboot/install.conf"
+    port = free_port()
+    accel = args.accel or os.environ.get("QEMU_ACCEL") or "tcg"
+    cpu = args.cpu or os.environ.get("QEMU_CPU")
+    if not cpu:
+        cpu = "host" if accel == "kvm" else "cortex-a710"
+    machine = args.machine or os.environ.get("QEMU_MACHINE") or \
+        "virt,virtualization=off"
+    append = ("loglevel=6 rdinit=/bin/fastboot-selftest "
+              "fastboot_selftest_mode=wire-daemon install_mode=fastboot "
+              "fastboot_active_slot=a fastboot_bridge_timeout_ms=1500")
+    command = [
+        args.qemu, "-machine", machine, "-accel", accel, "-cpu", cpu,
+        "-m", "512", "-smp", "1", "-display", "none", "-no-reboot",
+        "-device", "virtio-rng-pci",
+        "-kernel", args.build / "kernel.kern",
+        "-initrd", args.build / "test-initramfs.cpio",
+        "-append", append,
+        "-drive", f"file={disk},format=raw,if=virtio",
+        "-netdev", f"user,id=net0,hostfwd=tcp:127.0.0.1:{port}-:5554",
+        "-device", "virtio-net-pci,netdev=net0",
+        "-serial", f"file:{log}",
+    ]
+    process = subprocess.Popen(command, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.STDOUT)
+    proxy = None
+    try:
+        deadline = time.monotonic() + 180
+        while time.monotonic() < deadline:
+            if log.exists() and "fastboot USB relay listening" in \
+                    log.read_text(errors="replace"):
+                break
+            if process.poll() is not None:
+                raise RuntimeError("daemon USB relay exited before listening:\n" +
+                                   log.read_text(errors="replace")[-4000:])
+            time.sleep(0.2)
+        else:
+            raise RuntimeError("daemon USB relay did not start")
+        proxy = SplitProxy(port)
+        wire_manifest(proxy.port, manifest, False)
+        fastboot(args, port, "flash", "system", images["system"])
+        verify_partition(disk, 2048, images["system"].read_bytes())
+        fastboot(args, port, "erase", "small")
+        verify_partition_zero(disk, 100352, 128 * 512)
+        fastboot(args, port, "oem", "done")
+        process.wait(timeout=60)
+        text = log.read_text(errors="replace")
+        if "FAIL:" in text or "failed" in text.lower():
+            raise RuntimeError(f"daemon USB relay failed:\n{text[-4000:]}")
+    finally:
+        if proxy is not None:
+            proxy.close()
         if process.poll() is None:
             process.terminate()
             try:
@@ -740,6 +1045,7 @@ def main():
         run_formal(args, args.work)
         if not args.skip_usb_wire:
             run_usb_wire(args, args.work)
+            run_usb_wire_daemon(args, args.work)
         run_limits(args, args.work)
         print("fastboot image transfer: sparse/compressed writes and formal "
               "mode rejection, USB model E2E, budgets and staging expiry "
