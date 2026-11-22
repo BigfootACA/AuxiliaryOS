@@ -4,6 +4,7 @@
 #include<assert.h>
 #include<stdint.h>
 #include<stdbool.h>
+#include<stdlib.h>
 #include<context.h>
 #include"../task.h"
 #include<platform.h>
@@ -11,6 +12,7 @@
 #include<kernel/core/initdata.h>
 #include<kernel/task/syscall.h>
 #include<kernel/task/fd.h>
+#include<kernel/fs/pipe.h>
 #include"syscall-file-private.h"
 
 /*
@@ -70,6 +72,25 @@ intn_t syscall_file_write(uintn_t fd,uintn_t buf,uintn_t len,uintn_t a3,uintn_t 
 	if(fo->ops&&fo->ops->write_user){
 		put=0;
 		r=file_write_user(fo,mm,buf,(size_t)len,&put);
+		file_unref(fo);
+		if(unlikely(put>(size_t)len))return -EIO;
+		return r==0?(intn_t)put:-r;
+	}
+	// A pipe must see an atomic-sized write as one request, not 512-byte chunks.
+	if(!fo->ops&&file_is_pipe(fo)&&len<=PIPE_BUF_SIZE){
+		char*buffer=malloc((size_t)len);
+		if(unlikely(!buffer)){
+			file_unref(fo);
+			return -ENOMEM;
+		}
+		if(mm_copy_from_user(mm,buffer,buf,(size_t)len)!=0){
+			free(buffer);
+			file_unref(fo);
+			return -EFAULT;
+		}
+		put=0;
+		r=file_write(fo,buffer,(size_t)len,&put);
+		free(buffer);
 		file_unref(fo);
 		if(unlikely(put>(size_t)len))return -EIO;
 		return r==0?(intn_t)put:-r;

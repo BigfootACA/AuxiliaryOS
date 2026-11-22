@@ -6799,6 +6799,38 @@ static void test_signal_preempted(void){
  */
 #define O_NONBLOCK 00004000
 
+static void test_pipe_atomic_write(void){
+	char*buffers=malloc(3*PAGE),*fill,*data,*echo;
+	int fds[2];
+	intn_t r;
+	if(!buffers){
+		check(false,"allocate atomic pipe buffers");
+		return;
+	}
+	fill=buffers;
+	data=buffers+PAGE;
+	echo=buffers+2*PAGE;
+	memset(fill,'f',PAGE-512);
+	memset(data,'d',PAGE);
+	if(syscall(SYS_PIPE2,(uintn_t)fds,O_NONBLOCK,0,0,0,0)!=0){
+		check(false,"create a nonblocking pipe for atomic writes");
+		free(buffers);
+		return;
+	}
+	check(syscall(SYS_WRITE,fds[1],(uintn_t)fill,PAGE-512)==PAGE-512,
+		"fill a pipe until one 512-byte chunk remains");
+	r=syscall(SYS_WRITE,fds[1],(uintn_t)data,PAGE);
+	check(r==-EAGAIN,
+		"a PIPE_BUF write to a nearly full pipe fails whole");
+	memset(echo,0,PAGE);
+	r=syscall(SYS_READ,fds[0],(uintn_t)echo,PAGE);
+	check(r==PAGE-512&&!memcmp(echo,fill,PAGE-512),
+		"a failed atomic write leaves no partial prefix");
+	syscall(SYS_CLOSE,fds[0],0,0,0,0,0);
+	syscall(SYS_CLOSE,fds[1],0,0,0,0,0);
+	free(buffers);
+}
+
 static void test_pipe(void){
 	int fds[2];
 	intn_t r;
@@ -12752,6 +12784,7 @@ int main(int argc,char**argv){
 			{ "sched-yield", test_sched_yield },
 			{"writev",test_writev_message_boundaries},
 			{"readv",test_readv_message_boundaries},
+			{"pipe-atomic",test_pipe_atomic_write},
 			{"security-p0",test_security_p0_priv},
 			{"security-p0-ptrace",test_security_p0_ptrace},
 			{"security-p0-net",test_security_p0_net},
@@ -12972,6 +13005,7 @@ int main(int argc,char**argv){
 	RUN_TEST(test_signal_eintr);
 	RUN_TEST(test_signal_preempted);
 	RUN_TEST(test_pipe);
+	RUN_TEST(test_pipe_atomic_write);
 	RUN_TEST(test_pipe_blocking);
 	RUN_TEST(test_pipe_eintr);
 	RUN_TEST(test_poll_epoll_multi_queue);

@@ -44,7 +44,6 @@
 
 // one page, the same as Linux's minimum and enough for PIPE_BUF atomicity
 #define PIPE_SIZE PAGE_SIZE
-#define PIPE_BUF_SIZE 4096U
 
 struct pipe{
 	spinlock lock;

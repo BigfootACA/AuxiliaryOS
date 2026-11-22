@@ -135,6 +135,7 @@ VALID_GROUPS="$VALID_GROUPS wallpaper"
 VALID_GROUPS="$VALID_GROUPS crypto"
 VALID_GROUPS="$VALID_GROUPS writev"
 VALID_GROUPS="$VALID_GROUPS readv"
+VALID_GROUPS="$VALID_GROUPS pipe-atomic"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4 uas"
 VALID_GROUPS="$VALID_GROUPS all-smp4 arm64-register"
@@ -1769,6 +1770,11 @@ run_case "readv" 1 yes "loglevel=6 poweroff_after_test ktest_only=readv"
 expect_in "readv" "$LOGDIR/readv.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' \
 	"readv keeps datagram and seqpacket message boundaries"
+
+run_case "pipe-atomic" 1 yes "loglevel=6 poweroff_after_test ktest_only=pipe-atomic"
+expect_in "pipe-atomic" "$LOGDIR/pipe-atomic.log" \
+	'ktest: [1-9][0-9]* passed, 0 failed' \
+	"a PIPE_BUF write is not split into non-atomic chunks"
 
 run_case "private-file-access" 2 yes "loglevel=6 driver_selftest=private-file-access kernel_only_test"
 REVIEW_B1_TESTS="review-b1-context,review-b1-trap,review-b1-crash-frame"

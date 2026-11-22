@@ -14,6 +14,9 @@
 extern "C"{
 #endif
 
+// the largest write a pipe carries without interleaving
+#define PIPE_BUF_SIZE 4096U
+
 // kernel/fs/pipe/pipe.c: register the anonymous pipe filesystem, once, at boot
 extern void pipe_init(void);
 
