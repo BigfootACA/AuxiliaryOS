@@ -103,6 +103,56 @@ def drain_shell(forward, wait):
     }
 
 
+def raw_shell_duplex(forward, wait):
+    """Keep raw shell input live while a 4 KiB output is back-pressured."""
+    forward.open("shell,v2,raw:head -c 4096 /dev/zero; read value; printf R")
+    command, arg0, arg1, payload = forward.receive(wait)
+    assert command == WRTE, command
+    assert len(payload) <= 2048 + 5, len(payload)
+    output = bytearray()
+    exit_status = None
+
+    def consume(data):
+        nonlocal exit_status
+        data = bytearray(data)
+        while len(data) >= 5:
+            channel = data[0]
+            length = struct.unpack_from("<I", data, 1)[0]
+            if len(data) < 5 + length:
+                raise AssertionError("truncated raw shell-v2 frame")
+            part = data[5:5 + length]
+            del data[:5 + length]
+            if channel == 1:
+                output.extend(part)
+            elif channel == 3:
+                assert len(part) == 1
+                exit_status = part[0]
+            else:
+                raise AssertionError(f"unexpected raw channel {channel}")
+
+    forward.send(WRTE, forward.device, forward.local, b"x\n", wait=wait)
+    forward.ack(command, arg0, arg1, wait)
+    consume(payload)
+    input_ack = False
+    while True:
+        command, arg0, arg1, payload = forward.receive(wait)
+        if command == OKAY:
+            if arg0 == forward.device and arg1 == forward.local:
+                input_ack = True
+            continue
+        if command == WRTE:
+            forward.ack(command, arg0, arg1, wait)
+            consume(payload)
+            continue
+        if command == CLSE:
+            forward.send(CLSE, forward.local, forward.device, wait=wait)
+            break
+        raise AssertionError(f"unexpected raw ADB command 0x{command:08x}")
+    assert input_ack, "raw shell input was not acknowledged"
+    assert len(output) == 4097 and output[-1:] == b"R", len(output)
+    assert exit_status == 0, exit_status
+
+
 def run(args):
     build = args.build.resolve()
     tempfile.tempdir = str(build)
@@ -141,6 +191,11 @@ def run(args):
         print(json.dumps(result, sort_keys=True), flush=True)
         assert result["bytes"] == args.bytes, result
         assert result["exit"] == 0, result
+        forward.stream.close()
+        forward = None
+        forward = Forward(host, port, guest)
+        raw_shell_duplex(forward, Wait("ADB raw shell duplex", args.timeout))
+        print(json.dumps({"raw_shell_duplex": "pass"}, sort_keys=True), flush=True)
     finally:
         if forward is not None:
             forward.stream.close()
@@ -152,7 +207,7 @@ def main():
     parser.add_argument("--build", type=Path,
                         default=Path(os.environ.get("O", "build-codex")))
     parser.add_argument("--bytes", type=int, default=8 * 1024 * 1024)
-    parser.add_argument("--timeout", type=float, default=30)
+    parser.add_argument("--timeout", type=float, default=15)
     args = parser.parse_args()
     if args.bytes <= 0 or args.timeout <= 0:
         parser.error("--bytes and --timeout must be positive")

@@ -72,7 +72,7 @@ int adb_shell_service(adb_session *s)
 	task *child = NULL;
 	uint8_t *in = NULL, *out = NULL, header[5];
 	size_t pending = 0, position = 0, header_used = 0, remaining = 0, used,
-	       got;
+	       got, output_limit;
 	char window[64];
 	size_t window_used = 0;
 	bool v2 = false, pty, stdout_done = false, stderr_done = false;
@@ -132,6 +132,7 @@ int adb_shell_service(adb_session *s)
 		goto done;
 	}
 	if (pty) {
+		output_limit = ADB_SHELL_OUTPUT_SIZE;
 		r = pty_open_pair(&input, &child_in, false);
 		if (r)
 			goto done;
@@ -139,6 +140,7 @@ int adb_shell_service(adb_session *s)
 		child_out = file_ref(child_in);
 		child_err = file_ref(child_in);
 	} else {
+		output_limit = 2048;
 		r = pipe_create(&child_in, &input, FILE_NONBLOCK);
 		if (r)
 			goto done;
@@ -273,7 +275,7 @@ int adb_shell_service(adb_session *s)
 
 			if (!source || *finished)
 				continue;
-			size_t limit = capacity - (v2 ? 5 : 0);
+			size_t limit = MIN(output_limit, capacity - (v2 ? 5 : 0));
 			r = file_read(source, out + 5, limit, &got);
 			if (!r && got) {
 				while (got < limit) {
