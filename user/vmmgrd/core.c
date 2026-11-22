@@ -251,7 +251,9 @@ rollback:
 	{
 		int cleanup = teardown(mgr, vm);
 
-		return cleanup ? cleanup : error;
+		if (cleanup)
+			return cleanup;
+		return error == EMFILE || error == ENFILE ? EAGAIN : error;
 	}
 }
 

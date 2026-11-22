@@ -14,12 +14,16 @@ dtb="$RUN_DIR/runtime.dtb"
 log="$RUN_DIR/runtime.log"
 pidfile="$RUN_DIR/runtime.pid"
 qmp="$RUN_DIR/runtime.qmp"
+deadline_seconds="${VMMGR_TEST_DEADLINE_SECONDS:-180}"
 bash "$TOPDIR/utils/qemu-dumpdtb.sh" "$dtb" "$QEMU" "${machine[@]}" \
 	>"$RUN_DIR/dumpdtb.log" 2>&1
 qemu_test_register_guest "$pidfile" "$qmp"
 : > "$log"
 cmdline='loglevel=6 rdinit=/bin/vmmgrd-runtime-selftest poweroff_after_test'
 cmdline+=' usb_gadget_functions=adb'
+if [[ -n "${VMMGR_RUNTIME_CASE:-}" ]]; then
+	cmdline+=" vmmgr_test_case=${VMMGR_RUNTIME_CASE}"
+fi
 "$QEMU" "${machine[@]}" -dtb "$dtb" -kernel "$BUILD_DIR/kernel.kern" \
 	-initrd "$BUILD_DIR/test-initramfs.cpio" \
 	-append "$cmdline" \
@@ -28,7 +32,7 @@ cmdline+=' usb_gadget_functions=adb'
 	>"$RUN_DIR/qemu.log" 2>&1 &
 child=$!
 qemu_test_register_child "$child"
-deadline=$((SECONDS+180))
+deadline=$((SECONDS+deadline_seconds))
 while kill -0 "$child" 2>/dev/null; do
 	if [ -f "$log" ] && grep -aq 'tests finished, powering off' "$log"; then break; fi
 	if [ "$SECONDS" -ge "$deadline" ]; then

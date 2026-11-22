@@ -72,10 +72,16 @@ zero-valued CPU/memory/pids samples are not reported as measured usage.
 Actions currently execute synchronously with bounded native stop/launch
 waits. Private operation records retain exact normalized requests and pinned
 image identities for 60 seconds, with at most 32 records per uid and 128 in
-total. Repeating an identical request on its original connection returns the
-same result; changed arguments return EEXIST. Terminal Cancel returns
-EALREADY. Private destroyed VM records remain bounded tombstones for 60
-seconds. An undeliverable Create reply invokes the same resource teardown.
+total. A retryable Create keeps its image descriptor only while it still owns
+a lease or pending instance; completed records retain Status and Cancel only.
+Repeating an identical request on its original connection returns the same
+result; changed arguments return EEXIST. Terminal Cancel returns EALREADY.
+Private destroyed VM records remain bounded tombstones for 60 seconds and
+retain Status and idempotent Destroy; other control and event members are
+closed after the current bus dispatch. Create returns EAGAIN before admission
+if 32 manager file descriptors cannot be reserved for setup and cleanup;
+Start/Stop/Destroy reserve four descriptors for their operation and cleanup.
+An undeliverable Create reply invokes the same resource teardown.
 
 Native execution is validated on .56 using QEMU TCG with
 `-M virt,virtualization=on -cpu max`. QEMU supplies EL2; our kernel's own
@@ -474,7 +480,13 @@ one reference-counted, idempotent teardown path:
    close snapshots and lease watches, remove empty groups bottom-up, and
    release admission reservations exactly once.
 5. Commit destroyed, emit the removal event, and retain a private tombstone
-   and terminal operation for 60 seconds before removing their bus members.
+   and terminal operation for 60 seconds. Keep only VM Status/Destroy and
+   operation Status/Cancel members during that query window.
+
+If pidfd_open fails after fork, release kills and synchronously waitpid()s the
+worker before draining its group, unlinking the owner-death watch and clearing
+the slot. Runtime sweep still checks waitpid() when the owner-dead flag is set,
+so that flag cannot skip child reaping.
 
 Steps whose ordering depends on a backend keep ownership until the backend
 acknowledges reclamation. If memory cannot be safely returned, state is

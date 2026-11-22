@@ -69,25 +69,49 @@ int main(int argc, char **argv)
 		fprintf(stderr, "vmmgrd: publish: %s\n", strerror(error));
 		return 1;
 	}
-	for (int i = 1; i < argc; i += 2) {
+	for (int i = 1; i < argc;) {
 		char *end;
 		unsigned long uid;
 
-		if (strcmp(argv[i], "--allow-uid") || i + 1 == argc ||
-		    server.manager.allowed_count == VMMGR_MAX_CLIENTS) {
-			error = EINVAL;
-			break;
+		if (!strcmp(argv[i], "--allow-uid") && i + 1 < argc &&
+		    server.manager.allowed_count < VMMGR_MAX_CLIENTS) {
+			errno = 0;
+			uid = strtoul(argv[i + 1], &end, 10);
+			if (errno || !*argv[i + 1] || *end ||
+			    argv[i + 1][0] == '-' || uid >= UINT32_MAX) {
+				error = EINVAL;
+				break;
+			}
+			if (!vmmgr_allowed(&server.manager, uid))
+				server.manager.allowed[server.manager.allowed_count++] =
+					uid;
+			i += 2;
+			continue;
 		}
-		errno = 0;
-		uid = strtoul(argv[i + 1], &end, 10);
-		if (errno || !*argv[i + 1] || *end || argv[i + 1][0] == '-' ||
-		    uid >= UINT32_MAX) {
-			error = EINVAL;
-			break;
+#ifdef CONFIG_SELFTEST
+		if (!strcmp(argv[i], "--test-pidfd-fail-once") &&
+		    i + 2 < argc) {
+			char *notify_end, *proceed_end;
+			long notify, proceed;
+
+			errno = 0;
+			notify = strtol(argv[i + 1], &notify_end, 10);
+			proceed = strtol(argv[i + 2], &proceed_end, 10);
+			if (errno || !*argv[i + 1] || *notify_end ||
+			    !*argv[i + 2] || *proceed_end || notify < 0 ||
+			    proceed < 0 || notify > INT_MAX || proceed > INT_MAX) {
+				error = EINVAL;
+				break;
+			}
+			server.test_pidfd_fail_once = true;
+			server.test_pidfd_notify = notify;
+			server.test_pidfd_proceed = proceed;
+			i += 3;
+			continue;
 		}
-		if (!vmmgr_allowed(&server.manager, uid))
-			server.manager.allowed[server.manager.allowed_count++] =
-				uid;
+#endif
+		error = EINVAL;
+		break;
 	}
 	if (!error) {
 		error = vmmgr_runtime_open(&server);

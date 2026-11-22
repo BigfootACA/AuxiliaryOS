@@ -490,17 +490,40 @@ static int prepare(void *data, const struct vmmgr_vm *vm)
 	if (slot->pid < 0)
 		error = errno;
 	else {
+		error = 0;
 		struct pollfd fd = { ready[0], POLLIN | POLLHUP, 0 };
 
-		slot->pidfd = syscall(SYS_pidfd_open, (long)slot->pid, 0);
-		if (slot->pidfd < 0)
-			error = errno;
-		else if (poll(&fd, 1, 10000) <= 0)
+#ifdef CONFIG_SELFTEST
+		if (server->test_pidfd_fail_once) {
+			char proceed;
+			struct pollfd gate = {
+				.fd = server->test_pidfd_proceed,
+				.events = POLLIN,
+			};
+
+			server->test_pidfd_fail_once = false;
+			error = EMFILE;
+			if (write(server->test_pidfd_notify, "x", 1) != 1 ||
+			    poll(&gate, 1, 10000) <= 0 ||
+			    read(server->test_pidfd_proceed, &proceed, 1) != 1)
+				error = EIO;
+			close(server->test_pidfd_notify);
+			close(server->test_pidfd_proceed);
+			server->test_pidfd_notify = -1;
+			server->test_pidfd_proceed = -1;
+		} else
+#endif
+		{
+			slot->pidfd = syscall(SYS_pidfd_open, (long)slot->pid, 0);
+			if (slot->pidfd < 0)
+				error = errno;
+		}
+		if (!error && poll(&fd, 1, 10000) <= 0)
 			error = ETIMEDOUT;
-		else if (read(ready[0], &status, sizeof(status)) !=
+		else if (!error && read(ready[0], &status, sizeof(status)) !=
 			 sizeof(status))
 			error = EIO;
-		else {
+		else if (!error) {
 			error = status.error;
 			slot->worker_bus = status.bus;
 		}
@@ -555,26 +578,42 @@ static int release(void *data, const struct vmmgr_vm *vm)
 			(void)kill(slot->pid, SIGKILL);
 		if (slot->pidfd < 0) {
 			(void)kill(slot->pid, SIGKILL);
-			return EIO;
+			for (;;) {
+				pid_t waited = waitpid(slot->pid, &status, 0);
+
+				if (waited == slot->pid ||
+				    (waited < 0 && errno == ECHILD))
+					break;
+				if (waited < 0 && errno == EINTR)
+					continue;
+				return waited < 0 ? errno : EIO;
+			}
+		} else {
+			uint64_t deadline = vmmgr_now_ns() + UINT64_C(5000000000);
+			struct pollfd fd = { slot->pidfd, POLLIN, 0 };
+
+			for (;;) {
+				uint64_t now = vmmgr_now_ns();
+
+				if (now >= deadline)
+					return ETIMEDOUT;
+				int rc = poll(&fd, 1,
+					      (deadline - now + 999999) / 1000000);
+
+				if (rc > 0)
+					break;
+				if (rc < 0 && errno != EINTR)
+					return errno;
+			}
+			pid_t waited;
+
+			do {
+				waited = waitpid(slot->pid, &status, WNOHANG);
+			} while (waited < 0 && errno == EINTR);
+			if (waited != slot->pid &&
+			    !(waited < 0 && errno == ECHILD))
+				return waited < 0 ? errno : EIO;
 		}
-		uint64_t deadline = vmmgr_now_ns() + UINT64_C(5000000000);
-		struct pollfd fd = { slot->pidfd, POLLIN, 0 };
-
-		for (;;) {
-			uint64_t now = vmmgr_now_ns();
-
-			if (now >= deadline)
-				return ETIMEDOUT;
-			int rc = poll(&fd, 1,
-				      (deadline - now + 999999) / 1000000);
-
-			if (rc > 0)
-				break;
-			if (rc < 0 && errno != EINTR)
-				return errno;
-		}
-		if (waitpid(slot->pid, &status, WNOHANG) != slot->pid)
-			return EIO;
 		slot->pid = 0;
 	}
 	/* Owner-FD close must drain the kernel workers before admission returns. */
@@ -646,13 +685,21 @@ void vmmgr_runtime_sweep(struct vmmgr_server *server)
 	for (unsigned int i = 0; i < VMMGR_MAX_VMS; i++) {
 		struct vmmgr_worker *slot = &server->workers[i];
 		int status;
+		bool exited = false;
 
-		if (slot->lease &&
-		    (slot->dead ||
-		     (slot->pid > 0 &&
-		      waitpid(slot->pid, &status, WNOHANG) == slot->pid))) {
-			if (!slot->dead)
+		if (slot->lease && slot->pid > 0) {
+			pid_t waited;
+
+			do {
+				waited = waitpid(slot->pid, &status, WNOHANG);
+			} while (waited < 0 && errno == EINTR);
+			if (waited == slot->pid ||
+			    (waited < 0 && errno == ECHILD)) {
 				slot->pid = 0;
+				exited = true;
+			}
+		}
+		if (slot->lease && (slot->dead || exited)) {
 			slot->dead = true;
 			(void)vmmgr_revoke(&server->manager, slot->lease, 0);
 			if (!slot->instance)

@@ -19,6 +19,37 @@ static char vm[192], life[128], operation[192];
 static int serial = -1;
 static bool removed, stopped;
 
+static const char *runtime_test_case(void)
+{
+	static char selected[16] = "all";
+	static bool loaded;
+	char command_line[1024];
+	FILE *file;
+
+	if (loaded)
+		return selected;
+	loaded = true;
+	file = fopen("/proc/cmdline", "r");
+	if (!file || !fgets(command_line, sizeof(command_line), file)) {
+		if (file)
+			fclose(file);
+		return selected;
+	}
+	fclose(file);
+	for (char *save = NULL, *word = strtok_r(command_line, " \n", &save);
+	     word; word = strtok_r(NULL, " \n", &save)) {
+		static const char prefix[] = "vmmgr_test_case=";
+
+		if (strncmp(word, prefix, sizeof(prefix) - 1))
+			continue;
+		if (!strcmp(word + sizeof(prefix) - 1, "m1") ||
+		    !strcmp(word + sizeof(prefix) - 1, "m2"))
+			strcpy(selected, word + sizeof(prefix) - 1);
+		break;
+	}
+	return selected;
+}
+
 static void check(bool ok, const char *name)
 {
 	printf("vmmgrd runtime: %s: %s\n", ok ? "PASS" : "FAIL", name);
@@ -445,26 +476,198 @@ static void client_death(int image, bool disconnect)
 	      "creator client exits without orphan VM");
 }
 
+static void churn_client(int image, uid_t uid, unsigned int sequence)
+{
+	int result_pipe[2], child_status;
+
+	if (pipe(result_pipe)) {
+		check(false, "create churn client result pipe");
+		return;
+	}
+	pid_t child = fork();
+
+	if (!child) {
+		close(result_pipe[0]);
+		if (setgid(uid) || setuid(uid))
+			_exit(2);
+		int bus = ipcbus_create();
+		char lease_path[128], request[64];
+
+		snprintf(lease_path, sizeof(lease_path),
+			 "/test/vmmgrd/churn/%u/%u", uid, sequence);
+		snprintf(request, sizeof(request), "churn-%u-%u", uid, sequence);
+		int member = bus >= 0 ? ipcbus_create_method(bus, lease_path,
+								    "Lifetime", alive,
+								    NULL) : -1;
+		int error = member < 0 ? -errno : create(bus, image, lease_path,
+								 request);
+
+		if (bus >= 0)
+			ipcbus_destroy(bus);
+		int observer = ipcbus_create();
+		int64_t left = -1;
+
+		for (unsigned int attempt = 0; observer >= 0 && attempt < 200;
+		     attempt++) {
+			left = reserved(observer);
+			if (!left)
+				break;
+			ipcbus_poll(observer, 10);
+		}
+		if (observer >= 0)
+			ipcbus_destroy(observer);
+		int answer = !error && left == 0 ? 0 : (error ? error : EBUSY);
+
+		(void)write(result_pipe[1], &answer, sizeof(answer));
+		_exit(answer ? 1 : 0);
+	}
+	close(result_pipe[1]);
+	int answer = ECHILD;
+	bool got = child > 0 && read(result_pipe[0], &answer, sizeof(answer)) ==
+					 sizeof(answer);
+	close(result_pipe[0]);
+	bool exited = child > 0 && waitpid(child, &child_status, 0) == child &&
+		      WIFEXITED(child_status) && !WEXITSTATUS(child_status);
+
+	if (!got || answer)
+		printf("vmmgrd runtime: churn uid=%u sequence=%u error=%d\n",
+		       uid, sequence, answer);
+	check(got && !answer && exited,
+	      "multi-uid lease churn reclaims VM and preserves manager FD headroom");
+}
+
+#ifdef CONFIG_SELFTEST
+static int reserved_uid(uid_t uid)
+{
+	int result_pipe[2], status;
+
+	if (pipe(result_pipe))
+		return -1;
+	pid_t child = fork();
+
+	if (!child) {
+		close(result_pipe[0]);
+		if (setgid(uid) || setuid(uid))
+			_exit(2);
+		int bus = ipcbus_create();
+		int64_t value = bus >= 0 ? reserved(bus) : -1;
+
+		if (bus >= 0)
+			ipcbus_destroy(bus);
+		(void)write(result_pipe[1], &value, sizeof(value));
+		_exit(0);
+	}
+	close(result_pipe[1]);
+	int64_t value = -1;
+	bool got = child > 0 && read(result_pipe[0], &value, sizeof(value)) ==
+					 sizeof(value);
+	close(result_pipe[0]);
+	if (child > 0)
+		(void)waitpid(child, &status, 0);
+	return got ? (int)value : -1;
+}
+
+static void pidfd_failure_owner_death(int image, int notify, int proceed)
+{
+	int child_status;
+
+	pid_t child = fork();
+	if (!child) {
+		if (setgid(1001) || setuid(1001))
+			_exit(2);
+		int bus = ipcbus_create();
+		char lease_path[128];
+
+		snprintf(lease_path, sizeof(lease_path),
+			 "/test/vmmgrd/pidfd-failure/%d", getpid());
+		int member = bus >= 0 ? ipcbus_create_method(bus, lease_path,
+								    "Lifetime", alive,
+								    NULL) : -1;
+		if (member < 0)
+			_exit(3);
+		(void)create(bus, image, lease_path, "pidfd-owner-death");
+		_exit(4);
+	}
+	struct pollfd event = { .fd = notify, .events = POLLIN };
+	bool injected = child > 0 && poll(&event, 1, 15000) > 0;
+	char marker;
+
+	if (injected)
+		injected = read(notify, &marker, 1) == 1;
+	if (child > 0)
+		(void)kill(child, SIGKILL);
+	(void)write(proceed, "x", 1);
+	bool reaped = child > 0 && waitpid(child, &child_status, 0) == child &&
+		      WIFSIGNALED(child_status) &&
+		      WTERMSIG(child_status) == SIGKILL;
+	int64_t remaining = -1;
+	bool queried = false;
+
+	for (unsigned int attempt = 0; attempt < 200; attempt++) {
+		remaining = reserved_uid(1001);
+		if (remaining >= 0) {
+			queried = true;
+			if (!remaining)
+				break;
+		}
+		usleep(10000);
+	}
+	check(injected && reaped,
+	      "inject pidfd_open failure while creator lifetime dies");
+	check(queried && !remaining,
+	      "pidfd failure reaps worker and releases VM reservation after owner death");
+}
+#endif
+
 int main(void)
 {
 	int ready[2], status, image;
+	int pidfd_notify[2] = { -1, -1 }, pidfd_proceed[2] = { -1, -1 };
+	const char *test_case = runtime_test_case();
+	bool case_m1 = !strcmp(test_case, "m1");
+	bool case_m2 = !strcmp(test_case, "m2");
 	pid_t daemon;
 
+	printf("vmmgrd runtime: selected case=%s\n", test_case);
 	if (pipe(ready))
 		return 1;
+#ifdef CONFIG_SELFTEST
+	if (pipe(pidfd_notify) || pipe(pidfd_proceed))
+		return 1;
+#endif
 	daemon = fork();
 	if (!daemon) {
-		char fd[24];
-		char *const args[] = { "vmmgrd",      "--allow-uid", "1001",
-				       "--allow-uid", "1002",	     NULL };
+		char fd[24], notify_fd[24], proceed_fd[24];
+		char *args[] = { "vmmgrd", "--allow-uid", "1001", "--allow-uid",
+				 "1002", NULL, NULL, NULL, NULL };
 
 		close(ready[0]);
+#ifdef CONFIG_SELFTEST
+		close(pidfd_notify[0]);
+		close(pidfd_proceed[1]);
+		if (case_m1) {
+			close(pidfd_notify[1]);
+			close(pidfd_proceed[0]);
+		} else {
+			snprintf(notify_fd, sizeof(notify_fd), "%d",
+				 pidfd_notify[1]);
+			snprintf(proceed_fd, sizeof(proceed_fd), "%d",
+				 pidfd_proceed[0]);
+			args[5] = "--test-pidfd-fail-once";
+			args[6] = notify_fd;
+			args[7] = proceed_fd;
+		}
+#endif
 		snprintf(fd, sizeof(fd), "%d", ready[1]);
 		setenv("ESYSMGR_STARTUP_FD", fd, 1);
 		execv("/bin/vmmgrd", args);
 		_exit(2);
 	}
 	close(ready[1]);
+#ifdef CONFIG_SELFTEST
+	close(pidfd_notify[1]);
+	close(pidfd_proceed[0]);
+#endif
 	struct pollfd p = { ready[0], POLLIN, 0 };
 	char answer[3];
 	bool started = daemon > 0 && poll(&p, 1, 15000) > 0 &&
@@ -473,16 +676,62 @@ int main(void)
 
 	check(started, "production daemon startup");
 	close(ready[0]);
-	int bus = ipcbus_create();
-
-	snprintf(life, sizeof(life), "/test/vmmgrd/runtime/%d", getpid());
-	int member = ipcbus_create_method(bus, life, "Lifetime", alive, NULL);
-
 	image = memfd_create("guest", MFD_CLOEXEC);
 	check(image >= 0 && write(image, vmmgr_guest_start,
 				  vmmgr_guest_end - vmmgr_guest_start) ==
 				    vmmgr_guest_end - vmmgr_guest_start,
 	      "prepare real guest image descriptor");
+	if (started && image >= 0 && (case_m1 || case_m2)) {
+		if (case_m2) {
+#ifdef CONFIG_SELFTEST
+			pidfd_failure_owner_death(image, pidfd_notify[0],
+						 pidfd_proceed[1]);
+#else
+			check(false, "pidfd failure injection requires CONFIG_SELFTEST");
+#endif
+			churn_client(image, 1001, 999);
+		} else
+			for (unsigned int i = 0; i < 20; i++) {
+				churn_client(image, 1001, i);
+				churn_client(image, 1002, i);
+			}
+		if (case_m1) {
+			churn_client(image, 1001, 20);
+			churn_client(image, 1002, 20);
+		}
+		if (image >= 0)
+			close(image);
+		if (daemon > 0) {
+			kill(daemon, SIGTERM);
+			bool clean = waitpid(daemon, &status, 0) == daemon &&
+				     WIFEXITED(status) && !WEXITSTATUS(status);
+			check(clean, "daemon shuts down cleanly after isolated case");
+		}
+#ifdef CONFIG_SELFTEST
+		close(pidfd_notify[0]);
+		close(pidfd_proceed[1]);
+#endif
+		printf("vmmgrd runtime: %u passed, %u failed\n", passed, failed);
+		return failed ? 1 : 0;
+	}
+	if (started && image >= 0) {
+#ifdef CONFIG_SELFTEST
+		pidfd_failure_owner_death(image, pidfd_notify[0],
+					 pidfd_proceed[1]);
+#endif
+		churn_client(image, 1001, 999);
+		churn_client(image, 1001, 20);
+		churn_client(image, 1002, 20);
+		for (unsigned int i = 0; i < 20; i++) {
+			churn_client(image, 1001, i);
+			churn_client(image, 1002, i);
+		}
+	}
+	int bus = ipcbus_create();
+
+	snprintf(life, sizeof(life), "/test/vmmgrd/runtime/%d", getpid());
+	int member = ipcbus_create_method(bus, life, "Lifetime", alive, NULL);
+
 	int error = started ? create(bus, image, life, "create-1") : -ENOTSUP;
 
 	printf("vmmgrd runtime: Create status=%d\n", error);
@@ -560,6 +809,8 @@ int main(void)
 	      "destroy drains all resources");
 	check(!error && reserved(bus) == 0,
 	      "destroy releases admission exactly once");
+	check(!error && !action(bus, "Destroy", "destroy-again"),
+	      "retained tombstone keeps Destroy idempotent");
 	bool operation_expired = false, tombstone_expired = false;
 	int op_watch = ipcbus_watch_property(bus, operation, "Status", expired,
 					     &operation_expired);
@@ -599,6 +850,10 @@ int main(void)
 			      WIFEXITED(status) && !WEXITSTATUS(status),
 		      "daemon shuts down cleanly");
 	}
+#ifdef CONFIG_SELFTEST
+	close(pidfd_notify[0]);
+	close(pidfd_proceed[1]);
+#endif
 	printf("vmmgrd runtime: %u passed, %u failed\n", passed, failed);
 	return failed ? 1 : 0;
 }

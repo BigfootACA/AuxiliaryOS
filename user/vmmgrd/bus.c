@@ -69,6 +69,34 @@ struct create_arguments {
 	char path[192], member[64];
 };
 
+static int retryable_fd_error(int error)
+{
+	return error == EMFILE || error == ENFILE ? EAGAIN : error;
+}
+
+static int operation_fd_headroom(struct vmmgr_server *server,
+				 unsigned int needed)
+{
+	int reserved[VMMGR_CREATE_FD_RESERVE];
+	unsigned int count = 0;
+
+	if (needed > ARRAY_SIZE(reserved))
+		return EINVAL;
+	for (; count < needed; count++) {
+		reserved[count] = fcntl(server->bus, F_DUPFD_CLOEXEC, 3);
+		if (reserved[count] < 0) {
+			int error = retryable_fd_error(errno);
+
+			while (count)
+				close(reserved[--count]);
+			return error;
+		}
+	}
+	while (count)
+		close(reserved[--count]);
+	return 0;
+}
+
 void vmmgr_creates_resume(struct vmmgr_server *server)
 {
 	for (unsigned int i = 0; i < VMMGR_HISTORY; i++) {
@@ -106,9 +134,13 @@ void vmmgr_creates_resume(struct vmmgr_server *server)
 		}
 		if (error == EAGAIN || error == EINPROGRESS) {
 			op->instance = instance;
-			if (worker && ipcbus_death_status(worker->link) == EINPROGRESS)
+			if (worker && worker->lease == op->lease &&
+			    ipcbus_death_status(worker->link) == EINPROGRESS)
 				continue;
 			error = EAGAIN;
+			/* A failed Create may have completed cleanup and cleared its slot. */
+			if (!instance && worker && worker->lease != op->lease)
+				op->lease = 0;
 		} else if (error && instance) {
 			if (error == ESRCH)
 				vmmgr_revoke(&server->manager, op->lease, 0);
@@ -142,11 +174,11 @@ static int create_vm(struct vmmgr_server *server, ipcbus_call *call,
 	int error = vmmgr_parse_create(server, msg, &args->config);
 
 	if (error)
-		return -error;
+		return -retryable_fd_error(error);
 	int image_fd = args->config.image_fd;
 
 	if (fstat(image_fd, &image) < 0)
-		return -errno;
+		return -retryable_fd_error(errno);
 	args->config.image_fd = -1;
 	args->identity[0] = image.st_dev;
 	args->identity[1] = image.st_ino;
@@ -162,6 +194,12 @@ static int create_vm(struct vmmgr_server *server, ipcbus_call *call,
 		return -EINVAL;
 	strcpy(args->path, lease_path);
 	strcpy(args->member, member);
+	/* Free expired records and reserve headroom before admitting a Create. */
+	vmmgr_operations_prune(server);
+	vmmgr_bindings_prune(server);
+	error = operation_fd_headroom(server, VMMGR_CREATE_FD_RESERVE);
+	if (error)
+		return -error;
 	error = vmmgr_operation_begin(server, msg, "Create", 0, args,
 				      sizeof(*args), &operation);
 	args->config.image_fd = image_fd;
@@ -173,11 +211,11 @@ static int create_vm(struct vmmgr_server *server, ipcbus_call *call,
 		error = 0;
 	}
 	if (error)
-		return -error;
+		return -retryable_fd_error(error);
 	if (operation->image < 0)
 		operation->image = fcntl(image_fd, F_DUPFD_CLOEXEC, 3);
 	if (operation->image < 0) {
-		error = errno;
+		error = retryable_fd_error(errno);
 		vmmgr_operation_finish(operation, 0, error);
 		return -error;
 	}
@@ -198,9 +236,11 @@ static int create_vm(struct vmmgr_server *server, ipcbus_call *call,
 		return -error;
 	}
 	operation->waiting = ipcbus_defer(call);
-	if (!operation->waiting)
-		vmmgr_operation_finish(operation, operation->instance, EAGAIN);
-	return operation->waiting ? 0 : -errno;
+	if (!operation->waiting) {
+		error = retryable_fd_error(errno);
+		vmmgr_operation_finish(operation, operation->instance, error);
+	}
+	return operation->waiting ? 0 : -error;
 }
 
 static int on_create(int bus, ipcbus_call *call, const ipcbus_message *msg,
@@ -457,6 +497,9 @@ static int on_control(int bus, ipcbus_call *call, const ipcbus_message *msg,
 		close(stream);
 		return error;
 	}
+	error = operation_fd_headroom(server, VMMGR_CONTROL_FD_RESERVE);
+	if (error)
+		return -error;
 	uint64_t signature[] = { epoch, instance, revision, timeout };
 	struct vmmgr_operation *operation;
 
@@ -468,7 +511,7 @@ static int on_control(int bus, ipcbus_call *call, const ipcbus_message *msg,
 		error = 0;
 	}
 	if (error)
-		return -error;
+		return -retryable_fd_error(error);
 	if (binding->destroyed)
 		error = 0;
 	else if (!strcmp(control->method, "Destroy"))
@@ -609,7 +652,25 @@ void vmmgr_bindings_prune(struct vmmgr_server *server)
 	for (unsigned int i = 0; i < VMMGR_HISTORY; i++) {
 		struct vmmgr_binding *binding = &server->bindings[i];
 
-		if (!binding->destroyed || time < binding->expires_ns)
+		if (!binding->destroyed)
+			continue;
+		if (!binding->compacted) {
+			unsigned int kept = 0;
+
+			for (unsigned int j = 0; j < binding->count; j++) {
+				int handle = binding->handles[j];
+
+				if (handle == binding->status ||
+				    handle == binding->destroy) {
+					binding->handles[kept++] = handle;
+					continue;
+				}
+				ipcbus_close(handle);
+			}
+			binding->count = kept;
+			binding->compacted = true;
+		}
+		if (time < binding->expires_ns)
 			continue;
 		while (binding->count)
 			ipcbus_close(binding->handles[--binding->count]);
@@ -653,6 +714,7 @@ static int publish(void *data, const struct vmmgr_vm *vm)
 	binding->uid = vm->creator.uid;
 	binding->status = -1;
 	binding->operation = -1;
+	binding->destroy = -1;
 	snprintf(path, sizeof(path), "%s/vms/%llu", server->path,
 		 (unsigned long long)vm->instance);
 	for (unsigned int i = 0; i < ARRAY_SIZE(properties); i++) {
@@ -703,6 +765,8 @@ static int publish(void *data, const struct vmmgr_vm *vm)
 		error = remember(binding, handle, vm->creator.uid, 1);
 		if (error)
 			return error;
+		if (i == 2)
+			binding->destroy = handle;
 	}
 	error = remember(binding, ipcbus_create_channel(server->bus, path,
 			 "Events"), vm->creator.uid, 4);

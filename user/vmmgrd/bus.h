@@ -14,7 +14,12 @@ struct vmmgr_control {
 	const char *method;
 };
 
+/* Bounded history retains only Status/Destroy and Status/Cancel handles. */
 #define VMMGR_HISTORY 128
+/* Keep room for one Create's object publication, worker setup and rollback. */
+#define VMMGR_CREATE_FD_RESERVE 32
+/* Leave room for one terminal operation and group-drain bus/subscription. */
+#define VMMGR_CONTROL_FD_RESERVE 4
 struct vmmgr_operation {
 	struct vmmgr_server *server;
 	uid_t uid;
@@ -33,11 +38,10 @@ struct vmmgr_binding {
 	uint64_t instance;
 	int handles[16];
 	unsigned int count;
-	int status;
-	int operation;
+	int status, operation, destroy;
 	struct vmmgr_control controls[5];
 	uid_t uid;
-	bool destroyed;
+	bool destroyed, compacted;
 	uint64_t expires_ns;
 };
 
@@ -54,6 +58,10 @@ struct vmmgr_server {
 	int info;
 	uint64_t next_operation;
 	struct vmmgr_operation operations[VMMGR_HISTORY];
+#ifdef CONFIG_SELFTEST
+	bool test_pidfd_fail_once;
+	int test_pidfd_notify, test_pidfd_proceed;
+#endif
 };
 
 int vmmgr_server_open(struct vmmgr_server *server, const char *path,

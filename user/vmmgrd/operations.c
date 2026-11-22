@@ -175,6 +175,13 @@ void vmmgr_operation_finish(struct vmmgr_operation *op, uint64_t instance,
 		snprintf(op->vm, sizeof(op->vm), "%s/vms/%llu",
 			 op->server->path, (unsigned long long)instance);
 	(void)publish(op);
+	/* A pending Create may still need its image when its lease retries. */
+	if (op->image >= 0 &&
+	    (error != EAGAIN || strcmp(op->method, "Create") ||
+	     (!instance && !op->lease))) {
+		close(op->image);
+		op->image = -1;
+	}
 }
 
 static int operation_reply(struct vmmgr_operation *op, ipcbus_call *call,
