@@ -212,7 +212,7 @@ def main():
                         default=Path(os.environ.get("O", "build-codex")))
     parser.add_argument("--bytes", type=int, default=8 * 1024 * 1024)
     parser.add_argument("--timeout", type=float, default=15)
-    parser.add_argument("--min-rate", type=float, default=0.62)
+    parser.add_argument("--min-rate", type=float, default=0.75)
     args = parser.parse_args()
     if args.bytes <= 0 or args.timeout <= 0 or args.min_rate <= 0:
         parser.error("--bytes, --timeout and --min-rate must be positive")
