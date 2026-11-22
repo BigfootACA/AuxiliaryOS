@@ -33,6 +33,7 @@
 #define SHM_SIZE 8192
 #define COPYOUT_PAGE 4096U
 #define COPYOUT_ROUNDS 16
+#define COPYOUT_REQUEST 1024
 
 extern void ktest_check(bool ok,const char*what);
 #define check ktest_check
@@ -478,6 +479,90 @@ static void test_property_copyout_spill(void){
 	if(bus>=0)ipcbus_close(bus);
 }
 
+static void test_call_copyout_spill(void){
+	struct ipcbus_call_args args={
+		.path=(uintptr_t)PATH,
+		.name=(uintptr_t)"Big",
+		.timeout_ms=TEST_WAIT_MS,
+	};
+	struct ipcbus_info info={0};
+	void*page=MAP_FAILED;
+	int bus=ipcbus_create_ex(0,IPCBUS_POOL_MIN);
+	int i=0,error=0;
+	if(bus>=0)ipcbus_set_timeout(bus,TEST_WAIT_MS);
+	page=mmap(NULL,COPYOUT_PAGE,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+	check(bus>=0&&page!=MAP_FAILED,
+		"create a call bus and a read-only args page for spill copy-out");
+	if(bus>=0&&page!=MAP_FAILED){
+		memcpy(page,&args,sizeof(args));
+		if(mprotect(page,COPYOUT_PAGE,PROT_READ))error=errno?errno:EACCES;
+		for(i=0;!error&&i<COPYOUT_ROUNDS;i++){
+			errno=0;
+			if(ipcbus_sys_call(bus,page)>=0||errno!=EFAULT)
+				error=errno?errno:EIO;
+		}
+		if(!error&&ipcbus_sys_ctl(bus,IPCBUS_CTL_INFO,&info))
+			error=errno?errno:EIO;
+		if(!error&&info.pool_used)error=EBUSY;
+	}
+	check(!error&&!info.pool_used,
+		"call copy-out faults leave no reply handle held");
+	if(error)printf("  call copy-out: round=%d error=%d pool_used=%u\n",
+		i,error,info.pool_used);
+	if(page!=MAP_FAILED)munmap(page,COPYOUT_PAGE);
+	if(bus>=0)ipcbus_close(bus);
+}
+
+static void test_kernel_call_copyout_spill(void){
+	struct ipcbus_call_args args={.path=(uintptr_t)"/bus",.name=(uintptr_t)"Ping"};
+	struct ipcbus_info info={0};
+	uint8_t encoded[COPYOUT_REQUEST+64];
+	const void*data=NULL;
+	size_t len=0;
+	ipcbus_writer w;
+	ipcbus_value*value=NULL;
+	void*page=MAP_FAILED;
+	char*text=malloc(COPYOUT_REQUEST+1);
+	int bus=ipcbus_create_ex(0,IPCBUS_POOL_MIN);
+	int i=0,error=0;
+	if(text){
+		memset(text,'k',COPYOUT_REQUEST);
+		text[COPYOUT_REQUEST]=0;
+		value=ipcbus_value_string(text);
+	}
+	ipcbus_writer_init(&w,encoded,sizeof(encoded));
+	if(value&&!ipcbus_value_write(value,&w)&&!ipcbus_writer_finish(&w,&data,&len)){
+		args.data=(uintptr_t)data;
+		args.len=(uint32_t)len;
+		args.timeout_ms=TEST_WAIT_MS;
+	}
+	if(bus>=0)ipcbus_set_timeout(bus,TEST_WAIT_MS);
+	page=mmap(NULL,COPYOUT_PAGE,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+	check(text&&value&&data&&bus>=0&&page!=MAP_FAILED,
+		"create a kernel-call bus and a read-only args page for spill copy-out");
+	if(text&&value&&data&&bus>=0&&page!=MAP_FAILED){
+		memcpy(page,&args,sizeof(args));
+		if(mprotect(page,COPYOUT_PAGE,PROT_READ))error=errno?errno:EACCES;
+		for(i=0;!error&&i<COPYOUT_ROUNDS;i++){
+			errno=0;
+			if(ipcbus_sys_call(bus,page)>=0||errno!=EFAULT)
+				error=errno?errno:EIO;
+		}
+		if(!error&&ipcbus_sys_ctl(bus,IPCBUS_CTL_INFO,&info))
+			error=errno?errno:EIO;
+		if(!error&&info.pool_used)error=EBUSY;
+	}
+	check(!error&&!info.pool_used,
+		"kernel call copy-out faults leave no reply handle held");
+	if(error)printf("  kernel call copy-out: round=%d error=%d pool_used=%u\n",
+		i,error,info.pool_used);
+	if(page!=MAP_FAILED)munmap(page,COPYOUT_PAGE);
+	ipcbus_writer_fini(&w);
+	if(value)ipcbus_value_free(value);
+	free(text);
+	if(bus>=0)ipcbus_close(bus);
+}
+
 static void test_events(void){
 	int bus=new_bus(),bus2=new_bus(),ch,ep,fd;
 	struct epoll_event ev={.events=EPOLLIN};
@@ -555,6 +640,12 @@ static int64_t files_in_flight(int bus){
 	if(!ipcbus_call_method(bus,"/kernel/ipcbus","Stats",NULL,&res))
 		ipcbus_view_int(ipcbus_view_get(res.value,"files"),&files);
 	ipcbus_result_release(bus,&res);
+	return files;
+}
+
+static int64_t wait_files_in_flight(int bus,int64_t target){
+	int64_t files=target;
+	for(unsigned i=0;i<1000&&(files=files_in_flight(bus))!=target;i++)usleep(1000);
 	return files;
 }
 
@@ -636,9 +727,10 @@ static void kernel_method_fds(int bus){
 		munmap(mem,9216);
 		close(mfd);
 	}else check(false,"make shared memory for a kernel method");
-	check(before>=0&&files_in_flight(bus)==before,"and nothing is left in flight once they are answered");
+	check(before>=0&&wait_files_in_flight(bus,before)==before,
+		"and nothing is left in flight once they are answered");
 	v=ipcbus_value_fd(p[0]);
-	check(ipcbus_call_method_oneway(bus,"/bus","Ping",v)==0&&files_in_flight(bus)==before,
+	check(ipcbus_call_method_oneway(bus,"/bus","Ping",v)==0&&wait_files_in_flight(bus,before)==before,
 		"a one way call to a kernel method lets its descriptor go");
 	ipcbus_value_free(v);
 	close(p[0]);
@@ -2493,6 +2585,7 @@ void test_ipcbus(void){
 	test_values();
 	test_pool_mapping();
 	test_property_copyout_spill();
+	test_kernel_call_copyout_spill();
 	test_events();
 	test_self_call();
 	child=fork();
@@ -2503,6 +2596,7 @@ void test_ipcbus(void){
 	check(sub>=0&&poll_until(bus,&ready,5000),"the server's Ready channel comes up");
 	test_kernel_method(bus);
 	if(ready)test_calls(bus);
+	if(ready)test_call_copyout_spill();
 	if(ready)test_properties(bus,child);
 	if(ready)test_watching(bus);
 	if(ready)test_listing(bus,child);

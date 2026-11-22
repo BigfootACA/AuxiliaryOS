@@ -575,7 +575,10 @@ static int reply_files(mm_struct*mm,struct ipcbus_call_args*a,file**files,uint16
 }
 
 // a kernel method answers right here, in the caller's context
-static int call_kernel(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,const perm_cred*cred,const ipcbus_kread*read,struct ipcbus_call_args*a){
+static int call_kernel(
+	ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,const perm_cred*cred,
+	const ipcbus_kread*read,struct ipcbus_call_args*a,ipcbus_desc**spill_out
+){
 	uint64_t stack[KERNEL_REQUEST_STACK/8];
 	ipcbus_kcall kc={
 		.req_len=a->len,
@@ -593,6 +596,7 @@ static int call_kernel(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,const perm_
 	file*files[IPCBUS_MAX_FDS];
 	int32_t status=0;
 	int r;
+	*spill_out=NULL;
 	if((r=kernel_request(mm,a,&kc,files,stack)))return r;
 	ipcbus_sender_current(&kc.who,conn);
 	r=ipcbus_kmethod_invoke(m,&kc,&status);
@@ -604,7 +608,9 @@ static int call_kernel(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,const perm_
 		// known only once the handler returned, after it answered
 		((struct ipcbus_msg_hdr*)(conn->pool.base+kc.spill->off))->status=status;
 		a->reply_off=kc.spill->off;
-		a->reply_handle=ipcbus_conn_give(conn,kc.spill);
+		a->reply_handle=ipcbus_pool_handle(&conn->pool,kc.spill);
+		*spill_out=kc.spill;
+		kc.spill=NULL;
 	}else if(kc.stage==IPCBUS_REPLY_COMMITTED){
 		a->reply_nfds=kc.installed_nfds;
 	}else if(!r&&kc.reply_error)r=kc.reply_error;
@@ -704,10 +710,11 @@ static int call_oneway(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,const perm_
 	return r;
 }
 
-static int call_user(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,struct ipcbus_call_args*a){
+static int call_user(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,struct ipcbus_call_args*a,ipcbus_desc**spill_out){
 	file*files[IPCBUS_MAX_FDS];
 	ipcbus_pending*p;
 	int r;
+	*spill_out=NULL;
 	if(!(p=ipcbus_pending_new(conn,m,false)))return ENOMEM;
 	// staged and copied out up to this much, past it into our pool
 	p->reply_cap=MIN(a->reply_cap,IPCBUS_INLINE_REPLY);
@@ -733,9 +740,9 @@ static int call_user(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,struct ipcbus
 		if(p->reply_len&&p->reply_len<=p->reply_cap)
 			r=mm_copy_to_user(mm,(uintn_t)a->reply,p->inline_buf,p->reply_len);
 		if(p->spill){
-			// the answer's space is the caller's to release now
 			a->reply_off=p->spill->off;
-			a->reply_handle=ipcbus_conn_give(conn,p->spill);
+			a->reply_handle=ipcbus_pool_handle(&conn->pool,p->spill);
+			*spill_out=p->spill;
 			p->spill=NULL;
 		}
 		// descriptors only with an answer that arrived, else the call drops them
@@ -750,6 +757,7 @@ static intn_t sys_ipcbus_call(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,
 	struct ipcbus_call_args a;
 	mm_struct*mm=current_mm();
 	uint64_t started=timer_read_milliseconds();
+	ipcbus_desc*spill=NULL;
 	ipcbus_method*m;
 	ipcbus_conn*conn;
 	perm_cred cred;
@@ -782,11 +790,16 @@ static intn_t sys_ipcbus_call(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,
 			a.timeout_ms=spent>=(uint64_t)a.timeout_ms?1:a.timeout_ms-(int32_t)spent;
 		}
 		if(a.flags&IPCBUS_CALL_NOREPLY)r=call_oneway(conn,m,mm,&cred,&read,&a);
-		else r=m->fn?call_kernel(conn,m,mm,&cred,&read,&a):call_user(conn,m,mm,&a);
+		else r=m->fn?call_kernel(conn,m,mm,&cred,&read,&a,&spill):call_user(conn,m,mm,&a,&spill);
 		ipcbus_method_put(m);
 	}
 	// even a failed call says how long the answer it could not take was
-	if((w=mm_copy_to_user(mm,uargs+offsetof(struct ipcbus_call_args,reply_len),&a.reply_len,sizeof(a)-offsetof(struct ipcbus_call_args,reply_len)))&&!r)r=w;
+	w=mm_copy_to_user(mm,uargs+offsetof(struct ipcbus_call_args,reply_len),&a.reply_len,sizeof(a)-offsetof(struct ipcbus_call_args,reply_len));
+	if(spill){
+		if(!r&&!w)(void)ipcbus_conn_give(conn,spill);
+		else ipcbus_conn_drop(conn,spill);
+	}
+	if(w&&!r)r=w;
 	file_unref(bus);
 	return -r;
 }
