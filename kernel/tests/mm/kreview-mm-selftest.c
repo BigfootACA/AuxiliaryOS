@@ -13,6 +13,7 @@
 #include<kernel/mm/memory.h>
 #include<kernel/mm/numa.h>
 #include<kernel/mm/page.h>
+#include<kernel/mm/shmem.h>
 #include<kernel/mm/vma.h>
 #include<kernel/task/syscall.h>
 #include<kernel/task/task.h>
@@ -206,6 +207,48 @@ out:
 	mm_unref(mm);
 }
 
+static void test_get_mempolicy_error_release(void){
+	task*current=task_current();
+	mm_struct*mm=NULL,*saved=NULL;
+	mempolicy_t*policy=mempolicy_create(MPOL_LOCAL,0,NULL);
+	file*fo=NULL;
+	const uintn_t base=0x35000000,target=base+PAGE_SIZE;
+	unsigned before;
+	intn_t result;
+	bool attached=false;
+	if(!check(current!=NULL&&policy!=NULL,
+		"create a task and policy for get_mempolicy cleanup"))goto out;
+	if(!check((mm=mm_new())!=NULL&&
+		!shmem_file_create("get-mempolicy-eof",PAGE_SIZE,FILE_READ|FILE_WRITE,&fo)&&
+		!mm_map_area(mm,base,2*PAGE_SIZE,VM_READ|VM_WRITE,VM_SHARED,fo,0)&&
+		!mempolicy_bind_vma(mm,target,PAGE_SIZE,policy),
+		"map a shared file past EOF and bind a VMA policy"))goto out;
+	file_unref(fo);
+	fo=NULL;
+	saved=current->mm;
+	current->mm=mm_ref(mm);
+	attached=true;
+	before=policy->refs;
+	result=syscall_dispatch(
+		SYS_get_mempolicy,0,0,0,target,MPOL_F_ADDR|MPOL_F_NODE,0
+	);
+	current->mm=saved;
+	mm_unref(mm);
+	attached=false;
+	check(result==-EFAULT,
+		"get_mempolicy rejects a page-node lookup past shared-file EOF");
+	check(policy->refs==before,
+		"get_mempolicy releases its VMA policy after a page-node error");
+out:
+	if(attached){
+		current->mm=saved;
+		mm_unref(mm);
+	}
+	if(fo)file_unref(fo);
+	mempolicy_put(policy);
+	mm_unref(mm);
+}
+
 static int kreview_mm_selftest(void){
 	passed=failed=0;
 	log_info("=== kreview mm regression self test start ===");
@@ -213,6 +256,7 @@ static int kreview_mm_selftest(void){
 	test_clone_registry_publication();
 	test_page_nid_after_unlock();
 	test_get_mempolicy_after_unlock();
+	test_get_mempolicy_error_release();
 	log_info("=== kreview mm regression self test done: %u passed, %u failed ===",passed,failed);
 	return failed?EIO:0;
 }

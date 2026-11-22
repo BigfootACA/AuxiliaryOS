@@ -153,8 +153,12 @@ static intn_t sys_get_mempolicy(
 	}else if(flags&MPOL_F_ADDR){
 		if((result=mempolicy_vma_get(mm,addr,&policy)))return -result;
 		if(flags&MPOL_F_NODE){
-			if((result=mempolicy_page_node(mm,addr))<0)return result;
+			if((result=mempolicy_page_node(mm,addr))<0){
+				result=-result;
+				goto done;
+			}
 			value=result;
+			result=0;
 		}else{
 			value=policy?
 				(int)(policy->mode|(policy->flags&MPOL_USER_NODEMASK_FLAGS)):
