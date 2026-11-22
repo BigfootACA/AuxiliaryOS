@@ -471,7 +471,7 @@ static intn_t sys_mount(
 		file_unref(base);
 		if(r)return -r;
 		if((r=syscall_file_dirfd_base(AT_FDCWD,target_name,&base))!=0){file_unref(device);return -r;}
-		r=syscall_file_open(base,&at,target_name,FILE_PATH|FILE_DIR);
+		r=syscall_file_open(base,&at,target_name,FILE_PATH);
 		file_unref(base);
 		if(r==0)r=filesystem_move(device,at);
 		file_unref(device);
@@ -576,7 +576,7 @@ static intn_t sys_umount2(
 	if(!mm||!target)return -EFAULT;
 	if((r=mm_copy_str_from_user(mm,name,target,sizeof(name)))!=0)return -r;
 	if((r=syscall_file_dirfd_base(AT_FDCWD,name,&base))!=0)return -r;
-	r=syscall_file_open(base,&at,name,FILE_PATH|FILE_DIR|
+	r=syscall_file_open(base,&at,name,FILE_PATH|
 		((flags&UMOUNT_NOFOLLOW)?FILE_NOFOLLOW:0));
 	file_unref(base);
 	if(r!=0)return -r;

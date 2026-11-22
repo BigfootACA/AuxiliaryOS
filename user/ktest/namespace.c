@@ -1393,6 +1393,32 @@ cleanup_dirs:
 	(void)rmdir(source);
 }
 
+static void test_mount_file_alias(void){
+	static const char source[]="/run/nsfile-src";
+	static const char target[]="/run/nsfile-dst";
+	static const char move_source[]="/run/nsfile-move-src";
+	static const char move_target[]="/run/nsfile-move-dst";
+	static const char moved[]="/run/nsfile-moved";
+	int fd;
+	unlink(source);unlink(target);unlink(move_source);unlink(move_target);unlink(moved);
+	if((fd=open(source,O_CREAT|O_WRONLY,0600))>=0)close(fd);
+	if((fd=open(target,O_CREAT|O_WRONLY,0600))>=0)close(fd);
+	if(mount(source,target,NULL,MS_BIND,NULL)==0){
+		check(umount2(target,0)==0,
+			"mnt: unmount a non-directory bind through umount2");
+	}else check(false,"mnt: create a non-directory bind for umount2");
+	if((fd=open(move_source,O_CREAT|O_WRONLY,0600))>=0)close(fd);
+	if((fd=open(move_target,O_CREAT|O_WRONLY,0600))>=0)close(fd);
+	if((fd=open(moved,O_CREAT|O_WRONLY,0600))>=0)close(fd);
+	if(mount(move_source,move_target,NULL,MS_BIND,NULL)==0){
+		check(mount(move_target,moved,NULL,MS_MOVE,NULL)==0,
+			"mnt: move a non-directory bind to another file");
+		(void)umount2(moved,MNT_DETACH);
+	}else check(false,"mnt: create a non-directory bind for moving");
+	unlink(moved);unlink(move_target);unlink(move_source);
+	unlink(target);unlink(source);
+}
+
 static void test_mount_tree(void){
 	static const char src[]="/run/nsrec-src";
 	static const char sub[]="/run/nsrec-src/sub";
@@ -1656,6 +1682,7 @@ void test_namespace(void){
 	test_cgroup_isolation();
 	test_mount_isolation();
 	test_mount_bind();
+	test_mount_file_alias();
 	test_mount_tree();
 	test_mount_move();
 	test_mount_prune();

@@ -1260,6 +1260,10 @@ int filesystem_move(file*source,file*target){
 	}
 	if(unlikely((r=filesystem_mount_path_still_valid(target,target_path,false))!=0))
 		goto done;
+	if((source->type==FILE_FOLDER)!=(target->type==FILE_FOLDER)){
+		r=EINVAL;
+		goto done;
+	}
 	if(!strcmp(source_path,"/")||!strcmp(source_path,target_path)||
 		mount_path_contains(source_path,target_path)||
 		!target->parent||!target->name[0]){
