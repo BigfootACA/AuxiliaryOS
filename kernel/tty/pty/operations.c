@@ -345,6 +345,7 @@ static const file_operations pty_slave_ops={
 	.close=pty_slave_close,
 	.read=pty_slave_read,
 	.write=pty_slave_write,
+	.write_user=pty_slave_write_user,
 	.ioctl=pty_slave_ioctl,
 	.poll=pty_slave_poll,
 	.set_pos=pty_stream_pos,

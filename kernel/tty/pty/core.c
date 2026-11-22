@@ -53,6 +53,7 @@ void pty_pair_defaults(pty_pair*p,unsigned index){
 	p->output_wait=(wait_queue)wait_queue_initiator("pty-output");
 	p->output_space_wait=(wait_queue)wait_queue_initiator("pty-output-space");
 	p->state_wait=(wait_queue)wait_queue_initiator("pty-state");
+	p->output_write_lock=(mutex)mutex_initiator("pty-output-write");
 	p->index=index;
 	p->refs=1;
 	p->master_live=true;
@@ -413,15 +414,15 @@ int pty_slave_read(
 	return 0;
 }
 
-int pty_slave_write(
-	file*fo,const void*buffer,size_t length,size_t*writes,off_t*pos
+static int pty_slave_write_locked(
+	file*fo,const void*buffer,size_t length,size_t*writes
 ){
 	pty_pair*p=fo?fo->private:NULL;
 	const uint8_t*input=buffer;
 	size_t count=0;
 	bool nonblock=fo&&has_bit(fo->flags,FILE_NONBLOCK);
 	task*current=task_current();
-	(void)pos;
+	int r=0;
 	if(unlikely(!p||!writes||(!buffer&&length)))RET(EINVAL);
 	*writes=0;
 	if(!length)return 0;
@@ -434,41 +435,89 @@ int pty_slave_write(
 	}
 	spinlock_unlock(&p->lock);
 	while(count<length){
-		int r;
-		size_t need;
+		size_t produced=0;
 		spinlock_lock(&p->lock);
 		if(!p->master_live){
 			spinlock_unlock(&p->lock);
-			if(count)break;
-			RET(EIO);
+			if(!count)r=EIO;
+			break;
 		}
-		need=input[count]=='\n'&&has_bit(p->termios.c_oflag,OPOST)&&
-			has_bit(p->termios.c_oflag,ONLCR)?2:1;
-		while(PTY_OUTPUT_SIZE-p->output_count<need){
-			if(nonblock){
-				spinlock_unlock(&p->lock);
-				if(count)goto done;
-				RET(EAGAIN);
+		while(count<length){
+			size_t free=PTY_OUTPUT_SIZE-p->output_count;
+			size_t need=input[count]=='\n'&&
+				has_bit(p->termios.c_oflag,OPOST)&&
+				has_bit(p->termios.c_oflag,ONLCR)?2:1;
+
+			if(free<need){
+				if(nonblock){
+					r=EAGAIN;
+					break;
+				}
+				r=sched_handoff_wait(
+					&p->output_space_wait,&p->lock,NULL,0
+				);
+				if(r)break;
+				if(!p->master_live){
+					r=EIO;
+					break;
+				}
+				continue;
 			}
-			if((r=sched_handoff_wait(
-				&p->output_space_wait,&p->lock,NULL,0
-			))!=0){
-				spinlock_unlock(&p->lock);
-				if(count)goto done;
-				return r;
-			}
-			if(!p->master_live){
-				spinlock_unlock(&p->lock);
-				if(count)goto done;
-				RET(EIO);
-			}
+			if(need==2)pty_output_put(p,'\r');
+			pty_output_put(p,input[count++]);
+			produced+=need;
 		}
-		if(need==2)pty_output_put(p,'\r');
-		pty_output_put(p,input[count++]);
 		spinlock_unlock(&p->lock);
-		wait_queue_wake_all(&p->output_wait);
+		if(produced)wait_queue_wake_all(&p->output_wait);
+		if(r)break;
 	}
-done:
 	*writes=count;
-	return 0;
+	if(count&&r)r=0;
+	return r;
+}
+
+int pty_slave_write(
+	file*fo,const void*buffer,size_t length,size_t*writes,off_t*pos
+){
+	pty_pair*p=fo?fo->private:NULL;
+	int r;
+	(void)pos;
+	if(unlikely(!p))RET(EINVAL);
+	if(writes)*writes=0;
+	if(has_bit(fo->flags,FILE_NONBLOCK)){
+		if((r=mutex_trylock(&p->output_write_lock))!=0)RET(EAGAIN);
+	}else if((r=mutex_lock(&p->output_write_lock))!=0)return r;
+	r=pty_slave_write_locked(fo,buffer,length,writes);
+	mutex_unlock(&p->output_write_lock);
+	return r;
+}
+
+int pty_slave_write_user(
+	file*fo,mm_struct*mm,uintn_t buffer,size_t length,size_t*writes
+){
+	pty_pair*p=fo?fo->private:NULL;
+	uint8_t chunk[512];
+	size_t done=0;
+	int r=0;
+	if(unlikely(!p||!mm||!writes))RET(EINVAL);
+	*writes=0;
+	if(!length)return 0;
+	if(has_bit(fo->flags,FILE_NONBLOCK)){
+		if((r=mutex_trylock(&p->output_write_lock))!=0)RET(EAGAIN);
+	}else if((r=mutex_lock(&p->output_write_lock))!=0)return r;
+	while(done<length){
+		size_t want=MIN(length-done,sizeof(chunk)),put=0;
+
+		if(mm_copy_from_user(mm,chunk,buffer+done,want)!=0){
+			r=EFAULT;
+			break;
+		}
+		r=pty_slave_write_locked(fo,chunk,want,&put);
+		done+=put;
+		if(r||put<want)break;
+	}
+	mutex_unlock(&p->output_write_lock);
+	*writes=done;
+	if(done&&r)r=0;
+	return r;
 }

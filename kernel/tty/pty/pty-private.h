@@ -7,6 +7,7 @@
 #include<termios.h>
 #include<list.h>
 #include<kernel/core/spinlock.h>
+#include<kernel/task/sync.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/mm/vma.h>
 #include<kernel/task/poll.h>
@@ -33,6 +34,7 @@ typedef struct pty_pair{
 	wait_queue output_wait;
 	wait_queue output_space_wait;
 	wait_queue state_wait;
+	mutex output_write_lock;
 	struct termios termios;
 	struct winsize winsize;
 	unsigned index;
@@ -76,6 +78,9 @@ extern int pty_slave_read(
 );
 extern int pty_slave_write(
 	file*fo,const void*buffer,size_t length,size_t*writes,off_t*pos
+);
+extern int pty_slave_write_user(
+	file*fo,mm_struct*mm,uintn_t buffer,size_t length,size_t*writes
 );
 extern int pty_master_ioctl(file*fo,uint64_t action,uint64_t value,mm_struct*mm,intn_t*result);
 extern int pty_slave_ioctl(file*fo,uint64_t action,uint64_t value,mm_struct*mm,intn_t*result);

@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LGPL-3.0-or-later
+"""Measure large shell-v2 PTY output through the QEMU ADB transport."""
+
+import argparse
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shlex
+import socket
+import struct
+import tempfile
+import time
+
+HERE = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location(
+    "adb_forward", HERE / "test-adb-forward.py")
+adb_forward = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(adb_forward)
+Forward = adb_forward.Forward
+Guest = adb_forward.Guest
+Host = adb_forward.Host
+Wait = adb_forward.Wait
+CLSE = adb_forward.CLSE
+WRTE = adb_forward.WRTE
+
+
+def free_port():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def counter_snapshot(guest):
+    try:
+        text = guest.command("busctl --json get /kernel/usb/gadget/adb Counters")
+    except RuntimeError as error:
+        return {"error": str(error)}
+    for line in reversed(text.splitlines()):
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                value = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(value, dict):
+                return value
+    return {"error": "ADB counter property returned no JSON"}
+
+
+def drain_shell(forward, wait):
+    received = 0
+    frames = 0
+    stderr = 0
+    exit_status = None
+    digest = hashlib.sha256()
+    shell_stream = bytearray()
+    started = time.monotonic()
+    while True:
+        command, arg0, arg1, payload = forward.receive(wait)
+        if command == WRTE:
+            forward.ack(command, arg0, arg1, wait)
+            frames += 1
+            shell_stream.extend(payload)
+            while len(shell_stream) >= 5:
+                channel = shell_stream[0]
+                length = struct.unpack_from("<I", shell_stream, 1)[0]
+                if len(shell_stream) < 5 + length:
+                    break
+                data = bytes(shell_stream[5:5 + length])
+                del shell_stream[:5 + length]
+                if channel == 1:
+                    digest.update(data)
+                    received += len(data)
+                elif channel == 2:
+                    stderr += len(data)
+                elif channel == 3:
+                    if len(data) != 1:
+                        raise AssertionError(
+                            f"invalid shell-v2 exit payload: {data!r}")
+                    exit_status = data[0]
+                else:
+                    raise AssertionError(
+                        f"unexpected shell-v2 channel {channel}")
+            continue
+        if command == CLSE:
+            forward.send(CLSE, forward.local, forward.device, wait=wait)
+            break
+        raise AssertionError(f"unexpected ADB command 0x{command:08x}")
+    if shell_stream:
+        raise AssertionError(f"truncated shell-v2 stream: {len(shell_stream)} bytes")
+    elapsed = time.monotonic() - started
+    return {
+        "bytes": received,
+        "frames": frames,
+        "stderr_bytes": stderr,
+        "exit": exit_status,
+        "seconds": elapsed,
+        "rate_mib_s": received / elapsed / (1024 * 1024) if elapsed else 0,
+        "sha256": digest.hexdigest(),
+    }
+
+
+def run(args):
+    build = args.build.resolve()
+    tempfile.tempdir = str(build)
+    output = Path(tempfile.mkdtemp(prefix="adb-pty-bulk-", dir=build))
+    port = free_port()
+    extra = ("-nic", "none", "-netdev",
+             f"user,id=adb,hostfwd=tcp:127.0.0.1:{port}-:5555",
+             "-device", "virtio-net-pci,netdev=adb")
+    guest = Guest.__new__(Guest)
+    forward = None
+    try:
+        guest.__init__(build, output, qemu_args=extra,
+                       cmdline="loglevel=6 usb_gadget_functions=adb",
+                       initrd="test-initramfs.cpio")
+        cmdline = guest.command("cat /proc/cmdline").split()
+        assert [word for word in cmdline
+                if word.startswith("usb_gadget_functions=")] == [
+                    "usb_gadget_functions=adb"]
+        guest.command("ifconfig eth0 10.0.2.15 netmask 255.255.255.0 up")
+        guest.tcp("TcpStart", {"interface": "eth0", "port": 5555})
+        host = Host(output, "pty-host")
+        key = host.public.decode()
+        guest.command("mkdir -p /etc/adb; : >/etc/adb/adb_keys")
+        for offset in range(0, len(key), 64):
+            chunk = shlex.quote(key[offset:offset + 64])
+            guest.command(f"printf '%s' {chunk} >>/etc/adb/adb_keys")
+        guest.command("printf '\\n' >>/etc/adb/adb_keys; chmod 600 /etc/adb/adb_keys")
+        before = counter_snapshot(guest)
+        forward = Forward(host, port, guest)
+        command = f"head -c {args.bytes} /dev/zero"
+        forward.open("shell,v2,pty:" + command)
+        result = drain_shell(forward, Wait("ADB PTY bulk output", args.timeout))
+        after = counter_snapshot(guest)
+        result.update({"command": command, "before": before, "after": after,
+                       "bytes_requested": args.bytes})
+        print(json.dumps(result, sort_keys=True), flush=True)
+        assert result["bytes"] == args.bytes, result
+        assert result["exit"] == 0, result
+    finally:
+        if forward is not None:
+            forward.stream.close()
+        guest.close()
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--build", type=Path,
+                        default=Path(os.environ.get("O", "build-codex")))
+    parser.add_argument("--bytes", type=int, default=8 * 1024 * 1024)
+    parser.add_argument("--timeout", type=float, default=30)
+    args = parser.parse_args()
+    if args.bytes <= 0 or args.timeout <= 0:
+        parser.error("--bytes and --timeout must be positive")
+    run(args)
+
+
+if __name__ == "__main__":
+    main()
