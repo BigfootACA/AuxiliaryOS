@@ -52,6 +52,20 @@ call("partmgr.gpt.set-name", mgr, 0, "discarded")
 call("partmgr.rollback", mgr)
 assert(call("partmgr.list", mgr)[1].name == "data")
 call("close", mgr)
+for _, slot in ipairs({"a", "b"}) do
+    local path = "/tmp/script-partmgr-target-" .. slot
+    disk = call("file.open", path, "w")
+    call("file.write", disk, call("buffer", string.rep("\0", 262144)))
+    call("close", disk)
+    local target = call("partmgr.open", path)
+    call("partmgr.gpt.create", target, "10000000-0000-0000-0000-000000000001")
+    call("partmgr.gpt.alignment", target, 4096)
+    call("partmgr.gpt.new", target, 0, {first_lba=64,last_lba=127,name="boot_" .. slot,
+        type_guid="0fc63daf-8483-4772-8e79-3d69d8477de4",
+        unique_guid="10000000-0000-0000-0000-000000000003"})
+    fails(function() call("partmgr.commit", target) end)
+    call("close", target)
+end
 local process = call("process.spawn", {"/bin/sh","-c","exit 7"})
 assert(call("process.wait", process) == 7)
 fails(function() call("process.wait", process) end)

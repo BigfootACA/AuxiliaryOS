@@ -53,6 +53,19 @@ call("partmgr.gpt.set-name", mgr, 0, "discarded");
 call("partmgr.rollback", mgr);
 check(call("partmgr.list", mgr)[0].name === "data");
 call("close", mgr);
+for (const slot of ["a", "b"]) {
+    disk = call("file.open", "/tmp/script-partmgr-target-" + slot, "w");
+    call("file.write", disk, call("buffer", "\0".repeat(262144)));
+    call("close", disk);
+    let target = call("partmgr.open", "/tmp/script-partmgr-target-" + slot);
+    call("partmgr.gpt.create", target, "10000000-0000-0000-0000-000000000001");
+    call("partmgr.gpt.alignment", target, 4096);
+    call("partmgr.gpt.new", target, 0, {first_lba:64,last_lba:127,name:"boot_" + slot,
+        type_guid:"0fc63daf-8483-4772-8e79-3d69d8477de4",
+        unique_guid:"10000000-0000-0000-0000-000000000003"});
+    fails(() => call("partmgr.commit", target));
+    call("close", target);
+}
 const process = call("process.spawn", ["/bin/sh", "-c", "exit 7"]);
 check(call("process.wait", process) === 7);
 fails(() => call("process.wait", process));

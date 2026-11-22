@@ -275,9 +275,10 @@ static int manager_check_entry(const gpt_entry *entry,
 	if(type==INSTALL_PARTITION_INSTALL_TARGET||unique==INSTALL_PARTITION_INSTALL_TARGET){
 		size_t end=length;
 		while(end&&strchr(" \t\r\n",entry->name[end-1]))end--;
+		if(!authorization||!authorization->verified||
+		   !install_protected_partition_authorized(entry->name,end,authorization))return EPERM;
 		int slot=install_protected_partition_slot(entry->name,end);
-		if(!install_protected_partition_authorized(entry->name,length,authorization)||
-		   (slot>=0&&(authorization->active_slot<0||authorization->active_slot==slot)))return EPERM;
+		if(slot>=0&&(authorization->active_slot<0||authorization->active_slot==slot))return EPERM;
 	}
 	return 0;
 }
@@ -285,6 +286,13 @@ static int manager_check_entry(const gpt_entry *entry,
 static int manager_check_change(const gpt_entry *before,const gpt_entry *after,void *data){
 	int error=manager_check_entry(before,data);
 	return error?error:manager_check_entry(after,data);
+}
+
+static int manager_check_gpt(struct partmgr_manager *manager,
+	const install_partition_authorization *authorization){
+	if(!manager||!manager->gpt)return EINVAL;
+	return gpt_foreach_change(manager->gpt,manager_check_change,
+		(void *)authorization);
 }
 
 static int manager_active_slot(void){
@@ -318,7 +326,7 @@ static int manager_commit(struct partmgr_manager *manager,
 			live_authorization.active_slot=manager_active_slot();
 			authorization=&live_authorization;
 		}
-		error=gpt_foreach_change(manager->gpt,manager_check_change,(void *)authorization);
+		error=manager_check_gpt(manager,authorization);
 		if(error)goto out;
 		if(dry){error=gpt_check_commit(manager->gpt)<0?errno:0;goto out;}
 		if(gpt_commit(manager->gpt)<0){error=errno;goto out;}

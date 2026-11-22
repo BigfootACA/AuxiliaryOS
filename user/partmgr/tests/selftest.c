@@ -153,6 +153,60 @@ out:
 	unlink(path);
 }
 
+static void unauthorized_commit_test(void){
+	const char*path="/tmp/partmgr-unauthorized.img";
+	const char*disk="11223344-5566-7788-99aa-bbccddeeff00";
+	const char*type="0fc63daf-8483-4772-8e79-3d69d8477de4";
+	const char*unique="00112233-4455-6677-8899-aabbccddeeff";
+	const char*targets[]={"boot_a","boot_b"};
+	static uint8_t before[512],after[512];
+	static const uint8_t disk_guid[16]={1};
+	struct partmgr_manager*manager=NULL;
+	int fd;
+	for(size_t i=0;i<sizeof(targets)/sizeof(*targets);i++){
+		fd=open(path,O_CREAT|O_TRUNC|O_RDWR,0600);
+		check(fd>=0&&!ftruncate(fd,16*1024*1024),
+			"create an unauthorized target fixture");
+		if(fd<0)return;
+		close(fd);
+		check(!partmgr_manager_open(path,NULL,&manager)&&
+			!partmgr_manager_create_gpt(manager,disk_guid),
+			"stage a GPT for unauthorized commit");
+		if(manager){
+			gpt_entry entry={.first_lba=2048,.last_lba=4095};
+			install_protected_partition_guid_parse(type,entry.type);
+			install_protected_partition_guid_parse(unique,entry.guid);
+			strcpy(entry.name,targets[i]);
+			check(!gpt_set_entry(partmgr_manager_gpt(manager),0,&entry)&&
+				partmgr_manager_commit(manager)==EPERM,
+				"manager commit rejects an unauthenticated _a/_b install target");
+		partmgr_manager_close(manager);
+			manager=NULL;
+		}
+	}
+	for(size_t i=0;i<sizeof(targets)/sizeof(*targets);i++){
+		fd=open(path,O_CREAT|O_TRUNC|O_RDWR,0600);
+		check(fd>=0&&!ftruncate(fd,16*1024*1024),
+			"create a CLI unauthorized target fixture");
+		if(fd<0)continue;
+		close(fd);
+		fd=open(path,O_RDONLY);
+		check(fd>=0&&pread(fd,before,sizeof(before),0)==sizeof(before),
+			"snapshot the unauthorized target before CLI commit");
+		if(fd>=0)close(fd);
+		check(run_cli((char*[]){"partmgr",(char*)path,"--create",(char*)disk,
+			"--new","0","2048","4095",(char*)type,(char*)unique,
+			(char*)targets[i],NULL})!=0,
+			"CLI commit rejects an unauthenticated _a/_b install target");
+		fd=open(path,O_RDONLY);
+		check(fd>=0&&pread(fd,after,sizeof(after),0)==sizeof(after)&&
+			!memcmp(before,after,sizeof(before)),
+			"CLI rejection leaves the disk unchanged");
+		if(fd>=0)close(fd);
+	}
+	unlink(path);
+}
+
 static void cli_test(void){
 	const char*path="/tmp/partmgr-cli.img";
 	const char*disk="11223344-5566-7788-99aa-bbccddeeff00";
@@ -211,6 +265,7 @@ int main(void){
 	unsigned first=live_mbr("/dev/vda"),second=live_mbr("/dev/vdb");
 	check(first&&second&&first!=second,"exercise both live logical sector sizes");
 	policy_test();
+	unauthorized_commit_test();
 	cli_test();
 	printf("partmgr selftest: %u passed, %u failed\n",passed,failed);
 	fflush(stdout);
