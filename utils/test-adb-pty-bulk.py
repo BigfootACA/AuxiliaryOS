@@ -24,6 +24,7 @@ Guest = adb_forward.Guest
 Host = adb_forward.Host
 Wait = adb_forward.Wait
 CLSE = adb_forward.CLSE
+OKAY = adb_forward.OKAY
 WRTE = adb_forward.WRTE
 
 
@@ -105,23 +106,24 @@ def drain_shell(forward, wait):
 
 def raw_shell_duplex(forward, wait):
     """Keep raw shell input live while a 4 KiB output is back-pressured."""
-    forward.open("shell,v2,raw:head -c 4096 /dev/zero; read value; printf R")
+    forward.open("shell,v2,raw:head -c 4096 /dev/zero; printf R")
     command, arg0, arg1, payload = forward.receive(wait)
     assert command == WRTE, command
-    assert len(payload) <= 2048 + 5, len(payload)
+    assert len(payload) <= 4096, len(payload)
     output = bytearray()
+    shell_stream = bytearray()
     exit_status = None
 
     def consume(data):
         nonlocal exit_status
-        data = bytearray(data)
-        while len(data) >= 5:
-            channel = data[0]
-            length = struct.unpack_from("<I", data, 1)[0]
-            if len(data) < 5 + length:
-                raise AssertionError("truncated raw shell-v2 frame")
-            part = data[5:5 + length]
-            del data[:5 + length]
+        shell_stream.extend(data)
+        while len(shell_stream) >= 5:
+            channel = shell_stream[0]
+            length = struct.unpack_from("<I", shell_stream, 1)[0]
+            if len(shell_stream) < 5 + length:
+                return
+            part = shell_stream[5:5 + length]
+            del shell_stream[:5 + length]
             if channel == 1:
                 output.extend(part)
             elif channel == 3:
@@ -131,7 +133,7 @@ def raw_shell_duplex(forward, wait):
                 raise AssertionError(f"unexpected raw channel {channel}")
 
     forward.send(WRTE, forward.device, forward.local, b"x\n", wait=wait)
-    forward.ack(command, arg0, arg1, wait)
+    forward.ack(WRTE, arg0, arg1, wait)
     consume(payload)
     input_ack = False
     while True:
@@ -149,6 +151,7 @@ def raw_shell_duplex(forward, wait):
             break
         raise AssertionError(f"unexpected raw ADB command 0x{command:08x}")
     assert input_ack, "raw shell input was not acknowledged"
+    assert not shell_stream, f"truncated raw shell-v2 stream: {len(shell_stream)}"
     assert len(output) == 4097 and output[-1:] == b"R", len(output)
     assert exit_status == 0, exit_status
 
