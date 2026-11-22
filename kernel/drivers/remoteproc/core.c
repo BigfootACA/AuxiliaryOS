@@ -805,13 +805,13 @@ static int remoteproc_autoboot(void*argument){
 	device_trace_probe(rproc->dev,"remoteproc-wait-root");
 	int r=firmware_root_wait();
 	if(!r)r=remoteproc_boot_attempt(rproc,&reported);
-	if(r==EPROBE_DEFER){
+	if(r==EPROBE_DEFER&&!reported){
 		device_trace_probe(rproc->dev,"remoteproc-wait-storage");
 		r=firmware_storage_wait();
 		if(!r)r=remoteproc_boot_attempt(rproc,&reported);
 	}
 	if(!r)dev_info(rproc->dev,"remote processor %s is running",rproc->name);
-	else if (r == EPROBE_DEFER) {
+	else if(r==EPROBE_DEFER&&!reported){
 		r = ENODEV;
 		remoteproc_set_result(rproc, REMOTEPROC_FAILED, r);
 		if(mutex_lock(&rproc->operation_lock)==0){
