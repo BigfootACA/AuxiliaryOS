@@ -634,7 +634,6 @@ int mm_copy_str_from_user(mm_struct*mm,char*dst,uintn_t src,size_t len){
 			if(unlikely(mm_copy_from_user(mm,dst+i,src+i,1)!=0))RET(EFAULT);
 			if(!dst[i])return 0;
 		}
-		dst[len-1]=0;
 		RET(ENAMETOOLONG);
 	}
 	while(done<len){
@@ -662,7 +661,6 @@ int mm_copy_str_from_user(mm_struct*mm,char*dst,uintn_t src,size_t len){
 		if(nul)return 0;
 		done+=n;
 	}
-	dst[len-1]=0;
 	RET(ENAMETOOLONG);
 }
 

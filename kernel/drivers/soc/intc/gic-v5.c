@@ -229,12 +229,31 @@ static const irq_domain_ops gicv5_domain_ops={
 };
 #endif
 
+#if defined(__aarch64__)
+static int gicv5_domain_rollback(gic_v5*gic,int error){
+	int r;
+	if(!gic->domain)return error;
+	r=irq_domain_close(gic->domain);
+	if(r)return r;
+	r=irq_domain_dispose_mappings(gic->domain);
+	if(r)return r;
+	r=irq_domain_remove(gic->domain);
+	if(r)return r;
+	gic->domain=NULL;
+	return error;
+}
+#endif
+
 static int gicv5_probe(device*dev){
 	gic_v5*gic;
 	int r;
 	if(unlikely(!dev||!(gic=dev->data)))return EINVAL;
 #if defined(__aarch64__)
 	if(!gicv5_has_cpuif())return ENOTSUP;
+	if(gic->domain){
+		if(gic->domain==irq_get_primary_domain())return 0;
+		if((r=gicv5_domain_rollback(gic,0))!=0)return r;
+	}
 	gic->chip=(irq_chip){
 		.name="gic-v5",
 		.data=gic,
@@ -253,7 +272,11 @@ static int gicv5_probe(device*dev){
 		&gicv5_domain_ops,gic,NULL,IRQ_DOMAIN_IDENTITY
 	);
 	if(!gic->domain)return errno?:ENOMEM;
-	if((r=irq_set_primary_domain(gic->domain))!=0)return r;
+	if((r=irq_set_primary_domain(gic->domain))!=0){
+		int cleanup=gicv5_domain_rollback(gic,r);
+		if(gic->domain)dev->remove_pending=true;
+		return cleanup;
+	}
 	irq_init_cpu();
 	dev_info(dev,"ARM GICv5 CPU interface enabled");
 	return 0;
@@ -262,6 +285,16 @@ static int gicv5_probe(device*dev){
 	return ENOTSUP;
 #endif
 }
+
+#if defined(__aarch64__)
+static int gicv5_remove(device*dev){
+	gic_v5*gic;
+	if(unlikely(!dev||!(gic=dev->data)))return EINVAL;
+	if(!gic->domain)return 0;
+	if(gic->domain==irq_get_primary_domain())return EBUSY;
+	return gicv5_domain_rollback(gic,0);
+}
+#endif
 
 static const char gic_v5_name[]="ARM GICv5";
 static const of_match gic_v5_of_match[]={
@@ -275,11 +308,33 @@ static driver gic_v5_driver={
 	.type=DRIVER_INTC,
 	.data_size=sizeof(gic_v5),
 	.probe=gicv5_probe,
+	#if defined(__aarch64__)
+	.remove=gicv5_remove,
+	#endif
 	.of=(of_match*)gic_v5_of_match,
 	.features={
 		.early=true,
 		.translatable=true,
 	},
 };
+
+#ifdef CONFIG_FULL_SELFTEST
+#if defined(__aarch64__)
+extern int gicv5_test_rollback_domain(irq_domain*domain,bool*cleared);
+int gicv5_test_rollback_domain(irq_domain*domain,bool*cleared){
+	gic_v5 gic={.domain=domain};
+	int r=gicv5_domain_rollback(&gic,EBUSY);
+	if(cleared)*cleared=gic.domain==NULL;
+	return r;
+}
+#else
+extern int gicv5_test_rollback_domain(irq_domain*domain,bool*cleared);
+int gicv5_test_rollback_domain(irq_domain*domain,bool*cleared){
+	(void)domain;
+	if(cleared)*cleared=false;
+	return ENOTSUP;
+}
+#endif
+#endif
 
 REGISTER_DRIVER(gic_v5_driver);

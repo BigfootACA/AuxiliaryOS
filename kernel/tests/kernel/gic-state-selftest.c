@@ -1,6 +1,13 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include "../../drivers/soc/intc/gic-v3/gic-v3-internal.h"
 #include<kernel/tests/selftest.h>
+#include<kernel/core/driver.h>
+#include<kernel/core/irq.h>
+#include"../../drivers/soc/intc/gic-v5.h"
+
+#if defined(__aarch64__)
+extern int gicv5_test_rollback_domain(irq_domain*domain,bool*cleared);
+#endif
 
 #if defined(__aarch64__)
 static int gic_state_selftest(void){
@@ -66,6 +73,32 @@ static int gic_state_selftest(void){
 	#undef check
 	return failed?EIO:0;
 }
+
+static int gicv5_domain_cleanup_selftest(void){
+	static irq_chip chip={.name="gicv5-cleanup-selftest"};
+	static uint64_t tree_token;
+	irq_domain*domain=irq_domain_create("gicv5-cleanup-selftest",&tree_token,773,128,&chip,NULL,NULL,NULL,0);
+	if(!domain)return errno?:ENOMEM;
+	unsigned irq=IRQ_SPURIOUS;
+	bool cleared=false;
+	int r=irq_domain_create_mapping(domain,127,IRQ_TYPE_LEVEL_HIGH,&irq);
+	log_info("gicv5 cleanup fixture: create=%d irq=%u domain=%p",r,irq,domain);
+	if(r){
+		int setup_error=r;
+		r=gicv5_test_rollback_domain(domain,&cleared);
+		return r==EBUSY&&cleared?setup_error:EIO;
+	}
+	r=gicv5_test_rollback_domain(domain,&cleared);
+	log_info("gicv5 cleanup fixture: rollback=%d cleared=%d map=%u find=%p",r,cleared,
+		irq_find_mapping(domain,127),irq_domain_find(&tree_token,773));
+	if(r!=EBUSY||!cleared||
+		irq_find_mapping(domain,127)!=IRQ_SPURIOUS||
+		irq_domain_find(&tree_token,773)!=NULL)return EIO;
+	return 0;
+}
+
+REGISTER_DRIVER_SELFTEST(gicv5_domain_cleanup,"gicv5-domain-cleanup",
+	"GICv5 domain failure cleanup",gicv5_domain_cleanup_selftest,SELFTEST_DEFAULT);
 
 REGISTER_DRIVER_SELFTEST(gic_state,"gic-state","GIC state self test",gic_state_selftest,SELFTEST_DEFAULT);
 
