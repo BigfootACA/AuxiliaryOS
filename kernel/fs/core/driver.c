@@ -700,21 +700,27 @@ static bool mount_has_descendant_locked(mnt_namespace*ns,mount_entry*entry){
 }
 
 bool filesystem_has_mount_below(file*fo){
-	mnt_namespace*ns;
+	mnt_namespace**namespaces=NULL;
+	size_t count=0;
 	char path[FILE_PATH_MAX];
 	bool found=false;
 	if(!fo)return false;
-	if(!file_get_path(fo,path,sizeof(path))||!(ns=mnt_ns_current()))return true;
+	if(!file_get_path(fo,path,sizeof(path)))return true;
+	if(mnt_ns_snapshot(&namespaces,&count)!=0)return true;
 	spinlock_lock(&mount_lock);
-	for(list*l=list_first(ns->mounts);l;l=list_next(l)){
-		mount_entry*entry=container_of(l,mount_entry,list);
-		if(mount_path_contains(path,entry->path)){
-			found=true;
-			break;
+	for(size_t index=0;index<count&&!found;index++){
+		mnt_namespace*ns=namespaces[index];
+		for(list*l=list_first(ns->mounts);l;l=list_next(l)){
+			mount_entry*entry=container_of(l,mount_entry,list);
+			if(mount_path_contains(path,entry->path)){
+				found=true;
+				break;
+			}
 		}
 	}
 	spinlock_unlock(&mount_lock);
-	ns_put(&ns->ns);
+	for(size_t index=0;index<count;index++)ns_put(&namespaces[index]->ns);
+	free(namespaces);
 	return found;
 }
 

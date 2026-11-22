@@ -1033,6 +1033,8 @@ static void test_mount_isolation(void){
 		"mnt: child clones the parent mount table");
 	check(access(hidden,F_OK)<0&&errno==ENOENT,
 		"mnt: a child mount stays out of the parent namespace");
+	check(rmdir(private)<0&&errno==EBUSY,
+		"mnt: mountpoint removal checks every namespace");
 	if(pid>0)(void)write_pipe(back[1],'r');
 	close(back[1]);close(sync[0]);
 	check(pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&
