@@ -267,6 +267,9 @@ static void setup(void){
 	if(stat("/tmp",&st)<0)(void)mkdir("/tmp",01777);
 	if(!stat("/tmp",&st)&&S_ISDIR(st.st_mode)&&(st.st_mode&07777)!=01777)(void)chmod("/tmp",01777);
 	(void)mkdir_p(ESYSMGR_CGROUP,0755);
+	/* PID 1 is the trusted manager identity used by delegated brokers. */
+	(void)mkdir_p(ESYSMGR_CGROUP "/esysmgr",0755);
+	(void)write_text(ESYSMGR_CGROUP "/esysmgr/cgroup.procs","0");
 	// Ctrl-Alt-Del is a signal to us, not a reset
 	(void)reboot(RB_DISABLE_CAD);
 	set_hostname();

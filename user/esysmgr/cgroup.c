@@ -123,12 +123,16 @@ int cgroup_join(cgroup_watch*cg,pid_t pid){
 	char path[CGROUP_PATH_MAX+32],text[32];
 	int error;
 	if(!cg)return ESRCH;
-	if(pid<=0)return EINVAL;
+	if(pid<0)return EINVAL;
 	snprintf(path,sizeof(path),"%s/cgroup.procs",cg->path);
 	snprintf(text,sizeof(text),"%d",(int)pid);
 	error=write_text(path,text);
 	if(!error)cg->populated=true;
 	return error;
+}
+
+void cgroup_note_populated(cgroup_watch*cg){
+	if(cg)cg->populated=true;
 }
 
 size_t cgroup_pids(cgroup_watch*cg,pid_t*out,size_t cap){

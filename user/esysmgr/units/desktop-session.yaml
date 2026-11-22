@@ -32,8 +32,68 @@ service:
   security:
     role: service
     grants: [accessibility, app-events]
+  no-new-privileges: true
+  capabilities: []
+  bus-own:
+    - /desktop/session
+    - /system/desktop-session
+  delegated-roles:
+    - name: wm
+      type: component
+      executable: /bin/window-manager
+      component: wm
+      uid: "951"
+      gid: "951"
+      groups: ["989"]
+      capabilities: []
+    - name: shell
+      type: component
+      executable: /bin/desktop-shell
+      component: shell
+      uid: "952"
+      gid: "952"
+      groups: ["989"]
+      capabilities: []
+    - name: notification
+      type: component
+      executable: /bin/notificationd
+      component: notification
+      uid: "953"
+      gid: "953"
+      groups: ["989"]
+      capabilities: []
+    - name: assistive
+      type: component
+      executable: /bin/assistive
+      component: assistive
+      uid: "954"
+      gid: "954"
+      groups: ["989"]
+      capabilities: []
+    - name: imaged
+      type: component
+      executable: /bin/imaged
+      component: imaged
+      uid: "955"
+      gid: "955"
+      groups: ["989"]
+      capabilities: []
+    - name: bootmenu
+      type: component
+      executable: /bin/bootmenu
+      component: bootmenu
+      uid: "956"
+      gid: "956"
+      groups: ["989"]
+      capabilities: []
+    - name: app
+      type: app
+      executable: /bin/pkgd
+      component: apps
+      capabilities: []
   console: log
   actions:
     start:
       command: /bin/desktopd desktop-session --bootmenu
-      user: root
+      user: "950"
+      group: "989"

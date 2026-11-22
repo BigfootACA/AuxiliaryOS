@@ -38,6 +38,7 @@
  */
 #include<errno.h>
 #include<fcntl.h>
+#include<limits.h>
 #include<poll.h>
 #include<signal.h>
 #include<stdio.h>
@@ -50,7 +51,7 @@
 #include<sys/resource.h>
 #include<sys/stat.h>
 #include<sys/wait.h>
-#include<unistd.h>
+#include<ipcbus.h>
 #include<ipcbus-value.h>
 #include"esysmgr.h"
 
@@ -108,6 +109,18 @@ typedef struct svc_action{
 
 #define LIMITS_MAX 16
 
+typedef struct delegated_role{
+	char*name;
+	char*path;
+	char*component;
+	uid_t uid;
+	gid_t gid;
+	gid_t groups[32];
+	size_t group_count;
+	uint64_t capabilities;
+	bool app;
+}delegated_role;
+
 typedef struct service{
 	svc_mode mode;
 	bool role_service;
@@ -149,6 +162,8 @@ typedef struct service{
 	uint64_t lease_bus;
 	/* The authenticated client bus that keeps this bound service alive. */
 	uint64_t client_bus;
+	delegated_role*delegated_roles;
+	size_t delegated_role_count;
 	svc_action*actions[ST_COUNT];
 
 	// what it is doing
@@ -225,6 +240,13 @@ static void action_free(svc_action*a){
 
 static void service_free(unit*u){
 	service*s=SVC(u);
+	if(s){
+		for(size_t i=0;i<s->delegated_role_count;i++){
+			free(s->delegated_roles[i].name);
+			free(s->delegated_roles[i].path);
+			free(s->delegated_roles[i].component);
+		}
+	}
 	if(!s)return;
 	// down by now, its timers cancelled when it stopped; never left to fire on what is freed
 	timer_cancel(&s->kill_timer);
@@ -240,6 +262,7 @@ static void service_free(unit*u){
 	free(s->workdir);
 	strv_free(s->bus_activate);
 	strv_free(s->bus_own);
+	free(s->delegated_roles);
 	free(s);
 	u->data=NULL;
 }
@@ -443,6 +466,106 @@ static int parse_lease_allow(unit*u,service*s,const cfg*c,char*error,size_t len)
 	return 0;
 }
 
+static bool delegated_identifier(const char*name){
+	if(!name||!*name||strlen(name)>=64)return false;
+	for(const char*at=name;*at;at++)
+		if(!((*at>='a'&&*at<='z')||(*at>='0'&&*at<='9')||*at=='-'||*at=='_'||*at=='.'))return false;
+	return true;
+}
+
+static int delegated_capabilities(unit*u,const cfg*c,uint64_t*out,
+	char*error,size_t len){
+	char**names;
+	*out=0;
+	if(!c)return 0;
+	if(!(names=cfg_strings(c)))FAIL("%s: delegated role capabilities is a list",u->name);
+	for(size_t i=0;names[i];i++){
+		size_t j;
+		for(j=0;j<sizeof(capability_names)/sizeof(*capability_names);j++)
+			if(!strcmp(names[i],capability_names[j].name))break;
+		if(j==sizeof(capability_names)/sizeof(*capability_names)){
+			char unknown[64];
+			strlcpy(unknown,names[i],sizeof(unknown));
+			strv_free(names);
+			FAIL("%s: delegated role has no capability %s",u->name,unknown);
+		}
+		*out|=1ULL<<capability_names[j].number;
+	}
+	strv_free(names);
+	return 0;
+}
+
+static int parse_delegated_roles(unit*u,service*s,const cfg*c,char*error,
+	size_t len){
+	if(!c||c->kind!=CFG_LIST||!c->count||c->count>32)
+		FAIL("%s: delegated-roles is a nonempty list",u->name);
+	s->delegated_roles=calloc(c->count,sizeof(*s->delegated_roles));
+	if(!s->delegated_roles)return ENOMEM;
+	s->delegated_role_count=c->count;
+	for(size_t i=0;i<c->count;i++){
+		const cfg*item=c->items[i];
+		const char*name,*type,*path,*component,*user,*group;
+		char**group_names;
+		const cfg*groups_cfg;
+		delegated_role*r=&s->delegated_roles[i];
+		uid_t uid=0;
+		gid_t gid=0;
+		if(item->kind!=CFG_MAP)FAIL("%s: delegated role is a map",u->name);
+		for(size_t j=0;j<item->count;j++)
+			if(strcmp(item->keys[j],"name")&&strcmp(item->keys[j],"type")&&
+				strcmp(item->keys[j],"executable")&&strcmp(item->keys[j],"component")&&
+				strcmp(item->keys[j],"uid")&&strcmp(item->keys[j],"gid")&&
+				strcmp(item->keys[j],"capabilities")&&strcmp(item->keys[j],"groups"))
+				FAIL("%s: delegated role has no %s",u->name,item->keys[j]);
+		name=cfg_str(cfg_get(item,"name"));
+		type=cfg_str(cfg_get(item,"type"));
+		path=cfg_str(cfg_get(item,"executable"));
+		component=cfg_str(cfg_get(item,"component"));
+		user=cfg_str(cfg_get(item,"uid"));
+		group=cfg_str(cfg_get(item,"gid"));
+		groups_cfg=cfg_get(item,"groups");
+		if(!delegated_identifier(name)||!type||(!strcmp(type,"component")&&
+			(!path||path[0]!='/'||!component||!delegated_identifier(component)||
+			!user||!group))||(!strcmp(type,"app")&&
+			(strcmp(name,"app")||!path||strcmp(path,"/bin/pkgd")||
+			!component||strcmp(component,"apps"))))
+			FAIL("%s: invalid delegated role",u->name);
+		if(strcmp(type,"component")&&strcmp(type,"app"))
+			FAIL("%s: delegated role type is component or app",u->name);
+		if(!strcmp(type,"app")&&(user||group))
+			FAIL("%s: app delegated role cannot set uid/gid",u->name);
+		for(size_t j=0;j<i;j++)if(!strcmp(s->delegated_roles[j].name,name))
+			FAIL("%s: duplicate delegated role %s",u->name,name);
+		if(!(r->name=strdup(name))||!(r->path=strdup(path))||
+			!(r->component=strdup(component)))return ENOMEM;
+		r->app=!strcmp(type,"app");
+		if(!r->app){
+			if(lookup_user(user,&uid,NULL,NULL)||lookup_group(group,&gid)||!uid)
+				FAIL("%s: delegated role %s needs a non-root uid/gid",u->name,name);
+			r->uid=uid,r->gid=gid;
+		}
+		if(groups_cfg){
+			if(r->app||!(group_names=cfg_strings(groups_cfg)))
+				FAIL("%s: delegated role groups are for components",u->name);
+			for(size_t j=0;group_names[j];j++){
+				gid_t extra;
+				if(j>=sizeof(r->groups)/sizeof(*r->groups) ||
+					lookup_group(group_names[j],&extra)){
+					strv_free(group_names);
+					FAIL("%s: invalid delegated role group",u->name);
+				}
+				r->groups[r->group_count++]=extra;
+			}
+			strv_free(group_names);
+		}
+		if(delegated_capabilities(u,cfg_get(item,"capabilities"),
+			&r->capabilities,error,len))return EINVAL;
+		if(r->capabilities)
+			FAIL("%s: delegated roles must not carry capabilities",u->name);
+	}
+	return 0;
+}
+
 static int service_parse(unit*u,const cfg*c,char*error,size_t len){
 	service*s;
 	const char*mode;
@@ -526,6 +649,8 @@ static int service_parse(unit*u,const cfg*c,char*error,size_t len){
 		} else if (!strcmp(key, "capability-bounding-set")) {
 			if((r=parse_capabilities(u,&s->bounding,v,error,len)))return r;
 			s->has_bounding=true;
+		} else if(!strcmp(key,"delegated-roles")){
+			if((r=parse_delegated_roles(u,s,v,error,len)))return r;
 		} else if (!strcmp(key, "limits")) {
 			if((r=parse_limits(u,s,v,error,len)))return r;
 		} else if (!strcmp(key, "bus-activate")) {
@@ -1224,6 +1349,231 @@ static int exec_outcome(int fd){
 	do n=read(fd,&e,sizeof(e));while(n<0&&errno==EINTR);
 	if(n!=(ssize_t)sizeof(e))e=0;
 	return e;
+}
+
+typedef struct delegated_process{
+	list node;
+	uint64_t handle;
+	pid_t pid;
+	cgroup_watch*cg;
+	bool listed;
+	bool leader_reaped;
+	bool empty;
+}delegated_process;
+
+static list_queue delegated_processes=list_queue_initiator;
+static uint64_t delegated_next_handle;
+static uint64_t delegated_next_instance;
+
+static const delegated_role*delegated_role_find(const char*name){
+	unit*u=unit_find("desktop-session");
+	service*s=u&&u->type==UNIT_SERVICE?SVC(u):NULL;
+	for(size_t index=0;s&&index<s->delegated_role_count;index++)
+		if(!strcmp(s->delegated_roles[index].name,name))return &s->delegated_roles[index];
+	return NULL;
+}
+
+static int delegated_drop_bounding(void){
+	for(unsigned cap=0;cap<64;cap++)
+		if(prctl(PR_CAPBSET_DROP,cap,0,0,0)<0&&errno!=EINVAL)return errno;
+	return 0;
+}
+
+static uint64_t delegated_handle(void){
+	if(++delegated_next_handle)return delegated_next_handle;
+	return ++delegated_next_handle;
+}
+
+static void delegated_finish(delegated_process*process){
+	if(!process||!process->listed)return;
+	process->listed=false;
+	list_queue_remove(&delegated_processes,&process->node);
+	cgroup_close(process->cg);
+	free(process);
+}
+
+static void delegated_empty(void*ctx){
+	delegated_process*process=ctx;
+	process->empty=true;
+	if(process->listed&&process->leader_reaped)delegated_finish(process);
+}
+
+static void delegated_child_reaped(void*ctx,pid_t pid,int status){
+	delegated_process*process=ctx;
+	(void)pid;(void)status;
+	process->leader_reaped=true;
+	if(process->listed&&(process->empty||!cgroup_populated(process->cg)))delegated_finish(process);
+}
+
+static void delegated_stop_all(void){
+	for(list*l=delegated_processes.head;l;l=list_next(l)){
+		delegated_process*process=container_of(l,delegated_process,node);
+		(void)cgroup_kill_all(process->cg);
+	}
+}
+
+static int delegated_args(const delegated_role*role,const char*display,
+	char**argv,size_t capacity){
+	size_t n=0;
+	#define ADD_ARG(value) do{ \
+		if(n+1>=capacity)return E2BIG; \
+		argv[n++]=(char*)(value); \
+	}while(0)
+	ADD_ARG(role->path);
+	if(!strcmp(role->name,"bootmenu"))ADD_ARG("--startup");
+	if(strcmp(role->name,"imaged")){
+		ADD_ARG("--display");
+		ADD_ARG(display);
+	}
+	argv[n]=NULL;
+	#undef ADD_ARG
+	return 0;
+}
+
+static void delegated_child_run(const delegated_role*role,cgroup_watch*cg,
+	const char*display,int error_fd){
+	char display_copy[64];
+	char*argv[8];
+	struct __user_cap_header_struct header={
+		.version=_LINUX_CAPABILITY_VERSION_3,
+		.pid=0,
+	};
+	struct __user_cap_data_struct empty[2]={{0}};
+	struct rlimit limit;
+	int error=0;
+	strlcpy(display_copy,display,sizeof(display_copy));
+	if((error=cgroup_join(cg,0)))goto fail;
+	if(!error&&(error=delegated_args(role,display_copy,argv,sizeof(argv)/sizeof(*argv))))goto fail;
+	if(!error&&setsid()<0)error=errno;
+	if(!error&&prctl(PR_SET_SECUREBITS,SERVICE_SECUREBITS,0,0,0)<0)error=errno;
+	if(!error&&(error=delegated_drop_bounding()))goto fail;
+	if(!error&&setgroups(role->group_count,role->groups)<0)error=errno;
+	if(!error&&setresgid(role->gid,role->gid,role->gid)<0)error=errno;
+	if(!error&&setresuid(role->uid,role->uid,role->uid)<0)error=errno;
+	if(!error&&capset(&header,empty)<0)error=errno;
+	if(!error&&prctl(PR_CAP_AMBIENT,PR_CAP_AMBIENT_CLEAR_ALL,0,0,0)<0)error=errno;
+	if(!error&&prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)<0)error=errno;
+	if(!error){
+		if(getrlimit(RLIMIT_NOFILE,&limit)<0)error=errno;
+		else{
+			int top=limit.rlim_cur<=65536?(int)limit.rlim_cur:65536;
+			for(int fd=3;fd<top;fd++)if(fd!=error_fd)close(fd);
+		}
+	}
+	if(!error){
+		execv(role->path,argv);
+		error=errno;
+	}
+	fail:
+	(void)write(error_fd,&error,sizeof(error));
+	_exit(127);
+}
+
+static int delegated_pkgd_launch(const char*app,cgroup_watch*cg,pid_t*pid){
+	ipcbus_writer writer;
+	ipcbus_result reply={0};
+	char path[600];
+	int bus=-1,fd=-1,error=0;
+	int64_t value;
+	if(!app||!delegated_identifier(app)||!cg||!pid)return EINVAL;
+	if((size_t)snprintf(path,sizeof(path),"%s/cgroup.procs",cgroup_path(cg))>=sizeof(path))return ENAMETOOLONG;
+	if((fd=open(path,O_WRONLY|O_CLOEXEC))<0)return errno;
+	if((bus=ipcbus_create())<0){error=errno;close(fd);return error;}
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"id");ipcbus_write_string(&writer,app);
+	ipcbus_write_key(&writer,"cgroup");ipcbus_write_fd(&writer,fd);
+	ipcbus_write_map_end(&writer);
+	if(writer.error)error=writer.error;
+	else if(ipcbus_call_method_writer(bus,"/system/pkgd","LaunchDelegated",
+		&writer,&reply)<0)error=errno;
+	else if(reply.status<0)error=-reply.status;
+	else if(!ipcbus_view_int(ipcbus_view_get(reply.value,"pid"),&value)||
+		value<=0||value>INT_MAX)error=EPROTO;
+	if(!error)*pid=(pid_t)value;
+	if(bus>=0)ipcbus_result_release(bus,&reply);
+	ipcbus_writer_fini(&writer);
+	if(bus>=0)ipcbus_destroy(bus);
+	close(fd);
+	return error;
+}
+
+int service_spawn_delegated(const char*role_name,const char*display,
+	const char*app,uint64_t*handle,pid_t*pid){
+	const delegated_role*role=delegated_role_find(role_name);
+	cgroup_watch*cg=NULL;
+	delegated_process*process=NULL;
+	char group[160];
+	int error_fd[2]={-1,-1},outcome,error;
+	pid_t child=-1;
+	if(!role||!delegated_identifier(display)||!handle||!pid)return EINVAL;
+	if(role->app){
+		if(!app||!delegated_identifier(app))return EINVAL;
+		if((size_t)snprintf(group,sizeof(group),"desktop-session/%s/apps/%llu",display,
+			(unsigned long long)++delegated_next_instance)>=sizeof(group))return ENAMETOOLONG;
+	}else{
+		if(app)return EINVAL;
+		if((size_t)snprintf(group,sizeof(group),"desktop-session/%s/%s",display,
+			role->component)>=sizeof(group))return ENAMETOOLONG;
+	}
+	if(!(process=calloc(1,sizeof(*process))))return ENOMEM;
+	process->handle=delegated_handle();
+	if(!(cg=cgroup_open(group,&error,delegated_empty,process))){
+		free(process);
+		return error?:ENOMEM;
+	}
+	process->cg=cg;
+	if(role->app){
+		error=delegated_pkgd_launch(app,cg,&child);
+		if(error){cgroup_close(cg);free(process);return error;}
+		cgroup_note_populated(cg);
+		process->pid=child;
+		process->leader_reaped=true;
+		process->listed=true;
+		list_queue_push(&delegated_processes,&process->node);
+		*handle=process->handle;
+		*pid=child;
+		return 0;
+	}
+	if(pipe2(error_fd,O_CLOEXEC)<0){error=errno;cgroup_close(cg);free(process);return error;}
+	if((child=fork())<0){error=errno;close(error_fd[0]);close(error_fd[1]);cgroup_close(cg);free(process);return error;}
+	if(!child){
+		close(error_fd[0]);
+		delegated_child_run(role,cg,display,error_fd[1]);
+	}
+	close(error_fd[1]);
+	outcome=exec_outcome(error_fd[0]);
+	close(error_fd[0]);
+	if(outcome){
+		(void)cgroup_signal(cg,SIGKILL);
+		while(waitpid(child,NULL,0)<0&&errno==EINTR);
+		cgroup_close(cg);
+		free(process);
+		return outcome<0?-outcome:outcome;
+	}
+	process->pid=child;
+	process->leader_reaped=false;
+	process->listed=true;
+	cgroup_note_populated(cg);
+	list_queue_push(&delegated_processes,&process->node);
+	child_watch(child,delegated_child_reaped,process);
+	*handle=process->handle;
+	*pid=child;
+	return 0;
+}
+
+int service_signal_delegated(uint64_t handle,int signal_number){
+	if(!handle||(signal_number!=SIGTERM&&signal_number!=SIGKILL&&signal_number!=SIGHUP))return EINVAL;
+	for(list*l=delegated_processes.head;l;l=list_next(l)){
+		delegated_process*process=container_of(l,delegated_process,node);
+		if(process->handle!=handle)continue;
+		{
+			int error=cgroup_signal(process->cg,signal_number);
+			if(error)return error;
+		}
+		return 0;
+	}
+	return ESRCH;
 }
 
 // start the action of stage, as the main process with main; 0, or an errno
@@ -1991,6 +2341,7 @@ static void service_stop(unit*u){
 	service*s=SVC(u);
 	uint64_t client=s->client_bus;
 	if(!strcmp(u->name,"confd"))config_flush();
+	if(!strcmp(u->name,"desktop-session"))delegated_stop_all();
 	timer_cancel(&s->watchdog_timer);
 	s->lease_bus=0;
 	s->client_bus=0;

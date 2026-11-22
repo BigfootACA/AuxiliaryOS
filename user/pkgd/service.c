@@ -2745,7 +2745,8 @@ static void launch_fail(int fd){
 	_exit(127);
 }
 
-static int package_launch(int bus,const char*id,const char*requested,uid_t uid,gid_t gid){
+static int package_launch(int bus,const char*id,const char*requested,uid_t uid,gid_t gid,
+	int attach_fd,pid_t*out_pid){
 	pkgd_record*records=NULL,*record=NULL;size_t count=0;
 	const pkgd_config*app=NULL;const char*activity=requested;
 	const pkgd_activity*selected=NULL;
@@ -2756,6 +2757,7 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	int rootfd=-1,result=-1,ready[2]={-1,-1},dropped[2]={-1,-1};
 	int executed[2]={-1,-1};pid_t child;
 	launch_reap();
+	if(out_pid)*out_pid=-1;
 	if(child_count>=PKGD_MAX){errno=EAGAIN;return -1;}
 	if(index_load(&records,&count)<0||record_find(records,count,id,&record)<0)goto done;
 	if(uid&&record->owner!=uid){errno=EACCES;goto done;}
@@ -2795,6 +2797,10 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 		};
 		struct __user_cap_data_struct no_caps[2]={{0}};
 		close(ready[1]);close(dropped[0]);close(executed[0]);
+		if(attach_fd>=0){
+			if(write(attach_fd,"0",1)!=1)launch_fail(executed[1]);
+			close(attach_fd);
+		}
 		if(prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)<0||
 		   setgroups(1,&gui_gid)<0||setgid(gid)<0||setuid(uid)<0||
 		   capset(&cap_header,no_caps)<0||
@@ -2820,6 +2826,7 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 		error=errno?errno:EIO;
 		(void)write(4,&error,sizeof(error));_exit(127);
 	}
+	if(attach_fd>=0){close(attach_fd);attach_fd=-1;}
 	close(ready[0]);ready[0]=-1;close(dropped[1]);dropped[1]=-1;
 	close(executed[1]);executed[1]=-1;
 	struct pollfd identity={.fd=dropped[0],.events=POLLIN};char byte;
@@ -2871,6 +2878,7 @@ static int package_launch(int bus,const char*id,const char*requested,uid_t uid,g
 	(void)app_event(launched,"starting");
 	(void)app_event(launched,"running");
 	app_child_event=0;
+	if(out_pid)*out_pid=child;
 	result=0;
 done:
 	if(ready[0]>=0)close(ready[0]);
@@ -2879,6 +2887,7 @@ done:
 	if(dropped[1]>=0)close(dropped[1]);
 	if(executed[0]>=0)close(executed[0]);
 	if(executed[1]>=0)close(executed[1]);
+	if(attach_fd>=0)close(attach_fd);
 	if(rootfd>=0)close(rootfd);
 	free(records);return result;
 }
@@ -2958,7 +2967,7 @@ static int32_t method_locked(int bus,ipcbus_call*call,const ipcbus_message*msg,v
 		if(text(ipcbus_view_get(msg->value,"id"),id,sizeof(id),true)<0||
 		   text(ipcbus_view_get(msg->value,"activity"),activity,sizeof(activity),false)<0||
 		   !pkgd_identifier_valid(id)||(activity[0]&&!pkgd_identifier_valid(activity)))return -EINVAL;
-		return package_launch(bus,id,activity,msg->uid,msg->gid)<0?-errno:0;
+		return package_launch(bus,id,activity,msg->uid,msg->gid,-1,NULL)<0?-errno:0;
 	}
 	if(operation==PKGD_METHOD_STOP){
 		bool force=false;
@@ -3016,6 +3025,28 @@ static int32_t query_identity(int bus,ipcbus_call*call,const ipcbus_message*msg,
 	ipcbus_writer_fini(&writer);
 	free(records);
 	return result;
+}
+
+static int32_t apps_launch_delegated(int bus,ipcbus_call*call,
+	const ipcbus_message*msg,void*opaque){
+	ipcbus_writer writer;
+	const char*id;
+	int fd,pid;
+	(void)opaque;
+	if(!ipcbus_peer_in_unit(bus,msg,"esysmgr"))return -EACCES;
+	if(ipcbus_view_count(msg->value)!=2||
+		!(id=ipcbus_view_string(ipcbus_view_get(msg->value,"id"),NULL))||
+		!pkgd_identifier_valid(id))return -EINVAL;
+	fd=ipcbus_view_take_fd(ipcbus_view_get(msg->value,"cgroup"));
+	if(fd<0)return -EINVAL;
+	if(package_launch(bus,id,"",0,0,fd,&pid)<0)return -errno;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"pid");ipcbus_write_int(&writer,pid);
+	ipcbus_write_map_end(&writer);
+	error=ipcbus_reply_writer(call,0,&writer)<0?-errno:0;
+	ipcbus_writer_fini(&writer);
+	return error;
 }
 
 static int32_t apps_register_locked(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
@@ -3136,7 +3167,7 @@ void pkgd_test_release(void){release();}
 int pkgd_test_confirm(int bus){return confirm_at(bus,"/tests/pkgd-stall","Install package","timeout test",1);}
 int pkgd_test_stop_child(pid_t pid){return child_stop(pid,false);}
 int pkgd_test_launch(void){
-	int bus=ipcbus_create(),result=bus<0?-1:package_launch(bus,"hello-world","",0,0);
+	int bus=ipcbus_create(),result=bus<0?-1:package_launch(bus,"hello-world","",0,0,-1,NULL);
 	if(!result)(void)package_stop("hello-world",true);
 	if(bus>=0)ipcbus_destroy(bus);
 	return result;
@@ -3144,7 +3175,7 @@ int pkgd_test_launch(void){
 pid_t pkgd_test_launch_as(uid_t uid,gid_t gid){
 	int bus=ipcbus_create(),result=-1;pid_t pid=-1;
 	test_hold_launch=true;
-	if(bus>=0)result=package_launch(bus,"hello-world","",uid,gid);
+	if(bus>=0)result=package_launch(bus,"hello-world","",uid,gid,-1,NULL);
 	test_hold_launch=false;
 	if(!result){
 		launch_reap();
@@ -3490,6 +3521,7 @@ int pkgd_service(volatile int*stop){
 	   mutation_method(bus,"Remove",PKGD_METHOD_REMOVE)<0||
 	   ipcbus_create_method(bus,PKGD_PATH,"Launch",method,(void*)(uintptr_t)PKGD_METHOD_LAUNCH)<0||
 	   ipcbus_create_method(bus,PKGD_PATH,"CheckDrivingActivity",method,(void*)(uintptr_t)PKGD_METHOD_CHECK_DRIVING)<0||
+	   ipcbus_create_method(bus,PKGD_PATH,"LaunchDelegated",apps_launch_delegated,NULL)<0||
 	   ipcbus_create_method(bus,PKGD_PATH,"Stop",method,(void*)(uintptr_t)PKGD_METHOD_STOP)<0||
 	   ipcbus_create_method(bus,PKGD_PATH,"Clear",method,(void*)(uintptr_t)PKGD_METHOD_CLEAR)<0||
 	   ipcbus_create_method(bus,PKGD_APPS_PATH,"Register",apps_register,NULL)<0||

@@ -36,6 +36,7 @@
  * ended well without serving it is started again for them, a time or two.
  */
 #include<errno.h>
+#include<limits.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
@@ -456,6 +457,56 @@ static int32_t on_watch_client(int connection,ipcbus_call*call,const ipcbus_mess
 	client_link_count++;
 	if(userdata)timer_arm_in(&link->timer,CLIENT_LINK_IDLE_MS);
 	return 0;
+}
+
+static bool from_desktop_session(int bus,ipcbus_call*call,
+	const ipcbus_message*msg){
+	if(ipcbus_peer_in_unit(bus,msg,"desktop-session"))return true;
+	reply_error(call,EACCES,"only desktop-session may delegate a process");
+	return false;
+}
+
+static int32_t on_spawn_delegated(int bus,ipcbus_call*call,
+	const ipcbus_message*msg,void*userdata){
+	ipcbus_writer writer;
+	const char*role,*display,*app=NULL;
+	uint64_t handle=0;
+	pid_t pid=-1;
+	int error;
+	(void)userdata;
+	if(!from_desktop_session(bus,call,msg))return 0;
+	role=ipcbus_view_string(ipcbus_view_get(msg->value,"role"),NULL);
+	display=ipcbus_view_string(ipcbus_view_get(msg->value,"display"),NULL);
+	{
+		ipcbus_view value=ipcbus_view_get(msg->value,"app");
+		if(value.at)app=ipcbus_view_string(value,NULL);
+	}
+	if(!role||!display||(!app&&ipcbus_view_count(msg->value)!=2)||
+		(app&&ipcbus_view_count(msg->value)!=3))
+		return reply_error(call,EINVAL,"role and display are required");
+	error=service_spawn_delegated(role,display,app,&handle,&pid);
+	if(error)return reply_error(call,error,NULL);
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"handle");ipcbus_write_int(&writer,(int64_t)handle);
+	ipcbus_write_key(&writer,"pid");ipcbus_write_int(&writer,pid);
+	ipcbus_write_map_end(&writer);
+	return reply_writer(call,&writer);
+}
+
+static int32_t on_signal_delegated(int bus,ipcbus_call*call,
+	const ipcbus_message*msg,void*userdata){
+	int64_t handle,signal_number;
+	int error;
+	(void)userdata;
+	if(!from_desktop_session(bus,call,msg))return 0;
+	if(ipcbus_view_count(msg->value)!=2||
+		!ipcbus_view_int(ipcbus_view_get(msg->value,"handle"),&handle)||
+		!ipcbus_view_int(ipcbus_view_get(msg->value,"signal"),&signal_number)||
+		handle<=0||handle>INT64_MAX||signal_number<=0||signal_number>INT_MAX)
+		return reply_error(call,EINVAL,"handle and signal are required");
+	error=service_signal_delegated((uint64_t)handle,(int)signal_number);
+	return error?reply_error(call,error,NULL):0;
 }
 
 static int32_t on_job(int b,ipcbus_call*call,const ipcbus_message*msg,void*ud){
@@ -1070,6 +1121,8 @@ int bus_init(void){
 		mgr_log(LOG_ERR,"cannot protect %s ClientDeath: %s",ESYSMGR_BUS_PATH,strerror(e));
 		goto fail;
 	}
+	if((e=method("SpawnDelegated",on_spawn_delegated,NULL))||
+		(e=method("SignalDelegated",on_signal_delegated,NULL)))goto fail;
 	// the kernel refuses these to anyone but root
 	ipcbus_set_mode(bus,0700);
 	for(size_t i=0;i<sizeof(jobs)/sizeof(*jobs);i++)if((e=method(jobs[i].method,on_job,(void*)&jobs[i])))goto fail;
