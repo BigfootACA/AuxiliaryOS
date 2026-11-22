@@ -43,15 +43,13 @@ bool blk_raw_write_protected(gendisk*disk){
 static int raw_begin(gendisk*disk,void*token,void*owner,bool erase){
 	gendisk*root=whole_disk(disk);
 	int r;
-	if(!root||!token)RET(EINVAL);
-	if((r=blk_disk_enter_io(root)))return r;
-	if(disk!=root&&(r=blk_disk_enter_io(disk)))goto exit_root;
+	if(!root)RET(EINVAL);
 	bool nested=root->transaction_owner&&root->transaction_owner==owner&&
 		root->transaction_disk==disk&&root->transaction_raw_token==token;
-	if(root->transaction_owner&&root->transaction_owner==owner&&!nested){
-		r=EBUSY;
-		goto exit_disk;
-	}
+	if(root->transaction_owner&&!nested)RET(EBUSY);
+	if(!token)RET(EINVAL);
+	if((r=blk_disk_enter_io(root)))return r;
+	if(disk!=root&&(r=blk_disk_enter_io(disk)))goto exit_root;
 	if(!nested&&(r=mutex_lock(&root->raw_io_lock)))goto exit_disk;
 	if(blk_disk_read_only(disk)&&!(erase&&disk->erase_read_only))r=EROFS;
 	else if(!blk_disk_media_present(disk))r=ENOMEDIUM;
