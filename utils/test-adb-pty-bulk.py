@@ -51,6 +51,36 @@ def counter_snapshot(guest):
     return {"error": "ADB counter property returned no JSON"}
 
 
+def wait_for_netd(guest):
+    def status_text():
+        return guest.command("esysctl status netd")
+
+    def status_name(output):
+        for line in output.splitlines():
+            fields = line.strip().split()
+            if len(fields) >= 2 and fields[0] == "status:":
+                return fields[1]
+        return "unknown"
+
+    status = status_text()
+    state = status_name(status)
+    print(json.dumps({"netd_initial_status": state}, sort_keys=True),
+          flush=True)
+    if state in ("stopped", "unknown"):
+        guest.command("esysctl start netd")
+
+    wait = Wait("netd unit reaches running", timeout=30)
+    for _ in wait.poll(lambda: {"status": state}):
+        status = status_text()
+        state = status_name(status)
+        if state == "running":
+            print(json.dumps({"netd_status": state}, sort_keys=True),
+                  flush=True)
+            return
+        time.sleep(0.2)
+    wait.fail({"status": state, "output": status})
+
+
 def drain_shell(forward, wait):
     received = 0
     frames = 0
@@ -193,7 +223,7 @@ def run(args):
         assert [word for word in cmdline
                 if word.startswith("usb_gadget_functions=")] == [
                     "usb_gadget_functions=adb"]
-        guest.command("esysctl start netd")
+        wait_for_netd(guest)
         guest.command("/bin/busctl --timeout 300000 wait "
                       "/system/network Snapshot")
         guest.command("ifconfig eth0 10.0.2.15 netmask 255.255.255.0 up")
