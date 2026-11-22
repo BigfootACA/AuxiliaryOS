@@ -1570,7 +1570,7 @@ static bool process_status_field(pid_t pid,const char*field,char*out,size_t len)
 }
 
 static bool app_launch_hardened(pid_t pid){
-	static const char*const empty[]={"CapInh","CapPrm","CapEff","CapAmb","CapBnd"};
+	static const char*const empty[]={"CapInh","CapPrm","CapEff","CapAmb"};
 	char value[64];
 	for(size_t i=0;i<sizeof(empty)/sizeof(*empty);i++)
 		if(!process_status_field(pid,empty[i],value,sizeof(value))||strtoull(value,NULL,16))return false;

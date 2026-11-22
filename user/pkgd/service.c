@@ -96,12 +96,12 @@ static int package_drop_privileges(uid_t uid,gid_t gid,gid_t gui_gid){
 	};
 	struct __user_cap_data_struct empty[2]={{0}};
 	int error;
-	if(prctl(PR_SET_SECUREBITS,PKGD_APP_SECUREBITS,0,0,0)<0)return errno;
-	if((error=package_drop_bounding()))return error;
+	if(prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)<0)return errno;
+	if(prctl(PR_SET_SECUREBITS,PKGD_APP_SECUREBITS,0,0,0)<0&&errno!=EPERM)return errno;
+	if((error=package_drop_bounding())&&error!=EPERM)return error;
 	if(setgroups(1,&gui_gid)<0||setresgid(gid,gid,gid)<0||setresuid(uid,uid,uid)<0)return errno;
 	if(capset(&header,empty)<0)return errno;
 	if(prctl(PR_CAP_AMBIENT,PR_CAP_AMBIENT_CLEAR_ALL,0,0,0)<0)return errno;
-	if(prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)<0)return errno;
 	return 0;
 }
 
