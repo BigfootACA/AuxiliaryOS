@@ -14,6 +14,7 @@
 #include<stdint.h>
 #include<stdlib.h>
 #include<string.h>
+#include<poll.h>
 #include<sys/stat.h>
 #include<sys/socket.h>
 #include<netinet/in.h>
@@ -27,6 +28,10 @@
 #include<kernel/net/ipv4.h>
 #include<kernel/net/socket.h>
 #include<kernel/net/udp.h>
+#include<kernel/task/task-api.h>
+#include<kernel/task/handoff.h>
+#include<kernel/soc/cpu.h>
+#include<kernel/tests/selftest.h>
 #include"network-selftest-private.h"
 
 typedef struct socket_test_state{
@@ -125,6 +130,112 @@ static int socket_test_create(socket*sock,int protocol){
 static socket_family socket_test_family={
 	.create=socket_test_create,
 };
+
+typedef struct udp_error_race{
+	socket*sock;
+	inet_flow flow;
+	unsigned rounds;
+	unsigned polls;
+	unsigned errors;
+	unsigned published;
+	int result;
+	volatile unsigned ready;
+	volatile unsigned poll_calls;
+	volatile unsigned error_calls;
+	volatile bool max_concurrent;
+	volatile bool poll_ready;
+	volatile bool go;
+	volatile bool abort;
+}udp_error_race;
+
+static void udp_error_race_ready(udp_error_race*race){
+	__atomic_add_fetch(&race->ready,1,__ATOMIC_RELEASE);
+	while(
+		!__atomic_load_n(&race->go,__ATOMIC_ACQUIRE)&&
+		!__atomic_load_n(&race->abort,__ATOMIC_ACQUIRE)
+	)task_yield();
+}
+
+static int udp_poll_race_worker(void*arg){
+	udp_error_race*race=arg;
+	udp_error_race_ready(race);
+	if(__atomic_load_n(&race->abort,__ATOMIC_ACQUIRE))return 0;
+	while(
+		!__atomic_load_n(&race->published,__ATOMIC_ACQUIRE)&&
+		!__atomic_load_n(&race->abort,__ATOMIC_ACQUIRE)
+	)
+		task_yield();
+	if(__atomic_load_n(&race->abort,__ATOMIC_ACQUIRE))return 0;
+	__atomic_store_n(&race->poll_ready,true,__ATOMIC_RELEASE);
+	for(unsigned i=0;i<race->rounds;i++){
+		__atomic_add_fetch(
+			&race->poll_calls,1,__ATOMIC_ACQ_REL
+		);
+		if(__atomic_load_n(
+			&race->error_calls,__ATOMIC_ACQUIRE
+		))__atomic_store_n(
+			&race->max_concurrent,true,__ATOMIC_RELEASE
+		);
+		if(race->sock->ops->poll(race->sock,NULL)&POLLERR)
+			race->polls++;
+		__atomic_sub_fetch(
+			&race->poll_calls,1,__ATOMIC_ACQ_REL
+		);
+	}
+	return 0;
+}
+
+static int udp_transport_error_race_worker(void*arg){
+	udp_error_race*race=arg;
+	inet_transport_error_info info={.error=EMSGSIZE};
+	udp_error_race_ready(race);
+	if(__atomic_load_n(&race->abort,__ATOMIC_ACQUIRE))return 0;
+	for(unsigned i=0;i<race->rounds&&!race->result;i++){
+		__atomic_add_fetch(
+			&race->error_calls,1,__ATOMIC_ACQ_REL
+		);
+		if(__atomic_load_n(
+			&race->poll_calls,__ATOMIC_ACQUIRE
+		))__atomic_store_n(
+			&race->max_concurrent,true,__ATOMIC_RELEASE
+		);
+		race->result=inet_transport_error(IPPROTO_UDP,&race->flow,&info);
+		__atomic_sub_fetch(
+			&race->error_calls,1,__ATOMIC_ACQ_REL
+		);
+		if(!race->result){
+			race->errors++;
+			__atomic_add_fetch(
+				&race->published,1,__ATOMIC_RELEASE
+			);
+		}else __atomic_store_n(
+			&race->abort,true,__ATOMIC_RELEASE
+		);
+		if(__atomic_load_n(&race->abort,__ATOMIC_ACQUIRE))break;
+		if(!i)while(!__atomic_load_n(
+			&race->poll_ready,__ATOMIC_ACQUIRE
+		)&&!__atomic_load_n(
+			&race->abort,__ATOMIC_ACQUIRE
+		))task_yield();
+	}
+	return race->result;
+}
+
+static unsigned udp_error_race_cpus(int ids[2]){
+	unsigned count=0;
+	for(size_t i=0;i<ARRAYLEN(cpus_virt_map);i++){
+		cpu*processor=cpus_virt_map[i];
+		if(
+			!processor||
+			__atomic_load_n(
+				&processor->status,__ATOMIC_ACQUIRE
+			)!=CPU_RUNNING
+		)continue;
+		if(count<2)ids[count]=(int)processor->index;
+		count++;
+	}
+	return count;
+}
 
 static int network_selftest_udp_multicast(void){
 	static const uint8_t text[]="multicast";
@@ -512,6 +623,83 @@ int network_selftest_socket(void){
 			socket_connect(socket_from_file(udp),&peer_address,0)==0,
 			"bind and connect the UDP error socket"
 		);
+		{
+			udp_error_race race={
+				.sock=socket_from_file(udp),
+				.flow=transport_flow,
+				.rounds=16384,
+			};
+			task*poll_task=NULL,*error_task=NULL;
+			bool poll_started=false,error_started=false;
+			int cpu_ids[2]={0,1};
+			bool two_cpus=udp_error_race_cpus(cpu_ids)>=2;
+			bool bound=false;
+			int code=0;
+			poll_task=task_create_kernel_ex(
+				"udp-poll-error-race",udp_poll_race_worker,
+				&race,TASK_PRIORITY_DEFAULT,false
+			);
+			error_task=task_create_kernel_ex(
+				"udp-publish-error-race",
+				udp_transport_error_race_worker,
+				&race,TASK_PRIORITY_DEFAULT,false
+			);
+			check(
+				poll_task&&error_task,
+				"create concurrent UDP poll and error tasks"
+			);
+			if(poll_task&&error_task){
+				if(two_cpus)bound=
+					task_bind_cpu(poll_task,cpu_ids[0])==0&&
+					task_bind_cpu(error_task,cpu_ids[1])==0;
+				poll_started=task_start(poll_task)==0;
+				error_started=task_start(error_task)==0;
+				check(
+					poll_started&&error_started,
+					"start concurrent UDP poll and error tasks"
+				);
+				if(!poll_started||!error_started)
+					__atomic_store_n(
+						&race.abort,true,__ATOMIC_RELEASE
+					);
+				if(poll_started&&error_started)
+					selftest_wait_while(
+						__atomic_load_n(
+							&race.ready,
+							__ATOMIC_ACQUIRE
+						)!=2
+					)task_msleep(1);
+				__atomic_store_n(&race.go,true,__ATOMIC_RELEASE);
+				if(error_started)
+					selftest_task_join(error_task,&code);
+				if(poll_started)
+					selftest_task_join(poll_task,&code);
+				if(!poll_started)task_free(poll_task);
+				if(!error_started)task_free(error_task);
+				if(
+					two_cpus&&bound&&
+					!__atomic_load_n(
+						&race.max_concurrent,
+						__ATOMIC_ACQUIRE
+					)
+				)log_warn(
+					"UDP lock-order overlap not observed; "
+					"concurrency coverage skipped"
+				);
+				check(
+					poll_started&&error_started&&
+					!__atomic_load_n(
+						&race.abort,__ATOMIC_ACQUIRE
+					)&&
+					race.polls==race.rounds&&
+					race.errors==race.rounds,
+					"publish UDP errors without inverting socket locks"
+				);
+			}else{
+				if(poll_task)task_free(poll_task);
+				if(error_task)task_free(error_task);
+			}
+		}
 		check(
 			inet_transport_error(
 				IPPROTO_UDP,&transport_flow,
