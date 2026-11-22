@@ -3,6 +3,7 @@ target-kernel-tests-task-task-selftest += $(O)/kernel/tests/task/task-selftest/r
 target-kernel-tests-task-task-selftest += $(O)/kernel/tests/task/task-selftest/itimer-race-selftest.c.o
 target-kernel-tests-task-task-selftest += $(O)/kernel/tests/task/task-selftest/task-ref-irq-selftest.c.o
 target-kernel-tests-task-task-selftest += $(O)/kernel/tests/task/task-selftest/signal-lock-irq-selftest.c.o
+target-kernel-tests-task-task-selftest += $(O)/kernel/tests/task/task-selftest/signal-thread-choice-selftest.c.o
 target-kernel-tests-task-task-selftest += $(O)/kernel/tests/task/task-selftest/orphan-join.c.o
 target-kernel-tests-task-task-selftest += $(O)/kernel/tests/task/task-selftest/wait-semantics.c.o
 target-kernel-tests-task-task-selftest += $(O)/kernel/tests/task/task-selftest/starvation-selftest.c.o

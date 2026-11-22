@@ -22,16 +22,40 @@ static spinlock signal_handlers_ref_lock=spinlock_initiator;
 signal_state*signal_state_handlers_test_fail_state;
 #endif
 #if CONFIG_SCHED_SELFTEST
+static spinlock signal_lock_test_lock=spinlock_initiator;
 static signal_lock_test_hook signal_lock_test;
 static void*signal_lock_test_context;
+static unsigned signal_lock_test_active;
 
 void signal_lock_test_set_hook(signal_lock_test_hook hook,void*context){
-	signal_lock_test=hook;
-	signal_lock_test_context=context;
+	uintn_t flags;
+	for(;;){
+		flags=spinlock_lock_irqsave(&signal_lock_test_lock);
+		if(!signal_lock_test_active){
+			signal_lock_test=hook;
+			signal_lock_test_context=context;
+			spinlock_unlock_irqrestore(&signal_lock_test_lock,flags);
+			return;
+		}
+		spinlock_unlock_irqrestore(&signal_lock_test_lock,flags);
+		cpu_relax();
+	}
 }
 
 void signal_lock_test_notify(task*t,signal_state*s){
-	if(signal_lock_test)signal_lock_test(t,s,signal_lock_test_context);
+	signal_lock_test_hook hook;
+	void*context;
+	uintn_t flags;
+	flags=spinlock_lock_irqsave(&signal_lock_test_lock);
+	hook=signal_lock_test;
+	context=signal_lock_test_context;
+	if(hook)signal_lock_test_active++;
+	spinlock_unlock_irqrestore(&signal_lock_test_lock,flags);
+	if(!hook)return;
+	hook(t,s,context);
+	flags=spinlock_lock_irqsave(&signal_lock_test_lock);
+	signal_lock_test_active--;
+	spinlock_unlock_irqrestore(&signal_lock_test_lock,flags);
 }
 #else
 static void signal_lock_test_notify(task*t,signal_state*s){
@@ -42,6 +66,15 @@ static void signal_lock_test_notify(task*t,signal_state*s){
 
 static bool signal_is_stop(int sig){
 	return sig==SIGSTOP||sig==SIGTSTP||sig==SIGTTIN||sig==SIGTTOU;
+}
+
+static void signal_clear_stops(signal_state*s){
+	uintn_t flags;
+	if(unlikely(!s))return;
+	flags=spinlock_lock_irqsave(&s->lock);
+	s->pending&=~(sigmask(SIGSTOP)|sigmask(SIGTSTP)|
+		sigmask(SIGTTIN)|sigmask(SIGTTOU));
+	spinlock_unlock_irqrestore(&s->lock,flags);
 }
 
 static signal_handlers*signal_handlers_new(void){
@@ -328,7 +361,19 @@ static void signal_wake_up(task*t,bool stopped){
 }
 
 static int signal_send_common(
-	task*t,int sig,int code,uint64_t addr,bool sender_info
+	task*t,int sig,int code,uint64_t addr,bool process,bool sender_info
+);
+
+int signal_send(task*t,int sig,int code,uint64_t addr){
+	return signal_send_common(t,sig,code,addr,false,true);
+}
+
+int signal_send_noinfo(task*t,int sig){
+	return signal_send_common(t,sig,SI_USER,0,false,false);
+}
+
+static int signal_send_common(
+	task*t,int sig,int code,uint64_t addr,bool process,bool sender_info
 ){
 	signal_state*s;
 	signal_handlers*h;
@@ -338,7 +383,7 @@ static int signal_send_common(
 	if(unlikely(sig<=0||sig>NSIG))RET(EINVAL);
 	if(unlikely(!t))RET(ESRCH);
 	sched_lock_acquire();
-	if(unlikely(t->state==TASK_ZOMBIE||t->state==TASK_DEAD)){
+	if(unlikely(t->state==TASK_ZOMBIE||t->state==TASK_DEAD||t->exiting)){
 		sched_lock_release();
 		RET(ESRCH);
 	}
@@ -351,10 +396,7 @@ static int signal_send_common(
 	*/
 	if(unlikely(!s))RET(EPERM);
 	if(sig==SIGCONT){
-		flags=spinlock_lock_irqsave(&s->lock);
-		s->pending&=~(sigmask(SIGSTOP)|sigmask(SIGTSTP)|
-			sigmask(SIGTTIN)|sigmask(SIGTTOU));
-		spinlock_unlock_irqrestore(&s->lock,flags);
+		signal_clear_stops(s);
 		task_continue(t);
 	}else if(signal_is_stop(sig)){
 		flags=spinlock_lock_irqsave(&s->lock);
@@ -390,6 +432,14 @@ static int signal_send_common(
 	signal_state_handlers_put(h);
 	flags=spinlock_lock_irqsave(&s->lock);
 	signal_lock_test_notify(t,s);
+	if(unlikely(t->exiting)){
+		spinlock_unlock_irqrestore(&s->lock,flags);
+		return ESRCH;
+	}
+	if(process&&sig!=SIGKILL&&sig!=SIGSTOP&&(s->blocked&sigmask(sig))){
+		spinlock_unlock_irqrestore(&s->lock,flags);
+		return EAGAIN;
+	}
 	if(sig==SIGKILL||sig==SIGSTOP)s->blocked&=~sigmask(sig);
 	if(t->tgid==1&&!signal_init_forced(sig,code)&&disposition==SIG_DFL&&!(s->blocked&sigmask(sig))){
 		spinlock_unlock_irqrestore(&s->lock,flags);
@@ -433,35 +483,70 @@ static int signal_send_common(
 	return 0;
 }
 
-int signal_send(task*t,int sig,int code,uint64_t addr){
-	return signal_send_common(t,sig,code,addr,true);
-}
-
-int signal_send_noinfo(task*t,int sig){
-	return signal_send_common(t,sig,SI_USER,0,false);
+static bool signal_process_thread_wants(task*t,int sig){
+	signal_state*s;
+	uintn_t flags;
+	bool wants;
+	if(unlikely(!t||t->state==TASK_ZOMBIE||t->state==TASK_DEAD||t->exiting))return false;
+	if(sig==SIGKILL)return true;
+	if(t->state==TASK_STOPPED)return false;
+	if(unlikely(!(s=t->signals)))return false;
+	flags=spinlock_lock_irqsave(&s->lock);
+	wants=(s->blocked&sigmask(sig))==0;
+	spinlock_unlock_irqrestore(&s->lock,flags);
+	return wants;
 }
 
 int signal_send_process(task*t,int sig,int code,uint64_t addr){
-	task*live=NULL;
-	bool zombie;
+	task*candidate=NULL;
+	bool unavailable;
+	bool eligible;
+	bool force_fallback;
 	list*l;
 	int r;
 	if(unlikely(!t))RET(ESRCH);
-	sched_lock_acquire();
-	zombie=t->state==TASK_ZOMBIE||t->state==TASK_DEAD;
-	if(zombie&&(l=list_first(sched_tasks)))do{
-		container_val(c,l,task,all);
-		if(c->tgid!=t->tgid||c->state==TASK_ZOMBIE||c->state==TASK_DEAD)continue;
-		if(!c->signals||!task_get(c))continue;
-		live=c;
-		break;
-	}while((l=list_next(l)));
-	sched_lock_release();
-	if(!zombie)return signal_send(t,sig,code,addr);
-	if(!live)RET(ESRCH);
-	r=signal_send(live,sig,code,addr);
-	task_put(live);
-	return r;
+	if(unlikely(sig<=0||sig>NSIG))RET(EINVAL);
+	/* SIGCONT resumes the suggested stopped thread before recipient choice. */
+	if(sig==SIGCONT){
+		signal_clear_stops(t->signals);
+		task_continue(t);
+	}
+	for(unsigned attempt=0;attempt<64;attempt++){
+		eligible=false;
+		force_fallback=attempt==63;
+		sched_lock_acquire();
+		unavailable=t->state==TASK_ZOMBIE||t->state==TASK_DEAD||t->exiting;
+		if(!force_fallback&&signal_process_thread_wants(t,sig)&&task_get(t)){
+			candidate=t;
+			eligible=true;
+		}
+		if(!force_fallback&&!candidate&&(l=list_first(sched_tasks)))do{
+			container_val(c,l,task,all);
+			if(c==t||c->tgid!=t->tgid)continue;
+			if(!signal_process_thread_wants(c,sig))continue;
+			if(!task_get(c))continue;
+			candidate=c;
+			eligible=true;
+			break;
+		}while((l=list_next(l)));
+		/* A dead leader still needs a live home for the signal if all block it. */
+		if(!candidate&&(unavailable||force_fallback)&&(l=list_first(sched_tasks)))do{
+			container_val(c,l,task,all);
+			if(c->tgid!=t->tgid||c->state==TASK_ZOMBIE||c->state==TASK_DEAD||c->exiting)continue;
+			if(!c->signals||!task_get(c))continue;
+			candidate=c;
+			break;
+		}while((l=list_next(l)));
+		/* No thread wants it, but a live target keeps the pending signal local. */
+		if(!candidate&&!unavailable&&task_get(t))candidate=t;
+		sched_lock_release();
+		if(!candidate)RET(ESRCH);
+		r=signal_send_common(candidate,sig,code,addr,eligible,true);
+		task_put(candidate);
+		candidate=NULL;
+		if(r!=ESRCH&&r!=EAGAIN)return r;
+	}
+	RET(ESRCH);
 }
 
 int signal_send_pgrp(int pgid,int sig){

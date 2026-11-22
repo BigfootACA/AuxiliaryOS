@@ -229,11 +229,16 @@ static noreturn void task_exit_common(int code,int sig){
 	fs_context*fs;
 	list*l;
 	pid_namespace*active;
+	uintn_t flags;
 	PANIC_IF(!t,"task_exit() called without a current task");
 	PANIC_IF(t->is_idle,"the idle task must never exit");
 	active=pid_ns_active_get(t);
 	sched_lock_acquire();
-	t->exiting=true;
+	if(t->signals){
+		flags=spinlock_lock_irqsave(&t->signals->lock);
+		t->exiting=true;
+		spinlock_unlock_irqrestore(&t->signals->lock,flags);
+	}else t->exiting=true;
 	sched_lock_release();
 	task_notify(TASK_EVENT_EXIT,t);
 	sched_lock_acquire();
