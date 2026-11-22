@@ -11,6 +11,36 @@
 #include <string.h>
 #include "auxinstall-vectors.h"
 
+#define WIPE_LOG_LIMIT 128U
+
+static size_t wipe_log[WIPE_LOG_LIMIT];
+static size_t wipe_log_count;
+
+void __real_aux_install_wipe(void *data, size_t size);
+
+void __wrap_aux_install_wipe(void *data, size_t size)
+{
+	if (wipe_log_count < WIPE_LOG_LIMIT)
+		wipe_log[wipe_log_count] = size;
+	wipe_log_count++;
+	__real_aux_install_wipe(data, size);
+}
+
+static void wipe_log_reset(void)
+{
+	wipe_log_count = 0;
+}
+
+static int wipe_log_has(size_t size)
+{
+	size_t limit = wipe_log_count < WIPE_LOG_LIMIT ? wipe_log_count : WIPE_LOG_LIMIT;
+
+	for (size_t index = 0; index < limit; index++)
+		if (wipe_log[index] == size)
+			return 1;
+	return 0;
+}
+
 struct fake_transport {
 	uint8_t *input;
 	size_t input_size;
@@ -180,6 +210,18 @@ static void provider_cleanup(struct auxfs_provider *provider,
 {
 	(void)fake;
 	auxfs_provider_destroy(provider);
+}
+
+static void bind_test_handle(struct auxfs_provider *provider,
+	struct auxfs_file *file, uint64_t handle)
+{
+	provider->open_handles[0] = (typeof(provider->open_handles[0])){
+		.handle = handle,
+		.generation = file->generation,
+		.file = file,
+		.active = 1,
+	};
+	file->open_count = 1;
 }
 
 static void vector_hash(const void *data, size_t size,
@@ -864,6 +906,31 @@ static void test_chunk_transport_error(void)
 	free(provider);
 }
 
+static void test_provider_read_wipes_staging(void)
+{
+	struct auxfs_provider *provider = calloc(1, sizeof(*provider));
+	struct fake_transport fake = {0};
+	uint8_t payload[36] = {0};
+	uint8_t frame[AUX_PROVIDER_HEADER_SIZE + sizeof(payload)];
+	uint8_t output[37];
+	uint32_t received;
+
+	assert(provider);
+	provider_init(provider, &fake);
+	append_frame(frame, 0, AUX_PROVIDER_READ_REPLY, AUX_PROVIDER_FLAG_REPLY,
+		1, payload, sizeof(payload));
+	fake.input = frame;
+	fake.input_size = sizeof(frame);
+	wipe_log_reset();
+	assert(auxfs_provider_read(provider, 1, 0, output, sizeof(output),
+		&received) < 0);
+	assert(provider->started < 0);
+	assert(wipe_log_has(sizeof(output)) &&
+		wipe_log_has(AUX_PROVIDER_DEFAULT_MAX_FRAME));
+	provider_cleanup(provider, &fake);
+	free(provider);
+}
+
 static void test_duplicate_handle(void)
 {
 	struct auxfs_provider *provider = calloc(1, sizeof(*provider));
@@ -949,6 +1016,211 @@ static void test_hashtree_authentication_error(void)
 		sizeof(output), &received) == -EBADMSG);
 	assert(provider->started == 1);
 	provider_cleanup(provider, &fake);
+	free(provider);
+}
+
+static void test_sealed_authentication_error(void)
+{
+	const size_t plain_size = sizeof(v_seal_2_plain);
+	const size_t provider_size = sizeof(v_seal_2_sealed);
+	struct auxfs_provider *provider = calloc(1, sizeof(*provider));
+	struct fake_transport fake = {0};
+	struct auxfs_file *file;
+	uint8_t sealed[sizeof(v_seal_2_sealed)];
+	uint8_t frames[5 * AUX_PROVIDER_HEADER_SIZE + 2 * 20 +
+		sizeof(sealed)];
+	uint8_t response[20], output[sizeof(v_seal_2_plain)];
+	uint64_t handle, size;
+	uint32_t received;
+	size_t frame_size = 0;
+
+	assert(provider);
+	provider_init(provider, &fake);
+	assert(!auxfs_catalog_add(&provider->catalog, "sealed", 6,
+		AUXFS_FILE_SEALED, plain_size, provider_size));
+	file = &provider->catalog.files[0];
+	file->manifest_ready = 1;
+	provider->has_stage2_key = 1;
+	memcpy(provider->stage2_key, v_stage_key, sizeof(provider->stage2_key));
+	memcpy(file->artifact_id, v_seal_2_artifact_id,
+		sizeof(file->artifact_id));
+	memcpy(sealed, v_seal_2_sealed, sizeof(sealed));
+	sealed[sizeof(sealed) - 1] ^= 1;
+	put64(response, 0x50);
+	put64(response + 8, provider_size);
+	put32(response + 16, AUX_PROVIDER_FILE_REGULAR);
+	frame_size = append_frame(frames, frame_size, AUX_PROVIDER_OPEN_REPLY,
+		AUX_PROVIDER_FLAG_REPLY, 1, response, sizeof(response));
+	put64(response, 0x51);
+	frame_size = append_frame(frames, frame_size, AUX_PROVIDER_OPEN_REPLY,
+		AUX_PROVIDER_FLAG_REPLY, 2, response, sizeof(response));
+	frame_size = append_frame(frames, frame_size, AUX_PROVIDER_READ_REPLY,
+		AUX_PROVIDER_FLAG_REPLY, 3, sealed, sizeof(sealed));
+	frame_size = append_frame(frames, frame_size, AUX_PROVIDER_CLOSE_REPLY,
+		AUX_PROVIDER_FLAG_REPLY, 4, NULL, 0);
+	frame_size = append_frame(frames, frame_size, AUX_PROVIDER_CLOSE_REPLY,
+		AUX_PROVIDER_FLAG_REPLY, 5, NULL, 0);
+	fake.input = frames;
+	fake.input_size = frame_size;
+	assert(!auxfs_provider_open(provider, "sealed", 6, &handle, &size));
+	assert(auxfs_provider_read_file(provider, file, handle, 0, output,
+		plain_size, &received) == -EBADMSG);
+	assert(provider->started == 1 && file->sealed_plain == NULL &&
+		provider->open_handles[0].active && !provider->open_handles[1].active);
+	assert(!auxfs_provider_close(provider, handle));
+	provider_cleanup(provider, &fake);
+	free(provider);
+}
+
+static void test_sealed_size_mismatch(void)
+{
+	const size_t plain_size = sizeof(v_seal_2_plain);
+	const size_t provider_size = sizeof(v_seal_2_sealed);
+	struct auxfs_provider *provider = calloc(1, sizeof(*provider));
+	struct fake_transport fake = {0};
+	struct auxfs_file *file;
+	uint8_t frames[4 * (AUX_PROVIDER_HEADER_SIZE + 20)];
+	uint8_t response[20], output[sizeof(v_seal_2_plain)];
+	uint64_t handle, size;
+	uint32_t received;
+	size_t frame_size = 0;
+
+	assert(provider);
+	provider_init(provider, &fake);
+	assert(!auxfs_catalog_add(&provider->catalog, "sealed", 6,
+		AUXFS_FILE_SEALED, plain_size, provider_size));
+	file = &provider->catalog.files[0];
+	file->manifest_ready = 1;
+	provider->has_stage2_key = 1;
+	memcpy(provider->stage2_key, v_stage_key, sizeof(provider->stage2_key));
+	memcpy(file->artifact_id, v_seal_2_artifact_id,
+		sizeof(file->artifact_id));
+	put64(response, 0x52);
+	put64(response + 8, provider_size);
+	put32(response + 16, AUX_PROVIDER_FILE_REGULAR);
+	frame_size = append_frame(frames, frame_size, AUX_PROVIDER_OPEN_REPLY,
+		AUX_PROVIDER_FLAG_REPLY, 1, response, sizeof(response));
+	put64(response, 0x53);
+	put64(response + 8, provider_size + 1);
+	frame_size = append_frame(frames, frame_size, AUX_PROVIDER_OPEN_REPLY,
+		AUX_PROVIDER_FLAG_REPLY, 2, response, sizeof(response));
+	frame_size = append_frame(frames, frame_size, AUX_PROVIDER_CLOSE_REPLY,
+		AUX_PROVIDER_FLAG_REPLY, 3, NULL, 0);
+	frame_size = append_frame(frames, frame_size, AUX_PROVIDER_CLOSE_REPLY,
+		AUX_PROVIDER_FLAG_REPLY, 4, NULL, 0);
+	fake.input = frames;
+	fake.input_size = frame_size;
+	assert(!auxfs_provider_open(provider, "sealed", 6, &handle, &size));
+	assert(auxfs_provider_read_file(provider, file, handle, 0, output,
+		plain_size, &received) == -EIO);
+	assert(provider->started == 1);
+	assert(file->sealed_plain == NULL);
+	assert(provider->open_handles[0].active);
+	assert(!provider->open_handles[1].active);
+	assert(fake.request_count == 3);
+	assert(!auxfs_provider_close(provider, handle));
+	provider_cleanup(provider, &fake);
+	free(provider);
+}
+
+static int run_hashtree_prepare_error(int bad_header)
+{
+	static const uint8_t tree_name[] = "tree.hashtree";
+	struct auxfs_provider *provider = calloc(1, sizeof(*provider));
+	struct fake_transport fake = {0};
+	struct auxfs_file *file, *tree_file;
+	uint8_t tree_data[sizeof(v_one_leaf_tree)];
+	uint8_t frames[3 * AUX_PROVIDER_HEADER_SIZE + 20 + sizeof(tree_data)];
+	uint8_t response[20], output;
+	uint32_t received;
+	uint32_t frame_size = 0;
+
+	assert(provider);
+	provider_init(provider, &fake);
+	assert(!auxfs_catalog_add(&provider->catalog, "tree", 4,
+		AUXFS_FILE_PLAIN, 37, 37));
+	assert(!auxfs_catalog_add(&provider->catalog, (const char *)tree_name,
+		sizeof(tree_name) - 1, AUXFS_FILE_PLAIN, sizeof(tree_data),
+		sizeof(tree_data)));
+	file = &provider->catalog.files[0];
+	tree_file = &provider->catalog.files[1];
+	file->manifest_ready = 1;
+	tree_file->manifest_ready = 1;
+	tree_file->manifest_artifact.role = AUX_INSTALL_ROLE_HASH_TREE;
+	file->manifest_artifact.hashtree.name.data = tree_name;
+	file->manifest_artifact.hashtree.name.size = sizeof(tree_name) - 1;
+	file->manifest_artifact.hashtree.leaf_size =
+		AUX_INSTALL_HASHTREE_LEAF_SIZE;
+	memcpy(file->manifest_artifact.hashtree.root, v_one_leaf_root,
+		sizeof(file->manifest_artifact.hashtree.root));
+	if (!bad_header)
+		file->manifest_artifact.hashtree.root[0] ^= 1;
+	memcpy(tree_data, v_one_leaf_tree, sizeof(tree_data));
+	if (bad_header)
+		tree_data[0] ^= 1;
+	bind_test_handle(provider, file, 0x70);
+	put64(response, 0x71);
+	put64(response + 8, sizeof(tree_data));
+	put32(response + 16, AUX_PROVIDER_FILE_REGULAR);
+	frame_size = append_frame(frames, frame_size, AUX_PROVIDER_OPEN_REPLY,
+		AUX_PROVIDER_FLAG_REPLY, 1, response, sizeof(response));
+	frame_size = append_frame(frames, frame_size, AUX_PROVIDER_READ_REPLY,
+		AUX_PROVIDER_FLAG_REPLY, 2, tree_data, sizeof(tree_data));
+	frame_size = append_frame(frames, frame_size, AUX_PROVIDER_CLOSE_REPLY,
+		AUX_PROVIDER_FLAG_REPLY, 3, NULL, 0);
+	fake.input = frames;
+	fake.input_size = frame_size;
+	assert(auxfs_provider_read_file(provider, file, 0x70, 0, &output, 1,
+		&received) == -EBADMSG);
+	assert(provider->started == 1 && !file->hashtree_ready &&
+		provider->open_handles[0].active &&
+		!provider->open_handles[1].active && !tree_file->hashtree_data);
+	provider_cleanup(provider, &fake);
+	free(provider);
+	return 0;
+}
+
+static void test_hashtree_root_error(void)
+{
+	assert(!run_hashtree_prepare_error(0));
+}
+
+static void test_hashtree_header_error(void)
+{
+	assert(!run_hashtree_prepare_error(1));
+}
+
+static void test_handle_identity_errors(void)
+{
+	struct auxfs_provider *provider = calloc(1, sizeof(*provider));
+	struct auxfs_file *first, *second;
+	uint8_t output;
+	uint32_t received;
+
+	assert(provider);
+	provider_init(provider, &(struct fake_transport){0});
+	assert(!auxfs_catalog_add(&provider->catalog, "first", 5,
+		AUXFS_FILE_PLAIN, 0, 0));
+	assert(!auxfs_catalog_add(&provider->catalog, "second", 6,
+		AUXFS_FILE_PLAIN, 0, 0));
+	first = &provider->catalog.files[0];
+	second = &provider->catalog.files[1];
+	assert(auxfs_provider_read_file(provider, first, 0xdead, 0, &output, 1,
+		&received) == -EBADF && provider->started == 1);
+	bind_test_handle(provider, first, 0x72);
+	assert(auxfs_provider_read_file(provider, second, 0x72, 0, &output, 1,
+		&received) == -EBADF && provider->started == 1);
+	provider->open_handles[1] = (typeof(provider->open_handles[0])){
+		.handle = 0x73,
+		.generation = first->generation,
+		.file = first,
+		.active = 1,
+	};
+	first->open_count++;
+	first->generation++;
+	assert(auxfs_provider_read_file(provider, first, 0x73, 0, &output, 1,
+		&received) == -EBADF && provider->started == 1);
+	provider_cleanup(provider, NULL);
 	free(provider);
 }
 
@@ -1222,7 +1494,13 @@ int main(void)
 	test_chunk_transport_error();
 	test_duplicate_handle();
 	test_hashtree_authentication_error();
+	test_provider_read_wipes_staging();
+	test_sealed_authentication_error();
+	test_sealed_size_mismatch();
+	test_hashtree_root_error();
+	test_hashtree_header_error();
+	test_handle_identity_errors();
 	test_hashtree_role_uses_verified_data();
-	puts("auxfs provider: 14 regression groups passed");
+	puts("auxfs provider: 20 regression groups passed");
 	return 0;
 }

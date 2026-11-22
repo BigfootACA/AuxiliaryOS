@@ -699,12 +699,13 @@ int auxfs_provider_read_file(struct auxfs_provider *provider,
 			}
 			open_result = auxfs_provider_open(provider, file->name,
 				file->name_length, &sealed_handle, &sealed_size);
-			if (open_result < 0)
+			if (open_result < 0) {
 				result = open_result;
-			else if (sealed_size != file->provider_size)
-				result = -EIO;
-			else
+			} else {
 				opened = 1;
+				if (sealed_size != file->provider_size)
+					result = -EIO;
+			}
 			while (!result && stream_offset < file->provider_size) {
 				uint64_t wanted = file->provider_size - stream_offset;
 				uint32_t received_bytes;

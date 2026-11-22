@@ -73,6 +73,7 @@ target-user-auxfs-provider-selftest := \
 	$(O)/user/auxfs/catalog.c.o \
 	$(O)/user/auxfs/files.c.o \
 	$(O)/user/auxfs/transport.c.o
+target-flags-user-auxfs-provider.c.o += -fno-lto
 target-flags-user-auxfs-tests-provider.c.o += \
 	-I$(TOPDIR)/libs/monocypher/upstream/src \
 	-I$(TOPDIR)/libs/monocypher/upstream/src/optional
@@ -80,4 +81,6 @@ $(O)/user/auxfs/tests/provider.c.o: $(O)/include/auxinstall-vectors.h
 $(O)/user/auxfs-provider-selftest.elf: $(target-user-auxfs-provider-selftest) \
 	$(O)/user/libc.so $(O)/user/libauxinstall.a \
 	$(O)/libs/monocypher/builtin.a
+target-flags-user-auxfs-provider-selftest.elf += \
+	-Wl,--wrap=aux_install_wipe
 target-user += $(O)/user/auxfs-provider-selftest.stripped.elf
