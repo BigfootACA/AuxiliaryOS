@@ -215,9 +215,19 @@ static int mount_move_check(
 ){
 	file*dest=NULL;
 	bool source_valid,folder_valid;
+	bool dest_exists=false;
 	int r;
 	*plan=NULL;
 	if(filesystem_mount_remove_file_blocked(fo))RET(EBUSY);
+	r=file_open(folder,&dest,name,FILE_PATH|FILE_NOFOLLOW);
+	if(r==0){
+		dest_exists=true;
+		if(filesystem_mount_remove_file_blocked(dest)){
+			file_unref(dest);
+			RET(EBUSY);
+		}
+		file_unref(dest),dest=NULL;
+	}else if(r!=ENOENT)return r;
 	source_valid=filesystem_mount_path_still_valid(fo,from,true)==0;
 	if(exchange&&!source_valid)RET(EBUSY);
 	if(!source_valid){
@@ -230,12 +240,7 @@ static int mount_move_check(
 		if(fo->type==FILE_FOLDER)RET(EBUSY);
 		if(source_valid&&filesystem_mount_move_path_has_mounts(fo,from))
 			RET(EBUSY);
-		r=file_open(folder,&dest,name,FILE_PATH|FILE_NOFOLLOW);
-		if(r==0){
-			file_unref(dest);
-			RET(EBUSY);
-		}
-		if(r!=ENOENT)return r;
+		if(dest_exists)RET(EBUSY);
 		return 0;
 	}
 	if(!source_valid)return 0;

@@ -906,6 +906,9 @@ int filesystem_mount_path_remove_begin(
 			spinlock_unlock(&mount_lock);
 			RET(EBUSY);
 		}
+	}
+	for(size_t index=0;index<MOUNT_REMOVE_MAX;index++){
+		mount_remove_guard*candidate=&mount_remove_guards[index];
 		if(!candidate->active){
 			guard=candidate;
 			break;
