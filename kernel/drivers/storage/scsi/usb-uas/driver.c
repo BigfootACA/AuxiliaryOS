@@ -224,14 +224,12 @@ static int uas_receive_status(usb_uas*uas,scsi_command*command,unsigned tag){
 		log_warn("uas status transfer error=%d actual=%zu",r,actual);
 		return r;
 	}
-	if(actual<sizeof(uas_iu)||uas_get_be16(&sense.tag)!=tag){
-		log_warn("uas status mismatch actual=%zu id=%u tag=%u",actual,sense.id,sense.tag);
-		return EPROTO;
-	}
+	log_info("uas status received tag=%u actual=%zu id=%u status=%u len=%u",
+		 tag,actual,sense.id,sense.status,uas_get_be16(&sense.sense_length));
+	if(actual<sizeof(uas_iu)||uas_get_be16(&sense.tag)!=tag)return EPROTO;
 	if(sense.id==UAS_IU_RESPONSE){
 		const uas_response_iu*response=(const void*)&sense;
 		if(actual<sizeof(*response))return EPROTO;
-		log_warn("uas response code=%u",response->response_code);
 		return response->response_code==UAS_RESPONSE_INCORRECT_LUN?ENODEV:EPROTO;
 	}
 	if(sense.id!=UAS_IU_STATUS||actual<offsetof(uas_sense_iu,sense))return EPROTO;
