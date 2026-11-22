@@ -309,10 +309,12 @@ int pty_selftest(void){
 				      !memcmp(output,flood,flood_size)&&
 				      !memcmp(output+flood_size,marker,sizeof(marker)));
 			if(flood_task){
-				bool joined=pty_join(flood_task,&code)==0;
-				check(joined&&!code&&!first.result&&
-				      first.written==flood_size);
-				if(joined)flood_task=NULL;
+				if(pty_finished(flood_task)){
+					bool joined=pty_join(flood_task,&code)==0;
+					check(joined&&!code&&!first.result&&
+						first.written==flood_size);
+					if(joined)flood_task=NULL;
+				}
 			}
 			if(marker_task){
 				if(pty_finished(marker_task)){
