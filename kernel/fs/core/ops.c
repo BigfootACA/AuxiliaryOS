@@ -116,6 +116,7 @@ int file_writeback(file*fo,off_t start,off_t end,unsigned int flags){
 static bool is_mount_root(file*fo);
 
 int file_remove(file*fo){
+	char path[FILE_PATH_MAX];
 	fs_driver*drv;
 	int r;
 	if(unlikely(!fo))RET(EINVAL);
@@ -128,9 +129,13 @@ int file_remove(file*fo){
 	if(unlikely(fo->fs->mount==fo||fo->alias_of||is_mount_root(fo)||
 		filesystem_has_mount_below(fo)))r=EBUSY;
 	else if((r=file_may_delete(fo->parent,fo)))goto done;
-	else r=drv->fs_remove(fo);
+	else if(!file_get_path(fo,path,sizeof(path)))r=ENAMETOOLONG;
+	else r=filesystem_mount_path_remove_begin(path);
 done:
 	filesystem_mount_path_end();
+	if(r)return r;
+	r=drv->fs_remove(fo);
+	filesystem_mount_path_remove_end();
 	return r;
 }
 
