@@ -40,23 +40,31 @@ void hci_cmd_cancel(struct hci_dev*hdev,int error){
 	spinlock_unlock_irqrestore(&hdev->lock,flags);
 }
 
-void hci_cmd_complete(struct hci_dev*hdev,uint16_t opcode,unsigned ncmd,const uint8_t*data,unsigned len){
+void hci_cmd_complete(struct hci_dev*hdev,uint16_t opcode,unsigned ncmd,
+	const uint8_t*data,unsigned len,const struct sk_buff*event){
 	struct sk_buff*reply=NULL;
+	struct hci_event_listener*target=NULL;
 	bool matched=false,discovery=false;
-	uint64_t seq=0;
-	if(len){
+	uintn_t flags=spinlock_lock_irqsave(&hdev->lock);
+	bool pending=hdev->pending&&hdev->pending_opcode==opcode;
+	bool raw=pending&&hdev->pending_raw;
+	uint64_t seq=hdev->cmd_seq;
+	spinlock_unlock_irqrestore(&hdev->lock,flags);
+	if(pending&&!raw&&len){
 		reply=bt_skb_alloc(len,GFP_KERNEL);
 		if(reply)skb_put_data(reply,data,len);
 	}
-	uintn_t flags=spinlock_lock_irqsave(&hdev->lock);
+	mutex_lock_uninterruptible(&hdev->event_lock);
+	flags=spinlock_lock_irqsave(&hdev->lock);
 	hdev->ncmd=ncmd;
-	if(hdev->pending&&hdev->pending_opcode==opcode){
+	if(pending&&hdev->pending&&hdev->pending_opcode==opcode&&hdev->cmd_seq==seq){
 		matched=true;
-		seq=hdev->cmd_seq;
+		target=hdev->pending_listener;
 		hdev->reply=reply;
 		reply=NULL;
-		hdev->cmd_error=!len?EPROTO:!hdev->reply?ENOMEM:hci_status_errno(data[0]);
-		if(!hdev->cmd_error){
+		int controller_error=len?hci_status_errno(data[0]):EPROTO;
+		hdev->cmd_error=!len?EPROTO:!raw&&!hdev->reply?ENOMEM:raw?0:controller_error;
+		if(!controller_error){
 			if(opcode==HCI_OP_LE_SET_SCAN_ENABLE){hdev->le_scanning=hdev->pending_scan;discovery=true;}
 			if(opcode==HCI_OP_INQUIRY){hdev->inquiry=true;discovery=true;}
 			if(opcode==HCI_OP_INQUIRY_CANCEL){hdev->inquiry=false;discovery=true;}
@@ -65,6 +73,19 @@ void hci_cmd_complete(struct hci_dev*hdev,uint16_t opcode,unsigned ncmd,const ui
 	}
 	wait_queue_wake_all(&hdev->cmd_wait);
 	spinlock_unlock_irqrestore(&hdev->lock,flags);
+	if(matched&&raw){
+		int error=ENODEV;
+		for(list*node=hdev->event_listeners;node;node=node->next){
+			container_val(listener,node,struct hci_event_listener,node);
+			if(listener!=target)continue;
+			error=listener->receive(listener->context,event);
+			break;
+		}
+		flags=spinlock_lock_irqsave(&hdev->lock);
+		if(hdev->cmd_seq==seq&&error)hdev->cmd_error=error;
+		spinlock_unlock_irqrestore(&hdev->lock,flags);
+	}
+	mutex_unlock(&hdev->event_lock);
 	if(discovery)hci_bus_update(hdev);
 	if(matched){
 		flags=spinlock_lock_irqsave(&hdev->lock);
@@ -75,7 +96,7 @@ void hci_cmd_complete(struct hci_dev*hdev,uint16_t opcode,unsigned ncmd,const ui
 }
 
 static int cmd_sync(struct hci_dev*hdev,uint16_t opcode,unsigned plen,const void*param,
-	uint64_t timeout_ms,struct sk_buff**out,bool shutdown,struct hci_conn*conn){
+	uint64_t timeout_ms,struct sk_buff**out,bool shutdown,struct hci_event_listener*listener,struct hci_conn*conn){
 	struct sk_buff*skb=command_skb(opcode,plen,param);
 	uint64_t start=timer_read_milliseconds();
 	int r;
@@ -100,6 +121,8 @@ static int cmd_sync(struct hci_dev*hdev,uint16_t opcode,unsigned plen,const void
 	completion_reinit(&hdev->cmd_done);
 	hdev->cmd_seq++;
 	hdev->pending=true;
+	hdev->pending_raw=listener!=NULL;
+	hdev->pending_listener=listener;
 	hdev->pending_opcode=opcode;
 	hdev->pending_param0=plen&&param?((const uint8_t*)param)[0]:0;
 	hdev->pending_scan=opcode==HCI_OP_LE_SET_SCAN_ENABLE&&plen&&((const uint8_t*)param)[0];
@@ -129,17 +152,23 @@ unlock:
 
 int hci_cmd_sync(struct hci_dev*hdev,uint16_t opcode,unsigned plen,const void*param,
 	uint64_t timeout_ms,struct sk_buff**out){
-	return cmd_sync(hdev,opcode,plen,param,timeout_ms,out,false,NULL);
+	return cmd_sync(hdev,opcode,plen,param,timeout_ms,out,false,NULL,NULL);
+}
+
+int hci_cmd_sync_raw(struct hci_dev*hdev,uint16_t opcode,unsigned plen,const void*param,
+	uint64_t timeout_ms,struct hci_event_listener*listener){
+	if(!listener)return EINVAL;
+	return cmd_sync(hdev,opcode,plen,param,timeout_ms,NULL,false,listener,NULL);
 }
 
 int hci_conn_cmd_sync(struct hci_conn*conn,uint16_t opcode,unsigned plen,const void*param,
 	uint64_t timeout_ms,struct sk_buff**out){
 	if(!conn)return EINVAL;
-	return cmd_sync(conn->hdev,opcode,plen,param,timeout_ms,out,false,conn);
+	return cmd_sync(conn->hdev,opcode,plen,param,timeout_ms,out,false,NULL,conn);
 }
 
 int hci_reset_close_sync(struct hci_dev*hdev){
-	return cmd_sync(hdev,HCI_OP_RESET,0,NULL,HCI_INIT_TIMEOUT,NULL,true,NULL);
+	return cmd_sync(hdev,HCI_OP_RESET,0,NULL,HCI_INIT_TIMEOUT,NULL,true,NULL,NULL);
 }
 
 int hci_cmd_send(struct hci_dev*hdev,uint16_t opcode,unsigned plen,const void*param){

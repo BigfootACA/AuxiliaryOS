@@ -9,6 +9,8 @@
 
 static DEFINE_IDA(hci_ids);
 static unsigned next_instance;
+static list*hci_devices;
+static mutex hci_devices_lock=mutex_initiator("hci-devices");
 
 static int set_block(rfkill*radio,bool blocked){
 	struct hci_dev*hdev=radio->private;
@@ -112,6 +114,7 @@ struct hci_dev*hci_alloc_dev(void){
 	if(!hdev)return NULL;
 	kref_init(&hdev->ref);
 	hdev->id=-1;
+	hdev->node=(list){0};
 	spinlock_init(&hdev->lock);
 	spinlock_init(&hdev->dev.lock);
 	spinlock_init(&hdev->dev.tx_lock);
@@ -119,6 +122,7 @@ struct hci_dev*hci_alloc_dev(void){
 	mutex_init(&hdev->cmd_lock,"hci-command");
 	mutex_init(&hdev->tx_lock,"hci-transmit");
 	mutex_init(&hdev->conn_lock,"hci-connection");
+	mutex_init(&hdev->event_lock,"hci-events");
 	completion_init(&hdev->cmd_done,"hci-command");
 	hdev->cmd_wait=(wait_queue)wait_queue_initiator("hci-credit");
 	skb_queue_head_init(&hdev->rx_q);
@@ -158,6 +162,9 @@ int hci_register_dev(struct hci_dev*hdev){
 	hdev->radio=(rfkill){.name=hdev->name,.dev=&hdev->dev,.type=RFKILL_TYPE_BLUETOOTH,.ops=&radio_ops,.private=hdev};
 	if((r=rfkill_register(&hdev->radio))){hci_bus_unregister(hdev);goto queues;}
 	hdev->registered=true;
+	mutex_lock_uninterruptible(&hci_devices_lock);
+	list_obj_add(&hci_devices,&hdev->node);
+	mutex_unlock(&hci_devices_lock);
 	return 0;
 queues:
 	if(hdev->acl_wq)destroy_workqueue(hdev->acl_wq);
@@ -361,6 +368,9 @@ int hci_unregister_dev(struct hci_dev*hdev){
 	mutex_unlock(&hdev->req_lock);
 	if(r)return r;
 	hci_bus_unregister(hdev);
+	mutex_lock_uninterruptible(&hci_devices_lock);
+	list_obj_strip(&hci_devices,&hdev->node);
+	mutex_unlock(&hci_devices_lock);
 	destroy_workqueue(hdev->rx_wq);
 	destroy_workqueue(hdev->acl_wq);
 	hdev->rx_wq=NULL;
@@ -370,4 +380,48 @@ int hci_unregister_dev(struct hci_dev*hdev){
 	hdev->id=-1;
 	hdev->registered=false;
 	return 0;
+}
+
+struct hci_dev*hci_get_first_dev(void){
+	struct hci_dev*hdev=NULL;
+	mutex_lock_uninterruptible(&hci_devices_lock);
+	for(list*node=hci_devices;node;node=node->next){
+		container_val(candidate,node,struct hci_dev,node);
+		uintn_t flags=spinlock_lock_irqsave(&candidate->lock);
+		bool available=!candidate->unregistering&&kref_get_unless_zero(&candidate->ref);
+		spinlock_unlock_irqrestore(&candidate->lock,flags);
+		if(!available)continue;
+		hdev=candidate;
+		break;
+	}
+	mutex_unlock(&hci_devices_lock);
+	return hdev;
+}
+
+void hci_put_dev(struct hci_dev*hdev){hci_free_dev(hdev);}
+
+int hci_event_subscribe(struct hci_dev*hdev,struct hci_event_listener*listener){
+	if(!hdev||!listener||!listener->receive)return EINVAL;
+	mutex_lock_uninterruptible(&hdev->event_lock);
+	uintn_t flags=spinlock_lock_irqsave(&hdev->lock);
+	bool unavailable=hdev->unregistering;
+	spinlock_unlock_irqrestore(&hdev->lock,flags);
+	if(!unavailable)list_obj_add(&hdev->event_listeners,&listener->node);
+	mutex_unlock(&hdev->event_lock);
+	return unavailable?ENODEV:0;
+}
+
+void hci_event_unsubscribe(struct hci_dev*hdev,struct hci_event_listener*listener){
+	mutex_lock_uninterruptible(&hdev->event_lock);
+	list_obj_strip(&hdev->event_listeners,&listener->node);
+	mutex_unlock(&hdev->event_lock);
+}
+
+void hci_event_publish(struct hci_dev*hdev,const struct sk_buff*skb){
+	mutex_lock_uninterruptible(&hdev->event_lock);
+	for(list*node=hdev->event_listeners;node;node=node->next){
+		container_val(listener,node,struct hci_event_listener,node);
+		(void)listener->receive(listener->context,skb);
+	}
+	mutex_unlock(&hdev->event_lock);
 }

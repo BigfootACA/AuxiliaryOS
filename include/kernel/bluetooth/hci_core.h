@@ -17,15 +17,22 @@ struct smp_context;
 struct bt_profile;
 struct bt_profile_channel;
 struct mgmt_job;
+struct hci_event_listener{
+	list node;
+	int(*receive)(void*context,const struct sk_buff*skb);
+	void*context;
+};
 struct hci_dev{
 	device dev;
+	list node;
 	struct kref ref;
 	char name[16],path[64];
 	int id;
 	unsigned instance;
 	spinlock lock;
 	/* tx_lock also serializes connection lifecycle with transport admission. */
-	mutex req_lock,cmd_lock,tx_lock,conn_lock;
+	mutex req_lock,cmd_lock,tx_lock,conn_lock,event_lock;
+	list*event_listeners;
 	completion cmd_done;
 	wait_queue cmd_wait;
 	workqueue*rx_wq;
@@ -36,6 +43,7 @@ struct hci_dev{
 	workqueue*acl_wq;
 	struct idr conn_hash;
 	struct sk_buff*reply;
+	struct hci_event_listener*pending_listener;
 	struct hci_bus*bus;
 	struct hci_mgmt*mgmt;
 	task*mgmt_owner;
@@ -45,7 +53,7 @@ struct hci_dev{
 	unsigned ncmd;
 	uint64_t cmd_seq;
 	int cmd_error;
-	bool pending,pending_scan;
+	bool pending,pending_scan,pending_raw;
 	bool registered,unregistering,opened,closing,powered,faulted;
 	bool reset_on_close,quiescing;
 	bool le_capable,br_capable,le_scanning,inquiry;
@@ -105,6 +113,11 @@ static inline struct sk_buff*bt_skb_alloc(unsigned size,gfp_t flags){
 
 extern struct hci_dev*hci_alloc_dev(void);
 extern void hci_free_dev(struct hci_dev*hdev);
+extern struct hci_dev*hci_get_first_dev(void);
+extern void hci_put_dev(struct hci_dev*hdev);
+extern int hci_event_subscribe(struct hci_dev*hdev,struct hci_event_listener*listener);
+extern void hci_event_unsubscribe(struct hci_dev*hdev,struct hci_event_listener*listener);
+extern void hci_event_publish(struct hci_dev*hdev,const struct sk_buff*skb);
 extern int hci_register_dev(struct hci_dev*hdev);
 extern int hci_unregister_dev(struct hci_dev*hdev);
 extern int hci_set_powered(struct hci_dev*hdev,bool powered);
@@ -115,6 +128,8 @@ extern int hci_recv_frame(struct hci_dev*hdev,struct sk_buff*skb);
 extern int hci_send_frame(struct hci_dev*hdev,struct sk_buff*skb);
 extern int hci_cmd_sync(struct hci_dev*hdev,uint16_t opcode,unsigned plen,const void*param,
 	uint64_t timeout_ms,struct sk_buff**reply);
+extern int hci_cmd_sync_raw(struct hci_dev*hdev,uint16_t opcode,unsigned plen,const void*param,
+	uint64_t timeout_ms,struct hci_event_listener*listener);
 extern int hci_conn_cmd_sync(struct hci_conn*conn,uint16_t opcode,unsigned plen,const void*param,
 	uint64_t timeout_ms,struct sk_buff**reply);
 /* Unacknowledged setup segments; the caller holds req_lock for the download. */
@@ -122,7 +137,8 @@ extern int hci_cmd_send(struct hci_dev*hdev,uint16_t opcode,unsigned plen,const 
 extern void hci_cmd_cancel(struct hci_dev*hdev,int error);
 extern int hci_reset_close_sync(struct hci_dev*hdev);
 extern void hci_event_packet(struct hci_dev*hdev,struct sk_buff*skb);
-extern void hci_cmd_complete(struct hci_dev*hdev,uint16_t opcode,unsigned ncmd,const uint8_t*data,unsigned len);
+extern void hci_cmd_complete(struct hci_dev*hdev,uint16_t opcode,unsigned ncmd,
+	const uint8_t*data,unsigned len,const struct sk_buff*event);
 extern int hci_status_errno(uint8_t status);
 extern int hci_init_sync(struct hci_dev*hdev);
 extern int hci_apply_public_addr_sync(struct hci_dev*hdev);

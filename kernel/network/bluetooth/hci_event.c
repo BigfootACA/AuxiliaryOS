@@ -63,14 +63,17 @@ void hci_event_packet(struct hci_dev*hdev,struct sk_buff*skb){
 			if(len!=10)goto malformed;
 			if(powered)hci_mgmt_event(hdev,event,data,len);
 			break;
-		case 0x13:hci_acl_completed(hdev,data,len);break;
+		case 0x13:
+			if(!len||len!=1U+data[0]*4U)goto malformed;
+			hci_acl_completed(hdev,data,len);
+			break;
 		case HCI_EV_CMD_COMPLETE:
 			if(len<4)goto malformed;
-			hci_cmd_complete(hdev,bt_get_le16(data+1),data[0],data+3,len-3);
+			hci_cmd_complete(hdev,bt_get_le16(data+1),data[0],data+3,len-3,skb);
 			break;
 		case HCI_EV_CMD_STATUS:
 			if(len!=4)goto malformed;
-			hci_cmd_complete(hdev,bt_get_le16(data+2),data[1],data,1);
+			hci_cmd_complete(hdev,bt_get_le16(data+2),data[1],data,1,skb);
 			break;
 		case HCI_EV_VENDOR:
 			if(hdev->recv_vendor)hdev->recv_vendor(hdev,data,len);
@@ -119,6 +122,8 @@ void hci_event_packet(struct hci_dev*hdev,struct sk_buff*skb){
 			hci_mgmt_event(hdev,event,data,len);break;
 		default:break;
 	}
+	if(event!=HCI_EV_CMD_COMPLETE&&event!=HCI_EV_CMD_STATUS)
+		hci_event_publish(hdev,skb);
 	return;
 malformed:
 	__atomic_add_fetch(&hdev->malformed,1,__ATOMIC_RELAXED);
