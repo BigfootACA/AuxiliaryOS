@@ -20,6 +20,7 @@
 #include<unistd.h>
 #include<ipcbus.h>
 #include<sys/stat.h>
+#include<sys/capability.h>
 #include<sys/mman.h>
 #include<sys/mount.h>
 #include<syscall.h>
@@ -33,6 +34,7 @@ extern char**environ;
 
 #define CG "/sys/fs/cgroup"
 #define GROUP CG "/ktest"
+#define SYSTEM_GROUP CG "/system/ktest-cgroup-guard"
 #define MEMORY_OOM_VICTIM_REAP_MS 30000
 #define MEMORY_OOM_VICTIM_PAGES 1024
 #define MEMORY_SCOPE_FAULT_PAGES 16
@@ -205,6 +207,29 @@ static int stranger(void){
 	if(mkdir(CG "/nope",0755)>=0||errno!=EACCES)return 2;
 	if(write_file(GROUP "/cgroup.procs","0")>=0||errno!=EACCES)return 3;
 	if(write_file(GROUP "/cgroup.signal","15")>=0||errno!=EACCES)return 4;
+	return 0;
+}
+
+static int root_without_caps(void){
+	struct __user_cap_header_struct header={_LINUX_CAPABILITY_VERSION_3,0};
+	struct __user_cap_data_struct caps[2]={{0}};
+	int procs=open(GROUP "/cgroup.procs",O_WRONLY);
+	int threads=open(GROUP "/cgroup.threads",O_WRONLY);
+	if(procs<0||threads<0||capset(&header,caps)<0)return 1;
+	if(write(procs,"0",1)>=0||errno!=EPERM)return 2;
+	if(write(threads,"0",1)>=0||errno!=EPERM)return 3;
+	close(procs);
+	close(threads);
+	return 0;
+}
+
+static int root_cannot_spoof_system(void){
+	struct __user_cap_header_struct header={_LINUX_CAPABILITY_VERSION_3,0};
+	struct __user_cap_data_struct caps[2]={{0}};
+	if(capset(&header,caps)<0)return 1;
+	if(mkdir(SYSTEM_GROUP "/wm",0755)>=0||errno!=EPERM)return 2;
+	if(chmod(SYSTEM_GROUP "/cgroup.procs",0666)>=0||errno!=EPERM)return 3;
+	if(rmdir(SYSTEM_GROUP)>=0||errno!=EPERM)return 4;
 	return 0;
 }
 
@@ -1252,6 +1277,19 @@ void test_cgroup(void){
 		"cgroup2 is mounted");
 	rmdir(GROUP);
 	check(mkdir(GROUP,0755)==0&&read_file(GROUP "/cgroup.procs",buf,sizeof(buf))==0,"a new group is empty");
+	child=fork();
+	if(!child)_exit(root_without_caps());
+	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&
+		!WEXITSTATUS(status),"root without CAP_SYS_ADMIN cannot migrate through open cgroup descriptors");
+	bool system_created=mkdir(CG "/system",0755)==0;
+	check((system_created||errno==EEXIST)&&mkdir(SYSTEM_GROUP,0755)==0,
+		"a protected system control group can be created");
+	child=fork();
+	if(!child)_exit(root_cannot_spoof_system());
+	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&
+		!WEXITSTATUS(status),"root without CAP_SYS_ADMIN cannot create or change system groups");
+	check(rmdir(SYSTEM_GROUP)==0,"the protected test group can be removed");
+	if(system_created)check(rmdir(CG "/system")==0,"the test system group can be removed");
 	test_cpuset();
 	test_memory();
 	check(read_file(GROUP "/cgroup.events",buf,sizeof(buf))>0&&strstr(buf,"populated 0"),"and not populated");

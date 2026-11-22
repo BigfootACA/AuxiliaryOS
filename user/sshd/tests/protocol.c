@@ -344,8 +344,8 @@ __attribute__((noinline)) int ssh_selftest(void){
 		"only a path that is not there, with no service cgroup, is standalone");
 	check(!ssh_group_standalone_allowed(ENOENT,false,true),
 		"a scoped sshd may not fall back to running without a scope");
-	check(ssh_group_proc_service("0::/esysmgr/sshd\n")&&
-		ssh_group_proc_service("0::/esysmgr/sessions/7\n"),
+	check(ssh_group_proc_service("0::/system/sshd\n")&&
+		ssh_group_proc_service("0::/system/sessions/7\n"),
 		"a service cgroup is recognized from /proc/self/cgroup");
 	check(!ssh_group_proc_service("0::/\n"),"the root cgroup is not a service");
 	check(ssh_group_proc_service(""),"an unreadable cgroup fails closed");

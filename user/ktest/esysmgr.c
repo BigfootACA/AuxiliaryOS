@@ -272,7 +272,7 @@ static void cgroup_file(const char*name,const char*file,char*out,size_t len){
 	char path[320];
 	ssize_t n;
 	int fd;
-	snprintf(path,sizeof(path),"/sys/fs/cgroup/esysmgr/%s/%s",name,file);
+	snprintf(path,sizeof(path),"/sys/fs/cgroup/system/%s/%s",name,file);
 	out[0]=0;
 	if((fd=open(path,O_RDONLY|O_CLOEXEC))<0){
 		snprintf(out,len,"(%s)",strerror(errno));
@@ -1036,8 +1036,8 @@ static bool session_leader_group(pid_t child,const char*group){
 		close(fd);
 		if(n>0)cg[n]=0;
 	}
-	ok=!strncmp(group,"/sys/fs/cgroup/esysmgr/",strlen("/sys/fs/cgroup/esysmgr/"));
-	if(ok)snprintf(want,sizeof(want),"/esysmgr%s",group+strlen("/sys/fs/cgroup/esysmgr"));
+	ok=!strncmp(group,"/sys/fs/cgroup/system/",strlen("/sys/fs/cgroup/system/"));
+	if(ok)snprintf(want,sizeof(want),"/system%s",group+strlen("/sys/fs/cgroup/system"));
 	return ok&&strstr(cg,want);
 }
 
@@ -1129,7 +1129,7 @@ static void test_foreground(void){
 		if(fd>=0)close(fd);
 		cg[n>0?n:0]=0;
 	}
-	check(!strcmp(cg,"0::/esysmgr/test-sleep\n"),"in a control group of its own");
+	check(!strcmp(cg,"0::/system/test-sleep\n"),"in a control group of its own");
 	check(!call("Stop","test-sleep")&&reaches("test-sleep","stopped",3000)&&field_is("test-sleep","result","success")&&gone(pid),
 		"and stopping it ends its process");
 	check(call("Start","no-such-unit")<0,"a unit that is not there cannot be started");
@@ -2837,7 +2837,8 @@ static void write_failure_unit(const char *name, const char *setting)
 		 "name: %s\ntype: service\nservice:\n  mode: once\n  %s\n"
 		 "  actions:\n    start:\n"
 		 "      execute: [/bin/sh, -c, \"touch %s/%s-ran\"]\n"
-		 "      user: \"1000\"\n      group: \"1000\"\n",
+		 "      user: \"1000\"\n      group: \"1000\"\n"
+		 "      success-status: [127]\n      error-ok: true\n",
 		 name, setting, dir, name);
 	write_file(path, text);
 }

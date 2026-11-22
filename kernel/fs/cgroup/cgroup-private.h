@@ -30,11 +30,28 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/fs/filesystem.h>
+#include<kernel/task/perm.h>
 #undef TAG
 #define TAG "cgroup"
 
 // how many groups deep below the root one may be, which is how deep a path is told
 #define CGROUP_DEPTH_MAX 64
+#define CGROUP_IDENTITY_PATH_MAX 1024
+
+enum cg_kind{
+	CG_DIR, CG_PROCS, CG_THREADS, CG_EVENTS, CG_KILL, CG_SIGNAL,
+	CG_CONTROLLERS, CG_SUBTREE, CG_TYPE, CG_CPUSET_CPUS,
+	CG_CPUSET_CPUS_EFFECTIVE, CG_CPUSET_MEMS, CG_CPUSET_MEMS_EFFECTIVE,
+	CG_MEMORY_CURRENT, CG_MEMORY_MAX, CG_MEMORY_EVENTS, CG_MEMORY_STAT,
+	CG_MEMORY_PEAK, CG_MEMORY_RECLAIM,
+	CG_KINDS,
+};
+
+typedef struct cgroup_perm{
+	uid_t uid;
+	gid_t gid;
+	mode_t mode;
+}cgroup_perm;
 
 struct cgroup{
 	// the rest under cgroup_lock
@@ -56,6 +73,7 @@ struct cgroup{
 	unsigned killing;
 	uint64_t id;
 	bool removed;
+	cgroup_perm perms[CG_KINDS];
 	/* cpuset configured sets; empty means inherit from the parent. */
 	cpumask_t cpuset_cpus;
 	nodemask_t cpuset_mems;
@@ -86,6 +104,8 @@ extern void cgroup_ipcbus_events(void);
 
 // core.c
 extern cgroup*cgroup_get_locked(cgroup*cg);
+extern bool cgroup_system_locked(cgroup*cg);
+extern void cgroup_init_perms(cgroup*cg,uid_t uid,gid_t gid);
 extern void cgroup_put(cgroup*cg);
 extern cgroup*cgroup_child_locked(cgroup*parent,const char*name);
 extern int cgroup_mkdir(cgroup*parent,const char*name,cgroup**out);

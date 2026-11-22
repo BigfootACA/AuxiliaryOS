@@ -27,7 +27,7 @@
 #define ESYSMGR_SCOPES_PER_OWNER 8
 #define ESYSMGR_SCOPES_PER_SERVICE 256
 // where each unit's control group is
-#define ESYSMGR_CGROUP "/sys/fs/cgroup/esysmgr"
+#define ESYSMGR_CGROUP "/sys/fs/cgroup/system"
 
 /* ------------------------------------------------------------- config tree */
 

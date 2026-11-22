@@ -14,32 +14,10 @@
 #include<kernel/ns/namespace.h>
 #include<kernel/ns/cgroup.h>
 #include<kernel/ns/nsproxy.h>
+#include<kernel/ns/capable.h>
 
 #define CGROUP2_SUPER_MAGIC 0x63677270
 #define CGROUP_DIR_MODE 0755
-
-enum cg_kind{
-	CG_DIR,
-	CG_PROCS,
-	CG_THREADS,
-	CG_EVENTS,
-	CG_KILL,
-	CG_SIGNAL,
-	CG_CONTROLLERS,
-	CG_SUBTREE,
-	CG_TYPE,
-	CG_CPUSET_CPUS,
-	CG_CPUSET_CPUS_EFFECTIVE,
-	CG_CPUSET_MEMS,
-	CG_CPUSET_MEMS_EFFECTIVE,
-	CG_MEMORY_CURRENT,
-	CG_MEMORY_MAX,
-	CG_MEMORY_EVENTS,
-	CG_MEMORY_STAT,
-	CG_MEMORY_PEAK,
-	CG_MEMORY_RECLAIM,
-	CG_KINDS,
-};
 
 static const struct{
 	const char*name;
@@ -64,6 +42,11 @@ static const struct{
 	[CG_MEMORY_PEAK]={"memory.peak",0444},
 	[CG_MEMORY_RECLAIM]={"memory.reclaim",0200},
 };
+
+void cgroup_init_perms(cgroup*cg,uid_t uid,gid_t gid){
+	for(unsigned kind=0;kind<CG_KINDS;kind++)
+		cg->perms[kind]=(cgroup_perm){uid,gid,kind==CG_DIR?CGROUP_DIR_MODE:cg_files[kind].mode};
+}
 
 /*
  * What a file is: a group's folder or one of its files, and what
@@ -103,6 +86,34 @@ static int attach(file*fo,cgroup*cg,uint8_t kind){
 
 static cg_handle*handle_of(file*fo){
 	return fo?fo->userdata:NULL;
+}
+
+static int cg_get_perm(file*fo,file_perm*perm){
+	cg_handle*handle=handle_of(fo);
+	if(!handle||!perm)return EINVAL;
+	spinlock_lock(&cgroup_lock);
+	cgroup_perm value=handle->cg->perms[handle->kind];
+	spinlock_unlock(&cgroup_lock);
+	*perm=(file_perm){.uid=value.uid,.gid=value.gid,.mode=value.mode};
+	return 0;
+}
+
+static int cg_set_perm(file*fo,unsigned what,const file_perm*perm){
+	cg_handle*handle=handle_of(fo);
+	bool admin=ns_capable(NULL,NS_CAP_SYS_ADMIN);
+	if(!handle||!perm)return EINVAL;
+	if(what&FILE_PERM_ACL)return ENOTSUP;
+	spinlock_lock(&cgroup_lock);
+	cgroup_perm*value=&handle->cg->perms[handle->kind];
+	if(!admin&&!value->uid&&cgroup_system_locked(handle->cg)){
+		spinlock_unlock(&cgroup_lock);
+		return EPERM;
+	}
+	if(what&FILE_PERM_OWNER)value->uid=perm->uid;
+	if(what&FILE_PERM_GROUP)value->gid=perm->gid;
+	if(what&FILE_PERM_MODE)value->mode=perm->mode&0777;
+	spinlock_unlock(&cgroup_lock);
+	return 0;
 }
 
 static int cg_mount(filesystem*fs,file*root){
@@ -452,10 +463,13 @@ static fs_driver cgroup2_driver={
 	.fs_write=cg_write,
 	.fs_poll=cg_poll,
 	.fs_get_size=cg_get_size,
+	.fs_get_perm=cg_get_perm,
+	.fs_set_perm=cg_set_perm,
 };
 REGISTER_FILESYSTEM_DRIVER(cgroup2_driver);
 
 int cgroup_init(void){
+	cgroup_init_perms(&cgroup_root,0,0);
 	file*at=NULL;
 	int r;
 	if((r=cgroup_cpuset_refresh(&cgroup_root)))return r;

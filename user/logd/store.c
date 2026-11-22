@@ -278,10 +278,10 @@ void logd_identity(aux_log_record*r,pid_t pid,pid_t tid,uid_t uid,gid_t gid){
 		size_t len=strlen(r->comm);
 		if(len&&r->comm[len-1]=='\n')r->comm[len-1]=0;
 	}
-	if(proc_read(pid,"cgroup",text,sizeof(text))>0&&!strncmp(text,"0::/esysmgr/",12)){
-		size_t len=strcspn(text+12,"/\n");
+	if(proc_read(pid,"cgroup",text,sizeof(text))>0&&!strncmp(text,"0::/system/",11)){
+		size_t len=strcspn(text+11,"/\n");
 		if(len>=sizeof(r->unit))len=sizeof(r->unit)-1;
-		memcpy(r->unit,text+12,len);
+		memcpy(r->unit,text+11,len);
 		r->unit[len]=0;
 	}
 }

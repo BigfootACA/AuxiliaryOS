@@ -19,6 +19,7 @@ struct task;
 #define NS_CAP_DAC_READ_SEARCH 2U
 #define NS_CAP_FOWNER    3U
 #define NS_CAP_FSETID    4U
+#define NS_CAP_KILL      5U
 #define NS_CAP_SETGID    6U
 #define NS_CAP_SETUID    7U
 #define NS_CAP_KILL 5U

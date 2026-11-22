@@ -6,7 +6,7 @@
 #include<kernel/task/sync.h>
 
 #define CGROUP_BUS_PATH "/kernel/cgroup"
-#define CGROUP_PATH_MAX 1024
+#define CGROUP_PATH_MAX CGROUP_IDENTITY_PATH_MAX
 
 static cgroup*cgroup_lookup(const char*path){
 	char copy[CGROUP_PATH_MAX];

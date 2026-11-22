@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /*
  * Each unit that starts processes has a control group of its own under
- * /sys/fs/cgroup/esysmgr, which its processes join before they exec and
+ * /sys/fs/cgroup/system, which its processes join before they exec and
  * cannot leave, so whatever they start is found again however it
  * detached. cgroup.events tells, through the loop, when nothing is left.
  */
@@ -78,6 +78,13 @@ cgroup_watch*cgroup_open(const char*name,int*error,cgroup_empty_fn empty,void*ct
 	cg->ctx=ctx;
 	cg->populated=read_populated(cg,cg->events);
 	cg->w=watch_fd(cg->events,EPOLLPRI|EPOLLERR,on_events,cg);
+	if(!cg->w){
+		r=errno?:ENOMEM;
+		if(error)*error=r;
+		cgroup_close(cg);
+		errno=r;
+		return NULL;
+	}
 	return cg;
 }
 

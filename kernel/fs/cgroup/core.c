@@ -9,6 +9,7 @@
 #include"cgroup-private.h"
 #include<kernel/ns/nsproxy.h>
 #include<kernel/ns/cgroup.h>
+#include<kernel/ns/capable.h>
 #include<kernel/task/signal.h>
 #include"../../task/signal/signal-group.h"
 #include<kernel/security/security.h>
@@ -182,17 +183,110 @@ cgroup*cgroup_child_locked(cgroup*parent,const char*name){
 	return NULL;
 }
 
+bool cgroup_system_locked(cgroup*cg){
+	for(cgroup*entry=cg;entry&&entry!=&cgroup_root;entry=entry->parent)
+		if(entry->parent==&cgroup_root&&!strcmp(entry->name,"system"))return true;
+	return false;
+}
+
+static bool identity_name(const char*name){
+	if(!name||!*name||strlen(name)>=64)return false;
+	for(const char*at=name;*at;at++)
+		if(*at=='/'||*at=='.'||(unsigned char)*at<0x20||*at==0x7f)return false;
+	return true;
+}
+
+static size_t identity_path_locked(cgroup*cg,char*path,size_t len){
+	const char*names[CGROUP_DEPTH_MAX];
+	size_t depth=0,used=0;
+	for(;cg&&cg!=&cgroup_root&&depth<ARRAY_SIZE(names);cg=cg->parent)
+		names[depth++]=cg->name;
+	if(!cg)return 0;
+	while(depth--){
+		int n=snprintf(path+used,len-used,"/%s",names[depth]);
+		if(n<0||(size_t)n>=len-used)return 0;
+		used+=(size_t)n;
+	}
+	if(!used&&len)path[0]='/';
+	return used;
+}
+
+bool cgroup_matches_unit(cgroup*cg,const char*unit){
+	char path[CGROUP_IDENTITY_PATH_MAX],want[CGROUP_IDENTITY_PATH_MAX];
+	bool match=false;
+	if(!cg||!identity_name(unit)||snprintf(want,sizeof(want),"/system/%s",unit)>=sizeof(want))return false;
+	spinlock_lock(&cgroup_lock);
+	if(!cg->removed&&identity_path_locked(cg,path,sizeof(path))&&!strcmp(path,want))match=true;
+	spinlock_unlock(&cgroup_lock);
+	return match;
+}
+
+bool cgroup_matches_component(cgroup*cg,const char*unit,const char*component){
+	char path[CGROUP_IDENTITY_PATH_MAX],prefix[CGROUP_IDENTITY_PATH_MAX];
+	const char*tail,*last;
+	bool match=false;
+	if(!cg||!identity_name(unit)||!identity_name(component)||
+		snprintf(prefix,sizeof(prefix),"/system/%s/",unit)>=sizeof(prefix))return false;
+	spinlock_lock(&cgroup_lock);
+	if(cg->removed||!identity_path_locked(cg,path,sizeof(path))||
+		strncmp(path,prefix,strlen(prefix)))goto out;
+	tail=path+strlen(prefix);
+	last=strrchr(tail,'/');
+	if(!last||last==tail||strcmp(last+1,component))goto out;
+	for(const char*at=tail;at<last;){
+		const char*end=strchr(at,'/');
+		size_t n=end?(size_t)(end-at):(size_t)(last-at);
+		if(n==4&&!strncmp(at,"apps",4))goto out;
+		if(!end)break;
+		at=end+1;
+	}
+	match=true;
+out:
+	spinlock_unlock(&cgroup_lock);
+	return match;
+}
+
+bool cgroup_matches_display_component(cgroup*cg,const char*unit,const char*display,const char*component){
+	char path[CGROUP_IDENTITY_PATH_MAX],want[CGROUP_IDENTITY_PATH_MAX];
+	bool match=false;
+	if(!cg||!identity_name(unit)||!identity_name(display)||!identity_name(component)||
+		!strcmp(display,"apps")||!strcmp(component,"apps")||
+		snprintf(want,sizeof(want),"/system/%s/%s/%s",unit,display,component)>=sizeof(want))return false;
+	spinlock_lock(&cgroup_lock);
+	if(!cg->removed&&identity_path_locked(cg,path,sizeof(path))&&!strcmp(path,want))match=true;
+	spinlock_unlock(&cgroup_lock);
+	return match;
+}
+
 int cgroup_mkdir(cgroup*parent,const char*name,cgroup**out){
 	size_t depth=0;
 	cgroup*cg;
+	perm_cred cred;
+	bool admin=ns_capable(NULL,NS_CAP_SYS_ADMIN);
+	perm_cred_current(&cred);
 	*out=NULL;
 	if(!name[0]||strlen(name)>=FILE_NAME_MAX||strchr(name,'/'))return EINVAL;
 	// a path goes into lines, as /proc/PID/cgroup's, which a control character would break
 	for(const char*c=name;*c;c++)if((unsigned char)*c<0x20||*c==0x7f)return EINVAL;
 	if(!(cg=zalloc(sizeof(*cg))))return ENOMEM;
 	cg->children=list_queue_initiator;
+	task*caller=task_current();
+	cgroup_init_perms(cg,caller?caller->euid:0,caller?caller->egid:0);
 	strlcpy(cg->name,name,sizeof(cg->name));
 	spinlock_lock(&cgroup_lock);
+	cgroup_perm*dir=&parent->perms[CG_DIR];
+	if(perm_check(&cred,dir->uid,dir->gid,dir->mode,NULL,
+		PERM_WRITE|PERM_EXEC|PERM_DIRECTORY)){
+		spinlock_unlock(&cgroup_lock);
+		free(cg);
+		return EACCES;
+	}
+	if(!admin&&!parent->perms[CG_DIR].uid&&
+		(cgroup_system_locked(parent)||(parent==&cgroup_root&&!strcmp(name,"system")))){
+		spinlock_unlock(&cgroup_lock);
+		free(cg);
+		return EPERM;
+	}
 	for(cgroup*c=parent;c&&c!=&cgroup_root;c=c->parent)depth++;
 	// no deeper than a path is told
 	if(depth>=CGROUP_DEPTH_MAX){
@@ -222,9 +316,15 @@ int cgroup_mkdir(cgroup*parent,const char*name,cgroup**out){
 int cgroup_rmdir(cgroup*cg){
 	int r=0;
 	cgroup*parent=NULL;
+	perm_cred cred;
+	bool admin=ns_capable(NULL,NS_CAP_SYS_ADMIN);
+	perm_cred_current(&cred);
 	if(cg==&cgroup_root)return EBUSY;
 	spinlock_lock(&cgroup_lock);
 	if(cg->removed)r=ENOENT;
+	else if(perm_check(&cred,cg->parent->perms[CG_DIR].uid,cg->parent->perms[CG_DIR].gid,
+		cg->parent->perms[CG_DIR].mode,NULL,PERM_WRITE|PERM_EXEC|PERM_DIRECTORY))r=EACCES;
+	else if(!admin&&!cg->parent->perms[CG_DIR].uid&&cgroup_system_locked(cg))r=EPERM;
 	else if(cg->children.count||cg->offline_children||cg->populated)r=EBUSY;
 	else{
 		parent=cgroup_get_locked(cg->parent);
@@ -309,13 +409,35 @@ static bool strays_locked(pid_t pid,cgroup*cg){
 	return false;
 }
 
+static cgroup*common_ancestor(cgroup*first,cgroup*second){
+	for(cgroup*left=first;left;left=left->parent)
+		for(cgroup*right=second;right;right=right->parent)
+			if(left==right)return left;
+	return NULL;
+}
+
+static int may_attach_locked(cgroup*target,cgroup*source,const perm_cred*cred,bool admin,bool thread){
+	cgroup_perm*destination=&target->perms[thread?CG_THREADS:CG_PROCS];
+	cgroup*ancestor=common_ancestor(source,target);
+	if(!ancestor)return EACCES;
+	if(!destination->uid&&!admin)return EPERM;
+	if(perm_check(cred,destination->uid,destination->gid,destination->mode,NULL,PERM_WRITE))return EACCES;
+	if(admin)return 0;
+	cgroup_perm*common=&ancestor->perms[CG_PROCS];
+	if(!destination->uid||destination->uid!=common->uid||cred->uid!=destination->uid)return EACCES;
+	return perm_check(cred,common->uid,common->gid,common->mode,NULL,PERM_WRITE);
+}
+
 int cgroup_attach(cgroup*cg,pid_t pid,bool thread){
 	task**tasks,*cur=task_current();
+	perm_cred cred;
+	bool admin=ns_capable(NULL,NS_CAP_SYS_ADMIN);
 	cgroup**old;
 	bool population_changed,membership_changed,strays;
 	unsigned tries=0;
 	size_t n;
 	int r;
+	perm_cred_current(&cred);
 	if(pid<=0)return ESRCH;
 	again:
 	old=NULL;
@@ -331,6 +453,8 @@ int cgroup_attach(cgroup*cg,pid_t pid,bool thread){
 	if(!r&&!(old=zalloc(n*sizeof(*old))))r=ENOMEM;
 	spinlock_lock(&cgroup_lock);
 	if(!r&&cg->removed)r=ENOENT;
+	for(size_t i=0;i<n&&!r;i++)
+		if(!tasks[i]->cgroup_exited)r=may_attach_locked(cg,of_locked(tasks[i]),&cred,admin,thread);
 	for(size_t i=0;i<n&&!r;i++){
 		task*t=tasks[i];
 		cgroup*from=of_locked(t);

@@ -23,7 +23,7 @@ bool ssh_group_proc_service(const char*text){
 	if(!text||!*text)return true;
 	if(!(at=strstr(text,"0::")))return true;
 	at+=3;
-	return !strncmp(at,"/esysmgr",8)&&(at[8]==0||at[8]=='/'||at[8]=='\n');
+	return !strncmp(at,"/system",7)&&(at[7]==0||at[7]=='/'||at[7]=='\n');
 }
 
 static bool group_self_service(void){
