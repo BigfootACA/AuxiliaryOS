@@ -58,17 +58,22 @@ static const remoteproc_ops ops={
 };
 
 struct firmware_errors{
+	const char*name;
 	unsigned missing;
 	unsigned generic;
 };
 
 static bool capture_firmware_error(log_level level,const char*text,size_t len,void*data){
 	struct firmware_errors*errors=data;
-	static const char diagnostic[]="missing firmware unused.mdt:";
-	static const char generic[]="failed to boot remote processor";
-	if(level==LOG_ERROR&&memmem(text,len,diagnostic,sizeof(diagnostic)-1U))
+	static const char remoteproc_prefix[]="remoteproc ";
+	static const char missing_suffix[]=" missing firmware unused.mdt:";
+	static const char generic_prefix[]="failed to boot remote processor ";
+	if(level==LOG_ERROR&&memmem(text,len,remoteproc_prefix,sizeof(remoteproc_prefix)-1U)&&
+		memmem(text,len,errors->name,strlen(errors->name))&&
+		memmem(text,len,missing_suffix,sizeof(missing_suffix)-1U))
 		errors->missing++;
-	if(level==LOG_ERROR&&memmem(text,len,generic,sizeof(generic)-1U))
+	if(level==LOG_ERROR&&memmem(text,len,generic_prefix,sizeof(generic_prefix)-1U)&&
+		memmem(text,len,errors->name,strlen(errors->name)))
 		errors->generic++;
 	return true;
 }
@@ -283,7 +288,7 @@ static int remoteproc_reference_selftest(void){
 	remoteproc rproc,*first=NULL,*second=NULL;
 	uint64_t value[64];
 	size_t length=0;
-	struct firmware_errors firmware_errors={0};
+	struct firmware_errors firmware_errors={.name="remoteproc-reference-test"};
 	log_backend*backend=NULL;
 	unsigned passed=0,failed=0;
 	int error=0;
@@ -436,7 +441,7 @@ static int remoteproc_reference_selftest(void){
 		log_backend*auto_backend;
 		int auto_error;
 		test_firmware_available=false;
-		firmware_errors=(struct firmware_errors){0};
+		firmware_errors=(struct firmware_errors){.name="remoteproc-autoboot-reference"};
 		auto_backend=log_register_flush_cb_no_replay(
 			"remoteproc-autoboot-firmware-error",LOG_ERROR,
 			capture_firmware_error,&firmware_errors);
@@ -447,6 +452,7 @@ static int remoteproc_reference_selftest(void){
 		if(!auto_error){
 			check(!wait_for_completion(&auto_rproc.autoboot_done),
 				"wait for the autoboot failure");
+			if(auto_backend)log_unregister_flush_cb(auto_backend),auto_backend=NULL;
 			check(remoteproc_get_state(&auto_rproc)==REMOTEPROC_FAILED,
 				"autoboot keeps a missing-firmware processor failed");
 			check(firmware_errors.missing==1&&firmware_errors.generic==0,

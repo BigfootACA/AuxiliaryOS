@@ -638,10 +638,11 @@ int remoteproc_init(remoteproc*rproc,device*dev,const char*name,const remoteproc
 	return 0;
 }
 
-int remoteproc_boot(remoteproc*rproc){
+static int remoteproc_boot_attempt(remoteproc*rproc,bool*reported){
 	const firmware*fw=NULL;
 	remoteproc_state state;
 	int r;
+	if(reported)*reported=false;
 	if(unlikely(!rproc))return EINVAL;
 	if((r=mutex_lock(&rproc->operation_lock))!=0)return r;
 	if(unlikely(!rproc->registered||rproc->removing)){
@@ -671,6 +672,7 @@ int remoteproc_boot(remoteproc*rproc){
 			rproc->dev,"remoteproc %s missing firmware %s: %s",
 			rproc->name,remoteproc_firmware_name(rproc),strerror(r)
 		);
+		if(reported)*reported=true;
 		goto failed;
 	}
 	device_trace_probe(rproc->dev,"remoteproc-load");
@@ -680,6 +682,7 @@ int remoteproc_boot(remoteproc*rproc){
 			"remoteproc %s load callback failed: %s",
 			rproc->name,strerror(r)
 		);
+		if(reported)*reported=true;
 		goto failed;
 	}
 	device_trace_probe(rproc->dev,"remoteproc-start");
@@ -689,6 +692,7 @@ int remoteproc_boot(remoteproc*rproc){
 			"remoteproc %s start callback failed: %s",
 			rproc->name,strerror(r)
 		);
+		if(reported)*reported=true;
 		goto failed;
 	}
 	device_trace_probe(rproc->dev,"remoteproc-subdevices");
@@ -700,6 +704,7 @@ int remoteproc_boot(remoteproc*rproc){
 				"remoteproc %s subdevice rollback failed: %s",
 				rproc->name,strerror(cleanup)
 			);
+		if(cleanup&&reported)*reported=true;
 		goto failed;
 	}
 	uintn_t flags = spinlock_lock_irqsave(&rproc->state_lock);
@@ -729,6 +734,10 @@ failed:
 out:
 	mutex_unlock(&rproc->operation_lock);
 	return r;
+}
+
+int remoteproc_boot(remoteproc*rproc){
+	return remoteproc_boot_attempt(rproc,NULL);
 }
 
 int remoteproc_shutdown(remoteproc*rproc){
@@ -792,13 +801,14 @@ static int remoteproc_handoff_online(device_handoff_offline*hook){
 
 static int remoteproc_autoboot(void*argument){
 	remoteproc*rproc=argument;
+	bool reported=false;
 	device_trace_probe(rproc->dev,"remoteproc-wait-root");
 	int r=firmware_root_wait();
-	if(!r)r=remoteproc_boot(rproc);
+	if(!r)r=remoteproc_boot_attempt(rproc,&reported);
 	if(r==EPROBE_DEFER){
 		device_trace_probe(rproc->dev,"remoteproc-wait-storage");
 		r=firmware_storage_wait();
-		if(!r)r=remoteproc_boot(rproc);
+		if(!r)r=remoteproc_boot_attempt(rproc,&reported);
 	}
 	if(!r)dev_info(rproc->dev,"remote processor %s is running",rproc->name);
 	else if (r == EPROBE_DEFER) {
@@ -821,7 +831,7 @@ static int remoteproc_autoboot(void*argument){
 			"remote processor %s firmware unavailable after storage probe",
 			rproc->name
 		);
-	} else if(remoteproc_get_state(rproc)!=REMOTEPROC_FAILED)
+	} else if(!reported)
 		dev_error(rproc->dev, "failed to boot remote processor %s: %s",
 			  rproc->name, strerror(r));
 	/* The last use of rproc: unregister may release it once this is complete. */
