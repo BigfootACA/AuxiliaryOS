@@ -407,8 +407,13 @@ static int rtc_set_alarm_call(ipcbus_kcall*call,void*priv){
 	alarm.enabled=enabled!=0;
 	alarm.time.tv_sec=(time_t)sec;
 	if((int64_t)alarm.time.tv_sec!=sec)return -ERANGE;
-	if((r=rtc_set_alarm_tagged(&alarm,(uint64_t)generation,&applied)))
-		return -r;
+	if(!alarm.enabled){
+		if((r=rtc_alarm_enable(false)))return -r;
+	}else{
+		if(!have_time)return -EINVAL;
+		if((r=rtc_set_alarm_tagged(&alarm,(uint64_t)generation,
+			&applied)))return -r;
+	}
 	rtc_notify(object,"alarm");
 	ipcbus_writer w;
 	const void*data;

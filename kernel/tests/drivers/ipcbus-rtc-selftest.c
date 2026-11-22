@@ -23,6 +23,8 @@ extern void rtc_alarm_test_set_notify_hook(void(*hook)(void*),void*priv);
 extern bool rtc_test_last_alarm_event(uint64_t*generation,
 	bool*have_deadline,timespec*deadline);
 extern bool pl031_test_alarm_irq(device*dev);
+extern void rtc_test_reset_alarm_calls(void);
+extern void rtc_test_alarm_calls(unsigned*enable,unsigned*set);
 
 static unsigned passed,failed;
 static uint8_t property_value[8192];
@@ -369,6 +371,15 @@ static int rtc_selftest(void){
 	if(!check(conn,"create a bus connection"))goto out;
 	check(!ipcbus_kconn_subscribe(conn,path,"AlarmEvents",0,&subscription),
 		"subscribe to alarm events");
+	{
+		unsigned enable_calls=0,set_calls=0;
+		rtc_test_reset_alarm_calls();
+		check(!set_alarm(conn,path,0,0,false),
+			"SetAlarm disables the alarm without a deadline");
+		rtc_test_alarm_calls(&enable_calls,&set_calls);
+		check(enable_calls==1&&!set_calls,
+			"ipcbus routes a deadline-less disable through alarm_enable");
+	}
 	uint64_t started=timer_read_milliseconds();
 	check(!set_time(conn,path,epoch),"SetTime accepts the current time");
 	check(!get(path,"Time",&value)&&

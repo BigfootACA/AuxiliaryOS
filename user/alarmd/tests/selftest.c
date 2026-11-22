@@ -1334,12 +1334,18 @@ static void test_delayed_alarm_event(void){
 		!alarmd_service_open_rtc(&service,TEST_RTC_DELAYED_PATH),
 		"delayed alarm service opens"))goto close;
 	if(client>=0)watch=alarmd_client_watch(client,config.path,test_event,&events);
+	check(!test_method_call(client,TEST_RTC_DELAYED_PATH,"SetAutoEvent",
+		"enabled",0,NULL,0),"disable the automatic delayed hardware event");
 	alarmd_alarm alarm={.unix_sec=time(NULL)+120,.name="delayed"};
 	if(!check(!alarmd_service_set(&service,&alarm)&&service.count==1&&service.rtc_armed,
 		"delayed alarm is armed before the hardware event is dispatched"))goto close;
 	uint64_t id=service.alarms[0].id;
 	check(alarmd_service_clock_changed(&service)==0,
 		"a clock change rearms before the delayed hardware event");
+	check(!test_method_call(client,TEST_RTC_DELAYED_PATH,"EmitAlarmEvent",
+		"unix_sec",service.rtc_hw_deadline,"generation",
+		(int64_t)service.rtc_generation),
+		"queue the delayed hardware event for the current arming");
 	check(alarmd_backend_rtc_poll(service.backend_opaque)>=0&&
 		ipcbus_poll(client,0)>=0,
 		"the delayed hardware event is dispatched");
@@ -1411,6 +1417,32 @@ close:
 	alarmd_rtc_close(&service);
 	kill(child,SIGKILL);
 	waitpid(child,NULL,0);
+}
+
+static void test_same_alarm_rearm_generation(void){
+	fake_rtc rtc={0};
+	alarmd_service service={0};
+	alarmd_service_config config={
+		.path=TEST_VALIDATE_PATH,.backend=&fake_time_backend,.backend_opaque=&rtc
+	};
+	alarmd_alarm alarm={.unix_sec=time(NULL)+120,.name="same-rearm"};
+	if(!check(!alarmd_service_init(&service,&config)&&
+		!alarmd_service_open(&service)&&!alarmd_service_set(&service,&alarm),
+		"same-alarm rearm service arms"))goto out;
+	uint64_t old_generation=service.rtc_generation;
+	int64_t old_hardware=service.rtc_hw_deadline;
+	rtc.time_offset=-30;
+	if(!check(!alarmd_service_clock_changed(&service)&&service.count==1,
+		"a backward RTC step rearms the same alarm"))goto out;
+	check(service.rtc_generation&&service.rtc_generation!=old_generation,
+		"a same-alarm hardware rearm uses a fresh generation");
+	check(service.rtc_hw_deadline!=old_hardware,
+		"a same-alarm rearm records its new hardware deadline");
+	check(!alarmd_service_alarm_event(&service,old_hardware,old_generation)&&
+		service.count==1&&service.rtc_armed,
+		"a delayed old IRQ cannot fire the rearmed same alarm");
+out:
+	alarmd_service_destroy(&service);
 }
 
 static void test_changed_lost_refresh(void){
@@ -1979,6 +2011,7 @@ int alarmd_selftest_main(int argc,char**argv){
 	test_rtc_one_second_failure();
 	test_delayed_alarm_event();
 	test_stale_alarm_generation();
+	test_same_alarm_rearm_generation();
 	test_changed_lost_refresh();
 	printf("alarmd selftest: %u passed, %u failed\n",passed,failed);
 	return failed?1:0;

@@ -191,10 +191,24 @@ static int hym_set_time(device*dev,const timespec*time){
 	return r;
 }
 
+static int hym_alarm_enable_locked(hym8563*hym,bool enable){
+	uint8_t control;
+	int r;
+	if((r=i2c_smbus_read_byte_data(hym->client,HYM8563_CTL2,
+		&control)))return r;
+	if(enable)control|=HYM8563_CTL2_AIE;
+	else control&=(uint8_t)~(HYM8563_CTL2_AIE|HYM8563_CTL2_AF);
+	return i2c_smbus_write_byte_data(hym->client,HYM8563_CTL2,control);
+}
+
 static int hym_alarm_enable(device*dev,bool enable){
 	hym8563*hym=dev?dev->data:NULL;
+	int r;
 	if(unlikely(!hym))return EINVAL;
-	return hym_update_bits(hym,HYM8563_CTL2,HYM8563_CTL2_AIE,enable?HYM8563_CTL2_AIE:0);
+	if((r=mutex_lock(&hym->op_lock)))return r;
+	r=hym_alarm_enable_locked(hym,enable);
+	mutex_unlock(&hym->op_lock);
+	return r;
 }
 
 static bool hym_alarm_matches(const hym_calendar*calendar,const uint8_t*alarm){
@@ -241,15 +255,20 @@ static int hym_set_alarm(device*dev,const rtc_alarm*alarm){
 	hym_calendar calendar;
 	uint8_t data[4];
 	int r;
-	if(unlikely(!hym||!alarm||alarm->time.tv_nsec))return EINVAL;
+	if(unlikely(!hym||!alarm))return EINVAL;
+	if(!alarm->enabled)return hym_alarm_enable(dev,false);
+	if(alarm->time.tv_nsec)return EINVAL;
 	CHKRET(hym_time_to_calendar(alarm->time.tv_sec,&calendar));
 	if(calendar.second)return EINVAL;
 	data[0]=hym_bcd(calendar.minute),data[1]=hym_bcd(calendar.hour);
 	data[2]=hym_bcd(calendar.day),data[3]=HYM8563_ALM_DISABLE;
-	if((r=hym_alarm_enable(dev,false))!=0)return r;
-	if((r=hym_write_block(hym,HYM8563_ALM_MIN,data,sizeof(data)))!=0)return r;
-	if(alarm->enabled)return hym_alarm_enable(dev,true);
-	return 0;
+	if((r=mutex_lock(&hym->op_lock))!=0)return r;
+	if((r=hym_alarm_enable_locked(hym,false))!=0)goto out;
+	if((r=hym_write_block(hym,HYM8563_ALM_MIN,data,sizeof(data)))!=0)goto out;
+	r=hym_alarm_enable_locked(hym,true);
+out:
+	mutex_unlock(&hym->op_lock);
+	return r;
 }
 
 const rtc_ops hym_rtc_ops={

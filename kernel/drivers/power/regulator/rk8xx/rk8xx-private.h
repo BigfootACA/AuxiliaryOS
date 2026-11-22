@@ -29,6 +29,7 @@
 #include <kernel/core/irq.h>
 #include <kernel/core/reboot.h>
 #include <kernel/time/rtc.h>
+#include <kernel/time/rtc.h>
 #include <kernel/interaction/input/input.h>
 #include <kernel/connections/gpio.h>
 #include <kernel/connections/pinctrl.h>
@@ -174,6 +175,8 @@ struct rk8xx_data {
 };
 
 extern unsigned rk8xx_mask_shift(uint8_t mask);
+extern int rk8xx_read_unlocked(rk8xx_data *data, uint16_t reg, uint8_t *value);
+extern int rk8xx_write_unlocked(rk8xx_data *data, uint16_t reg, uint8_t value);
 extern int rk8xx_read(rk8xx_data *data, uint16_t reg, uint8_t *value);
 extern int rk8xx_write(rk8xx_data *data, uint16_t reg, uint8_t value);
 extern int rk8xx_bulk_read(rk8xx_data *data, uint16_t reg, uint8_t *buffer,size_t count);
@@ -188,6 +191,11 @@ extern int rk817_unregister_charger(rk8xx_data *data);
 extern int rk817_charger_handle_irq(rk8xx_data *data);
 extern int rk817_charger_mask_irq(rk8xx_data *data,bool mask);
 extern int rk8xx_pre_init(rk8xx_data *data);
+#ifdef CONFIG_SELFTEST
+extern const rtc_ops rk8xx_rtc_ops;
+extern void rk8xx_rtc_test_set_irq_hook(void(*hook)(void*),void*priv);
+extern int rk8xx_rtc_test_irq(device*dev);
+#endif
 extern const rk8xx_pwrkey_irq *rk8xx_get_pwrkey_irq(enum rk8xx_variant variant);
 extern int rk8xx_register_system_controller(rk8xx_data *data);
 extern int rk8xx_unregister_system_controller(rk8xx_data *data);

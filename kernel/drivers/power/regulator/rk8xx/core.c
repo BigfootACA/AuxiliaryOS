@@ -210,7 +210,7 @@ unsigned rk8xx_mask_shift(uint8_t mask){
 	return shift;
 }
 
-static int rk8xx_read_unlocked(rk8xx_data*data,uint16_t reg,uint8_t*value){
+int rk8xx_read_unlocked(rk8xx_data*data,uint16_t reg,uint8_t*value){
 	if(data->i2c){
 		if(reg>UINT8_MAX)return ERANGE;
 		return i2c_smbus_read_byte_data(data->i2c,(uint8_t)reg,value);
@@ -220,7 +220,7 @@ static int rk8xx_read_unlocked(rk8xx_data*data,uint16_t reg,uint8_t*value){
 	}
 }
 
-static int rk8xx_write_unlocked(rk8xx_data*data,uint16_t reg,uint8_t value){
+int rk8xx_write_unlocked(rk8xx_data*data,uint16_t reg,uint8_t value){
 	if(data->i2c){
 		if(reg>UINT8_MAX)return ERANGE;
 		return i2c_smbus_write_byte_data(data->i2c,(uint8_t)reg,value);

@@ -399,9 +399,3 @@ int rk8xx_rtc_set_time(device*dev,const timespec*time){
 	restart=rk8xx_update_bits(data,data->rtc_regs->control,BIT(0),0);
 	return r?:restart;
 }
-
-int rk8xx_rtc_alarm_enable(device*dev,bool enable){
-	rk8xx_data*data=dev?dev->data:NULL;
-	if(unlikely(!data||!data->rtc_regs))return EINVAL;
-	return rk8xx_update_bits(data,data->rtc_regs->interrupt,BIT(3),enable?BIT(3):0);
-}

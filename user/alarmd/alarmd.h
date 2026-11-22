@@ -66,6 +66,7 @@ typedef struct alarmd_service{
 	int64_t rtc_offset;
 	bool rtc_offset_valid;
 	uint64_t rtc_generation;
+	uint64_t arm_generation;
 	const char*state_path;
 	uint64_t next_id;
 	uint64_t sequence;

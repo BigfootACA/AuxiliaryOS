@@ -59,6 +59,8 @@ static void*rtc_alarm_test_notify_priv;
 static uint64_t rtc_test_last_alarm_generation;
 static bool rtc_test_last_alarm_have_deadline;
 static timespec rtc_test_last_alarm_deadline;
+static unsigned rtc_test_alarm_enable_calls;
+static unsigned rtc_test_alarm_set_calls;
 
 int rtc_test_inject_set_time_error(int error){
 	if(error<=0)return EINVAL;
@@ -80,6 +82,16 @@ bool rtc_test_last_alarm_event(uint64_t*generation,bool*have_deadline,
 	*deadline=rtc_test_last_alarm_deadline;
 	spinlock_unlock_irqrestore(&rtc_lock,flags);
 	return true;
+}
+
+void rtc_test_reset_alarm_calls(void){
+	rtc_test_alarm_enable_calls=0;
+	rtc_test_alarm_set_calls=0;
+}
+
+void rtc_test_alarm_calls(unsigned*enable,unsigned*set){
+	if(enable)*enable=rtc_test_alarm_enable_calls;
+	if(set)*set=rtc_test_alarm_set_calls;
 }
 #endif
 #ifdef CONFIG_FULL_SELFTEST
@@ -530,6 +542,9 @@ int rtc_set_alarm_tagged(const rtc_alarm*alarm,uint64_t generation,
 	rtc_state state;
 	uint64_t next=generation;
 	int r;
+#ifdef CONFIG_SELFTEST
+	rtc_test_alarm_set_calls++;
+#endif
 	if(unlikely(!alarm||alarm->time.tv_nsec<0||alarm->time.tv_nsec>=1000000000L))RET(EINVAL);
 	uintn_t flags=spinlock_lock_irqsave(&rtc_lock);
 	state=rtc;
@@ -563,6 +578,9 @@ int rtc_alarm_enable(bool enable){
 	rtc_state state;
 	uintn_t flags=spinlock_lock_irqsave(&rtc_lock);
 	int r;
+#ifdef CONFIG_SELFTEST
+	if(!enable)rtc_test_alarm_enable_calls++;
+#endif
 	state=rtc;
 	spinlock_unlock_irqrestore(&rtc_lock,flags);
 	if(!state.ops.read_time)RET(ENODEV);

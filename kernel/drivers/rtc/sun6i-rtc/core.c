@@ -149,6 +149,16 @@ static int sun6i_rtc_wait(sun6i_rtc*rtc,uint32_t mask){
 	return ETIMEDOUT;
 }
 
+#ifdef CONFIG_SELFTEST
+static void(*sun6i_rtc_test_clear_hook)(void*);
+static void*sun6i_rtc_test_clear_priv;
+
+void sun6i_rtc_test_set_clear_hook(void(*hook)(void*),void*priv){
+	sun6i_rtc_test_clear_hook=hook;
+	sun6i_rtc_test_clear_priv=priv;
+}
+#endif
+
 static int sun6i_rtc_read_time(device*dev,timespec*time){
 	sun6i_rtc*rtc;
 	uint32_t date,hms;
@@ -181,12 +191,22 @@ done:
 	return r;
 }
 
-void sun6i_rtc_alarm_state(sun6i_rtc*rtc,bool enable){
-	uintn_t flags=spinlock_lock_irqsave(&rtc->hw_lock);
-	if(!enable)sun6i_rtc_writel(rtc,SUN6I_ALRM_IRQ_STA,SUN6I_ALRM_IRQ_STA_CNT_PENDING);
+static void sun6i_rtc_alarm_state_locked(sun6i_rtc*rtc,bool enable){
+	if(!enable){
+		sun6i_rtc_writel(rtc,SUN6I_ALRM_IRQ_STA,SUN6I_ALRM_IRQ_STA_CNT_PENDING);
+#ifdef CONFIG_SELFTEST
+		if(sun6i_rtc_test_clear_hook)
+			sun6i_rtc_test_clear_hook(sun6i_rtc_test_clear_priv);
+#endif
+	}
 	sun6i_rtc_writel(rtc,SUN6I_ALRM_EN,enable?SUN6I_ALRM_EN_CNT_EN:0);
 	sun6i_rtc_writel(rtc,SUN6I_ALRM_IRQ_EN,enable?SUN6I_ALRM_IRQ_EN_CNT_IRQ_EN:0);
 	sun6i_rtc_writel(rtc,SUN6I_ALARM_CONFIG,enable?SUN6I_ALARM_CONFIG_WAKEUP:0);
+}
+
+void sun6i_rtc_alarm_state(sun6i_rtc*rtc,bool enable){
+	uintn_t flags=spinlock_lock_irqsave(&rtc->hw_lock);
+	sun6i_rtc_alarm_state_locked(rtc,enable);
 	spinlock_unlock_irqrestore(&rtc->hw_lock,flags);
 }
 
@@ -227,8 +247,19 @@ static int sun6i_rtc_set_alarm(device*dev,const rtc_alarm*alarm){
 	uint32_t counter,hms=0;
 	timespec now;
 	uint64_t delta;
+	uintn_t flags;
 	int r;
-	if(unlikely(!dev||!(rtc=dev->data)||!alarm||alarm->time.tv_nsec<0||alarm->time.tv_nsec>=1000000000L||alarm->time.tv_sec<0))return EINVAL;
+	if(unlikely(!dev||!(rtc=dev->data)||!alarm))return EINVAL;
+	if(!alarm->enabled){
+		if((r=mutex_lock(&rtc->op_lock))!=0)return r;
+		flags=spinlock_lock_irqsave(&rtc->hw_lock);
+		sun6i_rtc_alarm_state_locked(rtc,false);
+		spinlock_unlock_irqrestore(&rtc->hw_lock,flags);
+		mutex_unlock(&rtc->op_lock);
+		return 0;
+	}
+	if(alarm->time.tv_nsec<0||alarm->time.tv_nsec>=1000000000L||
+		alarm->time.tv_sec<0)return EINVAL;
 	if(rtc->variant->linear_day){
 		if((r=sun6i_rtc_encode(rtc,alarm->time.tv_sec,&counter,&hms))!=0)
 			return r;
@@ -240,21 +271,23 @@ static int sun6i_rtc_set_alarm(device*dev,const rtc_alarm*alarm){
 		counter=(uint32_t)delta;
 	}
 	if((r=mutex_lock(&rtc->op_lock))!=0)return r;
-	sun6i_rtc_alarm_state(rtc,false);
+	flags=spinlock_lock_irqsave(&rtc->hw_lock);
+	sun6i_rtc_alarm_state_locked(rtc,false);
 	sun6i_rtc_writel(rtc,SUN6I_ALRM_COUNTER,0);
 	if(rtc->variant->linear_day)sun6i_rtc_writel(rtc,SUN6I_ALRM_COUNTER_HMS,0);
-	usleep(100);
 	sun6i_rtc_writel(rtc,SUN6I_ALRM_COUNTER,counter);
 	if(rtc->variant->linear_day)sun6i_rtc_writel(rtc,SUN6I_ALRM_COUNTER_HMS,hms);
 	rtc->alarm_time=alarm->time.tv_sec;
 	rtc->alarm_valid=true;
-	sun6i_rtc_alarm_state(rtc,alarm->enabled);
+	sun6i_rtc_alarm_state_locked(rtc,true);
+	spinlock_unlock_irqrestore(&rtc->hw_lock,flags);
 	mutex_unlock(&rtc->op_lock);
 	return 0;
 }
 
 static int sun6i_rtc_alarm_enable(device*dev,bool enable){
 	sun6i_rtc*rtc;
+	uintn_t flags;
 	int r;
 	if(unlikely(!dev||!(rtc=dev->data)))return EINVAL;
 	if((r=mutex_lock(&rtc->op_lock))!=0)return r;
@@ -262,7 +295,9 @@ static int sun6i_rtc_alarm_enable(device*dev,bool enable){
 		mutex_unlock(&rtc->op_lock);
 		return ENODATA;
 	}
-	sun6i_rtc_alarm_state(rtc,enable);
+	flags=spinlock_lock_irqsave(&rtc->hw_lock);
+	sun6i_rtc_alarm_state_locked(rtc,enable);
+	spinlock_unlock_irqrestore(&rtc->hw_lock,flags);
 	mutex_unlock(&rtc->op_lock);
 	return 0;
 }

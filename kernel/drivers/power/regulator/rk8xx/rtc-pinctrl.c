@@ -21,30 +21,68 @@ static int rk8xx_rtc_read_alarm(device*dev,rtc_alarm*alarm){
 	return 0;
 }
 
+static int rk8xx_rtc_alarm_enable_locked(rk8xx_data*data,bool enable){
+	uint8_t interrupt;
+	int r;
+	if((r=rk8xx_read_unlocked(data,data->rtc_regs->interrupt,
+		&interrupt)))return r;
+	if(enable)interrupt|=BIT(3);
+	else interrupt&=(uint8_t)~BIT(3);
+	if((r=rk8xx_write_unlocked(data,data->rtc_regs->interrupt,
+		interrupt)))return r;
+	if(!enable)r=rk8xx_write_unlocked(data,data->rtc_regs->status,0xfe);
+	return r;
+}
+
+int rk8xx_rtc_alarm_enable(device*dev,bool enable){
+	rk8xx_data*data=dev?dev->data:NULL;
+	int r;
+	if(unlikely(!data||!data->rtc_regs))return EINVAL;
+	if((r=mutex_lock(&data->lock)))return r;
+	r=rk8xx_rtc_alarm_enable_locked(data,enable);
+	mutex_unlock(&data->lock);
+	return r;
+}
+
 static int rk8xx_rtc_set_alarm(device*dev,const rtc_alarm*alarm){
 	rk8xx_data*data=dev?dev->data:NULL;
 	rk8xx_calendar calendar;
 	uint8_t values[6];
 	int r;
-	if(unlikely(!data||!data->rtc_regs||!alarm||alarm->time.tv_nsec))return EINVAL;
+	if(unlikely(!data||!data->rtc_regs||!alarm))return EINVAL;
+	if(!alarm->enabled)return rk8xx_rtc_alarm_enable(dev,false);
+	if(alarm->time.tv_nsec)return EINVAL;
 	if((r=rk8xx_time_to_raw(alarm->time.tv_sec,&calendar))!=0)return r;
 	if(calendar.year<2000||calendar.year>=2100)return ERANGE;
 	rk8xx_encode_calendar(&calendar,values,false);
-	r=rk8xx_rtc_alarm_enable(dev,false);
-	if(r)return r;
-	r=rk8xx_bulk_write(data,data->rtc_regs->alarm_seconds,values,sizeof(values));
-	if(r)return r;
-	if(alarm->enabled)return rk8xx_rtc_alarm_enable(dev,true);
-	return 0;
+	if((r=mutex_lock(&data->lock)))return r;
+	r=rk8xx_rtc_alarm_enable_locked(data,false);
+	for(size_t index=0;!r&&index<sizeof(values);index++)
+		r=rk8xx_write_unlocked(data,
+			(uint16_t)(data->rtc_regs->alarm_seconds+index),
+			values[index]);
+	if(!r)r=rk8xx_rtc_alarm_enable_locked(data,true);
+	mutex_unlock(&data->lock);
+	return r;
 }
 
-static const rtc_ops rk8xx_rtc_ops={
+const rtc_ops rk8xx_rtc_ops={
 	.read_time=rk8xx_rtc_read_time,
 	.set_time=rk8xx_rtc_set_time,
 	.read_alarm=rk8xx_rtc_read_alarm,
 	.set_alarm=rk8xx_rtc_set_alarm,
 	.alarm_enable=rk8xx_rtc_alarm_enable,
 };
+
+#ifdef CONFIG_SELFTEST
+static void(*rk8xx_rtc_test_hook)(void*);
+static void*rk8xx_rtc_test_priv;
+
+void rk8xx_rtc_test_set_irq_hook(void(*hook)(void*),void*priv){
+	__atomic_store_n(&rk8xx_rtc_test_priv,priv,__ATOMIC_RELEASE);
+	__atomic_store_n(&rk8xx_rtc_test_hook,hook,__ATOMIC_RELEASE);
+}
+#endif
 
 void rk8xx_pwrkey_report(rk8xx_data*data,bool pressed){
 	if(!data||!data->pwrkey_registered)return;
@@ -99,6 +137,41 @@ static bool rk8xx_rtc_irq_handler(unsigned irq,void*arg){
 	return handled;
 }
 
+static bool rk8xx_rtc_irq_alarm(rk8xx_data*data){
+	rtc_alarm_event event={0};
+	uint8_t status;
+	bool notified=false;
+	int r;
+	if(!data||!data->rtc_regs)return false;
+	if(mutex_lock(&data->lock))return false;
+	r=rk8xx_read_unlocked(data,data->rtc_regs->parent_status,&status);
+	if(!r&&(status&data->rtc_regs->parent_alarm_bit)){
+		r=rk8xx_write_unlocked(data,data->rtc_regs->parent_status,
+			data->rtc_regs->parent_alarm_bit);
+		if(!r)r=rk8xx_write_unlocked(data,data->rtc_regs->status,0xfe);
+#ifdef CONFIG_SELFTEST
+		void(*hook)(void*)=__atomic_load_n(&rk8xx_rtc_test_hook,
+			__ATOMIC_ACQUIRE);
+		if(!r&&hook)hook(__atomic_load_n(&rk8xx_rtc_test_priv,
+			__ATOMIC_ACQUIRE));
+#endif
+		if(!r){
+			rtc_alarm_capture(&data->rtc_dev,&event);
+			notified=true;
+		}
+	}
+	mutex_unlock(&data->lock);
+	if(notified)rtc_alarm_notify(&data->rtc_dev,&event);
+	return notified;
+}
+
+#ifdef CONFIG_SELFTEST
+int rk8xx_rtc_test_irq(device*dev){
+	rk8xx_data*data=dev?dev->data:NULL;
+	return rk8xx_rtc_irq_alarm(data)?0:EIO;
+}
+#endif
+
 static int rk8xx_rtc_irq_thread(void*arg){
 	rk8xx_data*data=arg;
 	for(;;){
@@ -133,17 +206,7 @@ static int rk8xx_rtc_irq_thread(void*arg){
 		}
 		(void)rk817_charger_handle_irq(data);
 
-		if(
-			data->rtc_registered&&data->rtc_regs&&
-			rk8xx_read(data,data->rtc_regs->parent_status,&status)==0&&
-			(status&data->rtc_regs->parent_alarm_bit)
-		){
-			rtc_alarm_event event={0};
-			int r=rk8xx_write(data,data->rtc_regs->parent_status,data->rtc_regs->parent_alarm_bit);
-			if(!r)r=rk8xx_write(data,data->rtc_regs->status,0xfe);
-			if(!r)rtc_alarm_capture(&data->rtc_dev,&event);
-			if(!r)rtc_alarm_notify(&data->rtc_dev,&event);
-		}
+		if(data->rtc_registered)(void)rk8xx_rtc_irq_alarm(data);
 
 		flags=spinlock_lock_irqsave(&data->rtc_irq_lock);
 		if(data->rtc_irq_claimed&&!data->rtc_irq_stopping)

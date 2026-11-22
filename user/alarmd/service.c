@@ -302,7 +302,9 @@ static int alarmd_reprogram(alarmd_service*service){
 				r=ERANGE;
 				return alarmd_rollback(service,&old,r);
 			}
-			generation=service->alarms[index].sequence;
+			generation=service->arm_generation+1;
+			if(!generation||generation>INT64_MAX)generation=1;
+			service->arm_generation=generation;
 			break;
 		}
 	}
@@ -611,6 +613,7 @@ int alarmd_service_load_state(alarmd_service*service,const char*path){
 	service->rtc_offset=0;
 	service->rtc_offset_valid=false;
 	service->rtc_generation=0;
+	service->arm_generation=0;
 	alarms=NULL;
 	result=0;
 out:
@@ -792,10 +795,9 @@ int alarmd_service_alarm_event(alarmd_service*service,int64_t unix_sec,
 	int64_t deadline;
 	bool commit_failed;
 	int first_error=0;
-	(void)unix_sec;
 	if(!service||service->bus<0)return EINVAL;
 	if(!generation||generation!=service->rtc_generation||
-		!service->rtc_deadline)return 0;
+		!service->rtc_deadline||unix_sec!=service->rtc_hw_deadline)return 0;
 	deadline=service->rtc_deadline;
 	while((index=alarmd_find_deadline(service,deadline))!=SIZE_MAX){
 		int r=alarmd_fire_index(service,index,&commit_failed);

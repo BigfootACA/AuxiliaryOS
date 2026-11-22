@@ -77,6 +77,8 @@ extern int rtc_test_inject_set_time_error(int error);
 extern void rtc_alarm_test_set_notify_hook(void(*hook)(void*),void*priv);
 extern bool rtc_test_last_alarm_event(uint64_t*generation,
 	bool*have_deadline,struct timespec*deadline);
+extern void rtc_test_reset_alarm_calls(void);
+extern void rtc_test_alarm_calls(unsigned*enable,unsigned*set);
 #endif
 
 #ifdef __cplusplus
