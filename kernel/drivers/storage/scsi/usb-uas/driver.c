@@ -226,12 +226,13 @@ static int uas_sense_error(const scsi_command*command){
 	return EIO;
 }
 
-static int uas_receive_status(usb_uas*uas,scsi_command*command,unsigned tag){
+static int uas_receive_status(usb_uas*uas,scsi_command*command,unsigned tag,bool*completed){
 	uas_sense_iu sense;
 	size_t actual=0;
 	unsigned sense_length;
 	int r;
 	memzero(&sense,sizeof(sense));
+	*completed=false;
 	if(uas->status_delay_test)task_msleep(USB_DEFAULT_TIMEOUT_MS+1000U);
 	if((r=uas_stream_transfer(uas,uas->status,tag,&sense,sizeof(sense),&actual))!=0){
 		log_warn("uas status transfer error=%d actual=%zu",r,actual);
@@ -240,6 +241,7 @@ static int uas_receive_status(usb_uas*uas,scsi_command*command,unsigned tag){
 	log_info("uas status received tag=%u actual=%zu id=%u status=%u len=%u",
 		 tag,actual,sense.id,sense.status,uas_get_be16(&sense.sense_length));
 	if(actual<sizeof(uas_iu)||uas_get_be16(&sense.tag)!=tag)return EPROTO;
+	*completed=true;
 	if(sense.id==UAS_IU_RESPONSE){
 		const uas_response_iu*response=(const void*)&sense;
 		if(actual<sizeof(*response))return EPROTO;
@@ -298,9 +300,13 @@ static int uas_transport(usb_uas*uas,scsi_command*command){
 		if(!data_error&&command->direction==SCSI_DATA_TO_DEVICE&&command->resid)data_error=EPROTO;
 	}else command->resid=0;
 	if(data_error)goto abort;
-	r=uas_receive_status(uas,command,tag);
-	if(!r)uas->active_tags&=~UAS_ACTIVE_TAG_BIT(tag);
-	else goto abort;
+	{
+		bool completed=false;
+		r=uas_receive_status(uas,command,tag,&completed);
+		uas->active_tags&=~UAS_ACTIVE_TAG_BIT(tag);
+		if(!r||completed)return r;
+	}
+	goto abort;
 	return r;
 abort:
 	int original_error=r?:data_error;

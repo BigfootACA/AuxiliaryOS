@@ -791,8 +791,8 @@ static int usb_uas_qemu_selftest(void)
 		announced = true;
 		goto out;
 	}
-	log_info("UAS hotremove ready");
 	announced = true;
+	log_info("UAS hotremove ready");
 	if (disk) {
 		blk_disk_put(disk);
 		disk = NULL;
