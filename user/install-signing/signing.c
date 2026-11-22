@@ -11,33 +11,58 @@ static int trust_lookup(void *context, const uint8_t id[AUX_INSTALL_KEY_ID_SIZE]
 	uint8_t public_key[AUX_INSTALL_PUBLIC_KEY_SIZE])
 {
 	const char *root = context ? context : INSTALL_TRUST_ROOT;
-	char path[sizeof(INSTALL_TRUST_ROOT) + 1 + AUX_INSTALL_KEY_ID_SIZE * 2];
 	char hex[AUX_INSTALL_KEY_ID_SIZE * 2 + 1];
+	struct stat root_info;
 	struct stat info;
-	ssize_t got;
-	int fd;
+	int root_fd = -1, fd = -1;
+	size_t offset = 0;
+	int error = AUX_INSTALL_E_IO;
 
 	for (size_t i = 0; i < AUX_INSTALL_KEY_ID_SIZE; i++)
 		snprintf(hex + i * 2, 3, "%02x", id[i]);
-	if (snprintf(path, sizeof(path), "%s/%s", root, hex) >= (int)sizeof(path))
-		return AUX_INSTALL_E_KEY;
-	fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
-	if (fd < 0)
-		return errno == ENOENT ? AUX_INSTALL_E_KEY : AUX_INSTALL_E_IO;
-	if (fstat(fd, &info) < 0) {
-		close(fd);
-		return AUX_INSTALL_E_IO;
+	root_fd = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	if (root_fd < 0)
+		return errno == ENOENT || errno == ELOOP || errno == ENOTDIR || errno == EACCES ?
+			AUX_INSTALL_E_KEY : AUX_INSTALL_E_IO;
+	if (fstat(root_fd, &root_info) < 0)
+		goto done;
+	if (!S_ISDIR(root_info.st_mode) || root_info.st_uid || (root_info.st_mode & 0222)) {
+		error = AUX_INSTALL_E_KEY;
+		goto done;
 	}
+	fd = openat(root_fd, hex, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+	if (fd < 0) {
+		error = errno == ENOENT || errno == ELOOP || errno == ENOTDIR || errno == EACCES ?
+			AUX_INSTALL_E_KEY : AUX_INSTALL_E_IO;
+		goto done;
+	}
+	if (fstat(fd, &info) < 0)
+		goto done;
 	if (!S_ISREG(info.st_mode) || info.st_uid || (info.st_mode & 0222) ||
 	    info.st_size != (off_t)AUX_INSTALL_PUBLIC_KEY_SIZE) {
-		close(fd);
-		return AUX_INSTALL_E_KEY;
+		error = AUX_INSTALL_E_KEY;
+		goto done;
 	}
-	got = read(fd, public_key, AUX_INSTALL_PUBLIC_KEY_SIZE);
-	close(fd);
-	if (got < 0)
-		return AUX_INSTALL_E_IO;
-	return got == (ssize_t)AUX_INSTALL_PUBLIC_KEY_SIZE ? AUX_INSTALL_OK : AUX_INSTALL_E_KEY;
+	while (offset < AUX_INSTALL_PUBLIC_KEY_SIZE) {
+		ssize_t got = read(fd, public_key + offset, AUX_INSTALL_PUBLIC_KEY_SIZE - offset);
+
+		if (got < 0 && errno == EINTR)
+			continue;
+		if (got < 0)
+			goto done;
+		if (!got) {
+			error = AUX_INSTALL_E_KEY;
+			goto done;
+		}
+		offset += (size_t)got;
+	}
+	error = AUX_INSTALL_OK;
+done:
+	if (fd >= 0)
+		close(fd);
+	if (root_fd >= 0)
+		close(root_fd);
+	return error;
 }
 
 int install_manifest_verify(const void *envelope, size_t size, uint64_t floor,
@@ -48,7 +73,8 @@ int install_manifest_verify(const void *envelope, size_t size, uint64_t floor,
 }
 
 int install_manifest_verify_trustd(const void *envelope, size_t size, uint64_t floor,
-	struct aux_install_manifest *result)
+	const char *trust_root, struct aux_install_manifest *result)
 {
-	return aux_install_manifest_verify(envelope, size, floor, trust_lookup, NULL, result);
+	return aux_install_manifest_verify(envelope, size, floor, trust_lookup,
+		(void *)(trust_root ? trust_root : INSTALL_TRUST_ROOT), result);
 }

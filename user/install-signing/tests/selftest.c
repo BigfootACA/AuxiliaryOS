@@ -1,9 +1,21 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include <auxinstall/manifest.h>
 #include <install/signing.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include "auxinstall-vectors.h"
+
+#define TRUST_ROOT "/tmp/install-trust.d"
+#define TRUST_REAL "/tmp/install-trust-real.d"
+#define TRUST_LINK "/tmp/install-trust-link.d"
+#define KEY_NAME "a18112b0b7b4225f"
+#define KEY_REAL_NAME "a18112b0b7b4225f.real"
+#define KEY_PATH TRUST_ROOT "/" KEY_NAME
+#define KEY_REAL_PATH TRUST_ROOT "/" KEY_REAL_NAME
 
 static unsigned passed, failed, lookups;
 
@@ -30,6 +42,52 @@ static int lookup(void *context, const uint8_t id[AUX_INSTALL_KEY_ID_SIZE],
 	return AUX_INSTALL_OK;
 }
 
+static int write_fixture(const char *path, const void *data, size_t size, mode_t mode)
+{
+	const uint8_t *bytes = data;
+	size_t offset = 0;
+	int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+
+	if (fd < 0)
+		return -1;
+	if (fchmod(fd, mode) < 0 || fchown(fd, 0, 0) < 0)
+		goto fail;
+	while (offset < size) {
+		ssize_t written = write(fd, bytes + offset, size - offset);
+
+		if (written <= 0)
+			goto fail;
+		offset += (size_t)written;
+	}
+	close(fd);
+	return 0;
+fail:
+	close(fd);
+	return -1;
+}
+
+static void cleanup_fixture(void)
+{
+	unlink(KEY_PATH);
+	unlink(KEY_REAL_PATH);
+	unlink(TRUST_ROOT);
+	unlink(TRUST_LINK);
+	unlink(TRUST_REAL "/" KEY_NAME);
+	rmdir(TRUST_ROOT);
+	rmdir(TRUST_LINK);
+	rmdir(TRUST_REAL);
+}
+
+static int setup_fixture(void)
+{
+	cleanup_fixture();
+	if (mkdir(TRUST_ROOT, 0755) < 0 ||
+	    write_fixture(KEY_PATH, v_manifest_public, AUX_INSTALL_PUBLIC_KEY_SIZE, 0444) < 0 ||
+	    chmod(TRUST_ROOT, 0555) < 0)
+		return -1;
+	return 0;
+}
+
 static void test_legacy_rejection(void)
 {
 	static const unsigned char legacy[] =
@@ -43,32 +101,97 @@ static void test_legacy_rejection(void)
 		"legacy P-256 envelope is rejected");
 }
 
-static void test_auxinstall_vector(void)
+static void test_trustd_fixture(void)
 {
 	struct aux_install_manifest manifest;
 	struct aux_install_artifact artifact;
 	unsigned char damaged[sizeof(v_manifest)];
+	static const uint8_t short_key[AUX_INSTALL_PUBLIC_KEY_SIZE - 1];
+	static const uint8_t long_key[AUX_INSTALL_PUBLIC_KEY_SIZE + 1];
 
-	lookups = 0;
-	check(!install_manifest_verify(v_manifest, sizeof(v_manifest), 6, lookup, NULL,
-				      &manifest) && manifest.version == 7 &&
-		      manifest.artifact_count == 5 && lookups == 1,
-		"AUXINSTALL1 Ed25519 vector verifies through libauxinstall");
+	check(!setup_fixture() &&
+	      !install_manifest_verify_trustd(v_manifest, sizeof(v_manifest), 6, TRUST_ROOT,
+					      &manifest) && manifest.version == 7 &&
+	      manifest.artifact_count == 5,
+	      "AUXINSTALL1 vector verifies through trust.d");
 	check(!aux_install_manifest_artifact(&manifest, 0, &artifact) &&
-	      artifact.role == AUX_INSTALL_ROLE_BOOT_IMAGE &&
-	      artifact.target_partition.size && artifact.partition_bytes == artifact.plain_size + 4096 &&
-	      memcmp(artifact.partition_sha256, artifact.image_sha256,
-		      AUX_INSTALL_SHA256_SIZE),
+	      artifact.role == AUX_INSTALL_ROLE_BOOT_IMAGE && artifact.target_partition.size &&
+	      artifact.partition_bytes == artifact.plain_size + 4096 &&
+	      memcmp(artifact.partition_sha256, artifact.image_sha256, AUX_INSTALL_SHA256_SIZE),
 	      "boot-image carries padded partition metadata");
-	check(!aux_install_manifest_verify(v_partition_image, sizeof(v_partition_image), 6, lookup,
-					  NULL, &manifest) && manifest.artifact_count == 1 &&
+	check(!install_manifest_verify_trustd(v_partition_image, sizeof(v_partition_image), 6,
+					      TRUST_ROOT, &manifest) && manifest.artifact_count == 1 &&
 	      !aux_install_manifest_artifact(&manifest, 0, &artifact) &&
 	      artifact.role == AUX_INSTALL_ROLE_PARTITION_IMAGE && artifact.target_partition.size &&
 	      artifact.partition_bytes == artifact.plain_size + 4096,
 	      "partition-image carries padded partition metadata");
-	check(aux_install_manifest_verify(v_manifest, sizeof(v_manifest), 7, lookup, NULL,
-					 &manifest) == AUX_INSTALL_E_ROLLBACK,
-		"manifest at the durable floor is rejected");
+
+	memcpy(damaged, v_manifest, sizeof(damaged));
+	memcpy(damaged + sizeof(AUX_INSTALL_MANIFEST_MAGIC) - 1, "deadbeefdeadbeef", 16);
+	check(install_manifest_verify_trustd(damaged, sizeof(damaged), 0, TRUST_ROOT, &manifest) ==
+	      AUX_INSTALL_E_KEY, "unknown key ID is rejected");
+
+	check(chmod(TRUST_ROOT, 0755) == 0 && rename(KEY_PATH, KEY_REAL_PATH) == 0 &&
+	      symlink(KEY_REAL_NAME, KEY_PATH) == 0 && chmod(TRUST_ROOT, 0555) == 0 &&
+	      install_manifest_verify_trustd(v_manifest, sizeof(v_manifest), 0, TRUST_ROOT,
+					      &manifest) == AUX_INSTALL_E_KEY,
+	      "key symlink is rejected");
+	cleanup_fixture();
+
+	check(mkdir(TRUST_REAL, 0755) == 0 &&
+	      write_fixture(TRUST_REAL "/" KEY_NAME, v_manifest_public,
+			     AUX_INSTALL_PUBLIC_KEY_SIZE, 0444) == 0 &&
+	      chmod(TRUST_REAL, 0555) == 0 &&
+	      symlink(TRUST_REAL, TRUST_LINK) == 0 &&
+	      install_manifest_verify_trustd(v_manifest, sizeof(v_manifest), 0, TRUST_LINK,
+					      &manifest) == AUX_INSTALL_E_KEY,
+	      "trust.d directory symlink is rejected");
+	cleanup_fixture();
+
+	check(!setup_fixture() && chmod(TRUST_ROOT, 0755) == 0 &&
+	      install_manifest_verify_trustd(v_manifest, sizeof(v_manifest), 0, TRUST_ROOT,
+					      &manifest) == AUX_INSTALL_E_KEY,
+	      "writable trust.d directory is rejected");
+	check(chmod(TRUST_ROOT, 0555) == 0 && chmod(KEY_PATH, 0644) == 0 &&
+	      install_manifest_verify_trustd(v_manifest, sizeof(v_manifest), 0, TRUST_ROOT,
+					      &manifest) == AUX_INSTALL_E_KEY,
+	      "writable key is rejected");
+	check(chmod(KEY_PATH, 0444) == 0 && chown(KEY_PATH, 1, 1) == 0 &&
+	      install_manifest_verify_trustd(v_manifest, sizeof(v_manifest), 0, TRUST_ROOT,
+					      &manifest) == AUX_INSTALL_E_KEY,
+	      "non-root key is rejected");
+	cleanup_fixture();
+
+	check(mkdir(TRUST_ROOT, 0755) == 0 && mkdir(KEY_PATH, 0755) == 0 &&
+	      chmod(TRUST_ROOT, 0555) == 0 &&
+	      install_manifest_verify_trustd(v_manifest, sizeof(v_manifest), 0, TRUST_ROOT,
+					      &manifest) == AUX_INSTALL_E_KEY,
+	      "non-regular key is rejected");
+	cleanup_fixture();
+
+	check(!setup_fixture() && chmod(TRUST_ROOT, 0755) == 0 &&
+	      write_fixture(KEY_PATH, short_key, sizeof(short_key), 0444) == 0 &&
+	      chmod(TRUST_ROOT, 0555) == 0 &&
+	      install_manifest_verify_trustd(v_manifest, sizeof(v_manifest), 0, TRUST_ROOT,
+					      &manifest) == AUX_INSTALL_E_KEY,
+	      "short key read is rejected");
+	check(chmod(TRUST_ROOT, 0755) == 0 &&
+	      write_fixture(KEY_PATH, long_key, sizeof(long_key), 0444) == 0 &&
+	      chmod(TRUST_ROOT, 0555) == 0 &&
+	      install_manifest_verify_trustd(v_manifest, sizeof(v_manifest), 0, TRUST_ROOT,
+					      &manifest) == AUX_INSTALL_E_KEY,
+	      "oversized key is rejected");
+	cleanup_fixture();
+}
+
+static void test_parser_failures(void)
+{
+	struct aux_install_manifest manifest;
+	unsigned char damaged[sizeof(v_manifest)];
+
+	check(install_manifest_verify(v_manifest, sizeof(v_manifest), 7, lookup, NULL,
+				      &manifest) == AUX_INSTALL_E_ROLLBACK,
+	      "manifest at the durable floor is rejected");
 	memcpy(damaged, v_manifest, sizeof(damaged));
 	damaged[sizeof(damaged) - 1] ^= 1;
 	check(aux_install_manifest_verify(damaged, sizeof(damaged), 0, lookup, NULL,
@@ -79,7 +202,9 @@ static void test_auxinstall_vector(void)
 int main(void)
 {
 	test_legacy_rejection();
-	test_auxinstall_vector();
+	test_trustd_fixture();
+	test_parser_failures();
+	cleanup_fixture();
 	printf("install signing selftest: %u passed, %u failed\n", passed, failed);
 	return failed ? 1 : 0;
 }
