@@ -32,6 +32,7 @@ extern void test_path(void);
 extern void test_read(void);
 extern void test_read_all(void);
 extern void test_readdir(void);
+extern void test_recursive_bind_self_copy(void);
 extern void test_refcount(void);
 extern void test_resolve(void);
 extern void test_shared_folder(void);

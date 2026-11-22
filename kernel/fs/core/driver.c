@@ -1013,43 +1013,92 @@ static bool mount_hidden_by_unbindable_locked(
 	return false;
 }
 
+typedef struct bind_mount_desc{
+	char source[FILE_PATH_MAX];
+	char target[FILE_PATH_MAX];
+	size_t length;
+}bind_mount_desc;
+
+static __attribute__((noinline)) int bind_descendant_target(
+	const char*source,const char*target,const char*path,char*out
+){
+	char suffix[FILE_PATH_MAX];
+	size_t source_len=strlen(source);
+	if(!strcmp(path,source))suffix[0]=0;
+	else strlcpy(suffix,path+source_len,sizeof(suffix));
+	if(!strcmp(source,"/"))strlcpy(suffix,path,sizeof(suffix));
+	if(snprintf(out,FILE_PATH_MAX,"%s%s",target,suffix)>=FILE_PATH_MAX)
+		return ENAMETOOLONG;
+	return 0;
+}
+
+static __attribute__((noinline)) int bind_collect_descendants(
+	mnt_namespace*ns,const char*source,const char*target,
+	bind_mount_desc**out,size_t*out_count
+){
+	bind_mount_desc*desc=NULL;
+	list*l;
+	size_t found=0,used=0;
+	if(unlikely(!ns||!source||!target||!out||!out_count))RET(EINVAL);
+	*out=NULL,*out_count=0;
+	spinlock_lock(&mount_lock);
+	if((l=list_first(ns->mounts)))do{
+		mount_entry*item=container_of(l,mount_entry,list);
+		char path[FILE_PATH_MAX];
+		if(item->mounting||!mount_path_contains(source,item->path)||
+			!strcmp(source,item->path))continue;
+		if(mount_hidden_by_unbindable_locked(ns,item,source))continue;
+		if(bind_descendant_target(source,target,item->path,path))continue;
+		found++;
+	}while((l=list_next(l)));
+	spinlock_unlock(&mount_lock);
+	if(!found)return 0;
+	if(unlikely(!(desc=zalloc(found*sizeof(*desc)))))RET(ENOMEM);
+	spinlock_lock(&mount_lock);
+	if((l=list_first(ns->mounts)))do{
+		mount_entry*item=container_of(l,mount_entry,list);
+		bind_mount_desc entry;
+		size_t at;
+		if(item->mounting||!mount_path_contains(source,item->path)||
+			!strcmp(source,item->path))continue;
+		if(mount_hidden_by_unbindable_locked(ns,item,source))continue;
+		if(bind_descendant_target(source,target,item->path,entry.target))continue;
+		strlcpy(entry.source,item->path,sizeof(entry.source));
+		entry.length=strlen(entry.source);
+		at=used;
+		while(at&&desc[at-1].length>entry.length){
+			desc[at]=desc[at-1];
+			at--;
+		}
+		desc[at]=entry;
+		used++;
+	}while((l=list_next(l)));
+	spinlock_unlock(&mount_lock);
+	*out=desc,*out_count=used;
+	return 0;
+}
+
 static __attribute__((noinline)) int bind_descendant_mounts(
-	mnt_namespace*ns,const char*source,const char*target
+	mnt_namespace*ns,const bind_mount_desc*desc,size_t count
 ){
 	mount_entry*candidate;
 	file*root=NULL,*parent=NULL;
 	file*alias=NULL;
 	filesystem*fs=NULL;
 	mount_entry*e;
-	char target_path[FILE_PATH_MAX],parent_path[FILE_PATH_MAX];
-	char suffix[FILE_PATH_MAX];
+	char parent_path[FILE_PATH_MAX];
 	char*leaf;
 	uint64_t flags=0;
-	size_t source_len=strlen(source),best=SIZE_MAX;
-	list*l;
 	int r=0;
-	for(;;){
-		candidate=NULL,best=SIZE_MAX;
+	for(size_t index=0;index<count;index++){
+		candidate=NULL;
 		spinlock_lock(&mount_lock);
-		if((l=list_first(ns->mounts)))do{
-			mount_entry*item=container_of(l,mount_entry,list);
-			size_t len;
-			if(item->mounting||!mount_path_contains(source,item->path)||
-				!strcmp(source,item->path))continue;
-			if(mount_hidden_by_unbindable_locked(ns,item,source))continue;
-			len=strlen(item->path);
-			if(len>=best)continue;
-			if(len==source_len)suffix[0]=0;
-			else strlcpy(suffix,item->path+source_len,sizeof(suffix));
-			if(!strcmp(source,"/"))strlcpy(suffix,item->path,sizeof(suffix));
-			if(snprintf(target_path,sizeof(target_path),"%s%s",target,suffix)>=FILE_PATH_MAX)
-				continue;
-			if(mount_lookup_locked(ns,target_path))continue;
-			candidate=item,best=len;
-		}while((l=list_next(l)));
+		candidate=mount_lookup_locked(ns,desc[index].source);
+		if(candidate&&(candidate->mounting||
+			mount_lookup_locked(ns,desc[index].target)))candidate=NULL;
 		if(!candidate){
 			spinlock_unlock(&mount_lock);
-			break;
+			continue;
 		}
 		root=candidate->alias?file_ref(candidate->alias):
 			(candidate->fs&&candidate->fs->mount?file_ref(candidate->fs->mount):NULL);
@@ -1060,8 +1109,7 @@ static __attribute__((noinline)) int bind_descendant_mounts(
 			r=EINVAL;
 			goto fail;
 		}
-		snprintf(target_path,sizeof(target_path),"%s%s",target,suffix);
-		strlcpy(parent_path,target_path,sizeof(parent_path));
+		strlcpy(parent_path,desc[index].target,sizeof(parent_path));
 		leaf=strrchr(parent_path,'/');
 		if(!leaf||leaf==parent_path||!leaf[1]){
 			r=EINVAL;
@@ -1077,7 +1125,7 @@ static __attribute__((noinline)) int bind_descendant_mounts(
 			r=ENOMEM;
 			goto fail;
 		}
-		strlcpy(e->path,target_path,sizeof(e->path));
+		strlcpy(e->path,desc[index].target,sizeof(e->path));
 		e->fs=fs,fs=NULL;
 		e->alias=alias,alias=NULL;
 		e->flags=flags;
@@ -1114,6 +1162,8 @@ int filesystem_bind(file*source,file*target,bool recursive){
 	char source_path[FILE_PATH_MAX],target_path[FILE_PATH_MAX];
 	file*alias;
 	mount_entry*e;
+	bind_mount_desc*desc=NULL;
+	size_t desc_count=0;
 	mnt_namespace*ns=NULL;
 	if(unlikely(!source||!target))RET(EINVAL);
 	if((r=filesystem_mount_path_begin())!=0)return r;
@@ -1149,6 +1199,9 @@ int filesystem_bind(file*source,file*target,bool recursive){
 		goto done;
 	}
 	spinlock_unlock(&mount_lock);
+	if(recursive&&source->type==FILE_FOLDER&&
+		(r=bind_collect_descendants(ns,source_path,target_path,
+			&desc,&desc_count))!=0)goto done;
 	if(unlikely(!(alias=file_new_alias(source,target->parent,target->name)))){
 		r=ENOMEM;
 		goto done;
@@ -1181,9 +1234,11 @@ int filesystem_bind(file*source,file*target,bool recursive){
 	spinlock_unlock(&mount_lock);
 	notify_mount_change();
 	log_info("bound %s on %s",source_path,target_path);
-	if(recursive&&source->type==FILE_FOLDER)r=bind_descendant_mounts(ns,source_path,target_path);
+	if(recursive&&source->type==FILE_FOLDER)
+		r=bind_descendant_mounts(ns,desc,desc_count);
 	else r=0;
 done:
+	if(desc)free(desc);
 	if(ns)ns_put(&ns->ns);
 	filesystem_mount_path_end();
 	return r;

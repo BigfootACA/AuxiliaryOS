@@ -684,6 +684,57 @@ done:
 	if(base_ns)nsproxy_put(base_ns);
 }
 
+void test_recursive_bind_self_copy(void){
+	file*base=NULL,*src=NULL,*child=NULL,*dst=NULL;
+	filesystem*fs=NULL;
+	bool base_mounted=false,src_mounted=false,child_mounted=false;
+	if(file_open(NULL,&base,"/usr/lib",FILE_READ)!=0||
+		filesystem_mount(base,"tmpfs","rbind",NULL,NULL)!=0){
+		check(false,"recursive bind: prepare a writable parent");
+		goto done;
+	}
+	base_mounted=true;
+	if(file_create(base,&src,"rbind-src",FILE_DIR|FILE_READ,0755)!=0){
+		check(false,"recursive bind: create the source");
+		goto done;
+	}
+	if(filesystem_mount(src,"tmpfs","rbind-src",NULL,NULL)!=0){
+		check(false,"recursive bind: mount the source");
+		goto done;
+	}
+	src_mounted=true;
+	if(file_create(src,&dst,"dst",FILE_DIR|FILE_READ,0755)!=0||
+		file_create(src,&child,"child",FILE_DIR|FILE_READ,0755)!=0||
+		filesystem_mount(child,"tmpfs","rbind-child",NULL,NULL)!=0){
+		check(false,"recursive bind: create the target and descendant");
+		goto done;
+	}
+	child_mounted=true;
+	check(filesystem_bind(src,dst,true)==0,
+		"recursive bind into its own subtree succeeds");
+	check(filesystem_lookup_mount_checked("/usr/lib/rbind-src/dst",&fs)==0&&fs,
+		"the recursive bind creates its target root");
+	if(fs)filesystem_unref(fs),fs=NULL;
+	check(filesystem_lookup_mount_checked("/usr/lib/rbind-src/dst/child",&fs)==0&&fs,
+		"the recursive bind copies an existing descendant");
+	if(fs)filesystem_unref(fs),fs=NULL;
+	check(filesystem_lookup_mount_checked("/usr/lib/rbind-src/dst/dst",&fs)!=0||!fs,
+		"the recursive bind does not copy the target it just created");
+	if(fs)filesystem_unref(fs),fs=NULL;
+done:
+	if(src&&dst)filesystem_umount2(dst,MNT_DETACH);
+	if(child_mounted)check(filesystem_umount(child)==0,
+		"recursive bind: unmount the source descendant");
+	if(dst)file_unref(dst),dst=NULL;
+	if(child)file_unref(child),child=NULL;
+	if(src_mounted)check(filesystem_umount(src)==0,
+		"recursive bind: unmount the source");
+	if(src)file_unref(src),src=NULL;
+	if(base_mounted)check(filesystem_umount(base)==0,
+		"recursive bind: unmount the writable parent");
+	if(base)file_unref(base);
+}
+
 static int umount_detach_mount_task(void*arg){
 	umount_detach_case*test=arg;
 	test->result=filesystem_mount_ex(test->mountpoint,
