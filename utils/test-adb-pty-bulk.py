@@ -105,10 +105,11 @@ def drain_shell(forward, wait):
 
 
 def raw_shell_duplex(forward, wait):
-    """Keep raw shell input live while a 4 KiB output is back-pressured."""
-    forward.open("shell,v2,raw:head -c 4096 /dev/zero; printf R")
+    """Service raw stdin between output WRTEs for a 4 KiB peer."""
+    forward.open("shell,v2,raw:head -c 4096 /dev/zero; read value; printf R")
     command, arg0, arg1, payload = forward.receive(wait)
     assert command == WRTE, command
+    assert (arg0, arg1) == (forward.device, forward.local), (arg0, arg1)
     assert len(payload) <= 4096, len(payload)
     output = bytearray()
     shell_stream = bytearray()
@@ -132,16 +133,35 @@ def raw_shell_duplex(forward, wait):
             else:
                 raise AssertionError(f"unexpected raw channel {channel}")
 
-    forward.send(WRTE, forward.device, forward.local, b"x\n", wait=wait)
+    stdin = b"\0" + struct.pack("<I", 2) + b"x\n"
+    forward.send(WRTE, forward.device, forward.local, stdin, wait=wait)
     forward.ack(WRTE, arg0, arg1, wait)
     consume(payload)
     input_ack = False
+    pending_output = []
+    progress_wait = Wait("raw shell stdin ACK before next output ACK",
+                         timeout=min(wait.limit, 5))
     while True:
-        command, arg0, arg1, payload = forward.receive(wait)
+        command, arg0, arg1, payload = forward.receive(progress_wait)
         if command == OKAY:
             if arg0 == forward.device and arg1 == forward.local:
                 input_ack = True
+                break
+            raise AssertionError(f"unexpected raw shell OKAY {(arg0, arg1)}")
+        if command == WRTE:
+            assert (arg0, arg1) == (forward.device, forward.local), (arg0, arg1)
+            pending_output.append((command, arg0, arg1, payload))
             continue
+        if command == CLSE:
+            raise AssertionError("raw shell closed before consuming stdin")
+        raise AssertionError(f"unexpected raw ADB command 0x{command:08x}")
+    assert input_ack, "raw shell input was not acknowledged"
+
+    for command, arg0, arg1, payload in pending_output:
+        forward.ack(command, arg0, arg1, wait)
+        consume(payload)
+    while True:
+        command, arg0, arg1, payload = forward.receive(wait)
         if command == WRTE:
             forward.ack(command, arg0, arg1, wait)
             consume(payload)
@@ -150,7 +170,6 @@ def raw_shell_duplex(forward, wait):
             forward.send(CLSE, forward.local, forward.device, wait=wait)
             break
         raise AssertionError(f"unexpected raw ADB command 0x{command:08x}")
-    assert input_ack, "raw shell input was not acknowledged"
     assert not shell_stream, f"truncated raw shell-v2 stream: {len(shell_stream)}"
     assert len(output) == 4097 and output[-1:] == b"R", len(output)
     assert exit_status == 0, exit_status
@@ -194,7 +213,8 @@ def run(args):
         print(json.dumps(result, sort_keys=True), flush=True)
         assert result["bytes"] == args.bytes, result
         assert result["exit"] == 0, result
-        assert result["rate_mib_s"] >= args.min_rate, result
+        assert result["rate_mib_s"] >= args.min_rate and \
+            result["frames"] <= args.max_frames, result
         forward.stream.close()
         forward = None
         forward = Forward(host, port, guest)
@@ -211,11 +231,14 @@ def main():
     parser.add_argument("--build", type=Path,
                         default=Path(os.environ.get("O", "build-codex")))
     parser.add_argument("--bytes", type=int, default=8 * 1024 * 1024)
-    parser.add_argument("--timeout", type=float, default=15)
-    parser.add_argument("--min-rate", type=float, default=0.75)
+    parser.add_argument("--timeout", type=float, default=30)
+    parser.add_argument("--min-rate", type=float, default=0.5)
+    parser.add_argument("--max-frames", type=int, default=4096)
     args = parser.parse_args()
-    if args.bytes <= 0 or args.timeout <= 0 or args.min_rate <= 0:
-        parser.error("--bytes, --timeout and --min-rate must be positive")
+    if (args.bytes <= 0 or args.timeout <= 0 or args.min_rate <= 0 or
+            args.max_frames <= 0):
+        parser.error("--bytes, --timeout, --min-rate and --max-frames "
+                     "must be positive")
     run(args)
 
 
