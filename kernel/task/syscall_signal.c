@@ -102,6 +102,7 @@ static bool sigsetsize_ok(uintn_t size){
 static intn_t sys_rt_sigaction(uintn_t sig,uintn_t act,uintn_t old,uintn_t size,uintn_t a4,uintn_t a5){
 	mm_struct*mm;
 	signal_state*s;
+	signal_handlers*h;
 	struct k_sigaction in,out;
 	struct user_sigaction user_in,user_out;
 	task*t=task_current();
@@ -116,15 +117,17 @@ static intn_t sys_rt_sigaction(uintn_t sig,uintn_t act,uintn_t old,uintn_t size,
 		if(mm_copy_from_user(mm,&user_in,act,sizeof(user_in))!=0)return -EFAULT;
 		sigaction_from_user(&in,&user_in);
 	}
-	spinlock_lock(&s->handlers->lock);
-	out=s->handlers->action[sig-1];
+	if(unlikely(!(h=signal_state_handlers_get(s))))return -EPERM;
+	spinlock_lock(&h->lock);
+	out=h->action[sig-1];
 	if(act){
-		s->handlers->action[sig-1]=in;
+		h->action[sig-1]=in;
 		// SIGKILL and SIGSTOP are already excluded above
-		s->handlers->action[sig-1].mask&=
+		h->action[sig-1].mask&=
 			~(sigmask(SIGKILL)|sigmask(SIGSTOP));
 	}
-	spinlock_unlock(&s->handlers->lock);
+	spinlock_unlock(&h->lock);
+	signal_state_handlers_put(h);
 	if(act&&(in.handler==SIG_IGN||
 	(in.handler==SIG_DFL&&signal_default_is_ignore((int)sig)))){
 		spinlock_lock(&s->lock);

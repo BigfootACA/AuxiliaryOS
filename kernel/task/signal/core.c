@@ -15,6 +15,10 @@
 
 static spinlock signal_handlers_ref_lock=spinlock_initiator;
 
+#ifdef CONFIG_SCHED_SELFTEST
+signal_state*signal_state_handlers_test_fail_state;
+#endif
+
 static bool signal_is_stop(int sig){
 	return sig==SIGSTOP||sig==SIGTSTP||sig==SIGTTIN||sig==SIGTTOU;
 }
@@ -27,15 +31,6 @@ static signal_handlers*signal_handlers_new(void){
 	return h;
 }
 
-static signal_handlers*signal_handlers_ref(signal_handlers*h){
-	if(unlikely(!h))return NULL;
-	spinlock_lock(&signal_handlers_ref_lock);
-	if(likely(h->refs>0))h->refs++;
-	else h=NULL;
-	spinlock_unlock(&signal_handlers_ref_lock);
-	return h;
-}
-
 static void signal_handlers_unref(signal_handlers*h){
 	bool release=false;
 	if(unlikely(!h))return;
@@ -43,6 +38,29 @@ static void signal_handlers_unref(signal_handlers*h){
 	if(likely(h->refs>0))release=--h->refs==0;
 	spinlock_unlock(&signal_handlers_ref_lock);
 	if(release)free(h);
+}
+
+signal_handlers*signal_state_handlers_get(signal_state*s){
+	signal_handlers*h;
+	if(unlikely(!s))return NULL;
+	spinlock_lock(&signal_handlers_ref_lock);
+	h=s->handlers;
+	if(likely(h&&h->refs>0))h->refs++;
+	else h=NULL;
+	spinlock_unlock(&signal_handlers_ref_lock);
+	return h;
+}
+
+void signal_state_handlers_put(signal_handlers*h){
+	signal_handlers_unref(h);
+}
+
+static bool signal_handlers_current(signal_state*s,signal_handlers*h){
+	bool current;
+	spinlock_lock(&signal_handlers_ref_lock);
+	current=s->handlers==h;
+	spinlock_unlock(&signal_handlers_ref_lock);
+	return current;
 }
 
 /*
@@ -72,13 +90,17 @@ signal_state*signal_state_new(void){
  */
 signal_state*signal_state_clone(signal_state*src){
 	signal_state*s;
+	signal_handlers*h;
 	if(unlikely(!src))return signal_state_new();
 	if(unlikely(!(s=signal_state_new())))return NULL;
-	spinlock_lock(&src->handlers->lock);
-	memcpy(
-		s->handlers->action,src->handlers->action,
-		sizeof(s->handlers->action));
-	spinlock_unlock(&src->handlers->lock);
+	if(unlikely(!(h=signal_state_handlers_get(src)))){
+		signal_state_free(s);
+		EPRET(ESRCH);
+	}
+	spinlock_lock(&h->lock);
+	memcpy(s->handlers->action,h->action,sizeof(s->handlers->action));
+	spinlock_unlock(&h->lock);
+	signal_state_handlers_put(h);
 	spinlock_lock(&src->lock);
 	s->blocked=src->blocked;
 	s->alt_sp=src->alt_sp;
@@ -93,7 +115,7 @@ signal_state*signal_state_share_handlers(signal_state*src){
 	signal_handlers*h;
 	if(unlikely(!src))return signal_state_new();
 	if(unlikely(!(s=signal_state_new())))return NULL;
-	if(unlikely(!(h=signal_handlers_ref(src->handlers)))){
+	if(unlikely(!(h=signal_state_handlers_get(src)))){
 		signal_state_free(s);
 		EPRET(ESRCH);
 	}
@@ -105,6 +127,35 @@ signal_state*signal_state_share_handlers(signal_state*src){
 	return s;
 }
 
+int signal_state_handlers_prepare(signal_state*s,signal_handlers**out){
+	if(unlikely(!s||!out))RET(EINVAL);
+	*out=NULL;
+#ifdef CONFIG_SCHED_SELFTEST
+	if(unlikely(__atomic_load_n(&signal_state_handlers_test_fail_state,__ATOMIC_ACQUIRE)==s&&
+		__atomic_exchange_n(&signal_state_handlers_test_fail_state,NULL,__ATOMIC_ACQ_REL)==s))
+		return ENOMEM;
+#endif
+	if(unlikely(!(*out=signal_handlers_new())))return ENOMEM;
+	return 0;
+}
+
+void signal_state_handlers_install(signal_state*s,signal_handlers*prepared){
+	signal_handlers*old;
+	if(unlikely(!s||!prepared))return;
+	old=s->handlers;
+	spinlock_lock(&old->lock);
+	memcpy(prepared->action,old->action,sizeof(prepared->action));
+	spinlock_lock(&signal_handlers_ref_lock);
+	s->handlers=prepared;
+	spinlock_unlock(&signal_handlers_ref_lock);
+	spinlock_unlock(&old->lock);
+	signal_handlers_unref(old);
+}
+
+void signal_state_handlers_discard(signal_handlers*prepared){
+	signal_handlers_unref(prepared);
+}
+
 void signal_state_free(signal_state*s){
 	if(unlikely(!s))return;
 	signal_handlers_unref(s->handlers);
@@ -112,11 +163,13 @@ void signal_state_free(signal_state*s){
 }
 
 void signal_state_exec(signal_state*s){
+	signal_handlers*h;
 	int i;
 	if(unlikely(!s))return;
+	if(unlikely(!(h=signal_state_handlers_get(s))))return;
 	s->alt_sp=s->alt_size=0;
 	s->alt_flags=SS_DISABLE;
-	spinlock_lock(&s->handlers->lock);
+	spinlock_lock(&h->lock);
 	/*
 	* exec replaces caught dispositions with SIG_DFL, but it does not
 	* discard pending signals (or the siginfo which belongs to them).  In
@@ -124,10 +177,11 @@ void signal_state_exec(signal_state*s){
 	* must still be delivered after exec completes.
 	*/
 	for(i=0;i<NSIG;i++){
-		if(s->handlers->action[i].handler==SIG_IGN)continue;
-		memzero(&s->handlers->action[i],sizeof(s->handlers->action[i]));
+		if(h->action[i].handler==SIG_IGN)continue;
+		memzero(&h->action[i],sizeof(h->action[i]));
 	}
-	spinlock_unlock(&s->handlers->lock);
+	spinlock_unlock(&h->lock);
+	signal_state_handlers_put(h);
 }
 
 /*
@@ -181,19 +235,22 @@ bool signal_pending_fatal(task*t){
 
 bool signal_pending_effective(task*t){
 	signal_state*s;
+	signal_handlers*h;
 	uint64_t ready,ignored=0;
 	if(unlikely(!t||!(s=t->signals)))return false;
 	spinlock_lock(&s->lock);
 	ready=s->pending&~s->blocked;
 	spinlock_unlock(&s->lock);
 	if(!ready)return false;
-	spinlock_lock(&s->handlers->lock);
+	if(unlikely(!(h=signal_state_handlers_get(s))))return false;
+	spinlock_lock(&h->lock);
 	for(int sig=1;sig<=NSIG;sig++){
-		uint64_t handler=s->handlers->action[sig-1].handler;
+		uint64_t handler=h->action[sig-1].handler;
 		if((ready&sigmask(sig))&&(handler==SIG_IGN||(handler==SIG_DFL&&signal_default_is_ignore(sig))))
 			ignored|=sigmask(sig);
 	}
-	spinlock_unlock(&s->handlers->lock);
+	spinlock_unlock(&h->lock);
+	signal_state_handlers_put(h);
 	if(ignored){
 		// dropped as delivery would drop them, unless blocked again meanwhile
 		spinlock_lock(&s->lock);
@@ -247,6 +304,7 @@ static int signal_send_common(
 	task*t,int sig,int code,uint64_t addr,bool sender_info
 ){
 	signal_state*s;
+	signal_handlers*h;
 	uint64_t disposition;
 	bool wake=false;
 	if(unlikely(sig<=0||sig>NSIG))RET(EINVAL);
@@ -289,16 +347,23 @@ static int signal_send_common(
 	 * still kills it, as does the kernel's SIGKILL.
 	 */
 	if(t->tgid==1&&!signal_init_forced(sig,code)&&(sig==SIGKILL||sig==SIGSTOP))return 0;
-	spinlock_lock(&s->handlers->lock);
-	if(sig==SIGKILL||sig==SIGSTOP){
-		s->handlers->action[sig-1].handler=SIG_DFL;
+	for(;;){
+		if(unlikely(!(h=signal_state_handlers_get(s))))RET(ESRCH);
+		spinlock_lock(&h->lock);
+		if(likely(signal_handlers_current(s,h)))break;
+		spinlock_unlock(&h->lock);
+		signal_state_handlers_put(h);
 	}
-	disposition=s->handlers->action[sig-1].handler;
-	spinlock_unlock(&s->handlers->lock);
+	if(sig==SIGKILL||sig==SIGSTOP){
+		h->action[sig-1].handler=SIG_DFL;
+	}
+	disposition=h->action[sig-1].handler;
 	spinlock_lock(&s->lock);
 	if(sig==SIGKILL||sig==SIGSTOP)s->blocked&=~sigmask(sig);
 	if(t->tgid==1&&!signal_init_forced(sig,code)&&disposition==SIG_DFL&&!(s->blocked&sigmask(sig))){
 		spinlock_unlock(&s->lock);
+		spinlock_unlock(&h->lock);
+		signal_state_handlers_put(h);
 		return 0;
 	}
 	/*
@@ -311,6 +376,8 @@ static int signal_send_common(
 	if((disposition==SIG_IGN||(disposition==SIG_DFL&&signal_default_is_ignore(sig)))&&!(s->blocked&sigmask(sig))){
 		s->pending&=~sigmask(sig);
 		spinlock_unlock(&s->lock);
+		spinlock_unlock(&h->lock);
+		signal_state_handlers_put(h);
 		return 0;
 	}
 	/*
@@ -330,6 +397,8 @@ static int signal_send_common(
 	// only an unblocked signal is worth interrupting a sleep for
 	wake=(s->pending&~s->blocked)!=0;
 	spinlock_unlock(&s->lock);
+	spinlock_unlock(&h->lock);
+	signal_state_handlers_put(h);
 	// a blocked one is what a signalfd waits for, under the lock it waits with
 	spinlock_lock(&signal_readers_lock);
 	wait_queue_wake_all(&signal_readers);

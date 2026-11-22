@@ -122,13 +122,46 @@ static char*flatten_strings(char*const strings[],size_t*length){
 	return out;
 }
 
+static int exec_unshare_prepare(task*t,fd_table**files,signal_handlers**handlers){
+	int r;
+	*files=NULL;
+	*handlers=NULL;
+	if(unlikely(!t||!t->files||!t->signals))RET(EINVAL);
+	if(unlikely(!(*files=fdtable_new())))return ENOMEM;
+	if((r=signal_state_handlers_prepare(t->signals,handlers))!=0){
+		fdtable_unref(*files);
+		*files=NULL;
+		return r;
+	}
+	return 0;
+}
+
+static void exec_unshare_discard(fd_table*files,signal_handlers*handlers){
+	if(files)fdtable_unref(files);
+	if(handlers)signal_state_handlers_discard(handlers);
+}
+
+static void exec_unshare_install(task*t,fd_table*files,signal_handlers*handlers){
+	fdtable_install(&t->files,files);
+	signal_state_handlers_install(t->signals,handlers);
+}
+
+int task_exec_unshare(task*t){
+	fd_table*files=NULL;
+	signal_handlers*handlers=NULL;
+	int r;
+	if((r=exec_unshare_prepare(t,&files,&handlers))!=0)return r;
+	exec_unshare_install(t,files,handlers);
+	return 0;
+}
+
 /*
  * Whether t shares what would let others reach into a program it runs:
  * its descriptors or its signal handlers with another process, or its
  * address space with threads that go on running the old one.
  */
 static bool shares_state_locked(task*t){
-	signal_handlers*handlers=t->signals?t->signals->handlers:NULL;
+	signal_handlers*handlers=t->signals?signal_state_handlers_get(t->signals):NULL;
 	bool shared=false;
 	list*l;
 	/*
@@ -139,8 +172,11 @@ static bool shares_state_locked(task*t){
 	if((l=list_first(sched_tasks)))do{
 		container_val(o,l,task,all);
 		if(o==t||o->state==TASK_ZOMBIE||o->state==TASK_DEAD)continue;
-		if(o->tgid==t->tgid||(t->fs&&o->fs==t->fs)||(t->files&&o->files==t->files)||(handlers&&o->signals&&o->signals->handlers==handlers))shared=true;
+		signal_handlers*other=o->signals?signal_state_handlers_get(o->signals):NULL;
+		if(o->tgid==t->tgid||(t->fs&&o->fs==t->fs)||(t->files&&o->files==t->files)||(handlers&&other==handlers))shared=true;
+		if(other)signal_state_handlers_put(other);
 	}while(!shared&&(l=list_next(l)));
+	if(handlers)signal_state_handlers_put(handlers);
 	return shared;
 }
 
@@ -345,6 +381,8 @@ intn_t task_execve(
 	exec_image image={0};
 	mm_struct*old,*mm=NULL;
 	nsproxy*exec_namespaces=NULL;
+	fd_table*exec_files=NULL;
+	signal_handlers*exec_handlers=NULL;
 	task*t=task_current();
 	exec_request request={.path=path,.argv=argv,.envp=envp,.file_flags=file_flags};
 	if(unlikely(!t||!t->mm||!t->trap_ctx||!path||!path[0]))return -EINVAL;
@@ -381,16 +419,18 @@ intn_t task_execve(
 		free(name);
 		goto fail;
 	}
+	if((r=exec_unshare_prepare(t,&exec_files,&exec_handlers))!=0){
+		exec_task_release(t);
+		free(name);
+		goto fail;
+	}
 	if((r=nsproxy_exec(t->nsproxy,&exec_namespaces))!=0){
+		exec_unshare_discard(exec_files,exec_handlers);
 		exec_task_release(t);
 		free(name);
 		goto fail;
 	}
-	if((r=fdtable_unshare(&t->files))!=0){
-		exec_task_release(t);
-		free(name);
-		goto fail;
-	}
+	exec_unshare_install(t,exec_files,exec_handlers);
 	futex_task_exit(t);
 	/*
 	 * Past the last failure: the other threads of this process are in the

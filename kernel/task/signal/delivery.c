@@ -1,5 +1,6 @@
 #include"signal-private.h"
 #include<kernel/task/tombstone.h>
+#include"signal-group.h"
 #if defined(HAVE_cpu_context_aarch64)
 #include"frame-aarch64.h"
 #elif defined(HAVE_cpu_context_arm)
@@ -128,6 +129,7 @@ bool signal_deliver(cpu_context*ctx){
 	struct rt_sigframe*f;
 	struct k_siginfo info;
 	signal_state*s;
+	signal_handlers*h;
 	task*t=task_current();
 	if(unlikely(!ctx||!signal_context_supported(ctx)||!t||!t->mm||!(s=t->signals)))return false;
 	spinlock_lock(&s->lock);
@@ -141,15 +143,17 @@ bool signal_deliver(cpu_context*ctx){
 	s->restore_blocked=false;
 	info=s->info[sig-1];
 	spinlock_unlock(&s->lock);
-	spinlock_lock(&s->handlers->lock);
-	handler=s->handlers->action[sig-1].handler;
-	flags=s->handlers->action[sig-1].flags;
-	restorer=s->handlers->action[sig-1].restorer;
-	action_mask=s->handlers->action[sig-1].mask;
+	if(unlikely(!(h=signal_state_handlers_get(s))))return false;
+	spinlock_lock(&h->lock);
+	handler=h->action[sig-1].handler;
+	flags=h->action[sig-1].flags;
+	restorer=h->action[sig-1].restorer;
+	action_mask=h->action[sig-1].mask;
 	// a one shot handler reverts before it runs, not after
 	if(has_bit(flags,SA_RESETHAND)&&handler!=SIG_DFL&&handler!=SIG_IGN)
-		s->handlers->action[sig-1].handler=SIG_DFL;
-	spinlock_unlock(&s->handlers->lock);
+		h->action[sig-1].handler=SIG_DFL;
+	spinlock_unlock(&h->lock);
+	signal_state_handlers_put(h);
 	newmask=oldmask|action_mask;
 	if(!has_bit(flags,SA_NODEFER))newmask|=sigmask(sig);
 	if(handler==SIG_IGN){

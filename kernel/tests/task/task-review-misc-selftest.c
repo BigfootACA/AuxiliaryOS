@@ -12,6 +12,7 @@
 #include<kernel/mm/vma.h>
 #include<kernel/task/cgroup.h>
 #include<kernel/task/exec.h>
+#include<kernel/task/fd.h>
 #include<kernel/task/signal.h>
 #include<kernel/task/task.h>
 #include<kernel/task/task-api.h>
@@ -45,7 +46,7 @@ static int misc_run_user_probe(const char*name,const char*mode){
 		user_task_discard(child);
 		return EIO;
 	}
-	joined=task_join(child,&code);
+	joined=selftest_join_wait(child,&code,"user probe exits",__FILE__,__LINE__);
 	if(joined||code){
 		log_error("FAIL: %s exited with status %d error %d",name,code,joined);
 		return EIO;
@@ -142,6 +143,49 @@ REGISTER_DRIVER_SELFTEST(misc_cpuset_mm,"review-misc-task-mm",
 	"cgroup cpuset refresh pins only live task address spaces",
 	cpuset_releasing_mm_test,SELFTEST_DEFAULT);
 
+#ifdef CONFIG_SCHED_SELFTEST
+static int exec_unshare_test(void){
+	task*t=NULL;
+	fd_table*old_files=NULL,*peer_files=NULL;
+	signal_state*peer_signals=NULL;
+	signal_handlers*old_handlers;
+	unsigned failures=0;
+	int r;
+	if(!(t=task_new())||!(t->files=fdtable_new())||
+		!(t->signals=signal_state_new())||
+		!(peer_files=fdtable_ref(t->files))||
+		!(peer_signals=signal_state_share_handlers(t->signals))){
+		failures++;
+		log_error("FAIL: cannot create the exec unshare fixture");
+		goto out;
+	}
+	old_files=t->files;
+	old_handlers=t->signals->handlers;
+	signal_state_handlers_test_fail_state=t->signals;
+	r=task_exec_unshare(t);
+	if(r!=ENOMEM||t->files!=old_files||t->signals->handlers!=old_handlers){
+		failures++;
+		log_error("FAIL: failed exec unshare partially replaced shared state");
+	}
+	r=task_exec_unshare(t);
+	if(r||t->files==old_files||t->signals->handlers==old_handlers||
+		t->signals->handlers==peer_signals->handlers){
+		failures++;
+		log_error("FAIL: successful exec unshare did not publish both private tables");
+	}
+out:
+	signal_state_handlers_test_fail_state=NULL;
+	if(peer_files)fdtable_unref(peer_files);
+	if(peer_signals)signal_state_free(peer_signals);
+	if(t)task_free(t);
+	return misc_result("exec state unshare",2,failures);
+}
+
+REGISTER_DRIVER_SELFTEST(misc_exec_unshare,"review-misc-exec-unshare",
+	"exec stages fd and signal tables before publishing either",
+	exec_unshare_test,SELFTEST_DEFAULT);
+#endif
+
 static int exec_files_test(void){
 	int r=misc_run_user_probe("review-misc-exec-files","--exec-files-parent");
 	return misc_result("exec shared descriptor table",1,r?1:0);
@@ -150,3 +194,12 @@ static int exec_files_test(void){
 REGISTER_DRIVER_SELFTEST(misc_exec_files,"review-misc-exec-files",
 	"exec unshares a descriptor table before closing close-on-exec entries",
 	exec_files_test,SELFTEST_DEFAULT);
+
+static int exec_sighand_test(void){
+	int r=misc_run_user_probe("review-misc-exec-sighand","--exec-sighand-parent");
+	return misc_result("exec shared signal handlers",1,r?1:0);
+}
+
+REGISTER_DRIVER_SELFTEST(misc_exec_sighand,"review-misc-exec-sighand",
+	"exec unshares CLONE_SIGHAND handlers before resetting dispositions",
+	exec_sighand_test,SELFTEST_DEFAULT);

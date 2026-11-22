@@ -179,6 +179,16 @@ struct signal_state{
 extern signal_state*signal_state_new(void);
 extern signal_state*signal_state_clone(signal_state*src);
 extern signal_state*signal_state_share_handlers(signal_state*src);
+/* Pin one action table so its lock and storage stay paired while in use. */
+extern signal_handlers*signal_state_handlers_get(signal_state*s);
+extern void signal_state_handlers_put(signal_handlers*handlers);
+/* Allocate, install and discard a private table for exec without failing late. */
+extern int signal_state_handlers_prepare(signal_state*s,signal_handlers**out);
+extern void signal_state_handlers_install(signal_state*s,signal_handlers*prepared);
+extern void signal_state_handlers_discard(signal_handlers*prepared);
+#ifdef CONFIG_SCHED_SELFTEST
+extern signal_state*signal_state_handlers_test_fail_state;
+#endif
 extern void signal_state_free(signal_state*s);
 
 // reset caught dispositions after execve; blocked and pending signals survive

@@ -1915,7 +1915,7 @@ REVIEW_B1_TESTS="$REVIEW_B1_TESTS,review-b1-mmio,review-b1-workqueue"
 REVIEW_B1_TESTS="$REVIEW_B1_TESTS,review-b1-exec,review-b1-reap"
 REVIEW_B1_TESTS="$REVIEW_B1_TESTS,review-b1-lock,panic-reboot"
 REVIEW_B1_ARGS="loglevel=6 driver_selftest=$REVIEW_B1_TESTS kernel_only_test"
-TASK_MISC_TESTS="${TASK_MISC_TESTS:-review-misc-task-mm,review-misc-exec-files}"
+TASK_MISC_TESTS="${TASK_MISC_TESTS:-review-misc-task-mm,review-misc-exec-files,review-misc-exec-sighand}"
 run_case "task-misc" 4 yes "loglevel=6 driver_selftest=$TASK_MISC_TESTS kernel_only_test"
 case ",${RUN_TEST_GROUPS:-all}," in
 	*,all,*) ;;

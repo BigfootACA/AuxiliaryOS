@@ -155,6 +155,8 @@ extern int user_task_discard(struct task*task);
 extern void exec_image_discard(exec_image*image);
 extern int exec_task_adopt(struct task*owner,exec_image*image);
 extern void exec_task_release(struct task*owner);
+/* Stage private fd and signal tables, then publish both without failing late. */
+extern int task_exec_unshare(struct task*task);
 extern bool exec_task_syscall(struct task*owner,struct cpu_context*context);
 extern bool exec_task_fault(struct task*owner,struct cpu_context*context);
 extern exec_fast_result exec_task_fast_trap(struct task*owner,struct cpu_context*context);

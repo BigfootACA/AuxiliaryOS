@@ -196,18 +196,25 @@ fd_table*fdtable_clone(fd_table*src){
 	return t;
 }
 
-int fdtable_unshare(fd_table**table){
-	fd_table*src,*fresh;
-	bool shared;
-	if(unlikely(!table||!(src=*table)))RET(EINVAL);
+void fdtable_install(fd_table**table,fd_table*fresh){
+	fd_table*src;
+	if(unlikely(!fresh))return;
+	if(unlikely(!table||!(src=*table))){
+		fdtable_unref(fresh);
+		return;
+	}
 	spinlock_lock(&src->lock);
-	shared=src->refcnt>1;
-	spinlock_unlock(&src->lock);
-	if(!shared)return 0;
-	if(unlikely(!(fresh=fdtable_clone(src))))return ENOMEM;
+	for(int i=0;i<FD_MAX;i++){
+		if(!src->fds[i].f)continue;
+		fresh->fds[i].f=file_ref(src->fds[i].f);
+		file_fd_ref(fresh->fds[i].f);
+		fresh->fds[i].flags=src->fds[i].flags;
+		fresh->fds[i].dir_pos=src->fds[i].dir_pos;
+		fresh->fds[i].generation=src->fds[i].generation;
+	}
 	*table=fresh;
-	fdtable_unref(src);
-	return 0;
+	spinlock_unlock(&src->lock);
+	fdtable_drop(src,true);
 }
 
 static fd_table*current_files(void){

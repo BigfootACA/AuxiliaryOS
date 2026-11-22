@@ -31,6 +31,12 @@
 #ifndef CLONE_FILES
 #define CLONE_FILES 0x00000400UL
 #endif
+#ifndef CLONE_VM
+#define CLONE_VM 0x00000100UL
+#endif
+#ifndef CLONE_SIGHAND
+#define CLONE_SIGHAND 0x00000800UL
+#endif
 #define EXEC_FILES_PATH "/tmp/ktest-exec-files"
 
 extern void ktest_check(bool ok,const char*what);
@@ -432,6 +438,74 @@ int ktest_exec_files_after(const char*child_text,const char*ctl_text){
 		return 2;
 	}
 	close(ctl);
+	if(wait_child_timeout(child,&status,10000))return 3;
+	if(WIFEXITED(status)&&WEXITSTATUS(status)==0)return 0;
+	if(WIFEXITED(status))return 32+WEXITSTATUS(status);
+	return 64+WTERMSIG(status);
+}
+
+static volatile sig_atomic_t exec_sighand_seen;
+
+static void exec_sighand_handler(int signal){
+	(void)signal;
+	exec_sighand_seen=1;
+}
+
+static int exec_sighand_child(void*argument){
+	int ready=*(int*)argument;
+	sigset_t block,old,wait;
+	struct sigaction action={
+		.sa_handler=exec_sighand_handler,
+		.sa_flags=0,
+	};
+	sigemptyset(&action.sa_mask);
+	sigemptyset(&block);
+	sigaddset(&block,SIGUSR1);
+	if(sigaction(SIGUSR1,&action,NULL))_exit(10);
+	if(sigprocmask(SIG_BLOCK,&block,&old))_exit(11);
+	if(write(ready,"r",1)!=1)_exit(11);
+	while(!exec_sighand_seen){
+		wait=old;
+		sigdelset(&wait,SIGUSR1);
+		sigsuspend(&wait);
+	}
+	_exit(0);
+}
+
+int ktest_exec_sighand_parent(void){
+	static char stack[65536];
+	char child_text[32];
+	char*argv[]={"ktest","--exec-sighand-after",child_text,NULL};
+	char byte;
+	int ready[2];
+	int status=0;
+	pid_t child;
+	if(pipe(ready))return 2;
+	child=__clone(exec_sighand_child,stack+sizeof(stack),
+		CLONE_VM|CLONE_SIGHAND|SIGCHLD,&ready[1],NULL,NULL,NULL);
+	if(child<0)return 3;
+	(void)!close(ready[1]);
+	if(!poll_readable(ready[0],2000)||read(ready[0],&byte,1)!=1){
+		kill(child,SIGKILL);
+		(void)wait_child_timeout(child,&status,2000);
+		return 4;
+	}
+	snprintf(child_text,sizeof(child_text),"%d",(int)child);
+	execve("/usr/bin/ktest",argv,environ);
+	kill(child,SIGKILL);
+	(void)wait_child_timeout(child,&status,2000);
+	_exit(5);
+}
+
+int ktest_exec_sighand_after(const char*child_text){
+	char*end=NULL;
+	pid_t child=(pid_t)strtol(child_text,&end,10);
+	int status=0;
+	if(child<=0)return 2;
+	if(kill(child,SIGUSR1)){
+		(void)wait_child_timeout(child,&status,2000);
+		return 2;
+	}
 	if(wait_child_timeout(child,&status,10000))return 3;
 	if(WIFEXITED(status)&&WEXITSTATUS(status)==0)return 0;
 	if(WIFEXITED(status))return 32+WEXITSTATUS(status);
