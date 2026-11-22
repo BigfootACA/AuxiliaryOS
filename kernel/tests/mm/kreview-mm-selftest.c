@@ -660,6 +660,96 @@ out:
 	if(fo)file_unref(fo);
 }
 
+static file*clone_split_file;
+static uintn_t clone_split_base;
+static bool clone_split_ok;
+static int clone_split_error;
+
+static void clone_split_hook(mm_struct*child){
+	vm_area*head,*tail;
+	if(mm_protect_area(child,clone_split_base+PAGE_SIZE,PAGE_SIZE,VM_READ)){
+		clone_split_error=EIO;
+		return;
+	}
+	spinlock_lock(&child->lock);
+	head=mm_find_area_locked(child,clone_split_base);
+	tail=mm_find_area_locked(child,clone_split_base+PAGE_SIZE);
+	clone_split_ok=head&&tail&&head->start!=tail->start;
+	spinlock_unlock(&child->lock);
+	clone_split_error=file_truncate(clone_split_file,PAGE_SIZE);
+}
+
+static void test_clone_split_generation(void){
+	mm_struct*parent=NULL,*child=NULL;
+	file*fo=NULL;
+	const uintn_t base=0x32e00000;
+	uint8_t byte=0x55;
+	clone_split_file=NULL;
+	clone_split_base=base;
+	clone_split_ok=false;
+	clone_split_error=0;
+	if(!check((parent=mm_new())!=NULL,
+		"create a parent address space for clone split"))return;
+	if(!check(!shmem_file_create("clone-split",2*PAGE_SIZE,FILE_READ|FILE_WRITE,&fo)&&
+		!file_truncate(fo,PAGE_SIZE)&&!file_truncate(fo,2*PAGE_SIZE)&&
+		!mm_map_area(parent,base,2*PAGE_SIZE,VM_READ|VM_WRITE,VM_SHARED,fo,0)&&
+		!mm_write_user(parent,base+PAGE_SIZE,&byte,sizeof(byte)),
+		"map and populate a shared file for clone split"))goto out;
+	clone_split_file=fo;
+	mm_clone_test_set_hook(clone_split_hook);
+	child=mm_clone(parent);
+	mm_clone_test_set_hook(NULL);
+	clone_split_file=NULL;
+	check(clone_split_ok,
+		"split clone tails remain distinct before a backing truncate");
+	check(!clone_split_error,
+		"truncate the split clone backing before publication");
+	check(child&&child_drops_stale_value(child,base+PAGE_SIZE,byte),
+		"split clone tails drop data invalidated by the truncate");
+out:
+	clone_split_file=NULL;
+	if(child)mm_unref(child);
+	mm_unref(parent);
+	if(fo)file_unref(fo);
+}
+
+static void test_clone_private_historical_shrink(void){
+	mm_struct*parent=NULL,*child=NULL;
+	file*fo=NULL;
+	const uintn_t base=0x32f00000;
+	uint8_t first=0x61,second=0x62;
+	clone_hook_ran=false;
+	clone_truncate_size=2*PAGE_SIZE;
+	clone_truncate_regrow=false;
+	clone_truncate_second=false;
+	clone_truncate_error=0;
+	clone_truncate_file=NULL;
+	if(!check((parent=mm_new())!=NULL,
+		"create a parent address space for historical shrink"))return;
+	if(!check(!shmem_file_create(
+		"clone-private-historical",3*PAGE_SIZE,FILE_READ|FILE_WRITE,&fo
+	)&&!file_truncate(fo,0)&&!file_truncate(fo,3*PAGE_SIZE)&&
+		!mm_map_area(parent,base,2*PAGE_SIZE,VM_READ|VM_WRITE,VM_PRIVATE,fo,0)&&
+		!mm_write_user(parent,base,&first,sizeof(first))&&
+		!mm_write_user(parent,base+PAGE_SIZE,&second,sizeof(second)),
+		"prepare private data after an older shrink and regrow"))goto out;
+	clone_truncate_file=fo;
+	mm_clone_test_set_hook(clone_truncate_hook);
+	child=mm_clone(parent);
+	mm_clone_test_set_hook(NULL);
+	clone_truncate_file=NULL;
+	check(clone_hook_ran&&!clone_truncate_error,
+		"shrink to two pages while cloning after historical regrowth");
+	check(child&&child_reads_value(child,base,first)&&
+		child_reads_value(child,base+PAGE_SIZE,second),
+		"historical shrink preserves private data below the new EOF");
+out:
+	clone_truncate_file=NULL;
+	if(child)mm_unref(child);
+	mm_unref(parent);
+	if(fo)file_unref(fo);
+}
+
 static uintn_t mempolicy_fault_address;
 static mm_struct*mempolicy_fault_mm;
 static bool mempolicy_hook_ran;
@@ -807,6 +897,8 @@ static int kreview_mm_selftest(void){
 	test_clone_private_file_grow();
 	test_clone_tmpfs_truncate();
 	test_clone_private_file_double_truncate();
+	test_clone_split_generation();
+	test_clone_private_historical_shrink();
 	test_page_nid_after_unlock();
 	test_get_mempolicy_after_unlock();
 	test_get_mempolicy_error_release();
