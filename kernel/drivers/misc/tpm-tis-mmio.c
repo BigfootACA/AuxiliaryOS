@@ -163,7 +163,7 @@ static int tpm_tis_mmio_submit(void*data,const uint8_t*command,size_t command_le
 	status=tpm_tis_read8(tpm,TPM_STS(0));
 	if(!(status&TPM_STS_COMMAND_READY)){
 		tpm_tis_write8(tpm,TPM_STS(0),TPM_STS_COMMAND_READY);
-		if((r=tpm_tis_wait_status(tpm,0,TPM_STS_VALID|TPM_STS_COMMAND_READY))!=0)
+		if((r=tpm_tis_wait_status(tpm,0,TPM_STS_COMMAND_READY))!=0)
 			goto out_release;
 	}
 	r=tpm_tis_fifo_write(tpm,0,command,command_len);

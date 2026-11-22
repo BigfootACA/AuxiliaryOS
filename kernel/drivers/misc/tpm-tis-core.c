@@ -39,6 +39,14 @@ typedef struct tpm_tis_file{
 
 static spinlock tpm_tis_index_lock=spinlock_initiator;
 static uint32_t tpm_tis_index_map;
+static uint64_t tpm_tis_next_identity;
+
+static void tpm_tis_changed(void){
+	FOREACH_INITDATA(INITDATA_TPM_OBSERVER,item){
+		tpm_tis_observer observer=item.data->value;
+		if(observer)observer();
+	}
+}
 
 static int tpm_tis_alloc_index(unsigned*index){
 	uintn_t flags;
@@ -304,6 +312,16 @@ static const file_operations tpm_tis_fops={
 	.get_size=tpm_tis_get_size,
 };
 
+bool tpm_tis_is_file(const file*fo){
+	return fo&&fo->type==FILE_CHAR&&fo->ops==&tpm_tis_fops&&fo->private;
+}
+
+uint64_t tpm_tis_file_identity(const file*fo){
+	if(!tpm_tis_is_file(fo))return 0;
+	const tpm_tis_file*opened=fo->private;
+	return opened->tpm->identity;
+}
+
 int tpm_tis_register(tpm_tis*tpm,device*dev,const char*transport,
 	uint32_t did_vid,tpm_tis_submit_fn submit,void*transport_data){
 	int n,r;
@@ -321,6 +339,8 @@ int tpm_tis_register(tpm_tis*tpm,device*dev,const char*transport,
 	mutex_init(&tpm->command_lock,"tpm-tis-command");
 	if((r=tpm_tis_alloc_index(&tpm->index))!=0)return r;
 	tpm->indexed=true;
+	tpm->identity=__atomic_add_fetch(&tpm_tis_next_identity,1,__ATOMIC_RELAXED);
+	if(!tpm->identity){r=EOVERFLOW;goto fail;}
 	n=snprintf(tpm->name,sizeof(tpm->name),"tpm%u",tpm->index);
 	if(n<0||(size_t)n>=sizeof(tpm->name)){
 		r=EOVERFLOW;
@@ -351,6 +371,7 @@ int tpm_tis_register(tpm_tis*tpm,device*dev,const char*transport,
 		tpm->name,tpm->path);
 	else log_info("TCG TIS %s TPM 0x%08x as /dev/%s at %s",transport,did_vid,
 		tpm->name,tpm->path);
+	tpm_tis_changed();
 	return 0;
 fail:
 	devfs_acl_put(acl);
@@ -393,5 +414,6 @@ int tpm_tis_unregister(tpm_tis*tpm){
 		tpm_tis_free_index(tpm->index);
 		tpm->indexed=false;
 	}
+	tpm_tis_changed();
 	return 0;
 }

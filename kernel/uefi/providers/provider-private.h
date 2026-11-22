@@ -38,6 +38,7 @@ typedef enum efi_provider_type{
 	EFI_PROVIDER_SMBIOS,
 	EFI_PROVIDER_INITRD,
 	EFI_PROVIDER_DT_FIXUP,
+	EFI_PROVIDER_TCG2,
 	EFI_PROVIDER_COUNT,
 }efi_provider_type;
 
