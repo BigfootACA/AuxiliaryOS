@@ -309,6 +309,16 @@ static int validate_urb(usb_urb*urb,usb_hcd*hcd){
 	return validate_data_urb(urb);
 }
 
+/* Poll a contended HCD lock so usb_kill_urb() cancellation is observed. */
+static int usb_hcd_lock_io(usb_hcd*hcd,usb_urb*urb){
+	for(;;){
+		int r;
+		if(usb_urb_cancelled(urb))return ECANCELED;
+		r=mutex_lock_uninterruptible_timeout(&hcd->io_lock,1);
+		if(r!=ETIMEDOUT&&r!=EBUSY)return r;
+	}
+}
+
 static void usb_urb_release_use(usb_urb*urb){
 	bool release=false;
 	spinlock_lock(&urb->state_lock);
@@ -355,7 +365,7 @@ int usb_submit_urb(usb_urb*urb){
 	spinlock_unlock(&urb->state_lock);
 	urb->actual_length=0,urb->status=0;
 	if(!hcd->ops->parallel_urbs){
-		if(unlikely((r=mutex_lock(&hcd->io_lock))!=0))goto complete;
+		if(unlikely((r=usb_hcd_lock_io(hcd,urb))!=0))goto complete;
 		io_locked=true;
 	}
 	if(unlikely(__atomic_load_n(&hcd->stopping,__ATOMIC_ACQUIRE)||!hcd->started||!hcd->bus.registered))r=ENODEV;
