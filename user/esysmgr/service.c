@@ -195,6 +195,8 @@ typedef struct service{
 
 enum {
 	FAIL_NONE,
+	FAIL_CGROUP,
+	FAIL_CGROUP_CREATE,
 	FAIL_CAPABILITIES,
 	FAIL_SECUREBITS,
 	FAIL_NO_NEW_PRIVS,
@@ -500,7 +502,11 @@ static int service_parse(unit*u,const cfg*c,char*error,size_t len){
 			   (test_boot || test_mode)) {
 			const char *step = cfg_str(v);
 
-			if (step && !strcmp(step, "capabilities"))
+			if (step && !strcmp(step, "cgroup"))
+				s->test_fail = FAIL_CGROUP;
+			else if (step && !strcmp(step, "cgroup-create"))
+				s->test_fail = FAIL_CGROUP_CREATE;
+			else if (step && !strcmp(step, "capabilities"))
 				s->test_fail = FAIL_CAPABILITIES;
 			else if (step && !strcmp(step, "securebits"))
 				s->test_fail = FAIL_SECUREBITS;
@@ -977,7 +983,9 @@ static void child_run(unit*u,service*s,svc_action*a,int err,int*fds,int nfds,
 	// into the service's group before anything can fork away from it
 	if(s->cg){
 		snprintf(procs,sizeof(procs),"%s/cgroup.procs",cgroup_path(s->cg));
-		(void)write_text(procs,"0");
+		if(s->test_fail==FAIL_CGROUP)e=EPERM;
+		else e=write_text(procs,"0");
+		if(e)goto fail;
 	}
 	setsid();
 	if(user&&(e=lookup_user(user,&uid,&gid,&home)))goto fail;
@@ -1944,6 +1952,7 @@ bool service_client_bound(uint64_t owner)
 
 static int service_start(unit*u){
 	service*s=SVC(u);
+	int error=0;
 	s->outcome=RES_NONE;
 	s->main_exec_error = 0;
 	s->stopping=false;
@@ -1957,8 +1966,14 @@ static int service_start(unit*u){
 	s->term_timer.ctx=u;
 	s->watchdog_timer.fn=watchdog_deadline;
 	s->watchdog_timer.ctx=u;
-	if(!s->cg)s->cg=cgroup_open(u->name,NULL,on_empty,u);
-	if(!s->cg)mgr_log(LOG_WARN,"%s: runs without a control group",u->name);
+	if(!s->cg&&s->test_fail==FAIL_CGROUP_CREATE)error=EPERM;
+	else if(!s->cg)s->cg=cgroup_open(u->name,&error,on_empty,u);
+	if(!s->cg){
+		if(!error)error=ENOMEM;
+		mgr_log(LOG_ERR,"%s: cannot create its control group: %s",u->name,strerror(error));
+		unit_set_reason(u,"cannot create its control group: %s",strerror(error));
+		return error;
+	}
 	// what an earlier run left behind does not belong to this one
 	else if(cgroup_populated(s->cg))(void)cgroup_kill_all(s->cg);
 	if(s->actions[ST_START_PRE]){

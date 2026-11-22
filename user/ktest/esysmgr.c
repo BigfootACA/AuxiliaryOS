@@ -2875,6 +2875,8 @@ static void test_privilege_failures(void)
 	    "test-fail-nnp",
 	    "test-fail-uid-identity",
 	    "test-fail-gid-identity",
+	    "test-fail-cgroup",
+	    "test-fail-cgroup-create",
 	};
 
 	mkdir("/run/esysmgr", 0755);
@@ -2885,6 +2887,8 @@ static void test_privilege_failures(void)
 	write_failure_unit(names[3], "test-fail: no-new-privileges");
 	write_failure_unit(names[4], "test-fail: uid-identity");
 	write_failure_unit(names[5], "test-fail: gid-identity");
+	write_failure_unit(names[6], "test-fail: cgroup");
+	write_failure_unit(names[7], "test-fail: cgroup-create");
 	check(!call("DaemonReload", NULL), "the privilege failure units load");
 	check(drop_bounding(25) == 0,
 	      "the manager can narrow its bounding set for a test");
