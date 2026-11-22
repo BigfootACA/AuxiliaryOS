@@ -1450,17 +1450,33 @@ cleanup_dirs:
 static void test_mount_move(void){
 	static const char src[]="/run/nsmv-src";
 	static const char dst[]="/run/nsmv-dst";
+	static const char sub[]="/run/nsmv-src/sub";
 	static const char file[]="/run/nsmv-src/file";
 	static const char moved[]="/run/nsmv-dst/file";
+	static const char child_old[]="/run/nsmv-src/sub/marker";
+	static const char child_new[]="/run/nsmv-dst/sub/marker";
 	int fd;
 	if(mkdir(src,0755)||mkdir(dst,0755))goto cleanup_dirs;
+	if(mkdir(sub,0755))goto cleanup_dirs;
 	if(mount("tmpfs",src,"tmpfs",0,NULL))goto cleanup_dirs;
+	if(mkdir(sub,0755)&&errno!=EEXIST)goto unmount_src;
+	if(mount("tmpfs",sub,"tmpfs",0,NULL))goto unmount_src;
+	if((fd=open(child_old,O_CREAT|O_WRONLY,0600))>=0)close(fd);
 	if((fd=open(file,O_CREAT|O_WRONLY,0600))>=0){write(fd,"move\n",5);close(fd);}
 	check(mount(src,dst,NULL,MS_MOVE,NULL)==0,"mnt: move a mount tree");
 	check(access(file,F_OK)<0&&access(moved,F_OK)==0,
 		"mnt: moved mount leaves the old path");
+	check(access(child_new,F_OK)==0,
+		"mnt: a descendant mount follows its moved parent");
+	check(access(child_old,F_OK)<0&&errno==ENOENT,
+		"mnt: a moved descendant leaves the old path");
+	(void)umount2("/run/nsmv-dst/sub",MNT_DETACH);
+	(void)umount2("/run/nsmv-src/sub",MNT_DETACH);
 	check(umount(dst)==0,"mnt: moved mount teardown");
+unmount_src:
+	(void)umount(src);
 cleanup_dirs:
+	(void)rmdir(sub);
 	(void)rmdir(dst);
 	(void)rmdir(src);
 }
