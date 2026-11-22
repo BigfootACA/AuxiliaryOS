@@ -82,6 +82,7 @@ static int raw_begin(gendisk*disk,void*token,void*owner,bool erase){
 			root->claim_count=1;
 			root->raw_owner=token;
 			if(!nested)root->raw_claim_token=token;
+			else root->transaction_raw_token=token;
 			root->raw_write_claim=root->partition_editor!=token;
 			root->raw_write_unprotected=allowed;
 			if(nested)root->transaction_raw_writers=1;
