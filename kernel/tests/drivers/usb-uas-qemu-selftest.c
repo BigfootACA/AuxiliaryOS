@@ -163,7 +163,10 @@ static void check(bool ok, const char *what)
 static bool uas_record(const blk_disk_record *record)
 {
 	return !strcmp(record->identity.bus, "scsi") &&
-		record->identity.scsi_valid && !record->identity.usb_vendor[0];
+		record->identity.scsi_valid &&
+		(!strcmp(record->identity.serial, UAS_TARGET_SERIAL) ||
+		 !strcmp(record->identity.serial, "AUX-UAS-OTHER") ||
+		 !strcmp(record->identity.serial, "AUX-UAS-UNSET"));
 }
 
 static unsigned int uas_count(void)
@@ -208,7 +211,10 @@ static bool uas_target_record(blk_disk_record *target)
 	}
 	for (size_t i = 0; i < written; i++)
 		if (uas_record(&records[i]) &&
-		    !strcmp(records[i].identity.serial, UAS_TARGET_SERIAL)) {
+		    (records[i].capacity == UAS_TARGET_SECTORS ||
+		     !strcmp(records[i].identity.serial, UAS_TARGET_SERIAL)) &&
+		    records[i].identity.scsi_target == 0 &&
+		    records[i].identity.scsi_lun == 0) {
 			*target = records[i];
 			found = true;
 			break;
@@ -427,6 +433,8 @@ static int usb_uas_qemu_selftest(void)
 	bool fault_timeout_cancel = !strcmp(fault, "timeout-cancel");
 	bool fault_disarm_cancel = !strcmp(fault, "disarm-cancel");
 	bool fault_detach_cancel = !strcmp(fault, "detach-cancel");
+	bool fault_reset = !strcmp(fault, "reset");
+	bool fault_status_timeout = !strcmp(fault, "status-timeout");
 	bool announced = false, reader_started = false;
 	usb_device *target_device = NULL;
 	task *reader = NULL;
@@ -464,7 +472,7 @@ static int usb_uas_qemu_selftest(void)
 	if (*fault && !fault_early && !fault_error && !fault_target &&
 	    !fault_release && !fault_cancel && !fault_timeout &&
 	    !fault_timeout_cancel && !fault_disarm_cancel &&
-	    !fault_detach_cancel) {
+	    !fault_detach_cancel && !fault_reset && !fault_status_timeout) {
 		check(false, "recognize the requested UAS fault injection");
 		goto out;
 	}
@@ -530,6 +538,39 @@ static int usb_uas_qemu_selftest(void)
 					target_endpoint, true, UAS_READ_BYTES,
 					gate_timeout) == EBUSY,
 		      "a held gate refuses a second arm until its reader exits");
+	if (fault_reset) {
+		check(usb_uas_test_reset_busy(target_device) == EBUSY,
+		      "USBDEVFS reset is refused while UAS has active URBs");
+		usb_test_gate_release(0);
+		reader_finished = uas_wait_reader(&reader, state, &reader_result,
+						  3000);
+		check(reader_finished, "reset-bound UAS reader finishes");
+		if (!reader_finished)
+			goto out;
+		check(usb_uas_test_reset(target_device) == 0,
+		      "USBDEVFS reset proceeds after UAS tags drain");
+		check(uas_io(disk, 0x5a),
+		      "UAS I/O continues after stream reset");
+		log_info("UAS reset complete");
+		announced = true;
+		goto out;
+	}
+	if (fault_status_timeout) {
+		usb_uas_test_status_delay(disk, true);
+		usb_test_gate_release(0);
+		reader_finished = uas_wait_reader(&reader, state, &reader_result,
+						  15000);
+		check(reader_finished, "status-timeout reader finishes");
+		check(__atomic_load_n(&state->error, __ATOMIC_ACQUIRE) == ETIMEDOUT,
+		      "status timeout preserves the original error");
+		usb_uas_test_status_delay(disk, false);
+		for(unsigned i=0;i<32;i++)
+			check(uas_io(disk, (uint8_t)i),
+			      "new commands do not consume the delayed old status");
+		log_info("UAS status-timeout complete");
+		announced = true;
+		goto out;
+	}
 	if (fault_timeout) {
 		__atomic_store_n(&state->stop, true, __ATOMIC_RELEASE);
 		reader_finished = uas_wait_reader(&reader, state, &reader_result,

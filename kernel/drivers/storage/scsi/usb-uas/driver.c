@@ -44,7 +44,57 @@ typedef struct usb_uas{
 	scsi_host*host;
 	unsigned streams;
 	unsigned next_tag;
+	uint64_t active_tags;
+	uint64_t quarantined_tags;
+	bool status_delay_test;
+	bool failed,resetting;
 }usb_uas;
+
+#define UAS_ACTIVE_TAG_BIT(tag) (1ULL<<((tag)-1U))
+#define UAS_IU_TASK_MANAGEMENT 0x05U
+#define UAS_IU_TASK_RESPONSE  0x04U
+#define UAS_TASK_ABORT         0x01U
+#define UAS_RESPONSE_TMF_SUCCEEDED 0x08U
+#define UAS_RESPONSE_TMF_FAILED    0x05U
+
+static uint16_t uas_get_be16(const void*value);
+static void uas_put_be16(void*value,uint16_t data);
+static int uas_stream_transfer(usb_uas*uas,usb_endpoint*endpoint,unsigned stream_id,void*data,size_t length,size_t*actual);
+extern usb_driver uas_driver;
+
+static int uas_task_management(usb_uas*uas,unsigned tag,unsigned function){
+	uas_task_management_iu iu={.id=UAS_IU_TASK_MANAGEMENT};
+	uas_response_iu response;
+	size_t actual=0;
+	int r;
+
+	if(unlikely(!uas||!uas->interface||!tag||tag>uas->streams))RET(EINVAL);
+	uas_put_be16(&iu.tag,(uint16_t)tag);
+	iu.function=function;
+	uas_put_be16(&iu.task_tag,(uint16_t)tag);
+	if((r=uas_stream_transfer(uas,uas->command,0,&iu,sizeof(iu),&actual))!=0)
+		return r;
+	if(actual!=sizeof(iu))RET(EPROTO);
+	memzero(&response,sizeof(response));
+	if((r=uas_stream_transfer(uas,uas->status,0,&response,sizeof(response),&actual))!=0)
+		return r;
+	if(actual<sizeof(uas_iu)||response.id!=UAS_IU_TASK_RESPONSE||
+	   uas_get_be16(&response.tag)!=tag)return EPROTO;
+	if(response.response_code==UAS_RESPONSE_OVERLAPPED_TAG)return EBUSY;
+	if(response.response_code==0||response.response_code==UAS_RESPONSE_TMF_SUCCEEDED)return 0;
+	if(response.response_code==UAS_RESPONSE_INCORRECT_LUN)return ENODEV;
+	return response.response_code==UAS_RESPONSE_TMF_FAILED?EIO:EPROTO;
+}
+
+static int uas_recover_reset(usb_uas*uas){
+	int r;
+
+	uas->resetting=true;
+	r=usb_reset_device(uas->interface->udev);
+	uas->resetting=false;
+	if(r)return r;
+	return 0;
+}
 
 static uint16_t uas_get_be16(const void*value){
 	const uint8_t*p=value;
@@ -69,6 +119,42 @@ static int uas_endpoint_pipe(const usb_endpoint*endpoint){
 		offset+=header->bLength;
 	}
 	return -ENOENT;
+}
+
+static void uas_usb_ports(usb_device*device,char*out,size_t size,size_t*used){
+	char number[8];
+	size_t length=0,at=0;
+	if(!device||!out||!size||!used)return;
+	if(device->parent)uas_usb_ports(device->parent,out,size,used);
+	unsigned value=device->port;
+	if(value>=10)number[length++]=(char)('0'+value/10U);
+	number[length++]=(char)('0'+value%10U);
+	if(*used&&*used+1U<size)out[(*used)++]='.';
+	if(*used+length>=size)return;
+	at=*used;
+	memcpy(out+at,number,length);
+	*used+=length,out[*used]=0;
+}
+
+static void uas_identity(usb_interface*interface,scsi_host*host){
+	usb_device*device=interface?interface->udev:NULL;
+	char ports[USB_NAME_SIZE]={0};
+	size_t used=0;
+	if(!device||!host)return;
+	uas_usb_ports(device,ports,sizeof(ports),&used);
+	scsi_host_set_usb_path(host,ports,device->configuration_value,interface->number);
+	host->local_no=0;
+	switch(device->speed){
+		case USB_SPEED_LOW:
+		case USB_SPEED_FULL:host->usb_revision=1;break;
+		case USB_SPEED_HIGH:host->usb_revision=2;break;
+		case USB_SPEED_SUPER:
+		case USB_SPEED_SUPER_PLUS:host->usb_revision=3;break;
+		default:break;
+	}
+	if(!host->usb_vendor[0])strlcpy(host->usb_vendor,"USB",sizeof(host->usb_vendor));
+	if(!host->usb_product[0])strlcpy(host->usb_product,"UAS",sizeof(host->usb_product));
+	if(!host->usb_serial[0])strlcpy(host->usb_serial,"AUX-UAS-UNSET",sizeof(host->usb_serial));
 }
 
 static int uas_find_endpoints(usb_uas*uas){
@@ -133,11 +219,19 @@ static int uas_receive_status(usb_uas*uas,scsi_command*command,unsigned tag){
 	unsigned sense_length;
 	int r;
 	memzero(&sense,sizeof(sense));
-	if((r=uas_stream_transfer(uas,uas->status,tag,&sense,sizeof(sense),&actual))!=0)return r;
-	if(actual<sizeof(uas_iu)||uas_get_be16(&sense.tag)!=tag)return EPROTO;
+	if(uas->status_delay_test)task_msleep(USB_DEFAULT_TIMEOUT_MS+1000U);
+	if((r=uas_stream_transfer(uas,uas->status,tag,&sense,sizeof(sense),&actual))!=0){
+		log_warn("uas status transfer error=%d actual=%zu",r,actual);
+		return r;
+	}
+	if(actual<sizeof(uas_iu)||uas_get_be16(&sense.tag)!=tag){
+		log_warn("uas status mismatch actual=%zu id=%u tag=%u",actual,sense.id,sense.tag);
+		return EPROTO;
+	}
 	if(sense.id==UAS_IU_RESPONSE){
 		const uas_response_iu*response=(const void*)&sense;
 		if(actual<sizeof(*response))return EPROTO;
+		log_warn("uas response code=%u",response->response_code);
 		return response->response_code==UAS_RESPONSE_INCORRECT_LUN?ENODEV:EPROTO;
 	}
 	if(sense.id!=UAS_IU_STATUS||actual<offsetof(uas_sense_iu,sense))return EPROTO;
@@ -157,7 +251,7 @@ static int uas_receive_status(usb_uas*uas,scsi_command*command,unsigned tag){
 static int uas_transport(usb_uas*uas,scsi_command*command){
 	uas_command_iu iu={.id=UAS_IU_COMMAND};
 	usb_endpoint*data_endpoint=NULL;
-	unsigned tag;
+	unsigned tag=0;
 	size_t actual=0;
 	int data_error=0,r;
 	if(
@@ -168,23 +262,43 @@ static int uas_transport(usb_uas*uas,scsi_command*command){
 	)return EINVAL;
 	if(unlikely(command->crypt_key||command->crypt_keyslot))return ENOTSUP;
 	if(unlikely(command->direction==SCSI_DATA_NONE&&command->data_len))return EINVAL;
-	tag=uas->next_tag++;
-	if(!tag||tag>uas->streams)tag=1U,uas->next_tag=2U;
+	if(unlikely(!uas->streams||uas->failed))return ENODEV;
+	tag=uas->next_tag;
+	do{
+		if(tag>uas->streams)tag=1U;
+	if(!(uas->active_tags&UAS_ACTIVE_TAG_BIT(tag))&&
+	   !(uas->quarantined_tags&UAS_ACTIVE_TAG_BIT(tag)))break;
+		tag++;
+	}while(tag<=uas->streams);
+	if(unlikely(uas->active_tags&UAS_ACTIVE_TAG_BIT(tag))||
+	   unlikely(uas->quarantined_tags&UAS_ACTIVE_TAG_BIT(tag)))return EBUSY;
+	uas->next_tag=tag+1U;
+	uas->active_tags|=UAS_ACTIVE_TAG_BIT(tag);
 	uas_put_be16(&iu.tag,(uint16_t)tag);
 	iu.lun[1]=(uint8_t)command->device->lun;
 	memcpy(iu.cdb,command->cdb,command->cdb_len);
-	if((r=uas_stream_transfer(uas,uas->command,0,&iu,sizeof(iu),&actual))!=0)return r;
-	if(actual!=sizeof(iu))return EPROTO;
+	if((r=uas_stream_transfer(uas,uas->command,0,&iu,sizeof(iu),&actual))!=0)goto abort;
+	if(actual!=sizeof(iu)){r=EPROTO;goto abort;}
 	if(command->data_len){
 		data_endpoint=command->direction==SCSI_DATA_FROM_DEVICE?uas->data_in:uas->data_out;
 		data_error=uas_stream_transfer(uas,data_endpoint,tag,command->data,command->data_len,&actual);
-		if(actual>command->data_len)return EOVERFLOW;
+		if(actual>command->data_len){data_error=EOVERFLOW;goto abort;}
 		command->resid=command->data_len-actual;
 		if(!data_error&&command->direction==SCSI_DATA_TO_DEVICE&&command->resid)data_error=EPROTO;
 	}else command->resid=0;
+	if(data_error)goto abort;
 	r=uas_receive_status(uas,command,tag);
-	if(r)return r;
-	return data_error;
+	if(!r)uas->active_tags&=~UAS_ACTIVE_TAG_BIT(tag);
+	else goto abort;
+	return r;
+abort:
+	int original_error=r?:data_error;
+	uas->active_tags&=~UAS_ACTIVE_TAG_BIT(tag);
+	uas->quarantined_tags|=UAS_ACTIVE_TAG_BIT(tag);
+	r=uas_task_management(uas,tag,UAS_TASK_ABORT);
+	if(!r)uas->quarantined_tags&=~UAS_ACTIVE_TAG_BIT(tag);
+	else if(uas_recover_reset(uas))uas->failed=true;
+	return original_error;
 }
 
 static int uas_queuecommand(scsi_command*command){
@@ -212,6 +326,25 @@ int usb_uas_test_target(gendisk*disk,usb_device**device,uint8_t*data_in){
 	*data_in=uas->data_in->desc.bEndpointAddress;
 	return 0;
 }
+
+int usb_uas_test_reset(usb_device*device){
+	usb_interface*interface=usb_find_interface(device,0);
+	if(!interface||interface->driver!=&uas_driver)return ENODEV;
+	return usb_reset_device(device);
+}
+
+int usb_uas_test_reset_busy(usb_device*device){
+	usb_interface*interface=usb_find_interface(device,0);
+	usb_uas*uas=interface?usb_get_intfdata(interface):NULL;
+	if(!uas||uas->interface!=interface)return ENODEV;
+	return uas->active_tags||uas->quarantined_tags?EBUSY:usb_reset_device(device);
+}
+
+void usb_uas_test_status_delay(gendisk*disk,bool enable){
+	scsi_device*d=disk?disk->private:NULL;
+	usb_uas*uas=d&&d->host?d->host->hostdata:NULL;
+	if(uas)uas->status_delay_test=enable;
+}
 #endif
 
 static int uas_probe(usb_interface*interface,const usb_device_id*id){
@@ -237,6 +370,7 @@ static int uas_probe(usb_interface*interface,const usb_device_id*id){
 	uas->streams=(unsigned)r;
 	host->max_id=1,host->max_lun=SCSI_MAX_LUNS,host->max_sectors=UAS_MAX_SECTORS;
 	if((r=scsi_add_host(host,hcd->dev))!=0)goto free_streams;
+	uas_identity(interface,host);
 	usb_set_intfdata(interface,uas);
 	scan_result=scsi_scan_host(host);
 	if(scan_result)log_warn("%s: USB UAS scan completed with error: %s",interface->udev->name,strerror(scan_result));

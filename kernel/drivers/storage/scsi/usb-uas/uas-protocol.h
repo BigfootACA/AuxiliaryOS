@@ -16,6 +16,8 @@
 #define UAS_IU_RESPONSE    0x04U
 #define UAS_IU_READ_READY  0x06U
 #define UAS_IU_WRITE_READY 0x07U
+#define UAS_IU_TASK_MANAGEMENT 0x05U
+#define UAS_IU_TASK_RESPONSE  0x04U
 
 #define UAS_PIPE_COMMAND  1U
 #define UAS_PIPE_STATUS   2U
@@ -62,6 +64,16 @@ typedef struct cdecl_attr_packed uas_response_iu{
 	uint8_t response_code;
 }uas_response_iu;
 
+typedef struct cdecl_attr_packed uas_task_management_iu{
+	uint8_t id;
+	uint8_t reserved1;
+	uint16_t tag;
+	uint8_t function;
+	uint8_t reserved5;
+	uint16_t task_tag;
+	uint8_t lun[8];
+}uas_task_management_iu;
+
 typedef struct cdecl_attr_packed uas_pipe_usage_descriptor{
 	uint8_t length;
 	uint8_t descriptor_type;
@@ -73,6 +85,7 @@ static_assert(sizeof(uas_iu)==4,"UAS IU header size mismatch");
 static_assert(sizeof(uas_command_iu)==32,"UAS Command IU size mismatch");
 static_assert(sizeof(uas_sense_iu)==48,"UAS Sense IU size mismatch");
 static_assert(sizeof(uas_response_iu)==8,"UAS Response IU size mismatch");
+static_assert(sizeof(uas_task_management_iu)==16,"UAS Task Management IU size mismatch");
 static_assert(sizeof(uas_pipe_usage_descriptor)==4,"UAS Pipe Usage descriptor size mismatch");
 
 #endif
