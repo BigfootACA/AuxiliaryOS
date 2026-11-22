@@ -29,6 +29,7 @@
 #include"network.h"
 #include"app-principal.h"
 #include<gui/activity.h>
+#include<gui/app-registry.h>
 #include<gui/bus.h>
 #include<gui/session.h>
 #include<gui/utf8.h>
@@ -4586,7 +4587,7 @@ static void shell_start_app_mode(const char*program,bool fullscreen){
 		if(desktop_shell_program_is(shell_main.apps.items[index].program,program)){
 			app=&shell_main.apps.items[index];
 			break;
-		}
+	}
 	/* A phone keeps one of each: an application already open comes back to the front. */
 	if(!fullscreen&&shell_main.ui_mode==SHELL_MODE_MOBILE&&
 		(open=shell_open_app_window(program,title,sizeof(title),&birth))){
@@ -4763,7 +4764,53 @@ static void shell_start_app_mode(const char*program,bool fullscreen){
 }
 
 static void shell_start_app(const char*program){
-	shell_start_app_mode(program,false);
+	char title[WINDOW_TITLE_MAX],display[16];
+	const desktop_shell_launcher_app*app=NULL;
+	uint32_t open;
+	uint64_t birth;
+	int length;
+	if(!program)return;
+	if(shell_main.ui_mode==SHELL_MODE_MOBILE&&
+		(open=shell_open_app_window(program,title,sizeof(title),&birth))){
+		if(shell_activate_task_id(open,birth,title)==0)return;
+		fprintf(stderr,"desktop-shell: bring back %s: %s\n",program,strerror(errno));
+	}
+	for(size_t index=0;index<shell_main.apps.count;index++)
+		if(desktop_shell_program_is(shell_main.apps.items[index].program,program)){
+			app=&shell_main.apps.items[index];break;
+		}
+	if(!app||!app->id||!gui_app_registry_id_valid(app->id)){
+		errno=EACCES;
+		fprintf(stderr,"desktop-shell: launch %s: %s\n",program,strerror(errno));
+		return;
+	}
+	length=snprintf(display,sizeof(display),"%u",shell_main.output);
+	if(length<0||(size_t)length>=sizeof(display)||
+		gui_session_launch_app(display,app->id)<0){
+		fprintf(stderr,"desktop-shell: launch %s: %s\n",program,strerror(errno));
+		return;
+	}
+	fprintf(stdout,"desktop-shell: launch %s through desktop-session\n",program);
+	shell_main.launch_pid=0;
+	strncpy(shell_main.launch_program,program,sizeof(shell_main.launch_program)-1U);
+	shell_main.launch_program[sizeof(shell_main.launch_program)-1U]=0;
+	strncpy(shell_main.launch_application,app->id,
+		sizeof(shell_main.launch_application)-1U);
+	shell_main.launch_application[sizeof(shell_main.launch_application)-1U]=0;
+	shell_main.launch_started_ms=shell_now_ms();
+	shell_main.launch_waiting=shell_main.ui_mode==SHELL_MODE_MOBILE;
+	shell_main.launch_measure_logged=false;
+	if(shell_main.ui_mode==SHELL_MODE_MOBILE){
+		(void)gui_wm_client_ime_hide(shell_main.wm_path,0);
+		if(shell_go_app(&shell_main,0,0,desktop_shell_launcher_app_title(app))<0)
+			fprintf(stderr,"desktop-shell: mobile history: %s\n",strerror(errno));
+	}
+	if(shell_main.ui_mode!=SHELL_MODE_MOBILE&&
+		(shell_main.launcher_open||(shell_launcher_want_valid&&shell_launcher_want))){
+		shell_launcher_want=false;
+		shell_launcher_want_valid=true;
+	}
+	shell_chrome_dirty=true;
 }
 
 static void shell_poll_kiosk(shell_state*state){

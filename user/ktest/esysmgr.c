@@ -165,6 +165,27 @@ static void test_roles(void)
 		"a pending service role cannot execute a writable test image");
 }
 
+static void test_delegated_broker(void){
+	ipcbus_value*args=ipcbus_value_map();
+	ipcbus_result res={0};
+	int status;
+	check(args&&
+		!ipcbus_value_set(args,"role",ipcbus_value_string("wm"))&&
+		!ipcbus_value_set(args,"display",ipcbus_value_string("0"))&&
+		!ipcbus_call_method(bus,MGR,"SpawnDelegated",args,&res)&&
+		res.status==-EACCES,
+		"a caller outside desktop-session cannot delegate a component");
+	ipcbus_result_release(bus,&res);
+	ipcbus_value_free(args);
+	args=ipcbus_value_map();
+	status=args&&!ipcbus_value_set(args,"handle",ipcbus_value_int(1))&&
+		!ipcbus_value_set(args,"signal",ipcbus_value_int(SIGTERM))&&
+		!ipcbus_call_method(bus,MGR,"SignalDelegated",args,&res)?res.status:-EIO;
+	check(status==-EACCES,"a caller outside desktop-session cannot signal a delegated process");
+	ipcbus_result_release(bus,&res);
+	ipcbus_value_free(args);
+}
+
 static uint64_t now_ms(void){
 	struct timespec ts;
 	clock_gettime(CLOCK_MONOTONIC,&ts);
@@ -2913,6 +2934,7 @@ void test_esysmgr(void){
 	check(ktest_service_creds()==0,
 		"production service credentials match their unit declarations");
 	test_roles();
+	test_delegated_broker();
 	test_gate();
 	test_dropbox_startup();
 	test_foreground();

@@ -147,12 +147,18 @@ struct desktop_session_options{
 };
 
 struct desktop_session_process_ops{
+	/* The manager-owned path is used when available; tests may use spawn. */
+	pid_t(*spawn_delegated)(
+		void*opaque,const char*role,const char*display,
+		uint64_t*handle
+	);
 	pid_t(*spawn)(
 		void*opaque,const char*path,char*const argv[],
 		enum desktop_session_service_id service_id
 	);
 	pid_t(*wait)(void*opaque,pid_t pid,int*status,int options);
 	int(*signal_group)(void*opaque,pid_t leader,int signal_number);
+	int(*signal_delegated)(void*opaque,uint64_t handle,int signal_number);
 	/* Whether a started service serves yet; NULL takes every one as ready once started. */
 	bool(*ready)(void*opaque,enum desktop_session_service_id id);
 	/*
@@ -192,6 +198,8 @@ struct desktop_session_service{
 	pid_t authorized_wm;
 	pid_t touchpad_authorized_wm;
 	uint64_t authorize_after;
+	uint64_t handle;
+	bool delegated;
 	uint64_t spawned_at;
 	uint64_t restart_window_start;
 	uint64_t next_restart;
@@ -278,6 +286,9 @@ extern int desktop_session_validate_window_lease(
 extern size_t desktop_session_release_disconnected_windows(desktop_session*session);
 extern void desktop_session_owner_watches_destroy(desktop_session*session);
 extern int desktop_session_reap(desktop_session*session);
+extern int desktop_session_delegated_exit(
+	desktop_session*session,uint64_t handle,int status
+);
 extern int desktop_session_step(desktop_session*session);
 extern void desktop_session_request_stop(desktop_session*session,int signal_number);
 extern void desktop_session_continue_menu(desktop_session *session);

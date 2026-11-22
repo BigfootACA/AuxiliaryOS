@@ -1359,6 +1359,7 @@ typedef struct delegated_process{
 	bool listed;
 	bool leader_reaped;
 	bool empty;
+	int status;
 }delegated_process;
 
 static list_queue delegated_processes=list_queue_initiator;
@@ -1387,6 +1388,7 @@ static uint64_t delegated_handle(void){
 static void delegated_finish(delegated_process*process){
 	if(!process||!process->listed)return;
 	process->listed=false;
+	bus_delegated_changed(process->handle,process->pid,process->status);
 	list_queue_remove(&delegated_processes,&process->node);
 	cgroup_close(process->cg);
 	free(process);
@@ -1398,9 +1400,17 @@ static void delegated_empty(void*ctx){
 	if(process->listed&&process->leader_reaped)delegated_finish(process);
 }
 
+static void delegated_publish_app(delegated_process*process){
+	process->listed=true;
+	list_queue_push(&delegated_processes,&process->node);
+	/* The app may have exited before pkgd returned the attach result. */
+	if(!cgroup_populated(process->cg))delegated_finish(process);
+}
+
 static void delegated_child_reaped(void*ctx,pid_t pid,int status){
 	delegated_process*process=ctx;
-	(void)pid;(void)status;
+	(void)pid;
+	process->status=status;
 	process->leader_reaped=true;
 	if(process->listed&&(process->empty||!cgroup_populated(process->cg)))delegated_finish(process);
 }
@@ -1446,13 +1456,16 @@ static void delegated_child_run(const delegated_role*role,cgroup_watch*cg,
 	if(!error&&(error=delegated_args(role,display_copy,argv,sizeof(argv)/sizeof(*argv))))goto fail;
 	if(!error&&setsid()<0)error=errno;
 	if(!error&&prctl(PR_SET_SECUREBITS,SERVICE_SECUREBITS,0,0,0)<0)error=errno;
-	if(!error&&(error=delegated_drop_bounding()))goto fail;
 	if(!error&&setgroups(role->group_count,role->groups)<0)error=errno;
 	if(!error&&setresgid(role->gid,role->gid,role->gid)<0)error=errno;
 	if(!error&&setresuid(role->uid,role->uid,role->uid)<0)error=errno;
+	if(!error&&(error=delegated_drop_bounding()))goto fail;
 	if(!error&&capset(&header,empty)<0)error=errno;
 	if(!error&&prctl(PR_CAP_AMBIENT,PR_CAP_AMBIENT_CLEAR_ALL,0,0,0)<0)error=errno;
 	if(!error&&prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)<0)error=errno;
+	if(!error&&prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_SERVICE,
+		"desktop-session",!strcmp(role->name,"assistive")?
+		PR_AUX_GRANT_ACCESSIBILITY:0,0)<0)error=errno;
 	if(!error){
 		if(getrlimit(RLIMIT_NOFILE,&limit)<0)error=errno;
 		else{
@@ -1503,10 +1516,13 @@ int service_spawn_delegated(const char*role_name,const char*display,
 	const delegated_role*role=delegated_role_find(role_name);
 	cgroup_watch*cg=NULL;
 	delegated_process*process=NULL;
+	char display_copy[24];
 	char group[160];
 	int error_fd[2]={-1,-1},outcome,error;
 	pid_t child=-1;
 	if(!role||!delegated_identifier(display)||!handle||!pid)return EINVAL;
+	strlcpy(display_copy,display,sizeof(display_copy));
+	display=display_copy;
 	if(role->app){
 		if(!app||!delegated_identifier(app))return EINVAL;
 		if((size_t)snprintf(group,sizeof(group),"desktop-session/%s/apps/%llu",display,
@@ -1529,10 +1545,9 @@ int service_spawn_delegated(const char*role_name,const char*display,
 		cgroup_note_populated(cg);
 		process->pid=child;
 		process->leader_reaped=true;
-		process->listed=true;
-		list_queue_push(&delegated_processes,&process->node);
 		*handle=process->handle;
 		*pid=child;
+		delegated_publish_app(process);
 		return 0;
 	}
 	if(pipe2(error_fd,O_CLOEXEC)<0){error=errno;cgroup_close(cg);free(process);return error;}

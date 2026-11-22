@@ -21,7 +21,10 @@ restart:
   delay: 5
   limit: 0
 service:
-  bus-activate: [/desktop/wm]
+  bus-activate:
+    - /desktop/wm
+    - /desktop/images
+    - /desktop/notifications
   mode: foreground
   session-scopes: true
   environs:
@@ -33,9 +36,10 @@ service:
     role: service
     grants: [accessibility, app-events]
   no-new-privileges: true
-  capabilities: []
+  capabilities: [setgid, setuid]
   bus-own:
     - /desktop/session
+    - /desktop/session0
     - /system/desktop-session
   delegated-roles:
     - name: wm
@@ -43,16 +47,16 @@ service:
       executable: /bin/window-manager
       component: wm
       uid: "951"
-      gid: "951"
-      groups: ["989"]
+      gid: "989"
+      groups: ["989", "2000", "950"]
       capabilities: []
     - name: shell
       type: component
       executable: /bin/desktop-shell
       component: shell
       uid: "952"
-      gid: "952"
-      groups: ["989"]
+      gid: "989"
+      groups: ["989", "950"]
       capabilities: []
     - name: notification
       type: component
@@ -60,7 +64,7 @@ service:
       component: notification
       uid: "953"
       gid: "953"
-      groups: ["989"]
+      groups: ["989", "950"]
       capabilities: []
     - name: assistive
       type: component
@@ -68,7 +72,7 @@ service:
       component: assistive
       uid: "954"
       gid: "954"
-      groups: ["989"]
+      groups: ["989", "950"]
       capabilities: []
     - name: imaged
       type: component
@@ -76,7 +80,7 @@ service:
       component: imaged
       uid: "955"
       gid: "955"
-      groups: ["989"]
+      groups: ["989", "950"]
       capabilities: []
     - name: bootmenu
       type: component
@@ -84,7 +88,7 @@ service:
       component: bootmenu
       uid: "956"
       gid: "956"
-      groups: ["989"]
+      groups: ["989", "950"]
       capabilities: []
     - name: app
       type: app
@@ -96,4 +100,4 @@ service:
     start:
       command: /bin/desktopd desktop-session --bootmenu
       user: "950"
-      group: "989"
+      group: "950"

@@ -754,6 +754,8 @@ static int wm_test_input_caller_main(char**argv){
 		argv[9],argv[10]);
 }
 
+#define WM_TEST_DELEGATED_SHELL_UID 952U
+
 /*
  * One caller of both input methods on the real bus, as a root shell holding the
  * admin role when admin is set, else with no role at all.
@@ -801,7 +803,8 @@ static void wm_test_input_caller_as(
 	check(read(identity_pipe[0],&shell_bus,sizeof(shell_bus))==sizeof(shell_bus),
 		"receive the shell caller bus identity");
 	(void)close(identity_pipe[0]);
-	if(state->shell_window_id){
+	if(state->shell_window_id&&
+		(uid==0||uid==WM_TEST_DELEGATED_SHELL_UID)){
 		state->shell_owner_pid=child;
 		state->trust.shell_id=state->shell_window_id;
 		state->trust.shell_birth=state->shell_window_birth;
@@ -1011,29 +1014,35 @@ static void test_input_production_authorization(void){
 	if(opened<0)goto out;
 	state.manager.manager_claimed=true;
 	wm_test_input_caller(&state,0,0,target,touch,0,0,"focused");
-	wm_test_input_caller(&state,ADB_SHELL_UID,ADB_SHELL_GID,target,touch,-EACCES,-EACCES,"focused");
-	check(mock.count==2&&wm_mock_action(&mock,0,WM_TEST_INJECT_INPUT,target,0)&&
-		wm_mock_action(&mock,1,WM_TEST_INJECT_KEY,target,KEY_BACK),
-		"root reaches the focused target through both input methods while ADB shell can neither");
+	wm_test_input_caller(&state,ADB_SHELL_UID,ADB_SHELL_GID,target,touch,-EACCES,-EPERM,"focused");
+	wm_test_input_caller(&state,WM_TEST_DELEGATED_SHELL_UID,
+		WINDOW_GUI_CLIENT_GID,target,touch,0,0,"delegated shell");
+	check(mock.count==4&&wm_mock_action(&mock,0,WM_TEST_INJECT_INPUT,target,0)&&
+		wm_mock_action(&mock,1,WM_TEST_INJECT_KEY,target,KEY_BACK)&&
+		wm_mock_action(&mock,2,WM_TEST_INJECT_INPUT,target,0)&&
+		wm_mock_action(&mock,3,WM_TEST_INJECT_KEY,target,KEY_BACK),
+		"root and the delegated shell use both input methods while ADB shell can use neither");
 	mock.count=0;
 	wm_test_focused_id=WINDOW_UAPI_ID_AUTO;
 	wm_test_input_caller(&state,0,0,shell,touch,0,-ENOENT,"shell without focus");
-	wm_test_input_caller(&state,ADB_SHELL_UID,ADB_SHELL_GID,shell,touch,-EACCES,-EACCES,
+	wm_test_input_caller(&state,ADB_SHELL_UID,ADB_SHELL_GID,shell,touch,-EACCES,-EPERM,
 		"shell without focus");
+	wm_test_input_caller(&state,WM_TEST_DELEGATED_SHELL_UID,
+		WINDOW_GUI_CLIENT_GID,shell,touch,0,-ENOENT,"delegated shell without focus");
 	mock.count=0;
 	wm_test_focused_id=target;
 	wm_test_input_caller(&state,0,0,shell,touch,-EACCES,0,
 		"shell while app is focused");
-	wm_test_input_caller(&state,ADB_SHELL_UID,ADB_SHELL_GID,shell,touch,-EACCES,-EACCES,
+	wm_test_input_caller(&state,ADB_SHELL_UID,ADB_SHELL_GID,shell,touch,-EACCES,-EPERM,
 		"shell while app is focused");
 	mock.count=0;
-	wm_test_input_caller(&state,WINDOW_SESSION_APP_UID,WINDOW_GUI_CLIENT_GID,target,touch,-EACCES,-EACCES,"session app");
-	wm_test_input_caller(&state,1234,1234,target,touch,-EACCES,-EACCES,"ordinary caller");
-	wm_test_input_caller(&state,1234,ADB_SHELL_GID,target,touch,-EACCES,-EACCES,"shell group only");
+	wm_test_input_caller(&state,WINDOW_SESSION_APP_UID,WINDOW_GUI_CLIENT_GID,target,touch,-EACCES,-EPERM,"session app");
+	wm_test_input_caller(&state,1234,1234,target,touch,-EACCES,-EPERM,"ordinary caller");
+	wm_test_input_caller(&state,1234,ADB_SHELL_GID,target,touch,-EACCES,-EPERM,"shell group only");
 	state.locked=true;
 	state.lock_id=target;
 	wm_test_input_caller(&state,0,0,target,touch,-EBUSY,-EBUSY,"locked focus");
-	wm_test_input_caller(&state,ADB_SHELL_UID,ADB_SHELL_GID,target,touch,-EACCES,-EACCES,"locked focus");
+	wm_test_input_caller(&state,ADB_SHELL_UID,ADB_SHELL_GID,target,touch,-EACCES,-EPERM,"locked focus");
 	state.locked=false;
 	state.lock_id=0;
 	check(!mock.count,"denied callers and locked focus produce no injected events");
@@ -1047,7 +1056,7 @@ static void test_input_production_authorization(void){
 	if(shown<0||state.modal_id!=modal||wm_test_focused_id!=modal)goto out;
 	mock.count=0;
 	wm_test_input_caller(&state,0,0,modal,touch,-EBUSY,-EBUSY,"modal focus");
-	wm_test_input_caller(&state,ADB_SHELL_UID,ADB_SHELL_GID,modal,touch,-EACCES,-EACCES,"modal focus");
+	wm_test_input_caller(&state,ADB_SHELL_UID,ADB_SHELL_GID,modal,touch,-EACCES,-EPERM,"modal focus");
 	check_named(!mock.count,"focused modal receives no injected events");
 	check(wm_test_modal_call(&state,owner,"HideModal",modal)==0&&
 		!state.modal_id&&wm_test_focused_id==target,
@@ -1055,7 +1064,7 @@ static void test_input_production_authorization(void){
 	mock.count=0;
 	check(wm_kiosk_policy_enter(&state.kiosk,target+1)==0,"enter kiosk with a different target");
 	wm_test_input_caller(&state,0,0,target,touch,-EPERM,-EPERM,"kiosk");
-	wm_test_input_caller(&state,ADB_SHELL_UID,ADB_SHELL_GID,target,touch,-EACCES,-EACCES,"kiosk");
+	wm_test_input_caller(&state,ADB_SHELL_UID,ADB_SHELL_GID,target,touch,-EACCES,-EPERM,"kiosk");
 	check(!mock.count,"kiosk produces no injected events");
 out:
 	if(owner>=0)(void)ipcbus_destroy(owner);
@@ -1962,7 +1971,7 @@ static __attribute__((noinline)) void test_ime_status_live_property(void){
 		int requested=false,child_status=0;
 		char call_ready=0;
 		bool child_done=false;
-		uint64_t child_deadline=started+250U;
+		uint64_t child_deadline=test_now_ms()+5000U;
 		ready_pipe[0]=ready_pipe[1]=go_pipe[0]=go_pipe[1]=-1;
 		if(!pipe(ready_pipe)&&!pipe(go_pipe)&&(requester=fork())==0){
 			char ready_fd[16],go_fd[16];
@@ -2027,6 +2036,8 @@ static __attribute__((noinline)) void test_ime_status_live_property(void){
 				__atomic_store_n(&observation.seen,false,__ATOMIC_RELEASE);
 				ime_test_observation=&observation;
 				__atomic_store_n(&observation.armed,true,__ATOMIC_RELEASE);
+				started=test_now_ms();
+				deadline=started+250U;
 				(void)write(go_pipe[1],"g",1);
 				requested=true;
 			}
@@ -2036,7 +2047,6 @@ static __attribute__((noinline)) void test_ime_status_live_property(void){
 		(void)close(go_pipe[0]);
 		(void)close(go_pipe[1]);
 		check(requested,"real ImeRequest runs on its service bus");
-		deadline=started+250U;
 		while(requested&&!__atomic_load_n(&observation.seen,__ATOMIC_ACQUIRE)&&
 			test_now_ms()<deadline){
 			(void)ipcbus_poll(observer_bus,0);

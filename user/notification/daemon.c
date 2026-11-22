@@ -574,8 +574,7 @@ int notification_daemon_open(notification_daemon*daemon){
 	if(!daemon||!daemon->initialized){errno=EINVAL;return -1;}
 	if(daemon->bus>=0){errno=EBUSY;return -1;}
 	if((daemon->bus=ipcbus_create())<0)return -1;
-	if(ipcbus_set_policy(daemon->bus,daemon->path,0,-1)<0||
-		ipcbus_set_mode(daemon->bus,0555)<0)goto fail;
+	if(ipcbus_set_mode(daemon->bus,0555)<0)goto fail;
 	/* The channels first: a method there tells callers the service is up. */
 	if((daemon->changed=ipcbus_create_channel(daemon->bus,daemon->path,"Changed"))<0||
 		(daemon->closed=ipcbus_create_channel(daemon->bus,daemon->path,"Closed"))<0)goto fail;

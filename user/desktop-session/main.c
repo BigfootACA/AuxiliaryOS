@@ -6,12 +6,14 @@
 #include"../desktopd/activity-internal.h"
 #include<aux-log.h>
 #include<gui/image-protocol.h>
+#include<gui/app-registry.h>
 #include<gui/session.h>
 #include<gui/window-client.h>
 #include<gui/wm-client.h>
 #include<gui/wm-protocol.h>
 #include<errno.h>
 #include<fcntl.h>
+#include<limits.h>
 #include<ipcbus.h>
 #include<poll.h>
 #include<signal.h>
@@ -120,8 +122,11 @@ static int desktop_session_posix_sleep(void*opaque,unsigned milliseconds){
 	return 0;
 }
 
-static bool desktop_session_authorized(const ipcbus_message*message,ipcbus_call*call){
-	if(message->uid!=geteuid()){
+static bool desktop_session_authorized(int bus,const ipcbus_message*message,
+	ipcbus_call*call,const char*component){
+	if(message&&(message->uid==0||message->uid==geteuid()))return true;
+	if(!message||!component||!ipcbus_peer_component(bus,message,
+		"desktop-session",component)){
 		(void)ipcbus_reply_error(call,-EACCES,DESKTOP_SESSION_ERROR "AccessDenied",strerror(EACCES));
 		return false;
 	}
@@ -131,7 +136,7 @@ static bool desktop_session_authorized(const ipcbus_message*message,ipcbus_call*
 /* Only the session's user may change its lifecycle. */
 static int32_t desktop_session_on_logout(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	(void)bus,(void)userdata;
-	if(!desktop_session_authorized(message,call))return -EACCES;
+	if(!desktop_session_authorized(bus,message,call,"shell"))return -EACCES;
 	desktop_session_received_signal=SIGTERM;
 	return 0;
 }
@@ -733,7 +738,7 @@ static int desktop_session_wm_state(
 /* The boot menu chose the desktop and stays up until a shell shows, so the screen never goes empty. */
 static int32_t desktop_session_on_continue(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	(void)bus,(void)userdata;
-	if(!desktop_session_authorized(message,call))return -EACCES;
+	if(!desktop_session_authorized(bus,message,call,"bootmenu"))return -EACCES;
 	desktop_session_menu_continued=1;
 	return 0;
 }
@@ -743,7 +748,7 @@ static int32_t desktop_session_on_shown(int bus,ipcbus_call*call,const ipcbus_me
 	ipcbus_value*shown;
 	int r;
 	(void)bus,(void)userdata;
-	if(!desktop_session_authorized(message,call))return -EACCES;
+	if(!desktop_session_authorized(bus,message,call,"shell"))return -EACCES;
 	if(!(shown=ipcbus_value_int(1)))return -errno;
 	r=ipcbus_property_set(desktop_session_shown_property,shown);
 	ipcbus_value_free(shown);
@@ -816,7 +821,7 @@ static int desktop_session_bus_open(desktop_session*session){
 	desktop_session_write_topology(&topology,&session->multimon);
 	ipcbus_writer_init(&windows,NULL,0);
 	desktop_session_write_windows(&windows,&session->multimon);
-	if(ipcbus_set_mode(bus,0500)<0||desktop_activity_bus_open(
+	if(ipcbus_set_mode(bus,0510)<0||desktop_activity_bus_open(
 		&desktop_session_activity_bus,bus,GUI_SESSION_PATH,&desktop_session_catalog,
 		desktop_session_activity,desktop_activity_pkgd_identity,desktop_session_wm_state,
 		&desktop_session_identity_bus
@@ -854,7 +859,8 @@ static int desktop_session_bus_open(desktop_session*session){
 		))<0||
 		(desktop_session_state_channel=ipcbus_create_channel(
 			bus,GUI_SESSION_PATH,"desktop-session"
-		))<0||desktop_saved_state_open(&desktop_session_saved_state,bus)<0){
+		))<0||ipcbus_chmod(desktop_session_shown_property,0444)<0||
+		desktop_saved_state_open(&desktop_session_saved_state,bus)<0){
 		saved=errno;
 		desktop_activity_bus_close(&desktop_session_activity_bus);
 		desktop_activity_session_destroy(desktop_session_activity);
@@ -892,6 +898,8 @@ static void desktop_session_bus_close(int bus){
 	(void)ipcbus_destroy(bus);
 }
 
+static int desktop_session_main_bus=-1;
+static desktop_session*desktop_session_active;
 static bool desktop_session_images_up;
 static bool desktop_session_outputs_pending;
 
@@ -952,6 +960,165 @@ static int desktop_session_authorize_touchpad(void*opaque,const char*path,pid_t 
 	return desktop_session_authorize(opaque,path,child,"AuthorizeTouchpad");
 }
 
+typedef struct desktop_session_launch_context{
+	char display[24];
+}desktop_session_launch_context;
+
+static desktop_session_launch_context**desktop_session_launch_contexts;
+static size_t desktop_session_launch_context_count;
+
+static int32_t desktop_session_on_launch_app(int bus,ipcbus_call*call,
+	const ipcbus_message*message,void*userdata){
+	desktop_session_launch_context*context=userdata;
+	ipcbus_writer request,response;
+	ipcbus_result reply={0};
+	const char*app;
+	int proxy=-1,result;
+	int64_t pid,handle;
+	if(!context||!ipcbus_peer_display_component(bus,message,
+		"desktop-session",context->display,"shell"))
+		return ipcbus_reply_error(call,-EACCES,
+			DESKTOP_SESSION_ERROR "AccessDenied",strerror(EACCES));
+	app=ipcbus_view_string(ipcbus_view_get(message->value,"app"),NULL);
+	if(!app||ipcbus_view_count(message->value)!=1||!gui_app_registry_id_valid(app))
+		return ipcbus_reply_error(call,-EINVAL,
+			DESKTOP_SESSION_ERROR "InvalidArguments",strerror(EINVAL));
+	if((proxy=ipcbus_create())<0)return -errno;
+	ipcbus_writer_init(&request,NULL,0);
+	ipcbus_write_map_begin(&request);
+	ipcbus_write_key(&request,"role");ipcbus_write_string(&request,"app");
+	ipcbus_write_key(&request,"display");ipcbus_write_string(&request,context->display);
+	ipcbus_write_key(&request,"app");ipcbus_write_string(&request,app);
+	ipcbus_write_map_end(&request);
+	if(request.error)result=-request.error;
+	else if(ipcbus_call_method_writer(proxy,"/system/esysmgr","SpawnDelegated",
+		&request,&reply)<0)result=-errno;
+	else result=reply.status<0?-reply.status:0;
+	ipcbus_writer_fini(&request);
+	if(result){
+		ipcbus_result_release(proxy,&reply);ipcbus_destroy(proxy);
+		return ipcbus_reply_error(call,-result,
+			DESKTOP_SESSION_ERROR "LaunchFailed",strerror(result));
+	}
+	if(!ipcbus_view_int(ipcbus_view_get(reply.value,"pid"),&pid)||
+		!ipcbus_view_int(ipcbus_view_get(reply.value,"handle"),&handle)||
+		pid<=0||handle<=0){
+		ipcbus_result_release(proxy,&reply);ipcbus_destroy(proxy);
+		return ipcbus_reply_error(call,-EPROTO,
+			DESKTOP_SESSION_ERROR "LaunchFailed",strerror(EPROTO));
+	}
+	ipcbus_result_release(proxy,&reply);
+	ipcbus_destroy(proxy);
+	ipcbus_writer_init(&response,NULL,0);
+	ipcbus_write_map_begin(&response);
+	ipcbus_write_key(&response,"pid");ipcbus_write_int(&response,pid);
+	ipcbus_write_key(&response,"handle");ipcbus_write_int(&response,handle);
+	ipcbus_write_map_end(&response);
+	if(response.error){
+		result=response.error;ipcbus_writer_fini(&response);return -result;
+	}
+	result=ipcbus_reply_writer(call,0,&response)<0?-errno:0;
+	ipcbus_writer_fini(&response);
+	return result;
+}
+
+static int desktop_session_publish_launch_method(
+	const desktop_session_display*display
+){
+	desktop_session_launch_context**contexts;
+	desktop_session_launch_context*context;
+	char path[96];
+	int length;
+	char canonical[24];
+	if(snprintf(canonical,sizeof(canonical),"%u",display->id)>=
+		(int)sizeof(canonical)){errno=ENAMETOOLONG;return -1;}
+	for(size_t i=0;i<desktop_session_launch_context_count;i++)
+		if(!strcmp(desktop_session_launch_contexts[i]->display,canonical))return 0;
+	if((length=snprintf(path,sizeof(path),"/system/desktop-session/%u",display->id))<0||
+		(size_t)length>=sizeof(path)){errno=ENAMETOOLONG;return -1;}
+	if(!(context=calloc(1,sizeof(*context))))return -1;
+	if(!(contexts=realloc(desktop_session_launch_contexts,
+		(desktop_session_launch_context_count+1U)*sizeof(*contexts)))){free(context);return -1;}
+	desktop_session_launch_contexts=contexts;
+	strcpy(context->display,canonical);
+	desktop_session_launch_contexts[desktop_session_launch_context_count]=context;
+	if(ipcbus_create_method(desktop_session_main_bus,path,"LaunchApp",
+		desktop_session_on_launch_app,
+		context)<0){free(context);return -1;}
+	desktop_session_launch_context_count++;
+	return 0;
+}
+
+static pid_t desktop_session_posix_spawn_delegated(
+	void*opaque,const char*role,const char*display,uint64_t*handle
+){
+	ipcbus_writer writer;
+	ipcbus_result reply={0};
+	int64_t pid_value,handle_value;
+	int result;
+	(void)opaque;
+	if(desktop_session_main_bus<0||!role||!display||!handle){errno=EINVAL;return -1;}
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"role");ipcbus_write_string(&writer,role);
+	ipcbus_write_key(&writer,"display");ipcbus_write_string(&writer,display);
+	ipcbus_write_map_end(&writer);
+	if(writer.error){errno=writer.error;ipcbus_writer_fini(&writer);return -1;}
+	result=ipcbus_call_method_writer(desktop_session_main_bus,
+		"/system/esysmgr","SpawnDelegated",&writer,&reply);
+	ipcbus_writer_fini(&writer);
+	if(result<0){return -1;}
+	if(reply.status<0){errno=-reply.status;ipcbus_result_release(desktop_session_main_bus,&reply);return -1;}
+	if(!ipcbus_view_int(ipcbus_view_get(reply.value,"pid"),&pid_value)||
+		!ipcbus_view_int(ipcbus_view_get(reply.value,"handle"),&handle_value)||
+		pid_value<=0||handle_value<=0||pid_value>INT_MAX){
+		ipcbus_result_release(desktop_session_main_bus,&reply);
+		errno=EPROTO;
+		return -1;
+	}
+	*handle=(uint64_t)handle_value;
+	ipcbus_result_release(desktop_session_main_bus,&reply);
+	return (pid_t)pid_value;
+}
+
+static int desktop_session_posix_signal_delegated(
+	void*opaque,uint64_t handle,int signal_number
+){
+	ipcbus_writer writer;
+	ipcbus_result reply={0};
+	int result;
+	(void)opaque;
+	if(desktop_session_main_bus<0||!handle||signal_number<=0){errno=EINVAL;return -1;}
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"handle");ipcbus_write_int(&writer,(int64_t)handle);
+	ipcbus_write_key(&writer,"signal");ipcbus_write_int(&writer,signal_number);
+	ipcbus_write_map_end(&writer);
+	if(writer.error){errno=writer.error;ipcbus_writer_fini(&writer);return -1;}
+	result=ipcbus_call_method_writer(desktop_session_main_bus,
+		"/system/esysmgr","SignalDelegated",&writer,&reply);
+	ipcbus_writer_fini(&writer);
+	if(result<0)return -1;
+	if(reply.status<0){errno=-reply.status;result=-1;}
+	else result=0;
+	ipcbus_result_release(desktop_session_main_bus,&reply);
+	return result;
+}
+
+static void desktop_session_delegated_watch(
+	int bus,int watch,const ipcbus_message*message,void*userdata
+){
+	int64_t handle,status;
+	(void)bus;(void)watch;(void)userdata;
+	if(message->type!=IPCBUS_MSG_EVENT||!desktop_session_active)return;
+	if(!ipcbus_view_int(ipcbus_view_get(message->value,"handle"),&handle)||
+		!ipcbus_view_int(ipcbus_view_get(message->value,"status"),&status)||
+		handle<=0)return;
+	(void)desktop_session_delegated_exit(
+		desktop_session_active,(uint64_t)handle,(int)status
+	);
+}
+
 static void desktop_session_outputs_watch(int bus,int watch,const ipcbus_message*message,void*userdata){
 	(void)bus,(void)watch,(void)userdata;
 	aux_log(AUX_LOG_DEBUG,"desktop-session","output event type=%d",message->type);
@@ -998,9 +1165,11 @@ static int desktop_session_wait(int bus,unsigned milliseconds){
 }
 
 static const desktop_session_process_ops desktop_session_posix_process={
+	.spawn_delegated=desktop_session_posix_spawn_delegated,
 	.spawn=desktop_session_posix_spawn,
 	.wait=desktop_session_posix_wait,
 	.signal_group=desktop_session_posix_signal_group,
+	.signal_delegated=desktop_session_posix_signal_delegated,
 	.ready=desktop_session_posix_ready,
 	.wm_ready=desktop_session_posix_wm_ready,
 	.authorize_shell=desktop_session_authorize_shell,
@@ -1062,6 +1231,12 @@ int desktop_session_main(int argc,char**argv){
 		desktop_session_options_destroy(&options);
 		return 1;
 	}
+	if(bus>=0&&ipcbus_set_mode(bus,0510)<0){
+		aux_log(AUX_LOG_ERR,"desktop-session","LaunchApp mode: %s",strerror(errno));
+		(void)ipcbus_destroy(bus);
+		desktop_session_options_destroy(&options);
+		return 1;
+	}
 	if(desktop_session_init(
 		&session,&options,&desktop_session_posix_process,
 		&desktop_session_posix_clock,NULL
@@ -1079,11 +1254,36 @@ int desktop_session_main(int argc,char**argv){
 		desktop_session_options_destroy(&options);
 		return 1;
 	}
+	desktop_session_active=&session;
+	if(bus>=0&&ipcbus_subscribe(bus,"/system/esysmgr","DelegatedChanged",
+		desktop_session_delegated_watch,NULL)<0){
+		aux_log(AUX_LOG_ERR,"desktop-session","delegated events: %s",strerror(errno));
+		(void)desktop_session_shutdown(&session);
+		(void)ipcbus_destroy(bus);desktop_session_main_bus=-1;
+		desktop_session_active=NULL;
+		desktop_session_destroy(&session);
+		desktop_session_options_destroy(&options);
+		return 1;
+	}
 	(void)desktop_session_publish_multimon(&session);
+	for(size_t index=0;index<options.display_count;index++)
+		if(bus>=0&&desktop_session_publish_launch_method(&options.displays[index])<0){
+			aux_log(AUX_LOG_ERR,"desktop-session","LaunchApp: %s",strerror(errno));
+			(void)desktop_session_shutdown(&session);
+			if(bus>=0)(void)ipcbus_destroy(bus);
+			desktop_session_active=NULL;
+			for(size_t i=0;i<desktop_session_launch_context_count;i++)free(desktop_session_launch_contexts[i]);
+			free(desktop_session_launch_contexts);desktop_session_launch_contexts=NULL;
+			desktop_session_launch_context_count=0;
+			desktop_session_destroy(&session);
+			desktop_session_options_destroy(&options);
+			return 1;
+		}
 	if(desktop_session_start(&session)<0){
 		aux_log(AUX_LOG_ERR,"desktop-session","start: %s",strerror(errno));
 		(void)desktop_session_shutdown(&session);
 		desktop_session_bus_close(bus);
+		desktop_session_active=NULL;
 		desktop_session_destroy(&session);
 		desktop_session_options_destroy(&options);
 		return 1;
@@ -1110,6 +1310,8 @@ int desktop_session_main(int argc,char**argv){
 			}
 			aux_log(AUX_LOG_DEBUG,"desktop-session","refreshed outputs after=%zu",
 				options.display_count);
+			for(size_t index=0;index<options.display_count;index++)
+				if(bus>=0)(void)desktop_session_publish_launch_method(&options.displays[index]);
 		}
 		if(desktop_session_step(&session)<0){
 			aux_log(AUX_LOG_ERR,"desktop-session","supervise: %s",strerror(errno));
@@ -1125,6 +1327,12 @@ int desktop_session_main(int argc,char**argv){
 	}
 	result=desktop_session_shutdown(&session);
 	desktop_session_bus_close(bus);
+	desktop_session_active=NULL;
+	for(size_t index=0;index<desktop_session_launch_context_count;index++)
+		free(desktop_session_launch_contexts[index]);
+	free(desktop_session_launch_contexts);
+	desktop_session_launch_contexts=NULL;
+	desktop_session_launch_context_count=0;
 	desktop_session_destroy(&session);
 	desktop_session_options_destroy(&options);
 	return result<0?1:result;

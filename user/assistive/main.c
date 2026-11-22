@@ -9,6 +9,8 @@
 #include<string.h>
 #include<stdbool.h>
 #include<sys/window.h>
+#include<sys/prctl.h>
+#include<unistd.h>
 
 static assistive_consumer assistive_main;
 static volatile sig_atomic_t assistive_stopping;
@@ -91,6 +93,17 @@ static bool assistive_accessibility_role(void){
 	return result;
 }
 
+static void assistive_log_identity(void){
+	FILE*status=fopen("/proc/self/status","r");
+	char line[256];
+	if(!status)return;
+	while(fgets(line,sizeof(line),status))
+		if(!strncmp(line,"Uid:\t",5)||!strncmp(line,"Gid:\t",5)||
+			!strncmp(line,"AuxRole:\t",9))
+			fprintf(stderr,"assistive: %s",line);
+	fclose(status);
+}
+
 int assistive_applet_main(int argc,char**argv){
 	unsigned output=0;
 	bool once=false,print=false;
@@ -105,13 +118,34 @@ int assistive_applet_main(int argc,char**argv){
 		fprintf(stderr,"assistive: signal: %s\n",strerror(errno));
 		return 1;
 	}
+	if(!assistive_accessibility_role()){
+		if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_ACCESSIBILITY,0,0,0)<0){
+			fprintf(stderr,"assistive: accessibility role promotion: %s\n",strerror(errno));
+			assistive_log_identity();
+			return 1;
+		}
+		execv("/bin/assistive",argv);
+		fprintf(stderr,"assistive: accessibility exec: %s\n",strerror(errno));
+		return 1;
+	}
 	assistive_consumer_init(&assistive_main);
 	if(!once&&!print&&!assistive_accessibility_role())
 		assistive_consumer_set_announce(&assistive_main,assistive_announce_quiet,NULL);
-	if(assistive_consumer_open(&assistive_main,output)<0||
-		assistive_consumer_claim(&assistive_main)<0||
-		assistive_consumer_dump(&assistive_main)<0){
-		fprintf(stderr,"assistive: %s\n",strerror(errno));
+	if(assistive_consumer_open(&assistive_main,output)<0){
+		fprintf(stderr,"assistive: window client open: %s\n",strerror(errno));
+		assistive_log_identity();
+		assistive_consumer_close(&assistive_main);
+		return 1;
+	}
+	if(assistive_consumer_claim(&assistive_main)<0){
+		fprintf(stderr,"assistive: accessibility claim: %s\n",strerror(errno));
+		assistive_log_identity();
+		assistive_consumer_close(&assistive_main);
+		return 1;
+	}
+	if(assistive_consumer_dump(&assistive_main)<0){
+		fprintf(stderr,"assistive: accessibility dump: %s\n",strerror(errno));
+		assistive_log_identity();
 		assistive_consumer_close(&assistive_main);
 		return 1;
 	}

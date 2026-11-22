@@ -3,6 +3,7 @@
 #include<gui/session.h>
 #include<gui/bus.h>
 #include<errno.h>
+#include<stdio.h>
 
 static int gui_session_call_writer(
 	const char*method,ipcbus_writer*writer,ipcbus_result*result
@@ -58,6 +59,30 @@ int gui_session_continue(void){
 
 int gui_session_shown(void){
 	return gui_session_call("Shown");
+}
+
+int gui_session_launch_app(const char*display,const char*app){
+	ipcbus_writer writer;
+	ipcbus_result result={0};
+	char path[96];
+	int bus,saved;
+	if(!display||!app){errno=EINVAL;return -1;}
+	if((bus=gui_bus())<0)return -1;
+	if(snprintf(path,sizeof(path),"/system/desktop-session/%s",display)>=
+		(int)sizeof(path)){errno=ENAMETOOLONG;return -1;}
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"app");ipcbus_write_string(&writer,app);
+	ipcbus_write_map_end(&writer);
+	if(writer.error){saved=writer.error;ipcbus_writer_fini(&writer);errno=saved;return -1;}
+	if(ipcbus_call_method_writer(bus,path,"LaunchApp",&writer,&result)<0){
+		saved=errno;ipcbus_writer_fini(&writer);errno=saved;return -1;
+	}
+	saved=result.status;
+	ipcbus_result_release(bus,&result);
+	ipcbus_writer_fini(&writer);
+	if(saved<0){errno=-saved;return -1;}
+	return 0;
 }
 
 int gui_session_watch_shown(ipcbus_event_cb callback,void*userdata){

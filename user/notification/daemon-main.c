@@ -28,7 +28,7 @@ static int notification_conf_load(void*opaque,notification_policy*policy){
 	notification_policy_init(policy);
 	if((bus=ipcbus_create())<0)return 0;
 	if(conf_get(bus,CONF_NAMESPACE_SYSTEM,NOTIFICATION_CONFIG_PATH,&value)<0){
-		if(errno==ENOENT||errno==ENOTSUP)r=0;
+		if(errno==ENOENT||errno==ENOTSUP||errno==EACCES||errno==EPERM)r=0;
 		goto done;
 	}
 	ipcbus_writer_init(&writer,NULL,0);

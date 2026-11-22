@@ -91,6 +91,7 @@ static int bus=-1;
 static int changed=-1;
 static int client_deaths=-1;
 static mgr_timer block_event_retry={.fn=NULL};
+static int delegated_changed=-1;
 static list_queue activators=list_queue_initiator;
 static list_queue activations=list_queue_initiator;
 
@@ -485,7 +486,10 @@ static int32_t on_spawn_delegated(int bus,ipcbus_call*call,
 		(app&&ipcbus_view_count(msg->value)!=3))
 		return reply_error(call,EINVAL,"role and display are required");
 	error=service_spawn_delegated(role,display,app,&handle,&pid);
-	if(error)return reply_error(call,error,NULL);
+	if(error){
+		mgr_log(LOG_ERR,"delegated %s/%s: %s",role,display,strerror(error));
+		return reply_error(call,error,NULL);
+	}
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer,"handle");ipcbus_write_int(&writer,(int64_t)handle);
@@ -1036,6 +1040,19 @@ static void on_bus(void*ctx,uint32_t events){
 		mgr_log(LOG_WARN,"IPCBUS: %s",strerror(errno));
 }
 
+void bus_delegated_changed(uint64_t handle,pid_t pid,int status){
+	ipcbus_writer writer;
+	if(delegated_changed<0)return;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"handle");ipcbus_write_int(&writer,(int64_t)handle);
+	ipcbus_write_key(&writer,"pid");ipcbus_write_int(&writer,pid);
+	ipcbus_write_key(&writer,"status");ipcbus_write_int(&writer,status);
+	ipcbus_write_map_end(&writer);
+	if(!writer.error)(void)ipcbus_send_channel_writer(delegated_changed,&writer);
+	ipcbus_writer_fini(&writer);
+}
+
 static int method(const char*name,ipcbus_method_cb cb,void*ud){
 	if(ipcbus_create_method(bus,ESYSMGR_BUS_PATH,name,cb,ud)>=0)return 0;
 	mgr_log(LOG_ERR,"cannot serve %s %s: %s",ESYSMGR_BUS_PATH,name,strerror(errno));
@@ -1121,6 +1138,11 @@ int bus_init(void){
 		mgr_log(LOG_ERR,"cannot protect %s ClientDeath: %s",ESYSMGR_BUS_PATH,strerror(e));
 		goto fail;
 	}
+	if((delegated_changed=ipcbus_create_channel(bus,ESYSMGR_BUS_PATH,
+		"DelegatedChanged"))<0){
+		e=errno;
+		goto fail;
+	}
 	if((e=method("SpawnDelegated",on_spawn_delegated,NULL))||
 		(e=method("SignalDelegated",on_signal_delegated,NULL)))goto fail;
 	// the kernel refuses these to anyone but root
@@ -1153,6 +1175,6 @@ int bus_init(void){
 	return 0;
 	fail:
 	ipcbus_destroy(bus);
-	bus=changed=client_deaths=-1;
+	bus=changed=client_deaths=delegated_changed=-1;
 	return e;
 }

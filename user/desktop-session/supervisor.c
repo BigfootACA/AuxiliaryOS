@@ -232,6 +232,30 @@ static unsigned session_unbound_input_display(
 	return options->displays[0].id;
 }
 
+static const char*session_delegated_role(const desktop_session_service*service){
+	switch(service->id){
+		case DESKTOP_SESSION_SERVICE_WINDOW_MANAGER:return "wm";
+		case DESKTOP_SESSION_SERVICE_NOTIFICATIONS:return "notification";
+		case DESKTOP_SESSION_SERVICE_ASSISTIVE:return "assistive";
+		case DESKTOP_SESSION_SERVICE_SHELL:return "shell";
+		case DESKTOP_SESSION_SERVICE_IMAGES:return "imaged";
+		case DESKTOP_SESSION_SERVICE_BOOTMENU:return "bootmenu";
+		default:return NULL;
+	}
+}
+
+static int session_signal(
+	desktop_session*session,desktop_session_service*service,int signal_number
+){
+	if(service->delegated&&service->handle&&session->process->signal_delegated)
+		return session->process->signal_delegated(
+			session->backend_opaque,service->handle,signal_number
+		);
+	return session->process->signal_group(
+		session->backend_opaque,service->pid,signal_number
+	);
+}
+
 static size_t session_build_argv(
 	const desktop_session*session,desktop_session_service*service,
 	char**arguments,size_t capacity
@@ -470,21 +494,76 @@ static int session_schedule_restart(
 	return 0;
 }
 
+static bool session_has_pending_shell(const desktop_session*session);
+
+int desktop_session_delegated_exit(
+	desktop_session*session,uint64_t handle,int status
+){
+	desktop_session_service*service=NULL;
+	if(!session||!handle){errno=EINVAL;return -1;}
+	for(size_t index=0;index<session->service_count;index++)
+		if(session->services[index].running&&session->services[index].delegated&&
+			session->services[index].handle==handle){
+			service=&session->services[index];break;
+		}
+	if(!service){errno=ENOENT;return -1;}
+	service->running=false;
+	service->pid=0;
+	service->handle=0;
+	service->delegated=false;
+	service->last_status=status;
+	if(service->retired)return 0;
+	if(service->id==DESKTOP_SESSION_SERVICE_BOOTMENU){
+		service->enabled=false;
+		return 0;
+	}
+	if(service->id==DESKTOP_SESSION_SERVICE_SHELL&&session->options->once){
+		int code=session_status_code(status);
+		service->enabled=false;
+		if(code&&!session->result)session->result=code;
+		if(!session_has_pending_shell(session))desktop_session_request_stop(session,SIGTERM);
+		return 0;
+	}
+	if(!session->stopping){
+		uint64_t now;
+		if(session_now(session,&now)<0)return -1;
+		return session_schedule_restart(session,service,now);
+	}
+	return 0;
+}
+
 static int session_spawn(
 	desktop_session*session,desktop_session_service*service
 ){
 	char**arguments;
 	size_t capacity,count;
 	pid_t pid;
+	uint64_t handle=0;
+	const char*role=session_delegated_role(service);
+	char delegated_display[24];
 	int saved;
 	if(session->options->input_count>(SIZE_MAX-30U)/2U){errno=EOVERFLOW;return -1;}
 	capacity=30U+2U*session->options->input_count;
 	if(!(arguments=calloc(capacity,sizeof(*arguments))))return -1;
 	count=session_build_argv(session,service,arguments,capacity);
 	if(count==SIZE_MAX){free(arguments);errno=E2BIG;return -1;}
-	pid=session->process->spawn(
-		session->backend_opaque,service->path,arguments,service->id
-	);
+	if(role&&session->process->spawn_delegated){
+		if(snprintf(delegated_display,sizeof(delegated_display),"%u",
+			session->options->displays[service->display_index].id)>=
+			(int)sizeof(delegated_display)){
+			free(arguments);errno=ENAMETOOLONG;return -1;
+		}
+		pid=session->process->spawn_delegated(
+			session->backend_opaque,role,
+			delegated_display,&handle
+		);
+		service->delegated=pid>0;
+	}else{
+		service->delegated=false;
+		pid=session->process->spawn(
+			session->backend_opaque,service->path,arguments,service->id
+		);
+	}
 	saved=errno;
 	free(arguments);
 	errno=saved;
@@ -498,6 +577,7 @@ static int session_spawn(
 	service->authorized_wm=0;
 	service->touchpad_authorized_wm=0;
 	service->authorize_after=0;
+	service->handle=handle;
 	if(session_now(session,&service->spawned_at)<0)service->spawned_at=0;
 	return 0;
 }
@@ -638,16 +718,12 @@ static int session_output_presence(desktop_session*session,uint64_t now){
 			service->retired=true,service->enabled=false;
 			service->retire_deadline=now>UINT64_MAX-DESKTOP_SESSION_STOP_GRACE_MS?
 				UINT64_MAX:now+DESKTOP_SESSION_STOP_GRACE_MS;
-			if(service->running&&session->process->signal_group(
-				session->backend_opaque,service->pid,SIGTERM
-			)<0&&errno!=ESRCH)return -1;
+			if(service->running&&session_signal(session,service,SIGTERM)<0&&errno!=ESRCH)return -1;
 		}
 		if(!service->retired)continue;
 		if(service->running){
 			if(service->retire_deadline&&now>=service->retire_deadline){
-				if(session->process->signal_group(
-					session->backend_opaque,service->pid,SIGKILL
-				)<0&&errno!=ESRCH)return -1;
+				if(session_signal(session,service,SIGKILL)<0&&errno!=ESRCH)return -1;
 				service->retire_deadline=0;
 			}
 			continue;
@@ -779,7 +855,7 @@ int desktop_session_init(
 	size_t displays,per_display,shared;
 	int saved;
 	if(!session||!options||!session_options_valid(options)||!process||!clock||
-		!process->spawn||!process->wait||
+		(!process->spawn&&!process->spawn_delegated)||!process->wait||
 		!process->signal_group||!clock->now_ms||!clock->sleep_ms){
 		errno=EINVAL;
 		return -1;
@@ -884,9 +960,8 @@ int desktop_session_reap(desktop_session*session){
 			service->running=false,service->pid=0,service->last_status=status;
 			/* What it said of holding the output went with it. */
 			if(service->id==DESKTOP_SESSION_SERVICE_WINDOW_MANAGER)service->ready=false;
-			if(session->process->signal_group(
-				session->backend_opaque,leader,SIGKILL
-			)<0&&errno!=ESRCH)session->result=session->result?:1;
+			service->pid=leader;
+			if(session_signal(session,service,SIGKILL)<0&&errno!=ESRCH)session->result=session->result?:1;
 			if(service->retired)continue;
 			/* Whatever the menu's fate, the desktop comes next; it is not shown twice. */
 			if(service->id==DESKTOP_SESSION_SERVICE_BOOTMENU){
@@ -998,8 +1073,8 @@ void desktop_session_request_stop(desktop_session*session,int signal_number){
 		}else session->stop_deadline=now>UINT64_MAX-DESKTOP_SESSION_STOP_GRACE_MS?
 			UINT64_MAX:now+DESKTOP_SESSION_STOP_GRACE_MS;
 		for(size_t index=0;index<session->service_count;index++)
-			if(session->services[index].running&&session->process->signal_group(
-				session->backend_opaque,session->services[index].pid,signal_number
+			if(session->services[index].running&&session_signal(
+				session,&session->services[index],signal_number
 			)<0&&errno!=ESRCH)session->result=session->result?:1;
 	}
 }
@@ -1023,9 +1098,8 @@ int desktop_session_shutdown(desktop_session*session){
 	}
 	for(size_t index=0;index<session->service_count;index++)
 		if(session->services[index].running){
-			if(session->process->signal_group(
-				session->backend_opaque,session->services[index].pid,SIGKILL
-			)<0&&errno!=ESRCH)session->result=session->result?:1;
+			if(session_signal(session,&session->services[index],SIGKILL)<0&&errno!=ESRCH)
+				session->result=session->result?:1;
 		}
 	for(;;){
 		pid=session->process->wait(session->backend_opaque,-1,&status,0);

@@ -407,6 +407,7 @@ extern void bus_test_client_gone(uint64_t owner);
 extern int bus_prepare_reservations(list_queue*staged);
 extern void bus_reserve_units(void);
 extern int bus_bind_unit(unit*target,int recipient,uint64_t lease_bus);
+extern void bus_delegated_changed(uint64_t handle,pid_t pid,int status);
 // service.c: how its main process last ended, 128+N for signal N; -1 before it has
 extern int service_exit_code(unit*u);
 // service.c: the active service cgroup pid is in, empty with ESRCH when there is none

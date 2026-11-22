@@ -1148,15 +1148,13 @@ static bool wm_touchpad_input_authorized(
 	const ipcbus_message*message
 ){
 	/* A phone shell is a trusted service broker, but does not own this WM's shell. */
-	if(!state||!shell||!message||message->uid||
-		message->role!=AUX_ROLE_SERVICE||!shell->id||!shell->birth||
+	if(!state||!shell||!message||!shell->id||!shell->birth||
 		!(shell->flags&WINDOW_STATE_VISIBLE)||shell->role!=WINDOW_ROLE_SHELL||
 		strcmp(shell->title,"Desktop Shell"))return false;
+	if(wm_trust_shell((wm_state*)state,message))return true;
 	if(wm_send_input_authorized(shell,message->tgid,message->role))return true;
 	if(wm_trust_touchpad(state,message))return true;
-	return message->bus&&message->tgid==state->trust.supervisor_tgid&&
-		(!state->trust.supervisor_bus||message->bus==state->trust.supervisor_bus)&&
-		wm_pidfd_alive(state->trust.supervisor_fd);
+	return false;
 }
 
 bool wm_is_global_chrome(const gui_window_manager_window*window){
@@ -3924,6 +3922,14 @@ static bool wm_input_caller_authorized(const ipcbus_message*message){
 	return ipcbus_peer_admin_or_unit(message,WM_INPUT_CALLERS_ENV);
 }
 
+static bool wm_supervisor_caller(int bus,const wm_state*state,const ipcbus_message*message){
+	return state&&message&&message->bus&&message->role==AUX_ROLE_SERVICE&&
+		ipcbus_peer_in_unit(bus,message,"desktop-session")&&
+		message->tgid==state->trust.supervisor_tgid&&
+		(!state->trust.supervisor_bus||message->bus==state->trust.supervisor_bus)&&
+		wm_pidfd_alive(state->trust.supervisor_fd);
+}
+
 static int wm_authorize_window_control(
 	wm_state*state,const ipcbus_message*message,uint32_t id
 ){
@@ -5473,7 +5479,8 @@ int32_t wm_on_inject_key(int bus,ipcbus_call*call,const ipcbus_message*message,v
 	uint32_t code;
 	bool pressed;
 	(void)bus;
-	if(!wm_input_caller_authorized(message))return wm_bus_error(call,EACCES);
+	if(!wm_input_caller_authorized(message)&&!wm_trust_shell(state,message)&&
+		!wm_supervisor_caller(bus,state,message))return wm_bus_error(call,EACCES);
 	if(state->kiosk.active)return wm_bus_error(call,EPERM);
 	if(state->locked||state->modal_id)return wm_bus_error(call,EBUSY);
 	if(wm_bus_number(message,"code",UINT16_MAX,&code)<0)return wm_bus_error(call,errno);
@@ -5592,7 +5599,8 @@ int32_t wm_on_send_input(
 		timestamp<0||
 		!ipcbus_view_int(ipcbus_view_get(message->value,"sequence"),&sequence)||
 		sequence<0)return wm_bus_error(call,EINVAL);
-	if(!wm_input_caller_authorized(message))return wm_bus_error(call,EACCES);
+	if(!wm_input_caller_authorized(message)&&!wm_trust_shell(state,message)&&
+		!wm_supervisor_caller(bus,state,message))return wm_bus_error(call,EACCES);
 	if(state->locked||state->modal_id)return wm_bus_error(call,EBUSY);
 	id=input_id==WINDOW_UAPI_ID_AUTO?0:(uint32_t)input_id;
 	if(kind!=WINDOW_INPUT_SOURCE_GAMEPAD&&
@@ -5622,7 +5630,9 @@ int32_t wm_on_send_input(
 		id!=state->shell_window_id||
 		!state->shell_window_birth||target.birth!=state->shell_window_birth||
 		!(target.flags&WINDOW_STATE_VISIBLE)||
-		!wm_is_desktop_shell_surface(state,&target)))
+		!wm_is_desktop_shell_surface(state,&target)||
+		(message->uid!=0&&!wm_trust_shell(state,message)&&
+			!wm_supervisor_caller(bus,state,message))))
 		return wm_bus_error(call,EACCES);
 	if(gui_window_client_manager_send_input(
 		&state->manager,id,kind,(uint16_t)bustype,(uint16_t)vendor,
@@ -5870,7 +5880,7 @@ static bool wm_supervisor_lock_target(
 ){
 	gui_window_desktop desktop;
 	if(!state||!message||!window||!state->locked||state->lock_id!=id||
-		message->uid||!message->bus||message->tgid!=state->trust.supervisor_tgid||
+		!message->bus||message->tgid!=state->trust.supervisor_tgid||
 		(state->trust.supervisor_bus&&message->bus!=state->trust.supervisor_bus)||
 		!wm_pidfd_alive(state->trust.supervisor_fd))return false;
 	if(gui_window_client_manager_window(
@@ -6160,7 +6170,7 @@ int wm_bus_open(wm_state*state){
 	gid_t gid=getegid();
 	/* A bus of its own: the windows' waits serve the process's, and must not call the manager back. */
 	if((state->bus=ipcbus_create())<0)return -1;
-	if(ipcbus_set_mode(state->bus,0400)<0)return -1;
+	if(ipcbus_set_mode(state->bus,0440)<0)return -1;
 	if(wm_scene_open(state)<0)return -1;
 	if((state->changed_channel=ipcbus_create_channel(state->bus,state->bus_path,"Changed"))<0)return -1;
 	if((state->handheld_lifecycle_channel=ipcbus_create_channel(
@@ -6223,12 +6233,19 @@ int wm_bus_open(wm_state*state){
 	state->bus_methods=bindings;
 	for(size_t index=0;index<sizeof(methods)/sizeof(methods[0]);index++){
 		bool show=methods[index].callback==wm_on_show;
-		/* A screenshot is the shell's to take; SendInput and InjectKey are no shell command, and are the owner's alone. */
-		bool shell=methods[index].callback==wm_on_screenshot;
-		gid_t method_gid=shell?ADB_SHELL_GID:methods[index].app?WINDOW_GUI_CLIENT_GID:gid;
+		bool input=methods[index].callback==wm_on_send_input||
+			methods[index].callback==wm_on_inject_key;
+		bool screenshot=methods[index].callback==wm_on_screenshot;
+		bool grouped=methods[index].app||methods[index].shell||
+			methods[index].callback==wm_on_authorize_shell||
+			methods[index].callback==wm_on_authorize_touchpad||
+			methods[index].callback==wm_on_attach_shell;
+		gid_t method_gid=input?WINDOW_GUI_CLIENT_GID:
+				screenshot?ADB_SHELL_GID:methods[index].shell?WINDOW_GUI_CLIENT_GID:
+			grouped?WINDOW_GUI_CLIENT_GID:gid;
 		int method,saved;
-		if(ipcbus_set_mode(state->bus,shell?0550:methods[index].app?0510:0500)<0)return -1;
-		if(method_gid!=gid&&setegid(method_gid)<0)return -1;
+		if(ipcbus_set_mode(state->bus,input?0555:screenshot?0550:methods[index].shell?0555:
+			grouped?0510:0500)<0)return -1;
 		bindings[index]=(wm_bus_method){
 			.state=state,
 			.callback=methods[index].callback,
@@ -6239,9 +6256,10 @@ int wm_bus_open(wm_state*state){
 			state->bus,state->bus_path,methods[index].name,show?IPCBUS_REG_CANCEL:0,wm_bus_dispatch,&bindings[index]
 		);
 		saved=errno;
-		if(method_gid!=gid&&setegid(gid)<0)return -1;
 		errno=saved;
-		if(method<0||(show&&ipcbus_method_on_cancel(method,wm_bus_cancel)<0))return -1;
+		if(method<0)return -1;
+		if(method_gid!=gid&&ipcbus_chown(method,(uid_t)-1,method_gid)<0)return -1;
+		if(show&&ipcbus_method_on_cancel(method,wm_bus_cancel)<0)return -1;
 	}
 	if(shell_prefs_watch(state->bus,wm_prefs_saved,state)<0)
 		aux_log(AUX_LOG_WARN,"window-manager","watch prefs: %s",strerror(errno));

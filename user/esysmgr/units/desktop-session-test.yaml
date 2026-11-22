@@ -7,17 +7,24 @@ wanted-by:
 after:
   - system
   - confd
+  - pkgd
   - portald
+  - app-registry
   - live-wallpaperd
 requires:
+  - pkgd
   - confd
   - portald
+  - app-registry
   - live-wallpaperd
 conditions:
   bus-object: /kernel/window/0
   retry: 1
 service:
-  bus-activate: [/desktop/wm]
+  bus-activate:
+    - /desktop/wm
+    - /desktop/images
+    - /desktop/notifications
   mode: foreground
   session-scopes: true
   environs:
@@ -27,8 +34,69 @@ service:
   security:
     role: service
     grants: [accessibility, app-events]
+  no-new-privileges: true
+  capabilities: [setgid, setuid]
+  bus-own:
+    - /desktop/session
+    - /desktop/session0
+    - /system/desktop-session
+  delegated-roles:
+    - name: wm
+      type: component
+      executable: /bin/window-manager
+      component: wm
+      uid: "951"
+      gid: "989"
+      groups: ["989", "2000", "950"]
+      capabilities: []
+    - name: shell
+      type: component
+      executable: /bin/desktop-shell
+      component: shell
+      uid: "952"
+      gid: "989"
+      groups: ["989", "950"]
+      capabilities: []
+    - name: notification
+      type: component
+      executable: /bin/notificationd
+      component: notification
+      uid: "953"
+      gid: "953"
+      groups: ["989", "950"]
+      capabilities: []
+    - name: assistive
+      type: component
+      executable: /bin/assistive
+      component: assistive
+      uid: "954"
+      gid: "954"
+      groups: ["989", "950"]
+      capabilities: []
+    - name: imaged
+      type: component
+      executable: /bin/imaged
+      component: imaged
+      uid: "955"
+      gid: "955"
+      groups: ["989", "950"]
+      capabilities: []
+    - name: bootmenu
+      type: component
+      executable: /bin/bootmenu
+      component: bootmenu
+      uid: "956"
+      gid: "956"
+      groups: ["989", "950"]
+      capabilities: []
+    - name: app
+      type: app
+      executable: /bin/pkgd
+      component: apps
+      capabilities: []
   console: log
   actions:
     start:
       command: /bin/desktopd desktop-session --bootmenu
-      user: root
+      user: "950"
+      group: "950"

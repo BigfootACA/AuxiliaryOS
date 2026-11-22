@@ -25,6 +25,8 @@
  *   desktop-session            is the channel carrying lifecycle events;
  *                              operation objects expose Status, Revision,
  *                              Error and Owner until they expire.
+ *
+ *   LaunchApp {display, app}   a registered app, launched by the session
  *   DesktopShown               a property, 1 once a shell said Shown: the
  *                              boot menu waiting for it may go
  */
@@ -43,6 +45,8 @@ extern int gui_session_logout(void);
 extern int gui_session_continue(void);
 /* Say a shell is on the screen: 0, or -1 and errno. */
 extern int gui_session_shown(void);
+/* Ask the session to launch a registered application on display. */
+extern int gui_session_launch_app(const char*display,const char*app);
 /* Hear DesktopShown change on the process's bus: the watch's handle, or -1 and errno. */
 extern int gui_session_watch_shown(ipcbus_event_cb callback,void*userdata);
 

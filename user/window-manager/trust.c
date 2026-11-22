@@ -16,15 +16,13 @@ bool wm_owner_matches(const ipcbus_message*message,const gui_window_manager_wind
 
 bool wm_pidfd_alive(int fd){
 	struct pollfd watched={.fd=fd,.events=POLLIN};
-	if(fd<0||poll(&watched,1,0)!=0||
-		(watched.revents&(POLLHUP|POLLERR|POLLNVAL)))return false;
-	return pidfd_send_signal(fd,0,NULL,0)==0;
+	return fd>=0&&poll(&watched,1,0)==0;
 }
 
 void wm_trust_init(wm_state*state){
 	state->trust.supervisor_fd=state->trust.shell_fd=state->trust.touchpad_fd=-1;
 	state->trust.supervisor_tgid=getppid();
-	if(geteuid()==0&&state->trust.supervisor_tgid>1)
+	if(state->trust.supervisor_tgid>1)
 		state->trust.supervisor_fd=pidfd_open(state->trust.supervisor_tgid,0);
 }
 
@@ -52,9 +50,16 @@ void wm_trust_fini(wm_state*state){
 	state->trust.supervisor_fd=-1;
 }
 
-static bool wm_trust_supervisor(const wm_trust*trust,const ipcbus_message*message){
-	return message->uid==0&&message->bus&&message->tgid==trust->supervisor_tgid&&
-		(!trust->supervisor_bus||message->bus==trust->supervisor_bus)&&wm_pidfd_alive(trust->supervisor_fd);
+static bool wm_trust_supervisor(int bus,const wm_trust*trust,const ipcbus_message*message){
+	bool manager,session;
+	if(!message||!message->bus||
+		(trust->supervisor_bus&&message->bus!=trust->supervisor_bus)||
+		!wm_pidfd_alive(trust->supervisor_fd))return false;
+	manager=message->uid==0&&message->tgid==trust->supervisor_tgid;
+	/* Delegated WMs are esysmgr's children; trust their desktop service by unit identity. */
+	session=message->role==AUX_ROLE_SERVICE&&
+		ipcbus_peer_in_unit(bus,message,"desktop-session");
+	return manager||session;
 }
 
 int32_t wm_on_authorize_shell(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
@@ -63,7 +68,7 @@ int32_t wm_on_authorize_shell(int bus,ipcbus_call*call,const ipcbus_message*mess
 	int64_t tgid;
 	int fd;
 	(void)bus,(void)call;
-	if(!wm_trust_supervisor(trust,message))return -EPERM;
+	if(!wm_trust_supervisor(bus,trust,message))return -EPERM;
 	if(ipcbus_view_type(message->value)!=IPCBUS_TYPE_MAP||ipcbus_view_count(message->value)!=2||
 		!ipcbus_view_int(ipcbus_view_get(message->value,"tgid"),&tgid)||tgid<=1||tgid>INT32_MAX)
 		return -EINVAL;
@@ -85,7 +90,7 @@ int32_t wm_on_authorize_touchpad(int bus,ipcbus_call*call,const ipcbus_message*m
 	int64_t tgid;
 	int fd;
 	(void)bus,(void)call;
-	if(!wm_trust_supervisor(trust,message))return -EPERM;
+	if(!wm_trust_supervisor(bus,trust,message))return -EPERM;
 	if(ipcbus_view_type(message->value)!=IPCBUS_TYPE_MAP||ipcbus_view_count(message->value)!=2||
 		!ipcbus_view_int(ipcbus_view_get(message->value,"tgid"),&tgid)||tgid<=1||tgid>INT32_MAX)
 		return -EINVAL;
@@ -111,7 +116,7 @@ int32_t wm_on_attach_shell(int bus,ipcbus_call*call,const ipcbus_message*message
 	ipcbus_view ref=ipcbus_view_get(message->value,"surface");
 	int64_t id,birth;
 	(void)bus,(void)call;
-	if(message->uid||!message->bus||message->tgid!=trust->shell_tgid||
+	if(!message->bus||message->tgid!=trust->shell_tgid||
 		(trust->shell_bus&&message->bus!=trust->shell_bus)||
 		!wm_pidfd_alive(trust->shell_fd)||!wm_pidfd_alive(trust->supervisor_fd))return -EPERM;
 	if(ipcbus_view_type(message->value)!=IPCBUS_TYPE_MAP||ipcbus_view_count(message->value)!=1||
@@ -137,7 +142,7 @@ void wm_trust_check_shell(wm_state*state){
 bool wm_trust_shell(wm_state*state,const ipcbus_message*message){
 	wm_trust*trust=&state->trust;
 	gui_window_manager_window window;
-	if(!trust->shell_id||message->uid||message->gid!=trust->shell_gid||
+	if(!trust->shell_id||message->gid!=trust->shell_gid||
 		message->tgid!=trust->shell_tgid||message->bus!=trust->shell_bus||
 		!wm_pidfd_alive(trust->shell_fd)||!wm_pidfd_alive(trust->supervisor_fd)){errno=EPERM;return false;}
 	return gui_window_client_manager_window(&state->manager,WINDOW_QUERY_BY_ID,0,trust->shell_id,0,&window)==0&&
@@ -146,7 +151,7 @@ bool wm_trust_shell(wm_state*state,const ipcbus_message*message){
 
 bool wm_trust_touchpad(const wm_state*state,const ipcbus_message*message){
 	const wm_trust*trust=&state->trust;
-	return message&&message->uid==0&&message->role==AUX_ROLE_SERVICE&&message->bus&&
+	return message&&message->role==AUX_ROLE_SERVICE&&message->bus&&
 		message->tgid==trust->touchpad_tgid&&
 		wm_pidfd_alive(trust->touchpad_fd)&&wm_pidfd_alive(trust->supervisor_fd);
 }
