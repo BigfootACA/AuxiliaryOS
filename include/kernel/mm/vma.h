@@ -147,6 +147,8 @@ struct vm_area{
 struct mm_struct{
 	/* Linkage in the address-space registry used for mapping invalidation. */
 	list registry;
+	/* Published for mapping invalidation; set under mm_registry_lock. */
+	bool registered;
 	/* Stable order for operations that must lock several address spaces. */
 	uint64_t id;
 	void *security;

@@ -1434,6 +1434,14 @@ static int share_cow_page(mm_struct*dst,vm_area*a,uintn_t va,page*p){
 	return 0;
 }
 
+#ifdef CONFIG_MM_SELFTEST
+static void(*mm_clone_test_hook)(mm_struct*);
+
+void mm_clone_test_set_hook(void(*hook)(mm_struct*)){
+	mm_clone_test_hook=hook;
+}
+#endif
+
 mm_struct*mm_clone(mm_struct*src){
 	int r;
 	list*l;
@@ -1448,7 +1456,7 @@ mm_struct*mm_clone(mm_struct*src){
 	bool failed=false,pfnmap,protected=false;
 	mm_invalidation range={0};
 	if(unlikely(!src))EPRET(EINVAL);
-	if(unlikely(!(dst=mm_new())))return NULL;
+	if(unlikely(!(dst=mm_alloc())))return NULL;
 	int error=security_mm_clone(dst,src);
 	if(error){mm_unref(dst);EPRET(error);}
 	dst->nondumpable=__atomic_load_n(&src->nondumpable,__ATOMIC_RELAXED);
@@ -1597,5 +1605,9 @@ mm_struct*mm_clone(mm_struct*src){
 		mm_unref(dst);
 		EPRET(ENOMEM);
 	}
+#ifdef CONFIG_MM_SELFTEST
+	if(mm_clone_test_hook)mm_clone_test_hook(dst);
+#endif
+	mm_publish(dst);
 	return dst;
 }

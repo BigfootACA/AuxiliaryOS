@@ -223,7 +223,7 @@ memory_map_flags direct_file_map_flags(const vm_area*a,uint32_t prot){
 	return flags;
 }
 
-mm_struct*mm_new(void){
+mm_struct*mm_alloc(void){
 	mm_struct*mm;
 	if(unlikely(!(mm=zalloc(sizeof(mm_struct)))))EPRET(ENOMEM);
 	mm->lock=(spinlock)spinlock_initiator;
@@ -246,9 +246,22 @@ mm_struct*mm_new(void){
 		EPRET(error);
 	}
 	mm->stack_top=VIRT_USER_STACK_TOP;
+	return mm;
+}
+
+void mm_publish(mm_struct*mm){
+	if(unlikely(!mm))return;
 	spinlock_lock(&mm_registry_lock);
-	list_obj_insert(&mm_registry,&mm->registry);
+	if(!mm->registered){
+		list_obj_insert(&mm_registry,&mm->registry);
+		mm->registered=true;
+	}
 	spinlock_unlock(&mm_registry_lock);
+}
+
+mm_struct*mm_new(void){
+	mm_struct*mm=mm_alloc();
+	if(likely(mm))mm_publish(mm);
 	return mm;
 }
 
@@ -487,7 +500,10 @@ void mm_unref(mm_struct*mm){
 	__atomic_store_n(&mm->released,true,__ATOMIC_RELEASE);
 	spinlock_unlock_irqrestore(&mm_ref_lock,flags);
 	spinlock_lock(&mm_registry_lock);
-	list_obj_strip(&mm_registry,&mm->registry);
+	if(mm->registered){
+		list_obj_strip(&mm_registry,&mm->registry);
+		mm->registered=false;
+	}
 	spinlock_unlock(&mm_registry_lock);
 	spinlock_lock(&mm->lock);
 	mm_invalidation range={0};

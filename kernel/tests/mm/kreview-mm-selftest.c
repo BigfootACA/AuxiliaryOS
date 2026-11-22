@@ -9,9 +9,12 @@
 #include<kernel/core/log.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/fs/filesystem.h>
+#include<kernel/mm/memory.h>
 #include<kernel/mm/page.h>
 #include<kernel/mm/vma.h>
 #include<kernel/tests/selftest.h>
+
+extern void mm_clone_test_set_hook(void(*hook)(mm_struct*));
 
 static unsigned passed,failed;
 
@@ -68,10 +71,56 @@ out:
 	(void)mapped;
 }
 
+static bool clone_hook_ran;
+static bool clone_hook_published;
+
+static bool registry_contains(mm_struct*target){
+	mm_struct**refs=NULL;
+	size_t count=0;
+	bool found=false;
+	if(mm_snapshot_refs(&refs,&count))return false;
+	for(size_t i=0;i<count;i++){
+		if(refs[i]==target)found=true;
+		mm_unref(refs[i]);
+	}
+	free(refs);
+	return found;
+}
+
+static void clone_registry_hook(mm_struct*child){
+	clone_hook_ran=true;
+	clone_hook_published=registry_contains(child);
+}
+
+static void test_clone_registry_publication(void){
+	mm_struct*parent=NULL,*child=NULL;
+	const uintn_t base=0x32000000;
+	clone_hook_ran=false;
+	clone_hook_published=false;
+	if(!check((parent=mm_new())!=NULL,
+		"create an address space with a mapping to clone"))return;
+	if(!check(!mm_map_area(
+		parent,base,PAGE_SIZE,VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0
+	),"map the address space to clone"))goto out;
+	mm_clone_test_set_hook(clone_registry_hook);
+	child=mm_clone(parent);
+	mm_clone_test_set_hook(NULL);
+	check(clone_hook_ran,
+		"mm_clone reports the child before returning it");
+	check(!clone_hook_published,
+		"mm_clone keeps a constructing child out of the registry");
+	check(child&&registry_contains(child),
+		"mm_clone publishes the completed child before returning");
+out:
+	if(child)mm_unref(child);
+	mm_unref(parent);
+}
+
 static int kreview_mm_selftest(void){
 	passed=failed=0;
 	log_info("=== kreview mm regression self test start ===");
 	test_deferred_vma_release();
+	test_clone_registry_publication();
 	log_info("=== kreview mm regression self test done: %u passed, %u failed ===",passed,failed);
 	return failed?EIO:0;
 }

@@ -58,6 +58,8 @@ static inline uintn_t mm_walk_next(uintn_t va,const table_desc*d,uint8_t lvl,uin
 }
 
 extern vm_area*alloc_area_locked(void);
+extern mm_struct*mm_alloc(void);
+extern void mm_publish(mm_struct*mm);
 extern memory_map_flags prot_to_flags(uint32_t prot);
 extern memory_map_flags prot_to_ro_flags(uint32_t prot);
 extern mem_type prot_to_type(uint32_t prot);
