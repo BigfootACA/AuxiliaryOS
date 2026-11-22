@@ -18,6 +18,7 @@
 #include<kernel/core/initdata.h>
 #include<kernel/task/syscall.h>
 #include<kernel/mm/vma.h>
+#include<kernel/time/timer.h>
 
 #define FUTEX_WAIT         0
 #define FUTEX_WAKE         1
@@ -100,14 +101,11 @@ static int futex_timeout_ms(mm_struct*mm,uintn_t ptr,uint64_t*out){
 		intn_t tv_sec;
 		intn_t tv_nsec;
 	}ts;
-	uint64_t sec;
 	if(unlikely(!mm||!ptr||!out))RET(EINVAL);
 	if(unlikely(mm_copy_from_user(mm,&ts,ptr,sizeof(ts))!=0))RET(EFAULT);
 	if(unlikely(ts.tv_sec<0||ts.tv_nsec<0||ts.tv_nsec>=1000000000L))
 		RET(EINVAL);
-	sec=(uint64_t)ts.tv_sec;
-	if(unlikely(sec>UINT64_MAX/1000))RET(EOVERFLOW);
-	*out=sec*1000+((uint64_t)ts.tv_nsec+999999)/1000000;
+	*out=timer_timespec_ms(ts.tv_sec,ts.tv_nsec);
 	if(*out==0)*out=1;
 	return 0;
 }
@@ -167,6 +165,10 @@ static int futex_wait_word(
 			spinlock_unlock(&b->lock);
 			return -r;
 		}
+#ifdef CONFIG_SCHED_SELFTEST
+		if(mm->futex_test_prepared)
+			mm->futex_test_prepared(mm,mm->futex_test_data);
+#endif
 		break;
 	}
 	spinlock_unlock(&b->lock);

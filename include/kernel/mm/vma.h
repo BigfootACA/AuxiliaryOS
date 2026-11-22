@@ -170,6 +170,7 @@ struct mm_struct{
 #endif
 #ifdef CONFIG_SCHED_SELFTEST
 	void(*futex_test_prefault)(struct mm_struct*,uintn_t,void*);
+	void(*futex_test_prepared)(struct mm_struct*,void*);
 	void*futex_test_data;
 #endif
 	/* Advances on every map, unmap and protection change. */

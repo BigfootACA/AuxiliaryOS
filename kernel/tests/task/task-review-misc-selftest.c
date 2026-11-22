@@ -14,6 +14,7 @@
 #include<kernel/task/exec.h>
 #include<kernel/task/fd.h>
 #include<kernel/task/signal.h>
+#include<kernel/task/syscall.h>
 #include<kernel/task/task.h>
 #include<kernel/task/task-api.h>
 #include<kernel/tests/selftest.h>
@@ -30,6 +31,17 @@ extern spinlock cgroup_lock;
 static task*cpuset_target;
 static mm_struct*cpuset_pinned;
 static bool cpuset_visited;
+
+#define FUTEX_WAIT 0
+
+typedef struct futex_timeout_state{
+	mm_struct*mm;
+	uintn_t address;
+	uintn_t timeout;
+	int result;
+	bool prepared;
+	uint64_t deadline;
+}futex_timeout_state;
 
 static int misc_result(const char*name,unsigned checks,unsigned failures){
 	log_info("%s: %u checks, %u failures",name,checks,failures);
@@ -203,3 +215,95 @@ static int exec_sighand_test(void){
 REGISTER_DRIVER_SELFTEST(misc_exec_sighand,"review-misc-exec-sighand",
 	"exec unshares CLONE_SIGHAND handlers before resetting dispositions",
 	exec_sighand_test,SELFTEST_DEFAULT);
+
+static int futex_timeout_worker(void*argument){
+	futex_timeout_state*state=argument;
+	task*current=task_current();
+	if(!current)return EINVAL;
+	current->mm=mm_ref(state->mm);
+	state->result=(int)syscall_dispatch(SYS_futex,state->address,FUTEX_WAIT,
+		0,state->timeout,0,0);
+	current->mm=NULL;
+	mm_unref(state->mm);
+	return 0;
+}
+
+static void futex_timeout_prepared(mm_struct*mm,void*data){
+	futex_timeout_state*state=data;
+	task*current=task_current();
+	(void)mm;
+	state->deadline=current?current->wake_at:0;
+	__atomic_store_n(&state->prepared,true,__ATOMIC_RELEASE);
+}
+
+static int futex_timeout_test(void){
+	futex_timeout_state state={0};
+	struct{
+		intn_t tv_sec;
+		intn_t tv_nsec;
+	}timeout={18446744073709551LL,616000000};
+	task*worker=NULL;
+	bool started=false,sleeping=false,prepared=false;
+	int code=-1,joined=0;
+	unsigned failures=0;
+	state.mm=mm_new();
+	state.address=0x3c400000;
+	state.timeout=0x3c401000;
+	if(!state.mm||mm_map_area(state.mm,state.address,PAGE_SIZE,
+		VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0)!=0||
+		mm_map_area(state.mm,state.timeout,PAGE_SIZE,
+		VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0)!=0||
+		mm_copy_to_user(state.mm,state.timeout,&timeout,sizeof(timeout))!=0){
+		failures++;
+		log_error("FAIL: cannot create the futex timeout fixture");
+		goto out;
+	}
+	state.mm->futex_test_prepared=futex_timeout_prepared;
+	state.mm->futex_test_data=&state;
+	if(!(worker=task_create_kernel_ex("review-misc-futex",futex_timeout_worker,
+		&state,TASK_PRIORITY_DEFAULT,false))){
+		failures++;
+		log_error("FAIL: cannot create the futex timeout worker");
+		goto out;
+	}
+	if(!(worker->signals=signal_state_new())||task_start(worker)){
+		failures++;
+		log_error("FAIL: cannot start the futex timeout worker");
+		goto out;
+	}
+	started=true;
+	for(unsigned i=0;i<1000;i++){
+		if(__atomic_load_n(&state.prepared,__ATOMIC_ACQUIRE)){
+			prepared=true;
+			break;
+		}
+		task_msleep(1);
+	}
+	if(prepared){
+		sched_lock_acquire();
+		sleeping=worker->state==TASK_SLEEP&&state.deadline==UINT64_MAX&&
+			worker->wake_at==UINT64_MAX;
+		sched_lock_release();
+	}
+	if(!sleeping){
+		failures++;
+		log_error("FAIL: a huge futex timeout did not install its saturated deadline");
+	}
+out:
+	if(worker){
+		if(started){
+			(void)signal_send(worker,SIGKILL,SI_KERNEL,0);
+			joined=task_join(worker,&code);
+			if(joined){
+				failures++;
+				log_error("FAIL: cannot stop the futex timeout worker: %d",joined);
+			}
+		}else task_free(worker);
+	}
+	mm_unref(state.mm);
+	return misc_result("futex timeout conversion",2,failures);
+}
+
+REGISTER_DRIVER_SELFTEST(misc_futex_timeout,"review-misc-futex-timeout",
+	"futex timeout conversion saturates instead of wrapping",
+	futex_timeout_test,SELFTEST_DEFAULT);
