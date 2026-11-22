@@ -74,6 +74,7 @@ extern char**environ;
 #endif
 
 #define PROT_READ  0x1
+#define PROT_NONE  0x0
 #define PROT_WRITE 0x2
 #define MAP_PRIVATE    0x02
 #define MAP_SHARED     0x01
@@ -3609,6 +3610,95 @@ static void test_writev_message_boundaries(void){
 	if(pair[0]>=0)close(pair[0]);
 	if(pair[1]>=0)close(pair[1]);
 	if(fd>=0)close(fd);
+}
+
+static void test_readv_message_boundaries(void){
+	struct iovec vector[]={{0},{0}};
+	char first=0,second=0,data[8]={0};
+	char*tail=MAP_FAILED;
+	int pair[2]={-1,-1};
+
+	check(socketpair(AF_UNIX,SOCK_DGRAM|SOCK_NONBLOCK,0,pair)==0,
+		"create a nonblocking Unix datagram socketpair for readv");
+	if(pair[0]>=0){
+		check(write(pair[0],"a",1)==1&&write(pair[0],"b",1)==1,
+			"queue two Unix datagrams before readv");
+		vector[0]=(struct iovec){.iov_base=&first,.iov_len=1};
+		vector[1]=(struct iovec){.iov_base=&second,.iov_len=1};
+		check(readv(pair[1],vector,2)==1&&first=='a',
+			"readv consumes one datagram instead of joining two");
+		check(read(pair[1],&data[0],1)==1&&data[0]=='b',
+			"the second datagram remains queued");
+		tail=mmap(NULL,2*PAGE,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+		check(tail!=MAP_FAILED&&syscall(SYS_MPROTECT,(uintn_t)(tail+PAGE),PAGE,PROT_NONE)==0,
+			"map an inaccessible unused readv tail");
+		if(tail!=MAP_FAILED){
+			check(write(pair[0],"s",1)==1,
+				"queue a datagram before a short readv with an unused tail");
+			vector[0]=(struct iovec){.iov_base=&first,.iov_len=1};
+			vector[1]=(struct iovec){.iov_base=tail+PAGE,.iov_len=1};
+			check(readv(pair[1],vector,2)==1&&first=='s',
+				"a short readv does not touch an inaccessible unused tail");
+			munmap(tail,2*PAGE);
+			tail=MAP_FAILED;
+		}
+		check(write(pair[0],"c",1)==1,
+			"queue a datagram before an empty readv");
+		check(readv(pair[1],(struct iovec[]){{0},{0}},2)==0,
+			"readv with only empty vectors returns zero");
+		check(read(pair[1],&data[0],1)==1&&data[0]=='c',
+			"an empty readv leaves the datagram queue alone");
+		check(write(pair[0],"d",1)==1,
+			"queue a datagram for an invalid readv");
+		vector[0]=(struct iovec){.iov_base=&data[0],.iov_len=1};
+		vector[1]=(struct iovec){.iov_base=(void*)1,.iov_len=1};
+		errno=0;
+		check(readv(pair[1],vector,2)<0&&errno==EFAULT,
+			"readv rejects an invalid later destination before receiving");
+		check(read(pair[1],&data[0],1)==1&&data[0]=='d',
+			"a rejected readv leaves its datagram queued");
+		vector[0]=(struct iovec){.iov_base=&data[0],.iov_len=(size_t)INTN_MAX+1};
+		vector[1]=(struct iovec){0};
+		errno=0;
+		check(readv(pair[1],vector,2)<0&&errno==EINVAL,
+			"readv rejects a length larger than signed size");
+		check(write(pair[0],"abcdef",6)==6,
+			"queue a datagram larger than the readv vector");
+		vector[0]=(struct iovec){.iov_base=&data[0],.iov_len=2};
+		vector[1]=(struct iovec){.iov_base=&data[2],.iov_len=2};
+		check(readv(pair[1],vector,2)==4&&!memcmp(data,"abcd",4),
+			"readv truncates a datagram to the vector length");
+		errno=0;
+		check(read(pair[1],&data[0],1)<0&&errno==EAGAIN,
+			"a truncated datagram does not retain its tail");
+		close(pair[0]),pair[0]=-1;
+		close(pair[1]),pair[1]=-1;
+	}
+	check(socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_NONBLOCK,0,pair)==0,
+		"create a nonblocking Unix seqpacket socketpair for readv");
+	if(pair[0]>=0){
+		check(write(pair[0],"e",1)==1&&write(pair[0],"f",1)==1,
+			"queue two Unix seqpackets before readv");
+		vector[0]=(struct iovec){.iov_base=&first,.iov_len=1};
+		vector[1]=(struct iovec){.iov_base=&second,.iov_len=1};
+		check(readv(pair[1],vector,2)==1&&first=='e',
+			"readv consumes one seqpacket instead of joining two");
+		check(read(pair[1],&data[0],1)==1&&data[0]=='f',
+			"the second seqpacket remains queued");
+		check(write(pair[0],"ghijkl",6)==6,
+			"queue a seqpacket larger than the readv vector");
+		vector[0]=(struct iovec){.iov_base=&data[0],.iov_len=2};
+		vector[1]=(struct iovec){.iov_base=&data[2],.iov_len=2};
+		check(readv(pair[1],vector,2)==4&&!memcmp(data,"ghij",4),
+			"readv truncates a seqpacket to the vector length");
+		errno=0;
+		check(read(pair[1],&data[0],1)<0&&errno==EAGAIN,
+			"a truncated seqpacket does not retain its tail");
+		close(pair[0]),pair[0]=-1;
+		close(pair[1]),pair[1]=-1;
+	}
+	if(pair[0]>=0)close(pair[0]);
+	if(pair[1]>=0)close(pair[1]);
 }
 
 static void test_unix_blocking(void){
@@ -12661,6 +12751,7 @@ int main(int argc,char**argv){
 		}groups[]={
 			{ "sched-yield", test_sched_yield },
 			{"writev",test_writev_message_boundaries},
+			{"readv",test_readv_message_boundaries},
 			{"security-p0",test_security_p0_priv},
 			{"security-p0-ptrace",test_security_p0_ptrace},
 			{"security-p0-net",test_security_p0_net},

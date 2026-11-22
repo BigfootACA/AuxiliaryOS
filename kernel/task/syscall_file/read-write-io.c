@@ -263,19 +263,48 @@ int syscall_file_import_iov(
 
 static intn_t sys_readv(uintn_t fd,uintn_t vec,uintn_t cnt,uintn_t a3,uintn_t a4,uintn_t a5){
 	mm_struct*mm;
-	struct user_iovec iov;
-	size_t i;
+	kernel_iovec stack[8],*iovecs=NULL,iov;
+	file*fo;
+	size_t i,total=0;
 	intn_t r,done=0;
 	if(cnt==0)return 0;
 	if(cnt>1024)return -EINVAL;
 	if(!(mm=syscall_file_mm()))return -EFAULT;
-	for(i=0;i<cnt;i++){
-		if(mm_copy_from_user(mm,&iov,vec+i*sizeof(iov),sizeof(iov))!=0)return done>0?done:-EFAULT;
-		if(iov.len==0)continue;
-		if((r=sys_read(fd,iov.base,iov.len,a3,a4,a5))<0)return done>0?done:r;
-		done+=r;
-		if((uintn_t)r<iov.len)break;
+	if(!(fo=fd_get((int)fd)))return -EBADF;
+	if(!has_bit(fo->flags,FILE_READ)){
+		file_unref(fo);
+		return -EBADF;
 	}
+	if((r=syscall_file_import_iov(mm,vec,cnt,stack,ARRAY_SIZE(stack),&iovecs,&total))){
+		file_unref(fo);
+		return -r;
+	}
+	if(!total){
+		if(iovecs!=stack)free(iovecs);
+		file_unref(fo);
+		return 0;
+	}
+	if(fo->ops&&fo->ops->readv_user){
+		size_t read=0;
+		int result=fo->ops->readv_user(fo,mm,iovecs,cnt,&read);
+		if(iovecs!=stack)free(iovecs);
+		file_unref(fo);
+		if(unlikely(read>(size_t)INTN_MAX))return -EIO;
+		return result?-result:(intn_t)read;
+	}
+	file_unref(fo);
+	for(i=0;i<cnt;i++){
+		iov=iovecs[i];
+		if(iov.length==0)continue;
+		if((r=sys_read(fd,iov.base,iov.length,a3,a4,a5))<0){
+			done=done>0?done:r;
+			goto out;
+		}
+		done+=r;
+		if((size_t)r<iov.length)break;
+	}
+out:
+	if(iovecs!=stack)free(iovecs);
 	return done;
 }
 

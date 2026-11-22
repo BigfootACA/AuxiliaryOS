@@ -149,6 +149,7 @@ struct file_operations{
 		file*fo,struct mm_struct*mm,uintn_t buff,
 		size_t to_read,size_t*reads
 	);
+	int(*readv_user)(file*fo,struct mm_struct*mm,const kernel_iovec*iov,size_t count,size_t*reads);
 	int(*write_user)(
 		file*fo,struct mm_struct*mm,uintn_t buff,
 		size_t to_write,size_t*writes

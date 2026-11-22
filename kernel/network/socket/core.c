@@ -321,6 +321,29 @@ static int socket_file_writev_user(
 	return socket_sendmsg(socket_from_file(fo),&message,written);
 }
 
+static int socket_file_readv_user(
+	file*fo,struct mm_struct*mm,const kernel_iovec*iov,size_t count,size_t*read
+){
+	socket_message message;
+	size_t i,total=0;
+	if(read)*read=0;
+	if(unlikely(!mm))RET(EFAULT);
+	if(unlikely(!count))return 0;
+	for(i=0;i<count;i++){
+		if(unlikely(iov[i].length>(size_t)INTN_MAX-total))RET(EMSGSIZE);
+		total+=iov[i].length;
+	}
+	if(!total)return 0;
+	message=(socket_message){
+		.mm=mm,
+		.iov=(socket_iovec*)iov,
+		.iov_count=count,
+		.length=total,
+		.flags=has_bit(fo->flags,FILE_NONBLOCK)?MSG_DONTWAIT:0,
+	};
+	return socket_recvmsg(socket_from_file(fo),&message,read);
+}
+
 static int socket_file_ioctl(
 	file*fo,uint64_t action,uint64_t value,struct mm_struct*mm,intn_t*result
 ){
@@ -371,6 +394,7 @@ static const file_operations socket_file_operations={
 	.read=socket_file_read,
 	.write=socket_file_write,
 	.read_user=socket_file_read_user,
+	.readv_user=socket_file_readv_user,
 	.write_user=socket_file_write_user,
 	.writev_user=socket_file_writev_user,
 	.ioctl=socket_file_ioctl,
