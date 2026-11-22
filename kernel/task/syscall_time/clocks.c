@@ -129,13 +129,17 @@ static intn_t sys_clock_getres(
 }
 
 static int syscall_time_now(clockid_t clock,timespec*value){
+	int r;
 	switch(clock){
-		case CLOCK_REALTIME:return syscall_time_read(value);
+		case CLOCK_REALTIME:r=syscall_time_read(value);break;
 		case CLOCK_MONOTONIC:
 		case CLOCK_BOOTTIME:
-			return timer_read_timespec(value)?0:ENODEV;
+			r=timer_read_timespec(value)?0:ENODEV;
+			break;
 		default:return EINVAL;
 	}
+	if(r)return r;
+	return time_namespace_apply(clock,value);
 }
 
 /*

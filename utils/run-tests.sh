@@ -1070,6 +1070,20 @@ expect_in(){
 	fi
 }
 
+expect_literal(){
+	local name="$1" log="$2" pattern="$3" what="$4"
+	register_case "$name"
+	group_runs_case "$name"||return 0
+	log=$(expected_log "$name" "$log")
+	TESTS=$((TESTS+1))
+	if grep -qF "$pattern" "$log";then
+		say "  ok   $name: $what"
+	else
+		echo "FAIL $name: $what"
+		FAILURES=$((FAILURES+1))
+	fi
+}
+
 expect_count(){
 	local name="$1" log="$2" expected="$3" pattern="$4" what="$5" count
 	register_case "$name"
@@ -1915,8 +1929,52 @@ REVIEW_B1_TESTS="$REVIEW_B1_TESTS,review-b1-mmio,review-b1-workqueue"
 REVIEW_B1_TESTS="$REVIEW_B1_TESTS,review-b1-exec,review-b1-reap"
 REVIEW_B1_TESTS="$REVIEW_B1_TESTS,review-b1-lock,panic-reboot"
 REVIEW_B1_ARGS="loglevel=6 driver_selftest=$REVIEW_B1_TESTS kernel_only_test"
-TASK_MISC_TESTS="${TASK_MISC_TESTS:-review-misc-task-mm,review-misc-exec-files,review-misc-exec-sighand,review-misc-futex-timeout}"
-run_case "task-misc" 4 yes "loglevel=6 driver_selftest=$TASK_MISC_TESTS kernel_only_test"
+TASK_MISC_DEFAULT="review-misc-task-mm,review-misc-exec-unshare"
+TASK_MISC_DEFAULT="$TASK_MISC_DEFAULT,review-misc-exec-files,review-misc-exec-sighand"
+TASK_MISC_DEFAULT="$TASK_MISC_DEFAULT,review-misc-futex-timeout"
+TASK_MISC_KNOWN="review-misc-task-mm review-misc-exec-unshare"
+TASK_MISC_KNOWN="$TASK_MISC_KNOWN review-misc-exec-files"
+TASK_MISC_KNOWN="$TASK_MISC_KNOWN review-misc-exec-sighand"
+TASK_MISC_KNOWN="$TASK_MISC_KNOWN review-misc-futex-timeout"
+if [ "${ARCH:-arm64}" = arm64 ];then
+	TASK_MISC_DEFAULT="$TASK_MISC_DEFAULT,review-misc-clock-nanosleep"
+	TASK_MISC_KNOWN="$TASK_MISC_KNOWN review-misc-clock-nanosleep"
+fi
+if [ "${TASK_MISC_TESTS+x}" = x ];then
+	task_misc_value=$TASK_MISC_TESTS
+else
+	task_misc_value=$TASK_MISC_DEFAULT
+fi
+TASK_MISC_TESTS=$task_misc_value
+if group_selected task-misc;then
+	task_misc_valid=true
+	case "$TASK_MISC_TESTS" in
+		''|,*|*,|*,,*|*[!A-Za-z0-9._,-]*)task_misc_valid=false;;
+	esac
+	IFS=',' read -r -a task_misc_selectors <<< "$TASK_MISC_TESTS"
+	for selector in "${task_misc_selectors[@]}";do
+		if [ -z "$selector" ];then
+			task_misc_valid=false
+			break
+		fi
+		case " $TASK_MISC_KNOWN " in
+			*" $selector "*) ;;
+			*)task_misc_valid=false;break;;
+		esac
+	done
+	if $task_misc_valid;then
+		run_case "task-misc" 4 yes "loglevel=6 driver_selftest=$TASK_MISC_TESTS kernel_only_test"
+		for selector in "${task_misc_selectors[@]}";do
+			expect_literal "task-misc" "$LOGDIR/task-misc.log" \
+				"INFO: selftest: selector ${selector} passed" \
+				"${selector} completed"
+		done
+	else
+		echo "FAIL task-misc: invalid selector list: $TASK_MISC_TESTS"
+		TESTS=$((TESTS+1))
+		FAILURES=$((FAILURES+1))
+	fi
+fi
 case ",${RUN_TEST_GROUPS:-all}," in
 	*,all,*) ;;
 	*)

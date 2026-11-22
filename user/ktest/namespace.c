@@ -41,8 +41,104 @@ extern int __clone(
 #define SYS_SCHED_GETAFFINITY SYS_sched_getaffinity
 #define SYS_GETCPU SYS_getcpu
 #define SYS_GETDENTS64 SYS_getdents64
+#ifndef SYS_pidfd_open
+#define SYS_pidfd_open 434
+#endif
+#ifndef SYS_pidfd_send_signal
+#define SYS_pidfd_send_signal 424
+#endif
+#ifndef SYS_GETDENTS64
+#define SYS_GETDENTS64 61
+#endif
+#ifndef SYS_CLOCK_NANOSLEEP
+#define SYS_CLOCK_NANOSLEEP 115
+#endif
+#ifndef SYS_SETITIMER
+#define SYS_SETITIMER 103
+#endif
 
 static int read_file(const char*path,char*buf,size_t len);
+
+static volatile sig_atomic_t time_alarm_seen;
+
+struct time_interval{
+	struct{
+		int64_t tv_sec;
+		int64_t tv_usec;
+	}it_interval,it_value;
+};
+
+static void time_alarm_handler(int signal){
+	(void)signal;
+	time_alarm_seen=1;
+}
+
+int ktest_time_ns_absolute_sleep(void){
+	static const char offsets[]="monotonic 100 0\n";
+	struct sigaction action={
+		.sa_handler=time_alarm_handler,
+		.sa_flags=0,
+	};
+	struct timespec parent_time,child_time,target,started,finished,pause={.tv_nsec=100000000};
+	struct time_interval timer={0};
+	bool reaped=false;
+	int fd,status=0;
+	pid_t pid;
+	if(clock_gettime(CLOCK_MONOTONIC,&parent_time))return 2;
+	if(unshare(CLONE_NEWTIME))return 3;
+	if((fd=open("/proc/self/timens_offsets",O_WRONLY))<0)return 4;
+	if(write(fd,offsets,sizeof(offsets)-1)!=(ssize_t)(sizeof(offsets)-1)){
+		close(fd);
+		return 5;
+	}
+	close(fd);
+	sigemptyset(&action.sa_mask);
+	pid=fork();
+	if(pid==0){
+		time_alarm_seen=0;
+		if(sigaction(SIGALRM,&action,NULL))_exit(10);
+		timer.it_value.tv_sec=10;
+		if(syscall(SYS_SETITIMER,0,(uintn_t)&timer,0,0,0,0))_exit(14);
+		if(clock_gettime(CLOCK_MONOTONIC,&child_time))_exit(11);
+		if(child_time.tv_sec<parent_time.tv_sec+99)_exit(17);
+		started=child_time;
+		target=child_time;
+		target.tv_nsec+=10000000;
+		if(target.tv_nsec>=1000000000L)target.tv_sec++,target.tv_nsec-=1000000000L;
+		if(syscall(SYS_CLOCK_NANOSLEEP,CLOCK_MONOTONIC,TIMER_ABSTIME,
+			(uintn_t)&target,0,0,0))_exit(time_alarm_seen?12:13);
+		if(clock_gettime(CLOCK_MONOTONIC,&finished))_exit(15);
+		int64_t elapsed=(finished.tv_sec-started.tv_sec)*1000+
+			(finished.tv_nsec-started.tv_nsec)/1000000;
+		if(elapsed<5||elapsed>10000)_exit(16);
+		timer.it_value.tv_sec=0;
+		(void)syscall(SYS_SETITIMER,0,(uintn_t)&timer,0,0,0,0);
+		_exit(0);
+	}
+	if(pid<0)return 6;
+	for(unsigned i=0;i<120;i++){
+		pid_t done=waitpid(pid,&status,WNOHANG);
+		if(done==pid){
+			reaped=true;
+			break;
+		}
+		if(done<0)return 7;
+		nanosleep(&pause,NULL);
+	}
+	if(!reaped){
+		kill(pid,SIGKILL);
+		for(unsigned i=0;i<200;i++){
+			pid_t done=waitpid(pid,&status,WNOHANG);
+			if(done==pid||done<0)break;
+			nanosleep(&pause,NULL);
+		}
+		return 8;
+	}
+	if(!WIFEXITED(status)||WEXITSTATUS(status)){
+		return 8;
+	}
+	return 0;
+}
 
 static int read_pipe(int fd,char c){
 	return read(fd,&c,1)==1;

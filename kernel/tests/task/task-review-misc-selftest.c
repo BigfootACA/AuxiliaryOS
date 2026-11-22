@@ -307,3 +307,14 @@ out:
 REGISTER_DRIVER_SELFTEST(misc_futex_timeout,"review-misc-futex-timeout",
 	"futex timeout conversion saturates instead of wrapping",
 	futex_timeout_test,SELFTEST_DEFAULT);
+
+#if defined(__aarch64__)
+static int clock_nanosleep_test(void){
+	int r=misc_run_user_probe("review-misc-clock-nanosleep","--clock-nanosleep-timens");
+	return misc_result("clock_nanosleep time namespace",1,r?1:0);
+}
+
+REGISTER_DRIVER_SELFTEST(misc_clock_nanosleep,"review-misc-clock-nanosleep",
+	"clock_nanosleep absolute deadlines use the task time namespace",
+	clock_nanosleep_test,SELFTEST_DEFAULT);
+#endif
