@@ -7,6 +7,7 @@
 typedef struct view_plan{
 	const mm_pinned_view*view;
 	vm_area*prepared[2];
+	vm_area*released;
 	size_t mapped;
 	bool changed;
 }view_plan;
@@ -252,7 +253,10 @@ int mm_pinned_views_apply(const mm_pinned_view*views,size_t count,mm_pinned_view
 			 * were prepared above; removal now cannot require allocation. */
 			for(size_t i=0;i<count;i++){
 				const mm_pinned_view*v=views+i;
-				error=unmap_areas_locked(v->mm,v->address,v->address+v->size,&plans[i].prepared[0]);
+				error=unmap_areas_locked(
+					v->mm,v->address,v->address+v->size,
+					&plans[i].prepared[0],&plans[i].released
+				);
 				if(error)break;
 			}
 			break;
@@ -260,8 +264,8 @@ int mm_pinned_views_apply(const mm_pinned_view*views,size_t count,mm_pinned_view
 done:
 	for(size_t i=total;i;i--)mm_notify_end_locked(&mms[i-1].invalidation);
 	for(size_t i=total;i;i--)spinlock_unlock(&mms[i-1].mm->lock);
-	for(size_t i=0;i<total;i++)mm_flush_deferred_areas(mms[i].mm);
 	mm_inventory_update_end();
+	for(size_t i=0;i<count;i++)release_deferred_areas(plans[i].released);
 	for(size_t i=0;i<count;i++)for(unsigned j=0;j<ARRAY_SIZE(plans[i].prepared);j++){
 		vm_area*area=plans[i].prepared[j];
 		if(!area)continue;

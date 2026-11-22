@@ -374,27 +374,22 @@ void unmap_file_area_locked(
 	}
 }
 
-static void free_area(mm_struct*mm,vm_area*a){
+static void retire_area_locked(mm_struct*mm,vm_area*a,vm_area**released){
 	for(unsigned i=0;i<ARRAY_SIZE(mm->lookup_areas);i++)if(mm->lookup_areas[i]==a)mm->lookup_areas[i]=NULL;
 	unmap_area_pages(mm,a);
-	mempolicy_put(a->mempolicy);
-	mm_pinned_unref(a->pinned);
-	/* A final file reference may run a blocking close callback. */
-	list_obj_add(&mm->deferred_areas,&a->node);
+	a->node.prev=NULL;
+	a->node.next=*released?&(*released)->node:NULL;
+	if(*released)(*released)->node.prev=&a->node;
+	*released=a;
 }
 
-void mm_flush_deferred_areas(mm_struct*mm){
-	list*l,*next,*deferred;
-	if(!mm)return;
-	spinlock_lock(&mm->lock);
-	deferred=mm->deferred_areas;
-	mm->deferred_areas=NULL;
-	spinlock_unlock(&mm->lock);
-	for(l=list_first(deferred);l;l=next){
-		next=list_next(l);
-		container_val(a,l,vm_area,node);
-		list_obj_strip(&deferred,&a->node);
+void release_deferred_areas(vm_area*areas){
+	while(areas){
+		vm_area*a=areas;
+		areas=a->node.next?container_of(a->node.next,vm_area,node):NULL;
 		if(a->backing)file_unref(a->backing);
+		mempolicy_put(a->mempolicy);
+		mm_pinned_unref(a->pinned);
 		free(a);
 	}
 }
@@ -437,9 +432,9 @@ void insert_cache_area_locked(mm_struct*mm,vm_area*area){
 	hashmap_add(&mm->cache_areas,&area->node,cache_hash(area->start));
 }
 
-static void remove_cache_area_locked(mm_struct*mm,vm_area*area){
+static void remove_cache_area_locked(mm_struct*mm,vm_area*area,vm_area**released){
 	hashmap_del(&mm->cache_areas,&area->node,cache_hash(area->start));
-	free_area(mm,area);
+	retire_area_locked(mm,area,released);
 }
 
 bool cache_areas_overlap_locked(mm_struct*mm,uintn_t start,uintn_t end){
@@ -456,12 +451,12 @@ bool cache_areas_overlap_locked(mm_struct*mm,uintn_t start,uintn_t end){
 	return false;
 }
 
-static void unmap_cache_areas_locked(mm_struct*mm,uintn_t start,uintn_t end){
+static void unmap_cache_areas_locked(mm_struct*mm,uintn_t start,uintn_t end,vm_area**released){
 	if(!mm->cache_areas.count)return;
 	if((end-start)/PAGE_SIZE<=mm->cache_areas.count){
 		for(uintn_t page=start;page<end;page+=PAGE_SIZE){
 			vm_area*a=find_cache_area_locked(mm,page);
-			if(a)remove_cache_area_locked(mm,a);
+			if(a)remove_cache_area_locked(mm,a,released);
 		}
 		return;
 	}
@@ -470,13 +465,14 @@ static void unmap_cache_areas_locked(mm_struct*mm,uintn_t start,uintn_t end){
 		for(;l;l=next){
 			next=list_next(l);
 			container_val(a,l,vm_area,node);
-			if(a->start>=start&&a->start<end)remove_cache_area_locked(mm,a);
+			if(a->start>=start&&a->start<end)remove_cache_area_locked(mm,a,released);
 		}
 	}
 }
 
 void mm_unref(mm_struct*mm){
 	list*l,*n;
+	vm_area*released=NULL;
 	if(unlikely(!mm))return;
 	uintn_t flags=spinlock_lock_irqsave(&mm_ref_lock);
 	if(unlikely(mm->refcnt<=0)){
@@ -500,16 +496,16 @@ void mm_unref(mm_struct*mm){
 		n=list_next(l);
 		container_val(a,l,vm_area,node);
 		remove_area_locked(mm,a);
-		free_area(mm,a);
+		retire_area_locked(mm,a,&released);
 	}while((l=n));
-	unmap_cache_areas_locked(mm,VIRT_USER_START,VIRT_USER_END);
+	unmap_cache_areas_locked(mm,VIRT_USER_START,VIRT_USER_END,&released);
 	list**buckets=mm->cache_areas.buckets;
 	mm->cache_areas=hashmap_initiator;
 	mm_notify_end_locked(&range);
 	mmu_table*root=mm->root;
 	mm->root=NULL;
 	spinlock_unlock(&mm->lock);
-	mm_flush_deferred_areas(mm);
+	release_deferred_areas(released);
 	/*
 	* Every leaf mapping is gone, so this only reclaims the tables
 	* themselves. The hardware root level is architecture-defined.
@@ -617,6 +613,7 @@ int mm_map_area_unmapped_reserved(mm_struct*mm,uintn_t hint,size_t len,
 
 uintn_t mm_adjust_brk(mm_struct*mm,uintn_t address){
 	vm_area*area=NULL;
+	vm_area*released=NULL;
 	uintn_t old,want,start;
 	bool populate=false;
 	int error=0;
@@ -669,7 +666,7 @@ uintn_t mm_adjust_brk(mm_struct*mm,uintn_t address){
 		error=mm_notify_begin_locked(
 			mm,&range,want,old,MM_INVALIDATE_UNMAP
 		);
-		if(!error)error=unmap_areas_locked(mm,want,old,NULL);
+		if(!error)error=unmap_areas_locked(mm,want,old,NULL,&released);
 		mm_notify_end_locked(&range);
 		if(error){
 			want=old;
@@ -680,7 +677,7 @@ uintn_t mm_adjust_brk(mm_struct*mm,uintn_t address){
 	}
 done:
 	spinlock_unlock(&mm->lock);
-	mm_flush_deferred_areas(mm);
+	release_deferred_areas(released);
 	if(area)free(area);
 	if(populate)(void)mm_populate_area(mm,old,want-old);
 	return want;
@@ -696,6 +693,7 @@ int mm_map_area(
 	off_t offset
 ){
 	vm_area*a;
+	vm_area*released=NULL;
 	uintn_t end;
 	bool populate=false;
 	int error=0;
@@ -723,13 +721,13 @@ int mm_map_area(
 	if(!error){
 		mm_invalidation range={0};
 		error=mm_notify_begin_locked(mm,&range,start,end,MM_INVALIDATE_UNMAP);
-		if(!error)error=unmap_areas_locked(mm,start,end,NULL);
+		if(!error)error=unmap_areas_locked(mm,start,end,NULL,&released);
 		if(!error)insert_area_locked(mm,a);
 		if(!error)mm->map_generation++;
 		mm_notify_end_locked(&range);
 	}
 	spinlock_unlock(&mm->lock);
-	mm_flush_deferred_areas(mm);
+	release_deferred_areas(released);
 	if(error){
 		if(a->backing)file_unref(a->backing);
 		free(a);
@@ -737,10 +735,10 @@ int mm_map_area(
 	return error;
 }
 
-int unmap_areas_locked(mm_struct*mm,uintn_t start,uintn_t end,vm_area**prepared){
+int unmap_areas_locked(mm_struct*mm,uintn_t start,uintn_t end,vm_area**prepared,vm_area**released){
 	list*l,*n;
 	vm_area*tail;
-	unmap_cache_areas_locked(mm,start,end);
+	unmap_cache_areas_locked(mm,start,end,released);
 	if((l=list_first(mm->areas)))do{
 		n=list_next(l);
 		container_val(a,l,vm_area,node);
@@ -750,7 +748,7 @@ int unmap_areas_locked(mm_struct*mm,uintn_t start,uintn_t end,vm_area**prepared)
 		if(a->start>=start&&a->end<=end){
 			// entirely inside the range, drop it
 			remove_area_locked(mm,a);
-			free_area(mm,a);
+			retire_area_locked(mm,a,released);
 			continue;
 		}
 		if(a->start<start&&a->end>end){
@@ -809,6 +807,7 @@ int unmap_areas_locked(mm_struct*mm,uintn_t start,uintn_t end,vm_area**prepared)
 
 int mm_unmap_area(mm_struct*mm,uintn_t start,size_t len){
 	uintn_t end;
+	vm_area*released=NULL;
 	int r;
 	if(unlikely(!mm||len==0))RET(EINVAL);
 	start=round_down(start,PAGE_SIZE);
@@ -817,16 +816,17 @@ int mm_unmap_area(mm_struct*mm,uintn_t start,size_t len){
 	spinlock_lock(&mm->lock);
 	mm_invalidation range={0};
 	r=mm_notify_begin_locked(mm,&range,start,end,MM_INVALIDATE_UNMAP);
-	if(!r)r=unmap_areas_locked(mm,start,end,NULL);
+	if(!r)r=unmap_areas_locked(mm,start,end,NULL,&released);
 	if(!r)mm->map_generation++;
 	mm_notify_end_locked(&range);
 	spinlock_unlock(&mm->lock);
-	mm_flush_deferred_areas(mm);
+	release_deferred_areas(released);
 	return r;
 }
 
 int mm_revoke_cred_mappings(mm_struct*mm){
 	list*l;
+	vm_area*released=NULL;
 	int r=0;
 	if(unlikely(!mm))RET(EINVAL);
 	spinlock_lock(&mm->lock);
@@ -848,7 +848,7 @@ int mm_revoke_cred_mappings(mm_struct*mm){
 		if(!(anon=alloc_area_locked())){
 			/* No replacement, but the old contents must not stay readable. */
 			if(!(r=mm_notify_begin_locked(mm,&range,start,end,MM_INVALIDATE_UNMAP))){
-				r=unmap_areas_locked(mm,start,end,NULL);
+				r=unmap_areas_locked(mm,start,end,NULL,&released);
 				if(!r)mm->map_generation++;
 				mm_notify_end_locked(&range);
 			}
@@ -859,7 +859,7 @@ int mm_revoke_cred_mappings(mm_struct*mm){
 			free(anon);
 			break;
 		}
-		if(!(r=unmap_areas_locked(mm,start,end,NULL))){
+		if(!(r=unmap_areas_locked(mm,start,end,NULL,&released))){
 			anon->start=start;
 			anon->end=end;
 			anon->prot=prot;
@@ -872,7 +872,7 @@ int mm_revoke_cred_mappings(mm_struct*mm){
 		l=next;
 	}
 	spinlock_unlock(&mm->lock);
-	mm_flush_deferred_areas(mm);
+	release_deferred_areas(released);
 	return r;
 }
 
@@ -904,7 +904,6 @@ int mm_discard_area(mm_struct*mm,uintn_t start,size_t len){
 done:
 	mm_notify_end_locked(&range);
 	spinlock_unlock(&mm->lock);
-	mm_flush_deferred_areas(mm);
 	return r;
 }
 
@@ -1067,6 +1066,7 @@ int mm_mincore_pages(
 
 int mm_unmap_pinned(mm_struct*mm,uintn_t address,size_t size){
 	vm_area*prepared=NULL,*a;
+	vm_area*released=NULL;
 	uintn_t cursor=address,end;
 	int r=0;
 	mm_invalidation range={0};
@@ -1097,11 +1097,11 @@ int mm_unmap_pinned(mm_struct*mm,uintn_t address,size_t size){
 		cursor=MIN(a->end,end);
 	}
 	r=mm_notify_begin_locked(mm,&range,address,end,MM_INVALIDATE_UNMAP);
-	if(!r)r=unmap_areas_locked(mm,address,end,&prepared);
+	if(!r)r=unmap_areas_locked(mm,address,end,&prepared,&released);
 done:
 	mm_notify_end_locked(&range);
 	spinlock_unlock(&mm->lock);
-	mm_flush_deferred_areas(mm);
+	release_deferred_areas(released);
 	free(prepared);
 	return r;
 }

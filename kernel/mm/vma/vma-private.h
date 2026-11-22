@@ -66,7 +66,6 @@ extern vm_area*find_area_locked(mm_struct*mm,uintn_t addr);
 extern int split_area_locked(mm_struct*mm,vm_area*a,uintn_t addr);
 extern void insert_area_locked(mm_struct*mm,vm_area*n);
 extern void remove_area_locked(mm_struct*mm,vm_area*area);
-extern void mm_flush_deferred_areas(mm_struct*mm);
 /* Translation cache regions are single pages in mm->cache_areas, not in the
  * sorted list. The caller grows the table first: inserting never allocates. */
 extern vm_area*find_cache_area_locked(mm_struct*mm,uintn_t address);
@@ -90,9 +89,10 @@ extern void mm_object_put(mm_struct*mm);
 extern int mm_notifier_register_locked(mm_struct*mm,mm_notifier*subscription);
 extern int mm_notify_begin_locked(mm_struct*mm,mm_invalidation*range,uintn_t start,uintn_t end,mm_invalidation_event event);
 extern void mm_notify_end_locked(mm_invalidation*range);
-extern int unmap_areas_locked(mm_struct*mm,uintn_t start,uintn_t end,vm_area**prepared);
+extern int unmap_areas_locked(mm_struct*mm,uintn_t start,uintn_t end,vm_area**prepared,vm_area**released);
 extern void unmap_file_area_locked(mm_struct*mm,vm_area*a,uintn_t start,
 	uintn_t end,bool even_cows);
+extern void release_deferred_areas(vm_area*areas);
 extern uintn_t find_free_area_locked(mm_struct*mm,uintn_t hint,size_t length);
 extern void vma_file_link(mm_struct*mm,vm_area*a);
 extern void vma_file_unlink(vm_area*a);

@@ -24,6 +24,7 @@ target-kernel-tests-mm += $(O)/kernel/tests/mm/range-compaction-selftest.c.o
 target-kernel-tests-mm += $(O)/kernel/tests/mm/user-pages-selftest.c.o
 target-kernel-tests-mm += $(O)/kernel/tests/mm/mm-str-copy-selftest.c.o
 target-kernel-tests-mm += $(O)/kernel/tests/mm/vma-index-selftest.c.o
+target-kernel-tests-mm += $(O)/kernel/tests/mm/kreview-mm-selftest.c.o
 target-kernel-tests-mm += $(O)/kernel/tests/mm/numa-selftest/numa-selftest.c.o
 ifneq ($(filter riscv64 riscv32,$(ARCH)),)
 target-kernel-tests-mm += $(O)/kernel/tests/mm/riscv-trap-selftest.c.o

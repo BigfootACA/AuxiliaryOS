@@ -111,7 +111,6 @@ int mm_protect_area(mm_struct*mm,uintn_t start,size_t len,uint32_t prot){
 finish:
 	mm_notify_end_locked(&range);
 	spinlock_unlock(&mm->lock);
-	mm_flush_deferred_areas(mm);
 	if(unlikely(r!=0))RET(r);
 	/*
 	* Linux reports ENOMEM when the range is not mapped at all. Returning
@@ -168,6 +167,7 @@ uintn_t mm_remap_area(
 	size_t new_len,bool may_move
 ){
 	vm_area*a,*destination=NULL,*prepared=NULL;
+	vm_area*released=NULL;
 	uintn_t addr=0,old_end;
 	mm_invalidation range={0};
 	int error=0;
@@ -184,7 +184,7 @@ uintn_t mm_remap_area(
 	if(new_len<=old_len){
 		if(new_len<old_len){
 			error=mm_notify_begin_locked(mm,&range,old_addr+new_len,old_end,MM_INVALIDATE_UNMAP);
-			if(!error)error=unmap_areas_locked(mm,old_addr+new_len,old_end,NULL);
+			if(!error)error=unmap_areas_locked(mm,old_addr+new_len,old_end,NULL,&released);
 		}
 		if(!error)addr=old_addr;
 		goto done;
@@ -225,12 +225,12 @@ uintn_t mm_remap_area(
 	destination=NULL;
 	error=copy_page_mappings(mm,a,old_addr,addr,old_len);
 	if(error){
-		(void)unmap_areas_locked(mm,addr,addr+new_len,NULL);
+		(void)unmap_areas_locked(mm,addr,addr+new_len,NULL,&released);
 		addr=0;
 		goto done;
 	}
 	for(size_t off=0;off<old_len;off+=PAGE_SIZE)mm_swap_move(mm,old_addr+off,addr+off);
-	error=unmap_areas_locked(mm,old_addr,old_end,&prepared);
+	error=unmap_areas_locked(mm,old_addr,old_end,&prepared,&released);
 	if(error){
 		addr=0;
 		goto done;
@@ -244,7 +244,7 @@ uintn_t mm_remap_area(
 done:
 	mm_notify_end_locked(&range);
 	spinlock_unlock(&mm->lock);
-	mm_flush_deferred_areas(mm);
+	release_deferred_areas(released);
 	free(destination);
 	free(prepared);
 	return addr;

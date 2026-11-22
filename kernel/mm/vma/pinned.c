@@ -137,6 +137,7 @@ int mm_map_pinned_flags(mm_struct*mm,uintn_t address,mm_pinned_region*region,siz
 	list*l;
 	uintn_t end;
 	size_t mapped=0;
+	vm_area*released=NULL;
 	int r=0;
 	mm_invalidation range={0};
 	if(!mm||!region||!size||(address|offset|size)%PAGE_SIZE)return EINVAL;
@@ -157,7 +158,7 @@ int mm_map_pinned_flags(mm_struct*mm,uintn_t address,mm_pinned_region*region,siz
 	spinlock_lock(&mm->lock);
 	if(flags&VM_FIXED){
 		if((r=mm_notify_begin_locked(mm,&range,address,end,MM_INVALIDATE_UNMAP)))goto fail;
-		if((r=unmap_areas_locked(mm,address,end,NULL)))goto fail;
+		if((r=unmap_areas_locked(mm,address,end,NULL,&released)))goto fail;
 	}else if((l=list_first(mm->areas)))do{
 		container_val(other,l,vm_area,node);
 		if(other->start<end&&other->end>address){
@@ -182,13 +183,13 @@ int mm_map_pinned_flags(mm_struct*mm,uintn_t address,mm_pinned_region*region,siz
 	for(size_t off=0;off<size;off+=PAGE_SIZE)arch_flush_tlb_after_map(address+off);
 	mm_notify_end_locked(&range);
 	spinlock_unlock(&mm->lock);
-	mm_flush_deferred_areas(mm);
+	release_deferred_areas(released);
 	return 0;
 fail:
 	for(size_t off=0;off<mapped;off+=PAGE_SIZE)mmu_unmap_virt(mm->root,address+off,PAGE_SIZE);
 	mm_notify_end_locked(&range);
 	spinlock_unlock(&mm->lock);
-	mm_flush_deferred_areas(mm);
+	release_deferred_areas(released);
 	mm_pinned_unref(a->pinned);
 	free(a);
 	return r;
