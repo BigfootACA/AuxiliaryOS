@@ -10,6 +10,8 @@
 #define ALG_SET_OP 3
 #define ALG_SET_AEAD_ASSOCLEN 4
 #define ALG_SET_AEAD_AUTHSIZE 5
+/* AuxiliaryOS selftest hook: inject a selected AF_ALG allocation failure. */
+#define ALG_SET_TEST_FAIL_ALLOC 6
 #define ALG_OP_DECRYPT 0
 #define ALG_OP_ENCRYPT 1
 

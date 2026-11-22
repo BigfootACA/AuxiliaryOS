@@ -132,6 +132,7 @@ VALID_GROUPS="$VALID_GROUPS boot boot-linux window sched socket serial init plai
 VALID_GROUPS="$VALID_GROUPS efi-net efi-nv efi-el1 bluetooth netdevice nettools image"
 VALID_GROUPS="$VALID_GROUPS media"
 VALID_GROUPS="$VALID_GROUPS wallpaper"
+VALID_GROUPS="$VALID_GROUPS crypto"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4 uas"
 VALID_GROUPS="$VALID_GROUPS all-smp4 arm64-register"
@@ -233,6 +234,7 @@ register_case(){
 		image-user) case_group=image;;
 		wallpaperd) case_group=wallpaper;;
 		gui-shell-prefs) case_group=settings;;
+		crypto-user) case_group=crypto;;
 		compress-user|compress-kernel|compress-initramfs) case_group=compress;;
 	esac
 	for group in "${RUN_GROUP_LIST[@]}";do
@@ -302,6 +304,7 @@ group_runs_case(){
 		wallpaperd)group_runs_case wallpaper;;
 		wallpaper-shell)group_runs_case wallpaper;;
 		gui-shell-prefs)group_runs_case settings;;
+		crypto-user)group_runs_case crypto;;
 		compress-user|compress-kernel|compress-initramfs)group_runs_case compress;;
 		anr-ui-progress)group_runs_case anr-ui;;
 		gesture-seat-ownership)group_runs_case gesture;;
@@ -1781,6 +1784,10 @@ run_case "compress-user" 1 yes "loglevel=6 rdinit=/bin/compress-test poweroff_af
 expect_in "compress-user" "$LOGDIR/compress-user.log" \
 	'compress: [1-9][0-9]* checks, 0 failures' \
 	"gzip, zlib and raw deflate encode/decode through the shared API"
+run_case "crypto-user" 1 yes "loglevel=6 rdinit=/bin/crypto-test poweroff_after_test"
+expect_in "crypto-user" "$LOGDIR/crypto-user.log" \
+	'af_alg: [1-9][0-9]* checks, 0 failures' \
+	"userspace AF_ALG regressions run in the full suite"
 run_case "image-user" 1 yes "loglevel=6 rdinit=/bin/image-selftest poweroff_after_test"
 expect_in "image-user" "$LOGDIR/image-user.log" \
 	'image selftest: [1-9][0-9]* passed, 0 failed' \

@@ -27,6 +27,9 @@ typedef struct alg_state{
 	int op,pending_error;
 	crypto_hash*hash;
 	bool final;
+#ifdef CONFIG_SELFTEST
+	unsigned test_fail_alloc;
+#endif
 }alg_state;
 
 typedef struct alg_cmsg_state{
@@ -76,13 +79,32 @@ static bool alg_is_hash(const alg_state*a){
 	return !strcmp(a->type,"hash");
 }
 
+static int alg_size_add(size_t left,size_t right,size_t*out){
+	if(left>SIZE_MAX-right)return EOVERFLOW;
+	*out=left+right;
+	return 0;
+}
+
+static bool alg_fail_alloc(alg_state*a){
+#ifdef CONFIG_SELFTEST
+	if(!a->test_fail_alloc)return false;
+	return --a->test_fail_alloc==0;
+#else
+	(void)a;
+	return false;
+#endif
+}
+
 static int alg_release(socket*s){
 	alg_state*a=s?s->private:NULL;
 	if(!a)return 0;
 	crypto_hash_free(a->hash);
-	crypto_memzero(a->key,a->key_len);free(a->key);
-	crypto_memzero(a->input,a->input_len);free(a->input);
-	crypto_memzero(a->output,a->output_len);free(a->output);
+	if(a->key)crypto_memzero(a->key,a->key_len);
+	free(a->key);
+	if(a->input)crypto_memzero(a->input,a->input_len);
+	free(a->input);
+	if(a->output)crypto_memzero(a->output,a->output_len);
+	free(a->output);
 	crypto_memzero(a,sizeof(*a));free(a);s->private=NULL;
 	return 0;
 }
@@ -135,6 +157,14 @@ static int alg_setsockopt(socket*s,int level,int option,const socket_buffer*v){
 		a->auth_size=size;
 		goto done;
 	}
+#ifdef CONFIG_SELFTEST
+	if(option==ALG_SET_TEST_FAIL_ALLOC){
+		if(!v||v->length!=sizeof(size)){ret=EINVAL;goto done;}
+		if(socket_buffer_read(v,0,&size,sizeof(size))){ret=EFAULT;goto done;}
+		a->test_fail_alloc=size?:1;
+		goto done;
+	}
+#endif
 	if(!v||v->length!=sizeof(size)){ret=EINVAL;goto done;}
 	if(socket_buffer_read(v,0,&size,sizeof(size))){ret=EFAULT;goto done;}
 	if(option==ALG_SET_AEAD_ASSOCLEN){
@@ -166,22 +196,24 @@ static int alg_accept(socket*s,socket*c,int flags,socket_address*peer){
 	memcpy(dst->iv,src->iv,sizeof(dst->iv));
 	dst->iv_len=src->iv_len;
 	dst->op=src->op;
-	dst->final=src->final;
 	c->private=dst;
 	dst->key=NULL;dst->input=NULL;dst->output=NULL;dst->hash=NULL;
 	dst->output_len=dst->output_pos=0;
 	dst->key_len=dst->input_len=0;
 	if(src->key_len){
+		if(alg_fail_alloc(src)){ret=ENOMEM;goto fail;}
 		if(!(dst->key=malloc(src->key_len))){ret=ENOMEM;goto fail;}
 		memcpy(dst->key,src->key,src->key_len);
 		dst->key_len=src->key_len;
 	}
-	if(src->input_len){
+	if(!src->final&&src->input_len){
+		if(alg_fail_alloc(src)){ret=ENOMEM;goto fail;}
 		if(!(dst->input=malloc(src->input_len))){ret=ENOMEM;goto fail;}
 		memcpy(dst->input,src->input,src->input_len);
 		dst->input_len=src->input_len;
 	}
-	if(src->hash){
+	if(!src->final&&src->hash){
+		if(alg_fail_alloc(src)){ret=ENOMEM;goto fail;}
 		dst->hash=crypto_hash_clone(src->hash);
 		if(!dst->hash){ret=ENOMEM;goto fail;}
 	}
@@ -193,10 +225,10 @@ static int alg_accept(socket*s,socket*c,int flags,socket_address*peer){
 	return ret;
 }
 
-static int alg_cmsg(const socket_message*m,alg_state*a){
+static int alg_cmsg(const socket_message*m,alg_state*a,alg_cmsg_state*next){
 	_Alignas(struct cmsghdr) uint8_t control[256];size_t off=0;
-	alg_cmsg_state next={.op=a->op,.assoc_len=a->assoc_len,.iv_len=a->iv_len};
-	memcpy(next.iv,a->iv,sizeof(next.iv));
+	*next=(alg_cmsg_state){.op=a->op,.assoc_len=a->assoc_len,.iv_len=a->iv_len};
+	memcpy(next->iv,a->iv,sizeof(next->iv));
 	if(m->control_length>sizeof(control))return EMSGSIZE;
 	if(socket_buffer_read(&m->control,0,control,m->control_length))return EFAULT;
 	while(off+sizeof(struct cmsghdr)<=m->control_length){
@@ -207,23 +239,21 @@ static int alg_cmsg(const socket_message*m,alg_state*a){
 		if(n>remaining)return EINVAL;
 		if(h->cmsg_level==SOL_ALG&&h->cmsg_type==ALG_SET_OP){
 			if(h->cmsg_len<CMSG_LEN(sizeof(uint32_t)))return EINVAL;
-			memcpy(&next.op,CMSG_DATA(h),sizeof(uint32_t));
-			if(next.op!=ALG_OP_ENCRYPT&&next.op!=ALG_OP_DECRYPT)return EINVAL;
+			memcpy(&next->op,CMSG_DATA(h),sizeof(uint32_t));
+			if(next->op!=ALG_OP_ENCRYPT&&next->op!=ALG_OP_DECRYPT)return EINVAL;
 		}else if(h->cmsg_level==SOL_ALG&&h->cmsg_type==ALG_SET_IV){
 			struct af_alg_iv*iv;
 			if(h->cmsg_len<CMSG_LEN(sizeof(uint32_t)))return EINVAL;
 			iv=(void*)CMSG_DATA(h);
-			if(iv->ivlen>sizeof(next.iv)||CMSG_LEN(sizeof(uint32_t)+iv->ivlen)>h->cmsg_len)return EINVAL;
-			next.iv_len=iv->ivlen;memcpy(next.iv,iv->iv,iv->ivlen);
+			if(iv->ivlen>sizeof(next->iv)||CMSG_LEN(sizeof(uint32_t)+iv->ivlen)>h->cmsg_len)return EINVAL;
+			next->iv_len=iv->ivlen;memcpy(next->iv,iv->iv,iv->ivlen);
 		}else if(h->cmsg_level==SOL_ALG&&h->cmsg_type==ALG_SET_AEAD_ASSOCLEN){
 			if(strcmp(a->type,"aead")||h->cmsg_len!=CMSG_LEN(sizeof(uint32_t)))return EINVAL;
-			memcpy(&next.assoc_len,CMSG_DATA(h),sizeof(next.assoc_len));
-			if(next.assoc_len>ALG_MAX_INPUT)return E2BIG;
+			memcpy(&next->assoc_len,CMSG_DATA(h),sizeof(next->assoc_len));
+			if(next->assoc_len>ALG_MAX_INPUT)return E2BIG;
 		}else return EINVAL;
 		off+=n;
 	}
-	a->op=next.op;a->assoc_len=next.assoc_len;a->iv_len=next.iv_len;
-	memcpy(a->iv,next.iv,sizeof(a->iv));
 	return 0;
 }
 
@@ -272,19 +302,21 @@ static int alg_hash_send(alg_state*a,const uint8_t*data,size_t length,bool more)
 }
 
 static int alg_kw_send(alg_state*a,const uint8_t*data,size_t length){
-	uint8_t*work;
+	uint8_t*work;size_t work_len,request_output_len;
 	if(a->output)return EBUSY;
 	if(length<16||length%8||a->iv_len!=8)return EINVAL;
-	if(!(work=malloc(length+8)))return ENOMEM;
+	if(alg_size_add(length,8,&work_len))return EOVERFLOW;
+	request_output_len=a->op==ALG_OP_ENCRYPT?work_len:length;
+	if(!(work=malloc(work_len)))return ENOMEM;
 	if(!(a->output=malloc(length))){free(work);return ENOMEM;}
 	bool encrypt=a->op==ALG_OP_ENCRYPT;
 	if(!encrypt){memcpy(work,a->iv,8);memcpy(work+8,data,length);}
 	crypto_request r={.algorithm=CRYPTO_ALGORITHM_AES_KW,.encrypt=encrypt,.key=a->key,.key_length=a->key_len,
-		.src=encrypt?data:work,.dst=encrypt?work:a->output,.length=encrypt?length:length+8,
-		.output_length=encrypt?length+8:length};
+		.src=encrypt?data:work,.dst=encrypt?work:a->output,.length=encrypt?length:work_len,
+		.output_length=request_output_len};
 	int ret=crypto_submit(&r);
 	if(!ret&&encrypt){memcpy(a->iv,work,8);memcpy(a->output,work+8,length);}
-	crypto_memzero(work,length+8);free(work);
+	crypto_memzero(work,work_len);free(work);
 	if(ret){crypto_memzero(a->output,length);free(a->output);a->output=NULL;}
 	else a->output_len=length;
 	return ret;
@@ -306,22 +338,13 @@ static int alg_cipher_send(alg_state*a,const uint8_t*data,size_t length){
 		r.associated_data=data;r.associated_data_length=aad_len;
 		input=(uint8_t*)data+a->assoc_len;in_len-=a->assoc_len;
 	}
-	if(a->algorithm==CRYPTO_ALGORITHM_AES_KW){
-		if(a->op==ALG_OP_DECRYPT&&length<24)return EINVAL;
-		if(a->op==ALG_OP_ENCRYPT){
-			if(length>SIZE_MAX-8)return EOVERFLOW;
-			a->output_len=length+8;
-		}else a->output_len=length-8;
-	}else if(aead){
-		if(aad_len>SIZE_MAX-in_len)return EOVERFLOW;
-		output_len=aad_len+in_len;
-		if(a->op==ALG_OP_ENCRYPT){
-			if(output_len>SIZE_MAX-tag_len)return EOVERFLOW;
-			output_len+=tag_len;
-		}
-		a->output_len=output_len;
-	}else a->output_len=in_len;
-	if(!(a->output=malloc(a->output_len?:1)))return ENOMEM;
+	if(aead){
+		if(alg_size_add(aad_len,in_len,&output_len))return EOVERFLOW;
+		if(a->op==ALG_OP_ENCRYPT&&alg_size_add(output_len,tag_len,&output_len))return EOVERFLOW;
+	}else output_len=in_len;
+	if(alg_fail_alloc(a))return ENOMEM;
+	if(!(a->output=malloc(output_len?:1)))return ENOMEM;
+	a->output_len=output_len;
 	if(aad_len)memcpy(a->output,data,aad_len);
 	uint8_t tag[16];
 	r=(crypto_request){.algorithm=a->algorithm,.encrypt=a->op==ALG_OP_ENCRYPT,.key=a->key,
@@ -339,10 +362,14 @@ static int alg_cipher_send(alg_state*a,const uint8_t*data,size_t length){
 }
 
 static int alg_sendmsg(socket*s,socket_message*m,size_t*sent){
-	alg_state*a=s?s->private:NULL;uint8_t*in=NULL;size_t n=m?m->length:0;int ret;
+	alg_state*a=s?s->private:NULL;alg_cmsg_state cmsg;uint8_t*in=NULL;size_t n=m?m->length:0;int ret;
 	if(!a||!m)return EINVAL;
 	if((ret=mutex_lock_uninterruptible(&a->lock)))return ret;
-	if((ret=alg_cmsg(m,a)))goto done;
+	if((ret=alg_cmsg(m,a,&cmsg)))goto done;
+	if(a->output&&!alg_is_hash(a)){ret=EBUSY;goto done;}
+	if(a->pending_error){ret=EINVAL;goto done;}
+	a->op=cmsg.op;a->assoc_len=cmsg.assoc_len;a->iv_len=cmsg.iv_len;
+	memcpy(a->iv,cmsg.iv,sizeof(a->iv));
 	if(!n&&!a->input_len&&!strcmp(a->type,"skcipher")){if(sent)*sent=0;goto done;}
 	if(n>ALG_MAX_INPUT){ret=E2BIG;goto done;}
 	if(n&&!(in=malloc(n))){ret=ENOMEM;goto done;}

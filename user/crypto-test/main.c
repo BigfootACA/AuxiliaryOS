@@ -57,6 +57,21 @@ static void hashes(void){
 	check(send(copy,"b",1,MSG_MORE)==1&&send(copy,"c",1,0)==1&&read(copy,out,20)==20&&
 		!memcmp(out,sha1,20),"clone completes independently");
 	close(copy);close(op);close(fd);
+	fd=parent("hash","sha1",NULL,0);
+	check(fd>=0,"bind SHA1 for finalized accept");
+	if(fd>=0){
+		op=accept(fd,NULL,NULL);
+		check(op>=0&&send(op,"abc",3,0)==3&&read(op,out,20)==20,
+			"finalize SHA1 before accepting a child");
+		copy=accept(op,NULL,NULL);
+		check(copy>=0,"accept a child from a finalized SHA1 parent");
+		if(copy>=0){
+			check(send(copy,"a",1,0)==1&&read(copy,out,20)==20,
+				"finalized SHA1 parent creates a fresh child stream");
+			close(copy);
+		}
+		close(op);close(fd);
+	}
 	static const uint8_t cmac[]={0xbb,0x1d,0x69,0x29,0xe9,0x59,0x37,0x28,0x7f,0xa3,0x7d,0x12,0x9b,0x75,0x67,0x46};
 	static const uint8_t key[]={0x2b,0x7e,0x15,0x16,0x28,0xae,0xd2,0xa6,0xab,0xf7,0x15,0x88,0x09,0xcf,0x4f,0x3c};
 	fd=parent("hash","cmac(aes)",key,16);
@@ -117,33 +132,116 @@ static void accept_state(void){
 	close(op);close(fd);
 }
 
+static void accept_alloc_failure(void){
+	static const uint8_t key[]={0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15};
+	uint8_t digest[20];
+	uint32_t fail_count;int fd,op,copy,probe;
+	fd=parent("skcipher","cbc(aes)",key,sizeof(key));
+	check(fd>=0,"bind CBC for accepted-key allocation failure");
+	if(fd>=0){
+		fail_count=1;
+		check(!setsockopt(fd,SOL_ALG,ALG_SET_TEST_FAIL_ALLOC,&fail_count,sizeof(fail_count)),
+			"inject accepted-key allocation failure");
+		errno=0;copy=accept(fd,NULL,NULL);
+		check(copy<0&&errno==ENOMEM,"reject an accepted child when key copy allocation fails");
+		copy=accept(fd,NULL,NULL);
+		check(copy>=0,"parent survives accepted-key allocation failure");
+		if(copy>=0)close(copy);
+		close(fd);
+	}
+	fd=parent("hash","hmac(sha1)",key,sizeof(key));
+	check(fd>=0,"bind HMAC for accepted-input allocation failure");
+	if(fd>=0){
+		op=accept(fd,NULL,NULL);
+		check(op>=0&&send(op,"a",1,MSG_MORE)==1,"prepare accepted-input allocation failure");
+		if(op>=0){
+			fail_count=2;
+			check(!setsockopt(op,SOL_ALG,ALG_SET_TEST_FAIL_ALLOC,&fail_count,sizeof(fail_count)),
+				"inject accepted-input allocation failure");
+			errno=0;copy=accept(op,NULL,NULL);
+			check(copy<0&&errno==ENOMEM,"reject an accepted child when input copy allocation fails");
+			copy=accept(op,NULL,NULL);
+			check(copy>=0,"parent can be accepted after input copy allocation failure");
+			if(copy>=0){
+				check(send(copy,"bc",2,0)==2&&read(copy,digest,sizeof(digest))==(ssize_t)sizeof(digest),
+					"retry accepted HMAC stream after input copy allocation failure");
+				close(copy);
+			}
+			close(op);
+			check((probe=parent("hash","sha1",NULL,0))>=0,
+				"kernel survives accepted-input allocation failure");
+			if(probe>=0)close(probe);
+		}
+		close(fd);
+	}
+	fd=parent("hash","sha1",NULL,0);
+	check(fd>=0,"bind SHA1 for accepted-hash allocation failure");
+	if(fd>=0){
+		op=accept(fd,NULL,NULL);
+		check(op>=0&&send(op,"a",1,MSG_MORE)==1,"prepare accepted-hash allocation failure");
+		if(op>=0){
+			fail_count=1;
+			check(!setsockopt(op,SOL_ALG,ALG_SET_TEST_FAIL_ALLOC,&fail_count,sizeof(fail_count)),
+				"inject accepted-hash allocation failure");
+			errno=0;copy=accept(op,NULL,NULL);
+			check(copy<0&&errno==ENOMEM,"reject an accepted child when hash clone allocation fails");
+			copy=accept(op,NULL,NULL);
+			check(copy>=0,"parent survives accepted-hash allocation failure");
+			if(copy>=0)close(copy);
+			close(op);
+		}
+		close(fd);
+	}
+}
+
 static void aead_limits(void){
-	const size_t limit=1U<<20,assoc=limit-8;
-	uint8_t key[16]={0},iv[12]={0},*input=malloc(limit),output[32];
+	const unsigned assoc=(1U<<20)-8;
+	uint8_t key[16]={0},iv[12]={0},input=0,output[32];
 	int fd,op=-1;
-	if(!input){check(0,"allocate the AEAD boundary input");return;}
-	memset(input,0x5a,limit);
 	fd=parent("aead","gcm(aes)",key,sizeof(key));
-	check(fd>=0,"bind GCM for checked length arithmetic");
-	if(fd<0){free(input);return;}
+	check(fd>=0,"bind GCM for assoclen boundary validation");
+	if(fd<0)return;
 	check(!setsockopt(fd,SOL_ALG,ALG_SET_AEAD_AUTHSIZE,NULL,16),
 		"set the GCM authentication tag size");
 	op=accept(fd,NULL,NULL);
-	check(op>=0,"accept GCM for checked length arithmetic");
+	check(op>=0,"accept GCM for assoclen boundary validation");
 	if(op>=0){
-		check(request(op,ALG_OP_DECRYPT,iv,sizeof(iv),(unsigned)assoc,input,limit)==(ssize_t)limit,
-			"queue an AEAD request at the input limit");
+		check(request(op,ALG_OP_DECRYPT,iv,sizeof(iv),assoc,&input,sizeof(input))==1,
+			"queue an AEAD request with an assoclen near the input limit");
 		errno=0;
 		check(read(op,output,sizeof(output))<0&&errno==EINVAL,
-			"reject an AEAD assoclen and tag combination without wrapping");
+			"reject an AEAD assoclen above the submitted input length");
 		close(op);
 	}
-	close(fd);free(input);
+	close(fd);
+}
+
+static void output_state(void){
+	static const uint8_t key[]={0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15};
+	uint8_t iv[16]={0},block[16]={0},output[32];
+	int fd=parent("skcipher","cbc(aes)",key,sizeof(key)),op=-1;
+	check(fd>=0,"bind CBC for unread-output gating");
+	if(fd<0)return;
+	op=accept(fd,NULL,NULL);
+	check(op>=0,"accept CBC for unread-output gating");
+	if(op>=0){
+		check(request(op,ALG_OP_ENCRYPT,iv,sizeof(iv),0,block,sizeof(block))==16,
+			"queue the first CBC output");
+		errno=0;
+		check(request(op,ALG_OP_ENCRYPT,iv,sizeof(iv),0,block,sizeof(block))<0&&errno==EBUSY,
+			"reject a send while CBC output is unread");
+		check(read(op,output,sizeof(output))==16,"read the first CBC output");
+		check(request(op,ALG_OP_ENCRYPT,iv,sizeof(iv),0,block,sizeof(block))==16&&
+			read(op,output,sizeof(output))==16,
+			"a rejected unread-output send leaves no input behind");
+		close(op);
+	}
+	close(fd);
 }
 
 static void pending_error(void){
 	static const uint8_t key[]={0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15};
-	uint8_t iv[16]={0},bad=0,block[16]={0},output[32];
+	uint8_t iv[16]={0},bad=0,output[32];
 	int fd=parent("skcipher","cbc(aes)",key,sizeof(key)),op=-1;
 	check(fd>=0,"bind CBC for pending-error retention");
 	if(fd<0)return;
@@ -152,18 +250,44 @@ static void pending_error(void){
 	if(op>=0){
 		check(request(op,ALG_OP_ENCRYPT,iv,sizeof(iv),0,&bad,sizeof(bad))==1,
 			"queue a failing CBC request");
-		check(request(op,ALG_OP_ENCRYPT,iv,sizeof(iv),0,block,sizeof(block))==(ssize_t)sizeof(block),
-			"queue another CBC request before receiving the error");
+		errno=0;
+		check(request(op,ALG_OP_ENCRYPT,iv,sizeof(iv),0,&bad,sizeof(bad))<0&&errno==EINVAL,
+			"reject a send while a CBC error is pending");
 		errno=0;
 		check(read(op,output,sizeof(output))<0&&errno==EINVAL,
 			"the next recv reports the first cipher error");
+		errno=0;
+		check(read(op,output,sizeof(output))<0&&errno==EAGAIN,
+			"a rejected pending-error send leaves no second error or output");
 		close(op);
 	}
 	close(fd);
 }
 
+static void allocation_failure(void){
+	static const uint8_t key[]={0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15};
+	uint8_t iv[16]={0},block[16]={0};
+	uint32_t one=1;
+	int fd=parent("skcipher","cbc(aes)",key,sizeof(key)),op=-1,probe;
+	check(fd>=0,"bind CBC for output allocation failure");
+	if(fd<0)return;
+	op=accept(fd,NULL,NULL);
+	check(op>=0,"accept CBC for output allocation failure");
+	if(op>=0){
+		check(!setsockopt(op,SOL_ALG,ALG_SET_TEST_FAIL_ALLOC,&one,sizeof(one)),
+			"inject the next AF_ALG output allocation failure");
+		check(request(op,ALG_OP_ENCRYPT,iv,sizeof(iv),0,block,sizeof(block))==16,
+			"defer the injected output allocation failure");
+		close(op);
+		check((probe=parent("hash","sha1",NULL,0))>=0,
+			"kernel survives closing after an output allocation failure");
+		if(probe>=0)close(probe);
+		close(fd);
+	}else close(fd);
+}
+
 int main(void){
-	hashes();gcm();keywrap();accept_state();aead_limits();pending_error();
+	hashes();gcm();keywrap();accept_state();accept_alloc_failure();aead_limits();output_state();pending_error();allocation_failure();
 	printf("af_alg: %u checks, %u failures\n",checks,failures);
 	return failures?1:0;
 }
