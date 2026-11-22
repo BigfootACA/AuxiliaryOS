@@ -21,6 +21,7 @@ static int fs_self_test(void){
 #endif
 	test_mount();
 	test_cross_mount_failure();
+	test_mount_reference_accounting();
 	test_umount_detach_race();
 	test_bind_isolation();
 	test_chroot_bind_alias_parent();

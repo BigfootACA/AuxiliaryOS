@@ -66,6 +66,7 @@ void file_unref(file*f){
 	filesystem*fs;
 	file*alias;
 	struct mount_entry*mount;
+	bool borrowed_fs;
 	fs_driver*drv;
 	spinlock_lock(&fs_lock);
 	if(WARN_ON(f->refcnt<=0)){
@@ -92,12 +93,13 @@ void file_unref(file*f){
 	parent=f->parent,fs=f->fs;
 	alias=f->alias_of;
 	mount=f->mount;
+	borrowed_fs=alias&&fs==alias->fs;
 	f->parent=NULL,f->fs=NULL,f->alias_of=NULL;
 	f->userdata=NULL,f->private=NULL,f->ops=NULL;
 	mm_mem_free(f);
 	file_mount_put(mount);
 	if(alias)file_unref(alias);
-	if(fs)filesystem_unref(fs);
+	if(fs&&!borrowed_fs)filesystem_unref(fs);
 	if(parent)file_unref(parent);
 }
 
@@ -144,7 +146,8 @@ file*file_new_alias(file*source,file*parent,const char*name){
 	if(unlikely(!(f=file_new())))return NULL;
 	f->alias_of=file_ref(source);
 	f->parent=file_ref(parent);
-	f->fs=source->fs?filesystem_ref(source->fs):NULL;
+	/* alias_of keeps the source and its owned filesystem reference alive */
+	f->fs=source->fs;
 	f->userdata=source->userdata;
 	f->type=source->type;
 	f->mode=source->mode;

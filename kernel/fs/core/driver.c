@@ -724,13 +724,30 @@ bool filesystem_has_mount_below(file*fo){
  * freshly resolved alias, and the unmount path optionally holds one private
  * reference while it calls into the driver without the mount lock held.
  */
-static bool mount_has_external_refs_locked(
-	mount_entry*entry,file*at,bool temporary
+static size_t mount_fs_entry_refs_locked(
+	mnt_namespace**namespaces,size_t count,filesystem*fs
 ){
-	int expected=1;
+	size_t refs=0;
+	for(size_t index=0;index<count;index++){
+		mnt_namespace*ns=namespaces[index];
+		list*l;
+		if(ns&&(l=list_first(ns->mounts)))do{
+			container_val(item,l,mount_entry,list);
+			if(item->fs==fs)refs++;
+		}while((l=list_next(l)));
+	}
+	return refs;
+}
+
+static bool mount_has_external_refs_locked(
+	mount_entry*entry,file*at,bool temporary,
+	mnt_namespace**namespaces,size_t namespace_count
+){
+	size_t expected;
 	bool busy;
 	filesystem*fs=entry?entry->fs:NULL;
 	if(unlikely(!fs))return true;
+	expected=mount_fs_entry_refs_locked(namespaces,namespace_count,fs);
 	if(fs->mount)expected++;
 	if(at&&at!=fs->mount&&at->fs==fs)expected++;
 	if(temporary)expected++;
@@ -1516,6 +1533,8 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root){
 	mount_entry*e;
 	filesystem*fs;
 	file*alias=NULL;
+	mnt_namespace**namespaces=NULL;
+	size_t namespace_count=0;
 	uint64_t id;
 	int r;
 	if(unlikely(!ns||!at))RET(EINVAL);
@@ -1534,6 +1553,7 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root){
 		r=EBUSY;
 		goto done;
 	}
+	if((r=mnt_ns_snapshot(&namespaces,&namespace_count))!=0)goto done;
 	spinlock_lock(&mount_lock);
 	if(unlikely(!(e=mount_lookup_locked(ns,path)))||e->mounting||e->unmounting){
 		spinlock_unlock(&mount_lock);
@@ -1542,7 +1562,8 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root){
 	}
 	/* A parent cannot disappear while mounts below it remain reachable. */
 	if(unlikely(mount_has_descendant_locked(ns,e)||
-		(!e->alias&&mount_has_external_refs_locked(e,at,false)))){
+		(!e->alias&&mount_has_external_refs_locked(
+			e,at,false,namespaces,namespace_count)))){
 		spinlock_unlock(&mount_lock);
 		r=EBUSY;
 		goto done;
@@ -1571,7 +1592,8 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root){
 	}
 	/* Opens may have raced with writeback; child insertion is rechecked too. */
 	if(unlikely(mount_has_descendant_locked(ns,e)||
-		(!e->alias&&mount_has_external_refs_locked(e,at,true)))){
+		(!e->alias&&mount_has_external_refs_locked(
+			e,at,true,namespaces,namespace_count)))){
 		e->unmounting=false;
 		spinlock_unlock(&mount_lock);
 		filesystem_unref(fs);
@@ -1601,6 +1623,11 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root){
 	notify_mount_change();
 	r=0;
 done:
+	if(namespaces){
+		for(size_t index=0;index<namespace_count;index++)
+			ns_put(&namespaces[index]->ns);
+		free(namespaces);
+	}
 	filesystem_mount_path_end();
 	return r;
 }

@@ -611,6 +611,79 @@ void test_cross_mount_failure(void){
 	file_unref(at);
 }
 
+void test_mount_reference_accounting(void){
+	file*base=NULL,*a=NULL,*b=NULL,*c=NULL,*clone=NULL;
+	nsproxy*base_ns=NULL,*other_proxy=NULL;
+	mnt_namespace*other_ns=NULL;
+	task*tsk=task_current();
+	bool base_mounted=false,a_mounted=false,b_mounted=false,c_mounted=false;
+	int r;
+	if(file_open(NULL,&base,"/usr/lib",FILE_READ)!=0||
+		filesystem_mount(base,"tmpfs","mount-refs",NULL,NULL)!=0){
+		check(false,"mount refs: prepare a writable parent");
+		goto done;
+	}
+	base_mounted=true;
+	if(file_create(base,&a,"ref-a",FILE_DIR|FILE_READ,0755)!=0||
+		file_create(base,&b,"ref-b",FILE_DIR|FILE_READ,0755)!=0||
+		file_create(base,&c,"ref-c",FILE_DIR|FILE_READ,0755)!=0){
+		check(false,"mount refs: create sibling mount points");
+		goto done;
+	}
+	if(filesystem_mount(a,"tmpfs","ref-a",NULL,NULL)!=0){
+		check(false,"mount refs: mount the bind source");
+		goto done;
+	}
+	a_mounted=true;
+	if(filesystem_bind(a,b,false)!=0){
+		check(false,"mount refs: bind a sibling alias");
+		goto done;
+	}
+	b_mounted=true;
+	r=filesystem_umount(a);
+	check(r==0,"a bind alias does not make its source appear busy");
+	if(r==0)a_mounted=false;
+	if(b_mounted){
+		if(filesystem_umount2(b,MNT_DETACH)==0)b_mounted=false;
+		else check(false,"mount refs: detach the bind alias");
+	}
+	if(a_mounted){
+		if(filesystem_umount2(a,MNT_DETACH)==0)a_mounted=false;
+		else check(false,"mount refs: detach the pinned bind source");
+	}
+	if(filesystem_mount(c,"tmpfs","ref-c",NULL,NULL)!=0){
+		check(false,"mount refs: mount the namespace fixture");
+		goto done;
+	}
+	c_mounted=true;
+	base_ns=task_nsproxy_get(tsk);
+	if(base_ns&&nsproxy_clone(base_ns,CLONE_NEWNS,&other_proxy)==0&&
+		task_nsproxy_install(tsk,other_proxy)==0){
+		other_proxy=NULL;
+		other_ns=mnt_ns_current();
+		if(other_ns&&file_open(NULL,&clone,"/usr/lib/ref-c",FILE_PATH)==0){
+			r=filesystem_umount(clone);
+			check(r==0,"an inherited mount entry does not make a namespace copy busy");
+			file_unref(clone),clone=NULL;
+		}else check(false,"mount refs: resolve the inherited mount");
+		if(task_nsproxy_install(tsk,base_ns)==0)base_ns=NULL;
+	}else check(false,"mount refs: clone the mount namespace");
+done:
+	if(base_ns&&task_nsproxy_install(tsk,base_ns)==0)base_ns=NULL;
+	if(c_mounted)check(filesystem_umount(c)==0,"mount refs: unmount the namespace fixture");
+	if(a_mounted)filesystem_umount2(a,MNT_DETACH);
+	if(b_mounted)filesystem_umount2(b,MNT_DETACH);
+	if(clone)file_unref(clone);
+	if(c)file_unref(c);
+	if(b)file_unref(b);
+	if(a)file_unref(a);
+	if(base_mounted)check(filesystem_umount(base)==0,"mount refs: unmount the writable parent");
+	if(base)file_unref(base);
+	if(other_ns)ns_put(&other_ns->ns);
+	if(other_proxy)nsproxy_put(other_proxy);
+	if(base_ns)nsproxy_put(base_ns);
+}
+
 static int umount_detach_mount_task(void*arg){
 	umount_detach_case*test=arg;
 	test->result=filesystem_mount_ex(test->mountpoint,
