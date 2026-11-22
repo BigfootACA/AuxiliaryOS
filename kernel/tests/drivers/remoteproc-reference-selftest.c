@@ -57,10 +57,19 @@ static const remoteproc_ops ops={
 	.load=load,.start=start_test_firmware,.stop=stop_test_firmware,
 };
 
+struct firmware_errors{
+	unsigned missing;
+	unsigned generic;
+};
+
 static bool capture_firmware_error(log_level level,const char*text,size_t len,void*data){
-	bool*seen=data;
-	static const char diagnostic[]="remoteproc remoteproc-reference-test missing firmware unused.mdt:";
-	if(level==LOG_ERROR&&memmem(text,len,diagnostic,sizeof(diagnostic)-1U))*seen=true;
+	struct firmware_errors*errors=data;
+	static const char diagnostic[]="missing firmware unused.mdt:";
+	static const char generic[]="failed to boot remote processor";
+	if(level==LOG_ERROR&&memmem(text,len,diagnostic,sizeof(diagnostic)-1U))
+		errors->missing++;
+	if(level==LOG_ERROR&&memmem(text,len,generic,sizeof(generic)-1U))
+		errors->generic++;
 	return true;
 }
 
@@ -274,7 +283,7 @@ static int remoteproc_reference_selftest(void){
 	remoteproc rproc,*first=NULL,*second=NULL;
 	uint64_t value[64];
 	size_t length=0;
-	bool firmware_error=false;
+	struct firmware_errors firmware_errors={0};
 	log_backend*backend=NULL;
 	unsigned passed=0,failed=0;
 	int error=0;
@@ -361,12 +370,13 @@ static int remoteproc_reference_selftest(void){
 	#endif
 	check(bus_text("State","offline"),"ipcbus reports the offline state");
 	backend=log_register_flush_cb_no_replay(
-		"remoteproc-firmware-error",LOG_ERROR,capture_firmware_error,&firmware_error);
+		"remoteproc-firmware-error",LOG_ERROR,capture_firmware_error,&firmware_errors);
 	check(backend!=NULL,"capture the missing firmware diagnostic");
 	error=backend?remoteproc_boot(&rproc):EIO;
 	if(backend)log_unregister_flush_cb(backend),backend=NULL;
 	check(error==ENOENT,"a missing firmware is not silently accepted");
-	check(firmware_error,"the missing firmware error names the requested image");
+	check(firmware_errors.missing==1&&firmware_errors.generic==0,
+	      "report one explicit firmware failure without a generic duplicate");
 	check(remoteproc_sysfs_text(&rproc,"state","offline\n"),
 	      "a missing firmware keeps the Linux offline state view");
 	check(bus_text("State","failed"),"ipcbus reports the failed state");
@@ -420,6 +430,32 @@ static int remoteproc_reference_selftest(void){
 	}
 	check(!remoteproc_remove_subdev(&rproc,&test_subdev),
 		"remove the stopped subdevice before unregister");
+	{
+		device auto_dev={0};
+		remoteproc auto_rproc;
+		log_backend*auto_backend;
+		int auto_error;
+		test_firmware_available=false;
+		firmware_errors=(struct firmware_errors){0};
+		auto_backend=log_register_flush_cb_no_replay(
+			"remoteproc-autoboot-firmware-error",LOG_ERROR,
+			capture_firmware_error,&firmware_errors);
+		auto_error=remoteproc_init(&auto_rproc,&auto_dev,
+			"remoteproc-autoboot-reference",&ops,"unused.mdt",NULL,true);
+		if(!auto_error)auto_error=remoteproc_register(&auto_rproc);
+		check(!auto_error,"register an autoboot processor");
+		if(!auto_error){
+			check(!wait_for_completion(&auto_rproc.autoboot_done),
+				"wait for the autoboot failure");
+			check(remoteproc_get_state(&auto_rproc)==REMOTEPROC_FAILED,
+				"autoboot keeps a missing-firmware processor failed");
+			check(firmware_errors.missing==1&&firmware_errors.generic==0,
+				"autoboot does not duplicate the firmware failure");
+			check(!remoteproc_unregister(&auto_rproc),
+				"remove the failed autoboot processor");
+		}
+		if(auto_backend)log_unregister_flush_cb(auto_backend);
+	}
 	first=remoteproc_get_by_device(&dev),second=remoteproc_get_by_device(&dev);
 	check(first==&rproc&&second==&rproc&&rproc.users==2U,"hold two independent processor references");
 	check(remoteproc_unregister(&rproc)==EBUSY&&rproc.registered,

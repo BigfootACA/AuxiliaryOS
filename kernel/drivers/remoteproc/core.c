@@ -821,7 +821,7 @@ static int remoteproc_autoboot(void*argument){
 			"remote processor %s firmware unavailable after storage probe",
 			rproc->name
 		);
-	} else
+	} else if(remoteproc_get_state(rproc)!=REMOTEPROC_FAILED)
 		dev_error(rproc->dev, "failed to boot remote processor %s: %s",
 			  rproc->name, strerror(r));
 	/* The last use of rproc: unregister may release it once this is complete. */
