@@ -147,6 +147,7 @@ VALID_GROUPS="$VALID_GROUPS multiuser"
 VALID_GROUPS="$VALID_GROUPS vmmgrd"
 VALID_GROUPS="$VALID_GROUPS gesture"
 VALID_GROUPS="$VALID_GROUPS gesture2"
+VALID_GROUPS="$VALID_GROUPS fd-flags"
 
 validate_group_registry(){
 	local name base group found
@@ -1703,6 +1704,11 @@ run_case "gesture2" 1 yes \
 expect_in "gesture2" "$LOGDIR/gesture2.log" \
 	'window-manager selftest: all checks passed' \
 	'full-screen navigation gestures pass positive and negative cases'
+
+run_case "fd-flags" 2 yes "loglevel=6 driver_selftest=fd-flags-race kernel_only_test"
+expect_in "fd-flags" "$LOGDIR/fd-flags.log" \
+	'descriptor flags race: 16 checks, 0 failures' \
+	'close and dup2 cannot race descriptor flags lookup'
 
 run_case "panic-before-timer" 1 yes "loglevel=6 driver_selftest=panic-reboot kernel_only_test"
 expect_in "panic-before-timer" "$LOGDIR/panic-before-timer.log" \

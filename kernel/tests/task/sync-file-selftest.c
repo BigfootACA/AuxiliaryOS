@@ -121,7 +121,9 @@ static int sync_file_selftest(void){
 	joined=merge.fence;
 	check(!r&&(merged=fd_get(joined)),"MERGE publishes a descriptor");
 	if(!merged)goto out;
-	check(fd_get_entry(joined)->flags&FD_CLOEXEC,"merged descriptor is CLOEXEC");
+	uint32_t merged_flags=0;
+	check(!fd_get_flags(joined,&merged_flags)&&
+		merged_flags&FD_CLOEXEC,"merged descriptor is CLOEXEC");
 	merge=(struct sync_merge_data){.fd2=joined};
 	mm_copy_to_user(mm,user,&merge,sizeof(merge));
 	int dedup_result=file_ioctl(merged,SYNC_IOC_MERGE,user,mm,&result);

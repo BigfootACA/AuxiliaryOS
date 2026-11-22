@@ -111,8 +111,12 @@ extern int fd_snapshot_get(int fd,struct fd_snapshot*out);
 extern int fd_snapshot_set_dir_pos(struct fd_snapshot*snapshot,size_t dir_pos);
 extern void fd_snapshot_put(struct fd_snapshot*snapshot);
 
-// kernel/task/fd.c: the slot itself, for the few callers that need its flags
-extern fd_entry*fd_get_entry(int fd);
+/* Read or update descriptor flags while holding the table lock. */
+extern int fd_get_flags(int fd,uint32_t*flags);
+extern int fd_update_flags(int fd,uint32_t clear,uint32_t set);
+#ifdef CONFIG_SELFTEST
+extern void fd_flags_test_set_hook(void(*hook)(int fd));
+#endif
 extern int fd_dir_pos_set(int fd,struct file*expected,size_t pos);
 
 /*

@@ -39,6 +39,14 @@ static void fd_entry_changed(fd_entry*entry){
 	if(++entry->generation==0)entry->generation=1;
 }
 
+#ifdef CONFIG_SELFTEST
+static void(*fd_flags_test_hook)(int fd);
+
+void fd_flags_test_set_hook(void(*hook)(int fd)){
+	fd_flags_test_hook=hook;
+}
+#endif
+
 fd_table*fdtable_new(void){
 	fd_table*t;
 	if(unlikely(!(t=zalloc(sizeof(fd_table)))))EPRET(ENOMEM);
@@ -255,12 +263,38 @@ void fd_snapshot_put(struct fd_snapshot*snapshot){
 	memzero(snapshot,sizeof(*snapshot));
 }
 
-fd_entry*fd_get_entry(int fd){
+int fd_get_flags(int fd,uint32_t*flags){
 	fd_table*t;
-	if(unlikely(fd<0||fd>=FD_MAX))EPRET(EBADF);
-	if(unlikely(!(t=current_files())))EPRET(EBADF);
-	if(unlikely(!t->fds[fd].f))EPRET(EBADF);
-	return &t->fds[fd];
+	if(unlikely(!flags||fd<0||fd>=FD_MAX))RET(EBADF);
+	if(unlikely(!(t=current_files())))RET(EBADF);
+	spinlock_lock(&t->lock);
+	if(unlikely(!t->fds[fd].f)){
+		spinlock_unlock(&t->lock);
+		RET(EBADF);
+	}
+	*flags=t->fds[fd].flags;
+	spinlock_unlock(&t->lock);
+#ifdef CONFIG_SELFTEST
+	if(fd_flags_test_hook)fd_flags_test_hook(fd);
+#endif
+	return 0;
+}
+
+int fd_update_flags(int fd,uint32_t clear,uint32_t set){
+	fd_table*t;
+	if(unlikely(fd<0||fd>=FD_MAX))RET(EBADF);
+	if(unlikely(!(t=current_files())))RET(EBADF);
+	spinlock_lock(&t->lock);
+	if(unlikely(!t->fds[fd].f)){
+		spinlock_unlock(&t->lock);
+		RET(EBADF);
+	}
+	t->fds[fd].flags=(t->fds[fd].flags&~clear)|set;
+	spinlock_unlock(&t->lock);
+#ifdef CONFIG_SELFTEST
+	if(fd_flags_test_hook)fd_flags_test_hook(fd);
+#endif
+	return 0;
 }
 
 int fd_dir_pos_set(int fd,file*expected,size_t pos){

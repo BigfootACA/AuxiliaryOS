@@ -484,8 +484,9 @@ static intn_t sys_close_range(
 	if(first>=FD_MAX)return 0;
 	for(i=(unsigned)first;i<=end;i++){
 		if(flags&CLOSE_RANGE_CLOEXEC){
-			fd_entry*e=fd_get_entry((int)i);
-			if(e)e->flags|=FD_CLOEXEC;
+			r=fd_update_flags((int)i,0,FD_CLOEXEC);
+			if(r&&r!=EBADF)break;
+			r=0;
 		}else{
 			r=fd_close((int)i);
 			if(r&&r!=EBADF)break;

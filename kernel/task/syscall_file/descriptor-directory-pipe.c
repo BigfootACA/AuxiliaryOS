@@ -87,8 +87,8 @@ static intn_t sys_fcntl(uintn_t fd,uintn_t cmd,uintn_t arg,uintn_t a3,uintn_t a4
 	int r;
 	int command=(int)(uint32_t)cmd;
 	int descriptor=(int)(uint32_t)fd;
-	file*fo;
-	fd_entry*e;
+	file*fo=NULL;
+	uint32_t flags;
 	(void)a3;(void)a4;(void)a5;
 	if(command==F_DUPFD||command==F_DUPFD_CLOEXEC){
 		int minimum=(int)(uint32_t)arg;
@@ -101,18 +101,14 @@ static intn_t sys_fcntl(uintn_t fd,uintn_t cmd,uintn_t arg,uintn_t a3,uintn_t a4
 		if(r<0)file_unref(fo);
 		return r;
 	}
-	if(!(fo=fd_get(descriptor)))return -EBADF;
+	if(command!=F_GETFD&&command!=F_SETFD&&!(fo=fd_get(descriptor)))return -EBADF;
 	switch(command){
 		case F_GETFD:
-			file_unref(fo);
-			if(!(e=fd_get_entry(descriptor)))return -EBADF;
-			return (intn_t)(e->flags&FD_CLOEXEC);
+			r=fd_get_flags(descriptor,&flags);
+			return r?-r:(intn_t)(flags&FD_CLOEXEC);
 		case F_SETFD:
-			file_unref(fo);
-			if(!(e=fd_get_entry(descriptor)))return -EBADF;
-			// the kernel's own bits stay as they are
-			e->flags=(e->flags&~(uint32_t)FD_CLOEXEC)|(uint32_t)(arg&FD_CLOEXEC);
-			return 0;
+			r=fd_update_flags(descriptor,FD_CLOEXEC,arg&FD_CLOEXEC);
+			return r?-r:0;
 		case F_GETFL:
 			r=(int)syscall_file_to_oflags(fo->flags);
 			file_unref(fo);
