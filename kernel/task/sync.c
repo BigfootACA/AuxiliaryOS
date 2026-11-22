@@ -79,7 +79,7 @@ int mutex_lock_timeout(mutex*m,uint64_t timeout_ms){
 		}
 		r=wait_queue_wait_guarded_timeout(&m->wait,&m->lock,deadline-now);
 		if(r){
-			if(!m->held&&r==EINTR)wait_queue_wake_one(&m->wait);
+			if(!m->held)wait_queue_wake_one(&m->wait);
 			spinlock_unlock(&m->lock);
 			return r;
 		}
