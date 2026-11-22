@@ -80,7 +80,8 @@ void file_unref(file*f){
 	file_flock_release(f);
 	file_record_release(f);
 	// give the driver a chance to release fo->userdata before we go
-	if(!f->alias_of&&f->ops&&f->ops->close)f->ops->close(f);
+	/* ops owns state for this open; alias_of only protects shared state below */
+	if(f->ops&&f->ops->close)f->ops->close(f);
 	if(!f->alias_of&&(drv=file_driver(f))&&drv->fs_close)drv->fs_close(f);
 	file_write_access_drop(f);
 	/*

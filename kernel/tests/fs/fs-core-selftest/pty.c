@@ -451,6 +451,58 @@ int pty_selftest(void)
 		free(output);
 		free(flood);
 	}
+	{
+		file *base = NULL, *source = NULL, *target = NULL, *bound = NULL;
+		bool base_mounted = false, mounted = false;
+
+		/* A file bind creates a fresh alias; its device close is per open. */
+		if (file_open(NULL, &base, "/usr/lib", FILE_READ) != 0 ||
+		    filesystem_mount(base, "tmpfs", "pty-bind", NULL, NULL) != 0)
+			check(false);
+		else if ((base_mounted = true) &&
+			 (file_create(base, &target, "pty-bind",
+				       FILE_READ | FILE_WRITE, 0644) != 0 ||
+			  file_open(NULL, &source, "/dev/ptmx", FILE_PATH) != 0 ||
+			  filesystem_bind(source, target, false) != 0))
+			check(false);
+		else {
+			mounted = true;
+			check(file_open(NULL, &bound, "/usr/lib/pty-bind",
+					FILE_RW) == 0 && bound);
+			if (bound && bound->private) {
+				pty_pair *bound_pair = bound->private;
+
+				spinlock_lock(&bound_pair->lock);
+				snprintf(path, sizeof(path), "/dev/pts/%u",
+					 bound_pair->index);
+				spinlock_unlock(&bound_pair->lock);
+				file_unref(bound), bound = NULL;
+				r = file_open(NULL, &probe, path, FILE_PATH);
+				if (!r)
+					log_error("pty bind: slot %s survived close", path);
+				check(r == ENOENT);
+			} else
+				check(false);
+		}
+		if (probe)
+			file_unref(probe), probe = NULL;
+		if (bound)
+			file_unref(bound);
+		if (mounted) {
+			r = filesystem_umount(target);
+			if (r)
+				log_error("pty bind: unmount failed: %s", strerror(r));
+			check(r == 0);
+		}
+		if (target)
+			file_unref(target);
+		if (source)
+			file_unref(source);
+		if (base_mounted)
+			check(filesystem_umount(base) == 0);
+		if (base)
+			file_unref(base);
+	}
 	file_unref(master);
 	file_unref(slave);
 #undef check
