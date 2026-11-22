@@ -748,6 +748,90 @@ done:
 	if(base_ns)nsproxy_put(base_ns);
 }
 
+void test_mount_alias_reference_ledger(void){
+	file*base=NULL,*a=NULL,*b=NULL,*c=NULL,*d=NULL;
+	file*source1=NULL,*source2=NULL,*opened=NULL;
+	filesystem*ref_fs=NULL,*dir_fs=NULL;
+	int baseline,mounted,loaded;
+	bool base_mounted=false;
+	int r;
+	if(file_open(NULL,&base,"/usr/lib",FILE_READ)!=0||
+		filesystem_mount(base,"tmpfs","alias-ledger",NULL,NULL)!=0){
+		check(false,"alias ledger: prepare a writable parent");
+		goto done;
+	}
+	base_mounted=true;
+	if(file_create(base,&a,"ledger-a",FILE_DIR|FILE_READ,0755)!=0||
+		file_create(base,&b,"ledger-b",FILE_DIR|FILE_READ,0755)!=0||
+		file_create(base,&c,"ledger-c",FILE_DIR|FILE_READ,0755)!=0||
+		file_create(base,&d,"ledger-d",FILE_DIR|FILE_READ,0755)!=0){
+		check(false,"alias ledger: create mount points");
+		goto done;
+	}
+	if(filesystem_mount(a,"tmpfs","ledger-a",NULL,NULL)!=0){
+		check(false,"alias ledger: mount the source");
+		goto done;
+	}
+	ref_fs=a->fs;
+	baseline=fs_ref_count(ref_fs);
+	if(file_open(NULL,&source1,"/usr/lib/ledger-a",FILE_PATH)!=0||
+		filesystem_bind(source1,b,false)!=0){
+		check(false,"alias ledger: bind the first alias");
+		goto done;
+	}
+	file_unref(source1),source1=NULL;
+	if(file_open(NULL,&source2,"/usr/lib/ledger-b",FILE_PATH)!=0||
+		filesystem_bind(source2,c,false)!=0){
+		check(false,"alias ledger: bind the chained alias");
+		goto done;
+	}
+	file_unref(source2),source2=NULL;
+	check(fs_ref_count(ref_fs)==baseline+3,
+		"a chained alias shares its source-owner reference");
+	check(filesystem_umount(b)==0,"alias ledger: unmount the middle alias");
+	check(fs_ref_count(ref_fs)==baseline+2,
+		"the middle alias unmount releases only its table reference");
+	check(filesystem_umount(a)==0,
+		"a chained alias still does not make its source appear busy");
+	check(fs_ref_count(ref_fs)==baseline+1,
+		"source-edge unmount keeps the shared chain owner alive");
+	check(filesystem_umount(c)==0,"alias ledger: unmount the last alias");
+	ref_fs=NULL;
+	if(filesystem_mount(d,"tmpfs","ledger-d",NULL,NULL)!=0){
+		check(false,"alias ledger: mount the busy fixture");
+		goto done;
+	}
+	dir_fs=d->fs;
+	mounted=fs_ref_count(dir_fs);
+	if(file_open(NULL,&opened,"/usr/lib/ledger-d/file",
+		FILE_RW|FILE_CREATE)!=0){
+		check(false,"alias ledger: open a file on the busy fixture");
+		goto done;
+	}
+	loaded=fs_ref_count(dir_fs);
+	check(loaded==mounted+2,
+		"opening a file adds the child and its mount-root parent reference");
+	r=filesystem_umount(d);
+	check(r==EBUSY&&fs_ref_count(dir_fs)==loaded,
+		"a busy unmount failure leaves the reference ledger unchanged");
+	file_unref(opened),opened=NULL;
+	check(fs_ref_count(dir_fs)==mounted,
+		"closing the busy handle releases the opened path references");
+	check(filesystem_umount(d)==0,"alias ledger: unmount the busy fixture");
+	dir_fs=NULL;
+done:
+	if(source1)file_unref(source1);
+	if(source2)file_unref(source2);
+	if(opened)file_unref(opened);
+	if(d)file_unref(d);
+	if(c)file_unref(c);
+	if(b)file_unref(b);
+	if(a)file_unref(a);
+	if(base_mounted)check(filesystem_umount(base)==0,
+		"alias ledger: unmount the writable parent");
+	if(base)file_unref(base);
+}
+
 void test_recursive_bind_self_copy(void){
 	file*base=NULL,*src=NULL,*child=NULL,*dst=NULL;
 	filesystem*fs=NULL;

@@ -21,6 +21,7 @@ extern void test_initramfs(void);
 extern void test_ioctl_result(void);
 extern void test_map(void);
 extern void test_empty_handle_close(void);
+extern void test_mount_alias_reference_ledger(void);
 extern void test_mount(void);
 extern void test_mount_reference_accounting(void);
 extern void test_umount_detach_race(void);

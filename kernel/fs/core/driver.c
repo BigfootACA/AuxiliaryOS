@@ -784,8 +784,9 @@ bool filesystem_has_mount_below(file*fo){
  * reference while it calls into the driver without the mount lock held.
  */
 static file*mount_alias_root(mount_entry*entry){
-	if(!entry||!entry->alias)return NULL;
-	return entry->alias->alias_of?:entry->alias;
+	file*root=entry&&entry->alias?entry->alias:NULL;
+	while(root&&root->alias_of)root=root->alias_of;
+	return root;
 }
 
 static bool mount_alias_root_seen_locked(
@@ -807,6 +808,21 @@ static bool mount_alias_root_seen_locked(
 static size_t mount_fs_entry_refs_locked(
 	mnt_namespace**namespaces,size_t count,filesystem*fs
 ){
+	/*
+	 * The mount-edge part of the filesystem reference ledger is:
+	 * 1. every mount entry owns one reference through item->fs;
+	 * 2. every alias chain owns one reference through its terminal
+	 *    non-borrowed file, counted once even when cloned entries or
+	 *    several mount points share that chain;
+	 * 3. fs->mount owns one reference when it is not already an alias
+	 *    chain owner;
+	 * 4. a non-borrowed caller handle owns one reference unless it is
+	 *    fs->mount or an alias chain owner, and unmount adds one
+	 *    temporary reference while calling the driver without the lock.
+	 * Borrowed aliases own no reference of their own.  Anything above
+	 * this ledger is an open or in-flight handle, which is exactly what
+	 * makes a non-alias unmount busy.
+	 */
 	size_t refs=0;
 	for(size_t index=0;index<count;index++){
 		mnt_namespace*ns=namespaces[index];
