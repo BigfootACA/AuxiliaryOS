@@ -7,6 +7,25 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+int install_signing_read_exact(int fd, void *buffer, size_t size)
+{
+	uint8_t *bytes = buffer;
+	size_t offset = 0;
+
+	while (offset < size) {
+		ssize_t got = read(fd, bytes + offset, size - offset);
+
+		if (got < 0 && errno == EINTR)
+			continue;
+		if (got < 0)
+			return AUX_INSTALL_E_IO;
+		if (!got)
+			return AUX_INSTALL_E_KEY;
+		offset += (size_t)got;
+	}
+	return AUX_INSTALL_OK;
+}
+
 static int trust_lookup(void *context, const uint8_t id[AUX_INSTALL_KEY_ID_SIZE],
 	uint8_t public_key[AUX_INSTALL_PUBLIC_KEY_SIZE])
 {
@@ -15,7 +34,6 @@ static int trust_lookup(void *context, const uint8_t id[AUX_INSTALL_KEY_ID_SIZE]
 	struct stat root_info;
 	struct stat info;
 	int root_fd = -1, fd = -1;
-	size_t offset = 0;
 	int error = AUX_INSTALL_E_IO;
 
 	for (size_t i = 0; i < AUX_INSTALL_KEY_ID_SIZE; i++)
@@ -30,7 +48,7 @@ static int trust_lookup(void *context, const uint8_t id[AUX_INSTALL_KEY_ID_SIZE]
 		error = AUX_INSTALL_E_KEY;
 		goto done;
 	}
-	fd = openat(root_fd, hex, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+	fd = openat(root_fd, hex, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
 	if (fd < 0) {
 		error = errno == ENOENT || errno == ELOOP || errno == ENOTDIR || errno == EACCES ?
 			AUX_INSTALL_E_KEY : AUX_INSTALL_E_IO;
@@ -43,20 +61,7 @@ static int trust_lookup(void *context, const uint8_t id[AUX_INSTALL_KEY_ID_SIZE]
 		error = AUX_INSTALL_E_KEY;
 		goto done;
 	}
-	while (offset < AUX_INSTALL_PUBLIC_KEY_SIZE) {
-		ssize_t got = read(fd, public_key + offset, AUX_INSTALL_PUBLIC_KEY_SIZE - offset);
-
-		if (got < 0 && errno == EINTR)
-			continue;
-		if (got < 0)
-			goto done;
-		if (!got) {
-			error = AUX_INSTALL_E_KEY;
-			goto done;
-		}
-		offset += (size_t)got;
-	}
-	error = AUX_INSTALL_OK;
+	error = install_signing_read_exact(fd, public_key, AUX_INSTALL_PUBLIC_KEY_SIZE);
 done:
 	if (fd >= 0)
 		close(fd);

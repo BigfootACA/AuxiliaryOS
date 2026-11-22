@@ -158,10 +158,15 @@ static void test_trustd_fixture(void)
 	      install_manifest_verify_trustd(v_manifest, sizeof(v_manifest), 0, TRUST_ROOT,
 					      &manifest) == AUX_INSTALL_E_KEY,
 	      "writable key is rejected");
-	check(chmod(KEY_PATH, 0444) == 0 && chown(KEY_PATH, 1, 1) == 0 &&
-	      install_manifest_verify_trustd(v_manifest, sizeof(v_manifest), 0, TRUST_ROOT,
-					      &manifest) == AUX_INSTALL_E_KEY,
-	      "non-root key is rejected");
+	check(chown(TRUST_ROOT, 1, 1) == 0 &&
+		      install_manifest_verify_trustd(v_manifest, sizeof(v_manifest), 0, TRUST_ROOT,
+						      &manifest) == AUX_INSTALL_E_KEY,
+		      "non-root trust.d directory is rejected");
+	check(chown(TRUST_ROOT, 0, 0) == 0 && chmod(TRUST_ROOT, 0555) == 0 &&
+		      chmod(KEY_PATH, 0444) == 0 && chown(KEY_PATH, 1, 1) == 0 &&
+		      install_manifest_verify_trustd(v_manifest, sizeof(v_manifest), 0, TRUST_ROOT,
+						      &manifest) == AUX_INSTALL_E_KEY,
+		      "non-root key is rejected");
 	cleanup_fixture();
 
 	check(mkdir(TRUST_ROOT, 0755) == 0 && mkdir(KEY_PATH, 0755) == 0 &&
@@ -186,6 +191,25 @@ static void test_trustd_fixture(void)
 	cleanup_fixture();
 }
 
+static void test_exact_read_short(void)
+{
+	int fds[2] = {-1, -1};
+	uint8_t buffer[AUX_INSTALL_PUBLIC_KEY_SIZE];
+	ssize_t written;
+
+	if (pipe(fds) < 0) {
+		check(0, "create exact-read pipe");
+		return;
+	}
+	written = write(fds[1], v_manifest_public, AUX_INSTALL_PUBLIC_KEY_SIZE - 1);
+	close(fds[1]);
+	fds[1] = -1;
+	check(written == AUX_INSTALL_PUBLIC_KEY_SIZE - 1 &&
+		      install_signing_read_exact(fds[0], buffer, sizeof(buffer)) == AUX_INSTALL_E_KEY,
+		      "exact key read rejects partial pipe then EOF");
+	close(fds[0]);
+}
+
 static void test_parser_failures(void)
 {
 	struct aux_install_manifest manifest;
@@ -204,6 +228,7 @@ static void test_parser_failures(void)
 int main(void)
 {
 	test_legacy_rejection();
+	test_exact_read_short();
 	test_trustd_fixture();
 	test_parser_failures();
 	cleanup_fixture();

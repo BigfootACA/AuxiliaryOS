@@ -6,6 +6,9 @@
 
 #define INSTALL_TRUST_ROOT "/kifs/etc/auxiliaryos/install/trust.d"
 
+/* Read exactly size bytes, rejecting EOF before the buffer is complete. */
+int install_signing_read_exact(int fd, void *buffer, size_t size);
+
 /* Verify the AUXINSTALL1 envelope through the shared libauxinstall parser. */
 int install_manifest_verify(const void *envelope, size_t size, uint64_t floor,
 	aux_install_key_lookup lookup, void *context,
