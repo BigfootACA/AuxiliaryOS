@@ -314,7 +314,7 @@ static int usb_hcd_lock_io(usb_hcd*hcd,usb_urb*urb){
 	for(;;){
 		int r;
 		if(usb_urb_cancelled(urb))return ECANCELED;
-		r=mutex_lock_uninterruptible_timeout(&hcd->io_lock,1);
+		r=mutex_lock_timeout(&hcd->io_lock,1);
 		if(r!=ETIMEDOUT&&r!=EBUSY)return r;
 	}
 }

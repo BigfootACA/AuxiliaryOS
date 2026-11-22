@@ -63,6 +63,32 @@ int mutex_lock(mutex*m){
 	return 0;
 }
 
+int mutex_lock_timeout(mutex*m,uint64_t timeout_ms){
+	int r;
+	uint64_t deadline;
+	if(unlikely(!m))return EINVAL;
+	if(!timeout_ms||!timer_is_initialized()||!sched_is_enabled())return mutex_lock(m);
+	deadline=timer_read_milliseconds()+timeout_ms;
+	if(deadline<timeout_ms)deadline=UINT64_MAX;
+	spinlock_lock(&m->lock);
+	while(m->held){
+		uint64_t now=timer_read_milliseconds();
+		if(now>=deadline){
+			spinlock_unlock(&m->lock);
+			return ETIMEDOUT;
+		}
+		r=wait_queue_wait_guarded_timeout(&m->wait,&m->lock,deadline-now);
+		if(r){
+			if(!m->held&&r==EINTR)wait_queue_wake_one(&m->wait);
+			spinlock_unlock(&m->lock);
+			return r;
+		}
+	}
+	m->held=true;
+	spinlock_unlock(&m->lock);
+	return 0;
+}
+
 int mutex_lock_uninterruptible(mutex*m){
 	int r;
 	if(unlikely(!m))return EINVAL;

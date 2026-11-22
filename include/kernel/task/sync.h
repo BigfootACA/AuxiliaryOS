@@ -39,6 +39,8 @@ struct completion{
 extern void mutex_init(mutex*m,const char*name);
 extern int mutex_trylock(mutex*m);
 extern int mutex_lock(mutex*m);
+/* Interruptible lock acquisition with a bounded wait when timers run. */
+extern int mutex_lock_timeout(mutex*m,uint64_t timeout_ms);
 /* Zero keeps the existing unbounded acquisition for legacy callers. */
 extern int mutex_lock_uninterruptible_timeout(mutex*m,uint64_t timeout_ms);
 /* Explicit lock-free boundary; the caller must hold no other locks.
