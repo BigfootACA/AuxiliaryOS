@@ -743,6 +743,8 @@ static int claim_range(gendisk*d,void*holder,sector_t start,sector_t count,bool 
 		}
 	if(!r){
 		claim->holder=holder;
+		if(root->claim_holder==holder&&!root->raw_claim_token)
+			root->raw_claim_token=holder;
 		claim->shared=shared;
 		claim->start=start;
 		claim->end=end;
