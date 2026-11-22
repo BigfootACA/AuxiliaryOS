@@ -653,8 +653,8 @@ void bio_endio(bio*b,int status){
 			r->status=status;
 			r->state=BLK_REQUEST_COMPLETED;
 			r->next=NULL;
-			finish_sync=r->bios&&r->bios->waiter&&!r->post_flush&&
-				!r->dispatching&&(sync_context||!r->bios->end_io);
+			finish_sync=sync_context&&r->bios&&r->bios->waiter&&
+				!r->post_flush&&!r->dispatching;
 			if(!finish_sync){
 				if(q->completed_tail)q->completed_tail->next=r;
 				else q->completed_head=r;
