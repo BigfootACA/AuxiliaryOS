@@ -28,10 +28,12 @@ struct thermal_service{
 	int events;
 	int changed;
 	int status;
+	int notification_state;
 	bool active;
 	bool status_dirty;
 	bool notification_pending;
 	bool notification_reconcile_all;
+	bool notification_hangup;
 	bool poll_refreshed;
 	uint64_t notification_retry_at_ms;
 	uint64_t notification_retry_delay_ms;

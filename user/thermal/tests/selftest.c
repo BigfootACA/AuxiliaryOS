@@ -74,8 +74,7 @@ static void check(bool condition,const char*what){
 }
 
 static int open_service_path(thermal_service*service,unsigned test_id){
-	(void)test_id;
-	strlcpy(test_path,TEST_PATH,sizeof(test_path));
+	snprintf(test_path,sizeof(test_path),TEST_PATH "/service%u",test_id);
 	return thermal_service_open_source(service,test_path,TEST_SOURCE);
 }
 
@@ -133,6 +132,20 @@ static int write_temperature(int prop,int64_t value){
 	ipcbus_write_key(&writer,"value_mc");ipcbus_write_int(&writer,value);
 	ipcbus_write_key(&writer,"sample_ns");ipcbus_write_int(&writer,1);
 	ipcbus_write_key(&writer,"error");ipcbus_write_int(&writer,0);
+	ipcbus_write_map_end(&writer);
+	result=ipcbus_property_set_writer(prop,&writer);
+	ipcbus_writer_fini(&writer);
+	return result;
+}
+
+static int write_temperature_error(int prop,int64_t error){
+	ipcbus_writer writer;
+	int result;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"value_mc");ipcbus_write_null(&writer);
+	ipcbus_write_key(&writer,"sample_ns");ipcbus_write_int(&writer,1);
+	ipcbus_write_key(&writer,"error");ipcbus_write_int(&writer,error);
 	ipcbus_write_map_end(&writer);
 	result=ipcbus_property_set_writer(prop,&writer);
 	ipcbus_writer_fini(&writer);
@@ -288,6 +301,12 @@ static void wait_for_changed(thermal_test_event*event,unsigned count){
 
 static int inject_lost(thermal_service*service,const char*path,uint64_t lost){
 	ipcbus_message message={.type=IPCBUS_MSG_LOST,.path=path,.lost=lost};
+	thermal_service_kernel_event(service,&message);
+	return 0;
+}
+
+static int inject_hangup(thermal_service*service){
+	ipcbus_message message={.type=IPCBUS_MSG_HANGUP};
 	thermal_service_kernel_event(service,&message);
 	return 0;
 }
@@ -655,6 +674,11 @@ static void test_notification_provider_reappear(void){
 	source.bus=source.info=source.temperature=source.trips=-1;
 	check(thermal_service_refresh(&service)==0,
 		"the service refreshes after provider disappearance");
+	check(service.notified&&service.notified[0].level==THERMAL_LEVEL_THROTTLED,
+		"a missing snapshot alone does not clear the notification baseline");
+	check(inject_hangup(&service)==0&&service.notified&&
+		!service.notified[0].path[0],
+		"a provider HANGUP clears the removed zone state");
 	check(source_open_named(&source,TEST_ZONE_PATH,"event-zone",85000,
 	   types,temperatures,states,1)==0,"the provider re-registers");
 	check(thermal_service_refresh(&service)==0,
@@ -803,8 +827,113 @@ static void test_refresh_failure(void){
 	wait_for_changed(&event,2);
 	check(event.count==2&&event.level==THERMAL_LEVEL_THROTTLED,
 		"recovered Changed delivery emits one retry");
+	check(write_temperature(source.temperature,85000)==0&&
+		write_trips(source.trips,types,temperatures,(const bool[]){false},1)==0&&
+		inject_event_direct(&service,TEST_ZONE_PATH,"event-zone","passive",
+			0,85000,12,"falling")==0&&event.count==2,
+		"the falling event rearms the unavailable rising notification");
+	check(write_trips(source.trips,types,temperatures,(const bool[]){true},1)==0&&
+		write_temperature_error(source.temperature,5)==0,
+		"the rising trip becomes active while temperature is unavailable");
+	check(source_inject(&source,&service,"passive",0,95000,13)==0,
+		"the rising event injects while temperature is unavailable");
+	check(service.snapshot&&service.snapshot->count==1&&
+		!service.snapshot->zones[0].available&&event.count==2&&
+		service.notification_pending&&
+		service.notified&&service.notified[0].pending,
+		"temporary unavailability preserves the pending rising notification");
+	check(write_temperature(source.temperature,95000)==0,
+		"the unavailable source recovers");
+	service.notification_retry_at_ms=0;
+	check(thermal_service_poll(&service,0)>=0&&
+		!service.notification_pending,
+		"restored temperature retries the pending rising notification");
+	wait_for_changed(&event,3);
+	check(event.count==3,
+		"temporary unavailability recovers with exactly one Changed");
 close_event_source:
 	close_event_source(&source,&service,handle,client);
+}
+
+static void test_restart_notification_state(void){
+	thermal_service service={.bus=-1,.events=-1,.changed=-1,.status=-1,.active=true};
+	thermal_test_source source={.bus=-1,.info=-1,.temperature=-1,.trips=-1};
+	thermal_test_event event={.service=&service};
+	static const char*const types[]={"passive"};
+	static const int64_t temperatures[]={95000};
+	int client=-1,handle=-1,saved_changed;
+	client=ipcbus_create();
+	check(client>=0,"the restart-state App client opens");
+	event.client=client;
+	if(client<0)goto close_event_source;
+	if(source_open(&source,85000,types,temperatures,(const bool[]){false},1)||
+	   open_service_path(&service,21)){
+		check(false,"the restart-state service opens");
+		goto close_event_source;
+	}
+	handle=thermal_client_subscribe(client,test_path,test_event,&event);
+	check(handle>=0,"the restart-state App subscribes");
+	if(handle<0)goto close_event_source;
+	check(ipcbus_poll(client,100)==1,
+		"the restart-state subscription is observed");
+	check(write_temperature(source.temperature,95000)==0&&
+		write_trips(source.trips,types,temperatures,(const bool[]){true},1)==0,
+		"the restart-state source rises");
+	saved_changed=service.changed;
+	service.changed=-1;
+	check(source_inject(&source,&service,"passive",0,95000,21)==0&&
+		service.notification_pending,
+		"the restart-state Changed failure remains pending");
+	service.changed=saved_changed;
+	check(thermal_service_close(&service)==0,
+		"the failed notification service closes");
+	service=(thermal_service){.bus=-1,.events=-1,.changed=-1,.status=-1,.active=true};
+	check(open_service_path(&service,21)==0,
+		"the throttled source service reopens");
+	if(service.active){
+		if(handle>=0){ipcbus_close(handle);handle=-1;}
+		event.count=0;
+		handle=thermal_client_subscribe(client,test_path,test_event,&event);
+		check(handle>=0,"a new App subscribes after restart");
+		if(handle>=0)check(ipcbus_poll(client,100)==1,
+			"the new subscription is observed after restart");
+		service.notification_retry_at_ms=0;
+		check(thermal_service_poll(&service,0)>=0&&
+			!service.notification_pending,
+			"restart reconciliation sends the retained pending notification");
+		wait_for_changed(&event,1);
+		check(event.count==1&&event.level==THERMAL_LEVEL_THROTTLED,
+			"restart sends the retained throttled state once");
+		check(thermal_service_refresh(&service)==0,"restart refresh succeeds");
+		wait_for_changed(&event,2);
+		check(event.count==1,
+			"restart does not repeat an already delivered state");
+		check(thermal_service_close(&service)==0,
+			"the delivered notification service closes");
+		service=(thermal_service){.bus=-1,.events=-1,.changed=-1,.status=-1,
+			.active=true};
+		check(open_service_path(&service,21)==0,
+			"the delivered notification service reopens again");
+		if(service.active){
+			if(handle>=0){ipcbus_close(handle);handle=-1;}
+			event.count=0;
+			handle=thermal_client_subscribe(client,test_path,test_event,&event);
+			check(handle>=0,"a new App subscribes after delivered restart");
+			if(handle>=0)check(ipcbus_poll(client,100)==1,
+				"the delivered restart subscription is observed");
+			check(thermal_service_refresh(&service)==0,
+				"the delivered restart refresh succeeds");
+			wait_for_changed(&event,1);
+			check(event.count==0,
+				"a delivered throttled state is not repeated after restart");
+		}
+	}
+close_event_source:
+	if(handle>=0)ipcbus_close(handle);
+	if(service.active)check(thermal_service_close(&service)==0,
+		"the restart-state service closes");
+	if(client>=0)ipcbus_destroy(client);
+	source_close(&source);
 }
 
 static void test_lost_refresh_retry(void){
@@ -1338,6 +1467,7 @@ int main(int argc,char**argv){
 	test_event_ordering();
 	test_batched_dts_events();
 	test_refresh_failure();
+	test_restart_notification_state();
 	test_lost_refresh_retry();
 	test_publish_retry();
 	test_malformed_zone();
