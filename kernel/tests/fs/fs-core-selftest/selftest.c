@@ -20,6 +20,7 @@ static int fs_self_test(void){
 	test_module_restart();
 #endif
 	test_mount();
+	test_cross_mount_failure();
 	test_umount_detach_race();
 	test_bind_isolation();
 	test_chroot_bind_alias_parent();

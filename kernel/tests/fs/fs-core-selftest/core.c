@@ -562,6 +562,55 @@ static fs_driver umount_detach_driver={
 };
 REGISTER_FILESYSTEM_DRIVER(umount_detach_driver);
 
+typedef struct cross_mount_failure{
+	bool fail;
+}cross_mount_failure;
+
+static int cross_mount_failure_mount(filesystem*fs,file*root){
+	cross_mount_failure*test=fs->source;
+	if(test&&test->fail)RET(EIO);
+	root->type=FILE_FOLDER,root->mode=0755,root->ino=1;
+	return 0;
+}
+
+static int cross_mount_failure_open(
+	file*parent,file**out,const char*name,file_flag flags
+){
+	(void)parent;(void)out;(void)name;(void)flags;
+	return ENOENT;
+}
+
+static fs_driver cross_mount_failure_driver={
+	.name="cross-mount-failure-selftest",
+	.fs_open=cross_mount_failure_open,
+	.fs_mount=cross_mount_failure_mount,
+};
+REGISTER_FILESYSTEM_DRIVER(cross_mount_failure_driver);
+
+void test_cross_mount_failure(void){
+	cross_mount_failure test={0};
+	file*at=NULL,*view=NULL;
+	int r;
+	if(file_open(NULL,&at,"/usr/lib",FILE_READ)!=0){
+		check(false,"cross mount failure: open a mount point");
+		return;
+	}
+	if(filesystem_mount_ex(at,"cross-mount-failure-selftest","cross",
+		&test,0,NULL,NULL)!=0){
+		check(false,"cross mount failure: mount the fixture");
+		file_unref(at);
+		return;
+	}
+	test.fail=true;
+	r=file_open(NULL,&view,"/usr/lib",FILE_PATH);
+	check(r==EIO&&!view,"a failed mount crossing releases its extra file reference");
+	if(view)file_unref(view);
+	test.fail=false;
+	check(filesystem_umount(at)==0,
+		"the filesystem stays unmountable after a failed crossing");
+	file_unref(at);
+}
+
 static int umount_detach_mount_task(void*arg){
 	umount_detach_case*test=arg;
 	test->result=filesystem_mount_ex(test->mountpoint,
