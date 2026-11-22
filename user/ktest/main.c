@@ -6708,8 +6708,9 @@ static bool statmount_string_is(
 static void test_vfs_symlink_compat(void){
 	static const char target_file[]="/tmp/ktest-vfs-long-targe";
 	static const char link_file[]="/tmp/ktest-vfs-long-link";
+	static const char overlong_link[]="/tmp/ktest-vfs-overlong-link";
 	static const char payload[]="vfs symlink target\n";
-	char target[PATH_MAX],buffer[PATH_MAX],tiny;
+	char target[PATH_MAX],overlong[PATH_MAX+1],buffer[PATH_MAX],tiny;
 	struct stat st;
 	size_t used=0,suffix=strlen("ktest-vfs-long-targe");
 	int fd;
@@ -6741,6 +6742,11 @@ static void test_vfs_symlink_compat(void){
 	if(fd>=0)close(fd);
 	check(stat(link_file,&st)==0&&S_ISREG(st.st_mode),
 		"stat follows a long tmpfs symlink target");
+	memset(overlong,'x',PATH_MAX);
+	overlong[PATH_MAX]=0;
+	check(syscall(SYS_SYMLINKAT,(uintn_t)overlong,(uintn_t)AT_FDCWD,
+		(uintn_t)overlong_link,0,0,0)==-ENAMETOOLONG,
+		"symlinkat returns ENAMETOOLONG at the PATH_MAX target limit");
 	tiny=0;
 	check(readlink("/kifs/bin/esysctl",&tiny,1)==1&&tiny=='e',
 		"kifs readlink truncates to a short userspace buffer");

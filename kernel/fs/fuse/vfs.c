@@ -3,6 +3,7 @@
 #define TAG "fuse"
 #include"inode-private.h"
 #include<fcntl.h>
+#include<limits.h>
 #include<stdlib.h>
 #include<string.h>
 #include<sys/stat.h>
@@ -863,17 +864,17 @@ static int fuse_sync(file*fo,off_t start,off_t end,bool datasync){
 
 static int fuse_readlink(file*fo,char*target,size_t capacity,size_t*done){
 	fuse_file*state=fo->userdata;
-	uint8_t*out=malloc(sizeof(fuse_out_header)+capacity);
+	uint8_t*out=malloc(sizeof(fuse_out_header)+PATH_MAX);
 	size_t used;
 	int r;
 	*done=0;
 	if(!out)return ENOMEM;
 	r=fuse_call(state->super,FUSE_READLINK,state->nodeid,NULL,0,NULL,0,
-		out,sizeof(fuse_out_header)+capacity,&used);
+		out,sizeof(fuse_out_header)+PATH_MAX,&used);
 	if(!r){
 		*done=used-sizeof(fuse_out_header);
-		if(*done>=capacity)r=ENAMETOOLONG;
-		else{memcpy(target,out+sizeof(fuse_out_header),*done);target[*done]=0;}
+		*done=MIN(*done,capacity);
+		memcpy(target,out+sizeof(fuse_out_header),*done);
 	}
 	free(out);
 	return r;

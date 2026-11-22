@@ -108,11 +108,11 @@ static int kifs_close(file*fo){
 
 static int kifs_readlink(file*fo,char*target,size_t len,size_t*used){
 	const kifs_node*node=fo?fo->userdata:NULL;
-	size_t size=node_size(node);
+	size_t size=node_size(node),copy;
 	if(!node||!target||!used||node->type!=FILE_SYMLINK)RET(EINVAL);
-	if(size>len)RET(ENAMETOOLONG);
-	memcpy(target,node->data,size);
-	*used=size;
+	copy=MIN(size,len);
+	memcpy(target,node->data,copy);
+	*used=copy;
 	return 0;
 }
 

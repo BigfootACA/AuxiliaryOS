@@ -393,22 +393,22 @@ static int resolve(
 		}
 		if(next->type==FILE_SYMLINK&&(follow||must_dir)){
 			size_t used=0;
-			if(unlikely(!(target=malloc(FILE_PATH_MAX))||!(joined=malloc(FILE_PATH_MAX)))){
+			if(unlikely(!(target=malloc(PATH_MAX))||!(joined=malloc(PATH_MAX)))){
 				r=SETERR(ENOMEM);
 				goto fail;
 			}
-			if(unlikely((r=file_readlink(next,target,FILE_PATH_MAX,&used))!=0))goto fail;
-			if(unlikely(used==0||used>=FILE_PATH_MAX)){
+			if(unlikely((r=file_readlink(next,target,PATH_MAX,&used))!=0))goto fail;
+			if(unlikely(used==0||used>=PATH_MAX)){
 				r=SETERR(used==0?ENOENT:ENAMETOOLONG);
 				goto fail;
 			}
 			target[used]=0;
 			if(*sep){
-				if(unlikely(snprintf(joined,FILE_PATH_MAX,"%s/%s",target,p)>=FILE_PATH_MAX)){
+				if(unlikely(snprintf(joined,PATH_MAX,"%s/%s",target,p)>=PATH_MAX)){
 					r=SETERR(ENAMETOOLONG);
 					goto fail;
 				}
-			}else strlcpy(joined,target,FILE_PATH_MAX);
+			}else strlcpy(joined,target,PATH_MAX);
 			linkbase=file_ref(target[0]=='/'?
 				(cur->fs&&cur->fs->anonymous?file_resolution_root(cur):root):cur);
 			file_unref(next),next=NULL;

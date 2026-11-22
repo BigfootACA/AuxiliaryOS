@@ -754,13 +754,13 @@ static intn_t sys_symlinkat(uintn_t target,uintn_t dirfd,uintn_t linkpath,uintn_
 	(void)a3;(void)a4;(void)a5;
 	if(!(mm=syscall_file_mm()))return -EFAULT;
 	if(!(to=malloc(PATH_MAX)))return -ENOMEM;
-	if(mm_copy_str_from_user(mm,to,target,PATH_MAX)!=0){
+	if((r=mm_copy_str_from_user(mm,to,target,PATH_MAX))!=0){
 		free(to);
-		return -EFAULT;
+		return -r;
 	}
-	if(mm_copy_str_from_user(mm,name,linkpath,sizeof(name))!=0){
+	if((r=mm_copy_str_from_user(mm,name,linkpath,sizeof(name)))!=0){
 		free(to);
-		return -EFAULT;
+		return -r;
 	}
 	if((r=syscall_file_path_parent(dirfd,name,&parent,&leaf))!=0){
 		free(to);
@@ -775,7 +775,7 @@ static intn_t sys_symlinkat(uintn_t target,uintn_t dirfd,uintn_t linkpath,uintn_
 static intn_t sys_readlinkat(uintn_t dirfd,uintn_t path,uintn_t buf,uintn_t len,uintn_t a4,uintn_t a5){
 	int r;
 	char name[FILE_PATH_MAX],*target;
-	size_t used=0,cap;
+	size_t used=0,copy;
 	file*base=NULL,*fo=NULL;
 	mm_struct*mm;
 	(void)a4;(void)a5;
@@ -786,16 +786,16 @@ static intn_t sys_readlinkat(uintn_t dirfd,uintn_t path,uintn_t buf,uintn_t len,
 	r=syscall_file_open(base,&fo,name,FILE_PATH|FILE_NOFOLLOW);
 	file_unref(base);
 	if(r!=0)return -r;
-	cap=MIN((size_t)len,(size_t)PATH_MAX);
-	if(unlikely(!(target=malloc(cap)))){
+	if(unlikely(!(target=malloc(PATH_MAX)))){
 		file_unref(fo);
 		return -ENOMEM;
 	}
-	r=file_readlink(fo,target,cap,&used);
+	r=file_readlink(fo,target,PATH_MAX,&used);
 	file_unref(fo);
-	if(r==0&&used&&mm_copy_to_user(mm,buf,target,used)!=0)r=EFAULT;
+	copy=MIN(used,(size_t)len);
+	if(r==0&&copy&&mm_copy_to_user(mm,buf,target,copy)!=0)r=EFAULT;
 	free(target);
-	return r==0?(intn_t)used:-r;
+	return r==0?(intn_t)copy:-r;
 }
 
 REGISTER_SYSCALL(openat,SYS_openat,"openat",sys_openat);

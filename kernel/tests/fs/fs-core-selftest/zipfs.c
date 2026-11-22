@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"fs-core-selftest-private.h"
+#include<limits.h>
 #include<sys/stat.h>
 #include<kernel/fs/metadata.h>
 #include<kernel/task/task.h>
@@ -207,9 +208,17 @@ static bool test_open_error(const char*path,file_flag flag,int expected){
 
 static bool test_listing(file*dir,const char*const*names,size_t count){
 	char name[FILE_NAME_MAX];
-	for(size_t index=0;index<count;index++)
-		if(file_readdir(dir,index,name,sizeof(name))!=0||strcmp(name,names[index]))return false;
-	return file_readdir(dir,count,name,sizeof(name))==ENOENT;
+	for(size_t index=0;index<count;index++){
+		int r=file_readdir(dir,index,name,sizeof(name));
+		if(r||strcmp(name,names[index])){
+			log_error("zipfs: listing index %zu got '%s' (r=%d), expected '%s'",
+				index,name,r,names[index]);
+			return false;
+		}
+	}
+	int r=file_readdir(dir,count,name,sizeof(name));
+	if(r!=ENOENT)log_error("zipfs: listing ended with '%s' (r=%d)",name,r);
+	return r==ENOENT;
 }
 
 static void test_zipfs_cycle_check(bool result,const char*cycle,const char*action){
@@ -220,7 +229,8 @@ static void test_zipfs_cycle_check(bool result,const char*cycle,const char*actio
 
 static void test_zipfs_mount_cycle(const char*path,const char*cycle){
 	static const char*const root_names[]={
-		"badcrc.txt","deflate.bin","dir","empty","hello.txt","link","made","secret.txt"
+		"badcrc.txt","deflate.bin","dir","empty","hello.txt","link",
+		"long-link","made","secret.txt"
 	};
 	file*mount=NULL,*root=NULL,*hello=NULL,*cleanup=NULL;
 	char data[16];
@@ -378,11 +388,13 @@ done:
 }
 
 void test_zipfs(void){
-	static const zipfs_test_entry entries[]={
+	static char long_target[PATH_MAX],long_result[PATH_MAX];
+	zipfs_test_entry entries[]={
 		{"hello.txt","hello zip\n",10,S_IFREG|0644,0,0,0,0},
 		{"dir/","",0,S_IFDIR|0755,0,0,0,0},
 		{"dir/nested.bin","nested",6,S_IFREG|0751,0,0,0,0},
 		{"link","dir/nested.bin",14,S_IFLNK|0777,0,0,0,0},
+		{"long-link",long_target,PATH_MAX-1,S_IFLNK|0777,0,0,0,0},
 		{"made/child.txt","child",5,S_IFREG|0644,0,0,0,0},
 		{"empty","",0,S_IFREG|0444,0,0,0,0},
 		{"badcrc.txt","crc-data",8,S_IFREG|0644,0,0,0,1},
@@ -391,7 +403,7 @@ void test_zipfs(void){
 		{"/absolute","bad",3,S_IFREG|0444,0,0,0,0},
 	};
 	static const char*root_names[]={
-		"badcrc.txt","deflate.bin","dir","empty","hello.txt","link","made","secret.txt"
+		"badcrc.txt","deflate.bin","dir","empty","hello.txt","link","long-link","made","secret.txt"
 	};
 	static const char*dir_names[]={"nested.bin"};
 	static const char*made_names[]={"child.txt"};
@@ -408,7 +420,7 @@ void test_zipfs(void){
 	file*escaped=NULL;
 	file_times times,before,after;
 	file_metadata metadata;
-	char path[FILE_PATH_MAX],data[32],target[FILE_PATH_MAX];
+	static char path[FILE_PATH_MAX],data[32],target[FILE_PATH_MAX];
 	uintptr_t map=0;
 	off_t pos=-1;
 	size_t done=0,size=0,used=0;
@@ -418,6 +430,8 @@ void test_zipfs(void){
 		check(false,"zipfs: allocate test fixtures");
 		goto out;
 	}
+	memset(long_target,'x',sizeof(long_target)-1);
+	long_target[sizeof(long_target)-1]=0;
 	test_build_zip(inner,entries,sizeof(entries)/sizeof(entries[0]));
 	wrapper_entry.data=inner->data,wrapper_entry.size=inner->size;
 	test_build_zip(wrapper,&wrapper_entry,1);
@@ -541,6 +555,19 @@ void test_zipfs(void){
 	check(link->type==FILE_SYMLINK&&file_get_mode(link)==(S_IFLNK|0777)&&
 		file_readlink(link,target,sizeof(target),&used)==0&&used==14&&
 		!memcmp(target,"dir/nested.bin",14),"zipfs: return the symlink target");
+	file_unref(link),link=NULL;
+	if(test_url_open(&link,"zip://[/usr/lib/pkg%5B1%5D.zip]/long-link",
+		FILE_PATH|FILE_NOFOLLOW)!=0){
+		check(false,"zipfs: open a long symlink without following it");
+		goto out;
+	}
+	check(file_readlink(link,long_result,1,&used)==0&&used==1&&
+		long_result[0]=='x',
+		"zipfs: read a PATH_MAX target into a short buffer");
+	check(file_readlink(link,long_result,sizeof(long_result),&used)==0&&
+		used==PATH_MAX-1&&
+		!memcmp(long_result,long_target,PATH_MAX-1),
+		"zipfs: return a complete PATH_MAX symlink target");
 	file_unref(link),link=NULL;
 	if(test_url_open(&link,"zip://[/usr/lib/pkg%5B1%5D.zip]/link",FILE_READ)!=0){
 		check(false,"zipfs: follow a symlink inside the archive");

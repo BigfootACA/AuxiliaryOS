@@ -2,6 +2,7 @@
 
 #include"zipfs.h"
 #include<errno.h>
+#include<limits.h>
 #include<stdlib.h>
 #include<string.h>
 #include<kernel/core/log.h>
@@ -309,18 +310,22 @@ static int zipfs_readlink(file*fo,char*target,size_t length,size_t*used){
 	zipfs_state*state;
 	zipfs_node*node;
 	zip_file_t*file=NULL;
-	char value[FILE_PATH_MAX];
+	char*value;
 	size_t at=0;
 	int r;
 	if(unlikely(!fo||!target||!length))RET(EINVAL);
 	if(used)*used=0;
 	if(unlikely(!(state=zipfs_state_of(fo))||!(node=fo->userdata)))RET(EBADF);
 	if(unlikely(node->type!=FILE_SYMLINK))RET(EINVAL);
-	if(unlikely((r=mutex_lock(&state->lock))!=0))return r;
+	if(unlikely(!(value=malloc(PATH_MAX))))RET(ENOMEM);
+	if(unlikely((r=mutex_lock(&state->lock))!=0)){
+		free(value);
+		return r;
+	}
 	if((r=zipfs_state_check(state))!=0)goto done;
 	if((r=zipfs_open_entry(state,node,&file))!=0)goto done;
-	while(at<sizeof(value)){
-		zip_int64_t count=zip_fread(file,value+at,sizeof(value)-at);
+	while(at<PATH_MAX){
+		zip_int64_t count=zip_fread(file,value+at,PATH_MAX-at);
 		if(count<0){
 			r=zipfs_file_error(file);
 			goto done;
@@ -328,7 +333,7 @@ static int zipfs_readlink(file*fo,char*target,size_t length,size_t*used){
 		if(!count)break;
 		at+=(size_t)count;
 	}
-	if(unlikely(at==sizeof(value))){
+	if(unlikely(at==PATH_MAX)){
 		char extra;
 		zip_int64_t count=zip_fread(file,&extra,1);
 		r=count<0?zipfs_file_error(file):ENAMETOOLONG;
@@ -348,6 +353,7 @@ static int zipfs_readlink(file*fo,char*target,size_t length,size_t*used){
 done:
 	if(file)zip_fclose(file);
 	mutex_unlock(&state->lock);
+	free(value);
 	return r;
 }
 
