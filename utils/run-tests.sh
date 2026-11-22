@@ -136,6 +136,7 @@ VALID_GROUPS="$VALID_GROUPS crypto"
 VALID_GROUPS="$VALID_GROUPS writev"
 VALID_GROUPS="$VALID_GROUPS readv"
 VALID_GROUPS="$VALID_GROUPS pipe-atomic"
+VALID_GROUPS="$VALID_GROUPS ipcbus"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4 uas"
 VALID_GROUPS="$VALID_GROUPS all-smp4 arm64-register"
@@ -600,7 +601,7 @@ run_case(){
 		of-api-*|gunyah-*)memory=512;;
 		efi-nv-smp1)memory=256;;
 		efi-el1-vhe-smp4)memory=256;limit=240;;
-		all-smp1|all-kernel-smp1)memory=512;;
+		all-smp1|all-kernel-smp1|ipcbus)memory=512;;
 		esysmgr|fork-stress)memory=512;;
 		fuse)memory=256;;
 		registry-editor)memory=512;;
@@ -1775,6 +1776,11 @@ run_case "pipe-atomic" 1 yes "loglevel=6 poweroff_after_test ktest_only=pipe-ato
 expect_in "pipe-atomic" "$LOGDIR/pipe-atomic.log" \
 	'ktest: [1-9][0-9]* passed, 0 failed' \
 	"a PIPE_BUF write is not split into non-atomic chunks"
+
+run_case "ipcbus" 1 yes "loglevel=6 poweroff_after_test ktest_only=ipcbus"
+expect_in "ipcbus" "$LOGDIR/ipcbus.log" \
+	'ktest: [1-9][0-9]* passed, 0 failed' \
+	"ipcbus syscalls release objects only after copy-out succeeds"
 
 run_case "private-file-access" 2 yes "loglevel=6 driver_selftest=private-file-access kernel_only_test"
 REVIEW_B1_TESTS="review-b1-context,review-b1-trap,review-b1-crash-frame"

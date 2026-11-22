@@ -31,6 +31,8 @@
 #define PATH "/ktest/ipcbus"
 #define BIG 4096
 #define SHM_SIZE 8192
+#define COPYOUT_PAGE 4096U
+#define COPYOUT_ROUNDS 16
 
 extern void ktest_check(bool ok,const char*what);
 #define check ktest_check
@@ -430,6 +432,50 @@ static void test_pool_mapping(void){
 	check(ipcbus_sys_create(0,12345)<0&&errno==EINVAL,"a pool size that is not a power of two is refused");
 	errno=0;
 	check(syscall(65600)==-ENOSYS,"a number past the bus calls is still unknown");
+}
+
+static void test_property_copyout_spill(void){
+	struct ipcbus_prop_args args={
+		.path=(uintptr_t)"/ktest/ipcbus-copyout",
+		.name=(uintptr_t)"Value",
+	};
+	struct ipcbus_info info={0};
+	ipcbus_value*value=NULL;
+	void*page=MAP_FAILED;
+	char*text=malloc(BIG+1);
+	int bus=-1,prop=-1,i=0,error=0;
+	if(text){
+		memset(text,'p',BIG);
+		text[BIG]=0;
+		value=ipcbus_value_string(text);
+	}
+	bus=ipcbus_create_ex(0,IPCBUS_POOL_MIN);
+	if(bus>=0)ipcbus_set_timeout(bus,TEST_WAIT_MS);
+	if(value)prop=ipcbus_create_property(bus,"/ktest/ipcbus-copyout","Value",0,value,NULL,NULL);
+	page=mmap(NULL,COPYOUT_PAGE,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+	check(text&&value&&bus>=0&&prop>=0&&page!=MAP_FAILED,
+		"create a property and a read-only args page for spill copy-out");
+	if(text&&value&&bus>=0&&prop>=0&&page!=MAP_FAILED){
+		memcpy(page,&args,sizeof(args));
+		if(mprotect(page,COPYOUT_PAGE,PROT_READ))error=errno?errno:EACCES;
+		for(i=0;!error&&i<COPYOUT_ROUNDS;i++){
+			errno=0;
+			if(ipcbus_sys_property_get(bus,page)>=0||errno!=EFAULT)
+				error=errno?errno:EIO;
+		}
+		if(!error&&ipcbus_sys_ctl(bus,IPCBUS_CTL_INFO,&info))
+			error=errno?errno:EIO;
+		if(!error&&info.pool_used)error=EBUSY;
+	}
+	check(!error&&!info.pool_used,
+		"property get drops a spill when the final copy-out faults");
+	if(error)printf("  property copy-out: round=%d error=%d pool_used=%u\n",
+		i,error,info.pool_used);
+	if(page!=MAP_FAILED)munmap(page,COPYOUT_PAGE);
+	if(prop>=0)close(prop);
+	if(value)ipcbus_value_free(value);
+	free(text);
+	if(bus>=0)ipcbus_close(bus);
 }
 
 static void test_events(void){
@@ -2446,6 +2492,7 @@ void test_ipcbus(void){
 	printf("ktest: ipcbus\n");
 	test_values();
 	test_pool_mapping();
+	test_property_copyout_spill();
 	test_events();
 	test_self_call();
 	child=fork();

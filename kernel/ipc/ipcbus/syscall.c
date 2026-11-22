@@ -355,6 +355,7 @@ static intn_t sys_ipcbus_property_get(uintn_t busfd,uintn_t uargs,uintn_t a2,uin
 	char path[IPCBUS_PATH_MAX],name[IPCBUS_NAME_MAX];
 	struct ipcbus_prop_args a;
 	mm_struct*mm=current_mm();
+	ipcbus_desc*spill=NULL;
 	ipcbus_pvalue*value;
 	ipcbus_conn*conn;
 	perm_cred cred;
@@ -387,17 +388,21 @@ static intn_t sys_ipcbus_property_get(uintn_t busfd,uintn_t uargs,uintn_t a2,uin
 		if(value->len<=a.len){
 			if(value->len)r=mm_copy_to_user(mm,(uintn_t)a.data,value->data,value->len);
 		}else{
-			ipcbus_desc*d;
 			// too long for the buffer, so into the pool, as an answer would
-			if(!(r=ipcbus_pvalue_spill(conn,value,&d))){
-				a.off=d->off;
-				a.handle=ipcbus_conn_give(conn,d);
+			if(!(r=ipcbus_pvalue_spill(conn,value,&spill))){
+				a.off=spill->off;
+				a.handle=ipcbus_pool_handle(&conn->pool,spill);
 			}
 		}
 		ipcbus_pvalue_put(value);
 	}
 	// even a value that could not be taken says how long it was
-	if((w=prop_args_out(mm,uargs,&a))&&!r)r=w;
+	w=prop_args_out(mm,uargs,&a);
+	if(spill){
+		if(w)ipcbus_conn_drop(conn,spill);
+		else (void)ipcbus_conn_give(conn,spill);
+	}
+	if(w&&!r)r=w;
 	file_unref(bus);
 	return -r;
 }
