@@ -132,6 +132,9 @@ def reference():
                         windows, ""),
              file_entry(5, "hash-tree", "install.wim.hashtree", "plain",
                         windows_tree, windows_tree, "")]
+    partition = dict(files[0], artifact_id=bytes(range(176, 192)).hex(),
+                     role="partition-image", name="system.img.enc",
+                     target_partition="system")
     files[3]["hashtree"] = {"name": files[4]["name"], "leaf_size": CHUNK,
                             "root": three_leaves["root"]}
     def envelope(entries):
@@ -288,6 +291,7 @@ def reference():
                     "persistent_low_record": binding(2, (1 << 64) - 1, 3)},
         "manifest": {
             "envelope": envelope(files), "version": 7,
+            "partition_image": envelope([partition]),
             "orphan_tree": envelope(orphan),
             "overlapping_tree": envelope(files[:3] + [overlap, files[4]]),
             "missing_partition_fields": envelope([missing] + files[1:]),

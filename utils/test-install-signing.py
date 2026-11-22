@@ -1,82 +1,114 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LGPL-3.0-or-later
-"""Negative tests for the AUXINSTALL1 envelope and image digest contract."""
+"""Check the Ed25519 AUXINSTALL1 signer and its manifest contract."""
+
 import hashlib
+import json
 import pathlib
 import subprocess
 import tempfile
 
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+
 from importlib.machinery import SourceFileLoader
 
-signer = SourceFileLoader(
-    "sign_install_manifest", str(pathlib.Path(__file__).with_name("sign-install-manifest.py"))
-).load_module()
+
+SIGNER_PATH = pathlib.Path(__file__).with_name("sign-install-manifest.py")
+signer = SourceFileLoader("sign_install_manifest", str(SIGNER_PATH)).load_module()
 
 
 def parse(envelope):
+    if not envelope.startswith(signer.MAGIC):
+        raise ValueError("bad magic")
     cursor = len(signer.MAGIC)
-    lines = []
+    fields = []
     for _ in range(4):
         end = envelope.find(b"\n", cursor)
         if end < 0:
             raise ValueError("truncated header")
-        lines.append(envelope[cursor:end])
+        fields.append(envelope[cursor:end])
         cursor = end + 1
-    manifest_length = int(lines[2])
-    signature_length = int(lines[3])
-    if len(envelope) != cursor + manifest_length + signature_length:
+    key_id, version, body_size, signature_size = fields
+    if len(key_id) != 16 or any(c not in b"0123456789abcdef" for c in key_id):
+        raise ValueError("invalid key ID")
+    if signature_size != b"64":
+        raise ValueError("invalid signature size")
+    body_size = int(body_size)
+    if len(envelope) != cursor + body_size + 64:
         raise ValueError("truncated envelope")
-    return lines[0].decode(), int(lines[1]), envelope[cursor:cursor + manifest_length], envelope[cursor + manifest_length:]
+    return key_id.decode(), int(version), envelope[cursor:cursor + body_size], envelope[cursor + body_size:]
 
 
 def verify(envelope, public, floor=0):
     try:
-        key_id, version, manifest, signature = parse(envelope)
-    except (ValueError, UnicodeError):
+        key_id, version, body, signature = parse(envelope)
+        if version <= floor or key_id != signer.key_id(public):
+            return False
+        Ed25519PublicKey.from_public_bytes(public).verify(signature, envelope[:len(envelope) - 64])
+        document = json.loads(body.decode("ascii"))
+        fields = ["artifact_id", "role", "name", "kind", "plain_size", "cipher_size",
+                  "cipher_sha256", "wrapped_cek", "target_partition", "image_sha256",
+                  "partition_bytes", "partition_sha256", "plain_chunk_sha256"]
+        return ([entry["role"] for entry in document["files"]] ==
+                ["boot-image", "partition-image"] and
+                all(list(entry) == fields for entry in document["files"]))
+    except (InvalidSignature, ValueError, KeyError, IndexError, TypeError, UnicodeError,
+            json.JSONDecodeError):
         return False
-    if version <= floor:
-        return False
-    with tempfile.TemporaryDirectory() as directory:
-        root = pathlib.Path(directory)
-        transcript = signer.MAGIC + key_id.encode() + b"\n" + str(version).encode()
-        transcript += b"\n" + str(len(manifest)).encode() + b"\n" + manifest
-        (root / "transcript").write_bytes(transcript)
-        (root / "signature").write_bytes(signature)
-        return subprocess.run(
-            ["openssl", "dgst", "-sha256", "-verify", str(public),
-             "-signature", str(root / "signature"), str(root / "transcript")],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        ).returncode == 0
 
 
 def main():
+    private = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
+    public = private.public_key().public_bytes_raw()
+    kid = signer.key_id(public)
+    digest = hashlib.sha256(b"abc").hexdigest()
+    padded = hashlib.sha256(b"abc" + bytes(4093)).hexdigest()
+    body = {
+        "version": 1,
+        "install_id": "00112233-4455-6677-8899-aabbccddeeff",
+        "release_id": "test-release",
+        "plan": {"windows_target_bytes": 0, "userdata_mode": "keep", "default_boot": "auxiliaryos"},
+        "files": [
+            {"artifact_id": "00112233445566778899aabbccddeeff", "role": "boot-image",
+             "name": "boot.img", "kind": "plain", "plain_size": 3, "cipher_size": 3,
+             "cipher_sha256": digest, "wrapped_cek": "", "target_partition": "boot",
+             "image_sha256": digest, "partition_bytes": 4096, "partition_sha256": padded,
+             "plain_chunk_sha256": []},
+            {"artifact_id": "102132435465768798a9bacbdcedfeff",
+             "role": "partition-image", "name": "system.img", "kind": "plain",
+             "plain_size": 3, "cipher_size": 3, "cipher_sha256": digest, "wrapped_cek": "",
+             "target_partition": "system", "image_sha256": digest, "partition_bytes": 8192,
+             "partition_sha256": hashlib.sha256(b"xyz" + bytes(8189)).hexdigest(),
+             "plain_chunk_sha256": []},
+        ],
+    }
+    body["files"][1]["image_sha256"] = hashlib.sha256(b"xyz").hexdigest()
+    body["files"][1]["cipher_sha256"] = body["files"][1]["image_sha256"]
+    body["files"][1]["partition_sha256"] = hashlib.sha256(b"xyz" + bytes(8189)).hexdigest()
+    manifest = json.dumps(body, separators=(",", ":")).encode("ascii")
     with tempfile.TemporaryDirectory() as directory:
         root = pathlib.Path(directory)
-        private = root / "private.pem"
-        public = root / "public.pem"
-        other_private = root / "other-private.pem"
-        other_public = root / "other-public.pem"
-        subprocess.run(["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(private)], check=True)
-        subprocess.run(["openssl", "ec", "-in", str(private), "-pubout", "-out", str(public)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        subprocess.run(["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(other_private)], check=True)
-        subprocess.run(["openssl", "ec", "-in", str(other_private), "-pubout", "-out", str(other_public)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        manifest = root / "manifest.yaml"
-        manifest.write_text("version: 1\npartitions:\n  - image: boot.img\n    sha256: " + hashlib.sha256(b"image").hexdigest() + "\n")
+        key = root / "ed25519.key"
+        source = root / "manifest.json"
         envelope_path = root / "manifest.signed"
-        subprocess.run(["python3", str(pathlib.Path(__file__).with_name("sign-install-manifest.py")), str(manifest), str(private), "release", "7", str(envelope_path)], check=True)
+        key.write_bytes(bytes(range(32)))
+        source.write_bytes(manifest)
+        subprocess.run(["python3", str(SIGNER_PATH), str(source), str(key), kid, "7",
+                        str(envelope_path)], check=True)
         envelope = envelope_path.read_bytes()
         assert verify(envelope, public)
-        tampered = bytearray(envelope)
-        tampered[len(tampered) // 2] ^= 1
-        assert not verify(bytes(tampered), public)
-        changed_signature = bytearray(envelope)
-        changed_signature[-1] ^= 1
-        assert not verify(bytes(changed_signature), public)
-        assert not verify(envelope, other_public)
         assert not verify(envelope, public, floor=7)
+        tampered = bytearray(envelope)
+        tampered[len(signer.MAGIC) + 17] ^= 1
+        assert not verify(bytes(tampered), public)
+        tampered = bytearray(envelope)
+        tampered[-1] ^= 1
+        assert not verify(bytes(tampered), public)
         assert not verify(envelope[:-1], public)
-        assert hashlib.sha256(b"different").hexdigest() != hashlib.sha256(b"image").hexdigest()
-    print("PASS install signing rejects manifest, signature, key, downgrade, hash, and truncation changes")
+        legacy = (b"AUXINSTALL1\ntest-key\n7\n2\n64\n{}" + bytes(64))
+        assert not verify(legacy, public)
+    print("PASS install signing rejects legacy envelope, tampering, downgrade, and truncation")
 
 
 if __name__ == "__main__":

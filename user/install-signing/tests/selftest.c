@@ -1,24 +1,13 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
-#include <errno.h>
+#include <auxinstall/manifest.h>
 #include <install/signing.h>
-#include <install-stream.h>
-#include <stdbool.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
-#include "vector.h"
-
-static const char body[] =
-	"version: 1\npartitions:\n  - image: boot.img\n    sha256: "
-	"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n";
-static const char other_key[] =
-	"-----BEGIN PUBLIC KEY-----\n"
-	"MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE6VCP/cUSeAfqIkfpLbJqo3HUd6Iw\n"
-	"kTEbDVSYcbd5+5s6ngGeRpSyQ4ebBoRmhKJQbt/wDlU7/eTJ7K2QpraOBg==\n"
-	"-----END PUBLIC KEY-----\n";
+#include "auxinstall-vectors.h"
 
 static unsigned passed, failed, lookups;
-static void check(bool ok, const char *name)
+
+static void check(int ok, const char *name)
 {
 	printf("install signing selftest: %s: %s\n", ok ? "ok" : "FAIL", name);
 	if (ok)
@@ -27,151 +16,70 @@ static void check(bool ok, const char *name)
 		failed++;
 }
 
-static int lookup(void *context, const char *id,
-	const unsigned char **pem, size_t *length)
+static int lookup(void *context, const uint8_t id[AUX_INSTALL_KEY_ID_SIZE],
+	uint8_t public_key[AUX_INSTALL_PUBLIC_KEY_SIZE])
 {
-	lookups++;
-	/* Two IDs for the same key isolate signature binding from lookup. */
-	if (strcmp(id, "test-key") && strcmp(id, "test-alt"))
-		return ENOENT;
-	*pem = context ? context : test_key;
-	*length = strlen((const char *)*pem);
-	return 0;
-}
-
-static void reject(const char *name, const void *data, size_t size,
-	uint64_t floor, void *key, int error, unsigned expected_lookups)
-{
-	struct install_manifest_signature result;
-	static const char empty_id[INSTALL_SIGNING_KEY_MAX + 1U];
-	memset(&result, 0xa5, sizeof(result));
-	lookups = 0;
-	int rc = install_manifest_verify(data, size, floor, lookup, key, &result);
-	check(rc == error && lookups == expected_lookups && !result.manifest &&
-		!result.manifest_length && !result.version &&
-		!memcmp(result.key_id, empty_id, sizeof(empty_id)), name);
-}
-
-/* Replace just one line of the tool's envelope. Keep its body and signature. */
-static void replace_line(unsigned field, const char *replacement, int error,
-	unsigned expected_lookups, const char *name)
-{
-	unsigned char copy[sizeof(signed_envelope) + 128];
-	const unsigned char *begin = signed_envelope;
-	const unsigned char *end = begin + sizeof(signed_envelope);
-	const unsigned char *next;
-	for (unsigned i = 0; ; i++) {
-		next = memchr(begin, '\n', (size_t)(end - begin));
-		if (!next) {
-			check(false, name);
-			return;
-		}
-		if (i == field)
-			break;
-		begin = next + 1;
-	}
-	size_t prefix = begin - signed_envelope, len = strlen(replacement);
-	size_t suffix = end - next;
-	if (prefix + len + suffix > sizeof(copy)) {
-		check(false, name);
-		return;
-	}
-	memcpy(copy, signed_envelope, prefix);
-	memcpy(copy + prefix, replacement, len);
-	memcpy(copy + prefix + len, next, suffix);
-	reject(name, copy, prefix + len + suffix, 0, NULL, error, expected_lookups);
-}
-
-static void test_fields(void)
-{
-	static const struct {
-		unsigned field;
-		const char *value, *name;
-	} cases[] = {
-		{0, "BUXINSTALL1", "bad magic"},
-		{1, "", "empty key ID"},
-		{1, "01234567890123456789012345678901234567890123456789012345678901234",
-			"65 byte key ID"},
-		{1, "test/key", "invalid key ID character"},
-		{1, ".test", "invalid leading key ID character"},
-		{2, "", "empty version"},
-		{2, "+7", "nondecimal version"},
-		{2, "07", "leading zero in version"},
-		{2, "18446744073709551616", "uint64 version overflow"},
-		{3, "NaN", "nondecimal manifest size"},
-		{3, "0", "empty manifest"},
-		{3, "65537", "manifest over 64 KiB"},
-		{3, "1", "declared manifest too short"},
-		{3, "65536", "declared manifest exceeds remaining data"},
-		{4, "-1", "nondecimal signature size"},
-		{4, "7", "short signature size"},
-		{4, "81", "long signature size"},
-		{4, "8", "declared signature shorter than actual"},
-		{4, "80", "declared signature longer than actual"},
+	static const uint8_t expected[AUX_INSTALL_KEY_ID_SIZE] = {
+		0xa1, 0x81, 0x12, 0xb0, 0xb7, 0xb4, 0x22, 0x5f,
 	};
-	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
-		replace_line(cases[i].field, cases[i].value, EBADMSG, 0, cases[i].name);
-	replace_line(1, "missing", ENOENT, 1, "unknown key ID");
-	replace_line(1, "test-alt", EKEYREJECTED, 1, "key ID bound to signature");
-	replace_line(2, "8", EKEYREJECTED, 1, "version bound to signature");
+	(void)context;
+	lookups++;
+	if (memcmp(id, expected, sizeof(expected)))
+		return AUX_INSTALL_E_KEY;
+	memcpy(public_key, v_manifest_public, AUX_INSTALL_PUBLIC_KEY_SIZE);
+	return AUX_INSTALL_OK;
 }
 
-static int measure(const char *bytes, const install_stream_expectation *expected)
+static void test_legacy_rejection(void)
 {
-	install_stream_measurement actual;
-	install_stream_hasher *h = install_stream_hasher_begin(INSTALL_STREAM_DECODED_OUTPUT);
-	if (!h)
-		return -ENOMEM;
-	int rc = install_stream_hasher_update(h, bytes, strlen(bytes));
-	if (rc) {
-		install_stream_hasher_abort(h);
-		return rc;
-	}
-	rc = install_stream_hasher_finish(h, &actual);
-	return rc ? rc : install_stream_verify(INSTALL_STREAM_DECODED_OUTPUT, &actual, expected);
+	static const unsigned char legacy[] =
+		"AUXINSTALL1\ntest-key\n7\n2\n64\n{}"
+		"0000000000000000000000000000000000000000000000000000000000000000";
+	struct aux_install_manifest manifest;
+
+	lookups = 0;
+	check(aux_install_manifest_verify(legacy, sizeof(legacy) - 1, 0, lookup, NULL,
+					 &manifest) == AUX_INSTALL_E_FORMAT && !lookups,
+		"legacy P-256 envelope is rejected");
+}
+
+static void test_auxinstall_vector(void)
+{
+	struct aux_install_manifest manifest;
+	struct aux_install_artifact artifact;
+	unsigned char damaged[sizeof(v_manifest)];
+
+	lookups = 0;
+	check(!install_manifest_verify(v_manifest, sizeof(v_manifest), 6, lookup, NULL,
+				      &manifest) && manifest.version == 7 &&
+		      manifest.artifact_count == 5 && lookups == 1,
+		"AUXINSTALL1 Ed25519 vector verifies through libauxinstall");
+	check(!aux_install_manifest_artifact(&manifest, 0, &artifact) &&
+	      artifact.role == AUX_INSTALL_ROLE_BOOT_IMAGE &&
+	      artifact.target_partition.size && artifact.partition_bytes == artifact.plain_size + 4096 &&
+	      memcmp(artifact.partition_sha256, artifact.image_sha256,
+		      AUX_INSTALL_SHA256_SIZE),
+	      "boot-image carries padded partition metadata");
+	check(!aux_install_manifest_verify(v_partition_image, sizeof(v_partition_image), 6, lookup,
+					  NULL, &manifest) && manifest.artifact_count == 1 &&
+	      !aux_install_manifest_artifact(&manifest, 0, &artifact) &&
+	      artifact.role == AUX_INSTALL_ROLE_PARTITION_IMAGE && artifact.target_partition.size &&
+	      artifact.partition_bytes == artifact.plain_size + 4096,
+	      "partition-image carries padded partition metadata");
+	check(aux_install_manifest_verify(v_manifest, sizeof(v_manifest), 7, lookup, NULL,
+					 &manifest) == AUX_INSTALL_E_ROLLBACK,
+		"manifest at the durable floor is rejected");
+	memcpy(damaged, v_manifest, sizeof(damaged));
+	damaged[sizeof(damaged) - 1] ^= 1;
+	check(aux_install_manifest_verify(damaged, sizeof(damaged), 0, lookup, NULL,
+					 &manifest) == AUX_INSTALL_E_SIGNATURE,
+		"tampered AUXINSTALL1 signature is rejected");
 }
 
 int main(void)
 {
-	size_t size = sizeof(signed_envelope);
-	struct install_manifest_signature result;
-	unsigned char copy[sizeof(signed_envelope) + 1];
-	int rc = install_manifest_verify(signed_envelope, size, 6, lookup, NULL, &result);
-	bool known = !rc && !strcmp(result.key_id, "test-key") && result.version == 7 &&
-		result.manifest_length == sizeof(body) - 1 &&
-		!memcmp(result.manifest, body, sizeof(body) - 1);
-	check(known, "host signer vector verifies with exact manifest and envelope version");
-	if (known) {
-		memcpy(copy, signed_envelope, size);
-		copy[result.manifest - signed_envelope] ^= 1;
-		reject("manifest tampering", copy, size, 0, NULL, EKEYREJECTED, 1);
-		/* The known YAML fixture ends with the image digest and a newline. */
-		const unsigned char *hex = result.manifest + result.manifest_length - 65;
-		install_stream_expectation expected = {.have_length = true, .length = 3,
-			.have_sha256 = true};
-		for (size_t i = 0; i < sizeof(expected.sha256); i++) {
-			char pair[3] = {(char)hex[2*i], (char)hex[2*i+1], 0};
-			expected.sha256[i] = (uint8_t)strtoul(pair, NULL, 16);
-		}
-		check(!measure("abc", &expected), "image matches authenticated digest");
-		check(measure("abd", &expected) == -EIO, "image differs from authenticated digest");
-	}
-	test_fields();
-	reject("bad API input", NULL, size, 0, NULL, EINVAL, 0);
-	reject("short magic", signed_envelope, 3, 0, NULL, EBADMSG, 0);
-	reject("unterminated key ID", "AUXINSTALL1\ntest-key", 20, 0, NULL, EBADMSG, 0);
-	reject("unterminated version", "AUXINSTALL1\nk\n7", 15, 0, NULL, EBADMSG, 0);
-	reject("unterminated manifest length", "AUXINSTALL1\nk\n7\n1", 17, 0, NULL, EBADMSG, 0);
-	reject("unterminated signature length", "AUXINSTALL1\nk\n7\n1\n8", 19, 0, NULL, EBADMSG, 0);
-	reject("truncated signature", signed_envelope, size - 1, 0, NULL, EBADMSG, 0);
-	memcpy(copy, signed_envelope, size);
-	copy[size] = 0;
-	reject("trailing byte", copy, size + 1, 0, NULL, EBADMSG, 0);
-	copy[size - 1] ^= 1;
-	reject("signature tampering", copy, size, 0, NULL, EKEYREJECTED, 1);
-	reject("wrong key", signed_envelope, size, 0, (void *)other_key, EKEYREJECTED, 1);
-	reject("replay", signed_envelope, size, 7, NULL, ESTALE, 1);
-	reject("downgrade", signed_envelope, size, 8, NULL, ESTALE, 1);
+	test_legacy_rejection();
+	test_auxinstall_vector();
 	printf("install signing selftest: %u passed, %u failed\n", passed, failed);
 	return failed ? 1 : 0;
 }

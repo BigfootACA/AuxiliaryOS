@@ -1,23 +1,34 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LGPL-3.0-or-later
-"""Create an AUXINSTALL1 signed installation-manifest envelope.
+"""Create an AUXINSTALL1 envelope for a JSON installation manifest."""
 
-The manifest bytes are signed exactly as supplied. Keep the signing private
-key on the host. Device trust keys are read-only image content.
-"""
 import argparse
+import hashlib
 import pathlib
 import re
-import subprocess
+
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
 
 MAGIC = b"AUXINSTALL1\n"
-MAX_MANIFEST = 64 * 1024
-MAX_SIGNATURE = 80
+MAX_MANIFEST = 256 * 1024
+SIGNATURE_SIZE = 64
+KEY_ID_RE = re.compile(r"[0-9a-f]{16}\Z")
 
 
-def key_id(value):
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", value):
-        raise ValueError("invalid key identifier")
+def load_private_key(path):
+    data = path.read_bytes()
+    if len(data) == 32:
+        return Ed25519PrivateKey.from_private_bytes(data)
+    key = serialization.load_pem_private_key(data, password=None)
+    if not isinstance(key, Ed25519PrivateKey):
+        raise ValueError("key is not an Ed25519 private key")
+    return key
+
+
+def key_id(public):
+    return hashlib.sha256(public).digest()[:8].hex()
 
 
 def main():
@@ -28,42 +39,29 @@ def main():
     parser.add_argument("version", type=int)
     parser.add_argument("output", type=pathlib.Path)
     args = parser.parse_args()
-    try:
-        key_id(args.key_id)
-    except ValueError as error:
-        parser.error(str(error))
+    if not KEY_ID_RE.fullmatch(args.key_id):
+        parser.error("key ID must be 16 lowercase hexadecimal characters")
     if not 0 < args.version < 1 << 64:
         parser.error("version must be a positive uint64")
     try:
-        with args.manifest.open("rb") as source:
-            manifest = source.read(MAX_MANIFEST + 1)
-    except OSError as error:
+        private = load_private_key(args.key)
+        public = private.public_key().public_bytes_raw()
+        if key_id(public) != args.key_id:
+            parser.error("key ID does not match the Ed25519 public key")
+        manifest = args.manifest.read_bytes()
+    except (OSError, ValueError) as error:
         parser.error(str(error))
     if not manifest or len(manifest) > MAX_MANIFEST:
         parser.error("manifest is empty or too large")
-    version = str(args.version).encode("ascii")
-    length = str(len(manifest)).encode("ascii")
-    header = MAGIC + args.key_id.encode("ascii") + b"\n" + version + b"\n" + length + b"\n"
+    header = (MAGIC + args.key_id.encode("ascii") + b"\n" +
+              str(args.version).encode("ascii") + b"\n" +
+              str(len(manifest)).encode("ascii") + b"\n64\n")
+    signed = header + manifest
+    signature = private.sign(signed)
+    if len(signature) != SIGNATURE_SIZE:
+        parser.error("Ed25519 signature has an invalid length")
     try:
-        public = subprocess.run(
-            ["openssl", "pkey", "-in", str(args.key), "-text_pub", "-noout"],
-            check=True, capture_output=True,
-        ).stdout
-        if b"ASN1 OID: prime256v1" not in public:
-            parser.error("use an ECDSA P-256 key")
-        signature = subprocess.run(
-            ["openssl", "dgst", "-sha256", "-sign", str(args.key)],
-            input=header + manifest, check=True, capture_output=True,
-        ).stdout
-    except subprocess.CalledProcessError as error:
-        parser.error(f"openssl {error.cmd[1]} failed (exit {error.returncode})")
-    except OSError as error:
-        parser.error(str(error))
-    if not 8 <= len(signature) <= MAX_SIGNATURE:
-        parser.error("ECDSA signature has an invalid length")
-    try:
-        args.output.write_bytes(header + str(len(signature)).encode("ascii") +
-                               b"\n" + manifest + signature)
+        args.output.write_bytes(signed + signature)
     except OSError as error:
         parser.error(str(error))
 

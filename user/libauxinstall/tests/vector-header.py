@@ -19,6 +19,7 @@ arrays.update(serial=crypto["board_serial_utf8"], release_key=crypto["release_ke
               persistent_record=crypto["binding"]["persistent_record"],
               persistent_low_record=crypto["binding"]["persistent_low_record"],
               manifest=crypto["manifest"]["envelope"],
+              partition_image=crypto["manifest"]["partition_image"],
               orphan_tree=crypto["manifest"]["orphan_tree"],
               overlapping_tree=crypto["manifest"]["overlapping_tree"],
               missing_partition_fields=crypto["manifest"]["missing_partition_fields"],

@@ -5584,11 +5584,14 @@ expect_in "libinstall" "$LOGDIR/libinstall.log" \
 run_case "install-signing" 1 yes \
 	"loglevel=6 rdinit=/bin/install-signing-selftest poweroff_after_test"
 expect_in "install-signing" "$LOGDIR/install-signing.log" \
-	'install signing selftest: ok: host signer vector verifies with exact manifest and envelope version' \
-	'the guest accepts the production host signer output'
+	'install signing selftest: ok: legacy P-256 envelope is rejected' \
+	'the guest rejects the retired signing envelope'
+expect_in "install-signing" "$LOGDIR/install-signing.log" \
+	'install signing selftest: ok: AUXINSTALL1 Ed25519 vector verifies through libauxinstall' \
+	'the guest accepts the shared AUXINSTALL1 vector'
 expect_in "install-signing" "$LOGDIR/install-signing.log" \
 	'install signing selftest: [1-9][0-9]* passed, 0 failed' \
-	'signed manifests and image hash mismatches are rejected'
+	'signed manifests and partition metadata are checked'
 run_case "libinstall-writer" 1 yes \
 	"loglevel=6 rdinit=/bin/libinstall-writer-selftest poweroff_after_test"
 expect_in "libinstall-writer" "$LOGDIR/libinstall-writer.log" \
