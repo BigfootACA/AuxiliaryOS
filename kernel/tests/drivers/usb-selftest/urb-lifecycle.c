@@ -1,0 +1,186 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#define TAG "usb-test"
+#include<defines.h>
+#include<errno.h>
+#include<kernel/tests/selftest.h>
+#include<kernel/task/task.h>
+#include<kernel/task/sync.h>
+#include<kernel/usb/usb.h>
+#include"usb-selftest-private.h"
+
+typedef struct urb_lifecycle_test{
+	usb_test_state*state;
+	usb_device*udev;
+	usb_urb*urb;
+	uint8_t buffer[8];
+	completion callback_entered;
+	completion callback_release;
+	completion kill_started;
+	completion kill_done;
+	completion submit_done;
+	task*submitter;
+	task*killer;
+	unsigned callbacks;
+	int submit_result;
+	int resubmit_result;
+	bool hold_callback;
+	bool kill_blocked;
+	bool callback_freed;
+}urb_lifecycle_test;
+
+static int urb_submit_worker(void*arg){
+	urb_lifecycle_test*test=arg;
+	test->submit_result=usb_submit_urb(test->urb);
+	complete(&test->submit_done);
+	return 0;
+}
+
+static int urb_kill_worker(void*arg){
+	urb_lifecycle_test*test=arg;
+	complete(&test->kill_started);
+	usb_kill_urb(test->urb);
+	complete(&test->kill_done);
+	return 0;
+}
+
+static void urb_lifecycle_callback(usb_urb*urb){
+	urb_lifecycle_test*test=urb->context;
+	test->callbacks++;
+	if(test->callbacks!=1)return;
+	if(test->hold_callback){
+		complete(&test->callback_entered);
+		while(wait_for_completion(&test->callback_release)==EINTR){}
+	}
+	usb_fill_bulk_urb(
+		urb,test->udev,0x81,test->buffer,sizeof(test->buffer),urb_lifecycle_callback,test
+	);
+	test->resubmit_result=usb_submit_urb(urb);
+}
+
+static void urb_free_callback(usb_urb*urb){
+	urb_lifecycle_test*test=urb->context;
+	test->callbacks++;
+	usb_free_urb(urb);
+	test->callback_freed=true;
+}
+
+static bool wait_for_urb_reject(usb_urb*urb){
+	for(unsigned i=0;i<100;i++){
+		bool rejected;
+		spinlock_lock(&urb->state_lock);
+		rejected=urb->reject;
+		spinlock_unlock(&urb->state_lock);
+		if(rejected)return true;
+		task_msleep(1);
+	}
+	return false;
+}
+
+static void test_urb_kill_waits(usb_test_state*state,usb_device*udev){
+	urb_lifecycle_test test={
+		.state=state,
+		.udev=udev,
+		.callback_entered=completion_initiator("usb-urb-callback-entered"),
+		.callback_release=completion_initiator("usb-urb-callback-release"),
+		.kill_started=completion_initiator("usb-urb-kill-started"),
+		.kill_done=completion_initiator("usb-urb-kill-done"),
+		.submit_done=completion_initiator("usb-urb-submit-done"),
+		.hold_callback=true,
+	};
+	bool submitted=false,killer_started=false;
+	int code;
+	test.urb=usb_alloc_urb();
+	if(!test.urb){
+		check(false,"allocate a URB for the kill/callback lifetime race");
+		return;
+	}
+	usb_fill_bulk_urb(
+		test.urb,udev,0x81,test.buffer,sizeof(test.buffer),urb_lifecycle_callback,&test
+	);
+	completion_init(&state->submit_entered,"usb-urb-submit-entered");
+	completion_init(&state->submit_release,"usb-urb-submit-release");
+	state->hold_submit=true;
+	test.submitter=task_create_kernel_ex("usb-urb-submit",urb_submit_worker,&test,TASK_PRIORITY_DEFAULT,false);
+	if(test.submitter&&!task_start(test.submitter)&&!selftest_wait_completion(&state->submit_entered)){
+		submitted=true;
+		state->hold_submit=false;
+		complete(&state->submit_release);
+	}
+	if(submitted&&!selftest_wait_completion(&test.callback_entered)){
+		test.killer=task_create_kernel_ex("usb-urb-kill",urb_kill_worker,&test,TASK_PRIORITY_DEFAULT,false);
+		killer_started=test.killer&&!task_start(test.killer)&&!selftest_wait_completion(&test.kill_started);
+	}
+	if(killer_started){
+		test.kill_blocked=wait_for_completion_timeout(&test.kill_done,20)==ETIMEDOUT;
+		check(test.kill_blocked,"usb_kill_urb waits for a completion callback");
+		check(wait_for_urb_reject(test.urb),"usb_kill_urb rejects callback resubmission before waiting");
+	}
+	complete(&test.callback_release);
+	complete(&state->submit_release);
+	if(test.submitter){
+		code=task_join(test.submitter,NULL);
+		check(!code,"join the URB submitter after callback release");
+	}
+	if(test.killer){
+		code=task_join(test.killer,NULL);
+		check(!code,"join the URB killer after callback release");
+	}
+	check(
+		test.submit_result==0&&test.callbacks==1&&test.resubmit_result==EPERM,
+		"kill prevents a completion callback from resubmitting its URB"
+	);
+	state->hold_submit=false;
+	if(test.urb)usb_free_urb(test.urb);
+}
+
+static void test_urb_callback_resubmit(usb_test_state*state,usb_device*udev){
+	urb_lifecycle_test test={
+		.state=state,
+		.udev=udev,
+		.callback_entered=completion_initiator("usb-urb-resubmit-entered"),
+		.callback_release=completion_initiator("usb-urb-resubmit-release"),
+		.kill_started=completion_initiator("usb-urb-resubmit-kill-started"),
+		.kill_done=completion_initiator("usb-urb-resubmit-kill-done"),
+		.submit_done=completion_initiator("usb-urb-resubmit-done"),
+	};
+	test.urb=usb_alloc_urb();
+	if(!test.urb){
+		check(false,"allocate a URB for callback resubmission");
+		return;
+	}
+	usb_fill_bulk_urb(
+		test.urb,udev,0x81,test.buffer,sizeof(test.buffer),urb_lifecycle_callback,&test
+	);
+	test.submit_result=usb_submit_urb(test.urb);
+	check(
+		test.submit_result==0&&test.callbacks==2&&test.resubmit_result==0,
+		"allow a completion callback to resubmit the same URB"
+	);
+	usb_free_urb(test.urb);
+	(void)state;
+}
+
+static void test_urb_callback_free(usb_device*udev){
+	urb_lifecycle_test test={.udev=udev};
+	test.urb=usb_alloc_urb();
+	if(!test.urb){
+		check(false,"allocate a URB for callback release");
+		return;
+	}
+	usb_fill_bulk_urb(
+		test.urb,udev,0x81,test.buffer,sizeof(test.buffer),urb_free_callback,&test
+	);
+	test.submit_result=usb_submit_urb(test.urb);
+	check(
+		test.submit_result==0&&test.callbacks==1&&test.callback_freed,
+		"defer URB release when a completion callback frees the URB"
+	);
+}
+
+void test_usb_urb_lifecycle(usb_test_state*state,usb_device*udev){
+	if(!state||!udev)return;
+	test_urb_kill_waits(state,udev);
+	test_urb_callback_resubmit(state,udev);
+	test_urb_callback_free(udev);
+}

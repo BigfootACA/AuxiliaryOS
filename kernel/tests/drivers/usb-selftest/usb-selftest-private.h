@@ -43,6 +43,9 @@ typedef struct usb_test_state{
 	int string_error;
 	bool malformed_language;
 	bool empty_language;
+	bool hold_submit;
+	completion submit_entered;
+	completion submit_release;
 }usb_test_state;
 
 extern size_t usb_passed;
@@ -78,6 +81,7 @@ extern void test_usb_role_binding(void);
 #ifdef CONFIG_FULL_SELFTEST
 extern void test_usb_hcd_release_lifetime(void);
 #endif
+extern void test_usb_urb_lifecycle(usb_test_state*state,usb_device*udev);
 extern file*test_usbfs_abi(usb_test_state*state,usb_device*udev);
 
 #endif

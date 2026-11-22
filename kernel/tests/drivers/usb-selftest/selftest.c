@@ -772,6 +772,7 @@ static int usb_selftest(void){
 		check(r==0&&urb->status==0&&urb->actual_length==sizeof(tx)&&callback,"submit and complete an allocated URB");
 		usb_free_urb(urb);
 	}else check(false,"allocate a USB request block");
+	test_usb_urb_lifecycle(&state,udev);
 	endpoint=usb_find_endpoint(udev,0x82);
 	urb=usb_alloc_iso_urb(ARRAY_SIZE(iso_packets));
 	if(urb&&endpoint){

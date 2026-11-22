@@ -160,6 +160,10 @@ static int test_control(usb_test_state*state,usb_urb*urb){
 static int test_submit(usb_hcd*hcd,usb_urb*urb){
 	usb_test_state*state=hcd->data;
 	size_t count;
+	if(state->hold_submit){
+		complete(&state->submit_entered);
+		while(wait_for_completion(&state->submit_release)==EINTR){}
+	}
 	if(state->fail_next){
 		state->fail_next=false;
 		return EIO;

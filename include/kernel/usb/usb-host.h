@@ -23,6 +23,10 @@ struct usb_urb{
 	 * URB again cannot undo a poison done meanwhile.
 	 */
 	bool poisoned;
+	unsigned reject;
+	unsigned use_count;
+	wait_queue idle_wait;
+	bool free_pending;
 	usb_device*dev;
 	usb_endpoint*endpoint;
 	usb_transfer_type type;
@@ -160,6 +164,8 @@ extern bool usb_test_gate_disarmed(void);
 extern int usb_test_gate_unregister(void);
 extern int usb_test_gate_enter(usb_urb*urb,bool staged);
 #endif
+/* Cancel an URB and wait until its completion callback has returned. */
+extern void usb_kill_urb(usb_urb*urb);
 /*
  * As Linux's usb_poison_urb: the URB cancelled if it is submitted, and
  * every submission of it refused with ECANCELED from now on, until
