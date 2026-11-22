@@ -48,7 +48,7 @@ static int raw_begin(gendisk*disk,void*token,void*owner,bool erase){
 	if(disk!=root&&(r=blk_disk_enter_io(disk)))goto exit_root;
 	bool nested=root->transaction_owner&&root->transaction_owner==owner&&
 		root->transaction_disk==disk&&root->transaction_raw_token==token;
-	if(root->transaction_owner&&root->transaction_owner==owner&&!nested){
+	if(root->transaction_owner&&!nested){
 		r=EBUSY;
 		goto exit_disk;
 	}
@@ -64,7 +64,8 @@ static int raw_begin(gendisk*disk,void*token,void*owner,bool erase){
 			root->raw_claim_token=token;
 			r=0;
 		}else if(root->claim_holder){
-			if(root->raw_claim_token!=token||
+			if(root->claim_holder!=token||root->raw_owner!=token||
+				(root->raw_claim_token&&root->raw_claim_token!=token)||
 				(nested&&root->transaction_raw_token&&root->transaction_raw_token!=token))r=EBUSY;
 			else if(nested&&root->transaction_raw_writers==UINT_MAX)r=EOVERFLOW;
 			else{
