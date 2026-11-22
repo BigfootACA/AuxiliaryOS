@@ -87,4 +87,9 @@ extern int mempolicy_check_vma(
 	struct mm_struct*mm,uintn_t start,size_t len,const nodemask_t*allowed
 );
 
+#ifdef CONFIG_MM_SELFTEST
+extern void mm_mempolicy_test_set_unlock_hook(void(*hook)(struct mm_struct*,uintn_t));
+extern void mm_mempolicy_test_after_unlock(struct mm_struct*mm,uintn_t address);
+#endif
+
 #endif

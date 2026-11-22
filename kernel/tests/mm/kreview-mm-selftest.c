@@ -9,9 +9,13 @@
 #include<kernel/core/log.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/fs/filesystem.h>
+#include<kernel/mm/mempolicy.h>
 #include<kernel/mm/memory.h>
+#include<kernel/mm/numa.h>
 #include<kernel/mm/page.h>
 #include<kernel/mm/vma.h>
+#include<kernel/task/syscall.h>
+#include<kernel/task/task.h>
 #include<kernel/tests/selftest.h>
 
 extern void mm_clone_test_set_hook(void(*hook)(mm_struct*));
@@ -116,11 +120,99 @@ out:
 	mm_unref(parent);
 }
 
+static uintn_t mempolicy_fault_address;
+static mm_struct*mempolicy_fault_mm;
+static bool mempolicy_hook_ran;
+static int mempolicy_hook_error;
+
+static void mempolicy_unlock_hook(mm_struct*mm,uintn_t address){
+	mempolicy_hook_ran=true;
+	if(mm!=mempolicy_fault_mm||address!=mempolicy_fault_address)return;
+	mempolicy_hook_error=mm_unmap_area(mm,address,PAGE_SIZE);
+}
+
+static void test_page_nid_after_unlock(void){
+	mm_struct*mm=mm_new();
+	const uintn_t base=0x33000000;
+	unsigned nid=NUMA_NO_NODE;
+	uint8_t byte=0x5a;
+	int error;
+	if(!check(mm!=NULL,"create an address space for mm_page_nid"))return;
+	if(!check(!mm_map_area(mm,base,PAGE_SIZE,VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0)&&
+		!mm_write_user(mm,base,&byte,sizeof(byte)),"populate a page for mm_page_nid")){
+		mm_unref(mm);
+		return;
+	}
+	mempolicy_fault_address=base;
+	mempolicy_fault_mm=mm;
+	mempolicy_hook_ran=false;
+	mempolicy_hook_error=0;
+	mm_mempolicy_test_set_unlock_hook(mempolicy_unlock_hook);
+	error=mm_page_nid(mm,base,&nid,false);
+	mm_mempolicy_test_set_unlock_hook(NULL);
+	check(mempolicy_hook_ran&&!mempolicy_hook_error,
+		"mm_page_nid unlocks before the mapping is removed");
+	check(!error&&nid<NUMA_MAX_NODES,
+		"mm_page_nid keeps the node copied while holding mm->lock");
+	mm_unref(mm);
+}
+
+static void test_get_mempolicy_after_unlock(void){
+	task*current=task_current();
+	mm_struct*mm=NULL,*saved=NULL;
+	const uintn_t target=0x34000000,output=0x34001000;
+	uint8_t byte=0x5a;
+	int value=-1,readback=-1;
+	intn_t result,missing_result;
+	bool attached=false;
+	if(!check(current!=NULL,"find the task for get_mempolicy"))return;
+	if(!check((mm=mm_new())!=NULL,"create an address space for get_mempolicy"))return;
+	if(!check(!mm_map_area(mm,target,PAGE_SIZE,VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0)&&
+		!mm_map_area(mm,output,PAGE_SIZE,VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0)&&
+		!mm_write_user(mm,target,&byte,sizeof(byte))&&
+		!mm_write_user(mm,output,&value,sizeof(value)),
+		"prepare target and result pages for get_mempolicy"))goto out;
+	saved=current->mm;
+	current->mm=mm_ref(mm);
+	attached=true;
+	mempolicy_fault_address=target;
+	mempolicy_fault_mm=mm;
+	mempolicy_hook_ran=false;
+	mempolicy_hook_error=0;
+	mm_mempolicy_test_set_unlock_hook(mempolicy_unlock_hook);
+	result=syscall_dispatch(
+		SYS_get_mempolicy,output,0,0,target,MPOL_F_ADDR|MPOL_F_NODE,0
+	);
+	mm_mempolicy_test_set_unlock_hook(NULL);
+	missing_result=syscall_dispatch(
+		SYS_get_mempolicy,output,0,0,target,MPOL_F_ADDR|MPOL_F_NODE,0
+	);
+	current->mm=saved;
+	mm_unref(mm);
+	attached=false;
+	check(mempolicy_hook_ran&&!mempolicy_hook_error,
+		"get_mempolicy unlocks before the target mapping is removed");
+	check(result>=0,
+		"get_mempolicy returns the copied node after mm->lock is dropped");
+	check(!mm_copy_from_user(mm,&readback,output,sizeof(readback))&&readback>=0,
+		"get_mempolicy writes a valid node to the result page");
+	check(missing_result==-EFAULT,
+		"get_mempolicy preserves EFAULT for an unmapped address");
+out:
+	if(attached){
+		current->mm=saved;
+		mm_unref(mm);
+	}
+	mm_unref(mm);
+}
+
 static int kreview_mm_selftest(void){
 	passed=failed=0;
 	log_info("=== kreview mm regression self test start ===");
 	test_deferred_vma_release();
 	test_clone_registry_publication();
+	test_page_nid_after_unlock();
+	test_get_mempolicy_after_unlock();
 	log_info("=== kreview mm regression self test done: %u passed, %u failed ===",passed,failed);
 	return failed?EIO:0;
 }

@@ -18,6 +18,18 @@ typedef struct migration_alias{
 static mutex migration_lock=mutex_initiator("numa-migration");
 static void(*migration_test_hook)(void);
 
+#ifdef CONFIG_MM_SELFTEST
+static void(*mm_mempolicy_test_hook)(mm_struct*,uintn_t);
+
+void mm_mempolicy_test_set_unlock_hook(void(*hook)(mm_struct*,uintn_t)){
+	mm_mempolicy_test_hook=hook;
+}
+
+void mm_mempolicy_test_after_unlock(mm_struct*mm,uintn_t address){
+	if(mm_mempolicy_test_hook)mm_mempolicy_test_hook(mm,address);
+}
+#endif
+
 void mm_migration_test_set_hook(void(*hook)(void)){
 	migration_test_hook=hook;
 }
@@ -351,29 +363,45 @@ int mm_migrate_user_page(mm_struct*mm,uintn_t addr){
 	return error==EBUSY||error==ENOENT?EAGAIN:error;
 }
 
-int mm_page_nid(mm_struct*mm,uintn_t address,unsigned*nid,bool populate){
-	uint8_t level=0;
-	table_desc*d;
+static int page_desc_nid_locked(table_desc*d,uint8_t level,unsigned*nid){
 	page*p;
-	if(!mm||!nid)RET(EINVAL);
-	spinlock_lock(&mm->lock);
-	if(!find_area_locked(mm,address)){
-		spinlock_unlock(&mm->lock);
-		RET(ENOENT);
-	}
-	d=mmu_lookup_map_in(mm->root,round_down(address,PAGE_SIZE),&level);
-	spinlock_unlock(&mm->lock);
-	if((!d||!d->valid||level!=MMU_LAST_LEVEL)&&populate){
-		int error=mm_populate_user(mm,address);
-		if(error)RET(error);
-		spinlock_lock(&mm->lock);
-		d=mmu_lookup_map_in(mm->root,round_down(address,PAGE_SIZE),&level);
-		spinlock_unlock(&mm->lock);
-	}
+	uintn_t phys;
 	if(!d||!d->valid||level!=MMU_LAST_LEVEL)RET(ENOENT);
-	if(!(p=phys_to_page(ADDR_FROM_PAGE(d->page))))RET(ENOENT);
-	*nid=p->nid;
-	return 0;
+	phys=ADDR_FROM_PAGE(d->page);
+	if((p=phys_to_page(phys))){
+		*nid=p->nid;
+		return 0;
+	}
+	RET(ENOENT);
+}
+
+int mm_page_nid(mm_struct*mm,uintn_t address,unsigned*nid,bool populate){
+	bool retry=populate;
+	if(!mm||!nid)RET(EINVAL);
+	for(;;){
+		uint8_t level=0;
+		table_desc*d;
+		bool leaf=false;
+		int error=ENOENT;
+		spinlock_lock(&mm->lock);
+		if(!find_area_locked(mm,address)){
+			spinlock_unlock(&mm->lock);
+			RET(ENOENT);
+		}
+		d=mmu_lookup_map_in(mm->root,round_down(address,PAGE_SIZE),&level);
+		if(d&&d->valid&&level==MMU_LAST_LEVEL){
+			leaf=true;
+			error=page_desc_nid_locked(d,level,nid);
+		}
+		spinlock_unlock(&mm->lock);
+#ifdef CONFIG_MM_SELFTEST
+		mm_mempolicy_test_after_unlock(mm,address);
+#endif
+		if(leaf)return error;
+		if(!retry)RET(ENOENT);
+		retry=false;
+		if((error=mm_populate_user(mm,address)))RET(error);
+	}
 }
 
 int mm_next_mapped_page(mm_struct*mm,uintn_t cursor,uintn_t*address,int*nid){

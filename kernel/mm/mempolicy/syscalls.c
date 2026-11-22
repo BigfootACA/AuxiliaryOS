@@ -86,29 +86,44 @@ static intn_t sys_set_mempolicy(
 }
 
 static int mempolicy_page_node(mm_struct*mm,uintn_t address){
-	uint8_t level=0;
-	vm_area*a;
-	table_desc*d;
+	bool retry=true;
 	if(!mm)ERET(EINVAL);
-	spinlock_lock(&mm->lock);
-	if(!(a=mm_find_area_locked(mm,address))){
-		spinlock_unlock(&mm->lock);
-		ERET(EFAULT);
-	}
-	d=mmu_lookup_map_in(mm->root,round_down(address,PAGE_SIZE),&level);
-	spinlock_unlock(&mm->lock);
-	if(!d||!d->valid||level!=MMU_LAST_LEVEL){
-		if(mm_populate_user(mm,address))ERET(EFAULT);
+	for(;;){
+		uint8_t level=0;
+		table_desc*d;
+		bool leaf=false;
+		unsigned nid=NUMA_NO_NODE;
+		int error=ENOENT;
 		spinlock_lock(&mm->lock);
+		if(!mm_find_area_locked(mm,address)){
+			spinlock_unlock(&mm->lock);
+			ERET(EFAULT);
+		}
 		d=mmu_lookup_map_in(mm->root,round_down(address,PAGE_SIZE),&level);
+		if(d&&d->valid&&level==MMU_LAST_LEVEL){
+			leaf=true;
+			uintn_t phys=ADDR_FROM_PAGE(d->page);
+			page*p=phys_to_page(phys);
+			if(p){
+				nid=p->nid;
+				error=0;
+			}else{
+				int node=numa_node_for_phys(phys);
+				if(node!=NUMA_NO_NODE){
+					nid=(unsigned)node;
+					error=0;
+				}
+			}
+		}
 		spinlock_unlock(&mm->lock);
+#ifdef CONFIG_MM_SELFTEST
+		mm_mempolicy_test_after_unlock(mm,address);
+#endif
+		if(leaf)return error?-error:(int)nid;
+		if(!retry)ERET(EFAULT);
+		retry=false;
+		if(mm_populate_user(mm,address))ERET(EFAULT);
 	}
-	if(!d||!d->valid||level!=MMU_LAST_LEVEL)ERET(EFAULT);
-	page*p=phys_to_page(ADDR_FROM_PAGE(d->page));
-	if(p)return (int)p->nid;
-	int nid=numa_node_for_phys(ADDR_FROM_PAGE(d->page));
-	if(nid==NUMA_NO_NODE)ERET(ENOENT);
-	return nid;
 }
 
 static intn_t sys_get_mempolicy(
