@@ -108,6 +108,7 @@ bool ipcbus_policy_may_see(const ipcbus_entry*e,const perm_cred*cred){
 bool ipcbus_policy_may_see_path(const char*path,const perm_cred*cred){
 	ipcbus_rule*r;
 	bool ok;
+	if(!cred)return true;
 	if(!ipcbus_policy_path_allowed(path,false))return false;
 	if(policy_admin(perm_capable(cred,NS_CAP_SYS_ADMIN)))return true;
 	spinlock_lock(&policy_lock);
@@ -122,6 +123,7 @@ bool ipcbus_policy_may_see_path(const char*path,const perm_cred*cred){
 bool ipcbus_policy_may_hold(const ipcbus_entry*e,const perm_cred*cred){
 	ipcbus_rule*r;
 	bool ok;
+	if(!cred)return true;
 	if(!ipcbus_policy_path_allowed(e->key,false))return false;
 	if(policy_admin(perm_capable(cred,NS_CAP_SYS_ADMIN)))return true;
 	spinlock_lock(&policy_lock);
