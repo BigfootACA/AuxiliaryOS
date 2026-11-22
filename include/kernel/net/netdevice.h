@@ -268,6 +268,10 @@ extern net_device*netdev_alloc(
 );
 extern net_device*netdev_get(net_device*dev);
 extern void netdev_put(net_device*dev);
+#ifdef CONFIG_FULL_SELFTEST
+extern void netdev_selftest_ref_probe_start(net_device*dev);
+extern int netdev_selftest_ref_probe_stop(void);
+#endif
 extern void*netdev_priv(net_device*dev);
 extern int netdev_register(net_device*dev);
 /* A stop failure leaves the device registered, administratively down and

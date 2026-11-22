@@ -31,6 +31,23 @@ static netdev_unregister_notifier*unregister_notifiers;
 static uint32_t next_ifindex=1;
 static uint32_t next_incarnation=1;
 static size_t unregister_notifier_count;
+#ifdef CONFIG_FULL_SELFTEST
+static net_device*selftest_probe_dev;
+static task*selftest_probe_task;
+static int selftest_probe_delta;
+static void selftest_probe_get(net_device*dev){
+	if(
+		dev==selftest_probe_dev&&
+		task_current()==selftest_probe_task
+	)selftest_probe_delta++;
+}
+static void selftest_probe_put(net_device*dev){
+	if(
+		dev==selftest_probe_dev&&
+		task_current()==selftest_probe_task
+	)selftest_probe_delta--;
+}
+#endif
 
 static bool is_loopback(net_device*dev){
 	return (__atomic_load_n(&dev->flags,__ATOMIC_ACQUIRE)&NETDEV_F_LOOPBACK)||
@@ -192,7 +209,12 @@ net_device*netdev_get(net_device*dev){
 	if(unlikely(!dev))return NULL;
 	flags=spinlock_lock_irqsave(&netdev_lock);
 	if(unlikely(!dev->refcnt))dev=NULL;
-	else dev->refcnt++;
+	else{
+		dev->refcnt++;
+#ifdef CONFIG_FULL_SELFTEST
+		selftest_probe_get(dev);
+#endif
+	}
 	spinlock_unlock_irqrestore(&netdev_lock,flags);
 	return dev;
 }
@@ -210,9 +232,35 @@ void netdev_put(net_device*dev){
 		if(WARN_ON(dev->registered))dev->refcnt++;
 		else release=true;
 	}
+#ifdef CONFIG_FULL_SELFTEST
+	selftest_probe_put(dev);
+#endif
 	spinlock_unlock_irqrestore(&netdev_lock,flags);
 	if(release)free(dev);
 }
+
+#ifdef CONFIG_FULL_SELFTEST
+void netdev_selftest_ref_probe_start(net_device*dev){
+	uintn_t flags;
+	flags=spinlock_lock_irqsave(&netdev_lock);
+	selftest_probe_dev=dev;
+	selftest_probe_task=dev?task_current():NULL;
+	selftest_probe_delta=0;
+	spinlock_unlock_irqrestore(&netdev_lock,flags);
+}
+
+int netdev_selftest_ref_probe_stop(void){
+	uintn_t flags;
+	int delta;
+	flags=spinlock_lock_irqsave(&netdev_lock);
+	delta=selftest_probe_delta;
+	selftest_probe_dev=NULL;
+	selftest_probe_task=NULL;
+	selftest_probe_delta=0;
+	spinlock_unlock_irqrestore(&netdev_lock,flags);
+	return delta;
+}
+#endif
 
 void*netdev_priv(net_device*dev){
 	return dev?dev->private:NULL;
@@ -416,7 +464,12 @@ net_device*netdev_get_by_name(const char*name){
 	if(unlikely(!name||!name[0]))EPRET(EINVAL);
 	flags=spinlock_lock_irqsave(&netdev_lock);
 	dev=find_name_locked(name);
-	if(dev)dev->refcnt++;
+	if(dev){
+		dev->refcnt++;
+#ifdef CONFIG_FULL_SELFTEST
+		selftest_probe_get(dev);
+#endif
+	}
 	spinlock_unlock_irqrestore(&netdev_lock,flags);
 	if(!dev)SETERR(ENODEV);
 	return dev;
@@ -427,7 +480,12 @@ net_device*netdev_get_loopback(void){
 	uintn_t flags;
 	flags=spinlock_lock_irqsave(&netdev_lock);
 	dev=loopback_dev;
-	if(dev)dev->refcnt++;
+	if(dev){
+		dev->refcnt++;
+#ifdef CONFIG_FULL_SELFTEST
+		selftest_probe_get(dev);
+#endif
+	}
 	spinlock_unlock_irqrestore(&netdev_lock,flags);
 	if(!dev)SETERR(ENODEV);
 	return dev;
@@ -439,7 +497,12 @@ net_device*netdev_get_by_index(uint32_t ifindex){
 	if(unlikely(!ifindex))EPRET(EINVAL);
 	flags=spinlock_lock_irqsave(&netdev_lock);
 	dev=find_index_locked(ifindex);
-	if(dev)dev->refcnt++;
+	if(dev){
+		dev->refcnt++;
+#ifdef CONFIG_FULL_SELFTEST
+		selftest_probe_get(dev);
+#endif
+	}
 	spinlock_unlock_irqrestore(&netdev_lock,flags);
 	if(!dev)SETERR(ENODEV);
 	return dev;

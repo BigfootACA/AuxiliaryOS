@@ -106,6 +106,17 @@ static const net_device_ops netdev_test_ops={
 	.start_xmit=netdev_test_xmit,
 };
 
+static int netdev_ref_xmit(net_device*dev,const void*packet,size_t length){
+	(void)dev;
+	(void)packet;
+	(void)length;
+	return 0;
+}
+
+static const net_device_ops netdev_ref_ops={
+	.start_xmit=netdev_ref_xmit,
+};
+
 static bool netdev_test_name_rejected(const char*name){
 	net_device*dev;
 	errno=0;
@@ -754,6 +765,54 @@ int network_selftest_netdevice(void){
 		}
 	}
 	(void)netdev_unregister_unregister_notifier(&netdev_test_notifier);
+	{
+		net_device*ref_dev=netdev_alloc(0,"nref40",&netdev_ref_ops);
+		net_device*resolved=NULL;
+		uint32_t address=htonl(0xc0000201U);
+		uint32_t target=htonl(0xc000020aU);
+		uint32_t source=0,next_hop=0;
+		int delta=0;
+		bool owned=false;
+		bool registered=false,address_added=false;
+		check(ref_dev!=NULL,"allocate an isolated IPv4 route fixture");
+		if(ref_dev){
+			ref_dev->type=ARPHRD_NONE;
+			registered=netdev_register(ref_dev)==0;
+			check(registered,"register an isolated IPv4 route fixture");
+		}
+		if(registered){
+			address_added=ipv4_address_add(
+				ref_dev,address,htonl(0xffffff00U),0
+			)==0;
+			check(address_added,"configure the IPv4 route source");
+		}
+		if(address_added){
+			netdev_selftest_ref_probe_start(ref_dev);
+			check(
+				ipv4_route_resolve(
+					target,ref_dev->ifindex,&resolved,&source,
+					&next_hop
+				)==0,"resolve an isolated IPv4 route"
+			);
+			delta=netdev_selftest_ref_probe_stop();
+			owned=resolved==ref_dev&&source==address&&delta==1;
+			check(
+				owned,
+				"acquire exactly one IPv4 route device reference"
+			);
+			if(resolved==ref_dev&&delta>0)
+				while(delta--)netdev_put(resolved);
+			check(
+				ipv4_address_delete(ref_dev,address)==0,
+				"remove the IPv4 route source"
+			);
+		}
+		if(registered)check(
+			netdev_unregister(ref_dev)==0,
+			"unregister the isolated IPv4 route fixture"
+		);
+		if(ref_dev)netdev_put(ref_dev);
+	}
 	if(duplicate)netdev_put(duplicate);
 	if(cooked_file)file_unref(cooked_file);
 	if(raw_file)file_unref(raw_file);
