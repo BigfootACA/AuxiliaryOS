@@ -190,6 +190,10 @@ static void test_shared_protected_policy(void){
 		"format protected-partition GPT test GUIDs");
 	check(install_protected_partition_name_matches("persist",7)&&
 		install_protected_partition_name_matches("PERSIST_B",9)&&
+		install_protected_partition_name_matches("rpmb_a",6)&&
+		install_protected_partition_name_matches("FSG_B",5)&&
+		install_protected_partition_name_matches("rpmb",4)&&
+		install_protected_partition_name_matches("fsg",3)&&
 		install_protected_partition_name_matches(" modem_a",8)&&
 		!install_protected_partition_name_matches("userdata",8)&&
 		!install_protected_partition_name_matches("test_a",6),
@@ -200,6 +204,10 @@ static void test_shared_protected_policy(void){
 		!install_protected_partition_install_type_matches(safe_type),
 		"shared GPT type tables separate firmware from install targets");
 	check(install_protected_partition_classify("persist",7,safe_type)==
+		INSTALL_PARTITION_ALWAYS_DENY&&
+		install_protected_partition_classify("rpmb_a",6,safe_type)==
+		INSTALL_PARTITION_ALWAYS_DENY&&
+		install_protected_partition_classify("FSG_B",5,safe_type)==
 		INSTALL_PARTITION_ALWAYS_DENY&&
 		install_protected_partition_classify("boot_a",6,boot_type)==
 		INSTALL_PARTITION_INSTALL_TARGET&&

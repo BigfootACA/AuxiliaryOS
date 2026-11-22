@@ -330,6 +330,8 @@ static void test_partition_policy(void){
 	int result;
 
 	check(install_protected_partition_name_matches("persist_b",9)&&
+		install_protected_partition_name_matches("rpmb_a",6)&&
+		install_protected_partition_name_matches("FSG_B",5)&&
 		!install_protected_partition_name_matches("userdata",8),
 		"shared policy header is usable by user space");
 
@@ -371,6 +373,10 @@ static void test_partition_policy(void){
 		"boot types are install targets, not always-denied firmware");
 	check(install_partition_classify("persist",7,safe_type)==
 		INSTALL_PARTITION_ALWAYS_DENY&&
+		install_partition_classify("rpmb",4,safe_type)==
+		INSTALL_PARTITION_ALWAYS_DENY&&
+		install_partition_classify("fsg_a",5,safe_type)==
+		INSTALL_PARTITION_ALWAYS_DENY&&
 		install_partition_classify("boot_a",6,boot_type)==
 		INSTALL_PARTITION_INSTALL_TARGET&&
 		install_partition_classify("userdata",8,safe_type)==
@@ -394,6 +400,12 @@ static void test_partition_policy(void){
 	identity.label_length=strlen(identity.label);
 	check(install_partition_check(&identity,NULL)==-EPERM,
 		"a protected slot partition is refused");
+	identity.label="rpmb_a",identity.label_length=6;
+	check(install_partition_check(&identity,NULL)==-EPERM,
+		"an rpmb protected label is refused");
+	identity.label="FSG_B",identity.label_length=5;
+	check(install_partition_check(&identity,NULL)==-EPERM,
+		"an fsg protected label is refused");
 	identity.label="test_data",identity.label_length=strlen(identity.label);
 	identity.type_guid=boot_type;
 	check(install_partition_check(&identity,NULL)==-EPERM,

@@ -1350,8 +1350,6 @@ static void block_selftest(void){
 				"reject foreign raw I/O while a transaction is active");
 			check(blk_raw_write_begin_owner(range_disk,&token,NULL)==EBUSY,
 				"reject a null owner while a transaction is active");
-			if(partition)check(blk_raw_write_begin_owner(partition,&token,&token)==EBUSY,
-				"reject transaction-owner raw writes on a sibling disk");
 			check(blk_raw_write_begin_owner(range_disk,&range_disk,&token)==EBUSY,
 				"reject a transaction owner with the wrong raw token");
 			check(!blk_raw_write_begin_owner(range_disk,&token,&token),"transaction owner passes its claim token");
@@ -1393,6 +1391,8 @@ static void block_selftest(void){
 			partition=range_disk->partitions[0];
 			if(partition){
 				check(!blk_transaction_begin(range_disk,&token,8U,2U),"scope a transaction to a partition");
+				check(blk_raw_write_begin_owner(partition,&token,&token)==EBUSY,
+					"reject transaction-owner raw writes on a sibling disk");
 				check(blk_write_owner(partition,0,data,sizeof(data),&token)==EBUSY,
 					"reject transaction writes on a sibling disk");
 				blk_transaction_end(range_disk,&token);
