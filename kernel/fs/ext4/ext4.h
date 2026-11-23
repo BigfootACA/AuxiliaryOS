@@ -31,6 +31,7 @@
 #include<kernel/fs/fscrypt.h>
 #include<kernel/fs/metadata.h>
 #include<kernel/storage/block.h>
+#include<kernel/fs/buffer.h>
 #include<kernel/storage/block-registry.h>
 #include<kernel/mm/filemap.h>
 
@@ -144,6 +145,7 @@ struct ext_node{
 };
 
 struct ext_super{
+	struct buffer_writeback buffers;
 	gendisk*disk;
 	uint64_t media_generation;
 	filesystem*fs;
@@ -291,6 +293,9 @@ extern int ext_file_get_perm(file*fo,file_perm*perm);
 extern int ext_file_set_perm(file*fo,unsigned what,const file_perm*perm);
 extern int ext_file_get_default_acl(file*fo,struct perm_acl**acl);
 extern int ext_raw_write(ext_super*sb,uint64_t off,const void*data,size_t len);
+extern int ext_meta_read(ext_super*sb,uint64_t off,void*data,size_t len);
+extern int ext_meta_write(ext_super*sb,uint64_t off,const void*data,size_t len);
+extern int ext_bitmap_store(ext_super*sb,uint64_t block,const void*data);
 extern int ext_check_media(ext_super*sb);
 extern void ext_nodes_destroy(ext_super*sb);
 extern void*ext_inode_get(file*fo);

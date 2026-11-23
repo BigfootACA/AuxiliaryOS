@@ -448,7 +448,7 @@ static int inode_snapshot(ext_node*node,uint8_t**raw,uint64_t*offset){
 	*raw=NULL;
 	if((r=ext_inode_location(sb,node->ino,offset,NULL,NULL)))return r;
 	if(!(*raw=malloc(sb->inode_size)))RET(ENOMEM);
-	r=ext_raw_read(sb,*offset,*raw,sb->inode_size);
+	r=ext_meta_read(sb,*offset,*raw,sb->inode_size);
 	if(!r&&sb->inode_size>=EXT_INODE_EXTRA_SIZE+2){
 		unsigned extra=ext_get_le16(*raw+EXT_INODE_EXTRA_SIZE);
 		if(extra>sb->inode_size-EXT_GOOD_OLD_INODE_SIZE)r=EIO;
@@ -615,7 +615,7 @@ int ext_file_set_metadata(file*fo,const file_metadata*metadata){
 		if((r=check_time(sb,raw,EXT_INODE_CTIME,EXT_INODE_CTIME_EXTRA,now.tv_sec)))goto free_raw;
 		encode_time(sb,raw,EXT_INODE_CTIME,EXT_INODE_CTIME_EXTRA,now.tv_sec,(uint64_t)now.tv_nsec);
 	}
-	r=ext_raw_write(sb,offset,raw,sb->inode_size);
+	r=ext_meta_write(sb,offset,raw,sb->inode_size);
 	if(r)sb->read_only=true;
 	else node->mode=(uint16_t)mode,fo->mode=mode&07777;
 free_raw:

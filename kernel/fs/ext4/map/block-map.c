@@ -78,8 +78,8 @@ static int block_alloc(ext_super*sb,uint64_t*block,ext_node*node,
 				goto done;
 			}
 			bitmap[bit>>3]|=(uint8_t)(1U<<(bit&7));
-			if(unlikely((r=ext_block_write(sb,sb->groups[g].block_bitmap,bitmap))!=0))goto done;
-			if(unlikely((r=ext_block_write(sb,b,zero))!=0)){
+			if(unlikely((r=ext_bitmap_store(sb,sb->groups[g].block_bitmap,bitmap))!=0))goto done;
+			if(unlikely((r=ext_raw_write(sb,b*sb->block_size,zero,sb->block_size))!=0)){
 				ext_bitmap_change(sb,sb->groups[g].block_bitmap,bit,false);
 				goto done;
 			}
@@ -107,6 +107,8 @@ int ext_block_free(ext_super*sb,uint64_t block){
 	int r;
 	if(unlikely(!sb||sb->read_only||block<sb->first_data_block||block>=sb->blocks_count))RET(sb&&sb->read_only?EROFS:EINVAL);
 	if(unlikely(ext_metadata_block(sb,block)))RET(EIO);
+	/* Commit the detached inode or indirect pointer before advertising reuse. */
+	if((r=ext_flush_media(sb)))return r;
 	rel=block-sb->first_data_block;
 	group=(uint32_t)(rel/sb->blocks_per_group);
 	bit=(uint32_t)(rel%sb->blocks_per_group);

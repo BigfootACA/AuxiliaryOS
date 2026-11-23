@@ -10,6 +10,7 @@ target-kernel-tests-fs += $(if $(CONFIG_FUSE_FS),$(O)/kernel/tests/fs/fuse-dcach
 target-kernel-tests-fs += $(O)/kernel/tests/fs/read-write-iter-selftest.c.o
 target-kernel-tests-fs += $(O)/kernel/tests/fixtures/fs-iter-count.c.o
 target-kernel-tests-fs += $(O)/kernel/tests/fs/filemap-selftest.c.o
+target-kernel-tests-fs += $(O)/kernel/tests/fs/ext-buffer-selftest.c.o
 target-kernel-tests-fs += $(if $(CONFIG_F2FS_FS),$(O)/kernel/tests/fs/f2fs-readonly-selftest.c.o)
 target-kernel-tests-fs += $(if $(CONFIG_F2FS_FS),$(O)/kernel/tests/fs/f2fs-relocate-selftest.c.o)
 target-kernel-tests-fs += $(if $(CONFIG_F2FS_FS),$(O)/kernel/tests/fs/f2fs-shrink-selftest.c.o)

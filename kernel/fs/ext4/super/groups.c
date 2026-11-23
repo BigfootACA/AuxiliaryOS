@@ -20,7 +20,7 @@ int ext_group_sync(ext_super*sb,uint32_t group){
 	if(unlikely(sb->read_only))RET(EROFS);
 	g=&sb->groups[group];
 	if(unlikely(!(raw=malloc(sb->desc_size))))RET(ENOMEM);
-	r=ext_raw_read(sb,ext_desc_offset(sb,group),raw,sb->desc_size);
+	r=ext_meta_read(sb,ext_desc_offset(sb,group),raw,sb->desc_size);
 	if(!r){
 		ext_put_le16(raw+12,(uint16_t)g->free_blocks);
 		ext_put_le16(raw+14,(uint16_t)g->free_inodes);
@@ -30,7 +30,7 @@ int ext_group_sync(ext_super*sb,uint32_t group){
 			ext_put_le16(raw+46,(uint16_t)(g->free_inodes>>16));
 			ext_put_le16(raw+48,(uint16_t)(g->used_dirs>>16));
 		}
-		r=ext_raw_write(sb,ext_desc_offset(sb,group),raw,sb->desc_size);
+		r=ext_meta_write(sb,ext_desc_offset(sb,group),raw,sb->desc_size);
 	}
 	free(raw);
 	if(r)sb->read_only=true;
@@ -49,7 +49,7 @@ int ext_read_groups(ext_super*sb){
 	table_blocks=((uint64_t)sb->inodes_per_group*sb->inode_size+sb->block_size-1)/sb->block_size;
 	for(g=0;g<sb->group_count;g++){
 		ext_group*x=&sb->groups[g];
-		r=ext_raw_read(sb,ext_desc_offset(sb,g),raw,sb->desc_size);
+		r=ext_meta_read(sb,ext_desc_offset(sb,g),raw,sb->desc_size);
 		if(r)break;
 		x->block_bitmap=ext_get_le32(raw);
 		x->inode_bitmap=ext_get_le32(raw+4);

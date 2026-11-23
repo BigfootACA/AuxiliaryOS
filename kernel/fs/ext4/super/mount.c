@@ -133,6 +133,8 @@ static int ext_mount_initial(filesystem*fs,file*root){
 		r=EROFS;
 		goto fail;
 	}
+	if((r=buffer_writeback_init(&sb->buffers,disk,&sb->lock,sb,sb->media_generation)))goto fail;
+	sb->buffers.read_only=&sb->read_only;
 	state=ext_get_le16(sb->raw_super+58);
 	sb->mounted_dirty=!(state&EXT_VALID_FS)||has_bit(state,EXT_ERROR_FS);
 	if(sb->mounted_dirty)
@@ -177,6 +179,7 @@ attached_fail:
 	ext_node_unref_locked(sb->root);
 	fs->userdata=NULL;
 fail:
+	buffer_writeback_destroy(&sb->buffers);
 	ext_release_claim(sb,fs);
 	ext_crypt_clear_nonces(sb);
 	ext_nodes_destroy(sb);
@@ -202,9 +205,10 @@ int ext_super_umount(filesystem*fs){
 	if(unlikely(!sb))RET(EINVAL);
 	mutex_lock(&sb->lock);
 	if(!sb->read_only){
-		r=ext_super_sync(sb,true);
+		r=ext_flush_media(sb);
+		if(!r)r=ext_super_sync(sb,true);
 		if(!r)r=ext_flush_media(sb);
-	}
+	}else r=sync_mapping_buffers(&sb->buffers);
 	if(sb->root){
 		ext_node_unref_locked(sb->root);
 		sb->root=NULL;
@@ -213,6 +217,7 @@ int ext_super_umount(filesystem*fs){
 	fscrypt_keyring_destroy(&sb->keys);
 	ext_crypt_clear_nonces(sb);
 	mutex_unlock(&sb->lock);
+	buffer_writeback_destroy(&sb->buffers);
 	ext_release_claim(sb,fs);
 	free(sb->groups);
 	free(sb);
