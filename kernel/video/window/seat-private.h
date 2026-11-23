@@ -122,6 +122,21 @@ struct window_seat_gesture{
 	bool provisional;
 };
 
+struct window_seat_gesture{
+	window_seat_source*source;
+	window_seat_event prefix[WINDOW_SEAT_GESTURE_MAX_EVENTS];
+	window_seat_gesture_region regions[WINDOW_SEAT_GESTURE_MAX_REGIONS];
+	uint64_t stream;
+	uint64_t generation;
+	uint32_t slots;
+	uint32_t delivered_slots;
+	unsigned prefix_count;
+	size_t region_count;
+	bool active;
+	bool claimed;
+	bool provisional;
+};
+
 struct window_seat_source{
 	input_dev*device;
 	uint64_t source_instance;

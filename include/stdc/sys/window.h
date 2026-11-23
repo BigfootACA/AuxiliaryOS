@@ -169,6 +169,7 @@ static inline bool window_activity_accepts_input(enum window_activity_state stat
 #define WINDOW_EVENT_MANAGER_CLAIM_RELEASED 0x47U
 #define WINDOW_EVENT_COMMIT_DONE            0x48U
 #define WINDOW_EVENT_FIRMWARE_RETIRED       0x49U
+<<<<<<< HEAD
 #define WINDOW_EVENT_MANAGER_ACTIVITY_ACK   0x4aU
 #define WINDOW_EVENT_GESTURE                 0x4cU
 
