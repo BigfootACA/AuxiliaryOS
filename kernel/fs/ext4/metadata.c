@@ -89,7 +89,7 @@ static int ext_security_xattr_locked(file*fo,unsigned index,const char*name,void
 	raw=malloc(sb->inode_size);
 	if(!raw){r=ENOMEM;goto out;}
 	r=ext_inode_location(sb,node->ino,&offset,NULL,NULL);
-	if(!r)r=ext_raw_read(sb,offset,raw,sb->inode_size);
+	if(!r)r=ext_meta_read(sb,offset,raw,sb->inode_size);
 	if(r)goto out;
 	r=ENODATA;
 	if(sb->inode_size>132){
@@ -354,7 +354,7 @@ int ext_file_removexattr(file *fo,const char *name){
 	inode=malloc(sb->inode_size);
 	if(!inode){r=ENOMEM;goto out;}
 	r=ext_inode_location(sb,node->ino,&offset,NULL,NULL);
-	if(!r)r=ext_raw_read(sb,offset,inode,sb->inode_size);
+	if(!r)r=ext_meta_read(sb,offset,inode,sb->inode_size);
 	if(r)goto out;
 	first=sb->inode_size;
 	if(sb->inode_size>132){
@@ -382,7 +382,7 @@ int ext_file_removexattr(file *fo,const char *name){
 	if(!in_inode&&!in_block){r=EIO;goto out;}
 	if(!in_inode){
 		r=ext_remove_cap_entry(inode,sb->inode_size,first+4,first+4);
-		if(!r)r=ext_raw_write(sb,offset,inode,sb->inode_size);
+		if(!r)r=ext_meta_write(sb,offset,inode,sb->inode_size);
 		if(r)sb->read_only=true;
 		goto out;
 	}

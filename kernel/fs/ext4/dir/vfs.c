@@ -292,7 +292,7 @@ static int ext_sync_cb(filesystem*fs){
 	if(unlikely(!sb))RET(EINVAL);
 	mutex_lock(&sb->lock);
 	r=ext_super_sync(sb,false);
-	if(!r)r=ext_flush_media(sb);
+	if(!r&&(!sb->read_only||sb->error_seen))r=ext_flush_media(sb);
 	mutex_unlock(&sb->lock);
 	return r;
 }
@@ -393,12 +393,14 @@ static const fs_write_gate ext_write_gate={
 	.fs_open_inode=ext_open_inode,.fs_d_revalidate=ext_d_revalidate, \
 	.name=_name, \
 	.sign=EXT_MAGIC, \
+	.accepts_options=true, \
 	.requires_device=true, \
 	.accepts_options=true, \
 	.write_gate=&ext_write_gate, \
 	.fs_probe=ext_probe, \
 	.fs_probe_metadata=ext_probe_metadata, \
 	.fs_mount=ext_super_mount, \
+	.fs_shutdown=ext_super_shutdown, \
 	.fs_umount=ext_super_umount, \
 	.fs_sync=ext_sync_cb, \
 	.fs_statfs=ext_statfs_cb, \

@@ -24,6 +24,7 @@
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/perm.h>
+#include<kernel/task/workqueue.h>
 #include<kernel/mm/readahead.h>
 #include<kernel/mm/filemap.h>
 #include<kernel/mm/writeback.h>
@@ -333,6 +334,8 @@ struct fs_driver{
 	int(*fs_umount)(filesystem*fs);
 	/* Abort operations which can outlive detachment, before mount refs drop. */
 	void(*fs_abort)(filesystem*fs);
+	/* Finish writes with the mount still reachable. Lost media can detach with an error. */
+	int(*fs_shutdown)(filesystem*fs,bool*finished);
 	/* Write filesystem metadata and its backing store to stable storage. */
 	int(*fs_sync)(filesystem*fs);
 	int(*fs_fsync)(file*fo,off_t start,off_t end,bool datasync);
@@ -496,6 +499,10 @@ struct filesystem{
 	unsigned f_writeback_active;
 	/* The source is a disposable kernel-owned RAM media copy. */
 	bool volatile_media;
+	/* A failed final release retries once, then waits for a writeback event. */
+	bool release_retry_attempted,release_retry_pending;
+	bool release_retry_running,release_retry_queued,release_retry_event;
+	work_struct release_retry;
 	/* Immutable mount source/options supplied by filesystem_mount(). */
 	void*source;
 	/* Optional owner release for source objects held by anonymous filesystems. */
@@ -638,6 +645,7 @@ extern filesystem*filesystem_ref(filesystem*f);
 extern filesystem*filesystem_ref_live(filesystem*f);
 extern void filesystem_unref(filesystem*f);
 extern filesystem*filesystem_new(void);
+extern void filesystem_release_retry(filesystem*f);
 extern file*file_ref(file*f);
 extern void file_unref(file*f);
 extern int file_ref_count(file*f);

@@ -156,6 +156,10 @@ struct ext_super{
 	sector_t claim_count;
 	bool read_only;
 	bool intrinsic_read_only;
+	/* A runtime consistency error keeps the volume dirty across shutdown. */
+	bool error_seen;
+	/* The clean marker itself failed and may be retried once. */
+	bool clean_retry;
 	bool has_filetype;
 	bool has_extents;
 	bool has_64bit;
@@ -320,6 +324,7 @@ extern int ext_get_perm(file*fo,file_perm*perm);
 extern int ext_set_perm(file*fo,unsigned what,const file_perm*perm);
 extern const struct address_space_operations ext_filemap_aops;
 extern int ext_super_mount(filesystem*fs,file*root);
+extern int ext_super_shutdown(filesystem*fs,bool*finished);
 extern int ext_super_umount(filesystem*fs);
 extern int ext_mount(file*at,gendisk*disk,const char*name,filesystem**out);
 extern int ext_read_groups(ext_super*sb);
@@ -334,6 +339,7 @@ extern void ext_crypt_forget_nonce(ext_node*node);
 extern void ext_crypt_clear_nonces(ext_super*sb);
 
 extern int ext_block_alloc(ext_super*sb,uint64_t*block);
+extern int ext_write_mapped(ext_node*node,uint32_t logical,size_t offset,const void*data,size_t len);
 extern int ext_block_free(ext_super*sb,uint64_t block);
 extern bool ext_data_block(ext_super*sb,uint64_t block);
 extern void ext_node_del_sector(ext_node*node);
@@ -344,6 +350,7 @@ extern int ext_classic_clear_one(ext_node*node,uint32_t logical);
 extern int ext_classic_drop_all(ext_node*node);
 extern int ext_map_block(ext_node*node,uint32_t logical,bool create,uint64_t*physical,bool*unwritten);
 extern int ext_map_file_block(ext_node*node,uint32_t logical,fscrypt_inode_info*key,uint64_t*physical,bool*unwritten);
+extern int ext_publish_file_block(ext_node*node,uint32_t logical,uint64_t physical);
 extern int ext_crypt_block(ext_node*node,fscrypt_inode_info*key,uint32_t logical,void*data,bool encrypt);
 extern int ext_drop_blocks(ext_node*node,uint64_t first,bool all);
 extern int ext_file_read(

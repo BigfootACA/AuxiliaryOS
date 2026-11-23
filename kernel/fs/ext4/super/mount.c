@@ -1,5 +1,9 @@
 #include"../ext4.h"
 
+static void ext_release_retry_event(void*context){
+	filesystem_release_retry(context);
+}
+
 static void ext_release_claim(ext_super*sb,filesystem*fs){
 	if(unlikely(!sb||!sb->claimed))return;
 	if(sb->claim_count)blk_release_range(sb->disk,sb,sb->claim_start,sb->claim_count);
@@ -116,7 +120,8 @@ static int ext_mount_initial(filesystem*fs,file*root){
 	sb->disk=disk,sb->fs=fs;
 	sb->media_generation=blk_disk_media_generation(disk);
 	sb->read_only=has_bit(fs->request_flags,MS_RDONLY)||
-		has_bit(fs->mount_flags,MS_RDONLY);
+		has_bit(fs->mount_flags,MS_RDONLY)||disk->read_only;
+	sb->intrinsic_read_only=sb->read_only;
 	sb->shared_claim=sb->read_only;
 	sb->claim_start=0;
 	sb->claim_count=disk->capacity;
@@ -133,8 +138,11 @@ static int ext_mount_initial(filesystem*fs,file*root){
 		r=EROFS;
 		goto fail;
 	}
-	if((r=buffer_writeback_init(&sb->buffers,disk,&sb->lock,sb,sb->media_generation)))goto fail;
+	if((r=buffer_writeback_init(&sb->buffers,disk,&sb->lock,sb,sb->media_generation,fs->mount_options)))goto fail;
 	sb->buffers.read_only=&sb->read_only;
+	sb->buffers.synchronous=true;
+	sb->buffers.release_event=ext_release_retry_event;
+	sb->buffers.release_context=fs;
 	state=ext_get_le16(sb->raw_super+58);
 	sb->mounted_dirty=!(state&EXT_VALID_FS)||has_bit(state,EXT_ERROR_FS);
 	if(sb->mounted_dirty)
@@ -169,6 +177,7 @@ static int ext_mount_initial(filesystem*fs,file*root){
 		if(unlikely((r=ext_super_sync(sb,false))!=0))goto attached_fail;
 		if(unlikely((r=ext_flush_media(sb))!=0))goto attached_fail;
 	}
+	sb->buffers.synchronous=false;
 	if(fs->anonymous)
 		log_debug("opened direct %s ext volume %s%s",fs->drv->name,fs->source_name,sb->read_only?", read-only":"");
 	else log_info("mounted %s ext volume: %u byte blocks, %u groups%s",fs->name,sb->block_size,sb->group_count,sb->read_only?" (read-only)":"");
@@ -199,16 +208,60 @@ int ext_super_mount(filesystem*fs,file*root){
 	return 0;
 }
 
+int ext_super_shutdown(filesystem*fs,bool*finished){
+	ext_super*sb=fs->userdata;
+	bool retry_clean,was_read_only;
+	int r=0;
+	mutex_lock_uninterruptible(&sb->lock);
+	if(sb->buffers.shutdown){
+		*finished=true;
+		goto out;
+	}
+	/* A detected error is never converted back into a clean writable mount. */
+	was_read_only=sb->read_only;
+	retry_clean=sb->clean_retry&&!sb->error_seen&&!sb->intrinsic_read_only;
+	if(retry_clean)sb->read_only=false,sb->clean_retry=false;
+	if(was_read_only&&!retry_clean&&!sb->intrinsic_read_only)sb->error_seen=true;
+	if(retry_clean)was_read_only=false;
+	if(sb->read_only){
+		r=sync_mapping_buffers(&sb->buffers);
+		if(!r)r=blk_flush(sb->disk);
+	}else r=ext_flush_media(sb);
+	if(!r&&!sb->read_only){
+		sb->buffers.closing=true;
+		r=ext_super_sync(sb,true);
+		if(!r)r=ext_flush_media(sb);
+	}
+	r=buffer_shutdown_result(&sb->buffers,r,finished);
+	if(r&&!sb->intrinsic_read_only)sb->read_only=true;
+	if(sb->read_only&&!was_read_only&&!sb->intrinsic_read_only)sb->error_seen=true;
+	if(sb->read_only&&sb->error_seen&&!sb->intrinsic_read_only&&
+		blk_disk_media_present(sb->disk)&&
+		sb->media_generation==blk_disk_media_generation(sb->disk)){
+		int marker_r=ext_super_sync(sb,false);
+		if(!marker_r)marker_r=blk_flush(sb->disk);
+		if(marker_r){
+			if(!r)r=marker_r;
+			*finished=false;
+		}
+	}
+	if(r&&!was_read_only&&!sb->read_only&&!sb->error_seen&&!sb->intrinsic_read_only)
+		sb->clean_retry=true;
+	if(*finished||sb->buffers.closing)sb->read_only=true;
+	if(!*finished&&sb->buffers.closing)fs->mount_flags|=MS_RDONLY;
+out:
+	mutex_unlock(&sb->lock);
+	return r;
+}
+
 int ext_super_umount(filesystem*fs){
 	ext_super*sb=fs?fs->userdata:NULL;
-	int r=0;
+	bool finished;
+	int r;
 	if(unlikely(!sb))RET(EINVAL);
-	mutex_lock(&sb->lock);
-	if(!sb->read_only){
-		r=ext_flush_media(sb);
-		if(!r)r=ext_super_sync(sb,true);
-		if(!r)r=ext_flush_media(sb);
-	}else r=sync_mapping_buffers(&sb->buffers);
+	r=ext_super_shutdown(fs,&finished);
+	if(!finished)return r;
+	mutex_lock_uninterruptible(&sb->lock);
 	if(sb->root){
 		ext_node_unref_locked(sb->root);
 		sb->root=NULL;

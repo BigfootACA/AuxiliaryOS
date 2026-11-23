@@ -1,5 +1,9 @@
 #include"../fat.h"
 
+static void fat_release_retry_event(void*context){
+	filesystem_release_retry(context);
+}
+
 /*
  * The options the mount may give the filesystem: the character set the
  * names are in, the kind of short names, and who owns the files on the
@@ -143,7 +147,8 @@ int fat_mount_cb(filesystem*fs,file*root){
 	sb->disk=disk;
 	sb->media_generation=blk_disk_media_generation(disk);
 	bool media_read_only=blk_disk_read_only(disk);
-	sb->read_only=media_read_only||has_bit(fs->request_flags,MS_RDONLY);
+	sb->intrinsic_read_only=media_read_only||has_bit(fs->request_flags,MS_RDONLY);
+	sb->read_only=sb->intrinsic_read_only;
 	if(media_read_only)fs->fixed_flags|=MS_RDONLY;
 	sb->shared_claim=sb->read_only;
 	sb->claim_start=0;
@@ -153,8 +158,11 @@ int fat_mount_cb(filesystem*fs,file*root){
 	if(unlikely(r!=0))goto fail;
 	sb->claimed=true;
 	mutex_init(&sb->lock,"fat");
-	if((r=buffer_writeback_init(&sb->buffers,disk,&sb->lock,sb,sb->media_generation)))goto fail;
+	if((r=buffer_writeback_init(&sb->buffers,disk,&sb->lock,sb,sb->media_generation,fs->mount_options)))goto fail;
 	sb->buffers.read_only=&sb->read_only;
+	sb->buffers.synchronous=true;
+	sb->buffers.release_event=fat_release_retry_event;
+	sb->buffers.release_context=fs;
 	if(unlikely((r=fat_raw_read(sb,0,boot,sizeof(boot)))!=0))goto fail;
 	if(unlikely(boot[510]!=0x55||boot[511]!=0xaa)){
 		r=EINVAL;
@@ -303,6 +311,7 @@ int fat_mount_cb(filesystem*fs,file*root){
 	mutex_lock(&sb->lock);
 	fat_attach(root,sb->root);
 	mutex_unlock(&sb->lock);
+	sb->buffers.synchronous=false;
 	if(fs->anonymous)
 		log_debug("opened direct FAT%u volume %s%s",(unsigned)sb->kind,fs->source_name,sb->read_only?", read-only":"");
 	else log_info("mounted FAT%u volume: %u sectors, %u bytes/sector, %u sectors/cluster%s",(unsigned)sb->kind,total,bps,spc,sb->read_only?", read-only":"");
@@ -357,14 +366,54 @@ static int fat_close_write_session(fat_super*sb){
 	return r;
 }
 
-static int fat_umount_cb(filesystem*fs){
-	fat_super*sb;
+int fat_super_shutdown(filesystem*fs,bool*finished){
+	fat_super*sb=fs->userdata;
+	bool retry_clean,was_read_only;
 	int r=0;
-	if(unlikely(!fs||!(sb=fs->userdata)))RET(EINVAL);
-	fs->userdata=NULL;
-	mutex_lock(&sb->lock);
-	r=fat_close_write_session(sb);
-	if(r)sb->read_only=true;
+	mutex_lock_uninterruptible(&sb->lock);
+	if(sb->buffers.shutdown){
+		*finished=true;
+		goto out;
+	}
+	/* A detected error is never converted back into a clean writable mount. */
+	was_read_only=sb->read_only;
+	retry_clean=sb->clean_retry&&!sb->error_seen&&!sb->intrinsic_read_only;
+	if(retry_clean)sb->read_only=false,sb->clean_retry=false;
+	if(was_read_only&&!retry_clean&&!sb->intrinsic_read_only)sb->error_seen=true;
+	if(retry_clean)was_read_only=false;
+	if(sb->read_only){
+		r=sync_mapping_buffers(&sb->buffers);
+		if(!r)r=blk_flush(sb->disk);
+	}else r=fat_flush_media(sb);
+	if(!r&&!sb->read_only&&sb->kind==FAT_KIND_32){
+		r=fat_fsinfo_sync(sb);
+		if(!r)r=fat_flush_media(sb);
+	}
+	if(!r&&sb->dirty&&!sb->read_only){
+		uint32_t state,clean=sb->kind==FAT_KIND_16?0x8000:0x08000000;
+		sb->buffers.closing=true;
+		if(!(r=fat_entry_get(sb,1,&state)))r=fat_entry_set(sb,1,state|clean);
+		if(!r)r=fat_flush_media(sb);
+	}
+	r=buffer_shutdown_result(&sb->buffers,r,finished);
+	if(r&&!sb->intrinsic_read_only)sb->read_only=true;
+	if(sb->read_only&&!was_read_only&&!sb->intrinsic_read_only)sb->error_seen=true;
+	if(r&&!was_read_only&&!sb->read_only&&!sb->error_seen&&!sb->intrinsic_read_only)
+		sb->clean_retry=true;
+	if(*finished||sb->buffers.closing)sb->read_only=true;
+	if(!*finished&&sb->buffers.closing)fs->mount_flags|=MS_RDONLY;
+out:
+	mutex_unlock(&sb->lock);
+	return r;
+}
+
+static int fat_umount_cb(filesystem*fs){
+	fat_super*sb=fs?fs->userdata:NULL;
+	bool finished;
+	if(!sb)return EINVAL;
+	int r=fat_super_shutdown(fs,&finished);
+	if(!finished)return r;
+	mutex_lock_uninterruptible(&sb->lock);
 	fat_node_unref_locked(sb->root);
 	fat_nodes_destroy(sb);
 	mutex_unlock(&sb->lock);
@@ -373,6 +422,7 @@ static int fat_umount_cb(filesystem*fs){
 	free(sb->location_index);
 	free(sb->inode_index);
 	free(sb->dir_window);
+	fs->userdata=NULL;
 	free(sb);
 	return r;
 }

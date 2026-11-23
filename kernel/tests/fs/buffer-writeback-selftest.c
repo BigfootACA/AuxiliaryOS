@@ -7,17 +7,16 @@
 struct write_fixture{
 	fat_test_disk backing;
 	const block_device_operations*ops;
-	completion write;
+	completion write,released;
 	bool fail;
 	bool once;
-	unsigned failures,writes;
+	unsigned failures;
 	uint64_t failed_at[3];
 	sector_t reject;
 };
 
 static int submit(gendisk*d,bio*b){
 	struct write_fixture*t=container_of((fat_test_disk*)d->private,struct write_fixture,backing);
-	if(b->op==BIO_WRITE)__atomic_add_fetch(&t->writes,1,__ATOMIC_RELAXED);
 	if(b->op==BIO_WRITE&&__atomic_load_n(&t->fail,__ATOMIC_ACQUIRE)&&
 	   (t->reject==UINT64_MAX||b->sector==t->reject)){
 		if(t->failures<ARRAYLEN(t->failed_at))
@@ -55,7 +54,7 @@ static int retry_case(struct write_fixture*t,file*fo,uint64_t pos,bool persisten
 	if(r)return r;
 	mutex_lock(&sb->lock);
 	completion_reinit(&t->write);
-	t->failures=0,t->writes=0,t->once=!persistent;
+	t->failures=0,t->once=!persistent;
 	__atomic_store_n(&t->fail,true,__ATOMIC_RELEASE);
 	r=fat_dir_slot_read(sb,sb->root,n->dir_index,raw);
 	raw[13]=stamp;
@@ -67,21 +66,17 @@ static int retry_case(struct write_fixture*t,file*fo,uint64_t pos,bool persisten
 		if(persistent&&((r=set_expiry(600000))!=0))
 			log_error("FAIL: retry long expiry update: %d",r);
 		if(!r){
-			task_msleep(100);
-			unsigned writes=__atomic_load_n(&t->writes,__ATOMIC_ACQUIRE);
-			task_msleep(2600);
-			unsigned after=__atomic_load_n(&t->writes,__ATOMIC_ACQUIRE);
-			if(after!=writes){
+			int idle=wait_for_completion_timeout(&t->write,100);
+			if(!idle){
 				r=EIO;
-				log_error("FAIL: writeback retried without a new event (writes=%u to %u)",
-					writes,after);
+				log_error("FAIL: writeback retried without a new event");
 			}
 		}
 	}
 	mutex_lock(&sb->lock);
 	if(!r&&persistent){
-		if(!t->failures)r=EIO;
-		else log_info("persistent writeback left %u failure(s) pending without a timer",t->failures);
+		if(t->failures!=1)r=EIO;
+		else log_info("persistent writeback left one failure pending without a timer");
 		struct mbuf b;
 		if(!r&&!(r=sb_bread(sb->disk,sb->media_generation,pos/BLOCK_SECTOR_SIZE,&b))){
 			struct address_space*m=b.page->mapping;
@@ -91,29 +86,16 @@ static int retry_case(struct write_fixture*t,file*fo,uint64_t pos,bool persisten
 			r=fat_dir_slot_read(sb,sb->root,n->dir_index,raw);
 			if(!r&&raw[13]!=stamp)r=EIO;
 		}
-	}else if(!r&&!t->failures)r=EIO;
+	}else if(!r&&t->failures!=1)r=EIO;
 	mutex_unlock(&sb->lock);
 	if(!r)r=blk_read(sb->disk,pos/BLOCK_SECTOR_SIZE,sector,sizeof(sector));
 	if(!r){
 		uint8_t stored=sector[pos%BLOCK_SECTOR_SIZE+13];
-		if(stored==stamp){
-			r=EIO;
-			log_error("FAIL: dirty metadata reached media without an explicit retry event");
-		}
+		if(persistent?stored==stamp:stored!=stamp)r=EIO;
 	}
-	if(!r){
-		int first_sync=file_sync(fo),second_sync=file_sync(fo);
-		if(first_sync!=EIO||second_sync!=(persistent?EIO:0)){
-			r=EIO;
-			log_error("FAIL: retry sync results first=%d second=%d persistent=%u read_only=%u failures=%u writes=%u",
-				first_sync,second_sync,(unsigned)persistent,(unsigned)sb->read_only,
-				t->failures,__atomic_load_n(&t->writes,__ATOMIC_ACQUIRE));
-		}
-	}
-	if(r)log_error("FAIL: retry case stopped before explicit sync check persistent=%u result=%d failures=%u writes=%u",
-		(unsigned)persistent,r,t->failures,__atomic_load_n(&t->writes,__ATOMIC_ACQUIRE));
+	if(!r&&(file_sync(fo)!=EIO||file_sync(fo)!=(persistent?EIO:0)))r=EIO;
 	if(r)log_error("FAIL: %s",persistent?"bounded retries retain dirty bytes and report persistent errors":
-		"one failed write retries on explicit sync and preserves the error");
+		"one failed write retries without fsync and preserves the error");
 	mutex_lock(&sb->lock);
 	__atomic_store_n(&t->fail,false,__ATOMIC_RELEASE);
 	t->once=false;
@@ -228,3 +210,169 @@ out:
 	return r;
 }
 REGISTER_DRIVER_SELFTEST(mbuf_writeback,"mbuf-writeback","buffer expiry and failed writeback retry",writeback_test,SELFTEST_DEFAULT);
+
+static bool discard_logged(uint64_t cursor){
+	char line[256];
+	size_t len;
+	while(!log_read(&cursor,line,sizeof(line)-1,&len)&&len){
+		line[len]=0;
+		if(strstr(line,"discarded 3 dirty metadata blocks"))return true;
+	}
+	return false;
+}
+
+static int pressure_case(unsigned which){
+	struct write_fixture*t=zalloc(sizeof(*t));
+	fat_test_mount mount={0};
+	struct mbuf b;
+	uint8_t stamp=91,block[BLOCK_SECTOR_SIZE];
+	int r=ENOMEM;
+	if(!t)return r;
+	if((r=fat_test_disk_init(&t->backing,FAT_KIND_12)))goto out;
+	if((r=fat_test_mount_options(&t->backing,&mount,"mbuf_dirty_limit=4")))goto out;
+	fat_super*sb=mount.fs->userdata;
+	gendisk*d=sb->disk;
+	completion_init(&t->write,"pressure-io");
+	t->ops=d->ops,d->ops=&ops,t->reject=UINT64_MAX;
+	mutex_lock(&sb->lock);
+	if(which==0){
+		struct address_space*m;
+		r=sb_bread(d,sb->media_generation,0,&b);
+		if(!r){
+			m=b.page->mapping;
+			brelse(&b);
+			unsigned accepted=0,rejected=0,dirty=0;
+			uint64_t before=m->nrpages,index=0;
+			t->fail=true;
+			for(unsigned i=1;i<=96;i++){
+				r=fat_meta_write(sb,i*PAGE_SIZE,&stamp,1);
+				if(!r)accepted++;
+				else if(r==EIO)rejected++;
+				else break;
+			}
+			folio*f;
+			while((f=xa_find(&m->i_pages,&index,UINT64_MAX,XA_MARK_0))){
+				dirty+=__builtin_popcountll(f->buffer_dirty);
+				index++;
+			}
+			log_info("mbuf flood: accepted %u, rejected %u, dirty %u, added pages %"FMT_U64,
+				accepted,rejected,dirty,m->nrpages-before);
+			r=accepted==4&&rejected==92&&dirty==4&&m->nrpages-before<=4?0:EIO;
+			t->fail=false;
+			int flush=fat_flush_media(sb);
+			if(flush==EIO)flush=fat_flush_media(sb);
+			if(flush||blk_read(d,4*PAGE_SIZE/BLOCK_SECTOR_SIZE,block,sizeof(block))||
+			   block[0]!=stamp||blk_read(d,5*PAGE_SIZE/BLOCK_SECTOR_SIZE,block,sizeof(block))||
+			   block[0])r=EIO;
+		}
+		mutex_unlock(&sb->lock);
+	}else{
+		for(unsigned i=1;i<=3&&!r;i++)r=fat_meta_write(sb,i*PAGE_SIZE,&stamp,1);
+		mutex_unlock(&sb->lock);
+		file_unref(mount.root),mount.root=NULL;
+		if(r)goto out;
+		uint64_t cursor=log_stored_bytes();
+		if(which==1)t->fail=true;
+		else d->no_media=true,d->capacity=0;
+		int error=fat_super_umount(mount.fs);
+		if(which==1){
+			r=error==EIO&&mount.fs->userdata==sb&&d->buffers&&blk_claimed(d)&&t->failures?0:EIO;
+			t->fail=false;
+			if(!r&&(fat_super_umount(mount.fs)||mount.fs->userdata||
+			   blk_read(d,3*PAGE_SIZE/BLOCK_SECTOR_SIZE,block,sizeof(block))||block[0]!=stamp))r=EIO;
+		}else{
+			r=error==ENOMEDIUM&&!mount.fs->userdata&&!d->buffers&&!blk_claimed(d)&&discard_logged(cursor)?0:EIO;
+			d->no_media=false;
+		}
+	}
+out:
+	if(r)log_error("FAIL: %s",which==0?"bounded dirty admission":which==1?
+		"failed live umount retains dirty metadata for retry":"removed media reports discarded blocks");
+	t->fail=false;
+	if(mount.fs)fat_test_mount_close(&mount);
+	fat_test_disk_destroy(&t->backing);
+	free(t);
+	return r;
+}
+
+/* Only the FAT clean marker is dirty when the public umount is issued. */
+static int namespace_umount_test(void){
+	struct write_fixture*t=zalloc(sizeof(*t));
+	file*at=NULL;
+	filesystem*fs=NULL;
+	int r=ENOMEM;
+	if(!t)return r;
+	if((r=fat_test_disk_init(&t->backing,FAT_KIND_16)))goto out;
+	gendisk*d=&t->backing.disk;
+	if((r=file_open(NULL,&at,"/run/mbuf-umount",FILE_DIR|FILE_CREATE|FILE_READ)))goto out;
+	if((r=filesystem_mount_ex(at,"fat","mbuf-umount",d,0,NULL,&fs)))goto out;
+	completion_init(&t->write,"umount-io");
+	t->ops=d->ops,d->ops=&ops,t->reject=1,t->fail=true;
+	int error=filesystem_umount(at);
+	t->fail=false;
+	file*visible=NULL;
+	r=file_open(NULL,&visible,"/run/mbuf-umount",FILE_DIR|FILE_READ);
+	bool retained=!r&&visible->fs==fs;
+	file_unref(visible);
+	if(retained||error==EIO)r=filesystem_umount(at);
+	if(r||error!=EIO||!retained||!t->failures){
+		log_error("FAIL: umount returns clean-marker EIO with the mount visible for retry");
+		r=EIO;
+	}
+out:
+	file_unref(at);
+	if(!r&&blk_claimed(&t->backing.disk))r=EIO;
+	fat_test_disk_destroy(&t->backing);
+	free(t);
+	return r;
+}
+
+static void source_released(void*source){
+	gendisk*d=source;
+	struct write_fixture*t=container_of((fat_test_disk*)d->private,struct write_fixture,backing);
+	complete(&t->released);
+}
+
+/* An anonymous volume has no namespace entry to own a failed final put. */
+static int final_put_test(void){
+	struct write_fixture*t=zalloc(sizeof(*t));
+	fat_test_mount mount={0};
+	uint8_t value=87,block[BLOCK_SECTOR_SIZE];
+	int r=ENOMEM;
+	if(!t)return r;
+	if((r=fat_test_disk_init(&t->backing,FAT_KIND_12))||
+	   (r=fat_test_mount_open(&t->backing,&mount)))goto out;
+	fat_super*sb=mount.fs->userdata;
+	gendisk*d=sb->disk;
+	completion_init(&t->released,"volume-released");
+	completion_init(&t->write,"final-io");
+	t->ops=d->ops,d->ops=&ops,t->reject=UINT64_MAX;
+	mount.fs->source_release=source_released;
+	mutex_lock(&sb->lock);
+	r=fat_meta_write(sb,PAGE_SIZE,&value,1);
+	t->fail=true;
+	mutex_unlock(&sb->lock);
+	file_unref(mount.root);
+	filesystem_unref(mount.fs);
+	if(!blk_claimed(d)||!t->failures)r=EIO;
+	__atomic_store_n(&t->fail,false,__ATOMIC_RELEASE);
+	if(wait_for_completion_timeout(&t->released,10000)){
+		/* The outstanding source still owns the fixture. */
+		log_error("FAIL: final put did not release the recovered device");
+		return EIO;
+	}
+	if(blk_claimed(d)||blk_read(d,PAGE_SIZE/BLOCK_SECTOR_SIZE,block,sizeof(block))||block[0]!=value)r=EIO;
+out:
+	if(r)log_error("FAIL: final put retains source and retries writeback before release");
+	fat_test_disk_destroy(&t->backing);
+	free(t);
+	return r;
+}
+
+static int pressure_test(void){
+	int flood=pressure_case(0),live=pressure_case(1),gone=pressure_case(2);
+	int mounted=namespace_umount_test();
+	int detached=final_put_test();
+	return flood?:live?:gone?:mounted?:detached;
+}
+REGISTER_DRIVER_SELFTEST(mbuf_pressure,"mbuf-pressure","metadata pressure and failed unmount",pressure_test,SELFTEST_DEFAULT);

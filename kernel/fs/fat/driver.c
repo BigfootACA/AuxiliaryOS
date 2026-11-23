@@ -272,7 +272,7 @@ static int fat_sync_cb(filesystem*fs){
 	if(unlikely((r=mutex_lock(&sb->lock))!=0))RET(r);
 	r=fat_fsinfo_sync(sb);
 	if(!r)r=fat_flush_media(sb);
-	if(r)sb->read_only=true;
+	if(r&&r!=EIO)sb->read_only=true;
 	mutex_unlock(&sb->lock);
 	return r;
 }
@@ -370,6 +370,7 @@ static const fs_write_gate fat_write_gate={
 	.fs_probe=fat_probe, \
 	.fs_probe_metadata=fat_probe_metadata, \
 	.fs_mount=fat_super_mount, \
+	.fs_shutdown=fat_super_shutdown, \
 	.fs_umount=fat_super_umount, \
 	.fs_sync=fat_sync_cb, \
 	.fs_statfs=fat_statfs_cb, \

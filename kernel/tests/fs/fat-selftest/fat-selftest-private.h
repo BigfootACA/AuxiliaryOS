@@ -51,6 +51,7 @@ extern int fat_test_image_fsinfo_get(fat_test_disk*td,uint32_t*value);
 extern int fat_test_image_fsinfo_set(fat_test_disk*td,uint32_t value);
 extern int fat_test_image_read(fat_test_disk*td,uint64_t off,void*data,size_t len);
 extern int fat_test_image_write(fat_test_disk*td,uint64_t off,const void*data,size_t len);
+extern int fat_test_mount_options(fat_test_disk*td,fat_test_mount*mount,const char*options);
 extern int fat_test_mount_open(fat_test_disk*td,fat_test_mount*mount);
 extern int fat_test_mount_open_options(
 	fat_test_disk*td,fat_test_mount*mount,const char*options

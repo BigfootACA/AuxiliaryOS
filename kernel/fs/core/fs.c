@@ -14,6 +14,12 @@
 spinlock fs_lock=spinlock_initiator;
 static uint32_t next_anon_dev=1;
 
+typedef enum filesystem_release_result{
+	FILESYSTEM_RELEASE_DONE,
+	FILESYSTEM_RELEASE_DEFERRED,
+	FILESYSTEM_RELEASE_RETRY,
+}filesystem_release_result;
+
 filesystem*filesystem_ref(filesystem*f){
 	if(unlikely(!f))return f;
 	spinlock_lock(&fs_lock);
@@ -32,23 +38,11 @@ filesystem*filesystem_ref_live(filesystem*f){
 	return live?f:NULL;
 }
 
-static void filesystem_put(filesystem*f,bool cached){
-	int left;
+static filesystem_release_result filesystem_finish_release(filesystem*f){
 	file*mount;
 	fs_driver*drv;
 	void(*source_release)(void*source);
 	void*source;
-	if(unlikely(!f))return;
-	spinlock_lock(&fs_lock);
-	if(WARN_ON(f->refcnt<=0)){
-		spinlock_unlock(&fs_lock);
-		return;
-	}
-	if(cached)f->cache_refs--;
-	left=--f->refcnt;
-	if(!left)filesystem_block_volume_begin_release_locked(f);
-	spinlock_unlock(&fs_lock);
-	if(left!=0)return;
 	/*
 	 * A detached filesystem can still be referenced by open files.  Its
 	 * driver state must consequently outlive the mount-table entry and is
@@ -58,9 +52,27 @@ static void filesystem_put(filesystem*f,bool cached){
 	 */
 	drv=f->drv;
 	dcache_invalidate(f);
+	if(drv&&drv->fs_umount&&f->userdata){
+		int r=drv->fs_umount(f);
+		if(r&&drv->fs_shutdown&&f->userdata){
+			bool retry;
+			uintn_t flags=spinlock_lock_irqsave(&fs_lock);
+			f->release_retry_running=false;
+			f->release_retry_pending=true;
+			retry=!f->release_retry_attempted||f->release_retry_event;
+			if(retry){
+				f->release_retry_attempted=true;
+				f->release_retry_event=false;
+			}
+			spinlock_unlock_irqrestore(&fs_lock,flags);
+			log_warn("%s: filesystem release deferred after shutdown error %s",
+				f->name,strerror(r));
+			/* Retry once, then only after a new writeback or teardown event. */
+			return retry?FILESYSTEM_RELEASE_RETRY:FILESYSTEM_RELEASE_DEFERRED;
+		}
+	}
 	security_sb_free(f);
 	security_blob_free(f->security);
-	if(drv&&drv->fs_umount&&f->userdata)drv->fs_umount(f);
 	filesystem_block_volume_end_release(f);
 	source_release=f->source_release;
 	source=f->source;
@@ -75,6 +87,59 @@ static void filesystem_put(filesystem*f,bool cached){
 	mm_mem_free(f);
 	if(mount)file_unref(mount);
 	if(source_release)source_release(source);
+	return FILESYSTEM_RELEASE_DONE;
+}
+
+static void retry_release(work_struct*work){
+	filesystem*f=container_of_work(work,filesystem,release_retry);
+	uintn_t flags=spinlock_lock_irqsave(&fs_lock);
+	f->release_retry_queued=false;
+	f->release_retry_running=true;
+	spinlock_unlock_irqrestore(&fs_lock,flags);
+	if(filesystem_finish_release(f)==FILESYSTEM_RELEASE_RETRY)
+		filesystem_release_retry(f);
+}
+
+void filesystem_release_retry(filesystem*f){
+	bool queue=false;
+	uintn_t flags;
+	if(!f)return;
+	flags=spinlock_lock_irqsave(&fs_lock);
+	if(f->release_retry_running)f->release_retry_event=true;
+	else if(f->release_retry_pending&&!f->release_retry_queued){
+		f->release_retry_pending=false;
+		f->release_retry_queued=true;
+		queue=true;
+	}
+	spinlock_unlock_irqrestore(&fs_lock,flags);
+	if(queue&&!queue_work(system_wq,&f->release_retry)){
+		flags=spinlock_lock_irqsave(&fs_lock);
+		f->release_retry_queued=false;
+		f->release_retry_pending=true;
+		spinlock_unlock_irqrestore(&fs_lock,flags);
+		log_warn("%s: cannot queue deferred filesystem release",
+			f->name);
+	}
+}
+
+static void filesystem_put(filesystem*f,bool cached){
+	int left;
+	if(unlikely(!f))return;
+	spinlock_lock(&fs_lock);
+	if(WARN_ON(f->refcnt<=0)){
+		spinlock_unlock(&fs_lock);
+		return;
+	}
+	if(cached)f->cache_refs--;
+	left=--f->refcnt;
+	if(!left){
+		f->release_retry_running=true;
+		filesystem_block_volume_begin_release_locked(f);
+	}
+	spinlock_unlock(&fs_lock);
+	if(left!=0)return;
+	if(filesystem_finish_release(f)==FILESYSTEM_RELEASE_RETRY)
+		filesystem_release_retry(f);
 }
 
 void filesystem_unref(filesystem*f){
@@ -102,6 +167,7 @@ filesystem*filesystem_new(void){
 	if(error){security_sb_free(f);security_blob_free(f->security);mm_mem_free(f);EPRET(error);}
 	mutex_init(&f->f_writeback_lock,"filesystem-writeback");
 	mutex_init(&f->namespace_lock,"fs-namespace");
+	INIT_WORK(&f->release_retry,retry_release);
 	filesystem_ref(f);
 	/* Major zero is Linux's anonymous-device namespace for pseudo filesystems. */
 	spinlock_lock(&fs_lock);

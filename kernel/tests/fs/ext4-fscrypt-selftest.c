@@ -6,7 +6,7 @@
 #include<stdio.h>
 
 #define BLOCK 4096U
-#define BLOCKS 64U
+#define BLOCKS 320U
 #define INODES 32U
 #define INODE_BYTES 256U
 
@@ -113,14 +113,16 @@ static int fscrypt_ext4_selftest(void){
 	test_disk*test=zalloc(sizeof(*test));
 	filesystem*fs=NULL;
 	file*root=NULL,*dir=NULL,*plain=NULL,*symlink=NULL,*second=NULL,*child_dir=NULL,*cached=NULL;
+	file*bulk=NULL,*bulk_check=NULL;
 	size_t done;
-	uint64_t first_ino;
+	uint64_t first_ino,second_ino;
+	uint8_t expected_tail[256];
 	unsigned passed=0,failed=0;
 	if(!test)return ENOMEM;
 	if(!(test->data=zalloc(BLOCKS*BLOCK))){free(test);return ENOMEM;}
 	blk_queue_init(&test->queue);
 	test->disk=(gendisk){.capacity=BLOCKS*BLOCK/512U,.logical_block_size=512,
-		.registered=true,.queue=&test->queue,.ops=&disk_ops,.private=test};
+		.registered=true,.write_caching=true,.queue=&test->queue,.ops=&disk_ops,.private=test};
 	spinlock_init(&test->disk.claim_lock);
 	spinlock_init(&test->disk.lifetime_lock);
 	format(test);
@@ -147,21 +149,63 @@ static int fscrypt_ext4_selftest(void){
 	check(!file_symlink(dir,&symlink,"sym","renamed")&&
 		!file_readlink(symlink,buffer,sizeof(buffer),&done)&&done==7&&!memcmp(buffer,"renamed",7),
 		"encrypt and decrypt the symlink target");
+	if(!check(!file_create(dir,&bulk,"bulk",FILE_RW,0600),
+		"create a large encrypted file"))goto out;
+	uint8_t*large=malloc(256U*BLOCK);
+	if(!check(large!=NULL,"allocate a one MiB encrypted payload"))goto out;
+	for(size_t i=0;i<256U*BLOCK;i++)large[i]=(uint8_t)(i*13U+7U);
+	unsigned flushes=test->flushes;
+	int write_r=file_write_at(bulk,0,large,256U*BLOCK,&done);
+	unsigned write_flushes=test->flushes-flushes;
+	int sync_r2=file_sync(bulk);
+	check(!write_r&&done==256U*BLOCK&&!sync_r2,
+		"write and flush an encrypted file beyond the inline extent root");
+	if(write_flushes>8)log_error("encrypted 1 MiB write used %u media flushes",write_flushes);
+	check(write_flushes<=8,
+		"batch encrypted extent data and publication barriers for a large write");
+	memset(buffer,0,sizeof(buffer));
+	check(!file_read_at(bulk,255U*BLOCK,buffer,sizeof(buffer),&done)&&done==sizeof(buffer)&&
+		!memcmp(buffer,large+255U*BLOCK,sizeof(buffer)),
+		"read back the last block of the large encrypted file");
+	free(large);
+	file_unref(bulk),bulk=NULL;
 	if(!check(!file_create(dir,&second,"second",FILE_RW,0600),"create a second inode"))goto out;
-	uint8_t*xattr=inode_bytes(test,second->ino)+164;
-	uint8_t*first=inode_bytes(test,first_ino)+164;
-	uint8_t*context=xattr+ext_get_le16(xattr+2);
-	memcpy(wire,context,sizeof(wire));
+	ext_super*sb=fs->userdata;
+	second_ino=second->ino;
 	file_unref(second),second=NULL;
 	file_unref(plain),plain=NULL;
+	file_unref(symlink),symlink=NULL;
+	file_unref(dir),dir=NULL;
+	int sync_r=writeback_global_sync_scope(fs);
+	if(sync_r)log_error("FAIL: fscrypt metadata sync returned %d",sync_r);
+	if(!check(!sync_r,"sync metadata before cache-aware fscrypt validation"))goto out;
+	uint8_t inode[INODE_BYTES],first_inode[INODE_BYTES];
+	uint64_t inode_offset,first_offset;
+	int inode_r=ext_inode_location(sb,second_ino,&inode_offset,NULL,NULL);
+	if(!inode_r)inode_r=ext_inode_location(sb,first_ino,&first_offset,NULL,NULL);
+	if(!inode_r)inode_r=ext_meta_read(sb,inode_offset,inode,sb->inode_size);
+	if(!inode_r)inode_r=ext_meta_read(sb,first_offset,first_inode,sb->inode_size);
+	if(!check(!inode_r,"read cached ext4 inodes for fscrypt tamper checks"))goto out;
+	uint8_t*xattr=inode+164;
+	uint8_t*first=first_inode+164;
+	uint8_t*context=xattr+ext_get_le16(xattr+2);
+	memcpy(wire,context,sizeof(wire));
 	memcpy(context+24,first+ext_get_le16(first+2)+24,16);
+	inode_r=ext_meta_write(sb,inode_offset,inode,sb->inode_size);
+	if(!check(!inode_r,"inject a nonce collision through metadata cache"))goto out;
+	if(!check(!file_open(root,&dir,"encrypted",FILE_READ|FILE_DIR),"reopen the encrypted directory after nonce tamper"))goto out;
 	check(file_open(dir,&second,"second",FILE_PATH)==EUCLEAN,"reject an already observed key and nonce");
+	file_unref(dir),dir=NULL;
 	memcpy(context,wire,sizeof(wire));
 	ext_put_le32(xattr+8,39);
+	inode_r=ext_meta_write(sb,inode_offset,inode,sb->inode_size);
+	if(!check(!inode_r,"inject a truncated context through metadata cache"))goto out;
+	if(!check(!file_open(root,&dir,"encrypted",FILE_READ|FILE_DIR),"reopen the encrypted directory after context tamper"))goto out;
 	check(file_open(dir,&second,"second",FILE_PATH)==EUCLEAN,"reject a truncated context xattr");
-	ext_put_le32(xattr+8,sizeof(wire));
-	if(symlink)file_unref(symlink),symlink=NULL;
 	file_unref(dir),dir=NULL;
+	ext_put_le32(xattr+8,sizeof(wire));
+	inode_r=ext_meta_write(sb,inode_offset,inode,sb->inode_size);
+	if(!check(!inode_r,"restore the valid context through metadata cache"))goto out;
 	if(!check(!unmount_test_disk(&fs,&root)&&!mount_test_disk(test,&fs,&root)&&
 		!file_open(root,&dir,"encrypted",FILE_READ|FILE_DIR),"remount and load the encrypted directory context"))goto out;
 	check(!file_readdir(dir,0,nokey,sizeof(nokey))&&strlen(nokey)==32,
@@ -173,6 +217,14 @@ static int fscrypt_ext4_selftest(void){
 	memset(buffer,0xa5,sizeof(buffer));
 	check(!file_read_at(plain,0,buffer,128,&done)&&done==128&&
 		!memcmp(buffer,"\0\0\0file\0",8)&&!buffer[127],"recover file contents after remount");
+	for(size_t i=0;i<sizeof(expected_tail);i++)
+		expected_tail[i]=(uint8_t)((255U*BLOCK+i)*13U+7U);
+	if(!check(!file_open(dir,&bulk_check,"bulk",FILE_READ),
+		"open the large encrypted file after remount"))goto out;
+	check(!file_read_at(bulk_check,255U*BLOCK,buffer,sizeof(buffer),&done)&&
+		done==sizeof(buffer)&&!memcmp(buffer,expected_tail,sizeof(expected_tail)),
+		"read the last block of the large encrypted file after remount");
+	file_unref(bulk_check),bulk_check=NULL;
 	check(!file_remove(plain)&&!file_read_at(plain,3,buffer,4,&done)&&done==4&&
 		!memcmp(buffer,"file",4),"unlink one name while its open inode still reads");
 	check(file_open(dir,&second,"hardlink",FILE_READ)==ENOENT,
@@ -199,7 +251,7 @@ static int fscrypt_ext4_selftest(void){
 		"cache an encrypted child directory before removing its parent key"))goto out;
 	file_unref(cached),cached=NULL;
 	file_unref(child_dir),child_dir=NULL;
-	ext_super*sb=fs->userdata;
+	sb=fs->userdata;
 	mutex_lock(&sb->lock);
 	int key_removed=fscrypt_keyring_remove(&sb->keys,policy.key_reference);
 	mutex_unlock(&sb->lock);
@@ -209,12 +261,46 @@ static int fscrypt_ext4_selftest(void){
 	snprintf(cached_error,sizeof(cached_error),
 		"cached lookup checks the encrypted parent key (returned %d)",cached_open);
 	check(cached_open==ENOKEY,cached_error);
+	file_unref(plain),plain=NULL;
+	file_unref(dir),dir=NULL;
+	if(root)file_unref(root),root=NULL;
+	uint8_t*bitmap=zalloc(sb->block_size);
+	if(!check(bitmap!=NULL,"allocate an ext4 corruption fixture bitmap"))goto out;
+	memset(bitmap,0xff,sb->block_size);
+	mutex_lock(&sb->lock);
+	sync_r=ext_flush_media(sb);
+	int damage_r=sync_r;
+	if(!damage_r)damage_r=ext_bitmap_store(sb,sb->groups[0].block_bitmap,bitmap);
+	if(!damage_r){
+		sb->groups[0].free_blocks=1;
+		uint64_t unexpected_block=0;
+		damage_r=ext_block_alloc(sb,&unexpected_block);
+	}
+	mutex_unlock(&sb->lock);
+	free(bitmap);
+	if(!check(!sync_r,"sync ext4 metadata before damage injection"))goto out;
+	if(!check(damage_r==EIO&&sb->read_only,
+		"the ext4 allocator detects the damaged block bitmap and forces read-only"))goto out;
+	int shutdown_r=unmount_test_disk(&fs,&root);
+	uint16_t state=ext_get_le16(test->data+1024+58);
+	if(shutdown_r||(state&EXT_ERROR_FS)==0||(state&EXT_VALID_FS))
+		log_error("ext4 read-only shutdown result=%d state=%04x",shutdown_r,state);
+	if(!check(!shutdown_r&&(state&EXT_ERROR_FS)&&!(state&EXT_VALID_FS),
+		"preserve the ext4 error marker after read-only shutdown"))goto out;
+	if(!check(!mount_test_disk(test,&fs,&root),
+		"remount the volume after an allocator corruption error"))goto out;
+	ext_super*remounted=fs->userdata;
+	check(remounted->mounted_dirty&&remounted->read_only&&remounted->intrinsic_read_only,
+		"a remount after corruption remains read-only and requires fsck");
+	if(unmount_test_disk(&fs,&root))failed++;
 out:
 	if(cached)file_unref(cached);
 	if(child_dir)file_unref(child_dir);
 	if(second)file_unref(second);
+	if(bulk)file_unref(bulk);
 	if(plain)file_unref(plain);
 	if(symlink)file_unref(symlink);
+	if(bulk_check)file_unref(bulk_check);
 	if(dir)file_unref(dir);
 	if(unmount_test_disk(&fs,&root))failed++;
 	free(test->data);

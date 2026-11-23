@@ -275,6 +275,7 @@ int fat_test_disk_init(fat_test_disk*td,fat_kind kind){
 	/* This fixture is already a kernel-owned volatile media copy. */
 	td->disk.private_copy=true;
 	td->disk.logical_block_size=BLOCK_SECTOR_SIZE;
+	td->disk.write_caching=true;
 	td->disk.queue=&td->queue,td->disk.ops=&fat_test_disk_ops;
 	td->disk.private=td;
 	td->disk.registered=true;
@@ -405,6 +406,7 @@ static int fat_test_mount_open_internal(
 	if(unlikely(!td||!mount))RET(EINVAL);
 	memzero(mount,sizeof(*mount));
 	if(unlikely(!(mount->fs=filesystem_new())))RET(ENOMEM);
+	if(options)strlcpy(mount->fs->mount_options,options,sizeof(mount->fs->mount_options));
 	mount->fs->drv=&fat_driver,mount->fs->source=&td->disk;
 	mount->fs->mount_flags=flags;
 	strlcpy(mount->fs->name,td->disk.name,sizeof(mount->fs->name));
@@ -435,6 +437,10 @@ int fat_test_mount_open_options(
 
 int fat_test_mount_open(fat_test_disk*td,fat_test_mount*mount){
 	return fat_test_mount_open_options(td,mount,NULL);
+}
+
+int fat_test_mount_options(fat_test_disk*td,fat_test_mount*mount,const char*options){
+	return fat_test_mount_open_options(td,mount,options);
 }
 
 int fat_test_mount_close(fat_test_mount*mount){

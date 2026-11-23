@@ -111,15 +111,20 @@ int ext_super_sync(ext_super*sb,bool clean){
 	uint16_t state;
 	int r;
 	if(unlikely(!sb))RET(EINVAL);
-	if(sb->read_only)return 0;
+	if(sb->read_only&&!sb->error_seen)return 0;
 	ext_put_le32(sb->raw_super+12,(uint32_t)sb->free_blocks);
 	ext_put_le32(sb->raw_super+16,sb->free_inodes);
 	if(sb->has_64bit)ext_put_le32(sb->raw_super+344,(uint32_t)(sb->free_blocks>>32));
 	state=ext_get_le16(sb->raw_super+58);
-	if(clean&&!sb->mounted_dirty)state|=EXT_VALID_FS;
+	if(sb->error_seen){
+		state|=EXT_ERROR_FS;
+		state&=(uint16_t)~EXT_VALID_FS;
+	}else if(clean&&!sb->mounted_dirty)state|=EXT_VALID_FS;
 	else state&=(uint16_t)~EXT_VALID_FS;
 	ext_put_le16(sb->raw_super+58,state);
-	r=ext_meta_write(sb,1024,sb->raw_super,sizeof(sb->raw_super));
+	/* A detected error is already read-only; write only its error marker. */
+	r=sb->read_only?ext_raw_io(sb,1024,sb->raw_super,sizeof(sb->raw_super),true):
+		ext_meta_write(sb,1024,sb->raw_super,sizeof(sb->raw_super));
 	if(r)sb->read_only=true;
 	return r;
 }

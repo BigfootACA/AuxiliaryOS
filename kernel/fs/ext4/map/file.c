@@ -177,6 +177,28 @@ out:
 	return r;
 }
 
+struct encrypted_extent_run{
+	uint32_t logical;
+	uint64_t physical,count;
+};
+
+static int publish_encrypted_runs(ext_node*node,
+	const struct encrypted_extent_run*runs,unsigned count){
+	ext_super*sb=node->sb;
+	int r;
+	for(unsigned run=0;run<count;run++)
+		if(!runs[run].count||runs[run].count-1U>UINT32_MAX-runs[run].logical)
+			RET(EFBIG);
+	if(!count)return 0;
+	/* Persist ciphertext before publishing any initialized extent. */
+	if((r=ext_flush_media(sb)))return r;
+	for(unsigned run=0;run<count;run++)
+		for(uint64_t i=0;i<runs[run].count;i++)
+			if((r=ext_publish_file_block(node,
+				runs[run].logical+(uint32_t)i,runs[run].physical+i)))return r;
+	return ext_flush_media(sb);
+}
+
 static int ext_read_folio(struct address_space*m,folio*f){
 	ext_node*node=m?m->private:NULL;
 	ext_super*sb;
@@ -291,8 +313,13 @@ int ext_file_write(
 	ext_node*node=ext_file_node(fo);
 	fscrypt_inode_info*key=NULL;
 	uint64_t offset,physical;
-	size_t total=0,inside,chunk;
+	struct encrypted_extent_run runs[4];
+	uint64_t pending_physical=0,pending_count=0;
+	uint32_t pending_logical=0;
+	unsigned run_count=0;
 	bool unwritten;
+	bool pending=false;
+	size_t total=0,inside,chunk;
 	off_t start=file_io_offset(fo,pos);
 	int r=0,sync_r;
 	if(unlikely(!fo||!buff||!done||!sb||!node||start<0))RET(EINVAL);
@@ -319,16 +346,45 @@ int ext_file_write(
 			r=EFBIG;
 			break;
 		}
-		r=ext_map_file_block(node,(uint32_t)(offset/sb->block_size),key,&physical,&unwritten);
-		if(r)break;
-		if(unwritten){
-			r=ENOTSUP;
-			break;
-		}
-		r=file_block_io(node,key,(uint32_t)(offset/sb->block_size),physical,
-			inside,(uint8_t*)buff+total,chunk,true);
+		if(key){
+			uint32_t logical=(uint32_t)(offset/sb->block_size);
+			r=ext_map_file_block(node,logical,key,
+				&physical,&unwritten);
+			if(r)break;
+			if(pending&&(!unwritten||logical!=pending_logical+pending_count||
+				physical!=pending_physical+pending_count)){
+				if(run_count>=ARRAY_SIZE(runs)){
+					r=ENOTSUP;
+					break;
+				}
+				runs[run_count++]=(struct encrypted_extent_run){
+					pending_logical,pending_physical,pending_count};
+				pending=false,pending_count=0;
+			}
+			r=file_block_io(node,key,logical,physical,inside,
+				(uint8_t*)buff+total,chunk,true);
+			if(!r&&unwritten){
+				if(!pending){
+					pending=true,pending_logical=logical,pending_physical=physical;
+					pending_count=0;
+				}
+				pending_count++;
+			}
+		}else
+			r=ext_write_mapped(node,(uint32_t)(offset/sb->block_size),inside,
+				(const uint8_t*)buff+total,chunk);
 		if(r)break;
 		offset+=chunk,total+=chunk;
+	}
+	if(pending){
+		if(run_count<ARRAY_SIZE(runs))
+			runs[run_count++]=(struct encrypted_extent_run){
+				pending_logical,pending_physical,pending_count};
+		else if(!r)r=ENOTSUP;
+	}
+	if(run_count){
+		sync_r=publish_encrypted_runs(node,runs,run_count);
+		if(!r&&sync_r)r=sync_r;
 	}
 	if(total){
 		if(offset>node->size)node->size=offset;

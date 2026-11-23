@@ -70,7 +70,7 @@ static int fat_write_crash_selftest(void){
 	sb->write_crash_stage=1;
 	r=file_write(fo,"Z",1,&written);
 	sb->write_crash_stage=0;
-	if(!check(r==ECANCELED&&written==0,"stop after linking before publishing the new size")){
+	if(!check(r==EIO&&written==0,"stop after linking before publishing the new size")){
 		r=EIO;
 		goto out;
 	}

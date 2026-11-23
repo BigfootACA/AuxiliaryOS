@@ -140,6 +140,7 @@ static int run_fixture(bool listing){
 		.logical_block_size=BLOCK_SECTOR_SIZE,.capacity=t->size/BLOCK_SECTOR_SIZE};
 	init_rwsem(&t->disk.media_lock);
 	fs->source=&t->disk,fs->drv=&ext4_driver;
+	if(!listing)strlcpy(fs->mount_options,"mbuf_dirty_limit=1",sizeof(fs->mount_options));
 	if(listing)fs->mount_flags=MS_RDONLY;
 	root->fs=filesystem_ref(fs),root->type=FILE_FOLDER,root->flags=FILE_RW;
 	if((r=ext_super_mount(fs,root)))goto out;

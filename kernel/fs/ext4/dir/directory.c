@@ -380,11 +380,9 @@ done:
 static int ext_symlink_store(ext_node*node,const void*target,size_t len){
 	ext_super*sb=node->sb;
 	uint8_t raw[sizeof(node->block)];
-	uint64_t physical;
 	size_t done=0,chunk;
 	uint32_t logical=0;
 	unsigned i;
-	bool unwritten;
 	int r;
 	if(len<sizeof(node->block)){
 		memzero(raw,sizeof(raw));
@@ -395,11 +393,8 @@ static int ext_symlink_store(ext_node*node,const void*target,size_t len){
 		return ext_inode_sync(node);
 	}
 	while(done<len){
-		if(unlikely((r=ext_map_block(node,logical++,true,&physical,&unwritten))!=0))
-			return r;
-		if(unlikely(unwritten))RET(EIO);
 		chunk=MIN(len-done,(size_t)sb->block_size);
-		if((r=ext_raw_write(sb,physical*sb->block_size,(const uint8_t*)target+done,chunk)))return r;
+		if((r=ext_write_mapped(node,logical++,0,target+done,chunk)))return r;
 		done+=chunk;
 	}
 	node->size=len;

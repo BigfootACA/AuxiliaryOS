@@ -166,7 +166,7 @@ static int write_context(ext_node*node,const fscrypt_context_info*context){
 	if((r=fscrypt_context_encode(context,wire,sizeof(wire))))return r;
 	if((r=ext_inode_location(sb,node->ino,&off,NULL,NULL)))return r;
 	if(!(raw=malloc(sb->inode_size)))return ENOMEM;
-	if((r=ext_raw_read(sb,off,raw,sb->inode_size)))goto out;
+	if((r=ext_meta_read(sb,off,raw,sb->inode_size)))goto out;
 	r=ibody_offset(sb,raw,&ibody);
 	if(r&&r!=ENOSPC)goto out;
 	if(!r&&sb->inode_size-ibody>=4+20+4+sizeof(wire)&&!ext_get_le32(raw+ibody)){
@@ -202,7 +202,7 @@ static int write_context(ext_node*node,const fscrypt_context_info*context){
 		if(sb->has_64bit)ext_put_le16(raw+118,acl>>32);
 	}
 	ext_put_le32(raw+32,node->flags|EXT_ENCRYPT_FL);
-	r=ext_raw_write(sb,off,raw,sb->inode_size);
+	r=ext_meta_write(sb,off,raw,sb->inode_size);
 	if(r){
 		sb->read_only=true;
 		goto out;

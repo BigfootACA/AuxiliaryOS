@@ -305,6 +305,10 @@ void file_url_forget_disk(gendisk*disk){
 int file_url_umount(filesystem*fs){
 	file_url_entry**at,*entry;
 	if(unlikely(!fs))RET(EINVAL);
+	if(fs->drv&&fs->drv->fs_sync){
+		int r=fs->drv->fs_sync(fs);
+		if(r)return r;
+	}
 	spinlock_lock(&file_url_lock);
 	for(at=&file_url_entries;*at;at=&(*at)->next)if((*at)->fs==fs)break;
 	if(!(entry=*at)){
@@ -314,7 +318,6 @@ int file_url_umount(filesystem*fs){
 	*at=entry->next;
 	spinlock_unlock(&file_url_lock);
 	/* Open files keep the filesystem alive; it goes away with the last of them. */
-	if(fs->drv&&fs->drv->fs_sync)(void)fs->drv->fs_sync(fs);
 	file_unref(entry->root);
 	filesystem_unref(entry->fs);
 	file_unref(entry->backing);

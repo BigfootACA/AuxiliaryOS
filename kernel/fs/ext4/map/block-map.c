@@ -51,8 +51,14 @@ static int ext_bitmap_change(ext_super*sb,uint64_t bitmap,uint32_t bit,bool set)
 	return r;
 }
 
+struct block_data{
+	size_t offset,len;
+	const void*data;
+	bool stored;
+};
+
 static int block_alloc(ext_super*sb,uint64_t*block,ext_node*node,
-	uint32_t logical,fscrypt_inode_info*key){
+	uint32_t logical,fscrypt_inode_info*key,struct block_data*init){
 	uint8_t*bitmap,*zero;
 	uint64_t first,b;
 	uint32_t g,bit,valid;
@@ -64,6 +70,7 @@ static int block_alloc(ext_super*sb,uint64_t*block,ext_node*node,
 		RET(ENOMEM);
 	}
 	if(key&&(r=ext_crypt_block(node,key,logical,zero,true)))goto done;
+	if(init)memcpy(zero+init->offset,init->data,init->len);
 	for(g=0;g<sb->group_count;g++){
 		if(!sb->groups[g].free_blocks)continue;
 		first=ext_group_first(sb,g);
@@ -85,6 +92,7 @@ static int block_alloc(ext_super*sb,uint64_t*block,ext_node*node,
 			}
 			sb->groups[g].free_blocks--,sb->free_blocks--;
 			if(unlikely((r=ext_group_sync(sb,g))!=0)||unlikely((r=ext_super_sync(sb,false))!=0))goto done;
+			if(init)init->stored=true;
 			*block=b,r=0;
 			goto done;
 		}
@@ -97,7 +105,7 @@ done:
 }
 
 int ext_block_alloc(ext_super*sb,uint64_t*block){
-	return block_alloc(sb,block,NULL,0,NULL);
+	return block_alloc(sb,block,NULL,0,NULL,NULL);
 }
 
 int ext_block_free(ext_super*sb,uint64_t block){
@@ -166,7 +174,8 @@ static int classic_indices(ext_super*sb,uint32_t logical,unsigned*root,uint32_t 
 	RET(EFBIG);
 }
 
-static int classic_map(ext_node*node,uint32_t logical,bool create,fscrypt_inode_info*key,uint64_t*out){
+static int classic_map(ext_node*node,uint32_t logical,bool create,fscrypt_inode_info*key,
+	uint64_t*out,struct block_data*init){
 	ext_super*sb=node->sb;
 	uint32_t idx[3],next;
 	uint64_t cur,new_block;
@@ -178,7 +187,7 @@ static int classic_map(ext_node*node,uint32_t logical,bool create,fscrypt_inode_
 		cur=node->block[root];
 		if(unlikely(cur&&!ext_data_block(sb,cur)))RET(EIO);
 		if(!cur&&create){
-			if((r=block_alloc(sb,&cur,node,logical,key)))return r;
+			if((r=block_alloc(sb,&cur,node,logical,key,init)))return r;
 			if(unlikely(cur>UINT32_MAX)){
 				ext_block_free(sb,cur);
 				RET(EFBIG);
@@ -196,7 +205,7 @@ static int classic_map(ext_node*node,uint32_t logical,bool create,fscrypt_inode_
 		goto out;
 	}
 	if(!cur&&create){
-		if(unlikely((r=ext_block_alloc(sb,&cur))!=0))goto out;
+		if(unlikely((r=block_alloc(sb,&cur,node,logical,key,NULL))!=0))goto out;
 		if(unlikely(cur>UINT32_MAX)){
 			ext_block_free(sb,cur);
 			r=EFBIG;
@@ -222,7 +231,7 @@ static int classic_map(ext_node*node,uint32_t logical,bool create,fscrypt_inode_
 		}
 		if(level+1==depth){
 			if(!next&&create){
-				if((r=block_alloc(sb,&new_block,node,logical,key)))goto out;
+				if((r=block_alloc(sb,&new_block,node,logical,key,init)))goto out;
 				if(unlikely(new_block>UINT32_MAX)){
 					ext_block_free(sb,new_block);r=EFBIG;goto out;
 				}
@@ -237,7 +246,7 @@ static int classic_map(ext_node*node,uint32_t logical,bool create,fscrypt_inode_
 			goto out;
 		}
 		if(!next&&create){
-			if(unlikely((r=ext_block_alloc(sb,&new_block))!=0))goto out;
+			if(unlikely((r=block_alloc(sb,&new_block,node,logical,key,NULL))!=0))goto out;
 			if(unlikely(new_block>UINT32_MAX)){
 				ext_block_free(sb,new_block);r=EFBIG;goto out;
 			}
@@ -354,11 +363,11 @@ out:
 	return r;
 }
 
-static int extent_insert_root(ext_node*node,uint32_t logical,uint64_t physical){
+static int extent_insert_root(ext_node*node,uint32_t logical,uint64_t physical,bool unwritten){
 	uint8_t raw[60],entry[12];
 	uint16_t entries,depth,max,i,pos;
-	uint32_t first,prev_first,prev_len;
-	uint64_t prev_phys;
+	uint32_t first,prev_first,prev_len,next_first,next_len;
+	uint64_t prev_phys,next_phys;
 	int r;
 	if(unlikely(physical>0xffffffffffffULL))RET(EFBIG);
 	ext_extent_root_load(node,raw);
@@ -373,18 +382,38 @@ static int extent_insert_root(ext_node*node,uint32_t logical,uint64_t physical){
 	}
 	if(pos>0){
 		uint8_t*prev=raw+12+(pos-1)*12;
+		uint16_t encoded=ext_get_le16(prev+4);
 		prev_first=ext_get_le32(prev);
-		prev_len=ext_get_le16(prev+4);
+		prev_len=encoded>0x8000U?encoded-0x8000U:encoded;
 		prev_phys=((uint64_t)ext_get_le16(prev+6)<<32)|ext_get_le32(prev+8);
-		if(prev_len&&prev_len<0x8000U&&prev_first+prev_len==logical&&prev_phys+prev_len==physical){
-			ext_put_le16(prev+4,(uint16_t)(prev_len+1));
+		if(prev_len&&prev_len<0x8000U&&prev_first+prev_len==logical&&
+			prev_phys+prev_len==physical&&
+			(unwritten?encoded>0x8000U:encoded<=0x8000U)){
+			ext_put_le16(prev+4,(uint16_t)(encoded+(unwritten?1U:1U)));
+			if(unwritten)ext_put_le16(prev+4,(uint16_t)(0x8000U+prev_len+1U));
+			ext_extent_root_store(node,raw);
+			return ext_inode_sync(node);
+		}
+	}
+	if(unwritten&&pos<entries){
+		uint8_t*next=raw+12+pos*12;
+		uint16_t encoded=ext_get_le16(next+4);
+		next_first=ext_get_le32(next);
+		next_len=encoded>0x8000U?encoded-0x8000U:encoded;
+		next_phys=((uint64_t)ext_get_le16(next+6)<<32)|ext_get_le32(next+8);
+		if(encoded>0x8000U&&next_len&&next_len<0x8000U&&logical!=UINT32_MAX&&
+			logical+1==next_first&&physical+1==next_phys){
+			ext_put_le32(next,logical);
+			ext_put_le16(next+6,(uint16_t)(physical>>32));
+			ext_put_le32(next+8,(uint32_t)physical);
+			ext_put_le16(next+4,(uint16_t)(0x8000U+next_len+1U));
 			ext_extent_root_store(node,raw);
 			return ext_inode_sync(node);
 		}
 	}
 	if(unlikely(entries>=max))RET(ENOTSUP);
 	memzero(entry,sizeof(entry));
-	ext_put_le32(entry,logical),ext_put_le16(entry+4,1);
+	ext_put_le32(entry,logical),ext_put_le16(entry+4,(uint16_t)(unwritten?0x8001U:1U));
 	ext_put_le16(entry+6,(uint16_t)(physical>>32));
 	ext_put_le32(entry+8,(uint32_t)physical);
 	memmove(raw+12+(pos+1)*12,raw+12+pos*12,(entries-pos)*12);
@@ -395,7 +424,7 @@ static int extent_insert_root(ext_node*node,uint32_t logical,uint64_t physical){
 }
 
 static int extent_map(ext_node*node,uint32_t logical,bool create,fscrypt_inode_info*key,
-	uint64_t*out,bool*unwritten){
+	uint64_t*out,bool*unwritten,struct block_data*init){
 	uint8_t root[60];
 	uint64_t block;
 	int r;
@@ -403,36 +432,159 @@ static int extent_map(ext_node*node,uint32_t logical,bool create,fscrypt_inode_i
 	if(*out||!create)return 0;
 	ext_extent_root_load(node,root);
 	if(unlikely(ext_get_le16(root+6)!=0))RET(ENOTSUP);
-	if((r=block_alloc(node->sb,&block,node,logical,key)))return r;
+	if((r=block_alloc(node->sb,&block,node,logical,key,init)))return r;
 	node_add_sector(node);
-	if(unlikely((r=extent_insert_root(node,logical,block))!=0)){
+	if(unlikely((r=extent_insert_root(node,logical,block,key!=NULL))!=0)){
 		ext_node_del_sector(node),ext_block_free(node->sb,block);
 		RET(r);
 	}
-	*out=block,*unwritten=false;
+	*out=block,*unwritten=key!=NULL;
 	return 0;
 }
 
 static int map_block(ext_node*node,uint32_t logical,bool create,fscrypt_inode_info*key,
-	uint64_t*physical,bool*unwritten){
+	uint64_t*physical,bool*unwritten,struct block_data*init){
 	int r;
 	if(unlikely(!node||!physical||!unwritten))RET(EINVAL);
 	if(node->flags&EXT_EXTENTS_FL)
-		r=extent_map(node,logical,create,key,physical,unwritten);
-	else *unwritten=false,r=classic_map(node,logical,create,key,physical);
+		r=extent_map(node,logical,create,key,physical,unwritten,init);
+	else *unwritten=false,r=classic_map(node,logical,create,key,physical,init);
 	if(!r&&create&&*physical&&node->map_blocks<(uint64_t)logical+1)
 		node->map_blocks=(uint64_t)logical+1;
 	return r;
 }
 
 int ext_map_block(ext_node*node,uint32_t logical,bool create,uint64_t*physical,bool*unwritten){
-	return map_block(node,logical,create,NULL,physical,unwritten);
+	return map_block(node,logical,create,NULL,physical,unwritten,NULL);
 }
 
 int ext_map_file_block(ext_node*node,uint32_t logical,fscrypt_inode_info*key,
 	uint64_t*physical,bool*unwritten){
 	if((node->flags&EXT_ENCRYPT_FL)&&!key)return ENOKEY;
-	return map_block(node,logical,true,key,physical,unwritten);
+	return map_block(node,logical,true,key,physical,unwritten,NULL);
+}
+
+int ext_publish_file_block(ext_node*node,uint32_t logical,uint64_t physical){
+	uint8_t raw[60];
+	uint16_t entries,depth;
+	if(unlikely(!node||!(node->flags&EXT_EXTENTS_FL)))RET(EINVAL);
+	ext_extent_root_load(node,raw);
+	if(ext_extent_header(raw,sizeof(raw),0,&entries,&depth)||depth)RET(ENOTSUP);
+	for(uint16_t i=0;i<entries;i++){
+		uint8_t*entry=raw+12+i*12;
+		uint32_t first=ext_get_le32(entry);
+		uint16_t encoded=ext_get_le16(entry+4);
+		uint32_t length=encoded>0x8000U?encoded-0x8000U:encoded;
+		uint64_t mapped=((uint64_t)ext_get_le16(entry+6)<<32)|ext_get_le32(entry+8);
+		uint32_t offset;
+		if(encoded<=0x8000U){
+			if(first==logical&&mapped==physical)return 0;
+			continue;
+		}
+		if(logical<first||(offset=logical-first)>=length||
+			physical!=mapped+offset)continue;
+		/* Sequential publication extends the preceding written extent. */
+		if(i&&offset==0){
+			uint8_t*prev=raw+12+(i-1)*12;
+			uint16_t prev_encoded=ext_get_le16(prev+4);
+			uint32_t prev_len=prev_encoded>0x8000U?prev_encoded-0x8000U:prev_encoded;
+			uint32_t prev_first=ext_get_le32(prev);
+			uint64_t prev_phys=((uint64_t)ext_get_le16(prev+6)<<32)|ext_get_le32(prev+8);
+			if(prev_encoded<=0x8000U&&prev_len<0x8000U&&
+				prev_first+prev_len==logical&&prev_phys+prev_len==physical){
+				ext_put_le16(prev+4,(uint16_t)(prev_len+1U));
+				if(length==1){
+					memmove(entry,entry+12,(entries-i-1U)*12U);
+					ext_put_le16(raw+2,(uint16_t)(entries-1U));
+				}else{
+					ext_put_le32(entry,first+1U);
+					ext_put_le16(entry+6,(uint16_t)((physical+1U)>>32));
+					ext_put_le32(entry+8,(uint32_t)(physical+1U));
+					ext_put_le16(entry+4,(uint16_t)(0x8000U+length-1U));
+				}
+				ext_extent_root_store(node,raw);
+				return ext_inode_sync(node);
+			}
+		}
+		/* Reverse publication extends the following written extent. */
+		if(i+1U<entries&&offset+1U==length){
+			uint8_t*next=entry+12;
+			uint16_t next_encoded=ext_get_le16(next+4);
+			uint32_t next_len=next_encoded>0x8000U?next_encoded-0x8000U:next_encoded;
+			uint32_t next_first=ext_get_le32(next);
+			uint64_t next_phys=((uint64_t)ext_get_le16(next+6)<<32)|ext_get_le32(next+8);
+			if(next_encoded<=0x8000U&&next_len<0x8000U&&
+				logical+1U==next_first&&physical+1U==next_phys){
+				ext_put_le32(next,logical);
+				ext_put_le16(next+6,(uint16_t)(physical>>32));
+				ext_put_le32(next+8,(uint32_t)physical);
+				ext_put_le16(next+4,(uint16_t)(next_len+1U));
+				if(length==1){
+					memmove(entry,entry+12,(entries-i-1U)*12U);
+					ext_put_le16(raw+2,(uint16_t)(entries-1U));
+				}
+				else ext_put_le16(entry+4,(uint16_t)(0x8000U+length-1U));
+				ext_extent_root_store(node,raw);
+				return ext_inode_sync(node);
+			}
+		}
+		if(length==1U){
+			ext_put_le16(entry+4,1U);
+			ext_extent_root_store(node,raw);
+			return ext_inode_sync(node);
+		}
+		unsigned add=offset&&offset+1U<length?2U:1U;
+		if(entries+add>4U||entries+add>ext_get_le16(raw+4))RET(ENOTSUP);
+		if(!offset){
+			uint8_t remainder[12];
+			memzero(remainder,sizeof(remainder));
+			ext_put_le32(remainder,first+1U);
+			ext_put_le16(remainder+4,(uint16_t)(0x8000U+length-1U));
+			ext_put_le16(remainder+6,(uint16_t)((physical+1U)>>32));
+			ext_put_le32(remainder+8,(uint32_t)(physical+1U));
+			ext_put_le16(entry+4,1);
+			memmove(entry+12,entry,(entries-i)*12U);
+			memcpy(entry+12,remainder,sizeof(remainder));
+		}else if(offset+1U==length){
+			ext_put_le16(entry+4,(uint16_t)(0x8000U+length-1U));
+			memmove(entry+12,entry,(entries-i)*12U);
+			memzero(entry+12,12);
+			ext_put_le32(entry+12,logical);
+			ext_put_le16(entry+12+4,1);
+			ext_put_le16(entry+12+6,(uint16_t)(physical>>32));
+			ext_put_le32(entry+12+8,(uint32_t)physical);
+		}else{
+			uint8_t right[12];
+			memzero(right,sizeof(right));
+			ext_put_le32(right,logical+1U);
+			ext_put_le16(right+4,(uint16_t)(0x8000U+length-offset-1U));
+			ext_put_le16(right+6,(uint16_t)((physical+1U)>>32));
+			ext_put_le32(right+8,(uint32_t)(physical+1U));
+			ext_put_le16(entry+4,(uint16_t)(0x8000U+offset));
+			memmove(entry+36,entry+12,(entries-i-1U)*12U);
+			memzero(entry+12,12);
+			ext_put_le32(entry+12,logical);
+			ext_put_le16(entry+12+4,1);
+			ext_put_le16(entry+12+6,(uint16_t)(physical>>32));
+			ext_put_le32(entry+12+8,(uint32_t)physical);
+			memcpy(entry+24,right,sizeof(right));
+		}
+		ext_put_le16(raw+2,(uint16_t)(entries+add));
+		ext_extent_root_store(node,raw);
+		return ext_inode_sync(node);
+	}
+	return ENOENT;
+}
+
+int ext_write_mapped(ext_node*node,uint32_t logical,size_t offset,const void*data,size_t len){
+	struct block_data init={offset,len,data,false};
+	uint64_t physical;
+	bool unwritten;
+	if(offset>node->sb->block_size||len>node->sb->block_size-offset)return EINVAL;
+	int r=map_block(node,logical,true,NULL,&physical,&unwritten,&init);
+	if(r||init.stored)return r;
+	if(unwritten)return ENOTSUP;
+	return ext_raw_write(node->sb,physical*node->sb->block_size+offset,data,len);
 }
 
 int ext_classic_clear_one(ext_node*node,uint32_t logical){

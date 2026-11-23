@@ -235,7 +235,10 @@ rollback:
 			(uint64_t)copy*sb->sectors_per_fat)*sb->bytes_per_sector+rel;
 		if(fat_raw_write_recovery(sb,off,old_raw[copy],len)!=0)rollback_failed=true;
 	}
-	sb->read_only=true;
+	if(rollback_failed){
+		sb->error_seen=true;
+		sb->read_only=true;
+	}else if(r!=EIO)sb->read_only=true;
 	if(rollback_failed)log_error("FAT mirror rollback failed for cluster %u",cluster);
 	RET(r);
 }

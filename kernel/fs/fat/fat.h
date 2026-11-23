@@ -102,6 +102,11 @@ struct fat_super{
 	mutex lock;
 	fat_kind kind;
 	bool read_only;
+	bool intrinsic_read_only;
+	/* A runtime consistency error keeps the volume dirty across shutdown. */
+	bool error_seen;
+	/* The clean marker itself failed and may be retried once. */
+	bool clean_retry;
 	/*
 	 * The owner of the files on the media, as the mount asked for it:
 	 * FAT keeps no owners of its own, so the mount names one.
@@ -286,6 +291,7 @@ extern fs_driver fat_driver;
 extern int fat_probe(void*source,bool*match);
 extern int fat_probe_metadata(void*source,fs_volume_metadata*metadata);
 extern int fat_super_mount(filesystem*fs,file*root);
+extern int fat_super_shutdown(filesystem*fs,bool*finished);
 extern int fat_super_umount(filesystem*fs);
 extern int fat_remount_readonly(filesystem*fs);
 extern int fat_mount_cb(filesystem*fs,file*root);

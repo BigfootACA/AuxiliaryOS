@@ -145,6 +145,7 @@ typedef struct mount_entry{
 	/* Only this task may cross edges while a bind tree is being assembled. */
 	task*activating_owner;
 	bool unmounting;
+	bool shutting_down;
 	/* This namespace created the edge and owns the filesystem's mount link. */
 	bool owner;
 	/* Mount-point reference detached with the namespace, freed outside lock. */
@@ -682,8 +683,9 @@ int filesystem_lookup_mount_checked(const char*path,filesystem**out){
 	*out=NULL;
 	if(unlikely(!(ns=mnt_ns_current())))RET(ENOENT);
 	spinlock_lock(&mount_lock);
-	if(mount_move_path_blocked_locked(path))r=EAGAIN;
-	else fs=mount_lookup_fs_locked(ns,path);
+	mount_entry*e=mount_lookup_locked(ns,path);
+	if((e&&e->shutting_down)||mount_move_path_blocked_locked(path))r=EAGAIN;
+	else if(e&&!e->mounting)fs=filesystem_ref(e->fs);
 	spinlock_unlock(&mount_lock);
 	ns_put(&ns->ns);
 	if(r==EAGAIN)filesystem_mount_restart_mark();
@@ -2593,7 +2595,8 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root){
 	bool release_root=false;
 	bool external_busy=false;
 	uint64_t id;
-	int r;
+	int r,shutdown_error=0;
+	bool shutdown;
 	if(unlikely(!ns||!at))RET(EINVAL);
 	if((r=filesystem_mount_path_begin())!=0)return r;
 	if(unlikely(!file_get_path(at,path,sizeof(path)))){
@@ -2626,6 +2629,7 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root){
 	id=e->id;
 	e->unmounting=true;
 	fs=filesystem_ref(e->fs);
+	shutdown=!e->alias&&fs&&fs->drv&&fs->drv->fs_shutdown;
 	spinlock_unlock(&mount_lock);
 	/* Stop new writeback reservations before checking handles and flushing. */
 	filesystem_writeback_block(fs,true);
@@ -2653,7 +2657,7 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root){
 		filesystem_unref(fs);
 		goto done;
 	}
-	if(fs&&fs->drv&&fs->drv->fs_sync&&unlikely((r=fs->drv->fs_sync(fs))!=0)){
+	if(!shutdown&&fs&&fs->drv&&fs->drv->fs_sync&&unlikely((r=fs->drv->fs_sync(fs))!=0)){
 		filesystem_write_failed(fs,r);
 		filesystem_writeback_block(fs,false);
 		spinlock_lock(&mount_lock);
@@ -2695,6 +2699,23 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root){
 		r=EBUSY;
 		goto done;
 	}
+	if(shutdown){
+		bool finished=false;
+		/* Close admission before dropping the lock for the last device writes. */
+		e->shutting_down=true;
+		spinlock_unlock(&mount_lock);
+		shutdown_error=fs->drv->fs_shutdown(fs,&finished);
+		spinlock_lock(&mount_lock);
+		if(!finished){
+			e->shutting_down=false;
+			e->unmounting=false;
+			spinlock_unlock(&mount_lock);
+			filesystem_writeback_block(fs,false);
+			filesystem_unref(fs);
+			r=shutdown_error;
+			goto done;
+		}
+	}
 	list_obj_strip(&ns->mounts,&e->list);
 	alias=e->alias;
 	e->alias=NULL;
@@ -2721,7 +2742,7 @@ static int filesystem_umount_ns(mnt_namespace*ns,file*at,bool replace_root){
 	if(alias)file_unref(alias);
 	file_mount_put(e);
 	notify_mount_change();
-	r=0;
+	r=shutdown_error;
 done:
 	if(namespaces){
 		for(size_t index=0;index<namespace_count;index++)

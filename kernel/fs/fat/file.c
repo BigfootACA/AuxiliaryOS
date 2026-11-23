@@ -284,7 +284,7 @@ static int write_growth(
 		}else node->start=want[0];
 	}
 	if(unlikely(sb->write_crash_stage==1)){
-		r=ECANCELED;
+		r=EIO;
 		goto fail;
 	}
 	node->size=new_size;
@@ -300,7 +300,7 @@ static int write_growth(
 	if(done)*done=len;
 	return 0;
 fail:
-	if(r)sb->read_only=true;
+	if(r&&r!=EIO)sb->read_only=true;
 	free(want);
 	return r?:EIO;
 }

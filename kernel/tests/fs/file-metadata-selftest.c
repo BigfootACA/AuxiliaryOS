@@ -666,7 +666,8 @@ static __attribute__((noinline)) void ext_xattr_suite(file*fo){
 	uint64_t offset;
 	char value[8];
 	size_t length=0;
-	if(!check(!ext_inode_location(sb,node->ino,&offset,NULL,NULL)&&
+	if(!check(!sync_mapping_buffers(&sb->buffers)&&
+		!ext_inode_location(sb,node->ino,&offset,NULL,NULL)&&
 		!ext_raw_read(sb,offset,saved,sizeof(saved)),"read ext xattr test inode"))return;
 	memcpy(raw,saved,sizeof(raw));
 	ext_put_le32(raw+160,EXT_XATTR_MAGIC);

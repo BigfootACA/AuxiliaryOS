@@ -18,11 +18,16 @@ struct buffer_writeback{
 	gendisk*disk;
 	mutex*lock;
 	void*holder;
-	uint64_t generation,diskseq,split;
+	uint64_t generation,diskseq,split,capacity;
+	unsigned dirtied,dirty_limit;
+	bool synchronous,closing,shutdown;
 	delayed_work work;
 	errseq_t error,since;
 	bool pending;
 	const bool*read_only;
+	/* Notify a detached filesystem when a real writeback event occurs. */
+	void(*release_event)(void*context);
+	void*release_context;
 };
 
 extern int bdev_mapping_get(gendisk*d);
@@ -31,10 +36,11 @@ extern void bdev_mapping_put(gendisk*d);
 extern void bdev_written(bio*b);
 /* Success holds a folio pin, its sleep lock, and a stable medium until brelse. */
 extern int sb_bread(gendisk*d,uint64_t generation,sector_t sector,struct mbuf*b);
-/* The caller initializes the entire logical block before marking it dirty. */
+/* A getblk writer initializes the entire logical block before brelse(). */
 extern int sb_getblk(gendisk*d,uint64_t generation,sector_t sector,struct mbuf*b);
 extern void brelse(struct mbuf*b);
-extern void mark_buffer_dirty(struct mbuf*b,struct buffer_writeback*wb);
+/* Charge before changing bytes; an admission error leaves the old data valid. */
+extern int mark_buffer_dirty(struct mbuf*b,struct buffer_writeback*wb);
 /* An exclusive checkpoint pin is owned by the mount, beyond brelse(). */
 extern int pin_buffer(struct mbuf*b);
 extern void unpin_buffer(struct mbuf*b);
@@ -42,7 +48,8 @@ extern int sync_dirty_buffer(struct mbuf*b,void*holder);
 extern int mbuf_read(gendisk*d,uint64_t generation,uint64_t pos,void*data,size_t len,size_t*done);
 extern int mbuf_write(gendisk*d,uint64_t generation,uint64_t pos,const void*data,size_t len,
 	void*holder,struct buffer_writeback*wb,size_t*done);
-extern int buffer_writeback_init(struct buffer_writeback*wb,gendisk*d,mutex*lock,void*holder,uint64_t generation);
+extern int buffer_writeback_init(struct buffer_writeback*wb,gendisk*d,mutex*lock,void*holder,uint64_t generation,const char*options);
 extern int sync_mapping_buffers(struct buffer_writeback*wb);
+extern int buffer_shutdown_result(struct buffer_writeback*wb,int error,bool*finished);
 extern void buffer_writeback_destroy(struct buffer_writeback*wb);
 #endif

@@ -165,7 +165,7 @@ int fat_dir_relocate(fat_node*node,fat_node*dir,const char*name,bool replace){
 		dir,name,(uint8_t)(node->attr|0x40),node->start,node->size,
 		metadata,&newde
 	))!=0))RET(r);
-	if(unlikely(node->sb->rename_crash_stage==1))return ECANCELED;
+	if(unlikely(node->sb->rename_crash_stage==1))return EIO;
 	if(moved_dir){
 		if(unlikely((r=fat_dir_slot_read(node->sb,node,1,dotdot))!=0))goto rollback;
 		if(!fat_dotdot_valid(dotdot)){
@@ -182,7 +182,7 @@ int fat_dir_relocate(fat_node*node,fat_node*dir,const char*name,bool replace){
 		if(unlikely((r=fat_dir_delete(dir,&existing))!=0))goto rollback;
 	}
 	if(unlikely((r=fat_dir_delete(&old_parent,&old))!=0))goto rollback;
-	if(unlikely(node->sb->rename_crash_stage==2))return ECANCELED;
+	if(unlikely(node->sb->rename_crash_stage==2))return EIO;
 	fat_node_relocate_locked(node,newde.parent_cluster,newde.index);
 	node->lfn_count=newde.lfn_count;
 	if(fat_dir_slot_read(node->sb,dir,newde.index,metadata)==0){

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include<kernel/fs/buffer.h>
+#include<kernel/core/log.h>
 #include<kernel/storage/block-registry.h>
 
 #define SECTORS_PER_PAGE (PAGE_SIZE/BLOCK_SECTOR_SIZE)
@@ -16,6 +17,7 @@ struct buffer_range{
 	struct buffer_writeback*wb;
 	sector_t first,end;
 	bool discard;
+	unsigned discarded;
 };
 
 static mutex workers_lock=mutex_initiator("writeback-init");
@@ -46,11 +48,16 @@ static uint64_t buffer_bit(const struct mbuf*b){
 	return 1ULL<<(b->offset/BLOCK_SECTOR_SIZE);
 }
 
-void mark_buffer_dirty(struct mbuf*b,struct buffer_writeback*wb){
+int mark_buffer_dirty(struct mbuf*b,struct buffer_writeback*wb){
+	if(!(b->page->buffer_dirty&buffer_bit(b))){
+		if(wb->dirtied>=wb->dirty_limit)return EAGAIN;
+		wb->dirtied++;
+	}
 	b->page->buffer_valid|=buffer_bit(b);
 	update_dirty(b->page,buffer_bit(b),true);
 	wb->pending=true;
 	queue_delayed_work(writeback_wq,&wb->work,dirty_expire_msecs());
+	return 0;
 }
 
 int pin_buffer(struct mbuf*b){
@@ -94,6 +101,8 @@ static int write_buffers(struct address_space*m,folio*f,void*context){
 		uint64_t bit=1ULL<<i;
 		if(!(f->buffer_dirty&bit)||at<range->first||at>=range->end)continue;
 		if(range->discard){
+			if(f->buffer_generation!=wb->diskseq)continue;
+			range->discarded++;
 			f->buffer_valid&=~bit;
 			update_dirty(f,bit,false);
 		}else{
@@ -164,6 +173,8 @@ static int lookup_buffer(gendisk*d,uint64_t generation,sector_t sector,bool read
 	if((r=filemap_grab_folio(&cache->mapping,at/SECTORS_PER_PAGE,&f)))return r;
 	*b=(struct mbuf){f,d,sector,(at%SECTORS_PER_PAGE)*BLOCK_SECTOR_SIZE,block};
 	if(seq!=f->buffer_generation){
+		/* Only the old mount can account for loss of its dirty blocks. */
+		if(f->buffer_dirty){r=ESTALE;goto fail;}
 		f->buffer_valid=0;
 		f->buffer_pinned=0;
 		update_dirty(f,UINT64_MAX,false);
@@ -203,11 +214,15 @@ int sb_getblk(gendisk*d,uint64_t generation,sector_t sector,struct mbuf*b){
 	return get_buffer(d,generation,sector,false,b);
 }
 
+static int write_mapping_buffers(struct buffer_writeback*wb);
+
 static int buffer_io(gendisk*d,uint64_t generation,uint64_t pos,void*data,size_t len,
 	void*holder,bool write,struct buffer_writeback*wb,size_t*done){
 	unsigned block=d->logical_block_size?:BLOCK_SECTOR_SIZE;
 	size_t total=0;
 	int r=0;
+	struct buffer_writeback*owner=wb;
+	if(wb&&wb->synchronous)wb=NULL;
 	if(done)*done=0;
 	if(d->capacity>UINT64_MAX/BLOCK_SECTOR_SIZE)return EOVERFLOW;
 	uint64_t bytes=d->capacity*BLOCK_SECTOR_SIZE;
@@ -225,9 +240,14 @@ static int buffer_io(gendisk*d,uint64_t generation,uint64_t pos,void*data,size_t
 		size_t chunk=MIN(len-total,block-inside);
 		sector_t sector=(pos-inside)/BLOCK_SECTOR_SIZE;
 		if(write&&blk_write_protected_range_owner(d,sector,block/BLOCK_SECTOR_SIZE,holder)){r=EBUSY;break;}
+		/* Drain under the mount mutex, before allocating or locking a folio. */
+		if(wb&&wb->dirtied>=wb->dirty_limit){
+			r=write_mapping_buffers(wb);
+			if(r){errseq_set(&wb->error,-r);break;}
+		}
 		r=write&&chunk==block?sb_getblk(d,generation,sector,&b):sb_bread(d,generation,sector,&b);
 		if(r)break;
-		if(wb&&wb->diskseq!=blk_disk_sequence(d)){
+		if(owner&&owner->diskseq!=blk_disk_sequence(d)){
 			brelse(&b);
 			r=ESTALE;
 			break;
@@ -243,11 +263,11 @@ static int buffer_io(gendisk*d,uint64_t generation,uint64_t pos,void*data,size_t
 					r=submit_buffer(&b,holder,bounce);
 				}else r=submit_buffer(&b,holder,src);
 			}
+			if(!r&&wb)r=mark_buffer_dirty(&b,wb);
 			if(!r){
 				memcpy(p+inside,src,chunk);
 				b.page->buffer_valid|=buffer_bit(&b);
-				if(wb)mark_buffer_dirty(&b,wb);
-				else update_dirty(b.page,buffer_bit(&b),false);
+				if(!wb)update_dirty(b.page,buffer_bit(&b),false);
 			}
 		}else memcpy((char*)data+total,p+inside,chunk);
 		brelse(&b);
@@ -289,7 +309,7 @@ void bdev_written(bio*b){
 				if(at<end&&(at>=first||first-at<sectors))mask|=1ULL<<i;
 			}
 			if(f->mapping==&cache->mapping){
-				if(b->status)mask&=~f->buffer_dirty;
+				if(b->status||f->buffer_generation!=blk_disk_sequence(b->disk))mask&=~f->buffer_dirty;
 				f->buffer_valid&=~mask;
 				update_dirty(f,mask,false);
 			}
@@ -301,12 +321,14 @@ void bdev_written(bio*b){
 	bdev_mapping_put(root);
 }
 
-static int sync_range(struct buffer_writeback*wb,sector_t start,sector_t end,bool discard){
+static int sync_range(struct buffer_writeback*wb,sector_t start,sector_t end,unsigned*discarded){
 	gendisk*d=wb->disk;
 	if(start==end)return 0;
-	struct buffer_range range={wb,start+d->start_sector,end+d->start_sector,discard};
-	return filemap_writepages(&whole_disk(d)->buffers->mapping,range.first/SECTORS_PER_PAGE,
+	struct buffer_range range={wb,start+d->start_sector,end+d->start_sector,discarded!=NULL,0};
+	int r=filemap_writepages(&whole_disk(d)->buffers->mapping,range.first/SECTORS_PER_PAGE,
 		(range.end-1)/SECTORS_PER_PAGE,&range);
+	if(discarded)*discarded+=range.discarded;
+	return r;
 }
 
 static int write_mapping_buffers(struct buffer_writeback*wb){
@@ -316,10 +338,11 @@ static int write_mapping_buffers(struct buffer_writeback*wb){
 	bool barrier=whole_disk(wb->disk)->write_caching;
 	int r=barrier?blk_flush(wb->disk):0;
 	if(r)return r;
-	r=sync_range(wb,0,wb->split,false);
+	r=sync_range(wb,0,wb->split,NULL);
 	if(!r&&barrier&&wb->split)r=blk_flush(wb->disk);
-	if(!r)r=sync_range(wb,wb->split,wb->disk->capacity,false);
-	if(!r)wb->pending=false;
+	if(!r)r=sync_range(wb,wb->split,wb->capacity,NULL);
+	/* Alias writes and partial drains may have freed credits early. */
+	if(!r)wb->pending=false,wb->dirtied=0;
 	return r;
 }
 
@@ -338,9 +361,22 @@ static void writeback_work(work_struct*work){
 		mod_delayed_work(writeback_wq,&wb->work,BUFFER_RETRY_MS);
 	}
 	mutex_unlock(wb->lock);
+	if(wb->release_event)wb->release_event(wb->release_context);
 }
 
-int buffer_writeback_init(struct buffer_writeback*wb,gendisk*d,mutex*lock,void*holder,uint64_t generation){
+int buffer_writeback_init(struct buffer_writeback*wb,gendisk*d,mutex*lock,void*holder,uint64_t generation,const char*options){
+	unsigned limit=1024;
+	if(options&&*options){
+		static const char prefix[]="mbuf_dirty_limit=";
+		if(strncmp(options,prefix,sizeof(prefix)-1))return EINVAL;
+		const char*p=options+sizeof(prefix)-1;
+		limit=0;
+		for(;*p;p++){
+			if(*p<'0'||*p>'9'||limit>(65536U-(*p-'0'))/10)return EINVAL;
+			limit=limit*10+(*p-'0');
+		}
+		if(!limit)return EINVAL;
+	}
 	mutex_lock_uninterruptible(&workers_lock);
 	if(!writeback_wq)writeback_wq=alloc_workqueue("writeback",0,2);
 	mutex_unlock(&workers_lock);
@@ -348,15 +384,36 @@ int buffer_writeback_init(struct buffer_writeback*wb,gendisk*d,mutex*lock,void*h
 	int r=bdev_mapping_get(d);
 	if(r)return r;
 	*wb=(struct buffer_writeback){.disk=d,.lock=lock,.holder=holder,.generation=generation,
-		.diskseq=blk_disk_sequence(d)};
+		.diskseq=blk_disk_sequence(d),.capacity=d->capacity,.dirty_limit=limit};
 	INIT_DELAYED_WORK(&wb->work,writeback_work);
 	return 0;
+}
+
+/* Called under the mount mutex. Only a lost medium authorizes discard. */
+int buffer_shutdown_result(struct buffer_writeback*wb,int error,bool*finished){
+	gendisk*d=wb->disk;
+	unsigned discarded=0;
+	bool lost=!blk_disk_media_present(d)||wb->diskseq!=blk_disk_sequence(d)||
+		wb->generation!=blk_disk_media_generation(d);
+	if(lost){
+		error=blk_disk_media_present(d)?ESTALE:ENOMEDIUM;
+		int r=sync_range(wb,0,wb->capacity,&discarded);
+		log_error("%s: medium lost: discarded %u dirty metadata blocks (error %d)",
+			d->name,discarded,error);
+		if(r){*finished=false;return r;}
+		wb->pending=false,wb->dirtied=0;
+	}else if(error){
+		log_error("%s: final writeback failed (%d); discarded 0 dirty metadata blocks",
+			d->name,error);
+	}
+	*finished=wb->shutdown=lost||!error;
+	return error;
 }
 
 void buffer_writeback_destroy(struct buffer_writeback*wb){
 	if(!wb->disk)return;
 	cancel_delayed_work_sync(&wb->work);
-	if(wb->pending)sync_range(wb,0,wb->disk->capacity,true);
+	WARN_ON(wb->pending);
 	bdev_mapping_put(wb->disk);
 	wb->disk=NULL;
 }
