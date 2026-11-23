@@ -85,7 +85,7 @@ def main():
             line = text.count("\n", 0, match.start()) + 1
             failures.append(f"{path}:{line}: declare both mode and group")
         for entry, line in descriptors(text):
-            mode = re.search(r'\.mode\s*=\s*(?:IPCBUS_SYSTEM_ONLY\s*\|\s*)?'
+            mode = re.search(r'\.mode\s*=\s*(?:IPCBUS_(?:SYSTEM|ADMIN)_ONLY\s*\|\s*)?'
                              r'(0[0-7]*|[1-9][0-9]*)\s*[,}]', entry)
             group = re.search(r'\.group\s*=', entry)
             value = int(mode[1], 8 if mode[1].startswith('0') else 10) if mode else 0

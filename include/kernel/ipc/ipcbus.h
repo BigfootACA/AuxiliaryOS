@@ -36,6 +36,8 @@
 
 /* Kernel publication flag, independent of DAC and immutable after creation. */
 #define IPCBUS_SYSTEM_ONLY (1U<<31)
+#define IPCBUS_ADMIN_ONLY  (1U<<30)
+#define IPCBUS_ROLE_FLAGS  (IPCBUS_SYSTEM_ONLY|IPCBUS_ADMIN_ONLY)
 
 typedef struct ipcbus_namespace{
 	const char*prefix;

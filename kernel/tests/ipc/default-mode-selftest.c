@@ -27,7 +27,7 @@ static int noop(ipcbus_kcall*call,void*data){
 }
 
 static void matching_role(perm_cred*cred,const ipcbus_perm*perm){
-	cred->role=perm->service[0]?AUX_ROLE_SERVICE:perm->system_only?AUX_ROLE_ADMIN:AUX_ROLE_NONE;
+	cred->role=perm->service[0]?AUX_ROLE_SERVICE:perm->role_flags?AUX_ROLE_ADMIN:AUX_ROLE_NONE;
 	strlcpy(cred->unit,perm->service,sizeof(cred->unit));
 }
 
@@ -67,12 +67,20 @@ static void method_permissions(void){
 			if(saved.acl||saved.device_acl||saved.publication||
 				saved.service[0]||saved.peer_bus)goto next;
 			user.bus=root.bus=saved.owner_bus?:1;
-			if(saved.system_only||saved.service[0]){
+			if(saved.role_flags||saved.service[0]){
 				root.caps=NS_CAP_FULL;
 				root.role=AUX_ROLE_NONE;
 				root.unit[0]=0;
 				check(denied_method(path,name,&root),
 					"roleless root cannot call a system-only method");
+				if(saved.role_flags&IPCBUS_ADMIN_ONLY){
+					root.role=AUX_ROLE_SERVICE;
+					check(denied_method(path,name,&root),
+						"a service with full capabilities cannot call an admin method");
+					root.role=AUX_ROLE_MANAGER;
+					check(denied_method(path,name,&root),
+						"the manager is not the administrator");
+				}
 				if(saved.service[0]){
 					root.role=AUX_ROLE_SERVICE;
 					check(denied_method(path,name,&root),

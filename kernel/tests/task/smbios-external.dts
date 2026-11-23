@@ -8,6 +8,7 @@
 			type = <1>;
 			manufacturer = "AuxiliaryOS test";
 			product-name = "External SMBIOS fixture";
+			serial-number = "esysmgr-firmware-fixture";
 			wake-up-type = <2>;
 		};
 	};

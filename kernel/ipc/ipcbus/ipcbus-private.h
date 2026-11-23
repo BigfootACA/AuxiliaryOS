@@ -166,7 +166,7 @@ typedef struct ipcbus_perm{
 	uint64_t peer_bus;
 	char service[64];
 	ipcbus_kpublication*publication;
-	bool system_only;
+	uint32_t role_flags;
 	// permission bits; with a list, the group's are its mask
 	uint32_t mode;
 	uint64_t read_caps;

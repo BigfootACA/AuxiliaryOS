@@ -396,15 +396,15 @@ static int snapshot_call(ipcbus_kcall*call,void*priv){
 
 static const kobject_bus_property smbios_properties[]={
 	{.name="Info",.type=IPCBUS_TYPE_MAP,.id=SMBIOS_PROP_INFO,.mode=0444,.lazy=true,.get=smbios_property_read},
-	{.name="Table",.type=IPCBUS_TYPE_MAP,.id=SMBIOS_PROP_TABLE,.mode=IPCBUS_SYSTEM_ONLY|0444,.lazy=true,.get=smbios_property_read},
+	{.name="Table",.type=IPCBUS_TYPE_MAP,.id=SMBIOS_PROP_TABLE,.mode=IPCBUS_ADMIN_ONLY|0444,.lazy=true,.get=smbios_property_read},
 	{.name="Capabilities",.type=IPCBUS_TYPE_MAP,.id=SMBIOS_PROP_CAPABILITIES,.mode=0444,.lazy=true,.get=smbios_property_read},
 };
 static const kobject_bus_method smbios_methods[]={
 	{.name="Load",.call=load_call,.mode=0700,.group=0},
 	{.name="LoadSnapshot",.call=load_snapshot_call,.mode=0700,.group=0},
 	{.name="Clear",.call=clear_call,.mode=0700,.group=0},
-	{.name="Show",.call=show_call,.mode=IPCBUS_SYSTEM_ONLY|0555,.group=0},
-	{.name="Snapshot",.call=snapshot_call,.mode=IPCBUS_SYSTEM_ONLY|0500,.group=0},
+	{.name="Show",.call=show_call,.mode=IPCBUS_ADMIN_ONLY|0555,.group=0},
+	{.name="Snapshot",.call=snapshot_call,.mode=IPCBUS_ADMIN_ONLY|0500,.group=0},
 };
 static const kobject_bus_desc smbios_desc={
 	.properties=smbios_properties,.nproperties=ARRAY_SIZE(smbios_properties),
@@ -412,8 +412,15 @@ static const kobject_bus_desc smbios_desc={
 };
 
 static void smbios_bus_init(void){
-	int r=kobject_bus_register("/kernel/firmware/smbios",&smbios_desc,NULL,&smbios_bus);
-	if(r)log_error("register SMBIOS object: %s",strerror(r));
+	static const char path[]="/kernel/firmware/smbios";
+	kobject_bus*bus=NULL;
+	ipcbus_kmethod*raw=NULL;
+	int r=kobject_bus_register(path,&smbios_desc,NULL,&bus);
+	if(!r)r=ipcbus_kmethod_create_service(path,"ReadForSummary","deviced",show_call,NULL,&raw);
+	if(r){
+		if(bus)kobject_bus_unregister(bus);
+		log_error("register SMBIOS object: %s",strerror(r));
+	}else smbios_bus=bus;
 }
 
 REGISTER_TASK_INIT(smbios_bus_init);

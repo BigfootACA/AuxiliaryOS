@@ -278,7 +278,7 @@ static void uevent_init(void){
 	if(!r)r=ipcbus_kproperty_create_lazy_per_caller("/kernel/uevent","Dropped",IPCBUS_PROP_READONLY,0444,
 		NULL,read_event_property,(void*)EVENT_PROP_DROPPED,&dropped_prop);
 	if(!r)r=ipcbus_kmethod_create_group("/kernel/uevent","Replay",
-		IPCBUS_REG_SECRET,0,IPCBUS_SYSTEM_ONLY|0555,replay,NULL,&replay_method);
+		IPCBUS_REG_SECRET,0,IPCBUS_ADMIN_ONLY|0555,replay,NULL,&replay_method);
 	if(r){
 		ipcbus_kmethod_destroy(replay_method);
 		ipcbus_kproperty_destroy(dropped_prop);

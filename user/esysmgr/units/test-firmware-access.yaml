@@ -1,0 +1,13 @@
+name: test-firmware-access
+type: service
+after: [deviced]
+requires: [deviced]
+service:
+  mode: once
+  console: path
+  security:
+    role: service
+    grants: [admin]
+  actions:
+    start:
+      command: /bin/firmware-access

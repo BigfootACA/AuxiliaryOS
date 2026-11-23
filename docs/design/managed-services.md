@@ -16,7 +16,7 @@ kernel-captured role, unit and supplementary group membership.
 
 | Public path | Operation | Access |
 | --- | --- | --- |
-| /system/device | Devices (paged), Get (encoded device ID), Blocks, Firmware | Read-only device information; serials require a system role |
+| /system/device | Devices (paged), Get (encoded device ID), Blocks, Firmware | Read-only device information; only an administrator receives serials |
 | /system/device | Events | Redacted hotplug event with sequence, action, device path and subsystem |
 | /system/device/modules | List, Load, Probe, Unload, Events | Mutations require a system subject with SYS_MODULE and method execution permission; Events invalidates a cached list |
 | /system/power | Policies, Devfreq, Backlight, Thermal, Cooling | Query arrays of devices and their current readings |

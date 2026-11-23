@@ -47,6 +47,8 @@ class Declarations(unittest.TestCase):
     def test_system_only_descriptor(self):
         for mode, rejected in [('IPCBUS_SYSTEM_ONLY | 0500', False),
                                ('IPCBUS_SYSTEM_ONLY | 0400', True),
+                               ('IPCBUS_ADMIN_ONLY | 0500', False),
+                               ('IPCBUS_ADMIN_ONLY | 0400', True),
                                ('IPCBUS_SYSTEM_ONLY', True),
                                ('UNKNOWN_ACCESS | 0500', True)]:
             with self.subTest(mode=mode):

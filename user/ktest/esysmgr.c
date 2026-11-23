@@ -3231,6 +3231,19 @@ void test_esysmgr(void){
 	test_delegated_broker();
 	test_device_service();
 	test_firmware_summary();
+	bool started = !call("Start", "test-firmware-access");
+	if (started) {
+		test_wait_loop_state("firmware fixture completes", "unit=test-firmware-access") {
+			char state[32];
+			get_field("test-firmware-access", "status", state, sizeof(state));
+			if (!strcmp(state, "started") || !strcmp(state, "stopped"))
+				break;
+			sleep_ms(20);
+		}
+	}
+	check(started && field_is("test-firmware-access", "status", "started") &&
+	      field_is("test-firmware-access", "result", "success"),
+	      "only admin receives serials and raw firmware or journal access");
 	test_usb_service();
 	test_power_service();
 	test_links();

@@ -19,8 +19,8 @@ int32_t deviced_firmware(int bus,ipcbus_call*call,const ipcbus_message*m,void*ct
 	hw_service*s=ctx;
 	ipcbus_result res={0};
 	size_t size=0;
-	(void)bus;
-	int rc=ipcbus_call_method(s->backend,"/kernel/firmware/smbios","Show",NULL,&res);
+	(void)m;(void)bus;
+	int rc=ipcbus_call_method(s->backend,"/kernel/firmware/smbios","ReadForSummary",NULL,&res);
 	int status=rc<0?-errno:res.status;
 	if(status<0)goto out;
 	const uint8_t*table=ipcbus_view_blob(ipcbus_view_get(res.value,"table"),&size);
@@ -29,6 +29,8 @@ int32_t deviced_firmware(int bus,ipcbus_call*call,const ipcbus_message*m,void*ct
 	ipcbus_write_map_begin(&w);
 	ipcbus_write_key(&w,"size");ipcbus_write_int(&w,size);
 	ipcbus_write_key(&w,"source");ipcbus_write_view(&w,ipcbus_view_get(res.value,"source"));
+	struct ipcbus_call_subject subject;
+	bool admin=ipcbus_call_subject_get(call,&subject)==0&&subject.role==AUX_ROLE_ADMIN;
 	unsigned seen=0;
 	for(size_t at=0;table&&size-at>=4;){
 		const uint8_t*r=table+at;
@@ -42,7 +44,7 @@ int32_t deviced_firmware(int bus,ipcbus_call*call,const ipcbus_message*m,void*ct
 			if(len>4)string_field(&w,r[0]==0?"bios_vendor":r[0]==1?"system_vendor":"board_vendor",text,limit,r[4]);
 			if(len>5)string_field(&w,r[0]==0?"bios_version":r[0]==1?"product":"board_name",text,limit,r[5]);
 			if(r[0]==1&&len>6)string_field(&w,"version",text,limit,r[6]);
-			if(r[0]==1&&len>7&&!hw_subject(m,NULL))string_field(&w,"serial",text,limit,r[7]);
+			if(r[0]==1&&len>7&&admin)string_field(&w,"serial",text,limit,r[7]);
 			if(r[0]==0&&len>21&&(r[20]!=255||r[21]!=255)){
 				ipcbus_write_key(&w,"release_major");ipcbus_write_int(&w,r[20]);
 				ipcbus_write_key(&w,"release_minor");ipcbus_write_int(&w,r[21]);
