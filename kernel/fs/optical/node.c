@@ -12,7 +12,7 @@ optical_node*optical_node_new(optical_super*super,uint64_t location){
 	node->ino=location+2;
 	node->type=FILE_NORMAL;
 	node->mode=S_IFREG|0444;
-	mutex_init(&node->cache_lock,"optical-read-cache");
+	filemap_init(&node->mapping,&optical_aops,0);
 	return node;
 }
 
@@ -23,11 +23,11 @@ optical_node*optical_node_get(optical_node*node){
 
 void optical_node_put(optical_node*node){
 	if(!node||__atomic_sub_fetch(&node->refs,1,__ATOMIC_ACQ_REL))return;
+	filemap_destroy(&node->mapping);
 	if(node->release)node->release(node);
 	free(node->extents);
 	free(node->inline_data);
 	free(node->link);
-	mm_slab_free(node->read_cache);
 	explicit_bzero(node,sizeof(*node));
 	free(node);
 }

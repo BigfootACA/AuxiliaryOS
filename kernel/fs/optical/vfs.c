@@ -19,6 +19,7 @@ static int optical_lookup_budget(file*parent){
 
 static void attach(file*handle,optical_node*node){
 	handle->userdata=optical_node_get(node);
+	if(node->type==FILE_NORMAL)handle->f_mapping=&node->mapping;
 	handle->type=node->type;
 	handle->mode=node->mode;
 	handle->rdev=node->rdev;
@@ -121,6 +122,7 @@ int optical_open(file*parent,file**output,const char*name,file_flag flags){
 			optical_node_put(node);
 			return ELOOP;
 		}
+		node->mapping.size=node->size;
 		file*handle=file_new_child(parent,entry.name,node->type);
 		if(!handle){
 			optical_node_put(node);
@@ -161,7 +163,7 @@ int optical_file_read(
 	optical_node*node=handle->userdata;
 	if(node->type==FILE_FOLDER)return EISDIR;
 	if(node->type!=FILE_NORMAL)return EINVAL;
-	int error=optical_cached_read(node,(uint64_t)off,data,length,done);
+	int error=optical_cached_read(handle,(uint64_t)off,data,length,done);
 	file_io_advance(handle,pos,*done);
 	return error;
 }

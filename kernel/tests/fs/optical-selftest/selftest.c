@@ -807,12 +807,26 @@ static __attribute__((noinline)) int cache_suite(unsigned fail_after){
 	if(!check(!file_lookup(mount->root,&handle,"normal.bin",FILE_READ),"open a streaming file through the VFS"))goto out;
 	unsigned before=fixture->reads;
 	bool valid=true;
+	uint64_t first_window=0,largest=0;
 	for(unsigned offset=0;offset<size;offset+=2048){
 		size_t done=0;
+		uint64_t bytes=fixture->read_bytes;
 		if(file_read(handle,data,2048,&done)||done!=2048||!payload(data,offset,done,false))valid=false;
+		bytes=fixture->read_bytes-bytes;
+		if(!offset)first_window=bytes;
+		largest=MAX(largest,bytes);
 	}
 	check(valid,"small sequential reads preserve bytes across cache and physical extent boundaries");
+	check(first_window>2048&&largest>first_window,"sequential readahead grows beyond its first window");
 	check(fixture->reads-before<=4,"small streaming reads are combined into bounded block transfers");
+	unsigned cold=fixture->reads-before;
+	before=fixture->reads;
+	valid=true;
+	for(unsigned offset=0;offset<size;offset+=2048)
+		if(file_pread(handle,offset,data,2048)||!payload(data,offset,2048,false))valid=false;
+	check(valid&&fixture->reads==before,"a second pass reads the complete file without disk I/O");
+	log_info("stream I/O: cold=%u warm=%u first=%llu largest=%llu bytes",
+		cold,fixture->reads-before,(unsigned long long)first_window,(unsigned long long)largest);
 	file_unref(handle),handle=NULL;
 	if(!check(!file_lookup(mount->root,&handle,"normal.bin",FILE_READ),"open an uncached description for speculative read failures"))goto out;
 	fixture->fail_after=31*2048;

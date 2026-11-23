@@ -19,6 +19,7 @@ typedef struct optical_fixture{
 	uint8_t*data;
 	size_t size;
 	unsigned reads;
+	uint64_t read_bytes;
 	unsigned writes;
 	bool fail_reads;
 	uint64_t fail_after;

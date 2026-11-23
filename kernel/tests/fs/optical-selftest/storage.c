@@ -9,6 +9,7 @@ static int submit(gendisk*disk,bio*request){
 		return EROFS;
 	}
 	fixture->reads++;
+	fixture->read_bytes+=request->bytes;
 	if(fixture->fail_reads)return EIO;
 	uint64_t offset=request->sector*BLOCK_SECTOR_SIZE;
 	if(fixture->fail_after&&(offset>=fixture->fail_after||request->bytes>fixture->fail_after-offset))return EIO;
@@ -89,5 +90,5 @@ void optical_test_le64(void*data,uint64_t value){
 }
 
 uint8_t optical_test_pattern(uint64_t offset){
-	return (uint8_t)(offset*13+7);
+	return (uint8_t)(offset*13+7+(offset>>11));
 }

@@ -15,6 +15,7 @@
 #include<kernel/core/initdata.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/fs/metadata.h>
+#include<kernel/mm/filemap.h>
 #include<kernel/storage/block-registry.h>
 
 typedef struct optical_super optical_super;
@@ -82,10 +83,7 @@ struct optical_node{
 	uint8_t*inline_data;
 	size_t inline_size;
 	char*link;
-	mutex cache_lock;
-	void*read_cache;
-	uint64_t cache_offset;
-	size_t cache_valid;
+	struct address_space mapping;
 	/*
 	 * Data that is not a list of extents, such as compressed files: read
 	 * fills exactly length bytes at offset, both already inside size.
@@ -119,7 +117,8 @@ extern optical_node*optical_node_get(optical_node*node);
 extern void optical_node_put(optical_node*node);
 extern int optical_node_extent(optical_node*node,uint64_t offset,uint64_t length,bool hole);
 extern int optical_node_read(optical_node*node,uint64_t offset,void*data,size_t length,size_t*done);
-extern int optical_cached_read(optical_node*node,uint64_t offset,void*data,size_t length,size_t*done);
+extern const struct address_space_operations optical_aops;
+extern int optical_cached_read(file*fo,uint64_t offset,void*data,size_t length,size_t*done);
 extern int optical_utf8(uint32_t codepoint,char*text,size_t capacity,size_t*length);
 extern int optical_lz4_decompress(const uint8_t*input,size_t input_size,uint8_t*output,size_t capacity,size_t*produced);
 extern int optical_utf16_to_utf8(const uint16_t*input,size_t units,char*text,size_t capacity,size_t*length);
