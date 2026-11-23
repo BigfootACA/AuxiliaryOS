@@ -13,7 +13,7 @@
 static int read_state(int bus,cJSON**out){
 	ipcbus_result result={0};
 	int r=0;
-	if(ipcbus_read_property(bus,NETD_ROOT"/Dhcp","State",&result)<0)
+	if(ipcbus_read_property(bus,NETD_ROOT,"DhcpState",&result)<0)
 		return errno;
 	if(result.status<0)r=-result.status;
 	else if(net_bus_to_json(result.value,out))r=ENOMEM;

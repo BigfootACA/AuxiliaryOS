@@ -151,6 +151,7 @@ typedef int32_t(*ipcbus_property_cb)(int bus,int prop,ipcbus_call*call,const ipc
 extern int ipcbus_create(void);
 extern int ipcbus_create_ex(uint32_t flags,uint32_t pool_size);
 extern int ipcbus_import(int fd);
+extern int ipcbus_import_service(void);
 /*
  * Asynchronous calls not answered yet end with ECANCELED, their callbacks
  * run, before it returns; EBUSY from inside any callback of the bus.

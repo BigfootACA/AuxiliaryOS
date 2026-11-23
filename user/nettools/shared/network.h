@@ -36,6 +36,7 @@ typedef struct netd_strings{
 }netd_strings;
 
 extern uint64_t net_now_ms(void);
+extern bool net_policy_caller(ipcbus_call*call);
 extern int net_wait_fd(int fd,short events,int timeout_ms);
 extern int net_read_regular(const char*path,void*buffer,size_t capacity,
 	size_t*length);

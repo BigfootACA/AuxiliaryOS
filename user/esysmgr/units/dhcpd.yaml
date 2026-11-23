@@ -9,6 +9,9 @@ service:
   mode: foreground
   startup-pipe: true
   console: log
+  security:
+    role: service
+  bus-own: [/system/network/Dhcp]
   bus-activate:
     - /system/network/Dhcp
   capabilities: [net_raw]

@@ -2267,6 +2267,16 @@ static bool ntpd_cannot_set_time(void)
 	       WIFEXITED(status) && !WEXITSTATUS(status);
 }
 
+static void test_network_controller(const char*unit,const char*control){
+	char role[96],expected[96];
+	snprintf(expected,sizeof(expected),"service %s",unit);
+	check(status_field(unit_pid(unit),"AuxRole",role,sizeof(role))&&!strcmp(role,expected),expected);
+	ipcbus_result res={0};
+	int rc=ipcbus_call_method(bus,control,"Ping",NULL,&res);
+	check((rc<0?errno:-res.status)==EACCES,"network helpers accept control only from netd");
+	ipcbus_result_release(bus,&res);
+}
+
 static void test_service_accounts(void){
 	static const struct{
 		const char*unit;
@@ -2305,6 +2315,7 @@ static void test_service_accounts(void){
 	}
 	check(count_pids("netd")==1,
 		"netd runs no children: the services are units of their own");
+	test_network_controller("dhcpd","/system/network/Dhcp/Control");
 	check(field_is("dhcpd","status","running")&&field_is("dnsd","status","running"),
 		"the DHCP and DNS services are separate running units");
 	check(time_state_published(),

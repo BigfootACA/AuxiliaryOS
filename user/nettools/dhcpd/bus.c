@@ -148,11 +148,6 @@ static __attribute__((noinline)) int start_client(dhcpd*d,ipcbus_view value){
 	return 0;
 }
 
-static bool identity(dhcpd*d,const ipcbus_message*msg){
-	(void)d;
-	return msg->uid==0;
-}
-
 static __attribute__((noinline)) int configure(dhcpd*d,ipcbus_call*call,
 	ipcbus_view value){
 	ipcbus_view clients=ipcbus_view_get(value,"clients");
@@ -281,7 +276,7 @@ static __attribute__((noinline)) int snapshot(dhcpd*d,ipcbus_call*call){
 
 static __attribute__((noinline)) int control_method(dhcpd*d,const char*name,
 	ipcbus_call*call,const ipcbus_message*msg){
-	if(!identity(d,msg))return error(call,EACCES,"control identity mismatch");
+	if(!net_policy_caller(call))return error(call,EACCES,"network policy belongs to netd");
 	if(!strcmp(name,"Ping")){
 		cJSON*answer=cJSON_CreateObject();
 		int r;
@@ -410,7 +405,7 @@ int dhcpd_main(int argc,char**argv){
 		d->clients[i].socket=d->clients[i].arp_socket=-1;
 	for(size_t i=0;i<ARRAY_SIZE(d->servers);i++)
 		d->servers[i].socket=d->servers[i].arp_socket=-1;
-	if((d->bus=ipcbus_create())<0)goto done;
+	if((d->bus=ipcbus_import_service())<0)goto done;
 	if(ipcbus_set_mode(d->bus,0500)<0)goto done;
 	d->events=ipcbus_create_channel(d->bus,DHCPD_BUS_PATH,"Events");
 	d->control_events=ipcbus_create_channel(d->bus,DHCPD_CONTROL,"Events");

@@ -2,7 +2,15 @@
 #include<errno.h>
 #include<poll.h>
 #include<time.h>
+#include<string.h>
+#include<sys/prctl.h>
 #include"network.h"
+
+bool net_policy_caller(ipcbus_call*call){
+	struct ipcbus_call_subject subject;
+	return ipcbus_call_subject_get(call,&subject)==0&&
+		subject.role==AUX_ROLE_SERVICE&&!strcmp(subject.unit,"netd");
+}
 
 uint64_t net_now_ms(void){
 	struct timespec now;

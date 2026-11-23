@@ -17,6 +17,7 @@
 #include<defines.h>
 #include<errno.h>
 #include<fcntl.h>
+#include<limits.h>
 #include<pthread.h>
 #include<stdbool.h>
 #include<stddef.h>
@@ -486,6 +487,17 @@ static int import_bus(int fd){
 int ipcbus_import(int fd){
 	int owned=fcntl(fd,F_DUPFD_CLOEXEC,0);
 	return owned<0?-1:import_bus(owned);
+}
+
+int ipcbus_import_service(void){
+	const char*value=getenv("ESYSMGR_BUS_FD");
+	char*end;
+	if(!value||!*value){errno=ENXIO;return -1;}
+	long fd=strtol(value,&end,10);
+	if(*end||fd<3||fd>INT_MAX){errno=EINVAL;return -1;}
+	int bus=ipcbus_import((int)fd);
+	if(bus>=0)close((int)fd);
+	return bus;
 }
 
 int ipcbus_create_ex(uint32_t flags,uint32_t pool_size){

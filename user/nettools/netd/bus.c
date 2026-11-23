@@ -826,7 +826,7 @@ int netd_bus_init(netd*n){
 		cJSON_AddItemToObject(dhcp,"clients",cJSON_CreateArray());
 		cJSON_AddItemToObject(dhcp,"servers",cJSON_CreateArray());
 		cJSON_AddItemToObject(dhcp,"last_error",cJSON_CreateObject());
-		n->dhcp_state=net_bus_property(n->bus,NETD_BUS_PATH"/Dhcp","State",
+		n->dhcp_state=net_bus_property(n->bus,NETD_BUS_PATH,"DhcpState",
 			dhcp);
 		cJSON_Delete(dhcp);
 		if(n->dhcp_state<0)return errno;
