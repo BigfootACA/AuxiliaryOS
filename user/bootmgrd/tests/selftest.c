@@ -47,6 +47,16 @@ static int devices=-1;
 static int runtimes=-1;
 static int efi_changed=-1;
 
+static bool read_state(bool*booting){
+	ipcbus_result result={0};
+	bool ok=false;
+	if(ipcbus_read_property(client,TEST_PATH,"State",&result)<0)return false;
+	ok=ipcbus_view_type(result.value)==IPCBUS_TYPE_MAP&&
+		ipcbus_view_bool(ipcbus_view_get(result.value,"booting"),booting);
+	ipcbus_result_release(client,&result);
+	return ok;
+}
+
 static void check(bool condition,const char*message){
 	if(condition){printf("PASS: %s\n",message);return;}
 	failures++;
@@ -777,6 +787,11 @@ static void test_shutdown(void){
 		"ResetSystem shutdown stops the EFI domain without restarting it");
 }
 
+static void test_state_property(void){
+	bool booting=true;
+	check(read_state(&booting)&&!booting,"State exposes an idle service");
+}
+
 static void test_malformed_runtime(void){
 	ipcbus_writer raw,filtered;
 	ipcbus_writer_init(&raw,NULL,0);
@@ -890,6 +905,7 @@ static void test_efi_api(void){
 		"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 		"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 		"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"};
+	static const uint8_t short_next[1]={1};
 	efi_write write={
 		.name="Boot0000",.guid=global_guid,.guid_len=sizeof(global_guid),
 		.data=load_option,.data_len=sizeof(load_option),.attributes=7,.has_attributes=true,
@@ -1189,6 +1205,17 @@ static void test_efi_api(void){
 	write.data=load_option;
 	write.data_len=sizeof(load_option);
 	write.attributes=7;
+
+	write.data=short_next;
+	write.data_len=1;
+	write.name="BootNext";
+	rejected(&write,-EINVAL,"a one-shot boot choice needs its two-byte payload");
+	write.data_string=true;
+	rejected(&write,-EINVAL,"a one-shot boot choice rejects text payloads");
+	write.data_string=false;
+	write.data="value";
+	write.data_len=5;
+	write.name="Boot0001";
 
 	write.name="ChosenVar";
 	rejected(&write,-EACCES,"a variable outside the boot policy is refused");
@@ -1828,6 +1855,7 @@ int main(void){
 	if(set_runtimes(1)<0)printf("FAIL: publish the kernel's EFI runtimes: %s\n",strerror(errno));
 	test_entries();
 	test_boot();
+	test_state_property();
 	test_efi_api();
 	test_payloads();
 	test_boot_group();

@@ -103,6 +103,7 @@ struct aux_lv_window{
 	bool press_long;
 	bool press_dragged;
 	bool pointer_global;
+	bool map_volume_keys;
 	bool coalescing;
 	bool motion_pending;
 	bool click_pending;
@@ -732,6 +733,8 @@ static uint32_t aux_lv_map_key(const aux_lv_window*window,uint32_t code){
 	case KEY_RIGHT:return LV_KEY_RIGHT;
 	case KEY_UP:return LV_KEY_UP;
 	case KEY_DOWN:return LV_KEY_DOWN;
+	case KEY_VOLUMEUP:return window->map_volume_keys?LV_KEY_PREV:0;
+	case KEY_VOLUMEDOWN:return window->map_volume_keys?LV_KEY_NEXT:0;
 	case KEY_DELETE:return LV_KEY_DEL;
 	case KEY_HOME:return LV_KEY_HOME;
 	case KEY_END:return LV_KEY_END;
@@ -1010,6 +1013,7 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 	window=calloc(1,sizeof(*window));
 	if(!window)return NULL;
 	window->ui_monitor=options->monitor_ui;
+	window->map_volume_keys=options->map_volume_keys;
 	gui_window_client_init(&window->client);
 	if(options->ops&&gui_window_client_set_ops(
 		&window->client,options->ops,options->ops_opaque
@@ -2614,7 +2618,6 @@ void aux_lv_window_consume_input(aux_lv_window *window)
 }
 static int aux_lv_wait_ms(const aux_lv_window*window,uint32_t next_timer,int remaining){
 	int wait=next_timer==LV_NO_TIMER_READY?-1:(int)next_timer;
-	if(!window->client.activity&&wait<0)wait=AUX_LV_IDLE_WAIT_MS;
 	wait=aux_lv_window_wait_limit(window,wait);
 	if(remaining>=0&&(wait<0||wait>remaining))wait=remaining;
 	if(window->needs_present&&window->present_interval_ms&&window->present_at_valid){
@@ -2626,7 +2629,7 @@ static int aux_lv_wait_ms(const aux_lv_window*window,uint32_t next_timer,int rem
 		if(elapsed<window->present_interval_ms&&wait>(int)(window->present_interval_ms-elapsed))
 			wait=(int)(window->present_interval_ms-elapsed);
 	}
-	return wait<1?1:wait;
+	return wait==0?1:wait;
 }
 
 static int aux_lv_request_frame(aux_lv_window*window,uint32_t next_timer){

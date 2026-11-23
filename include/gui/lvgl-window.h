@@ -49,6 +49,8 @@ struct aux_lv_window_create{
 	bool decorated;
 	bool fullscreen;
 	bool disable_keypad;
+	/* Map hardware volume keys to focus navigation for menus that opt in. */
+	bool map_volume_keys;
 	bool disable_cursor;
 	bool no_input;
 	bool no_keyboard_focus;

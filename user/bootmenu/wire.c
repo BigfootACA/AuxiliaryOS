@@ -43,6 +43,12 @@ void bootmenu_wire_write(ipcbus_writer*writer,uint64_t generation,const bootmenu
 		ipcbus_write_map_end(writer);
 	}
 	ipcbus_write_array_end(writer);
+	ipcbus_write_key(writer,"order");
+	ipcbus_write_string(writer,"");
+	ipcbus_write_key(writer,"hidden");
+	ipcbus_write_string(writer,"");
+	ipcbus_write_key(writer,"next_id");
+	ipcbus_write_string(writer,"");
 	ipcbus_write_map_end(writer);
 }
 
@@ -66,6 +72,7 @@ int bootmenu_wire_read(ipcbus_view value,uint64_t*generation,bootmenu_list*list)
 		return -1;
 	}
 	if(generation)*generation=(uint64_t)number;
+	/* A producer may advertise the policy alongside entries; callers can apply it. */
 	count=ipcbus_view_count(entries);
 	for(size_t index=0;index<count;index++){
 		ipcbus_view item=ipcbus_view_at(entries,index);

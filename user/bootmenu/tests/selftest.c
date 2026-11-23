@@ -3,6 +3,7 @@
 #include"../bootmenu-private.h"
 #include"../boot-item.h"
 #include"../boot-item-form.h"
+#include<lvgl.h>
 #include<stdio.h>
 #include<string.h>
 
@@ -60,6 +61,56 @@ static void test_boot_counter(void){
 	strcpy(name,"a+1x");
 	bootmenu_strip_boot_counter(name,&bad);
 	check(!strcmp(name,"a+1x"),"a counter must end the name");
+}
+
+static void test_view_policy(void){
+	bootmenu_list list={0};
+	bootmenu_entry*entry;
+	bootmenu_view_policy policy={.order="disk2,disk0",.hidden="disk1",.next_id="disk2"};
+	uint8_t payload[2];
+	size_t length=sizeof(payload);
+	const char*ids[]={"disk0","disk1","disk2"};
+	for(size_t at=0;at<3;at++){
+		entry=bootmenu_list_add(&list);
+		strlcpy(entry->id,ids[at],sizeof(entry->id));
+	}
+	bootmenu_view_apply(&list,&policy);
+	check(list.count==2&&!strcmp(list.entries[0].id,"disk2")&&!strcmp(list.entries[1].id,"disk0"),
+		"the item order and hidden policy are applied");
+	check(bootmenu_view_default_index(&list,"disk0",&policy)==0,
+		"the one-shot item takes precedence over the default");
+	check(bootmenu_view_key(LV_KEY_RIGHT,0,2,&length)&&length==1,"arrow navigation wraps");
+	check(bootmenu_view_is_error_key(LV_KEY_ESC),"escape selects fallback");
+	check(bootmenu_view_countdown_key(LV_KEY_ENTER)&&bootmenu_view_countdown_key(LV_KEY_LEFT)&&
+		!bootmenu_view_countdown_key('x'),"navigation and action keys abort the countdown");
+	check(bootmenu_view_one_shot_payload(&list.entries[0],payload,&length)==0&&
+		payload[0]==0x02&&payload[1]==0&&length==2,"BootNext is encoded from a validated id");
+	length=sizeof(payload);
+	check(bootmenu_view_one_shot_payload(&list.entries[1],payload,&length)<0,
+		"an invalid one-shot id is rejected");
+	policy.next_once=true;
+	bootmenu_view_finish_one_shot(&policy,-EIO);
+	check(policy.next_once,"a failed one-shot request stays pending");
+	bootmenu_view_finish_one_shot(&policy,0);
+	check(!policy.next_once,"a successful one-shot request is consumed");
+	bootmenu_list_clear(&list);
+}
+
+static void test_fallback_policy(void){
+	bootmenu_list list={0};
+	bootmenu_entry*entry;
+	const char*ids[]={"bad","next"};
+	for(size_t at=0;at<2;at++){
+		entry=bootmenu_list_add(&list);
+		strlcpy(entry->id,ids[at],sizeof(entry->id));
+	}
+	list.entries[0].bad=true;
+	check(bootmenu_view_default_index(&list,NULL,NULL)==1,
+		"a bad default falls back to a usable item");
+	list.entries[1].bad=true;
+	check(bootmenu_view_default_index(&list,NULL,NULL)==0,
+		"all bad items remain visible for error reporting");
+	bootmenu_list_clear(&list);
 }
 
 static void test_bls_conf(void){
@@ -318,6 +369,8 @@ int main(void){
 	test_guid();
 	test_version_compare();
 	test_boot_counter();
+	test_view_policy();
+	test_fallback_policy();
 	test_bls_conf();
 	test_os_release();
 	test_pe_section();

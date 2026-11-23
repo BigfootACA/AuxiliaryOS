@@ -91,6 +91,14 @@ typedef struct bootmenu_list{
 	size_t capacity;
 }bootmenu_list;
 
+/* Explicit item policy and the one-shot choice used by the boot menu. */
+typedef struct bootmenu_view_policy{
+	const char*order;
+	const char*hidden;
+	const char*next_id;
+	bool next_once;
+}bootmenu_view_policy;
+
 typedef struct bootmenu_backend{
 	const char*name;
 	unsigned order;
@@ -135,6 +143,13 @@ extern int bootmenu_entry_add_argument(bootmenu_entry*entry,const char*argument)
 extern int bootmenu_entry_add_words(bootmenu_entry*entry,const char*words);
 extern int bootmenu_version_compare(const char*first,const char*second);
 extern void bootmenu_sort_bls(bootmenu_entry*entries,size_t count);
+extern void bootmenu_view_apply(bootmenu_list*list,const bootmenu_view_policy*policy);
+extern bool bootmenu_view_key(uint32_t key,size_t selected,size_t count,size_t*next);
+extern bool bootmenu_view_is_error_key(uint32_t key);
+extern bool bootmenu_view_countdown_key(uint32_t key);
+extern size_t bootmenu_view_default_index(const bootmenu_list*list,const char*default_id,const bootmenu_view_policy*policy);
+extern int bootmenu_view_one_shot_payload(const bootmenu_entry*entry,void*data,size_t*length);
+extern void bootmenu_view_finish_one_shot(bootmenu_view_policy*policy,int status);
 extern void bootmenu_strip_boot_counter(char*name,bool*bad);
 
 extern int bootmenu_guid_parse(const char*text,uint8_t guid[16]);

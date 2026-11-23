@@ -31,6 +31,9 @@ static void bootmenu_usage(const char*name){
 		"                       (default: %d, negative waits)\n"
 		"  -D, --default=ID     entry selected at first (default: %s)\n"
 		"                       EFI IDs use loader:device, such as windows:sda7\n"
+		"      --order=LIST     comma-separated entry IDs in display order\n"
+		"      --hidden=LIST    comma-separated entry IDs to leave out\n"
+		"      --next=ID        select ID for the next boot and consume it\n"
 		"  -l, --list           print the entries bootmgrd offers and exit\n"
 		"  -h, --help           display this help and exit\n",
 		name,BOOTMENU_DEFAULT_TIMEOUT,BOOTMENU_ID_AUXILIARYOS
@@ -131,11 +134,16 @@ int main(int argc,char**argv){
 		{"startup",no_argument,NULL,'s'},
 		{"timeout",required_argument,NULL,'t'},
 		{"default",required_argument,NULL,'D'},
+		{"order",required_argument,NULL,1},
+		{"hidden",required_argument,NULL,2},
+		{"next",required_argument,NULL,3},
 		{"list",no_argument,NULL,'l'},
 		{"help",no_argument,NULL,'h'},
 		{0,0,0,0},
 	};
-	static bootmenu_ui ui = {
+	bootmenu_ui*ui=calloc(1,sizeof(*ui));
+	if(!ui)return 1;
+	*ui=(bootmenu_ui){
 		.timeout=BOOTMENU_DEFAULT_TIMEOUT,
 		.default_id=BOOTMENU_ID_AUXILIARYOS,
 		.entries_watch=-1,
@@ -149,24 +157,33 @@ int main(int argc,char**argv){
 	int option,r;
 	while((option=getopt_long(argc,argv,"d:st:D:lh",options,NULL))!=-1){
 		switch(option){
+			case 1:ui->policy.order=optarg;break;
+			case 2:ui->policy.hidden=optarg;break;
+			case 3:ui->policy.next_id=optarg;ui->policy.next_once=true;break;
 			case 'd':
 				if(bootmenu_parse_display(optarg,&display)<0)goto usage;
 				break;
 			case 's':startup=true;break;
 			case 't':
-				if(bootmenu_parse_int(optarg,-1,3600,&ui.timeout)<0)goto usage;
+				if(bootmenu_parse_int(optarg,-1,3600,&ui->timeout)<0)goto usage;
 				break;
-			case 'D':ui.default_id=optarg;break;
-			case 'l':return bootmenu_print();
+			case 'D':ui->default_id=optarg;break;
+			case 'l':
+				free(ui);
+				return bootmenu_print();
 			case 'h':
+				free(ui);
 				bootmenu_usage(argv[0]);
 				return 0;
 			default:goto usage;
 		}
 	}
 	if(optind!=argc)goto usage;
-	if(startup&&bootmenu_already_shown())return 0;
-	if(!startup)ui.timeout=-1;
+	if(startup&&bootmenu_already_shown()){
+		free(ui);
+		return 0;
+	}
+	if(!startup)ui->timeout=-1;
 	setvbuf(stderr,NULL,_IONBF,0);
 	(void)textdomain("bootmenu");
 	shell_prefs_init(&prefs);
@@ -174,27 +191,30 @@ int main(int argc,char**argv){
 	gui_i18n_init_from_prefs(&prefs);
 	if(gui_window_output_caps(display,&caps)<0||!caps.width||!caps.height){
 		fprintf(stderr,"bootmenu: output %u: %s\n",display,strerror(errno?errno:ENODEV));
+		free(ui);
 		return 1;
 	}
 	if(gui_window_output_dpi(display,&output_dpi)<0)output_dpi=0;
-	ui.output=display;
-	ui.width=caps.width,ui.height=caps.height;
-	ui.dpi=shell_prefs_resolve_dpi(prefs.dpi,output_dpi);
-	ui.app=!startup;
-	if(ui.app){
-		ui.width=bootmenu_app_extent(BOOTMENU_APP_WIDTH,caps.width,ui.dpi);
-		ui.height=bootmenu_app_extent(BOOTMENU_APP_HEIGHT,caps.height,ui.dpi);
-		ui.x=(int64_t)(caps.width-ui.width)/2;
-		ui.y=(int64_t)(caps.height-ui.height)/2;
+	ui->output=display;
+	ui->width=caps.width,ui->height=caps.height;
+	ui->dpi=shell_prefs_resolve_dpi(prefs.dpi,output_dpi);
+	ui->app=!startup;
+	if(ui->app){
+		ui->width=bootmenu_app_extent(BOOTMENU_APP_WIDTH,caps.width,ui->dpi);
+		ui->height=bootmenu_app_extent(BOOTMENU_APP_HEIGHT,caps.height,ui->dpi);
+		ui->x=(int64_t)(caps.width-ui->width)/2;
+		ui->y=(int64_t)(caps.height-ui->height)/2;
 	}
-	ui.theme=prefs.theme;
-	ui.theme_pack=prefs.theme_pack;
-	shell_prefs_set_ui_dpi(ui.dpi);
-	r=bootmenu_ui_run(&ui);
+	ui->theme=prefs.theme;
+	ui->theme_pack=prefs.theme_pack;
+	shell_prefs_set_ui_dpi(ui->dpi);
+	r=bootmenu_ui_run(ui);
 	if(r<0)fprintf(stderr,"bootmenu: %s\n",strerror(errno));
-	bootmenu_ui_destroy(&ui);
+	bootmenu_ui_destroy(ui);
+	free(ui);
 	return r<0?1:0;
 usage:
+	free(ui);
 	bootmenu_usage(argv[0]);
 	return 2;
 }

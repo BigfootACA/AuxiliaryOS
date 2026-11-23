@@ -88,6 +88,7 @@ typedef struct bootmgrd{
 	const char*path;
 	int bus;
 	int entries;
+	int state;
 	int runtimes;
 	int devices_watch;
 	int config_watch;

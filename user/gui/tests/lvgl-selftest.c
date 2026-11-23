@@ -2473,6 +2473,29 @@ static void mock_reset(void){
 	mock.stride_pad=16;
 }
 
+static void test_volume_keys_need_opt_in(void){
+	struct aux_lv_window_create options={
+		.width=320,.height=240,.title="lvgl-volume-scope",
+		.start_hidden=true,.ops=&window_fake_ops,.ops_opaque=&mock,
+	};
+	aux_lv_window*window=aux_lv_window_create(&options);
+	lv_group_t*group;
+	lv_obj_t*first,*second;
+	if(!window){check(false,"create a window without volume-key mapping");return;}
+	lv_obj_t*screen=aux_lv_window_screen(window);
+	group=lv_group_get_default();
+	first=lv_button_create(screen);
+	second=lv_button_create(screen);
+	lv_group_add_obj(group,first);
+	lv_group_add_obj(group,second);
+	lv_group_focus_obj(first);
+	aux_lv_window_inject_key(window,KEY_VOLUMEDOWN,1);
+	check(lv_group_get_focused(group)==first,
+		"volume keys leave ordinary LVGL windows unchanged without opt-in");
+	aux_lv_window_inject_key(window,KEY_VOLUMEDOWN,0);
+	aux_lv_window_destroy(window);
+}
+
 typedef struct present_observer_test{
 	unsigned calls;
 	uint64_t frame;
@@ -2756,6 +2779,35 @@ static __attribute__((noinline)) void test_active_poll_waits(void){
 		mock.wait_timeout_ms<=AUX_LV_TEST_IDLE_TIMER_MS,
 		"an idle active poll ends in a wait for its next timer instead of spinning");
 	lv_timer_delete(timer);
+	aux_lv_window_destroy(window);
+}
+
+static int idle_wait_hook(window_fake*fake,int timeout_ms){
+	if(!timeout_ms)return 0;
+	fake->wait_hook=NULL;
+	fake->hook_opaque=(void*)(intptr_t)timeout_ms;
+	window_fake_events(fake,&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_DESTROYED,.window_id=fake->info.id,
+	},1);
+	return 1;
+}
+
+static __attribute__((noinline)) void test_idle_poll_has_no_periodic_wakeup(void){
+	present_observer_test state={0};
+	aux_lv_window*window;
+	int result;
+	mock_reset();
+	window=present_observer_window(&state,false);
+	check(window!=NULL,"a window for the idle wait is created");
+	if(!window)return;
+	check(aux_lv_window_poll(window,0)==0,"an idle window settles its first frame");
+	mock.hook_opaque=NULL;
+	mock.wait_hook=idle_wait_hook;
+	result=aux_lv_window_poll(window,-1);
+	if(result!=0||(intptr_t)mock.hook_opaque!=-1)
+		fprintf(stderr,"idle window wait timeout: %d\n",(int)(intptr_t)mock.hook_opaque);
+	check(result==0&&(intptr_t)mock.hook_opaque==-1,
+		"an idle boot window waits for an event without a periodic wakeup");
 	aux_lv_window_destroy(window);
 }
 
@@ -3325,6 +3377,13 @@ out:
 
 int main(int argc,char**argv){
 	if(argc==2&&!strcmp(argv[1],"--desktop-probe"))return test_desktop_dialogs();
+	if(cmdline_has("gui_lvgl_volume_only")){
+		mock_reset();
+		test_volume_keys_need_opt_in();
+		printf("gui-lvgl-volume-selftest %s\n",failures?"failed":"passed");
+		aux_lv_deinit();
+		return failures?1:0;
+	}
 	if(cmdline_has("gui_lvgl_eink_only")){
 		mock_reset();
 		test_shared_pending_present();
@@ -3347,6 +3406,7 @@ int main(int argc,char**argv){
 		.height=240,
 		.title="lvgl-selftest",
 		.decorated=true,
+		.map_volume_keys=true,
 		.ops=&window_fake_ops,
 		.ops_opaque=&mock,
 		.event_observer=observe_window_event,
@@ -3469,6 +3529,12 @@ int main(int argc,char**argv){
 	dispatch_window_key(window,KEY_TAB,1);
 	dispatch_window_key(window,KEY_TAB,0);
 	check(lv_group_get_focused(group)==textarea,"Tab focuses the next LVGL control");
+	dispatch_window_key(window,KEY_VOLUMEDOWN,1);
+	dispatch_window_key(window,KEY_VOLUMEDOWN,0);
+	check(lv_group_get_focused(group)==button,"volume down focuses the next LVGL control");
+	dispatch_window_key(window,KEY_VOLUMEUP,1);
+	dispatch_window_key(window,KEY_VOLUMEUP,0);
+	check(lv_group_get_focused(group)==textarea,"volume up focuses the previous LVGL control");
 	dispatch_window_key(window,KEY_LEFTSHIFT,1);
 	dispatch_window_key(window,KEY_TAB,1);
 	dispatch_window_key(window,KEY_TAB,0);
@@ -3535,6 +3601,7 @@ int main(int argc,char**argv){
 	test_present_observer_lifetime();
 	test_present_timeouts();
 	test_active_poll_waits();
+	test_idle_poll_has_no_periodic_wakeup();
 	test_frame_request_timeout();
 	test_shared_pending_present();
 	test_direct_frame();

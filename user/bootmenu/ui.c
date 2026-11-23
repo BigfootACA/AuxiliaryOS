@@ -124,6 +124,74 @@ static void bootmenu_ui_mark(bootmenu_ui*ui,size_t selected){
 	ui->selected=selected;
 	if(selected<ui->list.count&&ui->cards[selected])
 		lv_obj_scroll_to_view(ui->cards[selected],LV_ANIM_OFF);
+	if(selected<ui->list.count){
+		char text[BOOTMENU_TEXT_MAX*2U+64U];
+		const bootmenu_entry*entry=&ui->list.entries[selected];
+		snprintf(text,sizeof(text),"%s%s%s",entry->title,entry->detail[0]?" — ":"",entry->detail);
+		bootmenu_ui_set_status(ui,text);
+	}
+}
+
+uint32_t bootmenu_view_focus_key(uint32_t key){
+	return key==LV_KEY_PREV?LV_KEY_UP:key==LV_KEY_NEXT?LV_KEY_DOWN:key;
+}
+
+bool bootmenu_view_sync_focus(size_t selected,lv_obj_t*const*cards,
+	struct lv_group_t*group,size_t count){
+	if(!cards||!group||selected>=count||!cards[selected])return false;
+	lv_group_focus_obj(cards[selected]);
+	return lv_group_get_focused(group)==cards[selected];
+}
+
+bool bootmenu_view_key(uint32_t key,size_t selected,size_t count,size_t*next){
+	if(!next||!count)return false;
+	*next=selected<count?selected:0;
+	switch(key){
+		case LV_KEY_UP:
+		case LV_KEY_LEFT:
+		case LV_KEY_PREV:
+			if(!*next)*next=count-1U;else (*next)--;
+			return true;
+		case LV_KEY_DOWN:
+		case LV_KEY_RIGHT:
+		case LV_KEY_NEXT:
+			*next=(*next+1U)%count;
+			return true;
+		case LV_KEY_HOME:*next=0;return true;
+		case LV_KEY_END:*next=count-1U;return true;
+		default:return false;
+	}
+}
+
+bool bootmenu_view_is_error_key(uint32_t key){
+	return key==LV_KEY_BACKSPACE;
+}
+
+bool bootmenu_view_countdown_key(uint32_t key){
+	return key==LV_KEY_ESC||bootmenu_view_is_error_key(key)||key==LV_KEY_ENTER||
+		key==LV_KEY_UP||key==LV_KEY_DOWN||key==LV_KEY_LEFT||
+		key==LV_KEY_RIGHT||key==LV_KEY_PREV||key==LV_KEY_NEXT||
+		key==LV_KEY_HOME||key==LV_KEY_END;
+}
+static void bootmenu_ui_key(lv_event_t*event){
+	bootmenu_ui*ui=lv_event_get_user_data(event);
+	uint32_t key=lv_event_get_key(event);
+	size_t next;
+	if(!ui)return;
+	if(bootmenu_view_countdown_key(key))bootmenu_ui_cancel_countdown(ui);
+	if(bootmenu_view_key(key,ui->selected,ui->list.count,&next)){
+		bootmenu_ui_mark(ui,next);
+		ui->chosen=true;
+		bootmenu_ui_cancel_countdown(ui);
+	}else if(key==LV_KEY_ENTER)ui->boot_requested=true;
+	else if(bootmenu_view_is_error_key(key))ui->fallback_requested=true;
+	bootmenu_ui_interaction(event);
+}
+
+static void bootmenu_ui_select_error(bootmenu_ui*ui,const char*title){
+	char text[BOOTMENU_TEXT_MAX+128U];
+	snprintf(text,sizeof(text),_("Cannot start %s: %s"),title,_("boot entry is unusable"));
+	bootmenu_ui_set_status(ui,text);
 }
 
 static void bootmenu_ui_card_clicked(lv_event_t*event){
@@ -230,7 +298,7 @@ static lv_obj_t*bootmenu_ui_add_card(bootmenu_ui*ui,const bootmenu_entry*entry){
 	lv_obj_add_flag(card,LV_OBJ_FLAG_SCROLL_ON_FOCUS);
 	lv_obj_add_event_cb(card,bootmenu_ui_card_clicked,LV_EVENT_CLICKED,ui);
 	lv_obj_add_event_cb(card,bootmenu_ui_interaction,LV_EVENT_PRESSED,ui);
-	lv_obj_add_event_cb(card,bootmenu_ui_interaction,LV_EVENT_KEY,ui);
+	lv_obj_add_event_cb(card,bootmenu_ui_key,LV_EVENT_KEY,ui);
 	if(ui->group)lv_group_add_obj(ui->group,card);
 	return card;
 }
@@ -489,6 +557,7 @@ static void bootmenu_ui_on_entries(int bus,int sub,const ipcbus_message*message,
 	char selected[BOOTMENU_ID_MAX]="";
 	bootmenu_list list={0};
 	uint64_t generation=0;
+	lv_obj_t*focused;
 	bool focus_card;
 	bool append=false;
 	size_t old_count=ui->list.count;
@@ -502,7 +571,8 @@ static void bootmenu_ui_on_entries(int bus,int sub,const ipcbus_message*message,
 		return;
 	}
 	if(ui->selected<ui->list.count)strlcpy(selected,ui->list.entries[ui->selected].id,sizeof(selected));
-	focus_card=ui->group&&lv_group_get_focused(ui->group)!=ui->boot_button;
+	focused=ui->group?lv_group_get_focused(ui->group):NULL;
+	focus_card=ui->group&&focused!=ui->boot_button;
 	if(old_count&&list.count>=old_count&&ui->card_count==old_count){
 		append=true;
 		for(size_t old=0;old<old_count;old++)
@@ -513,10 +583,12 @@ static void bootmenu_ui_on_entries(int bus,int sub,const ipcbus_message*message,
 				break;
 			}
 	}
+	if(ui->policy.order||ui->policy.hidden)append=false;
 	if(!append)bootmenu_ui_clear_cards(ui);
 	bootmenu_list_clear(&ui->list);
 	ui->list=list;
 	ui->generation=generation;
+	bootmenu_view_apply(&ui->list,&ui->policy);
 	if(bootmenu_ui_add_cards(ui,append?old_count:0)<0){
 		fprintf(stderr,"bootmenu: cards: %s\n",strerror(errno));
 		return;
@@ -528,6 +600,8 @@ static void bootmenu_ui_on_entries(int bus,int sub,const ipcbus_message*message,
 	}
 	index=bootmenu_ui_folder(ui,ui->chosen?selected:ui->default_id);
 	if(focus_card&&index<ui->list.count)lv_group_focus_obj(ui->cards[index]);
+	if(focused&&(focused==ui->boot_button||focused==ui->back_button))
+		lv_group_focus_obj(focused);
 	if(ui->countdown)bootmenu_ui_update_countdown(ui);
 	aux_log(AUX_LOG_DEBUG,"bootmenu","%zu entries, generation %llu",ui->list.count,(unsigned long long)generation);
 }
@@ -540,8 +614,15 @@ static void bootmenu_ui_booted(int bus,int async,const ipcbus_message*message,vo
 	int64_t status=0;
 	(void)bus,(void)async;
 	ui->booting=false;
-	if(ui->boot_button)bootmenu_ui_folder(ui,NULL);
-	if(error)snprintf(text,sizeof(text),_("Cannot start %s: %s"),ui->booting_title,strerror(error));
+	if(ui->boot_button){
+		bootmenu_ui_set_empty(ui,!ui->list.count);
+		(void)bootmenu_ui_folder(ui,NULL);
+	}
+	if(error){
+		snprintf(text,sizeof(text),_("Cannot start %s: %s"),ui->booting_title,strerror(error));
+		if(ui->booting_index<ui->list.count)ui->list.entries[ui->booting_index].bad=true;
+		ui->fallback_requested=true;
+	}
 	else if(ipcbus_view_int(ipcbus_view_get(message->value,"status"),&status)&&status)
 		snprintf(text,sizeof(text),_("%s returned an error"),ui->booting_title);
 	else snprintf(text,sizeof(text),_("%s returned"),ui->booting_title);
@@ -556,6 +637,8 @@ static void bootmenu_ui_start_efi(bootmenu_ui*ui,const bootmenu_entry*entry){
 	snprintf(text,sizeof(text),_("Starting %s..."),entry->title);
 	bootmenu_ui_set_status(ui,text);
 	strlcpy(ui->booting_title,entry->title,sizeof(ui->booting_title));
+	for(size_t at=0;at<ui->list.count;at++)
+		if(&ui->list.entries[at]==entry)ui->booting_index=at;
 	fprintf(stderr,"bootmenu: boot %s\n",entry->id);
 	if(bus>=0){
 		ipcbus_writer_init(&writer,NULL,0);
@@ -577,6 +660,49 @@ static void bootmenu_ui_start_efi(bootmenu_ui*ui,const bootmenu_entry*entry){
 	}
 	ui->booting=true;
 	lv_obj_add_state(ui->boot_button,LV_STATE_DISABLED);
+}
+
+/* Arm a one-shot firmware choice only after a valid entry is selected. */
+static void bootmenu_ui_write_one_shot(bootmenu_ui*ui,const bootmenu_entry*entry){
+	uint8_t payload[2];
+	size_t length=sizeof(payload);
+	ipcbus_writer writer;
+	ipcbus_result result={0};
+	int bus=gui_bus(),r,status=0;
+	if(!ui->policy.next_once||!ui->policy.next_id||!entry||
+	   strcmp(entry->id,ui->policy.next_id)||entry->action!=BOOTMENU_ACTION_EFI||bus<0)return;
+	if(bootmenu_view_one_shot_payload(entry,payload,&length)<0)return;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"Name");
+	ipcbus_write_string(&writer,"BootNext");
+	ipcbus_write_key(&writer,"Guid");
+	ipcbus_write_blob(&writer,"\x61\xdf\xe4\x8b\xca\x93\xd2\x11\xaa\x0d\x00\xe0\x98\x03\x2b\x8c",16);
+	ipcbus_write_key(&writer,"Attributes");
+	ipcbus_write_int(&writer,7);
+	ipcbus_write_key(&writer,"Data");
+	ipcbus_write_blob(&writer,payload,length);
+	ipcbus_write_map_end(&writer);
+	r=writer.error?-writer.error:
+		ipcbus_call_method_writer(bus,BOOTMGR_BUS_PATH,"EfiSetVariable",&writer,&result);
+	if(r<0){
+		char text[BOOTMENU_TEXT_MAX+128U];
+		snprintf(text,sizeof(text),_("Cannot set next boot: %s"),strerror(-r));
+		bootmenu_ui_set_status(ui,text);
+		goto done;
+	}
+	status=result.status;
+	if(result.status<0){
+		char text[BOOTMENU_TEXT_MAX+128U];
+		snprintf(text,sizeof(text),_("Cannot set next boot: %d"),result.status);
+		bootmenu_ui_set_status(ui,text);
+		goto done;
+	}
+done:
+	if(r>=0)status=result.status;
+	ipcbus_result_release(bus,&result);
+	ipcbus_writer_fini(&writer);
+	bootmenu_view_finish_one_shot(&ui->policy,r<0?r:status);
 }
 
 static void bootmenu_ui_on_shown(int bus,int sub,const ipcbus_message*message,void*userdata){
@@ -623,11 +749,23 @@ static void bootmenu_ui_boot(bootmenu_ui*ui){
 		(void)bootmenu_ui_folder(ui,NULL);
 		return;
 	}
+	ui->booting_index=ui->selected;
+	bootmenu_ui_write_one_shot(ui,entry);
 	if(entry->action==BOOTMENU_ACTION_CONTINUE){
 		bootmenu_ui_continue(ui);
 		return;
 	}
 	bootmenu_ui_start_efi(ui,entry);
+}
+
+static void bootmenu_ui_fallback(bootmenu_ui*ui){
+	if(!ui->list.count||ui->selected>=ui->list.count)return;
+	for(size_t at=ui->selected+1U;at<ui->list.count;at++)
+		if(!ui->list.entries[at].bad){bootmenu_ui_mark(ui,at);ui->chosen=true;return;}
+	for(size_t at=0;at<ui->selected;at++)
+		if(!ui->list.entries[at].bad){bootmenu_ui_mark(ui,at);ui->chosen=true;return;}
+	bootmenu_ui_select_error(ui,ui->list.entries[ui->selected].title);
+	ui->fallback_requested=false;
 }
 
 /* Everything but the logo, from hidden (0) to shown (255), over a screen going from black to the theme's surface. */
@@ -738,6 +876,7 @@ int bootmenu_ui_run(bootmenu_ui*ui){
 		}
 		if(!aux_lv_window_alive(ui->window))break;
 		if(ui->boot_requested)bootmenu_ui_boot(ui);
+		if(ui->fallback_requested)bootmenu_ui_fallback(ui);
 		/* A shell that never shows still gets the screen, after a few seconds. */
 		if(ui->continuing){
 			if(ui->desktop_shown&&!ui->transitioning&&!ui->transition_done)

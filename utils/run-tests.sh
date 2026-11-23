@@ -187,7 +187,7 @@ VALID_GROUPS="$VALID_GROUPS desktop-app-e2e"
 VALID_GROUPS="$VALID_GROUPS gui-cutout"
 VALID_GROUPS="$VALID_GROUPS gui-rotation desktop-rotation"
 VALID_GROUPS="$VALID_GROUPS gui-watch-ambient"
-VALID_GROUPS="$VALID_GROUPS gui-lvgl gui-watch-ambient gui-image-animation"
+VALID_GROUPS="$VALID_GROUPS gui-lvgl gui-lvgl-volume gui-watch-ambient gui-image-animation"
 VALID_GROUPS="$VALID_GROUPS gui-freetype"
 VALID_GROUPS="$VALID_GROUPS gui-app-bar"
 VALID_GROUPS="$VALID_GROUPS watch-ambient-shell userdata fscrypt"
@@ -5161,6 +5161,11 @@ expect_in "dlopen" "$LOGDIR/dlopen.log" \
 	"runtime dynamic loading, TLS rejection and thread safety pass"
 
 run_case "gui-lvgl" 1 yes "loglevel=6 rdinit=/bin/gui-lvgl-selftest poweroff_after_test"
+run_case "gui-lvgl-volume" 1 yes \
+	"loglevel=6 rdinit=/bin/gui-lvgl-selftest gui_lvgl_volume_only poweroff_after_test"
+expect_in "gui-lvgl-volume" "$LOGDIR/gui-lvgl-volume.log" \
+	'gui-lvgl-volume-selftest passed' \
+	"ordinary LVGL windows ignore volume keys unless the menu opts in"
 run_case "gui-app-bar" 1 yes "loglevel=6 rdinit=/bin/gui-app-bar-selftest poweroff_after_test"
 run_case "ff-stopped-draw" 1 yes "loglevel=6 bootlogo=0 rdinit=/usr/bin/activity-lifecycle-selftest poweroff_after_test" gpu
 expect_in "ff-stopped-draw" "$LOGDIR/ff-stopped-draw.log" \

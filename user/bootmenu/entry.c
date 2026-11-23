@@ -144,6 +144,90 @@ void bootmenu_sort_bls(bootmenu_entry*entries,size_t count){
 	if(entries&&count>1U)qsort(entries,count,sizeof(*entries),bootmenu_bls_compare);
 }
 
+static bool bootmenu_policy_has(const char*ids,const char*id){
+	size_t length;
+	while(ids&&*ids){
+		while(*ids==',')ids++;
+		length=strcspn(ids,",");
+		if(length==strlen(id)&&!memcmp(ids,id,length))return true;
+		ids+=length;
+	}
+	return false;
+}
+
+/* Keeps policy out of the scanner: callers supply an order and hidden-id list. */
+void bootmenu_view_apply(bootmenu_list*list,const bootmenu_view_policy*policy){
+	if(!list||!policy)return;
+	for(size_t at=0;at<list->count;at++){
+		if(policy->hidden&&bootmenu_policy_has(policy->hidden,list->entries[at].id)){
+			memmove(list->entries+at,list->entries+at+1,(list->count-at-1U)*sizeof(*list->entries));
+			list->count--,at--;
+		}
+	}
+	if(!policy->order||!policy->order[0])return;
+	if(list->count>1U){
+		bootmenu_entry*sorted=calloc(list->count,sizeof(*sorted));
+		size_t used=0;
+		if(!sorted)return;
+		for(const char*cursor=policy->order;*cursor;){
+			size_t length=strcspn(cursor,",");
+			for(size_t at=0;at<list->count;at++){
+				if(length==strlen(list->entries[at].id)&&
+				   !memcmp(cursor,list->entries[at].id,length)){
+					sorted[used++]=list->entries[at];
+					break;
+				}
+			}
+			cursor+=length;
+			if(*cursor)cursor++;
+		}
+		for(size_t at=0;at<list->count;at++){
+			bool present=false;
+			for(size_t done=0;done<used;done++)
+				if(!strcmp(sorted[done].id,list->entries[at].id)){present=true;break;}
+			if(!present)sorted[used++]=list->entries[at];
+		}
+		memcpy(list->entries,sorted,list->count*sizeof(*list->entries));
+		free(sorted);
+	}
+}
+
+size_t bootmenu_view_default_index(const bootmenu_list*list,const char*default_id,const bootmenu_view_policy*policy){
+	if(!list||!list->count)return 0;
+	if(policy&&policy->next_id)
+		for(size_t at=0;at<list->count;at++)
+			if(!strcmp(list->entries[at].id,policy->next_id))return at;
+	if(default_id)
+		for(size_t at=0;at<list->count;at++)
+			if(!strcmp(list->entries[at].id,default_id))return at;
+	for(size_t at=0;at<list->count;at++)if(!list->entries[at].bad)return at;
+	return 0;
+}
+
+/*
+ * BootNext is two little-endian bytes. Keeping the encoding beside the policy
+ * lets every write pass through bootmgrd's checked EFI method.
+ */
+int bootmenu_view_one_shot_payload(const bootmenu_entry*entry,void*data,size_t*length){
+	unsigned long number;
+	char*end;
+	if(!entry||!data||!length||*length<2U)return -1;
+	number=strtoul(entry->id,&end,16);
+	if(!*entry->id||*end||number>UINT16_MAX)return -1;
+	((uint8_t*)data)[0]=(uint8_t)number;
+	((uint8_t*)data)[1]=(uint8_t)(number>>8);
+	*length=2U;
+	return 0;
+}
+
+/* A failed firmware request keeps the one-shot choice pending for retry. */
+void bootmenu_view_finish_one_shot(bootmenu_view_policy*policy,int status){
+	if(policy&&policy->next_once&&!status){
+		policy->next_once=false;
+		policy->next_id=NULL;
+	}
+}
+
 /* Drops a "+LEFT[-DONE]" boot counter; an entry with no tries left is bad. */
 void bootmenu_strip_boot_counter(char*name,bool*bad){
 	char*plus,*at;

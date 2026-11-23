@@ -174,6 +174,25 @@ static int bootmgrd_publish(bootmgrd*state){
 	return result<0?-1:0;
 }
 
+static int bootmgrd_publish_state(bootmgrd*state){
+	ipcbus_writer writer;
+	int result;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"generation");
+	ipcbus_write_int(&writer,(int64_t)state->generation);
+	ipcbus_write_key(&writer,"booting");
+	ipcbus_write_bool(&writer,state->child>0);
+	ipcbus_write_map_end(&writer);
+	if(state->state>=0)result=ipcbus_property_set_writer(state->state,&writer);
+	else if((result=ipcbus_create_property_writer(
+		state->bus,state->path,"State",IPCBUS_PROP_READONLY,&writer,NULL,NULL
+	))>=0)state->state=result,result=0;
+	ipcbus_writer_fini(&writer);
+	if(result>=0&&ipcbus_chmod(state->state,0444)<0)return -1;
+	return result<0?-1:0;
+}
+
 static int bootmgrd_restrict_group(int handle,mode_t mode,gid_t gid){
 	if(ipcbus_chown(handle,(uid_t)-1,gid)<0)return -1;
 	return ipcbus_chmod(handle,mode);
@@ -222,6 +241,7 @@ static bool bootmgrd_same(const bootmenu_list*first,const bootmenu_list*second){
 
 int bootmgrd_scan(bootmgrd*state){
 	bootmenu_list list={0};
+	int result;
 	if(!state){errno=EINVAL;return -1;}
 	state->rescan=false;
 	/* Read first: a node that comes during the scan moves it past this and scans again. */
@@ -242,7 +262,9 @@ int bootmgrd_scan(bootmgrd*state){
 	state->list=list;
 	state->generation++;
 	aux_log(AUX_LOG_DEBUG,"bootmgrd","%zu entries, generation %llu",state->list.count,(unsigned long long)state->generation);
-	return bootmgrd_publish(state);
+	result=bootmgrd_publish(state);
+	if(!result)result=bootmgrd_publish_state(state);
+	return result;
 }
 
 static void bootmgrd_on_devices(int bus,int sub,const ipcbus_message*message,void*userdata){
@@ -318,6 +340,7 @@ static int32_t bootmgrd_on_boot(int bus,ipcbus_call*call,const ipcbus_message*me
 	state->child=pid;
 	state->child_pipe=fds[0];
 	state->boot_call=ipcbus_defer(call);
+	(void)bootmgrd_publish_state(state);
 	return 0;
 }
 
@@ -456,6 +479,7 @@ static void bootmgrd_boot_done(bootmgrd*state){
 	state->child_pipe=-1;
 	while(waitpid(state->child,NULL,0)<0&&errno==EINTR);
 	state->child=0;
+	(void)bootmgrd_publish_state(state);
 	if(bootmgrd_publish_runtimes(state)<0)
 		aux_log(AUX_LOG_WARN,"bootmgrd","cannot refresh EFI runtimes: %s",strerror(errno));
 	if(result.error)aux_log(AUX_LOG_ERR,"bootmgrd","boot failed: %s",strerror(result.error));
@@ -485,7 +509,7 @@ int bootmgrd_open(bootmgrd*state,const char*path,const bootmgrd_ops*ops){
 	memset(state,0,sizeof(*state));
 	state->ops=ops?ops:&bootmgrd_default_ops;
 	state->path=path?path:BOOTMGR_BUS_PATH;
-	state->entries=state->devices_watch=state->runtimes_watch=state->child_pipe=-1;
+	state->entries=state->state=state->devices_watch=state->runtimes_watch=state->child_pipe=-1;
 	state->config_watch=-1;
 	state->runtimes=-1;
 	state->devices_seen=-1;
@@ -557,7 +581,7 @@ void bootmgrd_close(bootmgrd*state){
 	if(state->bus>=0)(void)ipcbus_destroy(state->bus);
 	bootmenu_list_clear(&state->list);
 	memset(state,0,sizeof(*state));
-	state->bus=state->entries=state->runtimes=state->devices_watch=state->runtimes_watch=state->child_pipe=-1;
+	state->bus=state->entries=state->state=state->runtimes=state->devices_watch=state->runtimes_watch=state->child_pipe=-1;
 	state->config_watch=-1;
 }
 

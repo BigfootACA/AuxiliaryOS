@@ -249,6 +249,7 @@ int bootmgrd_efi_check_variable(const ipcbus_message*message,ipcbus_writer*write
 		data_bytes=ipcbus_view_blob(data,&data_len);
 	else if(ipcbus_view_type(data)!=IPCBUS_TYPE_NULL)return -EINVAL;
 	if(data_len>EFI_WRITE_DATA_MAX)return -EINVAL;
+	if(same(name,length,"BootNext")&&data_len&&data_len!=2U)return -EINVAL;
 	if(!attributes&&data_len)return -EINVAL;
 	deleting=!data_len&&!append;
 	/* The kernel validates append against the merged value under its lock. */

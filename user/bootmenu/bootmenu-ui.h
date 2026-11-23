@@ -33,6 +33,7 @@ typedef struct bootmenu_ui{
 	/* Seconds before the selected entry boots; negative waits for a choice. */
 	int timeout;
 	const char*default_id;
+	bootmenu_view_policy policy;
 	aux_lv_window*window;
 	lv_group_t*group;
 	lv_obj_t*screen;
@@ -61,12 +62,14 @@ typedef struct bootmenu_ui{
 	lv_timer_t*countdown;
 	bootmenu_list list;
 	size_t selected;
+	size_t booting_index;
 	/* What Boot was asked to start, for the status once it answers. */
 	char booting_title[BOOTMENU_TEXT_MAX];
 	int remaining;
 	bool running;
 	bool booting;
 	bool boot_requested;
+	bool fallback_requested;
 	/* Someone picked an entry: new entries keep it selected rather than the default. */
 	bool chosen;
 	/* An invalid startup default has been reported and replaced with AuxiliaryOS. */
