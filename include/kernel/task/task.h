@@ -266,6 +266,8 @@ struct task{
 	 */
 	bool exit_thread_only;
 	int oom_score_adj;
+	/* Current task is reclaiming; allocations must not recurse or invoke OOM. */
+	bool memalloc;
 	int stop_signal;
 	bool stop_reported;
 	/* SIGCONT arrived before this stop was delivered, under sched_lock. */

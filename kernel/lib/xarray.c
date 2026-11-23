@@ -37,15 +37,19 @@ static void*load(struct xarray*xa,uint64_t index){
 	return NULL;
 }
 
+void*xa_load_locked(struct xarray*xa,uint64_t index){
+	return load(xa,index);
+}
+
 void*xa_load(struct xarray*xa,uint64_t index){
 	rcu_read_lock();
-	void*entry=load(xa,index);
+	void*entry=xa_load_locked(xa,index);
 	rcu_read_unlock();
 	return entry;
 }
 
 /* Internal nodes skip common leading digits; splitting needs at most two nodes. */
-static int store(struct xarray*xa,uint64_t index,void*entry,void**old,bool exclusive){
+static int store(struct xarray*xa,uint64_t index,void*entry,void**old,bool exclusive,uint32_t alloc_flags){
 	struct xa_node*spares[2]={};
 	unsigned count=0;
 	int error=0;
@@ -73,7 +77,7 @@ static int store(struct xarray*xa,uint64_t index,void*entry,void**old,bool exclu
 #ifdef CONFIG_FULL_SELFTEST
 			if(!xa->test_fail_node)
 #endif
-				new=mm_slab_alloc_flags(sizeof(*new),0);
+				new=mm_slab_alloc_flags(sizeof(*new),alloc_flags);
 			if(!new){
 				error=ENOMEM;
 				break;
@@ -114,14 +118,18 @@ static int store(struct xarray*xa,uint64_t index,void*entry,void**old,bool exclu
 }
 
 int xa_store(struct xarray*xa,uint64_t index,void*entry,void**old){
-	if(entry)return store(xa,index,entry,old,false);
+	if(entry)return store(xa,index,entry,old,false,0);
 	void*erased=xa_erase(xa,index);
 	if(old)*old=erased;
 	return 0;
 }
 
 int xa_insert(struct xarray*xa,uint64_t index,void*entry){
-	return store(xa,index,entry,NULL,true);
+	return xa_insert_flags(xa,index,entry,0);
+}
+
+int xa_insert_flags(struct xarray*xa,uint64_t index,void*entry,uint32_t alloc_flags){
+	return store(xa,index,entry,NULL,true,alloc_flags);
 }
 
 static void write_mark(struct xarray*xa,struct xa_node*n,unsigned m,uint64_t bit,bool set){
@@ -165,14 +173,19 @@ static void*change(struct xarray*xa,struct xa_node*n,uint64_t index,enum xa_mark
 	return entry;
 }
 
-void*xa_erase(struct xarray*xa,uint64_t index){
-	uintn_t flags=spinlock_lock_irqsave(&xa->xa_lock);
+void*xa_erase_locked(struct xarray*xa,uint64_t index){
 	struct xa_node*n=xa->root;
 	void*entry=change(xa,n,index,XA_PRESENT,false);
 	if(n&&!n->present){
 		rcu_assign_pointer(xa->root,NULL);
 		call_rcu(&n->rcu,free_node);
 	}
+	return entry;
+}
+
+void*xa_erase(struct xarray*xa,uint64_t index){
+	uintn_t flags=spinlock_lock_irqsave(&xa->xa_lock);
+	void*entry=xa_erase_locked(xa,index);
 	spinlock_unlock_irqrestore(&xa->xa_lock,flags);
 	return entry;
 }
@@ -228,10 +241,14 @@ static void*find(struct xa_node*n,uint64_t*index,uint64_t max,enum xa_mark filte
 	return NULL;
 }
 
-void*xa_find(struct xarray*xa,uint64_t*index,uint64_t max,enum xa_mark filter){
+void*xa_find_locked(struct xarray*xa,uint64_t*index,uint64_t max,enum xa_mark filter){
 	if(!index||*index>max||(unsigned)filter>XA_PRESENT)return NULL;
+	return find(xa->root,index,max,filter);
+}
+
+void*xa_find(struct xarray*xa,uint64_t*index,uint64_t max,enum xa_mark filter){
 	uintn_t flags=spinlock_lock_irqsave(&xa->xa_lock);
-	void*entry=find(xa->root,index,max,filter);
+	void*entry=xa_find_locked(xa,index,max,filter);
 	spinlock_unlock_irqrestore(&xa->xa_lock,flags);
 	return entry;
 }

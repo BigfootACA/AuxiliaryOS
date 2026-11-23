@@ -1,0 +1,262 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#define TAG "file-reclaim-test"
+#include<kernel/ipc/ipcbus.h>
+#include<kernel/mm/fault.h>
+#include<kernel/mm/filemap.h>
+#include<kernel/mm/mempolicy.h>
+#include<kernel/mm/numa.h>
+#include<kernel/mm/oom.h>
+#include<kernel/mm/vma.h>
+#include<kernel/task/task.h>
+#include<kernel/time/timer.h>
+#include<kernel/tests/selftest.h>
+#include<kernel/core/log.h>
+#include"../../mm/filemap-private.h"
+#include"../../mm/page_alloc/page-allocator-private.h"
+
+static int fill(struct address_space*m,folio*f){
+	(void)m;
+	*(uint8_t*)page_to_virt(f)=(uint8_t)f->index;
+	return 0;
+}
+
+static const struct address_space_operations ops={.read_folio=fill};
+
+static bool read_page(struct address_space*m,uint64_t index){
+	folio*f;
+	size_t bytes;
+	int r=filemap_read_folio(m,NULL,index<<PAGE_SIZE_BITS,PAGE_SIZE,&f,&bytes);
+	if(r||!f)return false;
+	bool ok=bytes==PAGE_SIZE&&*(uint8_t*)page_to_virt(f)==(uint8_t)index;
+	folio_put(f);
+	return ok;
+}
+
+static bool resident(struct address_space*m,uint64_t index){
+	folio*f;
+	if(filemap_get_folio(m,index,&f))return false;
+	folio_put(f);
+	return true;
+}
+
+static int64_t counter(const char*name){
+	uint64_t buf[8];
+	size_t len;
+	int64_t value=-1;
+	if(ipcbus_kproperty_get("/kernel/mm",name,buf,sizeof(buf),&len,NULL))return -1;
+	return ipcbus_view_int(ipcbus_view_root(buf,len,NULL),&value)?value:-1;
+}
+
+static bool scan_test(void){
+	struct address_space m;
+	folio*held[4]={};
+	bool ok=true;
+	unsigned warnings=might_sleep_warning_count();
+	int64_t direct=counter("FileReclaimedDirect");
+	int64_t active=counter("FileActivePages"),inactive=counter("FileInactivePages");
+
+	filemap_init(&m,&ops,6*PAGE_SIZE);
+	for(unsigned i=0;i<6;i++)
+		if(!read_page(&m,i)){ok=false;goto out;}
+	for(unsigned i=0;i<ARRAYLEN(held);i++)
+		if(filemap_get_folio(&m,i,&held[i])){ok=false;goto out;}
+
+	/* Dirty and writeback survive even after the last external pin drops. */
+	__atomic_fetch_or(&held[0]->folio_flags,1UL<<FOLIO_DIRTY,__ATOMIC_RELEASE);
+	__atomic_fetch_or(&held[1]->folio_flags,1UL<<FOLIO_WRITEBACK,__ATOMIC_RELEASE);
+	for(unsigned i=0;i<2;i++){
+		folio_put(held[i]);
+		held[i]=NULL;
+	}
+	if(!folio_trylock(held[2])){ok=false;goto out;}
+	bool hot=read_page(&m,5)&&resident(&m,5);
+	bool states=active>=0&&inactive>=0&&counter("FileActivePages")>active&&counter("FileInactivePages")>=inactive+5;
+	(void)mm_direct_reclaim(1,MM_ALLOC_RECLAIM);
+	hot=hot&&resident(&m,5)&&!resident(&m,4);
+	(void)mm_direct_reclaim(mm_page_total_count(),MM_ALLOC_RECLAIM);
+	bool clean=!resident(&m,4)&&!resident(&m,5);
+	bool busy=resident(&m,0)&&resident(&m,1)&&resident(&m,2)&&resident(&m,3);
+	bool refs=page_ref_read(held[2])==2&&page_ref_read(held[3])==2;
+	folio_unlock(held[2]);
+	if(!clean)log_error("FAIL: direct reclaim evicts clean unpinned folios");
+	if(!busy||!refs)log_error("FAIL: dirty, writeback, locked and pinned folios survive reclaim");
+	if(!hot)log_error("FAIL: the cold folio is reclaimed before the twice accessed folio");
+	if(!states||direct<0||counter("FileReclaimedDirect")<direct+2)
+		log_error("FAIL: ipcbus reports active, inactive and directly reclaimed folios");
+	ok=clean&&busy&&refs&&hot&&states&&direct>=0&&counter("FileReclaimedDirect")>=direct+2;
+
+	for(unsigned i=0;i<2;i++){
+		if(filemap_fault(&m,i,&held[i])){ok=false;goto out;}
+		__atomic_fetch_and(&held[i]->folio_flags,~((1UL<<FOLIO_DIRTY)|(1UL<<FOLIO_WRITEBACK)),__ATOMIC_RELEASE);
+		folio_unlock(held[i]);
+	}
+	for(unsigned i=0;i<ARRAYLEN(held);i++){
+		folio_put(held[i]);
+		held[i]=NULL;
+	}
+	(void)mm_direct_reclaim(mm_page_total_count(),MM_ALLOC_RECLAIM);
+	if(m.nrpages){
+		log_error("FAIL: released folios reenter reclaim");
+		ok=false;
+	}
+	if(!read_page(&m,4)||might_sleep_warning_count()!=warnings){
+		log_error("FAIL: evicted contents refill and reclaim adds no atomic sleep warning");
+		ok=false;
+	}
+out:
+	for(unsigned i=0;i<ARRAYLEN(held);i++)if(held[i])folio_put(held[i]);
+	filemap_destroy(&m);
+	if(!ok)log_error("FAIL: file LRU scan");
+	return ok;
+}
+
+static void eat_free_pages(list_queue*held,size_t budget,const nodemask_t*nodes){
+	unsigned order=8;
+	while(budget){
+		while((1UL<<order)>budget)order--;
+		page*p=nodes?alloc_pages_policy(order,0,nodes,true):alloc_pages_flags(order,0);
+		if(!p){
+			if(!order)break;
+			order--;
+			continue;
+		}
+		list_queue_push(held,&p->node);
+		budget-=1UL<<order;
+	}
+}
+
+static void release_pages(list_queue*held){
+	while(held->head){
+		page*p=container_of(held->head,page,node);
+		list_queue_remove(held,&p->node);
+		free_pages(p,p->order);
+	}
+}
+
+static bool background_test(void){
+	struct mm_page_watermarks wm;
+	struct address_space m;
+	list_queue held={};
+	bool ok=false;
+	int64_t reclaimed=counter("FileReclaimedKswapd");
+
+	mm_page_watermarks_get(&wm);
+	filemap_init(&m,&ops,2*wm.high*PAGE_SIZE);
+	for(size_t i=0;i<2*wm.high;i++)
+		if(!read_page(&m,i))goto out;
+	size_t free=mm_page_free_count();
+	eat_free_pages(&held,free-MIN(free,wm.low),NULL);
+	/* No direct reclaim is allowed for the allocations above. */
+	uint64_t deadline=timer_read_milliseconds()+5000;
+	while(mm_page_free_count()<wm.high&&timer_read_milliseconds()<deadline)task_msleep(1);
+	ok=mm_page_free_count()>=wm.high&&__atomic_load_n(&m.nrpages,__ATOMIC_RELAXED)<2*wm.high;
+out:
+	release_pages(&held);
+	filemap_destroy(&m);
+	if(!ok)log_error("FAIL: kswapd restores the high watermark after non-reclaiming allocations");
+	bool observed=reclaimed>=0&&counter("FileReclaimedKswapd")>reclaimed;
+	if(!observed)log_error("FAIL: ipcbus reports folios reclaimed by kswapd");
+	return ok&&observed;
+}
+
+static bool pressure_test(void){
+	const uint64_t size=UINT64_C(2)<<30;
+	const size_t anon=150*1024*1024;
+	const uintn_t base=0x30000000;
+	struct address_space m;
+	task*t=task_current();
+	struct mm_struct*saved=t->mm,*mm=NULL;
+	uint64_t events=oom_event_count();
+	int64_t observed=counter("OomEvents");
+	bool ok=false;
+
+	filemap_init(&m,&ops,size);
+	for(unsigned pass=0;pass<2;pass++){
+		for(uint64_t i=0;i<(size>>PAGE_SIZE_BITS);i++){
+			if(!read_page(&m,i)){
+				log_error("FAIL: stream pass %u stops at page %llu",pass+1,(unsigned long long)i);
+				goto out;
+			}
+		}
+	}
+	mm=mm_new();
+	if(!mm||mm_map_area(mm,base,anon,VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0))goto out;
+	t->mm=mm;
+	for(size_t i=0;i<anon;i+=PAGE_SIZE){
+		fault_info fi={.addr=base+i,.kind=FAULT_TRANSLATION,.user=true,.write=true};
+		uint8_t value=(uint8_t)(i>>PAGE_SIZE_BITS);
+		if(!mm_user_fault(&fi)||mm_write_user(mm,base+i,&value,1))break;
+	}
+	t->mm=saved;
+	ok=mm_mapped_pages(mm)==anon/PAGE_SIZE&&oom_event_count()==events&&
+		observed>=0&&counter("OomEvents")==observed;
+	if(!ok)log_error("FAIL: 150 MiB of anonymous pages faults in without OOM");
+out:
+	if(mm)mm_unref(mm);
+	filemap_destroy(&m);
+	return ok;
+}
+
+static int reclaim_test(void){
+	bool scan=scan_test();
+	bool background=background_test();
+	bool pressure=pressure_test();
+	unsigned passed=scan+background+pressure;
+	log_info("file reclaim self test done: %u passed, %u failed",passed,3-passed);
+	return passed==3?0:EIO;
+}
+
+REGISTER_DRIVER_SELFTEST(file_reclaim,"file-reclaim","file LRU under memory pressure",
+	reclaim_test,SELFTEST_EXPLICIT);
+
+static int numa_reclaim_test(void){
+	nodemask_t nodes;
+	numa_memory_mask(&nodes);
+	if(!nodemask_test(&nodes,0)||!nodemask_test(&nodes,1)){
+		log_error("FAIL: the NUMA reclaim fixture has two memory nodes");
+		return EIO;
+	}
+	struct address_space m[2];
+	list_queue held={};
+	task*t=task_current();
+	mempolicy_t*saved=mempolicy_task_ref(t);
+	const size_t low=mm_zones[1].watermarks.low,high=mm_zones[1].watermarks.high;
+	size_t count=2*high;
+	bool ok=false;
+	for(int nid=0;nid<2;nid++)filemap_init(&m[nid],&ops,count*PAGE_SIZE);
+	for(int nid=0;nid<2;nid++){
+		nodemask_zero(&nodes);
+		nodemask_set(&nodes,nid);
+		mempolicy_t*policy=mempolicy_create(MPOL_BIND,0,&nodes);
+		if(!policy)goto out;
+		mempolicy_task_replace(t,policy);
+		for(size_t i=0;i<count;i++){
+			folio*f;
+			if(filemap_fault(&m[nid],i,&f))goto out;
+			bool local=f->nid==nid;
+			folio_unlock(f);
+			folio_put(f);
+			if(!local){
+				log_error("FAIL: a cache miss allocates in its bound NUMA node");
+				goto out;
+			}
+		}
+	}
+	size_t free=numa_node_free_bytes(1)/PAGE_SIZE;
+	eat_free_pages(&held,free-MIN(free,low),&nodes);
+	uint64_t deadline=timer_read_milliseconds()+5000;
+	while(numa_node_free_bytes(1)/PAGE_SIZE<high&&timer_read_milliseconds()<deadline)task_msleep(1);
+	ok=numa_node_free_bytes(1)/PAGE_SIZE>=high&&
+		__atomic_load_n(&m[0].nrpages,__ATOMIC_RELAXED)==count&&
+		__atomic_load_n(&m[1].nrpages,__ATOMIC_RELAXED)<count;
+out:
+	release_pages(&held);
+	mempolicy_task_replace(t,saved);
+	for(int nid=0;nid<2;nid++)filemap_destroy(&m[nid]);
+	if(!ok)log_error("FAIL: only the pressured NUMA node loses file cache");
+	else log_info("file reclaim NUMA self test done: 1 passed, 0 failed");
+	return ok?0:EIO;
+}
+
+REGISTER_DRIVER_SELFTEST(file_reclaim_numa,"file-reclaim-numa","node local file reclaim",
+	numa_reclaim_test,SELFTEST_EXPLICIT);

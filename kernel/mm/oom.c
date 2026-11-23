@@ -265,7 +265,7 @@ static bool oom_handle_allocation_common(
 	if(requester_killed)*requester_killed=false;
 	if(retry)*retry=false;
 	if(unlikely(!has_bit(alloc_flags,MM_ALLOC_OOM)))return false;
-	if(unlikely(!sched_is_enabled()||!requester))return false;
+	if(unlikely(!sched_can_block()||!requester||requester->memalloc))return false;
 	before=mm_page_free_count();
 	begin=oom_begin_event(requester,&event);
 	if(begin==OOM_BEGIN_RECURSIVE)return false;

@@ -14,12 +14,21 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/mm/page.h>
 #include<kernel/mm/nodemask.h>
+#include<kernel/task/task.h>
 
 #define MM_ALLOC_RECLAIM_RETRIES 1
 #define MM_ALLOC_OOM_RETRIES 1
 #define MM_HOTPLUG_CHUNK_PAGES 256U
 #define MM_PAGE_NID_NONE UINT16_MAX
 #define MM_PAGE_ZONE_NONE UINT8_MAX
+
+enum lru_list{LRU_NONE,LRU_INACTIVE_FILE,LRU_ACTIVE_FILE,NR_LRU_LISTS};
+
+struct lruvec{
+	spinlock lock;
+	list_queue lists[NR_LRU_LISTS];
+	uint64_t direct_reclaimed,kswapd_reclaimed;
+};
 
 typedef struct mm_zone{
 	int nid;
@@ -31,6 +40,9 @@ typedef struct mm_zone{
 	size_t managed_pages;
 	size_t free_pages;
 	size_t reserved_pages;
+	struct lruvec file_lru;
+	wait_queue kswapd_wait;
+	bool kswapd_ready,kswapd_pending;
 }mm_zone;
 
 typedef struct mm_alloc_request{
@@ -116,5 +128,8 @@ extern bool page_poison_check(page*p,unsigned order,struct page_fault_report*r);
 bool page_poison_is_enabled(void);
 extern noreturn void page_report_panic(const struct page_fault_report*r);
 extern bool block_overlaps_compaction(page*p,unsigned order);
+extern size_t shrink_node(mm_zone*zone,size_t target,bool background);
+extern void wakeup_kswapd(mm_zone*zone);
+extern size_t mm_direct_reclaim_nodes(size_t target,uint32_t flags,const nodemask_t*allowed,int preferred);
 
 #endif

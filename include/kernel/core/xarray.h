@@ -29,7 +29,10 @@ static inline uintptr_t xa_to_value(const void*entry){return (uintptr_t)entry>>1
 
 /* Zero-initialize the array. RCU protects the traversal, not entry lifetimes. */
 extern void*xa_load(struct xarray*xa,uint64_t index);
+/* Caller holds xa_lock across access to the entry. */
+extern void*xa_load_locked(struct xarray*xa,uint64_t index);
 extern int xa_insert(struct xarray*xa,uint64_t index,void*entry);
+extern int xa_insert_flags(struct xarray*xa,uint64_t index,void*entry,uint32_t alloc_flags);
 extern int xa_store(struct xarray*xa,uint64_t index,void*entry,void**old);
 extern void*xa_erase(struct xarray*xa,uint64_t index);
 extern void*xa_erase_if(struct xarray*xa,uint64_t index,void*expected);
@@ -37,6 +40,9 @@ extern void xa_set_mark(struct xarray*xa,uint64_t index,enum xa_mark mark);
 extern void xa_clear_mark(struct xarray*xa,uint64_t index,enum xa_mark mark);
 extern bool xa_get_mark(struct xarray*xa,uint64_t index,enum xa_mark mark);
 extern void*xa_find(struct xarray*xa,uint64_t*index,uint64_t max,enum xa_mark filter);
+/* Caller holds xa_lock across access to the entry. */
+extern void*xa_erase_locked(struct xarray*xa,uint64_t index);
+extern void*xa_find_locked(struct xarray*xa,uint64_t*index,uint64_t max,enum xa_mark filter);
 
 #ifdef __cplusplus
 }

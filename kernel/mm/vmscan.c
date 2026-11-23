@@ -1,0 +1,177 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#define TAG "vmscan"
+#include<defines.h>
+#include<stdlib.h>
+#include<stdio.h>
+#include<string.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/log.h>
+#include<kernel/mm/numa.h>
+#include<kernel/task/wait-event.h>
+#include"filemap-private.h"
+#include"page_alloc/page-allocator-private.h"
+#include"vmscan.h"
+
+static void lru_add(struct lruvec*lru,folio*f,enum lru_list which){
+	list_queue_push(&lru->lists[which],&f->node);
+	f->lru_list=which;
+}
+
+static void lru_del(struct lruvec*lru,folio*f){
+	list_queue_remove(&lru->lists[f->lru_list],&f->node);
+	f->lru_list=LRU_NONE;
+}
+
+void folio_add_lru(folio*f){
+	struct lruvec*lru=&mm_zones[f->nid].file_lru;
+	uintn_t flags=spinlock_lock_irqsave(&lru->lock);
+	lru_add(lru,f,LRU_INACTIVE_FILE);
+	spinlock_unlock_irqrestore(&lru->lock,flags);
+}
+
+bool folio_del_lru(folio*f){
+	struct lruvec*lru=&mm_zones[f->nid].file_lru;
+	uintn_t flags=spinlock_lock_irqsave(&lru->lock);
+	bool linked=f->lru_list!=LRU_NONE;
+	if(linked)lru_del(lru,f);
+	spinlock_unlock_irqrestore(&lru->lock,flags);
+	return linked;
+}
+
+void folio_mark_accessed(folio*f){
+	struct lruvec*lru=&mm_zones[f->nid].file_lru;
+	uintn_t flags=spinlock_lock_irqsave(&lru->lock);
+	if(f->lru_list==LRU_ACTIVE_FILE||
+		(f->lru_list==LRU_INACTIVE_FILE&&
+		 (__atomic_fetch_or(&f->folio_flags,1UL<<FOLIO_REFERENCED,__ATOMIC_RELAXED)&(1UL<<FOLIO_REFERENCED)))){
+		lru_del(lru,f);
+		lru_add(lru,f,LRU_ACTIVE_FILE);
+	}
+	spinlock_unlock_irqrestore(&lru->lock,flags);
+}
+
+/* LRU membership protects the mapping; all other removals unlink it first. */
+static bool remove_mapping(struct lruvec*lru,folio*f){
+	struct address_space*m=f->mapping;
+	bool removed=false;
+	spinlock_lock(&m->i_pages.xa_lock);
+	/* The index and the scanner own the only pins. Check state after pins. */
+	if(page_ref_read(f)==2&&
+		!(__atomic_load_n(&f->folio_flags,__ATOMIC_ACQUIRE)&((1UL<<FOLIO_DIRTY)|(1UL<<FOLIO_WRITEBACK)))){
+		filemap_remove_folio_locked(m,f);
+		lru_del(lru,f);
+		removed=true;
+	}
+	spinlock_unlock(&m->i_pages.xa_lock);
+	return removed;
+}
+
+static size_t shrink_folio_list(struct lruvec*lru,enum lru_list which,size_t target){
+	size_t reclaimed=0,remaining;
+	uintn_t flags=spinlock_lock_irqsave(&lru->lock);
+	remaining=lru->lists[which].count;
+	while(remaining--&&reclaimed<target&&lru->lists[which].head){
+		folio*f=container_of(lru->lists[which].head,folio,node);
+		lru_del(lru,f);
+		lru_add(lru,f,LRU_INACTIVE_FILE);
+		if(which==LRU_ACTIVE_FILE)
+			__atomic_fetch_and(&f->folio_flags,~(1UL<<FOLIO_REFERENCED),__ATOMIC_RELAXED);
+		bool locked=folio_trylock(f),removed=false;
+		if(locked){
+			folio_try_get(f);
+			removed=remove_mapping(lru,f);
+		}
+		spinlock_unlock_irqrestore(&lru->lock,flags);
+		if(locked){
+			folio_unlock(f);
+			if(removed){
+				folio_put(f);
+				reclaimed++;
+			}
+			folio_put(f);
+		}
+		if(reclaimed==target)return reclaimed;
+		flags=spinlock_lock_irqsave(&lru->lock);
+	}
+	spinlock_unlock_irqrestore(&lru->lock,flags);
+	return reclaimed;
+}
+
+size_t shrink_node(mm_zone*zone,size_t target,bool background){
+	struct lruvec*lru=&zone->file_lru;
+	size_t n=shrink_folio_list(lru,LRU_INACTIVE_FILE,target);
+	if(n<target)n+=shrink_folio_list(lru,LRU_ACTIVE_FILE,target-n);
+	if(n){
+		uintn_t flags=spinlock_lock_irqsave(&lru->lock);
+		if(background)lru->kswapd_reclaimed+=n;
+		else lru->direct_reclaimed+=n;
+		spinlock_unlock_irqrestore(&lru->lock,flags);
+	}
+	return n;
+}
+
+static void balance_pgdat(mm_zone*zone){
+	for(;;){
+		uintn_t flags=spinlock_lock_irqsave(&page_lock);
+		size_t free=zone->free_pages,high=zone->watermarks.high;
+		spinlock_unlock_irqrestore(&page_lock,flags);
+		if(free>=high||!shrink_node(zone,high-free,true))return;
+		task_yield();
+	}
+}
+
+static int kswapd(void*arg){
+	mm_zone*zone=arg;
+	task_current()->memalloc=true;
+	for(;;){
+		if(wait_event(&zone->kswapd_wait,__atomic_load_n(&zone->kswapd_pending,__ATOMIC_ACQUIRE))){
+			task_msleep(1);
+			continue;
+		}
+		__atomic_store_n(&zone->kswapd_pending,false,__ATOMIC_RELEASE);
+		balance_pgdat(zone);
+	}
+	return 0;
+}
+
+void wakeup_kswapd(mm_zone*zone){
+	if(!__atomic_load_n(&zone->kswapd_ready,__ATOMIC_ACQUIRE))return;
+	if(!__atomic_exchange_n(&zone->kswapd_pending,true,__ATOMIC_RELEASE))
+		wait_queue_wake_all_context(&zone->kswapd_wait);
+}
+
+static void kswapd_init(void){
+	for(unsigned nid=0;nid<mm_zone_count;nid++){
+		mm_zone*zone=&mm_zones[nid];
+		numa_node_t node;
+		if(!zone->managed_pages&&numa_node_get(nid,&node))continue;
+		char name[24];
+		snprintf(name,sizeof(name),"kswapd%u",nid);
+		zone->kswapd_wait=wait_queue_initiator("kswapd");
+		task*t=task_create_kernel(name,kswapd,zone);
+		if(!t||task_start(t)){
+			if(t)task_free(t);
+			log_warn("cannot start kswapd%u",nid);
+			continue;
+		}
+		__atomic_store_n(&zone->kswapd_ready,true,__ATOMIC_RELEASE);
+	}
+}
+
+REGISTER_TASK_INIT(kswapd_init);
+
+uint64_t mm_file_lru_stat(enum file_lru_stat stat){
+	uint64_t n=0;
+	for(unsigned nid=0;nid<mm_zone_count;nid++){
+		struct lruvec*lru=&mm_zones[nid].file_lru;
+		uintn_t flags=spinlock_lock_irqsave(&lru->lock);
+		switch(stat){
+			case FILE_LRU_ACTIVE:n+=lru->lists[LRU_ACTIVE_FILE].count;break;
+			case FILE_LRU_INACTIVE:n+=lru->lists[LRU_INACTIVE_FILE].count;break;
+			case FILE_LRU_DIRECT:n+=lru->direct_reclaimed;break;
+			case FILE_LRU_KSWAPD:n+=lru->kswapd_reclaimed;break;
+		}
+		spinlock_unlock_irqrestore(&lru->lock,flags);
+	}
+	return n;
+}

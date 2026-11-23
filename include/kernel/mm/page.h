@@ -83,6 +83,9 @@ typedef bool(*page_memory_reclaim_fn)(struct page*page,bool from_cache);
 #define MM_ALLOC_OOM     BIT(1)
 #define MM_ALLOC_RESERVE BIT(2)
 #define MM_ALLOC_MOVABLE BIT(3)
+#define MM_ALLOC_NOFS    BIT(4) // clean file reclaim only; skip shrinker callbacks
+#define MM_ALLOC_NOIO    BIT(5) // also forbids reclaim I/O
+#define MM_ALLOC_NORETRY BIT(6) // one direct pass; skip compaction and OOM
 #define MM_ALLOC_DEFAULT (MM_ALLOC_RECLAIM|MM_ALLOC_OOM)
 
 enum mm_watermark_level{
@@ -93,7 +96,7 @@ enum mm_watermark_level{
 
 #if defined(HAVE_list)&&defined(HAVE_uint32_t)&&defined(HAVE_uint64_t)&&defined(HAVE_uintn_t)
 struct page{
-	// buddy free list, slab list, or caller list
+	// buddy free list, slab list, file LRU, or caller list
 	list node;
 	// physical frame number, also valid for dynamically registered memory
 	uintn_t pfn;
@@ -123,6 +126,7 @@ struct page{
 			struct address_space*mapping;
 			uint64_t index;
 			unsigned long folio_flags;
+			uint8_t lru_list;
 		};
 	};
 	// exclusive user mapping, NULL for kernel, free, or shared pages
@@ -183,6 +187,9 @@ extern page*alloc_pages_node(int nid,unsigned order,uint32_t flags);
 // allocate only from the intersection of allowed and memory-bearing nodes
 extern page*alloc_pages_policy(
 	unsigned order,uint32_t flags,const nodemask_t*allowed,bool strict
+);
+extern page*alloc_pages_policy_node(
+	int nid,unsigned order,uint32_t flags,const nodemask_t*allowed
 );
 
 // kernel/mm/page_alloc.c: release a block obtained from alloc_pages

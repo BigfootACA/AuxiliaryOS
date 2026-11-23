@@ -1,6 +1,10 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"filemap-private.h"
+#include<kernel/mm/mempolicy.h>
 #include<kernel/task/cgroup.h>
+#include"page_alloc/page-allocator-private.h"
+
+#define FILEMAP_ALLOC (MM_ALLOC_RECLAIM|MM_ALLOC_NOFS|MM_ALLOC_NORETRY)
 
 #ifdef CONFIG_MM_SELFTEST
 static completion*filemap_write_entered;
@@ -82,8 +86,8 @@ int filemap_add_folio(struct address_space*m,uint64_t index,folio**out,
 #ifdef CONFIG_FULL_SELFTEST
 	if(m->test_fail_folio)return ENOMEM;
 #endif
-	/* Reclaim can recurse into the filesystem under invalidate_lock. */
-	folio*f=alloc_pages_flags(0,0);
+	/* Reclaim must not recurse into the filesystem under invalidate_lock. */
+	folio*f=mempolicy_alloc_page(NULL,0,false,FILEMAP_ALLOC);
 	if(!f)return ENOMEM;
 	int error=cgroup_memory_charge_page_with_limit(
 		f,CGROUP_MEMORY_FILE,limit
@@ -101,7 +105,8 @@ int filemap_add_folio(struct address_space*m,uint64_t index,folio**out,
 	f->mapping=m;
 	f->index=index;
 	f->folio_flags=1UL<<FOLIO_LOCKED;
-	error=xa_insert(&m->i_pages,index,f);
+	f->lru_list=LRU_NONE;
+	error=xa_insert_flags(&m->i_pages,index,f,FILEMAP_ALLOC);
 	if(error){
 		if(filemap_owner_ready(m))m->owner_put(m->private);
 		folio_put(f);
@@ -114,6 +119,7 @@ int filemap_add_folio(struct address_space*m,uint64_t index,folio**out,
 			f,filemap_drop_folio,m,filemap_owner_get,
 			filemap_owner_put,filemap_owner_put
 		);
+	folio_add_lru(f);
 	*out=f;
 	return 0;
 }
@@ -125,6 +131,7 @@ static int read_folio(struct address_space*m,uint64_t index,bool locked,folio**o
 	for(;;){
 		if(!filemap_get_folio(m,index,&f)){
 			if(!locked&&folio_test_uptodate(f)){
+				folio_mark_accessed(f);
 				*out=f;
 				return 0;
 			}
@@ -152,6 +159,7 @@ static int read_folio(struct address_space*m,uint64_t index,bool locked,folio**o
 		}
 		folio_mark_uptodate(f);
 	}
+	folio_mark_accessed(f);
 	if(!locked)folio_unlock(f);
 	*out=f;
 	return 0;
@@ -220,42 +228,53 @@ int filemap_read(struct address_space*m,struct file_ra_state*ra,uint64_t pos,
 	return 0;
 }
 
-void filemap_detach_folio(struct address_space*m,folio*f){
-	if(!m||!f||xa_erase_if(&m->i_pages,f->index,f)!=f)return;
-	filemap_nrpages_sub(&m->nrpages);
+bool filemap_remove_folio_locked(struct address_space*m,folio*f){
+	if(!m||!f||f->mapping!=m||xa_load_locked(&m->i_pages,f->index)!=f)
+		return false;
+	xa_erase_locked(&m->i_pages,f->index);
+	__atomic_sub_fetch(&m->nrpages,1,__ATOMIC_RELAXED);
 	f->mapping=NULL;
 	cgroup_memory_clear_file_reclaim(f);
-	folio_put(f);
+	return true;
+}
+
+bool filemap_detach_folio(struct address_space*m,folio*f){
+	uintn_t flags;
+	bool removed;
+	if(!m||!f)return false;
+	(void)folio_del_lru(f);
+	flags=spinlock_lock_irqsave(&m->i_pages.xa_lock);
+	removed=filemap_remove_folio_locked(m,f);
+	spinlock_unlock_irqrestore(&m->i_pages.xa_lock,flags);
+	if(removed)folio_put(f);
+	return removed;
+}
+
+static folio*find_get_folio(
+	struct address_space*m,uint64_t*index,uint64_t max
+){
+	uintn_t flags=spinlock_lock_irqsave(&m->i_pages.xa_lock);
+	folio*f=xa_find_locked(&m->i_pages,index,max,XA_PRESENT);
+	if(f&&!folio_try_get(f))f=NULL;
+	spinlock_unlock_irqrestore(&m->i_pages.xa_lock,flags);
+	return f;
 }
 
 void filemap_destroy(struct address_space*m){
 	/* Final fput may run under the VMA lock. The owner is already quiescent. */
 	uint64_t index=0;
 	folio*f;
-	while(xa_find(&m->i_pages,&index,UINT64_MAX,XA_PRESENT)){
-		uint64_t found=index;
-		if(filemap_get_folio(m,found,&f)){
-			if(found==UINT64_MAX)break;
-			index=found+1;
-			continue;
-		}
+	while((f=find_get_folio(m,&index,UINT64_MAX))){
 		filemap_detach_folio(m,f);
 		folio_put(f);
-		if(found==UINT64_MAX)break;
-		index=found+1;
 	}
 	m->size=0;
 }
 
 static int discard_range(struct address_space*m,uint64_t index,uint64_t last){
 	folio*f;
-	while(index<=last&&xa_find(&m->i_pages,&index,last,XA_PRESENT)){
+	while(index<=last&&(f=find_get_folio(m,&index,last))){
 		uint64_t found=index;
-		if(filemap_get_folio(m,found,&f)){
-			if(found==UINT64_MAX)break;
-			index=found+1;
-			continue;
-		}
 		int error;
 #ifdef CONFIG_FULL_SELFTEST
 		if(m->test_folio_lock_error){
@@ -268,10 +287,8 @@ static int discard_range(struct address_space*m,uint64_t index,uint64_t last){
 			folio_put(f);
 			return error;
 		}
-		page_ref_inc(f);
 		filemap_detach_folio(m,f);
 		folio_unlock(f);
-		folio_put(f);
 		folio_put(f);
 		if(found==UINT64_MAX)break;
 		index=found+1;

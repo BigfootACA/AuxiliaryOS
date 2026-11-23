@@ -3,7 +3,7 @@
 #define _FILEMAP_PRIVATE_H
 #include<kernel/mm/filemap.h>
 
-enum{FOLIO_LOCKED,FOLIO_UPTODATE};
+enum{FOLIO_LOCKED,FOLIO_UPTODATE,FOLIO_DIRTY,FOLIO_WRITEBACK,FOLIO_REFERENCED};
 
 static inline void folio_mark_uptodate(folio*f){
 	__atomic_fetch_or(&f->folio_flags,1UL<<FOLIO_UPTODATE,__ATOMIC_RELEASE);
@@ -13,6 +13,11 @@ static inline void folio_mark_uptodate(folio*f){
 extern int filemap_add_folio(struct address_space*m,uint64_t index,folio**out,
 	struct cgroup**limit);
 /* Caller owns the folio lock and a pin, or has exclusive mapping ownership. */
-extern void filemap_detach_folio(struct address_space*m,folio*f);
+extern bool filemap_detach_folio(struct address_space*m,folio*f);
+/* Removes only the index entry. Caller holds xa_lock and owns the cache pin. */
+extern bool filemap_remove_folio_locked(struct address_space*m,folio*f);
+extern void folio_add_lru(folio*f);
+extern bool folio_del_lru(folio*f);
+extern void folio_mark_accessed(folio*f);
 extern void filemap_readahead(struct address_space*m,struct file_ra_state*ra,uint64_t index,unsigned requested);
 #endif

@@ -177,7 +177,7 @@ static unsigned alloc_node_order(const mm_alloc_request_t*request,int*node_order
 	return count;
 }
 
-static page*alloc_pages_locked(const mm_alloc_request_t*request){
+static page*alloc_pages_locked(const mm_alloc_request_t*request,nodemask_t*wake){
 	int node_order[NUMA_MAX_NODES];
 	unsigned nodes=alloc_node_order(request,node_order);
 	unsigned cur,pass,passes=has_bit(request->flags,MM_ALLOC_MOVABLE)?2U:1U;
@@ -202,7 +202,10 @@ static page*alloc_pages_locked(const mm_alloc_request_t*request){
 				case MM_WMARK_HIGH:mark=zone->watermarks.high;break;
 				default:return NULL;
 			}
-			if(zone->free_pages<need||zone->free_pages-need<mark)continue;
+			if(zone->free_pages<need||zone->free_pages-need<mark){
+				if(wake)nodemask_set(wake,zone->nid);
+				continue;
+			}
 		}else if(zone->free_pages<need)continue;
 		/* Movable users prefer hotplug memory. Kernel allocations never use it. */
 		for(pass=first;pass<passes;pass++)
@@ -267,6 +270,8 @@ static page*alloc_pages_locked(const mm_alloc_request_t*request){
 	spinlock_unlock(&refcount_lock);
 	free_pages_count-=UL(1)<<request->order;
 	zone->free_pages-=UL(1)<<request->order;
+	if(wake&&!has_bit(request->flags,MM_ALLOC_RESERVE)&&zone->free_pages<=zone->watermarks.low)
+		nodemask_set(wake,zone->nid);
 	mm_inventory_write_end();
 	return p;
 }
@@ -373,9 +378,9 @@ static page*alloc_pages_request(mm_alloc_request_t*request){
 	page*p;
 	size_t free,target,need;
 	struct mm_page_watermarks wm;
-	nodemask_t memory;
+	nodemask_t memory,wake={};
 	uintn_t irq_flags;
-	bool unconstrained;
+	bool unconstrained,can_reclaim;
 	if(unlikely(request->order>=MAX_ORDER||
 		request->max_pfn<UL(1)<<request->order))EPRET(EINVAL);
 	need=UL(1)<<request->order;
@@ -384,34 +389,46 @@ static page*alloc_pages_request(mm_alloc_request_t*request){
 		nodemask_equal(&request->allowed,&memory);
 	/* Above low, allocation is the one-lock fast path. */
 	irq_flags=spinlock_lock_irqsave(&page_lock);
-	p=alloc_pages_locked(request);
+	p=alloc_pages_locked(request,&wake);
+	spinlock_unlock_irqrestore(&page_lock,irq_flags);
+	/* Movable faults also permit mm->lock to nest outside sched_lock. */
+	if(!nodemask_empty(&wake)&&(sched_can_block()||has_bit(request->flags,MM_ALLOC_MOVABLE)))
+		for(unsigned nid=0;nid<mm_zone_count;nid++)
+			if(nodemask_test(&wake,nid))wakeup_kswapd(&mm_zones[nid]);
+	if(likely(p))return p;
+	/* Let kswapd work while there is still headroom above min. */
+	request->level=MM_WMARK_MIN;
+	irq_flags=spinlock_lock_irqsave(&page_lock);
+	p=alloc_pages_locked(request,NULL);
 	spinlock_unlock_irqrestore(&page_lock,irq_flags);
 	if(likely(p))return p;
-	if(MM_ALLOC_RECLAIM_RETRIES&&has_bit(request->flags,MM_ALLOC_RECLAIM)){
+	can_reclaim=sched_can_block()&&!task_current()->memalloc;
+	if(can_reclaim&&(request->flags&(MM_ALLOC_RECLAIM|MM_ALLOC_OOM))){
 		mm_page_watermarks_get(&wm);
 		free=mm_page_free_count();
 		target=free<wm.high+need?wm.high+need-free:need;
-		mm_direct_reclaim(target,request->flags);
+		mm_direct_reclaim_nodes(target,request->flags,&request->allowed,request->preferred_nid);
+		irq_flags=spinlock_lock_irqsave(&page_lock);
+		p=alloc_pages_locked(request,NULL);
+		spinlock_unlock_irqrestore(&page_lock,irq_flags);
+		if(p)return p;
 	}
-	/* Reclaim was attempted once; preserve only the hard minimum now. */
-	request->level=MM_WMARK_MIN;
-	irq_flags=spinlock_lock_irqsave(&page_lock);
-	p=alloc_pages_locked(request);
-	spinlock_unlock_irqrestore(&page_lock,irq_flags);
-	if(likely(p))return p;
 	/* The existing compactor cannot preserve node and physical constraints. */
-	if(request->order>0&&unconstrained&&has_bit(request->flags,MM_ALLOC_RECLAIM)){
+	if(can_reclaim&&request->order>0&&unconstrained&&
+		has_bit(request->flags,MM_ALLOC_RECLAIM)&&
+		!(request->flags&(MM_ALLOC_NORETRY|MM_ALLOC_NOFS|MM_ALLOC_NOIO))){
 		p=mm_compact_alloc(request->order,request->flags);
 		if(p)return p;
 	}
 	/* Only memory pressure warrants a victim; fragmentation does not. */
 	free=mm_page_free_count();
 	mm_page_watermarks_get(&wm);
-	if(MM_ALLOC_OOM_RETRIES&&has_bit(request->flags,MM_ALLOC_OOM)&&
+	if(can_reclaim&&has_bit(request->flags,MM_ALLOC_OOM)&&
+		!(request->flags&(MM_ALLOC_NORETRY|MM_ALLOC_NOFS|MM_ALLOC_NOIO))&&
 		(free<need||(!has_bit(request->flags,MM_ALLOC_RESERVE)&&free-need<wm.low))){
 		if(!oom_handle_allocation(request->order,request->flags))goto no_oom_retry;
 		irq_flags=spinlock_lock_irqsave(&page_lock);
-		p=alloc_pages_locked(request);
+		p=alloc_pages_locked(request,NULL);
 		spinlock_unlock_irqrestore(&page_lock,irq_flags);
 		if(likely(p))return p;
 	}
@@ -440,8 +457,8 @@ page*alloc_pages_node(int nid,unsigned order,uint32_t flags){
 	return alloc_pages_request(&request);
 }
 
-page*alloc_pages_policy(
-	unsigned order,uint32_t flags,const nodemask_t*allowed,bool strict
+page*alloc_pages_policy_node(
+	int nid,unsigned order,uint32_t flags,const nodemask_t*allowed
 ){
 	mm_alloc_request_t request;
 	nodemask_t memory;
@@ -450,8 +467,15 @@ page*alloc_pages_policy(
 	numa_memory_mask(&memory);
 	nodemask_and(&request.allowed,allowed,&memory);
 	if(nodemask_empty(&request.allowed))EPRET(ENOMEM);
-	request.strict=strict;
+	if(nid!=NUMA_NO_NODE)request.preferred_nid=nid;
 	return alloc_pages_request(&request);
+}
+
+page*alloc_pages_policy(
+	unsigned order,uint32_t flags,const nodemask_t*allowed,bool strict
+){
+	(void)strict;
+	return alloc_pages_policy_node(NUMA_NO_NODE,order,flags,allowed);
 }
 
 page*alloc_pages_flags(unsigned order,uint32_t flags){

@@ -41,6 +41,7 @@
 #include<kernel/task/task-api.h>
 #include<kernel/time/timer.h>
 #include<kernel/mm/oom.h>
+#include<kernel/task/cgroup.h>
 #include"page-allocator-private.h"
 
 page*mem_map=NULL;
@@ -89,7 +90,7 @@ REGISTER_EARLY_CMDLINE(min_free_pages){
 #define MM_RECLAIM_PASSES 2
 static list*shrinkers=NULL;
 static spinlock shrinker_lock=spinlock_initiator;
-static spinlock reclaim_lock=spinlock_initiator;
+static bool reclaiming_shrinkers;
 
 /*
  * Guards page->refcount only.
@@ -278,14 +279,11 @@ void mm_shrinker_unregister(mm_shrinker*s){
 	spinlock_unlock(&shrinker_lock);
 }
 
-size_t mm_direct_reclaim(size_t target,uint32_t alloc_flags){
+static size_t shrink_registered(size_t target){
 	mm_shrinker*snap[MM_SHRINKER_SNAPSHOT_MAX];
 	size_t i,n=0,pass,before,after,goal,available;
 	list*l;
-	(void)alloc_flags;
-	if(unlikely(target==0))return 0;
-	/* A shrinker allocation may fail, but it must not recursively reclaim. */
-	if(spinlock_trylock(&reclaim_lock)!=0)return 0;
+	if(__atomic_exchange_n(&reclaiming_shrinkers,true,__ATOMIC_ACQUIRE))return 0;
 	spinlock_lock(&shrinker_lock);
 	if((l=list_first(shrinkers)))do{
 		container_val(s,l,mm_shrinker,node);
@@ -306,8 +304,32 @@ size_t mm_direct_reclaim(size_t target,uint32_t alloc_flags){
 	}
 	done:
 	after=mm_page_free_count();
-	spinlock_unlock(&reclaim_lock);
+	__atomic_store_n(&reclaiming_shrinkers,false,__ATOMIC_RELEASE);
 	return after>before?after-before:0;
+}
+
+size_t mm_direct_reclaim_nodes(size_t target,uint32_t flags,const nodemask_t*allowed,int preferred){
+	task*t=task_current();
+	size_t reclaimed=0;
+	if(!target||!t||t->memalloc||!sched_can_block())return 0;
+	t->memalloc=true;
+	mm_zone*local=mm_zone_for_nid(preferred);
+	if(local&&nodemask_test(allowed,preferred))
+		reclaimed=shrink_node(local,target,false);
+	for(unsigned nid=0;nid<mm_zone_count&&reclaimed<target;nid++)
+		if((int)nid!=preferred&&nodemask_test(allowed,nid))
+			reclaimed+=shrink_node(&mm_zones[nid],target-reclaimed,false);
+	if(reclaimed<target&&!(flags&(MM_ALLOC_NOFS|MM_ALLOC_NOIO)))
+		reclaimed+=shrink_registered(target-reclaimed);
+	t->memalloc=false;
+	return reclaimed;
+}
+
+size_t mm_direct_reclaim(size_t target,uint32_t alloc_flags){
+	nodemask_t allowed,mems;
+	numa_memory_mask(&allowed);
+	if(!cgroup_task_mems_allowed(task_current(),&mems))nodemask_and(&allowed,&allowed,&mems);
+	return mm_direct_reclaim_nodes(target,alloc_flags,&allowed,NUMA_NO_NODE);
 }
 
 /*
@@ -332,6 +354,7 @@ void mm_page_init(void){
 		mm_zones[nid].start_pfn=UINTN_MAX;
 		mm_zones[nid].end_pfn=0;
 		spinlock_init(&mm_zones[nid].lock);
+		spinlock_init(&mm_zones[nid].file_lru.lock);
 	}
 	log_debug(
 		"page metadata covers pfn 0x%"FMT_HN" - 0x%"FMT_HN" (%"FMT_S" bytes, saved %"FMT_HN" bytes, %u zones)",

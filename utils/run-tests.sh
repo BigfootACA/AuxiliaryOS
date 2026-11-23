@@ -181,7 +181,7 @@ VALID_GROUPS="$VALID_GROUPS watch-ambient-shell userdata fscrypt"
 VALID_GROUPS="$VALID_GROUPS desktop-idle desktop-app-scope"
 VALID_GROUPS="$VALID_GROUPS adb-tcp"
 VALID_GROUPS="$VALID_GROUPS userdata-key"
-VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fat fat-write-crash fd exec mm"
+VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fat fat-write-crash fd exec mm file-reclaim file-reclaim-numa"
 VALID_GROUPS="$VALID_GROUPS libinstall"
 VALID_GROUPS="$VALID_GROUPS of-api uefi uefi-fdt-loader all-smp1 memtest initrd irq logger drivers user zram"
 VALID_GROUPS="$VALID_GROUPS riscv-task-irq smccc irq-action-race qcom-scm-dload"
@@ -5444,6 +5444,15 @@ if group_selected maxcpus;then
 		FAILURES=$((FAILURES+1))
 	fi
 fi
+
+run_case "file-reclaim" 2 no "loglevel=6 driver_selftest=file-reclaim kernel_only_test"
+expect_in "file-reclaim" "$LOGDIR/file-reclaim.log" \
+	'file reclaim self test done: [1-9][0-9]* passed, 0 failed' \
+	"file cache survives memory pressure without OOM"
+run_case "file-reclaim-numa" 2 no "loglevel=6 driver_selftest=file-reclaim-numa kernel_only_test"
+expect_in "file-reclaim-numa" "$LOGDIR/file-reclaim-numa.log" \
+	'file reclaim NUMA self test done: 1 passed, 0 failed' \
+	"background file reclaim stays on the pressured node"
 
 # ---------------------------------------------------------------- summary
 for selection in "${GROUP_SELECTIONS[@]}";do
