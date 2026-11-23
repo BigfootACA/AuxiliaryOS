@@ -70,7 +70,7 @@ for slot in ("a", "b"):
     target = call("partmgr.open", path)
     call("partmgr.gpt.create", target, "10000000-0000-0000-0000-000000000001")
     call("partmgr.gpt.alignment", target, 4096)
-    call("partmgr.gpt.new", target, 0, {"first_lba": 64, "last_lba": 127, "name": "boot_" + slot,
+    call("partmgr.gpt.new", target, 0, {"first_lba": 64, "last_lba": 127, "name": "boot_" + slot + " ",
         "type_guid": "0fc63daf-8483-4772-8e79-3d69d8477de4",
         "unique_guid": "10000000-0000-0000-0000-000000000003"})
     fails(lambda: call("partmgr.commit", target))

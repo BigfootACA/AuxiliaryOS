@@ -130,6 +130,10 @@ static void policy_test(void){
 	strcpy(entry.name,"boot_b");
 	check(!gpt_set_entry(table,0,&entry)&&partmgr_manager_check(manager,NULL)==EPERM,
 		"an install target requires a verified allowlist");
+	strcpy(entry.name,"boot_b ");
+	check(!gpt_set_entry(table,0,&entry)&&!partmgr_manager_check(manager,&auth),
+		"trim GPT label padding before checking a verified inactive target");
+	strcpy(entry.name,"boot_b");
 	install_protected_partition_guid_parse("20117f86-e985-4357-b9ee-374bc1d8487d",entry.type);
 	check(!gpt_set_entry(table,0,&entry)&&!partmgr_manager_check(manager,&auth),
 		"authorize the allowlisted inactive slot");
@@ -158,7 +162,7 @@ static void unauthorized_commit_test(void){
 	const char*disk="11223344-5566-7788-99aa-bbccddeeff00";
 	const char*type="0fc63daf-8483-4772-8e79-3d69d8477de4";
 	const char*unique="00112233-4455-6677-8899-aabbccddeeff";
-	const char*targets[]={"boot_a","boot_b"};
+	const char*targets[]={"boot_a ","boot_b "};
 	static uint8_t before[512],after[512];
 	static const uint8_t disk_guid[16]={1};
 	struct partmgr_manager*manager=NULL;
