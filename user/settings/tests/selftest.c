@@ -235,6 +235,21 @@ static int32_t mock_blocks(int bus,ipcbus_call*call,const ipcbus_message*msg,voi
 	return rc<0?-errno:0;
 }
 static int32_t mock_wifi_results(int,ipcbus_call*,const ipcbus_message*,void*);
+static int32_t mock_firmware(int bus,ipcbus_call*call,const ipcbus_message*msg,void*ctx){
+	ipcbus_result res={0};
+	ipcbus_writer w;
+	(void)msg;(void)ctx;
+	if(ipcbus_read_property(bus,"/kernel/firmware/smbios","Info",&res)<0)return -errno;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"source");ipcbus_write_view(&w,ipcbus_view_get(res.value,"source"));
+	ipcbus_write_key(&w,"size");ipcbus_write_view(&w,ipcbus_view_get(res.value,"size_bytes"));
+	ipcbus_write_map_end(&w);
+	int e=w.error?:ipcbus_reply_writer(call,0,&w)<0?errno:0;
+	ipcbus_writer_fini(&w);
+	ipcbus_result_release(bus,&res);
+	return -e;
+}
 static int32_t mock_wifi_connect(int,ipcbus_call*,const ipcbus_message*,void*);
 static int32_t mock_wifi_disconnect(int,ipcbus_call*,const ipcbus_message*,void*);
 static int32_t mock_log_clear(int,ipcbus_call*,const ipcbus_message*,void*);
@@ -732,7 +747,8 @@ static int mock_owner_run(int command,int acknowledgement){
 	if((bus=ipcbus_create())<0)goto done;
 	if(ipcbus_create_method(bus,SETTINGS_POWER_ROOT,"Policies",mock_policies,NULL)<0||
 	   ipcbus_create_method(bus,SETTINGS_POWER_ROOT,"Devfreq",mock_policies,(void*)1)<0||
-	   ipcbus_create_method(bus,SETTINGS_DEVICE_ROOT,"Blocks",mock_blocks,NULL)<0)goto done;
+	   ipcbus_create_method(bus,SETTINGS_DEVICE_ROOT,"Blocks",mock_blocks,NULL)<0||
+	   ipcbus_create_method(bus,SETTINGS_DEVICE_ROOT,"Firmware",mock_firmware,NULL)<0)goto done;
 	if(mock_notification_publish(bus)<0&&errno!=EEXIST)goto done;
 	for(size_t index=0;index<sizeof(methods)/sizeof(methods[0]);index++){
 		methods[index] = index == 2 ? ipcbus_create_method_ex(
@@ -1366,6 +1382,11 @@ static void test_smbios_service(void){
 	static const char path[]="/smbios-test.dtb";
 	settings_smbios*info;
 	char initial[64]="",loaded[64]="",cleared[64]="";
+	if(!mock_owner_start()){
+		check(false,"start the firmware summary owner");
+		mock_owner_stop();
+		return;
+	}
 	settings_services_init();
 	settings_services_refresh_smbios();
 	info=&settings_services_state()->smbios;
@@ -1383,6 +1404,7 @@ static void test_smbios_service(void){
 	check(info->present&&info->valid&&!strcmp(cleared,initial),
 		"an external firmware Clear refreshes the page back to the baseline");
 	settings_services_destroy();
+	mock_owner_stop();
 }
 
 static int test_fd_count(void){
@@ -2265,7 +2287,7 @@ static void test_window(void){
 	check(press_prefix(window,"Home network")&&
 		window_fake_accessibility_find(&window_mock,"8 to 63 characters or 64 hex digits",
 			WINDOW_ACCESSIBILITY_ROLE_TEXT_FIELD)&&
-		window_fake_accessibility_find(&window_mock,"Join",WINDOW_ACCESSIBILITY_ROLE_BUTTON),
+		window_fake_accessibility_find(&window_mock,"Connect",WINDOW_ACCESSIBILITY_ROLE_BUTTON),
 		"a secured network opens the passphrase page");
 	{
 		lv_obj_t*password=find_password_textarea(aux_lv_window_screen(window));

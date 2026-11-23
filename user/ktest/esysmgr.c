@@ -180,6 +180,31 @@ static void test_usb_service(void){
 	check(ran&&!(WEXITSTATUS(status)&4),"ordinary USB client cannot select a non-ADB composition");
 }
 
+static void test_firmware_summary(void){
+	ipcbus_result res={0};
+	int status;
+	pid_t child=fork();
+	if(!child){
+		if(setgroups(0,NULL)||setresgid(1000,1000,1000)||setresuid(1000,1000,1000))_exit(1);
+		int client=ipcbus_create();
+		if(client<0)_exit(1);
+		int rc=ipcbus_call_method(client,"/kernel/firmware/smbios","Show",NULL,&res);
+		bool denied=(rc<0?errno:-res.status)==EACCES;
+		ipcbus_result_release(client,&res);
+		rc=ipcbus_call_method(client,"/system/device","Firmware",NULL,&res);
+		int64_t bytes=0;
+		const char*source=ipcbus_view_string(ipcbus_view_get(res.value,"source"),NULL);
+		bool summary=!rc&&!res.status&&source&&*source&&
+			ipcbus_view_int(ipcbus_view_get(res.value,"size"),&bytes)&&bytes>0&&
+			!ipcbus_view_get(res.value,"serial").at&&!ipcbus_view_get(res.value,"table").at;
+		ipcbus_result_release(client,&res);
+		ipcbus_destroy(client);
+		_exit(denied&&summary?0:1);
+	}
+	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status),
+		"ordinary firmware clients receive only the deviced summary");
+}
+
 static bool battery_capacity(int client,int64_t expected){
 	ipcbus_result res={0};
 	bool match=false;
@@ -3205,6 +3230,7 @@ void test_esysmgr(void){
 	test_roles();
 	test_delegated_broker();
 	test_device_service();
+	test_firmware_summary();
 	test_usb_service();
 	test_power_service();
 	test_links();

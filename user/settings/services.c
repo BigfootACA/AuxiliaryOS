@@ -909,8 +909,7 @@ void settings_services_refresh_smbios(void){
 		next.present=true;
 		copy_view_string(ipcbus_view_get(result.value,"source"),next.source,
 			sizeof(next.source));
-		(void)ipcbus_view_int(ipcbus_view_get(result.value,"size"),&reported);
-		next.valid=reported>=0;
+		next.valid=ipcbus_view_int(ipcbus_view_get(result.value,"size"),&reported)&&reported>=0;
 		next.table_size=reported>0?(size_t)reported:0;
 #define FIELD(key) copy_view_string(ipcbus_view_get(result.value,#key),next.key,sizeof(next.key))
 		FIELD(bios_vendor);FIELD(bios_version);FIELD(system_vendor);FIELD(product);
