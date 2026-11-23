@@ -127,21 +127,39 @@ static bool mapped_test(void){
 	uintn_t base=0x3c100000;
 	bool ok=false;
 	filemap_init(&m,&ops,PAGE_SIZE);
-	if(!read_page(&m,0))goto out;
+	if(!read_page(&m,0)){
+		log_error("FAIL: populate a folio for shared mapping reclaim");
+		goto out;
+	}
 	backing=file_new();
 	mm=mm_new();
-	if(!backing||!mm)goto out;
+	if(!backing||!mm){
+		log_error("FAIL: create shared mapping fixture objects");
+		goto out;
+	}
 	backing->f_mapping=&m;
 	backing->ops=&map_ref_ops;
 	backing->flags=FILE_READ;
-	if(mm_map_area(mm,base,PAGE_SIZE,VM_READ,VM_SHARED,backing,0)!=0)goto out;
-	if(mm_fault_in_user(mm,base,false)!=0||
-		filemap_get_folio(&m,0,&f))goto out;
+	if(mm_map_area(mm,base,PAGE_SIZE,VM_READ,VM_SHARED,backing,0)!=0){
+		log_error("FAIL: reserve shared mapping fixture");
+		goto out;
+	}
+	if(mm_fault_in_user(mm,base,false)!=0){
+		log_error("FAIL: populate shared mapping fixture");
+		goto out;
+	}
+	if(filemap_get_folio(&m,0,&f)){
+		log_error("FAIL: retain mapped file folio");
+		goto out;
+	}
 	bool mapped=page_user_mapping_count(f)>0;
 	(void)mm_direct_reclaim(mm_page_total_count(),MM_ALLOC_RECLAIM);
 	bool retained=resident(&m,0)&&page_user_mapping_count(f)>0;
 	if(!mapped||!retained)log_error("FAIL: reclaim evicts a shared mapped file folio");
-	if(mm_unmap_area(mm,base,PAGE_SIZE)!=0)goto out;
+	if(mm_unmap_area(mm,base,PAGE_SIZE)!=0){
+		log_error("FAIL: unmap shared mapping fixture");
+		goto out;
+	}
 	bool unmapped=page_user_mapping_count(f)==0;
 	(void)mm_direct_reclaim(mm_page_total_count(),MM_ALLOC_RECLAIM);
 	bool evicted=!resident(&m,0);
