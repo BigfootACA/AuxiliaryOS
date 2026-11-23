@@ -294,6 +294,20 @@ static void memory_attributes_tests(efi_domain*domain,efi_domain*other){
 		check(attributes_separate(domain),"growing the table does not add a self-referential runtime descriptor");
 		mutex_unlock(&domain->lock);
 	}
+	uintn_t attributes=domain->memory_attributes_table,view=domain->configuration_view;
+	bool reused=true;
+	for(unsigned index=0;index<4;index++){
+		uintn_t temporary=0;
+		if(efi_domain_allocate_owned(domain,efi_rs_data,1,VM_READ|VM_WRITE,&temporary)!=EFI_SUCCESS){
+			reused=false;
+			break;
+		}
+		if(efi_configuration_refresh_memory_attributes(domain)!=EFI_SUCCESS||
+			efi_domain_free_owned(domain,temporary,1)!=EFI_SUCCESS||
+			efi_configuration_refresh_memory_attributes(domain)!=EFI_SUCCESS)reused=false;
+	}
+	check(reused&&domain->memory_attributes_table==attributes&&domain->configuration_view==view,
+		"reuse memory attributes and configuration table pages across map generations");
 done:
 	if(growth)efi_domain_free_owned(domain,growth,160);
 	if(boot)efi_domain_free_owned(domain,boot,160);

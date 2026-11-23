@@ -244,18 +244,28 @@ static int configuration_exhaustion_test(efi_domain *domain)
 		if (status == EFI_OUT_OF_RESOURCES) {
 			if (attempt && config_address(domain, &guids[0]) == expected[0] &&
 			    config_address(domain, &guids[1]) == expected[1] &&
-			    !memcmp(&before, &tables->system, sizeof(before)) &&
-			    efi_configuration_install(domain, &guids[0], page + 96) ==
-				    EFI_OUT_OF_RESOURCES &&
-			    config_address(domain, &guids[0]) == expected[0] &&
-			    config_address(domain, &guids[1]) == expected[1] &&
-			    !memcmp(&before, &tables->system, sizeof(before)))
-				result = 0;
-			if (!result && (efi_configuration_install(domain, &guids[0], 0) != EFI_SUCCESS ||
-			    config_address(domain, &guids[0]) ||
-			    config_address(domain, &guids[1]) != expected[1])) {
-				log_error("FAIL: exhausted configuration view budget prevents removal");
-				result = EIO;
+			    !memcmp(&before, &tables->system, sizeof(before))) {
+				uintn_t view = domain->configuration_view;
+				size_t view_count = domain->configuration_view_count;
+				if (efi_configuration_install(domain, &guids[0], page + 96) == EFI_SUCCESS &&
+				    config_address(domain, &guids[0]) == page + 96 &&
+				    config_address(domain, &guids[1]) == expected[1] &&
+				    domain->configuration_view == view &&
+				    domain->configuration_view_count == view_count &&
+				    !memcmp(&before, &tables->system, sizeof(before))) {
+					if (efi_configuration_install(domain, &guids[0], 0) != EFI_SUCCESS ||
+					    config_address(domain, &guids[0]) ||
+					    config_address(domain, &guids[1]) != expected[1] ||
+					    domain->configuration_view != view ||
+					    domain->configuration_view_count != view_count) {
+						log_error("FAIL: single table removal reallocates its configuration view");
+						result = EIO;
+					}else {
+						result = 0;
+					}
+				}else {
+					log_error("FAIL: InstallConfigurationTable is blocked by the SMBIOS view budget");
+				}
 			}
 			break;
 		}

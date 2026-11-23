@@ -268,19 +268,24 @@ static int dt_fixup_selftest(void){
 		result=EIO;
 		goto out;
 	}
-	efi_status full=EFI_SUCCESS;
-	for(size_t attempt=0;attempt<128&&full==EFI_SUCCESS;attempt++)
-		full=efi_configuration_install(domain,&gFdtTableGuid,table_page);
-	if(full!=EFI_OUT_OF_RESOURCES){
-		log_error("FAIL: cannot exhaust configuration table views");
+	uintn_t view=domain->configuration_view;
+	size_t view_count=domain->configuration_view_count;
+	bool updated=true;
+	for(size_t attempt=0;attempt<128;attempt++){
+		if(efi_configuration_install(domain,&gFdtTableGuid,table_page)!=EFI_SUCCESS){
+			updated=false;
+			break;
+		}
+	}
+	if(!updated||domain->configuration_view!=view||domain->configuration_view_count!=view_count){
+		log_error("FAIL: repeated DT table replacement reallocates its configuration view");
 		result=EIO;
 		goto out;
 	}
 	args[3]=EFI_DT_RESERVE_MEMORY|EFI_DT_INSTALL_TABLE;
-	if(efi_provider_invoke(domain,EFI_PROVIDER_DT_FIXUP,0,args)!=EFI_OUT_OF_RESOURCES||
-		!page_has_type(domain,atomic_page,efi_bs_data)||
-		efi_domain_free_pages(domain,atomic_page,1)!=EFI_SUCCESS){
-		log_error("FAIL: failed DT table installation leaves memory reserved");
+	if(efi_provider_invoke(domain,EFI_PROVIDER_DT_FIXUP,0,args)!=EFI_SUCCESS||
+		!reserved_page(domain,atomic_page)){
+		log_error("FAIL: DT table installation does not reserve memory after replacements");
 		result=EIO;
 		goto out;
 	}
