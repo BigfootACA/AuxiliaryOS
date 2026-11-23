@@ -31,6 +31,7 @@ target-user-nettools += $(O)/user/nettools/shared/time.c.o
 target-user-nettools += $(O)/user/nettools/shared/values.c.o
 target-user-nettools += $(O)/user/nettools/shared/snapshot.c.o
 target-user-nettools += $(O)/user/nettools/shared/atomic-file.c.o
+target-user-nettools += $(O)/user/nettools/shared/http.c.o
 target-user-nettools += $(O)/user/nettools/netd/main.c.o
 target-user-nettools += $(O)/user/nettools/netd/bus.c.o
 target-user-nettools += $(O)/user/nettools/netd/config.c.o
