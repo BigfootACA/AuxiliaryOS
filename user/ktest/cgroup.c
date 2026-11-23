@@ -33,6 +33,10 @@ extern char**environ;
 extern void test_cgroup_fd_access(const char*procs,const char*threads,
 	const char*parent,const char*rmdir_name,const char*mkdir_name,
 	const char*chmod_name,const char*chown_name);
+extern void test_cgroup_fd_dot_access(const char*parent,const char*child,
+	const char*procs);
+extern void test_cgroup_signal_access(const char*procs,const char*threads,
+	const char*signal,pid_t target);
 #define check ktest_check
 
 #define CG "/sys/fs/cgroup"
@@ -1271,9 +1275,12 @@ void test_cgroup(void){
 	char buf[512];
 	char fd_procs[256],fd_threads[256],fd_parent[256];
 	char fd_rmdir[256],fd_mkdir[256],fd_chmod[256],fd_chown[256];
+	char fd_dot_child[256];
+	char signal_target[256];
+	char signal_procs[256],signal_threads[256],signal_file[256];
 	struct pollfd p;
 	int fds[2],status,events;
-	pid_t child,stray;
+	pid_t child,stray,signal_child;
 	char c;
 	printf("ktest: cgroup\n");
 	// the root group under a bare init, its unit's group under esysmgr
@@ -1298,6 +1305,39 @@ void test_cgroup(void){
 		"prepare writable cgroup descriptor transfer targets");
 	test_cgroup_fd_access(fd_procs,fd_threads,fd_parent,"fd-transfer-rmdir",
 		"fd-transfer-mkdir",fd_chmod,fd_chown);
+	snprintf(fd_dot_child,sizeof(fd_dot_child),"%s/fd-dot-child",GROUP);
+	rmdir(fd_dot_child);
+	check(mkdir(fd_dot_child,0755)==0,"prepare cgroup dot lookup target");
+	test_cgroup_fd_dot_access(fd_parent,"fd-dot-child",fd_procs);
+	check(rmdir(fd_dot_child)==0,"remove cgroup dot lookup target");
+	snprintf(signal_target,sizeof(signal_target),"%s/signal-target",GROUP);
+	snprintf(signal_procs,sizeof(signal_procs),"%s/cgroup.procs",signal_target);
+	snprintf(signal_threads,sizeof(signal_threads),"%s/cgroup.threads",signal_target);
+	snprintf(signal_file,sizeof(signal_file),"%s/cgroup.signal",signal_target);
+	rmdir(signal_target);
+	check(mkdir(signal_target,0755)==0,
+		"prepare delegated signal cgroups");
+	check(chown(GROUP,1000,1000)==0&&chmod(GROUP,0775)==0&&
+		chown(signal_target,1000,1000)==0&&chmod(signal_target,0775)==0,
+		"delegate signal cgroup ownership");
+	check(chown(signal_procs,1000,1000)==0&&chmod(signal_procs,0666)==0&&
+		chown(signal_threads,1000,1000)==0&&chmod(signal_threads,0666)==0&&
+		chown(signal_file,1000,1000)==0&&chmod(signal_file,0666)==0,
+		"delegate signal control files");
+	signal_child=fork();
+	if(!signal_child)for(;;)pause();
+	char signal_pid[32];
+	snprintf(signal_pid,sizeof(signal_pid),"%d",(int)signal_child);
+	check(signal_child>0&&write_file(signal_procs,signal_pid)==0,
+		"place a root task in the delegated signal cgroup");
+	test_cgroup_signal_access(signal_procs,signal_threads,signal_file,signal_child);
+	if(signal_child>0){
+		(void)kill(signal_child,SIGKILL);
+		(void)waitpid(signal_child,&status,0);
+	}
+	check(chown(GROUP,0,0)==0&&chmod(GROUP,0755)==0&&
+		rmdir(signal_target)==0,
+		"remove delegated signal cgroups");
 	check(chmod(fd_procs,0644)==0&&chmod(fd_threads,0644)==0,
 		"restore cgroup descriptor transfer modes");
 	int cleanup_rmdir=rmdir(fd_rmdir),errno_rmdir=errno;
