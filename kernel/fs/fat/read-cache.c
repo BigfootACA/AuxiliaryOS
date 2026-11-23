@@ -4,34 +4,10 @@
 
 #define FAT_READ_BATCH_BYTES (128U*1024U)
 
-/* The mount lock serializes the immutable table window and inode cursors.
- * No cached entry can outlive a media incarnation or serve a writable mount. */
 static int read_next(fat_super*sb,uint32_t cluster,uint32_t*next){
-	uint64_t table_size=(uint64_t)sb->sectors_per_fat*sb->bytes_per_sector;
-	uint64_t base=((uint64_t)sb->first_fat_sector+(uint64_t)sb->active_fat*sb->sectors_per_fat)*sb->bytes_per_sector;
-	uint64_t offset=sb->kind==FAT_KIND_12?cluster+cluster/2:(uint64_t)cluster*(sb->kind==FAT_KIND_16?2:4);
-	size_t length=sb->kind==FAT_KIND_32?4:2,done=0;
-	uint8_t entry[4];
-	int r=fat_check_media(sb);
+	if(!fat_cluster_valid(sb,cluster))return EIO;
+	int r=fat_entry_get(sb,cluster,next);
 	if(r)return r;
-	if(!fat_cluster_valid(sb,cluster)||offset>table_size||length>table_size-offset)return EIO;
-	while(done<length){
-		if(!sb->read_table_valid||offset<sb->read_table_offset||offset-sb->read_table_offset>=sb->read_table_valid){
-			sb->read_table_offset=offset/sizeof(sb->read_table)*sizeof(sb->read_table);
-			sb->read_table_valid=0;
-			size_t bytes=MIN(sizeof(sb->read_table),table_size-sb->read_table_offset);
-			if((r=fat_raw_read(sb,base+sb->read_table_offset,sb->read_table,bytes)))return r;
-			sb->read_table_valid=bytes;
-		}
-		size_t inside=offset-sb->read_table_offset,bytes=MIN(length-done,sb->read_table_valid-inside);
-		memcpy(entry+done,sb->read_table+inside,bytes);
-		offset+=bytes,done+=bytes;
-	}
-	if(sb->kind==FAT_KIND_12){
-		uint32_t value=fat_get_le16(entry);
-		*next=cluster&1?value>>4:value&0x0fff;
-	}else if(sb->kind==FAT_KIND_16)*next=fat_get_le16(entry);
-	else *next=fat_get_le32(entry)&0x0fffffff;
 	if(fat_value_eoc(sb,*next)||fat_value_bad(sb,*next)||fat_value_reserved(sb,*next)||!fat_cluster_valid(sb,*next))return EIO;
 	return 0;
 }

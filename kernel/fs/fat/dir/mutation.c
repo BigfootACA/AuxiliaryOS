@@ -9,12 +9,12 @@ static int init_dot_entries(fat_node*parent,uint32_t cluster){
 	memset(raw,' ',11),raw[0]='.',raw[11]=FAT_ATTR_DIRECTORY;
 	fat_put_le16(raw+20,(uint16_t)(cluster>>16));
 	fat_put_le16(raw+26,(uint16_t)cluster);
-	if(unlikely((r=fat_raw_write(parent->sb,off,raw,sizeof(raw)))!=0))RET(r);
+	if(unlikely((r=fat_meta_write(parent->sb,off,raw,sizeof(raw)))!=0))RET(r);
 	memzero(raw,sizeof(raw));
 	memset(raw,' ',11),raw[0]='.',raw[1]='.',raw[11]=FAT_ATTR_DIRECTORY;
 	fat_put_le16(raw+20,(uint16_t)(up>>16));
 	fat_put_le16(raw+26,(uint16_t)up);
-	return fat_raw_write(parent->sb,off+32,raw,sizeof(raw));
+	return fat_meta_write(parent->sb,off+32,raw,sizeof(raw));
 }
 
 int fat_dir_create(fat_node*dir,const char*name,bool directory,fat_dirent*out){

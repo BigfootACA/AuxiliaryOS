@@ -408,6 +408,7 @@ int fat_file_truncate(file*fo,uint64_t requested){
 		node->size=old_size,node->start=old_start,sb->read_only=true;
 		goto out;
 	}
+	if((r=fat_flush_media(sb)))goto out;
 	if(!size)r=fat_chain_free(sb,old_start);
 	else r=fat_chain_resize(node,(uint32_t)(((uint64_t)size+bytes-1)/bytes));
 	if(unlikely(r))sb->read_only=true;

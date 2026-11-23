@@ -145,6 +145,7 @@ int fat_set_label(filesystem*fs,const char*label){
 	}
 	if(primary&&(r=fat_raw_write(sb,0,boot,sizeof(boot))))goto rollback;
 	if(secondary&&(r=fat_raw_write(sb,(uint64_t)backup_sector*sb->bytes_per_sector,backup,sizeof(backup))))goto rollback;
+	if((r=fat_flush_media(sb)))goto rollback;
 	r=0;
 	goto out;
 rollback:
@@ -153,6 +154,7 @@ rollback:
 	if(primary)fat_raw_write_recovery(sb,0,old_boot,sizeof(old_boot));
 	if(secondary)fat_raw_write_recovery(sb,(uint64_t)backup_sector*sb->bytes_per_sector,old_backup,sizeof(old_backup));
 	sb->recovery_depth--;
+	fat_flush_media(sb);
 	sb->read_only=true;
 out:
 	mutex_unlock(&sb->lock);

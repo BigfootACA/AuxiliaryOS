@@ -94,6 +94,7 @@ static __attribute__((noinline)) void read_suite(fat_kind kind,unsigned sectors_
 	}
 	node->start=first,node->size=READ_TEST_CLUSTERS*cluster_bytes;
 	if(!r)r=fat_dir_update(node);
+	if(!r)r=fat_flush_media(sb);
 	if(!check(!r,"prepare a fragmented chain crossing FAT table-window boundaries"))goto out;
 	sb->read_only=true;
 	fixture->super=sb;
@@ -132,14 +133,18 @@ static __attribute__((noinline)) void read_suite(fat_kind kind,unsigned sectors_
 	fixture->fail_data=false;
 	fo->pos=(off_t)cluster_bytes;
 	node->read_cluster=0;
-	sb->read_table_valid=0;
+	size_t entry=kind==FAT_KIND_12?first+first/2:first*(kind==FAT_KIND_16?2:4);
+	sector_t at=sb->first_fat_sector+entry/BLOCK_SECTOR_SIZE;
+	r=blk_read(sb->disk,at,sector,BLOCK_SECTOR_SIZE);
+	if(!r)r=blk_write_owner(sb->disk,at,sector,BLOCK_SECTOR_SIZE,sb);
+	check(!r,"a backing write invalidates the table sector before fault injection");
 	fixture->fail_table=true;
 	check(file_read(fo,buffer,BLOCK_SECTOR_SIZE,&done)==EIO&&done==0,"table refill errors propagate without inventing the next cluster");
 	fixture->fail_table=false;
 	sb->read_only=false;
 	r=fat_entry_set(sb,first,eoc);
 	sb->read_only=true;
-	fo->pos=0,node->read_cluster=0,sb->read_table_valid=0;
+	fo->pos=0,node->read_cluster=0;
 	check(!r&&file_read(fo,buffer,2*cluster_bytes,&done)==EIO&&done==cluster_bytes&&
 		payload_matches(buffer,0,done),"truncated chains report an error while retaining the completed valid prefix");
 out:
@@ -163,3 +168,38 @@ static int fat_read_cache_selftest(void){
 	return failed?EIO:0;
 }
 REGISTER_DRIVER_SELFTEST(fat_read_cache,"fat-read-cache","immutable FAT chain and transfer batching",fat_read_cache_selftest,SELFTEST_DEFAULT);
+
+static int fat_create_batch(void){
+	fat_test_disk*disk=zalloc(sizeof(*disk));
+	fat_test_mount mount={0};
+	uint8_t boot[BLOCK_SECTOR_SIZE];
+	file*fo=NULL;
+	int r=ENOMEM;
+	if(!disk)return r;
+	if((r=fat_test_disk_init(disk,FAT_KIND_16)))goto out;
+	if((r=blk_read(&disk->disk,0,boot,sizeof(boot))))goto out;
+	fat_put_le16(boot+17,1024);
+	if((r=blk_write(&disk->disk,0,boot,sizeof(boot))))goto out;
+	if((r=fat_test_mount_open(disk,&mount)))goto out;
+	uint64_t before=disk->disk.write_ops;
+	for(unsigned i=0;i<1000;i++){
+		char name[13];
+		snprintf(name,sizeof(name),"F%04u.TXT",i);
+		if((r=fat_test_create(mount.root,name,&fo)))break;
+		file_unref(fo),fo=NULL;
+	}
+	if(!r)r=file_sync(mount.root);
+	uint64_t writes=disk->disk.write_ops-before;
+	log_info("FAT 1000 creates and fsync: %"FMT_U64" device writes",writes);
+	if(!r&&writes>100){
+		log_error("FAIL: FAT 1000 creates and fsync exceed 100 device writes");
+		r=EIO;
+	}
+	int close_error=fat_test_mount_close(&mount);
+	if(!r)r=close_error;
+out:
+	fat_test_disk_destroy(disk);
+	free(disk);
+	return r;
+}
+REGISTER_DRIVER_SELFTEST(fat_create_batch,"fat-create-batch","FAT directory write coalescing",fat_create_batch,SELFTEST_DEFAULT);

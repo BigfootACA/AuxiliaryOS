@@ -28,6 +28,7 @@
 #include<kernel/fs/filesystem.h>
 #include<kernel/fs/metadata.h>
 #include<kernel/storage/block.h>
+#include<kernel/fs/buffer.h>
 #include<kernel/storage/block-registry.h>
 #include<kernel/fs/fat.h>
 
@@ -165,6 +166,7 @@ struct fat_super{
 	uint8_t*dir_window;
 	uint64_t dir_window_offset;
 	bool dir_window_valid;
+	struct buffer_writeback buffers;
 };
 
 struct fat_dirent{
@@ -217,6 +219,8 @@ extern bool fat_value_eoc(fat_super*sb,uint32_t value);
 extern bool fat_value_bad(fat_super*sb,uint32_t value);
 extern bool fat_value_reserved(fat_super*sb,uint32_t value);
 extern int fat_raw_read(fat_super*sb,uint64_t off,void*data,size_t len);
+extern int fat_meta_read(fat_super*sb,uint64_t off,void*data,size_t len);
+extern int fat_meta_write(fat_super*sb,uint64_t off,const void*data,size_t len);
 extern int fat_raw_write(fat_super*sb,uint64_t off,const void*data,size_t len);
 extern int fat_raw_write_recovery(fat_super*sb,uint64_t off,const void*data,size_t len);
 extern int fat_check_media(fat_super*sb);

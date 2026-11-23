@@ -153,6 +153,8 @@ int fat_mount_cb(filesystem*fs,file*root){
 	if(unlikely(r!=0))goto fail;
 	sb->claimed=true;
 	mutex_init(&sb->lock,"fat");
+	if((r=buffer_writeback_init(&sb->buffers,disk,&sb->lock,sb,sb->media_generation)))goto fail;
+	sb->buffers.read_only=&sb->read_only;
 	if(unlikely((r=fat_raw_read(sb,0,boot,sizeof(boot)))!=0))goto fail;
 	if(unlikely(boot[510]!=0x55||boot[511]!=0xaa)){
 		r=EINVAL;
@@ -240,6 +242,7 @@ int fat_mount_cb(filesystem*fs,file*root){
 	sb->sectors_per_fat=spf,sb->root_dir_sectors=root_secs;
 	sb->first_fat_sector=reserved;
 	sb->first_root_sector=reserved+(uint32_t)fats*spf;
+	sb->buffers.split=(uint64_t)sb->first_root_sector*bps/BLOCK_SECTOR_SIZE;
 	sb->first_data_sector=sb->first_root_sector+root_secs;
 	sb->max_cluster=usable_max,sb->data_clusters=usable_max-1;
 	sb->root_cluster=root_cluster,sb->free_hint=2,sb->fsinfo_sector=fsinfo;
@@ -312,6 +315,7 @@ fail_nodes:
 	}
 fail:
 	if(fs->userdata==sb)fs->userdata=NULL;
+	buffer_writeback_destroy(&sb->buffers);
 	fat_release_claim(sb,fs);
 	free(sb->location_index);
 	free(sb->inode_index);
@@ -345,7 +349,8 @@ static int fat_mark_dirty(fat_super*sb){
 
 static int fat_close_write_session(fat_super*sb){
 	int r=0;
-	if(!sb||sb->read_only)return 0;
+	if(!sb)return 0;
+	if(sb->read_only)return sync_mapping_buffers(&sb->buffers);
 	if((r=fat_fsinfo_sync(sb))==0)r=fat_flush_media(sb);
 	if(!r)r=fat_mark_clean(sb);
 	if(!r)sb->dirty=false;
@@ -363,6 +368,7 @@ static int fat_umount_cb(filesystem*fs){
 	fat_node_unref_locked(sb->root);
 	fat_nodes_destroy(sb);
 	mutex_unlock(&sb->lock);
+	buffer_writeback_destroy(&sb->buffers);
 	fat_release_claim(sb,fs);
 	free(sb->location_index);
 	free(sb->inode_index);

@@ -478,6 +478,16 @@ int fat_test_fat12_entries(fat_test_mount*mount){
 	fat_test_check(fat_entry_get(sb,340,&value)==0&&value==0x456,"FAT12 cross-sector write preserves the even neighbour");
 	fat_test_check(fat_entry_get(sb,341,&value)==0&&value==0x789,"FAT12 packed entry crosses a block boundary");
 	off=(uint64_t)sb->first_fat_sector*sb->bytes_per_sector+511;
+	uint64_t reads=sb->disk->read_ops,writes=sb->disk->write_ops;
+	fat_test_check(!fat_entry_get(sb,341,&value)&&value==0x789&&sb->disk->read_ops==reads,
+		"a repeated packed FAT entry read performs no device I/O");
+	for(unsigned i=0;i<32;i++){
+		if((r=fat_entry_set(sb,341,i)))return r;
+	}
+	if((r=fat_entry_set(sb,341,0x789)))return r;
+	if((r=fat_flush_media(sb)))return r;
+	fat_test_check(sb->disk->write_ops-writes<=8,
+		"one sync coalesces repeated updates to both packed FAT mirrors");
 	if(unlikely((r=fat_test_image_io(
 		(fat_test_disk*)sb->disk->private,off,first,sizeof(first),false
 	))!=0))RET(r);

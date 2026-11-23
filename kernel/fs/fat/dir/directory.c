@@ -41,28 +41,14 @@ static int dir_cluster_at(fat_node*dir,uint32_t ordinal,uint32_t*out){
 	return 0;
 }
 
-/* One cluster-sized read serves every slot inside it. */
-static int dir_window_read(fat_super*sb,uint64_t off,uint8_t raw[32]){
-	size_t window=(size_t)sb->bytes_per_sector*sb->sectors_per_cluster;
-	uint64_t base=off/window*window;
-	int r;
-	if(!sb->dir_window&&!(sb->dir_window=malloc(window)))return fat_raw_read(sb,off,raw,FAT_DIRENT_SIZE);
-	if(!sb->dir_window_valid||sb->dir_window_offset!=base){
-		sb->dir_window_valid=false;
-		if((r=fat_raw_read(sb,base,sb->dir_window,window))!=0)return fat_raw_read(sb,off,raw,FAT_DIRENT_SIZE);
-		sb->dir_window_offset=base,sb->dir_window_valid=true;
-	}
-	memcpy(raw,sb->dir_window+(off-base),FAT_DIRENT_SIZE);
-	return 0;
-}
-
-int fat_dir_slot_read(fat_super*sb,fat_node*dir,uint32_t index,uint8_t raw[32]){
+static int read_slots(fat_super*sb,fat_node*dir,uint32_t index,void*raw,unsigned count){
 	uint32_t cluster,per;
 	uint64_t off;
 	int r;
 	if(unlikely(!sb||!dir||!raw||!dir->directory))RET(EINVAL);
 	if(dir->root&&sb->kind!=FAT_KIND_32){
 		if(index>=sb->root_entries)RET(ENOENT);
+		count=MIN(count,sb->root_entries-index);
 		off=(uint64_t)sb->first_root_sector*sb->bytes_per_sector+
 			(uint64_t)index*FAT_DIRENT_SIZE;
 	}else{
@@ -70,7 +56,19 @@ int fat_dir_slot_read(fat_super*sb,fat_node*dir,uint32_t index,uint8_t raw[32]){
 		if(unlikely((r=dir_cluster_at(dir,index/per,&cluster))!=0))RET(r);
 		off=fat_cluster_offset(sb,cluster)+(uint64_t)(index%per)*FAT_DIRENT_SIZE;
 	}
-	return dir_window_read(sb,off,raw);
+	return fat_meta_read(sb,off,raw,count*FAT_DIRENT_SIZE);
+}
+
+int fat_dir_slot_read(fat_super*sb,fat_node*dir,uint32_t index,uint8_t raw[32]){
+	return read_slots(sb,dir,index,raw,1);
+}
+
+/* Scans start at slot zero. A sector-sized batch never crosses a cluster. */
+static int next_slot(fat_node*dir,uint32_t index,uint8_t sector[BLOCK_SECTOR_SIZE],uint8_t**raw){
+	unsigned slots=BLOCK_SECTOR_SIZE/FAT_DIRENT_SIZE;
+	if(dir->root&&dir->sb->kind!=FAT_KIND_32&&index>=dir->sb->root_entries)return ENOENT;
+	*raw=sector+(index%slots)*FAT_DIRENT_SIZE;
+	return index%slots?0:read_slots(dir->sb,dir,index,sector,slots);
 }
 
 int fat_dir_slot_write(fat_super*sb,fat_node*dir,uint32_t index,const uint8_t raw[32]){
@@ -87,7 +85,7 @@ int fat_dir_slot_write(fat_super*sb,fat_node*dir,uint32_t index,const uint8_t ra
 		if(unlikely((r=dir_cluster_at(dir,index/per,&cluster))!=0))RET(r);
 		off=fat_cluster_offset(sb,cluster)+(uint64_t)(index%per)*FAT_DIRENT_SIZE;
 	}
-	return fat_raw_write(sb,off,raw,FAT_DIRENT_SIZE);
+	return fat_meta_write(sb,off,raw,FAT_DIRENT_SIZE);
 }
 
 int fat_dir_slot_write_recovery(fat_super*sb,fat_node*dir,uint32_t index,const uint8_t raw[32]){
@@ -360,12 +358,12 @@ static bool direct_short(const char*name,uint8_t raw[11]){
 }
 
 static int short_exists(fat_node*dir,const uint8_t name[11],bool*exists){
-	uint8_t raw[32];
+	uint8_t sector[BLOCK_SECTOR_SIZE],*raw;
 	uint32_t i;
 	int r;
 	*exists=false;
 	for(i=0;;i++){
-		r=fat_dir_slot_read(dir->sb,dir,i,raw);
+		r=next_slot(dir,i,sector,&raw);
 		if(r==ENOENT)return 0;
 		if(r)RET(r);
 		if(raw[0]==0)return 0;
