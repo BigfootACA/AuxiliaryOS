@@ -96,6 +96,9 @@ static void window_clipboard_targets_emit(
 		if(targets->clients[index]!=owner){
 			delivered.flags&=~WINDOW_EVENT_HAS_TARGET;
 			delivered.window_id=WINDOW_UAPI_ID_AUTO;
+			delivered.clipboard.owner_window_id =
+				WINDOW_UAPI_ID_AUTO;
+			delivered.clipboard.owner_pid = 0;
 		}
 		window_client_queue_event_data(targets->clients[index],&delivered);
 		window_client_put(targets->clients[index]);

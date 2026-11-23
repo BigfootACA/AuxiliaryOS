@@ -326,6 +326,7 @@ extern void window_gfx2d_unregister(window_device*windowdev);
 #define WINDOW_METHOD_ASSISTIVE 0x10U
 #define WINDOW_METHOD_BOOTLOGO  0x20U
 #define WINDOW_METHOD_MANAGER   (WINDOW_METHOD_OWNER|WINDOW_METHOD_WM)
+#define WINDOW_METHOD_NO_APP 0x40U
 
 struct window_method{
 	const char*name;

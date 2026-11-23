@@ -369,13 +369,15 @@ void test_window_clipboard(void){
 		"clipboard owner receives a directed changed event with immutable metadata"
 	);
 	event=window_clipboard_test_newest(observer);
-	check(
-		observer->event_count==1&&event->type==WINDOW_EVENT_CLIPBOARD_CHANGED&&
-		(event->flags&WINDOW_EVENT_GLOBAL)&&!(event->flags&WINDOW_EVENT_HAS_TARGET)&&
-		event->window_id==WINDOW_UAPI_ID_AUTO&&event->clipboard.owner_window_id==701&&
-		!owner->users&&!observer->users,
-		"other clients receive a global change event and release their lifetime references"
-	);
+	check(observer->event_count == 1 &&
+		      event->type == WINDOW_EVENT_CLIPBOARD_CHANGED &&
+		      (event->flags & WINDOW_EVENT_GLOBAL) &&
+		      !(event->flags & WINDOW_EVENT_HAS_TARGET) &&
+		      event->window_id == WINDOW_UAPI_ID_AUTO &&
+		      event->clipboard.owner_window_id == WINDOW_UAPI_ID_AUTO &&
+		      !event->clipboard.owner_pid && !owner->users &&
+		      !observer->users,
+	      "other clients receive a global change event and release their lifetime references");
 	check(
 		window_device_clipboard_read_text(windowdev,0,NULL,0,false,&read)==0&&
 		read.generation==status.generation&&read.length==sizeof(first)-1&&!read.copied,

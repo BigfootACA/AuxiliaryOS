@@ -351,9 +351,9 @@ static const window_method window_methods[]={
 	{"ManagerSnapshot",window_method_manager_snapshot,WINDOW_METHOD_MANAGER},
 	{"ManagerCapture",window_method_manager_capture,WINDOW_METHOD_MANAGER},
 	{"ValidateWindow",window_method_validate_window,WINDOW_METHOD_NO_CLIENT|WINDOW_METHOD_NO_LOCK|WINDOW_METHOD_OWNER},
-	{"ClipboardSet",window_method_clipboard_set,0},
-	{"ClipboardQuery",window_method_clipboard_query,0},
-	{"ClipboardRead",window_method_clipboard_read,0},
+	{"ClipboardSet",window_method_clipboard_set,WINDOW_METHOD_NO_APP},
+	{"ClipboardQuery",window_method_clipboard_query,WINDOW_METHOD_NO_APP},
+	{"ClipboardRead",window_method_clipboard_read,WINDOW_METHOD_NO_APP},
 	{"AccessibilitySet",window_method_accessibility_set,0},
 	{"AccessibilityClaim",window_method_accessibility_claim,WINDOW_METHOD_OWNER|WINDOW_METHOD_ASSISTIVE},
 	{"AccessibilityRelease",window_method_accessibility_release,WINDOW_METHOD_OWNER|WINDOW_METHOD_ASSISTIVE},
@@ -402,6 +402,8 @@ static bool window_peer_app(ipcbus_kcall*call,window_device*windowdev){
 
 static bool window_peer_allowed(ipcbus_kcall*call,window_device*windowdev,
 	const window_method*method){
+	if (ipcbus_kcall_is_kernel(call))
+		return true;
 	uid_t uid=UINT_MAX;
 	ipcbus_kcall_creds(call,&uid,NULL);
 	if(!uid)return true;
@@ -413,12 +415,13 @@ static bool window_peer_allowed(ipcbus_kcall*call,window_device*windowdev,
 		return window_peer_component(call,windowdev,"bootmenu")||
 			window_peer_component(call,windowdev,"shell");
 	if(method->flags&WINDOW_METHOD_OWNER)return false;
-	return window_peer_component(call,windowdev,"wm")||
-		window_peer_component(call,windowdev,"shell")||
-		window_peer_component(call,windowdev,"bootmenu")||
-		window_peer_component(call,windowdev,"notification")||
-		window_peer_component(call,windowdev,"assistive")||
-		window_peer_app(call,windowdev);
+	return window_peer_component(call, windowdev, "wm") ||
+	       window_peer_component(call, windowdev, "shell") ||
+	       window_peer_component(call, windowdev, "bootmenu") ||
+	       window_peer_component(call, windowdev, "notification") ||
+	       window_peer_component(call, windowdev, "assistive") ||
+	       (!(method->flags & WINDOW_METHOD_NO_APP) &&
+		window_peer_app(call, windowdev));
 }
 
 static int window_bus_call(ipcbus_kcall*call,void*priv){
