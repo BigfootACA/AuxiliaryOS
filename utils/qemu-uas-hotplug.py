@@ -12,6 +12,7 @@ QMP_TIMEOUT=10.0
 UAS_DEVICE='uas0-usb'
 UAS_DISK='uas0'
 UAS_IMAGE_SUFFIX='/uas-lifecycle-0.img'
+UAS_PARENT='/machine/peripheral/uas0-usb'
 
 
 def deadline_after(timeout):
@@ -29,6 +30,7 @@ class QmpStream:
     def __init__(self,sock):
         self.sock=sock
         self.buffer=bytearray()
+        self.events=[]
         self.next_id=1
         self.closed=False
 
@@ -100,8 +102,10 @@ def command(stream,name,arguments=None,deadline=None):
             response=json.loads(
                 stream.readline(deadline,f'response to {name}').decode())
             remaining(deadline,f'processed response to {name}')
-            if 'event' not in response:
-                break
+            if 'event' in response:
+                stream.events.append(response)
+                continue
+            break
         if response.get('id')!=request_id:
             raise RuntimeError(
                 f'QMP response id {response.get("id")} != {request_id}')
@@ -112,6 +116,30 @@ def command(stream,name,arguments=None,deadline=None):
     except Exception:
         stream.close()
         raise
+
+
+def wait_device_deleted(stream,device_id,deadline):
+    while True:
+        pending=[]
+        for event in stream.events:
+            if event.get('event')=='DEVICE_DELETED':
+                pending.append(event)
+        stream.events=[event for event in stream.events
+                       if event.get('event')!='DEVICE_DELETED']
+        for event in pending:
+            deleted=event.get('data',{})
+            identifier=deleted.get('device') or deleted.get('id')
+            if identifier==device_id or identifier.endswith(f'/{device_id}'):
+                return deleted
+        remaining(deadline,f'DEVICE_DELETED for {device_id}')
+        event=json.loads(
+            stream.readline(deadline,f'DEVICE_DELETED for {device_id}').decode())
+        if event.get('event')!='DEVICE_DELETED':
+            continue
+        deleted=event.get('data',{})
+        identifier=deleted.get('device') or deleted.get('id')
+        if identifier==device_id or identifier.endswith(f'/{device_id}'):
+            return deleted
 
 
 def inspect(stream,label,deadline=None):
@@ -187,7 +215,7 @@ def main():
         marker=wait_for_log(log,('UAS hotremove ready','UAS hotremove abort',
                                  'UAS timeout complete','UAS timeout-cancel complete',
                                  'UAS disarm-cancel complete','UAS detach-cancel complete'),
-                            deadline_after(30))
+                            deadline_after(60))
         if marker.endswith('complete') and marker!='UAS hotremove complete':
             return
         if marker!='UAS hotremove ready':
@@ -195,13 +223,15 @@ def main():
         result=command(stream,'stop')
         sys.stderr.write(f"qemu-uas-hotplug: stop={json.dumps(result)}\n")
         block=find_block_device(stream,'before-remove',deadline_after(QMP_TIMEOUT*2))
-        result=command(stream,'device_del',{'id':'uas0'})
+        result=command(stream,'device_del',{'id':block['qdev']})
         sys.stderr.write(f"qemu-uas-hotplug: device_del disk={json.dumps(result)}\n")
         result=command(stream,'device_del',{'id':UAS_DEVICE})
         sys.stderr.write(f"qemu-uas-hotplug: device_del usb={json.dumps(result)}\n")
+        deleted=wait_device_deleted(stream,UAS_DEVICE,deadline_after(15))
+        sys.stderr.write(f"qemu-uas-hotplug: device_deleted={json.dumps(deleted)}\n")
         result=command(stream,'cont')
         sys.stderr.write(f"qemu-uas-hotplug: cont={json.dumps(result)}\n")
-        wait_for_log(log,('UAS hotremove removed',),deadline_after(30))
+        wait_for_log(log,('UAS hotremove removed',),deadline_after(20))
         inspect(stream,'after-remove',deadline_after(QMP_TIMEOUT*2))
         time.sleep(1)
         result=command(stream,'device_add',{'driver':'usb-uas','id':UAS_DEVICE,

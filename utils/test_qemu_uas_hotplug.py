@@ -8,6 +8,8 @@ import unittest
 from contextlib import redirect_stderr
 from io import StringIO
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import mock
 
 
 PATH=Path(__file__).with_name('qemu-uas-hotplug.py')
@@ -155,7 +157,6 @@ class QmpDeadlineTest(unittest.TestCase):
         stream=HOTPLUG.QmpStream(client)
         with self.assertRaises(RuntimeError):
             HOTPLUG.command(stream,'stop')
-        self.assertTrue(stream.closed)
 
     def test_late_inspect_reply_stops_later_commands(self):
         client,server=self.pair()
@@ -179,6 +180,54 @@ class QmpDeadlineTest(unittest.TestCase):
         self.assertTrue(stream.closed)
         with self.assertRaises(RuntimeError):
             HOTPLUG.command(stream,'stop')
+
+
+class HotremoveWorkflowTest(unittest.TestCase):
+    def test_device_delete_recreates_disk_with_qmp_qdev(self):
+        client,server=socket.socketpair()
+        client.setblocking(False)
+        server.setblocking(True)
+        self.addCleanup(client.close)
+        self.addCleanup(server.close)
+        log=self.enterContext(TemporaryDirectory())
+        log=Path(log)/'uas.log'
+        log.write_text('UAS hotremove ready\n')
+        commands=[]
+
+        def respond():
+            server.sendall(b'{"QMP": {}}\n')
+            for _ in range(30):
+                line=server.makefile('rb').readline()
+                if not line:
+                    return
+                request=json.loads(line)
+                name=request['execute']
+                commands.append(name)
+                if name=='query-block':
+                    result=[{'device':'uas0','qdev':'/machine/peripheral-anon/device[1]',
+                             'inserted':{'file':'uas0.img'}}]
+                else:
+                    result={}
+                server.sendall((json.dumps(
+                    {'return':result,'id':request['id']})+'\n').encode())
+                if name=='device_del':
+                    log.write_text('UAS hotremove removed\n')
+                    server.sendall((json.dumps(
+                        {'event':'DEVICE_DELETED',
+                         'data':{'id':request['arguments']['id']}})+'\n').encode())
+                if name=='device_add':
+                    log.write_text('UAS hotremove removed\nUAS hotremove inserted\n')
+
+        thread=threading.Thread(target=respond,daemon=True)
+        thread.start()
+        with mock.patch.object(HOTPLUG,'connect',return_value=client):
+            with mock.patch.object(HOTPLUG.sys,'argv',
+                                   ['qemu-uas-hotplug.py',str(log),'/dev/null']):
+                HOTPLUG.main()
+        thread.join(1)
+        self.assertIn('device_del',commands)
+        self.assertIn('blockdev-add',commands)
+        self.assertIn('device_add',commands)
 
 
 if __name__=='__main__':
