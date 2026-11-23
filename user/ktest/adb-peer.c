@@ -54,7 +54,7 @@ static int serve_tcp_echo(unsigned short port)
 		.sin_addr.s_addr = htonl(INADDR_LOOPBACK),
 		.sin_port = htons(port),
 	};
-	char buffer[4096];
+	static char buffer[4096];
 	int listener, client;
 	int reuse = 1;
 

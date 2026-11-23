@@ -249,7 +249,7 @@ static bool scene_bus_close(unsigned output,const char*kernel_path){
 }
 
 static bool scene_bound(const char*path,uint32_t id,uint64_t birth,bool present,uint64_t*revision){
-	struct wm_window_info tasks[WM_SCENE_TASK_MAX];
+	static struct wm_window_info tasks[WM_SCENE_TASK_MAX];
 	size_t count;
 	for(unsigned retry=0;retry<250;retry++){
 		if(gui_wm_client_scene_tasks(path,tasks,ARRAY_SIZE(tasks),&count)==0){
@@ -317,7 +317,7 @@ out:
 }
 
 int wm_test_scene_shell(unsigned output){
-	gui_window_client shell,app,lock;
+	static gui_window_client shell,app,lock;
 	gui_window_info shell_info,old,replacement;
 	gui_window_desktop inactive;
 	char path[GUI_WINDOW_PATH_MAX],marker[96];

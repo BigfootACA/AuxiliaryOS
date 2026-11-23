@@ -526,7 +526,7 @@ void test_nofault_file_map_race(void){
 			"nofault rejects a replaced source instead of copying stale data");
 		worker=NULL;
 	}
-	memset(race.data,0,sizeof(race.data));
+	memset(race.data,0,2*PAGE_SIZE);
 	check(!mm_copy_from_user_nofault(mm,race.data,base,2*PAGE_SIZE)&&
 		race.data[0]==0x73&&race.data[PAGE_SIZE]==0x42,
 		"nofault copies the refaulted file pages");

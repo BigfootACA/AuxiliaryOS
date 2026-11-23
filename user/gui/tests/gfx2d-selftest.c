@@ -268,8 +268,7 @@ static int gfx_hook(window_fake*fake,const char*method,ipcbus_view args,gui_wind
 
 static void test_default_fill(void){
 	window_fake*fake;
-	gfx_fake gfx={.interruptions=3,.revoke_error_fd=-1,
-		.bo_create_error_fd=-1,.bo_import_error_fd=-1,.wait_error_fd=-1};
+	static gfx_fake gfx;
 	struct aux_lv_window_create options={.width=256,.height=256,.ops=&window_fake_ops};
 	aux_lv_window*window;
 	lv_display_t*display;
@@ -279,6 +278,10 @@ static void test_default_fill(void){
 	lv_area_t area={0,0,255,255};
 	uint32_t expected;
 
+	memset(&gfx, 0, sizeof(gfx));
+	gfx.interruptions = 3;
+	gfx.revoke_error_fd = gfx.bo_create_error_fd =
+		gfx.bo_import_error_fd = gfx.wait_error_fd = -1;
 	check(aux_lv_gfx2d_init()!=NULL,"gfx2d draw unit can be explicitly enabled");
 	if(!(fake=calloc(1,sizeof(*fake)))){check(false,"allocates the test window");return;}
 	window_fake_init(fake,256,256);
@@ -518,13 +521,14 @@ static void nested_layer_deinit(lv_display_t*display,lv_layer_t*layer){
 
 static void test_nested_layers(bool failure,bool software){
 	window_fake*fake=calloc(1,sizeof(*fake));
-	gfx_fake gfx={0};
+	static gfx_fake gfx;
 	aux_lv_window*window;
 	struct aux_lv_window_create options={.width=16,.height=16,.ops=&window_fake_ops,.ops_opaque=fake};
 	lv_area_t full={0,0,15,15},small={0,0,3,3};
 	lv_draw_rect_dsc_t solid;
 	lv_draw_image_dsc_t image;
 	aux_lv_gfx2d_stats stats;
+	memset(&gfx, 0, sizeof(gfx));
 	if(!fake){check(false,"allocates nested layer test state");return;}
 	window_fake_init(fake,16,16);
 	fake->caps.supported_formats|=WINDOW_FORMAT_BIT(WINDOW_FORMAT_BGRA8888);
@@ -605,10 +609,11 @@ out:
 
 static void test_refresh_frame(bool partial){
 	window_fake*fake=calloc(1,sizeof(*fake));
-	gfx_fake gfx={0};
+	static gfx_fake gfx;
 	aux_lv_window*window;
 	struct aux_lv_window_create options={.width=31,.height=65,.partial_flush=partial,
 		.ops=&window_fake_ops,.ops_opaque=fake};
+	memset(&gfx, 0, sizeof(gfx));
 	if(!fake){check(false,"allocates refresh test state");return;}
 	window_fake_init(fake,31,65);
 	fake->stride_pad=16;
@@ -656,11 +661,12 @@ out:
 
 static void test_suspended_displays(void){
 	window_fake*fakes=calloc(2,sizeof(*fakes));
-	gfx_fake gfx[2]={0};
+	static gfx_fake gfx[2];
 	aux_lv_window*windows[2]={0};
 	lv_display_t*displays[2]={0};
 	lv_area_t area={0,0,15,15};
 	lv_draw_rect_dsc_t solid;
+	memset(gfx, 0, sizeof(gfx));
 	if(!fakes){check(false,"allocates suspended display state");return;}
 	lv_draw_rect_dsc_init(&solid);
 	solid.bg_color=lv_color_hex(0x123456);
@@ -713,10 +719,11 @@ out:
 
 static void test_tiled_rgb(void){
 	window_fake*fake=calloc(1,sizeof(*fake));
-	gfx_fake gfx={0};
+	static gfx_fake gfx;
 	aux_lv_window*window;
 	struct aux_lv_window_create options={.width=16,.height=16,.ops=&window_fake_ops,.ops_opaque=fake};
 	uint16_t data[8]={0xf800,0x07e0,0,0,0x001f,0xffff,0,0};
+	memset(&gfx, 0, sizeof(gfx));
 	lv_image_dsc_t image={.header={.magic=LV_IMAGE_HEADER_MAGIC,.cf=LV_COLOR_FORMAT_RGB565,
 		.w=2,.h=2,.stride=8},.data_size=sizeof(data),.data=(const uint8_t*)data};
 	lv_area_t full={0,0,15,15},area={-1,-1,5,5};
@@ -756,12 +763,13 @@ out:
 
 static void test_image_cache(void){
 	window_fake*fake=calloc(1,sizeof(*fake));
-	gfx_fake gfx={0};
+	static gfx_fake gfx;
 	aux_lv_window*window;
 	struct aux_lv_window_create options={.width=16,.height=16,.ops=&window_fake_ops,.ops_opaque=fake};
 	uint32_t(*data)[16]=calloc(17,sizeof(*data));
 	lv_image_dsc_t images[17];
 	lv_area_t full={0,0,15,15},area={0,0,1,1};
+	memset(&gfx, 0, sizeof(gfx));
 	if(!fake||!data){check(false,"allocates image cache test state");free(fake);free(data);return;}
 	window_fake_init(fake,16,16);
 	fake->caps.supported_formats|=WINDOW_FORMAT_BIT(WINDOW_FORMAT_BGRA8888);
@@ -858,11 +866,12 @@ static const void*cache_glyph_bitmap(lv_font_glyph_dsc_t*dsc,lv_draw_buf_t*buf){
 
 static void test_glyph_cache(void){
 	window_fake*fake=calloc(1,sizeof(*fake));
-	gfx_fake gfx={0};
+	static gfx_fake gfx;
 	aux_lv_window*window;
 	struct aux_lv_window_create options={.width=16,.height=16,.ops=&window_fake_ops,.ops_opaque=fake};
 	lv_area_t full={0,0,15,15};
 	lv_font_t font={.get_glyph_dsc=cache_glyph_dsc,.get_glyph_bitmap=cache_glyph_bitmap,.line_height=4};
+	memset(&gfx, 0, sizeof(gfx));
 	if(!fake){check(false,"allocates glyph cache test state");return;}
 	window_fake_init(fake,16,16);
 	fake->caps.supported_formats|=WINDOW_FORMAT_BIT(WINDOW_FORMAT_BGRA8888);
@@ -919,9 +928,10 @@ static void unsupported_line(lv_event_t*event){
 
 static void test_automatic(void){
 	window_fake*fake=calloc(1,sizeof(*fake));
-	gfx_fake gfx={0};
+	static gfx_fake gfx;
 	aux_lv_window*window;
 	struct aux_lv_window_create options={.width=16,.height=16,.ops=&window_fake_ops,.ops_opaque=fake};
+	memset(&gfx, 0, sizeof(gfx));
 	if(!fake){check(false,"allocates automatic selection fixture");return;}
 	unsetenv("AUX_LV_GFX2D");
 	window_fake_init(fake,16,16);

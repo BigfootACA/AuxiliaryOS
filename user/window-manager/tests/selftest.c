@@ -247,7 +247,7 @@ static void test_output_event_waits(void){
 }
 
 static void test_send_key_authorization(void){
-	wm_state state={
+	static wm_state state={
 		.ime_visible=true,.ime_target=77,.ime_target_active=true,.ime_target_birth=770,
 		.ime_focus_active=true,
 		.ime_window_id=88,.ime_window_birth=880,.ime_window_role=WINDOW_ROLE_IME,
@@ -314,7 +314,7 @@ static void test_resize_preview_present_path(void){
 		.no_keyboard_focus=true,.start_hidden=true,.transparent=true,
 		.eink_policy=true,.ops=&window_fake_ops,.ops_opaque=&output,
 	};
-	wm_state state={.output_width=64,.output_height=64};
+	static wm_state state={.output_width=64,.output_height=64};
 	wm_frame frame={0};
 	wm_frame_geometry geometry={.x=4,.y=4,.width=16,.height=16},next={
 		.x=8,.y=8,.width=20,.height=20,
@@ -1941,8 +1941,8 @@ out:
 }
 
 static void test_ime_layout_sync(void){
-	wm_state state;
-	wm_action_mock mock;
+	static wm_state state;
+	static wm_action_mock mock;
 	int result;
 
 	wm_test_window_fixture=true;
@@ -2378,7 +2378,7 @@ static void test_cursor_restack_contention(void){
 }
 
 static void test_frameless_birth_pin(void){
-	wm_state state;
+	static wm_state state;
 	static wm_action_mock mock;
 	wm_mock_state_init(&state,&mock);
 	mock.expected_birth=7;
@@ -2692,7 +2692,7 @@ static void test_workarea_reflow(void){
 }
 
 static void test_output_reflow(void){
-	wm_state state;
+	static wm_state state;
 	static wm_action_mock mock;
 	wm_frame frame={
 		.client_id=11,.frame_id=22,.client_x=0,.client_y=72,
@@ -2722,7 +2722,7 @@ static void test_output_reflow(void){
 }
 
 static void test_output_refresh_reflow(void){
-	wm_state state;
+	static wm_state state;
 	static wm_action_mock mock;
 	wm_frame frame={
 		.client_id=11,.frame_id=22,.client_x=0,.client_y=72,
@@ -2760,7 +2760,7 @@ static void test_output_refresh_reflow(void){
 }
 
 static void test_output_refresh_mobile_hotplug(void){
-	wm_state state;
+	static wm_state state;
 	static wm_action_mock mock;
 	wm_frame frame={
 		.client_id=11,.frame_id=22,.client_x=0,.client_y=72,
@@ -2788,7 +2788,7 @@ static void test_output_refresh_mobile_hotplug(void){
 }
 
 static void test_output_refresh_stale_refs(void){
-	wm_state state;
+	static wm_state state;
 	static wm_action_mock mock;
 	wm_frame live={
 		.client_id=11,.frame_id=22,.client_x=0,.client_y=72,
@@ -3415,11 +3415,10 @@ static void test_decorated_maximize(void){
 	state.output_width=800;
 	state.output_height=600;
 	{
-		small=(wm_state){
-			.output_width=WM_MIN_CLIENT_WIDTH,
-			.output_height=WM_DESKTOP_PANEL_HEIGHT+WM_TITLEBAR_HEIGHT+
-				WM_MIN_CLIENT_HEIGHT,
-		};
+		memset(&small,0,sizeof(small));
+		small.output_width=WM_MIN_CLIENT_WIDTH;
+		small.output_height=WM_DESKTOP_PANEL_HEIGHT+WM_TITLEBAR_HEIGHT+
+			WM_MIN_CLIENT_HEIGHT;
 		errno=0;
 		check(wm_frame_toggle_maximize(&small,&frame)<0&&errno==ENOSPC,
 			"decorated maximization rejects a workspace that cannot fit the minimum content area");
@@ -4412,7 +4411,7 @@ static void test_handheld_input_authorization(void){
 		!prctl(PR_SET_NAME,"window-manager"),
 		"a non-service process renamed to the service cannot send raw input");
 	{
-		wm_state state={0};
+		static wm_state state={0};
 		ipcbus_message phone={
 			.uid=0,.bus=42,.tgid=getpid(),.role=AUX_ROLE_SERVICE,
 		};
@@ -4435,7 +4434,7 @@ static void test_handheld_input_authorization(void){
 
 static void test_authorize_touchpad_duplicate_fd(void){
 	pid_t tgid=getpid()>1?getpid():2;
-	wm_state state={0};
+	static wm_state state={0};
 	ipcbus_message message={
 		.uid=0,.bus=42,.tgid=tgid,.role=AUX_ROLE_SERVICE,
 	};
@@ -4731,7 +4730,8 @@ static bool test_process_stopped(pid_t pid){
 }
 
 static bool test_process_starttime(pid_t pid,uint64_t*starttime){
-	char path[64],buffer[2048],*at,*end;
+	static char buffer[2048];
+	char path[64],*at,*end;
 	int fd,length;
 	if(pid<=0||!starttime)return false;
 	if(snprintf(path,sizeof(path),"/proc/%d/stat",(int)pid)<0)return false;
@@ -4758,13 +4758,13 @@ static void test_handheld_pause_production_recovery(void){
 		.version=WM_HANDHELD_PAUSE_STORE_VERSION,
 		.output=0,.count=1,
 	};
-	wm_state state={
-		.output=0,.shell_window_id=99,.shell_window_birth=1,
-		.shell_owner_pid=(int32_t)getpid(),
-	};
+	static wm_state state;
 	char path[96];
 	pid_t child;
 	bool resumed=false;
+	memset(&state,0,sizeof(state));
+	state.output=0;state.shell_window_id=99;state.shell_window_birth=1;
+	state.shell_owner_pid=(int32_t)getpid();
 	if(mkdir(WM_HANDHELD_PAUSE_STORE_DIR,0755)<0&&errno!=EEXIST){
 		check(false,"production recovery test creates its lease directory");
 		return;
@@ -4808,7 +4808,7 @@ static void test_handheld_pause_production_recovery(void){
 }
 
 static void test_replayed_touch_activity(void){
-	wm_state state={0};
+	static wm_state state={0};
 	struct window_event event={
 		.type=WINDOW_EVENT_TOUCH_DOWN,
 		.flags=WINDOW_EVENT_GLOBAL|WINDOW_EVENT_GESTURE_REPLAY,
@@ -4877,8 +4877,8 @@ static void test_pidfd_liveness(void){
 }
 
 static void test_kernel_owned_gesture_route(void){
-	wm_state state;
-	wm_action_mock mock;
+	static wm_state state;
+	static wm_action_mock mock;
 	wm_frame frame={.client_id=11,.visible=true,.alive=true};
 	wm_frame*frames[]={&frame};
 	struct window_event event;
@@ -4937,8 +4937,8 @@ static unsigned int wm_test_back_action_count(
 }
 
 static void test_claimed_back_progress_survives_resolve(void){
-	wm_state state;
-	wm_action_mock mock;
+	static wm_state state;
+	static wm_action_mock mock;
 	wm_test_window_fixture=true;
 	wm_test_window_count=1;
 	wm_test_focused_id=11;
@@ -5019,7 +5019,7 @@ static void test_claimed_back_progress_survives_resolve(void){
 }
 
 static void test_safe_area_geometry(void){
-	wm_state state={0};
+	static wm_state state={0};
 	gui_window_manager_window window={
 		.id=11,.width=480,.height=800,.title="Application",
 	};

@@ -208,10 +208,12 @@ static int exec_name_status(void){
 	static const char expected[]="ktest-name\nGrou";
 	char*argv[]={"sleep","5",NULL};
 	char*envp[]={"PATH=/bin:/sbin",NULL};
-	char proc_path[64],comm_path[64],status[4096]={0},comm[64]={0};
+	static char status[4096];
+	char proc_path[64],comm_path[64],comm[64]={0};
 	pid_t pid;
 	ssize_t n,comm_n;
 	int fd,comm_fd;
+	memset(status,0,sizeof(status));
 	unlink(path);
 	if(symlink("/bin/sleep",path))return 1;
 	pid=fork();
@@ -710,7 +712,8 @@ void test_procctl(void){
 	check(!prctl(PR_SET_NAME,"bad\nname")&&!prctl(PR_GET_NAME,name)&&!strcmp(name,"bad\nname"),
 		"a process name accepts control characters like Linux");
 	{
-		char status[4096]={0};
+		static char status[4096];
+		memset(status,0,sizeof(status));
 		int fd=open("/proc/self/status",O_RDONLY);
 		ssize_t n=fd>=0?read(fd,status,sizeof(status)-1):-1;
 		if(fd>=0)close(fd);

@@ -515,7 +515,7 @@ done:
 int main(int argc,char**argv){
 	int root;struct stat st;uid_t uid,gid,supplied_uid=0,supplied_gid=0;
 	const char*activity_id,*package_id=NULL,*allowed="";
-	apphost_runtime runtime={.engine={.bus=-1}};
+	static apphost_runtime runtime={.engine={.bus=-1}};
 	struct aux_lv_app_host host;int result;
 	if(argc!=3&&argc!=8){fprintf(stderr,"Usage: apphost ROOT_FD ACTIVITY_ID\n");return 2;}
 	if(parse_fd(argv[1],&root)<0)return 2;

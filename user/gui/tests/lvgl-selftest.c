@@ -2441,6 +2441,22 @@ static void mock_input_event(const struct window_event*event){
 	window_fake_events(&mock,event,1);
 }
 
+static void mock_input(uint32_t type,uint32_t flags,int64_t local_x,int64_t local_y,
+	uint32_t slot,uint32_t input_type,uint32_t input_code,int32_t input_value){
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=type,.flags=flags,
+		.input={
+			.local_x=local_x,.local_y=local_y,.slot=slot,
+			.input_type=(uint16_t)input_type,
+			.input_code=(uint16_t)input_code,.input_value=input_value,
+		},
+	});
+}
+
+static void mock_input_simple(uint32_t type){
+	mock_input_event(&(struct window_event){.version=WINDOW_ABI_VERSION,.type=type});
+}
+
 /* Events the fake output delivered that the window has not read yet. */
 static bool mock_event_pending(void){
 	return mock.listener&&gui_window_client_has_events(mock.listener);
@@ -3385,136 +3401,57 @@ int main(int argc,char**argv){
 	check(aux_lv_window_dispatch_input(window)==0&&observed_events==1&&
 		observed_type==WINDOW_EVENT_ACCESSIBILITY_ACTION,
 		"LVGL exposes non-input window events to the application observer");
-	mock_input_event(&(struct window_event){
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_POINTER_BUTTON,
-		.input={.local_x=160,.local_y=120,.input_code=BTN_LEFT,.input_value=1},
-	});
+	mock_input(WINDOW_EVENT_POINTER_BUTTON,0,160,120,0,0,BTN_LEFT,1);
 	check(aux_lv_window_dispatch_input(window)==0&&!mock_event_pending(),
 		"LVGL dispatch accepts a pointer press");
-	mock_input_event(&(struct window_event){
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_POINTER_CANCEL,
-	});
+	mock_input_simple(WINDOW_EVENT_POINTER_CANCEL);
 	check(aux_lv_window_dispatch_input(window)==0&&!mock_event_pending(),
 		"LVGL dispatch accepts a pointer cancellation");
-	mock_input_event(&(struct window_event){
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_POINTER_BUTTON,
-		.input={.local_x=160,.local_y=120,.input_code=BTN_LEFT,.input_value=0},
-	});
+	mock_input(WINDOW_EVENT_POINTER_BUTTON,0,160,120,0,0,BTN_LEFT,0);
 	check(aux_lv_window_dispatch_input(window)==0&&!mock_event_pending()&&button_clicks==0,
 		"cancelled pointer presses do not activate a stale LVGL control");
-	mock_input_event(&(struct window_event){
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_POINTER_BUTTON,
-		.input={.local_x=160,.local_y=120,.input_code=BTN_LEFT,.input_value=1},
-	});
+	mock_input(WINDOW_EVENT_POINTER_BUTTON,0,160,120,0,0,BTN_LEFT,1);
 	(void)aux_lv_window_dispatch_input(window);
-	mock_input_event(&(struct window_event){
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_POINTER_BUTTON,
-		.input={.local_x=160,.local_y=120,.input_code=BTN_LEFT,.input_value=0},
-	});
+	mock_input(WINDOW_EVENT_POINTER_BUTTON,0,160,120,0,0,BTN_LEFT,0);
 	check(aux_lv_window_dispatch_input(window)==0&&button_clicks==1,
 		"a fresh pointer press still activates the LVGL control");
 	test_click_slop(window);
 	test_pointer_drag_cancel(window);
 	test_generic_drag_cancel(window,screen);
-	mock_input_event(&(struct window_event){
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_POINTER_BUTTON,
-		.input={.local_x=160,.local_y=120,.input_code=BTN_LEFT,.input_value=1},
-	});
+	mock_input(WINDOW_EVENT_POINTER_BUTTON,0,160,120,0,0,BTN_LEFT,1);
 	(void)aux_lv_window_dispatch_input(window);
-	mock_input_event(&(struct window_event){
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_POINTER_LEAVE,
-	});
+	mock_input_simple(WINDOW_EVENT_POINTER_LEAVE);
 	(void)aux_lv_window_dispatch_input(window);
-	mock_input_event(&(struct window_event){
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_POINTER_BUTTON,
-		.input={.local_x=160,.local_y=120,.input_code=BTN_LEFT,.input_value=0},
-	});
+	mock_input(WINDOW_EVENT_POINTER_BUTTON,0,160,120,0,0,BTN_LEFT,0);
 	check(aux_lv_window_dispatch_input(window)==0&&button_clicks==3,
 		"pointer leave cancels a pressed LVGL control without activation");
-	mock_input_event(&(struct window_event){
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_TOUCH_DOWN,
-		.input={.local_x=160,.local_y=120,.slot=4,.input_code=BTN_TOUCH,.input_value=1},
-	});
+	mock_input(WINDOW_EVENT_TOUCH_DOWN,0,160,120,4,0,BTN_TOUCH,1);
 	(void)aux_lv_window_dispatch_input(window);
-	mock_input_event(&(struct window_event){
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_TOUCH_DOWN,
-		.input={.local_x=10,.local_y=10,.slot=5,.input_code=BTN_TOUCH,.input_value=1},
-	});
+	mock_input(WINDOW_EVENT_TOUCH_DOWN,0,10,10,5,0,BTN_TOUCH,1);
 	(void)aux_lv_window_dispatch_input(window);
-	mock_input_event(&(struct window_event){
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_TOUCH_CANCEL,
-		.input={.local_x=10,.local_y=10,.slot=5,.input_code=BTN_TOUCH},
-	});
+	mock_input(WINDOW_EVENT_TOUCH_CANCEL,0,10,10,5,0,BTN_TOUCH,0);
 	(void)aux_lv_window_dispatch_input(window);
-	mock_input_event(&(struct window_event){
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_TOUCH_UP,
-		.input={.local_x=160,.local_y=120,.slot=4,.input_code=BTN_TOUCH},
-	});
+	mock_input(WINDOW_EVENT_TOUCH_UP,0,160,120,4,0,BTN_TOUCH,0);
 	check(aux_lv_window_dispatch_input(window)==0&&button_clicks==4,
 		"secondary touch slots do not cancel the active LVGL press");
-	mock_input_event(&(struct window_event){
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_TOUCH_DOWN,
-		.input={.local_x=160,.local_y=120,.slot=7,.input_code=BTN_TOUCH,.input_value=1},
-	});
+	mock_input(WINDOW_EVENT_TOUCH_DOWN,0,160,120,7,0,BTN_TOUCH,1);
 	(void)aux_lv_window_dispatch_input(window);
-	mock_input_event(&(struct window_event){
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_TOUCH_MOTION,
-		.flags=WINDOW_EVENT_OVERFLOW,
-		.input={.local_x=160,.local_y=120,.slot=7},
-	});
+	mock_input(WINDOW_EVENT_TOUCH_MOTION,WINDOW_EVENT_OVERFLOW,160,120,7,0,0,0);
 	(void)aux_lv_window_dispatch_input(window);
-	mock_input_event(&(struct window_event){
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_TOUCH_UP,
-		.input={.local_x=160,.local_y=120,.slot=7,.input_code=BTN_TOUCH},
-	});
+	mock_input(WINDOW_EVENT_TOUCH_UP,0,160,120,7,0,BTN_TOUCH,0);
 	check(aux_lv_window_dispatch_input(window)==0&&button_clicks==4,
 		"overflow cancels an incomplete LVGL touch press");
-	mock_input_event(&(struct window_event){
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_TOUCH_DOWN,
-		.input={.local_x=160,.local_y=120,.slot=8,.input_code=BTN_TOUCH,.input_value=1},
-	});
+	mock_input(WINDOW_EVENT_TOUCH_DOWN,0,160,120,8,0,BTN_TOUCH,1);
 	(void)aux_lv_window_dispatch_input(window);
-	mock_input_event(&(struct window_event){
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_TOUCH_UP,
-		.input={.local_x=160,.local_y=120,.slot=8,.input_code=BTN_TOUCH},
-	});
+	mock_input(WINDOW_EVENT_TOUCH_UP,0,160,120,8,0,BTN_TOUCH,0);
 	check(aux_lv_window_dispatch_input(window)==0&&button_clicks==5,
 		"a fresh LVGL touch press works after overflow recovery");
 	test_touch_drag_cancel(window);
-	mock_input_event(&(struct window_event){
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_TOUCH_DOWN,
-		.input={.local_x=160,.local_y=120,.slot=9,.input_code=BTN_TOUCH,.input_value=1},
-	});
+	mock_input(WINDOW_EVENT_TOUCH_DOWN,0,160,120,9,0,BTN_TOUCH,1);
 	(void)aux_lv_window_dispatch_input(window);
-	mock_input_event(&(struct window_event){
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_TOUCH_CANCEL,
-		.input={.local_x=160,.local_y=120,.slot=9,.input_code=BTN_TOUCH},
-	});
+	mock_input(WINDOW_EVENT_TOUCH_CANCEL,0,160,120,9,0,BTN_TOUCH,0);
 	(void)aux_lv_window_dispatch_input(window);
-	mock_input_event(&(struct window_event){
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_TOUCH_UP,
-		.input={.local_x=160,.local_y=120,.slot=9,.input_code=BTN_TOUCH},
-	});
+	mock_input(WINDOW_EVENT_TOUCH_UP,0,160,120,9,0,BTN_TOUCH,0);
 	check(aux_lv_window_dispatch_input(window)==0&&button_clicks==5,
 		"touch cancellation suppresses activation from the matching slot");
 	group=lv_obj_get_group(button);
@@ -3525,10 +3462,7 @@ int main(int argc,char**argv){
 	dispatch_window_key(window,KEY_ENTER,0);
 	check(button_clicks==6,"keyboard Enter activates the focused LVGL button");
 	dispatch_window_key(window,KEY_ENTER,1);
-	mock_input_event(&(struct window_event){
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_KEYBOARD_RESET,
-	});
+	mock_input_simple(WINDOW_EVENT_KEYBOARD_RESET);
 	(void)aux_lv_window_dispatch_input(window);
 	dispatch_window_key(window,KEY_ENTER,0);
 	check(button_clicks==6,"keyboard reset cancels a held Enter without activation");
@@ -3577,41 +3511,17 @@ int main(int argc,char**argv){
 	test_horizontal_scroll_axis(window,screen);
 	test_deleted_press_watch(window,screen);
 	dispatch_window_key(window,KEY_LEFTSHIFT,1);
-	mock_input_event(&(struct window_event){
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_KEYBOARD_RESET,
-	});
+	mock_input_simple(WINDOW_EVENT_KEYBOARD_RESET);
 	check(aux_lv_window_dispatch_input(window)==0&&!mock_event_pending(),
 		"LVGL dispatch releases keypad modifiers on keyboard reset");
-	mock_input_event(&(struct window_event){
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_POINTER_AXIS,
-		.input={
-			.local_x=20,.local_y=20,.input_type=EV_REL,
-			.input_code=REL_WHEEL,.input_value=-1,
-		},
-	});
+	mock_input(WINDOW_EVENT_POINTER_AXIS,0,20,20,0,EV_REL,REL_WHEEL,-1);
 	check(aux_lv_window_dispatch_input(window)==0&&!mock_event_pending()&&
 		(wheel_step=lv_obj_get_scroll_y(scroll))>0,
 		"window pointer wheel scrolls the LVGL object under the pointer");
-	mock_input_event(&(struct window_event){
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_POINTER_AXIS,
-		.input={
-			.local_x=20,.local_y=20,.input_type=EV_REL,
-			.input_code=REL_WHEEL_HI_RES,.input_value=120,
-		},
-	});
+	mock_input(WINDOW_EVENT_POINTER_AXIS,0,20,20,0,EV_REL,REL_WHEEL_HI_RES,120);
 	check(aux_lv_window_dispatch_input(window)==0&&lv_obj_get_scroll_y(scroll)==0,
 		"high-resolution window wheel input uses Linux 120-unit detents");
-	mock_input_event(&(struct window_event){
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_POINTER_AXIS,
-		.input={
-			.local_x=20,.local_y=20,.input_type=EV_REL,
-			.input_code=REL_HWHEEL,.input_value=-1,
-		},
-	});
+	mock_input(WINDOW_EVENT_POINTER_AXIS,0,20,20,0,EV_REL,REL_HWHEEL,-1);
 	check(aux_lv_window_dispatch_input(window)==0&&lv_obj_get_scroll_x(scroll)>0,
 		"horizontal window wheel input scrolls the LVGL object under the pointer");
 	test_direct_evdev_wheel(window,scroll,wheel_step);

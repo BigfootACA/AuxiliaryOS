@@ -79,7 +79,7 @@ static void test_status_responses(void){
 	static const char positions[]="\033[5;4R\033[3;4R\033[?3;4R";
 	static gui_terminal_cell cells[48];
 	terminal_response_log log={0};
-	gui_terminal terminal;
+	static gui_terminal terminal;
 	check(gui_terminal_init(&terminal,cells,48,8,6)==0&&
 		gui_terminal_feed(&terminal,"\033[c\033[5n",sizeof("\033[c\033[5n")-1)==0,
 		"terminal queries are harmless before a response handler is installed");
@@ -120,7 +120,7 @@ static void test_status_responses(void){
 
 static void test_csi_intermediates(void){
 	gui_terminal_cell cells[20];
-	gui_terminal terminal;
+	static gui_terminal terminal;
 	check(gui_terminal_init(&terminal,cells,20,4,5)==0&&
 		gui_terminal_feed(
 			&terminal,
@@ -157,7 +157,7 @@ static void test_csi_intermediates(void){
 
 static void test_osc_titles(void){
 	gui_terminal_cell cells[8];
-	gui_terminal terminal;
+	static gui_terminal terminal;
 	const char*title=NULL;
 	static const char overflow[]=
 		"\033]2;0123456789012345678901234567890123456789012345678901234567890123456789\a";
@@ -179,7 +179,7 @@ static void test_osc_titles(void){
 
 static void test_osc_palette(void){
 	gui_terminal_cell cells[8];
-	gui_terminal terminal;
+	static gui_terminal terminal;
 	const gui_terminal_cell*indexed,*direct,*extended;
 	gui_color custom=GUI_COLOR(0x12,0x34,0x56,255);
 	check(gui_terminal_init(&terminal,cells,8,8,1)==0,"OSC palette fixture initializes");
@@ -227,7 +227,7 @@ static void test_osc_palette(void){
 
 static void test_alternate_screens(void){
 	gui_terminal_cell primary[12],alternate[12];
-	gui_terminal terminal;
+	static gui_terminal terminal;
 	check(gui_terminal_init(&terminal,primary,12,4,3)==0&&
 		gui_terminal_set_alternate_buffer(&terminal,alternate,12)==0,
 		"alternate-screen fixture uses caller-owned storage");
@@ -255,7 +255,7 @@ static void test_alternate_screens(void){
 
 static void test_dec_modes(void){
 	gui_terminal_cell cells[12],alternate[12];
-	gui_terminal terminal;
+	static gui_terminal terminal;
 	check(gui_terminal_init(&terminal,cells,12,4,3)==0&&
 		gui_terminal_set_alternate_buffer(&terminal,alternate,12)==0,
 		"DEC-mode fixture initializes");
@@ -291,7 +291,7 @@ static void test_dec_modes(void){
 
 static void test_scroll_regions(void){
 	gui_terminal_cell cells[20];
-	gui_terminal terminal;
+	static gui_terminal terminal;
 	check(gui_terminal_init(&terminal,cells,20,4,5)==0&&mark_rows(&terminal),
 		"scroll-region fixture initializes with marked rows");
 	check(gui_terminal_feed(&terminal,"\033[2;4r",sizeof("\033[2;4r")-1)==0&&
@@ -344,7 +344,7 @@ static void test_scroll_regions(void){
 
 static void test_scrollback_notifications(void){
 	gui_terminal_cell cells[12];
-	gui_terminal terminal;
+	static gui_terminal terminal;
 	terminal_scrollback_log log={0};
 	check(gui_terminal_init(&terminal,cells,12,4,3)==0&&mark_rows(&terminal)&&
 		gui_terminal_set_scrollback_handler(&terminal,record_scrollback,&log)==0&&
@@ -359,7 +359,7 @@ static void test_scrollback_notifications(void){
 
 static void test_buffer_scroll_regions(void){
 	gui_terminal_cell primary[20],alternate[20];
-	gui_terminal terminal;
+	static gui_terminal terminal;
 	check(gui_terminal_init(&terminal,primary,20,4,5)==0&&
 		gui_terminal_set_alternate_buffer(&terminal,alternate,20)==0&&
 		gui_terminal_feed(&terminal,"\033[2;4r\033[?47h",sizeof("\033[2;4r\033[?47h")-1)==0&&
@@ -374,7 +374,7 @@ static void test_buffer_scroll_regions(void){
 
 static void test_editing_commands(void){
 	gui_terminal_cell cells[40];
-	gui_terminal terminal;
+	static gui_terminal terminal;
 	check(gui_terminal_init(&terminal,cells,40,8,5)==0&&
 		gui_terminal_feed(&terminal,"ABCDE",5)==0&&gui_terminal_set_cursor(&terminal,2,0)==0&&
 		gui_terminal_feed(&terminal,"\033[2@",sizeof("\033[2@")-1)==0&&
@@ -414,7 +414,7 @@ static void test_editing_commands(void){
 
 static void test_delayed_autowrap(void){
 	gui_terminal_cell primary[8],alternate[8];
-	gui_terminal terminal;
+	static gui_terminal terminal;
 	check(gui_terminal_init(&terminal,primary,8,4,2)==0&&
 		gui_terminal_set_alternate_buffer(&terminal,alternate,8)==0&&
 		gui_terminal_feed(&terminal,"ABCD",4)==0&&
@@ -458,7 +458,7 @@ static void test_wide_characters(void){
 	static const char edge[]="ABCD\xe4\xb8\xad";
 	static const char combining[]="A\xcc\x81" "B";
 	gui_terminal_cell cells[18];
-	gui_terminal terminal;
+	static gui_terminal terminal;
 	const gui_terminal_cell*lead,*continuation;
 	check(gui_terminal_init(&terminal,cells,18,6,3)==0&&
 		gui_terminal_feed(&terminal,mixed,sizeof(mixed)-1)==0,
@@ -528,7 +528,7 @@ static void test_wide_characters(void){
 
 static void test_tab_stops(void){
 	static gui_terminal_cell primary[40],alternate[40];
-	gui_terminal terminal;
+	static gui_terminal terminal;
 	const gui_terminal_cell*cell;
 	check(gui_terminal_init(&terminal,primary,40,20,2)==0&&
 		gui_terminal_set_alternate_buffer(&terminal,alternate,40)==0&&
@@ -570,7 +570,7 @@ static void test_tab_stops(void){
 
 static void test_repeated_graphics(void){
 	gui_terminal_cell cells[12];
-	gui_terminal terminal;
+	static gui_terminal terminal;
 	static const char euro[]="\xe2\x82\xac\033[2b";
 	check(gui_terminal_init(&terminal,cells,12,6,2)==0&&
 		gui_terminal_feed(&terminal,"A\033[3b",sizeof("A\033[3b")-1)==0&&
@@ -592,7 +592,7 @@ static void test_repeated_graphics(void){
 
 static void test_sgr_attributes(void){
 	gui_terminal_cell cells[4];
-	gui_terminal terminal;
+	static gui_terminal terminal;
 	const gui_terminal_cell*styled,*reset;
 	uint16_t extended=GUI_TERMINAL_BOLD|GUI_TERMINAL_DIM|GUI_TERMINAL_ITALIC|
 		GUI_TERMINAL_BLINK|GUI_TERMINAL_HIDDEN|GUI_TERMINAL_STRIKETHROUGH;
@@ -612,7 +612,7 @@ static void test_sgr_attributes(void){
 
 static void test_special_graphics(void){
 	gui_terminal_cell cells[8];
-	gui_terminal terminal;
+	static gui_terminal terminal;
 	check(gui_terminal_init(&terminal,cells,8,8,1)==0&&
 		gui_terminal_feed(&terminal,"\033(0lqk\033(Bx",sizeof("\033(0lqk\033(Bx")-1)==0&&
 		gui_terminal_cell_at(&terminal,0,0)->code==0x250c&&
@@ -641,7 +641,7 @@ static void test_special_graphics(void){
 
 static void test_reverse_video(void){
 	gui_terminal_cell cells[1];
-	gui_terminal terminal;
+	static gui_terminal terminal;
 	check(gui_terminal_init(&terminal,cells,1,1,1)==0,"reverse-video fixture initializes");
 	check(gui_terminal_take_damage(&terminal,NULL,NULL)&&
 		gui_terminal_feed(&terminal,"\033[?5h",sizeof("\033[?5h")-1)==0&&

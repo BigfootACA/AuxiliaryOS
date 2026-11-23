@@ -379,7 +379,7 @@ static void binding_uid_cap(void)
 		.uid = 1002, .process = 7003, .connection = 7004,
 		.initial_userns = true,
 	};
-	struct vmmgr_request req = {
+	static struct vmmgr_request req = {
 		.name = "retained", .ram = 2 * VMMGR_MIB,
 		.memory = 68 * VMMGR_MIB, .cpus = 1,
 		.pids = 32, .quota_us = 100000,

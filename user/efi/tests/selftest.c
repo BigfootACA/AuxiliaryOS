@@ -61,7 +61,10 @@ static void test_disconnect(int bus,bool kill_caller){
 	aux_efi_domain_request domain={.reserve_order=10,.execution=AUX_EFI_EXECUTION_EL0};
 	if(aux_efi_create(bus,&domain)<0){check(false,"create a runtime for cancellation");return;}
 	watched=domain.id;running=false;disconnected=false;
-	runner r={.request={.id=domain.id,.generation=domain.generation,.path="/efi/hold.efi"}};
+	static runner r;
+	memset(&r,0,sizeof(r));
+	r.request.id=domain.id;r.request.generation=domain.generation;
+	strcpy(r.request.path,"/efi/hold.efi");
 	if(kill_caller){
 		pid_t child=fork();
 		if(child==0){
@@ -149,7 +152,10 @@ int main(void){
 	};
 	check(!aux_efi_create(bus,&vm)&&vm.info.handoff==AUX_EFI_HANDOFF_VM,
 		"create an EFI VM handoff domain");
-	aux_efi_run_request vm_run={.id=vm.id,.generation=vm.generation,.path="/efi/reset.efi"};
+	static aux_efi_run_request vm_run;
+	memset(&vm_run,0,sizeof(vm_run));
+	vm_run.id=vm.id;vm_run.generation=vm.generation;
+	strcpy(vm_run.path,"/efi/reset.efi");
 	check(!aux_efi_run(bus,&vm_run)&&vm_run.reset_requested&&vm_run.reset_type==1,
 		"ResetSystem before EBS records a VM handoff reset");
 	errno=0;

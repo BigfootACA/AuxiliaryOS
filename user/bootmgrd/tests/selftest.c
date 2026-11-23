@@ -424,10 +424,12 @@ static void test_kernel_dma_handoff(void){
 	}
 	check(!strcmp(initial,"unmap")||!strcmp(initial,"identity"),"read a valid initial DMA handoff mode");
 	printf("bootmgrd selftest: initial DMA handoff %s\n",initial);
-	aux_efi_run_request request={
-		.id=1,.path="/no-such-dma-handoff-test.efi",
-		.dma_handoff=!strcmp(initial,"identity")?AUX_EFI_DMA_HANDOFF_UNMAP:AUX_EFI_DMA_HANDOFF_IDENTITY,
-	};
+	static aux_efi_run_request request;
+	memset(&request,0,sizeof(request));
+	request.id=1;
+	strcpy(request.path,"/no-such-dma-handoff-test.efi");
+	request.dma_handoff=!strcmp(initial,"identity")?
+		AUX_EFI_DMA_HANDOFF_UNMAP:AUX_EFI_DMA_HANDOFF_IDENTITY;
 	check(aux_efi_run(client,&request)<0&&errno==ENOENT,"an EFI run accepts the scoped DMA mode");
 	check(read_dma_handoff(path,mode)&&!strcmp(mode,initial),"a failed EFI run keeps the global DMA mode");
 	check(write_dma_handoff(path,"identity")==0&&read_dma_handoff(path,mode)&&!strcmp(mode,"identity"),

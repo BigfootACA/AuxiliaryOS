@@ -28,6 +28,9 @@ target-flags-libs-acpica += \
 	-Wno-unused-parameter \
 	-Wno-unused-function \
 	-Wno-unused-but-set-variable
+# ACPICA's shared ACPI_TO_INTEGER and ACPI_PTR_TO_PHYSADDR macros
+# subtract a null pointer via ACPI_PTR_DIFF. Clang diagnoses that upstream
+# idiom; GCC does not. This applies only to upstream objects.
 target-flags-libs-acpica-upstream += \
 	$(acpica-common-flags) \
 	-fno-lto \
@@ -39,7 +42,8 @@ target-flags-libs-acpica-upstream += \
 	-Wno-sign-compare \
 	-Wno-type-limits \
 	-Wno-missing-braces \
-	-Wno-format
+	-Wno-format \
+	$(call clang-only,-Wno-null-pointer-subtraction)
 
 $(O)/libs/acpica/builtin.a: $(target-libs-acpica)
 target-libs += $(O)/libs/acpica/builtin.a
