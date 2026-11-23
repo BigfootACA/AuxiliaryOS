@@ -162,16 +162,26 @@ static bool mapped_test(void){
 		goto out;
 	}
 	bool mapped=page_user_mapping_count(f)>0;
+	folio_put(f);
+	f=NULL;
 	(void)mm_direct_reclaim(mm_page_total_count(),MM_ALLOC_RECLAIM);
-	bool retained=resident(&m,0)&&page_user_mapping_count(f)>0;
+	bool retained=false;
+	if(!filemap_get_folio(&m,0,&f)){
+		retained=page_user_mapping_count(f)>0;
+		folio_put(f);
+		f=NULL;
+	}
 	if(!mapped||!retained)log_error("FAIL: reclaim evicts a shared mapped file folio");
 	if(mm_unmap_area(mm,base,PAGE_SIZE)!=0){
 		log_error("FAIL: unmap shared mapping fixture");
 		goto out;
 	}
-	bool unmapped=page_user_mapping_count(f)==0;
-	folio_put(f);
-	f=NULL;
+	bool unmapped=false;
+	if(!filemap_get_folio(&m,0,&f)){
+		unmapped=page_user_mapping_count(f)==0;
+		folio_put(f);
+		f=NULL;
+	}
 	(void)mm_direct_reclaim(mm_page_total_count(),MM_ALLOC_RECLAIM);
 	bool evicted=!resident(&m,0);
 	if(!unmapped||!evicted)log_error("FAIL: unmap does not make the file folio reclaimable");
