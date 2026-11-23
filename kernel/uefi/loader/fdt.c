@@ -206,9 +206,107 @@ static efi_status find_fdt(efi_system_table*st,fdt*out){
 	return efi_not_found;
 }
 
-void uefi_loader_clear_fdt_reservations(fdt fdt){
-	int count=fdt_num_mem_rsv(fdt);
-	while(count-- > 0)fdt_del_mem_rsv(fdt,count);
+static bool efi_reservation_type(efi_memory_type type)
+{
+	switch (type) {
+	case efi_reserved_memory_type:
+	case efi_unusable_memory:
+	case efi_rs_code:
+	case efi_rs_data:
+	case efi_acpi_reclaim_memory:
+	case efi_acpi_memory_nvs:
+	case efi_mmio:
+	case efi_mmio_port_space:
+	case efi_pal_code:
+	case efi_persistent_memory:
+		return true;
+	default:
+		return false;
+	}
+}
+
+static bool efi_map_covers_fdt_reservation(const efi_boot_mem_map *map,
+	uint64_t address, uint64_t size)
+{
+	if (!map || !map->map || !map->desc_size ||
+		map->desc_size < sizeof(efi_memory_descriptor) ||
+		map->map_size % map->desc_size || address > UINT64_MAX - size)
+		return false;
+	uint64_t end = address + size;
+	for (uint64_t cursor = address; cursor < end;) {
+		uint64_t next = end;
+		bool covered = false;
+		efi_memory_descriptor *descriptor;
+
+		FOREACH_MAP(descriptor, map) {
+			if (!descriptor->pages ||
+				descriptor->pages > UINT64_MAX / PAGE_SIZE)
+				continue;
+			uint64_t base = descriptor->physical_start.uintn;
+			if (base > UINT64_MAX - descriptor->pages * PAGE_SIZE)
+				continue;
+			uint64_t descriptor_end =
+				base + descriptor->pages * PAGE_SIZE;
+			if (base <= cursor && cursor < descriptor_end &&
+				efi_reservation_type(descriptor->type)) {
+				covered = true;
+				next = MIN(end, descriptor_end);
+				break;
+			}
+		}
+		if (!covered || next <= cursor)
+			return false;
+		cursor = next;
+	}
+	return true;
+}
+
+bool uefi_loader_clear_fdt_reservations(fdt fdt,
+	const efi_boot_mem_map *map)
+{
+	int count;
+	bool *remove;
+
+	if (!fdt || !map)
+		return false;
+	count = fdt_num_mem_rsv(fdt);
+	if (count < 0)
+		return false;
+	remove = count ? calloc((size_t)count, sizeof(*remove)) : NULL;
+	if (count && !remove)
+		return false;
+	for (int index = 0; index < count; index++) {
+		uint64_t address, size;
+		if (fdt_get_mem_rsv(fdt, index, &address, &size) ||
+			address > UINT64_MAX - size) {
+			free(remove);
+			return false;
+		}
+		uint64_t end = address + size;
+		for (int previous = 0; previous < index; previous++) {
+			uint64_t previous_address, previous_size;
+			if (fdt_get_mem_rsv(fdt, previous, &previous_address,
+				&previous_size) ||
+				previous_address > UINT64_MAX - previous_size) {
+				free(remove);
+				return false;
+			}
+			uint64_t previous_end = previous_address + previous_size;
+			if (address < previous_end && previous_address < end) {
+				free(remove);
+				return false;
+			}
+		}
+		remove[index] = efi_map_covers_fdt_reservation(map, address, size);
+	}
+	for (int index = count - 1; index >= 0; index--) {
+		if (!remove[index] || !fdt_del_mem_rsv(fdt, index))
+			continue;
+		free(remove);
+		return false;
+	}
+	free(remove);
+	return true;
 }
 
 bool uefi_loader_prepare_fdt(fdt fdt,efi_system_table*st,efi_boot_mem_map*map){
@@ -245,7 +343,8 @@ bool uefi_loader_prepare_fdt(fdt fdt,efi_system_table*st,efi_boot_mem_map*map){
 	}
 	if((r=fdt_subnode_offset(fdt,root,"memory"))>0)
 		fdt_del_node(fdt,r);
-	uefi_loader_clear_fdt_reservations(fdt);
+	if (!uefi_loader_clear_fdt_reservations(fdt, map))
+		EDONE(log_warn("cannot validate FDT memory reservations against the EFI map"));
 	if(
 		(r=fdt_subnode_offset(fdt,root,"chosen"))<0&&
 		(r=fdt_add_subnode(fdt,root,"chosen"))<0

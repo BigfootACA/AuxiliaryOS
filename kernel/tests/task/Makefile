@@ -21,6 +21,7 @@ target-kernel-tests-task += $(O)/kernel/tests/task/efi-dt-fixup-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-dt-fixup-seed-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-dt-fixup-platform-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-dt-fixup-memory-selftest.c.o
+target-kernel-tests-task += $(O)/kernel/tests/task/efi-dt-fixup-reservations-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-dt-fixup-efi-boot-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-provider-dependency-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-tcg2-absent-selftest.c.o

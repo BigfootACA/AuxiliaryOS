@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: LGPL-3.0-or-later */
+// SPDX-License-Identifier: LGPL-3.0-or-later
 
 #define TAG "uefi-fdt-loader-test"
 #include"../../uefi/loader/uefi_loader.h"
@@ -291,6 +291,12 @@ static void load_option_tests(void)
 static int uefi_fdt_loader_test(void){
 	uint8_t blob[128]={0};
 	uint8_t tree[512] cdecl_attr(aligned(8));
+	efi_memory_descriptor map[]={
+		{.type=efi_reserved_memory_type,.physical_start.uintn=0x1000,.pages=1},
+		{.type=efi_conventional_memory,.physical_start.uintn=0x3000,.pages=1},
+		{.type=efi_rs_data,.physical_start.uintn=0x5000,.pages=1},
+	};
+	efi_boot_mem_map memory_map={.map=map,.map_size=sizeof(map),.desc_size=sizeof(map[0])};
 	const uint8_t option_bytes[4]={'A',0,0x42,0};
 	char option[2]={0};
 	struct fdt_header*header=(void*)blob;
@@ -307,8 +313,23 @@ static int uefi_fdt_loader_test(void){
 	   fdt_add_mem_rsv(tree,0x7000,0x1000))
 		check(false,"create tree with four memory reservations");
 	else{
-		uefi_loader_clear_fdt_reservations(tree);
-		check(fdt_num_mem_rsv(tree)==0,"UEFI loader clears all memory reservations");
+		check(uefi_loader_clear_fdt_reservations(tree,&memory_map),
+			"UEFI loader accepts a validated memory map");
+		check(fdt_num_mem_rsv(tree)==2,"UEFI loader retains uncovered reservations");
+		uint64_t address=0,size=0;
+		check(!fdt_get_mem_rsv(tree,0,&address,&size)&&address==0x3000&&size==0x1000,
+			"UEFI loader retains a conventional-memory reservation");
+		check(!fdt_get_mem_rsv(tree,1,&address,&size)&&address==0x7000&&size==0x1000,
+			"UEFI loader retains a reservation absent from the memory map");
+	}
+	if(fdt_create_empty_tree(tree,sizeof(tree))||
+	   fdt_add_mem_rsv(tree,0x1000,0x2000)||
+	   fdt_add_mem_rsv(tree,0x2000,0x1000))
+		check(false,"create overlapping memory reservations");
+	else{
+		check(!uefi_loader_clear_fdt_reservations(tree,&memory_map),
+			"UEFI loader rejects overlapping reservations");
+		check(fdt_num_mem_rsv(tree)==2,"overlap rejection leaves reservations intact");
 	}
 	check(
 		ustr2astrn(option,sizeof(option),(const char16*)option_bytes,3)==1&&
@@ -321,4 +342,5 @@ static int uefi_fdt_loader_test(void){
 	return failed?EIO:0;
 }
 
-REGISTER_DRIVER_SELFTEST(uefi_fdt_loader,"uefi-fdt-loader","UEFI loader file-size bounds",uefi_fdt_loader_test,SELFTEST_DEFAULT);
+REGISTER_DRIVER_SELFTEST(uefi_fdt_loader, "uefi-fdt-loader",
+	"UEFI loader file-size bounds", uefi_fdt_loader_test, SELFTEST_DEFAULT);
