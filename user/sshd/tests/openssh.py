@@ -103,9 +103,7 @@ shutil.copyfile(fixture / "sshd-group", fixture / "etc/group")
 (fixture / "sshd-standalone.sh").write_text(
     "/bin/confd > /confd-test.log 2>&1 &\n"
     "/bin/busctl --timeout 300000 wait /system/secrets Initialize || exit 1\n"
-    "/bin/nettools netd > /netd-test.log 2>&1 &\n"
-    "/bin/busctl --timeout 300000 wait /system/network Snapshot || exit 1\n"
-    "/bin/nettools ifconfig eth0 10.0.2.15 netmask 255.255.255.0 up || exit 1\n"
+    "/sshd-session-test setup-fixture-link || exit 1\n"
     "/bin/sshd -f /sshd-test.conf > /sshd-test.log 2>&1 &\n")
 (fixture / "sshd-test.conf").write_text(
     "Port 22\nHostKeyDirectory /var/lib/sshd\nPermitRootLogin yes\nRekeyLimit "
@@ -532,9 +530,7 @@ try:
           "chown root:2000 /srv/sshd-group/readable")
     shell("/bin/confd > /confd-test.log 2>&1 &")
     shell("/bin/busctl --timeout 300000 wait /system/secrets Initialize")
-    shell("/bin/nettools netd > /netd-test.log 2>&1 &")
-    shell("/bin/busctl --timeout 300000 wait /system/network Snapshot")
-    shell("/bin/nettools ifconfig eth0 10.0.2.15 netmask 255.255.255.0 up")
+    shell("/sshd-session-test setup-fixture-link")
     shell("mkdir -p /var/lib/sshd-tests; chmod 700 /var/lib/sshd-tests")
     shell("/bin/busctl call /system/secrets Initialize " + shlex.quote(json.dumps({
         "path": "/var/lib/sshd-tests/secrets", "key": "/var/lib/sshd-tests/secret.key"})))

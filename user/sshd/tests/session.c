@@ -3,6 +3,7 @@
 #include<arpa/inet.h>
 #include<errno.h>
 #include<fcntl.h>
+#include<net/if.h>
 #include<poll.h>
 #include<signal.h>
 #include<string.h>
@@ -16,6 +17,28 @@
 
 static int marker=-1;
 static int desktop_scope_ready=-1;
+
+/* The managerless fixture has one QEMU user-network interface. */
+static int setup_fixture_link(void){
+	struct ifreq req={.ifr_name="eth0"};
+	struct sockaddr_in addr={.sin_family=AF_INET};
+	int fd=socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,0);
+	if(fd<0)return 1;
+	addr.sin_addr.s_addr=htonl(0x0a00020f);
+	memcpy(&req.ifr_addr,&addr,sizeof(addr));
+	int rc=ioctl(fd,SIOCSIFADDR,&req);
+	addr.sin_addr.s_addr=htonl(0xffffff00);
+	memcpy(&req.ifr_netmask,&addr,sizeof(addr));
+	if(!rc)rc=ioctl(fd,SIOCSIFNETMASK,&req);
+	if(!rc)rc=ioctl(fd,SIOCGIFFLAGS,&req);
+	if(!rc){
+		req.ifr_flags|=IFF_UP;
+		rc=ioctl(fd,SIOCSIFFLAGS,&req);
+	}
+	if(rc<0)perror("SSH fixture link");
+	close(fd);
+	return rc<0;
+}
 
 static void hup(int number){
 	(void)number;
@@ -94,6 +117,7 @@ static int desktop_scope_fixture(void){
 int main(int argc,char**argv){
 	if(argc==3&&!strcmp(argv[1],"--display"))
 		return desktop_scope_fixture();
+	if(argc==2&&!strcmp(argv[1],"setup-fixture-link"))return setup_fixture_link();
 	if(argc==2&&!strcmp(argv[1],"flood")){
 		struct sockaddr_in peer={.sin_family=AF_INET,.sin_port=htons(22),.sin_addr.s_addr=htonl(0x7f000001)};
 		int sockets[3];char banner[256];
