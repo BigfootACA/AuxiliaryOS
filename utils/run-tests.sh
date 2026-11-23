@@ -220,6 +220,7 @@ VALID_GROUPS="$VALID_GROUPS of-api uefi uefi-fdt-loader all-smp1 memtest initrd 
 VALID_GROUPS="$VALID_GROUPS shmem-uncached"
 VALID_GROUPS="$VALID_GROUPS riscv-task-irq smccc irq-action-race qcom-scm-dload gunyah-wdt-early"
 VALID_GROUPS="$VALID_GROUPS vsmmu-model vsmmu-contract"
+VALID_GROUPS="$VALID_GROUPS bufferqueue"
 VALID_GROUPS="$VALID_GROUPS signal pipe mmap poweroff bootmgrd sshd ext rofs backtrace"
 VALID_GROUPS="$VALID_GROUPS arm-smmu-handoff"
 VALID_GROUPS="$VALID_GROUPS boot boot-linux window sched socket serial init plain debug verbose maxcpus rwfs rwfs-gates f2fs loop fsbench efi-block toolbox"
@@ -4676,6 +4677,11 @@ expect_in "video-logqr" "$LOGDIR/video-logqr.log" \
 expect_in "video-logqr" "$LOGDIR/video-logqr.log" \
 	'logqr display self test done: [1-9][0-9]* passed, 0 failed' \
 	'log QR selects and paints the correct output'
+
+run_case "bufferqueue" 1 yes "loglevel=6 driver_selftest=video kernel_only_test"
+expect_in "bufferqueue" "$LOGDIR/bufferqueue.log" \
+	'video self test done: [1-9][0-9]* passed, 0 failed' \
+	'the window buffer queue selftest is selected by its focused group'
 
 run_case "panic-before-timer" 1 yes "loglevel=6 driver_selftest=panic-reboot kernel_only_test"
 expect_in "panic-before-timer" "$LOGDIR/panic-before-timer.log" \

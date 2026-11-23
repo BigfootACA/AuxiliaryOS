@@ -109,5 +109,6 @@ extern void test_window_seat_routing(void);
 extern void test_kiosk_guard(void);
 extern void test_window_safe_area(void);
 extern void test_bootlogo_handoff(void);
+extern void test_window_bufferqueue(void);
 
 #endif

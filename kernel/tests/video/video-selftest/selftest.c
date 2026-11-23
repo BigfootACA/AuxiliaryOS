@@ -47,6 +47,7 @@ static int video_selftest(void){
 	test_bootlogo_handoff();
 #endif
 	test_window_seat_rotation();
+	test_window_bufferqueue();
 	log_info("=== video self test done: %"FMT_S" passed, %"FMT_S" failed ===",passed,failed);
 	return failed?EIO:0;
 }

@@ -21,3 +21,4 @@ target-kernel-video-window += $(O)/kernel/video/window/device-blit2d.c.o
 target-kernel-video-window += $(O)/kernel/video/window/device-gfx2d.c.o
 target-kernel-video-window += $(O)/kernel/video/window/display-present.c.o
 target-kernel-video-window += $(O)/kernel/video/window/eink-policy.c.o
+target-kernel-video-window += $(O)/kernel/video/window/bufferqueue.c.o
