@@ -51,7 +51,7 @@ page*mempolicy_alloc_accounted(
 	task_memory_mask(&effective);
 	nodemask_and(&effective,&effective,allowed);
 	if(nodemask_empty(&effective))EPRET(ENOMEM);
-	p=alloc_pages_policy_node(strict?NUMA_NO_NODE:preferred,0,flags,&effective);
+	p=alloc_pages_policy_node(strict?NUMA_NO_NODE:preferred,0,flags,&effective,strict);
 	if(p&&policy)mempolicy_account(p,preferred);
 	return p;
 }

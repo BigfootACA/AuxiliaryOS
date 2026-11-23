@@ -80,6 +80,7 @@ static int mm_self_test(void){
 	test_usage();
 	test_pages();
 	test_reclaim_watermarks();
+	test_lmk_pressure();
 	test_page_table_pages();
 	test_oom_selection();
 	test_oom_shared_mm_recovery();

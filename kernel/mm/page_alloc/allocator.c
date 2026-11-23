@@ -23,6 +23,7 @@
 #include<kernel/mm/page.h>
 #include<kernel/mm/numa.h>
 #include<kernel/mm/oom.h>
+#include<kernel/mm/lmk.h>
 #include<kernel/mm/cache.h>
 #include<kernel/task/cgroup.h>
 #include"page-allocator-private.h"
@@ -374,6 +375,7 @@ static void alloc_request_init(
 	numa_memory_mask(&request->allowed);
 	if(nodemask_empty(&request->allowed))nodemask_set(&request->allowed,0);
 	request->preferred_nid=numa_cpu_node((unsigned)cpu_get_number());
+	request->unrestricted=true;
 }
 
 static page*alloc_pages_request(mm_alloc_request_t*request){
@@ -410,6 +412,7 @@ static page*alloc_pages_request(mm_alloc_request_t*request){
 		free=mm_page_free_count();
 		target=free<wm.high+need?wm.high+need-free:need;
 		mm_direct_reclaim_nodes(target,request->flags,&request->allowed,request->preferred_nid);
+		mm_lmk_post_reclaim(request->order,request->flags,request->unrestricted);
 		irq_flags=spinlock_lock_irqsave(&page_lock);
 		p=alloc_pages_locked(request,NULL);
 		spinlock_unlock_irqrestore(&page_lock,irq_flags);
@@ -447,6 +450,7 @@ static page*alloc_pages_limit_flags(unsigned order,uint32_t flags,uintn_t max_pf
 	mm_alloc_request_t request;
 	if(unlikely(order>=MAX_ORDER||max_pfn<UL(1)<<order))EPRET(EINVAL);
 	alloc_request_init(&request,order,flags,max_pfn);
+	request.unrestricted=max_pfn==UINTN_MAX;
 	return alloc_pages_request(&request);
 }
 
@@ -456,11 +460,12 @@ page*alloc_pages_node(int nid,unsigned order,uint32_t flags){
 	if(nid<0||(unsigned)nid>=mm_zone_count)EPRET(EINVAL);
 	alloc_request_init(&request,order,flags,UINTN_MAX);
 	request.preferred_nid=nid;
+	request.unrestricted=false;
 	return alloc_pages_request(&request);
 }
 
 page*alloc_pages_policy_node(
-	int nid,unsigned order,uint32_t flags,const nodemask_t*allowed
+	int nid,unsigned order,uint32_t flags,const nodemask_t*allowed,bool strict
 ){
 	mm_alloc_request_t request;
 	nodemask_t memory;
@@ -470,14 +475,15 @@ page*alloc_pages_policy_node(
 	nodemask_and(&request.allowed,allowed,&memory);
 	if(nodemask_empty(&request.allowed))EPRET(ENOMEM);
 	if(nid!=NUMA_NO_NODE)request.preferred_nid=nid;
+	request.strict=strict;
+	request.unrestricted=false;
 	return alloc_pages_request(&request);
 }
 
 page*alloc_pages_policy(
 	unsigned order,uint32_t flags,const nodemask_t*allowed,bool strict
 ){
-	(void)strict;
-	return alloc_pages_policy_node(NUMA_NO_NODE,order,flags,allowed);
+	return alloc_pages_policy_node(NUMA_NO_NODE,order,flags,allowed,strict);
 }
 
 page*alloc_pages_flags(unsigned order,uint32_t flags){

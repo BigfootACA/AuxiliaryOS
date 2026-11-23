@@ -99,6 +99,7 @@ extern void test_phy_map(void);
 extern void test_phy_map_normalize(void);
 extern void test_realloc(void);
 extern void test_reclaim_watermarks(void);
+extern void test_lmk_pressure(void);
 extern void test_shared_file_mapping(void);
 extern void test_external_file_mapping(void);
 extern void test_shared_backend_size_sleep(void);

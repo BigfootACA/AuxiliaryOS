@@ -1904,6 +1904,20 @@ static void system_object_tests(void){
 	system_memory_object_tests();
 	system_identity_get(&identity);
 	system_memory_formatter_tests();
+	int64_t reclaim_number=0;
+	const char*reclaim_level=NULL;
+	check(!system_property("AppReclaim",&view)&&
+		(reclaim_level=ipcbus_view_string(ipcbus_view_get(view,"level"),NULL))&&
+		!strcmp(reclaim_level,"normal")&&
+		ipcbus_view_int(ipcbus_view_get(view,"episode"),&reclaim_number)&&!reclaim_number&&
+		ipcbus_view_int(ipcbus_view_get(view,"seq"),&reclaim_number)&&!reclaim_number,
+		"system AppReclaim starts at a normal zeroed snapshot");
+	unsigned reclaim_mode=0;
+	check(!list_mode("/kernel/system","AppReclaim",IPCBUS_OBJ_PROPERTY,&reclaim_mode)&&
+		reclaim_mode==0444&&
+		!list_mode("/kernel/system","AppReclaimEvents",IPCBUS_OBJ_CHANNEL,&reclaim_mode)&&
+		reclaim_mode==0444,
+		"system AppReclaim state and events are read-only");
 	check(!system_property("Uptime",&view)&&
 		ipcbus_view_int(ipcbus_view_get(view,"uptime_ns"),&value)&&value>0&&
 		ipcbus_view_is_null(ipcbus_view_get(view,"idle_cpu_ns")),
@@ -1923,7 +1937,12 @@ static void system_object_tests(void){
 	check(!system_property("Capabilities",&view)&&
 		view_has_string(ipcbus_view_get(view,"methods"),"Snapshot")&&
 		view_has_string(ipcbus_view_get(view,"methods"),"Sysrq")&&
+		view_has_string(ipcbus_view_get(view,"methods"),"CancelRebootTimeout")&&
+		view_has_string(ipcbus_view_get(view,"methods"),"SetRebootTimeout")&&
+		view_has_string(ipcbus_view_get(view,"properties"),"RebootTimeout")&&
+		view_has_string(ipcbus_view_get(view,"properties"),"AppReclaim")&&
 		view_has_string(ipcbus_view_get(view,"channels"),"Changed")&&
+		view_has_string(ipcbus_view_get(view,"channels"),"AppReclaimEvents")&&
 		!view_has_string(ipcbus_view_get(view,"features"),"cpu_accounting")&&
 		!view_has_string(ipcbus_view_get(view,"features"),"load_average"),
 		"system capabilities advertise only measured features");

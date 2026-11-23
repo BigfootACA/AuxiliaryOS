@@ -1,4 +1,5 @@
 target-kernel-tests-mm-mm-selftest += $(O)/kernel/tests/mm/mm-selftest/allocator.c.o
+target-kernel-tests-mm-mm-selftest += $(O)/kernel/tests/mm/mm-selftest/lmk.c.o
 target-kernel-tests-mm-mm-selftest += $(O)/kernel/tests/mm/mm-selftest/hotplug.c.o
 target-kernel-tests-mm-mm-selftest += $(O)/kernel/tests/mm/mm-selftest/unusable.c.o
 target-kernel-tests-mm-mm-selftest += $(O)/kernel/tests/mm/mm-selftest/reclaim.c.o

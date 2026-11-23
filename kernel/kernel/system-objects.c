@@ -13,10 +13,10 @@
 #include<kernel/core/log.h>
 #include<kernel/core/reboot.h>
 #include<kernel/core/system-state.h>
-#include<kernel/core/reboot.h>
 #include<kernel/core/sysrq.h>
 #include<kernel/ipc/kobject-bus.h>
 #include<kernel/ns/capable.h>
+#include<kernel/mm/lmk.h>
 #include<kernel/soc/cpu.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/workqueue.h>
@@ -28,10 +28,11 @@ enum{
 	SYS_PROP_IDENTITY,SYS_PROP_MEMORY,SYS_PROP_UPTIME,SYS_PROP_CPU_TOPOLOGY,
 	SYS_PROP_CPU_ACCOUNTING,SYS_PROP_LOAD,SYS_PROP_FILESYSTEMS,
 	SYS_PROP_INTERRUPTS,SYS_PROP_GENERATION,SYS_PROP_CAPABILITIES,
-	SYS_PROP_REBOOT_TIMEOUT,
+	SYS_PROP_REBOOT_TIMEOUT,SYS_PROP_APP_RECLAIM,
 };
 
 static kobject_bus*system_bus;
+static ipcbus_kchannel*system_app_reclaim_events;
 static void system_sample_workfn(work_struct*work);
 static DECLARE_DELAYED_WORK(system_sample_work,system_sample_workfn);
 
@@ -79,6 +80,20 @@ static int system_write_memory(ipcbus_writer*w){
 	if(memory.have_swap)ipcbus_write_int(w,memory.swap_total_bytes);else ipcbus_write_null(w);
 	ipcbus_write_key(w,"swap_free_bytes");
 	if(memory.have_swap)ipcbus_write_int(w,memory.swap_free_bytes);else ipcbus_write_null(w);
+	ipcbus_write_map_end(w);
+	return 0;
+}
+
+static int system_write_app_reclaim(ipcbus_writer*w){
+	mm_lmk_status status;
+	mm_lmk_status_get(&status);
+	ipcbus_write_map_begin(w);
+	ipcbus_write_key(w,"level");ipcbus_write_string(w,status.low?"low":"normal");
+	ipcbus_write_key(w,"episode");ipcbus_write_int(w,status.episode);
+	ipcbus_write_key(w,"claimed");ipcbus_write_int(w,status.claimed);
+	ipcbus_write_key(w,"released");ipcbus_write_int(w,status.released);
+	ipcbus_write_key(w,"timed_out");ipcbus_write_int(w,status.timed_out);
+	ipcbus_write_key(w,"seq");ipcbus_write_int(w,status.sequence);
 	ipcbus_write_map_end(w);
 	return 0;
 }
@@ -178,13 +193,16 @@ static int system_write_capabilities(ipcbus_writer*w){
 	static const char*const properties[]={
 		"Identity","Memory","Uptime","CpuTopology","CpuAccounting","Load",
 		"Filesystems","Interrupts","Generation","Capabilities","RebootTimeout",
+		"AppReclaim",
 	};
 	static const char*const features[]={
 		"memory_bytes","uptime_ns","runnable_tasks","filesystem_types",
-		"interrupt_totals","scheduler_ticks",
+		"interrupt_totals","scheduler_ticks","app_reclaim",
 	};
-	static const char*const methods[]={"Snapshot","Sysrq","CancelRebootTimeout","SetRebootTimeout"};
-	static const char*const channels[]={"Changed"};
+	static const char*const methods[]={
+		"Snapshot","Sysrq","CancelRebootTimeout","SetRebootTimeout",
+	};
+	static const char*const channels[]={"Changed","AppReclaimEvents"};
 	ipcbus_write_map_begin(w);
 	ipcbus_write_key(w,"schema_version");ipcbus_write_int(w,1);
 	ipcbus_write_key(w,"properties");ipcbus_write_array_begin(w);
@@ -222,9 +240,10 @@ static int system_property_read(ipcbus_writer*w,void*data,unsigned int id){
 		case SYS_PROP_REBOOT_TIMEOUT:
 			r=ipcbus_write_int(w,(int64_t)kern_reboot_timeout_remaining_ms());
 			break;
+		case SYS_PROP_APP_RECLAIM:r=system_write_app_reclaim(w);break;
 		default:r=EINVAL;break;
 	}
-	if(!r)system_schedule_sample(id);
+	if(!r&&id!=SYS_PROP_APP_RECLAIM)system_schedule_sample(id);
 	return r?:w->error;
 }
 
@@ -347,7 +366,8 @@ static int system_page_request(ipcbus_kcall*call,system_page*page){
 static bool system_property_known(const char*name){
 	static const char*const properties[]={
 		"Identity","Memory","Uptime","CpuTopology","CpuAccounting","Load",
-		"Filesystems","Interrupts","Generation","Capabilities",
+		"Filesystems","Interrupts","Generation","Capabilities","RebootTimeout",
+		"AppReclaim",
 	};
 	for(size_t i=0;i<ARRAYLEN(properties);i++)if(!strcmp(name,properties[i]))return true;
 	return false;
@@ -361,7 +381,9 @@ static int system_snapshot(ipcbus_kcall*call,void*data){
 	if(!system_property_known(page.property))return -ENOENT;
 	if(!strcmp(page.property,"Identity")||!strcmp(page.property,"Memory")||
 		!strcmp(page.property,"Uptime")||!strcmp(page.property,"Load")||
-		!strcmp(page.property,"Generation")||!strcmp(page.property,"Capabilities"))
+		!strcmp(page.property,"Generation")||!strcmp(page.property,"Capabilities")||
+		!strcmp(page.property,"RebootTimeout")||
+		!strcmp(page.property,"AppReclaim"))
 		return -EOPNOTSUPP;
 	system_cpu*cpus=NULL;
 	system_accounting*accounting=NULL;
@@ -481,6 +503,7 @@ static const kobject_bus_property system_properties[]={
 	PROP("Filesystems",MAP,SYS_PROP_FILESYSTEMS),PROP("Interrupts",MAP,SYS_PROP_INTERRUPTS),
 	PROP("Generation",INTEGER,SYS_PROP_GENERATION),PROP("Capabilities",MAP,SYS_PROP_CAPABILITIES),
 	PROP("RebootTimeout",INTEGER,SYS_PROP_REBOOT_TIMEOUT),
+	PROP("AppReclaim",MAP,SYS_PROP_APP_RECLAIM),
 };
 static const kobject_bus_method system_methods[]={
 	{.name="Snapshot",.call=system_snapshot,.mode=0555,.group=0},
@@ -495,11 +518,36 @@ static const kobject_bus_desc system_desc={
 	.methods=system_methods,.nmethods=ARRAY_SIZE(system_methods),
 };
 
+static void system_app_reclaim_state_notify(const mm_lmk_status*status){
+	(void)status;
+	if(system_bus)(void)kobject_bus_update(system_bus,SYS_PROP_APP_RECLAIM);
+}
+
+static void system_app_reclaim_event_notify(
+	const mm_lmk_status*status,const char*kind
+){
+	ipcbus_writer w;
+	const void*data;
+	size_t length;
+	if(!system_app_reclaim_events||!status||!kind||
+		!ipcbus_kchannel_listening(system_app_reclaim_events))return;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"seq");ipcbus_write_int(&w,status->sequence);
+	ipcbus_write_key(&w,"episode");ipcbus_write_int(&w,status->episode);
+	ipcbus_write_key(&w,"kind");ipcbus_write_string(&w,kind);
+	ipcbus_write_map_end(&w);
+	if(!ipcbus_writer_finish(&w,&data,&length))
+		(void)ipcbus_kchannel_send(system_app_reclaim_events,data,length);
+	ipcbus_writer_fini(&w);
+}
+
 static void system_sample_workfn(work_struct*work){
 	(void)work;
 	if(!system_bus)return;
 	bool pending=false;
 	for(size_t i=0;i<ARRAY_SIZE(system_properties);i++){
+		if(system_properties[i].id==SYS_PROP_APP_RECLAIM)continue;
 		if(!kobject_bus_listening(system_bus,system_properties[i].id))continue;
 		(void)kobject_bus_update(system_bus,system_properties[i].id);
 		pending=true;
@@ -513,5 +561,12 @@ static void system_objects_init(void){
 		log_error("system objects: %s",strerror(r));
 		system_bus=NULL;
 	}
+	if(system_bus){
+		r=ipcbus_kchannel_create_mode(
+			SYSTEM_PATH,"AppReclaimEvents",0444,&system_app_reclaim_events
+		);
+		if(r)log_error("system AppReclaim events: %s",strerror(r));
+	}
+	mm_lmk_bind_publishers(system_app_reclaim_state_notify,system_app_reclaim_event_notify);
 }
 REGISTER_TASK_INIT(system_objects_init);

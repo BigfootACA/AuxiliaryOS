@@ -53,6 +53,7 @@ typedef struct mm_alloc_request{
 	nodemask_t allowed;
 	uintn_t max_pfn;
 	bool strict;
+	bool unrestricted;
 }mm_alloc_request_t;
 
 typedef struct mm_page_boot_range{

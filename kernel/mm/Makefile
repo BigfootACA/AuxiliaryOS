@@ -14,6 +14,7 @@ target-kernel-mm += $(target-kernel-mm-mempolicy)
 include $(TOPDIR)/kernel/mm/page_alloc/Makefile
 target-kernel-mm += $(target-kernel-mm-page_alloc)
 target-kernel-mm += $(O)/kernel/mm/oom.c.o
+target-kernel-mm += $(O)/kernel/mm/lmk.c.o
 target-kernel-mm += $(O)/kernel/mm/swap.c.o
 target-kernel-mm += $(O)/kernel/mm/slab.c.o
 target-kernel-mm += $(O)/kernel/mm/fault.c.o
