@@ -60,6 +60,7 @@ struct vmmgr_server {
 	struct vmmgr_operation operations[VMMGR_HISTORY];
 #ifdef CONFIG_SELFTEST
 	bool test_force_owner_live;
+	bool test_fd_headroom_fail;
 	bool test_pidfd_fail_once;
 	int test_pidfd_notify, test_pidfd_proceed;
 #endif

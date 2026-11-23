@@ -671,6 +671,10 @@ static void deferred_create_fd_test(int bus)
 			if (ready)
 				break;
 		}
+		unsigned int existing_prepared = prepared;
+		release_failures = 0;
+		manager.test_force_owner_live = true;
+		manager.test_fd_headroom_fail = true;
 		existing_held = constrain_fd_table(&existing_saved);
 		existing_limited = existing_held >= 0;
 		check(existing_limited,
@@ -698,6 +702,7 @@ static void deferred_create_fd_test(int bus)
 				manager.manager.vms[i].state == VMMGR_QUARANTINED;
 		check(existing.done && existing.status == -EAGAIN &&
 			      !existing_quarantine && !release_failures &&
+			      prepared == existing_prepared &&
 			      existing_totals.vms == 1,
 		      "existing-instance resume returns EAGAIN without quarantine");
 		if (existing.done && existing.status == -EAGAIN) {
@@ -732,6 +737,7 @@ out:
 		(void)setrlimit(RLIMIT_NOFILE, &saved);
 	fd_release_fault = false;
 	manager.test_force_owner_live = false;
+	manager.test_fd_headroom_fail = false;
 	for (unsigned int i = 0; i < delayed_count; i++)
 		delayed[i] = NULL;
 	delayed_count = 0;

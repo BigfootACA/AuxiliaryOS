@@ -80,6 +80,13 @@ static int operation_fd_headroom(struct vmmgr_server *server,
 	int reserved[VMMGR_CREATE_FD_RESERVE];
 	unsigned int count = 0;
 
+#ifdef CONFIG_SELFTEST
+	if (server->test_fd_headroom_fail) {
+		server->test_fd_headroom_fail = false;
+		return EAGAIN;
+	}
+#endif
+
 	if (needed > ARRAY_SIZE(reserved))
 		return EINVAL;
 	for (; count < needed; count++) {
