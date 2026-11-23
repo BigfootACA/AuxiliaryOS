@@ -16,6 +16,9 @@ target-kernel-mm += $(O)/kernel/mm/oom.c.o
 target-kernel-mm += $(O)/kernel/mm/swap.c.o
 target-kernel-mm += $(O)/kernel/mm/slab.c.o
 target-kernel-mm += $(O)/kernel/mm/fault.c.o
+target-kernel-mm += $(O)/kernel/mm/filemap.c.o
+target-kernel-mm += $(O)/kernel/mm/folio.c.o
+target-kernel-mm += $(O)/kernel/mm/readahead.c.o
 target-kernel-mm += $(O)/kernel/mm/diagnostics.c.o
 target-kernel-mm += $(O)/kernel/mm/vmalloc.c.o
 include $(TOPDIR)/kernel/mm/vma/Makefile

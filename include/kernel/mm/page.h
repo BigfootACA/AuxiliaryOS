@@ -36,6 +36,7 @@
 extern "C"{
 #endif
 typedef struct page page;
+struct address_space;
 typedef struct kmem_cache kmem_cache;
 typedef struct mm_shrinker mm_shrinker;
 struct mm_struct;
@@ -60,6 +61,7 @@ struct mm_struct;
 #define PAGE_FLAG_PRIVATE_FILE_DIRTY BIT(8) // private file data may differ from backing
 #define PAGE_FLAG_UNCACHED BIT(6) // retire cached aliases before allocator reuse
 #define PAGE_FLAG_MIGRATING BIT(7) // a user page migration is in progress
+#define PAGE_FLAG_FILECACHE BIT(9) // order-0 folio, including detached read pins
 
 // properties survive allocation/free cycles
 #define PAGE_PROP_HOTPLUG BIT(0) // dynamically added memory
@@ -110,12 +112,18 @@ struct page{
 	// slab: objects this page can hold
 	uint16_t objects;
 	uint16_t reserved16;
-	// slab: the cache that owns this page, NULL for a plain page allocation
-	kmem_cache*cache;
-	// slab: first free object, threaded through the objects themselves
-	void*freelist;
-	// slab: one bit per object, set while the object is allocated
-	uint64_t slab_bitmap[PAGE_SLAB_BITMAP_WORDS];
+	union{
+		struct{
+			kmem_cache*cache;
+			void*freelist;
+			uint64_t slab_bitmap[PAGE_SLAB_BITMAP_WORDS];
+		};
+		struct{
+			struct address_space*mapping;
+			uint64_t index;
+			unsigned long folio_flags;
+		};
+	};
 	// exclusive user mapping, NULL for kernel, free, or shared pages
 	struct mm_struct*owner_mm;
 	uintn_t owner_va;

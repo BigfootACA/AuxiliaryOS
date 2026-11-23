@@ -293,7 +293,8 @@ void mm_slab_free(void*ptr){
 	page*p;
 	if(unlikely(!ptr))return;
 	if(WARN_ON(!(p=virt_to_page(ptr))))return;
-	if(p->cache){
+	if(WARN_ON(has_bit(p->flags,PAGE_FLAG_FILECACHE)))return;
+	if(has_bit(p->flags,PAGE_FLAG_SLAB)){
 		kmem_cache_free(p->cache,ptr);
 		return;
 	}
@@ -307,7 +308,8 @@ size_t mm_slab_size(void*ptr){
 	page*p;
 	if(unlikely(!ptr))return 0;
 	if(unlikely(!(p=virt_to_page(ptr))))return 0;
-	if(p->cache)return p->cache->size;
+	if(has_bit(p->flags,PAGE_FLAG_FILECACHE))return 0;
+	if(has_bit(p->flags,PAGE_FLAG_SLAB))return p->cache->size;
 	if(!has_bit(p->flags,PAGE_FLAG_HEAD))return 0;
 	return PAGE_SIZE<<p->order;
 }

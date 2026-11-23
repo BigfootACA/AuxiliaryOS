@@ -2585,6 +2585,9 @@ expect_in "bare-smp4" "$LOGDIR/bare-smp4.log" \
 expect_in "bare-smp4" "$LOGDIR/bare-smp4.log" \
 	'xarray self test done: [1-9][0-9]* passed, 0 failed' \
 	'sparse page indices survive concurrent lookup and removal'
+expect_in "bare-smp4" "$LOGDIR/bare-smp4.log" \
+	'filemap self test done: [1-9][0-9]* passed, 0 failed' \
+	'buffered reads, faults and truncate share indexed folios'
 
 TESTS=$((TESTS+1))
 if ! group_selected ext;then

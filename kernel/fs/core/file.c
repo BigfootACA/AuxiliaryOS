@@ -115,6 +115,7 @@ file*file_new(void){
 	if(unlikely(!(f=mm_mem_alloc(sizeof(file)))))EPRET(ENOMEM);
 	memset(f,0,sizeof(file));
 	mutex_init(&f->pos_lock,"file-position");
+	f->f_ra.ra_pages=FILE_RA_MAX_PAGES;
 	f->type=FILE_NORMAL;
 	file_ref(f);
 	/* Drivers replace this with their backing inode identity when available. */
@@ -160,6 +161,7 @@ file*file_new_alias(file*source,file*parent,const char*name){
 	source->alias_users++;
 	spinlock_unlock(&fs_lock);
 	f->userdata=source->userdata;
+	f->f_mapping=source->f_mapping;
 	f->type=source->type;
 	f->mode=source->mode;
 	f->url_view=source->url_view;

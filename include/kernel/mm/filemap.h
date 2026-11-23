@@ -1,0 +1,55 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifndef _KERNEL_MM_FILEMAP_H
+#define _KERNEL_MM_FILEMAP_H
+#include<kernel/mm/page.h>
+#include<kernel/core/xarray.h>
+#include<kernel/mm/readahead.h>
+#include<kernel/task/rwsem.h>
+#include<kernel/fs/uio.h>
+
+#ifdef __cplusplus
+extern "C"{
+#endif
+typedef struct page folio;
+struct address_space;
+
+/* Synchronous fills return zero or a positive errno. Buffers start zeroed;
+ * fill only bytes before EOF. The core owns the locks and references. */
+struct address_space_operations{
+	int(*read_folio)(struct address_space*m,folio*f);
+	int(*readahead)(struct address_space*m,folio**batch,unsigned count);
+};
+
+struct address_space{
+	/* Only filemap publishes and removes entries; each owns a page reference. */
+	struct xarray i_pages;
+	struct rw_semaphore invalidate_lock;
+	const struct address_space_operations*a_ops;
+	uint64_t size;
+	size_t nrpages;
+};
+
+extern void filemap_init(struct address_space*m,const struct address_space_operations*ops,uint64_t size);
+/* Final owner only: no mapping operations may remain. Read pins may outlive it. */
+extern void filemap_destroy(struct address_space*m);
+/* The owner serializes its backing size changes. Do not hold a fill callback's
+ * filesystem lock while waiting for invalidate_lock. */
+extern int filemap_truncate(struct address_space*m,uint64_t size);
+/* Nonblocking cache lookup. A hit is pinned but may still be under I/O. */
+extern int filemap_get_folio(struct address_space*m,uint64_t index,folio**out);
+/* Returns a locked, referenced order-0 folio. No mm spinlock may be held.
+ * A VM caller must revalidate its VMA before installing a PTE. */
+extern int filemap_fault(struct address_space*m,uint64_t index,folio**out);
+extern int filemap_read(struct address_space*m,struct file_ra_state*ra,uint64_t pos,
+	struct iov_iter*iter,size_t*done);
+extern void folio_put(folio*f);
+extern bool folio_try_get(folio*f);
+extern bool folio_test_uptodate(folio*f);
+extern bool folio_trylock(folio*f);
+extern int folio_lock(folio*f);
+extern void folio_unlock(folio*f);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

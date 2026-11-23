@@ -26,6 +26,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
+#include<kernel/mm/readahead.h>
 #ifdef __cplusplus
 extern "C"{
 #endif
@@ -41,6 +42,7 @@ typedef struct file_dirent_info file_dirent_info;
 typedef struct mnt_namespace mnt_namespace;
 struct file_access_entry;
 struct mount_entry;
+struct address_space;
 struct perm_acl;
 struct perm_cred;
 struct poll_table;
@@ -420,6 +422,9 @@ struct file{
 	void(*ref_changed)(void);
 	/* Serializes the position of an open file description shared by fork/dup. */
 	mutex pos_lock;
+	/* Cached file data and its per-open readahead state. */
+	struct address_space*f_mapping;
+	struct file_ra_state f_ra;
 	// holds a reference, NULL only for the filesystem root
 	file*parent;
 	// holds a reference, NULL for the bare rootfs placeholder
