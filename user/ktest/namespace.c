@@ -958,6 +958,7 @@ static void test_cgroup_isolation(void){
 	static const char hidden[]="/run/nscgtest-mnt/nscgtest";
 	static const char visible[]="/run/nscgtest-mnt/cgroup.controllers";
 	char before[128],after[128];
+	char init_path[128], relative_init[160];
 	int fd,status;
 	pid_t pid;
 	if(mkdir(group,0755))return;
@@ -975,11 +976,18 @@ static void test_cgroup_isolation(void){
 		!strcmp(before,"0::/nscgtest\n"),"cgroup: global relative path");
 	pid=fork();
 	if(pid==0){
+		if (read_file("/proc/1/cgroup", init_path, sizeof(init_path)) ||
+		    strncmp(init_path, "0::/", 4))
+			_exit(39);
+		/* nscgtest is one level below the global root. */
+		snprintf(relative_init, sizeof(relative_init), "0::/..%s",
+			 !strcmp(init_path, "0::/\n") ? "\n" : init_path + 3);
 		if(unshare(CLONE_NEWCGROUP))_exit(40);
 		if(read_file("/proc/self/cgroup",after,sizeof(after)))_exit(41);
 		if(strcmp(after,"0::/\n"))_exit(42);
 		if(read_file("/proc/1/cgroup",after,sizeof(after)))_exit(43);
-		if(strcmp(after,"0::/..\n"))_exit(44);
+		if (strcmp(after, relative_init))
+			_exit(44);
 		if(mkdir(mountpoint,0755)&&errno!=EEXIST)_exit(45);
 		if(mount("cgroup2",mountpoint,"cgroup2",
 			MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL))_exit(46);
