@@ -163,6 +163,15 @@ def main():
         match = re.match(r"^window (\d+) node (\d+) ", line)
         return match.groups() if match else line
 
+    def click(x, y):
+        guest.control("input-send-event", {"events": [
+            {"type": "abs", "data": {"axis": "x", "value": x * 32767 // 1023}},
+            {"type": "abs", "data": {"axis": "y", "value": y * 32767 // 767}},
+            {"type": "btn", "data": {"down": True, "button": "left"}}]})
+        time.sleep(0.1)
+        guest.control("input-send-event", {"events": [
+            {"type": "btn", "data": {"down": False, "button": "left"}}]})
+
     def await_focus(predicate, budget=None):
         def match_focus(line):
             if re.match(r'^window \d+ node \d+ \S.* focused "', line):
@@ -409,8 +418,8 @@ def main():
         key("menu")
         for letter in "settings":
             key(letter)
-        key("home")
-        key("ret")
+        # The filtered result is the top-left tile on the fixed test display.
+        click(70, 166)
         focus_budget = Wait("Settings window keyboard focus", 30)
         for _ in focus_budget.poll(guest.wait_diagnostics):
             if settings_window_active(focus_budget):
@@ -491,6 +500,8 @@ def main():
                 print(guest.command(
                     f"tail -20 {shlex.quote(ACCESSIBILITY_LOG)}", timeout=5),
                     flush=True)
+                print(guest.command("pidof settings || true; logctl -n 60 || true",
+                                    timeout=5), flush=True)
             except Exception:
                 pass
         raise
