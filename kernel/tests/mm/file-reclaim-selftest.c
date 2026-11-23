@@ -51,7 +51,16 @@ static int test_map_ref(file*fo,uintptr_t*addr,off_t off,size_t len,
 	return 0;
 }
 
-static const struct file_operations map_ref_ops={.map_ref=test_map_ref};
+static int test_map(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag){
+	page*held=NULL;
+	int r=test_map_ref(fo,addr,off,len,flag,&held);
+	if(!r&&held)folio_put(held);
+	return r;
+}
+
+static const struct file_operations map_ref_ops={
+	.map=test_map,.map_ref=test_map_ref,
+};
 
 static bool lifetime_test(void){
 	struct address_space m;
