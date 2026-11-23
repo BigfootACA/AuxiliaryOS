@@ -1180,6 +1180,22 @@ static void iso_rock_metadata_suite(void){
 	check(!iso_rock_parse(&super,(const iso_record*)(fixture.data+300U*OPTICAL_TEST_BLOCK),rock)&&
 		rock->device_valid&&rock->rdev==makedev(0x12,0x34),
 		"decode the Rock Ridge PN device number");
+	static const struct{
+		uint32_t high;
+		uint32_t low;
+		const char*message;
+	} invalid_devices[]={
+		{0x1000,0x1234,"reject a Rock Ridge PN major beyond the device range"},
+		{1,0x100000,"reject a Rock Ridge PN minor beyond the device range"},
+	};
+	for(size_t i=0;i<ARRAY_SIZE(invalid_devices);i++){
+		iso_test_record(record,310,1,0,(const uint8_t*)"N",1);
+		record[0]=(uint8_t)(record[0]+iso_test_pn(record+record[0],
+			invalid_devices[i].high,invalid_devices[i].low));
+		memcpy(fixture.data+300U*OPTICAL_TEST_BLOCK,record,record[0]);
+		check(iso_rock_parse(&super,(const iso_record*)(fixture.data+300U*OPTICAL_TEST_BLOCK),rock)==EIO,
+			invalid_devices[i].message);
+	}
 	iso_test_record(record,310,1,0,(const uint8_t*)"R",1);
 	iso_test_px(record,S_IFREG|0444);
 	record[0]=(uint8_t)(record[0]+iso_test_pn(record+record[0],0,0x1234));
@@ -1187,6 +1203,14 @@ static void iso_rock_metadata_suite(void){
 	check(!iso_load(&super,300U*OPTICAL_TEST_BLOCK,&node)&&node&&
 		node->type==FILE_NORMAL&&S_ISREG(node->mode)&&node->rdev==0,
 		"ignore a Rock Ridge PN device number on a regular file");
+	optical_node_put(node),node=NULL;
+	iso_test_record(record,310,1,0,(const uint8_t*)"F",1);
+	iso_test_px(record,S_IFIFO|0600);
+	record[0]=(uint8_t)(record[0]+iso_test_pn(record+record[0],0,0x1234));
+	memcpy(fixture.data+300U*OPTICAL_TEST_BLOCK,record,record[0]);
+	check(!iso_load(&super,300U*OPTICAL_TEST_BLOCK,&node)&&node&&
+		node->type==FILE_PIPE&&S_ISFIFO(node->mode)&&node->rdev==0,
+		"ignore a Rock Ridge PN device number on a FIFO");
 	optical_node_put(node),node=NULL;
 	iso_test_record(record,310,1,0,(const uint8_t*)"C",1);
 	iso_test_px(record,S_IFCHR|0600);
