@@ -22,7 +22,7 @@ void ipcbus_principal_current(ipcbus_principal*principal){
 
 static bool credential_live(const ipcbus_conn*conn,const ipcbus_principal*principal,perm_cred*cred,task_ptrace_creds*ptrace){
 	if(conn->kernel){
-		*cred=(perm_cred){.bus=conn->id,.caps=NS_CAP_FULL};
+		*cred=(perm_cred){.bus=conn->id,.caps=NS_CAP_FULL,.kernel=true};
 		security_subject_capture(NULL,&cred->security);
 		return true;
 	}
@@ -50,6 +50,7 @@ void ipcbus_perm_init(ipcbus_perm*perm,const ipcbus_sender*who,uint32_t mode){
 		.uid=who?who->uid:0,
 		.gid=who?who->gid:0,
 		.mode=mode&PERM_MODE_BITS,
+		.system_only=!who&&(mode&IPCBUS_SYSTEM_ONLY),
 	};
 }
 
@@ -85,6 +86,7 @@ bool ipcbus_perm_allows_locked(const ipcbus_perm*perm,const perm_cred*cred,uint3
 	if(perm&&cred&&(want&PERM_READ)&&
 		(cred->caps&perm->read_caps)!=perm->read_caps)return false;
 	if(!cred||!perm)return true;
+	if(perm->system_only&&!cred->kernel&&cred->role==AUX_ROLE_NONE)return false;
 	if(perm->device_acl){
 		uint32_t device_want=want&(PERM_READ|PERM_WRITE);
 		if(want&(PERM_EXEC|PERM_RUN))device_want|=perm->device_want;

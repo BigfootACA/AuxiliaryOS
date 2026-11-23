@@ -58,6 +58,7 @@ typedef struct perm_cred{
 	const struct mm_struct*mm;
 	uint64_t app;
 	uint8_t role;
+	bool kernel;
 	char unit[64];
 	char role_unit[64];
 	uint64_t service_grants;

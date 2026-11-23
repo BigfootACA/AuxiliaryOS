@@ -555,7 +555,7 @@ ipcbus_sub*ipcbus_sub_new(ipcbus_conn*conn,ipcbus_entry*e,uint64_t cookie){
 	sub->mode=IPCBUS_SUB_NAME;
 	ipcbus_read_current(&sub->read_ctx,conn);
 	if(conn->kernel){
-		sub->cred=(perm_cred){.bus=conn->id,.caps=NS_CAP_FULL};
+		sub->cred=(perm_cred){.bus=conn->id,.caps=NS_CAP_FULL,.kernel=true};
 		sub->kernel_cred=sub->cred;
 		security_subject_capture(NULL,&sub->cred.security);
 	}else{

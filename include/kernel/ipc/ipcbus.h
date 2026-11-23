@@ -34,6 +34,9 @@
 #define IPCBUS_UID_USBD 3006U
 #define IPCBUS_GROUP_USBD 3006U
 
+/* Kernel publication flag, independent of DAC and immutable after creation. */
+#define IPCBUS_SYSTEM_ONLY (1U<<31)
+
 typedef struct ipcbus_namespace{
 	const char*prefix;
 	int(*prepare)(void);
