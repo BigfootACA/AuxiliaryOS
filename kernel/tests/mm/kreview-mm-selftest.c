@@ -371,6 +371,44 @@ out:
 	if(fo)file_unref(fo);
 }
 
+static void test_clone_publish_private_window_truncate(void){
+	mm_struct*parent=NULL,*child=NULL;
+	file*fo=NULL;
+	const uintn_t base=0x36100000;
+	uint8_t first=0x78,second=0x9a;
+	size_t mapped;
+	clone_publish_file=NULL;
+	clone_publish_error=0;
+	if(!check((parent=mm_new())!=NULL,
+		"create a parent address space for the private clone publish window"))return;
+	if(!check(!shmem_file_create(
+		"clone-publish-private-window",2*PAGE_SIZE,FILE_READ|FILE_WRITE,&fo
+	)&&!mm_map_area(parent,base,2*PAGE_SIZE,VM_READ|VM_WRITE,VM_PRIVATE,fo,0)&&
+		!mm_write_user(parent,base,&first,sizeof(first))&&
+		!mm_write_user(parent,base+PAGE_SIZE,&second,sizeof(second)),
+		"populate a private file for the clone publish window"))goto out;
+	clone_publish_file=fo;
+	mm_clone_test_set_pre_publish_hook(clone_publish_hook);
+	child=mm_clone(parent);
+	mm_clone_test_set_pre_publish_hook(NULL);
+	clone_publish_file=NULL;
+	check(!clone_publish_error,
+		"truncate the private file before clone publication succeeds");
+	mapped=child?mm_mapped_pages(child):0;
+	check(child&&mapped==1,
+		"private clone publication retains only the page below the truncate boundary");
+	check(child&&child_reads_value(child,base,first),
+		"published private child reads data below the truncate boundary");
+	check(child&&child_drops_stale_value(child,base+PAGE_SIZE,second),
+		"published private child does not read a page truncated before publication");
+out:
+	mm_clone_test_set_pre_publish_hook(NULL);
+	clone_publish_file=NULL;
+	if(child)mm_unref(child);
+	if(parent)mm_unref(parent);
+	if(fo)file_unref(fo);
+}
+
 static file*clone_truncate_file;
 static size_t clone_truncate_size;
 static bool clone_truncate_regrow;
@@ -886,6 +924,7 @@ static int kreview_mm_selftest(void){
 	test_pinned_merge_final_release();
 	test_shmem_kmap_first_failure();
 	test_clone_publish_window_truncate();
+	test_clone_publish_private_window_truncate();
 	test_clone_registry_publication();
 	test_clone_truncate_race();
 	test_clone_truncate_regrow();
