@@ -467,6 +467,7 @@ validate_of_selection(){
 }
 VALID_GROUPS="$VALID_GROUPS partmgr"
 VALID_GROUPS="$VALID_GROUPS arm64-mmu-boundary arm64-mmu-bbm"
+VALID_GROUPS="$VALID_GROUPS wakeup"
 
 validate_group_registry(){
 	local name base
@@ -2997,6 +2998,13 @@ PY
 		tail -30 "$LOGDIR/klog-dir-nondir-verify.log" 2>/dev/null||true
 	fi
 }
+
+if group_selected wakeup;then
+	run_case "wakeup-smp1" 1 yes "loglevel=6 driver_selftest=wakeup kernel_only_test"
+	expect_in "wakeup-smp1" "$LOGDIR/wakeup-smp1.log" \
+		'wakeup self test done: [1-9][0-9]* passed, 0 failed' \
+		"bounded wake sources and leases pass their selftest"
+fi
 
 # Preserve the complete kernel test context while userspace runs separately.
 # The short kernel guest userspace exit follows the normal init handshake.
