@@ -163,8 +163,13 @@ static int scan(rr_parser*parser,const uint8_t*data,size_t size,unsigned depth){
 			case RR_DEVICE:{
 				if(length<20)return EIO;
 				uint32_t high=optical_le32(entry+4),low=optical_le32(entry+12);
-				if(!high&&(low&~0xffU))high=low>>8,low&=0xffU;
-				rock->rdev=makedev(high,low);
+				if((low&~0xffU)&&!high){
+					if((low>>8)>0xfff)return EIO;
+					rock->rdev=makedev(low>>8,low&0xff);
+				}else{
+					if(high>0xfff||low>0xfffff)return EIO;
+					rock->rdev=makedev(high,low);
+				}
 				rock->device_valid=true;
 				break;
 			}
