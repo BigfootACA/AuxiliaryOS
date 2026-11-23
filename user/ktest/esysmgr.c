@@ -48,6 +48,7 @@ extern int ktest_service_creds(void);
 static int bus=-1;
 static int call(const char *method, const char *name);
 static int write_file(const char *path, const char *text);
+static bool status_field(pid_t pid,const char*field,char*out,size_t len);
 static void get_field(const char *name,const char *field,char *out,size_t len);
 static bool reaches(const char *name,const char *status,int timeout_ms);
 static char *read_file(const char *path);
@@ -113,8 +114,9 @@ static void test_device_service(void){
 	pid_t child=fork();
 	if(!child){
 		ipcbus_result result={0};
-		if(setgroups(0,NULL)||setresgid(1000,1000,1000)||
-		   setresuid(1000,1000,1000)||role_probe()!=0)_exit(3);
+		char role[32];
+		if(setgroups(0,NULL)||setresgid(1000,1000,1000)||setresuid(1000,1000,1000)||
+		   !status_field(getpid(),"AuxRole",role,sizeof(role))||strcmp(role,"none"))_exit(3);
 		int client=ipcbus_create();
 		if(client<0)_exit(4);
 		int r=ipcbus_read_property(client,"/kernel/devices","Blocks",&result);
@@ -132,6 +134,35 @@ static void test_device_service(void){
 		"ordinary device client cannot read the kernel block generation");
 	check(ran&&WEXITSTATUS(status)<3&&!(WEXITSTATUS(status)&2),
 		"ordinary device client reads the block generation through deviced");
+}
+
+static void test_usb_service(void){
+	pid_t child=fork();
+	int status;
+	if(!child){
+		if(setgroups(0,NULL)||setresgid(1000,1000,1000)||setresuid(1000,1000,1000))_exit(7);
+		int client=ipcbus_create();
+		if(client<0)_exit(7);
+		ipcbus_result res={0};
+		int rc=ipcbus_read_property(client,"/kernel/usb/storage","Composition",&res);
+		bool denied=rc<0&&errno==EACCES;
+		ipcbus_result_release(client,&res);
+		rc=ipcbus_call_method(client,"/system/usb","Functions",NULL,&res);
+		bool functions=!rc&&!res.status&&ipcbus_view_type(res.value)==IPCBUS_TYPE_STRING;
+		ipcbus_result_release(client,&res);
+		/* An unregistered name is harmless even if the policy check regresses. */
+		ipcbus_value*request=ipcbus_value_string("test-unregistered");
+		rc=ipcbus_call_method(client,"/system/usb","SetComposition",request,&res);
+		bool restricted=(rc<0?errno:-res.status)==EACCES;
+		ipcbus_value_free(request);
+		ipcbus_result_release(client,&res);
+		ipcbus_destroy(client);
+		_exit((denied?0:1)|(functions?0:2)|(restricted?0:4));
+	}
+	bool ran=child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status);
+	check(ran&&!(WEXITSTATUS(status)&1),"ordinary USB client cannot read kernel composition");
+	check(ran&&!(WEXITSTATUS(status)&2),"ordinary USB client reads composition through usbd");
+	check(ran&&!(WEXITSTATUS(status)&4),"ordinary USB client cannot select a non-ADB composition");
 }
 
 static void test_roles(void)
@@ -3079,6 +3110,7 @@ void test_esysmgr(void){
 	test_roles();
 	test_delegated_broker();
 	test_device_service();
+	test_usb_service();
 	test_gate();
 	test_dropbox_startup();
 	test_foreground();

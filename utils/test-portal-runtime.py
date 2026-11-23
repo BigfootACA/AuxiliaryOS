@@ -58,6 +58,9 @@ def operator(guest, output, port):
     assert kernel["pending_status"] == 0 and kernel["pending_id"] == 0, kernel
     assert kernel["authorize_status"] == -errno.ESTALE, kernel
     guest.until(lambda: not guest.call("/system/portal", "List"), "expired source stayed visible")
+    expired = guest.command("busctl call /system/portal TestAnswer " +
+                            shlex.quote(json.dumps({"id": question["id"], "choice": 1})) + " || true")
+    assert "stale" in expired.lower(), expired
     host.unauthorized(stream)
     stream.close()
     guest.tcp("TcpStop")

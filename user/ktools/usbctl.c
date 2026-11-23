@@ -6,16 +6,25 @@
 #include<ipcbus.h>
 #include"ktools.h"
 
-#define STORAGE_PATH "/kernel/usb/storage"
+#define STORAGE_PATH "/system/usb/storage"
+
+static int query(int bus,const char*path,const char*name,ipcbus_result*res){
+	if(ipcbus_call_method(bus,path,name,NULL,res)<0)return -1;
+	if(res->status>=0)return 0;
+	int e=-res->status;
+	ipcbus_result_release(bus,res);
+	errno=e;
+	return -1;
+}
 
 static int list_luns(int bus){
 	ipcbus_result result={0};
-	if(ipcbus_read_property(bus,STORAGE_PATH,"Composition",&result)<0)return -1;
+	if(query(bus,"/system/usb","Functions",&result)<0)return -1;
 	size_t length;
 	const char*value=ipcbus_view_string(result.value,&length);
 	if(value)printf("Composition: %.*s\n",(int)length,value);
 	ipcbus_result_release(bus,&result);
-	if(ipcbus_read_property(bus,STORAGE_PATH,"Luns",&result)<0)return -1;
+	if(query(bus,STORAGE_PATH,"Luns",&result)<0)return -1;
 	for(size_t i=0;i<ipcbus_view_count(result.value);i++){
 		ipcbus_view lun=ipcbus_view_at(result.value,i);
 		int64_t id=0,bytes=0;
@@ -29,7 +38,7 @@ static int list_luns(int bus){
 			(long long)bytes,ro?"ro":"rw",ejected?" ejected":"");
 	}
 	ipcbus_result_release(bus,&result);
-	if(ipcbus_read_property(bus,STORAGE_PATH,"Switch",&result)<0)return -1;
+	if(query(bus,STORAGE_PATH,"Switch",&result)<0)return -1;
 	int64_t generation=0,deadline=0,error=0;
 	bool pending=false,testing=false;
 	ipcbus_view_int(ipcbus_view_get(result.value,"generation"),&generation);
@@ -86,7 +95,7 @@ int usbctl_main(int argc,char**argv){
 		if((bus=ipcbus_create())<0)goto error;
 		ipcbus_writer_init(&w,NULL,0);
 		ipcbus_write_string(&w,argv[2]);
-		r=ipcbus_write_property_writer(bus,STORAGE_PATH,"Composition",&w);
+		r=ipcbus_call_method_writer(bus,"/system/usb","SetComposition",&w,&result);
 		goto finish;
 	}
 	if((!strcmp(argv[1],"test")&&argc==4)||(!strcmp(argv[1],"confirm")&&argc==3)){

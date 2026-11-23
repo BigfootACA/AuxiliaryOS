@@ -341,10 +341,10 @@ int adb_auth_init(adb_state *state)
 		 __atomic_add_fetch(&adb_auth_instance, 1, __ATOMIC_RELAXED));
 	r = ipcbus_kchannel_create(path, "Changed", &state->auth_events);
 	if (!r)
-		r = ipcbus_kmethod_create_group(path, "Pending", 0, 0, 0700, adb_auth_pending,
+		r = ipcbus_kmethod_create_service(path, "Pending", "usbd", adb_auth_pending,
 						state, &state->auth_pending_method);
 	if (!r)
-		r = ipcbus_kmethod_create_group(path, "Authorize", 0, 0, 0700, adb_auth_authorize,
+		r = ipcbus_kmethod_create_service(path, "Authorize", "usbd", adb_auth_authorize,
 						state, &state->auth_authorize_method);
 	if (!r)
 		r = ipcbus_kmethod_set_perm(state->auth_pending_method,

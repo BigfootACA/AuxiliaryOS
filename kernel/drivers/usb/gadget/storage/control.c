@@ -211,14 +211,14 @@ void storage_control_init(void){
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_array_begin(&w);ipcbus_write_array_end(&w);
 	if(!(r=ipcbus_writer_finish(&w,&data,&length)))
-		r=ipcbus_kproperty_create(STORAGE_BUS_PATH,"Luns",IPCBUS_PROP_READONLY,data,length,NULL,NULL,&lun_property);
+		r=ipcbus_kproperty_create_mode(STORAGE_BUS_PATH,"Luns",IPCBUS_PROP_READONLY,IPCBUS_SYSTEM_ONLY|0444,data,length,NULL,NULL,&lun_property);
 	if(!r)r=ipcbus_kproperty_set_perm(lun_property,0,0,0644,NULL,0);
 	ipcbus_writer_fini(&w);
 	if(!r)r=usb_composite_get_functions(selection,sizeof(selection));
 	ipcbus_writer_init(&w,NULL,0);
 	if(!r)r=ipcbus_write_string(&w,selection);
 	if(!r)r=ipcbus_writer_finish(&w,&data,&length);
-	if(!r)r=ipcbus_kproperty_create(STORAGE_BUS_PATH,"Composition",IPCBUS_PROP_REVIEW,
+	if(!r)r=ipcbus_kproperty_create_mode(STORAGE_BUS_PATH,"Composition",IPCBUS_PROP_REVIEW,IPCBUS_SYSTEM_ONLY|0644,
 		data,length,set_composition,NULL,&composition_property);
 	if(!r)r=ipcbus_kproperty_set_perm(composition_property,IPCBUS_UID_USBD,
 		IPCBUS_GROUP_USBD,
@@ -228,7 +228,7 @@ void storage_control_init(void){
 	if(!r)r=ipcbus_write_map_begin(&w);
 	if(!r)r=ipcbus_write_map_end(&w);
 	if(!r)r=ipcbus_writer_finish(&w,&data,&length);
-	if(!r)r=ipcbus_kproperty_create(STORAGE_BUS_PATH,"Switch",IPCBUS_PROP_READONLY,
+	if(!r)r=ipcbus_kproperty_create_mode(STORAGE_BUS_PATH,"Switch",IPCBUS_PROP_READONLY,IPCBUS_SYSTEM_ONLY|0444,
 		data,length,NULL,NULL,&switch_property);
 	ipcbus_writer_fini(&w);
 	if(!r)r=ipcbus_kproperty_set_perm(switch_property,0,0,0644,NULL,0);
@@ -237,7 +237,10 @@ void storage_control_init(void){
 	for(unsigned i=0;!r&&i<ARRAY_SIZE(names);i++){
 		bool proxied=methods[i]!=test_composition;
 
-		r=ipcbus_kmethod_create_group(STORAGE_BUS_PATH,names[i],0,0,0700,methods[i],NULL,&objects[i]);
+		if(proxied)
+			r=ipcbus_kmethod_create_service(STORAGE_BUS_PATH,names[i],"usbd",methods[i],NULL,&objects[i]);
+		else
+			r=ipcbus_kmethod_create_group(STORAGE_BUS_PATH,names[i],0,0,0700,methods[i],NULL,&objects[i]);
 		if(!r&&proxied)r=ipcbus_kmethod_set_perm(objects[i],IPCBUS_UID_USBD,IPCBUS_GROUP_USBD,0700,NULL,0);
 	}
 	if(!r){usb_composite_switch_notify(publish_switch);publish_switch();return;}
