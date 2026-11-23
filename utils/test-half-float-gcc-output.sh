@@ -24,6 +24,11 @@ chmod +x "$gcc_wrapper"
 status=0
 GCC_X86_64_CC="$gcc_wrapper" sh "$root/utils/test-half-float-runtime.sh" \
 	"$output/runtime" >"$log" 2>&1 || status=$?
+grep -Fq 'gcc-x86_64/libc/libgcc.c.o' "$gcc_log" || {
+	echo "half-float runtime test did not compile libc/libgcc.c with GCC x86_64" >&2
+	cat "$log" >&2
+	exit 1
+}
 grep -Fq 'gcc-x86_64/user/libc/math.c.o' "$gcc_log" || {
 	echo "half-float runtime test did not compile libc with GCC x86_64" >&2
 	cat "$log" >&2

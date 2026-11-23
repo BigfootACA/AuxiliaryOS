@@ -88,6 +88,8 @@ The builds embed QuickJS-ng 0.10.1 and Lua 5.4.8 using this system's libc. Lua
 includes base, coroutine, table, string and UTF-8 libraries. When MicroPython is
 enabled, it uses its minimum embed configuration plus GC, finalizers, Unicode,
 double precision floats, arbitrary precision integers and native stack checks.
+Because floats use DOUBLE mode, `struct` half-float packing rounds twice: the
+Python double converts to a C float before the binary16 conversion.
 The Python stack limit is 512 KiB, below the 1 MiB mapping. The JS heap limit is
 32 MiB and the MicroPython GC heap is 4 MiB. OS modules and dynamic module
 loaders are not included. MicroPython file imports are disabled; system access

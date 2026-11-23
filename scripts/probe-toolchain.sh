@@ -255,7 +255,8 @@ if [ -n "$runtime_library" ] && [ -f "$runtime_library" ]; then
 	if [ "$#" -gt 0 ]; then
 		runtime_symbols=$("$@" -g --defined-only "$runtime_library" 2>/dev/null || true)
 		if printf '%s\n' "$runtime_symbols" | grep -qw '__extendhfsf2' &&
-			printf '%s\n' "$runtime_symbols" | grep -qw '__truncsfhf2'; then
+			printf '%s\n' "$runtime_symbols" | grep -qw '__truncsfhf2' &&
+			printf '%s\n' "$runtime_symbols" | grep -qw '__truncdfhf2'; then
 			half_float_stubs=0
 		fi
 	fi

@@ -37,6 +37,8 @@ target-kernel-tests += $(O)/kernel/tests/drivers/x86-rtc-selftest.c.o
 endif
 target-kernel-tests += $(O)/kernel/tests/kernel/tty-console-policy-selftest.c.o
 target-kernel-tests += $(O)/kernel/tests/kernel/irq-action-race-selftest.c.o
+target-kernel-tests += $(O)/kernel/tests/kernel/float16-selftest.c.o
+target-flags-kernel-tests-kernel-float16-selftest.c.o += -I$(TOPDIR)/libc
 target-kernel-tests += $(O)/kernel/tests/task/fd-flags-selftest.c.o
 target-kernel-tests += $(O)/kernel/tests/task/exec-selftest.c.o
 ifneq ($(filter $(ARCH),arm arm64),)

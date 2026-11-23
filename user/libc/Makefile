@@ -12,8 +12,6 @@ target-user-libc-so += $(O)/user/libc/print.c.o
 target-user-libc-so += $(O)/user/libc/stdio.c.o
 target-user-libc-so += $(O)/user/libc/scan.c.o
 target-user-libc-so += $(O)/user/libc/math.c.o
-target-flags-user-libc-math.c.o += \
-	$(if $(filter 1,$(TOOLCHAIN_HALF_FLOAT_STUBS)),-DTOOLCHAIN_HALF_FLOAT_STUBS)
 target-user-libc-so += $(O)/user/libc/unistd.c.o
 target-user-libc-so += $(O)/user/libc/environment.c.o
 target-user-libc-so += $(O)/user/libc/pwd.c.o

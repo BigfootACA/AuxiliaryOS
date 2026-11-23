@@ -229,6 +229,15 @@ int script_selftest_main(int argc,char**argv){
 	check(run(bus,recursion,NULL,"script recursion: caught\n")==0,"Python catches deep native recursion");
 	char*const memory[]={"/bin/scriptd","script","/usr/share/script-tests/memory.py",NULL};
 	check(run(bus,memory,NULL,"script memory: canceled unpublished timer\n")==0,"Python heap exhaustion rolls back timer");
+	char*const half_float[]={"/bin/scriptd","script","-l","py","-e",
+		"import struct\n"
+		"if struct.pack('<e',1.5)!=b'\\x00\\x3e': raise Exception('half')\n"
+		"if struct.pack('<e',1+2**-11)!=b'\\x00\\x3c': raise Exception('tie')\n"
+		"if struct.pack('<e',65520.0)!=b'\\x00\\x7c': raise Exception('overflow')\n"
+		"if struct.pack('<e',2**-24)!=b'\\x01\\x00': raise Exception('subnormal')\n"
+		"if struct.unpack('<e',b'\\x00\\x3e')[0]!=1.5: raise Exception('unpack')\n"
+		"print('half-float ok')\n",NULL};
+	check(run(bus,half_float,NULL,"half-float ok\n")==0,"Python struct 'e' (DOUBLE mode rounds twice)");
 #endif
 #ifdef SCRIPT_NATIVE
 	char*const ownership[]={"/bin/scriptd","script-ownership",NULL};
