@@ -57,6 +57,7 @@ target-user-gui-lvgl += $(O)/user/gui/fonts/liberation_mono_lat_ttf.c.o
 # The terminal's screen model and escape parser.
 target-user-gui-lvgl += $(O)/user/gui/terminal.c.o
 target-user-gui-lvgl += $(O)/user/gui/terminal-parser.c.o
+target-user-gui-lvgl += $(O)/user/gui/resource-qualifier.c.o
 target-flags-user-gui-image.c.o += -I$(TOPDIR)/libs/nanosvg/upstream/src
 target-flags-user-gui-image-animation.c.o += \
 	-DLV_CONF_INCLUDE_SIMPLE \
@@ -378,6 +379,15 @@ $(O)/user/gui-i18n-selftest.elf: \
 
 gui-i18n-selftest: $(O)/user/gui-i18n-selftest.elf
 .PHONY: gui-i18n-selftest
+
+target-user-gui-resource-qualifier-selftest += \
+	$(O)/user/gui/tests/resource-qualifier-selftest.c.o
+target-user-gui-resource-qualifier-selftest += $(O)/user/libgui.so
+$(O)/user/gui-resource-qualifier-selftest.elf: \
+	$(target-user-gui-resource-qualifier-selftest)
+
+gui-resource-qualifier-selftest: $(O)/user/gui-resource-qualifier-selftest.elf
+.PHONY: gui-resource-qualifier-selftest
 
 target-flags-user-gui-tests-css-selftest.c.o += \
 	-DLV_CONF_INCLUDE_SIMPLE \

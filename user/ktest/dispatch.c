@@ -69,6 +69,7 @@ int gui_gfx2d_selftest_main(int argc,char**argv);
 int gui_i18n_selftest_main(int argc,char**argv);
 int gui_image_animation_selftest_main(int argc,char**argv);
 int gui_lvgl_selftest_main(int argc,char**argv);
+int gui_resource_qualifier_selftest_main(int argc,char**argv);
 int gui_rotation_selftest_main(int argc,char**argv);
 int gui_shell_prefs_selftest_main(int argc,char**argv);
 int ff_eink_main(int argc,char**argv);
@@ -193,6 +194,7 @@ static const multicall_applet applets[]={
 	{"gui-i18n-selftest",gui_i18n_selftest_main},
 	{"gui-image-animation-selftest",gui_image_animation_selftest_main},
 	{"gui-lvgl-selftest",gui_lvgl_selftest_main},
+	{"gui-resource-qualifier-selftest",gui_resource_qualifier_selftest_main},
 	{"gui-rotation-selftest",gui_rotation_selftest_main},
 	{"gui-shell-prefs-selftest",gui_shell_prefs_selftest_main},
 	{"ff-eink",ff_eink_main},

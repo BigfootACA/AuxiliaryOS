@@ -87,7 +87,8 @@ test-applets := apphost-input app-launcher-selftest assistive-selftest \
 	gui-activity-selftest gui-css-selftest gui-freetype-selftest \
 	gui-gfx2d-bench gui-gfx2d-selftest gui-i18n-selftest \
 	gui-cutout-selftest gui-image-animation-selftest \
-	gui-lvgl-selftest gui-rotation-selftest gui-shell-prefs-selftest \
+	gui-lvgl-selftest gui-resource-qualifier-selftest \
+	gui-rotation-selftest gui-shell-prefs-selftest \
 	gui-watch-ambient-selftest \
 	gui-simd-selftest gui-terminal-protocol-selftest \
 	gui-window-client-selftest gui-window-configuration-selftest \

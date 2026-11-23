@@ -212,6 +212,14 @@ $(O)/user/ktests/gui-i18n-selftest.o:  $(O)/user/ktests/obj/user/gui/tests/i18n-
 ktests-aggregates += $(O)/user/ktests/gui-i18n-selftest.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so
 
+$(O)/user/ktests/gui-resource-qualifier-selftest.o:  $(O)/user/ktests/obj/user/gui/tests/resource-qualifier-selftest.c.o
+	@mkdir -p $(@D)
+	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
+	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
+	@$(call objcopy-applet,gui_resource_qualifier_selftest_main)
+ktests-aggregates += $(O)/user/ktests/gui-resource-qualifier-selftest.o
+ktests-libs += $(O)/user/libgui.so
+
 $(O)/user/ktests/image-viewer-selftest.o:  $(O)/user/ktests/obj/user/image-viewer/tests/main.c.o $(O)/user/ktests/obj/user/image-viewer/tests/mock.c.o $(O)/user/ktests/obj/user/image-viewer/tests/decoder-selftest.c.o $(O)/user/ktests/obj/user/image-viewer/tests/model-selftest.c.o $(O)/user/ktests/obj/user/image-viewer/tests/window-selftest.c.o $(O)/user/ktests/obj/user/gui/tests/window-fake.c.o $(O)/user/ktests/obj/user/image-viewer/image.c.o $(O)/user/ktests/obj/user/image-viewer/bmp.c.o $(O)/user/ktests/obj/user/image-viewer/pnm.c.o $(O)/user/ktests/obj/user/image-viewer/png.c.o $(O)/user/ktests/obj/user/image-viewer/jpeg.c.o $(O)/user/ktests/obj/user/image-viewer/model.c.o $(O)/user/ktests/obj/user/image-viewer/posix-backend.c.o $(O)/user/ktests/obj/user/image-viewer/keyboard.c.o $(O)/user/ktests/obj/user/image-viewer/ui.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"

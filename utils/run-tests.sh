@@ -214,6 +214,7 @@ VALID_GROUPS="$VALID_GROUPS auxinstall-wire auxinstall-e2e"
 VALID_GROUPS="$VALID_GROUPS mbsnrtowcs wide-offset mremap"
 VALID_GROUPS="$VALID_GROUPS android-images"
 VALID_GROUPS="$VALID_GROUPS jobsched"
+VALID_GROUPS="$VALID_GROUPS resqual"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4 uas"
 VALID_GROUPS="$VALID_GROUPS all-smp4 arm64-register"
@@ -258,6 +259,7 @@ gui-accessibility ff-focus-buttons gui-gfx2d settings calendar bluetooth-backend
 bcdedit hive-parsing registry-editor window-manager boot-config bare-smp1 bare-smp4
 memtest memtestdbg uefi uefi-smp4 uefi-fdt-loader bootmgrd-startup bootmgrd-selftest
 bootmgrd-writer'
+KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES gui-resource-qualifier"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES gui-window-client gui-app-host ff-stopped-draw
 anr-ui-progress efi-nv-smp1 efi-el1-vhe-smp4"
 KNOWN_CASE_NAMES="$KNOWN_CASE_NAMES system-monitor window-latency window-seat-ime"
@@ -296,6 +298,7 @@ case_group(){
 		userdata-qemu-fixtures) echo userdata;;
 		gesture-seat-ownership) echo gesture;;
 		gui-xml) echo gui;;
+		gui-resource-qualifier) echo resqual;;
 		uas-*) echo uas;;
 		memtest|memtestdbg) echo memtest;;
 		multiuser-catalog) echo multiuser;;
@@ -4602,6 +4605,11 @@ expect_in "activity-widgets-gui" "$LOGDIR/activity-widgets-gui.log" \
 run_case "activity-widgets-activation" 1 yes "loglevel=6 ktest_only=applet:widget-activation-selftest poweroff_after_test"
 expect_in "activity-widgets-activation" "$LOGDIR/activity-widgets-activation.log" \
 	'widget activation: [1-9][0-9]* checks, 0 failures' 'unprivileged Start activates each installed unit'
+run_case "gui-resource-qualifier" 1 yes \
+	"loglevel=6 rdinit=/bin/gui-resource-qualifier-selftest poweroff_after_test"
+expect_in "gui-resource-qualifier" "$LOGDIR/gui-resource-qualifier.log" \
+	'gui resource qualifier selftest: [1-9][0-9]* checks, all passed' \
+	'locale, width, appearance and resource catalog selection pass'
 
 run_case "gui-accessibility" 1 yes \
 	"loglevel=6 rdinit=/bin/gui-accessibility-selftest poweroff_after_test"
