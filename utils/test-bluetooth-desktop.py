@@ -288,6 +288,31 @@ def main():
                        refresh_budget)
                 key("ret", refresh_budget)
 
+    def wait_launcher_tiles(single):
+        # The fixture fixes display size and tile layout. Inspect the icon areas,
+        # independent of theme colors, before sending input to the rendered tile.
+        shot = args.output.resolve() / "launcher.ppm"
+        for _ in Wait("filtered Settings tile" if single else "launcher tiles").poll(
+                guest.wait_diagnostics):
+            guest.control("screendump", {"filename": str(shot)})
+            data = shot.read_bytes()
+            header = re.match(rb"P6\s+1024\s+768\s+255\s", data)
+            assert header
+            pixels = memoryview(data)[header.end():]
+
+            def colors(left):
+                return {bytes(pixels[(y * 1024 + x) * 3:(y * 1024 + x) * 3 + 3])
+                        for y in range(132, 176, 3) for x in range(left, left + 42, 3)}
+
+            def icon_present(samples):
+                values = [sum(color) for color in samples]
+                return max(values) - min(values) > 160
+
+            if icon_present(colors(50)) and (len(colors(157)) == 1 if single
+                                             else icon_present(colors(157))):
+                return
+            time.sleep(.25)
+
     try:
         guest.__init__(args.build.resolve(), args.output.resolve(),
                        cmdline="loglevel=6 bluetooth_vhci ktest_assistive_trace=1",
@@ -416,8 +441,10 @@ def main():
                      if line.strip().isdigit()]
         focus_events.next_line = (log_lines[-1] if log_lines else 0) + 1
         key("menu")
+        wait_launcher_tiles(False)
         for letter in "settings":
             key(letter)
+        wait_launcher_tiles(True)
         # The filtered result is the top-left tile on the fixed test display.
         click(70, 166)
         focus_budget = Wait("Settings window keyboard focus", 30)
@@ -430,12 +457,13 @@ def main():
         output = guest.command("pidof settings")
         tids = re.search(r"(?m)^(\d+(?:[ \t]+\d+)*)\r?$", output)
         assert tids, output
-        thread = int(tids[1].split()[0])
-        thread_status = guest.command(f"cat /proc/{thread}/status")
-        tgid = re.search(r"(?m)^Tgid:\s+(\d+)", thread_status)
-        assert tgid, thread_status
-        settings_pid = int(tgid[1])
-        status = guest.command(f"cat /proc/{settings_pid}/status")
+        settings_pid = None
+        for candidate in map(int, tids[1].split()):
+            status = guest.command(f"cat /proc/{candidate}/status 2>/dev/null || true")
+            if re.search(rf"(?m)^Tgid:[ \t]+{candidate}\r?$", status):
+                settings_pid = candidate
+                break
+        assert settings_pid is not None, output
         assert re.search(r"^Uid:\s+200000\s+200000\s+200000\s+200000\s*$", status, re.M)
         assert re.search(r"^Groups:\s+10001\s*$", status, re.M)
         assert re.search(r"^NoNewPrivs:\s+1\s*$", status, re.M)
