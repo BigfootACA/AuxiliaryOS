@@ -29,8 +29,10 @@ static bool valid_id(const struct source*src,const char*id){
 		const char*slash=strchr(id,'/');
 		const char*leaf=src==&thermal?"zone":"cooling";
 		if(!slash||slash==id||strspn(id,"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-")!=(size_t)(slash-id))return false;
-		const char*n=slash+1+strlen(leaf);
-		return !strncmp(slash+1,leaf,strlen(leaf))&&*n&&!n[strspn(n,"0123456789")];
+		size_t prefix=strlen(leaf);
+		if(strncmp(slash+1,leaf,prefix))return false;
+		const char*n=slash+1+prefix;
+		return *n&&!n[strspn(n,"0123456789")];
 	}
 	if(src->id_prefix[0]){
 		size_t len=strlen(src->id_prefix);
@@ -48,7 +50,7 @@ static int row(int bus,const struct source*src,const char*path,const char*id,int
 	const char*const*fields=src->fields;
 	if(src==&supply){
 		static const char*const keys[]={"status","capacity","online","present","health","voltage_now",
-			"current_now","charge_now","charge_full","charge_type","input_current_limit",NULL};
+			"current_now","charge_now","charge_full","charge_type","input_current_limit","charge_control_end_threshold",NULL};
 		const char*type=ipcbus_view_string(ipcbus_view_get(ipcbus_view_get(values,"Info"),"type"),NULL);
 		if(!type||(strcmp(type,"Battery")==0)!=batteries)goto done;
 		fields=keys;
@@ -137,6 +139,7 @@ static int32_t set(int bus,ipcbus_call*call,const ipcbus_message*m,void*ctx){
 	if(ipcbus_call_subject_group(call,POWER_GROUP,&subject)<0)return -errno;
 	if(!subject.role&&!subject.member)return -EACCES;
 	if(!strcmp(operation,"SetLevel"))src=&backlight,field="Brightness";
+	else if(!strcmp(operation,"SetChargeLimit"))src=&supply,field="Values";
 	else if(!strcmp(operation,"SetThermalPolicy"))src=&cooler;
 	else if(kind&&!strcmp(kind,"cpu"))src=&cpu;
 	else if(kind&&!strcmp(kind,"device"))src=&dev;
@@ -145,7 +148,16 @@ static int32_t set(int bus,ipcbus_call*call,const ipcbus_message*m,void*ctx){
 	if(!field)field=!strcmp(operation,"SetGovernor")?"Governor":"Limits";
 	ipcbus_writer w;
 	ipcbus_writer_init(&w,NULL,0);
-	int e=ipcbus_write_view(&w,v);
+	int e=0;
+	if(src==&supply){
+		int64_t percent;
+		if(!ipcbus_view_int(v,&percent)||percent<0||percent>100)e=EINVAL;
+		else{
+			ipcbus_write_map_begin(&w);
+			ipcbus_write_key(&w,"charge_control_end_threshold");ipcbus_write_int(&w,percent);
+			e=ipcbus_write_map_end(&w);
+		}
+	}else e=ipcbus_write_view(&w,v);
 	if(!e&&ipcbus_write_property_writer(bus,path,field,&w)<0)e=errno;
 	ipcbus_writer_fini(&w);
 	return -e;
@@ -155,7 +167,7 @@ static int publish(hw_service*s){
 	service=s;
 	const struct source*const sources[]={&cpu,&dev,&backlight,&thermal,&cooler,&supply};
 	const char*const methods[]={"Policies","Devfreq","Backlight","Thermal","Cooling"};
-	const char*const setters[]={"SetGovernor","SetLimits","SetLevel","SetThermalPolicy"};
+	const char*const setters[]={"SetGovernor","SetLimits","SetLevel","SetChargeLimit","SetThermalPolicy"};
 	if(ipcbus_set_mode(s->bus,0444)<0||(changed=ipcbus_create_channel(s->bus,POWER,"Changed"))<0)return errno;
 	for(size_t i=0;i<sizeof(sources)/sizeof(*sources);i++){
 		const struct source*src=sources[i];

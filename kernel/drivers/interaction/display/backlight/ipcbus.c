@@ -249,7 +249,7 @@ void backlight_ipcbus_register(backlight_device*backlight){
 		IPCBUS_PROP_READONLY,IPCBUS_SYSTEM_ONLY|0444,NULL,bl_actual_read,object,
 		&object->actual);
 	if(!r)r=ipcbus_kproperty_create_lazy(object->path,"Power",
-		IPCBUS_PROP_READONLY,0444,NULL,bl_power_read,object,
+		IPCBUS_PROP_READONLY,IPCBUS_SYSTEM_ONLY|0444,NULL,bl_power_read,object,
 		&object->power);
 	if(!r)r=ipcbus_kproperty_create_lazy(object->path,"Capabilities",
 		IPCBUS_PROP_READONLY,0444,NULL,bl_capabilities_read,object,

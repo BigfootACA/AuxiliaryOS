@@ -7,7 +7,7 @@
 #include"../powerd/client.h"
 
 static void cpupower_usage(void){
-	puts("Usage: cpupower frequency-info [-c CPU]\n"
+	puts("Usage: cpupower info | frequency-info [-c CPU]\n"
 	     "       cpupower frequency-set [-c CPU] [-d MIN] [-u MAX] [-f FREQ] [-g GOV]\n\n"
 	     "  -c, --cpu CPU          CPU or policy number (all for frequency-set)\n"
 	     "  -d, --min FREQ         set the minimum frequency\n"
@@ -120,6 +120,7 @@ int cpupower_main(int argc,char**argv){
 		}
 	if(optind>=argc){cpupower_usage();return 1;}
 	command=argv[optind++];
+	if(!strcmp(command,"info"))command="frequency-info";
 	if(optind!=argc||(strcmp(command,"frequency-info")&&strcmp(command,"frequency-set"))){
 		cpupower_usage();return 1;
 	}

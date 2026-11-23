@@ -356,16 +356,17 @@ int thermal_zone_bus_add(thermal_zone*zone){
 		IPCBUS_PROP_READONLY,0444,NULL,thermal_zone_info_read,object,
 		&object->info);
 	if(!r)r=ipcbus_kproperty_create_lazy(object->path,"Temperature",
-		IPCBUS_PROP_READONLY,0444,NULL,thermal_zone_temperature_read,
+		IPCBUS_PROP_READONLY,IPCBUS_SYSTEM_ONLY|IPCBUS_THERMAL_ONLY|0444,NULL,thermal_zone_temperature_read,
 		object,&object->temperature);
 	if(!r)r=ipcbus_kproperty_create_lazy(object->path,"Trips",
-		IPCBUS_PROP_READONLY,0444,NULL,thermal_zone_trips_read,object,
+		IPCBUS_PROP_READONLY,IPCBUS_SYSTEM_ONLY|IPCBUS_THERMAL_ONLY|0444,NULL,thermal_zone_trips_read,object,
 		&object->trips);
 	if(!r)r=ipcbus_kproperty_create_lazy(object->path,"CoolingBindings",
-		IPCBUS_PROP_READONLY,0444,NULL,thermal_zone_bindings_read,
+		IPCBUS_PROP_READONLY,IPCBUS_SYSTEM_ONLY|0444,NULL,thermal_zone_bindings_read,
 		object,&object->bindings);
 	if(!r)r=ipcbus_kmethod_create_group(object->path,"SetTrip",0,0,0500,thermal_zone_set_trip_method,object,&object->set_trip);
-	if(!r)r=ipcbus_kchannel_create_mode(object->path,"Events",0444,
+	if(!r)r=ipcbus_kchannel_create_mode(object->path,
+		"Events",IPCBUS_SYSTEM_ONLY|IPCBUS_THERMAL_ONLY|0444,
 		&object->events);
 	if(!r)r=ipcbus_collection_add(&thermal_zone_root,object->path,index);
 	if(r)goto fail;
