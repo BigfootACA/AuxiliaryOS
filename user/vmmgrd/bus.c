@@ -125,7 +125,7 @@ void vmmgr_creates_resume(struct vmmgr_server *server)
 		/* A deferred Create must recheck its full setup budget before it
 		 * enters prepare/publish.  The initial admission check cannot
 		 * account for other Creates that resume in the same dispatch. */
-		if (!error && !instance)
+		if (!error)
 			error = operation_fd_headroom(server, VMMGR_CREATE_FD_RESERVE);
 		if (!error && instance) {
 			error = vmmgr_recheck(&server->manager, op->uid,
