@@ -30,6 +30,7 @@
 extern void ktest_check(bool ok,const char*what);
 extern int ktest_failed_count(void);
 extern char**environ;
+extern void test_cgroup_fd_access(const char *path);
 #define check ktest_check
 
 #define CG "/sys/fs/cgroup"
@@ -1277,6 +1278,7 @@ void test_cgroup(void){
 		"cgroup2 is mounted");
 	rmdir(GROUP);
 	check(mkdir(GROUP,0755)==0&&read_file(GROUP "/cgroup.procs",buf,sizeof(buf))==0,"a new group is empty");
+	test_cgroup_fd_access(GROUP);
 	child=fork();
 	if(!child)_exit(root_without_caps());
 	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&

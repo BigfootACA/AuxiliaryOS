@@ -4796,6 +4796,46 @@ static int receive_one_fd(int socket_fd){
 	return fd;
 }
 
+/* Probe the permissions of the description without changing the test group. */
+void test_cgroup_fd_access(const char *path)
+{
+	int pair[2], fd = -1, own, status = -1;
+	bool readable = false, denied = false;
+	pid_t child;
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair)) {
+		check(false, "create cgroup descriptor transport");
+		return;
+	}
+	child = fork();
+	if (!child) {
+		close(pair[0]);
+		if (setgid(1000) || setuid(1000))
+			_exit(1);
+		fd = open(path, O_RDONLY | O_DIRECTORY);
+		_exit(fd < 0 || send_fd_message(pair[1], &fd, 1, 'c') != 1);
+	}
+	close(pair[1]);
+	if (child > 0) {
+		fd = receive_one_fd(pair[0]);
+		while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
+	}
+	close(pair[0]);
+	if (fd >= 0) {
+		readable = !faccessat(fd, "", R_OK, AT_EMPTY_PATH | AT_EACCESS);
+		denied = faccessat(fd, "", W_OK, AT_EMPTY_PATH | AT_EACCESS) < 0 &&
+			 errno == EACCES;
+		close(fd);
+	}
+	check(status == 0 && readable && denied,
+	      "a received cgroup description retains the opener's access ceiling");
+	own = open(path, O_RDONLY | O_DIRECTORY);
+	check(own >= 0 && !faccessat(own, "", W_OK, AT_EMPTY_PATH | AT_EACCESS),
+	      "a fresh cgroup description uses its own opener");
+	if (own >= 0)
+		close(own);
+}
+
 static void test_memfd(void){
 	struct stat st;
 	unsigned char*p=MAP_FAILED,*q=MAP_FAILED,*r=MAP_FAILED;
