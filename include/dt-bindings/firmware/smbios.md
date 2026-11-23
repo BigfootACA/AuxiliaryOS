@@ -13,16 +13,28 @@ with the field's SMBIOS width; no C bit-field layout is used for serialization.
 
 A root `match-*` child describes one alternative. Every property must match
 the running FDT root byte for byte, except `compatible`, where every listed
-string must occur in the running root's list. Empty alternatives and malformed
-string lists are invalid. A description without alternatives applies universally;
-this is useful for explicitly loaded external descriptions.
+string must occur in the running root's list, and `board`, which is one
+non-empty string compared with the `board=` value of the kernel command line.
+An alternative with `board` never matches when `board=` is absent. Use it for
+machines whose FDT root is shared with other designs (reference-design model
+and board-id). Empty alternatives, malformed string lists and more than one
+`board` in an alternative are invalid. The `board=` value is one token of
+`A-Z a-z 0-9 , . _ + -` that fits the command line value buffer; an empty,
+repeated, overlong or otherwise spelled `board=` is ignored with a warning that
+names the reason, and selection then uses the FDT root alone. A
+description without alternatives applies universally; this is useful for
+explicitly loaded external descriptions.
 
 Selection order is:
 
 1. External description from `smbios_dtb=PATH` or `smbiosctl load PATH`.
-2. First matching embedded description without the root boolean `fallback`.
-3. Matching `fallback` with the smallest compatible index in the running root.
-4. The original generator or the firmware table that it would have inherited.
+2. With `board=`, the embedded description whose `board` alternative matches,
+   by the same `fallback` rules as below. If none matches, a warning is logged
+   and selection continues with the root rules.
+3. First embedded description matching the root without the root boolean
+   `fallback`; `board` alternatives are not considered here.
+4. Matching `fallback` with the smallest compatible index in the running root.
+5. The original generator or the firmware table that it would have inherited.
 
 An invalid boot override logs an error and tries the embedded/default path.
 An invalid runtime override returns an error and preserves the published table.

@@ -1,0 +1,36 @@
+/dts-v1/;
+#include <dt-bindings/firmware/smbios.h>
+#include "soc/sm8750p.dtsi"
+
+/ {
+	compatible = "auxiliaryos,smbios-machine";
+	match-board { board = "lenovo,y700g4"; };
+	smbios {
+		version = <3 8 0>;
+		table@1 {
+			type = <SMBIOS_TYPE_SYSTEM_INFORMATION>;
+			manufacturer = "LENOVO";
+			product-name = "TB322FC";
+			version = "Legion Y700 (Gen 4)";
+			family = "Legion Y700";
+			wake-up-type = <SMBIOS_WAKEUP_UNKNOWN>;
+			fill-from-system = "serial-number", "uuid";
+		};
+		table@3 {
+			type = <SMBIOS_TYPE_SYSTEM_ENCLOSURE>;
+			manufacturer = "LENOVO";
+			chassis-type = <SMBIOS_CHASSIS_TABLET>;
+			boot-up-state = <2>;
+			power-supply-state = <2>;
+			thermal-state = <2>;
+			security-status = <2>;
+		};
+		table@2 {
+			type = <SMBIOS_TYPE_BASEBOARD_INFORMATION>;
+			manufacturer = "LENOVO";
+			product-name = "TB322FC";
+			chassis-handle = <&{/smbios/table@3}>;
+			board-type = <0x0a>;
+		};
+	};
+};

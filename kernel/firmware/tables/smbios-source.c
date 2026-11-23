@@ -46,9 +46,10 @@ static int build_description(const void*dt,size_t size,firmware_table**out){
 	size_t length=0;
 	smbios_dt_result result={0};
 	smbios3_entry entry={0};
-	char error[256]={0};
+	char error[256]={0},board[CMDLINE_VALUE_MAX];
+	const char*name=firmware_board_name(board,sizeof(board));
 	int r=smbios_generate_records(fdt_address,&baseline,&length);
-	if(!r)r=smbios_dt_build(dt,size,fdt_address,baseline,length,&result,error,sizeof(error));
+	if(!r)r=smbios_dt_build(dt,size,fdt_address,name,baseline,length,&result,error,sizeof(error));
 	free(baseline);
 	if(r){
 		log_error("description rejected: %s (%s)",error,strerror(r));
@@ -67,7 +68,9 @@ static int embedded_description(firmware_table**out){
 	const void*dt=machine_description();
 	if(!dt){*out=firmware_table_ref(original);return 0;}
 	int r=build_description(dt,fdt_totalsize(dt),out);
-	if(!r)snprintf(source,sizeof(source),"embedded%s",fdt_getprop(dt,0,"fallback",NULL)?" fallback":"");
+	if(!r)snprintf(source,sizeof(source),"embedded%s%s",
+		machine_description_by_board()?" board":"",
+		fdt_getprop(dt,0,"fallback",NULL)?" fallback":"");
 	return r;
 }
 

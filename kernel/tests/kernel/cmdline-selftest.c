@@ -112,6 +112,106 @@ static int cmdline_value_selftest(void)
 	return 0;
 }
 
+static size_t cmdline_board_line(char*line,size_t total,const char*tail){
+	size_t tail_len=strlen(tail),fill=total-tail_len;
+	memset(line,'x',fill);
+	memcpy(line+fill,tail,tail_len);
+	line[total]=0;
+	return total;
+}
+
+static int cmdline_board_truncation_selftest(void){
+	static char line[CMDLINE_SELFTEST_BUFFER_SIZE+64U];
+	const size_t capacity=CMDLINE_SELFTEST_BUFFER_SIZE-1U;
+	char board[64];
+	size_t length;
+	cmdline_set(line,cmdline_board_line(line,capacity," board=vendor,model"));
+	if(cmdline_get_length()!=capacity||cmdline_get_board(board,sizeof(board),&length)||strcmp(board,"vendor,model"))
+		return EIO;
+	cmdline_set(line,cmdline_board_line(line,capacity+1U," board=vendor,model"));
+	if(cmdline_get_board(board,sizeof(board),&length)!=EOVERFLOW||board[0])return EIO;
+	cmdline_set(line,cmdline_board_line(line,8193U," board=vendor,board-a,Z"));
+	if(cmdline_get_board(board,sizeof(board),&length)!=EOVERFLOW||board[0])return EIO;
+	cmdline_board_line(line,capacity,"x board=vendor,model");
+	memcpy(line+capacity,"  \t ",5);
+	cmdline_set(line,capacity+4U);
+	if(cmdline_get_board(board,sizeof(board),&length)||strcmp(board,"vendor,model"))return EIO;
+	cmdline_set("board=vendor,model",0);
+	cmdline_append(line,cmdline_board_line(line,capacity-10U,"y"));
+	if(cmdline_get_board(board,sizeof(board),&length)!=EOVERFLOW)return EIO;
+	cmdline_set("board=vendor,model",0);
+	cmdline_append("quiet",0);
+	if(cmdline_get_board(board,sizeof(board),&length)||strcmp(board,"vendor,model"))return EIO;
+	cmdline_set(line,cmdline_board_line(line,capacity+1U," board=vendor,model"));
+	cmdline_set("board=vendor,model",0);
+	if(cmdline_get_board(board,sizeof(board),&length)||strcmp(board,"vendor,model"))return EIO;
+	cmdline_set(line,cmdline_board_line(line,capacity+1U," loglevel=6"));
+	if(cmdline_get_board(board,sizeof(board),&length)!=EOVERFLOW)return EIO;
+	cmdline_set(line,cmdline_board_line(line,capacity+19U," board=vendor,model"));
+	if(cmdline_get_length()!=capacity||cmdline_get_board(board,sizeof(board),&length)!=EOVERFLOW)return EIO;
+	cmdline_set(line,cmdline_board_line(line,capacity+15U," board=vendor,model"));
+	if(strcmp(cmdline_get()+capacity-4U," boa")||cmdline_get_board(board,sizeof(board),&length)!=EOVERFLOW)return EIO;
+	return 0;
+}
+
+static int cmdline_board_selftest(void){
+	static const struct{
+		const char*cmdline;
+		size_t len;
+		int status;
+		const char*value;
+		size_t length;
+	}cases[]={
+		{"",32,ENOENT,NULL,0},
+		{"loglevel=6",32,ENOENT,NULL,0},
+		{"boardx=vendor,model xboard=vendor,model",32,ENOENT,NULL,0},
+		{"board",32,ENODATA,NULL,0},
+		{"board=",32,ENODATA,NULL,0},
+		{"board= loglevel=6",32,ENODATA,NULL,0},
+		{"board=vendor,model",32,0,"vendor,model",12},
+		{"loglevel=6 board=vendor.name_1+2-x quiet",32,0,"vendor.name_1+2-x",17},
+		{"board=vendor,model\tquiet",32,0,"vendor,model",12},
+		{"board=vendor,a board=vendor,b",32,EEXIST,NULL,8},
+		{"board=vendor,a board",32,EEXIST,NULL,8},
+		{"board=vendor,a boardx=1",32,0,"vendor,a",8},
+		{"board=\"vendor,model\"",32,EINVAL,NULL,14},
+		{"board=vendor/model",32,EINVAL,NULL,12},
+		{"board=vendor=model",32,EINVAL,NULL,12},
+		{"board=abcdefgh,board=bad",32,EINVAL,NULL,18},
+		{"board=abcdefg",8,0,"abcdefg",7},
+		{"board=abcdefgh",8,E2BIG,NULL,8},
+		{"board=abcdefgh",9,0,"abcdefgh",8},
+	};
+	static char argument[sizeof("board=")+CMDLINE_VALUE_MAX];
+	char buffer[34];
+	size_t length;
+	int r;
+	for(size_t i=0;i<ARRAY_SIZE(cases);i++){
+		cmdline_set(cases[i].cmdline,0);
+		memset(buffer,'x',sizeof(buffer));
+		length=SIZE_MAX;
+		r=cmdline_get_board(buffer+1,cases[i].len,&length);
+		if(buffer[0]!='x'||buffer[cases[i].len+1]!='x')return EOVERFLOW;
+		if(r!=cases[i].status||length!=cases[i].length)return EIO;
+		if(cases[i].value?strcmp(buffer+1,cases[i].value):buffer[1]!=0)return EIO;
+	}
+	memcpy(argument,"board=",6);
+	memset(argument+6,'a',CMDLINE_VALUE_MAX);
+	argument[6+CMDLINE_VALUE_MAX]=0;
+	cmdline_set(argument,0);
+	{
+		char board[CMDLINE_VALUE_MAX];
+		if(cmdline_get_board(board,sizeof(board),&length)!=E2BIG||length!=CMDLINE_VALUE_MAX||board[0])return EIO;
+	}
+	r=cmdline_board_truncation_selftest();
+	if(r)return r;
+	cmdline_set("board=vendor,model",0);
+	if(cmdline_get_board(NULL,sizeof(buffer),&length)!=EFAULT||length)return EIO;
+	if(cmdline_get_board(buffer,0,NULL)!=EFAULT)return EIO;
+	if(cmdline_get_board(buffer,sizeof(buffer),NULL)||strcmp(buffer,"vendor,model"))return EIO;
+	return 0;
+}
+
 static int cmdline_fdt_selftest(void){
 	char storage[512],original[sizeof(storage)];
 	fdt tree=storage;
@@ -175,6 +275,7 @@ static int cmdline_selftest(void){
 
 	if (!r)
 		r = cmdline_value_selftest();
+	if(!r)r=cmdline_board_selftest();
 	if(!r)r=cmdline_fdt_selftest();
 	cmdline_set(saved,strlen(saved));
 	return r;

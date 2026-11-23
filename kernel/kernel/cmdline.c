@@ -24,13 +24,16 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/cmdline.h>
+#include<kernel/core/board-name.h>
 
 static char cmdline_buffer[8192]={0};
+static bool cmdline_truncated=false;
 
 static size_t cmdline_copy_segment(size_t offset,const char*cmdline,size_t len){
 	const size_t capacity=sizeof(cmdline_buffer)-1U;
 	unsigned char value;
-	for(size_t index=0;index<len&&offset<capacity;index++){
+	size_t index;
+	for(index=0;index<len&&offset<capacity;index++){
 		value=(unsigned char)cmdline[index];
 		if(!value)break;
 		if(value=='\r'||value=='\n'||value=='\t'||value=='\v'||value=='\f'){
@@ -39,12 +42,17 @@ static size_t cmdline_copy_segment(size_t offset,const char*cmdline,size_t len){
 		}
 		cmdline_buffer[offset++]=(char)value;
 	}
+	for(;index<len&&cmdline[index];index++)if(!isspace((unsigned char)cmdline[index])){
+		cmdline_truncated=true;
+		break;
+	}
 	cmdline_buffer[offset]=0;
 	return offset;
 }
 
 void cmdline_set(const char*cmdline,size_t len){
 	memzero(cmdline_buffer,sizeof(cmdline_buffer));
+	cmdline_truncated=false;
 	if(unlikely(!cmdline||!*cmdline))return;
 	if(len==0)len=strlen(cmdline);
 	(void)cmdline_copy_segment(0,cmdline,len);
@@ -74,13 +82,14 @@ const char*cmdline_copy(char*buffer,size_t len){
 	return buffer;
 }
 
-ssize_t cmdline_lookup(const char*key){
+static ssize_t cmdline_lookup_from(const char*key,size_t from){
 	size_t len;
-	char*r=cmdline_buffer-1;
+	char*r;
 	char*end=cmdline_buffer+sizeof(cmdline_buffer);
-	if(unlikely(!key||!*key))return -1;
+	if(unlikely(!key||!*key||from>=sizeof(cmdline_buffer)))return -1;
 	len=strlen(key);
 	if(unlikely(len<=0||len>=sizeof(cmdline_buffer)))return -1;
+	r=cmdline_buffer+from-1;
 	while((r=strstr(r+1,key))){
 		if(unlikely(r+len>=end))return -1;
 		/*
@@ -97,22 +106,52 @@ ssize_t cmdline_lookup(const char*key){
 	return -1;
 }
 
+ssize_t cmdline_lookup(const char*key){
+	return cmdline_lookup_from(key,0);
+}
+
+static const char*cmdline_value_at(const char*key,size_t offset,size_t*length){
+	const char*end=cmdline_buffer+sizeof(cmdline_buffer);
+	const char*value=cmdline_buffer+offset+strlen(key);
+	size_t count=0;
+	*length=0;
+	if(value<end&&value[0]=='=')value++;
+	if(value[-1]!='=')return NULL;
+	while(value+count<end&&value[count]&&!isspace((unsigned char)value[count]))count++;
+	*length=count;
+	return value;
+}
+
 const char*cmdline_get_value(char*buff,size_t len,const char*key){
-	char*end=cmdline_buffer+sizeof(cmdline_buffer);
-	size_t count = 0;
+	const char*value;
+	size_t count;
 	if(unlikely(!key||!buff||len<=0))return NULL;
 	memzero(buff,len);
-	size_t kl=strlen(key);
 	ssize_t ret=cmdline_lookup(key);
 	if(unlikely(ret<0))return NULL;
-	char*target=cmdline_buffer+ret;
-	char*cpy=target+kl;
-	if(cpy[0]=='=')cpy++;
-	if(cpy[-1]!='=')return buff;
-	while(cpy+count<end&&count<len-1&&cpy[count]&&!isspace((unsigned char)cpy[count]))
-		count++;
-	memcpy(buff, cpy, count);
+	value=cmdline_value_at(key,(size_t)ret,&count);
+	if(value)memcpy(buff,value,count<len-1?count:len-1);
 	return buff;
+}
+
+int cmdline_get_board(char*buff,size_t len,size_t*length){
+	const char*value;
+	size_t count=0;
+	ssize_t at;
+	int r;
+	if(length)*length=0;
+	if(unlikely(!buff||!len))return EFAULT;
+	memzero(buff,len);
+	if(cmdline_truncated)return EOVERFLOW;
+	at=cmdline_lookup("board");
+	if(at<0)return ENOENT;
+	value=cmdline_value_at("board",(size_t)at,&count);
+	if(length)*length=count;
+	if(!value||!count)return ENODATA;
+	if(cmdline_lookup_from("board",(size_t)(value-cmdline_buffer)+count)>=0)return EEXIST;
+	if((r=board_name_check(value,count,len)))return r;
+	memcpy(buff,value,count);
+	return 0;
 }
 
 static bool cmdline_proc_call_handler(

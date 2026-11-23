@@ -29,5 +29,7 @@ struct firmware_table{
 
 extern firmware_table*firmware_table_new(firmware_table_format format,size_t size);
 extern uint8_t firmware_checksum(const void*buffer,size_t size);
+extern const char*firmware_board_name(char*buff,size_t len);
+extern bool machine_description_by_board(void);
 
 #endif

@@ -26,6 +26,7 @@ extern void cmdline_append(const char*cmdline,size_t len);
 extern const char*cmdline_copy(char*buffer,size_t len);
 extern size_t cmdline_get_length(void);
 extern const char*cmdline_get_value(char*buff,size_t len,const char*key);
+extern int cmdline_get_board(char*buff,size_t len,size_t*length);
 #endif
 #if defined(HAVE_ssize_t)
 extern ssize_t cmdline_lookup(const char*key);

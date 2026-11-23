@@ -93,7 +93,9 @@ static int cell(const void*dt,int node,const char*name,uint32_t*out){
 	return 0;
 }
 
-int smbios_dt_match(const void*dt,size_t size,const void*root,int*rank){
+enum match_want{MATCH_ANY=-1,MATCH_ROOT=0,MATCH_BOARD=1};
+
+static int match(const void*dt,size_t size,const void*root,const char*board,int want,int*rank){
 	int node,prop,best=INT_MAX;
 	bool any=false,matched=false;
 	if(!dt||size>SMBIOS_DT_LIMIT||fdt_check_full(dt,size)||
@@ -103,7 +105,7 @@ int smbios_dt_match(const void*dt,size_t size,const void*root,int*rank){
 		const char*name=fdt_get_name(dt,node,NULL);
 		if(strncmp(name,"match-",6))continue;
 		any=true;
-		bool fits=root!=NULL,has_property=false;
+		bool fits=true,has_property=false,has_board=false;
 		int score=INT_MAX-1;
 		if(fdt_first_subnode(dt,node)>=0)return EINVAL;
 		fdt_for_each_property_offset(prop,dt,node){
@@ -112,7 +114,11 @@ int smbios_dt_match(const void*dt,size_t size,const void*root,int*rank){
 			const void*p=fdt_getprop_by_offset(dt,prop,&key,&len);
 			const void*q=root?fdt_getprop(root,0,key,&other_len):NULL;
 			has_property=true;
-			if(!strcmp(key,"compatible")){
+			if(!strcmp(key,"board")){
+				if(has_board||len<2||strnlen(p,len)!=(size_t)len-1)return EINVAL;
+				has_board=true;
+				if(!board||strcmp(p,board))fits=false;
+			}else if(!strcmp(key,"compatible")){
 				if(!string_list(p,len))return EINVAL;
 				for(int at=0;at<len;at+=(int)strlen((const char*)p+at)+1){
 					int index=root?fdt_stringlist_search(root,0,key,(const char*)p+at):-1;
@@ -122,13 +128,19 @@ int smbios_dt_match(const void*dt,size_t size,const void*root,int*rank){
 			}else if(!q||len!=other_len||memcmp(p,q,len))fits=false;
 		}
 		if(!has_property)return EINVAL;
+		if(want!=MATCH_ANY&&has_board!=(want==MATCH_BOARD))continue;
 		if(fits){matched=true;if(score<best)best=score;}
 	}
 	if(rank)*rank=best;
+	if(want==MATCH_BOARD)return matched?0:ENOENT;
 	return !any||matched?0:ENOENT;
 }
 
-const void*smbios_dt_select(const void*data,size_t size,const void*root){
+int smbios_dt_match(const void*dt,size_t size,const void*root,const char*board,int*rank){
+	return match(dt,size,root,board,MATCH_ANY,rank);
+}
+
+static const void*select_pass(const void*data,size_t size,const void*root,const char*board,int want){
 	const uint8_t*p=data,*best=NULL;
 	int best_rank=INT_MAX;
 	while(size>=sizeof(struct fdt_header)){
@@ -136,7 +148,7 @@ const void*smbios_dt_select(const void*data,size_t size,const void*root){
 		size_t n=fdt_totalsize(p),padded=(n+7)&~(size_t)7;
 		if(n<sizeof(struct fdt_header)||n>size)return NULL;
 		int rank;
-		if(!smbios_dt_match(p,n,root,&rank)){
+		if(!match(p,n,root,board,want,&rank)){
 			if(!fdt_getprop(p,0,"fallback",NULL))return p;
 			if(!best||rank<best_rank)best=p,best_rank=rank;
 		}
@@ -144,6 +156,12 @@ const void*smbios_dt_select(const void*data,size_t size,const void*root){
 		p+=padded,size-=padded;
 	}
 	return best;
+}
+
+const void*smbios_dt_select(const void*data,size_t size,const void*root,const char*board,bool*by_board){
+	const void*p=board&&*board?select_pass(data,size,root,board,MATCH_BOARD):NULL;
+	if(by_board)*by_board=p!=NULL;
+	return p?p:select_pass(data,size,root,NULL,MATCH_ROOT);
 }
 
 static int record_size(const uint8_t*p,size_t size,size_t*out){
@@ -692,10 +710,10 @@ done:
 	return error;
 }
 
-int smbios_dt_build(const void*dt,size_t size,const void*root,const void*baseline,size_t baseline_size,
-	smbios_dt_result*result,char*error,size_t error_size){
+int smbios_dt_build(const void*dt,size_t size,const void*root,const char*board,const void*baseline,
+	size_t baseline_size,smbios_dt_result*result,char*error,size_t error_size){
 	if(!result||baseline_size>SMBIOS_DT_LIMIT||(!baseline&&baseline_size))return EINVAL;
-	int status=smbios_dt_match(dt,size,root,NULL),node,smbios;
+	int status=smbios_dt_match(dt,size,root,board,NULL),node,smbios;
 	if(error&&error_size)*error=0;
 	if(status){if(error&&error_size)snprintf(error,error_size,"description %s",status==ENOENT?"does not match":"is invalid");return status;}
 	if((smbios=fdt_path_offset(dt,"/smbios"))<0)return EINVAL;

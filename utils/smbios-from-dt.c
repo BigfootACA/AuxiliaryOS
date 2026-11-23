@@ -6,6 +6,7 @@
 #include<string.h>
 #include<libfdt.h>
 #include<kernel/firmware/smbios-dt.h>
+#include<kernel/core/board-name.h>
 
 typedef struct smbios3_entry_host{
 	char anchor[5];
@@ -43,7 +44,15 @@ int main(int argc,char**argv){
 	size_t description_size,root_size,baseline_size,merged_size;
 	smbios_dt_result result={0};
 	char error[256]={0};
-	if(argc!=4){fprintf(stderr,"usage: %s DESCRIPTION.DTB|--baseline ROOT.DTB OUTPUT\n",argv[0]);return 2;}
+	const char*board=NULL;
+	if(argc==6&&!strcmp(argv[1],"--board"))board=argv[2],argv+=2,argc-=2;
+	if(argc!=4){fprintf(stderr,"usage: %s [--board NAME] DESCRIPTION.DTB|--baseline ROOT.DTB OUTPUT\n",argv[0]);return 2;}
+	if(board){
+		size_t length=strlen(board);
+		int r=board_name_check(board,length,BOARD_NAME_MAX);
+		if(r==E2BIG){fprintf(stderr,"--board rejected: %s (%zu bytes)\n",board_name_reason(r),length);return 2;}
+		if(r){fprintf(stderr,"--board rejected: %s\n",board_name_reason(r));return 2;}
+	}
 	bool described=strcmp(argv[1],"--baseline")!=0;
 	if((described&&!(description=read_blob(argv[1],&description_size)))||
 		!(root=read_blob(argv[2],&root_size))){fprintf(stderr,"cannot read input: %s\n",strerror(errno));return 1;}
@@ -51,7 +60,7 @@ int main(int argc,char**argv){
 		smbios_generate_records(root,&baseline,&baseline_size)){
 		fprintf(stderr,"invalid FDT or baseline generation failed\n");return 1;
 	}
-	if(described&&smbios_dt_build(description,description_size,root,baseline,baseline_size,&result,error,sizeof(error))){
+	if(described&&smbios_dt_build(description,description_size,root,board,baseline,baseline_size,&result,error,sizeof(error))){
 		fprintf(stderr,"description rejected: %s\n",error);return 1;
 	}
 	if(!described){result=(smbios_dt_result){.data=baseline,.size=baseline_size,.version={3,6,0}};baseline=NULL;}
