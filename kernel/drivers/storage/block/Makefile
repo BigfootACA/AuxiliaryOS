@@ -1,4 +1,5 @@
 target-kernel-drivers-storage-block += $(O)/kernel/drivers/storage/block/core.c.o
+target-kernel-drivers-storage-block += $(O)/kernel/drivers/storage/block/buffer.c.o
 target-kernel-drivers-storage-block += $(O)/kernel/drivers/storage/block/stats-bus.c.o
 target-kernel-drivers-storage-block += $(O)/kernel/drivers/storage/block/crypto.c.o
 target-kernel-drivers-storage-block += $(O)/kernel/drivers/storage/block/readonly.c.o

@@ -9,6 +9,7 @@
  */
 
 #include<kernel/storage/block.h>
+#include<kernel/fs/buffer.h>
 #include<kernel/storage/block-registry.h>
 #include<kernel/storage/block-write-fence.h>
 #include<kernel/crypt/crypto.h>
@@ -444,16 +445,16 @@ static void dispatch_one(request*r){
 	complete(&r->done);
 }
 
-static int blk_bio_enter(gendisk*disk){
+int blk_disk_enter_tree(gendisk*disk){
 	int r;
-	if(disk->parent&&(r=blk_bio_enter(disk->parent)))return r;
+	if(disk->parent&&(r=blk_disk_enter_tree(disk->parent)))return r;
 	if(!(r=blk_disk_enter_io(disk)))return 0;
 	for(gendisk*parent=disk->parent;parent;parent=parent->parent)
 		blk_disk_exit_io(parent);
 	return r;
 }
 
-static void blk_bio_exit(gendisk*disk){
+void blk_disk_exit_tree(gendisk*disk){
 	for(;disk;disk=disk->parent)blk_disk_exit_io(disk);
 }
 
@@ -504,7 +505,7 @@ int submit_bio(bio*b){
 	request_queue*q;
 	if(unlikely(!b||!b->disk))RET(EINVAL);
 	might_sleep();
-	if(unlikely((r=blk_bio_enter(b->disk))!=0))return r;
+	if(unlikely((r=blk_disk_enter_tree(b->disk))!=0))return r;
 	if(unlikely((r=bio_validate(b))!=0))goto done;
 	completion_init(&b->done,"bio");
 	if(b->crypt_ctx&&b->crypt_ctx->software&&!b->disk->queue->crypto_passthrough){
@@ -539,8 +540,9 @@ int submit_bio(bio*b){
 	}
 	blk_wait_for_completion(&req.done);
 	r=b->status;
+	if(b->op==BIO_WRITE&&!b->buffer_write)bdev_written(b);
 done:
-	blk_bio_exit(b->disk);
+	blk_disk_exit_tree(b->disk);
 	return r;
 }
 

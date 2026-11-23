@@ -199,6 +199,7 @@ struct bio{
 	bio_crypt_ctx*crypt_ctx;
 	uint32_t crypt_flags;
 	void*crypt_default_key_owner;
+	bool buffer_write;
 	/* Set by the block core only while the request is dispatched. */
 	blk_crypto_keyslot*crypt_keyslot;
 	/* Meaningful only for BIO_RESET. */
@@ -275,6 +276,8 @@ typedef struct blk_disk_identity{
 }blk_disk_identity;
 
 struct gendisk{
+	struct bdev_mapping*buffers;
+	bool mapping_registered;
 	char name[FILE_NAME_MAX];
 	char part_label[FILE_NAME_MAX];
 	blk_disk_identity*identity;
@@ -544,6 +547,8 @@ extern int del_disk_no_notify(gendisk*disk);
 /* kernel/fs/core/url.c: drop the filesystems URL access keeps mounted on disk. */
 extern void file_url_forget_disk(gendisk*disk);
 extern int blk_disk_enter_io(gendisk*disk);
+extern int blk_disk_enter_tree(gendisk*disk);
+extern void blk_disk_exit_tree(gendisk*disk);
 extern void blk_disk_exit_io(gendisk*disk);
 extern int blk_parse_partitions(gendisk*disk);
 extern int ramdisk_create(const char*name,dev_t dev,size_t bytes,gendisk**out);

@@ -10,6 +10,7 @@
 
 #define TAG "block"
 #include<kernel/storage/block.h>
+#include<kernel/fs/buffer.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
@@ -109,6 +110,13 @@ static int disk_io(
 	if((size_t)start>=disk_size||len==0)return 0;
 	len=MIN(len,disk_size-(size_t)start);
 	block=d->logical_block_size?:BLOCK_SECTOR_SIZE;
+	if(bdev_has_buffers(d)){
+		uint64_t generation=blk_disk_media_generation(d);
+		if(write)r=mbuf_write(d,generation,start,buff,len,holder,NULL,done);
+		else r=mbuf_read(d,generation,start,buff,len,done);
+		file_io_advance(fo,pos,*done);
+		return r;
+	}
 	max_io = MAX((size_t)block, d->max_raw_io_bytes);
 	max_io -= max_io % block;
 	bounce = NULL;
@@ -468,6 +476,11 @@ int add_disk(gendisk*d){
 	d->stat_io_depth=0,d->stat_read_depth=0,d->stat_write_depth=0;
 	d->stat_io_ticks=0,d->stat_time_in_queue=0;
 	if((r=blk_disk_stats_publish(d)))return r;
+	if((r=bdev_mapping_get(d))){
+		blk_disk_stats_unpublish(d);
+		return r;
+	}
+	d->mapping_registered=true;
 	blk_disk_device(d,&item);
 	/*
 	 * The removable media belong to the storage service: it is the one
@@ -483,12 +496,16 @@ int add_disk(gendisk*d){
 	r=devfs_register_owned(item.name,item.type,item.rdev,item.mode,
 		item.ops,item.data,item.uid,item.gid);
 	if(unlikely(r!=0)){
+		d->mapping_registered=false;
+		bdev_mapping_put(d);
 		blk_disk_stats_unpublish(d);
 		return r;
 	}
 	r=blk_registry_publish(d);
 	if(unlikely(r!=0)){
 		(void)devfs_unregister(d->name,FILE_BLOCK,d->dev);
+		d->mapping_registered=false;
+		bdev_mapping_put(d);
 		blk_disk_stats_unpublish(d);
 		return r;
 	}
@@ -571,6 +588,10 @@ static int del_disk_internal(gendisk*d,bool notify){
 	if(!r)blk_registry_remove(d);
 	if(!r&&!first_error)blk_disk_stats_unpublish(d);
 	if(!r&&!first_error)blk_disk_identity_put(d);
+	if(!r&&!first_error&&d->mapping_registered){
+		d->mapping_registered=false;
+		bdev_mapping_put(d);
+	}
 	if(first_error)return first_error;
 	return r;
 }

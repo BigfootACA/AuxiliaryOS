@@ -24,6 +24,7 @@ struct address_space_operations{
 	int(*read_folio)(struct address_space*m,folio*f);
 	/* Return the number of complete leading folios, including a short EOF page. */
 	unsigned(*readahead)(struct address_space*m,folio**batch,unsigned count);
+	int(*write_folio)(struct address_space*m,folio*f,void*context);
 	/* Release private folio state before the folio leaves the page cache. */
 	bool(*release_folio)(folio*f);
 };
@@ -85,6 +86,11 @@ extern int filemap_invalidate_range(struct address_space*m,uint64_t start,
 	uint64_t end);
 /* Nonblocking cache lookup. A hit is pinned but may still be under I/O. */
 extern int filemap_get_folio(struct address_space*m,uint64_t index,folio**out);
+/* Create or pin without reading, returning the folio locked. */
+extern int filemap_grab_folio(struct address_space*m,uint64_t index,folio**out);
+extern int filemap_writepages(struct address_space*m,uint64_t first,uint64_t last,void*context);
+extern void filemap_trim_clean(struct address_space*m,uint64_t*cursor,unsigned scan);
+extern unsigned dirty_expire_msecs(void);
 /* Returns a locked, referenced order-0 folio. No mm spinlock may be held.
  * A VM caller must revalidate its VMA before installing a PTE. */
 extern int filemap_fault(struct address_space*m,uint64_t index,folio**out);

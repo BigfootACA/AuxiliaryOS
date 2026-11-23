@@ -127,6 +127,8 @@ struct page{
 			uint64_t index;
 			unsigned long folio_flags;
 			uint8_t lru_list;
+			uint64_t buffer_generation;
+			uint32_t buffer_valid,buffer_dirty,buffer_pinned;
 		};
 	};
 	// exclusive user mapping, NULL for kernel, free, or shared pages

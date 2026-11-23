@@ -849,6 +849,15 @@ static __attribute__((noinline)) void block_test_media_sequence(void){
 		check(false,"retain the disk, partition and sysfs handles across media replacement");
 		goto out;
 	}
+	char parent_byte=1,part_byte=2;
+	int read_error=file_pread(whole,8U*BLOCK_SECTOR_SIZE+17,&parent_byte,1);
+	uint64_t reads=disk->partitions[0]->read_ops;
+	check(!read_error&&!file_pread(partition,17,&part_byte,1)&&parent_byte==part_byte&&
+		disk->partitions[0]->read_ops==reads,
+		"a partition reuses metadata already read through the whole disk");
+	reads=disk->read_ops;
+	check(!file_pread(whole,8U*BLOCK_SECTOR_SIZE+17,&part_byte,1)&&disk->read_ops==reads,
+		"a second raw read completes without block I/O");
 	check(block_test_ioctl_sequence(whole)==before&&block_test_ioctl_sequence(partition)==before,
 		"return the same original diskseq through parent and partition ioctls");
 	blk_disk_notify_policy_change(disk);

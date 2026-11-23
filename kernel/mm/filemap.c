@@ -156,6 +156,8 @@ int filemap_add_folio(struct address_space*m,uint64_t index,folio**out,
 	f->index=index;
 	f->folio_flags=1UL<<FOLIO_LOCKED;
 	f->lru_list=0;
+	f->buffer_valid=f->buffer_dirty=f->buffer_pinned=0;
+	f->buffer_generation=0;
 	error=xa_insert_flags(&m->i_pages,index,f,FILEMAP_ALLOC);
 	if(error){
 		if(filemap_owner_ready(m))filemap_owner_put(m);
@@ -174,17 +176,12 @@ int filemap_add_folio(struct address_space*m,uint64_t index,folio**out,
 	return 0;
 }
 
-static int read_folio(struct address_space*m,uint64_t index,bool locked,folio**out,
+static int grab_folio(struct address_space*m,uint64_t index,folio**out,
 	struct cgroup**limit){
 	folio*f;
 	int error;
 	for(;;){
 		if(!filemap_get_folio(m,index,&f)){
-			if(!locked&&folio_test_uptodate(f)){
-				folio_mark_accessed(f);
-				*out=f;
-				return 0;
-			}
 			error=folio_lock(f);
 			if(!error){
 				if(f->mapping==m)break;
@@ -199,6 +196,32 @@ static int read_folio(struct address_space*m,uint64_t index,bool locked,folio**o
 		if(!error)break;
 		if(error!=EEXIST)return error;
 	}
+	*out=f;
+	return 0;
+}
+
+int filemap_grab_folio(struct address_space*m,uint64_t index,folio**out){
+	if(!m||!out)return EINVAL;
+	*out=NULL;
+	int error=down_read(&m->invalidate_lock);
+	if(error)return error;
+	error=grab_folio(m,index,out,NULL);
+	up_read(&m->invalidate_lock);
+	return error;
+}
+
+static int read_folio(struct address_space*m,uint64_t index,bool locked,folio**out,
+	struct cgroup**limit){
+	folio*f;
+	if(!locked&&!filemap_get_folio(m,index,&f)){
+		if(folio_test_uptodate(f)){
+			*out=f;
+			return 0;
+		}
+		folio_put(f);
+	}
+	int error=grab_folio(m,index,&f,limit);
+	if(error)return error;
 	if(!folio_test_uptodate(f)){
 		memset(page_to_virt(f),0,PAGE_SIZE);
 		error=m->a_ops->read_folio(m,f);
@@ -223,6 +246,28 @@ int filemap_fault_locked(struct address_space*m,uint64_t index,folio**out,
 	if(!m->size||index>(m->size-1)>>PAGE_SIZE_BITS)return ENXIO;
 	return read_folio(m,index,true,out,limit);
 }
+
+int filemap_writepages(struct address_space*m,uint64_t first,uint64_t last,void*context){
+	if(!m||!m->a_ops||!m->a_ops->write_folio)return EINVAL;
+	int error=down_read(&m->invalidate_lock);
+	if(error)return error;
+	while(first<=last){
+		folio*f;
+		if(!xa_find(&m->i_pages,&first,last,XA_MARK_0))break;
+		if(!filemap_get_folio(m,first,&f)){
+			if(!(error=folio_lock(f))){
+				if(f->mapping==m)error=m->a_ops->write_folio(m,f,context);
+				folio_unlock(f);
+			}
+			folio_put(f);
+		}
+		if(error||first==last)break;
+		first++;
+	}
+	up_read(&m->invalidate_lock);
+	return error;
+}
+
 
 int filemap_fault(struct address_space*m,uint64_t index,folio**out){
 	if(!m||!out)return EINVAL;
@@ -324,6 +369,26 @@ void filemap_destroy(struct address_space*m){
 		folio_put(f);
 	}
 	m->size=0;
+}
+
+void filemap_trim_clean(struct address_space*m,uint64_t*cursor,unsigned scan){
+	uint64_t index;
+	if(!m||!cursor||!scan||down_write_trylock(&m->invalidate_lock))return;
+	index=*cursor;
+	while(scan--){
+		folio*f=find_get_folio(m,&index,UINT64_MAX);
+		if(!f){index=0;break;}
+		if(!folio_lock(f)){
+			if(page_ref_read(f)==2&&filemap_folio_reclaimable(f))
+				filemap_detach_folio(m,f);
+			folio_unlock(f);
+		}
+		folio_put(f);
+		if(index==UINT64_MAX)break;
+		index++;
+	}
+	*cursor=index;
+	up_write(&m->invalidate_lock);
 }
 
 static int discard_range(struct address_space*m,uint64_t index,uint64_t last){
