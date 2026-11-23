@@ -63,6 +63,7 @@ int fuse_passthrough_main(int argc,char**argv);
 #endif
 int gfx2d_scene_main(int argc,char**argv);
 int gui_accessibility_selftest_main(int argc,char**argv);
+int gui_motion_timeline_test(int argc,char**argv);
 int gui_activity_selftest_main(int argc,char**argv);
 int gui_css_selftest_main(int argc,char**argv);
 int gui_cutout_selftest_main(int argc,char**argv);
@@ -204,6 +205,7 @@ static const multicall_applet applets[]={
 #endif
 	{"gfx2d-scene",gfx2d_scene_main},
 	{"gui-accessibility-selftest",gui_accessibility_selftest_main},
+	{"gui-motion-timeline",gui_motion_timeline_test},
 	{"gui-activity-selftest",gui_activity_selftest_main},
 	{"gui-css-selftest",gui_css_selftest_main},
 	{"gui-cutout-selftest",gui_cutout_selftest_main},

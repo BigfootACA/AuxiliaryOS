@@ -5493,6 +5493,12 @@ expect_in "gui-accessibility" "$LOGDIR/gui-accessibility.log" \
 	'GUI accessibility selftest: all checks passed' \
 	'semantic navigation honors links, scopes, RTL and focus restoration'
 
+run_case "gui-motion-timeline" 1 yes \
+	"loglevel=6 rdinit=/bin/gui-motion-timeline poweroff_after_test"
+expect_in "gui-motion-timeline" "$LOGDIR/gui-motion-timeline.log" \
+	'gui-motion-timeline passed' \
+	'animation follows granted time and committed presentation state'
+
 run_case "ff-focus-buttons" 1 yes \
 	"loglevel=6 rdinit=/bin/ff-focus-buttons poweroff_after_test"
 expect_in "ff-focus-buttons" "$LOGDIR/ff-focus-buttons.log" \
