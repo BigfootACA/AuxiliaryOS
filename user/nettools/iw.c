@@ -173,26 +173,16 @@ static int iw_link(int bus,const char*name){
 	char path[64];
 	ipcbus_result state={0};
 	unsigned number;
-	const uint8_t*bssid;
-	size_t length=0;
 	int r;
-	bool connected;
+	bool connected=false;
 	if((r=iw_find_interface(bus,name,&number,path,sizeof(path)))!=0)return r;
 	if(!iw_state(bus,path,&state))return errno;
-	const char*mac=iw_string(state.value,"bssid");
-	uint8_t bytes[6];
-	if(mac&&!net_parse_hardware(mac,bytes,sizeof(bytes)))length=6;
-	bssid=bytes;
-	connected=bssid&&length==6;
-	if(!ipcbus_view_bool(ipcbus_view_get(state.value,"authorized"),&connected))connected=false;
-	if(!connected||length!=6){
+	if(!ipcbus_view_bool(ipcbus_view_get(state.value,"authorized"),&connected)||!connected){
 		puts("Not connected.");
 		ipcbus_result_release(bus,&state);
 		return 0;
 	}
-	char text[18];
-	net_mac(bssid,6,text,sizeof(text));
-	printf("Connected to %s (on %s)\n",text,name);
+	printf("Connected on %s\n",name);
 	uint8_t ssid[32];
 	size_t ssid_length=0;
 	const char*hex=iw_string(state.value,"ssid_hex");

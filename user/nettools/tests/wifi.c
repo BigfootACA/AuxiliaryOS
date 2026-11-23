@@ -128,11 +128,11 @@ int test_wifi(void){
 			"610062")&&net_json_bool(state,"authorized",false)&&
 			net_json_bool(state,"scanning",false)&&
 			net_json_i64(state,"scan_cookie",0,0,INT64_MAX)==7&&
-			!strcmp(net_json_string(state,"bssid",""),"02:00:00:00:00:01")&&
+			!cJSON_GetObjectItemCaseSensitive(state,"bssid")&&
 			!cJSON_GetObjectItemCaseSensitive(state,"bssid_hex")&&
 			!cJSON_GetObjectItemCaseSensitive(state,"password")&&
 			!cJSON_GetObjectItemCaseSensitive(state,"psk"),
-			"publish binary SSID, scan state and BSSID without credentials");
+			"publish binary SSID and scan state without BSSID or credentials");
 		cJSON_Delete(state);
 	}
 	printf("nettools wifi test: %s\n",r.failed?"failed":"passed");

@@ -144,8 +144,6 @@ cJSON*netd_wifi_state_json(netd*n,netd_wifi*w){
 	char mac[18];
 	if(link&&link->hardware_len==6&&!net_format_mac(link->hardware,6,mac,sizeof(mac)))
 		cJSON_AddStringToObject(state,"address",mac);
-	if(w->bssid_len==6&&!net_format_mac(w->bssid,6,mac,sizeof(mac)))
-		cJSON_AddStringToObject(state,"bssid",mac);
 	cJSON_AddStringToObject(state,"epoch",n->epoch);
 	cJSON_AddNumberToObject(state,"generation",(double)n->generation);
 	cJSON_AddStringToObject(state,"link",w->link);
