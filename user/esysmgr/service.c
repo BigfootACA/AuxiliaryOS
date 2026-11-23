@@ -658,11 +658,11 @@ static int service_parse(unit*u,const cfg*c,char*error,size_t len){
 		} else if (!strcmp(key, "capabilities")) {
 			if((r=parse_capabilities(u,&s->capabilities,v,error,len)))return r;
 			s->has_capabilities=true;
+		} else if(!strcmp(key,"delegated-roles")){
+			if((r=parse_delegated_roles(u,s,v,error,len)))return r;
 		} else if (!strcmp(key, "capability-bounding-set")) {
 			if((r=parse_capabilities(u,&s->bounding,v,error,len)))return r;
 			s->has_bounding=true;
-		} else if(!strcmp(key,"delegated-roles")){
-			if((r=parse_delegated_roles(u,s,v,error,len)))return r;
 		} else if (!strcmp(key, "limits")) {
 			if((r=parse_limits(u,s,v,error,len)))return r;
 		} else if (!strcmp(key, "bus-activate")) {
@@ -1258,6 +1258,7 @@ static void child_run(unit*u,service*s,svc_action*a,int err,int*fds,int nfds,
 			goto fail;
 		}
 	}
+	if(!nonroot&&s->has_bounding&&(e=limit_root_caps(s->bounding)))goto fail;
 	if(publication){
 		int slot=3+nfds-1;
 		/* Create the pool with the final credentials, before the trusted exec. */

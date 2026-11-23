@@ -39,6 +39,7 @@ struct unit_identity{
 	unsigned long gid;
 	bool no_new_privs;
 	unsigned long long caps;
+	unsigned long long bounding;
 };
 
 static char*read_blob(const char*path){
@@ -245,31 +246,36 @@ static bool capability_number(const char*name,unsigned*number){
 	return false;
 }
 
-static bool expected_caps(const cfg*service,unsigned long uid,
-	unsigned long long full,unsigned long long*out){
-	const cfg*list=cfg_get(service,"capabilities");
-	const cfg*bound=cfg_get(service,"capability-bounding-set");
-	*out=uid?0:full;
-	if(list){
-		if(list->kind!=CFG_LIST)return false;
-		*out=0;
-		for(size_t i=0;i<list->count;i++){
-			const char*name=cfg_str(list->items[i]);
-			unsigned number;
-			if(!name||!capability_number(name,&number))return false;
-			*out|=1ULL<<number;
-		}
+static bool parse_capability_list(const cfg*list,unsigned long long*out){
+	if(list->kind!=CFG_LIST)return false;
+	*out=0;
+	for(size_t i=0;i<list->count;i++){
+		const char*name=cfg_str(list->items[i]);
+		unsigned number;
+		if(!name||!capability_number(name,&number))return false;
+		*out|=1ULL<<number;
 	}
-	if(bound){
-		unsigned long long mask=0;
-		if(bound->kind!=CFG_LIST)return false;
-		for(size_t i=0;i<bound->count;i++){
-			const char*name=cfg_str(bound->items[i]);
-			unsigned number;
-			if(!name||!capability_number(name,&number))return false;
-			mask|=1ULL<<number;
-		}
-		*out&=mask;
+	return true;
+}
+
+static bool expected_caps(const cfg*service,unsigned long uid,
+	unsigned long long full,unsigned long long*caps,
+	unsigned long long*bounding){
+	const cfg*cap_list=cfg_get(service,"capabilities");
+	const cfg*bound_list=cfg_get(service,"capability-bounding-set");
+	unsigned long long requested=uid?0:full;
+	unsigned long long bound=full;
+	if(cap_list&&!parse_capability_list(cap_list,&requested))return false;
+	if(bound_list&&!parse_capability_list(bound_list,&bound))return false;
+	if(uid){
+		*caps=requested;
+		*bounding=requested;
+	}else if(bound_list){
+		*caps=bound;
+		*bounding=bound;
+	}else{
+		*caps=full;
+		*bounding=full;
 	}
 	return true;
 }
@@ -404,7 +410,7 @@ static bool unit_identity(const struct production_unit*unit,unsigned long long f
 	value=cfg_get(service,"no-new-privileges");
 	if(value&&!cfg_bool(value,&nnp))return false;
 	if(value)out->no_new_privs=nnp;
-	return expected_caps(service,out->uid,full,&out->caps);
+	return expected_caps(service,out->uid,full,&out->caps,&out->bounding);
 }
 
 static bool check_unit(int bus,const struct production_unit*unit,
@@ -436,8 +442,8 @@ static bool check_unit(int bus,const struct production_unit*unit,
 	if(!read_status((pid_t)pid_value,&status))goto done;
 	if(!status_ids(status,"Uid",actual_uid)||!status_ids(status,"Gid",actual_gid))goto report;
 	actual_caps=0;
-	if(!status_hex(status,"CapEff",&actual_caps)||actual_caps!=want->caps||
-		!status_hex(status,"CapBnd",&actual_caps)||actual_caps!=want->caps)goto report;
+	if(!status_hex(status,"CapEff",&actual_caps)||actual_caps!=want->caps)goto report;
+	if(!status_hex(status,"CapBnd",&actual_caps)||actual_caps!=want->bounding)goto report;
 	if(!status_field(status,"NoNewPrivs",value,sizeof(value))||
 		atoi(value)!=(int)want->no_new_privs)goto report;
 	if(want->role&&(!status_field(status,"AuxRole",value,sizeof(value))||

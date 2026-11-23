@@ -303,8 +303,11 @@ int netd_method_SocketSnapshot(int bus,ipcbus_call*call,
 	if(ipcbus_view_get(msg->value,"processes").at&&
 	   !ipcbus_view_bool(ipcbus_view_get(msg->value,"processes"),&processes))
 		return netd_call_error(call,EINVAL,"sockets");
-	if(processes&&!netd_process_viewer(msg))return netd_call_error(call,EACCES,
-		"process data requires CAP_SYS_PTRACE");
+	if(processes){
+		struct ipcbus_call_subject subject;
+		if(!netd_process_viewer(msg)||ipcbus_call_subject_get(call,&subject)<0||!subject.role)
+			return netd_call_error(call,EACCES,"process data requires a system administrator");
+	}
 	args=cJSON_CreateObject();
 	if(!args)return netd_call_error(call,ENOMEM,"sockets");
 	cJSON_AddNumberToObject(args,"family",(double)family);

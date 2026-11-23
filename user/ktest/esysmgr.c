@@ -2348,6 +2348,35 @@ static void test_network_controller(const char*unit,const char*control){
 	ipcbus_result_release(bus,&res);
 }
 
+static void test_network_domain(void){
+	char caps[64],role[64];
+	pid_t netd=unit_pid("netd");
+	uint64_t ids=(1U<<6)|(1U<<7)|(1U<<8);
+	check(status_field(netd,"CapEff",caps,sizeof(caps))&&!(strtoull(caps,NULL,16)&ids)&&
+		status_field(netd,"CapBnd",caps,sizeof(caps))&&!(strtoull(caps,NULL,16)&ids),
+		"netd cannot change identity or acquire identity-changing capabilities");
+	int status;
+	pid_t child=fork();
+	if(!child){
+		if(setgroups(0,NULL)||setresgid(1000,1000,1000)||setresuid(1000,1000,1000)||
+		   !status_field(getpid(),"AuxRole",role,sizeof(role))||strcmp(role,"none"))_exit(3);
+		int client=ipcbus_create();
+		if(client<0)_exit(3);
+		ipcbus_result res={0};
+		int rc=ipcbus_call_method(client,"/kernel/network","Sockets",NULL,&res);
+		bool denied=(rc<0?errno:-res.status)==EACCES;
+		ipcbus_result_release(client,&res);
+		rc=ipcbus_call_method(client,"/system/network","SocketSnapshot",NULL,&res);
+		bool mediated=rc==0&&res.status>=0&&ipcbus_view_type(res.value)==IPCBUS_TYPE_MAP;
+		ipcbus_result_release(client,&res);
+		ipcbus_destroy(client);
+		_exit((denied?0:1)|(mediated?0:2));
+	}
+	bool ran=child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status);
+	check(ran&&!(WEXITSTATUS(status)&1),"ordinary network client cannot read the kernel socket inventory");
+	check(ran&&!(WEXITSTATUS(status)&2),"ordinary network client reads its socket inventory through netd");
+}
+
 static void test_service_accounts(void){
 	static const struct{
 		const char*unit;
@@ -2389,6 +2418,7 @@ static void test_service_accounts(void){
 	test_network_controller("dhcpd","/system/network/Dhcp/Control");
 	test_network_controller("dnsd","/system/network/Dns/Control");
 	test_network_controller("modemd","/system/network/Modem/Control");
+	test_network_domain();
 	check(field_is("dhcpd","status","running")&&field_is("dnsd","status","running"),
 		"the DHCP and DNS services are separate running units");
 	check(time_state_published(),
@@ -3041,6 +3071,9 @@ void test_esysmgr(void){
 	check((bus=ipcbus_create())>=0,"a bus to talk to the manager");
 	if(bus>=0)ipcbus_set_timeout(bus,TEST_WAIT_MS);
 	check(reaches("default","started",10000),"the system has started");
+	if(!field_is("netd","status","running"))(void)call("Start","netd");
+	check(unit_reaches("netd","running",10000),
+		"netd starts for the production credential checks");
 	check(ktest_service_creds()==0,
 		"production service credentials match their unit declarations");
 	test_roles();

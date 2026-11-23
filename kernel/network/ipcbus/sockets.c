@@ -81,12 +81,11 @@ int net_bus_sockets(ipcbus_kcall*call,void*priv){
 	if(ipcbus_view_get(request,"uid").at){
 		if(!net_bus_arg_int(request,"uid",0,UINT32_MAX,&request_uid))
 			return -EINVAL;
-		if((uid_t)request_uid!=caller&&!ipcbus_kcall_capable(call,NS_CAP_SYS_PTRACE))return -EACCES;
+		/* Only netd can call this member; it supplies the client's UID. */
 		peer=(uid_t)request_uid;
 	}
 	if(ipcbus_view_get(request,"processes").at&&
 	   !net_bus_arg_bool(request,"processes",&processes))return -EINVAL;
-	if(processes&&!ipcbus_kcall_capable(call,NS_CAP_SYS_PTRACE))return -EACCES;
 	(void)priv;
 	if(ipcbus_view_get(request,"family").at&&
 	   !net_bus_arg_int(request,"family",0,AF_INET6,&family))

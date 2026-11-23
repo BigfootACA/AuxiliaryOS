@@ -925,7 +925,7 @@ static int net_bus_init(void){
 		net_bus_events,0,0,0444,NULL,0));
 	NET_BUS_CREATE("Snapshot",ipcbus_kmethod_create_group(NET_BUS_PATH,"Snapshot",0,0,0555,
 		net_bus_snapshot_call,NULL,&net_bus_snapshot_method));
-	NET_BUS_CREATE("Sockets",ipcbus_kmethod_create_group(NET_BUS_PATH,"Sockets",0,0,0555,
+	NET_BUS_CREATE("Sockets",ipcbus_kmethod_create_service(NET_BUS_PATH,"Sockets","netd",
 		net_bus_sockets,NULL,&net_bus_sockets_method));
 	NET_BUS_CREATE("AcquireOwner",ipcbus_kmethod_create_group(NET_BUS_PATH,"AcquireOwner",0,
 		IPCBUS_GROUP_NETADMIN,0750,net_bus_acquire_call,NULL,&net_bus_acquire_method));

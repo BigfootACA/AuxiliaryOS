@@ -771,11 +771,6 @@ int netd_bus_init(netd*n){
 	};
 	cJSON*temp;
 	int r;
-	if(ipcbus_set_policy(n->bus,NETD_BUS_PATH,0,-1)<0)return errno;
-	if(ipcbus_set_policy(n->bus,NETD_BUS_PATH"/Dhcp",NETD_DHCP_UID,-1)<0||
-	   ipcbus_set_policy(n->bus,NETD_BUS_PATH"/Dns",NETD_DNS_UID,-1)<0||
-	   ipcbus_set_policy(n->bus,NETD_BUS_PATH"/Modem",NETD_MODEM_UID,-1)<0)
-		return errno;
 	if(ipcbus_set_mode(n->bus,0500)<0)return errno;
 	n->version_prop=ipcbus_create_property(n->bus,NETD_BUS_PATH,"Version",
 		IPCBUS_PROP_READONLY,NULL,NULL,NULL);

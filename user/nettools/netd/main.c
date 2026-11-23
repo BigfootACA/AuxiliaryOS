@@ -150,7 +150,7 @@ int netd_main(int argc,char**argv){
 	STAGE("epoch");
 	if((result=epoch(n->epoch,sizeof(n->epoch))))goto done;
 	STAGE("bus");
-	if((n->bus=ipcbus_create())<0){result=errno;goto done;}
+	if((n->bus=ipcbus_import_service())<0){result=errno;goto done;}
 	STAGE("config");
 	if((result=netd_config_load(n)))goto done;
 	STAGE("service state");
