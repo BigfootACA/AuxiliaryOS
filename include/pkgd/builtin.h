@@ -2,6 +2,7 @@
 #ifndef AUXILIARYOS_PKGD_BUILTIN_H
 #define AUXILIARYOS_PKGD_BUILTIN_H
 
+#include <initdata.h>
 #include <string.h>
 #include <sys/types.h>
 
@@ -18,16 +19,16 @@ struct pkgd_builtin {
 	unsigned int ngroups;
 };
 
-extern const struct pkgd_builtin __start_pkgd_apps[], __stop_pkgd_apps[];
-
 static inline const struct pkgd_builtin *pkgd_builtin_find(const char *id)
 {
 	if (!id)
 		return NULL;
-	for (const struct pkgd_builtin *app = __start_pkgd_apps;
-	     app < __stop_pkgd_apps; app++)
+	USER_INITDATA_FOREACH(USER_INITDATA_PKGD_APP, item) {
+		const struct pkgd_builtin *app = item->value;
+
 		if (!strcmp(id, app->id))
 			return app;
+	}
 	return NULL;
 }
 

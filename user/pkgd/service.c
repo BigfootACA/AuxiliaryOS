@@ -1077,6 +1077,11 @@ done:
 }
 
 static int record_find(pkgd_record*records,size_t count,const char*id,pkgd_record**out){
+	/* An older package index cannot shadow an ID now reserved by the image. */
+	if (pkgd_builtin_find(id)) {
+		errno = EROFS;
+		return -1;
+	}
 	for(size_t i=0;i<count;i++)if(!strcmp(records[i].manifest.id,id)){*out=records+i;return 0;}
 	errno=ENOENT;return -1;
 }
@@ -1095,7 +1100,8 @@ static int app_namespaces_reconcile(int bus){
 	}
 	for(size_t i=0;i<count;i++){
 		pkgd_record*record=records+i;
-		if(!record_app(record))continue;
+		if (!record_app(record) || pkgd_builtin_find(record->manifest.id))
+			continue;
 		if(record->registered){
 			if(app_namespace_create(bus,record->manifest.id,record->runtime,
 				record->runtime)<0)goto done;
@@ -2923,8 +2929,9 @@ done:
 static int32_t reply_records(ipcbus_call*call,const pkgd_record*records,size_t count,bool apps,uid_t uid){
 	ipcbus_writer writer;ipcbus_writer_init(&writer,NULL,0);ipcbus_write_array_begin(&writer);
 	if (apps) {
-		for (const struct pkgd_builtin *app = __start_pkgd_apps;
-		     app < __stop_pkgd_apps; app++) {
+		USER_INITDATA_FOREACH(USER_INITDATA_PKGD_APP, item) {
+			const struct pkgd_builtin *app = item->value;
+
 			ipcbus_write_map_begin(&writer);
 			ipcbus_write_key(&writer, "id");
 			ipcbus_write_string(&writer, app->id);
@@ -2935,6 +2942,8 @@ static int32_t reply_records(ipcbus_call*call,const pkgd_record*records,size_t c
 	}
 	for(size_t i=0;i<count;i++){
 		const pkgd_record*record=records+i;
+		if (pkgd_builtin_find(record->manifest.id))
+			continue;
 		if(uid&&record->owner!=uid)continue;
 		const pkgd_config*app=record_app(record);
 		if(apps&&(!app||!record->registered))continue;

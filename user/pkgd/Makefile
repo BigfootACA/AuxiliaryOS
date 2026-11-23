@@ -1,8 +1,7 @@
 pkgd-builtin-objs := $(patsubst $(TOPDIR)/%.c,$(O)/%.c.o,$(wildcard $(TOPDIR)/user/*/pkgd-registration.c))
-target-user-esysmgr += $(pkgd-builtin-objs)
 $(O)/user/esysmgr.elf: $(pkgd-builtin-objs)
 target-user-pkgd-base += $(pkgd-builtin-objs)
-$(O)/user/ktests/pkgd-selftest.o: $(pkgd-builtin-objs)
+$(O)/user/ktests/pkgd-selftest.o: $(patsubst $(O)/%,$(O)/user/ktests/obj/%,$(pkgd-builtin-objs))
 target-user-pkgd-base += $(O)/user/pkgd/manifest.c.o $(O)/user/pkgd/archive.c.o $(O)/user/pkgd/security.c.o $(O)/user/pkgd/snapshot.c.o $(O)/user/pkgd/system-image.c.o \
 	$(O)/user/gui/desktop-entry.c.o
 target-user-pkgd-core += $(target-user-pkgd-base) $(O)/user/pkgd/service.c.o
