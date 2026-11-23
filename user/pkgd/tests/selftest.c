@@ -1142,6 +1142,20 @@ static void direct_zipfs_tests(void){
 	snprintf(source,sizeof(source),"pkgzip://[%s]",fixture("hello-world.zip"));
 	check(mount(source,TEST_MOUNT,"pkgzip",MS_RDONLY|MS_NODEV|MS_NOSUID,NULL)==0,
 		"pkgzip mount accepts a canonical package");
+	{
+		struct stat dir_status,file_status;
+		char xml[64];
+		ssize_t length=-1;
+		int dirfd=open(TEST_MOUNT,O_RDONLY|O_DIRECTORY|O_CLOEXEC),filefd=-1;
+		bool directory=dirfd>=0&&fstat(dirfd,&dir_status)==0&&S_ISDIR(dir_status.st_mode);
+		check(directory,"pkgzip crossed mount root descriptor is a directory");
+		if(directory)filefd=openat(dirfd,"apps/main.xml",O_RDONLY|O_CLOEXEC);
+		if(filefd>=0&&fstat(filefd,&file_status)==0&&S_ISREG(file_status.st_mode))
+			length=read(filefd,xml,sizeof(xml));
+		check(filefd>=0&&length>0,"pkgzip reads main XML relative to its root descriptor");
+		if(filefd>=0)close(filefd);
+		if(dirfd>=0)close(dirfd);
+	}
 	check(!lstat(TEST_MOUNT "/assets/icon.svg",&st)&&S_ISREG(st.st_mode)&&
 		(st.st_mode&07777)==0444,
 		"pkgzip exposes regular package files read-only");
