@@ -633,9 +633,13 @@ $(O)/user/ktests/wifi-test.o:  $(O)/user/ktests/obj/user/wifi-test/main.c.o
 ktests-aggregates += $(O)/user/ktests/wifi-test.o
 
 $(O)/user/ktests/obj/user/settings/tests/selftest.c.o \
+$(O)/user/ktests/obj/user/settings/vibration.c.o \
 $(O)/user/ktests/obj/user/settings/services.c.o: default-cflags += -DSETTINGS_KERNEL_ROOT='"/system/settings-test"'
 $(O)/user/ktests/obj/user/settings/backend-posix.c.o: default-cflags += -DSETTINGS_SYSTEM_PATH='"/system/settings-test"'
 $(O)/user/ktests/settings-selftest.o:  $(O)/user/ktests/obj/user/settings/tests/selftest.c.o $(O)/user/ktests/obj/user/gui/tests/window-fake.c.o $(O)/user/ktests/obj/user/settings/model.c.o $(O)/user/ktests/obj/user/settings/storage.c.o $(O)/user/ktests/obj/user/settings/backend-posix.c.o $(O)/user/ktests/obj/user/settings/preferences.c.o $(O)/user/ktests/obj/user/settings/menu.c.o $(O)/user/ktests/obj/user/settings/live-information.c.o $(O)/user/ktests/obj/user/settings/datetime.c.o $(O)/user/ktests/obj/user/settings/backlight.c.o $(O)/user/ktests/obj/user/settings/services.c.o $(O)/user/ktests/obj/user/settings/bluetooth.c.o $(O)/user/ktests/obj/user/settings/ui.c.o
+$(O)/user/ktests/obj/user/settings/tests/selftest.c.o \
+$(O)/user/ktests/obj/user/settings/vibration.c.o: default-cflags += -DSETTINGS_VIBRATION_ROOT='"/system/settings-test/input"'
+$(O)/user/ktests/settings-selftest.o:  $(O)/user/ktests/obj/user/settings/tests/selftest.c.o $(O)/user/ktests/obj/user/gui/tests/window-fake.c.o $(O)/user/ktests/obj/user/settings/model.c.o $(O)/user/ktests/obj/user/settings/storage.c.o $(O)/user/ktests/obj/user/settings/backend-posix.c.o $(O)/user/ktests/obj/user/settings/preferences.c.o $(O)/user/ktests/obj/user/settings/menu.c.o $(O)/user/ktests/obj/user/settings/live-information.c.o $(O)/user/ktests/obj/user/settings/datetime.c.o $(O)/user/ktests/obj/user/settings/services.c.o $(O)/user/ktests/obj/user/settings/bluetooth.c.o $(O)/user/ktests/obj/user/settings/vibration.c.o $(O)/user/ktests/obj/user/settings/ui.c.o
 	@mkdir -p $(@D)
 	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)

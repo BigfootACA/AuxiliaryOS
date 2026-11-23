@@ -852,6 +852,57 @@ msgstr "遵循勿擾設定"
 msgid "No notification service is published over ipcbus."
 msgstr "未透過 ipcbus 發佈通知服務。"
 
+msgid "Vibration test"
+msgstr "震動測試"
+
+#: user/settings/ui.c
+msgid "Available"
+msgstr "可用"
+
+#: user/settings/ui.c
+msgid "Set vibration intensity"
+msgstr "設定震動強度"
+
+#: user/settings/ui.c
+msgid "Vibration"
+msgstr "震動"
+
+#: user/settings/ui.c
+msgid "Intensity"
+msgstr "強度"
+
+#: user/settings/ui.c
+msgid "Tests"
+msgstr "測試"
+
+#: user/settings/ui.c
+msgid "Single vibration"
+msgstr "單次震動"
+
+#: user/settings/ui.c
+msgid "A short pulse at the selected intensity."
+msgstr "以選定強度發出一次短震。"
+
+#: user/settings/ui.c
+msgid "Single test"
+msgstr "單次測試"
+
+#: user/settings/ui.c
+msgid "Pulse pattern"
+msgstr "脈衝圖樣"
+
+#: user/settings/ui.c
+msgid "Three pulses with a pause between them."
+msgstr "三次脈衝，每次之間留出間隔。"
+
+#: user/settings/ui.c
+msgid "Pattern test"
+msgstr "圖樣測試"
+
+#: user/settings/ui.c
+msgid "No input device publishes FF_RUMBLE over ipcbus."
+msgstr "沒有輸入裝置透過 ipcbus 發佈 FF_RUMBLE。"
+
 #~ msgid "8 to 63 characters"
 #~ msgstr "8 到 63 個字元"
 

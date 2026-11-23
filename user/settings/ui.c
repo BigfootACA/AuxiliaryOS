@@ -8,6 +8,7 @@
 #include"services.h"
 #include"bluetooth.h"
 #include"../notification/protocol.h"
+#include"vibration.h"
 #include<gui/lvgl-app-host.h>
 #include<gui/bus.h>
 #include<gui/lvgl-material.h>
@@ -50,6 +51,7 @@ typedef enum settings_view_id{
 	SETTINGS_VIEW_CUTOUT,
 	SETTINGS_VIEW_INPUT,
 	SETTINGS_VIEW_POINTER,
+	SETTINGS_VIEW_VIBRATION,
 	SETTINGS_VIEW_NETWORK,
 	SETTINGS_VIEW_BLUETOOTH,
 	SETTINGS_VIEW_SYSTEM,
@@ -107,6 +109,7 @@ typedef struct settings_ctx{
 	lv_obj_t*password_input;
 	lv_timer_t*clock_timer;
 	lv_timer_t*service_timer;
+	lv_timer_t*vibration_timer;
 	uint32_t window_id;
 	unsigned output;
 	size_t selected_policy;
@@ -233,6 +236,7 @@ static void settings_refresh_page(settings_view_id page){
 	case SETTINGS_VIEW_NOTIFICATION_CHANNEL:
 		settings_services_refresh_notifications();
 		break;
+	case SETTINGS_VIEW_VIBRATION:(void)settings_vibration_refresh();break;
 	default:break;
 	}
 }
@@ -895,6 +899,66 @@ static void settings_boot_rescan_clicked(lv_event_t*event){
 	settings_open(SETTINGS_VIEW_BOOT);
 }
 
+static void settings_choose_vibration_intensity(uintptr_t value){
+	settings_main.status[0]=0;
+	if(settings_vibration_set_intensity((unsigned)value)<0)
+		settings_status_error(_("Set vibration intensity"),errno);
+	settings_open(SETTINGS_VIEW_VIBRATION);
+}
+
+static void settings_vibration_update(lv_timer_t*timer);
+
+static void settings_vibration_timer_stop(void){
+	if(settings_main.vibration_timer)lv_timer_delete(settings_main.vibration_timer);
+	settings_main.vibration_timer=NULL;
+}
+
+static void settings_vibration_single_clicked(lv_event_t*event){
+	int result;
+	(void)event;
+	settings_main.status[0]=0;
+	if((result=settings_vibration_play_single())<0){
+		settings_status_error(_("Vibration"),errno);
+		settings_open(SETTINGS_VIEW_VIBRATION);
+	}
+}
+
+static void settings_vibration_pattern_clicked(lv_event_t*event){
+	int result,error;
+	(void)event;
+	settings_main.status[0]=0;
+	if((result=settings_vibration_play_pattern(settings_vibration_now_ms()))<0){
+		settings_status_error(_("Vibration"),errno);
+		settings_open(SETTINGS_VIEW_VIBRATION);
+	}else if(result>0&&!settings_main.vibration_timer){
+		errno=0;
+		settings_main.vibration_timer=lv_timer_create(settings_vibration_update,20,NULL);
+		if(!settings_main.vibration_timer){
+			error=errno?:ENOMEM;
+			settings_status_error(_("Vibration"),error);
+			errno=error;
+			settings_open(SETTINGS_VIEW_VIBRATION);
+		}
+	}
+}
+
+static void settings_vibration_update(lv_timer_t*timer){
+	int result,saved;
+	if(settings_main.page!=SETTINGS_VIEW_VIBRATION){
+		settings_vibration_timer_stop();
+		return;
+	}
+	result=settings_vibration_tick(settings_vibration_now_ms());
+	if(result<0){
+		saved=errno;
+		settings_vibration_timer_stop();
+		settings_status_error(_("Vibration"),saved);
+		settings_open(SETTINGS_VIEW_VIBRATION);
+		errno=saved;
+	}else if(!result)settings_vibration_timer_stop();
+	(void)timer;
+}
+
 static void settings_shift_time(lv_event_t*event){
 	settings_main.status[0]=0;
 	if(settings_datetime_shift((int64_t)(intptr_t)lv_event_get_user_data(event))<0)
@@ -1105,6 +1169,9 @@ static void settings_page_home(lv_obj_t*root){
 	(void)settings_link(list,LV_SYMBOL_KEYBOARD,_("Input devices"),NULL,SETTINGS_VIEW_INPUT);
 	snprintf(line,sizeof(line),"%u%%",(unsigned)settings_main.prefs.pointer_speed);
 	(void)settings_link(list,LV_SYMBOL_SETTINGS,_("Pointer"),line,SETTINGS_VIEW_POINTER);
+	(void)settings_link(list,LV_SYMBOL_PLAY,_("Vibration test"),
+		settings_vibration_available()?_("Available"):_("Unavailable"),
+		SETTINGS_VIEW_VIBRATION);
 	(void)settings_link(list,LV_SYMBOL_WIFI,_("Wi-Fi"),NULL,SETTINGS_VIEW_WIFI);
 	(void)settings_link(list,SETTINGS_ICON_GLOBE,_("Network"),NULL,SETTINGS_VIEW_NETWORK);
 	(void)settings_link(list,LV_SYMBOL_PLAY,_("Performance"),NULL,SETTINGS_VIEW_PERFORMANCE);
@@ -1468,6 +1535,42 @@ static void settings_page_information(lv_obj_t*root,const char*title,settings_me
 
 static void settings_page_input(lv_obj_t*root){
 	settings_page_information(root,_("Input devices"),settings_live_information_show_input);
+}
+
+static const char*settings_vibration_level(unsigned intensity){
+	if(intensity<=35U)return _("Low");
+	if(intensity<=75U)return _("Medium");
+	return _("High");
+}
+
+static void settings_page_vibration(lv_obj_t*root){
+	static const unsigned intensities[]={30,60,100};
+	const unsigned current=settings_vibration_intensity();
+	lv_obj_t*page=settings_page_begin(root,_("Vibration test"),SETTINGS_VIEW_HOME);
+	lv_obj_t*list=aux_m3_list(page);
+	if(!settings_vibration_available()){
+		int error=settings_vibration_error();
+		(void)settings_static_item(list,LV_SYMBOL_WARNING,_("Unavailable"),
+			error==ENODEV?_("No input device publishes FF_RUMBLE over ipcbus."):
+			strerror(error?:EIO));
+		return;
+	}
+	(void)settings_static_item(list,LV_SYMBOL_PLAY,_("Device"),
+		settings_vibration_device_name());
+	(void)aux_m3_section(page,_("Intensity"));
+	list=aux_m3_list(page);
+	settings_main.choose=settings_choose_vibration_intensity;
+	for(size_t index=0;index<sizeof(intensities)/sizeof(intensities[0]);index++)
+		(void)settings_choice(list,settings_vibration_level(intensities[index]),
+			intensities[index],current==intensities[index]);
+	(void)aux_m3_section(page,_("Tests"));
+	list=aux_m3_list(page);
+	(void)settings_action_item(list,LV_SYMBOL_PLAY,_("Single vibration"),
+		_("A short pulse at the selected intensity."),_("Single test"),
+		settings_vibration_single_clicked,NULL);
+	(void)settings_action_item(list,LV_SYMBOL_LOOP,_("Pulse pattern"),
+		_("Three pulses with a pause between them."),_("Pattern test"),
+		settings_vibration_pattern_clicked,NULL);
 }
 
 static void settings_page_network(lv_obj_t*root){
@@ -2092,6 +2195,7 @@ static void(*const settings_pages[SETTINGS_VIEW_COUNT])(lv_obj_t*root)={
 	[SETTINGS_VIEW_CUTOUT]=settings_page_cutout,
 	[SETTINGS_VIEW_INPUT]=settings_page_input,
 	[SETTINGS_VIEW_POINTER]=settings_page_pointer,
+	[SETTINGS_VIEW_VIBRATION]=settings_page_vibration,
 	[SETTINGS_VIEW_NETWORK]=settings_page_network,
 	[SETTINGS_VIEW_BLUETOOTH]=settings_page_bluetooth,
 	[SETTINGS_VIEW_SYSTEM]=settings_page_system,
@@ -2422,6 +2526,7 @@ int settings_ui_init(const settings_ui_config*config){
 		(void)settings_backlight_apply(NULL,settings_main.prefs.brightness);
 	if(gui_window_output_dpi(config->output,&settings_main.output_dpi)<0)settings_main.output_dpi=0;
 	settings_services_init();
+	settings_vibration_init();
 	return 0;
 }
 
@@ -2436,6 +2541,8 @@ void settings_ui_destroy(void){
 	settings_main.clock_timer=NULL;
 	if(settings_main.service_timer)lv_timer_delete(settings_main.service_timer);
 	settings_main.service_timer=NULL;
+	if(settings_main.vibration_timer)lv_timer_delete(settings_main.vibration_timer);
+	settings_main.vibration_timer=NULL;
 	if(settings_main.render_pending)(void)lv_async_call_cancel(settings_render_async,NULL);
 	settings_main.render_pending=false;
 	settings_password_clear();
@@ -2447,6 +2554,7 @@ void settings_ui_destroy(void){
 	settings_row_menu_destroy(&settings_main.menu);
 	settings_live_information_destroy(&settings_main.information);
 	settings_services_destroy();
+	settings_vibration_destroy();
 }
 
 const shell_prefs*settings_ui_prefs(void){
