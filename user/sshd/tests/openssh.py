@@ -15,6 +15,7 @@ import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 
 import paramiko
@@ -127,8 +128,8 @@ with (WORK / "root.cpio").open("wb") as archive:
 with socket.socket() as probe:
     probe.bind(("127.0.0.1", 0))
     port = probe.getsockname()[1]
-console = WORK / "console"
-console.unlink(missing_ok=True)
+console_dir = tempfile.mkdtemp(prefix="aux-sshd-")
+console = Path(console_dir) / "console"
 machine = [os.environ.get("QEMU", "qemu-system-aarch64"), "-machine", "virt,virtualization=off",
            "-accel", accel,
            "-cpu", default_guest_cpu(accel, REQUESTED_CPU), "-smp",
@@ -796,3 +797,4 @@ finally:
         qemu.kill()
         qemu.wait()
     qemu_log.close()
+    shutil.rmtree(console_dir, ignore_errors=True)
