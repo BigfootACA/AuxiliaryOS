@@ -26,6 +26,18 @@ static int noop(ipcbus_kcall*call,void*data){
 	return 0;
 }
 
+static void matching_role(perm_cred*cred,const ipcbus_perm*perm){
+	cred->role=perm->service[0]?AUX_ROLE_SERVICE:perm->system_only?AUX_ROLE_ADMIN:AUX_ROLE_NONE;
+	strlcpy(cred->unit,perm->service,sizeof(cred->unit));
+}
+
+static bool denied_method(const char*path,const char*name,perm_cred*cred){
+	ipcbus_method*found=NULL;
+	int r=ipcbus_call_lookup(path,name,cred,&found);
+	if(found)ipcbus_method_put(found);
+	return r==EACCES;
+}
+
 static void method_permissions(void){
 	ipcbus_entry*entries[128];
 	char path[IPCBUS_PATH_MAX]="/",name[IPCBUS_NAME_MAX]="";
@@ -55,6 +67,21 @@ static void method_permissions(void){
 			if(saved.acl||saved.device_acl||saved.publication||
 				saved.service[0]||saved.peer_bus)goto next;
 			user.bus=root.bus=saved.owner_bus?:1;
+			if(saved.system_only||saved.service[0]){
+				root.caps=NS_CAP_FULL;
+				root.role=AUX_ROLE_NONE;
+				root.unit[0]=0;
+				check(denied_method(path,name,&root),
+					"roleless root cannot call a system-only method");
+				if(saved.service[0]){
+					root.role=AUX_ROLE_SERVICE;
+					check(denied_method(path,name,&root),
+						"the service role alone cannot call a named service method");
+				}
+				root.caps=0;
+			}
+			matching_role(&user,&saved);
+			matching_role(&root,&saved);
 			uint32_t user_bits=saved.uid==user.uid?saved.mode>>6:
 				saved.gid==user.gid?saved.mode>>3:saved.mode;
 			allowed=ipcbus_perm_allows_locked(&saved,&user,PERM_EXEC);
@@ -65,10 +92,11 @@ static void method_permissions(void){
 			check(allowed==!!(root_bits&1),"the published execute bits control root without capabilities");
 			root.caps=NS_CAP_FULL;
 			check(ipcbus_perm_allows_locked(&saved,&root,PERM_EXEC),
-				"a declared executable method admits privileged root");
+				"a declared executable method admits privileged root with its required identity");
 			root.caps=0;
 			perm_cred member={.security=user.security,.uid=saved.uid==1001?1002:1001,
 				.gid=saved.gid,.bus=user.bus};
+			matching_role(&member,&saved);
 			allowed=ipcbus_perm_allows_locked(&saved,&member,PERM_EXEC);
 			check(allowed==!!(saved.mode&0010),"the published group execute bit controls group members");
 			ipcbus_method_put(method);
