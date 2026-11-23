@@ -45,6 +45,8 @@ bool perm_cred_lookup(pid_t pid,uint64_t start_ns,perm_cred*cred,task_ptrace_cre
 	if(t->mm&&t->state<TASK_ZOMBIE){
 		cred->uid=t->euid;cred->gid=t->egid;cred->caps=t->cap_effective;
 		security_subject_capture(t,&cred->security);
+		cred->role=t->aux_role;
+		memcpy(cred->unit,t->aux_role_unit,sizeof(cred->unit));
 		cred->ngroups=MIN(t->ngroups,(uint32_t)TASK_NGROUPS);
 		memcpy(cred->groups,t->groups,cred->ngroups*sizeof(cred->groups[0]));
 		if(ptrace){
