@@ -128,11 +128,9 @@ static int scan(rr_parser*parser,const uint8_t*data,size_t size,unsigned depth){
 					count>ISO_CONTINUATION_LIMIT||count>parser->super->block_size-offset)return EIO;
 				uint64_t location;
 
-				if (iso_block_offset(parser->super, block, &location))
-					return EIO;
-				if (offset > UINT64_MAX - location)
-					return EIO;
-				location += offset;
+				if(iso_block_offset(parser->super,block,&location))return EIO;
+				if(offset>UINT64_MAX-location)return EIO;
+				location+=offset;
 				for(unsigned i=0;i<depth;i++)if(parser->visited[i]==location)return ELOOP;
 				if(depth>=ISO_SUSP_DEPTH)return ELOOP;
 				if(parser->continuations>=RR_CONTINUATION_LIMIT||

@@ -17,8 +17,7 @@ static int iso_root_record(optical_super*super,const uint8_t*descriptor,uint64_t
 	uint64_t size=optical_le32(root->size);
 	if(block>=super->blocks||size<ISO_RECORD_MINIMUM||
 		size>(super->blocks-block)*super->block_size)return EIO;
-	if (iso_block_offset(super, block, offset))
-		return EIO;
+	if(iso_block_offset(super,block,offset))return EIO;
 	return 0;
 }
 
@@ -60,10 +59,12 @@ static int iso_probe(optical_super*super){
 	if((error=optical_read(super,primary,descriptor,ISO_SECTOR_SIZE)))goto out;
 	super->block_size=optical_le16(descriptor+ISO_VOLUME_BLOCK_SIZE);
 	super->blocks=optical_le32(descriptor+ISO_VOLUME_BLOCKS);
-	if (super->block_size < 512 || super->block_size > ISO_SECTOR_SIZE ||
-	    (super->block_size & (super->block_size - 1)) || !super->blocks ||
-	    super->blocks > UINT64_MAX / super->block_size ||
-	    super->blocks > super->bytes / super->block_size) {
+	if(
+		super->block_size<512||super->block_size>ISO_SECTOR_SIZE||
+		(super->block_size&(super->block_size-1))||!super->blocks||
+		super->blocks>UINT64_MAX/super->block_size||
+		super->blocks>super->bytes/super->block_size
+	){
 		error=EINVAL;
 		goto out;
 	}
