@@ -100,6 +100,9 @@ typedef struct binding_driver_config{
 	binding_entry_mode entry_mode;
 	uint32_t version;
 	bool enabled;
+	bool publish_supported_version;
+	uint32_t supported_version_length;
+	uint32_t supported_firmware_version;
 	binding_stop_policy stop_policy;
 	efi_handle stop_controller;
 	unsigned stop_after;

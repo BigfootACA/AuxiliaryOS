@@ -861,7 +861,7 @@ $(efi-image-parent-targets): $(O)/utils/efi-fixtures/%.elf: $(O)/utils/efi-fixtu
 		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
 
 $(O)/utils/efi-fixtures/binding-parent.c.o: $(TOPDIR)/utils/efi-fixtures/binding-parent.c $(TOPDIR)/utils/efi-fixtures/binding-parent.h \
-	$(TOPDIR)/utils/efi-fixtures/binding-contract.h
+	$(TOPDIR)/utils/efi-fixtures/binding-contract.h $(TOPDIR)/include/efi/protocols/driver_supported_efi_version.h
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
 
@@ -881,7 +881,7 @@ $(O)/utils/efi-fixtures/binding-auto.c.o: $(TOPDIR)/utils/efi-fixtures/binding-a
 	$(CC) $(efi-fixture-flags) -c $< -o $@
 
 $(O)/utils/efi-fixtures/binding-driver.c.o: $(TOPDIR)/utils/efi-fixtures/binding-driver.c $(TOPDIR)/utils/efi-fixtures/binding-concurrent.h \
-	$(TOPDIR)/utils/efi-fixtures/binding-contract.h
+	$(TOPDIR)/utils/efi-fixtures/binding-contract.h $(TOPDIR)/include/efi/protocols/driver_supported_efi_version.h
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -mno-outline-atomics -c $< -o $@
 

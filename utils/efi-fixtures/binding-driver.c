@@ -2,6 +2,7 @@
 
 #include"binding-concurrent.h"
 #include<efi/protocols/component_name2.h>
+#include<efi/protocols/driver_supported_efi_version.h>
 
 typedef struct binding_record{
 	efi_handle controller;
@@ -13,6 +14,7 @@ static efi_boot_services*boot;
 static binding_driver_config*config;
 static efi_driver_binding_protocol binding;
 static efi_component_name2_protocol component_name2;
+static efi_driver_supported_efi_version_protocol supported_version;
 static binding_record records[EFI_BINDING_CHILDREN];
 static binding_endpoint entry_root={.signature=EFI_BINDING_FIXTURE_SIGNATURE};
 static const efi_guid loaded_guid=EFI_LOADED_IMAGE_PROTOCOL_GUID;
@@ -23,6 +25,7 @@ static const efi_guid owner_guid=EFI_BINDING_OWNER_PROTOCOL_GUID;
 static const efi_guid device_guid=EFI_BINDING_DEVICE_PROTOCOL_GUID;
 static const efi_guid side_guid=EFI_BINDING_SIDE_PROTOCOL_GUID;
 static const efi_guid component_name2_guid=EFI_COMPONENT_NAME2_PROTOCOL_GUID;
+static const efi_guid supported_version_guid=EFI_DRIVER_SUPPORTED_EFI_VERSION_PROTOCOL_GUID;
 static const char8 component_languages[]="en-US";
 static const char16 component_driver_name[]=L"EFI Binding Fixture";
 static const char16 component_controller_name[]=L"Binding Controller";
@@ -291,6 +294,19 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 		.get_controller_name=get_controller_name,
 		.supported_languages=(char8*)component_languages,
 	};
+	efi_status status=EFI_SUCCESS;
+	if(config->publish_supported_version){
+		supported_version=(efi_driver_supported_efi_version_protocol){
+			.length=config->supported_version_length,
+			.firmware_version=config->supported_firmware_version,
+		};
+		efi_handle version_handle=image;
+		status=boot->install_proto_interface(
+			&version_handle,&supported_version_guid,efi_native_interface,&supported_version
+		);
+		if(status!=EFI_SUCCESS)return status;
+		if(version_handle!=image)return EFI_COMPROMISED_DATA;
+	}
 	binding=(efi_driver_binding_protocol){
 		.supported=supported,
 		.start=start,
@@ -299,7 +315,7 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 		.image=image,
 	};
 	efi_handle handle=NULL;
-	efi_status status=boot->install_multiple_proto_interfaces(
+	status=boot->install_multiple_proto_interfaces(
 		&handle,&binding_guid,&binding,&component_name2_guid,&component_name2,NULL
 	);
 	if(status!=EFI_SUCCESS)return status;

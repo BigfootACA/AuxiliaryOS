@@ -2,6 +2,7 @@
 
 #include"binding-parent.h"
 #include<efi/protocols/component_name2.h>
+#include<efi/protocols/driver_supported_efi_version.h>
 
 extern const uint8_t _binary_binding_driver_efi_start[],_binary_binding_driver_efi_end[];
 
@@ -17,6 +18,7 @@ static const efi_guid root_guid=EFI_BINDING_ROOT_PROTOCOL_GUID;
 static const efi_guid owner_guid=EFI_BINDING_OWNER_PROTOCOL_GUID;
 static const efi_guid device_guid=EFI_BINDING_DEVICE_PROTOCOL_GUID;
 static const efi_guid component_name2_guid=EFI_COMPONENT_NAME2_PROTOCOL_GUID;
+static const efi_guid supported_version_guid=EFI_DRIVER_SUPPORTED_EFI_VERSION_PROTOCOL_GUID;
 static const efi_guid rival_guid={0xAA308317,0x03B2,0x4C49,{0xAF,0x31,0x62,0x88,0x1A,0xB9,0xE0,0x32}};
 static const char16*phase=L"initialization";
 static const char16*failure=L"unexpected service status";
@@ -66,6 +68,47 @@ static bool handle_count(uintn_t*count){
 	return status_is(boot->free_pool(handles),EFI_SUCCESS);
 }
 
+static uint32_t expected_supported_version(binding_driver_id id){
+	switch(id){
+		case BINDING_LOW:return 0x00020009;
+		case BINDING_LEAF:return 0x0002000B;
+		default:return 0x0002000A;
+	}
+}
+
+static bool supported_version_test(binding_driver_config*driver){
+	efi_driver_supported_efi_version_protocol*protocol=NULL;
+	efi_status status=boot->handle_proto(driver->image,&supported_version_guid,(void**)&protocol);
+	phase=L"Driver Supported EFI Version is image-scoped data with a bounded length";
+	if(driver->id==BINDING_FAMILY_HIGH)return status_is(status,EFI_UNSUPPORTED);
+	if(!status_is(status,EFI_SUCCESS)||!protocol)return false;
+	if(driver->id==BINDING_PLATFORM){
+		if(!valid(protocol->length==sizeof(uint32_t),L"truncated version length differs"))return false;
+	}else{
+		if(!valid(protocol->length>=sizeof(*protocol),L"version data is shorter than its known fields"))return false;
+		if(!valid(
+			protocol->firmware_version==expected_supported_version(driver->id),
+			L"driver conformance version differs or was rejected by policy"
+		))return false;
+	}
+	void*wrong_handle=NULL;
+	return status_is(boot->handle_proto(driver->binding,&supported_version_guid,&wrong_handle),EFI_UNSUPPORTED);
+}
+
+static bool supported_version_removed(efi_handle image){
+	efi_handle*handles=NULL;
+	uintn_t count=0;
+	efi_status status=boot->locate_handle_buffer(
+		search_by_protocol,(efi_guid*)&supported_version_guid,NULL,&count,&handles
+	);
+	if(status==EFI_NOT_FOUND)return true;
+	if(status!=EFI_SUCCESS)return status_is(status,EFI_SUCCESS);
+	bool present=false;
+	for(uintn_t i=0;i<count;i++)if(handles[i]==image)present=true;
+	efi_status freed=boot->free_pool(handles);
+	return status_is(freed,EFI_SUCCESS)&&valid(!present,L"unloaded driver version remained discoverable");
+}
+
 static bool code_page_count(uint64_t*pages){
 	uintn_t map_size=0,key=0,desc_size=0;
 	uint32_t version=0;
@@ -96,15 +139,23 @@ static bool load_drivers(void){
 			.role=id==BINDING_LEAF?BINDING_DEVICE_DRIVER:BINDING_BUS_DRIVER,
 			.version=id==BINDING_HIGH?BINDING_VERSION_HIGH:BINDING_VERSION_LOW,
 			.enabled=id<=BINDING_LEAF,
+			.publish_supported_version=id!=BINDING_FAMILY_HIGH,
+			.supported_version_length=id==BINDING_PLATFORM?sizeof(uint32_t):sizeof(efi_driver_supported_efi_version_protocol),
+			.supported_firmware_version=expected_supported_version(id),
 		};
 		uintn_t size=(uintn_t)(_binary_binding_driver_efi_end-_binary_binding_driver_efi_start);
 		efi_status status=boot->load_image(false,parent_handle,NULL,(void*)_binary_binding_driver_efi_start,size,&driver->image);
 		if(!status_is(status,EFI_SUCCESS))return false;
 		efi_loaded_image_protocol*loaded=NULL;
 		if(!status_is(boot->handle_proto(driver->image,&loaded_guid,(void**)&loaded),EFI_SUCCESS)||!loaded)return false;
+		efi_driver_supported_efi_version_protocol*supported_version=NULL;
+		if(!status_is(
+			boot->handle_proto(driver->image,&supported_version_guid,(void**)&supported_version),EFI_UNSUPPORTED
+		))return false;
 		loaded->load_options=driver;
 		loaded->load_options_size=sizeof(*driver);
 		if(!status_is(boot->start_image(driver->image,NULL,NULL),EFI_SUCCESS))return false;
+		if(!supported_version_test(driver))return false;
 		efi_driver_binding_protocol*binding=NULL;
 		if(!status_is(boot->handle_proto(driver->binding,&binding_guid,(void**)&binding),EFI_SUCCESS))return false;
 		if(!valid(
@@ -363,6 +414,7 @@ static bool cleanup(void){
 	root_handle=rival_handle=NULL;
 	for(binding_driver_id id=BINDING_HIGH;id<BINDING_DRIVER_COUNT;id++){
 		if(!status_is(boot->unload_image(drivers[id].image),EFI_SUCCESS))return false;
+		if(!supported_version_removed(drivers[id].image))return false;
 		drivers[id].image=NULL;
 	}
 	return true;

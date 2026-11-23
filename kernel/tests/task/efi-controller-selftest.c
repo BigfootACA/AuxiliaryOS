@@ -8,6 +8,7 @@
 #include<kernel/core/log.h>
 #include<kernel/task/exec.h>
 #include<kernel/tests/selftest.h>
+#include<efi/protocols/driver_supported_efi_version.h>
 
 static unsigned passed,failed;
 
@@ -120,6 +121,33 @@ static void registry_tests(void){
 	check(
 		!efi_protocol_controller_handles(domain,controller,0,EFI_CONTROLLER_DRIVERS,handles,ARRAY_SIZE(handles),&count)&&
 		count==1&&handles[0]==drivers[0],"removed driver handles leave no stale management rows"
+	);
+done:
+	if(domain)efi_domain_destroy(domain),efi_domain_unref(domain);
+	if(foreign)efi_domain_destroy(foreign),efi_domain_unref(foreign);
+}
+
+static void supported_version_runtime_isolation(void){
+	efi_domain*domain=efi_domain_create(4,EFI_EXECUTION_EL0),*foreign=efi_domain_create(4,EFI_EXECUTION_EL0);
+	uintn_t handle=0,interface=0;
+	check(domain&&foreign,"create independent Supported EFI Version registries");
+	if(!domain||!foreign)goto done;
+	check(
+		!efi_protocol_install(domain,&handle,&gEfiDriverSupportedEfiVersionProtocolGuid,0,true),
+		"publish Supported EFI Version on one Runtime image handle"
+	);
+	check(
+		efi_protocol_first(domain,&gEfiDriverSupportedEfiVersionProtocolGuid,&interface)==EFI_SUCCESS,
+		"the declaring Runtime can locate its Supported EFI Version"
+	);
+	check(
+		efi_protocol_first(foreign,&gEfiDriverSupportedEfiVersionProtocolGuid,&interface)==EFI_NOT_FOUND,
+		"another Runtime cannot observe the Supported EFI Version"
+	);
+	efi_protocol_remove_handle(domain,handle);
+	check(
+		efi_protocol_first(domain,&gEfiDriverSupportedEfiVersionProtocolGuid,&interface)==EFI_NOT_FOUND,
+		"removing an image handle removes its Supported EFI Version"
 	);
 done:
 	if(domain)efi_domain_destroy(domain),efi_domain_unref(domain);
@@ -321,6 +349,7 @@ static int efi_controller_selftest(void){
 	parameter_bounds();
 	if(failed)goto done;
 	registry_tests();
+	supported_version_runtime_isolation();
 	binding_snapshot_tests();
 	file*f=NULL;
 	if(!file_open(NULL,&f,"/efi/binding-parent.efi",FILE_ROX)){
