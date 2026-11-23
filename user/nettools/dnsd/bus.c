@@ -324,11 +324,6 @@ static int parse_settings(dnsd*d,ipcbus_view settings,char*message,size_t size){
 	return 0;
 }
 
-static bool identity(dnsd*d,const ipcbus_message*msg){
-	(void)d;
-	return msg->uid==0;
-}
-
 static bool listener_link_known(ipcbus_view listeners,dnsd_link*links,
 	size_t count){
 	for(size_t i=0;i<ipcbus_view_count(listeners);i++){
@@ -607,7 +602,7 @@ static int32_t control_named(int bus,ipcbus_call*call,
 	const ipcbus_message*msg,void*data,const char*name){
 	dnsd*d=data;
 	(void)bus;
-	if(!identity(d,msg))return error(call,EACCES,"control identity mismatch");
+	if(!net_policy_caller(call))return error(call,EACCES,"network policy belongs to netd");
 	if(!strcmp(name,"Ping")){
 		cJSON*answer=cJSON_CreateObject();
 		int r;
@@ -743,7 +738,7 @@ int dnsd_main(int argc,char**argv){
 	strlcpy(d->state,"starting",sizeof(d->state));
 	(void)setrlimit(RLIMIT_CORE,&core);
 	(void)prctl(PR_SET_DUMPABLE,0UL,0UL,0UL,0UL);
-	if((d->bus=ipcbus_create())<0)goto done;
+	if((d->bus=ipcbus_import_service())<0)goto done;
 	if((result=create_objects(d)))goto done;
 	if((result=dnsd_hosts_load(d,"/etc/hosts")))goto done;
 	if((result=dnsd_listener_inherit(d)))goto done;

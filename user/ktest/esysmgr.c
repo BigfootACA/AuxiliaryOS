@@ -2316,6 +2316,7 @@ static void test_service_accounts(void){
 	check(count_pids("netd")==1,
 		"netd runs no children: the services are units of their own");
 	test_network_controller("dhcpd","/system/network/Dhcp/Control");
+	test_network_controller("dnsd","/system/network/Dns/Control");
 	check(field_is("dhcpd","status","running")&&field_is("dnsd","status","running"),
 		"the DHCP and DNS services are separate running units");
 	check(time_state_published(),

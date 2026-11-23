@@ -10,6 +10,9 @@ service:
   capabilities: [net_bind_service]
   startup-pipe: true
   console: log
+  security:
+    role: service
+  bus-own: [/system/network/Dns]
   bus-activate:
     - /system/network/Dns
   actions:
