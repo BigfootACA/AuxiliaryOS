@@ -108,13 +108,14 @@ extern bool cgroup_system_locked(cgroup*cg);
 extern void cgroup_init_perms(cgroup*cg,uid_t uid,gid_t gid);
 extern void cgroup_put(cgroup*cg);
 extern cgroup*cgroup_child_locked(cgroup*parent,const char*name);
-extern int cgroup_mkdir(cgroup*parent,const char*name,cgroup**out);
-extern int cgroup_rmdir(cgroup*cg);
+extern int cgroup_mkdir(cgroup*parent,const char*name,cgroup**out,
+	const perm_cred*cred);
+extern int cgroup_rmdir(cgroup*cg,const perm_cred*cred);
 // move the process pid, or only the thread with threads, into cg
-extern int cgroup_attach(cgroup*cg,pid_t pid,bool thread);
+extern int cgroup_attach(cgroup*cg,pid_t pid,bool thread,const perm_cred*cred);
 // SIGKILL to every task in cg and below
-extern int cgroup_kill(cgroup*cg);
-extern int cgroup_signal(cgroup*cg,int sig);
+extern int cgroup_kill(cgroup*cg,const perm_cred*cred);
+extern int cgroup_signal(cgroup*cg,int sig,const perm_cred*cred);
 /*
  * The ids of the processes, or every thread with threads, right in cg:
  * up to cap of them, *count saying how many there are.

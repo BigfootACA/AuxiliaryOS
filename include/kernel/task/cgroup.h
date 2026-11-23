@@ -20,6 +20,7 @@
 
 struct task;
 struct page;
+struct perm_cred;
 typedef struct cgroup cgroup;
 extern cgroup cgroup_root;
 
@@ -76,7 +77,8 @@ extern int cgroup_task_mems_allowed(struct task*t,nodemask_t*mask);
 extern int cgroup_task_cpus_allowed(struct task*t,cpumask_t*mask);
 extern int cgroup_cpuset_refresh(struct cgroup*cg);
 extern int cgroup_cpuset_set(
-	struct cgroup*cg,enum cgroup_cpuset_file kind,const char*buffer,size_t size
+	struct cgroup*cg,enum cgroup_cpuset_file kind,const char*buffer,size_t size,
+	const struct perm_cred*cred
 );
 extern int cgroup_cpuset_text(
 	struct cgroup*cg,enum cgroup_cpuset_file kind,char*buffer,size_t size

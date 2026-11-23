@@ -204,7 +204,8 @@ static int subtree_set(cgroup*cg,const char*buffer,size_t size){
 }
 
 int cgroup_cpuset_set(
-	cgroup*cg,enum cgroup_cpuset_file kind,const char*buffer,size_t size
+	cgroup*cg,enum cgroup_cpuset_file kind,const char*buffer,size_t size,
+	const perm_cred*cred
 ){
 	cpumask_t cpus;
 	nodemask_t mems;
@@ -213,6 +214,7 @@ int cgroup_cpuset_set(
 	if(!cg||!buffer||size>=sizeof(text))return EINVAL;
 	memcpy(text,buffer,size);
 	text[size]=0;
+	(void)cred;
 	if(kind==CGROUP_CPUSET_SUBTREE)return subtree_set(cg,text,size);
 	if(kind!=CGROUP_CPUSET_CPUS&&kind!=CGROUP_CPUSET_MEMS)return EINVAL;
 	if(whitespace(text,size)){

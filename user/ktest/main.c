@@ -4796,44 +4796,90 @@ static int receive_one_fd(int socket_fd){
 	return fd;
 }
 
-/* Probe the permissions of the description without changing the test group. */
-void test_cgroup_fd_access(const char *path)
-{
-	int pair[2], fd = -1, own, status = -1;
-	bool readable = false, denied = false;
-	pid_t child;
+enum cgroup_fd_probe{
+	CG_FD_WRITE,
+	CG_FD_MKDIR,
+	CG_FD_CHMOD,
+	CG_FD_CHOWN,
+	CG_FD_RMDIR,
+};
 
-	if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair)) {
-		check(false, "create cgroup descriptor transport");
-		return;
-	}
-	child = fork();
-	if (!child) {
-		close(pair[0]);
-		if (setgid(1000) || setuid(1000))
-			_exit(1);
-		fd = open(path, O_RDONLY | O_DIRECTORY);
-		_exit(fd < 0 || send_fd_message(pair[1], &fd, 1, 'c') != 1);
-	}
-	close(pair[1]);
-	if (child > 0) {
-		fd = receive_one_fd(pair[0]);
-		while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
-	}
-	close(pair[0]);
-	if (fd >= 0) {
-		readable = !faccessat(fd, "", R_OK, AT_EMPTY_PATH | AT_EACCESS);
-		denied = faccessat(fd, "", W_OK, AT_EMPTY_PATH | AT_EACCESS) < 0 &&
-			 errno == EACCES;
+static bool fd_denied(int result){
+	return result<0&&(errno==EACCES||errno==EPERM);
+}
+
+static int cgroup_fd_probe(int socket_fd,enum cgroup_fd_probe probe,
+	const char*name){
+	int fd=receive_one_fd(socket_fd);
+	int result;
+	if(fd<0)return 1;
+	switch(probe){
+	case CG_FD_WRITE:
+		result=(int)write(fd,"0",1);
+		break;
+	case CG_FD_MKDIR:
+		result=mkdirat(fd,name,0755);
+		break;
+	case CG_FD_CHMOD:
+		result=fchmod(fd,0700);
+		break;
+	case CG_FD_CHOWN:
+		result=fchown(fd,1000,1000);
+		break;
+	case CG_FD_RMDIR:
+		result=unlinkat(fd,name,AT_REMOVEDIR);
+		break;
+	default:
 		close(fd);
+		return 1;
 	}
-	check(status == 0 && readable && denied,
-	      "a received cgroup description retains the opener's access ceiling");
-	own = open(path, O_RDONLY | O_DIRECTORY);
-	check(own >= 0 && !faccessat(own, "", W_OK, AT_EMPTY_PATH | AT_EACCESS),
-	      "a fresh cgroup description uses its own opener");
-	if (own >= 0)
-		close(own);
+	close(fd);
+	return fd_denied(result)?0:1;
+}
+
+static bool cgroup_fd_transfer(const char*path,int flags,
+	enum cgroup_fd_probe probe,const char*name){
+	int pair[2],low_status=-1,high_status=-1;
+	pid_t low,high;
+	if(socketpair(AF_UNIX,SOCK_STREAM,0,pair))return false;
+	high=fork();
+	if(!high){
+		close(pair[1]);
+		_exit(cgroup_fd_probe(pair[0],probe,name));
+	}
+	low=fork();
+	if(!low){
+			int fd;
+		close(pair[0]);
+		if(setgid(1000)||setuid(1000))_exit(1);
+		fd=open(path,flags);
+		if(fd<0)_exit(1);
+		if(send_fd_message(pair[1],&fd,1,'c')!=1)_exit(1);
+		close(fd);
+		_exit(0);
+	}
+	close(pair[0]),close(pair[1]);
+	while(waitpid(low,&low_status,0)<0&&errno==EINTR){}
+	while(waitpid(high,&high_status,0)<0&&errno==EINTR){}
+	return WIFEXITED(low_status)&&WEXITSTATUS(low_status)==0&&
+		WIFEXITED(high_status)&&WEXITSTATUS(high_status)==0;
+}
+
+void test_cgroup_fd_access(const char*procs,const char*threads,
+	const char*parent,const char*rmdir_name,
+	const char*mkdir_name,const char*chmod_name,const char*chown_name){
+	check(cgroup_fd_transfer(procs,O_WRONLY,CG_FD_WRITE,NULL),
+		"an SCM_RIGHTS cgroup.procs write keeps the opener credential");
+	check(cgroup_fd_transfer(threads,O_WRONLY,CG_FD_WRITE,NULL),
+		"an SCM_RIGHTS cgroup.threads write keeps the opener credential");
+	check(cgroup_fd_transfer(parent,O_RDONLY|O_DIRECTORY,CG_FD_MKDIR,mkdir_name),
+		"an SCM_RIGHTS cgroup mkdir keeps the opener credential");
+	check(cgroup_fd_transfer(chmod_name,O_RDONLY|O_DIRECTORY,CG_FD_CHMOD,NULL),
+		"an SCM_RIGHTS cgroup chmod keeps the opener credential");
+	check(cgroup_fd_transfer(chown_name,O_RDONLY|O_DIRECTORY,CG_FD_CHOWN,NULL),
+		"an SCM_RIGHTS cgroup chown keeps the opener credential");
+	check(cgroup_fd_transfer(parent,O_RDONLY|O_DIRECTORY,CG_FD_RMDIR,rmdir_name),
+		"an SCM_RIGHTS cgroup rmdir keeps the opener credential");
 }
 
 static void test_memfd(void){

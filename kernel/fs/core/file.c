@@ -11,11 +11,30 @@
 #include"fs.h"
 #include <kernel/fs/file-lock.h>
 #include <kernel/fs/record-lock.h>
+#include <kernel/task/perm.h>
 
 static uint64_t next_file_ino=1;
 
 /* Implemented by the epoll core; removing a watch can drop file references. */
 extern void epoll_release_file(file*f);
+
+void file_capture_open_cred(file*fo){
+	if(!fo)return;
+	if(fo->open_cred)perm_cred_current(fo->open_cred);
+}
+
+void file_inherit_open_cred(file*fo,const file*parent){
+	if(!fo)return;
+	if(parent&&parent->open_cred&&fo->open_cred)
+		*fo->open_cred=*parent->open_cred;
+	else file_capture_open_cred(fo);
+}
+
+void file_get_open_cred(const file*fo,perm_cred*cred){
+	if(!cred)return;
+	if(fo&&fo->open_cred)*cred=*fo->open_cred;
+	else perm_cred_current(cred);
+}
 
 file*file_ref(file*f){
 	if(unlikely(!f))return f;
@@ -111,6 +130,7 @@ static int file_unref_internal(file*f,bool log_deferred){
 		mount=f->mount;
 		borrowed_fs=f->fs_borrowed;
 		f->parent=NULL,f->fs=NULL,f->alias_of=NULL;
+		free(f->open_cred),f->open_cred=NULL;
 		f->userdata=NULL,f->private=NULL,f->ops=NULL;
 		mm_mem_free(f);
 		iput(inode);
@@ -143,7 +163,9 @@ file*file_new(void){
 	memset(f,0,sizeof(file));
 	int error=security_blob_alloc(SECURITY_BLOB_FILE,&f->security);
 	if(!error)error=security_file_alloc(f);
+	if(!error&&!(f->open_cred=zalloc(sizeof(*f->open_cred))))error=ENOMEM;
 	if(error){security_file_free(f);security_blob_free(f->security);mm_mem_free(f);EPRET(error);}
+	file_capture_open_cred(f);
 	mutex_init(&f->pos_lock,"file-position");
 	mutex_init(&f->f_writeback_lock,"file-writeback");
 	f->f_ra.ra_pages=FILE_RA_MAX_PAGES;

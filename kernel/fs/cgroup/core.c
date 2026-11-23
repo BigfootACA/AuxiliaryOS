@@ -22,6 +22,15 @@ cgroup cgroup_root={
 wait_queue cgroup_events_wait=wait_queue_initiator("cgroup-events");
 static uint64_t cgroup_next_id=2;
 
+static void cgroup_cred(const perm_cred*source,perm_cred*dest){
+	if(source)*dest=*source;
+	else perm_cred_current(dest);
+}
+
+static bool cgroup_admin(const perm_cred*cred){
+	return perm_cred_capable(cred,NS_CAP_SYS_ADMIN);
+}
+
 static cgroup*of_locked(const task*t){
 	return t->cgroup?:&cgroup_root;
 }
@@ -277,20 +286,21 @@ out:
 	return match;
 }
 
-int cgroup_mkdir(cgroup*parent,const char*name,cgroup**out){
+int cgroup_mkdir(cgroup*parent,const char*name,cgroup**out,
+	const perm_cred*source){
 	size_t depth=0;
 	cgroup*cg;
 	perm_cred cred;
-	bool admin=ns_capable(NULL,NS_CAP_SYS_ADMIN);
-	perm_cred_current(&cred);
+	bool admin;
+	cgroup_cred(source,&cred);
+	admin=cgroup_admin(&cred);
 	*out=NULL;
 	if(!name[0]||strlen(name)>=FILE_NAME_MAX||strchr(name,'/'))return EINVAL;
 	// a path goes into lines, as /proc/PID/cgroup's, which a control character would break
 	for(const char*c=name;*c;c++)if((unsigned char)*c<0x20||*c==0x7f)return EINVAL;
 	if(!(cg=zalloc(sizeof(*cg))))return ENOMEM;
 	cg->children=list_queue_initiator;
-	task*caller=task_current();
-	cgroup_init_perms(cg,caller?caller->euid:0,caller?caller->egid:0);
+	cgroup_init_perms(cg,cred.uid,cred.gid);
 	strlcpy(cg->name,name,sizeof(cg->name));
 	spinlock_lock(&cgroup_lock);
 	cgroup_perm*dir=&parent->perms[CG_DIR];
@@ -332,12 +342,13 @@ int cgroup_mkdir(cgroup*parent,const char*name,cgroup**out){
 	return 0;
 }
 
-int cgroup_rmdir(cgroup*cg){
+int cgroup_rmdir(cgroup*cg,const perm_cred*source){
 	int r=0;
 	cgroup*parent=NULL;
 	perm_cred cred;
-	bool admin=ns_capable(NULL,NS_CAP_SYS_ADMIN);
-	perm_cred_current(&cred);
+	bool admin;
+	cgroup_cred(source,&cred);
+	admin=cgroup_admin(&cred);
 	if(cg==&cgroup_root)return EBUSY;
 	spinlock_lock(&cgroup_lock);
 	if(cg->removed)r=ENOENT;
@@ -447,16 +458,17 @@ static int may_attach_locked(cgroup*target,cgroup*source,const perm_cred*cred,bo
 	return perm_check(cred,common->uid,common->gid,common->mode,NULL,PERM_WRITE);
 }
 
-int cgroup_attach(cgroup*cg,pid_t pid,bool thread){
+int cgroup_attach(cgroup*cg,pid_t pid,bool thread,const perm_cred*source){
 	task**tasks,*cur=task_current();
 	perm_cred cred;
-	bool admin=ns_capable(NULL,NS_CAP_SYS_ADMIN);
+	bool admin;
 	cgroup**old;
 	bool population_changed,membership_changed,strays;
 	unsigned tries=0;
 	size_t n;
 	int r;
-	perm_cred_current(&cred);
+	cgroup_cred(source,&cred);
+	admin=cgroup_admin(&cred);
 	if(pid<=0)return ESRCH;
 	again:
 	old=NULL;
@@ -506,11 +518,14 @@ int cgroup_attach(cgroup*cg,pid_t pid,bool thread){
 	return r;
 }
 
-int cgroup_signal(cgroup*cg,int sig){
+int cgroup_signal(cgroup*cg,int sig,const perm_cred*source){
 	task**tasks;
 	task*current=task_current();
+	perm_cred cred;
 	size_t n;
 	int r;
+	cgroup_cred(source,&cred);
+	(void)cred;
 	if(sig<=0||sig>=NSIG)return EINVAL;
 	n=collect(0,false,cg,&tasks,&r);
 	for(size_t i=0;i<n&&!r;i++)
@@ -524,10 +539,13 @@ int cgroup_signal(cgroup*cg,int sig){
 	return r;
 }
 
-int cgroup_kill(cgroup*cg){
+int cgroup_kill(cgroup*cg,const perm_cred*source){
 	task**tasks;
+	perm_cred cred;
 	size_t n;
 	int r;
+	cgroup_cred(source,&cred);
+	(void)cred;
 	// told first: a child forked from here on, which the walk may miss, kills itself
 	spinlock_lock(&cgroup_lock);
 	cg->kills++;

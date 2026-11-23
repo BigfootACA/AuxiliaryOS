@@ -187,7 +187,7 @@ int file_chmod(file*fo,mode_t mode){
 #ifdef CONFIG_FULL_SELFTEST
 	filesystem_test_mutation_hook(fo);
 #endif
-	perm_cred_current(&cred);
+	file_get_open_cred(fo,&cred);
 	if(!(change=file_perm_change_begin(fo))){
 		r=ENOMEM;
 		goto out;
@@ -230,7 +230,7 @@ int file_chown(file*fo,uid_t uid,gid_t gid){
 #ifdef CONFIG_FULL_SELFTEST
 	filesystem_test_mutation_hook(fo);
 #endif
-	perm_cred_current(&cred);
+	file_get_open_cred(fo,&cred);
 	if(!(change=file_perm_change_begin(fo))){
 		r=ENOMEM;
 		goto out;
@@ -325,7 +325,7 @@ int file_set_acl(file*fo,int type,const void*data,size_t len){
 		goto out;
 	}
 	if(len&&(r=perm_acl_parse(data,len,&acl)))goto out;
-	perm_cred_current(&cred);
+	file_get_open_cred(fo,&cred);
 	if(!(change=file_perm_change_begin(fo))){
 		r=ENOMEM;
 		goto out;

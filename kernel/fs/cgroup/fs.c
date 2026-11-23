@@ -100,9 +100,12 @@ static int cg_get_perm(file*fo,file_perm*perm){
 
 static int cg_set_perm(file*fo,unsigned what,const file_perm*perm){
 	cg_handle*handle=handle_of(fo);
-	bool admin=ns_capable(NULL,NS_CAP_SYS_ADMIN);
+	perm_cred cred;
+	bool admin;
 	if(!handle||!perm)return EINVAL;
 	if(what&FILE_PERM_ACL)return ENOTSUP;
+	file_get_open_cred(fo,&cred);
+	admin=perm_cred_capable(&cred,NS_CAP_SYS_ADMIN);
 	spinlock_lock(&cgroup_lock);
 	cgroup_perm*value=&handle->cg->perms[handle->kind];
 	if(!admin&&!value->uid&&cgroup_system_locked(handle->cg)){
@@ -187,6 +190,7 @@ static int cg_open(file*parent,file**out,const char*name,file_flag flag){
 		file_unref(fo);
 		return r;
 	}
+	file_inherit_open_cred(fo,parent);
 	*out=fo;
 	return 0;
 }
@@ -201,9 +205,11 @@ static int cg_create(file*parent,file**out,const char*name,file_flag flag,mode_t
 	// only groups are made here, never files
 	if(!has_bit(flag,FILE_DIR))return EPERM;
 	if(kind_of(name)>=0)return EEXIST;
-	if((r=cgroup_mkdir(p->cg,name,&cg)))return r;
+	perm_cred cred;
+	file_get_open_cred(parent,&cred);
+	if((r=cgroup_mkdir(p->cg,name,&cg,&cred)))return r;
 	if(!(fo=file_new_child(parent,name,FILE_FOLDER))){
-		(void)cgroup_rmdir(cg);
+		(void)cgroup_rmdir(cg,&cred);
 		cgroup_put(cg);
 		return ENOMEM;
 	}
@@ -211,6 +217,7 @@ static int cg_create(file*parent,file**out,const char*name,file_flag flag,mode_t
 		file_unref(fo);
 		return r;
 	}
+	file_inherit_open_cred(fo,parent);
 	*out=fo;
 	return 0;
 }
@@ -219,7 +226,9 @@ static int cg_remove(file*fo){
 	cg_handle*h=handle_of(fo);
 	if(!h)return EBADF;
 	if(h->kind!=CG_DIR)return EPERM;
-	return cgroup_rmdir(h->cg);
+	perm_cred cred;
+	file_get_open_cred(fo,&cred);
+	return cgroup_rmdir(h->cg,&cred);
 }
 
 static int cg_close(file*fo){
@@ -380,8 +389,10 @@ static int cg_write(
 	int r;
 	(void)pos;
 	enum cgroup_cpuset_file which;
+	perm_cred cred;
 	*writes=0;
 	if(!h)return EBADF;
+	file_get_open_cred(fo,&cred);
 	switch(h->kind){
 		case CG_PROCS:
 		case CG_THREADS:
@@ -390,26 +401,26 @@ static int cg_write(
 			if(value<0||value>INT32_MAX)return EINVAL;
 			// 0 is the writer itself: its process, or to cgroup.threads the thread that writes
 			if(!value&&task_current())value=h->kind==CG_THREADS?task_current()->pid:task_current()->tgid;
-			r=cgroup_attach(h->cg,(pid_t)value,h->kind==CG_THREADS);
+			r=cgroup_attach(h->cg,(pid_t)value,h->kind==CG_THREADS,&cred);
 			break;
 		case CG_KILL:
 			if((r=parse_number(buff,to_write,&value)))return r;
 			// as on Linux, the root has none: everything but init is too much to ask for in one write
-			r=value==1&&h->cg!=&cgroup_root?cgroup_kill(h->cg):EINVAL;
+			r=value==1&&h->cg!=&cgroup_root?cgroup_kill(h->cg,&cred):EINVAL;
 			break;
 		case CG_SIGNAL:
 			if((r=parse_number(buff,to_write,&value)))return r;
-			r=h->cg!=&cgroup_root&&value>0&&value<NSIG?cgroup_signal(h->cg,value):EINVAL;
+			r=h->cg!=&cgroup_root&&value>0&&value<NSIG?cgroup_signal(h->cg,value,&cred):EINVAL;
 			break;
 		case CG_SUBTREE:
-			r=cgroup_cpuset_set(h->cg,CGROUP_CPUSET_SUBTREE,buff,to_write);
+			r=cgroup_cpuset_set(h->cg,CGROUP_CPUSET_SUBTREE,buff,to_write,&cred);
 			break;
 		case CG_CPUSET_CPUS:
 		case CG_CPUSET_CPUS_EFFECTIVE:
 		case CG_CPUSET_MEMS:
 		case CG_CPUSET_MEMS_EFFECTIVE:
 			if((r=cpuset_kind(h->kind,&which))==0)
-				r=cgroup_cpuset_set(h->cg,which,buff,to_write);
+				r=cgroup_cpuset_set(h->cg,which,buff,to_write,&cred);
 			break;
 		case CG_MEMORY_MAX:
 			r=cgroup_memory_set_max(h->cg,buff,to_write);

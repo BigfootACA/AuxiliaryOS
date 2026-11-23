@@ -102,7 +102,7 @@ static int cgroup_create(ipcbus_kcall*call,void*priv){
 		return -r;
 	if(!name||!name[0])return EINVAL;
 	if(!(parent_cg=cgroup_lookup(parent?:"/")))return ENOENT;
-	r=cgroup_mkdir(parent_cg,name,&cg);
+	r=cgroup_mkdir(parent_cg,name,&cg,NULL);
 	cgroup_put(parent_cg);
 	if(r)return r;
 	r=cgroup_path(cg,path,sizeof(path));
@@ -128,7 +128,7 @@ static int cgroup_join(ipcbus_kcall*call,void*priv){
 	if(!pid&&t)pid=t->tgid;
 	if(pid<=0)return EINVAL;
 	if(!(cg=cgroup_lookup(path)))return ENOENT;
-	r=cgroup_attach(cg,(pid_t)pid,false);
+	r=cgroup_attach(cg,(pid_t)pid,false,NULL);
 	cgroup_put(cg);
 	return r;
 }
@@ -146,7 +146,7 @@ static int cgroup_signal_call(ipcbus_kcall*call,void*priv){
 	if(!ipcbus_view_int(ipcbus_view_get(request,"signal"),&signal)||
 	   signal<1||signal>=NSIG)return EINVAL;
 	if(!(cg=cgroup_lookup(path)))return ENOENT;
-	r=cgroup_signal(cg,(int)signal);
+	r=cgroup_signal(cg,(int)signal,NULL);
 	cgroup_put(cg);
 	return r;
 }
@@ -194,7 +194,7 @@ static int cgroup_remove(ipcbus_kcall*call,void*priv){
 	if (r)
 		return -r;
 	if(!(cg=cgroup_lookup(path)))return ENOENT;
-	r=cgroup_rmdir(cg);
+	r=cgroup_rmdir(cg,NULL);
 	cgroup_put(cg);
 	return r;
 }

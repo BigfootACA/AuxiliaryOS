@@ -576,6 +576,7 @@ int file_open_mode(
 	if(fo->ops)fo->positional_io=fo->ops->positional_io;
 	else fo->positional_io=fo->type==FILE_NORMAL;
 	if((r=file_attach_inode(fo))){file_unref(fo);return r;}
+	file_capture_open_cred(fo);
 	*out=fo;
 	return 0;
 }

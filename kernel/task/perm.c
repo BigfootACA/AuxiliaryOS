@@ -47,6 +47,10 @@ void perm_cred_current(perm_cred*cred){
 	perm_cred_task(cred,t);
 }
 
+bool perm_cred_capable(const perm_cred*cred,uint32_t cap){
+	return cred&&cap<=NS_CAP_LAST&&(cred->caps&(1ULL<<cap))!=0;
+}
+
 bool perm_cred_in_group(const perm_cred*cred,uint32_t gid){
 	if(cred->gid==gid)return true;
 	for(uint32_t i=0;i<cred->ngroups;i++)if(cred->groups[i]==gid)return true;

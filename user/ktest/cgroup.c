@@ -30,7 +30,9 @@
 extern void ktest_check(bool ok,const char*what);
 extern int ktest_failed_count(void);
 extern char**environ;
-extern void test_cgroup_fd_access(const char *path);
+extern void test_cgroup_fd_access(const char*procs,const char*threads,
+	const char*parent,const char*rmdir_name,const char*mkdir_name,
+	const char*chmod_name,const char*chown_name);
 #define check ktest_check
 
 #define CG "/sys/fs/cgroup"
@@ -1265,6 +1267,8 @@ static void test_memory(void){
 
 void test_cgroup(void){
 	char buf[512];
+	char fd_procs[256],fd_threads[256],fd_parent[256];
+	char fd_rmdir[256],fd_mkdir[256],fd_chmod[256],fd_chown[256];
 	struct pollfd p;
 	int fds[2],status,events;
 	pid_t child,stray;
@@ -1278,7 +1282,26 @@ void test_cgroup(void){
 		"cgroup2 is mounted");
 	rmdir(GROUP);
 	check(mkdir(GROUP,0755)==0&&read_file(GROUP "/cgroup.procs",buf,sizeof(buf))==0,"a new group is empty");
-	test_cgroup_fd_access(GROUP);
+	check(chmod(GROUP,0777)==0,"prepare a writable cgroup directory for descriptor transfer");
+	snprintf(fd_procs,sizeof(fd_procs),"%s/cgroup.procs",GROUP);
+	snprintf(fd_threads,sizeof(fd_threads),"%s/cgroup.threads",GROUP);
+	snprintf(fd_parent,sizeof(fd_parent),"%s",GROUP);
+	snprintf(fd_rmdir,sizeof(fd_rmdir),"%s/fd-transfer-rmdir",GROUP);
+	snprintf(fd_mkdir,sizeof(fd_mkdir),"%s/fd-transfer-mkdir",GROUP);
+	snprintf(fd_chmod,sizeof(fd_chmod),"%s/fd-transfer-chmod",GROUP);
+	snprintf(fd_chown,sizeof(fd_chown),"%s/fd-transfer-chown",GROUP);
+	rmdir(fd_rmdir),rmdir(fd_mkdir),rmdir(fd_chmod),rmdir(fd_chown);
+	check(mkdir(fd_rmdir,0755)==0&&mkdir(fd_chmod,0755)==0&&
+		mkdir(fd_chown,0755)==0,"prepare cgroup descriptor transfer targets");
+	check(chmod(fd_procs,0666)==0&&chmod(fd_threads,0666)==0,
+		"prepare writable cgroup descriptor transfer targets");
+	test_cgroup_fd_access(fd_procs,fd_threads,fd_parent,"fd-transfer-rmdir",
+		"fd-transfer-mkdir",fd_chmod,fd_chown);
+	check(chmod(fd_procs,0644)==0&&chmod(fd_threads,0644)==0,
+		"restore cgroup descriptor transfer modes");
+	check(rmdir(fd_rmdir)==0&&rmdir(fd_mkdir)==0&&rmdir(fd_chmod)==0&&
+		rmdir(fd_chown)==0,"remove cgroup descriptor transfer targets");
+	check(chmod(GROUP,0755)==0,"restore cgroup directory mode");
 	child=fork();
 	if(!child)_exit(root_without_caps());
 	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&

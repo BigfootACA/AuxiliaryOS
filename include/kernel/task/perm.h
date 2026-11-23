@@ -63,6 +63,7 @@ typedef struct perm_cred{
 // kernel/task/perm.c: the current task's, root's for no task
 extern void perm_cred_current(perm_cred*cred);
 extern void perm_cred_task(perm_cred*cred,const task*t);
+extern bool perm_cred_capable(const perm_cred*cred,uint32_t cap);
 /* A live task with the same start identity, copied under the scheduler lock. */
 extern bool perm_cred_lookup(pid_t pid,uint64_t start_ns,perm_cred*cred,task_ptrace_creds*ptrace);
 extern bool perm_cred_in_group(const perm_cred*cred,uint32_t gid);
