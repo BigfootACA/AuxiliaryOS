@@ -93,6 +93,8 @@ static int peer(void *data, const struct vmmgr_caller *caller)
 
 		if (worker->lease != caller->process)
 			continue;
+		if (server->test_force_owner_live)
+			return 0;
 		int status = ipcbus_death_status(worker->link);
 
 		if (!status && pause_initial) {
