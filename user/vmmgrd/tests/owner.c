@@ -8,6 +8,7 @@
 #include <string.h>
 #include <time.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <unistd.h>
 
 enum fault { NONE, NEGATIVE, HELD };
@@ -21,7 +22,11 @@ static int response;
 static uint64_t created;
 static bool pause_initial, pending_observed;
 static unsigned int lookup_outcome;
-static ipcbus_call *delayed;
+#define MAX_DELAYED_LOOKUPS 8
+static ipcbus_call *delayed[MAX_DELAYED_LOOKUPS];
+static unsigned int delayed_count;
+static bool fd_release_fault;
+static unsigned int release_failures;
 
 static void check(bool ok, const char *name)
 {
@@ -60,7 +65,12 @@ static int method(int bus, ipcbus_call *call, const ipcbus_message *msg,
 	(void)call;
 	(void)msg;
 	if (data && injected == HELD) {
-		delayed = ipcbus_defer(call);
+		if (delayed_count >= ARRAY_SIZE(delayed))
+			return -ENOMEM;
+		delayed[delayed_count] = ipcbus_defer(call);
+		if (!delayed[delayed_count])
+			return -errno;
+		delayed_count++;
 		return 0;
 	}
 	return data && injected == NEGATIVE ? -EIO : 0;
@@ -119,6 +129,10 @@ static int release(void *data, const struct vmmgr_vm *vm)
 	struct vmmgr_server *server = data;
 
 	released++;
+	if (fd_release_fault) {
+		release_failures++;
+		return EIO;
+	}
 	for (unsigned int i = 0; i < VMMGR_MAX_VMS; i++) {
 		struct vmmgr_worker *worker = &server->workers[i];
 
@@ -145,7 +159,7 @@ static void answered(int bus, int handle, const ipcbus_message *msg, void *data)
 
 static void answer_lookup(int bus)
 {
-	if (!delayed)
+	if (!delayed_count)
 		return;
 	for (unsigned int i = 0; i < VMMGR_MAX_VMS; i++) {
 		struct vmmgr_vm *vm = &manager.manager.vms[i];
@@ -171,10 +185,14 @@ static void answer_lookup(int bus)
 		vmmgr_int(entry, "bus", ipcbus_bus_id(bus));
 		ipcbus_value_append(value, entry);
 	}
-	ipcbus_reply(delayed, lookup_outcome == 1 || lookup_outcome == 3 ? -EIO : 0,
-		     value);
+	for (unsigned int i = 0; i < delayed_count; i++) {
+		ipcbus_reply(delayed[i],
+			     lookup_outcome == 1 || lookup_outcome == 3 ? -EIO : 0,
+			     value);
+		delayed[i] = NULL;
+	}
 	ipcbus_value_free(value);
-	delayed = NULL;
+	delayed_count = 0;
 	injected = NONE;
 }
 
@@ -193,6 +211,58 @@ static int invoke(int bus, const char *target, const char *name,
 		answer_lookup(bus);
 	}
 	return replied ? response : -ETIMEDOUT;
+}
+
+struct deferred_answer {
+	bool done;
+	int status;
+	uint64_t instance;
+};
+
+static void deferred_answered(int bus, int handle, const ipcbus_message *msg,
+			      void *data)
+{
+	struct deferred_answer *answer = data;
+	int64_t instance = 0;
+
+	(void)bus;
+	(void)handle;
+	answer->status = msg->error ? -msg->error : msg->status;
+	ipcbus_view_int(ipcbus_view_get(msg->value, "instance"), &instance);
+	answer->instance = instance;
+	answer->done = true;
+}
+
+/* Leave exactly one descriptor below the current soft limit. */
+static int constrain_fd_table(struct rlimit *saved)
+{
+	struct rlimit tight;
+	int first;
+
+	if (getrlimit(RLIMIT_NOFILE, saved) < 0)
+		return -1;
+	first = fcntl(manager.bus, F_DUPFD_CLOEXEC, 3);
+	if (first < 0 || (rlim_t)first >= saved->rlim_max) {
+		if (first >= 0)
+			close(first);
+		errno = EMFILE;
+		return -1;
+	}
+	close(first);
+	tight = *saved;
+	tight.rlim_cur = (rlim_t)first + 1;
+	if (setrlimit(RLIMIT_NOFILE, &tight) < 0)
+		return -1;
+	int held = fcntl(manager.bus, F_DUPFD_CLOEXEC, 3);
+
+	if (held < 0) {
+		int error = errno;
+
+		(void)setrlimit(RLIMIT_NOFILE, saved);
+		errno = error;
+		return -1;
+	}
+	return held;
 }
 
 static ipcbus_value *create_args(int image)
@@ -429,6 +499,144 @@ out:
 	check(!vmmgr_server_close(&manager), "close fault-injection manager");
 }
 
+static void deferred_create_fd_test(int bus)
+{
+	struct vmmgr_hooks hooks = {
+		.contained = true, .peer_live = peer,
+		.prepare = prepare, .release = release, .data = &manager,
+	};
+	struct rlimit saved;
+	char service[128];
+	int image = -1, held = -1;
+	bool limited = false;
+	unsigned int prepared_before = prepared;
+	unsigned int released_before = released;
+	struct deferred_answer first = { 0 }, second = { 0 };
+	ipcbus_value *first_args, *second_args;
+	uint64_t end;
+
+	snprintf(service, sizeof(service), "/test/vmmgrd-deferred/%d", getpid());
+	check(!vmmgr_server_open(&manager, service, &hooks),
+	      "publish manager for deferred Create FD test");
+	if (manager.bus < 0)
+		return;
+	manager.runtime = true;
+	manager.platform.generation = 1;
+	manager.platform.max_vcpus = 1;
+	manager.platform.max_memory_size = 2 * VMMGR_MIB;
+	fd_release_fault = false;
+	release_failures = 0;
+	image = memfd_create("deferred-image", MFD_CLOEXEC);
+	check(image >= 0 && write(image, &(uint32_t){ 0 }, sizeof(uint32_t)) ==
+		      sizeof(uint32_t),
+	      "prepare deferred Create image descriptor");
+	if (image < 0)
+		goto out;
+	injected = HELD;
+	delayed_count = 0;
+	first_args = create_args(image);
+	second_args = create_args(image);
+	vmmgr_string(first_args, "request", "deferred-fd-1");
+	vmmgr_string(second_args, "request", "deferred-fd-2");
+	int first_call = ipcbus_call_method_async(bus, service, "Create",
+						 first_args, 3000, deferred_answered,
+						 &first);
+	int second_call = ipcbus_call_method_async(bus, service, "Create",
+						  second_args, 3000, deferred_answered,
+						  &second);
+	ipcbus_value_free(first_args);
+	ipcbus_value_free(second_args);
+	end = millis() + 2500;
+	while (first_call >= 0 && second_call >= 0 && delayed_count < 2 &&
+		       millis() < end) {
+		ipcbus_poll(bus, 0);
+		ipcbus_poll(manager.bus, 0);
+		vmmgr_runtime_sweep(&manager);
+	}
+	check(first_call >= 0 && second_call >= 0 && delayed_count == 2,
+	      "queue several Creates behind one owner lookup");
+	manager.test_force_owner_live = true;
+	held = constrain_fd_table(&saved);
+	limited = held >= 0;
+	check(held >= 0, "constrain manager FD capacity after deferred admission");
+	fd_release_fault = true;
+	vmmgr_runtime_sweep(&manager);
+	end = millis() + 3000;
+	while ((!first.done || !second.done) && millis() < end) {
+		ipcbus_poll(bus, 0);
+		ipcbus_poll(manager.bus, 0);
+		vmmgr_runtime_sweep(&manager);
+	}
+	if (held >= 0)
+		close(held);
+	if (limited)
+		(void)setrlimit(RLIMIT_NOFILE, &saved);
+	held = -1;
+	fd_release_fault = false;
+	manager.test_force_owner_live = true;
+	unsigned int quarantined = 0, pending_leases = 0;
+	for (unsigned int i = 0; i < VMMGR_MAX_VMS; i++) {
+		quarantined += manager.manager.vms[i].state == VMMGR_QUARANTINED;
+		pending_leases += !!manager.workers[i].lease &&
+			!manager.workers[i].instance;
+	}
+	struct vmmgr_totals totals;
+	vmmgr_totals(&manager.manager, NULL, &totals);
+	check(first.done && second.done && first.status == -EAGAIN &&
+		      second.status == -EAGAIN && !quarantined && !release_failures &&
+		      pending_leases == 2 && !totals.vms &&
+		      prepared == prepared_before && released == released_before,
+	      "deferred Creates fail closed with EAGAIN before resource preparation");
+	if (first.done && first.status == -EAGAIN) {
+		ipcbus_value *retry = create_args(image);
+
+		vmmgr_string(retry, "request", "deferred-fd-1");
+		int result = invoke(bus, service, "Create", retry);
+		uint64_t instance = created;
+
+		check(result == 0 && instance,
+		      "first deferred Create recovers after FD capacity returns");
+		if (instance)
+			(void)vmmgr_destroy(&manager.manager, 0, manager.manager.epoch,
+					    instance);
+		ipcbus_value_free(retry);
+	}
+	if (second.done && second.status == -EAGAIN) {
+		ipcbus_value *retry = create_args(image);
+
+		vmmgr_string(retry, "request", "deferred-fd-2");
+		int result = invoke(bus, service, "Create", retry);
+		uint64_t instance = created;
+
+		check(result == 0 && instance,
+		      "second deferred Create recovers after FD capacity returns");
+		if (instance)
+			(void)vmmgr_destroy(&manager.manager, 0, manager.manager.epoch,
+				    instance);
+		ipcbus_value_free(retry);
+	}
+	/* A red implementation may have left a quarantined VM behind. */
+	fd_release_fault = false;
+	for (unsigned int i = 0; i < VMMGR_MAX_VMS; i++)
+		if (manager.manager.vms[i].state == VMMGR_QUARANTINED)
+			(void)vmmgr_destroy(&manager.manager, 0, manager.manager.epoch,
+					manager.manager.vms[i].instance);
+	if (image >= 0)
+		close(image);
+out:
+	if (held >= 0)
+		close(held);
+	if (limited)
+		(void)setrlimit(RLIMIT_NOFILE, &saved);
+	fd_release_fault = false;
+	manager.test_force_owner_live = false;
+	for (unsigned int i = 0; i < delayed_count; i++)
+		delayed[i] = NULL;
+	delayed_count = 0;
+	injected = NONE;
+	check(!vmmgr_server_close(&manager), "close deferred Create FD manager");
+}
+
 int main(void)
 {
 	int bus = ipcbus_create();
@@ -444,6 +652,7 @@ int main(void)
 	if (member < 0 || fault < 0)
 		goto out;
 	create_tests(bus);
+	deferred_create_fd_test(bus);
 out:
 	injected = NONE;
 	ipcbus_destroy(bus);

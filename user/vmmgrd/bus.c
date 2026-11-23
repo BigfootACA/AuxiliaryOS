@@ -99,6 +99,8 @@ static int operation_fd_headroom(struct vmmgr_server *server,
 
 void vmmgr_creates_resume(struct vmmgr_server *server)
 {
+	vmmgr_operations_prune(server);
+	vmmgr_bindings_prune(server);
 	for (unsigned int i = 0; i < VMMGR_HISTORY; i++) {
 		struct vmmgr_operation *op = &server->operations[i];
 		struct vmmgr_worker *worker = NULL;
@@ -109,6 +111,10 @@ void vmmgr_creates_resume(struct vmmgr_server *server)
 			if (server->workers[j].lease == op->lease)
 				worker = &server->workers[j];
 		int error = worker ? ipcbus_death_status(worker->link) : ESRCH;
+#ifdef CONFIG_SELFTEST
+		if (server->test_force_owner_live && worker)
+			error = 0;
+#endif
 
 		if (error == EINPROGRESS)
 			continue;
@@ -116,6 +122,11 @@ void vmmgr_creates_resume(struct vmmgr_server *server)
 
 		if (error == ESRCH && !instance)
 			error = EACCES;
+		/* A deferred Create must recheck its full setup budget before it
+		 * enters prepare/publish.  The initial admission check cannot
+		 * account for other Creates that resume in the same dispatch. */
+		if (!error && !instance)
+			error = operation_fd_headroom(server, VMMGR_CREATE_FD_RESERVE);
 		if (!error && instance) {
 			error = vmmgr_recheck(&server->manager, op->uid,
 					       server->manager.epoch, instance);

@@ -79,7 +79,11 @@ result; changed arguments return EEXIST. Terminal Cancel returns EALREADY.
 Private destroyed VM records remain bounded tombstones for 60 seconds and
 retain Status and idempotent Destroy; other control and event members are
 closed after the current bus dispatch. Create returns EAGAIN before admission
-if 32 manager file descriptors cannot be reserved for setup and cleanup;
+if 32 manager file descriptors cannot be reserved for setup and cleanup.
+Deferred Creates repeat this reservation immediately before resource
+preparation, so a group of owner lookups cannot consume the setup budget
+between admission and resume. An unavailable resume budget returns EAGAIN
+while retaining the operation and lease.
 Start/Stop/Destroy reserve four descriptors for their operation and cleanup.
 An undeliverable Create reply invokes the same resource teardown.
 

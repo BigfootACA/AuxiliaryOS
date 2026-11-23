@@ -55,6 +55,10 @@ static int peer_live(void *data, const struct vmmgr_caller *caller)
 
 		if (worker->lease == caller->process &&
 		    worker->connection == caller->connection) {
+#ifdef CONFIG_SELFTEST
+			if (server->test_force_owner_live)
+				return 0;
+#endif
 			int status = worker->dead ? ESRCH :
 				ipcbus_death_status(worker->link);
 
