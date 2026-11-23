@@ -1202,16 +1202,21 @@ static void system_object_tests(void){
 	ipcbus_view view={0};
 	size_t rlen=0;
 	int64_t value=0,total=0,generation=0;
+	int64_t available;
 	system_memory_get(&memory);
 	system_identity_get(&identity);
 	check(!system_property("Memory",&view)&&
 		ipcbus_view_int(ipcbus_view_get(view,"total_bytes"),&total)&&
 		total==(int64_t)memory.total_bytes&&
 		ipcbus_view_int(ipcbus_view_get(view,"free_bytes"),&value)&&
-		value==(int64_t)memory.free_bytes&&
+		value>=0&&value<=total&&value%PAGE_SIZE==0&&
+		ipcbus_view_int(ipcbus_view_get(view,"available_bytes"),&available)&&
+		available==value&&
+		memory.free_bytes<=memory.total_bytes&&
+		memory.free_bytes%PAGE_SIZE==0&&
 		ipcbus_view_is_null(ipcbus_view_get(view,"buffers_bytes"))&&
 		ipcbus_view_is_null(ipcbus_view_get(view,"slab_bytes")),
-		"system Memory uses the same byte counters as procfs");
+		"system Memory exposes bounded page-aligned live byte counters");
 	check(!system_property("Uptime",&view)&&
 		ipcbus_view_int(ipcbus_view_get(view,"uptime_ns"),&value)&&value>0&&
 		ipcbus_view_is_null(ipcbus_view_get(view,"idle_cpu_ns")),
