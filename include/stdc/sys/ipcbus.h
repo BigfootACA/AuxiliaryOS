@@ -549,6 +549,13 @@ struct ipcbus_peer_cgroup_args{
 #define IPCBUS_PEER_UNIT       1U
 #define IPCBUS_PEER_COMPONENT 2U
 #define IPCBUS_PEER_DISPLAY_COMPONENT 3U
+#define IPCBUS_CTL_CALL_SUBJECT 15
+
+struct ipcbus_call_subject{
+	uint64_t call_id;
+	uint32_t role;
+	char unit[64];
+};
 
 #define IPCBUS_CTL_OPCODE_LIST(_op) \
 	_op(IPCBUS_CTL_INFO) \
@@ -565,6 +572,7 @@ struct ipcbus_peer_cgroup_args{
 	_op(IPCBUS_CTL_PATH_RELEASE) \
 	_op(IPCBUS_CTL_PROPERTY_READER) \
 	_op(IPCBUS_CTL_CALL_AUTHORIZED) \
+	_op(IPCBUS_CTL_CALL_SUBJECT) \
 	_op(IPCBUS_CTL_PEER_CGROUP)
 #define IPCBUS_CTL_OPCODE_SUM(_op) + (1ULL << (_op))
 #define IPCBUS_CTL_OPCODE_OR(_op) | (1ULL << (_op))

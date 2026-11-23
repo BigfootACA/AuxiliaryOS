@@ -1215,11 +1215,14 @@ static intn_t sys_ipcbus_ctl(uintn_t fd,uintn_t op,uintn_t uarg,uintn_t a3,uintn
 	(void)a3;(void)a4;(void)a5;
 	if(!mm)return -ENOMEM;
 	if(op==IPCBUS_CTL_DESCRIBE)return -describe(mm,(int)(intn_t)fd,uarg);
-	if(op==IPCBUS_CTL_CALL_AUTHORIZED){
+	if(op==IPCBUS_CTL_CALL_AUTHORIZED||op==IPCBUS_CTL_CALL_SUBJECT){
 		uint64_t id;
+		struct ipcbus_call_subject subject={0};
 		if((r=mm_copy_from_user(mm,&id,uarg,sizeof(id))))return -r;
 		if(!(bus=bus_get((intn_t)fd,&conn,&r)))return -r;
-		r=ipcbus_call_authorized(conn,id);
+		subject.call_id=id;
+		r=ipcbus_call_authorized(conn,id,op==IPCBUS_CTL_CALL_SUBJECT?&subject:NULL);
+		if(!r&&op==IPCBUS_CTL_CALL_SUBJECT)r=mm_copy_to_user(mm,uarg,&subject,sizeof(subject));
 		file_unref(bus);
 		return -r;
 	}

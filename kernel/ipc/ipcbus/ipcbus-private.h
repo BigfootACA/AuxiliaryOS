@@ -1120,7 +1120,7 @@ extern int ipcbus_call_wait(ipcbus_pending*p,int timeout_ms);
 extern void ipcbus_call_abandon(ipcbus_pending*p);
 extern void ipcbus_call_finish(ipcbus_pending*p,int error,int32_t status);
 extern int ipcbus_reply(ipcbus_conn*server,uint64_t call_id,int32_t status,const ipcbus_msg*msg);
-extern int ipcbus_call_authorized(ipcbus_conn*server,uint64_t call_id);
+extern int ipcbus_call_authorized(ipcbus_conn*server,uint64_t call_id,struct ipcbus_call_subject*subject);
 extern int ipcbus_method_create_service(const char*path,const char*name,const char*service,ipcbus_kmethod_fn fn,void*priv,ipcbus_method**out);
 
 // policy.c: whether the current task may make names under path, or monitor a prefix

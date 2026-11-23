@@ -1126,6 +1126,13 @@ int ipcbus_call_authorized(ipcbus_call*call){
 	return ipcbus_sys_ctl(call->bus,IPCBUS_CTL_CALL_AUTHORIZED,&call->id);
 }
 
+int ipcbus_call_subject_get(ipcbus_call*call,struct ipcbus_call_subject*subject){
+	if(!subject){errno=EINVAL;return -1;}
+	if(!call_bus(call))return -1;
+	subject->call_id=call->id;
+	return ipcbus_sys_ctl(call->bus,IPCBUS_CTL_CALL_SUBJECT,subject);
+}
+
 int ipcbus_reply_writer(ipcbus_call*call,int32_t status,ipcbus_writer*w){
 	payload p;
 	if(!call_bus(call))return -1;

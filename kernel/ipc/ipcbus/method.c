@@ -784,7 +784,7 @@ static int answer_async(ipcbus_pending*p,int32_t status,const ipcbus_msg*msg,int
 	return r;
 }
 
-int ipcbus_call_authorized(ipcbus_conn*server,uint64_t call_id){
+int ipcbus_call_authorized(ipcbus_conn*server,uint64_t call_id,struct ipcbus_call_subject*subject){
 	ipcbus_pending*p=NULL;
 	spinlock_lock(&server->lock);
 	for(list*l=hashmap_bucket(&server->calls,call_hash(call_id));l;l=list_next(l)){
@@ -794,6 +794,10 @@ int ipcbus_call_authorized(ipcbus_conn*server,uint64_t call_id){
 	spinlock_unlock(&server->lock);
 	if(!p)return ENOENT;
 	bool allowed=ipcbus_perm_allows(p->method->entry,&p->method->perm,&p->cred,PERM_EXEC);
+	if(allowed&&subject){
+		subject->role=p->cred.role;
+		strlcpy(subject->unit,p->cred.unit,sizeof(subject->unit));
+	}
 	ipcbus_pending_put(p);
 	return allowed?0:EACCES;
 }
