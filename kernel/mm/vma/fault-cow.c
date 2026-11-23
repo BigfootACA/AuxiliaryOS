@@ -1618,15 +1618,18 @@ mm_struct*mm_clone(mm_struct*src){
 	}
 	mm_notify_end_locked(&range);
 	spinlock_unlock(&src->lock);
-	clone_mapping_unlocks(mapping_owners,mapping_count);
 	if(failed){
+		clone_mapping_unlocks(mapping_owners,mapping_count);
 		mm_unref(dst);
 		EPRET(ENOMEM);
 	}
 #ifdef CONFIG_MM_SELFTEST
-	if(mm_clone_test_hook)mm_clone_test_hook(dst);
 	if(mm_clone_pre_publish_test_hook)mm_clone_pre_publish_test_hook(dst);
 #endif
 	mm_publish(dst);
+	clone_mapping_unlocks(mapping_owners,mapping_count);
+#ifdef CONFIG_MM_SELFTEST
+	if(mm_clone_test_hook)mm_clone_test_hook(dst);
+#endif
 	return dst;
 }

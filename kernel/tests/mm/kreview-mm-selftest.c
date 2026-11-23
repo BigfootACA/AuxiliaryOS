@@ -9,6 +9,7 @@
 #include<kernel/core/log.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/fs/filesystem.h>
+#include<kernel/mm/filemap.h>
 #include<kernel/mm/mempolicy.h>
 #include<kernel/mm/memory.h>
 #include<kernel/mm/numa.h>
@@ -19,6 +20,7 @@
 #include<kernel/mm/notifier.h>
 #include<kernel/task/syscall.h>
 #include<kernel/task/signal.h>
+#include<kernel/task/sync.h>
 #include<kernel/task/task.h>
 #include<kernel/task/task-api.h>
 #include<kernel/task/context.h>
@@ -229,9 +231,9 @@ static void test_clone_registry_publication(void){
 	if(!check(!mm_map_area(
 		parent,base,PAGE_SIZE,VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0
 	),"map the address space to clone"))goto out;
-	mm_clone_test_set_hook(clone_registry_hook);
+	mm_clone_test_set_pre_publish_hook(clone_registry_hook);
 	child=mm_clone(parent);
-	mm_clone_test_set_hook(NULL);
+	mm_clone_test_set_pre_publish_hook(NULL);
 	check(clone_hook_ran,
 		"mm_clone reports the child before returning it");
 	check(!clone_hook_published,
@@ -330,11 +332,51 @@ out:
 
 static file*clone_publish_file;
 static int clone_publish_error;
+static completion clone_publish_start;
+static completion clone_publish_done;
+static task*clone_publish_task;
+static bool clone_publish_lock_held;
+static bool clone_publish_hook_ran;
+
+static int clone_publish_worker(void*arg){
+	(void)arg;
+	(void)wait_for_completion(&clone_publish_start);
+	clone_publish_error=file_truncate(clone_publish_file,PAGE_SIZE);
+	complete(&clone_publish_done);
+	return 0;
+}
 
 static void clone_publish_hook(mm_struct*child){
+	int result;
 	(void)child;
+	clone_publish_hook_ran=true;
 	if(!clone_publish_file)return;
-	clone_publish_error=file_truncate(clone_publish_file,PAGE_SIZE);
+	result=down_write_trylock(&clone_publish_file->f_mapping->invalidate_lock);
+	clone_publish_lock_held=result==EBUSY;
+	if(!result)up_write(&clone_publish_file->f_mapping->invalidate_lock);
+	complete(&clone_publish_start);
+}
+
+static bool clone_publish_start_worker(void){
+	completion_init(&clone_publish_start,"clone-publish-start");
+	completion_init(&clone_publish_done,"clone-publish-done");
+	clone_publish_lock_held=false;
+	clone_publish_task=task_create_kernel_ex(
+		"clone-publish",clone_publish_worker,NULL,TASK_PRIORITY_DEFAULT,false
+	);
+	return clone_publish_task&&!task_start(clone_publish_task);
+}
+
+static void clone_publish_finish_worker(void){
+	int code=-1;
+	if(!clone_publish_task)return;
+	if(!clone_publish_hook_ran){
+		complete(&clone_publish_start);
+	}
+	(void)wait_for_completion(&clone_publish_done);
+	check(!task_join(clone_publish_task,&code)&&!code,
+		"clone publish truncate worker completes");
+	clone_publish_task=NULL;
 }
 
 static void test_clone_publish_window_truncate(void){
@@ -344,6 +386,8 @@ static void test_clone_publish_window_truncate(void){
 	uint8_t first=0x89,second=0x9a;
 	clone_publish_file=NULL;
 	clone_publish_error=0;
+	clone_publish_lock_held=false;
+	clone_publish_hook_ran=false;
 	if(!check((parent=mm_new())!=NULL,
 		"create a parent address space for the clone publish window"))return;
 	if(!check(!shmem_file_create(
@@ -353,12 +397,17 @@ static void test_clone_publish_window_truncate(void){
 		!mm_write_user(parent,base+PAGE_SIZE,&second,sizeof(second)),
 		"populate a shared file for the clone publish window"))goto out;
 	clone_publish_file=fo;
+	if(!check(clone_publish_start_worker(),
+		"start the shared clone publish truncate worker"))goto out;
 	mm_clone_test_set_pre_publish_hook(clone_publish_hook);
 	child=mm_clone(parent);
 	mm_clone_test_set_pre_publish_hook(NULL);
+	clone_publish_finish_worker();
 	clone_publish_file=NULL;
+	check(clone_publish_lock_held,
+		"keep backing invalidation locked until the child is published");
 	check(!clone_publish_error,
-		"truncate the shared file before clone publication succeeds");
+		"truncate the shared file after clone publication succeeds");
 	check(child&&child_reads_value(child,base,first),
 		"published child reads data below the truncate boundary");
 	check(child&&child_drops_stale_value(child,base+PAGE_SIZE,second),
@@ -366,6 +415,8 @@ static void test_clone_publish_window_truncate(void){
 out:
 	mm_clone_test_set_pre_publish_hook(NULL);
 	clone_publish_file=NULL;
+	if(clone_publish_task)task_free(clone_publish_task);
+	clone_publish_task=NULL;
 	if(child)mm_unref(child);
 	if(parent)mm_unref(parent);
 	if(fo)file_unref(fo);
@@ -379,6 +430,8 @@ static void test_clone_publish_private_window_truncate(void){
 	size_t mapped;
 	clone_publish_file=NULL;
 	clone_publish_error=0;
+	clone_publish_lock_held=false;
+	clone_publish_hook_ran=false;
 	if(!check((parent=mm_new())!=NULL,
 		"create a parent address space for the private clone publish window"))return;
 	if(!check(!shmem_file_create(
@@ -388,12 +441,17 @@ static void test_clone_publish_private_window_truncate(void){
 		!mm_write_user(parent,base+PAGE_SIZE,&second,sizeof(second)),
 		"populate a private file for the clone publish window"))goto out;
 	clone_publish_file=fo;
+	if(!check(clone_publish_start_worker(),
+		"start the private clone publish truncate worker"))goto out;
 	mm_clone_test_set_pre_publish_hook(clone_publish_hook);
 	child=mm_clone(parent);
 	mm_clone_test_set_pre_publish_hook(NULL);
+	clone_publish_finish_worker();
 	clone_publish_file=NULL;
+	check(clone_publish_lock_held,
+		"keep private backing invalidation locked until the child is published");
 	check(!clone_publish_error,
-		"truncate the private file before clone publication succeeds");
+		"truncate the private file after clone publication succeeds");
 	mapped=child?mm_mapped_pages(child):0;
 	check(child&&mapped==1,
 		"private clone publication retains only the page below the truncate boundary");
@@ -404,6 +462,8 @@ static void test_clone_publish_private_window_truncate(void){
 out:
 	mm_clone_test_set_pre_publish_hook(NULL);
 	clone_publish_file=NULL;
+	if(clone_publish_task)task_free(clone_publish_task);
+	clone_publish_task=NULL;
 	if(child)mm_unref(child);
 	if(parent)mm_unref(parent);
 	if(fo)file_unref(fo);
