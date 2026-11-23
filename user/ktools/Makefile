@@ -13,7 +13,6 @@ target-user-ktools += $(O)/user/libcjson.so
 ifeq ($(CONFIG_MODULES),y)
 target-user-ktools += $(O)/user/ktools/modules.c.o
 endif
-target-flags-user-ktools-modules.c.o += $(call stack-limit,4832)
 target-user-ktools += $(O)/user/ktools/sysfs-common.c.o
 target-user-ktools += $(O)/user/ktools/ipcbus-common.c.o
 target-user-ktools += $(O)/user/ktools/kexec.c.o

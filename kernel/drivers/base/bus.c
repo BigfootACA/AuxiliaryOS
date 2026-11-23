@@ -280,21 +280,23 @@ static void write_devnodes(ipcbus_writer*w){
 }
 
 static int read_device(ipcbus_writer*w,void*data,unsigned id);
-#define PROP(_name,_type,_id) {.name=(_name),.type=IPCBUS_TYPE_##_type,.id=(_id),.get=read_device,.lazy=true}
+#define DEVICE_PROPERTY(_name,_type,_id,_mode) {.name=(_name),.type=IPCBUS_TYPE_##_type,.id=(_id),.get=read_device,.lazy=true,.mode=(_mode)}
+#define PROP(_name,_type,_id) DEVICE_PROPERTY(_name,_type,_id,0444)
+#define MEDIATED(_name,_type,_id) DEVICE_PROPERTY(_name,_type,_id,IPCBUS_SYSTEM_ONLY|0444)
 static const kobject_bus_property properties[]={
-	PROP("Name",STRING,PROP_NAME),PROP("Driver",STRING,PROP_DRIVER),
-	PROP("Status",INTEGER,PROP_STATUS),PROP("StatusName",STRING,PROP_STATUS_NAME),
-	PROP("FailReason",MAP,PROP_FAIL),PROP("DeferReason",MAP,PROP_DEFER),
-	PROP("Parent",STRING,PROP_PARENT),PROP("Children",ARRAY,PROP_CHILDREN),
-	PROP("OfPath",STRING,PROP_OF),PROP("Compatible",ARRAY,PROP_COMPATIBLE),
-	PROP("ProbeTimeMs",INTEGER,PROP_TIME),PROP("ProbeAttempts",INTEGER,PROP_ATTEMPTS),
-	PROP("Suppliers",ARRAY,PROP_SUPPLIERS),
-	{.name="Consumers",.type=IPCBUS_TYPE_ARRAY,.id=PROP_CONSUMERS,.get=read_device,.lazy=true},
-	PROP("Resources",MAP,PROP_RESOURCES),PROP("PowerState",STRING,PROP_POWER),
-	PROP("NumaNode",INTEGER,PROP_NUMA_NODE),
-	PROP("Instance",INTEGER,PROP_INSTANCE),PROP("Generation",INTEGER,PROP_GENERATION),
-	PROP("Capabilities",MAP,PROP_CAPABILITIES),PROP("Links",MAP,PROP_LINKS),
-	PROP("Devnodes",ARRAY,PROP_DEVNODES),
+	MEDIATED("Name",STRING,PROP_NAME),MEDIATED("Driver",STRING,PROP_DRIVER),
+	MEDIATED("Status",INTEGER,PROP_STATUS),MEDIATED("StatusName",STRING,PROP_STATUS_NAME),
+	MEDIATED("FailReason",MAP,PROP_FAIL),MEDIATED("DeferReason",MAP,PROP_DEFER),
+	MEDIATED("Parent",STRING,PROP_PARENT),MEDIATED("Children",ARRAY,PROP_CHILDREN),
+	MEDIATED("OfPath",STRING,PROP_OF),MEDIATED("Compatible",ARRAY,PROP_COMPATIBLE),
+	MEDIATED("ProbeTimeMs",INTEGER,PROP_TIME),MEDIATED("ProbeAttempts",INTEGER,PROP_ATTEMPTS),
+	MEDIATED("Suppliers",ARRAY,PROP_SUPPLIERS),
+	MEDIATED("Consumers",ARRAY,PROP_CONSUMERS),
+	MEDIATED("Resources",MAP,PROP_RESOURCES),MEDIATED("PowerState",STRING,PROP_POWER),
+	MEDIATED("NumaNode",INTEGER,PROP_NUMA_NODE),
+	MEDIATED("Instance",INTEGER,PROP_INSTANCE),MEDIATED("Generation",INTEGER,PROP_GENERATION),
+	MEDIATED("Capabilities",MAP,PROP_CAPABILITIES),MEDIATED("Links",MAP,PROP_LINKS),
+	MEDIATED("Devnodes",ARRAY,PROP_DEVNODES),
 };
 
 static int read_device(ipcbus_writer*w,void*data,unsigned id){

@@ -269,7 +269,7 @@ static void uevent_init(void){
 	ipcbus_kchannel*ch=NULL;
 	ipcbus_kproperty*sequence_prop=NULL,*oldest_prop=NULL,*dropped_prop=NULL;
 	ipcbus_kmethod*replay_method=NULL;
-	int r=ipcbus_kchannel_create("/kernel/uevent","Events",&ch);
+	int r=ipcbus_kchannel_create_mode("/kernel/uevent","Events",IPCBUS_SYSTEM_ONLY|0444,&ch);
 	if(!r)r=ipcbus_kchannel_set_perm(ch,0,0,0444,NULL,0);
 	if(!r)r=ipcbus_kproperty_create_lazy_per_caller("/kernel/uevent","Sequence",IPCBUS_PROP_READONLY,0444,
 		NULL,read_event_property,(void*)EVENT_PROP_SEQUENCE,&sequence_prop);
@@ -278,7 +278,7 @@ static void uevent_init(void){
 	if(!r)r=ipcbus_kproperty_create_lazy_per_caller("/kernel/uevent","Dropped",IPCBUS_PROP_READONLY,0444,
 		NULL,read_event_property,(void*)EVENT_PROP_DROPPED,&dropped_prop);
 	if(!r)r=ipcbus_kmethod_create_group("/kernel/uevent","Replay",
-		IPCBUS_REG_SECRET,0,0555,replay,NULL,&replay_method);
+		IPCBUS_REG_SECRET,0,IPCBUS_SYSTEM_ONLY|0555,replay,NULL,&replay_method);
 	if(r){
 		ipcbus_kmethod_destroy(replay_method);
 		ipcbus_kproperty_destroy(dropped_prop);

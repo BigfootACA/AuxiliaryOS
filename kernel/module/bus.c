@@ -156,7 +156,7 @@ static void module_bus_init(void){
 			module_method,(void*)(uintptr_t)i,&method);
 		if(r)log_error("register module method %s: %s",names[i],strerror(r));
 	}
-	int r=ipcbus_kchannel_create("/kernel/modules","Alias",&alias_channel);
+	int r=ipcbus_kchannel_create_mode("/kernel/modules","Alias",IPCBUS_SYSTEM_ONLY|0444,&alias_channel);
 	if(!r)r=ipcbus_kchannel_set_perm(alias_channel,0,0,0444,NULL,0);
 	if(r)log_error("register module alias channel: %s",strerror(r));
 }
