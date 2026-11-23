@@ -359,6 +359,8 @@ struct fs_driver{
 	int(*fs_permission)(file*fo,const struct perm_cred*cred,uint32_t want);
 	/* Shared by metadata changes and writers of the same underlying object. */
 	mutex*(*fs_perm_mutex)(file*fo);
+	/* cgroup2 checks metadata mutations with the opener's file credential. */
+	bool perm_uses_open_cred;
 	/* Fill the Linux statfs fields which are meaningful for this driver. */
 	int(*fs_statfs)(filesystem*fs,struct statfs*st);
 	/*

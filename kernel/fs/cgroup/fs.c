@@ -476,6 +476,7 @@ static fs_driver cgroup2_driver={
 	.fs_get_size=cg_get_size,
 	.fs_get_perm=cg_get_perm,
 	.fs_set_perm=cg_set_perm,
+	.perm_uses_open_cred=true,
 };
 REGISTER_FILESYSTEM_DRIVER(cgroup2_driver);
 
