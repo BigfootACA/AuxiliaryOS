@@ -558,12 +558,12 @@ static void object_device_free(device*dev){
 	if(!dev->bus_registered||!device_unregister(dev))free(dev);
 }
 
-static int identity_method_ctx_common(uid_t uid, uint64_t caps, const char *path,
+static int identity_method_ctx_common(uid_t uid, uint64_t caps, unsigned role, const char *path,
 	const char *name, const void *request, size_t request_len,
 	file *const *files, size_t nfiles, const ipcbus_kread *read,
 	size_t *reply_len, bool check_lookup)
 {
-	perm_cred cred = {.uid = uid, .caps = caps, .gid = 0};
+	perm_cred cred = {.uid = uid, .caps = caps, .gid = 0, .role = role};
 	ipcbus_method*method=NULL;
 	ipcbus_kcall call;
 	int32_t status=0;
@@ -583,7 +583,7 @@ static int identity_method_ctx_caps(uid_t uid, uint64_t caps, const char *path,
 	const char *name, const void *request, size_t request_len,
 	file *const *files, size_t nfiles, const ipcbus_kread *read, size_t *reply_len)
 {
-	return identity_method_ctx_common(uid, caps, path, name, request,
+	return identity_method_ctx_common(uid, caps, AUX_ROLE_NONE, path, name, request,
 		request_len, files, nfiles, read, reply_len, false);
 }
 
@@ -591,7 +591,7 @@ static int identity_method_lookup_caps(uid_t uid, uint64_t caps, const char *pat
 	const char *name, const void *request, size_t request_len,
 	file *const *files, size_t nfiles, const ipcbus_kread *read, size_t *reply_len)
 {
-	return identity_method_ctx_common(uid, caps, path, name, request,
+	return identity_method_ctx_common(uid, caps, AUX_ROLE_NONE, path, name, request,
 		request_len, files, nfiles, read, reply_len, true);
 }
 
@@ -697,19 +697,19 @@ static void backend_capability_tests(void)
 	ipcbus_writer_fini(&writer);
 }
 
-static int identity_method_ctx_as(uid_t uid, const char *path, const char *name,
+static int identity_method_ctx_as(uid_t uid, unsigned role, const char *path, const char *name,
 				  const void *request, size_t request_len,
 				  file *const *files, size_t nfiles,
 				  const ipcbus_kread *read, size_t *reply_len)
 {
-	return identity_method_ctx_common(uid, uid ? 0 : NS_CAP_FULL, path, name,
+	return identity_method_ctx_common(uid, uid ? 0 : NS_CAP_FULL, role, path, name,
 					request, request_len, files, nfiles,
 					read, reply_len, true);
 }
 
 static int identity_method_files_as(uid_t uid,const char*path,const char*name,const void*request,
 	size_t request_len,file*const*files,size_t nfiles,size_t*reply_len){
-	return identity_method_ctx_as(uid,path,name,request,request_len,files,nfiles,NULL,reply_len);
+	return identity_method_ctx_as(uid,AUX_ROLE_NONE,path,name,request,request_len,files,nfiles,NULL,reply_len);
 }
 
 static int identity_method_as(uid_t uid,const char*path,const char*name,const void*request,
@@ -720,6 +720,10 @@ static int identity_method_as(uid_t uid,const char*path,const char*name,const vo
 static int identity_method(const char*path,const char*name,const void*request,size_t request_len,
 	size_t*reply_len){
 	return identity_method_as(0,path,name,request,request_len,reply_len);
+}
+
+static int admin_method(const char*path,const char*name,const void*request,size_t request_len,size_t*reply_len){
+	return identity_method_ctx_as(0,AUX_ROLE_ADMIN,path,name,request,request_len,NULL,0,NULL,reply_len);
 }
 
 static bool view_has_string(ipcbus_view array,const char*want){
@@ -1534,7 +1538,9 @@ static void event_object_tests(void){
 	ipcbus_write_map_end(&w);
 	int r=ipcbus_writer_finish(&w,&data,&len);
 	size_t rlen=0;
-	if(!r)r=identity_method("/kernel/uevent","Replay",data,len,&rlen);
+	check(identity_method("/kernel/uevent","Replay",NULL,0,&rlen)==EACCES,
+		"root without a system role cannot replay kernel events");
+	if(!r)r=admin_method("/kernel/uevent","Replay",data,len,&rlen);
 	ipcbus_writer_fini(&w);
 	check(!r,"Replay accepts a bounded journal request");
 	ipcbus_view page=ipcbus_view_root(reply,rlen,NULL);
@@ -1560,7 +1566,7 @@ static void event_object_tests(void){
 	ipcbus_write_key(&w,"bogus");ipcbus_write_bool(&w,true);
 	ipcbus_write_map_end(&w);
 	r=ipcbus_writer_finish(&w,&data,&len);
-	if(!r)r=identity_method("/kernel/uevent","Replay",data,len,&rlen);
+	if(!r)r=admin_method("/kernel/uevent","Replay",data,len,&rlen);
 	ipcbus_writer_fini(&w);
 	check(r==EINVAL,"Replay rejects unknown request keys");
 	ipcbus_writer_init(&w,NULL,0);
@@ -1568,7 +1574,7 @@ static void event_object_tests(void){
 	ipcbus_write_key(&w,"after");ipcbus_write_int(&w,after+1000);
 	ipcbus_write_map_end(&w);
 	r=ipcbus_writer_finish(&w,&data,&len);
-	if(!r)r=identity_method("/kernel/uevent","Replay",data,len,&rlen);
+	if(!r)r=admin_method("/kernel/uevent","Replay",data,len,&rlen);
 	ipcbus_writer_fini(&w);
 	check(r==EINVAL,"Replay rejects a future cursor");
 	for(unsigned i=0;i<600;i++)(void)kernel_uevent("change","/kernel/device/event-overflow",
@@ -1581,7 +1587,7 @@ static void event_object_tests(void){
 	ipcbus_write_key(&w,"after");ipcbus_write_int(&w,1);
 	ipcbus_write_map_end(&w);
 	r=ipcbus_writer_finish(&w,&data,&len);
-	if(!r)r=identity_method("/kernel/uevent","Replay",data,len,&rlen);
+	if(!r)r=admin_method("/kernel/uevent","Replay",data,len,&rlen);
 	ipcbus_writer_fini(&w);
 	check(r==EOVERFLOW,"Replay reports an expired cursor");
 }
@@ -3652,8 +3658,11 @@ static void smbios_object_tests(void){
 	ipcbus_write_map_begin(&w);
 	ipcbus_write_map_end(&w);
 	r=ipcbus_writer_finish(&w,&data,&length);
-	if(!r)r=identity_method(path,"Show",data,length,&reply_length);
+	check(identity_method(path,"Show",data,length,&reply_length)==EACCES,
+		"root without a system role cannot read raw SMBIOS records");
+	if(!r)r=admin_method(path,"Show",data,length,&reply_length);
 	ipcbus_writer_fini(&w);
+	check(!r,"a system administrator can read raw SMBIOS records");
 	if(!r){
 		show=ipcbus_view_root(reply,reply_length,NULL);
 		ipcbus_view blob=ipcbus_view_get(show,"table");
@@ -3669,7 +3678,7 @@ static void smbios_object_tests(void){
 	ipcbus_write_key(&w,"property");ipcbus_write_string(&w,"Table");
 	ipcbus_write_map_end(&w);
 	r=ipcbus_writer_finish(&w,&data,&length);
-	if(!r)r=identity_method(path,"Snapshot",data,length,&reply_length);
+	if(!r)r=admin_method(path,"Snapshot",data,length,&reply_length);
 	ipcbus_writer_fini(&w);
 	if(!r){
 		int32_t fds[1]={-1};
@@ -3684,7 +3693,7 @@ static void smbios_object_tests(void){
 			shm.size==firmware_table_size(original),
 			"SMBIOS Snapshot returns a read-only sealed table window");
 	}
-	check(identity_method(path,"Snapshot",NULL,0,&reply_length)==EINVAL,
+	check(admin_method(path,"Snapshot",NULL,0,&reply_length)==EINVAL,
 		"SMBIOS Snapshot requires a request map");
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
@@ -3693,7 +3702,7 @@ static void smbios_object_tests(void){
 	ipcbus_write_int(&w,INT64_MAX);
 	ipcbus_write_map_end(&w);
 	r=ipcbus_writer_finish(&w,&data,&length);
-	if(!r)r=identity_method(path,"Snapshot",data,length,&reply_length);
+	if(!r)r=admin_method(path,"Snapshot",data,length,&reply_length);
 	ipcbus_writer_fini(&w);
 	check(r==EAGAIN,"SMBIOS Snapshot rejects a stale generation");
 	unsigned mode=0;
@@ -3839,7 +3848,7 @@ static void kexec_object_tests(void){
 	ipcbus_write_key(&w,"path");ipcbus_write_string(&w,path);
 	ipcbus_write_map_end(&w);
 	int r=ipcbus_writer_finish(&w,&data,&length);
-	if(!r)r=identity_method_ctx_as(1234,"/bus","Properties",data,length,
+	if(!r)r=identity_method_ctx_as(1234,AUX_ROLE_NONE,"/bus","Properties",data,length,
 		NULL,0,&read,&reply_length);
 	if(!r){
 		ipcbus_view properties=ipcbus_view_root(reply,reply_length,NULL);
@@ -3850,7 +3859,7 @@ static void kexec_object_tests(void){
 	}
 	read.uid = 0;
 	read.ptrace.valid = true;
-	r = identity_method_ctx_as(0, "/bus", "Properties", data, length, NULL,
+	r = identity_method_ctx_as(0, AUX_ROLE_NONE, "/bus", "Properties", data, length, NULL,
 				   0, &read, &reply_length);
 	check(!r && ipcbus_view_is_null(ipcbus_view_get(
 			    ipcbus_view_get(
@@ -3860,7 +3869,7 @@ static void kexec_object_tests(void){
 	      "root without CAP_SYS_ADMIN cannot see the kexec entry address");
 	read.uid = 1234;
 	read.ptrace.effective = 1ULL << NS_CAP_SYS_ADMIN;
-	r = identity_method_ctx_as(1234, "/bus", "Properties", data, length,
+	r = identity_method_ctx_as(1234, AUX_ROLE_NONE, "/bus", "Properties", data, length,
 				   NULL, 0, &read, &reply_length);
 	check(!r && ipcbus_view_type(ipcbus_view_get(
 			    ipcbus_view_get(
