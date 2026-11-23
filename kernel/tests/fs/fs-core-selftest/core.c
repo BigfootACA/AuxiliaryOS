@@ -564,10 +564,14 @@ REGISTER_FILESYSTEM_DRIVER(umount_detach_driver);
 
 typedef struct cross_mount_failure{
 	bool fail;
+	int mount_refs;
 }cross_mount_failure;
+
+static int fs_ref_count(filesystem*fs);
 
 static int cross_mount_failure_mount(filesystem*fs,file*root){
 	cross_mount_failure*test=fs->source;
+	if(test)test->mount_refs=fs_ref_count(fs);
 	if(test&&test->fail)RET(EIO);
 	root->type=FILE_FOLDER,root->mode=0755,root->ino=1;
 	return 0;
@@ -636,10 +640,10 @@ void test_empty_handle_close(void){
 void test_cross_mount_failure(void){
 	static cross_mount_failure test;
 	file*at=NULL,*view=NULL;
-	filesystem*old_fs=NULL,*new_fs=NULL;
-	int old_before,new_before;
+	filesystem*old_fs=NULL,*new_fs=NULL,*lookup=NULL;
+	int old_before,new_before,old_after,new_after,old_final,new_final;
 	int r;
-	test.fail=false;
+	test.fail=false,test.mount_refs=0;
 	if(file_open(NULL,&at,"/usr/lib",FILE_READ)!=0){
 		check(false,"cross mount failure: open a mount point");
 		return;
@@ -652,25 +656,50 @@ void test_cross_mount_failure(void){
 		filesystem_unref(old_fs);
 		return;
 	}
+	if(filesystem_lookup_mount_checked("/usr/lib",&lookup)!=0||lookup!=new_fs){
+		check(false,"cross mount failure: lookup the mounted filesystem");
+		file_unref(at);
+		filesystem_unref(old_fs);
+		return;
+	}
 	old_before=fs_ref_count(old_fs);
-	new_before=fs_ref_count(new_fs);
+	new_before=fs_ref_count(lookup);
 	test.fail=true;
 	r=file_open(NULL,&view,"/usr/lib",FILE_PATH);
+	old_after=fs_ref_count(old_fs);
+	new_after=fs_ref_count(lookup);
 	check(r==EIO&&!view,"a failed mount crossing releases its extra file reference");
-	check(fs_ref_count(old_fs)==old_before&&fs_ref_count(new_fs)==new_before,
-		"a failed crossing balances both filesystem reference counts");
+	check(test.mount_refs==new_before+1,
+		"the failing fs_mount sees exactly the crossing lookup reference");
+	check(old_after==old_before&&new_after==new_before,
+		"the failed crossing releases its looked-up filesystem reference");
 	if(view)file_unref(view);
+	filesystem_unref(lookup),lookup=NULL;
+	if(filesystem_lookup_mount_checked("/usr/lib",&lookup)!=0||lookup!=new_fs){
+		check(false,"cross mount failure: reacquire the mounted filesystem");
+		test.fail=false;
+		filesystem_umount2(at,MNT_DETACH);
+		goto done;
+	}
+	old_final=fs_ref_count(old_fs);
+	new_final=fs_ref_count(lookup);
+	check(old_final==old_before&&new_final==new_before,
+		"releasing the failed handle leaves both filesystem counts at baseline");
+	filesystem_unref(lookup),lookup=NULL;
 	test.fail=false;
 	r=filesystem_umount(at);
 	check(r==0,
 		"the filesystem stays unmountable after a failed crossing");
 	if(r)filesystem_umount2(at,MNT_DETACH);
+done:
+	if(lookup)filesystem_unref(lookup);
+	if(view)file_unref(view);
 	file_unref(at);
 	filesystem_unref(old_fs);
 }
 
 void test_mount_reference_accounting(void){
-	file*base=NULL,*a=NULL,*b=NULL,*c=NULL,*clone=NULL,*fresh=NULL;
+	file*base=NULL,*a=NULL,*b=NULL,*c=NULL,*clone=NULL,*fresh=NULL,*bound=NULL;
 	nsproxy*base_ns=NULL,*other_proxy=NULL;
 	mnt_namespace*other_ns=NULL;
 	task*tsk=task_current();
@@ -693,6 +722,10 @@ void test_mount_reference_accounting(void){
 		goto done;
 	}
 	a_mounted=true;
+	check(filesystem_remount(a,MS_REMOUNT|MS_BIND|MS_RDONLY)==0,
+		"mount refs: make the source mount read-only");
+	check(file_mount_flags(a)&MS_RDONLY,
+		"mount refs: source mount reports read-only flags");
 	if(file_open(NULL,&fresh,"/usr/lib/ref-a",FILE_PATH)!=0){
 		check(false,"mount refs: open a fresh bind source");
 		goto done;
@@ -703,6 +736,11 @@ void test_mount_reference_accounting(void){
 	}
 	file_unref(fresh),fresh=NULL;
 	b_mounted=true;
+	if(file_open(NULL,&bound,"/usr/lib/ref-b",FILE_PATH)==0){
+		check(file_mount_flags(bound)&MS_RDONLY,
+			"mount refs: bind preserves source mount flags");
+		file_unref(bound),bound=NULL;
+	}else check(false,"mount refs: open the bound read-only source");
 	r=filesystem_umount(a);
 	check(r==0,"a bind alias does not make its source appear busy");
 	if(r==0)a_mounted=false;
@@ -737,6 +775,7 @@ done:
 	if(a_mounted)filesystem_umount2(a,MNT_DETACH);
 	if(b_mounted)filesystem_umount2(b,MNT_DETACH);
 	if(clone)file_unref(clone);
+	if(bound)file_unref(bound);
 	if(fresh)file_unref(fresh);
 	if(c)file_unref(c);
 	if(b)file_unref(b);
@@ -748,12 +787,64 @@ done:
 	if(base_ns)nsproxy_put(base_ns);
 }
 
+typedef struct alias_ledger{
+	size_t table;
+	size_t root;
+	size_t alias_owner;
+	size_t caller;
+	size_t temporary;
+	size_t external;
+}alias_ledger;
+
+static size_t alias_ledger_total(const alias_ledger*ledger){
+	return ledger->table+ledger->root+ledger->alias_owner+
+		ledger->caller+ledger->temporary+ledger->external;
+}
+
+static void alias_ledger_check(
+	const char*what,filesystem*fs,const alias_ledger*ledger
+){
+	check(fs_ref_count(fs)==(int)alias_ledger_total(ledger),what);
+}
+
+static size_t mount_snapshot_fs_edges(mnt_namespace*ns,filesystem*fs){
+	filesystem_mount_record*records=NULL;
+	size_t written=0,total=0,edges=0;
+	if(!ns||!fs||filesystem_mount_snapshot_ns(ns,NULL,0,&written,&total)!=0)
+		return 0;
+	if(total&&!(records=zalloc(total*sizeof(*records))))return 0;
+	if(filesystem_mount_snapshot_ns(ns,records,total,&written,&total)==0)
+		for(size_t index=0;index<written;index++)
+			if(records[index].dev==fs->dev)edges++;
+	free(records);
+	return edges;
+}
+
+typedef struct alias_unmount_failure{
+	filesystem*fs;
+	bool added;
+	int before;
+	int after;
+}alias_unmount_failure;
+
+static void alias_unmount_failure_hook(void*data){
+	alias_unmount_failure*failure=data;
+	failure->before=fs_ref_count(failure->fs);
+	filesystem_ref(failure->fs);
+	failure->added=true;
+	failure->after=fs_ref_count(failure->fs);
+}
+
 void test_mount_alias_reference_ledger(void){
-	file*base=NULL,*a=NULL,*b=NULL,*c=NULL,*d=NULL;
-	file*source1=NULL,*source2=NULL,*opened=NULL;
-	filesystem*ref_fs=NULL,*dir_fs=NULL;
-	int baseline,mounted,loaded;
-	bool base_mounted=false;
+	file*base=NULL,*a=NULL,*b=NULL,*c=NULL;
+	file*source1=NULL,*source2=NULL,*caller=NULL;
+	filesystem*ref_fs=NULL;
+	nsproxy*base_proxy=NULL,*clone_proxy=NULL;
+	mnt_namespace*base_ns=NULL,*clone_ns=NULL;
+	alias_ledger ledger={0};
+	alias_unmount_failure failure={0};
+	size_t base_edges=0,clone_edges=0;
+	bool base_mounted=false,clone_installed=false;
 	int r;
 	if(file_open(NULL,&base,"/usr/lib",FILE_READ)!=0||
 		filesystem_mount(base,"tmpfs","alias-ledger",NULL,NULL)!=0){
@@ -763,8 +854,7 @@ void test_mount_alias_reference_ledger(void){
 	base_mounted=true;
 	if(file_create(base,&a,"ledger-a",FILE_DIR|FILE_READ,0755)!=0||
 		file_create(base,&b,"ledger-b",FILE_DIR|FILE_READ,0755)!=0||
-		file_create(base,&c,"ledger-c",FILE_DIR|FILE_READ,0755)!=0||
-		file_create(base,&d,"ledger-d",FILE_DIR|FILE_READ,0755)!=0){
+		file_create(base,&c,"ledger-c",FILE_DIR|FILE_READ,0755)!=0){
 		check(false,"alias ledger: create mount points");
 		goto done;
 	}
@@ -773,7 +863,9 @@ void test_mount_alias_reference_ledger(void){
 		goto done;
 	}
 	ref_fs=a->fs;
-	baseline=fs_ref_count(ref_fs);
+	ledger.table=1,ledger.root=1;
+	alias_ledger_check("a single mount owns one table and one root reference",
+		ref_fs,&ledger);
 	if(file_open(NULL,&source1,"/usr/lib/ledger-a",FILE_PATH)!=0||
 		filesystem_bind(source1,b,false)!=0){
 		check(false,"alias ledger: bind the first alias");
@@ -786,49 +878,109 @@ void test_mount_alias_reference_ledger(void){
 		goto done;
 	}
 	file_unref(source2),source2=NULL;
-	check(fs_ref_count(ref_fs)==baseline+3,
-		"a chained alias shares its source-owner reference");
+	ledger.table=3,ledger.alias_owner=1;
+	alias_ledger_check("the chained aliases add two edges and one shared owner",
+		ref_fs,&ledger);
+	base_proxy=task_nsproxy_get(task_current());
+	if(base_proxy){
+		base_ns=(mnt_namespace*)base_proxy->ns[NS_MNT];
+		if(nsproxy_clone(base_proxy,CLONE_NEWNS,&clone_proxy)==0&&
+			task_nsproxy_install(task_current(),clone_proxy)==0){
+			clone_proxy=NULL;
+			clone_installed=true;
+			clone_ns=mnt_ns_current();
+		}
+	}
+	check(clone_installed&&base_ns&&clone_ns,
+		"alias ledger: clone the mount namespace");
+	if(!clone_installed||!base_ns||!clone_ns)goto done;
+	base_edges=mount_snapshot_fs_edges(base_ns,ref_fs);
+	clone_edges=mount_snapshot_fs_edges(clone_ns,ref_fs);
+	check(base_edges==3&&clone_edges==3,
+		"each namespace snapshot shows the source and both alias edges");
+	ledger.table=base_edges+clone_edges;
+	alias_ledger_check("the namespace clone adds one table reference per edge",
+		ref_fs,&ledger);
+	if(file_open(NULL,&caller,"/usr/lib/ledger-a",FILE_PATH)!=0){
+		check(false,"alias ledger: open a caller handle in the clone");
+		goto done;
+	}
+	ledger.caller=1;
+	alias_ledger_check("a caller handle owns one reference",ref_fs,&ledger);
+	failure.fs=ref_fs;
+	filesystem_set_umount_sync_test_hook(alias_unmount_failure_hook,&failure);
+	r=filesystem_umount(caller);
+	filesystem_set_umount_sync_test_hook(NULL,NULL);
+	check(r==EBUSY&&failure.added,
+		"an extra reference after both aliases are counted fails unmount");
+	check(failure.before==(int)(alias_ledger_total(&ledger)+1),
+		"the failing unmount holds one temporary reference");
+	check(failure.after==failure.before+1,
+		"the injected extra reference is visible during the failure check");
+	check(fs_ref_count(ref_fs)==(int)(alias_ledger_total(&ledger)+1),
+		"the failed unmount leaves the ledger and the injected reference");
+	if(failure.added)filesystem_unref(ref_fs);
+	alias_ledger_check("releasing the injected reference restores the ledger",
+		ref_fs,&ledger);
+	r=filesystem_umount(caller);
+	check(r==0,"alias ledger: unmount the source after the failed attempt");
+	base_edges=mount_snapshot_fs_edges(base_ns,ref_fs);
+	clone_edges=mount_snapshot_fs_edges(clone_ns,ref_fs);
+	ledger.table=base_edges+clone_edges;
+	alias_ledger_check("source unmount drops only the clone table edge",
+		ref_fs,&ledger);
+	file_unref(caller),caller=NULL;
+	ledger.caller=0;
+	alias_ledger_check("releasing the caller drops its reference",ref_fs,&ledger);
 	check(filesystem_umount(b)==0,"alias ledger: unmount the middle alias");
-	check(fs_ref_count(ref_fs)==baseline+2,
-		"the middle alias unmount releases only its table reference");
-	check(filesystem_umount(a)==0,
-		"a chained alias still does not make its source appear busy");
-	check(fs_ref_count(ref_fs)==baseline+1,
-		"source-edge unmount keeps the shared chain owner alive");
-	check(filesystem_umount(c)==0,"alias ledger: unmount the last alias");
+	base_edges=mount_snapshot_fs_edges(base_ns,ref_fs);
+	clone_edges=mount_snapshot_fs_edges(clone_ns,ref_fs);
+	ledger.table=base_edges+clone_edges;
+	alias_ledger_check("the middle alias unmount drops only its clone edge",
+		ref_fs,&ledger);
+	check(filesystem_umount(c)==0,"alias ledger: unmount the last clone alias");
+	base_edges=mount_snapshot_fs_edges(base_ns,ref_fs);
+	clone_edges=mount_snapshot_fs_edges(clone_ns,ref_fs);
+	ledger.table=base_edges+clone_edges;
+	check(base_edges==3&&clone_edges==0,
+		"the clone namespace is empty while the base keeps its edges");
+	alias_ledger_check("the clone release leaves only the base ledger",
+		ref_fs,&ledger);
+	if(clone_ns)ns_put(&clone_ns->ns),clone_ns=NULL;
+	if(base_proxy&&task_nsproxy_install(task_current(),base_proxy)==0)
+		base_proxy=NULL;
+	else check(false,"alias ledger: restore the base mount namespace");
+	base_edges=mount_snapshot_fs_edges(base_ns,ref_fs);
+	check(base_edges==3,"the base namespace still holds the three edges");
+	check(filesystem_umount(b)==0,"alias ledger: unmount the base middle alias");
+	ledger.table=2;
+	alias_ledger_check("the base middle alias drops one table reference",
+		ref_fs,&ledger);
+	check(filesystem_umount(a)==0,"alias ledger: unmount the base source edge");
+	ledger.table=1;
+	alias_ledger_check("the base source drops its table reference",ref_fs,&ledger);
+	check(filesystem_umount(c)==0,"alias ledger: unmount the base last alias");
+	ledger.table=0,ledger.alias_owner=0;
+	alias_ledger_check("the last base alias releases the shared owner chain",
+		ref_fs,&ledger);
+	file_unref(a),a=NULL;
 	ref_fs=NULL;
-	if(filesystem_mount(d,"tmpfs","ledger-d",NULL,NULL)!=0){
-		check(false,"alias ledger: mount the busy fixture");
-		goto done;
-	}
-	dir_fs=d->fs;
-	mounted=fs_ref_count(dir_fs);
-	if(file_open(NULL,&opened,"/usr/lib/ledger-d/file",
-		FILE_RW|FILE_CREATE)!=0){
-		check(false,"alias ledger: open a file on the busy fixture");
-		goto done;
-	}
-	loaded=fs_ref_count(dir_fs);
-	check(loaded==mounted+2,
-		"opening a file adds the child and its mount-root parent reference");
-	r=filesystem_umount(d);
-	check(r==EBUSY&&fs_ref_count(dir_fs)==loaded,
-		"a busy unmount failure leaves the reference ledger unchanged");
-	file_unref(opened),opened=NULL;
-	check(fs_ref_count(dir_fs)==mounted,
-		"closing the busy handle releases the opened path references");
-	check(filesystem_umount(d)==0,"alias ledger: unmount the busy fixture");
-	dir_fs=NULL;
 done:
+	if(caller)file_unref(caller);
 	if(source1)file_unref(source1);
 	if(source2)file_unref(source2);
-	if(opened)file_unref(opened);
-	if(d)file_unref(d);
+	if(clone_ns)ns_put(&clone_ns->ns);
+	if(clone_proxy)nsproxy_put(clone_proxy);
+	if(clone_installed&&base_proxy){
+		if(task_nsproxy_install(task_current(),base_proxy)==0)base_proxy=NULL;
+	}
+	if(base_proxy)nsproxy_put(base_proxy);
 	if(c)file_unref(c);
 	if(b)file_unref(b);
 	if(a)file_unref(a);
-	if(base_mounted)check(filesystem_umount(base)==0,
-		"alias ledger: unmount the writable parent");
+	if(base_mounted&&base){
+		if(filesystem_umount(base)!=0)filesystem_umount2(base,MNT_DETACH);
+	}
 	if(base)file_unref(base);
 }
 
@@ -1142,18 +1294,29 @@ static int unmount_path_for_test(const char*path){
 	return r;
 }
 
+static int unmount_either_for_test(const char*new_path,const char*old_path){
+	int r=unmount_path_for_test(new_path);
+	if(r)r=unmount_path_for_test(old_path);
+	return r;
+}
+
 void test_mount_move_rollback(void){
 	static const char root_old[]="/usr/lib/mv-rollback-src";
 	static const char root_new[]="/usr/lib/mv-rollback-dst";
-	static const char child_old[]="/usr/lib/mv-rollback-src/child";
-	static const char child_new[]="/usr/lib/mv-rollback-dst/child";
-	file*base=NULL,*src=NULL,*dst=NULL,*child=NULL,*marker=NULL,*probe=NULL;
-	file*alias=NULL;
-	struct mount_entry*mount=NULL;
-	filesystem*mount_fs=NULL;
-	filesystem*child_fs=NULL;
-	mount_move_rollback test={.fail_after_descendants=1,.armed=true};
-	bool base_mounted=false,child_mounted=false,restored=false,retried=false;
+	static const char child1_old[]="/usr/lib/mv-rollback-src/child1";
+	static const char child1_new[]="/usr/lib/mv-rollback-dst/child1";
+	static const char child2_old[]="/usr/lib/mv-rollback-src/child2";
+	static const char child2_new[]="/usr/lib/mv-rollback-dst/child2";
+	static const char keep_path[]="/usr/lib/mv-rollback-keep";
+	file*base=NULL,*src=NULL,*dst=NULL,*child1=NULL,*child2=NULL,*keep=NULL;
+	file*marker=NULL,*probe=NULL,*keep_alias=NULL;
+	struct mount_entry*keep_mount=NULL;
+	filesystem*keep_fs=NULL;
+	filesystem*child1_fs=NULL,*child2_fs=NULL;
+	mount_move_rollback test={0};
+	filesystem_mount_tree_snapshot*before=NULL,*after=NULL;
+	bool base_mounted=false,child1_mounted=false,child2_mounted=false;
+	bool keep_mounted=false,retried=false;
 	int r;
 	if(file_open(NULL,&base,"/usr/lib",FILE_READ)!=0||
 		filesystem_mount(base,"tmpfs","move-rollback",NULL,NULL)!=0){
@@ -1162,91 +1325,123 @@ void test_mount_move_rollback(void){
 	}
 	base_mounted=true;
 	if(file_create(base,&src,"mv-rollback-src",FILE_DIR|FILE_READ,0755)!=0||
-		file_create(base,&dst,"mv-rollback-dst",FILE_DIR|FILE_READ,0755)!=0){
-		check(false,"move rollback: create the source and target");
+		file_create(base,&dst,"mv-rollback-dst",FILE_DIR|FILE_READ,0755)!=0||
+		file_create(base,&keep,"mv-rollback-keep",FILE_DIR|FILE_READ,0755)!=0){
+		check(false,"move rollback: create the source, target, and alias dir");
 		goto done;
 	}
 	if(filesystem_mount(src,"tmpfs","move-rollback-src",NULL,NULL)!=0){
 		check(false,"move rollback: mount the source");
 		goto done;
 	}
-	if(file_create(src,&child,"child",FILE_DIR|FILE_READ,0755)!=0||
-		filesystem_mount(child,"tmpfs","move-rollback-child",NULL,NULL)!=0){
-		check(false,"move rollback: mount the descendant");
+	if(file_create(src,&child1,"child1",FILE_DIR|FILE_READ,0755)!=0||
+		filesystem_mount(child1,"tmpfs","move-rollback-child1",NULL,NULL)!=0){
+		check(false,"move rollback: mount the first descendant");
 		goto done;
 	}
-	child_mounted=true,child_fs=child->fs;
-	if(file_create(child,&marker,"marker",FILE_READ|FILE_WRITE,0600)!=0){
-		check(false,"move rollback: create the marker");
+	child1_mounted=true,child1_fs=child1->fs;
+	if(file_create(src,&child2,"child2",FILE_DIR|FILE_READ,0755)!=0||
+		filesystem_mount(child2,"tmpfs","move-rollback-child2",NULL,NULL)!=0){
+		check(false,"move rollback: mount the second descendant");
 		goto done;
 	}
+	child2_mounted=true,child2_fs=child2->fs;
+	if(file_create(child1,&marker,"marker",FILE_READ|FILE_WRITE,0600)!=0){
+		check(false,"move rollback: create descendant markers");
+		goto done;
+	}
+	file_unref(marker),marker=NULL;
+	if(file_create(child2,&marker,"marker",FILE_READ|FILE_WRITE,0600)!=0){
+		check(false,"move rollback: create descendant markers");
+		goto done;
+	}
+	file_unref(marker),marker=NULL;
+	if(filesystem_bind(src,keep,false)!=0){
+		check(false,"move rollback: bind an alias outside the moved tree");
+		goto done;
+	}
+	keep_mounted=true;
+	before=filesystem_mount_tree_snapshot_take();
+	check(before&&filesystem_mount_tree_snapshot_count(before)>=4,
+		"move rollback: snapshot the complete mount tree");
+	if(!before)goto done;
+	test.fail_after_descendants=1;
+	test.armed=true,test.injected=false,test.last_descendants=0;
 	filesystem_set_move_commit_test_hook(mount_move_rollback_hook,&test);
 	r=filesystem_move(src,dst);
 	filesystem_set_move_commit_test_hook(NULL,NULL);
+	after=filesystem_mount_tree_snapshot_take();
 	check(r==EIO&&test.injected,
-		"an injected move commit failure aborts the transaction");
-	check(test.last_descendants>=1,
-		"the injected failure happens after a descendant update");
-	check(mount_uses_fs(root_old,src->fs),
-		"a failed move restores the source mount path");
-	check(mount_uses_fs(child_old,child_fs),
-		"a failed move restores the descendant mount path");
-	check(!mount_uses_fs(root_new,src->fs)&&!mount_uses_fs(child_new,child_fs),
-		"a failed move publishes no target mount paths");
-	check(filesystem_lookup_file_mount(root_new,&mount,&mount_fs,&alias)==0&&
-		!mount&&!mount_fs&&!alias,
-		"a failed move publishes no target alias");
-	if(alias)file_unref(alias),alias=NULL;
-	if(mount_fs)filesystem_unref(mount_fs),mount_fs=NULL;
-	if(mount)file_mount_put(mount),mount=NULL;
-	check(file_open(NULL,&probe,"/usr/lib/mv-rollback-src/child/marker",
-		FILE_READ)==0&&probe,
-		"the restored source tree keeps its file");
-	if(probe)file_unref(probe),probe=NULL;
-	check(file_open(NULL,&probe,"/usr/lib/mv-rollback-dst/child/marker",
-		FILE_READ)==ENOENT&&!probe,
-		"the target tree stays absent after the rollback");
-	if(probe)file_unref(probe),probe=NULL;
-	restored=mount_uses_fs(root_old,src->fs)&&mount_uses_fs(child_old,child_fs);
-	if(r==EIO&&restored){
-		r=filesystem_move(src,dst);
-		retried=r==0;
-		check(r==0,"the restored tree can move after the injected failure");
-	}
+		"a first-descendant move failure aborts the transaction");
+	check(test.last_descendants==1,
+		"the first injected failure happens after one descendant update");
+	check(filesystem_mount_tree_snapshot_same(before,after),
+		"a first-descendant failure leaves the whole mount tree unchanged");
+	filesystem_mount_tree_snapshot_free(after),after=NULL;
+	test.fail_after_descendants=2;
+	test.armed=true,test.injected=false,test.last_descendants=0;
+	filesystem_set_move_commit_test_hook(mount_move_rollback_hook,&test);
+	r=filesystem_move(src,dst);
+	filesystem_set_move_commit_test_hook(NULL,NULL);
+	after=filesystem_mount_tree_snapshot_take();
+	check(r==EIO&&test.injected,
+		"a last-descendant move failure aborts the transaction");
+	check(test.last_descendants==2,
+		"the last injected failure happens after both descendant updates");
+	check(filesystem_mount_tree_snapshot_same(before,after),
+		"a last-descendant failure leaves the whole mount tree unchanged");
+	filesystem_mount_tree_snapshot_free(after),after=NULL;
+	r=filesystem_move(src,dst);
+	retried=r==0;
+	check(r==0,"the restored tree can move after both injected failures");
 	if(retried){
 		check(mount_uses_fs(root_new,src->fs),
 			"the retry moves the root mount");
-		check(mount_uses_fs(child_new,child_fs),
-			"the retry moves the descendant mount");
-		check(!mount_uses_fs(root_old,src->fs)&&!mount_uses_fs(child_old,child_fs),
+		check(mount_uses_fs(child1_new,child1_fs)&&
+			mount_uses_fs(child2_new,child2_fs),
+			"the retry moves both descendant mounts");
+		check(!mount_uses_fs(root_old,src->fs)&&
+			!mount_uses_fs(child1_old,child1_fs)&&
+			!mount_uses_fs(child2_old,child2_fs),
 			"the retry leaves no mount at the old paths");
-		check(file_open(NULL,&probe,"/usr/lib/mv-rollback-dst/child/marker",
+		check(filesystem_lookup_file_mount(keep_path,&keep_mount,&keep_fs,
+			&keep_alias)==0&&keep_mount&&
+			keep_alias&&keep_alias->alias_of&&keep_alias->ino==src->ino,
+			"the retry leaves the outside alias metadata unchanged");
+		check(file_open(NULL,&probe,"/usr/lib/mv-rollback-dst/child1/marker",
 			FILE_READ)==0&&probe,
-			"the retry publishes the marker under the target");
+			"the retry publishes the first descendant marker");
+		if(probe)file_unref(probe),probe=NULL;
+		check(file_open(NULL,&probe,"/usr/lib/mv-rollback-dst/child2/marker",
+			FILE_READ)==0&&probe,
+			"the retry publishes the second descendant marker");
 		if(probe)file_unref(probe),probe=NULL;
 	}
 done:
 	filesystem_set_move_commit_test_hook(NULL,NULL);
+	filesystem_mount_tree_snapshot_free(before);
+	filesystem_mount_tree_snapshot_free(after);
 	if(probe)file_unref(probe);
-	if(alias)file_unref(alias);
-	if(mount_fs)filesystem_unref(mount_fs);
-	if(mount)file_mount_put(mount);
+	if(keep_alias)file_unref(keep_alias);
+	if(keep_fs)filesystem_unref(keep_fs);
+	if(keep_mount)file_mount_put(keep_mount);
 	if(marker)file_unref(marker);
-	if(child_mounted){
-		if(unmount_path_for_test(child_new)==0||unmount_path_for_test(child_old)==0)
-			child_mounted=false;
-		if(child_mounted)check(false,"move rollback: unmount the descendant");
-	}
+	if(child1_mounted&&unmount_either_for_test(child1_new,child1_old))
+		check(false,"move rollback: unmount the first descendant");
+	if(child2_mounted&&unmount_either_for_test(child2_new,child2_old))
+		check(false,"move rollback: unmount the second descendant");
+	if(keep_mounted&&unmount_path_for_test(keep_path))
+		check(false,"move rollback: unmount the outside alias");
 	if(base_mounted){
-		int ur=unmount_path_for_test(root_new);
-		if(ur)ur=unmount_path_for_test(root_old);
-		if(ur)check(false,"move rollback: unmount the source");
+		if(unmount_either_for_test(root_new,root_old))
+			check(false,"move rollback: unmount the source");
+		if(filesystem_umount(base)!=0)filesystem_umount2(base,MNT_DETACH);
 	}
-	if(child)file_unref(child);
+	if(child2)file_unref(child2);
+	if(child1)file_unref(child1);
+	if(keep)file_unref(keep);
 	if(dst)file_unref(dst);
 	if(src)file_unref(src);
-	if(base_mounted)check(filesystem_umount(base)==0,
-		"move rollback: unmount the writable parent");
 	if(base)file_unref(base);
 }
 

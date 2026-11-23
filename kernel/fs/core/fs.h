@@ -105,6 +105,19 @@ typedef int(*filesystem_move_commit_test_hook)(void*,size_t);
 extern void filesystem_set_move_commit_test_hook(
 	filesystem_move_commit_test_hook hook,void*context
 );
+/* Test-only normalized view of every mount edge in the current namespace. */
+typedef struct filesystem_mount_tree_snapshot filesystem_mount_tree_snapshot;
+extern filesystem_mount_tree_snapshot*filesystem_mount_tree_snapshot_take(void);
+extern bool filesystem_mount_tree_snapshot_same(
+	const filesystem_mount_tree_snapshot*left,
+	const filesystem_mount_tree_snapshot*right
+);
+extern size_t filesystem_mount_tree_snapshot_count(
+	const filesystem_mount_tree_snapshot*snapshot
+);
+extern void filesystem_mount_tree_snapshot_free(
+	filesystem_mount_tree_snapshot*snapshot
+);
 typedef void(*file_open_retry_test_hook)(void*);
 extern void file_open_set_retry_test_hook(
 	file_open_retry_test_hook hook,void*context

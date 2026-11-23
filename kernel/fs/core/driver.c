@@ -1035,6 +1035,152 @@ int filesystem_mount_snapshot(
 	return r;
 }
 
+typedef struct mount_tree_snapshot_entry{
+	char path[FILE_PATH_MAX];
+	filesystem*fs;
+	uint64_t id;
+	file*alias;
+	file*alias_of;
+	bool alias_borrowed;
+	unsigned alias_users;
+	uint64_t alias_ino;
+	file_type alias_type;
+	mode_t alias_mode;
+	file_flag alias_flags;
+	filesystem*alias_fs;
+	uint64_t flags;
+	dev_t target_dev;
+	uint64_t target_ino;
+	file_type target_type;
+	dev_t target_parent_dev;
+	uint64_t target_parent_ino;
+	char target_name[FILE_NAME_MAX];
+	unsigned propagation;
+	bool expired;
+	bool mounting;
+	bool unmounting;
+	bool owner;
+	task*activating_owner;
+	file*detached;
+	file*fs_mount;
+	uint64_t fs_mount_ino;
+	file_type fs_mount_type;
+	dev_t fs_dev;
+	uint64_t fs_mount_id;
+	char fs_name[FILE_NAME_MAX];
+}mount_tree_snapshot_entry;
+
+struct filesystem_mount_tree_snapshot{
+	size_t count;
+	mount_tree_snapshot_entry*entries;
+};
+
+static void mount_tree_snapshot_fill(
+	mount_tree_snapshot_entry*entry,mount_entry*source
+){
+	memzero(entry,sizeof(*entry));
+	strlcpy(entry->path,source->path,sizeof(entry->path));
+	entry->fs=source->fs;
+	entry->id=source->id;
+	entry->flags=source->flags;
+	entry->target_dev=source->target_dev;
+	entry->target_ino=source->target_ino;
+	entry->target_type=source->target_type;
+	entry->target_parent_dev=source->target_parent_dev;
+	entry->target_parent_ino=source->target_parent_ino;
+	strlcpy(entry->target_name,source->target_name,sizeof(entry->target_name));
+	entry->propagation=source->propagation;
+	entry->expired=source->expired;
+	entry->mounting=source->mounting;
+	entry->unmounting=source->unmounting;
+	entry->owner=source->owner;
+	entry->activating_owner=source->activating_owner;
+	entry->detached=source->detached;
+	if(source->alias){
+		entry->alias=source->alias;
+		entry->alias_of=source->alias->alias_of;
+		entry->alias_borrowed=source->alias->fs_borrowed;
+		entry->alias_users=source->alias->alias_users;
+		entry->alias_ino=source->alias->ino;
+		entry->alias_type=source->alias->type;
+		entry->alias_mode=source->alias->mode;
+		entry->alias_flags=source->alias->flags;
+		entry->alias_fs=source->alias->fs;
+	}
+	if(source->fs){
+		entry->fs_dev=source->fs->dev;
+		entry->fs_mount_id=source->fs->mount_id;
+		strlcpy(entry->fs_name,source->fs->name,sizeof(entry->fs_name));
+		entry->fs_mount=source->fs->mount;
+		if(entry->fs_mount){
+			entry->fs_mount_ino=entry->fs_mount->ino;
+			entry->fs_mount_type=entry->fs_mount->type;
+		}
+	}
+}
+
+filesystem_mount_tree_snapshot*filesystem_mount_tree_snapshot_take(void){
+	mnt_namespace*ns;
+	filesystem_mount_tree_snapshot*snapshot;
+	int attempt;
+	if(unlikely(!(ns=mnt_ns_current())))return NULL;
+	for(attempt=0;attempt<8;attempt++){
+		size_t capacity=filesystem_mount_namespace_count(ns);
+		size_t actual=0;
+		list*l;
+		snapshot=zalloc(sizeof(*snapshot));
+		if(unlikely(!snapshot))break;
+		if(capacity&&unlikely(!(snapshot->entries=
+			zalloc(capacity*sizeof(*snapshot->entries))))){
+			free(snapshot);
+			snapshot=NULL;
+			break;
+		}
+		spinlock_lock(&mount_lock);
+		if((l=list_first(ns->mounts)))do{
+			mount_entry*entry=container_of(l,mount_entry,list);
+			if(actual<capacity)
+				mount_tree_snapshot_fill(&snapshot->entries[actual],entry);
+			actual++;
+		}while((l=list_next(l)));
+		spinlock_unlock(&mount_lock);
+		if(actual<=capacity){
+			snapshot->count=actual;
+			ns_put(&ns->ns);
+			return snapshot;
+		}
+		free(snapshot->entries);
+		free(snapshot);
+		snapshot=NULL;
+	}
+	ns_put(&ns->ns);
+	return snapshot;
+}
+
+bool filesystem_mount_tree_snapshot_same(
+	const filesystem_mount_tree_snapshot*left,
+	const filesystem_mount_tree_snapshot*right
+){
+	if(!left||!right||left->count!=right->count)return false;
+	if(!left->count)return true;
+	return memcmp(left->entries,right->entries,
+		left->count*sizeof(*left->entries))==0;
+}
+
+size_t filesystem_mount_tree_snapshot_count(
+	const filesystem_mount_tree_snapshot*snapshot
+){
+	return snapshot?snapshot->count:0;
+}
+
+void filesystem_mount_tree_snapshot_free(
+	filesystem_mount_tree_snapshot*snapshot
+){
+	if(!snapshot)return;
+	free(snapshot->entries);
+	free(snapshot);
+}
+
 void filesystem_dump_mounts(void){
 	mnt_namespace*ns;
 	list*l;
