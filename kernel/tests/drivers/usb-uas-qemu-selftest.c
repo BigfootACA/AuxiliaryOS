@@ -816,6 +816,7 @@ static int usb_uas_qemu_selftest(void)
 						  5000);
 	}
 	reader_error = __atomic_load_n(&state->error, __ATOMIC_ACQUIRE);
+	reader_error = reader_result ? reader_result : reader_error;
 	gate_result = usb_test_gate_result();
 	log_info("UAS held request result reader=%d gate=%d",
 		reader_error, gate_result);
