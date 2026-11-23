@@ -136,8 +136,13 @@ fail:
 	return status==EFI_OUT_OF_RESOURCES?ENOMEM:EIO;
 }
 
-static efi_status load_algorithm(efi_domain*domain,uint64_t address,crypto_algorithm*algorithm){
-	if(!address||address>UINTN_MAX)return EFI_INVALID_PARAMETER;
+static efi_status load_algorithm(efi_domain *domain, uint64_t address,
+	crypto_algorithm *algorithm)
+{
+	if (!address || address > UINTN_MAX ||
+		!efi_provider_user_range(domain->mm, address, sizeof(efi_guid),
+			VM_READ))
+		return EFI_INVALID_PARAMETER;
 	efi_guid guid;
 	if(mm_copy_from_user(domain->mm,&guid,address,sizeof(guid)))return EFI_INVALID_PARAMETER;
 	for(size_t index=0;index<ARRAY_SIZE(algorithms);index++){
