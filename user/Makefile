@@ -70,6 +70,7 @@ include $(TOPDIR)/user/imaged/Makefile
 include $(TOPDIR)/user/wallpaperd/Makefile
 include $(TOPDIR)/user/assistive/Makefile
 include $(TOPDIR)/user/esysmgr/Makefile
+include $(TOPDIR)/user/jobsched/Makefile
 include $(TOPDIR)/user/logd/Makefile
 include $(TOPDIR)/user/busctl/Makefile
 include $(TOPDIR)/user/devctl/Makefile

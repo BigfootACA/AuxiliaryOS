@@ -206,6 +206,7 @@ VALID_GROUPS="$VALID_GROUPS auxinstall"
 VALID_GROUPS="$VALID_GROUPS auxinstall-wire auxinstall-e2e"
 VALID_GROUPS="$VALID_GROUPS mbsnrtowcs wide-offset mremap"
 VALID_GROUPS="$VALID_GROUPS android-images"
+VALID_GROUPS="$VALID_GROUPS jobsched"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4"
 VALID_GROUPS="$VALID_GROUPS review-b1-smp1 review-b1-smp4 uas"
 VALID_GROUPS="$VALID_GROUPS all-smp4 arm64-register"
@@ -4330,6 +4331,10 @@ if group_selected vmmgr-runtime;then
 	done
 fi
 
+run_case "jobsched" 1 yes "loglevel=6 rdinit=/bin/jobsched-selftest poweroff_after_test"
+expect_in "jobsched" "$LOGDIR/jobsched.log" \
+	'jobsched selftest: [1-9][0-9]* passed, 0 failed' \
+	"policy, ticket lifetime, and bounded quota accounting pass"
 run_case "confd" 1 yes "loglevel=6 rdinit=/bin/confd-selftest poweroff_after_test"
 run_case "savedstate" 1 yes "loglevel=6 rdinit=/bin/confd-selftest poweroff_after_test"
 run_case "httpd" 2 yes "loglevel=6 rdinit=/bin/httpd-selftest poweroff_after_test"
