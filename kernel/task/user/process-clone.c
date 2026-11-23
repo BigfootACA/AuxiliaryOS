@@ -84,6 +84,7 @@ intn_t task_clone(
 	task*parent=task_current(),*child;
 	cpu_context*saved;
 	mm_struct*mm=NULL;
+	int clone_error=ENOMEM;
 	const uintn_t supported=
 		CLONE_SIGNAL_MASK|CLONE_VM|CLONE_VFORK|CLONE_FILES|CLONE_SIGHAND|
 		CLONE_FS|
@@ -125,11 +126,14 @@ intn_t task_clone(
 	else cmdline[0]=0;
 	environ=task_environment_get(parent->environ);
 	if(flags&CLONE_VM)mm=mm_ref(parent->mm);
-	else mm=mm_clone(parent->mm);
+	else{
+		mm=mm_clone(parent->mm);
+		if(!mm)clone_error=errno==EAGAIN?EAGAIN:ENOMEM;
+	}
 	if(unlikely(!mm)){
 		free(cmdline);
 		task_environment_put(environ);
-		return -ENOMEM;
+		return -clone_error;
 	}
 	child=task_create_ex(parent->name?:"forked",fork_child_entry,NULL,parent->priority,false);
 	if(unlikely(!child)){
