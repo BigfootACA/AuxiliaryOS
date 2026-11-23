@@ -162,12 +162,21 @@ static bool mapped_test(void){
 		goto out;
 	}
 	bool mapped=page_user_mapping_count(f)>0;
+	/* Isolate the mapcount guard from the fixture's mapping reference. */
+	if(page_ref_dec(f)<=0){
+		log_error("FAIL: drop shared mapping fixture reference");
+		goto out;
+	}
 	folio_put(f);
 	f=NULL;
 	(void)mm_direct_reclaim(mm_page_total_count(),MM_ALLOC_RECLAIM);
 	bool retained=false;
 	if(!filemap_get_folio(&m,0,&f)){
 		retained=page_user_mapping_count(f)>0;
+		if(retained&&page_ref_inc(f)<=0){
+			retained=false;
+			log_error("FAIL: restore shared mapping fixture reference");
+		}
 		folio_put(f);
 		f=NULL;
 	}
