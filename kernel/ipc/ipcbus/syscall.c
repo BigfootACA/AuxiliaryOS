@@ -201,7 +201,8 @@ static intn_t do_register(uintn_t busfd,uintn_t uargs,reg_kind kind){
 		return -EACCES;
 	if(!(bus=bus_get((intn_t)busfd,&conn,&r)))return -r;
 	if(kind!=REG_SUBSCRIBE)r=ipcbus_path_claim(conn,path);
-	else if(mode==IPCBUS_SUB_MONITOR||mode==IPCBUS_SUB_ACTIVATOR)r=ipcbus_path_observe(conn,path);
+	else if(mode==IPCBUS_SUB_MONITOR||mode==IPCBUS_SUB_ACTIVATOR)
+		r=ipcbus_path_observe(conn,path,mode==IPCBUS_SUB_ACTIVATOR);
 	else r=0;
 	if(r){
 		file_unref(bus);

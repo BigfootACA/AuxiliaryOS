@@ -306,10 +306,20 @@ int ipcbus_path_claim(ipcbus_conn*connection,const char*path){
 	return path_claim(connection,path,true);
 }
 
-int ipcbus_path_observe(ipcbus_conn*connection,const char*path){
+int ipcbus_path_observe(ipcbus_conn*connection,const char*path,bool activate){
 	size_t length=strlen(path);
 	int result=0;
 	task*caller=task_current();
+	if(activate&&manager_role()){
+		ipcbus_entry*entry;
+		if(!ipcbus_entry_get(IPCBUS_KIND_PATH,path,"",false,&entry)){
+			spinlock_lock(&ipcbus_ns_lock);
+			bool owned=entry->security&&entry->security->manager==connection;
+			spinlock_unlock(&ipcbus_ns_lock);
+			ipcbus_entry_put(entry);
+			if(owned)return 0;
+		}
+	}
 	if(strcmp(path,"/kernel")&&strncmp(path,"/kernel/",8)){
 		result=path_claim(connection,path,false);
 		if(result)return result;

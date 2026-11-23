@@ -975,8 +975,9 @@ static char**environment(unit*u,service*s,const char*home,const char*user,int nf
 	if(env)env=strv_add_pair(env,"ESYSMGR_UNIT",u->name);
 	if(env&&home)env=strv_add_pair(env,"HOME",home);
 	if(env&&user)env=strv_add_pair(env,"USER",user);
-	if(env&&nfds){
-		snprintf(entry,sizeof(entry),"ESYSMGR_LISTEN_FDS=%d",nfds);
+	int sockets=nfds-(s->bus_own&&nfds?1:0);
+	if(env&&sockets){
+		snprintf(entry,sizeof(entry),"ESYSMGR_LISTEN_FDS=%d",sockets);
 		env=strv_add(env,entry);
 		if(env)env=strv_add(env,"ESYSMGR_LISTEN_FD_START=3");
 	}
@@ -1171,6 +1172,8 @@ static void child_run(unit*u,service*s,svc_action*a,int err,int*fds,int nfds,
 		e=errno;
 		goto fail;
 	}
+	bool publication=a==s->actions[ST_START]&&s->bus_own&&nfds;
+	if(publication&&fcntl(3+nfds-1,F_SETFD,FD_CLOEXEC)<0){e=errno;goto fail;}
 	if(startup_fd>=0){
 		if(dup2(startup_fd,3+nfds)<0){
 			e=errno;
@@ -1254,6 +1257,15 @@ static void child_run(unit*u,service*s,svc_action*a,int err,int*fds,int nfds,
 			e = -e;
 			goto fail;
 		}
+	}
+	if(publication){
+		int slot=3+nfds-1;
+		/* Create the pool with the final credentials, before the trusted exec. */
+		int recipient=ipcbus_sys_create(IPCBUS_CLOEXEC,0);
+		if(recipient<0){e=errno;goto fail;}
+		if((e=bus_bind_unit(u,slot,recipient,s->lease_bus)))goto fail;
+		if(dup2(recipient,slot)<0){e=errno;goto fail;}
+		close(recipient);
 	}
 	if(!(env=environment(u,s,home,user,nfds,startup_fd,watchdog_fd))){
 		e=ENOMEM;
@@ -1676,7 +1688,7 @@ static int spawn(unit*u,int stage,bool main){
 	svc_action*a=s->actions[stage];
 	int err[2],ready[2]={-1,-1},heartbeat[2]={-1,-1};
 	int*fds=NULL,nfds=0,conn=-1,e=0;
-	int output[2]={-1,-1},publication=-1;
+	int output[2]={-1,-1};
 	pid_t pid=-1;
 	bool exec_failed=false;
 	if(main&&(e=socket_handover(u,&fds,&nfds,&conn))){
@@ -1689,11 +1701,9 @@ static int spawn(unit*u,int stage,bool main){
 	}
 	if(main&&s->bus_own){
 		int*more;
-		if((publication=ipcbus_sys_create(IPCBUS_CLOEXEC,0))<0){e=errno;goto out;}
-		if((e=bus_bind_unit(u,publication,s->lease_bus)))goto out;
 		if(!(more=realloc(fds,(size_t)(nfds+1)*sizeof(*fds)))){e=ENOMEM;goto out;}
 		fds=more;
-		fds[nfds++]=publication;
+		fds[nfds++]=bus_manager_fd();
 	}
 	if(pipe2(err,O_CLOEXEC)<0){
 		e=errno;
@@ -1761,7 +1771,6 @@ static int spawn(unit*u,int stage,bool main){
 		}
 	}else close(err[0]);
 	out:
-	if(publication>=0)close(publication);
 	if(main)s->lease_bus=0;
 	if(conn>=0)close(conn);
 	free(fds);

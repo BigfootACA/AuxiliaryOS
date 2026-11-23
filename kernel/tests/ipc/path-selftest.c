@@ -747,6 +747,8 @@ static int path_selftest(void){
 	if(idle_close_worker)selftest_task_join(idle_close_worker,NULL);
 	caller->aux_role=AUX_ROLE_MANAGER;
 	if(!check(!ipcbus_path_reserve(manager,path,"path-test",&generation),"reserve a namespace node"))goto out;
+	check(!ipcbus_path_observe(manager,path,true),"the manager activates its own reservation");
+	check(ipcbus_path_observe(manager,path,false)==EACCES,"activation does not grant monitoring");
 	check(ipcbus_path_bind(manager,owner,path,lease->id,generation+1)==ESTALE,"reject a stale binding generation");
 	if(!check(!ipcbus_path_bind(manager,owner,path,lease->id,generation),"bind one publication connection"))goto out;
 	check(ipcbus_path_release(manager,path,"path-test",generation)==ESTALE,"reject a stale release generation");
@@ -754,7 +756,7 @@ static int path_selftest(void){
 	strlcpy(caller->aux_role_unit,"path-test",sizeof(caller->aux_role_unit));
 	check(!ipcbus_path_claim(owner,path),"the designated service can publish");
 	check(ipcbus_path_claim(sibling,path)==EACCES,"a sibling service connection cannot publish");
-	check(ipcbus_path_observe(sibling,"/system")==EACCES,"ancestor monitors cannot bypass a reservation");
+	check(ipcbus_path_observe(sibling,"/system",false)==EACCES,"ancestor monitors cannot bypass a reservation");
 	ipcbus_entry*entry=NULL;
 	if(!ipcbus_entry_get(IPCBUS_KIND_PATH,path,"",false,&entry)){
 		spinlock_lock(&ipcbus_ns_lock);

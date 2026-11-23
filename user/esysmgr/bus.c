@@ -977,13 +977,19 @@ void bus_reserve_units(void){
 	prepared_reservations=(list_queue)list_queue_initiator;
 }
 
-int bus_bind_unit(unit*target,int recipient,uint64_t lease_bus){
+int bus_manager_fd(void){return bus;}
+
+int bus_bind_unit(unit*target,int manager,int recipient,uint64_t lease_bus){
 	char**paths=service_bus_owned(target);
-	if(!lease_bus)lease_bus=ipcbus_bus_id(bus);
+	struct ipcbus_info info;
+	if(!lease_bus){
+		if(ipcbus_sys_ctl(manager,IPCBUS_CTL_INFO,&info)<0)return errno;
+		lease_bus=info.bus;
+	}
 	for(size_t index=0;paths&&paths[index];index++){
 		uint64_t generation;
-		if(ipcbus_reserve_path(bus,paths[index],target->name,&generation)<0)return errno;
-		if(ipcbus_bind_path(bus,paths[index],recipient,lease_bus,generation)<0)return errno;
+		if(ipcbus_reserve_path(manager,paths[index],target->name,&generation)<0)return errno;
+		if(ipcbus_bind_path(manager,paths[index],recipient,lease_bus,generation)<0)return errno;
 	}
 	return 0;
 }

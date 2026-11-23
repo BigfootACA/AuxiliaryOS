@@ -1142,7 +1142,7 @@ extern void(*ipcbus_property_read_path_test_hook)(ipcbus_entry*,ipcbus_property*
 #endif
 extern void ipcbus_method_evict_locked(ipcbus_entry*entry,list_queue*retired);
 extern void ipcbus_method_revoke(ipcbus_method*method);
-extern int ipcbus_path_observe(ipcbus_conn*connection,const char*path);
+extern int ipcbus_path_observe(ipcbus_conn*connection,const char*path,bool activate);
 extern void ipcbus_path_disconnect(ipcbus_conn*connection);
 extern void ipcbus_path_register(ipcbus_conn*connection);
 extern void ipcbus_path_unregister(ipcbus_conn*connection);
