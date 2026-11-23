@@ -59,6 +59,7 @@ typedef struct services_mock{
 	int wireless_state;
 	int wifi_events;
 	int governor;
+	int power_event;
 	int log_level;
 	int log_size;
 	int boot_entries;
@@ -260,10 +261,11 @@ static void mock_services_open(void){
 	ipcbus_value*state,*memory,*entries,*array,*entry;
 	ipcbus_value*failure=ipcbus_value_map();
 	services_mock_state.wireless_state = services_mock_state.wifi_events =
-		services_mock_state.governor = -1;
+		services_mock_state.governor = services_mock_state.power_event = -1;
 	services_mock_state.log_level=services_mock_state.log_size=-1;
 	services_mock_state.boot_entries=-1;
 	if(bus<0)return;
+	services_mock_state.power_event=ipcbus_create_channel(bus,SETTINGS_POWER_ROOT,"Changed");
 	state=ipcbus_value_map();
 	ipcbus_value_set(state,"state",ipcbus_value_string("associated"));
 	ipcbus_value_set(state,"authentication",ipcbus_value_string("connected"));
@@ -659,6 +661,31 @@ static int32_t mock_owner_connect(int bus,ipcbus_call*call,const ipcbus_message*
 	return mock_reply_empty(call,-service_owner.connect_error);
 }
 
+static int32_t mock_policies(int bus,ipcbus_call*call,const ipcbus_message*m,void*ctx){
+	ipcbus_writer w;
+	ipcbus_result res={0};
+	(void)m;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_array_begin(&w);
+	if(!ctx){
+		int rc=ipcbus_read_property(bus,SETTINGS_KERNEL_ROOT "/cpufreq/policy0","Governor",&res);
+		if(rc<0){int e=errno;ipcbus_writer_fini(&w);return -e;}
+		ipcbus_write_map_begin(&w);
+		ipcbus_write_key(&w,"id");ipcbus_write_string(&w,"policy0");
+		ipcbus_write_key(&w,"Governor");ipcbus_write_view(&w,res.value);
+		ipcbus_write_key(&w,"AvailableGovernors");ipcbus_write_string(&w,"performance powersave schedutil");
+		ipcbus_write_key(&w,"MinFreq");ipcbus_write_int(&w,500000000);
+		ipcbus_write_key(&w,"MaxFreq");ipcbus_write_int(&w,2400000000LL);
+		ipcbus_write_key(&w,"CurFreq");ipcbus_write_int(&w,1800000000);
+		ipcbus_write_map_end(&w);
+		ipcbus_result_release(bus,&res);
+	}
+	ipcbus_write_array_end(&w);
+	int rc=ipcbus_reply_writer(call,0,&w);
+	ipcbus_writer_fini(&w);
+	return rc<0?-errno:0;
+}
+
 static uint32_t mock_panel_level;
 static unsigned mock_panel_gets;
 static unsigned mock_panel_sets;
@@ -703,6 +730,9 @@ static int mock_owner_run(int command,int acknowledgement){
 	char ready='1';
 	mock_notification_policy_reset();
 	if((bus=ipcbus_create())<0)goto done;
+	if(ipcbus_create_method(bus,SETTINGS_POWER_ROOT,"Policies",mock_policies,NULL)<0||
+	   ipcbus_create_method(bus,SETTINGS_POWER_ROOT,"Devfreq",mock_policies,(void*)1)<0||
+	   ipcbus_create_method(bus,SETTINGS_DEVICE_ROOT,"Blocks",mock_blocks,NULL)<0)goto done;
 	if(mock_notification_publish(bus)<0&&errno!=EEXIST)goto done;
 	for(size_t index=0;index<sizeof(methods)/sizeof(methods[0]);index++){
 		methods[index] = index == 2 ? ipcbus_create_method_ex(
@@ -2356,7 +2386,8 @@ static void test_window(void){
 		check(focused_contains("schedutil"),
 			"an unrelated log notification keeps governor focus");
 		value=ipcbus_value_string("powersave");
-		check(ipcbus_property_set(services_mock_state.governor,value)==0,
+		check(ipcbus_property_set(services_mock_state.governor,value)==0&&
+			ipcbus_send_channel(services_mock_state.power_event,NULL)==0,
 			"the governor changes while its page is open");
 		ipcbus_value_free(value);
 		aux_lv_tick(600);

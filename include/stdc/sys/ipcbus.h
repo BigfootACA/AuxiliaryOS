@@ -554,6 +554,8 @@ struct ipcbus_peer_cgroup_args{
 struct ipcbus_call_subject{
 	uint64_t call_id;
 	uint32_t role;
+	uint32_t gid;
+	uint32_t member;
 	char unit[64];
 };
 

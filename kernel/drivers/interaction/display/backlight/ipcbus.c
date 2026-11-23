@@ -241,12 +241,12 @@ void backlight_ipcbus_register(backlight_device*backlight){
 		IPCBUS_PROP_READONLY,0444,NULL,bl_info_read,object,
 		&object->info);
 	if(!r)r=ipcbus_kproperty_create_lazy(object->path,"Brightness",
-		IPCBUS_PROP_REVIEW,0644,bl_brightness_review,bl_brightness_read,
+		IPCBUS_PROP_REVIEW,IPCBUS_SYSTEM_ONLY|0644,bl_brightness_review,bl_brightness_read,
 		object,&object->brightness);
 	if(!r)r=ipcbus_kproperty_set_perm(object->brightness,0,AUX_BACKLIGHT_GID,
 		0664,NULL,0);
 	if(!r)r=ipcbus_kproperty_create_lazy(object->path,"ActualBrightness",
-		IPCBUS_PROP_READONLY,0444,NULL,bl_actual_read,object,
+		IPCBUS_PROP_READONLY,IPCBUS_SYSTEM_ONLY|0444,NULL,bl_actual_read,object,
 		&object->actual);
 	if(!r)r=ipcbus_kproperty_create_lazy(object->path,"Power",
 		IPCBUS_PROP_READONLY,0444,NULL,bl_power_read,object,
@@ -254,7 +254,7 @@ void backlight_ipcbus_register(backlight_device*backlight){
 	if(!r)r=ipcbus_kproperty_create_lazy(object->path,"Capabilities",
 		IPCBUS_PROP_READONLY,0444,NULL,bl_capabilities_read,object,
 		&object->capabilities);
-	if(!r)r=ipcbus_kchannel_create_mode(object->path,"Changed",0444,
+	if(!r)r=ipcbus_kchannel_create_mode(object->path,"Changed",IPCBUS_SYSTEM_ONLY|0444,
 		&object->changed);
 	if(r)goto fail;
 	__atomic_store_n(&backlight->ipcbus,object,__ATOMIC_RELEASE);

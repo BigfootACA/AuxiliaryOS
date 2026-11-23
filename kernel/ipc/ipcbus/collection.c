@@ -183,6 +183,11 @@ int ipcbus_collection_init_modes(ipcbus_collection*c,const char*path,
 	return ipcbus_collection_init_checked(c,path,read_mode,method_mode,NULL);
 }
 
+int ipcbus_collection_init_system(ipcbus_collection*c,const char*path){
+	return ipcbus_collection_init_modes(c,path,
+		IPCBUS_SYSTEM_ONLY|0444,IPCBUS_SYSTEM_ONLY|0555);
+}
+
 int ipcbus_collection_init(ipcbus_collection*c,const char*path){
 	return ipcbus_collection_init_modes(c,path,0444,0555);
 }

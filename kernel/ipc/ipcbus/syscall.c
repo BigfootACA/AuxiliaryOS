@@ -1218,7 +1218,11 @@ static intn_t sys_ipcbus_ctl(uintn_t fd,uintn_t op,uintn_t uarg,uintn_t a3,uintn
 	if(op==IPCBUS_CTL_CALL_AUTHORIZED||op==IPCBUS_CTL_CALL_SUBJECT){
 		uint64_t id;
 		struct ipcbus_call_subject subject={0};
-		if((r=mm_copy_from_user(mm,&id,uarg,sizeof(id))))return -r;
+		if(op==IPCBUS_CTL_CALL_SUBJECT){
+			if((r=mm_copy_from_user(mm,&subject,uarg,sizeof(subject))))return -r;
+			id=subject.call_id;
+			memset(subject.unit,0,sizeof(subject.unit));
+		}else if((r=mm_copy_from_user(mm,&id,uarg,sizeof(id))))return -r;
 		if(!(bus=bus_get((intn_t)fd,&conn,&r)))return -r;
 		subject.call_id=id;
 		r=ipcbus_call_authorized(conn,id,op==IPCBUS_CTL_CALL_SUBJECT?&subject:NULL);

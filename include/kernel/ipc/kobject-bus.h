@@ -39,6 +39,7 @@ typedef struct kobject_bus_desc{
 	size_t nmethods;
 	/* Changed is metadata; a restricted object keeps it root-only. */
 	uint32_t changed_mode;
+	bool system_only;
 }kobject_bus_desc;
 
 /* The owner serializes register/update/unregister, outside its state lock.

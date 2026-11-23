@@ -218,6 +218,7 @@ extern int ipcbus_set_policy(int bus,const char*prefix,uid_t uid,int64_t gid);
 /* Recheck a received call against current method permissions and saved credentials. */
 extern int ipcbus_call_authorized(ipcbus_call*call);
 extern int ipcbus_call_subject_get(ipcbus_call*call,struct ipcbus_call_subject*subject);
+extern int ipcbus_call_subject_group(ipcbus_call*call,gid_t gid,struct ipcbus_call_subject*subject);
 extern int ipcbus_remove_policy(int bus,const char*prefix);
 extern int ipcbus_reserve_path(int bus,const char*path,const char*unit,uint64_t*generation);
 extern int ipcbus_release_path(int bus,const char*path,const char*unit,uint64_t generation);

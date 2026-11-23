@@ -83,7 +83,7 @@ static const kobject_bus_property properties[]={
 	{.name="OPPs",.type=IPCBUS_TYPE_ARRAY,.id=DVFS_OPPS,.get=read_status},
 	{.name="Limits",.type=IPCBUS_TYPE_MAP,.id=DVFS_LIMITS,.mode=0664,.gid=AUX_DVFS_GID,.get=read_status,.set=write_status},
 };
-static const kobject_bus_desc descriptor={.properties=properties,.nproperties=ARRAY_SIZE(properties)};
+static const kobject_bus_desc descriptor={.properties=properties,.nproperties=ARRAY_SIZE(properties),.system_only=true};
 
 int dvfs_interface_update(dvfs_interface*bus,const dvfs_status*status){
 	ipcbus_writer w;

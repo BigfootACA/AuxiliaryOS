@@ -4,6 +4,7 @@
  */
 
 #include"ipcbus-common.h"
+#include"../powerd/client.h"
 
 static void devfreq_usage(void){
 	puts("Usage: devfreq [status] [DEVICE]\n"
@@ -13,20 +14,19 @@ static void devfreq_usage(void){
 	     "DEVICE is deviceN, as shown by devfreq.");
 }
 
-static int devfreq_show(int bus,const char*path,bool headings){
+static int devfreq_show(ipcbus_view row,const char*id,bool headings){
 	char cur[32],minimum[32],maximum[32];
-	char*governor;
+	const char*governor;
 	int64_t cur_hz=0,min_hz=0,max_hz=0;
-	if(ktool_ipcbus_read_int(bus,path,"CurFreq",&cur_hz)<0)return errno;
-	if(ktool_ipcbus_read_int(bus,path,"MinFreq",&min_hz)<0)return errno;
-	if(ktool_ipcbus_read_int(bus,path,"MaxFreq",&max_hz)<0)return errno;
-	if(!(governor=ktool_ipcbus_read_string(bus,path,"Governor")))return errno;
+	if(!ipcbus_view_int(ipcbus_view_get(row,"CurFreq"),&cur_hz)||
+	   !ipcbus_view_int(ipcbus_view_get(row,"MinFreq"),&min_hz)||
+	   !ipcbus_view_int(ipcbus_view_get(row,"MaxFreq"),&max_hz)||
+	   !(governor=ipcbus_view_string(ipcbus_view_get(row,"Governor"),NULL)))return EPROTO;
 	if(headings)printf("%-16s %-12s %-12s %-12s %s\n","DEVICE","CUR","MIN","MAX","GOVERNOR");
-	printf("%-16s %-12s %-12s %-12s %s\n",ktool_basename(path),
+	printf("%-16s %-12s %-12s %-12s %s\n",id,
 		ktool_ipcbus_hz(cur,sizeof(cur),cur_hz),
 		ktool_ipcbus_hz(minimum,sizeof(minimum),min_hz),
 		ktool_ipcbus_hz(maximum,sizeof(maximum),max_hz),governor);
-	free(governor);
 	return 0;
 }
 
@@ -50,26 +50,19 @@ int devfreq_main(int argc,char**argv){
 	if(optind<argc)selected=argv[optind++];
 	if(optind!=argc){devfreq_usage();return 1;}
 	if((bus=ktool_ipcbus_open())<0){ktool_perror("ipcbus");return 1;}
-	if(selected){
-		char path[KTOOL_PATH_MAX];
-		if(selected[0]=='/')snprintf(path,sizeof(path),"%s",selected);
-		else snprintf(path,sizeof(path),"/kernel/devfreq/%s",selected);
-		r=devfreq_show(bus,path,headings);
-		if(r)ktool_error("%s: %s",selected,strerror(r));
-	}else{
-		char**paths=NULL;
-		size_t count=0;
-		bool first=true;
-		/* A listing prefix must be a whole path; deviceN is matched here. */
-		if(ktool_ipcbus_paths(bus,"/kernel/devfreq",&paths,&count)<0)r=errno;
-		else for(size_t i=0;i<count&&!r;i++){
-			if(!ktool_ipcbus_path_index(paths[i],"/kernel/devfreq/device",NULL))continue;
-			r=devfreq_show(bus,paths[i],headings&&first);
-			first=false;
-		}
-		ktool_ipcbus_free_paths(paths,count);
-		if(r)ktool_error("devfreq: %s",strerror(r));
+	ipcbus_result res={0};
+	bool found=false;
+	r=power_list(bus,"/system/power",true,&res);
+	for(size_t i=0;!r&&i<ipcbus_view_count(res.value);i++){
+		ipcbus_view row=ipcbus_view_at(res.value,i);
+		const char*id=ipcbus_view_string(ipcbus_view_get(row,"id"),NULL);
+		if(!id||(selected&&strcmp(ktool_basename(selected),id)))continue;
+		r=devfreq_show(row,id,headings&&!found);
+		found=true;
 	}
+	ipcbus_result_release(bus,&res);
+	if(selected&&!found&&!r)r=ENOENT;
+	if(r)ktool_error("devfreq: %s",strerror(r));
 	ktool_ipcbus_close(bus);
 	return r?1:0;
 }

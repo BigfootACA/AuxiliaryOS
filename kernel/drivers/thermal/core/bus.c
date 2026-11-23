@@ -507,9 +507,9 @@ int thermal_cooling_bus_add(thermal_cooling_device*cooling){
 		IPCBUS_PROP_READONLY,0444,NULL,thermal_cooling_info_read,object,
 		&object->info);
 	if(!r)r=ipcbus_kproperty_create_lazy(object->path,"State",
-		IPCBUS_PROP_READONLY,0444,NULL,thermal_cooling_state_read,object,
+		IPCBUS_PROP_READONLY,IPCBUS_SYSTEM_ONLY|0444,NULL,thermal_cooling_state_read,object,
 		&object->state);
-	if(!r)r=ipcbus_kmethod_create_group(object->path,"SetCooling",0,0,0500,thermal_cooling_set_state_method,object,&object->set_state);
+	if(!r)r=ipcbus_kmethod_create_service(object->path,"SetCooling","powerd",thermal_cooling_set_state_method,object,&object->set_state);
 	if(!r)r=ipcbus_kchannel_create_mode(object->path,"Changed",0444,
 		&object->changed);
 	if(!r)r=ipcbus_collection_add(&thermal_cooling_root,object->path,index);

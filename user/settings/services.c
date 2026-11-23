@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"services.h"
+#include"../powerd/client.h"
 #include<aux-log.h>
 #include<conf.h>
 #include<errno.h>
@@ -67,19 +68,6 @@ static int read_property(const char*path,const char*name,ipcbus_result*result){
 	if(services.bus<0){errno=ENOENT;return -1;}
 	result->timeout_ms=1000;
 	return ipcbus_read_property(services.bus,path,name,result);
-}
-
-static int read_string(const char*path,const char*name,char*out,size_t size){
-	ipcbus_result result={0};
-	if(read_property(path,name,&result)<0)return -1;
-	if(result.status<0){
-		errno=-result.status;
-		ipcbus_result_release(services.bus,&result);
-		return -1;
-	}
-	copy_view_string(result.value,out,size);
-	ipcbus_result_release(services.bus,&result);
-	return 0;
 }
 
 static int read_int(const char*path,const char*name,int64_t*out){
@@ -167,7 +155,8 @@ void settings_services_init(void){
 		if(service_path(services.wireless_root,sizeof(services.wireless_root),"/wifi")<0||
 			service_path(services.cpufreq_root,sizeof(services.cpufreq_root),"/cpufreq")<0||
 			service_path(services.devfreq_root,sizeof(services.devfreq_root),"/devfreq")<0||
-			service_path(services.device_root,sizeof(services.device_root),"/device")<0){
+			service_path(services.device_root,sizeof(services.device_root),"/device")<0||
+			service_path(services.power_root,sizeof(services.power_root),"/power")<0){
 			errno=ENAMETOOLONG;
 			return;
 		}
@@ -180,6 +169,8 @@ void settings_services_init(void){
 			DEVFREQ_ROOT,strlen(DEVFREQ_ROOT));
 		copy_text(services.device_root,sizeof(services.device_root),
 			DEVICES_PATH,strlen(DEVICES_PATH));
+		copy_text(services.power_root,sizeof(services.power_root),
+			SETTINGS_POWER_ROOT,strlen(SETTINGS_POWER_ROOT));
 	}
 	services.bus=ipcbus_create();
 	services.wifi_subscription=-1;
@@ -188,9 +179,7 @@ void settings_services_init(void){
 	if(services.bus<0)return;
 	(void)ipcbus_watch_properties(services.bus,services.wireless_root,service_changed,
 		(void*)(uintptr_t)SETTINGS_DIRTY_WIFI);
-	(void)ipcbus_watch_properties(services.bus,services.cpufreq_root,service_changed,
-		(void*)(uintptr_t)SETTINGS_DIRTY_DVFS);
-	(void)ipcbus_watch_properties(services.bus,services.devfreq_root,service_changed,
+	(void)ipcbus_subscribe(services.bus,services.power_root,"Changed",service_changed,
 		(void*)(uintptr_t)SETTINGS_DIRTY_DVFS);
 	(void)ipcbus_watch_properties(services.bus,"/system/log",service_changed,
 		(void*)(uintptr_t)SETTINGS_DIRTY_LOG_LEVEL);
@@ -611,7 +600,26 @@ size_t settings_services_governor_at(
 	return 0;
 }
 
-static void dvfs_read(const char*root,bool devfreq,size_t*count){
+#if defined(AUXILIARYOS_APP_E2E_TEST)
+static int read_string(const char*path,const char*name,char*out,size_t size){
+	ipcbus_result result={0};
+	if(read_property(path,name,&result)<0)return -1;
+	if(result.status<0){
+		errno=-result.status;
+		ipcbus_result_release(services.bus,&result);
+		return -1;
+	}
+	if(!ipcbus_view_string(result.value,NULL)){
+		ipcbus_result_release(services.bus,&result);
+		errno=EPROTO;
+		return -1;
+	}
+	copy_view_string(result.value,out,size);
+	ipcbus_result_release(services.bus,&result);
+	return 0;
+}
+
+static void dvfs_read_fixture(const char*root,bool devfreq,size_t*count){
 	char paths[SETTINGS_DVFS_MAX][SETTINGS_DVFS_PATH_MAX];
 	int found;
 	if(services.bus<0||*count>=SETTINGS_DVFS_MAX)return;
@@ -640,6 +648,33 @@ static void dvfs_read(const char*root,bool devfreq,size_t*count){
 		(*count)++;
 	}
 }
+#endif
+
+static void dvfs_read(bool devfreq,size_t*count){
+	ipcbus_result result={0};
+	if(services.bus<0||*count>=SETTINGS_DVFS_MAX)return;
+	int e=power_list(services.bus,services.power_root,devfreq,&result);
+	if(e){
+		if(e!=ENOENT)services.refresh_error=e;
+		ipcbus_result_release(services.bus,&result);
+		return;
+	}
+	for(size_t index=0;index<ipcbus_view_count(result.value)&&*count<SETTINGS_DVFS_MAX;index++){
+		settings_dvfs_policy*policy=&services.dvfs[*count];
+		ipcbus_view row=ipcbus_view_at(result.value,index);
+		memset(policy,0,sizeof(*policy));
+		copy_view_string(ipcbus_view_get(row,"id"),policy->device,sizeof(policy->device));
+		copy_view_string(ipcbus_view_get(row,"Governor"),policy->governor,sizeof(policy->governor));
+		copy_view_string(ipcbus_view_get(row,"AvailableGovernors"),policy->available,sizeof(policy->available));
+		policy->devfreq=devfreq;
+		if(!policy->device[0]||!policy->governor[0]||
+		   !ipcbus_view_int(ipcbus_view_get(row,"MinFreq"),&policy->min)||
+		   !ipcbus_view_int(ipcbus_view_get(row,"MaxFreq"),&policy->max)||
+		   !ipcbus_view_int(ipcbus_view_get(row,"CurFreq"),&policy->current))continue;
+		(*count)++;
+	}
+	ipcbus_result_release(services.bus,&result);
+}
 
 void settings_services_refresh_dvfs(void){
 	services.dvfs_count=0;
@@ -648,24 +683,22 @@ void settings_services_refresh_dvfs(void){
 	{
 		const char*fixture=getenv("AUXILIARYOS_APP_E2E_DVFS_ROOT");
 		if(fixture&&fixture[0]){
-			dvfs_read(fixture,false,&services.dvfs_count);
+			dvfs_read_fixture(fixture,false,&services.dvfs_count);
 			return;
 		}
 	}
 #endif
-	dvfs_read(services.cpufreq_root,false,&services.dvfs_count);
-	dvfs_read(services.devfreq_root,true,&services.dvfs_count);
+	dvfs_read(false,&services.dvfs_count);
+	dvfs_read(true,&services.dvfs_count);
 }
 
 int settings_services_set_governor(size_t index,const char*governor){
-	ipcbus_value*value;
-	int r;
 	if(services.bus<0||index>=services.dvfs_count||!governor){errno=EINVAL;return -1;}
-	if(!(value=ipcbus_value_string(governor)))return -1;
-	r=ipcbus_write_property(services.bus,services.dvfs[index].path,"Governor",value);
-	ipcbus_value_free(value);
-	if(r==0)services.dirty|=SETTINGS_DIRTY_DVFS;
-	return r;
+	int e=power_set(services.bus,services.power_root,services.dvfs[index].devfreq,
+		services.dvfs[index].device,governor,0,0);
+	if(e){errno=e;return -1;}
+	services.dirty|=SETTINGS_DIRTY_DVFS;
+	return 0;
 }
 
 static int read_log_ints(void){

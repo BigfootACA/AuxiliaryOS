@@ -140,6 +140,7 @@ typedef struct settings_services{
 	char cpufreq_root[SETTINGS_SERVICE_PATH_MAX];
 	char devfreq_root[SETTINGS_SERVICE_PATH_MAX];
 	char device_root[SETTINGS_SERVICE_PATH_MAX];
+	char power_root[SETTINGS_SERVICE_PATH_MAX];
 }settings_services;
 
 extern settings_services*settings_services_state(void);

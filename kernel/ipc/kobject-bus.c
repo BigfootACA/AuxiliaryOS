@@ -190,12 +190,14 @@ int kobject_bus_register(const char*path,const kobject_bus_desc*desc,void*data,k
 		free(bus->props);free(bus->methods);free(bus);
 		return ENOMEM;
 	}
-	r=ipcbus_kchannel_create_mode(path,"Changed",desc->changed_mode?:0444,&bus->changed);
+	uint32_t access=desc->system_only?IPCBUS_SYSTEM_ONLY:0;
+	r=ipcbus_kchannel_create_mode(path,"Changed",access|(desc->changed_mode?:0444),&bus->changed);
 	for(size_t i=0;i<desc->nproperties&&!r;i++){
 		bus_property*p=&bus->props[i];
 		const void*value;
 		size_t len;
 		uint32_t mode=desc->properties[i].mode?:desc->properties[i].set?0644:0444;
+		mode|=access;
 		ipcbus_writer w;
 		*p=(bus_property){.bus=bus,.desc=&desc->properties[i]};
 		ipcbus_writer_init(&w,NULL,0);

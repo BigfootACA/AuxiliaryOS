@@ -4,6 +4,7 @@
  */
 
 #include"ipcbus-common.h"
+#include"../powerd/client.h"
 
 static void cpupower_usage(void){
 	puts("Usage: cpupower frequency-info [-c CPU]\n"
@@ -17,22 +18,15 @@ static void cpupower_usage(void){
 	     "FREQ accepts Hz, kHz, MHz or GHz suffixes.");
 }
 
-static int cpupower_path(char*path,size_t size,unsigned cpu){
-	int used=snprintf(path,size,"/kernel/cpufreq/policy%u",cpu);
-	return used<0||(size_t)used>=size?ENAMETOOLONG:0;
-}
-
-static int cpupower_show(int bus,unsigned cpu){
-	char path[KTOOL_PATH_MAX],cur[32],minimum[32],maximum[32];
-	char*governor,*available;
+static int cpupower_show(ipcbus_view row,unsigned cpu){
+	char cur[32],minimum[32],maximum[32];
+	const char*governor,*available;
 	int64_t cur_hz=0,min_hz=0,max_hz=0;
-	int r;
-	if((r=cpupower_path(path,sizeof(path),cpu)))return r;
-	if(ktool_ipcbus_read_int(bus,path,"CurFreq",&cur_hz)<0)return errno;
-	if(ktool_ipcbus_read_int(bus,path,"MinFreq",&min_hz)<0)return errno;
-	if(ktool_ipcbus_read_int(bus,path,"MaxFreq",&max_hz)<0)return errno;
-	if(!(governor=ktool_ipcbus_read_string(bus,path,"Governor")))return errno;
-	available=ktool_ipcbus_read_string(bus,path,"AvailableGovernors");
+	if(!ipcbus_view_int(ipcbus_view_get(row,"CurFreq"),&cur_hz)||
+	   !ipcbus_view_int(ipcbus_view_get(row,"MinFreq"),&min_hz)||
+	   !ipcbus_view_int(ipcbus_view_get(row,"MaxFreq"),&max_hz)||
+	   !(governor=ipcbus_view_string(ipcbus_view_get(row,"Governor"),NULL)))return EPROTO;
+	available=ipcbus_view_string(ipcbus_view_get(row,"AvailableGovernors"),NULL);
 	printf("analyzing CPU %u:\n",cpu);
 	printf("  driver: qcom-cpufreq\n");
 	printf("  current policy: frequency should be within %s and %s.\n",
@@ -44,38 +38,34 @@ static int cpupower_show(int bus,unsigned cpu){
 		ktool_ipcbus_hz(cur,sizeof(cur),cur_hz));
 	if(available)printf("  available governors: %s\n",available);
 	else printf("  available governors: performance powersave schedutil\n");
-	free(available),free(governor);
 	return 0;
 }
 
-static int cpupower_set(int bus,unsigned cpu,const char*governor,
+static int cpupower_set(int bus,ipcbus_view row,const char*id,const char*governor,
 	int64_t minimum,int64_t maximum,bool have_min,bool have_max){
-	char path[KTOOL_PATH_MAX];
 	int r;
-	if((r=cpupower_path(path,sizeof(path),cpu)))return r;
-	if(governor&&(r=ktool_ipcbus_write_string(bus,path,"Governor",governor)))return r;
-	if(have_min&&(r=ktool_ipcbus_write_int(bus,path,"MinFreq",minimum)))return r;
-	if(have_max&&(r=ktool_ipcbus_write_int(bus,path,"MaxFreq",maximum)))return r;
-	return 0;
+	if(governor&&(r=power_set(bus,"/system/power",false,id,governor,0,0)))return r;
+	if(!have_min&&!have_max)return 0;
+	if(!have_min&&!ipcbus_view_int(ipcbus_view_get(row,"MinFreq"),&minimum))return EPROTO;
+	if(!have_max&&!ipcbus_view_int(ipcbus_view_get(row,"MaxFreq"),&maximum))return EPROTO;
+	return power_set(bus,"/system/power",false,id,NULL,minimum,maximum);
 }
 
 static int cpupower_all(int bus,int mode,const char*governor,int64_t minimum,
 	int64_t maximum,bool have_min,bool have_max,unsigned selected){
-	char**paths=NULL;
-	size_t count=0;
-	int r=0;
-	if(selected!=UINT_MAX)return mode?cpupower_set(bus,selected,governor,
-		minimum,maximum,have_min,have_max):cpupower_show(bus,selected);
-	/* A listing prefix must be a whole path; policyN is matched below. */
-	if(ktool_ipcbus_paths(bus,"/kernel/cpufreq",&paths,&count)<0)return errno;
-	for(size_t i=0;i<count&&!r;i++){
+	ipcbus_result res={0};
+	bool found=false;
+	int r=power_list(bus,"/system/power",false,&res);
+	for(size_t i=0;!r&&i<ipcbus_view_count(res.value);i++){
+		ipcbus_view row=ipcbus_view_at(res.value,i);
+		const char*id=ipcbus_view_string(ipcbus_view_get(row,"id"),NULL);
 		unsigned cpu;
-		if(!ktool_ipcbus_path_index(paths[i],"/kernel/cpufreq/policy",&cpu))continue;
-		r=mode?cpupower_set(bus,cpu,governor,minimum,maximum,have_min,have_max):
-			cpupower_show(bus,cpu);
+		if(!ktool_ipcbus_path_index(id,"policy",&cpu)||(selected!=UINT_MAX&&selected!=cpu))continue;
+		found=true;
+		r=mode?cpupower_set(bus,row,id,governor,minimum,maximum,have_min,have_max):cpupower_show(row,cpu);
 	}
-	ktool_ipcbus_free_paths(paths,count);
-	return r;
+	ipcbus_result_release(bus,&res);
+	return !r&&!found&&selected!=UINT_MAX?ENOENT:r;
 }
 
 int cpupower_main(int argc,char**argv){

@@ -165,6 +165,55 @@ static void test_usb_service(void){
 	check(ran&&!(WEXITSTATUS(status)&4),"ordinary USB client cannot select a non-ADB composition");
 }
 
+static bool battery_capacity(int client,int64_t expected){
+	ipcbus_result res={0};
+	bool match=false;
+	if(ipcbus_read_property(client,"/system/power","Battery",&res)<0)return false;
+	for(size_t i=0;i<ipcbus_view_count(res.value);i++){
+		ipcbus_view row=ipcbus_view_at(res.value,i);
+		const char*id=ipcbus_view_string(ipcbus_view_get(row,"id"),NULL);
+		int64_t actual;
+		if(id&&!strcmp(id,"servicebattery")&&ipcbus_view_int(ipcbus_view_get(row,"capacity"),&actual)&&actual==expected)match=true;
+	}
+	ipcbus_result_release(client,&res);
+	return match;
+}
+
+static void test_power_service(void){
+	int status;
+	pid_t child=fork();
+	if(!child){
+		if(setgroups(0,NULL)||setresgid(1000,1000,1000)||setresuid(1000,1000,1000))_exit(7);
+		int client=ipcbus_create();
+		if(client<0)_exit(7);
+		ipcbus_result res={0};
+		int rc=ipcbus_read_property(client,"/kernel/power/supply/servicebattery","Values",&res);
+		bool denied=rc<0&&errno==EACCES;
+		ipcbus_result_release(client,&res);
+		bool mediated=battery_capacity(client,41);
+		rc=ipcbus_call_method(client,"/system/power","SetGovernor",NULL,&res);
+		bool limited=(rc<0?errno:-res.status)==EACCES;
+		ipcbus_result_release(client,&res);
+		ipcbus_destroy(client);
+		_exit((denied?0:1)|(mediated?0:2)|(limited?0:4));
+	}
+	bool ran=child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status);
+	check(ran&&!(WEXITSTATUS(status)&1),"ordinary power client cannot read native battery values");
+	check(ran&&!(WEXITSTATUS(status)&2),"ordinary power client reads battery capacity through powerd");
+	check(ran&&!(WEXITSTATUS(status)&4),"a client outside power cannot set a governor");
+	ipcbus_result res={0};
+	bool updated=false;
+	if(ran&&!(WEXITSTATUS(status)&2)&&
+	   !ipcbus_call_method(bus,"/kernel/test/servicebattery","Discharge",NULL,&res)&&!res.status){
+		test_wait_loop_state("powerd receives a supply change","capacity wanted=37"){
+			if((updated=battery_capacity(bus,37)))break;
+			usleep(20000);
+		}
+	}
+	ipcbus_result_release(bus,&res);
+	check(updated,"native battery changes update powerd's published battery");
+}
+
 static void test_roles(void)
 {
 	char result[32], reason[256];
@@ -3111,6 +3160,7 @@ void test_esysmgr(void){
 	test_delegated_broker();
 	test_device_service();
 	test_usb_service();
+	test_power_service();
 	test_gate();
 	test_dropbox_startup();
 	test_foreground();

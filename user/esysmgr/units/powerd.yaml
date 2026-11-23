@@ -1,0 +1,20 @@
+name: powerd
+type: service
+description: System power management
+wanted-by: [base]
+before: [base]
+restart:
+  mode: failed
+  delay: 1
+service:
+  mode: foreground
+  startup-pipe: true
+  console: log
+  security:
+    role: service
+  capability-bounding-set: []
+  bus-own: [/system/power]
+  bus-activate: [/system/power]
+  actions:
+    start:
+      command: /bin/powerd

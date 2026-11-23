@@ -1139,9 +1139,14 @@ int ipcbus_call_authorized(ipcbus_call*call){
 }
 
 int ipcbus_call_subject_get(ipcbus_call*call,struct ipcbus_call_subject*subject){
+	return ipcbus_call_subject_group(call,(gid_t)-1,subject);
+}
+
+int ipcbus_call_subject_group(ipcbus_call*call,gid_t gid,struct ipcbus_call_subject*subject){
 	if(!subject){errno=EINVAL;return -1;}
 	if(!call_bus(call))return -1;
 	subject->call_id=call->id;
+	subject->gid=gid;
 	return ipcbus_sys_ctl(call->bus,IPCBUS_CTL_CALL_SUBJECT,subject);
 }
 

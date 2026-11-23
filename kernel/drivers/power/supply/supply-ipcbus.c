@@ -407,12 +407,14 @@ static int ps_root_prepare(void){
 	int r=0;
 	mutex_lock_uninterruptible(&ps_lock);
 	if(!ps_root_ready){
-		if(!(r=ipcbus_collection_init(&ps_root,PS_BUS_PATH)))
+		if(!(r=ipcbus_collection_init_system(&ps_root,PS_BUS_PATH)))
 			ps_root_ready=true;
 	}
 	mutex_unlock(&ps_lock);
 	return r;
 }
+
+REGISTER_IPCBUS_NAMESPACE(power_supplies,PS_BUS_PATH,ps_root_prepare);
 
 static void ps_send_changed(struct ps_object*object){
 	ipcbus_writer w;
@@ -480,18 +482,18 @@ void power_supply_ipcbus_register(power_supply*psy){
 	if(snprintf(object->path,sizeof(object->path),"%s",base)>=
 	   (int)sizeof(object->path)){r=ENAMETOOLONG;goto fail;}
 	if(!r)r=ipcbus_kproperty_create_lazy(object->path,"Info",
-		IPCBUS_PROP_READONLY,0444,NULL,ps_info_read,object,
+		IPCBUS_PROP_READONLY,IPCBUS_SYSTEM_ONLY|0444,NULL,ps_info_read,object,
 		&object->info);
 	if(!r)r=ipcbus_kproperty_create_lazy(object->path,"Fields",
 		IPCBUS_PROP_READONLY,0444,NULL,ps_fields_read,object,
 		&object->fields);
 	if(!r)r=ipcbus_kproperty_create_lazy(object->path,"Values",
-		IPCBUS_PROP_REVIEW,0644,ps_values_review,ps_values_read,object,
+		IPCBUS_PROP_REVIEW,IPCBUS_SYSTEM_ONLY|0644,ps_values_review,ps_values_read,object,
 		&object->values);
 	if(!r)r=ipcbus_kproperty_create_lazy(object->path,"SampleNs",
 		IPCBUS_PROP_READONLY,0444,NULL,ps_sample_ns_read,object,
 		&object->sample_ns);
-	if(!r)r=ipcbus_kchannel_create_mode(object->path,"Changed",0444,
+	if(!r)r=ipcbus_kchannel_create_mode(object->path,"Changed",IPCBUS_SYSTEM_ONLY|0444,
 		&object->changed);
 	if(r)goto fail;
 	if((r=ipcbus_collection_add(&ps_root,object->path,1)))goto fail;

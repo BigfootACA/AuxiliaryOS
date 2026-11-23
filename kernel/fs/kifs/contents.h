@@ -133,6 +133,7 @@ KIFS_BIN(vmmgrd, vmmgrd)
 KIFS_BIN(usbd,usbd)
 KIFS_BIN(deviced,deviced)
 KIFS_BIN(usbd,usbd)
+KIFS_BIN(powerd,powerd)
 #ifdef __aarch64__
 KIFS_BIN(virt_vmm,virt-vmm)
 #endif
@@ -295,6 +296,7 @@ KIFS_UNIT(unit_httpd,httpd)
 KIFS_UNIT(unit_emulated_input,emulated-input)
 KIFS_UNIT(unit_deviced,deviced)
 KIFS_UNIT(unit_usbd,usbd)
+KIFS_UNIT(unit_powerd,powerd)
 KIFS_FILE(confd_desktop,"/etc/confd/desktop.conf",SRCDIR,/user/confd/defaults/desktop.conf,0444)
 KIFS_FILE(confd_network,"/etc/confd/network.conf",SRCDIR,/user/confd/defaults/network.conf,0444)
 KIFS_FILE(confd_httpd,"/etc/confd/httpd.yaml",SRCDIR,/user/confd/defaults/httpd.yaml,0444)
@@ -350,6 +352,7 @@ KIFS_TEXT(group,"/etc/group","root:x:0:\n"
 	"livewallpaper:x:990:\n"
 	"widgets:x:988:\n"
 	"modemd:x:991:\ndnsd:x:992:\ndhcpd:x:993:\nntpd:x:994:\ndeviced:x:999:\n"
+	"power:x:3006:\n"
 	"storaged:x:" KIFS_STR(AUX_GROUP_STORAGED_GID) ":\n"
 	"adb:x:" KIFS_STR(AUX_GROUP_ADB_GID) ":\n"
 	"storage:x:" KIFS_STR(AUX_GROUP_STORAGE_GID) ":session-app\n"
