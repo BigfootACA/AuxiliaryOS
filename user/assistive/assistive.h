@@ -20,6 +20,7 @@ struct assistive_consumer{
 	gui_window_client client;
 	assistive_announce_fn announce;
 	void*announce_opaque;
+	FILE *focus_trace;
 	struct window_accessibility_node*nodes;
 	char*text;
 	char*announcement;

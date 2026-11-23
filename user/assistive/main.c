@@ -165,8 +165,7 @@ int assistive_applet_main(int argc,char**argv){
 #ifdef ASSISTIVE_TEST_TRACE
 	FILE *trace = fixture_trace();
 
-	if (trace)
-		assistive_consumer_set_announce(&assistive_main, assistive_announce_stdio, trace);
+	assistive_main.focus_trace = trace;
 #endif
 	if(assistive_consumer_open(&assistive_main,output)<0){
 		fprintf(stderr,"assistive: window client open: %s\n",strerror(errno));

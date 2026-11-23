@@ -1,5 +1,6 @@
 ifeq ($(TEST_FIXTURES),1)
 target-flags-user-assistive-main.c.o += -DASSISTIVE_TEST_TRACE
+target-flags-user-assistive-consumer.c.o += -DASSISTIVE_TEST_TRACE
 endif
 target-user-assistive += $(O)/user/assistive/main.c.o
 target-user-assistive += $(O)/user/assistive/consumer.c.o

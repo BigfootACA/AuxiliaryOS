@@ -174,9 +174,12 @@ def main():
 
     def await_focus(predicate, budget=None):
         def match_focus(line):
-            if re.match(r'^window \d+ node \d+ \S.* focused "', line):
-                if predicate(line):
-                    return line
+            match = re.match(r"^(\d+) window (\d+) node \d+ (.+?)\r?$", line)
+            if not match:
+                return None
+            focus = f"window {match[2]} item {match[1]} {match[3]}"
+            if ' focused "' in focus and predicate(focus):
+                return focus
             return None
 
         nonlocal current_focus

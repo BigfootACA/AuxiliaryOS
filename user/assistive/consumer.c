@@ -131,6 +131,16 @@ static int assistive_announce_node(
 	}
 	consumer->announcement[position++]='\"';
 	consumer->announcement[position]='\0';
+#ifdef ASSISTIVE_TEST_TRACE
+	if (consumer->focus_trace && (node->state & WINDOW_ACCESSIBILITY_STATE_FOCUSED)) {
+		size_t index = (size_t)(node - consumer->nodes);
+
+		/* A redraw can replace the node without moving focus. */
+		if (fprintf(consumer->focus_trace, "%zu %s\n", index,
+			    consumer->announcement) < 0 || fflush(consumer->focus_trace))
+			return -1;
+	}
+#endif
 	assistive_say(consumer,consumer->announcement);
 	return 0;
 }
