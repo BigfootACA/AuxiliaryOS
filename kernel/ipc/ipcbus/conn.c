@@ -226,10 +226,15 @@ int ipcbus_conn_reserve_locked(ipcbus_conn*conn,const ipcbus_msg*msg,ipcbus_desc
 	cgroup*sender_cgroup=msg->who.cgroup?cgroup_get(msg->who.cgroup):NULL;
 	int r;
 	*out=NULL;
+	if (conn->next_descriptor_identity == UINT64_MAX) {
+		cgroup_put(sender_cgroup);
+		return EOVERFLOW;
+	}
 	if(conn->closed){cgroup_put(sender_cgroup);return EPIPE;}
 	if(!size||size>conn->pool.size/2){cgroup_put(sender_cgroup);return EMSGSIZE;}
 	if(!(d=ipcbus_pool_alloc_locked(&conn->pool,size))){cgroup_put(sender_cgroup);return ENOBUFS;}
 	d->cgroup=sender_cgroup;
+	d->identity = ++conn->next_descriptor_identity;
 	/*
 	 * A call from another user than the server's takes no
 	 * more than its share: one caller sending faster than its server reads
@@ -296,6 +301,7 @@ int ipcbus_conn_fill(ipcbus_conn*conn,ipcbus_desc*d,const ipcbus_msg*msg,const v
 	hdr.payload_len=(uint32_t)msg->data.len;
 	hdr.nfds=msg->nfiles;
 	hdr.handle=ipcbus_pool_handle(&conn->pool,d);
+	hdr.identity = d->identity;
 	if(msg->nfiles)memset(at+hdr.fds_off,0xFF,fds_bytes);
 	if(msg->about){
 		// the key is "path\0name\0" already

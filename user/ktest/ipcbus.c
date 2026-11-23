@@ -21,6 +21,7 @@
 #include<unistd.h>
 #include<sys/mman.h>
 #include<sys/resource.h>
+#include <sys/stat.h>
 #include<sys/capability.h>
 #include<sys/socket.h>
 #include<sys/epoll.h>
@@ -600,6 +601,93 @@ static void test_kernel_call_copyout_spill(void){
 	if(value)ipcbus_value_free(value);
 	free(text);
 	if(bus>=0)ipcbus_close(bus);
+}
+/* The parent owns the temporary unit. Only this child changes membership. */
+#define SNAPSHOT_SYSTEM "/sys/fs/cgroup/system"
+#define SNAPSHOT_UNIT "ktest-ipcbus-snapshot"
+#define SNAPSHOT_GROUP SNAPSHOT_SYSTEM "/" SNAPSHOT_UNIT
+
+static int check_received_snapshot(void)
+{
+	struct ipcbus_recv_ent ent;
+	struct ipcbus_recv_args recv = { .ents = (uintptr_t)&ent,
+					 .ents_cap = 1 };
+	struct ipcbus_reg_args method = { .path = (uintptr_t)PATH,
+					  .name = (uintptr_t)"SnapshotProbe" };
+	struct ipcbus_peer_cgroup_args query = {
+		.kind = IPCBUS_PEER_UNIT, .unit = (uintptr_t)SNAPSHOT_UNIT
+	};
+	struct ipcbus_info info;
+	const struct ipcbus_msg_hdr *header;
+	uint32_t old_handle;
+	uint64_t old_identity;
+	int receiver = ipcbus_sys_create(IPCBUS_CLOEXEC, 0);
+	int sender = new_bus(), procs;
+	void *pool;
+
+	if (receiver < 0 || sender < 0 ||
+	    ipcbus_sys_ctl(receiver, IPCBUS_CTL_INFO, &info) ||
+	    ipcbus_sys_method(receiver, &method) < 0)
+		return 1;
+	pool = mmap(NULL, info.pool_size, PROT_READ, MAP_SHARED, receiver, 0);
+	if (pool == MAP_FAILED ||
+	    ipcbus_call_method_oneway(sender, PATH, "SnapshotProbe", NULL))
+		return 2;
+	procs = open(SNAPSHOT_GROUP "/cgroup.procs", O_WRONLY | O_CLOEXEC);
+	if (procs < 0 || write(procs, "0", 1) != 1 || close(procs))
+		return 3;
+	if (ipcbus_sys_recv(receiver, &recv) != 1 ||
+	    ent.type != IPCBUS_MSG_CALL)
+		return 4;
+	header = (const void *)((const char *)pool + ent.off);
+	query.receiver_bus = info.bus;
+	old_handle = query.handle = ent.handle;
+	old_identity = query.identity = header->identity;
+	if (ipcbus_sys_ctl(receiver, IPCBUS_CTL_PEER_CGROUP, &query) != 0)
+		return 5;
+	struct ipcbus_recv_args release = { .nrelease_inline = 1,
+					    .release_inline = { old_handle } };
+	if (ipcbus_sys_recv(receiver, &release) ||
+	    ipcbus_call_method_oneway(sender, PATH, "SnapshotProbe", NULL) ||
+	    ipcbus_sys_recv(receiver, &recv) != 1 ||
+	    ent.type != IPCBUS_MSG_CALL)
+		return 6;
+	header = (const void *)((const char *)pool + ent.off);
+	if ((ent.handle & 0xffff) != (old_handle & 0xffff) ||
+	    ent.handle == old_handle || header->identity == old_identity ||
+	    ipcbus_sys_ctl(receiver, IPCBUS_CTL_PEER_CGROUP, &query) >= 0 ||
+	    errno != EINVAL)
+		return 7;
+	query.handle = ent.handle;
+	if (ipcbus_sys_ctl(receiver, IPCBUS_CTL_PEER_CGROUP, &query) >= 0 ||
+	    errno != EINVAL)
+		return 8;
+	query.identity = header->identity;
+	return ipcbus_sys_ctl(receiver, IPCBUS_CTL_PEER_CGROUP, &query) == 1 ?
+		       0 :
+		       9;
+}
+
+static void test_received_snapshot(void)
+{
+	bool made_system = mkdir(SNAPSHOT_SYSTEM, 0755) == 0;
+	bool made_unit = mkdir(SNAPSHOT_GROUP, 0755) == 0;
+	pid_t child = made_unit ? fork() : -1;
+	int status = -1;
+
+	if (!child)
+		_exit(check_received_snapshot());
+	if (child > 0)
+		while (waitpid(child, &status, 0) < 0 && errno == EINTR) {
+		}
+	check(status == 0 && child > 0,
+	      "cgroup credentials survive sender migration and reject a reused descriptor");
+	if (status)
+		printf("  received snapshot probe: %d\n", status);
+	if (made_unit)
+		rmdir(SNAPSHOT_GROUP);
+	if (made_system)
+		rmdir(SNAPSHOT_SYSTEM);
 }
 
 static void test_events(void){
@@ -2724,6 +2812,7 @@ void test_ipcbus(void){
 	test_pool_mapping();
 	test_property_copyout_spill();
 	test_kernel_call_copyout_spill();
+	test_received_snapshot();
 	test_events();
 	test_self_call();
 	child=fork();

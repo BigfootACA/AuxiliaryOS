@@ -802,6 +802,11 @@ const char*ipcbus_kcall_role_unit(const ipcbus_kcall*call){
 	return call&&call->who.role==AUX_ROLE_SERVICE?call->who.role_unit:NULL;
 }
 
+bool ipcbus_kcall_is_kernel(const ipcbus_kcall *call)
+{
+	return call && call->kernel_origin;
+}
+
 bool ipcbus_kcall_peer_display_component(const ipcbus_kcall*call,
 	const char*unit,const char*display,const char*component){
 	return call&&cgroup_matches_display_component(
@@ -1102,16 +1107,17 @@ static int kconn_call(ipcbus_kconn*conn,const char*path,const char*name,const vo
 	if((r=ipcbus_check_names(path,name))||(r=ipcbus_call_lookup(path,name,NULL,&m)))return r;
 	if(m->fn){
 		// another kernel method takes the very files, as kernel code trusts kernel code
-		ipcbus_kcall kc={
-			.req=data,
-			.req_len=len,
-			.files=files,
-			.nfiles=(uint16_t)nfiles,
-			.kreply=reply,
-			.cap=cap,
+		ipcbus_kcall kc = {
+			.kernel_origin = true,
+			.req = data,
+			.req_len = len,
+			.files = files,
+			.nfiles = (uint16_t)nfiles,
+			.kreply = reply,
+			.cap = cap,
 			// its answer stays in reply, but the method may watch the bus
-			.caller=conn,
-			.who={.bus=conn?conn->id:0},
+			.caller = conn,
+			.who = { .bus = conn ? conn->id : 0 },
 		};
 		int32_t result=0;
 		r=ipcbus_kmethod_invoke(m,&kc,&result);

@@ -187,6 +187,8 @@ struct ipcbus_msg_hdr{
 	uint16_t fds_off;
 	// what to give back to ipcbus_recv to free the space
 	uint32_t handle;
+	// immutable identity of the held descriptor, for credential queries
+	uint64_t identity;
 	// the sender's bus, as IPCBUS_CTL_INFO tells it; 0 for the kernel
 	uint64_t bus;
 	/*
@@ -537,6 +539,8 @@ struct ipcbus_property_reader_args{
 struct ipcbus_peer_cgroup_args{
 	uint32_t handle;
 	uint32_t kind;
+	uint64_t identity;
+	uint64_t receiver_bus;
 	uint64_t unit;
 	uint64_t component;
 	uint64_t display;

@@ -89,6 +89,9 @@ typedef struct ipcbus_message{
 	uint64_t caps;
 	// the held pool descriptor; valid while this callback is running
 	uint32_t handle;
+	// immutable descriptor identity, paired with handle for kernel queries
+	uint64_t identity;
+	uint64_t receiver_bus;
 	// IPCBUS_MSGF_*
 	uint32_t flags;
 	// CALL and REPLY: the call's id on the bus that serves it, by which a monitor pairs the two

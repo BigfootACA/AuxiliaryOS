@@ -1173,6 +1173,7 @@ static int peer_cgroup(mm_struct*mm,int fd,uintn_t uarg){
 	file*bus;
 	ipcbus_desc*d;
 	cgroup*cg=NULL;
+	bool found = false;
 	int r;
 	if((r=mm_copy_from_user(mm,&a,uarg,sizeof(a))))return -r;
 	if(a.kind!=IPCBUS_PEER_UNIT&&a.kind!=IPCBUS_PEER_COMPONENT&&
@@ -1187,10 +1188,15 @@ static int peer_cgroup(mm_struct*mm,int fd,uintn_t uarg){
 	if(!(bus=bus_get(fd,&conn,&r)))return -r;
 	spinlock_lock(&conn->lock);
 	d=ipcbus_pool_find_locked(&conn->pool,a.handle);
-	if(d&&d->cgroup)cg=cgroup_get(d->cgroup);
+	if (d && conn->id == a.receiver_bus && d->identity == a.identity) {
+		found = true;
+		if (d->cgroup)
+			cg = cgroup_get(d->cgroup);
+	}
 	spinlock_unlock(&conn->lock);
 	file_unref(bus);
-	if(!d)return -EINVAL;
+	if (!found)
+		return -EINVAL;
 	if(!cg)return 0;
 	if(a.kind==IPCBUS_PEER_UNIT)r=cgroup_matches_unit(cg,unit);
 	else if(a.kind==IPCBUS_PEER_COMPONENT)r=cgroup_matches_component(cg,unit,component);

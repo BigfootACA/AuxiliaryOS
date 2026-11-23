@@ -216,6 +216,7 @@ typedef struct ipcbus_desc{
 	uint8_t type;
 	bool secret;
 	uint64_t cookie;
+	uint64_t identity;
 	// EVENT: whose queue limit it counts against
 	ipcbus_sub*sub;
 	// CALL and REPLY: holds a reference while queued
@@ -295,6 +296,7 @@ struct ipcbus_conn{
 	// the effective group its pool mapping was made for
 	uint32_t pool_gid;
 	uint32_t pool_charged;
+	uint64_t next_descriptor_identity;
 	// calls to this bus's methods not answered yet, by id
 	hashmap calls;
 	uint64_t next_call;
@@ -760,6 +762,7 @@ typedef enum ipcbus_reply_stage{
 
 // a kernel method's view of one call
 struct ipcbus_kcall{
+	bool kernel_origin;
 	// the request, checked and in kernel memory
 	const uint8_t*req;
 	size_t req_len;
