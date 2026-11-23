@@ -212,6 +212,63 @@ static bool test_listing(file*dir,const char*const*names,size_t count){
 	return file_readdir(dir,count,name,sizeof(name))==ENOENT;
 }
 
+static void test_zipfs_cycle_check(bool result,const char*cycle,const char*action){
+	char label[128];
+	snprintf(label,sizeof(label),"zipfs: %s %s",cycle,action);
+	check(result,label);
+}
+
+static void test_zipfs_mount_cycle(const char*path,const char*cycle){
+	static const char*const root_names[]={
+		"badcrc.txt","deflate.bin","dir","empty","hello.txt","link","made","secret.txt"
+	};
+	file*mount=NULL,*root=NULL,*hello=NULL,*cleanup=NULL;
+	char data[16];
+	size_t done=0;
+	bool created=false,mounted=false;
+	int r;
+	r=file_open(NULL,&mount,path,FILE_READ|FILE_CREATE|FILE_DIR);
+	test_zipfs_cycle_check(r==0,cycle,"creates a mountpoint");
+	if(r)goto out;
+	created=true;
+	r=filesystem_mount(mount,"zip","/usr/lib/pkg[1].zip",NULL,NULL);
+	test_zipfs_cycle_check(r==0,cycle,"mounts the archive");
+	if(r)goto out;
+	mounted=true;
+	r=file_open(NULL,&root,path,FILE_READ|FILE_DIR);
+	test_zipfs_cycle_check(r==0,cycle,"looks up the mounted root");
+	if(r)goto out;
+	test_zipfs_cycle_check(root->type==FILE_FOLDER&&
+		file_get_mode(root)==(S_IFDIR|0555)&&root->ino==mount->ino&&mount->ino==1,
+		cycle,"restores root type, mode, and inode");
+	test_zipfs_cycle_check(test_listing(root,root_names,
+		ARRAY_SIZE(root_names)),
+		cycle,"lists archive contents from the root");
+	r=file_open(root,&hello,"hello.txt",FILE_READ);
+	if(!r)r=file_read(hello,data,10,&done);
+	test_zipfs_cycle_check(r==0&&done==10&&!memcmp(data,"hello zip\n",10),
+		cycle,"reads a file through the root");
+	if(hello)file_unref(hello),hello=NULL;
+	if(root)file_unref(root),root=NULL;
+	r=filesystem_umount(mount);
+	test_zipfs_cycle_check(r==0,cycle,"unmounts the archive");
+	if(!r)mounted=false;
+out:
+	if(hello)file_unref(hello);
+	if(root)file_unref(root);
+	if(mounted&&mount){
+		r=filesystem_umount(mount);
+		test_zipfs_cycle_check(r==0,cycle,"cleans up the mounted archive");
+		if(!r)mounted=false;
+	}
+	if(mount)file_unref(mount);
+	if(created&&!mounted&&file_open(NULL,&cleanup,path,FILE_READ)==0){
+		test_zipfs_cycle_check(file_remove(cleanup)==0,cycle,"removes the mountpoint");
+		file_unref(cleanup);
+	}else if(created&&!mounted)
+		test_zipfs_cycle_check(false,cycle,"reopens the mountpoint for cleanup");
+}
+
 static int test_drop_url(const char*url){
 	file*root=NULL;
 	int r;
@@ -382,6 +439,9 @@ void test_zipfs(void){
 	r=r?:test_write_file("/usr/lib/mix%[].zip",inner->data,inner->size);
 	check(r==0,"zipfs: write the STORE fixtures");
 	if(r)goto out;
+	test_zipfs_mount_cycle("/usr/lib/zipfs-remount-1","initial mount");
+	test_zipfs_mount_cycle("/usr/lib/zipfs-remount-2","first remount");
+	test_zipfs_mount_cycle("/usr/lib/zipfs-remount-3","second remount");
 	check(test_open_error("zip://[/usr/lib/broken.zip]/x",FILE_READ,EINVAL)&&
 		test_open_error("zip://[/usr/lib/broken.zip]/x",FILE_READ,EINVAL),
 		"zipfs: failed mounts leave no reusable state");
