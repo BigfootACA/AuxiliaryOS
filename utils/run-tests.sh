@@ -99,6 +99,7 @@ VALID_GROUPS="$VALID_GROUPS virtio ramfb video fork product fileio private busct
 VALID_GROUPS="$VALID_GROUPS compress adb kconf esysmgr early-userspace confd httpd pkgd"
 VALID_GROUPS="$VALID_GROUPS sh script dlopen gui ff settings regedit bcdedit boot-config hive"
 VALID_GROUPS="$VALID_GROUPS gui-window-configuration"
+VALID_GROUPS="$VALID_GROUPS gui-xml"
 VALID_GROUPS="$VALID_GROUPS registry bootmem bare initramfs driver fuse fat fd exec mm"
 VALID_GROUPS="$VALID_GROUPS of-api uefi all-smp1 memtest initrd irq logger drivers user zram"
 VALID_GROUPS="$VALID_GROUPS riscv-task-irq smccc irq-action-race"
@@ -1863,6 +1864,11 @@ run_case "gui-gfx2d" 2 yes "loglevel=6 rdinit=/bin/gui-gfx2d-selftest poweroff_a
 expect_in "gui-gfx2d" "$LOGDIR/gui-gfx2d.log" \
 	'gui-gfx2d-selftest: [1-9][0-9]* passed, 0 failed' \
 	'LVGL gfx2d ABI, atlas and execution counters pass'
+
+run_case "gui-xml" 1 yes "loglevel=6 rdinit=/bin/gui-xml-selftest poweroff_after_test"
+expect_in "gui-xml" "$LOGDIR/gui-xml.log" \
+	'gui-xml-selftest: [1-9][0-9]* passed, 0 failed' \
+	'XML subjects, display bindings and restricted script UI pass'
 
 run_case "settings" 1 yes "loglevel=6 rdinit=/bin/settings-selftest poweroff_after_test" gpu
 expect_in "settings" "$LOGDIR/settings.log" \

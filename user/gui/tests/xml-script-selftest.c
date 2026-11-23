@@ -6,6 +6,7 @@
 #include<lvgl.h>
 #include<stdio.h>
 #include<stdlib.h>
+#include<stdint.h>
 #include<string.h>
 
 #define TEST_WIDTH 160
@@ -219,6 +220,166 @@ static void test_text_formats(lv_obj_t *parent)
 		check(lv_obj_get_child_count(parent) == before,
 			"text format tests leave no widgets behind");
 	}
+}
+
+static void test_subject_display_growth(lv_obj_t*parent){
+	static const char xml[]=
+		"<component><subjects><string name=\"message\" value=\"\"/>"
+		"</subjects><view name=\"root\">"
+		"<lv_label name=\"one\" bind_text=\"message\"/>"
+		"<lv_label name=\"two\" bind_text=\"message '%s'\"/>"
+		"</view></component>";
+	const char text[]="更新後的文字";
+	aux_lv_xml_diag diag;
+	aux_lv_xml_doc*doc=load_xml(parent,xml,"<growth-red.xml>",NULL,&diag);
+	enum aux_lv_xml_subject_type type;
+	lv_obj_t*one=doc?aux_lv_xml_find(doc,"one"):NULL;
+	lv_obj_t*two=doc?aux_lv_xml_find(doc,"two"):NULL;
+	check(doc&&aux_lv_xml_subject_get_type(doc,"message",&type)==0&&
+		type==AUX_LV_XML_SUBJECT_STRING&&
+		aux_lv_xml_subject_attach(doc,"message")==0,
+		"a text subject can be attached for display updates");
+	if(doc)check(aux_lv_xml_subject_set_string(doc,"message",text,strlen(text))==0,
+		"a display subject accepts an update");
+	check(one&&!strcmp(lv_label_get_text(one),text)&&two&&
+		!strcmp(lv_label_get_text(two),text),
+		"an empty subject accepts a longer update without truncation");
+	aux_lv_xml_close(doc);
+}
+
+static void test_subject_model(lv_obj_t*parent){
+	static const char int_xml[]=
+		"<component><subjects><int name=\"count\" value=\"-1\"/>"
+		"</subjects><view name=\"root\">"
+		"<lv_label name=\"one\" bind_text=\"count 'A:%d'\"/>"
+		"<lv_label name=\"two\" bind_text=\"count 'B:%d'\"/>"
+		"</view></component>";
+	static const char string_xml[]=
+		"<component><subjects><string name=\"message\" value=\"\"/>"
+		"</subjects><view name=\"root\">"
+		"<lv_label name=\"one\" bind_text=\"message\"/>"
+		"<lv_label name=\"two\" bind_text=\"message '%s'\"/>"
+		"</view></component>";
+	static const char mixed_xml[]=
+		"<component><subjects><int name=\"count\" value=\"1\"/>"
+		"</subjects><view name=\"root\">"
+		"<lv_label name=\"label\" bind_text=\"count '%d'\"/>"
+		"<lv_slider name=\"slider\" bind_value=\"count\"/>"
+		"</view></component>";
+	static const char no_reader_xml[]=
+		"<component><subjects><int name=\"count\" value=\"1\"/>"
+		"</subjects><view name=\"root\"/></component>";
+	aux_lv_xml_diag diag;
+	aux_lv_xml_doc*doc;
+	enum aux_lv_xml_subject_type type;
+	lv_obj_t*one,*two;
+	char max[256],too_long[257],invalid[4]={0};
+	size_t length=0;
+
+	doc=load_xml(parent,int_xml,"<subject-int.xml>",NULL,&diag);
+	one=doc?aux_lv_xml_find(doc,"one"):NULL;
+	two=doc?aux_lv_xml_find(doc,"two"):NULL;
+	check(doc&&aux_lv_xml_subject_get_type(doc,"count",&type)==0&&
+		type==AUX_LV_XML_SUBJECT_INT,"integer subject type is discoverable");
+	check(doc&&aux_lv_xml_subject_attach(doc,"count")==0&&
+		one&&two&&!strcmp(lv_label_get_text(one),"A:-1")&&
+		!strcmp(lv_label_get_text(two),"B:-1"),
+		"attaching an integer subject keeps both formatted labels live");
+	check(doc&&aux_lv_xml_subject_set_int(doc,"count",0)==0&&
+		!strcmp(lv_label_get_text(one),"A:0")&&
+		!strcmp(lv_label_get_text(two),"B:0"),
+		"integer updates reach both labels");
+	check(doc&&aux_lv_xml_subject_set_int(doc,"count",INT32_MAX)==0&&
+		!strcmp(lv_label_get_text(one),"A:2147483647")&&
+		!strcmp(lv_label_get_text(two),"B:2147483647"),
+		"the largest int32 value is displayed exactly");
+	errno=0;
+	check(doc&&aux_lv_xml_subject_set_int(doc,"count",(int64_t)INT32_MAX+1)<0&&
+		errno==ERANGE&&!strcmp(lv_label_get_text(one),"A:-1")&&
+		!strcmp(lv_label_get_text(two),"B:-1"),
+		"an integer overflow rejects the value and restores fallback");
+	check(doc&&aux_lv_xml_subject_reset(doc,"count")==0&&
+		!strcmp(lv_label_get_text(one),"A:-1")&&
+		!strcmp(lv_label_get_text(two),"B:-1"),
+		"integer reset restores the XML fallback");
+	check(doc&&aux_lv_xml_subject_attach(doc,"count")<0&&errno==EEXIST,
+		"a subject cannot be attached twice");
+	aux_lv_xml_close(doc);
+
+	doc=load_xml(parent,string_xml,"<subject-string.xml>",NULL,&diag);
+	one=doc?aux_lv_xml_find(doc,"one"):NULL;
+	two=doc?aux_lv_xml_find(doc,"two"):NULL;
+	check(doc&&aux_lv_xml_subject_get_type(doc,"message",&type)==0&&
+		type==AUX_LV_XML_SUBJECT_STRING,"string subject type is discoverable");
+	check(doc&&aux_lv_xml_subject_attach(doc,"message")==0,
+		"an empty string subject can be attached for display");
+	{
+		const char text[]="資料更新後的較長文字";
+		check(aux_lv_xml_subject_set_string(doc,"message",text,strlen(text))==0&&
+			!strcmp(lv_label_get_text(one),text)&&
+			!strcmp(lv_label_get_text(two),text),
+			"a longer UTF-8 string updates both labels");
+	}
+	check(doc&&aux_lv_xml_subject_set_string(doc,"message","",0)==0&&
+		!strcmp(lv_label_get_text(one),"")&&!strcmp(lv_label_get_text(two),""),
+		"an empty string update reaches every label");
+	for(unsigned index=0;index<63;index++){
+		max[length++]=(char)0xe4;max[length++]=(char)0xb8;max[length++]=(char)0xad;
+	}
+	while(length<255)max[length++]='x';
+	max[length]=0;
+	memset(too_long,'y',256);too_long[256]=0;
+	check(length==255&&aux_lv_xml_subject_set_string(doc,"message",max,length)==0&&
+		strlen(lv_label_get_text(one))==255&&
+		!memcmp(lv_label_get_text(one),max,255),
+		"a 255-byte UTF-8 value is displayed without truncation");
+	errno=0;
+	check(aux_lv_xml_subject_set_string(doc,"message",too_long,256)<0&&
+		errno==E2BIG&&!strcmp(lv_label_get_text(one),"")&&
+		!strcmp(lv_label_get_text(two),""),
+		"a 256-byte value is rejected and restores fallback");
+	invalid[0]=(char)0xc0;invalid[1]=(char)0x80;
+	errno=0;
+	check(aux_lv_xml_subject_set_string(doc,"message",invalid,2)<0&&
+		errno==EILSEQ&&!strcmp(lv_label_get_text(one),""),
+		"invalid UTF-8 is rejected without partial text");
+	invalid[0]='o';invalid[1]=0;invalid[2]='k';
+	errno=0;
+	check(aux_lv_xml_subject_set_string(doc,"message",invalid,3)<0&&
+		errno==EILSEQ&&!strcmp(lv_label_get_text(one),""),
+		"an embedded NUL is rejected without partial text");
+	lv_obj_delete(one);
+	check(aux_lv_xml_subject_set_string(doc,"message","retained",8)==0&&
+		!strcmp(lv_label_get_text(two),"retained"),
+		"deleting one label leaves the other display reader active");
+	aux_lv_xml_close(doc);
+
+	doc=load_xml(parent,mixed_xml,"<subject-mixed.xml>",NULL,&diag);
+	errno=0;
+	check(doc&&aux_lv_xml_subject_attach(doc,"count")<0&&errno==ENOTSUP,
+		"a subject with a write-back control cannot be display-attached");
+	aux_lv_xml_close(doc);
+
+	doc=load_xml(parent,int_xml,"<subject-errors.xml>",NULL,&diag);
+	errno=0;
+	check(doc&&aux_lv_xml_subject_get_type(doc,"missing",&type)<0&&errno==ENOENT,
+		"an unknown subject type query returns ENOENT");
+	errno=0;
+	check(doc&&aux_lv_xml_subject_attach(doc,"missing")<0&&errno==ENOENT,
+		"an unknown subject attach returns ENOENT");
+	errno=0;
+	check(doc&&aux_lv_xml_subject_set_string(doc,"count","x",1)<0&&errno==EINVAL,
+		"a string update on an integer subject returns EINVAL");
+	errno=0;
+	check(doc&&aux_lv_xml_subject_get_type(doc,"",&type)<0&&errno==EINVAL,
+		"an empty subject name returns EINVAL");
+	aux_lv_xml_close(doc);
+
+	doc=load_xml(parent,no_reader_xml,"<subject-no-reader.xml>",NULL,&diag);
+	errno=0;
+	check(doc&&aux_lv_xml_subject_attach(doc,"count")<0&&errno==ENOTSUP,
+		"a subject without a display reader cannot be attached");
+	aux_lv_xml_close(doc);
 }
 
 static char*xml_with_objects(unsigned count){
@@ -589,6 +750,8 @@ int main(void){
 	lv_obj_set_style_bg_opa(screen,LV_OPA_COVER,0);
 	test_errors(screen);
 	test_text_formats(screen);
+	test_subject_display_growth(screen);
+	test_subject_model(screen);
 	test_limits(screen);
 	test_bridge(display,screen);
 	test_close_in_callback(screen);

@@ -10,6 +10,7 @@
 #include<lvgl.h>
 #include<stdbool.h>
 #include<stddef.h>
+#include<stdint.h>
 
 #define AUX_LV_XML_PATH_MAX 256U
 #define AUX_LV_XML_MESSAGE_MAX 192U
@@ -19,6 +20,10 @@
 #define AUX_LV_XML_NAME_MAX 64U
 
 typedef struct aux_lv_xml_doc aux_lv_xml_doc;
+enum aux_lv_xml_subject_type{
+	AUX_LV_XML_SUBJECT_INT,
+	AUX_LV_XML_SUBJECT_STRING,
+};
 typedef struct aux_lv_xml_diag{
 	char path[AUX_LV_XML_PATH_MAX];
 	char message[AUX_LV_XML_MESSAGE_MAX];
@@ -71,5 +76,18 @@ extern int aux_lv_xml_set_event(
 extern int aux_lv_xml_set_closing(
 	aux_lv_xml_doc*doc,aux_lv_xml_closing_fn closing,void*opaque
 );
+/* Display subjects have bind_text readers and no write-back controls. */
+extern int aux_lv_xml_subject_get_type(
+	const aux_lv_xml_doc*doc,const char*name,
+	enum aux_lv_xml_subject_type*type
+);
+extern int aux_lv_xml_subject_attach(aux_lv_xml_doc*doc,const char*name);
+extern int aux_lv_xml_subject_set_int(
+	aux_lv_xml_doc*doc,const char*name,int64_t value
+);
+extern int aux_lv_xml_subject_set_string(
+	aux_lv_xml_doc*doc,const char*name,const char*value,size_t length
+);
+extern int aux_lv_xml_subject_reset(aux_lv_xml_doc*doc,const char*name);
 
 #endif

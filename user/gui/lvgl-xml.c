@@ -125,6 +125,12 @@ static xml_object*xml_object_find_name(const aux_lv_xml_doc*doc,const char*name)
 	return NULL;
 }
 
+static xml_object*xml_object_find_obj(const aux_lv_xml_doc*doc,const lv_obj_t*obj){
+	for(xml_object*item=doc->objects;item;item=item->next)
+		if(item->obj==obj)return item;
+	return NULL;
+}
+
 static bool xml_const_exists(const aux_lv_xml_doc*doc,const char*name){
 	for(xml_const*item=doc->consts;item;item=item->next)
 		if(!strcmp(item->name,name))return true;
@@ -135,6 +141,17 @@ static void xml_object_deleted(lv_event_t*event){
 	xml_object*item=lv_event_get_user_data(event);
 	if(!item)return;
 	if(item->doc&&item->doc->root_record==item)item->doc->root=NULL;
+	if(item->doc)
+		for(xml_binding*binding=item->doc->bindings;binding;binding=binding->next)
+			if(binding->target==item){
+				binding->target=NULL;
+				if(binding->subject){
+					if(binding->write&&binding->subject->write_bindings)
+						binding->subject->write_bindings--;
+					if(!binding->write&&binding->subject->text_bindings)
+						binding->subject->text_bindings--;
+				}
+			}
 	item->obj=NULL;
 }
 
@@ -172,7 +189,8 @@ static void xml_doc_finalize(aux_lv_xml_doc*doc){
 		xml_subject*item=doc->subjects;
 		doc->subjects=item->next;
 		if(item->initialized)lv_subject_deinit(&item->subject);
-		free(item->buffer);free(item->previous);free(item->name);free(item);
+			free(item->buffer);free(item->previous);free(item->fallback);
+			free(item->name);free(item);
 	}
 	while(doc->events){
 		xml_event*item=doc->events;
@@ -519,15 +537,22 @@ static int xml_bind_checked(
 	xml_parser_state*state,lv_obj_t*obj,const char*name
 ){
 	xml_subject*subject=xml_subject_find(state->doc,name);
+	xml_binding*binding;
 	if(!subject)
 		return xml_fail(state->doc,state->path,0,ENOENT,
 			"unknown subject \"%s\"",name);
+	if(subject->display_attached)
+		return xml_fail(state->doc,state->path,0,ENOTSUP,
+			"a display subject cannot bind to a writable control");
 	if(!lv_obj_bind_checked(obj,&subject->subject))
 		return xml_fail(state->doc,state->path,0,EINVAL,
 			"bind_checked needs an integer subject");
-	if(!xml_add_binding(state->doc,NULL))
+	if(!(binding=xml_add_binding(state->doc,NULL)))
 		return xml_fail(state->doc,state->path,0,errno?errno:ENOMEM,
 			"cannot record the checked binding");
+	binding->subject=subject;binding->target=xml_object_find_obj(state->doc,obj);
+	binding->write=true;
+	subject->write_bindings++;
 	return 0;
 }
 
@@ -536,17 +561,24 @@ static int xml_bind_value(
 ){
 	xml_subject*subject=xml_subject_find(state->doc,name);
 	lv_observer_t*observer;
+	xml_binding*binding;
 	if(!subject)
 		return xml_fail(state->doc,state->path,0,ENOENT,
 			"unknown subject \"%s\"",name);
+	if(subject->display_attached)
+		return xml_fail(state->doc,state->path,0,ENOTSUP,
+			"a display subject cannot bind to a writable control");
 	observer=slider?lv_slider_bind_value(obj,&subject->subject):
 		lv_arc_bind_value(obj,&subject->subject);
 	if(!observer)
 		return xml_fail(state->doc,state->path,0,EINVAL,
 			"bind_value needs an integer subject");
-	if(!xml_add_binding(state->doc,NULL))
+	if(!(binding=xml_add_binding(state->doc,NULL)))
 		return xml_fail(state->doc,state->path,0,errno?errno:ENOMEM,
 			"cannot record the value binding");
+	binding->subject=subject;binding->target=xml_object_find_obj(state->doc,obj);
+	binding->write=true;
+	subject->write_bindings++;
 	return 0;
 }
 
@@ -632,6 +664,9 @@ static int xml_bind_text(
 	if(!lv_label_bind_text(obj,&subject->subject,binding->format))
 		return xml_fail(state->doc,state->path,0,EINVAL,
 			"bind_text needs a string or integer subject");
+	binding->subject=subject;
+	binding->target=xml_object_find_obj(state->doc,obj);
+	subject->text_bindings++;
 	return 0;
 }
 
@@ -1084,21 +1119,25 @@ static int xml_parse_subject(xml_parser_state*state,mxml_node_t*node,const char*
 				"invalid integer subject \"%s\"",name);
 		}
 		lv_subject_init_int(&item->subject,number);
+		item->fallback_int=number;
 		item->type=XML_SUBJECT_INT;
 	}else{
-		size=strlen(value)+1U;
-		if(size>XML_STRING_MAX){
+		size=XML_STRING_MAX;
+		if(strlen(value)>=size){
 			free(item->name);free(item);
 			return xml_fail(doc,state->path,0,E2BIG,
 				"string subject \"%s\" is too long",name);
 		}
-		if(!(item->buffer=malloc(size))||!(item->previous=malloc(size))){
+		if(!(item->buffer=malloc(size))||!(item->previous=malloc(size))||
+		   !(item->fallback=malloc(size))){
 			free(item->buffer);free(item->previous);
+			free(item->fallback);
 			free(item->name);free(item);
 			return xml_fail(doc,state->path,0,ENOMEM,
 				"cannot allocate string subject \"%s\"",name);
 		}
 		item->size=size;
+		snprintf(item->fallback,size,"%s",value);
 		lv_subject_init_string(&item->subject,item->buffer,item->previous,
 			size,value);
 		item->type=XML_SUBJECT_STRING;
@@ -1511,6 +1550,107 @@ int aux_lv_xml_set_closing(
 	doc->closing=closing;
 	doc->closing_opaque=opaque;
 	return 0;
+}
+
+static xml_subject*xml_subject_get(aux_lv_xml_doc*doc,const char*name){
+	if(!doc||!name){ errno=EINVAL;return NULL; }
+	if(!name[0]){ errno=EINVAL;return NULL; }
+	if(doc->is_closing){ errno=ENOENT;return NULL; }
+	if(!doc->subjects){ errno=ENOENT;return NULL; }
+	xml_subject*subject=xml_subject_find(doc,name);
+	if(!subject)errno=ENOENT;
+	return subject;
+}
+
+int aux_lv_xml_subject_get_type(
+	const aux_lv_xml_doc*doc,const char*name,
+	enum aux_lv_xml_subject_type*type
+){
+	xml_subject*subject;
+	if(!doc||!name||!type){ errno=EINVAL;return -1; }
+	if(!name[0]){ errno=EINVAL;return -1; }
+	if(doc->is_closing){ errno=ENOENT;return -1; }
+	if(!(subject=xml_subject_find(doc,name))){ errno=ENOENT;return -1; }
+	*type=subject->type==XML_SUBJECT_INT?
+		AUX_LV_XML_SUBJECT_INT:AUX_LV_XML_SUBJECT_STRING;
+	return 0;
+}
+
+int aux_lv_xml_subject_attach(aux_lv_xml_doc*doc,const char*name){
+	xml_subject*subject=xml_subject_get(doc,name);
+	if(!subject)return -1;
+	if(subject->display_attached){ errno=EEXIST;return -1; }
+	if(!subject->text_bindings||subject->write_bindings){ errno=ENOTSUP;return -1; }
+	subject->display_attached=true;
+	return 0;
+}
+
+static bool xml_utf8_valid(const char*value,size_t length){
+	for(size_t index=0;index<length;index++){
+		unsigned char first=(unsigned char)value[index];
+		if(first<0x80)continue;
+		if(first>=0xc2&&first<=0xdf){
+			if(index+1>=length||(value[index+1]&0xc0)!=0x80)return false;
+			index++;continue;
+		}
+		if(first>=0xe0&&first<=0xef){
+			if(index+2>=length||(value[index+1]&0xc0)!=0x80||
+			   (value[index+2]&0xc0)!=0x80||
+			   (first==0xe0&&(unsigned char)value[index+1]<0xa0)||
+			   (first==0xed&&(unsigned char)value[index+1]>=0xa0))return false;
+			index+=2;continue;
+		}
+		if(first>=0xf0&&first<=0xf4){
+			if(index+3>=length||(value[index+1]&0xc0)!=0x80||
+			   (value[index+2]&0xc0)!=0x80||(value[index+3]&0xc0)!=0x80||
+			   (first==0xf0&&(unsigned char)value[index+1]<0x90)||
+			   (first==0xf4&&(unsigned char)value[index+1]>=0x90))return false;
+			index+=3;continue;
+		}
+		return false;
+	}
+	return true;
+}
+
+int aux_lv_xml_subject_reset(aux_lv_xml_doc*doc,const char*name){
+	xml_subject*subject=xml_subject_get(doc,name);
+	if(!subject)return -1;
+	if(subject->type==XML_SUBJECT_INT)
+		lv_subject_set_int(&subject->subject,subject->fallback_int);
+	else lv_subject_copy_string(&subject->subject,subject->fallback);
+	return 0;
+}
+
+int aux_lv_xml_subject_set_int(
+	aux_lv_xml_doc*doc,const char*name,int64_t value
+){
+	xml_subject*subject=xml_subject_get(doc,name);
+	if(!subject)return -1;
+	if(subject->type!=XML_SUBJECT_INT){ errno=EINVAL;return -1; }
+	if(value<INT32_MIN||value>INT32_MAX){
+		int error=ERANGE;(void)aux_lv_xml_subject_reset(doc,name);errno=error;return -1;
+	}
+	lv_subject_set_int(&subject->subject,(int32_t)value);
+	return 0;
+}
+
+int aux_lv_xml_subject_set_string(
+	aux_lv_xml_doc*doc,const char*name,const char*value,size_t length
+){
+	xml_subject*subject=xml_subject_get(doc,name);
+	char buffer[XML_STRING_MAX];
+	int error;
+	if(!subject)return -1;
+	if(subject->type!=XML_SUBJECT_STRING){ errno=EINVAL;return -1; }
+	if(!value){ error=EINVAL;goto invalid; }
+	if(length>=XML_STRING_MAX){ error=E2BIG;goto invalid; }
+	if(memchr(value,0,length)){ error=EILSEQ;goto invalid; }
+	if(!xml_utf8_valid(value,length)){ error=EILSEQ;goto invalid; }
+	memcpy(buffer,value,length);buffer[length]=0;
+	lv_subject_copy_string(&subject->subject,buffer);
+	return 0;
+invalid:
+	(void)aux_lv_xml_subject_reset(doc,name);errno=error;return -1;
 }
 
 void aux_lv_xml_close(aux_lv_xml_doc*doc){

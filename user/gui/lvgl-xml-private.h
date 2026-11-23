@@ -28,9 +28,12 @@ typedef struct xml_style{
 typedef struct xml_subject{
 	char*name;
 	lv_subject_t subject;
-	char*buffer,*previous;
+	char*buffer,*previous,*fallback;
 	size_t size;
 	enum xml_subject_type{XML_SUBJECT_INT,XML_SUBJECT_STRING}type;
+	int32_t fallback_int;
+	unsigned text_bindings,write_bindings;
+	bool display_attached;
 	bool initialized;
 	struct xml_subject*next;
 }xml_subject;
@@ -45,6 +48,9 @@ typedef struct xml_event{
 
 typedef struct xml_binding{
 	char*format;
+	xml_subject*subject;
+	xml_object*target;
+	bool write;
 	struct xml_binding*next;
 }xml_binding;
 
