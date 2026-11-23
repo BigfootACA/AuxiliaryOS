@@ -11,6 +11,7 @@
 #include"../ui.h"
 #include"../../notification/protocol.h"
 #include"../vibration.h"
+#include"../errors.h"
 #include"../../gui/tests/window-fake.h"
 #include<gui/i18n.h>
 #include<gui/lvgl-app-host.h>
@@ -84,9 +85,9 @@ typedef struct mock_owner{
 }mock_owner;
 
 typedef struct vibration_capture{
-	int64_t upload_error,play_error;
-	unsigned opens,uploads,plays;
-	int64_t id,type,direction,length,delay,strong,weak,count;
+	int64_t upload_error,play_error,open_error_first,open_error_second;
+	unsigned opens,opens_first,opens_second,uploads,plays,erases;
+	int64_t id,type,direction,length,delay,strong,weak,count,erased_id,opened;
 }vibration_capture;
 
 typedef struct mock_owner_command{
@@ -99,6 +100,9 @@ typedef struct mock_owner_command{
 enum{
 	MOCK_OWNER_SECRET,
 	MOCK_OWNER_CONNECT,
+	MOCK_OWNER_VIBRATION_REMOVE,
+	MOCK_OWNER_VIBRATION_DENY,
+	MOCK_OWNER_VIBRATION_ALLOW,
 };
 
 static mock_owner service_owner={.command_fd=-1,.acknowledgement_fd=-1,.child=-1};
@@ -737,6 +741,8 @@ static int mock_panel_window(
 	return gui_window_answer_finish(answer);
 }
 static int mock_vibration_publish(int bus);
+static void mock_vibration_remove_objects(void);
+static void mock_vibration_set_mode(mode_t mode);
 
 static int mock_owner_run(int command,int acknowledgement){
 	static const char*const paths[]={
@@ -781,6 +787,12 @@ static int mock_owner_run(int command,int acknowledgement){
 				service_owner.secret_migrating=next.secret_migrating;
 			}else if(next.kind==MOCK_OWNER_CONNECT){
 				service_owner.connect_error=next.connect_error;
+			}else if(next.kind==MOCK_OWNER_VIBRATION_REMOVE){
+				mock_vibration_remove_objects();
+			}else if(next.kind==MOCK_OWNER_VIBRATION_DENY||
+			   next.kind==MOCK_OWNER_VIBRATION_ALLOW){
+				mock_vibration_set_mode(
+					next.kind==MOCK_OWNER_VIBRATION_DENY?0:0777U);
 			}
 			if(write(acknowledgement,&ready,1)!=1)break;
 		}else if(length==0||(length<0&&errno!=EAGAIN))break;
@@ -827,6 +839,20 @@ static bool mock_connect_reply(int error){
 	return mock_owner_send(&command);
 }
 
+static bool mock_vibration_remove(void){
+	mock_owner_command command;
+	memset(&command,0,sizeof(command));
+	command.kind=MOCK_OWNER_VIBRATION_REMOVE;
+	return mock_owner_send(&command);
+}
+
+static bool mock_vibration_mode(bool allow){
+	mock_owner_command command;
+	memset(&command,0,sizeof(command));
+	command.kind=allow?MOCK_OWNER_VIBRATION_ALLOW:MOCK_OWNER_VIBRATION_DENY;
+	return mock_owner_send(&command);
+}
+
 #ifndef SETTINGS_VIBRATION_ROOT
 #define SETTINGS_VIBRATION_ROOT "/kernel/input"
 #endif
@@ -834,6 +860,28 @@ static bool mock_connect_reply(int error){
 #define MOCK_VIBRATION_UNSUPPORTED SETTINGS_VIBRATION_ROOT "/0"
 #define MOCK_VIBRATION_DEVICE SETTINGS_VIBRATION_ROOT "/1"
 #define MOCK_VIBRATION_SESSION SETTINGS_VIBRATION_ROOT "/1/session/1"
+#define MOCK_VIBRATION_SECOND SETTINGS_VIBRATION_ROOT "/2"
+#define MOCK_VIBRATION_SECOND_SESSION SETTINGS_VIBRATION_ROOT "/2/session/1"
+#define MOCK_VIBRATION_DENIED SETTINGS_VIBRATION_ROOT "/3"
+#define MOCK_VIBRATION_OBJECTS 16U
+
+static int mock_vibration_objects[MOCK_VIBRATION_OBJECTS];
+static size_t mock_vibration_object_count;
+
+static void mock_vibration_keep(int handle){
+	if(handle<0||mock_vibration_object_count>=MOCK_VIBRATION_OBJECTS)return;
+	mock_vibration_objects[mock_vibration_object_count++]=handle;
+}
+
+static void mock_vibration_remove_objects(void){
+	while(mock_vibration_object_count)
+		(void)ipcbus_close(mock_vibration_objects[--mock_vibration_object_count]);
+}
+
+static void mock_vibration_set_mode(mode_t mode){
+	for(size_t i=0;i<mock_vibration_object_count;i++)
+		(void)ipcbus_chmod(mock_vibration_objects[i],mode);
+}
 
 static int mock_vibration_effects(int bus,const char*path,int64_t code,
 	const char*name){
@@ -851,23 +899,46 @@ static int mock_vibration_effects(int bus,const char*path,int64_t code,
 	ipcbus_value_set(effects,"supported",supported);
 	effect_property=ipcbus_create_property(bus,path,"Effects",0,effects,NULL,NULL);
 	ipcbus_value_free(effects);
-	if(effect_property<0)return -errno;
+	if(effect_property<0){
+		ipcbus_value_free(info);
+		return -errno;
+	}
 	ipcbus_value_set(info,"name",ipcbus_value_string(name));
 	info_property=ipcbus_create_property(bus,path,"Info",0,info,NULL,NULL);
 	ipcbus_value_free(info);
-	return info_property<0?-errno:0;
+	if(info_property<0){
+		(void)ipcbus_close(effect_property);
+		return -errno;
+	}
+	mock_vibration_keep(effect_property);
+	mock_vibration_keep(info_property);
+	return 0;
 }
 
-static int32_t mock_vibration_open(int bus,ipcbus_call*call,
+static int32_t mock_vibration_open_one(int bus,ipcbus_call*call,
 	const ipcbus_message*message,void*opaque){
 	ipcbus_writer writer;
+	const char*session=opaque;
+	int64_t error=0;
 	int result;
-	(void)bus;(void)message;(void)opaque;
-	if(vibration_mock)vibration_mock->opens++;
+	(void)bus;(void)message;
+	if(vibration_mock){
+		vibration_mock->opens++;
+		if(!strcmp(session,MOCK_VIBRATION_SESSION)){
+			vibration_mock->opens_first++;
+			error=vibration_mock->open_error_first;
+			if(!error)vibration_mock->opened=1;
+		}else{
+			vibration_mock->opens_second++;
+			error=vibration_mock->open_error_second;
+			if(!error)vibration_mock->opened=2;
+		}
+		if(error)return -error;
+	}
 	ipcbus_writer_init(&writer,NULL,0);
 	ipcbus_write_map_begin(&writer);
 	ipcbus_write_key(&writer,"path");
-	ipcbus_write_string(&writer,MOCK_VIBRATION_SESSION);
+	ipcbus_write_string(&writer,session);
 	ipcbus_write_key(&writer,"instance");ipcbus_write_int(&writer,1);
 	ipcbus_write_map_end(&writer);
 	result=ipcbus_reply_writer(call,writer.error?-EIO:0,&writer);
@@ -885,14 +956,15 @@ static int32_t mock_vibration_upload(int bus,ipcbus_call*call,
 	if(vibration_mock)vibration_mock->uploads++;
 	parameters=ipcbus_view_get(request,"parameters");
 	replay=ipcbus_view_get(request,"replay");
-	if(!ipcbus_view_int(ipcbus_view_get(request,"type"),&type)||
+	if(!replay.at||ipcbus_view_type(replay)!=IPCBUS_TYPE_MAP||
+	   !ipcbus_view_int(ipcbus_view_get(request,"type"),&type)||
 	   !ipcbus_view_int(ipcbus_view_get(request,"direction"),&direction)||
 	   !ipcbus_view_int(ipcbus_view_get(parameters,"strong"),&strong)||
 	   !ipcbus_view_int(ipcbus_view_get(parameters,"weak"),&weak))return -EINVAL;
 	value=ipcbus_view_get(replay,"length_ms");
-	if(value.at&&!ipcbus_view_int(value,&length))return -EINVAL;
+	if(!value.at||!ipcbus_view_int(value,&length))return -EINVAL;
 	value=ipcbus_view_get(replay,"delay_ms");
-	if(value.at&&!ipcbus_view_int(value,&delay))return -EINVAL;
+	if(!value.at||!ipcbus_view_int(value,&delay))return -EINVAL;
 	value=ipcbus_view_get(request,"id");
 	if(value.at&&!ipcbus_view_int(value,&id))return -EINVAL;
 	if(vibration_mock){
@@ -937,17 +1009,80 @@ static int32_t mock_vibration_play(int bus,ipcbus_call*call,
 	return result<0?-errno:0;
 }
 
+static int32_t mock_vibration_erase(int bus,ipcbus_call*call,
+	const ipcbus_message*message,void*opaque){
+	ipcbus_writer writer;
+	int64_t id;
+	int result;
+	(void)bus;(void)opaque;
+	if(!ipcbus_view_int(ipcbus_view_get(message->value,"id"),&id))return -EINVAL;
+	if(vibration_mock){
+		vibration_mock->erases++;
+		vibration_mock->erased_id=id;
+	}
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_map_end(&writer);
+	result=ipcbus_reply_writer(call,writer.error?-EIO:0,&writer);
+	ipcbus_writer_fini(&writer);
+	return result<0?-errno:0;
+}
+
 static int mock_vibration_publish(int bus){
+	int method;
 	if(mock_vibration_effects(bus,MOCK_VIBRATION_UNSUPPORTED,FF_CONSTANT,
 	   "Mock motor control")<0)return -1;
 	if(mock_vibration_effects(bus,MOCK_VIBRATION_DEVICE,FF_RUMBLE,
 	   "Mock haptic")<0)return -1;
-	if(ipcbus_create_method(bus,MOCK_VIBRATION_DEVICE,"Open",
-	   mock_vibration_open,NULL)<0)return -1;
-	if(ipcbus_create_method(bus,MOCK_VIBRATION_SESSION,"UploadEffect",
-	   mock_vibration_upload,NULL)<0)return -1;
-	return ipcbus_create_method(bus,MOCK_VIBRATION_SESSION,"PlayEffect",
-		mock_vibration_play,NULL)<0?-1:0;
+	if(mock_vibration_effects(bus,MOCK_VIBRATION_SECOND,FF_RUMBLE,
+	   "Mock haptic 2")<0)return -1;
+	{
+		ipcbus_value*effects=ipcbus_value_map(),*supported=ipcbus_value_array();
+		int property;
+		if(!effects||!supported){
+			ipcbus_value_free(effects);
+			ipcbus_value_free(supported);
+			return -1;
+		}
+		ipcbus_value_set(effects,"maximum",ipcbus_value_int(4));
+		ipcbus_value_append(supported,ipcbus_value_int(FF_CONSTANT));
+		ipcbus_value_set(effects,"supported",supported);
+		property=ipcbus_create_property(
+			bus,MOCK_VIBRATION_DENIED,"Effects",0,effects,NULL,NULL
+		);
+		ipcbus_value_free(effects);
+		if(property<0)return -1;
+		if(ipcbus_chown(property,1000,0)<0||ipcbus_chmod(property,0)<0){
+			(void)ipcbus_close(property);
+			return -1;
+		}
+		mock_vibration_keep(property);
+	}
+	if((method=ipcbus_create_method(bus,MOCK_VIBRATION_DEVICE,"Open",
+	   mock_vibration_open_one,MOCK_VIBRATION_SESSION))<0)return -1;
+	mock_vibration_keep(method);
+	if((method=ipcbus_create_method(bus,MOCK_VIBRATION_SECOND,"Open",
+	   mock_vibration_open_one,MOCK_VIBRATION_SECOND_SESSION))<0)return -1;
+	mock_vibration_keep(method);
+	if((method=ipcbus_create_method(bus,MOCK_VIBRATION_SESSION,"UploadEffect",
+	   mock_vibration_upload,NULL))<0)return -1;
+	mock_vibration_keep(method);
+	if((method=ipcbus_create_method(bus,MOCK_VIBRATION_SECOND_SESSION,"UploadEffect",
+	   mock_vibration_upload,NULL))<0)return -1;
+	mock_vibration_keep(method);
+	if((method=ipcbus_create_method(bus,MOCK_VIBRATION_SESSION,"PlayEffect",
+	   mock_vibration_play,NULL))<0)return -1;
+	mock_vibration_keep(method);
+	if((method=ipcbus_create_method(bus,MOCK_VIBRATION_SECOND_SESSION,"PlayEffect",
+	   mock_vibration_play,NULL))<0)return -1;
+	mock_vibration_keep(method);
+	if((method=ipcbus_create_method(bus,MOCK_VIBRATION_SESSION,"EraseEffect",
+	   mock_vibration_erase,NULL))<0)return -1;
+	mock_vibration_keep(method);
+	if((method=ipcbus_create_method(bus,MOCK_VIBRATION_SECOND_SESSION,"EraseEffect",
+	   mock_vibration_erase,NULL))<0)return -1;
+	mock_vibration_keep(method);
+	return 0;
 }
 
 static void mock_owner_stop(void){
@@ -1634,6 +1769,16 @@ static void test_locales(void){
 	for(size_t index=0;index<sizeof(notifications)/sizeof(notifications[0]);index++)
 		check(strcmp(dgettext("settings",notifications[index]),notifications[index]),
 			"the notification settings text is translated in Traditional Chinese");
+	{
+		char message[192];
+		settings_error_message(message,sizeof(message),_("Vibration"),EACCES);
+		check(strstr(message,"震動")&&strstr(message,"權限不足")&&
+			!strstr(message,"failed")&&!strstr(message,"Permission"),
+			"the complete permission error sentence is localized");
+		settings_error_text(message,sizeof(message),E2BIG);
+		check(strstr(message,"7")&&!strstr(message,"Cannot"),
+			"an unknown error keeps its numeric code without English strerror");
+	}
 	gui_i18n_set_locale("en");
 }
 
@@ -2165,6 +2310,14 @@ static bool focus_by_tab(aux_lv_window*window,const char*name){
 	return focused_contains(name);
 }
 
+static bool focus_by_dpad(aux_lv_window*window,const char*name){
+	for(unsigned count=0;count<40U;count++){
+		if(focused_contains(name))return true;
+		if(!key_press(window,KEY_DOWN)||aux_lv_window_poll(window,MOCK_SETTLE_MS)<0)return false;
+	}
+	return focused_contains(name);
+}
+
 static lv_obj_t*find_button(lv_obj_t*obj,const char*text){
 	uint32_t count=lv_obj_get_child_count(obj);
 	if(lv_obj_check_type(obj,&lv_button_class)){
@@ -2218,8 +2371,11 @@ static void test_window(void){
 	mock_panel_gets=mock_panel_sets=0;
 	vibration_mock=mmap(NULL,sizeof(*vibration_mock),PROT_READ|PROT_WRITE,
 		MAP_SHARED|MAP_ANONYMOUS,-1,0);
-	check(vibration_mock!=MAP_FAILED,"the vibration mock shares its captures");
-	if(vibration_mock==MAP_FAILED)vibration_mock=NULL;
+	if(vibration_mock==MAP_FAILED){
+		vibration_mock=NULL;
+		check(false,"the vibration mock shares its captures");
+		return;
+	}
 	mock_services_open();
 	service_owner.secret_error=ENOKEY;
 	window_fake_init(&window_mock,MOCK_WIDTH,MOCK_HEIGHT);
@@ -2396,10 +2552,13 @@ static void test_window(void){
 	check(press_prefix(window,"Vibration test")&&accessible_contains("Mock haptic")&&
 		accessible_contains("Single test")&&accessible_contains("Pattern test")&&
 		accessible_contains("Medium")&&settings_vibration_available()&&
-		settings_vibration_error()==0,
+		settings_vibration_active()&&settings_vibration_error()==0,
 		"the vibration page discovers the FF_RUMBLE input device over ipcbus");
-	check(vibration_mock&&vibration_mock->opens==1,
+	check(vibration_mock&&vibration_mock->opens==1&&
+		vibration_mock->opens_first==1&&vibration_mock->opened==1,
 		"the vibration page opens the supported input session once");
+	check(focus_by_dpad(window,"High"),
+		"TV D-pad focus reaches the vibration intensity choices");
 	check(press(window,"High")&&settings_vibration_intensity()==100U,
 		"the vibration page selects the requested intensity");
 	memset(vibration_mock,0,sizeof(*vibration_mock));
@@ -2411,14 +2570,23 @@ static void test_window(void){
 		"a single test sends a bounded full-strength FF_RUMBLE playback");
 	vibration_mock->upload_error=EIO;
 	check(press(window,"Single test")&&accessible_contains("Vibration failed")&&
-		accessible_contains("Input/output error"),
-		"an upload failure is reported on the vibration page");
+		accessible_contains("I/O error")&&!settings_vibration_active()&&
+		!settings_vibration_available(),
+		"an upload failure is localized, stops the session and is reported");
 	vibration_mock->upload_error=0;
+	check(escape_to_home(window)&&press_prefix(window,"Vibration test")&&
+		settings_vibration_active(),"the vibration page reopens after an upload failure");
 	vibration_mock->play_error=EPERM;
 	check(press(window,"Single test")&&accessible_contains("Vibration failed")&&
-		accessible_contains("Operation not permitted"),
-		"a playback failure is reported on the vibration page");
+		accessible_contains("Permission denied")&&!settings_vibration_active()&&
+		!settings_vibration_available(),
+		"a playback permission failure is localized and cleans up");
 	vibration_mock->play_error=0;
+	check(escape_to_home(window)&&press_prefix(window,"Vibration test")&&
+		settings_vibration_active()&&!accessible_contains("Vibration failed"),
+		"a successful reopen clears the previous localized error");
+	check(press(window,"High")&&settings_vibration_intensity()==100U,
+		"the reopened page restores the selected intensity");
 	memset(vibration_mock,0,sizeof(*vibration_mock));
 	check(settings_vibration_play_pattern(1000)==1&&vibration_mock->uploads==1&&
 		vibration_mock->plays==1&&vibration_mock->length==120&&
@@ -2441,9 +2609,118 @@ static void test_window(void){
 		settings_vibration_tick(6000)==0,
 		"a failed pattern playback stops the sequence with its error");
 	vibration_mock->play_error=0;
+	check(escape_to_home(window)&&press_prefix(window,"Vibration test")&&
+		settings_vibration_active(),"the vibration page reopens after a pattern failure");
+	memset(vibration_mock,0,sizeof(*vibration_mock));
+	{
+		bool clicked=press(window,"Pattern test");
+		unsigned pulses=vibration_mock->uploads;
+		check(clicked&&pulses&&pulses==vibration_mock->plays,
+			"a pattern button starts its playback sequence");
+		check(escape_to_home(window)&&vibration_mock->erases==1&&
+			!settings_vibration_active(),
+			"leaving the page erases the active effect and releases the session");
+		aux_lv_tick(500);
+		aux_lv_timer_handler();
+		aux_lv_window_poll(window,MOCK_SETTLE_MS);
+		check(vibration_mock->uploads==pulses,
+			"leaving the page cancels every later pattern pulse");
+	}
+	check(press_prefix(window,"Vibration test")&&settings_vibration_active(),
+		"the vibration page reopens for the focus lifecycle checks");
+	memset(vibration_mock,0,sizeof(*vibration_mock));
+	{
+		bool clicked=press(window,"Pattern test");
+		unsigned pulses=vibration_mock->uploads;
+		check(clicked&&pulses,"focus-out starts from an active pattern pulse");
+		(void)window_event_type(WINDOW_EVENT_KEYBOARD_FOCUS_OUT,0);
+		check(vibration_mock->erases==1&&!settings_vibration_active(),
+			"focus loss erases the active effect and releases the session");
+		aux_lv_tick(500);
+		aux_lv_timer_handler();
+		aux_lv_window_poll(window,MOCK_SETTLE_MS);
+		check(vibration_mock->uploads==pulses,
+			"focus loss cancels every later pattern pulse");
+	}
+	memset(vibration_mock,0,sizeof(*vibration_mock));
+	(void)window_event_type(WINDOW_EVENT_KEYBOARD_FOCUS_IN,0);
+	aux_lv_tick(33);
+	aux_lv_timer_handler();
+	aux_lv_window_poll(window,MOCK_SETTLE_MS);
+	check(settings_vibration_active()&&vibration_mock->uploads==0,
+		"focus return opens a new session without resuming the old pattern");
+	aux_lv_tick(500);
+	aux_lv_timer_handler();
+	aux_lv_window_poll(window,MOCK_SETTLE_MS);
+	check(vibration_mock->uploads==0&&vibration_mock->erases==0,
+		"an old pattern never resumes after focus returns");
+	memset(vibration_mock,0,sizeof(*vibration_mock));
+	{
+		bool clicked=press(window,"Pattern test");
+		unsigned pulses=vibration_mock->uploads;
+		check(clicked&&pulses,"backgrounding starts from an active pattern pulse");
+		window_mock.info.flags&=~WINDOW_CREATE_VISIBLE;
+		aux_lv_tick(500);
+		aux_lv_timer_handler();
+		aux_lv_window_poll(window,MOCK_SETTLE_MS);
+		check(vibration_mock->erases==1&&!settings_vibration_active()&&
+			vibration_mock->uploads==pulses,
+			"hiding the window erases the effect and stops later pulses");
+		window_mock.info.flags|=WINDOW_CREATE_VISIBLE;
+		(void)window_event_type(WINDOW_EVENT_KEYBOARD_FOCUS_IN,0);
+		aux_lv_tick(33);
+		aux_lv_timer_handler();
+		aux_lv_window_poll(window,MOCK_SETTLE_MS);
+		check(settings_vibration_active(),
+			"showing the foreground page opens a fresh vibration session");
+	}
+	check(escape_to_home(window),"the vibration page returns home before permission tests");
+	settings_vibration_destroy();
+	check(mock_vibration_mode(false),"the provider hides its probe objects from users");
+	check(seteuid(1000)==0,"drop to an unprivileged user for the probe denial");
+	settings_vibration_init();
+	check(!settings_vibration_available()&&settings_vibration_error()==EACCES,
+		"an unreadable Effects probe reports permission instead of no device");
+	settings_vibration_destroy();
+	check(seteuid(0)==0,"restore root after the probe denial");
+	check(mock_vibration_mode(true),"the provider restores its probe objects");
+	settings_vibration_init();
+	vibration_mock->open_error_first=EPERM;
+	check(press_prefix(window,"Vibration test")&&settings_vibration_active()&&
+		vibration_mock->opened==2&&accessible_contains("Mock haptic 2"),
+		"an Open permission failure falls through to the next candidate");
+	vibration_mock->open_error_first=0;
+	check(escape_to_home(window),"the fallback vibration session leaves cleanly");
+	vibration_mock->open_error_first=EACCES;
+	vibration_mock->open_error_second=EACCES;
+	check(press_prefix(window,"Vibration test")&&!settings_vibration_active()&&
+		accessible_contains("Permission denied")&&accessible_contains("Unavailable"),
+		"all candidates denied shows a localized permission failure");
+	vibration_mock->open_error_first=0;
+	vibration_mock->open_error_second=0;
+	check(escape_to_home(window)&&press_prefix(window,"Vibration test")&&
+		settings_vibration_active(),
+		"the page reopens after all Open candidates were denied");
+	memset(vibration_mock,0,sizeof(*vibration_mock));
+	{
+		bool clicked=press(window,"Single test");
+		unsigned pulses=vibration_mock->uploads;
+		check(clicked&&pulses,"removal starts from a completed single pulse");
+		check(mock_vibration_remove(),"the mock input provider removes its objects");
+		aux_lv_tick(500);
+		aux_lv_timer_handler();
+		aux_lv_window_poll(window,MOCK_SETTLE_MS);
+		check(!settings_vibration_active()&&accessible_contains("Unavailable"),
+			"removing the input provider refreshes the open page without a click");
+		aux_lv_tick(500);
+		aux_lv_timer_handler();
+		aux_lv_window_poll(window,MOCK_SETTLE_MS);
+		check(vibration_mock->uploads==pulses,
+			"a removed provider receives no later pulse");
+	}
 	check(escape_to_home(window)&&accessible_contains("Vibration test")&&
-		accessible_contains("Available"),
-		"the home page shows the vibration test as available");
+		accessible_contains("Unavailable"),
+		"the home page also refreshes after the provider is removed");
 	check(press(window,"Wi-Fi")&&accessible_contains("wlan0")&&
 			accessible_contains("Home network")&&accessible_contains("WPA2")&&
 			accessible_contains("Disconnect")&&accessible_contains("-45 dBm"),
@@ -2763,6 +3040,125 @@ static void test_pref_steps(void){
 	vibration_mock=NULL;
 }
 
+static void test_vibration_layouts(void){
+	static const unsigned widths[]={480,720,960};
+	static const unsigned insets[]={32,40,48};
+	static shell_prefs prefs;
+	struct aux_lv_window_create options={
+		.height=720,
+		.title="Settings",
+		.ops=&window_fake_ops,
+		.ops_opaque=&window_mock,
+	};
+	settings_ui_config config={
+		.backend=&mock_backend,
+		.preferences=&mock_preferences_ops,
+		.preferences_opaque=&preferences_mock,
+		.prefs=&prefs,
+	};
+	aux_lv_window*window=NULL;
+	lv_obj_t*screen;
+	bool fake_ready=false,ui_ready=false;
+	vibration_mock=mmap(NULL,sizeof(*vibration_mock),PROT_READ|PROT_WRITE,
+		MAP_SHARED|MAP_ANONYMOUS,-1,0);
+	if(vibration_mock==MAP_FAILED){
+		vibration_mock=NULL;
+		check(false,"the vibration layout mock shares its captures");
+		return;
+	}
+	memset(&preferences_mock,0,sizeof(preferences_mock));
+	memset(&services_mock_state,0,sizeof(services_mock_state));
+	services_mock_state.bus=-1;
+	mock_services_open();
+	service_owner.secret_error=ENOKEY;
+	check(aux_lv_init()==0,"LVGL initializes for vibration layouts");
+	check(mock_owner_start(),"the layout provider starts");
+	for(size_t index=0;index<sizeof(widths)/sizeof(widths[0]);index++){
+		const struct window_accessibility_node*low,*medium,*high,*pattern;
+		shell_prefs_init(&prefs);
+		prefs.dpi=160;
+		prefs.theme=SHELL_PREFS_THEME_DARK;
+		memset(&preferences_mock,0,sizeof(preferences_mock));
+		window_fake_init(&window_mock,widths[index],720);
+		window_mock.caps.features|=WINDOW_FEATURE_ACCESSIBILITY;
+		fake_ready=true;
+		if(settings_ui_init(&config)<0){
+			check(false,"vibration layout settings initialize");
+			goto next;
+		}
+		ui_ready=true;
+		options.width=widths[index];
+		window=aux_lv_window_create(&options);
+		check(window!=NULL,"open a vibration layout window");
+		if(!window)goto next;
+		screen=aux_lv_window_screen(window);
+		(void)aux_m3_theme_init(lv_obj_get_display(screen),SHELL_PREFS_THEME_DARK);
+		aux_lv_fonts_apply(lv_obj_get_display(screen));
+		settings_build(screen,NULL);
+		aux_lv_tick(33);
+		aux_lv_timer_handler();
+		check(aux_lv_window_present(window)==0,
+			"the vibration layout window presents its home page");
+		check(press_prefix(window,"Vibration test")&&settings_vibration_active(),
+			"the layout window opens the vibration page");
+		(void)window_event_type(WINDOW_EVENT_KEYBOARD_FOCUS_IN,0);
+		low=window_fake_accessibility_find(
+			&window_mock,"Low",WINDOW_ACCESSIBILITY_ROLE_BUTTON);
+		medium=window_fake_accessibility_find(
+			&window_mock,"Medium",WINDOW_ACCESSIBILITY_ROLE_BUTTON);
+		high=window_fake_accessibility_find(
+			&window_mock,"High",WINDOW_ACCESSIBILITY_ROLE_BUTTON);
+		pattern=window_fake_accessibility_find(
+			&window_mock,"Pattern test",WINDOW_ACCESSIBILITY_ROLE_BUTTON);
+		check(low&&medium&&high&&pattern,
+			"the vibration layout publishes intensity and action controls");
+		if(low&&medium&&high&&pattern){
+			if(widths[index]<600U){
+				check(pattern->y>low->y+(int64_t)low->height,
+					"a compact window stacks intensity and tests vertically");
+			}else{
+				check(pattern->x>low->x+(int64_t)low->width,
+					"a wide window places intensity and tests in two columns");
+			}
+			check(low->x>=insets[index]&&
+				pattern->x+(int64_t)pattern->width<=
+					(int64_t)widths[index]-insets[index],
+				"vibration controls stay inside the overscan safe area");
+		}
+		check(focus_by_dpad(window,"High"),
+			"D-pad focus reaches vibration controls in every width class");
+		if(index+1U==sizeof(widths)/sizeof(widths[0])){
+			unsigned pulses;
+			bool clicked;
+			memset(vibration_mock,0,sizeof(*vibration_mock));
+			clicked=press(window,"Pattern test");
+			pulses=vibration_mock->uploads;
+			settings_ui_destroy();
+			ui_ready=false;
+			check(clicked&&pulses&&!settings_vibration_active()&&
+				vibration_mock->erases>=1,
+				"App cleanup erases an active pattern and releases its session");
+		}
+next:
+		if(ui_ready){
+			settings_ui_destroy();
+			ui_ready=false;
+		}
+		if(window){
+			aux_lv_window_destroy(window);
+			window=NULL;
+		}
+		if(fake_ready){
+			window_fake_fini(&window_mock);
+			fake_ready=false;
+		}
+	}
+	mock_owner_stop();
+	mock_services_close();
+	munmap(vibration_mock,sizeof(*vibration_mock));
+	vibration_mock=NULL;
+}
+
 static void test_datetime(void){
 	char text[32];
 	bool sorted=true,utc=false;
@@ -2837,6 +3233,7 @@ int main(int argc,char**argv){
 	test_window();
 	test_backlight();
 	test_pref_steps();
+	test_vibration_layouts();
 	if(failures){
 		printf("settings selftest: %u failure(s)\n",failures);
 		return 1;

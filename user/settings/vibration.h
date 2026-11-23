@@ -11,7 +11,11 @@
 extern void settings_vibration_init(void);
 extern void settings_vibration_destroy(void);
 extern int settings_vibration_refresh(void);
+extern int settings_vibration_activate(void);
+extern void settings_vibration_suspend(void);
+extern int settings_vibration_poll(void);
 extern bool settings_vibration_available(void);
+extern bool settings_vibration_active(void);
 extern int settings_vibration_error(void);
 extern const char*settings_vibration_device_name(void);
 extern unsigned settings_vibration_intensity(void);

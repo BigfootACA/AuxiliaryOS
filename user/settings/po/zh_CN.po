@@ -903,6 +903,58 @@ msgstr "图样测试"
 msgid "No input device publishes FF_RUMBLE over ipcbus."
 msgstr "没有输入设备通过 ipcbus 发布 FF_RUMBLE。"
 
+#: user/settings/errors.c
+msgid "%s failed: %s"
+msgstr "%s 失败：%s"
+
+#: user/settings/errors.c
+msgid "%s failed: error %d"
+msgstr "%s 失败：错误 %d"
+
+#: user/settings/errors.c
+msgid "Permission denied"
+msgstr "权限不足"
+
+#: user/settings/errors.c
+msgid "Device unavailable"
+msgstr "设备无法使用"
+
+#: user/settings/errors.c
+msgid "Device removed"
+msgstr "设备已移除"
+
+#: user/settings/errors.c
+msgid "I/O error"
+msgstr "I/O 错误"
+
+#: user/settings/errors.c
+msgid "Invalid request"
+msgstr "无效的请求"
+
+#: user/settings/errors.c
+msgid "Timed out"
+msgstr "超时"
+
+#: user/settings/errors.c
+msgid "Out of memory"
+msgstr "内存不足"
+
+#: user/settings/errors.c
+msgid "Device busy"
+msgstr "设备忙碌"
+
+#: user/settings/errors.c
+msgid "Key was rejected"
+msgstr "密钥被拒绝"
+
+#: user/settings/errors.c
+msgid "Not supported"
+msgstr "不支持"
+
+#: user/settings/errors.c
+msgid "Error %d"
+msgstr "错误 %d"
+
 #~ msgid "8 to 63 characters"
 #~ msgstr "8 到 63 个字符"
 
