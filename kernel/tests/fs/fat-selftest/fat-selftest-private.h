@@ -18,6 +18,7 @@ struct fat_test_sector{
 
 struct fat_test_disk{
 	gendisk disk;
+	filesystem*closing_fs;
 	request_queue queue;
 	fat_test_sector*sectors;
 	unsigned submits;

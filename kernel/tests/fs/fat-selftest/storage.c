@@ -126,6 +126,14 @@ static const block_device_operations fat_test_disk_ops={
 void fat_test_disk_destroy(fat_test_disk*td){
 	fat_test_sector*item,*next;
 	if(!td)return;
+	if(td->closing_fs){
+		/* The private medium is going away now, while its backing still exists. */
+		spinlock_lock(&td->disk.lifetime_lock);
+		td->disk.no_media=true;
+		spinlock_unlock(&td->disk.lifetime_lock);
+		filesystem_unref(td->closing_fs);
+		td->closing_fs=NULL;
+	}
 	for(item=td->sectors;item;item=next){
 		next=item->next;
 		free(item);
@@ -444,12 +452,18 @@ int fat_test_mount_options(fat_test_disk*td,fat_test_mount*mount,const char*opti
 }
 
 int fat_test_mount_close(fat_test_mount*mount){
-	int r=0;
+	int r=0,close_r;
 	if(unlikely(!mount||!mount->fs))RET(EINVAL);
 	if(mount->fs->userdata)
 		r=writeback_global_sync_scope(mount->fs);
 	if(mount->root)file_unref(mount->root),mount->root=NULL;
-	filesystem_unref(mount->fs),mount->fs=NULL;
+	if(mount->fs->userdata&&(close_r=fat_super_umount(mount->fs))&&!r)r=close_r;
+	if(r&&mount->fs->userdata){
+		fat_test_disk*td=container_of((gendisk*)mount->fs->source,fat_test_disk,disk);
+		/* A failed writable mount still has the exclusive claim on this disk. */
+		td->closing_fs=mount->fs;
+	}else filesystem_unref(mount->fs);
+	mount->fs=NULL;
 	return r;
 }
 

@@ -369,10 +369,48 @@ out:
 	return r;
 }
 
+static int fixture_release_test(void){
+	struct write_fixture*t=zalloc(sizeof(*t));
+	fat_test_mount mount={0};
+	uint8_t stamp=87;
+	int r=ENOMEM;
+	if(!t)return r;
+	if((r=fat_test_disk_init(&t->backing,FAT_KIND_12))||
+	   (r=fat_test_mount_open(&t->backing,&mount)))goto out;
+	fat_super*sb=mount.fs->userdata;
+	gendisk*d=sb->disk;
+	completion_init(&t->released,"fixture-released");
+	mount.fs->source_release=source_released;
+	mutex_lock(&sb->lock);
+	r=fat_meta_write(sb,PAGE_SIZE,&stamp,1);
+	if(!r)r=fat_flush_media(sb);
+	sb->read_only=true;
+	mutex_unlock(&sb->lock);
+	if(fat_test_mount_close(&mount)!=EROFS||!blk_claimed(d)||
+		!sb->read_only||!sb->error_seen)r=EIO;
+	fat_test_disk_destroy(&t->backing);
+	if(blk_claimed(d)||d->buffers){
+		log_error("FAIL: a destroyed test disk still owns dirty writeback work");
+		r=EIO;
+		/* Let an old kernel finish its deferred put before freeing this fixture. */
+		spinlock_lock(&d->lifetime_lock);
+		d->no_media=true;
+		spinlock_unlock(&d->lifetime_lock);
+	}
+	if(wait_for_completion_timeout(&t->released,10000))return EIO;
+	free(t);
+	return r;
+out:
+	fat_test_disk_destroy(&t->backing);
+	free(t);
+	return r;
+}
+
 static int pressure_test(void){
 	int flood=pressure_case(0),live=pressure_case(1),gone=pressure_case(2);
 	int mounted=namespace_umount_test();
 	int detached=final_put_test();
-	return flood?:live?:gone?:mounted?:detached;
+	int fixture=fixture_release_test();
+	return flood?:live?:gone?:mounted?:detached?:fixture;
 }
 REGISTER_DRIVER_SELFTEST(mbuf_pressure,"mbuf-pressure","metadata pressure and failed unmount",pressure_test,SELFTEST_DEFAULT);
