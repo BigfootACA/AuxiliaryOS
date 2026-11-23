@@ -799,7 +799,11 @@ static int usb_uas_qemu_selftest(void)
 		disk = NULL;
 	}
 	log_info("UAS hotremove remove");
+	usb_test_gate_release(ECANCELED);
+	usb_test_gate_disarm();
 	usb_test_gate_cancel();
+	reader_finished = uas_wait_reader(&reader, state, &reader_result, 5000);
+	check(reader_finished, "stop the held reader before device removal");
 	check(wait_uas_count(1, 15000), "QEMU hot removal unpublishes one LUN");
 	check(!uas_target_record(after),
 	      "QEMU hot removal removes the selected target");
