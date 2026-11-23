@@ -2,6 +2,7 @@
 
 #include"assistive.h"
 #include<errno.h>
+#include <fcntl.h>
 #include<getopt.h>
 #include<signal.h>
 #include<stdio.h>
@@ -10,7 +11,37 @@
 #include<stdbool.h>
 #include<sys/window.h>
 #include<sys/prctl.h>
-#include<unistd.h>
+#include <unistd.h>
+
+#ifdef ASSISTIVE_TEST_TRACE
+static FILE *fixture_trace(void)
+{
+	char line[1024], *next = NULL;
+	FILE *cmd = fopen("/proc/cmdline", "r");
+	int fd = -1;
+
+	if (!cmd)
+		return NULL;
+	if (!fgets(line, sizeof(line), cmd))
+		line[0] = 0;
+	for (char *word = strtok_r(line, " \t\r\n", &next); word;
+	     word = strtok_r(NULL, " \t\r\n", &next)) {
+		if (strcmp(word, "ktest_assistive_trace=1"))
+			continue;
+		fd = open("/tmp/ktest-assistive-focus", O_WRONLY | O_CREAT |
+			  O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+		break;
+	}
+	fclose(cmd);
+	if (fd < 0)
+		return NULL;
+	FILE *trace = fdopen(fd, "w");
+
+	if (!trace)
+		close(fd);
+	return trace;
+}
+#endif
 
 static assistive_consumer assistive_main;
 static volatile sig_atomic_t assistive_stopping;
@@ -131,6 +162,12 @@ int assistive_applet_main(int argc,char**argv){
 	assistive_consumer_init(&assistive_main);
 	if(!once&&!print&&!assistive_accessibility_role())
 		assistive_consumer_set_announce(&assistive_main,assistive_announce_quiet,NULL);
+#ifdef ASSISTIVE_TEST_TRACE
+	FILE *trace = fixture_trace();
+
+	if (trace)
+		assistive_consumer_set_announce(&assistive_main, assistive_announce_stdio, trace);
+#endif
 	if(assistive_consumer_open(&assistive_main,output)<0){
 		fprintf(stderr,"assistive: window client open: %s\n",strerror(errno));
 		assistive_log_identity();
@@ -173,5 +210,9 @@ int assistive_applet_main(int argc,char**argv){
 		fprintf(stderr,"assistive: %s\n",strerror(errno));
 		result=1;
 	}
+#ifdef ASSISTIVE_TEST_TRACE
+	if (trace)
+		fclose(trace);
+#endif
 	return result;
 }

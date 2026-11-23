@@ -281,7 +281,8 @@ def main():
 
     try:
         guest.__init__(args.build.resolve(), args.output.resolve(),
-                       cmdline="loglevel=6 bluetooth_vhci", initrd="test-initramfs.cpio",
+                       cmdline="loglevel=6 bluetooth_vhci ktest_assistive_trace=1",
+                       initrd="test-initramfs.cpio",
                        smp=args.smp)
         focus_events = EventStream(guest, ACCESSIBILITY_LOG)
         selftest = None
@@ -405,11 +406,11 @@ def main():
         log_lines = [int(line.strip()) for line in output.splitlines()
                      if line.strip().isdigit()]
         focus_events.next_line = (log_lines[-1] if log_lines else 0) + 1
-        output = guest.command("settings >/tmp/bluetooth-settings.log 2>&1 &")
-        match = re.search(r"\[\d+\]\s+(\d+)", output)
-        if not match:
-            raise RuntimeError(f"Settings did not start: {output}")
-        guest.settings_pid = int(match.group(1))
+        key("menu")
+        for letter in "settings":
+            key(letter)
+        key("home")
+        key("ret")
         focus_budget = Wait("Settings window keyboard focus", 30)
         for _ in focus_budget.poll(guest.wait_diagnostics):
             if settings_window_active(focus_budget):
@@ -417,6 +418,12 @@ def main():
         theme = await_focus(lambda line: re.match(
             r'^window (\d+) node \d+ button focused "Theme', line))
         current_focus = theme
+        status = guest.command("cat /proc/$(pidof settings)/status")
+        assert re.search(r"^Uid:\s+200000\s+200000\s+200000\s+200000\s*$", status, re.M)
+        assert re.search(r"^Groups:\s+10001\s*$", status, re.M)
+        assert re.search(r"^NoNewPrivs:\s+1\s*$", status, re.M)
+        cgroup = guest.command("cat /proc/$(pidof settings)/cgroup")
+        assert re.search(r"^0::/system/desktop-session/0/apps/[0-9]+\s*$", cgroup, re.M)
         screenshot("home.ppm")
         tab_to(lambda line: 'button focused "Bluetooth' in line)
         key("ret")
@@ -481,7 +488,9 @@ def main():
             try:
                 guest.control("screendump", {"filename": str(args.output.resolve() / "failed.ppm")},
                               timeout=5)
-                print(guest.command("cat /tmp/bluetooth-settings.log", timeout=5), flush=True)
+                print(guest.command(
+                    f"tail -20 {shlex.quote(ACCESSIBILITY_LOG)}", timeout=5),
+                    flush=True)
             except Exception:
                 pass
         raise
