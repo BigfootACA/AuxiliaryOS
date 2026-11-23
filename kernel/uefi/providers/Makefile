@@ -28,6 +28,7 @@ include $(TOPDIR)/kernel/uefi/providers/dt-fixup/Makefile
 include $(TOPDIR)/kernel/uefi/providers/tcg2/Makefile
 include $(TOPDIR)/kernel/uefi/providers/bluetooth-hc/Makefile
 include $(TOPDIR)/kernel/uefi/providers/bluetooth-config/Makefile
+include $(TOPDIR)/kernel/uefi/providers/bluetooth-io/Makefile
 include $(TOPDIR)/kernel/uefi/providers/unicode-collation/Makefile
 include $(TOPDIR)/kernel/uefi/providers/mp-services/Makefile
 include $(TOPDIR)/kernel/uefi/providers/wifi/Makefile

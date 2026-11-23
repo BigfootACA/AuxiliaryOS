@@ -34,6 +34,7 @@ target-kernel-tests-task += $(O)/kernel/tests/task/efi-bluetooth-hc-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-bluetooth-hc-access-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-bluetooth-hc-event-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-bluetooth-config-selftest.c.o
+target-kernel-tests-task += $(O)/kernel/tests/task/efi-bluetooth-io-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-loadfile2-initrd-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-smbios-protocol-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-timer-arch-selftest.c.o
