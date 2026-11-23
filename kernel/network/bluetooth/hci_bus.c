@@ -12,7 +12,7 @@ struct hci_bus{
 	ipcbus_kproperty*powered,*address,*discovering,*monitor_header,*blocked,*connectable;
 	ipcbus_kproperty*device_prop,*instance_prop,*rfkill_prop;
 	ipcbus_kproperty*default_address;
-	ipcbus_kmethod*set_powered,*start,*stop,*set_blocked,*set_connectable;
+	ipcbus_kmethod*set_powered,*start,*stop,*set_connectable;
 	ipcbus_kmethod*set_public_address;
 	ipcbus_kmethod*set_local_name;
 	ipcbus_kchannel*found,*monitor;
@@ -28,14 +28,6 @@ static int power_call(ipcbus_kcall*call,void*priv){
 		return -EACCES;
 	if(!ipcbus_view_bool(ipcbus_kcall_request(call),&powered))return -EINVAL;
 	return -hci_set_powered(priv,powered);
-}
-
-static int blocked_call(ipcbus_kcall*call,void*priv){
-	struct hci_dev*hdev=priv;bool blocked;
-	if (!ipcbus_kcall_capable(call, NS_CAP_NET_ADMIN))
-		return -EACCES;
-	if(!ipcbus_view_bool(ipcbus_kcall_request(call),&blocked))return -EINVAL;
-	return -rfkill_set_block(&hdev->radio,blocked);
 }
 
 static int connectable_call(ipcbus_kcall*call,void*priv){
@@ -155,7 +147,7 @@ int hci_bus_register(struct hci_dev*hdev){
 	if((r=method(hdev,"SetPowered",power_call,&bus->set_powered)))goto fail;
 	if((r=method(hdev,"StartDiscovery",start_call,&bus->start)))goto fail;
 	if((r=method(hdev,"StopDiscovery",stop_call,&bus->stop)))goto fail;
-	if((r=method(hdev,"SetBlocked",blocked_call,&bus->set_blocked)))goto fail;
+
 	if((r=method(hdev,"SetConnectable",connectable_call,&bus->set_connectable)))goto fail;
 	if((r=method(hdev,"SetPublicAddress",public_address_call,&bus->set_public_address)))
 		goto fail;
@@ -177,7 +169,7 @@ void hci_bus_disable(struct hci_dev*hdev){
 	ipcbus_kmethod_destroy(b->set_powered);b->set_powered=NULL;
 	ipcbus_kmethod_destroy(b->start);b->start=NULL;
 	ipcbus_kmethod_destroy(b->stop);b->stop=NULL;
-	ipcbus_kmethod_destroy(b->set_blocked);b->set_blocked=NULL;
+
 	ipcbus_kmethod_destroy(b->set_connectable);b->set_connectable=NULL;
 	ipcbus_kmethod_destroy(b->set_public_address);
 	b->set_public_address=NULL;

@@ -7,7 +7,7 @@
 #include"netd.h"
 
 #define RFKILL_BUS "/kernel/radio/rfkill"
-#define BLUETOOTH_BUS "/system/bluetooth"
+#define HCI_PREFIX "/kernel/bluetooth/hci"
 #define TOOL_ROOT "/kernel/link"
 
 static netd_link*link_arg(netd*n,const char*text){
@@ -391,52 +391,39 @@ out:
 	return r?netd_call_error(call,r,"rfkill"):0;
 }
 
-static int bluetooth_block(netd*n,bool blocked,int64_t id,const char*name){
-	ipcbus_result result={0};
-	const char*path=NULL;
-	int r;
-	if(ipcbus_read_property(n->bus,BLUETOOTH_BUS,"State",&result)<0)
-		return errno;
-	ipcbus_view adapters=ipcbus_view_get(result.value,"Adapters");
-	for(size_t i=0;i<ipcbus_view_count(adapters);i++){
-		ipcbus_view item=ipcbus_view_at(adapters,i);
-		const char*address=ipcbus_view_string(ipcbus_view_get(item,
-			"Address"),NULL);
-		int64_t adapter_id=0;
-		(void)ipcbus_view_int(ipcbus_view_get(item,"Id"),&adapter_id);
-		const char*adapter_name=ipcbus_view_string(ipcbus_view_get(item,
-			"Name"),NULL);
-		if(!address||(adapter_id!=id&&adapter_id!=0&&
-		   (!name||!adapter_name||strcmp(name,adapter_name))))continue;
-		path=ipcbus_view_string(ipcbus_view_get(item,"Path"),NULL);
-		if(path)break;
-	}
-	if(!path){ipcbus_result_release(n->bus,&result);return ENODEV;}
-	{
-		cJSON*args=cJSON_CreateObject();
-		if(!args){ipcbus_result_release(n->bus,&result);return ENOMEM;}
-		cJSON_AddStringToObject(args,"Adapter",path);
-		cJSON_AddBoolToObject(args,"Blocked",blocked);
-		r=bus_call(n,BLUETOOTH_BUS,"SetBlocked",args,&result);
-		cJSON_Delete(args);
-	}
-	ipcbus_result_release(n->bus,&result);
-	return r;
+static int adapter_radio(netd*n,const char*adapter,char*path,size_t size){
+	if(strncmp(adapter,HCI_PREFIX,sizeof(HCI_PREFIX)-1))return EINVAL;
+	const char*number=adapter+sizeof(HCI_PREFIX)-1;
+	if(!*number||number[strspn(number,"0123456789")])return EINVAL;
+	ipcbus_result link={0};
+	if(ipcbus_read_property(n->bus,adapter,"Rfkill",&link)<0)return errno;
+	const char*radio=ipcbus_view_string(link.value,NULL);
+	int e=!radio?ENODEV:strncmp(radio,RFKILL_BUS "/",sizeof(RFKILL_BUS))?EPROTO:
+		strlcpy(path,radio,size)>=size?ENAMETOOLONG:0;
+	ipcbus_result_release(n->bus,&link);
+	return e;
 }
-
 int netd_method_SetRfkill(int bus,ipcbus_call*call,const ipcbus_message*msg,
 	void*data){
 	netd*n=data;
 	ipcbus_result list={0};
 	int64_t id;
 	bool blocked,found=false;
-	char path[256]={0},type[32]={0},name[64]={0};
+	char path[IPCBUS_PATH_MAX];
 	int r=ENODEV;
 	(void)bus;
-	if(!netd_admin(msg))return netd_call_error(call,EACCES,"network administration required");
-	if(!ipcbus_view_int(ipcbus_view_get(msg->value,"id"),&id)||id<=0||
-	   id>UINT_MAX||!ipcbus_view_bool(ipcbus_view_get(msg->value,"blocked"),
-		&blocked))return netd_call_error(call,EINVAL,"rfkill");
+	if(!netd_admin(msg))return netd_call_error(call,EACCES,"root required");
+	if(!ipcbus_view_bool(ipcbus_view_get(msg->value,"blocked"),&blocked))
+		return netd_call_error(call,EINVAL,"blocked");
+	ipcbus_view selector=ipcbus_view_get(msg->value,"adapter");
+	if(selector.at){
+		const char*adapter=ipcbus_view_string(selector,NULL);
+		if(!adapter||ipcbus_view_get(msg->value,"id").at)return netd_call_error(call,EINVAL,"radio selector");
+		if((r=adapter_radio(n,adapter,path,sizeof(path))))return netd_call_error(call,r,"adapter radio");
+		goto selected;
+	}
+	if(!ipcbus_view_int(ipcbus_view_get(msg->value,"id"),&id)||id<=0||id>UINT_MAX)
+		return netd_call_error(call,EINVAL,"radio index");
 	if(ipcbus_call_method(n->bus,RFKILL_BUS,"ListPage",NULL,&list)<0)
 		return netd_call_error(call,errno,"rfkill");
 	if(list.status<0){
@@ -465,8 +452,6 @@ int netd_method_SetRfkill(int bus,ipcbus_call*call,const ipcbus_message*msg,
 			continue;
 		}
 		strlcpy(path,object,sizeof(path));
-		strlcpy(type,candidate_type,sizeof(type));
-		strlcpy(name,candidate_name,sizeof(name));
 		found=true;
 		ipcbus_result_release(n->bus,&info);
 		ipcbus_result_release(n->bus,&index);
@@ -474,9 +459,8 @@ int netd_method_SetRfkill(int bus,ipcbus_call*call,const ipcbus_message*msg,
 	}
 	ipcbus_result_release(n->bus,&list);
 	if(!found)return netd_call_error(call,ENODEV,"rfkill");
-	if(!strcmp(type,"bluetooth")){
-		r=bluetooth_block(n,blocked,id,name);
-	}else{
+selected:
+	{
 		ipcbus_value*value=ipcbus_value_bool(blocked);
 		if(!value)return netd_call_error(call,ENOMEM,"rfkill");
 		if(ipcbus_write_property(n->bus,path,"SoftBlocked",value)<0)

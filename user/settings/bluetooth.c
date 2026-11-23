@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"bluetooth.h"
 #include<errno.h>
+#include<string.h>
 
 void settings_bluetooth_close(settings_bluetooth*bt){
 	if(bt->bus>=0)ipcbus_destroy(bt->bus);
@@ -21,11 +22,12 @@ int settings_bluetooth_refresh(settings_bluetooth*bt){
 int settings_bluetooth_call(settings_bluetooth*bt,const char*adapter,const char*method,const ipcbus_value*args){
 	if(bt->bus<0){errno=ENODEV;return -1;}
 	ipcbus_writer w;ipcbus_writer_init(&w,NULL,0);ipcbus_write_map_begin(&w);
-	ipcbus_write_key(&w,"Adapter");ipcbus_write_string(&w,adapter);
-	if(args){ipcbus_write_key(&w,"Arguments");ipcbus_value_write(args,&w);}
+	bool radio=!strcmp(method,"SetBlocked");
+	ipcbus_write_key(&w,radio?"adapter":"Adapter");ipcbus_write_string(&w,adapter);
+	if(args){ipcbus_write_key(&w,radio?"blocked":"Arguments");ipcbus_value_write(args,&w);}
 	ipcbus_write_map_end(&w);
 	ipcbus_result reply={.timeout_ms=3000};
-	int r=ipcbus_call_method_writer(bt->bus,"/system/bluetooth",method,&w,&reply);
+	int r=ipcbus_call_method_writer(bt->bus,radio?"/system/network":"/system/bluetooth",radio?"SetRfkill":method,&w,&reply);
 	ipcbus_writer_fini(&w);
 	if(r<0){bt->error=errno;return -1;}
 	int status=reply.status;ipcbus_result_release(bt->bus,&reply);

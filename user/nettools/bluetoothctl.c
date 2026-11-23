@@ -66,9 +66,9 @@ static int set_blocked(int bus,const adapter*entries,size_t count,bool blocked){
 		ipcbus_value*args=ipcbus_value_map();
 		ipcbus_result result={0};
 		if(!args)return -1;
-		ipcbus_value_set(args,"Adapter",ipcbus_value_string(entries[i].path));
-		ipcbus_value_set(args,"Blocked",ipcbus_value_bool(blocked));
-		if(ipcbus_call_method(bus,BLUETOOTH_BUS,"SetBlocked",args,&result)>=0){
+		ipcbus_value_set(args,"adapter",ipcbus_value_string(entries[i].path));
+		ipcbus_value_set(args,"blocked",ipcbus_value_bool(blocked));
+		if(ipcbus_call_method(bus,"/system/network","SetRfkill",args,&result)>=0){
 			if(!result.status)changed++;
 			else errno=result.status<0?-result.status:result.status;
 			ipcbus_result_release(bus,&result);

@@ -367,9 +367,9 @@ static int32_t proxy(int bus,ipcbus_call*call,const ipcbus_message*msg,void*data
 	}else if(!r&&!strcmp(method,"Disconnect")){
 		unsigned handle=integer(argument,"Handle");
 		int64_t serial=0;ipcbus_view_int(ipcbus_view_get(argument,"Connection"),&serial);
-			for(unsigned i=0;i<m->devices_count;i++)
-				if(!strcmp(m->devices[i].adapter,path)&&m->devices[i].handle==handle&&
-				   m->devices[i].connection==(uint64_t)serial)m->devices[i].wanted=false;
+		for(unsigned i=0;i<m->devices_count;i++)
+			if(!strcmp(m->devices[i].adapter,path)&&m->devices[i].handle==handle&&
+			   m->devices[i].connection==(uint64_t)serial)m->devices[i].wanted=false;
 	}else if(!r&&(!strcmp(method,"SetBlocked")||!strcmp(method,"SetConnectable"))){
 		for(unsigned i=0;i<m->adapters_count;i++)if(!strcmp(m->adapters[i].path,path)){
 			struct adapter*a=&m->adapters[i];
@@ -377,7 +377,10 @@ static int32_t proxy(int bus,ipcbus_call*call,const ipcbus_message*msg,void*data
 				a->blocked=argument.at?false:boolean(msg->value,"Blocked");
 				if(argument.at)ipcbus_view_bool(argument,&a->blocked);
 				if(a->blocked)a->powered=a->connectable=false;
-			}else{a->connectable=boolean(msg->value,"Connectable");if(argument.at)ipcbus_view_bool(argument,&a->connectable);}
+			}else{
+				a->connectable=boolean(msg->value,"Connectable");
+				if(argument.at)ipcbus_view_bool(argument,&a->connectable);
+			}
 		}
 		publish(m);
 	}else if(!r&&!strcmp(method,"UserConfirmReply")){

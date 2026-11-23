@@ -150,6 +150,7 @@ def main():
         raise RuntimeError(output)
 
     guest.call = call
+    current_focus = ""
     def key(name, budget=None):
         timeout = budget.check(guest.wait_diagnostics()) if budget else None
         guest.control("input-send-event", {"events": [{
@@ -336,10 +337,10 @@ def main():
         adapter = initial["Adapters"][0]["Path"]
         guest.call("/system/bluetooth", "SetConnectable", {"Adapter": adapter, "Arguments": True})
         assert state()["Adapters"][0]["Connectable"]
-        guest.call("/system/bluetooth", "SetBlocked", {"Adapter": adapter, "Arguments": True})
-        blocked = state()["Adapters"][0]
+        guest.call("/system/network", "SetRfkill", {"adapter": adapter, "blocked": True})
+        blocked = await_state(lambda s: s["Adapters"][0]["Blocked"])["Adapters"][0]
         assert blocked["Blocked"] and not blocked["Powered"]
-        guest.call("/system/bluetooth", "SetBlocked", {"Adapter": adapter, "Arguments": False})
+        guest.call("/system/network", "SetRfkill", {"adapter": adapter, "blocked": False})
         unblocked = await_state(lambda s: s["Adapters"][0]["Powered"] and
                                 not s["Adapters"][0]["Blocked"],
                                 Wait("rfkill unblock powers the adapter", 10))
