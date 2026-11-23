@@ -3,6 +3,7 @@
 #include<kernel/storage/block-registry.h>
 
 #define SECTORS_PER_PAGE (PAGE_SIZE/BLOCK_SECTOR_SIZE)
+#define BUFFER_RETRY_MS 2000U
 _Static_assert(SECTORS_PER_PAGE<=32,"sector bitmap fits in a folio");
 
 struct bdev_mapping{
@@ -332,7 +333,10 @@ static void writeback_work(work_struct*work){
 	struct buffer_writeback*wb=container_of(to_delayed_work(work),struct buffer_writeback,work);
 	mutex_lock_uninterruptible(wb->lock);
 	int r=write_mapping_buffers(wb);
-	if(r)errseq_set(&wb->error,-r);
+	if(r){
+		errseq_set(&wb->error,-r);
+		mod_delayed_work(writeback_wq,&wb->work,BUFFER_RETRY_MS);
+	}
 	mutex_unlock(wb->lock);
 }
 
