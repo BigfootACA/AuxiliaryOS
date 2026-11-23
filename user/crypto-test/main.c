@@ -228,7 +228,7 @@ static void output_state(void){
 		check(request(op,ALG_OP_ENCRYPT,iv,sizeof(iv),0,block,sizeof(block))==16,
 			"queue the first CBC output");
 		errno=0;
-		check(request(op,ALG_OP_ENCRYPT,iv,sizeof(iv),0,block,sizeof(block))<0&&errno==EBUSY,
+		check(request(op,ALG_OP_ENCRYPT,iv,sizeof(iv),0,block,sizeof(block))<0&&errno==EINVAL,
 			"reject a send while CBC output is unread");
 		check(read(op,output,sizeof(output))==16,"read the first CBC output");
 		check(request(op,ALG_OP_ENCRYPT,iv,sizeof(iv),0,block,sizeof(block))==16&&

@@ -366,7 +366,7 @@ static int alg_sendmsg(socket*s,socket_message*m,size_t*sent){
 	if(!a||!m)return EINVAL;
 	if((ret=mutex_lock_uninterruptible(&a->lock)))return ret;
 	if((ret=alg_cmsg(m,a,&cmsg)))goto done;
-	if(a->output&&!alg_is_hash(a)){ret=EBUSY;goto done;}
+	if(a->output&&!alg_is_hash(a)){ret=EINVAL;goto done;}
 	if(a->pending_error){ret=EINVAL;goto done;}
 	a->op=cmsg.op;a->assoc_len=cmsg.assoc_len;a->iv_len=cmsg.iv_len;
 	memcpy(a->iv,cmsg.iv,sizeof(a->iv));
