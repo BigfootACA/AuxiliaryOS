@@ -15,11 +15,13 @@
 #include <kernel/ns/nsproxy.h>
 #include <kernel/task/task.h>
 #include <kernel/task/task-api.h>
+#include <kernel/task/handoff.h>
 #include <kernel/task/signal.h>
 #include <kernel/task/sync.h>
 #include <kernel/task/exec.h>
 #include <kernel/task/syscall.h>
 #include <kernel/task/fd.h>
+#include <kernel/soc/cpu.h>
 #include <kernel/net/socket.h>
 #include <kernel/mm/vma.h>
 #include <elf.h>
@@ -35,6 +37,26 @@
 #include "../../../uefi/providers/filesystem/filesystem-private.h"
 
 size_t passed=0,failed=0;
+
+#define MOUNT_RESTART_TEST_COUNT_MAX 2U
+
+typedef struct retry_deadline_observation{
+	task*worker;
+	uint64_t deadline,expired;
+	unsigned count;
+}retry_deadline_observation;
+
+static void retry_deadline_expired(void*data,uint64_t deadline,uint64_t expired){
+	retry_deadline_observation*observed=data;
+	if(task_current()!=observed->worker)return;
+	observed->deadline=deadline,observed->expired=expired;
+	observed->count++;
+}
+
+static bool retry_deadline_valid(const retry_deadline_observation*observed){
+	/* The waiting test task can resume well after the retry task gives up. */
+	return observed->count==1&&observed->deadline&&observed->expired>=observed->deadline;
+}
 
 void check(bool ok,const char*what){
 	if(ok){
@@ -337,6 +359,88 @@ void test_open_link_errors(void){
 	if(opened)file_unref(opened);
 	file_unref(root);
 	filesystem_unref(fs);
+}
+
+static unsigned retry_eagain_calls;
+typedef struct retry_eagain_sync{
+	completion ready,seen;
+	bool active,ran;
+}retry_eagain_sync;
+
+static int retry_eagain_open(file*parent,file**out,const char*name,file_flag flag){
+	(void)parent;(void)out;(void)name;(void)flag;
+	retry_eagain_calls++;
+	return EAGAIN;
+}
+
+static void retry_eagain_seen(void*data){
+	complete(data);
+}
+
+static int retry_eagain_helper(void*data){
+	retry_eagain_sync*sync=data;
+	complete(&sync->ready);
+	int r=wait_for_completion(&sync->seen);
+	if(!r)sync->ran=__atomic_load_n(&sync->active,__ATOMIC_ACQUIRE);
+	return r;
+}
+
+void test_non_mount_eagain(void){
+	fs_driver driver={.name="retry-eagain-test",.fs_open=retry_eagain_open};
+	retry_eagain_sync sync={0};
+	filesystem*fs=filesystem_new();
+	file*root=file_new(),*opened=NULL;
+	task*helper=NULL;
+	task*self=task_current();
+	int code,r,binding=-1,index=cpu_get_current()->index;
+	bool bound=false;
+	uint64_t before,after;
+	completion_init(&sync.ready,"retry-eagain-ready");
+	completion_init(&sync.seen,"retry-eagain");
+	retry_eagain_calls=0;
+	if(!fs||!root){
+		check(false,"allocate non-mount EAGAIN fixture");
+		goto done;
+	}
+	fs->drv=&driver;
+	fs->anonymous=true;
+	root->fs=filesystem_ref(fs);
+	root->type=FILE_FOLDER,root->mode=0755,root->ino=1;
+	if(task_get_cpu_binding(self,&binding)||task_bind_cpu(self,index)){
+		check(false,"bind the retry runner to its current CPU");
+		goto done;
+	}
+	bound=true;
+	helper=task_create_kernel_ex("retry-eagain-helper",retry_eagain_helper,
+		&sync,self->priority,false);
+	if(!helper||task_bind_cpu(helper,index)||task_start(helper)!=0){
+		if(helper)task_free(helper),helper=NULL;
+		check(false,"start the non-mount EAGAIN helper");
+		goto done;
+	}
+	check(!wait_for_completion(&sync.ready),"retry helper is ready before the fallback");
+	before=self->switches;
+	__atomic_store_n(&sync.active,true,__ATOMIC_RELEASE);
+	file_open_set_retry_test_hook(retry_eagain_seen,&sync.seen);
+	r=file_open_retry(root,&opened,"eagain",FILE_READ);
+	file_open_set_retry_test_hook(NULL,NULL);
+	__atomic_store_n(&sync.active,false,__ATOMIC_RELEASE);
+	after=self->switches;
+	if(task_join(helper,&code)==0&&code==0)helper=NULL;
+	else check(false,"join the non-mount EAGAIN helper");
+	check(r==EAGAIN,"non-mount EAGAIN stays bounded");
+	check(retry_eagain_calls==64,
+		"non-mount EAGAIN uses the 64-yield fallback");
+	check(!helper&&sync.ran&&after>before,
+		"non-mount EAGAIN yields to another task");
+done:
+	file_open_set_retry_test_hook(NULL,NULL);
+	complete(&sync.seen);
+	if(helper)task_join(helper,NULL);
+	if(bound)check(!task_bind_cpu(self,binding),"restore the retry runner CPU binding");
+	if(opened)file_unref(opened);
+	if(root)file_unref(root);
+	if(fs)filesystem_unref(fs);
 }
 
 typedef struct umount_detach_case{
@@ -1220,12 +1324,14 @@ static void exec_retry_case(
 ){
 	file*base=NULL,*parent=NULL,*child=NULL,*mountpoint=NULL,*fixture=NULL;
 	exec_retry_race race={0};
+	static retry_deadline_observation observed;
 	task*rename_task=NULL,*exec_task=NULL;
 	char mount_path[FILE_PATH_MAX],exec_path[FILE_PATH_MAX];
 	char interp_path[FILE_PATH_MAX];
 	bool entered=false,released=false,rename_joined=false,exec_joined=false;
 	bool retried=false,finished=false;
 	int code;
+	observed=(retry_deadline_observation){0};
 	completion_init(&race.rename_entered,"exec-rename-entered");
 	completion_init(&race.rename_release,"exec-rename-release");
 	completion_init(&race.retry_seen,"exec-retry-seen");
@@ -1280,8 +1386,10 @@ static void exec_retry_case(
 		goto done;
 	}
 	file_open_set_retry_test_hook(exec_retry_observed,&race);
+	if(persistent)filesystem_set_mount_restart_expired_test_hook(retry_deadline_expired,&observed);
 	exec_task=task_create_kernel_ex("exec-retry-lookup",
 		exec_retry_exec_worker,&race,TASK_PRIORITY_DEFAULT,false);
+	observed.worker=exec_task;
 	if(!exec_task||task_start(exec_task)!=0){
 		if(exec_task)task_free(exec_task),exec_task=NULL;
 		check(false,"start the exec retry lookup");
@@ -1304,7 +1412,11 @@ static void exec_retry_case(
 		check(finished,"a persistently blocked exec lookup finishes");
 		check(race.exec_result==EAGAIN,
 			"a persistently blocked exec lookup returns bounded EAGAIN");
-		check(race.retry_count==64,"exec retry budget is exhausted");
+		check(race.retry_count>0&&
+			race.retry_count<=MOUNT_RESTART_TEST_COUNT_MAX,
+			"exec retry count is bounded");
+		check(retry_deadline_valid(&observed),
+			"exec retry gives up when its deadline expires");
 		if(!released){complete(&race.rename_release);released=true;}
 		if(task_join(rename_task,&code)==0&&code==0)rename_joined=true;
 		if(task_join(exec_task,&code)==0&&code==0)exec_joined=true;
@@ -1315,6 +1427,7 @@ static void exec_retry_case(
 	}
 done:
 	file_open_set_retry_test_hook(NULL,NULL);
+	filesystem_set_mount_restart_expired_test_hook(NULL,NULL);
 	filesystem_set_mount_move_commit_test_hook(NULL,NULL);
 	if(!released){complete(&race.rename_release);released=true;}
 	if(rename_task)task_join(rename_task,NULL);
@@ -1387,6 +1500,7 @@ static int unix_restart_connect_worker(void*data){
 
 static void unix_restart_case(file*d,bool persistent){
 	unix_restart_race race={0};
+	static retry_deadline_observation observed;
 	file*base=NULL,*parent=NULL,*child=NULL,*mountpoint=NULL;
 	file*sock=NULL;
 	task*current=NULL,*rename_task=NULL,*connect_task=NULL;
@@ -1398,6 +1512,7 @@ static void unix_restart_case(file*d,bool persistent){
 	bool entered=false,released=false,rename_joined=false,connect_joined=false;
 	bool retried=false,finished=false;
 	int code;
+	observed=(retry_deadline_observation){0};
 	race.server_fd=race.client_fd=-1;
 	completion_init(&race.rename_entered,"unix-rename-entered");
 	completion_init(&race.rename_release,"unix-rename-release");
@@ -1471,8 +1586,10 @@ static void unix_restart_case(file*d,bool persistent){
 		goto done;
 	}
 	filesystem_set_mount_restart_test_hook(unix_restart_observed,&race);
+	if(persistent)filesystem_set_mount_restart_expired_test_hook(retry_deadline_expired,&observed);
 	connect_task=task_create_kernel_ex("unix-connect",
 		unix_restart_connect_worker,&race,TASK_PRIORITY_DEFAULT,false);
+	observed.worker=connect_task;
 	if(!connect_task||task_start(connect_task)!=0){
 		if(connect_task)task_free(connect_task),connect_task=NULL;
 		check(false,"start the Unix socket connect");
@@ -1495,7 +1612,11 @@ static void unix_restart_case(file*d,bool persistent){
 		check(finished,"a persistently blocked AF_UNIX connect finishes");
 		check(race.connect_result==-EAGAIN,
 			"a persistently blocked AF_UNIX connect returns EAGAIN");
-		check(race.retry_count==64,"AF_UNIX restart budget is exhausted");
+		check(race.retry_count>0&&
+			race.retry_count<=MOUNT_RESTART_TEST_COUNT_MAX,
+			"AF_UNIX restart count is bounded");
+		check(retry_deadline_valid(&observed),
+			"AF_UNIX restart gives up when its deadline expires");
 		if(!released){complete(&race.rename_release);released=true;}
 		if(task_join(rename_task,&code)==0&&code==0)rename_joined=true;
 		if(task_join(connect_task,&code)==0&&code==0)connect_joined=true;
@@ -1506,6 +1627,7 @@ static void unix_restart_case(file*d,bool persistent){
 	}
 done:
 	filesystem_set_mount_restart_test_hook(NULL,NULL);
+	filesystem_set_mount_restart_expired_test_hook(NULL,NULL);
 	filesystem_set_mount_move_commit_test_hook(NULL,NULL);
 	if(!released){complete(&race.rename_release);released=true;}
 	if(rename_task)task_join(rename_task,NULL);
@@ -1926,14 +2048,16 @@ static void sendmmsg_restart_case(file*d,const char*tag,bool first_outside,
 	bool persistent)
 {
 	sendmmsg_restart_race race={0};
+	static retry_deadline_observation observed;
 	file*base=NULL,*parent=NULL,*child=NULL,*mountpoint=NULL;
 	task*current=NULL,*rename_task=NULL,*send_task=NULL;
 	mm_struct*old_mm=NULL,*mm=NULL;
 	fd_table*old_files=NULL,*files=NULL;
 	char old_path[FILE_PATH_MAX],new_path[FILE_PATH_MAX],outside_path[FILE_PATH_MAX];
 	bool entered=false,released=false,rename_joined=false,send_joined=false;
-	bool retried=false;
+	bool retried=false,finished=false;
 	int code;
+	observed=(retry_deadline_observation){0};
 	race.client_fd=race.server_fd=race.outside_fd=-1;
 	completion_init(&race.rename_entered,"mmsg-rename-entered");
 	completion_init(&race.rename_release,"mmsg-rename-release");
@@ -2004,8 +2128,10 @@ static void sendmmsg_restart_case(file*d,const char*tag,bool first_outside,
 		goto done;
 	}
 	filesystem_set_mount_restart_test_hook(sendmmsg_restart_observed,&race);
+	if(persistent)filesystem_set_mount_restart_expired_test_hook(retry_deadline_expired,&observed);
 	send_task=task_create_kernel_ex("mmsg-send",sendmmsg_restart_worker,&race,
 		TASK_PRIORITY_DEFAULT,false);
+	observed.worker=send_task;
 	if(!send_task||task_start(send_task)!=0){
 		if(send_task)task_free(send_task),send_task=NULL;
 		check(false,"start the sendmmsg call");
@@ -2027,11 +2153,16 @@ static void sendmmsg_restart_case(file*d,const char*tag,bool first_outside,
 			"sendmmsg does not duplicate a sent message");
 		else check(race.retry_count>0,"sendmmsg retry is observed");
 	}else{
-		check(wait_for_completion_timeout(&race.done,5000)==0,
+		finished=wait_for_completion_timeout(&race.done,5000)==0;
+		check(finished,
 			"a persistently blocked sendmmsg finishes");
 		check(race.result==-EAGAIN,
 			"a persistently blocked sendmmsg returns EAGAIN");
-		check(race.retry_count==64,"sendmmsg restart budget is exhausted");
+		check(race.retry_count>0&&
+			race.retry_count<=MOUNT_RESTART_TEST_COUNT_MAX,
+			"sendmmsg restart count is bounded");
+		check(retry_deadline_valid(&observed),
+			"sendmmsg restart gives up when its deadline expires");
 		if(!released){complete(&race.rename_release);released=true;}
 		if(task_join(rename_task,&code)==0&&code==0)rename_joined=true;
 		if(task_join(send_task,&code)==0&&code==0)send_joined=true;
@@ -2042,6 +2173,7 @@ static void sendmmsg_restart_case(file*d,const char*tag,bool first_outside,
 	}
 done:
 	filesystem_set_mount_restart_test_hook(NULL,NULL);
+	filesystem_set_mount_restart_expired_test_hook(NULL,NULL);
 	filesystem_set_mount_move_commit_test_hook(NULL,NULL);
 	if(!released){complete(&race.rename_release);released=true;}
 	if(rename_task)task_join(rename_task,NULL);
@@ -2122,12 +2254,14 @@ static bool module_restart_alias_file(file*staging,const char*alias){
 
 static void module_restart_case(file*library,bool persistent){
 	module_restart_race race={0};
+	static retry_deadline_observation observed;
 	file*staging=NULL,*inside=NULL,*modules=NULL;
 	task*rename_task=NULL,*read_task=NULL;
 	char name[32],alias[64];
 	bool entered=false,released=false,rename_joined=false,read_joined=false;
 	bool retried=false,finished=false;
 	int code;
+	observed=(retry_deadline_observation){0};
 	completion_init(&race.rename_entered,"module-rename-entered");
 	completion_init(&race.rename_release,"module-rename-release");
 	completion_init(&race.retry_seen,"module-retry-seen");
@@ -2159,8 +2293,10 @@ static void module_restart_case(file*library,bool persistent){
 		goto done;
 	}
 	file_open_set_retry_test_hook(module_restart_observed,&race);
+	if(persistent)filesystem_set_mount_restart_expired_test_hook(retry_deadline_expired,&observed);
 	read_task=task_create_kernel_ex("module-read",module_restart_read_worker,
 		&race,TASK_PRIORITY_DEFAULT,false);
+	observed.worker=read_task;
 	if(!read_task||task_start(read_task)!=0){
 		if(read_task)task_free(read_task),read_task=NULL;
 		check(false,"start the module metadata read");
@@ -2183,7 +2319,11 @@ static void module_restart_case(file*library,bool persistent){
 		check(finished,"a persistently blocked module read finishes");
 		check(race.module_result==EAGAIN,
 			"a persistently blocked module read returns EAGAIN");
-		check(race.retry_count==64,"module retry budget is exhausted");
+		check(race.retry_count>0&&
+			race.retry_count<=MOUNT_RESTART_TEST_COUNT_MAX,
+			"module retry count is bounded");
+		check(retry_deadline_valid(&observed),
+			"module retry gives up when its deadline expires");
 		if(!released){complete(&race.rename_release);released=true;}
 		if(task_join(rename_task,&code)==0&&code==0)rename_joined=true;
 		if(task_join(read_task,&code)==0&&code==0)read_joined=true;
@@ -2194,6 +2334,7 @@ static void module_restart_case(file*library,bool persistent){
 	}
 done:
 	file_open_set_retry_test_hook(NULL,NULL);
+	filesystem_set_mount_restart_expired_test_hook(NULL,NULL);
 	filesystem_set_mount_move_commit_test_hook(NULL,NULL);
 	if(!released){complete(&race.rename_release);released=true;}
 	if(rename_task)task_join(rename_task,NULL);

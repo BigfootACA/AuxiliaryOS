@@ -12,9 +12,11 @@
 #include<platform.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
+#include<kernel/fs/filesystem.h>
 #include<kernel/task/syscall.h>
 #include<kernel/task/signal.h>
 #include<kernel/core/kernel.h>
+#include<kernel/time/timer.h>
 
 #define SYSCALL_FAST_LIMIT 1024
 
@@ -81,7 +83,7 @@ static const syscall_entry*lookup(uintn_t nr){
 	return syscall_has_outliers?lookup_linear(nr):NULL;
 }
 
-#define SYSCALL_RESTART_LIMIT 64
+#define SYSCALL_RESTART_YIELDS 64
 
 /*
  * Run an entry and restart it while a pathname lookup reports that an active
@@ -96,13 +98,16 @@ static intn_t syscall_run(
 	bool saved_active=current?current->mount_restart_active:false;
 	bool saved_pending=current?current->mount_restart_pending:false;
 	unsigned saved_block=current?current->mount_restart_block:0;
+	unsigned restart_yields=0;
+	uint64_t restart_deadline=0;
+	fs_mount_restart_action action;
 	intn_t result=-EAGAIN;
 	if(current){
 		current->mount_restart_active=entry->restart_safe;
 		current->mount_restart_pending=false;
 		current->mount_restart_block=0;
 	}
-	for(unsigned attempt=0;attempt<SYSCALL_RESTART_LIMIT;attempt++){
+	for(;;){
 		if(current)current->mount_restart_pending=false;
 		result=entry->fn(a0,a1,a2,a3,a4,a5);
 		if(!current||!current->mount_restart_pending)break;
@@ -116,7 +121,13 @@ static intn_t syscall_run(
 			break;
 		}
 		current->mount_restart_pending=false;
-		if(attempt+1==SYSCALL_RESTART_LIMIT){
+		action=filesystem_mount_restart_retry(&restart_deadline);
+		if(action==FS_MOUNT_RESTART_WAITED)continue;
+		if(action==FS_MOUNT_RESTART_EXPIRED){
+			result=-EAGAIN;
+			break;
+		}
+		if(++restart_yields>=SYSCALL_RESTART_YIELDS){
 			result=-EAGAIN;
 			break;
 		}

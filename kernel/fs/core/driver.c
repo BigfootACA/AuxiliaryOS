@@ -14,6 +14,7 @@
 #include<kernel/task/fs.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/task-api.h>
+#include<kernel/time/timer.h>
 
 typedef struct fs_driver_entry{
 	list list;
@@ -145,10 +146,13 @@ static bool mount_move_active;
 static task*mount_move_owner;
 static char mount_move_from[FILE_PATH_MAX];
 static char mount_move_to[FILE_PATH_MAX];
+static wait_queue mount_move_wait=wait_queue_initiator("mount-move");
 static filesystem_umount_sync_test_hook umount_sync_test_hook;
 static void*umount_sync_test_context;
 static filesystem_mount_restart_test_hook mount_restart_test_hook;
 static void*mount_restart_test_context;
+static filesystem_mount_restart_expired_test_hook mount_restart_expired_test_hook;
+static void*mount_restart_expired_test_context;
 static bool mount_move_path_blocked_locked(const char*path);
 
 void filesystem_set_umount_sync_test_hook(
@@ -163,6 +167,13 @@ void filesystem_set_mount_restart_test_hook(
 ){
 	mount_restart_test_hook=hook;
 	mount_restart_test_context=context;
+}
+
+void filesystem_set_mount_restart_expired_test_hook(
+	filesystem_mount_restart_expired_test_hook hook,void*context
+){
+	mount_restart_expired_test_hook=hook;
+	mount_restart_expired_test_context=context;
 }
 
 int filesystem_mount_path_begin(void){
@@ -275,6 +286,50 @@ void filesystem_mount_restart_block_begin(void){
 void filesystem_mount_restart_block_end(void){
 	task*current=task_current();
 	if(current&&current->mount_restart_block)current->mount_restart_block--;
+}
+
+fs_mount_restart_action filesystem_mount_restart_retry(uint64_t*deadline){
+	fs_mount_restart_action action=FS_MOUNT_RESTART_SKIP;
+	uint64_t now;
+	int r;
+	if(unlikely(!deadline))return action;
+	if(unlikely(!sched_can_block())){
+		*deadline=0;
+		return action;
+	}
+	spinlock_lock(&mount_lock);
+	if(unlikely(!mount_move_active)){
+		*deadline=0;
+		spinlock_unlock(&mount_lock);
+		return action;
+	}
+	if(!*deadline)*deadline=timer_deadline(timer_read_milliseconds(),1000);
+	action=FS_MOUNT_RESTART_WAITED;
+	while(mount_move_active){
+		now=timer_read_milliseconds();
+		if(now>=*deadline){
+			action=FS_MOUNT_RESTART_EXPIRED;
+			break;
+		}
+		r=wait_queue_wait_guarded_uninterruptible_timeout(
+			&mount_move_wait,&mount_lock,*deadline-now
+		);
+		if(r==ETIMEDOUT){
+			now=timer_read_milliseconds();
+			action=mount_move_active?FS_MOUNT_RESTART_EXPIRED:
+				FS_MOUNT_RESTART_WAITED;
+			break;
+		}
+		if(r){
+			*deadline=0;
+			action=FS_MOUNT_RESTART_SKIP;
+			break;
+		}
+	}
+	spinlock_unlock(&mount_lock);
+	if(action==FS_MOUNT_RESTART_EXPIRED&&mount_restart_expired_test_hook)
+		mount_restart_expired_test_hook(mount_restart_expired_test_context,*deadline,now);
+	return action;
 }
 
 int filesystem_mount_move_path_create_check(file*parent,const char*name){
@@ -446,7 +501,19 @@ struct mount_move_plan{
 };
 
 static void mount_move_plan_free(mount_move_plan*plan){
+	bool wake=false;
 	if(unlikely(!plan))return;
+	if(plan->active){
+		spinlock_lock(&mount_lock);
+		if(mount_move_active){
+			mount_move_active=false;
+			mount_move_owner=NULL;
+			wake=true;
+		}
+		plan->active=false;
+		spinlock_unlock(&mount_lock);
+		if(wake)wait_queue_wake_all(&mount_move_wait);
+	}
 	for(size_t index=0;index<plan->namespace_count;index++)
 		ns_put(&plan->namespaces[index]->ns);
 	free(plan->namespaces);
@@ -455,12 +522,6 @@ static void mount_move_plan_free(mount_move_plan*plan){
 }
 
 void filesystem_mount_move_cancel(mount_move_plan*plan){
-	if(plan&&plan->active){
-		spinlock_lock(&mount_lock);
-		mount_move_active=false;
-		mount_move_owner=NULL;
-		spinlock_unlock(&mount_lock);
-	}
 	mount_move_plan_free(plan);
 }
 
@@ -552,10 +613,6 @@ void filesystem_mount_move_commit(mount_move_plan*plan){
 		strlcpy(plan->updates[index].entry->path,
 			plan->updates[index].path,FILE_PATH_MAX);
 		changed=true;
-	}
-	if(plan->active){
-		mount_move_active=false;
-		mount_move_owner=NULL;
 	}
 	spinlock_unlock(&mount_lock);
 	mount_move_plan_free(plan);

@@ -558,6 +558,19 @@ extern int file_open_retry(
 	file*parent,file**out,const char*name,file_flag flag
 );
 
+typedef enum fs_mount_restart_action{
+	FS_MOUNT_RESTART_SKIP,
+	FS_MOUNT_RESTART_WAITED,
+	FS_MOUNT_RESTART_EXPIRED,
+}fs_mount_restart_action;
+
+/* Wait for an active mount move before retrying EAGAIN. SKIP means this is
+ * not a mount move or the caller cannot block; EXPIRED means the bounded
+ * wait elapsed. The caller owns deadline, starting at zero. */
+extern fs_mount_restart_action filesystem_mount_restart_retry(
+	uint64_t*deadline
+);
+
 /* As file_open(), with an explicit mode for a newly created final component. */
 extern int file_open_mode(
 	file*parent,file**out,const char*name,file_flag flag,mode_t mode

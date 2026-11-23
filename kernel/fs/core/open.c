@@ -11,6 +11,7 @@
 #include"fs.h"
 #include<kernel/task/perm.h>
 #include<kernel/task/task-api.h>
+#include<kernel/time/timer.h>
 
 static file_create_test_hook file_create_test;
 static void*file_create_test_context;
@@ -466,12 +467,19 @@ int file_open_retry(
 	file*parent,file**out,const char*name,file_flag flag
 ){
 	int r=0;
+	unsigned yields=0;
+	uint64_t deadline=0;
+	fs_mount_restart_action action;
 	filesystem_mount_restart_block_begin();
-	for(unsigned attempt=0;attempt<64;attempt++){
+	for(;;){
 		r=file_open(parent,out,name,flag);
 		if(r!=EAGAIN)break;
 		if(file_open_retry_test)
 			file_open_retry_test(file_open_retry_test_context);
+		action=filesystem_mount_restart_retry(&deadline);
+		if(action==FS_MOUNT_RESTART_WAITED)continue;
+		if(action==FS_MOUNT_RESTART_EXPIRED)break;
+		if(++yields>=64)break;
 		task_yield();
 	}
 	filesystem_mount_restart_block_end();
