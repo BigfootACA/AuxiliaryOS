@@ -107,6 +107,7 @@ struct window_seat_event{
 struct window_seat_state{
 	int64_t pointer_x;
 	int64_t pointer_y;
+	uint64_t focus_serial;
 	uint32_t keyboard_focus_id;
 	uint32_t pointer_focus_id;
 	uint32_t pointer_grab_id;

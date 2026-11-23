@@ -176,6 +176,7 @@ static inline bool window_activity_accepts_input(enum window_activity_state stat
 #define WINDOW_EVENT_FIRMWARE_RETIRED       0x49U
 #define WINDOW_EVENT_MANAGER_ACTIVITY_ACK   0x4aU
 #define WINDOW_EVENT_GESTURE                 0x4cU
+#define WINDOW_EVENT_IME_KEY                 0x4dU
 
 #define WINDOW_GESTURE_CONTACT_NONE    0U
 #define WINDOW_GESTURE_CONTACT_DOWN    1U
@@ -438,6 +439,12 @@ struct window_event_keyboards{
 	__aligned_u64 reserved[6];
 };
 
+struct window_event_ime_key{
+	__aligned_u64 field;
+	__u32 code;
+	__u32 shift;
+};
+
 struct window_event_activity{
 	__aligned_u64 revision;
 	__u32 state;
@@ -493,6 +500,7 @@ struct window_event{
 		struct window_event_ui ui;
 		struct window_event_activity activity;
 		struct window_event_gesture gesture;
+		struct window_event_ime_key ime_key;
 		__aligned_u64 payload[12];
 	};
 };

@@ -330,17 +330,17 @@ static const window_method window_methods[]={
 	{"Wait",window_method_gfx2d_wait,WINDOW_METHOD_NO_LOCK},
 	{"BootLogo",window_method_boot_logo,
 		WINDOW_METHOD_NO_CLIENT|WINDOW_METHOD_NO_LOCK|WINDOW_METHOD_OWNER},
-	{"ManagerClaim",window_method_manager_claim,WINDOW_METHOD_OWNER},
-	{"ManagerRelease",window_method_manager_release,WINDOW_METHOD_OWNER},
-	{"ManagerStatus",window_method_manager_status,WINDOW_METHOD_OWNER},
-	{"ManagerGestureRegions",window_method_manager_gesture_regions,WINDOW_METHOD_OWNER},
-	{"ManagerResolveGesture",window_method_manager_resolve_gesture,WINDOW_METHOD_OWNER},
-	{"ManagerBack",window_method_manager_back,WINDOW_METHOD_OWNER},
-	{"ManagerWindow",window_method_manager_window,WINDOW_METHOD_OWNER},
-	{"ManagerAction",window_method_manager_action,WINDOW_METHOD_OWNER},
-	{"ManagerTouchpad",window_method_manager_touchpad,WINDOW_METHOD_OWNER},
-	{"ManagerSnapshot",window_method_manager_snapshot,WINDOW_METHOD_OWNER},
-	{"ManagerCapture",window_method_manager_capture,WINDOW_METHOD_OWNER},
+	{"ManagerClaim",window_method_manager_claim,WINDOW_METHOD_MANAGER},
+	{"ManagerRelease",window_method_manager_release,WINDOW_METHOD_MANAGER},
+	{"ManagerStatus",window_method_manager_status,WINDOW_METHOD_MANAGER},
+	{"ManagerGestureRegions",window_method_manager_gesture_regions,WINDOW_METHOD_MANAGER},
+	{"ManagerResolveGesture",window_method_manager_resolve_gesture,WINDOW_METHOD_MANAGER},
+	{"ManagerBack",window_method_manager_back,WINDOW_METHOD_MANAGER},
+	{"ManagerWindow",window_method_manager_window,WINDOW_METHOD_MANAGER},
+	{"ManagerAction",window_method_manager_action,WINDOW_METHOD_MANAGER},
+	{"ManagerTouchpad",window_method_manager_touchpad,WINDOW_METHOD_MANAGER},
+	{"ManagerSnapshot",window_method_manager_snapshot,WINDOW_METHOD_MANAGER},
+	{"ManagerCapture",window_method_manager_capture,WINDOW_METHOD_MANAGER},
 	{"ClipboardSet",window_method_clipboard_set,0},
 	{"ClipboardQuery",window_method_clipboard_query,0},
 	{"ClipboardRead",window_method_clipboard_read,0},
@@ -360,6 +360,16 @@ typedef struct window_method_binding{
 	window_device*device;
 	const window_method*method;
 }window_method_binding;
+
+static bool window_manager_caller_matches(ipcbus_kcall*call,const window_client*client){
+	pid_t tgid,sid;
+	uid_t uid;
+	gid_t gid;
+	ipcbus_kcall_sender(call,NULL,&tgid,&sid);
+	ipcbus_kcall_creds(call,&uid,&gid);
+	return tgid==client->owner_tgid&&sid==client->owner_sid&&
+		uid==client->owner_uid&&gid==client->owner_gid;
+}
 
 static int window_bus_call(ipcbus_kcall*call,void*priv){
 	window_method_binding*binding=priv;
@@ -382,6 +392,8 @@ static int window_bus_call(ipcbus_kcall*call,void*priv){
 		/* Only the bus that opened a client names it; to any other it is not there. */
 		if(!(request.client=window_client_find(request.device,id,ipcbus_kcall_bus(call))))return -ENOENT;
 		if(!window_client_called_by(request.client,call)){r=EPERM;goto out;}
+		if((method->flags&WINDOW_METHOD_MANAGER)&&
+			!window_manager_caller_matches(call,request.client)){r=EPERM;goto out;}
 		if(!(method->flags&WINDOW_METHOD_NO_LOCK)){
 			if((r=mutex_lock(&request.client->control_lock))!=0)goto out;
 			locked=true;

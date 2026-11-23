@@ -1727,10 +1727,20 @@ static int wm_show_desktop(wm_state*state){
 	return 0;
 }
 
+static int wm_target_focus_serial(wm_state*state,uint32_t id,uint64_t*serial){
+	gui_window_manager_status status;
+	if(gui_window_client_manager_status(&state->manager,&status)<0)return -1;
+	if(!status.focus_serial||status.focused_id==WINDOW_UAPI_ID_AUTO){errno=ENOENT;return -1;}
+	if(id&&status.focused_id!=id){errno=ESTALE;return -1;}
+	*serial=status.focus_serial;
+	return 0;
+}
+
 static int wm_inject_key(wm_state*state,uint32_t keycode,bool pressed){
 	gui_window_manager_status status;
 	wm_window_ref target={state->ime_target,state->ime_target_birth};
 	gui_window_manager_window window;
+	uint64_t focus_serial;
 	if(!target.id)target.id=state->shell_window_id;
 	if(target.id&&!target.birth&&wm_manager_query_ref(state,target,&window)==0)
 		target.birth=window.birth;
@@ -1741,10 +1751,11 @@ static int wm_inject_key(wm_state*state,uint32_t keycode,bool pressed){
 			target.birth=window.birth;
 	}
 	if(!target.id||!target.birth){errno=ENOENT;return -1;}
+	if(wm_target_focus_serial(state,target.id,&focus_serial)<0)return -1;
 	state->manager.manager_target_id=target.id;
 	state->manager.manager_target_birth=target.birth;
 	return gui_window_client_manager_inject_key(
-		&state->manager,target.id,keycode,pressed,++state->cookie
+		&state->manager,target.id,focus_serial,keycode,pressed,++state->cookie
 	);
 }
 
@@ -5033,13 +5044,18 @@ static int32_t wm_on_inject_key(int bus,ipcbus_call*call,const ipcbus_message*me
 }
 
 int wm_tap_key(wm_state*state,wm_window_ref target,uint32_t code){
+	uint64_t focus_serial;
 	if(!state||!target.id||!target.birth){errno=EINVAL;return -1;}
 	state->manager.manager_target_id=target.id;
 	state->manager.manager_target_birth=target.birth;
 	/* The seat hands an injected key to the keyboard focus, so the window takes it first. */
 	if(gui_window_client_manager_activate(&state->manager,target.id,false,++state->cookie)<0||
-		gui_window_client_manager_inject_key(&state->manager,target.id,code,true,++state->cookie)<0||
-		gui_window_client_manager_inject_key(&state->manager,target.id,code,false,++state->cookie)<0){
+		wm_target_focus_serial(state,target.id,&focus_serial)<0||
+		gui_window_client_manager_inject_key(
+			&state->manager,target.id,focus_serial,code,true,++state->cookie
+		)<0||gui_window_client_manager_inject_key(
+			&state->manager,target.id,focus_serial,code,false,++state->cookie
+		)<0){
 		state->manager.manager_target_id=0;
 		state->manager.manager_target_birth=0;
 		return -1;
@@ -5064,6 +5080,7 @@ int32_t wm_on_send_key(int bus,ipcbus_call*call,const ipcbus_message*message,voi
 	gui_window_manager_window window;
 	uint32_t id,code;
 	int64_t birth;
+	uint64_t focus_serial;
 	bool pressed;
 	bool shell,supervisor;
 	(void)bus;
@@ -5086,8 +5103,9 @@ int32_t wm_on_send_key(int bus,ipcbus_call*call,const ipcbus_message*message,voi
 		!wm_live_ime_broker(state,message->tgid)&&code!=KEY_BACK)))
 		return wm_bus_error(call,EPERM);
 	if((pressed&&gui_window_client_manager_activate(&state->manager,id,false,++state->cookie)<0)||
+		wm_target_focus_serial(state,id,&focus_serial)<0||
 		gui_window_client_manager_inject_key(
-			&state->manager,id,code,pressed,++state->cookie
+			&state->manager,id,focus_serial,code,pressed,++state->cookie
 		)<0)
 		return wm_bus_error(call,errno);
 	return 0;

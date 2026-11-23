@@ -139,6 +139,7 @@ static int answer_manager(gui_window_answer*answer){
 	put_int(writer,"generation",7);
 	put_int(writer,"windows",1);
 	put_int(writer,"focused",17);
+	put_int(writer,"focusSerial",2);
 	put_int(writer,"pointerX",-3);
 	put_int(writer,"pointerY",12);
 	put_bool(writer,"pointerPlaced",true);
@@ -150,11 +151,13 @@ static int answer_manager_window(gui_window_answer*answer){
 	ipcbus_writer*writer=gui_window_answer_begin(answer);
 	put_int(writer,"index",0);
 	put_int(writer,"id",17);
+	put_int(writer,"client",3);
 	put_int(writer,"desktop",2);
 	put_int(writer,"pid",42);
 	put_int(writer,"ownerTgid",40);
 	put_int(writer,"ownerUid",1001);
 	put_int(writer,"ownerGid",1001);
+	put_bool(writer,"noKeyboardFocus",false);
 	put_int(writer,"ownerBus",21);
 	put_int(writer,"birth",19);
 	put_int(writer,"x",-5);
@@ -659,7 +662,7 @@ static void test_manager(gui_window_client*client){
 	uint8_t pixels[3*2*4]={0},*screen;
 	check(gui_window_client_manager_claim(client,&status)==0&&client->manager_claimed&&
 		status.flags==(WINDOW_MANAGER_CLAIMED|WINDOW_MANAGER_POINTER)&&status.pointer_x==-3&&
-		status.focused_id==17,"manager claim answers the scene");
+		status.focused_id==17&&status.focus_serial==2,"manager claim answers the scene");
 	check(gui_window_client_manager_window(client,WINDOW_QUERY_BY_ID,0,17,7,&window)==0&&
 		arg_int("id")==17&&arg_int("generation")==7&&!arg_has("index")&&
 		window.flags==(WINDOW_STATE_VISIBLE|WINDOW_STATE_FOCUSED)&&window.x==-5&&window.owner_pid==42&&
@@ -695,7 +698,7 @@ static void test_manager(gui_window_client*client){
 	check(gui_window_client_manager_set_desktop(client,17,3,55)==0&&arg_int("desktop")==3,"desktop is sent");
 	check(gui_window_client_manager_set_border(client,17,4,0xff112233,56)==0&&arg_int("argb")==0xff112233,
 		"border is sent");
-	check(gui_window_client_manager_inject_key(client,17,KEY_A,true,57)==0&&
+	check(gui_window_client_manager_inject_key(client,17,2,KEY_A,true,57)==0&&
 		!strcmp(arg_string("action"),"injectKey")&&arg_int("code")==KEY_A&&arg_int("pressed")==1,"keys are injected");
 	check(gui_window_client_manager_send_input(
 		client,17,WINDOW_INPUT_SOURCE_GAMEPAD,3,0x1234,0x5678,1,

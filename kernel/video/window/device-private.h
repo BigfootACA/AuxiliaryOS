@@ -163,6 +163,7 @@ struct window_client{
 	uint64_t ui_mm_id;
 	uint64_t ui_instance;
 	pid_t owner_tgid;
+	pid_t owner_sid;
 	uint64_t ui_attachment;
 	uint64_t ui_revision;
 	uint64_t ui_serial;
@@ -227,6 +228,7 @@ struct window_client{
 	bool listed;
 	bool owner_listed;
 	bool has_window;
+	uint64_t ime_generation;
 	bool manager;
 	/* Synthetic seat input is not delivered while this is set. */
 	bool secure_input;
@@ -298,6 +300,7 @@ extern void window_gfx2d_unregister(window_device*windowdev);
 #define WINDOW_METHOD_NO_CLIENT 0x1U
 #define WINDOW_METHOD_NO_LOCK   0x2U
 #define WINDOW_METHOD_OWNER     0x4U
+#define WINDOW_METHOD_MANAGER   (WINDOW_METHOD_OWNER|0x8U)
 
 struct window_method{
 	const char*name;
@@ -381,6 +384,9 @@ extern int window_reply_input_modes(window_request*request);
 extern bool window_client_queue_event_data_checked(
 	window_client*client,const struct window_event*event
 );
+extern struct window_event window_device_translate_input(const window_seat_event*source);
+extern bool window_manager_is_owner_locked(window_client*client);
+extern void window_device_ime_revoke_client(window_client*client);
 extern void window_device_gesture_owner_changed(
 	window_device*windowdev,const window_seat_gesture_owner*owner
 );
@@ -497,6 +503,7 @@ extern int window_method_manager_resolve_gesture(window_request*request);
 extern int window_method_manager_back(window_request*request);
 extern int window_method_manager_window(window_request*request);
 extern int window_method_manager_action(window_request*request);
+extern int window_manager_input_action(window_request*request,const char*action,uint32_t id);
 extern int window_method_manager_touchpad(window_request*request);
 extern int window_method_manager_snapshot(window_request*request);
 extern int window_method_manager_capture(window_request*request);

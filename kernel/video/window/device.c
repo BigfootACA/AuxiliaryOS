@@ -675,6 +675,10 @@ bool window_client_queue_event_data_checked(
 		spinlock_unlock(&client->event_lock);
 		return false;
 	}
+	if(source->type==WINDOW_EVENT_IME_KEY&&client->event_count==WINDOW_EVENT_QUEUE_SIZE){
+		spinlock_unlock(&client->event_lock);
+		return false;
+	}
 	if(client->event_count&&client->events[client->event_tail].type==WINDOW_EVENT_GESTURE&&
 		client->events[client->event_tail].gesture.kind==WINDOW_SEAT_GESTURE_RESET&&
 		source->type!=WINDOW_EVENT_GESTURE){
@@ -796,6 +800,7 @@ void window_client_unbind_surface(window_client*client){
 	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
 	client->has_window=false;
 	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
+	window_device_ime_revoke_client(client);
 }
 
 int window_staging_alloc(
@@ -923,6 +928,7 @@ int window_client_create(
 	uint8_t role,ipcbus_kcall*call,window_client**result
 ){
 	window_client*client;
+	pid_t sid=0;
 	uintn_t flags;
 	int r;
 	if(unlikely(!windowdev||!bus||!result))RET(EINVAL);
@@ -940,8 +946,10 @@ int window_client_create(
 		RET(ENOMEM);
 	}
 	window_client_init(client,windowdev);
+	if(call)ipcbus_kcall_sender(call,NULL,NULL,&sid);
 	client->bus=bus;
 	client->owner_pid=pid;
+	client->owner_sid=sid;
 	client->owner_uid=uid;
 	client->owner_gid=gid;
 	client->owner_role=role;
@@ -1102,6 +1110,7 @@ static void window_client_finish_close(window_client*client,bool released,
 	window_client_owner_unlink(client);
 	window_device_accessibility_release_owner(client);
 	window_device_clipboard_release_owner(client);
+	window_device_ime_revoke_client(client);
 	/* A request may be asleep in Gfx2D Wait(-1); wake it before draining users. */
 	window_gfx2d_cancel(client);
 	(void)cancel_work_sync(&client->event_work);

@@ -25,6 +25,18 @@ typedef struct window_seat_axis window_seat_axis;
 typedef struct window_seat_touchpad_motion window_seat_touchpad_motion;
 typedef struct window_seat_touchpad_contact window_seat_touchpad_contact;
 typedef struct window_seat_touchpad_handoff window_seat_touchpad_handoff;
+typedef struct window_seat_ime window_seat_ime;
+struct window_client;
+
+struct window_seat_ime{
+	window*target;
+	window*overlay;
+	struct window_client*manager;
+	struct window_client*target_client;
+	struct window_client*overlay_client;
+	uint64_t field;
+	uint64_t generation;
+};
 
 typedef struct window_seat_ime_source window_seat_ime_source;
 
@@ -202,6 +214,7 @@ struct window_seat{
 	window_seat_event events[WINDOW_SEAT_MAX_QUEUED_EVENTS];
 	window_seat_source*sources;
 	window_seat_gesture gesture;
+	window_seat_ime ime;
 	ktimer gesture_timer;
 #ifdef CONFIG_FULL_SELFTEST
 	uint64_t gesture_test_clock_ms;
@@ -294,6 +307,7 @@ extern int window_seat_unassign_input_locked(window_seat*seat,input_dev*device);
 extern int window_seat_window_info_locked(
 	window_seat*seat,uint32_t id,window_info*info
 );
+extern int window_seat_visible_info_locked(window_seat*seat,window*win,window_info*info);
 extern bool window_seat_batch_add(
 	window_seat_batch*batch,const window_seat_event*event
 );

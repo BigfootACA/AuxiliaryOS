@@ -192,6 +192,7 @@ struct gui_window_manager_status{
 	/* WINDOW_MANAGER_CLAIMED, _POINTER and _POINTER_VISIBLE. */
 	uint32_t flags;
 	uint64_t generation;
+	uint64_t focus_serial;
 	uint32_t window_count;
 	uint32_t focused_id;
 	int64_t pointer_x;
@@ -213,11 +214,14 @@ struct gui_window_manager_window{
 	uint32_t flags;
 	uint32_t index;
 	uint32_t id;
+	uint32_t client_id;
 	uint32_t desktop_id;
 	int32_t owner_pid;
 	int32_t owner_tgid;
+	int32_t owner_sid;
 	uint32_t owner_uid;
 	uint32_t owner_gid;
+	bool no_keyboard_focus;
 	uint64_t owner_bus;
 	uint64_t birth;
 	uint32_t role;
@@ -667,8 +671,17 @@ extern int gui_window_client_manager_close_window(
 	gui_window_client*client,uint32_t id
 );
 extern int gui_window_client_manager_inject_key(
-	gui_window_client*client,uint32_t window_id,uint32_t keycode,bool pressed,
+	gui_window_client*client,uint32_t window_id,uint64_t focus_serial,uint32_t keycode,bool pressed,
 	uint64_t cookie
+);
+extern int gui_window_client_manager_ime_arm(
+	gui_window_client*client,uint32_t window_id,uint64_t focus_serial,
+	uint64_t field,uint64_t generation,uint32_t overlay
+);
+extern int gui_window_client_manager_ime_disarm(gui_window_client*client,uint32_t window_id,uint64_t generation);
+extern int gui_window_client_manager_ime_key(
+	gui_window_client*client,uint32_t window_id,uint64_t focus_serial,
+	uint64_t field,uint64_t generation,uint32_t code,bool shift
 );
 extern int gui_window_client_manager_send_input(
 	gui_window_client*client,uint32_t window_id,uint32_t source_kind,

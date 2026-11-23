@@ -2517,6 +2517,7 @@ static bool gui_window_parse_manager(ipcbus_view value,void*result){
 		!gui_window_get_uint(value,"generation",UINT64_MAX,&status->generation)||
 		!gui_window_get_u32(value,"windows",&status->window_count)||
 		!gui_window_get_u32(value,"focused",&status->focused_id)||
+		!gui_window_get_uint(value,"focusSerial",INT64_MAX,&status->focus_serial)||
 		!gui_window_get_int(value,"pointerX",&status->pointer_x)||
 		!gui_window_get_int(value,"pointerY",&status->pointer_y)||
 		!gui_window_get_bool(value,"pointerPlaced",&placed)||
@@ -2606,11 +2607,14 @@ static bool gui_window_parse_manager_window(ipcbus_view value,void*result){
 	window->role=WINDOW_ROLE_NONE;
 	if(!gui_window_get_u32(value,"index",&window->index)||
 		!gui_window_get_u32(value,"id",&window->id)||
+		!gui_window_get_u32(value,"client",&window->client_id)||
 		!gui_window_get_u32(value,"desktop",&window->desktop_id)||
 		!gui_window_get_s32(value,"pid",&window->owner_pid)||
 		!gui_window_get_s32(value,"ownerTgid",&window->owner_tgid)||
+		!gui_window_get_s32(value,"ownerSid",&window->owner_sid)||
 		!gui_window_get_u32(value,"ownerUid",&window->owner_uid)||
 		!gui_window_get_u32(value,"ownerGid",&window->owner_gid)||
+		!gui_window_get_bool(value,"noKeyboardFocus",&window->no_keyboard_focus)||
 		!gui_window_get_uint(value,"ownerBus",INT64_MAX,&window->owner_bus)||
 		!gui_window_get_uint(value,"birth",INT64_MAX,&window->birth)||
 		!gui_window_get_int(value,"x",&window->x)||
@@ -2783,13 +2787,15 @@ static int gui_window_manager_action(
 	gui_window_client*client,ipcbus_writer*args,const char*action,uint32_t id,uint64_t cookie
 ){
 	uint64_t birth;
-	if(gui_window_target_birth(client,id,0,&birth)<0)return -1;
+	bool input_action=!strcmp(action,"injectKey")||!strcmp(action,"imeArm")||
+		!strcmp(action,"imeDisarm")||!strcmp(action,"imeKey");
+	if(!input_action&&gui_window_target_birth(client,id,0,&birth)<0)return -1;
 	gui_window_args(client,args);
 	ipcbus_write_key(args,"action");
 	ipcbus_write_string(args,action);
 	gui_window_arg_int(args,"id",id);
-	gui_window_arg_int(args,"birth",(int64_t)birth);
-	gui_window_arg_int(args,"cookie",(int64_t)cookie);
+	if(!input_action)gui_window_arg_int(args,"birth",(int64_t)birth);
+	if(cookie)gui_window_arg_int(args,"cookie",(int64_t)cookie);
 	return 0;
 }
 
@@ -3078,13 +3084,57 @@ int gui_window_client_manager_close_window(
 }
 
 int gui_window_client_manager_inject_key(
-	gui_window_client*client,uint32_t window_id,uint32_t keycode,bool pressed,
+	gui_window_client*client,uint32_t window_id,uint64_t focus_serial,uint32_t keycode,bool pressed,
 	uint64_t cookie
 ){
 	ipcbus_writer args;
 	if(gui_window_manager_action(client,&args,"injectKey",window_id,cookie)<0)return -1;
+	gui_window_arg_int(&args,"focusSerial",focus_serial);
 	gui_window_arg_int(&args,"code",keycode);
 	gui_window_arg_bool(&args,"pressed",pressed);
+	return gui_window_manager_act(client,&args);
+}
+
+static void gui_window_ime_target(
+	ipcbus_writer*args,uint64_t focus_serial,uint64_t field,uint64_t generation
+){
+	gui_window_arg_int(args,"focusSerial",focus_serial);
+	gui_window_arg_int(args,"field",field);
+	gui_window_arg_int(args,"generation",generation);
+}
+
+int gui_window_client_manager_ime_arm(
+	gui_window_client*client,uint32_t window_id,uint64_t focus_serial,
+	uint64_t field,uint64_t generation,uint32_t overlay
+){
+	ipcbus_writer args;
+	if(gui_window_manager_action(client,&args,"imeArm",window_id,0)<0)return -1;
+	gui_window_ime_target(&args,focus_serial,field,generation);
+	gui_window_arg_int(&args,"overlay",overlay);
+	gui_window_arg_bool(&args,"ready",true);
+	ipcbus_write_key(&args,"route");
+	ipcbus_write_string(&args,"none");
+	return gui_window_manager_act(client,&args);
+}
+
+int gui_window_client_manager_ime_disarm(
+	gui_window_client*client,uint32_t window_id,uint64_t generation
+){
+	ipcbus_writer args;
+	if(gui_window_manager_action(client,&args,"imeDisarm",window_id,0)<0)return -1;
+	gui_window_arg_int(&args,"generation",generation);
+	return gui_window_manager_act(client,&args);
+}
+
+int gui_window_client_manager_ime_key(
+	gui_window_client*client,uint32_t window_id,uint64_t focus_serial,
+	uint64_t field,uint64_t generation,uint32_t code,bool shift
+){
+	ipcbus_writer args;
+	if(gui_window_manager_action(client,&args,"imeKey",window_id,0)<0)return -1;
+	gui_window_ime_target(&args,focus_serial,field,generation);
+	gui_window_arg_int(&args,"code",code);
+	gui_window_arg_bool(&args,"shift",shift);
 	return gui_window_manager_act(client,&args);
 }
 

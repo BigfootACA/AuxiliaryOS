@@ -44,8 +44,15 @@ static void pump_bus(unsigned count){
 	}
 }
 
+static uint64_t manager_focus_serial(gui_window_client*manager,uint32_t id){
+	gui_window_manager_status status;
+	if(gui_window_client_manager_status(manager,&status)<0||status.focused_id!=id)
+		return 0;
+	return status.focus_serial;
+}
+
 static int flood_manager_key(
-	gui_window_client*manager,uint32_t window_id,uint32_t code,
+	gui_window_client*manager,uint32_t window_id,uint64_t focus_serial,uint32_t code,
 	bool pressed,uint64_t cookie
 ){
 	ipcbus_writer args;
@@ -60,6 +67,8 @@ static int flood_manager_key(
 	ipcbus_write_string(&args,"injectKey");
 	ipcbus_write_key(&args,"id");
 	ipcbus_write_int(&args,window_id);
+	ipcbus_write_key(&args,"focusSerial");
+	ipcbus_write_int(&args,(int64_t)focus_serial);
 	ipcbus_write_key(&args,"cookie");
 	ipcbus_write_int(&args,(int64_t)cookie);
 	ipcbus_write_key(&args,"code");
@@ -101,6 +110,7 @@ int main(void){
 	gui_window_ui_probe first={0},second={0},after={0};
 	gui_window_ui_probe cancelled={0},lost={0};
 	uint64_t lost_serial=0;
+	uint64_t focus_serial=0;
 	worker_checkpoint worker={0};
 	pthread_t thread;
 	uint32_t id=0;
@@ -128,6 +138,8 @@ int main(void){
 	lv_group_focus_obj(button);
 	check(gui_window_client_manager_focus(&manager,id,true,1)==0,
 		"production ANR test focuses the real client before injecting input");
+	focus_serial=manager_focus_serial(&manager,id);
+	check(focus_serial!=0,"manager returns the focus serial for injected input");
 
 	gui_window_client_init(&peer);
 	check(gui_window_client_open(&peer,0)==0,
@@ -140,7 +152,7 @@ int main(void){
 	if(!peer.created)goto out;
 
 	check(gui_window_client_manager_inject_key(
-		&manager,id,KEY_ENTER,true,2
+		&manager,id,focus_serial,KEY_ENTER,true,2
 	)==0&&dispatch_window(window)==0,
 		"production ANR test dispatches a held key and its probe");
 	check(gui_window_client_ui_probe(aux_lv_window_client(window),&first)==0&&
@@ -159,7 +171,7 @@ int main(void){
 	check(worker.result<0&&worker.error==EACCES,
 		"a worker thread cannot acknowledge the UI leader's probe");
 
-	check(gui_window_client_manager_inject_key(&manager,id,KEY_ENTER,false,3)==0&&
+	check(gui_window_client_manager_inject_key(&manager,id,focus_serial,KEY_ENTER,false,3)==0&&
 		dispatch_window(window)==0,
 		"production ANR test releases the held key before visibility cancellation");
 	check(gui_window_client_manager_set_visible(&manager,id,false,4)==0&&
@@ -170,7 +182,8 @@ int main(void){
 		"manager visibility restore succeeds after probe cancellation");
 	check(gui_window_client_manager_focus(&manager,id,true,6)==0,
 		"manager refocuses the window before fresh input");
-	check(gui_window_client_manager_inject_key(&manager,id,KEY_F1,true,7)==0&&
+	focus_serial=manager_focus_serial(&manager,id);
+	check(gui_window_client_manager_inject_key(&manager,id,focus_serial,KEY_F1,true,7)==0&&
 		dispatch_window(window)==0&&
 		gui_window_client_ui_probe(aux_lv_window_client(window),&first)==0&&
 		first.state==WINDOW_UI_PROBE_PENDING,
@@ -194,7 +207,7 @@ int main(void){
 		"ordinary probe publication does not cancel held keyboard input");
 
 	/* Hold the queue full while the retained property stays unchanged. */
-	check(gui_window_client_manager_inject_key(&manager,id,KEY_F1,true,90)==0&&
+	check(gui_window_client_manager_inject_key(&manager,id,focus_serial,KEY_F1,true,90)==0&&
 		dispatch_window(window)==0&&
 		gui_window_client_ui_probe(aux_lv_window_client(window),&lost)==0&&
 		lost.state==WINDOW_UI_PROBE_PENDING,
@@ -208,7 +221,7 @@ int main(void){
 	}
 	for(unsigned index=0;index<16384;index++){
 		if(flood_manager_key(
-			&manager,id,KEY_F1+(index%8),false,100+index)<0)break;
+			&manager,id,focus_serial,KEY_F1+(index%8),false,100+index)<0)break;
 	}
 	pump_bus(256);
 	check(aux_lv_window_client(window)->ui_probe_changed&&
@@ -236,8 +249,9 @@ int main(void){
 	button_clicks=0;
 	check(gui_window_client_manager_focus(&manager,id,true,300)==0,
 		"the production ANR test refocuses its input for a held key");
+	focus_serial=manager_focus_serial(&manager,id);
 	check(gui_window_client_manager_inject_key(
-		&manager,id,KEY_ENTER,true,301
+		&manager,id,focus_serial,KEY_ENTER,true,301
 	)==0,
 		"the production ANR test holds Enter while its probe is published");
 	for(unsigned int attempt=0;
@@ -251,7 +265,7 @@ int main(void){
 	aux_lv_window_client(window)->ui_probe_changed=true;
 	check(aux_lv_window_checkpoint(window)==0,
 		"the LVGL loop checkpoints an ordinary probe publication");
-	check(gui_window_client_manager_inject_key(&manager,id,KEY_ENTER,false,302)==0,
+	check(gui_window_client_manager_inject_key(&manager,id,focus_serial,KEY_ENTER,false,302)==0,
 		"the production ANR test releases Enter after the checkpoint");
 	for(unsigned int attempt=0;attempt<32&&!button_clicks;attempt++){
 		pump_bus(1);

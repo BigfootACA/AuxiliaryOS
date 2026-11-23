@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"video-selftest-private.h"
+#include"../../../ipc/ipcbus/ipcbus-private.h"
 #include"../../../video/window/device-private.h"
 #include"../../../video/window/seat-private.h"
 #include"../../../video/window/window-private.h"
@@ -62,6 +63,39 @@ static bool window_secure_input_delivered(window_client*client){
 	ready = client->event_count != 0;
 	spinlock_unlock_irqrestore(&client->event_lock, flags);
 	return ready;
+}
+
+static int window_secure_input_manager_inject_key(window_secure_input_fixture*f){
+	ipcbus_kcall call={.who={.bus=f->client->bus}};
+	window_request request={
+		.call=&call,
+		.device=&f->windowdev,
+		.client=f->client,
+	};
+	ipcbus_writer args;
+	const void*data;
+	size_t length;
+	int r;
+	ipcbus_writer_init(&args,NULL,0);
+	ipcbus_write_map_begin(&args);
+	ipcbus_write_key(&args,"action");
+	ipcbus_write_string(&args,"injectKey");
+	ipcbus_write_key(&args,"id");
+	ipcbus_write_int(&args,f->win->id);
+	ipcbus_write_key(&args,"focusSerial");
+	ipcbus_write_int(&args,(int64_t)f->windowdev.seat->focus_generation);
+	ipcbus_write_key(&args,"code");
+	ipcbus_write_int(&args,KEY_A);
+	ipcbus_write_key(&args,"pressed");
+	ipcbus_write_bool(&args,true);
+	ipcbus_write_map_end(&args);
+	r=ipcbus_writer_finish(&args,&data,&length);
+	if(!r){
+		request.args=ipcbus_view_root(data,length,NULL);
+		r=window_method_manager_action(&request);
+	}
+	ipcbus_writer_fini(&args);
+	return r;
 }
 
 static void window_secure_input_close(window_secure_input_fixture*f){
@@ -237,6 +271,16 @@ void test_window_input_secure_tag(void){
 	spinlock_unlock_irqrestore(&f->client->event_lock,flags);
 	check(!r&&count==0,
 		"ManagerAction injectKey is synthetic and is dropped by a secure window");
+	f->windowdev.manager=f->client;
+	f->client->manager=true;
+	r=window_secure_input_manager_inject_key(f);
+	flags=spinlock_lock_irqsave(&f->client->event_lock);
+	count=f->client->event_count;
+	spinlock_unlock_irqrestore(&f->client->event_lock,flags);
+	check(!r&&count==0,
+		"production ManagerAction injectKey is synthetic and is dropped by a secure window");
+	f->client->manager=false;
+	f->windowdev.manager=NULL;
 	{
 		input_event_data manager_input=window_secure_input_event(KEY_A,1,103,false);
 		input_id source={.bustype=BUS_VIRTUAL,.vendor=1,.product=1,.version=1};

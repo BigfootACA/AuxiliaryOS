@@ -75,7 +75,7 @@ static uint32_t window_device_input_type(window_seat_event_type type){
 	return 0;
 }
 
-static struct window_event window_device_translate_input(const window_seat_event*source){
+struct window_event window_device_translate_input(const window_seat_event*source){
 	struct window_event event={
 		.version=WINDOW_ABI_VERSION,
 		.type=window_device_input_type(source->type),

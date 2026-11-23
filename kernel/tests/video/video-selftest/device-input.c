@@ -2,6 +2,7 @@
 
 #include"video-selftest-private.h"
 #include"../../../video/window/device-private.h"
+#include<errno.h>
 #include<stdlib.h>
 
 static void window_device_test_client_init(

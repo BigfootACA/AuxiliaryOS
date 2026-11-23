@@ -12,7 +12,7 @@
  *   ManagerWindow {index? | id?, generation?}
  *                              {index, id, desktop, pid, x, y, z, width,
  *                              height, border, format, opacity, generation,
- *                              frame, title, ownerTgid, ownerUid, ownerGid,
+ *                              frame, title, ownerTgid, ownerSid, ownerUid, ownerGid,
  *                              ownerBus, birth, visible, focused, manager}
  *   ManagerAction {action, id, cookie?, ...}: activate {desktop?}, move {x,
  *                              y, defer?}, resize {width, height}, setDesktop
@@ -51,7 +51,7 @@
 
 #define WINDOW_INPUT_SYN_MAX 0x0fU
 
-static bool window_manager_is_owner_locked(window_client*client){
+bool window_manager_is_owner_locked(window_client*client){
 	window_device*windowdev=client?client->device:NULL;
 	return windowdev&&windowdev->manager==client&&client->manager&&
 		client->listed&&!client->closing&&!client->closed&&window_client_owner_alive(client);
@@ -109,6 +109,7 @@ static void window_manager_reply_status(window_request*request){
 	window_reply_uint(request,"generation",generation);
 	window_reply_uint(request,"windows",windows);
 	window_reply_uint(request,"focused",seat.keyboard_focus_id);
+	window_reply_uint(request,"focusSerial",seat.focus_serial);
 	window_reply_int(request,"pointerX",seat.pointer_x);
 	window_reply_int(request,"pointerY",seat.pointer_y);
 	window_reply_bool(request,"pointerPlaced",seat.pointer_placed);
@@ -326,6 +327,7 @@ int window_method_manager_release(window_request*request){
 	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
 	if(!r)window_device_gesture_owner_changed(windowdev,&revoke);
 	if(!r)display_scanout_release(windowdev->display,client);
+	if(!r)window_device_ime_revoke_client(client);
 	/* A manager that leaves mid-drag must not strand a deferred rectangle. */
 	if(!r)window_discard_deferred(windowdev->compositor);
 	if(!r)window_device_publish_event(windowdev,WINDOW_EVENT_MANAGER_CLAIM_RELEASED);
@@ -529,12 +531,15 @@ int window_method_manager_window(window_request*request){
 			seat.keyboard_focus_id==info.config.id;
 		window_reply_uint(request,"index",index);
 		window_reply_uint(request,"id",info.config.id);
+		window_reply_uint(request,"client",target->id);
 		window_reply_uint(request,"desktop",desktop_id);
 		window_reply_int(request,"pid",target->owner_pid);
 		window_reply_int(request,"ownerTgid",target->owner_tgid);
+		window_reply_int(request,"ownerSid",target->owner_sid);
 		window_reply_uint(request,"ownerUid",target->owner_uid);
 		window_reply_uint(request,"ownerGid",target->owner_gid);
 		window_reply_uint(request,"ownerBus",target->bus);
+		window_reply_bool(request,"noKeyboardFocus",info.config.keyboard_focus_ignore);
 		window_reply_uint(request,"birth",target->birth);
 		window_reply_string(request,"application",target->application);
 		window_reply_uint(request,"role",target->role);
@@ -801,6 +806,9 @@ int window_method_manager_action(window_request*request){
 	if(r)return r;
 	if((r=window_arg_require(window_arg_string(request,"action",action,sizeof(action))))||
 		(r=window_arg_require(window_arg_u32(request,"id",&id))))return r;
+	if(!strcmp(action,"injectKey")||!strcmp(action,"imeArm")||
+		!strcmp(action,"imeDisarm")||!strcmp(action,"imeKey"))
+		return window_manager_input_action(request,action,id);
 	if((r=window_arg_uint(request,"cookie",UINT64_MAX,&cookie))&&r!=ENOENT)return r;
 	if((r=window_arg_require(window_arg_uint(request,"birth",INT64_MAX,&birth))))return r;
 	if(!birth)return EINVAL;

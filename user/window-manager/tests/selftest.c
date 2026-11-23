@@ -1027,6 +1027,7 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		ipcbus_write_key(writer,"generation");ipcbus_write_int(writer,1);
 		ipcbus_write_key(writer,"windows");ipcbus_write_int(writer,0);
 		ipcbus_write_key(writer,"focused");ipcbus_write_int(writer,0);
+		ipcbus_write_key(writer,"focusSerial");ipcbus_write_int(writer,1);
 		ipcbus_write_key(writer,"pointerX");ipcbus_write_int(writer,0);
 		ipcbus_write_key(writer,"pointerY");ipcbus_write_int(writer,0);
 		ipcbus_write_key(writer,"pointerPlaced");ipcbus_write_bool(writer,false);
@@ -1043,6 +1044,8 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		ipcbus_write_int(writer,mock->sync_count?mock->sync_count:(mock->sync_window?1:0));
 		ipcbus_write_key(writer,"focused");
 		ipcbus_write_int(writer,0);
+		ipcbus_write_key(writer,"focusSerial");
+		ipcbus_write_int(writer,1);
 		ipcbus_write_key(writer,"pointerX");
 		ipcbus_write_int(writer,0);
 		ipcbus_write_key(writer,"pointerY");
@@ -1099,6 +1102,8 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		ipcbus_write_int(writer,0);
 		ipcbus_write_key(writer,"focused");
 		ipcbus_write_int(writer,0);
+		ipcbus_write_key(writer,"focusSerial");
+		ipcbus_write_int(writer,1);
 		ipcbus_write_key(writer,"pointerX");
 		ipcbus_write_int(writer,0);
 		ipcbus_write_key(writer,"pointerY");
@@ -1204,6 +1209,7 @@ static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_
 		ipcbus_write_key(writer,"generation");ipcbus_write_int(writer,7);
 		ipcbus_write_key(writer,"windows");ipcbus_write_int(writer,wm_test_window_count);
 		ipcbus_write_key(writer,"focused");ipcbus_write_int(writer,wm_test_focused_id);
+		ipcbus_write_key(writer,"focusSerial");ipcbus_write_int(writer,1);
 		ipcbus_write_key(writer,"pointerX");ipcbus_write_int(writer,0);
 		ipcbus_write_key(writer,"pointerY");ipcbus_write_int(writer,0);
 		ipcbus_write_key(writer,"pointerPlaced");ipcbus_write_bool(writer,false);
@@ -3741,6 +3747,7 @@ static void test_tablet_split_manager(void){
 	state.output_height=800;
 	state.prefs.mode=SHELL_PREFS_MODE_TABLET;
 	state.tablet_layout=true;
+	state.form_factor=GUI_FORM_FACTOR_TABLET;
 	gui_form_factor_policy_init(&state.form_policy,GUI_FORM_FACTOR_TABLET);
 	state.frames=frames;
 	state.frame_count=4;
