@@ -1474,6 +1474,19 @@ static void delegated_child_run(const delegated_role*role,cgroup_watch*cg,
 	int error=0;
 	strlcpy(display_copy,display,sizeof(display_copy));
 	if((error=cgroup_join(cg,0)))goto fail;
+	sigset_t unblocked;
+
+	sigemptyset(&unblocked);
+	for(int sig=1;sig<32;sig++){
+		if(sig!=SIGKILL&&sig!=SIGSTOP&&signal(sig,SIG_DFL)==SIG_ERR){
+			error=errno;
+			goto fail;
+		}
+	}
+	if(sigprocmask(SIG_SETMASK,&unblocked,NULL)<0){
+		error=errno;
+		goto fail;
+	}
 	if(!error&&(error=delegated_args(role,display_copy,argv,sizeof(argv)/sizeof(*argv))))goto fail;
 	if(!error&&setsid()<0)error=errno;
 	if(!error&&prctl(PR_SET_SECUREBITS,SERVICE_SECUREBITS,0,0,0)<0)error=errno;

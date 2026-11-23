@@ -1138,8 +1138,14 @@ int bus_init(void){
 		mgr_log(LOG_ERR,"cannot protect %s ClientDeath: %s",ESYSMGR_BUS_PATH,strerror(e));
 		goto fail;
 	}
-	if((delegated_changed=ipcbus_create_channel(bus,ESYSMGR_BUS_PATH,
-		"DelegatedChanged"))<0){
+	/* Only the desktop-session service account may read child exits. */
+	if(ipcbus_set_mode(bus,0400)<0){
+		e=errno;
+		goto fail;
+	}
+	delegated_changed=ipcbus_create_channel(bus,ESYSMGR_BUS_PATH,"DelegatedChanged");
+	if(delegated_changed<0||ipcbus_chown(delegated_changed,950,950)<0||
+	   ipcbus_set_mode(bus,0777)<0){
 		e=errno;
 		goto fail;
 	}
