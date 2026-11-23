@@ -129,7 +129,8 @@ def wait_device_deleted(stream,device_id,deadline):
         for event in pending:
             deleted=event.get('data',{})
             identifier=deleted.get('device') or deleted.get('id')
-            if identifier==device_id or identifier.endswith(f'/{device_id}'):
+            if identifier and (identifier==device_id or
+                               identifier.endswith(f'/{device_id}')):
                 return deleted
         remaining(deadline,f'DEVICE_DELETED for {device_id}')
         event=json.loads(
