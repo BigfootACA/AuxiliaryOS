@@ -37,6 +37,10 @@ typedef enum efi_controller_relation{
 }efi_controller_relation;
 
 extern bool efi_protocol_handle_valid(efi_domain*domain,uintn_t handle);
+/* Capture one installed protocol as a stable handle identity anchor. */
+extern efi_status efi_protocol_handle_identity_get(
+	efi_domain*domain,uintn_t handle,efi_guid*guid,efi_protocol_view*view
+);
 /* Unique snapshots; short buffers return the required count without partial output. */
 extern efi_status efi_protocol_controller_handles(
 	efi_domain*domain,uintn_t controller,uintn_t agent,efi_controller_relation relation,
@@ -60,7 +64,7 @@ extern efi_status efi_protocol_install(efi_domain*domain,uintn_t*handle,const ef
 extern efi_status efi_protocol_lookup(efi_domain*domain,uintn_t handle,const efi_guid*guid,uintn_t*interface);
 extern efi_status efi_protocol_modify(efi_domain*domain,uintn_t handle,const efi_guid*guid,uintn_t old,uintn_t replacement,bool remove);
 extern void efi_protocol_remove_handle(efi_domain*domain,uintn_t handle);
-extern void efi_protocol_remove_binding(efi_domain *domain, uintn_t handle,
+extern efi_status efi_protocol_remove_binding(efi_domain *domain, uintn_t handle,
 					const efi_protocol_binding *pair);
 extern efi_status efi_protocol_first(efi_domain*domain,const efi_guid*guid,uintn_t*interface);
 /* A GUID has at most one interface per handle; NULL counts every installed interface. */

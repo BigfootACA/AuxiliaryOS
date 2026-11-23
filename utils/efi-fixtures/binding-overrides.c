@@ -10,8 +10,9 @@ static binding_driver_id platform_choice=BINDING_PLATFORM,bus_choice=BINDING_BUS
 static unsigned platform_cursor,bus_cursor;
 static bool platform_cycle, bus_cycle, platform_error;
 static bool platform_reinstall,platform_churn;
-static bool platform_remove;
+static bool platform_remove, platform_duplicate, controller_remove;
 static unsigned int platform_remove_calls;
+static unsigned int controller_remove_calls;
 static bool family_remove;
 static unsigned platform_rounds;
 static unsigned int cycle_calls;
@@ -20,6 +21,7 @@ static const efi_guid platform_guid=EFI_PLATFORM_DRIVER_OVERRIDE_PROTOCOL_GUID;
 static const efi_guid family_guid=EFI_DRIVER_FAMILY_OVERRIDE_PROTOCOL_GUID;
 static const efi_guid bus_guid=EFI_BUS_SPECIFIC_DRIVER_OVERRIDE_PROTOCOL_GUID;
 static const efi_guid binding_guid=EFI_DRIVER_BINDING_PROTOCOL_GUID;
+static const efi_guid root_guid=EFI_BINDING_ROOT_PROTOCOL_GUID;
 static efi_platform_driver_override_protocol platform;
 static efi_driver_family_override_protocol families[2];
 static efi_bus_specific_driver_override_protocol bus;
@@ -27,8 +29,10 @@ static efi_bus_specific_driver_override_protocol bus;
 static efi_status next_driver(efi_handle*image,unsigned*cursor,binding_driver_id selected){
 	if(!image)return EFI_INVALID_PARAMETER;
 	if(!*image)*cursor=0;
-	efi_handle candidates[]={*fixture->rival,(efi_handle)1,fixture->drivers[selected].image,fixture->drivers[selected].image};
-	if(*cursor>=sizeof(candidates)/sizeof(candidates[0]))return EFI_NOT_FOUND;
+	efi_handle candidates[4]={*fixture->rival,(efi_handle)1,fixture->drivers[selected].image};
+	unsigned count=3;
+	if(platform_duplicate)candidates[count++]=fixture->drivers[selected].image;
+	if(*cursor>=count)return EFI_NOT_FOUND;
 	*image=candidates[(*cursor)++];
 	return EFI_SUCCESS;
 }
@@ -39,6 +43,15 @@ static efi_status platform_get_driver(efi_platform_driver_override_protocol*prot
 		platform_remove_calls++;
 		if(platform_remove_calls==1){
 			efi_status status=fixture->boot->uninstall_proto_interface(platform_handle,&platform_guid,&platform);
+			if(status!=EFI_SUCCESS)return status;
+		}
+	}
+	if(controller_remove){
+		controller_remove_calls++;
+		if(controller_remove_calls==1){
+			efi_status status=fixture->boot->uninstall_proto_interface(
+				*fixture->root,&root_guid,fixture->root_endpoint
+			);
 			if(status!=EFI_SUCCESS)return status;
 		}
 	}
@@ -117,6 +130,8 @@ static bool connect_winner(binding_driver_id winner,efi_handle*context){
 
 void binding_override_cleanup(binding_parent_api*api){
 	fixture=api;
+	platform_duplicate=false;
+	controller_remove=false;
 	if(platform_handle){
 		(void)api->boot->uninstall_proto_interface(platform_handle,&platform_guid,&platform);
 		platform_handle=NULL;
@@ -158,9 +173,30 @@ bool binding_override_tests(binding_parent_api*api){
 	if(!connect_winner(BINDING_LOW,context))return false;
 	*api->phase=L"platform override handles precede family, bus and Binding Version";
 	if(!connect_winner(BINDING_PLATFORM,NULL))return false;
+	*api->phase=L"controller identity is rechecked after an override callback";
+	api->reset_trace();
+	controller_remove=true;
+	controller_remove_calls=0;
+	efi_status controller_status=api->boot->connect_controller(*api->root,NULL,NULL,false);
+	controller_remove=false;
+	efi_handle restored=*api->root;
+	if(!api->status_is(api->boot->install_proto_interface(
+		&restored,&root_guid,efi_native_interface,api->root_endpoint
+	),EFI_SUCCESS))return false;
+	*api->root=restored;
+	api->root_endpoint->controller=restored;
+	if(!api->status_is(controller_status,EFI_ABORTED)||
+		!api->valid(controller_remove_calls==1&&api->shared->trace_count==0,
+			L"controller mutation continued into a DriverBinding callback")||
+		!api->root_disconnected())return false;
 	*api->phase=L"dynamic platform override update skips duplicate and unknown image handles";
 	platform_choice=BINDING_LOW;
 	if(!connect_winner(BINDING_LOW,NULL))return false;
+	*api->phase=L"the first repeated platform override handle is rejected";
+	platform_duplicate=true;
+	efi_status duplicate_status=api->boot->connect_controller(*api->root,NULL,NULL,false);
+	platform_duplicate=false;
+	if(!api->status_is(duplicate_status,EFI_DEVICE_ERROR)||!api->root_disconnected())return false;
 	*api->phase=L"same-count binding replacement restarts override ordering";
 	platform_reinstall=true;
 	platform_rounds=0;

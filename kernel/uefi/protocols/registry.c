@@ -205,17 +205,26 @@ done:
 	return status;
 }
 
-void efi_protocol_remove_binding(efi_domain *domain, uintn_t handle,
+efi_status efi_protocol_remove_binding(efi_domain *domain, uintn_t handle,
 				 const efi_protocol_binding *pair)
 {
 	efi_protocol_entry *entry, *remaining;
 	bool owned = false;
+	efi_status status;
 
 	if (!domain || !handle || !pair)
-		return;
+		return EFI_INVALID_PARAMETER;
 	mutex_lock_uninterruptible(&domain->protocol_lock);
 	entry = efi_protocol_find_locked(domain, handle, &pair->guid);
-	if (entry && entry->interface == pair->interface) {
+	if (!entry) {
+		status = EFI_NOT_FOUND;
+		goto done;
+	}
+	if (entry->interface != pair->interface) {
+		status = EFI_ACCESS_DENIED;
+		goto done;
+	}
+	{
 		efi_protocol_unlink_locked(domain, entry);
 		domain->protocol_count--;
 		domain->protocol_path_bytes -= entry->path_size;
@@ -232,16 +241,17 @@ void efi_protocol_remove_binding(efi_domain *domain, uintn_t handle,
 		if (domain->protocol_sequence != UINT64_MAX)
 			efi_protocol_touch_handle_locked(domain, handle,
 						 ++domain->protocol_sequence);
-	} else {
-		entry = NULL;
+	status = EFI_SUCCESS;
 	}
+done:
 	mutex_unlock(&domain->protocol_lock);
-	if (owned && efi_protocol_live(domain))
+	if (status == EFI_SUCCESS && owned && efi_protocol_live(domain))
 		efi_domain_free_owned(domain, handle, 1);
-	if (entry) {
+	if (status == EFI_SUCCESS) {
 		efi_protocol_entry_free(entry);
 		efi_protocol_observers_notify(domain, &pair->guid);
 	}
+	return status;
 }
 
 void efi_protocol_remove_handle(efi_domain*domain,uintn_t handle){

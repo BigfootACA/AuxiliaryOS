@@ -149,7 +149,8 @@ static void destroy_station(efi_domain*domain,efi_wifi_station*station){
 		efi_protocol_binding binding = {gEfiSupplicantProtocolGuid, child->supplicant};
 
 		list_obj_strip(&station->children,&child->node);
-		efi_protocol_remove_binding(domain, child->handle, &binding);
+		if(efi_protocol_remove_binding(domain, child->handle, &binding)==EFI_ACCESS_DENIED)
+			child->backing=0;
 		(void)efi_protocol_close(domain, station->handle,
 					 &gEfiSupplicantServiceBindingProtocolGuid,
 					 station->handle, child->handle);
@@ -520,7 +521,8 @@ fail:
 }
 
 efi_status efi_wifi_destroy_child(efi_domain*domain,efi_wifi_station*station,uint64_t handle){
-	if(!handle||handle>UINTN_MAX)return EFI_INVALID_PARAMETER;
+	if(!domain||!station||!handle||handle>UINTN_MAX)return EFI_INVALID_PARAMETER;
+	if(!efi_protocol_handle_valid(domain,(uintn_t)handle))return EFI_INVALID_PARAMETER;
 	efi_wifi_state*state=station->state;
 	mutex_lock_uninterruptible(&state->lock);
 	for(list*l=list_first(station->children);l;l=list_next(l)){
@@ -541,5 +543,5 @@ efi_status efi_wifi_destroy_child(efi_domain*domain,efi_wifi_station*station,uin
 		return EFI_SUCCESS;
 	}
 	mutex_unlock(&state->lock);
-	return EFI_NOT_FOUND;
+	return EFI_UNSUPPORTED;
 }

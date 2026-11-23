@@ -20,6 +20,18 @@ static efi_status append_children(efi_controller_operation*operation){
 	return EFI_SUCCESS;
 }
 
+efi_status efi_controller_job_identity_check(efi_controller_operation*operation){
+	if(!operation||operation->job_index>=operation->job_count)return EFI_INVALID_PARAMETER;
+	efi_controller_job*job=&operation->jobs[operation->job_index];
+	efi_protocol_view current;
+	efi_status status=efi_protocol_view_get(
+		operation->domain,job->controller,&job->controller_guid,&current
+	);
+	return status==EFI_SUCCESS&&current.handle==job->controller_identity.handle&&
+		current.interface==job->controller_identity.interface&&
+		current.sequence==job->controller_identity.sequence?EFI_SUCCESS:EFI_ABORTED;
+}
+
 static efi_status call_driver(
 	efi_execution*image,task*owner,cpu_context*context,efi_controller_operation*operation,
 	efi_binding_candidate*candidate,bool start
@@ -47,6 +59,13 @@ bool efi_controller_connect_advance(efi_execution*image,task*owner,cpu_context*c
 				return false;
 			}
 			if(!efi_protocol_handle_valid(image->domain,job->controller)){
+				operation->job_index++;
+				continue;
+			}
+			if(efi_protocol_handle_identity_get(
+				image->domain,job->controller,&job->controller_guid,
+				&job->controller_identity
+			)!=EFI_SUCCESS){
 				operation->job_index++;
 				continue;
 			}
@@ -80,6 +99,11 @@ bool efi_controller_connect_advance(efi_execution*image,task*owner,cpu_context*c
 			}
 		}
 		if(operation->phase==EFI_CONTROLLER_SUPPORTED_RETURN){
+			operation->status=efi_controller_job_identity_check(operation);
+			if(operation->status!=EFI_SUCCESS){
+				operation->done=true;
+				return false;
+			}
 			efi_binding_candidate*candidate=&operation->candidates[operation->candidate_index];
 			if(!(operation->last&MAX_BIT)){
 				candidate->consumed=true;
@@ -97,6 +121,11 @@ bool efi_controller_connect_advance(efi_execution*image,task*owner,cpu_context*c
 			}
 		}
 		if(operation->phase==EFI_CONTROLLER_START_RETURN){
+			operation->status=efi_controller_job_identity_check(operation);
+			if(operation->status!=EFI_SUCCESS){
+				operation->done=true;
+				return false;
+			}
 			if(!(operation->last&MAX_BIT))operation->node_started=true;
 			operation->candidate_index=0;
 			operation->phase=EFI_CONTROLLER_SELECT;
@@ -112,6 +141,11 @@ bool efi_controller_connect_advance(efi_execution*image,task*owner,cpu_context*c
 			continue;
 		}
 		while(operation->candidate_index<operation->candidate_count){
+			operation->status=efi_controller_job_identity_check(operation);
+			if(operation->status!=EFI_SUCCESS){
+				operation->done=true;
+				return false;
+			}
 			efi_binding_candidate*candidate=&operation->candidates[operation->candidate_index];
 			if(candidate->consumed){
 				operation->candidate_index++;

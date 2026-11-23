@@ -30,6 +30,9 @@ static uintn_t scratch;
 static uintn_t wifi_controller,wifi,supplicant,adapter;
 static struct wireless_peer*efi_wifi_peer;
 static const efi_guid borrowed_wifi_guid = {0x8237a005, 1, 2, {3}};
+static uintn_t borrowed_for_removal;
+static uintn_t borrowed_for_removal_backing;
+static uintn_t borrowed_for_removal_replacement;
 
 static bool check(bool success,const char*description){
 	if(success)passed++;
@@ -812,6 +815,14 @@ static bool supplicant_binding(void){
 	return status==EFI_SUCCESS&&interface&&child!=wifi;
 }
 
+static bool supplicant_destroy_child_statuses(void){
+	efi_wifi_state*state=efi_provider_state(domain,EFI_PROVIDER_WIFI);
+	efi_wifi_station*station=state&&state->stations?
+		container_of(list_first(state->stations),efi_wifi_station,node):NULL;
+	return station&&efi_wifi_destroy_child(domain,station,0)==EFI_INVALID_PARAMETER&&
+		efi_wifi_destroy_child(domain,station,wifi_controller)==EFI_UNSUPPORTED;
+}
+
 static bool supplicant_borrowed_child(void)
 {
 	uintn_t binding = 0, borrowed = 0, actual = 0, interface = 0;
@@ -858,6 +869,29 @@ static uintn_t supplicant_borrowed_for_removal(void)
 		efi_protocol_remove_handle(domain, borrowed);
 		return 0;
 	}
+	efi_wifi_state*state=efi_provider_state(domain,EFI_PROVIDER_WIFI);
+	efi_wifi_station*station=state&&state->stations?
+		container_of(list_first(state->stations),efi_wifi_station,node):NULL;
+	efi_wifi_child*child=NULL;
+	if(station){
+		mutex_lock_uninterruptible(&state->lock);
+		for(list*l=list_first(station->children);l;l=list_next(l)){
+			container_val(candidate,l,efi_wifi_child,node);
+			if(candidate->handle==borrowed){child=candidate;break;}
+		}
+		mutex_unlock(&state->lock);
+	}
+	uintn_t replacement=child?child->supplicant+8:0;
+	if(!child||!replacement||efi_protocol_modify(
+		domain,borrowed,&gEfiSupplicantProtocolGuid,child->supplicant,replacement,false
+	)!=EFI_SUCCESS){
+		args[1]=borrowed;
+		(void)invoke(EFI_WIFI_SUPPLICANT_DESTROY_CHILD,args);
+		efi_protocol_remove_handle(domain, borrowed);
+		return 0;
+	}
+	borrowed_for_removal_backing=child->backing;
+	borrowed_for_removal_replacement=replacement;
 	return borrowed;
 }
 
@@ -977,7 +1011,18 @@ static bool child_removal_race(void){
 	efi_status child_status=efi_protocol_lookup(
 		domain,race.child,&gEfiSupplicantProtocolGuid,&child_interface
 	);
-	bool gone=!supplicant_count&&!binding_count&&child_status==EFI_INVALID_PARAMETER;
+	uintn_t retained_interface=0;
+	efi_status retained_lookup=efi_protocol_lookup(
+		domain,borrowed_for_removal,&gEfiSupplicantProtocolGuid,&retained_interface
+	);
+	efi_status retained_backing=efi_domain_protect_owned(
+		domain,borrowed_for_removal_backing,1,efi_bs_data,VM_READ|VM_WRITE
+	);
+	bool gone=!binding_count&&child_status==EFI_INVALID_PARAMETER&&
+		((borrowed_for_removal_backing&&supplicant_count==1&&
+			retained_lookup==EFI_SUCCESS&&retained_interface==borrowed_for_removal_replacement&&
+			retained_backing==EFI_SUCCESS)||
+		(!borrowed_for_removal_backing&&!supplicant_count));
 	bool success=!worker_join&&!remover_join&&!worker_code&&!remover_code&&race.removed&&
 		race.creates>=1&&race.creates>=race.destroys&&race.creates-race.destroys<=1&&
 		!race.worker_error&&gone;
@@ -1162,7 +1207,7 @@ static bool child_uninstall_failure_retains_owner(void){
 
 static bool child_uninstall_allocation_failure_retains_owner(void){
 	wifi_child_fixture fixture={0};
-	efi_domain_info before,failed,after;
+	efi_domain_info before,failed,after,final;
 	if(efi_domain_query(domain,&before)||!create_test_child(&fixture))return false;
 	efi_protocol_test_fail_next_uninstall_allocation(domain);
 	efi_status removed=efi_wifi_destroy_child(domain,fixture.station,fixture.handle);
@@ -1182,13 +1227,16 @@ static bool child_uninstall_allocation_failure_retains_owner(void){
 	}
 	if(efi_wifi_destroy_child(domain,fixture.station,fixture.handle)!=EFI_SUCCESS||
 		efi_domain_query(domain,&after))return false;
+	efi_status backing_status=efi_domain_protect_owned(
+		domain,fixture.backing,1,efi_bs_data,VM_READ|VM_WRITE
+	);
+	efi_status final_destroy=efi_wifi_destroy_child(
+		domain,fixture.station,fixture.handle
+	);
 	return before.free_pages>=2&&failed.free_pages==before.free_pages-2&&
-		after.free_pages==before.free_pages&&
-		efi_domain_protect_owned(
-			domain,fixture.backing,1,efi_bs_data,VM_READ|VM_WRITE
-		)==EFI_NOT_FOUND&&
-		efi_wifi_destroy_child(domain,fixture.station,fixture.handle)==EFI_NOT_FOUND&&
-		!efi_domain_query(domain,&failed)&&failed.free_pages==before.free_pages;
+		after.free_pages==before.free_pages&&backing_status==EFI_NOT_FOUND&&
+		final_destroy==EFI_INVALID_PARAMETER&&!efi_domain_query(domain,&final)&&
+		final.free_pages==before.free_pages;
 }
 
 typedef struct wifi_token_observation{
@@ -1985,7 +2033,6 @@ static bool cancelled_scan_stops_backend(void)
 #endif
 
 static int wifi_selftest(void){
-	uintn_t borrowed_for_removal = 0;
 #ifdef CONFIG_FULL_SELFTEST
 	bool run_removal = false;
 #endif
@@ -2059,6 +2106,8 @@ static int wifi_selftest(void){
 	check(invalid_ranges&4,"GetNetworks rejects a truncated variable-length SSID list");
 	if(!check(supplicant_lists(),"Supplicant exports the supported WPA2 and WPA3 AKM suites"))goto out;
 	if(!check(supplicant_binding(),"Supplicant service binding creates and destroys a child"))goto out;
+	check(supplicant_destroy_child_statuses(),
+		"WiFi DestroyChild classifies invalid and unrelated handles");
 	check(supplicant_borrowed_child(), "Supplicant honors borrowed child handles");
 	check(
 		child_uninstall_failure_retains_owner(),
@@ -2168,6 +2217,13 @@ static int wifi_selftest(void){
 		check(efi_protocol_lookup(domain, borrowed_for_removal, &borrowed_wifi_guid,
 			&retained) == EFI_SUCCESS && retained == scratch,
 			"station removal preserves unrelated protocols on a borrowed child");
+		uintn_t replacement=0;
+		check(efi_protocol_lookup(domain, borrowed_for_removal,
+			&gEfiSupplicantProtocolGuid,&replacement)==EFI_SUCCESS&&
+			replacement==borrowed_for_removal_replacement&&
+			efi_domain_protect_owned(domain,borrowed_for_removal_backing,1,
+				efi_bs_data,VM_READ|VM_WRITE)==EFI_SUCCESS,
+			"station removal retains a replaced child interface and its backing");
 		efi_protocol_remove_handle(domain, borrowed_for_removal);
 	}
 #ifdef CONFIG_FULL_SELFTEST

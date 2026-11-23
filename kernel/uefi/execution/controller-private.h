@@ -54,6 +54,8 @@ typedef struct efi_binding_candidate{
 
 typedef struct efi_controller_job{
 	uintn_t controller;
+	efi_guid controller_guid;
+	efi_protocol_view controller_identity;
 	uintn_t driver;
 	uintn_t child;
 	bool root;
@@ -121,6 +123,7 @@ extern bool efi_controller_disconnect_advance(efi_execution*image,task*owner,cpu
 extern void efi_controller_advance(efi_execution*image,task*owner,cpu_context*context,efi_controller_operation*operation);
 extern efi_status efi_controller_claim_job(efi_controller_operation*operation,uintn_t controller);
 extern efi_status efi_controller_override_advance(efi_execution*image,task*owner,cpu_context*context,efi_controller_operation*operation,bool*pending);
+extern efi_status efi_controller_job_identity_check(efi_controller_operation*operation);
 extern void efi_controller_candidates_sort(efi_controller_operation*operation);
 extern bool efi_controller_candidates_added(efi_controller_operation*operation);
 extern void efi_controller_connect(

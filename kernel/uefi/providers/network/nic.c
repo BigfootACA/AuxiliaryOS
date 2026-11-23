@@ -694,7 +694,8 @@ void efi_net_children_clear(efi_domain*domain,efi_net_nic*nic){
 		list_obj_strip(&nic->children,&child->node);
 		efi_protocol_binding binding = {*child_guid(child->kind), child->backing};
 
-		efi_protocol_remove_binding(domain, child->handle, &binding);
+		if(efi_protocol_remove_binding(domain, child->handle, &binding)==EFI_ACCESS_DENIED)
+			child->backing=0;
 		(void)efi_protocol_close(domain, nic->handle, child_binding_guid(child->kind),
 					 nic->handle, child->handle);
 		efi_net_child_put(domain,nic->state,child);
@@ -702,6 +703,8 @@ void efi_net_children_clear(efi_domain*domain,efi_net_nic*nic){
 }
 
 efi_status efi_net_destroy_child(efi_domain*domain,efi_net_nic*nic,uint64_t handle){
+	if(!domain||!nic||!handle||handle>UINTN_MAX)return EFI_INVALID_PARAMETER;
+	if(!efi_protocol_handle_valid(domain,(uintn_t)handle))return EFI_INVALID_PARAMETER;
 	for(list*l=list_first(nic->children);l;l=list_next(l)){
 		container_val(child,l,efi_net_child,node);
 		if(child->handle!=(uintn_t)handle)continue;
@@ -722,7 +725,7 @@ efi_status efi_net_destroy_child(efi_domain*domain,efi_net_nic*nic,uint64_t hand
 		efi_net_child_put(domain,nic->state,child);
 		return EFI_SUCCESS;
 	}
-	return EFI_NOT_FOUND;
+	return EFI_UNSUPPORTED;
 }
 
 void efi_net_nic_destroy(efi_domain*domain,efi_net_state*state,efi_net_nic*nic){

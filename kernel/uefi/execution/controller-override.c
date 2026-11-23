@@ -43,7 +43,7 @@ static efi_status next_override(
 		return operation->last;
 	if(mm_copy_from_user(image->domain->mm,&handle,operation->parameters,sizeof(handle)))return EFI_INVALID_PARAMETER;
 	if(operation->override_count>=EFI_PROTOCOL_LIMIT)return EFI_DEVICE_ERROR;
-	for(size_t index=0;index+1<operation->override_count;index++){
+	for(size_t index=0;index<operation->override_count;index++){
 		if(operation->override_handles[index]==handle)
 			return EFI_DEVICE_ERROR;
 	}
@@ -115,6 +115,10 @@ static efi_status begin_family(
 efi_status efi_controller_override_advance(efi_execution*image,task*owner,cpu_context*context,efi_controller_operation*operation,bool*pending){
 	*pending=false;
 	for(;;){
+		if(operation->override_phase!=EFI_OVERRIDE_DONE){
+			efi_status identity=efi_controller_job_identity_check(operation);
+			if(identity!=EFI_SUCCESS)return identity;
+		}
 		efi_status status=EFI_SUCCESS;
 		switch(operation->override_phase){
 			case EFI_OVERRIDE_BEGIN:

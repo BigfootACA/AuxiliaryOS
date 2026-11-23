@@ -4,6 +4,7 @@
 #include"../../uefi/providers/network/network-private.h"
 #include"../../uefi/providers/console/console-private.h"
 #include"../../uefi/execution/execution-private.h"
+#include"../../uefi/protocols/protocol-private.h"
 #include"../../network/link/link-private.h"
 #include<kernel/core/driver.h>
 #include<kernel/net/ipv4.h>
@@ -38,6 +39,11 @@ static void nic_removal_gate_hook(void*data,efi_net_nic*nic){
 	if(!gate||nic!=gate->nic)return;
 	__atomic_store_n(&gate->entered,true,__ATOMIC_RELEASE);
 	while(!__atomic_load_n(&gate->release,__ATOMIC_ACQUIRE))task_msleep(1);
+}
+
+static efi_status capture_child_interface(uintn_t interface,void*context){
+	*(uintn_t*)context=interface;
+	return EFI_SUCCESS;
 }
 
 static void child_removal_hook(void*data){
@@ -180,6 +186,24 @@ static void test_child_method_removal_lifetime(void){
 	}
 	mutex_unlock(&state->lock);
 	uintn_t backing=child?child->backing:0;
+	check(efi_net_destroy_child(domain,nic,0)==EFI_INVALID_PARAMETER,
+		"Network DestroyChild rejects an invalid handle");
+	check(efi_net_destroy_child(domain,nic,nic->handle)==EFI_UNSUPPORTED,
+		"Network DestroyChild rejects a valid unrelated handle");
+	uintn_t opened=0;
+	efi_status open_status=efi_protocol_open(
+		domain,handle,&gEfiUdp4ProtocolGuid,nic->handle,handle,
+		EFI_PROTOCOL_OPEN_DRIVER,capture_child_interface,&opened
+	);
+	check(open_status==EFI_SUCCESS&&opened==interface,
+		"open a Network child before testing its in-use status");
+	if(open_status==EFI_SUCCESS){
+		check(efi_net_destroy_child(domain,nic,handle)==EFI_ACCESS_DENIED,
+			"Network DestroyChild reports an in-use child");
+		check(efi_protocol_close(
+			domain,handle,&gEfiUdp4ProtocolGuid,nic->handle,handle
+		)==EFI_SUCCESS,"close the Network child test open");
+	}
 	child_removal=(child_removal_test){
 		.domain=domain,.state=state,.nic=nic,.handle=handle,.backing=backing,
 	};
@@ -284,6 +308,10 @@ static void test_nic_removal(bool fail_tables){
 	check(child->handle == borrowed && *(uintn_t *)mm_phys_to_virt(token) == borrowed,
 		"CreateChild installs its protocol on the requested borrowed handle");
 	uintn_t backing=child->backing;
+	uintn_t replacement=backing+8;
+	check(efi_protocol_modify(
+		domain,borrowed,&gEfiUdp4ProtocolGuid,backing,replacement,false
+	)==EFI_SUCCESS,"replace the Network child interface before NIC removal");
 	held=efi_net_child_get(state,backing);
 	if(!check(held!=NULL,"retain the pending child during NIC removal"))goto unregister;
 	if(!check(!efi_event_create(domain,0,0,0,0,&event),"create removal completion event"))goto unregister;
@@ -328,15 +356,18 @@ static void test_nic_removal(bool fail_tables){
 		&unrelated_interface) == EFI_SUCCESS && unrelated_interface == token,
 		"NIC removal preserves unrelated protocols on a borrowed child");
 	check(efi_protocol_lookup(domain, borrowed, &gEfiUdp4ProtocolGuid,
-		&unrelated_interface) == EFI_UNSUPPORTED,
-		"NIC removal withdraws the UDP protocol from a borrowed child");
+		&unrelated_interface) == EFI_SUCCESS&&unrelated_interface==replacement&&
+		efi_domain_protect_owned(domain,backing,1,efi_bs_data,VM_READ|VM_WRITE)==EFI_SUCCESS,
+		"NIC removal retains a replaced child interface and its backing");
+	check(completion->status==EFI_ABORTED&&!efi_net_request_pending(&held->rx_queue)&&
+		!efi_event_check(domain,event),"real NIC removal aborts and signals its pending token");
 	efi_net_child*stale=efi_net_child_get(state,backing);
 	check(!stale,"removed NIC child interfaces are stale");
 	if(stale)efi_net_child_put(domain,state,stale);
 	efi_net_child_put(domain,state,held);
 	held=NULL;
-	check(efi_domain_protect_owned(domain,backing,1,efi_bs_data,VM_READ|VM_WRITE)!=EFI_SUCCESS,
-		"removal releases child backing after its last pin");
+	check(efi_domain_protect_owned(domain,backing,1,efi_bs_data,VM_READ|VM_WRITE)==EFI_SUCCESS,
+		"replaced child backing remains allocated after NIC removal");
 unregister:
 	if(domain){
 		if(held)efi_net_child_put(domain,state,held);
