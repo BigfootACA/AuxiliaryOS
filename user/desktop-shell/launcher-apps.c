@@ -309,8 +309,17 @@ static int registry_add(desktop_shell_launcher_apps*apps,ipcbus_view item){
 	const char*exec=ipcbus_view_string(ipcbus_view_get(item,"exec"),&exec_length);
 	const char*icon=ipcbus_view_string(ipcbus_view_get(item,"icon"),&icon_length);
 	const char*descriptor=ipcbus_view_string(ipcbus_view_get(item,"descriptor"),&descriptor_length);
-	if(!id||!id_length||memchr(id,0,id_length)||!name||!exec||
-	   strncmp(exec,"/bin/pkgd pkg ",14)){errno=EINVAL;return -1;}
+	if(!id||!id_length||memchr(id,0,id_length)){errno=EINVAL;return -1;}
+	bool builtin=false;
+	if(ipcbus_view_bool(ipcbus_view_get(item,"builtin"),&builtin)&&builtin){
+		char path[DESKTOP_SHELL_LAUNCHER_PATH_MAX];
+		if(id_length>=GUI_DESKTOP_ENTRY_ID_MAX||
+		   strspn(id,"abcdefghijklmnopqrstuvwxyz0123456789-_")!=id_length||
+		   snprintf(path,sizeof(path),"/kifs/share/auxiliaryos/apps/%s.desktop",id)>=
+			(int)sizeof(path)){errno=EINVAL;return -1;}
+		return desktop_shell_launcher_apps_load(apps,path);
+	}
+	if(!name||!exec||strncmp(exec,"/bin/pkgd pkg ",14)){errno=EINVAL;return -1;}
 	if(!(id_copy=strndup(id,id_length))||
 		!(name_copy=strndup(name,name_length))||!(exec_copy=strndup(exec,exec_length)))goto done;
 	if(icon&&!(icon_copy=strndup(icon,icon_length)))goto done;

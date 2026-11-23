@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"pkgd.h"
+#include<pkgd/builtin.h>
 #include<conf.h>
 #include<cJSON.h>
 #include<gui/task-context.h>
@@ -1106,6 +1107,8 @@ static int app_namespaces_reconcile(int bus){
 		const char*name=ipcbus_value_as_string(ipcbus_value_get(entry,"name"),NULL);
 		pkgd_record*record;
 		if(!name||strncmp(name,"app/",4))continue;
+		if (pkgd_builtin_find(name + 4))
+			continue;
 		if(record_find(records,count,name+4,&record)==0&&record_app(record))continue;
 		if(conf_namespace_delete(bus,name)<0&&errno!=ENOENT)goto done;
 	}
@@ -1940,6 +1943,10 @@ static int install_fd(int bus,uid_t uid,gid_t gid,int fd,bool override){
 		.permission_groups=permission_groups_path(),.system_package=record->system_package,
 	};
 	if(pkgd_archive_validate_context(data,length,&record->manifest,record->hash,&context)<0)goto done;
+	if(pkgd_builtin_find(record->manifest.id)){
+		errno = EEXIST;
+		goto done;
+	}
 	record->owner=uid;record->group=gid;
 	STAGE("index-load");
 	if(index_load(&records,&count)<0)goto done;
@@ -2915,6 +2922,17 @@ done:
 
 static int32_t reply_records(ipcbus_call*call,const pkgd_record*records,size_t count,bool apps,uid_t uid){
 	ipcbus_writer writer;ipcbus_writer_init(&writer,NULL,0);ipcbus_write_array_begin(&writer);
+	if (apps) {
+		for (const struct pkgd_builtin *app = __start_pkgd_apps;
+		     app < __stop_pkgd_apps; app++) {
+			ipcbus_write_map_begin(&writer);
+			ipcbus_write_key(&writer, "id");
+			ipcbus_write_string(&writer, app->id);
+			ipcbus_write_key(&writer, "builtin");
+			ipcbus_write_bool(&writer, true);
+			ipcbus_write_map_end(&writer);
+		}
+	}
 	for(size_t i=0;i<count;i++){
 		const pkgd_record*record=records+i;
 		if(uid&&record->owner!=uid)continue;
@@ -2926,7 +2944,9 @@ static int32_t reply_records(ipcbus_call*call,const pkgd_record*records,size_t c
 		ipcbus_write_key(&writer,"version");ipcbus_write_string(&writer,record->manifest.version_text);
 		ipcbus_write_key(&writer,"code");ipcbus_write_int(&writer,record->manifest.code);
 		ipcbus_write_key(&writer,"sha256");ipcbus_write_string(&writer,record->hash);
-		ipcbus_write_key(&writer,"type");ipcbus_write_string(&writer,pkgd_config_type_name(app?PKGD_CONFIG_APP:(record->manifest.config_count?record->manifest.configs[0].type:PKGD_CONFIG_NONE)));
+		ipcbus_write_key(&writer,"type");
+		ipcbus_write_string(&writer,pkgd_config_type_name(app?PKGD_CONFIG_APP:
+			record->manifest.config_count?record->manifest.configs[0].type:PKGD_CONFIG_NONE));
 		ipcbus_write_key(&writer,"icon");ipcbus_write_string(&writer,record->manifest.icon);
 		char package_path[PKGD_PATH_MAX];
 		if(format(package_path,sizeof(package_path),"%s/%s",PKGD_STORE,record->root)<0){
@@ -3052,12 +3072,13 @@ static int32_t apps_launch_delegated(int bus,ipcbus_call*call,
 	const ipcbus_message*msg,void*opaque){
 	ipcbus_writer writer;
 	const char*id;
-	int fd,pid;
+	int fd,pid,error;
 	(void)opaque;
 	if(!ipcbus_peer_in_unit(bus,msg,"esysmgr"))return -EACCES;
 	if(ipcbus_view_count(msg->value)!=2||
 		!(id=ipcbus_view_string(ipcbus_view_get(msg->value,"id"),NULL))||
 		!pkgd_identifier_valid(id))return -EINVAL;
+	if(pkgd_builtin_find(id))return -EACCES;
 	fd=ipcbus_view_take_fd(ipcbus_view_get(msg->value,"cgroup"));
 	if(fd<0)return -EINVAL;
 	if(package_launch(bus,id,"",0,0,fd,&pid)<0)return -errno;
@@ -3068,6 +3089,34 @@ static int32_t apps_launch_delegated(int bus,ipcbus_call*call,
 	error=ipcbus_reply_writer(call,0,&writer)<0?-errno:0;
 	ipcbus_writer_fini(&writer);
 	return error;
+}
+
+static int32_t apps_prepare_builtin(int bus,ipcbus_call*call,
+	const ipcbus_message*msg,void*opaque){
+	ipcbus_writer writer;
+	const struct pkgd_builtin*builtin;
+	const char*id;
+	int error=0;
+	(void)opaque;
+	if(!ipcbus_peer_in_unit(bus,msg,"esysmgr"))return -EACCES;
+	if(ipcbus_view_count(msg->value)!=1||
+		!(id=ipcbus_view_string(ipcbus_view_get(msg->value,"id"),NULL))||
+		!pkgd_identifier_valid(id))return -EINVAL;
+	if(!(builtin=pkgd_builtin_find(id)))return -ENOENT;
+	if(!admit())return -EBUSY;
+	active_call=ipcbus_call_id(call);request_canceled=false;
+	if(app_namespace_create(bus,id,builtin->uid,builtin->uid)<0)error=errno;
+	if(!error){
+		ipcbus_writer_init(&writer,NULL,0);
+		ipcbus_write_map_begin(&writer);
+		ipcbus_write_key(&writer,"builtin");ipcbus_write_string(&writer,builtin->id);
+		ipcbus_write_map_end(&writer);
+		error=writer.error?writer.error:
+			ipcbus_reply_writer(call,0,&writer)<0?errno:0;
+		ipcbus_writer_fini(&writer);
+	}
+	active_call=0;release();
+	return error?-error:0;
 }
 
 static int32_t apps_register_locked(int bus,ipcbus_call*call,const ipcbus_message*msg,void*opaque){
@@ -3543,6 +3592,7 @@ int pkgd_service(volatile int*stop){
 	   ipcbus_create_method(bus,PKGD_PATH,"Launch",method,(void*)(uintptr_t)PKGD_METHOD_LAUNCH)<0||
 	   ipcbus_create_method(bus,PKGD_PATH,"CheckDrivingActivity",method,(void*)(uintptr_t)PKGD_METHOD_CHECK_DRIVING)<0||
 	   ipcbus_create_method(bus,PKGD_PATH,"LaunchDelegated",apps_launch_delegated,NULL)<0||
+	   ipcbus_create_method(bus,PKGD_PATH,"PrepareDelegated",apps_prepare_builtin,NULL)<0||
 	   ipcbus_create_method(bus,PKGD_PATH,"Stop",method,(void*)(uintptr_t)PKGD_METHOD_STOP)<0||
 	   ipcbus_create_method(bus,PKGD_PATH,"Clear",method,(void*)(uintptr_t)PKGD_METHOD_CLEAR)<0||
 	   ipcbus_create_method(bus,PKGD_APPS_PATH,"Register",apps_register,NULL)<0||

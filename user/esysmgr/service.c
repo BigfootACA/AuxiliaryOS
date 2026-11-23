@@ -53,6 +53,7 @@
 #include<sys/wait.h>
 #include<ipcbus.h>
 #include<ipcbus-value.h>
+#include<pkgd/builtin.h>
 #include"esysmgr.h"
 
 #define LIFETIME_READY "/run/esysmgr-lifetime-ready"
@@ -1462,7 +1463,7 @@ static int delegated_args(const delegated_role*role,const char*display,
 }
 
 static void delegated_child_run(const delegated_role*role,cgroup_watch*cg,
-	const char*display,int error_fd){
+	const char*display,const struct pkgd_builtin*builtin,int error_fd){
 	char display_copy[64];
 	char*argv[8];
 	struct __user_cap_header_struct header={
@@ -1487,12 +1488,20 @@ static void delegated_child_run(const delegated_role*role,cgroup_watch*cg,
 		error=errno;
 		goto fail;
 	}
-	if(!error&&(error=delegated_args(role,display_copy,argv,sizeof(argv)/sizeof(*argv))))goto fail;
+	if(builtin){
+		argv[0]=(char*)builtin->executable;
+		argv[1]="--display";
+		argv[2]=display_copy;
+		argv[3]=NULL;
+	}else if(!error&&(error=delegated_args(role,display_copy,argv,sizeof(argv)/sizeof(*argv))))goto fail;
 	if(!error&&setsid()<0)error=errno;
 	if(!error&&prctl(PR_SET_SECUREBITS,SERVICE_SECUREBITS,0,0,0)<0)error=errno;
-	if(!error&&setgroups(role->group_count,role->groups)<0)error=errno;
-	if(!error&&setresgid(role->gid,role->gid,role->gid)<0)error=errno;
-	if(!error&&setresuid(role->uid,role->uid,role->uid)<0)error=errno;
+	if(!error&&setgroups(builtin?builtin->ngroups:role->group_count,
+		builtin?builtin->groups:role->groups)<0)error=errno;
+	uid_t uid=builtin?builtin->uid:role->uid;
+	gid_t gid=builtin?builtin->uid:role->gid;
+	if(!error&&setresgid(gid,gid,gid)<0)error=errno;
+	if(!error&&setresuid(uid,uid,uid)<0)error=errno;
 	if(!error&&(error=delegated_drop_bounding()))goto fail;
 	if(!error&&capset(&header,empty)<0)error=errno;
 	if(!error&&prctl(PR_CAP_AMBIENT,PR_CAP_AMBIENT_CLEAR_ALL,0,0,0)<0)error=errno;
@@ -1508,7 +1517,7 @@ static void delegated_child_run(const delegated_role*role,cgroup_watch*cg,
 		}
 	}
 	if(!error){
-		execv(role->path,argv);
+		execv(argv[0],argv);
 		error=errno;
 	}
 	fail:
@@ -1545,9 +1554,37 @@ static int delegated_pkgd_launch(const char*app,cgroup_watch*cg,pid_t*pid){
 	return error;
 }
 
+static int delegated_pkgd_prepare_builtin(const char*app){
+	ipcbus_writer writer;
+	ipcbus_result reply={0};
+	const char*id;
+	size_t length;
+	int bus=-1,error=0;
+	if(!app||!delegated_identifier(app))return EINVAL;
+	if((bus=ipcbus_create())<0)return errno;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,"id");ipcbus_write_string(&writer,app);
+	ipcbus_write_map_end(&writer);
+	if(writer.error)error=writer.error;
+	else if(ipcbus_call_method_writer(bus,"/system/pkgd","PrepareDelegated",
+		&writer,&reply)<0)error=errno;
+	else if(reply.status<0)error=-reply.status;
+	else{
+		id=ipcbus_view_string(ipcbus_view_get(reply.value,"builtin"),&length);
+		if(ipcbus_view_count(reply.value)!=1||!id||length!=strlen(app)||
+		   memcmp(id,app,length))error=EPROTO;
+	}
+	ipcbus_result_release(bus,&reply);
+	ipcbus_writer_fini(&writer);
+	ipcbus_destroy(bus);
+	return error;
+}
+
 int service_spawn_delegated(const char*role_name,const char*display,
 	const char*app,uint64_t*handle,pid_t*pid){
 	const delegated_role*role=delegated_role_find(role_name);
+	const struct pkgd_builtin*builtin=NULL;
 	cgroup_watch*cg=NULL;
 	delegated_process*process=NULL;
 	char display_copy[24];
@@ -1559,6 +1596,7 @@ int service_spawn_delegated(const char*role_name,const char*display,
 	display=display_copy;
 	if(role->app){
 		if(!app||!delegated_identifier(app))return EINVAL;
+		builtin=pkgd_builtin_find(app);
 		if((size_t)snprintf(group,sizeof(group),"desktop-session/%s/apps/%llu",display,
 			(unsigned long long)++delegated_next_instance)>=sizeof(group))return ENAMETOOLONG;
 	}else{
@@ -1566,6 +1604,7 @@ int service_spawn_delegated(const char*role_name,const char*display,
 		if((size_t)snprintf(group,sizeof(group),"desktop-session/%s/%s",display,
 			role->component)>=sizeof(group))return ENAMETOOLONG;
 	}
+	if(builtin&&(error=delegated_pkgd_prepare_builtin(app)))return error;
 	if(!role->app&&delegated_path_busy(group))return EBUSY;
 	if(!(process=calloc(1,sizeof(*process))))return ENOMEM;
 	process->handle=delegated_handle();
@@ -1579,7 +1618,7 @@ int service_spawn_delegated(const char*role_name,const char*display,
 		free(process);
 		return EBUSY;
 	}
-	if(role->app){
+	if(role->app&&!builtin){
 		error=delegated_pkgd_launch(app,cg,&child);
 		if(error){cgroup_close(cg);free(process);return error;}
 		cgroup_note_populated(cg);
@@ -1594,7 +1633,7 @@ int service_spawn_delegated(const char*role_name,const char*display,
 	if((child=fork())<0){error=errno;close(error_fd[0]);close(error_fd[1]);cgroup_close(cg);free(process);return error;}
 	if(!child){
 		close(error_fd[0]);
-		delegated_child_run(role,cg,display,error_fd[1]);
+		delegated_child_run(role,cg,display,builtin,error_fd[1]);
 	}
 	close(error_fd[1]);
 	outcome=exec_outcome(error_fd[0]);

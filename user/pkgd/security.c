@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"pkgd.h"
 #include<arpa/inet.h>
+#include<pkgd/builtin.h>
 #include<conf.h>
 #include<mbedtls/pk.h>
 #include<mbedtls/sha256.h>
@@ -131,6 +132,7 @@ bool pkgd_installer(int bus,uid_t uid){
 	char path[64];
 	if(!uid)return true;
 	if(uid>=PKGD_APP_UID_BASE&&uid<PKGD_APP_UID_END)return false;
+	if(uid>=PKGD_BUILTIN_UID_BASE&&uid<PKGD_BUILTIN_UID_END)return false;
 	snprintf(path,sizeof(path),"/installers/%u",(unsigned)uid);
 	return policy_bool(bus,path);
 }

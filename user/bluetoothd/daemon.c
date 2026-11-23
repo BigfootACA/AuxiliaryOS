@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include"bluetoothd.h"
+#include<pkgd/builtin.h>
 #include<aux-log.h>
 #include<conf.h>
 #include<errno.h>
@@ -13,7 +14,13 @@
 #include<unistd.h>
 
 struct adapter{char path[64],address[18];bool powered,blocked,connectable;};
-struct device_state{char adapter[64],address[18],identity[18],prompt[24];unsigned type,identity_type,handle,value;uint64_t connection;bool le,connected,paired,ready,wanted;time_t retry;};
+struct device_state{
+	char adapter[64],address[18],identity[18],prompt[24];
+	unsigned type,identity_type,handle,value;
+	uint64_t connection;
+	bool le,connected,paired,ready,wanted;
+	time_t retry;
+};
 struct manager;
 struct proxy_method{struct manager*manager;const char*name;};
 struct manager{
@@ -360,7 +367,9 @@ static int32_t proxy(int bus,ipcbus_call*call,const ipcbus_message*msg,void*data
 	}else if(!r&&!strcmp(method,"Disconnect")){
 		unsigned handle=integer(argument,"Handle");
 		int64_t serial=0;ipcbus_view_int(ipcbus_view_get(argument,"Connection"),&serial);
-		for(unsigned i=0;i<m->devices_count;i++)if(!strcmp(m->devices[i].adapter,path)&&m->devices[i].handle==handle&&m->devices[i].connection==(uint64_t)serial)m->devices[i].wanted=false;
+			for(unsigned i=0;i<m->devices_count;i++)
+				if(!strcmp(m->devices[i].adapter,path)&&m->devices[i].handle==handle&&
+				   m->devices[i].connection==(uint64_t)serial)m->devices[i].wanted=false;
 	}else if(!r&&(!strcmp(method,"SetBlocked")||!strcmp(method,"SetConnectable"))){
 		for(unsigned i=0;i<m->adapters_count;i++)if(!strcmp(m->adapters[i].path,path)){
 			struct adapter*a=&m->adapters[i];
@@ -373,7 +382,10 @@ static int32_t proxy(int bus,ipcbus_call*call,const ipcbus_message*msg,void*data
 		publish(m);
 	}else if(!r&&!strcmp(method,"UserConfirmReply")){
 		int64_t serial=0;ipcbus_view_int(ipcbus_view_get(argument,"Connection"),&serial);
-		for(unsigned i=0;i<m->devices_count;i++)if(m->devices[i].handle==integer(argument,"Handle")&&m->devices[i].connection==(uint64_t)serial&&!strcmp(m->devices[i].adapter,path))m->devices[i].prompt[0]=0;
+			for(unsigned i=0;i<m->devices_count;i++)
+				if(m->devices[i].handle==integer(argument,"Handle")&&
+				   m->devices[i].connection==(uint64_t)serial&&
+				   !strcmp(m->devices[i].adapter,path))m->devices[i].prompt[0]=0;
 		publish(m);
 	}else if(!r&&!strcmp(method,"SetPowered")){
 		bool powered=boolean(msg->value,"Powered");if(argument.at)ipcbus_view_bool(argument,&powered);
@@ -447,12 +459,24 @@ int bluetoothd_run(void){
 	m->state=ipcbus_create_property(m->bus,"/system/bluetooth","State",IPCBUS_PROP_READONLY,initial,NULL,NULL);
 	ipcbus_value_free(initial);
 	if(m->state<0||(m->events=ipcbus_create_channel(m->bus,"/system/bluetooth","Events"))<0)goto done;
-	if(ipcbus_chmod(m->state,0600)<0)goto done;
-	const char*methods[]={"SetPowered","StartDiscovery","StopDiscovery","Connect","Disconnect","Pair","UserConfirmReply","ConnectProfile","SetBlocked","SetConnectable"};
-	if(ipcbus_set_mode(m->bus,0700)<0)goto done;
+	if (ipcbus_chown(m->state, (uid_t)-1, PKGD_BLUETOOTH_GID) < 0 ||
+	    ipcbus_chmod(m->state, 0640) < 0)
+		goto done;
+	const char*methods[]={
+		"SetPowered","StartDiscovery","StopDiscovery","Connect","Disconnect",
+		"Pair","UserConfirmReply","ConnectProfile","SetBlocked","SetConnectable",
+	};
 	for(unsigned i=0;i<sizeof(methods)/sizeof(*methods);i++){
 		m->methods[i]=(struct proxy_method){m,methods[i]};
-		if(ipcbus_create_method(m->bus,"/system/bluetooth",methods[i],proxy,&m->methods[i])<0)goto done;
+		int handle = ipcbus_create_method(m->bus, "/system/bluetooth", methods[i],
+						  proxy, &m->methods[i]);
+
+		if (handle < 0)
+			goto done;
+		if (strcmp(methods[i], "ConnectProfile") &&
+		    (ipcbus_chown(handle, (uid_t)-1, PKGD_BLUETOOTH_GID) < 0 ||
+		     ipcbus_chmod(handle, 0710) < 0))
+			goto done;
 	}
 	if(ipcbus_subscribe_prefix(m->bus,"/kernel/bluetooth",event,m)<0||
 		ipcbus_watch_names(m->bus,"/kernel/bluetooth",event,m)<0||

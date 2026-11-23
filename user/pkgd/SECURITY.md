@@ -141,3 +141,18 @@ resources. Launch reads the root-managed installed archive directly and does
 not consume those slots. Trusted-store filesystem operations have no deadline.
 Clear stops the app and iterates over its data tree without the archive's
 entry-count or path-depth limits; symlinks are removed without traversal.
+
+## Built-in applications
+
+The read-only system image supplies native application records alongside each
+application. pkgd reserves those IDs against package installation and lists them
+in Enumerate. esysmgr and pkgd link the same records: the request and prepare
+reply name only an ID, never an executable, UID, or group chosen by a caller.
+esysmgr launches the recorded KIFS executable in the display's per-instance
+apps cgroup with no capabilities and no-new-privileges.
+
+Built-in UIDs 200000–200999 are separate from the persistent package allocator
+(100000–199999). Settings uses UID/GID 200000 and the Bluetooth control group
+10001 to read State and operate the adapter and pairing UI. This group grants
+no access to bond secrets, the kernel HCI bus, or ConnectProfile. Other app
+IDs must have an installed package record to launch.
