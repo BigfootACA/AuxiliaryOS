@@ -19,6 +19,8 @@ target-flags-libs-tinycc += -DUSER -fPIC -fno-lto -ffunction-sections -fdata-sec
 # Upstream runtime: libtcc1 redefines WORD_SIZE.
 target-flags-libs-tinycc-upstream-lib-libtcc1.c.o += \
 	$(call clang-only,-Wno-macro-redefined)
+target-flags-libs-tinycc-upstream-lib-builtin.c.o += \
+	$(call clang-only,-Wno-attribute-alias)
 target-flags-libs-tinycc-upstream-lib += -fno-stack-protector
 $(tinycc-src)/.stamp: $(TOPDIR)/libs/tinycc/Makefile $(TOPDIR)/libs/tinycc/adapter.c \
 	$(TOPDIR)/libs/tinycc/compat.h $(tinycc-patches) \
