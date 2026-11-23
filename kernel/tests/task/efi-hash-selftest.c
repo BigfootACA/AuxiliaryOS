@@ -4,6 +4,8 @@
 #include "../../uefi/execution/execution-private.h"
 #include "../../uefi/providers/provider-private.h"
 #include <efi/protocols/hash.h>
+#include <kernel/task/exec.h>
+#include <kernel/task/task.h>
 #include <kernel/tests/selftest.h>
 
 enum efi_hash_method {
@@ -11,6 +13,23 @@ enum efi_hash_method {
 	EFI_HASH_DESTROY_CHILD,
 	EFI_HASH_GET_SIZE,
 	EFI_HASH_HASH,
+};
+
+static unsigned int memory_access_calls;
+
+static int deny_memory_access(exec_binding *binding, task *owner,
+	mm_struct *mm, const exec_memory_access *access)
+{
+	(void)binding;
+	(void)owner;
+	(void)mm;
+	(void)access;
+	memory_access_calls++;
+	return EIO;
+}
+
+static const exec_binding_ops deny_memory_access_ops = {
+	.memory_access = deny_memory_access,
 };
 
 static int efi_hash_selftest(void)
@@ -36,6 +55,20 @@ static int efi_hash_selftest(void)
 		efi_protocol_lookup(domain, child, &gEfiHashProtocolGuid, &interface) != EFI_SUCCESS ||
 		!interface)
 		goto out;
+	exec_binding deny_memory_access_binding = {
+		.ops = &deny_memory_access_ops,
+	};
+	exec_binding *saved_binding = task_current()->exec_binding;
+	task_current()->exec_binding = &deny_memory_access_binding;
+	memory_access_calls = 0;
+	efi_status boundary_status = efi_provider_invoke(domain, EFI_PROVIDER_HASH,
+		EFI_HASH_GET_SIZE, (uint64_t[]){ interface,
+			UINTN_MAX - sizeof(efi_guid) / 2, page + 128 });
+	task_current()->exec_binding = saved_binding;
+	if (boundary_status != EFI_INVALID_PARAMETER || memory_access_calls) {
+		log_error("FAIL: Hash copies a GUID before validating its full range");
+		goto out;
+	}
 	if (mm_copy_to_user(domain->mm, page + 64, &algorithm, sizeof(algorithm)) ||
 		mm_copy_to_user(domain->mm, page + 128, &digest_size, sizeof(digest_size)) ||
 		efi_provider_invoke(domain, EFI_PROVIDER_HASH, EFI_HASH_GET_SIZE,
