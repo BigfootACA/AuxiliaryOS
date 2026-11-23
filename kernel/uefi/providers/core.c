@@ -6,6 +6,7 @@ bool efi_provider_test_fail_stubs;
 #include"call-private.h"
 #include"discovery.h"
 #include"../execution/execution-private.h"
+#include"../domain/memory-arena.h"
 
 typedef enum efi_provider_prepare_state{
 	EFI_PROVIDER_UNPREPARED,
@@ -234,8 +235,88 @@ void efi_provider_call_drop(efi_domain*domain,efi_provider_instance*instance,boo
 	efi_domain_unref(domain);
 }
 
+static void provider_call_unlocked_drop(efi_domain*domain,efi_provider_instance*instance,bool background){
+	mutex_lock_uninterruptible(&domain->provider_lock);
+	bool refresh=instance->dirty;
+	instance->calls--;
+	mutex_lock_uninterruptible(&domain->lock);
+	if(background)domain->provider_background_calls--;
+	else domain->provider_calls--;
+	mutex_unlock(&domain->lock);
+	mutex_unlock(&domain->provider_lock);
+	if(refresh)efi_provider_discovery_schedule(domain);
+	if(!background)finish_dying(domain);
+	efi_domain_unref(domain);
+}
+
 void efi_provider_call_put(efi_domain*domain,efi_provider_instance*instance){
 	efi_provider_call_drop(domain,instance,efi_provider_discovery_current(domain));
+}
+
+static bool provider_stub_decode(efi_domain*domain,uintn_t function,efi_provider_type*type,unsigned*method){
+	uintn_t page=round_down(function,PAGE_SIZE),offset=function-page;
+	if(!efi_guest_address_valid(domain->mm,function)||function%EFI_PROVIDER_STUB_SIZE||
+		offset>PAGE_SIZE-5*sizeof(uint32_t))return false;
+	efi_arena_view view;
+	bool owned=false;
+	mutex_lock_uninterruptible(&domain->lock);
+	if(efi_arena_find_locked(domain,page,&view)){
+		efi_page_record*record=efi_arena_record(&view,(page-mm_pinned_phys(view.memory))/PAGE_SIZE);
+		owned=record&&record->source==EFI_ALLOCATION_OWNED&&record->type==efi_bs_code&&
+			(record->prot&VM_EXEC);
+	}
+	mutex_unlock(&domain->lock);
+	if(!owned)return false;
+	uint32_t code[5];
+	if(mm_copy_from_user(domain->mm,code,function,sizeof(code)))return false;
+	const uint32_t instruction_mask=0xFFE0001FU;
+	if((code[0]&instruction_mask)!=0xD2800008U||
+		(code[1]&instruction_mask)!=0xD2800009U||
+		(code[2]&instruction_mask)!=0xD280000AU||
+		code[3]!=efi_service_trap_instruction(domain)||code[4]!=0xD65F03C0U)return false;
+	uintn_t value_type=(code[1]>>5)&0xFFFFU;
+	uintn_t value_method=(code[2]>>5)&0xFFFFU;
+	if(value_type>=EFI_PROVIDER_COUNT||value_method>UINT_MAX)return false;
+	*type=(efi_provider_type)value_type;
+	*method=(unsigned)value_method;
+	return true;
+}
+
+efi_provider_instance*efi_provider_stub_call_get(
+	efi_domain*domain,uintn_t function,efi_provider_type*type,unsigned*method,bool*background_out
+){
+	if(!domain||!type||!method||!background_out)return NULL;
+	efi_provider_type decoded_type;
+	unsigned decoded_method;
+	if(!provider_stub_decode(domain,function,&decoded_type,&decoded_method))return NULL;
+	bool background=efi_provider_discovery_current(domain);
+	mutex_lock_uninterruptible(&domain->provider_lock);
+	efi_provider_instance*instance=find_provider(domain,decoded_type);
+	bool supported=instance&&instance->ready&&instance->ops->argument_count;
+	if(supported){
+		unsigned count=instance->ops->argument_count(decoded_method);
+		supported=count==EFI_PROVIDER_NO_ARGUMENTS||
+			(count&&count<=EFI_PROVIDER_ARGUMENTS_MAX);
+		supported=supported&&(instance->ops->begin||instance->ops->invoke);
+	}
+	mutex_lock_uninterruptible(&domain->lock);
+	if(instance&&supported&&(!instance->handoff_reserved||instance->ops->handoff_calls)&&efi_event_live(domain)){
+		if(background)domain->provider_background_calls++;
+		else domain->provider_calls++;
+		instance->calls++;
+		efi_domain_ref(domain);
+	}else instance=NULL;
+	mutex_unlock(&domain->lock);
+	mutex_unlock(&domain->provider_lock);
+	if(!instance)return NULL;
+	*type=decoded_type;
+	*method=decoded_method;
+	*background_out=background;
+	return instance;
+}
+
+void efi_provider_stub_call_put(efi_domain*domain,efi_provider_instance*instance,bool background){
+	if(instance)provider_call_unlocked_drop(domain,instance,background);
 }
 
 int efi_providers_foreground(efi_domain*domain){

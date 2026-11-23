@@ -76,6 +76,23 @@ static void ownership_test(file*mount){
 		check(false,"initialize both Runtime protocol providers");
 		goto done;
 	}
+	efi_file_state*files=efi_provider_state(a,EFI_PROVIDER_FILESYSTEM);
+	efi_provider_type provider_type=EFI_PROVIDER_COUNT;
+	unsigned provider_method=UINT_MAX;
+	bool stub_background=false;
+	efi_provider_instance*stub=files?efi_provider_stub_call_get(
+		a,efi_file_stub(files,EFI_FILE_OPEN_VOLUME),&provider_type,&provider_method,&stub_background
+	):NULL;
+	check(stub&&provider_type==EFI_PROVIDER_FILESYSTEM&&provider_method==EFI_FILE_OPEN_VOLUME,
+		"a Runtime accepts its registered filesystem service stub");
+	check(stub&&stub->calls&&efi_domain_destroy(a)==EBUSY,
+		"an active provider stub lease prevents Runtime destruction");
+	if(stub)efi_provider_stub_call_put(a,stub,stub_background);
+	stub=files?efi_provider_stub_call_get(
+		b,efi_file_stub(files,EFI_FILE_OPEN_VOLUME),&provider_type,&provider_method,&stub_background
+	):NULL;
+	check(!stub,"a Runtime rejects another Runtime's filesystem service stub");
+	if(stub)efi_provider_stub_call_put(b,stub,stub_background);
 	check(
 		efi_domain_allocate_owned(a,efi_bs_data,1,VM_READ|VM_WRITE,&page_a)==EFI_SUCCESS&&
 		efi_domain_allocate_owned(b,efi_bs_data,1,VM_READ|VM_WRITE,&page_b)==EFI_SUCCESS,

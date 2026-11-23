@@ -2,6 +2,7 @@
 
 #include"execution-private.h"
 #include<platform.h>
+#include"../providers/call-private.h"
 
 efi_status efi_guest_upcall_begin_arguments(
 	efi_execution*image,task*owner,cpu_context*context,efi_image_record*record,
@@ -14,22 +15,34 @@ efi_status efi_guest_upcall_begin_arguments(
 	if(image->call_depth>=EFI_IMAGE_CALL_DEPTH)return EFI_OUT_OF_RESOURCES;
 	if(!efi_guest_address_valid(image->domain->mm,function))return EFI_INVALID_PARAMETER;
 	efi_image_record*code_owner=efi_image_code_owner_get(image->domain,function);
-	if(!code_owner)return EFI_INVALID_PARAMETER;
+	efi_provider_instance*code_provider=NULL;
+	bool code_provider_background=false;
+	efi_provider_type provider_type;
+	unsigned provider_method;
+	if(!code_owner){
+		code_provider=efi_provider_stub_call_get(
+			image->domain,function,&provider_type,&provider_method,&code_provider_background
+		);
+		if(!code_provider)return EFI_INVALID_PARAMETER;
+	}
 	if(!efi_image_callback_pin(record)){
 		efi_image_unref(code_owner);
+		efi_provider_stub_call_put(image->domain,code_provider,code_provider_background);
 		return EFI_ACCESS_DENIED;
 	}
-	efi_image_record*code_pin=code_owner!=record?efi_image_callback_pin(code_owner):NULL;
-	bool code_unavailable=code_owner!=record&&!code_pin;
+	efi_image_record*code_pin=code_owner&&code_owner!=record?efi_image_callback_pin(code_owner):NULL;
+	bool code_unavailable=code_owner&&code_owner!=record&&!code_pin;
 	efi_image_unref(code_owner);
 	if(code_unavailable){
 		efi_image_call_put(record);
+		efi_provider_stub_call_put(image->domain,code_provider,code_provider_background);
 		return EFI_ACCESS_DENIED;
 	}
 	uintn_t stack=0;
 	efi_status status=efi_domain_allocate_owned(image->domain,efi_bs_data,EFI_IMAGE_STACK_PAGES,VM_READ|VM_WRITE,&stack);
 	if(status!=EFI_SUCCESS){
 		efi_image_call_put(code_pin);
+		efi_provider_stub_call_put(image->domain,code_provider,code_provider_background);
 		efi_image_call_put(record);
 		return status;
 	}
@@ -38,6 +51,8 @@ efi_status efi_guest_upcall_begin_arguments(
 	call->type=EFI_IMAGE_CALL_GUEST;
 	call->target=record;
 	call->code_target=code_pin;
+	call->code_provider=code_provider;
+	call->code_provider_background=code_provider_background;
 	call->callback_depth=image->callback_depth;
 	call->stack=stack;
 	call->ops=ops;

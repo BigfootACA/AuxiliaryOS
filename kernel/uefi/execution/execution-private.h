@@ -105,6 +105,8 @@ typedef struct efi_image_call{
 	efi_guest_frame guest;
 	efi_image_record*target;
 	efi_image_record*code_target;
+	struct efi_provider_instance*code_provider;
+	bool code_provider_background;
 	efi_image_call_type type;
 	unsigned callback_depth;
 	uintn_t exit_size;
