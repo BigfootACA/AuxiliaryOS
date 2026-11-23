@@ -58,6 +58,20 @@ static uint32_t get_be32(const uint8_t*buffer){
 		((uint32_t)buffer[2]<<8)|buffer[3];
 }
 
+static bool tpm_command_changes_pcr(const uint8_t *command, size_t size)
+{
+	if (size < 10)
+		return false;
+	switch (get_be32(command + 6)) {
+	case 0x0000013d: /* TPM2_PCR_Reset */
+	case 0x00000182: /* TPM2_PCR_Extend */
+	case 0x00000183: /* TPM2_PCR_Event */
+		return true;
+	default:
+		return false;
+	}
+}
+
 static int get_tpm_capability(file*tpm,uint32_t capability,uint32_t property,
 	uint8_t*response,size_t*length){
 	uint8_t command[]={0x80,0x01,0,0,0,22,0,0,0x01,0x7a,
@@ -161,6 +175,10 @@ static efi_status submit(efi_domain*domain,file*tpm,const uint64_t*args){
 	if(!input||!output){status=EFI_OUT_OF_RESOURCES;goto out;}
 	status=copy_guest(domain,args[2],input,args[1],VM_READ);
 	if(status!=EFI_SUCCESS)goto out;
+	if (tpm_command_changes_pcr(input, args[1])) {
+		status = EFI_ACCESS_DENIED;
+		goto out;
+	}
 	if(file_write(tpm,input,args[1],&written)||written!=args[1]){
 		status=EFI_DEVICE_ERROR;
 		goto out;
@@ -247,45 +265,13 @@ fail:
 static int refresh(efi_domain*domain,void*data,efi_provider_refresh_kind kind){
 	(void)kind;
 	tcg2_state*state=data;
-	if(!efi_provider_discovery_current(domain)){
-		efi_provider_discovery_schedule(domain);
-		return 0;
-	}
-	file*tpm=NULL;
-	int result=file_open(NULL,&tpm,"/dev/tpm0",FILE_READ|FILE_WRITE);
-	if(result&&result!=ENOENT&&result!=ENODEV&&result!=ENXIO)return result;
-	uint64_t identity=result?0:tpm_tis_file_identity(tpm);
-	if(tpm)(void)file_close(tpm);
-	if(state->published&&state->identity==identity)return 0;
 	if(state->published){
 		efi_protocol_remove_handle(domain,state->backing);
 		state->published=false;
-		state->identity=0;
-		state->backing=0;
 	}
-	if(!identity)return 0;
-	if(state->view_count==ARRAY_SIZE(state->views))return ENOSPC;
-	uintn_t backing=0;
-	efi_status status=efi_domain_allocate_owned(domain,efi_bs_data,1,VM_READ|VM_WRITE,&backing);
-	if(status!=EFI_SUCCESS)return status==EFI_OUT_OF_RESOURCES?ENOMEM:EIO;
-	efi_tcg2_protocol protocol={0};
-	for(unsigned method=0;method<TCG2_METHOD_COUNT;method++)
-		((uintn_t*)&protocol)[method]=state->stubs+method*EFI_PROVIDER_STUB_SIZE;
-	if(mm_copy_to_user(domain->mm,backing,&protocol,sizeof(protocol))){
-		(void)efi_domain_free_owned(domain,backing,1);
-		return EIO;
-	}
-	efi_protocol_binding binding={gEfiTcg2ProtocolGuid,backing};
-	uintn_t handle=backing;
-	status=efi_protocol_install_many(domain,&handle,&binding,1,false,false,NULL,NULL);
-	if(status!=EFI_SUCCESS){
-		(void)efi_domain_free_owned(domain,backing,1);
-		return status==EFI_OUT_OF_RESOURCES?ENOMEM:EIO;
-	}
-	state->backing=backing;
-	state->views[state->view_count++]=backing;
-	state->identity=identity;
-	state->published=true;
+	state->identity = 0;
+	state->backing = 0;
+	/* Event history and Final Events are not implemented yet. */
 	return 0;
 }
 
