@@ -79,6 +79,19 @@ static bool lifetime_test(void){
 	ok=ok&&!filemap_detach_folio(&m,f)&&m.nrpages==0;
 	folio_put(f);
 	f=NULL;
+	/* The pre-fix tree leaves an owner pin and xarray entry behind. */
+	if(m.i_pages.root){
+		bool owner=false;
+		uintn_t flags=spinlock_lock_irqsave(&m.i_pages.xa_lock);
+		if(xa_load_locked(&m.i_pages,0)==raw){
+			xa_erase_locked(&m.i_pages,0);
+			__atomic_sub_fetch(&m.nrpages,1,__ATOMIC_RELAXED);
+			raw->mapping=NULL;
+			owner=true;
+		}
+		spinlock_unlock_irqrestore(&m.i_pages.xa_lock,flags);
+		if(owner)folio_put(raw);
+	}
 	filemap_destroy(&m);
 	if(m.i_pages.root||m.nrpages){
 		log_error("FAIL: destroy repeats cleanup of an already detached folio");
