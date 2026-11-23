@@ -56,11 +56,12 @@ static bool remove_mapping(struct lruvec*lru,folio*f){
 	bool removed=false;
 	spinlock_lock(&m->i_pages.xa_lock);
 	/* The index and the scanner own the only pins. Check state after pins. */
-	if(page_ref_read(f)==2&&
-		!(__atomic_load_n(&f->folio_flags,__ATOMIC_ACQUIRE)&((1UL<<FOLIO_DIRTY)|(1UL<<FOLIO_WRITEBACK)))){
-		filemap_remove_folio_locked(m,f);
-		lru_del(lru,f);
-		removed=true;
+	if(page_ref_read(f)==2&&page_user_mapping_count(f)==0&&
+		filemap_folio_reclaimable(f)){
+		if(filemap_remove_folio_locked(m,f)){
+			lru_del(lru,f);
+			removed=true;
+		}
 	}
 	spinlock_unlock(&m->i_pages.xa_lock);
 	return removed;
