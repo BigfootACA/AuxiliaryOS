@@ -594,6 +594,8 @@ void usb_test_gate_release(int result){
 	spinlock_lock(&usb_test_gate.lock);
 	if(usb_test_gate.claimed&&!usb_test_gate.done&&usb_test_gate.result==EINPROGRESS)
 		usb_test_gate.result=result;
+	if(usb_test_gate.claimed&&!usb_test_gate.done)
+		usb_test_gate.done=true;
 	urb=usb_test_gate.urb;
 	if(urb)usb_test_gate.urb_refs++;
 	spinlock_unlock(&usb_test_gate.lock);
