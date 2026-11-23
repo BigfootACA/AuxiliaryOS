@@ -529,6 +529,8 @@ int pty_slave_write_user(file *fo, mm_struct *mm, uintn_t buffer, size_t length,
 	*writes = 0;
 	if (!length)
 		return 0;
+	if (buffer > UINTN_MAX - length)
+		RET(EFAULT);
 	if (has_bit(fo->flags, FILE_NONBLOCK)) {
 		r = mutex_trylock(&p->output_write_lock);
 		if (r)
@@ -541,6 +543,10 @@ int pty_slave_write_user(file *fo, mm_struct *mm, uintn_t buffer, size_t length,
 	while (done < length) {
 		size_t want = MIN(length - done, sizeof(chunk)), put = 0;
 
+		if (buffer > UINTN_MAX - done) {
+			r = EFAULT;
+			break;
+		}
 		if (mm_copy_from_user(mm, chunk, buffer + done, want) != 0) {
 			r = EFAULT;
 			break;

@@ -20,6 +20,8 @@
 #define PTY_MASTER_MINOR 2
 #define PTY_SLAVE_MAJOR 136
 
+#define PTY_HAS_WRITE_USER 1
+
 typedef struct pty_input_event{
 	uint8_t value;
 	bool eof;

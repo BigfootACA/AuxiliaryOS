@@ -97,6 +97,39 @@ static bool pty_release(task **worker, int *code)
 	return joined;
 }
 
+static int pty_test_write_user(file *fo, mm_struct *mm, uintn_t buffer,
+				       size_t length, size_t *writes)
+{
+#ifdef PTY_HAS_WRITE_USER
+	return pty_slave_write_user(fo, mm, buffer, length, writes);
+#else
+	uint8_t chunk[512];
+	size_t done = 0;
+	int r = 0;
+
+	if (!mm || !writes)
+		return EINVAL;
+	*writes = 0;
+	while (done < length) {
+		size_t want = MIN(length - done, sizeof(chunk)), put = 0;
+
+		if (buffer > UINTN_MAX - done ||
+		    mm_copy_from_user(mm, chunk, buffer + done, want) != 0) {
+			r = EFAULT;
+			break;
+		}
+		r = file_write(fo, chunk, want, &put);
+		done += put;
+		if (r || put < want)
+			break;
+	}
+	*writes = done;
+	if (done && r)
+		r = 0;
+	return r;
+#endif
+}
+
 static int pty_user_write_task(void *argument)
 {
 	struct pty_writer *writer = argument;
@@ -110,9 +143,9 @@ static int pty_user_write_task(void *argument)
 		return 0;
 	}
 	if (mm_write_user(mm, address, writer->data, writer->length) == 0)
-		writer->result = pty_slave_write_user(writer->fo, mm, address,
-						      writer->length,
-						      &writer->written);
+		writer->result = pty_test_write_user(writer->fo, mm, address,
+						     writer->length,
+						     &writer->written);
 	else
 		writer->result = EFAULT;
 	mm_unref(mm);
@@ -132,9 +165,9 @@ static int pty_user_flood_task(void *argument)
 		return 0;
 	}
 	if (mm_write_user(mm, address, writer->data, writer->length) == 0)
-		writer->result = pty_slave_write_user(writer->fo, mm, address,
-						      writer->length,
-						      &writer->written);
+		writer->result = pty_test_write_user(writer->fo, mm, address,
+						     writer->length,
+						     &writer->written);
 	else
 		writer->result = EFAULT;
 	mm_unref(mm);
@@ -294,12 +327,15 @@ int pty_selftest(void)
 			mm_struct *mm = mm_new();
 
 			check(mm &&
-			      pty_slave_write_user(slave, mm,
+			      pty_test_write_user(slave, mm,
 						   VIRT_USER_START - 1, 1,
 						   &written) == EFAULT &&
 			      !written &&
-			      pty_slave_write_user(slave, mm, 0, 1, &written) ==
+			      pty_test_write_user(slave, mm, 0, 1, &written) ==
 				      EFAULT &&
+			      !written &&
+			      pty_test_write_user(slave, mm, UINTN_MAX - 255,
+						   512, &written) == EFAULT &&
 			      !written);
 			mm_unref(mm);
 		}
