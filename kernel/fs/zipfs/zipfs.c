@@ -418,6 +418,14 @@ static int zipfs_source_name(char*out,size_t capacity,const char*description,siz
 	return 0;
 }
 
+static void zipfs_attach_root(file *root, zipfs_state *state)
+{
+	root->userdata = state->root;
+	root->type = FILE_FOLDER;
+	root->mode = state->root->mode;
+	root->ino = state->root->ino;
+}
+
 static int zipfs_mount_url_mode_impl(filesystem*fs,file*root,file*resolved,const char*description,size_t length,bool strict){
 	zipfs_state*state;
 	zipfs_source*source_data;
@@ -428,11 +436,9 @@ static int zipfs_mount_url_mode_impl(filesystem*fs,file*root,file*resolved,const
 	size_t size;
 	int r;
 	if(unlikely(!fs||!root||!description||!length))RET(EINVAL);
-	/* Cross-mount lookups supply a fresh root file object. */
-	if(fs->userdata&&fs->source){
-		state=fs->userdata;
-		root->userdata=state->root;root->type=FILE_FOLDER;
-		root->mode=state->root->mode;root->ino=state->root->ino;
+	if (fs->userdata && fs->source) {
+		/* A later lookup crosses the mount with a fresh directory handle. */
+		zipfs_attach_root(root, fs->userdata);
 		return 0;
 	}
 	if(unlikely(length>=FILE_PATH_MAX))RET(ENAMETOOLONG);
@@ -492,8 +498,7 @@ static int zipfs_mount_url_mode_impl(filesystem*fs,file*root,file*resolved,const
 		goto fail;
 	}
 	if((r=zipfs_source_name(fs->source_name,sizeof(fs->source_name),description,length))!=0)goto fail;
-	root->userdata=state->root,root->type=FILE_FOLDER;
-	root->mode=state->root->mode,root->ino=state->root->ino;
+	zipfs_attach_root(root, state);
 	fs->mount_flags=MS_RDONLY|MS_NODEV|MS_NOSUID;
 	fs->fixed_flags=MS_RDONLY;
 	strlcpy(fs->name,backing->name,sizeof(fs->name));
