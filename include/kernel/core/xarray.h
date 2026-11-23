@@ -15,6 +15,10 @@ struct xa_node;
 struct xarray{
 	spinlock xa_lock;
 	struct xa_node*root;
+#ifdef CONFIG_FULL_SELFTEST
+	unsigned*test_mark_writes;
+	bool test_fail_node;
+#endif
 };
 
 enum xa_mark{XA_MARK_0,XA_MARK_1,XA_MARK_2,XA_PRESENT};

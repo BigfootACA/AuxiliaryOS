@@ -69,7 +69,11 @@ static int store(struct xarray*xa,uint64_t index,void*entry,void**old,bool exclu
 			}
 		}else if(count<(n?2U:1U)){
 			spinlock_unlock_irqrestore(&xa->xa_lock,flags);
-			struct xa_node*new=mm_slab_alloc_flags(sizeof(*new),0);
+			struct xa_node*new=NULL;
+#ifdef CONFIG_FULL_SELFTEST
+			if(!xa->test_fail_node)
+#endif
+				new=mm_slab_alloc_flags(sizeof(*new),0);
 			if(!new){
 				error=ENOMEM;
 				break;
@@ -120,7 +124,17 @@ int xa_insert(struct xarray*xa,uint64_t index,void*entry){
 	return store(xa,index,entry,NULL,true);
 }
 
-static void*change(struct xa_node*n,uint64_t index,enum xa_mark mark,bool set){
+static void write_mark(struct xarray*xa,struct xa_node*n,unsigned m,uint64_t bit,bool set){
+#ifdef CONFIG_FULL_SELFTEST
+	if(xa->test_mark_writes)*xa->test_mark_writes|=1U<<m;
+#else
+	(void)xa;
+#endif
+	if(set)n->marks[m]|=bit;
+	else n->marks[m]&=~bit;
+}
+
+static void*change(struct xarray*xa,struct xa_node*n,uint64_t index,enum xa_mark mark,bool set){
 	if(!n||base(index,n->shift)!=n->base)return NULL;
 	unsigned i=slot(n,index);
 	uint64_t bit=UINT64_C(1)<<i;
@@ -128,19 +142,20 @@ static void*change(struct xa_node*n,uint64_t index,enum xa_mark mark,bool set){
 	if(!entry)return NULL;
 	if(n->shift){
 		struct xa_node*child=entry;
-		entry=change(child,index,mark,set);
+		entry=change(xa,child,index,mark,set);
 		if(!entry)return NULL;
-		for(unsigned m=0;m<XA_PRESENT;m++){
-			if(child->marks[m])n->marks[m]|=bit;
-			else n->marks[m]&=~bit;
+		if(mark!=XA_PRESENT){
+			write_mark(xa,n,mark,bit,child->marks[mark]!=0);
+			return entry;
 		}
+		for(unsigned m=0;m<XA_PRESENT;m++)
+			write_mark(xa,n,m,bit,child->marks[m]!=0);
 		if(child->present)return entry;
 		rcu_assign_pointer(n->slots[i],NULL);
 		call_rcu(&child->rcu,free_node);
 	}else{
 		if(mark!=XA_PRESENT){
-			if(set)n->marks[mark]|=bit;
-			else n->marks[mark]&=~bit;
+			write_mark(xa,n,mark,bit,set);
 			return entry;
 		}
 		rcu_assign_pointer(n->slots[i],NULL);
@@ -153,7 +168,7 @@ static void*change(struct xa_node*n,uint64_t index,enum xa_mark mark,bool set){
 void*xa_erase(struct xarray*xa,uint64_t index){
 	uintn_t flags=spinlock_lock_irqsave(&xa->xa_lock);
 	struct xa_node*n=xa->root;
-	void*entry=change(n,index,XA_PRESENT,false);
+	void*entry=change(xa,n,index,XA_PRESENT,false);
 	if(n&&!n->present){
 		rcu_assign_pointer(xa->root,NULL);
 		call_rcu(&n->rcu,free_node);
@@ -165,7 +180,7 @@ void*xa_erase(struct xarray*xa,uint64_t index){
 static void mark_entry(struct xarray*xa,uint64_t index,enum xa_mark mark,bool set){
 	if((unsigned)mark>=XA_PRESENT)return;
 	uintn_t flags=spinlock_lock_irqsave(&xa->xa_lock);
-	change(xa->root,index,mark,set);
+	change(xa,xa->root,index,mark,set);
 	spinlock_unlock_irqrestore(&xa->xa_lock,flags);
 }
 

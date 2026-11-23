@@ -60,6 +60,29 @@ static int xarray_test(void){
 	cursor=64;
 	expect(&t,!xa_find(&t.xa,&cursor,UINT64_MAX,XA_MARK_0)&&
 		xa_get_mark(&t.xa,UINT64_MAX,XA_MARK_1),"clearing a mark preserves unrelated tags");
+	xa_set_mark(&t.xa,FAR_INDEX+1,XA_MARK_0);
+	xa_set_mark(&t.xa,FAR_INDEX+1,XA_MARK_1);
+	uint64_t near=FAR_INDEX+65,far=FAR_INDEX+(UINT64_C(1)<<24);
+	expect(&t,!xa_insert(&t.xa,near,xa_mk_value(4))&&!xa_insert(&t.xa,far,xa_mk_value(5)),
+		"split the marked leaf into a deep sparse subtree");
+	xa_set_mark(&t.xa,near,XA_MARK_0);
+#ifdef CONFIG_FULL_SELFTEST
+	unsigned writes=0;
+	t.xa.test_mark_writes=&writes;
+#endif
+	xa_clear_mark(&t.xa,FAR_INDEX+1,XA_MARK_0);
+#ifdef CONFIG_FULL_SELFTEST
+	t.xa.test_mark_writes=NULL;
+	expect(&t,writes==(1U<<XA_MARK_0),"clear propagates only the requested mark");
+#endif
+	cursor=FAR_INDEX;
+	expect(&t,xa_find(&t.xa,&cursor,far,XA_MARK_1)==xa_mk_value(3)&&cursor==FAR_INDEX+1,
+		"clearing one tag preserves the other tag on the same sparse index");
+	cursor=FAR_INDEX;
+	expect(&t,xa_find(&t.xa,&cursor,far,XA_MARK_0)==xa_mk_value(4)&&cursor==near&&
+		xa_load(&t.xa,FAR_INDEX+1)==xa_mk_value(3),"marked search skips only the cleared entry");
+	xa_erase(&t.xa,near);
+	xa_erase(&t.xa,far);
 	/* Remove the neighbouring leaf so each stress erase retires an RCU node. */
 	xa_erase(&t.xa,FAR_INDEX+1);
 	completion_init(&t.entered,"xarray-reader");
