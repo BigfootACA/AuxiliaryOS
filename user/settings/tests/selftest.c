@@ -2265,7 +2265,7 @@ static void test_window(void){
 	check(press_prefix(window,"Home network")&&
 		window_fake_accessibility_find(&window_mock,"8 to 63 characters or 64 hex digits",
 			WINDOW_ACCESSIBILITY_ROLE_TEXT_FIELD)&&
-		window_fake_accessibility_find(&window_mock,"Connect",WINDOW_ACCESSIBILITY_ROLE_BUTTON),
+		window_fake_accessibility_find(&window_mock,"Join",WINDOW_ACCESSIBILITY_ROLE_BUTTON),
 		"a secured network opens the passphrase page");
 	{
 		lv_obj_t*password=find_password_textarea(aux_lv_window_screen(window));

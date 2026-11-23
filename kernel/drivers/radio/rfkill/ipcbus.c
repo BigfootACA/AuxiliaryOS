@@ -177,7 +177,7 @@ static int rfk_root_prepare(void){
 	int r=0;
 	mutex_lock_uninterruptible(&rfk_lock);
 	if(!rfk_root_ready){
-		if(!(r=ipcbus_collection_init(&rfk_root,RFKILL_BUS_PATH)))
+		if(!(r=ipcbus_collection_init_system(&rfk_root,RFKILL_BUS_PATH)))
 			rfk_root_ready=true;
 	}
 	mutex_unlock(&rfk_lock);
@@ -260,21 +260,21 @@ void rfkill_ipcbus_register(rfkill*rfk){
 	if(snprintf(object->path,sizeof(object->path),"%s/radio%u",base,index)>=
 	   (int)sizeof(object->path)){r=ENAMETOOLONG;goto fail;}
 	if(!r)r=ipcbus_kproperty_create_lazy(object->path,"Info",
-		IPCBUS_PROP_READONLY,0444,NULL,rfk_info_read,object,
+		IPCBUS_PROP_READONLY,IPCBUS_SYSTEM_ONLY|0444,NULL,rfk_info_read,object,
 		&object->info);
 	if(!r)r=ipcbus_kproperty_create_lazy(object->path,"Index",
-		IPCBUS_PROP_READONLY,0444,NULL,rfk_index_read,object,
+		IPCBUS_PROP_READONLY,IPCBUS_SYSTEM_ONLY|0444,NULL,rfk_index_read,object,
 		&object->index);
 	if(!r)r=ipcbus_kproperty_create_lazy(object->path,"SoftBlocked",
-		IPCBUS_PROP_REVIEW,0644,rfk_soft_review,rfk_soft_read,object,
+		IPCBUS_PROP_REVIEW,IPCBUS_SYSTEM_ONLY|0644,rfk_soft_review,rfk_soft_read,object,
 		&object->soft);
 	if(!r)r=ipcbus_kproperty_create_lazy(object->path,"HardBlocked",
-		IPCBUS_PROP_READONLY,0444,NULL,rfk_hard_read,object,
+		IPCBUS_PROP_READONLY,IPCBUS_SYSTEM_ONLY|0444,NULL,rfk_hard_read,object,
 		&object->hard);
 	if(!r)r=ipcbus_kproperty_create_lazy(object->path,"Blocked",
-		IPCBUS_PROP_READONLY,0444,NULL,rfk_blocked_read,object,
+		IPCBUS_PROP_READONLY,IPCBUS_SYSTEM_ONLY|0444,NULL,rfk_blocked_read,object,
 		&object->blocked);
-	if(!r)r=ipcbus_kchannel_create_mode(object->path,"Changed",0444,
+	if(!r)r=ipcbus_kchannel_create_mode(object->path,"Changed",IPCBUS_SYSTEM_ONLY|0444,
 		&object->changed);
 	if(r)goto fail;
 	if((r=ipcbus_collection_add(&rfk_root,object->path,index)))goto fail;

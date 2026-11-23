@@ -69,7 +69,7 @@ int wiphy_register(struct wiphy*p){
 	mutex_lock_uninterruptible(&cfg80211_mutex);
 	if(p->registered){r=EALREADY;goto out;}
 	if(!phys){
-		r=ipcbus_kmethod_create_group("/kernel/wireless","Phys",0,0,0555,cfg80211_phys,NULL,&phys);
+		r=ipcbus_kmethod_create_group("/kernel/wireless","Phys",0,0,IPCBUS_SYSTEM_ONLY|0555,cfg80211_phys,NULL,&phys);
 		if(r)goto out;
 	}
 	if(!phy_events&&(r=ipcbus_kchannel_create("/kernel/wireless","Events",&phy_events)))goto out;
