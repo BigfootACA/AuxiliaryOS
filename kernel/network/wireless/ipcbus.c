@@ -397,6 +397,11 @@ static int wireless_rfkill_read(ipcbus_writer*w,const ipcbus_kread*read,
 	return ipcbus_write_string(w,path);
 }
 
+static int rfkill_property(const char*path,struct wiphy*p,ipcbus_kproperty**out){
+	return ipcbus_kproperty_create_lazy(path,"Rfkill",IPCBUS_PROP_READONLY,
+		IPCBUS_SYSTEM_ONLY|0444,NULL,wireless_rfkill_read,p,out);
+}
+
 int cfg80211_bus_register(struct wiphy*p){
 	static const struct{const char*name;ipcbus_kmethod_fn fn;uint32_t flags;}methods[]={
 		{"Claim",bus_claim,0},{"Release",bus_release,0},{"Scan",bus_scan,0},
@@ -445,8 +450,7 @@ int cfg80211_bus_register(struct wiphy*p){
 	   &p->instance_prop)))goto out;
 	if((r=cfg80211_link_property(path,"NetworkInterface",
 	   wireless_interface_read,p,&p->interface_prop)))goto out;
-	if((r=cfg80211_link_property(path,"Rfkill",wireless_rfkill_read,p,
-	   &p->rfkill_prop)))goto out;
+	if((r=rfkill_property(path,p,&p->rfkill_prop)))goto out;
 	cfg80211_state_value(d,&w);
 	if((r=cfg80211_property(d->path,"State",&w,&d->state_prop)))goto out;
 	if((r=cfg80211_link_property(d->path,"Device",wireless_device_read,p,
@@ -455,8 +459,7 @@ int cfg80211_bus_register(struct wiphy*p){
 	   &d->instance_prop)))goto out;
 	if((r=cfg80211_link_property(d->path,"NetworkInterface",
 	   wireless_interface_read,p,&d->interface_prop)))goto out;
-	if((r=cfg80211_link_property(d->path,"Rfkill",wireless_rfkill_read,p,
-	   &d->rfkill_prop)))goto out;
+	if((r=rfkill_property(d->path,p,&d->rfkill_prop)))goto out;
 	if((r=ipcbus_kchannel_create_mode(d->path,"Events",IPCBUS_SYSTEM_ONLY|0444,&d->events)))goto out;
 	for(size_t i=0;i<sizeof(methods)/sizeof(methods[0]);i++){
 		r=ipcbus_kmethod_create_group(d->path,methods[i].name,methods[i].flags,IPCBUS_GROUP_NETADMIN,

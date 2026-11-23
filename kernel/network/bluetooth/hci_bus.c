@@ -137,7 +137,8 @@ int hci_bus_register(struct hci_dev*hdev){
 		goto fail;
 	if((r=link_property(hdev,"Instance",hci_instance_read,
 	   &bus->instance_prop)))goto fail;
-	if((r=link_property(hdev,"Rfkill",hci_rfkill_read,&bus->rfkill_prop)))
+	if((r=ipcbus_kproperty_create_lazy(hdev->path,"Rfkill",IPCBUS_PROP_READONLY,
+	   IPCBUS_SYSTEM_ONLY|0444,NULL,hci_rfkill_read,hdev,&bus->rfkill_prop)))
 		goto fail;
 	if((r=link_property(hdev,"DefaultAddress",hci_default_address_read,
 	   &bus->default_address)))goto fail;
