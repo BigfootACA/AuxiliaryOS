@@ -142,6 +142,7 @@ static inline bool window_activity_accepts_input(enum window_activity_state stat
 #define WINDOW_EVENT_COMMIT_DONE            0x48U
 #define WINDOW_EVENT_FIRMWARE_RETIRED       0x49U
 #define WINDOW_EVENT_MANAGER_ACTIVITY_ACK   0x4aU
+#define WINDOW_EVENT_GESTURE                 0x4cU
 
 /* Keyboard lock state the seat keeps for all windows (window_event_input.locks). */
 #define WINDOW_LOCK_CAPS   UINT32_C(0x00000001)
@@ -371,6 +372,19 @@ struct window_event_activity{
 	__u32 client;
 };
 
+struct window_event_gesture{
+	__aligned_u64 gesture;
+	__aligned_u64 serial;
+	__aligned_s64 global_x;
+	__aligned_s64 global_y;
+	__u32 kind;
+	__u32 slot;
+	__u32 source_kind;
+	__u32 reserved0;
+	__aligned_u64 target_frame;
+	__aligned_u64 reserved[4];
+};
+
 struct window_event{
 	__u32 version;
 	__u32 type;
@@ -394,6 +408,7 @@ struct window_event{
 		struct window_event_keyboards keyboards;
 		struct window_event_ui ui;
 		struct window_event_activity activity;
+		struct window_event_gesture gesture;
 		__aligned_u64 payload[12];
 	};
 };

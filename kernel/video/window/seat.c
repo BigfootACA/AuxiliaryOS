@@ -268,13 +268,22 @@ void window_seat_validate_targets_locked(
 		for(unsigned slot=0;slot<ARRAY_SIZE(current->touches);slot++){
 			window_seat_touch*touch=&current->touches[slot];
 			if(desktop_changed){
+				if(seat->gesture.active&&seat->gesture.source==current&&
+					seat->gesture.slots&BIT(slot))
+					window_seat_gesture_reset_locked(seat,batch);
 				window_seat_cancel_touch_locked(seat,current,slot,input,batch);
 				touch->active=false;
 				touch->down_pending=false;
 				touch->up_pending=false;
 				continue;
 			}
-			if(!touch->delivered)continue;
+			if(!touch->delivered){
+				if(seat->gesture.active&&seat->gesture.source==current&&
+					seat->gesture.slots&BIT(slot)&&
+					window_seat_window_info_locked(seat,touch->target_id,&info)!=0)
+					window_seat_gesture_reset_locked(seat,batch);
+				continue;
+			}
 			if(window_seat_window_info_locked(seat,touch->target_id,&info)!=0){
 				window_seat_cancel_touch_locked(seat,current,slot,input,batch);
 				touch->active=false;

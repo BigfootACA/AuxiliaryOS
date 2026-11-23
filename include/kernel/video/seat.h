@@ -19,6 +19,7 @@
 typedef struct window_seat window_seat;
 typedef struct window_seat_event window_seat_event;
 typedef struct window_seat_state window_seat_state;
+typedef struct window_seat_gesture_region window_seat_gesture_region;
 typedef enum window_seat_event_type window_seat_event_type;
 
 enum window_seat_event_type{
@@ -37,6 +38,24 @@ enum window_seat_event_type{
 	WINDOW_SEAT_EVENT_TOUCH_MOTION,
 	WINDOW_SEAT_EVENT_TOUCH_UP,
 	WINDOW_SEAT_EVENT_TOUCH_CANCEL,
+	/* A private manager stream; never translated to an application event. */
+	WINDOW_SEAT_EVENT_GESTURE,
+};
+
+enum window_seat_gesture_kind{
+	WINDOW_SEAT_GESTURE_BEGIN,
+	WINDOW_SEAT_GESTURE_UPDATE,
+	WINDOW_SEAT_GESTURE_END,
+	WINDOW_SEAT_GESTURE_RESET,
+};
+
+#define WINDOW_SEAT_GESTURE_MAX_REGIONS 32U
+
+struct window_seat_gesture_region{
+	int64_t x;
+	int64_t y;
+	uint64_t width;
+	uint64_t height;
 };
 
 struct window_seat_event{
@@ -55,6 +74,8 @@ struct window_seat_event{
 	uint32_t slot;
 	/* WINDOW_LOCK_* of the seat when the event was made. */
 	uint32_t locks;
+	uint64_t gesture;
+	uint32_t gesture_kind;
 	bool has_source;
 	bool has_target;
 };
@@ -92,6 +113,15 @@ extern int window_seat_get_state(window_seat*seat,window_seat_state*state);
 extern int window_seat_refresh(window_seat*seat);
 extern int window_seat_set_keyboard_focus(window_seat*seat,window*win);
 extern int window_seat_clear_keyboard_focus(window_seat*seat);
+/* Install the output-local candidate rectangles; an empty list disables the gate. */
+extern int window_seat_set_gesture_regions(
+	window_seat*seat,const window_seat_gesture_region*regions,size_t count,
+	bool provisional
+);
+/* Resolve the one pending stream before its retained prefix is delivered. */
+extern int window_seat_resolve_gesture(
+	window_seat*seat,uint64_t gesture,bool claim
+);
 extern int window_seat_inject_key(window_seat*seat,uint32_t keycode,bool pressed);
 /* TOUCH_CANCEL for every touch on win, whose rest then goes nowhere. */
 extern int window_seat_cancel_touches(window_seat*seat,window*win);

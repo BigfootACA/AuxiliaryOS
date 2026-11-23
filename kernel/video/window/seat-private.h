@@ -15,6 +15,7 @@
 #define WINDOW_SEAT_MAX_TOUCH_SLOTS INPUT_MT_MAX_SLOTS
 #define WINDOW_SEAT_MAX_BUTTON_EVENTS 16U
 #define WINDOW_SEAT_MAX_QUEUED_EVENTS 640U
+#define WINDOW_SEAT_GESTURE_MAX_EVENTS 32U
 
 typedef struct window_seat_touch window_seat_touch;
 typedef struct window_seat_source window_seat_source;
@@ -23,6 +24,7 @@ typedef struct window_seat_axis window_seat_axis;
 typedef struct window_seat_touchpad_motion window_seat_touchpad_motion;
 typedef struct window_seat_touchpad_contact window_seat_touchpad_contact;
 typedef struct window_seat_touchpad_handoff window_seat_touchpad_handoff;
+typedef struct window_seat_gesture window_seat_gesture;
 
 struct window_seat_axis{
 	input_event_data legacy_change;
@@ -77,6 +79,21 @@ struct window_seat_touch{
 	bool down_pending;
 	bool up_pending;
 	bool cancel_pending;
+};
+
+struct window_seat_gesture{
+	window_seat_source*source;
+	window_seat_event prefix[WINDOW_SEAT_GESTURE_MAX_EVENTS];
+	window_seat_gesture_region regions[WINDOW_SEAT_GESTURE_MAX_REGIONS];
+	uint64_t stream;
+	uint64_t generation;
+	uint32_t slots;
+	uint32_t delivered_slots;
+	unsigned prefix_count;
+	size_t region_count;
+	bool active;
+	bool claimed;
+	bool provisional;
 };
 
 struct window_seat_source{
@@ -135,6 +152,7 @@ struct window_seat{
 	void*data;
 	window_seat_event events[WINDOW_SEAT_MAX_QUEUED_EVENTS];
 	window_seat_source*sources;
+	window_seat_gesture gesture;
 	size_t source_capacity;
 	window_info keyboard_focus_info;
 	window_info pointer_focus_info;
@@ -153,6 +171,7 @@ struct window_seat{
 	unsigned event_count;
 	uint64_t next_serial;
 	uint64_t next_source_instance;
+	uint64_t next_gesture;
 	/* WINDOW_LOCK_*, toggled by lock keys from any keyboard of the seat. */
 	uint32_t locks;
 	/* The keyboard LEDs still have to show locks; done outside the compositor lock. */
@@ -206,6 +225,9 @@ extern int window_seat_window_info_locked(
 );
 extern bool window_seat_batch_add(
 	window_seat_batch*batch,const window_seat_event*event
+);
+extern void window_seat_gesture_reset_locked(
+	window_seat*seat,window_seat_batch*batch
 );
 extern window_seat_event window_seat_event_create(
 	window_seat*seat,window_seat_event_type type,input_dev*source,

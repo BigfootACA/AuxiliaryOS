@@ -30,6 +30,7 @@ static uint32_t window_device_input_type(window_seat_event_type type){
 		case WINDOW_SEAT_EVENT_TOUCH_MOTION:return WINDOW_EVENT_TOUCH_MOTION;
 		case WINDOW_SEAT_EVENT_TOUCH_UP:return WINDOW_EVENT_TOUCH_UP;
 		case WINDOW_SEAT_EVENT_TOUCH_CANCEL:return WINDOW_EVENT_TOUCH_CANCEL;
+		case WINDOW_SEAT_EVENT_GESTURE:return WINDOW_EVENT_GESTURE;
 	}
 	return 0;
 }
@@ -86,6 +87,33 @@ static bool window_device_input_reset(uint32_t type){
 		type==WINDOW_EVENT_TOUCH_CANCEL;
 }
 
+static struct window_event window_device_translate_gesture(
+	const window_seat_event*source
+){
+	struct window_event event={
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_GESTURE,
+		.flags=WINDOW_EVENT_GLOBAL,
+		.window_id=WINDOW_UAPI_ID_AUTO,
+		.serial=source->serial,
+		.gesture={
+			.gesture=source->gesture,
+			.serial=source->serial,
+			.global_x=source->global_x,
+			.global_y=source->global_y,
+			.kind=source->gesture_kind,
+			.slot=source->slot,
+			.source_kind=source->source_kind,
+			.target_frame=source->has_target?source->target.frame:0,
+		},
+	};
+	if(source->has_target){
+		event.flags|=WINDOW_EVENT_HAS_TARGET;
+		event.window_id=source->target.config.id;
+	}
+	return event;
+}
+
 void window_device_seat_event(
 	window_seat*seat,const window_seat_event*source,void*data
 ){
@@ -95,6 +123,19 @@ void window_device_seat_event(
 	uintn_t flags;
 	(void)seat;
 	if(unlikely(!windowdev||!source))return;
+	if(source->type==WINDOW_SEAT_EVENT_GESTURE){
+		flags=spinlock_lock_irqsave(&windowdev->clients_lock);
+		if(windowdev->manager&&windowdev->manager->manager&&
+			windowdev->manager->listed&&window_client_get_locked(windowdev->manager))
+			manager=windowdev->manager;
+		spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
+		if(manager){
+			event=window_device_translate_gesture(source);
+			window_client_queue_event_data(manager,&event);
+			window_client_put(manager);
+		}
+		return;
+	}
 	if(source->type==WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_IN||
 		source->type==WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_OUT)
 		window_input_focus_changed(

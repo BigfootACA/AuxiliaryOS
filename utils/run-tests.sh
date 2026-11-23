@@ -145,6 +145,7 @@ VALID_GROUPS="$VALID_GROUPS dmabuf"
 VALID_GROUPS="$VALID_GROUPS vfs-parity"
 VALID_GROUPS="$VALID_GROUPS multiuser"
 VALID_GROUPS="$VALID_GROUPS vmmgrd"
+VALID_GROUPS="$VALID_GROUPS gesture"
 
 validate_group_registry(){
 	local name base group found
@@ -301,6 +302,7 @@ group_runs_case(){
 		gui-shell-prefs)group_runs_case settings;;
 		compress-user|compress-kernel|compress-initramfs)group_runs_case compress;;
 		anr-ui-progress)group_runs_case anr-ui;;
+		gesture-seat-ownership)group_runs_case gesture;;
 		memtestdbg)group_runs_case memtest;;
 		uefi-smp4)group_runs_case uefi;;
 		efi-nv-smp1)group_runs_case efi-nv;;
@@ -1687,6 +1689,12 @@ for uas_fault in cancel error malformed reset status-timeout wrap hotremove-io h
 		'USB UAS QEMU lifecycle: [1-9][0-9]* passed, 0 failed' \
 		"USB UAS QEMU $uas_fault lifecycle completes"
 done
+
+run_case "gesture-seat-ownership" 1 yes \
+	"loglevel=6 driver_selftest=gesture-seat-ownership kernel_only_test"
+expect_in "gesture-seat-ownership" "$LOGDIR/gesture-seat-ownership.log" \
+	'window seat gesture ownership and retained-prefix routing passed' \
+	'gesture candidate ownership preserves touch delivery and cancellation order'
 
 run_case "panic-before-timer" 1 yes "loglevel=6 driver_selftest=panic-reboot kernel_only_test"
 expect_in "panic-before-timer" "$LOGDIR/panic-before-timer.log" \
