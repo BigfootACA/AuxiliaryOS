@@ -743,7 +743,7 @@ static int usb_test_gate_wait(usb_urb*urb){
 			break;
 		}
 		/* Poll instead of blocking behind a concurrent usb_test_gate_cancel(). */
-		if(!spinlock_trylock(&usb_test_gate.lock)){
+		if(spinlock_trylock(&usb_test_gate.lock)!=0){
 			result=usb_test_gate.result;
 			armed=usb_test_gate.armed;
 			spinlock_unlock(&usb_test_gate.lock);
