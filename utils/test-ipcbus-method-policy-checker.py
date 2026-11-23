@@ -44,6 +44,15 @@ class Declarations(unittest.TestCase):
     def test_implicit_direct_publisher(self):
         self.check_source('ipcbus_kmethod_create("/kernel/test","Act",act,0,&method);', True)
 
+    def test_system_only_descriptor(self):
+        for mode, rejected in [('IPCBUS_SYSTEM_ONLY | 0500', False),
+                               ('IPCBUS_SYSTEM_ONLY | 0400', True),
+                               ('IPCBUS_SYSTEM_ONLY', True),
+                               ('UNKNOWN_ACCESS | 0500', True)]:
+            with self.subTest(mode=mode):
+                self.check_source('static const kobject_bus_method methods[]={'
+                                  '{.name="Act",.call=act,.mode=' + mode + ',.group=0}};', rejected)
+
     def test_user_publisher_requires_policy(self):
         self.check_source('ipcbus_create_method(bus,path,"Act",act,0);', True, 'user/service/main.c')
         self.check_source('ipcbus_set_mode(bus,0500);'
