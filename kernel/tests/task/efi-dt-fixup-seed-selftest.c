@@ -1,4 +1,5 @@
 #define TAG "efi-dt-fixup-seed-test"
+#include "../../uefi/providers/rng/rng-private.h"
 #include "../../uefi/execution/execution-private.h"
 #include "../../uefi/providers/discovery.h"
 #include "../../uefi/providers/provider-private.h"
@@ -40,13 +41,18 @@ static int dt_fixup_seed_selftest(void)
 		}
 	}
 	spinlock_unlock_irqrestore(&domain->discovery_lock, flags);
-	if (efi_protocol_first(domain, &rng_guid, &rng_handle) != EFI_SUCCESS || !rng_handle ||
+	efi_rng_state *rng = efi_provider_state(domain, EFI_PROVIDER_RNG);
+	if (rng && rng->published) {
+		efi_protocol_remove_handle(domain, rng->handle);
+		rng->published = false;
+	}
+	if (efi_protocol_first(domain, &rng_guid, &rng_handle) == EFI_SUCCESS || rng_handle ||
 	    efi_protocol_first(domain, &fixup_guid, &handle) != EFI_SUCCESS || !handle ||
 	    efi_protocol_lookup(domain, handle, &fixup_guid, &interface) != EFI_SUCCESS ||
 	    !interface || efi_domain_allocate_owned(domain, efi_bs_data, 16,
 						VM_READ | VM_WRITE, &page) != EFI_SUCCESS ||
 	    fdt_create_empty_tree(tree, size)) {
-		log_error("FAIL: DT seed test cannot prepare RNG and fixup protocols");
+		log_error("FAIL: DT seed test cannot prepare the no-RNG fixup protocol");
 		goto out;
 	}
 	int chosen = fdt_add_subnode(tree, 0, "chosen");
@@ -70,7 +76,7 @@ static int dt_fixup_seed_selftest(void)
 	    memcmp(bootargs, "test=1", sizeof("test=1")) ||
 	    fdt_getprop(tree, chosen, "rng-seed", NULL) ||
 	    fdt_getprop(tree, chosen, "kaslr-seed", NULL)) {
-		log_error("FAIL: DT fixup retains old random seeds when EFI RNG is present");
+		log_error("FAIL: DT fixup retains caller-controlled seeds without EFI RNG");
 		goto out;
 	}
 	if (fdt_create_empty_tree(tree, size) || fdt_pack(tree) ||

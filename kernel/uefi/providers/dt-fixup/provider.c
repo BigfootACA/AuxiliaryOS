@@ -190,13 +190,13 @@ static efi_status invoke_fixup(efi_domain*domain,void*data,unsigned method,const
 		int chosen=fdt_path_offset(tree,"/chosen");
 		if(chosen==-FDT_ERR_NOTFOUND)chosen=fdt_add_subnode(tree,0,"chosen");
 		if(chosen<0){status=EFI_OUT_OF_RESOURCES;goto out;}
-		const efi_guid rng_guid=EFI_RNG_PROTOCOL_GUID;
-		uintn_t rng_handle=0;
-		if(efi_protocol_first(domain,&rng_guid,&rng_handle)==EFI_SUCCESS){
-			const char*properties[]={"rng-seed","kaslr-seed"};
-			for(size_t index=0;index<ARRAY_SIZE(properties);index++){
-				int error=fdt_delprop(tree,chosen,properties[index]);
-				if(error&&error!=-FDT_ERR_NOTFOUND){status=EFI_INVALID_PARAMETER;goto out;}
+		const char *properties[] = { "rng-seed", "kaslr-seed" };
+		for (size_t index = 0; index < ARRAY_SIZE(properties); index++) {
+			int error = fdt_delprop(tree, chosen, properties[index]);
+
+			if (error && error != -FDT_ERR_NOTFOUND) {
+				status = EFI_INVALID_PARAMETER;
+				goto out;
 			}
 		}
 		if(fdt_pack(tree)){status=EFI_INVALID_PARAMETER;goto out;}
