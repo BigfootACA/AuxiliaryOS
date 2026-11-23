@@ -2582,6 +2582,9 @@ expect_in "bare-smp4" "$LOGDIR/bare-smp4.log" \
 expect_in "bare-smp4" "$LOGDIR/bare-smp4.log" \
 	'cache sync self test done: [1-9][0-9]* passed, 0 failed \(rwsem loops=20\)' \
 	'cache synchronization completes twenty SMP reader and writer rounds'
+expect_in "bare-smp4" "$LOGDIR/bare-smp4.log" \
+	'xarray self test done: [1-9][0-9]* passed, 0 failed' \
+	'sparse page indices survive concurrent lookup and removal'
 
 TESTS=$((TESTS+1))
 if ! group_selected ext;then
