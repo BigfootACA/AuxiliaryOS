@@ -4,11 +4,11 @@
 #define RA_INITIAL_PAGES 4U
 
 static void submit(struct address_space*m,folio**batch,unsigned nr){
-	int error=m->a_ops->readahead?m->a_ops->readahead(m,batch,nr):0;
+	unsigned complete=m->a_ops->readahead?m->a_ops->readahead(m,batch,nr):0;
 	for(unsigned i=0;i<nr;i++){
 		folio*f=batch[i];
-		int status=m->a_ops->readahead?error:m->a_ops->read_folio(m,f);
-		if(!status)folio_mark_uptodate(f);
+		if(m->a_ops->readahead?i<complete:!m->a_ops->read_folio(m,f))folio_mark_uptodate(f);
+		else filemap_detach_folio(m,f);
 		folio_unlock(f);
 		folio_put(f);
 	}

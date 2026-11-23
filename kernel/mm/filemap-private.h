@@ -11,5 +11,7 @@ static inline void folio_mark_uptodate(folio*f){
 
 /* Caller holds invalidate_lock shared. A successful insert returns a locked folio. */
 extern int filemap_add_folio(struct address_space*m,uint64_t index,folio**out);
+/* Caller owns the folio lock and a pin, or has exclusive mapping ownership. */
+extern void filemap_detach_folio(struct address_space*m,folio*f);
 extern void filemap_readahead(struct address_space*m,struct file_ra_state*ra,uint64_t index,unsigned requested);
 #endif

@@ -36,6 +36,33 @@ static int read_at(struct address_space*m,struct file_ra_state*ra,uint64_t pos,u
 	return filemap_read(m,ra,pos,&iter,done);
 }
 
+static void failed_readahead(struct backing*b){
+	struct address_space*m=&b->mapping;
+	struct file_ra_state ra={.ra_pages=4};
+	size_t n=0;
+	uint8_t bytes[2]={};
+	b->bad=2;
+	expect(b,!read_at(m,&ra,0,bytes,1,&n)&&n==1&&bytes[0]==1&&b->reads==4,
+		"without a batch callback each speculative page gets its own completion");
+	expect(b,!xa_load(&m->i_pages,2)&&xa_load(&m->i_pages,1)&&xa_load(&m->i_pages,3)&&m->nrpages==3,
+		"failed single-page readahead is removed without evicting successful neighbours");
+	b->bad=UINT64_MAX;
+	expect(b,!filemap_truncate(m,0)&&!filemap_truncate(m,128*PAGE_SIZE),"reset allocation fixture");
+	/* Make index 64 require a new radix leaf as well as a new folio. */
+	expect(b,!read_at(m,NULL,63*PAGE_SIZE,bytes,1,&n)&&n==1,"prime the allocation boundary");
+	for(unsigned i=0;i<2;i++){
+		m->test_fail_folio=i==0;
+		m->i_pages.test_fail_node=i==1;
+		int r=read_at(m,NULL,64*PAGE_SIZE-1,bytes,2,&n);
+		expect(b,!r&&n==1&&bytes[0]==64,"cache allocation failure delivers the completed prefix");
+		expect(b,read_at(m,NULL,64*PAGE_SIZE,bytes,1,&n)==ENOMEM&&!n&&m->nrpages==1&&
+			!xa_load(&m->i_pages,64),"failed folio or radix allocation leaves no index reference");
+	}
+	m->test_fail_folio=m->i_pages.test_fail_node=false;
+	expect(b,!read_at(m,NULL,64*PAGE_SIZE,bytes,1,&n)&&n==1&&bytes[0]==65,"retry after allocation failure");
+	filemap_destroy(m);
+}
+
 static void alias_reads(struct backing*b){
 	file*owner=file_new(),*parent=file_new(),*alias=NULL;
 	if(owner&&parent){
@@ -110,6 +137,9 @@ static int shrink_pinned(struct backing*b,folio*pin){
 static int cache_test(void){
 	struct backing b={.bad=UINT64_MAX};
 	struct address_space*m=&b.mapping;
+	filemap_init(m,&ops,4*PAGE_SIZE);
+	failed_readahead(&b);
+	b.reads=0;
 	filemap_init(m,&ops,40*PAGE_SIZE+3);
 	struct file_ra_state ra={.ra_pages=16};
 	size_t n=0;

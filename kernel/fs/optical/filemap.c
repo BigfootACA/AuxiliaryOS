@@ -10,22 +10,27 @@ static int read_folio(struct address_space*m,folio*f){
 	return r?r:done==bytes?0:EIO;
 }
 
-static int read_batch(struct address_space*m,folio**batch,unsigned nr){
-	if(nr==1)return read_folio(m,batch[0]);
+static unsigned read_batch(struct address_space*m,folio**batch,unsigned nr){
+	if(nr==1)return !read_folio(m,batch[0]);
 	optical_node*node=container_of(m,optical_node,mapping);
 	uint64_t pos=batch[0]->index<<PAGE_SIZE_BITS;
 	size_t bytes=MIN(m->size-pos,(uint64_t)nr*PAGE_SIZE),done=0;
+#ifdef CONFIG_FULL_SELFTEST
+	if(node->test_fail_batch)return 0;
+#endif
 	/* The synchronous block interface takes a linear buffer. */
 	uint8_t*buffer=mm_slab_alloc_flags(bytes,0);
-	if(!buffer)return ENOMEM;
+	if(!buffer)return 0;
 	int r=optical_node_read(node,pos,buffer,bytes,&done);
-	if(!r&&done!=bytes)r=EIO;
-	if(!r)for(unsigned i=0;i<nr;i++){
-		size_t off=i*PAGE_SIZE;
-		memcpy(page_to_virt(batch[i]),buffer+off,MIN(bytes-off,(size_t)PAGE_SIZE));
+	unsigned count=0;
+	if(r!=ESTALE&&r!=ENOMEDIUM)while(count<nr){
+		size_t off=count*PAGE_SIZE,part=MIN(bytes-off,(size_t)PAGE_SIZE);
+		if(off+part>done)break;
+		memcpy(page_to_virt(batch[count]),buffer+off,part);
+		count++;
 	}
 	mm_slab_free(buffer);
-	return r;
+	return count;
 }
 
 const struct address_space_operations optical_aops={

@@ -6,23 +6,21 @@ void filemap_init(struct address_space*m,const struct address_space_operations*o
 	init_rwsem(&m->invalidate_lock);
 }
 
-/* Caller excludes erase with invalidate_lock or xa_lock until the pin is taken. */
-static folio*lookup(struct address_space*m,uint64_t index){
-	folio*f=xa_load(&m->i_pages,index);
-	return f&&folio_try_get(f)?f:NULL;
-}
-
 int filemap_get_folio(struct address_space*m,uint64_t index,folio**out){
 	if(!out)return EINVAL;
 	*out=NULL;
 	if(!m)return EINVAL;
 	uintn_t flags=spinlock_lock_irqsave(&m->i_pages.xa_lock);
-	*out=lookup(m,index);
+	folio*f=xa_load(&m->i_pages,index);
+	if(f&&folio_try_get(f))*out=f;
 	spinlock_unlock_irqrestore(&m->i_pages.xa_lock,flags);
 	return *out?0:ENOENT;
 }
 
 int filemap_add_folio(struct address_space*m,uint64_t index,folio**out){
+#ifdef CONFIG_FULL_SELFTEST
+	if(m->test_fail_folio)return ENOMEM;
+#endif
 	/* Reclaim can recurse into the filesystem under invalidate_lock. */
 	folio*f=alloc_pages_flags(0,0);
 	if(!f)return ENOMEM;
@@ -45,14 +43,18 @@ static int read_folio(struct address_space*m,uint64_t index,bool locked,folio**o
 	folio*f;
 	int error;
 	for(;;){
-		f=lookup(m,index);
-		if(f){
+		if(!filemap_get_folio(m,index,&f)){
 			if(!locked&&folio_test_uptodate(f)){
 				*out=f;
 				return 0;
 			}
 			error=folio_lock(f);
-			if(!error)break;
+			if(!error){
+				if(f->mapping==m)break;
+				folio_unlock(f);
+				folio_put(f);
+				continue;
+			}
 			folio_put(f);
 			return error;
 		}
@@ -87,31 +89,40 @@ int filemap_fault(struct address_space*m,uint64_t index,folio**out){
 	return error;
 }
 
+int filemap_read_folio(struct address_space*m,struct file_ra_state*ra,uint64_t pos,
+	size_t length,folio**out,size_t*bytes){
+	if(!out||!bytes||!m||!m->a_ops||!m->a_ops->read_folio)return EINVAL;
+	*out=NULL;
+	*bytes=0;
+	int error=down_read(&m->invalidate_lock);
+	if(error)return error;
+	if(pos<m->size&&length){
+		uint64_t index=pos>>PAGE_SIZE_BITS;
+		size_t inside=pos&(PAGE_SIZE-1);
+		size_t span=MIN((uint64_t)length,m->size-pos);
+		if(ra){
+			unsigned requested=1+((inside+MIN(span,FILE_RA_MAX_PAGES*PAGE_SIZE)-1)>>PAGE_SIZE_BITS);
+			filemap_readahead(m,ra,index,requested);
+		}
+		error=read_folio(m,index,false,out);
+		if(!error)*bytes=MIN(span,PAGE_SIZE-inside);
+	}
+	up_read(&m->invalidate_lock);
+	return error;
+}
+
 int filemap_read(struct address_space*m,struct file_ra_state*ra,uint64_t pos,
 	struct iov_iter*iter,size_t*done){
 	if(!done)return EINVAL;
 	*done=0;
 	if(!m||!m->a_ops||!m->a_ops->read_folio||!iter||iter->data_source)return EINVAL;
 	while(iter->count){
-		int error=down_read(&m->invalidate_lock);
-		if(error)return *done?0:error;
-		if(pos>=m->size){
-			up_read(&m->invalidate_lock);
-			break;
-		}
-		uint64_t index=pos>>PAGE_SIZE_BITS;
 		size_t inside=pos&(PAGE_SIZE-1);
-		size_t bytes=MIN(iter->count,(size_t)(PAGE_SIZE-inside));
-		bytes=MIN((uint64_t)bytes,m->size-pos);
-		if(ra){
-			size_t span=MIN(iter->count,FILE_RA_MAX_PAGES*PAGE_SIZE);
-			unsigned requested=1+((inside+span-1)>>PAGE_SIZE_BITS);
-			filemap_readahead(m,ra,index,requested);
-		}
+		size_t bytes;
 		folio*f;
-		error=read_folio(m,index,false,&f);
-		up_read(&m->invalidate_lock);
+		int error=filemap_read_folio(m,ra,pos,iter->count,&f,&bytes);
 		if(error)return *done?0:error;
+		if(!f)break;
 		/* Published folios are immutable. A pin survives truncate, and a
 		 * user copy may fault back into this mapping with no cache lock. */
 		size_t copied=copy_to_iter((char*)page_to_virt(f)+inside,bytes,iter);
@@ -123,10 +134,11 @@ int filemap_read(struct address_space*m,struct file_ra_state*ra,uint64_t pos,
 	return 0;
 }
 
-static void detach(struct address_space*m,folio*f){
+void filemap_detach_folio(struct address_space*m,folio*f){
 	xa_erase(&m->i_pages,f->index);
-	m->nrpages--;
+	__atomic_sub_fetch(&m->nrpages,1,__ATOMIC_RELAXED);
 	f->mapping=NULL;
+	folio_put(f);
 }
 
 void filemap_destroy(struct address_space*m){
@@ -134,27 +146,39 @@ void filemap_destroy(struct address_space*m){
 	uint64_t index=0;
 	folio*f;
 	while((f=xa_find(&m->i_pages,&index,UINT64_MAX,XA_PRESENT))){
-		detach(m,f);
-		folio_put(f);
+		filemap_detach_folio(m,f);
 	}
 	m->size=0;
+}
+
+static int discard_from(struct address_space*m,uint64_t index){
+	folio*f;
+	while((f=xa_find(&m->i_pages,&index,UINT64_MAX,XA_PRESENT))){
+		int error=folio_lock(f);
+		if(error)return error;
+		page_ref_inc(f);
+		filemap_detach_folio(m,f);
+		folio_unlock(f);
+		folio_put(f);
+	}
+	return 0;
+}
+
+int filemap_invalidate(struct address_space*m){
+	if(!m)return EINVAL;
+	int error=down_write(&m->invalidate_lock);
+	if(error)return error;
+	error=discard_from(m,0);
+	up_write(&m->invalidate_lock);
+	return error;
 }
 
 int filemap_truncate(struct address_space*m,uint64_t size){
 	if(!m)return EINVAL;
 	int error=down_write(&m->invalidate_lock);
 	if(error)return error;
-	/* Refill the partial boundary on either shrink or extension. This
-	 * keeps an outstanding read pin immutable and never revives old tail data. */
-	uint64_t index=MIN(size,m->size)>>PAGE_SIZE_BITS;
-	folio*f;
-	while(size!=m->size&&(f=xa_find(&m->i_pages,&index,UINT64_MAX,XA_PRESENT))){
-		error=folio_lock(f);
-		if(error)break;
-		detach(m,f);
-		folio_unlock(f);
-		folio_put(f);
-	}
+	/* Refill a partial boundary on shrink or extension. */
+	if(size!=m->size)error=discard_from(m,MIN(size,m->size)>>PAGE_SIZE_BITS);
 	if(!error)m->size=size;
 	up_write(&m->invalidate_lock);
 	return error;

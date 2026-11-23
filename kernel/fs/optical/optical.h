@@ -84,6 +84,10 @@ struct optical_node{
 	size_t inline_size;
 	char*link;
 	struct address_space mapping;
+#ifdef CONFIG_FULL_SELFTEST
+	bool test_fail_batch;
+	void(*test_before_accept)(optical_node*node);
+#endif
 	/*
 	 * Data that is not a list of extents, such as compressed files: read
 	 * fills exactly length bytes at offset, both already inside size.

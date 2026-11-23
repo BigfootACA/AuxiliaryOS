@@ -17,7 +17,8 @@ struct address_space;
  * fill only bytes before EOF. The core owns the locks and references. */
 struct address_space_operations{
 	int(*read_folio)(struct address_space*m,folio*f);
-	int(*readahead)(struct address_space*m,folio**batch,unsigned count);
+	/* Return the number of complete leading folios, including a short EOF page. */
+	unsigned(*readahead)(struct address_space*m,folio**batch,unsigned count);
 };
 
 struct address_space{
@@ -27,6 +28,9 @@ struct address_space{
 	const struct address_space_operations*a_ops;
 	uint64_t size;
 	size_t nrpages;
+#ifdef CONFIG_FULL_SELFTEST
+	bool test_fail_folio;
+#endif
 };
 
 extern void filemap_init(struct address_space*m,const struct address_space_operations*ops,uint64_t size);
@@ -35,11 +39,16 @@ extern void filemap_destroy(struct address_space*m);
 /* The owner serializes its backing size changes. Do not hold a fill callback's
  * filesystem lock while waiting for invalidate_lock. */
 extern int filemap_truncate(struct address_space*m,uint64_t size);
+/* Drop cached data without changing the backing file's size. */
+extern int filemap_invalidate(struct address_space*m);
 /* Nonblocking cache lookup. A hit is pinned but may still be under I/O. */
 extern int filemap_get_folio(struct address_space*m,uint64_t index,folio**out);
 /* Returns a locked, referenced order-0 folio. No mm spinlock may be held.
  * A VM caller must revalidate its VMA before installing a PTE. */
 extern int filemap_fault(struct address_space*m,uint64_t index,folio**out);
+/* Pin the next readable folio without locking it across delivery. NULL at EOF. */
+extern int filemap_read_folio(struct address_space*m,struct file_ra_state*ra,uint64_t pos,
+	size_t length,folio**out,size_t*bytes);
 extern int filemap_read(struct address_space*m,struct file_ra_state*ra,uint64_t pos,
 	struct iov_iter*iter,size_t*done);
 extern void folio_put(folio*f);
