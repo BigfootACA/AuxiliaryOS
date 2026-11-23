@@ -427,12 +427,22 @@ def main():
         theme = await_focus(lambda line: re.match(
             r'^window (\d+) node \d+ button focused "Theme', line))
         current_focus = theme
-        status = guest.command("cat /proc/$(pidof settings)/status")
+        output = guest.command("pidof settings")
+        tids = re.search(r"(?m)^(\d+(?:[ \t]+\d+)*)\r?$", output)
+        assert tids, output
+        thread = int(tids[1].split()[0])
+        thread_status = guest.command(f"cat /proc/{thread}/status")
+        tgid = re.search(r"(?m)^Tgid:\s+(\d+)", thread_status)
+        assert tgid, thread_status
+        settings_pid = int(tgid[1])
+        status = guest.command(f"cat /proc/{settings_pid}/status")
         assert re.search(r"^Uid:\s+200000\s+200000\s+200000\s+200000\s*$", status, re.M)
         assert re.search(r"^Groups:\s+10001\s*$", status, re.M)
         assert re.search(r"^NoNewPrivs:\s+1\s*$", status, re.M)
-        cgroup = guest.command("cat /proc/$(pidof settings)/cgroup")
-        assert re.search(r"^0::/system/desktop-session/0/apps/[0-9]+\s*$", cgroup, re.M)
+        for cap in ("Inh", "Prm", "Eff", "Bnd", "Amb"):
+            assert re.search(rf"^Cap{cap}:\s+0{{16}}\s*$", status, re.M)
+        cgroup = guest.command(f"cat /proc/{settings_pid}/cgroup")
+        assert re.search(r"^0::/system/desktop-session/0/apps/[1-9]\d*\r?$", cgroup, re.M)
         screenshot("home.ppm")
         tab_to(lambda line: 'button focused "Bluetooth' in line)
         key("ret")
@@ -463,15 +473,7 @@ def main():
         tab_to(lambda line: 'button focused "Confirm pairing' in line, budget)
         confirm_pairing(device, "passkey.ppm")
         disconnect_peer(device)
-
-        output = guest.command("pidof settings")
-        settings_pids = []
-        for line in output.splitlines():
-            value = line.split('# ', 1)[-1].strip()
-            if value and all(pid.isdigit() for pid in value.split()):
-                settings_pids.extend(value.split())
-        assert settings_pids, output
-        guest.command(f"kill {settings_pids[-1]}")
+        guest.command(f"kill {settings_pid}")
         guest.command("esysctl stop bluetoothd")
         guest.command("bluetoothd-secret-selftest save")
         assert "PASS: Bluetooth real secret save" in guest.history
