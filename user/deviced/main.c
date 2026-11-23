@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include<stdio.h>
 #include<string.h>
+#include<sys/capability.h>
 #include"../hwservice/service.h"
 
 #define DEVICE "/system/device"
@@ -86,6 +87,10 @@ static int32_t module(int bus,ipcbus_call*call,const ipcbus_message*m,void*ctx){
 	if(strcmp(name,"List")){
 		int e=hw_subject(m,NULL);
 		if(e)return -e;
+		struct ipcbus_call_subject subject;
+		if(ipcbus_call_subject_get(call,&subject)<0)return -errno;
+		if(!subject.role)return -EACCES;
+		if(!(subject.effective_caps&(1ULL<<CAP_SYS_MODULE)))return -EPERM;
 	}
 	int rc=hw_call(bus,call,m,"/kernel/modules",name,m->value);
 	if(rc>=0&&strcmp(name,"List"))(void)ipcbus_send_channel(module_events,NULL);

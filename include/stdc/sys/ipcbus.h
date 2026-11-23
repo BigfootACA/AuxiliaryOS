@@ -553,6 +553,7 @@ struct ipcbus_peer_cgroup_args{
 
 struct ipcbus_call_subject{
 	uint64_t call_id;
+	uint64_t effective_caps;
 	uint32_t role;
 	uint32_t gid;
 	uint32_t member;

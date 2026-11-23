@@ -795,6 +795,7 @@ int ipcbus_call_authorized(ipcbus_conn*server,uint64_t call_id,struct ipcbus_cal
 	if(!p)return ENOENT;
 	bool allowed=ipcbus_perm_allows(p->method->entry,&p->method->perm,&p->cred,PERM_EXEC);
 	if(allowed&&subject){
+		subject->effective_caps=p->cred.caps;
 		subject->role=p->cred.role;
 		subject->member=perm_cred_in_group(&p->cred,subject->gid);
 		strlcpy(subject->unit,p->cred.unit,sizeof(subject->unit));

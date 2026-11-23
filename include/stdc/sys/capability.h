@@ -28,6 +28,7 @@ struct __user_cap_data_struct{
 #define CAP_SETPCAP    8
 #define CAP_NET_ADMIN 12
 #define CAP_NET_RAW   13
+#define CAP_SYS_MODULE 16
 #define CAP_NET_BIND_SERVICE 10
 #define CAP_IPC_OWNER   15
 #define CAP_SYS_PTRACE 19

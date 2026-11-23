@@ -57,16 +57,17 @@ modules on affected A53 systems require a loader workaround before use.
 Administration and device matching
 ----------------------------------
 insmod PATH [name=value ...], rmmod NAME, lsmod, modprobe NAME [name=value ...].
-modprobe also accepts an of:, pci: or usb: modalias. Operations use ipcbus at
-/kernel/modules; Load, Remove, Probe and Autoload require root, List is readable.
+modprobe also accepts an of:, pci: or usb: modalias. The tools use deviced at
+/system/device/modules. List is public; Load, Probe and Unload require a
+system subject with SYS_MODULE and permission to execute the service method.
 
 MODULE_DEVICE_TABLE(pci,table) derives aliases from the driver's match table;
 MODULE_ALIAS adds strings to modules.alias. PCI and USB aliases use the usual
 vendor/product/class format. DT aliases use of:N<name>T<type>C<compatible>, with
 <NULL> for a missing device_type. Aliases may contain shell wildcards.
-An initial scan runs after rootfs loading and device probing. The modules
-esysmgr unit starts modprobe --watch, refreshes that scan, then listens for
-new PCI/USB alias events.
+An initial scan runs after rootfs loading and device probing. On startup
+deviced subscribes to PCI/USB alias events before refreshing that scan. It
+performs subsequent probes with its own SYS_MODULE capability.
 
 Tests
 -----

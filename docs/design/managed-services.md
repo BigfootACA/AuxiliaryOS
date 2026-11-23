@@ -18,7 +18,7 @@ kernel-captured role, unit and supplementary group membership.
 | --- | --- | --- |
 | /system/device | Devices (paged), Get (encoded device ID), Blocks, Firmware | Read-only device information; serials require a system role |
 | /system/device | Events | Redacted hotplug event with sequence, action, device path and subsystem |
-| /system/device/modules | List, Load, Probe, Unload, Events | Mutations require a system subject and method execution permission; Events invalidates a cached list |
+| /system/device/modules | List, Load, Probe, Unload, Events | Mutations require a system subject with SYS_MODULE and method execution permission; Events invalidates a cached list |
 | /system/power | Policies, Devfreq, Backlight, Thermal, Cooling | Query arrays of devices and their current readings |
 | /system/power | Battery, Charger | Read-only arrays updated from native power supply events |
 | /system/power | SetChargeLimit | Set a provider's charge stop threshold (0–100 percent); requires a system role or the power group |
