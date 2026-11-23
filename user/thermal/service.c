@@ -9,6 +9,9 @@
 
 #define THERMAL_ZONE_ROOT "/kernel/thermal"
 #define THERMAL_NOTIFICATION_STATE "NotificationState"
+#define THERMAL_NOTIFICATION_ZONES "zones"
+#define THERMAL_NOTIFICATION_PENDING "pending"
+#define THERMAL_NOTIFICATION_RECONCILE_ALL "reconcile_all"
 #define THERMAL_NOTIFY_RETRY_INITIAL_MS 250U
 #define THERMAL_NOTIFY_RETRY_MAX_MS 30000U
 
@@ -259,6 +262,8 @@ static bool notification_retry_due(const thermal_service*service){
 		now_ms()>=service->notification_retry_at_ms);
 }
 
+static int save_notification_state(thermal_service*service);
+
 static void schedule_notification_retry(thermal_service*service){
 	uint64_t delay=service->notification_retry_delay_ms;
 	uint64_t now;
@@ -271,12 +276,14 @@ static void schedule_notification_retry(thermal_service*service){
 	service->notification_retry_delay_ms=delay;
 	now=now_ms();
 	service->notification_retry_at_ms=now>UINT64_MAX-delay?UINT64_MAX:now+delay;
+	(void)save_notification_state(service);
 }
 
 static void clear_notification_retry(thermal_service*service){
 	service->notification_pending=false;
 	service->notification_retry_at_ms=0;
 	service->notification_retry_delay_ms=0;
+	(void)save_notification_state(service);
 }
 
 static void reconcile_notifications(thermal_service*service){
@@ -350,6 +357,7 @@ static void kernel_event(int bus,int subscription,const ipcbus_message*message,v
 		service->notification_reconcile_all=true;
 		service->notification_pending=true;
 		service->notification_retry_at_ms=0;
+		(void)save_notification_state(service);
 		(void)thermal_service_refresh(service);
 		return;
 	}
@@ -357,6 +365,7 @@ static void kernel_event(int bus,int subscription,const ipcbus_message*message,v
 		service->notification_pending=true;
 		service->notification_reconcile_all=true;
 		service->notification_retry_at_ms=0;
+		(void)save_notification_state(service);
 		(void)thermal_service_refresh(service);
 		return;
 	}
@@ -387,14 +396,21 @@ static void kernel_event(int bus,int subscription,const ipcbus_message*message,v
 	}
 	service->notification_pending=true;
 	service->notification_retry_at_ms=0;
+	(void)save_notification_state(service);
 	(void)thermal_service_refresh(service);
 }
 
 static int save_notification_state(thermal_service*service){
 	ipcbus_writer writer;
 	int result;
-	if(service->notification_state<0)return 0;
+	if(service->notification_state<0||!service->notified)return 0;
 	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	ipcbus_write_key(&writer,THERMAL_NOTIFICATION_PENDING);
+	ipcbus_write_bool(&writer,service->notification_pending);
+	ipcbus_write_key(&writer,THERMAL_NOTIFICATION_RECONCILE_ALL);
+	ipcbus_write_bool(&writer,service->notification_reconcile_all);
+	ipcbus_write_key(&writer,THERMAL_NOTIFICATION_ZONES);
 	ipcbus_write_array_begin(&writer);
 	for(size_t index=0;index<THERMAL_STATUS_MAX;index++){
 		struct thermal_notify_state*notified=&service->notified[index];
@@ -409,6 +425,7 @@ static int save_notification_state(thermal_service*service){
 		ipcbus_write_map_end(&writer);
 	}
 	ipcbus_write_array_end(&writer);
+	ipcbus_write_map_end(&writer);
 	if(writer.error){
 		errno=writer.error;
 		ipcbus_writer_fini(&writer);
@@ -421,10 +438,28 @@ static int save_notification_state(thermal_service*service){
 
 static int load_notification_state(thermal_service*service){
 	ipcbus_result result={0};
+	ipcbus_view zones;
+	bool pending,reconcile_all;
 	if(ipcbus_read_property(service->bus,service->path,
 		THERMAL_NOTIFICATION_STATE,&result))return -1;
-	for(size_t index=0;index<ipcbus_view_count(result.value);index++){
-		ipcbus_view value=ipcbus_view_at(result.value,index);
+	zones=result.value;
+	if(ipcbus_view_type(result.value)==IPCBUS_TYPE_MAP){
+		if(ipcbus_view_bool(ipcbus_view_get(result.value,
+			THERMAL_NOTIFICATION_PENDING),&pending)&&pending)
+			service->notification_pending=true;
+		if(ipcbus_view_bool(ipcbus_view_get(result.value,
+			THERMAL_NOTIFICATION_RECONCILE_ALL),&reconcile_all)&&reconcile_all){
+			service->notification_reconcile_all=true;
+			service->notification_pending=true;
+		}
+		zones=ipcbus_view_get(result.value,THERMAL_NOTIFICATION_ZONES);
+	}
+	if(ipcbus_view_type(zones)!=IPCBUS_TYPE_ARRAY){
+		ipcbus_result_release(service->bus,&result);
+		return 0;
+	}
+	for(size_t index=0;index<ipcbus_view_count(zones);index++){
+		ipcbus_view value=ipcbus_view_at(zones,index);
 		const char*path=ipcbus_view_string(ipcbus_view_get(value,"path"),NULL);
 		int64_t level;
 		bool pending;
@@ -438,6 +473,7 @@ static int load_notification_state(thermal_service*service){
 		notified->pending=pending;
 		if(pending)service->notification_pending=true;
 	}
+	if(service->notification_pending)service->notification_retry_at_ms=0;
 	ipcbus_result_release(service->bus,&result);
 	return 0;
 }
@@ -481,8 +517,15 @@ int thermal_service_open_source(thermal_service*service,const char*path,
 	{
 		ipcbus_writer state={0};
 		ipcbus_writer_init(&state,NULL,0);
+		ipcbus_write_map_begin(&state);
+		ipcbus_write_key(&state,THERMAL_NOTIFICATION_PENDING);
+		ipcbus_write_bool(&state,false);
+		ipcbus_write_key(&state,THERMAL_NOTIFICATION_RECONCILE_ALL);
+		ipcbus_write_bool(&state,false);
+		ipcbus_write_key(&state,THERMAL_NOTIFICATION_ZONES);
 		ipcbus_write_array_begin(&state);
 		ipcbus_write_array_end(&state);
+		ipcbus_write_map_end(&state);
 		service->notification_state=ipcbus_create_property_writer(service->bus,
 			service->path,THERMAL_NOTIFICATION_STATE,
 			IPCBUS_PROP_READONLY|IPCBUS_PROP_PERSISTENT,&state,NULL,NULL);
@@ -618,12 +661,14 @@ int thermal_service_close(thermal_service*service){
 		errno=EINVAL;
 		return -1;
 	}
-	if(save_notification_state(service)<0)saved=errno;
+	if(service->notification_state>=0&&service->notified&&
+	   save_notification_state(service)<0)saved=errno;
 	service->active=false;
 	if(service->status>=0&&ipcbus_close(service->status)<0)saved=errno;
 	if(service->changed>=0&&ipcbus_close(service->changed)<0)saved=errno;
 	if(service->events>=0&&ipcbus_close(service->events)<0)saved=errno;
-	if(service->notification_state>=0&&ipcbus_close(service->notification_state)<0)saved=errno;
+	if(service->notification_state>=0&&service->notified&&
+	   ipcbus_close(service->notification_state)<0)saved=errno;
 	if(service->bus>=0&&ipcbus_destroy(service->bus)<0)saved=errno;
 	service->status=-1;
 	service->changed=-1;
