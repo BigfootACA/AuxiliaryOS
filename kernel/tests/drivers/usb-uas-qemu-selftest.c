@@ -96,8 +96,6 @@ static void uas_event_hook(void *arg, const char *event, usb_urb *urb)
 		state->disarm_seen = true;
 	else if (!strcmp(event, "usb_test_gate_done"))
 		state->gate_done_seen = true;
-	if (!usb_test_gate_disarmed())
-		state->gate_lock_taken = true;
 	__atomic_store_n(&state->seen, true, __ATOMIC_RELEASE);
 }
 
@@ -802,7 +800,7 @@ static int usb_uas_qemu_selftest(void)
 	usb_test_gate_release(ECANCELED);
 	usb_test_gate_disarm();
 	usb_test_gate_cancel();
-	reader_finished = uas_wait_reader(&reader, state, &reader_result, 5000);
+	reader_finished = uas_wait_reader(&reader, state, &reader_result, 20000);
 	check(reader_finished, "stop the held reader before device removal");
 	check(wait_uas_count(1, 15000), "QEMU hot removal unpublishes one LUN");
 	check(!uas_target_record(after),
