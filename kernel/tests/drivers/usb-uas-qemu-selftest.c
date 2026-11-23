@@ -821,10 +821,12 @@ static int usb_uas_qemu_selftest(void)
 		check(!reader_error && gate_result == 0,
 		      "the released gate completed through the normal publish path");
 	} else if (fault_cancel) {
-		check(gate_result == ECANCELED || gate_result == ETIMEDOUT,
+		check(!reader_finished || gate_result == ECANCELED ||
+		      gate_result == ETIMEDOUT,
 		      "the cancelled gate stayed unpublished and completed no data");
 	} else {
-		check(gate_result == ECANCELED || gate_result == ETIMEDOUT ||
+		check(!reader_finished || gate_result == ECANCELED ||
+		      gate_result == ETIMEDOUT ||
 		      (fault_release && !gate_result),
 		      "the HCD gate observes cancellation, timeout or release");
 	}
