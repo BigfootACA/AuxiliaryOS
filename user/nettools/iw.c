@@ -9,14 +9,15 @@
 
 typedef struct iw_scan_wait{
 	bool done;
+	int64_t cookie;
 	int status;
 	int error;
 }iw_scan_wait;
 
 static void iw_scan_event(int bus,int sub,const ipcbus_message*msg,void*data){
 	iw_scan_wait*wait=data;
-	int64_t status;
-	const char*type;
+	int64_t status=0,cookie;
+	bool scanning;
 	(void)bus;(void)sub;
 	if(msg->type==IPCBUS_MSG_LOST){
 		wait->error=msg->error?:ENOTCONN;
@@ -24,9 +25,9 @@ static void iw_scan_event(int bus,int sub,const ipcbus_message*msg,void*data){
 		return;
 	}
 	if(msg->type!=IPCBUS_MSG_EVENT)return;
-	type=ipcbus_view_string(ipcbus_view_get(msg->value,"type"),NULL);
-	if(!type||strcmp(type,"ScanDone"))return;
-	if(ipcbus_view_int(ipcbus_view_get(msg->value,"status"),&status))
+	if(!ipcbus_view_int(ipcbus_view_get(msg->value,"scan_cookie"),&cookie)||cookie!=wait->cookie)return;
+	if(!ipcbus_view_bool(ipcbus_view_get(msg->value,"scanning"),&scanning)||scanning)return;
+	if(ipcbus_view_int(ipcbus_view_get(ipcbus_view_get(msg->value,"last_error"),"code"),&status))
 		wait->status=(int)status;
 	wait->done=true;
 }
@@ -70,11 +71,36 @@ static unsigned iw_frequency_channel(int64_t frequency){
 	return 0;
 }
 
+static int iw_radios(int bus,unsigned*ids,size_t*count){
+	ipcbus_result res={0};
+	if(ipcbus_read_property(bus,NETD_BUS_PATH "/Wifi","Items",&res)<0)return errno;
+	ipcbus_view rows=ipcbus_view_get(res.value,"Items");
+	int e=0;
+	*count=0;
+	if(ipcbus_view_type(rows)!=IPCBUS_TYPE_ARRAY)e=EPROTO;
+	for(size_t i=0;!e&&i<ipcbus_view_count(rows);i++){
+		const char*id=iw_string(ipcbus_view_at(rows,i),"id");
+		if(!id||strncmp(id,"wphy",4)||!id[4]||id[4+strspn(id+4,"0123456789")]){e=EPROTO;break;}
+		errno=0;
+		unsigned long n=strtoul(id+4,NULL,10);
+		if(errno||n>UINT_MAX){e=ERANGE;break;}
+		if(*count==IW_MAX){e=EOVERFLOW;break;}
+		ids[(*count)++]=(unsigned)n;
+	}
+	ipcbus_result_release(bus,&res);
+	return e;
+}
+
 static int iw_find_interface(int bus,const char*name,unsigned*number,char*path,size_t size){
-	for(unsigned i=0;i<IW_MAX;i++){
+	unsigned ids[IW_MAX];
+	size_t count;
+	int err=iw_radios(bus,ids,&count);
+	if(err)return err;
+	for(size_t index=0;index<count;index++){
+		unsigned i=ids[index];
 		ipcbus_result state={0};
 		const char*ifname;
-		int used=snprintf(path,size,"/kernel/wireless/wlan%u",i);
+		int used=snprintf(path,size,NETD_BUS_PATH "/Wifi/wphy%u",i);
 		if(used<0||(size_t)used>=size)return ENAMETOOLONG;
 		if(!iw_state(bus,path,&state))continue;
 		ifname=iw_string(state.value,"ifname");
@@ -101,10 +127,15 @@ static void iw_interface_line(ipcbus_view state,unsigned number){
 }
 
 static int iw_list_devices(int bus){
-	for(unsigned i=0;i<IW_MAX;i++){
+	unsigned ids[IW_MAX];
+	size_t count;
+	int err=iw_radios(bus,ids,&count);
+	if(err)return err;
+	for(size_t index=0;index<count;index++){
+		unsigned i=ids[index];
 		char path[64];
 		ipcbus_result state={0};
-		snprintf(path,sizeof(path),"/kernel/wireless/wlan%u",i);
+		snprintf(path,sizeof(path),NETD_BUS_PATH "/Wifi/wphy%u",i);
 		if(!iw_state(bus,path,&state))continue;
 		iw_interface_line(state.value,i);
 		ipcbus_result_release(bus,&state);
@@ -124,7 +155,10 @@ static int iw_interface_info(int bus,const char*name){
 	printf("Interface %s\n",name);
 	printf("\tifindex %u\n",if_nametoindex(name));
 	printf("\taddr ");
-	if((address=ipcbus_view_blob(ipcbus_view_get(state.value,"address"),&length))&&length==6){
+	const char*mac=iw_string(state.value,"address");
+	uint8_t bytes[6];
+	if(mac&&!net_parse_hardware(mac,bytes,sizeof(bytes))){
+		address=bytes;length=6;
 		char text[18];
 		net_mac(address,length,text,sizeof(text));
 		puts(text);
@@ -135,39 +169,8 @@ static int iw_interface_info(int bus,const char*name){
 	return 0;
 }
 
-static bool iw_scan_find_ssid(int bus,const char*path,const uint8_t bssid[6],
-	int64_t frequency,char*out,size_t size){
-	ipcbus_result result={0};
-	ipcbus_shm_ref ref;
-	bool found=false;
-	void*address=NULL;
-	if(ipcbus_call_method(bus,path,"ScanResults",NULL,&result)<0)return false;
-	if(!ipcbus_view_shm(ipcbus_view_get(result.value,"results"),&ref)||
-	   ipcbus_shm_map(&ref,false,&address)<0)goto done;
-	ipcbus_view list=ipcbus_view_root(address,ref.size,NULL);
-	for(size_t i=0;i<ipcbus_view_count(list);i++){
-		ipcbus_view bss=ipcbus_view_at(list,i);
-		const uint8_t*found_bssid;
-		const char*ssid;
-		size_t bssid_length=0,ssid_length=0;
-		int64_t found_frequency=0;
-		found_bssid=ipcbus_view_blob(ipcbus_view_get(bss,"bssid"),&bssid_length);
-		ssid=ipcbus_view_blob(ipcbus_view_get(bss,"ssid"),&ssid_length);
-		(void)ipcbus_view_int(ipcbus_view_get(bss,"frequency"),&found_frequency);
-		if(!found_bssid||bssid_length!=6||found_frequency!=frequency||
-		   memcmp(found_bssid,bssid,6)||!ssid||ssid_length>=size)continue;
-		memcpy(out,ssid,ssid_length),out[ssid_length]=0;
-		found=true;
-		break;
-	}
-	ipcbus_shm_unmap(&ref,address);
-done:
-	ipcbus_result_release(bus,&result);
-	return found;
-}
-
 static int iw_link(int bus,const char*name){
-	char path[64],ssid[64];
+	char path[64];
 	ipcbus_result state={0};
 	unsigned number;
 	const uint8_t*bssid;
@@ -176,10 +179,13 @@ static int iw_link(int bus,const char*name){
 	bool connected;
 	if((r=iw_find_interface(bus,name,&number,path,sizeof(path)))!=0)return r;
 	if(!iw_state(bus,path,&state))return errno;
-	bssid=ipcbus_view_blob(ipcbus_view_get(state.value,"bssid"),&length);
+	const char*mac=iw_string(state.value,"bssid");
+	uint8_t bytes[6];
+	if(mac&&!net_parse_hardware(mac,bytes,sizeof(bytes)))length=6;
+	bssid=bytes;
 	connected=bssid&&length==6;
 	if(!ipcbus_view_bool(ipcbus_view_get(state.value,"authorized"),&connected))connected=false;
-	if(!connected){
+	if(!connected||length!=6){
 		puts("Not connected.");
 		ipcbus_result_release(bus,&state);
 		return 0;
@@ -187,8 +193,13 @@ static int iw_link(int bus,const char*name){
 	char text[18];
 	net_mac(bssid,6,text,sizeof(text));
 	printf("Connected to %s (on %s)\n",text,name);
-	if(iw_scan_find_ssid(bus,path,bssid,iw_int(state.value,"frequency"),ssid,sizeof(ssid)))
-		printf("\tSSID: %s\n",ssid);
+	uint8_t ssid[32];
+	size_t ssid_length=0;
+	const char*hex=iw_string(state.value,"ssid_hex");
+	if(hex&&!net_hex_decode(hex,ssid,sizeof(ssid),&ssid_length)&&ssid_length){
+		fputs("\tSSID: ",stdout);
+		iw_escape((const char*)ssid,ssid_length);putchar('\n');
+	}
 	printf("\tfreq: %lld\n",(long long)iw_int(state.value,"frequency"));
 	printf("\tauthentication: %s\n",iw_string(state.value,"authentication")?:"unknown");
 	ipcbus_result_release(bus,&state);
@@ -196,7 +207,7 @@ static int iw_link(int bus,const char*name){
 }
 
 static int iw_scan(int bus,const char*name,const char*ssid){
-	char path[64];
+	char path[64],phy_path[64];
 	ipcbus_result result={0},shm={0};
 	unsigned number;
 	ipcbus_writer writer;
@@ -206,6 +217,7 @@ static int iw_scan(int bus,const char*name,const char*ssid){
 	void*address=NULL;
 	int r=0;
 	if((r=iw_find_interface(bus,name,&number,path,sizeof(path)))!=0)return r;
+	snprintf(phy_path,sizeof(phy_path),NETD_BUS_PATH "/Wifi/wphy%u",number);
 	if((subscription=ipcbus_subscribe(bus,path,"Events",iw_scan_event,
 		&wait))<0)return errno;
 	(void)subscription;
@@ -216,9 +228,10 @@ static int iw_scan(int bus,const char*name,const char*ssid){
 		ipcbus_write_string(&writer,ssid);
 		ipcbus_write_map_end(&writer);
 	}
-	r=ipcbus_call_method_writer(bus,path,"Scan",&writer,&result);
+	r=ipcbus_call_method_writer(bus,phy_path,"Scan",&writer,&result);
 	ipcbus_writer_fini(&writer);
 	if(r<0){r=errno;ipcbus_close(subscription);return r;}
+	if(result.status>=0&&!ipcbus_view_int(ipcbus_view_get(result.value,"scan_cookie"),&wait.cookie))result.status=-EPROTO;
 	if(result.status<0){r=-result.status;ipcbus_result_release(bus,&result);ipcbus_close(subscription);return r;}
 	ipcbus_result_release(bus,&result);
 	{
@@ -234,7 +247,7 @@ static int iw_scan(int bus,const char*name,const char*ssid){
 	if(!wait.done)return ETIMEDOUT;
 	if(wait.error)return wait.error;
 	if(wait.status)return wait.status<0?-wait.status:wait.status;
-	if(ipcbus_call_method(bus,path,"ScanResults",NULL,&shm)<0)return errno;
+	if(ipcbus_call_method(bus,phy_path,"ScanResults",NULL,&shm)<0)return errno;
 	if(!ipcbus_view_shm(ipcbus_view_get(shm.value,"results"),&ref)||
 	   ipcbus_shm_map(&ref,false,&address)<0){r=errno;goto done;}
 	ipcbus_view list=ipcbus_view_root(address,ref.size,NULL);
@@ -269,16 +282,21 @@ done:
 }
 
 static int iw_list_phys(int bus){
-	for(unsigned i=0;i<IW_MAX;i++){
+	unsigned ids[IW_MAX];
+	size_t count;
+	int err=iw_radios(bus,ids,&count);
+	if(err)return err;
+	for(size_t index=0;index<count;index++){
+		unsigned i=ids[index];
 		char path[64];
 		ipcbus_result result={0};
-		snprintf(path,sizeof(path),"/kernel/wireless/phy%u",i);
+		snprintf(path,sizeof(path),NETD_BUS_PATH "/Wifi/wphy%u",i);
 		if(ipcbus_read_property(bus,path,"Info",&result)<0)continue;
 		printf("Wiphy phy%u\n",i);
-		ipcbus_result_release(bus,&result);
-		if(ipcbus_read_property(bus,path,"Regulatory",&result)==0){
-			for(size_t j=0;j<ipcbus_view_count(result.value);j++){
-				ipcbus_view channel=ipcbus_view_at(result.value,j);
+		{
+			ipcbus_view regulatory=ipcbus_view_get(result.value,"regulatory");
+			for(size_t j=0;j<ipcbus_view_count(regulatory);j++){
+				ipcbus_view channel=ipcbus_view_at(regulatory,j);
 				int64_t frequency=0,power=0,flags=0;
 				(void)ipcbus_view_int(ipcbus_view_get(channel,"frequency"),&frequency);
 				(void)ipcbus_view_int(ipcbus_view_get(channel,"max_power_dbm"),&power);

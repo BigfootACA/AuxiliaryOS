@@ -625,6 +625,7 @@ run_case(){
 		registry-editor)memory=512;;
 		pkgd)memory=512;;
 		nettools|nettools-smp2)memory=1024;;
+		settings)memory=256;;
 	esac
 	case "$args" in *driver_selftest=all*)memory=512;;esac
 	case "$name" in nomap-*)memory=1024;;esac

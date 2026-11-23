@@ -160,7 +160,7 @@ static int mock_connect_owner(int ready_fd,int result_fd){
 	int bus=-1,method=-1,result=1;
 	char ready='1';
 	if((bus=ipcbus_create())<0||
-		(method=ipcbus_create_method(bus,SETTINGS_KERNEL_ROOT "/wireless/wlan0","Connect",
+		(method=ipcbus_create_method(bus,SETTINGS_WIFI_ROOT "/wphy0","Join",
 			mock_connect,NULL))<0||write(ready_fd,&ready,1)!=1)goto done;
 	test_wait_while(connect_capture_count<CONNECT_CAPTURE_MAX)
 		if(ipcbus_poll(bus,100)<0)goto done;
@@ -224,7 +224,7 @@ static int32_t mock_boot_rescan(int,ipcbus_call*,const ipcbus_message*,void*);
 static void mock_services_open(void){
 	int bus=services_mock_state.bus=ipcbus_create();
 	ipcbus_value*state,*entries,*array,*entry;
-	uint8_t bssid[6]={0x02,0,0,0,0,1};
+	ipcbus_value*failure=ipcbus_value_map();
 	services_mock_state.wireless_state=services_mock_state.governor=-1;
 	services_mock_state.log_level=services_mock_state.log_size=-1;
 	services_mock_state.boot_entries=-1;
@@ -236,10 +236,11 @@ static void mock_services_open(void){
 	ipcbus_value_set(state,"authorized",ipcbus_value_bool(true));
 	ipcbus_value_set(state,"claimed",ipcbus_value_bool(false));
 	ipcbus_value_set(state,"scanning",ipcbus_value_bool(false));
-	ipcbus_value_set(state,"error",ipcbus_value_int(0));
-	ipcbus_value_set(state,"bssid",ipcbus_value_blob(bssid,sizeof(bssid)));
+	ipcbus_value_set(failure,"code",ipcbus_value_int(0));
+	ipcbus_value_set(state,"last_error",failure);
+	ipcbus_value_set(state,"ssid_hex",ipcbus_value_string("486f6d65206e6574776f726b"));
 	services_mock_state.wireless_state=mock_property(
-		bus,SETTINGS_KERNEL_ROOT "/wireless/wlan0","State",state
+		bus,SETTINGS_WIFI_ROOT "/wphy0","State",state
 	);
 	services_mock_state.governor=mock_property_string(
 		bus,SETTINGS_KERNEL_ROOT "/cpufreq/policy0","Governor","performance"
@@ -271,10 +272,10 @@ static void mock_services_open(void){
 static void mock_service_methods_open(void){
 	int bus=services_mock_state.bus;
 	if(bus<0)return;
-	(void)ipcbus_create_method(bus,SETTINGS_KERNEL_ROOT "/wireless/wlan0","Scan",mock_wifi_scan,NULL);
-	(void)ipcbus_create_method(bus,SETTINGS_KERNEL_ROOT "/wireless/wlan0","ScanResults",mock_wifi_results,NULL);
-	(void)ipcbus_create_method(bus,SETTINGS_KERNEL_ROOT "/wireless/wlan0","Connect",mock_wifi_connect,NULL);
-	(void)ipcbus_create_method(bus,SETTINGS_KERNEL_ROOT "/wireless/wlan0","Disconnect",mock_wifi_disconnect,NULL);
+	(void)ipcbus_create_method(bus,SETTINGS_WIFI_ROOT "/wphy0","Scan",mock_wifi_scan,NULL);
+	(void)ipcbus_create_method(bus,SETTINGS_WIFI_ROOT "/wphy0","ScanResults",mock_wifi_results,NULL);
+	(void)ipcbus_create_method(bus,SETTINGS_WIFI_ROOT "/wphy0","Join",mock_wifi_connect,NULL);
+	(void)ipcbus_create_method(bus,SETTINGS_WIFI_ROOT "/wphy0","Disconnect",mock_wifi_disconnect,NULL);
 	(void)ipcbus_create_method(bus,"/system/log","Clear",mock_log_clear,NULL);
 	(void)ipcbus_create_method(bus,"/system/bootmgr","Rescan",mock_boot_rescan,NULL);
 }
@@ -288,7 +289,7 @@ static void mock_services_close(void){
 static void mock_wifi_publish(
 	const char*state_text,const char*authentication,bool authorized,int error
 ){
-	uint8_t bssid[6]={0x02,0,0,0,0,1};
+	ipcbus_value*failure=ipcbus_value_map();
 	ipcbus_value*state=ipcbus_value_map();
 	ipcbus_value_set(state,"state",ipcbus_value_string(state_text));
 	ipcbus_value_set(state,"authentication",ipcbus_value_string(authentication));
@@ -296,8 +297,9 @@ static void mock_wifi_publish(
 	ipcbus_value_set(state,"authorized",ipcbus_value_bool(authorized));
 	ipcbus_value_set(state,"claimed",ipcbus_value_bool(false));
 	ipcbus_value_set(state,"scanning",ipcbus_value_bool(false));
-	ipcbus_value_set(state,"error",ipcbus_value_int(error));
-	ipcbus_value_set(state,"bssid",ipcbus_value_blob(bssid,sizeof(bssid)));
+	ipcbus_value_set(failure,"code",ipcbus_value_int(error));
+	ipcbus_value_set(state,"last_error",failure);
+	ipcbus_value_set(state,"ssid_hex",ipcbus_value_string("486f6d65206e6574776f726b"));
 	if(services_mock_state.wireless_state>=0)
 		(void)ipcbus_property_set(services_mock_state.wireless_state,state);
 	ipcbus_value_free(state);
@@ -520,9 +522,9 @@ static int32_t mock_owner_connect(int bus,ipcbus_call*call,const ipcbus_message*
 
 static int mock_owner_run(int command,int acknowledgement){
 	static const char*const paths[]={
-		CONF_SECRET_BUS_PATH,CONF_SECRET_BUS_PATH,SETTINGS_KERNEL_ROOT "/wireless/wlan0"
+		CONF_SECRET_BUS_PATH,CONF_SECRET_BUS_PATH,SETTINGS_WIFI_ROOT "/wphy0"
 	};
-	static const char*const names[]={"Status","MigrationPending","Connect"};
+	static const char*const names[]={"Status","MigrationPending","Join"};
 	ipcbus_method_cb callbacks[]={mock_secret_status,mock_secret_migration,mock_owner_connect};
 	int bus=-1,methods[3]={-1,-1,-1},result=1;
 	char ready='1';
@@ -1767,7 +1769,7 @@ static void test_window(void){
 	check(press_prefix(window,"Home network")&&
 		window_fake_accessibility_find(&window_mock,"8 to 63 characters or 64 hex digits",
 			WINDOW_ACCESSIBILITY_ROLE_TEXT_FIELD)&&
-		window_fake_accessibility_find(&window_mock,"Connect",WINDOW_ACCESSIBILITY_ROLE_BUTTON),
+		window_fake_accessibility_find(&window_mock,"Join",WINDOW_ACCESSIBILITY_ROLE_BUTTON),
 		"a secured network opens the passphrase page");
 	{
 		lv_obj_t*password=find_password_textarea(aux_lv_window_screen(window));

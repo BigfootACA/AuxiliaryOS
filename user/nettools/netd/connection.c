@@ -810,8 +810,12 @@ void netd_owner_gone(netd*n,unsigned owner){
 				found=&n->profiles[i];break;
 			}
 		if(!found)break;
+		char id[NETD_ID_MAX];
+		strlcpy(id,found->id,sizeof(id));
 		if(netd_profile_delete(n,found->id,n->config_revision,true,false,
 			error,sizeof(error)))break;
+		/* A Join keeps its credential in memory only, in a few slots. */
+		(void)netd_secret_remove(n,id);
 	}
 	{
 		bool used=false;

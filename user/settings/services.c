@@ -8,7 +8,7 @@
 #include<string.h>
 #include<unistd.h>
 
-#define WIRELESS_ROOT SETTINGS_KERNEL_ROOT "/wireless"
+#define WIRELESS_ROOT SETTINGS_WIFI_ROOT
 #define CPUFREQ_ROOT SETTINGS_KERNEL_ROOT "/cpufreq"
 #define DEVFREQ_ROOT SETTINGS_KERNEL_ROOT "/devfreq"
 #define BOOTMGR_PATH "/system/bootmgr"
@@ -303,6 +303,8 @@ static void wifi_scan_results(void){
 	ipcbus_result_release(services.bus,&result);
 }
 
+static int hex_digit(char c);
+
 void settings_services_refresh_wifi(void){
 	ipcbus_result result={0};
 	services.wifi.present=wifi_discover();
@@ -315,7 +317,6 @@ void settings_services_refresh_wifi(void){
 	}
 	{
 		ipcbus_view value=result.value;
-		const uint8_t*bssid;
 		size_t length=0;
 		int64_t number=0;
 		bool flag=false;
@@ -326,19 +327,21 @@ void settings_services_refresh_wifi(void){
 			sizeof(services.wifi.interface));
 		services.wifi.scanning=ipcbus_view_bool(ipcbus_view_get(value,"scanning"),&flag)&&flag;
 		flag=false;
-		services.wifi.claimed=ipcbus_view_bool(ipcbus_view_get(value,"claimed"),&flag)&&flag;
+		services.wifi.claimed=ipcbus_view_string(ipcbus_view_get(value,"connection"),NULL)!=NULL;
 		flag=false;
 		services.wifi.authorized=ipcbus_view_bool(ipcbus_view_get(value,"authorized"),&flag)&&flag;
-		if(!ipcbus_view_int(ipcbus_view_get(value,"error"),&number))number=0;
+		(void)ipcbus_view_int(ipcbus_view_get(ipcbus_view_get(value,"last_error"),"code"),&number);
 		services.wifi.error=number;
-		bssid=ipcbus_view_blob(ipcbus_view_get(value,"bssid"),&length);
-		services.wifi.ssid[0]=0;
-		if(bssid&&length==6U)for(size_t index=0;index<services.wifi.count;index++)
-			if(!memcmp(bssid,services.wifi.aps[index].bssid,6U)){
-				copy_text(services.wifi.ssid,sizeof(services.wifi.ssid),
-					services.wifi.aps[index].ssid,strlen(services.wifi.aps[index].ssid));
-				break;
+		const char*ssid=ipcbus_view_string(ipcbus_view_get(value,"ssid_hex"),&length);
+		size_t used=0;
+		if(ssid&&!(length%2)&&length/2<sizeof(services.wifi.ssid)){
+			for(;used<length/2;used++){
+				int hi=hex_digit(ssid[2*used]),lo=hex_digit(ssid[2*used+1]);
+				if(hi<0||lo<0){used=0;break;}
+				services.wifi.ssid[used]=(char)(hi*16+lo);
 			}
+		}
+		services.wifi.ssid[used]=0;
 		services.wifi.valid=true;
 	}
 	ipcbus_result_release(services.bus,&result);
@@ -442,7 +445,7 @@ int settings_services_wifi_connect_ap(const settings_wifi_ap*ap,const char*passw
 	if(request.writer.error){errno=request.writer.error;goto fail;}
 	result.timeout_ms=5000;
 	call=ipcbus_call_method_writer(
-		services.bus,services.wifi.path,"Connect",&request.writer,&result
+		services.bus,services.wifi.path,"Join",&request.writer,&result
 	);
 	saved=errno;
 	status=result.status;

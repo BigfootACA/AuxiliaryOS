@@ -72,7 +72,7 @@ typedef struct netd_wifi{
 	bool blocked_soft;
 	bool blocked_hard;
 	int info_prop,state_prop,events;
-	int scan,scan_results,connect,disconnect,forget,set_credential,set_blocked;
+	int scan,scan_results,join,connect,disconnect,forget,set_credential,set_blocked;
 }netd_wifi;
 
 typedef struct netd_owner{
@@ -367,6 +367,7 @@ extern int64_t netd_wifi_profile_signal(netd*n,netd_wifi*wifi,
 	const cJSON*profile);
 extern bool netd_wifi_authorized(netd*n,netd_wifi*wifi);
 extern bool netd_wifi_blocked(netd*n,netd_wifi*wifi);
+extern int netd_wifi_join(netd*n,netd_wifi*w,ipcbus_call*call,const ipcbus_message*msg);
 extern int netd_wifi_method(netd*n,netd_wifi*wifi,const char*name,
 	ipcbus_call*call,const ipcbus_message*msg);
 extern cJSON*netd_wifi_state_json(netd*n,netd_wifi*wifi);

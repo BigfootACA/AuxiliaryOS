@@ -140,11 +140,19 @@ static int test_ephemeral_profile(void){
 	test_check(&r,n.nprofiles==1&&n.profiles[0].ephemeral&&
 		n.profiles[0].owner==0,
 		"a profile rebuild keeps ephemeral ownership");
+	test_check(&r,!netd_secret_save(&n,"wired-default","passphrase",
+		"password1",9,false),"a Join keeps its credential in memory");
 	netd_owner_gone(&n,0);
 	profiles=cJSON_GetObjectItemCaseSensitive(n.config,"profiles");
 	test_check(&r,n.nprofiles==0&&profiles&&!cJSON_GetArraySize(profiles)&&
 		!n.owners[0].used,
 		"an owner hanging up deletes its ephemeral profile");
+	{
+		bool held=false;
+		for(size_t i=0;i<ARRAY_SIZE(n.secrets);i++)
+			held|=n.secrets[i].used;
+		test_check(&r,!held,"an owner hanging up frees its in-memory credentials");
+	}
 	cJSON_Delete(n.config);
 	return (int)r.failed;
 }

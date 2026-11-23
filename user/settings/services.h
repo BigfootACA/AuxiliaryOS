@@ -9,7 +9,14 @@
 #include<ipcbus.h>
 
 #ifndef SETTINGS_KERNEL_ROOT
+#define SETTINGS_WIFI_ROOT "/system/network/Wifi"
+#define SETTINGS_DEVICE_ROOT "/system/device"
+#define SETTINGS_POWER_ROOT "/system/power"
 #define SETTINGS_KERNEL_ROOT "/kernel"
+#else
+#define SETTINGS_WIFI_ROOT SETTINGS_KERNEL_ROOT "/wifi"
+#define SETTINGS_DEVICE_ROOT SETTINGS_KERNEL_ROOT "/device"
+#define SETTINGS_POWER_ROOT SETTINGS_KERNEL_ROOT "/power"
 #endif
 
 #define SETTINGS_WIFI_MAX 32U

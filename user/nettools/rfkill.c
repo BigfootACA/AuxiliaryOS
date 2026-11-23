@@ -2,12 +2,11 @@
 #include"nettools.h"
 #include<ipcbus.h>
 
-#define RFKILL_BUS "/kernel/radio/rfkill"
+#define RFKILL_BUS "/system/network"
 #define RFKILL_MAX 64U
 
 typedef struct rfkill_entry{
 	unsigned id;
-	char path[256];
 	char name[64],type[32];
 	bool soft,hard;
 }rfkill_entry;
@@ -39,60 +38,35 @@ static const char*column_name(unsigned column){
 
 static int read_items(rfkill_entry*items,size_t*count){
 	ipcbus_result list={0};
-	int bus=ipcbus_create();
-	size_t used=0;
+	int bus=ipcbus_create(),err=0;
 	if(bus<0)return -1;
-	if(ipcbus_call_method(bus,RFKILL_BUS,"ListPage",NULL,&list)<0||
-	   list.status<0){
-		ipcbus_result_release(bus,&list);
-		ipcbus_destroy(bus);
-		return -1;
-	}
-	ipcbus_view entries=ipcbus_view_get(list.value,"entries");
-	for(size_t i=0;i<ipcbus_view_count(entries);i++){
-		const char*path=ipcbus_view_string(ipcbus_view_get(
-			ipcbus_view_at(entries,i),"path"),NULL);
-		ipcbus_result info={0},soft={0},hard={0},index={0};
-		const char*name,*type;
-		int64_t id=0;
-		if(!path||ipcbus_read_property(bus,path,"Info",&info)<0)continue;
-		name=ipcbus_view_string(ipcbus_view_get(info.value,"name"),NULL);
-		type=ipcbus_view_string(ipcbus_view_get(info.value,"type"),NULL);
-		if(!name||!type||ipcbus_read_property(bus,path,"Index",&index)<0||
-		   !ipcbus_view_int(index.value,&id)||id<=0||id>UINT_MAX){
-			ipcbus_result_release(bus,&info);
-			ipcbus_result_release(bus,&index);
-			continue;
+	if(ipcbus_call_method(bus,RFKILL_BUS,"RfkillList",NULL,&list)<0)err=errno;
+	else if(list.status<0)err=-list.status;
+	else{
+		ipcbus_view rows=ipcbus_view_get(list.value,"items");
+		size_t n=ipcbus_view_count(rows);
+		if(ipcbus_view_type(rows)!=IPCBUS_TYPE_ARRAY)err=EPROTO;
+		if(n>RFKILL_MAX)err=ENOSPC;
+		for(size_t i=0;!err&&i<n;i++){
+			ipcbus_view row=ipcbus_view_at(rows,i);
+			rfkill_entry*entry=&items[i];
+			int64_t id;
+			const char*name=ipcbus_view_string(ipcbus_view_get(row,"name"),NULL);
+			const char*type=ipcbus_view_string(ipcbus_view_get(row,"type"),NULL);
+			if(!name||!type||!ipcbus_view_int(ipcbus_view_get(row,"id"),&id)||
+			   id<=0||id>UINT_MAX||!ipcbus_view_bool(ipcbus_view_get(row,"soft"),&entry->soft)||
+			   !ipcbus_view_bool(ipcbus_view_get(row,"hard"),&entry->hard)){err=EPROTO;break;}
+			entry->id=(unsigned)id;
+			strlcpy(entry->name,name,sizeof(entry->name));
+			strlcpy(entry->type,type,sizeof(entry->type));
 		}
-		if(used==RFKILL_MAX){
-			ipcbus_result_release(bus,&info);
-			ipcbus_result_release(bus,&index);
-			ipcbus_result_release(bus,&list);
-			ipcbus_destroy(bus);
-			errno=ENOSPC;
-			return -1;
-		}
-		rfkill_entry*entry=&items[used++];
-		memset(entry,0,sizeof(*entry));
-		entry->id=(unsigned)id;
-		strlcpy(entry->path,path,sizeof(entry->path));
-		strlcpy(entry->name,name,sizeof(entry->name));
-		strlcpy(entry->type,type,sizeof(entry->type));
-		(void)ipcbus_read_property(bus,path,"SoftBlocked",&soft);
-		(void)ipcbus_read_property(bus,path,"HardBlocked",&hard);
-		(void)ipcbus_view_bool(soft.value,&entry->soft);
-		(void)ipcbus_view_bool(hard.value,&entry->hard);
-		ipcbus_result_release(bus,&info);
-		ipcbus_result_release(bus,&index);
-		ipcbus_result_release(bus,&soft);
-		ipcbus_result_release(bus,&hard);
+		if(!err)*count=n;
 	}
 	ipcbus_result_release(bus,&list);
 	ipcbus_destroy(bus);
-	*count=used;
+	if(err){errno=err;return -1;}
 	return 0;
 }
-
 static bool matches(const rfkill_entry*entry,const char*match){
 	if(!match)return true;
 	if(!strcmp(match,entry->name)||!strcmp(match,entry->type))return true;
@@ -102,17 +76,25 @@ static bool matches(const rfkill_entry*entry,const char*match){
 	return !errno&&!*end&&end!=match&&id<=UINT_MAX&&id==entry->id;
 }
 
-static int set_blocked(const char*path,bool blocked){
-	ipcbus_value*value=ipcbus_value_bool(blocked);
-	int bus=ipcbus_create(),status=-1;
+static int set_blocked(unsigned id,bool blocked){
+	int bus=ipcbus_create();
 	if(bus<0)return -1;
-	if(!value){ipcbus_destroy(bus);return -1;}
-	if(ipcbus_write_property(bus,path,"SoftBlocked",value)>=0)status=0;
-	ipcbus_value_free(value);
+	ipcbus_result reply={0};
+	ipcbus_writer w;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"id");ipcbus_write_int(&w,id);
+	ipcbus_write_key(&w,"blocked");ipcbus_write_bool(&w,blocked);
+	ipcbus_write_map_end(&w);
+	int e=w.error;
+	if(!e)e=ipcbus_call_method_writer(bus,RFKILL_BUS,"SetRfkill",&w,&reply)<0?errno:
+		reply.status<0?-reply.status:0;
+	ipcbus_writer_fini(&w);
+	ipcbus_result_release(bus,&reply);
 	ipcbus_destroy(bus);
-	return status;
+	if(e){errno=e;return -1;}
+	return 0;
 }
-
 static int parse_columns(const char*text,bool columns[COLUMNS]){
 	char copy[128],*save=NULL;
 	if(!text||!*text||strlen(text)>=sizeof(copy))return -1;
@@ -216,7 +198,7 @@ int rfkill_main(int argc,char**argv){
 		}
 		bool blocked=!strcmp(command,"block")||
 			(!strcmp(command,"toggle")&&!items[i].soft);
-		if(set_blocked(items[i].path,blocked)<0){
+		if(set_blocked(items[i].id,blocked)<0){
 			net_error("%s: %s",items[i].name,strerror(errno));
 			status=1;
 		}else changed++;

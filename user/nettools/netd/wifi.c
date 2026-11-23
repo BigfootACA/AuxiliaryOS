@@ -9,7 +9,7 @@
 #include"../nettools.h"
 #include"netd.h"
 
-#define WIFI_RFKILL_BUS "/kernel/rfkill"
+#define WIFI_RFKILL_BUS "/kernel/radio/rfkill"
 
 static const char*view_string(ipcbus_view view,const char*key){
 	return ipcbus_view_string(ipcbus_view_get(view,key),NULL);
@@ -98,7 +98,7 @@ static cJSON*wifi_info_json(netd*n,netd_wifi*w){
 		return NULL;
 	}
 	cJSON_AddStringToObject(info,"id",w->id);
-	cJSON_AddStringToObject(info,"kernel_path",w->path);
+	cJSON_AddStringToObject(info,"ifname",w->ifname);
 	cJSON_AddStringToObject(info,"link",w->link);
 	for(size_t i=0;i<w->nsecurity;i++)
 		cJSON_AddItemToArray(security,cJSON_CreateString(w->security[i]));
@@ -106,6 +106,8 @@ static cJSON*wifi_info_json(netd*n,netd_wifi*w){
 	if(!ipcbus_read_property(n->bus,w->phy,"Regulatory",&result)&&
 	   result.status>=0){
 		ipcbus_view channels=result.value;
+		cJSON*regulatory=NULL;
+		if(!net_bus_to_json(channels,&regulatory))cJSON_AddItemToObject(info,"regulatory",regulatory);
 		for(size_t i=0;i<ipcbus_view_count(channels);i++){
 			int64_t frequency=view_int(ipcbus_view_at(channels,i),
 				"frequency",0);
@@ -125,6 +127,13 @@ cJSON*netd_wifi_state_json(netd*n,netd_wifi*w){
 	char*hex=NULL;
 	if(!state)return NULL;
 	cJSON_AddStringToObject(state,"id",w->id);
+	cJSON_AddStringToObject(state,"ifname",w->ifname);
+	netd_link*link=netd_link_find(n,w->link);
+	char mac[18];
+	if(link&&link->hardware_len==6&&!net_format_mac(link->hardware,6,mac,sizeof(mac)))
+		cJSON_AddStringToObject(state,"address",mac);
+	if(w->bssid_len==6&&!net_format_mac(w->bssid,6,mac,sizeof(mac)))
+		cJSON_AddStringToObject(state,"bssid",mac);
 	cJSON_AddStringToObject(state,"epoch",n->epoch);
 	cJSON_AddNumberToObject(state,"generation",(double)n->generation);
 	cJSON_AddStringToObject(state,"link",w->link);
@@ -186,6 +195,7 @@ static void wifi_destroy(netd*n,netd_wifi*w){
 	if(w->scan>=0)ipcbus_close(w->scan);
 	if(w->scan_results>=0)ipcbus_close(w->scan_results);
 	if(w->connect>=0)ipcbus_close(w->connect);
+	if(w->join>=0)ipcbus_close(w->join);
 	if(w->disconnect>=0)ipcbus_close(w->disconnect);
 	if(w->forget>=0)ipcbus_close(w->forget);
 	if(w->set_credential>=0)ipcbus_close(w->set_credential);
@@ -193,13 +203,15 @@ static void wifi_destroy(netd*n,netd_wifi*w){
 	(void)n;
 	memset(w,0,sizeof(*w));
 	w->info_prop=w->state_prop=w->events=-1;
-	w->scan=w->scan_results=w->connect=w->disconnect=-1;
+	w->scan=w->scan_results=w->join=w->connect=w->disconnect=-1;
 	w->forget=w->set_credential=w->set_blocked=-1;
 }
 
 static int wifi_method_Scan(int bus,ipcbus_call*call,
 	const ipcbus_message*msg,void*data);
 static int wifi_method_ScanResults(int bus,ipcbus_call*call,
+	const ipcbus_message*msg,void*data);
+static int wifi_method_Join(int bus,ipcbus_call*call,
 	const ipcbus_message*msg,void*data);
 static int wifi_method_Connect(int bus,ipcbus_call*call,
 	const ipcbus_message*msg,void*data);
@@ -217,6 +229,7 @@ static int wifi_create_objects(netd*n,netd_wifi*w){
 		uint32_t flags;mode_t mode;int*handle;}methods[]={
 		{"Scan",wifi_method_Scan,0,0500,&w->scan},
 		{"ScanResults",wifi_method_ScanResults,0,0500,&w->scan_results},
+		{"Join",wifi_method_Join,IPCBUS_REG_SECRET,0500,&w->join},
 		{"Connect",wifi_method_Connect,0,0500,&w->connect},
 		{"Disconnect",wifi_method_Disconnect,0,0500,&w->disconnect},
 		{"Forget",wifi_method_Forget,0,0500,&w->forget},
@@ -328,32 +341,31 @@ static int wifi_state_read(netd*n,netd_wifi*w,bool*publish){
 	return 0;
 }
 
-static int wifi_rfkill_read(netd*n,netd_wifi*w){
-	ipcbus_result result={0};
-	const char*base=strrchr(w->phy,'/');
-	bool soft=w->blocked_soft,hard=w->blocked_hard;
-	if(base)base++;else base=w->phy;
-	w->blocked_soft=w->blocked_hard=false;
-	if(ipcbus_read_property(n->bus,WIFI_RFKILL_BUS,"Items",&result)<0)
-		return 0;
-	if(result.status<0){ipcbus_result_release(n->bus,&result);return 0;}
-	{
-		ipcbus_view items=result.value;
-		for(size_t i=0;i<ipcbus_view_count(items);i++){
-			ipcbus_view item=ipcbus_view_at(items,i);
-			const char*type=view_string(item,"type");
-			const char*name=view_string(item,"name");
-			if(!type||strcmp(type,"wlan")||!name)continue;
-			if(strcmp(name,base)&&strcmp(name,w->ifname))continue;
-			w->blocked_soft|=view_bool(item,"soft",false);
-			w->blocked_hard|=view_bool(item,"hard",false);
-			break;
-		}
-	}
-	ipcbus_result_release(n->bus,&result);
-	return soft!=w->blocked_soft||hard!=w->blocked_hard;
+static int wifi_radio(netd*n,netd_wifi*w,char*path,size_t size){
+	ipcbus_result res={0};
+	if(ipcbus_read_property(n->bus,w->phy,"Rfkill",&res)<0)return errno;
+	const char*name=ipcbus_view_string(res.value,NULL);
+	int e=!name?ENODEV:strncmp(name,WIFI_RFKILL_BUS "/",sizeof(WIFI_RFKILL_BUS))?EPROTO:
+		strlcpy(path,name,size)>=size?ENAMETOOLONG:0;
+	ipcbus_result_release(n->bus,&res);
+	return e;
 }
 
+static int wifi_rfkill_read(netd*n,netd_wifi*w){
+	char path[IPCBUS_PATH_MAX];
+	bool soft=false,hard=false;
+	int r=wifi_radio(n,w,path,sizeof(path));
+	if(!r){
+		ipcbus_result a={0},b={0};
+		if(ipcbus_read_property(n->bus,path,"SoftBlocked",&a)<0||
+		   !ipcbus_view_bool(a.value,&soft)||ipcbus_read_property(n->bus,path,"HardBlocked",&b)<0||
+		   !ipcbus_view_bool(b.value,&hard))hard=true;
+		ipcbus_result_release(n->bus,&a);ipcbus_result_release(n->bus,&b);
+	}else if(r!=ENODEV)hard=true;
+	bool changed=soft!=w->blocked_soft||hard!=w->blocked_hard;
+	w->blocked_soft=soft;w->blocked_hard=hard;
+	return changed;
+}
 static netd_wifi*wifi_slot(netd*n,const char*path){
 	for(size_t i=0;i<n->nwifi;i++)
 		if(n->wifi[i].present&&!strcmp(n->wifi[i].path,path))
@@ -365,7 +377,7 @@ static netd_wifi*wifi_slot(netd*n,const char*path){
 		netd_wifi*w=&n->wifi[n->nwifi++];
 		memset(w,0,sizeof(*w));
 		w->info_prop=w->state_prop=w->events=-1;
-		w->scan=w->scan_results=w->connect=w->disconnect=-1;
+		w->scan=w->scan_results=w->join=w->connect=w->disconnect=-1;
 		w->forget=w->set_credential=w->set_blocked=-1;
 		return w;
 	}
@@ -376,7 +388,7 @@ static int wifi_probe(netd*n,const char*phy){
 	ipcbus_result result={0};
 	netd_wifi*w;
 	netd_link*link;
-	const char*ifname;
+	char ifname[IFNAMSIZ];
 	bool publish=false;
 	int r=0;
 	snprintf(path,sizeof(path),"/kernel/wireless/%s",phy);
@@ -394,16 +406,17 @@ static int wifi_probe(netd*n,const char*phy){
 	if(result.status<0){
 		r=-result.status;ipcbus_result_release(n->bus,&result);return r;
 	}
-	ifname=view_string(result.value,"interface");
+	const char*interface=view_string(result.value,"interface");
+	bool valid=interface&&*interface&&strlcpy(ifname,interface,sizeof(ifname))<sizeof(ifname);
 	ipcbus_result_release(n->bus,&result);
-	if(!ifname)return 0;
+	if(!valid)return 0;
 	if(!(link=link_by_name(n,ifname)))return 0;
 	snprintf(path,sizeof(path),"/kernel/wireless/%s",ifname);
 	if(!(w=wifi_slot(n,path)))return ENOSPC;
 	if(!w->present){
 		memset(w,0,sizeof(*w));
 		w->netd=n;w->info_prop=w->state_prop=w->events=-1;
-		w->scan=w->scan_results=w->connect=w->disconnect=-1;
+		w->scan=w->scan_results=w->join=w->connect=w->disconnect=-1;
 		w->forget=w->set_credential=w->set_blocked=-1;
 		strlcpy(w->path,path,sizeof(w->path));
 		snprintf(w->phy,sizeof(w->phy),"/kernel/wireless/%s",phy);
@@ -434,7 +447,7 @@ int netd_wifi_init(netd*n){
 	for(size_t i=0;i<ARRAY_SIZE(n->wifi);i++){
 		n->wifi[i].info_prop=n->wifi[i].state_prop=n->wifi[i].events=-1;
 		n->wifi[i].scan=n->wifi[i].scan_results=-1;
-		n->wifi[i].connect=n->wifi[i].disconnect=n->wifi[i].forget=-1;
+		n->wifi[i].join=n->wifi[i].connect=n->wifi[i].disconnect=n->wifi[i].forget=-1;
 		n->wifi[i].set_credential=n->wifi[i].set_blocked=-1;
 	}
 	if(!empty)return ENOMEM;
@@ -602,30 +615,6 @@ int netd_wifi_disconnect(netd*n,netd_wifi*wifi){
 		wifi->last_error[0]=0;
 		wifi_publish_state(n,wifi,"state-changed");
 	}
-	return r;
-}
-
-static int wifi_rfkill_id(netd*n,netd_wifi*w,int64_t*id){
-	ipcbus_result result={0};
-	const char*base=strrchr(w->phy,'/');
-	int r=ENODEV;
-	if(!base)return EINVAL;
-	base++;
-	if(ipcbus_read_property(n->bus,WIFI_RFKILL_BUS,"Items",&result)<0)
-		return errno;
-	if(result.status<0){ipcbus_result_release(n->bus,&result);return -result.status;}
-	for(size_t i=0;i<ipcbus_view_count(result.value);i++){
-		ipcbus_view item=ipcbus_view_at(result.value,i);
-		const char*type=view_string(item,"type");
-		const char*name=view_string(item,"name");
-		if(type&&!strcmp(type,"wlan")&&name&&
-		   (!strcmp(name,base)||!strcmp(name,w->ifname))){
-			*id=view_int(item,"id",0);
-			if(*id>0)r=0;
-			break;
-		}
-	}
-	ipcbus_result_release(n->bus,&result);
 	return r;
 }
 
@@ -813,18 +802,15 @@ static int wifi_set_credential(netd*n,netd_wifi*w,ipcbus_call*call,
 static int wifi_set_blocked(netd*n,netd_wifi*w,ipcbus_call*call,
 	const ipcbus_message*msg){
 	bool blocked;
-	int64_t id=0;
-	char operation[NETD_PATH_MAX];
+	char path[IPCBUS_PATH_MAX],operation[NETD_PATH_MAX];
 	ipcbus_value*args;
 	cJSON*reply;
 	int r;
 	if(!ipcbus_view_bool(ipcbus_view_get(msg->value,"blocked"),&blocked))
 		return wifi_error(call,EINVAL,"blocked");
-	if((r=wifi_rfkill_id(n,w,&id)))return wifi_error(call,r,"rfkill");
-	if(!(args=ipcbus_value_map()))return wifi_error(call,ENOMEM,"rfkill");
-	ipcbus_value_set(args,"id",ipcbus_value_int(id));
-	ipcbus_value_set(args,"blocked",ipcbus_value_bool(blocked));
-	r=net_bus_call(n->bus,WIFI_RFKILL_BUS,"SetBlocked",args,NULL);
+	if((r=wifi_radio(n,w,path,sizeof(path))))return wifi_error(call,r,"rfkill");
+	if(!(args=ipcbus_value_bool(blocked)))return wifi_error(call,ENOMEM,"rfkill");
+	r=ipcbus_write_property(n->bus,path,"SoftBlocked",args)<0?errno:0;
 	ipcbus_value_free(args);
 	if(r)return wifi_error(call,r,"rfkill");
 	if((r=netd_operation_action(n,"wifi-block",w->id,"done",operation,
@@ -854,6 +840,7 @@ int netd_wifi_method(netd*n,netd_wifi*w,const char*name,ipcbus_call*call,
 		return r;
 	}
 	if(!strcmp(name,"Scan"))return wifi_scan(n,w,call,msg);
+	if(!strcmp(name,"Join"))return netd_wifi_join(n,w,call,msg);
 	if(!strcmp(name,"Connect"))return wifi_connect(n,w,call,msg);
 	if(!strcmp(name,"Disconnect"))return wifi_disconnect(n,w,call);
 	if(!strcmp(name,"Forget"))return wifi_forget(n,w,call,msg);
@@ -871,6 +858,7 @@ static int wifi_method_##_name(int bus,ipcbus_call*call, \
 }
 WIFI_METHOD(Scan)
 WIFI_METHOD(ScanResults)
+WIFI_METHOD(Join)
 WIFI_METHOD(Connect)
 WIFI_METHOD(Disconnect)
 WIFI_METHOD(Forget)
