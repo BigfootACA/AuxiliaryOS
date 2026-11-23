@@ -132,6 +132,7 @@ int netd_main(int argc,char**argv){
 	if(!n)return 1;
 	n->bus=n->signal_fd=n->timer_fd=n->startup_fd=-1;
 	n->kernel_sub=n->dhcp_sub=n->dhcp_state=-1;
+	n->modemd_watch=-1;
 	n->root_events=-1;
 	netd_validate_init(n);
 	for(size_t i=0;i<ARRAY_SIZE(n->owners);i++)n->owners[i].pidfd=-1;
@@ -156,6 +157,8 @@ int netd_main(int argc,char**argv){
 	if((result=netd_prepare_state()))goto done;
 	STAGE("bus objects");
 	if((result=netd_bus_init(n)))goto done;
+	STAGE("modem helper");
+	if((result=netd_service_watch_modem(n)))goto done;
 	STAGE("profiles");
 	for(size_t i=0;i<n->nprofiles;i++)
 		if(n->profiles[i].summary_prop<0&&

@@ -237,6 +237,50 @@ static int test_async_ping_failure(void){
 	return (int)r.failed;
 }
 
+static int modem_pings;
+
+static int32_t fake_modem_ping(int bus,ipcbus_call*call,
+	const ipcbus_message*msg,void*data){
+	ipcbus_writer w;
+	int r;
+	(void)bus;(void)msg;(void)data;
+	modem_pings++;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"pid");
+	ipcbus_write_int(&w,getpid());
+	ipcbus_write_map_end(&w);
+	r=w.error?-w.error:ipcbus_reply_writer(call,0,&w)<0?-errno:0;
+	ipcbus_writer_fini(&w);
+	return r;
+}
+
+static int test_modem_idle(void){
+	static netd n;
+	struct test_result r={0};
+	int method=-1;
+	uint64_t end;
+	init_netd(&n);
+	if((n.bus=ipcbus_create())<0)return 1;
+	method=ipcbus_create_method(n.bus,NETD_BUS_PATH "/Modem/Control","Ping",
+		fake_modem_ping,NULL);
+	test_check(&r,method>=0,"publish the modem control fixture");
+	if(method>=0){
+		modem_pings=0;
+		end=net_now_ms()+1500;
+		while(net_now_ms()<end){
+			(void)netd_service_refresh(&n);
+			while(ipcbus_poll(n.bus,0)>0);
+			usleep(20000);
+		}
+		test_check(&r,modem_pings==0,
+			"idle netd never pings the modem helper");
+		ipcbus_close(method);
+	}
+	(void)ipcbus_destroy(n.bus);
+	return (int)r.failed;
+}
+
 static int test_apply_renew_failure(void){
 	static netd n;
 	struct test_result r={0};
@@ -599,6 +643,7 @@ int test_service(void){
 	failed+=test_daemon_renew_failure(false);
 	failed+=test_daemon_renew_failure(true);
 	failed+=test_async_ping_failure();
+	failed+=test_modem_idle();
 	failed+=test_dhcp_failure_renew("expired");
 	failed+=test_dhcp_failure_renew("nak");
 	failed+=test_dhcp_failure_renew("error");

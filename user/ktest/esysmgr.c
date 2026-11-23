@@ -353,6 +353,17 @@ static bool reaches(const char*name,const char*status,int timeout_ms){
 	}
 }
 
+static bool unit_reaches(const char*name,const char*status,int timeout_ms){
+	char got[32];
+	uint64_t end=now_ms()+(uint64_t)timeout_ms;
+	for(;;){
+		get_field(name,"status",got,sizeof(got));
+		if(!strcmp(got,status))return true;
+		if(now_ms()>=end)return false;
+		sleep_ms(20);
+	}
+}
+
 static bool field_is(const char*name,const char*field,const char*want){
 	char got[160];
 	get_field(name,field,got,sizeof(got));
@@ -2010,6 +2021,25 @@ static int netd_unprivileged(void){
 	return ok?0:3;
 }
 
+static bool network_helper_available(const char*name){
+	ipcbus_result res={0};
+	bool available=false;
+	int rc=ipcbus_call_method(bus,"/system/network","HelperStatus",NULL,&res);
+	if(rc==0&&res.status>=0)
+		(void)ipcbus_view_bool(ipcbus_view_get(res.value,name),&available);
+	ipcbus_result_release(bus,&res);
+	return available;
+}
+
+static bool wait_network_helper(const char*name,bool want,int timeout_ms){
+	uint64_t end=now_ms()+(uint64_t)timeout_ms;
+	for(;;){
+		if(network_helper_available(name)==want)return true;
+		if(now_ms()>=end)return false;
+		sleep_ms(20);
+	}
+}
+
 // netd alone configures interfaces; the manager no longer has network units
 static void test_netd_ownership(void){
 	static const char netdev[]=
@@ -2123,6 +2153,47 @@ static void test_netd_ownership(void){
 	check(field_is("netd","status","running")&&has_address("eth0","10.0.2.15")&&
 		netd_state_is(&before),"and netd keeps the boot lease unchanged");
 	netd_state_free(&before);
+}
+
+static void test_modem_events(void){
+	char status[32];
+	uint64_t end;
+	pid_t before=0,after=0;
+	bool woke=false;
+	end=now_ms()+1500;
+	while(now_ms()<end){
+		get_field("modemd","status",status,sizeof(status));
+		if(!strcmp(status,"running")||network_helper_available("modemd")){
+			woke=true;
+			break;
+		}
+		sleep_ms(20);
+	}
+	check(!woke,"an idle netd leaves the modem helper asleep");
+	if(!strcmp(status,"running")){
+		(void)call("Stop","modemd");
+		(void)unit_reaches("modemd","stopped",3000);
+	}
+	check(!call("Start","modemd")&&unit_reaches("modemd","running",3000),
+		"the modem helper starts on request");
+	before=main_pid("modemd");
+	check(wait_network_helper("modemd",true,3000),
+		"netd sees the modem helper activate");
+	check(!call("Stop","modemd")&&unit_reaches("modemd","stopped",3000),
+		"the modem helper stops cleanly");
+	check(wait_network_helper("modemd",false,3000),
+		"netd sees the modem helper disappear");
+	check(!call("Start","modemd")&&unit_reaches("modemd","running",3000),
+		"the modem helper starts again");
+	for(int i=0;i<250;i++){
+		after=main_pid("modemd");
+		if(after>0&&after!=before)break;
+		sleep_ms(20);
+	}
+	check(after>0&&after!=before&&wait_network_helper("modemd",true,3000),
+		"netd tracks the restarted modem helper");
+	(void)call("Stop","modemd");
+	(void)unit_reaches("modemd","stopped",3000);
 }
 
 // a field of a process status, its value without the label, as text
@@ -2317,6 +2388,7 @@ static void test_service_accounts(void){
 		"netd runs no children: the services are units of their own");
 	test_network_controller("dhcpd","/system/network/Dhcp/Control");
 	test_network_controller("dnsd","/system/network/Dns/Control");
+	test_network_controller("modemd","/system/network/Modem/Control");
 	check(field_is("dhcpd","status","running")&&field_is("dnsd","status","running"),
 		"the DHCP and DNS services are separate running units");
 	check(time_state_published(),
@@ -3009,6 +3081,7 @@ void test_esysmgr(void){
 	test_mount_write_gate();
 	test_timer_times();
 	test_netd_ownership();
+	test_modem_events();
 	test_service_accounts();
 	test_usbd_service_fence();
 	test_live_wallpaper_service();

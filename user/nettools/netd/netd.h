@@ -281,6 +281,10 @@ struct netd{
 	unsigned next_operation;
 	netd_service dhcpd;
 	netd_service dnsd;
+	netd_service modemd;
+	int modemd_watch;
+	unsigned modem_generation;
+	bool modem_ping_again;
 	netd_dns_socket dns_sockets[NETD_DNS_SOCKET_MAX];
 	netd_wifi wifi[NETD_MAX_WIFI];
 	size_t nwifi;
@@ -428,6 +432,7 @@ extern bool netd_connection_dhcp(netd*n,netd_connection*connection);
 extern bool netd_lease_valid(const cJSON*lease);
 extern int netd_service_poll(netd*n);
 extern int netd_service_refresh(netd*n);
+extern int netd_service_watch_modem(netd*n);
 extern void netd_service_ping_update(netd*n,netd_service*service,
 	const char*name,int error,pid_t pid);
 #ifdef CONFIG_SELFTEST

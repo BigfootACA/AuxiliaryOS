@@ -98,6 +98,9 @@ typedef struct service_ping{
 	netd*n;
 	netd_service*service;
 	const char*name;
+	const char*path;
+	bool periodic;
+	unsigned generation;
 }service_ping;
 
 static void service_ping_apply(netd_service*service,const char*name,int r,
@@ -133,10 +136,17 @@ void netd_service_ping_update(netd*n,netd_service*service,const char*name,
 	service_ping_apply(service,name,error,pid);
 }
 
+static void service_ping_start(netd*n,netd_service*service,const char*name,
+	const char*path,bool periodic,unsigned generation);
+static void netd_service_modem_ping(netd*n);
+
 static void service_ping_done(int bus,int async,const ipcbus_message*msg,
 	void*userdata){
 	service_ping*ping=userdata;
 	netd_service*service=ping->service;
+	netd*n=ping->n;
+	bool periodic=ping->periodic;
+	unsigned generation=ping->generation;
 	int64_t pid=0;
 	int r;
 	(void)bus;(void)async;
@@ -144,17 +154,84 @@ static void service_ping_done(int bus,int async,const ipcbus_message*msg,
 	if(!r&&(!ipcbus_view_int(ipcbus_view_get(msg->value,"pid"),&pid)||
 	   pid<=0||pid>INT_MAX))r=EPROTO;
 	service->ping_pending=false;
-	service->ping_due_ms=net_now_ms()+(r?2000U:1000U);
-	netd_service_ping_update(ping->n,service,ping->name,r,
-		r?0:(pid_t)pid);
+	if(periodic){
+		service->ping_due_ms=net_now_ms()+(r?2000U:1000U);
+		netd_service_ping_update(n,service,ping->name,r,r?0:(pid_t)pid);
+	}else{
+		if(generation==n->modem_generation)
+			netd_service_ping_update(n,service,ping->name,r,
+				r?0:(pid_t)pid);
+	}
 	free(ping);
+	if(!periodic&&n->modem_ping_again){
+		n->modem_ping_again=false;
+		netd_service_modem_ping(n);
+	}
+}
+
+static void service_ping_start(netd*n,netd_service*service,const char*name,
+	const char*path,bool periodic,unsigned generation){
+	service_ping*ping;
+	if(!(ping=malloc(sizeof(*ping))))return;
+	*ping=(service_ping){.n=n,.service=service,.name=name,.path=path,
+		.periodic=periodic,.generation=generation};
+	service->ping_pending=true;
+	if(ipcbus_call_method_async(n->bus,path,"Ping",NULL,500,
+	   service_ping_done,ping)<0){
+		int error=errno;
+		service->ping_pending=false;
+		service->ping_due_ms=periodic?net_now_ms()+2000U:0;
+		netd_service_ping_update(n,service,name,error,0);
+		free(ping);
+	}
+}
+
+static void netd_service_modem_ping(netd*n){
+	netd_service*service=&n->modemd;
+	if(service->ping_pending){
+		n->modem_ping_again=true;
+		return;
+	}
+	service_ping_start(n,service,"modemd",NETD_BUS_PATH "/Modem/Control",
+		false,n->modem_generation);
+}
+
+static void modem_event(int bus,int sub,const ipcbus_message*msg,void*data){
+	netd*n=data;
+	(void)bus;(void)sub;
+	switch(msg->type){
+	case IPCBUS_MSG_UP:
+		n->modem_generation++;
+		if(!n->modem_generation)n->modem_generation=1;
+		if(n->modemd.ping_pending)n->modem_ping_again=true;
+		else netd_service_modem_ping(n);
+		break;
+	case IPCBUS_MSG_HANGUP:
+	case IPCBUS_MSG_LOST:
+		n->modem_generation++;
+		if(!n->modem_generation)n->modem_generation=1;
+		n->modem_ping_again=false;
+		netd_service_ping_update(n,&n->modemd,"modemd",ENOENT,0);
+		break;
+	default:
+		break;
+	}
+}
+
+int netd_service_watch_modem(netd*n){
+	if(!n||n->bus<0)return EINVAL;
+	if(n->modemd_watch>=0)return 0;
+	n->modemd_watch=ipcbus_watch_method(n->bus,
+		NETD_BUS_PATH "/Modem/Control","Ping",modem_event,n);
+	return n->modemd_watch<0?errno:0;
 }
 
 #ifdef CONFIG_SELFTEST
 int netd_test_service_ping(netd*n,const ipcbus_message*msg){
 	service_ping*ping=malloc(sizeof(*ping));
 	if(!ping)return ENOMEM;
-	*ping=(service_ping){.n=n,.service=&n->dhcpd,.name="dhcpd"};
+	*ping=(service_ping){.n=n,.service=&n->dhcpd,.name="dhcpd",
+		.periodic=true};
 	service_ping_done(n->bus,0,msg,ping);
 	return 0;
 }
@@ -173,21 +250,8 @@ int netd_service_refresh(netd*n){
 	services[1].service=&n->dnsd;
 	for(size_t i=0;i<ARRAY_SIZE(services);i++){
 		netd_service*service=services[i].service;
-		service_ping*ping;
 		if(service->ping_pending||net_now_ms()<service->ping_due_ms)continue;
-		if(!(ping=malloc(sizeof(*ping))))continue;
-		ping->n=n;
-		ping->service=service;
-		ping->name=services[i].name;
-		service->ping_pending=true;
-		if(ipcbus_call_method_async(n->bus,services[i].path,"Ping",NULL,500,
-		   service_ping_done,ping)<0){
-			int error=errno;
-			service->ping_pending=false;
-			service->ping_due_ms=net_now_ms()+2000U;
-			netd_service_ping_update(n,service,services[i].name,error,0);
-			free(ping);
-		}
+		service_ping_start(n,service,services[i].name,services[i].path,true,0);
 	}
 	return 0;
 }

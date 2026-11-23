@@ -69,6 +69,7 @@ target-user-nettools += $(O)/user/nettools/dnsd/server.c.o
 target-user-nettools += $(O)/user/nettools/dnsd/bus.c.o
 target-user-nettools += $(O)/user/nettools/dnsd/main.c.o
 target-user-nettools += $(O)/user/nettools/modemd/main.c.o
+target-user-nettools += $(O)/user/hwservice/service.c.o
 target-user-nettools += $(O)/user/nettools/netctl/main.c.o
 target-user-nettools += $(O)/user/nettools/netctl/commands.c.o
 target-user-nettools += $(O)/user/nettools/netctl/output.c.o

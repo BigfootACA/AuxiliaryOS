@@ -1,6 +1,6 @@
 name: modemd
 type: service
-description: Modem service skeleton
+description: Modem service controlled by the network manager
 after: [base]
 restart:
   mode: failed
@@ -9,6 +9,10 @@ service:
   mode: foreground
   startup-pipe: true
   console: log
+  security:
+    role: service
+  bus-own: [/system/network/Modem]
+  bus-activate: [/system/network/Modem]
   actions:
     start:
       command: /bin/nettools modemd
