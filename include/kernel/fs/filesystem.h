@@ -541,6 +541,7 @@ struct file{
 	bool positional_io;
 	/* Credential captured when this open file description was created. */
 	perm_cred*open_cred;
+	bool open_cred_inherited;
 	/* Opened through a read-only filesystem URL view. */
 	bool url_view;
 	/* Object-independent notification after refcnt is decremented. */

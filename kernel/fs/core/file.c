@@ -21,12 +21,13 @@ extern void epoll_release_file(file*f);
 void file_capture_open_cred(file*fo){
 	if(!fo)return;
 	if(fo->open_cred)perm_cred_current(fo->open_cred);
+	fo->open_cred_inherited=false;
 }
 
 void file_inherit_open_cred(file*fo,const file*parent){
 	if(!fo)return;
 	if(parent&&parent->open_cred&&fo->open_cred)
-		*fo->open_cred=*parent->open_cred;
+		*fo->open_cred=*parent->open_cred,fo->open_cred_inherited=true;
 	else file_capture_open_cred(fo);
 }
 
