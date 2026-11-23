@@ -4890,8 +4890,9 @@ static bool cgroup_fd_dot_transfer(const char*parent,const char*child,
 	if(socketpair(AF_UNIX,SOCK_STREAM,0,pair))return false;
 	high=fork();
 	if(!high){
-		int fd=receive_one_fd(pair[0]);
-		char ack;
+		int fd=receive_one_fd(pair[0]),procs_fd,result;
+		bool failed=false;
+		char ack,value[32];
 		if(fd<0)_exit(1);
 		if(openat(fd,".",O_RDONLY|O_DIRECTORY)<0)_exit(1);
 		if(write(pair[0],"s",1)!=1)_exit(1);
@@ -4902,18 +4903,43 @@ static bool cgroup_fd_dot_transfer(const char*parent,const char*child,
 		}
 		if(write(pair[0],"h",1)!=1)_exit(1);
 		if(read(pair[0],&ack,1)!=1)_exit(1);
-		(void)fchmod(fd,0755);
-		(void)fchown(fd,0,0);
-		(void)unlinkat(fd,child,AT_REMOVEDIR);
-		(void)mkdirat(fd,child,0755);
+		result=fchmod(fd,0700);
+		if(!fd_denied(result)){
+			failed=true;
+			(void)fchmod(fd,0755);
+		}
+		result=fchown(fd,1000,1000);
+		if(!fd_denied(result)){
+			failed=true;
+			(void)fchown(fd,0,0);
+		}
+		result=mkdirat(fd,"fd-dot-mkdir",0755);
+		if(!fd_denied(result)){
+			failed=true;
+			(void)unlinkat(fd,"fd-dot-mkdir",AT_REMOVEDIR);
+		}
+		result=unlinkat(fd,child,AT_REMOVEDIR);
+		if(!fd_denied(result)){
+			failed=true;
+			(void)mkdirat(fd,child,0755);
+		}
+		procs_fd=openat(fd,procs,O_WRONLY);
+		if(procs_fd<0)failed=true;
+		else{
+			snprintf(value,sizeof(value),"%d",(int)getpid());
+			result=(int)write(procs_fd,value,strlen(value));
+			if(!fd_denied(result))failed=true;
+			close(procs_fd);
+		}
+		if(write(pair[0],failed?"f":"r",1)!=1)_exit(1);
 		close(fd);
-		_exit(0);
+		_exit(failed?1:0);
 	}
 	low=fork();
 	if(!low){
-		int fd,procs_fd,result;
+		int fd,result;
 		bool failed=false;
-		char ack,value[32];
+		char ack;
 		close(pair[0]);
 		if(setgid(1000)||setuid(1000))_exit(1);
 		fd=open(parent,O_RDONLY|O_DIRECTORY);
@@ -4932,24 +4958,9 @@ static bool cgroup_fd_dot_transfer(const char*parent,const char*child,
 				(void)fchown(fd,0,0);
 			}
 		}
-		result=mkdirat(fd,"fd-dot-mkdir",0755);
-		if(!fd_denied(result)){
-			failed=true;
-			(void)unlinkat(fd,"fd-dot-mkdir",AT_REMOVEDIR);
-		}
-		result=unlinkat(fd,child,AT_REMOVEDIR);
-		if(!fd_denied(result)){
-			failed=true;
-			(void)mkdirat(fd,child,0755);
-		}
-		procs_fd=openat(fd,procs,O_WRONLY);
-		if(procs_fd<0)_exit(1);
-		snprintf(value,sizeof(value),"%d",(int)high);
-		result=(int)write(procs_fd,value,strlen(value));
-		if(!fd_denied(result))failed=true;
-		close(procs_fd);
 		if(read(pair[1],&ack,1)!=1||ack!='h')_exit(1);
 		if(write(pair[1],"l",1)!=1)_exit(1);
+		if(read(pair[1],&ack,1)!=1||ack!='r')failed=true;
 		close(fd);
 		_exit(failed?1:0);
 	}
@@ -4963,7 +4974,7 @@ static bool cgroup_fd_dot_transfer(const char*parent,const char*child,
 void test_cgroup_fd_dot_access(const char*parent,const char*child,
 	const char*procs){
 	check(cgroup_fd_dot_transfer(parent,child,procs),
-		"openat dot cannot upgrade a retained cgroup directory credential");
+		"concurrent cgroup lookup cannot upgrade a retained opener credential");
 }
 
 void test_cgroup_signal_access(const char*procs,const char*threads,

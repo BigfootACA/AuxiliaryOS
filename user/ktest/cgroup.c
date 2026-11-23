@@ -1305,10 +1305,10 @@ void test_cgroup(void){
 		"prepare writable cgroup descriptor transfer targets");
 	test_cgroup_fd_access(fd_procs,fd_threads,fd_parent,"fd-transfer-rmdir",
 		"fd-transfer-mkdir",fd_chmod,fd_chown);
-	snprintf(fd_dot_child,sizeof(fd_dot_child),"%s/fd-dot-child",GROUP);
+	snprintf(fd_dot_child,sizeof(fd_dot_child),"%s/fd-dot-child",CG);
 	rmdir(fd_dot_child);
 	check(mkdir(fd_dot_child,0755)==0,"prepare cgroup dot lookup target");
-	test_cgroup_fd_dot_access(fd_parent,"fd-dot-child",fd_procs);
+	test_cgroup_fd_dot_access(CG,"fd-dot-child","cgroup.procs");
 	check(rmdir(fd_dot_child)==0,"remove cgroup dot lookup target");
 	snprintf(signal_target,sizeof(signal_target),"%s/signal-target",GROUP);
 	snprintf(signal_procs,sizeof(signal_procs),"%s/cgroup.procs",signal_target);
