@@ -65,7 +65,14 @@ static int metadata_count_submit(gendisk*disk,bio*request){
 	return fixture->backend->submit(disk,request);
 }
 
-static const block_device_operations metadata_count_ops={.submit=metadata_count_submit};
+static int metadata_count_flush(gendisk*disk){
+	metadata_count_disk*fixture=container_of((fat_test_disk*)disk->private,metadata_count_disk,backing);
+	return fixture->backend->flush?fixture->backend->flush(disk):ENOTSUP;
+}
+
+static const block_device_operations metadata_count_ops={
+	.submit=metadata_count_submit,.flush=metadata_count_flush,
+};
 
 static int enlarge_fat12_fixture(fat_test_disk*disk){
 	uint8_t*boot=malloc(BLOCK_SECTOR_SIZE),*reserved=malloc(BLOCK_SECTOR_SIZE);
@@ -131,8 +138,28 @@ static __attribute__((noinline)) int allocation_read_suite(fat_kind kind,unsigne
 	check(!r&&!fat_file_get_metadata(fo,metadata)&&metadata->allocated_size==(uint64_t)(count/2)*sb->bytes_per_sector,
 		"a later metadata query observes chain changes instead of stale cached entries");
 	check(fixture->reads<=3,"updated chain keeps bounded block read count");
+	fixture->reads=0;
 	fixture->fail_read=true;
-	check(fat_file_get_metadata(fo,metadata)==EIO&&metadata->allocated_size==0,"table read failures propagate without fabricated allocation");
+	check(!fat_file_get_metadata(fo,metadata)&&metadata->allocated_size==(uint64_t)(count/2)*sb->bytes_per_sector&&
+		!fixture->reads,"warm allocation metadata needs no backend read");
+	fixture->fail_read=false;
+	/* A backing write forces the next table lookup to refill this sector. */
+	uint8_t sector[BLOCK_SECTOR_SIZE];
+	size_t entry=kind==FAT_KIND_12?first+first/2:first*(kind==FAT_KIND_16?2:4);
+	sector_t at=sb->first_fat_sector+entry/BLOCK_SECTOR_SIZE;
+	mutex_lock(&sb->lock);
+	r=fat_flush_media(sb);
+	if(!r)r=blk_read(sb->disk,at,sector,sizeof(sector));
+	if(!r)r=blk_write_owner(sb->disk,at,sector,sizeof(sector),sb);
+	mutex_unlock(&sb->lock);
+	fixture->reads=0;
+	fixture->fail_read=true;
+	int metadata_r=fat_file_get_metadata(fo,metadata);
+	if(r||metadata_r!=EIO||metadata->allocated_size||fixture->reads!=1)
+		log_error("FAT metadata read failure: write=%d read=%d allocated=%u backend_reads=%u",
+			r,metadata_r,metadata->allocated_size!=0,fixture->reads);
+	check(!r&&metadata_r==EIO&&metadata->allocated_size==0&&fixture->reads==1,
+		"table read failures propagate without fabricated allocation");
 	fixture->fail_read=false;
 	mutex_lock(&sb->lock);
 	r=fat_entry_set(sb,first+count/2-1,first);
