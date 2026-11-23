@@ -177,6 +177,16 @@ bool page_owner_peek(page*p,struct mm_struct**mm,uintn_t*va){
 	return owned;
 }
 
+uint32_t page_user_mapping_count(page*p){
+	uint32_t count=0;
+	uintn_t flags;
+	if(unlikely(!p))return 0;
+	flags=spinlock_lock_irqsave(&refcount_lock);
+	count=p->user_mappings;
+	spinlock_unlock_irqrestore(&refcount_lock,flags);
+	return count;
+}
+
 size_t mm_page_free_count(void){
 	size_t n;
 	uintn_t flags=spinlock_lock_irqsave(&page_lock);

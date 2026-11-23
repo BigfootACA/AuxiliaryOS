@@ -6,6 +6,40 @@
 
 #define FILEMAP_ALLOC (MM_ALLOC_RECLAIM|MM_ALLOC_NOFS|MM_ALLOC_NORETRY)
 
+static bool folio_flag_test(folio*f,unsigned bit){
+	return f&&(__atomic_load_n(&f->folio_flags,__ATOMIC_ACQUIRE)&(1UL<<bit));
+}
+
+void filemap_folio_mark_dirty(folio*f){
+	if(f)__atomic_fetch_or(&f->folio_flags,1UL<<FOLIO_DIRTY,__ATOMIC_RELEASE);
+}
+
+void filemap_folio_clear_dirty(folio*f){
+	if(f)__atomic_fetch_and(&f->folio_flags,~(1UL<<FOLIO_DIRTY),__ATOMIC_RELEASE);
+}
+
+void filemap_folio_start_writeback(folio*f){
+	if(f)__atomic_fetch_or(&f->folio_flags,1UL<<FOLIO_WRITEBACK,__ATOMIC_RELEASE);
+}
+
+void filemap_folio_finish_writeback(folio*f,bool success){
+	if(!f)return;
+	__atomic_fetch_and(&f->folio_flags,~(1UL<<FOLIO_WRITEBACK),__ATOMIC_RELEASE);
+	if(!success)filemap_folio_mark_dirty(f);
+}
+
+bool filemap_folio_dirty(folio*f){
+	return folio_flag_test(f,FOLIO_DIRTY);
+}
+
+bool filemap_folio_writeback(folio*f){
+	return folio_flag_test(f,FOLIO_WRITEBACK);
+}
+
+bool filemap_folio_reclaimable(folio*f){
+	return !filemap_folio_dirty(f)&&!filemap_folio_writeback(f);
+}
+
 #ifdef CONFIG_MM_SELFTEST
 static completion*filemap_write_entered;
 static completion*filemap_write_release;

@@ -39,6 +39,109 @@ static bool resident(struct address_space*m,uint64_t index){
 	return true;
 }
 
+static int test_map_ref(file*fo,uintptr_t*addr,off_t off,size_t len,
+	file_flag flag,page**held){
+	struct address_space*m=fo?fo->f_mapping:NULL;
+	folio*f=NULL;
+	(void)flag;
+	if(!m||off<0||(uint64_t)off%PAGE_SIZE||len>PAGE_SIZE)return EINVAL;
+	if(filemap_get_folio(m,(uint64_t)off>>PAGE_SIZE_BITS,&f))return ENOENT;
+	*held=f;
+	*addr=(uintptr_t)page_to_virt(f);
+	return 0;
+}
+
+static const struct file_operations map_ref_ops={.map_ref=test_map_ref};
+
+static bool lifetime_test(void){
+	struct address_space m;
+	folio*f=NULL,*reuse=NULL,*raw=NULL;
+	bool ok=true;
+	filemap_init(&m,&ops,2*PAGE_SIZE);
+	if(!read_page(&m,0)||filemap_get_folio(&m,0,&f)){
+		log_error("FAIL: create a folio for detach lifetime regression");
+		ok=false;
+		goto out;
+	}
+	/* Reproduce an interrupted speculative path with LRU membership gone. */
+	(void)folio_del_lru(f);
+	raw=f;
+	if(!filemap_detach_folio(&m,f)||m.nrpages){
+		log_error("FAIL: detach removes a published folio exactly once");
+		ok=m.nrpages==0?ok:false;
+	}
+	if(filemap_get_folio(&m,0,&reuse)==0){
+		log_error("FAIL: detached folio remains visible through xarray");
+		ok=false;
+		folio_put(reuse);
+	}
+	/* A second detach is an idempotent no-op after membership is gone. */
+	ok=ok&&!filemap_detach_folio(&m,f)&&m.nrpages==0;
+	folio_put(f);
+	f=NULL;
+	filemap_destroy(&m);
+	if(m.i_pages.root||m.nrpages){
+		log_error("FAIL: destroy repeats cleanup of an already detached folio");
+		ok=false;
+	}
+	if(!(reuse=alloc_pages_flags(0,MM_ALLOC_RESERVE))){
+		log_error("FAIL: allocate a page for stale xarray reuse check");
+		ok=false;
+	}else{
+	if(reuse==raw){
+			folio_mark_accessed(reuse);
+			if(m.i_pages.root||filemap_get_folio(&m,0,&f)==0){
+				log_error("FAIL: a reused folio is reachable through stale mapping");
+				ok=false;
+				if(f)folio_put(f);
+			}
+		}
+		free_page(reuse);
+		reuse=NULL;
+	}
+out:
+	if(f)folio_put(f);
+	if(reuse)free_page(reuse);
+	filemap_destroy(&m);
+	return ok;
+}
+
+static bool mapped_test(void){
+	struct address_space m;
+	file*backing=NULL;
+	mm_struct*mm=NULL;
+	folio*f=NULL;
+	uintn_t base=0x3c100000;
+	bool ok=false;
+	filemap_init(&m,&ops,PAGE_SIZE);
+	if(!read_page(&m,0))goto out;
+	backing=file_new();
+	mm=mm_new();
+	if(!backing||!mm)goto out;
+	backing->f_mapping=&m;
+	backing->ops=&map_ref_ops;
+	backing->flags=FILE_READ;
+	if(mm_map_area(mm,base,PAGE_SIZE,VM_READ,VM_SHARED,backing,0)!=0)goto out;
+	if(mm_fault_in_user(mm,base,false)!=0||
+		filemap_get_folio(&m,0,&f))goto out;
+	bool mapped=page_user_mapping_count(f)>0;
+	(void)mm_direct_reclaim(mm_page_total_count(),MM_ALLOC_RECLAIM);
+	bool retained=resident(&m,0)&&page_user_mapping_count(f)>0;
+	if(!mapped||!retained)log_error("FAIL: reclaim evicts a shared mapped file folio");
+	if(mm_unmap_area(mm,base,PAGE_SIZE)!=0)goto out;
+	bool unmapped=page_user_mapping_count(f)==0;
+	(void)mm_direct_reclaim(mm_page_total_count(),MM_ALLOC_RECLAIM);
+	bool evicted=!resident(&m,0);
+	if(!unmapped||!evicted)log_error("FAIL: unmap does not make the file folio reclaimable");
+	ok=mapped&&retained&&unmapped&&evicted;
+out:
+	if(f)folio_put(f);
+	if(mm)mm_unref(mm);
+	if(backing)file_unref(backing);
+	filemap_destroy(&m);
+	return ok;
+}
+
 static int64_t counter(const char*name){
 	uint64_t buf[8];
 	size_t len;
@@ -62,8 +165,11 @@ static bool scan_test(void){
 		if(filemap_get_folio(&m,i,&held[i])){ok=false;goto out;}
 
 	/* Dirty and writeback survive even after the last external pin drops. */
-	__atomic_fetch_or(&held[0]->folio_flags,1UL<<FOLIO_DIRTY,__ATOMIC_RELEASE);
-	__atomic_fetch_or(&held[1]->folio_flags,1UL<<FOLIO_WRITEBACK,__ATOMIC_RELEASE);
+	filemap_folio_mark_dirty(held[0]);
+	filemap_folio_start_writeback(held[1]);
+	filemap_folio_finish_writeback(held[1],false);
+	if(!filemap_folio_dirty(held[0])||!filemap_folio_dirty(held[1])||
+		filemap_folio_writeback(held[1]))ok=false;
 	for(unsigned i=0;i<2;i++){
 		folio_put(held[i]);
 		held[i]=NULL;
@@ -87,7 +193,9 @@ static bool scan_test(void){
 
 	for(unsigned i=0;i<2;i++){
 		if(filemap_fault(&m,i,&held[i])){ok=false;goto out;}
-		__atomic_fetch_and(&held[i]->folio_flags,~((1UL<<FOLIO_DIRTY)|(1UL<<FOLIO_WRITEBACK)),__ATOMIC_RELEASE);
+		filemap_folio_clear_dirty(held[i]);
+		filemap_folio_start_writeback(held[i]);
+		filemap_folio_finish_writeback(held[i],true);
 		folio_unlock(held[i]);
 	}
 	for(unsigned i=0;i<ARRAYLEN(held);i++){
@@ -201,9 +309,11 @@ static int reclaim_test(void){
 	bool scan=scan_test();
 	bool background=background_test();
 	bool pressure=pressure_test();
-	unsigned passed=scan+background+pressure;
-	log_info("file reclaim self test done: %u passed, %u failed",passed,3-passed);
-	return passed==3?0:EIO;
+	bool lifetime=lifetime_test();
+	bool mapped=mapped_test();
+	unsigned passed=scan+background+pressure+lifetime+mapped;
+	log_info("file reclaim self test done: %u passed, %u failed",passed,5-passed);
+	return passed==5?0:EIO;
 }
 
 REGISTER_DRIVER_SELFTEST(file_reclaim,"file-reclaim","file LRU under memory pressure",

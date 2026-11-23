@@ -19,5 +19,12 @@ extern bool filemap_remove_folio_locked(struct address_space*m,folio*f);
 extern void folio_add_lru(folio*f);
 extern bool folio_del_lru(folio*f);
 extern void folio_mark_accessed(folio*f);
+extern void filemap_folio_mark_dirty(folio*f);
+extern void filemap_folio_clear_dirty(folio*f);
+extern void filemap_folio_start_writeback(folio*f);
+extern void filemap_folio_finish_writeback(folio*f,bool success);
+extern bool filemap_folio_dirty(folio*f);
+extern bool filemap_folio_writeback(folio*f);
+extern bool filemap_folio_reclaimable(folio*f);
 extern void filemap_readahead(struct address_space*m,struct file_ra_state*ra,uint64_t index,unsigned requested);
 #endif
