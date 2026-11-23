@@ -562,7 +562,7 @@ int net_bus_route_get(ipcbus_kcall*call,void*priv){
 
 int net_bus_routes_add(struct net_bus_link*link){
 	if(link->apply)return EEXIST;
-	return ipcbus_kmethod_create_group(link->path,"Apply",0,IPCBUS_GROUP_NETADMIN,0750,net_bus_apply,link,&link->apply);
+	return ipcbus_kmethod_create_group(link->path,"Apply",0,IPCBUS_GROUP_NETADMIN,IPCBUS_SYSTEM_ONLY|0750,net_bus_apply,link,&link->apply);
 }
 
 static void net_bus_routes_remove_owner(

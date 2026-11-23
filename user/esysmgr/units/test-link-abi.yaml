@@ -1,0 +1,13 @@
+name: test-link-abi
+type: service
+description: Verify the privileged link backend
+after: [base]
+service:
+  mode: once
+  console: path
+  security:
+    role: service
+  capability-bounding-set: [net_admin, net_raw, setuid]
+  actions:
+    start:
+      command: /bin/link-abi

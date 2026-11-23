@@ -533,7 +533,7 @@ static void link_bus_init(void){
 		ipcbus_kmethod*m;
 		int r;
 		r=ipcbus_kmethod_create_group(LINK_BUS_PATH,methods[i].name,0,methods[i].root?IPCBUS_GROUP_NETADMIN:0,
-			methods[i].root?0750:0555,methods[i].fn,NULL,&m);
+			IPCBUS_SYSTEM_ONLY|(methods[i].root?0750:0555),methods[i].fn,NULL,&m);
 		if(r)
 			log_error("register %s %s failed: %s",LINK_BUS_PATH,methods[i].name,strerror(r));
 	}

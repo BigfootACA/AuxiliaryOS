@@ -21,7 +21,7 @@ kifs-units := confd auxos-meta auxinstall sshd logd syslog getty bootmgrd storag
 kifs-units += emulated-input
 	kifs-units += file-chooser-activity input-activity message-activity
 kifs-libraries += libext4
-kifs-test-units := role-probe test-role-service test-role-admin test-role-userns \
+kifs-test-units := test-link-abi role-probe test-role-service test-role-admin test-role-userns \
 	test-role-admin-drop test-role-untrusted test-role-pending-admin-drop \
 	test-role-accessibility test-role-accessibility-other \
 	test-role-service-egid test-role-accessibility-egid \
@@ -43,7 +43,7 @@ kifs-test-units := role-probe test-role-service test-role-admin test-role-userns
 	test-lease-dependency-socket test-lease-stopping \
 	test-lease-wait-blocker test-lease-waiting \
 	test-lease-restart-error
-kifs-test-programs := role-probe role-probe2 role-probe-other ktests android-images-selftest
+kifs-test-programs := role-probe role-probe2 role-probe-other ktests android-images-selftest link-abi
 kifs-test-programs += emulated-input-selftest
 ifeq ($(TEST_PROVIDERS),1)
 kifs-programs += test-provider

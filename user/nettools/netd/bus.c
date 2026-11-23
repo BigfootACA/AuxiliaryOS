@@ -211,6 +211,21 @@ fail:
 	return NULL;
 }
 
+static int helper_status(int bus,ipcbus_call*call,const ipcbus_message*msg,void*data){
+	netd*n=data;
+	ipcbus_writer w;
+	(void)bus;(void)msg;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"dhcpd");ipcbus_write_bool(&w,n->dhcpd.available);
+	ipcbus_write_key(&w,"dnsd");ipcbus_write_bool(&w,n->dnsd.available);
+	ipcbus_write_key(&w,"modemd");ipcbus_write_bool(&w,n->modemd.available);
+	ipcbus_write_map_end(&w);
+	int rc=w.error?-w.error:ipcbus_reply_writer(call,0,&w)<0?-errno:0;
+	ipcbus_writer_fini(&w);
+	return rc;
+}
+
 int netd_method_snapshot(int bus,ipcbus_call*call,const ipcbus_message*msg,
 	void*data){
 	netd*n=data;
@@ -836,7 +851,8 @@ int netd_bus_init(netd*n){
 			!strcmp(root_methods[i].name,"RouteGet")||
 			!strcmp(root_methods[i].name,"SocketSnapshot")||
 			!strcmp(root_methods[i].name,"RfkillList")?0555:0500)))return r;
-	if((r=create_method(n,NETD_BUS_PATH,"Snapshot",netd_method_snapshot,0500)))
+	if((r=create_method(n,NETD_BUS_PATH,"HelperStatus",helper_status,0555))||
+	   (r=create_method(n,NETD_BUS_PATH,"Snapshot",netd_method_snapshot,0500)))
 		return r;
 	return netd_publish_state(n);
 }

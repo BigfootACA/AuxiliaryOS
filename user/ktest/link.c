@@ -20,6 +20,7 @@
 #include<netinet/in.h>
 #include<sys/ioctl.h>
 #include<sys/socket.h>
+#include<sys/prctl.h>
 #include<sys/wait.h>
 #include<ipcbus.h>
 
@@ -296,7 +297,7 @@ static int run(char*const*argv){
 static int as_stranger(void){
 	int bus;
 	int r;
-	if(setuid(1003))return 1;
+	if(prctl(PR_AUX_SET_EXEC_ROLE,AUX_ROLE_NONE,0,0,0)||setuid(1003))return 1;
 	if((bus=ipcbus_create())<0)return 2;
 	r=link_call(bus,"LinkCreate","kind","dummy","name","dummy9",NULL);
 	if(r!=-EACCES)return 3;
@@ -381,7 +382,15 @@ static void test_bond(int bus){
 		"taken apart, its ports let go");
 }
 
-void test_links(void){
+bool kernel_sockets_denied(int bus){
+	ipcbus_result res={0};
+	int rc=ipcbus_call_method(bus,NETWORK,"Sockets",NULL,&res);
+	bool denied=(rc<0?errno:-res.status)==EACCES;
+	ipcbus_result_release(bus,&res);
+	return denied;
+}
+
+void test_link_abi(void){
 	static char*arping[]={"/bin/arping","-c","2","-w","3","-I","ktv0","10.99.0.2",NULL};
 	static char*arping_vlan[]={"/bin/arping","-c","2","-w","3","-I","ktv0.10","10.99.10.2",NULL};
 	char owner[32]={0};

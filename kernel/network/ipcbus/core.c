@@ -908,30 +908,30 @@ static int net_bus_init(void){
 	mutex_lock_uninterruptible(&net_bus_prepare_lock);
 	if(net_bus_prepared){mutex_unlock(&net_bus_prepare_lock);return 0;}
 	NET_BUS_CREATE("Version",ipcbus_kproperty_create_lazy(NET_BUS_PATH,"Version",
-		IPCBUS_PROP_READONLY,0444,NULL,net_bus_version_read,NULL,
+		IPCBUS_PROP_READONLY,IPCBUS_SYSTEM_ONLY|0444,NULL,net_bus_version_read,NULL,
 		&net_bus_version_prop));
 	NET_BUS_CREATE("Generation",ipcbus_kproperty_create_lazy(NET_BUS_PATH,"Generation",
-		IPCBUS_PROP_READONLY,0444,NULL,net_bus_generation_read,NULL,
+		IPCBUS_PROP_READONLY,IPCBUS_SYSTEM_ONLY|0444,NULL,net_bus_generation_read,NULL,
 		&net_bus_generation_prop));
 	NET_BUS_CREATE("Links",ipcbus_kproperty_create_lazy(NET_BUS_PATH,"Links",
-		IPCBUS_PROP_READONLY,0444,NULL,net_bus_links_read,NULL,
+		IPCBUS_PROP_READONLY,IPCBUS_SYSTEM_ONLY|0444,NULL,net_bus_links_read,NULL,
 		&net_bus_links_prop));
 	NET_BUS_CREATE("State",ipcbus_kproperty_create_lazy(NET_BUS_PATH,"State",
-		IPCBUS_PROP_READONLY,0444,NULL,net_bus_state_read,NULL,
+		IPCBUS_PROP_READONLY,IPCBUS_SYSTEM_ONLY|0444,NULL,net_bus_state_read,NULL,
 		&net_bus_state_prop));
-	NET_BUS_CREATE("Events",ipcbus_kchannel_create(NET_BUS_PATH,"Events",
+	NET_BUS_CREATE("Events",ipcbus_kchannel_create_mode(NET_BUS_PATH,"Events",IPCBUS_SYSTEM_ONLY|0444,
 		&net_bus_events));
 	NET_BUS_CREATE("Events permission",ipcbus_kchannel_set_perm(
 		net_bus_events,0,0,0444,NULL,0));
-	NET_BUS_CREATE("Snapshot",ipcbus_kmethod_create_group(NET_BUS_PATH,"Snapshot",0,0,0555,
+	NET_BUS_CREATE("Snapshot",ipcbus_kmethod_create_group(NET_BUS_PATH,"Snapshot",0,0,IPCBUS_SYSTEM_ONLY|0555,
 		net_bus_snapshot_call,NULL,&net_bus_snapshot_method));
 	NET_BUS_CREATE("Sockets",ipcbus_kmethod_create_service(NET_BUS_PATH,"Sockets","netd",
 		net_bus_sockets,NULL,&net_bus_sockets_method));
 	NET_BUS_CREATE("AcquireOwner",ipcbus_kmethod_create_group(NET_BUS_PATH,"AcquireOwner",0,
-		IPCBUS_GROUP_NETADMIN,0750,net_bus_acquire_call,NULL,&net_bus_acquire_method));
+		IPCBUS_GROUP_NETADMIN,IPCBUS_SYSTEM_ONLY|0750,net_bus_acquire_call,NULL,&net_bus_acquire_method));
 	NET_BUS_CREATE("ReleaseOwner",ipcbus_kmethod_create_group(NET_BUS_PATH,"ReleaseOwner",0,
-		IPCBUS_GROUP_NETADMIN,0750,net_bus_release_call,NULL,&net_bus_release_method));
-	NET_BUS_CREATE("RouteGet",ipcbus_kmethod_create_group(NET_BUS_PATH,"RouteGet",0,0,0555,
+		IPCBUS_GROUP_NETADMIN,IPCBUS_SYSTEM_ONLY|0750,net_bus_release_call,NULL,&net_bus_release_method));
+	NET_BUS_CREATE("RouteGet",ipcbus_kmethod_create_group(NET_BUS_PATH,"RouteGet",0,0,IPCBUS_SYSTEM_ONLY|0555,
 		net_bus_route_get,NULL,&net_bus_route_method));
 	NET_BUS_CREATE("links",net_bus_links_init());
 	net_bus_prepared=true;

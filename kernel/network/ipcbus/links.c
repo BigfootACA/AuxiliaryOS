@@ -155,28 +155,28 @@ int net_bus_link_objects_add(struct net_bus_link*link){
 	int r;
 	if(!link||!link->dev)return EINVAL;
 	if((r=ipcbus_kproperty_create_lazy(link->path,"Info",
-		IPCBUS_PROP_READONLY,0444,NULL,net_bus_link_info_read,link,
+		IPCBUS_PROP_READONLY,IPCBUS_SYSTEM_ONLY|0444,NULL,net_bus_link_info_read,link,
 		&link->info)))goto fail;
 	if((r=ipcbus_kproperty_create_lazy(link->path,"State",
-		IPCBUS_PROP_READONLY,0444,NULL,net_bus_link_state_read,link,
+		IPCBUS_PROP_READONLY,IPCBUS_SYSTEM_ONLY|0444,NULL,net_bus_link_state_read,link,
 		&link->state)))goto fail;
 	if((r=ipcbus_kproperty_create_lazy(link->path,"Addresses",
-		IPCBUS_PROP_READONLY,0444,NULL,net_bus_link_addresses_read,link,
+		IPCBUS_PROP_READONLY,IPCBUS_SYSTEM_ONLY|0444,NULL,net_bus_link_addresses_read,link,
 		&link->addresses)))goto fail;
 	if((r=ipcbus_kproperty_create_lazy(link->path,"Routes",
-		IPCBUS_PROP_READONLY,0444,NULL,net_bus_link_routes_read,link,
+		IPCBUS_PROP_READONLY,IPCBUS_SYSTEM_ONLY|0444,NULL,net_bus_link_routes_read,link,
 		&link->routes)))goto fail;
 	if((r=ipcbus_kproperty_create_lazy(link->path,"Neighbours",
-		IPCBUS_PROP_READONLY,0444,NULL,net_bus_link_neighbours_read,link,
+		IPCBUS_PROP_READONLY,IPCBUS_SYSTEM_ONLY|0444,NULL,net_bus_link_neighbours_read,link,
 		&link->neighbours)))goto fail;
 	if((r=ipcbus_kproperty_create_lazy(link->path,"RaDns",
-		IPCBUS_PROP_READONLY,0444,NULL,net_bus_link_ra_dns_read,link,
+		IPCBUS_PROP_READONLY,IPCBUS_SYSTEM_ONLY|0444,NULL,net_bus_link_ra_dns_read,link,
 		&link->ra_dns)))goto fail;
-	r=ipcbus_kmethod_create_group(link->path,"SetLink",0,IPCBUS_GROUP_NETADMIN,0750,net_bus_set_link,link,&link->set_link);
+	r=ipcbus_kmethod_create_group(link->path,"SetLink",0,IPCBUS_GROUP_NETADMIN,IPCBUS_SYSTEM_ONLY|0750,net_bus_set_link,link,&link->set_link);
 	if(r)goto fail;
-	r=ipcbus_kmethod_create_group(link->path,"SetIpv6",0,IPCBUS_GROUP_NETADMIN,0750,net_bus_set_ipv6,link,&link->set_ipv6);
+	r=ipcbus_kmethod_create_group(link->path,"SetIpv6",0,IPCBUS_GROUP_NETADMIN,IPCBUS_SYSTEM_ONLY|0750,net_bus_set_ipv6,link,&link->set_ipv6);
 	if(r)goto fail;
-	r=ipcbus_kmethod_create_group(link->path,"Release",0,IPCBUS_GROUP_NETADMIN,0750,net_bus_release,link,&link->release);
+	r=ipcbus_kmethod_create_group(link->path,"Release",0,IPCBUS_GROUP_NETADMIN,IPCBUS_SYSTEM_ONLY|0750,net_bus_release,link,&link->release);
 	if(r)goto fail;
 	if((r=net_bus_addresses_add(link)))goto fail;
 	if((r=net_bus_routes_add(link)))goto fail;

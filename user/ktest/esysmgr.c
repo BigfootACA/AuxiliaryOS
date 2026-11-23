@@ -41,6 +41,7 @@
 
 extern void ktest_check(bool ok,const char*what);
 extern int ktest_service_creds(void);
+extern bool kernel_sockets_denied(int bus);
 #define check ktest_check
 
 #define MGR "/system/esysmgr"
@@ -109,6 +110,19 @@ static int unit_role(const char *name)
 	return 0;
 }
 
+static bool client_command(const char*path,const char*arg){
+	int status;
+	pid_t child=fork();
+	if(!child){
+		int fd=open("/dev/null",O_WRONLY|O_CLOEXEC);
+		if(fd>=0){dup2(fd,STDOUT_FILENO);close(fd);}
+		char*argv[]={(char*)path,(char*)arg,NULL};
+		char*env[]={"PATH=/bin:/usr/bin",NULL};
+		execve(path,argv,env);_exit(127);
+	}
+	return child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status);
+}
+
 static void test_device_service(void){
 	int status;
 	pid_t child=fork();
@@ -124,7 +138,8 @@ static void test_device_service(void){
 		ipcbus_result_release(client,&result);
 		r=ipcbus_call_method(client,"/system/device","Blocks",NULL,&result);
 		int64_t generation;
-		bool mediated=r==0&&result.status==0&&ipcbus_view_int(result.value,&generation);
+		bool mediated=r==0&&result.status==0&&ipcbus_view_int(result.value,&generation)&&
+			client_command("/bin/devctl","list");
 		ipcbus_result_release(client,&result);
 		ipcbus_destroy(client);
 		_exit((denied?0:1)|(mediated?0:2));
@@ -190,7 +205,7 @@ static void test_power_service(void){
 		int rc=ipcbus_read_property(client,"/kernel/power/supply/servicebattery","Values",&res);
 		bool denied=rc<0&&errno==EACCES;
 		ipcbus_result_release(client,&res);
-		bool mediated=battery_capacity(client,41);
+		bool mediated=battery_capacity(client,41)&&client_command("/bin/cpupower","info");
 		rc=ipcbus_call_method(client,"/system/power","SetGovernor",NULL,&res);
 		bool limited=(rc<0?errno:-res.status)==EACCES;
 		ipcbus_result_release(client,&res);
@@ -2425,6 +2440,23 @@ static void test_network_controller(const char*unit,const char*control){
 	ipcbus_result res={0};
 	int rc=ipcbus_call_method(bus,control,"Ping",NULL,&res);
 	check((rc<0?errno:-res.status)==EACCES,"network helpers accept control only from netd");
+	int status=0;
+	pid_t child=fork();
+	if(!child){
+		if(setgroups(0,NULL)||setresgid(1000,1000,1000)||setresuid(1000,1000,1000))_exit(1);
+		int client=ipcbus_create();
+		if(client<0||!kernel_sockets_denied(client))_exit(1);
+		ipcbus_result reply={0};
+		bool available=false;
+		rc=ipcbus_call_method(client,"/system/network","HelperStatus",NULL,&reply);
+		bool ok=!rc&&!reply.status&&ipcbus_view_bool(ipcbus_view_get(reply.value,unit),&available)&&available;
+		ipcbus_result_release(client,&reply);
+		ipcbus_destroy(client);
+		_exit(ok?0:1);
+	}
+	char description[128];
+	snprintf(description,sizeof(description),"ordinary clients reach %s through netd and cannot use its kernel backend",unit);
+	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&!WEXITSTATUS(status),description);
 	ipcbus_result_release(bus,&res);
 }
 
@@ -2443,11 +2475,10 @@ static void test_network_domain(void){
 		int client=ipcbus_create();
 		if(client<0)_exit(3);
 		ipcbus_result res={0};
-		int rc=ipcbus_call_method(client,"/kernel/network","Sockets",NULL,&res);
-		bool denied=(rc<0?errno:-res.status)==EACCES;
-		ipcbus_result_release(client,&res);
-		rc=ipcbus_call_method(client,"/system/network","SocketSnapshot",NULL,&res);
-		bool mediated=rc==0&&res.status>=0&&ipcbus_view_type(res.value)==IPCBUS_TYPE_MAP;
+		bool denied=kernel_sockets_denied(client);
+		int rc=ipcbus_call_method(client,"/system/network","SocketSnapshot",NULL,&res);
+		bool mediated=rc==0&&res.status>=0&&ipcbus_view_type(res.value)==IPCBUS_TYPE_MAP&&
+			client_command("/bin/iw","dev")&&client_command("/bin/rfkill","list");
 		ipcbus_result_release(client,&res);
 		ipcbus_destroy(client);
 		_exit((denied?0:1)|(mediated?0:2));
@@ -3145,6 +3176,21 @@ static void test_privilege_failures(void)
 	check(!call("DaemonReload", NULL), "drop the privilege failure units");
 }
 
+/* Production clients exercise the public service. The kernel ABI also has
+ * a dedicated immutable fixture with just the capabilities used by its tests. */
+void test_links(void){
+	int saved=bus;
+	bus=ipcbus_create();
+	bool ok=bus>=0&&!call("Start","test-link-abi")&&
+		reaches("test-link-abi","started",30000)&&field_is("test-link-abi","result","success");
+	check(ok,"the privileged link backend passes its ABI checks");
+	if(bus>=0){
+		call("Stop","test-link-abi");
+		ipcbus_destroy(bus);
+	}
+	bus=saved;
+}
+
 void test_esysmgr(void){
 	const char*missing_user="/etc/esysmgr/units/test-role-missing-user.yaml";
 	printf("ktest: esysmgr\n");
@@ -3161,6 +3207,7 @@ void test_esysmgr(void){
 	test_device_service();
 	test_usb_service();
 	test_power_service();
+	test_links();
 	test_gate();
 	test_dropbox_startup();
 	test_foreground();
