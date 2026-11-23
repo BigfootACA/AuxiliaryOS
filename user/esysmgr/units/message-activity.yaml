@@ -1,0 +1,12 @@
+name: message-activity
+type: service
+description: Present an application message and return a choice
+service:
+  mode: foreground
+  startup-pipe: true
+  bus-activate:
+    - /system/activities/Message
+  actions:
+    start:
+      command: /bin/message-activity
+      user: widgets

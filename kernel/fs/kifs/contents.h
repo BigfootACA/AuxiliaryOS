@@ -169,6 +169,9 @@ KIFS_APP(screenshot,desktopd)
 KIFS_APP(desktop-session,desktopd)
 KIFS_APP(notificationd,desktopd)
 KIFS_APP(portald,desktopd)
+KIFS_APP(file-chooser-activity,desktopd)
+KIFS_APP(input-activity,desktopd)
+KIFS_APP(message-activity,desktopd)
 KIFS_APP(notify-send,desktopd)
 KIFS_APP(imaged,desktopd)
 KIFS_APP(wallpaperd,desktopd)
@@ -227,6 +230,9 @@ KIFS_UNIT(unit_auxinstall, auxinstall)
 KIFS_UNIT(unit_portald,portald)
 KIFS_UNIT(unit_pkgd,pkgd)
 KIFS_UNIT(unit_desktop_tasks,desktop-tasks)
+KIFS_UNIT(unit_file_chooser_activity,file-chooser-activity)
+KIFS_UNIT(unit_input_activity,input-activity)
+KIFS_UNIT(unit_message_activity,message-activity)
 KIFS_UNIT(unit_sshd,sshd)
 KIFS_UNIT(unit_logd,logd)
 KIFS_UNIT(unit_vmmgrd, vmmgrd)
@@ -264,6 +270,7 @@ KIFS_TEXT(passwd,"/etc/passwd","root::0:0:root:/:/bin/sh\n"
 	"session-app:x:989:989:Desktop session app:/:/bin/false\n"
 	"shell:x:" STRINGIFY(ADB_SHELL_UID) ":" STRINGIFY(ADB_SHELL_GID) ":ADB shell:/:/bin/sh\n"
 	"livewallpaper:x:990:990:Live wallpaper renderer:/:/bin/false\n"
+	"widgets:x:995:995:Widget activities:/:/bin/false\n"
 	"modemd:x:991:991:Modem service:/:/bin/false\n"
 	"dnsd:x:992:992:DNS service:/:/bin/false\n"
 	"dhcpd:x:993:993:DHCP service:/:/bin/false\n"
@@ -293,6 +300,7 @@ KIFS_TEXT(group,"/etc/group","root:x:0:\n"
 	"video:x:44:\n"
 	"netadmin:x:3005:\n"
 	"livewallpaper:x:990:\n"
+	"widgets:x:995:\n"
 	"modemd:x:991:\ndnsd:x:992:\ndhcpd:x:993:\nntpd:x:994:\n")
 KIFS_TEXT(issue,"/etc/issue","\\s \\r (\\n)\n\n")
 KIFS_TEXT(profile,"/etc/profile","PATH=/usr/bin\nHOME=/\nTERM=linux\n")

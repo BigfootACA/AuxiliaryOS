@@ -218,6 +218,7 @@ VALID_GROUPS="$VALID_GROUPS nomap ufs-write"
 VALID_GROUPS="$VALID_GROUPS efi-storage-passthru"
 VALID_GROUPS="$VALID_GROUPS nomap fs-review"
 VALID_GROUPS="$VALID_GROUPS klog klog-detach"
+VALID_GROUPS="$VALID_GROUPS activity-widgets"
 VALID_GROUPS="$VALID_GROUPS all-kernel"
 VALID_GROUPS="$VALID_GROUPS ufs-policy"
 VALID_GROUPS="$VALID_GROUPS anr-ui"
@@ -687,6 +688,7 @@ group_runs_case(){
 		nomap-smp1|nomap-smp4)group_matches_case nomap;;
 		kexec-unusable-smp1|kexec-unusable-marker|kexec-unusable-badcrc)group_matches_case kexec-unusable;;
 		gui-lvgl|gui-window-client|gui-accessibility|ff-focus-buttons|gui-gfx2d|gui-xml|gui-rotation|gui-cutout)group_matches_case gui;;
+		activity-widgets-portal|activity-widgets-portal-operator|activity-widgets-core|activity-widgets-gui|activity-widgets-activation)group_matches_case activity-widgets;;
 		fork-stress)group_matches_case fork;;
 		gunyah-rpc-smp4|gunyah-backend-smp4)group_matches_case gunyah;;
 		riscv-task-irq-smp1|riscv-task-irq-smp4)group_matches_case riscv-task-irq;;
@@ -4550,6 +4552,22 @@ run_case "gui-freetype" 1 yes \
 expect_in "gui-freetype" "$LOGDIR/gui-freetype.log" \
 	'gui-freetype-selftest passed' \
 	'FreeType faces survive a live multi-display dpi rebuild'
+
+run_case "activity-widgets-portal" 1 yes "loglevel=6 rdinit=/bin/portal-selftest poweroff_after_test"
+expect_in "activity-widgets-portal" "$LOGDIR/activity-widgets-portal.log" \
+	'portal selftest: [1-9][0-9]* checks, 0 failures' 'embedded portal requests pass'
+run_case "activity-widgets-portal-operator" 1 yes "loglevel=6 portal_test=1 rdinit=/bin/portal-selftest poweroff_after_test"
+expect_in "activity-widgets-portal-operator" "$LOGDIR/activity-widgets-portal-operator.log" \
+	'portal selftest: [1-9][0-9]* checks, 0 failures' 'portal operator requests pass'
+run_case "activity-widgets-core" 1 yes "loglevel=6 rdinit=/bin/widget-activity-selftest poweroff_after_test"
+expect_in "activity-widgets-core" "$LOGDIR/activity-widgets-core.log" \
+	'widget activities: [1-9][0-9]* checks, 0 failures' 'activity requests, private results and teardown pass'
+run_case "activity-widgets-gui" 1 yes "loglevel=6 rdinit=/bin/widget-desktop-selftest poweroff_after_test" gpu
+expect_in "activity-widgets-gui" "$LOGDIR/activity-widgets-gui.log" \
+	'widget desktop: [1-9][0-9]* checks, 0 failures' 'standalone activities render and receive WM input'
+run_case "activity-widgets-activation" 1 yes "loglevel=6 ktest_only=applet:widget-activation-selftest poweroff_after_test"
+expect_in "activity-widgets-activation" "$LOGDIR/activity-widgets-activation.log" \
+	'widget activation: [1-9][0-9]* checks, 0 failures' 'unprivileged Start activates each installed unit'
 
 run_case "gui-accessibility" 1 yes \
 	"loglevel=6 rdinit=/bin/gui-accessibility-selftest poweroff_after_test"

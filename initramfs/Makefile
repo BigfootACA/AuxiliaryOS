@@ -97,7 +97,8 @@ test-applets := apphost-input app-launcher-selftest assistive-selftest \
 	libc-string-selftest libc-tz-selftest log-viewer-selftest \
 	logd-selftest vmmgrd-selftest lvgl-benchmark mount-manager-selftest \
 	notification-selftest pkgd-selftest pkgd-window-selftest \
-	portal-overlay-test portal-selftest regedit-selftest \
+	portal-overlay-test portal-selftest widget-activity-selftest widget-desktop-selftest \
+	widget-activation-selftest regedit-selftest \
 	registry-editor-selftest screen-test screen-test-selftest \
 	settings-selftest sh-selftest sshd-session-test sve-selftest \
 	wallpaperd-selftest \

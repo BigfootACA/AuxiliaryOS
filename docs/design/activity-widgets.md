@@ -1,7 +1,8 @@
 # File chooser, input and message activities
 
-Status: proposal for schedule #58–#60, based on `cdec75dca3`. This is a
-design, not an assertion that managed activities or URI grants already work.
+Status: proposal for schedule #58–#60, based on `cdec75dca3`. The
+[standalone implementation](#standalone-widget-activities) below runs with
+the current desktop. The task and URI grant protocol remains a design.
 The form-factor design is the authority for the F04/F10/F18 dependencies and
 the shared operation, identity, window and grant contracts.
 
@@ -313,3 +314,64 @@ subcases; on failure save the corresponding output capture and event log.
 No implementation, build, QEMU boot, GUI run or hardware validation is claimed
 by this design. F04, F10, F18 and isolation prerequisites must be delivered
 and reviewed before the corresponding activity slice can claim acceptance.
+
+## Standalone widget activities
+
+Each program has its own esysmgr unit, process, ipcbus path and
+window. The three executable names share desktopd's program text. A call to
+the unit's path activates that unit on demand. esysmgr restricts publication
+under each activation prefix to the dedicated non-root `widgets` account.
+Use `gui_widget_start()`
+(in `<gui/widget-activity.h>`) on the application's UI bus, and keep polling
+that bus normally. It calls `Start` asynchronously; the one deferred method
+reply goes to the original call. There is no global results list, event with
+private text, or method to inject an answer. Start payloads are secret to bus
+monitors under the ipcbus secret-method rules.
+
+| Program | Path under `/system/activities/` | Extra Start fields | Successful reply |
+| --- | --- | --- | --- |
+| `file-chooser-activity` | `FileChooser` | `files:[{displayName,fd}]`, optional `mode` (open/save/folder), `multiple` (open only) | `{files:[{displayName,fd}]}` |
+| `input-activity` | `Input` | Optional `message`, `initialText`, `acceptLabel`, `cancelLabel` | `{text}` including an accepted empty string |
+| `message-activity` | `Message` | `choices:[{id,label}]`, optional `message`, `cancelLabel` | `{choice}` containing the selected ID |
+
+All requests take `request` (positive integer unique among that calling
+bus's pending requests), a nonempty `title` (128 UTF-8 bytes), and optional
+`timeout` in milliseconds (1–120000, default 60000). The budget includes
+time queued. The service holds at most eight pending calls; a full queue
+returns ENOSPC and a duplicate pending ID on the same bus returns EEXIST.
+Choices/files are limited to 16. Messages and single-line text are limited
+to 1024 bytes, IDs and action labels to 64, choice/file labels to 255.
+Message IDs must be nonempty and unique. An empty cancel label omits that
+button in a message with choices; Back/Escape can always dismiss the window.
+Malformed options and caller identity fields are rejected.
+
+`Cancel {request}` only addresses the kernel-stamped sending bus's own
+request. It returns success for a pending request or ENOENT otherwise. The
+original `Start` reply carries -ECANCELED for dismissal and -ETIMEDOUT for
+expiry, without a payload. Withdrawing the async call or exiting the caller
+also closes the window and releases the queued descriptors; a dead caller
+cannot receive a reply. A provider going away fails outstanding calls.
+Applications should not retry an uncertain user selection automatically.
+
+The standalone file chooser selects existing caller-supplied descriptors.
+The app enumerates and filters documents in its own filesystem context and
+supplies labels for display. The provider never reopens a pathname. Open
+requires readable regular files, save requires already writable regular
+files, and folder requires readable directories. The reply duplicates only
+the selected descriptors with their original rights and file offsets; in
+multiple mode it preserves offer order. The callback can take ownership
+with `ipcbus_view_take_fd`; otherwise ipcbus closes its copy. Save selection
+does not create or truncate anything. An app creating a new document must
+confirm a name and open it in its own context after the user accepts.
+
+The existing `gui_file_chooser_request` remains the interface for portal
+directory browsing, name/suffix filters and create/overwrite confirmation.
+The embedded `aux_lv_dialog_show` remains appropriate when the app owns a
+parent window and needs the local callback or custom content. These APIs
+keep their existing parameters, callback ownership and cancellation rules.
+
+**待 intent 框架合入後接上：** F04 explicit resolution/launch operation, F10
+parent-task placement and Back, F06b instance isolation and recipient-bound
+provider handles, and F18 document grants/`OpenUri`. The current file reply
+is not a URI grant. The client launch adapter and provider's request/result
+boundary are the points to connect; app choice IDs and text stay private.

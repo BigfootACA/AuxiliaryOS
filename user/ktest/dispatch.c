@@ -103,6 +103,9 @@ int pkgd_selftest_main(int argc,char**argv);
 int pkgd_window_selftest_main(int argc,char**argv);
 int portal_overlay_test_main(int argc,char**argv);
 int portal_selftest_main(int argc,char**argv);
+int widget_activity_selftest_main(int argc,char**argv);
+int widget_desktop_selftest_main(int argc,char**argv);
+int widget_activation_selftest_main(int argc,char**argv);
 int regedit_selftest_main(int argc,char**argv);
 int registry_editor_selftest_main(int argc,char**argv);
 int screen_test_main(int argc,char**argv);
@@ -233,6 +236,9 @@ static const multicall_applet applets[]={
 	{"pkgd-window-selftest",pkgd_window_selftest_main},
 	{"portal-overlay-test",portal_overlay_test_main},
 	{"portal-selftest",portal_selftest_main},
+	{"widget-activity-selftest",widget_activity_selftest_main},
+	{"widget-desktop-selftest",widget_desktop_selftest_main},
+	{"widget-activation-selftest",widget_activation_selftest_main},
 	{"regedit-selftest",regedit_selftest_main},
 	{"registry-editor-selftest",registry_editor_selftest_main},
 	{"screen-test",screen_test_main},

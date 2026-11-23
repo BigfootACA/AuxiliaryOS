@@ -15,6 +15,7 @@ kifs-libraries := libc libcoro libconf libcompress libimage libauxmedia libauxme
 kifs-units := confd auxinstall sshd logd syslog getty bootmgrd pkgd portald desktop-tasks wallpaperd live-wallpaperd bluetoothd desktop-session netd ntpd dropbox dropbox-storage-ready \
 	dhcpd dnsd dnsd-socket modemd app-registry httpd vmmgrd bootctrl mount-manager
 kifs-units += emulated-input
+	kifs-units += file-chooser-activity input-activity message-activity
 kifs-test-units := role-probe test-role-service test-role-admin test-role-userns \
 	test-role-admin-drop test-role-untrusted test-role-pending-admin-drop \
 	test-role-accessibility test-role-accessibility-other \

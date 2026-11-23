@@ -130,6 +130,16 @@ $(O)/user/ktests/portal-selftest.o:  $(O)/user/ktests/obj/user/portal/tests/self
 	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
 	@$(call objcopy-applet,portal_selftest_main)
 ktests-aggregates += $(O)/user/ktests/portal-selftest.o
+widget-core-src := widget-activity/options widget-activity/service widget-activity/window
+$(O)/user/ktests/portal-selftest.o: $(addprefix $(O)/user/ktests/obj/user/,$(addsuffix .c.o,$(widget-core-src) widget-activity/tests/file-compat))
+widget-test-src := widget-activity/tests/selftest $(widget-core-src) gui/tests/window-fake
+$(O)/user/ktests/widget-activity-selftest.o: $(addprefix $(O)/user/ktests/obj/user/,$(addsuffix .c.o,$(widget-test-src)))
+	@mkdir -p $(@D)
+	@echo "  CCLD    $$(realpath --relative-to=$(O) $@)"
+	@$(CCLD) -r -nostdlib -o $@ $(filter %.o,$^)
+	@$(call objcopy-applet,widget_activity_selftest_main)
+ktests-aggregates += $(O)/user/ktests/widget-activity-selftest.o
+ktests-aggregates += $(O)/user/ktests/obj/user/widget-activity/tests/desktop.c.o
 ktests-libs += $(O)/user/libgui.so $(O)/user/liblvgl.so $(O)/libs/mbedtls/builtin.a $(O)/user/libconf.so
 
 $(O)/user/ktests/bcdedit-compat-selftest.o:  $(O)/user/ktests/obj/user/bcdedit/tests/compat.c.o

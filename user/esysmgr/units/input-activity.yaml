@@ -1,0 +1,12 @@
+name: input-activity
+type: service
+description: Collect a line of text for an application
+service:
+  mode: foreground
+  startup-pipe: true
+  bus-activate:
+    - /system/activities/Input
+  actions:
+    start:
+      command: /bin/input-activity
+      user: widgets

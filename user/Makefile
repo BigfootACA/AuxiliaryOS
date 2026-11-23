@@ -66,6 +66,7 @@ include $(TOPDIR)/user/window-manager/Makefile
 include $(TOPDIR)/user/desktop-session/Makefile
 include $(TOPDIR)/user/notification/Makefile
 include $(TOPDIR)/user/portal/Makefile
+include $(TOPDIR)/user/widget-activity/Makefile
 include $(TOPDIR)/user/imaged/Makefile
 include $(TOPDIR)/user/wallpaperd/Makefile
 include $(TOPDIR)/user/assistive/Makefile

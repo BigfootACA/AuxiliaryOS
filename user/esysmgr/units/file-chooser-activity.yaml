@@ -1,0 +1,12 @@
+name: file-chooser-activity
+type: service
+description: Choose from files offered by the calling application
+service:
+  mode: foreground
+  startup-pipe: true
+  bus-activate:
+    - /system/activities/FileChooser
+  actions:
+    start:
+      command: /bin/file-chooser-activity
+      user: widgets

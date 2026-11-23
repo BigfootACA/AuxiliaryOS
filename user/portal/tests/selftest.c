@@ -25,6 +25,7 @@ static portal service;
 static window_fake display;
 static unsigned failures,checks;
 extern void portal_test_auth(portal*s,int bus,const char*file,const char*master,void(*check)(bool,const char*));
+extern bool widget_matches_portal(int bus,const char*path,int portal_fd);
 static notification_daemon notices;
 static const portal_request question={.kind="permission",.title="Test permission",
 	.body="Approve a test operation",.requester="selftest",.count=2,.timeout=10000,
@@ -1553,7 +1554,9 @@ static void file_chooser(void){
 	check(chooser_result.uri[0],"chooser returns a temporary document URI");
 	if(chooser_result.fd>=0){static char data[8];memset(data,0,sizeof(data));check(read(chooser_result.fd,data,7)==7&&!strcmp(data,"chooser"),
 		"chooser descriptor opens the selected file");check(lseek(chooser_result.fd,0,SEEK_SET)==0,
-		"rewind chooser descriptor for URI grant");}
+		"rewind chooser descriptor for URI grant");
+		check(widget_matches_portal(bus,chooser_result.path,chooser_result.fd),
+			"activity and portal select the same file with the same access");}
 	if(chooser_result.uri[0]){
 		unsigned before=checks,failed_before=failures;
 		check(uri_lifetimes(bus,task,chooser_result.uri,&pkgd,&desktop),"complete URI lifetime scenarios");

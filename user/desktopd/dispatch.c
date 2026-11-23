@@ -9,6 +9,9 @@ int desktop_shell_main(int argc,char**argv);
 int notificationd_main(int argc,char**argv);
 int notify_send_main(int argc,char**argv);
 int portal_main(int argc,char**argv);
+int file_activity_main(int argc,char**argv);
+int input_activity_main(int argc,char**argv);
+int message_activity_main(int argc,char**argv);
 int imaged_main(int argc,char**argv);
 int wallpaperd_main(int argc,char**argv);
 int assistive_applet_main(int argc,char**argv);
@@ -25,6 +28,9 @@ static const multicall_applet applets[]={
 	{"notificationd",notificationd_main},
 	{"notify-send",notify_send_main},
 	{"portald",portal_main},
+	{"file-chooser-activity",file_activity_main},
+	{"input-activity",input_activity_main},
+	{"message-activity",message_activity_main},
 	{"imaged",imaged_main},
 	{"wallpaperd",wallpaperd_main},
 	{"assistive",assistive_applet_main},
