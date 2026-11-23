@@ -74,7 +74,7 @@ struct usb_object{
 	ipcbus_kproperty*capabilities;
 	ipcbus_kmethod*snapshot;
 	ipcbus_kmethod*reset;
-	ipcbus_kmethod*set_configuration;
+	ipcbus_kmethod*set_configuration,*set_authorized;
 	ipcbus_kmethod*claim_interface;
 	ipcbus_kmethod*disconnect_claim;
 	ipcbus_kmethod*disconnect_driver;
@@ -95,6 +95,7 @@ struct usb_interface_view{
 struct usb_device_view{
 	usb_device_descriptor descriptor;
 	uint8_t configuration;
+	bool authorized;
 	uint8_t address;
 	usb_speed speed;
 	int bus_number;
@@ -114,6 +115,7 @@ static mutex usb_objects_lock=mutex_initiator("usb-objects");
 static struct usb_object*usb_objects;
 static ipcbus_collection usb_root;
 static ipcbus_kproperty*usb_root_capabilities;
+static ipcbus_kmethod*set_default_admission;
 static bool usb_objects_ready;
 static uint32_t usb_session_serial;
 
@@ -122,7 +124,7 @@ static const char*const usb_object_properties[]={
 };
 static const char*const usb_object_methods[]={
 	"Snapshot","Reset","SetConfiguration","ClaimInterface","DisconnectClaim",
-	"DisconnectDriver","ConnectDriver",
+	"DisconnectDriver","ConnectDriver","SetAuthorized",
 };
 static const char*const usb_object_channels[]={"Changed"};
 static const char*const usb_session_properties[]={
@@ -207,6 +209,7 @@ static int usb_object_view(usb_device*udev,struct usb_device_view*view){
 	}
 	view->descriptor=udev->descriptor;
 	view->configuration=udev->configuration_value;
+	view->authorized=!udev->admission_blocked;
 	view->address=udev->address;
 	view->speed=udev->speed;
 	view->bus_number=udev->bus?udev->bus->busnum:0;
@@ -307,7 +310,7 @@ static int usb_object_write_state(ipcbus_writer*w,usb_device*udev){
 	if((r=usb_object_view(udev,&view)))return r;
 	ipcbus_write_map_begin(w);
 	ipcbus_write_key(w,"configuration");ipcbus_write_int(w,view.configuration);
-	ipcbus_write_key(w,"authorized");ipcbus_write_bool(w,true);
+	ipcbus_write_key(w,"authorized");ipcbus_write_bool(w,view.authorized);
 	ipcbus_write_key(w,"suspended");ipcbus_write_bool(w,false);
 	ipcbus_write_key(w,"bound_interfaces");ipcbus_write_array_begin(w);
 	for(unsigned i=0;i<view.interface_count;i++)
@@ -586,6 +589,26 @@ static int usb_leaf_reset_call(ipcbus_kcall*call,void*priv){
 	usb_object_changed(object,"State");
 	usb_object_changed(object,"Generation");
 	return 0;
+}
+
+static int usb_admission(ipcbus_kcall*call,void*priv){
+	struct usb_object*object=priv;
+	bool allowed;
+	if(!ipcbus_view_bool(ipcbus_kcall_request(call),&allowed))return -EINVAL;
+	if(!object){
+		spinlock_lock(&usb_lock);
+		usb_block_new_devices=!allowed;
+		spinlock_unlock(&usb_lock);
+		return 0;
+	}
+	if(!usb_object_live(object->udev))return -ENODEV;
+	int r=usb_set_authorized(object->udev,allowed);
+	if(!r){
+		__atomic_add_fetch(&object->generation,1,__ATOMIC_ACQ_REL);
+		usb_object_changed(object,"State");
+		usb_object_changed(object,"Generation");
+	}
+	return -r;
 }
 
 static int usb_leaf_set_configuration_call(ipcbus_kcall*call,void*priv){
@@ -1289,6 +1312,7 @@ static void usb_object_destroy_props(struct usb_object*object){
 	object->disconnect_claim=NULL;
 	ipcbus_kmethod_destroy(object->claim_interface);
 	object->claim_interface=NULL;
+	ipcbus_kmethod_destroy(object->set_authorized);object->set_authorized=NULL;
 	ipcbus_kmethod_destroy(object->set_configuration);
 	object->set_configuration=NULL;
 	ipcbus_kmethod_destroy(object->reset);object->reset=NULL;
@@ -1316,10 +1340,10 @@ static int usb_object_create(struct usb_object*object){
 		"Instance",IPCBUS_PROP_READONLY,0444,NULL,usb_object_instance_read,
 		object,&object->instance_prop));
 	USB_OBJECT_CREATE("Info",ipcbus_kproperty_create_lazy(object->path,
-		"Info",IPCBUS_PROP_READONLY,0444,NULL,usb_object_info_read,object,
+		"Info",IPCBUS_PROP_READONLY,IPCBUS_SYSTEM_ONLY|0444,NULL,usb_object_info_read,object,
 		&object->info));
 	USB_OBJECT_CREATE("State",ipcbus_kproperty_create_lazy(object->path,
-		"State",IPCBUS_PROP_READONLY,0444,NULL,usb_object_state_read,object,
+		"State",IPCBUS_PROP_READONLY,IPCBUS_SYSTEM_ONLY|0444,NULL,usb_object_state_read,object,
 		&object->state));
 	USB_OBJECT_CREATE("Descriptors",ipcbus_kproperty_create_lazy(
 		object->path,"Descriptors",IPCBUS_PROP_READONLY,0444,NULL,
@@ -1334,6 +1358,8 @@ static int usb_object_create(struct usb_object*object){
 		usb_leaf_snapshot_call,object,&object->snapshot));
 	USB_OBJECT_CREATE("Reset",ipcbus_kmethod_create_group(object->path,"Reset",0,0,0700,
 		usb_leaf_reset_call,object,&object->reset));
+	USB_OBJECT_CREATE("SetAuthorized",ipcbus_kmethod_create_service(object->path,"SetAuthorized","usbd",
+		usb_admission,object,&object->set_authorized));
 	USB_OBJECT_CREATE("SetConfiguration",ipcbus_kmethod_create_group(object->path,"SetConfiguration",0,0,0700,
 		usb_leaf_set_configuration_call,object,&object->set_configuration));
 	USB_OBJECT_CREATE("ClaimInterface",ipcbus_kmethod_create_group(object->path,"ClaimInterface",0,0,0700,
@@ -1355,7 +1381,7 @@ fail:
 static int usb_root_capabilities_read(ipcbus_writer*w,
 	const ipcbus_kread*read,void*priv){
 	static const char*const properties[]={"Count","Generation"};
-	static const char*const methods[]={"ListPage"};
+	static const char*const methods[]={"ListPage","SetDefaultAuthorized"};
 	(void)read;(void)priv;
 	return usb_write_capabilities(w,properties,ARRAY_SIZE(properties),
 		methods,ARRAY_SIZE(methods),NULL,0);
@@ -1368,12 +1394,15 @@ static int usb_objects_init(void){
 	if((r=ipcbus_kproperty_create_lazy(USB_OBJECT_PATH,"Capabilities",
 	   IPCBUS_PROP_READONLY,0444,NULL,usb_root_capabilities_read,NULL,
 	   &usb_root_capabilities)))goto fail;
-	if((r=ipcbus_collection_init(&usb_root,USB_OBJECT_PATH)))goto fail;
+	if((r=ipcbus_kmethod_create_service(USB_OBJECT_PATH,"SetDefaultAuthorized","usbd",
+	   usb_admission,NULL,&set_default_admission)))goto fail;
+	if((r=ipcbus_collection_init_system(&usb_root,USB_OBJECT_PATH)))goto fail;
 	usb_objects_ready=true;
 out:
 	mutex_unlock(&usb_objects_lock);
 	return r;
 fail:
+	ipcbus_kmethod_destroy(set_default_admission);set_default_admission=NULL;
 	if(usb_root_capabilities)
 		ipcbus_kproperty_destroy(usb_root_capabilities);
 	usb_root_capabilities=NULL;

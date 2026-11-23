@@ -207,6 +207,7 @@ struct usb_device{
 	bool unregistering;
 	bool enumerating;
 	bool configuring;
+	bool admission_blocked;
 	bool address_reserved;
 	bool allocated;
 };

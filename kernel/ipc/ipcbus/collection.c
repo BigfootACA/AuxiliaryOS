@@ -97,15 +97,10 @@ static int collection_list_page(ipcbus_kcall*call,void*priv){
 	generation=c->generation;
 	if(cursor.at&&want_generation!=generation){r=EAGAIN;goto out;}
 	if(want_path){
-		size_t len_path=strlen(want_path);
-		for(start=c->entries;start;start=start->next){
-			size_t n=strlen(start->path);
-			if(n>len_path||(n==len_path&&!strcmp(start->path,want_path))){
-				start=start->next;
-				break;
-			}
-		}
-		if(!start&&c->entries){r=EAGAIN;goto out;}
+		/* The cursor names the first entry not emitted by the previous page. */
+		for(start=c->entries;start;start=start->next)
+			if(!strcmp(start->path,want_path))break;
+		if(!start){r=EAGAIN;goto out;}
 	}else start=c->entries;
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);

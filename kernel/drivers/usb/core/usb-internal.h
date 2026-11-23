@@ -19,6 +19,8 @@ typedef struct usb_callback_guard{
 
 extern int usb_allocate_address(usb_bus*bus,uint8_t*address);
 extern void usb_release_address(usb_device*udev);
+extern bool usb_block_new_devices;
+extern int usb_set_authorized(usb_device*udev,bool allowed);
 extern int usb_bind_interface(usb_interface*interface);
 extern int usb_disconnect_interface(usb_interface*interface);
 extern int usb_disconnect_claim_interface(usb_interface*interface,void*owner,bool if_driver,bool except_driver,const char*driver,size_t driver_length);

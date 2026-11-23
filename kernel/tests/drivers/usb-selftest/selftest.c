@@ -28,6 +28,7 @@
 #include<kernel/storage/block-registry.h>
 #include"../../../drivers/usb/core/usb-internal.h"
 #include"usb-selftest-private.h"
+#include"../../../drivers/usb/core/usb-internal.h"
 
 #ifdef CONFIG_FULL_SELFTEST
 static void usbdev_close_reader_hook(usb_device*udev,void*private){
@@ -916,7 +917,17 @@ static int usb_strings_selftest(void){
 	if(!r){
 		r=usb_enumerate_device(&state.hcd,NULL,1,USB_SPEED_FULL,&udev);
 		check(!r&&udev,"enumerate the non-English USB string-test device");
-		if(!r&&udev)test_usb_strings(&state,udev);
+		if(!r&&udev){
+			test_usb_strings(&state,udev);
+			uint8_t descriptor[18];
+			size_t actual;
+			check(!usb_set_authorized(udev,false),"block the mock host device");
+			check(usb_get_descriptor(udev,USB_DT_DEVICE,0,descriptor,sizeof(descriptor),&actual)==EACCES,
+				"blocked devices reject even control transfers");
+			check(!usb_set_authorized(udev,true)&&
+			      !usb_get_descriptor(udev,USB_DT_DEVICE,0,descriptor,sizeof(descriptor),&actual),
+				"authorization restores control transfers");
+		}
 	}
 	if(state.hcd.bus.registered)
 		check(usb_unregister_hcd(&state.hcd)==0,"unregister the USB string-test controller");

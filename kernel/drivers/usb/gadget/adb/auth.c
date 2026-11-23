@@ -339,7 +339,7 @@ int adb_auth_init(adb_state *state)
 
 	snprintf(path, sizeof(state->auth_path), "/kernel/usb/adb/%u",
 		 __atomic_add_fetch(&adb_auth_instance, 1, __ATOMIC_RELAXED));
-	r = ipcbus_kchannel_create(path, "Changed", &state->auth_events);
+	r = ipcbus_kchannel_create_mode(path, "Changed", IPCBUS_SYSTEM_ONLY | 0444, &state->auth_events);
 	if (!r)
 		r = ipcbus_kmethod_create_service(path, "Pending", "usbd", adb_auth_pending,
 						state, &state->auth_pending_method);

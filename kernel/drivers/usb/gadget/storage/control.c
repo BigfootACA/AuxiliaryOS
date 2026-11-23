@@ -232,7 +232,7 @@ void storage_control_init(void){
 		data,length,NULL,NULL,&switch_property);
 	ipcbus_writer_fini(&w);
 	if(!r)r=ipcbus_kproperty_set_perm(switch_property,0,0,0644,NULL,0);
-	if(!r)r=ipcbus_kchannel_create_mode(STORAGE_BUS_PATH,"Changed",0444,
+	if(!r)r=ipcbus_kchannel_create_mode(STORAGE_BUS_PATH,"Changed",IPCBUS_SYSTEM_ONLY|0444,
 		&changed_channel);
 	for(unsigned i=0;!r&&i<ARRAY_SIZE(names);i++){
 		bool proxied=methods[i]!=test_composition;

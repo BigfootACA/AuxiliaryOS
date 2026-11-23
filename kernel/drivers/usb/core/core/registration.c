@@ -158,7 +158,7 @@ int usb_unregister_device(usb_device*udev){
 static bool usb_interface_probe_candidate(usb_interface*interface){
 	usb_device*udev=interface?interface->udev:NULL;
 	if(!interface||!interface->registered||!udev||!udev->registered)return false;
-	return !udev->unregistering&&!udev->configuring&&!interface->driver&&!interface->claim_owner&&!interface->probing;
+	return !udev->unregistering&&!udev->admission_blocked&&!udev->configuring&&!interface->driver&&!interface->claim_owner&&!interface->probing;
 }
 
 static int usb_reserve_driver_probes(usb_driver*driver,usb_interface***out,size_t*out_count){

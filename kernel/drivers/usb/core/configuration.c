@@ -79,14 +79,16 @@ static int usb_find_raw_configuration(usb_device*udev,uint8_t value,const uint8_
 	RET(EINVAL);
 }
 
-static int usb_set_configuration_impl(
-	usb_device*udev,uint8_t configuration,bool require_unclaimed
-){
+enum admission { KEEP_ADMISSION, ALLOW_DEVICE, BLOCK_DEVICE };
+
+static int usb_set_configuration_impl(usb_device*udev,uint8_t configuration,
+	bool require_unclaimed,enum admission change){
 	usb_device replacement={0};
 	const uint8_t*raw=NULL;
 	size_t length=0;
 	uint8_t previous;
 	bool disconnected=false;
+	bool blocked=udev?udev->admission_blocked:false;
 	int r=0;
 	if(unlikely(!udev||(!udev->enumerating&&!udev->registered)))RET(ENODEV);
 	if(unlikely((r=(require_unclaimed?
@@ -103,6 +105,14 @@ static int usb_set_configuration_impl(
 		}
 		spinlock_unlock(&usb_lock);
 		if(r)goto done;
+	}
+	if(change==KEEP_ADMISSION&&blocked){r=EACCES;goto done;}
+	if(change!=KEEP_ADMISSION&&blocked==(change==BLOCK_DEVICE)){r=0;goto done;}
+	if(change==ALLOW_DEVICE){
+		configuration=udev->config.bConfigurationValue;
+		spinlock_lock(&usb_lock);
+		udev->admission_blocked=false;
+		spinlock_unlock(&usb_lock);
 	}
 	if(configuration&&configuration!=udev->config.bConfigurationValue){
 		if((r=usb_find_raw_configuration(udev,configuration,&raw,&length))!=0)goto done;
@@ -137,16 +147,27 @@ static int usb_set_configuration_impl(
 	}
 	r=0;
 	done:
+	if(change!=KEEP_ADMISSION){
+		spinlock_lock(&usb_lock);
+		udev->admission_blocked=r?blocked:change==BLOCK_DEVICE;
+		spinlock_unlock(&usb_lock);
+	}
 	usb_device_end_configuration(udev);
 	if(disconnected&&udev->registered&&(r||configuration))for(unsigned i=0;i<udev->num_interfaces;i++)
 		(void)usb_bind_interface(&udev->interfaces[i]);
 	return r;
 }
 
+int usb_set_authorized(usb_device*udev,bool allowed){
+	/* The configuration guard excludes probe, claims and concurrent I/O. */
+	return usb_set_configuration_impl(udev,0,false,
+		allowed?ALLOW_DEVICE:BLOCK_DEVICE);
+}
+
 int usb_set_configuration(usb_device*udev,uint8_t configuration){
 	int r=device_handoff_mutation_begin();
 	if(r)return SETERR(r);
-	r=usb_set_configuration_impl(udev,configuration,false);
+	r=usb_set_configuration_impl(udev,configuration,false,KEEP_ADMISSION);
 	device_handoff_mutation_end();
 	return r;
 }
@@ -154,7 +175,7 @@ int usb_set_configuration(usb_device*udev,uint8_t configuration){
 int usb_set_configuration_unclaimed(usb_device*udev,uint8_t configuration){
 	int r=device_handoff_mutation_begin();
 	if(r)return SETERR(r);
-	r=usb_set_configuration_impl(udev,configuration,true);
+	r=usb_set_configuration_impl(udev,configuration,true,KEEP_ADMISSION);
 	device_handoff_mutation_end();
 	return r;
 }

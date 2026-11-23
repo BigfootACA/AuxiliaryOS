@@ -124,7 +124,7 @@ static int usb_bind_interface_impl(usb_interface*interface,char*alias,size_t siz
 	for(live=interfaces;live&&live!=interface;live=live->next);
 	if(
 		!live||!(udev=interface->udev)||!interface->registered||
-		!udev->registered||udev->unregistering||udev->configuring||!udev->configuration_value||
+		!udev->registered||udev->unregistering||udev->configuring||udev->admission_blocked||!udev->configuration_value||
 		interface->driver||interface->claim_owner||interface->probing
 	){
 		spinlock_unlock(&usb_lock);
@@ -182,7 +182,7 @@ static int usb_bind_interface_impl(usb_interface *interface, unsigned int skip, 
 	spinlock_lock(&usb_lock);
 	if(
 		!interface||!(udev=interface->udev)||!interface->registered||
-		!udev->registered||udev->unregistering||udev->configuring||!udev->configuration_value||
+		!udev->registered||udev->unregistering||udev->configuring||udev->admission_blocked||!udev->configuration_value||
 		interface->driver||interface->claim_owner||interface->probing
 	){
 		spinlock_unlock(&usb_lock);
@@ -288,6 +288,7 @@ int usb_claim_interface(usb_interface*interface,void*owner){
 	if(unlikely(!interface||!owner))RET(EINVAL);
 	spinlock_lock(&usb_lock);
 	if(!interface->registered||!interface->udev||interface->udev->unregistering)r=ENODEV;
+	else if(interface->udev->admission_blocked)r=EACCES;
 	else if(interface->udev->configuring)r=EBUSY;
 	else if(interface->driver||interface->probing||(interface->claim_owner&&interface->claim_owner!=owner))r=EBUSY;
 	else interface->claim_owner=owner;
@@ -458,6 +459,8 @@ usb_device*usb_get_device_by_devt(dev_t dev){
 	return found;
 }
 
+bool usb_block_new_devices;
+
 static int usb_register_device_impl(usb_device*udev){
 	usb_device*it,**at;
 	uint32_t model_id;
@@ -481,7 +484,7 @@ static int usb_register_device_impl(usb_device*udev){
 	if(
 		udev->parent&&(
 			!udev->parent->registered||udev->parent->unregistering||
-			udev->parent->configuring||udev->parent->bus!=udev->bus
+			udev->parent->configuring||udev->parent->admission_blocked||udev->parent->bus!=udev->bus
 		)
 	){
 		spinlock_unlock(&usb_lock);
@@ -503,6 +506,7 @@ static int usb_register_device_impl(usb_device*udev){
 		for(it=devices;it&&it->model_id!=model_id;it=it->next);
 	}while(it);
 	udev->model_id=model_id;
+	udev->admission_blocked=usb_block_new_devices;
 	if(!udev->address_reserved){
 		udev->bus->address_map[udev->address/64]|=BIT(udev->address%64);
 		udev->address_reserved=true;

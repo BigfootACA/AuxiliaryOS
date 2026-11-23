@@ -10,6 +10,7 @@
 #define STORAGE "/kernel/usb/storage"
 #define ADB "/kernel/usb/adb"
 static int changed;
+extern int32_t usbd_ports(int,ipcbus_call*,const ipcbus_message*,void*);
 
 static int32_t read_storage(int bus,ipcbus_call*call,const ipcbus_message*m,void*ctx){
 	(void)m;
@@ -27,7 +28,7 @@ static int32_t luns(int bus,ipcbus_call*call,const ipcbus_message*m,void*ctx){
 	for(size_t i=0;i<ipcbus_view_count(res.value);i++){
 		ipcbus_view row=ipcbus_view_at(res.value,i);
 		ipcbus_write_map_begin(&w);
-		const char*fields[]={"lun","bytes","read_only","ejected","removable","path"};
+		const char*fields[]={"lun","bytes","read_only","ejected","removable","block_size","prevent","path"};
 		for(size_t j=0;j<sizeof(fields)/sizeof(*fields);j++){
 			if(!detail&&!strcmp(fields[j],"path"))continue;
 			ipcbus_view v=ipcbus_view_get(row,fields[j]);
@@ -61,6 +62,19 @@ static int32_t composition(int bus,ipcbus_call*call,const ipcbus_message*m,void*
 	if(!e&&ipcbus_write_property_writer(bus,STORAGE,"Composition",&w)<0)e=errno;
 	ipcbus_writer_fini(&w);
 	return -e;
+}
+
+static int32_t admission(int bus,ipcbus_call*call,const ipcbus_message*m,void*ctx){
+	const char*root="/kernel/usb/device";
+	char path[IPCBUS_PATH_MAX];
+	int e=hw_subject(call,NULL);
+	if(e)return -e;
+	if(!ctx)return hw_call(bus,call,root,"SetDefaultAuthorized",m->value);
+	size_t length;
+	const char*id=ipcbus_view_string(ipcbus_view_get(m->value,"id"),&length);
+	if(!id||!length||length>8||strspn(id,"0123456789abcdef")!=length||id[length])return -EINVAL;
+	snprintf(path,sizeof(path),"%s/%s",root,id);
+	return hw_call(bus,call,path,"SetAuthorized",ipcbus_view_get(m->value,"authorized"));
 }
 
 static int32_t devices(int bus,ipcbus_call*call,const ipcbus_message*m,void*ctx){
@@ -121,6 +135,9 @@ static int publish(hw_service*s){
 		if((e=hw_method(s,USB "/storage",actions[i],0500,storage_action,(void*)actions[i])))return e;
 	if((e=hw_method(s,USB,"Functions",0555,read_storage,"Composition"))||
 	   (e=hw_method(s,USB,"SetComposition",0555,composition,NULL))||
+	   (e=hw_method(s,USB,"SetDefaultAuthorized",0500,admission,NULL))||
+	   (e=hw_method(s,USB,"SetAuthorized",0500,admission,s))||
+	   (e=hw_method(s,USB,"Ports",0555,usbd_ports,s))||
 	   (e=hw_method(s,USB,"Devices",0555,devices,NULL))||
 	   (e=hw_method(s,USB "/storage","Luns",0555,luns,NULL))||
 	   (e=hw_method(s,USB "/storage","Switch",0555,read_storage,"Switch"))||

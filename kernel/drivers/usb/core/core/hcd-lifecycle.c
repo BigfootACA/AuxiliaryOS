@@ -164,6 +164,7 @@ int usb_hcd_acquire_device(usb_device*udev,usb_hcd**out){
 		udev->unregistering||(!udev->registered&&!udev->enumerating)
 	)r=ENODEV;
 	else if(hcd->handoff_closed)r=EBUSY;
+	else if(udev->admission_blocked)r=EACCES;
 	else if(udev->configuring&&udev->configuration_owner!=task_current())r=EBUSY;
 	else if(hcd->submitters==UINT_MAX||udev->submitters==UINT_MAX||udev->users==UINT_MAX)r=EOVERFLOW;
 	else{
