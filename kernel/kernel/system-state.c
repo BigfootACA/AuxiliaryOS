@@ -20,6 +20,13 @@
 static mutex state_lock=mutex_initiator("system-state");
 static uint64_t state_generation=1;
 static uint64_t topology_signature,interrupt_signature,filesystem_generation;
+static system_memory_test_hook memory_test_hook;
+static void*memory_test_data;
+
+void system_memory_set_test_hook(system_memory_test_hook hook,void*data){
+	memory_test_hook=hook;
+	memory_test_data=data;
+}
 
 #if defined(__aarch64__)
 #define SYSTEM_CPU_MODEL "ARMv8 Processor rev 0"
@@ -73,6 +80,10 @@ void system_identity_get(kernel_identity*out){
 
 void system_memory_get(system_memory*out){
 	if(!out)return;
+	if(memory_test_hook){
+		memory_test_hook(out,memory_test_data);
+		return;
+	}
 	memzero(out,sizeof(*out));
 	size_t total=mm_page_total_count(),free=mm_page_free_count();
 	out->sample_ns=system_sample_ns();
