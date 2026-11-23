@@ -11,6 +11,7 @@ from pathlib import Path
 QMP_TIMEOUT=10.0
 UAS_DEVICE='uas0-usb'
 UAS_DISK='uas0'
+UAS_IMAGE_SUFFIX='/uas-lifecycle-0.img'
 
 
 def deadline_after(timeout):
@@ -118,6 +119,7 @@ def inspect(stream,label,deadline=None):
         deadline=deadline_after(QMP_TIMEOUT*2)
     for name,arguments in (
         ('human-monitor-command', {'command-line': 'info usb'}),
+        ('human-monitor-command', {'command-line': 'info block'}),
         ('query-pci', {}),
     ):
         remaining(deadline,f'inspect {name}')
@@ -130,6 +132,16 @@ def inspect(stream,label,deadline=None):
         remaining(deadline,f'inspect {name} result')
         sys.stderr.write(
             f"qemu-uas-hotplug: {label} {name}={json.dumps(result)}\n")
+
+
+def find_block_device(stream,label,deadline):
+    result=command(stream,'query-block',{},deadline)
+    sys.stderr.write(
+        f"qemu-uas-hotplug: {label} query-block={json.dumps(result)}\n")
+    for entry in result:
+        if entry.get('device')==UAS_DISK or entry.get('qdev')==UAS_DISK or entry.get('node-name')==UAS_DISK:
+            return entry
+    raise RuntimeError(f'UAS block device {UAS_DISK} not found')
 
 
 def wait_for_log(log,strings,deadline):
@@ -182,8 +194,11 @@ def main():
             raise RuntimeError('guest aborted before hot removal')
         result=command(stream,'stop')
         sys.stderr.write(f"qemu-uas-hotplug: stop={json.dumps(result)}\n")
+        block=find_block_device(stream,'before-remove',deadline_after(QMP_TIMEOUT*2))
+        result=command(stream,'device_del',{'id':'uas0'})
+        sys.stderr.write(f"qemu-uas-hotplug: device_del disk={json.dumps(result)}\n")
         result=command(stream,'device_del',{'id':UAS_DEVICE})
-        sys.stderr.write(f"qemu-uas-hotplug: device_del={json.dumps(result)}\n")
+        sys.stderr.write(f"qemu-uas-hotplug: device_del usb={json.dumps(result)}\n")
         result=command(stream,'cont')
         sys.stderr.write(f"qemu-uas-hotplug: cont={json.dumps(result)}\n")
         wait_for_log(log,('UAS hotremove removed',),deadline_after(30))
@@ -192,6 +207,12 @@ def main():
         result=command(stream,'device_add',{'driver':'usb-uas','id':UAS_DEVICE,
                                            'bus':'xhci.0'})
         sys.stderr.write(f"qemu-uas-hotplug: device_add usb={json.dumps(result)}\n")
+        image=block.get('inserted',{}).get('file') or block.get('image')
+        if not image:
+            raise RuntimeError(f'UAS block image missing: {block}')
+        result=command(stream,'blockdev-add',{'driver':'raw','node-name':UAS_DISK,
+                                             'file':{'driver':'file','filename':image}})
+        sys.stderr.write(f"qemu-uas-hotplug: blockdev-add={json.dumps(result)}\n")
         result=command(stream,'device_add',{'driver':'scsi-hd','id':UAS_DISK,
                                            'bus':f'{UAS_DEVICE}.0',
                                            'drive':UAS_DISK,
