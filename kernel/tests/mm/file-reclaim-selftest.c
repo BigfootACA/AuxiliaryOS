@@ -170,6 +170,8 @@ static bool mapped_test(void){
 		goto out;
 	}
 	bool unmapped=page_user_mapping_count(f)==0;
+	folio_put(f);
+	f=NULL;
 	(void)mm_direct_reclaim(mm_page_total_count(),MM_ALLOC_RECLAIM);
 	bool evicted=!resident(&m,0);
 	if(!unmapped||!evicted)log_error("FAIL: unmap does not make the file folio reclaimable");
