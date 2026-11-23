@@ -43,6 +43,8 @@ struct backlight_device{
 	unsigned brightness;
 	unsigned max_brightness;
 	unsigned users;
+	/* Held panel links, including a panel that owns its own provider. */
+	uint64_t panel_links;
 	unsigned sysfs_callbacks;
 	mutex lock;
 	wait_queue sysfs_wait;
@@ -59,6 +61,8 @@ struct backlight_device{
 };
 
 extern int backlight_device_register(backlight_device*backlight);
+extern int backlight_panel_device_register(backlight_device*backlight);
+extern void backlight_panel_link(backlight_device*backlight,bool attach);
 extern int backlight_device_unregister(backlight_device*backlight);
 extern backlight_device*backlight_find_by_node(const of_node*node);
 extern backlight_device*backlight_get_by_node(const of_node*node);
@@ -73,6 +77,6 @@ extern int backlight_enable(backlight_device*backlight);
 extern int backlight_disable(backlight_device*backlight);
 extern void backlight_ipcbus_register(backlight_device*backlight);
 extern void backlight_ipcbus_unregister(backlight_device*backlight);
-extern void backlight_ipcbus_changed(backlight_device*backlight);
+extern void backlight_ipcbus_changed(backlight_device*backlight,bool route_changed);
 
 #endif

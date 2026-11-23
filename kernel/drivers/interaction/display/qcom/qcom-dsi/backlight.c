@@ -95,7 +95,7 @@ int dsi_downstream_backlight_init(qcom_dsi*d){
 		.type=BACKLIGHT_RAW,.private=d,
 		.brightness=maximum/2U,.max_brightness=maximum,
 	};
-	r=backlight_device_register(&d->backlight);
+	r=backlight_panel_device_register(&d->backlight);
 	if(r&&d->wled){
 		backlight_put(d->wled);
 		d->wled=NULL;

@@ -477,6 +477,7 @@ VALID_GROUPS="$VALID_GROUPS wakeup"
 VALID_GROUPS="$VALID_GROUPS s2idle"
 
 VALID_GROUPS="$VALID_GROUPS kexec-unusable"
+VALID_GROUPS="$VALID_GROUPS backlight"
 
 validate_group_registry(){
 	local name base
@@ -3593,6 +3594,11 @@ expect_in "ramfb" "$LOGDIR/ramfb.log" \
 expect_in "ramfb" "$LOGDIR/ramfb.log" \
 	'registered /dev/fb0 \(800x600, 32 bpp\)' \
 	'the RAM framebuffer received a Linux framebuffer device'
+
+run_case "backlight" 1 yes "loglevel=6 driver_selftest=ipcbus-backlight kernel_only_test"
+expect_in "backlight" "$LOGDIR/backlight.log" \
+	'IPCBUS backlight self test done: [1-9][0-9]* passed, 0 failed' \
+	'panel routes and registration identities are distinct'
 
 run_case "video-memory" 1 yes \
 	"loglevel=6 bootlogo=0 driver_selftest=video,pixel-format kernel_only_test"

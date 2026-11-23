@@ -185,7 +185,7 @@ static int backlight_sysfs_write_held(void*context,const void*buffer,size_t size
 				file->backlight->bl_power=previous;
 		}
 		mutex_unlock(&file->backlight->lock);
-		if(!r)backlight_ipcbus_changed(file->backlight);
+		if(!r)backlight_ipcbus_changed(file->backlight,false);
 		return r;
 	}
 	if(file->kind!=BACKLIGHT_SYSFS_BRIGHTNESS)return EACCES;
@@ -282,13 +282,19 @@ static bool backlight_node_equal(const of_node*a,const of_node*b){
 	return a&&b&&a->fdt==b->fdt&&a->node==b->node;
 }
 
-int backlight_device_register(backlight_device*backlight){
+static int backlight_register(backlight_device*backlight,bool panel){
 	backlight_device*iter;
 	int r;
 	bool invalid=!backlight||!backlight->name||!*backlight->name||!backlight->dev||!backlight->ops;
 	if(!invalid)invalid=!backlight->ops->set_brightness||!backlight->max_brightness||backlight->brightness>backlight->max_brightness;
 	if(!invalid)invalid=strchr(backlight->name,'/');
 	if(unlikely(invalid))return EINVAL;
+	spinlock_lock(&backlight_devices_lock);
+	if(backlight->registered){
+		spinlock_unlock(&backlight_devices_lock);
+		return EEXIST;
+	}
+	spinlock_unlock(&backlight_devices_lock);
 	mutex_init(&backlight->lock,backlight->name);
 	backlight->sysfs_wait=wait_queue_initiator("backlight-sysfs");
 	__atomic_store_n(&backlight->sysfs_callbacks,0,__ATOMIC_RELAXED);
@@ -305,11 +311,28 @@ int backlight_device_register(backlight_device*backlight){
 	backlight->next=backlight_devices;
 	backlight_devices=backlight;
 	backlight->registered=true;
+	__atomic_store_n(&backlight->panel_links,panel?1:0,__ATOMIC_RELEASE);
 	backlight->enabled=false;
 	backlight->unregistering=false;
 	spinlock_unlock(&backlight_devices_lock);
 	backlight_ipcbus_register(backlight);
 	return 0;
+}
+
+int backlight_device_register(backlight_device*backlight){
+	return backlight_register(backlight,false);
+}
+
+int backlight_panel_device_register(backlight_device*backlight){
+	return backlight_register(backlight,true);
+}
+
+/* Each direct link holds a class user until after its detachment. */
+void backlight_panel_link(backlight_device*backlight,bool attach){
+	uint64_t links;
+	if(attach)links=__atomic_add_fetch(&backlight->panel_links,1,__ATOMIC_ACQ_REL);
+	else links=__atomic_sub_fetch(&backlight->panel_links,1,__ATOMIC_ACQ_REL);
+	if(links==(attach?1U:0U))backlight_ipcbus_changed(backlight,true);
 }
 
 int backlight_device_unregister(backlight_device*backlight){
@@ -322,7 +345,7 @@ int backlight_device_unregister(backlight_device*backlight){
 		spinlock_unlock(&backlight_devices_lock);
 		return ENOENT;
 	}
-	if(backlight->users){
+	if(backlight->users||backlight->unregistering){
 		spinlock_unlock(&backlight_devices_lock);
 		return EBUSY;
 	}
@@ -345,6 +368,7 @@ int backlight_device_unregister(backlight_device*backlight){
 		spinlock_unlock(&backlight_devices_lock);
 		return r;
 	}
+	backlight_ipcbus_unregister(backlight);
 	spinlock_lock(&backlight_devices_lock);
 	for(at=&backlight_devices;*at&&*at!=backlight;at=&(*at)->next);
 	if(*at)*at=backlight->next;
@@ -352,7 +376,6 @@ int backlight_device_unregister(backlight_device*backlight){
 	backlight->registered=false;
 	backlight->unregistering=false;
 	spinlock_unlock(&backlight_devices_lock);
-	backlight_ipcbus_unregister(backlight);
 	return 0;
 }
 
@@ -422,7 +445,7 @@ int backlight_set_brightness(backlight_device*backlight,unsigned brightness){
 		r=0;
 	}
 	mutex_unlock(&backlight->lock);
-	if(!r&&brightness!=previous)backlight_ipcbus_changed(backlight);
+	if(!r&&brightness!=previous)backlight_ipcbus_changed(backlight,false);
 	return r;
 }
 
@@ -468,7 +491,7 @@ int backlight_enable(backlight_device*backlight){
 		if(r)backlight->enabled=false,backlight->bl_power=previous_power;
 	}
 	mutex_unlock(&backlight->lock);
-	if(!r&&!was_enabled)backlight_ipcbus_changed(backlight);
+	if(!r&&!was_enabled)backlight_ipcbus_changed(backlight,false);
 	return r;
 }
 
@@ -488,6 +511,6 @@ int backlight_disable(backlight_device*backlight){
 		if(r)backlight->bl_power=previous_power,backlight->enabled=true;
 	}
 	mutex_unlock(&backlight->lock);
-	if(!r&&was_enabled)backlight_ipcbus_changed(backlight);
+	if(!r&&was_enabled)backlight_ipcbus_changed(backlight,false);
 	return r;
 }

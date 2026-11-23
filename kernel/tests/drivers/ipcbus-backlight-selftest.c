@@ -10,10 +10,10 @@
 #include<kernel/core/log.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/ipc/ipcbus.h>
-#include<kernel/ipc/kobject-bus.h>
 #include<kernel/interaction/display/backlight.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/tests/ipcbus-wait.h>
+#include"../../drivers/interaction/display/qcom/qcom-dsi/qcom-dsi-host.h"
 
 extern backlight_scale aw99706_test_scale(void);
 extern backlight_scale ktz8866_test_scale(void);
@@ -70,6 +70,91 @@ static backlight_device mock={.name="ipcbus-test",
 	.dev=&mock_device,.ops=&mock_ops,.type=BACKLIGHT_PLATFORM,
 	.brightness=40,.max_brightness=100,.scale=BACKLIGHT_SCALE_LINEAR};
 
+static uint8_t page_data[8192];
+static uint64_t dt_storage[256];
+static fdt tree=dt_storage;
+static device wled_device={.id="ipcbus-test-wled"},panel_device={.id="ipcbus-test-panel"};
+static device dsi_device={.id="ipcbus-test-dsi"};
+static const display_panel_ops panel_ops={0};
+static display_panel panel={.dev=&panel_device,.ops=&panel_ops};
+static backlight_device wled={.name="test-wled",.dev=&wled_device,.ops=&mock_ops,.max_brightness=255};
+static qcom_dsi dsi={.dev=&dsi_device,.downstream_active=true};
+
+static bool setup_nodes(void){
+	int n;
+	if(fdt_create_empty_tree(tree,sizeof(dt_storage)))return false;
+	if((n=fdt_add_subnode(tree,0,"direct"))<0||fdt_setprop_u32(tree,n,"phandle",1))return false;
+	if((n=fdt_add_subnode(tree,0,"panel"))<0||fdt_setprop_u32(tree,n,"backlight",1))return false;
+	if((n=fdt_add_subnode(tree,0,"inner"))<0||fdt_setprop_string(tree,n,"linux,default-trigger","bkl-trigger"))return false;
+	if((n=fdt_add_subnode(tree,0,"wrapped-panel"))<0||fdt_setprop_string(tree,n,"qcom,mdss-dsi-bl-pmic-control-type","bl_ctrl_wled"))return false;
+	mock_device.of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/direct")};
+	panel_device.of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/panel")};
+	wled_device.of=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/inner")};
+	dsi.downstream_panel=(of_node){.fdt=&tree,.node=fdt_path_offset(tree,"/wrapped-panel")};
+	return true;
+}
+
+/* Discover the test provider by class name, never by predicting its instance. */
+static int64_t discover(ipcbus_kconn*conn,const char*name,char path[160]){
+	ipcbus_view entries,info;
+	size_t length;
+	int status=0;
+	if(selftest_wait_call(conn,"/kernel/display/backlight","ListPage",NULL,0,page_data,sizeof(page_data),&length,&status,0)||status)return 0;
+	entries=ipcbus_view_get(ipcbus_view_root(page_data,length,NULL),"entries");
+	for(size_t i=0;i<ipcbus_view_count(entries);i++){
+		ipcbus_view entry=ipcbus_view_at(entries,i);
+		const char*p=ipcbus_view_string(ipcbus_view_get(entry,"path"),NULL),*found;
+		int64_t instance;
+		if(!p||strlen(p)>=160||get(p,"Info",&info))continue;
+		found=ipcbus_view_string(ipcbus_view_get(info,"name"),NULL);
+		if(!found||strcmp(found,name)||!ipcbus_view_int(ipcbus_view_get(entry,"instance"),&instance))continue;
+		strcpy(path,p);
+		return instance;
+	}
+	return 0;
+}
+
+static bool panel_output(const char*path,bool expected){
+	ipcbus_view info;
+	bool marked;
+	return !get(path,"Info",&info)&&ipcbus_view_bool(ipcbus_view_get(info,"panel_output"),&marked)&&marked==expected;
+}
+
+static bool class_modes(ipcbus_kconn*conn,const char*path){
+	ipcbus_writer w;
+	const void*data;
+	size_t length;
+	int status=0,r;
+	bool info=false,brightness=false;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"prefix");
+	ipcbus_write_string(&w,path);
+	ipcbus_write_map_end(&w);
+	r=ipcbus_writer_finish(&w,&data,&length);
+	if(!r)r=selftest_wait_call(conn,"/bus","ListPage",data,length,page_data,sizeof(page_data),&length,&status,0);
+	ipcbus_writer_fini(&w);
+	if(r||status<0)return false;
+	ipcbus_view rows=ipcbus_view_get(ipcbus_view_root(page_data,length,NULL),"entries");
+	for(size_t i=0;i<ipcbus_view_count(rows);i++){
+		ipcbus_view row=ipcbus_view_at(rows,i);
+		const char*p=ipcbus_view_string(ipcbus_view_get(row,"path"),NULL);
+		const char*name=ipcbus_view_string(ipcbus_view_get(row,"name"),NULL);
+		int64_t mode;
+		if(!p||strcmp(p,path)||!name||!ipcbus_view_int(ipcbus_view_get(row,"mode"),&mode))continue;
+		if(!strcmp(name,"Info"))info=mode==0444;
+		if(!strcmp(name,"Brightness"))brightness=mode==0664;
+	}
+	return info&&brightness;
+}
+
+static int64_t generation(void){
+	ipcbus_view view;
+	int64_t result;
+	if(get("/kernel/display/backlight","Generation",&view)||!ipcbus_view_int(view,&result))return -1;
+	return result;
+}
+
 static int write_brightness(const char*path,int64_t value){
 	ipcbus_writer w;
 	const void*data;
@@ -105,9 +190,13 @@ static int recv_changed(ipcbus_kconn*conn,unsigned*brightness){
 		}
 		ipcbus_view view=ipcbus_kconn_value(conn,&ent);
 		int64_t number;
-		r=ipcbus_view_int(ipcbus_view_get(view,"brightness"),&number)?
-			0:EBADMSG;
-		if(!r)*brightness=(unsigned)number;
+		if(brightness){
+			r=ipcbus_view_int(ipcbus_view_get(view,"brightness"),&number)?0:EBADMSG;
+			if(!r)*brightness=(unsigned)number;
+		}else{
+			const char*member=ipcbus_view_string(view,NULL);
+			r=member&&!strcmp(member,"Generation")?0:EBADMSG;
+		}
 		if(ent.off!=IPCBUS_OFF_NONE){
 			uint32_t handle=ent.handle;
 			(void)ipcbus_kconn_recv(conn,&handle,1,NULL,0,0,&got);
@@ -118,23 +207,54 @@ static int recv_changed(ipcbus_kconn*conn,unsigned*brightness){
 }
 
 static int backlight_selftest(void){
-	ipcbus_kconn*conn=NULL;
-	ipcbus_ksub*subscription=NULL;
+	ipcbus_kconn*conn=NULL,*inventory=NULL;
+	ipcbus_ksub*subscription=NULL,*changes=NULL;
 	ipcbus_view value;
 	file*file=NULL;
-	char path[160],text[32];
+	char path[160],replacement[160],inner[160],outer[160],text[32];
+	int64_t instance,next,before;
+	const char*devpath;
 	size_t done=0;
 	int64_t number;
 	unsigned brightness=0;
-	passed=failed=0;
+	passed=failed=mock_sets=0;
+	mock.brightness=mock_value=40;
+	if(!check(setup_nodes(),"create panel phandle and wrapped WLED fixtures"))goto out;
+	if(!check(!ipcbus_kconn_create(0,&conn),"create a bus connection"))goto out;
 	if(!check(!backlight_device_register(&mock),
 	   "register a synthetic backlight"))goto out;
-	if(kobject_bus_path(path,sizeof(path),"/kernel/display/backlight",
-	   mock_device.id)){
-		check(false,"format the backlight object path");
-		goto out;
+	instance=discover(conn,mock.name,path);
+	if(!check(instance>0,"discover the registered provider by class name"))goto out;
+	check(class_modes(conn,path),"Info is public and Brightness keeps its group write mode");
+	check(!get(path,"Device",&value)&&(devpath=ipcbus_view_string(value,NULL))&&
+		!strcmp(devpath,"/kernel/device/ipcbus-test-backlight"),"Device still identifies the physical provider");
+	check(panel_output(path,false),"no panel consumer means panel_output=false");
+	if(!check(!ipcbus_kconn_subscribe(conn,path,"Changed",0,&subscription),"subscribe before attaching panel"))goto out;
+	if(!check(!ipcbus_kconn_create(0,&inventory),"create collection observer"))goto out;
+	if(!check(!ipcbus_kconn_subscribe(inventory,"/kernel/display/backlight","Changed",0,&changes),"subscribe to collection changes"))goto out;
+	before=generation();
+	if(!check(!display_panel_register(&panel),"attach the panel through its backlight phandle"))goto out;
+	check(panel.backlight==&mock,"direct consumer holds the referenced provider");
+	check(before>0&&generation()>before,"attaching invalidates collection discovery");
+	if(check(panel_output(path,true),"direct panel marks its provider")){
+		check(!recv_changed(conn,&brightness),"panel attachment emits Changed");
+		check(!recv_changed(inventory,NULL),"collection announces the changed generation");
 	}
+	if(!check(!backlight_device_register(&wled),"register inner WLED"))goto out;
+	if(!check(!dsi_downstream_backlight_init(&dsi)&&dsi.wled==&wled,"attach downstream panel through WLED"))goto out;
+	if(!check(discover(conn,wled.name,inner)>0&&discover(conn,dsi.backlight.name,outer)>0,"discover both layers of wrapped output"))goto out;
+	check(panel_output(inner,false),"wrapped WLED is not a panel output");
+	check(panel_output(outer,true)&&panel_output(path,true),"two panels expose their respective outer outputs");
+	check(!get(outer,"ActualBrightness",&value)&&ipcbus_view_is_null(value),"no get operation means no actual readback");
+	check(mock_sets==0,"registration and discovery do not drive either panel");
+	before=generation();
+	if(!check(!display_panel_unregister(&panel),"detach direct panel"))goto out;
+	check(before>0&&generation()>before,"detaching invalidates collection discovery");
+	if(check(panel_output(path,false),"detaching clears panel_output"))
+		check(!recv_changed(conn,&brightness),"detachment emits Changed");
+	check(!write_brightness(path,39)&&mock_sets==0,"disabled brightness is remembered without a hardware write");
 	check(!backlight_enable(&mock),"enable the synthetic backlight");
+	check(mock_sets==1&&mock_value==39,"first enable applies the remembered level");
 	if(!check(!get(path,"Info",&value),"read backlight Info"))goto out;
 	check(ipcbus_view_int(ipcbus_view_get(value,"max_brightness"),
 		&number)&&number==100,"Info reports the maximum step");
@@ -146,17 +266,19 @@ static int backlight_selftest(void){
 		"KTZ8866 provider publishes linear scale");
 	if(!check(!get(path,"Brightness",&value),"read backlight Brightness"))
 		goto out;
-	check(ipcbus_view_int(value,&number)&&number==40,
+	check(ipcbus_view_int(value,&number)&&number==39,
 		"Brightness reports the current step");
 	if(!check(!get(path,"ActualBrightness",&value),
 	   "read backlight ActualBrightness"))goto out;
-	check(ipcbus_view_int(value,&number)&&number==40,
+	check(ipcbus_view_int(value,&number)&&number==39,
 		"ActualBrightness reports the hardware step");
 	if(!check(!get(path,"Power",&value),"read backlight Power"))goto out;
 	check(ipcbus_view_type(value)==IPCBUS_TYPE_STRING,
 		"Power reports a state string");
-	conn=ipcbus_kconn_create(0,&conn)?NULL:conn;
-	if(!check(conn,"create a bus connection"))goto out;
+	ipcbus_ksub_destroy(subscription);
+	ipcbus_kconn_destroy(conn);
+	subscription=NULL,conn=NULL;
+	if(!check(!ipcbus_kconn_create(0,&conn),"create fresh change observer"))goto out;
 	check(!ipcbus_kconn_subscribe(conn,path,"Changed",0,&subscription),
 		"subscribe to backlight changes");
 	check(!write_brightness(path,70),"Brightness accepts a valid step");
@@ -174,6 +296,7 @@ static int backlight_selftest(void){
 		"read the sysfs brightness view");
 	text[done]=0;
 	check(strtoul(text,NULL,10)==70,"sysfs reports the same brightness");
+	check((file_get_mode(file)&0777)==0664,"sysfs brightness remains group-writable");
 	if(file){file_unref(file);file=NULL;}
 	bool type_ok=!file_open(NULL,&file,"/sys/class/backlight/ipcbus-test/type",
 		FILE_READ)&&!file_read(file,text,sizeof(text)-1,&done)&&done<sizeof(text);
@@ -263,10 +386,22 @@ static int backlight_selftest(void){
 		"unregistering withdraws the object");
 	check(file_open(NULL,&file,"/sys/class/backlight/ipcbus-test/brightness",
 	   FILE_READ)!=0,"the sysfs brightness view is gone");
+	if(!check(!backlight_device_register(&mock),"register the same class and device id again"))goto out;
+	next=discover(conn,mock.name,replacement);
+	if(!check(next>0,"discover the replacement provider"))goto out;
+	check(next!=instance&&strcmp(path,replacement),"replacement has a new instance and a new path");
+	check(write_brightness(path,37)==ENOENT&&mock.brightness==70,"stale writer cannot change replacement brightness");
+	check(!write_brightness(replacement,36)&&mock.brightness==36,"replacement accepts writes at its own path");
 out:
+	if(changes)ipcbus_ksub_destroy(changes);
+	if(inventory)ipcbus_kconn_destroy(inventory);
 	if(file)file_unref(file);
 	if(subscription)ipcbus_ksub_destroy(subscription);
 	if(conn)ipcbus_kconn_destroy(conn);
+	if(panel.registered)check(!display_panel_unregister(&panel),"release panel");
+	if(dsi.backlight.registered)check(!dsi_downstream_backlight_release(&dsi),"release DSI output and inner reference");
+	if(wled.registered)check(!backlight_device_unregister(&wled),"release WLED");
+	if(mock.registered)check(!backlight_device_unregister(&mock),"release backlight");
 	log_info("IPCBUS backlight self test done: %u passed, %u failed",passed,
 		failed);
 	return failed?EIO:0;

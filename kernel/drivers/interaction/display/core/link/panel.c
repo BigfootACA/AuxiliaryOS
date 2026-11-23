@@ -263,11 +263,18 @@ int display_panel_register(display_panel*panel){
 		RET(EEXIST);
 	}
 	mutex_init(&panel->lock,"display-panel");
+	if((r=mutex_trylock(&panel->lock))){
+		spinlock_unlock(&panel_registry_lock);
+		if(backlight)(void)backlight_put(backlight);
+		return r;
+	}
 	panel->backlight=backlight;
 	panel->followers=NULL,panel->timing_valid=false;
 	panel->cleanup_pending = 0;
 	panel->next=panels,panels=panel,panel->registered=true;
 	spinlock_unlock(&panel_registry_lock);
+	if(backlight)backlight_panel_link(backlight,true);
+	mutex_unlock(&panel->lock);
 	display_panel_attach_pending(panel);
 	return 0;
 }
@@ -287,6 +294,7 @@ int display_panel_unregister(display_panel*panel){
 	else *at=panel->next,panel->next=NULL,panel->registered=false,r=0;
 	spinlock_unlock(&panel_registry_lock);
 	if(!r&&panel->backlight){
+		backlight_panel_link(panel->backlight,false);
 		(void)backlight_put(panel->backlight);
 		panel->backlight=NULL;
 	}

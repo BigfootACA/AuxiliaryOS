@@ -45,6 +45,7 @@ static mutex bl_lock=mutex_initiator("backlight-ipcbus");
 static spinlock bl_publish_lock=spinlock_initiator;
 static ipcbus_collection bl_root;
 static bool bl_root_ready;
+static uint32_t bl_last_instance;
 
 static struct bl_object*bl_get(backlight_device*backlight){
 	struct bl_object*object;
@@ -101,6 +102,8 @@ static int bl_info_read(ipcbus_writer*w,const ipcbus_kread*read,void*priv){
 	}
 	ipcbus_write_key(w,"max_brightness");
 	ipcbus_write_int(w,object->backlight->max_brightness);
+	ipcbus_write_key(w,"panel_output");
+	ipcbus_write_bool(w,__atomic_load_n(&object->backlight->panel_links,__ATOMIC_ACQUIRE)!=0);
 	ipcbus_write_map_end(w);
 	return w->error;
 }
@@ -163,13 +166,14 @@ static int bl_brightness_review(ipcbus_kproperty*prop,ipcbus_view value,
 	return 0;
 }
 
-void backlight_ipcbus_changed(backlight_device*backlight){
+void backlight_ipcbus_changed(backlight_device*backlight,bool route_changed){
 	struct bl_object*object=bl_get(backlight);
 	ipcbus_writer w;
 	const void*data;
 	size_t length;
 	unsigned bright=0;
 	if(!object)return;
+	if(route_changed)ipcbus_collection_invalidate(&bl_root);
 	(void)backlight_get_brightness(backlight,&bright);
 	__atomic_add_fetch(&object->generation,1,__ATOMIC_ACQ_REL);
 	ipcbus_writer_init(&w,NULL,0);
@@ -213,6 +217,7 @@ static void bl_members_destroy(struct bl_object*object){
 
 void backlight_ipcbus_register(backlight_device*backlight){
 	struct bl_object*object=NULL;
+	uint32_t instance;
 	int r=0;
 	if(!backlight)return;
 	if((r=bl_root_prepare()))goto fail;
@@ -222,8 +227,12 @@ void backlight_ipcbus_register(backlight_device*backlight){
 	object->generation=1;
 	spinlock_init(&object->ref_lock);
 	object->refs_wait=wait_queue_initiator("backlight-ipcbus-refs");
-	if(kobject_bus_path(object->path,sizeof(object->path),BL_BUS_PATH,
-	   backlight->dev->id)){r=ENAMETOOLONG;goto fail;}
+	mutex_lock_uninterruptible(&bl_lock);
+	if(bl_last_instance==UINT32_MAX)r=EOVERFLOW;
+	else instance=++bl_last_instance;
+	mutex_unlock(&bl_lock);
+	if(r)goto fail;
+	snprintf(object->path,sizeof(object->path),BL_BUS_PATH "/%u",instance);
 	if(!r)r=ipcbus_kproperty_create_lazy(object->path,"Device",
 		IPCBUS_PROP_READONLY,0444,NULL,bl_device_read,object,
 		&object->device_prop);
@@ -247,12 +256,15 @@ void backlight_ipcbus_register(backlight_device*backlight){
 	if(!r)r=ipcbus_kchannel_create_mode(object->path,"Changed",0444,
 		&object->changed);
 	if(r)goto fail;
-	if((r=ipcbus_collection_add(&bl_root,object->path,1)))goto fail;
 	__atomic_store_n(&backlight->ipcbus,object,__ATOMIC_RELEASE);
+	if((r=ipcbus_collection_add(&bl_root,object->path,instance))){
+		backlight_ipcbus_unregister(backlight);
+		object=NULL;
+		goto fail;
+	}
 	return;
 fail:
 	if(object){
-		if(object->path[0])ipcbus_collection_remove(&bl_root,object->path);
 		bl_members_destroy(object);
 		free(object);
 	}

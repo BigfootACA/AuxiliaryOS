@@ -251,6 +251,14 @@ void ipcbus_collection_changed(ipcbus_collection*c,const char*name){
 	if(c&&c->ready)(void)collection_write_name(c,name);
 }
 
+void ipcbus_collection_invalidate(ipcbus_collection*c){
+	if(!c||!c->ready)return;
+	mutex_lock_uninterruptible(&c->lock);
+	collection_bump_locked(c);
+	mutex_unlock(&c->lock);
+	ipcbus_collection_changed(c,"Generation");
+}
+
 void ipcbus_collection_destroy(ipcbus_collection*c){
 	struct ipcbus_collection_entry*e,*next;
 	if(!c)return;

@@ -36,5 +36,7 @@ extern int ipcbus_collection_add(ipcbus_collection*c,const char*path,
 	uint32_t instance);
 extern void ipcbus_collection_remove(ipcbus_collection*c,const char*path);
 extern void ipcbus_collection_changed(ipcbus_collection*c,const char*name);
+/* A member's discovery metadata changed without a change in membership. */
+extern void ipcbus_collection_invalidate(ipcbus_collection*c);
 extern void ipcbus_collection_destroy(ipcbus_collection*c);
 #endif
