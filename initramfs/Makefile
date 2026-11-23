@@ -136,9 +136,6 @@ test-units := $(filter-out $(addprefix $(TOPDIR)/user/esysmgr/units/,\
 	$(wildcard $(TOPDIR)/user/esysmgr/units/*.yaml $(TOPDIR)/user/esysmgr/units/*.json))
 test-units := $(filter-out $(wildcard $(TOPDIR)/user/esysmgr/units/test-provider-*.yaml) \
 	$(TOPDIR)/user/esysmgr/units/test-reservation-conflict.yaml,$(test-units))
-ifneq ($(CONFIG_MODULES),y)
-test-units := $(filter-out $(TOPDIR)/user/esysmgr/units/modules.yaml,$(test-units))
-endif
 test-initramfs-deps := $(addprefix $(O)/user/,$(addsuffix .stripped.elf,$(test-programs))) \
 	$(O)/user/ktests.stripped.elf \
 	$(TOPDIR)/utils/fixtures/desktop-app-scope.desktop \

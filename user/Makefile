@@ -83,6 +83,7 @@ include $(TOPDIR)/user/jobsched/Makefile
 include $(TOPDIR)/user/logd/Makefile
 include $(TOPDIR)/user/busctl/Makefile
 include $(TOPDIR)/user/devctl/Makefile
+include $(TOPDIR)/user/deviced/Makefile
 include $(TOPDIR)/user/busmgr/Makefile
 include $(TOPDIR)/user/script/Makefile
 include $(TOPDIR)/user/pkgd/Makefile

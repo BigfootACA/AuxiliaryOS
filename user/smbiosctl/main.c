@@ -11,24 +11,12 @@
 static void show_table(ipcbus_view value){
 	const char*source=ipcbus_view_string(ipcbus_view_get(value,"source"),NULL);
 	int64_t size=0;
-	size_t length=0;
-	const uint8_t*p=ipcbus_view_blob(ipcbus_view_get(value,"table"),&length);
 	(void)ipcbus_view_int(ipcbus_view_get(value,"size"),&size);
 	printf("source=%s size=%lld\n",source?:"unknown",(long long)size);
-	for(size_t at=0;p&&at+6<=length;){
-		unsigned type=p[at],n=p[at+1],h=p[at+2]|p[at+3]<<8;
-		if(n<4||n>length-at-2)break;
-		printf("handle=%04x type=%u length=%u",h,type,n);
-		size_t end=at+n;
-		while(end+1<length&&(p[end]||p[end+1]))end++;
-		for(size_t s=at+n;s<end&&p[s];){
-			size_t left=end-s,i=0;
-			while(i<left&&p[s+i])i++;
-			printf(" [%.*s]",(int)i,(const char*)p+s);
-			s+=i+1;
-		}
-		putchar('\n');
-		at=end+2;
+	for(size_t i=0;i<ipcbus_view_count(value);i++){
+		const char*key=ipcbus_view_key_at(value,i,NULL);
+		const char*text=ipcbus_view_string(ipcbus_view_at(value,i),NULL);
+		if(key&&text&&strcmp(key,"source"))printf("%s=%s\n",key,text);
 	}
 }
 
@@ -47,7 +35,9 @@ static int call(int bus,const char*name,const char*path){
 		ipcbus_write_string(&writer,path);
 		ipcbus_write_map_end(&writer);
 	}
-	if(writer.error||((r=ipcbus_call_method_writer(bus,SMBIOS_BUS,name,&writer,&result))<0)){
+	bool show=!strcmp(name,"Show");
+	if(writer.error||((r=ipcbus_call_method_writer(bus,show?"/system/device":SMBIOS_BUS,
+	   show?"Firmware":name,&writer,&result))<0)){
 		r=writer.error?:errno;
 		ipcbus_writer_fini(&writer);
 		errno=r;

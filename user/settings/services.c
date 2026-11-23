@@ -14,8 +14,7 @@
 #define DEVFREQ_ROOT SETTINGS_KERNEL_ROOT "/devfreq"
 #define BOOTMGR_PATH "/system/bootmgr"
 #define BOOTMGR_ENTRIES "Entries"
-#define SMBIOS_PATH "/kernel/firmware/smbios"
-#define DEVICES_ROOT SETTINGS_KERNEL_ROOT "/devices"
+#define DEVICES_PATH SETTINGS_DEVICE_ROOT
 #define DEVICES_BLOCKS "Blocks"
 
 static settings_services services={.bus=-1,.wifi_subscription=-1};
@@ -168,7 +167,7 @@ void settings_services_init(void){
 		if(service_path(services.wireless_root,sizeof(services.wireless_root),"/wifi")<0||
 			service_path(services.cpufreq_root,sizeof(services.cpufreq_root),"/cpufreq")<0||
 			service_path(services.devfreq_root,sizeof(services.devfreq_root),"/devfreq")<0||
-			service_path(services.devices_root,sizeof(services.devices_root),"/devices")<0){
+			service_path(services.device_root,sizeof(services.device_root),"/device")<0){
 			errno=ENAMETOOLONG;
 			return;
 		}
@@ -179,8 +178,8 @@ void settings_services_init(void){
 			CPUFREQ_ROOT,strlen(CPUFREQ_ROOT));
 		copy_text(services.devfreq_root,sizeof(services.devfreq_root),
 			DEVFREQ_ROOT,strlen(DEVFREQ_ROOT));
-		copy_text(services.devices_root,sizeof(services.devices_root),
-			DEVICES_ROOT,strlen(DEVICES_ROOT));
+		copy_text(services.device_root,sizeof(services.device_root),
+			DEVICES_PATH,strlen(DEVICES_PATH));
 	}
 	services.bus=ipcbus_create();
 	services.wifi_subscription=-1;
@@ -197,10 +196,8 @@ void settings_services_init(void){
 		(void*)(uintptr_t)SETTINGS_DIRTY_LOG_LEVEL);
 	(void)ipcbus_watch_properties(services.bus,BOOTMGR_PATH,service_changed,
 		(void*)(uintptr_t)SETTINGS_DIRTY_BOOT);
-	(void)ipcbus_watch_properties(services.bus,services.devices_root,service_changed,
-		(void*)(uintptr_t)SETTINGS_DIRTY_DEVICES);
-	(void)ipcbus_watch_properties(services.bus,SMBIOS_PATH,service_changed,
-		(void*)(uintptr_t)SETTINGS_DIRTY_SMBIOS);
+	(void)ipcbus_subscribe(services.bus,services.device_root,"Events",service_changed,
+		(void*)(uintptr_t)(SETTINGS_DIRTY_DEVICES|SETTINGS_DIRTY_SMBIOS));
 	(void)ipcbus_watch_properties(services.bus,CONF_SECRET_BUS_PATH,service_changed,
 		(void*)(uintptr_t)SETTINGS_DIRTY_SECRET);
 	notifications_subscription=notification_client_watch_policy(
@@ -755,9 +752,11 @@ int settings_services_rescan_boot(void){
 }
 
 void settings_services_refresh_blocks(void){
-	int64_t blocks;
-	services.blocks_present=services.bus>=0&&read_int(services.devices_root,DEVICES_BLOCKS,&blocks)==0;
-	if(services.blocks_present)services.blocks=blocks;
+	ipcbus_result result={0};
+	services.blocks_present=services.bus>=0&&
+		ipcbus_call_method(services.bus,services.device_root,DEVICES_BLOCKS,NULL,&result)==0&&
+		result.status==0&&ipcbus_view_int(result.value,&services.blocks);
+	if(services.bus>=0)ipcbus_result_release(services.bus,&result);
 }
 
 void settings_services_refresh_secrets(void){
@@ -869,20 +868,24 @@ static bool smbios_same(const settings_smbios*a,const settings_smbios*b){
 void settings_services_refresh_smbios(void){
 	ipcbus_result result={0};
 	settings_smbios next={0};
-	const uint8_t*table;
-	size_t size=0;
-	int64_t reported=0;
+	int64_t reported=0,major=0,minor=0;
 	if(services.bus<0)goto update;
 	result.timeout_ms=1000;
-	if(ipcbus_call_method(services.bus,SMBIOS_PATH,"Show",NULL,&result)<0)goto update;
+	if(ipcbus_call_method(services.bus,services.device_root,"Firmware",NULL,&result)<0)goto update;
 	if(result.status>=0){
 		next.present=true;
 		copy_view_string(ipcbus_view_get(result.value,"source"),next.source,
 			sizeof(next.source));
 		(void)ipcbus_view_int(ipcbus_view_get(result.value,"size"),&reported);
-		table=ipcbus_view_blob(ipcbus_view_get(result.value,"table"),&size);
-		settings_services_parse_smbios(table,size,&next);
-		if(!next.table_size&&reported>0)next.table_size=reported;
+		next.valid=reported>=0;
+		next.table_size=reported>0?(size_t)reported:0;
+#define FIELD(key) copy_view_string(ipcbus_view_get(result.value,#key),next.key,sizeof(next.key))
+		FIELD(bios_vendor);FIELD(bios_version);FIELD(system_vendor);FIELD(product);
+		FIELD(version);FIELD(serial);FIELD(board_vendor);FIELD(board_name);
+#undef FIELD
+		next.release_valid=ipcbus_view_int(ipcbus_view_get(result.value,"release_major"),&major)&&
+			ipcbus_view_int(ipcbus_view_get(result.value,"release_minor"),&minor);
+		next.release_major=major;next.release_minor=minor;
 	}
 	ipcbus_result_release(services.bus,&result);
 update:

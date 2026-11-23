@@ -225,6 +225,14 @@ static int mock_property_int(int bus,const char*path,const char*name,int64_t val
 }
 
 static int32_t mock_wifi_scan(int,ipcbus_call*,const ipcbus_message*,void*);
+static int32_t mock_blocks(int bus,ipcbus_call*call,const ipcbus_message*msg,void*ctx){
+	(void)bus;(void)msg;(void)ctx;
+	ipcbus_value*generation=ipcbus_value_int(7);
+	if(!generation)return -ENOMEM;
+	int rc=ipcbus_reply(call,0,generation);
+	ipcbus_value_free(generation);
+	return rc<0?-errno:0;
+}
 static int32_t mock_wifi_results(int,ipcbus_call*,const ipcbus_message*,void*);
 static int32_t mock_wifi_connect(int,ipcbus_call*,const ipcbus_message*,void*);
 static int32_t mock_wifi_disconnect(int,ipcbus_call*,const ipcbus_message*,void*);
@@ -303,12 +311,12 @@ static void mock_services_open(void){
 	ipcbus_value_append(array,entry);
 	ipcbus_value_set(entries,"entries",array);
 	services_mock_state.boot_entries=mock_property(bus,"/system/bootmgr","Entries",entries);
-	(void)mock_property_int(bus,SETTINGS_KERNEL_ROOT "/devices","Blocks",7);
 }
 
 static void mock_service_methods_open(void){
 	int bus=services_mock_state.bus;
 	if(bus<0)return;
+	(void)ipcbus_create_method(bus,SETTINGS_DEVICE_ROOT,"Blocks",mock_blocks,NULL);
 	mock_notification_policy_reset();
 	(void)ipcbus_create_method(
 		bus, SETTINGS_WIFI_ROOT "/wphy0", "Scan", mock_wifi_scan, NULL

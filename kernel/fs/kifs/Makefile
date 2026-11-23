@@ -5,7 +5,10 @@ kifs-programs := adb-shell-guard esysmgr auxfs auxinstall busmgr confd logd pkgd
 	terminal mount-manager storaged settings confmgr bootmenu \
 	abootimg android-images fastbootd acpi boot-linux uefi-dxe-load bootctrl clipboard pointer-test emulated-input \
 	system-monitor regedit registry-editor boot-config toolbox partmgr \
-	ldso scriptd confctl mediactl vmmgrd standbyd standbyctl usbd fastboot-installd
+	ldso scriptd confctl mediactl vmmgrd deviced standbyd standbyctl usbd fastboot-installd
+ifeq ($(ARCH),arm64)
+kifs-programs += virt-vmm
+endif
 USERDATA_RESIZE ?=1
 ifeq ($(USERDATA_RESIZE),1)
 kifs-programs += userdata-resize
@@ -14,7 +17,7 @@ endif
 kifs-libraries := libc libcoro libconf libcompress libbackup libimage libauxmedia libauxmedia-gst liblvgl libgui libmxml libmime libtsm libyaml libcjson \
 	libnotification libhivex libbcdedit libinstall libinstall-signing libgpt libbootctrl libpartmgr libscript libguiscript libandroidimg libfastboot
 kifs-units := confd auxos-meta auxinstall sshd logd syslog getty bootmgrd storaged pkgd portald desktop-tasks wallpaperd live-wallpaperd bluetoothd desktop-session netd ntpd dropbox dropbox-storage-ready \
-	dhcpd dnsd dnsd-socket modemd app-registry thermal-status httpd vmmgrd bootctrl mount-manager standbyd usbd fastboot-installd
+	dhcpd dnsd dnsd-socket modemd app-registry thermal-status httpd vmmgrd bootctrl mount-manager standbyd usbd fastboot-installd deviced
 kifs-units += emulated-input
 	kifs-units += file-chooser-activity input-activity message-activity
 kifs-libraries += libext4
@@ -75,9 +78,6 @@ $(O)/kernel/fs/kifs/kifs.c.o $(O)/kernel/fs/kifs/builtin.S.o \
 	$(O)/kernel/fs/kifs/kifs-source-cpio.c.o: $(kifs-options-stamp)
 ifeq ($(CONFIG_FUSE_FS),y)
 kifs-libraries += libfuse3
-endif
-ifeq ($(CONFIG_MODULES),y)
-kifs-units += modules
 endif
 kifs-user-files := \
 	$(TOPDIR)/data/security/system-packages $(TOPDIR)/data/security/permissions \

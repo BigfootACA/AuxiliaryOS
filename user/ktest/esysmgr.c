@@ -108,6 +108,32 @@ static int unit_role(const char *name)
 	return 0;
 }
 
+static void test_device_service(void){
+	int status;
+	pid_t child=fork();
+	if(!child){
+		ipcbus_result result={0};
+		if(setgroups(0,NULL)||setresgid(1000,1000,1000)||
+		   setresuid(1000,1000,1000)||role_probe()!=0)_exit(3);
+		int client=ipcbus_create();
+		if(client<0)_exit(4);
+		int r=ipcbus_read_property(client,"/kernel/devices","Blocks",&result);
+		bool denied=r<0&&errno==EACCES;
+		ipcbus_result_release(client,&result);
+		r=ipcbus_call_method(client,"/system/device","Blocks",NULL,&result);
+		int64_t generation;
+		bool mediated=r==0&&result.status==0&&ipcbus_view_int(result.value,&generation);
+		ipcbus_result_release(client,&result);
+		ipcbus_destroy(client);
+		_exit((denied?0:1)|(mediated?0:2));
+	}
+	bool ran=child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status);
+	check(ran&&WEXITSTATUS(status)<3&&!(WEXITSTATUS(status)&1),
+		"ordinary device client cannot read the kernel block generation");
+	check(ran&&WEXITSTATUS(status)<3&&!(WEXITSTATUS(status)&2),
+		"ordinary device client reads the block generation through deviced");
+}
+
 static void test_roles(void)
 {
 	char result[32], reason[256];
@@ -2935,6 +2961,7 @@ void test_esysmgr(void){
 		"production service credentials match their unit declarations");
 	test_roles();
 	test_delegated_broker();
+	test_device_service();
 	test_gate();
 	test_dropbox_startup();
 	test_foreground();

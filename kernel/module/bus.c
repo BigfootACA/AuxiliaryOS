@@ -152,7 +152,7 @@ static void module_bus_init(void){
 	static const char*names[]={"List","Load","Remove","Probe","Autoload"};
 	for(size_t i=0;i<ARRAY_SIZE(names);i++){
 		ipcbus_kmethod*method;
-		int r=ipcbus_kmethod_create_group("/kernel/modules",names[i],0,0,i?0700:0555,
+		int r=ipcbus_kmethod_create_group("/kernel/modules",names[i],0,0,IPCBUS_SYSTEM_ONLY|0555,
 			module_method,(void*)(uintptr_t)i,&method);
 		if(r)log_error("register module method %s: %s",names[i],strerror(r));
 	}

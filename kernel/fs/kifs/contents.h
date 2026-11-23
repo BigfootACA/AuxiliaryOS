@@ -131,6 +131,10 @@ KIFS_APP(am,pkgd)
 KIFS_BIN(bootd,bootd)
 KIFS_BIN(vmmgrd, vmmgrd)
 KIFS_BIN(usbd,usbd)
+KIFS_BIN(deviced,deviced)
+#ifdef __aarch64__
+KIFS_BIN(virt_vmm,virt-vmm)
+#endif
 KIFS_BIN(ktools,ktools)
 KIFS_BIN(nettools,nettools)
 KIFS_APP(iperf3,nettools)
@@ -288,9 +292,7 @@ KIFS_UNIT(unit_app_registry,app-registry)
 KIFS_UNIT(unit_thermal_status,thermal-status)
 KIFS_UNIT(unit_httpd,httpd)
 KIFS_UNIT(unit_emulated_input,emulated-input)
-#ifdef CONFIG_MODULES
-KIFS_UNIT(unit_modules,modules)
-#endif
+KIFS_UNIT(unit_deviced,deviced)
 KIFS_FILE(confd_desktop,"/etc/confd/desktop.conf",SRCDIR,/user/confd/defaults/desktop.conf,0444)
 KIFS_FILE(confd_network,"/etc/confd/network.conf",SRCDIR,/user/confd/defaults/network.conf,0444)
 KIFS_FILE(confd_httpd,"/etc/confd/httpd.yaml",SRCDIR,/user/confd/defaults/httpd.yaml,0444)
@@ -316,6 +318,7 @@ KIFS_TEXT(passwd,"/etc/passwd","root::0:0:root:/:/bin/sh\n" KIFS_TEST_PASSWD
 	"ntpd:x:994:994:Network time service:/:/bin/false\n"
 	"storaged:x:" KIFS_STR(AUX_ACCOUNT_STORAGED_UID) ":"
 	KIFS_STR(AUX_GROUP_STORAGED_GID) ":Storage service:/:/bin/false\n"
+	"deviced:x:999:999:Device service:/:/bin/false\n"
 	"thermal:x:1017:1017:Thermal status service:/:/bin/false\n")
 KIFS_TEXT(group,"/etc/group","root:x:0:\n"
 	"sshd:x:988:\n"
@@ -344,7 +347,7 @@ KIFS_TEXT(group,"/etc/group","root:x:0:\n"
 	"netadmin:x:3005:\n"
 	"livewallpaper:x:990:\n"
 	"widgets:x:988:\n"
-	"modemd:x:991:\ndnsd:x:992:\ndhcpd:x:993:\nntpd:x:994:\n"
+	"modemd:x:991:\ndnsd:x:992:\ndhcpd:x:993:\nntpd:x:994:\ndeviced:x:999:\n"
 	"storaged:x:" KIFS_STR(AUX_GROUP_STORAGED_GID) ":\n"
 	"adb:x:" KIFS_STR(AUX_GROUP_ADB_GID) ":\n"
 	"storage:x:" KIFS_STR(AUX_GROUP_STORAGE_GID) ":session-app\n"

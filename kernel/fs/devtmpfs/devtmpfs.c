@@ -364,7 +364,7 @@ static int devices_blocks_read(ipcbus_writer*w,const ipcbus_kread*read,void*priv
 static void devices_bus_init(void){
 	ipcbus_kproperty*property;
 	int r;
-	r=ipcbus_kproperty_create_lazy(DEVICES_BUS_PATH,"Blocks",IPCBUS_PROP_READONLY,0444,
+	r=ipcbus_kproperty_create_lazy(DEVICES_BUS_PATH,"Blocks",IPCBUS_PROP_READONLY,IPCBUS_SYSTEM_ONLY|0444,
 		NULL,devices_blocks_read,NULL,&property);
 	if(r){
 		log_error("register %s Blocks failed: %s",DEVICES_BUS_PATH,strerror(r));

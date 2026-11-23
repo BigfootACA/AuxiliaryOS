@@ -82,7 +82,7 @@ static int list_page(const char*filter,const list_cursor*cursor,list_cursor*next
 		ipcbus_write_map_end(&w);
 	}
 	ipcbus_write_map_end(&w);
-	int r=ipcbus_call_method_writer(bus,"/kernel/device","ListPage",&w,res);
+	int r=ipcbus_call_method_writer(bus,"/system/device","Devices",&w,res);
 	ipcbus_writer_fini(&w);
 	if(r<0)return errno;
 	if(res->status<0)return -res->status;
@@ -151,8 +151,13 @@ static int list(const char*filter,bool tree){
 }
 
 static int read_properties(const char*path,ipcbus_result*res){
-	int r=ipcbus_read_properties(bus,path,res)<0?errno:
+	const char*prefix="/kernel/device/";
+	if(strncmp(path,prefix,strlen(prefix)))return EINVAL;
+	ipcbus_value*id=ipcbus_value_string(path+strlen(prefix));
+	if(!id)return ENOMEM;
+	int r=ipcbus_call_method(bus,"/system/device","Get",id,res)<0?errno:
 		res->status<0?-res->status:res->flags&IPCBUS_MSGF_ERROR?EIO:0;
+	ipcbus_value_free(id);
 	if(r)ipcbus_result_release(bus,res);
 	return r;
 }
@@ -277,7 +282,7 @@ int devctl_main(int argc,char**argv){
 	else if(!strcmp(args[0],"show")&&n==2)r=show(args[1]);
 	else if(!strcmp(args[0],"why")&&n==2)r=why(args[1]);
 	else if(!strcmp(args[0],"monitor")&&n==1){
-		if(ipcbus_subscribe(bus,"/kernel/uevent","Events",monitor_event,NULL)<0)r=fail("monitor",errno);
+		if(ipcbus_subscribe(bus,"/system/device","Events",monitor_event,NULL)<0)r=fail("monitor",errno);
 		else while(ipcbus_poll(bus,-1)>=0||errno==EINTR);
 	}else{ipcbus_destroy(bus);goto usage;}
 	ipcbus_destroy(bus);
