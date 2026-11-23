@@ -17,3 +17,6 @@ ifeq ($(TEST_FIXTURES),1)
 $(O)/user/mac-exec-probe.elf: $(O)/user/ktest/mac-exec-probe.c.o
 endif
 $(O)/user/link-abi.elf: $(O)/user/ktest/link-abi.c.o $(O)/user/ktest/link.c.o
+ifeq ($(CONFIG_MODULE_SELFTEST),y)
+$(O)/user/module-commands.elf: $(O)/user/ktest/module-commands.c.o $(O)/user/ktools/modules.c.o
+endif

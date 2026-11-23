@@ -1,0 +1,14 @@
+name: test-module-commands
+type: service
+description: Verify module administration through deviced
+requires: [deviced]
+after: [deviced]
+service:
+  mode: once
+  console: path
+  security:
+    role: service
+  capability-bounding-set: [dac_override, sys_module]
+  actions:
+    start:
+      command: /bin/module-commands

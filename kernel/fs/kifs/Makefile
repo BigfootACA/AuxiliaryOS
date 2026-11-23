@@ -45,6 +45,10 @@ kifs-test-units := test-link-abi role-probe test-role-service test-role-admin te
 	test-lease-restart-error
 kifs-test-programs := role-probe role-probe2 role-probe-other ktests android-images-selftest link-abi
 kifs-test-programs += emulated-input-selftest
+ifeq ($(CONFIG_MODULE_SELFTEST),y)
+kifs-test-programs += module-commands
+kifs-test-units += test-module-commands
+endif
 ifeq ($(TEST_PROVIDERS),1)
 kifs-programs += test-provider
 kifs-units += test-provider-display test-provider-topology test-provider-policy test-provider-input

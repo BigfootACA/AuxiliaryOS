@@ -36,7 +36,7 @@ qmp_path.unlink(missing_ok=True)
 process = subprocess.Popen([qemu, *machine, "-qmp", f"unix:{qmp_path},server=on,wait=off",
                             "-dtb", str(dtb), "-kernel", str(output / "kernel.kern"),
                             "-initrd", str(output / "initramfs.cpio"),
-                            "-append", "loglevel=7 rdinit=/bin/sh", "-serial", "stdio"],
+                            "-append", "loglevel=6 usb_gadget_functions=adb", "-serial", "stdio"],
                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 selector = selectors.DefaultSelector()
 selector.register(process.stdout, selectors.EVENT_READ)
@@ -93,34 +93,31 @@ def add_usb_device():
 
 
 try:
-    until(rb" [#$] ")
+    until(rb" login:")
+    process.stdin.write(b"root\n")
+    process.stdin.flush()
+    until(rb": / # ")
+    assert b"running" in command("esysctl status deviced")
     assert b"loaded e100 " in received
     assert b"loaded module-base " in received
-    command("modprobe --watch &")
-    until(rb"modprobe: ready")
     assert b"module-usb" not in command("lsmod")
     start = len(received)
     add_usb_device()
     until(rb"loaded module-usb ", start)
-    command("modprobe module-user")
-    assert b"module-base" in command("lsmod")
-    command("rmmod module-base", 1)
-    command("rmmod module-user")
-    command("rmmod module-base")
-    for entry in ("insmod /lib/modules/module-base.ko", "modprobe module-base",
-                  'modprobe "of:NtestT<NULL>Cauxiliary,module-test"'):
-        command(entry + " label=bad", 1)
-        command(entry + " module_test_data=23 enabled=y label=module")
-        command("rmmod module-base")
-    command("insmod /lib/modules/module-missing.ko", 1)
+    # The console has no service role. Only the fixed kifs fixture may
+    # exercise the administrative commands through deviced.
+    command("modprobe module-user", 1)
+    start = len(received)
+    command("esysctl start test-module-commands")
+    until(rb"PASS: managed module commands", start)
+    assert b"module-usb" in command("lsmod")
     assert b"e100" in command("lsmod")
-    command("rmmod e100", 1)
     process.stdin.write(b"poweroff\n")
     process.stdin.flush()
     process.wait(timeout=30)
     assert process.returncode == 0
     assert not re.search(rb"PANIC|Unhandled CPU Exception", received)
-    print("PASS module commands: insmod, rmmod, lsmod, modprobe, dependencies, busy refusal and DT/PCI/USB autoload")
+    print("PASS deviced: module commands, dependencies, busy refusal and DT/PCI/USB autoload")
 finally:
     if process.poll() is None:
         process.kill()

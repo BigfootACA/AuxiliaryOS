@@ -121,6 +121,10 @@ KIFS_TEST_BIN(sshd_session_test,sshd-session-test,ktests)
 KIFS_TEST_BIN(android_images_selftest,android-images-selftest,android-images-selftest)
 KIFS_TEST_BIN(link_abi,link-abi,link-abi)
 KIFS_TEST_UNIT(unit_test_link_abi,test-link-abi,test-link-abi)
+#ifdef CONFIG_MODULE_SELFTEST
+KIFS_TEST_BIN(module_commands,module-commands,module-commands)
+KIFS_TEST_UNIT(unit_test_module_commands,test-module-commands,test-module-commands)
+#endif
 
 #undef KIFS_TEST_UNIT
 #undef KIFS_TEST_MASKED_UNIT
