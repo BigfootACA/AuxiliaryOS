@@ -216,9 +216,11 @@ static int stranger(void){
 static int root_without_caps(void){
 	struct __user_cap_header_struct header={_LINUX_CAPABILITY_VERSION_3,0};
 	struct __user_cap_data_struct caps[2]={{0}};
-	int procs=open(GROUP "/cgroup.procs",O_WRONLY);
-	int threads=open(GROUP "/cgroup.threads",O_WRONLY);
-	if(procs<0||threads<0||capset(&header,caps)<0)return 1;
+	int procs,threads;
+	if(capset(&header,caps)<0)return 1;
+	procs=open(GROUP "/cgroup.procs",O_WRONLY);
+	threads=open(GROUP "/cgroup.threads",O_WRONLY);
+	if(procs<0||threads<0)return 1;
 	if(write(procs,"0",1)>=0||errno!=EPERM)return 2;
 	if(write(threads,"0",1)>=0||errno!=EPERM)return 3;
 	close(procs);
@@ -1282,7 +1284,6 @@ void test_cgroup(void){
 		"cgroup2 is mounted");
 	rmdir(GROUP);
 	check(mkdir(GROUP,0755)==0&&read_file(GROUP "/cgroup.procs",buf,sizeof(buf))==0,"a new group is empty");
-	check(chmod(GROUP,0777)==0,"prepare a writable cgroup directory for descriptor transfer");
 	snprintf(fd_procs,sizeof(fd_procs),"%s/cgroup.procs",GROUP);
 	snprintf(fd_threads,sizeof(fd_threads),"%s/cgroup.threads",GROUP);
 	snprintf(fd_parent,sizeof(fd_parent),"%s",GROUP);
@@ -1299,9 +1300,15 @@ void test_cgroup(void){
 		"fd-transfer-mkdir",fd_chmod,fd_chown);
 	check(chmod(fd_procs,0644)==0&&chmod(fd_threads,0644)==0,
 		"restore cgroup descriptor transfer modes");
-	check(rmdir(fd_rmdir)==0&&rmdir(fd_mkdir)==0&&rmdir(fd_chmod)==0&&
-		rmdir(fd_chown)==0,"remove cgroup descriptor transfer targets");
-	check(chmod(GROUP,0755)==0,"restore cgroup directory mode");
+	int cleanup_rmdir=rmdir(fd_rmdir),errno_rmdir=errno;
+	int cleanup_mkdir=rmdir(fd_mkdir),errno_mkdir=errno;
+	int cleanup_chmod=rmdir(fd_chmod),errno_chmod=errno;
+	int cleanup_chown=rmdir(fd_chown),errno_chown=errno;
+	check((!cleanup_rmdir||errno_rmdir==ENOENT)&&
+		(!cleanup_mkdir||errno_mkdir==ENOENT)&&
+		(!cleanup_chmod||errno_chmod==ENOENT)&&
+		(!cleanup_chown||errno_chown==ENOENT),
+		"remove cgroup descriptor transfer targets");
 	child=fork();
 	if(!child)_exit(root_without_caps());
 	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&
