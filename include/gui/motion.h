@@ -40,8 +40,11 @@ enum gui_motion_source{GUI_MOTION_NO_SOURCE,GUI_MOTION_VBLANK,GUI_MOTION_TE,GUI_
 struct gui_motion_frame{
 	uint64_t output,generation,sequence,frame_time_ns,interval_ns,target_ns,deadline_ns;
 	enum gui_motion_source source;
-	bool timing_valid;
+	bool timing_valid,connected;
+	int error;
 };
+/* The Choreographer adapter validates event_seq,clock and the pending cookie
+ * before passing a frame here; those transport fields are not timeline state. */
 struct gui_motion_key{
 	uint64_t owner,life,group,scene;
 };
@@ -61,22 +64,25 @@ struct gui_motion_ops{
 	void(*cancel)(void*ctx,uint64_t cookie);
 	bool(*live)(void*ctx,uint64_t owner,uint64_t life); /* Side-effect-free lookup. */
 	/* SNAP updates the model without an animation grant; FINISHED was already presented. */
-	void(*notify)(void*ctx,struct gui_motion_key key,uint64_t track,enum gui_motion_event event,
+	void(*notify)(void*owner_ctx,struct gui_motion_key key,uint64_t track,enum gui_motion_event event,
 		int32_t value,const struct gui_motion_frame*frame);
 };
 typedef struct gui_motion_timeline gui_motion_timeline;
-/* One timeline per output clock session. Destroy outside callbacks after detaching the provider. */
+/* One UI thread and one output clock session. Detach the provider before destroying. */
 extern gui_motion_timeline*gui_motion_create(uint64_t output,uint64_t generation,
 	const struct gui_motion_ops*ops,void*ctx);
 extern void gui_motion_destroy(gui_motion_timeline*t);
+/* Returns a fresh life or zero on failure. On success release runs after the last callback. */
+extern uint64_t gui_motion_bind(gui_motion_timeline*t,uint64_t owner,void*owner_ctx,void(*release)(void*));
 extern void gui_motion_set_mode(gui_motion_timeline*t,enum gui_motion_mode mode);
 extern int gui_motion_start(gui_motion_timeline*t,const struct gui_motion_action*action);
 extern void gui_motion_cancel(gui_motion_timeline*t,struct gui_motion_key key);
 /* Revoke before freeing/hiding the owner. Teardown does not notify it. */
 extern void gui_motion_forget(gui_motion_timeline*t,uint64_t owner,uint64_t life);
+/* A matching disconnected/error grant ends this clock session; rebind on recovery. */
 extern void gui_motion_grant(gui_motion_timeline*t,uint64_t cookie,const struct gui_motion_frame*frame);
 /* Acknowledge each sample after submitting the frame batch; a rejected sample is never visible. */
-extern void gui_motion_presented(gui_motion_timeline*t,uint64_t track,uint64_t sequence,bool accepted);
+extern void gui_motion_presented(gui_motion_timeline*t,uint64_t life,uint64_t track,uint64_t sequence,bool accepted);
 
 #ifdef __cplusplus
 }

@@ -13,14 +13,46 @@ struct track{
 	int32_t from,to,visible,sample;
 	bool started,terminal;
 };
+struct owner{
+	struct owner*next;
+	uint64_t id,life;
+	void*ctx;
+	void(*release)(void*);
+	unsigned refs;
+};
 struct gui_motion_timeline{
 	struct gui_motion_ops ops;
 	void*ctx;
 	uint64_t output,generation,serial,cookie,next_cookie,sequence,time;
 	enum gui_motion_mode mode;
 	unsigned depth;
+	struct owner*owners;
+	uint64_t next_life;
+	bool closing,lost;
 	struct track tracks[TRACKS];
 };
+
+static struct owner*lookup(gui_motion_timeline*t,uint64_t id,uint64_t life){
+	for(struct owner*o=t->owners;o;o=o->next)
+		if(o->id==id&&o->life==life)return o;
+	return NULL;
+}
+
+static void put(struct owner*o){
+	if(--o->refs)return;
+	if(o->release)o->release(o->ctx);
+	free(o);
+}
+
+uint64_t gui_motion_bind(gui_motion_timeline*t,uint64_t id,void*ctx,void(*release)(void*)){
+	if(!t||!id||t->closing||t->lost||t->next_life==UINT64_MAX)return 0;
+	for(struct owner*o=t->owners;o;o=o->next)if(o->id==id)return 0;
+	struct owner*o=malloc(sizeof(*o));
+	if(!o)return 0;
+	*o=(struct owner){.next=t->owners,.id=id,.life=++t->next_life,.ctx=ctx,.release=release,.refs=1};
+	t->owners=o;
+	return o->life;
+}
 
 static bool same_group(struct gui_motion_key a,struct gui_motion_key b){
 	return a.owner==b.owner&&a.life==b.life&&a.group==b.group;
@@ -28,7 +60,6 @@ static bool same_group(struct gui_motion_key a,struct gui_motion_key b){
 
 static void demand(gui_motion_timeline*t){
 	bool needed=false;
-	if(t->depth)return;
 	for(unsigned i=0;i<TRACKS;i++){
 		struct track*tr=&t->tracks[i];
 		if(!tr->id)continue;
@@ -51,8 +82,25 @@ static void demand(gui_motion_timeline*t){
 
 static void notify(gui_motion_timeline*t,struct track tr,enum gui_motion_event event,
 	int32_t value,const struct gui_motion_frame*frame){
-	if(t->ops.live(t->ctx,tr.key.owner,tr.key.life))
-		t->ops.notify(t->ctx,tr.key,tr.id,event,value,frame);
+	struct owner*o=lookup(t,tr.key.owner,tr.key.life);
+	if(t->closing||!o||!t->ops.live(t->ctx,o->id,o->life))return;
+	o->refs++;
+	t->ops.notify(o->ctx,tr.key,tr.id,event,value,frame);
+	put(o);
+}
+
+static void leave(gui_motion_timeline*t){
+	if(--t->depth)return;
+	t->depth++;
+	if(!t->closing&&!t->lost)demand(t);
+	if(!t->closing){t->depth--;return;}
+	if(t->cookie)t->ops.cancel(t->ctx,t->cookie);
+	while(t->owners){
+		struct owner*o=t->owners;
+		t->owners=o->next;
+		put(o);
+	}
+	free(t);
 }
 
 gui_motion_timeline*gui_motion_create(uint64_t output,uint64_t generation,
@@ -65,27 +113,27 @@ gui_motion_timeline*gui_motion_create(uint64_t output,uint64_t generation,
 }
 
 void gui_motion_destroy(gui_motion_timeline*t){
-	if(!t)return;
-	if(t->cookie)t->ops.cancel(t->ctx,t->cookie);
-	free(t);
+	if(!t||t->closing)return;
+	t->closing=true;
+	t->depth++;
+	leave(t);
 }
 
 void gui_motion_set_mode(gui_motion_timeline*t,enum gui_motion_mode mode){
-	if(!t)return;
+	if(!t||t->closing||t->lost)return;
 	if((unsigned)mode>GUI_MOTION_FULL)mode=GUI_MOTION_OFF;
 	bool tighten=mode<t->mode;
 	t->mode=mode;
 	if(!tighten)return;
 	uint64_t cutoff=t->serial;
 	t->depth++;
-	for(unsigned i=0;i<TRACKS;i++){
+	for(unsigned i=0;i<TRACKS&&!t->closing;i++){
 		struct track tr=t->tracks[i];
 		if(!tr.id||tr.id>cutoff)continue;
 		t->tracks[i].id=0;
 		notify(t,tr,GUI_MOTION_SNAP_TO_END,tr.to,NULL);
 	}
-	t->depth--;
-	demand(t);
+	leave(t);
 }
 
 static uint64_t distance(int32_t a,int32_t b){
@@ -97,7 +145,8 @@ int gui_motion_start(gui_motion_timeline*t,const struct gui_motion_action*a){
 	if(!t||!a||!a->key.life||!a->key.owner)return -EINVAL;
 	const struct gui_motion_spec*s=gui_motion_spec(a->token);
 	if(!s)return -EINVAL;
-	if(!t->ops.live(t->ctx,a->key.owner,a->key.life))return -ESTALE;
+	if(t->closing||t->lost)return -ENODEV;
+	if(!lookup(t,a->key.owner,a->key.life)||!t->ops.live(t->ctx,a->key.owner,a->key.life))return -ESTALE;
 	struct track*slot=NULL;
 	for(unsigned i=0;i<TRACKS;i++){
 		struct track*c=&t->tracks[i];
@@ -130,18 +179,18 @@ int gui_motion_start(gui_motion_timeline*t,const struct gui_motion_action*a){
 		.visible=from,.from=from,.to=a->to};
 	t->depth++;
 	if(old.id)notify(t,old,GUI_MOTION_CANCELLED,old.visible,NULL);
-	if(slot->id==id&&(!duration||from==slot->to)){
+	if(!t->closing&&slot->id==id&&(!duration||from==slot->to)){
 		struct track tr=*slot;
 		slot->id=0;
 		notify(t,tr,GUI_MOTION_SNAP_TO_END,tr.to,NULL);
 	}
-	t->depth--;
-	demand(t);
+	leave(t);
 	return 0;
 }
 
 void gui_motion_cancel(gui_motion_timeline*t,struct gui_motion_key key){
-	if(!t)return;
+	if(!t||t->closing)return;
+	t->depth++;
 	for(unsigned i=0;i<TRACKS;i++){
 		struct track tr=t->tracks[i];
 		if(!tr.id||!same_group(key,tr.key)||tr.key.scene!=key.scene)continue;
@@ -149,21 +198,42 @@ void gui_motion_cancel(gui_motion_timeline*t,struct gui_motion_key key){
 		notify(t,tr,GUI_MOTION_CANCELLED,tr.visible,NULL);
 		break;
 	}
-	demand(t);
+	leave(t);
 }
 
 void gui_motion_forget(gui_motion_timeline*t,uint64_t owner,uint64_t life){
-	if(!t)return;
+	if(!t||t->closing)return;
+	struct owner**link=&t->owners;
+	while(*link&&((*link)->id!=owner||(*link)->life!=life))link=&(*link)->next;
+	if(!*link)return;
+	struct owner*o=*link;
+	*link=o->next;
+	t->depth++;
 	for(unsigned i=0;i<TRACKS;i++){
 		struct track*tr=&t->tracks[i];
 		if(tr->key.owner==owner&&tr->key.life==life)tr->id=0;
 	}
-	demand(t);
+	put(o);
+	leave(t);
 }
 
 void gui_motion_grant(gui_motion_timeline*t,uint64_t cookie,const struct gui_motion_frame*f){
-	if(!t||!f||!cookie||cookie!=t->cookie)return;
-	if(f->output!=t->output||f->generation!=t->generation||f->sequence<=t->sequence||
+	if(!t||!f||!cookie||cookie!=t->cookie||t->closing||t->lost)return;
+	if(f->output!=t->output||f->generation!=t->generation)return;
+	if(!f->connected||f->error){
+		t->lost=true;
+		t->cookie=0;
+		t->depth++;
+		for(unsigned i=0;i<TRACKS&&!t->closing;i++){
+			struct track tr=t->tracks[i];
+			if(!tr.id)continue;
+			t->tracks[i].id=0;
+			notify(t,tr,GUI_MOTION_CANCELLED,tr.visible,NULL);
+		}
+		leave(t);
+		return;
+	}
+	if(f->sequence<=t->sequence||
 	   (t->sequence&&f->frame_time_ns<=t->time)||f->source==GUI_MOTION_NO_SOURCE||
 	   (unsigned)f->source>GUI_MOTION_SOFTWARE||
 	   f->timing_valid!=(f->source!=GUI_MOTION_SOFTWARE))return;
@@ -172,7 +242,7 @@ void gui_motion_grant(gui_motion_timeline*t,uint64_t cookie,const struct gui_mot
 	t->cookie=0;
 	uint64_t cutoff=t->serial;
 	t->depth++;
-	for(unsigned i=0;i<TRACKS;i++){
+	for(unsigned i=0;i<TRACKS&&!t->closing;i++){
 		struct track*tr=&t->tracks[i];
 		if(!tr->id||tr->id>cutoff||tr->offer)continue;
 		if(!t->ops.live(t->ctx,tr->key.owner,tr->key.life)){tr->id=0;continue;}
@@ -183,15 +253,16 @@ void gui_motion_grant(gui_motion_timeline*t,uint64_t cookie,const struct gui_mot
 		tr->offer=f->sequence;
 		notify(t,*tr,GUI_MOTION_SAMPLE,tr->sample,f);
 	}
-	t->depth--;
-	demand(t);
+	leave(t);
 }
 
-void gui_motion_presented(gui_motion_timeline*t,uint64_t id,uint64_t sequence,bool accepted){
-	if(!t||!id||!sequence)return;
+void gui_motion_presented(gui_motion_timeline*t,uint64_t life,uint64_t id,uint64_t sequence,bool accepted){
+	if(!t||!life||!id||!sequence||t->closing||t->lost)return;
+	t->depth++;
 	for(unsigned i=0;i<TRACKS;i++){
 		struct track*tr=&t->tracks[i];
-		if(tr->id!=id||tr->offer!=sequence)continue;
+		if(tr->id!=id||tr->offer!=sequence||tr->key.life!=life)continue;
+		if(!t->ops.live(t->ctx,tr->key.owner,life)){tr->id=0;break;}
 		tr->offer=0;
 		if(accepted){
 			tr->visible=tr->sample;
@@ -203,5 +274,5 @@ void gui_motion_presented(gui_motion_timeline*t,uint64_t id,uint64_t sequence,bo
 		}
 		break;
 	}
-	demand(t);
+	leave(t);
 }
