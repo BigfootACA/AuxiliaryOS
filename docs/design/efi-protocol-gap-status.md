@@ -16,16 +16,17 @@ itself mean that an EFI protocol is provided.
 | Linux handoff | Timestamp | `8125e27d1` provides the ARM architectural-counter provider. Native ABI and timing checks pass on QEMU KVM SMP1 and SMP4; hardware remains unverified. |
 | TPM | TCG2 and event log | `3a37b4231` publishes TCG2 only after a real identified TIS `/dev/tpm0` is discovered. The provider implements GetCapability, SubmitCommand and GetActivePcrBanks; event-log methods and valid SetActivePcrBanks requests return unsupported. On `.52` and `.56` no TPM exists, so no-device SMP1/SMP4 tests publish neither TCG2 nor Final Events. Event history, HashLogExtendEvent/PCR extension, event-log provenance, Final Events retention, MOR and real-device operation remain unimplemented or unverified. No synthetic TPM or log is used. |
 | TPM | TrEE and MOR | The TCG2 provider accepts the shorter TrEE 1.0 capability prefix when a real TPM is present. MOR, reset-memory-clearing semantics and complete TCG2 handoff remain open. |
-| Bluetooth | Config | Missing provider. Scanning, pairing, connections and persistent keys need Bluetooth stack and service integration. |
-| Bluetooth | LE Config | Missing provider. LE discovery, connection and key management need Bluetooth stack and service integration. |
+| Bluetooth | Config | `e79ed6613` publishes Bluetooth Config and LE Config when a shared HCI controller exists. Initialization, local address queries and management power/discovery/connect requests are covered by focused SMP1/SMP4 tests. Scan result callbacks, pairing callbacks, persistent key callbacks and complete LE data plumbing remain open. |
+| Bluetooth | LE Config | `e79ed6613` publishes the EDK2 LE Config ABI with the shared controller. It currently covers initialization and local address queries; LE scan results, connection parameters, SMP callbacks and key storage remain open. |
 | Bluetooth | HC | `bc9b86c2e` provides synchronous HCI command/event and ACL operations over the shared HCI controller with authorization and event isolation. `.56` TCG focused HC, access and event tests pass on SMP1/SMP4: 12/0, 3/0 and 13/0. Async and SCO methods are unsupported. Controller ownership, overflow and teardown races, send timeout semantics, ACL connection ownership and concurrent hot-removal races remain open. |
-| Bluetooth | IO | Missing provider and service binding for L2CAP connections. |
-| Bluetooth | Attribute | Missing provider and service binding for the GATT client. |
+| Bluetooth | IO | `b1c517d5b` publishes the EDK2 Bluetooth IO and service binding ABIs when a shared HCI controller exists. ABI discovery, authorization and the no-child-connection failure path pass on `.52` KVM SMP1/SMP4. L2CAP child ownership, receive queues, callbacks and SDP still need core connection support and a virtual peer. |
+| Bluetooth | Attribute | `8fcf7c9e2` publishes the EDK2 Bluetooth Attribute and service binding ABIs when a shared HCI controller exists. ABI discovery, authorization and the no-GATT-connection failure path pass on `.52` KVM SMP1/SMP4. ATT requests, notifications, service discovery and GATT records remain unsupported until a connection-owned ATT backend exists. |
 
 No TPM protocol should be installed when no TPM is present. Remaining
 validation includes a device-tree consumer, a real TPM handoff, and a virtual
-Bluetooth peer exercising discovery, pairing, L2CAP and GATT. Bluetooth
-Config, LE Config, IO and Attribute providers are still missing.
+Bluetooth peer exercising discovery, pairing, L2CAP and GATT. Bluetooth Config,
+LE Config, IO and Attribute now have guarded ABI providers; their complete
+callback, connection and peer behavior remains open.
 Linux's EFI stub constructs its own TPM event-log configuration table from
 TCG2 GetEventLog and the final-events table; those firmware interfaces must
 therefore describe real measurements and retain the log through handoff.
@@ -36,10 +37,11 @@ an explicit ownership and provenance design, not an invented boot history.
 The draft rejects invalid PCR bank selections but returns unsupported for
 valid requests until the physical-presence backend can process them.
 
-The Bluetooth HC provider holds a reference to a registered controller for
-each provider instance. Sharing a controller also requires authorization and
-isolation of its commands, connections and events. Bluetooth Config, LE Config,
-Bluetooth IO and Bluetooth Attribute remain missing providers.
+The Bluetooth providers hold a reference to a registered controller for each
+provider instance. Sharing a controller requires authorization and isolation of
+its commands, connections and events. Config, LE Config, IO and Attribute
+publish only the operations backed by the current core; unbacked connection
+operations return `EFI_UNSUPPORTED`.
 
 LoadFile2 snapshots a nonempty initrd of at most 1 GiB before
 starting the EFI image. It preserves the source descriptor's file offset and
